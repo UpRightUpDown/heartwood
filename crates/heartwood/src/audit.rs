@@ -2,7 +2,9 @@
 //!
 //! The kernel decides inside from outside with rays and face charts. The audit
 //! decides it with solid angles, straight from the surfaces and edge curves, so
-//! a mistake in one does not hide in the other.
+//! a mistake in one does not hide in the other. Both rely on the same formulas for
+//! points and normals of curves and surfaces, and on the same search for the closest
+//! point of a free-form surface. Everything else here is code of its own.
 //!
 //! The solid angle of a face seen from `p` is the flux through it of the field
 //! `r / |r|^3` around `p`. That field is the curl of a vector potential that is
@@ -17,8 +19,8 @@
 //! With a tree of such groups a point costs little more than the faces around it.
 
 use crate::TOL;
+use crate::geom::nurbs::NurbsSurface;
 use crate::geom::{Curve, Surface};
-use crate::intersect::curve_surface;
 use crate::mass::{Integrand, face_mass, integrate_edge, pieces};
 use crate::math::poly::{find_root, nodes, roots_from_values};
 use crate::math::{Aabb, Point, Vec2, Vec3, angle_diff, atan2, ln, vec::vec2, vec::vec3};
@@ -27,6 +29,7 @@ use crate::topo::{
     Body, CheckError, EdgeGeom, EdgeId, Face, FaceId, Fin, VertId, Vertex, check_tables,
 };
 use smallvec::{SmallVec, smallvec};
+use std::cell::Cell;
 use std::collections::HashMap;
 use std::f64::consts::PI;
 use std::fmt;
@@ -304,22 +307,19 @@ fn solid_angle(b: &Body, f: &Face, p: Point, tol: f64) -> f64 {
         let through = hits.iter().filter(|x| covers(b, f, x.0)).map(|x| x.1);
         fans.sum::<f64>() + 4.0 * PI * sense * through.sum::<f64>()
     };
-    if s.free().is_some() {
+    if let Some(free) = s.free() {
         // Straight away from the surface. The string may still go through it
-        // farther on, where it bends back.
-        let string = n * if d < 0.0 { -1.0 } else { 1.0 };
-        let mut sum = 0.0;
-        for fin in f.fins() {
-            sum += fan(&b.edge(fin.edge).geom, fin.fwd, p, -string, tol);
-        }
-        let far = 2.0 * b.bbox().union(Aabb::from_points([p])).diagonal();
-        let line = Curve::Line { o: p, d: string };
-        for z in curve_surface(&line, 0.0, far, s, TOL).points() {
-            if z.crosses() && covers(b, f, p + string * z.t) {
-                sum += 4.0 * PI * sense * z.after as f64;
-            }
-        }
-        return sum;
+        // farther on, where it bends back. If it only touches the surface there, or
+        // runs through a pole, one that is a little turned does better.
+        let away = n * if d < 0.0 { -1.0 } else { 1.0 };
+        let aside = away.any_perp() + Vec3::splat(0.1);
+        let way = |k: i32| {
+            let string = (away + aside * (0.07 * k as f64)).unit();
+            let (hits, certain) = passes(free.surface(), p, string);
+            (certain || k == 3).then_some((string, hits))
+        };
+        let (string, hits) = (0..4).find_map(way).unwrap();
+        return total(string, &hits);
     }
     if f.loops.is_empty() {
         // A whole sphere or torus.
@@ -466,6 +466,125 @@ type Hits = SmallVec<[(Point, f64); 4]>;
 /// into it.
 const ASIDE: f64 = 0.3;
 
+/// Where the half line from `p` along the unit vector `d` goes through a free-form
+/// surface, with 1 where it does so along the normal and -1 where against it. Also
+/// tells whether that is certain, which it is not where the line touches the surface or
+/// runs through a pole.
+///
+/// With the line as the third axis, a patch is a net of control points. A piece of it is
+/// halved until the line misses the hull of its net, or until the steps in the net are
+/// nearly the same everywhere. Then the line meets the piece once at most, and Newton's
+/// method cannot miss that place.
+fn passes(s: &NurbsSurface, p: Point, d: Vec3) -> (Vec<(Point, f64)>, bool) {
+    // Pieces of a patch to look at. A line in the plane of a flat patch meets half of all
+    // pieces, however small they are, and others need less than a hundred.
+    const MOST: usize = 1000;
+    let x = d.any_perp();
+    let y = d.cross(x);
+    let (mut out, mut certain): (Vec<(Point, f64)>, bool) = (Vec::new(), true);
+    for patch in s.patches() {
+        let (m, n) = (patch.degree.0 + 1, patch.degree.1 + 1);
+        // Without the division by the weight, this is a polynomial that is zero in x and
+        // y where the line is.
+        let net = patch.points.iter().map(|h| vec3(h[0], h[1], h[2]) - p * h[3]);
+        let net = net.map(|q| vec3(q.dot(x), q.dot(y), q.dot(d))).collect::<Vec<_>>();
+        let mut count = 0;
+        let mut todo = vec![(net, [patch.u.0, patch.v.0], [patch.u.1, patch.v.1], 0)];
+        while let Some((net, low, high, depth)) = todo.pop() {
+            count += 1;
+            if count > MOST {
+                certain = false;
+                break;
+            }
+            let flat = |q: Vec3| vec2(q.x, q.y);
+            let middle = net.iter().fold(Vec3::ZERO, |x, q| x + *q);
+            let beside = |q: &Vec3| flat(*q).dot(flat(middle)) > 0.0;
+            if net.iter().all(beside) || net.iter().all(|q| q.z < 0.0) {
+                continue;
+            }
+            let steps = |n: usize, by: usize| {
+                let first = (0..net.len()).filter(move |k| k / by % n + 1 < n);
+                first.map(|k| flat(net[k + by] - net[k])).collect::<Vec<_>>()
+            };
+            let ways = [steps(m, 1), steps(n, m)];
+            let sum = |w: &Vec<Vec2>| w.iter().fold(vec2(0.0, 0.0), |x, w| x + *w);
+            let [a, b] = [&ways[0], &ways[1]].map(|w| sum(w) / w.len() as f64);
+            let area = a.cross(b);
+            // How much a step differs from the mean one, measured with the mean ones.
+            let differs = |ways: &[Vec2], mean: Vec2| {
+                let off = |w: &Vec2| (*w - mean).cross(b).abs().max(a.cross(*w - mean).abs());
+                ways.iter().map(off).fold(0.0, f64::max) / area.abs()
+            };
+            // Written so that not a number is refused too.
+            let even = differs(&ways[0], a) + differs(&ways[1], b) <= 0.25;
+            if !even && depth == 40 {
+                certain = false;
+            } else if !even {
+                // Not by the mean steps, which are zero where a row closes in itself.
+                let long = |i: usize| {
+                    ways[i].iter().map(|w| w.norm()).sum::<f64>() / [n, m][i] as f64
+                };
+                let i = (long(1) > long(0)) as usize;
+                let half = 0.5 * (low[i] + high[i]);
+                let (mut end, mut start) = (high, low);
+                (end[i], start[i]) = (half, half);
+                let [first, last] = halve(&net, [(m, 1), (n, m)][i]);
+                todo.push((first, low, end, depth + 1));
+                todo.push((last, start, high, depth + 1));
+            } else {
+                let mut at = vec2(0.5, 0.5);
+                for _ in 0..60 {
+                    let rows: Vec<_> = net.chunks(m).map(|row| bezier(row, at.x)).collect();
+                    let column = |i: usize| rows.iter().map(|r| r[i]).collect::<Vec<_>>();
+                    let [q, dv] = bezier(&column(0), at.y).map(flat);
+                    let du = flat(bezier(&column(1), at.y)[0]);
+                    let to = at - vec2(q.cross(dv), du.cross(q)) / du.cross(dv);
+                    let to = vec2(to.x.clamp(0.0, 1.0), to.y.clamp(0.0, 1.0));
+                    let step = (to - at).norm();
+                    at = to;
+                    if step < 1e-15 {
+                        break;
+                    }
+                }
+                let mix = |i: usize, k: f64| low[i] + (high[i] - low[i]) * k;
+                let q = s.eval(mix(0, at.x), mix(1, at.y));
+                // A place between two pieces is found from both sides.
+                let new = out.iter().all(|o| o.0.dist(q) > TOL);
+                let on = (q - p).reject(d).norm() <= 1e-10 * (1.0 + (q - p).norm());
+                if on && new && (q - p).dot(d) > 0.0 {
+                    out.push((q, area.signum()));
+                }
+            }
+        }
+    }
+    (out, certain)
+}
+
+/// A point of a Bezier curve and the derivative there.
+fn bezier(points: &[Vec3], t: f64) -> [Vec3; 2] {
+    let mut w: SmallVec<[Vec3; 8]> = points.into();
+    let mut slope = Vec3::ZERO;
+    for k in (1..w.len()).rev() {
+        slope = w[1] - w[0];
+        (0..k).for_each(|i| w[i] = w[i].lerp(w[i + 1], t));
+    }
+    [w[0], slope * (w.len() - 1) as f64]
+}
+
+/// Both halves of a net, cut across its lines of `n` points that are `by` apart.
+fn halve(net: &[Vec3], (n, by): (usize, usize)) -> [Vec<Vec3>; 2] {
+    let (mut low, mut high) = (net.to_vec(), net.to_vec());
+    for first in (0..net.len()).filter(|k| k / by % n == 0) {
+        for k in 1..n {
+            for i in (first..).step_by(by).take(n - k) {
+                high[i] = (high[i] + high[i + by]) * 0.5;
+            }
+            low[first + k * by] = high[first];
+        }
+    }
+    [low, high]
+}
+
 const SAMPLES: usize = 24;
 
 /// Points along the edges of a face, with fin number and edge parameter.
@@ -502,7 +621,14 @@ fn covers(b: &Body, f: &Face, x: Point) -> bool {
         return true;
     }
     let s = &f.surface;
-    let at = s.invert(x);
+    // On a free-form surface, neighbours on an edge lead to each other.
+    let last = Cell::new(None);
+    let invert = |q: Point| {
+        let Some(free) = s.free() else { return s.invert(q) };
+        last.set(Some(free.foot_of(q, last.get())));
+        last.get().unwrap()
+    };
+    let at = invert(x);
     // Whether to measure in the parameter plane, in turns of the axis.
     let unrolls = !matches!(s, Surface::Sphere { .. });
     let high = if let Surface::Cylinder { r, .. } = s { 1.0 / r } else { 1.0 };
@@ -511,7 +637,7 @@ fn covers(b: &Body, f: &Face, x: Point) -> bool {
         let go = |a: f64, b: f64, p: Option<f64>| p.map_or(a - b, |_| angle_diff(a, b));
         vec2(go(a.x, b.x, periods.0), go(a.y, b.y, periods.1) * high)
     };
-    let flat = |q: Point| -> Vec2 { way(s.invert(q), at) };
+    let flat = |q: Point| -> Vec2 { way(invert(q), at) };
     let gap = |q: Point| if unrolls { flat(q).norm() } else { q.dist(x) };
     let fins: Vec<_> = f.fins().collect();
     // Parameters past the end of a ring go on from its start.
