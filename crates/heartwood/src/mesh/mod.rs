@@ -448,7 +448,8 @@ fn sample_edges(
             let fine = powi(0.125, level);
             let chord = if round { 0.5 * chord } else { chord } * fine;
             let angle = angle * fine.sqrt();
-            // A face may twist along an edge that is straight.
+            // A face may twist along an edge that is straight, and a loop of two
+            // edges needs more than two points to have a left and a right side.
             let least = if level > 0 && round {
                 powi(3.0, level) / (g.t1 - g.t0)
             } else {
@@ -462,6 +463,7 @@ fn sample_edges(
                 Curve::Circle { f, r } => {
                     let step = crate::geom::curve::arc_step(*r, chord, angle);
                     let n = ((g.t1 - g.t0) / step - 1e-9).ceil().max(1.0) as usize;
+                    let n = n.max((least * (g.t1 - g.t0)).round() as usize);
                     let turns = turns.get(n, g.t0, g.t1);
                     let (o, x, y) = (f.o, f.x * *r, f.y * *r);
                     pos.extend(turns[1 - ring..].iter().map(|&(c, s)| {

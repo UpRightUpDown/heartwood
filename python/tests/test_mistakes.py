@@ -58,7 +58,8 @@ class Mistakes(unittest.TestCase):
         self.fails(TypeError, "bodies", lambda: a.union(a.mesh()))
         mesh = a.mesh()
         self.fails(TypeError, "only bodies can be intersected, not Mesh", lambda: a.intersect(mesh))
-        self.fails(TypeError, "real number, not str", lambda: hw.sphere("wide"))
+        # Python 3.10 says less here than later ones.
+        self.fails(TypeError, "real number, not str|wrong type", lambda: hw.sphere("wide"))
         self.fails(TypeError, "bodies", lambda: a.subtract(a, 3))
         self.fails(TypeError, "Profile", lambda: hw.extrude(a, 3))
         self.fails(TypeError, "Path", lambda: hw.pipe(hw.Profile().circle((0, 0), 1), a))

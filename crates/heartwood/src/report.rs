@@ -261,7 +261,9 @@ impl Report {
         let runs = Used::of(b).0.map(|len| vec![Run { input: 0, old: 0, new: 0, len }]);
         Report::new(&[b], b, runs, Vec::new(), crate::TOL)
     }
+}
 
+impl Report {
     /// Faces of the result that come from a face of an input but have another border
     /// or another surface now, in order. New faces are not among them.
     pub fn changed(&self) -> &[FaceId] {

@@ -54,8 +54,6 @@ pub struct Memory {
     pub count: u64,
     /// Most bytes in use at one time, above what was in use before.
     pub peak: i64,
-    /// Bytes still in use at the end, such as the result.
-    pub kept: i64,
 }
 
 /// Runs `op` once and counts.
@@ -66,7 +64,5 @@ pub fn count<O>(op: impl FnOnce() -> O) -> (Memory, O) {
     ON.store(true, Relaxed);
     let out = op();
     ON.store(false, Relaxed);
-    let m =
-        Memory { count: COUNT.load(Relaxed), peak: PEAK.load(Relaxed), kept: LIVE.load(Relaxed) };
-    (m, out)
+    (Memory { count: COUNT.load(Relaxed), peak: PEAK.load(Relaxed) }, out)
 }

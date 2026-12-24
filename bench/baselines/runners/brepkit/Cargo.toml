@@ -1,0 +1,14 @@
+[package]
+name = "bench-brepkit"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[workspace]
+
+[dependencies]
+kernel-bench = { path = "../../../../crates/kernel-bench" }
+brepkit-io = { git = "https://github.com/andymai/brepkit", rev = "73430e18499116f8d37a69c6c7d6b704e551fb07" }
+brepkit-math = { git = "https://github.com/andymai/brepkit", rev = "73430e18499116f8d37a69c6c7d6b704e551fb07" }
+brepkit-operations = { git = "https://github.com/andymai/brepkit", rev = "73430e18499116f8d37a69c6c7d6b704e551fb07" }
+brepkit-topology = { git = "https://github.com/andymai/brepkit", rev = "73430e18499116f8d37a69c6c7d6b704e551fb07" }

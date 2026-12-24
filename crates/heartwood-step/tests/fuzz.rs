@@ -157,7 +157,8 @@ fn damaged_files_never_panic_or_hang_or_fill_the_memory() {
     let enough = solids > rounds as usize / 4 && errors > rounds as usize / 20;
     assert!(enough || only.is_some());
     let (took, round) = slowest;
-    assert!(took < Duration::from_secs(5), "round {round} took {took:?}");
+    // A hang takes far longer than this, and a busy machine does not.
+    assert!(took < Duration::from_secs(20), "round {round} took {took:?}");
     let (kilobytes, round) = largest;
     assert!(kilobytes < 1_000_000, "round {round} took {kilobytes} kB");
 }

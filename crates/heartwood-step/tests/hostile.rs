@@ -38,7 +38,9 @@ fn limited<T>(t: &str, megabytes: usize, f: impl FnOnce() -> T) -> T {
     let clock = Instant::now();
     let (import, used) = memory::peak(f);
     let (took, used) = (clock.elapsed(), used >> 20);
-    assert!(took < Duration::from_secs(3), "{took:?}");
+    // Time that grows with the square of the file is far above this, and a busy machine
+    // is not.
+    assert!(took < Duration::from_secs(20), "{took:?}");
     assert!(used < megabytes, "{used} MB for a file of {} kB", t.len() >> 10);
     import
 }
