@@ -1,0 +1,442 @@
+//! Zeros of smooth functions on an interval, found from their turning points.
+//!
+//! Every curve against surface problem in the kernel reduces to one question:
+//! where is a signed distance `g(t)` zero, and what sign has it on each side?
+//! Between two neighbouring turning points `g` is monotone, so its signs at the
+//! turning points decide everything: crossings, touches and coincidence come out
+//! of the same pass and cannot contradict each other.
+
+use smallvec::SmallVec;
+use std::sync::OnceLock;
+
+/// Largest polynomial degree handled here.
+pub const MAX_DEGREE: usize = 16;
+
+pub type Params = SmallVec<[f64; 12]>;
+
+/// One place where `g` is zero within tolerance.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Zero {
+    pub t: f64,
+    /// Sign of `g` just before: -1, +1, or 0 at the start of the range.
+    pub before: i8,
+    /// Sign of `g` just after: -1, +1, or 0 at the end of the range.
+    pub after: i8,
+}
+
+impl Zero {
+    /// True when `g` changes sign here.
+    pub fn crosses(&self) -> bool {
+        self.before * self.after < 0
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Zeros {
+    /// `|g| <= tol` on the whole range.
+    Everywhere,
+    At(SmallVec<[Zero; 4]>),
+}
+
+impl Zeros {
+    pub fn points(&self) -> &[Zero] {
+        match self {
+            Zeros::Everywhere => &[],
+            Zeros::At(z) => z,
+        }
+    }
+}
+
+#[inline]
+fn sign(v: f64, tol: f64) -> i8 {
+    if v > tol {
+        1
+    } else if v < -tol {
+        -1
+    } else {
+        0
+    }
+}
+
+/// Finds the zeros of `g` on `[t0, t1]`. `turning` must hold every interior
+/// parameter where `g` can change between rising and falling, in any order.
+pub fn zeros(g: impl Fn(f64) -> f64, t0: f64, t1: f64, turning: &Params, tol: f64) -> Zeros {
+    let mut ts: SmallVec<[f64; 16]> = SmallVec::new();
+    ts.push(t0);
+    ts.extend(turning.iter().copied().filter(|&t| t > t0 && t < t1));
+    ts.push(t1);
+    ts.sort_unstable_by(f64::total_cmp);
+    let vals: SmallVec<[(f64, i8); 16]> = ts
+        .iter()
+        .map(|&t| {
+            let v = g(t);
+            (v, sign(v, tol))
+        })
+        .collect();
+    if vals.iter().all(|v| v.1 == 0) {
+        return Zeros::Everywhere;
+    }
+    let mut out = SmallVec::new();
+    let n = ts.len();
+    let mut i = 0;
+    while i < n {
+        if vals[i].1 == 0 {
+            // A run of turning points that all lie within tolerance is one event.
+            let mut j = i;
+            while j + 1 < n && vals[j + 1].1 == 0 {
+                j += 1;
+            }
+            let before = if i == 0 { 0 } else { vals[i - 1].1 };
+            let after = if j + 1 == n { 0 } else { vals[j + 1].1 };
+            let t = if before * after < 0 {
+                find_root(&g, ts[i - 1], vals[i - 1].0, ts[j + 1], vals[j + 1].0)
+            } else if before == 0 && i == 0 {
+                t0
+            } else if after == 0 && j + 1 == n {
+                t1
+            } else {
+                (i..=j).min_by(|&a, &b| vals[a].0.abs().total_cmp(&vals[b].0.abs())).map(|k| ts[k]).unwrap()
+            };
+            out.push(Zero { t, before, after });
+            i = j + 1;
+        } else {
+            if i + 1 < n && vals[i].1 * vals[i + 1].1 < 0 {
+                let t = find_root(&g, ts[i], vals[i].0, ts[i + 1], vals[i + 1].0);
+                out.push(Zero { t, before: vals[i].1, after: vals[i + 1].1 });
+            }
+            i += 1;
+        }
+    }
+    Zeros::At(out)
+}
+
+/// Root of `g` between `a` and `b`, where it has opposite signs. Uses the
+/// Illinois variant of false position with a bisection safeguard.
+pub fn find_root(g: impl Fn(f64) -> f64, a: f64, fa: f64, b: f64, fb: f64) -> f64 {
+    let (mut a, mut fa, mut b, mut fb) = (a, fa, b, fb);
+    let mut side = 0i8;
+    for it in 0..80 {
+        let w = b - a;
+        if w.abs() <= 4.0 * f64::EPSILON * (a.abs() + b.abs()) + 1e-300 {
+            break;
+        }
+        let mut m = if it % 4 == 3 { a + 0.5 * w } else { b - fb * w / (fb - fa) };
+        if !(m > a.min(b) && m < a.max(b)) {
+            m = a + 0.5 * w;
+        }
+        let fm = g(m);
+        if fm == 0.0 {
+            return m;
+        }
+        if (fm > 0.0) == (fb > 0.0) {
+            if (m - b).abs() <= 2.0 * f64::EPSILON * m.abs() {
+                return m;
+            }
+            b = m;
+            fb = fm;
+            if side == 1 {
+                fa *= 0.5;
+            }
+            side = 1;
+        } else {
+            if (m - a).abs() <= 2.0 * f64::EPSILON * m.abs() {
+                return m;
+            }
+            a = m;
+            fa = fm;
+            if side == -1 {
+                fb *= 0.5;
+            }
+            side = -1;
+        }
+    }
+    if fa.abs() < fb.abs() { a } else { b }
+}
+
+/// Interpolation nodes on `[0, 1]` for a polynomial of degree `n`.
+pub fn nodes(n: usize) -> &'static [f64] {
+    &table(n).0
+}
+
+/// Nodes, and the matrix that turns values at the nodes into Bernstein
+/// coefficients.
+fn table(n: usize) -> &'static (Vec<f64>, Vec<f64>) {
+    static TABLES: [OnceLock<(Vec<f64>, Vec<f64>)>; MAX_DEGREE + 1] =
+        [const { OnceLock::new() }; MAX_DEGREE + 1];
+    TABLES[n].get_or_init(|| {
+        let m = n + 1;
+        let xs: Vec<f64> = (0..m)
+            .map(|i| {
+                if n == 0 {
+                    0.5
+                } else {
+                    0.5 - 0.5 * libm::cos(std::f64::consts::PI * i as f64 / n as f64)
+                }
+            })
+            .collect();
+        // Invert the Bernstein collocation matrix by Gauss-Jordan elimination.
+        let mut a = vec![0.0; m * 2 * m];
+        for i in 0..m {
+            let x = xs[i];
+            let mut binom = 1.0;
+            for j in 0..m {
+                a[i * 2 * m + j] =
+                    binom * libm::pow(x, j as f64) * libm::pow(1.0 - x, (n - j) as f64);
+                binom = binom * (n - j) as f64 / (j + 1) as f64;
+            }
+            a[i * 2 * m + m + i] = 1.0;
+        }
+        for c in 0..m {
+            let p = (c..m)
+                .max_by(|&i, &j| a[i * 2 * m + c].abs().total_cmp(&a[j * 2 * m + c].abs()))
+                .unwrap();
+            for k in 0..2 * m {
+                a.swap(c * 2 * m + k, p * 2 * m + k);
+            }
+            let d = 1.0 / a[c * 2 * m + c];
+            for k in 0..2 * m {
+                a[c * 2 * m + k] *= d;
+            }
+            for r in 0..m {
+                let f = a[r * 2 * m + c];
+                if r != c && f != 0.0 {
+                    for k in 0..2 * m {
+                        a[r * 2 * m + k] -= f * a[c * 2 * m + k];
+                    }
+                }
+            }
+        }
+        let inv = (0..m).flat_map(|i| a[i * 2 * m + m..(i + 1) * 2 * m].to_vec()).collect();
+        (xs, inv)
+    })
+}
+
+/// Turning points in `(0, 1)` of the polynomial of degree `n` whose values at
+/// [`nodes`]`(n)` are `vals`. Turning points that move the value by less than
+/// `noise` in total are not reported.
+pub fn turning_points(vals: &[f64], noise: f64, mut emit: impl FnMut(f64)) {
+    let n = vals.len() - 1;
+    if n < 2 {
+        return;
+    }
+    let inv = &table(n).1;
+    let m = n + 1;
+    let mut c = [0.0; MAX_DEGREE + 1];
+    for i in 0..m {
+        c[i] = (0..m).map(|j| inv[i * m + j] * vals[j]).sum();
+    }
+    let mut d = [0.0; MAX_DEGREE + 1];
+    let mut total = 0.0;
+    for i in 0..n {
+        d[i] = c[i + 1] - c[i];
+        total += d[i].abs();
+    }
+    if total <= noise {
+        return;
+    }
+    bernstein_roots(&d[..n], &mut emit);
+}
+
+/// Roots in `(0, 1)` of a polynomial in Bernstein form. A root of higher
+/// multiplicity may be reported more than once, very close together.
+pub fn bernstein_roots(c: &[f64], emit: &mut impl FnMut(f64)) {
+    match c.len() {
+        0 | 1 => return,
+        2 => {
+            if c[0] * c[1] < 0.0 {
+                emit(c[0] / (c[0] - c[1]));
+            }
+            return;
+        }
+        _ => {}
+    }
+    let mut buf = [0.0; MAX_DEGREE + 1];
+    buf[..c.len()].copy_from_slice(c);
+    isolate(&buf, c.len(), 0.0, 1.0, 0, emit);
+}
+
+fn isolate(
+    c: &[f64; MAX_DEGREE + 1],
+    m: usize,
+    a: f64,
+    b: f64,
+    depth: u32,
+    emit: &mut impl FnMut(f64),
+) {
+    // Descartes: the number of sign changes bounds the number of roots, and one
+    // sign change means exactly one root.
+    let mut changes = 0;
+    let mut last = 0.0f64;
+    for &v in &c[..m] {
+        if v != 0.0 {
+            if last * v < 0.0 {
+                changes += 1;
+            }
+            last = v;
+        }
+    }
+    if changes == 0 {
+        return;
+    }
+    if changes == 1 && c[0] != 0.0 && c[m - 1] != 0.0 {
+        let x = find_root(|x| de_casteljau(&c[..m], x), 0.0, c[0], 1.0, c[m - 1]);
+        emit(a + x * (b - a));
+        return;
+    }
+    if depth >= 30 {
+        emit(0.5 * (a + b));
+        return;
+    }
+    // Split off centre, so that symmetric problems do not put a root on the cut.
+    const S: f64 = 0.4871;
+    let mut left = [0.0; MAX_DEGREE + 1];
+    let mut w = *c;
+    for k in 0..m {
+        left[k] = w[0];
+        for i in 0..m - 1 - k {
+            w[i] = w[i] * (1.0 - S) + w[i + 1] * S;
+        }
+    }
+    // After the triangle, `w` holds the right half in order.
+    let mid = a + S * (b - a);
+    isolate(&left, m, a, mid, depth + 1, emit);
+    isolate(&w, m, mid, b, depth + 1, emit);
+}
+
+#[inline]
+fn de_casteljau(c: &[f64], x: f64) -> f64 {
+    // Horner-like evaluation in Bernstein form, linear in the degree.
+    let n = c.len() - 1;
+    let s = 1.0 - x;
+    let mut acc = c[0] * s;
+    let mut binom = 1.0;
+    let mut xp = 1.0;
+    for i in 1..n {
+        binom = binom * (n - i + 1) as f64 / i as f64;
+        xp *= x;
+        acc = (acc + binom * xp * c[i]) * s;
+    }
+    acc + xp * x * c[n]
+}
+
+/// Real roots of `a x^2 + b x + c`, smallest first, without cancellation.
+pub fn quadratic(a: f64, b: f64, c: f64) -> SmallVec<[f64; 2]> {
+    let mut out = SmallVec::new();
+    if a == 0.0 {
+        if b != 0.0 {
+            out.push(-c / b);
+        }
+        return out;
+    }
+    let disc = b * b - 4.0 * a * c;
+    if disc < 0.0 {
+        return out;
+    }
+    let q = -0.5 * (b + disc.sqrt().copysign(b));
+    let (r1, r2) = (q / a, if q == 0.0 { 0.0 } else { c / q });
+    out.push(r1.min(r2));
+    out.push(r1.max(r2));
+    out
+}
+
+/// Turning points of an arbitrary smooth function, from piecewise polynomial
+/// models of degree 8 that are split until they match the function to `err`.
+pub fn turning_points_of(g: &impl Fn(f64) -> f64, t0: f64, t1: f64, err: f64, out: &mut Params) {
+    const N: usize = 8;
+    fn go(g: &impl Fn(f64) -> f64, a: f64, b: f64, err: f64, depth: u32, out: &mut Params) {
+        let xs = nodes(N);
+        let mut v = [0.0; N + 1];
+        for i in 0..=N {
+            v[i] = g(a + (b - a) * xs[i]);
+        }
+        let model = |x: f64| -> f64 {
+            // Barycentric interpolation at Chebyshev points of the second kind.
+            let (mut num, mut den) = (0.0, 0.0);
+            for i in 0..=N {
+                let mut w = if i % 2 == 0 { 1.0 } else { -1.0 };
+                if i == 0 || i == N {
+                    w *= 0.5;
+                }
+                let k = w / (x - xs[i]);
+                num += k * v[i];
+                den += k;
+            }
+            num / den
+        };
+        let ok = [0.0903, 0.4371, 0.8237]
+            .iter()
+            .all(|&x| (model(x) - g(a + (b - a) * x)).abs() <= err);
+        if !ok && depth < 12 {
+            let m = 0.5 * (a + b);
+            go(g, a, m, err, depth + 1, out);
+            out.push(m);
+            go(g, m, b, err, depth + 1, out);
+            return;
+        }
+        turning_points(&v, err, |x| out.push(a + (b - a) * x));
+    }
+    go(g, t0, t1, err, 0, out);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn poly_turning(f: impl Fn(f64) -> f64, n: usize) -> Params {
+        let v: Vec<f64> = nodes(n).iter().map(|&x| f(x)).collect();
+        let mut out = Params::new();
+        turning_points(&v, 1e-14, |x| out.push(x));
+        out.sort_unstable_by(f64::total_cmp);
+        out
+    }
+
+    #[test]
+    fn finds_crossings_touches_and_coincidence_in_one_pass() {
+        // (x - 0.2)(x - 0.6)^2 crosses at 0.2 and touches at 0.6.
+        let f = |x: f64| (x - 0.2) * (x - 0.6) * (x - 0.6);
+        let t = poly_turning(f, 3);
+        assert_eq!(t.len(), 2);
+        let z = zeros(f, 0.0, 1.0, &t, 1e-9);
+        let z = z.points();
+        assert_eq!(z.len(), 2);
+        assert!((z[0].t - 0.2).abs() < 1e-14 && z[0].before == -1 && z[0].after == 1);
+        assert!((z[1].t - 0.6).abs() < 1e-7 && z[1].before == 1 && z[1].after == 1);
+
+        assert_eq!(zeros(|x| 1e-10 * x, 0.0, 1.0, &Params::new(), 1e-9), Zeros::Everywhere);
+    }
+
+    #[test]
+    fn a_shallow_dip_below_tolerance_is_one_touch_not_two_crossings() {
+        let f = |x: f64| (x - 0.5) * (x - 0.5) - 1e-10;
+        let z = zeros(f, 0.0, 1.0, &poly_turning(f, 2), 1e-9);
+        assert_eq!(z.points().len(), 1);
+        assert!(!z.points()[0].crosses());
+    }
+
+    #[test]
+    fn degree_eight_roots_are_all_found() {
+        let r = [0.05, 0.06, 0.21, 0.5, 0.51, 0.77, 0.93, 0.99];
+        let f = |x: f64| r.iter().map(|k| x - k).product::<f64>() * 1e6;
+        let z = zeros(f, 0.0, 1.0, &poly_turning(f, 8), 1e-12);
+        let z = z.points();
+        assert_eq!(z.len(), 8);
+        for (z, r) in z.iter().zip(r) {
+            assert!((z.t - r).abs() < 1e-6, "{} {}", z.t, r);
+        }
+    }
+
+    #[test]
+    fn turning_points_of_a_general_function() {
+        let g = |t: f64| libm::sin(5.0 * t);
+        let mut out = Params::new();
+        turning_points_of(&g, 0.0, 6.0, 1e-9, &mut out);
+        let z = zeros(g, 0.1, 6.0, &out, 1e-9);
+        assert_eq!(z.points().len(), 9);
+    }
+
+    #[test]
+    fn quadratic_keeps_small_roots() {
+        let r = quadratic(1.0, -1e8, 1.0);
+        assert!((r[0] - 1e-8).abs() < 1e-22);
+    }
+}

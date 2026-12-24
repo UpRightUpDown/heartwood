@@ -1,0 +1,3 @@
+//! Heartwood, a boundary representation solid modelling kernel.
+
+pub mod math;
