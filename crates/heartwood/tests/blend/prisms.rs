@@ -445,12 +445,22 @@ fn random_case(r: &mut Rng) -> Option<Case> {
         let i = c.before(j);
         let t = c.turn(j).abs();
         let (s, k) = sin_cos(0.5 * t);
+        let (s2, k2) = sin_cos(t);
         let side = match c.side[j] {
             None => 0.0,
             Some(Round(r)) => r * s / k,
             Some(Flat(a, b)) => a.max(b),
         };
-        side + (reach(c.top[i]) + reach(c.top[j])) / sin_cos(t).0
+        // A flat in an inner corner leaves two corners that are less sharp, and
+        // an edge without a blend between them. The strips of the rim run on
+        // until they meet that edge drawn on.
+        let least = match c.side[j] {
+            Some(Flat(a, b)) if c.turn(j) < 0.0 => {
+                heartwood::math::atan2(a.min(b) * s2, a.max(b) + a.min(b) * k2)
+            }
+            _ => t,
+        };
+        side + (reach(c.top[i]) + reach(c.top[j])) / sin_cos(least).0
     };
     for j in 0..n {
         use_of = use_of.max((end(j) + end((j + 1) % n)) / len(j));
