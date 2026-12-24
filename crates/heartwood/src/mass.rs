@@ -605,15 +605,16 @@ fn refine<const N: usize>(
 }
 
 /// Integrates over a whole edge in the direction of the fin. `peak` is a
-/// parameter where the integrand may have a narrow peak. `aim` is the target
-/// for the error and the size that it is relative to. Where the points of an
-/// edge are not known that well the target is as low as they allow. That size
-/// is infinite for targets far above the rounding of the points.
+/// parameter where the integrand may have a narrow peak, and how wide that is.
+/// `aim` is the target for the error and the size that it is relative to. Where
+/// the points of an edge are not known that well the target is as low as they
+/// allow. That size is infinite for targets far above the rounding of the
+/// points.
 pub(crate) fn integrate_edge<const N: usize>(
     f: &mut impl Integrand<N>,
     g: &EdgeGeom,
     fwd: bool,
-    peak: Option<f64>,
+    peak: Option<(f64, f64)>,
     scale: &[f64; N],
     (tol, size): (f64, f64),
     out: &mut [f64; N],
@@ -640,12 +641,24 @@ pub(crate) fn integrate_edge<const N: usize>(
             }
         }
     }
-    if let Some(t) = peak
-        && t > g.t0
-        && t < g.t1
-    {
-        let i = cuts.partition_point(|&c| c < t);
-        cuts.insert(i, t);
+    if let Some((t, wide)) = peak {
+        let mut cut = |t: f64| {
+            let inside = t > g.t0 && t < g.t1;
+            if inside {
+                let i = cuts.partition_point(|&c| c < t);
+                cuts.insert(i, t);
+            }
+            inside
+        };
+        cut(t);
+        // Pieces that grow away from the peak. Over a long piece the rule would
+        // step across a peak and never know.
+        for way in [-1.0, 1.0] {
+            let mut far = 4.0 * wide;
+            while far > 0.0 && cut(t + way * far) {
+                far *= 8.0;
+            }
+        }
     }
     cuts.push(g.t1);
     if !fwd {
