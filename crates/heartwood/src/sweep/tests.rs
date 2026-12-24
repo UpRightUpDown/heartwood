@@ -26,7 +26,7 @@ fn sound(b: &Body, counts: [usize; 3]) {
     }
     assert_eq!([b.face_count(), b.edge_count(), b.vertex_count()], counts, "faces, edges, corners");
     let size = b.bbox().diagonal();
-    let m = mesh::mesh(b, &mesh::MeshOptions { chord: 1e-3 * size, angle: 0.3 });
+    let m = mesh::mesh(b, &mesh::MeshOptions { chord: 1e-3 * size, angle: 0.3 }).unwrap();
     assert!(m.is_closed(), "the mesh is open");
     let bad = m.bad_faces.iter().map(|&f| format!("{:?}", b.face(f).surface));
     assert!(

@@ -56,6 +56,7 @@ impl From<MeshError> for Fail {
         let status = match e {
             MeshError::Options => HW_ERROR_ARGUMENT,
             MeshError::TooFine { .. } | MeshError::TooLarge(_) => HW_ERROR_TOO_LARGE,
+            MeshError::NotSolid => HW_ERROR_INVALID,
         };
         Fail::new(status, e)
     }

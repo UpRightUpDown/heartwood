@@ -48,14 +48,14 @@ fn foot(f: &Face, p: Point, most: f64, last: &mut Option<Vec2>) -> (f64, Vec3) {
 /// Meshes a body and checks everything that can be said about the mesh. The
 /// distance to the surface is looked up at about `samples` places.
 fn verified(b: &Body, chord: f64, samples: usize) -> Result<Mesh, String> {
-    let m = mesh_serial(b, &opt(chord));
+    let m = mesh_serial(b, &opt(chord)).map_err(|e| e.to_string())?;
     if !m.bad_faces.is_empty() {
         return Err(format!("bad faces {:?}", m.bad_faces));
     }
     if m.triangles.is_empty() || !m.is_closed() {
         return Err("not closed".into());
     }
-    if m != mesh(b, &opt(chord)) {
+    if m != mesh(b, &opt(chord)).unwrap() {
         return Err("threads change the result".into());
     }
     let mut rng = Rng::new(1);
@@ -130,7 +130,7 @@ fn parts_look_the_same_as_nurbs() {
         let free = to_nurbs(&exact).unwrap();
         for chord in [0.03, 0.004] {
             let m = verified(&free, chord, 1500).unwrap_or_else(|e| panic!("{name}, chord {chord}: {e}"));
-            let k = mesh(&exact, &opt(chord));
+            let k = mesh(&exact, &opt(chord)).unwrap();
             let (n, most) = (m.triangles.len(), k.triangles.len() * 3 / 2);
             assert!(n <= most, "{name}, chord {chord}: {n} triangles, not {most} at most");
             // Both meshes are within the chord height of the same surface.

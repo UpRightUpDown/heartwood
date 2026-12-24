@@ -1,16 +1,14 @@
 //! What the command line and the C interface have in common: file formats by
-//! name, meshes with a limit on their size, and several meshes in one file.
+//! name, and several meshes in one file.
 
 #![forbid(unsafe_code)]
 
-use heartwood::geom::curve::arc_step;
-use heartwood::geom::{Curve, Surface};
-use heartwood::mesh::{Mesh, MeshOptions, export};
-use heartwood::topo::{Body, EdgeGeom, FaceId};
-use std::collections::HashMap;
-use std::fmt;
+use heartwood::mesh::{Mesh, export};
+use heartwood::topo::{Body, FaceId};
 use std::io::{self, Write};
 use std::path::Path;
+
+pub use heartwood::mesh::{MOST_POINTS, MeshError, mesh, points};
 
 /// The file formats that Heartwood writes. It reads STEP only.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -54,142 +52,6 @@ pub fn reach_warning(body: &Body) -> Option<String> {
         "a body reaches {far:.1e} mm from the origin. Beyond {REACH:e} mm results can be wrong"
     );
     (far > REACH && !body.is_empty()).then_some(text)
-}
-
-/// The largest number of points that [`mesh`] agrees to make. Tolerances that
-/// are too small by a few zeros would otherwise use up all memory.
-pub const MOST_POINTS: f64 = if cfg!(target_pointer_width = "32") { 5e6 } else { 5e7 };
-
-/// Why a body was not meshed.
-#[derive(Clone, Copy, PartialEq, Debug)]
-pub enum MeshError {
-    /// A tolerance is zero, negative or not a number.
-    Options,
-    /// The kernel cannot split curves this finely. For this body the chord and
-    /// the angle have to be at least this large.
-    TooFine { chord: f64, angle: f64 },
-    /// The mesh would have about this many points, more than [`MOST_POINTS`].
-    TooLarge(f64),
-}
-
-impl fmt::Display for MeshError {
-    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
-        match self {
-            MeshError::Options => {
-                write!(f, "the chord and angle of a mesh must be positive numbers")
-            }
-            MeshError::TooFine { chord, angle } => write!(
-                f,
-                "the mesh is too fine for a body with curves this large; \
-                 the chord must be at least {chord:.1e} and the angle at least {angle:e}"
-            ),
-            MeshError::TooLarge(n) => write!(
-                f,
-                "the mesh would have about {:.0} million points; use a larger chord or angle",
-                n / 1e6
-            ),
-        }
-    }
-}
-impl std::error::Error for MeshError {}
-
-/// Triangulates a body, unless the options are wrong or ask for a mesh that is
-/// too large.
-pub fn mesh(body: &Body, opt: &MeshOptions) -> Result<Mesh, MeshError> {
-    check(body, opt)?;
-    Ok(heartwood::mesh::mesh(body, opt))
-}
-
-/// Whether [`mesh`] would accept these options.
-pub fn check(body: &Body, opt: &MeshOptions) -> Result<(), MeshError> {
-    let edges = body.edges().map(|(_, e)| edge_radius(&e.geom));
-    let faces = body.faces().map(|(_, f)| match &f.surface {
-        Surface::Cylinder { r, .. } | Surface::Sphere { r, .. } => *r,
-        Surface::Torus { major, minor, .. } => major + minor,
-        Surface::Cone { f: axis, .. } => {
-            let ends = f.fins().flat_map(|x| {
-                let g = &body.edge(x.edge).geom;
-                [g.start(), g.mid(), g.end()]
-            });
-            ends.map(|p| (p - axis.o).reject(axis.z).norm()).fold(0.0, f64::max)
-        }
-        _ => 0.0,
-    });
-    allow(opt, edges.chain(faces).fold(0.0, f64::max), || points(body, opt))
-}
-
-/// Whether an edge can be drawn with these options.
-pub fn check_edge(g: &EdgeGeom, opt: &MeshOptions) -> Result<(), MeshError> {
-    allow(opt, edge_radius(g), || edge_points(g, opt))
-}
-
-/// The radius of a circle, and 0 for other curves, which the kernel splits as
-/// finely as it has to.
-fn edge_radius(g: &EdgeGeom) -> f64 {
-    if let Curve::Circle { r, .. } = g.curve { r } else { 0.0 }
-}
-
-/// The kernel makes no steps smaller than this around a circle. When the chord
-/// asks for more, it keeps adding points that cannot help, for minutes.
-const LEAST_ANGLE: f64 = 1e-4;
-
-fn allow(opt: &MeshOptions, radius: f64, points: impl FnOnce() -> f64) -> Result<(), MeshError> {
-    if !(opt.chord > 0.0 && opt.chord.is_finite() && opt.angle > 0.0 && opt.angle.is_finite()) {
-        return Err(MeshError::Options);
-    }
-    // The height of such a step, where the mesher leaves less than half of the
-    // chord for one direction.
-    let least = radius * LEAST_ANGLE * LEAST_ANGLE / 8.0 / 0.48;
-    if opt.chord < least || opt.angle < LEAST_ANGLE {
-        return Err(MeshError::TooFine { chord: least, angle: LEAST_ANGLE });
-    }
-    let n = points();
-    // Not a number is too large as well.
-    if n <= MOST_POINTS { Ok(()) } else { Err(MeshError::TooLarge(n)) }
-}
-
-/// About how many points a mesh will have, usually a little too many.
-pub fn points(body: &Body, opt: &MeshOptions) -> f64 {
-    let edges: HashMap<_, f64> =
-        body.edges().map(|(id, e)| (id, edge_points(&e.geom, opt))).collect();
-    // The mesher leaves half of the chord for the second direction.
-    let step = |r: f64| arc_step(r, 0.5 * opt.chord, opt.angle);
-    let inner = |(_, f): (FaceId, &heartwood::topo::Face)| {
-        let full = match &f.surface {
-            Surface::Sphere { r, .. } => 13.0 / (step(*r) * step(*r)),
-            Surface::Torus { major, minor, .. } => 40.0 / (step(major + minor) * step(*minor)),
-            _ => return 0.0,
-        };
-        if f.loops.is_empty() {
-            return full;
-        }
-        let rim: f64 = f.fins().map(|x| edges[&x.edge]).sum();
-        full.min(rim * rim / 8.0)
-    };
-    edges.values().sum::<f64>() + body.faces().map(inner).sum::<f64>()
-}
-
-/// About how many points an edge needs to stay within the tolerances.
-pub fn edge_points(g: &EdgeGeom, opt: &MeshOptions) -> f64 {
-    let chord = 0.5 * opt.chord;
-    match &g.curve {
-        Curve::Line { .. } => 2.0,
-        Curve::Circle { r, .. } => 2.0 + (g.t1 - g.t0) / arc_step(*r, chord, opt.angle),
-        c => {
-            // `n` even pieces of a curve with length `l` that turns by `a` are
-            // off by `l a / 8 n^2`. Halving the pieces wastes up to half.
-            const PIECES: usize = 16;
-            let at = |i: usize| c.d1(g.t0 + (g.t1 - g.t0) * i as f64 / PIECES as f64);
-            let (mut l, mut a, mut last) = (0.0, 0.0, at(0));
-            for i in 1..=PIECES {
-                let next = at(i);
-                l += last.0.dist(next.0);
-                a += last.1.angle(next.1);
-                last = next;
-            }
-            2.0 + 2.0 * (l * a / (8.0 * chord)).sqrt().max(a / opt.angle)
-        }
-    }
 }
 
 /// Several meshes as one. The faces get new numbers where two meshes would use
@@ -241,53 +103,10 @@ struct Readme;
 #[cfg(test)]
 mod tests {
     use super::*;
-    use heartwood::boolean::subtract;
     use heartwood::math::Frame;
+    use heartwood::mesh::MeshOptions;
     use heartwood::math::vec::vec3;
-    use heartwood::primitives::{block, cylinder, sphere, torus};
-
-    #[test]
-    fn the_estimate_is_close_to_the_real_number_of_points() {
-        let w = Frame::WORLD;
-        let ball = sphere(&w.at(vec3(5.0, 5.0, 9.0)), 4.0);
-        let cross = cylinder(&Frame::from_z(vec3(-9.0, 1.0, 5.0), vec3(1.0, 0.3, 0.1)), 2.0, 40.0);
-        let bodies = [
-            sphere(&w, 10.0),
-            torus(&w, 10.0, 2.0),
-            cylinder(&w, 5.0, 9.0),
-            subtract(&block(&w, vec3(10.0, 10.0, 10.0)), &ball).unwrap(),
-            subtract(&cylinder(&w, 6.0, 12.0), &cross).unwrap(),
-        ];
-        for b in &bodies {
-            for chord in [0.1, 0.01, 0.001] {
-                let opt = MeshOptions { chord, angle: 0.5 };
-                let (guess, real) =
-                    (points(b, &opt), mesh(b, &opt).unwrap().positions.len() as f64);
-                let k = guess / real;
-                assert!((0.5..6.0).contains(&k), "{guess} for {real} at {chord}");
-            }
-        }
-    }
-
-    #[test]
-    fn hopeless_tolerances_are_refused() {
-        let b = sphere(&Frame::WORLD, 10.0);
-        let go = |chord, angle| mesh(&b, &MeshOptions { chord, angle });
-        assert!(matches!(go(1e-7, 0.5), Err(MeshError::TooLarge(_))));
-        assert!(matches!(go(1e-9, 0.5), Err(MeshError::TooFine { .. })));
-        assert!(matches!(go(0.1, 1e-5), Err(MeshError::TooFine { .. })));
-        // The finest mesh that is allowed takes no more than a moment.
-        let half = subtract(
-            &cylinder(&Frame::WORLD, 1.0, 1.0),
-            &block(&Frame::WORLD, vec3(2.0, 2.0, 2.0)),
-        );
-        let finest = MeshOptions { chord: 2.7e-9, angle: 0.5 };
-        assert!(mesh(&half.unwrap(), &finest).unwrap().is_closed());
-        for bad in [0.0, -1.0, f64::NAN, f64::INFINITY] {
-            assert_eq!(go(bad, 0.5), Err(MeshError::Options));
-            assert_eq!(go(0.1, bad), Err(MeshError::Options));
-        }
-    }
+    use heartwood::primitives::{block, cylinder};
 
     #[test]
     fn joined_meshes_keep_their_volume_and_their_faces_apart() {

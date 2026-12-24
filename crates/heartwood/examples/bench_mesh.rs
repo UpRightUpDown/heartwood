@@ -100,13 +100,13 @@ fn main() {
         if !pick.is_empty() && !pick.iter().any(|p| name.contains(p.as_str())) {
             continue;
         }
-        let m = mesh(body, &opt(*chord));
+        let m = mesh(body, &opt(*chord)).unwrap();
         assert!(m.is_closed() && m.bad_faces.is_empty(), "{name}");
         let o = opt(*chord);
         let mut kept = Mesh::default();
         let times = [
             time(|| drop(black_box(mesh_serial(body, &o)))),
-            time(|| mesh_into(body, &o, black_box(&mut kept))),
+            time(|| mesh_into(body, &o, black_box(&mut kept)).unwrap()),
             time(|| drop(black_box(mesh(body, &o)))),
         ];
         print!("{name:<22}{:>10}", m.triangles.len());

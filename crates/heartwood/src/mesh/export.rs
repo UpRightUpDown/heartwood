@@ -221,7 +221,7 @@ mod tests {
 
     #[test]
     fn files_hold_every_triangle_and_point() {
-        let m = mesh(&cone(&Frame::WORLD, 3.0, 0.0, 4.0), &MeshOptions::default());
+        let m = mesh(&cone(&Frame::WORLD, 3.0, 0.0, 4.0), &MeshOptions::default()).unwrap();
         let (nt, np) = (m.triangles.len(), m.positions.len());
         let b = file(|w| stl(&m, w));
         assert_eq!((b.len(), u32_at(&b, 80)), (84 + 50 * nt, nt));
@@ -253,7 +253,7 @@ mod tests {
             block(&Frame::WORLD, vec3(1.0, 2.0, 3.0)),
             cone(&Frame::WORLD, 1.0, 0.5, 2.0),
         ];
-        let m = bodies.map(|b| mesh(&b, &o));
+        let m = bodies.map(|b| mesh(&b, &o).unwrap());
         let b = file(|w| glb(&m, w));
         assert_eq!(
             (&b[..4], u32_at(&b, 4), u32_at(&b, 8)),

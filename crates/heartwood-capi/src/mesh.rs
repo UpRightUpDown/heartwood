@@ -86,7 +86,7 @@ pub extern "C" fn hw_mesh_face(
 ) -> HwStatus {
     make(out, || {
         let one = alone(&*body.get("the body")?, face)?;
-        let mut mesh = heartwood_io::mesh(&one, &options(opt)?)?;
+        let mut mesh = heartwood::mesh::mesh_open(&one, &options(opt)?)?;
         mesh.face_of_triangle.fill(FaceId(face));
         mesh.bad_faces.fill(FaceId(face));
         Ok(MeshObject::new(mesh))
@@ -106,8 +106,7 @@ pub extern "C" fn hw_edge_line(
         let body = body.get("the body")?;
         let opt = options(opt)?;
         let g = &edge_of(&body, edge)?.geom;
-        heartwood_io::check_edge(g, &opt)?;
-        let line = heartwood::mesh::edge_line(g, &opt);
+        let line = heartwood::mesh::edge_line(g, &opt)?;
         // SAFETY: the header asks for `capacity` entries.
         unsafe { points.fill(capacity, count, line.into_iter().map(Into::into)) }
     })

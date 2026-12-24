@@ -80,10 +80,10 @@ fn free_form(r: &mut Report) {
 
 fn meshes(r: &mut Report) {
     let opt = MeshOptions { chord: 0.01, angle: 0.5 };
-    r.other("C15/plate32", || drilled(32), |b| mesh(&b, &opt), |m| {
+    r.other("C15/plate32", || drilled(32), |b| mesh(&b, &opt).unwrap(), |m| {
         json!({"triangles": m.triangles.len(), "volume": m.volume(), "bad_faces": m.bad_faces.len()})
     });
-    r.other("C15/slab", || slab(1, Vec3::ZERO), |b| mesh(&b, &opt), |m| {
+    r.other("C15/slab", || slab(1, Vec3::ZERO), |b| mesh(&b, &opt).unwrap(), |m| {
         json!({"triangles": m.triangles.len(), "volume": m.volume(), "bad_faces": m.bad_faces.len()})
     });
 }

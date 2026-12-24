@@ -75,18 +75,18 @@ fn main() {
                 chord,
                 ..Default::default()
             };
-            let (m, mut kept) = (mesh(free, &o), Mesh::default());
+            let (m, mut kept) = (mesh(free, &o).unwrap(), Mesh::default());
             if !m.is_closed() || !m.bad_faces.is_empty() {
                 println!("{name}: closed {}, bad {:?}", m.is_closed(), m.bad_faces);
             }
             let n = m.triangles.len();
-            let one = time(|| mesh_into(free, &o, black_box(&mut kept)));
+            let one = time(|| mesh_into(free, &o, black_box(&mut kept)).unwrap());
             let all = time(|| drop(black_box(mesh(free, &o))));
             let off = worst(free, &m, 4000) / chord;
             let (count, ratio, before) = match exact {
                 Some(b) => {
-                    let k = mesh(b, &o).triangles.len();
-                    let t = time(|| mesh_into(b, &o, black_box(&mut kept)));
+                    let k = mesh(b, &o).unwrap().triangles.len();
+                    let t = time(|| mesh_into(b, &o, black_box(&mut kept)).unwrap());
                     (k.to_string(), format!("{:.2}", n as f64 / k as f64), format!("{t:.1}"))
                 }
                 None => ("-".into(), "-".into(), "-".into()),

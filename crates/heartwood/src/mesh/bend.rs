@@ -700,7 +700,6 @@ pub fn shape(s: &Free) -> Shape {
 
 /// The area of a surface as measured by the size of its second fundamental
 /// form, about. A mesh needs triangles in proportion to that.
-#[cfg(feature = "parallel")]
 pub fn bulk(s: &Free) -> f64 {
     let ((u0, u1), (v0, v1)) = s.surface().domain();
     let sum: f64 = [(0.21, 0.21), (0.79, 0.21), (0.21, 0.79), (0.79, 0.79)]

@@ -10,6 +10,7 @@ mod cut;
 pub mod export;
 mod face;
 mod free;
+mod limit;
 mod over;
 mod refine;
 mod rows;
@@ -21,6 +22,7 @@ use crate::math::{Point, Vec3, sin_cos};
 use crate::topo::{Body, EdgeGeom, EdgeId, Face, FaceId};
 use bend::{Shape, shape};
 use face::{Part, Shared, Work, mesh_face};
+pub use limit::{MOST_POINTS, MeshError, points};
 use std::f64::consts::FRAC_PI_2;
 use steps::{Reach, Steps};
 
@@ -86,31 +88,43 @@ const SPLIT: usize = 6000;
 /// A face can fail when its polygons cross, which happens where two edges run
 /// closer together than the chord tolerance. The edges of such faces are then
 /// sampled more finely, a few times over, before the face is reported.
-pub fn mesh(body: &Body, opt: &MeshOptions) -> Mesh {
+///
+/// Options that ask for more points than fit into memory are refused, and so is a
+/// body with a face missing.
+pub fn mesh(body: &Body, opt: &MeshOptions) -> Result<Mesh, MeshError> {
+    solid(body)?;
+    mesh_open(body, opt)
+}
+
+/// Same as [`mesh`], for faces that need not close up. The mesh ends where they do.
+pub fn mesh_open(body: &Body, opt: &MeshOptions) -> Result<Mesh, MeshError> {
     let mut out = Mesh::default();
-    run(body, opt, cfg!(feature = "parallel"), &mut out);
-    out
+    run(body, opt, cfg!(feature = "parallel"), &mut out)?;
+    Ok(out)
 }
 
 /// Same as [`mesh`], on the calling thread only.
-pub fn mesh_serial(body: &Body, opt: &MeshOptions) -> Mesh {
+pub fn mesh_serial(body: &Body, opt: &MeshOptions) -> Result<Mesh, MeshError> {
     let mut out = Mesh::default();
-    run(body, opt, false, &mut out);
-    out
+    mesh_into(body, opt, &mut out)?;
+    Ok(out)
 }
 
 /// Same as [`mesh_serial`], in the memory of an earlier mesh. Touching fresh
 /// memory takes a good part of the time for a large mesh, so this pays when a
-/// body is meshed again after every change.
-pub fn mesh_into(body: &Body, opt: &MeshOptions, out: &mut Mesh) {
-    run(body, opt, false, out);
+/// body is meshed again after every change. After an error the old mesh is still
+/// there.
+pub fn mesh_into(body: &Body, opt: &MeshOptions, out: &mut Mesh) -> Result<(), MeshError> {
+    solid(body)?;
+    run(body, opt, false, out)
 }
 
-fn run(body: &Body, opt: &MeshOptions, parallel: bool, out: &mut Mesh) {
-    assert!(
-        opt.chord > 0.0 && opt.angle > 0.0,
-        "mesh tolerances must be positive"
-    );
+fn solid(body: &Body) -> Result<(), MeshError> {
+    if body.is_closed() { Ok(()) } else { Err(MeshError::NotSolid) }
+}
+
+fn run(body: &Body, opt: &MeshOptions, parallel: bool, out: &mut Mesh) -> Result<(), MeshError> {
+    limit::check(body, opt)?;
     let mut finer: Vec<u8> = Vec::new();
     attempt(body, opt, &finer, parallel, out);
     for _ in 0..4 {
@@ -130,6 +144,7 @@ fn run(body: &Body, opt: &MeshOptions, parallel: bool, out: &mut Mesh) {
         }
         *out = next;
     }
+    Ok(())
 }
 
 #[cfg_attr(not(feature = "parallel"), allow(unused_labels))]
@@ -340,7 +355,8 @@ fn inner_total(body: &Body, shapes: &[Shape], chord: f64, angle: f64) -> usize {
 
 /// Points along an edge, close enough together to draw it. The first and the
 /// last are its ends, and are the same for an edge that closes on itself.
-pub fn edge_line(g: &EdgeGeom, opt: &MeshOptions) -> Vec<Point> {
+pub fn edge_line(g: &EdgeGeom, opt: &MeshOptions) -> Result<Vec<Point>, MeshError> {
+    limit::check_edge(g, opt)?;
     let reach = Reach { chord: opt.chord, angle: opt.angle, least: 0.0 };
     let ring = g.start().dist(g.end()) <= crate::TOL;
     let mut out = Vec::new();
@@ -349,7 +365,7 @@ pub fn edge_line(g: &EdgeGeom, opt: &MeshOptions) -> Vec<Point> {
     }
     Steps::default().walk(&g.curve, [g.t0, g.t1], reach, ring, |p| out.push(p));
     out.push(g.end());
-    out
+    Ok(out)
 }
 
 /// Cosines and sines of evenly spaced angles. Bodies repeat the same circles,

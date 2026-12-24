@@ -1,8 +1,7 @@
 # heartwood-io
 
 What the command line and the C interface of Heartwood have in common: file
-formats by name, meshes with a limit on their size, and several meshes in one
-file.
+formats by name, and several meshes in one file.
 
 ```rust
 use heartwood::{math::Frame, mesh::MeshOptions, primitives};

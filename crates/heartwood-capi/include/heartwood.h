@@ -94,7 +94,7 @@ typedef int32_t HwStatus;
 #define HW_ERROR_PROFILE 5
 /* The extrusion, turn or pipe was refused. */
 #define HW_ERROR_SWEEP 6
-/* hw_check or hw_audit found a fault. */
+/* hw_check or hw_audit found a fault, or a body is not closed. */
 #define HW_ERROR_INVALID 7
 /* The text is not a STEP file. */
 #define HW_ERROR_STEP 8

@@ -24,11 +24,12 @@ fn tilted() -> Frame {
 /// Everything that must hold for the mesh of any face or body. Returns the
 /// mesh and the number of edges on its open boundary.
 fn verified(b: &Body, chord: f64) -> (Mesh, usize) {
-    let m = mesh_serial(b, &opt(chord));
+    let mut m = Mesh::default();
+    run(b, &opt(chord), false, &mut m).unwrap();
     assert_eq!(m.bad_faces, vec![], "bad faces");
-    assert_eq!(m, mesh(b, &opt(chord)), "threads change the result");
-    let mut again = mesh_serial(&torus(&Frame::WORLD, 3.0, 1.0), &opt(0.1));
-    mesh_into(b, &opt(chord), &mut again);
+    assert_eq!(m, mesh_open(b, &opt(chord)).unwrap(), "threads change the result");
+    let mut again = mesh_serial(&torus(&Frame::WORLD, 3.0, 1.0), &opt(0.1)).unwrap();
+    run(b, &opt(chord), false, &mut again).unwrap();
     assert_eq!(m, again, "old contents change the result");
     assert_eq!(m.triangles.len(), m.face_of_triangle.len());
     assert_eq!(m.triangles.len(), m.triangle_normals.len());
@@ -211,7 +212,7 @@ fn a_plate_with_many_round_holes() {
     let (b, v) = plate(5, 3.0);
     solid(&b, v, 0.05);
     let (b, v) = plate(32, 2.5);
-    let m = mesh(&b, &opt(0.05));
+    let m = mesh(&b, &opt(0.05)).unwrap();
     assert!(m.bad_faces.is_empty() && m.is_closed());
     assert!((m.volume() - v).abs() < 0.02 * v);
 }
@@ -684,7 +685,7 @@ fn a_ball_with_flats_and_a_drilled_cone() {
         true,
         [vec![fin(base, false)]],
     ));
-    let fine = mesh(&b, &opt(0.0002)).volume();
+    let fine = mesh(&b, &opt(0.0002)).unwrap().volume();
     solid(&b, fine, 0.03);
 }
 
@@ -755,7 +756,7 @@ fn a_face_that_crosses_itself_is_reported_and_the_mesh_stays_closed() {
         false,
         [vec![fin(lo, false)], vec![fin(hi, true)]],
     ));
-    let m = mesh(&b, &opt(0.01));
+    let m = mesh(&b, &opt(0.01)).unwrap();
     assert_eq!(m.bad_faces.len(), 2);
     assert!(m.is_closed());
     assert!((m.volume() - (16.0 - PI)).abs() < 0.1);
@@ -764,9 +765,57 @@ fn a_face_that_crosses_itself_is_reported_and_the_mesh_stays_closed() {
 #[test]
 fn edges_and_vertices_without_faces_are_left_out() {
     let mut b = sphere(&Frame::WORLD, 1.0);
-    let n = mesh(&b, &opt(0.01)).positions.len();
+    let n = mesh(&b, &opt(0.01)).unwrap().positions.len();
     let (p, q) = (b.add_vertex(Point::X * 5.0), b.add_vertex(Point::Y * 5.0));
     b.add_line(p, q);
-    assert_eq!(mesh(&b, &opt(0.01)).positions.len(), n);
-    assert_eq!(mesh(&Body::new(), &opt(0.01)), Mesh::default());
+    assert_eq!(mesh(&b, &opt(0.01)).unwrap().positions.len(), n);
+    assert_eq!(mesh(&Body::new(), &opt(0.01)), Ok(Mesh::default()));
+}
+
+#[test]
+fn hopeless_options_and_open_bodies_are_refused() {
+    let go = |b: &Body, chord, angle| mesh(b, &MeshOptions { chord, angle });
+    let rod = cylinder(&Frame::WORLD, 1.0, 1.0);
+    for bad in [0.0, -1.0, f64::NAN, f64::INFINITY] {
+        assert_eq!(go(&rod, bad, 0.5), Err(MeshError::Options));
+        assert_eq!(go(&rod, 0.1, bad), Err(MeshError::Options));
+    }
+    assert!(matches!(go(&rod, 1e-10, 0.5), Err(MeshError::TooFine { .. })));
+    assert!(matches!(go(&rod, 0.1, 1e-6), Err(MeshError::TooFine { .. })));
+    // The points inside of free-form faces count too.
+    let ball = crate::convert::to_nurbs(&sphere(&Frame::WORLD, 1.0)).unwrap();
+    for b in [sphere(&Frame::WORLD, 1.0), ball] {
+        assert!(matches!(go(&b, 1e-8, 0.5), Err(MeshError::TooLarge(_))));
+    }
+    // The finest mesh there is of a rod with a hole across it takes a moment.
+    let hole = cylinder(&Frame::from_z(vec3(-2.0, 0.0, 0.5), Vec3::X), 0.3, 4.0);
+    let cut = crate::boolean::subtract(&rod, &hole).unwrap();
+    assert!(go(&cut, 2.7e-9, 0.5).unwrap().is_closed());
+    let mut open = rod.clone();
+    open.remove_face(FaceId(1));
+    assert_eq!(go(&open, 0.1, 0.5), Err(MeshError::NotSolid));
+    assert!(!mesh_open(&open, &opt(0.1)).unwrap().is_closed());
+}
+
+#[test]
+fn the_estimate_is_close_to_the_real_number_of_points() {
+    let w = Frame::WORLD;
+    let ball = sphere(&w.at(vec3(5.0, 5.0, 9.0)), 4.0);
+    let cross = cylinder(&Frame::from_z(vec3(-9.0, 1.0, 5.0), vec3(1.0, 0.3, 0.1)), 2.0, 40.0);
+    let cube = block(&w, vec3(10.0, 10.0, 10.0));
+    let bodies = [
+        sphere(&w, 10.0),
+        torus(&w, 10.0, 2.0),
+        cylinder(&w, 5.0, 9.0),
+        crate::boolean::subtract(&cube, &ball).unwrap(),
+        crate::boolean::subtract(&cylinder(&w, 6.0, 12.0), &cross).unwrap(),
+        crate::convert::to_nurbs(&sphere(&w, 10.0)).unwrap(),
+    ];
+    for (i, b) in bodies.iter().enumerate() {
+        for chord in [0.1, 0.01, 0.001] {
+            let o = MeshOptions { chord, angle: 0.5 };
+            let (guess, real) = (points(b, &o), mesh(b, &o).unwrap().positions.len() as f64);
+            assert!((0.5..6.0).contains(&(guess / real)), "body {i}: {guess} for {real} at {chord}");
+        }
+    }
 }
