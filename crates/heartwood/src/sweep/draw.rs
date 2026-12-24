@@ -1,9 +1,11 @@
 //! Drawing profiles.
 
 use super::profile::{EXACT, Profile, ProfileError, Segment, SegmentId, Shape, dist, perp};
+use super::spline;
 use crate::TOL;
-use crate::math::vec::vec2;
-use crate::math::{Frame, Vec2, atan2, sin_cos};
+use crate::geom::nurbs::{NurbsCurve, NurbsError, Spacing};
+use crate::math::vec::{vec2, vec3};
+use crate::math::{Frame, Point, Vec2, atan2, sin_cos};
 use std::f64::consts::TAU;
 
 /// Which way around an arc goes, seen against the z axis of the frame.
@@ -46,6 +48,9 @@ pub struct Draw {
     segs: Vec<Segment>,
     /// First segment of each wire.
     starts: Vec<u32>,
+    /// Segments of the last wire as they were drawn. A free-form curve with
+    /// corners is one of them.
+    drawn: u32,
     /// First and current point of the wire that is being drawn.
     pen: Option<(Vec2, Vec2)>,
     error: Option<ProfileError>,
@@ -53,7 +58,7 @@ pub struct Draw {
 
 impl Draw {
     pub(super) fn new(frame: Frame) -> Draw {
-        Draw { frame, segs: Vec::new(), starts: Vec::new(), pen: None, error: None }
+        Draw { frame, segs: Vec::new(), starts: Vec::new(), drawn: 0, pen: None, error: None }
     }
 
     /// Checks the drawing and makes a profile of it.
@@ -67,13 +72,14 @@ impl Draw {
         Profile::from_wires(self.frame, &self.segs, &self.starts)
     }
 
+    #[cfg(test)]
+    pub(super) fn segments(&self) -> &[Segment] {
+        &self.segs
+    }
+
     /// The number of the segment that is drawn next.
     fn id(&self) -> SegmentId {
-        let from = self.starts.last().copied().unwrap_or(0);
-        SegmentId {
-            wire: (self.starts.len() as u32).saturating_sub(1),
-            segment: self.segs.len() as u32 - from,
-        }
+        SegmentId { wire: (self.starts.len() as u32).saturating_sub(1), segment: self.drawn }
     }
 
     fn fail(&mut self, e: ProfileError) -> &mut Self {
@@ -87,9 +93,14 @@ impl Draw {
             return self.fail(ProfileError::Open(self.starts.len() as u32 - 1));
         }
         let p = p.into();
-        self.starts.push(self.segs.len() as u32);
+        self.start_wire();
         self.pen = Some((p, p));
         self
+    }
+
+    fn start_wire(&mut self) {
+        self.starts.push(self.segs.len() as u32);
+        self.drawn = 0;
     }
 
     /// Adds what `make` returns for the current point and segment number.
@@ -97,15 +108,24 @@ impl Draw {
         &mut self,
         make: impl FnOnce(&Draw, Vec2, SegmentId) -> Result<Segment, ProfileError>,
     ) -> &mut Self {
+        self.add_all(|draw, at, id| Ok([make(draw, at, id)?]))
+    }
+
+    /// Adds the parts of one drawn segment.
+    fn add_all<S: IntoIterator<Item = Segment>>(
+        &mut self,
+        make: impl FnOnce(&Draw, Vec2, SegmentId) -> Result<S, ProfileError>,
+    ) -> &mut Self {
         if self.error.is_some() {
             return self;
         }
         let id = self.id();
         let Some((start, at)) = self.pen else { return self.fail(ProfileError::NoStart(id)) };
         match make(self, at, id) {
-            Ok(s) => {
-                self.pen = Some((start, s.b));
-                self.segs.push(s);
+            Ok(parts) => {
+                self.segs.extend(parts);
+                self.pen = Some((start, self.segs.last().map_or(at, |s| s.b)));
+                self.drawn += 1;
                 self
             }
             Err(e) => self.fail(e),
@@ -189,6 +209,78 @@ impl Draw {
         })
     }
 
+    /// Adds a smooth curve through the points, starting at the current one. It is
+    /// a cubic spline that runs evenly by the distance between the points.
+    pub fn spline_to<P: Into<Vec2> + Copy>(&mut self, points: &[P]) -> &mut Self {
+        self.spline_with_directions(points, None, None)
+    }
+
+    /// Adds a smooth curve through the points that leaves the current one in the
+    /// direction `start` and arrives at the last one in the direction `end`. The
+    /// lengths of the directions do not matter.
+    pub fn spline_with_directions<P: Into<Vec2> + Copy>(
+        &mut self,
+        points: &[P],
+        start: Option<Vec2>,
+        end: Option<Vec2>,
+    ) -> &mut Self {
+        self.free_form(|at| {
+            let mut all = vec![up(at)];
+            all.extend(points.iter().map(|&p| up(p.into())));
+            NurbsCurve::interpolate(&all, 3, Spacing::Chord, (start.map(up), end.map(up)))
+        })
+    }
+
+    /// Adds the Bézier curve that starts at the current point and has the given
+    /// control points after it. The last one is its end.
+    pub fn bezier_to<P: Into<Vec2> + Copy>(&mut self, points: &[P]) -> &mut Self {
+        self.free_form(|at| {
+            let mut all = vec![up(at)];
+            all.extend(points.iter().map(|&p| up(p.into())));
+            let m = points.len();
+            let knots = [vec![0.0; m + 1], vec![1.0; m + 1]].concat();
+            NurbsCurve::new(m, knots, all, None)
+        })
+    }
+
+    /// Adds a NURBS curve in the coordinates of the drawing, with `z = 0`. It
+    /// must start at the current point.
+    pub fn curve_to(&mut self, c: &NurbsCurve) -> &mut Self {
+        self.add_all(|_, at, id| {
+            let (a, b) = (c.eval(c.domain().0), c.eval(c.domain().1));
+            let flat = |h: &[f64; 4]| (h[2] / h[3]).abs() <= EXACT;
+            if !c.control_points().iter().all(flat) || dist(spline::flat(a), at) > TOL {
+                return Err(ProfileError::Misplaced(id));
+            }
+            let c = spline::with_ends(&spline::mapped_flat(c, |p| p), at, spline::flat(b));
+            spline::segments(&c, id).ok_or(ProfileError::Cusp(id))
+        })
+    }
+
+    fn free_form(
+        &mut self,
+        make: impl FnOnce(Vec2) -> Result<NurbsCurve, NurbsError>,
+    ) -> &mut Self {
+        self.add_all(|_, at, id| {
+            let c = make(at).map_err(|e| ProfileError::BadCurve(id, e))?;
+            // Interpolation only comes to within rounding of the points.
+            let c = spline::with_ends(&c, at, spline::flat(c.eval(c.domain().1)));
+            spline::segments(&c, id).ok_or(ProfileError::Cusp(id))
+        })
+    }
+
+    /// A smooth closed curve through the points.
+    pub fn closed_spline<P: Into<Vec2> + Copy>(&mut self, points: &[P]) -> &mut Self {
+        let Some(&first) = points.first() else {
+            return self.fail(ProfileError::Empty);
+        };
+        let mut all: Vec<Vec2> = points.iter().map(|&p| p.into()).collect();
+        if all.len() > 1 && all[0] == all[all.len() - 1] {
+            all.pop();
+        }
+        self.move_to(first).free_form(|_| spline::through_closed(&all)).close()
+    }
+
     /// Ends the wire, with a line back to where it started unless it is there
     /// already.
     pub fn close(&mut self) -> &mut Self {
@@ -207,14 +299,7 @@ impl Draw {
             // Make the last end the very same point as the first.
             let last = self.segs.last_mut().unwrap();
             let id = last.id;
-            let moved = match last.shape {
-                Shape::Line => Some(Segment::line(last.a, start, id)),
-                Shape::Arc { c, sweep, .. } => Segment::arc(last.a, start, c, sweep > 0.0, id),
-                Shape::Ellipse { .. } => {
-                    (dist(at, start) <= EXACT).then_some(Segment { b: start, ..*last })
-                }
-            };
-            match moved {
+            match last.with_ends(last.a, start) {
                 Some(s) => *last = s,
                 None => return self.fail(ProfileError::BadArc(id)),
             }
@@ -225,7 +310,7 @@ impl Draw {
 
     /// Fails with a wire of its own that has a radius of the wrong size.
     fn bad_radius(&mut self) -> &mut Self {
-        self.starts.push(self.segs.len() as u32);
+        self.start_wire();
         self.fail(ProfileError::BadArc(self.id()))
     }
 
@@ -311,6 +396,10 @@ impl Draw {
             .arc_to(a, a - w, Turn::Left)
             .close()
     }
+}
+
+fn up(p: Vec2) -> Point {
+    vec3(p.x, p.y, 0.0)
 }
 
 fn ellipse(

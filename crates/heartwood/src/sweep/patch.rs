@@ -20,18 +20,23 @@ pub fn extrude_surface(s: &NurbsSurface, by: Vec3) -> Result<Body, SweepError> {
     let near = Surface::nurbs(s).map_err(SweepError::Surface)?;
     let free = near.free().expect("just made");
     if s.closed_u() || s.closed_v() || !free.poles().is_empty() {
-        return Err(SweepError::Unsupported(Unsupported::ClosedSurface, super::SegmentId { wire: 0, segment: 0 }));
+        return Err(SweepError::Unsupported(
+            Unsupported::ClosedSurface,
+            super::SegmentId { wire: 0, segment: 0 },
+        ));
     }
     let up = free.frame().z.dot(dir);
     if !free.faces_one_way(dir * up.signum()) {
         return Err(SweepError::Flat);
     }
-    let far = Surface::nurbs(&s.transformed(&Transform::translate(by))).map_err(SweepError::Surface)?;
+    let far =
+        Surface::nurbs(&s.transformed(&Transform::translate(by))).map_err(SweepError::Surface)?;
 
     // The border, once around the normal of the surface. Each side has its curve
     // and says whether it runs along it.
     let ((u0, u1), (v0, v1)) = s.domain();
-    let sides = [(s.iso_v(v0), true), (s.iso_u(u1), true), (s.iso_v(v1), false), (s.iso_u(u0), false)];
+    let sides =
+        [(s.iso_v(v0), true), (s.iso_u(u1), true), (s.iso_v(v1), false), (s.iso_u(u0), false)];
     // Which way round the loop goes, seen from outside.
     let sense = up < 0.0;
     let corners = [s.eval(u0, v0), s.eval(u1, v0), s.eval(u1, v1), s.eval(u0, v1)];

@@ -469,8 +469,14 @@ impl Rule {
         R.get_or_init(|| Rule::new(10))
     }
 
-    /// A rule with `n` points.
-    fn with(n: usize) -> &'static Rule {
+    /// The points and weights for the integral from 0 to 1.
+    pub(crate) fn unit(&self) -> impl Iterator<Item = (f64, f64)> + '_ {
+        self.x.iter().zip(&self.w).map(|(x, w)| (0.5 + 0.5 * x, 0.5 * w))
+    }
+
+    /// A rule with `n` points, from 4 to 63.
+    pub(crate) fn with(n: usize) -> &'static Rule {
+        assert!(n >= 4, "a rule needs four points");
         static R: [OnceLock<Rule>; 64] = [const { OnceLock::new() }; 64];
         R[n].get_or_init(|| Rule::new(n))
     }

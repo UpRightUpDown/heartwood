@@ -2,7 +2,7 @@
 
 use super::profile::EXACT;
 use crate::TOL;
-use crate::math::{Frame, Point, Vec3, atan2};
+use crate::math::{Frame, Point, Transform, Vec3, atan2};
 use std::f64::consts::TAU;
 use std::fmt;
 
@@ -131,6 +131,21 @@ impl Piece {
         }
     }
 
+    /// The frame that gets to `f` when it is taken along the piece from its start
+    /// to the point `p` on it.
+    pub fn back_to_start(&self, p: Point, f: &Frame) -> Frame {
+        let back = match &self.bend {
+            _ if p == self.a => return *f,
+            None => Transform::translate(self.a - p),
+            Some(b) => {
+                let (x, y) = (p - b.c, self.a - b.c);
+                let t = atan2(x.cross(y).dot(b.axis), x.dot(y));
+                Transform::rotate(b.c, b.axis, t)
+            }
+        };
+        Frame { o: back.point(f.o), x: back.dir(f.x), y: back.dir(f.y), z: back.dir(f.z) }
+    }
+
     /// The piece from one fraction of its length to another.
     pub fn part(&self, from: f64, to: f64) -> Piece {
         let Some(b) = &self.bend else {
@@ -206,6 +221,10 @@ impl Path {
             path.line_to(points[points.len() - 1]);
         }
         path
+    }
+
+    pub(super) fn start_point(&self) -> Point {
+        self.start
     }
 
     /// Where the path has got to.

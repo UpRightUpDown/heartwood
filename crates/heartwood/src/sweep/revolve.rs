@@ -1,8 +1,8 @@
 //! Profiles turned about an axis in their plane.
 
-use super::profile::{EXACT, Profile, Segment, Shape, Wire, perp};
+use super::profile::{EXACT, Profile, Segment, Shape, Wire, dist, perp};
 use super::section::{Cut, Rim, arc, fin, on_axis};
-use super::{SweepError, carrier, section};
+use super::{SweepError, carrier, section, spline};
 use crate::TOL;
 use crate::geom::Surface;
 use crate::math::vec::vec2;
@@ -76,18 +76,43 @@ fn settle(segs: &mut [Segment]) -> Result<(), SweepError> {
         if (a, b) == (s.a, s.b) {
             continue;
         }
-        *s = match s.shape {
-            Shape::Arc { c, sweep, .. } if !s.is_ring() => {
-                Segment::arc(a, b, c, sweep > 0.0, s.id).ok_or(SweepError::TooThin(s.id))?
-            }
-            _ => Segment { a, b, ..*s },
-        };
+        if s.is_ring() {
+            return Err(SweepError::TouchesAxis(s.id));
+        }
+        *s = s.with_ends(a, b).ok_or(SweepError::TooThin(s.id))?;
     }
-    Ok(())
+    match segs.iter().find(|s| !s.is_line() && !clear(s)) {
+        Some(s) => Err(SweepError::TouchesAxis(s.id)),
+        None => Ok(()),
+    }
+}
+
+/// Whether a segment touches the axis `x = 0` with its ends at most, and at an
+/// angle there. Then the control points of small enough pieces are farther than
+/// `TOL` from the axis, or within a wedge that starts at such an end.
+fn clear(s: &Segment) -> bool {
+    const SLOPE: f64 = 1e-3;
+    let off = |p: Vec2| {
+        let beside = |e: Vec2| e.x == 0.0 && p.x >= SLOPE * dist(p, e);
+        p.x > TOL || beside(s.a) || beside(s.b)
+    };
+    let mut todo: Vec<(spline::Net, u32)> =
+        spline::nets_of(s).into_iter().map(|n| (n, 0)).collect();
+    while let Some((net, depth)) = todo.pop() {
+        if net.iter().all(|h| off(spline::place(h))) {
+            continue;
+        }
+        // No piece as small as this one can bend away from the axis.
+        if depth == 40 {
+            return false;
+        }
+        todo.extend(spline::halves(&net).map(|n| (n, depth + 1)));
+    }
+    true
 }
 
 fn wall(s: &Segment, f: &Frame) -> Result<carrier::Wall, SweepError> {
-    carrier::revolved(s, f).map_err(|e| SweepError::Unsupported(e, s.id))
+    carrier::revolved(s, f)
 }
 
 /// A whole turn. Corners become rings, and corners on the axis nothing.
@@ -207,7 +232,7 @@ fn half_turn(
         let flat = match s.shape {
             Shape::Line => (s.a.y - s.b.y).abs() <= EXACT,
             Shape::Arc { c, .. } => c.x.abs() <= EXACT,
-            Shape::Ellipse { .. } => false,
+            Shape::Ellipse { .. } | Shape::Spline(_) => false,
         };
         (flat && !on_axis(s) && (s.a.x == 0.0 || s.b.x == 0.0)).then_some(s.a.x == 0.0)
     };

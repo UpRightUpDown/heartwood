@@ -1,7 +1,9 @@
 //! Profiles pushed along a straight line, with or without draft.
 
 use super::contact;
-use super::profile::{EXACT, Profile, Segment, Shape, dist, norm2, perp, signed_area};
+use super::profile::{
+    EXACT, Profile, ProfileError, Segment, Shape, dist, norm2, perp, signed_area,
+};
 use super::section::{Cut, Rim, fin, line};
 use super::{SweepError, carrier, section};
 use crate::TOL;
@@ -43,7 +45,7 @@ fn between(p: &Profile, from: Vec3, to: Vec3) -> Result<Body, SweepError> {
         p,
         &p.segs,
         [lo, hi],
-        |s| carrier::extruded(s, &lo, dir),
+        |s| carrier::extruded(s, &lo, dir, (0.0, v.norm())),
         |_, _, _, p, q| Some((line(p, q), true)),
     )
 }
@@ -58,7 +60,7 @@ fn solid(
     p: &Profile,
     top: &[Segment],
     [lo, hi]: [Frame; 2],
-    wall: impl Fn(&Segment) -> Result<carrier::Wall, super::Unsupported>,
+    wall: impl Fn(&Segment) -> Result<carrier::Wall, SweepError>,
     post: impl Fn(usize, usize, &[Segment], Point, Point) -> Option<(EdgeGeom, bool)>,
 ) -> Result<Body, SweepError> {
     let (segs, wires) = (&p.segs, &p.wires);
@@ -68,9 +70,8 @@ fn solid(
     let mut posts: Vec<(EdgeId, bool)> = Vec::new();
     for w in wires {
         let (r, n) = (w.range(), w.len as usize);
-        let place = |s: &Segment| wall(s).map_err(|e| SweepError::Unsupported(e, s.id));
         if segs[r.start].is_ring() {
-            let over = place(&segs[r.start])?;
+            let over = wall(&segs[r.start])?;
             let (e0, e1) = (fin(r0.edges[r.start], true), fin(r1.edges[r.start], false));
             section::wall(&mut b, over, &[&[e0], &[e1]]);
             continue;
@@ -86,7 +87,7 @@ fn solid(
         }
         for i in 0..n {
             let k = r.start + i;
-            let over = place(&segs[k])?;
+            let over = wall(&segs[k])?;
             let (here, next) = (posts[i], posts[if i + 1 == n { 0 } else { i + 1 }]);
             let around = [
                 fin(r0.edges[k], true),
@@ -121,8 +122,10 @@ pub fn extrude_drafted(p: &Profile, height: f64, draft: f64) -> Result<Body, Swe
     if lean.abs() * height.abs() <= EXACT {
         return extrude_between(p, 0.0, height);
     }
-    if let Some(s) = p.segs.iter().find(|s| matches!(s.shape, Shape::Ellipse { .. })) {
-        return Err(SweepError::Unsupported(super::Unsupported::EllipseDrafted, s.id));
+    if let Some(s) =
+        p.segs.iter().find(|s| matches!(s.shape, Shape::Ellipse { .. } | Shape::Spline(_)))
+    {
+        return Err(SweepError::Unsupported(super::Unsupported::CurveDrafted, s.id));
     }
     let end = shrunk(p, lean * height.abs())?;
     let f = p.frame;
@@ -162,7 +165,10 @@ fn shrunk(p: &Profile, d: f64) -> Result<Vec<Segment>, SweepError> {
     for w in p.wires.iter().filter(|w| w.hole) {
         super::profile::reverse(&mut turned[w.range()]);
     }
-    let parents = contact::check(&turned, &p.wires).map_err(|(a, _)| SweepError::Collapses(a))?;
+    let parents = contact::check(&turned, &p.wires).map_err(|e| match e {
+        ProfileError::Contact(a, _) => SweepError::Collapses(a),
+        _ => SweepError::Collapses(p.segs[0].id),
+    })?;
     let mut outer = 0;
     for (i, w) in p.wires.iter().enumerate() {
         if !w.hole {
@@ -215,7 +221,7 @@ fn moved(p: &Profile, d: f64) -> Result<Vec<Segment>, SweepError> {
                     }
                     new.shape = Shape::Arc { c, r: r1, sweep: s };
                 }
-                Shape::Ellipse { .. } => unreachable!("refused before"),
+                Shape::Ellipse { .. } | Shape::Spline(_) => unreachable!("refused before"),
             }
         }
     }

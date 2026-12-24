@@ -1,3 +1,5 @@
+mod free;
+
 use super::*;
 use crate::audit::{Rng, audit_body, audit_boolean};
 use crate::boolean::{Op, boolean};
@@ -308,15 +310,18 @@ fn slanted_symmetric_and_two_sided() {
 }
 
 #[test]
-fn ellipses_only_make_round_cylinders() {
-    let id = SegmentId { wire: 0, segment: 0 };
-    let no = SweepError::Unsupported(Unsupported::EllipticCylinder, id);
+fn slanted_circles_and_ellipses() {
+    // The walls are cylinders that are not round.
     let circle = Profile::on(W).circle((0.0, 0.0), 1.0).build().unwrap();
-    assert_eq!(extrude(&circle, vec3(1.0, 0.0, 5.0)).unwrap_err(), no);
+    let b = extrude(&circle, vec3(1.0, 0.0, 5.0)).unwrap();
+    sound(&b, [3, 2, 0]);
+    near(mass::volume(&b), 5.0 * PI, "volume");
     let mut d = Profile::on(W);
     let ellipse = d.ellipse((1.0, 2.0), (5.0, 3.0), 0.4).build().unwrap();
     near(ellipse.area(), 15.0 * PI, "area");
-    assert_eq!(extrude(&ellipse, Vec3::Z).unwrap_err(), no);
+    let b = extrude(&ellipse, Vec3::Z).unwrap();
+    sound(&b, [3, 2, 0]);
+    near(mass::volume(&b), 15.0 * PI, "volume");
     // Seen at the right slant, the ellipse is a circle of radius 3.
     let (s, c) = sin_cos(0.4);
     let v = vec3(4.0 * c, 4.0 * s, 3.0);
@@ -512,7 +517,7 @@ fn drafts_that_use_up_a_wall_are_refused() {
 /// Checks turns of a profile drawn in the x-z half plane of `f` by several
 /// angles, around its z axis. `whole` holds the counts for a full turn, `part`
 /// for a part of one and `half` for half a turn, `v` and `a` the volume and the
-/// area of the walls of a full turn.
+/// area of the walls of a full turn. The area comes with how close it has to be.
 #[track_caller]
 fn turns(
     draw: &dyn Fn(&mut Draw),
@@ -520,8 +525,11 @@ fn turns(
     part: [usize; 3],
     half: [usize; 3],
     v: f64,
-    a: f64,
+    (a, close): (f64, f64),
 ) {
+    let near_area = |got: f64, want: f64, what: &str| {
+        assert!((got - want).abs() <= close * want, "{what}: got {got}, want {want}");
+    };
     for f in [W, tilted()] {
         // Two ways of placing the drawing: x outwards and y along the axis, or
         // mirrored on the far side of the axis.
@@ -536,13 +544,13 @@ fn turns(
                 sound(&b, whole);
                 let m = mass::mass(&b);
                 near(m.volume, v, "volume");
-                near(m.area, a, "area");
+                near_area(m.area, a, "area");
                 for angle in [0.3, 1.7, PI, 4.0, 6.0] {
                     let b = revolve(&p, f.o, f.z, angle * sign).unwrap();
                     sound(&b, if angle == PI { half } else { part });
                     let m = mass::mass(&b);
                     near(m.volume, v * angle / TAU, "volume of a part");
-                    near(m.area, a * angle / TAU + 2.0 * p.area(), "area of a part");
+                    near_area(m.area, a * angle / TAU + 2.0 * p.area(), "area of a part");
                     // The body starts at the profile and turns the right way.
                     let mid = Transform::rotate(f.o, f.z, 0.5 * angle * sign);
                     let c = m.centroid - f.o;
@@ -560,21 +568,21 @@ fn balls_cones_and_cylinders() {
     let ball = |d: &mut Draw| {
         d.move_to((0.0, -3.0)).arc_to((0.0, 0.0), (0.0, 3.0), Turn::Left).close();
     };
-    turns(&ball, [1, 0, 0], [3, 3, 2], [2, 1, 0], 36.0 * PI, 36.0 * PI);
+    turns(&ball, [1, 0, 0], [3, 3, 2], [2, 1, 0], 36.0 * PI, (36.0 * PI, 1e-11));
     let cone = |d: &mut Draw| {
         d.polygon(&[(0.0, 0.0), (3.0, 0.0), (0.0, 4.0)]);
     };
-    turns(&cone, [2, 1, 0], [4, 6, 4], [3, 4, 3], 12.0 * PI, 24.0 * PI);
+    turns(&cone, [2, 1, 0], [4, 6, 4], [3, 4, 3], 12.0 * PI, (24.0 * PI, 1e-11));
     let cylinder = |d: &mut Draw| {
         d.rectangle((0.0, 1.0), (2.0, 6.0));
     };
-    turns(&cylinder, [3, 2, 0], [5, 9, 6], [4, 6, 4], 20.0 * PI, 28.0 * PI);
+    turns(&cylinder, [3, 2, 0], [5, 9, 6], [4, 6, 4], 20.0 * PI, (28.0 * PI, 1e-11));
     // A round nose on a cylinder: the join is smooth and keeps its edge.
     let nose = |d: &mut Draw| {
         d.move_to((0.0, 0.0)).line_to((2.0, 0.0)).line_to((2.0, 5.0));
         d.arc_to((0.0, 5.0), (0.0, 7.0), Turn::Left).close();
     };
-    turns(&nose, [3, 2, 0], [5, 9, 6], [4, 6, 4], 20.0 * PI + 16.0 / 3.0 * PI, 32.0 * PI);
+    turns(&nose, [3, 2, 0], [5, 9, 6], [4, 6, 4], 20.0 * PI + 16.0 / 3.0 * PI, (32.0 * PI, 1e-11));
 }
 
 #[test]
@@ -583,12 +591,12 @@ fn bodies_that_touch_the_axis_at_points_or_twice() {
     let spindle = |d: &mut Draw| {
         d.polygon(&[(0.0, -4.0), (3.0, 0.0), (0.0, 4.0)]);
     };
-    turns(&spindle, [2, 1, 0], [4, 6, 4], [3, 5, 4], 24.0 * PI, 30.0 * PI);
+    turns(&spindle, [2, 1, 0], [4, 6, 4], [3, 5, 4], 24.0 * PI, (30.0 * PI, 1e-11));
     // Pinched in the middle: a cylinder less two cones that meet at a point.
     let pinched = |d: &mut Draw| {
         d.polygon(&[(0.0, 0.0), (3.0, -4.0), (3.0, 4.0)]);
     };
-    turns(&pinched, [3, 2, 0], [5, 8, 5], [5, 8, 5], 48.0 * PI, 48.0 * PI + 30.0 * PI);
+    turns(&pinched, [3, 2, 0], [5, 8, 5], [5, 8, 5], 48.0 * PI, (48.0 * PI + 30.0 * PI, 1e-11));
     // A box with a cylindrical void: the profile meets the axis twice.
     let void = |d: &mut Draw| {
         d.polygon(&[
@@ -603,7 +611,7 @@ fn bodies_that_touch_the_axis_at_points_or_twice() {
         ]);
     };
     let (v, a) = ((96.0 - 36.0) * PI, (32.0 + 48.0 + 18.0 + 24.0) * PI);
-    turns(&void, [6, 4, 0], [8, 18, 12], [7, 12, 8], v, a);
+    turns(&void, [6, 4, 0], [8, 18, 12], [7, 12, 8], v, (a, 1e-11));
     // A ball with a round void, and a lump apart from the axis.
     let shell = |d: &mut Draw| {
         d.move_to((0.0, -3.0)).arc_to((0.0, 0.0), (0.0, 3.0), Turn::Left).line_to((0.0, 2.0));
@@ -611,7 +619,7 @@ fn bodies_that_touch_the_axis_at_points_or_twice() {
         d.rectangle((5.0, 0.0), (6.0, 1.0));
     };
     let (v, a) = (36.0 * PI - 32.0 / 3.0 * PI + 11.0 * PI, (36.0 + 16.0 + 22.0 + 22.0) * PI);
-    turns(&shell, [6, 4, 0], [10, 18, 12], [9, 14, 8], v, a);
+    turns(&shell, [6, 4, 0], [10, 18, 12], [9, 14, 8], v, (a, 1e-11));
 }
 
 #[test]
@@ -619,17 +627,17 @@ fn rings_and_tori() {
     let torus = |d: &mut Draw| {
         d.circle((5.0, 1.0), 2.0);
     };
-    turns(&torus, [1, 0, 0], [3, 2, 0], [3, 2, 0], 40.0 * PI * PI, 40.0 * PI * PI);
+    turns(&torus, [1, 0, 0], [3, 2, 0], [3, 2, 0], 40.0 * PI * PI, (40.0 * PI * PI, 1e-11));
     let tube = |d: &mut Draw| {
         d.rectangle((2.0, 0.0), (3.0, 4.0));
     };
-    turns(&tube, [4, 4, 0], [6, 12, 8], [6, 12, 8], 20.0 * PI, 50.0 * PI);
+    turns(&tube, [4, 4, 0], [6, 12, 8], [6, 12, 8], 20.0 * PI, (50.0 * PI, 1e-11));
     // A cylinder with a ring-shaped void.
     let void = |d: &mut Draw| {
         d.rectangle((0.0, 0.0), (6.0, 6.0)).circle((3.0, 3.0), 1.0);
     };
     let (v, a) = (216.0 * PI - 6.0 * PI * PI, 144.0 * PI + 12.0 * PI * PI);
-    turns(&void, [4, 2, 0], [6, 11, 6], [5, 8, 4], v, a);
+    turns(&void, [4, 2, 0], [6, 11, 6], [5, 8, 4], v, (a, 1e-11));
     // Fillets of both kinds and slopes: a turned part with a bore.
     let part = |d: &mut Draw| {
         d.move_to((2.0, 0.0)).line_to((8.0, 0.0)).line_to((8.0, 1.0)).tangent_arc_to((7.0, 2.0));
@@ -640,7 +648,7 @@ fn rings_and_tori() {
     part(&mut d);
     let p = d.build().unwrap();
     let (v, a) = pappus(&p);
-    turns(&part, [9, 9, 0], [11, 27, 18], [11, 27, 18], v, a);
+    turns(&part, [9, 9, 0], [11, 27, 18], [11, 27, 18], v, (a, 1e-11));
 }
 
 /// Volume and area of a full turn about `x = 0`, from Green's theorem.
@@ -667,7 +675,11 @@ fn pappus(p: &Profile) -> (f64, f64) {
                 v += e.0 - f.0;
                 a += e.1 - f.1;
             }
-            Shape::Ellipse { .. } => unreachable!(),
+            Shape::Ellipse { .. } | Shape::Spline(_) => {
+                let [_, m, _, n] = free::integrals(s);
+                v += m;
+                a += n;
+            }
         }
     }
     (v * PI, a * PI)
@@ -690,9 +702,26 @@ fn turns_that_cannot_be_made() {
     assert!(matches!(turn(&ok, 1e-9), Err(SweepError::TooThin(_))));
     assert!(matches!(turn(&ok, TAU - 2e-8), Err(SweepError::TooThin(_))));
     sound(&turn(&ok, TAU - 1e-14).unwrap(), [3, 3, 0]);
-    let e = Profile::on(W).ellipse((9.0, 0.0), (2.0, 1.0), 0.0).build().unwrap();
-    let no = SweepError::Unsupported(Unsupported::EllipseTurned, id(0));
-    assert_eq!(turn(&e, 1.0).unwrap_err(), no);
+    // Curves that touch the axis on their way, that arrive along it, and that
+    // cross it.
+    let touching = |draw: &dyn Fn(&mut Draw)| {
+        let mut d = Profile::on(W);
+        draw(&mut d);
+        [1.0, TAU].map(|a| turn(&d.build().unwrap(), a).unwrap_err())
+    };
+    assert_eq!(touching(&|d| _ = d.circle((2.0, 0.0), 2.0)), [SweepError::TouchesAxis(id(0)); 2]);
+    assert_eq!(touching(&|d| _ = d.circle((2.0, 0.0), 2.1)), [SweepError::CrossesAxis(id(0)); 2]);
+    let along = |d: &mut Draw| {
+        d.move_to((2.0, 0.0))
+            .arc_to((2.0, 2.0), (0.0, 2.0), Turn::Right)
+            .line_to((2.0, 5.0))
+            .close();
+    };
+    assert_eq!(touching(&along), [SweepError::TouchesAxis(id(0)); 2]);
+    let spike = |d: &mut Draw| {
+        d.move_to((0.0, 0.0)).bezier_to(&[(0.0, 1.0), (2.0, 2.0)]).line_to((2.0, 0.0)).close();
+    };
+    assert_eq!(touching(&spike), [SweepError::TouchesAxis(id(0)); 2]);
 }
 
 const BARREL: &str = "revolve makes no barrels";
@@ -708,14 +737,19 @@ fn staved(c: f64, h: f64) -> Profile {
 }
 
 #[test]
-fn arcs_that_end_on_the_axis_are_refused() {
-    // The arc runs from the axis to the axis, with its centre on either side.
+fn arcs_that_end_on_the_axis_at_an_angle() {
+    // The arc runs from the axis to the axis. With its centre beyond the axis
+    // the solid has two points, and else two dimples.
     for c in [-1.0, 1.0] {
+        let draw = |d: &mut Draw| {
+            d.move_to((0.0, -2.0)).arc_to((c, 0.0), (0.0, 2.0), Turn::Left).close();
+        };
         let mut d = Profile::on(W);
-        d.move_to((0.0, -2.0)).arc_to((c, 0.0), (0.0, 2.0), Turn::Left).close();
+        draw(&mut d);
         let p = d.build().unwrap();
-        let why = SweepError::Unsupported(Unsupported::SpindleTorus, SegmentId { wire: 0, segment: 0 });
-        assert_eq!(revolve(&p, Vec3::ZERO, Vec3::Y, TAU).err(), Some(why));
+        let (v, a) = pappus(&p);
+        turns(&draw, [1, 0, 0], [3, 3, 2], [2, 2, 2], v, (a, 1e-6));
+        turned_and_combined(&p);
     }
 }
 
@@ -728,7 +762,7 @@ fn barrels() {
     let mut d = Profile::on(W);
     draw(&mut d);
     let (v, a) = pappus(&d.build().unwrap());
-    turns(&draw, [3, 2, 0], [5, 9, 6], [4, 6, 4], v, a);
+    turns(&draw, [3, 2, 0], [5, 9, 6], [4, 6, 4], v, (a, 1e-11));
     for c in [-6.0, -1.0, 0.5, 1.2] {
         let a = revolve(&staved(c, 1.7), Vec3::ZERO, Vec3::Y, TAU).expect(BARREL);
         assert!((a.bbox().max - vec3(3.0, 1.7, 3.0)).norm() < 1e-6, "{:?}", a.bbox());
@@ -1356,11 +1390,6 @@ fn random_sweeps(seed: u64) {
                 let b = revolve(&p, f.o, f.y, angle).unwrap();
                 sound(&b, [n + 2, 3 * n, 2 * n]);
                 close(mass::volume(&b), angle * moment, "volume of a part of a turn");
-            }
-            Err(SweepError::Unsupported(Unsupported::SpindleTorus, id)) => {
-                let s = p.wires().nth(id.wire as usize).unwrap().0;
-                let s = s.iter().find(|s| s.id == id).unwrap();
-                assert!(matches!(s.shape, Shape::Arc { c, r, .. } if c.x < 1.0001 * r));
             }
             Err(e) => panic!("{seed} {i}: {e}"),
         }

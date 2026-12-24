@@ -30,6 +30,11 @@ pub fn pipe(p: &Profile, path: &Path) -> Result<Body, SweepError> {
     let first = &pieces[0];
     let along = first.directions().0;
     let mut f = p.frame;
+    if closed {
+        // The path may start in the middle of its first piece, which then began
+        // before the profile.
+        f = first.back_to_start(path.start_point(), &f);
+    }
     let o = f.to_local(first.a);
     let mut segs: Vec<Segment> = p.segs.clone();
     let mut o = vec2(o.x, o.y);
@@ -85,6 +90,10 @@ fn reach(segs: &[Segment]) -> f64 {
         super::Shape::Arc { c, r, .. } if s.is_ring() || s.spans(c) => c.norm() + r,
         super::Shape::Arc { .. } => s.a.norm().max(s.b.norm()),
         super::Shape::Ellipse { c, a, b, .. } => c.norm() + a.max(b),
+        super::Shape::Spline(ref c) => super::spline::nets(c)
+            .flatten()
+            .map(|h| super::spline::place(&h).norm())
+            .fold(0.0, f64::max),
     };
     segs.iter().map(far).fold(0.0, f64::max)
 }
@@ -97,6 +106,8 @@ struct Run {
     /// The sections between the pieces. A closed path has as many of them as
     /// pieces, an open one ends with one more.
     cuts: Vec<Cut>,
+    /// Slope of the last section of each piece, seen from that piece.
+    ends: Vec<Vec2>,
     closed: bool,
 }
 
@@ -111,7 +122,6 @@ impl Run {
         let m = pieces.len();
         let mut frames: Vec<Frame> = Vec::with_capacity(m);
         let mut cuts = Vec::with_capacity(m + 1);
-        // Slope of the last cut of each piece, seen from that piece.
         let mut ends = vec![Vec2::default(); m];
         let mut x = x;
         for i in 0..=m {
@@ -179,7 +189,7 @@ impl Run {
                 return Err(PathError::TooShort(i as u32));
             }
         }
-        Ok(Run { pieces, frames, cuts, closed })
+        Ok(Run { pieces, frames, cuts, ends, closed })
     }
 
     fn cut_after(&self, i: usize) -> usize {
@@ -215,10 +225,19 @@ impl Run {
             let turned = p.bend.as_ref().map(|b| (self.about_axis(segs, i), b.angle));
             for (k, s) in segs.iter().enumerate() {
                 let wall = match &turned {
-                    None => carrier::extruded(s, &self.frames[i], self.frames[i].z),
+                    None => {
+                        // Slanted ends reach beyond the path.
+                        let span = |k: usize, g: Vec2, side: f64| {
+                            let far = s.farthest(g * side).dot(g);
+                            (self.pieces[i].a.dist(self.pieces[i].b) * k as f64) + far
+                        };
+                        let (g0, g1) = (self.cuts[i].g, self.ends[i]);
+                        let along = (span(0, g0, -1.0), span(1, g1, 1.0));
+                        carrier::extruded(s, &self.frames[i], self.frames[i].z, along)
+                    }
                     Some(((segs, axis), _)) => carrier::revolved(&segs[k], axis),
                 };
-                walls.push(wall.map_err(|e| SweepError::Unsupported(e, s.id))?);
+                walls.push(wall?);
                 if s.is_ring() {
                     posts.push(EdgeId::NONE);
                     continue;

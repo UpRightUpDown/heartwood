@@ -3,13 +3,16 @@
 //! The kernel takes points closer than [`TOL`] for one point, so two segments
 //! may not come closer than that, except at a corner that they share.
 
-use super::profile::{EXACT, Segment, SegmentId, Shape, Wire, dist, norm2, perp};
+use super::clash::{Clash, Joint, Pieces, room};
+use super::profile::{EXACT, ProfileError, Segment, SegmentId, Shape, Wire, dist, norm2, perp};
 use super::section::Cut;
+use super::spline;
 use crate::TOL;
 use crate::bvh::Bvh;
 use crate::math::poly::{Zeros, zeros};
 use crate::math::vec::{vec2, vec3};
 use crate::math::{Aabb, Frame, Vec2, atan2, sq};
+use smallvec::SmallVec;
 use std::cell::Cell;
 
 /// Up to this many segments, trying all pairs beats building a tree.
@@ -17,10 +20,11 @@ const FEW: usize = 24;
 
 /// Checks counter-clockwise wires against themselves and each other. Gives the
 /// outer boundary around each hole, and `None` for an outer boundary.
-pub(super) fn check(
-    segs: &[Segment],
-    wires: &[Wire],
-) -> Result<Vec<Option<u32>>, (SegmentId, SegmentId)> {
+pub(super) fn check(segs: &[Segment], wires: &[Wire]) -> Result<Vec<Option<u32>>, ProfileError> {
+    let mut free = Free::new(segs);
+    for i in 0..segs.len() {
+        free.alone(i)?;
+    }
     let boxes: Vec<Aabb> = segs.iter().map(|s| s.bounds().grow(0.5 * TOL)).collect();
     let tree = (segs.len() > FEW)
         .then(|| Bvh::new(boxes.iter().enumerate().map(|(i, b)| (*b, i as u32)).collect()));
@@ -43,7 +47,11 @@ pub(super) fn check(
                         n += 1;
                     }
                 }
-                if touch(&segs[i], &segs[j], &joints[..n]) {
+                let joints = &joints[..n];
+                let free_form = segs[i].is_spline() || segs[j].is_spline();
+                let hit = ends_touch(&segs[i], &segs[j], joints)
+                    || if free_form { free.touch(i, j) } else { touch(&segs[i], &segs[j], joints) };
+                if hit {
                     bad = Some((i, j));
                 }
             };
@@ -60,33 +68,87 @@ pub(super) fn check(
         }
     }
     match bad {
-        Some((i, j)) => {
-            let (a, b) = (segs[i].id, segs[j].id);
-            Err(if (a.wire, a.segment) <= (b.wire, b.segment) { (a, b) } else { (b, a) })
-        }
+        Some((i, j)) => Err(contact(segs[i].id, segs[j].id)),
         None => Ok(nest(segs, wires, &boxes, tree.as_ref())),
+    }
+}
+
+fn contact(a: SegmentId, b: SegmentId) -> ProfileError {
+    let in_order = (a.wire, a.segment) <= (b.wire, b.segment);
+    if in_order { ProfileError::Contact(a, b) } else { ProfileError::Contact(b, a) }
+}
+
+/// Segments cut into pieces, for all that has to do with free-form ones.
+struct Free<'a> {
+    segs: &'a [Segment],
+    pieces: Pieces,
+    /// The pieces of each segment, once something asked for them.
+    whole: Vec<Option<u32>>,
+}
+
+impl Free<'_> {
+    fn new(segs: &[Segment]) -> Free<'_> {
+        let whole =
+            if segs.iter().any(|s| s.is_spline()) { vec![None; segs.len()] } else { Vec::new() };
+        Free { segs, pieces: Pieces::default(), whole }
+    }
+
+    fn pieces(&mut self, i: usize) -> u32 {
+        *self.whole[i].get_or_insert_with(|| self.pieces.add(&spline::nets_of(&self.segs[i])))
+    }
+
+    /// Looks for places where a free-form segment runs into itself.
+    fn alone(&mut self, i: usize) -> Result<(), ProfileError> {
+        let s = &self.segs[i];
+        if !s.is_spline() {
+            return Ok(());
+        }
+        let (whole, id) = (self.pieces(i), s.id);
+        match self.pieces.folds(whole, s.is_ring().then_some(s.a)) {
+            None => Ok(()),
+            Some(Clash::Cusp) => Err(ProfileError::Cusp(id)),
+            Some(Clash::Contact) => Err(ProfileError::Contact(id, id)),
+        }
+    }
+
+    fn touch(&mut self, i: usize, j: usize) -> bool {
+        let (p, q) = (self.pieces(i), self.pieces(j));
+        let (s, o) = (&self.segs[i], &self.segs[j]);
+        let mut joints: SmallVec<[Joint; 2]> = SmallVec::new();
+        for (a, b) in [(1, 0), (0, 1), (0, 0), (1, 1)] {
+            let end = |s: &Segment, e: usize| if e == 0 { s.a } else { s.b };
+            let at = end(s, a);
+            if at != end(o, b) || joints.iter().any(|j| j.at == at) || s.is_ring() || o.is_ring() {
+                continue;
+            }
+            let ((d, k), (e, l)) = (s.leaving(a), o.leaving(b));
+            let turn = crate::math::atan2(d.cross(e), d.dot(e)).abs();
+            joints.push(Joint { at, ends: [a, b], room: room(turn, k + l) });
+        }
+        self.pieces.meet(p, q, &joints)
     }
 }
 
 /// Largest curvature of a segment.
 fn curvature(s: &Segment) -> f64 {
     match s.shape {
-        Shape::Line => 0.0,
+        Shape::Line | Shape::Spline(_) => 0.0,
         Shape::Arc { r, .. } => 1.0 / r,
         Shape::Ellipse { a, b, .. } => a.max(b) / sq(a.min(b)),
     }
 }
 
-/// Whether two segments come within `TOL` of each other anywhere but at the
-/// corners they share.
+/// Whether an end of one segment, other than a corner that both share, comes
+/// within `TOL` of the other.
+fn ends_touch(p: &Segment, q: &Segment, joints: &[Vec2]) -> bool {
+    let near = |s: &Segment, o: &Segment| {
+        [s.a, s.b].iter().any(|&e| !joints.contains(&e) && dist(closest(o, e), e) <= TOL)
+    };
+    near(p, q) || near(q, p)
+}
+
+/// Whether two segments come within `TOL` of each other between their ends.
 fn touch(p: &Segment, q: &Segment, joints: &[Vec2]) -> bool {
-    for (s, o) in [(p, q), (q, p)] {
-        for e in [s.a, s.b] {
-            if !joints.contains(&e) && dist(closest(o, e), e) <= TOL {
-                return true;
-            }
-        }
-    }
     // Curves that leave a corner in one direction seem to cross again nearby
     // when rounding turns them a little. The gap between them is not real then.
     let bend = curvature(p) + curvature(q);
@@ -105,6 +167,9 @@ fn touch(p: &Segment, q: &Segment, joints: &[Vec2]) -> bool {
 fn closest(s: &Segment, p: Vec2) -> Vec2 {
     let end = || if norm2(p - s.a) <= norm2(p - s.b) { s.a } else { s.b };
     match s.shape {
+        Shape::Spline(ref c) => {
+            spline::flat(c.eval(c.project(vec3(p.x, p.y, 0.0), None, c.domain())))
+        }
         Shape::Line => {
             let d = s.b - s.a;
             s.a.lerp(s.b, ((p - s.a).dot(d) / norm2(d)).clamp(0.0, 1.0))
@@ -129,7 +194,8 @@ fn closest(s: &Segment, p: Vec2) -> Vec2 {
 /// Calls `emit` with every pair of points, one on each segment and away from
 /// their ends, where the distance between the segments is smallest or zero.
 fn approaches(p: &Segment, q: &Segment, emit: &mut dyn FnMut(Vec2, Vec2)) {
-    match (p.shape, q.shape) {
+    match (&p.shape, &q.shape) {
+        (Shape::Spline(_), _) | (_, Shape::Spline(_)) => unreachable!("cut into pieces"),
         (Shape::Line, Shape::Line) => {
             let (d, e) = (p.b - p.a, q.b - q.a);
             let (h0, h1) = (e.cross(p.a - q.a), e.cross(p.b - q.a));
@@ -141,7 +207,7 @@ fn approaches(p: &Segment, q: &Segment, emit: &mut dyn FnMut(Vec2, Vec2)) {
         }
         (Shape::Ellipse { .. }, _) => on_ellipse(q, p, emit),
         (_, Shape::Ellipse { .. }) => on_ellipse(p, q, emit),
-        (Shape::Line, Shape::Arc { c, r, .. }) => {
+        (Shape::Line, &Shape::Arc { c, r, .. }) => {
             let l = dist(p.a, p.b);
             let u = (p.b - p.a) / l;
             let foot = (c - p.a).dot(u);
@@ -161,7 +227,7 @@ fn approaches(p: &Segment, q: &Segment, emit: &mut dyn FnMut(Vec2, Vec2)) {
             }
         }
         (Shape::Arc { .. }, Shape::Line) => approaches(q, p, &mut |x, y| emit(y, x)),
-        (Shape::Arc { c, r, .. }, Shape::Arc { c: c2, r: r2, .. }) => {
+        (&Shape::Arc { c, r, .. }, &Shape::Arc { c: c2, r: r2, .. }) => {
             let d = dist(c, c2);
             if d <= 1e-300 {
                 return;
@@ -215,7 +281,7 @@ pub(super) fn distance(segs: &[Segment], wires: &[Wire], p: Vec2) -> f64 {
     let mut inside = false;
     for s in wires.iter().flat_map(|w| &segs[w.range()]) {
         d = d.min(dist(closest(s, p), p));
-        cross(s, p, |_, _| inside = !inside);
+        cross(s, p, false, |_, _| inside = !inside);
     }
     if inside { -d } else { d }
 }
@@ -267,7 +333,7 @@ fn nest(segs: &[Segment], wires: &[Wire], boxes: &[Aabb], tree: Option<&Bvh>) ->
                     return;
                 }
                 let old = hits.len();
-                cross(&segs[i], p, |d, up| hits.push(Hit { d, wire: wire_of[i], up }));
+                cross(&segs[i], p, true, |d, up| hits.push(Hit { d, wire: wire_of[i], up }));
                 for h in &hits[old..] {
                     limit.set(limit.get().min(h.d + 2.0 * TOL));
                 }
@@ -286,7 +352,7 @@ fn nest(segs: &[Segment], wires: &[Wire], boxes: &[Aabb], tree: Option<&Bvh>) ->
             // The line only grazed the closest boundary, so all count.
             hits.clear();
             for i in (0..segs.len()).filter(|&i| wire_of[i] != w) {
-                cross(&segs[i], p, |d, up| hits.push(Hit { d, wire: wire_of[i], up }));
+                cross(&segs[i], p, true, |d, up| hits.push(Hit { d, wire: wire_of[i], up }));
             }
             found = first_clear(&mut hits);
         }
@@ -323,8 +389,12 @@ fn first_clear(hits: &mut Vec<Hit>) -> Option<Hit> {
 
 /// Where the half line from `p` to the left meets a segment: the distance, and
 /// whether the segment runs upwards there. A corner at the height of `p` counts
-/// as below it, for both segments that meet there.
-fn cross(s: &Segment, p: Vec2, mut emit: impl FnMut(f64, bool)) {
+/// as below it, for both segments that meet there. Without `exact` only the
+/// number of places is right.
+fn cross(s: &Segment, p: Vec2, exact: bool, mut emit: impl FnMut(f64, bool)) {
+    if let Shape::Spline(c) = &s.shape {
+        return spline::cross(c, [s.a, s.b], p, exact, emit);
+    }
     let above = |q: Vec2| q.y > p.y;
     let mut hit = |x: f64, up: bool| {
         if x < p.x {
@@ -348,6 +418,7 @@ fn cross(s: &Segment, p: Vec2, mut emit: impl FnMut(f64, bool)) {
         }
     };
     match s.shape {
+        Shape::Spline(_) => {}
         Shape::Line => {
             if above(s.a) != above(s.b) {
                 let k = (p.y - s.a.y) / (s.b.y - s.a.y);

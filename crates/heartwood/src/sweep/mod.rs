@@ -5,15 +5,18 @@
 //! then writes its faces, edges and corners straight into a body, in time
 //! proportional to the size of the profile.
 //!
-//! All faces are exact. A line and an arc sweep out planes, cylinders, cones,
-//! spheres and tori in the motions offered here, and where they would not, the
-//! sweep is refused with [`Unsupported`]. The module `carrier` makes that choice.
+//! The faces of extrusions, turns and pipes are exact. A line and an arc sweep
+//! out planes, cylinders, cones, spheres and tori in most of these motions, and
+//! where they do not, and for all other curves, the face is a rational surface
+//! that is exact as well. The module `carrier` makes that choice. Only lines and
+//! arcs can be drafted so far.
 //!
 //! The results are as plain as those of booleans: no seams, one face for
 //! neighbours on one surface, and an edge wherever two different surfaces meet,
 //! even when they meet smoothly.
 
 mod carrier;
+mod clash;
 mod contact;
 mod draw;
 mod extrude;
@@ -23,6 +26,7 @@ mod pipe;
 mod profile;
 mod revolve;
 mod section;
+mod spline;
 #[cfg(test)]
 mod tests;
 
@@ -39,19 +43,11 @@ pub use pipe::pipe;
 pub use profile::{Profile, ProfileError, Segment, SegmentId, Shape};
 pub use revolve::revolve;
 
-/// Sweeps whose exact faces are none of the surfaces the kernel has so far.
+/// Sweeps that the kernel cannot make so far.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Unsupported {
-    /// An ellipse pushed straight, or a circle at a slant. An ellipse at the
-    /// slant that makes the wall a round cylinder is fine.
-    EllipticCylinder,
-    /// An ellipse turned about an axis.
-    EllipseTurned,
-    /// An ellipse with draft.
-    EllipseDrafted,
-    /// An arc with an end on the axis and its centre away from it. Its surface
-    /// has a point or a dimple there.
-    SpindleTorus,
+    /// An ellipse or a free-form curve with draft.
+    CurveDrafted,
     /// A free-form surface that closes on itself or has a side drawn together to
     /// a point, pushed straight.
     ClosedSurface,
@@ -75,6 +71,9 @@ pub enum SweepError {
     BadAxis,
     /// The segment lies on both sides of the axis.
     CrossesAxis(SegmentId),
+    /// The segment touches the axis between its ends, or leaves it without an
+    /// angle, so that the solid would have no thickness there.
+    TouchesAxis(SegmentId),
     /// The turn is so small that the segment would sweep out nothing, or almost
     /// a full turn so that its ends would touch.
     TooThin(SegmentId),
@@ -87,11 +86,8 @@ pub enum SweepError {
 impl fmt::Display for Unsupported {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
         f.write_str(match self {
-            Unsupported::EllipticCylinder => "its wall would be a cylinder that is not round",
-            Unsupported::EllipseTurned => "an ellipse cannot be turned about an axis yet",
-            Unsupported::EllipseDrafted => "an ellipse cannot be drafted yet",
+            Unsupported::CurveDrafted => "only lines and circular arcs can be drafted so far",
             Unsupported::ClosedSurface => "the surface closes on itself or has a pole",
-            Unsupported::SpindleTorus => "it meets the axis at an angle, where its surface would have a point or a dimple",
         })
     }
 }
@@ -106,6 +102,9 @@ impl fmt::Display for SweepError {
             SweepError::BadAngle => write!(f, "the angle is not between zero and a full turn"),
             SweepError::BadAxis => write!(f, "the axis does not lie in the plane of the profile"),
             SweepError::CrossesAxis(s) => write!(f, "{s} is on the other side of the axis"),
+            SweepError::TouchesAxis(s) => {
+                write!(f, "{s} touches the axis other than with an end at an angle")
+            }
             SweepError::TooThin(s) => write!(f, "the ends of the sweep are too close at {s}"),
             SweepError::Path(e) => write!(f, "{e}"),
             SweepError::Surface(e) => write!(f, "{e}"),
