@@ -10,7 +10,7 @@ use smallvec::SmallVec;
 use std::sync::OnceLock;
 
 /// Largest polynomial degree handled here.
-pub const MAX_DEGREE: usize = 16;
+pub const MAX_DEGREE: usize = 18;
 
 pub type Params = SmallVec<[f64; 12]>;
 

@@ -17,6 +17,7 @@
 //! branches inside the cells, so curves come out by walking the graph.
 
 use super::branches::Place;
+use crate::geom::Surface;
 use crate::math::poly::{bernstein_roots, find_root};
 use crate::math::vec::{Vec2, vec2};
 use crate::math::{Point, Vec3, atan2, sin_cos};
@@ -94,6 +95,8 @@ pub trait Shape {
     /// Whether a place where the function vanishes is on both surfaces. The
     /// equation can hold elsewhere too, as on the mirror image of a cone.
     fn real(&self, p: Point) -> bool;
+    /// The two surfaces.
+    fn sides(&self) -> (&Surface, &Surface);
 }
 
 /// A stretch of the zero set. It ends at a crossing, or where the domain or
@@ -827,7 +830,7 @@ impl<'a, S: Shape, const N: usize, const M: usize> Tracer<'a, S, N, M> {
             let x = a.0 + k * (b.0 - a.0);
             (x, self.look(self.point(self.solve_at(l, x))))
         };
-        if ok(&a.1) && ok(&b.1) && !a.1.hides(&b.1, |k| Some(at(k).1)) {
+        if ok(&a.1) && ok(&b.1) && !a.1.hides(&b.1, self.shape.sides()) {
             return;
         }
         let m = at(0.5);
@@ -913,11 +916,7 @@ impl<'a, S: Shape, const N: usize, const M: usize> Tracer<'a, S, N, M> {
                 continue;
             }
             let (a, b) = (&at[last], &at[i + 1]);
-            // Between two points that are left, the ones dropped tell the way.
-            let way = || at[last..=i + 1].windows(2);
-            let hides = || {
-                !a.steady(b) && way().any(|w| a.strays(b, &w[1]) || a.strays(b, &w[0].halfway(&w[1])))
-            };
+            let hides = || a.hides(b, self.shape.sides());
             if tight || (small && turn(dir[last]) < 0.15 && turn(dir[i + 1]) < 0.15 && !hides()) {
                 continue;
             }

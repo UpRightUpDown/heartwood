@@ -135,7 +135,7 @@ impl SectionCurve {
             } else {
                 a.normal(p).cross(b.normal(p))
             };
-            let d = if x.norm() > 1e-6 {
+            let d = if x.norm() > telling(&a, &b, p) {
                 if x.dot(chord) < 0.0 { -x.unit() } else { x.unit() }
             } else {
                 chord.unit()
@@ -569,8 +569,20 @@ impl SectionCurve {
     }
 }
 
+/// The sine between two surfaces below which their normals say nothing about the
+/// direction in which they meet. Rounding moves a point by its size over the sine,
+/// and the normals turn by that times the curvature.
+pub(crate) fn telling(a: &Surface, b: &Surface, p: Point) -> f64 {
+    let bend = if a.free().is_some() || b.free().is_some() {
+        0.0
+    } else {
+        a.max_curvature(p).max(b.max_curvature(p)).min(1e3)
+    };
+    (10.0 * (rounding(p) * bend).sqrt()).max(1e-6)
+}
+
 /// How far off a distance from a surface near `p` can be from rounding.
-fn rounding(p: Point) -> f64 {
+pub(crate) fn rounding(p: Point) -> f64 {
     4e-16 * (25.0 + p.abs().max_elem())
 }
 
@@ -638,13 +650,15 @@ pub fn slide(
         if err < noise {
             break;
         }
-        let q = p - step(p, da, na, db, nb);
-        let (da2, na2) = a.near(q);
-        let (db2, nb2) = b.near(q);
-        if da2.abs().max(db2.abs()) >= err {
-            break;
-        }
-        (p, da, na, db, nb) = (q, da2, na2, db2, nb2);
+        // A full step can be too long where the surfaces almost touch.
+        let way = step(p, da, na, db, nb);
+        let better = [1.0, 0.5, 0.25, 0.125, 0.0625].into_iter().find_map(|k| {
+            let q = p - way * k;
+            let ((da, na), (db, nb)) = (a.near(q), b.near(q));
+            (da.abs().max(db.abs()) < err).then_some((q, da, na, db, nb))
+        });
+        let Some(next) = better else { break };
+        (p, da, na, db, nb) = next;
     }
     (p, na, nb)
 }

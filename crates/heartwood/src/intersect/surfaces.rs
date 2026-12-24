@@ -1017,6 +1017,9 @@ fn arc(at: f64, sin: f64, turn: f64, lo: f64) -> Axis {
 }
 
 impl Shape for OnTorus<'_> {
+    fn sides(&self) -> (&Surface, &Surface) {
+        (self.t, self.b)
+    }
     fn point(&self, uv: Vec2) -> Point {
         self.t.eval(uv)
     }

@@ -5,6 +5,7 @@ mod branches;
 pub mod free;
 mod net;
 mod pierce;
+mod proof;
 pub mod surfaces;
 
 use crate::geom::{Curve, Surface};

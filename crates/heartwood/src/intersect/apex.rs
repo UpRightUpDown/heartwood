@@ -387,21 +387,28 @@ fn touching_ruling(a: &Surface, b: &Surface, out: &Out) -> Option<(Point, Vec3)>
         if len < 0.05 * reach || [v0, v1].iter().any(|&v| b.dist(p + w * v).abs() > out.tol) {
             return None;
         }
-        // Across the line one surface bends away from the other, by `bend` near
-        // each end. If they are also twisted against each other about the line,
-        // they cross in it and again beside it, and part by `deep` in between.
-        let mid = p + w * (0.5 * (v0 + v1));
-        let (na, nb) = (a.normal(mid), b.normal(mid));
-        let across = na.cross(w);
-        let bend = [v0 + 0.01 * len, v1 - 0.01 * len].map(|v| {
+        // Across the line, at the distance y, the surfaces are `gap + twist y +
+        // bend y² / 2` apart. So beside the line they part by up to `gap - twist² /
+        // (2 bend)`. Where the bends are equal that says nothing. But next to such a
+        // place `bend` grows with the distance along the line, and a loop between
+        // the line and the branch through that place is no deeper than `twist`
+        // times the distance at which both are as large.
+        let sides = |v: f64| {
             let x = p + w * v;
-            a.normal_curvature(x, across) - na.dot(nb).signum() * b.normal_curvature(x, across)
-        });
-        let twist = na.cross(nb).norm();
-        let slope = (bend[1] - bend[0]).abs() / len;
-        let deep = twist * (2.0 * twist / slope).sqrt();
-        let even = if bend[0] * bend[1] > 0.0 { bend[0].abs().min(bend[1].abs()) } else { 0.0 };
-        (deep.min(0.5 * twist * twist / even) <= out.tol).then_some((mid, w))
+            let (na, nb) = (a.normal(x), b.normal(x));
+            let (same, across) = (na.dot(nb).signum(), na.cross(w));
+            let bend = same * b.normal_curvature(x, across) - a.normal_curvature(x, across);
+            (-same * b.dist(x), na.cross(nb).norm(), bend)
+        };
+        const N: i32 = 8;
+        let all = (0..=N).map(|i| sides(v0 + len * (0.01 + 0.98 * i as f64 / N as f64)));
+        let all: SmallVec<[(f64, f64, f64); 9]> = all.collect();
+        let slope = (all[N as usize].2 - all[0].2).abs() / len;
+        let round = |s: &(f64, f64, f64)| s.0.abs() + s.1 * (2.0 * s.1 / slope).sqrt();
+        let deep = |s: &(f64, f64, f64)| (s.0 - 0.5 * s.1 * s.1 / s.2).abs();
+        let flat = all.iter().all(|s| deep(s).min(round(s)) <= out.tol)
+            && all.windows(2).all(|w| w[0].2 * w[1].2 > 0.0 || w.iter().all(|s| round(s) <= out.tol));
+        flat.then_some((p + w * (0.5 * (v0 + v1)), w))
     })
 }
 

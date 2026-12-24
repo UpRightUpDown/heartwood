@@ -6,9 +6,10 @@
 //! roots exist, so its zeros give the exact topology of the intersection:
 //! loops, crossings and all.
 
+use super::proof::follows;
 use crate::geom::Surface;
 use crate::geom::curve::trig_turning_params;
-use crate::geom::section::touch_zone;
+use crate::geom::section::{rounding, touch_zone};
 use crate::math::poly::{Params, Zero, zeros};
 use crate::math::{Aabb, Point, Vec3, acos, sin_cos, sq, wrap_angle};
 use smallvec::{SmallVec, smallvec};
@@ -354,46 +355,18 @@ impl Place {
         let sine = x.norm();
         Place { p, d: if sine > 1e-6 { x / sine } else { Vec3::ZERO }, sine, bend, fixed: false }
     }
-    /// Whether the surfaces bend too little on the way to another place to
-    /// stand at a much smaller angle in between. The curve cannot turn sharply
-    /// there then, as it does beside another branch.
-    pub fn steady(&self, o: &Place) -> bool {
-        self.bend.max(o.bend) * self.p.dist(o.p) <= 0.5 * (self.sine + o.sine)
+    /// Whether the surfaces bend so little on the way to another place that they
+    /// stand at a clear angle all along, and the curve cannot turn sharply.
+    fn steady(&self, o: &Place) -> bool {
+        self.sine.min(o.sine) > 1e-3
+            && self.bend.max(o.bend) * self.p.dist(o.p) <= 0.5 * (self.sine + o.sine)
     }
-    /// Whether one of some places on the curve on the way to `o` is far from the
-    /// cubic that will stand for the curve. `at` gives the place at a fraction of
-    /// the way.
-    pub fn hides(&self, o: &Place, at: impl Fn(f64) -> Option<Place>) -> bool {
-        // Next to an end where the surfaces almost touch, less will do to lead
-        // away from the curve.
-        let near = match self.sine / o.sine {
-            r if r < 0.2 => Some(0.1),
-            r if r > 5.0 => Some(0.9),
-            _ => None,
-        };
-        !self.steady(o)
-            && [Some(0.35), Some(0.65), near]
-                .into_iter()
-                .flatten()
-                .any(|k| at(k).is_none_or(|m| self.strays(o, &m)))
-    }
-    /// Whether a place on the curve between this one and `o` is far from that
-    /// cubic.
-    pub fn strays(&self, o: &Place, m: &Place) -> bool {
-        let e = o.p - self.p;
-        let s = (m.p - self.p).dot(e) / e.norm2();
-        let off = m.p.dist(self.cubic(o, s));
-        off > 0.02 * e.norm() || m.bend * off > 0.25 * m.sine
-    }
-    /// About where the curve is halfway to `o`, when it hides nothing there.
-    pub fn halfway(&self, o: &Place) -> Place {
-        Place {
-            p: self.cubic(o, 0.5),
-            d: Vec3::ZERO,
-            sine: 0.5 * (self.sine + o.sine),
-            bend: self.bend.max(o.bend),
-            fixed: false,
-        }
+    /// Whether the curve between this place and `o` may do something that the
+    /// cubic between them does not show.
+    pub fn hides(&self, o: &Place, sides: (&Surface, &Surface)) -> bool {
+        let e = (o.p - self.p).unit();
+        let way = |d: Vec3| if d == Vec3::ZERO { e } else { d * 1f64.copysign(d.dot(e)) };
+        !self.steady(o) && !follows(sides, (self.p, way(self.d)), (o.p, way(o.d)))
     }
     /// Where the cubic from here to `o` is at a fraction of the way.
     fn cubic(&self, o: &Place, s: f64) -> Point {
@@ -453,7 +426,7 @@ impl Path<'_> {
                 off > least || at(k).is_none_or(|m| m.p.dist(x) > 0.02 * p.p.dist(q.p))
             });
         }
-        p.hides(&q, at)
+        p.hides(&q, self.sides)
     }
 }
 
@@ -510,6 +483,11 @@ pub fn sample(
     let in_still = |p: Point, q: Point| {
         still.iter().any(|&(x, r)| p.dist2(x) < r * r && q.dist2(x) < r * r)
     };
+    // Closer together than this, two points only show how far rounding moves them.
+    let floor = |x: &Stop, y: &Stop| {
+        let least = |s: &Stop| s.at.map_or(0.0, |x| 64.0 * rounding(x.p) / x.sine.max(1e-9));
+        least(x).max(least(y)).clamp(1e-7, 1e-2 * region.diagonal())
+    };
     for _ in 0..40 {
         let mut next = Vec::with_capacity(pts.len() * 2);
         let n = pts.len();
@@ -540,7 +518,7 @@ pub fn sample(
                         _ if closed => beside(1, pts[0].away, q),
                         _ => Some(q),
                     };
-                    p.dist(q) > 1e-7
+                    p.dist(q) > floor(x, y)
                         && !in_still(p, q)
                         && (turns(before, p, q) || turns(after, q, p) || path.hides(x, y))
                 }
