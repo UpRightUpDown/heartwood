@@ -285,6 +285,26 @@ pub(super) fn stretches<'a>(
     for i in arcs {
         let arc = &scene.arcs[i as usize];
         let nodes = nodes(arc, events(i), laps(i));
+        if std::env::var("TRACE").is_ok() {
+            let mut before: Option<Count> = None;
+            for w in nodes.windows(2) {
+                let now = sky.count_in(scene, i, laps(i), w[0].t, w[1].t, 0, true);
+                if let (Some(x), Some(y)) = (before, now)
+                    && !w[0].stop
+                    && [x[0] + w[0].step, x[1] + w[0].step] != y
+                {
+                    let name = |a: u32| { let a = &scene.arcs[a as usize]; format!("{:?} front {:?} faces {:?} {}..{} {}", scene.sources[a.source as usize].from, a.front, a.faces, a.t0, a.t1, format!("{:?}", a.form).chars().take(5).collect::<String>()) };
+                    eprintln!("arc {i} {} at t {} {:?}: {x:?} step {} but {y:?} at {:?}", name(i), w[0].t, arc.at(w[0].t), w[0].step, arc.at(0.5 * (w[0].t + w[1].t)));
+                    for e in events(i).iter().filter(|e| (e.t - w[0].t).abs() < 1e-2) { eprintln!("     {e:?} by {} {:?}", name(e.by), scene.arcs[e.by as usize].at(scene.arcs[e.by as usize].near(super::flat(arc.at(e.t))).1)); }
+                }
+                before = now;
+                let all: Vec<(f64, Count)> = AT.iter().filter_map(|x| { let t = w[0].t + (w[1].t - w[0].t) * x; Some((t, sky.count(scene, i, laps(i), t, true)?)) }).collect();
+                if all.iter().any(|x| x.1 != all[0].1) {
+                    eprintln!("INSIDE arc {i} {:?} front {:?} {}..{} of {}..{}", scene.sources[arc.source as usize].from, arc.front, w[0].t, w[1].t, arc.t0, arc.t1);
+                    all.iter().for_each(|x| eprintln!("     {x:?} {:?}", arc.at(x.0)));
+                }
+            }
+        }
         for (k, w) in nodes.windows(2).enumerate() {
             let (a, b) = (w[0], w[1]);
             if a.stop {

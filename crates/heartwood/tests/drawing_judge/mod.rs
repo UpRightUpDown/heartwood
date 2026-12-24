@@ -121,6 +121,37 @@ impl<'a> Judge<'a> {
         })
     }
 
+    /// Solid angles at both places, halfway between the hits.
+    fn between(&self, p: Vec2, q: Vec2) -> Vec<f64> {
+        let f = &self.d.frame;
+        let mut all: Vec<f64> = self.hits(p).iter().chain(&self.hits(q)).map(|h| h.3).collect();
+        all.sort_by(|a, b| b.total_cmp(a));
+        let at = |x: Vec2, h: f64| f.x * x.x + f.y * x.y + f.z * h;
+        let sum = |p| self.bodies.iter().map(|b| winding(b, p)).sum::<f64>();
+        all.windows(2)
+            .flat_map(|w| [p, q].map(|x| sum(at(x, 0.5 * (w[0] + w[1])))))
+            .collect()
+    }
+
+    /// The same for two rays next to each other: what one of them finds between two of its
+    /// hits, the solid angle has to find at the other one, if the other one finds it, too.
+    fn sure_pair(&self, p: Vec2, q: Vec2) -> bool {
+        let f = &self.d.frame;
+        let (hp, hq) = (self.hits(p), self.hits(q));
+        let mut all: Vec<f64> = hp.iter().chain(&hq).map(|h| h.3).collect();
+        all.sort_by(|a, b| b.total_cmp(a));
+        all.windows(2).filter(|w| w[0] - w[1] > 1e-5 * self.size).all(|w| {
+            let h = 0.5 * (w[0] + w[1]);
+            [(p, &hp), (q, &hq)].iter().all(|(x, hits)| {
+                let at = f.x * x.x + f.y * x.y + f.z * h;
+                self.bodies.iter().enumerate().all(|(k, b)| {
+                    let n = hits.iter().filter(|t| t.0 == k && t.3 > h).count();
+                    (winding(b, at) > 0.5) == (n % 2 == 1)
+                })
+            })
+        })
+    }
+
     /// Distance from a point of the picture to the closest line.
     fn closest(&self, q: Vec2, within: f64, wanted: impl Fn(&Line) -> bool) -> f64 {
         let mut best = f64::INFINITY;
@@ -284,15 +315,24 @@ impl<'a> Judge<'a> {
                         break;
                     }
                 }
+                // A sheet of matter thinner than the kernel can tell ends where the rays lose
+                // it, and not at its border.
+                let (one, two) = (self.hits(p), self.hits(q));
+                let more = if one.len() > two.len() { &one } else { &two };
+                if more.windows(2).any(|w| (w[0].3 - w[1].3).abs() < 1e-6) {
+                    continue;
+                }
                 let d = self.closest(q, 3e-6, |l| l.visible || !visible);
-                if d > 3e-6 && !(self.sure(p) && self.sure(q) && self.sure(a) && self.sure(b)) {
+                if d > 3e-6 && !(self.sure_pair(p, q) && self.sure(p) && self.sure(q) && self.sure(a) && self.sure(b)) {
                     bad.push("KERNEL: rays and solid angles differ".into());
                 } else if d > 3e-6 {
                     let kind = if visible { "visible " } else { "" };
                     bad.push(format!(
-                        "no {kind}line at {q:?} between {:?} and {:?} (closest {d:e})",
+                        "no {kind}line at {q:?} between {:?} and {:?} (closest {d:e}) heights {:?} solid angles {:?}",
                         names(&self.hits(p)),
-                        names(&self.hits(q))
+                        names(&self.hits(q)),
+                        self.hits(p).iter().chain(&self.hits(q)).map(|h| h.3).collect::<Vec<_>>(),
+                        self.between(p, q)
                     ));
                 }
             }

@@ -12,7 +12,7 @@
 //! an outline have to alternate, and if they do not, something was measured wrongly.
 
 use super::contour;
-use super::look::{Flips, Look, TILT, Turn};
+use super::look::{Flips, Look, SIDE, Turn};
 use crate::TOL;
 use crate::geom::{Curve, Free, Surface};
 use crate::math::poly::{Params, turning_points_of, zeros};
@@ -284,6 +284,74 @@ struct Whole {
     /// Whether the start is the tip of a cone or a closed end of a surface, so that the
     /// outline may begin there inside the face.
     tips: [bool; 2],
+    ring: Option<Side>,
+}
+
+/// One of the two outlines of a ring that is seen from the side. It runs along the top of the
+/// ring in front, goes around half of the tube where the ring turns to the back, runs along
+/// the bottom there, and comes back around the tube on the other side. The other one begins
+/// at the bottom. All of these are circles.
+struct Side {
+    f: Frame,
+    major: f64,
+    minor: f64,
+    /// The sign of the height in front.
+    start: f64,
+    /// Whether it goes around the inner half of the tube.
+    inner: bool,
+}
+
+impl Side {
+    /// The place on the tube where the ring turns. Its `x` points to where the outline comes
+    /// from and its `y` to where it goes around.
+    fn turn(&self, right: bool) -> Frame {
+        let (e, sign) = if right { (self.f.y, 1.0) } else { (-self.f.y, -1.0) };
+        let from = self.f.z * (self.start * sign);
+        let by = if self.inner { -e } else { e };
+        Frame { o: self.f.o + e * self.major, x: from, y: by, z: from.cross(by) }
+    }
+
+    /// The four circles, one after the other.
+    fn parts(&self) -> SmallVec<[(Path, f64, f64); 1]> {
+        let circle = |f: Frame, r: f64| Path::Curve(Curve::Circle { f, r });
+        let level = |h: f64| self.f.at(self.f.o + self.f.z * (h * self.minor));
+        let h = FRAC_PI_2;
+        smallvec![
+            (circle(level(self.start), self.major), -h, h),
+            (circle(self.turn(true), self.minor), 0.0, PI),
+            (circle(level(-self.start), self.major), h, 3.0 * h),
+            (circle(self.turn(false), self.minor), 0.0, PI),
+        ]
+    }
+
+    /// The place on the outline of a point of the ring, counted in parts, and how far away it
+    /// is.
+    ///
+    /// Next to a corner the exact outline keeps away from both circles that meet there. The
+    /// product of the angles to them is as small as the tilt. The order along the outline is
+    /// right if the closer one of them is taken.
+    fn place(&self, p: Point) -> (f64, f64) {
+        let q = p - self.f.o;
+        let (x, y, z) = (q.dot(self.f.x), q.dot(self.f.y), q.dot(self.f.z));
+        let around = wrap_angle(atan2(y, x), -FRAC_PI_2);
+        let out = hypot(x, y) - self.major;
+        let behind = around > FRAC_PI_2;
+        let h = if behind { -self.start } else { self.start };
+        // The angle on the tube from the top or bottom where the outline is here.
+        let off = atan2(out.abs(), h * z);
+        let level = off * self.minor;
+        let right = y > 0.0;
+        let turn = atan2(x.abs(), y.abs()) * self.major;
+        let mine = (out < 0.0) == self.inner;
+        if mine && turn < level {
+            let g = self.turn(right);
+            let d = p - g.o;
+            let k = atan2(d.dot(g.y), d.dot(g.x)).clamp(0.0, PI) / PI;
+            return (if right { 1.0 } else { 3.0 } + k, turn);
+        }
+        let k = (around + if behind { -FRAC_PI_2 } else { FRAC_PI_2 }) / PI;
+        (if behind { 2.0 } else { 0.0 } + k.clamp(0.0, 1.0), level)
+    }
 }
 
 /// Why the outline of a face could not be made.
@@ -326,6 +394,13 @@ pub(super) fn rims<'a>(
     for e in &ends {
         let mut best = (f64::INFINITY, 0, 0.0);
         for (k, w) in wholes.iter().enumerate() {
+            if let Some(ring) = &w.ring {
+                let (at, d) = ring.place(e.p);
+                if d < best.0 {
+                    best = (d, k, at);
+                }
+                continue;
+            }
             for (i, (path, t0, t1)) in w.parts.iter().enumerate() {
                 let (t, d) = path.nearest(e.p, *t0, *t1);
                 if d < best.0 {
@@ -343,7 +418,7 @@ pub(super) fn rims<'a>(
         let turned = !front_on_left(s, look, w);
         on.iter_mut().for_each(|e| e.1 ^= turned);
         on.sort_by(|a, b| a.0.total_cmp(&b.0));
-        settle(&mut on, w);
+        settle(&mut on, w.closed);
         let n = w.parts.len() as f64;
         if on.is_empty() {
             if inside(body, id, w)? {
@@ -384,99 +459,31 @@ pub(super) fn rims<'a>(
             }
         }
     }
-    let mut out: Vec<Piece> = out.into_iter().flat_map(halves).collect();
     for p in &mut out {
         cusps(s, view, p)?;
     }
     Ok(out)
 }
 
-/// The outline of a ring that is seen from the side is made of circles: it runs along the
-/// top or the bottom of the ring, and where the ring turns from front to back it goes
-/// around half of the tube. This takes it apart into those.
-fn halves(p: Piece) -> SmallVec<[Piece; 4]> {
-    let ring = match &p.path {
-        Path::Rim(r) => match &**r {
-            Rim::Ring(r) if r.b.abs() <= 1.01 * TILT => r.clone(),
-            _ => return smallvec![p],
-        },
-        _ => return smallvec![p],
+/// Takes out pairs of ends that lie in one place within tolerance, where the outline goes
+/// out of the face and in again. An outline that only touches an edge has such pairs, and
+/// rounding decides which of the two comes first.
+fn settle(on: &mut Vec<(f64, bool, Point)>, closed: bool) {
+    let close = |a: &(f64, bool, Point), b: &(f64, bool, Point)| {
+        a.1 != b.1 && a.2.dist(b.2) <= 3.0 * TOL
     };
-    let (f, up) = (ring.f, ring.b.signum());
-    // The sign of the height in front, before the first turn at a quarter.
-    let start = ring.side * up;
-    // Where the outline is within the turn at `turn`: the angle around the tube from the
-    // place where it comes from.
-    let frame = |turn: f64| {
-        let (sn, cs) = sin_cos(turn);
-        let e = f.x * cs + f.y * sn;
-        // Before the turn at a quarter it runs in front, before the next one behind.
-        let from = f.z * if cs.abs() < 0.5 && sn > 0.0 { start } else { -start };
-        let by = if ring.side > 0.0 { -e } else { e };
-        Frame { o: f.o + e * ring.major, x: from, y: by, z: from.cross(by) }
-    };
-    let first = ((p.t0 - FRAC_PI_2) / PI).round();
-    let last = ((p.t1 - FRAC_PI_2) / PI).round();
-    // How far around the tube the end at `t` is, if it is on the tube at all.
-    let place = |t: f64, k: f64| {
-        let turn = FRAC_PI_2 + k * PI;
-        let (s, c, _) = ring.tube(t);
-        let g = frame(turn);
-        let e = (g.o - f.o) / ring.major;
-        let d = e * c + f.z * s;
-        let round = atan2(d.dot(g.y), d.dot(g.x)).clamp(0.0, PI);
-        let off = ring.major * (t - turn).abs();
-        if off < ring.minor * round.min(PI - round) {
-            round
-        } else if t < turn {
-            0.0
+    let mut i = 0;
+    while i + 1 < on.len() {
+        if close(&on[i], &on[i + 1]) {
+            on.drain(i..i + 2);
+            i = i.saturating_sub(1);
         } else {
-            PI
+            i += 1;
         }
-    };
-    let mut out: SmallVec<[Piece; 4]> = SmallVec::new();
-    let mut add = |f: Frame, r: f64, t0: f64, t1: f64| {
-        if (t1 - t0) * r > 0.1 * TOL {
-            let path = Path::Curve(Curve::Circle { f, r });
-            out.push(Piece { path, t0, t1, cusps: SmallVec::new() });
-        }
-    };
-    let mut from = p.t0;
-    let mut k = first;
-    loop {
-        // Along the top or the bottom up to the turn `k`, then around the tube.
-        let turn = FRAC_PI_2 + k * PI;
-        let begin = if k == first { place(p.t0, k) } else { 0.0 };
-        let end = if k == last { place(p.t1, k) } else { PI };
-        let g = frame(turn);
-        let level = |x: Vec3| Frame { o: f.o + x * ring.minor, ..f };
-        if begin == 0.0 {
-            add(level(g.x), ring.major, from, if end > 0.0 { turn } else { p.t1.min(turn) });
-        }
-        add(g, ring.minor, begin, end);
-        from = if begin < PI { turn } else { from };
-        if k == last {
-            if end == PI {
-                add(level(-g.x), ring.major, from, p.t1);
-            }
-            return out;
-        }
-        k += 1.0;
     }
-}
-
-/// Puts ends that lie in one place within tolerance into the order in which they
-/// alternate.
-fn settle(on: &mut [(f64, bool, Point)], w: &Whole) {
-    for i in 1..on.len() {
-        let wrong = if i == 1 && !w.closed {
-            on[0].1 && !w.tips[0]
-        } else {
-            i > 1 && on[i - 1].1 == on[i - 2].1
-        };
-        if wrong && on[i].1 != on[i - 1].1 && on[i].2.dist(on[i - 1].2) <= 10.0 * TOL {
-            on.swap(i, i - 1);
-        }
+    while closed && on.len() > 1 && close(&on[0], &on[on.len() - 1]) {
+        on.pop();
+        on.remove(0);
     }
 }
 
@@ -537,6 +544,7 @@ fn whole(s: &Surface, look: &Look, body: &Body, id: FaceId) -> Result<Vec<Whole>
         parts: smallvec![(path, t0, t1)],
         closed,
         tips: [false; 2],
+        ring: None,
     };
     let w = look.w;
     // The normal of the surface reaches this level where the outward one reaches `eps`.
@@ -596,6 +604,15 @@ fn whole(s: &Surface, look: &Look, body: &Body, id: FaceId) -> Result<Vec<Whole>
                     .collect());
             }
             let g = Frame::from_zx(f.o, f.z, across);
+            if b.abs() <= SIDE {
+                return Ok([1.0, -1.0]
+                    .map(|start| {
+                        let (major, minor) = (*major, *minor);
+                        let ring = Side { f: g, major, minor, start, inner: start * b > 0.0 };
+                        Whole { parts: ring.parts(), closed: true, tips: [false; 2], ring: Some(ring) }
+                    })
+                    .into());
+            }
             [1.0, -1.0]
                 .map(|side| {
                     let r = Ring { f: g, major: *major, minor: *minor, a, b, level, side };

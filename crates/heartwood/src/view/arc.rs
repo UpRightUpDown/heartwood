@@ -429,16 +429,20 @@ impl Arc {
             }
             Form::Flat { c, dir, a, mid, back, .. } => {
                 let w = q - flat(*c);
-                let over = w.dot(*dir).abs() - a;
-                if over > 0.0 {
-                    // Past the place where it turns back the parameter goes on as a length.
-                    let side = if *back { -dir.cross(w) } else { dir.cross(w) };
-                    let late = (w.dot(*dir) > 0.0) != *back;
-                    return (side, if late { self.t1 + over } else { self.t0 - over });
-                }
-                let k = acos(w.dot(*dir) / a);
+                let k = acos((w.dot(*dir) / a).clamp(-1.0, 1.0));
                 let (side, t) = if *back { (-1.0, mid + k) } else { (1.0, mid - k) };
-                (side * dir.cross(w), self.wrap(t))
+                let (t, over) = (self.wrap(t), w.dot(*dir).abs() - a);
+                // Past the place where it turns back the parameter goes on as a length.
+                let t = if over <= 0.0 {
+                    t
+                } else if (t - self.t1).abs() < 1e-9 {
+                    self.t1 + over
+                } else if (t - self.t0).abs() < 1e-9 {
+                    self.t0 - over
+                } else {
+                    t
+                };
+                (side * dir.cross(w), t)
             }
             Form::Round { c, inv, ccw, .. } => {
                 let w = q - flat(*c);
@@ -1012,32 +1016,16 @@ fn lap(arcs: &[Arc], i: u32, j: u32, t0: f64, t1: f64, out: &mut Found) {
                 continue;
             }
             if b.t1 - b.t0 >= TAU - 1e-9 {
-                if s1 - b.t0 > 1e-9 && b.t1 - s0 > 1e-9 && s0 - s1 > 1e-9 {
-                    out.laps.push(Lap {
-                        arc: j,
-                        other: i,
-                        t0: b.t0,
-                        t1: s1,
-                        above: -above,
-                        turned,
-                    });
-                    out.laps.push(Lap {
-                        arc: j,
-                        other: i,
-                        t0: s0,
-                        t1: b.t1,
-                        above: -above,
-                        turned,
-                    });
+                let mut add = |t0: f64, t1: f64| {
+                    if t1 - t0 > 1e-9 {
+                        out.laps.push(Lap { arc: j, other: i, t0, t1, above: -above, turned });
+                    }
+                };
+                if s0 - s1 > 1e-9 {
+                    add(b.t0, s1);
+                    add(s0, b.t1);
                 } else {
-                    out.laps.push(Lap {
-                        arc: j,
-                        other: i,
-                        t0: b.t0,
-                        t1: b.t1,
-                        above: -above,
-                        turned,
-                    });
+                    add(b.t0, b.t1);
                 }
                 out.laps.push(Lap { arc: i, other: j, t0: w[0], t1: w[1], above, turned });
                 continue;

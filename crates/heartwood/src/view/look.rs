@@ -21,10 +21,14 @@ use crate::topo::{Body, EdgeGeom, Face, FaceId};
 use smallvec::SmallVec;
 use std::cell::Cell;
 
-/// A ring that is seen from the side has outlines that cross each other. The direction
-/// that decides about its front is therefore tilted by at least this sine. In the picture
-/// that moves the outline only by the square of this times the size.
-pub(super) const TILT: f64 = 1e-8;
+/// Below this sine a ring counts as seen from the side. In the picture its outline differs
+/// from that of a ring seen exactly from the side by the square of this times its size.
+pub(super) const SIDE: f64 = 1e-8;
+/// Seen exactly from the side, a ring has outlines that cross each other. So the direction
+/// that decides about its front is tilted by at least this sine, which takes the place of
+/// `eps`. It is far above rounding and so small that an outline that only touches an edge
+/// does not go past it by more than the tolerance.
+const TILT: f64 = 1e-11;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Turn {
@@ -98,9 +102,10 @@ impl Look {
             Surface::Torus { f, minor, .. } => {
                 eps = rough(*minor);
                 let (up, across) = (w.dot(f.z), w.reject(f.z));
-                if up.abs() <= TILT {
-                    w = (across.unit() + f.z * TILT).unit();
-                } else if across.norm() <= 10.0 * TILT {
+                if up.abs() <= SIDE {
+                    eps = 0.0;
+                    w = across.unit() + f.z * if up < 0.0 { up.min(-TILT) } else { up.max(TILT) };
+                } else if across.norm() <= 10.0 * SIDE {
                     w = f.z * up.signum();
                 }
             }
@@ -208,7 +213,15 @@ impl Look {
         if (last.1 > 0.0) != end {
             at.push(e.t1);
         }
-        Flips { start, at }
+        let out = Flips { start, at };
+        if std::env::var("TRACE").is_ok() {
+            for k in 0..4000 {
+                let t = e.t0 + (e.t1 - e.t0) * (k as f64 + 0.5) / 4000.0;
+                let h = self.height(s, e.curve.eval(t), &mut None);
+                if (h > 0.0) != out.front(t) && h.abs() > 1e-9 { eprintln!("FLIP {id:?} t {t} of {}..{} h {h:e} flips {out:?}", e.t0, e.t1); break; }
+            }
+        }
+        out
     }
 
     /// Places between which the height only rises or only falls along an edge.
