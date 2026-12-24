@@ -24,6 +24,45 @@ impl BezierPatch<'_> {
     /// to one vector of each cone.
     pub fn normal_cone(&self) -> NormalCone {
         const UNKNOWN: NormalCone = NormalCone { axis: Vec3::Z, half_angle: PI };
+        let (du, dv, noise) = self.tangents();
+        let (du, dv) = (du.cone(noise), dv.cone(noise));
+        let (Some((a, sa)), Some((b, sb))) = (du, dv) else {
+            return UNKNOWN;
+        };
+        // A unit normal n has |n.a| <= sin(alpha) and |n.b| <= sin(beta). Its
+        // part in the plane of a and b is longest in a corner of that region.
+        let cross = a.cross(b);
+        let sin = cross.norm();
+        let longest = (sa * sa + sb * sb + 2.0 * sa * sb * a.dot(b).abs()).sqrt();
+        // The axes are unit vectors only up to rounding, which counts for more
+        // when they are close together.
+        let longest = longest + 4.0 * f64::EPSILON;
+        if longest >= sin * (1.0 - 1e-12) {
+            return UNKNOWN;
+        }
+        let half_angle = (asin(longest / sin) + 1e-12).min(FRAC_PI_2);
+        NormalCone { axis: cross / sin, half_angle }
+    }
+
+    /// Whether all normals of the patch are proved to be on the side of `d`.
+    ///
+    /// The part of `du x dv` along `d` is a positive combination of those of all
+    /// pairs of vectors that make up `du` and `dv`. A surface that is a height
+    /// field over a grid passes at once, however steep it is, where a cone of
+    /// normals would leave no room.
+    pub(crate) fn faces(&self, d: Vec3) -> bool {
+        let (du, dv, noise) = self.tangents();
+        let least = noise * (du.fine + dv.fine) + 8.0 * f64::EPSILON;
+        let clear = |a: &Vec3| {
+            let side = d.cross(*a);
+            dv.units.iter().all(|b| side.dot(*b) > least)
+        };
+        !du.units.is_empty() && !dv.units.is_empty() && du.units.iter().all(clear)
+    }
+
+    /// Vectors whose positive combinations give the direction of every derivative
+    /// by `u` and by `v`, and how far off they may be from rounding.
+    fn tangents(&self) -> (Spread, Spread, f64) {
         let (p, q) = self.degree;
         let at: SmallVec<[Vec3; 16]> = self.points.iter().map(project).collect();
         let far = reach(&self.bbox);
@@ -52,23 +91,7 @@ impl BezierPatch<'_> {
             slopes((p, q), &at, &w, false, &mut du);
             slopes((p, q), &at, &w, true, &mut dv);
         }
-        let (du, dv) = (du.cone(noise), dv.cone(noise));
-        let (Some((a, sa)), Some((b, sb))) = (du, dv) else {
-            return UNKNOWN;
-        };
-        // A unit normal n has |n.a| <= sin(alpha) and |n.b| <= sin(beta). Its
-        // part in the plane of a and b is longest in a corner of that region.
-        let cross = a.cross(b);
-        let sin = cross.norm();
-        let longest = (sa * sa + sb * sb + 2.0 * sa * sb * a.dot(b).abs()).sqrt();
-        // The axes are unit vectors only up to rounding, which counts for more
-        // when they are close together.
-        let longest = longest + 4.0 * f64::EPSILON;
-        if longest >= sin * (1.0 - 1e-12) {
-            return UNKNOWN;
-        }
-        let half_angle = (asin(longest / sin) + 1e-12).min(FRAC_PI_2);
-        NormalCone { axis: cross / sin, half_angle }
+        (du, dv, noise)
     }
 }
 
@@ -78,6 +101,19 @@ impl NurbsSurface {
     pub(crate) fn cone_of(&self, i: usize, j: usize, x: (f64, f64), y: (f64, f64)) -> NormalCone {
         let net = self.part(i, j, x, y);
         BezierPatch { points: &net, bbox: hull_box(&net), ..self.patch(i, j) }.normal_cone()
+    }
+
+    /// Whether all normals of the same part are proved to be on the side of `d`.
+    pub(crate) fn part_faces(
+        &self,
+        i: usize,
+        j: usize,
+        x: (f64, f64),
+        y: (f64, f64),
+        d: Vec3,
+    ) -> bool {
+        let net = self.part(i, j, x, y);
+        BezierPatch { points: &net, bbox: hull_box(&net), ..self.patch(i, j) }.faces(d)
     }
 }
 

@@ -7,53 +7,24 @@ use crate::geom::{Curve, Surface};
 use crate::math::{Frame, Point, Transform, Vec3};
 use crate::topo::{Body, EdgeGeom, EdgeId, Face, Fin, VertId};
 use std::collections::VecDeque;
-use std::f64::consts::FRAC_PI_2;
-use std::fmt;
 use std::sync::Arc;
-
-/// Why a surface was not extruded.
-#[derive(Clone, Copy, PartialEq, Debug)]
-pub enum PatchError {
-    Sweep(SweepError),
-    /// The motion may leave the surface everywhere on one side, but it runs so
-    /// close along it somewhere that this could not be proved.
-    NotProved,
-}
-
-impl fmt::Display for PatchError {
-    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
-        match self {
-            PatchError::Sweep(e) => write!(f, "{e}"),
-            PatchError::NotProved => {
-                write!(f, "could not prove that the extrusion leaves the surface everywhere on one side")
-            }
-        }
-    }
-}
-impl std::error::Error for PatchError {}
-
-impl From<SweepError> for PatchError {
-    fn from(e: SweepError) -> PatchError {
-        PatchError::Sweep(e)
-    }
-}
 
 /// The solid between a surface and the same surface moved by `by`.
 ///
 /// The surface must be open in both directions, have four real corners, and lie
 /// square enough to `by` that the motion leaves it everywhere on one side. Where
 /// it does not, the error is [`SweepError::Flat`], and where that cannot be
-/// decided it is [`PatchError::NotProved`].
-pub fn extrude_surface(s: &NurbsSurface, by: Vec3) -> Result<Body, PatchError> {
+/// decided it is [`SweepError::NotProved`].
+pub fn extrude_surface(s: &NurbsSurface, by: Vec3) -> Result<Body, SweepError> {
     let (dir, height) = (by.try_unit().ok_or(SweepError::Flat)?, by.norm());
     if !(height > TOL && height.is_finite()) {
-        return Err(SweepError::Flat.into());
+        return Err(SweepError::Flat);
     }
     let near = Surface::nurbs(s).map_err(SweepError::Surface)?;
     let free = near.free().expect("just made");
     if s.closed_u() || s.closed_v() || !free.poles().is_empty() {
         let whole = super::SegmentId { wire: 0, segment: 0 };
-        return Err(SweepError::Unsupported(Unsupported::ClosedSurface, whole).into());
+        return Err(SweepError::Unsupported(Unsupported::ClosedSurface, whole));
     }
     let up = free.frame().z.dot(dir);
     let toward = dir * up.signum();
@@ -62,7 +33,7 @@ pub fn extrude_surface(s: &NurbsSurface, by: Vec3) -> Result<Body, PatchError> {
         match faces(s, toward) {
             Some(true) => {}
             Some(false) => return Err(SweepError::Flat.into()),
-            None => return Err(PatchError::NotProved),
+            None => return Err(SweepError::NotProved),
         }
     }
     let far = Surface::nurbs(&s.transformed(&Transform::translate(by))).map_err(SweepError::Surface)?;
@@ -119,15 +90,16 @@ fn faces(s: &NurbsSurface, d: Vec3) -> Option<bool> {
     type Range = (f64, f64);
     let mut todo: VecDeque<(usize, usize, Range, Range)> =
         (0..nu * nv).map(|k| (k % nu, k / nu, (0.0, 1.0), (0.0, 1.0))).collect();
-    // Only the pieces next to a place where the motion runs along the surface
-    // are split again and again. This is enough to split all of them twice, and
-    // those along such a line ten times.
+    // This bounds the number of pieces that are looked at, and so the time. Only
+    // those next to a place where the motion runs along the surface are split
+    // again and again, and along a line there are twice as many of them after
+    // each time. So this is enough to split all patches twice, and those along
+    // such a line ten times.
     for _ in 0..21 * nu * nv + 4096 {
         let Some((i, j, x, y)) = todo.pop_front() else {
             return Some(true);
         };
-        let cone = s.cone_of(i, j, x, y);
-        if cone.axis.angle(d) + cone.half_angle < FRAC_PI_2 {
+        if s.part_faces(i, j, x, y, d) {
             continue;
         }
         // One normal on the wrong side is proof too. Below this height rounding
@@ -187,7 +159,7 @@ fn wall(c: &NurbsCurve, by: Vec3) -> Result<(Surface, bool), SweepError> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::audit::audit_body;
+    use crate::audit::{Rng, audit_body};
     use crate::mass::mass;
     use crate::math::vec::vec3;
     use crate::topo::check::check;
@@ -228,6 +200,26 @@ mod tests {
 
     #[test]
     fn the_side_of_the_motion_is_proved_or_refuted() {
+        // A height field never turns back, however steep it is.
+        let mut rng = Rng::new(52);
+        for k in 0..60 {
+            let (degree, spans) = (2 + k % 4, 1 + k % 5);
+            let steep = [1.0, 10.0, 1e3][k % 3];
+            let ends = |x: usize| vec![x as f64; degree + 1];
+            let inner: Vec<f64> = (1..spans).map(|x| x as f64).collect();
+            let knots = [ends(0), inner, ends(spans)].concat();
+            let n = degree + spans;
+            // Where the control points have to be for `x` and `y` to run evenly.
+            let mean = |i: usize| knots[i + 1..=i + degree].iter().sum::<f64>() / degree as f64;
+            let at = |k: usize| vec3(mean(k % n), mean(k / n), 0.0);
+            let points: Vec<Point> = (0..n * n).map(|k| at(k) + Vec3::Z * (steep * rng.unit())).collect();
+            let row: Vec<f64> = (0..n).map(|_| 0.5 + rng.unit()).collect();
+            let weights = (k % 2 == 1).then(|| (0..n * n).map(|k| row[k % n] * row[k / n]).collect());
+            let s = NurbsSurface::new(degree, degree, knots.clone(), knots.clone(), points, weights).unwrap();
+            for by in [vec3(0.0, 0.0, 3.0), vec3(0.0, 0.0, -20.0)] {
+                assert!(extrude_surface(&s, by).is_ok(), "{k}, {by:?}: {:?}", extrude_surface(&s, by).err());
+            }
+        }
         // The slope grows from 0 to 24, which is 87.6 degrees.
         let steep = wave([0.0, 0.0, 4.0, 12.0]);
         let b = extrude_surface(&steep, vec3(0.0, 0.0, 3.0)).unwrap();
@@ -236,9 +228,9 @@ mod tests {
         assert!((mass(&b).volume - 3.0).abs() < 1e-9);
         // Here z = (y - 1/3)^2, so half of it is seen from the other side.
         let e = extrude_surface(&wave([1.0, -1.0, 0.0, 4.0].map(|z| z / 9.0)), Vec3::Y);
-        assert_eq!(e.unwrap_err(), PatchError::Sweep(SweepError::Flat));
+        assert_eq!(e.unwrap_err(), SweepError::Flat);
         // With z = (y - 1/3)^3 the motion only touches the sheet along a line.
         let e = extrude_surface(&wave([-1.0, 2.0, -4.0, 8.0].map(|z| z / 27.0)), Vec3::Y);
-        assert_eq!(e.unwrap_err(), PatchError::NotProved);
+        assert_eq!(e.unwrap_err(), SweepError::NotProved);
     }
 }
