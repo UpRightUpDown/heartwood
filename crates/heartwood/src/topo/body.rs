@@ -33,18 +33,33 @@ pub struct Fin {
 
 /// A closed chain of fins. Versions of a face share the loops they have in
 /// common, together with their layout in surface parameters.
+///
+/// A plate can have thousands of loops that are one ring edge each, so these
+/// need no memory of their own.
 #[derive(Clone, Debug)]
-pub struct Loop(Arc<LoopData>);
+pub struct Loop(Fins);
+
+#[derive(Clone, Debug)]
+enum Fins {
+    One(Fin, OnceLock<Arc<LoopChart>>),
+    Many(Arc<LoopData>),
+}
 
 #[derive(Debug)]
 struct LoopData {
-    fins: Box<[Fin]>,
+    fins: SmallVec<[Fin; 4]>,
     chart: OnceLock<Arc<LoopChart>>,
+}
+
+impl From<&[Fin]> for Loop {
+    fn from(v: &[Fin]) -> Loop {
+        Loop::with_cell(v, OnceLock::new())
+    }
 }
 
 impl From<Vec<Fin>> for Loop {
     fn from(v: Vec<Fin>) -> Loop {
-        Loop(Arc::new(LoopData { fins: v.into_boxed_slice(), chart: OnceLock::new() }))
+        Loop::from(&v[..])
     }
 }
 
@@ -52,17 +67,31 @@ impl std::ops::Deref for Loop {
     type Target = [Fin];
     #[inline]
     fn deref(&self) -> &[Fin] {
-        &self.0.fins
+        match &self.0 {
+            Fins::One(f, _) => std::slice::from_ref(f),
+            Fins::Many(d) => &d.fins,
+        }
     }
 }
 
 impl Loop {
+    fn with_cell(v: &[Fin], chart: OnceLock<Arc<LoopChart>>) -> Loop {
+        Loop(match v {
+            [f] => Fins::One(*f, chart),
+            _ => Fins::Many(Arc::new(LoopData { fins: SmallVec::from_slice(v), chart })),
+        })
+    }
     /// A loop whose layout is known.
     pub(crate) fn with_chart(v: Vec<Fin>, chart: Arc<LoopChart>) -> Loop {
-        Loop(Arc::new(LoopData { fins: v.into_boxed_slice(), chart: OnceLock::from(chart) }))
+        Loop::with_cell(&v, OnceLock::from(chart))
     }
     pub fn ptr_eq(&self, o: &Loop) -> bool {
-        Arc::ptr_eq(&self.0, &o.0)
+        match (&self.0, &o.0) {
+            // Edges are never exchanged under their handle.
+            (Fins::One(a, _), Fins::One(b, _)) => a == b,
+            (Fins::Many(a), Fins::Many(b)) => Arc::ptr_eq(a, b),
+            _ => false,
+        }
     }
 }
 
@@ -71,7 +100,7 @@ pub struct Face {
     pub surface: Surface,
     /// True when the outward normal is the natural normal of the surface.
     pub sense: bool,
-    pub loops: SmallVec<[Loop; 1]>,
+    pub loops: SmallVec<[Loop; 2]>,
     /// Free for the caller. Faces cut from this one inherit it.
     pub tag: u64,
     chart: OnceLock<Arc<Chart>>,
@@ -348,7 +377,11 @@ impl Body {
                 l.iter().map(|fin| (self.edge(fin.edge).geom.clone(), fin.fwd)),
             ))
         };
-        let c = l.0.chart.get_or_init(make);
+        let cell = match &l.0 {
+            Fins::One(_, chart) => chart,
+            Fins::Many(d) => &d.chart,
+        };
+        let c = cell.get_or_init(make);
         // The layout of a sphere depends on the axis chosen for the face.
         if c.fits(surface) { c.clone() } else { make() }
     }
