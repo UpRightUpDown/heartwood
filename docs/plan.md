@@ -13,8 +13,9 @@ The project goes from an empty repository to a solid modelling kernel that a CAD
 5. Fillets, chamfers, shells, offsets, draft and direct edits.
 6. A C interface, a Python package, a WebAssembly build and a command line.
 7. Benchmarks against every open source kernel that runs on the same machine.
+8. Drawings: the edges and outlines of a body from a direction, cut into visible and hidden parts.
 
-Not in this version: assemblies, sheet metal, drawings, sheet and wire bodies, and IGES.
+Not in this version: assemblies, sheet metal, dimensions on drawings, sheet and wire bodies, and IGES.
 
 ## How we will know it worked
 
@@ -61,6 +62,12 @@ The code has to agree with the theory it rests on. Eight areas of theory are rea
 | Comparison with the theory | read and written down, repairs in progress |
 | Placed copies | built in the kernel, to be added to C and Python |
 | A list of what an operation did to each face | built, to be connected to the operations |
+| Drawings with outlines and hidden lines | in progress |
+| Random solids that are harsh on purpose, and judges that share no code with the kernel | in progress |
+| A proof for the result of a boolean | in progress, as research |
+| Ten thousand real parts through the reader and the operations | in progress |
+| Fuzzing guided by coverage, and memory checkers | in progress |
+| Accuracy of each numerical function against high precision | in progress |
 | Limits on time | planned, after the parts above are merged |
 | Benchmark with 88 mechanical parts | built, in `bench/parts` |
 | Full benchmark on a quiet machine | a first run is done, the last run follows when all parts are merged |
@@ -111,3 +118,5 @@ Each entry gives the choice, what else was considered, and the reason.
 19. **Fingerprints prove that results are the same bits.** `heartwood-bench digest` prints a hash for 9,000 results: bodies in the own file format, masses, meshes, distances, sections and STEP files. Every system in the checks on GitHub has to print the same lines, with one thread and with all. The other way was a stored value in the repository, but every better algorithm would change it, and then nobody looks at why.
 20. **A copy in an assembly shares its body.** `Placed` is a body and the motion that puts it in its place. Its mass and its triangles are those of the shared body, moved, and it becomes a body of its own only when an operation needs its faces. OpenCASCADE does the same inside every shape, and it placed 1,000 copies 17 times faster than Heartwood did when each copy was made at once. The other way was to hide the motion inside `Body`. Then every access to a face would have to ask whether the body has been moved yet, and these accesses are what the kernel does most.
 21. **The pull request is open as a draft while the work goes on.** GitHub's machines then test every push on Linux, Windows and macOS. The other way was to open it at the end, and to learn only then what fails on a system that none of our computers has.
+22. **Drawings are in the first version.** The plan left them out at first. They read bodies and change nothing, so they can be built beside everything else, and a CAD program needs them for every view that it prints. In OpenCASCADE this function is slow and loses lines. The other way was to let each program draw outlines from triangles, which are not exact and change with the mesh.
+23. **Judges from outside come before the council.** The audit by another model found eleven wrong results that `check`, `audit` and all random tests had passed, because their solids had friendly sizes and because every judge trusted the same section curves. So four more searches run while the repairs go on: random solids with sizes and distances over many decades and judges that work from formulas, fuzzing that follows the coverage of the code, a comparison of each numerical function with arithmetic of 60 digits, and ten thousand parts that people drew. The other way was to let the council find such faults by reading, which finds a few of them and gives no measure of how many are left.
