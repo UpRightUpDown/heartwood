@@ -194,8 +194,8 @@ fn a_file_without_units_says_that_millimetres_are_assumed() {
     let shape = number(&t, "ADVANCED_BREP_SHAPE_REPRESENTATION");
     let line = t.lines().find(|l| l.starts_with(&format!("#{shape}="))).unwrap();
     let alone = get(&t.replace(line, ""));
-    assert_eq!(alone.warnings.len(), 1, "{:?}", alone.warnings);
-    assert_eq!(alone.warnings[0].message, none);
+    let words: Vec<&str> = alone.warnings.iter().map(|w| &w.message[..]).collect();
+    assert_eq!(words, [&format!("#{shape} does not exist")[..], none]);
 
     // One solid is in a representation in inches, and the other in none.
     let two = [&b, &sphere(&Frame::WORLD, 1.0)];

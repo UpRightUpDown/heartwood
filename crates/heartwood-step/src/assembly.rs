@@ -231,6 +231,19 @@ fn is_solid(name: &[u8]) -> bool {
     )
 }
 
+/// Whether this is a `PRODUCT_DEFINITION` of some kind, such as one with documents.
+fn is_definition(name: &[u8]) -> bool {
+    let other = [
+        &b"_SHAPE"[..],
+        b"_CONTEXT",
+        b"_FORMATION",
+        b"_RELATIONSHIP",
+        b"_USAGE",
+        b"_SOURCE",
+    ];
+    name.starts_with(b"PRODUCT_DEFINITION") && !other.iter().any(|x| name.ends_with(x))
+}
+
 /// Follows links between groups of representations that mean the same thing.
 fn find(up: &mut [usize], mut i: usize) -> usize {
     while up[i] != i {
@@ -294,9 +307,8 @@ impl<'f, 'a> Reader<'f, 'a> {
         }
         self.bare = solids.is_empty();
         for e in copies {
-            if let Ok(Some(id)) = self.missing_part(e) {
-                let m = format!("an assembly has the part #{id}, which is not in the file");
-                self.warn(self.file.error(e, ErrorKind::Missing, m));
+            if let Err(x) = self.copy(e) {
+                self.warn(x.entity(e.id));
             }
         }
         // Representations joined without a motion describe the same part.
@@ -314,21 +326,37 @@ impl<'f, 'a> Reader<'f, 'a> {
                 Err(x) => self.warn(x.entity(e.id)),
             }
         }
-        // The representation of each product definition, and the pair of
-        // assembly and part behind each placement.
+        // The representation of each product definition, the names, and the pair
+        // of assembly and part behind each placement.
         let mut by_product: HashMap<u64, usize> = HashMap::new();
-        for &e in &definitions {
-            if let Ok((id, shape)) = self.definition(e)
-                && let Some(&i) = by_id.get(&shape)
-            {
-                by_product.entry(id).or_insert(i);
+        let mut names: HashMap<usize, String> = HashMap::new();
+        for e in definitions {
+            let name = match self.definition(e, &by_id) {
+                Ok(Some((id, i))) => {
+                    by_product.entry(id).or_insert(i);
+                    self.product_name(id).map(|name| (i, name))
+                }
+                Ok(None) => continue,
+                Err(x) => Err(x),
+            };
+            match name {
+                Ok((i, Some(name))) => {
+                    names.entry(find(&mut up, i)).or_insert(name);
+                }
+                Ok(_) => {}
+                Err(x) => self.warn(x.entity(e.id)),
             }
         }
         let mut pairs: HashMap<u64, Pair> = HashMap::new();
         for e in uses {
-            if let Ok((relation, assembly, part, name)) = self.usage(e)
-                && let (Some(&a), Some(&p)) = (by_product.get(&assembly), by_product.get(&part))
-            {
+            let (relation, assembly, part, name) = match self.usage(e) {
+                Ok(x) => x,
+                Err(x) => {
+                    self.warn(x.entity(e.id));
+                    continue;
+                }
+            };
+            if let (Some(&a), Some(&p)) = (by_product.get(&assembly), by_product.get(&part)) {
                 pairs.insert(relation, (find(&mut up, a), find(&mut up, p), name));
             }
         }
@@ -364,14 +392,6 @@ impl<'f, 'a> Reader<'f, 'a> {
                     Ok(None) => {}
                     Err(x) => failed.push((x.entity(id), child)),
                 }
-            }
-        }
-        let mut names: HashMap<usize, String> = HashMap::new();
-        for e in definitions {
-            if let Ok((id, name)) = self.product_name(e)
-                && let Some(&i) = by_id.get(&id)
-            {
-                names.entry(find(&mut up, i)).or_insert(name);
             }
         }
         let n = shapes.len();
@@ -493,20 +513,41 @@ impl<'f, 'a> Reader<'f, 'a> {
     fn context(&self, id: u64) -> Result<Units> {
         let e = self.get(id)?;
         let mut out = MILLIMETRES;
+        let (mut length, mut angle) = (None, None);
         let Some(mut c) = self.file.part(e, b"GLOBAL_UNIT_ASSIGNED_CONTEXT")? else {
-            return Ok(out);
+            let (name, _) = self.file.record(e)?;
+            if name.ends_with(b"REPRESENTATION_CONTEXT")
+                || name.starts_with(b"GLOBAL_")
+                || self.file.part(e, b"REPRESENTATION_CONTEXT")?.is_some()
+            {
+                return Ok(out);
+            }
+            return Err(self.file.wrong(e, "a context of representations"));
         };
         c.open()?;
         while c.more() {
             let u = self.get(c.reference()?)?;
             let is = |n: &[u8]| self.file.part(u, n).map(|p| p.is_some());
-            if is(b"LENGTH_UNIT")? {
-                out.length = 1000.0 * self.unit(u, 0)?;
-                out.named = true;
+            let (size, of) = if is(b"LENGTH_UNIT")? {
+                (&mut length, "length")
             } else if is(b"PLANE_ANGLE_UNIT")? {
-                out.angle = self.unit(u, 0)?;
+                (&mut angle, "angle")
+            } else if !is(b"NAMED_UNIT")? && !self.file.record(u)?.0.ends_with(b"_UNIT") {
+                return Err(self.file.wrong(u, "a unit"));
+            } else {
+                continue;
+            };
+            let new = self.unit(u, 0)?;
+            if size.replace(new).is_some_and(|old| old != new) {
+                let m = format!("this is a second unit of {of} for the same shapes");
+                return Err(self.file.error(u, ErrorKind::Value, m));
             }
         }
+        if let Some(x) = length {
+            out.length = 1000.0 * x;
+            out.named = true;
+        }
+        out.angle = angle.unwrap_or(out.angle);
         Ok(out)
     }
 
@@ -553,9 +594,7 @@ impl<'f, 'a> Reader<'f, 'a> {
             let m = self.get(c.reference()?)?;
             let (name, mut c) = self.file.record(m)?;
             if name.is_empty() || !name.ends_with(b"MEASURE_WITH_UNIT") {
-                return Err(self
-                    .file
-                    .error(m, ErrorKind::Type, "expected a measure with a unit"));
+                return Err(self.file.wrong(m, "a measure with a unit"));
             }
             let v = c.real()?;
             let v = v * self.unit(self.get(c.reference()?)?, depth + 1)?;
@@ -588,10 +627,9 @@ impl<'f, 'a> Reader<'f, 'a> {
         let Some(mut c) = part else { return Ok(None) };
         c.skip()?;
         c.skip()?;
-        let (Some(&one), Some(&two)) = (by_id.get(&c.reference()?), by_id.get(&c.reference()?))
-        else {
-            return Ok(None);
-        };
+        let one = self.representation(c.reference()?, by_id)?;
+        let two = self.representation(c.reference()?, by_id)?;
+        let (Some(one), Some(two)) = (one, two) else { return Ok(None) };
         let motion = match self
             .file
             .part(e, b"REPRESENTATION_RELATIONSHIP_WITH_TRANSFORMATION")?
@@ -632,8 +670,7 @@ impl<'f, 'a> Reader<'f, 'a> {
             });
         }
         if name != b"ITEM_DEFINED_TRANSFORMATION" {
-            let m = "only ITEM_DEFINED_TRANSFORMATION is supported as a placement";
-            return Err(self.file.error(t, ErrorKind::Unsupported, m));
+            return Err(self.file.wrong(t, "ITEM_DEFINED_TRANSFORMATION"));
         }
         c.skip()?;
         c.skip()?;
@@ -664,34 +701,90 @@ impl<'f, 'a> Reader<'f, 'a> {
 
     /// The product definition and the representation that a
     /// `SHAPE_DEFINITION_REPRESENTATION` ties together.
-    fn definition(&self, e: Entity) -> Result<(u64, u64)> {
+    fn definition(
+        &self,
+        e: Entity,
+        by_id: &HashMap<u64, usize>,
+    ) -> Result<Option<(u64, usize)>> {
         let (_, mut c) = self.file.record(e)?;
-        let (property, shape) = (self.get(c.reference()?)?, c.reference()?);
-        let (_, mut c) = self.file.record(property)?;
-        c.skip()?;
-        c.skip()?;
-        Ok((c.reference()?, shape))
+        let id = self.property(c.reference()?)?;
+        let shape = self.representation(c.reference()?, by_id)?;
+        Ok(shape.map(|i| (id, i)))
     }
 
-    /// The assembly or the part of a copy, if the file does not have it.
-    fn missing_part(&self, e: Entity) -> Result<Option<u64>> {
+    /// Whether the file has the assembly and the part of a copy.
+    fn copy(&self, e: Entity) -> Result<()> {
         let (_, mut c) = self.file.record(e)?;
         for _ in 0..3 {
             c.skip()?;
         }
-        let ids = [c.reference()?, c.reference()?];
-        Ok(ids.into_iter().find(|&id| self.file.get(id).is_none()))
+        for id in [c.reference()?, c.reference()?] {
+            let Some(part) = self.file.get(id) else {
+                let m = format!("an assembly has the part #{id}, which is not in the file");
+                return Err(self.file.error(e, ErrorKind::Missing, m));
+            };
+            if !is_definition(self.file.record(part)?.0) {
+                return Err(self.file.wrong(part, "PRODUCT_DEFINITION"));
+            }
+        }
+        Ok(())
+    }
+
+    /// The property behind a shape, and what it is a property of.
+    fn property(&self, id: u64) -> Result<u64> {
+        let e = self.get(id)?;
+        let (name, c) = self.file.record(e)?;
+        let part = match name {
+            b"" => self.file.part(e, b"PROPERTY_DEFINITION")?,
+            b"PRODUCT_DEFINITION_SHAPE" => Some(c),
+            _ => name.ends_with(b"PROPERTY_DEFINITION").then_some(c),
+        };
+        let Some(mut c) = part else {
+            return Err(self.file.wrong(e, "PRODUCT_DEFINITION_SHAPE"));
+        };
+        c.skip()?;
+        c.skip()?;
+        c.reference()
+    }
+
+    /// The place of a representation among those that hold shapes. `None` for one that
+    /// holds something else.
+    fn representation(&self, id: u64, by_id: &HashMap<u64, usize>) -> Result<Option<usize>> {
+        if let Some(&i) = by_id.get(&id) {
+            return Ok(Some(i));
+        }
+        let e = self.get(id)?;
+        let is = match self.file.record(e)?.0 {
+            b"" => self.file.part(e, b"REPRESENTATION")?.is_some(),
+            // These two tie a representation to something.
+            b"SHAPE_DEFINITION_REPRESENTATION" | b"CONTEXT_DEPENDENT_SHAPE_REPRESENTATION" => false,
+            b"DRAUGHTING_MODEL" => true,
+            name => name.ends_with(b"REPRESENTATION") || name.starts_with(b"PRESENTATION_"),
+        };
+        if is { Ok(None) } else { Err(self.file.wrong(e, "a representation")) }
     }
 
     /// Relationship, assembly, part and name of a placement in the product
     /// structure.
     fn usage(&self, e: Entity) -> Result<(u64, u64, u64, String)> {
         let (_, mut c) = self.file.record(e)?;
-        let (relation, property) = (c.reference()?, self.get(c.reference()?)?);
-        let (_, mut c) = self.file.record(property)?;
-        c.skip()?;
-        c.skip()?;
-        let (_, mut c) = self.file.record(self.get(c.reference()?)?)?;
+        let (relation, property) = (c.reference()?, c.reference()?);
+        let link = self.get(relation)?;
+        if self.file.part(link, b"REPRESENTATION_RELATIONSHIP")?.is_none()
+            && !self.file.record(link)?.0.ends_with(b"REPRESENTATION_RELATIONSHIP")
+        {
+            return Err(self.file.wrong(link, "a relationship of shapes"));
+        }
+        let copy = self.get(self.property(property)?)?;
+        let (name, c) = self.file.record(copy)?;
+        let part = match name {
+            // One that also says how many.
+            b"" => self.file.part(copy, b"PRODUCT_DEFINITION_RELATIONSHIP")?,
+            _ => (name.ends_with(b"USAGE_OCCURRENCE") || name.ends_with(b"USAGE")).then_some(c),
+        };
+        let Some(mut c) = part else {
+            return Err(self.file.wrong(copy, "NEXT_ASSEMBLY_USAGE_OCCURRENCE"));
+        };
         c.skip()?;
         let name = decode_string(c.string().unwrap_or(b""));
         c.skip()?;
@@ -719,17 +812,12 @@ impl<'f, 'a> Reader<'f, 'a> {
         let (map, target) = (self.get(c.reference()?)?, c.reference()?);
         let (name, mut c) = self.file.record(map)?;
         if name != b"REPRESENTATION_MAP" {
-            return Err(self
-                .file
-                .error(map, ErrorKind::Type, "expected a REPRESENTATION_MAP"));
+            return Err(self.file.wrong(map, "REPRESENTATION_MAP"));
         }
         let (origin, shape) = (c.reference()?, c.reference()?);
-        let Some(&of) = by_id.get(&shape) else {
-            return Err(self.file.error(
-                map,
-                ErrorKind::Missing,
-                "the mapped shape does not exist",
-            ));
+        let Some(of) = self.representation(shape, by_id)? else {
+            let m = "the mapped representation holds no shape";
+            return Err(self.file.error(map, ErrorKind::Unsupported, m));
         };
         *child = Some(of);
         let a = self.geometry(shapes[of].units).placement(origin)?;
@@ -747,27 +835,28 @@ impl<'f, 'a> Reader<'f, 'a> {
         }))
     }
 
-    /// Representation and product name behind a
-    /// `SHAPE_DEFINITION_REPRESENTATION`.
-    fn product_name(&self, e: Entity) -> Result<(u64, String)> {
-        let (_, mut c) = self.file.record(e)?;
-        let (mut id, shape) = (c.reference()?, c.reference()?);
-        // Property, definition and formation each lead to the next one.
-        for _ in 0..4 {
-            let e = self.get(id)?;
-            let (name, mut c) = self.file.record(e)?;
-            if name == b"PRODUCT" {
-                let short = decode_string(c.string()?);
-                let long = decode_string(c.string()?);
-                return Ok((shape, if long.is_empty() { short } else { long }));
-            }
-            c.skip()?;
-            c.skip()?;
-            id = c.reference()?;
+    /// The name of the product behind a product definition. `None` for something
+    /// else that has a shape, such as a feature of a part.
+    fn product_name(&self, id: u64) -> Result<Option<String>> {
+        let (name, mut c) = self.file.record(self.get(id)?)?;
+        if !is_definition(name) {
+            return Ok(None);
         }
-        Err(self
-            .file
-            .error(e, ErrorKind::Type, "no product behind this shape"))
+        for want in ["PRODUCT_DEFINITION_FORMATION", "PRODUCT"] {
+            c.skip()?;
+            c.skip()?;
+            let e = self.get(c.reference()?)?;
+            let name;
+            (name, c) = self.file.record(e)?;
+            // There are formations with a source.
+            let kind = want != "PRODUCT" && name.starts_with(want.as_bytes());
+            if !kind && name != want.as_bytes() {
+                return Err(self.file.wrong(e, want));
+            }
+        }
+        let mut next = || decode_string(c.string().unwrap_or(b""));
+        let (short, long) = (next(), next());
+        Ok(Some(if long.is_empty() { short } else { long }))
     }
 
     /// Reads the solids in some representations of one part.

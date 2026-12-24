@@ -32,7 +32,8 @@ pub const MAX_GAP: f64 = 1e-2;
 pub const CHECK_TOL: f64 = 1e-6;
 
 /// For each instance of the file, the vertex or edge made from it. Marked with
-/// the solid it belongs to, so it need not be cleared between solids.
+/// the solid it belongs to, so it need not be cleared between solids, and with
+/// what it is.
 pub struct Slots {
     list: Vec<(u32, u32)>,
     solid: u32,
@@ -45,13 +46,22 @@ impl Slots {
             solid: 0,
         }
     }
-    fn get(&self, i: usize) -> Option<u32> {
-        let (solid, n) = self.list[i];
-        (solid == self.solid).then_some(n)
+    fn get(&self, i: usize, what: What) -> Option<u32> {
+        let (mark, n) = self.list[i];
+        (mark == self.mark(what)).then_some(n)
     }
-    fn set(&mut self, i: usize, n: u32) {
-        self.list[i] = (self.solid, n);
+    fn set(&mut self, i: usize, what: What, n: u32) {
+        self.list[i] = (self.mark(what), n);
     }
+    fn mark(&self, what: What) -> u32 {
+        self.solid << 1 | what as u32
+    }
+}
+
+#[derive(Clone, Copy)]
+enum What {
+    Vertex,
+    Edge,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -274,9 +284,9 @@ impl Solid<'_, '_, '_> {
     fn shell(&mut self, id: u64, turned: bool) -> Result<()> {
         let e = self.geo.get(id)?;
         let (name, mut c) = self.geo.file.record(e)?;
-        c.skip()?;
         match name {
             b"CLOSED_SHELL" | b"OPEN_SHELL" => {
+                c.skip()?;
                 c.open()?;
                 while c.more() {
                     let id = c.reference()?;
@@ -287,32 +297,33 @@ impl Solid<'_, '_, '_> {
             }
             b"ORIENTED_CLOSED_SHELL" | b"ORIENTED_OPEN_SHELL" if !turned => {
                 c.skip()?;
+                c.skip()?;
                 let inner = c.reference()?;
                 // Only one level: an oriented shell holds a plain one.
                 let keep = c.boolean()?;
                 let (name, _) = self.geo.file.record(self.geo.get(inner)?)?;
                 if name.starts_with(b"ORIENTED") {
-                    return Err(self.error(e, ErrorKind::Type, "expected a plain shell inside"));
+                    return Err(self.geo.file.wrong(self.geo.get(inner)?, "a plain shell"));
                 }
                 self.shell(inner, !keep)
             }
-            _ => Err(self.error(e, ErrorKind::Type, "expected a shell")),
+            _ => Err(self.geo.file.wrong(e, "a shell")),
         }
     }
 
     fn face(&mut self, id: u64, turned: bool, depth: u32) -> Result<()> {
         let e = self.geo.get(id)?;
         let (name, mut c) = self.geo.file.record(e)?;
-        c.skip()?;
         match name {
-            b"ADVANCED_FACE" | b"FACE_SURFACE" => {}
+            b"ADVANCED_FACE" | b"FACE_SURFACE" => c.skip()?,
             b"ORIENTED_FACE" if depth < 4 => {
+                c.skip()?;
                 c.skip()?;
                 let inner = c.reference()?;
                 let keep = c.boolean()?;
                 return self.face(inner, turned == keep, depth + 1);
             }
-            _ => return Err(self.error(e, ErrorKind::Type, "expected a face")),
+            _ => return Err(self.geo.file.wrong(e, "a face")),
         }
         let mut loops = Vec::new();
         c.open()?;
@@ -340,17 +351,17 @@ impl Solid<'_, '_, '_> {
         let e = self.geo.get(id)?;
         let (name, mut c) = self.geo.file.record(e)?;
         if name != b"FACE_BOUND" && name != b"FACE_OUTER_BOUND" {
-            return Err(self.error(e, ErrorKind::Type, "expected the bound of a face"));
+            return Err(self.geo.file.wrong(e, "a bound of a face"));
         }
         c.skip()?;
         let l = self.geo.get(c.reference()?)?;
         let back = !c.boolean()? != turned;
         let (name, mut c) = self.geo.file.record(l)?;
-        c.skip()?;
         let mut out = Vec::new();
         match name {
             b"VERTEX_LOOP" => return Ok(None),
             b"EDGE_LOOP" => {
+                c.skip()?;
                 c.open()?;
                 while c.more() {
                     let (edge, fwd) = self.oriented_edge(c.reference()?, 0)?;
@@ -360,10 +371,11 @@ impl Solid<'_, '_, '_> {
                 }
             }
             b"POLY_LOOP" => {
+                c.skip()?;
                 c.open()?;
                 let mut corners = Vec::new();
                 while c.more() {
-                    corners.push(self.vertex(c.reference()?)?);
+                    corners.push(self.vertex(c.reference()?, b"CARTESIAN_POINT")?);
                 }
                 for i in 0..corners.len() {
                     let (a, b) = (corners[i], corners[(i + 1) % corners.len()]);
@@ -372,7 +384,7 @@ impl Solid<'_, '_, '_> {
                     }
                 }
             }
-            _ => return Err(self.error(l, ErrorKind::Type, "expected an EDGE_LOOP")),
+            _ => return Err(self.geo.file.wrong(l, "a loop")),
         }
         if back {
             turn(&mut out);
@@ -383,25 +395,22 @@ impl Solid<'_, '_, '_> {
         Ok(Some(out))
     }
 
-    /// A `VERTEX_POINT` or `CARTESIAN_POINT`.
-    fn vertex(&mut self, id: u64) -> Result<u32> {
+    /// The vertex for a `VERTEX_POINT`, or for a `CARTESIAN_POINT` in a poly loop.
+    fn vertex(&mut self, id: u64, want: &'static [u8]) -> Result<u32> {
         let i = self.geo.file.position(id);
-        if let Some(n) = i.and_then(|i| self.slots.get(i)) {
-            // An edge under this id would be nonsense in the file.
-            return if (n as usize) < self.vertices.len() {
-                Ok(n)
-            } else {
-                Err(self.error(self.geo.get(id)?, ErrorKind::Type, "expected a vertex"))
-            };
+        if let Some(n) = i.and_then(|i| self.slots.get(i, What::Vertex)) {
+            return Ok(n);
         }
         let e = self.geo.get(id)?;
         let (name, mut c) = self.geo.file.record(e)?;
-        let p = match name {
-            b"VERTEX_POINT" => {
-                c.skip()?;
-                self.geo.point(c.reference()?)?
-            }
-            _ => self.geo.point(id)?,
+        if name != want {
+            return Err(self.geo.file.wrong(e, &String::from_utf8_lossy(want)));
+        }
+        let p = if want == b"VERTEX_POINT" {
+            c.skip()?;
+            self.geo.point(c.reference()?)?
+        } else {
+            self.geo.point(id)?
         };
         let n = self.vertices.len() as u32;
         self.vertices.push(VertexIn {
@@ -409,7 +418,7 @@ impl Solid<'_, '_, '_> {
             gap: 0.0,
             seam: false,
         });
-        self.slots.set(i.unwrap_or(0), n);
+        self.slots.set(i.unwrap_or(0), What::Vertex, n);
         Ok(n)
     }
 
@@ -459,31 +468,30 @@ impl Solid<'_, '_, '_> {
                 let (edge, fwd) = self.oriented_edge(inner, depth + 1)?;
                 Ok((edge, fwd == keep))
             }
-            b"EDGE_CURVE" => {
+            b"EDGE_CURVE" if depth > 0 => {
                 let i = self.geo.file.position(id).unwrap_or(0);
                 // The lowest bit holds the direction of the edge on its curve.
-                if let Some(n) = self.slots.get(i) {
-                    let edge = n >> 1;
-                    return if (edge as usize) < self.edges.len() {
-                        Ok((edge, n & 1 == 1))
-                    } else {
-                        Err(self.error(e, ErrorKind::Type, "expected an edge"))
-                    };
+                if let Some(n) = self.slots.get(i, What::Edge) {
+                    return Ok((n >> 1, n & 1 == 1));
                 }
                 let (edge, same) = self.edge(e).map_err(|x| x.entity(id))?;
                 let n = self.edges.len() as u32;
                 self.edges.push(edge);
-                self.slots.set(i, n << 1 | same as u32);
+                self.slots.set(i, What::Edge, n << 1 | same as u32);
                 Ok((n, same))
             }
-            _ => Err(self.error(e, ErrorKind::Type, "expected an ORIENTED_EDGE")),
+            _ => {
+                let want = if depth == 0 { "ORIENTED_EDGE" } else { "an edge" };
+                Err(self.geo.file.wrong(e, want))
+            }
         }
     }
 
     fn edge(&mut self, e: Entity) -> Result<(EdgeIn, bool)> {
         let (_, mut c) = self.geo.file.record(e)?;
         c.skip()?;
-        let (a, b) = (self.vertex(c.reference()?)?, self.vertex(c.reference()?)?);
+        let a = self.vertex(c.reference()?, b"VERTEX_POINT")?;
+        let b = self.vertex(c.reference()?, b"VERTEX_POINT")?;
         let CurveIn { curve, same } = self.geo.curve(c.reference()?)?;
         let along = c.boolean()? == same;
         let (p, q) = (self.vertices[a as usize].p, self.vertices[b as usize].p);
@@ -515,7 +523,10 @@ impl Solid<'_, '_, '_> {
             // contradict themselves mean what the vertices say.
             let (t, u) = (curve.project(p, 0.0), curve.project(q, 0.0));
             if a == b {
-                return Ok((gone, true));
+                // Without the edge its loop would be lost, and with it a hole or
+                // the end of a face.
+                let m = "this edge starts and ends in the same vertex, but its curve does not close";
+                return Err(self.error(e, ErrorKind::Value, m));
             }
             let (t0, t1) = (t.min(u), t.max(u));
             if !(t1 - t0).is_finite() {

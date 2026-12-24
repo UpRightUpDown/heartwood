@@ -81,15 +81,7 @@ impl<'f, 'a> Geometry<'f, 'a> {
         Ok(e)
     }
     fn wrong(&self, e: Entity, want: &str) -> crate::StepError {
-        let name = match self.file.record(e) {
-            Ok((n, _)) if !n.is_empty() => String::from_utf8_lossy(n).into_owned(),
-            _ => "a complex instance".into(),
-        };
-        self.file.error(
-            e,
-            ErrorKind::Type,
-            format!("expected {want} but found {name}"),
-        )
+        self.file.wrong(e, want)
     }
     fn size(&self, e: Entity, v: f64) -> Result<f64> {
         let v = v * self.length;
