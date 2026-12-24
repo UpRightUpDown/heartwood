@@ -451,7 +451,7 @@ fn face_clashes(body: &Body, z: &Zone, f: FaceId, found: &[FaceId]) -> bool {
 
 /// Whether some curve in which two surfaces meet is `on` both faces, given that
 /// no edge of one touches the other.
-fn crosses(a: &Surface, b: &Surface, region: &Aabb, on: impl Fn(Point) -> bool) -> bool {
+pub fn crosses(a: &Surface, b: &Surface, region: &Aabb, on: impl Fn(Point) -> bool) -> bool {
     // Tubes of one radius can continue each other. They then touch along a
     // whole circle, where no curve can be traced. A tube that is a touch wider
     // crosses the other one close by instead.

@@ -12,7 +12,7 @@
 //! one. The positions around it do not fit then, but the strips and the corners
 //! at their ends only use the parts that stay.
 
-use super::star::{Spoke, Star, Walker, is_convex};
+use super::star::{Spoke, Star, Walker, is_convex, is_used};
 use super::strip::Strip;
 use crate::math::Vec2;
 use crate::topo::{Body, EdgeId, Face, FaceId, Fin, Loop};
@@ -94,7 +94,9 @@ pub fn absorb(body: &mut Body, o: &Overrun) -> Option<()> {
             replace(body, o.wall, x.edge, None)?;
             body.remove_edge(x.edge);
         }
-        body.remove_vertex(drop);
+        if !is_used(body, body, drop) {
+            body.remove_vertex(drop);
+        }
     }
     replace(body, o.next, o.far.edge, Some(o.edge))?;
     body.remove_face(o.wall);

@@ -2,7 +2,7 @@
 
 use super::collapse::Short;
 use super::corner::{Piece, Plan, turn};
-use super::star::{Spoke, Star, Walker};
+use super::star::{Spoke, Star, Walker, is_used};
 use super::strip::Strip;
 use super::{BlendError, Few, IdMap, Item, guard, overrun};
 use crate::TOL;
@@ -598,7 +598,12 @@ impl<'a> Job<'a> {
         for &e in &self.spare_edges {
             out.remove_edge(e);
         }
-        for &v in self.gone.verts.iter().chain(&self.spare_verts) {
+        for &v in &self.gone.verts {
+            if !is_used(&out, self.whole, v) {
+                out.remove_vertex(v);
+            }
+        }
+        for &v in &self.spare_verts {
             out.remove_vertex(v);
         }
         out

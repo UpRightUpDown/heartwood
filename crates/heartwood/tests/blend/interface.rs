@@ -175,3 +175,34 @@ fn a_contact_that_just_touches_the_next_rim() {
     let w = heartwood::audit::winding(&c, vec3(-7.38, -9.52, 2.63));
     assert!(w.abs() < 1e-6, "winds {w} times");
 }
+
+/// A hole that breaks through the wall next to an upright edge. All corners of
+/// the notch lie in the part that a large round takes away, but the notch is
+/// deeper than the round.
+#[test]
+fn a_notch_deeper_than_the_round() {
+    let b = block(&Frame::WORLD, vec3(17.0, 24.0, 5.0));
+    let hole = cylinder(&Frame::WORLD.at(vec3(2.309, 1.354, 1.0)), 2.0, 5.0);
+    let b = subtract(&b, &hole).unwrap();
+    let e = edges_where(&b, |p| p.x == 0.0 && p.y == 0.0);
+    assert_eq!(e.len(), 1);
+    assert!(matches!(round(&b, &e, 4.0), Err(BlendError::TooLarge { .. })));
+    // A small one ends before the notch.
+    sound(&round(&b, &e, 0.5).unwrap());
+}
+
+/// A tunnel that touches an upright edge in one point. The parts of the body
+/// above and below that point share a vertex, and only one part changes.
+#[test]
+fn parts_that_touch_in_a_vertex() {
+    let p = [(0.0, 0.0), (19.0, 0.0), (19.0, 16.0), (2.0, 16.0)];
+    let b = prism(&Frame::WORLD, &p.map(|(x, y)| vec2(x, y)), 9.0);
+    let along = Frame { o: vec3(2.0, -1.0, 7.0), x: Vec3::X, y: -Vec3::Z, z: Vec3::Y };
+    let b = subtract(&b, &cylinder(&along, 2.0, 18.0)).unwrap();
+    sound(&b);
+    let e = edges_where(&b, |p| p.x == 0.0 && p.y == 0.0 && p.z < 7.0);
+    assert_eq!(e.len(), 1);
+    let c = round(&b, &e, 2.0).unwrap();
+    sound(&c);
+    assert!(mass(&c).volume < mass(&b).volume);
+}

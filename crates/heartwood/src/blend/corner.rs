@@ -6,6 +6,7 @@
 //! curve meets the edge that stays. These points come first, each from an exact
 //! intersection, and the new edges are drawn between them.
 
+use super::guard::crosses;
 use super::splice::{Job, Skin};
 use super::star::{Spoke, Star, continues, is_convex, leaves};
 use super::strip::{FLAT, Strip, offset};
@@ -14,7 +15,7 @@ use crate::TOL;
 use crate::geom::{Curve, Surface};
 use crate::intersect::{SurfacePair, curve_surface, intersect_surfaces};
 use crate::math::{Aabb, Frame, Point, Vec3, unwrap_near};
-use crate::topo::{Edge, EdgeGeom, EdgeId, Face, Fin, VertId};
+use crate::topo::{Edge, EdgeGeom, EdgeId, Face, FaceId, Fin, Loc, VertId};
 use smallvec::{SmallVec, smallvec};
 use std::f64::consts::TAU;
 
@@ -364,6 +365,9 @@ impl Job<'_> {
             }
             break;
         }
+        if self.pokes_out(&s, &star) {
+            return Err(narrow);
+        }
         let m = hits.len();
         let v = self.body.vertex(star.vert).p;
         let verts: SmallVec<[VertId; 6]> = hits.iter().map(|h| self.add_vert(h.p)).collect();
@@ -388,6 +392,23 @@ impl Job<'_> {
         self.end_strip(sp, [(hits[0].t, verts[0]), (hits[m - 1].t, verts[m - 1])], chain);
         self.gone.extend(&star);
         Ok(())
+    }
+
+    /// Whether something that was drawn into the vertex reaches out through the
+    /// strip. A notch beside the edge can have all its corners in the part that
+    /// goes, and still be deeper than the strip.
+    fn pokes_out(&self, s: &Strip, star: &Star) -> bool {
+        let edge = |&e: &EdgeId| self.leave(s, Spoke { edge: e, end: 0 }).is_some();
+        let face = |&f: &FaceId| {
+            let on = |p: Point| {
+                s.shows(p, TOL)
+                    && self.body.face_bbox(f).grow(TOL).contains(p)
+                    && self.body.chart(f).locate(p, TOL) != Loc::Out
+            };
+            let region = self.body.face_bbox(f).grow(TOL);
+            crosses(&s.surface, &self.body.face(f).surface, &region, on)
+        };
+        star.gone_edges.iter().any(edge) || star.gone_faces.iter().any(face)
     }
 
     /// Where an edge that starts inside the blended part comes out through the
