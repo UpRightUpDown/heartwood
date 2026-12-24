@@ -502,8 +502,15 @@ impl Chart {
     /// number for each loop, or `None` when the loops cannot bound regions of
     /// finite size.
     pub fn regions(&self) -> Option<Vec<u32>> {
+        let (groups, rest) = self.groups();
+        let closed = !matches!(self.surface, Surface::Plane(_) | Surface::Cylinder { .. });
+        (closed || !groups.contains(&rest)).then_some(groups)
+    }
+
+    /// Group number of each loop, and the number of the group that reaches the
+    /// low end of the surface without meeting a loop.
+    pub fn groups(&self) -> (Vec<u32>, u32) {
         let n = self.loops.len();
-        // One extra entry stands for the south pole or the apex.
         let mut up: Vec<u32> = (0..=n as u32).collect();
         fn find(up: &mut [u32], mut i: u32) -> u32 {
             while up[i as usize] != i {
@@ -543,16 +550,21 @@ impl Chart {
                 if self.inside_above(hits[k].up, false) {
                     continue;
                 }
-                if k > 0 {
-                    union(i as u32, hits[k - 1].lp);
-                } else if matches!(self.surface, Surface::Sphere { .. } | Surface::Cone { .. }) {
-                    union(i as u32, n as u32);
-                } else {
-                    return None;
-                }
+                union(i as u32, if k > 0 { hits[k - 1].lp } else { n as u32 });
             }
         }
-        Some((0..n as u32).map(|i| find(&mut up, i)).collect())
+        let groups = (0..n as u32).map(|i| find(&mut up, i)).collect();
+        (groups, find(&mut up, n as u32))
+    }
+
+    /// The loop directly below a point in its column.
+    pub fn loop_below(&self, p: Point) -> Option<u32> {
+        let (a, b) = self.coords(false).at(p);
+        self.column(a, false)
+            .iter()
+            .filter(|h| h.b < b)
+            .max_by(|x, y| x.b.total_cmp(&y.b))
+            .map(|h| h.lp)
     }
 
     /// Column through (nearly) the lowest point of a loop.

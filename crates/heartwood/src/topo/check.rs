@@ -1,6 +1,6 @@
 //! Validity checks.
 
-use super::body::{Body, EdgeId, FaceId};
+use super::body::{Body, EdgeId, FaceId, VertId};
 use std::fmt;
 
 #[derive(Clone, Debug, PartialEq)]
@@ -19,6 +19,8 @@ pub enum CheckError {
     Unbounded(FaceId),
     /// An edge refers to a face that does not use it.
     StrayUse(EdgeId),
+    /// No edge ends at this vertex.
+    LooseVertex(VertId),
 }
 
 impl fmt::Display for CheckError {
@@ -50,6 +52,10 @@ pub fn check(b: &Body, tol: f64) -> Result<(), CheckError> {
                 }
             }
         }
+    }
+    let ends: std::collections::HashSet<VertId> = b.edges().flat_map(|(_, e)| e.v).collect();
+    if let Some((v, _)) = b.vertices().find(|(v, _)| !ends.contains(v)) {
+        return Err(CheckError::LooseVertex(v));
     }
     for (id, f) in b.faces() {
         for (li, l) in f.loops.iter().enumerate() {

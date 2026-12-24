@@ -17,6 +17,9 @@ macro_rules! ids {
             #[inline]
             pub fn is_some(self) -> bool { self.0 != u32::MAX }
         }
+        impl Default for $n {
+            fn default() -> $n { $n::NONE }
+        }
     )+};
 }
 ids!(FaceId, EdgeId, VertId);
@@ -54,6 +57,10 @@ impl std::ops::Deref for Loop {
 }
 
 impl Loop {
+    /// A loop whose layout is known.
+    pub(crate) fn with_chart(v: Vec<Fin>, chart: Arc<LoopChart>) -> Loop {
+        Loop(Arc::new(LoopData { fins: v.into_boxed_slice(), chart: OnceLock::from(chart) }))
+    }
     pub fn ptr_eq(&self, o: &Loop) -> bool {
         Arc::ptr_eq(&self.0, &o.0)
     }
@@ -296,6 +303,21 @@ impl Body {
             }
         }
         Some(face)
+    }
+    /// Exchanges a face without touching the uses of its edges.
+    pub(crate) fn swap_face(&mut self, f: FaceId, face: Face) {
+        *self.faces.get_mut(f.0).expect("no such face") = Arc::new(face);
+    }
+    pub(crate) fn add_use(&mut self, fin: Fin, f: FaceId) {
+        let e = self.edges.get_mut(fin.edge.0).expect("no such edge");
+        e.uses.push(EdgeUse { face: f, fwd: fin.fwd });
+    }
+    pub(crate) fn drop_use(&mut self, fin: Fin, f: FaceId) {
+        if let Some(e) = self.edges.get_mut(fin.edge.0)
+            && let Some(i) = e.uses.iter().position(|u| u.face == f && u.fwd == fin.fwd)
+        {
+            e.uses.remove(i);
+        }
     }
     pub fn remove_edge(&mut self, e: EdgeId) {
         self.edges.remove(e.0);

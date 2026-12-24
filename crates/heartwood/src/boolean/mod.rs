@@ -1,0 +1,136 @@
+//! Union, subtraction and intersection of solids.
+//!
+//! The two boundaries are cut along their common curves into fragments, each
+//! fragment is labelled inside or outside the other solid, and the fragments
+//! that separate "in the result" from "not in the result" are sewn together.
+//!
+//! Three rules make this reliable:
+//!
+//! 1. Every contact is measured once. An edge that crosses a face gives one
+//!    node, and everything that passes through the node refers to it by number.
+//!    Later steps never measure the same contact again, so they cannot disagree.
+//! 2. Coincidence is decided for whole surfaces before anything is cut. After
+//!    that, "this edge lies in that face" is a fact, not a measurement.
+//! 3. The labels are overdetermined. Each shared edge says what both of its
+//!    neighbours must be. Contradictions reveal numerical mistakes, and the
+//!    operation then repeats with another tolerance or returns an error. It
+//!    never returns an open or inconsistent body.
+//!
+//! Cost follows the cut, not the size of the bodies: faces away from the cut
+//! are not visited, and the result shares them with the input.
+
+mod arrange;
+mod inside;
+mod label;
+mod sew;
+mod split;
+
+use crate::bvh::Index;
+use crate::math::Aabb;
+use crate::topo::{Body, FaceId};
+use std::fmt;
+
+pub use inside::point_in_body;
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Op {
+    Union,
+    /// The first body without the second.
+    Subtract,
+    Intersect,
+}
+
+impl Op {
+    /// Whether a point is in the result, from where it lies in the inputs.
+    #[inline]
+    pub fn keeps(self, a: bool, b: bool) -> bool {
+        match self {
+            Op::Union => a || b,
+            Op::Subtract => a && !b,
+            Op::Intersect => a && b,
+        }
+    }
+}
+
+/// Why a boolean was refused. The inputs are unchanged.
+#[derive(Clone, Debug, PartialEq)]
+pub enum BooleanError {
+    /// The loops of a cut face do not close.
+    Trace(FaceId),
+    /// The loops of a cut face do not bound regions.
+    Regions(FaceId),
+    /// Two edges disagree about whether a fragment is inside the other body.
+    Labels(FaceId),
+    /// No ray gave a clear answer for a part away from the cut.
+    Undecided,
+    /// The kept fragments do not close up along an edge.
+    Open,
+}
+
+impl fmt::Display for BooleanError {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        match self {
+            BooleanError::Trace(id) => write!(f, "the cut boundary of face {} does not close", id.0),
+            BooleanError::Regions(id) => write!(f, "the cut boundary of face {} bounds no region", id.0),
+            BooleanError::Labels(id) => {
+                write!(f, "contradictory evidence about face {} of the first or second body", id.0)
+            }
+            BooleanError::Undecided => write!(f, "could not tell inside from outside for a part"),
+            BooleanError::Open => write!(f, "the result does not close along an edge"),
+        }
+    }
+}
+impl std::error::Error for BooleanError {}
+
+/// Combines two solids.
+///
+/// A result can have several separate lumps, or none.
+pub fn boolean(a: &Body, b: &Body, op: Op) -> Result<Body, BooleanError> {
+    let mut first = None;
+    // The laws rarely fail. When they do, two features usually differ by about
+    // one tolerance, and another tolerance puts them clearly on one side.
+    for tol in [1.0, 10.0, 0.1, 100.0] {
+        match attempt(a, b, op, crate::TOL * tol) {
+            Ok(mut body) => {
+                Index::refresh(&mut body);
+                return Ok(body);
+            }
+            Err(e) => {
+                first.get_or_insert(e);
+            }
+        }
+    }
+    Err(first.unwrap())
+}
+
+pub fn union(a: &Body, b: &Body) -> Result<Body, BooleanError> {
+    boolean(a, b, Op::Union)
+}
+pub fn subtract(a: &Body, b: &Body) -> Result<Body, BooleanError> {
+    boolean(a, b, Op::Subtract)
+}
+pub fn intersect(a: &Body, b: &Body) -> Result<Body, BooleanError> {
+    boolean(a, b, Op::Intersect)
+}
+
+/// One attempt at a fixed tolerance.
+pub fn attempt(a: &Body, b: &Body, op: Op, tol: f64) -> Result<Body, BooleanError> {
+    if a.is_empty() || b.is_empty() {
+        return Ok(match op {
+            Op::Union if a.is_empty() => b.clone(),
+            Op::Intersect => Body::new(),
+            _ => a.clone(),
+        });
+    }
+    // Build the result on the larger body, so that it shares the most.
+    let swap = op != Op::Subtract && b.face_count() > a.face_count();
+    let (a, b) = if swap { (b, a) } else { (a, b) };
+    let arr = arrange::arrange(a, b, tol);
+    let mut frags = split::split(&arr)?;
+    let keep = label::label(&arr, &mut frags, op)?;
+    sew::sew(arr, frags, keep, op)
+}
+
+fn boxes_meet(a: &Aabb, b: &Aabb, tol: f64) -> bool {
+    a.grow(tol).overlaps(b)
+}

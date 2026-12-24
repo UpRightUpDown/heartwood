@@ -1,0 +1,335 @@
+//! Labels every fragment as inside, outside or on the other body.
+//!
+//! Around a shared piece the faces of the other body cut space into sectors,
+//! and each fragment that ends at the piece starts out in one of them. That
+//! labels every fragment at the cut, usually several times over, and the
+//! answers have to agree. Labels spread over edges that the other body does not
+//! touch. Only a part that never meets the other body needs a ray.
+
+use super::arrange::{Arrangement, IdMap, NONE, PFin, Piece, find, pair_key};
+use super::inside::point_in_body;
+use super::split::{Frag, Frags};
+use super::{BooleanError, Op};
+use crate::math::{Aabb, Vec3};
+use crate::topo::{Chart, FaceId, Loc};
+use smallvec::SmallVec;
+use std::f64::consts::TAU;
+
+/// Where a fragment lies relative to the other body.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum State {
+    In,
+    Out,
+    /// On a face of the other body with the same outward normal.
+    Same,
+    /// On a face of the other body with the opposite outward normal.
+    Opposite,
+}
+
+/// What happens to each fragment: `None` drops it, `Some(true)` turns it
+/// around.
+pub type Keep = Vec<Option<bool>>;
+
+pub fn label(ar: &Arrangement, fr: &mut Frags, op: Op) -> Result<Keep, BooleanError> {
+    let whole = add_far_faces(ar, fr);
+    let n = fr.frags.len();
+    let mut up: Vec<u32> = (0..n as u32).collect();
+    let mut found: Vec<Option<State>> = vec![None; n];
+    let mut note = |k: u32, s: State, frags: &[Frag]| {
+        let f = &mut found[k as usize];
+        match *f {
+            Some(old) if old != s => Err(BooleanError::Labels(frags[k as usize].id)),
+            _ => {
+                *f = Some(s);
+                Ok(())
+            }
+        }
+    };
+
+    // A fragment that reaches out of the box of the other body is outside.
+    let boxes = [ar.bodies[1].bbox().grow(ar.tol), ar.bodies[0].bbox().grow(ar.tol)];
+    let mut far = vec![false; n];
+    for (k, f) in fr.frags.iter().enumerate() {
+        let bb = frag_box(ar, f);
+        let o = &boxes[f.side as usize];
+        if !(o.contains(bb.min) && o.contains(bb.max)) {
+            far[k] = true;
+            note(k as u32, State::Out, &fr.frags)?;
+        }
+    }
+
+    for (p, piece) in ar.pieces.iter().enumerate() {
+        let of = &fr.of_fin[p];
+        let sides: [SmallVec<[usize; 4]>; 2] = [0u8, 1].map(|s| {
+            (0..piece.fins.len())
+                .filter(|&i| ar.faces[piece.fins[i].face as usize].side == s)
+                .collect()
+        });
+        if sides[0].is_empty() || sides[1].is_empty() {
+            // Not touched by the other body: both sides are alike.
+            let s = sides[0].is_empty() as usize;
+            let mut one = NONE;
+            let mut link = |k: u32| {
+                if k == NONE {
+                    return;
+                }
+                if one != NONE {
+                    let (x, y) = (find(&mut up, one), find(&mut up, k));
+                    up[x.max(y) as usize] = x.min(y);
+                }
+                one = k;
+            };
+            sides[s].iter().for_each(|&i| link(of[i]));
+            if sides[s].len() == 1 {
+                for u in &ar.bodies[s].edge(piece.src[s]).uses {
+                    if let Some(&k) = whole[s].get(&u.face.0) {
+                        link(k);
+                    }
+                }
+            }
+            continue;
+        }
+        let around = Around::new(ar, piece);
+        for s in 0..2 {
+            for &i in &sides[s] {
+                if of[i] == NONE {
+                    continue;
+                }
+                if let Some(state) = around.state(ar, i, &sides[1 - s]) {
+                    note(of[i], state, &fr.frags)?;
+                }
+            }
+        }
+    }
+
+    // Spread over edges that have no piece. Fragments that reach far out are
+    // labelled already and can have very many edges, so start from the others.
+    for k in 0..n {
+        let f = &fr.frags[k];
+        if !f.whole || far[k] {
+            continue;
+        }
+        let s = f.side as usize;
+        for fin in ar.bodies[s].face(f.id).fins() {
+            if ar.edge_ix[s].contains_key(&fin.edge.0) {
+                continue;
+            }
+            let mate = ar.bodies[s].edge(fin.edge).mate(fin.fwd).face;
+            let other = match whole[s].get(&mate.0) {
+                Some(&o) => Some(o),
+                None => ar.face_ix[s].get(&mate.0).and_then(|&x| {
+                    let range = fr.first[x as usize]..fr.first[x as usize + 1];
+                    if range.len() == 1 {
+                        return Some(range.start);
+                    }
+                    let l = ar.bodies[s]
+                        .face(mate)
+                        .loops
+                        .iter()
+                        .position(|l| l.iter().any(|y| y.edge == fin.edge))? as u32;
+                    range.into_iter().find(|&o| fr.frags[o as usize].old.contains(&l))
+                }),
+            };
+            if let Some(o) = other {
+                let (x, y) = (find(&mut up, k as u32), find(&mut up, o));
+                up[x.max(y) as usize] = x.min(y);
+            }
+        }
+    }
+
+    let mut group: Vec<Option<State>> = vec![None; n];
+    for k in 0..n {
+        if let Some(s) = found[k] {
+            let r = find(&mut up, k as u32) as usize;
+            match group[r] {
+                Some(old) if old != s => return Err(BooleanError::Labels(fr.frags[k].id)),
+                _ => group[r] = Some(s),
+            }
+        }
+    }
+    let mut keep = Vec::with_capacity(n);
+    for k in 0..n {
+        let r = find(&mut up, k as u32) as usize;
+        let state = match group[r] {
+            Some(s) => s,
+            None => {
+                let s = by_point(ar, &fr.frags[k]).ok_or(BooleanError::Undecided)?;
+                group[r] = Some(s);
+                s
+            }
+        };
+        keep.push(decide(op, fr.frags[k].side, state));
+    }
+    Ok(keep)
+}
+
+fn decide(op: Op, side: u8, state: State) -> Option<bool> {
+    let at = |own: bool, other: bool| {
+        if side == 0 { op.keeps(own, other) } else { op.keeps(other, own) }
+    };
+    // Whether the result is behind and in front of the fragment.
+    let (behind, front) = match state {
+        State::In => (at(true, true), at(false, true)),
+        State::Out => (at(true, false), at(false, false)),
+        // The copy of the first body stands for both.
+        _ if side == 1 => return None,
+        State::Same => (at(true, true), at(false, false)),
+        State::Opposite => (at(true, false), at(false, true)),
+    };
+    (behind != front).then_some(front)
+}
+
+/// Adds faces within the box of the other body that were too far from its
+/// faces to take part so far. Returns the fragment of each such face, and of
+/// each face that stayed whole.
+fn add_far_faces(ar: &Arrangement, fr: &mut Frags) -> [IdMap<u32, u32>; 2] {
+    let mut whole: [IdMap<u32, u32>; 2] = Default::default();
+    for (k, f) in fr.frags.iter().enumerate() {
+        if f.whole {
+            whole[f.side as usize].insert(f.id.0, k as u32);
+        }
+    }
+    for s in 0..2 {
+        let body = ar.bodies[s];
+        let bb = ar.bodies[1 - s].bbox().grow(ar.tol);
+        let mut list: Vec<FaceId> = Vec::new();
+        body.index.overlapping(body, &bb, |f| {
+            if !ar.face_ix[s].contains_key(&f.0) {
+                list.push(f);
+            }
+        });
+        list.sort_unstable();
+        list.dedup();
+        for id in list {
+            whole[s].insert(id.0, fr.frags.len() as u32);
+            fr.frags.push(Frag { side: s as u8, id, whole: true, ..Default::default() });
+        }
+    }
+    whole
+}
+
+fn frag_box(ar: &Arrangement, f: &Frag) -> Aabb {
+    let body = ar.bodies[f.side as usize];
+    if f.whole {
+        return body.face_bbox(f.id);
+    }
+    let chart = body.chart(f.id);
+    let new = f.charts.iter().fold(Aabb::EMPTY, |b, c| b.union(c.bbox));
+    f.old.iter().fold(new, |b, &i| b.union(chart.loops[i as usize].bbox))
+}
+
+/// Classifies a fragment that has no contact with the other body by one of its
+/// points.
+fn by_point(ar: &Arrangement, f: &Frag) -> Option<State> {
+    let s = f.side as usize;
+    let chart = ar.bodies[s].chart(f.id);
+    let p = if f.whole {
+        chart.interior_point()?
+    } else {
+        let surface = ar.faces[ar.face_ix[s][&f.id.0] as usize].chart.surface().clone();
+        let fits = f.charts.iter().all(|c| c.fits(&surface));
+        let mut loops = f.charts.clone();
+        loops.extend(f.old.iter().map(|&i| chart.loops[i as usize].clone()));
+        if !fits {
+            return None;
+        }
+        Chart::from_loops(surface, ar.bodies[s].face(f.id).sense, loops).interior_point()?
+    };
+    // On a face of the same surface?
+    if let Some(&x) = ar.face_ix[s].get(&f.id.0) {
+        for (&key, &same) in &ar.same {
+            let (a, b) = ((key >> 32) as u32, key as u32);
+            let (own, other) = if s == 0 { (a, b) } else { (b, a) };
+            if own == x && ar.faces[other as usize].chart.locate(p, ar.tol) == Loc::In {
+                return Some(if same { State::Same } else { State::Opposite });
+            }
+        }
+    }
+    point_in_body(ar.bodies[1 - s], p, ar.tol).map(|i| if i { State::In } else { State::Out })
+}
+
+/// The faces around a piece.
+struct Around<'a> {
+    piece: &'a Piece,
+    m: Vec3,
+    tangent: Vec3,
+    /// Outward normal and direction into the face, for each fin.
+    dirs: SmallVec<[(Vec3, Vec3); 4]>,
+    len: f64,
+}
+
+impl<'a> Around<'a> {
+    fn new(ar: &Arrangement, piece: &'a Piece) -> Around<'a> {
+        let (m, d) = piece.geom.curve.d1(piece.geom.mid_param());
+        let t = d.unit();
+        let dirs = piece
+            .fins
+            .iter()
+            .map(|f| {
+                let n = ar.faces[f.face as usize].face.normal(m);
+                (n, n.cross(if f.fwd { t } else { -t }))
+            })
+            .collect();
+        Around { piece, m, tangent: t, dirs, len: piece.geom.length_hint() }
+    }
+
+    /// Where fin `i` starts out relative to the body with the fins `others`.
+    fn state(&self, ar: &Arrangement, i: usize, others: &[usize]) -> Option<State> {
+        let fin = self.piece.fins[i];
+        let into = self.dirs[i].1;
+        for &o in others {
+            let other = self.piece.fins[o];
+            let (a, b) = if ar.faces[fin.face as usize].side == 0 {
+                (fin.face, other.face)
+            } else {
+                (other.face, fin.face)
+            };
+            if let Some(&same) = ar.same.get(&pair_key(a, b))
+                && into.dot(self.dirs[o].1) > 0.0
+            {
+                return Some(if same { State::Same } else { State::Opposite });
+            }
+        }
+        // Angle from each other fin, counter-clockwise around the piece, and
+        // whether the other body fills the sector that starts there.
+        let mut first: Option<(f64, bool)> = None;
+        let mut last: Option<(f64, bool)> = None;
+        for &o in others {
+            let (n, d) = self.dirs[o];
+            let e = self.tangent.cross(d);
+            let fills = e.dot(n) < 0.0;
+            let (sin, cos) = (into.dot(e), into.dot(d));
+            let mut a = crate::math::atan2(sin, cos);
+            if a < 0.0 {
+                a += TAU;
+            }
+            if sin.abs() < 1e-3 && cos > 0.0 {
+                // Nearly the same direction: see which way the faces part.
+                let outside = self.parting(ar, fin, into, self.piece.fins[o])?;
+                a = if outside != fills { 1e-9 } else { TAU - 1e-9 };
+            }
+            if first.is_none_or(|f| a < f.0) {
+                first = Some((a, fills));
+            }
+            if last.is_none_or(|l| a > l.0) {
+                last = Some((a, fills));
+            }
+        }
+        let (before, after) = (first?.1, !last?.1);
+        (before == after).then_some(if before { State::In } else { State::Out })
+    }
+
+    /// Whether the face of `fin` moves to the outer side of the face of
+    /// `other`, for two faces that leave the piece in the same direction.
+    fn parting(&self, ar: &Arrangement, fin: PFin, into: Vec3, other: PFin) -> Option<bool> {
+        let (f, g) = (ar.faces[fin.face as usize].face, ar.faces[other.face as usize].face);
+        for k in [1e-3, 3e-3, 0.01, 0.03, 0.1, 0.3] {
+            let q = f.surface.closest(self.m + into * (k * self.len));
+            let d = g.surface.dist(q);
+            if d.abs() > 5.0 * ar.tol {
+                return Some((d > 0.0) == g.sense);
+            }
+        }
+        None
+    }
+}
