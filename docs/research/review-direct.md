@@ -30,7 +30,7 @@ The three things to do first:
 **2. Deleting one end of a pocket leaves the pocket alone, inside out.** The same ball with a cone pocket at (-6, 0, -6.4), radius 1.8 to 2.34, height 1.8. `delete_faces` with the lower end returns -44.73 mm³ instead of 4,153.36, which is also what OpenCASCADE gives. With the pocket at (-4, 4.5, -6.4) and radius 1.83, the result is right in 30 of 60 directions and inside out in the other 30.
 
 - Place: `healed`, heal.rs 408, and `close_faces` and `thin`, heal.rs 226 to 276.
-- Cause: the first way, `Way::Holes`, fails with `Apart`. The second, `Way::Band`, closes the end face. The ball is then left with two edges that lead to the same cone. `look_back` solves both with the surfaces after the deletion and finds the same piece of the same curve for both. So the ball counts as a face without width and is taken out.
+- Cause: the first way, `Way::Holes`, fails with `Apart`. The second, `Way::Band`, closes the end face. The ball is then left with two edges that lead to the same cone. `look_back` solves both with the surfaces after the deletion and finds the same piece of the same curve for both. So the ball counts as a face without width and is taken out. A trace shows that `zip` takes the ball out right after the end face. Why the two edges look alike was read from the code and not measured.
 - Repair: `thin` must compare the edges as they were before the wound (`seen`, or `base` of an edge that is not `fresh`), not as they are solved now. A face that had a width when the edit began cannot lose it in `delete_faces`, where nothing moves.
 - Tests: `the_ball_stays_when_the_end_of_a_pocket_goes`, `turning_the_part_does_not_change_the_result`.
 
