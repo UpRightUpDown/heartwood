@@ -98,6 +98,28 @@ fn touch(a: &Surface, b: &Surface, mut p: Point, along: Vec3) -> Option<Point> {
     (a.dist(p).abs().max(b.dist(p).abs()) <= FIT).then_some(p)
 }
 
+/// The length of the whole closed curve that an edge is a part of.
+fn whole_turn(g: &EdgeGeom) -> Option<f64> {
+    let w = g.curve.period()?;
+    Some(EdgeGeom::new(g.curve.clone(), g.t0, g.t0 + w).length_hint())
+}
+
+/// Whether the line through `m` along `d` lies on a plane, a cylinder or a cone.
+/// A short chord of a curve is close to these surfaces too, so its direction
+/// has to be right and not only its place.
+fn is_ruling(s: &Surface, m: Point, d: Vec3) -> bool {
+    let along = match s {
+        Surface::Plane(f) => return d.dot(f.z).abs() < 1e-6 && s.dist(m).abs() < FIT,
+        Surface::Cylinder { f, .. } => f.z,
+        Surface::Cone { .. } => match s.apex().and_then(|t| (t - m).try_unit()) {
+            Some(u) => u,
+            None => return false,
+        },
+        _ => return false,
+    };
+    d.cross(along).norm2() < 1e-12 && s.dist(m).abs() < FIT
+}
+
 /// The point on both surfaces closest to `p`, roughly.
 fn on_both(a: &Surface, b: &Surface, mut p: Point) -> Option<Point> {
     for _ in 0..40 {
@@ -361,36 +383,43 @@ impl Web<'_> {
             Some(g) => g?,
             None => self.meeting(e, &a, &b, ends)?,
         };
-        // An arc that shrinks past nothing comes out as almost a whole turn.
-        if !ring && let Some(w) = g.curve.period() {
-            let turn = EdgeGeom::new(g.curve.clone(), g.t0, g.t0 + w).length_hint();
+        // An arc that shrinks past nothing comes out as almost a whole turn, and
+        // one that grows past a whole turn as almost nothing.
+        if !ring && let Some(turn) = whole_turn(&g) {
             let len = g.length_hint();
-            if len > 0.5 * turn {
-                let old = self.length_at(e, link.born).unwrap_or(len);
-                if len - old > 0.5 * turn && !self.grows(e, link.born, old, s, len, 0.4 * turn, 0) {
-                    return Err(Flaw::Short);
+            let was = &link.base;
+            let was_long = was.curve.period().is_none_or(|w| was.t1 - was.t0 > 0.4 * w);
+            if len > 0.5 * turn || was_long {
+                let old = self.length_at(e, link.born, turn).unwrap_or(len);
+                if (len - old).abs() > 0.5 * turn
+                    && !self.is_steady(e, (link.born, old), (s, len), turn, 0)
+                {
+                    return Err(if len > old { Flaw::Short } else { Flaw::Apart });
                 }
             }
         }
         Ok(g)
     }
 
-    /// Whether an arc grows steadily from length `x` to length `y`, in steps of
-    /// no more than `step`.
-    fn grows(&self, e: u32, s0: f64, x: f64, s1: f64, y: f64, step: f64, depth: u32) -> bool {
-        if y - x <= step {
+    /// Whether the length of an arc goes from one value to another in steps well
+    /// below a whole `turn`. Both ends are given as a time and a length.
+    fn is_steady(&self, e: u32, a: (f64, f64), b: (f64, f64), turn: f64, depth: u32) -> bool {
+        if (b.1 - a.1).abs() <= 0.4 * turn {
             return true;
         }
         if depth > 6 {
             return false;
         }
-        let m = 0.5 * (s0 + s1);
-        let Some(z) = self.length_at(e, m) else { return false };
-        self.grows(e, s0, x, m, z, step, depth + 1) && self.grows(e, m, z, s1, y, step, depth + 1)
+        let m = 0.5 * (a.0 + b.0);
+        let Some(z) = self.length_at(e, m, turn) else { return false };
+        self.is_steady(e, a, (m, z), turn, depth + 1)
+            && self.is_steady(e, (m, z), b, turn, depth + 1)
     }
 
-    /// The length of an edge at `s`, as the surfaces and corners give it.
-    fn length_at(&self, e: u32, s: f64) -> Option<f64> {
+    /// The length of an edge at `s`, as the surfaces and corners give it. Arcs
+    /// of circles and ellipses are measured as if a whole turn were `turn` long,
+    /// so that they do not count as longer when only the radius grows.
+    fn length_at(&self, e: u32, s: f64, turn: f64) -> Option<f64> {
         let (a, b) = (self.surf(self.left(2 * e + 1), s)?, self.surf(self.left(2 * e), s)?);
         let [Some(p), Some(q)] = self.edges[e as usize].v.map(|v| self.vertex_at(v, s)) else {
             return None;
@@ -399,7 +428,12 @@ impl Web<'_> {
             Some(g) => g,
             None => self.meeting(e, &a, &b, [p, q]),
         };
-        Some(g.ok()?.length_hint())
+        let g = g.ok()?;
+        let scale = match g.curve {
+            Curve::Circle { .. } | Curve::Ellipse { .. } => turn / whole_turn(&g)?,
+            _ => 1.0,
+        };
+        Some(scale * g.length_hint())
     }
 
     /// Lines and circles that stay lines and circles, which most edges are.
@@ -422,13 +456,8 @@ impl Web<'_> {
                     return None;
                 }
                 let c = Curve::Line { o: ends[0], d: d / len };
-                // A line that is on a surface in three places is on it as a
-                // whole, when the surface is a plane, a cylinder or a cone.
-                let easy = |s: &Surface| {
-                    matches!(s, Surface::Plane(_) | Surface::Cylinder { .. } | Surface::Cone { .. })
-                };
                 let m = c.eval(0.5 * len);
-                if !easy(a) || !easy(b) || a.dist(m).abs().max(b.dist(m).abs()) > FIT {
+                if !is_ruling(a, m, d / len) || !is_ruling(b, m, d / len) {
                     return None;
                 }
                 let ok = d.dot(self.way(e, a, b, m)) > 0.0;

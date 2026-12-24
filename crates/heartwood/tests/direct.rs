@@ -264,8 +264,13 @@ fn same_body(a: &Body, b: &Body, what: &str) {
             .flat_map(|e| e.1.uses.iter().map(|u| u.face).collect::<Vec<_>>())
             .map(|f| a.face(f).surface.dist(p).abs())
             .fold(0.0, f64::max);
-        let w = p.dist(v.p);
-        assert!(off < 1e-6 && w < 1e-3, "{what}: corner {id:?} is off by {w}");
+        // A corner that only divides a curve can be anywhere on it.
+        let loose = a.edges().filter(|e| e.1.v.contains(&id)).count() < 3;
+        let w = if loose { 0.0 } else { p.dist(v.p) };
+        assert!(
+            off < 1e-6 && w < 1e-3,
+            "{what}: corner {id:?} is {w} away and {off} off its faces"
+        );
     }
 }
 
@@ -313,6 +318,10 @@ fn try_seed(seed: u64, tally: &mut Tally) {
         if counts(&c) == counts(b) {
             let back = tally.run("offset back", seed, || offset_body(&c, -d));
             if let Ok(back) = back {
+                if std::env::var_os("DIRECT_SHOW").is_some() {
+                    println!("SHOW back from {what}");
+                    show(&back);
+                }
                 sound(&back, &what);
                 same_body(b, &back, &what);
             }
