@@ -60,10 +60,15 @@ pub fn shell_with(
     if !opens_plainly(body, open, &is_open) {
         return subtract(&outer, &inner).map_err(|_| DirectError::Opening(open[0]));
     }
-    let shell = Join { inner: &inner, open: &is_open, out: outer.clone() }.run()?;
-    verify(None, &shell.0, &shell.1, |_, _| false)?;
+    let (shell, touched) = Join { inner: &inner, open: &is_open, out: outer.clone() }.run()?;
+    // Both skins are sound by themselves, so what is left are the rims and
+    // places where one skin runs into the other.
+    let first = outer.faces.capacity() as u32;
+    let rims: HashSet<FaceId> = touched.iter().filter(|t| !t.sound).map(|t| t.id).collect();
+    let own = |f: FaceId| f.0 >= first && !rims.contains(&f);
+    verify(None, &shell, &touched, |f, g| own(f) && own(g))?;
     voids_inside(&outer, &inner, &is_open)?;
-    Ok(shell.0)
+    Ok(shell)
 }
 
 /// Whether the walls next to every open face stand on it at an outer edge. Then
@@ -161,6 +166,7 @@ impl Join<'_> {
         }
         let mut open: Vec<FaceId> = self.open.iter().copied().collect();
         open.sort_unstable();
+        let skin = touched.len();
         for id in open {
             self.rim(id, turned(inner.face(id)), &cut, &mut touched);
         }
@@ -174,10 +180,12 @@ impl Join<'_> {
         Index::refresh(&mut self.out);
         let touched = touched
             .into_iter()
-            .filter_map(|(id, region)| {
+            .enumerate()
+            .filter_map(|(i, (id, region))| {
                 let n = self.out.get_face(id)?.loops.len() as u32;
                 Some(Touched {
                     id,
+                    sound: i < skin,
                     whole: true,
                     remade: true,
                     region,

@@ -30,6 +30,8 @@ pub(super) type Moved = SmallVec<[(EdgeId, Aabb); 4]>;
 #[derive(Clone, Debug)]
 pub(super) struct Touched {
     pub id: FaceId,
+    /// Its loops were checked before.
+    pub sound: bool,
     /// The surface itself is new. Otherwise only the boundary moved.
     pub whole: bool,
     /// Edges came or went, or faces were merged. Otherwise the old edges are all
@@ -188,7 +190,7 @@ pub(super) fn verify(
     order.sort_unstable_by_key(|t| t.id);
     let find = |f: FaceId| order.binary_search_by_key(&f, |t| t.id).ok().map(|i| order[i]);
     for t in &order {
-        if !loops_fit(b, t) {
+        if !t.sound && !loops_fit(b, t) {
             return Err(Fault::Layout(t.id));
         }
     }

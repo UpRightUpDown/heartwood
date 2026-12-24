@@ -216,7 +216,8 @@ impl Web<'_> {
             // A flat face changes within the box of its edges. A curved one can
             // bulge out of it, or grow as far as the tip of its cone.
             let whole = whole || !p.old.surface.is_plane();
-            list.push(Touched { id: p.id, whole, remade, region, loops: fresh, moved });
+            let sound = false;
+            list.push(Touched { id: p.id, sound, whole, remade, region, loops: fresh, moved });
         }
         list
     }
