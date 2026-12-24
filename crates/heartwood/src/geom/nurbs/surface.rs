@@ -6,8 +6,7 @@ use super::{
     Hom, MAX_DEGREE, MIN_WEIGHT, NurbsCurve, NurbsError, basis, homogeneous, hull_box, project,
     settle_weights, xyz,
 };
-use crate::math::{Aabb, Point, Transform, Vec2, Vec3, asin};
-use std::f64::consts::{FRAC_PI_2, PI};
+use crate::math::{Aabb, Point, Transform, Vec2, Vec3};
 
 /// A surface made of polynomial or rational patches.
 ///
@@ -36,14 +35,6 @@ pub struct SurfaceD2 {
     pub duu: Vec3,
     pub duv: Vec3,
     pub dvv: Vec3,
-}
-
-/// All unit normals of a patch lie within `half_angle` of `axis`. A half angle
-/// of pi means nothing is known.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct NormalCone {
-    pub axis: Vec3,
-    pub half_angle: f64,
 }
 
 /// One polynomial or rational piece of a surface, between knots.
@@ -972,95 +963,4 @@ fn iso(lines: &Lines, other: &Axis, t: f64, rational: bool) -> NurbsCurve {
         pts,
     };
     NurbsCurve::build(row, rational)
-}
-
-impl BezierPatch<'_> {
-    /// A cone that holds the normals of the whole patch, including the limits
-    /// at poles.
-    ///
-    /// The derivatives in each direction are positive combinations of the
-    /// steps between control points, which gives a cone for each direction. A
-    /// normal is perpendicular to one vector of each cone.
-    pub fn normal_cone(&self) -> NormalCone {
-        let (p, q) = self.degree;
-        let at = |i: usize, j: usize| project(&self.points[i + j * (p + 1)]);
-        let w = |i: usize, j: usize| self.points[i + j * (p + 1)][3];
-        // When the weights are a product of one factor per row and one per
-        // column, steps within a row or column are enough.
-        let product = (0..=q).all(|j| {
-            (0..=p)
-                .all(|i| (w(i, j) * w(0, 0) - w(i, 0) * w(0, j)).abs() <= 1e-12 * w(i, j) * w(0, 0))
-        });
-        let tiny = 1e-14 * (self.bbox.diagonal() + reach(&self.bbox));
-        let mut du = Spread::default();
-        let mut dv = Spread::default();
-        for pass in 0..2 {
-            for j in 0..=q {
-                for k in if product { j..=j } else { 0..=q } {
-                    for i in 0..p {
-                        du.add(at(i + 1, k) - at(i, j), tiny, pass);
-                    }
-                }
-            }
-            for i in 0..=p {
-                for k in if product { i..=i } else { 0..=p } {
-                    for j in 0..q {
-                        dv.add(at(k, j + 1) - at(i, j), tiny, pass);
-                    }
-                }
-            }
-        }
-        const UNKNOWN: NormalCone = NormalCone {
-            axis: Vec3::Z,
-            half_angle: PI,
-        };
-        let (Some((a, sa)), Some((b, sb))) = (du.cone(), dv.cone()) else {
-            return UNKNOWN;
-        };
-        // A unit normal n has |n.a| <= sin(alpha) and |n.b| <= sin(beta). Its
-        // part in the plane of a and b is longest in a corner of that region.
-        let cross = a.cross(b);
-        let sin = cross.norm();
-        let longest = (sa * sa + sb * sb + 2.0 * sa * sb * a.dot(b).abs()).sqrt();
-        if longest >= sin * (1.0 - 1e-12) {
-            return UNKNOWN;
-        }
-        let half_angle = (asin(longest / sin) + 1e-12).min(FRAC_PI_2);
-        NormalCone {
-            axis: cross / sin,
-            half_angle,
-        }
-    }
-}
-
-/// A cone around a set of directions, found in two passes: the mean first,
-/// then the largest angle from it.
-#[derive(Default)]
-struct Spread {
-    sum: Vec3,
-    axis: Vec3,
-    /// Smallest cosine with the axis, less one.
-    fall: f64,
-}
-
-impl Spread {
-    fn add(&mut self, d: Vec3, tiny: f64, pass: usize) {
-        let len = d.norm();
-        if len <= tiny {
-            return;
-        }
-        let d = d / len;
-        if pass == 0 {
-            self.sum += d;
-            self.axis = self.sum.unit();
-        } else {
-            self.fall = self.fall.min(d.dot(self.axis) - 1.0);
-        }
-    }
-    /// The axis and the sine of the half angle, when that is below 90 degrees.
-    fn cone(&self) -> Option<(Vec3, f64)> {
-        let cos = 1.0 + self.fall;
-        (self.axis != Vec3::ZERO && cos > 1e-6)
-            .then(|| (self.axis, (1.0 - cos * cos).max(0.0).sqrt()))
-    }
 }

@@ -663,6 +663,43 @@ fn normal_cones_hold_all_normals() {
 }
 
 #[test]
+fn normal_cones_narrow_with_the_patch_for_any_weights() {
+    // Every normal of this square is z, whatever the weights.
+    let k = || vec![0.0, 0.0, 1.0, 1.0];
+    let corners = [(0.0, 0.0), (1.0, 0.0), (0.0, 1.0), (1.0, 1.0)];
+    let pts = corners.map(|(x, y)| Vec3::new(x, y, 0.0)).to_vec();
+    let square = NurbsSurface::new(1, 1, k(), k(), pts, Some(vec![1.0, 1.0, 1.0, 1.001])).unwrap();
+    assert!(square.patch(0, 0).normal_cone().half_angle < 1e-3);
+    // A bent sheet with weights that are not a product of one factor per row
+    // and one per column.
+    let mut rng = Rng(29);
+    for k in 0..60 {
+        let (p, q) = (1 + k % 5, 1 + k % 7);
+        let (mut pts, mut weights) = (Vec::new(), Vec::new());
+        for j in 0..=q {
+            for i in 0..=p {
+                let (x, y) = (i as f64 / p as f64, j as f64 / q as f64);
+                pts.push(Vec3::new(x, y, 0.2 * (x * x - x * y)) + rng.point(0.02));
+                weights.push(rng.range(0.7, 1.4));
+            }
+        }
+        let ends = |p: usize| [vec![0.0; p + 1], vec![1.0; p + 1]].concat();
+        let s = NurbsSurface::new(p, q, ends(p), ends(q), pts, Some(weights)).unwrap();
+        for size in [1.0, 0.125] {
+            let (a, b) = ((1.0 - size) * rng.next(), (1.0 - size) * rng.next());
+            let part = s.trimmed((a, a + size), (b, b + size)).unwrap();
+            let cone = part.patch(0, 0).normal_cone();
+            assert!(size == 1.0 || cone.half_angle < 0.3, "{p} by {q}: {}", cone.half_angle);
+            for k in 0..49 {
+                let at = |a: f64, k: usize| a + size * k as f64 / 6.0;
+                let n = s.normal(at(a, k % 7), at(b, k / 7));
+                assert!(n.angle(cone.axis) <= cone.half_angle + 1e-9);
+            }
+        }
+    }
+}
+
+#[test]
 fn editing_a_surface_does_not_change_its_shape() {
     let mut rng = Rng(14);
     let t = Transform::rotate(Vec3::X, Vec3::new(1.0, 1.0, 0.3), 0.8)
