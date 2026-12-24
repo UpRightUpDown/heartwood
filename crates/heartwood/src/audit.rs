@@ -10,6 +10,11 @@
 //! misses the face, Stokes' theorem turns the solid angle into an integral
 //! along the edges of the face. For every analytic surface there is a direction
 //! in which the string misses it, or leaves through one known point.
+//!
+//! The same holds for a group of faces. Seen from outside a box around them, a
+//! string that points away from the box misses them all. An edge between two of
+//! them is then walked both ways and cancels, so only the rim of the group counts.
+//! With a tree of such groups a point costs little more than the faces around it.
 
 use crate::TOL;
 use crate::geom::{Curve, Surface};
@@ -17,7 +22,7 @@ use crate::intersect::curve_surface;
 use crate::mass::{Integrand, face_mass, integrate_edge};
 use crate::math::{Aabb, Point, Vec2, Vec3, angle_diff, atan2, ln, vec::vec2, vec::vec3};
 use crate::par::map;
-use crate::topo::{Body, CheckError, EdgeGeom, EdgeId, Face, FaceId, VertId, check_tables};
+use crate::topo::{Body, CheckError, EdgeGeom, EdgeId, Face, FaceId, Fin, VertId, check_tables};
 use std::f64::consts::PI;
 use std::fmt;
 
@@ -112,7 +117,7 @@ impl std::error::Error for AuditFailure {}
 /// Where the boundary has a gap the value is in between, and exactly on a
 /// smooth place of it the value is one half.
 pub fn winding(body: &Body, p: Point) -> f64 {
-    winding_to(body, body.faces().map(|f| f.1), p, 1e-11)
+    Winder::new(body, body.faces().map(|f| f.0)).at(p, 1e-11)
 }
 
 /// Whether a winding is the whole number `n`, up to its error. Not a number is
@@ -124,8 +129,82 @@ fn whole(w: f64, n: f64) -> bool {
 /// Winding is off by less than this when it is only compared with integers.
 const COARSE: f64 = 1e-6;
 
-fn winding_to<'a>(b: &Body, faces: impl Iterator<Item = &'a Face>, p: Point, tol: f64) -> f64 {
-    faces.map(|f| solid_angle(b, f, p, tol)).sum::<f64>() / (4.0 * PI)
+/// Tells how often faces of a body wrap around a point.
+struct Winder<'a> {
+    body: &'a Body,
+    /// The first group holds all faces.
+    groups: Vec<Group>,
+}
+
+/// Some faces that lie close together.
+struct Group {
+    bbox: Aabb,
+    /// The edges that only one of the faces uses.
+    rim: Vec<Fin>,
+    parts: Parts,
+}
+
+enum Parts {
+    None,
+    Face(FaceId),
+    Groups([usize; 2]),
+}
+
+impl Winder<'_> {
+    fn new(body: &Body, faces: impl Iterator<Item = FaceId>) -> Winder<'_> {
+        let mut faces: Vec<_> = faces.map(|f| (body.face_bbox(f).center(), f)).collect();
+        let mut w = Winder { body, groups: Vec::new() };
+        w.group(&mut faces);
+        w
+    }
+
+    /// Makes the group of these faces, given with the middles of their boxes, and all
+    /// groups in it. Returns its number.
+    fn group(&mut self, faces: &mut [(Point, FaceId)]) -> usize {
+        let b = self.body;
+        let bbox = faces.iter().fold(Aabb::EMPTY, |x, f| x.union(b.face_bbox(f.1)));
+        let mut rim: Vec<Fin> = faces.iter().flat_map(|f| b.face(f.1).fins()).collect();
+        rim.sort_unstable_by_key(|x| (x.edge, x.fwd));
+        let inner = |x: &[Fin]| x.len() == 2 && x[0].fwd != x[1].fwd;
+        let rim = rim.chunk_by(|x, y| x.edge == y.edge).filter(|x| !inner(x)).flatten().copied();
+        let me = self.groups.len();
+        self.groups.push(Group { bbox, rim: rim.collect(), parts: Parts::None });
+        self.groups[me].parts = match faces {
+            [] => Parts::None,
+            [f] => Parts::Face(f.1),
+            _ => {
+                let size = Aabb::from_points(faces.iter().map(|f| f.0)).size();
+                let k = (0..3).max_by(|&i, &j| size[i].total_cmp(&size[j])).unwrap();
+                let half = faces.len() / 2;
+                let place = |f: &(Point, FaceId)| (f.0[k], f.1);
+                faces.select_nth_unstable_by(half, |x, y| {
+                    let (x, y) = (place(x), place(y));
+                    x.0.total_cmp(&y.0).then(x.1.cmp(&y.1))
+                });
+                let (low, high) = faces.split_at_mut(half);
+                Parts::Groups([self.group(low), self.group(high)])
+            }
+        };
+        me
+    }
+
+    /// How often the faces wrap around `p`, up to `tol` for each edge.
+    fn at(&self, p: Point, tol: f64) -> f64 {
+        self.angle(0, p, tol) / (4.0 * PI)
+    }
+
+    fn angle(&self, group: usize, p: Point, tol: f64) -> f64 {
+        let (b, g) = (self.body, &self.groups[group]);
+        let into = p.max(g.bbox.min).min(g.bbox.max) - p;
+        if let (Some(a), false) = (into.try_unit(), g.bbox.is_empty()) {
+            return g.rim.iter().map(|x| fan(&b.edge(x.edge).geom, x.fwd, p, a, tol)).sum();
+        }
+        match g.parts {
+            Parts::None => 0.0,
+            Parts::Face(f) => solid_angle(b, b.face(f), p, tol),
+            Parts::Groups(parts) => parts.iter().map(|&i| self.angle(i, p, tol)).sum(),
+        }
+    }
 }
 
 /// The vector potential along an edge. The string points along `-a`.
@@ -158,10 +237,12 @@ fn fan(g: &EdgeGeom, fwd: bool, p: Point, a: Vec3, tol: f64) -> f64 {
         return if fwd { w } else { -w };
     }
     let (mut out, mut err) = ([0.0], [0.0]);
-    // Narrow peaks sit where the edge comes closest to the point.
-    let peak = [g.nearest(p).0];
+    // A narrow peak sits where an edge that is close comes closest to the point.
+    let close = g.bbox.dist2(p) < g.bbox.size().norm2();
+    let peak = close.then(|| g.nearest(p).0);
     let mut f = Potential { c: &g.curve, p, a };
-    integrate_edge(&mut f, g, fwd, &peak, &[1.0], (tol, f64::INFINITY), &mut out, &mut err);
+    let aim = (tol, f64::INFINITY);
+    integrate_edge(&mut f, g, fwd, peak.as_slice(), &[1.0], aim, &mut out, &mut err);
     out[0]
 }
 
@@ -513,7 +594,7 @@ impl NearFaces<'_> {
         });
         let outside = (x.p - x.q).dot(normal) > 0.0;
         // The solid angle of the face jumps by a full turn where it covers the place.
-        let own = |p: Point| winding_to(self.body, std::iter::once(f), p, COARSE);
+        let own = |p: Point| solid_angle(self.body, f, p, COARSE) / (4.0 * PI);
         let jump = |sign: f64| if outside { -sign } else { sign };
         let covered = || jump(own(x.p) - own(x.q * 2.0 - x.p)) > 0.9;
         (alone && covered()).then_some(if outside { 0.0 } else { 1.0 })
@@ -575,19 +656,19 @@ pub fn audit_boolean(
     }
     let size = bb.diagonal();
     let mut r = Rng::new(seed);
+    let [ta, tb, tr] = [a, b, result].map(|x| Winder::new(x, x.faces().map(|f| f.0)));
     let test = |&(p, room): &(Point, f64)| -> Result<(), AuditFailure> {
         if !is_clear(a, p, room) || !is_clear(b, p, room) {
             return Ok(());
         }
-        let wind = |x: &Body| winding_to(x, x.faces().map(|f| f.1), p, COARSE);
-        let (wa, wb) = (wind(a), wind(b));
+        let (wa, wb) = (ta.at(p, COARSE), tb.at(p, COARSE));
         for w in [wa, wb] {
             if !whole(w, w.round()) {
                 return Err(AuditFailure::Winding { p, winding: w });
             }
         }
         let want = op(wa > 0.5, wb > 0.5) as u8 as f64;
-        let wr = wind(result);
+        let wr = tr.at(p, COARSE);
         if !whole(wr, want) {
             return Err(AuditFailure::Wrong { p, a: wa, b: wb, result: wr, want });
         }
@@ -635,8 +716,9 @@ pub fn audit_body(body: &Body) -> Result<(), AuditFailure> {
     }
     let mut r = Rng::new(0x5EED);
     let near = NearFaces::new(body, size);
+    let all = Winder::new(body, ids.iter().copied());
     let measure = |p: Point| {
-        let w = winding_to(body, body.faces().map(|f| f.1), p, COARSE);
+        let w = all.at(p, COARSE);
         let sound = whole(w, 0.0) || whole(w, 1.0);
         if sound { Ok(w) } else { Err(AuditFailure::Winding { p, winding: w }) }
     };
@@ -672,7 +754,7 @@ pub fn audit_body(body: &Body) -> Result<(), AuditFailure> {
         // A shell inside the others is a void and encloses negative volume.
         let p = on_shell(body, shell);
         let others = shells.iter().enumerate().filter(|s| s.0 != i).flat_map(|s| s.1);
-        let w = winding_to(body, others.map(|&f| body.face(f)), p, COARSE);
+        let w = Winder::new(body, others.copied()).at(p, COARSE);
         let v: f64 = shell.iter().map(|f| parts[f.0 as usize]).sum();
         if (w > 0.5) == (v > 0.0) {
             return Err(AuditFailure::InsideOutShell(shell[0], v));
