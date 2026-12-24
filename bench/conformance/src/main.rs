@@ -291,9 +291,16 @@ impl Kernel for Heartwood {
         relate::distance(a, b).map(|d| d.dist).map_err(unrelated)
     }
     fn split(&mut self, s: &Body, o: model::Vec3, n: model::Vec3) -> Result<(Body, Body), Refusal> {
+        // What holds for a solid without faces is up to the adapter, by the rules of the suite.
+        if s.is_empty() {
+            return Ok((Body::new(), Body::new()));
+        }
         relate::split(s, point(o), point(n)).map(|p| (p.above, p.below)).map_err(unrelated)
     }
     fn section_area(&mut self, s: &Body, o: model::Vec3, n: model::Vec3) -> Result<f64, Refusal> {
+        if s.is_empty() {
+            return Ok(0.0);
+        }
         relate::section(s, point(o), point(n)).map(|s| s.area()).map_err(unrelated)
     }
 }

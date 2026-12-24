@@ -51,21 +51,40 @@ The code has to agree with the theory it rests on. Eight areas of theory are rea
 | STEP, with free-form faces | built |
 | Meshes | built |
 | C, Python, WebAssembly, command line | built, new functions to be added when they are merged |
-| Own file format | built in the kernel, to be added to C, Python and the command line |
+| Own file format | built |
 | Fillets and chamfers | in progress |
 | Shells, offsets, draft, direct edits | in progress |
 | Splines in profiles, lofts, curved sweeps, helices | in progress |
-| Distance and clash between solids, sections and splits by a plane | built in the kernel, to be added to C, Python and the command line |
+| Distance and clash between solids, sections and splits by a plane | built |
 | Distance from an edge to its face in imported parts | in progress |
 | Repairs from the first review of all areas | in progress |
-| Comparison with the theory | in progress |
-| Placed copies, a list of what an operation did to each face, limits on time | planned, after the parts above are merged |
+| Comparison with the theory | read and written down, repairs in progress |
+| Placed copies | built in the kernel, to be added to C and Python |
+| A list of what an operation did to each face | built, to be connected to the operations |
+| Limits on time | planned, after the parts above are merged |
 | Benchmark with 88 mechanical parts | built, in `bench/parts` |
 | Full benchmark on a quiet machine | a first run is done, the last run follows when all parts are merged |
 | Readme, guide, instructions for agents | in progress |
 | Checks, verification, security review, council, PR | not started |
 
 Parts in progress are built on branches of their own and merged into `kernel`. All of it ships as one PR.
+
+## Theory and code
+
+Notes 08 to 15 in [research](research) hold the theory: definitions, theorems with their conditions, and proofs or the names of the papers that have them. The readers then compared each statement with the code and wrote down 84 rules, each with the function that has to keep it and the smallest input that shows a fault. This table gives the most important result of each area. The last column is brought up to date with every merge.
+
+| Area | What the theory asks | What it showed about the code | State |
+|---|---|---|---|
+| [Solids](research/08-theory-solids.md) | The algebra of solids has 23 laws without exception. Four conditions decide whether a set of faces bounds a solid. | Holes that hook into each other fell into wrong regions, points on a ring got the wrong side, and `check` saw neither. | repair in progress, the laws are a random test |
+| [Tolerances](research/09-theory-tolerances.md) | A quick test may only reject what is far away. Two faces become one only if every edge of both lies within the tolerance of both surfaces. A band around a curve widens with 1/sin of the angle. | Faces that differ by 2e-9 to 1e-7 mm gave wrong solids, and a small pad on a large plate drifted by 400 tolerances. | repair in progress |
+| [Intersection](research/10-theory-intersection.md) | No branch is lost if each pair of cells passes a test on normals, and none is mixed up if a bound holds along the whole cubic between two nodes. | Cones with their apex on the other surface lost rulings, and contacts on rings were taken for steady after a few samples. | repair in progress, with a table of all 82 ways in which two exact surfaces can meet |
+| [Splines](research/11-theory-splines.md) | Control points bound a whole piece: its box, its normals and its distance to a point. | "Not decided" was read as "turns away", and joints were judged beside the joint. | repaired on a branch |
+| [Offsets, rounds, sweeps](research/12-theory-offsets.md) | A round lies between the opening and the solid, so the order of edges cannot matter. A side of a profile can vanish and come back at two moments, which have a closed form. | Eight samples along a draft missed a wall that turned inside out. A chamfer beside a hole could run around the hole. | repair in progress |
+| [Volumes and tests](research/13-theory-measures.md) | Integrals along the edges are enough if one form stays smooth on the closed face. An audit proves only what its points see. | Tiny holes in large closed surfaces gave a volume of zero, and errors on rational surfaces were not estimated across the face. | repair in progress |
+| [Meshes](research/14-theory-meshes.md) | Second derivatives bound how far a triangle is from its surface, and curvature sets the least number of triangles. | Cones near a tip and surfaces of high degree went up to 1.57 times beyond the chord height. | repair in progress |
+| [Structures](research/15-theory-structures.md) | A cut that changes c of n faces can take c log n steps, and old versions cost only the paths that changed. | Several searches walked whole lists, so a drill in a plate with 196,614 faces took three times as long as in a small one. | repair in progress |
+
+What nobody has proved is marked as such in the notes. The largest gaps are a proof that the whole boolean is right within the tolerance, and one that a mesh of a body never passes through itself. There the random tests, the check and the audit have to do.
 
 ## Decisions
 
@@ -90,3 +109,5 @@ Each entry gives the choice, what else was considered, and the reason.
 17. **A file format of its own, beside STEP.** STEP loses the numbers and tags of faces and turns exact section curves into splines, so a program could not close a model and go on the next day. Heartwood's own files bring back every bit. They hold many versions of a body and store what versions share once, so saving after a small change adds only that change to the end of the file. Other ways were a text format, which people can read but which is larger and slower, and writing each version whole.
 18. **A check refuses functions of the platform.** Decision 9 was a rule in prose, and three places broke it. Clippy now refuses `f64::sin` and its like in the kernel and in the STEP crate.
 19. **Fingerprints prove that results are the same bits.** `heartwood-bench digest` prints a hash for 9,000 results: bodies in the own file format, masses, meshes, distances, sections and STEP files. Every system in the checks on GitHub has to print the same lines, with one thread and with all. The other way was a stored value in the repository, but every better algorithm would change it, and then nobody looks at why.
+20. **A copy in an assembly shares its body.** `Placed` is a body and the motion that puts it in its place. Its mass and its triangles are those of the shared body, moved, and it becomes a body of its own only when an operation needs its faces. OpenCASCADE does the same inside every shape, and it placed 1,000 copies 17 times faster than Heartwood did when each copy was made at once. The other way was to hide the motion inside `Body`. Then every access to a face would have to ask whether the body has been moved yet, and these accesses are what the kernel does most.
+21. **The pull request is open as a draft while the work goes on.** GitHub's machines then test every push on Linux, Windows and macOS. The other way was to open it at the end, and to learn only then what fails on a system that none of our computers has.

@@ -227,6 +227,31 @@ fn a_file_made_to_do_harm_gives_an_error() {
     assert!(refused > 100 && sound > 100 && faulty > 100, "{refused} {sound} {faulty}");
 }
 
+/// Every byte of a small file in turn, with every small number in its place. A table
+/// can then hold more things than the file says there are.
+#[test]
+fn a_wrong_byte_anywhere_gives_an_error_or_a_body() {
+    let good = file(&block(&Frame::WORLD, vec3(1.0, 2.0, 3.0)));
+    let mut refused = 0;
+    for at in 26..good.len() {
+        for x in 0..40 {
+            let mut bytes = good.clone();
+            bytes[at] = x;
+            seal(&mut bytes);
+            let read = read(&bytes);
+            refused += read.is_err() as usize;
+            let Ok(s) = read else { continue };
+            for i in 0..s.len() {
+                match s.body(i) {
+                    Ok(b) => drop(check(&b, 1e-7)),
+                    Err(_) => refused += 1,
+                }
+            }
+        }
+    }
+    assert!(refused > 1000, "{refused}");
+}
+
 /// An arc of a million turns is cut into as many pieces when its face is laid out.
 /// The file would take a few bytes, and the pieces gigabytes.
 #[test]
