@@ -3,12 +3,12 @@
 use super::corner::{Piece, Plan, seen_from, turn};
 use super::star::{Spoke, Star};
 use super::strip::Strip;
-use super::{BlendError, Few, IdMap, Item, Size, guard};
+use super::{BlendError, Few, IdMap, Item, guard};
 use crate::TOL;
 use crate::geom::Surface;
 use crate::math::Point;
-use crate::topo::{Body, Edge, EdgeGeom, EdgeId, EdgeUse, Face, FaceId, Fin, Loop, VertId, Vertex};
-use smallvec::{SmallVec, smallvec};
+use crate::topo::{Body, Edge, EdgeGeom, EdgeId, Face, FaceId, Fin, Loop, VertId, Vertex};
+use smallvec::SmallVec;
 use std::f64::consts::TAU;
 use std::sync::Arc;
 
@@ -40,6 +40,8 @@ impl Gone {
 
 /// A patch of a ball at a corner.
 pub struct Patch {
+    /// Number of the star it belongs to.
+    pub star: usize,
     pub surface: Surface,
     pub sense: bool,
     pub rim: Vec<Fin>,
@@ -66,6 +68,8 @@ pub struct Job<'a> {
     edges: Vec<Edge>,
     /// Shared vertices of sides that are a single point.
     tips: Vec<[VertId; 2]>,
+    /// The star at work.
+    solving: usize,
 }
 
 /// Blends as many of the edges as can go together. Returns the new body and
@@ -174,6 +178,7 @@ impl<'a> Job<'a> {
             verts: Vec::new(),
             edges: Vec::new(),
             tips: vec![[VertId::NONE; 2]; todo.len()],
+            solving: 0,
         };
         for (i, &(e, size)) in todo.iter().enumerate() {
             job.strips.push(Strip::new(body, e, size)?);
@@ -264,7 +269,7 @@ impl<'a> Job<'a> {
     }
 
     pub fn add_face(&mut self, surface: Surface, sense: bool, rim: Vec<Fin>) {
-        self.patches.push(Patch { surface, sense, rim });
+        self.patches.push(Patch { star: self.solving, surface, sense, rim });
     }
 
     /// Range of the contact curve on one side of a strip.
@@ -292,7 +297,8 @@ impl<'a> Job<'a> {
 
     fn run_keeping_inserts(mut self) -> Result<(Body, Vec<(FaceId, Spoke, Fin)>), BlendError> {
         let stars = std::mem::take(&mut self.stars);
-        for s in &stars {
+        for (i, s) in stars.iter().enumerate() {
+            self.solving = i;
             self.solve(s)?;
         }
         self.stars = stars;
@@ -489,15 +495,4 @@ impl<'a> Job<'a> {
         }
         Some(out)
     }
-}
-
-/// The two uses of an edge, for new edges that are used by known faces.
-#[allow(unused)]
-fn uses(a: EdgeUse, b: EdgeUse) -> SmallVec<[EdgeUse; 2]> {
-    smallvec![a, b]
-}
-
-#[allow(unused)]
-fn size_of(i: &Item) -> Size {
-    i.1
 }
