@@ -111,6 +111,36 @@ It prints `10858 3944 1972 2867 mm3`.
 `Path.through(points, radius)` makes a path from its corners, each rounded by the
 same radius.
 
+## Sketches
+
+A `Sketch` takes loose curves that cross, overlap and share ends in any way.
+`regions` cuts them wherever they meet and finds every region that they enclose.
+
+```python
+import heartwood as hw
+
+sketch = hw.Sketch()
+sketch.line((-1, 0), (11, 0))
+sketch.line((10, -1), (10, 6))
+sketch.line((11, 5), (-1, 5))
+sketch.line((0, 6), (0, -1))
+sketch.spline([(6, -1), (7, 2), (5, 4), (6, 6)])
+sketch.circle((3, 2.5), 1)
+
+regions = sketch.regions()
+left = regions.profile(regions.at(1, 1))
+wall = left - left.offset(-0.5)
+part = hw.extrude(left, 1) + hw.extrude(wall, 4)
+print(f"{len(regions)} regions, {part.volume:.3f} mm3")
+```
+
+It prints `3 regions, 71.924 mm3`.
+
+`regions.gaps` lists ends that nearly reach another curve, and
+`sketch.regions(close=0.01)` closes such gaps. `regions.pieces` tells which curves
+each piece came from and which regions are beside it. `+`, `-` and `&` combine
+profiles in one plane. They and `offset` give `None` when nothing is left.
+
 ## Faces, edges and vertices
 
 `body.faces`, `body.edges` and `body.vertices` hold objects with a number `id`. To

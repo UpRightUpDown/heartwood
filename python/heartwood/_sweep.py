@@ -70,11 +70,28 @@ class Profile(_Drawing):
     0.
     """
 
-    __slots__ = ("_frame",)
+    __slots__ = ("_complete", "_frame")
 
     def __init__(self, at=None):
         super().__init__()
-        self._frame = placement(at)
+        self._frame, self._complete = placement(at), False
+
+    @classmethod
+    def _made(cls, function, *arguments):
+        """The profile that a function makes, or None if it makes none. Nothing can
+        be drawn on it any more."""
+        out = c_void_p()
+        function(*arguments, byref(out))
+        if not out.value:
+            return None
+        new = cls()
+        new._object, new._complete = Object(out.value), True
+        return new
+
+    def _add(self, step):
+        if self._complete:
+            raise ArgumentError("this profile was not drawn, so nothing can be added to it")
+        return super()._add(step)
 
     def _make(self, out):
         steps = (HwDraw * len(self._steps))(*self._steps)
@@ -145,6 +162,8 @@ class Profile(_Drawing):
 
     def placed(self, at):
         """The same drawing on another frame, as a new profile."""
+        if self._complete:
+            return Profile._made(library.hw_profile_place, self._built(), placement(at))
         new = Profile(at)
         new._steps = list(self._steps)
         return new
@@ -154,6 +173,37 @@ class Profile(_Drawing):
         out = c_double()
         library.hw_profile_area(self._built(), byref(out))
         return out.value
+
+    def offset(self, distance, *, sharp=False, tolerance=0.0):
+        """The profile with its boundary moved outwards, or inwards by a negative
+        distance. `None` when nothing is left.
+
+        Parts may join, split and vanish. Corners are round, or sharp with
+        `sharp=True`. A number leaves those round whose tip would be farther away
+        than so many times the distance. `tolerance` bounds the error for ellipses and
+        splines, and 0 stands for 1e-8. Lines and arcs are exact.
+        """
+        limit = 1000.0 if sharp is True else sharp or 0.0
+        return Profile._made(library.hw_profile_offset, self._built(), distance, limit, tolerance)
+
+    def _with(self, other, operation):
+        if not isinstance(other, Profile):
+            return NotImplemented
+        return Profile._made(
+            library.hw_profile_boolean, self._built(), other._built(), operation
+        )
+
+    def __add__(self, other):
+        """Both together. They must lie in one plane."""
+        return self._with(other, 0)
+
+    def __sub__(self, other):
+        """This one without the other. `None` when nothing is left."""
+        return self._with(other, 1)
+
+    def __and__(self, other):
+        """What is in both. `None` when that is nothing."""
+        return self._with(other, 2)
 
 
 class Path(_Drawing):

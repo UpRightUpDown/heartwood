@@ -57,6 +57,42 @@ class HwStep(ctypes.Structure):
     _fields_ = [("kind", c_int32), ("unused", c_int32), ("v", c_double * 6)]
 
 
+class HwCurve2(ctypes.Structure):
+    _fields_ = [
+        ("kind", c_int32),
+        ("turn", c_int32),
+        ("v", c_double * 7),
+        ("points", c_void_p),
+        ("count", c_size_t),
+    ]
+
+
+class HwPiece(ctypes.Structure):
+    _fields_ = [
+        ("piece", c_uint32),
+        ("curve", c_uint32),
+        ("forward", c_int32),
+        ("loose", c_int32),
+        ("left", c_uint32),
+        ("right", c_uint32),
+        ("points", c_uint32 * 2),
+        ("start", HwVec2),
+        ("end", HwVec2),
+    ]
+
+
+class HwGap(ctypes.Structure):
+    _fields_ = [
+        ("curve", c_uint32),
+        ("at_start", c_int32),
+        ("other", c_uint32),
+        ("closed", c_int32),
+        ("from", HwVec2),
+        ("to", HwVec2),
+        ("size", c_double),
+    ]
+
+
 class HwMass(ctypes.Structure):
     _fields_ = [
         ("volume", c_double),
@@ -227,6 +263,15 @@ FUNCTIONS = {
     "hw_extrude_drafted": [OBJECT, c_double, c_double, OBJECTS],
     "hw_revolve": [OBJECT, AXIS, c_double, OBJECTS],
     "hw_pipe": [OBJECT, OBJECT, OBJECTS],
+    "hw_sketch_regions": [FRAME, POINTER(HwCurve2), c_size_t, c_double, c_double, OBJECTS],
+    "hw_regions_count": [OBJECT, SIZE],
+    "hw_regions_area": [OBJECT, c_uint32, NUMBER],
+    "hw_regions_at": [OBJECT, c_double, c_double, IDS, IDS],
+    "hw_regions_profile": [OBJECT, IDS, c_size_t, OBJECTS],
+    "hw_regions_pieces": [OBJECT, POINTER(HwPiece), c_size_t, SIZE],
+    "hw_regions_gaps": [OBJECT, POINTER(HwGap), c_size_t, SIZE],
+    "hw_profile_offset": [OBJECT, c_double, c_double, c_double, OBJECTS],
+    "hw_profile_boolean": [OBJECT, OBJECT, c_int32, OBJECTS],
     "hw_mass": [OBJECT, POINTER(HwMass)],
     "hw_bounds": [OBJECT, POINTER(HwBox)],
     "hw_locate": [OBJECT, VEC3, c_size_t, c_double, POINTER(HwPlace)],

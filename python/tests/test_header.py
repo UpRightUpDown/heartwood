@@ -10,7 +10,7 @@ from heartwood import _library
 
 ROOT = Path(__file__).resolve().parents[2]
 HEADER = ROOT / "crates" / "heartwood-capi" / "include" / "heartwood.h"
-OBJECTS = {"HwBody", "HwProfile", "HwPath", "HwMesh", "HwImport", "HwBytes", "void"}
+OBJECTS = {"HwBody", "HwProfile", "HwPath", "HwRegions", "HwMesh", "HwImport", "HwBytes", "void"}
 NUMBERS = {
     "double": ctypes.c_double,
     "float": ctypes.c_float,

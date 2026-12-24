@@ -83,13 +83,13 @@ class Mistakes(unittest.TestCase):
         things += [file, file.bodies, "step"]
         things += [0, 1, -1, 3, 0.5, 1e-9, 1e300, math.nan, math.inf, 2**80, True, [], {}, object()]
         things += [(1, 2, 3), (0, 0, 0), (1, 2), (math.nan,) * 3, [(1, 2, 3), (4, 5, 6)], [a], "ü"]
-        owners = [a, a.mesh(), a.faces[0], a.edges[0], a.vertices[0], hw.Profile, hw.Path, hw]
+        owners = [a, a.mesh(), a.faces[0], a.edges[0], a.vertices[0], hw.Profile, hw.Path, hw.Sketch, hw]
         failed = worked = 0
         with tempfile.TemporaryDirectory() as place, warnings.catch_warnings():
             warnings.simplefilter("ignore")
             for _ in range(20000):
                 owner = random.choice(owners)
-                if owner in (hw.Profile, hw.Path):
+                if owner in (hw.Profile, hw.Path, hw.Sketch):
                     owner = owner()
                 name = random.choice([n for n in dir(owner) if not n.startswith("_")])
                 try:
@@ -115,7 +115,7 @@ class Documents(unittest.TestCase):
     def test_readme(self):
         text = (ROOT / "README.md").read_text("utf8")
         blocks = re.findall(r"```python\n(.*?)```", text, re.S)
-        self.assertEqual(len(blocks), 7)
+        self.assertEqual(len(blocks), 8)
         with tempfile.TemporaryDirectory() as place:
             for code in blocks:
                 run = subprocess.run(

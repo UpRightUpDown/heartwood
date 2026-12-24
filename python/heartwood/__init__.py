@@ -42,6 +42,7 @@ from ._library import (
     library as _library_functions,
 )
 from ._mesh import Drawing, Mesh
+from ._sketch import Gap, Piece, Regions, Sketch
 from ._sweep import Path, Profile, extrude, extrude_between, pipe, revolve
 from ._values import Box, Closest, Curve, Frame, Hit, Mass, Place, Surface, Vec3
 
@@ -61,6 +62,7 @@ __all__ = [
     "Frame",
     "HeartwoodError",
     "HeartwoodWarning",
+    "Gap",
     "Hit",
     "Import",
     "InternalError",
@@ -70,9 +72,12 @@ __all__ = [
     "Mesh",
     "NotFoundError",
     "Path",
+    "Piece",
     "Place",
     "Profile",
     "ProfileError",
+    "Regions",
+    "Sketch",
     "StepError",
     "Surface",
     "SweepError",
