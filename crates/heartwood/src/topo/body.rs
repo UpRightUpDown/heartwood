@@ -43,10 +43,28 @@ pub struct Fin {
 #[derive(Clone, Debug)]
 pub struct Loop(Fins);
 
-#[derive(Clone, Debug)]
+#[derive(Debug)]
 enum Fins {
     One(Fin, OnceLock<Arc<LoopChart>>),
+    /// One fin, with a layout that was known when the loop was made.
+    Laid(Fin, Arc<LoopChart>),
     Many(Arc<LoopData>),
+}
+
+impl Clone for Fins {
+    /// Every hole in a plate copies the loops of all others, so what is known is
+    /// copied without the cost of a cell that can still be filled.
+    #[inline]
+    fn clone(&self) -> Fins {
+        match self {
+            Fins::Many(d) => Fins::Many(d.clone()),
+            Fins::Laid(f, chart) => Fins::Laid(*f, chart.clone()),
+            Fins::One(f, chart) => match chart.get() {
+                Some(c) => Fins::Laid(*f, c.clone()),
+                None => Fins::One(*f, OnceLock::new()),
+            },
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -57,7 +75,7 @@ struct LoopData {
 
 impl From<&[Fin]> for Loop {
     fn from(v: &[Fin]) -> Loop {
-        Loop::with_cell(SmallVec::from_slice(v), OnceLock::new())
+        Loop::new(SmallVec::from_slice(v), None)
     }
 }
 
@@ -72,18 +90,22 @@ impl std::ops::Deref for Loop {
     #[inline]
     fn deref(&self) -> &[Fin] {
         match &self.0 {
-            Fins::One(f, _) => std::slice::from_ref(f),
+            Fins::One(f, _) | Fins::Laid(f, _) => std::slice::from_ref(f),
             Fins::Many(d) => &d.fins,
         }
     }
 }
 
 impl Loop {
-    fn with_cell(mut fins: SmallVec<[Fin; 4]>, chart: OnceLock<Arc<LoopChart>>) -> Loop {
+    fn new(mut fins: SmallVec<[Fin; 4]>, chart: Option<Arc<LoopChart>>) -> Loop {
         fins.shrink_to_fit();
-        Loop(match fins[..] {
-            [f] => Fins::One(f, chart),
-            _ => Fins::Many(Arc::new(LoopData { fins, chart })),
+        Loop(match (&fins[..], chart) {
+            (&[f], Some(chart)) => Fins::Laid(f, chart),
+            (&[f], None) => Fins::One(f, OnceLock::new()),
+            (_, chart) => {
+                let chart = chart.map_or_else(OnceLock::new, OnceLock::from);
+                Fins::Many(Arc::new(LoopData { fins, chart }))
+            }
         })
     }
     /// A loop whose layout is known.
@@ -91,22 +113,20 @@ impl Loop {
         v: impl IntoIterator<Item = Fin>,
         chart: Option<Arc<LoopChart>>,
     ) -> Loop {
-        let chart = chart.map_or_else(OnceLock::new, OnceLock::from);
-        Loop::with_cell(v.into_iter().collect(), chart)
+        Loop::new(v.into_iter().collect(), chart)
     }
     /// Where the memory is that versions of this loop share.
     pub(crate) fn address(&self) -> Option<*const ()> {
         match &self.0 {
-            Fins::One(..) => None,
+            Fins::One(..) | Fins::Laid(..) => None,
             Fins::Many(d) => Some(Arc::as_ptr(d).cast()),
         }
     }
     pub fn ptr_eq(&self, o: &Loop) -> bool {
         match (&self.0, &o.0) {
-            // Edges are never exchanged under their handle.
-            (Fins::One(a, _), Fins::One(b, _)) => a == b,
             (Fins::Many(a), Fins::Many(b)) => Arc::ptr_eq(a, b),
-            _ => false,
+            // Edges are never exchanged under their handle.
+            _ => matches!((&self[..], &o[..]), ([a], [b]) if a == b),
         }
     }
 }
@@ -500,11 +520,11 @@ impl Body {
                 l.iter().map(|fin| (self.edge(fin.edge).geom.clone(), fin.fwd)),
             ))
         };
-        let cell = match &l.0 {
-            Fins::One(_, chart) => chart,
-            Fins::Many(d) => &d.chart,
+        let c = match &l.0 {
+            Fins::Laid(_, chart) => chart,
+            Fins::One(_, cell) => cell.get_or_init(make),
+            Fins::Many(d) => d.chart.get_or_init(make),
         };
-        let c = cell.get_or_init(make);
         // The layout of a sphere depends on the axis chosen for the face.
         if c.fits(surface) { c.clone() } else { make() }
     }
@@ -627,7 +647,7 @@ impl Body {
                 if mirror {
                     l.reverse();
                 }
-                Loop::with_cell(l, OnceLock::new())
+                Loop::new(l, None)
             });
             Arc::new(Face::with_loops(s, f.sense != flip, loops).with_tag(f.tag))
         });
