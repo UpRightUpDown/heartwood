@@ -25,6 +25,8 @@ constants! { HwStatus:
     HW_ERROR_TOO_LARGE = 10,
     HW_ERROR_ROOM = 11,
     HW_ERROR_INTERNAL = 12,
+    HW_ERROR_DAMAGED = 13,
+    HW_ERROR_RELATE = 14,
 }
 constants! { i32:
     HW_UNION = 0,
@@ -55,6 +57,10 @@ constants! { i32:
     HW_FACE = 1,
     HW_EDGE = 2,
     HW_VERTEX = 3,
+    HW_APART = 0,
+    HW_TOUCH = 1,
+    HW_OVERLAP = 2,
+    HW_UNCLEAR = 3,
     HW_PLANE = 0,
     HW_CYLINDER = 1,
     HW_CONE = 2,
@@ -122,6 +128,18 @@ structs! {
     HwPlace { side: i32, face: u32 }
     HwClosest { point: HwVec3, distance: f64, kind: i32, id: u32 }
     HwHit { t: f64, point: HwVec3, face: u32, enters: i32 }
+    HwDistance { distance: f64, clash: i32, points: [HwVec3; 2], kinds: [i32; 2], ids: [u32; 2] }
+    HwPair { a: usize, b: usize, distance: HwDistance }
+    HwSectionCurve {
+        curve: HwCurve,
+        start: HwVec3,
+        end: HwVec3,
+        face: u32,
+        outline: u32,
+        hole: i32,
+    }
+    HwRun { input: u32, before: u32, after: u32, count: u32 }
+    HwOrigin { input: u32, id: u32 }
     HwCounts { faces: u32, edges: u32, vertices: u32 }
     HwSurface { kind: i32, frame: HwFrame, radius: f64, minor_radius: f64, half_angle: f64 }
     HwFace { surface: HwSurface, outward: i32, loops: u32, tag: u64, bounds: HwBox }

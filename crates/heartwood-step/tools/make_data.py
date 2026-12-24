@@ -157,3 +157,25 @@ for i, s in enumerate([
     move.SetTranslation(gp_Vec(0, 20.0 * i, 0))
     images.append(s.Located(TopLoc_Location(move.Multiplied(mirror)), False))
 save("mirrored", compound(*images))
+
+
+# A rounded rim. For the lower one of a rod, OpenCASCADE writes the loop of the
+# rounding the wrong way round, and all other loops the right way.
+def rim(shape, *numbers):
+    seen = []
+    for edge in parts(shape, T.TopAbs_EDGE):
+        if not any(edge.IsSame(s) for s in seen):
+            seen.append(edge)
+    f = BRepFilletAPI_MakeFillet(shape)
+    for n in numbers:
+        f.Add(0.7, to_edge(seen[n]))
+    return f.Shape()
+
+
+up, along = (0, 0, 1), (1, 0, 0)
+cross = BRepAlgoAPI_Fuse(cylinder((0, 0, -9), up, 3, 18), cylinder((-9, 0, 0), along, 2, 18))
+save("rims", compound(
+    rim(cylinder((40, 0, 0), up, 8, 4), 0, 2),
+    rim(BRepAlgoAPI_Cut(box(20, 0, 0, 9, 9, 8), cylinder((25, 5, -1), up, 2, 11)).Shape(), 13),
+    rim(cross.Shape(), 3),
+))

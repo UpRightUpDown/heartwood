@@ -4,6 +4,7 @@
 //! value. Wrap a file in a `BufWriter`; the writers make many small writes.
 
 use super::Mesh;
+use std::borrow::Borrow;
 use std::collections::HashMap;
 use std::io::{Error, ErrorKind, Result, Write};
 
@@ -108,10 +109,10 @@ pub fn ply(m: &Mesh, w: &mut impl Write) -> Result<()> {
 /// glTF has `y` upwards and metres, so the scene turns and scales the bodies,
 /// which are taken to be in millimetres with `z` upwards. The points
 /// themselves keep their values, rounded to single precision.
-pub fn glb(meshes: &[Mesh], w: &mut impl Write) -> Result<()> {
+pub fn glb<M: Borrow<Mesh>>(meshes: &[M], w: &mut impl Write) -> Result<()> {
     let mut bin: Vec<u8> = Vec::new();
     let (mut views, mut accessors, mut prims) = (Vec::new(), Vec::new(), Vec::new());
-    for m in meshes.iter().filter(|m| !m.triangles.is_empty()) {
+    for m in meshes.iter().map(M::borrow).filter(|m| !m.triangles.is_empty()) {
         // A glTF vertex has one normal, so points on edges are repeated.
         let mut seen: HashMap<(u32, u32), u32> = HashMap::with_capacity(m.positions.len() * 2);
         let mut verts: Vec<(u32, u32)> = Vec::new();
@@ -276,6 +277,6 @@ mod tests {
             text.ends_with(&format!(r#""buffers":[{{"byteLength":{bin}}}]}}"#))
                 || text.ends_with(' ')
         );
-        assert_eq!(u32_at(&file(|w| glb(&[], w)), 8) % 4, 0);
+        assert_eq!(u32_at(&file(|w| glb::<Mesh>(&[], w)), 8) % 4, 0);
     }
 }

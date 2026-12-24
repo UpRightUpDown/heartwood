@@ -207,7 +207,10 @@ export class Body extends Thing {
   }
   subtract(...tools) {
     const ids = Uint32Array.from(tools, (tool) => tool.id);
-    return this.kernel.make(Body, "hw_subtract_all", this, ids, tools.length);
+    // The last argument is a place for a report, which nobody needs here.
+    const out = room(4);
+    this.kernel.call("hw_subtract_all", this, ids, tools.length, out, null);
+    return new Body(this.kernel, out.number());
   }
 
   get mass() {

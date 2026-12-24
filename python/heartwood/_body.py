@@ -3,7 +3,7 @@ them."""
 
 import math
 from collections.abc import Iterable
-from ctypes import byref, c_double, c_size_t, c_uint32, c_void_p
+from ctypes import byref, c_double, c_int32, c_size_t, c_uint32, c_void_p
 
 from ._library import (
     NONE,
@@ -53,28 +53,34 @@ from ._values import (
 )
 
 _SIDES = ("outside", "inside", "boundary")
-_KINDS = ("nothing", "face", "edge", "vertex")
+KINDS = ("nothing", "face", "edge", "vertex")
 _SURFACES = ("plane", "cylinder", "cone", "sphere", "torus", "nurbs")
 _CURVES = ("line", "circle", "ellipse", "parabola", "hyperbola", "intersection", "nurbs")
 _OPERATIONS = {"union": 0, "subtract": 1, "intersect": 2}
 
 
-def made(function, *arguments, name=""):
-    """The body that a function makes."""
+def made(function, *arguments, name="", rest=()):
+    """The body that a function makes. `rest` are the arguments after its place."""
     out = c_void_p()
-    function(*arguments, byref(out))
+    function(*arguments, byref(out), *rest)
     return Body(out.value, name)
 
 
-def _bodies(things, done):
-    """Bodies that are given one by one, in lists, or both, as `handles` has them."""
+def _reported(*arguments, **options):
+    from ._relate import reported
+
+    return reported(*arguments, **options)
+
+
+def bodies_of(things, done):
+    """A list of bodies that are given one by one, in lists, or both."""
     out = []
     for thing in things:
         out += thing if isinstance(thing, Iterable) else [thing]
     for body in out:
         if not isinstance(body, Body):
             raise KindError(f"only bodies can be {done}, not {type(body).__name__}")
-    return handles(out)
+    return out
 
 
 def _maybe(v, what):
@@ -159,21 +165,31 @@ class Body(Object):
 
     __or__ = __add__
 
-    def union(self, *others):
+    # With `report=True` these give a pair of the body and a `Report`, which says what
+    # became of each face, edge and vertex.
+
+    def union(self, *others, report=False):
         """Joins this body with others, given one by one or in a list."""
-        array, count = _bodies((self, *others), "united")
-        if count == 2:
-            return self._made(library.hw_union, array[1])
-        return made(library.hw_union_all, array, count, name=self._name)
+        inputs = bodies_of((self, *others), "united")
+        if len(inputs) == 2:
+            call = library.hw_boolean, *inputs, _OPERATIONS["union"]
+        else:
+            call = library.hw_union_all, *handles(inputs)
+        return _reported(*call, inputs=inputs, report=report, name=self._name)
 
-    def intersect(self, other):
-        return self._made(library.hw_intersect, other)
+    def intersect(self, other, report=False):
+        """What this body and another one have in common."""
+        inputs = bodies_of((self, other), "intersected")
+        call = library.hw_boolean, *inputs, _OPERATIONS["intersect"]
+        return _reported(*call, inputs=inputs, report=report, name=self._name)
 
-    def subtract(self, *tools):
+    def subtract(self, *tools, report=False):
         """Cuts bodies from this one, given one by one or in a list. Tools that are
         clear of each other are cut together, which is much faster than one by
         one."""
-        return self._made(library.hw_subtract_all, *_bodies(tools, "cut from a body"))
+        tools = bodies_of(tools, "cut from a body")
+        call = library.hw_subtract_all, self, *handles(tools)
+        return _reported(*call, inputs=(self, *tools), report=report, name=self._name)
 
     # Transforms
 
@@ -287,7 +303,7 @@ class Body(Object):
         out = (HwClosest * len(points))()
         library.hw_closest(self, points, len(points), out)
         return [
-            Closest(vec3(c.point), c.distance, _KINDS[c.kind], c.id) if c.kind else None
+            Closest(vec3(c.point), c.distance, KINDS[c.kind], c.id) if c.kind else None
             for c in out
         ]
 
@@ -311,6 +327,52 @@ class Body(Object):
         out = (HwHit * len(rays))()
         library.hw_first_hits(self, rays, len(rays), out)
         return [_hit(h) if h.face != NONE else None for h in out]
+
+    # Other bodies and planes
+
+    def distance(self, other):
+        """The least distance to another body, or 0 when they touch or overlap.
+
+        It is a number, and has `clash`, the `points` it is measured between, and the
+        faces, edges or vertices that these are `on`. To ask about many bodies, use a
+        `Group`.
+        """
+        from ._relate import distance
+
+        return distance(self, other)
+
+    def closer_than(self, other, clearance):
+        """Whether another body is less than `clearance` away. Quicker than
+        `distance`."""
+        out = c_int32()
+        library.hw_closer_than(self, other, clearance, byref(out))
+        return bool(out.value)
+
+    def clash(self, other):
+        """None when two bodies are apart, "touch" when they meet without any space in
+        common, and "overlap" when some space is in both."""
+        from ._relate import CLASHES
+
+        out = c_int32()
+        library.hw_clash(self, other, byref(out))
+        return CLASHES[out.value]
+
+    def section(self, at):
+        """What a plane cuts out of the body, as a `Section`. `at` is a frame, for its
+        x-y plane, or a point, for the level plane through it.
+
+        The section lies right below the plane, on the side against its normal.
+        """
+        from ._relate import Section
+
+        return Section(self, at)
+
+    def split(self, at):
+        """The parts below and above a plane, given as for `section`. Either can be
+        empty or have several lumps."""
+        from ._relate import split
+
+        return split(self, at)
 
     # Checks
 
@@ -442,7 +504,7 @@ class Body(Object):
         return to_bytes(self, format, **options)
 
 
-class _Part:
+class Part:
     """A face or edge: a body and a number."""
 
     __slots__ = ("_info", "body", "id")
@@ -461,7 +523,7 @@ class _Part:
         return f"<{type(self).__name__} {self.id}: {self.kind}>"
 
 
-class Face(_Part):
+class Face(Part):
     """A face of a body. `id` is its number, which it keeps when something is cut
     from the body elsewhere."""
 
@@ -562,7 +624,21 @@ class Face(_Part):
         return mesh_face(self.body, self.id, chord, angle)
 
 
-class Edge(_Part):
+def curve_of(c):
+    kind = _CURVES[c.kind]
+    if kind in ("intersection", "nurbs"):
+        return Curve(kind)
+    two = kind in ("ellipse", "hyperbola")
+    return Curve(
+        kind,
+        frame_of(c.frame),
+        c.radius if two or kind == "circle" else None,
+        c.minor_radius if two else None,
+        c.focal if kind == "parabola" else None,
+    )
+
+
+class Edge(Part):
     """An edge of a body. `id` is its number."""
 
     __slots__ = ()
@@ -582,17 +658,7 @@ class Edge(_Part):
 
     @property
     def curve(self):
-        c, kind = self._read().curve, self.kind
-        if kind in ("intersection", "nurbs"):
-            return Curve(kind)
-        two = kind in ("ellipse", "hyperbola")
-        return Curve(
-            kind,
-            frame_of(c.frame),
-            c.radius if two or kind == "circle" else None,
-            c.minor_radius if two else None,
-            c.focal if kind == "parabola" else None,
-        )
+        return curve_of(self._read().curve)
 
     @property
     def start(self):
@@ -642,7 +708,7 @@ class Edge(_Part):
         return edge_line(self.body, self.id, chord, angle)
 
 
-class Vertex(_Part):
+class Vertex(Part):
     """A vertex of a body. `id` is its number."""
 
     __slots__ = ("point", "tolerance")
@@ -700,10 +766,12 @@ def prism(corners, height, at=None):
     return made(library.hw_prism, placement(at), array, len(corners), height)
 
 
-def union(*bodies):
+def union(*bodies, report=False):
     """Joins any number of bodies, given one by one or in a list. Neighbours are
-    joined first, which is much faster than one by one."""
-    return made(library.hw_union_all, *_bodies(bodies, "united"))
+    joined first, which is much faster than one by one. With `report=True` it gives a
+    pair of the body and a `Report`."""
+    bodies = bodies_of(bodies, "united")
+    return _reported(library.hw_union_all, *handles(bodies), inputs=bodies, report=report)
 
 
 def audit_boolean(a, b, result, operation, samples=1000, seed=1):

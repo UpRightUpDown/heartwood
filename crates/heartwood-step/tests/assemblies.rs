@@ -9,7 +9,7 @@ use heartwood::math::vec::{vec2, vec3};
 use heartwood::math::{Frame, Transform, Vec3};
 use heartwood::primitives::*;
 use heartwood_step::{
-    Assembly, Child, Import, Part, ReadOptions, Solid, Unit, WriteOptions, read, read_assembly,
+    Assembly, Child, ErrorKind, Import, Part, ReadOptions, Solid, Unit, WriteOptions, read, read_assembly,
     write, write_assembly,
 };
 
@@ -72,6 +72,9 @@ fn a_part_placed_with_a_scale_has_its_place_and_size() {
     };
     let whole = "CARTESIAN_TRANSFORMATION_OPERATOR_3D('',#9005,#9006,#9009,2.,#9007)";
     near(at(whole), 48.0, vec3(101.0, 2.0, 3.0));
+    // A shape may list the operator, as OpenCASCADE does.
+    let listed = get(&mapped(whole).replace("(#9003)", "(#9003,#9010)"));
+    assert!(listed.warnings.is_empty(), "{:?}", listed.warnings);
     // Everything but the origin may be left out.
     let bare = "CARTESIAN_TRANSFORMATION_OPERATOR_3D('',$,$,#9009,$,$)";
     near(at(bare), 6.0, vec3(100.5, 1.0, 1.5));
@@ -84,6 +87,9 @@ fn a_part_placed_with_a_scale_has_its_place_and_size() {
     // A mirror image.
     let mirror = "CARTESIAN_TRANSFORMATION_OPERATOR_3D('',#9005,#9006,#9009,1.,#9008)";
     near(at(mirror), 6.0, vec3(100.5, 1.0, -1.5));
+    // OpenCASCADE writes a mirror image as a scale of -1, which turns every axis around.
+    let around = "CARTESIAN_TRANSFORMATION_OPERATOR_3D('',#9005,#9006,#9009,-2.,#9007)";
+    near(at(around), 48.0, vec3(99.0, -2.0, -3.0));
     // With the name and description of the transformation.
     let long = "CARTESIAN_TRANSFORMATION_OPERATOR_3D('','',$,#9005,#9006,#9009,2.,#9007)";
     near(at(long), 48.0, vec3(101.0, 2.0, 3.0));
@@ -93,7 +99,7 @@ fn a_part_placed_with_a_scale_has_its_place_and_size() {
 fn a_placement_that_cannot_be_read_says_what_became_of_the_part() {
     for target in [
         "CARTESIAN_TRANSFORMATION_OPERATOR_3D('',#9005,#9006,#9009,0.,#9007)",
-        "CARTESIAN_TRANSFORMATION_OPERATOR_3D('',#9005,#9006,#9009,-2.,#9007)",
+        "CARTESIAN_TRANSFORMATION_OPERATOR_3D('',#9005,#9006,#9009,-1.E9,#9007)",
         "OFFSET_BLOB('')",
     ] {
         let import = get(&mapped(target));
@@ -102,6 +108,24 @@ fn a_placement_that_cannot_be_read_says_what_became_of_the_part() {
         assert!(m.ends_with("the parts under it are left where they were drawn"), "{m}");
         assert!((volume(&import.bodies[0]) - 6.0).abs() < 1e-9);
     }
+}
+
+#[test]
+fn a_part_that_the_file_does_not_have_is_named() {
+    let b = block_between(Vec3::ZERO, vec3(1.0, 2.0, 3.0));
+    let kit = Assembly::of("Kit", [("A", &b), ("B", &b)]);
+    let t = write_tree(&kit, Unit::Millimetre);
+    let at = t.rfind("=NEXT_ASSEMBLY_USAGE_OCCURRENCE(").unwrap();
+    let end = at + t[at..].find(";\n").unwrap();
+    let line = &t[at..end];
+    let last = line.rsplit(',').nth(1).unwrap();
+    let broken = t.replace(line, &line.replace(&format!(",{last},"), ",#99999,"));
+    assert_ne!(t, broken);
+    let import = get(&broken);
+    assert_eq!(import.warnings.len(), 1, "{:?}", import.warnings);
+    let w = &import.warnings[0];
+    assert!(w.message.contains("#99999, which is not in the file"), "{w}");
+    assert_eq!(w.kind, ErrorKind::Missing);
 }
 
 #[test]

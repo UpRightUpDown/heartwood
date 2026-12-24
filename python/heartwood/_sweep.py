@@ -42,6 +42,8 @@ class _Drawing:
         self._steps, self._object = [], None
 
     def _add(self, step):
+        if self._steps is None:
+            raise ArgumentError("a profile from a section is complete")
         self._steps.append(step)
         self._object = None
         return self
@@ -75,6 +77,13 @@ class Profile(_Drawing):
     def __init__(self, at=None):
         super().__init__()
         self._frame = placement(at)
+
+    @classmethod
+    def _of(cls, handle):
+        """A profile of the library, whose steps nobody knows."""
+        new = cls()
+        new._object, new._steps = Object(handle), None
+        return new
 
     def _make(self, out):
         steps = (HwDraw * len(self._steps))(*self._steps)
@@ -145,6 +154,10 @@ class Profile(_Drawing):
 
     def placed(self, at):
         """The same drawing on another frame, as a new profile."""
+        if self._steps is None:
+            out = c_void_p()
+            library.hw_profile_place(self._object, placement(at), byref(out))
+            return Profile._of(out.value)
         new = Profile(at)
         new._steps = list(self._steps)
         return new

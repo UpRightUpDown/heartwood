@@ -1,24 +1,30 @@
 //! What the command line and the C interface have in common: file formats by
-//! name, several meshes at once and in one file, and reading files and saving them
-//! without harm to an old one.
+//! name, reading a file whatever its format is, files that hold many versions,
+//! meshes with a limit on their size, several meshes in one file, and saving
+//! without harm to an old file.
 
 #![forbid(unsafe_code)]
 
+mod read;
 mod save;
 
 pub use heartwood::mesh::{MOST_POINTS, MeshError, check, mesh, points};
+pub use read::{Contents, ReadError, Versions, is_native, native, read, version};
 pub use save::{load, save};
 
 use heartwood::mesh::{Mesh, MeshOptions, export};
 use heartwood::topo::{Body, FaceId};
 use heartwood_step::{Assembly, Placed};
+use std::borrow::Borrow;
 use std::fmt;
 use std::io::{self, Write};
 use std::path::Path;
 
-/// The file formats that Heartwood writes. It reads STEP only.
+/// The file formats that Heartwood writes. It reads the first two.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Format {
+    /// Its own, which keeps every bit of a body.
+    Heartwood,
     Step,
     /// Binary STL.
     Stl,
@@ -31,10 +37,16 @@ pub enum Format {
 }
 
 impl Format {
+    /// Whether a file of this format holds triangles instead of exact bodies.
+    pub fn is_mesh(self) -> bool {
+        !matches!(self, Format::Heartwood | Format::Step)
+    }
+
     /// The format that belongs to the ending of a file name.
     pub fn from_path(path: &Path) -> Option<Format> {
         let ending = path.extension()?.to_str()?.to_ascii_lowercase();
         Some(match &ending[..] {
+            "hw" => Format::Heartwood,
             "step" | "stp" | "p21" => Format::Step,
             "stl" => Format::Stl,
             "obj" => Format::Obj,
@@ -109,10 +121,10 @@ pub fn mesh_all(
 
 /// Several meshes as one. The faces get new numbers where two meshes would use
 /// the same one.
-pub fn join(meshes: &[Mesh]) -> Mesh {
+pub fn join<M: Borrow<Mesh>>(meshes: &[M]) -> Mesh {
     let mut out = Mesh::default();
     let mut next_face = 0;
-    for m in meshes {
+    for m in meshes.iter().map(M::borrow) {
         let (p, n, f) = (out.positions.len() as u32, out.normals.len() as u32, next_face);
         out.positions.extend_from_slice(&m.positions);
         out.normals.extend_from_slice(&m.normals);
@@ -125,12 +137,28 @@ pub fn join(meshes: &[Mesh]) -> Mesh {
     out
 }
 
+/// Whether meshes are small enough for one file. Together they may have as many
+/// points as one that [`mesh`] makes.
+pub fn check_file<M: Borrow<Mesh>>(meshes: &[M]) -> Result<(), MeshError> {
+    let points: f64 = meshes.iter().map(|m| m.borrow().positions.len() as f64).sum();
+    if meshes.len() < 2 || points <= MOST_POINTS {
+        Ok(())
+    } else {
+        Err(MeshError::TooLarge(points))
+    }
+}
+
 /// Writes meshes to one file. In glTF each stays an object of its own, in the
 /// other formats they are joined.
-pub fn write_meshes(format: Format, meshes: &[Mesh], out: &mut impl Write) -> io::Result<()> {
+pub fn write_meshes<M: Borrow<Mesh>>(
+    format: Format,
+    meshes: &[M],
+    out: &mut impl Write,
+) -> io::Result<()> {
+    check_file(meshes).map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e))?;
     let joined;
     let one = match meshes {
-        [one] => one,
+        [one] => one.borrow(),
         _ if format == Format::Glb => return export::glb(meshes, out),
         _ => {
             joined = join(meshes);
@@ -138,8 +166,8 @@ pub fn write_meshes(format: Format, meshes: &[Mesh], out: &mut impl Write) -> io
         }
     };
     match format {
-        Format::Step => {
-            Err(io::Error::new(io::ErrorKind::InvalidInput, "STEP files hold bodies, not meshes"))
+        Format::Heartwood | Format::Step => {
+            Err(io::Error::new(io::ErrorKind::InvalidInput, "this format holds bodies, not meshes"))
         }
         Format::Stl => export::stl(one, out),
         Format::StlText => export::stl_ascii(one, out),
@@ -158,7 +186,7 @@ mod tests {
     use super::*;
     use heartwood::math::Frame;
     use heartwood::math::vec::vec3;
-    use heartwood::primitives::{block, cylinder};
+    use heartwood::primitives::{block, cylinder, sphere};
 
     #[test]
     fn joined_meshes_keep_their_volume_and_their_faces_apart() {
@@ -180,6 +208,10 @@ mod tests {
         assert_eq!(size(Format::Stl, &pair), 84 + 50 * both.triangles.len());
         assert!(size(Format::Glb, &pair) > size(Format::Glb, &pair[..1]));
         assert!(write_meshes(Format::Step, &pair, &mut Vec::new()).is_err());
+        // The same mesh again and again would make a file of many gigabytes.
+        let ball = mesh(&sphere(&Frame::WORLD, 9.0), &MeshOptions { chord: 1e-3, ..opt }).unwrap();
+        let many = vec![&ball; 1 + MOST_POINTS as usize / ball.positions.len()];
+        assert!(write_meshes(Format::Glb, &many, &mut Vec::new()).is_err());
     }
 
     #[test]
@@ -202,6 +234,7 @@ mod tests {
     fn formats_follow_the_ending() {
         let of = |s: &str| Format::from_path(s.as_ref());
         assert_eq!(of("a/b.STP"), Some(Format::Step));
+        assert_eq!(of("a/b.hw"), Some(Format::Heartwood));
         assert_eq!(of("part.v2.glb"), Some(Format::Glb));
         assert_eq!((of("part"), of("part.x"), of(".stl")), (None, None, None));
     }

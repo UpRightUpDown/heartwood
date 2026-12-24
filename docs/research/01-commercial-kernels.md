@@ -2,6 +2,8 @@
 
 Researched 24 December 2026 from public sources. Text marked **Inference** is our reading, not something a vendor has said.
 
+The theory behind the subjects of this note is in [note 08](08-theory-solids.md) (solids and their boundaries), [note 09](09-theory-tolerances.md) (tolerances) and [note 12](12-theory-offsets.md) (blends, shells and offsets).
+
 I did not use the copies of the Parasolid Functional Description and manuals on Scribd and q-solid.com, because their licence status is unclear. Siemens says it [published the XT specification](https://www.plm.automation.siemens.com/media/global/ja/parasolid_deliver_quality_components_in_the_drive_for_success_white_paper_tcm57-76028.pdf). The [2008 XT reference](https://ww3.cad.de/foren/ubb/uploads/schulze/XT_Format_April_2008_tcm73-62642.pdf) cited below as "XT" is a third-party mirror and still carries a Siemens copyright notice, so cite it and do not copy its text or structs.
 
 ## 1. Data model
@@ -135,7 +137,7 @@ This is a reading list, not legal advice. Status and dates are Google Patents es
 
 | Patent | First claim, in short | Estimated expiry |
 |---|---|---|
-| [US12645851](https://patents.google.com/patent/US12645851B2/en) Siemens | Mesh and classic regions in one object, passing offset, shell or thicken changes between them without converting the mesh, **and** keeping a standalone copy outside the kernel | Feb 2038 |
+| [US12645851](https://patents.google.com/patent/US12645851B2/en) Siemens. The number was checked against the [copy of the patent office](https://image-ppubs.uspto.gov/dirsearch-public/print/downloadPdf/12645851) | Mesh and classic regions in one object, passing offset, shell or thicken changes between them without converting the mesh, **and** keeping a standalone copy outside the kernel. This is the only independent claim | Feb 2038 |
 | [US12592041](https://patents.google.com/patent/US12592041B2/en) Siemens | Extending a mixed mesh and classic sheet | Dec 2041 |
 | [US12730941](https://patents.google.com/patent/US12730941B2/en) Siemens | Boundary faces plus a procedural microstructure made real on demand | Nov 2042 |
 | [US8896597](https://patents.google.com/patent/US8896597B2/en) Siemens | Direct editing that finds geometric relations, sorts rigid from non-rigid and solves them | May 2032 |
@@ -164,7 +166,7 @@ Jackson's 1995 paper is prior art for tolerant modelling. I found no patent on t
 
 ## What Heartwood should take from this
 
-1. **Use one general topology.** Body, region, shell, face, loop, fin, edge and vertex, with solid, sheet and wire as checked restrictions.
+1. **Use one general topology.** Body, region, shell, face, loop, fin, edge and vertex, with solid, sheet and wire as checked restrictions. A kernel for solids alone can do with two uses for each edge, because every solid can be stored that way ([note 08](08-theory-solids.md)).
 2. **Store recipes.** Keep intersection curves, blends, blend boundaries and offsets procedural. Treat any B-spline as a cache with a recorded error bound that can be rebuilt. Never let a cache decide topology.
 3. **Split curves at terminators.** Make "no singular point inside an intersection curve" a checked invariant.
 4. **Put tolerances on edges, vertices and faces.** Finish what Jackson left open: use face tolerances to skip near-coincident intersections, cap growth per operation, and report every enlargement to the caller.

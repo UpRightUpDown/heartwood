@@ -2,7 +2,7 @@
 
 use crate::args::*;
 use crate::fail::{Answer, bad, call};
-use crate::object::HwBody;
+use crate::object::{HwBody, HwReport};
 use crate::types::*;
 use heartwood::Body;
 use heartwood::boolean::{self, Op};
@@ -126,8 +126,14 @@ pub fn operation(op: i32) -> Answer<Op> {
     }
 }
 
-fn combine(a: Handle<HwBody>, b: Handle<HwBody>, op: i32, out: OutHandle<HwBody>) -> HwStatus {
-    make(out, || {
+fn combine(
+    a: Handle<HwBody>,
+    b: Handle<HwBody>,
+    op: i32,
+    out: OutHandle<HwBody>,
+    report: OutHandle<HwReport>,
+) -> HwStatus {
+    make_unreported(out, report, || {
         let (a, b) = (a.get("the first body")?, b.get("the second body")?);
         Ok(boolean::boolean(&a, &b, operation(op)?)?)
     })
@@ -139,8 +145,9 @@ pub extern "C" fn hw_boolean(
     b: Handle<HwBody>,
     op: i32,
     out: OutHandle<HwBody>,
+    report: OutHandle<HwReport>,
 ) -> HwStatus {
-    combine(a, b, op, out)
+    combine(a, b, op, out, report)
 }
 
 #[unsafe(no_mangle)]
@@ -149,7 +156,7 @@ pub extern "C" fn hw_union(
     b: Handle<HwBody>,
     out: OutHandle<HwBody>,
 ) -> HwStatus {
-    combine(a, b, HW_UNION, out)
+    combine(a, b, HW_UNION, out, OutHandle::NULL)
 }
 
 #[unsafe(no_mangle)]
@@ -158,7 +165,7 @@ pub extern "C" fn hw_subtract(
     b: Handle<HwBody>,
     out: OutHandle<HwBody>,
 ) -> HwStatus {
-    combine(a, b, HW_SUBTRACT, out)
+    combine(a, b, HW_SUBTRACT, out, OutHandle::NULL)
 }
 
 #[unsafe(no_mangle)]
@@ -167,7 +174,7 @@ pub extern "C" fn hw_intersect(
     b: Handle<HwBody>,
     out: OutHandle<HwBody>,
 ) -> HwStatus {
-    combine(a, b, HW_INTERSECT, out)
+    combine(a, b, HW_INTERSECT, out, OutHandle::NULL)
 }
 
 #[unsafe(no_mangle)]
@@ -176,8 +183,9 @@ pub extern "C" fn hw_subtract_all(
     tools: List<Handle<HwBody>>,
     count: usize,
     out: OutHandle<HwBody>,
+    report: OutHandle<HwReport>,
 ) -> HwStatus {
-    make(out, || {
+    make_unreported(out, report, || {
         let body = body.get("the body")?;
         // SAFETY: the header asks for `count` tools.
         let tools = unsafe { tools.slice(count, "the array of tools")? };
@@ -190,8 +198,9 @@ pub extern "C" fn hw_union_all(
     list: List<Handle<HwBody>>,
     count: usize,
     out: OutHandle<HwBody>,
+    report: OutHandle<HwReport>,
 ) -> HwStatus {
-    make(out, || {
+    make_unreported(out, report, || {
         // SAFETY: the header asks for `count` bodies.
         let list = unsafe { list.slice(count, "the array of bodies")? };
         Ok(boolean::union_all(&bodies(list, "body")?)?)

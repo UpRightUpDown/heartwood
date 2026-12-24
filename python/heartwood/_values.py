@@ -216,8 +216,8 @@ class Closest(NamedTuple):
     point: Vec3
     distance: float
     #: "face", "edge" or "vertex", and its number.
-    kind: str
-    id: int
+    kind: str | None
+    id: int | None
 
 
 class Hit(NamedTuple):
@@ -304,6 +304,13 @@ def placement(at):
     if not isinstance(at, Frame):
         at = Frame(numbers(at, 3, "at"))
     return HwFrame(HwVec3(*at.origin), HwVec3(*at.z), HwVec3(*at.x))
+
+
+def plane(at):
+    """The plane of a frame, or the level plane through a point."""
+    if not isinstance(at, Frame):
+        at = Frame(numbers(at, 3, "at"))
+    return HwAxis(HwVec3(*at.origin), HwVec3(*at.z))
 
 
 def mesh_options(chord, angle):

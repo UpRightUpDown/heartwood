@@ -2,18 +2,18 @@
 //! numbers of threads. The results have to be the same bits everywhere, so the
 //! lines that this prints have to be the same, too.
 
-use crate::cases::{block, holes, menger, plate};
 use crate::fuzz::{pairs, solid};
-use crate::work::slab;
-use heartwood::boolean::{Op, boolean, subtract_all};
+use crate::kernel::Heartwood;
+use heartwood::boolean::{Op, boolean};
 use heartwood::convert::to_nurbs;
 use heartwood::mass::mass;
-use heartwood::math::{Vec3, vec::vec3};
+use heartwood::math::vec::vec3;
 use heartwood::mesh::{MeshOptions, mesh};
 use heartwood::relate::{distance, section};
 use heartwood::save::Writer;
 use heartwood::topo::Body;
 use heartwood_step::WriteOptions;
+use kernel_bench::{Cases, Error, Out, folder};
 use std::collections::BTreeMap;
 use std::fmt::Debug;
 
@@ -80,11 +80,18 @@ pub fn run(each: bool) {
             d.body(&format!("{i} free"), boolean(&a, &b, Op::Subtract));
         }
     }
-    d.body("plate", subtract_all(&plate(32), &holes(32)));
-    d.body("sponge", subtract_all(&block([0.0; 3], [27.0; 3]), &menger(3)));
-    let slabs = (slab(1, Vec3::ZERO), slab(2, vec3(15.0, 12.0, 22.0)));
-    for op in [Op::Union, Op::Intersect, Op::Subtract] {
-        d.body(&format!("slabs {op:?}"), boolean(&slabs.0, &slabs.1, op));
+    let cases = Cases::load(&folder());
+    for name in ["C4/N32/multi", "C9/L3/multi", "C13/slab+slab", "C13/slab*slab", "C13/slab-slab"] {
+        let c = cases.list.iter().find(|c| c.name == name).expect("name of a case");
+        let k = &mut Heartwood;
+        let made = c.prepare(k).and_then(|on| c.perform(k, &on));
+        d.body(
+            name,
+            made.and_then(|(_, out)| match out {
+                Out::Solid(b) => Ok(b.body().clone()),
+                _ => Err(Error::Unsupported),
+            }),
+        );
     }
     for (kind, (n, all)) in d.kinds {
         println!("{kind:<12}{n:>6}  {all:016x}");

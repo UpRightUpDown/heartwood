@@ -729,41 +729,14 @@ pub(crate) fn join(a: (Vec3, f64), b: (Vec3, f64)) -> (Vec3, f64) {
     }
 }
 
-/// Finds creases: lines where patches meet at an angle.
+/// Finds creases: lines where patches meet at an angle, and ends that do.
 fn check_smooth(s: &NurbsSurface) -> Result<(), FreeError> {
-    let ((u0, u1), (v0, v1)) = s.domain();
     for along_v in [false, true] {
-        let (breaks, other) = if along_v { (s.breaks().1, s.breaks().0) } else { s.breaks() };
-        let (a, b) = if along_v { (v0, v1) } else { (u0, u1) };
-        let normal = |x: f64, t: f64| if along_v { s.normal(t, x) } else { s.normal(x, t) };
-        let bent = |x: f64, y: f64| {
-            other.windows(2).any(|w| {
-                [0.13, 0.52, 0.91].iter().any(|k| {
-                    let t = w[0] + (w[1] - w[0]) * k;
-                    normal(x, t).dot(normal(y, t)) < 1.0 - 1e-12
-                })
-            })
-        };
-        // Joints of lower continuity than tangents show up as repeated knots.
-        let knots = if along_v { s.knots().1 } else { s.knots().0 };
-        let p = if along_v { s.degrees().1 } else { s.degrees().0 };
-        for &x in &breaks[1..breaks.len() - 1] {
-            let h = 1e-9 * (b - a);
-            if knots.iter().filter(|&&k| k == x).count() >= p && bent(x - h, x + h) {
-                return Err(FreeError::Crease { along_v, at: x });
-            }
+        if let Some(at) = s.creases(along_v).next() {
+            return Err(FreeError::Crease { along_v, at });
         }
         let closed = if along_v { s.closed_v() } else { s.closed_u() };
-        let at = |x: f64, t: f64| if along_v { s.eval(t, x) } else { s.eval(x, t) };
-        let size = s.bbox((u0, u1), (v0, v1)).diagonal();
-        let meet = other.windows(2).all(|w| {
-            [0.0, 0.37, 0.71, 1.0].iter().all(|k| {
-                let t = w[0] + (w[1] - w[0]) * k;
-                at(a, t).dist(at(b, t)) <= 1e-9 * size
-            })
-        });
-        let flat = other.windows(2).all(|w| at(a, w[0]).dist(at(a, w[1])) <= 1e-9 * size);
-        if !closed && meet && !flat {
+        if !closed && s.ends_touch(along_v) {
             return Err(FreeError::Seam { along_v });
         }
     }
@@ -793,7 +766,6 @@ fn poles(s: &NurbsSurface, size: f64) -> SmallVec<[Pole; 2]> {
 
 /// Lets the surface reach beyond its border, except at poles.
 fn with_margin(s: NurbsSurface, poles: &[Pole]) -> NurbsSurface {
-    let ((u0, u1), (v0, v1)) = s.domain();
     let (bu, bv) = s.breaks();
     let ends = |b: &[f64], closed: bool, sideways: bool| {
         let n = b.len() - 1;
@@ -805,38 +777,75 @@ fn with_margin(s: NurbsSurface, poles: &[Pole]) -> NurbsSurface {
     };
     let (gu, gv) = (ends(bu, s.closed_u(), true), ends(bv, s.closed_v(), false));
     let mut grow = [gu[0], gu[1], gv[0], gv[1]];
-    // The surface must go on as before, not shrink to a point or fold back.
-    let fine = |t: &NurbsSurface, side: usize, by: f64| {
-        (0..9).all(|k| {
-            let k = (k as f64 + 0.5) / 9.0;
-            let (u, v) = (u0 + (u1 - u0) * k, v0 + (v1 - v0) * k);
-            let (a, b) = match side {
-                0 => ((u0, v), (u0 - by, v)),
-                1 => ((u1, v), (u1 + by, v)),
-                2 => ((u, v0), (u, v0 - by)),
-                _ => ((u, v1), (u, v1 + by)),
-            };
-            let area = |x: (f64, f64)| {
-                let (_, du, dv) = t.d1(x.0, x.1);
-                du.cross(dv)
-            };
-            let (m, n) = (area(a), area(b));
-            let ratio = m.dot(n) / m.norm2().max(1e-300);
-            m.norm2() == 0.0 || (ratio > 0.5 && ratio < 2.0)
-        })
-    };
-    for _ in 0..8 {
+    // After seven reductions the margin is about a millionth of the domain, which
+    // is of no use any more. A side that folds even then gets none.
+    for round in 0..=8 {
         if let Some(t) = s.extended((grow[0], grow[1]), (grow[2], grow[3])) {
-            let bad: Vec<usize> = (0..4).filter(|&i| grow[i] > 0.0 && !fine(&t, i, grow[i])).collect();
+            let bad = (0..4).filter(|&i| grow[i] > 0.0 && !goes_on(&t, i, grow[i]));
+            let bad: Vec<usize> = bad.collect();
             if bad.is_empty() {
                 return t;
             }
-            bad.into_iter().for_each(|i| grow[i] *= 0.25);
+            bad.into_iter().for_each(|i| grow[i] *= if round < 7 { 0.25 } else { 0.0 });
         } else {
             grow.iter_mut().for_each(|g| *g *= 0.25);
         }
     }
     s
+}
+
+/// Whether a surface goes on as before in the strip of the width `by` that was
+/// added at the start of `u`, the end of `u`, the start of `v` or the end of `v`.
+fn goes_on(t: &NurbsSurface, side: usize, by: f64) -> bool {
+    let (along_v, end) = (side >= 2, side % 2 == 1);
+    let (bu, bv) = t.breaks();
+    let (here, other) = if along_v { (bv, bu) } else { (bu, bv) };
+    let n = here.len() - 1;
+    // The strip is a part of the outer patches.
+    let (k, part, out, border) = if end {
+        (n - 1, (1.0 - by / (here[n] - here[n - 1]), 1.0), here[n], here[n] - by)
+    } else {
+        (0, (0.0, by / (here[1] - here[0])), here[0], here[0] + by)
+    };
+    let area = |x: f64, y: f64| {
+        let (_, du, dv) = if along_v { t.d1(y, x) } else { t.d1(x, y) };
+        du.cross(dv)
+    };
+    other.windows(2).enumerate().all(|(l, w)| {
+        // The patches should not become much larger or smaller there, since
+        // steps from the border would then go wrong. This is about quality, so
+        // it is enough to look at the joints and between them. Next to a pole
+        // there is no area to compare.
+        let middle = area(border, 0.5 * (w[0] + w[1])).norm2();
+        let even = |y: f64| {
+            let (m, n) = (area(border, y), area(out, y));
+            let ratio = m.dot(n) / m.norm2().max(1e-300);
+            m.norm2() <= 1e-12 * middle || (ratio > 0.5 && ratio < 2.0)
+        };
+        if ![w[0], 0.5 * (w[0] + w[1]), w[1]].into_iter().all(even) {
+            return false;
+        }
+        // That it does not fold needs a proof. All normals of a piece of the
+        // strip are in a cone of less than 90 degrees, and so on one side of
+        // the plane across its axis.
+        let mut todo: SmallVec<[(f64, f64, u32); 8]> = smallvec![(0.0, 1.0, 0)];
+        while let Some((a, b, depth)) = todo.pop() {
+            let cone = if along_v {
+                t.cone_of(l, k, (a, b), part)
+            } else {
+                t.cone_of(k, l, part, (a, b))
+            };
+            if cone.half_angle < 0.5 * std::f64::consts::PI {
+                continue;
+            }
+            if depth == 6 {
+                return false;
+            }
+            let m = 0.5 * (a + b);
+            todo.extend([(a, m, depth + 1), (m, b, depth + 1)]);
+        }
+        true
+    })
 }
 
 /// Parameters between two others, the short way round where a direction is

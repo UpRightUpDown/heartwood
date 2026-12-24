@@ -9,9 +9,9 @@ use crate::crease::{Trouble, slices};
 use crate::edges::{Settled, pinned, settle};
 use crate::error::{ErrorKind, StepError};
 use crate::geometry::{CurveIn, Geometry, SurfaceIn, cone_side};
-use crate::nurbs::{ROUNDING, corners, plane_of, tidy};
+use crate::nurbs::{ROUNDING, plane_of, tidy};
 use crate::part21::{Entity, Result};
-use crate::shells::faces_outward;
+use crate::shells::{faces_outward, has_material};
 use crate::trail::params;
 use heartwood::Body;
 use heartwood::geom::nurbs::{NurbsCurve, NurbsError, NurbsSurface};
@@ -69,6 +69,26 @@ struct RawFace {
     keep: bool,
     loops: Vec<Vec<Use>>,
     hollow: bool,
+}
+
+/// Whether the loops of a face have one side only. A loop on a sphere or torus
+/// has a face on either side, and free-form faces take too much work for this.
+fn simple(f: &RawFace) -> bool {
+    use Surface::{Cone, Cylinder, Plane};
+    let SurfaceIn::Exact { surface, .. } = &f.surface else {
+        return false;
+    };
+    matches!(surface, Plane(_) | Cylinder { .. } | Cone { .. }) && !f.loops.is_empty()
+}
+
+/// The normal of a face that points out of the solid.
+fn outward(f: &RawFace, p: Point) -> Option<Vec3> {
+    let (n, same) = match &f.surface {
+        SurfaceIn::Exact { surface, same } => (surface.normal(p), *same),
+        SurfaceIn::Patch(s) => (Surface::nurbs(s).ok()?.normal(p), true),
+        SurfaceIn::Swept(_) => return None,
+    };
+    Some(if f.keep == same { n } else { -n })
 }
 
 struct FaceIn {
@@ -133,10 +153,9 @@ pub struct Solid<'g, 'f, 'a> {
     raw: Vec<RawFace>,
     /// Where each shell ends in `raw`.
     shells: Vec<usize>,
-    /// Loops run the wrong way round where nothing says so earlier.
-    backwards: bool,
-    /// Whether some shell gave no answer to that.
-    unsure: bool,
+    /// What to do about the loops, and what else may help.
+    turn: Turn,
+    doubt: Turn,
     table: RefCell<Table>,
     /// Free-form surfaces that are smooth as they are, by the address of the
     /// one in the file and whether the face has a seam.
@@ -144,10 +163,22 @@ pub struct Solid<'g, 'f, 'a> {
     faces: Vec<FaceIn>,
     /// Edges of poly loops, by their end points.
     straight: HashMap<(u32, u32), u32>,
+    /// Vertices in the same place, at the two ends of an edge without length.
+    same: Vec<[u32; 2]>,
     /// What edges have been split into, in the direction of their curves.
     parts: HashMap<u32, Vec<u32>>,
     notes: Vec<StepError>,
     off: f64,
+}
+
+/// Which loops to turn round.
+#[derive(Clone, Copy, Default)]
+struct Turn {
+    /// Those of whole shells where nothing says earlier which way they run. Loops
+    /// on free-form faces show that only when the faces are finished.
+    all: bool,
+    /// Those of single faces that run against their neighbours.
+    odd: bool,
 }
 
 /// What became of a solid.
@@ -160,23 +191,27 @@ pub struct Made {
 
 /// Reads a solid or a shell based surface model.
 pub fn read(geo: &Geometry, slots: &mut Slots, e: Entity) -> Result<Made> {
-    let (first, unsure) = attempt(geo, slots, e, false);
-    if first.is_ok() || !unsure {
-        return first;
+    let mut turn = Turn::default();
+    let (first, mut doubt) = attempt(geo, slots, e, turn);
+    while first.is_err() {
+        if doubt.odd && !turn.odd {
+            turn.odd = true;
+        } else if doubt.all && !turn.all {
+            turn.all = true;
+        } else {
+            break;
+        }
+        let made;
+        (made, doubt) = attempt(geo, slots, e, turn);
+        if made.is_ok() {
+            return made;
+        }
     }
-    // Loops on free-form faces may run the wrong way round, and only the
-    // finished faces show that.
-    attempt(geo, slots, e, true).0.or(first)
+    first
 }
 
-/// Reads a solid. The second result says whether it may help to turn the loops
-/// round.
-fn attempt(
-    geo: &Geometry,
-    slots: &mut Slots,
-    e: Entity,
-    backwards: bool,
-) -> (Result<Made>, bool) {
+/// Reads a solid. The second result says which loops it may help to turn round.
+fn attempt(geo: &Geometry, slots: &mut Slots, e: Entity, turn: Turn) -> (Result<Made>, Turn) {
     slots.solid += 1;
     let mut s = Solid {
         geo,
@@ -185,24 +220,25 @@ fn attempt(
         edges: Vec::with_capacity(64),
         raw: Vec::new(),
         shells: Vec::new(),
-        backwards,
-        unsure: false,
+        turn,
+        doubt: Turn::default(),
         table: RefCell::default(),
         smooth: HashMap::new(),
         faces: Vec::new(),
         straight: HashMap::new(),
+        same: Vec::new(),
         parts: HashMap::new(),
         notes: Vec::new(),
         off: 0.0,
     };
     let body = s.shells(e).and_then(|closed| s.finish(e, closed));
-    let unsure = s.unsure;
+    let doubt = s.doubt;
     let made = body.map(|body| Made {
         body,
         notes: s.notes,
         off: s.off,
     });
-    (made, unsure)
+    (made, doubt)
 }
 
 impl Solid<'_, '_, '_> {
@@ -482,8 +518,12 @@ impl Solid<'_, '_, '_> {
                 return Ok((gone, true));
             }
             let (t0, t1) = (t.min(u), t.max(u));
-            if !(t1 - t0).is_finite() || curve.eval(t0).dist(curve.eval(t1)) < 1e-9 {
+            if !(t1 - t0).is_finite() {
                 return Err(self.error(e, ErrorKind::Value, "this edge has no length"));
+            }
+            if p.dist(q) < 1e-9 || curve.eval(t0).dist(curve.eval(t1)) < 1e-9 {
+                self.same.push([a, b]);
+                return Ok((gone, true));
             }
             let (curve, t0, t1) = match curve {
                 Curve::Line { o, d } => (Curve::Line { o: o + d * t0, d }, 0.0, t1 - t0),
@@ -646,6 +686,9 @@ impl Solid<'_, '_, '_> {
     /// normals of the faces. Systems that keep a mirrored part as the part and a
     /// mirror write that.
     fn turn_loops(&mut self, e: Entity) {
+        if self.turn.odd {
+            self.turn_odd_faces(e);
+        }
         let (mut from, mut turned) = (0, false);
         for to in std::mem::take(&mut self.shells) {
             let shell = std::mem::replace(&mut from, to)..to;
@@ -662,17 +705,106 @@ impl Solid<'_, '_, '_> {
         }
     }
 
+    /// Turns the loops of faces that run against those of their neighbours, if
+    /// something proves that these are the wrong ones. OpenCASCADE writes that for
+    /// every second rounding of a round rim.
+    fn turn_odd_faces(&mut self, e: Entity) {
+        let mut uses: Vec<Vec<(usize, bool)>> = vec![Vec::new(); self.edges.len()];
+        for (i, f) in self.raw.iter().enumerate() {
+            for u in f.loops.iter().flatten() {
+                uses[u.edge as usize].push((i, u.fwd));
+            }
+        }
+        // For each face its neighbours with the edge between them, and whether
+        // one of the two has to be turned.
+        let mut near: Vec<Vec<(usize, u32, bool)>> = vec![Vec::new(); self.raw.len()];
+        for (edge, u) in uses.iter().enumerate() {
+            if let &[(a, x), (b, y)] = &u[..]
+                && a != b
+            {
+                near[a].push((b, edge as u32, x == y));
+                near[b].push((a, edge as u32, x == y));
+            }
+        }
+        let mut side: Vec<Option<bool>> = vec![None; self.raw.len()];
+        let mut odd = Vec::new();
+        for start in 0..side.len() {
+            if side[start].is_some() {
+                continue;
+            }
+            side[start] = Some(false);
+            let (mut group, mut next) = (vec![start], 0);
+            while let Some(&f) = group.get(next) {
+                next += 1;
+                for &(g, _, odd) in &near[f] {
+                    let want = side[f].map(|s| s != odd);
+                    if side[g].is_none() {
+                        side[g] = want;
+                        group.push(g);
+                    } else if side[g] != want {
+                        return;
+                    }
+                }
+            }
+            let (mut few, mut many): (Vec<_>, Vec<_>) =
+                group.into_iter().partition(|&f| side[f] == Some(true));
+            if few.len() > many.len() {
+                std::mem::swap(&mut few, &mut many);
+            }
+            if few.is_empty() {
+                continue;
+            }
+            let fewer = few.len() < many.len();
+            if few.iter().all(|&f| self.is_turned(f, &near[f], fewer)) {
+                odd.extend(few);
+            } else if many.iter().all(|&f| self.is_turned(f, &near[f], false)) {
+                odd.extend(many);
+            } else {
+                return;
+            }
+        }
+        if odd.is_empty() {
+            return;
+        }
+        for &f in &odd {
+            self.raw[f].loops.iter_mut().for_each(|l| turn(l));
+        }
+        let m = format!(
+            "the loops of {} of its faces ran against those of their neighbours and have been turned",
+            odd.len()
+        );
+        self.notes.push(self.error(e, ErrorKind::Topology, m));
+    }
+
+    /// Whether the loops of a face are sure to run the wrong way round. The area
+    /// of most faces shows that. A face that goes on smoothly in a neighbour has
+    /// to lie on the other side of the edge between them.
+    fn is_turned(&self, f: usize, near: &[(usize, u32, bool)], by_neighbours: bool) -> bool {
+        let face = &self.raw[f];
+        if simple(face) {
+            return self.told_area(face).is_some_and(|area| area < 0.0);
+        }
+        let mut smooth = 0;
+        for &(g, edge, odd) in near.iter().filter(|_| by_neighbours) {
+            let EdgeIn { shape: Shape::Exact(c), t0, t1, .. } = &self.edges[edge as usize] else {
+                continue;
+            };
+            let p = c.eval(0.5 * (t0 + t1));
+            let (Some(m), Some(n)) = (outward(face, p), outward(&self.raw[g], p)) else {
+                continue;
+            };
+            match m.dot(n) {
+                d if d > 0.99 && odd => smooth += 1,
+                d if d < -0.99 => return false,
+                _ => {}
+            }
+        }
+        smooth > 0
+    }
+
     fn backward(&mut self, shell: Range<usize>) -> bool {
         let faces = &self.raw[shell];
-        // A loop on a sphere or torus has a face on either side, and free-form
-        // faces take too much work here.
-        let simple = |f: &&RawFace| {
-            use Surface::{Cone, Cylinder, Plane};
-            let SurfaceIn::Exact { surface, .. } = &f.surface else {
-                return false;
-            };
-            matches!(surface, Plane(_) | Cylinder { .. } | Cone { .. }) && !f.loops.is_empty()
-        };
+        let simple = |f: &&RawFace| simple(f);
         let size = |f: &&RawFace| f.loops.iter().map(Vec::len).sum::<usize>();
         // One face tells for the whole shell, because neighbours use an edge in
         // opposite directions. Only if it says that something is wrong it is
@@ -687,8 +819,8 @@ impl Solid<'_, '_, '_> {
             }
             None => {
                 let free = |f: &RawFace| !matches!(f.surface, SurfaceIn::Exact { .. });
-                self.unsure |= faces.iter().any(|f| free(f) && !f.loops.is_empty());
-                self.unsure && self.backwards
+                self.doubt.all |= faces.iter().any(|f| free(f) && !f.loops.is_empty());
+                self.doubt.all && self.turn.all
             }
         }
     }
@@ -726,7 +858,7 @@ impl Solid<'_, '_, '_> {
     fn judge(&self, e: Entity, body: &Body, doubt: bool) -> Result<()> {
         let round = |s: &Surface| matches!(s, Surface::Sphere { .. } | Surface::Torus { .. });
         let free = |f: &Face| f.surface.free().is_some();
-        if self.unsure {
+        if self.doubt.all {
             let faces = body.faces().filter(|f| !round(&f.1.surface));
             let faces = faces.filter(|f| !f.1.loops.is_empty());
             let best = faces.min_by_key(|f| (free(f.1), f.1.fins().count()));
@@ -744,7 +876,71 @@ impl Solid<'_, '_, '_> {
         Ok(())
     }
 
+    /// Finds pairs of edges that each go all the way around one circle, between the
+    /// same two vertices. These lie so close together that the angle does not show
+    /// which edge is the whole circle and which has no length. It makes no difference,
+    /// so the first one goes.
+    fn drop_second_turns(&mut self) {
+        let full = |e: &EdgeIn| {
+            let Shape::Exact(c) = &e.shape else { return false };
+            c.period().is_some() && e.v[0] != e.v[1] && e.t1 - e.t0 > TAU - 1e-6
+        };
+        let mut around: HashMap<[u32; 2], Vec<usize>> = HashMap::new();
+        for (i, e) in self.edges.iter().enumerate().filter(|(_, e)| full(e)) {
+            around.entry([e.v[0].min(e.v[1]), e.v[0].max(e.v[1])]).or_default().push(i);
+        }
+        for (v, list) in around {
+            let [i, j] = list[..] else { continue };
+            let (Shape::Exact(a), Shape::Exact(b)) = (&self.edges[i].shape, &self.edges[j].shape)
+            else {
+                continue;
+            };
+            let near = |t: f64| {
+                let p = a.eval(t);
+                b.eval(b.project(p, 0.0)).dist(p) < 10.0 * ROUNDING
+            };
+            if [1.0, 3.0, 5.0].into_iter().all(near) {
+                self.edges[i].shape = Shape::Gone;
+                self.same.push(v);
+            }
+        }
+    }
+
+    /// Makes one vertex of those that lie in the same place, and takes edges without
+    /// length out of the loops.
+    fn join_vertices(&mut self) {
+        if self.same.is_empty() {
+            return;
+        }
+        let mut up: Vec<u32> = (0..self.vertices.len() as u32).collect();
+        fn find(up: &mut [u32], mut i: u32) -> u32 {
+            while up[i as usize] != i {
+                up[i as usize] = up[up[i as usize] as usize];
+                i = up[i as usize];
+            }
+            i
+        }
+        for [a, b] in std::mem::take(&mut self.same) {
+            let (a, b) = (find(&mut up, a), find(&mut up, b));
+            let gap = self.vertices[a as usize].p.dist(self.vertices[b as usize].p);
+            let kept = &mut self.vertices[a.min(b) as usize];
+            kept.gap = kept.gap.max(gap);
+            up[a.max(b) as usize] = a.min(b);
+        }
+        for v in self.edges.iter_mut().flat_map(|e| &mut e.v).filter(|v| **v != NONE) {
+            *v = find(&mut up, *v);
+        }
+        for f in &mut self.raw {
+            for l in &mut f.loops {
+                l.retain(|u| !matches!(self.edges[u.edge as usize].shape, Shape::Gone));
+            }
+            f.loops.retain(|l| !l.is_empty());
+        }
+    }
+
     fn finish(&mut self, e: Entity, closed: bool) -> Result<Body> {
+        self.drop_second_turns();
+        self.join_vertices();
         self.turn_loops(e);
         for i in 0..self.edges.len() as u32 {
             self.split_corners(i);
@@ -795,6 +991,14 @@ impl Solid<'_, '_, '_> {
             self.notes.push(self.error(e, ErrorKind::Topology, m));
             body = self.body(&self.faces);
         }
+        if closed && self.faces.iter().any(|f| f.hollow) {
+            let hollow = |s: &Vec<FaceId>| self.faces[s[0].0 as usize].hollow;
+            let mut hollows = body.shells().into_iter().filter(hollow);
+            if hollows.any(|s| has_material(&body, &s) == Some(false)) {
+                let m = "a hollow of this solid lies outside of it";
+                return Err(self.error(e, ErrorKind::Topology, m));
+            }
+        }
         self.judge(e, &body, doubt)?;
         Ok(body)
     }
@@ -809,7 +1013,7 @@ impl Solid<'_, '_, '_> {
         let (lo, hi) = c.domain();
         let turns = if t1 > hi { 2 } else { 1 };
         let mut cuts: Vec<(f64, Point)> = Vec::new();
-        for t in corners(c) {
+        for t in c.corners() {
             for k in 0..turns {
                 let t = t + k as f64 * (hi - lo);
                 let p = c.eval(t);
@@ -1010,6 +1214,7 @@ impl Solid<'_, '_, '_> {
             return Err(self.error(e, ErrorKind::Topology, m));
         }
         if let Some(i) = uses.iter().position(|u| u[0] != u[1]) {
+            self.doubt.odd = true;
             let m = "the faces at this edge do not agree about which side is outside";
             return Err(self
                 .error(e, ErrorKind::Topology, m)

@@ -375,6 +375,10 @@ fn isolate(
     }
     // After the triangle, `w` holds the right half in order.
     let mid = a + S * (b - a);
+    if w[0] == 0.0 {
+        // Both halves are open at the cut, so neither of them reports this root.
+        emit(mid);
+    }
     isolate(&left, m, a, mid, depth + 1, emit);
     isolate(&w, m, mid, b, depth + 1, emit);
 }
@@ -498,6 +502,16 @@ mod tests {
         assert_eq!(z.len(), 8);
         for (z, r) in z.iter().zip(r) {
             assert!((z.t - r).abs() < 1e-6, "{} {}", z.t, r);
+        }
+    }
+
+    #[test]
+    fn a_root_exactly_on_a_cut_is_found() {
+        // The value at the first cut is zero to the last bit.
+        for sign in [1.0, -1.0] {
+            let mut found = Vec::new();
+            bernstein_roots(&[-0.9742 * sign, 0.5129 * sign, 0.0], &mut |t| found.push(t));
+            assert_eq!(found, [0.4871]);
         }
     }
 

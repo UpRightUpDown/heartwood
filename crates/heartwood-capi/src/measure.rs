@@ -76,6 +76,16 @@ pub extern "C" fn hw_locate(
     })
 }
 
+/// What a point is on, as a kind and a number.
+pub fn entity(on: Option<Entity>) -> (i32, u32) {
+    match on {
+        None => (HW_NOTHING, HW_NONE),
+        Some(Entity::Face(f)) => (HW_FACE, f.0),
+        Some(Entity::Edge(e)) => (HW_EDGE, e.0),
+        Some(Entity::Vertex(v)) => (HW_VERTEX, v.0),
+    }
+}
+
 #[unsafe(no_mangle)]
 pub extern "C" fn hw_closest(
     body: Handle<HwBody>,
@@ -90,17 +100,8 @@ pub extern "C" fn hw_closest(
             unsafe { (list.slice(count, "the array of points")?, out.room(count, "the array")?) };
         let list = points(list)?;
         for (&p, closest) in list.iter().zip(query::closest_many(&body, &list)) {
-            let (point, distance, (kind, id)) = match closest {
-                None => (p, f64::INFINITY, (HW_NOTHING, HW_NONE)),
-                Some(c) => {
-                    let on = match c.on {
-                        Entity::Face(f) => (HW_FACE, f.0),
-                        Entity::Edge(e) => (HW_EDGE, e.0),
-                        Entity::Vertex(v) => (HW_VERTEX, v.0),
-                    };
-                    (c.p, c.dist, on)
-                }
-            };
+            let (kind, id) = entity(closest.as_ref().map(|c| c.on));
+            let (point, distance) = closest.map_or((p, f64::INFINITY), |c| (c.p, c.dist));
             room.push(HwClosest { point: point.into(), distance, kind, id });
         }
         Ok(())
