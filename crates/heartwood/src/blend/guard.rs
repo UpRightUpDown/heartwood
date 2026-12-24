@@ -11,6 +11,7 @@
 //! both. So it is enough to test the edges, and one point of each curve in
 //! which the surfaces meet.
 
+use super::corner::cutter;
 use super::splice::{Draft, Job, Skin};
 use super::star::{Spoke, Star};
 use super::strip::Strip;
@@ -203,7 +204,7 @@ pub fn check(job: &Job) -> Result<(), BlendError> {
             }
             let own = near.get(&f.0).is_some_and(|l| l.binary_search(&(k as u32)).is_ok());
             let bad = if own {
-                edges_clash(body, z, f, &found, |e| job.changes(e))
+                edges_clash(job, z, f, &found)
             } else {
                 face_clashes(job.whole, z, f, &found)
             };
@@ -402,18 +403,18 @@ fn any_edge(
     })
 }
 
-/// The edges of a face at a corner of the strip that do not belong to that
-/// corner. An edge may start at a vertex of the new face.
-fn edges_clash(
-    body: &Body,
-    z: &Zone,
-    f: FaceId,
-    found: &[FaceId],
-    changes: impl Fn(EdgeId) -> bool,
-) -> bool {
+/// Whether an edge of a face at a corner of the strip runs into the zone. An
+/// edge may start at a vertex of the new face.
+fn edges_clash(job: &Job, z: &Zone, f: FaceId, found: &[FaceId]) -> bool {
     let is_rim = |e: EdgeId| z.rim.iter().any(|x| x.0 == e);
-    any_edge(body, f, found, |id, e| {
-        if changes(id) || is_rim(id) || !z.slab.overlaps(&e.geom.bbox) {
+    any_edge(job.body, f, found, |id, e| {
+        if is_rim(id) || job.loses(id) {
+            return false;
+        }
+        if let Some(g) = job.trimmed(id) {
+            return comes_back(job, z, f, &g);
+        }
+        if !z.slab.overlaps(&e.geom.bbox) {
             return false;
         }
         let mut skip: SmallVec<[Point; 2]> = SmallVec::new();
@@ -422,7 +423,24 @@ fn edges_clash(
                 skip.push(if end == 0 { e.geom.start() } else { e.geom.end() });
             }
         }
-        edge_clashes(body, z, &e.geom, &skip)
+        edge_clashes(job.body, z, &e.geom, &skip)
+    })
+}
+
+/// Whether an edge that was cut at the end of a contact curve meets that curve
+/// a second time, as a round edge can. It leaves the new surface along a common
+/// tangent, so the two curves are compared within the face.
+fn comes_back(job: &Job, z: &Zone, f: FaceId, g: &EdgeGeom) -> bool {
+    let Kind::Strip { s, .. } = &z.kind else { return false };
+    let face = job.body.face(f);
+    s.sides.iter().filter(|x| x.face == f).filter_map(|x| x.curve.as_ref()).any(|c| {
+        let Some((_, c)) = z.rim.iter().find(|x| x.1.curve == *c) else { return false };
+        c.bbox.grow(TOL).overlaps(&g.bbox)
+            && touches(g, &cutter(face, &c.curve)).into_iter().any(|t| {
+                let p = g.curve.eval(t);
+                let far = |q: Point| p.dist(q) > SLACK;
+                far(c.start()) && far(c.end()) && c.nearest(p).1 <= TOL
+            })
     })
 }
 

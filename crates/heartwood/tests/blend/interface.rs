@@ -264,3 +264,24 @@ fn a_strip_that_ends_inside_a_round_face() {
         assert!(matches!(cut(&b, &e, Chamfer::Equal(r)), Err(BlendError::TooLarge { .. })), "{r}");
     }
 }
+
+/// The round rim of a boss that hangs over the corner of a block, seen from
+/// below: two edges meet in an outer corner on the disc. The contacts of wide
+/// strips cross each other only beyond the rim.
+#[test]
+fn strips_that_meet_outside_a_round_face() {
+    let b = block(&Frame::WORLD, vec3(20.0, 20.0, 10.0));
+    let boss = cylinder(&Frame::WORLD.at(vec3(18.0, 18.0, 9.0)), 5.0, 6.0);
+    let b = union(&b, &boss).unwrap();
+    let e = edges_where(&b, |p| p.z == 9.0 && (p.x == 20.0 || p.y == 20.0));
+    assert_eq!(e.len(), 2);
+    // The point (20 + r, 20 + r) leaves the disc at r = 1.536.
+    for r in [0.5, 1.5] {
+        sound(&cut(&b, &e, Chamfer::Equal(r)).unwrap_or_else(|e| panic!("{r}: {e}")));
+        sound(&round(&b, &e, r).unwrap_or_else(|e| panic!("{r}: {e}")));
+    }
+    for r in [1.6, 2.5] {
+        assert!(cut(&b, &e, Chamfer::Equal(r)).is_err(), "{r}");
+        assert!(round(&b, &e, r).is_err(), "{r}");
+    }
+}

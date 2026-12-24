@@ -567,10 +567,9 @@ impl<'a> Job<'a> {
             out.swap_face(d.face, face);
         }
         for (&e, t) in &self.trims {
+            let geom = self.trimmed(EdgeId(e)).expect("it is in the list");
             let edge = out.edges.get_mut(e).expect("a trimmed edge is in the body");
-            let g = &edge.geom;
-            let (a, b) = (t[0].map_or(g.t0, |x| x.0), t[1].map_or(g.t1, |x| x.0));
-            edge.geom = Arc::new(EdgeGeom::new(g.curve.clone(), a, b));
+            edge.geom = Arc::new(geom);
             for k in 0..2 {
                 if let Some((_, v)) = t[k] {
                     edge.v[k] = v;
@@ -610,10 +609,21 @@ impl<'a> Job<'a> {
     }
 
     /// Whether an edge of the body changes or goes.
-    pub fn changes(&self, e: EdgeId) -> bool {
-        self.strip_of.contains_key(&e.0)
-            || self.trims.contains_key(&e.0)
-            || self.gone.edges.contains_key(&e.0)
+    fn changes(&self, e: EdgeId) -> bool {
+        self.loses(e) || self.trims.contains_key(&e.0)
+    }
+
+    /// Whether an edge of the body goes.
+    pub fn loses(&self, e: EdgeId) -> bool {
+        self.strip_of.contains_key(&e.0) || self.gone.edges.contains_key(&e.0)
+    }
+
+    /// The part that stays of an edge that is cut shorter or runs on.
+    pub fn trimmed(&self, e: EdgeId) -> Option<EdgeGeom> {
+        let t = self.trims.get(&e.0)?;
+        let g = &self.body.edge(e).geom;
+        let end = |k: usize, old: f64| t[k].map_or(old, |x| x.0);
+        Some(EdgeGeom::new(g.curve.clone(), end(0, g.t0), end(1, g.t1)))
     }
 
     /// The new fins of a loop, or `None` when nothing in it changes. `left`
