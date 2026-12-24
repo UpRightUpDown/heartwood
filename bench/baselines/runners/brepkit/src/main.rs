@@ -63,7 +63,7 @@ impl Kernel for Brepkit {
             Shape::Torus { at, major, minor } => (at, prim::make_torus(t, *major, *minor, 32)?),
             Shape::Prism { at, outline, h } => {
                 let p: Vec<Point3> = outline.iter().map(|p| Point3::new(p[0], p[1], 0.0)).collect();
-                let face = make_planar_face(t, &p)?;
+                let face = make_planar_face(t, &p, 1e-7)?;
                 (at, extrude(t, face, brepkit_math::vec::Vec3::new(0.0, 0.0, 1.0), *h)?)
             }
             _ => return Err(Error::Unsupported),
