@@ -61,6 +61,10 @@ impl Loop {
     pub(crate) fn with_chart(v: Vec<Fin>, chart: Arc<LoopChart>) -> Loop {
         Loop(Arc::new(LoopData { fins: v.into_boxed_slice(), chart: OnceLock::from(chart) }))
     }
+    /// The layout, if it has been worked out.
+    pub(crate) fn layout(&self) -> Option<&Arc<LoopChart>> {
+        self.0.chart.get()
+    }
     pub fn ptr_eq(&self, o: &Loop) -> bool {
         Arc::ptr_eq(&self.0, &o.0)
     }

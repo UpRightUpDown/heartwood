@@ -1,0 +1,450 @@
+//! The part of a body that an edit touches, in a form that is easy to change.
+//!
+//! The web holds the changed faces and everything around their corners as half
+//! edges. Half edge `2 e + 1` runs along edge `e` and `2 e` runs against it. The
+//! face of a half edge lies to its left, so going from a half edge that leaves a
+//! vertex to the other side of the one before it leads to the next edge around
+//! the vertex, counter-clockwise seen from outside.
+
+use super::change::Change;
+use crate::geom::{Curve, Surface};
+use crate::math::{Point, Vec3};
+use crate::topo::{Body, EdgeGeom, EdgeId, Face, FaceId, Fin, VertId};
+use smallvec::SmallVec;
+use std::borrow::Cow;
+use std::collections::HashMap;
+use std::hash::{BuildHasherDefault, Hasher};
+use std::sync::Arc;
+
+pub(super) const NONE: u32 = u32::MAX;
+
+#[derive(Default)]
+pub(super) struct IdHasher(u64);
+impl Hasher for IdHasher {
+    fn finish(&self) -> u64 {
+        self.0
+    }
+    fn write(&mut self, bytes: &[u8]) {
+        for &b in bytes {
+            self.write_u32(b as u32);
+        }
+    }
+    fn write_u32(&mut self, n: u32) {
+        self.0 = (self.0.rotate_left(5) ^ n as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+        self.0 ^= self.0 >> 32;
+    }
+}
+pub(super) type IdMap = HashMap<u32, u32, BuildHasherDefault<IdHasher>>;
+
+/// A face in the web.
+#[derive(Clone)]
+pub(super) struct Patch<'a> {
+    pub id: FaceId,
+    pub old: &'a Face,
+    pub change: Change,
+    pub sense: bool,
+    pub live: bool,
+    /// The face this one was merged into.
+    pub into: u32,
+    /// Loops of the old face that are in the web.
+    pub loaded: SmallVec<[u32; 2]>,
+    /// Faces merged into this one.
+    pub also: SmallVec<[u32; 1]>,
+    /// The surface at `s = 1`, `None` when nothing is left of it.
+    surf: Option<Surface>,
+}
+
+impl Patch<'_> {
+    /// Whether the outside of the face became its inside.
+    pub fn turned(&self) -> bool {
+        self.sense != self.old.sense
+    }
+}
+
+/// An edge in the web.
+#[derive(Clone)]
+pub(super) struct Link {
+    /// `NONE` for a new edge.
+    pub id: EdgeId,
+    pub v: [u32; 2],
+    pub live: bool,
+    /// Whether its geometry has to be worked out again.
+    pub dirty: bool,
+    /// `1` when the faces meet in a convex edge, `-1` in a concave one, and `0`
+    /// when they pass smoothly into each other.
+    pub sign: i8,
+    /// Where the edge starts from. For an edge that is not `fresh` this is its
+    /// exact geometry in the old body.
+    pub base: Arc<EdgeGeom>,
+    pub fresh: bool,
+    pub geom: Option<Arc<EdgeGeom>>,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Half {
+    pub face: u32,
+    pub next: u32,
+    pub prev: u32,
+}
+
+/// A vertex in the web.
+#[derive(Clone)]
+pub(super) struct Knot {
+    pub id: VertId,
+    pub live: bool,
+    pub moved: bool,
+    /// Where the search for its place starts.
+    pub from: Point,
+    /// A half edge that leaves it.
+    pub leave: u32,
+    /// Sign of the triple product of the three outward normals, going round
+    /// counter-clockwise. Zero when it says nothing.
+    pub turn: i8,
+    pub p: Option<Point>,
+}
+
+#[derive(Clone)]
+pub(super) struct Web<'a> {
+    pub body: &'a Body,
+    pub faces: Vec<Patch<'a>>,
+    pub edges: Vec<Link>,
+    pub half: Vec<Half>,
+    pub verts: Vec<Knot>,
+    face_ix: IdMap,
+    edge_ix: IdMap,
+    vert_ix: IdMap,
+}
+
+pub(super) type Star = SmallVec<[u32; 6]>;
+
+impl<'a> Web<'a> {
+    pub fn new(body: &'a Body, changes: Vec<(FaceId, Change)>) -> Web<'a> {
+        let mut w = Web {
+            body,
+            faces: Vec::with_capacity(changes.len() * 2 + 4),
+            edges: Vec::new(),
+            half: Vec::new(),
+            verts: Vec::new(),
+            face_ix: IdMap::default(),
+            edge_ix: IdMap::default(),
+            vert_ix: IdMap::default(),
+        };
+        for (id, c) in changes {
+            let f = w.face(id);
+            let p = &mut w.faces[f as usize];
+            p.surf = c.surface(p.old, 1.0);
+            p.change = c;
+        }
+        let n = w.faces.len() as u32;
+        for f in 0..n {
+            for l in 0..w.faces[f as usize].old.loops.len() as u32 {
+                w.load_loop(f, l);
+            }
+        }
+        for e in 0..w.edges.len() as u32 {
+            w.wake(e);
+        }
+        w
+    }
+
+    /// Marks an edge and everything that hangs on its ends.
+    fn wake(&mut self, e: u32) {
+        self.edges[e as usize].dirty = true;
+        self.load_half(2 * e);
+        self.load_half(2 * e + 1);
+        for d in [1, 0] {
+            // Half `2 e + d` ends in `v[d]`, so its twin leaves it.
+            let v = self.edges[e as usize].v[d as usize];
+            if v == NONE || self.verts[v as usize].moved {
+                continue;
+            }
+            let first = 2 * e + 1 - d;
+            self.verts[v as usize].moved = true;
+            self.verts[v as usize].leave = first;
+            let mut h = first;
+            loop {
+                self.edges[(h / 2) as usize].dirty = true;
+                h = self.half[h as usize].prev ^ 1;
+                self.load_half(h);
+                if h == first {
+                    break;
+                }
+            }
+        }
+    }
+
+    pub fn face(&mut self, id: FaceId) -> u32 {
+        if let Some(&f) = self.face_ix.get(&id.0) {
+            return f;
+        }
+        let f = self.faces.len() as u32;
+        let old = self.body.face(id);
+        self.faces.push(Patch {
+            id,
+            old,
+            change: Change::Still,
+            sense: old.sense,
+            live: true,
+            into: f,
+            loaded: SmallVec::new(),
+            also: SmallVec::new(),
+            surf: Some(old.surface.clone()),
+        });
+        self.face_ix.insert(id.0, f);
+        f
+    }
+
+    pub fn find_edge(&self, id: EdgeId) -> Option<u32> {
+        self.edge_ix.get(&id.0).copied()
+    }
+
+    fn edge(&mut self, id: EdgeId) -> u32 {
+        if let Some(&e) = self.edge_ix.get(&id.0) {
+            return e;
+        }
+        let e = self.edges.len() as u32;
+        let old = self.body.edge(id);
+        let v = old.v.map(|v| if v.is_none() { NONE } else { self.vert(v) });
+        self.edges.push(Link {
+            id,
+            v,
+            live: true,
+            dirty: false,
+            sign: 0,
+            base: old.geom.clone(),
+            fresh: false,
+            geom: None,
+        });
+        self.half.extend([Half { face: NONE, next: NONE, prev: NONE }; 2]);
+        self.edge_ix.insert(id.0, e);
+        e
+    }
+
+    fn vert(&mut self, id: VertId) -> u32 {
+        if let Some(&v) = self.vert_ix.get(&id.0) {
+            return v;
+        }
+        let v = self.verts.len() as u32;
+        let from = self.body.vertex(id).p;
+        self.verts.push(Knot {
+            id,
+            live: true,
+            moved: false,
+            from,
+            leave: NONE,
+            turn: 0,
+            p: Some(from),
+        });
+        self.vert_ix.insert(id.0, v);
+        v
+    }
+
+    fn load_loop(&mut self, f: u32, l: u32) {
+        if self.faces[f as usize].loaded.contains(&l) {
+            return;
+        }
+        self.faces[f as usize].loaded.push(l);
+        let fins = self.faces[f as usize].old.loops[l as usize].clone();
+        let mut first = NONE;
+        let mut last = NONE;
+        for fin in fins.iter() {
+            let h = 2 * self.edge(fin.edge) + fin.fwd as u32;
+            self.half[h as usize].face = f;
+            if last == NONE {
+                first = h;
+            } else {
+                self.chain(last, h);
+            }
+            last = h;
+        }
+        if last != NONE {
+            self.chain(last, first);
+        }
+    }
+
+    /// Makes sure the loop with this half edge is in the web.
+    fn load_half(&mut self, h: u32) {
+        if self.half[h as usize].face != NONE {
+            return;
+        }
+        let id = self.edges[(h / 2) as usize].id;
+        let fwd = h & 1 == 1;
+        let edge = self.body.edge(id);
+        let u = edge.uses.iter().find(|u| u.fwd == fwd).expect("an edge has two uses");
+        let f = self.face(u.face);
+        let fin = Fin { edge: id, fwd };
+        let loops = &self.faces[f as usize].old.loops;
+        let l = loops.iter().position(|l| l.contains(&fin)).expect("a face has its fins");
+        self.load_loop(f, l as u32);
+    }
+
+    /// Makes `b` follow `a`.
+    #[inline]
+    pub fn chain(&mut self, a: u32, b: u32) {
+        self.half[a as usize].next = b;
+        self.half[b as usize].prev = a;
+    }
+
+    /// The face to the left of a half edge.
+    #[inline]
+    pub fn left(&self, h: u32) -> u32 {
+        self.root(self.half[h as usize].face)
+    }
+    pub fn root(&self, mut f: u32) -> u32 {
+        while self.faces[f as usize].into != f {
+            f = self.faces[f as usize].into;
+        }
+        f
+    }
+    /// The vertex a half edge runs to.
+    #[inline]
+    pub fn end(&self, h: u32) -> u32 {
+        self.edges[(h / 2) as usize].v[(h & 1) as usize]
+    }
+    #[inline]
+    pub fn start(&self, h: u32) -> u32 {
+        self.end(h ^ 1)
+    }
+    pub fn set_end(&mut self, h: u32, v: u32) {
+        self.edges[(h / 2) as usize].v[(h & 1) as usize] = v;
+    }
+    #[inline]
+    pub fn next(&self, h: u32) -> u32 {
+        self.half[h as usize].next
+    }
+    #[inline]
+    pub fn prev(&self, h: u32) -> u32 {
+        self.half[h as usize].prev
+    }
+
+    /// The half edges that leave a vertex, counter-clockwise.
+    pub fn star(&self, v: u32) -> Star {
+        self.star_from(self.verts[v as usize].leave)
+    }
+    pub fn star_from(&self, first: u32) -> Star {
+        let mut out = Star::new();
+        if first == NONE {
+            return out;
+        }
+        let mut h = first;
+        loop {
+            out.push(h);
+            h = self.prev(h) ^ 1;
+            if h == first || out.len() > 10_000 {
+                return out;
+            }
+        }
+    }
+
+    /// The surface of a face at `s`, `None` when nothing is left of it.
+    #[inline]
+    pub fn surf(&self, f: u32, s: f64) -> Option<Cow<'_, Surface>> {
+        let p = &self.faces[f as usize];
+        if s == 1.0 {
+            p.surf.as_ref().map(Cow::Borrowed)
+        } else if p.change.is_still() {
+            Some(Cow::Borrowed(&p.old.surface))
+        } else {
+            p.change.surface(p.old, s).map(Cow::Owned)
+        }
+    }
+    /// Outward normal of the surface of a face at `s`.
+    #[inline]
+    pub fn normal(&self, f: u32, surf: &Surface, p: Point) -> Vec3 {
+        let n = surf.normal(p);
+        if self.faces[f as usize].sense { n } else { -n }
+    }
+
+    pub fn add_vert(&mut self, from: Point, leave: u32) -> u32 {
+        self.verts.push(Knot {
+            id: VertId::NONE,
+            live: true,
+            moved: true,
+            from,
+            leave,
+            turn: 0,
+            p: None,
+        });
+        self.verts.len() as u32 - 1
+    }
+
+    /// Adds an edge without neighbours. `base` says where it is, roughly.
+    pub fn add_edge(&mut self, base: Arc<EdgeGeom>, sign: i8) -> u32 {
+        self.edges.push(Link {
+            id: EdgeId::NONE,
+            v: [NONE; 2],
+            live: true,
+            dirty: true,
+            sign,
+            base,
+            fresh: true,
+            geom: None,
+        });
+        self.half.extend([Half { face: NONE, next: NONE, prev: NONE }; 2]);
+        self.edges.len() as u32 - 1
+    }
+
+    /// Merges face `b` into face `a`, which lies on the same surface.
+    pub fn merge_faces(&mut self, a: u32, b: u32) {
+        let (a, b) = (self.root(a), self.root(b));
+        if a == b {
+            return;
+        }
+        let (a, b) =
+            if self.faces[a as usize].id <= self.faces[b as usize].id { (a, b) } else { (b, a) };
+        self.faces[b as usize].into = a;
+        self.faces[b as usize].live = false;
+        let more = std::mem::take(&mut self.faces[b as usize].also);
+        self.faces[a as usize].also.push(b);
+        self.faces[a as usize].also.extend(more);
+    }
+
+    /// The loops in the web by face, as chains of half edges, without those
+    /// that are marked in `seen`.
+    pub fn loops(&self, mut seen: Vec<bool>) -> Vec<SmallVec<[Vec<u32>; 1]>> {
+        let mut out = vec![SmallVec::new(); self.faces.len()];
+        for h in 0..self.half.len() as u32 {
+            if seen[h as usize]
+                || !self.edges[(h / 2) as usize].live
+                || self.half[h as usize].face == NONE
+            {
+                continue;
+            }
+            let mut chain = Vec::with_capacity(4);
+            let mut k = h;
+            while !std::mem::replace(&mut seen[k as usize], true) {
+                chain.push(k);
+                k = self.next(k);
+            }
+            out[self.left(h) as usize].push(chain);
+        }
+        out
+    }
+
+    /// True for a surface that needs no boundary to be a closed face.
+    pub fn closes(surf: &Surface) -> bool {
+        matches!(surf, Surface::Sphere { .. } | Surface::Torus { .. })
+    }
+}
+
+/// The same curve, run through the other way.
+pub(super) fn reversed(c: &Curve, t0: f64, t1: f64) -> (Curve, f64, f64) {
+    let c = match c {
+        Curve::Line { o, d } => Curve::Line { o: *o, d: -*d },
+        Curve::Circle { f, r } => Curve::Circle { f: f.flipped(), r: *r },
+        Curve::Ellipse { f, a, b } => Curve::Ellipse { f: f.flipped(), a: *a, b: *b },
+        Curve::Parabola { f, focal } => Curve::Parabola { f: f.flipped(), focal: *focal },
+        Curve::Hyperbola { f, a, b } => Curve::Hyperbola { f: f.flipped(), a: *a, b: *b },
+        Curve::Section(s) => {
+            let mut s = (**s).clone();
+            let len = s.domain().1;
+            s.nodes.reverse();
+            for n in &mut s.nodes {
+                n.t = len - n.t;
+                n.d = -n.d;
+            }
+            return (Curve::Section(Arc::new(s)), len - t1, len - t0);
+        }
+    };
+    (c, -t1, -t0)
+}

@@ -1,0 +1,633 @@
+//! Puts vertices and edges on the surfaces of the faces around them.
+//!
+//! A vertex is the common point of its surfaces, found by Newton steps from
+//! where it was. Where two faces pass smoothly into each other their surfaces
+//! touch, and two almost parallel conditions say little about the place. Such a
+//! pair gives one distance condition and one condition on the normals instead:
+//! they have to be equal, which holds along the line of contact only.
+
+use super::web::{NONE, Web, reversed};
+use crate::TOL;
+use crate::geom::{Curve, Surface};
+use crate::intersect::{SurfacePair, intersect_surfaces};
+use crate::math::{Aabb, Frame, Point, Vec3, unwrap_near};
+use crate::topo::EdgeGeom;
+use smallvec::SmallVec;
+use std::borrow::Cow;
+use std::sync::Arc;
+
+/// How far a vertex may be from its surfaces.
+pub(super) const FIT: f64 = 0.1 * TOL;
+/// Edges shorter than this count as nothing.
+pub(super) const SHORT: f64 = 10.0 * TOL;
+/// Faces that meet at a smaller sine than this pass smoothly into each other.
+const SMOOTH: f64 = 1e-4;
+/// Mark of an edge along which a face folds back onto its neighbour.
+const CUSP: i8 = 2;
+
+/// Why an edge cannot be where it should.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Flaw {
+    /// It has no length left, or runs backwards.
+    Short,
+    /// One of its faces has nothing left of its surface.
+    Gone,
+    /// The surfaces do not meet there, or not in one curve between the ends.
+    Apart,
+    /// The faces met smoothly and no longer do.
+    Tangency,
+}
+
+struct Row {
+    n: Vec3,
+    c: f64,
+}
+
+/// The shortest step that satisfies `n . x = c` for the rows, taking the
+/// clearest ones first.
+fn step(rows: &mut SmallVec<[Row; 8]>) -> Vec3 {
+    let mut x = Vec3::ZERO;
+    for _ in 0..3 {
+        let Some(best) = rows.iter().max_by(|a, b| a.n.norm2().total_cmp(&b.n.norm2())) else {
+            break;
+        };
+        let l = best.n.norm();
+        if l < 0.1 * SMOOTH {
+            break;
+        }
+        let (q, a) = (best.n / l, best.c / l);
+        x += q * a;
+        for r in rows.iter_mut() {
+            let k = r.n.dot(q);
+            r.n -= q * k;
+            r.c -= k * a;
+        }
+    }
+    x
+}
+
+/// Condition that the normals of two touching surfaces agree across `along`.
+fn touch_row(a: &Surface, b: &Surface, p: Point, along: Vec3) -> Option<Row> {
+    let (m, n) = (a.normal(p), b.normal(p));
+    let sg = if m.dot(n) < 0.0 { -1.0 } else { 1.0 };
+    let across = along.cross(m).try_unit()?;
+    let bend = sg * b.normal_curvature(p, across) - a.normal_curvature(p, across);
+    if bend.abs() < 1e-7 {
+        return None;
+    }
+    Some(Row { n: across, c: (n * sg - m).dot(across) / bend })
+}
+
+/// The point where two surfaces touch, closest to `p`, for surfaces that touch
+/// along a curve in direction `along`.
+fn touch(a: &Surface, b: &Surface, mut p: Point, along: Vec3) -> Option<Point> {
+    for _ in 0..40 {
+        let (d, n) = a.near(p);
+        let mut rows: SmallVec<[Row; 8]> = SmallVec::new();
+        rows.push(Row { n, c: -d });
+        rows.extend(touch_row(a, b, p, along));
+        let x = step(&mut rows);
+        p += x;
+        if x.norm() < 1e-14 * (1.0 + p.norm()) {
+            break;
+        }
+    }
+    (a.dist(p).abs().max(b.dist(p).abs()) <= FIT).then_some(p)
+}
+
+/// The point on both surfaces closest to `p`, roughly.
+fn on_both(a: &Surface, b: &Surface, mut p: Point) -> Option<Point> {
+    for _ in 0..40 {
+        let mut rows: SmallVec<[Row; 8]> = SmallVec::new();
+        for s in [a, b] {
+            let (d, n) = s.near(p);
+            rows.push(Row { n, c: -d });
+        }
+        let x = step(&mut rows);
+        p += x;
+        if x.norm() < 1e-14 * (1.0 + p.norm()) {
+            break;
+        }
+    }
+    (a.dist(p).abs().max(b.dist(p).abs()) <= FIT && ahead(a, p) && ahead(b, p)).then_some(p)
+}
+
+/// False for a point on the mirror image of a cone.
+fn ahead(s: &Surface, p: Point) -> bool {
+    match (s, s.apex()) {
+        (Surface::Cone { f, .. }, Some(x)) => (p - x).dot(f.z) > -FIT,
+        _ => true,
+    }
+}
+
+/// The common point of three planes, measured from `o`.
+pub(super) fn three_planes(f: [&Frame; 3], o: Point) -> Option<Point> {
+    let [a, b, c] = f.map(|f| f.z);
+    let (bc, ca, ab) = (b.cross(c), c.cross(a), a.cross(b));
+    let det = a.dot(bc);
+    if det.abs() < 1e-9 {
+        return None;
+    }
+    let h = f.map(|f| (f.o - o).dot(f.z));
+    Some(o + (bc * h[0] + ca * h[1] + ab * h[2]) / det)
+}
+
+type Around<'w> = SmallVec<[Cow<'w, Surface>; 4]>;
+
+impl Web<'_> {
+    /// Works out how the faces of every changed edge and corner meet.
+    pub fn survey(&mut self) {
+        for e in 0..self.edges.len() as u32 {
+            let link = &self.edges[e as usize];
+            if link.dirty {
+                let (l, r) = (self.left(2 * e + 1), self.left(2 * e));
+                let (l, r) = (self.faces[l as usize].old, self.faces[r as usize].old);
+                let g = &link.base;
+                let mut sign = 0;
+                for w in [0.4831, 0.2113] {
+                    let (p, d) = g.curve.d1(g.t0 + w * (g.t1 - g.t0));
+                    let (a, b) = (l.normal(p), r.normal(p));
+                    let x = a.cross(b);
+                    if x.norm2() > SMOOTH * SMOOTH {
+                        sign = if x.dot(d) > 0.0 { 1 } else { -1 };
+                        break;
+                    }
+                    if a.dot(b) < 0.0 {
+                        sign = CUSP;
+                    }
+                }
+                self.edges[e as usize].sign = sign;
+            }
+        }
+        for v in 0..self.verts.len() as u32 {
+            if !self.verts[v as usize].moved {
+                continue;
+            }
+            let star = self.star(v);
+            if let [a, b, c] = star[..] {
+                let p = self.verts[v as usize].from;
+                let n = [a, b, c].map(|h| self.faces[self.left(h) as usize].old.normal(p));
+                self.verts[v as usize].turn = turn(n);
+            }
+        }
+    }
+
+    /// The place of a vertex at `s`.
+    pub fn vertex_at(&self, v: u32, s: f64) -> Option<Point> {
+        let k = &self.verts[v as usize];
+        if !k.moved {
+            return Some(k.from);
+        }
+        let star = self.star(v);
+        let first = &self.faces[self.left(star[0]) as usize].change;
+        if let Some(m) = first.same_motion(first)
+            && k.id.is_some()
+            && star.iter().all(|&h| {
+                self.faces[self.left(h) as usize].change.same_motion(first).is_some()
+            })
+        {
+            return Some(m.at(s).point(k.from));
+        }
+        let mut around = Around::new();
+        for &h in &star {
+            around.push(self.surf(self.left(h), s)?);
+        }
+        let p = if let [a, b, c] = &around[..]
+            && let (Surface::Plane(a), Surface::Plane(b), Surface::Plane(c)) = (&**a, &**b, &**c)
+        {
+            three_planes([a, b, c], k.from)?
+        } else {
+            self.newton(v, &star, &around)?
+        };
+        if k.turn != 0 && around.len() == 3 {
+            let n = [0, 1, 2].map(|i| self.normal(self.left(star[i]), &around[i], p));
+            let now = turn(n);
+            if now != k.turn && now != 0 {
+                return None;
+            }
+        }
+        p.is_finite().then_some(p)
+    }
+
+    fn newton(&self, v: u32, star: &[u32], around: &Around) -> Option<Point> {
+        let k = &self.verts[v as usize];
+        let n = star.len();
+        let mut p = k.from;
+        // A corner at the tip of a cone goes where the tip goes.
+        let tip = (0..n).find_map(|i| {
+            let old = &self.faces[self.left(star[i]) as usize].old.surface;
+            let at_tip = k.id.is_some() && old.apex().is_some_and(|x| x.dist(k.from) < 1e-6);
+            if at_tip { around[i].apex() } else { None }
+        });
+        if let Some(x) = tip {
+            return around.iter().all(|s| s.dist(x).abs() <= FIT).then_some(x);
+        }
+        // Faces that pass smoothly into each other count once.
+        let smooth = |i: usize| self.edges[(star[i] / 2) as usize].sign == 0;
+        for _ in 0..60 {
+            let mut rows: SmallVec<[Row; 8]> = SmallVec::new();
+            for i in 0..n {
+                // Edge `i` lies between face `i - 1` and face `i`.
+                if !smooth(i) || i == 0 {
+                    let (d, m) = around[i].near(p);
+                    rows.push(Row { n: m, c: -d });
+                }
+                if smooth(i) {
+                    let along = self.leaving(star[i]);
+                    rows.extend(touch_row(&around[(i + n - 1) % n], &around[i], p, along));
+                }
+            }
+            let x = step(&mut rows);
+            p += x;
+            if !p.is_finite() {
+                return None;
+            }
+            if x.norm() < 1e-14 * (1.0 + p.norm()) {
+                break;
+            }
+        }
+        let off = around.iter().map(|s| s.dist(p).abs()).fold(0.0, f64::max);
+        let mut room = FIT;
+        if off > room && k.id.is_some() {
+            // Imported corners and those of booleans can be a little off.
+            let old = star.iter().map(|&h| {
+                self.faces[self.left(h) as usize].old.surface.dist(k.from).abs()
+            });
+            room = old.fold(room, |a, d| a.max(4.0 * d)).min(10.0 * TOL);
+        }
+        (off <= room && around.iter().all(|s| ahead(s, p))).then_some(p)
+    }
+
+    /// Direction in which a half edge left its vertex, from its old geometry.
+    pub fn leaving(&self, h: u32) -> Vec3 {
+        let g = &self.edges[(h / 2) as usize].base;
+        if h & 1 == 1 { g.curve.d1(g.t0).1.unit() } else { -g.curve.d1(g.t1).1.unit() }
+    }
+
+    /// Direction of an edge at `p`, from the normals of its faces.
+    fn way(&self, e: u32, a: &Surface, b: &Surface, p: Point) -> Vec3 {
+        let link = &self.edges[e as usize];
+        let l = self.normal(self.left(2 * e + 1), a, p);
+        let r = self.normal(self.left(2 * e), b, p);
+        l.cross(r) * link.sign as f64
+    }
+
+    /// The geometry of an edge at `s` between the given ends.
+    pub fn edge_at(&self, e: u32, s: f64, ends: [Option<Point>; 2]) -> Result<EdgeGeom, Flaw> {
+        let link = &self.edges[e as usize];
+        let (l, r) = (self.left(2 * e + 1), self.left(2 * e));
+        let (Some(a), Some(b)) = (self.surf(l, s), self.surf(r, s)) else {
+            return Err(Flaw::Gone);
+        };
+        let ring = link.v[0] == NONE;
+        let ends = match ends {
+            [Some(p), Some(q)] => [p, q],
+            _ if ring => [Point::ZERO; 2],
+            _ => return Err(Flaw::Apart),
+        };
+        if link.sign == CUSP {
+            return Err(Flaw::Tangency);
+        }
+        let (ca, cb) = (&self.faces[l as usize].change, &self.faces[r as usize].change);
+        if !link.fresh {
+            if ca.is_still() && cb.is_still() {
+                let g = &link.base;
+                if ring {
+                    return Ok((**g).clone());
+                }
+                if let Some(g) = trim(&g.curve, g.t0, g.t1, ends, link.v[0] == link.v[1])? {
+                    return Ok(g);
+                }
+            } else if let Some(m) = ca.same_motion(cb) {
+                let g = &link.base;
+                let c = g.curve.transformed(&m.at(s));
+                if ring {
+                    return Ok(EdgeGeom::new(c, g.t0, g.t1));
+                }
+                if let Some(g) = trim(&c, g.t0, g.t1, ends, link.v[0] == link.v[1])? {
+                    return Ok(g);
+                }
+            }
+        }
+        if link.sign == 0 {
+            return self.smooth_edge(e, &a, &b, ends);
+        }
+        if let (Surface::Plane(_), Surface::Plane(_)) = (&*a, &*b) {
+            let d = ends[1] - ends[0];
+            let len = d.norm();
+            if ring || self.way(e, &a, &b, ends[0]).norm() < 1e-9 {
+                return Err(Flaw::Apart);
+            }
+            if len < SHORT || d.dot(self.way(e, &a, &b, ends[0])) <= 0.0 {
+                return Err(Flaw::Short);
+            }
+            let c = Curve::Line { o: ends[0], d: d / len };
+            return Ok(EdgeGeom::new(c, 0.0, len));
+        }
+        let (g, part) = self.meeting(e, &a, &b, ends)?;
+        // An arc that shrinks past nothing comes out as almost a whole turn.
+        if !ring && !link.fresh && part > 0.5 {
+            let old = turns(&link.base);
+            if part - old > 0.5 && !self.grows(e, 0.0, old, s, part, 0) {
+                return Err(Flaw::Short);
+            }
+        }
+        Ok(g)
+    }
+
+    /// Whether an arc grows steadily from part `x` of a turn to part `y`.
+    fn grows(&self, e: u32, s0: f64, x: f64, s1: f64, y: f64, depth: u32) -> bool {
+        if y - x <= 0.4 {
+            return true;
+        }
+        if depth > 6 {
+            return false;
+        }
+        let m = 0.5 * (s0 + s1);
+        let (l, r) = (self.left(2 * e + 1), self.left(2 * e));
+        let (Some(a), Some(b)) = (self.surf(l, m), self.surf(r, m)) else { return false };
+        let [Some(p), Some(q)] = self.edges[e as usize].v.map(|v| self.vertex_at(v, m)) else {
+            return false;
+        };
+        let Ok((_, z)) = self.meeting(e, &a, &b, [p, q]) else { return false };
+        self.grows(e, s0, x, m, z, depth + 1) && self.grows(e, m, z, s1, y, depth + 1)
+    }
+
+    /// The piece of the intersection of two surfaces that an edge runs along,
+    /// and the part of the whole curve that it covers.
+    fn meeting(
+        &self,
+        e: u32,
+        a: &Surface,
+        b: &Surface,
+        ends: [Point; 2],
+    ) -> Result<(EdgeGeom, f64), Flaw> {
+        let link = &self.edges[e as usize];
+        let ring = link.v[0] == NONE;
+        let base = &link.base;
+        let mid = on_both(a, b, base.mid());
+        if ring && mid.is_none() {
+            return Err(Flaw::Short);
+        }
+        let mut region = base.bbox;
+        let mut far = 0.0;
+        if let Some(m) = mid {
+            region.add(m);
+            far += m.dist(base.mid());
+        }
+        if !ring {
+            region = region.union(Aabb::from_points(ends));
+            far += ends[0].dist(base.start()) + ends[1].dist(base.end());
+        }
+        let size = region.diagonal();
+        let region = region.grow(2.0 * far + if ring { size } else { 0.1 * size } + 1e-3);
+        let SurfacePair::Meets { curves, .. } = intersect_surfaces(a, b, &region, TOL) else {
+            return Err(Flaw::Apart);
+        };
+        let off = |c: &Curve, p: Point, lo: f64| c.eval(c.project(p, lo)).dist(p);
+        // The best piece so far, with its distance from the middle.
+        let mut best: Option<(f64, EdgeGeom, f64)> = None;
+        let mut short = false;
+        for piece in &curves {
+            let c = &piece.curve;
+            let gap = mid.map_or(0.0, |m| off(c, m, piece.t0));
+            if best.as_ref().is_some_and(|b| b.0 <= gap && ring) {
+                continue;
+            }
+            if ring {
+                let m = mid.unwrap();
+                if gap > 10.0 * TOL || !piece.closed {
+                    continue;
+                }
+                let d = c.d1(c.project(m, piece.t0)).1;
+                let ok = d.dot(self.way(e, a, b, m)) > 0.0;
+                let (c, t0, t1) = if ok {
+                    (c.clone(), piece.t0, piece.t1)
+                } else {
+                    reversed(c, piece.t0, piece.t1)
+                };
+                best = Some((gap, like(c, t0, t1, base), 1.0));
+                continue;
+            }
+            if off(c, ends[0], piece.t0).max(off(c, ends[1], piece.t0)) > 10.0 * TOL {
+                continue;
+            }
+            // Both ways round from one end to the other.
+            for back in [false, true] {
+                let (c, lo, _) =
+                    if back { reversed(c, piece.t0, piece.t1) } else { (c.clone(), piece.t0, 0.0) };
+                let t0 = c.project(ends[0], lo);
+                let mut t1 = c.project(ends[1], if c.period().is_some() { t0 } else { lo });
+                if link.v[0] == link.v[1] {
+                    let Some(w) = c.period() else { continue };
+                    t1 = t0 + w;
+                } else if let Some(w) = c.period()
+                    && ends[0].dist(ends[1]) < SHORT
+                    && !(0.01..0.99).contains(&((t1 - t0) / w))
+                {
+                    short = true;
+                    continue;
+                }
+                if t1 <= t0 {
+                    short = true;
+                    continue;
+                }
+                let g = EdgeGeom::new(c, t0, t1);
+                let (m, d) = g.curve.d1(g.mid_param());
+                if d.dot(self.way(e, a, b, m)) <= 0.0 {
+                    continue;
+                }
+                if g.curve.period().is_none() && ends[0].dist(ends[1]) < SHORT {
+                    short = true;
+                    continue;
+                }
+                let gap = mid.map_or(0.0, |x| g.nearest(x).1);
+                if best.as_ref().is_none_or(|b| gap < b.0) {
+                    let part = turns(&g);
+                    best = Some((gap, like(g.curve, t0, t1, base), part));
+                }
+            }
+        }
+        match best {
+            Some((_, g, part)) => Ok((g, part)),
+            None if short || ring => Err(Flaw::Short),
+            None => Err(Flaw::Apart),
+        }
+    }
+
+    /// An edge along which two surfaces touch.
+    fn smooth_edge(
+        &self,
+        e: u32,
+        a: &Surface,
+        b: &Surface,
+        ends: [Point; 2],
+    ) -> Result<EdgeGeom, Flaw> {
+        let link = &self.edges[e as usize];
+        let base = &link.base;
+        let ring = link.v[0] == NONE;
+        let carry = |t: f64| {
+            let (p, d) = base.curve.d1(t);
+            Some((p, touch(a, b, p, d)?))
+        };
+        let lies = |c: &Curve, t: f64| {
+            let p = c.eval(t);
+            a.dist(p).abs().max(b.dist(p).abs()) <= FIT
+        };
+        let done = |c: Curve| -> Result<EdgeGeom, Flaw> {
+            let g = if ring {
+                EdgeGeom::new(c, base.t0, base.t1)
+            } else {
+                trim(&c, base.t0, base.t1, ends, link.v[0] == link.v[1])?.ok_or(Flaw::Tangency)?
+            };
+            let ok = [0.0, 0.31, 0.72, 1.0]
+                .into_iter()
+                .all(|w| lies(&g.curve, g.t0 + w * (g.t1 - g.t0)));
+            if ok { Ok(g) } else { Err(Flaw::Tangency) }
+        };
+        match &base.curve {
+            Curve::Line { d, .. } => {
+                let w = ends[1] - ends[0];
+                let len = w.norm();
+                if len < SHORT || w.dot(*d) <= 0.0 {
+                    return Err(Flaw::Short);
+                }
+                let c = Curve::Line { o: ends[0], d: w / len };
+                if !lies(&c, 0.0) || !lies(&c, 0.5 * len) || !lies(&c, len) {
+                    return Err(Flaw::Tangency);
+                }
+                Ok(EdgeGeom::new(c, 0.0, len))
+            }
+            Curve::Circle { f, r } => {
+                let (p, q) = carry(base.mid_param()).ok_or(Flaw::Tangency)?;
+                let out = (p - f.o) / *r;
+                let w = q - p;
+                let r = r + w.dot(out);
+                if r < SHORT {
+                    return Err(Flaw::Short);
+                }
+                done(Curve::Circle { f: f.at(f.o + f.z * w.dot(f.z)), r })
+            }
+            c => {
+                // Two faces on one plane, divided by any curve.
+                let (p, q) = carry(base.mid_param()).ok_or(Flaw::Tangency)?;
+                done(c.transformed(&crate::math::Transform::translate(q - p)))
+            }
+        }
+    }
+
+    /// Solves all vertices and edges at the end of the edit. Returns the edges
+    /// that cannot be placed.
+    pub fn solve(&mut self) -> Vec<(u32, Flaw)> {
+        for v in 0..self.verts.len() as u32 {
+            let k = &self.verts[v as usize];
+            if k.live && k.moved {
+                let p = self.vertex_at(v, 1.0);
+                self.verts[v as usize].p = p;
+            }
+        }
+        let mut bad = Vec::new();
+        for e in 0..self.edges.len() as u32 {
+            let link = &self.edges[e as usize];
+            if !link.live || !link.dirty {
+                continue;
+            }
+            let ends = link.v.map(|v| if v == NONE { None } else { self.verts[v as usize].p });
+            if self.unchanged(e) {
+                self.edges[e as usize].geom = Some(link.base.clone());
+                continue;
+            }
+            match self.edge_at(e, 1.0, ends) {
+                Ok(g) => self.edges[e as usize].geom = Some(Arc::new(g)),
+                Err(f) => bad.push((e, f)),
+            }
+        }
+        bad
+    }
+
+    /// Whether an edge is still where it was in the old body.
+    fn unchanged(&self, e: u32) -> bool {
+        let link = &self.edges[e as usize];
+        let still = |h: u32| self.faces[self.left(h) as usize].change.is_still();
+        !link.fresh
+            && still(2 * e)
+            && still(2 * e + 1)
+            && (link.v[0] == NONE
+                || self.body.edge(link.id).v.iter().zip(link.v).all(|(old, v)| {
+                    let k = &self.verts[v as usize];
+                    k.id == *old && k.p == Some(k.from)
+                }))
+    }
+
+    /// The geometry of an edge at `s`, with its ends worked out for it.
+    pub fn whole_edge_at(&self, e: u32, s: f64) -> Result<EdgeGeom, Flaw> {
+        let ends =
+            self.edges[e as usize].v.map(|v| if v == NONE { None } else { self.vertex_at(v, s) });
+        self.edge_at(e, s, ends)
+    }
+}
+
+/// Sign of the triple product of three normals.
+pub(super) fn turn(n: [Vec3; 3]) -> i8 {
+    let d = n[0].dot(n[1].cross(n[2]));
+    if d.abs() < 1e-6 { 0 } else { d.signum() as i8 }
+}
+
+/// Part of a whole turn that an edge covers. Zero on curves that do not close.
+fn turns(g: &EdgeGeom) -> f64 {
+    g.curve.period().map_or(0.0, |w| (g.t1 - g.t0) / w)
+}
+
+/// Cuts a curve between two points that lie near `t0` and `t1`. `Ok(None)` when
+/// the points are not on the curve, which happens where a curve ends.
+fn trim(
+    c: &Curve,
+    t0: f64,
+    t1: f64,
+    ends: [Point; 2],
+    round: bool,
+) -> Result<Option<EdgeGeom>, Flaw> {
+    let place = |p: Point, t: f64| {
+        let q = c.eval(t);
+        if q == p {
+            return t;
+        }
+        match c.period() {
+            Some(w) => unwrap_near(c.project(p, t - 0.5 * w), t, w),
+            None => c.project(p, t),
+        }
+    };
+    let a = place(ends[0], t0);
+    let b = if round { a + c.period().unwrap_or(0.0) } else { place(ends[1], t1) };
+    let (p, q) = (c.eval(a), c.eval(b));
+    if p.dist(ends[0]).max(q.dist(ends[1])) > 10.0 * TOL {
+        return Ok(None);
+    }
+    if b <= a || (p.dist(q) < SHORT && (b - a) < 0.5 * c.period().unwrap_or(f64::INFINITY)) {
+        return Err(Flaw::Short);
+    }
+    if c.period().is_some_and(|w| b - a > w * (1.0 + 1e-9)) {
+        return Err(Flaw::Short);
+    }
+    Ok(Some(EdgeGeom::new(c.clone(), a, b)))
+}
+
+/// Gives a new circle the frame of the one it comes from, so that parameters
+/// stay where they were, and moves other closed curves into their first turn.
+fn like(c: Curve, t0: f64, t1: f64, base: &EdgeGeom) -> EdgeGeom {
+    if let (Curve::Circle { f, r }, Curve::Circle { f: g, .. }) = (&c, &base.curve)
+        && f.z.dot(g.z) > 0.0
+        && f.z.cross(g.z).norm2() < 1e-28
+    {
+        let d = Curve::Circle { f: g.at(f.o), r: *r };
+        let whole = t1 - t0 > std::f64::consts::TAU - 1e-9;
+        let a = if whole && base.t1 - base.t0 > std::f64::consts::TAU - 1e-9 {
+            base.t0
+        } else {
+            unwrap_near(d.project(c.eval(t0), 0.0), base.t0, std::f64::consts::TAU)
+        };
+        return EdgeGeom::new(d, a, a + (t1 - t0));
+    }
+    let k = c.period().map_or(0.0, |w| (t0 / w).floor() * w);
+    EdgeGeom::new(c, t0 - k, t1 - k)
+}

@@ -3,6 +3,7 @@
 pub mod audit;
 pub mod boolean;
 mod bvh;
+pub mod direct;
 pub mod geom;
 pub mod intersect;
 pub mod mass;
