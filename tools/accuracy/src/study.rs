@@ -109,3 +109,41 @@ pub fn slit() {
     }
     println!("of 400 rings with a slit: the inside test is wrong in {}, the next cut is wrong in {} and refused in {}, the first is refused in {}", bad[0], bad[1], bad[2], bad[3]);
 }
+
+/// Rings and tools whose axes are almost the same, and cones cut almost along a ruling.
+pub fn nearly() {
+    let mut r = Rng::new(5);
+    let half = |z: Vec3, p: Vec3, l: f64| cylinder(&Frame::from_z(p, z), l, l);
+    for e in [0.0, 1e-10, 1e-9, 3e-9, 6e-9, 1e-8, 3e-8, 1e-7, 1e-6] {
+        for k in 0..2 {
+            let t = if k == 0 { Transform::IDENTITY } else { turned(&mut r) };
+            let ring = torus(&Frame::WORLD, 10.0, 3.0).transformed(&t);
+            let tool = half(vec3(0.3 * e, e, 1.0).unit(), vec3(0.0, 0.0, 1.0), 40.0).transformed(&t);
+            println!("ring cut by a plane tilted by {e:e}, turn {k}: {}", verdict(&ring, &tool, |_| None));
+            let ball = sphere(&Frame::WORLD.at(vec3(e, 0.0, 1.0)), 10.0).transformed(&t);
+            println!("ring and ball {e:e} mm off its axis, turn {k}: {}", verdict(&ring, &ball, |_| None));
+            let at = |z: f64| vec3(e, 0.0, z);
+            for (name, tool) in [
+                ("rod", cylinder(&Frame::from_z(at(-20.0), Vec3::Z), 10.0, 40.0)),
+                ("cone", cone(&Frame::from_z(at(-10.0), Vec3::Z), 5.0, 15.0, 20.0)),
+                ("ring", torus(&Frame::WORLD.at(at(1.0)), 9.0, 3.0)),
+                ("tilted rod", cylinder(&Frame::from_z(at(-20.0), vec3(0.0, e, 1.0)), 10.0, 40.0)),
+                ("small ball", sphere(&Frame::WORLD.at(at(0.0)), 7.5)),
+            ] {
+                println!("ring and {name} {e:e} off its axis, turn {k}: {}", verdict(&ring, &tool.transformed(&t), |_| None));
+            }
+        }
+    }
+    for e in [0.0, 1e-13, 1e-11, 1e-10, 1e-9, 1e-8, 1e-7, 1e-6, 1e-5, 1e-4] {
+        for h in [0.01, 1.0] {
+            let body = cone(&Frame::WORLD, 0.0, 50.0, 100.0);
+            // The plane is parallel to the ruling in the plane of x and z but for `e`,
+            // at the distance `h` from the tip.
+            let a = 0.5f64.atan() + e;
+            let n = vec3(-a.cos(), 0.0, a.sin());
+            let p = vec3(20.0, 0.0, 40.0);
+            let tool = half(n, p + n * h, 300.0);
+            println!("cone cut {h} from its tip, {e:e} off a ruling: {}", verdict(&body, &tool, |_| None));
+        }
+    }
+}
