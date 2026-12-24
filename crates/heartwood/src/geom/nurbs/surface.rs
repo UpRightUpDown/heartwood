@@ -674,7 +674,17 @@ impl NurbsSurface {
                     };
                     solve(a, b, c).unwrap_or_else(|| {
                         exact = false;
-                        solve(e, f, g).unwrap_or((alone(gu, a, e), alone(gv, c, g)))
+                        // Where the two derivatives point almost the same way,
+                        // products of them have lost what tells them apart. The
+                        // part of one across the other has not.
+                        let across = s.dv - s.du * (f / e);
+                        let size = across.norm2();
+                        if e > 0.0 && size > 1e-24 * g {
+                            let dv = -r.dot(across) / size;
+                            (-(gu + f * dv) / e, dv)
+                        } else {
+                            (alone(gu, a, e), alone(gv, c, g))
+                        }
                     })
                 }
             };

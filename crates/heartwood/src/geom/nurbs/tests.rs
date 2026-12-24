@@ -453,6 +453,44 @@ fn projection_copes_with_points_at_the_same_distance_from_everything() {
 }
 
 #[test]
+fn projection_finds_points_on_sheets_with_uneven_knots() {
+    // Steep and flat parts next to each other make many places on the sheet
+    // that are closer than all others around them.
+    let mut rng = Rng(9);
+    for round in 0..40 {
+        let degree = 2 + round % 4;
+        let mut knots = || {
+            let mut at = 0.0;
+            let mut k = vec![0.0; degree + 1];
+            for i in 0..6 {
+                at += 10f64.powf(rng.range(-5.0, 0.0));
+                k.extend(vec![at; if i < 5 { 1 } else { degree + 1 }]);
+            }
+            k
+        };
+        let (ku, kv) = (knots(), knots());
+        let (n, end) = (degree + 6, [ku[degree + 6], kv[degree + 6]]);
+        let place = |k: &[f64], i: usize| k[i + 1..=i + degree].iter().sum::<f64>() / degree as f64;
+        let points = (0..n * n)
+            .map(|i| {
+                let (x, y) = (place(&ku, i % n) / end[0], place(&kv, i / n) / end[1]);
+                Vec3::new(20.0 * x, 20.0 * y, rng.range(-4.0, 4.0))
+            })
+            .collect();
+        let s = NurbsSurface::new(degree, degree, ku, kv, points, None).unwrap();
+        let (u, v) = s.breaks();
+        for i in 0..36 {
+            let (a, b) = (rng.next(), rng.next());
+            let at = |t: &[f64], i: usize, k: f64| t[i] + (t[i + 1] - t[i]) * k;
+            let p = s.eval(at(u, i % 6, a), at(v, i / 6, b));
+            let uv = s.project(p, None);
+            let off = s.eval(uv.x, uv.y).dist(p);
+            assert!(off < 1e-10, "round {round}, patch {i}: {off:e} from a point on the sheet");
+        }
+    }
+}
+
+#[test]
 fn projection_works_at_all_sizes() {
     for size in [1e-9, 1e-3, 1.0, 1e6] {
         let mut rng = Rng(8);
