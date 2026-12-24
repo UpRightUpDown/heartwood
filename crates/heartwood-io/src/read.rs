@@ -209,7 +209,11 @@ impl Versions {
     /// Version `v`, counted from 0, as [`read`] gives it.
     pub fn get(&self, v: usize, check: bool) -> Result<Contents, ReadError> {
         match (&self.saved, v.checked_sub(self.before())) {
-            (Some(saved), None) => version(saved, v, self.len as usize, check),
+            (Some(saved), None) => {
+                // What was damaged when the file was opened, and has not been cut off since.
+                let damaged = (self.len - self.end) as usize;
+                version(saved, v, saved.end() + damaged, check)
+            }
             (_, later) => match later.and_then(|i| self.added.get(i)) {
                 Some(bodies) => Ok(contents(bodies.clone(), check)),
                 None => Err(ReadError::NoVersion { asked: v, have: self.len() }),
