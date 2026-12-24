@@ -7,7 +7,7 @@
 use heartwood::audit::{AuditFailure, Rng, audit_body, winding};
 use heartwood::blend::{BlendError, Chamfer, chamfer, edge_faces, fillet, smooth_chain};
 use heartwood::boolean::{subtract, union};
-use heartwood::mass::volume;
+use heartwood::mass::{face_mass, volume};
 use heartwood::math::vec::{vec2, vec3};
 use heartwood::math::{Frame, Transform, Vec2, Vec3, sin_cos};
 use heartwood::primitives::*;
@@ -312,7 +312,13 @@ fn run(seed: u64) -> Ran {
     match audit_body(&c) {
         // The boolean before it went wrong.
         Err(AuditFailure::Winding { p, .. }) if !is_whole(winding(&b, p)) => return Ran::Skipped,
-        Err(_) if audit_body(&b).is_err() => return Ran::Skipped,
+        // It left a face without an area, which counts as inside out or not by
+        // chance.
+        Err(AuditFailure::InsideOutFace(f, _))
+            if b.get_face(f).is_some() && face_mass(&b, f).area.abs() < 1e-9 =>
+        {
+            return Ran::Skipped;
+        }
         Err(e) => panic!("{}: {e}", what()),
         Ok(()) => {}
     }

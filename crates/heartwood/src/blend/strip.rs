@@ -590,7 +590,9 @@ impl Strip {
         let mut inner = self.sides.iter().all(|s| s.profile.height(v, e) * side >= -tol);
         let mut at = [self.sides[0].at, self.sides[1].at];
         if let Some(Step { side: k, corner, cut: Some((wall, cut)) }) = self.step {
-            inner &= cut.height(v, corner) * side >= -tol;
+            // At the foot of a step this part is above the face beyond, and at
+            // the rim of a plate it is below. The edge belongs to it either way.
+            inner &= cut.height(v, corner) * cut.height(e, corner).signum() >= -tol;
             at[k] = wall;
         }
         inner

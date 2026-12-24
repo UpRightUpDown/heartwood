@@ -166,3 +166,19 @@ fn a_thin_plate_with_round_corners() {
     });
     run(&b, top, false, v);
 }
+
+/// A chamfer at the rim of a pocket, wider than the wall beside it.
+#[test]
+fn a_pocket_with_a_thin_wall() {
+    let b = block(&Frame::WORLD, vec3(20.0, 20.0, 8.0));
+    let pocket = block(&Frame::WORLD.at(vec3(5.0, 5.0, 6.5)), vec3(14.6, 5.0, 3.0));
+    let b = subtract(&b, &pocket).unwrap();
+    let rim = edges_where(&b, |p| (p.x - 19.6).abs() < 1e-9 && p.z == 8.0);
+    assert_eq!(rim.len(), 1);
+    for d in [1.0, 2.6] {
+        let r = cut(&b, &rim, Chamfer::Equal(d));
+        assert!(matches!(r, Err(BlendError::Blocked { .. })), "{d}: {:?}", r.err());
+        let r = round(&b, &rim, d);
+        assert!(matches!(r, Err(BlendError::Blocked { .. })), "{d}: {:?}", r.err());
+    }
+}
