@@ -42,13 +42,27 @@ pub struct Loop(Arc<LoopData>);
 
 #[derive(Debug)]
 struct LoopData {
-    fins: Box<[Fin]>,
+    /// Circles and other rings are loops of one fin, which needs no memory of
+    /// its own.
+    fins: SmallVec<[Fin; 2]>,
     chart: OnceLock<Arc<LoopChart>>,
+}
+
+impl LoopData {
+    fn new(mut v: Vec<Fin>, chart: OnceLock<Arc<LoopChart>>) -> LoopData {
+        let fins = if v.len() <= 2 {
+            SmallVec::from_slice(&v)
+        } else {
+            v.shrink_to_fit();
+            SmallVec::from_vec(v)
+        };
+        LoopData { fins, chart }
+    }
 }
 
 impl From<Vec<Fin>> for Loop {
     fn from(v: Vec<Fin>) -> Loop {
-        Loop(Arc::new(LoopData { fins: v.into_boxed_slice(), chart: OnceLock::new() }))
+        Loop(Arc::new(LoopData::new(v, OnceLock::new())))
     }
 }
 
@@ -63,7 +77,7 @@ impl std::ops::Deref for Loop {
 impl Loop {
     /// A loop whose layout is known.
     pub(crate) fn with_chart(v: Vec<Fin>, chart: Arc<LoopChart>) -> Loop {
-        Loop(Arc::new(LoopData { fins: v.into_boxed_slice(), chart: OnceLock::from(chart) }))
+        Loop(Arc::new(LoopData::new(v, OnceLock::from(chart))))
     }
     pub fn ptr_eq(&self, o: &Loop) -> bool {
         Arc::ptr_eq(&self.0, &o.0)
@@ -109,10 +123,13 @@ impl Face {
         sense: bool,
         loops: impl IntoIterator<Item = Loop>,
     ) -> Face {
+        // A face can have thousands of loops, and lives as long as the body.
+        let mut loops: SmallVec<[Loop; 1]> = loops.into_iter().collect();
+        loops.shrink_to_fit();
         Face {
             surface,
             sense,
-            loops: loops.into_iter().collect(),
+            loops,
             tag: 0,
             chart: OnceLock::new(),
             bbox: OnceLock::new(),

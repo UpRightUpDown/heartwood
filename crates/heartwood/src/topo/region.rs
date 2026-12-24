@@ -347,7 +347,7 @@ struct Flat {
     y: Vec3,
     sides: Box<[Side]>,
     asked: AtomicU32,
-    grid: OnceLock<Option<Grid>>,
+    grid: OnceLock<Option<Box<Grid>>>,
 }
 
 /// An edge of a flat face.
@@ -600,7 +600,7 @@ impl Flat {
                 return g.locate(&self.sides, q, tol);
             }
             if self.asked.fetch_add(1, Ordering::Relaxed) > 24
-                && let Some(g) = self.grid.get_or_init(|| Grid::new(&self.sides))
+                && let Some(g) = self.grid.get_or_init(|| Grid::new(&self.sides).map(Box::new))
             {
                 return g.locate(&self.sides, q, tol);
             }

@@ -44,19 +44,36 @@ pub(crate) struct Cells {
 
 #[derive(Debug)]
 struct Cell {
-    mid: Point,
-    half: Vec3,
     /// In the order of their handles.
-    faces: SmallVec<[(FaceId, Arc<Face>); 3]>,
+    faces: Faces,
     kind: Kind,
 }
 
+type Faces = SmallVec<[(FaceId, Arc<Face>); 3]>;
+/// Two are enough where one surface runs through a cell.
+type Tests = SmallVec<[Test; 2]>;
+
 #[derive(Debug)]
 enum Kind {
-    Leaf(SmallVec<[Test; 3]>),
-    Split(Box<[Slot; 8]>),
+    Leaf(Tests),
+    Split(Box<Split>),
     /// Too many faces meet here, or no point is clear of them.
     Hard,
+}
+
+#[derive(Debug)]
+struct Split {
+    mid: Point,
+    half: Vec3,
+    kids: [Slot; 8],
+}
+
+impl Split {
+    #[inline]
+    fn index(&self, p: Point) -> usize {
+        let up = |i: usize| ((p[i] > self.mid[i]) as usize) << i;
+        up(0) | up(1) | up(2)
+    }
 }
 
 /// A test point.
@@ -162,12 +179,11 @@ impl Cells {
             match &cell.kind {
                 Kind::Leaf(tests) => return cell.side(body, tests, p, tol),
                 Kind::Hard => return None,
-                Kind::Split(kids) => {
-                    let up = |i: usize| ((p[i] > cell.mid[i]) as usize) << i;
-                    let k = up(0) | up(1) | up(2);
+                Kind::Split(split) => {
+                    let k = split.index(p);
                     depth += 1;
-                    let make = || Box::new(cell.child(body, k, self.room, depth));
-                    cell = kids[k].get_or_init(make);
+                    let make = || Box::new(cell.child(body, split, k, self.room, depth));
+                    cell = split.kids[k].get_or_init(make);
                 }
             }
         }
@@ -242,11 +258,11 @@ impl Cells {
             Kind::Leaf(tests) => {
                 list.chunks(ROW).for_each(|row| cell.row(body, tests, row, tol, emit));
             }
-            Kind::Split(kids) => {
+            Kind::Split(split) => {
                 let half = |list: &mut [Asked], ax: usize| {
                     let mut m = 0;
                     for i in 0..list.len() {
-                        if list[i].p[ax] <= cell.mid[ax] {
+                        if list[i].p[ax] <= split.mid[ax] {
                             list.swap(m, i);
                             m += 1;
                         }
@@ -263,8 +279,8 @@ impl Cells {
                     }
                 }
                 for (k, part) in parts.into_iter().enumerate().filter(|p| !p.1.is_empty()) {
-                    let make = || Box::new(cell.child(body, k, self.room, depth + 1));
-                    self.go(body, kids[k].get_or_init(make), depth + 1, part, tol, emit);
+                    let make = || Box::new(cell.child(body, split, k, self.room, depth + 1));
+                    self.go(body, split.kids[k].get_or_init(make), depth + 1, part, tol, emit);
                 }
             }
         }
@@ -352,15 +368,15 @@ impl Cell {
             let reach = if s.is_plane() { half.dot(n.abs()) } else { half.norm() };
             d.abs() <= reach + 2.0 * room && body.face_bbox(id).overlaps(&bb)
         };
-        let faces: SmallVec<[_; 3]> = faces
+        let faces: Faces = faces
             .filter(|(id, f)| enters(*id, &f.surface))
             .map(|(id, f)| (id, f.clone()))
             .collect();
-        let mut cell = Cell { mid, half, faces, kind: Kind::Hard };
+        let mut cell = Cell { faces, kind: Kind::Hard };
         if cell.faces.len() > MANY && depth < DEPTH {
-            cell.kind = Kind::Split(Default::default());
+            cell.kind = Kind::Split(Box::new(Split { mid, half, kids: Default::default() }));
         } else if cell.faces.len() <= MOST {
-            let tests = cell.tests(body, room);
+            let tests = cell.tests(body, mid, half, room);
             if !tests.is_empty() {
                 cell.kind = Kind::Leaf(tests);
             }
@@ -368,16 +384,16 @@ impl Cell {
         cell
     }
 
-    fn child(&self, body: &Body, k: usize, room: f64, depth: u32) -> Cell {
-        let half = self.half * 0.5;
+    fn child(&self, body: &Body, split: &Split, k: usize, room: f64, depth: u32) -> Cell {
+        let half = split.half * 0.5;
         let way = |i: usize| if k >> i & 1 == 1 { half[i] } else { -half[i] };
-        let mid = self.mid + vec3(way(0), way(1), way(2));
+        let mid = split.mid + vec3(way(0), way(1), way(2));
         Cell::new(body, mid, half, self.faces.iter().map(|(id, f)| (*id, f)), room, depth)
     }
 
     /// Picks a test point in each part of the cell that the surfaces make, as
     /// far as a coarse pattern of points shows them.
-    fn tests(&self, body: &Body, room: f64) -> SmallVec<[Test; 3]> {
+    fn tests(&self, body: &Body, mid: Point, h: Vec3, room: f64) -> Tests {
         // Off the axes and diagonals of the cell, which the edges of parts like
         // to follow.
         const SPOTS: [[f64; 3]; 9] = [
@@ -395,8 +411,7 @@ impl Cell {
         // how many points have these signs.
         let mut best: SmallVec<[(Test, f64, u32); 9]> = SmallVec::new();
         for s in SPOTS {
-            let h = self.half;
-            let p = self.mid + vec3(s[0] * h.x, s[1] * h.y, s[2] * h.z);
+            let p = mid + vec3(s[0] * h.x, s[1] * h.y, s[2] * h.z);
             let (mut signs, mut clear, mut away) = (0, f64::INFINITY, f64::INFINITY);
             for (i, (_, f)) in self.faces.iter().enumerate() {
                 let d = f.surface.dist(p);
@@ -417,7 +432,7 @@ impl Cell {
             }
         }
         best.sort_by_key(|b| std::cmp::Reverse(b.2));
-        let mut tests: SmallVec<[Test; 3]> = SmallVec::new();
+        let mut tests = Tests::new();
         for (mut t, _, _) in best {
             let near = self.near(t.p);
             let known = tests.first().and_then(|x| self.count(body, t.p, t.signs, &near, x));
