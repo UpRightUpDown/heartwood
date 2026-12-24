@@ -355,10 +355,11 @@ def axes(k):
 
 def stacks():
     """Boxes that only touch. A kernel that knows this may glue them."""
-    for n in (3, 6, 10):
-        g = group(f"grid{n}", [block((10 * i, 10 * j, 10 * k), (10 * i + 10, 10 * j + 10, 10 * k + 10))
-                               for k in range(n) for j in range(n) for i in range(n)])
-        case(f"C26/grid{n}", g, [("union_all", [0, n ** 3])], 1000. * n ** 3, large=n == 10, touching="faces")
+    for name, (nx, ny, nz) in {"grid3": (3, 3, 3), "grid7x4x4": (7, 4, 4), "grid6": (6, 6, 6), "grid10": (10, 10, 10)}.items():
+        g = group(name, [block((10 * i, 10 * j, 10 * k), (10 * i + 10, 10 * j + 10, 10 * k + 10))
+                         for k in range(nz) for j in range(ny) for i in range(nx)])
+        n = nx * ny * nz
+        case(f"C26/{name}", g, [("union_all", [0, n])], 1000. * n, large=n == 1000, touching="faces")
     # A brick wall. Every second row stands half a brick to the side, so faces overlap in part.
     for rows, cols in ((6, 6), (20, 20)):
         g = group(f"wall{rows}", [block((20 * i + 10 * (k % 2), 0, 8 * k), (20 * i + 10 * (k % 2) + 20, 10, 8 * k + 8))

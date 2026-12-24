@@ -1,0 +1,33 @@
+{
+"kernel": "occt",
+"title": "OpenCASCADE 8.0.1",
+"machine": "Windows 11, 12 threads",
+"time": [
+{"case": "C1", "tolerance": 1e-09, "n": 29, "wall_ms": [3.3182000006490853, 7.054300000163494], "cpu_ms": [3.0499963828835646, 3.3484084904156184], "volume": 113716.81469282044, "off": 2.220446049250313e-16, "issue": null, "counts": [7, 15, 10], "other_cores": 11.9, "mode": "1", "quick": true},
+{"case": "C2", "tolerance": 1e-09, "n": 19, "wall_ms": [6.20470000012574, 11.7102000003797], "cpu_ms": [5.452370694486985, 5.849646358837899], "volume": 1875.0, "off": 0.0, "issue": null, "counts": [12, 30, 20], "other_cores": 12.6, "mode": "1", "quick": true},
+{"case": "C3", "tolerance": 1e-09, "n": 47, "wall_ms": [2.415199999632023, 3.239499999835971], "cpu_ms": [2.4011600202197707, 2.6217562882495695], "volume": 5000.000000000002, "off": 4.440892098500626e-16, "issue": null, "counts": [12, 26, 16], "other_cores": 11.4, "mode": "1", "quick": true},
+{"case": "C4/N4/seq", "tolerance": 1e-09, "n": 5, "wall_ms": [135.6835000005958, 144.39990000028047], "cpu_ms": [93.90904559166907, 96.67297516275435], "volume": 5738.053289415353, "off": 6.661338147750939e-16, "issue": null, "counts": [22, 60, 40], "other_cores": 11.9, "mode": "1", "quick": true},
+{"case": "C4/N4/multi", "tolerance": 1e-09, "n": 5, "wall_ms": [42.161700000178826, 48.11939999945025], "cpu_ms": [33.25205405893034, 33.492078989098545], "volume": 5738.053289415353, "off": 6.661338147750939e-16, "issue": null, "counts": [22, 60, 40], "other_cores": 12.3, "mode": "1", "quick": true},
+{"case": "C4/N10/seq", "tolerance": 1e-09, "n": 3, "wall_ms": [3912.2895999998946, 4146.438200000375], "cpu_ms": [1923.4524267714767, 1944.4518760055812], "volume": 35862.83305884603, "off": 2.6645352591003757e-15, "issue": null, "counts": [106, 312, 208], "other_cores": 12.0, "mode": "1", "quick": true},
+{"case": "C4/N10/multi", "tolerance": 1e-09, "n": 5, "wall_ms": [418.59310000018013, 436.44599999970524], "cpu_ms": [233.95691374220561, 236.47069928825894], "volume": 35862.83305884603, "off": 2.6645352591003757e-15, "issue": null, "counts": [106, 312, 208], "other_cores": 12.0, "mode": "1", "quick": true},
+{"case": "C4/N32/seq", "error": "no answer within 60 s", "mode": "1", "quick": true},
+{"case": "C4/N32/multi", "tolerance": 1e-09, "n": 3, "wall_ms": [2675.608999999895, 3188.6246000003666], "cpu_ms": [2484.653392517053, 2730.0658125305417], "volume": 367235.41052256187, "off": 5.5844218138645374e-14, "issue": null, "counts": [1030, 3084, 2056], "other_cores": 9.3, "mode": "1", "quick": true},
+{"case": "C5", "tolerance": 1e-09, "n": 5, "wall_ms": [344.2450000002282, 405.32900000016525], "cpu_ms": [346.15251243085515, 409.1515181718373], "volume": 367219.70255929395, "off": 5.5844218138645374e-14, "issue": null, "counts": [1031, 3087, 2058], "other_cores": 5.7, "mode": "1", "quick": true},
+{"case": "C6/common", "tolerance": 1e-09, "n": 14, "wall_ms": [10.375099999691884, 11.303050000151416], "cpu_ms": [10.461607331593072, 11.358111292495629], "volume": 666.6666666661984, "off": 7.024381076803365e-13, "issue": null, "counts": [6, 9, 5], "other_cores": 12.4, "mode": "1", "quick": true},
+{"case": "C6/fuse", "tolerance": 1e-09, "n": 15, "wall_ms": [10.250400000586524, 10.320800000044983], "cpu_ms": [10.31743419715157, 10.40889561015867], "volume": 4045.7223137185283, "off": 1.247890679678676e-13, "issue": null, "counts": [8, 15, 9], "other_cores": 12.4, "mode": "1", "quick": true},
+{"case": "C7", "tolerance": 1e-09, "n": 5, "wall_ms": [47.83450000013545, 59.58999999984371], "cpu_ms": [47.35738415656778, 47.586240037344396], "volume": 4003.1956812540293, "off": 2.4987567570633473e-11, "issue": null, "counts": [7, 12, 8], "other_cores": 11.7, "mode": "1", "quick": true},
+{"case": "C8/sphere-box", "tolerance": 1e-09, "n": 23, "wall_ms": [4.69500000053813, 9.055599999555852], "cpu_ms": [4.65795574494897, 5.145008004037663], "volume": 3665.191429188089, "off": 7.771561172376096e-16, "issue": null, "counts": [4, 9, 5], "other_cores": 12.6, "mode": "1", "quick": true},
+{"case": "C8/sphere+sphere", "tolerance": 1e-09, "n": 14, "wall_ms": [14.162200000100711, 14.460099999723752], "cpu_ms": [14.230343652958634, 14.474628588473726], "volume": 7506.312046951662, "off": 3.4038327711982674e-12, "issue": null, "counts": [2, 9, 6], "other_cores": 11.6, "mode": "1", "quick": true},
+{"case": "C8/cone-cylinder", "tolerance": 1e-09, "n": 5, "wall_ms": [97.81259999999747, 134.6979999998439], "cpu_ms": [63.10554209927477, 64.49031240881921], "volume": 3077.917420908684, "off": 5.041300710217911e-12, "issue": null, "counts": [4, 9, 6], "other_cores": 12.2, "mode": "1", "quick": true},
+{"case": "C8/torus-box", "tolerance": 1e-09, "n": 39, "wall_ms": [3.555899999810208, 3.8573000001633773], "cpu_ms": [3.3392521419240375, 3.8114318039861335], "volume": 1332.3965941470635, "off": 2.220446049250313e-16, "issue": null, "counts": [3, 3, 2], "other_cores": 11.5, "mode": "1", "quick": true},
+{"case": "C8/torus*cylinder", "tolerance": 1e-09, "n": 5, "wall_ms": [44.062099999791826, 61.550399999759975], "cpu_ms": [44.42454849257463, 55.683407964096844], "volume": 70.94385719074096, "off": 8.076164181858303e-10, "issue": null, "counts": [5, 7, 4], "other_cores": 11.6, "mode": "1", "quick": true},
+{"case": "C9/L1/seq", "tolerance": 1e-09, "n": 9, "wall_ms": [19.44640000056097, 21.524499999941327], "cpu_ms": [19.59479834373568, 21.689608693638334], "volume": 14579.999999999996, "off": 2.220446049250313e-16, "issue": null, "counts": [30, 72, 40], "other_cores": 9.1, "mode": "1", "quick": true},
+{"case": "C9/L1/multi", "tolerance": 1e-09, "n": 11, "wall_ms": [13.232999999672757, 18.595499999719323], "cpu_ms": [13.328983333843311, 18.745846223666458], "volume": 14579.999999999996, "off": 2.220446049250313e-16, "issue": null, "counts": [30, 72, 40], "other_cores": 6.4, "mode": "1", "quick": true},
+{"case": "C9/L2/seq", "tolerance": 1e-09, "n": 5, "wall_ms": [689.6919999999227, 744.1413000005923], "cpu_ms": [668.7680777387615, 748.6316979407397], "volume": 10799.999999999998, "off": 0.0, "issue": null, "counts": [414, 984, 488], "other_cores": 5.8, "mode": "1", "quick": true},
+{"case": "C9/L2/multi", "tolerance": 1e-09, "n": 5, "wall_ms": [303.4542000004876, 825.9372000002259], "cpu_ms": [306.15615323528795, 496.89984062875953], "volume": 10799.999999999998, "off": 0.0, "issue": null, "counts": [414, 984, 488], "other_cores": 11.0, "mode": "1", "quick": true}
+],
+"memory": [
+
+],
+"fuzz": null
+}
