@@ -421,7 +421,8 @@ pub(super) fn rims<'a>(
         settle(&mut on, w.closed);
         let n = w.parts.len() as f64;
         if on.is_empty() {
-            if inside(body, id, w)? {
+            let edge = |e: usize, fwd: bool| flips(e, fwd).start;
+            if inside(body, id, w, look, &edge)? {
                 cut_out(w, 0.0, n, &mut out);
             }
             continue;
@@ -498,16 +499,44 @@ fn cut_out(w: &Whole, a: f64, b: f64, out: &mut Vec<Piece>) {
     }
 }
 
-/// Whether an outline without ends on the edges is in the face.
-fn inside(body: &Body, id: FaceId, w: &Whole) -> Result<bool, Lost> {
-    for k in 0..24 {
+/// Whether an outline without ends on the edges is in the face. `edge` says whether the face
+/// is in front along an edge.
+fn inside(
+    body: &Body,
+    id: FaceId,
+    w: &Whole,
+    look: &Look,
+    edge: &impl Fn(usize, bool) -> bool,
+) -> Result<bool, Lost> {
+    let places = (0..24).map(|k| {
         let (path, t0, t1) = &w.parts[k % w.parts.len()];
         let x = (0.37 + 0.618_033_988 * k as f64).fract();
-        let p = path.eval(t0 + (t1 - t0) * x);
+        path.d1(t0 + (t1 - t0) * x)
+    });
+    for (p, _) in places.clone() {
         match body.locate(id, p, TOL) {
             Spot::In => return Ok(true),
             Spot::Out => return Ok(false),
             Spot::On => {}
+        }
+    }
+    // The outline runs along an edge all the way, as that of a round does when it is seen
+    // along its axis. The edge knows its side. If the face has the other side next to it, the
+    // outline is between the two and so in the face.
+    let face = body.face(id);
+    for (p, d) in places {
+        let near = face.fins().map(|f| (body.edge(f.edge).geom.nearest(p).1, f));
+        let Some((_, fin)) = near.min_by(|a, b| a.0.total_cmp(&b.0)) else { break };
+        let across = face.normal(p).cross(d).unit();
+        for step in [1e-4, 1e-3, 1e-2, 1e-1] {
+            let step = step * body.face_bbox(id).diagonal();
+            for q in [p + across * step, p - across * step] {
+                let q = face.surface.closest(q);
+                if step > 10.0 * TOL && body.locate(id, q, TOL) == Spot::In {
+                    let front = look.height(&face.surface, q, &mut None) > 0.0;
+                    return Ok(front != edge(fin.edge.0 as usize, fin.fwd));
+                }
+            }
         }
     }
     Err(Lost)
