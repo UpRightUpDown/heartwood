@@ -107,10 +107,9 @@ pub extern "C" fn hw_edge_line(
         let opt = options(opt)?;
         let g = &edge_of(&body, edge)?.geom;
         heartwood_io::check_edge(g, &opt)?;
-        let mut ts = Vec::new();
-        g.curve.sample_params(g.t0, g.t1, opt.chord, opt.angle, &mut ts);
+        let line = heartwood::mesh::edge_line(g, &opt);
         // SAFETY: the header asks for `capacity` entries.
-        unsafe { points.fill(capacity, count, ts.iter().map(|&t| g.curve.eval(t).into())) }
+        unsafe { points.fill(capacity, count, line.into_iter().map(Into::into)) }
     })
 }
 
