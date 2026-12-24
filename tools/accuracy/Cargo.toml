@@ -1,0 +1,17 @@
+[package]
+name = "accuracy"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+# Not a member of the workspace, so that the kernel gets no new dependency.
+[workspace]
+
+[dependencies]
+heartwood = { path = "open/heartwood" }
+rug = { version = "1", default-features = false, features = ["float", "std"] }
+smallvec = "1"
+rayon = "1"
+
+[profile.release]
+debug = 1
