@@ -10,7 +10,8 @@ from heartwood import _library
 
 ROOT = Path(__file__).resolve().parents[2]
 HEADER = ROOT / "crates" / "heartwood-capi" / "include" / "heartwood.h"
-OBJECTS = {"HwBody", "HwProfile", "HwPath", "HwMesh", "HwImport", "HwBytes", "void"}
+# The header names these structures and never describes them.
+OBJECTS = {"void", *re.findall(r"typedef struct (\w+) \1;", HEADER.read_text("utf-8"))}
 NUMBERS = {
     "double": ctypes.c_double,
     "float": ctypes.c_float,
