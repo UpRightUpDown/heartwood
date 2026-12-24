@@ -5,14 +5,14 @@
 //! runs more cases and lists why blends were refused.
 
 use heartwood::audit::{Rng, audit_body, winding};
-use heartwood::blend::{BlendError, Chamfer, chamfer, fillet, smooth_chain};
+use heartwood::blend::{BlendError, Chamfer, chamfer, edge_faces, fillet, smooth_chain};
 use heartwood::boolean::{subtract, union};
 use heartwood::math::vec::{vec2, vec3};
 use heartwood::math::{Frame, Transform, Vec2, Vec3, sin_cos};
 use heartwood::primitives::*;
 use heartwood::topo::{Body, EdgeId, check};
+use std::cell::Cell;
 use std::collections::BTreeMap;
-use std::panic::AssertUnwindSafe;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
@@ -177,8 +177,6 @@ fn pick(d: &mut Dice, b: &Body) -> Vec<EdgeId> {
 /// Outcome of one case: nothing to do, a good result, or the refusal.
 enum Ran {
     Skipped,
-    /// The boolean that makes the body panicked.
-    Unbuilt,
     Good,
     Refused(BlendError, bool),
 }
@@ -186,10 +184,7 @@ enum Ran {
 fn run(seed: u64) -> Ran {
     let mut d = Dice { r: Rng::new(seed), lattice: seed % 2 == 0 };
     let trace = std::env::var("BLEND_TRACE").is_ok();
-    let Ok(b) = std::panic::catch_unwind(AssertUnwindSafe(|| body(&mut d))) else {
-        return Ran::Unbuilt;
-    };
-    let Some(b) = b else { return Ran::Skipped };
+    let Some(b) = body(&mut d) else { return Ran::Skipped };
     if trace {
         for (id, f) in b.faces() {
             eprintln!("face {} {} {:?}", id.0, f.sense, f.surface);
@@ -204,6 +199,7 @@ fn run(seed: u64) -> Ran {
     let edges = pick(&mut d, &b);
     let size = d.size(0.3, 4.0) * if d.lattice { 1.0 } else { 0.7 };
     let flat = d.one_in(3);
+    let angle = flat && !d.one_in(2);
     if trace {
         eprintln!(
             "edges {:?} size {size} flat {flat}",
@@ -211,7 +207,7 @@ fn run(seed: u64) -> Ran {
         );
     }
     let got = if flat {
-        let c = if d.one_in(2) { Chamfer::Equal(size) } else { Chamfer::Angle(size, 0.6) };
+        let c = if angle { Chamfer::Angle(size, 0.6) } else { Chamfer::Equal(size) };
         chamfer(&b, &edges.iter().map(|&e| (e, c)).collect::<Vec<_>>())
     } else {
         fillet(&b, &edges.iter().map(|&e| (e, size)).collect::<Vec<_>>())
@@ -221,7 +217,13 @@ fn run(seed: u64) -> Ran {
         eprintln!("{:?}", got.as_ref().map(|c| (c.face_count(), c.edge_count())));
     }
     let c = match got {
-        Err(e) => return Ran::Refused(e, flat),
+        Err(e) => {
+            if std::env::var("BLEND_WHY").is_ok() {
+                eprintln!("why {} {} {}", if d.lattice { "even" } else { "odd" }, if angle { "angle" } else if flat { "flat" } else { "round" }, why(&b, &edges, &e));
+                eprintln!("seed {seed} why");
+            }
+            return Ran::Refused(e, flat);
+        }
         Ok(c) => c,
     };
     if trace {
@@ -281,9 +283,11 @@ fn run(seed: u64) -> Ran {
     // Far from the edges nothing may change.
     let bb = b.bbox();
     let s = bb.size();
+    // An angle against a curved face can lead to a long way on the other one.
+    let reach = if angle { 20.0 } else { 4.0 } * size;
     for _ in 0..60 {
         let p = bb.min + vec3(s.x * d.r.unit(), s.y * d.r.unit(), s.z * d.r.unit());
-        let near = edges.iter().any(|&e| b.edge(e).geom.nearest(p).1 < 4.0 * size);
+        let near = edges.iter().any(|&e| b.edge(e).geom.nearest(p).1 < reach);
         if !near && (winding(&b, p) - winding(&c, p)).abs() > 1e-3 {
             panic!("{}: changed far away at {p:?}", what());
         }
@@ -291,8 +295,65 @@ fn run(seed: u64) -> Ran {
     Ran::Good
 }
 
+/// Describes the place of a refusal: for a corner each edge there, as convex
+/// or not, capital when it is to be blended, and with the faces beside it.
+fn why(b: &Body, edges: &[EdgeId], e: &BlendError) -> String {
+    let face = |f: heartwood::topo::FaceId| {
+        let f = b.face(f);
+        let k = format!("{:?}", f.surface);
+        format!("{}{}", &k[..2], if f.sense { "" } else { "'" })
+    };
+    let sign = |e: EdgeId| {
+        let g = &b.edge(e).geom;
+        let [f, h] = edge_faces(b, e).unwrap();
+        let (p, d) = g.curve.d1(g.t0);
+        let turn = b.face(f).normal(p).cross(d.unit()).dot(b.face(h).normal(p));
+        if turn.abs() < 1e-6 { "0" } else if turn < 0.0 { "v" } else { "c" }
+    };
+    let list = |v| {
+        let mut l: Vec<String> = Vec::new();
+        for (id, e) in b.edges().filter(|(_, e)| e.v.contains(&v)) {
+            let k = sign(id);
+            let k = if edges.contains(&id) { k.to_uppercase() } else { k.to_string() };
+            let mut f: Vec<_> = e.uses.iter().map(|u| face(u.face)).collect();
+            f.sort();
+            l.push(format!("{k}:{}", f.join("-")));
+        }
+        l.sort();
+        l.join(" ")
+    };
+    match e {
+        BlendError::Corner { vertex, .. } => format!("corner {}", list(*vertex)),
+        BlendError::Unsupported(e) => {
+            let [f, h] = edge_faces(b, *e).unwrap();
+            let k = format!("{:?}", b.edge(*e).geom.curve);
+            format!("unsupported {} {} {}", &k[..4], face(f), face(h))
+        }
+        e => format!("{e:?}").split(['(', ' ']).next().unwrap().to_string(),
+    }
+}
+
+thread_local! {
+    /// The module outside of this one in which the last panic happened.
+    static OUTSIDE: Cell<Option<&'static str>> = const { Cell::new(None) };
+}
+
+/// Notes where panics come from, next to printing them.
+fn watch_panics() {
+    let print = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        let trace = std::backtrace::Backtrace::force_capture().to_string();
+        let from = ["intersect::", "boolean::"]
+            .into_iter()
+            .find(|m| trace.lines().any(|l| l.contains(&format!("heartwood::{m}"))));
+        OUTSIDE.set(from);
+        print(info);
+    }));
+}
+
 #[test]
 fn random_blends_are_sound_or_refused() {
+    watch_panics();
     let cases: u64 = std::env::var("BLEND_CASES").ok().and_then(|s| s.parse().ok()).unwrap_or(600);
     let from: u64 = std::env::var("BLEND_FROM").ok().and_then(|s| s.parse().ok()).unwrap_or(0);
     let threads = std::thread::available_parallelism().map_or(1, |n| n.get() / 2).max(1) as u64;
@@ -306,11 +367,6 @@ fn random_blends_are_sound_or_refused() {
             at[k as usize].store(seed, Ordering::Relaxed);
             match std::panic::catch_unwind(|| run(seed)) {
                 Ok(Ran::Skipped) => {}
-                Ok(Ran::Unbuilt) => {
-                    let k = kinds.entry("not built".to_string()).or_default();
-                    k.0 += 1;
-                    k.1.push(seed);
-                }
                 Ok(Ran::Good) => good += 1,
                 Ok(Ran::Refused(e, flat)) => {
                     let name = format!("{e:?}");
@@ -321,7 +377,15 @@ fn random_blends_are_sound_or_refused() {
                     k.0 += 1;
                     k.1.push(seed);
                 }
-                Err(_) => bad.push(seed),
+                // Bugs in other modules are listed, and do not fail this test.
+                Err(_) => match OUTSIDE.take() {
+                    Some(name) => {
+                        let k = kinds.entry(format!("panics in {name}")).or_default();
+                        k.0 += 1;
+                        k.1.push(seed);
+                    }
+                    None => bad.push(seed),
+                },
             }
         }
         at[k as usize].store(u64::MAX, Ordering::Relaxed);

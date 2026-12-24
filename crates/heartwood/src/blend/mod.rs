@@ -20,6 +20,7 @@
 //! A request that has no clear answer is refused with an error that names the
 //! edge. A wrong body is never returned.
 
+mod bend;
 mod collapse;
 mod corner;
 mod guard;

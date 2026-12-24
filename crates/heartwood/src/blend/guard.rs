@@ -11,7 +11,7 @@
 //! both. So it is enough to test the edges, and one point of each curve in
 //! which the surfaces meet.
 
-use super::splice::{Draft, Job};
+use super::splice::{Draft, Job, Skin};
 use super::star::{Spoke, Star};
 use super::strip::Strip;
 use super::{BlendError, IdMap};
@@ -31,8 +31,9 @@ const SLACK: f64 = 1e-3;
 /// The space between an edge and its strip, or between a corner and its ball.
 struct Zone<'a> {
     kind: Kind<'a>,
-    /// The blended edge, to name in an error.
+    /// The blended edge and a face beside it, to name in an error.
     edge: EdgeId,
+    face: FaceId,
     slab: Slab,
     /// Edges around the new face.
     rim: SmallVec<[(EdgeId, Arc<EdgeGeom>); 6]>,
@@ -135,7 +136,7 @@ impl Zone<'_> {
         match &self.kind {
             Kind::Strip { s, t0, t1 } => {
                 let t = s.station(q, 0.5 * (t0 + t1));
-                t >= *t0 && t <= *t1 && s.covers(body, q, TOL)
+                t >= *t0 && t <= *t1 && s.covers(q, TOL)
             }
             Kind::Ball { c, r, convex, faces, .. } => {
                 let side = if *convex { -1.0 } else { 1.0 };
@@ -204,13 +205,9 @@ pub fn check(job: &Job) -> Result<(), BlendError> {
             if apart
                 && z.slab.overlaps(&y.slab.bb)
                 && y.slab.overlaps(&z.slab.bb)
-                && zones_clash(z, y)
+                && zones_clash(body, z, y)
             {
-                let face = match &y.kind {
-                    Kind::Strip { s, .. } => s.sides[0].face,
-                    Kind::Ball { faces, .. } => faces[0],
-                };
-                return Err(BlendError::Blocked { edge: z.edge, face });
+                return Err(BlendError::Blocked { edge: z.edge, face: y.face });
             }
         }
     }
@@ -237,34 +234,27 @@ fn zones<'a>(job: &'a Job) -> Vec<Zone<'a>> {
     let mut out = Vec::with_capacity(job.strips.len() + job.patches.len());
     for (i, s) in job.strips.iter().enumerate() {
         let draft = job.strip_face(i);
+        if !draft.gone {
+            let ((a0, a1), (b0, b1)) = (job.range(i, 0), job.range(i, 1));
+            let ends = if s.is_ring() { [VertId::NONE; 2] } else { s.v };
+            out.push(strip_zone(job, s, draft, (a0.min(b0), a1.max(b1)), s.sides[0].face, ends));
+        }
+    }
+    for (i, p) in job.patches.iter().enumerate() {
+        let draft = job.patch_face(i);
         if draft.gone {
             continue;
         }
-        let ((a0, a1), (b0, b1)) = (job.range(i, 0), job.range(i, 1));
-        let (t0, t1) = (a0.min(b0), a1.max(b1));
-        // From the edge's own ends, so that the corners are covered as well.
-        let (e0, e1) = (t0.min(s.geom.t0), t1.max(s.geom.t1));
-        let bb = s.bbox(e0, e1).grow(TOL);
-        let slab = match &s.geom.curve {
-            Curve::Line { d, .. } => {
-                let ends = [e0, e1];
-                let pts = ends
-                    .iter()
-                    .flat_map(|&t| [s.contact(0, t), s.contact(1, t), s.geom.curve.eval(t)]);
-                let x = (s.contact(0, e0) - s.contact(1, e0)).reject(*d).unit();
-                Slab::new([*d, x, d.cross(x)], pts, bb)
+        let star = &job.stars[p.star];
+        let ends = [star.vert, VertId::NONE];
+        let (c, r, surface, convex) = match &p.skin {
+            Skin::Ball { c, r, surface, convex } => (*c, *r, surface, *convex),
+            Skin::Bend(s) => {
+                let range = (s.geom.t0, s.geom.t1);
+                out.push(strip_zone(job, s, draft, range, star.faces[0], ends));
+                continue;
             }
-            _ => Slab::new([Vec3::X, Vec3::Y, Vec3::Z], bb.corners().into_iter(), bb),
         };
-        let (rim, tips) = rim(job, draft);
-        let ends = if s.is_ring() { [VertId::NONE; 2] } else { s.v };
-        out.push(Zone { kind: Kind::Strip { s, t0, t1 }, edge: s.edge, slab, rim, tips, ends });
-    }
-    for (i, p) in job.patches.iter().enumerate() {
-        let (Surface::Sphere { f, r }, false) = (&p.surface, job.patch_face(i).gone) else {
-            continue;
-        };
-        let draft = job.patch_face(i);
         // The rim is made of great circles, with the patch to the left.
         let sides = draft
             .loops
@@ -272,37 +262,53 @@ fn zones<'a>(job: &'a Job) -> Vec<Zone<'a>> {
             .flat_map(|l| l.fins())
             .map(|x| {
                 let Curve::Circle { f, .. } = &job.geom(x.edge).curve else { unreachable!() };
-                if x.fwd == p.sense { f.z } else { -f.z }
+                if x.fwd == convex { f.z } else { -f.z }
             })
             .collect();
         let (rim, tips) = rim(job, draft);
-        let star = &job.stars[p.star];
-        let v = job.body.vertex(star.vert).p;
-        let mut bb = Aabb::from_points([v]);
+        let mut bb = Aabb::from_points([job.body.vertex(star.vert).p]);
         rim.iter().for_each(|(_, g)| bb = bb.union(g.bbox));
         for a in [Vec3::X, Vec3::Y, Vec3::Z] {
-            for q in [f.o + a * *r, f.o - a * *r] {
-                bb.add(q);
-            }
+            bb.add(c + a * r);
+            bb.add(c - a * r);
         }
         let bb = bb.grow(TOL);
         out.push(Zone {
-            kind: Kind::Ball {
-                surface: &p.surface,
-                c: f.o,
-                r: *r,
-                convex: p.sense,
-                faces: star.faces.clone(),
-                sides,
-            },
+            kind: Kind::Ball { surface, c, r, convex, faces: star.faces.clone(), sides },
             edge: star.spokes[0].edge,
+            face: star.faces[0],
             slab: Slab::new([Vec3::X, Vec3::Y, Vec3::Z], bb.corners().into_iter(), bb),
             rim,
             tips,
-            ends: [star.vert, VertId::NONE],
+            ends,
         });
     }
     out
+}
+
+fn strip_zone<'a>(
+    job: &Job,
+    s: &'a Strip,
+    draft: &Draft,
+    (t0, t1): (f64, f64),
+    face: FaceId,
+    ends: [VertId; 2],
+) -> Zone<'a> {
+    // From the edge's own ends, so that the corners are covered as well.
+    let (e0, e1) = (t0.min(s.geom.t0), t1.max(s.geom.t1));
+    let bb = s.bbox(e0, e1).grow(TOL);
+    let slab = match &s.geom.curve {
+        Curve::Line { d, .. } => {
+            let pts = [e0, e1];
+            let pts =
+                pts.iter().flat_map(|&t| [s.contact(0, t), s.contact(1, t), s.geom.curve.eval(t)]);
+            let x = (s.contact(0, e0) - s.contact(1, e0)).reject(*d).unit();
+            Slab::new([*d, x, d.cross(x)], pts, bb)
+        }
+        _ => Slab::new([Vec3::X, Vec3::Y, Vec3::Z], bb.corners().into_iter(), bb),
+    };
+    let (rim, tips) = rim(job, draft);
+    Zone { kind: Kind::Strip { s, t0, t1 }, edge: s.edge, face, slab, rim, tips, ends }
 }
 
 /// Parameters where an edge meets a surface. For an edge that lies on the
@@ -433,8 +439,8 @@ fn is_clear(z: &Zone, s: &Surface) -> bool {
 }
 
 /// Whether two strips that share no corner touch, other than in an edge or a
-/// vertex that they share.
-fn zones_clash(a: &Zone, b: &Zone) -> bool {
+/// vertex that they share, or one reaches into the part that the other changes.
+fn zones_clash(body: &Body, a: &Zone, b: &Zone) -> bool {
     if a.rim.iter().any(|x| b.rim.iter().any(|y| x.0 == y.0)) {
         return false;
     }
@@ -444,7 +450,8 @@ fn zones_clash(a: &Zone, b: &Zone) -> bool {
     for (x, y) in [(a, b), (b, a)] {
         for (_, g) in x.rim.iter().filter(|x| y.slab.overlaps(&x.1.bbox)) {
             let mut hits = touches(g, y.surface()).into_iter().map(|t| g.curve.eval(t));
-            if hits.any(|p| far(p) && y.shows(p)) {
+            let inside = |p: Point| far(p) && y.covers(body, p);
+            if hits.any(|p| far(p) && y.shows(p)) || inside(g.start()) || inside(g.mid()) {
                 return true;
             }
         }

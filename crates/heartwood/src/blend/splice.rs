@@ -1,7 +1,7 @@
 //! Puts strips and corner patches into the body.
 
 use super::collapse::Short;
-use super::corner::{Piece, Plan, seen_from, turn};
+use super::corner::{Piece, Plan, turn};
 use super::star::{Spoke, Star};
 use super::strip::Strip;
 use super::{BlendError, Few, IdMap, Item, guard};
@@ -39,13 +39,19 @@ impl Gone {
     }
 }
 
-/// A patch of a ball at a corner.
+/// A new face at a corner.
 pub struct Patch {
     /// Number of the star it belongs to.
     pub star: usize,
-    pub surface: Surface,
-    pub sense: bool,
-    pub rim: Vec<Fin>,
+    pub skin: Skin,
+    rim: Vec<Fin>,
+}
+
+pub enum Skin {
+    /// Part of a ball that touches all faces around the vertex.
+    Ball { c: Point, r: f64, surface: Surface, convex: bool },
+    /// A strip along an edge that another strip leaves.
+    Bend(Box<Strip>),
 }
 
 /// A loop of a face as it is after the pass.
@@ -113,26 +119,22 @@ pub struct Job<'a> {
 /// Blends as many of the edges as can go together. Returns the new body and
 /// what is left to do on it.
 pub fn stage(body: &Body, todo: &[Item]) -> Result<(Body, Vec<Item>), BlendError> {
-    let mut job = Job::new(body, todo)?;
-    let mut later: Vec<(usize, EdgeId, Few<EdgeId>, bool)> = Vec::new();
+    let job = Job::new(body, todo)?;
+    let mut later: Vec<(usize, EdgeId, Few<EdgeId>)> = Vec::new();
     let mut groups = Groups((0..todo.len() as u32).collect());
     for (k, star) in job.stars.iter().enumerate() {
-        let num = |e: EdgeId| job.strip_of[&e.0];
+        let num = |i: usize| job.strip_of[&star.spokes[i].edge.0];
         match job.plan(star)? {
-            Plan::Later { first, rest, join } => {
-                if join {
-                    groups.join(num(rest[0]), num(rest[1]));
-                }
-                later.push((k, first, rest, join));
-            }
+            Plan::Later { first, rest } => later.push((k, first, rest)),
             Plan::Runout(_) => {}
-            Plan::Joint(i, j) | Plan::Mitre(i, j) => {
-                groups.join(num(star.spokes[i].edge), num(star.spokes[j].edge));
+            Plan::Joint(i, j) | Plan::Mitre(i, j) => groups.join(num(i), num(j)),
+            Plan::Bend(_) => {
+                let ks: Few<usize> =
+                    (0..3).filter(|&k| job.strip_of.contains_key(&star.spokes[k].edge.0)).collect();
+                ks[1..].iter().for_each(|&k| groups.join(num(ks[0]), num(k)));
             }
             Plan::Ball(ks) | Plan::Point(ks) => {
-                for &k in &ks[1..] {
-                    groups.join(num(star.spokes[ks[0]].edge), num(star.spokes[k].edge));
-                }
+                ks[1..].iter().for_each(|&k| groups.join(num(ks[0]), num(k)));
             }
         }
     }
@@ -141,7 +143,7 @@ pub fn stage(body: &Body, todo: &[Item]) -> Result<(Body, Vec<Item>), BlendError
     }
     // A group has to wait while another one has to go before it.
     let mut waits = vec![false; todo.len()];
-    for (k, first, rest, _) in &later {
+    for (k, first, rest) in &later {
         for r in rest {
             let (a, b) = (groups.find(job.strip_of[&first.0]), groups.find(job.strip_of[&r.0]));
             if a == b {
@@ -152,34 +154,14 @@ pub fn stage(body: &Body, todo: &[Item]) -> Result<(Body, Vec<Item>), BlendError
     }
     let ready = |i: usize| !waits[groups.find(i as u32) as usize];
     let now: Vec<Item> = (0..todo.len()).filter(|&i| ready(i)).map(|i| todo[i]).collect();
-    let mut rest: Vec<Item> = (0..todo.len()).filter(|&i| !ready(i)).map(|i| todo[i]).collect();
+    let rest: Vec<Item> = (0..todo.len()).filter(|&i| !ready(i)).map(|i| todo[i]).collect();
     if now.is_empty() {
-        let (k, first, ..) = later[0];
+        let (k, first, _) = later[0];
         return Err(BlendError::Corner { edge: first, vertex: job.stars[k].vert });
     }
     let mut sub = Job::new(body, &now)?;
     sub.wait = rest.iter().map(|i| (i.0.0, ())).collect();
-    let mut joins = Vec::new();
-    for (k, first, _, join) in later {
-        if !join || !sub.strip_of.contains_key(&first.0) {
-            continue;
-        }
-        let star = &job.stars[k];
-        let i = star.spokes.iter().position(|s| s.edge == first).unwrap();
-        let size = job.joining_size(star, first);
-        joins.push((star.faces[(i + 1) % 3], star.spokes[(i + 2) % 3], size, star.vert));
-    }
-    job = sub;
-    let (out, inserts) = job.run_keeping_inserts()?;
-    for (face, spoke, size, vertex) in joins {
-        let fin = inserts.iter().find(|x| x.0 == face && x.1 == spoke).map(|x| x.2);
-        let (Some(fin), Some(size)) = (fin, size) else {
-            return Err(BlendError::Corner { edge: spoke.edge, vertex });
-        };
-        rest.push((fin.edge, seen_from(size, fin.fwd)));
-    }
-    rest.sort_unstable_by_key(|i| i.0);
-    Ok((out, rest))
+    Ok((sub.run()?, rest))
 }
 
 /// Edges that have to go together.
@@ -313,8 +295,8 @@ impl<'a> Job<'a> {
         self.ends[i][s.end] = End { at, chain };
     }
 
-    pub fn add_face(&mut self, surface: Surface, sense: bool, rim: Vec<Fin>) {
-        self.patches.push(Patch { star: self.solving, surface, sense, rim });
+    pub fn add_patch(&mut self, skin: Skin, rim: Vec<Fin>) {
+        self.patches.push(Patch { star: self.solving, skin, rim });
     }
 
     /// Range of the contact curve on one side of a strip.
@@ -358,11 +340,7 @@ impl<'a> Job<'a> {
         self.strip_face(self.strips.len() + i)
     }
 
-    fn run(self) -> Result<Body, BlendError> {
-        self.run_keeping_inserts().map(|r| r.0)
-    }
-
-    fn run_keeping_inserts(mut self) -> Result<(Body, Vec<(FaceId, Spoke, Fin)>), BlendError> {
+    fn run(mut self) -> Result<Body, BlendError> {
         let stars = std::mem::take(&mut self.stars);
         for (i, s) in stars.iter().enumerate() {
             self.solving = i;
@@ -373,9 +351,7 @@ impl<'a> Job<'a> {
         self.draft();
         self.collapse(short)?;
         guard::check(&self)?;
-        let out = self.commit();
-        self.inserts.retain(|x| !self.spare_edges.contains(&x.2.edge));
-        Ok((out, self.inserts))
+        Ok(self.commit())
     }
 
     /// Refuses contact curves and cut edges that would run backwards. Returns
@@ -468,7 +444,10 @@ impl<'a> Job<'a> {
         for p in &mut self.patches {
             let loops = smallvec![Part::New(std::mem::take(&mut p.rim))];
             fresh.push(Draft { face: FaceId(first + fresh.len() as u32), loops, gone: false });
-            self.skins.push((p.surface.clone(), p.sense));
+            self.skins.push(match &p.skin {
+                Skin::Ball { surface, convex, .. } => (surface.clone(), *convex),
+                Skin::Bend(s) => (s.surface.clone(), s.sense),
+            });
         }
 
         // Faces of the body with an edge that changes.
@@ -500,7 +479,7 @@ impl<'a> Job<'a> {
     }
 
     /// Builds the new body.
-    fn commit(&mut self) -> Body {
+    fn commit(mut self) -> Body {
         let body = self.body;
         let is_new = |e: EdgeId| e.0 as usize >= body.edges.capacity();
         let mut out = body.clone();

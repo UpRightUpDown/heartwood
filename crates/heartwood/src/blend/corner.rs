@@ -6,10 +6,10 @@
 //! curve meets the edge that stays. These points come first, each from an exact
 //! intersection, and the new edges are drawn between them.
 
-use super::splice::Job;
-use super::star::{Spoke, Star, continues, leaves};
+use super::splice::{Job, Skin};
+use super::star::{Spoke, Star, continues, is_convex, leaves};
 use super::strip::{FLAT, Strip, offset};
-use super::{BlendError, Chamfer, Few, Size};
+use super::{BlendError, Few};
 use crate::TOL;
 use crate::geom::{Curve, Surface};
 use crate::intersect::{SurfacePair, curve_surface, intersect_surfaces};
@@ -30,9 +30,11 @@ pub enum Plan {
     Ball(Few<usize>),
     /// Chamfers that meet in one point.
     Point(Few<usize>),
-    /// `first` has to be blended before `rest`. When `join` is set, the edge
-    /// that `first` leaves at this vertex then joins the two others.
-    Later { first: EdgeId, rest: Few<EdgeId>, join: bool },
+    /// One of three edges is blended as if it were alone. The other blends go
+    /// around it, along the edge that it leaves on the face between them.
+    Bend(usize),
+    /// `first` has to be blended before `rest`.
+    Later { first: EdgeId, rest: Few<EdgeId> },
 }
 
 /// Where a contact curve meets an edge that stays.
@@ -59,11 +61,11 @@ pub fn after(end: usize) -> usize {
 }
 
 impl Job<'_> {
-    fn strip_at(&self, s: Spoke) -> &Strip {
+    pub fn strip_at(&self, s: Spoke) -> &Strip {
         &self.strips[self.strip_of[&s.edge.0] as usize]
     }
 
-    fn corner(&self, star: &Star, i: usize) -> BlendError {
+    pub fn corner(&self, star: &Star, i: usize) -> BlendError {
         BlendError::Corner { edge: star.spokes[i].edge, vertex: star.vert }
     }
 
@@ -78,9 +80,9 @@ impl Job<'_> {
         let alike = ks.iter().all(|&i| strip(i).convex == strip(ks[0]).convex);
         let same_size = ks.iter().all(|&i| strip(i).size == strip(ks[0]).size);
         let round = strip(ks[0]).radius().is_some();
-        let later = |first: usize, join: bool| {
+        let later = |first: usize| {
             let rest = ks.iter().filter(|&&i| i != first).map(|&i| edge(i)).collect();
-            Ok(Plan::Later { first: edge(first), rest, join })
+            Ok(Plan::Later { first: edge(first), rest })
         };
         // The one with the larger reach comes first, and the lower handle when
         // they are equal.
@@ -113,11 +115,19 @@ impl Job<'_> {
                 if (i + 1) % n != j {
                     continue;
                 }
+                if !alike && n == 3 {
+                    // The one like the third edge goes first.
+                    let l = (j + 1) % n;
+                    let first =
+                        if strip(i).convex == is_convex(self.body, star.spokes[l]) { i } else { j };
+                    return Ok(Plan::Bend(first));
+                }
                 if !alike || n == 2 {
                     return refuse;
                 }
                 if n == 3 {
-                    let u = star.spokes[(j + 1) % n];
+                    let l = (j + 1) % n;
+                    let u = star.spokes[l];
                     let (si, sj) = (star.spokes[i], star.spokes[j]);
                     let a = self.hit(si, 1 - after(si.end), u, true);
                     let b = self.hit(sj, after(sj.end), u, true);
@@ -125,20 +135,20 @@ impl Job<'_> {
                         (Some(a), Some(b)) if a.p.dist(b.p) <= TOL => Ok(Plan::Mitre(i, j)),
                         (Some(a), Some(b)) => {
                             let v = self.body.vertex(star.vert).p;
-                            later(if a.p.dist2(v) > b.p.dist2(v) { i } else { j }, false)
+                            later(if a.p.dist2(v) > b.p.dist2(v) { i } else { j })
                         }
                         // The one that runs past the end of the edge.
-                        (None, Some(_)) => later(i, false),
-                        (Some(_), None) => later(j, false),
-                        (None, None) => later(largest(), false),
+                        (None, Some(_)) => later(i),
+                        (Some(_), None) => later(j),
+                        (None, None) => later(largest()),
                     };
                 }
-                return later(largest(), false);
+                return later(largest());
             }
-            return if alike { later(largest(), false) } else { refuse };
+            return if alike { later(largest()) } else { refuse };
         }
         if ks.len() < n {
-            return if alike && !round { later(largest(), false) } else { refuse };
+            return if alike && !round { later(largest()) } else { refuse };
         }
         if alike && round && same_size {
             return Ok(Plan::Ball(ks));
@@ -150,43 +160,21 @@ impl Job<'_> {
             for i in 0..3 {
                 let (j, k) = ((i + 1) % 3, (i + 2) % 3);
                 let odd = strip(j).convex == strip(k).convex && strip(i).convex != strip(j).convex;
-                let pair = self.pair(star, j, k);
+                let pair = self.bend_size(star, i);
                 if odd && pair.is_some() {
-                    return later(i, true);
+                    return Ok(Plan::Bend(i));
                 }
                 if alike && round && pair.is_some() {
                     // Two equal ones and a different one.
                     return if strip(i).radius() > strip(j).radius() {
-                        later(i, true)
+                        Ok(Plan::Bend(i))
                     } else {
                         Err(BlendError::Unsupported(edge(i)))
                     };
                 }
             }
         }
-        if alike && !round { later(largest(), false) } else { refuse }
-    }
-
-    /// The size for an edge that joins the strips at two neighbouring spokes
-    /// along the face between them, with that face first. `None` when the two
-    /// do not fit together.
-    fn pair(&self, star: &Star, j: usize, k: usize) -> Option<Size> {
-        let (a, b) = (self.strip_at(star.spokes[j]), self.strip_at(star.spokes[k]));
-        // The shared face comes after spoke `j` and before spoke `k`.
-        let first = |s: &Strip, side: usize| match s.size {
-            Size::Flat(c) if side == 1 => c.swapped().map(Size::Flat),
-            size => Some(size),
-        };
-        let (x, y) =
-            (first(a, after(star.spokes[j].end))?, first(b, 1 - after(star.spokes[k].end))?);
-        (x == y).then_some(x)
-    }
-
-    /// The size of the edge that `first` leaves behind on the face shared by
-    /// the two other edges at a vertex, with that face first.
-    pub fn joining_size(&self, star: &Star, first: EdgeId) -> Option<Size> {
-        let i = star.spokes.iter().position(|s| s.edge == first)?;
-        self.pair(star, (i + 1) % 3, (i + 2) % 3)
+        if alike && !round { later(largest()) } else { refuse }
     }
 
     /// Ends all strips at a vertex.
@@ -197,6 +185,7 @@ impl Job<'_> {
             Plan::Mitre(i, j) => self.mitre(star, i, j).ok_or_else(|| self.corner(star, i)),
             Plan::Ball(_) => self.ball(star).ok_or_else(|| self.corner(star, 0)),
             Plan::Point(_) => self.point(star).ok_or_else(|| self.corner(star, 0)),
+            Plan::Bend(i) => self.bend(&star.turned(i)),
             Plan::Later { first, .. } => Err(BlendError::Corner { edge: first, vertex: star.vert }),
         }
     }
@@ -204,7 +193,7 @@ impl Job<'_> {
     /// Where the contact curve of a strip meets the edge `u`, near the vertex
     /// they come from. `direct` when the edge ends at the vertex of the strip.
     /// `None` when it misses the edge, or meets it beyond its far end.
-    fn hit(&self, sp: Spoke, side: usize, u: Spoke, direct: bool) -> Option<Hit> {
+    pub fn hit(&self, sp: Spoke, side: usize, u: Spoke, direct: bool) -> Option<Hit> {
         let s = self.strip_at(sp);
         let curve = s.sides[side].curve.as_ref()?;
         let face = self.body.face(s.sides[side].face);
@@ -253,7 +242,7 @@ impl Job<'_> {
 
     /// Where the contact curves of two neighbouring strips cross on the face
     /// between them: the parameters on both and the point.
-    fn cross(&self, a: Spoke, b: Spoke) -> Option<(f64, f64, Point)> {
+    pub fn cross(&self, a: Spoke, b: Spoke) -> Option<(f64, f64, Point)> {
         let (sa, sb) = (self.strip_at(a), self.strip_at(b));
         let (ia, ib) = (after(a.end), 1 - after(b.end));
         let (ca, cb) = (sa.sides[ia].curve.as_ref()?, sb.sides[ib].curve.as_ref()?);
@@ -480,7 +469,7 @@ impl Job<'_> {
         // Poles away from the patch.
         let mid = points.iter().fold(Vec3::ZERO, |a, &p| a + (p - c)).unit();
         let f = Frame::from_zx(c, mid.any_perp(), mid);
-        self.add_face(Surface::Sphere { f, r }, convex, rim);
+        self.add_patch(Skin::Ball { c, r, surface: Surface::Sphere { f, r }, convex }, rim);
         self.gone.extend(star);
         Some(())
     }
@@ -574,7 +563,7 @@ pub fn turn(f: Fin) -> Fin {
 
 /// Parameter of a point on an edge or on the curve of the edge beyond one of
 /// its ends, near end `end`. `None` when the point is off the curve.
-fn param_on(edge: &Edge, end: usize, p: Point) -> Option<f64> {
+pub fn param_on(edge: &Edge, end: usize, p: Point) -> Option<f64> {
     let g = &edge.geom;
     let from = if end == 0 { g.t0 } else { g.t1 };
     let mut t = g.curve.project(p, g.t0);
@@ -611,7 +600,7 @@ pub fn cutter(face: &Face, c: &Curve) -> Surface {
 
 /// The part from `p` to `q` of the curve in which two surfaces meet. `near` is
 /// a point close to the wanted part, and `ok` tells good points from bad.
-fn between(
+pub fn between(
     a: &Surface,
     b: &Surface,
     p: Point,
@@ -648,13 +637,4 @@ fn between(
         }
     }
     best.map(|b| b.1)
-}
-
-/// The size of a chamfer or round, seen from the face `first`.
-pub fn seen_from(size: Size, first: bool) -> Size {
-    match size {
-        Size::Flat(c) if !first => Size::Flat(c.swapped().unwrap_or(c)),
-        Size::Flat(Chamfer::Setbacks(a, b)) if a == b => Size::Flat(Chamfer::Equal(a)),
-        s => s,
-    }
 }

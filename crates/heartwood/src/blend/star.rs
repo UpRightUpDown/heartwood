@@ -145,6 +145,12 @@ pub fn continues(body: &Body, a: Spoke, b: Spoke) -> bool {
     same(a0, b1) && same(a1, b0)
 }
 
+/// Whether the body is convex along an edge, near one of its ends.
+pub fn is_convex(body: &Body, s: Spoke) -> bool {
+    let [before, after] = normals(body, s);
+    after.cross(leaves(body.edge(s.edge), s.end)).dot(before) < 0.0
+}
+
 /// Whether the two faces of an edge meet at an angle.
 fn is_sharp(body: &Body, s: Spoke) -> bool {
     let [m, n] = normals(body, s);

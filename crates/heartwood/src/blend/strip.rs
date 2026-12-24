@@ -129,6 +129,14 @@ impl Path {
 }
 
 impl Profile {
+    /// Distance of a point from the profile through `p`, positive outside.
+    fn height(&self, v: Vec2, p: Vec2) -> f64 {
+        match self {
+            Profile::Line { n } => n.dot(v - p),
+            Profile::Circle { c, r, out } => ((v - *c).norm() - r) * out,
+        }
+    }
+
     fn normal(&self, p: Vec2) -> Vec2 {
         match self {
             Profile::Line { n } => *n,
@@ -199,6 +207,8 @@ pub struct Side {
     pub curve: Option<Curve>,
     /// The same in the section.
     at: Vec2,
+    /// The face in the section.
+    profile: Profile,
 }
 
 /// The blend along one edge.
@@ -224,14 +234,27 @@ impl Strip {
         let Some([fa, fb]) = super::edge_faces(body, edge) else {
             return Err(BlendError::Unsupported(edge));
         };
-        let (a, b) = (body.face(fa), body.face(fb));
-        let g = &e.geom;
+        if fa == fb {
+            return Err(BlendError::Smooth(edge));
+        }
+        Strip::between(edge, &e.geom, e.v, [(fa, body.face(fa)), (fb, body.face(fb))], size)
+    }
+
+    /// The blend along a curve in which two faces meet. The first face has the
+    /// curve as a forward edge. `edge` is the one to name in errors.
+    pub fn between(
+        edge: EdgeId,
+        g: &Arc<EdgeGeom>,
+        v: [VertId; 2],
+        [(fa, a), (fb, b)]: [(FaceId, &Face); 2],
+        size: Size,
+    ) -> Result<Strip, BlendError> {
         let (p, d) = g.curve.d1(g.t0);
         let (na, nb) = (a.normal(p), b.normal(p));
         let into = na.cross(d.unit());
         // Both the sine and the side of the turn.
         let turn = into.dot(nb);
-        if fa == fb || turn.abs() < FLAT {
+        if turn.abs() < FLAT {
             return Err(BlendError::Smooth(edge));
         }
         let convex = turn < 0.0;
@@ -290,12 +313,13 @@ impl Strip {
             Some((m, r)) => (round_surface(&path, m, r, g.t0), convex),
             None => flat_surface(&path, at, g.t0, convex),
         };
-        let side = |face, at: Vec2| {
+        let side = |face, at: Vec2, profile| {
             let point = matches!(path, Path::Circle { .. }) && at.x < TOL;
-            Side { face, curve: (!point).then(|| path.curve(at)), at }
+            Side { face, curve: (!point).then(|| path.curve(at)), at, profile }
         };
-        let sides = [side(fa, at[0]), side(fb, at[1])];
-        Ok(Strip { edge, size, geom: g.clone(), v: e.v, sides, surface, sense, convex, path, ball })
+        let sides = [side(fa, at[0], pa), side(fb, at[1], pb)];
+        let geom = g.clone();
+        Ok(Strip { edge, size, geom, v, sides, surface, sense, convex, path, ball })
     }
 
     pub fn is_ring(&self) -> bool {
@@ -402,14 +426,10 @@ impl Strip {
 
     /// Whether a point lies between the edge and the strip: in the part that
     /// the blend cuts off or fills in. Says nothing about the ends.
-    pub fn covers(&self, body: &Body, q: Point, tol: f64) -> bool {
+    pub fn covers(&self, q: Point, tol: f64) -> bool {
         let side = if self.convex { -1.0 } else { 1.0 };
-        let inner = self.sides.iter().all(|s| {
-            let f = body.face(s.face);
-            let d = f.surface.dist(q) * if f.sense { side } else { -side };
-            d >= -tol
-        });
-        let v = self.path.flat(q);
+        let (v, e) = (self.path.flat(q), self.path.edge());
+        let inner = self.sides.iter().all(|s| s.profile.height(v, e) * side >= -tol);
         inner
             && match self.ball {
                 Some((m, r)) => self.shows(q, tol) && (v - m).norm() >= r - tol,
