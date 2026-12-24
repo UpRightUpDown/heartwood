@@ -14,6 +14,9 @@
 //! like any others. All work is counted, and when it goes beyond a limit the
 //! answer is an error and not an incomplete result.
 
+// Negated comparisons also catch results that are not a number.
+#![allow(clippy::neg_cmp_op_on_partial_ord)]
+
 mod cells;
 mod contact;
 mod curves;

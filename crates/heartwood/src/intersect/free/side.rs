@@ -28,14 +28,14 @@ struct Bend {
 /// gets lost. But the surface less the pole is the distance from the edge times
 /// another patch, whose derivative has the same direction and does not fade.
 #[derive(Clone, Debug)]
-struct Pole {
+pub struct Pole {
     /// The direction that has no effect at the pole: 0 for `u`.
-    axis: usize,
+    pub axis: usize,
     /// The pole is at the end of the other direction, not at the start.
-    far: bool,
+    pub far: bool,
     net: Vec<Hom>,
     bend: Bend,
-    point: Point,
+    pub point: Point,
 }
 
 #[derive(Clone, Debug)]
@@ -109,6 +109,11 @@ impl Cell {
     pub fn hi(&self, k: usize) -> f64 {
         self.mid[k] + self.half[k]
     }
+    /// Whether the cell goes up to a pole of its patch.
+    pub fn reaches(&self, p: &Pole) -> bool {
+        let k = 1 - p.axis;
+        if p.far { self.hi(k) > 1.0 - 1e-9 } else { self.lo(k) < 1e-9 }
+    }
     /// Radius of a ball around the middle that holds the cell.
     pub fn radius(&self) -> f64 {
         self.d[0].norm() + self.d[1].norm() + self.off
@@ -125,7 +130,9 @@ impl Cell {
 pub struct Thread {
     net: SmallVec<[Hom; 6]>,
     rational: bool,
-    /// Bound on the second derivative.
+    /// The second derivative is a mean of these.
+    bends: SmallVec<[Vec3; 4]>,
+    /// Bound on its length.
     pub bend: f64,
     /// Rough length, zero for a pole.
     pub length: f64,
@@ -141,6 +148,11 @@ impl Thread {
         let w = 1.0 / h[3];
         let p = xyz(&h) * w;
         (p, (xyz(&d) - p * d[3]) * w)
+    }
+
+    /// Bound on the part of the second derivative along `n`.
+    pub fn bend_along(&self, n: Vec3) -> f64 {
+        self.bends.iter().fold(0.0, |a, d| a.max(d.dot(n).abs()))
     }
 }
 
@@ -187,32 +199,42 @@ fn first(net: &[Hom], degree: [usize; 2], rational: bool, x: f64, y: f64) -> (Po
 }
 
 /// Bounds on the second derivatives of a net with the `u` index fastest.
-fn bends(net: &[Hom], [p, q]: [usize; 2], rational: bool, up: Vec3) -> Bend {
+fn bends(net: &[Hom], degree: [usize; 2], rational: bool, up: Vec3) -> Bend {
+    let mut out = Bend::default();
+    second_derivatives(net, degree, rational, |k, d| {
+        out.all[k] = out.all[k].max(d.norm2());
+        out.up[k] = out.up[k].max(d.dot(up).abs());
+    });
+    out.all = out.all.map(f64::sqrt);
+    out
+}
+
+/// Calls `f` with vectors whose convex hull holds the second derivatives `uu`
+/// (0), `uv` (1) and `vv` (2) all over the patch.
+fn second_derivatives(
+    net: &[Hom],
+    [p, q]: [usize; 2],
+    rational: bool,
+    mut f: impl FnMut(usize, Vec3),
+) {
     let m = p + 1;
     let (fp, fq) = (p as f64, q as f64);
-    // Largest length and largest part along `up` of a difference of control
-    // points, given by the places and factors of its terms.
     if !rational {
-        let most = |ni: usize, nj: usize, k: f64, f: &dyn Fn(usize) -> Vec3| {
-            let (mut all, mut along) = (0.0f64, 0.0f64);
-            for j in 0..nj {
-                for i in 0..ni {
-                    let d = f(j * m + i);
-                    all = all.max(d.norm2());
-                    along = along.max(d.dot(up).abs());
-                }
-            }
-            (all.sqrt() * k, along * k)
-        };
         let at = |k: usize| xyz(&net[k]);
-        let uu = most(p.saturating_sub(1), q + 1, fp * (fp - 1.0), &|k| {
-            (at(k + 2) - at(k + 1)) - (at(k + 1) - at(k))
-        });
-        let vv = most(m, q.saturating_sub(1), fq * (fq - 1.0), &|k| {
-            (at(k + 2 * m) - at(k + m)) - (at(k + m) - at(k))
-        });
-        let uv = most(p, q, fp * fq, &|k| (at(k + m + 1) - at(k + m)) - (at(k + 1) - at(k)));
-        return Bend { all: [uu.0, uv.0, vv.0], up: [uu.1, uv.1, vv.1] };
+        for k in 0..net.len() {
+            let (i, j) = (k % m, k / m);
+            if i + 2 <= p {
+                f(0, ((at(k + 2) - at(k + 1)) - (at(k + 1) - at(k))) * (fp * (fp - 1.0)));
+            }
+            if i < p && j < q {
+                f(1, ((at(k + m + 1) - at(k + m)) - (at(k + 1) - at(k))) * (fp * fq));
+            }
+            if j + 2 <= q {
+                let d = (at(k + 2 * m) - at(k + m)) - (at(k + m) - at(k));
+                f(2, d * (fq * (fq - 1.0)));
+            }
+        }
+        return;
     }
     // With H = (X, w) the point is X / w. Its derivative is A / w^2 with
     // A = Xu w - X wu, and the second one is (Au w - 2 A wu) / w^3. All of these
@@ -221,14 +243,6 @@ fn bends(net: &[Hom], [p, q]: [usize; 2], rational: bool, up: Vec3) -> Bend {
     let h = Scaled::new([p, q], net);
     let w = h.map(|h| h[3]);
     let cube = w.times(&w).times(&w);
-    let mut out = Bend::default();
-    let mut add = |k: usize, n: Scaled<Vec3>| {
-        let n = n.raise(cube.degree);
-        for (n, w) in n.c.iter().zip(&cube.c) {
-            out.all[k] = out.all[k].max(n.norm() / w);
-            out.up[k] = out.up[k].max(n.dot(up).abs() / w);
-        }
-    };
     let x = h.map(xyz);
     for axis in 0..2 {
         if h.degree[axis] == 0 {
@@ -241,10 +255,10 @@ fn bends(net: &[Hom], [p, q]: [usize; 2], rational: bool, up: Vec3) -> Bend {
                 continue;
             }
             let bend = w.times(&first.derivative(other));
-            add(axis + other, bend.minus(&w.derivative(other).times(&first), 2.0));
+            let n = bend.minus(&w.derivative(other).times(&first), 2.0).raise(cube.degree);
+            n.c.iter().zip(&cube.c).for_each(|(n, w)| f(axis + other, *n / *w));
         }
     }
-    out
 }
 
 /// A polynomial patch by its control points times the binomial numbers that go
@@ -558,11 +572,65 @@ impl<'a> Side<'a> {
         first(&k.net, k.degree, k.rational, x, y)
     }
 
-    /// Bounds on the second derivatives over a box. Towards a pole the one
-    /// along its edge fades with the distance.
-    pub fn bend(&self, patch: u32, mid: [f64; 2], half: [f64; 2]) -> [f64; 3] {
+    /// Bounds on the second derivatives over a box, and on their parts along
+    /// the unit vector `n`. Towards a pole the one along its edge fades with
+    /// the distance.
+    pub fn bend(&self, patch: u32, mid: [f64; 2], half: [f64; 2], n: Vec3) -> ([f64; 3], [f64; 3]) {
         let k = &self.patches[patch as usize];
-        k.fade(k.bend.all, |b| &b.all, mid, half)
+        let all = k.fade(k.bend.all, |b| &b.all, mid, half);
+        let up = k.fade(k.bend.up, |b| &b.up, mid, half);
+        let c = n.dot(k.up).abs().min(1.0);
+        let s = (1.0 - c * c).sqrt();
+        (all, std::array::from_fn(|i| (c * up[i] + s * all[i]).min(all[i])))
+    }
+
+    pub fn poles_of(&self, patch: u32) -> impl Iterator<Item = &Pole> {
+        self.patches[patch as usize].poles.iter()
+    }
+
+    /// The pole at the point `p`, on any patch that is ready.
+    pub fn pole_at(&self, p: Point, tol: f64) -> Option<&Pole> {
+        self.patches.iter().flat_map(|k| &k.poles).find(|e| e.point.dist(p) <= tol)
+    }
+
+    /// The strip next to a pole at `p`, all the way round, as its corner and
+    /// its size in patches. It is as wide as `fits` allows for the distance
+    /// that it reaches from the pole.
+    pub fn strip(
+        &self,
+        p: Point,
+        tol: f64,
+        fits: impl Fn(f64) -> bool,
+    ) -> Option<([f64; 2], [f64; 2])> {
+        let e = self.pole_at(p, tol)?;
+        let k = 1 - e.axis;
+        let (lo, hi) = self.domain(k);
+        let (a, b) = self.domain(e.axis);
+        let breaks = if k == 0 { self.s.breaks().0 } else { self.s.breaks().1 };
+        let n = self.spans[k];
+        let span = if e.far { breaks[n] - breaks[n - 1] } else { breaks[1] - breaks[0] };
+        let far = |h: f64| {
+            let t = if e.far { hi - h * span } else { lo + h * span };
+            let at = |i: usize| {
+                let s = a + (b - a) * i as f64 / 16.0;
+                let q = if k == 0 { self.s.eval(t, s) } else { self.s.eval(s, t) };
+                (q - self.origin).dist(p)
+            };
+            (0..16).map(at).fold(0.0, f64::max)
+        };
+        let mut h = 0.25;
+        while !fits(far(h)) {
+            h *= 0.5;
+            if h < 1e-9 {
+                return None;
+            }
+        }
+        let (mut from, mut size) = ([0.0; 2], [self.spans[0] as f64, self.spans[1] as f64]);
+        if e.far {
+            from[k] = n as f64 - h;
+        }
+        size[k] = h;
+        Some((from, size))
     }
 
     /// The unit normal at a position, also next to a pole.
@@ -642,17 +710,6 @@ impl<'a> Side<'a> {
         }
     }
 
-    /// The two halves of a cell across `axis`.
-    pub fn halves(&self, c: &Cell, axis: usize) -> [Cell; 2] {
-        let mut half = c.half;
-        half[axis] *= 0.5;
-        [-1.0, 1.0].map(|s| {
-            let mut mid = c.mid;
-            mid[axis] += s * half[axis];
-            self.cell(c.patch, mid, half)
-        })
-    }
-
     /// The direction in which splitting a cell makes it flatter, and how much
     /// there is to gain. `extra` adds the bend of the other surface.
     pub fn split_axis(&self, c: &Cell, extra: [f64; 2]) -> usize {
@@ -678,9 +735,11 @@ impl<'a> Side<'a> {
             (0..=p).map(|i| weigh(&k.net[i..], p + 1, &b[..=q])).collect()
         };
         let n = net.len() - 1;
-        let bend = bends(&net, [n, 0], k.rational, Vec3::Z).all[0];
+        let mut bends: SmallVec<[Vec3; 4]> = SmallVec::new();
+        second_derivatives(&net, [n, 0], k.rational, |_, d| bends.push(d));
+        let bend = bends.iter().fold(0.0f64, |a, d| a.max(d.norm2())).sqrt();
         let length = net.windows(2).map(|w| point(&w[0]).dist(point(&w[1]))).sum();
-        Thread { net, rational: k.rational, bend, length }
+        Thread { net, rational: k.rational, bends, bend, length }
     }
 
     /// Point and derivatives at parameters of the surface itself, relative to

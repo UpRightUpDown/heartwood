@@ -10,10 +10,13 @@
 //!   curve.
 //! * It stays within tolerance in both: they coincide.
 //!
-//! A touching point gets a zone, a box that is left out of the search.
+//! A touching point gets a zone, a box that is left out of the search. When
+//! none fits, because more goes on within tolerance than one point can stand
+//! for, the place is worked out to rounding error like any other.
 
 use super::cells::{Fail, Pair, Tracer, Zone};
 use super::other::Against;
+use super::side::{Cell, Side};
 use crate::geom::Surface;
 use crate::math::{Point, Vec3};
 
@@ -35,6 +38,16 @@ struct Gap {
     curved: f64,
     /// How far the place lies outside either surface.
     past: f64,
+}
+
+/// What was found near an open pair.
+pub enum Touch {
+    /// No contact, or it is too far away to tell from here.
+    No,
+    /// The surfaces touch, and the place got a zone.
+    Zone,
+    /// They come within tolerance, but no zone fits.
+    Unclear,
 }
 
 /// How far contact goes on around a place where the gap does not bend.
@@ -149,8 +162,11 @@ impl Tracer<'_> {
     }
 
     /// Looks for a place near an open pair where the surfaces touch within
-    /// tolerance. Returns whether a zone was added.
-    pub fn touch(&mut self, c: &Pair) -> Result<bool, Fail> {
+    /// tolerance, and gives it a zone.
+    pub fn touch(&mut self, c: &Pair) -> Result<Touch, Fail> {
+        if let Some(p) = self.pole_of(c) {
+            return self.touch_pole(p, c);
+        }
         let own = &self.a.patches[c.a.patch as usize];
         let param = |r: (f64, f64), x: f64| r.0 + (r.1 - r.0) * x;
         let mut at = [param(own.range[0], c.a.mid[0]), param(own.range[1], c.a.mid[1]), 0.0, 0.0];
@@ -165,7 +181,7 @@ impl Tracer<'_> {
         }
         let mut last = None;
         for _ in 0..12 {
-            let Some(g) = self.gap(&mut at) else { return Ok(false) };
+            let Some(g) = self.gap(&mut at) else { return Ok(Touch::No) };
             let l = stretch(&g, size);
             let flat = 2.0 * self.tol / (l * l);
             let mut step = [0.0; 2];
@@ -179,7 +195,7 @@ impl Tracer<'_> {
             }
             let len = len.sqrt();
             if !(len <= 3.0 * reach) || g.p.dist(c.a.p) > 4.0 * reach {
-                return Ok(false);
+                return Ok(Touch::No);
             }
             last = Some((g, l, flat));
             if len <= 1e-3 * self.tol {
@@ -188,15 +204,16 @@ impl Tracer<'_> {
             last = None;
             at = [at[0] + step[0], at[1] + step[1], at[2], at[3]];
         }
-        let Some((g, l, flat)) = last else { return Ok(false) };
+        let Some((g, l, flat)) = last else { return Ok(Touch::No) };
         if g.past.max(g.height.abs()) > self.tol || !self.region.grow(self.tol).contains(g.p) {
-            return Ok(false);
+            return Ok(Touch::No);
         }
         let open = g.bend.map(|b| b.abs() <= flat);
         if !open[0] && !open[1] {
             let crossing = g.bend[0] * g.bend[1] < 0.0;
-            // The box must hold everything within tolerance.
-            let least = 3.0 * (2.0 * g.height.abs() / g.bend[1].abs()).sqrt();
+            // The box must hold everything within tolerance. Its border must also be
+            // so far out that the branches point back at the middle there.
+            let least = 8.0 * (2.0 * g.height.abs() / g.bend[1].abs()).sqrt();
             let want = if crossing { Want::Four } else { Want::None };
             return self.add_zone(at, &g, size, least, want);
         }
@@ -215,7 +232,7 @@ impl Tracer<'_> {
             Spread::Opens if (0..2).all(|k| !open[k] || (g.slope[k] * l).abs() < self.tol) => {
                 self.add_zone(at, &g, size, 0.0, Want::Any)
             }
-            Spread::Opens => Ok(false),
+            Spread::Opens => Ok(Touch::Unclear),
         }
     }
 
@@ -242,7 +259,10 @@ impl Tracer<'_> {
             if o.past > self.tol {
                 continue;
             }
-            if o.height.abs() > self.tol {
+            // Next to a pole steps in the parameters lead somewhere else.
+            let far = o.p.dist(g.p);
+            let there = far > 0.5 * s.abs() * l && far < 2.0 * l;
+            if o.height.abs() > self.tol || !there {
                 return false;
             }
             seen = true;
@@ -300,9 +320,9 @@ impl Tracer<'_> {
         size: f64,
         least: f64,
         want: Want,
-    ) -> Result<bool, Fail> {
+    ) -> Result<Touch, Fail> {
         if self.zones.iter().any(|z| z.p.dist(g.p) <= 10.0 * self.tol) {
-            return Ok(false);
+            return Ok(Touch::No);
         }
         let mut r = (self.zone_size / g.curved.max(1e-12)).min(0.15 * size).max(least);
         for _ in 0..16 {
@@ -322,7 +342,7 @@ impl Tracer<'_> {
                     if good {
                         z.crossing = n > 0;
                         self.zones.push(z);
-                        return Ok(true);
+                        return Ok(Touch::Zone);
                     }
                 }
             }
@@ -331,27 +351,37 @@ impl Tracer<'_> {
                 break;
             }
         }
-        Ok(false)
+        Ok(Touch::Unclear)
     }
 
     fn zone_box(&self, at: &[f64; 4], g: &Gap, r: f64) -> Option<Zone> {
-        let mut z = Zone {
-            lo: [0.0; 2],
-            size: [0.0; 2],
-            other: [(0.0, 0.0); 2],
-            at: *at,
-            p: g.p,
-            crossing: false,
-        };
-        // Half the box as steps in the parameters.
-        let mut wide = [0.0f64; 2];
+        let (lo, size, wide) = self.box_around([at[0], at[1]], g.d, r)?;
+        let mut other = [(0.0, 0.0); 2];
+        if let Against::Patches(b) = &self.b {
+            let foot = self.b_steps(at, g)?;
+            let w = [0, 1].map(|k| 1.6 * (foot[0][k].abs() * wide[0] + foot[1][k].abs() * wide[1]));
+            other = range_around(b, [at[2], at[3]], w)?;
+        }
+        Some(Zone { lo, size, other, at: *at, p: g.p, crossing: false })
+    }
+
+    /// A box on the first surface that reaches about `r` far from a place, with
+    /// sides at binary fractions of the patches: its corner, its size, and half
+    /// its size as steps in the parameters.
+    fn box_around(
+        &self,
+        at: [f64; 2],
+        d: [Vec3; 2],
+        r: f64,
+    ) -> Option<([f64; 2], [f64; 2], [f64; 2])> {
+        let (mut from, mut size, mut wide) = ([0.0; 2], [0.0; 2], [0.0f64; 2]);
         for k in 0..2 {
             let (i, x) = self.a.place(k, at[k])?;
             let breaks = if k == 0 { self.a.s.breaks().0 } else { self.a.s.breaks().1 };
             let span = breaks[i + 1] - breaks[i];
-            let part = (r / (g.d[k].norm() * span).max(1e-300)).min(0.25);
+            let part = (r / (d[k].norm() * span).max(1e-300)).min(0.25);
             let mut h = 0.25;
-            while h > part && h > 1e-12 {
+            while h > part && h > 1e-9 {
                 h *= 0.5;
             }
             let n = self.a.spans[k] as f64;
@@ -362,31 +392,13 @@ impl Tracer<'_> {
             } else {
                 lo = lo.clamp(0.0, n - 2.0 * h);
             }
-            (z.lo[k], z.size[k]) = (lo, 2.0 * h);
+            (from[k], size[k]) = (lo, 2.0 * h);
             // The next span may be longer than this one.
             let near = [i.saturating_sub(1), i, (i + 1).min(self.a.spans[k] - 1)];
             let most = near.iter().fold(0.0f64, |m, &j| m.max(breaks[j + 1] - breaks[j]));
             wide[k] = 1.6 * h * most;
         }
-        if let Against::Patches(b) = &self.b {
-            let foot = self.b_steps(at, g)?;
-            for k in 0..2 {
-                let w = 1.6 * (foot[0][k].abs() * wide[0] + foot[1][k].abs() * wide[1]);
-                // Positions of the ends, unwrapped around the middle.
-                let (i, x) = b.place(k, at[k + 2])?;
-                let mid = i as f64 + x;
-                let n = b.spans[k] as f64;
-                let end = |t: f64, side: f64| match b.place(k, t) {
-                    Some((i, x)) => {
-                        let y = i as f64 + x;
-                        if b.closed[k] && (y - mid) * side < 0.0 { y + side * n } else { y }
-                    }
-                    None => mid + side * n,
-                };
-                z.other[k] = (end(at[k + 2] - w, -1.0), end(at[k + 2] + w, 1.0));
-            }
-        }
-        Some(z)
+        Some((from, size, wide))
     }
 
     /// Steps on the second surface for a unit of `u` and of `v` on the first.
@@ -401,6 +413,208 @@ impl Tracer<'_> {
                 [(h * x - f * y) / det, (e * y - f * x) / det]
             })
         })
+    }
+
+    /// The pole that a cell of a pair reaches, relative to the origin.
+    fn pole_of(&self, c: &Pair) -> Option<Point> {
+        let of = |s: &Side, c: &Cell| s.poles_of(c.patch).find(|p| c.reaches(p)).map(|p| p.point);
+        let second = || match &self.b {
+            Against::Patches(b) => of(b, &c.b),
+            Against::Smooth(_) => None,
+        };
+        of(&self.a, &c.a).or_else(second)
+    }
+
+    /// The same as `touch` for a pair at a pole. Parameters give no directions
+    /// there, so this compares heights over the tangent plane instead, on
+    /// circles around the pole.
+    fn touch_pole(&mut self, p: Point, c: &Pair) -> Result<Touch, Fail> {
+        if self.zones.iter().any(|z| z.p.dist(p) <= 10.0 * self.tol) {
+            return Ok(Touch::No);
+        }
+        if !self.region.grow(self.tol).contains(p) {
+            return Ok(Touch::No);
+        }
+        let Some(n) = self.normal_at(p) else { return Ok(Touch::No) };
+        let own = [self.height(0, p, n), self.height(1, p, n)];
+        let [Some(x), Some(y)] = own else { return Ok(Touch::No) };
+        if (x - y).abs() > 2.0 * self.tol {
+            return Ok(Touch::No);
+        }
+        let mut size = self.a.patches[c.a.patch as usize].size.into_iter().fold(0.0, f64::max);
+        if let Against::Patches(b) = &self.b {
+            let own = b.patches[c.b.patch as usize].size;
+            size = size.min(own[0].max(own[1]));
+        }
+        let Some(rough) = self.bowl(p, n, 0.05 * size) else { return Ok(Touch::Unclear) };
+        let l = (0.05 / rough.curved.max(1e-300)).min(0.1 * size);
+        let Some(g) = self.bowl(p, n, l) else { return Ok(Touch::Unclear) };
+        let flat = 2.0 * self.tol / (l * l);
+        if g.bend[0].abs() <= flat {
+            // Eight directions cannot tell a curve of contact from an area when
+            // they all stay close, and no curve does that.
+            return if g.most <= self.tol { Err(Fail::Area(p)) } else { Ok(Touch::Unclear) };
+        }
+        if g.bend[1].abs() <= flat {
+            let along = [-1.0, -0.5, 0.5, 1.0].map(|s| {
+                let x = p + g.way[1] * (s * l);
+                Some(self.height(0, x, n)? - self.height(1, x, n)?)
+            });
+            let stays = along.iter().all(|h| h.is_some_and(|h| h.abs() <= self.tol));
+            return if stays { Err(Fail::Along(p)) } else { Ok(Touch::Unclear) };
+        }
+        if g.height.abs() > self.tol {
+            return Ok(Touch::No);
+        }
+        let least = 8.0 * (2.0 * g.height.abs() / g.bend[1].abs()).sqrt();
+        let mut r = (self.zone_size / g.curved.max(1e-12)).min(0.15 * size).max(least);
+        for _ in 0..12 {
+            if let (Some(x), Some(y)) = (self.bowl(p, n, r), self.bowl(p, n, 0.5 * r)) {
+                let (dx, dy) = (x.bend[0] * x.bend[1], y.bend[0] * y.bend[1]);
+                let steady = dx * dy > 0.0 && (dx - dy).abs() < 0.3 * dx.abs().max(dy.abs());
+                if steady
+                    && x.off <= 0.15 * r
+                    && let Some(mut z) = self.zone_at_pole(p, r)
+                    && self.zones.iter().all(|o| !self.collide(&z, o))
+                {
+                    let count = self.around_zone(&z)?.len();
+                    if count == if dx < 0.0 { 4 } else { 0 } {
+                        z.crossing = count > 0;
+                        self.zones.push(z);
+                        return Ok(Touch::Zone);
+                    }
+                }
+            }
+            r *= 0.5;
+            if r < least {
+                break;
+            }
+        }
+        Ok(Touch::Unclear)
+    }
+
+    /// The normal of the surface that has the pole `p`.
+    fn normal_at(&self, p: Point) -> Option<Vec3> {
+        let of = |s: &Side| {
+            (0..s.patches.len() as u32).find_map(|i| {
+                let e = s.poles_of(i).find(|e| e.point.dist(p) <= self.tol)?;
+                let edge = if e.far { 1.0 } else { 0.0 };
+                if e.axis == 0 { s.normal(i, 0.5, edge) } else { s.normal(i, edge, 0.5) }
+            })
+        };
+        of(&self.a).or_else(|| match &self.b {
+            Against::Patches(b) => of(b),
+            Against::Smooth(_) => None,
+        })
+    }
+
+    /// Height of a surface over the plane through `x` with normal `n`, at `x`.
+    /// `None` where the surface does not reach.
+    fn height(&self, side: usize, x: Point, n: Vec3) -> Option<f64> {
+        let s = match (side, &self.b) {
+            (1, Against::Smooth(b)) => {
+                let mut h = 0.0;
+                for _ in 0..20 {
+                    let (f, m) = b.s.near(x + n * h);
+                    let step = f / n.dot(m);
+                    if !(step.abs() < 1e300) {
+                        return None;
+                    }
+                    h -= step;
+                    if step.abs() <= 1e-3 * self.tol {
+                        return Some(h);
+                    }
+                }
+                return None;
+            }
+            (1, Against::Patches(b)) => b,
+            _ => &self.a,
+        };
+        let world = x + s.origin();
+        let (mut h, mut hint) = (0.0, None);
+        for _ in 0..12 {
+            let uv = s.s.project(world + n * h, hint);
+            let d = s.s.eval(uv.x, uv.y) - world;
+            h = d.dot(n);
+            if (d - n * h).norm() <= 1e-2 * self.tol {
+                return Some(h);
+            }
+            hint = Some(uv);
+        }
+        None
+    }
+
+    /// The shape of the gap on a circle of radius `r` around `p`, as the
+    /// quadratic function that fits it best.
+    fn bowl(&self, p: Point, n: Vec3, r: f64) -> Option<Bowl> {
+        const W: f64 = std::f64::consts::FRAC_1_SQRT_2;
+        const ROUND: [[f64; 2]; 8] =
+            [[1., 0.], [W, W], [0., 1.], [-W, W], [-1., 0.], [-W, -W], [0., -1.], [W, -W]];
+        let e1 = n.any_perp();
+        let e2 = n.cross(e1);
+        let mut heights = [[0.0; 9]; 2];
+        for (side, out) in heights.iter_mut().enumerate() {
+            for (h, [x, y]) in out.iter_mut().zip(ROUND.iter().chain(&[[0.0; 2]])) {
+                *h = self.height(side, p + (e1 * *x + e2 * *y) * r, n)?;
+            }
+        }
+        let fit = |h: &[f64; 9]| {
+            let sum =
+                |f: &dyn Fn([f64; 2]) -> f64| (0..8).map(|k| h[k] * f(ROUND[k])).sum::<f64>() / 4.0;
+            let mean = 0.5 * sum(&|_| 1.0) - h[8];
+            let (a2, b2) = (sum(&|[x, y]| x * x - y * y), sum(&|[x, y]| 2.0 * x * y));
+            let k = 2.0 / (r * r);
+            let slope = [sum(&|[x, _]| x) / r, sum(&|[_, y]| y) / r];
+            (principal(k * (mean + a2), k * b2, k * (mean - a2)), slope)
+        };
+        let gap = std::array::from_fn(|k| heights[0][k] - heights[1][k]);
+        let ((bend, v), slope) = fit(&gap);
+        let own = heights.each_ref().map(|h| fit(h).0.0[0].abs());
+        let w = [-v[1], v[0]];
+        // The lowest or highest point, or the middle of the saddle.
+        let (mut off, mut height) = (0.0, gap[8]);
+        for (v, b) in [(v, bend[0]), (w, bend[1])] {
+            let s = slope[0] * v[0] + slope[1] * v[1];
+            off += (s / b) * (s / b);
+            height -= 0.5 * s * s / b;
+        }
+        Some(Bowl {
+            height,
+            off: off.sqrt(),
+            bend,
+            way: [v, w].map(|v| e1 * v[0] + e2 * v[1]),
+            curved: own[0].max(own[1]),
+            most: gap.iter().fold(0.0, |a, h| a.max(h.abs())),
+        })
+    }
+
+    /// A zone of radius `r` around a pole `p` of either surface. On a surface
+    /// with the pole it is a strip that goes all the way round.
+    fn zone_at_pole(&self, p: Point, r: f64) -> Option<Zone> {
+        let uv = self.a.s.project(p + self.a.origin(), None);
+        let mut at = [uv.x, uv.y, 0.0, 0.0];
+        let (lo, size) = match self.a.strip(p, self.tol, |far| far <= r) {
+            Some(x) => x,
+            None => {
+                let (_, du, dv) = self.a.s.d1(uv.x, uv.y);
+                let (lo, size, _) = self.box_around([uv.x, uv.y], [du, dv], r)?;
+                (lo, size)
+            }
+        };
+        let mut other = [(0.0, 0.0); 2];
+        if let Against::Patches(b) = &self.b {
+            let uv = b.s.project(p + b.origin(), None);
+            (at[2], at[3]) = (uv.x, uv.y);
+            other = match b.strip(p, self.tol, |far| far <= 8.0 * r) {
+                Some((lo, size)) => [0, 1].map(|k| (lo[k], lo[k] + size[k])),
+                None => {
+                    let (_, du, dv) = b.s.d1(uv.x, uv.y);
+                    let sin = du.unit().cross(dv.unit()).norm();
+                    range_around(b, [uv.x, uv.y], [du, dv].map(|d| 4.0 * r / (d.norm() * sin)))?
+                }
+            };
+        }
+        Some(Zone { lo, size, other, at, p, crossing: false })
     }
 
     fn collide(&self, a: &Zone, b: &Zone) -> bool {
@@ -493,6 +707,40 @@ impl Tracer<'_> {
         }
         Ok(())
     }
+}
+
+/// The gap around a pole, as a quadratic function.
+struct Bowl {
+    /// Its value where it does not change, and how far away that is.
+    height: f64,
+    off: f64,
+    /// Second derivatives in the principal directions, the larger one first.
+    bend: [f64; 2],
+    way: [Vec3; 2],
+    /// Largest curvature of either surface.
+    curved: f64,
+    /// The largest gap seen.
+    most: f64,
+}
+
+/// The places on a surface within `w` of the parameters `at`, counted in
+/// patches. They run on past the ends of a closed direction.
+fn range_around(b: &Side, at: [f64; 2], w: [f64; 2]) -> Option<[(f64, f64); 2]> {
+    let mut out = [(0.0, 0.0); 2];
+    for k in 0..2 {
+        let (i, x) = b.place(k, at[k])?;
+        let mid = i as f64 + x;
+        let n = b.spans[k] as f64;
+        let end = |t: f64, side: f64| match b.place(k, t) {
+            Some((i, x)) => {
+                let y = i as f64 + x;
+                if b.closed[k] && (y - mid) * side < 0.0 { y + side * n } else { y }
+            }
+            None => mid + side * n,
+        };
+        out[k] = (end(at[k] - w[k], -1.0), end(at[k] + w[k], 1.0));
+    }
+    Some(out)
 }
 
 /// How many knots the border of a zone should have.

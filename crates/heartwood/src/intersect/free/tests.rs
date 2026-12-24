@@ -62,7 +62,7 @@ impl Rng {
 }
 
 fn everything() -> Aabb {
-    Aabb { min: Vec3::splat(-1e6), max: Vec3::splat(1e6) }
+    Aabb { min: Vec3::splat(-1e9), max: Vec3::splat(1e9) }
 }
 
 /// Checks everything that must hold for any result.
@@ -75,8 +75,12 @@ fn sound(a: &NurbsSurface, b: Other, t: &FreeTrace, size: f64) {
             assert!(l.points.len() >= 5 && l.points[0] == l.points[l.points.len() - 1]);
         }
         for (i, (&p, q)) in l.points.iter().zip(&l.uv[0]).enumerate() {
-            // A crossing lies in the middle between surfaces that nearly touch.
-            let eps = if t.crossings.iter().any(|c| c.p == p) { 2.0 * TOL } else { eps };
+            // A crossing lies in the middle between surfaces that nearly touch,
+            // and so can places next to it where the line passes a knot.
+            let n = l.points.len();
+            let crossing = |i: usize| t.crossings.iter().any(|c| c.p == l.points[i]);
+            let near = (i <= 2 && crossing(0)) || (i + 3 >= n && crossing(n - 1));
+            let eps = if near { 2.0 * TOL } else { eps };
             let d = a.eval(q.x, q.y).dist(p);
             assert!(d <= eps, "point {i} is {d:e} off the first surface");
             let e = match b {
@@ -232,9 +236,9 @@ fn analytic(r: &mut Rng, kind: usize) -> Surface {
     }
 }
 
-fn wavy_against_analytic(kind: usize) {
+fn wavy_against_analytic(kind: usize, seeds: std::ops::Range<u64>) -> usize {
     let mut seen = 0;
-    for seed in 0..60 {
+    for seed in seeds {
         let mut r = Rng::new(1000 * kind as u64 + seed);
         let (p, q) = (2 + (seed % 4) as usize, 2 + (seed % 3) as usize);
         let (nu, nv) = (p + 1 + (seed % 7) as usize, q + 1 + (seed % 5) as usize);
@@ -252,33 +256,33 @@ fn wavy_against_analytic(kind: usize) {
         sound(&a, Other::Analytic(&b), &t, size);
         seen += covers(&a, Other::Analytic(&b), &t, 60, size);
     }
-    assert!(seen > 1000, "{seen}");
+    seen
 }
 
 #[test]
 fn wavy_sheets_against_planes() {
-    wavy_against_analytic(0);
+    assert!(wavy_against_analytic(0, 0..60) > 1000);
 }
 #[test]
 fn wavy_sheets_against_cylinders() {
-    wavy_against_analytic(1);
+    assert!(wavy_against_analytic(1, 0..60) > 1000);
 }
 #[test]
 fn wavy_sheets_against_cones() {
-    wavy_against_analytic(2);
+    assert!(wavy_against_analytic(2, 0..60) > 1000);
 }
 #[test]
 fn wavy_sheets_against_spheres() {
-    wavy_against_analytic(3);
+    assert!(wavy_against_analytic(3, 0..60) > 1000);
 }
 #[test]
 fn wavy_sheets_against_tori() {
-    wavy_against_analytic(4);
+    assert!(wavy_against_analytic(4, 0..60) > 1000);
 }
 
-fn wavy_against_wavy(from: u64) {
+fn wavy_against_wavy(seeds: std::ops::Range<u64>) -> usize {
     let mut seen = 0;
-    for seed in from..from + 12 {
+    for seed in seeds {
         let mut r = Rng::new(77_000 + seed);
         let (p, q) = (2 + (seed % 3) as usize, 1 + (seed % 4) as usize);
         let a = r.wavy(3, p, 7, p + 1 + (seed % 5) as usize, 0.4);
@@ -298,24 +302,67 @@ fn wavy_against_wavy(from: u64) {
         sound(&a, Other::Nurbs(&b), &t, size);
         seen += covers(&a, Other::Nurbs(&b), &t, 40, size);
     }
-    assert!(seen > 100, "{seen}");
+    seen
 }
 
 #[test]
 fn wavy_sheets_against_each_other_0() {
-    wavy_against_wavy(0);
+    assert!(wavy_against_wavy(0..12) > 100);
 }
 #[test]
 fn wavy_sheets_against_each_other_1() {
-    wavy_against_wavy(12);
+    assert!(wavy_against_wavy(12..24) > 100);
 }
 #[test]
 fn wavy_sheets_against_each_other_2() {
-    wavy_against_wavy(24);
+    assert!(wavy_against_wavy(24..36) > 100);
 }
 #[test]
 fn wavy_sheets_against_each_other_3() {
-    wavy_against_wavy(36);
+    assert!(wavy_against_wavy(36..48) > 100);
+}
+
+#[test]
+#[ignore = "takes long; run with --ignored"]
+fn very_many_wavy_sheets() {
+    std::thread::scope(|s| {
+        for kind in 0..5 {
+            s.spawn(move || wavy_against_analytic(kind, 60..1000));
+        }
+        s.spawn(|| wavy_against_wavy(48..400));
+    });
+}
+
+#[test]
+fn flat_ripples_have_the_same_branches_as_high_ones() {
+    for seed in 0..12 {
+        let mut r = Rng::new(500 + seed);
+        let a = r.wavy(3, 3, 9, 9, 0.3);
+        let b = r.wavy(3, 3, 9, 9, 0.3);
+        let flat = |s: &NurbsSurface, k: f64| {
+            let points = s.control_points().iter().map(|h| [h[0], h[1], h[2] * k, h[3]]).collect();
+            let (p, q) = s.degrees();
+            let (u, v) = s.knots();
+            NurbsSurface::from_homogeneous(p, q, u.to_vec(), v.to_vec(), points).unwrap()
+        };
+        let plane = Surface::plane(Vec3::ZERO, Vec3::Z);
+        let count = |t: &FreeTrace| (t.lines.len(), closed(t), t.crossings.len());
+        let (one, two) = (flat(&a, 1.0), flat(&b, 1.0));
+        let high = count(&run(&one, Other::Analytic(&plane)));
+        let both = count(&run(&one, Other::Nurbs(&two)));
+        for k in [1e-1, 1e-2, 1e-3, 1e-4] {
+            let (a, b) = (flat(&a, k), flat(&b, k));
+            for (o, want) in [(Other::Analytic(&plane), high), (Other::Nurbs(&b), both)] {
+                // With a tolerance as flat as the ripples nothing changes.
+                let t = trace(&a, o, &everything(), TOL * k).unwrap();
+                assert_eq!(count(&t), want, "seed {seed}, {k}");
+                // With the usual one, places within it may count as crossings.
+                let t = run(&a, o);
+                sound(&a, o, &t, 1.0);
+                assert!(count(&t) == want || !t.crossings.is_empty(), "seed {seed}, {k}");
+            }
+        }
+    }
 }
 
 /// An analytic surface and an exact NURBS copy of the part near the origin.
@@ -622,6 +669,46 @@ fn a_small_region_gives_only_what_is_near_it() {
     }
     let far = Aabb { min: Vec3::splat(3.0), max: Vec3::splat(4.0) };
     assert!(trace(&a, Other::Analytic(&b), &far, TOL).unwrap().lines.is_empty());
+}
+
+#[test]
+fn surfaces_that_touch_at_a_pole() {
+    let ball = twin(3, at(Vec3::ZERO, Vec3::Z), 2.0, 0.0);
+    for (d, lines) in [(0.0, 0), (1e-4, 0), (-1e-4, 1), (-1e-2, 1)] {
+        let f = at(vec3(0.3, 0.2, 2.0 + d), vec3(0.0, 0.0, 1.0));
+        same_as_analytic(ball.clone(), twin(0, f, 0.0, 0.0), lines, 0);
+        // The poles of both balls on each other.
+        let top = twin(3, at(vec3(0.0, 0.0, 3.0 + d), Vec3::Z), 1.0, 0.0);
+        same_as_analytic(ball.clone(), top, lines, 0);
+        // A ball in a trough, touching it with its pole. It is smaller.
+        let trough = twin(1, at(vec3(0.0, 0.0, -1.0 + d), Vec3::X), 3.0, 0.0);
+        same_as_analytic(ball.clone(), trough, if lines > 0 { 1 } else { 0 }, 0);
+    }
+}
+
+#[test]
+fn a_plane_through_the_tip_of_a_nurbs_cone() {
+    let (_, cone) = twin(2, at(vec3(0.0, 0.0, -5.0), Vec3::Z), 1.0, 0.5);
+    let (sn, cs) = sin_cos(0.5);
+    let tip = vec3(0.0, 0.0, -5.0 - cs / sn);
+    let region = Aabb { min: Vec3::splat(-15.0), max: Vec3::splat(15.0) };
+    for (n, reaches) in [(vec3(1.0, 0.2, 0.1), true), (vec3(0.1, 0.2, 1.0), false)] {
+        let (plane, sheet) = twin(0, at(tip, n), 0.0, 0.0);
+        for o in [Other::Analytic(&plane), Other::Nurbs(&sheet)] {
+            let t = trace(&cone, o, &region, TOL).unwrap();
+            sound(&cone, o, &t, 10.0);
+            if !reaches {
+                assert!(t.lines.is_empty(), "{}", t.lines.len());
+                continue;
+            }
+            // Two straight lines that end in the tip.
+            assert_eq!(t.lines.len(), 2);
+            for l in &t.lines {
+                let ends = [l.points[0], l.points[l.points.len() - 1]];
+                assert!(ends.iter().any(|p| p.dist(tip) < TOL), "{ends:?}");
+            }
+        }
+    }
 }
 
 #[test]

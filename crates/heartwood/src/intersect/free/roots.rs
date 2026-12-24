@@ -7,6 +7,10 @@
 //! smaller box that holds all of them, or else the box is halved. Boxes shrink
 //! faster and faster, as in Newton's method, but no solution can get lost.
 //!
+//! The direction along the normal comes first. There the surface only bends
+//! away, which is little, while in other directions the bound also has to hold
+//! for parameters that run unevenly.
+//!
 //! In exact models a curve often runs along the other surface, as the seam of a
 //! sphere does in a plane through its poles. Apart from the small shift they
 //! coincide, and bounds on single derivatives only settle that in tiny boxes.
@@ -63,6 +67,7 @@ pub fn on_patch(c: &Thread, b: &Side, patch: u32, shift: Vec3, noise: f64) -> Re
     let mut stack: SmallVec<[([f64; 3], [f64; 3]); 16]> = SmallVec::new();
     stack.push(([0.5; 3], [0.5; 3]));
     let mut count = 0;
+    let mut patience = PATIENCE;
     'boxes: while let Some((mut m, mut h)) = stack.pop() {
         loop {
             count += 1;
@@ -73,11 +78,20 @@ pub fn on_patch(c: &Thread, b: &Side, patch: u32, shift: Vec3, noise: f64) -> Re
             let (pb, d0, d1) = b.d1(patch, m[1], m[2]);
             let g = pc - pb + shift;
             let (dc, d0, d1) = (dc * h[0], d0 * h[1], d1 * h[2]);
-            let bend = b.bend(patch, [m[1], m[2]], [h[1], h[2]]);
-            let bc = 0.5 * c.bend * h[0] * h[0];
-            let b0 = (0.5 * bend[0] * h[1] + bend[1] * h[2]) * h[1];
-            let b1 = 0.5 * bend[2] * h[2] * h[2];
-            let e = bc + b0 + b1 + noise;
+            let n = d0.cross(d1).try_unit().unwrap_or(Vec3::ZERO);
+            let (all, up) = b.bend(patch, [m[1], m[2]], [h[1], h[2]], n);
+            // How far the curve and the patch bend within the box.
+            let parts = |c: f64, b: [f64; 3]| {
+                [
+                    0.5 * c * h[0] * h[0],
+                    (0.5 * b[0] * h[1] + b[1] * h[2]) * h[1],
+                    0.5 * b[2] * h[2] * h[2],
+                ]
+            };
+            let (bent, bent_n) = (parts(c.bend, all), parts(c.bend_along(n), up));
+            let e = bent[0] + bent[1] + bent[2] + noise;
+            let curved = bent_n[0] + bent_n[1] + bent_n[2];
+            let e_n = curved + noise;
             let far = g.norm();
             if far > e {
                 let d = g / far;
@@ -85,68 +99,80 @@ pub fn on_patch(c: &Thread, b: &Side, patch: u32, shift: Vec3, noise: f64) -> Re
                     continue 'boxes;
                 }
             }
-            let n = d0.cross(d1);
-            let det = dc.dot(n);
-            let nl = n.norm();
-            if g.dot(n).abs() > det.abs() + e * nl {
+            let (slope, gap) = (n.dot(dc), n.dot(g));
+            if gap.abs() > slope.abs() + e_n && n != Vec3::ZERO {
                 continue 'boxes;
             }
-            // Solve dc t - d0 x - d1 y = -g, with the bound `e` on each side.
-            let rows = [n, d1.cross(dc), dc.cross(d0)];
-            let l = [dc.norm(), d0.norm(), d1.norm()];
-            let rounded = 1e-15 * (far + e);
-            let inv = 1.0 / det.abs().max(1e-300);
-            let sign = if det < 0.0 { -inv } else { inv };
-            if count > PATIENCE && e * nl > 0.5 * det.abs() {
+            if count > patience && e_n > 0.5 * slope.abs() {
                 // The curve runs along the surface: look at the distance from
                 // the closest point of the patch.
                 if let Some(found) = along(c, b, patch, shift, noise, m, h) {
                     out.extend(found);
                     continue 'boxes;
                 }
+                patience = count + count / 2;
             }
-            let mut kept = 1.0;
-            let mut worst = 0.0f64;
             let (mut m2, mut h2) = (m, h);
-            for k in 0..3 {
-                let mid = g.dot(rows[k]) * if k == 0 { -sign } else { sign };
-                let r = (rows[k].norm() * e + l[(k + 1) % 3] * l[(k + 2) % 3] * rounded) * inv;
+            let mut kept = 1.0;
+            // Limits one side of the box. The result is the middle and half of
+            // what is left, as parts of the side.
+            let mut limit = |k: usize, mid: f64, r: f64| {
                 let (lo, hi) = ((mid - r).max(-1.0 - LAP), (mid + r).min(1.0 + LAP));
                 if lo > hi {
+                    return None;
+                }
+                let (mid, part) = (0.5 * (lo + hi), (0.5 * (hi - lo)).min(1.0));
+                kept *= part;
+                if part < 1.0 {
+                    m2[k] = m[k] + mid * h[k];
+                    h2[k] = part * h[k];
+                }
+                Some((mid, part))
+            };
+            let first = e_n / slope.abs();
+            let Some((t, dt)) = limit(0, -gap / slope, first) else { continue 'boxes };
+            let mut worst = first;
+            let mut slack = [noise / slope.abs(); 3];
+            let p = g + dc * t;
+            for (k, own, other) in [(1, d0, d1), (2, d1, d0)] {
+                // Along this vector only `own` counts.
+                let along = other.cross(n);
+                let along = along / along.dot(own);
+                let (step, l) = (along.dot(dc).abs(), along.norm());
+                let r = step * dt + l * e;
+                if limit(k, along.dot(p), r).is_none() {
                     continue 'boxes;
                 }
                 worst = worst.max(r);
-                let part = (0.5 * (hi - lo)).min(1.0);
-                kept *= part;
-                if part < 1.0 {
-                    m2[k] = m[k] + 0.5 * (lo + hi) * h[k];
-                    h2[k] = part * h[k];
-                }
+                slack[k] = step * slack[0] + l * noise;
             }
             // The box holds one solution at most, and Newton's method finds it.
-            if worst <= 0.2 {
-                if let Some(r) = polish(c, b, patch, shift, noise, m2) {
-                    // The true solution may lie just outside the box.
-                    if (0..3).all(|k| (r[k] - m[k]).abs() <= h[k] + LAP) {
-                        let slack = [0, 1, 2].map(|k| rows[k].norm() * noise * inv * h[k]);
-                        out.push(Root { t: r[0], x: [r[1], r[2]], slack, vague: false });
-                    }
-                    continue 'boxes;
+            if worst <= 0.2
+                && let Some(r) = polish(c, b, patch, shift, noise, m2)
+            {
+                // The true solution may lie just outside the box.
+                if (0..3).all(|k| (r[k] - m[k]).abs() <= h[k] + LAP) {
+                    let slack = std::array::from_fn(|k| slack[k] * h[k]);
+                    out.push(Root { t: r[0], x: [r[1], r[2]], slack, vague: false });
                 }
+                continue 'boxes;
             }
             // The rest is linear but for rounding error, so smaller boxes would
             // not tell more.
-            if bc + b0 + b1 <= noise || h2.iter().all(|&x| x < 1e-14) {
+            if (curved <= noise && first >= 1.0) || h2.iter().all(|&x| x < 1e-14) {
                 out.push(Root::vague(m2, h2));
                 continue 'boxes;
             }
             (m, h) = (m2, h2);
             if kept > 0.3 {
-                // Halve the side that bends most.
+                // Halve the side that bends most in the direction that is
+                // still open.
+                let bent = if first > 0.2 { bent_n } else { bent };
+                let turn = if first > 0.2 { up[1] } else { all[1] } * h[1] * h[2];
                 let score = [
-                    bc + 0.05 * dc.norm(),
-                    b0 + 0.05 * d0.norm(),
-                    b1 + bend[1] * h[1] * h[2] + 0.05 * d1.norm(),
+                    bent[0] + 0.05 * dc.norm(),
+                    bent[1] + 0.05 * d0.norm(),
+                    bent[2] + turn + 0.05 * d1.norm(),
                 ];
                 let k = (0..3).fold(0, |a, k| if score[k] > score[a] { k } else { a });
                 h[k] *= 0.5;
@@ -203,6 +229,7 @@ pub fn on_smooth(c: &Thread, b: &Smooth, shift: Vec3, noise: f64) -> Result<Root
     let mut stack: SmallVec<[(f64, f64); 16]> = SmallVec::new();
     stack.push((0.5, 0.5));
     let mut count = 0;
+    let mut patience = PATIENCE;
     'boxes: while let Some((mut m, mut h)) = stack.pop() {
         loop {
             count += 1;
@@ -217,7 +244,8 @@ pub fn on_smooth(c: &Thread, b: &Smooth, shift: Vec3, noise: f64) -> Result<Root
                 continue 'boxes;
             }
             let across = b.across(near.n, d) + off;
-            let curved = off + 0.5 * near.bend * across * across;
+            let own = 0.5 * c.bend_along(near.n) * h * h;
+            let curved = own + 0.5 * near.bend * across * across;
             let e = curved + noise;
             let slope = near.n.dot(d);
             if near.dist.abs() > slope.abs() + e {
@@ -230,18 +258,18 @@ pub fn on_smooth(c: &Thread, b: &Smooth, shift: Vec3, noise: f64) -> Result<Root
                     continue 'boxes;
                 }
                 let (m2, h2) = (m + 0.5 * (lo + hi) * h, 0.5 * (hi - lo) * h);
-                if r <= 0.2 {
-                    if let Some(t) = polish_smooth(c, b, shift, noise, m2) {
-                        if (t - m).abs() <= h + LAP {
-                            out.push(Root {
-                                t,
-                                x: [0.0; 2],
-                                slack: [noise / slope.abs() * h, 0.0, 0.0],
-                                vague: false,
-                            });
-                        }
-                        continue 'boxes;
+                if r <= 0.2
+                    && let Some(t) = polish_smooth(c, b, shift, noise, m2)
+                {
+                    if (t - m).abs() <= h + LAP {
+                        out.push(Root {
+                            t,
+                            x: [0.0; 2],
+                            slack: [noise / slope.abs() * h, 0.0, 0.0],
+                            vague: false,
+                        });
                     }
+                    continue 'boxes;
                 }
                 (m, h) = (m2, h2);
                 if curved <= noise || h < 1e-14 {
@@ -250,7 +278,7 @@ pub fn on_smooth(c: &Thread, b: &Smooth, shift: Vec3, noise: f64) -> Result<Root
                 }
                 continue;
             }
-            if count > PATIENCE && near.bend.is_finite() {
+            if count > patience && near.bend.is_finite() {
                 let gap = |t: f64| Some(b.s.near(c.d1(m + t * h).0 + shift).0);
                 if let Some(found) = Series::new(gap, noise).and_then(|s| s.roots(noise)) {
                     let root = |(t, slack)| Root {
@@ -262,6 +290,7 @@ pub fn on_smooth(c: &Thread, b: &Smooth, shift: Vec3, noise: f64) -> Result<Root
                     out.extend(found.into_iter().map(root));
                     continue 'boxes;
                 }
+                patience = count + count / 2;
             }
             if curved <= noise || h < 1e-14 {
                 out.push(Root::vague([m, 0.0, 0.0], [h, 0.0, 0.0]));

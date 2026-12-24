@@ -536,15 +536,142 @@ impl Tracer<'_> {
             i += 1;
             i < end && a.0.dist(b.0) <= tiny
         });
-        let center = |z: usize| (self.zones[z].p + self.a.origin(), self.zones[z].at);
         if let Some(z) = stops[0] {
-            dots.insert(0, center(z));
+            let way = self.leave_crossing(z, dots[0]);
+            dots.splice(0..0, way);
         }
         if let Some(z) = stops[1] {
-            dots.push(center(z));
+            let way = self.leave_crossing(z, dots[dots.len() - 1]);
+            dots.extend(way.into_iter().rev());
         }
         out.push(self.hand_out(dots, closed));
         Ok(())
+    }
+
+    /// The middle of a crossing and the places where the branch from there to
+    /// the point `next` passes from one patch to another.
+    fn leave_crossing(&self, zone: usize, next: Dot) -> Vec<Dot> {
+        let z = &self.zones[zone];
+        let mut at = z.at;
+        let mut sides = vec![(&self.a, 0)];
+        if let Against::Patches(b) = &self.b {
+            sides.push((b, 2));
+        }
+        // Counted from the parameters at the crossing, without a jump at a seam.
+        let mut to = next.1;
+        let mut knots: Vec<(f64, usize, f64)> = Vec::new();
+        for &(side, from) in &sides {
+            if let Some(e) = side.pole_at(z.p, self.tol) {
+                // This parameter has no effect at the pole.
+                at[from + e.axis] = to[from + e.axis];
+            }
+            for axis in 0..2 {
+                let k = from + axis;
+                let (lo, hi) = side.domain(axis);
+                let round = if side.closed[axis] { hi - lo } else { 0.0 };
+                if round > 0.0 {
+                    to[k] = crate::math::unwrap_near(to[k], at[k], round);
+                }
+                let breaks = if axis == 0 { side.s.breaks().0 } else { side.s.breaks().1 };
+                for &b in breaks {
+                    for b in [b - round, b, b + round] {
+                        let f = (b - at[k]) / (to[k] - at[k]);
+                        if f > 0.0 && f < 1.0 && knots.iter().all(|o| (o.1, o.2) != (k, b)) {
+                            knots.push((f, k, b));
+                        }
+                    }
+                }
+            }
+        }
+        knots.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let first = (z.p + self.a.origin(), at);
+        let mut out = vec![first];
+        for (f, k, b) in knots {
+            let mut x = std::array::from_fn(|i| at[i] * (1.0 - f) + to[i] * f);
+            x[k] = b;
+            let near = first.0.lerp(next.0, f);
+            // Surfaces that only nearly touch have branches that pass by the
+            // middle of the crossing. Then the way there leaves them, within
+            // tolerance.
+            let good = |d: &Dot| d.0.dist(near) <= 0.05 * first.0.dist(next.0);
+            let dot = self.at_knot(x, k).filter(good).or_else(|| self.nearly_at(x, k));
+            if let Some(dot) = dot
+                && [out[out.len() - 1], next].iter().all(|o| o.0.dist(dot.0) > self.tol)
+            {
+                out.push(dot);
+            }
+        }
+        out
+    }
+
+    /// The middle between the surfaces at the parameters that `x` has on the
+    /// surface to which `axis` belongs, if they are within tolerance there.
+    fn nearly_at(&self, mut x: [f64; 4], axis: usize) -> Option<Dot> {
+        let [u, v] = into(&self.a, [x[0], x[1]]);
+        let b = match &self.b {
+            Against::Patches(b) => b,
+            Against::Smooth(b) => {
+                let p = self.a.s.eval(u, v);
+                let (gap, _) = b.s.near(p - self.a.origin());
+                return (gap.abs() <= self.tol).then_some((p, x));
+            }
+        };
+        let [s, t] = into(b, [x[2], x[3]]);
+        let (from, to) = (2 * (axis / 2), 2 - 2 * (axis / 2));
+        let (p, on, hint) = if from == 0 {
+            (self.a.s.eval(u, v), b, [s, t])
+        } else {
+            (b.s.eval(s, t), &self.a, [u, v])
+        };
+        let foot = on.s.project(p, Some(vec2(hint[0], hint[1])));
+        let q = on.s.eval(foot.x, foot.y);
+        x[to] += foot.x - hint[0];
+        x[to + 1] += foot.y - hint[1];
+        (p.dist(q) <= self.tol).then_some((p.lerp(q, 0.5), x))
+    }
+
+    /// The common point near the parameters `x` at which parameter `axis` has
+    /// just the value it has there.
+    fn at_knot(&self, mut x: [f64; 4], axis: usize) -> Option<Dot> {
+        for _ in 0..12 {
+            let [u, v] = into(&self.a, [x[0], x[1]]);
+            let (p, au, av) = self.a.s.d1(u, v);
+            let mut size = 0.0f64;
+            let gap;
+            match &self.b {
+                Against::Smooth(b) => {
+                    let (f, n) = b.s.near(p - self.a.origin());
+                    let own = if axis == 0 { av } else { au };
+                    let step = -f / n.dot(own);
+                    x[1 - axis] += step;
+                    gap = f.abs();
+                    size = size.max((own * step).norm());
+                }
+                Against::Patches(b) => {
+                    let [s, t] = into(b, [x[2], x[3]]);
+                    let (q, bu, bv) = b.s.d1(s, t);
+                    let cols = [au, av, -bu, -bv];
+                    let g = p - q;
+                    let free: [usize; 3] =
+                        std::array::from_fn(|i| if i < axis { i } else { i + 1 });
+                    let [i, j, k] = free.map(|k| cols[k]);
+                    let inv = 1.0 / i.dot(j.cross(k));
+                    for (at, row) in free.into_iter().zip([j.cross(k), k.cross(i), i.cross(j)]) {
+                        let step = -g.dot(row) * inv;
+                        x[at] += step;
+                        size = size.max((cols[at] * step).norm());
+                    }
+                    gap = g.norm();
+                }
+            }
+            if !size.is_finite() {
+                return None;
+            }
+            if size <= 1e-3 * self.tol && gap <= 1e-3 * self.tol + self.noise {
+                return Some((p, x));
+            }
+        }
+        None
     }
 
     /// The exact point at the joint before step `i`.
@@ -648,4 +775,16 @@ impl Tracer<'_> {
         ];
         FreeLine { points, uv, closed }
     }
+}
+
+/// Parameters inside the domain of a surface that is closed.
+fn into(side: &Side, x: [f64; 2]) -> [f64; 2] {
+    std::array::from_fn(|k| {
+        let ((lo, hi), t) = (side.domain(k), x[k]);
+        if !side.closed[k] || (lo..=hi).contains(&t) {
+            t
+        } else {
+            t - ((t - lo) / (hi - lo)).floor() * (hi - lo)
+        }
+    })
 }
