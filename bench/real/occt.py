@@ -88,9 +88,9 @@ def moved(s, t): return BRepBuilderAPI_Transform(s, t, True).Shape()
 def shift(v): t = gp_Trsf(); t.SetTranslation(gp_Vec(*v)); return t
 
 
-def meshed(s, chord):
+def meshed(s, chord, angle=0.5):
     BRepTools.Clean_s(s)
-    BRepMesh_IncrementalMesh(s, chord, False, 0.5, False)
+    BRepMesh_IncrementalMesh(s, chord, False, angle, False)
     return s
 
 
@@ -173,11 +173,20 @@ def handle(q):
     ours = q.get("solids") or []
     pairs = {i: found[j]["at"] for i, j in match(ours, found).items()}
     say(dict(match=[[i, j] for i, j in pairs.items()]))
+    for i in q.get("tie", ()):
+        if i in pairs: finer(steps, i, all_[pairs[i]], math.dist(*ours[i]["box"]))
+    if q.get("tie"): return
     for i in q.get("work", range(min(len(all_), q.get("most", 2))) if not ours else ()):
         j = pairs.get(i, i if not ours else None)
         if j is None: continue
         s = all_[j]
         work(steps, i, s, ours[i]["box"] if ours else box(s))
+
+
+def finer(steps, i, s, diagonal):
+    """The volume of one solid as well as this kernel can tell it: by an adaptive integral, and by small triangles."""
+    steps.step(f"{i}/exact", lambda: volume(s, 1e-9), lambda p, line: line.update(volume=p.Mass()))
+    steps.step(f"{i}/tie", lambda: meshed(s, 1e-5 * diagonal, 0.1), lambda m, line: mesh_facts(m, line, 1e-5 * diagonal))
 
 
 def work(steps, i, s, bb):

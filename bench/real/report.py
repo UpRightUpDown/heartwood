@@ -28,6 +28,12 @@ def document(name):
     return name.rpartition("/")[0] or name.partition("_")[2] or name
 
 
+def share(c):
+    """The part that was right, of those where it is known."""
+    n = sum(c.values()) - c["unclear"]
+    return f"{100 * c['right'] / n:.1f}%" if n else ""
+
+
 def ms(s): return f"{1e3 * s:.3g}" if s < 1 else f"{1e3 * s:,.0f}"
 
 
@@ -67,10 +73,12 @@ def main():
         for f in facts:
             if f["who"] == "ours" and f["solid"] is not None and (f["step"] in ("check", "audit") and f["verdict"] != "right" or f["step"] == "mass" and f["verdict"] not in ("right", "unclear")):
                 starts[f["solid"]] = False
+        # The same rule for the other kernel.
+        bad = {f["solid"] for f in facts if f["who"] == "theirs" and f["step"] in ("check", "mass") and f["verdict"] == "wrong"}
         solids += len(starts); good += sum(starts.values())
         for f in facts:
             sound = f["solid"] is None or starts.get(f["solid"], True) or f["step"] in ("check", "audit", "mass")
-            if f["step"] != "warning" and (sound or f["who"] == "theirs"): tally[f["who"]][f["step"]][f["verdict"]] += f.get("count", 1)
+            if f["step"] != "warning" and (sound if f["who"] == "ours" else f["step"] in ("check", "mass") or f["solid"] not in bad): tally[f["who"]][f["step"]][f["verdict"]] += f.get("count", 1)
             if f["who"] == "ours" and f["verdict"] != "right":
                 groups[f["step"], f["verdict"], f["why"], sound].append((r, f))
         one = {l["step"]: l for l in r["ours"] if "step" in l}; two = {l["step"]: l for l in r["theirs"] if "step" in l}
@@ -89,12 +97,12 @@ def main():
     print("|---" * (len(words) + 8) + "|")
     for step in judge.STEPS:
         c, o = tally["ours"][step], tally["theirs"][step]
-        n, m = sum(c.values()), sum(o.values())
+        n = sum(c.values())
         if not n: continue
         t = times.get(step, [])
         med = [ms(statistics.median(x[k] for x in t)) if t else "" for k in (0, 1)]
         top = [ms(max(x[k] for x in t)) if t else "" for k in (0, 1)]
-        print(f"| {step} | {n} | " + " | ".join(str(c[w] or "") for w in words) + f" | {100 * c['right'] / n:.1f}% | {f'{100 * o['right'] / m:.1f}%' if m else ''} | {med[0]} | {med[1]} | {top[0]} | {top[1]} |")
+        print(f"| {step} | {n} | " + " | ".join(str(c[w] or "") for w in words) + f" | {share(c)} | {share(o)} | {med[0]} | {med[1]} | {top[0]} | {top[1]} |")
 
     print("\nWhat goes wrong, by the number of files\n")
     order = sorted(groups.items(), key=lambda g: (-len({x[0]["name"] for x in g[1]}), g[0]))

@@ -1,7 +1,7 @@
 //! Runs one STEP file through many functions of the kernel, for `bench/real`.
 //!
 //! ```text
-//! heartwood-bench real FILE [--most N] [--skip 0/mesh,1/drill] [--only 0/drill]
+//! heartwood-bench real FILE [--most N | --pick 0,3] [--skip 0/mesh,1/drill] [--only 0/drill]
 //! ```
 //!
 //! It prints a line of JSON for each step, with numbers and the texts of errors. It does
@@ -15,10 +15,11 @@
 
 use crate::mem;
 use heartwood::boolean::{BooleanError, intersect, subtract, union};
-use heartwood::geom::Surface;
+use heartwood::geom::{Curve, Surface};
 use heartwood::math::vec::vec3;
 use heartwood::math::{Aabb, Frame, Transform, Vec3};
 use heartwood::mesh::{Mesh, MeshOptions, mesh};
+use heartwood::topo::CheckError;
 use heartwood::{Body, audit, mass, primitives, relate, save, topo};
 use heartwood_step::{ReadOptions, WriteOptions, read_assembly};
 use serde_json::{Map, Value, json};
@@ -161,6 +162,38 @@ fn cold(b: &Body) -> Body {
     b.transformed(&Transform::IDENTITY)
 }
 
+fn surface_name(s: &Surface) -> &'static str {
+    match s {
+        Surface::Plane(_) => "plane",
+        Surface::Cylinder { .. } => "cylinder",
+        Surface::Cone { .. } => "cone",
+        Surface::Sphere { .. } => "sphere",
+        Surface::Torus { .. } => "torus",
+        Surface::Nurbs(_) => "free-form",
+    }
+}
+
+/// What kind of edge the checker complains about, and between which faces it lies.
+fn between(b: &Body, e: &CheckError) -> String {
+    let (CheckError::EdgeOffFace(id, ..) | CheckError::VertexOffEdge(id, _)) = e else {
+        return String::new();
+    };
+    let edge = b.edge(*id);
+    let curve = match edge.geom.curve {
+        Curve::Line { .. } => "line",
+        Curve::Circle { .. } => "circle",
+        Curve::Ellipse { .. } => "ellipse",
+        Curve::Parabola { .. } => "parabola",
+        Curve::Hyperbola { .. } => "hyperbola",
+        Curve::Section(_) => "section",
+        Curve::Nurbs(_) => "spline",
+    };
+    let mut sides: Vec<_> =
+        edge.uses.iter().map(|u| surface_name(&b.face(u.face).surface)).collect();
+    sides.sort();
+    format!(" ({curve} between {})", sides.join(" and "))
+}
+
 fn kinds(b: &Body) -> Value {
     let mut n = [0; 6];
     for (_, f) in b.faces() {
@@ -187,7 +220,11 @@ fn measure(plan: &Plan, i: usize, b: &Body, off: f64, tol: f64) {
     let key = |s: &str| format!("{i}/{s}");
     let words = |e: &dyn std::fmt::Display| e.to_string();
     let fresh = cold(b);
-    plan.step(&key("check"), || topo::check(&fresh, tol).map_err(|e| words(&e)), |_, _| ());
+    plan.step(
+        &key("check"),
+        || topo::check(&fresh, tol).map_err(|e| format!("{e}{}", between(&fresh, &e))),
+        |_, _| (),
+    );
     let fresh = cold(b);
     plan.step(
         &key("mass"),
@@ -211,8 +248,10 @@ fn work(plan: &Plan, i: usize, b: &Body, tol: f64) {
     let half = |a: Vec3| 0.5 * size.dot(a);
 
     let mut fine = None;
-    for (name, part) in [("mesh", 1e-3), ("fine", 1e-4)] {
-        let opt = MeshOptions { chord: part * diagonal, ..MeshOptions::default() };
+    // Very small triangles, to settle a dispute with another kernel. Only on request.
+    let tie = plan.only.contains(&key("tie")).then_some(("tie", 1e-5, 0.1));
+    for (name, part, angle) in [("mesh", 1e-3, 0.5), ("fine", 1e-4, 0.5)].into_iter().chain(tie) {
+        let opt = MeshOptions { chord: part * diagonal, angle };
         let fresh = cold(b);
         let made = plan.step(
             &key(name),
@@ -398,6 +437,11 @@ pub fn run(args: &[String]) {
     }
     let mut order: Vec<usize> = (0..solids.len()).collect();
     order.sort_by_key(|&i| (std::cmp::Reverse(solids[i].0.face_count()), i));
+    let picked: Vec<usize> =
+        list("--pick").iter().map(|i| i.parse().expect("number of a solid")).collect();
+    if !picked.is_empty() {
+        order.retain(|i| picked.contains(i));
+    }
     for &i in order.iter().take(most) {
         let (b, _, tol) = &solids[i];
         if !b.is_empty() {

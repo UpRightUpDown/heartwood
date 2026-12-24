@@ -71,6 +71,8 @@ def follow(program, out, deadline):
     while True:
         limit = READ if now == "read" else STEP
         got = program.line(min(clock + limit, deadline))
+        # The time for the whole file is over. That says nothing about the step.
+        if got == "late" and time.monotonic() >= deadline: return now.split(":")[0], None, True
         if got is None or got == "late":
             name = now.split(":")[0]
             line = dict(step=name, **more)
@@ -91,14 +93,19 @@ def attempts(start, out):
     deadline = time.monotonic() + WHOLE
     while True:
         again = lambda l: "step" not in l or l["step"] == "read" or l["step"].endswith("/mass") and "volume" in l
-        out[:] = [l for l in out if not again(l)]
+        before, out[:] = [l for l in out if again(l)], [l for l in out if not again(l)]
         done = [l["step"] for l in out]
         program = start(done)
         stopped = follow(program, out, deadline)
+        # What did not come a second time is still true.
+        what = lambda l: l.get("step") or ("solid", l["solid"]) if "step" in l or "solid" in l else "match"
+        have = {what(l) for l in out}
+        out[:] = [l for l in before if what(l) not in have] + out
         if stopped is None: return program
         name, line, late = stopped
         code = program.p.poll()
         said = program.stop()
+        if line is None: return None
         if not late:
             line["code"] = program.p.returncode if code is None else code
             tail = [l for l in said.splitlines() if l.strip()]
@@ -107,10 +114,10 @@ def attempts(start, out):
         if name == "read" or time.monotonic() > deadline: return None
 
 
-def heartwood(binary, path, most):
+def heartwood(binary, path, *more):
     out = []
     def start(done):
-        args = [str(binary), "real", str(path), "--most", str(most)] + (["--skip", ",".join(done)] if done else [])
+        args = [str(binary), "real", str(path), *more] + (["--skip", ",".join(done)] if done else [])
         return Program(args, MEMORY, env=dict(os.environ, RAYON_NUM_THREADS="1"))
     program = attempts(start, out)
     if program: program.stop()
@@ -129,9 +136,9 @@ class Occt:
         self.here.at = p, used + 1
         p.p.stdin.write((json.dumps(request) + "\n").encode()); p.p.stdin.flush()
         return p
-    def run(self, path, solids, work):
+    def run(self, path, solids, work, tie=()):
         out = []
-        if attempts(lambda done: self.start(dict(file=str(path), solids=solids, work=work, skip=done)), out) is None:
+        if attempts(lambda done: self.start(dict(file=str(path), solids=solids, work=work, tie=list(tie), skip=done)), out) is None:
             self.here.at = None, 0
         return out
 
@@ -148,6 +155,17 @@ def header(path):
                 program=next((p for p in PROGRAMS if p.lower() in head), "?"), volumes=own)
 
 
+def left_out(path, ours):
+    """What the things are that Heartwood left out: solids, or sheets that enclose nothing."""
+    text, said = path.read_bytes(), next((l.get("warnings", []) for l in ours if l.get("step") == "read"), [])
+    out = {}
+    for _, m in said:
+        if n := re.match(r"solid #(\d+) was left out", m):
+            kind = re.search(rb"#" + n[1].encode() + rb"\s*=\s*\(?\s*([A-Z_0-9]+)", text)
+            out[n[1]] = kind[1].decode() if kind else "?"
+    return out
+
+
 def shorten(x):
     """Twelve digits are enough to compare."""
     if isinstance(x, float): return float(f"{x:.12g}")
@@ -158,15 +176,33 @@ def shorten(x):
 
 def one(binary, occt, source, name, path, most):
     out = dict(source=source, name=name, file=header(path))
-    out["ours"] = ours = heartwood(binary, path, most)
+    out["ours"] = ours = heartwood(binary, path, "--most", str(most))
+    out["file"]["left"] = left_out(path, ours)
     solids, by = [], {l["step"]: l for l in ours if "step" in l}
     for l in ours:
         if "solid" in l:
             m = by.get(f"{l['solid']}/mass", {})
             solids.append(dict(box=l["box"], volume=m.get("volume"), centroid=m.get("centroid")))
     work = sorted({int(s.split("/")[0]) for s in by if s.endswith("/mesh")})
-    out["theirs"] = occt.run(path, solids, work or list(range(most)))
+    out["theirs"] = theirs = occt.run(path, solids, work or list(range(most)))
+    tie = disputed(solids, theirs)
+    if tie:
+        # Both kernels make far finer triangles of the solids whose volumes differ.
+        finer = lambda lines: [l for l in lines if l.get("step", "").split("/")[-1] in ("tie", "exact")]
+        have = {l.get("step") for l in theirs}
+        ours += finer(heartwood(binary, path, "--pick", ",".join(map(str, tie)), "--only", ",".join(f"{i}/tie" for i in tie)))
+        theirs += [l for l in finer(occt.run(path, solids, [], tie)) if l["step"] not in have]
     return shorten(out)
+
+
+def disputed(solids, theirs):
+    """At most three solids whose volumes differ between the kernels."""
+    by, out = {l["step"]: l for l in theirs if "step" in l}, []
+    for i, j in next((l["match"] for l in theirs if "match" in l), []):
+        v, exact = solids[i]["volume"], by.get(f"{i}/exact", {}).get("volume")
+        w = exact if exact is not None else by.get(f"{j}/mass", {}).get("volume")
+        if v is not None and w is not None and abs(v - w) > 5e-6 * abs(w): out.append((-abs(v / w - 1) if w else -1.0, i))
+    return [i for _, i in sorted(out)[:3]]
 
 
 def prepare():

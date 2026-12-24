@@ -5,8 +5,9 @@
 //! numbers that matter from a real part, built again with the functions of the kernel.
 
 use heartwood::boolean::{intersect, subtract, union};
-use heartwood::math::Frame;
 use heartwood::math::vec::vec3;
+use heartwood::math::{Frame, Transform, Vec3};
+use heartwood::sweep::{Profile, revolve};
 use heartwood::{Body, audit, mass, primitives, topo};
 
 type Outcome = Result<(), String>;
@@ -39,6 +40,24 @@ fn half() -> Body {
     primitives::block_between(vec3(-100.0, -100.0, -100.0), vec3(100.0, 0.0, 100.0))
 }
 
+/// A disc of radius 6.5 and height 8 whose upper rim is rounded with radius `r`: the head
+/// of a screw M8 without its socket. The plane x = 0 goes through its axis.
+fn head(r: f64) -> Body {
+    // The x axis of the profile is the radius, and its y axis is the axis of the screw.
+    let f = Frame::from_zx(Vec3::ZERO, vec3(0.0, -1.0, 0.0), Vec3::X);
+    let s = r * std::f64::consts::FRAC_1_SQRT_2;
+    let mut p = Profile::on(f);
+    p.move_to((0.0, 0.0)).line_to((6.5, 0.0)).line_to((6.5, 8.0 - r));
+    p.arc_through((6.5 - r + s, 8.0 - r + s), (6.5 - r, 8.0)).line_to((0.0, 8.0)).close();
+    let p = p.build().expect("a profile");
+    revolve(&p, Vec3::ZERO, Vec3::Z, std::f64::consts::TAU).expect("a turned profile")
+}
+
+/// Takes a copy of the body, moved a little, away from it.
+fn shifted(b: &Body, by: Vec3) -> Outcome {
+    cut_and_join(b, &b.transformed(&Transform::translate(by)))
+}
+
 const CASES: &[(&str, fn() -> Outcome)] = &[
     ("a cone that is nearly a cylinder, cut along its axis", || {
         cut_and_join(&primitives::cone(&Frame::WORLD, 4.0, 3.999, 12.0), &half())
@@ -51,6 +70,18 @@ const CASES: &[(&str, fn() -> Outcome)] = &[
     }),
     ("a ring with a thin tube, cut along its axis", || {
         cut_and_join(&primitives::torus(&Frame::WORLD, 6.47229, 0.02771), &half())
+    }),
+    ("a disc with a rim rounded by 0.02771 mm, cut along its axis", || {
+        cut_and_join(&head(0.02771), &half())
+    }),
+    ("a disc with a rim rounded by 0.5 mm, cut along its axis", || {
+        cut_and_join(&head(0.5), &half())
+    }),
+    ("a disc with a rim rounded by 0.02771 mm, and a copy beside it", || {
+        shifted(&head(0.02771), vec3(1.575, 0.864, 2.184))
+    }),
+    ("a disc with a rim rounded by 0.5 mm, and a copy beside it", || {
+        shifted(&head(0.5), vec3(1.575, 0.864, 2.184))
     }),
 ];
 

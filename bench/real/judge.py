@@ -125,6 +125,10 @@ def facts(record):
         got = l["solids"]
         if who == "ours":
             left = [m for _, m in l["warnings"] if re.match(r"solid #\d+ was left out", m)]
+            # Sheets that enclose nothing are no solids, and are left out with the same words.
+            kinds = file.get("left")
+            if kinds is None: left = sorted(left, key=lambda m: "do not close" in m)[:max(0, due - got)]
+            else: left = [m for m in left if kinds.get(re.search(r"#(\d+)", m)[1], "") not in ("SHELL_BASED_SURFACE_MODEL", "OPEN_SHELL", "CLOSED_SHELL")]
             for m in left: add(who, None, "read", "refused", cause(re.sub(r"^solid #\d+ was left out: ", "", m)), text=m)
             for kind, m in l["warnings"]:
                 if m not in left: add(who, None, "warning", "note", cause(m), text=m)
@@ -139,8 +143,9 @@ def facts(record):
         if m is None: continue
         bad = broke(m)
         if bad: add("ours", i, "mass", *bad); continue
-        j = ours_pair = theirs.pairs.get(i)
+        j = theirs.pairs.get(i)
         t = theirs.steps.get(f"{j}/mass") if j is not None else None
+        if t and "volume" not in t: t = None
         exact = theirs.get(i, "exact")
         w = exact["volume"] if exact and "volume" in exact else t and t.get("volume")
         us = Solid(i, m["volume"], m["area"], s["off"], s["box"])
@@ -157,25 +162,35 @@ def facts(record):
             if valid is not None: add("theirs", i, "check", "right" if valid else "wrong", "" if valid else "BRepCheck_Analyzer finds it invalid")
 
         # The volume. The triangles of both kernels are the third way.
-        if t is None: add("ours", i, "mass", "unclear", "OpenCASCADE has no such solid", numbers=[us.v])
+        if t is None:
+            read = theirs.steps.get("read", {})
+            if "solids" not in read: why = "OpenCASCADE did not read the file"
+            elif not file["solids"] + file["facets"]: why = "a closed sheet, which OpenCASCADE does not take for a solid"
+            elif not theirs.pairs: why = "OpenCASCADE had no time for this solid"
+            else: why = "OpenCASCADE has no such solid"
+            add("ours", i, "mass", "unclear", why, numbers=[us.v])
         else:
             gap = abs(us.v - w)
             room = 1e-5 * abs(w) + us.a * (SKIN + us.off) + 2 * m.get("error", 0)
             if gap <= room: add("ours", i, "mass", "right"); add("theirs", i, "mass", "right")
             else:
-                near = []
+                # The triangles vote for the volume that they come much closer to.
+                votes, n = [], [us.v, w]
                 for k in (ours, theirs):
-                    l = k.get(i, "fine")
-                    if l and "volume" in l and l.get("closed") is not False and not l["bad"]: near.append((l["volume"], 1.5 * l["chord"] * us.a))
-                far = lambda v: [abs(v - x) > r for x, r in near]
-                a, b = far(us.v), far(w)
-                n = [us.v, w, *(x for x, _ in near)]
-                if near and all(a) and not any(b): add("ours", i, "mass", "wrong", "the volume", numbers=n); add("theirs", i, "mass", "right")
-                elif near and all(b) and not any(a): add("ours", i, "mass", "right"); add("theirs", i, "mass", "wrong", "the volume", numbers=n)
-                else: add("ours", i, "mass", "unclear", "the kernels differ in the volume", numbers=n); add("theirs", i, "mass", "unclear", "", numbers=n)
+                    l = k.get(i, "tie") if "volume" in (k.get(i, "tie") or {}) else k.get(i, "fine")
+                    if not l or "volume" not in l or l.get("closed") is False or l["bad"]: votes.append(None); continue
+                    x = l["volume"]; n.append(x)
+                    votes.append("ours" if abs(x - us.v) < gap / 3 else "theirs" if abs(x - w) < gap / 3 else None)
+                told = set(votes) - {None}
+                if told == {"ours"}: add("ours", i, "mass", "right"); add("theirs", i, "mass", "wrong", "the volume", numbers=n)
+                elif told == {"theirs"}: add("ours", i, "mass", "wrong", "the volume", numbers=n); add("theirs", i, "mass", "right")
+                else:
+                    why = "the volumes differ, and the triangles of each kernel agree with their own" if told else "the volumes differ, and the triangles do not tell"
+                    add("ours", i, "mass", "unclear", why, numbers=n); add("theirs", i, "mass", "unclear", "", numbers=n)
 
         for who, k in (("ours", ours), ("theirs", theirs)):
-            solid = us if who == "ours" or w is None else Solid(i, w, t["area"], s["off"], s["box"])
+            # OpenCASCADE measures its results with its plain integral, so they are compared with that.
+            solid = us if who == "ours" or t is None else Solid(i, t["volume"], t["area"], s["off"], s["box"])
             for name in STEPS[4:]:
                 l = k.get(i, name)
                 if l is None: continue
