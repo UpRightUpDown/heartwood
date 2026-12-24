@@ -77,18 +77,24 @@ fn angle(a: Vec2, b: Vec2) -> f64 {
 /// Forms of a curve between two parameters, with their ranges. The flag says that the
 /// piece goes on into the next one without a cusp between them.
 pub(super) fn cut(path: &Path, eye: &Eye, t0: f64, t1: f64, out: &mut Vec<(f64, f64, Form, bool)>) {
+    let round = match path {
+        Path::Curve(Curve::Circle { f, r }) => {
+            conic(eye.to(f.o), eye.dir(f.x) * *r, eye.dir(f.y) * *r, t0, t1, out)
+        }
+        Path::Curve(Curve::Ellipse { f, a, b }) => {
+            conic(eye.to(f.o), eye.dir(f.x) * *a, eye.dir(f.y) * *b, t0, t1, out)
+        }
+        _ => false,
+    };
+    if round {
+        return;
+    }
     match path {
         Path::Curve(Curve::Line { o, d }) => {
             let (o, d) = (eye.to(*o), eye.dir(*d));
             if flat(d).norm() * (t1 - t0) > TOL {
                 out.push((t0, t1, Form::Line { o, d }, false));
             }
-        }
-        Path::Curve(Curve::Circle { f, r }) => {
-            conic(eye.to(f.o), eye.dir(f.x) * *r, eye.dir(f.y) * *r, t0, t1, out)
-        }
-        Path::Curve(Curve::Ellipse { f, a, b }) => {
-            conic(eye.to(f.o), eye.dir(f.x) * *a, eye.dir(f.y) * *b, t0, t1, out)
         }
         _ => free(path, eye, t0, t1, out),
     }
@@ -102,17 +108,33 @@ pub(super) fn axes(u: Vec2, v: Vec2) -> (Vec2, f64, Vec2) {
     (u * c + v * s, mid, v * c - u * s)
 }
 
-fn conic(c: Vec3, u: Vec3, v: Vec3, t0: f64, t1: f64, out: &mut Vec<(f64, f64, Form, bool)>) {
+/// An ellipse whose axes differ by more than this factor is cut into short pieces like any
+/// other curve. Its two long sides are so close together that a distance from the whole
+/// ellipse does not tell one from the other.
+const THIN: f64 = 0.02;
+
+/// Forms of a circle or ellipse. False when it has to be cut like other curves.
+fn conic(
+    c: Vec3,
+    u: Vec3,
+    v: Vec3,
+    t0: f64,
+    t1: f64,
+    out: &mut Vec<(f64, f64, Form, bool)>,
+) -> bool {
     let (long, mid, short) = axes(flat(u), flat(v));
     let (a, b) = (long.norm(), short.norm());
     if a <= TOL {
-        return;
+        return true;
     }
     if b > 0.5 * TOL {
+        if b < THIN * a {
+            return false;
+        }
         let det = flat(u).cross(flat(v));
         let inv = [vec2(v.y, -v.x) / det, vec2(-u.y, u.x) / det];
         out.push((t0, t1, Form::Round { c, u, v, inv, ccw: det > 0.0, minor: b }, false));
-        return;
+        return true;
     }
     // Seen from the side it runs to and fro on a line.
     let dir = long / a;
@@ -131,7 +153,7 @@ fn conic(c: Vec3, u: Vec3, v: Vec3, t0: f64, t1: f64, out: &mut Vec<(f64, f64, F
             }
         }
         if end == t1 {
-            return;
+            return true;
         }
         at = end;
         stop += PI;
@@ -169,7 +191,8 @@ fn free(path: &Path, eye: &Eye, t0: f64, t1: f64, out: &mut Vec<(f64, f64, Form,
     while let Some((a, b)) = stack.pop() {
         const AT: [f64; 5] = [0.02, 0.25, 0.5, 0.75, 0.98];
         let look: [(Vec3, Vec3); 5] = AT.map(|x| {
-            let (p, d) = path.rough(a + (b - a) * x);
+            // Exact, because everything that is said about the piece rests on these places.
+            let (p, d) = path.d1(a + (b - a) * x);
             (eye.to(p), eye.dir(d))
         });
         let ways: SmallVec<[Vec2; 5]> = look
@@ -181,14 +204,14 @@ fn free(path: &Path, eye: &Eye, t0: f64, t1: f64, out: &mut Vec<(f64, f64, Form,
             || look.iter().any(|(_, d)| d.angle(look[2].1) > 0.3);
         let (p, q) = (eye.to(path.eval(a)), eye.to(path.eval(b)));
         let long = p.dist(q);
-        if bad && long > 1e-3 * TOL && b - a > 1e-12 * (1.0 + a.abs()) {
+        if bad && long > 10.0 * TOL && b - a > 1e-12 * (1.0 + a.abs()) {
             let m = 0.5 * (a + b);
             stack.push((m, b));
             stack.push((a, m));
             continue;
         }
         let wide = look.iter().map(|(m, _)| (flat(*m) - flat(p)).norm()).fold(0.0, f64::max);
-        if bad || long <= 1e-15 * size(p) || wide.max((flat(q) - flat(p)).norm()) <= 2.0 * TOL {
+        if long <= 1e-15 * size(p) || wide.max((flat(q) - flat(p)).norm()) <= 2.0 * TOL {
             // It is seen as a point. If it is a short one, the picture turns back here.
             if let Some(l) = out.last_mut()
                 && l.0 >= t0
@@ -197,10 +220,22 @@ fn free(path: &Path, eye: &Eye, t0: f64, t1: f64, out: &mut Vec<(f64, f64, Form,
             }
             continue;
         }
+        if bad {
+            // Short, and still with a turn or a place without a direction in it. A straight
+            // piece takes the place of it.
+            if let Some(l) = out.last_mut()
+                && l.0 >= t0
+            {
+                l.3 = false;
+            }
+            let d = (q - p) / (b - a);
+            out.push((a, b, Form::Line { o: p - d * a, d }, false));
+            continue;
+        }
         let spread = ways.iter().map(|w| angle(ways[2], *w).abs()).fold(0.0, f64::max);
         let ends = [flat(p), flat(q)];
         let way = |x: f64, k: usize| {
-            let d = flat(eye.dir(path.rough(x).1));
+            let d = flat(eye.dir(path.d1(x).1));
             unit(d).filter(|w| angle(ways[2], *w).abs() < 0.6).unwrap_or(ways[k])
         };
         let dirs = [way(a, 0), way(b, 4)];

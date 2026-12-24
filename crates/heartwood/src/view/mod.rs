@@ -450,33 +450,20 @@ fn shape(path: &Path, eye: &eye::Eye, form: &Form, t0: f64, t1: f64, o: Vec2, to
     let at = |t: f64| flat(eye.to(path.eval(t))) + o;
     match form {
         Form::Line { .. } | Form::Flat { .. } => Shape::Segment { a: at(t0), b: at(t1) },
-        Form::Round { c, u, v, .. } => {
-            let center = flat(*c) + o;
-            let (long, mid, short) = axes(flat(*u), flat(*v));
-            let (a, b) = (long.norm(), short.norm());
-            let ccw = long.cross(short) > 0.0;
-            let turn = |x: f64| if ccw { x } else { -x };
-            if a - b <= 1e-9 * a.max(1.0) {
-                // The angle of the first axis, and then around.
-                let x = atan2(u.y, u.x);
-                let start = crate::math::wrap_angle(x + turn(t0), 0.0);
-                return Shape::Arc {
-                    center,
-                    radius: 0.5 * (a + b),
-                    a0: start,
-                    a1: start + turn(t1 - t0),
-                };
-            }
-            let start = crate::math::wrap_angle(turn(t0 - mid), 0.0);
-            Shape::Ellipse {
-                center,
-                major: long,
-                ratio: b / a,
-                a0: start,
-                a1: start + turn(t1 - t0),
-            }
-        }
+        Form::Round { c, u, v, .. } => round(flat(*c) + o, flat(*u), flat(*v), t0, t1),
         Form::Free { .. } => {
+            let flat_dir = |d: Vec3| flat(eye.dir(d));
+            match path {
+                Path::Curve(Curve::Circle { f, r }) => {
+                    let (u, v) = (flat_dir(f.x) * *r, flat_dir(f.y) * *r);
+                    return round(flat(eye.to(f.o)) + o, u, v, t0, t1);
+                }
+                Path::Curve(Curve::Ellipse { f, a, b }) => {
+                    let (u, v) = (flat_dir(f.x) * *a, flat_dir(f.y) * *b);
+                    return round(flat(eye.to(f.o)) + o, u, v, t0, t1);
+                }
+                _ => {}
+            }
             if let Path::Curve(Curve::Nurbs(c)) = path
                 && let Some(s) = spline(c, eye, t0, t1, o)
             {
@@ -485,6 +472,21 @@ fn shape(path: &Path, eye: &eye::Eye, form: &Form, t0: f64, t1: f64, o: Vec2, to
             Shape::Points(points(path, &at, t0, t1, tol))
         }
     }
+}
+
+/// The arc `center + u cos t + v sin t`.
+fn round(center: Vec2, u: Vec2, v: Vec2, t0: f64, t1: f64) -> Shape {
+    let (long, mid, short) = axes(u, v);
+    let (a, b) = (long.norm(), short.norm());
+    let ccw = long.cross(short) > 0.0;
+    let turn = |x: f64| if ccw { x } else { -x };
+    if a - b <= 1e-9 * a.max(1.0) {
+        // The angle of the first axis, and then around.
+        let start = crate::math::wrap_angle(atan2(u.y, u.x) + turn(t0), 0.0);
+        return Shape::Arc { center, radius: 0.5 * (a + b), a0: start, a1: start + turn(t1 - t0) };
+    }
+    let start = crate::math::wrap_angle(turn(t0 - mid), 0.0);
+    Shape::Ellipse { center, major: long, ratio: b / a, a0: start, a1: start + turn(t1 - t0) }
 }
 
 /// A free-form curve seen in the plane. Parallel views keep splines what they are.

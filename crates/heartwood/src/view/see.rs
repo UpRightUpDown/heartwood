@@ -302,6 +302,20 @@ pub(super) fn stretches<'a>(
                 if all.iter().any(|x| x.1 != all[0].1) {
                     eprintln!("INSIDE arc {i} {:?} front {:?} {}..{} of {}..{}", scene.sources[arc.source as usize].from, arc.front, w[0].t, w[1].t, arc.t0, arc.t1);
                     all.iter().for_each(|x| eprintln!("     {x:?} {:?}", arc.at(x.0)));
+                    let poly = |a: &Arc| -> Vec<Vec3> { (0..=1000).map(|k| a.at(a.t0 + (a.t1 - a.t0) * k as f64 / 1000.0)).collect() };
+                    let mine = poly(arc);
+                    for (j, b) in scene.arcs.iter().enumerate() {
+                        if j as u32 == i || b.bbox.min.x > arc.bbox.max.x || b.bbox.max.x < arc.bbox.min.x || b.bbox.min.y > arc.bbox.max.y || b.bbox.max.y < arc.bbox.min.y { continue; }
+                        let theirs = poly(b);
+                        for u in mine.windows(2) { for v in theirs.windows(2) {
+                            let c = |a: Vec3, b: Vec3, c: Vec3| (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x);
+                            if c(u[0], u[1], v[0]) * c(u[0], u[1], v[1]) < 0.0 && c(v[0], v[1], u[0]) * c(v[0], v[1], u[1]) < 0.0 {
+                                let mut f = super::arc::Found::default();
+                                super::arc::meet(&scene.arcs, i.min(j as u32), i.max(j as u32), &mut f);
+                                eprintln!("   CROSS {j} {:?} front {:?} {}..{} {} at {:?} them {:?} meet {:?} laps {:?}", scene.sources[b.source as usize].from, b.front, b.t0, b.t1, format!("{:?}", b.form).chars().take(5).collect::<String>(), u[0], v[0], f.events, f.laps);
+                            }
+                        } }
+                    }
                 }
             }
         }
