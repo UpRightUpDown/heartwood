@@ -118,7 +118,7 @@ pub fn label(ar: &Arrangement, fr: &mut Frags, op: Op) -> Result<Keep, BooleanEr
         for &(p, dir) in &ed.pieces {
             let (piece, of) = (&ar.pieces[p as usize], &fr.of_fin[p as usize]);
             for (k, n) in piece.n.into_iter().enumerate() {
-                if n == NONE || ar.nodes[n as usize].pierce.0 != e as u32 {
+                if n == NONE || ar.nodes[n as usize].pierce != e as u32 {
                     continue;
                 }
                 let own = |f: &PFin| ar.faces[f.face as usize].side == ed.side;
@@ -126,7 +126,7 @@ pub fn label(ar: &Arrangement, fr: &mut Frags, op: Op) -> Result<Keep, BooleanEr
                     continue;
                 }
                 // The piece comes after its first node in its own direction.
-                let inside = ar.nodes[n as usize].pierce.1[((k == 0) == dir) as usize];
+                let inside = ar.nodes[n as usize].sides[((k == 0) == dir) as usize];
                 let state = if inside { State::In } else { State::Out };
                 for &k in of.iter().filter(|&&k| k != NONE) {
                     note(k, state, &fr.frags)?;

@@ -31,7 +31,17 @@ pub const WIDE: f64 = 3.0;
 impl Arrangement<'_> {
     /// How far from its curve an edge still touches something.
     pub fn width(&self, ed: &AEdge) -> f64 {
-        self.tol + WIDE * ed.gap
+        self.tol + WIDE * self.gap(ed)
+    }
+
+    /// How far an edge may be from its faces, or from a face that one of them is
+    /// flush with.
+    pub fn gap(&self, ed: &AEdge) -> f64 {
+        let own = ed.edge.geom.gap;
+        match self.loose {
+            true => own.max(self.raised[ed.side as usize].get(&ed.id.0).copied().unwrap_or(0.0)),
+            false => own,
+        }
     }
 
     /// The box in which two faces may touch.
@@ -56,14 +66,14 @@ impl Arrangement<'_> {
             let region = self.overlap(x, y);
             let gap = self.shared_gap(x, y);
             for f in [x, y] {
-                let f = &mut self.faces[f as usize];
-                f.flush = f.flush.max(gap);
-                for fin in f.face.fins() {
-                    if let Some(&e) = self.edge_ix[f.side as usize].get(&fin.edge.0) {
-                        let ed = &mut self.edges[e as usize];
-                        if ed.edge.geom.bbox.overlaps(&region) {
-                            ed.gap = ed.gap.max(gap);
-                        }
+                let face = &self.faces[f as usize];
+                let side = face.side as usize;
+                let most = self.flush.entry(f).or_default();
+                *most = most.max(gap);
+                for fin in face.face.fins() {
+                    if self.bodies[side].edge(fin.edge).geom.bbox.overlaps(&region) {
+                        let most = self.raised[side].entry(fin.edge.0).or_default();
+                        *most = most.max(gap);
                     }
                 }
             }
@@ -71,7 +81,7 @@ impl Arrangement<'_> {
         // The largest gap of an edge at each vertex.
         let mut gaps: [super::arrange::IdMap<u32, f64>; 2] = Default::default();
         for ed in &self.edges {
-            let gap = ed.gap;
+            let gap = self.gap(ed);
             for v in ed.edge.v.into_iter().filter(|v| v.is_some()) {
                 if gap > 0.0 || self.bodies[ed.side as usize].vertex(v).tol > crate::TOL {
                     let most = gaps[ed.side as usize].entry(v.0).or_default();
@@ -87,10 +97,11 @@ impl Arrangement<'_> {
                     .map(|(v, g)| (v, self.tol + radius(v).max(g) + (WIDE - 1.0) * g))
                     .collect();
         }
-        for ed in &mut self.edges {
+        for i in 0..self.edges.len() {
+            let gap = self.gap(&self.edges[i]);
+            let ed = &mut self.edges[i];
             let balls = &self.balls[ed.side as usize];
-            ed.loose =
-                ed.gap > 0.0 || ed.edge.v.iter().any(|v| balls.contains_key(&v.0));
+            ed.loose = gap > 0.0 || ed.edge.v.iter().any(|v| balls.contains_key(&v.0));
             for u in ed.edge.uses.iter().filter(|_| ed.loose) {
                 if let Some(&f) = self.face_ix[ed.side as usize].get(&u.face.0) {
                     self.faces[f as usize].loose = true;
@@ -135,16 +146,16 @@ impl Arrangement<'_> {
         for k in self.rim_near(g, p, self.slack) {
             let ed = &self.edges[k as usize];
             let mut ev = Event::new(p, self.tol);
-            ev.joins.push((side as u8, v));
+            ev.joins[side] = v;
             ev.room = r;
             let near = |w: &VertId| {
                 w.is_some() && self.bodies[other].vertex(*w).p.dist(p) <= r + self.ball(other, *w)
             };
             if let Some(&w) = ed.edge.v.iter().find(|w| near(w)) {
-                ev.joins.push((other as u8, w));
+                ev.joins[other] = w;
             } else {
                 let (u, d) = ed.edge.geom.nearest(p);
-                if d > r + WIDE * ed.gap {
+                if d > r + WIDE * self.gap(ed) {
                     continue;
                 }
                 ev.edges.push((k, u));
@@ -154,7 +165,7 @@ impl Arrangement<'_> {
         }
         if !found && face.chart.contains(p) {
             let mut ev = Event::new(p, self.tol);
-            ev.joins.push((side as u8, v));
+            ev.joins[side] = v;
             ev.room = r;
             ev.faces.push(g);
             out.push(ev);
@@ -183,6 +194,7 @@ impl Arrangement<'_> {
         let (ed, eg) = (&self.edges[e as usize], &self.edges[k as usize]);
         let (a, b) = (&ed.edge.geom, &eg.edge.geom);
         let (s, o) = (ed.side as usize, eg.side as usize);
+        let (own, his) = (self.gap(ed), self.gap(eg));
         let p = a.curve.eval(t);
         let ends = |side: usize, v: [VertId; 2]| {
             let v = v.into_iter().filter(|v| v.is_some());
@@ -190,36 +202,36 @@ impl Arrangement<'_> {
         };
         let mut ev = Event::new(p, self.tol);
         // A vertex of the second edge at the first.
-        let reach = |r: f64| (r + WIDE * ed.gap) * 1.5 / sin;
+        let reach = |r: f64| (r + WIDE * own) * 1.5 / sin;
         let there = ends(o, eg.edge.v)
-            .find(|&(_, q, r)| p.dist(q) <= reach(r) && a.nearest(q).1 <= r + WIDE * ed.gap);
+            .find(|&(_, q, r)| p.dist(q) <= reach(r) && a.nearest(q).1 <= r + WIDE * own);
         let (at, room) = match there {
             Some((w, q, r)) => {
-                ev.joins.push((o as u8, w));
+                ev.joins[o] = w;
                 (q, r)
             }
             None => {
                 let room = self.width(eg);
-                let far = 1.5 * (room + WIDE * ed.gap + eg.gap) / sin;
+                let far = 1.5 * (room + WIDE * own + his) / sin;
                 if b.nearest(p).1 > far {
                     return None;
                 }
                 let (x, u, d) = approach(a, b, t, far, ed.edge.is_ring());
-                if d > room + WIDE * ed.gap {
+                if d > room + WIDE * own {
                     return None;
                 }
                 // The same point, whichever edge comes first.
                 let q = (a.curve.eval(x) + b.curve.eval(u)) * 0.5;
-                match ends(s, ed.edge.v).find(|&(_, v, r)| b.nearest(v).1 <= r + WIDE * eg.gap && v.dist(q) <= 2.0 * far) {
+                match ends(s, ed.edge.v).find(|&(_, v, r)| b.nearest(v).1 <= r + WIDE * his && v.dist(q) <= 2.0 * far) {
                     Some((v, q, r)) => {
                         ev.p = q;
-                        ev.joins.push((s as u8, v));
+                        ev.joins[s] = v;
                         ev.room = r;
                     }
                     None => {
                         ev.p = q;
                         ev.edges.push((e, x));
-                        ev.room = room + WIDE * ed.gap;
+                        ev.room = room + WIDE * own;
                     }
                 }
                 ev.edges.push((k, u));
@@ -229,7 +241,7 @@ impl Arrangement<'_> {
         ev.p = at;
         ev.room = room;
         match ends(s, ed.edge.v).find(|&(_, v, r)| v.dist(at) <= r + room) {
-            Some((v, ..)) => ev.joins.push((s as u8, v)),
+            Some((v, ..)) => ev.joins[s] = v,
             None => ev.edges.push((e, a.nearest(at).0)),
         }
         Some(ev)
@@ -392,7 +404,7 @@ impl Event {
             tol,
             room: 0.0,
             vert: None,
-            joins: smallvec![],
+            joins: [VertId::NONE; 2],
             edges: smallvec![],
             faces: smallvec![],
             shared: true,

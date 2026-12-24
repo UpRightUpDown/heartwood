@@ -54,8 +54,6 @@ pub struct AFace<'a> {
     pub cuts: SmallVec<[u32; 4]>,
     /// An edge or a vertex of the face near the other body is loose.
     pub loose: bool,
-    /// The gap that its edges share with a face that it is flush with.
-    pub flush: f64,
     /// Loop of each edge, made for faces with many loops.
     loop_ix: OnceLock<IdMap<u32, u32>>,
 }
@@ -91,9 +89,6 @@ pub struct AEdge<'a> {
     pub pieces: SmallVec<[(u32, bool); 4]>,
     /// The edge is not simply one piece of its own.
     pub changed: bool,
-    /// How far the edge may be from its faces, or from a face that one of them is
-    /// flush with.
-    pub gap: f64,
     /// The edge has a gap, or ends at a vertex that reaches far.
     pub loose: bool,
 }
@@ -110,7 +105,8 @@ pub struct Node {
     pub shared: bool,
     /// The edge that pierces a face of the other body here, if nothing else
     /// happens at this node, and whether it is inside just before and after.
-    pub pierce: (u32, [bool; 2]),
+    pub pierce: u32,
+    pub sides: [bool; 2],
 }
 
 /// Use of a piece by a face.
@@ -159,6 +155,10 @@ pub struct Arrangement<'a> {
     pub slack: f64,
     /// Reach of the vertices that are loose, or at loose edges.
     pub balls: [IdMap<u32, f64>; 2],
+    /// Larger gaps for the edges of faces that are flush with another one.
+    pub raised: [IdMap<u32, f64>; 2],
+    /// Those faces, by index, with the same gap.
+    pub flush: IdMap<u32, f64>,
     pub faces: Vec<AFace<'a>>,
     pub face_ix: [IdMap<u32, u32>; 2],
     pub edges: Vec<AEdge<'a>>,
@@ -187,8 +187,8 @@ pub struct Event {
     /// How far the node has to reach at least.
     pub room: f64,
     pub vert: Option<(u8, VertId)>,
-    /// Vertices that this event is at, however far away it is.
-    pub joins: SmallVec<[(u8, VertId); 2]>,
+    /// The vertex of each body that this event is at, however far away it is.
+    pub joins: [VertId; 2],
     pub edges: SmallVec<[(u32, f64); 2]>,
     /// Faces that hold the point inside.
     pub faces: SmallVec<[u32; 2]>,
@@ -206,6 +206,8 @@ pub fn arrange<'a>(a: &'a Body, b: &'a Body, tol: f64) -> Result<Arrangement<'a>
         loose,
         slack,
         balls: Default::default(),
+        raised: Default::default(),
+        flush: Default::default(),
         faces: Vec::new(),
         face_ix: Default::default(),
         edges: Vec::new(),
@@ -283,7 +285,6 @@ impl<'a> Arrangement<'a> {
                 cut: smallvec![],
                 cuts: smallvec![],
                 loose: false,
-                flush: 0.0,
                 loop_ix: OnceLock::new(),
             });
             faces.len() as u32 - 1
@@ -302,7 +303,6 @@ impl<'a> Arrangement<'a> {
                 nodes: smallvec![],
                 pieces: smallvec![],
                 changed: false,
-                gap: body.edge(id).geom.gap,
                 loose: false,
             });
             edges.len() as u32 - 1
@@ -633,8 +633,8 @@ impl<'a> Arrangement<'a> {
                 }
             }
             for (i, e) in events.iter().enumerate() {
-                for (s, v) in &e.joins {
-                    let Some(&j) = at[*s as usize].get(&v.0) else { continue };
+                for (at, v) in at.iter().zip(e.joins) {
+                    let Some(&j) = at.get(&v.0) else { continue };
                     let (x, y) = (find(&mut up, i as u32), find(&mut up, j));
                     up[x.max(y) as usize] = x.min(y);
                 }
@@ -665,14 +665,15 @@ impl<'a> Arrangement<'a> {
                     tol: self.tol,
                     vert: [VertId::NONE; 2],
                     shared: false,
-                    pierce: (NONE, [false; 2]),
+                    pierce: NONE,
+                    sides: [false; 2],
                 });
             }
             let k = number[r];
             let ev = &events[i as usize];
             let node = &mut self.nodes[k as usize];
             if let (Some(inside), true) = (ev.inside, alone[r]) {
-                node.pierce = (ev.edges[0].0, inside);
+                (node.pierce, node.sides) = (ev.edges[0].0, inside);
             }
             node.tol = node.tol.max(node.p.dist(ev.p) + self.tol.max(ev.room));
             if let Some((s, v)) = ev.vert {
@@ -737,7 +738,7 @@ impl<'a> Arrangement<'a> {
                     continue;
                 }
                 let (t, d) = geom.nearest(node.p);
-                if d <= node.tol + WIDE * ed.gap && (ring || (t > geom.t0 && t < geom.t1)) {
+                if d <= node.tol + WIDE * self.gap(ed) && (ring || (t > geom.t0 && t < geom.t1)) {
                     push(t, k);
                 }
             }
@@ -814,7 +815,7 @@ impl<'a> Arrangement<'a> {
     fn cut_edge(&mut self, e: usize, index: &mut IdMap<u64, SmallVec<[u32; 2]>>) {
         let spans = self.spans(e);
         let (side, id, edge) = (self.edges[e].side as usize, self.edges[e].id, self.edges[e].edge);
-        let (geom, gap) = (&edge.geom, self.edges[e].gap);
+        let (geom, gap) = (&edge.geom, self.gap(&self.edges[e]));
         let mut mine: SmallVec<[(u32, bool); 4]> = SmallVec::new();
         let mut changed = spans.len() != 1;
         for (t0, t1, n0, n1) in spans {
@@ -971,9 +972,8 @@ impl<'a> Arrangement<'a> {
         let mut vert = [VertId::NONE; 2];
         vert[side] = v;
         let k = self.nodes.len() as u32;
-        let pierce = (NONE, [false; 2]);
         let tol = self.tol.max(vx.tol);
-        self.nodes.push(Node { p: vx.p, tol, vert, shared: false, pierce });
+        self.nodes.push(Node { p: vx.p, tol, vert, shared: false, pierce: NONE, sides: [false; 2] });
         self.vert_node[side].insert(v.0, k);
         k
     }
@@ -984,7 +984,7 @@ impl<'a> Arrangement<'a> {
             for &g in &ed.on {
                 for &(p, _) in &ed.pieces {
                     let piece = &self.pieces[p as usize];
-                    let tol = self.tol + piece.room + WIDE * self.faces[g as usize].flush;
+                    let tol = self.tol + piece.room + WIDE * self.flush.get(&g).copied().unwrap_or(0.0);
                     if piece.fins.iter().all(|f| f.face != g)
                         && self.faces[g as usize].chart.locate_wide(piece.geom.mid(), tol, WIDE)
                             == Loc::In
