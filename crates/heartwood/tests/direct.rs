@@ -731,7 +731,10 @@ fn direct_edits_of_random_parts() {
 #[test]
 fn a_side_of_a_shape_moves_as_if_built_that_way() {
     // In all of these an edge meets a face in its middle.
-    try_all(&[1115, 1161, 1225, 2831, 5104, 7976, 10272, 11726], try_shape);
+    try_all(
+        &[831, 1115, 1161, 1225, 2831, 5104, 7976, 10272, 11726, 13037, 22270, 22467],
+        try_shape,
+    );
 }
 
 fn try_all(hard: &[u64], one: fn(u64, &mut Tally)) {

@@ -169,14 +169,14 @@ impl Web<'_> {
     }
 
     /// Makes sure that no edge went through the third face of its corners. An
-    /// edge that was on one side of that face, and now has parts on both, met it
-    /// in its middle on the way. This goes by unseen, because only corners are
-    /// followed, and what the face should have cut off may still be there.
+    /// edge that was on one side of that face, and now has parts on the other,
+    /// met it in its middle on the way. This goes by unseen, because only corners
+    /// are followed, and what the face should have cut off may still be there.
     fn stays_on_side(&self) -> Result<()> {
         // Whether an edge has parts on the inner and on the outer side.
         let sides = |g: &EdgeGeom, f: &Surface, sense: bool| {
             let at = |i: u32| f.dist(g.curve.eval(g.t0 + (g.t1 - g.t0) * i as f64 / 32.0));
-            (1..32).map(at).filter(|d| d.abs() > SHORT).fold([false; 2], |mut s, d| {
+            (0..=32).map(at).filter(|d| d.abs() > SHORT).fold([false; 2], |mut s, d| {
                 s[((d > 0.0) == sense) as usize] = true;
                 s
             })
@@ -198,17 +198,19 @@ impl Web<'_> {
                 let f = self.root(self.left(k));
                 let p = &self.faces[f as usize];
                 let Some(surf) = self.surf(f, 1.0) else { continue };
-                if matches!((&g.curve, &*surf), (Curve::Line { .. }, Surface::Plane(_)))
-                    || sides(g, &surf, p.sense) != [true, true]
-                {
+                if matches!((&g.curve, &*surf), (Curve::Line { .. }, Surface::Plane(_))) {
                     continue;
                 }
+                let is = sides(g, &surf, p.sense);
                 let was = sides(&old.geom, &p.old.surface, p.old.sense);
+                let both = is == [true, true];
                 let passed = match [k, m].map(|k| self.edges[(k / 2) as usize].sign * link.sign) {
                     // Three convex edges meet inside of all three surfaces, and
                     // three concave ones outside.
-                    [1, 1] => !was[(link.sign == 1) as usize],
-                    [1, -1] | [-1, 1] => was != [true, true],
+                    [1, 1] => both && !was[(link.sign == 1) as usize],
+                    // An edge that lost a corner on the way can have changed
+                    // sides there.
+                    [1, -1] | [-1, 1] => (both || !link.fresh) && (0..2).any(|i| is[i] && !was[i]),
                     // The edge comes out from under a part that ends there, and
                     // may well go around it.
                     _ => false,
