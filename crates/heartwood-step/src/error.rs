@@ -106,7 +106,7 @@ impl std::error::Error for StepError {}
 #[derive(Clone, PartialEq, Debug)]
 pub struct Warning {
     pub kind: ErrorKind,
-    /// Line in the file, counted from 1.
+    /// Line in the file, counted from 1, or 0 for the file as a whole.
     pub line: usize,
     pub instance: Option<u64>,
     pub message: String,
@@ -114,7 +114,9 @@ pub struct Warning {
 
 impl fmt::Display for Warning {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
-        write!(f, "line {}: ", self.line)?;
+        if self.line > 0 {
+            write!(f, "line {}: ", self.line)?;
+        }
         if let Some(id) = self.instance {
             write!(f, "#{id}: ")?;
         }

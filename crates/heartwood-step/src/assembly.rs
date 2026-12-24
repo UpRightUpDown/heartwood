@@ -68,23 +68,24 @@ fn spread(assembly: &Assembly, warnings: Vec<Warning>, most: usize) -> Import {
     };
     let mut faces = 0;
     for p in assembly.placed() {
-        faces += assembly.solids[p.solid].body.face_count();
+        // A long name takes memory in every place as well.
+        let name = assembly.name(&p);
+        faces += assembly.solids[p.solid].body.face_count() + (name.len() >> 8);
         if faces > most {
             let m = format!("the placed solids have more than {most} faces; the rest was left out");
             out.warnings.push(general(m));
             break;
         }
         out.bodies.push(assembly.body(&p));
-        out.names.push(assembly.name(&p).into());
+        out.names.push(name.into());
         out.tolerances.push(assembly.tolerance(&p));
     }
     out
 }
 
 /// A warning about the file as a whole.
-fn general(m: String) -> Warning {
-    let e = StepError::new(ErrorKind::Unsupported, 0, m);
-    e.locate(&[]).into()
+fn general(m: impl Into<String>) -> Warning {
+    StepError::new(ErrorKind::Unsupported, 0, m).into()
 }
 
 /// Reads the parts of a STEP file with their names and places. Each solid is
@@ -109,6 +110,7 @@ pub fn read_assembly(
         unitless: false,
         deep: Vec::new(),
         unread: 0,
+        bare: false,
     };
     if !file.duplicates.is_empty() {
         let e = file.entities()[file.duplicates[0] as usize];
@@ -122,6 +124,9 @@ pub fn read_assembly(
     let (out, mut problems) = (r.out, r.problems);
     StepError::locate_all(&mut problems, file.text());
     let mut warnings: Vec<Warning> = problems.into_iter().map(Warning::from).collect();
+    if r.bare {
+        warnings.push(general("the file holds no solids"));
+    }
     if r.quiet > 0 {
         warnings.push(general(format!("{} more warnings were left out", r.quiet)));
     }
@@ -208,6 +213,8 @@ struct Reader<'f, 'a> {
     deep: Vec<usize>,
     /// Solids that nobody looked at because the budget was used up.
     unread: usize,
+    /// The file has no solids at all.
+    bare: bool,
 }
 
 fn is_solid(name: &[u8]) -> bool {
@@ -279,6 +286,7 @@ impl<'f, 'a> Reader<'f, 'a> {
                 _ => {}
             }
         }
+        self.bare = solids.is_empty();
         // Representations joined without a motion describe the same part.
         let mut up: Vec<usize> = (0..shapes.len()).collect();
         let mut links = Vec::new();
