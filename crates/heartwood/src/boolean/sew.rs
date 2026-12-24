@@ -695,7 +695,7 @@ impl Sew<'_> {
             if grows {
                 self.grown.push((Entity::Edge(known), from));
             }
-            if geom.gap > self.body.edge(known).geom.gap {
+            if geom.gap > 0.0 && geom.gap > self.body.edge(known).geom.gap {
                 self.body.widen_edge(known, geom);
             }
             return Ok(known);

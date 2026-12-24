@@ -115,6 +115,9 @@ pub fn label(ar: &Arrangement, fr: &mut Frags, op: Op) -> Result<Keep, BooleanEr
     });
     // An edge that pierces a face is inside on one side of it only.
     for (e, ed) in ar.edges.iter().enumerate() {
+        if !ed.changed && !ed.edge.is_ring() {
+            continue;
+        }
         for &(p, dir) in &ed.pieces {
             let (piece, of) = (&ar.pieces[p as usize], &fr.of_fin[p as usize]);
             for (k, n) in piece.n.into_iter().enumerate() {
@@ -128,7 +131,8 @@ pub fn label(ar: &Arrangement, fr: &mut Frags, op: Op) -> Result<Keep, BooleanEr
                 // The piece comes after its first node in its own direction.
                 let inside = ar.nodes[n as usize].sides[((k == 0) == dir) as usize];
                 let state = if inside { State::In } else { State::Out };
-                for &k in of.iter().filter(|&&k| k != NONE) {
+                // The fragments around such a piece are alike, so one is enough.
+                if let Some(&k) = of.iter().find(|&&k| k != NONE) {
                     note(k, state, &fr.frags)?;
                 }
             }
