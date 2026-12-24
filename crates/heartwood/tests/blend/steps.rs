@@ -167,6 +167,30 @@ fn a_thin_plate_with_round_corners() {
     run(&b, top, false, v);
 }
 
+/// The ball would turn on the spot if the boss were high enough. Here it rests
+/// on the foot, and its contact with the top is a small circle.
+#[test]
+fn a_low_boss_as_wide_as_the_ball() {
+    let plate = block(&Frame::WORLD, vec3(20.0, 20.0, 7.0));
+    let boss = cylinder(&Frame::WORLD.at(vec3(9.0, 10.0, 6.0)), 3.0, 2.0);
+    let b = union(&plate, &boss).unwrap();
+    let rim = edges_where(&b, |p| p.z == 8.0);
+    let c = round(&b, &rim, 3.0).unwrap();
+    sound(&c);
+    // The ball goes through the foot, one unit below the top, so it touches the
+    // top at this distance from the axis.
+    let a = 3.0 - 5f64.sqrt();
+    let height = |x: f64| if x < a { 1.0 } else { (9.0 - (x - a) * (x - a)).sqrt() - 2.0 };
+    let n = 200_000;
+    let ring = |k: usize| {
+        let x = 3.0 * (k as f64 + 0.5) / n as f64;
+        2.0 * PI * x * height(x) * 3.0 / n as f64
+    };
+    let v = 2800.0 + (0..n).map(ring).sum::<f64>();
+    assert!((mass(&c).volume - v).abs() < 1e-7, "{} and not {v}", mass(&c).volume);
+    assert_eq!((c.face_count(), c.edge_count()), (8, 14));
+}
+
 /// A chamfer at the rim of a pocket, wider than the wall beside it.
 #[test]
 fn a_pocket_with_a_thin_wall() {

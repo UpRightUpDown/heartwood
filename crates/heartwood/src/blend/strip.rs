@@ -94,6 +94,13 @@ impl Path {
         }
     }
 
+    /// The curve that a contact runs along, or `None` when it stays in one
+    /// point on the axis.
+    fn contact(&self, v: Vec2) -> Option<Curve> {
+        let point = matches!(self, Path::Circle { .. }) && v.x < TOL;
+        (!point).then(|| self.curve(v))
+    }
+
     /// Profile of a face, if its section is the same all along the path.
     fn profile(&self, face: &Face, extent: f64) -> Option<Profile> {
         let sign = if face.sense { 1.0 } else { -1.0 };
@@ -342,10 +349,7 @@ impl Strip {
             Some((m, r)) => (round_surface(&path, m, r, g.t0), convex),
             None => flat_surface(&path, at, g.t0, convex),
         };
-        let side = |face, at: Vec2, profile| {
-            let point = matches!(path, Path::Circle { .. }) && at.x < TOL;
-            Side { face, curve: (!point).then(|| path.curve(at)), at, profile }
-        };
+        let side = |face, at: Vec2, profile| Side { face, curve: path.contact(at), at, profile };
         let sides = [side(fa, at[0], pa), side(fb, at[1], pb)];
         // An angle says the same as two setbacks, which are easier to compare
         // with those of the next edge.
@@ -419,7 +423,7 @@ impl Strip {
                 }
                 for k in 0..2 {
                     s.sides[k].at = at[k];
-                    s.sides[k].curve = s.sides[k].curve.as_ref().map(|_| self.path.curve(at[k]));
+                    s.sides[k].curve = self.path.contact(at[k]);
                 }
                 s.surface = round_surface(&self.path, m, r, self.geom.t0);
                 s.ball = Some((m, r));
@@ -450,7 +454,7 @@ impl Strip {
             return None;
         }
         s.sides[side].at = at;
-        s.sides[side].curve = Some(self.path.curve(at));
+        s.sides[side].curve = self.path.contact(at);
         s.step = Some(Step { side, corner, cut: Some((wall.at, cut)) });
         Some(s)
     }

@@ -51,6 +51,9 @@ pub enum AuditFailure {
     Winding { p: Point, winding: f64 },
     /// The outward normal does not add up to zero over the boundary.
     Open(Vec3),
+    /// The loops of a face go around its surface without closing it off, like
+    /// a tube with only one rim.
+    EndlessFace(FaceId),
     /// A face covers the outside of its loops instead of the inside.
     InsideOutFace(FaceId, f64),
     /// The shell that starts with this face has a volume of the wrong sign:
@@ -453,8 +456,34 @@ pub fn audit_boolean(
     Ok(())
 }
 
+/// Whether the loops of a face on a cylinder or a torus go around it as often in
+/// one direction as in the other, so that the face ends on all sides. The edges
+/// alone do not show it: they can match all around while a rim is missing.
+fn is_bounded(body: &Body, f: &Face) -> bool {
+    let (around, along) = match f.surface {
+        Surface::Cylinder { .. } => (true, false),
+        // A torus that reaches its axis can end there in a point.
+        Surface::Torus { major, minor, .. } => (major > minor, true),
+        _ => return true,
+    };
+    let mut turn = [0.0; 2];
+    for fin in f.fins() {
+        let g = &body.edge(fin.edge).geom;
+        let at = |k: usize| f.surface.invert(g.curve.eval(g.t0 + (g.t1 - g.t0) * k as f64 / 64.0));
+        let sign = if fin.fwd { 1.0 } else { -1.0 };
+        let mut last = at(0);
+        for q in (1..=64).map(at) {
+            turn[0] += sign * angle_diff(q.x, last.x);
+            turn[1] += sign * angle_diff(q.y, last.y);
+            last = q;
+        }
+    }
+    !(around && turn[0].abs() > PI || along && turn[1].abs() > PI)
+}
+
 /// Checks that a body is closed, that it winds 0 or 1 times around every point
-/// tried, and that no face or shell is inside out.
+/// tried, that every face ends on all sides, and that no face or shell is inside
+/// out.
 pub fn audit_body(body: &Body) -> Result<(), AuditFailure> {
     if body.is_empty() {
         return Ok(());
@@ -464,7 +493,10 @@ pub fn audit_body(body: &Body) -> Result<(), AuditFailure> {
     let open = closure(body);
     let mut area = 0.0;
     let mut parts = vec![0.0; body.faces().map(|f| f.0.0 as usize + 1).max().unwrap_or(0)];
-    for (id, _) in body.faces() {
+    for (id, f) in body.faces() {
+        if !is_bounded(body, f) {
+            return Err(AuditFailure::EndlessFace(id));
+        }
         let m = face_mass(body, id);
         if m.area <= 0.0 {
             return Err(AuditFailure::InsideOutFace(id, m.area));
@@ -676,6 +708,25 @@ mod tests {
         b.remove_face(id);
         let new = b.add_face(wrong);
         assert_eq!(audit_body(&b), Err(AuditFailure::InsideOutFace(new, -1.0)));
+    }
+
+    #[test]
+    fn a_tube_with_one_rim_is_found() {
+        // The top disc of a cylinder is gone, together with the upper rim.
+        let mut b = cylinder(&Frame::WORLD, 2.0, 5.0);
+        assert_eq!(audit_body(&b), Ok(()));
+        let side = b.faces().find(|(_, f)| !f.surface.is_plane()).unwrap().0;
+        let top = b.faces().find(|(_, f)| f.normal(Vec3::ZERO).z > 0.5).unwrap().0;
+        let rim = b.face(top).fins().next().unwrap().edge;
+        let old = b.face(side);
+        let loops: Vec<_> =
+            old.loops.iter().filter(|l| l[0].edge != rim).map(|l| l.to_vec()).collect();
+        let new = Face::new(old.surface.clone(), old.sense, loops);
+        b.remove_face(top);
+        b.remove_face(side);
+        b.remove_edge(rim);
+        let side = b.add_face(new);
+        assert_eq!(audit_body(&b), Err(AuditFailure::EndlessFace(side)));
     }
 
     #[test]

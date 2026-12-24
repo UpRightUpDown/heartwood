@@ -267,7 +267,7 @@ impl Job<'_> {
         let v = if sp.end == 0 { t0 } else { t1 };
         let mut room = (20.0 * s.reach() + TOL) / s.speed();
         if curve.period().is_some() {
-            room = room.min(0.5 * (TAU - (t1 - t0)).max(0.0));
+            room = room.min((TAU - (t1 - t0)).max(0.0));
         }
         let mut best: Option<Hit> = None;
         for t in pierce(curve, t0 - room, t1 + room, &other.surface) {
@@ -304,7 +304,7 @@ impl Job<'_> {
         let vb = if b.end == 0 { sb.geom.t0 } else { sb.geom.t1 };
         let mut room = 20.0 * (sa.reach() + sb.reach()) / sa.speed();
         if ca.period().is_some() {
-            room = room.min(0.5 * (TAU - (t1 - t0)).max(0.0));
+            room = room.min((TAU - (t1 - t0)).max(0.0));
         }
         let mut best: Option<(f64, f64, Point)> = None;
         for t in pierce(ca, t0 - room, t1 + room, &cut) {
@@ -574,7 +574,7 @@ impl Job<'_> {
         let g = &first.geom;
         let room = 20.0 * first.reach() / first.speed();
         let room = if spine.period().is_some() {
-            room.min(0.5 * (TAU - (g.t1 - g.t0)).max(0.0))
+            room.min((TAU - (g.t1 - g.t0)).max(0.0))
         } else {
             room
         };

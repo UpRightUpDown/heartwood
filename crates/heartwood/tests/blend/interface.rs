@@ -209,6 +209,25 @@ fn an_edge_that_goes_on_behind_a_notch() {
     sound(&cut(&b, &rim, Chamfer::Equal(0.8)).unwrap());
 }
 
+/// The contact on the floor of a hole is a circle that touches an inner corner
+/// of the floor from inside. It has no end there.
+#[test]
+fn a_contact_around_an_inner_corner() {
+    let l = [(0, 0), (24, 0), (24, 6), (6, 6), (6, 11), (0, 11)];
+    let b = prism(&Frame::WORLD, &l.map(|(x, y)| vec2(x as f64, y as f64)), 16.0);
+    let hole = cylinder(&Frame::WORLD.at(vec3(6.0, 5.0, 5.0)), 4.0, 12.0);
+    let b = subtract(&b, &hole).unwrap();
+    let rim = edges_where(&b, |p| p.z == 5.0 && (p.x - 6.0).hypot(p.y - 5.0) > 3.9);
+    assert_eq!(rim.len(), 1);
+    // A larger one would come around the corner and run into itself.
+    assert!(matches!(round(&b, &rim, 3.5), Err(BlendError::TooLarge { .. })));
+    for r in [1.0, 2.9, 3.0] {
+        let c = round(&b, &rim, r).unwrap_or_else(|e| panic!("{r}: {e}"));
+        sound(&c);
+        assert!(mass(&c).volume > mass(&b).volume);
+    }
+}
+
 /// A tunnel that touches an upright edge in one point. The parts of the body
 /// above and below that point share a vertex, and only one part changes.
 #[test]
