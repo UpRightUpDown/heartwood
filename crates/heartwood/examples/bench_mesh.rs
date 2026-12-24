@@ -1,5 +1,6 @@
 //! Times the mesher on a few bodies. Run with
-//! `cargo run --release -p heartwood --example bench_mesh`.
+//! `cargo run --release -p heartwood --example bench_mesh`. Words after `--`
+//! pick the bodies whose name contains one of them.
 //!
 //! Prints the median and the fastest run in microseconds, on one thread and on
 //! all of them.
@@ -46,7 +47,7 @@ fn plate(n: usize, r: f64, pitch: f64, h: f64) -> Body {
 
 fn time(f: impl Fn() -> Mesh) -> (f64, f64) {
     let mut t = Vec::new();
-    let end = Instant::now() + Duration::from_millis(700);
+    let end = Instant::now() + Duration::from_millis(400);
     while t.len() < 15 || (Instant::now() < end && t.len() < 20_000) {
         let s = Instant::now();
         black_box(f());
@@ -69,11 +70,15 @@ fn main() {
         ("plate 1024 holes r1", plate(32, 1.0, 10.0, 5.0), 0.01),
         ("plate 10000 holes r3", plate(100, 3.0, 10.0, 5.0), 0.01),
     ];
+    let pick: Vec<String> = std::env::args().skip(1).collect();
     println!(
         "{:<22}{:>10}{:>12}{:>12}{:>12}{:>12}{:>9}",
         "body", "triangles", "1 thread", "fastest", "threads", "fastest", "ns/tri"
     );
     for (name, body, chord) in &cases {
+        if !pick.is_empty() && !pick.iter().any(|p| name.contains(p.as_str())) {
+            continue;
+        }
         let m = mesh(body, &opt(*chord));
         assert!(m.is_closed() && m.bad_faces.is_empty(), "{name}");
         let a = time(|| mesh_serial(body, &opt(*chord)));

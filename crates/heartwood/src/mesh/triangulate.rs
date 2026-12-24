@@ -82,7 +82,7 @@ fn orient2d_exact(a: Vec2, b: Vec2, c: Vec2) -> f64 {
 
 /// Order along the sweep. Points in the same place are ordered by number.
 #[inline]
-fn less(p: Vec2, i: u32, q: Vec2, j: u32) -> bool {
+fn less((p, i): (Vec2, u32), (q, j): (Vec2, u32)) -> bool {
     p.x < q.x || (p.x == q.x && (p.y < q.y || (p.y == q.y && i < j)))
 }
 
@@ -102,8 +102,7 @@ struct Chain {
 
 #[derive(Clone, Copy)]
 struct Event {
-    p: Vec2,
-    id: u32,
+    v: (Vec2, u32),
     at: u32,
     /// The chains that arrive at and leave this point along the loop.
     into: u32,
@@ -150,11 +149,14 @@ struct Interval {
 /// Working memory of the sweep, kept between faces.
 #[derive(Default)]
 pub struct Sweep {
-    p: Vec<Vec2>,
-    id: Vec<u32>,
+    /// Points with their numbers, loop after loop. Turning points and chains
+    /// refer to places in this list.
+    v: Vec<(Vec2, u32)>,
+    points: usize,
     loops: usize,
     chains: Vec<Chain>,
     events: Vec<Event>,
+    order: Vec<(Vec2, u32)>,
     intervals: Vec<Interval>,
     status: Vec<u32>,
     pieces: Vec<Piece>,
@@ -167,8 +169,8 @@ pub struct Sweep {
 
 impl Sweep {
     pub fn clear(&mut self) {
-        self.p.clear();
-        self.id.clear();
+        self.v.clear();
+        self.points = 0;
         self.loops = 0;
         self.chains.clear();
         self.events.clear();
@@ -181,34 +183,34 @@ impl Sweep {
 
     /// Adds a loop. The region lies to its left.
     pub fn add_loop(&mut self, pts: impl Iterator<Item = (Vec2, u32)>) {
-        let s = self.p.len();
-        let mut min = s;
-        for (p, id) in pts {
-            let i = self.p.len();
-            self.p.push(p);
-            self.id.push(id);
-            if less(p, id, self.p[min], self.id[min]) {
+        let s = self.v.len();
+        self.v.extend(pts);
+        let n = self.v.len() - s;
+        if n < 3 {
+            // Encloses nothing.
+            self.v.truncate(s);
+            return;
+        }
+        let l = &self.v[s..];
+        let mut min = 0;
+        for i in 1..n {
+            if less(l[i], l[min]) {
                 min = i;
             }
         }
-        if self.p.len() < s + 3 {
-            // Encloses nothing.
-            self.p.truncate(s);
-            self.id.truncate(s);
-            return;
-        }
-        self.p[s..].rotate_left(min - s);
-        self.id[s..].rotate_left(min - s);
-        self.p.push(self.p[s]);
-        self.id.push(self.id[s]);
+        // Repeating the points up to the smallest one gives a run that starts
+        // and ends there.
+        self.v.extend_from_within(s..=s + min);
+        self.points += n;
         self.loops += 1;
-        let last = self.p.len() - 1;
+        let s = s + min;
+        let last = s + n;
         let first_chain = self.chains.len() as u32;
         let mut i = s;
         while i < last {
             let a = i;
             i += 1;
-            while i < last && less(self.p[i], self.id[i], self.p[i + 1], self.id[i + 1]) {
+            while i < last && less(self.v[i], self.v[i + 1]) {
                 i += 1;
             }
             let up = self.chains.len() as u32;
@@ -221,7 +223,7 @@ impl Sweep {
             let b = i;
             // The last point repeats the first, which is the smallest.
             while i < last
-                && (i + 1 == last || less(self.p[i + 1], self.id[i + 1], self.p[i], self.id[i]))
+                && (i + 1 == last || less(self.v[i + 1], self.v[i]))
             {
                 i += 1;
             }
@@ -239,20 +241,12 @@ impl Sweep {
     }
 
     fn push_event(&mut self, at: usize, into: u32, out: u32, left: bool) {
-        self.events.push(Event {
-            p: self.p[at],
-            id: self.id[at],
-            at: at as u32,
-            into,
-            out,
-            left,
-        });
+        self.events.push(Event { v: self.v[at], at: at as u32, into, out, left });
     }
 
     #[inline]
     fn before(&self, i: u32, j: u32) -> bool {
-        let (i, j) = (i as usize, j as usize);
-        less(self.p[i], self.id[i], self.p[j], self.id[j])
+        less(self.v[i as usize], self.v[j as usize])
     }
 
     /// Moves a chain up to the event and says on which side of it the event
@@ -263,7 +257,7 @@ impl Sweep {
         let mut cur = c.cur;
         while cur != c.end {
             let n = cur.wrapping_add_signed(c.dir);
-            if !less(self.p[n as usize], self.id[n as usize], ev.p, ev.id) {
+            if !less(self.v[n as usize], ev.v) {
                 break;
             }
             cur = n;
@@ -273,17 +267,17 @@ impl Sweep {
             return 0.0;
         }
         let (a, b) = (
-            self.p[cur as usize],
-            self.p[cur.wrapping_add_signed(c.dir) as usize],
+            self.v[cur as usize].0,
+            self.v[cur.wrapping_add_signed(c.dir) as usize].0,
         );
-        let s = orient2d(a, b, ev.p);
+        let s = orient2d(a, b, ev.v.0);
         if s != 0.0 || !ev.left {
             return s;
         }
         // The event touches the chain: its neighbours decide.
         for (ch, d) in [(ev.out, 1), (ev.into, -1)] {
             let cur = self.chains[ch as usize].cur;
-            let s = orient2d(a, b, self.p[cur.wrapping_add_signed(d) as usize]);
+            let s = orient2d(a, b, self.v[cur.wrapping_add_signed(d) as usize].0);
             if s != 0.0 {
                 return s;
             }
@@ -366,20 +360,21 @@ impl Sweep {
     /// Fails when the loops cross. The output then holds a part of the region
     /// and must be thrown away.
     pub fn triangulate(&mut self, out: &mut Vec<[u32; 3]>) -> Result<(), Tangled> {
-        let mut events = std::mem::take(&mut self.events);
-        events.sort_unstable_by(|a, b| {
-            a.p.x
-                .total_cmp(&b.p.x)
-                .then(a.p.y.total_cmp(&b.p.y))
-                .then(a.id.cmp(&b.id))
-                .then(a.left.cmp(&b.left))
-                .then(a.at.cmp(&b.at))
+        let events = std::mem::take(&mut self.events);
+        let mut order = std::mem::take(&mut self.order);
+        order.clear();
+        order.extend(events.iter().enumerate().map(|(i, e)| (e.v.0, i as u32)));
+        order.sort_unstable_by(|a, b| {
+            a.0.x.total_cmp(&b.0.x).then(a.0.y.total_cmp(&b.0.y)).then_with(|| {
+                let (a, b) = (&events[a.1 as usize], &events[b.1 as usize]);
+                (a.v.1, a.left, a.at).cmp(&(b.v.1, b.left, b.at))
+            })
         });
         let from = out.len();
         let mut res = Ok(());
         let (mut outer, mut inner) = (0usize, 0usize);
-        for ev in &events {
-            match self.step(ev, out) {
+        for (_, i) in &order {
+            match self.step(&events[*i as usize], out) {
                 Ok(true) => outer += 1,
                 Ok(false) => inner += 1,
                 Err(e) => {
@@ -390,9 +385,9 @@ impl Sweep {
         }
         // An outer loop has two more convex turning points than reflex ones, a
         // hole two fewer, which gives the number of triangles.
-        let points = self.p.len() - self.loops;
-        let want = points as i64 - (outer as i64 - inner as i64);
+        let want = self.points as i64 - (outer as i64 - inner as i64);
         self.events = events;
+        self.order = order;
         res?;
         if self.folded || !self.status.is_empty() || (out.len() - from) as i64 != want {
             return Err(Tangled);
@@ -431,9 +426,9 @@ impl Sweep {
             // The chains arrive and leave in work order.
             let into_at = self.chains[ev.into as usize].cur;
             let turn = orient2d(
-                self.p[into_at as usize - 1],
-                ev.p,
-                self.p[ev.at as usize + 1],
+                self.v[into_at as usize - 1].0,
+                ev.v.0,
+                self.v[ev.at as usize + 1].0,
             );
             if (turn > 0.0 && inside) || (turn < 0.0 && !inside) {
                 return Err(Tangled);
@@ -543,20 +538,9 @@ impl Sweep {
                 let run = self.runs[r as usize];
                 let (a, b) = (run.from as usize, run.to as usize);
                 if a <= b {
-                    buf.extend(
-                        self.p[a..=b]
-                            .iter()
-                            .copied()
-                            .zip(self.id[a..=b].iter().copied()),
-                    );
+                    buf.extend_from_slice(&self.v[a..=b]);
                 } else {
-                    buf.extend(
-                        self.p[b..=a]
-                            .iter()
-                            .copied()
-                            .zip(self.id[b..=a].iter().copied())
-                            .rev(),
-                    );
+                    buf.extend(self.v[b..=a].iter().rev());
                 }
                 r = run.next;
             }
@@ -589,7 +573,7 @@ impl Sweep {
                     false
                 }
             } else {
-                j >= nu || less(lo[i].0, lo[i].1, up[j].0, up[j].1)
+                j >= nu || less(lo[i], up[j])
             };
             let v = if i >= nl && j >= nu {
                 lo[nl]

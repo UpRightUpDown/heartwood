@@ -34,7 +34,7 @@ pub struct Part {
     pub bad: Vec<FaceId>,
 }
 
-/// Memory that is reused from face to face.
+/// Memory that is reused from face to face, and from one call to the next.
 #[derive(Default)]
 pub struct Work {
     sweep: Sweep,

@@ -63,6 +63,10 @@ struct Samples {
     n: u32,
 }
 
+thread_local! {
+    static WORK: std::cell::Cell<Work> = std::cell::Cell::default();
+}
+
 /// Work below this many points is not worth handing to other threads.
 #[cfg(feature = "parallel")]
 const SPLIT: usize = 6000;
@@ -111,16 +115,8 @@ fn attempt(body: &Body, opt: &MeshOptions, finer: &[u8], parallel: bool) -> Mesh
     let angle = opt.angle.min(FRAC_PI_2);
     let (mut pos, edges) = sample_edges(body, opt.chord, angle, finer, parallel);
     let faces: Vec<FaceId> = body.faces().map(|(id, _)| id).collect();
-    let weight = |f: &FaceId| {
-        let face = body.face(*f);
-        let rim: usize = face
-            .fins()
-            .map(|x| edges[x.edge.0 as usize].n as usize + 1)
-            .sum();
-        rim + 2 * face.loops.len() + inner_points(&face.surface, opt.chord, angle, rim)
-    };
-    let weights: Vec<usize> = faces.iter().map(weight).collect();
-    let total: usize = weights.iter().sum();
+    // Every point of an edge is on the rim of two faces.
+    let total = 2 * (pos.len() + faces.len());
     let sh = Shared {
         body,
         edges: &edges,
@@ -134,16 +130,24 @@ fn attempt(body: &Body, opt: &MeshOptions, finer: &[u8], parallel: bool) -> Mesh
         part.tris.reserve(weight);
         part.tri_normals.reserve(weight);
         part.faces.reserve(weight);
-        let mut w = Work::default();
+        let mut w = WORK.take();
         for &f in faces {
             mesh_face(&sh, f, body.face(f), &mut part, &mut w);
         }
+        WORK.set(w);
         part
     };
     let parts: Vec<Part> = 'parts: {
         #[cfg(feature = "parallel")]
-        if parallel && total > SPLIT {
+        if parallel && total + inner_total(body, opt.chord, angle) > SPLIT {
             use rayon::prelude::*;
+            let weight = |f: &FaceId| {
+                let face = body.face(*f);
+                let rim: usize =
+                    face.fins().map(|x| edges[x.edge.0 as usize].n as usize + 1).sum();
+                rim + 2 * face.loops.len() + inner_points(&face.surface, opt.chord, angle, rim)
+            };
+            let weights: Vec<usize> = faces.iter().map(weight).collect();
             let mut runs = Vec::new();
             let (mut from, mut sum) = (0, 0);
             for (i, w) in weights.iter().enumerate() {
@@ -225,6 +229,7 @@ fn doubly_curved(s: &Surface) -> bool {
 }
 
 /// Roughly how many points the inside of a face needs.
+#[cfg(feature = "parallel")]
 fn inner_points(s: &Surface, chord: f64, angle: f64, rim: usize) -> usize {
     let arc = |r: f64| crate::geom::curve::arc_step(r, 0.5 * chord, angle);
     let full = match s {
@@ -237,6 +242,19 @@ fn inner_points(s: &Surface, chord: f64, angle: f64, rim: usize) -> usize {
     } else {
         (full as usize).min(rim * rim / 8)
     }
+}
+
+/// Points inside all faces, or enough of them to make splitting worthwhile.
+#[cfg(feature = "parallel")]
+fn inner_total(body: &Body, chord: f64, angle: f64) -> usize {
+    let mut sum = 0;
+    for (_, f) in body.faces() {
+        sum += inner_points(&f.surface, chord, angle, if f.loops.is_empty() { 0 } else { 200 });
+        if sum > SPLIT {
+            break;
+        }
+    }
+    sum
 }
 
 /// Cosines and sines of evenly spaced angles. Bodies repeat the same circles,
@@ -306,7 +324,12 @@ fn sample_edges(
     let sample = |ids: &[EdgeId], pos: &mut Vec<[f64; 3]>, count: &mut Vec<u32>| {
         let mut turns = Turns::default();
         let mut ts = Vec::new();
-        for &id in ids {
+        let start = pos.len();
+        for (i, &id) in ids.iter().enumerate() {
+            if i == 32 {
+                // The first edges tell how much room the others need.
+                pos.reserve((pos.len() - start) / 32 * (ids.len() - i) * 9 / 8);
+            }
             let e = body.edge(id);
             let g = &*e.geom;
             // Half the chord height is left for the other direction where the
