@@ -55,9 +55,33 @@ impl Pole {
             ..a
         })
     }
+
+    /// The greatest distance from it in a triangle.
+    fn far(&self, q: [Vec2; 3]) -> f64 {
+        let far = q.map(|q| (if self.level { q.y } else { q.x } - self.at).abs());
+        far[0].max(far[1]).max(far[2])
+    }
 }
 
 impl Sure {
+    /// The bounds in a triangle inside the cell, which are smaller near a pole.
+    #[inline]
+    pub fn within(&self, q: [Vec2; 3]) -> Sure {
+        let mut b = *self;
+        if let Some(p) = b.pole {
+            let far = p.far(q);
+            let k = 1 - p.level as usize;
+            let [two, three, four] = p.grow.map(|g| g * far);
+            b.two[2 * k] = b.two[2 * k].min(two);
+            b.three[3 * k] = b.three[3 * k].min(three);
+            b.four[4 * k] = b.four[4 * k].min(four);
+            // The way back to the foot may lead twice as far from the pole.
+            b.near[2 * k] = b.near[2 * k].min(2.0 * two);
+            b.room[1 - k] = b.room[1 - k].min(far);
+        }
+        b
+    }
+
     /// Bounds that hold in both cells.
     fn both(&self, o: &Sure) -> Sure {
         Sure {
@@ -90,10 +114,21 @@ impl Sure {
     }
 }
 
-/// The jump of the second derivative across a line where patches meet: a
-/// multiple of the first derivative, and a bound of the size of the rest.
+/// The jump of the second derivative across a line where patches meet.
+#[derive(Clone, Copy, Debug)]
+struct Jump {
+    /// A part of it is this multiple of the first derivative.
+    pull: f64,
+    /// Bound of the size of the rest.
+    rest: f64,
+    /// By how much the rest grows at most for a step of 1 away from the low end
+    /// of the line, and from the high end, should the surface be only one point
+    /// there.
+    grow: [f64; 2],
+}
+
 /// Nothing when the first derivative jumps.
-type Kink = Option<[f64; 2]>;
+type Kink = Option<Jump>;
 
 /// The lines between cells that a triangle crosses, as far as derivatives jump
 /// there. First those of constant `x`, then those of constant `y`.
@@ -102,7 +137,8 @@ pub struct Crossed {
     /// Number of lines where the third derivative by `x`, or by `y`, jumps and
     /// nothing else.
     pub third: [f64; 2],
-    /// Number of lines where lower ones jump, and the sum of these jumps.
+    /// Number of lines where lower ones jump, and the sum of these jumps: the
+    /// multiple of the first derivative, and the rest.
     pub kinks: f64,
     pub kink: [[f64; 2]; 2],
 }
@@ -226,7 +262,8 @@ enum Line {
     Smooth,
     /// Only the third derivative across it jumps, and higher ones.
     Third,
-    /// By cell along the line.
+    /// By cell along the line. Both numbers for the growth are that at the pole
+    /// that the cell touches.
     Kinks(Vec<Kink>),
 }
 
@@ -380,7 +417,29 @@ impl Table {
             match &joints.at[axis][here.max(before) * (i > 0) as usize] {
                 Joint::Smooth => Line::Smooth,
                 Joint::Third => Line::Third,
-                Joint::Kinks(v) => Line::Kinks((0..n[1 - k]).map(|o| v[place(i, o)[1 - k]]).collect()),
+                Joint::Kinks(v) => {
+                    let jump = |o: usize| {
+                        let patch = place(i, o)[1 - k];
+                        let pole = at[if k == 0 { o * n[0] } else { o }].pole;
+                        let grow = match pole.filter(|p| p.level == (k == 0)) {
+                            None => |_| f64::INFINITY,
+                            Some(p) => {
+                                let uv = s.map.uv(vec2(p.at, p.at));
+                                let (x, v) = if axis == 0 { (uv.y, bv) } else { (uv.x, bu) };
+                                if 2.0 * x < v[patch] + v[patch + 1] {
+                                    |j: Jump| j.grow[0]
+                                } else {
+                                    |j: Jump| j.grow[1]
+                                }
+                            }
+                        };
+                        v[patch].map(|j| Jump {
+                            grow: [grow(j); 2],
+                            ..j
+                        })
+                    };
+                    Line::Kinks((0..n[1 - k]).map(jump).collect())
+                }
             }
         };
         let lines = [0, 1].map(|k| (0..n[k]).map(|i| line(k, i)).collect());
@@ -439,6 +498,7 @@ impl Table {
                 sure = Some(sure.map_or(*one, |s| s.both(one)));
             }
         }
+        let sure = sure?;
         let mut crossed = Crossed::default();
         for k in 0..2 {
             let (from, more) = range[k];
@@ -447,10 +507,15 @@ impl Table {
                     Line::Smooth => {}
                     Line::Third => crossed.third[k] += 1.0,
                     Line::Kinks(v) => {
+                        let far = match sure.pole {
+                            Some(p) if p.level == (k == 0) => p.far(c.map(|c| c.1)),
+                            _ => f64::INFINITY,
+                        };
                         let mut most = [0f64; 2];
                         for o in cells(1 - k) {
                             let one = v[o]?;
-                            most = [most[0].max(one[0]), most[1].max(one[1])];
+                            let rest = one.rest.min(one.grow[0] * far);
+                            most = [most[0].max(one.pull), most[1].max(rest)];
                         }
                         crossed.kinks += 1.0;
                         crossed.kink[k][0] += most[0];
@@ -459,7 +524,7 @@ impl Table {
                 }
             }
         }
-        sure.map(|s| (s, crossed))
+        Some((sure.within(c.map(|c| c.1)), crossed))
     }
 
     /// The same table for rows that run the other way: the new `x` is the old
@@ -776,7 +841,11 @@ fn leap(srf: &NurbsSurface, k: usize, i: [usize; 2], j: usize) -> Kink {
         }
     }
     if p == 1 {
-        return Some([0.0; 2]);
+        return Some(Jump {
+            pull: 0.0,
+            rest: 0.0,
+            grow: [0.0; 2],
+        });
     }
 
     // The largest of the degrees of the polynomials below is `3 q`.
@@ -815,12 +884,22 @@ fn leap(srf: &NurbsSurface, k: usize, i: [usize; 2], j: usize) -> Kink {
         let (ds, right) = second(line(b.points, 1, y), line(b.points, 2, y), hb);
         let (_, left) = second(line(a.points, p - 1, y), line(a.points, p - 2, y), -ha);
         let more = h[3] / least;
-        seen.push((ds, right - left, more * more * more));
+        seen.push((ds, right - left, more * more * more, y));
     }
     // Where parts of the same curve meet the second derivatives often differ by
     // a multiple of the first one, which only says how fast the parameter runs.
-    let sum = |f: &dyn Fn(&(Vec3, Vec3, f64)) -> f64| seen.iter().map(f).sum::<f64>();
+    let sum = |f: &dyn Fn(&(Vec3, Vec3, f64, f64)) -> f64| seen.iter().map(f).sum::<f64>();
     let pull = sum(&|s| s.0.dot(s.1)) / sum(&|s| s.0.norm2()).max(1e-300);
-    let rest = seen.iter().map(|s| s.2 * (s.1 - s.0 * pull).norm());
-    Some([pull.abs(), spread * rest.fold(0.0, f64::max)])
+    // Where the rest is zero at an end it can be divided by the distance from
+    // there, and is still a polynomial.
+    let most = |by: &dyn Fn(f64) -> f64| {
+        let rest = seen.iter().map(|s| s.2 * (s.1 - s.0 * pull).norm() / by(s.3));
+        spread * rest.fold(0.0, f64::max)
+    };
+    let along = size([a.v, a.u]);
+    Some(Jump {
+        pull: pull.abs(),
+        rest: most(&|_| 1.0),
+        grow: [most(&|y| y * along), most(&|y| (1.0 - y) * along)],
+    })
 }

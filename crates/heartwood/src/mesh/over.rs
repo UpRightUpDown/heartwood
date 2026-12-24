@@ -248,7 +248,7 @@ impl Look<'_> {
     /// also stand for a triangle about which that could not be found out.
     #[inline]
     pub fn inside(&self, c: [&Stop; 3], limit: f64) -> f64 {
-        let guess = self.guess(c, None);
+        let guess = self.guess(c, None, limit);
         if guess.high + guess.doubt <= limit {
             guess.high + guess.doubt
         } else if guess.high - guess.doubt > limit {
@@ -258,8 +258,7 @@ impl Look<'_> {
                 at: *c,
                 off: Vec3::ZERO,
             });
-            let r = self.apart([&c[0], &c[1], &c[2]], limit, 1);
-            r
+            self.apart([&c[0], &c[1], &c[2]], limit, 1)
         }
     }
 
@@ -271,7 +270,7 @@ impl Look<'_> {
         let [x, y, z] = &mids;
         let mut most = 0f64;
         for t in [[x, y, z], [c[0], x, z], [x, c[1], y], [z, y, c[2]]] {
-            let guess = self.guess(t.map(|t| &t.at), Some(t.map(|t| t.off)));
+            let guess = self.guess(t.map(|t| &t.at), Some(t.map(|t| t.off)), limit);
             let one = if guess.high + guess.doubt <= limit {
                 guess.high + guess.doubt
             } else if guess.high - guess.doubt > limit {
@@ -312,32 +311,41 @@ impl Look<'_> {
                 return Node { at, off };
             }
             let (u, v) = (side.dot(s.dx), side.dot(s.dy));
-            q = self.bends.hold(q - vec2((u * g - v * f) / det, (v * e - u * f) / det));
+            let step = vec2((u * g - v * f) / det, (v * e - u * f) / det);
+            // Close to a pole a short way can lead round the surface many times.
+            if self.bends.wraps(4.0 * step.x.abs(), 4.0 * step.y.abs()) {
+                at.spot.p = p;
+                return Node { at, off };
+            }
+            q = self.bends.hold(q - step);
         }
     }
 
     /// Whether first derivatives jump inside a triangle.
     fn jumps(&self, c: [&Node; 3]) -> bool {
-        self.bends.sure.over(c.map(|c| (c.at.cell, c.at.q))).is_none()
+        let (x, y) = widest(c.map(|c| c.at.q));
+        !self.bends.wraps(x, y) && self.bends.sure.over(c.map(|c| (c.at.cell, c.at.q))).is_none()
     }
 
     /// The largest height over a triangle, and how far off it may be. `off` are
     /// the ways from the corners to the surface, when they are not on it.
     #[inline]
-    fn guess(&self, c: [&Stop; 3], off: Option<[Vec3; 3]>) -> Guess {
+    fn guess(&self, c: [&Stop; 3], off: Option<[Vec3; 3]>, limit: f64) -> Guess {
         let (x, y) = widest(c.map(|c| c.q));
         let sure = &self.bends.sure;
+        let q = c.map(|c| c.q);
         // Half a turn is far more than a triangle can have.
-        if c[0].cell == c[1].cell && c[1].cell == c[2].cell && !self.bends.wraps(x, y) {
+        let known = !self.bends.wraps(x, y);
+        if known && c[0].cell == c[1].cell && c[1].cell == c[2].cell {
             let s = sure.get(c[0].cell);
             if s.pole.is_some() {
-                guess(c, off, (x, y), &ends(s, c), None)
+                guess(c, off, (x, y), &s.within(q), None, limit)
             } else {
-                guess(c, off, (x, y), s, None)
+                guess(c, off, (x, y), s, None, limit)
             }
         } else {
-            match sure.over(c.map(|c| (c.cell, c.q))) {
-                Some((s, crossed)) => guess(c, off, (x, y), &ends(&s, c), Some(&crossed)),
+            match known.then(|| sure.over(c.map(|c| (c.cell, c.q)))).flatten() {
+                Some((s, crossed)) => guess(c, off, (x, y), &s, Some(&crossed), limit),
                 None => {
                     // The heights at the corners, or some that depend on the
                     // normals only.
@@ -353,24 +361,6 @@ impl Look<'_> {
             }
         }
     }
-}
-
-/// The bounds near a pole, which depend on how far away a triangle is.
-fn ends(b: &Sure, c: [&Stop; 3]) -> Sure {
-    let mut b = *b;
-    if let Some(p) = b.pole {
-        let far = |s: &Stop| (if p.level { s.q.y } else { s.q.x } - p.at).abs();
-        let far = c.iter().map(|s| far(s)).fold(0.0, f64::max);
-        let k = if p.level { 0 } else { 1 };
-        let [two, three, four] = p.grow.map(|g| g * far);
-        b.two[2 * k] = b.two[2 * k].min(two);
-        b.three[3 * k] = b.three[3 * k].min(three);
-        b.four[4 * k] = b.four[4 * k].min(four);
-        // The way back to the foot may lead a little further.
-        b.near[2 * k] = b.near[2 * k].min(2.0 * two);
-        b.room[1 - k] = b.room[1 - k].min(far);
-    }
-    b
 }
 
 /// Bound of the derivative over a step of at most `x` and `y`, from bounds of
@@ -401,6 +391,7 @@ fn guess(
     (x, y): (f64, f64),
     b: &Sure,
     crossed: Option<&Crossed>,
+    limit: f64,
 ) -> Guess {
     // For each edge the slopes of `G` at its ends, less that of the straight
     // line between its values there: an even part, by the height that it makes
@@ -500,6 +491,23 @@ fn guess(
     // turned a little from the corners to where it is looked at.
     let slip = slip2.max(0.0).sqrt();
     let aside = (1.0 + 2.0 * ODD) * flat + 0.451 * slip + (0.5 * steep + 0.7 * low) * turn + way;
+    let known = ODD * odd + bubble + rest;
+    // No place is further from the surface than `F` is long there, and that needs
+    // no way back.
+    let plain = if turn < 0.6 {
+        // The mean normal is a little shorter than 1.
+        (sq(top + known) / (1.0 - turn2 / 3.0) + aside * aside).sqrt()
+    } else {
+        // Next to a pole the normals say nothing about small triangles.
+        (1.0 + 2.0 * ODD) * (flat + low) + 0.451 * (slip2.max(0.0) + steep * steep).sqrt() + way
+    };
+    let plain = Guess {
+        high: top,
+        doubt: plain - top,
+    };
+    if plain.high + plain.doubt <= limit {
+        return plain;
+    }
     // A step of size 1 from any place is at least the least height of the
     // triangle long, and on the surface shorter by at most this.
     let thin = e[0].cross(e[1]).norm() / long2.sqrt();
@@ -508,31 +516,37 @@ fn guess(
     // The slope of `G` along the way back to the foot, for a step of size 1.
     let lean = 8.0 / 3.0 * odd + 9.0 * bubble + slope + turn * (1.1 * aside + (steep + low) * turn);
     let step = aside / left;
-    let mut back = Back {
-        tilt: step * lean,
-        lean: lean / left,
-        x: x * step,
-        y: y * step,
+    let with = |back: &Back| {
+        // The mean normal leans a little too.
+        let short = turn2 / 3.0 + back.lean * back.lean;
+        if !(turn < 0.6 && short < 0.5 && back.x < b.room[0] && back.y < b.room[1]) {
+            return plain.doubt;
+        }
+        let doubt = known + back.tilt;
+        let round = 0.5 * square(&b.near, back.x, back.y);
+        plain.doubt.min(doubt + (top + doubt) * (0.5 * short + short * short) + round)
     };
-    // The mean normal is shorter than 1 and leans a little.
-    let mut short = turn2 / 3.0 + back.lean * back.lean;
-    if !(left > 0.1 * thin && short < 0.5) {
-        back = thinner(c, (x, y), b, turn, aside, jump);
-        short = turn2 / 3.0 + back.lean * back.lean;
-    }
-    if !(turn < 0.6 && short < 0.5 && back.x < b.room[0] && back.y < b.room[1]) {
-        return Guess {
-            high: top,
-            doubt: f64::INFINITY,
+    let mut back = Back::NONE;
+    if left > 0.1 * thin {
+        back = Back {
+            tilt: step * lean,
+            lean: lean / left,
+            x: x * step,
+            y: y * step,
         };
     }
-    let doubt = ODD * odd + bubble + rest + back.tilt;
-    Guess {
-        high: top,
-        doubt: doubt
-            + (top + doubt) * (0.5 * short + short * short)
-            + 0.5 * square(&b.near, back.x, back.y),
+    let mut doubt = with(&back);
+    if (top - limit).abs() <= doubt {
+        let other = thinner(c, (x, y), b, turn, aside, jump);
+        back = Back {
+            tilt: back.tilt.min(other.tilt),
+            lean: back.lean.min(other.lean),
+            x: back.x.min(other.x),
+            y: back.y.min(other.y),
+        };
+        doubt = with(&back);
     }
+    Guess { high: top, doubt }
 }
 
 /// The way back from the surface at the parameters of a place in a triangle to
@@ -545,6 +559,15 @@ struct Back {
     /// The steps in the parameters.
     x: f64,
     y: f64,
+}
+
+impl Back {
+    const NONE: Back = Back {
+        tilt: f64::INFINITY,
+        lean: f64::INFINITY,
+        x: f64::INFINITY,
+        y: f64::INFINITY,
+    };
 }
 
 /// The way back in a triangle that may be as thin as a line, for a distance of
@@ -567,12 +590,7 @@ fn thinner(c: [&Stop; 3], (x, y): (f64, f64), b: &Sure, turn: f64, aside: f64, u
     let (lx, ly) = (dx.norm(), dy.norm());
     let area = dx.cross(dy).norm() - ox * ly - oy * lx - ox * oy;
     if !(area > 0.0) {
-        return Back {
-            tilt: f64::INFINITY,
-            lean: f64::INFINITY,
-            x: f64::INFINITY,
-            y: f64::INFINITY,
-        };
+        return Back::NONE;
     }
     // A length of 1 along the surface is at most this much in the parameters.
     let (ax, ay) = ((ly + oy) / area, (lx + ox) / area);
