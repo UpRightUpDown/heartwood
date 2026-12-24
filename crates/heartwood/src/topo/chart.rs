@@ -7,11 +7,13 @@
 //! unwrapped copy of the boundary is needed on periodic surfaces.
 
 use super::body::EdgeGeom;
+use crate::bvh::Bvh;
 use crate::geom::{Curve, Surface};
 use crate::math::poly::find_root;
 use crate::math::{Aabb, Frame, Point, Vec3, angle_diff};
 use smallvec::SmallVec;
 use std::f64::consts::{PI, TAU};
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, OnceLock};
 
 /// Where a point lies relative to a face.
@@ -71,6 +73,25 @@ pub struct Chart {
     /// Whether the north pole of a sphere is inside.
     top: OnceLock<bool>,
     bbox: Aabb,
+    index: FinIndex,
+}
+
+/// Box tree over the fins of a face with many edges. It is built once the face
+/// has been asked about often enough to pay for it.
+#[derive(Debug, Default)]
+struct FinIndex {
+    fins: usize,
+    asked: AtomicU32,
+    tree: OnceLock<(Bvh, Vec<FinRef>)>,
+}
+
+/// A fin and its pieces of boundary.
+#[derive(Clone, Copy, Debug)]
+struct FinRef {
+    lp: u32,
+    fin: u32,
+    from: u32,
+    to: u32,
 }
 
 /// Surface parameters with an optional exchange of `u` and `v`.
@@ -135,7 +156,11 @@ impl LoopChart {
     }
 
     fn column(&self, c: Coords, a0: f64, lp: u32, out: &mut SmallVec<[Hit; 16]>) {
-        for s in self.segs(c.swap) {
+        self.column_in(c, a0, lp, self.segs(c.swap), out);
+    }
+
+    fn column_in(&self, c: Coords, a0: f64, lp: u32, segs: &[Seg], out: &mut SmallVec<[Hit; 16]>) {
+        for s in segs {
             let (x, y) = if c.a_periodic() {
                 (angle_diff(s.a0, a0), angle_diff(s.a1, a0))
             } else {
@@ -150,6 +175,10 @@ impl LoopChart {
                 continue;
             }
             let geom = &self.fins[s.fin as usize].0;
+            if let Some(b) = level(c, &geom.curve, s) {
+                out.push(Hit { b, lp, up: y > x });
+                continue;
+            }
             let t = match &geom.curve {
                 Curve::Line { .. } if c.s.is_plane() => s.t0 + (s.t1 - s.t0) * (x / (x - y)),
                 curve => {
@@ -184,6 +213,15 @@ impl LoopChart {
         }
         best.map(|b| (b.1, b.2))
     }
+}
+
+/// The coordinate `b` of a circle square to the axis, which is the same all
+/// along it.
+#[inline]
+fn level(c: Coords, curve: &Curve, s: &Seg) -> Option<f64> {
+    let Curve::Circle { f, .. } = curve else { return None };
+    let square = !c.swap && !c.s.is_plane() && f.z.cross(c.s.frame().z).norm2() < 1e-24;
+    square.then_some(s.b0)
 }
 
 /// Cuts the fins of a loop into pieces that are monotone in `a`.
@@ -327,7 +365,42 @@ impl Chart {
     /// A chart from loops that were laid out on this very surface.
     pub fn from_loops(surface: Surface, sense: bool, loops: Vec<Arc<LoopChart>>) -> Chart {
         let bbox = loops.iter().fold(Aabb::EMPTY, |b, l| b.union(l.bbox));
-        Chart { surface, sense, loops, top: OnceLock::new(), bbox }
+        let fins = loops.iter().map(|l| l.fins.len()).sum();
+        let index = FinIndex { fins, ..FinIndex::default() };
+        Chart { surface, sense, loops, top: OnceLock::new(), bbox, index }
+    }
+
+    /// The fin tree, for faces where it helps. Columns are straight lines on
+    /// planes, cylinders and cones, so a column query is a ray through the tree.
+    fn fin_tree(&self) -> Option<&(Bvh, Vec<FinRef>)> {
+        let ix = &self.index;
+        if ix.fins < 24 || matches!(self.surface, Surface::Sphere { .. } | Surface::Torus { .. }) {
+            return None;
+        }
+        if let Some(t) = ix.tree.get() {
+            return Some(t);
+        }
+        if ix.asked.fetch_add(1, Ordering::Relaxed) < 16 {
+            return None;
+        }
+        Some(ix.tree.get_or_init(|| {
+            let (mut refs, mut items) = (Vec::with_capacity(ix.fins), Vec::with_capacity(ix.fins));
+            for (lp, l) in self.loops.iter().enumerate() {
+                let mut from = 0;
+                for (fin, g) in l.fins.iter().enumerate() {
+                    let n = l.segs[from..].iter().take_while(|s| s.fin == fin as u32).count();
+                    items.push((g.0.bbox, refs.len() as u32));
+                    refs.push(FinRef {
+                        lp: lp as u32,
+                        fin: fin as u32,
+                        from: from as u32,
+                        to: (from + n) as u32,
+                    });
+                    from += n;
+                }
+            }
+            (Bvh::new(items), refs)
+        }))
     }
 
     pub fn surface(&self) -> &Surface {
@@ -358,6 +431,25 @@ impl Chart {
     /// Locates a point of the surface. Points within `tol` of the boundary
     /// count as on it.
     pub fn locate(&self, p: Point, tol: f64) -> Loc {
+        if let Some((tree, refs)) = self.fin_tree() {
+            // The same choice as below: first loop, then nearest fin.
+            let mut best: Option<(u32, f64, u32, f64)> = None;
+            tree.visit(
+                |b| b.grow(tol).contains(p),
+                |i| {
+                    let r = refs[i as usize];
+                    let (t, d) = self.loops[r.lp as usize].fins[r.fin as usize].0.nearest(p);
+                    let new = (r.lp, d, r.fin, t);
+                    if d <= tol && best.is_none_or(|b| new < b) {
+                        best = Some(new);
+                    }
+                },
+            );
+            if let Some((lp, _, fin, t)) = best {
+                return Loc::On { lp, fin, t };
+            }
+            return if self.side(p) { Loc::In } else { Loc::Out };
+        }
         for (i, l) in self.loops.iter().enumerate() {
             if let Some((fin, t)) = l.touching(p, tol) {
                 return Loc::On { lp: i as u32, fin, t };
@@ -375,6 +467,20 @@ impl Chart {
             return false;
         }
         let (a, b) = c.at(p);
+        if let Some((tree, refs)) = self.index.tree.get() {
+            let up = c.s.normal(p).cross(c.a_dir(p));
+            let pad = 1e-6 + 1e-9 * p.norm();
+            let mut hits = SmallVec::new();
+            tree.visit(
+                |x| x.grow(pad).clip_line(p, up, -pad, f64::INFINITY).is_some(),
+                |i| {
+                    let r = refs[i as usize];
+                    let l = &self.loops[r.lp as usize];
+                    l.column_in(c, a, r.lp, &l.segs[r.from as usize..r.to as usize], &mut hits);
+                },
+            );
+            return self.first_above(&hits, b, false).unwrap_or(false);
+        }
         if let Some(ans) = self.side_on(a, b, false) {
             return ans;
         }
@@ -389,7 +495,10 @@ impl Chart {
 
     /// Decides from the first boundary above `b` in column `a`.
     fn side_on(&self, a: f64, b: f64, swap: bool) -> Option<bool> {
-        let hits = self.column(a, swap);
+        self.first_above(&self.column(a, swap), b, swap)
+    }
+
+    fn first_above(&self, hits: &[Hit], b: f64, swap: bool) -> Option<bool> {
         let up = |h: &Hit| {
             let d = h.b - b;
             if self.coords(swap).b_periodic() { d - (d / TAU).floor() * TAU } else { d }

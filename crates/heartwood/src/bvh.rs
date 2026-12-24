@@ -2,7 +2,8 @@
 
 use crate::math::{Aabb, Vec3};
 use crate::topo::{Body, FaceId};
-use std::sync::Arc;
+use std::cell::Cell;
+use std::sync::{Arc, OnceLock};
 
 #[derive(Clone, Copy, Debug)]
 struct Node {
@@ -98,6 +99,50 @@ impl Bvh {
     }
 }
 
+impl Bvh {
+    /// Visits items whose key is not above `limit`, closest boxes first as far
+    /// as the tree allows. `f` may lower the limit. Boxes with an infinite key
+    /// are left out.
+    pub fn visit_nearest(
+        &self,
+        key: impl Fn(&Aabb) -> f64,
+        limit: &Cell<f64>,
+        mut f: impl FnMut(u32),
+    ) {
+        if self.nodes.is_empty() {
+            return;
+        }
+        let mut stack = [(0.0f64, 0u32); 64];
+        let mut top = 1;
+        while top > 0 {
+            top -= 1;
+            let (k, i) = stack[top];
+            if k > limit.get() {
+                continue;
+            }
+            let n = &self.nodes[i as usize];
+            if n.n > 0 {
+                for it in &self.items[n.at as usize..(n.at + n.n) as usize] {
+                    let k = key(&it.0);
+                    if k < f64::INFINITY && k <= limit.get() {
+                        f(it.1);
+                    }
+                }
+                continue;
+            }
+            let (l, r) = (i + 1, n.at);
+            let (a, b) = (key(&self.nodes[l as usize].bb), key(&self.nodes[r as usize].bb));
+            let (near, far) = if a <= b { ((a, l), (b, r)) } else { ((b, r), (a, l)) };
+            for x in [far, near] {
+                if x.0 < f64::INFINITY {
+                    stack[top] = x;
+                    top += 1;
+                }
+            }
+        }
+    }
+}
+
 /// Face index of a body: a tree over most faces, and a short list of faces that
 /// are newer than the tree. Faces keep their handles for life, so the tree
 /// stays valid while faces come and go.
@@ -108,12 +153,24 @@ pub struct Index {
     covered: u32,
     /// Older faces whose box has grown since the tree was built.
     grown: Vec<FaceId>,
+    /// A tree over the newer faces up to a handle, made by the first query that
+    /// finds many of them.
+    recent: OnceLock<(u32, Arc<Bvh>)>,
 }
 
 impl Index {
-    pub(crate) fn add(&mut self, _: FaceId) {}
+    pub(crate) fn add(&mut self, f: FaceId) {
+        if let Some((end, t)) = self.recent.get()
+            && f.0 - end > 48 + t.len() as u32 / 16
+        {
+            self.recent = OnceLock::new();
+        }
+    }
 
     pub(crate) fn note_grown(&mut self, f: FaceId) {
+        if f.0 >= self.covered {
+            self.recent = OnceLock::new();
+        }
         if f.0 < self.covered && !self.grown.contains(&f) {
             self.grown.push(f);
         }
@@ -129,18 +186,23 @@ impl Index {
                 tree: Arc::new(Bvh::new(items)),
                 covered: body.faces.capacity() as u32,
                 grown: Vec::new(),
+                recent: OnceLock::new(),
             };
         }
     }
 
     pub(crate) fn bbox(&self, body: &Body) -> Aabb {
         let mut b = self.tree.bbox();
+        if let Some((_, t)) = self.recent.get() {
+            b = b.union(t.bbox());
+        }
         self.loose(body, |f| b = b.union(body.face_bbox(f)));
         b
     }
 
     fn loose(&self, body: &Body, mut f: impl FnMut(FaceId)) {
-        for i in self.covered..body.faces.capacity() as u32 {
+        let from = self.recent.get().map_or(self.covered, |r| r.0);
+        for i in from..body.faces.capacity() as u32 {
             if body.faces.get(i).is_some() {
                 f(FaceId(i));
             }
@@ -152,16 +214,62 @@ impl Index {
         }
     }
 
-    /// Calls `f` for every face whose box passes the test. A face whose box
-    /// has grown can be reported twice.
+    /// Makes the tree over the newer faces when there are many of them.
+    pub(crate) fn gather(&self, body: &Body) {
+        let end = body.faces.capacity() as u32;
+        if self.recent.get().is_none() && (end - self.covered) as usize > 48 + self.tree.len() / 16 {
+            self.recent.get_or_init(|| {
+                let faces = (self.covered..end).filter(|&i| body.faces.get(i).is_some());
+                let items = faces.map(|i| (body.face_bbox(FaceId(i)), i)).collect();
+                (end, Arc::new(Bvh::new(items)))
+            });
+        }
+    }
+
+    /// Whether the entry for face `i` in one of the trees is up to date.
+    fn current(&self, body: &Body, i: u32) -> bool {
+        body.faces.get(i).is_some() && (self.grown.is_empty() || !self.grown.contains(&FaceId(i)))
+    }
+
+    /// Calls `f` once for every face whose box passes the test.
     pub fn visit(&self, body: &Body, mut hit: impl FnMut(&Aabb) -> bool, mut f: impl FnMut(FaceId)) {
-        self.tree.visit(&mut hit, |i| {
-            if body.faces.get(i).is_some() {
-                f(FaceId(i))
-            }
-        });
+        self.gather(body);
+        let trees = std::iter::once(&self.tree).chain(self.recent.get().map(|r| &r.1));
+        for t in trees {
+            t.visit(&mut hit, |i| {
+                if self.current(body, i) {
+                    f(FaceId(i))
+                }
+            });
+        }
         self.loose(body, |id| {
             if hit(&body.face_bbox(id)) {
+                f(id)
+            }
+        });
+    }
+
+    /// Calls `f` once for every face whose box has a key up to `limit`, the
+    /// closest first as far as the trees allow. `f` may lower the limit.
+    pub fn visit_nearest(
+        &self,
+        body: &Body,
+        key: impl Fn(&Aabb) -> f64,
+        limit: &Cell<f64>,
+        mut f: impl FnMut(FaceId),
+    ) {
+        self.gather(body);
+        let trees = std::iter::once(&self.tree).chain(self.recent.get().map(|r| &r.1));
+        for t in trees {
+            t.visit_nearest(&key, limit, |i| {
+                if self.current(body, i) {
+                    f(FaceId(i))
+                }
+            });
+        }
+        self.loose(body, |id| {
+            let k = key(&body.face_bbox(id));
+            if k < f64::INFINITY && k <= limit.get() {
                 f(id)
             }
         });
