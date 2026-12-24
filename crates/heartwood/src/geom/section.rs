@@ -164,19 +164,46 @@ impl SectionCurve {
             let out = e * cos + f * sin;
             self.nodes[i].d = out;
         }
-        let len = (self.nodes[j].t - self.nodes[i].t).abs();
-        if len > 2.0 * reach {
-            let t = if last { self.nodes[i].t - reach } else { reach };
+        // The cubic next to this end stands as it is, so the next node has to be
+        // close enough for that. A cubic is off most near the middle, and 256
+        // times less on a quarter of the way.
+        let (end, next) = (self.nodes[i], self.nodes[j]);
+        let len = (next.t - end.t).abs();
+        let off = |n: &Node| {
+            let (x, y) = if last { (n, &end) } else { (&end, n) };
+            let far = |k: f64| {
+                let p = cubic(x, y, k * (y.t - x.t)).0;
+                self.a.dist(p).abs().max(self.b.dist(p).abs())
+            };
+            far(0.25).max(far(0.5)).max(far(0.75))
+        };
+        let good = 1e-3 * crate::TOL;
+        if len <= 2.0 * reach && off(&next) <= good {
+            return true;
+        }
+        reach = reach.min(0.25 * len);
+        let mut found = None;
+        for _ in 0..12 {
+            let t = if last { end.t - reach } else { end.t + reach };
             let (h, dh, _) = self.guess(t);
             let mut feet = self.feet_at(t);
             let (q, na, nb) = slide(&self.a, &self.b, h, dh, &mut feet);
             let x = na.cross(nb).unit();
-            let d = if x.dot(dh) < 0.0 { -x } else { x };
-            let at = if last { n - 1 } else { 1 };
-            self.nodes.insert(at, Node { t, p: q, d });
-            if let Some(f) = feet {
-                self.feet.insert(at, f);
+            let node = Node { t, p: q, d: if x.dot(dh) < 0.0 { -x } else { x } };
+            let done = off(&node) <= good;
+            found = Some((node, feet));
+            if done {
+                break;
             }
+            reach *= 0.25;
+        }
+        if let Some((node, feet)) = found {
+            let at = if last { n - 1 } else { 1 };
+            if !self.feet.is_empty() {
+                let foot = |s: &Surface| s.free().map_or(vec2(0.0, 0.0), |s| s.foot_of(node.p, None));
+                self.feet.insert(at, feet.unwrap_or_else(|| [foot(&self.a), foot(&self.b)]));
+            }
+            self.nodes.insert(at, node);
         }
         true
     }
@@ -228,17 +255,7 @@ impl SectionCurve {
 
     /// The same at the parameter `t` past the node `i`.
     fn guess_in(&self, i: usize, t: f64) -> (Point, Vec3, Vec3) {
-        let (a, b) = (&self.nodes[i], &self.nodes[i + 1]);
-        let h = (b.t - a.t).max(1e-300);
-        let s = t / h;
-        let (d0, d1) = (a.d * h, b.d * h);
-        let c2 = (b.p - a.p) * 3.0 - d0 * 2.0 - d1;
-        let c3 = (a.p - b.p) * 2.0 + d0 + d1;
-        (
-            a.p + (d0 + (c2 + c3 * s) * s) * s,
-            (d0 + (c2 * 2.0 + c3 * (3.0 * s)) * s) / h,
-            (c2 * 2.0 + c3 * (6.0 * s)) / (h * h),
-        )
+        cubic(&self.nodes[i], &self.nodes[i + 1], t)
     }
 
     /// The normals of the two surfaces at a node.
@@ -445,6 +462,21 @@ impl SectionCurve {
         }
         bb
     }
+}
+
+/// The cubic between two nodes at the parameter `t` past the first one, and its
+/// first two derivatives.
+fn cubic(a: &Node, b: &Node, t: f64) -> (Point, Vec3, Vec3) {
+    let h = (b.t - a.t).max(1e-300);
+    let s = t / h;
+    let (d0, d1) = (a.d * h, b.d * h);
+    let c2 = (b.p - a.p) * 3.0 - d0 * 2.0 - d1;
+    let c3 = (a.p - b.p) * 2.0 + d0 + d1;
+    (
+        a.p + (d0 + (c2 + c3 * s) * s) * s,
+        (d0 + (c2 * 2.0 + c3 * (3.0 * s)) * s) / h,
+        (c2 * 2.0 + c3 * (6.0 * s)) / (h * h),
+    )
 }
 
 /// How far off a distance from a surface near `p` can be from rounding.
