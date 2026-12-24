@@ -5,7 +5,7 @@
 //! that serve a single closed edge. Faces on surfaces with creases are cut into
 //! smooth ones, and every edge is made to lie on both of its faces.
 
-use crate::crease::{Trouble, simplest};
+use crate::crease::{Trouble, slices};
 use crate::edges::{Settled, pinned, settle};
 use crate::error::{ErrorKind, StepError};
 use crate::geometry::{CurveIn, Geometry, SurfaceIn, cone_side};
@@ -575,16 +575,17 @@ impl Solid<'_, '_, '_> {
         } else if let Some(&(t, v)) = cuts.first() {
             stops.push((t + (e.t1 - e.t0), v));
         }
+        let mut curves = Vec::with_capacity(stops.len());
+        match curve {
+            Curve::Nurbs(c) if stops.len() > 1 => {
+                let at: Vec<f64> = stops.iter().map(|s| s.0).collect();
+                slices(c, &at, &mut curves);
+            }
+            c => curves.extend(stops.windows(2).map(|w| (c.clone(), w[0].0, w[1].0))),
+        }
         let mut out = Vec::with_capacity(stops.len());
-        for w in stops.windows(2) {
-            let ((t0, a), (t1, b)) = (w[0], w[1]);
-            let (curve, t0, t1) = match curve {
-                Curve::Nurbs(c) => match c.trimmed(t0, t1) {
-                    Ok(c) => simplest(c),
-                    Err(_) => (curve.clone(), t0, t1),
-                },
-                c => (c.clone(), t0, t1),
-            };
+        for (w, (curve, t0, t1)) in stops.windows(2).zip(curves) {
+            let (a, b) = (w[0].1, w[1].1);
             out.push(self.add_edge(EdgeIn {
                 id: e.id,
                 shape: Shape::Exact(curve),

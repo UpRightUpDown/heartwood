@@ -1,8 +1,5 @@
 //! Small files that ask for much time or memory.
 
-mod common;
-
-use common::*;
 use heartwood::Body;
 use heartwood::math::Vec3;
 use heartwood::math::vec::vec3;
@@ -95,7 +92,7 @@ fn slits_take_no_more_memory_than_their_edges() {
     let mut uses = Vec::new();
     for i in 0..n {
         let k = 10_000 + 10 * i;
-        let (s, c) = (i as f64 / n as f64 * 6.28).sin_cos();
+        let (s, c) = (i as f64 / n as f64 * 6.2).sin_cos();
         lines += &format!(
             "#{}=CARTESIAN_POINT('',({c:?},{s:?},1.));\n#{}=VERTEX_POINT('',#{k});\n\
              #{}=DIRECTION('',({c:?},{s:?},0.));\n#{}=VECTOR('',#{},1.);\n\
@@ -140,4 +137,64 @@ fn is_top(t: &str, line: &str) -> bool {
     let frame = after(line_of(&plane), 1);
     let l = line_of(&frame);
     line_of(&after(l, 1)).ends_with(",1.));") && line_of(&after(l, 2)).ends_with("(0.,0.,1.));")
+}
+
+/// The number of the instance with this text.
+fn find(t: &str, text: &str) -> usize {
+    let line = t.lines().find(|l| l.split_once('=').is_some_and(|x| x.1.starts_with(text)));
+    let line = line.unwrap_or_else(|| panic!("{text}"));
+    line[1..].split_once('=').unwrap().0.parse().unwrap()
+}
+
+/// Puts other text into an instance.
+fn put(t: &str, id: usize, text: &str) -> String {
+    let start = format!("\n#{id}=");
+    let at = t.find(&start).unwrap() + start.len();
+    let end = at + t[at..].find('\n').unwrap();
+    format!("{}{text}{}", &t[..at], &t[end..])
+}
+
+/// A plate of `n` x 5 x 1 whose far side goes up and down along a polyline of
+/// `n` pieces. The wall there is one face.
+fn zigzag(n: usize) -> String {
+    let mut t = text(&block_between(Vec3::ZERO, vec3(n as f64, 5.0, 1.0)));
+    let mut lines = String::from("#900=DIRECTION('',(0.,0.,-1.));\n#901=VECTOR('',#900,1.);\n");
+    for z in [0, 1] {
+        let vertex = |x: usize| {
+            let p = find(&t, &format!("CARTESIAN_POINT('',({x}.,5.,{z}.)"));
+            find(&t, &format!("VERTEX_POINT('',#{p})"))
+        };
+        let (a, b) = (vertex(0), vertex(n));
+        let all = [(a, b), (b, a)];
+        let (from, edge) = all
+            .iter()
+            .find_map(|(a, b)| {
+                let e = format!("EDGE_CURVE('',#{a},#{b},#");
+                t.contains(&e).then(|| (*a, find(&t, &e)))
+            })
+            .unwrap();
+        let first = 10_000 * (z + 1);
+        for i in 0..=n {
+            let y = 5.0 + if i % 2 == 1 && i < n { 0.7 } else { 0.0 };
+            lines += &format!("#{}=CARTESIAN_POINT('',({i}.,{y:?},{z}.));\n", first + i);
+        }
+        let mut points: Vec<String> = (0..=n).map(|i| format!("#{}", first + i)).collect();
+        lines += &format!("#{}=POLYLINE('',({}));\n", 902 + z, points.join(","));
+        if from == b {
+            points.reverse();
+        }
+        let line = t.split(&format!("\n#{edge}=")).nth(1).unwrap().split(',').nth(3).unwrap();
+        t = put(&t, line[1..].parse().unwrap(), &format!("POLYLINE('',({}));", points.join(",")));
+    }
+    let y = find(&t, "DIRECTION('',(0.,1.,0.)");
+    let frame = t.lines().find(|l| l.contains("AXIS2") && l.contains(&format!(",#{y},#"))).unwrap();
+    let plane = find(&t, &format!("PLANE('',{})", frame.split('=').next().unwrap()));
+    more(&put(&t, plane, "SURFACE_OF_LINEAR_EXTRUSION('',#902,#901);"), &lines)
+}
+
+#[test]
+fn a_long_polyline_takes_time_with_its_length() {
+    let import = quick(&zigzag(4000), 100);
+    assert!(import.warnings.is_empty(), "{:?}", import.warnings);
+    assert_eq!(import.bodies[0].face_count(), 5 + 4000);
 }
