@@ -107,9 +107,13 @@ impl Look<'_> {
 
     /// Number of places at which the height over an edge between two cells of
     /// the table has to be looked up, because the normals at its ends do not
-    /// tell all about it.
+    /// tell all about it. They do where the surface bends the same way
+    /// everywhere.
     #[inline]
     pub fn unsure(&self, a: [u16; 2], b: [u16; 2]) -> usize {
+        if self.bends.even {
+            return 0;
+        }
         match self.bends.apart(a, b) {
             0 | 1 => 0,
             n => (2 * n + 1).min(15),
@@ -120,6 +124,9 @@ impl Look<'_> {
     /// two cells that goes `d` in the parameters, and inside a triangle at it.
     #[inline]
     pub fn doubt(&self, a: [u16; 2], b: [u16; 2], d: Vec2) -> (f64, f64) {
+        if self.bends.even {
+            return (0.0, 0.0);
+        }
         let x = self.bends.doubt(a, d);
         if a == b {
             return x;

@@ -195,6 +195,8 @@ pub struct Bends {
     pub ys: Vec<f64>,
     at: Vec<Bend>,
     vary: Vec<Vary>,
+    /// The surface bends the same way everywhere, like a sphere.
+    pub even: bool,
     closed: [bool; 2],
 }
 
@@ -293,6 +295,7 @@ impl Bends {
             ys,
             at,
             vary: Vec::new(),
+            even: false,
             closed,
         };
         out.calm(&sites);
@@ -356,6 +359,17 @@ impl Bends {
     /// Notes how much the curvature varies over each cell.
     fn vary(&mut self, sites: &[Option<Site>]) {
         let nx = self.xs.len();
+        self.even = (0..3).all(|c| {
+            let k = sites.iter().flatten().map(|s| s.k[c]);
+            let (lo, hi) = k.fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), k| {
+                (lo.min(k), hi.max(k))
+            });
+            let size = sites
+                .iter()
+                .flatten()
+                .map(|s| s.k[0].abs().max(s.k[2].abs()));
+            hi - lo <= 1e-6 * size.fold(0.0, f64::max)
+        });
         let cells = (0..self.ys.len() - 1).flat_map(|j| (0..nx - 1).map(move |i| (i, j)));
         self.vary = cells
             .map(|(i, j)| {
@@ -437,6 +451,7 @@ impl Bends {
             xs: self.ys.clone(),
             ys: self.xs.iter().rev().map(|x| -x).collect(),
             at,
+            even: self.even,
             vary: cells
                 .map(|(i, j)| self.vary[j * (nx - 1) + i].turned())
                 .collect(),
