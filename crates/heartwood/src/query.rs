@@ -186,8 +186,8 @@ impl RayHits {
     }
 }
 
-/// [`ray`] for many pairs of origin and direction. The answers are the same, and
-/// come about twice as quick.
+/// [`ray`] for many pairs of origin and direction. The answers are the same. The
+/// rays share the way down the box tree, and large batches use all threads.
 pub fn rays_many(body: &Body, rays: &[(Point, Vec3)]) -> RayHits {
     let mut blocks = in_blocks(rays, 1 << 9, |rays| {
         let mut out = RayHits::default();
@@ -336,23 +336,24 @@ pub fn contains(body: &Body, p: Point, tol: f64) -> Side {
     cells.side(body, p, tol).unwrap_or_else(|| by_ray(body, p, tol))
 }
 
-/// [`contains`] for many points. The answers are the same, and come several
-/// times quicker from a few hundred points on.
+/// [`contains`] for many points. The answers are the same. The points share the
+/// work of preparing the body and of loading its faces, and large batches use
+/// all threads.
 pub fn contains_many(body: &Body, points: &[Point], tol: f64) -> Vec<Side> {
     let cells = body.cells(points.len()).filter(|c| tol >= c.least);
-    let blocks = in_blocks(points, 1 << 14, |points| {
+    let mut out = vec![Side::Out; points.len()];
+    fill(points, &mut out, 1 << 14, |points, out| {
         let Some(cells) = cells else {
-            return points.iter().map(|p| contains(body, *p, tol)).collect();
+            points.iter().zip(out).for_each(|(p, out)| *out = contains(body, *p, tol));
+            return;
         };
-        let mut out = vec![Side::Out; points.len()];
         let near = cells.bb.grow(tol);
         let inside = points.iter().copied().enumerate().filter(|(_, p)| near.contains(*p));
         cells.sides(body, inside, tol, |i, side| {
             out[i] = side.unwrap_or_else(|| by_ray(body, points[i], tol));
         });
-        out
     });
-    joined(blocks)
+    out
 }
 
 /// Cuts a batch into blocks of fixed size, and works on them on all threads when
@@ -367,8 +368,20 @@ fn in_blocks<Q: Sync, R: Send>(all: &[Q], size: usize, work: impl Fn(&[Q]) -> R 
     all.chunks(size).map(work).collect()
 }
 
-fn joined<T: Copy>(mut blocks: Vec<Vec<T>>) -> Vec<T> {
-    if blocks.len() == 1 { blocks.pop().unwrap() } else { blocks.concat() }
+/// The same for batches with one answer for each question.
+fn fill<Q: Sync, A: Send>(
+    all: &[Q],
+    out: &mut [A],
+    size: usize,
+    work: impl Fn(&[Q], &mut [A]) + Sync,
+) {
+    #[cfg(feature = "parallel")]
+    if all.len() >= 2 * size {
+        use rayon::prelude::*;
+        let blocks = all.par_chunks(size).zip(out.par_chunks_mut(size));
+        return blocks.for_each(|(q, a)| work(q, a));
+    }
+    all.chunks(size).zip(out.chunks_mut(size)).for_each(|(q, a)| work(q, a));
 }
 
 /// [`contains`] with a ray through the whole body.
@@ -442,10 +455,8 @@ pub fn closest_point(body: &Body, p: Point) -> Option<Closest> {
     closest_within(body, p, f64::INFINITY)
 }
 
-/// [`closest_point`] for many points. The answers are the same.
-///
-/// The points are taken in an order in which each is close to the one before.
-/// That one then tells how far to look at most.
+/// [`closest_point`] for many points. The answers are the same. Each point helps
+/// the next one in its neighbourhood, and large batches use all threads.
 pub fn closest_many(body: &Body, points: &[Point]) -> Vec<Option<Closest>> {
     let bb = points.iter().fold(Aabb::EMPTY, |mut b, p| {
         b.add(*p);
@@ -456,24 +467,21 @@ pub fn closest_many(body: &Body, points: &[Point]) -> Vec<Option<Closest>> {
         let q = (*p - bb.min) * k;
         spread(q.x as u32) | spread(q.y as u32) << 1 | spread(q.z as u32) << 2
     };
-    let mut order: Vec<(u32, u32)> =
-        points.iter().enumerate().map(|(i, p)| (place(p), i as u32)).collect();
-    order.sort_unstable();
-    let blocks = in_blocks(&order, 1 << 10, |part| {
-        let mut last: Option<(Point, f64)> = None;
-        let mut one = |&(_, i): &(u32, u32)| {
-            let p = points[i as usize];
-            let limit = last.map_or(f64::INFINITY, |(q, d)| d + p.dist(q) + 4.0 * TOL);
-            let c = closest_within(body, p, limit);
-            last = c.map(|c| (p, c.dist));
-            c
-        };
-        part.iter().map(&mut one).collect()
-    });
     let mut out = vec![None; points.len()];
-    for ((_, i), c) in order.iter().zip(joined(blocks)) {
-        out[*i as usize] = c;
-    }
+    fill(points, &mut out, 1 << 12, |points, out| {
+        // In this order each point is close to the one before, which tells how far
+        // to look at most.
+        let mut order: Vec<(u32, u32)> =
+            points.iter().enumerate().map(|(i, p)| (place(p), i as u32)).collect();
+        order.sort_unstable();
+        let mut last = (Vec3::ZERO, f64::INFINITY);
+        for (_, i) in order {
+            let p = points[i as usize];
+            let c = closest_within(body, p, last.1 + last.0.dist(p) + 4.0 * TOL);
+            last = (p, c.map_or(f64::INFINITY, |c| c.dist));
+            out[i as usize] = c;
+        }
+    });
     out
 }
 
