@@ -6,8 +6,8 @@ use common::{any_move, parts};
 use heartwood::audit::{Rng, audit_body};
 use heartwood::boolean::{Op, boolean};
 use heartwood::convert::{to_nurbs, to_nurbs_where};
-use heartwood::geom::Curve;
-use heartwood::geom::nurbs::NurbsSurface;
+use heartwood::geom::nurbs::{NurbsCurve, NurbsSurface};
+use heartwood::geom::{Curve, Surface};
 use heartwood::intersect::curve_surface;
 use heartwood::mass::mass;
 use heartwood::math::poly::Zeros;
@@ -17,6 +17,7 @@ use heartwood::query::contains;
 use heartwood::sweep::extrude_surface;
 use heartwood::topo::{Body, check::check};
 use std::f64::consts::TAU;
+use std::sync::Arc;
 
 fn grid(seed: u64, shift: Vec3) -> NurbsSurface {
     let mut rng = Rng::new(seed);
@@ -164,6 +165,28 @@ fn curves_meet_nurbs_where_they_meet_the_same_analytic_surface() {
         }
     }
     assert!(seen[0] > 2000 && seen[1] > 500, "{seen:?}");
+}
+
+/// The curve runs level at both ends and in the middle, and dips through the
+/// sheet between them.
+#[test]
+fn a_curve_that_dips_through_a_sheet_meets_it_twice() {
+    let f = Frame::from_z(Point::ZERO, Vec3::Z);
+    let plane = Surface::Plane(f);
+    let patch = NurbsSurface::plane_patch(&f, (-9.0, 9.0), (-9.0, 9.0)).unwrap();
+    let sheet = Surface::nurbs(&patch).unwrap();
+    for (dip, weight) in [(-0.6, 1.0), (-2.0, 1.0), (-8.0, 1.0), (-0.6, 5.0), (-8.0, 0.4)] {
+        let heights = [0.3, 0.3, dip, 0.3, 0.3];
+        let points = (0..5).map(|i| vec3(i as f64, 2.0, heights[i])).collect();
+        let knots = [[0.0; 5], [1.0; 5]].concat();
+        let c = NurbsCurve::new(4, knots, points, Some(vec![1.0, 1.0, weight, 1.0, 1.0])).unwrap();
+        let c = Curve::Nurbs(Arc::new(c));
+        let (want, got) = (curve_surface(&c, 0.0, 1.0, &plane, 1e-7), curve_surface(&c, 0.0, 1.0, &sheet, 1e-7));
+        assert_eq!((want.points().len(), got.points().len()), (2, 2), "dip {dip}: {want:?} {got:?}");
+        for (x, y) in want.points().iter().zip(got.points()) {
+            assert!((x.t - y.t).abs() < 1e-9 && (x.before, x.after) == (y.before, y.after));
+        }
+    }
 }
 
 /// The volumes come from an independent integral over the parameter plane.

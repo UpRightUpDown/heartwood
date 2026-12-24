@@ -2,6 +2,7 @@ use super::knots::{Axis, Lines};
 use super::project::{Foot, Search, rounding};
 use super::{Hom, NurbsError, basis, homogeneous, hull_box, project, settle_weights, xyz};
 use crate::math::{Aabb, Point, Transform, Vec3};
+use smallvec::SmallVec;
 
 /// A curve made of polynomial or rational pieces.
 ///
@@ -383,23 +384,62 @@ impl NurbsCurve {
     }
 
     fn part_box(&self, t0: f64, t1: f64) -> Aabb {
+        let mut out = Aabb::EMPTY;
+        self.nets_in(t0, t1, |k, net| {
+            out = out.union(net.map_or(self.boxes[k], hull_box));
+        });
+        out
+    }
+
+    /// An axis and an angle such that no tangent between `t0` and `t1` is
+    /// farther from the axis than the angle.
+    ///
+    /// With positive weights every tangent is a sum of steps from one control
+    /// point to the next, each with a factor that is not negative.
+    pub(crate) fn tangent_cone(&self, t0: f64, t1: f64) -> Option<(Vec3, f64)> {
+        let m = self.axis.degree + 1;
+        let point = |h: &Hom| Vec3::new(h[0], h[1], h[2]) / h[3];
+        // Steps shorter than rounding error have no direction.
+        let least = 8.0 * f64::EPSILON * reach(&self.bounds);
+        let mut steps: SmallVec<[Vec3; 8]> = SmallVec::new();
+        let mut add = |t0: f64, t1: f64| {
+            self.nets_in(t0, t1, |k, net| {
+                let net = net.unwrap_or(&self.beziers[k * m..(k + 1) * m]);
+                let long = |d: &Vec3| d.norm() > least;
+                steps.extend(net.windows(2).map(|w| point(&w[1]) - point(&w[0])).filter(long));
+            });
+        };
+        let (a, b) = self.domain();
+        let turns = if self.axis.closed { ((t0 - a) / (b - a)).floor() * (b - a) } else { 0.0 };
+        let (t0, t1) = (t0 - turns, t1 - turns);
+        add(t0, t1.min(b));
+        if self.axis.closed && t1 > b {
+            add(a, t1 - (b - a));
+        }
+        let axis = steps.iter().fold(Vec3::ZERO, |a, &d| a + d.unit()).try_unit()?;
+        let spread = steps.iter().map(|d| d.angle(axis)).fold(0.0, f64::max);
+        Some((axis, spread + 1e-9))
+    }
+
+    /// Calls `f` for every piece between `t0` and `t1` with its number and,
+    /// where only a part of it is in the range, the control points of that part.
+    /// The range must lie in the domain.
+    fn nets_in(&self, t0: f64, t1: f64, mut f: impl FnMut(usize, Option<&[Hom]>)) {
         let m = self.axis.degree + 1;
         let (first, _, _) = self.axis.locate(t0);
-        let mut out = Aabb::EMPTY;
         for k in first..self.axis.spans() {
             let Some((x0, x1)) = self.axis.overlap(k, t0, t1) else {
                 break;
             };
             if (x0, x1) == (0.0, 1.0) {
-                out = out.union(self.boxes[k]);
+                f(k, None);
                 continue;
             }
             let mut net = [[0.0; 4]; super::MAX_DEGREE + 1];
             net[..m].copy_from_slice(&self.beziers[k * m..(k + 1) * m]);
             basis::clip(&mut net[..m], 0, 1, m - 1, x0, x1);
-            out = out.union(hull_box(&net[..m]));
+            f(k, Some(&net[..m]));
         }
-        out
     }
 
     pub fn transformed(&self, t: &Transform) -> Self {

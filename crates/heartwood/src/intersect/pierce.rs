@@ -2,8 +2,10 @@
 //!
 //! The tree of the surface and boxes around pieces of the curve show where the
 //! two can come close. Nearly everywhere the cones of the normals and tangents
-//! prove that a piece meets a cell at an angle, so once at most, and Newton's
-//! method finds that place.
+//! show that a piece meets a cell at an angle, so once at most, and Newton's
+//! method finds that place. For lines, conics and NURBS curves the cones are
+//! bounds. For section curves they rest on the tangents at the nodes, which are
+//! set close enough together that the curve turns evenly between them.
 //!
 //! What is left are pieces that run along the surface. They are grouped by
 //! sheets, so that a curve next to two walls of one surface is followed for each
@@ -40,15 +42,18 @@ struct Piece {
 
 impl Piece {
     fn new(c: &Curve, t0: f64, t1: f64) -> Piece {
+        let none = (Vec3::X, std::f64::consts::PI);
         let dir = |t: f64| c.d1(t).1.try_unit();
-        let m = 0.5 * (t0 + t1);
-        let (axis, spread) = match (dir(t0), dir(m), dir(t1)) {
-            _ if matches!(c, Curve::Line { .. }) => (dir(m).unwrap_or(Vec3::X), 0.0),
-            (Some(a), Some(b), Some(d)) => {
-                // Pieces are smooth. The factor covers uneven turning.
-                (b, 1.5 * a.angle(b).max(d.angle(b)) + 1e-9)
-            }
-            _ => (Vec3::X, std::f64::consts::PI),
+        let (axis, spread) = match c {
+            Curve::Line { d, .. } => (*d, 0.0),
+            Curve::Nurbs(n) => n.tangent_cone(t0, t1).unwrap_or(none),
+            // The tangent of a conic turns one way in a plane, and that of a
+            // section curve little between two nodes. The factor covers uneven
+            // turning.
+            _ => match (dir(t0), dir(0.5 * (t0 + t1)), dir(t1)) {
+                (Some(a), Some(b), Some(d)) => (b, 1.5 * a.angle(b).max(d.angle(b)) + 1e-9),
+                _ => none,
+            },
         };
         let ends = [c.eval(t0), c.eval(t1)];
         Piece { t0, t1, bbox: c.bbox(t0, t1), axis, spread, ends }
