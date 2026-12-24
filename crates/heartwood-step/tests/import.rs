@@ -504,6 +504,54 @@ fn a_circle_does_not_go_around_twice() {
     assert!((got - (4000.0 - 250.0 * std::f64::consts::PI)).abs() < 1e-6, "{got}");
 }
 
+/// A hollow needs material around it. One that lies outside of the solid makes no sense,
+/// whatever its size.
+#[test]
+fn a_hollow_outside_of_its_solid_is_refused() {
+    let at = |x: f64, size: f64| {
+        let f = Frame::WORLD.at(vec3(x, 1.0, 1.0));
+        heartwood::primitives::block(&f, vec3(size, size, size))
+    };
+    let whole = heartwood::primitives::block(&Frame::WORLD, vec3(10.0, 10.0, 10.0));
+    // The second and third block become hollows of the first one.
+    let hollow = |a: &Body, b: &Body| {
+        let mut out = Vec::new();
+        write(&[&whole, a, b], &WriteOptions::default(), &mut out).unwrap();
+        let t = String::from_utf8(out).unwrap();
+        let shells: Vec<&str> = t.split("=MANIFOLD_SOLID_BREP('',#").skip(1).collect();
+        let shells: Vec<&str> = shells.iter().map(|s| s.split(')').next().unwrap()).collect();
+        let t = t.replace(
+            &format!("=MANIFOLD_SOLID_BREP('',#{})", shells[0]),
+            &format!("=BREP_WITH_VOIDS('',#{},(#9001,#9002))", shells[0]),
+        );
+        let t = t.replace(
+            "ENDSEC;\nEND-ISO",
+            &format!(
+                "#9001=ORIENTED_CLOSED_SHELL('',*,#{},.F.);\n\
+                 #9002=ORIENTED_CLOSED_SHELL('',*,#{},.F.);\nENDSEC;\nEND-ISO",
+                shells[1], shells[2]
+            ),
+        );
+        let t = t.lines().filter(|l| !l.contains("=MANIFOLD_SOLID_BREP("));
+        read(t.collect::<Vec<_>>().join("\n").as_bytes()).unwrap()
+    };
+    let good = hollow(&at(1.0, 2.0), &at(4.0, 3.0));
+    assert_eq!(good.bodies.len(), 1, "{:?}", good.warnings);
+    let volume = heartwood::mass::volume(&good.bodies[0]);
+    assert!((volume - (1000.0 - 8.0 - 27.0)).abs() < 1e-9, "{volume}");
+    for (a, b) in [
+        // Beside it, larger than it, and as the second one.
+        (at(20.0, 1.0), at(4.0, 3.0)),
+        (at(20.0, 30.0), at(4.0, 3.0)),
+        (at(4.0, 3.0), at(20.0, 1.0)),
+    ] {
+        let import = hollow(&a, &b);
+        assert!(import.bodies.is_empty());
+        let text = format!("{:?}", import.warnings);
+        assert!(text.contains("a hollow of this solid lies outside of it"), "{text}");
+    }
+}
+
 /// An edge between two vertices in the same place, as some systems leave behind.
 #[test]
 fn an_edge_without_length_is_left_out() {

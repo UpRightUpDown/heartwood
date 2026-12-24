@@ -11,7 +11,7 @@ use crate::error::{ErrorKind, StepError};
 use crate::geometry::{CurveIn, Geometry, SurfaceIn, cone_side};
 use crate::nurbs::{ROUNDING, corners, plane_of, tidy};
 use crate::part21::{Entity, Result};
-use crate::shells::faces_outward;
+use crate::shells::{faces_outward, has_material};
 use crate::trail::params;
 use heartwood::Body;
 use heartwood::geom::nurbs::{NurbsCurve, NurbsError, NurbsSurface};
@@ -990,6 +990,14 @@ impl Solid<'_, '_, '_> {
             let m = "a shell was inside out and has been turned over";
             self.notes.push(self.error(e, ErrorKind::Topology, m));
             body = self.body(&self.faces);
+        }
+        if closed && self.faces.iter().any(|f| f.hollow) {
+            let hollow = |s: &Vec<FaceId>| self.faces[s[0].0 as usize].hollow;
+            let mut hollows = body.shells().into_iter().filter(hollow);
+            if hollows.any(|s| has_material(&body, &s) == Some(false)) {
+                let m = "a hollow of this solid lies outside of it";
+                return Err(self.error(e, ErrorKind::Topology, m));
+            }
         }
         self.judge(e, &body, doubt)?;
         Ok(body)
