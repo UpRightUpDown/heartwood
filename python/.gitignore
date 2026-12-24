@@ -1,0 +1,6 @@
+*.egg-info/
+build/
+# A library that was copied next to the package.
+heartwood/*.dll
+heartwood/*.so
+heartwood/*.dylib

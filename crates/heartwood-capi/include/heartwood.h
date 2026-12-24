@@ -163,10 +163,12 @@ HW_API HwStatus hw_prism(const HwFrame *frame, const HwVec2 *corners, size_t cou
 
 /* ----------------------------------------------------------------- booleans */
 
-/* The result can have several separate lumps, or none. Faces of the first body
- * that the cut does not touch keep their numbers in hw_subtract and
- * hw_subtract_all. In the other operations this holds for the body with more
- * faces, or the first one when both have the same number. */
+/* The result can have several separate lumps, or none.
+ *
+ * Faces that a cut does not touch keep their numbers in hw_subtract and
+ * hw_subtract_all. In a union this holds for the body with more faces, or the
+ * first one when both have the same number. An intersection numbers all its faces
+ * anew. To follow faces through any operation, use hw_tag_faces. */
 #define HW_UNION 0
 #define HW_SUBTRACT 1
 #define HW_INTERSECT 2
@@ -345,9 +347,9 @@ HW_API HwStatus hw_audit_boolean(const HwBody *a, const HwBody *b, const HwBody 
 
 /* ----------------------------------------------------------------- topology */
 
-/* Faces, edges and vertices have numbers that are not reused within a body and
- * its descendants. A face that an operation does not touch keeps its number; see
- * the notes at the booleans. Transforms give new numbers where some are missing. */
+/* Faces, edges and vertices have numbers, which can have gaps. The notes at the
+ * booleans say which of them stay the same in a result. Other operations give new
+ * numbers, and so do transforms when there are gaps. */
 typedef struct HwCounts { uint32_t faces, edges, vertices; } HwCounts;
 HW_API HwStatus hw_counts(const HwBody *body, HwCounts *out);
 HW_API HwStatus hw_faces(const HwBody *body, uint32_t *ids, size_t capacity, size_t *count);
