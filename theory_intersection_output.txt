@@ -1,0 +1,340 @@
+===== r1
+  1  [1111] two ovals: cyl+cyl                     2      0 | 12/12 | 12x 2/0 (0+2) lost 0% off 1e-14
+  1  [1111] two ovals: cyl+cone                    2      0 | 12/12 | 12x 2/0 (0+2) lost 0% off 1e-14
+  1  [1111] two ovals: ball+cyl                    2      0 | 12/12 | 12x 2/0 (0+2) lost 0% off 7e-16
+  1  [1111] two ovals: cone+cone                   2      0 | 12/12 | 12x 2/0 (0+2) lost 0% off 1e-14
+  2  [1111] none: cyl+cyl                          0      0 | 12/12 | 12x 0/0 (0+0) lost 0% off 0e0
+  3  [1111] one oval: cyl+cyl                      1      0 | 12/12 | 12x 1/0 (0+1) lost 0% off 1e-14
+  3  [1111] one oval: ball+cyl                     1      0 | 12/12 | 12x 1/0 (0+1) lost 0% off 7e-16
+  3  [1111] one oval: cone+cone                    1      0 | 12/12 | 12x 1/0 (0+1) lost 0% off 1e-14
+  5  [211] node: cyl+cyl                           1      1 | 12/12 | 12x 1/1 (2+0) lost 0% off 3e-13
+  5  [211] node: ball+cyl                          1      1 | 12/12 | 12x 1/1 (2+0) lost 0% off 3e-13
+X 5  [211] node at apex: ball+cone                 1      1 |  6/12 | 12x 1/1 (1+0) lost 0% off 5e-3 at 2e-2 from a node
+X 5  [211] node at apex: cyl+cone                  1      1 |  5/12 | 12x 1/1 (1+0) lost 1% off 2e-2 at 1e-1 from a node
+X 6  [211] oval + point: ball+cone                 1      1 |  0/12 | 12x PANIC lost 0% off 0e0
+  6  [211] oval + point: cyl+cone                  1      1 | 12/12 | 12x 1/1 (0+1) lost 0% off 1e-14
+  7  [211] outside touch: ball+cyl                 0      0 | 12/12 | 12x 0/0 (0+0) lost 0% off 0e0
+  7  [211] outside touch: cyl+cyl                  0      0 | 12/12 | 12x 0/0 (0+0) lost 0% off 0e0
+X 9  [22] line + cubic: cyl+cone 90                1      1 |  2/12 | 3x 1/1 (1+0) lost 39% off 1e-14; 2x 1/1 (3+0) lost 39% off 2e0 at 5e0 from a node; 1x 1/1 (46+1) lost 35% off 3e-7 at 3e-7 from a node; 1x 2/1 (35+0) lost 12% off 2e-8; 1x 2/1 (192+1) lost 1% off 2e-3 at 4e-3 from a node; 1x 2/1 (3+0) lost 34% off 2e-9; 1x 1/1 (4+0) lost 35% off 3e0 at 4e0 from a node; 1x 1/1 (81+0) lost 0% off 1e-7; 1x 1/1 (38+0) lost 0% off 7e-8
+X 9  [22] line + cubic: cyl+cone 130               1      1 |  1/12 | 2x 1/1 (8+0) lost 35% off 4e-7 at 5e-7 from a node; 1x 1/1 (142+0) lost 29% off 2e-7 at 1e-6 from a node; 1x 1/1 (68+0) lost 0% off 9e-6 at 6e-5 from a node; 1x 2/1 (290+1) lost 2% off 2e-2 at 1e-1 from a node; 1x 1/1 (13+0) lost 0% off 4e-7 at 3e-6 from a node; 1x 2/1 (4+0) lost 11% off 6e-9; 1x 1/1 (3+0) lost 23% off 3e0 at 4e0 from a node; 1x 1/1 (71+0) lost 0% off 1e-3 at 8e-3 from a node; 1x 1/1 (22+0) lost 0% off 2e-11; 1x 1/1 (34+0) lost 0% off 4e-2 at 4e-2 from a node; 1x 1/1 (116+1) lost 0% off 6e-7 at 4e-6 from a node
+X 9  [22] line + cubic: cyl+cone 50                1      1 |  1/12 | 2x 1/1 (16+0) lost 44% off 1e-8; 2x 1/1 (3+0) lost 34% off 3e0 at 4e0 from a node; 2x 1/1 (1+0) lost 44% off 1e-14; 1x 1/1 (12+0) lost 39% off 7e-2 at 4e-1 from a node; 1x 2/1 (3+0) lost 13% off 9e-15; 1x 1/1 (4+0) lost 40% off 3e-2 at 2e-1 from a node; 1x 1/1 (26+1) lost 44% off 3e-8; 1x 2/1 (380+0) lost 1% off 6e-3 at 4e-2 from a node; 1x 1/1 (2+0) lost 40% off 9e-8
+X 9  [22] line + cubic: cone+cone up               1      1 |  0/12 | 5x 1/1 (1+0) lost 42% off 7e-3 at 3e-2 from a node; 3x 1/1 (2+0) lost 36% off 9e-2 at 3e-1 from a node; 1x 1/1 (13+0) lost 42% off 3e-7 at 3e-7 from a node; 1x 1/1 (5+0) lost 42% off 4e-5 at 1e-4 from a node; 1x 1/1 (80+0) lost 16% off 6e-4 at 2e-3 from a node; 1x 1/1 (3+0) lost 41% off 4e-4 at 1e-3 from a node
+X 9  [22] line + cubic: cone+cone facing           1      2 |  3/12 | 3x 1/2 (2+0) lost 7% off 5e-1 at 1e0 from a node; 1x 1/2 (273+0) lost 23% off 1e-3 at 2e-3 from a node; 1x 1/2 (790+0) lost 0% off 3e-1 at 1e0 from a node; 1x 1/2 (32+0) lost 0% off 5e-8; 1x 1/2 (56+0) lost 1% off 4e-2 at 1e-1 from a node; 1x 1/2 (4+0) lost 0% off 2e-8; 1x 1/2 (3+0) lost 0% off 4e-1 at 1e0 from a node; 1x 1/2 (158+0) lost 5% off 2e-1 at 8e-1 from a node; 1x 1/2 (162+0) lost 0% off 2e-5 at 7e-5 from a node; 1x 1/2 (262+2) lost 0% off 5e-1 at 1e0 from a node
+X 11 [31] cusp: ball+cone                          1      1 |  0/12 | 12x 1/1 (1+0) lost 0% off 7e-6 at 4e-3 from a node
+  11 [31] cusp: cyl+cone                           1      1 | 12/12 | 12x 1/1 (0+1) lost 0% off 1e-14
+  13 [(11)11] two conics, 2 nodes: cyl+cyl         1      2 | 12/12 | 12x 1/2 (0+2) lost 0% off 2e-15
+  13 [(11)11] two conics, 2 nodes: cyl+cone        1      2 | 12/12 | 12x 1/2 (4+0) lost 0% off 3e-12
+  13 [(11)11] two conics, 2 nodes: cone+cone       1      2 | 12/12 | 12x 1/2 (5+0) lost 0% off 2e-12
+  14 [(11)11] two conics, one a nappe: cyl+cone     1      0 | 12/12 | 12x 1/0 (0+1) lost 0% off 1e-14
+  14 [(11)11] two circles: ball+cyl                2      0 | 12/12 | 12x 2/0 (0+2) lost 0% off 7e-16
+  13 [(11)11] conic at infinity: cone+cone         1      0 | 12/12 | 12x 1/0 (1+0) lost 0% off 1e-14
+  14 [(11)11] conic at infinity: cone+cone         1      0 | 12/12 | 12x 1/0 (0+1) lost 0% off 1e-14
+  16 [(11)11] none: ball in cyl                    0      0 | 12/12 | 12x 0/0 (0+0) lost 0% off 0e0
+  17 [(11)11] one circle: ball+ball                1      0 | 12/12 | 12x 1/0 (0+1) lost 0% off 1e-15
+  19 [(111)1] touch along circle: ball+cyl         0      0 | 12/12 | 12x 0/0 (0+0) lost 0% off 0e0
+  20 [(111)1] none: concentric balls               0      0 | 12/12 | 12x 0/0 (0+0) lost 0% off 0e0
+  24 [2(11)] circle + point: ball+cone             1      1 | 12/12 | 12x 1/1 (0+1) lost 0% off 9e-16
+  25 [2(11)] outside touch: ball+ball              0      0 | 12/12 | 12x 0/0 (0+0) lost 0% off 0e0
+  torus+plane touch outside                        0      0 | 12/12 | 12x 0/0 (0+0) lost 0% off 0e0
+  torus+plane one oval                             1      0 | 12/12 | 12x 1/0 (0+1) lost 0% off 1e-14
+  torus+plane figure eight, side by side           1      1 | 12/12 | 12x 1/1 (2+0) lost 0% off 1e-14
+  torus+plane two side by side                     2      0 | 12/12 | 12x 2/0 (0+2) lost 0% off 1e-14
+  torus+plane figure eight, nested                 1      1 | 12/12 | 12x 1/1 (2+0) lost 0% off 1e-14
+  torus+plane two nested                           2      0 | 12/12 | 12x 2/0 (0+2) lost 0% off 1e-14
+  torus+plane Villarceau                           1      2 | 12/12 | 12x 1/2 (4+0) lost 0% off 1e-14
+  torus+plane touch along circle                   0      0 | 12/12 | 12x 0/0 (0+0) lost 0% off 0e0
+  torus+plane two circles through axis             2      0 | 12/12 | 12x 2/0 (0+2) lost 0% off 1e-15
+  torus+plane two circles across axis              2      0 | 12/12 | 12x 2/0 (0+2) lost 0% off 2e-15
+  torus+ball inscribed                             0      0 | 12/12 | 12x 0/0 (0+0) lost 0% off 0e0
+  torus+ball node                                  1      1 | 12/12 | 12x 1/1 (2+0) lost 0% off 8e-13
+  torus+ball coaxial                               2      0 | 12/12 | 12x 2/0 (0+2) lost 0% off 1e-15
+===== r2
+X [1{3}] conic + double line: cyl+cone in          1      1 |  6/12 | 3x 1/1 (1+0) lost 0% off 6e-12; 2x 1/1 (2+0) lost 0% off 2e0 at 4e0 from a node; 1x 1/1 (5+1) lost 0% off 1e-14; 1x 1/1 (137+0) lost 0% off 2e-2 at 4e-1 from a node; 1x 2/1 (225+0) lost 0% off 4e-2 at 5e-2 from a node; 1x 2/1 (4+0) lost 0% off 1e-7; 1x 1/1 (14+0) lost 0% off 5e-2 at 6e-2 from a node; 1x 1/1 (4+0) lost 0% off 3e-7 at 8e-2 from a node; 1x 1/1 (3+0) lost 0% off 2e-13
+X [1{3}] double line only: cyl+cone out            0      1 |  2/12 | 2x 0/1 (0+0) lost 0% off 0e0; 1x 1/1 (8+0) lost 0% off 2e-2 at 3e-2 from a node; 1x 1/1 (64+0) lost 0% off 5e-2 at 6e-2 from a node; 1x 1/1 (115+0) lost 0% off 6e-2 at 1e0 from a node; 1x 1/1 (155+0) lost 0% off 3e-2 at 3e-2 from a node; 1x 1/1 (192+0) lost 0% off 7e-2 at 7e-2 from a node; 1x 1/1 (37+0) lost 0% off 2e-2 at 3e-2 from a node; 1x 1/1 (129+0) lost 0% off 4e-2 at 4e-2 from a node; 1x 1/1 (68+1) lost 0% off 4e-2 at 4e-2 from a node; 1x 1/1 (2+0) lost 0% off 9e-8; 1x 1/1 (24+0) lost 0% off 3e-2 at 3e-2 from a node
+X [1{3}] conic + double line: cone+cone            1      1 |  6/12 | 9x 1/1 (1+0) lost 0% off 6e-5 at 2e0 from a node; 2x 1/1 (2+0) lost 0% off 1e-6 at 2e-1 from a node; 1x 2/1 (14+0) lost 0% off 2e-2 at 2e-2 from a node
+X [1{3}] conic + double line: cone facing          1      2 |  4/12 | 2x 1/2 (2+0) lost 0% off 9e-8; 2x 1/2 (1+0) lost 0% off 8e-7 at 3e-1 from a node; 1x 2/2 (2+0) lost 0% off 3e-7 at 4e-1 from a node; 1x 1/2 (0+1) lost 0% off 1e-14; 1x 1/2 (19+0) lost 0% off 2e-2 at 1e0 from a node; 1x 1/2 (156+0) lost 0% off 2e-2 at 1e0 from a node; 1x 1/2 (145+0) lost 0% off 2e-2 at 1e0 from a node; 1x 1/2 (6+0) lost 0% off 1e-3 at 1e0 from a node; 1x 1/2 (18+0) lost 0% off 7e-2 at 8e-2 from a node; 1x 1/2 (12+0) lost 0% off 2e-2 at 1e0 from a node
+X same apex, 2 rulings, equal angles               1      1 |  0/12 | 12x 0/1 (0+0) lost 100% off 0e0
+X same apex, 2 rulings, other angles               1      1 |  0/12 | 12x 0/1 (0+0) lost 100% off 0e0
+  same apex, one inside the other                  0      1 | 12/12 | 12x 0/1 (0+0) lost 0% off 0e0
+  ball touches apex from outside                   0      1 | 12/12 | 12x 0/1 (0+0) lost 0% off 0e0
+  plane through apex, no more                      0      1 | 12/12 | 12x 0/1 (0+0) lost 0% off 0e0
+  parallel cylinders, 2 lines                      2      0 | 12/12 | 12x 2/0 (2+0) lost 0% off 1e-15
+  parallel cylinders, touch                        0      0 | 12/12 | 12x 0/0 (0+0) lost 0% off 0e0
+  plane+cyl ellipse                                1      0 | 12/12 | 12x 1/0 (0+1) lost 0% off 1e-15
+  plane+cyl 2 lines                                2      0 | 12/12 | 12x 2/0 (2+0) lost 0% off 1e-15
+  plane+cone parabola                              1      0 | 12/12 | 12x 1/0 (1+0) lost 0% off 2e-15
+  plane+cone hyperbola                             1      0 | 12/12 | 12x 1/0 (1+0) lost 0% off 4e-15
+  plane+cone 2 rulings                             1      1 | 12/12 | 12x 1/1 (2+0) lost 0% off 1e-15
+  plane+cone touch along ruling                    0      1 | 12/12 | 12x 0/1 (0+0) lost 0% off 0e0
+  torus+cyl through the tube                       2      0 | 12/12 | 12x 2/0 (0+2) lost 0% off 1e-14
+  torus+cyl pipe elbow                             1      2 | 12/12 | 12x 1/2 (2+0) lost 0% off 1e-14
+X torus+cyl tacnode                                1      1 |  0/12 | 12x Unknown lost 0% off 0e0
+X torus+cyl cusp                                   1      1 |  0/12 | 12x Unknown lost 0% off 0e0
+X torus+cyl cusp, steeper                          1      1 |  0/12 | 12x Unknown lost 0% off 0e0
+  torus+cyl two nodes                              1      2 | 12/12 | 12x 1/2 (4+0) lost 0% off 4e-13
+  torus+cyl across                                 4      0 | 12/12 | 12x 4/0 (0+4) lost 0% off 1e-14
+  torus+cyl touch inside the hole                  0      0 | 12/12 | 12x 0/0 (0+0) lost 0% off 0e0
+  torus+cone general                               2      0 | 12/12 | 12x 2/0 (0+2) lost 0% off 1e-14
+  torus+cone coaxial                               2      0 | 12/12 | 12x 2/0 (0+2) lost 0% off 2e-15
+X torus+cone apex on torus                         3      1 |  0/12 | 12x Unknown lost 0% off 0e0
+  torus+torus linked, apart                        0      0 | 12/12 | 12x 0/0 (0+0) lost 0% off 0e0
+  torus+torus parallel axes                        2      4 | 12/12 | 12x 2/4 (8+0) lost 0% off 7e-13
+  torus+torus S bend                               1      2 | 12/12 | 12x 1/2 (2+0) lost 0% off 1e-14
+  torus+torus elbow, smaller bend                  1      2 | 12/12 | 12x 1/2 (2+0) lost 0% off 1e-14
+  torus+torus out of plane bend                    1      2 | 12/12 | 12x 1/2 (2+0) lost 0% off 2e-12
+===== n1
+5  [211] node: cyl+cyl                           50 |    0    0    0    0  
+5  [211] node: ball+cyl                          50 |    0    0    0    0  
+5  [211] node at apex: ball+cone                 50 |    0    0    0    9  moved 8.4e-9 lost 0.0% off 2e0 (3e0 from a node)
+5  [211] node at apex: cyl+cone                  50 |    0    0    2   12  moved 2.6e-9 lost 1.4% off 2e-2 (1e-1 from a node) / moved 3.1e-8 lost 0.0% off 2e-3 (1e-2 from a node)
+6  [211] oval + point: ball+cone                 50 |    1    0    0    0  moved 1.2e-9 lost 0.0% off 0e0 (0e0 from a node)
+6  [211] oval + point: cyl+cone                  50 |    0    0    0    0  
+7  [211] outside touch: ball+cyl                 50 |    0    0    0    0  
+7  [211] outside touch: cyl+cyl                  50 |    0    0    0    0  
+all                                             400 |    1    0    2   21
+11 [31] cusp: ball+cone                          50 |    0    0    0   14  moved 2.6e-9 lost 0.0% off 2e0 (3e0 from a node)
+11 [31] cusp: cyl+cone                           50 |    0    0    0    5  moved 3.1e-8 lost 0.0% off 3e-3 (7e-2 from a node)
+all                                             100 |    0    0    0   19
+13 [(11)11] two conics, 2 nodes: cyl+cyl         50 |    0    0    0    0  
+13 [(11)11] two conics, 2 nodes: cyl+cone        50 |    0    0    0    0  
+13 [(11)11] two conics, 2 nodes: cone+cone       50 |    0    0    0    0  
+14 [(11)11] two conics, one a nappe: cyl+cone    50 |    0    0    0    0  
+14 [(11)11] two circles: ball+cyl                50 |    0    0    0    0  
+13 [(11)11] conic at infinity: cone+cone         50 |    0    0    0    0  
+14 [(11)11] conic at infinity: cone+cone         50 |    0    0    0    0  
+16 [(11)11] none: ball in cyl                    50 |    0    0    0    0  
+17 [(11)11] one circle: ball+ball                50 |    0    0    0    0  
+all                                             450 |    0    0    0    0
+torus+plane touch outside                        50 |    0    0    0    0  
+torus+plane one oval                             50 |    0    0    0    0  
+torus+plane figure eight, side by side           50 |    0    0    0    0  
+torus+plane two side by side                     50 |    0    0    0    0  
+torus+plane figure eight, nested                 50 |    0    0    1    1  moved 1.6e-8 lost 0.2% off 3e-3 (2e-1 from a node) / moved 1.6e-8 lost 0.2% off 3e-3 (2e-1 from a node)
+torus+plane two nested                           50 |    0    0    0    0  
+torus+plane Villarceau                           50 |    0    0    0    3  moved 3.1e-8 lost 0.0% off 6e-5 (9e-3 from a node)
+torus+plane touch along circle                   50 |    0    0    0    3  moved 2.6e-9 lost 0.0% off 4e-7 (inf from a node)
+torus+plane two circles through axis             50 |    0    0    0    0  
+torus+plane two circles across axis              50 |    0    0   10    4  moved 3.1e-8 lost 100.0% off 0e0 (0e0 from a node) / moved 2.6e-9 lost 0.0% off 6e-7 (inf from a node)
+all                                             500 |    0    0   11   11
+===== n2
+1  [1111] two ovals: cyl+cyl                     40 |    0    0    0    0  
+1  [1111] two ovals: cyl+cone                    40 |    0    0    0    0  
+1  [1111] two ovals: ball+cyl                    40 |    0    0    0    0  
+1  [1111] two ovals: cone+cone                   40 |    0    0    0    0  
+2  [1111] none: cyl+cyl                          40 |    0    0    0    0  
+3  [1111] one oval: cyl+cyl                      40 |    0    0    0    0  
+3  [1111] one oval: ball+cyl                     40 |    0    0    0    0  
+3  [1111] one oval: cone+cone                    40 |    0    0    0    0  
+all                                             320 |    0    0    0    0
+same apex, 2 rulings, equal angles               40 |    0    0   10    0  moved 3.1e-8 lost 100.0% off 0e0 (0e0 from a node)
+same apex, 2 rulings, other angles               40 |    0    0   11    0  moved 3.1e-8 lost 100.0% off 0e0 (0e0 from a node)
+same apex, one inside the other                  40 |    0    0    0    0  
+all                                             120 |    0    0   21    0
+torus+cyl through the tube                       40 |    0    0    0    0  
+torus+cyl pipe elbow                             40 |    0    1    0    3  moved 2.6e-9 lost 0.0% off 0e0 (0e0 from a node) / moved 3.1e-8 lost 0.0% off 2e-5 (8e-2 from a node)
+torus+cyl tacnode                                40 |    0    2    0    0  moved 2.9e-8 lost 0.0% off 0e0 (0e0 from a node)
+torus+cyl cusp                                   40 |    0    8    0    0  moved 2.6e-9 lost 0.0% off 0e0 (0e0 from a node)
+torus+cyl cusp, steeper                          40 |    0    6    0    0  moved 2.6e-9 lost 0.0% off 0e0 (0e0 from a node)
+torus+cyl two nodes                              40 |    0    0    0    0  
+torus+cyl across                                 40 |    0    0    0    0  
+torus+cyl touch inside the hole                  40 |    0    0    0    0  
+torus+cone general                               40 |    0    0    0    0  
+torus+cone coaxial                               40 |    0    0    0    0  
+torus+cone apex on torus                         40 |    0   16    0    4  moved 3.1e-8 lost 0.0% off 0e0 (0e0 from a node) / moved 6.4e-6 lost 0.0% off 4e-7 (inf from a node)
+all                                             440 |    0   33    0    7
+torus+torus linked, apart                        40 |    0    0    0    0  
+torus+torus parallel axes                        40 |    0    0    0    0  
+torus+torus S bend                               40 |    0    3    0    2  moved 2.6e-9 lost 0.0% off 0e0 (0e0 from a node) / moved 3.1e-8 lost 0.0% off 2e-6 (1e0 from a node)
+torus+torus elbow, smaller bend                  40 |    0    0    0    2  moved 8.4e-9 lost 0.0% off 9e-6 (1e-1 from a node)
+torus+torus out of plane bend                    40 |    0    2    0    5  moved 2.6e-9 lost 0.0% off 0e0 (0e0 from a node) / moved 2.9e-8 lost 0.0% off 2e-6 (3e-2 from a node)
+all                                             200 |    0    5    0    9
+moved by up to 1e-7
+9  [22] line + cubic: cyl+cone 90                12 |    0    0    3    2  moved 2.7e-9 lost 38.9% off 2e-8 (3e-8 from a node) / moved 1.3e-9 lost 0.0% off 6e-5 (8e-5 from a node)
+9  [22] line + cubic: cyl+cone 130               12 |    0    0    4    6  moved 3.3e-8 lost 30.7% off 2e-8 (0e0 from a node) / moved 2.7e-9 lost 0.0% off 2e-4 (1e-3 from a node)
+9  [22] line + cubic: cyl+cone 50                12 |    0    0    6    5  moved 2.7e-9 lost 43.6% off 1e-9 (0e0 from a node) / moved 3.3e-8 lost 0.0% off 4e-6 (3e-5 from a node)
+9  [22] line + cubic: cone+cone up               12 |    0    0    1    3  moved 2.7e-9 lost 42.5% off 2e-7 (5e-7 from a node) / moved 2.7e-9 lost 42.5% off 2e-7 (5e-7 from a node)
+9  [22] line + cubic: cone+cone facing           12 |    0    0    4   10  moved 3.3e-8 lost 9.0% off 3e0 (3e0 from a node) / moved 2.7e-9 lost 0.0% off 1e-2 (3e-2 from a node)
+all                                              60 |    0    0   18   26
+[1{3}] conic + double line: cyl+cone in          12 |    0    0    0    5  moved 3.3e-8 lost 0.0% off 1e-6 (3e-1 from a node)
+[1{3}] double line only: cyl+cone out            12 |    0    0    0    0  
+[1{3}] conic + double line: cone+cone            12 |    0    0    0    2  moved 3.3e-8 lost 0.0% off 4e-7 (1e0 from a node)
+[1{3}] conic + double line: cone facing          12 |    0    0    0    7  moved 3.3e-8 lost 0.0% off 3e-3 (4e-3 from a node)
+all                                              48 |    0    0    0   14
+moved by up to 1e-5
+9  [22] line + cubic: cyl+cone 90                12 |    0    0    4    0  moved 7.2e-9 lost 38.9% off 4e-9 (0e0 from a node)
+9  [22] line + cubic: cyl+cone 130               12 |    0    0    2    3  moved 5.0e-8 lost 30.7% off 3e0 (5e0 from a node) / moved 1.6e-9 lost 0.0% off 4e-5 (3e-4 from a node)
+9  [22] line + cubic: cyl+cone 50                12 |    0    0    3    3  moved 7.2e-9 lost 43.6% off 9e-8 (6e-7 from a node) / moved 1.7e-9 lost 0.0% off 1e-4 (9e-4 from a node)
+9  [22] line + cubic: cone+cone up               12 |    0    0    0    2  moved 7.2e-9 lost 0.0% off 3e-5 (1e-4 from a node)
+9  [22] line + cubic: cone+cone facing           12 |    0    0    5    8  moved 1.7e-9 lost 9.0% off 5e-1 (1e0 from a node) / moved 7.2e-9 lost 0.0% off 3e0 (4e0 from a node)
+all                                              60 |    0    0   14   16
+[1{3}] conic + double line: cyl+cone in          12 |    0    0    0    4  moved 1.2e-7 lost 0.0% off 2e-6 (1e0 from a node)
+[1{3}] double line only: cyl+cone out            12 |    0    0    0    0  
+[1{3}] conic + double line: cone+cone            12 |    0    0    0    5  moved 1.1e-6 lost 0.0% off 4e-7 (8e-1 from a node)
+[1{3}] conic + double line: cone facing          12 |    0    0    0    9  moved 1.1e-6 lost 0.0% off 1e-3 (3e0 from a node)
+all                                              48 |    0    0    0   18
+moved by up to 1e-3
+9  [22] line + cubic: cyl+cone 90                12 |    0    0    3    0  moved 1.9e-8 lost 38.9% off 1e-8 (0e0 from a node)
+9  [22] line + cubic: cyl+cone 130               12 |    0    0    2    4  moved 1.8e-8 lost 6.7% off 1e0 (6e0 from a node) / moved 1.9e-8 lost 0.0% off 2e-3 (2e-3 from a node)
+9  [22] line + cubic: cyl+cone 50                12 |    0    0    1    2  moved 1.9e-8 lost 43.6% off 1e-8 (0e0 from a node) / moved 1.8e-8 lost 0.0% off 4e-7 (2e-6 from a node)
+9  [22] line + cubic: cone+cone up               12 |    0    0    0    2  moved 1.9e-8 lost 0.0% off 1e-5 (4e-5 from a node)
+9  [22] line + cubic: cone+cone facing           12 |    0    0    1    8  moved 1.2e-5 lost 3.0% off 8e-2 (inf from a node) / moved 1.9e-8 lost 0.0% off 3e0 (4e0 from a node)
+all                                              60 |    0    0    7   16
+[1{3}] conic + double line: cyl+cone in          12 |    0    0    1    4  moved 3.4e-5 lost 13.8% off 1e-4 (inf from a node) / moved 1.9e-8 lost 0.0% off 2e-4 (3e-4 from a node)
+[1{3}] double line only: cyl+cone out            12 |    0    0    0    1  moved 6.2e-9 lost 0.0% off 2e-6 (5e-1 from a node)
+[1{3}] conic + double line: cone+cone            12 |    0    0    0    4  moved 1.9e-8 lost 0.0% off 6e-5 (7e-5 from a node)
+[1{3}] conic + double line: cone facing          12 |    0    0    1    6  moved 8.2e-6 lost 4.7% off 6e-5 (inf from a node) / moved 1.9e-8 lost 0.0% off 2e-7 (3e-1 from a node)
+all                                              48 |    0    0    2   15
+moved by up to 1e-1
+9  [22] line + cubic: cyl+cone 90                12 |    0    0    1    1  moved 5.2e-8 lost 38.9% off 3e-8 (0e0 from a node) / moved 3.0e-9 lost 0.0% off 2e-5 (2e-5 from a node)
+9  [22] line + cubic: cyl+cone 130               12 |    0    0    1    4  moved 4.7e-8 lost 6.7% off 1e0 (6e0 from a node) / moved 5.2e-8 lost 0.0% off 2e-6 (1e-5 from a node)
+9  [22] line + cubic: cyl+cone 50                12 |    0    0    3    0  moved 5.2e-8 lost 43.6% off 3e-8 (0e0 from a node)
+9  [22] line + cubic: cone+cone up               12 |    0    0    0    1  moved 5.2e-8 lost 0.0% off 3e-6 (4e-6 from a node)
+9  [22] line + cubic: cone+cone facing           12 |    0    0    2    6  moved 3.0e-9 lost 9.0% off 5e-1 (1e0 from a node) / moved 5.2e-8 lost 0.0% off 3e0 (4e0 from a node)
+all                                              60 |    0    0    7   12
+[1{3}] conic + double line: cyl+cone in          12 |    0    0    1    1  moved 1.4e-5 lost 1.2% off 1e-14 (inf from a node) / moved 1.1e-8 lost 0.0% off 4e-6 (4e-1 from a node)
+[1{3}] double line only: cyl+cone out            12 |    0    0    0    1  moved 1.1e-8 lost 0.0% off 5e-6 (6e-6 from a node)
+[1{3}] conic + double line: cone+cone            12 |    0    0    0    3  moved 5.2e-8 lost 0.0% off 5e-6 (5e-6 from a node)
+[1{3}] conic + double line: cone facing          12 |    0    0    0    4  moved 5.2e-8 lost 0.0% off 4e-7 (3e-1 from a node)
+all                                              48 |    0    0    1    9
+===== jump
+   major  minor    depth     width | curves nodes  jumps  longest jump  off
+      10      1     1e-6    2.8e-3 |      1    99      0         0.0e0     1e-14
+      10      1     1e-5    8.9e-3 |      1   105      0         0.0e0     1e-14
+      10      1     1e-4    2.8e-2 |      1    97      0         0.0e0     1e-14
+      10      1     1e-3    8.9e-2 |      1    89      0         0.0e0     1e-14
+      10      1     1e-2    2.8e-1 |      1    89      0         0.0e0     1e-14
+     100      5     1e-6    6.3e-3 |      1   109      0         0.0e0     5e-14
+     100      5     1e-5    2.0e-2 |      1   117      0         0.0e0     5e-14
+     100      5     1e-4    6.3e-2 |      1   105      0         0.0e0     5e-14
+     100      5     1e-3    2.0e-1 |      1    99      0         0.0e0     5e-14
+     100      5     1e-2    6.3e-1 |      1    95      0         0.0e0     5e-14
+    1000     10     1e-6    8.9e-3 |      1   277      0         0.0e0      1e-6
+    1000     10     1e-5    2.8e-2 |      1   280      0         0.0e0      9e-6
+    1000     10     1e-4    8.9e-2 |      1   119      0         0.0e0     4e-13
+    1000     10     1e-3    2.8e-1 |      1   109      0         0.0e0     4e-13
+    1000     10     1e-2    8.9e-1 |      1   105      0         0.0e0     4e-13
+    1000      1     1e-6    2.8e-3 |      1   159      0         0.0e0      1e-6
+    1000      1     1e-5    8.9e-3 |      1   103      0         0.0e0      1e-5
+    1000      1     1e-4    2.8e-2 |      1   117      0         0.0e0      9e-5
+    1000      1     1e-3    8.9e-2 |      1   119      0         0.0e0     4e-13
+    1000      1     1e-2    2.8e-1 |      1   109      0         0.0e0     4e-13
+   10000     10     1e-6    8.9e-3 |      1   349      0         0.0e0      1e-6
+   10000     10     1e-5    2.8e-2 |      1   336      0         0.0e0      1e-5
+   10000     10     1e-4    8.9e-2 |      1   311      0         0.0e0      1e-4
+   10000     10     1e-3    2.8e-1 |      1   133      0         0.0e0      9e-4
+   10000     10     1e-2    8.9e-1 |      1   119      0         0.0e0     4e-12
+  100000    100     1e-6    2.8e-2 |      1   475      0         0.0e0      1e-6
+  100000    100     1e-5    8.9e-2 |      1   541      0         0.0e0      1e-5
+  100000    100     1e-4    2.8e-1 |      1   463      0         0.0e0      1e-4
+  100000    100     1e-3    8.9e-1 |      1   519      0         0.0e0      1e-3
+  100000    100     1e-2     2.8e0 |      1   131      0         0.0e0      9e-3
+===== crescent
+half width of the crescent here 4.37e-03
+start 1.0 half widths out: off 2.2e-16, now +1.000 half widths out; converged
+start 1.2 half widths out: off 1.8e-13, now +1.000 half widths out; converged
+start 1.9 half widths out: off 2.8e-13, now +1.000 half widths out; converged
+start 2.1 half widths out: off 2.2e-16, now +1.000 half widths out; converged
+start 3.0 half widths out: off 9.1e-15, now +1.000 half widths out; converged
+start 6.0 half widths out: off 1.7e-14, now +1.000 half widths out; converged
+start 21.0 half widths out: off 2.2e-16, now +1.000 half widths out; 8 steps
+start +0.50 half widths out: off 7.8e-16, now +1.000; converged
+start +0.10 half widths out: off 9.5e-06, now +0.100; stopped at step 0: error would grow from 9.5e-06 to 2.3e-04
+start +0.01 half widths out: off 9.6e-06, now +0.010; stopped at step 0: error would grow from 9.6e-06 to 2.4e-02
+start +0.00 half widths out: off 4.8e-06, now +0.000; stopped at step 1: error would grow from 4.8e-06 to 4.8e-06
+start -0.10 half widths out: off 9.5e-06, now -0.100; stopped at step 0: error would grow from 9.5e-06 to 2.3e-04
+===== solids_01
+apex on a ball of radius 1
+cone tilted 0, half angle 30                 right 1.8311 | and 1.8326 | minus 2.3562 | or 11.7810 | laws: a-b and a&b miss a by -8.9e-16, a+b and a&b miss a and b by +3.6e-15
+cone tilted 10, half angle 30                right 1.7646 | and InternalError: a mistake inside Heartwood: index out of bounds: the len is 1 but the  | minus InternalError: a mistake inside Heartwood: index out of bounds: the len is 1 but the  | or InternalError: a mistake inside Heartwood: index out of bounds: the len is 1 but the 
+cone tilted 30, half angle 30                right 1.2725 | and InternalError: a mistake inside Heartwood: index out of bounds: the len is 1 but the  | minus InternalError: a mistake inside Heartwood: index out of bounds: the len is 1 but the  | or InternalError: a mistake inside Heartwood: index out of bounds: the len is 1 but the 
+cone tilted 60, half angle 30                right 0.3817 | and InternalError: a mistake inside Heartwood: index out of bounds: the len is 1 but the  | minus InternalError: a mistake inside Heartwood: index out of bounds: the len is 1 but the  | or InternalError: a mistake inside Heartwood: index out of bounds: the len is 1 but the 
+cone tilted 60, half angle 45                right 0.9694 | and 0.9739 | minus 3.2078 | or 31.5587 WRONG (right 31.4937+-0.0264) | laws: a-b and a&b miss a by -7.1e-03, a+b and a&b miss a and b by +6.9e-02
+cone tilted 80, half angle 30                right 0.0785 | and 0.4440 WRONG (right 0.0785+-0.0075) [audit: the boundary has a gap: its normals add up to (-0.] | minus 4.0747 WRONG (right 4.1103+-0.0075) [audit: the boundary has a gap: its normals add up to (0.0] | or 9.3442 WRONG (right 13.5351+-0.0075) [audit: the boundary has a gap: its normals add up to (0.0] | laws: a-b and a&b miss a by +3.3e-01, a+b and a&b miss a and b by -3.8e+00
+apex on the wall of a cylinder of radius 1
+cone tilted 0, half angle 30                 right 2.2628 | and 2.2672 | minus 16.5823 | or 26.0071 | laws: a-b and a&b miss a by +3.6e-15, a+b and a&b miss a and b by +3.6e-15
+cone tilted 10, half angle 30                right 2.3820 | and 2.3594 | minus 16.4902 | or 25.9150 | laws: a-b and a&b miss a by +0.0e+00, a+b and a&b miss a and b by -1.8e-15
+cone tilted 60, half angle 30                right 4.4512 | and 4.4453 | minus 14.4043 | or 23.8290 | laws: a-b and a&b miss a by +6.2e-05, a+b and a&b miss a and b by +6.6e-06
+cone tilted 70, half angle 45                right 6.7473 | and 6.7700 | minus 12.0688 | or 40.3203 | laws: a-b and a&b miss a by -1.1e-02, a+b and a&b miss a and b by -3.4e-02
+===== solids_23
+two cones with the same apex
+axes 40 apart, half angles 30 and 30         right 0.6096 | and BooleanError: contradictory evidence about face 1 of the first or second body | minus BooleanError: contradictory evidence about face 1 of the first or second body | or BooleanError: contradictory evidence about face 1 of the first or second body
+axes 30 apart, half angles 30 and 20         right 0.4788 | and BooleanError: contradictory evidence about face 1 of the first or second body | minus BooleanError: contradictory evidence about face 1 of the first or second body | or BooleanError: contradictory evidence about face 1 of the first or second body
+axes 10 apart, half angles 30 and 20         right 1.0933 | and 1.0878 | minus 1.7047 | or 2.8145 | laws: a-b and a&b miss a by +0.0e+00, a+b and a&b miss a and b by +0.0e+00
+axes 50 apart, half angles 25 and 25         right 0.0000 | and 0.0000 | minus 1.8216 | or 3.6433 | laws: a-b and a&b miss a by +0.0e+00, a+b and a&b miss a and b by -2.2e-16
+cylinder of radius 1 and cone with a common ruling (whole cone)
+half angle 25, direction 90                  right 1.7207 | and 2.4183 WRONG (right 1.7207+-0.0332) | minus 16.4312 WRONG (right 17.1288+-0.0332) | or 26.1941 WRONG (right 26.8917+-0.0332) | laws: a-b and a&b miss a by -7.1e-15, a+b and a&b miss a and b by +2.6e-12
+half angle 25, direction 130                 right 4.1873 | and BooleanError: could not work out where two surfaces meet | minus BooleanError: could not work out where two surfaces meet | or BooleanError: could not work out where two surfaces meet
+half angle 25, direction 50                  right 0.3389 | and 0.4895 WRONG (right 0.3389+-0.0147) | minus 18.4677 WRONG (right 18.5106+-0.0147) | or 27.9535 WRONG (right 28.2735+-0.0147) | laws: a-b and a&b miss a by +1.1e-01, a+b and a&b miss a and b by -1.7e-01
+half angle 25, direction 180                 right 6.9242 | and BooleanError: could not work out where two surfaces meet | minus BooleanError: could not work out where two surfaces meet | or BooleanError: could not work out where two surfaces meet
+half angle 25, direction 0                   right 0.0000 | and 0.0000 | minus 18.8496 | or 28.6124 | laws: a-b and a&b miss a by +0.0e+00, a+b and a&b miss a and b by -1.8e-15
+===== solids_456
+cylinder of radius 5 and a drafted post with one side in the wall (no apex in either)
+half angle 5, direction 90                   right 179.9600 | and BooleanError: contradictory evidence about face 2 of the first or second body | minus BooleanError: contradictory evidence about face 2 of the first or second body | or BooleanError: contradictory evidence about face 2 of the first or second body
+half angle 5, direction 130                  right 442.9000 | and BooleanError: contradictory evidence about face 2 of the first or second body | minus BooleanError: contradictory evidence about face 2 of the first or second body | or BooleanError: contradictory evidence about face 2 of the first or second body
+half angle 5, direction 180                  right 669.5467 | and BooleanError: could not work out where two surfaces meet | minus BooleanError: could not work out where two surfaces meet | or BooleanError: could not work out where two surfaces meet
+two cones with a common ruling, other apexes
+directions 180 and 80                        right 0.8439 | and BooleanError: could not work out where two surfaces meet | minus BooleanError: could not work out where two surfaces meet | or BooleanError: could not work out where two surfaces meet
+directions 180 and 180                       right 3.7269 | and 3.7456 | minus 10.8275 | or 14.5732 | laws: a-b and a&b miss a by +3.6e-15, a+b and a&b miss a and b by +8.9e-16
+directions 180 and 130                       right 2.6097 | and BooleanError: contradictory evidence about face 1 of the first or second body | minus BooleanError: contradictory evidence about face 1 of the first or second body | or BooleanError: contradictory evidence about face 1 of the first or second body
+===== ruling
+direction 90: ours {'a&b': 'contradictory evidence about face 0 of the first o', 'b&a': 'contradictory evidence about face 0 of the first o'}  OpenCASCADE 1.729218  slices 1.7296
+direction 130: ours {'a&b': 'contradictory evidence about face 0 of the first o', 'b&a': 'contradictory evidence about face 0 of the first o'}  OpenCASCADE 4.214994  slices 4.2149
+direction 50: ours {'a&b': 'contradictory evidence about face 0 of the first o', 'b&a': 'contradictory evidence about face 0 of the first o'}  OpenCASCADE 0.341512  slices 0.3414
+direction 180: ours {'a&b': 'could not work out where two surfaces meet', 'b&a': 'could not work out where two surfaces meet'}  OpenCASCADE 6.908356  slices 6.9084
+===== apex
+node at apex, ball                         right 8 of 8; lost at most 0%; farthest off 2.4e-15; (rulings, arcs) {(0, 2)}
+node at apex, cylinder                     right 8 of 8; lost at most 0%; farthest off 1.3e-14; (rulings, arcs) {(0, 2)}
+point at apex, ball                        right 8 of 8; lost at most 0%; farthest off 3.0e-15; (rulings, arcs) {(0, 1)}
+cusp at apex, ball                         right 8 of 8; lost at most 0%; farthest off 2.0e-15; (rulings, arcs) {(0, 2)}
+tilted 80, half 30, ball                   right 8 of 8; lost at most 0%; farthest off 2.0e-15; (rulings, arcs) {(0, 1)}
+common ruling, cylinder, 90                right 8 of 8; lost at most 0%; farthest off 4.0e-14; (rulings, arcs) {(1, 2)}
+common ruling, cylinder, 130               right 8 of 8; lost at most 0%; farthest off 2.1e-14; (rulings, arcs) {(1, 2)}
+common ruling, cylinder, 50                right 8 of 8; lost at most 0%; farthest off 2.7e-15; (rulings, arcs) {(1, 1)}
+common ruling, cone up                     right 8 of 8; lost at most 0%; farthest off 3.8e-15; (rulings, arcs) {(1, 1)}
+common ruling, cone facing                 right 8 of 8; lost at most 0%; farthest off 1.5e-14; (rulings, arcs) {(1, 2)}
+tangent along ruling, cylinder             right 8 of 8; lost at most 0%; farthest off 1.5e-14; (rulings, arcs) {(0, 1)}
+the same from outside                      right 8 of 8; lost at most 0%; farthest off 0.0e+00; (rulings, arcs) {(0, 0)}
+tangent along ruling, cone                 right 8 of 8; lost at most 0%; farthest off 3.7e-15; (rulings, arcs) {(0, 1)}
+same apex, equal angles                    right 8 of 8; lost at most 0%; farthest off 5.8e-15; (rulings, arcs) {(2, 0)}
+same apex, other angles                    right 8 of 8; lost at most 0%; farthest off 2.4e-14; (rulings, arcs) {(2, 0)}
+cylinder 5 + drafted post, side in wall    right 8 of 8; lost at most 0%; farthest off 1.4e-14; (rulings, arcs) {(1, 2)}
+===== valley
+touch from inside: second derivatives -1.37e+00 -7.37e-02, half box 0.200, 4 boxes (2.6 s)
+   0 arms, signs of the valley [1, 0, 1]: moved by +0e+00 +1e-10 -1e-10 +1e-09 -1e-09 +1e-08 -1e-08 +1e-07
+   0 arms, signs of the valley [1, 0, -1, 0, 1]: moved by -1e-07 -1e-06
+   0 arms, signs of the valley [1]: moved by +1e-06 +1e-05 +1e-04
+   0 arms, signs of the valley [1, -1, 1]: moved by -1e-05 -1e-04
+tacnode (table row: Unknown): second derivatives -7.77e-16 +2.80e-01, half box 0.100, 34 boxes (3.1 s)
+   4 arms, signs of the valley [-1, 0, -1]: moved by +0e+00 +1e-10 -1e-10 +1e-09 -1e-09 +1e-08 -1e-08 +1e-07
+   4 arms, signs of the valley [-1, 0, 1, 0, -1]: moved by -1e-07 -1e-06
+   4 arms, signs of the valley [-1]: moved by +1e-06 +1e-05 +1e-04
+   4 arms, signs of the valley [-1, 1, -1]: moved by -1e-05 -1e-04
+cusp 40/30 (table row: Unknown): second derivatives -1.18e+00 -4.44e-16, half box 0.200, 9 boxes (3.5 s)
+   2 arms, signs of the valley [-1, 0, 1]: moved by +0e+00 +1e-10 -1e-10 +1e-09 -1e-09 +1e-08 -1e-08 +1e-07 -1e-07 +1e-06 -1e-06
+   2 arms, signs of the valley [-1, 1]: moved by +1e-05 -1e-05 +1e-04 -1e-04
+cusp 60/50 (table row: Unknown): second derivatives -7.45e-01 -1.39e-16, half box 0.200, 1 boxes (3.5 s)
+   2 arms, signs of the valley [1, 0, -1]: moved by +0e+00 +1e-10 -1e-10 +1e-09 -1e-09 +1e-08 -1e-08 +1e-07 -1e-07 +1e-06 -1e-06
+   2 arms, signs of the valley [1, -1]: moved by +1e-05 -1e-05 +1e-04 -1e-04
+===== noise
+rows: degree; columns: smallest weight over largest; 12 splits, 60 nets each; 1 is the constant
+              1      0.1     0.01    0.001   0.0001
+p=2        0.22     0.44     0.31     0.31     0.41
+p=3        0.28     0.30     0.37     0.47     0.35
+p=5        0.55     0.47     0.49     0.42     0.53
+p=9        0.71     0.36     0.41     0.35     0.39
+===== roots
+contact                                       runs unsure  wrong  first
+line, order 2, torus, size 1                   400      0      0  sides changed [199, 21, 155, 12, 13, 0], with a touch 145  
+line, order 3, torus (asymptotic direction), size 1   400      0      0  sides changed [6, 38, 292, 10, 54, 0], with a touch 4  
+line, order 4, torus (top circle), size 1      400      2      0  sides changed [121, 0, 277, 0, 0, 0], with a touch 73  
+circle, order 2 to 4, torus (at the top), size 1   400      1      0  sides changed [251, 0, 148, 0, 0, 0], with a touch 142  
+circle, osculating, cylinder, size 1           400      1      0  sides changed [151, 0, 248, 0, 0, 0], with a touch 151  
+line near the apex, cone, size 1               400      1      0  sides changed [303, 58, 38, 0, 0, 0], with a touch 145  
+line, no contact, any surface, size 1          400      0      0  sides changed [94, 34, 254, 0, 18, 0], with a touch 0  
+line, order 2, torus, size 100                 400      0      0  sides changed [223, 20, 143, 5, 9, 0], with a touch 158  
+line, order 3, torus (asymptotic direction), size 100   400      0      0  sides changed [0, 48, 344, 1, 7, 0], with a touch 8  
+line, order 4, torus (top circle), size 100    400      0      0  sides changed [181, 0, 219, 0, 0, 0], with a touch 104  
+circle, order 2 to 4, torus (at the top), size 100   400      1      0  sides changed [268, 0, 131, 0, 0, 0], with a touch 157  
+circle, osculating, cylinder, size 100         400      1      0  sides changed [149, 0, 250, 0, 0, 0], with a touch 149  
+line near the apex, cone, size 100             400      0      0  sides changed [312, 58, 30, 0, 0, 0], with a touch 144  
+line, no contact, any surface, size 100        400      0      0  sides changed [97, 32, 250, 1, 20, 0], with a touch 0  
