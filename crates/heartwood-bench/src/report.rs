@@ -16,6 +16,22 @@ pub struct Times {
     pub mem: Memory,
 }
 
+/// Whether the cases may use all threads.
+fn mode() -> &'static str {
+    match std::env::var("RAYON_NUM_THREADS").as_deref() {
+        Ok("1") => "serial",
+        _ => "default",
+    }
+}
+
+impl Times {
+    fn row(&self, case: &str) -> Value {
+        json!({"case": case, "kernel": "heartwood", "mode": mode(), "ms_min": self.min,
+            "ms_median": self.median, "n": self.n, "allocations": self.mem.count,
+            "peak_bytes": self.mem.peak, "kept_bytes": self.mem.kept, "error": null})
+    }
+}
+
 /// Times `op` on fresh input. The first run is a warm-up and is dropped.
 pub fn measure<I, O>(mut setup: impl FnMut() -> I, mut op: impl FnMut(I) -> O) -> (Times, O) {
     let input = setup();
@@ -78,8 +94,7 @@ impl Report {
         #[cfg(not(feature = "profile"))]
         {
             let (t, out) = measure(setup, op);
-            let mut row = json!({"case": case, "kernel": "heartwood", "mode": "default",
-            "ms_min": t.min, "ms_median": t.median, "n": t.n, "allocations": t.mem.count, "peak_bytes": t.mem.peak, "kept_bytes": t.mem.kept, "error": null});
+            let mut row = t.row(case);
             let line = format!(
                 "{case:<30}{:>12.4}{:>12.4}{:>9}{:>9.1}",
                 t.min,
@@ -120,11 +135,47 @@ impl Report {
         }
     }
 
+    /// A case that does not make a body. `facts` says what came out.
+    pub fn other<I, O>(
+        &mut self,
+        case: &str,
+        setup: impl FnMut() -> I,
+        op: impl FnMut(I) -> O,
+        facts: impl FnOnce(&O) -> Value,
+    ) {
+        if !self.wants(case) {
+            return;
+        }
+        #[cfg(feature = "profile")]
+        {
+            let _ = facts;
+            crate::prof::run(case, setup, op);
+        }
+        #[cfg(not(feature = "profile"))]
+        {
+            let (t, out) = measure(setup, op);
+            let facts = facts(&out);
+            println!(
+                "{case:<30}{:>12.4}{:>12.4}{:>9}{:>9.1}  {facts}",
+                t.min,
+                t.median,
+                t.mem.count,
+                t.mem.peak as f64 / 1e3
+            );
+            let mut row = t.row(case);
+            row.as_object_mut().unwrap().extend(facts.as_object().unwrap().clone());
+            self.rows.push(row);
+        }
+    }
+
     pub fn save(&self) {
         if !self.filter.is_empty() {
             return;
         }
-        let path = root().join("results/heartwood.json");
+        let path = root().join(match mode() {
+            "serial" => "results/heartwood-serial.json",
+            _ => "results/heartwood.json",
+        });
         let text = serde_json::to_string_pretty(&self.rows).unwrap();
         if let Err(e) = std::fs::write(&path, text) {
             eprintln!("could not write {}: {e}", path.display());

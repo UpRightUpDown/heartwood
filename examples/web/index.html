@@ -1,0 +1,265 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Heartwood in a web page</title>
+    <link rel="icon" href="data:," />
+    <style>
+      :root {
+        --bench: #d9e0e2;
+        --panel: #f6f8f8;
+        --line: #c3cdd0;
+        --ink: #17262b;
+        --quiet: #4a5d63;
+        --marking: #2145b3;
+        --marking-dark: #17338a;
+        color-scheme: light;
+        accent-color: var(--marking);
+        font: 0.9375rem/1.45 system-ui, sans-serif;
+        color: var(--ink);
+        background: var(--bench);
+      }
+      * {
+        box-sizing: border-box;
+      }
+      ::selection {
+        color: #fff;
+        background: var(--marking);
+      }
+      :focus-visible {
+        outline: 2px solid var(--marking);
+        outline-offset: 2px;
+      }
+      body {
+        display: grid;
+        grid-template-columns: 18.5rem minmax(0, 1fr);
+        height: 100dvh;
+        margin: 0;
+      }
+      aside {
+        display: flex;
+        flex-direction: column;
+        gap: 1.75rem;
+        padding: 1.5rem;
+        overflow-y: auto;
+        background: var(--panel);
+        border-right: 1px solid var(--line);
+      }
+      h1,
+      h2,
+      p,
+      dl,
+      dd {
+        margin: 0;
+      }
+      h1 {
+        font-size: 1.25rem;
+        font-weight: 650;
+        letter-spacing: -0.015em;
+      }
+      h2 {
+        margin-bottom: 0.5rem;
+        font-size: 0.9375rem;
+        font-weight: 650;
+      }
+      form {
+        display: grid;
+        gap: 0.875rem;
+      }
+      label {
+        display: grid;
+        grid-template-columns: 1fr auto;
+      }
+      input {
+        grid-column: 1 / -1;
+        width: 100%;
+        height: 1.5rem;
+        margin: 0;
+        cursor: pointer;
+      }
+      input:disabled {
+        cursor: default;
+      }
+      output,
+      dd {
+        font-variant-numeric: tabular-nums;
+      }
+      dl {
+        display: grid;
+        grid-template-columns: 1fr auto;
+        gap: 0.25rem 1rem;
+      }
+      dt,
+      .quiet {
+        color: var(--quiet);
+      }
+      dd {
+        text-align: right;
+      }
+      #face {
+        min-height: 5.25rem;
+      }
+      .files {
+        display: flex;
+        gap: 0.5rem;
+        margin-top: auto;
+      }
+      button {
+        flex: 1;
+        padding: 0.5rem 0.75rem;
+        font: inherit;
+        font-weight: 600;
+        color: #fff;
+        cursor: pointer;
+        background: var(--marking);
+        border: 0;
+        border-radius: 4px;
+      }
+      button:hover {
+        background: var(--marking-dark);
+      }
+      button:active {
+        transform: translateY(1px);
+      }
+      button:disabled {
+        color: var(--quiet);
+        cursor: default;
+        background: var(--line);
+        transform: none;
+      }
+      main {
+        position: relative;
+        min-width: 0;
+        min-height: 0;
+      }
+      canvas {
+        display: block;
+        width: 100%;
+        height: 100%;
+        cursor: grab;
+        touch-action: none;
+      }
+      canvas:active {
+        cursor: grabbing;
+      }
+      canvas:focus-visible {
+        outline-offset: -4px;
+      }
+      #hint {
+        position: absolute;
+        bottom: 1rem;
+        left: 1.5rem;
+        right: 1.5rem;
+        pointer-events: none;
+      }
+      #problem {
+        position: absolute;
+        inset: 0;
+        display: grid;
+        place-content: center;
+        padding: 1.5rem;
+        background: var(--bench);
+      }
+      #problem p {
+        max-width: 34rem;
+      }
+      #problem p + p {
+        margin-top: 0.75rem;
+      }
+      code {
+        font: 0.875rem/1.5 ui-monospace, Consolas, monospace;
+      }
+      code span {
+        white-space: nowrap;
+      }
+      [hidden] {
+        display: none !important;
+      }
+      .touch {
+        display: none;
+      }
+      @media (pointer: coarse) {
+        .mouse {
+          display: none;
+        }
+        .touch {
+          display: inline;
+        }
+      }
+      @media (max-width: 48rem) {
+        body {
+          grid-template-rows: minmax(16rem, 46dvh) auto;
+          grid-template-columns: minmax(0, 1fr);
+          height: auto;
+          min-height: 100dvh;
+        }
+        main {
+          order: -1;
+        }
+        aside {
+          padding: 1.25rem 1rem;
+          border-top: 1px solid var(--line);
+          border-right: 0;
+        }
+        #hint {
+          bottom: 0.75rem;
+          left: 1rem;
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <aside>
+      <h1>Pipe flange</h1>
+      <form id="sizes">
+        <label>
+          Bolt holes <output></output>
+          <input name="bolts" type="range" min="3" max="16" value="6" data-unit="" disabled />
+        </label>
+        <label>
+          Hole radius <output></output>
+          <input name="hole" type="range" min="2" max="7" step="0.5" value="4.5" disabled />
+        </label>
+        <label>
+          Bore radius <output></output>
+          <input name="bore" type="range" min="6" max="22" value="15" disabled />
+        </label>
+        <label>
+          Thickness <output></output>
+          <input name="thickness" type="range" min="4" max="20" value="10" disabled />
+        </label>
+      </form>
+      <section aria-labelledby="body-title">
+        <h2 id="body-title">Body</h2>
+        <dl>
+          <dt>Volume</dt>
+          <dd id="volume">&ndash;</dd>
+          <dt>Area</dt>
+          <dd id="area">&ndash;</dd>
+          <dt>Faces</dt>
+          <dd id="count">&ndash;</dd>
+          <dt>Rebuilt in</dt>
+          <dd id="time">&ndash;</dd>
+        </dl>
+      </section>
+      <section id="face" aria-labelledby="face-title" aria-live="polite">
+        <h2 id="face-title">Face</h2>
+        <p class="quiet" id="no-face">Select a face to see what it is.</p>
+        <dl id="face-numbers" hidden></dl>
+      </section>
+      <div class="files">
+        <button id="step" type="button" disabled>Save STEP</button>
+        <button id="stl" type="button" disabled>Save STL</button>
+      </div>
+    </aside>
+    <main>
+      <canvas tabindex="0" aria-label="The flange in three dimensions. Turn it with the arrow keys, zoom with plus and minus."></canvas>
+      <p id="hint" class="quiet" hidden>
+        Drag to turn, <span class="mouse">scroll</span><span class="touch">pinch</span> to zoom.
+      </p>
+      <div id="problem" role="status"><p>Loading the kernel…</p></div>
+    </main>
+    <script type="module" src="page.js"></script>
+  </body>
+</html>

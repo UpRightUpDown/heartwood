@@ -59,7 +59,7 @@ impl Axis {
     }
     /// The fraction of a base interval at which the ends have weights in the
     /// proportion `1 - s` to `s`, and the other way round.
-    fn from_ratio(&self, s: f64) -> f64 {
+    fn at_ratio(&self, s: f64) -> f64 {
         if self.angle {
             let d = 0.5 * self.step;
             let (sn, cs) = sin_cos(d);
@@ -68,7 +68,7 @@ impl Axis {
             s
         }
     }
-    fn to_ratio(&self, x: f64) -> f64 {
+    fn ratio_at(&self, x: f64) -> f64 {
         let (a, b) = self.weights(x);
         b / (a + b)
     }
@@ -90,6 +90,9 @@ pub trait Shape {
     fn curvature(&self, p: Point) -> f64;
     /// Whether anything within `r` of `p` is of interest.
     fn wanted(&self, p: Point, r: f64) -> bool;
+    /// Whether a place where the function vanishes is on both surfaces. The
+    /// equation can hold elsewhere too, as on the mirror image of a cone.
+    fn real(&self, p: Point) -> bool;
 }
 
 /// A stretch of the zero set. It ends at a crossing, or where the domain or
@@ -636,7 +639,7 @@ impl<'a, S: Shape, const N: usize, const M: usize> Tracer<'a, S, N, M> {
         roots
             .into_iter()
             .map(|s| {
-                let y = start as f64 + self.axes[1 - k].from_ratio(s) * BASE as f64;
+                let y = start as f64 + self.axes[1 - k].at_ratio(s) * BASE as f64;
                 let y = y.clamp(start as f64, (start + BASE) as f64 - 1e-6);
                 let id = self.knots.len() as u32;
                 let x = if k == 0 { [x as f64, y] } else { [y, x as f64] };
@@ -755,6 +758,8 @@ impl<'a, S: Shape, const N: usize, const M: usize> Tracer<'a, S, N, M> {
                     pts.push(self.zones[(first[1 - via].to & !ZONE) as usize].p);
                 }
                 pts.push(self.point(self.knots[i].x));
+                // All of a curve is, or nothing of it.
+                let real = self.shape.real(pts[pts.len() - 1]);
                 let closed = loop {
                     done[at as usize] = true;
                     let l = self.knots[at as usize].links[via];
@@ -762,7 +767,9 @@ impl<'a, S: Shape, const N: usize, const M: usize> Tracer<'a, S, N, M> {
                         pts.push(self.zones[(l.to & !ZONE) as usize].p);
                         break false;
                     }
-                    self.fill(at, &l, &mut pts);
+                    if real {
+                        self.fill(at, &l, &mut pts);
+                    }
                     pts.push(self.point(self.knots[l.to as usize].x));
                     if l.to == i as u32 {
                         break true;
@@ -776,7 +783,9 @@ impl<'a, S: Shape, const N: usize, const M: usize> Tracer<'a, S, N, M> {
                     via = usize::from(next[0].cell == l.cell);
                     at = l.to;
                 };
-                out.lines.push(Line { points: pts, closed });
+                if real {
+                    out.lines.push(Line { points: pts, closed });
+                }
             }
         }
         for l in &mut out.lines {
@@ -833,14 +842,14 @@ impl<'a, S: Shape, const N: usize, const M: usize> Tracer<'a, S, N, M> {
         let seg = l.range.0 >> BITS;
         let start = (seg << BITS) as f64;
         let o = &self.axes[1 - k];
-        let ratio = |y: u32| o.to_ratio((y as f64 - start) / BASE as f64);
+        let ratio = |y: u32| o.ratio_at((y as f64 - start) / BASE as f64);
         let (s0, s1) = (ratio(l.range.0), ratio(l.range.1));
         let s = if k == 0 {
             root_between(&self.along_v(x, seg), s0, s1)
         } else {
             root_between(&self.along_u(x, seg), s0, s1)
         };
-        let y = start + o.from_ratio(s) * BASE as f64;
+        let y = start + o.at_ratio(s) * BASE as f64;
         if k == 0 { [x, y] } else { [y, x] }
     }
 

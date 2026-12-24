@@ -4,6 +4,7 @@ use crate::error::{ErrorKind, StepError, Warning};
 use crate::geometry::Geometry;
 use crate::part21::{Entity, File, Result, decode_string};
 use crate::solid::{self, Slots};
+use crate::verify::verify;
 use heartwood::Body;
 use heartwood::math::{Frame, Transform};
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -16,6 +17,10 @@ pub struct Import {
     pub bodies: Vec<Body>,
     /// For each body the name of its solid, or else of its product.
     pub names: Vec<String>,
+    /// For each body the largest distance between an edge and one of its faces,
+    /// in millimetres. It is zero up to rounding unless a file is not exact
+    /// where two free-form faces touch.
+    pub tolerances: Vec<f64>,
     /// Everything that was left out or looks wrong.
     pub warnings: Vec<Warning>,
 }
@@ -93,13 +98,20 @@ struct Link {
     motion: Transform,
 }
 
+/// A solid before it is placed.
+struct Part {
+    body: Body,
+    name: String,
+    off: f64,
+}
+
 struct Reader<'f, 'a> {
     file: &'f File<'a>,
     opts: ReadOptions,
     slots: Slots,
     units: HashMap<u64, Units>,
-    /// The body and name of each solid read so far, by instance and unit.
-    solids: HashMap<(u64, u64), Option<(Body, String)>>,
+    /// The solids read so far, by instance and unit.
+    solids: HashMap<(u64, u64), Option<Part>>,
     out: Import,
     /// Kinds of shapes that were left out: number and first instance.
     skipped: BTreeMap<String, (usize, Entity)>,
@@ -592,10 +604,11 @@ impl<'f, 'a> Reader<'f, 'a> {
             let got = self.solid(e, units);
             self.solids.insert(key, got);
         }
-        let Some(Some((body, name))) = self.solids.get(&key) else {
+        let Some(Some(Part { body, name, off })) = self.solids.get(&key) else {
             return;
         };
         let still = *motion == Transform::IDENTITY;
+        self.out.tolerances.push(off * motion.scale);
         self.out.bodies.push(if still {
             body.clone()
         } else {
@@ -608,9 +621,9 @@ impl<'f, 'a> Reader<'f, 'a> {
         });
     }
 
-    fn solid(&mut self, e: Entity, units: Units) -> Option<(Body, String)> {
+    fn solid(&mut self, e: Entity, units: Units) -> Option<Part> {
         let geo = self.geometry(units);
-        let (body, notes) = match solid::read(&geo, &mut self.slots, e) {
+        let made = match solid::read(&geo, &mut self.slots, e) {
             Ok(x) => x,
             Err(x) => {
                 let kind = x.kind();
@@ -620,11 +633,11 @@ impl<'f, 'a> Reader<'f, 'a> {
                 return None;
             }
         };
-        for n in notes {
+        for n in made.notes {
             self.warn(n);
         }
         if self.opts.check
-            && let Err(m) = solid::verify(&body)
+            && let Err(m) = verify(&made.body, made.off)
         {
             self.warn(self.file.error(e, ErrorKind::Topology, m));
         }
@@ -633,7 +646,11 @@ impl<'f, 'a> Reader<'f, 'a> {
             .record(e)
             .and_then(|(_, mut c)| c.string())
             .unwrap_or(b"");
-        Some((body, decode_string(name)))
+        Some(Part {
+            body: made.body,
+            name: decode_string(name),
+            off: made.off,
+        })
     }
 }
 

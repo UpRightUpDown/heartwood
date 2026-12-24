@@ -166,7 +166,7 @@ fn split_face(ar: &Arrangement, f: usize) -> Result<SmallVec<[Frag; 1]>, Boolean
         .collect();
 
     // Sort the loops into connected regions.
-    let torus = matches!(surface, Surface::Torus { .. });
+    let torus = surface.periods().1.is_some();
     let mut parts = charts.clone();
     if torus {
         parts.extend(
@@ -174,7 +174,8 @@ fn split_face(ar: &Arrangement, f: usize) -> Result<SmallVec<[Frag; 1]>, Boolean
                 .loops
                 .iter()
                 .enumerate()
-                .filter_map(|(i, l)| af.cut.binary_search(&(i as u32)).is_err().then(|| l.clone())),
+                .filter(|(i, _)| af.cut.binary_search(&(*i as u32)).is_err())
+                .map(|(_, l)| l.clone()),
         );
     }
     let chart = Chart::from_loops(surface, face.sense, parts);
@@ -342,8 +343,10 @@ pub fn trace(
     halves: &[(u32, bool)],
     tol: f64,
 ) -> Option<SmallVec<[Chain; 1]>> {
-    // Ends by node.
-    let mut ends: SmallVec<[(u32, u32, u8, bool, u32); 24]> = SmallVec::new();
+    // Ends by node: the node, the piece, which of its ends, whether the
+    // boundary leaves there, and the place in the list.
+    type End = (u32, u32, u8, bool, u32);
+    let mut ends: SmallVec<[End; 24]> = SmallVec::new();
     let mut loops: SmallVec<[Chain; 1]> = SmallVec::new();
     for (h, &(p, fwd)) in halves.iter().enumerate() {
         let n = pieces[p as usize].n;

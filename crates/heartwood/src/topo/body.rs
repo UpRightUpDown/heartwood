@@ -1,8 +1,12 @@
-use super::chart::{Chart, LoopChart, work_surface};
+use super::chart::{Chart, Loc, LoopChart, work_surface};
+use super::region::{Places, Spot};
 use super::store::Store;
+use crate::cells::Cells;
 use crate::geom::{Curve, Surface};
+use crate::mass::{Kept, Mass};
 use crate::math::{Aabb, Point, Transform, Vec3};
 use smallvec::SmallVec;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, OnceLock};
 
 macro_rules! ids {
@@ -75,7 +79,8 @@ impl std::ops::Deref for Loop {
 }
 
 impl Loop {
-    fn with_cell(fins: SmallVec<[Fin; 4]>, chart: OnceLock<Arc<LoopChart>>) -> Loop {
+    fn with_cell(mut fins: SmallVec<[Fin; 4]>, chart: OnceLock<Arc<LoopChart>>) -> Loop {
+        fins.shrink_to_fit();
         Loop(match fins[..] {
             [f] => Fins::One(f, chart),
             _ => Fins::Many(Arc::new(LoopData { fins, chart })),
@@ -109,6 +114,8 @@ pub struct Face {
     pub tag: u64,
     chart: OnceLock<Arc<Chart>>,
     bbox: OnceLock<Aabb>,
+    places: OnceLock<Box<Places>>,
+    pub(crate) mass: Kept,
 }
 
 impl Clone for Face {
@@ -120,16 +127,14 @@ impl Clone for Face {
             tag: self.tag,
             chart: self.chart.clone(),
             bbox: self.bbox.clone(),
+            places: OnceLock::new(),
+            mass: Kept::default(),
         }
     }
 }
 
 impl Face {
-    pub fn new(
-        surface: Surface,
-        sense: bool,
-        loops: impl IntoIterator<Item = Vec<Fin>>,
-    ) -> Face {
+    pub fn new(surface: Surface, sense: bool, loops: impl IntoIterator<Item = Vec<Fin>>) -> Face {
         Face::with_loops(surface, sense, loops.into_iter().map(Loop::from))
     }
     /// A face from loops that may be shared with another face.
@@ -138,13 +143,18 @@ impl Face {
         sense: bool,
         loops: impl IntoIterator<Item = Loop>,
     ) -> Face {
+        // A face can have thousands of loops, and lives as long as the body.
+        let mut loops: SmallVec<_> = loops.into_iter().collect();
+        loops.shrink_to_fit();
         Face {
             surface,
             sense,
-            loops: loops.into_iter().collect(),
+            loops,
             tag: 0,
             chart: OnceLock::new(),
             bbox: OnceLock::new(),
+            places: OnceLock::new(),
+            mass: Kept::default(),
         }
     }
     pub fn with_tag(mut self, tag: u64) -> Face {
@@ -193,11 +203,45 @@ impl EdgeGeom {
     pub fn nearest(&self, p: Point) -> (f64, f64) {
         let mut t = self.curve.project(p, self.t0);
         if t < self.t0 || t > self.t1 {
-            // Beyond an end: pick the closer one.
-            let (a, b) = (self.start().dist2(p), self.end().dist2(p));
-            t = if a <= b { self.t0 } else { self.t1 };
+            t = match self.curve {
+                Curve::Line { .. } => t.clamp(self.t0, self.t1),
+                // From the point of a circle closest to `p` the distance grows
+                // all the way to the opposite point.
+                Curve::Circle { .. } => {
+                    let (a, b) = (self.start().dist2(p), self.end().dist2(p));
+                    if a <= b { self.t0 } else { self.t1 }
+                }
+                _ => self.nearest_param(p),
+            };
         }
         (t, self.curve.eval(t).dist(p))
+    }
+    /// Parameter of the point of the edge closest to `p`, for curves that can have
+    /// several places where the distance is smallest nearby. The closest one of the
+    /// whole curve may lie beyond the ends of the edge.
+    pub(crate) fn nearest_param(&self, p: Point) -> f64 {
+        let c = &self.curve;
+        let d2 = |q: Point| q.dist2(p);
+        let far = d2(self.start()).max(d2(self.end())) + self.bbox.size().norm2();
+        let turning = c.turning_params(d2, 2, self.t0, self.t1, 1e-14 * far);
+        let mut best = (self.t0, d2(self.start()));
+        for t in turning.into_iter().chain([self.t1]) {
+            let d = d2(c.eval(t));
+            if d < best.1 {
+                best = (t, d);
+            }
+        }
+        let mut t = best.0;
+        for _ in 0..3 {
+            let (q, d) = c.d1(t);
+            let r = q - p;
+            let bend = d.norm2() + r.dot(c.d2(t));
+            if bend <= 0.0 {
+                break;
+            }
+            t = (t - r.dot(d) / bend).clamp(self.t0, self.t1);
+        }
+        if d2(c.eval(t)) < best.1 { t } else { best.0 }
     }
     /// A rough length, for sizing steps.
     pub fn length_hint(&self) -> f64 {
@@ -245,11 +289,46 @@ pub struct Vertex {
     pub tol: f64,
 }
 
+/// What the table of faces keeps besides the faces.
+#[derive(Debug, Default)]
+pub(crate) struct Notes {
+    bbox: OnceLock<Aabb>,
+    cells: OnceLock<Arc<Cells>>,
+    /// Points that were asked about without cells.
+    asked: AtomicU32,
+    pub(crate) mass: OnceLock<Mass>,
+}
+
+impl Clone for Notes {
+    fn clone(&self) -> Notes {
+        Notes {
+            bbox: self.bbox.clone(),
+            cells: self.cells.clone(),
+            asked: AtomicU32::new(0),
+            mass: self.mass.clone(),
+        }
+    }
+}
+
+/// What each chunk of the table of faces keeps.
+#[derive(Debug, Default)]
+pub(crate) struct ChunkNotes {
+    bbox: OnceLock<Aabb>,
+    pub(crate) mass: Kept,
+}
+
+impl Clone for ChunkNotes {
+    /// Empty, as a chunk is only copied when it is about to change.
+    fn clone(&self) -> ChunkNotes {
+        ChunkNotes::default()
+    }
+}
+
 /// A solid. Cloning is cheap, and versions share everything they have in
 /// common.
 #[derive(Clone, Debug, Default)]
 pub struct Body {
-    pub(crate) faces: Store<Arc<Face>>,
+    pub(crate) faces: Store<Arc<Face>, Notes, ChunkNotes>,
     pub(crate) edges: Store<Edge>,
     pub(crate) verts: Store<Vertex>,
     pub(crate) index: crate::bvh::Index,
@@ -276,6 +355,9 @@ impl Body {
     }
     pub fn get_edge(&self, e: EdgeId) -> Option<&Edge> {
         self.edges.get(e.0)
+    }
+    pub fn get_vertex(&self, v: VertId) -> Option<&Vertex> {
+        self.verts.get(v.0)
     }
     pub fn faces(&self) -> impl Iterator<Item = (FaceId, &Face)> + '_ {
         self.faces.iter().map(|(i, f)| (FaceId(i), &**f))
@@ -341,9 +423,12 @@ impl Body {
     pub(crate) fn swap_face(&mut self, f: FaceId, face: Arc<Face>) {
         *self.faces.get_mut(f.0).expect("no such face") = face;
     }
-    pub(crate) fn add_use(&mut self, fin: Fin, f: FaceId) {
-        let e = self.edges.get_mut(fin.edge.0).expect("no such edge");
+    /// Returns whether there is such an edge.
+    #[must_use]
+    pub(crate) fn add_use(&mut self, fin: Fin, f: FaceId) -> bool {
+        let Some(e) = self.edges.get_mut(fin.edge.0) else { return false };
         e.uses.push(EdgeUse { face: f, fwd: fin.fwd });
+        true
     }
     pub(crate) fn drop_use(&mut self, fin: Fin, f: FaceId) {
         if let Some(e) = self.edges.get_mut(fin.edge.0)
@@ -366,10 +451,8 @@ impl Body {
 
     pub(crate) fn chart_of<'a>(&self, face: &'a Face) -> &'a Arc<Chart> {
         face.chart.get_or_init(|| {
-            let surface = work_surface(
-                &face.surface,
-                face.fins().map(|fin| &*self.edge(fin.edge).geom),
-            );
+            let surface =
+                work_surface(&face.surface, face.fins().map(|fin| &*self.edge(fin.edge).geom));
             let loops =
                 face.loops.iter().map(|l| self.loop_chart(&surface, face.sense, l)).collect();
             Arc::new(Chart::from_loops(surface, face.sense, loops))
@@ -414,7 +497,49 @@ impl Body {
     }
 
     pub fn bbox(&self) -> Aabb {
-        self.index.bbox(self)
+        *self.faces.notes.bbox.get_or_init(|| {
+            let all = self.faces.chunks().map(|(first, c)| {
+                *c.notes.bbox.get_or_init(|| {
+                    let boxes = c.iter().map(|(i, _)| self.face_bbox(FaceId(first | i)));
+                    boxes.fold(Aabb::EMPTY, Aabb::union)
+                })
+            });
+            all.fold(Aabb::EMPTY, Aabb::union)
+        })
+    }
+
+    /// The cells for point queries. They are made once `more` points and those
+    /// before them are enough to pay for it.
+    #[inline]
+    pub(crate) fn cells(&self, more: usize) -> Option<&Cells> {
+        let notes = &self.faces.notes;
+        if let Some(c) = notes.cells.get() {
+            return Some(c);
+        }
+        let more = more.min(1 << 24) as u32;
+        let asked = notes.asked.fetch_add(more, Ordering::Relaxed) + more;
+        if self.is_empty() || (asked as usize) < 32 + self.face_count() / 4 {
+            return None;
+        }
+        Some(notes.cells.get_or_init(|| Arc::new(Cells::new(self))))
+    }
+
+    #[inline]
+    pub(crate) fn places<'a>(&self, face: &'a Face) -> &'a Places {
+        face.places.get_or_init(|| Box::new(Places::new(self, face)))
+    }
+
+    /// Locates a point of the surface of a face. The same answer as from the
+    /// chart of the face, and quicker for the common kinds of face.
+    #[inline]
+    pub(crate) fn locate(&self, f: FaceId, p: Point, tol: f64) -> Spot {
+        self.places(self.face(f)).locate(p, tol).unwrap_or_else(|| {
+            match self.chart(f).locate(p, tol) {
+                Loc::In => Spot::In,
+                Loc::Out => Spot::Out,
+                Loc::On { .. } => Spot::On,
+            }
+        })
     }
 
     /// Outward direction inside the face, square to a fin, at a point of it:

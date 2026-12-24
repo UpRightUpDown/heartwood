@@ -1,6 +1,8 @@
 //! Bodies for the tests, and a way to compare them.
 #![allow(dead_code)]
 
+pub mod free;
+
 use heartwood::Body;
 use heartwood::geom::{Curve, SectionCurve, Surface};
 use heartwood::math::vec::{vec2, vec3};

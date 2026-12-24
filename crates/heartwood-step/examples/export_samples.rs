@@ -5,7 +5,9 @@
 #[path = "../tests/common/mod.rs"]
 mod common;
 
-use heartwood::math::Transform;
+use heartwood::Body;
+use heartwood::mass::mass;
+use heartwood::math::{Transform, Vec3};
 use heartwood_step::{Schema, WriteOptions};
 
 fn main() -> std::io::Result<()> {
@@ -47,6 +49,38 @@ fn main() -> std::io::Result<()> {
         let file = std::fs::File::create(format!("{dir}/imported {} = {}.step", w[0], w[3]))?;
         for m in heartwood_step::write(&bodies, &opts, file)? {
             println!("{}: {m}", w[0]);
+        }
+    }
+    // Solids with free-form faces: splines instead of analytic surfaces, slabs
+    // and quilts of patches, and what OpenCASCADE made itself.
+    let mut free = common::free::nurbs_parts();
+    free.push(("slab", common::free::slab(1, Vec3::ZERO)));
+    free.push(("quilt", common::free::quilt(3)));
+    let mut free: Vec<(String, Body)> = free.into_iter().map(|(n, b)| (n.into(), b)).collect();
+    let list = std::fs::read_to_string(format!("{data}/expected_free.txt"))?;
+    for line in list.lines() {
+        let w: Vec<&str> = line.split(' ').collect();
+        let text = std::fs::read(format!("{data}/{}.step", w[0]))?;
+        let mut import = heartwood_step::read(&text).expect("a readable file");
+        let b = import.bodies.swap_remove(w[1].parse().expect("a number"));
+        free.push((format!("{} {}", w[0], w[2]), b));
+    }
+    for (name, body) in free {
+        // The same solid with analytic faces has a volume that is known better.
+        let known = common::free::parts().into_iter().find(|p| p.0 == name);
+        let v = mass(known.as_ref().map_or(&body, |p| &p.1)).volume;
+        for pose in 0..2 {
+            let t = if pose == 0 {
+                Transform::IDENTITY
+            } else {
+                rng.pose()
+            };
+            let v = v * t.scale.powi(3);
+            let path = format!("{dir}/free {name}, pose {pose} = {v:.12e}.step");
+            let b = body.transformed(&t);
+            for m in heartwood_step::write(&[&b], &opts, std::fs::File::create(path)?)? {
+                println!("{name}: {m}");
+            }
         }
     }
     Ok(())

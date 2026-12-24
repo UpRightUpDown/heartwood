@@ -1,14 +1,20 @@
-//! B-spline curves and surfaces as they stand in a file.
+//! B-spline curves and surfaces as they stand in a file, and what makes them
+//! fit for the kernel.
 //!
-//! The kernel has no NURBS geometry yet. The two places to connect it are
-//! [`BsplineCurve::to_curve`] and [`BsplineSurface::to_surface`]: everything
-//! else already hands over plain control points, weights and knots.
+//! Files hold numbers with a limited count of digits. Ends that should meet, or
+//! pieces that should pass smoothly into each other, are then off by a little,
+//! and the kernel would see a gap or a crease there. [`tidy`] and [`tidy_curve`]
+//! put that right.
 
 use crate::error::ErrorKind;
 use crate::part21::{Cursor, Entity, File, Result};
+use heartwood::geom::nurbs::{Hom, MAX_DEGREE, NurbsCurve, NurbsError, NurbsSurface};
 use heartwood::geom::{Curve, Surface};
 use heartwood::math::{Frame, Point, Vec3};
 use std::f64::consts::TAU;
+
+/// Differences up to this, in millimetres, are taken for rounding in the file.
+pub const ROUNDING: f64 = 1e-6;
 
 /// A B-spline curve, rational when it has weights.
 #[derive(Clone, Debug, PartialEq)]
@@ -33,8 +39,6 @@ pub struct BsplineSurface {
     pub u_knots: Vec<f64>,
     pub v_knots: Vec<f64>,
 }
-
-const MAX_DEGREE: usize = 25;
 
 /// How a file gives the knots.
 enum Knots {
@@ -117,7 +121,13 @@ fn weights(c: &mut Cursor, out: &mut Vec<f64>) -> Result<()> {
 fn degree(c: &mut Cursor) -> Result<usize> {
     let d = c.integer()?;
     if d < 1 || d as usize > MAX_DEGREE {
-        return Err(c.error_kind(ErrorKind::Value, format!("degree {d} is out of range")));
+        let kind = if d < 1 {
+            ErrorKind::Value
+        } else {
+            ErrorKind::Unsupported
+        };
+        let m = format!("degree {d} is not between 1 and {MAX_DEGREE}");
+        return Err(c.error_kind(kind, m));
     }
     Ok(d as usize)
 }
@@ -158,6 +168,9 @@ impl BsplineCurve {
         let bad = |m: &str| file.error(e, ErrorKind::Value, m);
         if points.len() <= deg {
             return Err(bad("the curve has too few control points for its degree"));
+        }
+        if !points.iter().all(near_enough) {
+            return Err(bad(TOO_FAR));
         }
         for _ in 0..3 {
             c.skip()?;
@@ -209,111 +222,34 @@ impl BsplineCurve {
         }))
     }
 
-    /// Parameters over which the curve exists.
-    pub fn domain(&self) -> (f64, f64) {
-        (self.knots[self.degree], self.knots[self.points.len()])
+    pub fn to_nurbs(&self) -> std::result::Result<NurbsCurve, NurbsError> {
+        let (points, weights) = (self.points.clone(), self.weights.clone());
+        let c = NurbsCurve::new(self.degree, self.knots.clone(), points, weights)?;
+        match without_slivers(c.breaks()) {
+            Some((a, b)) => c.trimmed(a, b),
+            None => Ok(c),
+        }
     }
+}
 
-    /// The parameters at which one polynomial piece ends and the next starts.
-    pub fn breaks(&self) -> Vec<f64> {
-        let mut k = self.knots[self.degree..=self.points.len()].to_vec();
-        k.dedup();
-        k
-    }
+/// Farther out rounding moves the points of a spline by more than the accuracy
+/// that edges and faces need to meet.
+fn near_enough(p: &Point) -> bool {
+    p.abs().max_elem() < 1e8
+}
+const TOO_FAR: &str = "the control points are too far away for an exact shape";
 
-    pub fn eval(&self, t: f64) -> Point {
-        let (p, n) = (self.degree, self.points.len());
-        let (lo, hi) = self.domain();
-        let t = t.clamp(lo, hi);
-        let k = self.knots[p + 1..n].partition_point(|&k| k <= t) + p;
-        let mut d = [(Vec3::ZERO, 0.0); MAX_DEGREE + 1];
-        for (j, d) in d[..=p].iter_mut().enumerate() {
-            let i = k - p + j;
-            let w = self.weights.as_ref().map_or(1.0, |w| w[i]);
-            *d = (self.points[i] * w, w);
-        }
-        for r in 1..=p {
-            for j in (r..=p).rev() {
-                let i = k - p + j;
-                let (a, b) = (self.knots[i], self.knots[i + p + 1 - r]);
-                let s = if b > a { (t - a) / (b - a) } else { 0.0 };
-                d[j] = (
-                    d[j - 1].0 * (1.0 - s) + d[j].0 * s,
-                    d[j - 1].1 * (1.0 - s) + d[j].1 * s,
-                );
-            }
-        }
-        d[p].0 / d[p].1
+/// The range between the first and the last knot, if there are others so close
+/// to these that nothing but rounding is between them.
+fn without_slivers(breaks: &[f64]) -> Option<(f64, f64)> {
+    let n = breaks.len();
+    if n < 3 {
+        return None;
     }
-
-    /// The line or circle that this curve traces exactly, running the same way.
-    pub fn as_line_or_circle(&self) -> Option<Curve> {
-        let (a, z) = (self.points[0], self.points[self.points.len() - 1]);
-        let size = self.points.iter().map(|p| p.dist(a)).fold(0.0, f64::max);
-        let tol = 1e-9 * size.max(1e-3);
-        if a.dist(z) > tol {
-            let d = (z - a).unit();
-            let mut last = -tol;
-            let straight = self.points.iter().all(|&p| {
-                let along = (p - a).dot(d);
-                let ok = (p - a).reject(d).norm() <= tol && along >= last;
-                last = along - tol;
-                ok
-            });
-            if straight {
-                return Some(Curve::Line { o: a, d });
-            }
-        }
-        if self.degree < 2 {
-            return None;
-        }
-        let breaks = self.breaks();
-        let (lo, hi) = self.domain();
-        let at = |k: f64| self.eval(lo + (hi - lo) * k);
-        let (p, q, r) = (at(0.0), at(0.31), at(0.67));
-        let (u, v) = (q - p, r - p);
-        let n = u.cross(v);
-        let n2 = n.norm2();
-        if n2 < 1e-12 * size.powi(4) {
-            return None;
-        }
-        let c = p + (v.cross(n) * -u.norm2() + u.cross(n) * v.norm2()) * (-0.5 / n2);
-        let radius = c.dist(p);
-        if !(radius.is_finite() && radius < 1e6 * size) {
-            return None;
-        }
-        // Three points give the turning direction, unless the curve runs round
-        // more than once.
-        let f = Frame::from_zx(c, n, p - c);
-        let mut turned = 0.0;
-        let mut prev = p;
-        for w in breaks.windows(2) {
-            let m = 2 * self.degree + 1;
-            for i in 1..=m {
-                let s = self.eval(w[0] + (w[1] - w[0]) * i as f64 / m as f64);
-                let l = f.to_local(s);
-                if l.z.abs() > tol || (l.norm() - radius).abs() > tol {
-                    return None;
-                }
-                let (e0, e1) = ((prev - c).unit(), (s - c).unit());
-                let step = e0.angle(e1);
-                if e0.cross(e1).dot(f.z) < -1e-12 {
-                    return None;
-                }
-                turned += step;
-                prev = s;
-            }
-        }
-        (turned <= TAU + 1e-6).then_some(Curve::Circle { f, r: radius })
-    }
-
-    /// Plug the kernel's NURBS curve in here.
-    pub fn to_curve(&self) -> std::result::Result<Curve, String> {
-        Err(format!(
-            "B-spline curves are not supported yet (degree {})",
-            self.degree
-        ))
-    }
+    let tiny = 1e-9 * (breaks[n - 1] - breaks[0]);
+    let low = breaks.iter().rposition(|x| x - breaks[0] < tiny)?;
+    let high = breaks.iter().position(|x| breaks[n - 1] - x < tiny)?;
+    (low < high && (low > 0 || high < n - 1)).then(|| (breaks[low], breaks[high]))
 }
 
 impl BsplineSurface {
@@ -363,6 +299,9 @@ impl BsplineSurface {
         c.close()?;
         if rows <= du || cols <= dv {
             return Err(bad("the surface has too few control points for its degree"));
+        }
+        if !points.iter().all(near_enough) {
+            return Err(bad(TOO_FAR));
         }
         for _ in 0..4 {
             c.skip()?;
@@ -428,48 +367,358 @@ impl BsplineSurface {
         }))
     }
 
-    /// The plane that holds every control point, with the natural normal of
-    /// this surface.
-    pub fn as_plane(&self) -> Option<Surface> {
-        let at = |i: usize, j: usize| self.points[i * self.v_count + j];
-        let mut n = Vec3::ZERO;
-        for i in 1..self.u_count {
-            for j in 1..self.v_count {
-                let o = at(i - 1, j - 1);
-                n += (at(i, j - 1) - o).cross(at(i - 1, j) - o);
+    pub fn to_nurbs(&self) -> std::result::Result<NurbsSurface, NurbsError> {
+        // The kernel wants the first index to run fastest.
+        fn turned<T: Copy>(list: &[T], rows: usize, cols: usize) -> Vec<T> {
+            let at = |j: usize| (0..rows).map(move |i| list[i * cols + j]);
+            (0..cols).flat_map(at).collect()
+        }
+        let (n, m) = (self.u_count, self.v_count);
+        let s = NurbsSurface::new(
+            self.u_degree,
+            self.v_degree,
+            self.u_knots.clone(),
+            self.v_knots.clone(),
+            turned(&self.points, n, m),
+            self.weights.as_ref().map(|w| turned(w, n, m)),
+        )?;
+        let (u, v) = s.breaks();
+        match (without_slivers(u), without_slivers(v)) {
+            (None, None) => Ok(s),
+            (a, b) => s.trimmed(a.unwrap_or(s.domain().0), b.unwrap_or(s.domain().1)),
+        }
+    }
+}
+
+fn place(h: &Hom) -> Point {
+    Vec3::new(h[0], h[1], h[2]) / h[3]
+}
+
+fn put(h: &mut Hom, p: Point) {
+    *h = [p.x * h[3], p.y * h[3], p.z * h[3], h[3]];
+}
+
+/// The line or circle that a curve traces exactly, running the same way.
+pub fn line_or_circle(c: &NurbsCurve) -> Option<Curve> {
+    let pts = c.control_points();
+    let (a, z) = (place(&pts[0]), place(&pts[pts.len() - 1]));
+    let size = pts.iter().map(|p| place(p).dist(a)).fold(0.0, f64::max);
+    let tol = 1e-9 * size.max(1e-3);
+    if a.dist(z) > tol {
+        let d = (z - a).unit();
+        let mut last = -tol;
+        let straight = pts.iter().all(|p| {
+            let p = place(p);
+            let along = (p - a).dot(d);
+            let ok = (p - a).reject(d).norm() <= tol && along >= last;
+            last = along - tol;
+            ok
+        });
+        if straight {
+            return Some(Curve::Line { o: a, d });
+        }
+    }
+    if c.degree() < 2 {
+        return None;
+    }
+    let (lo, hi) = c.domain();
+    let at = |k: f64| c.eval(lo + (hi - lo) * k);
+    let (p, q, r) = (at(0.0), at(0.31), at(0.67));
+    let (u, v) = (q - p, r - p);
+    let n = u.cross(v);
+    let n2 = n.norm2();
+    if n2 < 1e-12 * size.powi(4) {
+        return None;
+    }
+    let o = p + (v.cross(n) * -u.norm2() + u.cross(n) * v.norm2()) * (-0.5 / n2);
+    let radius = o.dist(p);
+    if !(radius.is_finite() && radius < 1e6 * size) {
+        return None;
+    }
+    // Three points give the turning direction, unless the curve runs round more
+    // than once.
+    let f = Frame::from_zx(o, n, p - o);
+    let mut turned = 0.0;
+    let mut prev = p;
+    for w in c.breaks().windows(2) {
+        let m = 2 * c.degree() + 1;
+        for i in 1..=m {
+            let s = c.eval(w[0] + (w[1] - w[0]) * i as f64 / m as f64);
+            let l = f.to_local(s);
+            if l.z.abs() > tol || (l.norm() - radius).abs() > tol {
+                return None;
             }
+            let (e0, e1) = ((prev - o).unit(), (s - o).unit());
+            let step = e0.angle(e1);
+            if e0.cross(e1).dot(f.z) < -1e-12 {
+                return None;
+            }
+            turned += step;
+            prev = s;
         }
-        let o = self.points[0];
-        let size = self.points.iter().map(|p| p.dist(o)).fold(0.0, f64::max);
-        if n.norm() < 1e-9 * size * size {
-            return None;
+    }
+    (turned <= TAU + 1e-6).then_some(Curve::Circle { f, r: radius })
+}
+
+/// The plane that holds every control point, with the natural normal of the
+/// surface.
+pub fn plane_of(s: &NurbsSurface) -> Option<Surface> {
+    let (nu, nv) = s.counts();
+    let pts = s.control_points();
+    let o = place(&pts[0]);
+    // Most surfaces are not flat, and their corners show it.
+    let size = s.bbox(s.domain().0, s.domain().1).diagonal();
+    let tol = 1e-9 * size.max(1e-3);
+    let [a, b, c] = [nu - 1, nu * (nv - 1), nu * nv - 1].map(|i| place(&pts[i]) - o);
+    let far = |n: Vec3| (a.dot(n).abs()).max(b.dot(n).abs()).max(c.dot(n).abs());
+    if let Some(n) = a
+        .cross(b)
+        .try_unit()
+        .filter(|_| a.cross(b).norm() > 0.01 * size * size)
+        && far(n) > 1e-6 * size
+    {
+        return None;
+    }
+    let at = |i: usize, j: usize| place(&pts[i + j * nu]);
+    let mut n = Vec3::ZERO;
+    for i in 1..nu {
+        for j in 1..nv {
+            let o = at(i - 1, j - 1);
+            n += (at(i, j - 1) - o).cross(at(i - 1, j) - o);
         }
-        let f = Frame::from_z(o, n);
-        let tol = 1e-9 * size.max(1e-3);
-        self.points
-            .iter()
-            .all(|p| (*p - o).dot(f.z).abs() <= tol)
-            .then_some(Surface::Plane(f))
+    }
+    if n.norm() < 1e-9 * size * size {
+        return None;
+    }
+    let f = Frame::from_z(o, n);
+    pts.iter()
+        .all(|p| (place(p) - o).dot(f.z).abs() <= tol)
+        .then_some(Surface::Plane(f))
+}
+
+/// Control points as lines across one direction: line `k` holds the points
+/// `k * step + j * other` for `j` below `count`.
+struct Net<'a> {
+    points: &'a mut [Hom],
+    step: usize,
+    other: usize,
+    count: usize,
+    lines: usize,
+}
+
+impl Net<'_> {
+    fn at(&self, line: usize, j: usize) -> Point {
+        place(&self.points[line * self.step + j * self.other])
+    }
+    fn set(&mut self, line: usize, j: usize, p: Point) {
+        put(&mut self.points[line * self.step + j * self.other], p);
     }
 
-    /// Plug the kernel's NURBS surface in here. The `bool` of the result tells
-    /// whether the kernel's natural normal points against `du x dv`.
-    ///
-    /// The reader removes seam edges on every surface. A closed NURBS surface
-    /// needs the same treatment in the kernel (periodic, without a seam), or
-    /// `solid.rs` has to keep the seams of such faces.
-    pub fn to_surface(&self) -> std::result::Result<(Surface, bool), String> {
-        Err(format!(
-            "B-spline surfaces are not supported yet (degree {} by {})",
-            self.u_degree, self.v_degree
-        ))
+    /// Puts right what rounding has done to joints and ends. `seam` is the gap
+    /// that may be between ends that should meet. Returns whether anything had
+    /// to move.
+    fn tidy(&mut self, knots: &[f64], degree: usize, size: f64, seam: f64) -> bool {
+        let (tiny, last) = (1e-14 * size, self.lines - 1);
+        let mut moved = false;
+        // Ends that are drawn together to one point.
+        for line in [0, last] {
+            let far = (1..self.count).map(|j| self.at(line, j).dist(self.at(line, 0)));
+            let far = far.fold(0.0, f64::max);
+            if self.count > 1 && far > 0.0 && far <= ROUNDING.min(1e-3 * size) {
+                let sum = (0..self.count).fold(Vec3::ZERO, |s, j| s + self.at(line, j));
+                let p = sum / self.count as f64;
+                (0..self.count).for_each(|j| self.set(line, j, p));
+                moved = true;
+            }
+        }
+        // Joints where nothing but the control points makes the pieces fit.
+        let mut i = degree + 1;
+        while i < knots.len() - degree - 1 {
+            let run = knots[i..].iter().take_while(|&&k| k == knots[i]).count();
+            if run >= degree && degree > 1 {
+                moved |= self.straighten(i - 1, i - 2, i, tiny);
+            }
+            i += run;
+        }
+        // Ends that meet.
+        let gap = |s: &Self, j: usize| s.at(0, j).dist(s.at(last, j));
+        let wide = (0..self.count).map(|j| gap(self, j)).fold(0.0, f64::max);
+        let point = (1..self.count).all(|j| self.at(0, j) == self.at(0, 0));
+        if last > 2 && wide <= seam.min(1e-3 * size) && (self.count == 1 || !point) {
+            if wide > 0.0 {
+                for j in 0..self.count {
+                    let p = (self.at(0, j) + self.at(last, j)) * 0.5;
+                    self.set(0, j, p);
+                    self.set(last, j, p);
+                }
+                moved = true;
+            }
+            if degree > 1 && self.straighten(0, last - 1, 1, tiny) {
+                for j in 0..self.count {
+                    let p = self.at(0, j);
+                    self.set(last, j, p);
+                }
+                moved = true;
+            }
+        }
+        moved
     }
+
+    /// Moves the points of a line onto the straight way between their
+    /// neighbours, if no more than rounding keeps them from it.
+    fn straighten(&mut self, line: usize, a: usize, b: usize, tiny: f64) -> bool {
+        let on = |s: &Self, j: usize| {
+            let (p, q) = (s.at(a, j), s.at(b, j));
+            let d = q - p;
+            let k = ((s.at(line, j) - p).dot(d) / d.norm2().max(1e-300)).clamp(0.0, 1.0);
+            p + d * k
+        };
+        let off = (0..self.count).map(|j| on(self, j).dist(self.at(line, j)));
+        let off = off.fold(0.0, f64::max);
+        if off <= tiny || off > ROUNDING {
+            return false;
+        }
+        for j in 0..self.count {
+            let p = on(self, j);
+            self.set(line, j, p);
+        }
+        true
+    }
+}
+
+/// The surface without the small gaps and creases that the limited digits of a
+/// file leave. Ends that are at most `seam` apart are joined.
+pub fn tidy(s: NurbsSurface, seam: f64) -> NurbsSurface {
+    let (nu, nv) = s.counts();
+    let mut points = s.control_points().to_vec();
+    let size = s.bbox(s.domain().0, s.domain().1).diagonal();
+    let mut moved = false;
+    for along_v in [false, true] {
+        let knots = if along_v { s.knots().1 } else { s.knots().0 };
+        let degree = if along_v {
+            s.degrees().1
+        } else {
+            s.degrees().0
+        };
+        let mut net = Net {
+            points: &mut points,
+            step: if along_v { nu } else { 1 },
+            other: if along_v { 1 } else { nu },
+            count: if along_v { nu } else { nv },
+            lines: if along_v { nv } else { nu },
+        };
+        moved |= net.tidy(knots, degree, size, seam);
+    }
+    if !moved {
+        return s;
+    }
+    let (p, q) = s.degrees();
+    let (ku, kv) = (s.knots().0.to_vec(), s.knots().1.to_vec());
+    NurbsSurface::from_homogeneous(p, q, ku, kv, points).unwrap_or(s)
+}
+
+/// The same for a curve.
+pub fn tidy_curve(c: NurbsCurve) -> NurbsCurve {
+    let mut points = c.control_points().to_vec();
+    let (a, b) = c.domain();
+    let size = c.bbox(a, b).diagonal();
+    let mut net = Net {
+        step: 1,
+        other: 1,
+        count: 1,
+        lines: points.len(),
+        points: &mut points,
+    };
+    if !net.tidy(c.knots(), c.degree(), size, ROUNDING) {
+        return c;
+    }
+    NurbsCurve::from_homogeneous(c.degree(), c.knots().to_vec(), points).unwrap_or(c)
+}
+
+/// The inner parameters at which a curve turns a corner.
+pub fn corners(c: &NurbsCurve) -> Vec<f64> {
+    let (knots, p, breaks) = (c.knots(), c.degree(), c.breaks());
+    // Only as many equal knots as the degree make a corner possible.
+    if !knots[p + 1..knots.len() - p - 1]
+        .windows(p)
+        .any(|w| w[0] == w[p - 1])
+    {
+        return Vec::new();
+    }
+    let (lo, hi) = c.domain();
+    let h = 1e-9 * (hi - lo);
+    let inner = breaks[1..breaks.len() - 1].iter().copied();
+    inner
+        .filter(|&x| knots.iter().filter(|&&k| k == x).count() >= p)
+        .filter(|&x| {
+            let way = |t: f64| c.d1(t).1.try_unit();
+            match (way(x - h), way(x + h)) {
+                (Some(a), Some(b)) => a.dist(b) > 1e-6,
+                _ => false,
+            }
+        })
+        .collect()
+}
+
+/// The inner parameters in one direction at which patches meet at an angle.
+pub fn creases(s: &NurbsSurface, along_v: bool) -> Vec<f64> {
+    let (here, other) = if along_v {
+        (s.breaks().1, s.breaks().0)
+    } else {
+        s.breaks()
+    };
+    let knots = if along_v { s.knots().1 } else { s.knots().0 };
+    let p = if along_v {
+        s.degrees().1
+    } else {
+        s.degrees().0
+    };
+    let h = 1e-9 * (here[here.len() - 1] - here[0]);
+    let normal = |x: f64, t: f64| {
+        if along_v {
+            s.normal(t, x)
+        } else {
+            s.normal(x, t)
+        }
+    };
+    let bent = |x: f64| {
+        other.windows(2).any(|w| {
+            [0.13, 0.52, 0.91].iter().any(|k| {
+                let t = w[0] + (w[1] - w[0]) * k;
+                normal(x - h, t).dot(normal(x + h, t)) < 1.0 - 1e-12
+            })
+        })
+    };
+    let inner = here[1..here.len() - 1].iter().copied();
+    inner
+        .filter(|&x| knots.iter().filter(|&&k| k == x).count() >= p && bent(x))
+        .collect()
+}
+
+/// Whether the two ends of a direction lie on each other, smoothly or not, and
+/// are more than a point.
+pub fn ends_meet(s: &NurbsSurface, along_v: bool) -> bool {
+    let (nu, nv) = s.counts();
+    let pts = s.control_points();
+    let (n, step, last) = if along_v {
+        (nu, 1, nu * (nv - 1))
+    } else {
+        (nv, nu, nu - 1)
+    };
+    let tol = 1e-9 * s.bbox(s.domain().0, s.domain().1).diagonal();
+    let at = |i: usize| place(&pts[i]);
+    (0..n).all(|k| at(k * step).dist(at(k * step + last)) <= tol)
+        && (1..n).any(|k| at(k * step).dist(at(0)) > tol)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use heartwood::math::vec::vec3;
+
+    fn found(c: &BsplineCurve) -> Option<Curve> {
+        line_or_circle(&c.to_nurbs().unwrap())
+    }
 
     #[test]
     fn a_rational_circle_is_recognised_with_its_direction() {
@@ -499,17 +748,17 @@ mod tests {
             weights: Some(weights),
             knots,
         };
-        let Some(Curve::Circle { f, r }) = c.as_line_or_circle() else {
+        let Some(Curve::Circle { f, r }) = found(&c) else {
             panic!()
         };
         assert!((r - 3.0).abs() < 1e-12 && f.o.dist(vec3(1.0, 0.0, 2.0)) < 1e-12 && f.z.z > 0.0);
         c.points.reverse();
-        let Some(Curve::Circle { f, .. }) = c.as_line_or_circle() else {
+        let Some(Curve::Circle { f, .. }) = found(&c) else {
             panic!()
         };
         assert!(f.z.z < 0.0);
         c.points[3].x += 1e-3;
-        assert!(c.as_line_or_circle().is_none());
+        assert!(found(&c).is_none());
     }
 
     #[test]
@@ -526,10 +775,11 @@ mod tests {
             weights: None,
             knots,
         };
+        let n = c.to_nurbs().unwrap();
         for i in 0..=20 {
             let t = i as f64 / 20.0;
-            assert!((c.eval(t).x - t).abs() < 1e-15);
+            assert!((n.eval(t).x - t).abs() < 1e-15);
         }
-        assert!(matches!(c.as_line_or_circle(), Some(Curve::Line { .. })));
+        assert!(matches!(found(&c), Some(Curve::Line { .. })));
     }
 }

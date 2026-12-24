@@ -1,11 +1,14 @@
 //! Booleans that went wrong at some point, here or in other kernels.
 
 use heartwood::audit::{audit_body, audit_boolean};
-use heartwood::boolean::{Op, boolean};
-use heartwood::mass::volume;
-use heartwood::math::{Frame, Vec3, vec::vec3};
+use heartwood::boolean::{Op, boolean, intersect, subtract, union, union_all};
+use heartwood::geom::Surface;
+use heartwood::mass::{face_mass, volume};
+use heartwood::math::{Frame, Transform, Vec3, vec::vec2, vec::vec3};
 use heartwood::primitives::*;
-use heartwood::topo::{Body, check};
+use heartwood::sweep::{Profile, extrude, revolve};
+use heartwood::topo::{Body, Face, Fin, check};
+use std::f64::consts::{FRAC_PI_2, FRAC_PI_4, PI};
 
 /// Volumes of the union, the common part and the difference. Each result has
 /// to be a sound body that holds the right points, and the volumes have to add
@@ -36,4 +39,275 @@ fn rods_that_touch_from_the_inside() {
         let [_, common, _] = all(&a, &rod(vec3(0.0, y, -5.0), Vec3::Z, 0.75));
         assert!((common - 3.10443888617926).abs() < 1e-8, "{y}: {common}");
     }
+}
+
+/// Checks a pair in both orders, with the parts turned about their own axes,
+/// and far from the origin. `want` holds the volumes of the union, the common
+/// part, the first without the second and the second without the first.
+#[track_caller]
+fn every_way(pair: impl Fn(f64) -> (Body, Body), want: [f64; 4], tol: f64) {
+    for (turn, far) in [(0.0, 0.0), (FRAC_PI_4, 0.0), (FRAC_PI_2, 5000.0), (1.234, 5000.0)] {
+        let (a, b) = pair(turn);
+        let t = Transform::translate(vec3(far, far, far));
+        let (a, b) = (a.transformed(&t), b.transformed(&t));
+        let (v, w) = (all(&a, &b), all(&b, &a));
+        for (k, got) in [v[0], v[1], v[2], w[2]].into_iter().enumerate() {
+            assert!((got - want[k]).abs() < tol, "turn {turn}, {far} away: {v:?} {w:?}, not {want:?}");
+        }
+        assert!((v[0] - w[0]).abs() < tol && (v[1] - w[1]).abs() < tol);
+    }
+}
+
+/// A frame at `o` along `z`, turned about it.
+fn turned(o: Vec3, z: Vec3, turn: f64) -> Frame {
+    let f = Frame::from_z(o, z);
+    Frame::from_zx(o, z, f.x * turn.cos() + f.y * turn.sin())
+}
+
+/// The area that two circles share, with their centres `d` apart.
+fn lens(r: f64, q: f64, d: f64) -> f64 {
+    if d <= (r - q).abs() {
+        return PI * r.min(q).powi(2);
+    }
+    let x = (d * d + r * r - q * q) / (2.0 * d);
+    let part = |r: f64, x: f64| r * r * (x / r).acos() - x * (r * r - x * x).sqrt();
+    part(r, x) + part(q, d - x)
+}
+
+/// The integral of `f` over -1 to 1, for an `f` with square roots at the ends.
+fn integral(f: impl Fn(f64) -> f64) -> f64 {
+    let n = 2000;
+    let h = PI / n as f64;
+    (0..n).map(|i| (i as f64 + 0.5) * h).map(|t| f(t.cos()) * t.sin() * h).sum()
+}
+
+/// OCCT issue 1766: the difference came out empty.
+#[test]
+fn spheres_a_micrometre_apart() {
+    let (r, d) = (100.0, 1e-3);
+    let ball = 4.0 / 3.0 * PI * r * r * r;
+    let less = PI * r * r * d - PI * d.powi(3) / 12.0;
+    let at = |x: f64, t: f64| sphere(&turned(vec3(x, 0.0, 0.0), Vec3::Z, t), r);
+    every_way(|t| (at(0.0, t), at(d, -t)), [ball + less, ball - less, less, less], 1e-5);
+}
+
+/// OCCT issue 1921: the difference of the rings moved sideways came out empty.
+#[test]
+fn rings_a_little_apart() {
+    let (r, w) = (80.0, 20.0);
+    let ring = 2.0 * PI * PI * r * w * w;
+    let at = |o: Vec3, t: f64| torus(&turned(o, Vec3::Z, t), r, w);
+    // Slices across the axis are flat rings, and so are all their overlaps
+    // lenses.
+    let common = w * integral(|z| {
+        let h = w * (1.0 - z * z).sqrt();
+        let (o, i) = (r + h, r - h);
+        lens(o, o, 1.0) - 2.0 * lens(o, i, 1.0) + lens(i, i, 1.0)
+    });
+    let less = ring - common;
+    assert!((less / 12800.0 - 1.0).abs() < 0.01, "{less}");
+    every_way(|t| (at(Vec3::ZERO, t), at(Vec3::X, -t)), [ring + less, common, less, less], 1e-2);
+    // Moved along the axis, the ring turns the overlap of two discs.
+    let less = 2.0 * PI * r * (PI * w * w - lens(w, w, 1.0));
+    assert!((less - 20104.0984).abs() < 1e-3, "{less}");
+    every_way(|t| (at(Vec3::ZERO, t), at(Vec3::Z, -t)), [ring + less, ring - less, less, less], 1e-5);
+}
+
+/// OCCT issue 1925: two equal cylinders had nothing in common.
+#[test]
+fn a_rod_and_its_copy() {
+    let v = PI * 13.0 * 13.0 * 10.0;
+    let rod = |t: f64| cylinder(&turned(Vec3::ZERO, Vec3::Z, t), 13.0, 10.0);
+    every_way(|t| (rod(0.25 + t), rod(0.25)), [v, v, 0.0, 0.0], 1e-9);
+}
+
+/// OCCT issue 1767: the union of nearly equal crossing rods was not valid.
+#[test]
+fn nearly_equal_rods_that_cross() {
+    let (r, q) = (1.0, 1.00001);
+    let (a, b) = (PI * r * r * 2.0, PI * q * q * 2.0);
+    // Slices across both axes are rectangles, cut short by the caps.
+    let common = r * integral(|z| {
+        let (x, y) = ((r * r - r * r * z * z).sqrt(), (q * q - r * r * z * z).sqrt());
+        4.0 * x.min(1.0) * y.min(1.0)
+    });
+    assert!((common - 5.33341).abs() < 1e-5, "{common}");
+    every_way(
+        |t| {
+            let f = turned(vec3(0.0, 0.0, -1.0), Vec3::Z, t);
+            (cylinder(&f, r, 2.0), cylinder(&turned(vec3(-1.0, 0.0, 0.0), Vec3::X, t), q, 2.0))
+        },
+        [a + b - common, common, a - common, b - common],
+        2e-7,
+    );
+}
+
+/// OCCT issue 1852: a rod that ends on the axis of another was not cut.
+#[test]
+fn a_rod_that_ends_on_the_axis_of_another() {
+    let (sin, common) = (72.0 / 74.8615f64, 74.8615);
+    let d = vec3((1.0 - sin * sin).sqrt(), sin, 0.0);
+    let (a, b) = (PI * 9.0 * 75.9013, PI * 9.0 * 42.0);
+    every_way(
+        |t| (cylinder(&turned(Vec3::ZERO, d, t), 3.0, 75.9013), cylinder(&turned(vec3(-21.0, 0.0, 0.0), Vec3::X, -t), 3.0, 42.0)),
+        [a + b - common, common, a - common, b - common],
+        1e-6,
+    );
+}
+
+/// OCCT issue 1687: the union of a part with its copy came out empty.
+#[test]
+fn a_part_and_its_copy() {
+    let mut d = Profile::on(Frame::WORLD);
+    d.move_to((0.0, 0.0)).line_to((20.0, 0.0)).line_to((20.0, 10.0)).line_to((12.0, 14.0));
+    d.line_to((3.0, 14.0)).arc_through((3.0 - 3.0 * 0.5f64.sqrt(), 11.0 + 3.0 * 0.5f64.sqrt()), (0.0, 11.0)).close();
+    let a = extrude(&d.build().unwrap(), Vec3::Z * 7.0).unwrap();
+    assert_eq!(a.face_count(), 8);
+    let v = volume(&a);
+    every_way(|_| (a.clone(), a.clone()), [v, v, 0.0, 0.0], 1e-9);
+    assert_eq!(union(&a, &a).unwrap().face_count(), 8);
+}
+
+/// OCCT issue 1725: the result depended on the order of the faces of the tool.
+#[test]
+fn the_order_of_the_faces_makes_no_difference() {
+    let s = FRAC_PI_4.sin();
+    let mut d = Profile::on(Frame::from_zx(Vec3::ZERO, vec3(s, -s, 0.0), vec3(s, s, 0.0)));
+    d.polygon(&[(0.0, 10.0), (4.0, 10.0), (4.0, 14.0), (0.0, 14.0)]);
+    let tool = revolve(&d.build().unwrap(), Vec3::ZERO, Vec3::Z, FRAC_PI_2).unwrap();
+    assert_eq!(tool.face_count(), 5);
+    let part = cylinder(&Frame::WORLD, 10.0, 30.0);
+    let faces: Vec<_> = tool.faces().map(|f| f.0).collect();
+    for start in 0..5 {
+        let mut b = Body::new();
+        let vs: Vec<_> = tool.vertices().map(|(id, v)| (id, b.add_vertex_tol(v.p, v.tol))).collect();
+        let vertex = |id| vs.iter().find(|v| v.0 == id).unwrap().1;
+        let es: Vec<_> = tool.edges().map(|(id, e)| (id, b.add_edge(e.geom.clone(), e.v.map(vertex)))).collect();
+        let edge = |id| es.iter().find(|e| e.0 == id).unwrap().1;
+        for k in 0..5 {
+            let f = tool.face(faces[(start + k) % 5]);
+            let loops = f.loops.iter().map(|l| l.iter().map(|x| Fin { edge: edge(x.edge), ..*x }).collect());
+            b.add_face(Face::new(f.surface.clone(), f.sense, loops.collect::<Vec<Vec<_>>>()));
+        }
+        let [_, common, less] = all(&part, &b);
+        assert!((common - 16.0 * PI).abs() < 1e-9 && (less - 2984.0 * PI).abs() < 1e-7, "{start}: {common} {less}");
+    }
+}
+
+/// OCCT issue 1935: the third rod was counted twice.
+#[test]
+fn rods_half_a_degree_apart() {
+    let at = |o: [f64; 3], d: [f64; 2], t: f64| {
+        cylinder(&turned(vec3(o[0], o[1], o[2]), vec3(d[0], d[1], 0.0), t), 2.0, 20.0)
+    };
+    for t in [0.0, 0.5, FRAC_PI_2] {
+        let rods = [
+            at([-1.5672800503261566, 14.911673600635213, 24.08999114127576], [-0.9945218953682732, -0.10452846326765454], t),
+            at([-1.697515297432162, 14.89890055212538, 24.08999359852679], [-0.9935718556765872, -0.11320321376790901], t),
+            at([-1.8276134211632598, 14.884716838369858, 24.089995486012096], [-0.9925461516413224, -0.12186934340514395], t),
+        ];
+        let two = union(&rods[0], &rods[1]).unwrap();
+        assert!((volume(&two) - 259.784425171).abs() < 1e-6, "{}", volume(&two));
+        let [three, common, _] = all(&two, &rods[2]);
+        assert!((three - 268.263178241).abs() < 1e-6, "{three}");
+        assert!((common - 242.848659218).abs() < 1e-6, "{common}");
+        assert!((volume(&union_all(&rods).unwrap()) - three).abs() < 1e-9);
+    }
+}
+
+/// build123d issue 1428: a cap got lost where faces were joined.
+#[test]
+fn a_ball_that_looks_out_of_a_cube() {
+    let cap = PI * (15.0 - 1.0) / 3.0;
+    let (ball, cube) = (500.0 / 3.0 * PI, 512.0);
+    let common = ball - 6.0 * cap;
+    let make = |t: f64| (block_between(vec3(-4.0, -4.0, -4.0), vec3(4.0, 4.0, 4.0)), sphere(&turned(Vec3::ZERO, vec3(0.3, t, 1.0), t), 5.0));
+    every_way(make, [cube + 6.0 * cap, common, cube - common, 6.0 * cap], 1e-8);
+    let (a, b) = make(0.0);
+    assert_eq!(union(&a, &b).unwrap().face_count(), 12);
+    assert_eq!(subtract(&b, &a).unwrap().face_count(), 12);
+}
+
+/// build123d issue 1215: joining the flush faces broke the body.
+#[test]
+fn a_wedge_flush_with_a_plate() {
+    let plate = || block_between(vec3(-30.0, -20.0, 0.0), vec3(30.0, 20.0, 10.0));
+    let wedge = || {
+        let f = Frame::from_zx(vec3(-30.0, 0.0, 0.0), Vec3::X, Vec3::Y);
+        prism(&f, &[vec2(-7.5, -11.0), vec2(7.5, -11.0), vec2(10.0, 1.0), vec2(-10.0, 1.0)], 30.0)
+    };
+    every_way(|_| (plate(), wedge()), [29706.25, 593.75, 23406.25, 5706.25], 1e-8);
+    assert_eq!(union(&plate(), &wedge()).unwrap().face_count(), 10);
+}
+
+/// build123d issue 1597: a ring on the side of a cone did not cut its face.
+#[test]
+fn a_ring_on_the_side_of_a_cone() {
+    // Along the side of the cone, and out of it.
+    let (n, o) = (vec3(6.0, 0.0, 7.0).unit(), vec3(8.5, 0.0, 3.0));
+    for t in [0.0, 0.7, PI] {
+        let hill = cone(&turned(Vec3::ZERO, Vec3::Z, t), 12.0, 5.0, 6.0);
+        let post = |r: f64| cylinder(&turned(o - n * 2.0, n, t), r, 10.0);
+        let ring = subtract(&post(3.0), &post(2.0)).unwrap();
+        let [_, common, _] = all(&hill, &ring);
+        let one = all(&hill, &post(3.0))[1] - all(&hill, &post(2.0))[1];
+        assert!((common - one).abs() < 1e-9, "{common} {one}");
+        let c = intersect(&hill, &ring).unwrap();
+        let side: f64 = c.faces().filter(|f| matches!(f.1.surface, Surface::Cone { .. })).map(|f| face_mass(&c, f.0).area).sum();
+        assert!((side - 15.8627).abs() < 1e-4, "{side}");
+    }
+}
+
+/// SolidCraft issue 37600.
+#[test]
+fn a_rod_through_the_wall_of_a_ring() {
+    let (a, b) = (2.0 * PI * PI * 10.0 * 6.25, PI * 16.0 * 11.0);
+    let common = 107.1994;
+    every_way(
+        |t| (torus(&turned(Vec3::ZERO, Vec3::Z, t), 10.0, 2.5), cylinder(&turned(vec3(8.500001, 0.0, -1.0), Vec3::Z, -t), 4.0, 11.0)),
+        [a + b - common, common, a - common, b - common],
+        1e-4,
+    );
+}
+
+/// SolidCraft issue 38848: a strip 63 nm thick joins the halves.
+#[test]
+fn a_rod_cut_by_one_a_hair_thinner() {
+    let (r, q, d) = (7.006f64, 7.00597f64, 0.000033);
+    let sin = 70f64.to_radians().sin();
+    // Slices along both axes are parallelograms.
+    let common = integral(|z| {
+        let h = q * z;
+        let (x, y) = ((r * r - (h + d) * (h + d)).max(0.0).sqrt(), q * (1.0 - z * z).sqrt());
+        4.0 * x * y / sin * q
+    });
+    let v = [PI * r * r * 60.0, PI * q * q * 60.0];
+    assert!((v[0] - common - 7300.389).abs() < 1e-3, "{}", v[0] - common);
+    every_way(
+        |t| {
+            let e = vec3(70f64.to_radians().cos(), sin, 0.0);
+            (cylinder(&turned(vec3(-30.0, 0.0, 0.0), Vec3::X, t), r, 60.0), cylinder(&turned(e * -30.0 + Vec3::Z * d, e, -t), q, 60.0))
+        },
+        [v[0] + v[1] - common, common, v[0] - common, v[1] - common],
+        1e-3,
+    );
+}
+
+/// SolidCraft issue 37969: half of the volume was missing. The overlap is ten
+/// times the tolerance deep.
+#[test]
+fn large_rods_that_overlap_by_a_nanometre() {
+    let v = PI * 450.0 * 450.0 * 1390.0;
+    let rod = |x: f64, t: f64| cylinder(&turned(vec3(x, 0.0, 0.0), Vec3::Z, t), 450.0, 1390.0);
+    every_way(|t| (rod(0.0, t), rod(900.0 - 1e-6, -t)), [2.0 * v, 0.0, v, v], 1e-1);
+}
+
+/// usd-brep issue 50: a plug that fills its hole gave nothing in one order.
+#[test]
+fn a_plug_that_fills_its_hole() {
+    let cube = |h: f64| block_between(vec3(-h, -h, -h), vec3(h, h, h));
+    let hollow = subtract(&cube(5.0), &cube(3.0)).unwrap();
+    every_way(|_| (hollow.clone(), cube(3.0)), [1000.0, 0.0, 784.0, 216.0], 1e-9);
+    assert_eq!(union(&hollow, &cube(3.0)).unwrap().face_count(), 6);
+    assert_eq!(union(&cube(3.0), &hollow).unwrap().face_count(), 6);
 }

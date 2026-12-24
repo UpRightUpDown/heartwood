@@ -1,7 +1,10 @@
 //! Solids with free-form faces.
 
+mod common;
+
+use common::{any_move, parts};
 use heartwood::audit::{Rng, audit_body};
-use heartwood::boolean::{subtract, union as unite};
+use heartwood::boolean::{Op, boolean};
 use heartwood::convert::to_nurbs;
 use heartwood::geom::Curve;
 use heartwood::geom::nurbs::NurbsSurface;
@@ -42,34 +45,6 @@ fn a_slab_has_its_exact_volume() {
     let m = mass(&b);
     assert!((m.volume - 32000.0).abs() < 1e-8, "{}", m.volume);
     audit_body(&b).unwrap();
-}
-
-/// Solids with every kind of analytic face, also with poles, an apex, holes and
-/// faces that go all the way round.
-fn parts() -> Vec<(&'static str, Body)> {
-    let f = Frame::from_zx(vec3(0.3, -0.2, 0.5), vec3(0.2, -0.4, 0.9), Vec3::X);
-    let at = |x: f64, y: f64, z: f64| f.at(f.to_world(vec3(x, y, z)));
-    let cut = |a: &Body, b: &Body| subtract(a, b).unwrap();
-    let block = block(&f, vec3(4.0, 3.0, 2.0));
-    vec![
-        ("sphere", sphere(&f, 1.5)),
-        ("torus", torus(&f, 3.0, 1.0)),
-        ("cylinder", cylinder(&f, 1.2, 2.5)),
-        ("cone", cone(&f, 1.5, 0.0, 2.0)),
-        ("frustum", cone(&f, 1.5, 0.7, 2.0)),
-        ("drilled block", cut(&block, &cylinder(&at(2.0, 1.5, -1.0), 0.6, 4.0))),
-        ("block with a dent", cut(&block, &sphere(&at(1.0, 1.0, 2.0), 0.7))),
-        ("notched sphere", cut(&sphere(&f, 1.5), &block)),
-        ("drilled sphere", cut(&sphere(&f, 1.5), &cylinder(&at(0.2, 0.1, -3.0), 0.5, 6.0))),
-        ("cut torus", cut(&torus(&f, 3.0, 1.0), &block)),
-        ("drilled torus", cut(&torus(&f, 3.0, 1.0), &cylinder(&at(3.0, 0.0, -3.0), 0.5, 6.0))),
-        ("crossing rods", unite(&cylinder(&at(0.0, 0.0, -2.0), 1.0, 4.0), &rod(&f)).unwrap()),
-        ("notched cone", cut(&cone(&f, 1.5, 0.0, 2.0), &block)),
-    ]
-}
-
-fn rod(f: &Frame) -> Body {
-    cylinder(&Frame::from_zx(f.o - f.x * 2.0, f.x, f.z), 0.8, 4.0)
 }
 
 #[test]
@@ -189,4 +164,97 @@ fn curves_meet_nurbs_where_they_meet_the_same_analytic_surface() {
         }
     }
     assert!(seen[0] > 2000 && seen[1] > 500, "{seen:?}");
+}
+
+/// The volumes come from an independent integral over the parameter plane.
+#[test]
+fn slabs_are_cut_by_a_box() {
+    let (a, b) = (slab(1, Vec3::ZERO), block_between(vec3(10.0, 10.0, 5.0), vec3(30.0, 30.0, 40.0)));
+    let common = 2051.471027522;
+    for (op, v) in [(Op::Subtract, 32000.0 - common), (Op::Intersect, common)] {
+        let c = boolean(&a, &b, op).unwrap();
+        check(&c, 1e-7).unwrap();
+        audit_body(&c).unwrap();
+        assert!((mass(&c).volume - v).abs() < 1e-8, "{op:?} {}", mass(&c).volume);
+    }
+}
+
+#[test]
+fn slabs_are_cut_by_each_other() {
+    let (a, b) = (slab(1, Vec3::ZERO), slab(2, vec3(15.0, 12.0, 22.0)));
+    let common = 72.6232471;
+    for (op, v) in [
+        (Op::Subtract, 32000.0 - common),
+        (Op::Union, 64000.0 - common),
+        (Op::Intersect, common),
+    ] {
+        let c = boolean(&a, &b, op).unwrap();
+        check(&c, 1e-7).unwrap();
+        audit_body(&c).unwrap();
+        assert!((mass(&c).volume - v).abs() < 1e-6, "{op:?} {}", mass(&c).volume);
+    }
+}
+
+/// Volume, area and topology have to come out as they do with analytic faces.
+fn same_result(p: &Body, q: &Body, op: Op, want: &Body) -> Result<(), String> {
+    let c = boolean(p, q, op).map_err(|e| format!("{e:?}"))?;
+    check(&c, 1e-7).map_err(|e| format!("{e:?}"))?;
+    let (m, n) = (mass(want), mass(&c));
+    if (m.volume - n.volume).abs() > 1e-9 || (m.area - n.area).abs() > 1e-8 {
+        return Err(format!("{} {}, {} {}", m.volume, n.volume, m.area, n.area));
+    }
+    Ok(())
+}
+
+/// Every pair of parts once, with one or the other in NURBS form.
+#[test]
+fn booleans_come_out_the_same_with_nurbs() {
+    let all = parts();
+    let mut rng = Rng::new(5);
+    let mut bad = Vec::new();
+    let mut k = 0;
+    for (i, (x, a)) in all.iter().enumerate() {
+        for (y, b) in &all[i..] {
+            let b = b.transformed(&any_move(&mut rng));
+            let op = [Op::Union, Op::Subtract, Op::Intersect][k % 3];
+            let (p, q) =
+                if k % 2 == 0 { (to_nurbs(a).unwrap(), b.clone()) } else { (a.clone(), to_nurbs(&b).unwrap()) };
+            k += 1;
+            if let Err(e) = same_result(&p, &q, op, &boolean(a, &b, op).unwrap()) {
+                bad.push(format!("{x} {op:?} {y}: {e}"));
+            }
+        }
+    }
+    assert!(bad.is_empty(), "{} of {k}\n{}", bad.len(), bad.join("\n"));
+}
+
+/// Pairs that random tests found: a thin lens between two cuts, whose two sides
+/// were taken for one region, and boundaries that run through a pole.
+#[test]
+fn hard_pairs_come_out_the_same_with_nurbs() {
+    let all = parts();
+    for (seed, x, y) in [
+        (13, "block with a dent", "cut torus"),
+        (102, "cone", "notched sphere"),
+        (104, "cone", "notched sphere"),
+        (13, "sphere", "drilled torus"),
+    ] {
+        let mut rng = Rng::new(seed);
+        for (i, a) in all.iter().enumerate() {
+            for b in &all[i..] {
+                let t = any_move(&mut rng);
+                if (a.0, b.0) != (x, y) {
+                    continue;
+                }
+                let (a, b) = (&a.1, b.1.transformed(&t));
+                let (p, q) = (to_nurbs(a).unwrap(), to_nurbs(&b).unwrap());
+                for op in [Op::Union, Op::Subtract, Op::Intersect] {
+                    let want = boolean(a, &b, op).unwrap();
+                    for (p, q) in [(&p, &b), (a, &q)] {
+                        same_result(p, q, op, &want).unwrap_or_else(|e| panic!("{seed} {x} {op:?} {y}: {e}"));
+                    }
+                }
+            }
+        }
+    }
 }

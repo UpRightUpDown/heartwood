@@ -67,6 +67,10 @@ impl Aabb {
             && p.z <= self.max.z
     }
     #[inline]
+    /// The largest coordinate, without its sign.
+    pub fn max_abs(&self) -> f64 {
+        self.min.abs().max(self.max.abs()).max_elem()
+    }
     pub fn center(&self) -> Vec3 {
         (self.min + self.max) * 0.5
     }

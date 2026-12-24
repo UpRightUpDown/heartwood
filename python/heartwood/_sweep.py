@@ -1,0 +1,254 @@
+"""Profiles, paths and the bodies they sweep out."""
+
+import math
+from ctypes import byref, c_double, c_void_p
+
+from ._body import Body, made
+from ._library import (
+    ArgumentError,
+    HwDraw,
+    HwFrame,
+    HwStep,
+    HwVec3,
+    KindError,
+    Object,
+    library,
+)
+from ._values import ORIGIN, axis, frame_of, placement, rows, struct
+
+(
+    _MOVE_TO,
+    _LINE_TO,
+    _ARC_THROUGH,
+    _ARC_TO,
+    _TANGENT_ARC_TO,
+    _ELLIPSE_ARC_TO,
+    _CLOSE,
+    _CIRCLE,
+    _ELLIPSE,
+    _RECTANGLE,
+    _ROUNDED_RECTANGLE,
+    _SLOT,
+) = range(12)
+_PATH_LINE_TO, _PATH_ARC_THROUGH, _PATH_TANGENT_ARC_TO, _PATH_CLOSE = range(4)
+
+
+class _Drawing:
+    """Steps that become an object of the library when they are first needed."""
+
+    __slots__ = ("_object", "_steps")
+
+    def __init__(self):
+        self._steps, self._object = [], None
+
+    def _add(self, step):
+        self._steps.append(step)
+        self._object = None
+        return self
+
+    def _built(self):
+        if self._object is None:
+            out = c_void_p()
+            self._make(byref(out))
+            self._object = Object(out.value)
+        return self._object
+
+
+def _need(thing, kind):
+    if not isinstance(thing, kind):
+        raise KindError(f"a {kind.__name__} is needed here, not {type(thing).__name__}")
+    return thing._built()
+
+
+class Profile(_Drawing):
+    """A flat region: closed wires of lines and arcs in the x-y plane of a frame.
+
+    Every drawing method adds to the profile and returns it, so calls can be
+    chained. Wires may be drawn either way around. A wire inside an odd number of
+    others is a hole. A mistake in the drawing gives a `ProfileError` when the
+    profile is first used; it names the first segment that is wrong, counted from
+    0.
+    """
+
+    __slots__ = ("_frame",)
+
+    def __init__(self, at=None):
+        super().__init__()
+        self._frame = placement(at)
+
+    def _make(self, out):
+        steps = (HwDraw * len(self._steps))(*self._steps)
+        library.hw_profile(self._frame, steps, len(steps), out)
+
+    def _draw(self, kind, *numbers, clockwise=False):
+        return self._add(HwDraw(kind, bool(clockwise), numbers))
+
+    def move_to(self, x, y):
+        """Starts a wire."""
+        return self._draw(_MOVE_TO, x, y)
+
+    def line_to(self, x, y):
+        return self._draw(_LINE_TO, x, y)
+
+    def arc_through(self, middle, end):
+        """The arc through a point to another one."""
+        (a, b), (x, y) = middle, end
+        return self._draw(_ARC_THROUGH, a, b, x, y)
+
+    def arc_to(self, center, end, clockwise=False):
+        """The arc around a centre. The whole circle when `end` is where the wire
+        is now."""
+        (a, b), (x, y) = center, end
+        return self._draw(_ARC_TO, a, b, x, y, clockwise=clockwise)
+
+    def tangent_arc_to(self, x, y):
+        """The arc that goes on in the direction of the segment before it."""
+        return self._draw(_TANGENT_ARC_TO, x, y)
+
+    def ellipse_arc_to(self, center, radii, tilt, end, clockwise=False):
+        """An arc of the ellipse whose first half axis is turned by `tilt` from the
+        x axis. Both ends must lie on it."""
+        (a, b), (rx, ry), (x, y) = center, radii, end
+        return self._draw(_ELLIPSE_ARC_TO, a, b, rx, ry, tilt, x, y, clockwise=clockwise)
+
+    def close(self):
+        """Ends the wire, with a line back to its start unless it is there
+        already."""
+        return self._draw(_CLOSE)
+
+    def polygon(self, corners):
+        """A whole wire of lines."""
+        start = True
+        for x, y in corners:
+            self._draw(_MOVE_TO if start else _LINE_TO, x, y)
+            start = False
+        return self.close()
+
+    def circle(self, center, radius):
+        x, y = center
+        return self._draw(_CIRCLE, x, y, radius)
+
+    def ellipse(self, center, radii, tilt=0.0):
+        (x, y), (a, b) = center, radii
+        return self._draw(_ELLIPSE, x, y, a, b, tilt)
+
+    def rectangle(self, corner, opposite, radius=0.0):
+        """Between two opposite corners, rounded when a radius is given."""
+        (x0, y0), (x1, y1) = corner, opposite
+        if radius:
+            return self._draw(_ROUNDED_RECTANGLE, x0, y0, x1, y1, radius)
+        return self._draw(_RECTANGLE, x0, y0, x1, y1)
+
+    def slot(self, start, end, radius):
+        """The outline of a disc that moves from one point to another."""
+        (x0, y0), (x1, y1) = start, end
+        return self._draw(_SLOT, x0, y0, x1, y1, radius)
+
+    def placed(self, at):
+        """The same drawing on another frame, as a new profile."""
+        new = Profile(at)
+        new._steps = list(self._steps)
+        return new
+
+    @property
+    def area(self):
+        out = c_double()
+        library.hw_profile_area(self._built(), byref(out))
+        return out.value
+
+
+class Path(_Drawing):
+    """A chain of lines and arcs in space, for `pipe`.
+
+    The methods add to the path and return it, as those of `Profile` do. `pipe`
+    reports a step that fits no arc or has no length.
+    """
+
+    __slots__ = ("_radius", "_start")
+
+    def __init__(self, start=ORIGIN):
+        super().__init__()
+        self._start, self._radius = struct(start), None
+
+    @classmethod
+    def through(cls, points, radius=0.0):
+        """Lines between points, with an arc of the given radius at every point
+        between the first and the last. A radius of 0 leaves the corners sharp."""
+        new = cls()
+        new._start, new._radius = rows(points, HwVec3, 3, "the points"), radius
+        return new
+
+    def _make(self, out):
+        if self._radius is None:
+            steps = (HwStep * len(self._steps))(*self._steps)
+            library.hw_path(byref(self._start), steps, len(steps), out)
+        else:
+            library.hw_path_rounded(self._start, len(self._start), self._radius, out)
+
+    def _go(self, kind, *numbers):
+        if self._radius is not None:
+            raise ArgumentError("a path from Path.through is complete")
+        return self._add(HwStep(kind, 0, numbers))
+
+    def line_to(self, x, y, z):
+        return self._go(_PATH_LINE_TO, x, y, z)
+
+    def arc_through(self, middle, end):
+        """The arc through a point to another one."""
+        (a, b, c), (x, y, z) = middle, end
+        return self._go(_PATH_ARC_THROUGH, a, b, c, x, y, z)
+
+    def tangent_arc_to(self, x, y, z):
+        """The arc that goes on in the direction of the step before it."""
+        return self._go(_PATH_TANGENT_ARC_TO, x, y, z)
+
+    def close(self):
+        """Joins the end to the start, with a line unless they meet already. This
+        is the last step."""
+        return self._go(_PATH_CLOSE)
+
+    @property
+    def start_frame(self):
+        """A frame at the start with z along the path, to draw the profile on."""
+        out = HwFrame()
+        library.hw_path_start_frame(self._built(), byref(out))
+        return frame_of(out)
+
+    @property
+    def length(self):
+        out = c_double()
+        library.hw_path_length(self._built(), byref(out))
+        return out.value
+
+
+def extrude(profile, along, *, draft=0.0) -> Body:
+    """Pushes a profile to a height over its plane, or along a vector, which may be
+    at a slant.
+
+    With `draft` the walls lean by that angle. A positive draft takes material away
+    with growing distance from the profile. It needs a height, not a vector.
+    """
+    if hasattr(along, "__len__"):
+        if draft:
+            raise ArgumentError("a draft needs a height, not a vector")
+        return made(library.hw_extrude, _need(profile, Profile), byref(struct(along)))
+    if draft:
+        return made(library.hw_extrude_drafted, _need(profile, Profile), along, draft)
+    return made(library.hw_extrude_between, _need(profile, Profile), 0.0, along)
+
+
+def extrude_between(profile, start, end) -> Body:
+    """Fills the space between two heights over the plane of the profile."""
+    return made(library.hw_extrude_between, _need(profile, Profile), start, end)
+
+
+def revolve(profile, direction, about=ORIGIN, angle=math.tau) -> Body:
+    """Turns a profile about an axis in its plane: the line through `about` in this
+    direction."""
+    return made(library.hw_revolve, _need(profile, Profile), byref(axis(about, direction)), angle)
+
+
+def pipe(profile, path) -> Body:
+    """Moves a profile along a path that starts in its plane and square to it. Draw
+    the profile on `path.start_frame` to get that."""
+    return made(library.hw_pipe, _need(profile, Profile), _need(path, Path))

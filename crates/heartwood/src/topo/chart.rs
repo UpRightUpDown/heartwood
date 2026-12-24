@@ -76,6 +76,8 @@ struct Hit {
     lp: u32,
     /// The loop runs towards larger `a` here.
     up: bool,
+    /// Tells hits on different edges apart.
+    edge: usize,
 }
 
 /// A group number for each loop.
@@ -243,19 +245,21 @@ impl LoopChart {
                 continue;
             }
             if s.fin == TURN {
-                out.push(Hit { b: s.b0, lp, up: y > x });
+                out.push(Hit { b: s.b0, lp, up: y > x, edge: 0 });
                 continue;
             }
             let geom = &self.fins[s.fin as usize].0;
+            let edge = Arc::as_ptr(geom) as usize;
             if let Some(b) = on_circle(c, &geom.curve, s, a0) {
-                out.push(Hit { b, lp, up: y > x });
+                out.push(Hit { b, lp, up: y > x, edge });
                 continue;
             }
             // Work along the curve whatever way the loop runs, so that two loops
             // on both sides of one edge get the very same number.
             let (t0, t1) = if s.t0 < s.t1 { (s.t0, s.t1) } else { (s.t1, s.t0) };
             if c.s.free().is_some() {
-                out.push(Hit { b: on_free(c, &geom.curve, (t0, t1), s, a0), lp, up: y > x });
+                let b = on_free(c, &geom.curve, (t0, t1), s, a0);
+                out.push(Hit { b, lp, up: y > x, edge });
                 continue;
             }
             let t = match &geom.curve {
@@ -275,7 +279,7 @@ impl LoopChart {
                 }
             };
             let b = c.at(geom.curve.eval(t)).1;
-            out.push(Hit { b, lp, up: y > x });
+            out.push(Hit { b, lp, up: y > x, edge });
         }
     }
 
@@ -336,8 +340,10 @@ fn on_circle(c: Coords, curve: &Curve, s: &Seg, a0: f64) -> Option<f64> {
         return None;
     }
     if !c.s.is_plane() {
-        // The same number whatever way the loop runs.
-        return Some(0.5 * (s.b0 + s.b1));
+        // The same number whatever way the loop runs. On the inside of a torus
+        // rounding can put one end at half a turn and the other at minus that.
+        let apart = c.b_periodic() && (s.b0 - s.b1).abs() > PI;
+        return Some(if apart { s.b0.max(s.b1) } else { 0.5 * (s.b0 + s.b1) });
     }
     let m = f.o - fr.o;
     let dx = a0 - m.dot(fr.x);
@@ -353,7 +359,6 @@ fn build(c: Coords, sense: bool, fins: &[(Arc<EdgeGeom>, bool)]) -> Segs {
     let mut segs = Segs::with_capacity(fins.len());
     // Where all columns meet: at the low end, at the high end.
     let ends = ends(c);
-    let low = ends[0].map(|e| e.1);
     let pole = |p: Point| ends.iter().flatten().any(|x| x.1.dist2(p) < 1e-14);
     for (i, (g, fwd)) in fins.iter().enumerate() {
         let mut ts: SmallVec<[f64; 16]> = SmallVec::new();
@@ -457,11 +462,10 @@ fn build(c: Coords, sense: bool, fins: &[(Arc<EdgeGeom>, bool)]) -> Segs {
         let l = segs.len() - 1;
         join(c, &mut segs, l, 0);
     }
-    if let Some(x) = low {
-        turn_at_apex(c, sense, x, fins, &mut segs);
-    }
-    if let Some((_, x)) = ends[1] {
-        turn_at_apex(c, !sense, x, fins, &mut segs);
+    for (end, sense) in ends.into_iter().zip([sense, !sense]) {
+        if let Some(end) = end {
+            turn_at_apex(c, sense, end, fins, &mut segs);
+        }
     }
     segs
 }
@@ -510,7 +514,13 @@ fn ends(c: Coords) -> [Option<(f64, Point)>; 2] {
 /// to another. The turn becomes a stretch of boundary at the height of the
 /// apex, with the face above it. At a high end the face is below it, which
 /// comes to the same as the opposite `sense`.
-fn turn_at_apex(c: Coords, sense: bool, apex: Point, fins: &[(Arc<EdgeGeom>, bool)], segs: &mut Segs) {
+fn turn_at_apex(
+    c: Coords,
+    sense: bool,
+    (b, apex): (f64, Point),
+    fins: &[(Arc<EdgeGeom>, bool)],
+    segs: &mut Segs,
+) {
     let n = segs.len();
     let mut i = 0;
     while i < segs.len() {
@@ -526,7 +536,7 @@ fn turn_at_apex(c: Coords, sense: bool, apex: Point, fins: &[(Arc<EdgeGeom>, boo
                 continue;
             }
             if !c.a_periodic() {
-                let (a0, a1, b) = (s.a1, r.a0, s.b1);
+                let (a0, a1) = (s.a1, r.a0);
                 let turn = Seg { a0, a1, da: a1 - a0, b0: b, b1: b, t0: 0.0, t1: 0.0, fin: TURN };
                 segs.insert(i + 1, turn);
                 i += 2;
@@ -543,8 +553,8 @@ fn turn_at_apex(c: Coords, sense: bool, apex: Point, fins: &[(Arc<EdgeGeom>, boo
                     a0: at(k),
                     a1: at(k + 1),
                     da: way * d / m as f64,
-                    b0: s.b1,
-                    b1: s.b1,
+                    b0: b,
+                    b1: b,
                     t0: 0.0,
                     t1: 0.0,
                     fin: TURN,
@@ -757,6 +767,17 @@ impl Chart {
     }
 
     fn sort_hits(&self, hits: &mut [Hit], swap: bool) {
+        if self.surface.free().is_some() {
+            // The place on the surface is found by a search, so the loops on
+            // both sides of an edge get numbers that differ by rounding.
+            for i in 1..hits.len() {
+                let h = &hits[i];
+                let same = |x: &&Hit| x.edge == h.edge && x.up != h.up && (x.b - h.b).abs() < 1e-9;
+                if let Some(b) = hits[..i].iter().find(same).map(|x| x.b) {
+                    hits[i].b = b;
+                }
+            }
+        }
         hits.sort_unstable_by(|x, y| {
             let above = |h: &Hit| self.inside_above(h.up, swap);
             x.b.total_cmp(&y.b).then(above(x).cmp(&above(y)))
@@ -1116,7 +1137,7 @@ impl Chart {
             let above = |k: usize| self.inside_above(hits[k % m].up, false);
             // Along a column the face lies above and below its boundaries in
             // turn. A column that grazes one does not show that.
-            if m % 2 == 0 && (0..m).all(|k| above(k) != above(k + 1)) {
+            if m.is_multiple_of(2) && (0..m).all(|k| above(k) != above(k + 1)) {
                 for k in (0..m).filter(|&k| above(k)) {
                     link(hits[k].lp, hits[(k + 1) % m].lp);
                 }
