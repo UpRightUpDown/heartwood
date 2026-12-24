@@ -401,7 +401,7 @@ fn check(args: &Arguments) -> Outcome {
         let input = Input::read_some(file)?;
         well &= input.warnings.is_empty();
         for (i, (_, body)) in input.solids.iter().enumerate() {
-            let mut fault = topo::check(body, tolerance).err().map(|e| e.to_string());
+            let mut fault = report::fault(body, tolerance);
             // Broken topology would only confuse the audit, and it takes forever where
             // rounding is worse than its tolerance.
             let audited = !args.has("--quick") && heartwood_io::reach_warning(body).is_none();

@@ -279,8 +279,6 @@ fn drop_spurs(ar: &Arrangement, halves: &mut Halves, bounds: usize) {
 struct Ray {
     dir: Vec3,
     angle: f64,
-    /// How far from the node the piece ends.
-    miss: f64,
     piece: u32,
     end: u8,
     /// Half pieces that leave and enter the node here.
@@ -289,29 +287,28 @@ struct Ray {
 }
 
 /// Outward normal for ordering directions, also at the apex of a cone.
-fn turn_normal(s: &Surface, sense: bool, p: Point, tol: f64) -> Vec3 {
+fn turn_normal(s: &Surface, sense: bool, p: Point, tol: impl Fn() -> f64) -> Vec3 {
     let n = match s.apex() {
-        Some(a) if a.dist(p) < 10.0 * tol => -s.frame().z,
+        Some(a) if a.dist(p) < 10.0 * tol() => -s.frame().z,
         _ => s.normal(p),
     };
     if sense { n } else { -n }
 }
 
-/// The end of a piece, and the direction in which the piece leaves it.
-fn leaving(piece: &Piece, end: u8) -> (Point, Vec3) {
+/// Direction in which a piece leaves its end.
+fn leaving(piece: &Piece, end: u8) -> Vec3 {
     let g = &piece.geom;
     let (t, sign) = if end == 0 { (g.t0, 1.0) } else { (g.t1, -1.0) };
     let (p, d) = g.curve.d1(t);
     let d = d * sign;
     let far = g.curve.eval(t + sign * 1e-3 * (g.t1 - g.t0)) - p;
     // The derivative fails where branches of a curve cross.
-    let d = match (d.try_unit(), far.try_unit()) {
+    match (d.try_unit(), far.try_unit()) {
         (Some(a), Some(b)) if a.dot(b) > 0.95 => a,
         (_, Some(b)) => b,
         (Some(a), None) => a,
         _ => Vec3::ZERO,
-    };
-    (p, d)
+    }
 }
 
 /// Lateral order of two rays that leave in nearly the same direction, where they
@@ -395,9 +392,8 @@ pub fn trace(
             let r = match known {
                 Some(r) => r,
                 None => {
-                    let (q, dir) = leaving(&pieces[p as usize], end);
-                    let miss = nodes[node as usize].p.dist(q);
-                    rays.push(Ray { dir, angle: 0.0, miss, piece: p, end, out: NONE, into: NONE });
+                    let dir = leaving(&pieces[p as usize], end);
+                    rays.push(Ray { dir, angle: 0.0, piece: p, end, out: NONE, into: NONE });
                     rays.last_mut().unwrap()
                 }
             };
@@ -407,8 +403,8 @@ pub fn trace(
                 r.into = h;
             }
         }
-        let room = here.iter().map(|e| pieces[e.1 as usize].room).fold(0.0, f64::max);
-        let n = turn_normal(surface, sense, nodes[node as usize].p, tol + room);
+        let room = || here.iter().map(|e| pieces[e.1 as usize].room).fold(0.0, f64::max);
+        let n = turn_normal(surface, sense, nodes[node as usize].p, || tol + room());
         let e1 = rays[0].dir.reject(n).try_unit().unwrap_or_else(|| n.any_perp());
         let e2 = n.cross(e1);
         for r in &mut rays {
@@ -457,14 +453,21 @@ pub fn trace(
 /// little turned, and the direction says less.
 fn settle_ties(rays: &mut [Ray], pieces: &[Piece], at: Point, n: Vec3, tol: f64) {
     let m = rays.len();
+    let miss = |r: &Ray| {
+        let g = &pieces[r.piece as usize].geom;
+        at.dist(if r.end == 0 { g.start() } else { g.end() })
+    };
     for _ in 0..m {
         let mut swapped = false;
         for i in 0..m {
             let j = (i + 1) % m;
             let gap = crate::math::angle_diff(rays[j].angle, rays[i].angle);
-            let miss = rays[i].miss.max(rays[j].miss);
+            if gap.abs() >= 0.05 || m == 1 {
+                continue;
+            }
+            let miss = miss(&rays[i]).max(miss(&rays[j]));
             let misses = miss > 10.0 * tol;
-            if gap.abs() < if misses { 0.05 } else { 1e-3 } && m > 1 {
+            if misses || gap.abs() < 1e-3 {
                 let a = (&pieces[rays[i].piece as usize], rays[i].end);
                 let b = (&pieces[rays[j].piece as usize], rays[j].end);
                 let clear = 10.0 * tol + a.0.room.max(b.0.room);

@@ -27,6 +27,14 @@ pub fn kind(s: &Surface) -> &'static str {
     }
 }
 
+/// What is wrong with a body. Edges say themselves how far they are off their faces,
+/// but here the user says how much of that is fine.
+pub fn fault(body: &Body, tolerance: f64) -> Option<String> {
+    let wide = body.edges().find(|(_, e)| e.geom.gap > 4.0 * tolerance);
+    let wide = wide.map(|(id, e)| format!("edge {} is {:.1e} off its faces", id.0, e.geom.gap));
+    topo::check(body, tolerance).err().map(|e| e.to_string()).or(wide)
+}
+
 impl Report {
     pub fn new(name: &str, body: &Body, tolerance: f64) -> Report {
         let mut surfaces: Vec<(&str, usize)> = Vec::new();
@@ -49,7 +57,7 @@ impl Report {
             surfaces,
             bounds: (!body.is_empty()).then_some([b.min, b.max]),
             mass: mass::mass(body),
-            fault: topo::check(body, tolerance).err().map(|e| e.to_string()),
+            fault: fault(body, tolerance),
         }
     }
 

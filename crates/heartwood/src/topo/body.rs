@@ -473,7 +473,9 @@ impl Body {
         self.add_vertex_tol(p, 0.0)
     }
     pub fn add_vertex_tol(&mut self, p: Point, tol: f64) -> VertId {
-        self.loosen(if tol > crate::TOL { tol } else { 0.0 });
+        if tol > crate::TOL {
+            self.loosen(tol);
+        }
         VertId(self.verts.push(Vertex { p, tol, ends: 0 }))
     }
     fn loosen(&mut self, gap: f64) {
@@ -488,10 +490,8 @@ impl Body {
         self.vertices().map(|(_, v)| v.tol).chain(edges).fold(0.0, f64::max)
     }
     /// The ball of a vertex holds the ends of the tubes of its edges.
+    #[cold]
     fn nest(&mut self, v: [VertId; 2], gap: f64) {
-        if gap == 0.0 {
-            return;
-        }
         for v in v.into_iter().filter(|v| v.is_some()) {
             if self.vertex(v).tol < gap {
                 self.widen_vertex(v, gap);
@@ -512,8 +512,10 @@ impl Body {
     /// Adds an edge between two vertices. Where it has a gap, they get at least
     /// that radius.
     pub fn add_edge(&mut self, geom: Arc<EdgeGeom>, v: [VertId; 2]) -> EdgeId {
-        self.loosen(geom.gap);
-        self.nest(v, geom.gap);
+        if geom.gap > 0.0 {
+            self.loosen(geom.gap);
+            self.nest(v, geom.gap);
+        }
         self.count_ends(v, 1);
         EdgeId(self.edges.push(Edge { geom, v, uses: SmallVec::new() }))
     }

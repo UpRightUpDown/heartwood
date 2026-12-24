@@ -233,8 +233,12 @@ impl LoopChart {
         fins: impl IntoIterator<Item = (Arc<EdgeGeom>, bool)>,
     ) -> LoopChart {
         let fins: Fins = fins.into_iter().collect();
-        let bbox = fins.iter().fold(Aabb::EMPTY, |b, f| b.union(f.0.bbox));
-        let gap = Cell::new(fins.iter().map(|f| f.0.gap).fold(0.0, f64::max));
+        let (mut bbox, mut gap) = (Aabb::EMPTY, 0.0f64);
+        for (g, _) in &fins {
+            bbox = bbox.union(g.bbox);
+            gap = gap.max(g.gap);
+        }
+        let gap = Cell::new(gap);
         let segs = build(Coords { s: surface, swap: false }, sense, &fins, &gap);
         let swapped = if (Coords { s: surface, swap: false }).b_periodic() {
             build(Coords { s: surface, swap: true }, sense, &fins, &gap).into_boxed_slice()
@@ -389,16 +393,20 @@ fn build(c: Coords, sense: bool, fins: &[(Arc<EdgeGeom>, bool)], gap: &Cell<f64>
     let mut segs = Segs::with_capacity(fins.len());
     // Where all columns meet: at the low end, at the high end.
     let ends = ends(c);
+    let some_end = ends.iter().any(Option::is_some);
     let pole = |p: Point, gap: f64| {
-        let r = 1e-7 + 3.0 * gap;
-        ends.iter().flatten().any(|x| x.1.dist2(p) < r * r)
+        let near = |q: Point| {
+            let r = 1e-7 + 3.0 * gap;
+            q.dist2(p) < r * r
+        };
+        some_end && ends.iter().flatten().any(|x| near(x.1))
     };
     // For a corner whose edges end at different points, away from any pole:
     // whether it is where the first one ends. That does not depend on the
     // direction, so the loops on both sides of the edges have the same corner.
     let loose = |s: &Seg, r: &Seg| {
         let (g, h) = (&fins[s.fin as usize].0, &fins[r.fin as usize].0);
-        let (p, q) = (g.curve.eval(s.t1), h.curve.eval(r.t0));
+        let (p, q) = ends_at(g, s.t1, h, r.t0);
         let apart = p.dist(q) > 1e-7 && !pole(p, g.gap.max(h.gap));
         if apart {
             gap.set(gap.get().max(p.dist(q)));
@@ -651,12 +659,19 @@ fn push_split(
     segs.push(Seg { a0: p.1.0, a1: q.1.0, da, b0: p.1.1, b1: q.1.1, t0: p.0, t1: q.0, fin });
 }
 
+/// The two points at a corner whose parameters differ by more than rounding.
+#[cold]
+fn ends_at(g: &EdgeGeom, t: f64, h: &EdgeGeom, u: f64) -> (Point, Point) {
+    (g.curve.eval(t), h.curve.eval(u))
+}
+
 /// Makes piece `j` start where piece `i` ends, to the last bit. A piece at
 /// constant `a` stays that way, so then the pieces after it move as well.
 /// Otherwise a column in the gap would meet the loop an odd number of times.
 /// Where a loop passes through an apex the two are really apart. `loose` tells
 /// for a loose corner whether it is at the end of piece `i`. Otherwise that piece
 /// moves.
+#[inline]
 fn join(
     c: Coords,
     segs: &mut [Seg],
@@ -665,6 +680,9 @@ fn join(
     loose: impl Fn(&Seg, &Seg) -> Option<bool>,
 ) {
     let (end, start) = (segs[i].a1, segs[j].a0);
+    if end.to_bits() == start.to_bits() {
+        return;
+    }
     let (off, size) = (c.a_way(end, start).abs(), 1.0 + 1e-6 * start.abs());
     let corner = if off > 1e-9 * size { loose(&segs[i], &segs[j]) } else { None };
     if off >= 1e-3 * size && corner.is_none() {
