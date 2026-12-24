@@ -920,52 +920,57 @@ impl Solid<'_, '_, '_> {
         if loops.len() == 1 && loops[0].len() < 2 {
             return false;
         }
-        // Pairs of uses, found by sorting.
-        let mut all: Vec<(u32, bool)> = loops.iter().flatten().map(|u| (u.edge, u.fwd)).collect();
-        all.sort_unstable();
-        let seams: Vec<u32> = all
-            .windows(2)
-            .filter(|w| w[0].0 == w[1].0 && w[0].1 != w[1].1)
-            .map(|w| w[0].0)
-            .collect();
-        let any = !seams.is_empty();
-        for edge in seams {
-            let find = |loops: &[Vec<Use>], fwd: bool| {
-                loops.iter().enumerate().find_map(|(i, l)| {
-                    l.iter()
-                        .position(|u| u.edge == edge && u.fwd == fwd)
-                        .map(|k| (i, k))
-                })
-            };
-            let (Some((i, k)), Some((j, m))) = (find(loops, true), find(loops, false)) else {
-                continue;
-            };
-            let mut l = std::mem::take(&mut loops[i]);
-            if i == j {
-                l.rotate_left(k);
-                let m = (m + l.len() - k) % l.len();
-                let mut rest = l.split_off(m);
-                l.remove(0);
-                rest.remove(0);
-                loops[i] = l;
-                loops.push(rest);
-            } else {
-                let mut o = std::mem::take(&mut loops[j]);
-                l.rotate_left(k);
-                o.rotate_left(m);
-                l.remove(0);
-                o.remove(0);
-                l.append(&mut o);
-                loops[i] = l;
+        // The uses in a row, each with the ones before and after it in its loop.
+        let uses: Vec<Use> = loops.iter().flatten().copied().collect();
+        let (mut before, mut after) = (vec![0; uses.len()], vec![0; uses.len()]);
+        let mut from = 0;
+        for l in loops.iter() {
+            for k in 0..l.len() {
+                let (a, b) = (from + k, from + (k + 1) % l.len());
+                (after[a], before[b]) = (b, a);
             }
-            let e = &mut self.edges[edge as usize];
+            from += l.len();
+        }
+        // Pairs of uses, found by sorting.
+        let mut order: Vec<usize> = (0..uses.len()).collect();
+        order.sort_unstable_by_key(|&i| (uses[i].edge, uses[i].fwd, i));
+        let mut gone = vec![false; uses.len()];
+        let mut any = false;
+        for w in order.windows(2) {
+            let (x, y) = (w[0], w[1]);
+            if uses[x].edge != uses[y].edge || uses[x].fwd == uses[y].fwd {
+                continue;
+            }
+            any = true;
+            (gone[x], gone[y]) = (true, true);
+            // What came before one use now leads to what came after the other.
+            let (a, b) = (before[x], before[y]);
+            after.swap(a, b);
+            (before[after[a]], before[after[b]]) = (a, b);
+            for i in [x, y] {
+                let (a, b) = (before[i], after[i]);
+                (after[a], before[b]) = (b, a);
+            }
+            let e = &mut self.edges[uses[x].edge as usize];
             e.shape = Shape::Gone;
             for v in e.v {
                 self.vertices[v as usize].seam = true;
             }
         }
+        if !any {
+            return false;
+        }
+        loops.clear();
+        for start in 0..uses.len() {
+            let (mut l, mut i) = (Vec::new(), start);
+            while !std::mem::replace(&mut gone[i], true) {
+                l.push(uses[i]);
+                i = after[i];
+            }
+            loops.push(l);
+        }
         loops.retain(|l| !l.is_empty());
-        any
+        true
     }
 
     /// Checks that each edge has two faces. Where more faces meet, the edge is
