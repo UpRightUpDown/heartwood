@@ -1,33 +1,14 @@
 //! Small files that ask for much time or memory.
 
+mod memory;
+
 use heartwood::Body;
 use heartwood::math::vec::{vec2, vec3};
 use heartwood::math::{Frame, Vec3};
 use heartwood::primitives::{block_between, prism};
 use heartwood_step::{Assembly, Import, Warning, read, read_assembly, write};
-use std::alloc::{GlobalAlloc, Layout, System};
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 use std::time::{Duration, Instant};
-
-/// Counts the memory in use, and the most there was.
-struct Counted;
-static LIVE: AtomicUsize = AtomicUsize::new(0);
-static PEAK: AtomicUsize = AtomicUsize::new(0);
-
-unsafe impl GlobalAlloc for Counted {
-    unsafe fn alloc(&self, l: Layout) -> *mut u8 {
-        PEAK.fetch_max(LIVE.fetch_add(l.size(), Relaxed) + l.size(), Relaxed);
-        unsafe { System.alloc(l) }
-    }
-    unsafe fn dealloc(&self, p: *mut u8, l: Layout) {
-        LIVE.fetch_sub(l.size(), Relaxed);
-        unsafe { System.dealloc(p, l) }
-    }
-}
-
-#[global_allocator]
-static COUNTED: Counted = Counted;
 
 fn text(b: &Body) -> String {
     let mut out = Vec::new();
@@ -54,12 +35,9 @@ fn quick_tree(t: &str, megabytes: usize) -> (Assembly, Vec<Warning>) {
 
 fn limited<T>(t: &str, megabytes: usize, f: impl FnOnce() -> T) -> T {
     let _alone = ALONE.lock();
-    let before = LIVE.load(Relaxed);
-    PEAK.store(before, Relaxed);
     let clock = Instant::now();
-    let import = f();
-    let took = clock.elapsed();
-    let used = (PEAK.load(Relaxed) - before) >> 20;
+    let (import, used) = memory::peak(f);
+    let (took, used) = (clock.elapsed(), used >> 20);
     assert!(took < Duration::from_secs(3), "{took:?}");
     assert!(used < megabytes, "{used} MB for a file of {} kB", t.len() >> 10);
     import
