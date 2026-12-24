@@ -11,7 +11,7 @@ use crate::bvh::Ray;
 use crate::geom::{Curve, Surface};
 use crate::intersect::{curve_surface, surfaces::line_quadric};
 use crate::math::{Aabb, Point, Vec3, sin_cos, vec::vec3};
-use crate::topo::{Body, EdgeGeom, EdgeId, FaceId, Loc, VertId};
+use crate::topo::{Body, EdgeGeom, EdgeId, FaceId, Loc, Spot, VertId};
 use smallvec::SmallVec;
 use std::cell::Cell;
 
@@ -76,10 +76,10 @@ fn meet(body: &Body, id: FaceId, ray: &Ray, from: f64, mut emit: impl FnMut(Raw)
             return;
         }
         let k = ray.d.dot(face.normal(p));
-        let clean = match body.chart(id).locate(p, TOL) {
-            Loc::Out => return,
-            Loc::In => !touch && k.abs() > GRAZE,
-            Loc::On { .. } => false,
+        let clean = match body.locate(id, p, TOL) {
+            Spot::Out => return,
+            Spot::In => !touch && k.abs() > GRAZE,
+            Spot::On => false,
         };
         emit(Raw { t, p, face: id, k, clean });
     };
@@ -112,11 +112,7 @@ pub fn ray(body: &Body, o: Point, d: Vec3) -> Vec<RayHit> {
     let Some(unit) = d.try_unit() else { return Vec::new() };
     let r = Ray::new(o, unit, TOL);
     let mut raw: SmallVec<[Raw; 16]> = SmallVec::new();
-    body.index.visit(
-        body,
-        |b| r.enter(b) < f64::INFINITY,
-        |id| meet(body, id, &r, -TOL, |h| raw.push(h)),
-    );
+    body.index.along(body, &r, |id| meet(body, id, &r, -TOL, |h| raw.push(h)));
     raw.sort_unstable_by(|a, b| a.t.total_cmp(&b.t).then(a.face.cmp(&b.face)));
     let out = |h: &Raw, enters: bool| {
         let t = h.t.max(0.0);
@@ -168,22 +164,17 @@ pub fn first_hit(body: &Body, o: Point, d: Vec3) -> Option<RayHit> {
     // First hit that needs a closer look.
     let mut doubt = f64::INFINITY;
     let event = 20.0 * TOL;
-    body.index.visit_nearest(
-        body,
-        |b| r.enter(b),
-        &limit,
-        |id| {
-            meet(body, id, &r, -TOL, |h| {
-                if !h.clean {
-                    doubt = doubt.min(h.t);
-                }
-                if best.is_none_or(|b| (h.t, h.face) < (b.t, b.face)) {
-                    limit.set(h.t + event);
-                    best = Some(h);
-                }
-            })
-        },
-    );
+    body.index.first_along(body, &r, &limit, |id| {
+        meet(body, id, &r, -TOL, |h| {
+            if !h.clean {
+                doubt = doubt.min(h.t);
+            }
+            if best.is_none_or(|b| (h.t, h.face) < (b.t, b.face)) {
+                limit.set(h.t + event);
+                best = Some(h);
+            }
+        })
+    });
     let h = best?;
     if doubt > h.t + event {
         return Some(RayHit { t: h.t.max(0.0) / len, face: h.face, p: h.p, enters: h.k < 0.0 });
@@ -193,7 +184,6 @@ pub fn first_hit(body: &Body, o: Point, d: Vec3) -> Option<RayHit> {
 
 /// Whether a point is inside the body, outside, or within `tol` of a face.
 pub fn contains(body: &Body, p: Point, tol: f64) -> Side {
-    body.index.gather(body);
     let bb = body.bbox();
     let tol = tol.max(64.0 * f64::EPSILON * (p.norm() + bb.diagonal()));
     if !bb.grow(tol).contains(p) {
@@ -205,27 +195,23 @@ pub fn contains(body: &Body, p: Point, tol: f64) -> Side {
         // Times the boundary wraps around the point.
         let mut wraps = 0;
         let mut clean = true;
-        body.index.visit(
-            body,
-            |b| r.enter(b) < f64::INFINITY,
-            |id| {
-                if attempt == 0 && id < on {
-                    let s = &body.face(id).surface;
-                    if s.dist(p).abs() <= tol
-                        && body.face_bbox(id).grow(tol).contains(p)
-                        && body.chart(id).locate(s.closest(p), tol) != Loc::Out
-                    {
-                        on = id;
-                    }
+        body.index.along(body, &r, |id| {
+            if attempt == 0 && id < on {
+                let s = &body.face(id).surface;
+                if s.dist(p).abs() <= tol
+                    && body.face_bbox(id).grow(tol).contains(p)
+                    && body.locate(id, s.closest(p), tol) != Spot::Out
+                {
+                    on = id;
                 }
-                if clean && on.is_none() {
-                    meet(body, id, &r, 0.0, |h| {
-                        clean &= h.clean;
-                        wraps += if h.k > 0.0 { 1 } else { -1 };
-                    });
-                }
-            },
-        );
+            }
+            if clean && on.is_none() {
+                meet(body, id, &r, 0.0, |h| {
+                    clean &= h.clean;
+                    wraps += if h.k > 0.0 { 1 } else { -1 };
+                });
+            }
+        });
         if on.is_some() {
             return Side::On(on);
         }
@@ -267,14 +253,13 @@ fn direction(bb: &Aabb, p: Point, attempt: u32) -> Vec3 {
 pub fn closest_point(body: &Body, p: Point) -> Option<Closest> {
     let mut best = Closest { p, on: Entity::Face(FaceId::NONE), dist: f64::INFINITY };
     let limit = Cell::new(f64::INFINITY);
-    let near = |b: &Aabb| b.dist2(p);
     let mut take = |c: Closest| {
         if c.dist < best.dist {
             limit.set(c.dist * c.dist);
             best = c;
         }
     };
-    body.index.visit_nearest(body, near, &limit, |id| {
+    body.index.near(body, p, &limit, |id| {
         let face = body.face(id);
         let far = |d: f64| d * d > limit.get();
         if far(face.surface.dist(p)) {
@@ -696,6 +681,66 @@ pub(crate) mod tests {
             time("ray, first hit", &|| all().filter_map(|(p, d)| first_hit(&b, *p, *d)).count());
             time("closest point", &|| {
                 pts.iter().take(1000).filter_map(|p| closest_point(&b, *p)).count()
+            });
+        }
+    }
+
+    #[test]
+    #[ignore = "scratch"]
+    fn scratch() {
+        for n in [10, 32] {
+            let b = plate(n);
+            let (lo, hi) = (b.bbox().min, b.bbox().max);
+            let pad = (hi - lo) * 0.05;
+            let bb = Aabb { min: lo - pad, max: hi + pad };
+            let mut r = Rng::new(16);
+            let count = 100_000;
+            let pts: Vec<Point> = (0..count).map(|_| random_in(&mut r, &bb)).collect();
+            let dirs: Vec<Vec3> = (0..count)
+                .map(|_| {
+                    let z = 2.0 * r.unit() - 1.0;
+                    let (s, c) = sin_cos(TAU * r.unit());
+                    let q = (1.0 - z * z).sqrt();
+                    vec3(q * c, q * s, z)
+                })
+                .collect();
+            let time = |what: &str, f: &dyn Fn() -> usize| {
+                let mut best = f64::INFINITY;
+                let mut got = 0;
+                for _ in 0..15 {
+                    let t = std::time::Instant::now();
+                    got = f();
+                    best = best.min(t.elapsed().as_secs_f64());
+                }
+                println!("{:5} holes, {what}: {:.4} us, {got}", n * n, best * 1e6 / count as f64);
+            };
+            let all = || pts.iter().zip(&dirs);
+            let rays = || all().map(|(p, d)| Ray::new(*p, *d, TOL));
+            time("boxes along ray", &|| {
+                let mut n = 0;
+                for r in rays() {
+                    b.index.along(&b, &r, |_| n += 1);
+                }
+                n
+            });
+            time("surface hits in box", &|| {
+                let mut n = 0;
+                for r in rays() {
+                    b.index.along(&b, &r, |id| {
+                        let bb = b.face_bbox(id).grow(TOL);
+                        for t in line_quadric(r.o, r.d, &b.face(id).surface) {
+                            n += (t >= 0.0 && bb.contains(r.o + r.d * t)) as usize;
+                        }
+                    });
+                }
+                n
+            });
+            time("meet", &|| {
+                let mut n = 0;
+                for r in rays() {
+                    b.index.along(&b, &r, |id| meet(&b, id, &r, -TOL, |_| n += 1));
+                }
+                n
             });
         }
     }

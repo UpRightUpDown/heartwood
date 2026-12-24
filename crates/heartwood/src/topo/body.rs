@@ -1,4 +1,5 @@
-use super::chart::{Chart, LoopChart, work_surface};
+use super::chart::{Chart, Loc, LoopChart, work_surface};
+use super::region::{Region, Spot};
 use super::store::Store;
 use crate::geom::{Curve, Surface};
 use crate::math::{Aabb, Point, Transform, Vec3};
@@ -76,6 +77,7 @@ pub struct Face {
     pub tag: u64,
     chart: OnceLock<Arc<Chart>>,
     bbox: OnceLock<Aabb>,
+    region: OnceLock<Box<Region>>,
 }
 
 impl Clone for Face {
@@ -87,6 +89,7 @@ impl Clone for Face {
             tag: self.tag,
             chart: self.chart.clone(),
             bbox: self.bbox.clone(),
+            region: OnceLock::new(),
         }
     }
 }
@@ -112,6 +115,7 @@ impl Face {
             tag: 0,
             chart: OnceLock::new(),
             bbox: OnceLock::new(),
+            region: OnceLock::new(),
         }
     }
     pub fn with_tag(mut self, tag: u64) -> Face {
@@ -212,11 +216,23 @@ pub struct Vertex {
     pub tol: f64,
 }
 
+/// What the table of faces keeps besides the faces.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct Notes {
+    bbox: OnceLock<Aabb>,
+}
+
+/// What each chunk of the table of faces keeps.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct ChunkNotes {
+    bbox: OnceLock<Aabb>,
+}
+
 /// A solid. Cloning is cheap, and versions share everything they have in
 /// common.
 #[derive(Clone, Debug, Default)]
 pub struct Body {
-    pub(crate) faces: Store<Arc<Face>>,
+    pub(crate) faces: Store<Arc<Face>, Notes, ChunkNotes>,
     pub(crate) edges: Store<Edge>,
     pub(crate) verts: Store<Vertex>,
     pub(crate) index: crate::bvh::Index,
@@ -370,7 +386,28 @@ impl Body {
     }
 
     pub fn bbox(&self) -> Aabb {
-        self.index.bbox(self)
+        *self.faces.notes.bbox.get_or_init(|| {
+            let all = self.faces.chunks().map(|(first, c)| {
+                *c.notes.bbox.get_or_init(|| {
+                    let boxes = c.iter().map(|(i, _)| self.face_bbox(FaceId(first | i)));
+                    boxes.fold(Aabb::EMPTY, Aabb::union)
+                })
+            });
+            all.fold(Aabb::EMPTY, Aabb::union)
+        })
+    }
+
+    /// Locates a point of the surface of a face. The same answer as from the
+    /// chart of the face, and quicker for the common kinds of face.
+    #[inline]
+    pub(crate) fn locate(&self, f: FaceId, p: Point, tol: f64) -> Spot {
+        let face = self.face(f);
+        let region = face.region.get_or_init(|| Box::new(Region::new(self, face)));
+        region.locate(p, tol).unwrap_or_else(|| match self.chart(f).locate(p, tol) {
+            Loc::In => Spot::In,
+            Loc::Out => Spot::Out,
+            Loc::On { .. } => Spot::On,
+        })
     }
 
     /// Outward direction inside the face, square to a fin, at a point of it:

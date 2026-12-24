@@ -17,9 +17,11 @@
 pub mod body;
 pub mod chart;
 pub mod check;
+mod region;
 pub mod store;
 
 pub use body::{Body, Edge, EdgeGeom, EdgeId, EdgeUse, Face, FaceId, Fin, Loop, VertId, Vertex};
 pub use chart::{Chart, Loc, LoopChart};
 pub(crate) use chart::work_surface;
+pub(crate) use region::Spot;
 pub use check::{CheckError, check};
