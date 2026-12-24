@@ -246,21 +246,40 @@ def guarded(c, name, f):
     finally:
         if c: c.tidy()
 
+def patience(): return max(4 * float(os.environ.get("BENCH_SECONDS", 1.5)), 2)
+
+def growth(add):
+    """Bytes that each call adds to what the program holds, and the number of calls. The rules are those of kernel-bench."""
+    gc.collect()
+    low, start, n = held(), time.perf_counter(), 0
+    while True:
+        add(); n += 1
+        spent = (time.perf_counter() - start) / patience()
+        if n >= 100 or (n >= 10 and spent > 1) or spent > 5:
+            gc.collect()
+            return max(held() - low, 0) // n, n
+
 def memory(k, c):
+    """The growth at the peak, what a result adds beside its operands, and what it takes without them. See kernel-bench."""
     # What a kernel sets up once does not belong to the case.
     a, b = k.make(dict(kind="block", at=[0, 0, 0], size=[3, 3, 1])), k.make(dict(kind="cylinder", at=[0, 0, 0], r=1, h=2))
-    k.volume(k.cut(a, b)); del a, b
+    a = k.cut(a, b)
+    try: k.volume(a)
+    except Unsupported: pass
+    del a, b
+    gc.collect()
+    begin = time.perf_counter()
     on = c.prepare()
     gc.collect()
-    low, t = watch(), time.perf_counter()
+    low = watch()
     all_ = [c.go(c.timed, on)]
     high = peak() - low
-    more = min(max(int(1 / (time.perf_counter() - t)), 1), 100)
-    gc.collect()
-    low = held()
-    for _ in range(more): all_.append(c.go(c.timed, on))
-    gc.collect()
-    return dict(peak_bytes=max(high, 0), kept_bytes=max(held() - low, 0) // more, held=more)
+    once = time.perf_counter() - begin
+    kept, n = growth(lambda: all_.append(c.go(c.timed, on)))
+    del on; all_.clear()
+    # Where one run takes longer than the time for all of them, this is left out.
+    alone = growth(lambda: all_.append(c.go(c.timed, c.prepare())))[0] if once <= patience() else None
+    return dict(peak_bytes=max(high, 0), kept_bytes=kept, held=n, alone_bytes=alone)
 
 
 # ---- random pairs -------------------------------------------------------------------------------
