@@ -1,7 +1,4 @@
 // "Interactive and Robust Mesh Booleans" by Cherchi, Pellacini, Attene and Livesu.
-#ifdef _MSC_VER
-#define NOMINMAX
-#endif
 #include "booleans.h"
 #undef min
 #undef max

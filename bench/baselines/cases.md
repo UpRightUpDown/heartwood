@@ -246,7 +246,7 @@ The base is the box (0,0,0) (200,100,20). Feature k stands at x = 10(k mod 20) +
 The part is the C4/N4 plate with its 16 holes. Copy k of 1000 stands at x = 60(k mod 10), y = 60(⌊k/10⌋ mod 10), z = 20⌊k/100⌋ and is turned by 0.1k radians about z.
 
 - **C24/place**: make the 1000 placed copies.
-- **C24/mass**: add up the volumes of 1000 copies that nobody has asked for their volume before.
+- **C24/mass**: add up the volumes of 1000 copies that nobody has asked for their volume before. A kernel whose copies share one solid may measure that solid once, as a move does not change a volume.
 
 ## C25 Free-form parts that were moved
 
