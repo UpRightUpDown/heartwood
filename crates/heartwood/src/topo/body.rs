@@ -118,6 +118,11 @@ impl Face {
             bbox: OnceLock::new(),
         }
     }
+    /// For a caller who knows the box already.
+    pub(crate) fn with_bbox(mut self, b: Aabb) -> Face {
+        self.bbox = OnceLock::from(b);
+        self
+    }
     pub fn with_tag(mut self, tag: u64) -> Face {
         self.tag = tag;
         self

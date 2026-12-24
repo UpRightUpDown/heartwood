@@ -8,16 +8,23 @@
 
 use crate::TOL;
 use crate::boolean::point_in_body;
+use crate::bvh::Bvh;
 use crate::geom::{Curve, Surface};
 use crate::intersect::{SurfacePair, curve_surface, intersect_surfaces};
 use crate::math::poly::Zeros;
-use crate::math::{Aabb, Point, Vec3, angle_diff};
+use crate::math::{Aabb, Frame, Point, Vec3, angle_diff, atan2, sin_cos};
 use crate::topo::{
     Body, Chart, EdgeGeom, EdgeId, Face, FaceId, Fin, Loc, Loop, LoopChart, work_surface,
 };
 use smallvec::{SmallVec, smallvec};
+use std::cell::{Cell, OnceCell};
 use std::f64::consts::TAU;
-use std::sync::{Arc, OnceLock};
+use std::ops::Range;
+use std::sync::Arc;
+
+/// Edges of a face that changed or are gone, by handle, with the box of where
+/// each was and is.
+pub(super) type Moved = SmallVec<[(EdgeId, Aabb); 4]>;
 
 /// A face that an edit changed.
 #[derive(Clone, Debug)]
@@ -25,10 +32,33 @@ pub(super) struct Touched {
     pub id: FaceId,
     /// The surface itself is new. Otherwise only the boundary moved.
     pub whole: bool,
+    /// Edges came or went, or faces were merged. Otherwise the old edges are all
+    /// there and some have moved.
+    pub remade: bool,
     /// Box of everything that is new or gone.
     pub region: Aabb,
     /// The loops that are new, by index in the face.
-    pub loops: SmallVec<[u32; 2]>,
+    pub loops: Range<u32>,
+    pub moved: Moved,
+}
+
+impl Touched {
+    /// Whether anything about the face can be different within a box.
+    fn is_near(&self, b: &Aabb) -> bool {
+        self.whole
+            || self.region.overlaps(b)
+                && (self.remade
+                    || self.moved.len() > 8
+                    || self.moved.iter().any(|m| m.1.overlaps(b)))
+    }
+
+    fn has_moved(&self, e: EdgeId) -> bool {
+        self.whole || self.moved.binary_search_by_key(&e, |m| m.0).is_ok()
+    }
+
+    fn is_new(&self, l: usize) -> bool {
+        self.loops.contains(&(l as u32))
+    }
 }
 
 /// What is wrong with a body.
@@ -42,8 +72,8 @@ pub(super) enum Fault {
     Shell(FaceId),
 }
 
-/// Faces with more loops than this are only looked at where they changed.
-const MANY: usize = 12;
+/// With more loops than this a face gets a tree over them.
+const MANY: usize = 16;
 
 /// How far from the edges of a face a point has to be to count as inside.
 const CLEAR: f64 = 6.0 * TOL;
@@ -52,14 +82,16 @@ struct Look<'a> {
     id: FaceId,
     face: &'a Face,
     bbox: Aabb,
-    /// For a face with many loops of which few are new: a layout of these.
-    few: OnceLock<Option<Chart>>,
     touched: Option<&'a Touched>,
+    /// For a face with many loops that is asked about more than once or twice.
+    tree: OnceCell<Bvh>,
+    asked: Cell<u32>,
 }
 
 impl<'a> Look<'a> {
     fn new(b: &'a Body, id: FaceId, touched: Option<&'a Touched>) -> Look<'a> {
-        Look { id, face: b.face(id), bbox: b.face_bbox(id), few: OnceLock::new(), touched }
+        let (tree, asked) = (OnceCell::new(), Cell::new(0));
+        Look { id, face: b.face(id), bbox: b.face_bbox(id), touched, tree, asked }
     }
 
     /// Whether a point of the surface is inside the face, clear of its edges.
@@ -72,61 +104,76 @@ impl<'a> Look<'a> {
         // same answer and lines up with nothing.
         let n = self.face.surface.normal(p);
         let p = p + n.cross(Vec3::new(0.3713, -0.5417, 0.7541)) * (2.0 * TOL);
-        let few = self.few.get_or_init(|| {
-            let t = self.touched.filter(|t| {
-                self.face.surface.is_plane()
-                    && self.face.loops.len() > MANY
-                    && t.loops.len() <= MANY
-            })?;
-            let outer = t
-                .loops
-                .iter()
-                .map(|&l| layout(b, self.face, &self.face.loops[l as usize]))
-                .filter(|l| is_outer(self.face, l))
-                .collect::<Vec<_>>();
-            let s = self.face.surface.clone();
-            (!outer.is_empty()).then(|| Chart::from_loops(s, self.face.sense, outer))
-        });
-        if let Some(c) = few
-            && c.locate(p, CLEAR) != Loc::In
+        if self.face.surface.is_plane()
+            && let Some(inside) = self.holds_flat(b, n, p)
         {
-            return false;
+            return inside;
         }
         b.chart(self.id).locate(p, CLEAR) == Loc::In
     }
 
+    /// The same for a flat face with sides that are easy to follow.
+    fn holds_flat(&self, b: &Body, n: Vec3, p: Point) -> Option<bool> {
+        let mut sum = 0.0;
+        let mut ok = Some(true);
+        let spot = Aabb::from_points([p]).grow(CLEAR);
+        self.loops_near(b, &spot, |l| {
+            if ok != Some(true) {
+                return;
+            }
+            let hit = |g: &EdgeGeom| g.bbox.overlaps(&spot) && g.nearest(p).1 <= CLEAR;
+            if l.iter().any(|x| hit(&b.edge(x.edge).geom)) {
+                ok = Some(false);
+                return;
+            }
+            match around(b, l, n, p) {
+                Some(w) => sum += w,
+                None => ok = None,
+            }
+        });
+        Some(ok? && if self.face.sense { sum > 3.0 } else { sum < -3.0 })
+    }
+
+    /// Loops whose box meets `region`, and perhaps some more.
+    fn loops_near(&self, b: &Body, region: &Aabb, mut f: impl FnMut(&'a Loop)) {
+        let loops = &self.face.loops;
+        if loops.len() <= MANY {
+            loops.iter().for_each(f);
+            return;
+        }
+        self.asked.set(self.asked.get() + 1);
+        if self.asked.get() > 4 {
+            let tree = self.tree.get_or_init(|| {
+                Bvh::new(loops.iter().zip(0..).map(|(l, i)| (loop_box(b, l), i)).collect())
+            });
+            tree.visit(|x| x.overlaps(region), |i| f(&loops[i as usize]));
+            return;
+        }
+        for l in loops {
+            if l.layout().is_none_or(|c| c.bbox.overlaps(region)) {
+                f(l);
+            }
+        }
+    }
+
     /// Edges whose box meets `region`.
     fn near(&self, b: &'a Body, region: &Aabb, mut f: impl FnMut(Fin, &'a EdgeGeom)) {
-        for l in &self.face.loops {
-            if l.len() > 8
-                && let Some(c) = l.layout()
-                && !c.bbox.overlaps(region)
-            {
-                continue;
-            }
+        self.loops_near(b, region, |l| {
             for fin in l.iter() {
                 let g = &*b.edge(fin.edge).geom;
                 if g.bbox.overlaps(region) {
                     f(*fin, g);
                 }
             }
-        }
+        });
     }
 }
 
-fn layout(b: &Body, f: &Face, l: &Loop) -> Arc<LoopChart> {
+fn loop_box(b: &Body, l: &Loop) -> Aabb {
     match l.layout() {
-        Some(c) if c.fits(&f.surface) => c.clone(),
-        _ => {
-            let fins = l.iter().map(|x| (b.edge(x.edge).geom.clone(), x.fwd));
-            Arc::new(LoopChart::new(&f.surface, f.sense, fins))
-        }
+        Some(c) => c.bbox,
+        None => l.iter().fold(Aabb::EMPTY, |bb, x| bb.union(b.edge(x.edge).geom.bbox)),
     }
-}
-
-/// Whether the inside of a loop on a plane is on the face's side.
-fn is_outer(f: &Face, l: &Arc<LoopChart>) -> bool {
-    Chart::from_loops(f.surface.clone(), f.sense, vec![l.clone()]).regions().is_some()
 }
 
 /// Checks the touched faces of `b`. `old` is the body before the edit. Pairs
@@ -148,26 +195,46 @@ pub(super) fn verify(
     let mut pairs: Vec<(FaceId, FaceId)> = Vec::with_capacity(order.len() * 4);
     let mut close: Vec<FaceId> = Vec::new();
     for t in &order {
-        let region = if t.whole { b.face_bbox(t.id) } else { t.region };
-        b.index.overlapping(b, &region.grow(TOL), |g| {
-            if g != t.id {
-                pairs.push((t.id.min(g), t.id.max(g)));
-                close.push(g);
-            }
-        });
+        let mut near = |region: Aabb| {
+            b.index.overlapping(b, &region.grow(TOL), |g| {
+                if g != t.id {
+                    pairs.push((t.id.min(g), t.id.max(g)));
+                    close.push(g);
+                }
+            })
+        };
+        if t.whole {
+            near(b.face_bbox(t.id));
+        } else if t.remade || t.moved.len() > 8 {
+            near(t.region);
+        } else {
+            t.moved.iter().for_each(|m| near(m.1));
+        }
     }
     pairs.sort_unstable();
     pairs.dedup();
     let mut last: Option<Look> = None;
+    let mut big: Vec<Look> = Vec::new();
     for (f, g) in pairs {
         if known(f, g) {
             continue;
         }
-        if last.as_ref().is_none_or(|l| l.id != f) {
+        // Faces with many loops are worth keeping, with their trees.
+        for f in [f, g] {
+            if b.face(f).loops.len() > MANY && !big.iter().any(|l| l.id == f) {
+                big.push(Look::new(b, f, find(f)));
+            }
+        }
+        let kept = |f: FaceId| big.iter().find(|l| l.id == f);
+        if kept(f).is_none() && last.as_ref().is_none_or(|l| l.id != f) {
             last = Some(Look::new(b, f, find(f)));
         }
-        let l = last.as_ref().unwrap();
-        if clash(b, l, &Look::new(b, g, find(g))) {
+        let l = kept(f).unwrap_or_else(|| last.as_ref().unwrap());
+        let hit = match kept(g) {
+            Some(k) => clash(b, l, k),
+            None => clash(b, l, &Look::new(b, g, find(g))),
+        };
+        if hit {
             return Err(Fault::Clash(f, g));
         }
     }
@@ -190,14 +257,25 @@ fn loops_fit(b: &Body, t: &Touched) -> bool {
     if crosses_itself(b, f, t) {
         return false;
     }
-    if f.surface.is_plane() && f.loops.len() > MANY {
-        return holes_fit(b, f, t);
+    if f.surface.is_plane() {
+        return flat_fit(b, f, t);
+    }
+    if let [k, l] = &f.loops[..]
+        && let ([x], [y]) = (&k[..], &l[..])
+        && let [g, h] = [x, y].map(|x| (&*b.edge(x.edge).geom, x.fwd))
+        && let Some(gap) = band(&f.surface, f.sense, g, h)
+    {
+        return gap > 0.0;
     }
     let chart = b.chart(t.id);
-    let new = |i: usize| t.loops.contains(&(i as u32));
-    in_one_region(chart, f.sense, new, |i, out| {
-        out.extend(f.loops[i].iter().map(|x| (&*b.edge(x.edge).geom, x.fwd)));
-    })
+    in_one_region(
+        chart,
+        f.sense,
+        |i| t.is_new(i),
+        |i, out| {
+            out.extend(f.loops[i].iter().map(|x| (&*b.edge(x.edge).geom, x.fwd)));
+        },
+    )
 }
 
 /// Whether loops bound one region of a surface that does not reach out to
@@ -293,23 +371,63 @@ fn winding(s: &Surface, l: &Fins) -> i32 {
     (sum / TAU).round() as i32
 }
 
-/// Whether edges of the new loops meet other edges of the face away from
+/// The width of a band between two rings that go straight around its surface,
+/// or between two circles on a plane. It is negative when the band is inside
+/// out, and `None` when the rings are not of this kind.
+pub(super) fn band(
+    s: &Surface,
+    sense: bool,
+    g: (&EdgeGeom, bool),
+    h: (&EdgeGeom, bool),
+) -> Option<f64> {
+    let (Curve::Circle { f: a, r }, Curve::Circle { f: b, r: q }) = (&g.0.curve, &h.0.curve) else {
+        return None;
+    };
+    let fr = s.frame();
+    // Whether the face is above the ring, or inside it on a plane.
+    let up = |c: &Frame, fwd: bool| ((c.z.dot(fr.z) > 0.0) == fwd) == sense;
+    let (x, y) = (up(a, g.1), up(b, h.1));
+    match s {
+        Surface::Cylinder { .. } | Surface::Cone { .. } => {
+            let level = |c: &Frame, r: f64| {
+                let d = c.o - fr.o;
+                let ok = c.z.cross(fr.z).norm2() < 1e-20
+                    && d.reject(fr.z).norm2() < 1e-14
+                    && match s {
+                        // The other half of the cone is not part of it.
+                        Surface::Cone { r: w, sin, cos, .. } => {
+                            (w * cos + d.dot(fr.z) * sin - r * cos).abs() < 1e-6
+                        }
+                        _ => true,
+                    };
+                ok.then(|| d.dot(fr.z))
+            };
+            let (u, v) = (level(a, *r)?, level(b, *q)?);
+            let gap = if x { v - u } else { u - v };
+            Some(if x == y { -gap.abs() } else { gap })
+        }
+        Surface::Plane(_) => {
+            let gap = if x { r - q } else { q - r } - a.o.dist(b.o);
+            Some(if x == y { -gap.abs() } else { gap })
+        }
+        _ => None,
+    }
+}
+
+/// Whether the edges of a face that moved meet other edges of it away from
 /// common corners.
 fn crosses_itself(b: &Body, f: &Face, t: &Touched) -> bool {
-    let all = f.loops.len() == t.loops.len();
-    let mut list: Vec<(&EdgeGeom, EdgeId, bool)> = Vec::new();
+    let mut list: SmallVec<[(&EdgeGeom, EdgeId, bool); 8]> = SmallVec::new();
     for (i, l) in f.loops.iter().enumerate() {
-        let new = all || t.loops.contains(&(i as u32));
-        if !new
-            && let Some(c) = l.layout()
-            && !c.bbox.overlaps(&t.region)
-        {
+        let new = t.is_new(i);
+        if !new && l.layout().is_some_and(|c| !t.is_near(&c.bbox)) {
             continue;
         }
         for x in l.iter() {
             let g = &*b.edge(x.edge).geom;
-            if new || g.bbox.overlaps(&t.region) {
-                list.push((g, x.edge, new));
+            let moved = new && t.remade || t.has_moved(x.edge);
+            if moved || t.is_near(&g.bbox) {
+                list.push((g, x.edge, moved));
             }
         }
     }
@@ -319,10 +437,10 @@ fn crosses_itself(b: &Body, f: &Face, t: &Touched) -> bool {
     let key = |g: &EdgeGeom| g.bbox.min.x;
     list.sort_unstable_by(|a, b| key(a.0).total_cmp(&key(b.0)).then(a.1.cmp(&b.1)));
     for i in 0..list.len() {
-        let (g, e, new) = list[i];
+        let (g, e, moved) = list[i];
         let bb = g.bbox.grow(TOL);
         for &(h, k, other) in list[i + 1..].iter().take_while(|x| key(x.0) <= bb.max.x) {
-            if (new || other) && e != k && bb.overlaps(&h.bbox) && edges_cross(b, f, e, k) {
+            if (moved || other) && e != k && bb.overlaps(&h.bbox) && edges_cross(b, f, e, k) {
                 return true;
             }
         }
@@ -378,63 +496,111 @@ fn edges_cross(b: &Body, f: &Face, e: EdgeId, k: EdgeId) -> bool {
     false
 }
 
-/// The same as asking for one region, for a plane with many loops of which
-/// some are new.
-fn holes_fit(b: &Body, f: &Face, t: &Touched) -> bool {
-    let all = t.loops.len() == f.loops.len();
-    let chart = |i: usize| layout(b, f, &f.loops[i]);
-    let inside = |c: &Arc<LoopChart>, outer: bool, p: Point| {
-        c.bbox.grow(TOL).contains(p)
-            && Chart::from_loops(f.surface.clone(), f.sense == outer, vec![c.clone()]).contains(p)
-    };
-    let boxes: Vec<Aabb> = f
-        .loops
-        .iter()
-        .map(|l| match l.layout() {
-            Some(c) => c.bbox,
-            None => l.iter().fold(Aabb::EMPTY, |bb, x| bb.union(b.edge(x.edge).geom.bbox)),
-        })
-        .collect();
-    let some = |i: usize| b.edge(f.loops[i][0].edge).geom.mid();
+/// The area that a flat loop runs around, positive when it goes round `n`
+/// counter-clockwise.
+fn area(b: &Body, l: &Loop, n: Vec3) -> f64 {
+    let o = b.edge(l[0].edge).geom.start();
+    let mut sum = 0.0;
+    for x in l.iter() {
+        let g = &*b.edge(x.edge).geom;
+        let half = |p: Point, q: Point| 0.5 * n.dot((p - o).cross(q - o));
+        let a = match &g.curve {
+            Curve::Line { .. } => half(g.start(), g.end()),
+            Curve::Circle { f, r } => {
+                let w = g.t1 - g.t0;
+                let bulge = 0.5 * r * r * (w - sin_cos(w).0);
+                half(g.start(), g.end()) + if f.z.dot(n) > 0.0 { bulge } else { -bulge }
+            }
+            c => {
+                const N: usize = 32;
+                let at = |k: usize| c.eval(g.t0 + (g.t1 - g.t0) * k as f64 / N as f64);
+                (0..N).map(|k| half(at(k), at(k + 1))).sum()
+            }
+        };
+        sum += if x.fwd { a } else { -a };
+    }
+    sum
+}
+
+/// The angle by which a flat loop runs around a point that is not on it, seen
+/// from the side of `n`. `None` when it has sides other than lines and circles.
+fn around(b: &Body, l: &Loop, n: Vec3, p: Point) -> Option<f64> {
+    let mut sum = 0.0;
+    for x in l.iter() {
+        let g = &*b.edge(x.edge).geom;
+        let (u, v) = (g.start() - p, g.end() - p);
+        // Adding zero makes a negative zero positive.
+        let cross = n.dot(u.cross(v)) + 0.0;
+        let mut w = atan2(cross, u.dot(v));
+        match &g.curve {
+            Curve::Line { .. } => {}
+            Curve::Circle { f, r } => {
+                // An arc goes round a point the other way than its chord when
+                // the point lies between the two.
+                let ccw = f.z.dot(n) > 0.0;
+                let between = if ccw { cross < 0.0 } else { cross >= 0.0 };
+                let ring = g.t1 - g.t0 > TAU - 1e-9;
+                if (between || ring) && f.o.dist2(p) < r * r {
+                    // The ends of a ring are one point, and its chord is nothing.
+                    w = if ring { 0.0 } else { w } + if ccw { TAU } else { -TAU };
+                }
+            }
+            _ => return None,
+        }
+        sum += if x.fwd { w } else { -w };
+    }
+    Some(sum)
+}
+
+/// Whether the loops of a flat face, which do not cross, bound one region: one
+/// of them goes around it and the others are holes in it, side by side.
+///
+/// The old face was fine, so a loop that nothing came near is still on the same
+/// side of all others.
+fn flat_fit(b: &Body, f: &Face, t: &Touched) -> bool {
+    let n = f.surface.frame().z * if f.sense { 1.0 } else { -1.0 };
+    let loops = &f.loops;
+    if loops.len() == 1 {
+        return area(b, &loops[0], n) > 0.0;
+    }
+    let boxes: SmallVec<[Aabb; 4]> = loops.iter().map(|l| loop_box(b, l)).collect();
     // The outer loop has the largest box.
-    let out = (0..boxes.len())
-        .max_by(|&i, &j| boxes[i].diagonal().total_cmp(&boxes[j].diagonal()))
-        .unwrap();
-    let outer = chart(out);
-    if !is_outer(f, &outer) {
+    let size = |i: usize| boxes[i].size().norm2();
+    let out = (0..loops.len()).max_by(|&i, &j| size(i).total_cmp(&size(j))).unwrap();
+    let near: SmallVec<[usize; 8]> =
+        (0..loops.len()).filter(|&i| i != out && (t.is_new(i) || t.is_near(&boxes[i]))).collect();
+    if t.is_new(out) && area(b, &loops[out], n) <= 0.0
+        || near.iter().any(|&i| t.is_new(i) && area(b, &loops[i], n) >= 0.0)
+    {
         return false;
     }
-    let outer_new = all || t.loops.contains(&(out as u32));
-    let tree = crate::bvh::Bvh::new(boxes.iter().zip(0..).map(|(b, i)| (*b, i)).collect());
-    let mut ok = true;
-    for i in 0..boxes.len() {
-        let new = all || t.loops.contains(&(i as u32));
-        if i == out || !(new || boxes[i].overlaps(&t.region)) {
-            continue;
-        }
-        let p = some(i);
-        if (new || outer_new) && !inside(&outer, true, p) {
-            return false;
-        }
-        let own = chart(i);
-        if new && is_outer(f, &own) {
-            return false;
-        }
-        tree.visit(
-            |x| x.contains(p),
-            |j| {
-                let j = j as usize;
-                let other = all || t.loops.contains(&(j as u32));
-                if ok && j != i && j != out && (new || other) {
-                    ok = !inside(&chart(j), false, p);
+    let inside = |i: usize, p: Point| {
+        boxes[i].grow(TOL).contains(p)
+            && match around(b, &loops[i], n, p) {
+                Some(w) => w.abs() > 3.0,
+                None => {
+                    let fins = loops[i].iter().map(|x| (b.edge(x.edge).geom.clone(), x.fwd));
+                    let c = Arc::new(LoopChart::new(&f.surface, f.sense, fins));
+                    let sense = f.sense == (i == out);
+                    Chart::from_loops(f.surface.clone(), sense, vec![c]).contains(p)
                 }
-            },
-        );
-        if !ok {
-            return false;
-        }
+            }
+    };
+    let some = |i: usize| b.edge(loops[i][0].edge).geom.mid();
+    if near.iter().any(|&i| (t.is_new(i) || t.is_new(out)) && !inside(out, some(i))) {
+        return false;
     }
-    ok
+    let apart = |i: usize, j: usize| i == j || !(t.is_new(i) || t.is_new(j)) || !inside(j, some(i));
+    if near.len() <= MANY {
+        return near.iter().all(|&i| near.iter().all(|&j| apart(i, j)));
+    }
+    let tree = Bvh::new(near.iter().map(|&i| (boxes[i], i as u32)).collect());
+    near.iter().all(|&i| {
+        let ok = Cell::new(true);
+        let p = some(i);
+        tree.visit(|x| ok.get() && x.contains(p), |j| ok.set(ok.get() && apart(i, j as usize)));
+        ok.get()
+    })
 }
 
 // ---------------------------------------------------------------------------
@@ -462,6 +628,17 @@ fn clash(b: &Body, f: &Look, g: &Look) -> bool {
         .map(|x| x.edge)
         .collect();
     let (sf, sg) = (&f.face.surface, &g.face.surface);
+    let round = |s: &Surface| {
+        matches!(s, Surface::Cylinder { .. } | Surface::Cone { .. } | Surface::Sphere { .. })
+    };
+    if let [e] = shared[..]
+        && b.edge(e).is_ring()
+        && matches!(b.edge(e).geom.curve, Curve::Circle { .. })
+        && (sf.is_plane() && round(sg) || sg.is_plane() && round(sf))
+    {
+        // A plane meets a round surface in one circle at most, and this is it.
+        return false;
+    }
     let smooth = shared.iter().any(|&e| {
         let m = b.edge(e).geom.mid();
         sf.normal(m).cross(sg.normal(m)).norm() < 1e-4

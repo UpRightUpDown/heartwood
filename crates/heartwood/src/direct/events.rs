@@ -8,6 +8,7 @@
 
 use super::heal::Wound;
 use super::solve::{Flaw, NEAR, SHORT};
+use super::verify::{band, one_region};
 use super::web::{NONE, Web};
 use super::{DirectError, Result};
 use crate::geom::{Curve, Surface};
@@ -134,40 +135,13 @@ impl Web<'_> {
         let Some(surf) = self.surf(f, s) else { return true };
         let [Some(g), Some(q)] = [h, k].map(|h| self.geom_at(h / 2, s)) else { return true };
         let sense = self.faces[f as usize].sense;
-        let fr = surf.frame();
-        // Height of the ring on the axis, and whether the face is above it.
-        let level = |g: &EdgeGeom, h: u32| match &g.curve {
-            Curve::Circle { f, .. }
-                if f.z.cross(fr.z).norm2() < 1e-20 && (f.o - fr.o).reject(fr.z).norm2() < 1e-14 =>
-            {
-                let up = (f.z.dot(fr.z) > 0.0) == (h & 1 == 1);
-                Some(((f.o - fr.o).dot(fr.z), up == sense))
-            }
-            _ => None,
-        };
-        match &*surf {
-            Surface::Cylinder { .. } | Surface::Cone { .. } => {
-                if let (Some(a), Some(b)) = (level(&g, h), level(&q, k)) {
-                    let gap = if a.1 { b.0 - a.0 } else { a.0 - b.0 };
-                    return a.1 == b.1 || gap < SHORT;
-                }
-            }
-            Surface::Plane(p) => {
-                if let (Curve::Circle { f: a, r }, Curve::Circle { f: b, r: q }) =
-                    (&g.curve, &q.curve)
-                {
-                    let ccw = |f: &crate::math::Frame, h: u32| {
-                        ((f.z.dot(p.z) > 0.0) == (h & 1 == 1)) == sense
-                    };
-                    let (x, y) = (ccw(a, h), ccw(b, k));
-                    let gap = if x { r - q } else { q - r };
-                    return x == y || a.o.dist(b.o) > gap - SHORT;
-                }
-            }
-            Surface::Torus { .. } => return false,
-            _ => {}
+        if let Some(gap) = band(&surf, sense, (&g, h & 1 == 1), (&q, k & 1 == 1)) {
+            return gap < SHORT;
         }
-        !super::verify::one_region(&surf, sense, &[vec![(g, h & 1 == 1)], vec![(q, k & 1 == 1)]])
+        if matches!(&*surf, Surface::Torus { .. }) {
+            return false;
+        }
+        !one_region(&surf, sense, &[vec![(g, h & 1 == 1)], vec![(q, k & 1 == 1)]])
     }
 
     /// Deals with everything that disappears between `lo` and `s`.

@@ -210,10 +210,7 @@ impl Web<'_> {
     /// Whether some loops of a face are not in the web.
     pub fn has_more(&self, f: u32) -> bool {
         let p = &self.faces[f as usize];
-        std::iter::once(&f).chain(&p.also).any(|&f| {
-            let p = &self.faces[f as usize];
-            p.loaded.len() < p.old.loops.len()
-        })
+        p.has_more() || p.also.iter().any(|&f| self.faces[f as usize].has_more())
     }
 
     /// Takes out faces without width and edges between parts of one face.

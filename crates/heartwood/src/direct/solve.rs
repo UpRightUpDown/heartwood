@@ -14,6 +14,7 @@ use crate::math::{Aabb, Frame, Point, Vec3, unwrap_near};
 use crate::topo::EdgeGeom;
 use smallvec::SmallVec;
 use std::borrow::Cow;
+use std::f64::consts::TAU;
 use std::sync::Arc;
 
 /// How far a vertex may be from its surfaces.
@@ -356,7 +357,10 @@ impl Web<'_> {
             let c = Curve::Line { o: ends[0], d: d / len };
             return Ok(EdgeGeom::new(c, 0.0, len));
         }
-        let g = self.meeting(e, &a, &b, ends)?;
+        let g = match self.plain(e, &a, &b, ends) {
+            Some(g) => g?,
+            None => self.meeting(e, &a, &b, ends)?,
+        };
         // An arc that shrinks past nothing comes out as almost a whole turn.
         if !ring && let Some(w) = g.curve.period() {
             let turn = EdgeGeom::new(g.curve.clone(), g.t0, g.t0 + w).length_hint();
@@ -391,7 +395,96 @@ impl Web<'_> {
         let [Some(p), Some(q)] = self.edges[e as usize].v.map(|v| self.vertex_at(v, s)) else {
             return None;
         };
-        Some(self.meeting(e, &a, &b, [p, q]).ok()?.length_hint())
+        let g = match self.plain(e, &a, &b, [p, q]) {
+            Some(g) => g,
+            None => self.meeting(e, &a, &b, [p, q]),
+        };
+        Some(g.ok()?.length_hint())
+    }
+
+    /// Lines and circles that stay lines and circles, which most edges are.
+    /// `None` when this is not such an edge.
+    fn plain(
+        &self,
+        e: u32,
+        a: &Surface,
+        b: &Surface,
+        ends: [Point; 2],
+    ) -> Option<Result<EdgeGeom, Flaw>> {
+        let link = &self.edges[e as usize];
+        let base = &link.base;
+        let ring = link.v[0] == NONE;
+        match &base.curve {
+            Curve::Line { .. } if !ring => {
+                let d = ends[1] - ends[0];
+                let len = d.norm();
+                if len < SHORT {
+                    return None;
+                }
+                let c = Curve::Line { o: ends[0], d: d / len };
+                // A line that is on a surface in three places is on it as a
+                // whole, when the surface is a plane, a cylinder or a cone.
+                let easy = |s: &Surface| {
+                    matches!(s, Surface::Plane(_) | Surface::Cylinder { .. } | Surface::Cone { .. })
+                };
+                let m = c.eval(0.5 * len);
+                if !easy(a) || !easy(b) || a.dist(m).abs().max(b.dist(m).abs()) > FIT {
+                    return None;
+                }
+                let ok = d.dot(self.way(e, a, b, m)) > 0.0;
+                Some(if ok { Ok(EdgeGeom::new(c, 0.0, len)) } else { Err(Flaw::Short) })
+            }
+            Curve::Circle { f, .. } => {
+                let (flat, round) = match (a, b) {
+                    (Surface::Plane(p), s) | (s, Surface::Plane(p)) => (p, s),
+                    _ => return None,
+                };
+                let axis = round.frame();
+                let square = |z: Vec3| z.cross(flat.z).norm2() < 1e-28;
+                if !square(f.z) {
+                    return None;
+                }
+                // Where the plane cuts the axis, as a height on it.
+                let h = |z: Vec3| (flat.o - axis.o).dot(flat.z) / z.dot(flat.z);
+                let (o, r) = match round {
+                    Surface::Cylinder { r, .. } if square(axis.z) => {
+                        (axis.o + axis.z * h(axis.z), *r)
+                    }
+                    Surface::Cone { r, sin, cos, .. } if square(axis.z) => {
+                        let h = h(axis.z);
+                        (axis.o + axis.z * h, r + h * sin / cos)
+                    }
+                    Surface::Sphere { r, .. } => {
+                        let h = h(flat.z);
+                        (axis.o + flat.z * h, (r * r - h * h).max(0.0).sqrt())
+                    }
+                    _ => return None,
+                };
+                if r < SHORT {
+                    return None;
+                }
+                let c = Curve::Circle { f: f.at(o), r };
+                let g = if ring {
+                    EdgeGeom::new(c, base.t0, base.t0 + TAU)
+                } else {
+                    // From the first end on to the second, however far that is.
+                    let near = |p: Point, t: f64| c.eval(t).dist(p) < 10.0 * TOL;
+                    let t0 = unwrap_near(c.project(ends[0], 0.0), base.t0, TAU);
+                    let closed = link.v[0] == link.v[1];
+                    let t1 = if closed { t0 + TAU } else { c.project(ends[1], t0) };
+                    if !near(ends[0], t0)
+                        || !near(ends[1], t1)
+                        || !closed && ends[0].dist(ends[1]) < SHORT
+                    {
+                        return None;
+                    }
+                    EdgeGeom::new(c, t0, t1)
+                };
+                let (m, d) = g.curve.d1(g.mid_param());
+                (d.dot(self.way(e, a, b, m)) > 0.0).then_some(Ok(g))
+            }
+            _ => None,
+        }
     }
 
     /// The piece of the intersection of two surfaces that an edge runs along.
@@ -515,7 +608,8 @@ impl Web<'_> {
         };
         let done = |c: Curve| -> Result<EdgeGeom, Flaw> {
             let g = if ring {
-                EdgeGeom::new(c, base.t0, base.t1)
+                let turn = c.period().unwrap_or(base.t1 - base.t0);
+                EdgeGeom::new(c, base.t0, base.t0 + turn)
             } else {
                 trim(&c, base.t0, base.t1, ends, link.v[0] == link.v[1])?.ok_or(Flaw::Tangency)?
             };
@@ -663,11 +757,11 @@ fn like(c: Curve, t0: f64, t1: f64, base: &EdgeGeom) -> EdgeGeom {
         && f.z.cross(g.z).norm2() < 1e-28
     {
         let d = Curve::Circle { f: g.at(f.o), r: *r };
-        let whole = t1 - t0 > std::f64::consts::TAU - 1e-9;
-        let a = if whole && base.t1 - base.t0 > std::f64::consts::TAU - 1e-9 {
+        let whole = t1 - t0 > TAU - 1e-9;
+        let a = if whole && base.t1 - base.t0 > TAU - 1e-9 {
             base.t0
         } else {
-            unwrap_near(d.project(c.eval(t0), 0.0), base.t0, std::f64::consts::TAU)
+            unwrap_near(d.project(c.eval(t0), 0.0), base.t0, TAU)
         };
         return EdgeGeom::new(d, a, a + (t1 - t0));
     }

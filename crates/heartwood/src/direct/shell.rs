@@ -176,7 +176,14 @@ impl Join<'_> {
             .into_iter()
             .filter_map(|(id, region)| {
                 let n = self.out.get_face(id)?.loops.len() as u32;
-                Some(Touched { id, whole: true, region, loops: (0..n).collect() })
+                Some(Touched {
+                    id,
+                    whole: true,
+                    remade: true,
+                    region,
+                    loops: 0..n,
+                    moved: Default::default(),
+                })
             })
             .collect();
         Ok((self.out, touched))

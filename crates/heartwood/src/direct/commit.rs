@@ -1,13 +1,17 @@
 //! Writes a solved web back into a new version of its body.
 
 use super::solve::FIT;
-use super::verify::Touched;
+use super::verify::{Moved, Touched};
 use super::web::{NONE, Web};
+use crate::TOL;
 use crate::bvh::Index;
 use crate::math::Aabb;
 use crate::topo::{Body, Edge, EdgeUse, Face, FaceId, Fin, Loop, VertId, Vertex};
 use smallvec::{SmallVec, smallvec};
 use std::sync::Arc;
+
+/// With more loops than this a face is spared a look at all of them.
+const MANY: u32 = 12;
 
 impl Web<'_> {
     /// The new body, and what is new about it. Everything the edit did not
@@ -104,9 +108,15 @@ impl Web<'_> {
 
     fn put_faces(&mut self, out: &mut Body, new: &[bool]) -> Vec<Touched> {
         let n = self.faces.len();
-        let mut region = vec![Aabb::EMPTY; n];
+        let mut moved: Vec<Moved> = vec![Moved::new(); n];
+        // Faces that lost or gained an edge, and did not just have some moved.
+        let mut remade = vec![false; n];
         let mut touched = vec![false; n];
         for (e, link) in self.edges.iter().enumerate().filter(|(e, _)| new[*e]) {
+            let mut b = if link.fresh { Aabb::EMPTY } else { link.base.bbox };
+            if let Some(g) = link.geom.as_ref().filter(|_| link.live) {
+                b = b.union(g.bbox);
+            }
             for h in [2 * e as u32, 2 * e as u32 + 1] {
                 let f = self.half[h as usize].face;
                 if f == NONE {
@@ -114,14 +124,8 @@ impl Web<'_> {
                 }
                 let f = self.root(f) as usize;
                 touched[f] = true;
-                let mut b = region[f];
-                if !link.fresh {
-                    b = b.union(link.base.bbox);
-                }
-                if let Some(g) = link.geom.as_ref().filter(|_| link.live) {
-                    b = b.union(g.bbox);
-                }
-                region[f] = b;
+                remade[f] |= link.fresh || !link.live;
+                moved[f].push((link.id, b));
             }
         }
         // Loops that are the same as before stay shared.
@@ -132,8 +136,13 @@ impl Web<'_> {
             let r = self.root(f as u32) as usize;
             let whole = !p.change.is_still() || p.turned();
             touched[r] |= whole || r != f;
+            remade[r] |= r != f;
+            if whole && p.full {
+                continue;
+            }
+            kept[r].reserve(p.old.loops.len());
             for (i, l) in p.old.loops.iter().enumerate() {
-                if !p.loaded.contains(&(i as u32)) {
+                if !p.has_loaded(i as u32) {
                     if r == f {
                         kept[r].push(l.clone());
                     } else {
@@ -167,7 +176,7 @@ impl Web<'_> {
             }
         }
         let loops = self.loops(done);
-        let mut list = Vec::new();
+        let mut list = Vec::with_capacity(n);
         for (f, chains) in loops.into_iter().enumerate() {
             let p = &self.faces[f];
             if !p.live {
@@ -181,16 +190,42 @@ impl Web<'_> {
             let surface = self.surf(f as u32, 1.0).expect("a live face has a surface").into_owned();
             let mut loops = std::mem::take(&mut kept[f]);
             let first = loops.len() as u32;
+            loops.reserve(chains.len());
             for c in chains {
                 let fin = |h: u32| Fin { edge: self.edges[(h / 2) as usize].id, fwd: h & 1 == 1 };
                 loops.push(Loop::from(c.into_iter().map(fin).collect::<Vec<_>>()));
             }
-            let fresh = (first..loops.len() as u32).collect();
+            let fresh = first..loops.len() as u32;
             let whole = !p.change.is_still() || p.turned();
-            let face = Face::with_loops(surface, p.sense, loops).with_tag(p.old.tag);
+            let mut moved = std::mem::take(&mut moved[f]);
+            let region = moved.iter().fold(Aabb::EMPTY, |b, m| b.union(m.1));
+            if remade[f] {
+                // Edges came or went, so all of the region may be different.
+                moved.iter_mut().for_each(|m| m.1 = region);
+            }
+            moved.sort_unstable_by_key(|m| m.0);
+            let mut face = Face::with_loops(surface, p.sense, loops).with_tag(p.old.tag);
+            if !whole && first > MANY && p.old.surface.is_plane() {
+                let old = self.body.face_bbox(p.id);
+                if is_clear(&old, &region) {
+                    face = face.with_bbox(old.union(region));
+                }
+            }
             out.swap_face(p.id, face);
-            list.push(Touched { id: p.id, whole, region: region[f], loops: fresh });
+            let remade = remade[f];
+            list.push(Touched { id: p.id, whole, remade, region, loops: fresh, moved });
         }
         list
     }
+}
+
+/// Whether changes within `region` leave the box of a flat face as it is,
+/// because none of them is at its sides.
+fn is_clear(b: &Aabb, region: &Aabb) -> bool {
+    let side = |lo: f64, hi: f64, x: f64, y: f64| {
+        if hi - lo < TOL { x > lo - TOL && y < hi + TOL } else { x > lo + TOL && y < hi - TOL }
+    };
+    side(b.min.x, b.max.x, region.min.x, region.max.x)
+        && side(b.min.y, b.max.y, region.min.y, region.max.y)
+        && side(b.min.z, b.max.z, region.min.z, region.max.z)
 }

@@ -48,8 +48,10 @@ pub(super) struct Patch<'a> {
     pub live: bool,
     /// The face this one was merged into.
     pub into: u32,
-    /// Loops of the old face that are in the web.
-    pub loaded: SmallVec<[u32; 2]>,
+    /// Whether all loops of the old face are in the web.
+    pub full: bool,
+    /// Loops of the old face that are in the web, when not all are.
+    loaded: SmallVec<[u32; 2]>,
     /// The surface closes by itself and lost all its loops.
     pub whole: bool,
     /// Faces merged into this one.
@@ -59,6 +61,16 @@ pub(super) struct Patch<'a> {
 }
 
 impl Patch<'_> {
+    /// Whether a loop of the old face is in the web.
+    pub fn has_loaded(&self, l: u32) -> bool {
+        self.full || self.loaded.contains(&l)
+    }
+
+    /// Whether some loops of the old face are not in the web.
+    pub fn has_more(&self) -> bool {
+        !self.full && self.loaded.len() < self.old.loops.len()
+    }
+
     /// Whether the outside of the face became its inside.
     pub fn turned(&self) -> bool {
         self.sense != self.old.sense
@@ -147,6 +159,12 @@ impl<'a> Web<'a> {
             p.change = c;
         }
         let n = w.faces.len() as u32;
+        let fins: usize = w.faces.iter().flat_map(|f| &f.old.loops).map(|l| l.len()).sum();
+        w.edges.reserve(fins);
+        w.half.reserve(2 * fins);
+        w.verts.reserve(fins);
+        w.edge_ix.reserve(fins);
+        w.vert_ix.reserve(fins);
         for f in 0..n {
             w.load_loops(f);
         }
@@ -157,8 +175,16 @@ impl<'a> Web<'a> {
     }
 
     pub fn load_loops(&mut self, f: u32) {
-        for l in 0..self.faces[f as usize].old.loops.len() as u32 {
-            self.load_loop(f, l);
+        let p = &mut self.faces[f as usize];
+        if std::mem::replace(&mut p.full, true) {
+            return;
+        }
+        let mut had = std::mem::take(&mut p.loaded);
+        had.sort_unstable();
+        for l in 0..p.old.loops.len() as u32 {
+            if had.binary_search(&l).is_err() {
+                self.read_loop(f, l);
+            }
         }
     }
 
@@ -226,6 +252,7 @@ impl<'a> Web<'a> {
             sense: old.sense,
             live: true,
             into: f,
+            full: false,
             loaded: SmallVec::new(),
             whole: false,
             also: SmallVec::new(),
@@ -283,11 +310,7 @@ impl<'a> Web<'a> {
         v
     }
 
-    fn load_loop(&mut self, f: u32, l: u32) {
-        if self.faces[f as usize].loaded.contains(&l) {
-            return;
-        }
-        self.faces[f as usize].loaded.push(l);
+    fn read_loop(&mut self, f: u32, l: u32) {
         let fins = self.faces[f as usize].old.loops[l as usize].clone();
         let mut first = NONE;
         let mut last = NONE;
@@ -319,7 +342,8 @@ impl<'a> Web<'a> {
         let fin = Fin { edge: id, fwd };
         let loops = &self.faces[f as usize].old.loops;
         let l = loops.iter().position(|l| l.contains(&fin)).expect("a face has its fins");
-        self.load_loop(f, l as u32);
+        self.faces[f as usize].loaded.push(l as u32);
+        self.read_loop(f, l as u32);
     }
 
     /// Makes `b` follow `a`.
