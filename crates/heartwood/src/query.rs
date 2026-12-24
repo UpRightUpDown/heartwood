@@ -467,11 +467,15 @@ pub(crate) fn by_ray(body: &Body, p: Point, tol: f64) -> Side {
         if !body.is_closed() {
             return Side::Out;
         }
-        if clean {
-            return if wraps > 0 { Side::In } else { Side::Out };
+        match wraps {
+            0 if clean => return Side::Out,
+            1 if clean => return Side::In,
+            // No solid gives another number, so a hit was lost or came twice. Another
+            // direction can do better.
+            _ => {}
         }
     }
-    // Every direction ran into an edge: ask the solid angle instead.
+    // No direction gave an answer: ask the solid angle instead.
     if crate::audit::winding(body, p) > 0.5 { Side::In } else { Side::Out }
 }
 
