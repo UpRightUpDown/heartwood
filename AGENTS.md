@@ -8,6 +8,7 @@ Heartwood is a kernel for solid models with exact boundaries. Read [how it works
 |---|---|
 | `crates/heartwood` | The kernel. The only crate with geometry in it. |
 | `crates/heartwood-step` | Reads and writes STEP files. |
+| `crates/heartwood-xt` | Reads Parasolid files (`.x_t`, `.x_b`). |
 | `crates/heartwood-io` | Picks a file format, writes meshes. Used by the C interface and the command line. |
 | `crates/heartwood-capi` | The C interface, which is also the WebAssembly module. |
 | `crates/heartwood-cli` | The program `heartwood`. |
