@@ -353,10 +353,15 @@ impl NurbsSurface {
     /// The point and all first and second derivatives.
     #[inline]
     pub fn d2(&self, u: f64, v: f64) -> SurfaceD2 {
-        let ([h, hu, hv, huu, huv, hvv], su, sv) = self.jet::<3, 6>(u, v);
-        let (p, du, dv) = self.first(&h, &hu, &hv, su, sv);
+        let (h, su, sv) = self.jet::<3, 6>(u, v);
+        self.second(&h, su, sv)
+    }
+
+    #[inline(always)]
+    fn second(&self, [h, hu, hv, huu, huv, hvv]: &[Hom; 6], su: f64, sv: f64) -> SurfaceD2 {
+        let (p, du, dv) = self.first(h, hu, hv, su, sv);
         let (suu, suv, svv) = (su * su, su * sv, sv * sv);
-        let (mut duu, mut duv, mut dvv) = (xyz(&huu) * suu, xyz(&huv) * suv, xyz(&hvv) * svv);
+        let (mut duu, mut duv, mut dvv) = (xyz(huu) * suu, xyz(huv) * suv, xyz(hvv) * svv);
         if self.rational {
             let iw = 1.0 / h[3];
             let (wu, wv) = (hu[3] * su, hv[3] * sv);
@@ -421,20 +426,57 @@ impl NurbsSurface {
         );
     }
 
-    /// Calls `emit(index, [S, Su, Sv], su, sv)` for every point of a grid.
-    /// `O` is 1 for points only and 2 for first derivatives.
+    /// Points and first and second derivatives on a grid, in the order of
+    /// [`eval_grid`](Self::eval_grid).
+    ///
+    /// # Panics
+    /// When `out` is not `us.len() * vs.len()` long.
+    pub fn d2_grid(&self, us: &[f64], vs: &[f64], out: &mut [SurfaceD2]) {
+        assert_eq!(
+            out.len(),
+            us.len() * vs.len(),
+            "one output per pair of parameters"
+        );
+        basis::wide(
+            #[inline(always)]
+            || {
+                self.grid::<3>(us, vs, |k, h, su, sv| {
+                    out[k] = self.second(h, su, sv);
+                })
+            },
+        );
+    }
+
+    /// Calls `emit(index, [S, Su, Sv, Suu, Suv, Svv], su, sv)` for every point
+    /// of a grid. `O` is 1 for points only, 2 for first derivatives and 3 for
+    /// all of them. The others are zero.
     #[inline(always)]
     fn grid<const O: usize>(
         &self,
         us: &[f64],
         vs: &[f64],
-        mut emit: impl FnMut(usize, &[Hom; 3], f64, f64),
+        emit: impl FnMut(usize, &[Hom; 6], f64, f64),
     ) {
-        const C: usize = MAX_DEGREE + 1;
+        let (p, q) = self.degrees();
+        // Most surfaces have a low degree and need little room.
+        if p.max(q) < 4 {
+            self.grid_body::<4, O>(us, vs, emit);
+        } else {
+            self.grid_body::<{ MAX_DEGREE + 1 }, O>(us, vs, emit);
+        }
+    }
+
+    /// The same for degrees below `C`.
+    #[inline(always)]
+    fn grid_body<const C: usize, const O: usize>(
+        &self,
+        us: &[f64],
+        vs: &[f64],
+        mut emit: impl FnMut(usize, &[Hom; 6], f64, f64),
+    ) {
         let (p, q) = self.degrees();
         let size = (p + 1) * (q + 1);
-        type Column<const O: usize> = (usize, f64, [[f64; C]; O]);
-        let columns: Vec<Column<O>> = us
+        let columns: Vec<(usize, f64, [[f64; C]; O])> = us
             .iter()
             .map(|&u| {
                 let (i, x, su) = self.u.locate(u);
@@ -458,11 +500,16 @@ impl NurbsSurface {
                         }
                     }
                 }
-                let mut h = [[0.0; 4]; 3];
+                let mut h = [[0.0; 4]; 6];
                 h[0] = weigh(&line[0], 1, &bu[0][..=p]);
                 if O > 1 {
                     h[1] = weigh(&line[0], 1, &bu[1][..=p]);
                     h[2] = weigh(&line[1], 1, &bu[0][..=p]);
+                }
+                if O > 2 {
+                    h[3] = weigh(&line[0], 1, &bu[2][..=p]);
+                    h[4] = weigh(&line[1], 1, &bu[1][..=p]);
+                    h[5] = weigh(&line[2], 1, &bu[0][..=p]);
                 }
                 emit(k, &h, *su, sv);
                 k += 1;

@@ -5,17 +5,24 @@
 //! the parameters of their surface with exact predicates. The result does not
 //! depend on the number of threads.
 
+mod bend;
 mod cut;
 pub mod export;
 mod face;
+mod free;
+mod over;
 mod refine;
+mod rows;
+mod steps;
 pub mod triangulate;
 
 use crate::geom::{Curve, Surface};
 use crate::math::{Vec3, sin_cos};
-use crate::topo::{Body, EdgeId, FaceId};
+use crate::topo::{Body, EdgeId, Face, FaceId};
+use bend::{Shape, shape};
 use face::{Part, Shared, Work, mesh_face};
 use std::f64::consts::FRAC_PI_2;
+use steps::{Reach, Steps};
 
 /// How closely a mesh follows the body.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -129,14 +136,16 @@ fn run(body: &Body, opt: &MeshOptions, parallel: bool, out: &mut Mesh) {
 fn attempt(body: &Body, opt: &MeshOptions, finer: &[u8], parallel: bool, out: &mut Mesh) {
     let angle = opt.angle.min(FRAC_PI_2);
     let mut pos = std::mem::take(&mut out.positions);
-    let edges = sample_edges(body, opt.chord, angle, finer, parallel, &mut pos);
     let faces: Vec<FaceId> = body.faces().map(|(id, _)| id).collect();
+    let shapes = shapes(body, &faces, parallel);
+    let edges = sample_edges(body, &shapes, opt.chord, angle, finer, parallel, &mut pos);
     // Every point of an edge is on the rim of two faces.
     let total = 2 * (pos.len() + faces.len());
     let sh = Shared {
         body,
         edges: &edges,
         pos: &pos,
+        shapes: &shapes,
         chord: opt.chord,
         angle,
     };
@@ -154,7 +163,7 @@ fn attempt(body: &Body, opt: &MeshOptions, finer: &[u8], parallel: bool, out: &m
     };
     let parts: Vec<Part> = 'parts: {
         #[cfg(feature = "parallel")]
-        if parallel && total + inner_total(body, opt.chord, angle) > SPLIT {
+        if parallel && total + inner_total(body, &shapes, opt.chord, angle) > SPLIT {
             use rayon::prelude::*;
             let weight = |f: &FaceId| {
                 let face = body.face(*f);
@@ -162,7 +171,8 @@ fn attempt(body: &Body, opt: &MeshOptions, finer: &[u8], parallel: bool, out: &m
                     .fins()
                     .map(|x| edges[x.edge.0 as usize].n as usize + 1)
                     .sum();
-                rim + 2 * face.loops.len() + inner_points(&face.surface, opt.chord, angle, rim)
+                let shape = shapes.get(f.0 as usize);
+                rim + 2 * face.loops.len() + inner_points(face, shape, opt.chord, angle, rim)
             };
             let weights: Vec<usize> = faces.iter().map(weight).collect();
             let mut runs = Vec::new();
@@ -257,15 +267,47 @@ fn join(out: &mut Mesh, pos: &mut Vec<[f64; 3]>, parts: &[Part]) {
     jobs.into_iter().for_each(copy);
 }
 
-fn doubly_curved(s: &Surface) -> bool {
-    matches!(s, Surface::Sphere { .. } | Surface::Torus { .. })
+/// The kinds of the free-form faces by face number, or nothing when there are
+/// no such faces.
+fn shapes(body: &Body, faces: &[FaceId], parallel: bool) -> Vec<Shape> {
+    let free = |f: &FaceId| body.face(*f).surface.free();
+    if faces.iter().all(|f| free(f).is_none()) {
+        return Vec::new();
+    }
+    let mut out = vec![Shape::Flat; body.faces.capacity()];
+    let look = |f: &FaceId| (f.0 as usize, free(f).map_or(Shape::Flat, shape));
+    #[cfg(feature = "parallel")]
+    if parallel && faces.len() > 64 {
+        use rayon::prelude::*;
+        let all: Vec<_> = faces.par_iter().map(look).collect();
+        all.into_iter().for_each(|(i, s)| out[i] = s);
+        return out;
+    }
+    let _ = parallel;
+    faces.iter().map(look).for_each(|(i, s)| out[i] = s);
+    out
+}
+
+/// Whether a face bends both ways, so that it needs points inside.
+fn doubly_curved(face: &Face, shape: Option<&Shape>) -> bool {
+    match &face.surface {
+        Surface::Sphere { .. } | Surface::Torus { .. } => true,
+        Surface::Nurbs(_) => shape == Some(&Shape::Curved),
+        _ => false,
+    }
 }
 
 /// Roughly how many points the inside of a face needs.
 #[cfg(feature = "parallel")]
-fn inner_points(s: &Surface, chord: f64, angle: f64, rim: usize) -> usize {
+fn inner_points(face: &Face, shape: Option<&Shape>, chord: f64, angle: f64, rim: usize) -> usize {
     let arc = |r: f64| crate::geom::curve::arc_step(r, 0.5 * chord, angle);
-    let full = match s {
+    let full = match &face.surface {
+        // The boundary says little here, since a patch with straight edges can
+        // be as bumpy as any. A point takes several times as long as on other
+        // surfaces, which counts too.
+        Surface::Nurbs(s) if shape == Some(&Shape::Curved) => {
+            return (bend::bulk(s) / chord) as usize;
+        }
         Surface::Sphere { r, .. } => 13.0 / crate::math::sq(arc(*r)),
         Surface::Torus { major, minor, .. } => 40.0 / (arc(major + minor) * arc(*minor)),
         _ => return 0,
@@ -279,11 +321,12 @@ fn inner_points(s: &Surface, chord: f64, angle: f64, rim: usize) -> usize {
 
 /// Points inside all faces, or enough of them to make splitting worthwhile.
 #[cfg(feature = "parallel")]
-fn inner_total(body: &Body, chord: f64, angle: f64) -> usize {
+fn inner_total(body: &Body, shapes: &[Shape], chord: f64, angle: f64) -> usize {
     let mut sum = 0;
-    for (_, f) in body.faces() {
+    for (id, f) in body.faces() {
         sum += inner_points(
-            &f.surface,
+            f,
+            shapes.get(id.0 as usize),
             chord,
             angle,
             if f.loops.is_empty() { 0 } else { 200 },
@@ -332,6 +375,7 @@ impl Turns {
 #[cfg_attr(not(feature = "parallel"), allow(unused_labels))]
 fn sample_edges(
     body: &Body,
+    shapes: &[Shape],
     chord: f64,
     angle: f64,
     finer: &[u8],
@@ -371,7 +415,7 @@ fn sample_edges(
     // Appends the points of some edges and the number of points of each.
     let sample = |ids: &[EdgeId], pos: &mut Vec<[f64; 3]>, count: &mut Vec<u32>| {
         let mut turns = Turns::default();
-        let mut ts = Vec::new();
+        let mut steps = Steps::default();
         let start = pos.len();
         for (i, &id) in ids.iter().enumerate() {
             if i == 32 {
@@ -384,18 +428,23 @@ fn sample_edges(
             // face bends both ways.
             let round = e.uses.iter().any(|u| {
                 body.get_face(u.face)
-                    .is_some_and(|f| doubly_curved(&f.surface))
+                    .is_some_and(|f| doubly_curved(f, shapes.get(u.face.0 as usize)))
             });
-            let fine = finer
-                .get(id.0 as usize)
-                .map_or(1.0, |&k| 0.125f64.powi(k as i32));
+            let level = finer.get(id.0 as usize).map_or(0, |&k| k as i32);
+            let fine = 0.125f64.powi(level);
             let chord = if round { 0.5 * chord } else { chord } * fine;
             let angle = angle * fine.sqrt();
+            // A face may twist along an edge that is straight.
+            let least = if level > 0 && round {
+                3f64.powi(level) / (g.t1 - g.t0)
+            } else {
+                0.0
+            };
             // A ring keeps its first point, other edges end in vertices.
             let ring = e.is_ring() as usize;
             let from = pos.len();
             match &g.curve {
-                Curve::Line { .. } if ring == 0 => {}
+                Curve::Line { .. } if ring == 0 && least == 0.0 => {}
                 Curve::Circle { f, r } => {
                     let step = crate::geom::curve::arc_step(*r, chord, angle);
                     let n = ((g.t1 - g.t0) / step - 1e-9).ceil().max(1.0) as usize;
@@ -407,13 +456,13 @@ fn sample_edges(
                     }));
                 }
                 curve => {
-                    ts.clear();
-                    curve.sample_params(g.t0, g.t1, chord, angle, &mut ts);
-                    let inner = &ts[1 - ring..ts.len() - 1];
-                    pos.extend(inner.iter().map(|&t| {
-                        let p = curve.eval(t);
-                        [p.x, p.y, p.z]
-                    }));
+                    let reach = Reach {
+                        chord,
+                        angle,
+                        least,
+                    };
+                    let add = |p: Vec3| pos.push([p.x, p.y, p.z]);
+                    steps.walk(curve, [g.t0, g.t1], reach, ring == 1, add);
                 }
             }
             count.push((pos.len() - from) as u32);

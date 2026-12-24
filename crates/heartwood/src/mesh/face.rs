@@ -1,8 +1,10 @@
 //! Triangles of one face.
 
 use super::Samples;
+use super::bend::Shape;
 use super::cut::{Corner, Loop, area2, cut, unroll, winding};
-use super::refine::{Net, Skin};
+use super::free::mesh_free;
+use super::refine::{Net, Skin, peak};
 use super::triangulate::{Sweep, Tangled, orient2d};
 use crate::geom::curve::arc_step;
 use crate::geom::{Curve, Surface};
@@ -18,6 +20,8 @@ pub struct Shared<'a> {
     pub body: &'a Body,
     pub edges: &'a [Samples],
     pub pos: &'a [[f64; 3]],
+    /// What kind of surface the free-form faces are on, by face number.
+    pub shapes: &'a [Shape],
     pub chord: f64,
     pub angle: f64,
 }
@@ -34,17 +38,35 @@ pub struct Part {
     pub bad: Vec<FaceId>,
 }
 
+impl Part {
+    /// How much there is of everything, to go back to with [`Self::truncate`].
+    fn mark(&self) -> [usize; 4] {
+        [
+            self.points.len(),
+            self.normals.len(),
+            self.tris.len(),
+            self.tri_normals.len(),
+        ]
+    }
+    fn truncate(&mut self, mark: [usize; 4]) {
+        self.points.truncate(mark[0]);
+        self.normals.truncate(mark[1]);
+        self.tris.truncate(mark[2]);
+        self.tri_normals.truncate(mark[3]);
+    }
+}
+
 /// Memory that is reused from face to face, and from one call to the next.
 #[derive(Default)]
 pub struct Work {
-    sweep: Sweep,
-    ids: Vec<u32>,
-    ends: Vec<usize>,
+    pub sweep: Sweep,
+    pub ids: Vec<u32>,
+    pub ends: Vec<usize>,
 }
 
 impl Work {
     /// Collects the points of the loops, in loop order.
-    fn collect(&mut self, sh: &Shared, face: &Face) {
+    pub fn collect(&mut self, sh: &Shared, face: &Face) {
         self.ids.clear();
         self.ends.clear();
         for l in &face.loops {
@@ -62,7 +84,7 @@ impl Work {
         }
     }
 
-    fn loops(&self) -> impl Iterator<Item = &[u32]> {
+    pub fn loops(&self) -> impl Iterator<Item = &[u32]> {
         let mut from = 0;
         self.ends
             .iter()
@@ -70,28 +92,39 @@ impl Work {
     }
 }
 
-fn arr(p: Point) -> [f64; 3] {
+pub fn arr(p: Point) -> [f64; 3] {
     [p.x, p.y, p.z]
 }
-fn arr32(p: Vec3) -> [f32; 3] {
+pub fn arr32(p: Vec3) -> [f32; 3] {
     [p.x as f32, p.y as f32, p.z as f32]
 }
-fn vec(p: [f64; 3]) -> Point {
+pub fn vec(p: [f64; 3]) -> Point {
     Vec3::new(p[0], p[1], p[2])
 }
 
 /// Appends the triangles of a face. A face that cannot be laid out properly
 /// still gets triangles that join its neighbours, and is noted in `part.bad`.
 pub fn mesh_face(sh: &Shared, id: FaceId, face: &Face, part: &mut Part, w: &mut Work) {
-    let mark = (
-        part.points.len(),
-        part.normals.len(),
-        part.tris.len(),
-        part.tri_normals.len(),
-    );
+    let mark = part.mark();
     let mut upright = true;
     let done = match &face.surface {
         Surface::Plane(f) => plane(sh, face, f, part, w),
+        Surface::Nurbs(s) => match sh.shapes[id.0 as usize] {
+            Shape::Flat => plane(sh, face, s.frame(), part, w),
+            shape => {
+                // Where a triangle comes out turned over, points inside the
+                // face that are closer together almost always help.
+                let mut done = Err(Tangled);
+                for closer in [1.0, 0.4, 0.16] {
+                    part.truncate(mark);
+                    done = mesh_free(sh, face, s, shape, closer, part, w);
+                    if done == Ok(true) {
+                        break;
+                    }
+                }
+                done.map(|ok| upright = ok)
+            }
+        },
         s => match walls(sh, face, s, part) {
             Some(()) => Ok(()),
             None => curved(sh, face, s, part, w).map(|ok| upright = ok),
@@ -101,10 +134,7 @@ pub fn mesh_face(sh: &Shared, id: FaceId, face: &Face, part: &mut Part, w: &mut 
         part.bad.push(id);
     }
     if done.is_err() {
-        part.points.truncate(mark.0);
-        part.normals.truncate(mark.1);
-        part.tris.truncate(mark.2);
-        part.tri_normals.truncate(mark.3);
+        part.truncate(mark);
         fans(sh, face, part, w);
         part.bad.push(id);
     }
@@ -475,20 +505,20 @@ impl Sheet<'_, '_> {
 }
 
 /// `x` moved by whole turns into `[0, 2π)`.
-fn around(x: f64) -> f64 {
+pub fn around(x: f64) -> f64 {
     let r = x - (x / TAU).floor() * TAU;
     if r >= TAU - 1e-12 { 0.0 } else { r }
 }
 
 /// Whether a loop runs around the surface without ever turning back.
-fn steady(l: &[Corner], forward: bool) -> bool {
+pub fn steady(l: &[Corner], forward: bool) -> bool {
     (0..l.len()).all(|i| {
         let d = angle_diff(l[(i + 1) % l.len()].q.x, l[i].q.x);
         if forward { d > 0.0 } else { d < 0.0 }
     })
 }
 
-fn heights(l: &[Corner]) -> (f64, f64) {
+pub fn heights(l: &[Corner]) -> (f64, f64) {
     l.iter()
         .fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), c| {
             (a.min(c.q.y), b.max(c.q.y))
@@ -714,7 +744,8 @@ fn band(sheet: &mut Sheet, loops: &[Loop]) -> Result<bool, Tangled> {
 fn general(mut sheet: Sheet, mut loops: Vec<Loop>, sweep: &mut Sweep) -> Result<bool, Tangled> {
     let doubly = sheet.doubly_curved();
     let torus = matches!(sheet.s, Surface::Torus { .. });
-    level(&mut loops, torus, sheet.sh.chord);
+    let near = 1e-11 * (1.0 + if torus { 0.0 } else { sheet.sh.chord });
+    level(&mut loops, [true, torus], [1e-11, near]);
     if !torus {
         close_ends(&mut sheet, &mut loops)?;
     }
@@ -786,15 +817,7 @@ fn general(mut sheet: Sheet, mut loops: Vec<Loop>, sweep: &mut Sweep) -> Result<
     let mut tris = Vec::new();
     sweep.triangulate(&mut tris)?;
 
-    let cos0 = sin_cos(flat).1;
-    let sphere = matches!(sheet.s, Surface::Sphere { .. });
-    let stretch = move |y: f64| {
-        if sphere {
-            sin_cos(y * dy).1 / cos0
-        } else {
-            1.0
-        }
-    };
+    let cos0 = matches!(sheet.s, Surface::Sphere { .. }).then(|| sin_cos(flat).1);
     // Gaps are estimated from a few points, which can miss a little of the
     // largest one. Curves on a cylinder or cone, where the estimate is exact,
     // already use up the whole chord height.
@@ -803,10 +826,11 @@ fn general(mut sheet: Sheet, mut loops: Vec<Loop>, sweep: &mut Sweep) -> Result<
         sheet,
         corners,
         step: vec2(dx, dy),
+        cos0,
     };
     let mut net = Net::new(&mut q, &mut tris);
-    net.flip_all(&stretch);
-    let fine = net.refine(limit, &stretch, &mut skin);
+    net.flip_all(&skin);
+    let fine = net.refine(limit, &mut skin);
     if !fine {
         return Err(Tangled);
     }
@@ -827,12 +851,12 @@ fn general(mut sheet: Sheet, mut loops: Vec<Loop>, sweep: &mut Sweep) -> Result<
 
 /// Gives points whose parameters differ by rounding only the same parameters.
 /// Otherwise the exact predicates would see tiny triangles between the points
-/// of a level circle.
-fn level(loops: &mut [Loop], torus: bool, chord: f64) {
+/// of a level circle. `near` is the largest such difference for each parameter,
+/// and `angle` says which ones have the period 2π.
+pub fn level(loops: &mut [Loop], angle: [bool; 2], near: [f64; 2]) {
     let mut order: Vec<(f64, usize, usize)> = Vec::new();
     for axis in 0..2 {
-        let angle = axis == 0 || torus;
-        let near = if angle { 1e-11 } else { 1e-11 * (1.0 + chord) };
+        let (angle, near) = (angle[axis], near[axis]);
         order.clear();
         for (i, l) in loops.iter().enumerate() {
             for (j, c) in l.iter().enumerate() {
@@ -863,18 +887,27 @@ struct FaceSkin<'a, 'b> {
     sheet: Sheet<'a, 'b>,
     corners: Vec<Corner>,
     step: Vec2,
+    /// On a sphere, the cosine of the height at which `step` was taken.
+    cos0: Option<f64>,
 }
 
 impl Skin for FaceSkin<'_, '_> {
-    fn gap(&self, c: &[u32]) -> f64 {
-        let sum = c.iter().fold(Vec3::ZERO, |a, &i| {
-            a + self.sheet.pos(self.corners[i as usize].id)
-        });
-        self.sheet.s.dist(sum / c.len() as f64)
+    fn gap(&self, a: u32, b: u32) -> f64 {
+        let p = |i: u32| self.sheet.pos(self.corners[i as usize].id);
+        self.sheet.s.dist((p(a) + p(b)) / 2.0)
+    }
+    fn inside(&self, t: [u32; 3], g: [f64; 3]) -> f64 {
+        let [a, b, c] = t.map(|i| self.sheet.pos(self.corners[i as usize].id));
+        peak(g).max(self.sheet.s.dist((a + b + c) / 3.0).abs())
     }
     fn made(&mut self, q: Vec2) {
         let c = self.sheet.make(vec2(q.x * self.step.x, q.y * self.step.y));
         self.corners.push(c);
+    }
+    #[inline]
+    fn measure(&self, _: [u32; 4], y: f64) -> [f64; 3] {
+        let a = self.cos0.map_or(1.0, |c| sin_cos(y * self.step.y).1 / c);
+        [a, 0.0, 1.0]
     }
 }
 

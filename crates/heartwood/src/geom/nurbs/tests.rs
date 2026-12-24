@@ -217,11 +217,16 @@ fn a_grid_gives_the_same_bits_as_single_points() {
         let mut points = vec![Point::ZERO; 24 * 5];
         let mut first = vec![(Point::ZERO, Vec3::ZERO, Vec3::ZERO); 24 * 5];
         s.eval_grid(&ts, &ts[3..8], &mut points);
+        let mut second = vec![SurfaceD2::default(); 24 * 5];
         s.d1_grid(&ts, &ts[3..8], &mut first);
+        s.d2_grid(&ts, &ts[3..8], &mut second);
         for j in 0..5 {
             for i in 0..24 {
                 assert_eq!(points[i + 24 * j], s.eval(ts[i], ts[3 + j]));
                 assert_eq!(first[i + 24 * j], s.d1(ts[i], ts[3 + j]));
+                let (d, e) = (&second[i + 24 * j], s.d2(ts[i], ts[3 + j]));
+                assert_eq!((d.p, d.du, d.dv), (e.p, e.du, e.dv));
+                assert_eq!((d.duu, d.duv, d.dvv), (e.duu, e.duv, e.dvv));
             }
         }
     }
