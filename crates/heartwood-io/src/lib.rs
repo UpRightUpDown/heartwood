@@ -205,6 +205,7 @@ pub fn join(meshes: &[Mesh]) -> Mesh {
         out.triangle_normals.extend(m.triangle_normals.iter().map(|t| t.map(|i| i + n)));
         out.face_of_triangle.extend(m.face_of_triangle.iter().map(|x| FaceId(x.0 + f)));
         out.bad_faces.extend(m.bad_faces.iter().map(|x| FaceId(x.0 + f)));
+        out.deviation = out.deviation.max(m.deviation);
         next_face += m.face_of_triangle.iter().map(|x| x.0 + 1).max().unwrap_or(0);
     }
     out

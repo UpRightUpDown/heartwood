@@ -104,12 +104,17 @@ impl Steps {
     /// Calls `out` with the points of a curve strictly between two parameters,
     /// in order. With `ring` the first point is included and there are at
     /// least three in all.
+    ///
+    /// `over` tells how far a straight step is from the surfaces beside the
+    /// curve. A step follows the curve as far as its tangents can tell, and
+    /// this adds what they cannot.
     pub fn walk(
         &mut self,
         curve: &Curve,
         [t0, t1]: [f64; 2],
         reach: Reach,
         ring: bool,
+        over: impl Fn(Point, Point) -> f64,
         mut out: impl FnMut(Point),
     ) {
         self.measure(curve, t0, t1, &reach);
@@ -152,7 +157,7 @@ impl Steps {
                     // The tangent just before the corner.
                     now.d = stop(before(end, last.t)).d;
                 }
-                fill(&stop, &reach, &last, &now, 0, &mut out);
+                fill(&stop, &reach, &over, &last, &now, 0, &mut out);
                 let done = k == n && r + 1 == runs;
                 if !done {
                     out(now.p);
@@ -271,16 +276,28 @@ fn before(t: f64, from: f64) -> f64 {
 fn fill(
     stop: &impl Fn(f64) -> Stop,
     reach: &Reach,
+    over: &impl Fn(Point, Point) -> f64,
     a: &Stop,
     b: &Stop,
     depth: u32,
     out: &mut impl FnMut(Point),
 ) {
-    if depth >= 12 || (depth > 0 && a.p == b.p) || reach.holds(a, b) {
+    if depth >= 12 || (depth > 0 && a.p == b.p) {
+        return;
+    }
+    let holds = reach.holds(a, b);
+    let gap = if holds { over(a.p, b.p) } else { f64::INFINITY };
+    if gap <= reach.chord {
         return;
     }
     let m = stop(0.5 * (a.t + b.t));
-    fill(stop, reach, a, &m, depth + 1, out);
+    // A curve may itself be off the surface, as far as the tolerance of its body
+    // allows, and shorter steps do not change that.
+    let off = |s: &Stop| over(s.p, s.p);
+    if holds && gap - off(a).max(off(b)).max(off(&m)) <= reach.chord {
+        return;
+    }
+    fill(stop, reach, over, a, &m, depth + 1, out);
     out(m.p);
-    fill(stop, reach, &m, b, depth + 1, out);
+    fill(stop, reach, over, &m, b, depth + 1, out);
 }

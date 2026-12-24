@@ -10,6 +10,7 @@ mod cut;
 pub mod export;
 mod face;
 mod free;
+mod height;
 mod over;
 mod refine;
 mod rows;
@@ -27,7 +28,9 @@ use steps::{Reach, Steps};
 /// How closely a mesh follows the body.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct MeshOptions {
-    /// Largest distance between a triangle and the true surface.
+    /// Largest distance between a triangle and the true surface. This is a
+    /// promise and not an estimate: every triangle is held against a bound that
+    /// is never too small, see [`Mesh::deviation`].
     pub chord: f64,
     /// Largest turn from one point of an edge to the next, in radians. Quarter
     /// turns are always split off.
@@ -60,6 +63,12 @@ pub struct Mesh {
     /// the tolerance. They are covered by triangles that keep the mesh closed
     /// but may overlap.
     pub bad_faces: Vec<FaceId>,
+    /// Bound of the distance between the triangles and the true surfaces. It is
+    /// at most the chord height that was asked for, except next to an edge that
+    /// is itself off its surface by more than rounding. Edges are where their
+    /// curves are, and in an imported body these can be further off than the
+    /// chord height. Bad faces do not count.
+    pub deviation: f64,
 }
 
 /// The points of an edge: its ends and the run of points between them.
@@ -197,6 +206,7 @@ fn attempt(body: &Body, opt: &MeshOptions, finer: &[u8], parallel: bool, out: &m
             tri_normals: std::mem::take(&mut out.triangle_normals),
             faces: std::mem::take(&mut out.face_of_triangle),
             bad: std::mem::take(&mut out.bad_faces),
+            high: 0.0,
         };
         part.normals.clear();
         part.tris.clear();
@@ -205,6 +215,7 @@ fn attempt(body: &Body, opt: &MeshOptions, finer: &[u8], parallel: bool, out: &m
         part.bad.clear();
         vec![work(&faces, total, part)]
     };
+    let high = parts.iter().fold(0.0, |a: f64, p| a.max(p.high));
     if parts.len() == 1 {
         let p = parts.into_iter().next().unwrap();
         pos.extend_from_slice(&p.points);
@@ -217,6 +228,7 @@ fn attempt(body: &Body, opt: &MeshOptions, finer: &[u8], parallel: bool, out: &m
         join(out, &mut pos, &parts);
     }
     out.positions = pos;
+    out.deviation = high;
 }
 
 /// Puts the parts one after the other and renumbers what they made.
@@ -347,7 +359,7 @@ pub fn edge_line(g: &EdgeGeom, opt: &MeshOptions) -> Vec<Point> {
     if !ring {
         out.push(g.start());
     }
-    Steps::default().walk(&g.curve, [g.t0, g.t1], reach, ring, |p| out.push(p));
+    Steps::default().walk(&g.curve, [g.t0, g.t1], reach, ring, |_, _| 0.0, |p| out.push(p));
     out.push(g.end());
     out
 }
@@ -461,7 +473,9 @@ fn sample_edges(
             match &g.curve {
                 Curve::Line { .. } if ring == 0 && least == 0.0 => {}
                 Curve::Circle { f, r } => {
-                    let step = crate::geom::curve::arc_step(*r, chord, angle);
+                    // The slack below makes steps longer by up to 1e-9, and
+                    // rounding adds a little more.
+                    let step = crate::geom::curve::arc_step(*r, chord * (1.0 - 1e-8), angle);
                     let n = ((g.t1 - g.t0) / step - 1e-9).ceil().max(1.0) as usize;
                     let n = n.max((least * (g.t1 - g.t0)).round() as usize);
                     let turns = turns.get(n, g.t0, g.t1);
@@ -478,7 +492,17 @@ fn sample_edges(
                         least,
                     };
                     let add = |p: Vec3| pos.push([p.x, p.y, p.z]);
-                    steps.walk(curve, [g.t0, g.t1], reach, ring == 1, add);
+                    // On faces that bend both ways the edges have half the
+                    // chord height, and need not be looked at again.
+                    let sides = e.uses.iter().filter_map(|u| body.get_face(u.face));
+                    let over = |p: Point, q: Point| {
+                        let once = |f: &Face| match &f.surface {
+                            s @ (Surface::Cylinder { .. } | Surface::Cone { .. }) => height::edge(s, p, q),
+                            _ => 0.0,
+                        };
+                        sides.clone().map(once).fold(0.0, f64::max)
+                    };
+                    steps.walk(curve, [g.t0, g.t1], reach, ring == 1, over, add);
                 }
             }
             count.push((pos.len() - from) as u32);

@@ -860,7 +860,7 @@ impl<'a> Sheet<'a, '_> {
         };
         let mut net = Net::new(&mut q, &mut tris);
         net.flip_all(&skin);
-        if !net.refine(lim.height, &mut skin) {
+        if net.refine(lim.height, &mut skin).is_none() {
             return Err(Tangled);
         }
         let FreeSkin {

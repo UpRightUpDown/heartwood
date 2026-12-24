@@ -12,10 +12,11 @@ pub const TWIST: f64 = 1.4;
 
 /// The surface over the plane region.
 pub trait Skin {
-    /// Signed distance from the surface to the middle of an edge.
+    /// Bound of the distance from the surface over an edge. The sign may tell
+    /// the side.
     fn gap(&self, a: u32, b: u32) -> f64;
-    /// Largest distance from the surface inside a triangle, given the ones at
-    /// the middles of its edges.
+    /// Bound of the distance from the surface inside a triangle, given the ones
+    /// over its edges. May be anything smaller where an edge is the highest.
     fn inside(&self, t: [u32; 3], gaps: [f64; 3]) -> f64;
     /// Whether a triangle looks in quite another direction than the surface.
     fn tilted(&self, _: [u32; 3]) -> bool {
@@ -49,7 +50,7 @@ pub struct Net<'a> {
 struct Side {
     /// The same edge seen from the other side, or `NONE` on the boundary.
     twin: u32,
-    /// Distance of the surface from the middle, or no number when that has not
+    /// Bound of the distance from the surface, or no number when that has not
     /// been worked out.
     gap: f64,
 }
@@ -335,11 +336,15 @@ impl<'a> Net<'a> {
     }
 
     /// Adds points until the gap is at most `limit` for every inner edge and
-    /// triangle. Returns false when it had to give up, also where the corners
-    /// of a triangle lie on one line and leave no room for a point although the
-    /// surface is far from it.
-    pub fn refine(&mut self, limit: f64, skin: &mut impl Skin) -> bool {
+    /// triangle. Returns the largest gap, also of the boundary edges, which stay
+    /// as they are. Returns nothing when it had to give up, also where the
+    /// corners of a triangle lie on one line and leave no room for a point
+    /// although the surface is far from it.
+    pub fn refine(&mut self, limit: f64, skin: &mut impl Skin) -> Option<f64> {
         let mut budget = 40 * self.tris.len() + 4000;
+        // Never smaller than the gap of a triangle that stays. It may come from
+        // one that is replaced later, and is within the limit then too.
+        let mut high = 0.0f64;
         for _ in 0..40 {
             let mut clean = true;
             let mut stuck = false;
@@ -350,15 +355,15 @@ impl<'a> Net<'a> {
                     continue;
                 }
                 let mut worst = (limit, NONE);
-                // More points do not help next to a boundary edge that already
-                // takes up all there is, which is a little more than `limit`.
+                // More points do not help next to a boundary edge that is
+                // further off than allowed.
                 let mut most = limit;
                 let mut g = [0.0; 3];
                 for k in 0..3 {
                     let h = (3 * t + k) as u32;
                     g[k] = self.gap(h, skin);
                     if self.twin(h) == NONE {
-                        most = most.max(g[k].abs().min(1.03 * limit));
+                        most = most.max(g[k].abs());
                     } else if g[k].abs() > worst.0 {
                         worst = (g[k].abs(), h);
                     }
@@ -378,6 +383,7 @@ impl<'a> Net<'a> {
                     let [a, b, c] = self.tris[t].map(|v| self.p(v));
                     self.split_tri(t as u32, (a + b + c) * (1.0 / 3.0))
                 } else if !skin.tilted(self.tris[t]) {
+                    high = high.max(far).max(largest(g));
                     self.fine[t] = true;
                     t += 1;
                     continue;
@@ -387,26 +393,29 @@ impl<'a> Net<'a> {
                 {
                     self.split_edge(h)
                 } else {
+                    high = high.max(far).max(largest(g));
                     t += 1;
                     continue;
                 };
                 if split {
                     if budget == 0 {
-                        return false;
+                        return None;
                     }
                     budget -= 1;
                     clean = false;
                     skin.made(self.q[self.q.len() - 1]);
                     self.flip(skin);
+                } else {
+                    high = high.max(far).max(largest(g));
                 }
                 stuck |= !split && far > most;
                 t += 1;
             }
             if clean {
-                return !stuck;
+                return (!stuck).then_some(high);
             }
         }
-        false
+        None
     }
 }
 
@@ -422,10 +431,14 @@ pub fn peak(g: [f64; 3]) -> f64 {
     let [a, b, c] = g;
     let den = 2.0 * (a * b + b * c + c * a) - (a * a + b * b + c * c);
     let inside = [a * (b + c - a), b * (c + a - b), c * (a + b - c)];
-    if den > 1e-6 * (a * a + b * b + c * c) && inside.iter().all(|&w| w > 0.0) {
+    if inside.iter().any(|&w| w <= 0.0) {
+        0.0
+    } else if den > 1e-6 * (a * a + b * b + c * c) {
         (4.0 * a * b * c / den).abs()
     } else {
-        0.0
+        // One of the numbers is so small that the largest value inside is next
+        // to an edge, and hardly larger than there.
+        largest(g) * (1.0 + 1e-6)
     }
 }
 
