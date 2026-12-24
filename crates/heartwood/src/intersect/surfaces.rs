@@ -807,8 +807,33 @@ fn tube(t: &Surface, b: &Surface, out: &mut Out) {
         _ => (f.o - b.frame().o).reject(f.z),
     };
     let amp = dir.norm();
+    // How far the distance to `b` varies along the widest and along the narrowest
+    // circle of latitude.
+    let (wide, narrow) = (major.abs() + minor, (major.abs() - minor).abs());
+    let (wide, narrow) = match b {
+        Surface::Sphere { r, .. } => (amp * (wide / r).min(1.0), amp * (narrow / r).min(1.0)),
+        _ => (amp * wide, amp * narrow),
+    };
+    let mut tol = out.tol;
+    if wide <= 10.0 * tol {
+        // The axes are nearly the same, so each curve is nearly a circle of latitude.
+        // At the full tolerance such a circle would count as a touch and be lost, so
+        // the search is finer, and touches are sorted out here.
+        let (depth, close) = match b {
+            Surface::Sphere { f: g, r } => {
+                let h = (g.o - f.o).dot(f.z);
+                let d = (major * major + h * h).sqrt();
+                ((r + minor - d).min(d - (r - minor).abs()), wide + tol)
+            }
+            _ => (minor - (f.o - b.frame().o).dot(b.frame().z).abs(), wide + tol),
+        };
+        if depth <= close {
+            return;
+        }
+        tol = tol.min(0.01 * narrow);
+    }
     let sw = Tube { f, major: *major, minor: *minor, b, e: dir.unit(), amp };
-    let br = branches::trace(&sw, &out.region, out.tol);
+    let br = branches::trace(&sw, &out.region, tol);
     out.traced(t, b, br);
 }
 
