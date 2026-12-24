@@ -590,10 +590,10 @@ impl Job<'_> {
 
     /// The point where all chamfers around a vertex meet, if they do, together
     /// with the crossings of their contact curves.
-    fn flats_meet(&self, star: &Star) -> Option<(Point, SmallVec<[(f64, f64, Point); 4]>)> {
+    fn flats_meet(&self, star: &Star) -> Option<(Point, Crossings)> {
         let n = star.len();
         let v = self.body.vertex(star.vert).p;
-        let mut cross: SmallVec<[(f64, f64, Point); 4]> = SmallVec::new();
+        let mut cross = Crossings::new();
         for i in 0..n {
             cross.push(self.cross(star.spokes[i], star.spokes[(i + 1) % n])?);
         }
@@ -669,6 +669,10 @@ impl Job<'_> {
         Some(())
     }
 }
+
+/// Where the contact curves of neighbours around a vertex cross: the parameter
+/// on the one, the parameter on the next, and the point.
+type Crossings = SmallVec<[(f64, f64, Point); 4]>;
 
 /// The other use of an edge.
 pub fn turn(f: Fin) -> Fin {

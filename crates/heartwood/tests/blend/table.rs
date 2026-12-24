@@ -127,7 +127,7 @@ fn roll(cut: &Cut, a: &Face, b: &Face, convex: bool, r: f64) -> Vec2 {
             let (na, nb) = (vec2(na.dot(cut.x), na.dot(cut.y)), vec2(nb.dot(cut.x), nb.dot(cut.y)));
             let (ea, eb) = (out(a, q) - want, out(b, q) - want);
             let det = na.cross(nb);
-            m = m - vec2(ea * nb.y - eb * na.y, eb * na.x - ea * nb.x) * (1.0 / det);
+            m -= vec2(ea * nb.y - eb * na.y, eb * na.x - ea * nb.x) * (1.0 / det);
         }
     }
     m

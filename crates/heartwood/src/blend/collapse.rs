@@ -128,8 +128,11 @@ impl Job<'_> {
                 let mut fins = d.loops.iter().flat_map(|l| l.fins());
                 let (x, y) = (*fins.next()?, *fins.next()?);
                 let old = self.made(y.edge).is_none();
-                (x.edge != y.edge && self.coincide(x, y))
-                    .then(|| if old { (k, y, x) } else { (k, x, y) })
+                (x.edge != y.edge && self.coincide(x, y)).then_some(if old {
+                    (k, y, x)
+                } else {
+                    (k, x, y)
+                })
             },
         )
     }

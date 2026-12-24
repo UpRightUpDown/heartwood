@@ -183,7 +183,7 @@ enum Ran {
 }
 
 fn run(seed: u64) -> Ran {
-    let mut d = Dice { r: Rng::new(seed), lattice: seed % 2 == 0 };
+    let mut d = Dice { r: Rng::new(seed), lattice: seed.is_multiple_of(2) };
     let trace = std::env::var("BLEND_TRACE").is_ok();
     let Some(b) = body(&mut d) else { return Ran::Skipped };
     if trace {
