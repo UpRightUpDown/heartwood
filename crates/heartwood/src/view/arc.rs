@@ -187,8 +187,9 @@ fn free(path: &Path, eye: &Eye, t0: f64, t1: f64, out: &mut Vec<(f64, f64, Form,
             stack.push((a, m));
             continue;
         }
-        if bad || long <= 1e-15 * size(p) {
-            // So short that nobody sees it. The picture turns back here.
+        let wide = look.iter().map(|(m, _)| (flat(*m) - flat(p)).norm()).fold(0.0, f64::max);
+        if bad || long <= 1e-15 * size(p) || wide.max((flat(q) - flat(p)).norm()) <= 2.0 * TOL {
+            // It is seen as a point. If it is a short one, the picture turns back here.
             if let Some(l) = out.last_mut()
                 && l.0 >= t0
             {
@@ -332,6 +333,8 @@ pub(super) struct Event {
     pub arc: u32,
     pub t: f64,
     pub what: Meet,
+    /// The other piece, for messages.
+    pub by: u32,
 }
 
 /// A stretch where two pieces fall onto each other.
@@ -425,7 +428,14 @@ impl Arc {
             }
             Form::Flat { c, dir, a, mid, back, .. } => {
                 let w = q - flat(*c);
-                let k = acos((w.dot(*dir) / a).clamp(-1.0, 1.0));
+                let over = w.dot(*dir).abs() - a;
+                if over > 0.0 {
+                    // Past the place where it turns back the parameter goes on as a length.
+                    let side = if *back { -dir.cross(w) } else { dir.cross(w) };
+                    let late = (w.dot(*dir) > 0.0) != *back;
+                    return (side, if late { self.t1 + over } else { self.t0 - over });
+                }
+                let k = acos(w.dot(*dir) / a);
                 let (side, t) = if *back { (-1.0, mid + k) } else { (1.0, mid - k) };
                 (side * dir.cross(w), self.wrap(t))
             }
@@ -515,17 +525,21 @@ impl Arc {
     /// `None` if it stays too close to tell or passes over.
     fn aside(&self, o: &Arc) -> bool {
         const N: usize = 8;
-        let size = self.bbox.size();
-        let step = vec2(size.x, size.y).norm() / N as f64;
-        let mut first = 0.0;
+        let mut last: Option<(Vec2, f64)> = None;
         for k in 0..=N {
             let (p, e) = self.about_at(self.t0 + (self.t1 - self.t0) * k as f64 / N as f64);
             let (d, f) = o.about(p);
-            // Between two places the distance changes by no more than half the way.
-            if d.abs() <= e + f + 10.0 * TOL + 0.75 * step || d * first < 0.0 {
+            let room = d.abs() - e - f - 10.0 * TOL;
+            if let Some((q, r)) = last {
+                // The way from one side to the other is as long as both distances.
+                if d * r < 0.0 || room + r.abs() <= 1.1 * (p - q).norm() {
+                    return false;
+                }
+            }
+            if room <= 0.0 {
                 return false;
             }
-            first = d;
+            last = Some((p, room.copysign(d)));
         }
         true
     }
@@ -550,8 +564,7 @@ impl Arc {
         }
         let step = match &self.form {
             // Past its end the parameter of such a piece is a length.
-            Form::Free { .. } => (t - c).abs(),
-            Form::Flat { .. } => 0.0,
+            Form::Free { .. } | Form::Flat { .. } => (t - c).abs(),
             _ => (t - c).abs() * flat(self.form.along(c)).norm(),
         };
         (step <= TOL).then_some(c)
@@ -674,7 +687,7 @@ fn straight(arcs: &[Arc], i: u32, j: u32, hides: bool, out: &mut Found) {
         {
             touched = true;
             if by.hides() {
-                out.events.push(Event { arc: id, t, what: Meet::Stop });
+                out.events.push(Event { arc: id, t, what: Meet::Stop, by: if id == i { j } else { i } });
             }
         }
     };
@@ -705,7 +718,9 @@ impl Far for Vec2 {
 fn cross(arcs: &[Arc], i: u32, j: u32, t: f64, s: f64, from_left: bool, out: &mut Found) {
     let (a, b) = (&arcs[i as usize], &arcs[j as usize]);
     let gap = b.at(s).z - a.at(t).z;
-    let mut add = |arc: u32, t: f64, what: Meet| out.events.push(Event { arc, t, what });
+    let mut add = |arc: u32, t: f64, what: Meet| {
+        out.events.push(Event { arc, t, what, by: if arc == i { j } else { i } })
+    };
     if gap.abs() <= LEVEL {
         if b.hides() {
             add(i, t, Meet::Stop);
@@ -769,7 +784,7 @@ fn general(arcs: &[Arc], i: u32, j: u32, hides: bool, out: &mut Found) {
             stops.push((t, p));
             cuts.push(t);
             if b.hides() {
-                out.events.push(Event { arc: i, t, what: Meet::Stop });
+                out.events.push(Event { arc: i, t, what: Meet::Stop, by: j });
             }
         }
     }
@@ -786,7 +801,7 @@ fn general(arcs: &[Arc], i: u32, j: u32, hides: bool, out: &mut Found) {
         {
             stops.push((*t, p));
             if a.hides() {
-                out.events.push(Event { arc: j, t: s, what: Meet::Stop });
+                out.events.push(Event { arc: j, t: s, what: Meet::Stop, by: i });
             }
         }
     }
@@ -832,10 +847,10 @@ fn general(arcs: &[Arc], i: u32, j: u32, hides: bool, out: &mut Found) {
         if stops.iter().any(|(_, q)| p.dist2(*q).sqrt() * sine <= 2.0 * TOL) {
             // It belongs to the end that is close by.
             if b.hides() {
-                out.events.push(Event { arc: i, t, what: Meet::Stop });
+                out.events.push(Event { arc: i, t, what: Meet::Stop, by: j });
             }
             if a.hides() {
-                out.events.push(Event { arc: j, t: s.clamp(b.t0, b.t1), what: Meet::Stop });
+                out.events.push(Event { arc: j, t: s.clamp(b.t0, b.t1), what: Meet::Stop, by: i });
             }
         } else if s >= b.t0 && s <= b.t1 {
             cross(arcs, i, j, t, s, g0 > 0.0, out);

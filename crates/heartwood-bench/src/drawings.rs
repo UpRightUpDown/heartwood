@@ -21,6 +21,8 @@ struct Tally {
     lines: usize,
     refused: usize,
     wrong: usize,
+    /// Drawings whose bodies the kernel answers rays wrongly for.
+    kernel: usize,
     time: Duration,
     notes: Vec<String>,
 }
@@ -89,15 +91,17 @@ fn finish(all: impl Iterator<Item = Tally>) -> bool {
         sum.lines += t.lines;
         sum.refused += t.refused;
         sum.wrong += t.wrong;
+        sum.kernel += t.kernel;
         sum.time += t.time;
     }
     println!(
-        "{} drawings with {} lines in {:.3} s, {} refused, {} wrong",
+        "{} drawings with {} lines in {:.3} s, {} refused, {} wrong, {} with wrong rays",
         sum.drawings,
         sum.lines,
         sum.time.as_secs_f64(),
         sum.refused,
-        sum.wrong
+        sum.wrong,
+        sum.kernel
     );
     sum.wrong == 0 && sum.refused == 0
 }
@@ -117,6 +121,10 @@ fn one(
         let start = Instant::now();
         let got = std::panic::catch_unwind(|| draw(b, &view, &Options::default()));
         t.time += start.elapsed();
+        if start.elapsed().as_millis() > 300 {
+            // SLOW
+            println!("{n}/{k} {name} {:?} took {:?}", view.direction, start.elapsed());
+        }
         t.drawings += 1;
         let d = match got {
             Ok(Ok(d)) => d,
@@ -132,7 +140,25 @@ fn one(
             }
         };
         t.lines += d.lines.len();
-        let bad = judge::Judge::new(b, &d).faults(&mut rng, asks);
+        if std::env::var("SHOW").is_ok() {
+            for (id, f) in b[0].body().faces() {
+                println!("face {} {:?} sense {} loops {:?}", id.0, f.surface, f.sense, f.loops.iter().map(|l| l.iter().map(|x| (x.edge.0, x.fwd)).collect::<Vec<_>>()).collect::<Vec<_>>());
+            }
+            for l in &d.lines {
+                let (p, q, m) = (d.point(l, 0.0), d.point(l, 1.0), d.point(l, 0.5));
+                println!("{:?} {:?} vis {} t {}..{}\n    {p:?}\n    {m:?}\n    {q:?}\n   {:?} {:?}", l.kind, l.from, l.visible, l.t0, l.t1, d.project(p), d.project(q));
+            }
+        }
+        let mut bad = judge::Judge::new(b, &d).faults(&mut rng, asks);
+        let all = bad.len();
+        bad.retain(|b| !b.starts_with("KERNEL"));
+        if bad.len() < all {
+            t.kernel += 1;
+            t.notes.push(format!("{n}/{k} {name} {:?}: the kernel is wrong about rays", view.direction));
+        }
+        if std::env::var("SHOW").is_ok() {
+            bad.iter().for_each(|b| println!("BAD {b}"));
+        }
         if let Some(first) = bad.first() {
             t.wrong += 1;
             t.notes.push(format!(

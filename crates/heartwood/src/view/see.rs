@@ -17,6 +17,7 @@
 
 use super::DrawError;
 use super::arc::{Arc, Event, Form, Lap, Meet};
+use super::look::Turn;
 use super::scene::Scene;
 use crate::TOL;
 use crate::bvh::Bvh;
@@ -39,18 +40,46 @@ pub(super) struct Sky {
     tree: Bvh,
 }
 
+/// Places on a stretch at which to count, none of them special.
+const AT: [f64; 8] = [0.4831, 0.2713, 0.7129, 0.1217, 0.8891, 0.3711, 0.6173, 0.0531];
+
+/// How far beside a line to count when it cannot be done on the line.
+const BESIDE: f64 = 4.0 * TOL;
+
 /// Sheets of the front above a line, to its left and right.
 type Count = [i32; 2];
 
 impl Sky {
     pub fn new(scene: &Scene) -> Sky {
+        // The front of a face lies within its edges and outlines in the picture.
+        let mut boxes = vec![Aabb::EMPTY; scene.looks.len()];
+        for a in &scene.arcs {
+            for f in a.faces.iter().filter(|f| **f != u32::MAX) {
+                boxes[*f as usize] = boxes[*f as usize].union(a.bbox);
+            }
+        }
         let mut items = Vec::new();
         for p in &scene.parts {
-            for (id, _) in p.body.faces() {
-                let n = p.first + id.0;
-                if scene.looks[n as usize].is_some_and(|l| l.turn != super::look::Turn::Back) {
-                    items.push((p.eye.box_of(&p.body.face_bbox(id)).grow(2.0 * TOL), n));
+            for (id, face) in p.body.faces() {
+                let n = (p.first + id.0) as usize;
+                if scene.looks[n].is_none_or(|l| l.turn == Turn::Back) || boxes[n].is_empty() {
+                    continue;
                 }
+                // Along the view it can reach farther. On planes, cylinders and cones a line
+                // leads from every point to the border or the tip without going down.
+                let top = match &face.surface {
+                    Surface::Plane(_) | Surface::Cylinder { .. } => f64::NEG_INFINITY,
+                    Surface::Cone { .. } => {
+                        face.surface.apex().map_or(f64::INFINITY, |a| p.eye.to(a).z)
+                    }
+                    Surface::Sphere { f, r } => p.eye.to(f.o).z + r * p.eye.scale,
+                    Surface::Torus { f, major, minor } => {
+                        p.eye.to(f.o).z + (major + minor) * p.eye.scale
+                    }
+                    Surface::Nurbs(_) => p.eye.box_of(&p.body.face_bbox(id)).max.z,
+                };
+                boxes[n].max.z = boxes[n].max.z.max(top) + TOL;
+                items.push((boxes[n].grow(2.0 * TOL), n as u32));
             }
         }
         Sky { tree: Bvh::new(items) }
@@ -58,7 +87,7 @@ impl Sky {
 
     /// Counts the sheets above the point of a piece at `t`. `None` when the point is so
     /// close to a line that does not run along that nothing can be said.
-    fn count(&self, scene: &Scene, me: u32, laps: &[Lap], t: f64) -> Option<Count> {
+    fn count(&self, scene: &Scene, me: u32, laps: &[Lap], t: f64, strict: bool) -> Option<Count> {
         let arc = &scene.arcs[me as usize];
         let q = arc.at(t);
         // The lines that run here, with their heights.
@@ -75,6 +104,14 @@ impl Sky {
                 out[1] += o.front[1 - k] as i32;
             }
         }
+        let both = self.count_at(scene, q, &here, 0.0, strict)?;
+        Some([out[0] + both, out[1] + both])
+    }
+
+    /// Counts the sheets of the front above a point, without those that begin at one of the
+    /// lines `here`. A sheet belongs to a line if it comes within `reach` and a few
+    /// tolerances of it. `None` when the point is under the border of another sheet.
+    fn count_at(&self, scene: &Scene, q: Vec3, here: &[(&Arc, f64)], reach: f64, strict: bool) -> Option<i32> {
         let mut both = 0;
         let mut clear = true;
         let over = |b: &Aabb| {
@@ -101,13 +138,20 @@ impl Sky {
                 if !look.faces(p.body.face(id).normal(at)) || z < q.z {
                     return;
                 }
-                // The sheet is in the place of the line itself.
-                if (z - q.z) * sine <= 2.0 * TOL {
+                // The sheet is in the place of the line itself, up to rounding or up to the
+                // tolerance. In between nothing is certain. Beside a cusp other sheets
+                // come that close, too.
+                let off = (z - q.z) * sine;
+                if off <= if strict { 0.01 * TOL } else { 2.0 * TOL } {
                     return;
+                }
+                if strict && off <= 10.0 * TOL {
+                    let far = here.iter().all(|(a, _)| !a.faces.contains(&n)) || z - q.z > 100.0 * TOL;
+                    clear &= !far;
                 }
                 // It begins at one of the lines that run here, and is counted there.
                 let known = |(a, h): &(&Arc, f64)| {
-                    a.faces.contains(&n) && (z - h).abs() * sine <= 4.0 * TOL
+                    a.faces.contains(&n) && (z - h).abs() * sine <= 4.0 * TOL + reach
                 };
                 if here.iter().any(known) {
                     return;
@@ -119,7 +163,7 @@ impl Sky {
                 }
             });
         });
-        clear.then_some([out[0] + both, out[1] + both])
+        clear.then_some(both)
     }
 
     /// Counts at some place of a stretch where that is possible.
@@ -131,13 +175,37 @@ impl Sky {
         t0: f64,
         t1: f64,
         from: usize,
+        strict: bool,
     ) -> Option<Count> {
-        const AT: [f64; 8] = [0.4831, 0.2713, 0.7129, 0.1217, 0.8891, 0.3711, 0.6173, 0.0531];
         (0..AT.len()).find_map(|k| {
             let x = AT[(k + from) % AT.len()];
-            self.count(scene, me, laps, t0 + (t1 - t0) * x)
+            self.count(scene, me, laps, t0 + (t1 - t0) * x, strict)
         })
     }
+
+    /// Counts the sheets above both sides of a stretch, a few tolerances away from it. This
+    /// is for a short stretch that passes another line at a small angle, so that all of it
+    /// is next to that line and the two still do not run together.
+    fn count_beside(&self, scene: &Scene, me: u32, t0: f64, t1: f64) -> Option<Count> {
+        AT.iter().find_map(|x| {
+            let t = t0 + (t1 - t0) * x;
+            let arc = &scene.arcs[me as usize];
+            let (q, d) = (arc.at(t), arc.form.along(t));
+            let l = (d.x * d.x + d.y * d.y).sqrt();
+            let left = Vec3::new(-d.y, d.x, 0.0) / l;
+            if !left.is_finite() {
+                return None;
+            }
+            let side =
+                |s: f64| self.count_at(scene, q + left * (s * BESIDE), &[(arc, q.z)], 3.0 * BESIDE, false);
+            Some([side(1.0)?, side(-1.0)?])
+        })
+    }
+}
+
+/// Whether nothing covers one of the sides.
+fn free(c: Count) -> bool {
+    c[0] == 0 || c[1] == 0
 }
 
 /// Every place where the line from `o` along `w` meets the surface of a face near its
@@ -151,13 +219,9 @@ fn sheets(
     mut hit: impl FnMut(f64, Point, f64),
 ) {
     let s = &body.face(id).surface;
-    let bb = body.face_bbox(id);
-    let near = bb.grow(tol);
     let mut at = |t: f64| {
         let p = o + w * t;
-        if near.contains(p) {
-            hit(t, p, s.normal(p).dot(w).abs());
-        }
+        hit(t, p, s.normal(p).dot(w).abs());
     };
     match s {
         Surface::Plane(f) => {
@@ -167,10 +231,22 @@ fn sheets(
             }
         }
         Surface::Torus { .. } | Surface::Nurbs(_) => {
-            let Some((t0, t1)) = near.clip_line(o, w, f64::NEG_INFINITY, f64::INFINITY) else {
-                return;
+            let bb = match s {
+                Surface::Torus { f, major, minor } => {
+                    // A ball around the ring.
+                    let r = major + minor;
+                    let mid = (f.o - o).dot(w);
+                    let h2 = r * r - (o + w * mid - f.o).norm2();
+                    (h2 > 0.0).then(|| (mid - h2.sqrt(), mid + h2.sqrt(), r))
+                }
+                _ => {
+                    let b = body.face_bbox(id).grow(tol);
+                    let r = b.clip_line(o, w, f64::NEG_INFINITY, f64::INFINITY);
+                    r.map(|r| (r.0, r.1, b.diagonal()))
+                }
             };
-            let (mid, h) = (0.5 * (t0 + t1), 0.5 * (t1 - t0) + 1e-3 * bb.diagonal());
+            let Some((t0, t1, size)) = bb else { return };
+            let (mid, h) = (0.5 * (t0 + t1), 0.5 * (t1 - t0) + 1e-3 * size);
             if !(h > 0.0) {
                 return;
             }
@@ -183,8 +259,17 @@ fn sheets(
     }
 }
 
+/// A part of a line between two places where something changes.
+struct Run {
+    arc: u32,
+    t0: f64,
+    t1: f64,
+    /// Sheets more than in the first run of the chain.
+    more: i32,
+}
+
 /// Cuts all pieces of one curve into visible and hidden stretches. `events` and `laps`
-/// give what happens on each piece, in order.
+/// give what happens on each piece.
 pub(super) fn stretches<'a>(
     scene: &Scene,
     sky: &Sky,
@@ -192,59 +277,104 @@ pub(super) fn stretches<'a>(
     events: impl Fn(u32) -> &'a [Event],
     laps: impl Fn(u32) -> &'a [Lap],
 ) -> Result<Vec<Vec<Stretch>>, DrawError> {
-    let mut out: Vec<Vec<Stretch>> = Vec::with_capacity(arcs.len());
-    // The number of sheets, as long as it can be carried on.
-    let mut known: Option<Count> = None;
+    let first = arcs.start;
+    let mut out: Vec<Vec<Stretch>> = arcs.clone().map(|_| Vec::new()).collect();
+    // Runs along which the number of sheets can be carried.
+    let mut chain: SmallVec<[Run; 8]> = SmallVec::new();
+    let mut more = 0;
     for i in arcs {
         let arc = &scene.arcs[i as usize];
-        let laps = laps(i);
-        let nodes = nodes(arc, events(i), laps);
-        let mut mine = Vec::with_capacity(nodes.len() - 1);
-        let lost = |t: f64| {
-            let source = &scene.sources[arc.source as usize];
-            let part = &scene.parts[source.part as usize];
-            DrawError::Unclear { body: source.part as usize, at: part.eye.back(arc.at(t)) }
-        };
+        let nodes = nodes(arc, events(i), laps(i));
         for (k, w) in nodes.windows(2).enumerate() {
             let (a, b) = (w[0], w[1]);
-            let mid = 0.5 * (a.t + b.t);
-            known = match (known, a.stop) {
-                (Some([l, r]), false) => Some([l + a.step, r + a.step]),
-                _ => None,
-            };
-            let last = k + 2 == nodes.len();
-            let ends = b.stop || last && (!arc.goes_on || b.step != 0);
-            let count = match known {
-                None => sky.count_in(scene, i, laps, a.t, b.t, 0).ok_or_else(|| lost(mid))?,
-                Some(c) if ends => {
-                    // The stretch that was carried along ends here. Count again.
-                    if sky.count_in(scene, i, laps, a.t, b.t, 1) != Some(c) {
-                        if std::env::var("DBG").is_ok() {
-                            eprintln!(
-                                "arc {i} src {:?} front {:?} t {}..{} carried {c:?} counted {:?}\n nodes {nodes:?}\n events {:?}\n laps {laps:?}",
-                                scene.sources[arc.source as usize].from,
-                                arc.front,
-                                a.t,
-                                b.t,
-                                sky.count_in(scene, i, laps, a.t, b.t, 1),
-                                events(i)
-                            );
-                        }
-                        return Err(lost(mid));
-                    }
-                    c
-                }
-                Some(c) => c,
-            };
-            if count[0] < 0 || count[1] < 0 {
-                return Err(lost(mid));
+            if a.stop {
+                settle(scene, sky, &mut chain, &laps, first, &mut out)?;
+                more = 0;
             }
-            known = (!ends).then_some(count);
-            mine.push(Stretch { t0: a.t, t1: b.t, visible: count[0] == 0 || count[1] == 0 });
+            more += a.step;
+            chain.push(Run { arc: i, t0: a.t, t1: b.t, more });
+            let last = k + 2 == nodes.len();
+            if b.stop || last && (!arc.goes_on || b.step != 0) {
+                settle(scene, sky, &mut chain, &laps, first, &mut out)?;
+                more = 0;
+            }
         }
-        out.push(mine);
     }
+    settle(scene, sky, &mut chain, &laps, first, &mut out)?;
     Ok(out)
+}
+
+/// Counts the sheets above a chain of runs once, and once more to check.
+fn settle<'a>(
+    scene: &Scene,
+    sky: &Sky,
+    chain: &mut SmallVec<[Run; 8]>,
+    laps: &impl Fn(u32) -> &'a [Lap],
+    first: u32,
+    out: &mut [Vec<Stretch>],
+) -> Result<(), DrawError> {
+    let n = chain.len();
+    if n == 0 {
+        return Ok(());
+    }
+    let long = |k: usize| chain[k].t1 - chain[k].t0;
+    let count = |k: usize, from: usize, strict: bool| {
+        let r = &chain[k];
+        sky.count_in(scene, r.arc, laps(r.arc), r.t0, r.t1, from, strict)
+    };
+    // Begin on the longest run, which is the farthest from anything special, and go on to
+    // others while nothing certain can be said.
+    let best = (0..n).max_by(|&a, &b| long(a).total_cmp(&long(b)).then(b.cmp(&a))).unwrap_or(0);
+    let known = std::iter::once(best)
+        .chain((0..n).filter(|k| *k != best))
+        .find_map(|k| Some((k, count(k, 0, true)?)));
+    let (at, base) = match known {
+        Some(x) => x,
+        None => {
+            let r = &chain[best];
+            let c = count(best, 0, false)
+                .or_else(|| sky.count_beside(scene, r.arc, r.t0, r.t1))
+                .ok_or_else(|| lost(scene, r))?;
+            (best, c)
+        }
+    };
+    let there = |k: usize| base.map(|x| x + chain[k].more - chain[at].more);
+    // The other end of the chain has to say the same.
+    if n > 1 {
+        let far = |k: usize| k.abs_diff(at);
+        let ends: [usize; 2] = if far(0) > far(n - 1) { [0, n - 1] } else { [n - 1, 0] };
+        let step = |k: usize| if k == 0 { 1isize } else { -1 };
+        let from = ends[0];
+        let check = (0..n as isize)
+            .map(|x| (from as isize + step(from) * x) as usize)
+            .take_while(|k| *k != at)
+            .find_map(|k| Some((k, count(k, 1, true)?)));
+        if let Some((k, c)) = check
+            && c != there(k)
+        {
+            if std::env::var("DBG").is_ok() {
+                let r = &chain[k];
+                eprintln!("arc {} {:?} at {at} {base:?} but at {k} of {n} {c:?} not {:?} {:?}", r.arc, scene.sources[scene.arcs[r.arc as usize].source as usize].from, there(k), scene.arcs[r.arc as usize].at(0.5 * (r.t0 + r.t1)));
+            }
+            return Err(lost(scene, &chain[k]));
+        }
+    }
+    for (k, r) in chain.iter().enumerate() {
+        let c = there(k);
+        if c[0] < 0 || c[1] < 0 {
+            return Err(lost(scene, r));
+        }
+        out[(r.arc - first) as usize].push(Stretch { t0: r.t0, t1: r.t1, visible: free(c) });
+    }
+    chain.clear();
+    Ok(())
+}
+
+fn lost(scene: &Scene, r: &Run) -> DrawError {
+    let arc = &scene.arcs[r.arc as usize];
+    let part = scene.sources[arc.source as usize].part as usize;
+    let at = scene.parts[part].eye.back(arc.at(0.5 * (r.t0 + r.t1)));
+    DrawError::Unclear { body: part, at }
 }
 
 #[derive(Clone, Copy, Debug)]

@@ -11,8 +11,9 @@
 #![allow(dead_code)]
 
 use heartwood::audit::Rng;
+use heartwood::audit::winding;
 use heartwood::math::{Vec2, Vec3, vec::vec2};
-use heartwood::query::{Side, contains, ray};
+use heartwood::query::{closest_point, ray};
 use heartwood::view::{Drawing, From, Line};
 use heartwood::{Body, Placed};
 
@@ -81,6 +82,43 @@ impl<'a> Judge<'a> {
         }
         out.sort_by(|a, b| b.3.total_cmp(&a.3).then(a.0.cmp(&b.0)));
         out
+    }
+
+    /// Whether the solid angle agrees with a ray about what is inside. The kernel answers
+    /// rays, so it can be wrong about them, and then the drawing is not to blame.
+    fn sure(&self, q: Vec2) -> bool {
+        let f = &self.d.frame;
+        let at = |h: f64| f.x * q.x + f.y * q.y + f.z * h;
+        let o = at(self.top);
+        self.bodies.iter().all(|b| {
+            let hits = ray(b, o, -f.z);
+            let low = self.top - 4.0 * (self.size + 1.0) - 2.0 * self.top.abs();
+            let mut all = vec![self.top];
+            all.extend(hits.iter().map(|h| self.top - h.t));
+            all.push(low);
+            // Rays can also miss a part completely.
+            let (hi, lo) =
+                b.bbox().corners().iter().fold((f64::NEG_INFINITY, f64::INFINITY), |r, c| {
+                    (r.0.max(c.dot(f.z)), r.1.min(c.dot(f.z)))
+                });
+            let missed = (0..60).any(|k| {
+                let h = lo + (hi - lo) * (k as f64 + 0.4831) / 60.0;
+                let inside = hits.iter().filter(|x| self.top - x.t > h).count() % 2 == 1;
+                let close = hits.iter().any(|x| (self.top - x.t - h).abs() < 1e-3 * self.size);
+                !close && (winding(b, at(h)) > 0.5) != inside
+            });
+            if missed {
+                return false;
+            }
+            all.windows(2).enumerate().all(|(i, w)| {
+                // The middle, and two places off it, of each stretch between two hits.
+                w[0] - w[1] < 1e-6 * self.size
+                    || [0.5, 0.21, 0.83].iter().all(|x| {
+                        let inside = winding(b, at(w[0] + (w[1] - w[0]) * x)) > 0.5;
+                        inside == (i % 2 == 1)
+                    })
+            })
+        })
     }
 
     /// Distance from a point of the picture to the closest line.
@@ -162,7 +200,7 @@ impl<'a> Judge<'a> {
                 let q = self.d.project(p);
                 let h = p.dot(self.d.frame.z);
                 let body = self.bodies[k.line.body];
-                if !matches!(contains(body, p, 1e-6), Side::On(_)) {
+                if !closest_point(body, p).is_some_and(|c| c.dist < 1e-6) {
                     bad.push(format!("a point {p:?} of {:?} is not on its body", k.line.from));
                 }
                 if let From::Face(f) = k.line.from {
@@ -189,7 +227,10 @@ impl<'a> Judge<'a> {
                     [Some(true), Some(true)] => false,
                     _ => continue,
                 };
-                if want != k.line.visible {
+                let near_by = [side, side * -1.0, side * 0.1, side * -0.1].map(|s| q + s * near);
+                if want != k.line.visible && !near_by.iter().all(|q| self.sure(*q)) {
+                    bad.push("KERNEL: rays and solid angles differ".into());
+                } else if want != k.line.visible {
                     let say = |v: bool| if v { "visible" } else { "hidden" };
                     bad.push(format!(
                         "{:?} {:?} is {} at {x:.3} {q:?} height {h:.4}, drawn as {}",
@@ -244,7 +285,9 @@ impl<'a> Judge<'a> {
                     }
                 }
                 let d = self.closest(q, 3e-6, |l| l.visible || !visible);
-                if d > 3e-6 {
+                if d > 3e-6 && !(self.sure(p) && self.sure(q) && self.sure(a) && self.sure(b)) {
+                    bad.push("KERNEL: rays and solid angles differ".into());
+                } else if d > 3e-6 {
                     let kind = if visible { "visible " } else { "" };
                     bad.push(format!(
                         "no {kind}line at {q:?} between {:?} and {:?} (closest {d:e})",
