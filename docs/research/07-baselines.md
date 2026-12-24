@@ -2,6 +2,8 @@
 
 Measured on 24 December 2026 on a laptop with a Core Ultra 7 155U (14 threads, 32 GB) running Windows 11. The cases are described in [bench/baselines/cases.md](../../bench/baselines/cases.md). [bench/baselines/README.md](../../bench/baselines/README.md) says how to run them again. Raw results are in `bench/baselines/results/`.
 
+[Note 09](09-theory-tolerances.md) explains why a wrong solid can pass a validity check and agree with every volume, and [note 15](15-theory-structures.md) what the time of a small change can be at best.
+
 | Kernel | Version | Kind |
 |---|---|---|
 | OCCT | 8.0, from the `cadquery-ocp` 8.0.1.1.0 wheel | B-rep |
