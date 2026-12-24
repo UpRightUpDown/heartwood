@@ -810,11 +810,15 @@ fn goes_on(t: &NurbsSurface, side: usize, by: f64) -> bool {
     other.windows(2).enumerate().all(|(l, w)| {
         // The patches should not become much larger or smaller there, since
         // steps from the border would then go wrong. This is about quality, so
-        // one place for each patch is enough.
-        let y = 0.5 * (w[0] + w[1]);
-        let (m, n) = (area(border, y), area(out, y));
-        let ratio = m.dot(n) / m.norm2().max(1e-300);
-        if m.norm2() != 0.0 && !(ratio > 0.5 && ratio < 2.0) {
+        // it is enough to look at the joints and between them. Next to a pole
+        // there is no area to compare.
+        let middle = area(border, 0.5 * (w[0] + w[1])).norm2();
+        let even = |y: f64| {
+            let (m, n) = (area(border, y), area(out, y));
+            let ratio = m.dot(n) / m.norm2().max(1e-300);
+            m.norm2() <= 1e-12 * middle || (ratio > 0.5 && ratio < 2.0)
+        };
+        if ![w[0], 0.5 * (w[0] + w[1]), w[1]].into_iter().all(even) {
             return false;
         }
         // That it does not fold needs a proof. All normals of a piece of the

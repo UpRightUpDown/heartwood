@@ -1094,10 +1094,12 @@ fn a_surface_does_not_fold_beyond_its_border() {
             assert!(u0 < a, "row {row}: no margin");
             for k in 0..=800 {
                 let v = v0 + (v1 - v0) * k as f64 / 800.0;
-                for u in [u0, u1] {
-                    let up = f.surface().normal(u, v).z;
-                    assert!(up > 0.0, "row {row}, first step {short}: folded at {v}");
-                }
+                let area = |u: f64| {
+                    let (_, du, dv) = f.surface().d1(u, v);
+                    du.cross(dv).z
+                };
+                let ratio = area(u0) / area(a);
+                assert!(ratio > 0.3 && area(u1) > 0.0, "row {row}, first step {short}: {ratio}");
             }
         }
     }
