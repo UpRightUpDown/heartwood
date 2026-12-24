@@ -8,6 +8,7 @@ use super::arc::{Event, Meet};
 use super::rim::Path;
 use super::scene::Scene;
 use crate::TOL;
+use crate::bvh::Bvh;
 use crate::intersect::curve_surface;
 use crate::math::poly::{Params, turning_points_of, zeros};
 use crate::math::{Aabb, Transform, Vec3};
@@ -18,19 +19,23 @@ pub(super) fn stops(scene: &Scene, events: &mut Vec<Event>) {
     if scene.parts.len() < 2 {
         return;
     }
-    let boxes: Vec<_> = scene.parts.iter().map(|p| p.eye.box_of(&p.body.bbox())).collect();
+    let boxes = scene.parts.iter().enumerate();
+    let boxes = boxes.map(|(k, p)| (p.eye.box_of(&p.body.bbox()).grow(2.0 * TOL), k as u32));
+    let tree = Bvh::new(boxes.collect());
     let ids: Vec<u32> = (0..scene.sources.len() as u32).collect();
     let found = par::gather(&ids, 2_000, |&i, out: &mut Vec<Event>| {
         let source = &scene.sources[i as usize];
         let own = &scene.parts[source.part as usize];
         for a in source.arcs.clone() {
             let arc = &scene.arcs[a as usize];
-            for (k, other) in scene.parts.iter().enumerate() {
-                if k == source.part as usize || !boxes[k].grow(2.0 * TOL).overlaps(&arc.bbox) {
-                    continue;
-                }
-                pierce(source, own, other, arc, a, out);
-            }
+            tree.visit(
+                |b| b.overlaps(&arc.bbox),
+                |k| {
+                    if k != source.part {
+                        pierce(source, own, &scene.parts[k as usize], arc, a, out);
+                    }
+                },
+            );
         }
     });
     events.extend(found);
