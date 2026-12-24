@@ -123,6 +123,21 @@ impl<T: Clone, W: Default, C: Clone + Default> Store<T, W, C> {
         self.chunks().flat_map(|(first, chunk)| chunk.iter().map(move |(i, t)| (first | i, t)))
     }
 
+    /// A table with other entries under the same handles.
+    pub fn map<U>(&self, mut f: impl FnMut(&T) -> U) -> Store<U, W, C> {
+        let chunk = |c: &Place<T, C>| {
+            let slots = &c.as_ref()?.slots;
+            let slots = std::array::from_fn(|i| slots[i].as_ref().map(&mut f));
+            Some(Arc::new(Chunk { slots, notes: C::default() }))
+        };
+        Store {
+            chunks: Arc::new(self.chunks.iter().map(chunk).collect()),
+            next: self.next,
+            live: self.live,
+            notes: W::default(),
+        }
+    }
+
     /// Chunks that two versions of a table have in common.
     pub fn shared_chunks(&self, other: &Self) -> usize {
         self.chunks
