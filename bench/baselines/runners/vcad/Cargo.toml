@@ -1,0 +1,11 @@
+[package]
+name = "bench-vcad"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[workspace]
+
+[dependencies]
+kernel-bench = { path = "../../../../crates/kernel-bench" }
+vcad-kernel = "=0.10.0"

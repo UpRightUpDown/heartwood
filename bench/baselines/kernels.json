@@ -1,0 +1,98 @@
+{
+  "heartwood": {
+    "title": "Heartwood",
+    "licence": "MIT OR Apache-2.0",
+    "program": ["{root}/target/release/heartwood-bench{exe}", "rows"],
+    "build": ["cargo", "build", "--release", "-p", "heartwood-bench"],
+    "threads": true
+  },
+  "occt": {
+    "title": "OpenCASCADE 8.0.1",
+    "licence": "LGPL-2.1 with exception",
+    "program": ["{python}", "{here}/occt.py"],
+    "modes": [
+      [1, ""],
+      [1, "nohistory,noinvert"],
+      [1, "nohistory,noinvert,boxes"],
+      [1, "nohistory,noinvert,glue", "touching"],
+      [2, "parallel,nohistory,noinvert", "large"],
+      [4, "parallel,nohistory,noinvert", "large"],
+      [0, "parallel"],
+      [0, "parallel,nohistory,noinvert"],
+      [0, "parallel,nohistory,noinvert,boxes"],
+      [0, "parallel,nohistory,noinvert,glue", "touching"]
+    ]
+  },
+  "manifold": {
+    "title": "Manifold 4.0.0",
+    "licence": "Apache-2.0",
+    "mesh": "128 sides to a circle",
+    "program": ["{python}", "{here}/manifold_bench.py"],
+    "modes": [
+      [1, ""],
+      [1, "lazy", "chain"],
+      [2, "lazy", "large"],
+      [4, "lazy", "large"],
+      [0, ""],
+      [0, "lazy", "chain"]
+    ]
+  },
+  "springrep": {
+    "title": "springrep 2.6.1",
+    "licence": "MIT OR Apache-2.0",
+    "adapter": ["https://github.com/springcraft-ai/brep-conformance-springrep", "85cb562bb85ca872ea63cfc8dfcd6ce261533275"],
+    "threads": true
+  },
+  "next-brep": {
+    "title": "next.BREP 0.40.0",
+    "licence": "Autodrop3d's own, which asks for all changes back",
+    "adapter": ["https://github.com/springcraft-ai/brep-conformance-next-brep", "2f91456f3e6ef6c3a7135ae3f891c831c759377b"],
+    "threads": true
+  },
+  "solidcraft": {
+    "title": "SolidCraft 0.69.1 (solidcore)",
+    "licence": "Apache-2.0",
+    "adapter": ["https://github.com/springcraft-ai/brep-conformance-solidcraft", "85c0f93bfbf5a7a5207d3fa27ec40157bbfacc95"],
+    "sources": [{
+      "url": "https://github.com/tangency-labs/solidcraft",
+      "commit": "a8f497e0835858b8fb9c623701bd998514811229",
+      "only": ["/Cargo.toml", "/Cargo.lock", "/LICENSE*", "/NOTICE", "/THIRD-PARTY-LICENSES.txt", "/xtask/", "/tests/step-conformance/", "/tests/step-regressions/block_edge_off_its_face.step", "/solidcore/", "!/solidcore/fixtures/",
+               "/crates/kernel/", "/crates/kernel-api/", "/crates/kernel-solidcore/", "/crates/smlib/"],
+      "crates": {
+        "solidcore": "solidcore/crates/solidcore",
+        "solidcore-convert": "solidcore/crates/solidcore-convert",
+        "solidcore-ops": "solidcore/crates/solidcore-ops",
+        "solidcore-record": "solidcore/crates/solidcore-record",
+        "solidcore-step": "solidcore/crates/solidcore-step",
+        "solidcore-tess": "solidcore/crates/solidcore-tess",
+        "solidcraft-kernel": "crates/kernel"
+      }
+    }],
+    "profile": {"codegen-units": "16"},
+    "threads": true
+  },
+  "arris": {
+    "title": "arris 0.15.0",
+    "licence": "MIT OR Apache-2.0",
+    "adapter": ["https://github.com/springcraft-ai/brep-conformance-arris", "88e96142822073bd099396609e6cdb592919d9e1"],
+    "threads": false
+  },
+  "cad-kernel": {
+    "title": "cad-kernel 0.42.1",
+    "licence": "MIT OR Apache-2.0",
+    "adapter": ["https://github.com/springcraft-ai/brep-conformance-cad-kernel", "ebb23ecd9acd03a40b6d94cc64bcb03a2391a281"],
+    "threads": true
+  },
+  "anvil-brep": {
+    "title": "anvil-brep 0.2.0",
+    "licence": "MIT OR Apache-2.0",
+    "adapter": ["https://github.com/gntech/brep-conformance-anvilcad", "92988866ebaf0808c4b08eddb54affa457c3941e"],
+    "sources": [{
+      "url": "https://github.com/swperb/anvilcad",
+      "commit": "1b82ac4bdb93a1b04c8d14020507941b2b6a4435",
+      "only": ["/*", "!/third_party/"],
+      "crates": {"anvil-brep": "crates/anvil-brep", "anvil-step": "crates/anvil-step"}
+    }],
+    "threads": true
+  }
+}

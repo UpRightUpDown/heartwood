@@ -1,0 +1,179 @@
+"""Runs every kernel on every case, one after another, and keeps the results in results/.
+
+    python run_all.py                            everything; many hours, on a machine with nothing else to do
+    python run_all.py --quick                    short runs that only show faults, about an hour
+    python run_all.py --kernels occt,heartwood --cases C4,C9 --parts time
+
+kernels.json lists the kernels, how they start and which ways of running them are tried. A kernel
+whose program is not there is left out, with a note. A case that crashes a program or takes too long
+costs only itself: the program starts again with the next one. A partial run replaces only the rows
+that it measured.
+"""
+import argparse, json, os, platform, queue, subprocess, sys, tempfile, threading, time
+import psutil
+import fuzz
+from common import HERE, RESULTS
+
+ROOT = os.path.abspath(os.path.join(HERE, "..", ".."))
+EXE = ".exe" if os.name == "nt" else ""
+ALL = psutil.cpu_count()
+
+
+def kernels(rivals):
+    """The kernels by name, each with its program and its modes: threads, options and which cases."""
+    table = json.load(open(os.path.join(HERE, "kernels.json"), encoding="utf-8"))
+    for name, k in table.items():
+        words = dict(root=ROOT, here=HERE, exe=EXE, python=sys.executable, rivals=os.path.abspath(rivals or "."))
+        program = k.get("program") or ["{rivals}/bin/" + name + "{exe}"]
+        k["program"] = [p.format(**words) for p in program]
+        k["modes"] = k.get("modes") or [[1, ""]] + ([[2, "", "large"], [4, "", "large"], [0, ""]] if k["threads"] else [])
+    return table
+
+def cores(n):
+    """`n` whole cores from the end, as the first ones serve the system. All of the machine for 0."""
+    each = max(ALL // (psutil.cpu_count(logical=False) or ALL), 1)
+    return list(range(ALL))[::-each][:n] if n else list(range(ALL))
+
+def start(k, mode, args, quick):
+    """Starts a program that keeps to its threads, by its settings and by the cores it may use."""
+    n, options = mode[0] or ALL, mode[1]
+    env = dict(os.environ, RAYON_NUM_THREADS=str(n), OMP_NUM_THREADS=str(n), BENCH_THREADS=str(n), BENCH_OPTIONS=options, BENCH_DIR=HERE)
+    if quick: env["BENCH_SECONDS"] = "0.2"
+    me = psutil.Process()
+    before = me.cpu_affinity() if hasattr(me, "cpu_affinity") else None
+    try:
+        # A new process has the cores of the one that starts it, before its first thread runs.
+        if before: me.cpu_affinity(cores(mode[0]))
+        return subprocess.Popen(k["program"] + args, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, encoding="utf-8", env=env)
+    finally:
+        if before: me.cpu_affinity(before)
+
+class Lines:
+    """The rows that a program prints, each with a limit on the wait."""
+    def __init__(self, process):
+        self.p, self.q = process, queue.Queue()
+        threading.Thread(target=self.pump, daemon=True).start()
+    def pump(self):
+        for l in self.p.stdout:
+            if l.startswith("{"): self.q.put(json.loads(l))
+        self.q.put(None)
+    def next(self, limit):
+        """The next row, or a text that says why there is none."""
+        try: row = self.q.get(timeout=limit)
+        except queue.Empty:
+            self.p.kill(); self.p.wait()
+            return f"no answer within {limit:.0f} s"
+        return row if row is not None else f"the program ended with code {self.p.wait() & 0xffffffff:#x}"
+
+class Load:
+    """How many cores other programs kept busy. Rows with a high number are doubtful."""
+    def __init__(self, process):
+        self.p = psutil.Process(process.pid); self.a, self.t = self.busy(), time.perf_counter()
+    def busy(self):
+        c = psutil.cpu_times()
+        try: own = sum(self.p.cpu_times()[:2])
+        except psutil.Error: own = 0
+        return c.user + c.system - own
+    def cores(self):
+        return round(max(self.busy() - self.a, 0) / max(time.perf_counter() - self.t, 1e-3), 1)
+
+
+def wanted(cases, only, kind):
+    """The cases of a mode: all of them, or those that are large, touch or are a chain."""
+    asked = lambda c: not only or any(c["name"] == o or c["name"].startswith(o + "/") for o in only)
+    fits = dict(large=lambda c: c.get("large"), touching=lambda c: c.get("touching"),
+                chain=lambda c: any(s[0] == "chain" for s in c["timed"])).get(kind, lambda c: True)
+    return [c["name"] for c in cases if asked(c) and fits(c)]
+
+def times(k, mode, names, a):
+    left = list(names)
+    while left:
+        p = start(k, mode, ["time", *left], a.quick); lines = Lines(p)
+        while left:
+            row = lines.next(a.limit)
+            if isinstance(row, str):
+                yield dict(case=left.pop(0), error=row)
+                break
+            if "start" in row: load = Load(p); continue
+            if row["case"] != left[0]: continue
+            left.pop(0)
+            yield dict(row, other_cores=load.cores())
+        p.kill(); p.wait()
+
+def memory(k, mode, names, a):
+    for name in names:
+        p = start(k, mode, ["memory", name], a.quick)
+        row = Lines(p).next(a.limit)
+        p.kill(); p.wait()
+        yield dict(case=name, error=row) if isinstance(row, str) else row
+
+def pairs(k, mode, a):
+    """The random pairs, in several programs at once when a quick look is enough."""
+    P = json.load(open(os.path.join(HERE, "pairs.json")))[:a.pairs]
+    rows = []
+    while len(rows) < len(P):
+        p = start(k, mode, ["fuzz", str(len(rows)), str(len(P))], a.quick); lines = Lines(p)
+        while len(rows) < len(P):
+            row = lines.next(a.limit)
+            rows.append(dict(id=len(rows), error=row) if isinstance(row, str) else row)
+            if isinstance(row, str): break
+        p.kill(); p.wait()
+    return fuzz.judge_all(P, rows, "mesh" in k)
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--kernels", help="names from kernels.json, with commas")
+    ap.add_argument("--cases", help="sections such as C4 or C9/L3, with commas")
+    ap.add_argument("--parts", default="time,memory,fuzz")
+    ap.add_argument("--threads", help="only these numbers of threads, 0 for all of the machine")
+    ap.add_argument("--rivals", default=os.environ.get("BENCH_RIVALS"), help="the folder that rivals.py filled")
+    ap.add_argument("--quick", action="store_true")
+    ap.add_argument("--limit", type=float, help="seconds for one case; 600, or 60 with --quick")
+    ap.add_argument("--pairs", type=int, help="only so many of the random pairs")
+    ap.add_argument("--no-build", action="store_true", help="take Heartwood as it was built last")
+    a = ap.parse_args()
+    a.limit = a.limit or (60 if a.quick else 600)
+    split = lambda s: [x for x in (s or "").split(",") if x]
+    table, cases = kernels(a.rivals), json.load(open(os.path.join(HERE, "cases.json")))["cases"]
+    os.makedirs(RESULTS, exist_ok=True)
+    threads = [int(t) for t in split(a.threads)]
+    for name in split(a.kernels) or table:
+        k = table[name]
+        if "build" in k and not a.no_build: subprocess.run(k["build"], cwd=ROOT, check=True)
+        if not os.path.exists(k["program"][0]):
+            print(f"{name}: no program at {k['program'][0]}. See README.md.")
+            continue
+        path = os.path.join(RESULTS, name + ".json")
+        old = json.load(open(path, encoding="utf-8")) if os.path.exists(path) else {}
+        out = dict(kernel=name, title=k["title"], machine=f"{platform.system()} {platform.release()}, {ALL} threads",
+                   time=old.get("time", []), memory=old.get("memory", []), fuzz=old.get("fuzz"))
+        def save():
+            row = lambda r: json.dumps(r, ensure_ascii=False)
+            parts = [f"{row(key)}: " + ("[\n" + ",\n".join(map(row, v)) + "\n]" if isinstance(v, list) else row(v)) for key, v in out.items()]
+            with open(path, "w", encoding="utf-8", newline="\n") as f: f.write("{\n" + ",\n".join(parts) + "\n}\n")
+        for mode in k["modes"]:
+            if threads and mode[0] not in threads: continue
+            label = f"{mode[0] or 'all'} {mode[1]}".strip()
+            names = wanted(cases, split(a.cases), mode[2] if len(mode) > 2 else None)
+            for part, f in (("time", times), ("memory", memory)):
+                # Memory is compared on one thread.
+                if part not in split(a.parts) or (part == "memory" and mode[0] != 1): continue
+                for r in f(k, mode, names, a):
+                    r["mode"], r["quick"] = label, a.quick
+                    out[part] = [o for o in out[part] if (o["case"], o["mode"]) != (r["case"], label)] + [r]
+                    show(name, label, r); save()
+        if "fuzz" in split(a.parts) and not split(a.cases):
+            out["fuzz"] = pairs(k, k["modes"][0], a)
+            print(name, "random pairs:", fuzz.sentence(out["fuzz"]), flush=True); save()
+
+def show(name, label, r):
+    if r.get("unsupported"): text = "no such function"
+    elif r.get("error"): text = "FAILED " + r["error"][:120]
+    elif "peak_bytes" in r: text = f"peak {r['peak_bytes'] / 1e6:9.2f} MB  kept {r['kept_bytes'] / 1e6:9.3f} MB"
+    else:
+        off = f"off {r['off']:.0e}" if r.get("off") is not None else ""
+        text = f"wall {r['wall_ms'][0]:11.3f} ms  cpu {r['cpu_ms'][0]:11.3f} ms  {off} {(r.get('issue') or '')[:60]}"
+    print(f"{name:11} {label:34} {r['case']:24} {text}", flush=True)
+
+if __name__ == "__main__": main()
