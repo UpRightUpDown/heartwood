@@ -233,8 +233,8 @@ fn walls(sh: &Shared, face: &Face, s: &Surface, part: &mut Part) -> Option<()> {
     let from = part.tris.len();
     part.tris.resize(from + 2 * n as usize, [0; 3]);
     part.tri_normals.resize(from + 2 * n as usize, [0; 3]);
-    let out = part.tris[from..].chunks_exact_mut(2);
-    let out = out.zip(part.tri_normals[from..].chunks_exact_mut(2));
+    let out = part.tris[from..].as_chunks_mut::<2>().0.iter_mut();
+    let out = out.zip(part.tri_normals[from..].as_chunks_mut::<2>().0);
     // Corners of the two triangles among the four points of a step, split
     // along the shorter diagonal.
     let k = if rest > 0.0 {
@@ -403,7 +403,7 @@ impl Sheet<'_, '_> {
     /// doubly curved face. Each direction may use up nearly half the chord
     /// height.
     fn steps(&self, y: f64) -> (f64, f64) {
-        let arc = |r: f64| arc_step(r, 0.49 * self.sh.chord, self.sh.angle);
+        let arc = |r: f64| arc_step(r, 0.48 * self.sh.chord, self.sh.angle);
         match &self.s {
             Surface::Sphere { r, .. } => {
                 let a = arc(*r);
@@ -783,8 +783,10 @@ fn general(mut sheet: Sheet, mut loops: Vec<Loop>, sweep: &mut Sweep) -> Result<
             1.0
         }
     };
-    // Curves on a cylinder or cone already use up the whole chord height.
-    let limit = sheet.sh.chord * if doubly { 0.99 } else { 1.0 + 1e-6 } + 1e-12;
+    // Gaps are estimated from a few points, which can miss a little of the
+    // largest one. Curves on a cylinder or cone, where the estimate is exact,
+    // already use up the whole chord height.
+    let limit = sheet.sh.chord * if doubly { 0.98 } else { 1.0 + 1e-6 } + 1e-12;
     let mut skin = FaceSkin {
         sheet,
         corners,

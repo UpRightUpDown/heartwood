@@ -298,8 +298,11 @@ fn inner_total(body: &Body, chord: f64, angle: f64) -> usize {
 /// and looking the values up gives the same bits as computing them.
 #[derive(Default)]
 struct Turns {
-    known: Vec<(usize, f64, f64, Vec<(f64, f64)>)>,
+    /// Number of steps, first and last angle, and the values.
+    known: Vec<Turn>,
 }
+
+type Turn = (usize, f64, f64, Vec<(f64, f64)>);
 
 impl Turns {
     fn get(&mut self, n: usize, t0: f64, t1: f64) -> &[(f64, f64)] {

@@ -83,7 +83,11 @@ fn orient2d_exact(a: Vec2, b: Vec2, c: Vec2) -> f64 {
 /// Order along the sweep. Points in the same place are ordered by number.
 #[inline]
 fn less((p, i): (Vec2, u32), (q, j): (Vec2, u32)) -> bool {
-    p.x < q.x || (p.x == q.x && (p.y < q.y || (p.y == q.y && i < j)))
+    if p.x != q.x {
+        p.x < q.x
+    } else {
+        p.y < q.y || (p.y == q.y && i < j)
+    }
 }
 
 /// Why a region could not be triangulated.
@@ -571,43 +575,25 @@ impl Sweep {
         stack.push(lo[0]);
         let mut top_low = true;
         let (mut i, mut j) = (1, 1);
-        for _ in 0..nl + nu - 1 {
-            let low = if i >= nl {
-                if j >= nu {
-                    // The last point sees the whole stack.
-                    !top_low
-                } else {
-                    false
-                }
-            } else {
-                j >= nu || less(lo[i], up[j])
-            };
-            let v = if i >= nl && j >= nu {
-                lo[nl]
-            } else if low {
-                i += 1;
-                lo[i - 1]
-            } else {
-                j += 1;
-                up[j - 1]
-            };
+        for _ in 0..nl + nu - 2 {
+            let low = i < nl && (j >= nu || less(lo[i], up[j]));
+            let v = *(if low { &lo[i] } else { &up[j] });
+            i += low as usize;
+            j += !low as usize;
             if stack.len() == 1 {
-                stack.push(v);
                 top_low = low;
             } else if low != top_low {
+                // A point on the other side sees the whole stack.
                 for w in stack.windows(2) {
                     let o = orient2d(w[0].0, w[1].0, v.0);
                     folded |= if top_low { o < 0.0 } else { o > 0.0 };
                     emit(w[0], w[1], v, top_low);
                 }
-                let top = stack[stack.len() - 1];
-                stack.clear();
-                stack.push(top);
-                stack.push(v);
+                stack[0] = stack[stack.len() - 1];
+                stack.truncate(1);
                 top_low = low;
             } else {
-                while stack.len() >= 2 {
-                    let (a, b) = (stack[stack.len() - 2], stack[stack.len() - 1]);
+                while let [.., a, b] = stack[..] {
                     let o = orient2d(a.0, b.0, v.0);
                     let convex = if low { o > 0.0 } else { o < 0.0 };
                     if !convex {
@@ -616,8 +602,14 @@ impl Sweep {
                     emit(a, b, v, low);
                     stack.pop();
                 }
-                stack.push(v);
             }
+            stack.push(v);
+        }
+        // So does the last point.
+        for w in stack.windows(2) {
+            let o = orient2d(w[0].0, w[1].0, lo[nl].0);
+            folded |= if top_low { o < 0.0 } else { o > 0.0 };
+            emit(w[0], w[1], lo[nl], top_low);
         }
         self.folded |= folded;
     }

@@ -546,7 +546,9 @@ fn patch_area(s: &Surface, u: [f64; 2], v: [f64; 2]) -> f64 {
 
 #[test]
 fn windows_in_every_curved_surface() {
-    let mut seed = 77u64;
+    // FUZZ and SEED in the environment give longer runs than the default.
+    let env = |name: &str, or: u64| std::env::var(name).map_or(or, |n| n.parse().unwrap());
+    let mut seed = env("SEED", 77);
     let mut noise = move || {
         seed ^= seed << 13;
         seed ^= seed >> 7;
@@ -565,7 +567,7 @@ fn windows_in_every_curved_surface() {
         },
     ];
     for (k, s) in surfaces.iter().enumerate() {
-        for case in 0..36 {
+        for case in 0..env("FUZZ", 36) as usize {
             let mut b = Body::new();
             // The rectangle that is cut into cells, one window in each.
             let torus = k == 3;

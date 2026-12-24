@@ -30,8 +30,8 @@ pub fn stl(m: &Mesh, w: &mut impl Write) -> Result<()> {
         let values = flat_normal(m, t)
             .into_iter()
             .chain(corners.into_iter().flatten());
-        for (to, x) in rec.chunks_exact_mut(4).zip(values) {
-            to.copy_from_slice(&x.to_le_bytes());
+        for (to, x) in rec.as_chunks_mut::<4>().0.iter_mut().zip(values) {
+            *to = x.to_le_bytes();
         }
         w.write_all(&rec)?;
     }
