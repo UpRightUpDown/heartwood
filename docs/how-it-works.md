@@ -43,6 +43,14 @@ What makes this reliable is that no question is asked twice. Rounding errors do 
 
 What makes it honest is the labels. A cut edge says on which side each of its neighbours lies, and most parts have several cut edges. So most labels are worked out more than once. If two answers differ, something was measured wrongly. The kernel then tries again with a tolerance that is ten times larger, ten times smaller and a hundred times larger, and after that it returns an error. It does not repair the result.
 
+## Sweeps
+
+A [sweep](../crates/heartwood/src/sweep/mod.rs) moves a flat profile and writes the solid that it passes through. It makes the faces, edges and vertices directly, without a boolean.
+
+- An extrusion, a turn, and a pipe along lines and arcs have exact walls. A plane, cylinder, cone, sphere or torus is used wherever the wall is one, and a rational free-form surface everywhere else.
+- Along a spline or a helix no surface of that kind is exact. There the [motion](../crates/heartwood/src/sweep/motion.rs) of the profile is replaced by polynomials of degree seven. What they leave over is a polynomial too, and its control values bound the error for every point of the wall. Pieces are split until that bound is below 1e-9 mm.
+- A sweep that runs into itself is refused. While every point of the profile moves away from the plane that an earlier section lies in, no later section can meet that one. That settles most of a sweep [in one step](../crates/heartwood/src/sweep/onward.rs). The rest is settled [wall by wall](../crates/heartwood/src/sweep/apart.rs), and what cannot be proved clear counts as a contact.
+
 ## Speed
 
 - Faces far from the cut are never visited. The cost of a cut follows the size of the cut.

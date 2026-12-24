@@ -54,7 +54,7 @@ The code has to agree with the theory it rests on. Eight areas of theory are rea
 | Own file format | built in the kernel, to be added to C, Python and the command line |
 | Fillets and chamfers | in progress |
 | Shells, offsets, draft, direct edits | in progress |
-| Splines in profiles, lofts, curved sweeps, helices | in progress |
+| Splines in profiles, lofts, curved sweeps, helices | built |
 | Distance and clash between solids, sections and splits by a plane | built in the kernel, to be added to C, Python and the command line |
 | Distance from an edge to its face in imported parts | in progress |
 | Repairs from the first review of all areas | in progress |
