@@ -1,9 +1,41 @@
 //! Box tree over the faces of a body.
 
-use crate::math::{Aabb, Vec3};
+use crate::math::{Aabb, Vec3, vec::vec3};
 use crate::topo::{Body, FaceId};
 use std::cell::Cell;
 use std::sync::{Arc, OnceLock};
+
+/// A half line with a unit direction, prepared for box tests. Boxes are grown
+/// by `pad`, and the line starts `pad` before `o`.
+pub(crate) struct Ray {
+    pub o: Vec3,
+    pub d: Vec3,
+    inv: Vec3,
+    pad: f64,
+}
+
+impl Ray {
+    pub fn new(o: Vec3, d: Vec3, pad: f64) -> Ray {
+        // Large but finite, so that no product below is undefined.
+        let inv = |x: f64| if x.abs() < 1e-200 { 1e200 } else { 1.0 / x };
+        Ray { o, d, inv: vec3(inv(d.x), inv(d.y), inv(d.z)), pad }
+    }
+
+    /// Where the ray gets into the padded box, infinite when it misses.
+    #[inline]
+    pub fn enter(&self, b: &Aabb) -> f64 {
+        let (mut t0, mut t1) = (-self.pad, f64::INFINITY);
+        let mut clip = |lo: f64, hi: f64, o: f64, inv: f64| {
+            let (a, b) = ((lo - self.pad - o) * inv, (hi + self.pad - o) * inv);
+            t0 = t0.max(a.min(b));
+            t1 = t1.min(a.max(b));
+        };
+        clip(b.min.x, b.max.x, self.o.x, self.inv.x);
+        clip(b.min.y, b.max.y, self.o.y, self.inv.y);
+        clip(b.min.z, b.max.z, self.o.z, self.inv.z);
+        if t0 <= t1 { t0 } else { f64::INFINITY }
+    }
+}
 
 #[derive(Clone, Copy, Debug)]
 struct Node {

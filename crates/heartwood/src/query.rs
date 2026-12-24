@@ -7,6 +7,7 @@
 //! really goes in or out there.
 
 use crate::TOL;
+use crate::bvh::Ray;
 use crate::geom::{Curve, Surface};
 use crate::intersect::{curve_surface, surfaces::line_quadric};
 use crate::math::{Aabb, Point, Vec3, sin_cos, vec::vec3};
@@ -52,37 +53,6 @@ pub struct Closest {
 
 /// A ray that crosses a surface at a smaller sine than this is tangent to it.
 const GRAZE: f64 = 1e-6;
-
-/// A half line with a unit direction, prepared for box tests.
-struct Ray {
-    o: Point,
-    d: Vec3,
-    inv: Vec3,
-    pad: f64,
-}
-
-impl Ray {
-    fn new(o: Point, d: Vec3, pad: f64) -> Ray {
-        // Large but finite, so that no product below is undefined.
-        let inv = |x: f64| if x.abs() < 1e-200 { 1e200 } else { 1.0 / x };
-        Ray { o, d, inv: vec3(inv(d.x), inv(d.y), inv(d.z)), pad }
-    }
-
-    /// Where the ray gets into the padded box, infinite when it misses it.
-    #[inline]
-    fn enter(&self, b: &Aabb) -> f64 {
-        let (mut t0, mut t1) = (-self.pad, f64::INFINITY);
-        let mut clip = |lo: f64, hi: f64, o: f64, inv: f64| {
-            let (a, b) = ((lo - self.pad - o) * inv, (hi + self.pad - o) * inv);
-            t0 = t0.max(a.min(b));
-            t1 = t1.min(a.max(b));
-        };
-        clip(b.min.x, b.max.x, self.o.x, self.inv.x);
-        clip(b.min.y, b.max.y, self.o.y, self.inv.y);
-        clip(b.min.z, b.max.z, self.o.z, self.inv.z);
-        if t0 <= t1 { t0 } else { f64::INFINITY }
-    }
-}
 
 /// A hit on one face.
 #[derive(Clone, Copy, Debug)]
@@ -546,9 +516,8 @@ pub(crate) mod tests {
     #[test]
     fn rays_through_edges_and_corners_are_worked_out() {
         let b = block(&Frame::WORLD, vec3(1.0, 1.0, 1.0));
-        let go = |o: Vec3, d: Vec3| {
-            ray(&b, o, d).iter().map(|h| (h.t, h.enters)).collect::<Vec<_>>()
-        };
+        let go =
+            |o: Vec3, d: Vec3| ray(&b, o, d).iter().map(|h| (h.t, h.enters)).collect::<Vec<_>>();
         let near = |got: Vec<(f64, bool)>, want: &[(f64, bool)]| {
             assert_eq!(got.len(), want.len(), "{got:?} {want:?}");
             for (g, w) in got.iter().zip(want) {
@@ -668,6 +637,30 @@ pub(crate) mod tests {
         assert!(e.geom.nearest(p).1 < 1e-12);
     }
 
+    #[test]
+    fn answers_follow_edits() {
+        // Balls come and go, with questions in between that build the index.
+        let at = |i: usize| vec3(3.0 * (i % 7) as f64, 3.0 * (i / 7) as f64, 0.0);
+        let mut b = Body::new();
+        let mut live = Vec::new();
+        for i in 0..210 {
+            b.append(&sphere(&Frame::WORLD.at(at(i)), 1.0));
+            live.push((b.faces().last().unwrap().0, at(i)));
+            if i % 5 == 4 {
+                let (f, gone) = live.remove(i * 7 % live.len());
+                b.remove_face(f);
+                assert_eq!(contains(&b, gone, 1e-9), Side::Out);
+                assert_eq!(ray(&b, gone - Vec3::Z * 2.0, Vec3::Z).len(), 0);
+            }
+            let (f, p) = live[i * 13 % live.len()];
+            assert_eq!(contains(&b, p, 1e-9), Side::In);
+            assert_eq!(contains(&b, p + Vec3::Z, 1e-9), Side::On(f));
+            assert_eq!(first_hit(&b, p - Vec3::Z * 2.0, Vec3::Z).unwrap().face, f);
+            let c = closest_point(&b, p + Vec3::Z * 1.5).unwrap();
+            assert!(c.on == Entity::Face(f) && (c.dist - 0.5).abs() < 1e-14);
+        }
+    }
+
     /// `cargo test --release -p heartwood query_speed -- --ignored --nocapture`
     #[test]
     #[ignore = "prints timings"]
@@ -696,7 +689,9 @@ pub(crate) mod tests {
                 println!("{:5} holes, {what}: {e:?} for {count}, {got}", n * n);
             };
             let all = || pts.iter().zip(&dirs);
-            time("contains", &|| pts.iter().filter(|p| contains(&b, **p, 1e-7) == Side::In).count());
+            time("contains", &|| {
+                pts.iter().filter(|p| contains(&b, **p, 1e-7) == Side::In).count()
+            });
             time("ray, all hits", &|| all().map(|(p, d)| ray(&b, *p, *d).len()).sum());
             time("ray, first hit", &|| all().filter_map(|(p, d)| first_hit(&b, *p, *d)).count());
             time("closest point", &|| {

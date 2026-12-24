@@ -7,11 +7,12 @@
 //! unwrapped copy of the boundary is needed on periodic surfaces.
 
 use super::body::EdgeGeom;
-use crate::bvh::Bvh;
+use crate::bvh::{Bvh, Ray};
 use crate::geom::{Curve, Surface};
 use crate::math::poly::find_root;
 use crate::math::{Aabb, Frame, Point, Vec3, angle_diff};
 use smallvec::SmallVec;
+use std::cell::Cell;
 use std::f64::consts::{PI, TAU};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, OnceLock};
@@ -185,7 +186,7 @@ impl LoopChart {
                 continue;
             }
             let geom = &self.fins[s.fin as usize].0;
-            if let Some(b) = level(c, &geom.curve, s) {
+            if let Some(b) = on_circle(c, &geom.curve, s, a0) {
                 out.push(Hit { b, lp, up: y > x });
                 continue;
             }
@@ -231,14 +232,33 @@ impl LoopChart {
     }
 }
 
-/// The coordinate `b` of a circle square to the axis, which is the same all
-/// along it.
+/// Where a column meets a piece of a circle, in the two common cases that need
+/// no search: a circle square to the axis, and any circle in a plane.
 #[inline]
+<<<<<<< C:/Users/upright/AppData/Local/Temp/tmp.aH93escj1J/ours
 fn level(c: Coords, curve: &Curve, s: &Seg) -> Option<f64> {
     let Curve::Circle { f, .. } = curve else { return None };
     let square = !c.swap && !c.s.is_plane() && f.z.cross(c.s.frame().z).norm2() < 1e-24;
     // The same number whatever way the loop runs.
     square.then_some(0.5 * (s.b0 + s.b1))
+=======
+fn on_circle(c: Coords, curve: &Curve, s: &Seg, a0: f64) -> Option<f64> {
+    let Curve::Circle { f, r } = curve else { return None };
+    let fr = c.s.frame();
+    if c.swap || f.z.cross(fr.z).norm2() > 1e-24 {
+        return None;
+    }
+    if !c.s.is_plane() {
+        return Some(s.b0);
+    }
+    let m = f.o - fr.o;
+    let dx = a0 - m.dot(fr.x);
+    let h = (r * r - dx * dx).max(0.0).sqrt();
+    // A counter-clockwise circle runs towards larger `a` on its lower half.
+    let rising = (s.da > 0.0) == (s.t1 > s.t0);
+    let lower = rising == (f.z.dot(fr.z) > 0.0);
+    Some(m.dot(fr.y) + if lower { -h } else { h })
+>>>>>>> C:/Users/upright/AppData/Local/Temp/tmp.aH93escj1J/theirs
 }
 
 /// Cuts the fins of a loop into pieces that are monotone in `a`.
@@ -545,15 +565,22 @@ impl Chart {
         }
         let (a, b) = c.at(p);
         if let Some((tree, refs)) = self.index.tree.get() {
-            let up = c.s.normal(p).cross(c.a_dir(p));
             let pad = 1e-6 + 1e-9 * p.norm();
-            let mut hits = SmallVec::new();
-            tree.visit(
-                |x| x.grow(pad).clip_line(p, up, -pad, f64::INFINITY).is_some(),
+            let up = Ray::new(p, c.s.normal(p).cross(c.a_dir(p)), pad);
+            let mut hits: SmallVec<[Hit; 16]> = SmallVec::new();
+            let limit = Cell::new(f64::INFINITY);
+            tree.visit_nearest(
+                |x| up.enter(x),
+                &limit,
                 |i| {
                     let r = refs[i as usize];
                     let l = &self.loops[r.lp as usize];
+                    let old = hits.len();
                     l.column_in(c, a, r.lp, &l.segs[r.from as usize..r.to as usize], &mut hits);
+                    // Boundaries farther up than the closest one do not matter.
+                    for h in hits[old..].iter().filter(|h| h.b >= b) {
+                        limit.set(limit.get().min(h.b - b + 2.0 * pad));
+                    }
                 },
             );
             return self.first_above(&hits, b, false).unwrap_or(false);

@@ -20,7 +20,9 @@
 //! known up to whole tori, so both are recognised without locating any point.
 
 use crate::geom::{Curve, Surface};
-use crate::math::{Frame, Point, Vec2, Vec3, angle_diff, atan2, cosh, sin_cos, sinh, vec::vec2, vec::vec3};
+use crate::math::{
+    Frame, Point, Vec2, Vec3, angle_diff, atan2, cosh, sin_cos, sinh, vec::vec2, vec::vec3,
+};
 use crate::topo::chart::work_surface;
 use crate::topo::{Body, EdgeGeom, Face, FaceId};
 use smallvec::SmallVec;
@@ -59,11 +61,42 @@ pub struct MassPart {
     pub error: f64,
 }
 
+impl std::ops::AddAssign for MassPart {
+    fn add_assign(&mut self, p: MassPart) {
+        debug_assert!(self.about == p.about, "parts measure from different points");
+        self.area += p.area;
+        self.volume += p.volume;
+        self.first += p.first;
+        for i in 0..6 {
+            self.second[i] += p.second[i];
+        }
+        self.error += p.error;
+    }
+}
+
 /// Mass properties of a body.
 pub fn mass(b: &Body) -> Mass {
     let (about, size) = reference(b);
-    Mass::from_parts(b.faces().map(|(_, f)| part(b, f, about, size)))
+    // The parts are added up in groups of fixed size, so the result does not
+    // depend on the number of threads.
+    let faces: Vec<&Face> = b.faces().map(|f| f.1).collect();
+    let group = |g: &[&Face]| {
+        let mut sum = MassPart { about, ..MassPart::default() };
+        g.iter().for_each(|f| sum += part(b, f, about, size));
+        sum
+    };
+    #[cfg(feature = "parallel")]
+    if faces.len() > 2048 {
+        // Fewer faces take less time than it takes to wake the threads.
+        use rayon::prelude::*;
+        let sums: Vec<MassPart> = faces.par_chunks(GROUP).map(group).collect();
+        return Mass::from_parts(sums);
+    }
+    Mass::from_parts(faces.chunks(GROUP).map(group))
 }
+
+/// Faces that are summed up as one unit of work.
+const GROUP: usize = 64;
 
 /// Volume of a body.
 pub fn volume(b: &Body) -> f64 {
@@ -97,20 +130,9 @@ fn reference(b: &Body) -> (Point, f64) {
 impl Mass {
     /// Adds up parts that share a reference point.
     pub fn from_parts(parts: impl IntoIterator<Item = MassPart>) -> Mass {
-        let mut s = MassPart::default();
-        let mut size = 0.0;
-        for p in parts {
-            debug_assert!(size == 0.0 || s.about == p.about, "parts measure from different points");
-            s.about = p.about;
-            s.area += p.area;
-            s.volume += p.volume;
-            s.first += p.first;
-            for i in 0..6 {
-                s.second[i] += p.second[i];
-            }
-            s.error += p.error;
-            size += p.volume.abs();
-        }
+        let mut parts = parts.into_iter();
+        let mut s = parts.next().unwrap_or_default();
+        parts.for_each(|p| s += p);
         let v = s.volume;
         let d = if v != 0.0 { s.first / v } else { Vec3::ZERO };
         let [xx, xy, xz, yy, yz, zz] = s.second;
@@ -121,7 +143,7 @@ impl Mass {
             area: s.area,
             centroid: s.about + d,
             inertia: [[yy + zz, -xy, -xz], [-xy, xx + zz, -yz], [-xz, -yz, xx + yy]],
-            error: s.error + 8.0 * f64::EPSILON * size,
+            error: s.error,
         }
     }
 }
@@ -131,6 +153,11 @@ impl Mass {
 type Sum = [f64; 12];
 
 fn part(b: &Body, f: &Face, about: Point, size: f64) -> MassPart {
+    if let Surface::Cylinder { f: fr, r } = &f.surface
+        && let Some(p) = bore(b, f, fr, *r, about, size)
+    {
+        return p;
+    }
     let mut err = 0.0;
     let (frame, sum) = match &f.surface {
         Surface::Plane(fr) => (*fr, plane_face(b, f, fr, about, size, &mut err)),
@@ -144,19 +171,26 @@ fn part(b: &Body, f: &Face, about: Point, size: f64) -> MassPart {
         Surface::Torus { .. } => (*f.surface.frame(), torus_face(b, f, about, size, &mut err)),
     };
     let s = &sum;
+    let count = f.loops.iter().map(|l| l.len()).sum::<usize>() as f64;
+    // Largest distance from the reference point to a tangent plane.
+    let lever = match &f.surface {
+        Surface::Plane(fr) => (fr.o - about).dot(fr.z).abs(),
+        _ => size,
+    };
     let world = |x: f64, y: f64, z: f64| frame.dir_to_world(vec3(x, y, z));
     // Rows of M R^T, then R times that.
     let (r0, r1, r2) = (world(s[5], s[6], s[7]), world(s[6], s[8], s[9]), world(s[7], s[9], s[10]));
-    let cols = |i: usize, j: usize| {
-        0.2 * (frame.x[i] * r0[j] + frame.y[i] * r1[j] + frame.z[i] * r2[j])
-    };
+    let cols =
+        |i: usize, j: usize| 0.2 * (frame.x[i] * r0[j] + frame.y[i] * r1[j] + frame.z[i] * r2[j]);
     MassPart {
         about,
         area: if f.sense { s[0] } else { -s[0] },
         volume: s[1] / 3.0,
         first: world(s[2], s[3], s[4]) * 0.25,
         second: [cols(0, 0), cols(0, 1), cols(0, 2), cols(1, 1), cols(1, 2), cols(2, 2)],
-        error: err * size * size * size / 3.0,
+        // Quadrature, and rounding in the sum over the edges.
+        error: err * size * size * size / 3.0
+            + f64::EPSILON * (2.0 + count.sqrt()) * (s[0] * lever).abs(),
     }
 }
 
@@ -443,19 +477,20 @@ fn plane_face(b: &Body, f: &Face, fr: &Frame, about: Point, size: f64, err: &mut
         let conic = |s: &mut Flat, f: &Frame, a: f64, b: f64| {
             let (m, x, y) = (flat(f.o - about), flat(f.x) * a, flat(f.y) * b);
             if full_turn(g) {
-                sector(s, m, x, y, [TAU, 0.0, 0.0, PI, 0.0, PI], sign);
+                let k = 0.25 * PI * x.cross(y) * sign;
+                let ds = 4.0 * k;
+                s[0] += ds;
+                s[1] += ds * m.x;
+                s[2] += ds * m.y;
+                s[3] += ds * m.x * m.x + k * (x.x * x.x + y.x * y.x);
+                s[4] += ds * m.x * m.y + k * (x.x * x.y + y.x * y.y);
+                s[5] += ds * m.y * m.y + k * (x.y * x.y + y.y * y.y);
             } else {
                 let ((s0, c0), (s1, c1)) = (sin_cos(g.t0), sin_cos(g.t1));
                 let half = 0.5 * (g.t1 - g.t0);
                 let sc = 0.5 * (s1 * c1 - s0 * c0);
-                let i = [
-                    2.0 * half,
-                    s1 - s0,
-                    c0 - c1,
-                    half + sc,
-                    0.5 * (s1 * s1 - s0 * s0),
-                    half - sc,
-                ];
+                let i =
+                    [2.0 * half, s1 - s0, c0 - c1, half + sc, 0.5 * (s1 * s1 - s0 * s0), half - sc];
                 sector(s, m, x, y, i, sign);
                 fan(s, m);
             }
@@ -465,6 +500,17 @@ fn plane_face(b: &Body, f: &Face, fr: &Frame, about: Point, size: f64, err: &mut
                 let (o, d) = (flat(*o - about), flat(*d));
                 triangle(&mut s, o + d * g.t0, o + d * g.t1, sign);
             }
+            Curve::Circle { f, r } if full_turn(g) && f.z.dot(fr.z).abs() > 1.0 - 1e-15 => {
+                let m = flat(f.o - about);
+                let a = PI * r * r * sign * f.z.dot(fr.z);
+                let q = 0.25 * r * r;
+                s[0] += a;
+                s[1] += a * m.x;
+                s[2] += a * m.y;
+                s[3] += a * (m.x * m.x + q);
+                s[4] += a * m.x * m.y;
+                s[5] += a * (m.y * m.y + q);
+            }
             Curve::Circle { f, r } => conic(&mut s, f, *r, *r),
             Curve::Ellipse { f, a, b } => conic(&mut s, f, *a, *b),
             Curve::Hyperbola { f, a, b } => {
@@ -472,14 +518,8 @@ fn plane_face(b: &Body, f: &Face, fr: &Frame, about: Point, size: f64, err: &mut
                 let (s0, c0, s1, c1) = (sinh(g.t0), cosh(g.t0), sinh(g.t1), cosh(g.t1));
                 let half = 0.5 * (g.t1 - g.t0);
                 let sc = 0.5 * (s1 * c1 - s0 * c0);
-                let i = [
-                    2.0 * half,
-                    s1 - s0,
-                    c1 - c0,
-                    half + sc,
-                    0.5 * (s1 * s1 - s0 * s0),
-                    sc - half,
-                ];
+                let i =
+                    [2.0 * half, s1 - s0, c1 - c0, half + sc, 0.5 * (s1 * s1 - s0 * s0), sc - half];
                 sector(&mut s, m, x, y, i, sign);
                 fan(&mut s, m);
             }
@@ -506,7 +546,20 @@ fn plane_face(b: &Body, f: &Face, fr: &Frame, about: Point, size: f64, err: &mut
         }
     }
     let [a, x, y, xx, xy, yy] = s;
-    [a, h * a, h * x, h * y, h * h * a, h * xx, h * xy, h * h * x, h * yy, h * h * y, h * h * h * a, 0.0]
+    [
+        a,
+        h * a,
+        h * x,
+        h * y,
+        h * h * a,
+        h * xx,
+        h * xy,
+        h * h * x,
+        h * yy,
+        h * h * y,
+        h * h * h * a,
+        0.0,
+    ]
 }
 
 // ---------------------------------------------------- surfaces of revolution
@@ -558,8 +611,7 @@ fn combine(cx: f64, cy: f64, t: &Trig, k: &Coef) -> Sum {
     // The part of w.n that comes from the offset of the axis, times c and s.
     let l1 = cx * t[1] + cy * t[2];
     let (lc, ls) = (cx * t[3] + cy * t[4], cx * t[4] + cy * t[5]);
-    let (lcc, lcs, lss) =
-        (cx * t[6] + cy * t[7], cx * t[7] + cy * t[8], cx * t[8] + cy * t[9]);
+    let (lcc, lcs, lss) = (cx * t[6] + cy * t[7], cx * t[7] + cy * t[8], cx * t[8] + cy * t[9]);
     let v = a[0] * l1 + b[0] * t[0];
     let (x, y) = (a[1] * lc + b[1] * t[1], a[1] * ls + b[1] * t[2]);
     let z = a[2] * l1 + b[2] * t[0];
@@ -575,6 +627,29 @@ fn combine(cx: f64, cy: f64, t: &Trig, k: &Coef) -> Sum {
         cy * (cy * v + 2.0 * y) + a[3] * lss + b[3] * t[5],
         cy * z + a[4] * ls + b[4] * t[2],
         a[5] * l1 + b[5] * t[0],
+        0.0,
+    ]
+}
+
+/// [`combine`] for the average over a full turn.
+#[inline]
+fn combine_turn(cx: f64, cy: f64, k: &Coef) -> Sum {
+    let Coef { area, a, b } = k;
+    let v = b[0] + a[1];
+    let z = b[2] + 0.5 * a[4];
+    let round = 0.5 * b[3];
+    [
+        *area,
+        b[0],
+        cx * (b[0] + 0.5 * a[1]),
+        cy * (b[0] + 0.5 * a[1]),
+        b[2],
+        cx * cx * v + round,
+        cx * cy * v,
+        cx * z,
+        cy * cy * v + round,
+        cy * z,
+        b[5],
         0.0,
     ]
 }
@@ -611,18 +686,29 @@ impl Straight {
         ];
         Straight { k, sin: s, cos: c, poly }
     }
+
+    /// t, t²/2, t³/3, t⁴/4 at a point of the line.
+    #[inline]
+    fn powers(&self, rho: f64, z: f64) -> [f64; 4] {
+        let t = (rho - self.k * self.cos) * self.sin + (z + self.k * self.sin) * self.cos;
+        let t2 = t * t;
+        [t, t2 / 2.0, t2 * t / 3.0, t2 * t2 / 4.0]
+    }
+
+    #[inline]
+    fn coef(&self, p: &[f64; 4]) -> Coef {
+        let i: [f64; 6] = std::array::from_fn(|j| {
+            let c = &self.poly[j];
+            c[0] * p[0] + c[1] * p[1] + c[2] * p[2] + c[3] * p[3]
+        });
+        Coef { area: i[0], a: i.map(|x| x * self.cos), b: i.map(|x| x * self.k) }
+    }
 }
 
 impl Profile for Straight {
     #[inline]
     fn at(&self, rho: f64, z: f64) -> Coef {
-        let t = (rho - self.k * self.cos) * self.sin + (z + self.k * self.sin) * self.cos;
-        let (p2, p3, p4) = (t * t / 2.0, t * t * t / 3.0, t * t * t * t / 4.0);
-        let i: [f64; 6] = std::array::from_fn(|j| {
-            let c = &self.poly[j];
-            c[0] * t + c[1] * p2 + c[2] * p3 + c[3] * p4
-        });
-        Coef { area: i[0], a: i.map(|x| x * self.cos), b: i.map(|x| x * self.k) }
+        self.coef(&self.powers(rho, z))
     }
 }
 
@@ -695,11 +781,7 @@ fn pack(k: &Coef) -> [f64; 13] {
 }
 
 fn unpack(v: &[f64; 13]) -> Coef {
-    Coef {
-        area: v[0],
-        a: std::array::from_fn(|i| v[1 + i]),
-        b: std::array::from_fn(|i| v[7 + i]),
-    }
+    Coef { area: v[0], a: std::array::from_fn(|i| v[1 + i]), b: std::array::from_fn(|i| v[7 + i]) }
 }
 
 impl Ring {
@@ -800,7 +882,8 @@ impl<P: Profile> Integrand<12> for Around<'_, P> {
         let du = (q.x * d.y - q.y * d.x) / rho2;
         let rho = rho2.sqrt();
         let (c, s) = (q.x / rho, q.y / rho);
-        let mut out = combine(self.cx, self.cy, &powers(c, s), &self.p.at(rho, q.z)).map(|x| -x * du);
+        let mut out =
+            combine(self.cx, self.cy, &powers(c, s), &self.p.at(rho, q.z)).map(|x| -x * du);
         out[11] = du;
         if let Some(w) = &self.torus {
             let (x, y) = (rho - w.ring.major, q.z - w.ring.h);
@@ -844,9 +927,11 @@ impl<P: Profile> Integrand<12> for Around<'_, P> {
 #[inline]
 fn turns(c: &Curve, f: &Frame, size: f64) -> f64 {
     let Curve::Circle { f: g, .. } = c else { return 0.0 };
+    // Nearly unit vectors, so this is the squared sine of the angle.
     let k = g.z.dot(f.z);
-    let off = (g.o - f.o).cross(f.z).norm2();
-    if g.z.cross(f.z).norm2() < 1e-28 && off < 1e-28 * size * size { k.signum() } else { 0.0 }
+    let (tilt, d) = (g.z - f.z * k, g.o - f.o);
+    let off = d - f.z * d.dot(f.z);
+    if tilt.norm2() < 1e-28 && off.norm2() < 1e-28 * size * size { k.signum() } else { 0.0 }
 }
 
 /// Angle integrals over an edge that is a circle about the axis.
@@ -874,51 +959,85 @@ fn add(s: &mut Sum, k: f64, v: &Sum) {
     }
 }
 
-/// Integrates along the edges of a face. Returns the sums, and the angle
-/// integrals of the whole boundary when `track` asks for them.
-fn around<P: Profile>(
-    b: &Body,
-    f: &Face,
-    fr: &Frame,
-    p: &P,
-    c: Vec3,
-    about: Point,
+/// Adds one edge of a cylinder, cone or sphere face to the sums, and its angle
+/// integrals to `turned`.
+fn along<P: Profile>(
+    mut a: Around<P>,
+    g: &EdgeGeom,
+    fwd: bool,
     size: f64,
-    track: bool,
+    s: &mut Sum,
+    turned: Option<&mut Trig>,
     err: &mut f64,
-) -> (Sum, Trig) {
-    let mut s = [0.0; 12];
-    let mut turned = [0.0; 10];
-    let scale = scales(size, 0.0);
-    for fin in f.fins() {
-        let g = &*b.edge(fin.edge).geom;
-        // The straight lines on these surfaces run along the axis direction.
-        if matches!(g.curve, Curve::Line { .. }) {
-            continue;
-        }
-        let mut a = Around { c: &g.curve, f: fr, about, cx: c.x, cy: c.y, p, torus: None };
-        let way = turns(&g.curve, fr, size);
-        if way != 0.0 {
-            let Curve::Circle { f: h, r } = &g.curve else { unreachable!() };
-            let t = turn_arc(&a, g, fin.fwd, way);
-            add(&mut s, -1.0, &combine(c.x, c.y, &t, &p.at(*r, (h.o - about).dot(fr.z))));
-            if track {
-                (0..10).for_each(|i| turned[i] += t[i]);
-            }
-            continue;
-        }
+) {
+    let way = turns(&g.curve, a.f, size);
+    let t = if way != 0.0 {
+        let Curve::Circle { f: h, r } = &g.curve else { unreachable!() };
+        let t = turn_arc(&a, g, fwd, way);
+        let k = a.p.at(*r, (h.o - a.about).dot(a.f.z));
+        add(s, -1.0, &combine(a.cx, a.cy, &t, &k));
+        t
+    } else {
         let before = s[11];
-        integrate_edge(&mut a, g, fin.fwd, None, &scale, TARGET, &mut s, err);
-        if track {
-            // Step off the ends, where an edge may run into the apex.
-            let d = 1e-9 * (g.t1 - g.t0);
-            let (p, q) = (direction(&a, g.t0 + d), direction(&a, g.t1 - d));
-            let (p, q) = if fin.fwd { (p, q) } else { (q, p) };
-            let t = arc(p, q, s[11] - before);
-            (0..10).for_each(|i| turned[i] += t[i]);
+        integrate_edge(&mut a, g, fwd, None, &scales(size, 0.0), TARGET, s, err);
+        if turned.is_none() {
+            return;
+        }
+        // Step off the ends, where an edge may run into the apex.
+        let d = 1e-9 * (g.t1 - g.t0);
+        let (p, q) = (direction(&a, g.t0 + d), direction(&a, g.t1 - d));
+        let (p, q) = if fwd { (p, q) } else { (q, p) };
+        arc(p, q, s[11] - before)
+    };
+    if let Some(turned) = turned {
+        for i in 0..10 {
+            turned[i] += t[i];
         }
     }
-    (s, turned)
+}
+
+/// A cylinder face between full circles about the axis, such as the wall of a
+/// drilled hole. `None` for any other cylinder face.
+///
+/// This is what [`ruled_face`] comes to in that case, written with vectors so
+/// that nothing has to be turned into another frame.
+fn bore(b: &Body, f: &Face, fr: &Frame, r: f64, about: Point, size: f64) -> Option<MassPart> {
+    let w = fr.o - about;
+    let height = w.dot(fr.z);
+    // Offset of the axis from the reference point.
+    let c = w - fr.z * height;
+    let (mut p1, mut p2, mut p3) = (0.0, 0.0, 0.0);
+    for fin in f.fins() {
+        let g = &*b.edge(fin.edge).geom;
+        let Curve::Circle { f: h, .. } = &g.curve else { return None };
+        let k = h.z.dot(fr.z);
+        let d = h.o - fr.o;
+        let z = d.dot(fr.z);
+        let off = d - fr.z * z;
+        if !full_turn(g) || (h.z - fr.z * k).norm2() > 1e-28 || off.norm2() > 1e-28 * size * size {
+            return None;
+        }
+        let way = if (k > 0.0) == fin.fwd { -TAU } else { TAU };
+        let t = z + height;
+        p1 += way * t;
+        p2 += way * t * t / 2.0;
+        p3 += way * t * t * t / 3.0;
+    }
+    let r2 = r * r;
+    let (v, z, zz, round) = (r2 * p1, 1.5 * r2 * p2, r2 * p3, 0.5 * r2 * r2 * p1);
+    // Second moments: c p^T + z q^T + round times the identity.
+    let (p, q) = (c * (2.0 * v) + fr.z * z, c * z + fr.z * (zz - round));
+    let m = |i: usize, j: usize| 0.2 * (c[i] * p[j] + fr.z[i] * q[j]);
+    let round = 0.2 * round;
+    let area = r * p1;
+    Some(MassPart {
+        about,
+        area: if f.sense { area } else { -area },
+        volume: v / 3.0,
+        first: (c * (1.5 * v) + fr.z * (r2 * p2)) * 0.25,
+        second: [m(0, 0) + round, m(0, 1), m(0, 2), m(1, 1) + round, m(1, 2), m(2, 2) + round],
+        error: 4.0 * f64::EPSILON * (area * size).abs(),
+    })
 }
 
 fn ruled_face(b: &Body, f: &Face, about: Point, size: f64, err: &mut f64) -> Sum {
@@ -931,7 +1050,38 @@ fn ruled_face(b: &Body, f: &Face, about: Point, size: f64, err: &mut f64) -> Sum
     };
     let p = Straight::new(r, c.z, sin, cos);
     let is_cone = sin != 0.0;
-    let (mut s, turned) = around(b, f, fr, &p, c, about, size, is_cone, err);
+    let mut s = [0.0; 12];
+    let mut turned = [0.0; 10];
+    // Full circles about the axis differ in their powers of t only, so these
+    // are added up first.
+    let mut rings = [0.0; 4];
+    let mut sweep = 0.0;
+    for fin in f.fins() {
+        let g = &*b.edge(fin.edge).geom;
+        // The straight lines on these surfaces run along the axis.
+        if let Curve::Line { .. } = g.curve {
+            continue;
+        }
+        if let Curve::Circle { f: h, r } = &g.curve
+            && full_turn(g)
+        {
+            let way = turns(&g.curve, fr, size) * if fin.fwd { TAU } else { -TAU };
+            if way != 0.0 {
+                let q = p.powers(*r, (h.o - about).dot(fr.z));
+                for i in 0..4 {
+                    rings[i] -= way * q[i];
+                }
+                sweep += way;
+                continue;
+            }
+        }
+        let a = Around { c: &g.curve, f: fr, about, cx: c.x, cy: c.y, p: &p, torus: None };
+        along(a, g, fin.fwd, size, &mut s, is_cone.then_some(&mut turned), err);
+    }
+    add(&mut s, 1.0, &combine_turn(c.x, c.y, &p.coef(&rings)));
+    for i in 0..10 {
+        turned[i] += sweep * MEAN[i];
+    }
     // The integral along v starts somewhere on the cone, not at the apex. That
     // makes a difference when the boundary goes around the apex or through it.
     if is_cone && turned[0].abs() > 1e-9 {
@@ -945,11 +1095,16 @@ fn sphere_face(b: &Body, f: &Face, s: &Surface, about: Point, size: f64, err: &m
     let Surface::Sphere { f: fr, r } = s else { unreachable!() };
     let c = fr.dir_to_local(fr.o - about);
     let p = Round { r: *r, h: c.z };
-    let (mut out, _) = around(b, f, fr, &p, c, about, size, false, err);
+    let mut out = [0.0; 12];
+    for fin in f.fins() {
+        let g = &*b.edge(fin.edge).geom;
+        let a = Around { c: &g.curve, f: fr, about, cx: c.x, cy: c.y, p: &p, torus: None };
+        along(a, g, fin.fwd, size, &mut out, None, err);
+    }
     let sense = if f.sense { 1.0 } else { -1.0 };
     // Without the north pole the area comes out positive, with it negative.
     if f.loops.is_empty() || out[0] * sense < -1e-13 * r * r {
-        add(&mut out, sense, &combine(c.x, c.y, &MEAN.map(|m| m * TAU), &p.at(0.0, c.z + r)));
+        add(&mut out, TAU * sense, &combine_turn(c.x, c.y, &p.at(0.0, c.z + r)));
     }
     out
 }
@@ -971,7 +1126,8 @@ fn torus_face(b: &Body, f: &Face, about: Point, size: f64, err: &mut f64) -> Sum
         let mut at = vec2(0.0, 0.0);
         for fin in l.iter() {
             let g = &*b.edge(fin.edge).geom;
-            let mut a = Around { c: &g.curve, f: fr, about, cx: c.x, cy: c.y, p: &ring, torus: None };
+            let mut a =
+                Around { c: &g.curve, f: fr, about, cx: c.x, cy: c.y, p: &ring, torus: None };
             if start.is_none() {
                 let (u, v) = a.uv(&ring, a.local(if fin.fwd { g.start() } else { g.end() }));
                 at = vec2(u, v);
@@ -1007,7 +1163,7 @@ fn torus_face(b: &Body, f: &Face, about: Point, size: f64, err: &mut f64) -> Sum
     } else {
         flat -= ((flat + 1e-13) / (TAU * TAU)).floor() * TAU * TAU;
     }
-    add(&mut s, flat * sense, &combine(c.x, c.y, &MEAN, &ring.mean));
+    add(&mut s, flat * sense, &combine_turn(c.x, c.y, &ring.mean));
     s
 }
 
@@ -1020,7 +1176,11 @@ mod tests {
     use std::sync::Arc;
 
     fn near(got: f64, want: f64, tol: f64, what: &str) {
-        assert!((got - want).abs() <= tol, "{what}: got {got}, want {want}, off by {:e}", got - want);
+        assert!(
+            (got - want).abs() <= tol,
+            "{what}: got {got}, want {want}, off by {:e}",
+            got - want
+        );
     }
 
     fn tilted() -> Frame {
@@ -1134,7 +1294,11 @@ mod tests {
         let g = Frame::from_z(axis * 0.5, axis);
         let e = ring(&mut b, Curve::circle(g, 0.75f64.sqrt()));
         b.add_face(Face::new(Surface::Sphere { f, r: 1.0 }, true, [vec![fin(e, true)]]));
-        b.add_face(Face::new(Surface::Sphere { f: f.at(axis), r: 1.0 }, true, [vec![fin(e, false)]]));
+        b.add_face(Face::new(
+            Surface::Sphere { f: f.at(axis), r: 1.0 },
+            true,
+            [vec![fin(e, false)]],
+        ));
         b
     }
 
@@ -1226,10 +1390,8 @@ mod tests {
             // The upper half of a ring, cut at half height: wraps along u.
             let mut b = Body::new();
             let (big, r) = (5.0, 1.0);
-            let (o, i) = (
-                ring(&mut b, Curve::circle(f, big + r)),
-                ring(&mut b, Curve::circle(f, big - r)),
-            );
+            let (o, i) =
+                (ring(&mut b, Curve::circle(f, big + r)), ring(&mut b, Curve::circle(f, big - r)));
             let t = Surface::Torus { f, major: big, minor: r };
             b.add_face(Face::new(t, true, [vec![fin(o, true)], vec![fin(i, false)]]));
             b.add_face(Face::new(
@@ -1250,7 +1412,8 @@ mod tests {
     fn a_torus_with_one_small_hole() {
         let f = tilted();
         let t = Surface::Torus { f, major: 5.0, minor: 1.0 };
-        let ball = Surface::Sphere { f: Frame::from_z(f.to_world(vec3(5.9, 0.3, 0.4)), Vec3::Z), r: 0.4 };
+        let ball =
+            Surface::Sphere { f: Frame::from_z(f.to_world(vec3(5.9, 0.3, 0.4)), Vec3::Z), r: 0.4 };
         let region = crate::math::Aabb { min: Vec3::splat(-20.0), max: Vec3::splat(20.0) };
         let crate::intersect::SurfacePair::Meets { curves, .. } =
             crate::intersect::intersect_surfaces(&t, &ball, &region, 1e-7)
@@ -1261,10 +1424,8 @@ mod tests {
         let c = &curves[0];
         let build = |fwd: bool, sense: bool| {
             let mut b = Body::new();
-            let e = b.add_edge(
-                Arc::new(EdgeGeom::new(c.curve.clone(), c.t0, c.t1)),
-                [VertId::NONE; 2],
-            );
+            let e =
+                b.add_edge(Arc::new(EdgeGeom::new(c.curve.clone(), c.t0, c.t1)), [VertId::NONE; 2]);
             b.add_face(Face::new(t.clone(), true, [vec![fin(e, fwd)]]));
             b.add_face(Face::new(ball.clone(), sense, [vec![fin(e, !fwd)]]));
             mass(&b)
@@ -1354,11 +1515,8 @@ mod tests {
             let l = b.add_line(q, p);
             let f = Frame::WORLD.at(vec3(0.0, 0.0, 2.0));
             // Runs from low y to high y along the curve, which lies at small x.
-            let id = b.add_face(Face::new(
-                Surface::Plane(f),
-                false,
-                [vec![fin(e, true), fin(l, true)]],
-            ));
+            let id =
+                b.add_face(Face::new(Surface::Plane(f), false, [vec![fin(e, true), fin(l, true)]]));
             // Moves the reference point out of the plane of the face.
             b.append(&sphere(&Frame::WORLD.at(vec3(0.0, 0.0, -4.0)), 1.0));
             face_mass(&b, id)

@@ -227,10 +227,8 @@ fn covers(b: &Body, f: &Face, x: Point) -> bool {
     };
     let gap = |q: Point| if torus { flat(q).norm() } else { q.dist(x) };
     let fins: Vec<_> = f.fins().collect();
-    let (i, t, _) = samples(b, f)
-        .map(|(i, t, q)| (i, t, gap(q)))
-        .min_by(|p, q| p.2.total_cmp(&q.2))
-        .unwrap();
+    let (i, t, _) =
+        samples(b, f).map(|(i, t, q)| (i, t, gap(q))).min_by(|p, q| p.2.total_cmp(&q.2)).unwrap();
     // Close in on the nearest point between the neighbouring samples.
     let nearest = |i: usize, t: f64| {
         let g = &b.edge(fins[i].edge).geom;
@@ -606,18 +604,23 @@ mod tests {
                 out.add_edge(e.geom.clone(), ends);
             }
             for (_, f) in b.faces() {
-                let loops = f.loops.iter().map(|l| {
-                    l.iter().rev().map(|x| fin(x.edge, !x.fwd)).collect::<Vec<_>>()
-                });
+                let loops = f
+                    .loops
+                    .iter()
+                    .map(|l| l.iter().rev().map(|x| fin(x.edge, !x.fwd)).collect::<Vec<_>>());
                 out.add_face(Face::new(f.surface.clone(), !f.sense, loops));
             }
             out
         };
         let bad = flipped(&good);
         crate::topo::check(&bad, 1e-9).unwrap();
-        assert!(matches!(audit_body(&bad), Err(AuditFailure::Winding { winding, .. }) if winding < -0.9));
+        assert!(
+            matches!(audit_body(&bad), Err(AuditFailure::Winding { winding, .. }) if winding < -0.9)
+        );
         // A void inside a block is fine, a lump inside a block is not.
-        for (inner, ok) in [(flipped(&sphere(&Frame::WORLD, 1.0)), true), (sphere(&Frame::WORLD, 1.0), false)] {
+        for (inner, ok) in
+            [(flipped(&sphere(&Frame::WORLD, 1.0)), true), (sphere(&Frame::WORLD, 1.0), false)]
+        {
             let mut b = block_between(Vec3::splat(-3.0), Vec3::splat(3.0));
             b.append(&inner);
             assert_eq!(audit_body(&b).is_ok(), ok);
@@ -656,6 +659,58 @@ mod tests {
             assert!((winding(&b, mid) - 1.0).abs() < 1e-10);
             let gap = end(0.5 * (turn + TAU)).o;
             assert!(winding(&b, gap).abs() < 1e-10);
+        }
+    }
+
+    /// The common part of two crossed cylinders of radius 5 (along z) and 3
+    /// (along x), whose edges are exact intersection curves.
+    #[test]
+    fn crossed_cylinders_with_section_edges() {
+        let outer = Surface::Cylinder { f: Frame::WORLD, r: 5.0 };
+        let inner = Surface::Cylinder { f: Frame::from_z(Vec3::ZERO, Vec3::X), r: 3.0 };
+        let region = Aabb { min: Vec3::splat(-20.0), max: Vec3::splat(20.0) };
+        let crate::intersect::SurfacePair::Meets { curves, .. } =
+            crate::intersect::intersect_surfaces(&outer, &inner, &region, 1e-7)
+        else {
+            panic!()
+        };
+        assert_eq!(curves.len(), 2);
+        let mut body = Body::new();
+        let mut wall = Vec::new();
+        for c in &curves {
+            let g = EdgeGeom::new(c.curve.clone(), c.t0, c.t1);
+            assert!(matches!(g.curve, Curve::Section(_)));
+            // The cap lies to the left of its boundary.
+            let (p, d) = g.curve.d1(g.t0);
+            let middle = vec3(5.0 * p.x.signum(), 0.0, 0.0);
+            let fwd = outer.normal(p).cross(d).dot(middle - p) > 0.0;
+            let e = body.add_edge(Arc::new(g), [VertId::NONE; 2]);
+            body.add_face(Face::new(outer.clone(), true, [vec![fin(e, fwd)]]));
+            wall.push(vec![fin(e, !fwd)]);
+        }
+        body.add_face(Face::new(inner.clone(), true, wall));
+        crate::topo::check(&body, 1e-9).unwrap();
+        audit_body(&body).unwrap();
+        // The integral of 4 sqrt(25 - y^2) sqrt(9 - y^2), with y = 3 sin a.
+        let n = 64;
+        let want = (0..n)
+            .map(|i| {
+                let (s, c) = sin_cos(PI * i as f64 / n as f64);
+                36.0 * c * c * (25.0 - 9.0 * s * s).sqrt() * PI / n as f64
+            })
+            .sum::<f64>();
+        let m = crate::mass::mass(&body);
+        assert!((m.volume - want).abs() < 1e-12 * want, "{} {want}", m.volume);
+        assert!(m.centroid.norm() < 1e-13);
+        // All three ways of telling inside from outside agree.
+        let mut r = Rng::new(11);
+        let whole = cylinder(&Frame::WORLD.at(vec3(0.0, 0.0, -9.0)), 5.0, 18.0);
+        let f = Frame::from_z(vec3(-9.0, 0.0, 0.0), Vec3::X);
+        audit_boolean(&whole, &cylinder(&f, 3.0, 18.0), &body, |x, y| x && y, 100, 2).unwrap();
+        for _ in 0..500 {
+            let p = random_in(&body.bbox(), &mut r);
+            let want = outer.dist(p) < 0.0 && inner.dist(p) < 0.0;
+            assert_eq!(crate::query::contains(&body, p, 1e-9) == crate::query::Side::In, want);
         }
     }
 
