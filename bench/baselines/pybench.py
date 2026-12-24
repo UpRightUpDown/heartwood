@@ -32,6 +32,7 @@ class Kernel:
     def placement(self, to): return to                   # a frame in the kernel's own form
     def place(self, a, to): raise Unsupported
     def volume(self, a): raise Unsupported
+    def volume_all(self, all): return sum(map(self.volume, all))
     def exact_volume(self, a): return self.volume(a)     # to judge a result, never timed
     def check(self, a): return None                      # what is wrong, or None
     def counts(self, a): return None                     # faces, edges, vertices
@@ -145,7 +146,7 @@ class Case:
         if op in ("fillet", "chamfer", "shell"): return getattr(k, op)(at(s[1]), s[2], s[3])
         if op == "move_all": return [k.place(at(s[1]), to) for to in s[2]]
         if op == "volume": return k.volume(at(s[1]))
-        if op == "volume_all": return sum(map(k.volume, on[slice(*s[1])]))
+        if op == "volume_all": return k.volume_all(on[slice(*s[1])])
         if op == "mesh": return k.mesh(at(s[1]), s[2], s[3])
         if op == "points": return k.inside(at(s[1]), s[2])
         if op == "rays": return k.hits(at(s[1]), s[2])
