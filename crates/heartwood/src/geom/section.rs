@@ -249,3 +249,69 @@ pub fn slide(a: &Surface, b: &Surface, h: Point, dir: Vec3) -> (Point, Vec3, Vec
     }
     (p, na, nb)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::math::{Frame, sin_cos, vec::vec3};
+    use std::f64::consts::TAU;
+
+    /// The curve of Viviani: a sphere, and a cylinder of half its radius that
+    /// touches it from inside at (2, 0, 0). The half above the equator begins
+    /// and ends there.
+    fn viviani(n: usize) -> SectionCurve {
+        let a = Surface::Sphere { f: Frame::WORLD, r: 2.0 };
+        let b = Surface::Cylinder { f: Frame::WORLD.at(vec3(1.0, 0.0, 0.0)), r: 1.0 };
+        let at = |k: usize| {
+            let u = TAU * k as f64 / n as f64;
+            let ((s, c), h) = (sin_cos(u), sin_cos(0.5 * u).0);
+            vec3(1.0 + c, s, 2.0 * h)
+        };
+        let points: Vec<_> = (0..=n).map(at).collect();
+        SectionCurve::new(a, b, &points, false)
+    }
+
+    #[test]
+    fn a_curve_that_ends_where_its_surfaces_touch() {
+        let diagonal = 0.5f64.sqrt();
+        for n in [12, 40, 4000] {
+            let c = viviani(n);
+            let len = c.domain().1;
+            // The directions follow from the derivative of the curve.
+            for (t, want) in
+                [(0.0, vec3(0.0, diagonal, diagonal)), (len, vec3(0.0, diagonal, -diagonal))]
+            {
+                let (p, d) = c.d1(t);
+                assert!(p.dist(vec3(2.0, 0.0, 0.0)) < 1e-12, "{n}: {p:?}");
+                assert!((d.unit() - want).norm() < 1e-9, "{n}: {d:?}");
+            }
+            // Close to the ends, where the surfaces are almost parallel, and in
+            // between.
+            let near = (0..60).map(|k| len * 0.5f64.powi(k));
+            for t in near.clone().chain(near.map(|t| len - t)) {
+                let (p, d) = c.d1(t);
+                let off = c.a.dist(p).abs().max(c.b.dist(p).abs());
+                assert!(off < 1e-9, "{n}: {off:e} off at {t:e}");
+                // On the curve itself, not only close to both surfaces.
+                let half = (0.5 * p.z).clamp(0.0, 1.0);
+                assert!((p.x - 2.0 * (1.0 - half * half)).abs() < 1e-8, "{n}: {p:?} at {t:e}");
+                let h = 1e-5;
+                if t > h && t < len - h {
+                    let slope = (c.eval(t + h) - c.eval(t - h)) / (2.0 * h);
+                    assert!((slope - d).norm() < 1e-4, "{n}: {slope:?} {d:?} at {t:e}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_touching_end_moves_with_the_curve() {
+        let c = viviani(24);
+        let m = Transform::rotate(vec3(1.0, 2.0, 3.0), vec3(0.3, -0.2, 0.4), 0.7);
+        let moved = c.transformed(&m);
+        for k in 0..=50 {
+            let t = c.domain().1 * k as f64 / 50.0;
+            assert!(moved.eval(t).dist(m.point(c.eval(t))) < 1e-11);
+        }
+    }
+}
