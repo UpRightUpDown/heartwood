@@ -12,8 +12,10 @@ use crate::geom::{Curve, Surface};
 use crate::intersect::{SurfacePair, curve_surface, intersect_surfaces};
 use crate::math::poly::Zeros;
 use crate::math::{Aabb, Point, Vec3, angle_diff};
-use crate::topo::{Body, Chart, EdgeGeom, EdgeId, Face, FaceId, Fin, Loc, Loop, LoopChart};
-use smallvec::SmallVec;
+use crate::topo::{
+    Body, Chart, EdgeGeom, EdgeId, Face, FaceId, Fin, Loc, Loop, LoopChart, work_surface,
+};
+use smallvec::{SmallVec, smallvec};
 use std::f64::consts::TAU;
 use std::sync::{Arc, OnceLock};
 
@@ -107,13 +109,11 @@ impl<'a> Look<'a> {
 fn layout(b: &Body, f: &Face, l: &Loop) -> Arc<LoopChart> {
     match l.layout() {
         Some(c) if c.fits(&f.surface) => c.clone(),
-        _ => layout_on(b, &f.surface, f, l),
+        _ => {
+            let fins = l.iter().map(|x| (b.edge(x.edge).geom.clone(), x.fwd));
+            Arc::new(LoopChart::new(&f.surface, f.sense, fins))
+        }
     }
-}
-
-fn layout_on(b: &Body, s: &Surface, f: &Face, l: &Loop) -> Arc<LoopChart> {
-    let fins = l.iter().map(|x| (b.edge(x.edge).geom.clone(), x.fwd));
-    Arc::new(LoopChart::new(s, f.sense, fins))
 }
 
 /// Whether the inside of a loop on a plane is on the face's side.
@@ -185,36 +185,70 @@ fn loops_fit(b: &Body, t: &Touched) -> bool {
     if f.surface.is_plane() && f.loops.len() > MANY {
         return holes_fit(b, f, t);
     }
-    if let Surface::Cone { .. } = f.surface {
-        // Without a loop at its wide end the face would never stop.
-        let wide: i32 = f.loops.iter().map(|l| winding(b, f, l)).sum();
-        if wide * if f.sense { 1 } else { -1 } > 0 {
-            return false;
-        }
-    }
-    b.chart(t.id).regions().is_some_and(|r| r.iter().all(|&g| g == r[0]))
-        && loops_face_each_other(b, f, t)
+    let chart = b.chart(t.id);
+    let new = |i: usize| t.loops.contains(&(i as u32));
+    in_one_region(chart, f.sense, new, |i, out| {
+        out.extend(f.loops[i].iter().map(|x| (&*b.edge(x.edge).geom, x.fwd)));
+    })
 }
 
-/// Whether every loop lies on the side of every other loop where the face is.
-fn loops_face_each_other(b: &Body, f: &Face, t: &Touched) -> bool {
-    if f.loops.len() < 2 || matches!(f.surface, Surface::Torus { .. }) {
+/// Whether loops bound one region of a surface that does not reach out to
+/// infinity. They must not cross each other.
+pub(super) fn one_region(
+    s: &Surface,
+    sense: bool,
+    loops: &[Vec<(Arc<EdgeGeom>, bool)>],
+) -> bool {
+    let s = work_surface(s, loops.iter().flatten().map(|x| &*x.0));
+    let charts = loops.iter().map(|l| Arc::new(LoopChart::new(&s, sense, l.iter().cloned())));
+    let chart = Chart::from_loops(s.clone(), sense, charts.collect());
+    in_one_region(&chart, sense, |_| true, |i, out| {
+        out.extend(loops[i].iter().map(|x| (&*x.0, x.1)));
+    })
+}
+
+type Fins<'a> = SmallVec<[(&'a EdgeGeom, bool); 8]>;
+
+fn in_one_region<'a>(
+    chart: &Chart,
+    sense: bool,
+    new: impl Fn(usize) -> bool,
+    fins: impl Fn(usize, &mut Fins<'a>),
+) -> bool {
+    let s = chart.surface();
+    let n = chart.loops.len();
+    let loops: SmallVec<[Fins; 2]> = (0..n)
+        .map(|i| {
+            let mut l = Fins::new();
+            fins(i, &mut l);
+            l
+        })
+        .collect();
+    let turns: SmallVec<[i32; 8]> = match s {
+        Surface::Cylinder { .. } | Surface::Cone { .. } => {
+            loops.iter().map(|l| winding(s, l)).collect()
+        }
+        _ => smallvec![0; n],
+    };
+    // Without a loop at each end a cylinder would never stop, and neither would
+    // a cone without one at its wide end.
+    let open: i32 = turns.iter().sum::<i32>() * if sense { 1 } else { -1 };
+    if open != 0 && (open > 0 || matches!(s, Surface::Cylinder { .. })) {
+        return false;
+    }
+    if !chart.regions().is_some_and(|r| r.iter().all(|&g| g == r[0])) {
+        return false;
+    }
+    if n < 2 || matches!(s, Surface::Torus { .. }) {
         return true;
     }
-    // All layouts have to be about one axis, also on a sphere.
-    let s = b.chart(t.id).surface().clone();
-    let of = |i: usize| match f.loops[i].layout() {
-        Some(c) if c.fits(&s) => c.clone(),
-        _ => layout_on(b, &s, f, &f.loops[i]),
-    };
-    let some = |i: usize| b.edge(f.loops[i][0].edge).geom.mid();
-    let n = f.loops.len();
-    let new: SmallVec<[bool; 16]> = (0..n).map(|i| t.loops.contains(&(i as u32))).collect();
+    // Every loop has to lie on that side of every other loop where the face is.
+    let some = |i: usize| loops[i][0].0.mid();
     (0..n).all(|i| {
-        let one = of(i);
-        let own = Chart::from_loops(s.clone(), f.sense, vec![one.clone()]);
+        let one = &chart.loops[i];
+        let own = Chart::from_loops(s.clone(), sense, vec![one.clone()]);
         let mut other = None;
-        (0..n).filter(|&j| i != j && (new[i] || new[j])).all(|j| {
+        (0..n).filter(|&j| i != j && (new(i) || new(j))).all(|j| {
             let p = some(j);
             if own.contains(p) || matches!(s, Surface::Sphere { .. }) {
                 return own.contains(p);
@@ -224,9 +258,8 @@ fn loops_face_each_other(b: &Body, f: &Face, t: &Touched) -> bool {
             // point is on neither, it is out there.
             let (rest, far) = other.get_or_insert_with(|| {
                 let (g, low) = own.groups();
-                let around = !s.is_plane() && winding(b, f, &f.loops[i]) != 0;
-                let rest = Chart::from_loops(s.clone(), !f.sense, vec![one.clone()]);
-                (rest, (g[0] == low) != around)
+                let rest = Chart::from_loops(s.clone(), !sense, vec![one.clone()]);
+                (rest, (g[0] == low) != (turns[i] != 0))
             });
             !rest.contains(p) && *far
         })
@@ -234,16 +267,13 @@ fn loops_face_each_other(b: &Body, f: &Face, t: &Touched) -> bool {
 }
 
 /// How often a loop goes round the axis of its surface.
-fn winding(b: &Body, f: &Face, l: &Loop) -> i32 {
+fn winding(s: &Surface, l: &Fins) -> i32 {
     let mut sum = 0.0;
-    for x in l.iter() {
-        let g = &b.edge(x.edge).geom;
+    for (g, fwd) in l {
         const N: usize = 16;
         let at = |k: usize| {
-            let p = g.curve.eval(g.t0 + (g.t1 - g.t0) * k as f64 / N as f64);
-            f.surface.invert(p).x
+            s.invert(g.curve.eval(g.t0 + (g.t1 - g.t0) * k as f64 / N as f64)).x
         };
-        // Stay off the ends, which can be at the tip of a cone.
         let mut a = at(0);
         let mut turn = 0.0;
         for k in 1..=N {
@@ -251,7 +281,7 @@ fn winding(b: &Body, f: &Face, l: &Loop) -> i32 {
             turn += angle_diff(c, a);
             a = c;
         }
-        sum += if x.fwd { turn } else { -turn };
+        sum += if *fwd { turn } else { -turn };
     }
     (sum / TAU).round() as i32
 }

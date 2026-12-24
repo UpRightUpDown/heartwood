@@ -4,9 +4,9 @@ use super::*;
 use crate::audit::audit_body;
 use crate::boolean::{subtract, union};
 use crate::math::vec::{vec2, vec3};
-use crate::math::{Frame, Vec3, sin_cos};
 use crate::primitives::*;
 use crate::topo::check;
+use crate::topo::Loc;
 use std::f64::consts::PI;
 
 #[track_caller]
@@ -62,7 +62,7 @@ fn rod(x: f64, y: f64, z: f64, r: f64, h: f64) -> Body {
 fn face_at(b: &Body, p: Point) -> FaceId {
     b.faces()
         .find(|(id, f)| {
-            f.surface.dist(p).abs() < 1e-6 && b.chart(*id).locate(p, 1e-6) != crate::topo::Loc::Out
+            f.surface.dist(p).abs() < 1e-6 && b.chart(*id).locate(p, 1e-6) != Loc::Out
         })
         .expect("a face at the point")
         .0
@@ -207,4 +207,123 @@ fn faces_get_other_surfaces() {
     // The roof may not cut through the floor.
     let f = Frame::from_z(vec3(5.0, 5.0, 3.0), vec3(1.0, 0.0, 1.0));
     replace_surfaces(&b, &[(top, Surface::Plane(f))]).unwrap_err();
+}
+
+#[test]
+fn drafts_on_boxes_and_cylinders() {
+    let b = boxed([0.0; 3], [20.0, 20.0, 10.0]);
+    let (sn, cs) = sin_cos(0.1);
+    everywhere(&b, |b, k, t| {
+        let k3 = k * k * k;
+        let at = |x, y, z| face_at(b, t.point(vec3(x, y, z)));
+        let sides = [at(0.0, 9.0, 4.0), at(20.0, 9.0, 4.0), at(9.0, 0.0, 4.0), at(9.0, 20.0, 4.0)];
+        let up = t.dir(Vec3::Z);
+        let base = Frame::from_z(t.point(vec3(3.0, 4.0, 0.0)), up);
+        // A frustum of a pyramid.
+        let a = 20.0 - 20.0 * sn / cs;
+        let v = 10.0 / 3.0 * (400.0 + a * a + 20.0 * a) * k3;
+        let c = draft(b, &sides, &base, up, 0.1).unwrap();
+        expect(&c, [6, 12, 8], v);
+        // Back to the box.
+        expect(&draft(&c, &sides, &base, up, 0.0).unwrap(), [6, 12, 8], 4000.0 * k3);
+        // One wall, about the middle: as much is added as goes.
+        let mid = Frame::from_z(t.point(vec3(3.0, 4.0, 5.0)), up);
+        expect(&draft(b, &sides[..1], &mid, up, -0.2).unwrap(), [6, 12, 8], 4000.0 * k3);
+        // The top cannot take a draft.
+        draft(b, &[at(5.0, 5.0, 10.0)], &mid, up, 0.1).unwrap_err();
+    });
+    everywhere(&plate(), |b, k, t| {
+        let at = |x, y, z| face_at(b, t.point(vec3(x, y, z)));
+        let up = t.dir(Vec3::Z);
+        let v0 = crate::mass::volume(b);
+        // The boss gets narrower upwards, the hole wider.
+        let base = Frame::from_z(t.point(vec3(0.0, 0.0, 10.0)), up);
+        let r = 4.0 - 6.0 * sn / cs;
+        let boss = PI / 3.0 * 6.0 * (16.0 + r * r + 4.0 * r) - PI * 16.0 * 6.0;
+        let q = 5.0 - 10.0 * sn / cs;
+        let hole = PI * 250.0 - PI / 3.0 * 10.0 * (25.0 + q * q + 5.0 * q);
+        let list = [at(24.0, 15.0, 13.0), at(5.0, 15.0, 4.0)];
+        let c = draft(b, &list, &base, up, 0.1).unwrap();
+        expect(&c, [9, 16, 8], v0 + (boss + hole) * k * k * k);
+        let c = draft(&c, &list, &base, up, 0.0).unwrap();
+        expect(&c, [9, 16, 8], v0);
+    });
+}
+
+#[test]
+fn features_can_be_deleted() {
+    everywhere(&plate(), |b, k, t| {
+        let at = |x, y, z| face_at(b, t.point(vec3(x, y, z)));
+        let v0 = 12000.0 * k * k * k;
+        let hole = at(5.0, 15.0, 5.0);
+        let (side, top) = (at(24.0, 15.0, 13.0), at(28.0, 15.0, 16.0));
+        let boss = PI * 16.0 * 6.0 * k * k * k;
+        expect(&delete_faces(b, &[hole]).unwrap(), [8, 14, 8], v0 + boss);
+        expect(&delete_faces(b, &[hole, top, side]).unwrap(), [6, 12, 8], v0);
+        // Without its top the boss has no end.
+        delete_faces(b, &[top]).unwrap_err();
+        delete_faces(b, &[side]).unwrap_err();
+    });
+    // A pocket and a slot.
+    let b = boxed([0.0; 3], [40.0, 30.0, 10.0]);
+    let pocket = subtract(&b, &boxed([5.0, 5.0, 6.0], [10.0, 8.0, 10.0])).unwrap();
+    let slot = subtract(&pocket, &boxed([22.0, -1.0, 4.0], [7.0, 40.0, 10.0])).unwrap();
+    everywhere(&slot, |b, k, t| {
+        let at = |x, y, z| face_at(b, t.point(vec3(x, y, z)));
+        let k3 = k * k * k;
+        let pocket = [
+            at(8.0, 7.0, 6.0),
+            at(5.0, 7.0, 8.0),
+            at(15.0, 7.0, 8.0),
+            at(8.0, 5.0, 8.0),
+            at(8.0, 13.0, 8.0),
+        ];
+        let slot = [at(22.0, 7.0, 8.0), at(29.0, 7.0, 8.0), at(25.0, 7.0, 4.0)];
+        let (vp, vs) = (320.0, 7.0 * 6.0 * 30.0);
+        expect(&delete_faces(b, &pocket).unwrap(), [10, 24, 16], (12000.0 - vs) * k3);
+        expect(&delete_faces(b, &slot).unwrap(), [11, 24, 16], (12000.0 - vp) * k3);
+        let both: Vec<_> = pocket.into_iter().chain(slot).collect();
+        expect(&delete_faces(b, &both).unwrap(), [6, 12, 8], 12000.0 * k3);
+    });
+}
+
+/// A 20 x 10 x 8 box with one long top edge cut off, 3 wide and 2 high.
+fn chamfered() -> Body {
+    let p = [(0.0, 0.0), (10.0, 0.0), (10.0, 6.0), (7.0, 8.0), (0.0, 8.0)];
+    prism(&Frame::WORLD, &p.map(|p| vec2(p.0, p.1)), 20.0)
+}
+
+#[test]
+fn chamfers_can_be_deleted() {
+    everywhere(&chamfered(), |b, k, t| {
+        let cut = face_at(b, t.point(vec3(8.5, 7.0, 4.0)));
+        expect(&delete_faces(b, &[cut]).unwrap(), [6, 12, 8], 1600.0 * k * k * k);
+    });
+    // Around a cylinder.
+    let f = Frame::WORLD;
+    let b = union(&cylinder(&f, 5.0, 8.0), &cone(&f.at(vec3(0.0, 0.0, 8.0)), 5.0, 4.0, 1.0));
+    everywhere(&b.unwrap(), |b, k, t| {
+        let cut = face_at(b, t.point(vec3(4.5, 0.0, 8.5)));
+        let k3 = k * k * k;
+        expect(&delete_faces(b, &[cut]).unwrap(), [3, 2, 0], PI * 25.0 * 9.0 * k3);
+        // Without its flat end the cone runs into a point.
+        let top = face_at(b, t.point(vec3(0.0, 0.0, 9.0)));
+        let c = delete_faces(b, &[top]).unwrap();
+        expect(&c, [3, 2, 0], (PI * 25.0 * 8.0 + PI * 25.0 * 5.0 / 3.0) * k3);
+    });
+}
+
+#[test]
+fn faces_that_shrink_away_are_taken_out() {
+    everywhere(&chamfered(), |b, k, t| {
+        // The chamfer is gone when the walls next to it have moved far enough.
+        let cut = face_at(b, t.point(vec3(8.5, 7.0, 4.0)));
+        let c = offset_faces(b, &[(cut, 4.0 * k)]).unwrap();
+        expect(&c, [6, 12, 8], 1600.0 * k * k * k);
+        // The top gets narrower until the chamfer meets the far wall.
+        let top = face_at(b, t.point(vec3(3.0, 8.0, 4.0)));
+        let c = offset_faces(b, &[(top, 5.0 * k)]).unwrap();
+        let v = 60.0 + 0.5 * 10.0 * 10.0 / 1.5;
+        expect(&c, [6, 12, 8], v * 20.0 * k * k * k);
+    });
 }

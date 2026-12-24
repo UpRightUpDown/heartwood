@@ -1,0 +1,920 @@
+//! Changes to the web when something disappears.
+//!
+//! An edge that shrinks to nothing brings its two corners together. A face
+//! that shrinks to a line is taken out, and its two long sides become one
+//! edge. A face that is taken away as a whole leaves a gap. The edges that end
+//! at the gap are drawn together to one corner, in the order they have around
+//! it, and that corner is then split into proper ones.
+
+use super::solve::{CUSP, NEAR, SHORT};
+use super::web::{NONE, Star, UNSEEN, Web};
+use super::{DirectError, Result};
+use crate::TOL;
+use crate::geom::{Curve, Surface};
+use crate::math::{Aabb, Point, Vec3};
+use crate::topo::EdgeGeom;
+use smallvec::SmallVec;
+use std::sync::Arc;
+
+/// What has come loose and has to be put together again.
+#[derive(Clone, Default)]
+pub(super) struct Wound {
+    /// Half edges that left a corner that is gone, and where it was.
+    loose: Vec<(u32, Point)>,
+    /// Faces that lost a part of their boundary.
+    pub faces: Vec<u32>,
+    /// The same, for all that were looked at already.
+    all: Vec<u32>,
+    /// Edges that have to be placed again.
+    pub stale: Vec<u32>,
+}
+
+/// How to close the gap that faces leave.
+#[derive(Clone, Copy, Debug)]
+enum Way {
+    /// Every hole in the skin by itself.
+    Holes,
+    /// Draw the two sides of a band of faces together.
+    Band,
+}
+
+type Sides = SmallVec<[u32; 4]>;
+
+impl Web<'_> {
+    /// Takes out the corner that a half edge leaves.
+    pub fn cut(&mut self, w: &mut Wound, h: u32, lo: f64) {
+        let v = self.start(h);
+        if v == NONE || !self.verts[v as usize].live {
+            return;
+        }
+        self.open_corner(h);
+        let p = self.vertex_at(v, lo).unwrap_or(self.verts[v as usize].from);
+        self.verts[v as usize].live = false;
+        for h in self.star_from(h) {
+            w.loose.push((h, p));
+            self.renew(w, h / 2);
+        }
+    }
+
+    fn cut_ends(&mut self, w: &mut Wound, e: u32, lo: f64) {
+        self.cut(w, 2 * e, lo);
+        self.cut(w, 2 * e + 1, lo);
+    }
+
+    /// An edge that has to be worked out again.
+    pub fn renew(&mut self, w: &mut Wound, e: u32) {
+        let link = &mut self.edges[e as usize];
+        link.dirty = true;
+        link.geom = None;
+        link.fail = None;
+        w.stale.push(e);
+        for h in [2 * e, 2 * e + 1] {
+            let f = self.left(h);
+            w.faces.push(f);
+        }
+    }
+
+    fn unlink(&mut self, h: u32) {
+        let (p, n) = (self.prev(h), self.next(h));
+        if p != h {
+            self.chain(p, n);
+        }
+    }
+
+    /// Takes out an edge that has no length.
+    pub fn contract(&mut self, w: &mut Wound, e: u32, lo: f64) {
+        self.cut_ends(w, e, lo);
+        w.faces.extend([self.left(2 * e), self.left(2 * e + 1)]);
+        self.unlink(2 * e);
+        self.unlink(2 * e + 1);
+        self.edges[e as usize].live = false;
+    }
+
+    /// Takes out an edge that has the same face on both sides.
+    fn drop_scar(&mut self, w: &mut Wound, e: u32, lo: f64) {
+        self.cut_ends(w, e, lo);
+        let (h, t) = (2 * e, 2 * e + 1);
+        w.faces.push(self.left(h));
+        let (p, n) = (self.prev(h), self.next(h));
+        let (q, m) = (self.prev(t), self.next(t));
+        let alone = (n == h, m == t);
+        if alone.0 || alone.1 {
+            self.unlink(h);
+            self.unlink(t);
+        } else if n == t {
+            if m != h {
+                self.chain(p, m);
+            }
+        } else if m == h {
+            self.chain(q, n);
+        } else {
+            self.chain(p, m);
+            self.chain(q, n);
+        }
+        self.edges[e as usize].live = false;
+    }
+
+    /// Takes out the face between two half edges and makes one edge of them.
+    fn zip(&mut self, w: &mut Wound, h: u32, k: u32, lo: f64, s: f64) -> Result<()> {
+        let f = self.left(h);
+        self.cut_ends(w, h / 2, lo);
+        self.cut_ends(w, k / 2, lo);
+        if let Some(g) = self.edges[(h / 2) as usize].seen.clone() {
+            self.edges[(h / 2) as usize].base = g;
+        }
+        // The half edge on the far side of `k` runs the way of `h`.
+        let t = k ^ 1;
+        if t == h {
+            // Both sides of one edge: nothing is left of it.
+            self.edges[(h / 2) as usize].live = false;
+            self.faces[f as usize].live = false;
+            return Ok(());
+        }
+        let g = self.half[t as usize];
+        self.half[h as usize] = g;
+        if g.next == t {
+            self.chain(h, h);
+        } else {
+            self.chain(g.prev, h);
+            self.chain(h, g.next);
+        }
+        self.edges[(k / 2) as usize].live = false;
+        self.faces[f as usize].live = false;
+        let e = h / 2;
+        let link = &mut self.edges[e as usize];
+        link.fresh = true;
+        link.born = s;
+        self.renew(w, e);
+        self.resign(e, s);
+        if self.edges[e as usize].sign == 0 && self.same_place(self.left(h), self.left(h ^ 1), e, s)
+        {
+            self.merge_faces(self.left(h), self.left(h ^ 1));
+        }
+        Ok(())
+    }
+
+    /// Works out the sign of an edge from its direction and the faces next to
+    /// it at `s`.
+    pub fn resign(&mut self, e: u32, s: f64) {
+        let sides = [2 * e, 2 * e + 1].map(|h| self.surf(self.left(h), s).is_some());
+        if sides != [true, true] {
+            return;
+        }
+        let base = self.edges[e as usize].base.clone();
+        self.edges[e as usize].sign = self.sign_of(e, &base, |w, f, p| {
+            let surf = w.surf(f, s).unwrap();
+            w.normal(f, &surf, p)
+        });
+    }
+
+    /// Whether two faces are on the same side of the same surface at `s`, near
+    /// an edge.
+    pub fn same_place(&self, f: u32, g: u32, e: u32, s: f64) -> bool {
+        self.stacked(f, g, &self.edges[e as usize].base.bbox, s, TOL) == Some(true)
+    }
+
+    /// Whether two faces lie on one surface, and if they do, whether they have
+    /// the same outside.
+    pub fn stacked(&self, f: u32, g: u32, region: &Aabb, s: f64, tol: f64) -> Option<bool> {
+        if self.root(f) == self.root(g) {
+            return Some(true);
+        }
+        let same = self.surf(f, s)?.coincides(&*self.surf(g, s)?, region, tol)?;
+        Some(same == (self.faces[f as usize].sense == self.faces[g as usize].sense))
+    }
+
+    /// The live half edges of some faces.
+    pub fn sides(&self, faces: &[u32]) -> Vec<(u32, Sides)> {
+        let mut of = vec![NONE; self.faces.len()];
+        let mut out: Vec<(u32, Sides)> = Vec::new();
+        for &f in faces {
+            let f = self.root(f);
+            if self.faces[f as usize].live && of[f as usize] == NONE {
+                of[f as usize] = out.len() as u32;
+                out.push((f, Sides::new()));
+            }
+        }
+        for h in 0..self.half.len() as u32 {
+            if self.is_live(h)
+                && let Some(x) = out.get_mut(of[self.left(h) as usize] as usize)
+            {
+                x.1.push(h);
+            }
+        }
+        out
+    }
+
+    /// Whether some loops of a face are not in the web.
+    pub fn has_more(&self, f: u32) -> bool {
+        let p = &self.faces[f as usize];
+        std::iter::once(&f).chain(&p.also).any(|&f| {
+            let p = &self.faces[f as usize];
+            p.loaded.len() < p.old.loops.len()
+        })
+    }
+
+    /// Takes out faces without width and edges between parts of one face.
+    /// Faces in `forced` are closed up whatever their width is.
+    fn close_faces(&mut self, w: &mut Wound, lo: f64, s: f64, forced: &[u32]) -> Result<()> {
+        loop {
+            let mut again = false;
+            let faces = std::mem::take(&mut w.faces);
+            w.all.extend(&faces);
+            for (f, hs) in self.sides(&faces) {
+                // An earlier turn of this loop may have changed the face.
+                if !self.faces[f as usize].live || !hs.iter().all(|&h| self.is_live(h)) {
+                    continue;
+                }
+                let has_to = forced.contains(&f);
+                let more = self.has_more(f);
+                match hs[..] {
+                    [] if !more && !self.faces[f as usize].whole => {
+                        self.faces[f as usize].live = false;
+                    }
+                    [h] if has_to && !more => {
+                        self.contract(w, h / 2, lo);
+                        again = true;
+                    }
+                    [h, k] if !more && h != k ^ 1 && (has_to || self.thin(h / 2, k / 2, s)) => {
+                        self.zip(w, h, k, lo, s)?;
+                        again = true;
+                    }
+                    _ => {
+                        for h in hs {
+                            if h & 1 == 0
+                                && self.is_live(h)
+                                && self.is_live(h ^ 1)
+                                && self.left(h) == self.left(h ^ 1)
+                            {
+                                self.drop_scar(w, h / 2, lo);
+                                again = true;
+                            }
+                        }
+                    }
+                }
+            }
+            if !again {
+                return Ok(());
+            }
+        }
+    }
+
+    /// Whether a face between two edges has no width. The corners may have been
+    /// taken apart already, so this looks at the edges as they were.
+    fn thin(&self, a: u32, b: u32, s: f64) -> bool {
+        let look = |e: u32| match &self.edges[e as usize].seen {
+            Some(g) => Some(g.clone()),
+            None => self.geom_at(e, s),
+        };
+        matches!((look(a), look(b)), (Some(g), Some(h)) if close_by(&g, &h))
+    }
+
+    /// Gives every group of loose half edges a corner of its own.
+    fn regroup(&mut self, w: &mut Wound) -> Vec<u32> {
+        let mut loose = std::mem::take(&mut w.loose);
+        loose.retain(|x| self.is_live(x.0));
+        loose.sort_by_key(|x| x.0);
+        let place = |h: u32| {
+            loose.binary_search_by_key(&h, |x| x.0).ok().map(|i| loose[i].1)
+        };
+        let mut done = vec![false; self.half.len()];
+        let mut out = Vec::new();
+        for &(h, _) in &loose {
+            if done[h as usize] {
+                continue;
+            }
+            let star = self.star_from(h);
+            let at: SmallVec<[Point; 8]> = star.iter().filter_map(|&k| place(k)).collect();
+            let p = at.iter().fold(Vec3::ZERO, |a, &p| a + p) / at.len() as f64;
+            let v = self.add_vert(p, h);
+            for &k in &star {
+                done[k as usize] = true;
+                self.set_end(k ^ 1, v);
+                self.renew(w, k / 2);
+            }
+            out.push(v);
+        }
+        out
+    }
+
+    /// Puts a wound together again, so that everything around it can be placed
+    /// at `s`. Positions before the change are taken at `lo`.
+    pub fn tidy(&mut self, w: &mut Wound, lo: f64, s: f64, forced: &[u32]) -> Result<()> {
+        for _ in 0..32 {
+            self.close_faces(w, lo, s, forced)?;
+            if w.loose.is_empty() {
+                return Ok(());
+            }
+            let verts = self.regroup(w);
+            self.part_sheets(w, lo, s)?;
+            for v in verts {
+                if self.verts[v as usize].live {
+                    self.seal(w, v, s)?;
+                }
+            }
+        }
+        Err(self.unhealed(w.all[0]))
+    }
+
+    fn unhealed(&self, f: u32) -> DirectError {
+        DirectError::Unhealed(self.faces[f as usize].id)
+    }
+
+    /// Two faces back to back have nothing left between them. Takes away one of
+    /// them or both, whichever the faces around them can close.
+    fn part_sheets(&mut self, w: &mut Wound, lo: f64, s: f64) -> Result<()> {
+        let mut i = 0;
+        while i < w.stale.len() {
+            let e = w.stale[i];
+            i += 1;
+            let link = &self.edges[e as usize];
+            if !link.live || link.sign != CUSP {
+                continue;
+            }
+            let (f, g) = (self.left(2 * e), self.left(2 * e + 1));
+            if self.stacked(f, g, &link.base.bbox, lo, NEAR) != Some(false) {
+                continue;
+            }
+            let id = self.faces[f as usize].id;
+            let mut one = None;
+            for set in [&[f][..], &[g]] {
+                if let Ok(c) = self.healed(set, lo, s) {
+                    if one.is_some() {
+                        return Err(DirectError::Ambiguous(id));
+                    }
+                    one = Some(c);
+                }
+            }
+            let (web, more) = match one {
+                Some(c) => c,
+                None => self.healed(&[f, g], lo, s)?,
+            };
+            *self = web;
+            w.stale.extend(more.stale);
+            w.faces.extend(more.faces);
+            w.all.extend(more.all);
+        }
+        Ok(())
+    }
+
+    /// The web without some faces, when the ones around them close the gap.
+    pub fn healed(&self, set: &[u32], lo: f64, s: f64) -> Result<(Self, Wound)> {
+        let mut why = self.unhealed(set[0]);
+        for way in [Way::Holes, Way::Band] {
+            let mut c = self.clone();
+            let mut w = Wound::default();
+            let done = c
+                .dissolve(set, &mut w, lo, way)
+                .and_then(|forced| c.tidy(&mut w, lo, s, &forced))
+                .and_then(|_| c.settle_at(&mut w, s))
+                .and_then(|_| c.bounded(&w, s));
+            match done {
+                Ok(()) => return Ok((c, w)),
+                Err(e @ DirectError::Ambiguous(_)) => why = e,
+                Err(_) => {}
+            }
+        }
+        Err(why)
+    }
+
+    /// Groups faces that share an edge or a corner.
+    pub fn islands(&self, set: &[u32]) -> Vec<Vec<u32>> {
+        let mut at: super::web::IdMap = Default::default();
+        let mut up: Vec<usize> = (0..set.len()).collect();
+        fn find(up: &mut [usize], mut i: usize) -> usize {
+            while up[i] != i {
+                up[i] = up[up[i]];
+                i = up[i];
+            }
+            i
+        }
+        for (f, hs) in self.sides(set) {
+            let i = set.iter().position(|&g| g == f).unwrap();
+            for h in hs {
+                // Edges and corners are told apart by the lowest bit.
+                let keys = [Some(h / 2 * 2 + 1), Some(self.end(h)).filter(|&v| v != NONE).map(|v| 2 * v)];
+                for key in keys.into_iter().flatten() {
+                    let j = *at.entry(key).or_insert(i as u32) as usize;
+                    let (a, b) = (find(&mut up, i), find(&mut up, j));
+                    up[a.max(b)] = a.min(b);
+                }
+            }
+        }
+        let mut out: Vec<Vec<u32>> = vec![Vec::new(); set.len()];
+        for (i, &f) in set.iter().enumerate() {
+            out[find(&mut up, i)].push(f);
+        }
+        out.retain(|x| !x.is_empty());
+        out
+    }
+
+    /// Takes away faces. Returns those that still have to be closed up.
+    fn dissolve(&mut self, set: &[u32], w: &mut Wound, lo: f64, way: Way) -> Result<Vec<u32>> {
+        for &f in set {
+            self.open_face(f);
+        }
+        let sides = self.sides(set);
+        let gone = |x: &Self, h: u32| set.contains(&x.left(h));
+        if let Way::Band = way {
+            // Edges between the faces of the band go, across it or along it.
+            for (_, hs) in &sides {
+                for &h in hs {
+                    if self.is_live(h) && gone(self, h ^ 1) {
+                        if self.next(h) == h && self.next(h ^ 1) == h ^ 1 {
+                            self.merge_faces(self.left(h), self.left(h ^ 1));
+                            self.edges[(h / 2) as usize].live = false;
+                        } else {
+                            self.contract(w, h / 2, lo);
+                        }
+                    }
+                }
+            }
+            let mut left: Vec<u32> = set.iter().map(|&f| self.root(f)).collect();
+            left.sort_unstable();
+            left.dedup();
+            w.faces.extend(&left);
+            return Ok(left);
+        }
+        // Walk around every hole with the gap on the left. The edges that end
+        // there are met in the order they have around it.
+        let mut seen = vec![false; self.half.len()];
+        let mut stars: Vec<Star> = Vec::new();
+        for (_, hs) in &sides {
+            for &first in hs {
+                if gone(self, first ^ 1) || seen[first as usize] {
+                    continue;
+                }
+                let mut star = Star::new();
+                let mut d = first;
+                loop {
+                    seen[d as usize] = true;
+                    if self.end(d) == NONE {
+                        break;
+                    }
+                    let mut h = self.prev(d ^ 1) ^ 1;
+                    while !gone(self, h) {
+                        star.push(h);
+                        h = self.prev(h) ^ 1;
+                    }
+                    d = h;
+                    if d == first {
+                        break;
+                    }
+                }
+                stars.push(star);
+            }
+        }
+        for (f, hs) in &sides {
+            for &h in hs {
+                self.cut_ends(w, h / 2, lo);
+                w.faces.push(self.left(h ^ 1));
+            }
+            self.faces[*f as usize].live = false;
+        }
+        for (_, hs) in &sides {
+            for &h in hs {
+                let g = self.left(h ^ 1);
+                self.edges[(h / 2) as usize].live = false;
+                // A ball or a ring closes by itself.
+                if !set.contains(&g) && Self::closes(&self.faces[g as usize].old.surface) {
+                    self.faces[g as usize].whole = true;
+                }
+            }
+        }
+        for star in stars {
+            self.wire(&star);
+        }
+        // A neighbour that was held by the lost faces alone is not healed.
+        for (g, hs) in self.sides(&w.faces) {
+            if hs.is_empty() && !self.has_more(g) && !self.faces[g as usize].whole {
+                return Err(self.unhealed(g));
+            }
+        }
+        Ok(Vec::new())
+    }
+
+    /// Makes one corner of loose half edges that leave it in this order.
+    fn wire(&mut self, star: &[u32]) {
+        for (i, &h) in star.iter().enumerate() {
+            self.chain(star[(i + 1) % star.len()] ^ 1, h);
+        }
+    }
+
+    /// Makes a corner from the edges that meet at `v`: joins them when there
+    /// are two, and splits the corner when its faces have no common point.
+    fn seal(&mut self, w: &mut Wound, v: u32, s: f64) -> Result<()> {
+        let star = self.star(v);
+        let from = self.verts[v as usize].from;
+        let lost = DirectError::Unhealed(self.faces[self.left(star[0]) as usize].id);
+        if let [h, k] = star[..] {
+            let at_tip = star.iter().any(|&h| {
+                let surf = self.surf(self.left(h), s);
+                surf.and_then(|x| x.apex()).is_some_and(|x| x.dist(from) < NEAR)
+            });
+            if !at_tip {
+                self.join(w, h, k, s);
+                return Ok(());
+            }
+        }
+        if star.len() == 1 {
+            return Err(lost);
+        }
+        if let Some(p) = self.vertex_at(v, s) {
+            self.verts[v as usize].from = p;
+            self.verts[v as usize].turn = self.turn_near(v, p, s);
+            return Ok(());
+        }
+        self.knit(w, v, &star, s)
+    }
+
+    fn turn_near(&self, v: u32, p: Point, s: f64) -> i8 {
+        self.turn_at(v, |w, f| {
+            w.surf(f, s).map_or(Vec3::ZERO, |surf| w.normal(f, &surf, p))
+        })
+    }
+
+    /// Makes one edge of two that leave a corner where nothing else ends.
+    fn join(&mut self, w: &mut Wound, h: u32, k: u32, s: f64) {
+        let v = self.start(h);
+        self.verts[v as usize].live = false;
+        let e = (h / 2) as usize;
+        if h == k ^ 1 {
+            self.edges[e].v = [NONE; 2];
+            self.edges[e].fresh = true;
+            self.edges[e].born = s;
+            self.renew(w, h / 2);
+            return;
+        }
+        let far = self.end(k);
+        let (p, n) = (self.prev(k ^ 1), self.next(k));
+        if p == h {
+            self.chain(h, h);
+        } else {
+            self.chain(p, h);
+        }
+        if n == h ^ 1 {
+            self.chain(h ^ 1, h ^ 1);
+        } else {
+            self.chain(h ^ 1, n);
+        }
+        self.set_end(h ^ 1, far);
+        self.verts[far as usize].leave = h;
+        self.edges[(k / 2) as usize].live = false;
+        self.edges[e].fresh = true;
+        self.edges[e].born = s;
+        self.edges[e].seen = None;
+        self.renew(w, h / 2);
+    }
+
+    /// Whether the faces of a wound have a boundary that goes around them. Only
+    /// for faces that can be judged here, the others are checked at the end.
+    fn bounded(&self, w: &Wound, s: f64) -> Result<()> {
+        let sides = self.sides(&w.all);
+        for (f, hs) in sides {
+            if self.has_more(f) || hs.is_empty() {
+                continue;
+            }
+            let Some(surf) = self.surf(f, s) else { return Err(self.unhealed(f)) };
+            let mut seen: SmallVec<[u32; 16]> = SmallVec::new();
+            let mut loops = Vec::new();
+            for &h in &hs {
+                let mut chain = Vec::new();
+                let mut k = h;
+                while !seen.contains(&k) {
+                    seen.push(k);
+                    chain.push(self.geom_at(k / 2, s).map(|g| (g, k & 1 == 1)));
+                    k = self.next(k);
+                }
+                if !chain.is_empty() {
+                    loops.push(chain.into_iter().collect::<Option<Vec<_>>>());
+                }
+            }
+            let Some(loops) = loops.into_iter().collect::<Option<Vec<_>>>() else { continue };
+            if !super::verify::one_region(&surf, self.faces[f as usize].sense, &loops) {
+                return Err(self.unhealed(f));
+            }
+        }
+        Ok(())
+    }
+
+    /// Places the edges of a wound at `s`. Corners that are still open are left
+    /// for later.
+    pub fn settle_at(&mut self, w: &mut Wound, s: f64) -> Result<()> {
+        w.stale.sort_unstable();
+        w.stale.dedup();
+        for &e in &w.stale {
+            let link = &self.edges[e as usize];
+            let open = |v: u32| {
+                v != NONE && {
+                    let k = &self.verts[v as usize];
+                    k.moved && k.turn == UNSEEN
+                }
+            };
+            if !link.live || link.v.into_iter().any(open) {
+                continue;
+            }
+            match self.whole_edge_at(e, s) {
+                Ok(g) => {
+                    let link = &mut self.edges[e as usize];
+                    if link.fresh {
+                        link.base = Arc::new(g);
+                        link.born = s;
+                    }
+                }
+                Err(flaw) => return Err(self.refusal(e, flaw)),
+            }
+        }
+        Ok(())
+    }
+
+    /// Splits a corner whose faces do not meet in one point at `s`.
+    fn knit(&mut self, w: &mut Wound, v: u32, star: &Star, s: f64) -> Result<()> {
+        let n = star.len();
+        let from = self.verts[v as usize].from;
+        let faces: SmallVec<[u32; 8]> = star.iter().map(|&h| self.left(h)).collect();
+        let lost = DirectError::Unhealed(self.faces[faces[0] as usize].id);
+        if n > 24 {
+            return Err(lost);
+        }
+        let region = Aabb::from_points([from]).grow(1.0);
+        // Parts of one surface on two sides of the corner become one face.
+        for i in 0..n {
+            for j in i + 1..n {
+                let (f, g) = (faces[i], faces[j]);
+                if self.stacked(f, g, &region, s, TOL) != Some(true) {
+                    continue;
+                }
+                let next_to = j == i + 1 || (i == 0 && j == n - 1);
+                if next_to && f == g {
+                    continue;
+                }
+                self.merge_faces(f, g);
+                w.faces.push(f);
+                self.verts[v as usize].live = false;
+                w.loose.extend(star.iter().map(|&h| (h, from)));
+                if !next_to {
+                    for part in [i + 1..j + 1, j + 1..n + i + 1] {
+                        let half: Star = part.map(|m| star[m % n]).collect();
+                        self.wire(&half);
+                    }
+                }
+                return Ok(());
+            }
+        }
+        let surfs: Option<Vec<Surface>> =
+            faces.iter().map(|&f| self.surf(f, s).map(|s| s.into_owned())).collect();
+        let surfs = surfs.ok_or(lost)?;
+        let mut knot = Knitting { web: self, star, faces: &faces, surfs: &surfs, from, s };
+        let mut found = knot.split(0, n - 1);
+        // Splits that differ only in edges without length are the same.
+        let mut keys: Vec<Vec<(u8, u8)>> = Vec::new();
+        found.retain(|x| {
+            let mut key: Vec<_> =
+                x.cuts.iter().filter(|c| c.from.dist(c.to) > SHORT).map(|c| c.pair).collect();
+            key.sort_unstable();
+            let new = !keys.contains(&key);
+            if new {
+                keys.push(key);
+            }
+            new
+        });
+        let mut good: Option<(Self, Wound)> = None;
+        for split in &found {
+            let mut c = self.clone();
+            let mut cw = w.clone();
+            let old = cw.stale.len();
+            c.stitch(&mut cw, v, star, &faces, split, s);
+            let mut own = Wound { stale: cw.stale[old..].to_vec(), ..Default::default() };
+            if found.len() > 1 && c.settle_at(&mut own, s).is_err() {
+                continue;
+            }
+            if good.is_some() {
+                return Err(DirectError::Ambiguous(self.faces[faces[0] as usize].id));
+            }
+            good = Some((c, cw));
+        }
+        let (c, cw) = good.ok_or(lost)?;
+        *self = c;
+        *w = cw;
+        Ok(())
+    }
+
+    /// Carries out a split of a corner.
+    fn stitch(
+        &mut self,
+        w: &mut Wound,
+        v: u32,
+        star: &Star,
+        faces: &[u32],
+        split: &Split,
+        s: f64,
+    ) {
+        let n = faces.len() as u8;
+        self.verts[v as usize].live = false;
+        let first = self.edges.len() as u32;
+        for c in &split.cuts {
+            let d = c.to - c.from;
+            let g = match d.try_unit() {
+                Some(u) => EdgeGeom::new(Curve::Line { o: c.from, d: u }, 0.0, d.norm()),
+                None => EdgeGeom::new(Curve::Line { o: c.from, d: Vec3::X }, 0.0, 0.0),
+            };
+            let e = self.add_edge(Arc::new(g), c.sign, s);
+            self.half[(2 * e + 1) as usize].face = faces[c.pair.1 as usize];
+            self.half[(2 * e) as usize].face = faces[c.pair.0 as usize];
+        }
+        // The half edge with face `a` on its right and `b` on its left.
+        let side = |a: u8, b: u8| {
+            if b == a + 1 || (a == n - 1 && b == 0) {
+                return star[b as usize];
+            }
+            let i = split.cuts.iter().position(|c| c.pair == (a.min(b), a.max(b))).unwrap();
+            2 * (first + i as u32) + (a < b) as u32
+        };
+        for (t, p) in &split.tris {
+            let [i, k, j] = *t;
+            let g = [side(j, i), side(i, k), side(k, j)];
+            let v = self.add_vert(*p, g[0]);
+            self.wire(&g);
+            for h in g {
+                self.set_end(h ^ 1, v);
+                self.renew(w, h / 2);
+            }
+        }
+        for v in self.verts.len() - split.tris.len()..self.verts.len() {
+            let p = self.verts[v].from;
+            self.verts[v].turn = self.turn_near(v as u32, p, s);
+        }
+        for (i, c) in split.cuts.iter().enumerate() {
+            if c.from.dist(c.to) <= SHORT {
+                self.contract(w, first + i as u32, s);
+            }
+        }
+    }
+}
+
+/// Whether two edges cover the same line.
+pub(super) fn close_by(g: &EdgeGeom, h: &EdgeGeom) -> bool {
+    [0.2, 0.4831, 0.9].iter().all(|w| {
+        g.nearest(h.curve.eval(h.t0 + w * (h.t1 - h.t0))).1 < NEAR
+            && h.nearest(g.curve.eval(g.t0 + w * (g.t1 - g.t0))).1 < NEAR
+    })
+}
+
+/// A new edge between two faces that were across from each other.
+#[derive(Clone, Debug)]
+struct Cut {
+    /// Places of the faces around the corner, smaller one first.
+    pair: (u8, u8),
+    sign: i8,
+    from: Point,
+    to: Point,
+}
+
+/// A way to split a corner into corners of three faces each.
+#[derive(Clone, Debug, Default)]
+struct Split {
+    /// The three faces of each corner in counter-clockwise order.
+    tris: Vec<([u8; 3], Point)>,
+    cuts: Vec<Cut>,
+    /// Signs of the first corner's sides.
+    signs: [i8; 2],
+}
+
+struct Knitting<'a, 'w> {
+    web: &'a Web<'w>,
+    star: &'a Star,
+    faces: &'a [u32],
+    surfs: &'a [Surface],
+    from: Point,
+    s: f64,
+}
+
+impl Knitting<'_, '_> {
+    fn normal(&self, i: usize, p: Point) -> Vec3 {
+        self.web.normal(self.faces[i], &self.surfs[i], p)
+    }
+
+    /// All ways to split the part of the corner from face `i` to face `j`,
+    /// starting with the corner at the line between these two.
+    fn split(&mut self, i: usize, j: usize) -> Vec<Split> {
+        let mut out = Vec::new();
+        for k in i + 1..j {
+            let Some(p) = self.meet([i, k, j]) else { continue };
+            let left = self.beyond(i, k, p);
+            if left.is_empty() {
+                continue;
+            }
+            let right = self.beyond(k, j, p);
+            for (a, x) in &left {
+                for (b, y) in &right {
+                    if out.len() > 200 {
+                        return out;
+                    }
+                    let whole = i == 0 && j == self.faces.len() - 1;
+                    if whole {
+                        let last = self.star[0];
+                        let sign = self.web.edges[(last / 2) as usize].sign;
+                        if !self.reaches(last, p, 0, j) || !self.fits([i, k, j], p, [*a, *b, sign])
+                        {
+                            continue;
+                        }
+                    }
+                    let mut s = Split { signs: [*a, *b], ..Default::default() };
+                    s.tris.push(([i as u8, k as u8, j as u8], p));
+                    for z in [x, y].into_iter().flatten() {
+                        s.tris.extend(z.tris.iter().copied());
+                        s.cuts.extend(z.cuts.iter().cloned());
+                    }
+                    out.push(s);
+                }
+            }
+        }
+        out
+    }
+
+    /// What can lie beyond the side between faces `a` and `b` of a corner at
+    /// `p`, with the sign of the edge between them.
+    fn beyond(&mut self, a: usize, b: usize, p: Point) -> Vec<(i8, Option<Split>)> {
+        if b == a + 1 {
+            let h = self.star[b];
+            let sign = self.web.edges[(h / 2) as usize].sign;
+            return if self.reaches(h, p, b, a) { vec![(sign, None)] } else { Vec::new() };
+        }
+        let mut out = Vec::new();
+        for mut z in self.split(a, b) {
+            let ([_, k, _], q) = z.tris[0];
+            let d = q - p;
+            let way = self.normal(b, p).cross(self.normal(a, p));
+            let x = d.dot(way);
+            let mut sign = 0;
+            if d.norm() > SHORT {
+                if x.abs() < 1e-3 * d.norm() * way.norm() || way.norm() < 1e-9 {
+                    continue;
+                }
+                sign = if x > 0.0 { 1 } else { -1 };
+            }
+            if !self.fits([a, k as usize, b], q, [z.signs[0], z.signs[1], sign]) {
+                continue;
+            }
+            z.cuts.push(Cut { pair: (a as u8, b as u8), sign, from: p, to: q });
+            out.push((sign, Some(z)));
+        }
+        out
+    }
+
+    /// Whether the signs of the three edges of a corner go with its normals.
+    fn fits(&self, f: [usize; 3], p: Point, signs: [i8; 3]) -> bool {
+        let t = super::solve::turn(f.map(|i| self.normal(i, p)));
+        let want = signs[0] * signs[1] * signs[2];
+        t == 0 || want == 0 || signs.contains(&CUSP) || t == want
+    }
+
+    /// Whether a loose edge can start at `p`. Its face on the left is `l`, on
+    /// the right `r`.
+    fn reaches(&self, h: u32, p: Point, l: usize, r: usize) -> bool {
+        let link = &self.web.edges[(h / 2) as usize];
+        let v = self.web.end(h);
+        let far = &self.web.verts[v as usize];
+        if self.star.contains(&(h ^ 1))
+            || !far.live
+            || (far.moved && far.turn == UNSEEN)
+            || !(self.surfs[l].is_plane() && self.surfs[r].is_plane())
+        {
+            return true;
+        }
+        let Some(q) = self.web.vertex_at(v, self.s) else { return true };
+        let way = self.normal(l, p).cross(self.normal(r, p)) * link.sign as f64;
+        let way = if link.sign == 0 { self.web.leaving(h) } else { way };
+        (q - p).dot(way) > 0.0
+    }
+
+    /// The common point of three faces that is closest to the corner.
+    fn meet(&self, f: [usize; 3]) -> Option<Point> {
+        let s = f.map(|i| &self.surfs[i]);
+        if let [Surface::Plane(a), Surface::Plane(b), Surface::Plane(c)] = s {
+            return super::solve::three_planes([a, b, c], self.from);
+        }
+        // Sides of the corner along which two surfaces touch.
+        let n = self.faces.len();
+        let mut touch = [None; 3];
+        for (m, t) in touch.iter_mut().enumerate() {
+            let (a, b) = (f[(m + 2) % 3], f[m]);
+            if (a + 1) % n == b {
+                let h = self.star[b];
+                if self.web.edges[(h / 2) as usize].sign == 0 {
+                    *t = Some(self.web.leaving(h));
+                }
+            }
+        }
+        let mut starts: SmallVec<[Point; 8]> = SmallVec::new();
+        starts.push(self.from);
+        for &h in self.star {
+            let g = &self.web.edges[(h / 2) as usize].base;
+            starts.push(if h & 1 == 1 { g.start() } else { g.end() });
+        }
+        starts
+            .into_iter()
+            .filter_map(|p| super::solve::common_point(&s, &touch, p))
+            .min_by(|a, b| a.dist2(self.from).total_cmp(&b.dist2(self.from)))
+    }
+}

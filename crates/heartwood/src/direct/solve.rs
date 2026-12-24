@@ -6,7 +6,7 @@
 //! pair gives one distance condition and one condition on the normals instead:
 //! they have to be equal, which holds along the line of contact only.
 
-use super::web::{NONE, Web, reversed};
+use super::web::{NONE, UNSEEN, Web, reversed};
 use crate::TOL;
 use crate::geom::{Curve, Surface};
 use crate::intersect::{SurfacePair, intersect_surfaces};
@@ -20,10 +20,12 @@ use std::sync::Arc;
 pub(super) const FIT: f64 = 0.1 * TOL;
 /// Edges shorter than this count as nothing.
 pub(super) const SHORT: f64 = 10.0 * TOL;
+/// Things this close to each other just before an event come together in it.
+pub(super) const NEAR: f64 = 1000.0 * TOL;
 /// Faces that meet at a smaller sine than this pass smoothly into each other.
 const SMOOTH: f64 = 1e-4;
 /// Mark of an edge along which a face folds back onto its neighbour.
-const CUSP: i8 = 2;
+pub(super) const CUSP: i8 = 2;
 
 /// Why an edge cannot be where it should.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -132,43 +134,99 @@ pub(super) fn three_planes(f: [&Frame; 3], o: Point) -> Option<Point> {
     Some(o + (bc * h[0] + ca * h[1] + ab * h[2]) / det)
 }
 
+/// The common point of surfaces that is reached from `p`. `touch[i]` is set
+/// when surface `i` touches the one before it along a curve in this direction.
+pub(super) fn common_point(
+    around: &[&Surface],
+    touch: &[Option<Vec3>],
+    p: Point,
+) -> Option<Point> {
+    common_point_within(around, touch, p, FIT)
+}
+
+fn common_point_within(
+    around: &[&Surface],
+    touch: &[Option<Vec3>],
+    mut p: Point,
+    room: f64,
+) -> Option<Point> {
+    let n = around.len();
+    for _ in 0..60 {
+        let mut rows: SmallVec<[Row; 8]> = SmallVec::new();
+        for i in 0..n {
+            // Of surfaces that touch only one says where the point is.
+            if touch[i].is_none() || i == 0 {
+                let (d, m) = around[i].near(p);
+                rows.push(Row { n: m, c: -d });
+            }
+            if let Some(along) = touch[i] {
+                rows.extend(touch_row(around[(i + n - 1) % n], around[i], p, along));
+            }
+        }
+        let x = step(&mut rows);
+        p += x;
+        if !p.is_finite() {
+            return None;
+        }
+        if x.norm() < 1e-14 * (1.0 + p.norm()) {
+            break;
+        }
+    }
+    let ok = around.iter().all(|s| s.dist(p).abs() <= room && ahead(s, p));
+    ok.then_some(p)
+}
+
 type Around<'w> = SmallVec<[Cow<'w, Surface>; 4]>;
 
 impl Web<'_> {
-    /// Works out how the faces of every changed edge and corner meet.
+    /// Works out how the faces of every changed edge and corner meet in the old
+    /// body.
     pub fn survey(&mut self) {
         for e in 0..self.edges.len() as u32 {
             let link = &self.edges[e as usize];
-            if link.dirty {
-                let (l, r) = (self.left(2 * e + 1), self.left(2 * e));
-                let (l, r) = (self.faces[l as usize].old, self.faces[r as usize].old);
-                let g = &link.base;
-                let mut sign = 0;
-                for w in [0.4831, 0.2113] {
-                    let (p, d) = g.curve.d1(g.t0 + w * (g.t1 - g.t0));
-                    let (a, b) = (l.normal(p), r.normal(p));
-                    let x = a.cross(b);
-                    if x.norm2() > SMOOTH * SMOOTH {
-                        sign = if x.dot(d) > 0.0 { 1 } else { -1 };
-                        break;
-                    }
-                    if a.dot(b) < 0.0 {
-                        sign = CUSP;
-                    }
-                }
-                self.edges[e as usize].sign = sign;
+            if link.dirty && link.sign == UNSEEN {
+                self.edges[e as usize].sign = self.sign_of(e, &link.base, |w, f, p| {
+                    w.faces[f as usize].old.normal(p)
+                });
             }
         }
         for v in 0..self.verts.len() as u32 {
-            if !self.verts[v as usize].moved {
-                continue;
+            let k = &self.verts[v as usize];
+            if k.moved && k.live && k.turn == UNSEEN {
+                let p = k.from;
+                self.verts[v as usize].turn =
+                    self.turn_at(v, |w, f| w.faces[f as usize].old.normal(p));
             }
-            let star = self.star(v);
-            if let [a, b, c] = star[..] {
-                let p = self.verts[v as usize].from;
-                let n = [a, b, c].map(|h| self.faces[self.left(h) as usize].old.normal(p));
-                self.verts[v as usize].turn = turn(n);
+        }
+    }
+
+    /// How the two faces of an edge meet, given its geometry and their normals.
+    pub fn sign_of(
+        &self,
+        e: u32,
+        g: &EdgeGeom,
+        normal: impl Fn(&Self, u32, Point) -> Vec3,
+    ) -> i8 {
+        let (l, r) = (self.left(2 * e + 1), self.left(2 * e));
+        let mut sign = 0;
+        for w in [0.4831, 0.2113] {
+            let (p, d) = g.curve.d1(g.t0 + w * (g.t1 - g.t0));
+            let (a, b) = (normal(self, l, p), normal(self, r, p));
+            let x = a.cross(b);
+            if x.norm2() > SMOOTH * SMOOTH {
+                return if x.dot(d) > 0.0 { 1 } else { -1 };
             }
+            if a.dot(b) < 0.0 {
+                sign = CUSP;
+            }
+        }
+        sign
+    }
+
+    pub fn turn_at(&self, v: u32, normal: impl Fn(&Self, u32) -> Vec3) -> i8 {
+        match self.star(v)[..] {
+            [a, b, c] => turn([a, b, c].map(|h| normal(self, self.left(h)))),
+            _ => 0,
         }
     }
 
@@ -199,7 +257,7 @@ impl Web<'_> {
         } else {
             self.newton(v, &star, &around)?
         };
-        if k.turn != 0 && around.len() == 3 {
+        if k.turn != 0 && k.turn != UNSEEN && around.len() == 3 {
             let n = [0, 1, 2].map(|i| self.normal(self.left(star[i]), &around[i], p));
             let now = turn(n);
             if now != k.turn && now != 0 {
@@ -212,50 +270,34 @@ impl Web<'_> {
     fn newton(&self, v: u32, star: &[u32], around: &Around) -> Option<Point> {
         let k = &self.verts[v as usize];
         let n = star.len();
-        let mut p = k.from;
         // A corner at the tip of a cone goes where the tip goes.
         let tip = (0..n).find_map(|i| {
             let old = &self.faces[self.left(star[i]) as usize].old.surface;
-            let at_tip = k.id.is_some() && old.apex().is_some_and(|x| x.dist(k.from) < 1e-6);
-            if at_tip { around[i].apex() } else { None }
+            let x = around[i].apex()?;
+            let at_tip = if k.id.is_some() {
+                old.apex().is_some_and(|x| x.dist(k.from) < 1e-6)
+            } else {
+                x.dist(k.from) < NEAR && around.iter().all(|s| s.dist(x).abs() <= FIT)
+            };
+            at_tip.then_some(x)
         });
         if let Some(x) = tip {
             return around.iter().all(|s| s.dist(x).abs() <= FIT).then_some(x);
         }
-        // Faces that pass smoothly into each other count once.
-        let smooth = |i: usize| self.edges[(star[i] / 2) as usize].sign == 0;
-        for _ in 0..60 {
-            let mut rows: SmallVec<[Row; 8]> = SmallVec::new();
-            for i in 0..n {
-                // Edge `i` lies between face `i - 1` and face `i`.
-                if !smooth(i) || i == 0 {
-                    let (d, m) = around[i].near(p);
-                    rows.push(Row { n: m, c: -d });
-                }
-                if smooth(i) {
-                    let along = self.leaving(star[i]);
-                    rows.extend(touch_row(&around[(i + n - 1) % n], &around[i], p, along));
-                }
-            }
-            let x = step(&mut rows);
-            p += x;
-            if !p.is_finite() {
-                return None;
-            }
-            if x.norm() < 1e-14 * (1.0 + p.norm()) {
-                break;
-            }
-        }
-        let off = around.iter().map(|s| s.dist(p).abs()).fold(0.0, f64::max);
+        let touch: SmallVec<[Option<Vec3>; 6]> = star
+            .iter()
+            .map(|&h| (self.edges[(h / 2) as usize].sign == 0).then(|| self.leaving(h)))
+            .collect();
+        let surfs: SmallVec<[&Surface; 6]> = around.iter().map(|s| &**s).collect();
         let mut room = FIT;
-        if off > room && k.id.is_some() {
+        if k.id.is_some() {
             // Imported corners and those of booleans can be a little off.
-            let old = star.iter().map(|&h| {
-                self.faces[self.left(h) as usize].old.surface.dist(k.from).abs()
-            });
+            let old = star
+                .iter()
+                .map(|&h| self.faces[self.left(h) as usize].old.surface.dist(k.from).abs());
             room = old.fold(room, |a, d| a.max(4.0 * d)).min(10.0 * TOL);
         }
-        (off <= room && around.iter().all(|s| ahead(s, p))).then_some(p)
+        common_point_within(&surfs, &touch, k.from, room)
     }
 
     /// Direction in which a half edge left its vertex, from its old geometry.
@@ -326,9 +368,9 @@ impl Web<'_> {
         }
         let (g, part) = self.meeting(e, &a, &b, ends)?;
         // An arc that shrinks past nothing comes out as almost a whole turn.
-        if !ring && !link.fresh && part > 0.5 {
+        if !ring && part > 0.5 {
             let old = turns(&link.base);
-            if part - old > 0.5 && !self.grows(e, 0.0, old, s, part, 0) {
+            if part - old > 0.5 && !self.grows(e, link.born, old, s, part, 0) {
                 return Err(Flaw::Short);
             }
         }
@@ -516,20 +558,19 @@ impl Web<'_> {
         }
     }
 
-    /// Solves all vertices and edges at the end of the edit. Returns the edges
-    /// that cannot be placed.
+    /// Solves the vertices and edges at the end of the edit that are not known
+    /// yet. Returns the edges that cannot be placed.
     pub fn solve(&mut self) -> Vec<(u32, Flaw)> {
         for v in 0..self.verts.len() as u32 {
             let k = &self.verts[v as usize];
-            if k.live && k.moved {
-                let p = self.vertex_at(v, 1.0);
-                self.verts[v as usize].p = p;
+            if k.live && k.moved && k.p.is_none() {
+                self.verts[v as usize].p = self.vertex_at(v, 1.0);
             }
         }
         let mut bad = Vec::new();
         for e in 0..self.edges.len() as u32 {
             let link = &self.edges[e as usize];
-            if !link.live || !link.dirty {
+            if !link.live || !link.dirty || link.geom.is_some() {
                 continue;
             }
             let ends = link.v.map(|v| if v == NONE { None } else { self.verts[v as usize].p });
@@ -557,6 +598,16 @@ impl Web<'_> {
                     let k = &self.verts[v as usize];
                     k.id == *old && k.p == Some(k.from)
                 }))
+    }
+
+    /// The geometry of any edge in the web at `s`, if it is sound.
+    pub fn geom_at(&self, e: u32, s: f64) -> Option<Arc<EdgeGeom>> {
+        let link = &self.edges[e as usize];
+        match &link.geom {
+            _ if !link.dirty => Some(link.base.clone()),
+            Some(g) if s == 1.0 => Some(g.clone()),
+            _ => self.whole_edge_at(e, s).ok().map(Arc::new),
+        }
     }
 
     /// The geometry of an edge at `s`, with its ends worked out for it.

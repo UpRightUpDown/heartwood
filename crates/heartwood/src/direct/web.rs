@@ -17,6 +17,8 @@ use std::hash::{BuildHasherDefault, Hasher};
 use std::sync::Arc;
 
 pub(super) const NONE: u32 = u32::MAX;
+/// Sign of an edge that nobody has looked at.
+pub(super) const UNSEEN: i8 = i8::MIN;
 
 #[derive(Default)]
 pub(super) struct IdHasher(u64);
@@ -48,6 +50,8 @@ pub(super) struct Patch<'a> {
     pub into: u32,
     /// Loops of the old face that are in the web.
     pub loaded: SmallVec<[u32; 2]>,
+    /// The surface closes by itself and lost all its loops.
+    pub whole: bool,
     /// Faces merged into this one.
     pub also: SmallVec<[u32; 1]>,
     /// The surface at `s = 1`, `None` when nothing is left of it.
@@ -71,13 +75,20 @@ pub(super) struct Link {
     /// Whether its geometry has to be worked out again.
     pub dirty: bool,
     /// `1` when the faces meet in a convex edge, `-1` in a concave one, and `0`
-    /// when they pass smoothly into each other.
+    /// when they pass smoothly into each other. `UNSEEN` until looked at.
     pub sign: i8,
     /// Where the edge starts from. For an edge that is not `fresh` this is its
     /// exact geometry in the old body.
     pub base: Arc<EdgeGeom>,
     pub fresh: bool,
+    /// Since when it is there.
+    pub born: f64,
+    /// The end result, once it is known.
     pub geom: Option<Arc<EdgeGeom>>,
+    /// Where it was just before the event at hand.
+    pub seen: Option<Arc<EdgeGeom>>,
+    /// Last place where it was sound and first place where it was not.
+    pub fail: Option<(f64, f64)>,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -98,7 +109,7 @@ pub(super) struct Knot {
     /// A half edge that leaves it.
     pub leave: u32,
     /// Sign of the triple product of the three outward normals, going round
-    /// counter-clockwise. Zero when it says nothing.
+    /// counter-clockwise. Zero when it says nothing, `UNSEEN` at first.
     pub turn: i8,
     pub p: Option<Point>,
 }
@@ -137,14 +148,42 @@ impl<'a> Web<'a> {
         }
         let n = w.faces.len() as u32;
         for f in 0..n {
-            for l in 0..w.faces[f as usize].old.loops.len() as u32 {
-                w.load_loop(f, l);
-            }
+            w.load_loops(f);
         }
         for e in 0..w.edges.len() as u32 {
             w.wake(e);
         }
         w
+    }
+
+    fn load_loops(&mut self, f: u32) {
+        for l in 0..self.faces[f as usize].old.loops.len() as u32 {
+            self.load_loop(f, l);
+        }
+    }
+
+    /// Brings a face into the web as if it had changed.
+    pub fn open_face(&mut self, f: u32) {
+        self.load_loops(f);
+        for h in 0..self.half.len() as u32 {
+            if self.is_live(h) && self.left(h) == f && !self.edges[(h / 2) as usize].dirty {
+                self.wake(h / 2);
+            }
+        }
+        self.survey();
+    }
+
+    /// Brings everything around a vertex into the web. The half edge leaves it.
+    pub fn open_corner(&mut self, h: u32) {
+        let v = self.start(h);
+        if v != NONE && !self.verts[v as usize].moved {
+            self.wake(h / 2);
+            self.survey();
+        }
+    }
+
+    pub fn is_live(&self, h: u32) -> bool {
+        self.edges[(h / 2) as usize].live && self.half[h as usize].face != NONE
     }
 
     /// Marks an edge and everything that hangs on its ends.
@@ -160,6 +199,7 @@ impl<'a> Web<'a> {
             }
             let first = 2 * e + 1 - d;
             self.verts[v as usize].moved = true;
+            self.verts[v as usize].p = None;
             self.verts[v as usize].leave = first;
             let mut h = first;
             loop {
@@ -187,6 +227,7 @@ impl<'a> Web<'a> {
             live: true,
             into: f,
             loaded: SmallVec::new(),
+            whole: false,
             also: SmallVec::new(),
             surf: Some(old.surface.clone()),
         });
@@ -210,10 +251,13 @@ impl<'a> Web<'a> {
             v,
             live: true,
             dirty: false,
-            sign: 0,
+            sign: UNSEEN,
             base: old.geom.clone(),
             fresh: false,
+            born: 0.0,
             geom: None,
+            seen: None,
+            fail: None,
         });
         self.half.extend([Half { face: NONE, next: NONE, prev: NONE }; 2]);
         self.edge_ix.insert(id.0, e);
@@ -232,7 +276,7 @@ impl<'a> Web<'a> {
             moved: false,
             from,
             leave: NONE,
-            turn: 0,
+            turn: UNSEEN,
             p: Some(from),
         });
         self.vert_ix.insert(id.0, v);
@@ -362,14 +406,14 @@ impl<'a> Web<'a> {
             moved: true,
             from,
             leave,
-            turn: 0,
+            turn: UNSEEN,
             p: None,
         });
         self.verts.len() as u32 - 1
     }
 
     /// Adds an edge without neighbours. `base` says where it is, roughly.
-    pub fn add_edge(&mut self, base: Arc<EdgeGeom>, sign: i8) -> u32 {
+    pub fn add_edge(&mut self, base: Arc<EdgeGeom>, sign: i8, born: f64) -> u32 {
         self.edges.push(Link {
             id: EdgeId::NONE,
             v: [NONE; 2],
@@ -378,7 +422,10 @@ impl<'a> Web<'a> {
             sign,
             base,
             fresh: true,
+            born,
             geom: None,
+            seen: None,
+            fail: None,
         });
         self.half.extend([Half { face: NONE, next: NONE, prev: NONE }; 2]);
         self.edges.len() as u32 - 1
@@ -404,10 +451,7 @@ impl<'a> Web<'a> {
     pub fn loops(&self, mut seen: Vec<bool>) -> Vec<SmallVec<[Vec<u32>; 1]>> {
         let mut out = vec![SmallVec::new(); self.faces.len()];
         for h in 0..self.half.len() as u32 {
-            if seen[h as usize]
-                || !self.edges[(h / 2) as usize].live
-                || self.half[h as usize].face == NONE
-            {
+            if seen[h as usize] || !self.is_live(h) {
                 continue;
             }
             let mut chain = Vec::with_capacity(4);

@@ -17,6 +17,8 @@
 
 mod change;
 mod commit;
+mod events;
+mod heal;
 mod solve;
 #[cfg(test)]
 mod tests;
@@ -26,8 +28,8 @@ mod web;
 pub use change::offset_surface;
 
 use crate::geom::Surface;
-use crate::math::{Point, Transform};
-use crate::topo::{Body, FaceId};
+use crate::math::{Frame, Point, Transform, Vec3, acos, angle_diff, atan2, sin_cos};
+use crate::topo::{Body, Face, FaceId};
 use change::{Change, Motion};
 use solve::Flaw;
 use verify::{Fault, verify};
@@ -55,6 +57,8 @@ pub enum DirectError {
     Unhealed(FaceId),
     /// There is more than one way to close the gap this face leaves.
     Ambiguous(FaceId),
+    /// This face cannot be tilted about the neutral plane by the angle.
+    NotDraftable(FaceId),
 }
 
 impl std::fmt::Display for DirectError {
@@ -77,6 +81,7 @@ impl std::fmt::Display for DirectError {
             DirectError::Ambiguous(a) => {
                 write!(f, "there is more than one way to close the gap of face {}", a.0)
             }
+            DirectError::NotDraftable(a) => write!(f, "face {} cannot take this draft", a.0),
         }
     }
 }
@@ -138,6 +143,132 @@ pub fn move_faces(body: &Body, faces: &[FaceId], t: &Transform) -> Result<Body> 
     apply(body, faces.iter().map(|&f| (f, Change::Move(m.clone()))).collect(), &[])
 }
 
+/// Tilts faces so that they make `angle` with the pull direction, measured on
+/// the outside: with a positive angle the part gets narrower along `pull` and
+/// comes out of a mould that way. The faces turn about their line in the
+/// neutral plane, which goes through the origin of `neutral` square to its z
+/// axis. That line stays where it is.
+///
+/// Flat faces can have any place. Cylinders and cones need their axis along
+/// `pull` and square to the neutral plane, and become cones.
+pub fn draft(
+    body: &Body,
+    faces: &[FaceId],
+    neutral: &Frame,
+    pull: Vec3,
+    angle: f64,
+) -> Result<Body> {
+    let pull = pull.try_unit().filter(|p| p.is_finite()).ok_or(DirectError::BadInput)?;
+    if !(angle.abs() < 1.5) {
+        return Err(DirectError::BadInput);
+    }
+    let mut changes = Vec::with_capacity(faces.len());
+    for &id in faces {
+        let face = body.get_face(id).ok_or(DirectError::BadFace(id))?;
+        let c = draft_change(face, neutral, pull, angle).ok_or(DirectError::NotDraftable(id))?;
+        changes.push((id, c));
+    }
+    apply(body, changes, &[])
+}
+
+fn draft_change(face: &Face, neutral: &Frame, pull: Vec3, angle: f64) -> Option<Change> {
+    let (sin, _) = sin_cos(angle);
+    match &face.surface {
+        Surface::Plane(f) => {
+            let n = if face.sense { f.z } else { -f.z };
+            let line = n.cross(neutral.z);
+            if line.norm() < 1e-9 {
+                return None;
+            }
+            let line = line.unit();
+            // In the plane square to the line, the new normal has this angle to
+            // the pull direction. There are two such normals.
+            let across = pull.reject(line);
+            let c = across.norm();
+            if c < 1e-9 || sin.abs() > c * (1.0 - 1e-9) {
+                return None;
+            }
+            let half = acos(sin / c);
+            let now = atan2(across.cross(n).dot(line), across.dot(n));
+            let (a, b) = (angle_diff(half, now), angle_diff(-half, now));
+            let by = if a.abs() <= b.abs() { a } else { b };
+            if by.abs() < 1e-15 {
+                return Some(Change::Still);
+            }
+            // A point of the line: from the origin of the face within its plane
+            // to the neutral plane.
+            let down = line.cross(n);
+            let o = f.o + down * ((neutral.o - f.o).dot(neutral.z) / down.dot(neutral.z));
+            Motion::new(&Transform::rotate(o, line, by)).map(Change::Move)
+        }
+        Surface::Cylinder { f, .. } | Surface::Cone { f, .. } => {
+            let along = |z: Vec3| f.z.cross(z).norm() < 1e-9;
+            if !along(pull) || !along(neutral.z) {
+                return None;
+            }
+            let up = f.z.dot(pull) > 0.0;
+            let h = (neutral.o - f.o).dot(f.z);
+            let (r, from) = match &face.surface {
+                Surface::Cone { r, sin, cos, .. } => (r + h * sin / cos, atan2(*sin, *cos)),
+                Surface::Cylinder { r, .. } => (*r, 0.0),
+                _ => unreachable!(),
+            };
+            let base = f.at(f.o + f.z * h);
+            let base = if up { base } else { base.flipped() };
+            (r > 10.0 * crate::TOL).then_some(Change::Taper {
+                f: base,
+                r,
+                from: if up { from } else { -from },
+                to: if face.sense { -angle } else { angle },
+            })
+        }
+        _ => None,
+    }
+}
+
+/// Takes faces away and lets the ones around them grow until they meet. This
+/// removes holes, pockets, bosses, chamfers and rounds when all faces of the
+/// feature are named.
+pub fn delete_faces(body: &Body, faces: &[FaceId]) -> Result<Body> {
+    known(body, faces.iter().copied())?;
+    if faces.len() == body.face_count() {
+        return Err(DirectError::Vanishes);
+    }
+    let mut w = Web::new(body, faces.iter().map(|&f| (f, Change::Still)).collect());
+    w.survey();
+    let set: Vec<u32> = (0..faces.len() as u32).collect();
+    for part in w.islands(&set) {
+        w = w.healed(&part, 1.0, 1.0)?.0;
+    }
+    if let Some(&(e, flaw)) = w.solve().first() {
+        return Err(w.refusal(e, flaw));
+    }
+    finish(body, &mut w)
+}
+
+/// The faces, and all that can be reached from them across edges where faces
+/// pass smoothly into each other, in the order they are found.
+pub fn with_smooth_neighbours(body: &Body, faces: &[FaceId]) -> Vec<FaceId> {
+    let mut out: Vec<FaceId> = Vec::new();
+    let mut seen: std::collections::HashSet<FaceId> = Default::default();
+    out.extend(faces.iter().filter(|&&f| body.get_face(f).is_some() && seen.insert(f)));
+    let mut i = 0;
+    while i < out.len() {
+        let id = out[i];
+        for fin in body.face(id).fins() {
+            let e = body.edge(fin.edge);
+            let g = e.mate(fin.fwd).face;
+            let p = e.geom.mid();
+            let (m, n) = (body.face(id).normal(p), body.face(g).normal(p));
+            if m.cross(n).norm() < 1e-4 && m.dot(n) > 0.0 && seen.insert(g) {
+                out.push(g);
+            }
+        }
+        i += 1;
+    }
+    out
+}
+
 /// A point of a face.
 fn some_point(body: &Body, f: FaceId) -> Point {
     let face = body.face(f);
@@ -168,10 +299,7 @@ fn apply(body: &Body, changes: Vec<(FaceId, Change)>, turned: &[FaceId]) -> Resu
         w.faces[f as usize].sense ^= true;
     }
     w.survey();
-    let bad = w.solve();
-    if let Some(&(e, flaw)) = bad.first() {
-        return Err(w.refusal(e, flaw));
-    }
+    w.settle()?;
     finish(body, &mut w)
 }
 
