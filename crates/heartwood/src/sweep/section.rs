@@ -24,7 +24,7 @@ pub(super) fn wall(b: &mut Body, (surface, sense): Wall, loops: &[&[Fin]]) {
 /// A plane cut through a sweep. The point `(x, y)` of the profile lands on
 /// `o + x X + y Y + (x g.x + y g.y) Z`. A cut square to the sweep has `g = 0`.
 #[derive(Clone, Copy, Debug)]
-pub(super) struct Cut {
+pub(crate) struct Cut {
     pub f: Frame,
     pub g: Vec2,
 }

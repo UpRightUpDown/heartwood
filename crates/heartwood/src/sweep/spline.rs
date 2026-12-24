@@ -18,14 +18,14 @@ use std::f64::consts::{PI, TAU};
 use std::sync::Arc;
 
 /// Control points `(w x, w y, w)` of one polynomial or rational piece.
-pub(super) type Net = SmallVec<[[f64; 3]; 6]>;
+pub(crate) type Net = SmallVec<[[f64; 3]; 6]>;
 
 /// Directions that differ by less than this are one direction. Faces take a
 /// surface for smooth up to about the same angle.
 pub(super) const SMOOTH: f64 = 5e-7;
 
 #[inline]
-pub(super) fn place(h: &[f64; 3]) -> Vec2 {
+pub(crate) fn place(h: &[f64; 3]) -> Vec2 {
     vec2(h[0], h[1]) / h[2]
 }
 
@@ -47,7 +47,7 @@ fn along(net: &Net, x: f64) -> Vec2 {
 }
 
 /// Both halves of a piece.
-pub(super) fn halves(net: &Net) -> [Net; 2] {
+pub(crate) fn halves(net: &Net) -> [Net; 2] {
     let n = net.len();
     let mut right = net.clone();
     let mut left: Net = SmallVec::with_capacity(n);
@@ -73,7 +73,7 @@ pub(super) fn mapped(c: &NurbsCurve, f: impl Fn(Vec2) -> Point) -> NurbsCurve {
 }
 
 /// The curve of any segment on a cut.
-pub(super) fn lifted(s: &Segment, cut: &Cut) -> NurbsCurve {
+pub(crate) fn lifted(s: &Segment, cut: &Cut) -> NurbsCurve {
     if let Shape::Spline(c) = &s.shape {
         return mapped(c, |p| cut.at(p));
     }
@@ -100,13 +100,13 @@ pub(super) fn mapped_flat(c: &NurbsCurve, f: impl Fn(Vec2) -> Vec2) -> NurbsCurv
     })
 }
 
-pub(super) fn flat(p: Point) -> Vec2 {
+pub(crate) fn flat(p: Point) -> Vec2 {
     vec2(p.x, p.y)
 }
 
 /// The curve with its ends put at `a` and `b`, which are where they are already
 /// up to rounding or a tolerance.
-pub(super) fn with_ends(c: &NurbsCurve, a: Vec2, b: Vec2) -> NurbsCurve {
+pub(crate) fn with_ends(c: &NurbsCurve, a: Vec2, b: Vec2) -> NurbsCurve {
     let mut points = c.control_points().to_vec();
     let n = points.len();
     for (i, p) in [(0, a), (n - 1, b)] {
@@ -199,7 +199,7 @@ pub(super) fn cross(
 
 /// Area between the chord and the curve, positive when the curve runs
 /// counter-clockwise around it.
-pub(super) fn area(c: &NurbsCurve) -> f64 {
+pub(crate) fn area(c: &NurbsCurve) -> f64 {
     let from = place(&nets(c).next().expect("a curve has a piece")[0]);
     let mut sum = 0.0;
     for mut net in nets(c) {
@@ -281,7 +281,7 @@ pub(super) fn speed(c: &NurbsCurve) -> f64 {
 /// Directions between two angles, counter-clockwise from `lo` to `hi`. The
 /// angles are not brought into any range.
 #[derive(Clone, Copy, Debug)]
-pub(super) struct Fan {
+pub(crate) struct Fan {
     pub lo: f64,
     pub hi: f64,
 }
@@ -385,7 +385,7 @@ pub(super) fn segments(c: &NurbsCurve, id: SegmentId) -> Option<SmallVec<[Segmen
 }
 
 /// A segment that is all of a curve.
-pub(super) fn whole(c: Arc<NurbsCurve>, id: SegmentId) -> Segment {
+pub(crate) fn whole(c: Arc<NurbsCurve>, id: SegmentId) -> Segment {
     let h = c.control_points();
     let at = |h: &Hom| vec2(h[0], h[1]) / h[3];
     let (a, b) = (at(&h[0]), at(&h[h.len() - 1]));
@@ -550,7 +550,7 @@ pub(super) fn ring_slopes(h: &[f64], y: &[f64]) -> Vec<f64> {
 
 /// The control points of a line, an arc of a circle or an arc of an ellipse, in
 /// pieces of at most a quarter turn.
-pub(super) fn nets_of(s: &Segment) -> SmallVec<[Net; 4]> {
+pub(crate) fn nets_of(s: &Segment) -> SmallVec<[Net; 4]> {
     let conic = |c: Vec2, u: Vec2, v: Vec2, from: f64, sweep: f64| {
         let n = (sweep.abs() / (0.5 * PI) * (1.0 - 1e-12)).ceil().max(1.0) as usize;
         let half = 0.5 * sweep / n as f64;

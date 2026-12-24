@@ -391,7 +391,7 @@ fn first_clear(hits: &mut Vec<Hit>) -> Option<Hit> {
 /// whether the segment runs upwards there. A corner at the height of `p` counts
 /// as below it, for both segments that meet there. Without `exact` only the
 /// number of places is right.
-fn cross(s: &Segment, p: Vec2, exact: bool, mut emit: impl FnMut(f64, bool)) {
+pub(crate) fn cross(s: &Segment, p: Vec2, exact: bool, mut emit: impl FnMut(f64, bool)) {
     if let Shape::Spline(c) = &s.shape {
         return spline::cross(c, [s.a, s.b], p, exact, emit);
     }

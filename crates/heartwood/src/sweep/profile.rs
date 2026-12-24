@@ -14,7 +14,7 @@ use std::ops::Range;
 use std::sync::Arc;
 
 /// Geometry that differs by less than this differs by rounding only.
-pub(super) const EXACT: f64 = 0.01 * TOL;
+pub(crate) const EXACT: f64 = 0.01 * TOL;
 
 /// A segment as it was drawn: which wire, and which segment of that wire. Both
 /// count from zero in the order of drawing.
@@ -126,7 +126,7 @@ pub struct Segment {
 
 /// A closed chain of segments, as a range of the segments of its profile.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub(super) struct Wire {
+pub(crate) struct Wire {
     pub first: u32,
     pub len: u32,
     pub hole: bool,
@@ -157,11 +157,11 @@ impl Wire {
 /// arcs that were drawn as free-form curves become what they are.
 #[derive(Clone, Debug)]
 pub struct Profile {
-    pub(super) frame: Frame,
-    pub(super) segs: Vec<Segment>,
+    pub(crate) frame: Frame,
+    pub(crate) segs: Vec<Segment>,
     /// In the order of their segments. Every outer boundary is followed by its
     /// holes.
-    pub(super) wires: Vec<Wire>,
+    pub(crate) wires: Vec<Wire>,
 }
 
 impl Profile {
@@ -258,27 +258,27 @@ impl Profile {
 }
 
 #[inline]
-pub(super) fn perp(d: Vec2) -> Vec2 {
+pub(crate) fn perp(d: Vec2) -> Vec2 {
     vec2(-d.y, d.x)
 }
 #[inline]
-pub(super) fn norm2(d: Vec2) -> f64 {
+pub(crate) fn norm2(d: Vec2) -> f64 {
     d.dot(d)
 }
 #[inline]
-pub(super) fn dist(a: Vec2, b: Vec2) -> f64 {
+pub(crate) fn dist(a: Vec2, b: Vec2) -> f64 {
     (a - b).norm()
 }
 
 impl Segment {
-    pub(super) fn line(a: Vec2, b: Vec2, id: SegmentId) -> Segment {
+    pub(crate) fn line(a: Vec2, b: Vec2, id: SegmentId) -> Segment {
         Segment { a, b, shape: Shape::Line, id }
     }
 
     /// The arc from `a` to `b` about a centre that is given up to `TOL`. The
     /// centre moves to where both ends are on the arc to rounding. Equal ends
     /// give the whole circle, and an arc that is straight to rounding a line.
-    pub(super) fn arc(a: Vec2, b: Vec2, c: Vec2, ccw: bool, id: SegmentId) -> Option<Segment> {
+    pub(crate) fn arc(a: Vec2, b: Vec2, c: Vec2, ccw: bool, id: SegmentId) -> Option<Segment> {
         let (ra, rb) = (dist(a, c), dist(b, c));
         if !((ra - rb).abs() <= TOL && ra.min(rb) > TOL) {
             return None;
@@ -309,7 +309,7 @@ impl Segment {
         matches!(self.shape, Shape::Line)
     }
     #[inline]
-    pub(super) fn is_spline(&self) -> bool {
+    pub(crate) fn is_spline(&self) -> bool {
         matches!(self.shape, Shape::Spline(_))
     }
 
@@ -349,7 +349,7 @@ impl Segment {
         (if end == 0 { d } else { -e }, bend)
     }
 
-    fn check(&self) -> Result<(), ProfileError> {
+    pub(crate) fn check(&self) -> Result<(), ProfileError> {
         let ok = |p: Vec2| p.x.is_finite() && p.y.is_finite();
         let round = match self.shape {
             Shape::Line => true,
@@ -368,7 +368,7 @@ impl Segment {
 
     /// Length, rounded up for ellipses and free-form curves. The point at a share
     /// of the segment moves no faster than this.
-    pub(super) fn length(&self) -> f64 {
+    pub(crate) fn length(&self) -> f64 {
         match self.shape {
             Shape::Spline(ref c) => spline::speed(c),
             Shape::Line => dist(self.a, self.b),
@@ -379,7 +379,7 @@ impl Segment {
 
     /// The point after a fraction `k` of the segment. The fraction is one of the
     /// angle for an ellipse, and of the parameter for a free-form curve.
-    pub(super) fn point_at(&self, k: f64) -> Vec2 {
+    pub(crate) fn point_at(&self, k: f64) -> Vec2 {
         match self.shape {
             Shape::Spline(ref c) => {
                 let (t0, t1) = c.domain();
@@ -398,7 +398,7 @@ impl Segment {
         }
     }
 
-    pub(super) fn reversed(&self) -> Segment {
+    pub(crate) fn reversed(&self) -> Segment {
         let shape = match self.shape {
             Shape::Spline(ref c) => Shape::Spline(Arc::new(c.reversed())),
             Shape::Line => Shape::Line,
@@ -481,7 +481,7 @@ impl Segment {
 
     /// Whether the direction `d` from the centre lies within an arc.
     #[inline]
-    pub(super) fn spans(&self, d: Vec2) -> bool {
+    pub(crate) fn spans(&self, d: Vec2) -> bool {
         let Shape::Arc { c, sweep, .. } = self.shape else { return false };
         if self.is_ring() {
             return true;
@@ -503,7 +503,7 @@ impl Segment {
     }
 
     /// Farthest point in the direction `d`, which need not be a unit vector.
-    pub(super) fn farthest(&self, d: Vec2) -> Vec2 {
+    pub(crate) fn farthest(&self, d: Vec2) -> Vec2 {
         let end = if self.a.dot(d) >= self.b.dot(d) { self.a } else { self.b };
         match self.shape {
             Shape::Spline(ref c) => {
@@ -532,7 +532,7 @@ impl Segment {
     }
 
     /// Box in the plane, with zero for `z`.
-    pub(super) fn bounds(&self) -> Aabb {
+    pub(crate) fn bounds(&self) -> Aabb {
         let (a, b) = (self.a, self.b);
         if let Shape::Arc { c, r, .. } = self.shape
             && self.is_ring()
@@ -554,7 +554,7 @@ impl Segment {
 }
 
 /// Area to the left of a closed chain of segments.
-pub(super) fn signed_area(wire: &[Segment]) -> f64 {
+pub(crate) fn signed_area(wire: &[Segment]) -> f64 {
     let o = wire[0].a;
     let part = |s: &Segment| {
         let flat = 0.5 * (s.a - o).cross(s.b - o);
@@ -576,7 +576,7 @@ pub(super) fn reverse(wire: &mut [Segment]) {
 
 /// A closed curve with a corner where it closes gets a second corner on the way,
 /// since a face cannot meet itself at an angle.
-fn open_corner(wire: &mut Vec<Segment>, first: usize) {
+pub(crate) fn open_corner(wire: &mut Vec<Segment>, first: usize) {
     if let [s] = &wire[first..]
         && let Shape::Spline(c) = &s.shape
         && !c.is_closed()
@@ -595,7 +595,7 @@ fn open_corner(wire: &mut Vec<Segment>, first: usize) {
 }
 
 /// Copies a closed wire, with neighbours on one line or circle made into one.
-fn join_up(wire: &[Segment], out: &mut Vec<Segment>) {
+pub(crate) fn join_up(wire: &[Segment], out: &mut Vec<Segment>) {
     let first = out.len();
     for s in wire {
         match out[first..].last_mut().and_then(|last| Some((joined(last, s)?, last))) {

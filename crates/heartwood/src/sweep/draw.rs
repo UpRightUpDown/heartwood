@@ -57,7 +57,7 @@ pub struct Draw {
 }
 
 impl Draw {
-    pub(super) fn new(frame: Frame) -> Draw {
+    pub(crate) fn new(frame: Frame) -> Draw {
         Draw { frame, segs: Vec::new(), starts: Vec::new(), drawn: 0, pen: None, error: None }
     }
 
@@ -70,6 +70,11 @@ impl Draw {
             return Err(ProfileError::Open(self.starts.len() as u32 - 1));
         }
         Profile::from_wires(self.frame, &self.segs, &self.starts)
+    }
+
+    /// All segments so far, whether the last wire is closed or not.
+    pub(crate) fn drawn_so_far(&self) -> Result<&[Segment], ProfileError> {
+        self.error.map_or(Ok(&self.segs), Err)
     }
 
     #[cfg(test)]
