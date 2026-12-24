@@ -496,7 +496,9 @@ fn direction(bb: &Aabb, p: Point, attempt: u32) -> Vec3 {
 
 /// The point of the boundary closest to `p`, or `None` for an empty body. When
 /// several places are equally close, a face comes before an edge, an edge before
-/// a vertex, and a lower number before a higher one.
+/// a vertex, and a lower number before a higher one. A distance below
+/// [`TOL`](crate::TOL) is off by up to half of that next to an edge. A point that
+/// is not a number is close to nothing.
 pub fn closest_point(body: &Body, p: Point) -> Option<Closest> {
     closest_within(body, p, f64::INFINITY)
 }
@@ -524,7 +526,10 @@ pub fn closest_many(body: &Body, points: &[Point]) -> Vec<Option<Closest>> {
         for (_, i) in order {
             let p = points[i as usize];
             let c = closest_within(body, p, last.1 + last.0.dist(p) + 4.0 * TOL);
-            last = (p, c.map_or(f64::INFINITY, |c| c.dist));
+            let d = c.map_or(f64::INFINITY, |c| c.dist);
+            if d.is_finite() {
+                last = (p, d);
+            }
             out[i as usize] = c;
         }
     });
@@ -543,6 +548,9 @@ fn spread(x: u32) -> u32 {
 /// [`closest_point`], for a caller who knows that it is not farther away than
 /// `most`.
 fn closest_within(body: &Body, p: Point, most: f64) -> Option<Closest> {
+    if !p.is_finite() {
+        return None;
+    }
     // A little more than the best distance so far, squared. A point may be past
     // the end of its face by the tolerance. With this slack no such place is left
     // out, so the order in which the faces are looked at makes no difference.
@@ -592,8 +600,17 @@ fn closest_within(body: &Body, p: Point, most: f64) -> Option<Closest> {
             }
             Spot::Out => {}
         }
-        // The closest point of the face is on its boundary.
+        // No other place on the surface is the closest around, so the closest point
+        // of the face is on its boundary.
         places.edges_near(body, face, p, &limit, |e| take(nearest_on(body, e, p)));
+        // Only a free-form surface can come close again elsewhere.
+        if let Surface::Nurbs(s) = &face.surface {
+            s.feet(p, &limit, |q| {
+                if body.locate(id, q, TOL) == Spot::In {
+                    take(Closest { p: q, on: Entity::Face(id), dist: q.dist(p) });
+                }
+            });
+        }
     });
     let mut best = best?;
     if let Entity::Edge(e) = best.on {
@@ -1379,4 +1396,43 @@ pub(crate) mod tests {
         }
     }
 
+    #[test]
+    fn a_point_that_is_not_a_number_does_not_spoil_its_neighbours() {
+        let b = cylinder(&Frame::WORLD, 2.0, 5.0);
+        let at = |x: f64| vec3(x, 0.0, 1.0);
+        let got = closest_many(&b, &[at(1.0), at(f64::NAN), at(3.0), at(9.0)]);
+        let got: Vec<_> = got.iter().map(|c| c.map(|c| c.dist)).collect();
+        assert_eq!(got, [Some(1.0), None, Some(1.0), Some(7.0)]);
+        assert_eq!(closest_point(&b, at(f64::NAN)), None);
+    }
+
+    /// A sheet with two hills, of which one is cut away. From above the hole the
+    /// other hill is closest, though the whole surface comes closer.
+    #[test]
+    fn the_closest_point_of_a_free_form_face_can_lie_inside_it() {
+        use crate::geom::nurbs::NurbsSurface;
+        let hill = |x: f64, y: f64| libm::exp(-14.0 * (x * x + y * y));
+        let n = 24;
+        let at = |i: usize| 2.0 * i as f64 / (n - 1) as f64 - 1.0;
+        let high = |x: f64, y: f64| 0.8 * hill(x - 0.5, y) + 0.7 * hill(x + 0.5, y);
+        let points = (0..n * n).map(|k| (at(k % n), at(k / n))).map(|(x, y)| vec3(x, y, high(x, y)));
+        let mut knots = vec![0.0; 4];
+        knots.extend((1..n - 3).map(|i| i as f64));
+        knots.extend([(n - 3) as f64; 4]);
+        let s = NurbsSurface::new(3, 3, knots.clone(), knots, points.collect(), None).unwrap();
+        let hole = cylinder(&Frame::WORLD.at(vec3(0.5, 0.0, -5.0)), 0.3, 10.0);
+        let b = crate::sweep::extrude_surface(&s, vec3(0.0, 0.0, -2.0)).unwrap();
+        let b = crate::boolean::subtract(&b, &hole).unwrap();
+        // Many points of the hill that is left.
+        let end = (n - 3) as f64;
+        let spread = |k: usize| s.eval(end * (k % 100) as f64 / 200.0, end * (k / 100) as f64 / 99.0);
+        let hill: Vec<Point> = (0..100 * 100).map(spread).filter(|p| p.x < 0.1).collect();
+        for i in 0..200 {
+            let p = vec3(-0.9 + 0.09 * (i % 20) as f64, 0.03, 0.4 + 0.08 * (i / 20) as f64);
+            let d = hill.iter().map(|q| q.dist(p)).fold(f64::INFINITY, f64::min);
+            let c = closest_point(&b, p).unwrap();
+            assert!(c.dist < d + 1e-9, "{p:?}: {c:?}, not {d}");
+            assert!(matches!(contains(&b, c.p, 1e-7), Side::On(_)), "{p:?}: {c:?}");
+        }
+    }
 }
