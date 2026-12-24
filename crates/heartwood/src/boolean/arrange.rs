@@ -1,6 +1,6 @@
 //! Nodes and edge pieces: everything the two boundaries have in common.
 
-use super::loose::{WIDE, flush};
+use super::loose::{WIDE, lies};
 use super::{BooleanError, boxes_meet};
 use crate::bvh::Bvh;
 use crate::geom::{Curve, Surface};
@@ -170,8 +170,8 @@ pub struct Arrangement<'a> {
     /// Pairs of faces on the same surface, and whether their outward normals
     /// agree. Keyed by the face of the first body, then the second.
     pub same: IdMap<u64, bool>,
-    /// Those of them whose surfaces end at different places, so that no single
-    /// one can carry both faces.
+    /// Those of them where no single surface can carry both faces: the surfaces
+    /// end at different places, or an edge would get too far away from its face.
     pub apart: IdMap<u64, ()>,
 }
 
@@ -220,7 +220,7 @@ pub fn arrange<'a>(a: &'a Body, b: &'a Body, tol: f64) -> Result<Arrangement<'a>
     let met: Vec<SurfacePair> = map(&pairs, 100, |&(x, y)| {
         let (f, g) = (&ar.faces[x as usize], &ar.faces[y as usize]);
         let region = ar.overlap(x, y);
-        if loose && let Some(same) = flush(f, g, &region, tol) {
+        if loose && let Some(same) = ar.flush(x, y) {
             return SurfacePair::Coincident(same);
         }
         intersect_surfaces(&f.face.surface, &g.face.surface, &region, tol)
@@ -235,6 +235,12 @@ pub fn arrange<'a>(a: &'a Body, b: &'a Body, tol: f64) -> Result<Arrangement<'a>
                 if let (Some(a), Some(b)) = (free(x), free(y))
                     && !a.ends_with(b, tol)
                 {
+                    ar.apart.insert(pair_key(x, y), ());
+                }
+                // They count as one where they overlap. But they only become one
+                // face if either surface fits all edges without a larger gap.
+                let (f, g) = (&ar.faces[x as usize], &ar.faces[y as usize]);
+                if loose && !(lies(a, f, g, tol) && lies(b, g, f, tol)) {
                     ar.apart.insert(pair_key(x, y), ());
                 }
             }
@@ -602,6 +608,9 @@ impl<'a> Arrangement<'a> {
         let mut order: Vec<u32> = (0..n as u32).collect();
         order.sort_unstable_by(|&i, &j| key[i as usize].total_cmp(&key[j as usize]));
         let reach = events.iter().map(|e| e.tol).fold(0.0, f64::max);
+        // Loose things have met already, within the sum of what both may be off, and
+        // name each other. What is left are exact points. They have to agree with
+        // the test for faces on one surface, so there is one tolerance for both.
         let mut up: Vec<u32> = (0..n as u32).collect();
         for (k, &i) in order.iter().enumerate() {
             let a = &events[i as usize];

@@ -20,7 +20,8 @@ use super::arrange::{AEdge, AFace, Arrangement, Event, Node};
 use crate::geom::Surface;
 use crate::intersect::SurfacePair;
 use crate::math::{Aabb, Point};
-use crate::topo::{EdgeGeom, VertId};
+use crate::query::Entity;
+use crate::topo::{Body, EdgeGeom, EdgeId, Fin, VertId};
 use smallvec::{SmallVec, smallvec};
 use std::sync::Arc;
 
@@ -53,7 +54,7 @@ impl Arrangement<'_> {
         // Edges of flush faces get the width in which those count as one.
         for (&(x, y), _) in pairs.iter().zip(met).filter(|m| matches!(m.1, SurfacePair::Coincident(_))) {
             let region = self.overlap(x, y);
-            let gap = flush_gap(&self.faces[x as usize], &self.faces[y as usize], &region);
+            let gap = self.shared_gap(x, y);
             for f in [x, y] {
                 let f = &mut self.faces[f as usize];
                 f.flush = f.flush.max(gap);
@@ -81,7 +82,10 @@ impl Arrangement<'_> {
         for (side, gaps) in gaps.into_iter().enumerate() {
             let radius = |v: u32| self.bodies[side].vertex(VertId(v)).tol;
             self.balls[side] =
-                gaps.into_iter().map(|(v, g)| (v, self.tol + radius(v) + WIDE * g)).collect();
+                // The radius takes in one gap already.
+                gaps.into_iter()
+                    .map(|(v, g)| (v, self.tol + radius(v).max(g) + (WIDE - 1.0) * g))
+                    .collect();
         }
         for ed in &mut self.edges {
             let balls = &self.balls[ed.side as usize];
@@ -231,6 +235,46 @@ impl Arrangement<'_> {
         Some(ev)
     }
 
+    /// Whether two faces are one as far as the edges can tell that both of them
+    /// have to do with, and if so, whether their surfaces have the same normals.
+    /// Along a loose edge both faces are bounded by the same line although they are
+    /// a little apart, so what is between them has no thickness.
+    pub fn flush(&self, x: u32, y: u32) -> Option<bool> {
+        let (f, g) = (&self.faces[x as usize], &self.faces[y as usize]);
+        let region = self.overlap(x, y);
+        let same = |gap: f64| {
+            // Faces that only meet at a corner can be inclined and still be close
+            // to each other all over the region. So it is taken larger.
+            let near = self.tol + WIDE * gap;
+            let region = region.grow(20.0 * near);
+            f.face.surface.coincides(&g.face.surface, &region, near).filter(|_| gap > 0.0)
+        };
+        // Most pairs are told apart by the boxes of their edges.
+        same(f.chart.gap_in(&region) + g.chart.gap_in(&region))?;
+        same(self.shared_gap(x, y))
+    }
+
+    /// The gaps of two faces along the loose edges of each that come up to the
+    /// other one.
+    fn shared_gap(&self, x: u32, y: u32) -> f64 {
+        let region = self.overlap(x, y);
+        let edges = |f: &AFace| -> SmallVec<[&EdgeGeom; 8]> {
+            let of = |fin: &Fin| &*self.bodies[f.side as usize].edge(fin.edge).geom;
+            f.face.fins().map(|x| of(&x)).filter(|g| g.bbox.overlaps(&region)).collect()
+        };
+        let one = |f: &AFace, g: &AFace| {
+            let rim = edges(g);
+            let meets = |e: &&&EdgeGeom| {
+                rim.iter().any(|k| within(e, k, self.tol + WIDE * (e.gap + k.gap)))
+                    || g.chart.contains(g.face.surface.closest(e.start()))
+            };
+            let loose = edges(f);
+            loose.iter().filter(|e| e.gap > 0.0).filter(meets).map(|e| e.gap).fold(0.0, f64::max)
+        };
+        let (f, g) = (&self.faces[x as usize], &self.faces[y as usize]);
+        one(f, g) + one(g, f)
+    }
+
     /// How far a curve in which two surfaces meet can be from a point that is a
     /// little off both of them, if it belongs to the same contact. `q` is the
     /// point of the curve closest to `p`.
@@ -264,37 +308,80 @@ impl Arrangement<'_> {
     }
 }
 
-/// Whether two faces that overlap in `region` are one as far as the edges there
-/// can tell, and if so, whether their surfaces have the same normals. Along a
-/// loose edge both faces are bounded by the same line although they are a little
-/// apart, so what is between them has no thickness.
-pub fn flush(f: &AFace, g: &AFace, region: &Aabb, tol: f64) -> Option<bool> {
-    let gap = flush_gap(f, g, region);
-    if gap == 0.0 {
-        return None;
-    }
-    // Faces that only meet at a corner can be inclined and still be close to each
-    // other all over the region. So it is taken larger.
-    let near = tol + WIDE * gap;
-    f.face.surface.coincides(&g.face.surface, &region.grow(20.0 * near), near)
-}
-
-fn flush_gap(f: &AFace, g: &AFace, region: &Aabb) -> f64 {
-    f.chart.gap_in(region) + g.chart.gap_in(region)
-}
-
-/// How far an edge is from a surface that it should lie on.
-pub fn miss(g: &EdgeGeom, s: &Surface) -> f64 {
-    let at = |k: u32| g.curve.eval(g.t0 + (g.t1 - g.t0) * k as f64 / 16.0);
-    (0..=16).map(|k| s.dist(at(k)).abs()).fold(0.0, f64::max)
+/// Whether every edge of `f` lies on the surface of `g`, as far as it says how
+/// close it is to its own faces.
+pub fn lies(b: &Body, f: &AFace, g: &AFace, tol: f64) -> bool {
+    let near = |e: &EdgeGeom| e.off(&g.face.surface) <= tol + e.gap;
+    f.face.fins().all(|fin| near(&b.edge(fin.edge).geom))
 }
 
 /// The same edge with a gap that takes in `miss`. `None` if the edge has room for
 /// that already, or is as good as exact.
 pub fn widened(g: &EdgeGeom, miss: f64) -> Option<Arc<EdgeGeom>> {
-    // A little more for what lies between the places that were looked at.
-    let gap = 1.1 * miss;
+    let gap = 1.01 * miss;
     (miss > crate::TOL && gap > g.gap).then(|| Arc::new(g.clone().with_gap(gap)))
+}
+
+/// Whether an edge or a vertex of a body reaches another edge or vertex without
+/// sharing a corner with it. Then it is not clear any more what meets what.
+pub fn crowded(b: &Body, x: Entity) -> bool {
+    let (bb, ends, own) = match x {
+        Entity::Edge(e) => (b.edge(e).geom.bbox, b.edge(e).v, Some(b.edge(e))),
+        Entity::Vertex(v) => (Aabb { min: b.vertex(v).p, max: b.vertex(v).p }, [v; 2], None),
+        Entity::Face(_) => return false,
+    };
+    let radius = ends.iter().filter(|v| v.is_some()).map(|&v| b.vertex(v).tol).fold(0.0, f64::max);
+    let mut near: Vec<EdgeId> = Vec::new();
+    b.index.overlapping(b, &bb.grow(radius + b.loose), |f| {
+        near.extend(b.face(f).fins().map(|x| x.edge));
+    });
+    near.sort_unstable();
+    near.dedup();
+    let meets = |v: VertId| v.is_none() || ends.contains(&v);
+    // How far a point is from the edge or the vertex, beyond what that reaches.
+    let clear = |p: Point| match own {
+        Some(e) => e.geom.nearest(p).1 - e.geom.gap,
+        None => b.vertex(ends[0]).p.dist(p) - radius,
+    };
+    near.into_iter().map(|e| b.edge(e)).any(|e| {
+        if own.is_some_and(|own| Arc::ptr_eq(&own.geom, &e.geom)) {
+            return false;
+        }
+        if e.v.iter().any(|&v| !meets(v) && clear(b.vertex(v).p) < b.vertex(v).slack()) {
+            return true;
+        }
+        if e.v.iter().any(|&v| v.is_some() && ends.contains(&v)) {
+            return false;
+        }
+        match own {
+            Some(own) => within(&own.geom, &e.geom, own.geom.gap + e.geom.gap),
+            None => e.geom.nearest(b.vertex(ends[0]).p).1 - radius < e.geom.gap,
+        }
+    })
+}
+
+/// Whether two edges come closer to each other than `sum`.
+fn within(a: &EdgeGeom, b: &EdgeGeom, sum: f64) -> bool {
+    let mut left = vec![(a.t0, a.t1)];
+    while let Some((lo, hi)) = left.pop() {
+        let bb = a.curve.bbox(lo, hi);
+        if !bb.grow(sum).overlaps(&b.bbox) {
+            continue;
+        }
+        let mid = 0.5 * (lo + hi);
+        let d = b.nearest(a.curve.eval(mid)).1;
+        let size = bb.diagonal();
+        if d < sum {
+            return true;
+        } else if d - size < sum {
+            // Too close to call counts as touching.
+            if size < 0.05 * sum {
+                return true;
+            }
+            left.extend([(lo, mid), (mid, hi)]);
+        }
+    }
+    false
 }
 
 impl Event {

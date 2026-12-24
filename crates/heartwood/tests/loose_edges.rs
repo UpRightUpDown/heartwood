@@ -193,6 +193,34 @@ fn random_flush_tools_give_no_wrong_solid() {
     }
 }
 
+/// Whether a tool is flush with a loose face depends on the edges that it meets,
+/// and not on how the part is turned.
+#[test]
+fn flush_tools_do_not_depend_on_a_turn() {
+    let part = block_between(vec3(0.0, 0.0, 0.0), vec3(40.0, 30.0, 20.0));
+    for seed in 0..12 {
+        let mut rng = Rng::new(seed);
+        let part = honest(&shifted(&part, 2e-5, &mut rng));
+        for i in 0..6 {
+            let mut r = |a: f64, b: f64| a + (b - a) * rng.unit();
+            // Some reach over the rim, others stay inside.
+            let (x, y) = (r(-5.0, 30.0), r(-5.0, 20.0));
+            let tool = block_between(vec3(x, y, 20.0), vec3(x + r(2.0, 15.0), y + r(2.0, 15.0), 25.0));
+            for op in OPS {
+                let count = |t: &Transform| {
+                    boolean(&part.transformed(t), &tool.transformed(t), op).map(|b| (b.face_count(), b.shells().len()))
+                };
+                let want = count(&Transform::IDENTITY);
+                for k in 1..5 {
+                    let axis = vec3(0.3, 0.1 * k as f64, 0.8).unit();
+                    let t = Transform::rotate(vec3(1.0, 2.0, 3.0), axis, 0.7 * k as f64);
+                    assert_eq!(count(&t), want, "{op:?} {seed} {i}, turn {k}");
+                }
+            }
+        }
+    }
+}
+
 #[test]
 fn a_body_tells_its_largest_gap() {
     let exact = rounded_block();

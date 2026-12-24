@@ -198,6 +198,41 @@ impl EdgeGeom {
         }
         self
     }
+    /// How far the curve is from a surface, along its whole length.
+    pub fn off(&self, s: &Surface) -> f64 {
+        const N: usize = 16;
+        let mut feet = None;
+        let mut at = |k: f64| {
+            let p = self.curve.eval(self.t0 + (self.t1 - self.t0) * k / N as f64);
+            let d = s.near_from(p, &mut feet).0.abs();
+            // On a free-form surface the last place can lead astray.
+            if s.free().is_none() || d <= 1e-9 {
+                return d;
+            }
+            let mut other = None;
+            let e = s.near_from(p, &mut other).0.abs();
+            if e < d {
+                feet = other;
+            }
+            d.min(e)
+        };
+        // Not a number is never less than anything.
+        let more = |a: (f64, f64), b: (f64, f64)| if b.1 <= a.1 { a } else { b };
+        let best = (0..=N).map(|k| (k as f64, at(k as f64))).fold((0.0, 0.0), more);
+        if best.1 <= 1e-9 {
+            return best.1;
+        }
+        // The largest distance is next to the largest of the samples.
+        let (mut lo, mut hi) = ((best.0 - 1.0).max(0.0), (best.0 + 1.0).min(N as f64));
+        let mut most = best.1;
+        for _ in 0..24 {
+            let (m, n) = (lo + (hi - lo) * 0.382, lo + (hi - lo) * 0.618);
+            let (x, y) = (at(m), at(n));
+            most = most.max(x).max(y);
+            if x < y { lo = m } else { hi = n }
+        }
+        most
+    }
     pub fn start(&self) -> Point {
         self.curve.eval(self.t0)
     }
@@ -449,6 +484,14 @@ impl Body {
         let edges = self.edges().map(|(_, e)| e.geom.gap);
         self.vertices().map(|(_, v)| v.tol).chain(edges).fold(0.0, f64::max)
     }
+    /// The ball of a vertex holds the ends of the tubes of its edges.
+    fn nest(&mut self, v: [VertId; 2], gap: f64) {
+        for v in v.into_iter().filter(|v| gap > 0.0 && v.is_some()) {
+            if self.vertex(v).tol < gap {
+                self.widen_vertex(v, gap);
+            }
+        }
+    }
     /// Lets a vertex reach as far as `tol`.
     pub(crate) fn widen_vertex(&mut self, v: VertId, tol: f64) {
         self.loosen(if tol > crate::TOL { tol } else { 0.0 });
@@ -457,10 +500,14 @@ impl Body {
     /// Gives an edge the same curve with a larger gap.
     pub(crate) fn widen_edge(&mut self, e: EdgeId, geom: Arc<EdgeGeom>) {
         self.loosen(geom.gap);
+        self.nest(self.edge(e).v, geom.gap);
         self.edges.get_mut(e.0).expect("no such edge").geom = geom;
     }
+    /// Adds an edge between two vertices. Where it has a gap, they get at least
+    /// that radius.
     pub fn add_edge(&mut self, geom: Arc<EdgeGeom>, v: [VertId; 2]) -> EdgeId {
         self.loosen(geom.gap);
+        self.nest(v, geom.gap);
         self.count_ends(v, 1);
         EdgeId(self.edges.push(Edge { geom, v, uses: SmallVec::new() }))
     }

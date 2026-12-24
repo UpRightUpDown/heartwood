@@ -29,7 +29,7 @@ mod split;
 use crate::bvh::Index;
 use crate::math::Aabb;
 use crate::par::join;
-use crate::topo::{Body, FaceId};
+use crate::topo::{Body, EdgeId, FaceId};
 use std::fmt;
 
 pub use inside::point_in_body;
@@ -69,6 +69,9 @@ pub enum BooleanError {
     Undecided,
     /// The kept fragments do not close up along an edge.
     Open,
+    /// This edge of the first or second body would have to reach so far that it
+    /// touches an edge or a vertex that it does not meet.
+    Crowded(EdgeId),
     /// A body reaches farther than [`REACH`](crate::REACH) from the origin.
     TooFar,
 }
@@ -84,6 +87,9 @@ impl fmt::Display for BooleanError {
             }
             BooleanError::Labels(id) => {
                 write!(f, "contradictory evidence about face {} of the first or second body", id.0)
+            }
+            BooleanError::Crowded(id) => {
+                write!(f, "edge {} of the first or second body would reach another edge or vertex", id.0)
             }
             BooleanError::Surfaces => write!(f, "could not work out where two surfaces meet"),
             BooleanError::Undecided => write!(f, "could not tell inside from outside for a part"),

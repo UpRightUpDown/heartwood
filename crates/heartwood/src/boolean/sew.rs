@@ -2,13 +2,14 @@
 
 use super::arrange::{Arrangement, IdMap, NONE, Piece, find, pair_key};
 use super::label::Keep;
-use super::loose::{miss, widened};
+use super::loose::{crowded, widened};
 use super::split::{Chain, Frags, Halves, trace};
 use super::{BooleanError, Op};
 use crate::bvh::Index;
 use crate::geom::{Curve, Surface};
 use crate::math::Vec3;
 use crate::par::{join, map, map_into};
+use crate::query::Entity;
 use crate::topo::{Body, Edge, EdgeGeom, EdgeId, Face, FaceId, Fin, Loop, LoopChart, VertId};
 use smallvec::{SmallVec, smallvec};
 use std::f64::consts::TAU;
@@ -59,6 +60,9 @@ struct Sew<'a> {
     /// Vertices of the first body where an edge ended and no longer does.
     left: Vec<VertId>,
     vert_map: [IdMap<u32, VertId>; 2],
+    /// Edges and vertices of the result that reach farther than they did before,
+    /// each with the edge of an input that this comes from.
+    grown: Vec<(Entity, EdgeId)>,
 }
 
 pub fn sew(ar: Arrangement, fr: Frags, keep: Keep, op: Op) -> Result<Body, BooleanError> {
@@ -72,6 +76,7 @@ pub fn sew(ar: Arrangement, fr: Frags, keep: Keep, op: Op) -> Result<Body, Boole
         edge_map: Default::default(),
         left: Vec::new(),
         vert_map: Default::default(),
+        grown: Vec::new(),
         ar,
         fr,
         keep,
@@ -90,10 +95,13 @@ pub fn sew(ar: Arrangement, fr: Frags, keep: Keep, op: Op) -> Result<Body, Boole
     s.make_edges()?;
     s.build(outs)?;
     // Freeing the working data takes about as long as the new index.
-    let Sew { mut body, ar, fr, uses, .. } = s;
+    let Sew { mut body, ar, fr, uses, grown, .. } = s;
     let ns = 300 * uses.len();
     join(ns, || Index::refresh(&mut body), || drop((ar, fr, uses)));
-    Ok(body)
+    match grown.into_iter().find(|&(x, _)| crowded(&body, x)) {
+        Some((_, e)) => Err(BooleanError::Crowded(e)),
+        None => Ok(body),
+    }
 }
 
 impl Sew<'_> {
@@ -521,7 +529,7 @@ impl Sew<'_> {
                 };
                 if new || (f.side, f.id) != (r.side, r.id) {
                     let face = self.ar.bodies[r.side as usize].face(r.id);
-                    most = most.max(miss(&piece.geom, &face.surface));
+                    most = most.max(piece.geom.off(&face.surface));
                 }
             }
             if let Some(g) = widened(&piece.geom, most) {
@@ -538,11 +546,12 @@ impl Sew<'_> {
 
     /// The same for the edges of a loop that nothing touched, when its face takes
     /// on the surface `s`.
-    fn widen_loop(&mut self, l: &Loop, s: &Surface) {
-        for fin in l.iter() {
+    fn widen_loop(&mut self, l: &Loop, names: &[EdgeId], s: &Surface) {
+        for (fin, &name) in l.iter().zip(names) {
             let geom = &self.body.edge(fin.edge).geom;
-            if let Some(g) = widened(geom, miss(geom, s)) {
+            if let Some(g) = widened(geom, geom.off(s)) {
                 self.body.widen_edge(fin.edge, g);
+                self.grown.push((Entity::Edge(fin.edge), name));
             }
         }
     }
@@ -651,6 +660,14 @@ impl Sew<'_> {
         let n = self.ar.pieces[p].n;
         let v = n.map(|k| if k == NONE { VertId::NONE } else { self.vert_at(k) });
         let geom = self.ar.pieces[p].geom.clone();
+        // The input edge that the piece is part of, and what it said of itself.
+        let src = self.ar.pieces[p].src;
+        let from = src.into_iter().find(|e| e.is_some()).unwrap_or(EdgeId::NONE);
+        let gap = |s: usize| match src[s].is_some() {
+            true => self.ar.bodies[s].edge(src[s]).geom.gap,
+            false => 0.0,
+        };
+        let before = gap(0).max(gap(1));
         for (v, q) in [(v[0], geom.start()), (v[1], geom.end())] {
             if v.is_some() {
                 let old = *self.body.vertex(v);
@@ -661,6 +678,9 @@ impl Sew<'_> {
                 }
                 if d > old.tol.max(0.1 * crate::TOL) {
                     self.body.widen_vertex(v, d * (1.0 + 1e-9));
+                    if d > crate::TOL {
+                        self.grown.push((Entity::Vertex(v), from));
+                    }
                 }
             }
         }
@@ -670,12 +690,20 @@ impl Sew<'_> {
                 self.left.extend(old);
                 self.body.set_ends(known, v);
             }
+            if geom.gap > before {
+                self.grown.push((Entity::Edge(known), from));
+            }
             if geom.gap > self.body.edge(known).geom.gap {
                 self.body.widen_edge(known, geom);
             }
             return Ok(known);
         }
-        Ok(self.body.add_edge(geom, v))
+        let grows = geom.gap > before;
+        let e = self.body.add_edge(geom, v);
+        if grows {
+            self.grown.push((Entity::Edge(e), from));
+        }
+        Ok(e)
     }
 
     fn vert_at(&mut self, k: u32) -> VertId {
@@ -779,7 +807,11 @@ impl Sew<'_> {
                     }
                     let new = Loop::from(&v[..]);
                     let to = self.ar.bodies[rep_side as usize].face(rep_id);
-                    self.widen_loop(&new, &to.surface);
+                    let mut names: SmallVec<[EdgeId; 8]> = old.iter().map(|x| x.edge).collect();
+                    if flip {
+                        names.reverse();
+                    }
+                    self.widen_loop(&new, &names, &to.surface);
                     loops.push(new);
                     continue;
                 }
