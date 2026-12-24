@@ -222,9 +222,7 @@ impl Sweep {
             self.push_event(a, up.wrapping_sub(1), up, true);
             let b = i;
             // The last point repeats the first, which is the smallest.
-            while i < last
-                && (i + 1 == last || less(self.v[i + 1], self.v[i]))
-            {
+            while i < last && (i + 1 == last || less(self.v[i + 1], self.v[i])) {
                 i += 1;
             }
             self.chains.push(Chain {
@@ -241,7 +239,13 @@ impl Sweep {
     }
 
     fn push_event(&mut self, at: usize, into: u32, out: u32, left: bool) {
-        self.events.push(Event { v: self.v[at], at: at as u32, into, out, left });
+        self.events.push(Event {
+            v: self.v[at],
+            at: at as u32,
+            into,
+            out,
+            left,
+        });
     }
 
     #[inline]
@@ -365,10 +369,13 @@ impl Sweep {
         order.clear();
         order.extend(events.iter().enumerate().map(|(i, e)| (e.v.0, i as u32)));
         order.sort_unstable_by(|a, b| {
-            a.0.x.total_cmp(&b.0.x).then(a.0.y.total_cmp(&b.0.y)).then_with(|| {
-                let (a, b) = (&events[a.1 as usize], &events[b.1 as usize]);
-                (a.v.1, a.left, a.at).cmp(&(b.v.1, b.left, b.at))
-            })
+            a.0.x
+                .total_cmp(&b.0.x)
+                .then(a.0.y.total_cmp(&b.0.y))
+                .then_with(|| {
+                    let (a, b) = (&events[a.1 as usize], &events[b.1 as usize]);
+                    (a.v.1, a.left, a.at).cmp(&(b.v.1, b.left, b.at))
+                })
         });
         let from = out.len();
         let mut res = Ok(());

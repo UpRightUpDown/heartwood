@@ -27,6 +27,9 @@ fn verified(b: &Body, chord: f64) -> (Mesh, usize) {
     let m = mesh_serial(b, &opt(chord));
     assert_eq!(m.bad_faces, vec![], "bad faces");
     assert_eq!(m, mesh(b, &opt(chord)), "threads change the result");
+    let mut again = mesh_serial(&torus(&Frame::WORLD, 3.0, 1.0), &opt(0.1));
+    mesh_into(b, &opt(chord), &mut again);
+    assert_eq!(m, again, "old contents change the result");
     assert_eq!(m.triangles.len(), m.face_of_triangle.len());
     assert_eq!(m.triangles.len(), m.triangle_normals.len());
     let mut edges: BTreeMap<(u32, u32), i32> = BTreeMap::new();

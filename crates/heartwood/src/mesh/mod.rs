@@ -61,6 +61,9 @@ struct Samples {
     v: [u32; 2],
     first: u32,
     n: u32,
+    /// Centre, axis and radius of an edge that is a full circle, kept here so
+    /// that the many round walls of a part need not look up their edges.
+    circle: Option<(Vec3, Vec3, f64)>,
 }
 
 thread_local! {
@@ -77,21 +80,32 @@ const SPLIT: usize = 6000;
 /// closer together than the chord tolerance. The edges of such faces are then
 /// sampled more finely, a few times over, before the face is reported.
 pub fn mesh(body: &Body, opt: &MeshOptions) -> Mesh {
-    run(body, opt, cfg!(feature = "parallel"))
+    let mut out = Mesh::default();
+    run(body, opt, cfg!(feature = "parallel"), &mut out);
+    out
 }
 
 /// Same as [`mesh`], on the calling thread only.
 pub fn mesh_serial(body: &Body, opt: &MeshOptions) -> Mesh {
-    run(body, opt, false)
+    let mut out = Mesh::default();
+    run(body, opt, false, &mut out);
+    out
 }
 
-fn run(body: &Body, opt: &MeshOptions, parallel: bool) -> Mesh {
+/// Same as [`mesh_serial`], in the memory of an earlier mesh. Touching fresh
+/// memory takes a good part of the time for a large mesh, so this pays when a
+/// body is meshed again after every change.
+pub fn mesh_into(body: &Body, opt: &MeshOptions, out: &mut Mesh) {
+    run(body, opt, false, out);
+}
+
+fn run(body: &Body, opt: &MeshOptions, parallel: bool, out: &mut Mesh) {
     assert!(
         opt.chord > 0.0 && opt.angle > 0.0,
         "mesh tolerances must be positive"
     );
     let mut finer: Vec<u8> = Vec::new();
-    let mut out = attempt(body, opt, &finer, parallel);
+    attempt(body, opt, &finer, parallel, out);
     for _ in 0..4 {
         if out.bad_faces.is_empty() {
             break;
@@ -102,18 +116,19 @@ fn run(body: &Body, opt: &MeshOptions, parallel: bool) -> Mesh {
                 finer[fin.edge.0 as usize] += 1;
             }
         }
-        let next = attempt(body, opt, &finer, parallel);
+        let mut next = Mesh::default();
+        attempt(body, opt, &finer, parallel, &mut next);
         if next.bad_faces.len() > out.bad_faces.len() {
             break;
         }
-        out = next;
+        *out = next;
     }
-    out
 }
 
-fn attempt(body: &Body, opt: &MeshOptions, finer: &[u8], parallel: bool) -> Mesh {
+fn attempt(body: &Body, opt: &MeshOptions, finer: &[u8], parallel: bool, out: &mut Mesh) {
     let angle = opt.angle.min(FRAC_PI_2);
-    let (mut pos, edges) = sample_edges(body, opt.chord, angle, finer, parallel);
+    let mut pos = std::mem::take(&mut out.positions);
+    let edges = sample_edges(body, opt.chord, angle, finer, parallel, &mut pos);
     let faces: Vec<FaceId> = body.faces().map(|(id, _)| id).collect();
     // Every point of an edge is on the rim of two faces.
     let total = 2 * (pos.len() + faces.len());
@@ -124,8 +139,7 @@ fn attempt(body: &Body, opt: &MeshOptions, finer: &[u8], parallel: bool) -> Mesh
         chord: opt.chord,
         angle,
     };
-    let work = |faces: &[FaceId], weight: usize| {
-        let mut part = Part::default();
+    let work = |faces: &[FaceId], weight: usize, mut part: Part| {
         part.normals.reserve(weight / 2);
         part.tris.reserve(weight);
         part.tri_normals.reserve(weight);
@@ -143,8 +157,10 @@ fn attempt(body: &Body, opt: &MeshOptions, finer: &[u8], parallel: bool) -> Mesh
             use rayon::prelude::*;
             let weight = |f: &FaceId| {
                 let face = body.face(*f);
-                let rim: usize =
-                    face.fins().map(|x| edges[x.edge.0 as usize].n as usize + 1).sum();
+                let rim: usize = face
+                    .fins()
+                    .map(|x| edges[x.edge.0 as usize].n as usize + 1)
+                    .sum();
                 rim + 2 * face.loops.len() + inner_points(&face.surface, opt.chord, angle, rim)
             };
             let weights: Vec<usize> = faces.iter().map(weight).collect();
@@ -157,12 +173,27 @@ fn attempt(body: &Body, opt: &MeshOptions, finer: &[u8], parallel: bool) -> Mesh
                     (from, sum) = (i + 1, 0);
                 }
             }
-            break 'parts runs.into_par_iter().map(|(f, w)| work(f, w)).collect();
+            break 'parts runs
+                .into_par_iter()
+                .map(|(f, w)| work(f, w, Part::default()))
+                .collect();
         }
         let _ = parallel;
-        vec![work(&faces, total)]
+        let mut part = Part {
+            points: Vec::new(),
+            normals: std::mem::take(&mut out.normals),
+            tris: std::mem::take(&mut out.triangles),
+            tri_normals: std::mem::take(&mut out.triangle_normals),
+            faces: std::mem::take(&mut out.face_of_triangle),
+            bad: std::mem::take(&mut out.bad_faces),
+        };
+        part.normals.clear();
+        part.tris.clear();
+        part.tri_normals.clear();
+        part.faces.clear();
+        part.bad.clear();
+        vec![work(&faces, total, part)]
     };
-    let mut out = Mesh::default();
     if parts.len() == 1 {
         let p = parts.into_iter().next().unwrap();
         pos.extend_from_slice(&p.points);
@@ -172,14 +203,15 @@ fn attempt(body: &Body, opt: &MeshOptions, finer: &[u8], parallel: bool) -> Mesh
         out.face_of_triangle = p.faces;
         out.bad_faces = p.bad;
     } else {
-        join(&mut out, &mut pos, &parts);
+        join(out, &mut pos, &parts);
     }
     out.positions = pos;
-    out
 }
 
 /// Puts the parts one after the other and renumbers what they made.
 fn join(out: &mut Mesh, pos: &mut Vec<[f64; 3]>, parts: &[Part]) {
+    out.normals.clear();
+    out.bad_faces.clear();
     let edge_points = pos.len() as u32;
     let sum = |f: fn(&Part) -> usize| parts.iter().map(f).sum::<usize>();
     let tris = sum(|p| p.tris.len());
@@ -249,7 +281,12 @@ fn inner_points(s: &Surface, chord: f64, angle: f64, rim: usize) -> usize {
 fn inner_total(body: &Body, chord: f64, angle: f64) -> usize {
     let mut sum = 0;
     for (_, f) in body.faces() {
-        sum += inner_points(&f.surface, chord, angle, if f.loops.is_empty() { 0 } else { 200 });
+        sum += inner_points(
+            &f.surface,
+            chord,
+            angle,
+            if f.loops.is_empty() { 0 } else { 200 },
+        );
         if sum > SPLIT {
             break;
         }
@@ -285,29 +322,35 @@ impl Turns {
     }
 }
 
-/// Points of all edges that bound a face. Vertices come first, then the inner
-/// points of each edge in turn. The result is indexed by edge number.
+/// Fills `pos` with the points of all edges that bound a face. Vertices come
+/// first, then the inner points of each edge in turn. The result is indexed by
+/// edge number.
 fn sample_edges(
     body: &Body,
     chord: f64,
     angle: f64,
     finer: &[u8],
     parallel: bool,
-) -> (Vec<[f64; 3]>, Vec<Samples>) {
+    pos: &mut Vec<[f64; 3]>,
+) -> Vec<Samples> {
+    pos.clear();
     let none = Samples {
         v: [u32::MAX; 2],
         first: 0,
         n: 0,
+        circle: None,
     };
     let mut edges = vec![none; body.edges.capacity()];
     let mut vert = vec![u32::MAX; body.verts.capacity()];
-    let mut pos: Vec<[f64; 3]> = Vec::new();
     let mut ids: Vec<EdgeId> = Vec::with_capacity(body.edge_count());
     for (id, e) in body.edges() {
         if e.uses.is_empty() {
             continue;
         }
         ids.push(id);
+        if let (true, Curve::Circle { f, r }) = (e.is_ring(), &e.geom.curve) {
+            edges[id.0 as usize].circle = Some((f.o, f.z, *r));
+        }
         for k in 0..2 {
             if e.v[k].is_some() {
                 let v = &mut vert[e.v[k].0 as usize];
@@ -393,22 +436,18 @@ fn sample_edges(
             break 'done;
         }
         let _ = parallel;
-        sample(&ids, &mut pos, &mut count);
+        sample(&ids, pos, &mut count);
     }
     for (id, n) in ids.iter().zip(count) {
         let e = &mut edges[id.0 as usize];
         if e.v[0] == u32::MAX && n > 0 {
-            *e = Samples {
-                v: [at; 2],
-                first: at + 1,
-                n: n - 1,
-            };
+            (e.v, e.first, e.n) = ([at; 2], at + 1, n - 1);
         } else {
             (e.first, e.n) = (at, n);
         }
         at += n;
     }
-    (pos, edges)
+    edges
 }
 
 impl Mesh {

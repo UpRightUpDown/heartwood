@@ -193,20 +193,17 @@ fn walls(sh: &Shared, face: &Face, s: &Surface, part: &mut Part) -> Option<()> {
     };
     let flip = if face.sense { 1.0 } else { -1.0 };
     let ring = |fin: &crate::topo::Fin| {
-        let e = sh.body.get_edge(fin.edge)?;
-        let Curve::Circle { f: c, r } = &e.geom.curve else {
-            return None;
-        };
-        if !e.is_ring() || c.z.cross(f.z).norm2() > 1e-18 {
+        let s = &sh.edges[fin.edge.0 as usize];
+        let (o, z, r) = s.circle?;
+        if z.cross(f.z).norm2() > 1e-18 {
             return None;
         }
-        let s = &sh.edges[fin.edge.0 as usize];
         // Direction in which the points run around the axis, and the loop.
-        let turn = c.z.dot(f.z).signum() * flip;
+        let turn = z.dot(f.z).signum() * flip;
         let ahead = (turn > 0.0) == fin.fwd;
         let q = vec(sh.pos[s.v[0] as usize]) - f.o;
         let u = flip * atan2(q.dot(f.y), q.dot(f.x));
-        Some((s.v[0], s.n + 1, turn > 0.0, ahead, u, c.o, *r))
+        Some((s.v[0], s.n + 1, turn > 0.0, ahead, u, o, r))
     };
     let (mut a, mut b) = (ring(f0)?, ring(f1)?);
     if !a.3 {
@@ -232,29 +229,34 @@ fn walls(sh: &Shared, face: &Face, s: &Surface, part: &mut Part) -> Option<()> {
             part.normals.push(arr32(e * k + tilt));
         }
     }
-    let nb = if shared { na } else { na + n };
-    let (mut i, mut j) = (0, start);
-    for _ in 0..n {
-        let (i2, j2) = (
-            if i + 1 == n { 0 } else { i + 1 },
-            if j + 1 == n { 0 } else { j + 1 },
-        );
-        let (p, p2, q, q2) = (index(i, a.2), index(i2, a.2), index(j, b.2), index(j2, b.2));
-        let (np, np2, nq, nq2) = if shared {
-            (na + p, na + p2, na + p, na + p2)
+    let step = |k: u32| if k + 1 == n { 0 } else { k + 1 };
+    let from = part.tris.len();
+    part.tris.resize(from + 2 * n as usize, [0; 3]);
+    part.tri_normals.resize(from + 2 * n as usize, [0; 3]);
+    let out = part.tris[from..].chunks_exact_mut(2);
+    let out = out.zip(part.tri_normals[from..].chunks_exact_mut(2));
+    // Corners of the two triangles among the four points of a step, split
+    // along the shorter diagonal.
+    let k = if rest > 0.0 {
+        [[0, 1, 2], [1, 3, 2]]
+    } else {
+        [[0, 1, 3], [0, 3, 2]]
+    };
+    let (mut p, mut q, mut j) = (index(0, a.2), index(start, b.2), start);
+    for (i, (t, m)) in out.enumerate() {
+        j = step(j);
+        let (p2, q2) = (index(step(i as u32), a.2), index(j, b.2));
+        let v = [a.0 + p, a.0 + p2, b.0 + q, b.0 + q2];
+        let w = if shared {
+            [p, p2, p, p2]
         } else {
-            (na + p, na + p2, nb + q, nb + q2)
+            [p, p2, n + q, n + q2]
         };
-        let (p, p2, q, q2) = (a.0 + p, a.0 + p2, b.0 + q, b.0 + q2);
-        // The shorter diagonal.
-        if rest > 0.0 {
-            part.tris.extend([[p, p2, q], [p2, q2, q]]);
-            part.tri_normals.extend([[np, np2, nq], [np2, nq2, nq]]);
-        } else {
-            part.tris.extend([[p, p2, q2], [p, q2, q]]);
-            part.tri_normals.extend([[np, np2, nq2], [np, nq2, nq]]);
+        for h in 0..2 {
+            t[h] = k[h].map(|c: usize| v[c]);
+            m[h] = k[h].map(|c| na + w[c]);
         }
-        (i, j) = (i2, j2);
+        (p, q) = (p2, q2);
     }
     Some(())
 }
