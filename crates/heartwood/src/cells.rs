@@ -23,7 +23,7 @@ use crate::geom::{Curve, Surface};
 use crate::intersect::{curve_surface, surfaces::line_quadric};
 use crate::math::{Aabb, Point, Vec3, vec::vec3};
 use crate::query::{GRAZE, Side, by_ray};
-use crate::topo::{Body, Face, FaceId, Spot};
+use crate::topo::{Body, EdgeId, Face, FaceId, Spot};
 use smallvec::SmallVec;
 use std::sync::{Arc, OnceLock};
 
@@ -48,6 +48,9 @@ pub(crate) struct Cells {
 struct Cell {
     /// In the order of their handles.
     faces: Faces,
+    /// The loose edges that enter the cell. Between two of its points no other one
+    /// can be in the way.
+    loose: Box<[EdgeId]>,
     kind: Kind,
 }
 
@@ -140,7 +143,7 @@ impl Cells {
             size: cell,
             k: vec3(k(0), k(1), k(2)),
             n,
-            room: 2e-4 * cell.max_elem(),
+            room: (2e-4 * cell.max_elem()).max(3.0 * body.loose),
             slots: std::iter::repeat_with(Slot::new).take(count).collect(),
         }
     }
@@ -376,7 +379,18 @@ impl Cell {
             .filter(|(id, f)| enters(*id, &f.surface))
             .map(|(id, f)| (id, f.clone()))
             .collect();
-        let mut cell = Cell { faces, kind: Kind::Hard };
+        let mut loose: Vec<EdgeId> = Vec::new();
+        for (_, f) in faces.iter().filter(|(_, f)| body.loose > 0.0 && body.places(f).gap > 0.0) {
+            loose.extend(f.fins().map(|x| x.edge).filter(|&e| {
+                let e = body.edge(e);
+                let ends = e.v.iter().filter(|v| v.is_some()).map(|&v| body.vertex(v));
+                let reach = ends.map(|v| v.slack()).fold(e.geom.gap, f64::max);
+                reach > 0.0 && e.geom.bbox.grow(1.2 * reach).overlaps(&bb)
+            }));
+        }
+        loose.sort_unstable();
+        loose.dedup();
+        let mut cell = Cell { faces, loose: loose.into(), kind: Kind::Hard };
         if cell.faces.len() > MANY && depth < DEPTH {
             cell.kind = Kind::Split(Box::new(Split { mid, half, kids: Default::default() }));
         } else if cell.faces.len() <= MOST {
@@ -487,9 +501,9 @@ impl Cell {
     /// Whether the way to a test point can lead through a slit between two faces.
     #[inline]
     fn slips(&self, body: &Body, p: Point, t: &Test) -> bool {
-        body.loose > 0.0 && {
+        !self.loose.is_empty() && {
             let (way, len) = (t.p - p, t.p.dist(p));
-            self.faces.iter().any(|(_, f)| body.slips(f, p, way / len.max(1e-300), len))
+            self.loose.iter().any(|&e| body.slips_by(e, p, way / len.max(1e-300), len))
         }
     }
 

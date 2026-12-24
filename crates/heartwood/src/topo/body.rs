@@ -716,19 +716,18 @@ impl Body {
     /// through between this face and the next one, so what it crosses says nothing
     /// about its two ends. Any other line crosses a face there or stays clear.
     pub(crate) fn slips(&self, face: &Face, o: Point, d: Vec3, len: f64) -> bool {
-        let places = self.places(face);
-        if places.gap == 0.0 {
-            return false;
-        }
+        self.places(face).gap > 0.0 && face.fins().any(|fin| self.slips_by(fin.edge, o, d, len))
+    }
+
+    /// The same for one edge and its two vertices.
+    pub(crate) fn slips_by(&self, e: EdgeId, o: Point, d: Vec3, len: f64) -> bool {
+        let e = self.edge(e);
         let by_vertex = |v: VertId| {
             let v = self.vertex(v);
             let t = (v.p - o).dot(d).clamp(0.0, len);
             v.slack() > 0.0 && v.p.dist(o + d * t) <= 1.2 * v.tol
         };
-        face.fins().any(|fin| {
-            let e = self.edge(fin.edge);
-            e.v.into_iter().filter(|v| v.is_some()).any(by_vertex) || passes(&e.geom, o, d, len)
-        })
+        e.v.into_iter().filter(|v| v.is_some()).any(by_vertex) || passes(&e.geom, o, d, len)
     }
 
     /// Whether a point is as close to a loose edge or vertex of a face as the
