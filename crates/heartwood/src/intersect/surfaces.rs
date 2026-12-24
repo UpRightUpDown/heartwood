@@ -208,7 +208,9 @@ fn plane_cylinder(f: &Frame, cyl: &Surface, out: &mut Out) {
     let q = g.o + g.z * (out.region.center() - g.o).dot(g.z);
     if parallel(c.abs(), out) {
         let n = f.z.reject(g.z).unit();
-        let h = (f.o - q).dot(n);
+        // Along the normal of the plane itself: its origin may be far away, and
+        // along `n` the smallest tilt would count over all of that way.
+        let h = (f.o - q).dot(f.z);
         if h.abs() >= r - out.tol {
             return;
         }
