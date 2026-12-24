@@ -75,6 +75,8 @@ const here = (path) => fileURLToPath(new URL(path, import.meta.url));
 function lineOf(args) {
   const { stdout, error, signal, status } = spawnSync(process.execPath, args, {
     timeout: LIMIT,
+    // Emscripten catches the usual signal.
+    killSignal: "SIGKILL",
     encoding: "utf8",
     stdio: ["ignore", "pipe", "ignore"],
   });
