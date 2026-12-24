@@ -525,10 +525,8 @@ impl Sweep {
                     let y = self.status[k - 1];
                     let up = self.intervals[y as usize].up;
                     new.gap = [self.chains[up as usize].cur, ev.at];
-                    if let Some(&x) = self.status.get(k) {
-                        if !self.apart(y, x, ev) {
-                            return Err(Tangled);
-                        }
+                    if k < self.status.len() && !self.apart(y, self.status[k], ev) {
+                        return Err(Tangled);
                     }
                 }
                 if let Some(&x) = self.status.get(k) {

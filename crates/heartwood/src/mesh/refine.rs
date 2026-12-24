@@ -363,17 +363,18 @@ impl<'a> Net<'a> {
                         worst = (g[k].abs(), h);
                     }
                 }
-                // How far the surface is away when a split is refused.
-                let mut far = worst.0;
+                // How far the surface is away, also when a split is refused.
+                let far = if worst.1 == NONE {
+                    skin.inside(self.tris[t], g)
+                } else {
+                    worst.0
+                };
                 let split = if worst.1 != NONE {
                     match self.aside(worst.1, skin) {
                         Some((t, at)) => self.split_tri(t, at),
                         None => self.split_edge(worst.1),
                     }
-                } else if {
-                    far = skin.inside(self.tris[t], g);
-                    far > most
-                } {
+                } else if far > most {
                     let [a, b, c] = self.tris[t].map(|v| self.p(v));
                     self.split_tri(t as u32, (a + b + c) * (1.0 / 3.0))
                 } else if !skin.tilted(self.tris[t]) {
