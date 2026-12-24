@@ -118,7 +118,8 @@ def times(k, mode, names, a):
 def memory(k, mode, names, a):
     for name in names:
         p = start(k, mode, ["memory", name], a.quick)
-        row = Lines(p).next(a.limit)
+        # A case makes many results here, and may take up to 25 s with --quick when each of them is fast enough.
+        row = Lines(p).next(a.limit + 25)
         p.kill(); p.wait()
         yield dict(case=name, error=row) if isinstance(row, str) else row
 

@@ -167,7 +167,6 @@
 {"case": "C22/torus", "unsupported": true, "mode": "1", "quick": true},
 {"case": "C22/menger2", "unsupported": true, "mode": "1", "quick": true},
 {"case": "C22/slab", "unsupported": true, "mode": "1", "quick": true},
-{"case": "C23/H50/change", "unsupported": true, "mode": "1", "quick": true},
 {"case": "C23/H100/build", "unsupported": true, "mode": "1", "quick": true},
 {"case": "C23/H100/change", "unsupported": true, "mode": "1", "quick": true},
 {"case": "C25/field-box", "unsupported": true, "mode": "1", "quick": true},
@@ -200,7 +199,8 @@
 {"case": "C9/L1/multi", "unsupported": true, "mode": "1", "quick": true},
 {"case": "C9/L2/seq", "unsupported": true, "mode": "1", "quick": true},
 {"case": "C9/L2/multi", "unsupported": true, "mode": "1", "quick": true},
-{"case": "C23/H50/build", "unsupported": true, "mode": "1", "quick": true}
+{"case": "C23/H50/build", "unsupported": true, "mode": "1", "quick": true},
+{"case": "C23/H50/change", "error": "no answer within 30 s", "mode": "1", "quick": true}
 ],
 "fuzz": null
 }

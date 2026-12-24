@@ -57,7 +57,7 @@
       "url": "https://github.com/tangency-labs/solidcraft",
       "commit": "a8f497e0835858b8fb9c623701bd998514811229",
       "only": ["/Cargo.toml", "/Cargo.lock", "/LICENSE*", "/NOTICE", "/THIRD-PARTY-LICENSES.txt", "/xtask/", "/tests/step-conformance/", "/tests/step-regressions/block_edge_off_its_face.step", "/solidcore/", "!/solidcore/fixtures/",
-               "/crates/kernel/", "/crates/kernel-api/", "/crates/kernel-solidcore/", "/crates/smlib/"],
+               "/crates/kernel/", "/crates/kernel-api/", "/crates/kernel-solidcore/", "/crates/smlib/", "/crates/geom/", "/crates/math/", "/crates/profile/", "/vendor/occt-capi/"],
       "crates": {
         "solidcore": "solidcore/crates/solidcore",
         "solidcore-convert": "solidcore/crates/solidcore-convert",
