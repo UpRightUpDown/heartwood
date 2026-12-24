@@ -4,8 +4,8 @@
 //! `HEARTWOOD_FUZZ=1000000 cargo test -p heartwood-capi --test hostile` runs
 //! longer, and `HEARTWOOD_SEED` chooses other arguments. A call that takes very
 //! long is named with its number. `HEARTWOOD_SHOW` with that number prints the
-//! bodies that the call gets. The test also lists the calls on which the kernel
-//! panicked, but it only fails when the panic came from this crate.
+//! bodies that the call gets. A panic is a mistake wherever it happens, also when
+//! the caller only gets an error for it, so the test fails and names each call.
 
 use heartwood::audit::Rng;
 use heartwood_capi::args::*;
@@ -550,12 +550,7 @@ fn random_arguments_never_crash() {
     std::env::set_current_dir(&dir).unwrap();
     let found = run(seed, calls);
     assert_eq!(hw_live_objects(), 0);
-    if !found.is_empty() {
-        // The kernel gave up on a body, and the caller got an error for it.
-        println!("mistakes inside the library, with seed and call: {found:#?}");
-    }
-    let own = |text: &&String| text.contains("heartwood-capi") || text.contains("heartwood-io");
-    assert_eq!(found.keys().find(own), None);
+    assert!(found.is_empty(), "mistakes inside the library, with seed and call: {found:#?}");
 }
 
 #[test]
