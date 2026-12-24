@@ -462,7 +462,10 @@ fn build(c: Coords, sense: bool, fins: &[(Arc<EdgeGeom>, bool)]) -> Segs {
         }
         let at = |t: f64| {
             let p = g.curve.eval(t);
-            let (mut a, b) = c.on_curve(&g.curve, t, last.get());
+            let (mut a, b) = match c.s.free() {
+                Some(_) => c.on_curve(&g.curve, t, last.get()),
+                None => c.at(p),
+            };
             // The angle at an apex is that of the ruling that runs into it.
             if pole(p) {
                 let k = if t - g.t0 < g.t1 - t { 1e-4 } else { -1e-4 };
