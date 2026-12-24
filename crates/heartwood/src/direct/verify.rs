@@ -11,6 +11,7 @@ use crate::boolean::point_in_body;
 use crate::bvh::Bvh;
 use crate::geom::{Curve, Surface};
 use crate::intersect::{SurfacePair, curve_surface, intersect_surfaces};
+use crate::mass::face_mass;
 use crate::math::poly::Zeros;
 use crate::math::{Aabb, Frame, Point, Vec3, angle_diff, atan2, sin_cos};
 use crate::topo::{
@@ -72,6 +73,8 @@ pub(super) enum Fault {
     Clash(FaceId, FaceId),
     /// The shell with this face went from inside to outside, or back.
     Shell(FaceId),
+    /// The body has shrunk to nothing.
+    Nothing,
 }
 
 /// With more loops than this a face gets a tree over them.
@@ -326,12 +329,21 @@ fn in_one_region<'a>(
             l
         })
         .collect();
-    let turns: SmallVec<[i32; 8]> = match s {
-        Surface::Cylinder { .. } | Surface::Cone { .. } => {
-            loops.iter().map(|l| winding(s, l)).collect()
-        }
-        _ => smallvec![0; n],
+    let long = matches!(s, Surface::Cylinder { .. } | Surface::Cone { .. });
+    let laid: SmallVec<[(i32, f64); 8]> = if long {
+        loops.iter().map(|l| unroll(s, l, 16)).collect()
+    } else {
+        smallvec![(0, 0.0); n]
     };
+    let turns: SmallVec<[i32; 8]> = laid.iter().map(|x| x.0).collect();
+    if long {
+        // One loop goes around the face, or it lies between rings. All other
+        // loops are holes.
+        let outer = laid.iter().filter(|x| x.0 == 0 && (x.1 > 0.0) == sense).count();
+        if outer + turns.iter().any(|&t| t != 0) as usize != 1 {
+            return false;
+        }
+    }
     // Without a loop at each end a cylinder would never stop, and neither would
     // a cone without one at its wide end.
     let open: i32 = turns.iter().sum::<i32>() * if sense { 1 } else { -1 };
@@ -368,22 +380,55 @@ fn in_one_region<'a>(
     })
 }
 
-/// How often a loop goes round the axis of its surface.
-fn winding(s: &Surface, l: &Fins) -> i32 {
-    let mut sum = 0.0;
+/// How often a loop goes round the axis of a cylinder or a cone, and the area
+/// it runs around on the unrolled surface, positive when counter-clockwise.
+fn unroll(s: &Surface, l: &Fins, n: usize) -> (i32, f64) {
+    let tip = s.apex();
+    // Angle and height, without an angle at the tip of a cone.
+    let at = |g: &EdgeGeom, fwd: bool, k: usize| {
+        let k = if fwd { k } else { n - k };
+        let p = g.curve.eval(g.t0 + (g.t1 - g.t0) * k as f64 / n as f64);
+        let q = s.invert(p);
+        ((!tip.is_some_and(|t| t.dist2(p) < 1e-14)).then_some(q.x), q.y)
+    };
+    let (mut area, mut turn) = (0.0, 0.0);
+    let (mut u, mut last) = (0.0, None);
+    let mut through_tip = false;
+    let mut size = (Aabb::EMPTY, 0.0);
     for (g, fwd) in l {
-        const N: usize = 16;
-        let at = |k: usize| s.invert(g.curve.eval(g.t0 + (g.t1 - g.t0) * k as f64 / N as f64)).x;
-        let mut a = at(0);
-        let mut turn = 0.0;
-        for k in 1..=N {
-            let c = at(k);
-            turn += angle_diff(c, a);
-            a = c;
+        let mut v = at(g, *fwd, 0).1;
+        for k in 0..=n {
+            let (a, h) = at(g, *fwd, k);
+            let from = u;
+            match (a, last) {
+                (Some(a), Some(l)) => {
+                    let d = angle_diff(a, l);
+                    turn += d;
+                    u += d;
+                    area += 0.5 * (from + u) * (h - v);
+                }
+                (Some(a), None) => {
+                    // The first point, or the first one after the tip. A ruling
+                    // leads there, so the angle was the same before.
+                    u = if through_tip { u + angle_diff(a, u) } else { a };
+                    area += u * (h - v);
+                }
+                (None, _) => {
+                    through_tip = true;
+                    area += u * (h - v);
+                }
+            }
+            last = a;
+            v = h;
+            size.0.add(Vec3::new(u, h, 0.0));
         }
-        sum += if *fwd { turn } else { -turn };
     }
-    (sum / TAU).round() as i32
+    size.1 = size.0.size().x * size.0.size().y;
+    if area.abs() < 0.02 * size.1 && n < 256 {
+        // Too thin to be sure with so few points.
+        return unroll(s, l, 512);
+    }
+    (if through_tip { 0 } else { (turn / TAU).round() as i32 }, area)
 }
 
 /// The width of a band between two rings that go straight around its surface,
@@ -824,6 +869,7 @@ fn one_side(b: &Body, f: &Look, s: &Surface) -> bool {
 /// Makes sure that no shell near the edit changed sides, and that a shell that
 /// moved as a whole did not either.
 fn shells_stay(old: &Body, b: &Body, touched: &[&Touched], close: &[FaceId]) -> Result<(), Fault> {
+    let remade = touched.iter().any(|t| t.remade);
     let is_touched = |f: FaceId| touched.binary_search_by_key(&f, |t| t.id).is_ok();
     let around = |b: &Body, f: FaceId, out: &mut Vec<FaceId>| {
         for fin in b.face(f).fins() {
@@ -868,7 +914,17 @@ fn shells_stay(old: &Body, b: &Body, touched: &[&Touched], close: &[FaceId]) -> 
             }
             i += 1;
         }
-        if shell.len() == b.face_count() {
+        let all = shell.len() == b.face_count();
+        if remade {
+            // Faces are gone. What is left of a shell can be inside out, when
+            // the part has shrunk to nothing and its hollows have not.
+            let volume: f64 = shell.iter().map(|&f| face_mass(b, f).volume).sum();
+            let hollow = !all && is_within(b, &shell) == Some(true);
+            if (volume > 0.0) == hollow {
+                return Err(if all { Fault::Nothing } else { Fault::Shell(start) });
+            }
+        }
+        if all {
             return Ok(());
         }
         rooted.extend(seen);
@@ -876,31 +932,36 @@ fn shells_stay(old: &Body, b: &Body, touched: &[&Touched], close: &[FaceId]) -> 
     }
     for shell in suspects {
         let id = shell[0];
-        let inside = |b: &Body| -> Option<bool> {
-            let first = shell.iter().copied().find(|&f| b.get_face(f).is_some())?;
-            let p = some_point(b, first);
-            let mut rest = b.clone();
-            let mut all = vec![first];
-            let mut seen: std::collections::HashSet<FaceId> = [first].into();
-            let mut i = 0;
-            let mut next = Vec::new();
-            while i < all.len() {
-                next.clear();
-                around(b, all[i], &mut next);
-                all.extend(next.iter().copied().filter(|f| seen.insert(*f)));
-                i += 1;
-            }
-            for &f in &all {
-                rest.remove_face(f);
-            }
-            if rest.is_empty() { Some(false) } else { point_in_body(&rest, p, TOL) }
-        };
-        let (was, is) = (inside(old), inside(b));
+        let (was, is) = (is_within(old, &shell), is_within(b, &shell));
         if was.is_none() || was != is {
             return Err(Fault::Shell(id));
         }
     }
     Ok(())
+}
+
+/// Whether the shell with these faces, some of which may be gone, lies within
+/// the material of the others.
+fn is_within(b: &Body, shell: &[FaceId]) -> Option<bool> {
+    let first = shell.iter().copied().find(|&f| b.get_face(f).is_some())?;
+    let p = some_point(b, first);
+    let mut rest = b.clone();
+    let mut all = vec![first];
+    let mut seen: std::collections::HashSet<FaceId> = [first].into();
+    let mut i = 0;
+    while i < all.len() {
+        for fin in b.face(all[i]).fins() {
+            let f = b.edge(fin.edge).mate(fin.fwd).face;
+            if seen.insert(f) {
+                all.push(f);
+            }
+        }
+        i += 1;
+    }
+    for &f in &all {
+        rest.remove_face(f);
+    }
+    if rest.is_empty() { Some(false) } else { point_in_body(&rest, p, TOL) }
 }
 
 fn some_point(b: &Body, f: FaceId) -> Point {

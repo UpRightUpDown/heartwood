@@ -333,6 +333,7 @@ impl From<Fault> for DirectError {
             Fault::Layout(f) => DirectError::Torn(f),
             Fault::Clash(f, g) => DirectError::Collision(f, g),
             Fault::Shell(f) => DirectError::Torn(f),
+            Fault::Nothing => DirectError::Vanishes,
         }
     }
 }
