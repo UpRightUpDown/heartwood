@@ -6,13 +6,13 @@
 //! where the curve bends, with spacing that changes slowly, and all solved for
 //! afresh on the surfaces themselves.
 
-use super::cells::{Fail, Tracer, ZONE};
+use super::cells::{Fail, LINK, NODE, Tracer};
 use super::other::Against;
 use super::roots;
 use super::side::{Cell, Side};
 use super::{FreeCrossing, FreeLine, FreeTrace};
 use crate::math::vec::vec2;
-use crate::math::{Point, Vec2, Vec3};
+use crate::math::{Point, Vec2, Vec3, exp, ln};
 
 /// The turn from one point to the next, in radian.
 const TURN: f64 = 0.2;
@@ -23,21 +23,25 @@ const KINK: f64 = 0.1;
 
 /// A point on both surfaces.
 #[derive(Clone, Copy)]
-struct Spot {
+pub struct Spot {
     /// Positions on both patches of a pair.
     x: [f64; 4],
-    p: Point,
+    pub p: Point,
     /// The direction in which the curve runs, a unit vector.
-    d: Vec3,
+    pub d: Vec3,
     /// Distance between the two surfaces.
     gap: f64,
 }
 
-/// A nearly straight stretch of a curve inside one pair.
+/// A nearly straight stretch of a curve inside one pair, or between two of
+/// them.
 #[derive(Clone, Copy)]
 struct Step {
-    leaf: u32,
     ends: [Spot; 2],
+    /// The pair to which each end belongs.
+    leaf: [u32; 2],
+    /// It leads through a place of contact.
+    link: bool,
 }
 
 impl Step {
@@ -51,16 +55,76 @@ impl Step {
     }
 }
 
+/// How the points of a step crowd towards its ends. The sharpness falls off
+/// from each end as `k / (1 + GROW k x)`, so its sum over a way `x` is a
+/// logarithm. Where a curve is very sharp in a very short piece, this keeps the
+/// next steps, which may be long, from getting as many points as if they were
+/// as sharp.
+#[derive(Clone, Copy, Debug, Default)]
+struct Crowd {
+    /// The sharpness at both ends.
+    ends: [f64; 2],
+    len: f64,
+    /// The sum of the sharpness over the part that belongs to each end.
+    parts: [f64; 2],
+    /// How much the step turns by itself, spread evenly over it.
+    turn: f64,
+}
+
+/// How fast the sharpness falls off beside a bend.
+const GROW: f64 = 0.4 / TURN;
+
+impl Crowd {
+    fn new(ends: [f64; 2], len: f64, turn: f64) -> Self {
+        let [a, b] = ends;
+        let mut out = Crowd { ends, len, parts: [0.0; 2], turn };
+        if a > 0.0 && b > 0.0 {
+            // Where both are the same.
+            let x = (0.5 * (len + (1.0 / b - 1.0 / a) / GROW)).clamp(0.0, len);
+            out.parts = [(a, x), (b, len - x)].map(|(k, x)| ln(1.0 + GROW * k * x) / GROW);
+        }
+        out
+    }
+
+    fn all(&self) -> f64 {
+        self.turn.max(self.parts[0] + self.parts[1])
+    }
+
+    /// The place up to which the part `f` of the points come, as a part of the
+    /// length.
+    fn at(&self, f: f64) -> f64 {
+        let all = self.parts[0] + self.parts[1];
+        if self.turn >= all {
+            return f;
+        }
+        let way = |sum: f64, k: f64| (exp(GROW * sum) - 1.0) / (GROW * k) / self.len;
+        let sum = f * all;
+        if sum <= self.parts[0] {
+            way(sum, self.ends[0]).min(1.0)
+        } else {
+            (1.0 - way(all - sum, self.ends[1])).max(0.0)
+        }
+    }
+}
+
+/// The pair and the point at the joint before step `i`, or at the very end.
+fn joint(steps: &[Step], i: usize) -> (u32, &Spot) {
+    match steps.get(i) {
+        Some(s) => (s.leaf[0], &s.ends[0]),
+        None => (steps[i - 1].leaf[1], &steps[i - 1].ends[1]),
+    }
+}
+
 /// A finished point with its parameters on both surfaces.
 type Dot = (Point, [f64; 4]);
 
 impl Tracer<'_> {
     pub fn curves(&self, tiny: f64) -> Result<FreeTrace, Fail> {
         let mut out = FreeTrace::default();
-        for z in &self.zones {
-            if z.crossing && self.region.grow(self.tol).contains(z.p) {
-                let uv = [vec2(z.at[0], z.at[1]), vec2(z.at[2], z.at[3])];
-                out.crossings.push(FreeCrossing { p: z.p + self.a.origin(), uv });
+        for n in &self.nodes {
+            if self.region.grow(self.tol).contains(n.p) {
+                let uv = [vec2(n.at[0], n.at[1]), vec2(n.at[2], n.at[3])];
+                out.crossings.push(FreeCrossing { p: n.p + self.a.origin(), uv });
             }
         }
         let mut done = vec![false; self.arcs.len()];
@@ -73,7 +137,7 @@ impl Tracer<'_> {
                 let start = if pass == 0 {
                     let free = |e: usize| {
                         let k = self.arcs[i].ends[e].knot;
-                        k & ZONE != 0 || self.knots[k as usize].arcs.len() == 1
+                        k & NODE != 0 || self.knots[k as usize].arcs.len() == 1
                     };
                     if free(0) {
                         0
@@ -86,42 +150,22 @@ impl Tracer<'_> {
                     0
                 };
                 let (arcs, closed) = self.walk(i, start, &mut done);
-                let before = out.lines.len();
                 self.draw(&arcs, closed, tiny, &mut out.lines)?;
-                // Between places of contact, lines can be left that shrink to a
-                // point on the unmoved surfaces.
-                let long = |l: &FreeLine| l.points.windows(2).map(|w| w[0].dist(w[1])).sum::<f64>();
-                if !closed
-                    && self.fades(&arcs)
-                    && out.lines[before..].iter().map(long).sum::<f64>() <= 10.0 * self.tol
-                {
-                    out.lines.truncate(before);
-                }
             }
         }
         Ok(out)
     }
 
-    /// Whether both ends of a chain of arcs are at places of contact.
-    fn fades(&self, arcs: &[(usize, usize)]) -> bool {
-        let at = |i: usize, e: usize| {
-            let knot = self.arcs[i].ends[e].knot;
-            knot & ZONE == 0 && !self.knots[knot as usize].border
-        };
-        let (Some(&(i, e)), Some(&(j, f))) = (arcs.first(), arcs.last()) else { return false };
-        !self.grazing.is_empty() && at(i, e) && at(j, 1 - f)
-    }
-
     /// Follows arcs from end `from` of arc `i`. Each comes with the end at
     /// which it is entered.
-    fn walk(&self, i: usize, from: usize, done: &mut [bool]) -> (Vec<(usize, usize)>, bool) {
+    pub fn walk(&self, i: usize, from: usize, done: &mut [bool]) -> (Vec<(usize, usize)>, bool) {
         let mut out = Vec::new();
         let (mut arc, mut e) = (i, from);
         loop {
             done[arc] = true;
             out.push((arc, e));
             let knot = self.arcs[arc].ends[1 - e].knot;
-            if knot & ZONE != 0 {
+            if knot & NODE != 0 {
                 return (out, false);
             }
             let came = (2 * arc + 1 - e) as u32;
@@ -147,12 +191,17 @@ impl Tracer<'_> {
         let mut stops = [None; 2];
         for (n, &(i, e)) in arcs.iter().enumerate() {
             let arc = &self.arcs[i];
-            if arc.leaf & ZONE != 0 {
-                stops[usize::from(n > 0)] = Some((arc.leaf & !ZONE) as usize);
+            if arc.leaf == LINK {
+                let [from, to] = [e, 1 - e].map(|e| self.beyond(i, e));
+                steps.push(Step { ends: [from.1, to.1], leaf: [from.0, to.0], link: true });
+                continue;
+            }
+            if arc.leaf & NODE != 0 {
+                stops[usize::from(n > 0)] = Some((arc.leaf & !NODE) as usize);
                 continue;
             }
             let ends = [self.spot(arc.leaf, arc.ends[e].x), self.spot(arc.leaf, arc.ends[1 - e].x)];
-            self.refine(Step { leaf: arc.leaf, ends }, 0, &mut steps)?;
+            self.refine(Step { ends, leaf: [arc.leaf; 2], link: false }, 0, &mut steps)?;
         }
         if steps.is_empty() {
             return Ok(());
@@ -163,7 +212,10 @@ impl Tracer<'_> {
         if along < 0.0 {
             // The directions are those of the cross product already.
             steps.reverse();
-            steps.iter_mut().for_each(|s| s.ends.reverse());
+            for s in &mut steps {
+                s.ends.reverse();
+                s.leaf.reverse();
+            }
             stops.reverse();
         }
         if !closed {
@@ -202,6 +254,15 @@ impl Tracer<'_> {
         Ok(())
     }
 
+    /// The pair on the other side of a knot at the end of a link, and the place of
+    /// the knot in it.
+    fn beyond(&self, link: usize, end: usize) -> (u32, Spot) {
+        let knot = &self.knots[self.arcs[link].ends[end].knot as usize];
+        let i = knot.arcs.iter().find(|&&a| a as usize / 2 != link).copied().unwrap_or(0) as usize;
+        let arc = &self.arcs[i / 2];
+        (arc.leaf, self.spot(arc.leaf, arc.ends[i % 2].x))
+    }
+
     /// Whether a step may touch the region.
     fn near_region(&self, s: &Step) -> bool {
         let b = crate::math::Aabb::from_points([s.ends[0].p, s.ends[1].p]);
@@ -227,7 +288,7 @@ impl Tracer<'_> {
     }
 
     /// The point at known positions on the patches of a pair.
-    fn spot(&self, leaf: u32, x: [f64; 4]) -> Spot {
+    pub fn spot(&self, leaf: u32, x: [f64; 4]) -> Spot {
         let c = &self.leaves[leaf as usize];
         let (p, au, av) = self.a.d1(c.a.patch, x[0], x[1]);
         let na = self.normal(&self.a, &c.a, &x[..2], au.cross(av));
@@ -260,7 +321,7 @@ impl Tracer<'_> {
     fn refine(&self, s: Step, depth: u32, out: &mut Vec<Step>) -> Result<(), Fail> {
         let e = s.ends[1].p - s.ends[0].p;
         let len = e.norm();
-        let sure = self.leaves[s.leaf as usize].turn < 0.5 || depth > 0;
+        let sure = self.leaves[s.leaf[0] as usize].turn < 0.5 || depth > 0;
         let flat = |d: Vec3| d.cross(e).norm() <= CHORD * d.dot(e).abs();
         if depth > 14
             || len <= 1e-12 * self.region.diagonal()
@@ -269,78 +330,112 @@ impl Tracer<'_> {
             out.push(s);
             return Ok(());
         }
-        let m = self.between(&s, 0.5, self.shift)?;
+        let m = self.between(&s, 0.5, true)?;
         self.refine(Step { ends: [s.ends[0], m], ..s }, depth + 1, out)?;
         self.refine(Step { ends: [m, s.ends[1]], ..s }, depth + 1, out)
     }
 
     /// The point of a branch at a fraction of the way through a step, measured
-    /// by the parameter over which the branch is a graph.
-    fn between(&self, s: &Step, f: f64, shift: Vec3) -> Result<Spot, Fail> {
-        let axis = self.leaves[s.leaf as usize].axis.unwrap_or(0) as usize;
+    /// by the parameter over which the branch is a graph. It lies on the moved
+    /// surfaces or on the unmoved ones.
+    fn between(&self, s: &Step, f: f64, moved: bool) -> Result<Spot, Fail> {
+        if s.link {
+            // The way is short and within tolerance, but no graph is known.
+            return Ok(s.ends[0]);
+        }
         let (a, b) = (&s.ends[0].x, &s.ends[1].x);
         let guess = std::array::from_fn(|k| a[k] * (1.0 - f) + b[k] * f);
-        self.land(s.leaf, guess, axis, shift)
+        let leaf = s.leaf[0];
+        let c = &self.leaves[leaf as usize];
+        let spot = self.land(leaf, guess, c.folded.then(|| self.rises(c, a)))?;
+        Ok(if moved { spot } else { self.unmoved(leaf, spot) })
     }
 
-    /// Solves for the point of a branch where the position `axis` has the value
-    /// it has in `x`.
-    fn land(&self, leaf: u32, x: [f64; 4], axis: usize, shift: Vec3) -> Result<Spot, Fail> {
+    /// Solves for the point of a branch where the parameter over which it is a
+    /// graph has the value that it has in `x`. In a folded pair `rises` tells
+    /// which branch.
+    ///
+    /// For each value there is just one such point in the pair. So a solution
+    /// inside is the right one, whatever way led to it.
+    fn land(&self, leaf: u32, x: [f64; 4], rises: Option<bool>) -> Result<Spot, Fail> {
         let c = &self.leaves[leaf as usize];
-        if let Some(s) = self.newton(leaf, x, axis, shift) {
-            let slack = |lo: f64, hi: f64, x: f64| {
-                let e = 0.05 * (hi - lo) + 1e-6;
-                x >= lo - e && x <= hi + e
-            };
-            let ok = |k: usize| match k {
-                0 | 1 => slack(c.a.lo(k), c.a.hi(k), s.x[k]),
-                _ => {
-                    matches!(self.b, Against::Smooth(_))
-                        || slack(c.b.lo(k - 2), c.b.hi(k - 2), s.x[k])
-                }
-            };
-            if (0..4).all(ok) {
-                return Ok(s);
-            }
+        let axis = c.axis;
+        let count = if matches!(self.b, Against::Smooth(_)) { 2 } else { 4 };
+        // Room for rounding error only.
+        let inside = |x: &[f64; 4]| {
+            (0..count).all(|k| x[k] >= c.part[k].0 - 1e-9 && x[k] <= c.part[k].1 + 1e-9)
+                && rises.is_none_or(|r| self.rises(c, x) == r)
+        };
+        if let Some(s) = self.newton(leaf, x, axis, self.shift)
+            && inside(&s.x)
+        {
+            return Ok(s);
         }
         // Search the whole patch side instead, which cannot miss the point.
         let k = axis % 2;
+        let whole = [(0.0, 1.0); 3];
+        let (shift, noise) = (self.shift, self.noise);
         let found = match (&self.b, axis) {
             (Against::Smooth(b), _) => {
-                roots::on_smooth(&self.a.thread(c.a.patch, k, x[k]), b, shift, self.noise)
+                roots::on_smooth(&self.a.thread(c.a.patch, k, x[k]), b, shift, noise)
             }
             (Against::Patches(b), 0 | 1) => {
                 let t = self.a.thread(c.a.patch, k, x[k]);
-                roots::on_patch(&t, b, c.b.patch, shift, self.noise, [(0.0, 1.0); 3])
+                roots::on_patch(&t, b, c.b.patch, shift, noise, whole)
             }
             (Against::Patches(b), _) => {
                 let t = b.thread(c.b.patch, k, x[axis]);
-                roots::on_patch(&t, &self.a, c.a.patch, -shift, self.noise, [(0.0, 1.0); 3])
+                roots::on_patch(&t, &self.a, c.a.patch, -shift, noise, whole)
             }
         }?;
-        let mut best: Option<(f64, [f64; 4])> = None;
-        for r in found.into_iter().filter(|r| !r.vague) {
+        let place = |r: &roots::Root| {
             let mut y = [0.0; 4];
             let own = axis - k;
-            y[axis] = x[axis];
-            y[own + 1 - k] = r.t;
-            y[2 - own] = r.x[0];
-            y[3 - own] = r.x[1];
-            let far = (0..4).map(|i| (y[i] - x[i]).abs()).fold(0.0, f64::max);
-            let out = (0..2)
-                .map(|i| (c.a.lo(i) - y[i]).max(y[i] - c.a.hi(i)).max(0.0))
-                .chain((0..2).map(|i| match self.b {
-                    Against::Smooth(_) => 0.0,
-                    _ => (c.b.lo(i) - y[i + 2]).max(y[i + 2] - c.b.hi(i)).max(0.0),
-                }))
-                .fold(0.0, f64::max);
-            let score = far + 1e6 * if out > 1e-9 { out } else { 0.0 };
-            if best.is_none_or(|b| score < b.0) {
-                best = Some((score, y));
-            }
+            (y[axis], y[own + 1 - k]) = (x[axis], r.t);
+            (y[2 - own], y[3 - own]) = (r.x[0], r.x[1]);
+            y
+        };
+        let mut good = found.iter().filter(|r| !r.vague).map(place).filter(inside);
+        let (Some(y), None) = (good.next(), good.next()) else { return Err(Fail::Again) };
+        let s = self.newton(leaf, y, axis, shift).ok_or(Fail::Again)?;
+        if inside(&s.x) { Ok(s) } else { Err(Fail::Again) }
+    }
+
+    /// The point of a branch on the unmoved surfaces that belongs to one on the
+    /// moved ones.
+    ///
+    /// Taking the shift back moves the point along the curve of constant
+    /// parameter, by about the shift over the sine of the angle at which that
+    /// curve meets the other surface. A solution farther off belongs to another
+    /// branch, and where the surfaces touch there may be none. The point on the
+    /// moved surfaces is good as it is, because the shift is far below the
+    /// tolerance.
+    fn unmoved(&self, leaf: u32, s: Spot) -> Spot {
+        let c = &self.leaves[leaf as usize];
+        let sine = self.sine(leaf, &s.x, c.axis);
+        let room = 4.5 * self.shift.norm() / sine + 64.0 * self.noise;
+        match self.newton(leaf, s.x, c.axis, Vec3::ZERO) {
+            Some(n) if n.p.dist(s.p) <= room => n,
+            _ => self.spot(leaf, s.x),
         }
-        let (_, y) = best.ok_or(Fail::Again)?;
-        self.newton(leaf, y, axis, shift).ok_or(Fail::Again)
+    }
+
+    /// The sine of the angle between the curve along which parameter `axis` is
+    /// constant and the other surface.
+    fn sine(&self, leaf: u32, x: &[f64; 4], axis: usize) -> f64 {
+        let c = &self.leaves[leaf as usize];
+        let (p, au, av) = self.a.d1(c.a.patch, x[0], x[1]);
+        let (d, n) = match &self.b {
+            Against::Smooth(b) => ([av, au][axis], b.s.near(p).1),
+            Against::Patches(b) => {
+                let (_, bu, bv) = b.d1(c.b.patch, x[2], x[3]);
+                match axis {
+                    0 | 1 => ([av, au][axis], bu.cross(bv)),
+                    _ => ([bv, bu][axis - 2], au.cross(av)),
+                }
+            }
+        };
+        (d.dot(n) / (d.norm() * n.norm()).max(1e-300)).abs().max(1e-300)
     }
 
     fn newton(&self, leaf: u32, mut x: [f64; 4], axis: usize, shift: Vec3) -> Option<Spot> {
@@ -471,7 +566,6 @@ impl Tracer<'_> {
         if closed {
             sharp[0] = sharp[0].max(sharp[n]);
         }
-        const GROW: f64 = 0.4 / TURN;
         let spread = |k: f64, l: f64| k / (1.0 + GROW * k * l);
         for _ in 0..if closed { 2 } else { 1 } {
             for i in 0..n {
@@ -485,22 +579,37 @@ impl Tracer<'_> {
                 (sharp[0], sharp[n]) = (m, m);
             }
         }
-        let share: Vec<f64> =
-            (0..n)
-                .map(|i| {
-                    if len[i] > tiny {
-                        0.5 * (sharp[i] + sharp[i + 1]) * len[i] / TURN
-                    } else {
-                        0.0
-                    }
-                })
-                .collect();
+        let crowds: Vec<Crowd> = (0..n)
+            .map(|i| match len[i] > tiny {
+                true => Crowd::new([sharp[i], sharp[i + 1]], len[i], steps[i].turn()),
+                false => Crowd::default(),
+            })
+            .collect();
+        let share: Vec<f64> = crowds.iter().map(|c| c.all() / TURN).collect();
         // Poles stay points of the curve, and so do the places where it passes
-        // from one patch to the next. The surface is less smooth there.
+        // from one patch to the next. The surface is less smooth there. A way
+        // through a place of contact may do so anywhere.
+        let mut ways: Vec<(usize, Vec<Dot>)> = Vec::new();
+        for i in (0..n).filter(|&i| steps[i].link) {
+            let to = self.at_joint(steps, i + 1)?;
+            let mut way = self.way(self.at_joint(steps, i)?, to);
+            if way.len() > 1 {
+                way.push(to);
+                ways.push((i, way));
+            }
+        }
+        let beside = |i: usize| {
+            ways.iter().find_map(|(k, way)| match i {
+                _ if i == *k => Some(way[0]),
+                _ if i == k + 1 => Some(way[way.len() - 1]),
+                _ => None,
+            })
+        };
         let mut marks: Vec<(usize, Option<Dot>)> = vec![(0, None)];
         for i in 0..=n {
             let pole = self.pole(steps, i, 64.0 * (self.shift.norm() + self.noise));
-            let Some(dot) = pole.or_else(|| self.passage(steps, i, closed, tiny)) else {
+            let dot = pole.or_else(|| self.passage(steps, i, closed, tiny)).or_else(|| beside(i));
+            let Some(dot) = dot else {
                 continue;
             };
             match marks.last_mut() {
@@ -528,6 +637,10 @@ impl Tracer<'_> {
                 None if m == 0 => dots.push(self.at_joint(steps, 0)?),
                 None => dots.push(self.at_joint(steps, from)?),
             }
+            if let Some((_, way)) = ways.iter().find(|w| w.0 == from && to == from + 1) {
+                dots.extend(&way[1..way.len() - 1]);
+                continue;
+            }
             let (mut i, mut before) = (from, 0.0);
             for k in 1..count {
                 let want = total * k as f64 / count as f64;
@@ -536,8 +649,9 @@ impl Tracer<'_> {
                     i += 1;
                 }
                 let f = ((want - before) / part(i).max(1e-300)).clamp(0.0, 1.0);
-                let s = self.between(&steps[i], f, Vec3::ZERO)?;
-                dots.push(self.finish(steps[i].leaf, s)?);
+                let f = if even { f } else { crowds[i].at(f) };
+                let s = self.between(&steps[i], f, false)?;
+                dots.push(self.finish(steps[i].leaf[0], s)?);
             }
         }
         if closed {
@@ -557,22 +671,27 @@ impl Tracer<'_> {
             i < end && a.0.dist(b.0) <= tiny
         });
         if let Some(z) = stops[0] {
-            let way = self.leave_crossing(z, dots[0]);
+            let way = self.way(self.crossing(z), dots[0]);
             dots.splice(0..0, way);
         }
         if let Some(z) = stops[1] {
-            let way = self.leave_crossing(z, dots[dots.len() - 1]);
+            let way = self.way(self.crossing(z), dots[dots.len() - 1]);
             dots.extend(way.into_iter().rev());
         }
         out.push(self.hand_out(dots, closed));
         Ok(())
     }
 
-    /// The middle of a crossing and the places where the branch from there to
-    /// the point `next` passes from one patch to another.
-    fn leave_crossing(&self, zone: usize, next: Dot) -> Vec<Dot> {
-        let z = &self.zones[zone];
-        let mut at = z.at;
+    fn crossing(&self, node: usize) -> Dot {
+        let z = &self.nodes[node];
+        (z.p + self.a.origin(), z.at)
+    }
+
+    /// A point in a place where the surfaces are within tolerance, and the
+    /// places where the branch from there to the point `next` passes from one
+    /// patch to another.
+    fn way(&self, start: Dot, next: Dot) -> Vec<Dot> {
+        let mut at = start.1;
         let mut sides = vec![(&self.a, 0)];
         if let Against::Patches(b) = &self.b {
             sides.push((b, 2));
@@ -581,7 +700,7 @@ impl Tracer<'_> {
         let mut to = next.1;
         let mut knots: Vec<(f64, usize, f64)> = Vec::new();
         for &(side, from) in &sides {
-            if let Some(e) = side.pole_at(z.p, self.tol) {
+            if let Some(e) = side.pole_at(start.0 - self.a.origin(), self.tol) {
                 // This parameter has no effect at the pole.
                 at[from + e.axis] = to[from + e.axis];
             }
@@ -604,7 +723,7 @@ impl Tracer<'_> {
             }
         }
         knots.sort_by(|a, b| a.0.total_cmp(&b.0));
-        let first = (z.p + self.a.origin(), at);
+        let first = (start.0, at);
         let mut out = vec![first];
         for (f, k, b) in knots {
             let mut x = std::array::from_fn(|i| at[i] * (1.0 - f) + to[i] * f);
@@ -613,7 +732,7 @@ impl Tracer<'_> {
             // Surfaces that only nearly touch have branches that pass by the
             // middle of the crossing. Then the way there leaves them, within
             // tolerance.
-            let good = |d: &Dot| d.0.dist(near) <= 0.05 * first.0.dist(next.0);
+            let good = |d: &Dot| d.0.dist(near) <= 0.1 * first.0.dist(next.0);
             let dot = self.at_knot(x, k).filter(good).or_else(|| self.nearly_at(x, k));
             if let Some(dot) = dot
                 && [out[out.len() - 1], next].iter().all(|o| o.0.dist(dot.0) > self.tol)
@@ -696,15 +815,8 @@ impl Tracer<'_> {
 
     /// The exact point at the joint before step `i`.
     fn at_joint(&self, steps: &[Step], i: usize) -> Result<Dot, Fail> {
-        let (step, s) = if i < steps.len() {
-            (&steps[i], steps[i].ends[0])
-        } else {
-            (&steps[i - 1], steps[i - 1].ends[1])
-        };
-        let axis = self.leaves[step.leaf as usize].axis.unwrap_or(0) as usize;
-        // Points on the side of a cell stay on that side when they can.
-        let s = self.land(step.leaf, s.x, axis, Vec3::ZERO)?;
-        self.finish(step.leaf, s)
+        let (leaf, s) = joint(steps, i);
+        self.finish(leaf, self.unmoved(leaf, *s))
     }
 
     /// The exact point at the joint before step `i` when the curve passes from
@@ -718,29 +830,26 @@ impl Tracer<'_> {
             _ => i - 1,
         };
         let (from, to) = (&steps[before], &steps[i]);
-        let (x, y) = (&self.leaves[from.leaf as usize], &self.leaves[to.leaf as usize]);
+        let (x, y) = (&self.leaves[from.leaf[1] as usize], &self.leaves[to.leaf[0] as usize]);
         let s = &to.ends[0];
         let new = [x.a.patch != y.a.patch, x.b.patch != y.b.patch];
         let axis = (0..4).find(|&k| new[k / 2] && (s.x[k] == 0.0 || s.x[k] == 1.0))?;
         // Where the curve runs along the line between the patches, there is no
         // one place at which it passes.
-        let dot = self.newton(to.leaf, s.x, axis, Vec3::ZERO)?;
+        let dot = self.newton(to.leaf[0], s.x, axis, Vec3::ZERO)?;
         let room = tiny.max(0.1 * from.length().min(to.length()));
         if dot.p.dist(s.p) > room {
             return None;
         }
-        self.finish(to.leaf, dot).ok()
+        self.finish(to.leaf[0], dot).ok()
     }
 
     /// The pole that the curve goes through at the joint before step `i`.
     fn pole(&self, steps: &[Step], i: usize, r: f64) -> Option<Dot> {
-        let (step, s) = if i < steps.len() {
-            (&steps[i], &steps[i].ends[0])
-        } else {
-            (&steps[i - 1], &steps[i - 1].ends[1])
-        };
-        let c = &self.leaves[step.leaf as usize];
+        let (leaf, s) = joint(steps, i);
+        let c = &self.leaves[leaf as usize];
         let mut dot = None;
+        let mut found = [false; 2];
         let mut uv = [0.0; 4];
         let mut look = |side: &Side, patch: u32, k: usize| {
             let own = &side.patches[patch as usize];
@@ -752,14 +861,24 @@ impl Tracer<'_> {
             if let Some((p, axis, far)) = side.pole_near(patch, s.p, r) {
                 let (lo, hi) = own.range[axis];
                 uv[k + axis] = if far { hi } else { lo };
-                dot = Some(p);
+                (dot, found[k / 2]) = (Some(p), true);
             }
         };
         look(&self.a, c.a.patch, 0);
         if let Against::Patches(b) = &self.b {
             look(b, c.b.patch, 2);
         }
-        dot.map(|p| (p + self.a.origin(), uv))
+        let p = dot? + self.a.origin();
+        // The other surface passes close by, so look for its closest point.
+        if let Against::Patches(b) = &self.b {
+            for (k, side) in [(0, &self.a), (2, b)] {
+                if !found[k / 2] {
+                    let foot = side.s.project(p, Some(vec2(uv[k], uv[k + 1])));
+                    (uv[k], uv[k + 1]) = (foot.x, foot.y);
+                }
+            }
+        }
+        Some((p, uv))
     }
 
     fn hand_out(&self, dots: Vec<Dot>, closed: bool) -> FreeLine {

@@ -148,7 +148,9 @@ fn free_form(s: &Free, a: &Surface, b: &Surface, swapped: bool, out: &mut Out) {
         Some(o) => (Other::Nurbs(o.surface()), o.border()),
         None => (Other::Analytic(b), Default::default()),
     };
-    let got = trace_within(s.surface(), other, [s.border(), end], &out.region, out.tol);
+    let (region, tol) = (out.region, out.tol);
+    let trace = |stop| trace_within(s.surface(), other, [s.border(), end], &region, tol, stop);
+    let mut got = trace(true);
     // Pieces of one surface may overlap in a place too small to be noticed at
     // first.
     let beside = match &got {
@@ -160,6 +162,10 @@ fn free_form(s: &Free, a: &Surface, b: &Surface, swapped: bool, out: &mut Out) {
         out.same = a.runs_along(b, &out.region, out.tol, beside);
         if out.same.is_some() {
             return;
+        }
+        // They only seemed to be the same over an area.
+        if got.is_err() {
+            got = trace(false);
         }
     }
     let Ok(t) = got else {

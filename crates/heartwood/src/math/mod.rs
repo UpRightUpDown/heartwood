@@ -47,6 +47,10 @@ pub fn hypot(x: f64, y: f64) -> f64 {
     libm::hypot(x, y)
 }
 #[inline]
+pub fn exp(x: f64) -> f64 {
+    libm::exp(x)
+}
+#[inline]
 pub fn ln(x: f64) -> f64 {
     libm::log(x)
 }

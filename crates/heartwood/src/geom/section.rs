@@ -101,7 +101,7 @@ impl SectionCurve {
                 let mut x = normal(&a, f[0]).cross(normal(&b, f[1]));
                 if i > 0 && i + 1 < n && x.norm() > 1e-6 {
                     let mut exact = Some(f);
-                    let (q, na, nb) = slide(&a, &b, p, chord, &mut exact);
+                    let (q, na, nb) = slide(&a, &b, p, chord, chord.norm(), &mut exact);
                     if let Some(at) = exact {
                         (p, f, x) = (q, at, na.cross(nb));
                     }
@@ -109,7 +109,7 @@ impl SectionCurve {
                 feet.push(f);
                 x
             } else if i > 0 && i + 1 < n {
-                let (q, na, nb) = slide(&a, &b, p, chord, &mut None);
+                let (q, na, nb) = slide(&a, &b, p, chord, chord.norm(), &mut None);
                 p = q;
                 na.cross(nb)
             } else {
@@ -187,7 +187,7 @@ impl SectionCurve {
             let t = if last { end.t - reach } else { end.t + reach };
             let (h, dh, _) = self.guess(t);
             let mut feet = self.feet_at(t);
-            let (q, na, nb) = slide(&self.a, &self.b, h, dh, &mut feet);
+            let (q, na, nb) = slide(&self.a, &self.b, h, dh, len, &mut feet);
             let x = na.cross(nb).unit();
             let node = Node { t, p: q, d: if x.dot(dh) < 0.0 { -x } else { x } };
             let done = off(&node) <= good;
@@ -402,7 +402,8 @@ impl SectionCurve {
             return (h, dh, None);
         }
         let mut feet = self.feet_at(t);
-        let (p, na, nb) = slide(&self.a, &self.b, h, dh, &mut feet);
+        let apart = self.nodes[i + 1].t - self.nodes[i].t;
+        let (p, na, nb) = slide(&self.a, &self.b, h, dh, apart, &mut feet);
         // Differentiate (p(t) - h(t)) . h'(t) = 0 along the known direction.
         let x = na.cross(nb);
         let along = x.dot(dh);
@@ -493,12 +494,14 @@ fn rounding(p: Point) -> f64 {
 
 /// Moves `h` onto both surfaces inside the plane through `h` normal to `dir`.
 /// Returns the point and the two surface normals there. `feet` says about where
-/// that is on free-form surfaces, and is brought up to date.
+/// that is on free-form surfaces, and is brought up to date. `apart` is the
+/// distance between the nodes around `h`.
 pub fn slide(
     a: &Surface,
     b: &Surface,
     h: Point,
     dir: Vec3,
+    apart: f64,
     feet: &mut Option<[Vec2; 2]>,
 ) -> (Point, Vec3, Vec3) {
     let dir = dir.unit();
@@ -517,7 +520,7 @@ pub fn slide(
         for global in [!known, true] {
             let [f, g] = feet.unwrap_or_default();
             let mut sides = [Side::new(a, f, h, global), Side::new(b, g, h, global)];
-            if let Some(found) = slide_free(&mut sides, h, &step) {
+            if let Some(found) = slide_free(&mut sides, h, apart, &step) {
                 *feet = Some(sides.map(|s| s.uv));
                 return found;
             }
@@ -597,11 +600,26 @@ impl<'a> Side<'a> {
 fn slide_free(
     [a, b]: &mut [Side; 2],
     h: Point,
+    apart: f64,
     step: &impl Fn(Point, f64, Vec3, f64, Vec3) -> Vec3,
 ) -> Option<(Point, Vec3, Vec3)> {
     let noise = 1e-15 * (10.0 + h.abs().max_elem());
     let mut p = h;
     let (mut x, mut y) = (a.look(p), b.look(p));
+    // The places are only about right at first, much less so than the point. A
+    // wrong place gives a wrong height, and where the surfaces cross at a small
+    // angle a small height is a long way. That can end on another branch which
+    // runs beside this one, so the places come first there.
+    for _ in 0..4 {
+        let aside = |s: &(f64, Vec3, f64)| (s.2 * s.2 - s.0 * s.0).max(0.0).sqrt();
+        if aside(&x).max(aside(&y)) <= 0.05 * x.1.cross(y.1).norm() * apart + noise {
+            break;
+        }
+        if !(a.follow(h) && b.follow(h)) {
+            return None;
+        }
+        (x, y) = (a.look(h), b.look(h));
+    }
     for _ in 0..12 {
         let err = x.2.max(y.2);
         if err <= noise {

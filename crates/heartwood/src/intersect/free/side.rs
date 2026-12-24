@@ -52,7 +52,13 @@ pub struct Pole {
     pub far: bool,
     net: Vec<Hom>,
     bend: Bend,
+    /// Largest length of the third derivative along the edge, of that patch.
+    third: OnceCell<f64>,
     pub point: Point,
+    /// The normal at the pole. At a distance `x` from the edge, from 0 to 1, the
+    /// surface is no higher over the plane there than `x (rise[0] + rise[1] x)`.
+    normal: Vec3,
+    rise: [f64; 2],
 }
 
 #[derive(Clone, Debug)]
@@ -92,6 +98,29 @@ impl Patch {
     }
 }
 
+/// A flat round slab with a pole in its middle that holds a cell.
+///
+/// All of the surface around a pole has nearly the same normal, while its
+/// derivatives have every direction. So close to the pole this says more about
+/// a cell than the parallelogram does.
+#[derive(Clone, Copy, Debug)]
+pub struct Slab {
+    pub p: Point,
+    n: Vec3,
+    high: f64,
+    pub wide: f64,
+}
+
+impl Slab {
+    /// How far it goes from its middle along the vector `d`, times its length.
+    pub fn reach(&self, d: Vec3) -> f64 {
+        d.dot(self.n).abs() * self.high + d.cross(self.n).norm() * self.wide
+    }
+    pub fn normal(&self) -> Vec3 {
+        self.n
+    }
+}
+
 /// What is known about a surface over a small box of its parameters.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Cell {
@@ -114,6 +143,8 @@ pub struct Cell {
     /// How much `way` changes within the cell, in all and along `n`.
     pub turn: [f64; 2],
     pub turn_n: [f64; 2],
+    /// Rounding error of `d` and `way`, compared with that of a point.
+    pub fuzz: [f64; 2],
     /// Unit normal in the middle.
     pub n: Vec3,
     /// Vectors in the tangent plane that give the parts of a step along `way`.
@@ -124,6 +155,8 @@ pub struct Cell {
     /// Second derivatives `uu`, `uv` and `vv` in the middle times the half
     /// sides. `None` at a pole.
     pub bent: Option<[Vec3; 3]>,
+    /// Around the pole of the patch that is nearest, if there is one.
+    pub slab: Option<Slab>,
     /// With those, a cubic error is left: in the point, and in the first
     /// derivatives times the half sides. Each has a part along `grain` and one
     /// across it.
@@ -223,6 +256,15 @@ impl Thread {
         let w = 1.0 / h[3];
         let p = xyz(&h) * w;
         (p, (xyz(&d) - p * d[3]) * w)
+    }
+
+    pub fn degree(&self) -> usize {
+        self.net.len() - 1
+    }
+
+    /// The weight, by which the point times itself is a polynomial.
+    pub fn weight(&self, t: f64) -> f64 {
+        if self.rational { basis::curve::<1>(self.degree(), &self.net, t)[0][3] } else { 1.0 }
     }
 
     /// Bound on the part of the second derivative along `n`.
@@ -602,6 +644,29 @@ impl<'a> Side<'a> {
         if axis == 0 { self.s.domain().0 } else { self.s.domain().1 }
     }
 
+    /// The parameter at the position `x`, counted in patches. In a closed
+    /// direction that may go on past the end.
+    pub fn param(&self, axis: usize, x: f64) -> f64 {
+        let n = self.spans[axis];
+        let x = if self.closed[axis] { x.rem_euclid(n as f64) } else { x };
+        let i = (x.max(0.0) as usize).min(n - 1);
+        let (a, b) = self.range(axis, i);
+        a + (b - a) * (x - i as f64)
+    }
+
+    /// How much more a derivative over half a cell suffers from rounding than a
+    /// point.
+    ///
+    /// The derivative of a Bernstein polynomial of degree `p` is a sum of the
+    /// control points with factors that add up to `2 p` at most, and to one for
+    /// the point. For a rational one the point times the derivative of the
+    /// weight comes off, which is as much again.
+    fn fuzz(&self, patch: u32, half: [f64; 2]) -> [f64; 2] {
+        let k = &self.patches[patch as usize];
+        let more = if k.rational { 4.0 } else { 2.0 };
+        [0, 1].map(|i: usize| more * k.degree[i] as f64 * half[i])
+    }
+
     /// The span that holds a parameter and the position in it. `None` outside
     /// the stretched domain of an open direction.
     pub fn place(&self, axis: usize, t: f64) -> Option<(usize, f64)> {
@@ -736,7 +801,22 @@ impl<'a> Side<'a> {
                     }
                 }
                 let bend = bends(&other, degree, rational, up);
-                out.push(Pole { axis, far, net: other, bend, point: c });
+                let x = [0.5, if far { 1.0 } else { 0.0 }];
+                let (p, du, dv) = first(&other, degree, rational, x[axis], x[1 - axis]);
+                let normal = p.cross([du, dv][axis]).try_unit().unwrap_or(Vec3::ZERO);
+                // The Bernstein polynomial `j` is `x l / j` times one of lower
+                // degree, and those add up to one.
+                let mut rise = [0.0f64; 2];
+                for j in 0..=l {
+                    let part = if j == 0 { 1.0 } else { l as f64 / j as f64 };
+                    let high = (0..=n).map(|i| xyz(&other[at(i, j)]).dot(normal).abs());
+                    let k = j.min(1);
+                    rise[k] = rise[k].max(high.fold(0.0, f64::max) * part);
+                }
+                let least = other.iter().fold(f64::INFINITY, |a, h| a.min(h[3]));
+                let rise = rise.map(|r| r / least);
+                let third = OnceCell::new();
+                out.push(Pole { axis, far, net: other, bend, third, point: c, normal, rise });
             }
         }
         out
@@ -745,6 +825,17 @@ impl<'a> Side<'a> {
     pub fn d1(&self, patch: u32, x: f64, y: f64) -> (Point, Vec3, Vec3) {
         let k = &self.patches[patch as usize];
         first(&k.net, k.degree, k.rational, x, y)
+    }
+
+    pub fn degree(&self, patch: u32) -> [usize; 2] {
+        self.patches[patch as usize].degree
+    }
+
+    /// The weight, by which the point times itself is a polynomial.
+    pub fn weight(&self, patch: u32, x: f64, y: f64) -> f64 {
+        let k = &self.patches[patch as usize];
+        let [p, q] = k.degree;
+        if k.rational { basis::surface::<1, 1>(p, q, &k.net, x, y)[0][3] } else { 1.0 }
     }
 
     /// Bounds on the second derivatives over a box, and on their parts along
@@ -766,46 +857,6 @@ impl<'a> Side<'a> {
     /// The pole at the point `p`, on any patch that is ready.
     pub fn pole_at(&self, p: Point, tol: f64) -> Option<&Pole> {
         self.patches.iter().flat_map(|k| &k.poles).find(|e| e.point.dist(p) <= tol)
-    }
-
-    /// The strip next to a pole at `p`, all the way round, as its corner and
-    /// its size in patches. It is as wide as `fits` allows for the distance
-    /// that it reaches from the pole.
-    pub fn strip(
-        &self,
-        p: Point,
-        tol: f64,
-        fits: impl Fn(f64) -> bool,
-    ) -> Option<([f64; 2], [f64; 2])> {
-        let e = self.pole_at(p, tol)?;
-        let k = 1 - e.axis;
-        let (lo, hi) = self.domain(k);
-        let (a, b) = self.domain(e.axis);
-        let breaks = if k == 0 { self.s.breaks().0 } else { self.s.breaks().1 };
-        let n = self.spans[k];
-        let span = if e.far { breaks[n] - breaks[n - 1] } else { breaks[1] - breaks[0] };
-        let far = |h: f64| {
-            let t = if e.far { hi - h * span } else { lo + h * span };
-            let at = |i: usize| {
-                let s = a + (b - a) * i as f64 / 16.0;
-                let q = if k == 0 { self.s.eval(t, s) } else { self.s.eval(s, t) };
-                (q - self.origin).dist(p)
-            };
-            (0..16).map(at).fold(0.0, f64::max)
-        };
-        let mut h = 0.25;
-        while !fits(far(h)) {
-            h *= 0.5;
-            if h < 1e-9 {
-                return None;
-            }
-        }
-        let (mut from, mut size) = ([0.0; 2], [self.spans[0] as f64, self.spans[1] as f64]);
-        if e.far {
-            from[k] = n as f64 - h;
-        }
-        size[k] = h;
-        Some((from, size))
     }
 
     /// The unit normal at a position, also next to a pole.
@@ -864,15 +915,25 @@ impl<'a> Side<'a> {
         // The other one adds how much they change to what they are here.
         let third = k.third.get_or_init(|| third_derivatives(&k.net, k.degree, k.rational));
         let grain = third.grain;
+        let mut size = third.size;
+        for e in &k.poles {
+            let c = 1 - e.axis;
+            let from = if e.far { 1.0 - mid[c] } else { mid[c] } + half[c];
+            let own = e.third.get_or_init(|| {
+                let [x, y] = third_derivatives(&e.net, k.degree, k.rational).size[3 * e.axis];
+                (x * x + y * y).sqrt()
+            });
+            size[3 * e.axis] = size[3 * e.axis].map(|s| s.min(own * from));
+        }
         let scale = [h0 * h0 * h0, h0 * h0 * h1, h0 * h1 * h1, h1 * h1 * h1];
         // The third derivatives times the half sides, added up with weights.
         let sum = |w: [f64; 4]| {
-            [0, 1].map(|p: usize| (0..4).map(|i| w[i] * scale[i] * third.size[i][p]).sum::<f64>())
+            [0, 1].map(|p: usize| (0..4).map(|i| w[i] * scale[i] * size[i][p]).sum::<f64>())
         };
         let lift = n.dot(grain).abs();
         let slant = (1.0 - lift * lift).max(0.0).sqrt();
         for i in 0..3 {
-            let [x, y] = [0, 1].map(|p: usize| third.size[i][p] * h0 + third.size[i + 1][p] * h1);
+            let [x, y] = [0, 1].map(|p: usize| size[i][p] * h0 + size[i + 1][p] * h1);
             all[i] = all[i].min(bent[i].norm() + (x * x + y * y).sqrt());
             up[i] = up[i].min(bent[i].dot(n).abs() + lift * x + slant * y);
         }
@@ -892,24 +953,38 @@ impl<'a> Side<'a> {
         } else {
             f64::INFINITY
         };
+        let off_all = off(&all);
+        let nearest = |a: &&Pole, b: &&Pole| p.dist(a.point).total_cmp(&p.dist(b.point));
+        let slab = k.poles.iter().filter(|e| e.normal != Vec3::ZERO).min_by(nearest).map(|e| {
+            let c = 1 - e.axis;
+            let x = if e.far { 1.0 - mid[c] } else { mid[c] } + half[c];
+            Slab {
+                p: e.point,
+                n: e.normal,
+                high: x * (e.rise[0] + e.rise[1] * x),
+                wide: p.dist(e.point) + d[0].norm() + d[1].norm() + off_all,
+            }
+        });
         Cell {
             patch,
             mid,
             half,
             p,
             d,
-            off: off(&all),
+            off: off_all,
             off_n: off(&up),
             way,
             len,
             turn,
             turn_n,
+            fuzz: self.fuzz(patch, half),
             n,
             dual,
             tilt,
             bent: poles
                 .is_empty()
                 .then(|| [bent[0] * (h0 * h0), bent[1] * (h0 * h1), bent[2] * (h1 * h1)]),
+            slab,
             grain,
             rest: sum([1.0 / 6.0, 0.5, 0.5, 1.0 / 6.0]),
             rest_d: [sum([0.5, 1.0, 0.5, 0.0]), sum([0.0, 0.5, 1.0, 0.5])],
@@ -919,9 +994,12 @@ impl<'a> Side<'a> {
     /// The direction in which splitting a cell makes it flatter, and how much
     /// there is to gain. `extra` adds the bend of the other surface.
     pub fn split_axis(&self, c: &Cell, extra: [f64; 2]) -> usize {
-        let b = &self.patches[c.patch as usize].bend;
+        let patch = &self.patches[c.patch as usize];
+        // Next to a pole the lines around it are short and bend little, so that
+        // a cell there is split towards the pole and not into thin wedges.
+        let b = patch.fade(patch.bend.all, |b| &b.all, c.mid, c.half);
         let worth = |k: usize| {
-            let bend = if k == 0 { b.all[0] } else { b.all[2] } * c.half[k] * c.half[k];
+            let bend = b[2 * k] * c.half[k] * c.half[k];
             let fan = if c.len[k] > 0.0 { c.turn[1 - k] / c.len[1 - k].max(1e-300) } else { 0.0 };
             bend + extra[k] + (0.05 + 0.2 * fan.min(1.0)) * c.d[k].norm()
         };

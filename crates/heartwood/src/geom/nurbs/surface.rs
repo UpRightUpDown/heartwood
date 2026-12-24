@@ -915,6 +915,66 @@ impl NurbsSurface {
             .then(|| Self::build(rows, columns.degree, columns.knots, self.rational))
     }
 
+    /// The same surface with more knots, such that the weights of a patch are
+    /// within a factor of three along each row and each column. `None` when they
+    /// are already.
+    ///
+    /// Bounds on a rational patch come from its control points, and they are too
+    /// large by powers of that factor. No arc below 140 degrees has a larger one.
+    pub(crate) fn evened(&self) -> Option<Self> {
+        const FACTOR: f64 = 3.0;
+        // This is enough for weights that differ by a factor of 10^9.
+        const LEAST: f64 = 1.0 / 1024.0;
+        let within = |w: &mut dyn Iterator<Item = f64>| {
+            let (lo, hi) = w.fold((f64::INFINITY, 0.0f64), |(a, b), w| (a.min(w), b.max(w)));
+            hi <= FACTOR * lo
+        };
+        let (p, q) = self.degrees();
+        let size = (p + 1) * (q + 1);
+        let even = |net: &[Hom]| within(&mut net.iter().map(|h| h[3]));
+        if !self.rational || self.beziers.chunks_exact(size).all(even) {
+            return None;
+        }
+        let even = |net: &[Hom], along_v: bool| {
+            if along_v {
+                (0..=p).all(|i| within(&mut net[i..].iter().step_by(p + 1).map(|h| h[3])))
+            } else {
+                net.chunks_exact(p + 1).all(|row| within(&mut row.iter().map(|h| h[3])))
+            }
+        };
+        let new = [(&self.u, &self.v, false), (&self.v, &self.u, true)].map(|(own, other, along_v)| {
+            let mut out = Vec::new();
+            for i in 0..own.spans() {
+                let mut stack = vec![(0.0, 1.0)];
+                while let Some((a, b)) = stack.pop() {
+                    let whole = (0.0, 1.0);
+                    let fine = (0..other.spans()).all(|j| match along_v {
+                        true => even(&self.part(j, i, whole, (a, b)), true),
+                        false => even(&self.part(i, j, (a, b), whole), false),
+                    });
+                    if !fine && b - a > LEAST {
+                        let m = 0.5 * (a + b);
+                        out.push(own.breaks[i] * (1.0 - m) + own.breaks[i + 1] * m);
+                        stack.extend([(a, m), (m, b)]);
+                    }
+                }
+            }
+            out
+        });
+        if new.iter().all(Vec::is_empty) {
+            return None;
+        }
+        let mut rows = self.rows();
+        new[0].iter().for_each(|&t| _ = rows.insert(t));
+        let mut columns = self.columns();
+        columns.pts = transposed(&rows.pts, rows.n);
+        new[1].iter().for_each(|&t| _ = columns.insert(t));
+        rows.pts = transposed(&columns.pts, columns.n);
+        let mut out = Self::build(rows, columns.degree, columns.knots, true);
+        (out.u.closed, out.v.closed) = (self.u.closed, self.v.closed);
+        Some(out)
+    }
+
     /// The same shape over another domain.
     pub fn with_domain(&self, u: (f64, f64), v: (f64, f64)) -> Self {
         let mut rows = self.rows();
