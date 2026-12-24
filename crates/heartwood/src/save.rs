@@ -208,14 +208,19 @@ impl Writer {
     /// The number of the record for a shared thing. `write` fills the record if
     /// there is none yet. It has to begin with [`Writer::record`], after
     /// everything that the record refers to.
-    fn shared<T>(&mut self, kind: u8, at: *const T, write: impl FnOnce(&mut Writer)) -> u64 {
-        if let Some(&i) = self.seen[kind as usize].get(&(at as usize)) {
+    fn shared<T: ?Sized>(
+        &mut self,
+        kind: u8,
+        at: *const T,
+        write: impl FnOnce(&mut Writer),
+    ) -> u64 {
+        if let Some(&i) = self.seen[kind as usize].get(&at.addr()) {
             return i;
         }
         write(self);
         let seen = &mut self.seen[kind as usize];
         let i = seen.len() as u64;
-        seen.insert(at as usize, i);
+        seen.insert(at.addr(), i);
         i
     }
     fn record(&mut self, kind: u8) {
@@ -592,8 +597,8 @@ impl Saved {
     /// A writer that goes on with this file. Put what it returns after the first
     /// [`Saved::end`] bytes.
     pub fn writer(&self) -> Writer {
-        fn of<T>(list: &[Arc<T>]) -> HashMap<usize, u64> {
-            (0..).zip(list).map(|(i, x)| (Arc::as_ptr(x) as usize, i)).collect()
+        fn of<T: ?Sized>(list: &[Arc<T>]) -> HashMap<usize, u64> {
+            (0..).zip(list).map(|(i, x)| (Arc::as_ptr(x).addr(), i)).collect()
         }
         let t = &self.tables;
         let mut w = Writer::new();
@@ -981,7 +986,7 @@ impl Reader<'_> {
                 *slot = Some(one(self)?);
             }
         }
-        Some(Arc::new(Chunk::from_slots(list)))
+        Some(Chunk::from_slots(list))
     }
     fn places(&mut self, chunks: usize) -> Option<Places> {
         let next = self.index()?;
