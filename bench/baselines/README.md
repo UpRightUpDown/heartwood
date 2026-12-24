@@ -37,6 +37,7 @@ A part of it runs with, for example, `python run_all.py --kernels heartwood,occt
 - **The language between.** OpenCASCADE and Manifold are called from Python, which adds a few microseconds to each call. That matters for nothing but the 1000 moves of C24, where the frames are prepared before the clock starts.
 - **One chord, no angle.** The suite's adapters take a chord for a mesh and no angle, so those kernels may make fewer or more triangles in C15. The rows have the number of triangles.
 - **Small amounts of memory.** A process grows in steps, and a result that is only a number keeps nothing. Two peaks below 0.25 MB, or two results below 1 kB, are printed and not compared.
+- **Stores that only grow.** brepkit and remus keep all solids in one store and never give memory back, also not for a solid that was deleted. So a result on its own still holds its operands there, and the number for it is large. A program could start a new store for each part, which our cases do between the runs.
 - **Points name edges.** The suite's adapters find the edge for a fillet by a point, and that is part of their time. With 12 edges it is a small part.
 
 ## Files

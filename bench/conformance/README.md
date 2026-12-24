@@ -48,6 +48,11 @@ screws, splines or conics in a profile, or the closest point of a solid.
 The first run was made on the same day with commit a18b09d. It passed 1,952 of
 2,083 offered cases. The repairs since then came from its list.
 
+Commit b8b63ab, which is newer, gives the same numbers for every cause, on a
+machine with Linux. The suite works out some of its inputs with the mathematics
+library of the system, so the last digits of a few inputs differ there. That
+changes how two cases fail, and not which ones.
+
 ## What does not pass, by cause
 
 109 cases. The names in brackets are ids in the results file, which has the full
