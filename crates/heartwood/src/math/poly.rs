@@ -127,23 +127,42 @@ pub fn find_root_to(
 ) -> f64 {
     let (mut a, mut fa, mut b, mut fb) = (a, fa, b, fb);
     let mut side = 0i8;
-    for it in 0..80 {
+    // Nothing is gained by going on below this.
+    let least = 1e-20 * (b - a).abs() + 1e-300;
+    let mut halve = false;
+    // Every fourth step halves the interval at least, so it always gets there.
+    for it in 0..300 {
         let w = b - a;
-        if w.abs() <= 4.0 * f64::EPSILON * (a.abs() + b.abs()) + tol + 1e-300 {
+        if w.abs() <= 4.0 * f64::EPSILON * (a.abs() + b.abs()) + tol + least {
             break;
         }
-        let mut m = if it % 4 == 3 { a + 0.5 * w } else { b - fb * w / (fb - fa) };
+        let mut m = if halve || it % 4 == 3 { a + 0.5 * w } else { b - fb * w / (fb - fa) };
         if !(m > a.min(b) && m < a.max(b)) {
             m = a + 0.5 * w;
         }
-        let fm = g(m);
+        halve = false;
+        let mut fm = g(m);
         if fm == 0.0 {
             return m;
         }
-        if (fm > 0.0) == (fb > 0.0) {
-            if (m - b).abs() <= 2.0 * f64::EPSILON * m.abs() + tol {
+        let at_b = (fm > 0.0) == (fb > 0.0);
+        let (end, far) = if at_b { (b, a) } else { (a, b) };
+        let close = 2.0 * f64::EPSILON * m.abs() + tol + least;
+        if (m - end).abs() <= close {
+            // Either the root is here, or the value at this end is so small that the
+            // line between the ends says nothing about the root. A look at the other
+            // side tells.
+            let n = m + (2.0 * close).copysign(far - m);
+            if (n - m).abs() >= (far - m).abs() {
                 return m;
             }
+            let fnext = g(n);
+            if fnext == 0.0 || (fnext > 0.0) != (fm > 0.0) {
+                return if fnext.abs() < fm.abs() { n } else { m };
+            }
+            (m, fm, halve) = (n, fnext, true);
+        }
+        if at_b {
             b = m;
             fb = fm;
             if side == 1 {
@@ -151,9 +170,6 @@ pub fn find_root_to(
             }
             side = 1;
         } else {
-            if (m - a).abs() <= 2.0 * f64::EPSILON * m.abs() + tol {
-                return m;
-            }
             a = m;
             fa = fm;
             if side == -1 {
