@@ -311,3 +311,23 @@ fn a_plug_that_fills_its_hole() {
     assert_eq!(union(&hollow, &cube(3.0)).unwrap().face_count(), 6);
     assert_eq!(union(&cube(3.0), &hollow).unwrap().face_count(), 6);
 }
+
+/// Faces along the axes that are almost flush, off by less than the tolerance to
+/// either side. The solids share a volume, stand on each other, or lie side by side.
+#[test]
+fn faces_along_the_axes_that_are_almost_flush() {
+    let cube = block(&Frame::WORLD, vec3(2.0, 2.0, 2.0));
+    for off in [0.0, 1e-9, 1e-8, 4e-8, 9e-8, -1e-9, -1e-8, -4e-8, -9e-8] {
+        let at = |x: f64, y: f64, z: f64| Frame::WORLD.at(vec3(x, y, z));
+        // One that holds the cube, one on top of it, and one that sticks out below.
+        let holds = block(&at(-2.0, -2.0, -2.0), vec3(6.0, 6.0, 4.0 + off));
+        let above = block(&at(-1.0, 0.5, 2.0 + off), vec3(4.0, 1.0, 1.0));
+        let through = block(&at(0.5, 0.5, -1.0), vec3(1.0, 1.0, 3.0 + off));
+        for (other, shared) in [(&holds, 8.0), (&above, 0.0), (&through, 2.0)] {
+            let v = volume(other);
+            for (got, want) in all(&cube, other).into_iter().zip([8.0 + v - shared, shared, 8.0 - shared]) {
+                assert!((got - want).abs() < 1e-5, "{off:e}: {got} and not {want}");
+            }
+        }
+    }
+}

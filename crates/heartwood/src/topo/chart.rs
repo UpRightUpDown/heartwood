@@ -855,7 +855,9 @@ impl Chart {
             return true;
         }
         let c = self.coords(false);
-        if c.s.is_plane() && !self.bbox.grow(1e-9).contains(p) {
+        // The point may be off the plane by the tolerance, and the box of a face along
+        // two axes has no thickness.
+        if c.s.is_plane() && !self.bbox.grow(1e-9).contains(c.s.closest(p)) {
             return false;
         }
         let (a, b) = c.at(p);
