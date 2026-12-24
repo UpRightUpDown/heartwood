@@ -369,7 +369,7 @@ impl Place {
         !self.steady(o) && !follows(sides, (self.p, way(self.d)), (o.p, way(o.d)))
     }
     /// Where the cubic from here to `o` is at a fraction of the way.
-    fn cubic(&self, o: &Place, s: f64) -> Point {
+    pub fn cubic(&self, o: &Place, s: f64) -> Point {
         let e = o.p - self.p;
         let l = e.norm();
         let dir = |d: Vec3| if d == Vec3::ZERO { e } else { d * l.copysign(d.dot(e)) };
@@ -486,7 +486,7 @@ pub fn sample(
     // Closer together than this, two points only show how far rounding moves them.
     let floor = |x: &Stop, y: &Stop| {
         let least = |s: &Stop| s.at.map_or(0.0, |x| 64.0 * rounding(x.p) / x.sine.max(1e-9));
-        least(x).max(least(y)).clamp(1e-7, 1e-2 * region.diagonal())
+        least(x).max(least(y)).min(1e-2 * region.diagonal()).max(1e-7)
     };
     for _ in 0..40 {
         let mut next = Vec::with_capacity(pts.len() * 2);

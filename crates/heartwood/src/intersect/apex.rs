@@ -354,6 +354,23 @@ impl<'a> FromApex<'a> {
     }
 }
 
+/// The directions of the rulings from the apex of a cone that are square to `n`.
+/// These are the ways out of the apex along a surface with that normal.
+pub(super) fn rulings_along(cone: &Surface, n: Vec3) -> SmallVec<[Vec3; 2]> {
+    let Surface::Cone { f, sin, cos, .. } = cone else { return SmallVec::new() };
+    let (a, b) = (n.dot(f.x) * sin, n.dot(f.y) * sin);
+    let k = -n.dot(f.z) * cos / (a * a + b * b).sqrt();
+    if !(k.abs() < 1.0) {
+        return SmallVec::new();
+    }
+    let (at, half) = (atan2(b, a), acos(k));
+    let ruling = |u: f64| {
+        let (s, c) = sin_cos(u);
+        (f.x * c + f.y * s) * *sin + f.z * *cos
+    };
+    smallvec![ruling(at + half), ruling(at - half)]
+}
+
 /// A line that lies in two cylinders or cones, by a point and its direction, if
 /// they touch along it. Next to it they may cross, but by less than the
 /// tolerance.

@@ -331,7 +331,7 @@ impl<'a> Around<'a> {
             if a < 0.0 {
                 a += TAU;
             }
-            if sin.abs() < 1e-3 && cos > 0.0 {
+            if sin.abs() < 1e-3 && cos > 0.0 && sin.abs() < self.doubt(ar, fin, self.piece.fins[o]) {
                 // Nearly the same direction: see which way the faces part.
                 let outside = self.parting(ar, fin, into, self.piece.fins[o])?;
                 a = if outside != fills { 1e-9 } else { TAU - 1e-9 };
@@ -345,6 +345,23 @@ impl<'a> Around<'a> {
         }
         let (before, after) = (first?.1, !last?.1);
         (before == after).then_some(if before { State::In } else { State::Out })
+    }
+
+    /// The sine between two faces at the piece below which it may have the wrong
+    /// sign. The piece can be off the surfaces by a gap. Then the faces meet the
+    /// gap over the sine away from it, and turn by that times the curvature on the
+    /// way.
+    fn doubt(&self, ar: &Arrangement, fin: PFin, other: PFin) -> f64 {
+        let (mut gap, mut bend) = (0.0f64, 0.0f64);
+        for f in [fin, other] {
+            let s = &ar.faces[f.face as usize].face.surface;
+            if s.free().is_some() {
+                return 1.0;
+            }
+            gap = gap.max(s.dist(self.m).abs());
+            bend = bend.max(s.max_curvature(self.m));
+        }
+        (32.0 * gap * bend).sqrt().max(1e-6)
     }
 
     /// Whether the face of `fin` moves to the outer side of the face of

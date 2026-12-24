@@ -10,6 +10,7 @@ use super::{Mover, Surface};
 use crate::math::poly::{find_root, find_root_to};
 use super::free::between;
 use crate::intersect::free::FreeLine;
+use crate::intersect::follows;
 use crate::math::{Aabb, Point, Transform, Vec2, Vec3, sin_cos, vec::vec2};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -170,12 +171,42 @@ impl SectionCurve {
     fn refine_end(&mut self, last: bool, touch: bool) -> bool {
         let p = self.nodes[if last { self.nodes.len() - 1 } else { 0 }].p;
         let gap = self.gap(p);
-        let mut reach = touch_zone(&self.a, &self.b, p, gap);
-        if touch {
-            let (na, nb) = self.normals(if last { self.nodes.len() - 1 } else { 0 });
-            reach = self.clear(last, reach, gap, na.cross(nb).norm());
-            self.leave_zone(last, reach);
+        let first = touch_zone(&self.a, &self.b, p, gap);
+        if !touch {
+            return self.end_within(last, false, first);
         }
+        let (na, nb) = self.normals(if last { self.nodes.len() - 1 } else { 0 });
+        let mut reach = self.clear(last, first, gap, na.cross(nb).norm());
+        // One cubic does not go far on a curve that bends.
+        let nodes = self.nodes.clone();
+        loop {
+            self.leave_zone(last, reach);
+            let done = self.end_within(last, true, reach);
+            if reach <= first || self.fits(last, 2.0 * gap + 1e-8) {
+                return done;
+            }
+            self.nodes = nodes.clone();
+            reach = (reach / 1.5).max(first);
+        }
+    }
+
+    /// Whether the cubic at an end stays that close to both surfaces, and the next
+    /// one leads to the same branch.
+    fn fits(&self, last: bool, off: f64) -> bool {
+        let n = self.nodes.len();
+        if n < 3 {
+            return true;
+        }
+        let (i, j) = if last { (n - 2, n - 3) } else { (0, 1) };
+        let at = |k: f64| self.guess(self.nodes[i].t + k * (self.nodes[i + 1].t - self.nodes[i].t)).0;
+        let node = |k: usize| (self.nodes[k].p, self.nodes[k].d);
+        [0.3, 0.5, 0.7].into_iter().all(|k| self.gap(at(k)) <= off)
+            && follows((&self.a, &self.b), node(j), node(j + 1))
+    }
+
+    /// The same with a zone of a given size.
+    fn end_within(&mut self, last: bool, touch: bool, reach: f64) -> bool {
+        let p = self.nodes[if last { self.nodes.len() - 1 } else { 0 }].p;
         let n = self.nodes.len();
         let (i, j) = if last { (n - 1, n - 2) } else { (0, 1) };
         let (na, nb) = self.normals(i);
@@ -363,7 +394,7 @@ impl SectionCurve {
     /// How far rounding can move the points between the two nodes around `t`.
     /// It is more where the surfaces cross at a small angle.
     pub(crate) fn noise(&self, t: f64) -> f64 {
-        let (i, n) = (self.locate(self.wrap(t)), self.nodes.len());
+        let i = self.locate(self.wrap(t));
         if self.own.get(i) == Some(&true) {
             return 0.0;
         }

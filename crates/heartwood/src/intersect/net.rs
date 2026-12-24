@@ -9,8 +9,10 @@
 //! graph, or it is split.
 //!
 //! Splitting stops short only where the function and both its derivatives
-//! vanish: where branches cross. Those points are found first, by Newton's
-//! method, and a small box around each is cut out of the domain.
+//! vanish: where branches cross, or the surfaces touch in some other way. Those
+//! points are found first, by Newton's method, and a small box around each is cut
+//! out of the domain. Bounds on the second derivatives in the box prove that it
+//! holds nothing else, see [`Contact`].
 //!
 //! Zeros on the lines between cells are found once per line, whatever cells
 //! lie on its two sides. They are the nodes of a graph whose links are the
@@ -20,7 +22,7 @@ use super::branches::Place;
 use crate::geom::Surface;
 use crate::math::poly::{bernstein_roots, find_root};
 use crate::math::vec::{Vec2, vec2};
-use crate::math::{Point, Vec3, atan2, sin_cos};
+use crate::math::{Point, Vec3, atan2, sin_cos, wrap_angle};
 use smallvec::SmallVec;
 use std::collections::HashMap;
 
@@ -127,8 +129,41 @@ struct Zone {
     /// The crossing, on the fine grid and in space.
     at: [f64; 2],
     p: Point,
-    /// Branches cross here, rather than a loop shrinking to a point.
-    saddle: bool,
+    /// Branches lead here, rather than a loop shrinking to a point.
+    joint: bool,
+    valley: Option<Valley>,
+}
+
+/// Directions in the parameter plane, as steps on the grid for one unit of
+/// length: `e` across a valley, along which the function times `up` has a second
+/// derivative that is positive in the whole box, and `g` along it.
+#[derive(Clone, Copy, Debug)]
+struct Valley {
+    e: [f64; 2],
+    g: [f64; 2],
+    up: f64,
+}
+
+/// What a box around a point where the surfaces touch can hold. The function is
+/// `f`, and H the matrix of its second derivatives.
+///
+/// - Where H is definite in the whole box, `f` has one lowest point, and its
+///   zeros are at most one loop. That is no deeper than the value there.
+/// - Where `e H e > 0` and `g H g < 0` in the whole box, for two directions that
+///   stay the same, there is no loop and one critical point. With four branches
+///   at the border they all cross there. The directions have to be fixed: a
+///   function can have two crossings although H is indefinite everywhere.
+/// - Where only `e H e > 0`, every line along `e` meets the zeros at most twice,
+///   and not at all where the lowest value on it is positive. So the kind of
+///   contact is told by one function of one variable, that lowest value along the
+///   valley. This covers cusps and branches that touch each other.
+#[derive(Clone, Copy, Debug)]
+enum Contact {
+    Dip,
+    Crossing,
+    Valley(Valley),
+    /// The box is too large to tell.
+    Open,
 }
 
 #[derive(Clone, Copy)]
@@ -167,6 +202,8 @@ pub struct Tracer<'a, S, const N: usize, const M: usize> {
     pub pinned: Option<u32>,
     /// Those points, and the direction of the curve there.
     pins: Vec<(Point, Vec3)>,
+    /// Places where the surfaces are known to touch, or to meet in an apex.
+    pub known: Vec<Vec2>,
     /// Cosine of the half angle of a cell, and the factor for splitting it, by
     /// level.
     trig: [Vec<(f64, f64)>; 2],
@@ -221,12 +258,25 @@ impl<'a, S: Shape, const N: usize, const M: usize> Tracer<'a, S, N, M> {
             lines: HashMap::new(),
             pinned: None,
             pins: Vec::new(),
+            known: Vec::new(),
             trig,
         }
     }
 
     /// `None` when the zero set could not be resolved.
     pub fn run(&mut self) -> Option<Traced> {
+        for uv in std::mem::take(&mut self.known) {
+            let at = [uv.x, uv.y].into_iter().zip(self.axes).map(|(x, a)| {
+                let x = if a.angle { wrap_angle(x, a.lo) } else { x };
+                (x - a.lo) / a.step * BASE as f64
+            });
+            let at: SmallVec<[f64; 2]> = at.collect();
+            if (0..2).all(|k| at[k] <= self.axes[k].end() as f64)
+                && self.add_zone([at[0], at[1]]).is_err()
+            {
+                return None;
+            }
+        }
         for _ in 0..12 {
             self.knots.clear();
             self.lines.clear();
@@ -281,35 +331,8 @@ impl<'a, S: Shape, const N: usize, const M: usize> Tracer<'a, S, N, M> {
 
     /// Signs of the two partial derivatives over a cell, 0 when not settled.
     fn slopes(&self, c: &Cell<N, M>) -> (i8, i8) {
-        let (cu, cv) = (self.trig[0][Self::level(c.size[0])].0, self.trig[1][Self::level(c.size[1])].0);
-        let n = &c.net;
-        let mut d = [[0.0; M]; N];
-        for i in 0..N {
-            for j in 0..M {
-                let mut s = 0.0;
-                if i + 1 < N {
-                    s += (N - 1 - i) as f64 * (n[i + 1][j] - cu * n[i][j]);
-                }
-                if i > 0 {
-                    s += i as f64 * (cu * n[i][j] - n[i - 1][j]);
-                }
-                d[i][j] = s;
-            }
-        }
-        let su = sign(&d, self.noise);
-        for i in 0..N {
-            for j in 0..M {
-                let mut s = 0.0;
-                if j + 1 < M {
-                    s += (M - 1 - j) as f64 * (n[i][j + 1] - cv * n[i][j]);
-                }
-                if j > 0 {
-                    s += j as f64 * (cv * n[i][j] - n[i][j - 1]);
-                }
-                d[i][j] = s;
-            }
-        }
-        (su, sign(&d, self.noise))
+        let sign = |k: usize| sign(&self.slope(&c.net, k, c.size[k]), self.noise);
+        (sign(0), sign(1))
     }
 
     fn cells(&mut self) -> Result<(), Failed> {
@@ -381,10 +404,14 @@ impl<'a, S: Shape, const N: usize, const M: usize> Tracer<'a, S, N, M> {
                         self.graph(&c, if fv != 0 { 0 } else { 1 }, budget)?;
                         continue;
                     }
-                    if (ru + rv) * self.shape.curvature(p) < 1.0
-                        && let Some((at, saddle)) = self.critical(&c)
-                    {
-                        self.add_zone(at, saddle)?;
+                    if (ru + rv) * self.shape.curvature(p) < 1.0 {
+                        // So small a cell that is not settled is next to a contact
+                        // even if Newton's method does not find the place.
+                        let tiny = c.size.iter().all(|&s| s <= BASE >> 14);
+                        let near = || tiny && self.shape.gap(p).abs() <= self.tol;
+                        if let Some(at) = self.critical(&c).or_else(|| near().then_some(mid)) {
+                            self.add_zone(at)?;
+                        }
                     }
                     if ru >= rv { 0 } else { 1 }
                 }
@@ -428,9 +455,12 @@ impl<'a, S: Shape, const N: usize, const M: usize> Tracer<'a, S, N, M> {
 
     /// The place near a cell where both derivatives vanish, if the surfaces
     /// meet there within tolerance.
-    fn critical(&self, c: &Cell<N, M>) -> Option<([f64; 2], bool)> {
+    fn critical(&self, c: &Cell<N, M>) -> Option<[f64; 2]> {
+        // Where a second derivative vanishes as well the steps get smaller by a
+        // third only.
+        const STEPS: usize = 40;
         let (mut s, mut t) = (0.5, 0.5);
-        for it in 0..12 {
+        for it in 0..STEPS {
             // Value and derivatives of the polynomial by de Casteljau.
             let mut w = c.net;
             let mut rows = [[0.0; M]; 3];
@@ -483,7 +513,7 @@ impl<'a, S: Shape, const N: usize, const M: usize> Tracer<'a, S, N, M> {
                 return None;
             }
             let step = ds.abs().max(dt.abs());
-            if step < 1e-9 || (it == 11 && step < 1e-3) {
+            if step < 1e-9 || (it + 1 == STEPS && step < 1e-3) {
                 if !(-0.5..=1.5).contains(&s) || !(-0.5..=1.5).contains(&t) {
                     return None;
                 }
@@ -492,7 +522,7 @@ impl<'a, S: Shape, const N: usize, const M: usize> Tracer<'a, S, N, M> {
                     self.place(1, c.x[1], c.size[1], t)?,
                 ];
                 let near = self.shape.gap(self.point(at)).abs() <= self.tol;
-                return near.then_some((at, det < 0.0));
+                return near.then_some(at);
             }
         }
         None
@@ -517,25 +547,32 @@ impl<'a, S: Shape, const N: usize, const M: usize> Tracer<'a, S, N, M> {
         }
     }
 
-    /// Cuts out the largest box around a crossing that holds nothing else.
-    fn add_zone(&mut self, at: [f64; 2], saddle: bool) -> Result<(), Failed> {
+    /// Cuts out the largest box around a contact that is proved to hold nothing
+    /// else.
+    fn add_zone(&mut self, at: [f64; 2]) -> Result<(), Failed> {
         let p = self.point(at);
         let axes = self.axes;
         let far = |k: usize, a: f64, b: f64| {
             let d = (a - b).abs();
             if axes[k].periodic { d.min(axes[k].end() as f64 - d) } else { d }
         };
-        if self.zones.iter().any(|z| z.p.dist(p) <= 1e-6 + 10.0 * self.tol) {
+        // A box that is there already holds nothing else.
+        let held = |z: &Zone| (0..2).all(|k| self.offset(k, at[k] as u32, z.x[k]) < z.size[k]);
+        if self.zones.iter().any(|z| held(z) || z.p.dist(p) <= 1e-6 + 10.0 * self.tol) {
             return Ok(());
         }
         let k = self.shape.curvature(p).max(1e-9);
-        let (su, sv) = self.shape.speeds(self.uv(at), vec2(0.0, 0.0));
-        let units = [su * self.axes[0].step, sv * self.axes[1].step];
-        // Half the side of the box, as a length.
-        let mut r = 0.08 / k;
-        let mut found = None;
-        for _ in 0..14 {
-            let mut z = Zone { x: [0; 2], size: [0; 2], at, p, saddle };
+        let units = self.units(at);
+        // Half the side of the box, as a length. What is left of a contact of higher
+        // order in a very small box can look like a simple one, so valleys are
+        // tried before those. They are within tolerance a long way.
+        let plain = (0..6).map(|i| (0.08 / (1u32 << i) as f64, false));
+        let valley = (0..12).map(|i| (0.64 / (1u32 << i) as f64, true));
+        let small = (6..24).map(|i| (0.08 / (1u32 << i) as f64, false));
+        let (mut free, mut found) = (false, None);
+        for (r, long) in plain.chain(valley).chain(small) {
+            let r = r / k;
+            let mut z = Zone { x: [0; 2], size: [0; 2], at, p, joint: false, valley: None };
             let mut fits = true;
             for d in 0..2 {
                 let want = (r / units[d].max(1e-12)).min(0.25) * BASE as f64;
@@ -549,43 +586,258 @@ impl<'a, S: Shape, const N: usize, const M: usize> Tracer<'a, S, N, M> {
                 });
                 fits &= clear;
             }
-            if fits {
-                let n = self.border(&z)?.len();
+            free |= fits;
+            if !fits || z.size.iter().all(|&s| s <= 8) {
+                continue;
+            }
+            let arms = match (self.contact(&z), long) {
+                (Contact::Dip, _) => Some(0),
+                (Contact::Crossing, false) => Some(4),
+                (Contact::Valley(v), true) => {
+                    z.valley = Some(v);
+                    self.arms(&z, &v)
+                }
+                _ => None,
+            };
+            if let Some(n) = arms
+                && self.border(&z)?.len() == n
+            {
+                z.joint = n > 0;
                 found = Some(z);
-                if n == if saddle { 4 } else { 0 } {
-                    break;
-                }
-            }
-            r *= 0.5;
-        }
-        match found {
-            Some(z) => {
-                self.zones.push(z);
-                Ok(())
-            }
-            None => {
-                // Too close to an older box: make that one smaller first.
-                let near = self
-                    .zones
-                    .iter()
-                    .enumerate()
-                    .min_by(|a, b| a.1.p.dist(p).total_cmp(&b.1.p.dist(p)))
-                    .map(|z| z.0)
-                    .ok_or(Failed::Stuck)?;
-                let old = self.zones.remove(near);
-                if old.size.iter().any(|&s| s <= 8) {
-                    return Err(Failed::Stuck);
-                }
-                let mut z = Zone { size: [old.size[0] / 4, old.size[1] / 4], ..old };
-                for d in 0..2 {
-                    let h = z.size[d] / 2;
-                    let x = ((old.at[d] / h as f64).round() as i64 - 1) * h as i64;
-                    z.x[d] = self.corner(d, x, 2 * h);
-                }
-                self.zones.push(z);
-                Err(Failed::Again)
+                break;
             }
         }
+        if let Some(z) = found {
+            self.zones.push(z);
+            return Ok(());
+        }
+        if free {
+            return Err(Failed::Stuck);
+        }
+        // Too close to an older box: make that one smaller first.
+        let near = self
+            .zones
+            .iter()
+            .enumerate()
+            .min_by(|a, b| a.1.p.dist(p).total_cmp(&b.1.p.dist(p)))
+            .map(|z| z.0)
+            .ok_or(Failed::Stuck)?;
+        let old = self.zones.remove(near);
+        if old.size.iter().any(|&s| s <= 8) {
+            return Err(Failed::Stuck);
+        }
+        let mut z = Zone { size: [old.size[0] / 4, old.size[1] / 4], ..old };
+        for d in 0..2 {
+            let h = z.size[d] / 2;
+            let x = ((old.at[d] / h as f64).round() as i64 - 1) * h as i64;
+            z.x[d] = self.corner(d, x, 2 * h);
+        }
+        self.zones.push(z);
+        Err(Failed::Again)
+    }
+
+    /// The length of a base interval on both axes.
+    fn units(&self, at: [f64; 2]) -> [f64; 2] {
+        let (su, sv) = self.shape.speeds(self.uv(at), vec2(0.0, 0.0));
+        [su * self.axes[0].step, sv * self.axes[1].step]
+    }
+
+    /// The control values for a cell of the grid.
+    fn cell(&self, x: [u32; 2], size: [u32; 2]) -> Net<N, M> {
+        let mut net = self.nets[((x[0] >> BITS) * self.axes[1].count + (x[1] >> BITS)) as usize];
+        for k in 0..2 {
+            let mut whole = BASE;
+            while whole > size[k] {
+                let (a, b) = if k == 0 { self.split_u(&net, whole) } else { self.split_v(&net, whole) };
+                whole /= 2;
+                net = if x[k] & whole == 0 { a } else { b };
+            }
+        }
+        net
+    }
+
+    /// The derivative along one axis, by the half angle of a cell of this size.
+    fn slope(&self, n: &Net<N, M>, k: usize, size: u32) -> Net<N, M> {
+        let c = self.trig[k][Self::level(size)].0;
+        let last = if k == 0 { N - 1 } else { M - 1 };
+        std::array::from_fn(|i| {
+            std::array::from_fn(|j| {
+                let at = |d: isize| {
+                    if k == 0 { n[(i as isize + d) as usize][j] } else { n[i][(j as isize + d) as usize] }
+                };
+                let m = if k == 0 { i } else { j };
+                let up = if m < last { (last - m) as f64 * (at(1) - c * at(0)) } else { 0.0 };
+                let down = if m > 0 { m as f64 * (c * at(0) - at(-1)) } else { 0.0 };
+                up + down
+            })
+        })
+    }
+
+    /// What a box around a contact holds.
+    fn contact(&self, z: &Zone) -> Contact {
+        // It is made of four cells of the grid.
+        let half = [z.size[0] / 2, z.size[1] / 2];
+        let mut second: SmallVec<[[Net<N, M>; 3]; 4]> = SmallVec::new();
+        for i in 0..2 {
+            for j in 0..2 {
+                let x = [
+                    self.axes[0].wrap(z.x[0] + i * half[0]),
+                    self.axes[1].wrap(z.x[1] + j * half[1]),
+                ];
+                let net = self.cell(x, half);
+                let (u, v) = (self.slope(&net, 0, half[0]), self.slope(&net, 1, half[1]));
+                second.push([
+                    self.slope(&u, 0, half[0]),
+                    self.slope(&u, 1, half[1]),
+                    self.slope(&v, 1, half[1]),
+                ]);
+            }
+        }
+        // The second derivative along a direction, over the whole box: its sum,
+        // least and largest control value. Derivatives go by the size of a cell.
+        let units = self.units(z.at);
+        let len = [0, 1].map(|k| units[k] * half[k] as f64 / BASE as f64);
+        let over = |a: [f64; 2], b: [f64; 2]| {
+            let (a, b) = ([a[0] / len[0], a[1] / len[1]], [b[0] / len[0], b[1] / len[1]]);
+            let (mut sum, mut lo, mut hi) = (0.0, f64::INFINITY, f64::NEG_INFINITY);
+            for h in &second {
+                for i in 0..N {
+                    for j in 0..M {
+                        let x = a[0] * b[0] * h[0][i][j]
+                            + (a[0] * b[1] + a[1] * b[0]) * h[1][i][j]
+                            + a[1] * b[1] * h[2][i][j];
+                        (sum, lo, hi) = (sum + x, lo.min(x), hi.max(x));
+                    }
+                }
+            }
+            (sum, lo, hi)
+        };
+        // Directions in which the average has no mixed part.
+        let (x, y) = ([1.0, 0.0], [0.0, 1.0]);
+        let (a, b, c) = (over(x, x).0, over(x, y).0, over(y, y).0);
+        let (sn, cs) = sin_cos(0.5 * atan2(2.0 * b, a - c));
+        let (mut e, mut g) = ([cs, sn], [-sn, cs]);
+        let (mut p, mut q) = (over(e, e), over(g, g));
+        if p.0.abs() < q.0.abs() {
+            ((e, g), (p, q)) = ((g, e), (q, p));
+        }
+        let up = if p.0 < 0.0 { -1.0 } else { 1.0 };
+        if p.0 < 0.0 {
+            // Look at it from the other side.
+            let turn = |s: (f64, f64, f64)| (-s.0, -s.2, -s.1);
+            (p, q) = (turn(p), turn(q));
+        }
+        if p.1 <= 0.0 {
+            return Contact::Open;
+        }
+        if q.2 < 0.0 {
+            return Contact::Crossing;
+        }
+        let (_, lo, hi) = over(e, g);
+        let mixed = lo.abs().max(hi.abs());
+        if q.1 > 0.0 && p.1 * q.1 > mixed * mixed {
+            return Contact::Dip;
+        }
+        let step = |d: [f64; 2]| [0, 1].map(|k| d[k] * BASE as f64 / units[k]);
+        Contact::Valley(Valley { e: step(e), g: step(g), up })
+    }
+
+    /// The part of a line that is in a zone. The line starts at the place `o`, seen
+    /// from the contact, and has the direction `d`.
+    fn part(&self, z: &Zone, o: [f64; 2], d: [f64; 2]) -> (f64, f64) {
+        let (mut lo, mut hi) = (f64::NEG_INFINITY, f64::INFINITY);
+        for k in 0..2 {
+            let before = z.at[k] - z.x[k] as f64;
+            let before = if before < 0.0 { before + self.axes[k].end() as f64 } else { before };
+            let (a, b) = ((-before - o[k]) / d[k], (z.size[k] as f64 - before - o[k]) / d[k]);
+            (lo, hi) = (lo.max(a.min(b)), hi.min(a.max(b)));
+        }
+        (lo, hi)
+    }
+
+    /// The bottom of a valley at the distance `t` along it: how far it is across,
+    /// and the function there, times the sign that makes it a valley.
+    fn bottom(&self, z: &Zone, v: &Valley, t: f64) -> (f64, f64) {
+        let f = |s: f64| self.value(place(z, v, t, s)) * v.up;
+        let (mut a, mut b) = self.part(z, v.g.map(|g| g * t), v.e);
+        // One lowest point: narrow it down.
+        for _ in 0..40 {
+            let (m, n) = (a + (b - a) * 0.382, a + (b - a) * 0.618);
+            if f(m) <= f(n) { b = n } else { a = m }
+        }
+        let s = 0.5 * (a + b);
+        (s, f(s))
+    }
+
+    /// The number of branches that lead to a contact in a valley, if they do.
+    fn arms(&self, z: &Zone, v: &Valley) -> Option<usize> {
+        // The sign of the bottom at `t`, or zero where the surfaces are within
+        // tolerance there.
+        let low = |t: f64| {
+            let (s, f) = self.bottom(z, v, t);
+            if self.shape.gap(self.point(place(z, v, t, s))).abs() <= self.tol {
+                0
+            } else if f > 0.0 {
+                1
+            } else {
+                -1
+            }
+        };
+        let (t0, t1) = self.part(z, [0.0; 2], v.g);
+        const STEPS: i32 = 32;
+        let mut signs: SmallVec<[i32; 8]> = SmallVec::new();
+        for i in 0..=STEPS {
+            let s = low(t0 + (t1 - t0) * (0.001 + 0.998 * i as f64 / STEPS as f64));
+            if signs.last() != Some(&s) {
+                signs.push(s);
+            }
+        }
+        // Two branches come in at an end where the bottom is below zero.
+        match signs[..] {
+            [1] | [1, 0, 1] => Some(0),
+            [1, 0, -1] | [-1, 0, 1] | [1, -1] | [-1, 1] => Some(2),
+            [-1, 0, -1] => Some(4),
+            _ => None,
+        }
+    }
+
+    /// Points on a branch from the border of a zone to the contact in it.
+    fn lead(&self, z: &Zone, from: [f64; 2]) -> Vec<Point> {
+        let mut out = Vec::new();
+        let Some(v) = &z.valley else { return out };
+        // The knot, seen from the contact, along the valley and across it.
+        let d = [0, 1].map(|k| {
+            let end = self.axes[k].end() as f64;
+            let d = from[k] - z.at[k];
+            if self.axes[k].periodic { d - (d / end).round() * end } else { d }
+        });
+        let det = v.g[0] * v.e[1] - v.g[1] * v.e[0];
+        let t = (d[0] * v.e[1] - d[1] * v.e[0]) / det;
+        let s = (v.g[0] * d[1] - v.g[1] * d[0]) / det;
+        // Whether it is on the far side of the valley. The function is zero there and
+        // rises away from the bottom.
+        let f = |s: f64| self.value(place(z, v, t, s)) * v.up;
+        let h = 1e-3 * t.abs();
+        let side = f(s + h) > f(s - h);
+        let mut t = 0.8 * t;
+        for _ in 0..60 {
+            let (low, f) = self.bottom(z, v, t);
+            // The last step to the contact stays well within tolerance.
+            let gap = self.shape.gap(self.point(place(z, v, t, low))).abs();
+            if f >= 0.0 || gap <= 0.1 * self.tol {
+                break;
+            }
+            let (a, b) = self.part(z, v.g.map(|g| g * t), v.e);
+            let end = if side { b } else { a };
+            let f = |s: f64| self.value(place(z, v, t, s)) * v.up;
+            if f(end) <= 0.0 {
+                break;
+            }
+            let s = find_root(f, low, f(low), end, f(end));
+            out.push(self.point(place(z, v, t, s)));
+            t *= 0.8;
+        }
+        out
     }
 
     /// Where a box of a given size starts, moved into the domain.
@@ -742,7 +994,7 @@ impl<'a, S: Shape, const N: usize, const M: usize> Tracer<'a, S, N, M> {
             // branches lead there.
             let to = ZONE | k as u32;
             let links = || self.knots.iter().flat_map(|k| &k.links).filter(|l| l.to == to).count();
-            if (z.saddle || links() > 2) && self.shape.wanted(z.p, 0.0) {
+            if (z.joint || links() > 2) && self.shape.wanted(z.p, 0.0) {
                 out.crossings.push(z.p);
             }
         }
@@ -763,7 +1015,9 @@ impl<'a, S: Shape, const N: usize, const M: usize> Tracer<'a, S, N, M> {
                 // Set out away from the end.
                 let mut via = if pass == 0 && first.len() == 2 && first[1].to & ZONE != 0 { 0 } else { first.len() - 1 };
                 if pass == 0 && first.len() == 2 {
-                    pts.push(self.zones[(first[1 - via].to & !ZONE) as usize].p);
+                    let z = &self.zones[(first[1 - via].to & !ZONE) as usize];
+                    pts.push(z.p);
+                    pts.extend(self.lead(z, self.knots[i].x).into_iter().rev());
                 }
                 pts.push(self.point(self.knots[i].x));
                 // All of a curve is, or nothing of it.
@@ -772,7 +1026,9 @@ impl<'a, S: Shape, const N: usize, const M: usize> Tracer<'a, S, N, M> {
                     done[at as usize] = true;
                     let l = self.knots[at as usize].links[via];
                     if l.to & ZONE != 0 {
-                        pts.push(self.zones[(l.to & !ZONE) as usize].p);
+                        let z = &self.zones[(l.to & !ZONE) as usize];
+                        pts.extend(self.lead(z, self.knots[at as usize].x));
+                        pts.push(z.p);
                         break false;
                     }
                     if real {
@@ -941,6 +1197,12 @@ impl<'a, S: Shape, const N: usize, const M: usize> Tracer<'a, S, N, M> {
     fn regular(&self, p: Point) -> bool {
         self.zones.iter().all(|z| z.p != p)
     }
+}
+
+/// The place at the distances `t` along a valley and `s` across it from the
+/// contact.
+fn place(z: &Zone, v: &Valley, t: f64, s: f64) -> [f64; 2] {
+    [0, 1].map(|k| z.at[k] + v.g[k] * t + v.e[k] * s)
 }
 
 /// The root of a monotone polynomial in Bernstein form between `a` and `b`.

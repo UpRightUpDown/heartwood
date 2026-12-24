@@ -1,7 +1,7 @@
 //! Surface against surface.
 
-use super::apex::from_apex;
-use super::branches::{self, Branches, Path, Sweep, Traced};
+use super::apex::{from_apex, rulings_along};
+use super::branches::{self, Branches, Path, Place, Sweep, Traced};
 use super::free::{FreeError, Other, trace_within};
 use super::net::{self, Axis, Net, Shape, Tracer};
 use crate::geom::curve::trig_turning_params;
@@ -989,6 +989,56 @@ impl<'a> OnTorus<'a> {
         ]
     }
 
+    /// The apex of the other surface, if it is on the torus.
+    fn tip(&self) -> Option<Point> {
+        self.b.apex().filter(|x| self.t.dist(*x).abs() <= self.tol)
+    }
+
+    /// Puts the apex at the ends of a curve that lead into it, with the direction
+    /// there and with nodes close to it.
+    fn into_apex(&self, c: &mut Traced, x: Point) {
+        if c.closed {
+            return;
+        }
+        let ways = rulings_along(self.b, self.t.normal(x));
+        let gap = self.t.dist(x).abs();
+        let place = |p: Point| {
+            Place::new(p, self.t.normal(p).cross(self.b.normal(p)), 0.0)
+        };
+        let mut ends = [None; 2];
+        for last in [false, true] {
+            if last {
+                c.points.reverse();
+            }
+            if c.points[0].dist(x) <= 1e-6 {
+                let to = |p: Point| (p - x).unit();
+                let near = |a: &&Vec3, b: &&Vec3| {
+                    a.dot(to(c.points[1])).total_cmp(&b.dot(to(c.points[1])))
+                };
+                let Some(&d) = ways.iter().max_by(near) else { continue };
+                let tip = Place { d, ..place(x) };
+                // Halve the first step until the cubic there is good by itself.
+                for _ in 0..40 {
+                    let p = tip.cubic(&place(c.points[1]), 0.5);
+                    if self.t.dist(p).abs().max(self.b.dist(p).abs()) <= 2.0 * gap + 1e-10 {
+                        break;
+                    }
+                    c.points.insert(1, land(self.t, self.b, p));
+                }
+                c.points[0] = x;
+                ends[last as usize] = Some(if last { -d } else { d });
+            }
+            if last {
+                c.points.reverse();
+            }
+        }
+        if ends != [None; 2] {
+            let n = c.points.len();
+            c.fixed = vec![None; n];
+            (c.fixed[0], c.fixed[n - 1]) = (ends[0], ends[1]);
+        }
+    }
+
     /// Finds the curves, given the control values of the equation.
     fn trace<const N: usize>(
         &self,
@@ -999,6 +1049,9 @@ impl<'a> OnTorus<'a> {
         let far = self.region.min.abs().max_elem().max(self.region.max.abs().max_elem());
         let Surface::Torus { major, minor, .. } = self.t else { unreachable!() };
         let mut tracer = Tracer::<_, N, 5>::new(self, axes, nets, self.tol);
+        if let Some(x) = self.tip() {
+            tracer.known.push(self.t.invert(x));
+        }
         // Points on the torus are no more accurate than this.
         tracer.noise = tracer.noise.max(1e-15 * (far + major.abs() + minor));
         tracer.pinned = pinned;
@@ -1048,7 +1101,10 @@ impl Shape for OnTorus<'_> {
         (rho(near).max(rho(far)), *minor)
     }
     fn curvature(&self, p: Point) -> f64 {
-        self.t.max_curvature(p) + self.b.max_curvature(p)
+        let own = self.t.max_curvature(p);
+        // Curves leave the apex of a cone along its rulings, however sharp it is.
+        let tip = self.b.apex().is_some_and(|x| x.dist(p) <= 10.0 * self.tol);
+        own + if tip { 3.0 * own } else { self.b.max_curvature(p) }
     }
     fn wanted(&self, p: Point, r: f64) -> bool {
         let r = r + self.tol;
@@ -1075,7 +1131,11 @@ fn torus_general(t: &Surface, b: &Surface, out: &mut Out) {
         let mut curves = Vec::new();
         for l in got.lines {
             let points = l.points.iter().map(|&p| land(t, b, p)).collect();
-            curves.push(Traced::new(points, l.closed));
+            let mut c = Traced::new(points, l.closed);
+            if let Some(x) = shape.tip() {
+                shape.into_apex(&mut c, x);
+            }
+            curves.push(c);
         }
         let mut crossings = got.crossings;
         crossings.retain(|p| shape.real(*p));
