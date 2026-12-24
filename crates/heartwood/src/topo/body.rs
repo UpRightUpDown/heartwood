@@ -287,6 +287,9 @@ pub struct Vertex {
     pub p: Point,
     /// Radius of the ball in which the curves of the vertex meet.
     pub tol: f64,
+    /// How many ends of edges are here. Parts of a body that only touch can
+    /// share a vertex, so the faces beside one edge do not show all of them.
+    pub(crate) ends: u32,
 }
 
 /// What the table of faces keeps besides the faces.
@@ -382,13 +385,28 @@ impl Body {
     }
 
     pub fn add_vertex(&mut self, p: Point) -> VertId {
-        VertId(self.verts.push(Vertex { p, tol: 0.0 }))
+        self.add_vertex_tol(p, 0.0)
     }
     pub fn add_vertex_tol(&mut self, p: Point, tol: f64) -> VertId {
-        VertId(self.verts.push(Vertex { p, tol }))
+        VertId(self.verts.push(Vertex { p, tol, ends: 0 }))
     }
     pub fn add_edge(&mut self, geom: Arc<EdgeGeom>, v: [VertId; 2]) -> EdgeId {
+        self.count_ends(v, 1);
         EdgeId(self.edges.push(Edge { geom, v, uses: SmallVec::new() }))
+    }
+    fn count_ends(&mut self, v: [VertId; 2], by: i32) {
+        for v in v {
+            if let Some(v) = self.verts.get_mut(v.0) {
+                v.ends = v.ends.wrapping_add_signed(by);
+            }
+        }
+    }
+    /// Lets an edge run between other vertices.
+    pub(crate) fn set_ends(&mut self, e: EdgeId, v: [VertId; 2]) {
+        let edge = self.edges.get_mut(e.0).expect("no such edge");
+        let old = std::mem::replace(&mut edge.v, v);
+        self.count_ends(old, -1);
+        self.count_ends(v, 1);
     }
     /// Adds a straight edge between two vertices.
     pub fn add_line(&mut self, a: VertId, b: VertId) -> EdgeId {
@@ -438,10 +456,18 @@ impl Body {
         }
     }
     pub fn remove_edge(&mut self, e: EdgeId) {
-        self.edges.remove(e.0);
+        if let Some(e) = self.edges.remove(e.0) {
+            self.count_ends(e.v, -1);
+        }
     }
     pub fn remove_vertex(&mut self, v: VertId) {
         self.verts.remove(v.0);
+    }
+    /// Removes a vertex where no edge ends any more.
+    pub(crate) fn remove_loose_vertex(&mut self, v: VertId) {
+        if self.get_vertex(v).is_some_and(|v| v.ends == 0) {
+            self.remove_vertex(v);
+        }
     }
 
     /// The face's boundary laid out in surface parameters.

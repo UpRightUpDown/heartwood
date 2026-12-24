@@ -5,13 +5,13 @@ mod common;
 use common::{any_move, parts};
 use heartwood::audit::{Rng, audit_body};
 use heartwood::boolean::{Op, boolean};
-use heartwood::convert::to_nurbs;
+use heartwood::convert::{to_nurbs, to_nurbs_where};
 use heartwood::geom::Curve;
 use heartwood::geom::nurbs::NurbsSurface;
 use heartwood::intersect::curve_surface;
 use heartwood::mass::mass;
 use heartwood::math::poly::Zeros;
-use heartwood::math::{Frame, Point, Vec3, vec::vec3};
+use heartwood::math::{Frame, Point, Transform, Vec3, vec::vec3};
 use heartwood::primitives::*;
 use heartwood::query::contains;
 use heartwood::sweep::extrude_surface;
@@ -254,6 +254,36 @@ fn hard_pairs_come_out_the_same_with_nurbs() {
                         same_result(p, q, op, &want).unwrap_or_else(|e| panic!("{seed} {x} {op:?} {y}: {e}"));
                     }
                 }
+            }
+        }
+    }
+}
+
+/// The faces below are flush and become one region. A free-form face ends at
+/// the border of its surface, so it cannot carry the whole of it.
+#[test]
+fn a_union_with_flush_faces_reaches_beyond_the_free_form_one() {
+    let a = block_between(Vec3::ZERO, vec3(10.0, 10.0, 5.0));
+    let turned = Transform::rotate(Vec3::ZERO, Vec3::Z, 0.5);
+    for (what, b, volume) in [
+        ("around", block_between(vec3(-2.0, -2.0, 0.0), vec3(12.0, 12.0, 2.0)), 692.0),
+        ("beside", block_between(vec3(5.0, 2.0, 0.0), vec3(15.0, 8.0, 5.0)), 650.0),
+        ("beside and higher", block_between(vec3(5.0, 2.0, 0.0), vec3(15.0, 8.0, 7.0)), 770.0),
+        ("over a corner", block_between(vec3(5.0, 5.0, 0.0), vec3(15.0, 15.0, 7.0)), 1075.0),
+        ("within", block_between(vec3(2.0, 2.0, 0.0), vec3(8.0, 8.0, 7.0)), 572.0),
+        ("touching", block_between(vec3(10.0, 0.0, 0.0), vec3(20.0, 10.0, 5.0)), 1000.0),
+    ] {
+        let below = to_nurbs_where(&a, |f| a.face_bbox(f).max.z < 1.0).unwrap();
+        let (na, nb) = (to_nurbs(&a).unwrap(), to_nurbs(&b).unwrap());
+        for (how, p, q) in
+            [("both", &na, &nb), ("first", &na, &b), ("second", &a, &nb), ("swapped", &b, &na), ("below", &below, &b)]
+        {
+            for (p, q) in [(p.clone(), q.clone()), (p.transformed(&turned), q.transformed(&turned))] {
+                let r = boolean(&p, &q, Op::Union).unwrap_or_else(|e| panic!("{what}, {how}: {e}"));
+                check(&r, 1e-6).unwrap_or_else(|e| panic!("{what}, {how}: {e}"));
+                audit_body(&r).unwrap_or_else(|e| panic!("{what}, {how}: {e}"));
+                let v = mass(&r).volume;
+                assert!((v - volume).abs() < 1e-6, "{what}, {how}: {v}");
             }
         }
     }

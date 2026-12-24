@@ -4,7 +4,7 @@ use super::body::{Body, EdgeId, Face, FaceId, VertId};
 use crate::geom::{Curve, Surface};
 use crate::math::Point;
 use crate::par;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fmt;
 
 #[derive(Clone, Debug, PartialEq)]
@@ -79,8 +79,11 @@ pub fn check(b: &Body, tol: f64) -> Result<(), CheckError> {
         let id = b.edges().map(|e| e.0).find(lost).expect("an edge without a fin");
         return Err(CheckError::StrayUse(id));
     }
-    let ends: HashSet<VertId> = b.edges().flat_map(|(_, e)| e.v).collect();
-    if let Some((v, _)) = b.vertices().find(|(v, _)| !ends.contains(v)) {
+    let mut ends: HashMap<VertId, u32> = HashMap::new();
+    for v in b.edges().flat_map(|(_, e)| e.v) {
+        *ends.entry(v).or_default() += 1;
+    }
+    if let Some((v, _)) = b.vertices().find(|(id, v)| v.ends == 0 || ends.get(id) != Some(&v.ends)) {
         return Err(CheckError::LooseVertex(v));
     }
     let faces: Vec<(FaceId, &Face)> = b.faces().collect();

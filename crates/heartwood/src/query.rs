@@ -1021,6 +1021,29 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_line_that_touches_the_side_of_a_hole_does_not_end_there() {
+        // Points that line up with the sides of the holes, on a face with
+        // enough edges for a tree.
+        let b = plate(5);
+        let top = b.faces().map(|f| f.0).max().unwrap();
+        let move_by = Transform::rotate(Vec3::ZERO, vec3(0.2, 0.3, 1.0), 0.6);
+        let m = b.transformed(&move_by);
+        let mtop = m.faces().map(|f| f.0).max().unwrap();
+        for i in 1..100 {
+            for j in 1..100 {
+                let p = vec3(0.5 * i as f64, 0.5 * j as f64, 5.0);
+                let c = |x: f64| (x / 10.0).floor() * 10.0 + 5.0;
+                let hole = ((p.x - c(p.x)).powi(2) + (p.y - c(p.y)).powi(2)).sqrt() - 3.0;
+                if hole.abs() > 1e-6 {
+                    let want = if hole > 0.0 { Loc::In } else { Loc::Out };
+                    assert_eq!(b.chart(top).locate(p, 1e-9), want, "{p:?}");
+                    assert_eq!(m.chart(mtop).locate(move_by.point(p), 1e-9), want, "{p:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
     fn answers_follow_edits() {
         // Balls come and go, with questions in between that build the index.
         let at = |i: usize| vec3(3.0 * (i % 7) as f64, 3.0 * (i / 7) as f64, 0.0);

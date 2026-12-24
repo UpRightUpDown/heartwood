@@ -7,7 +7,8 @@
 //! * The gap changes in both directions: the surfaces touch in one point.
 //!   When it rises in one and falls in the other, two branches cross there.
 //! * It stays within tolerance along one direction: the surfaces touch along a
-//!   curve.
+//!   curve. The pairs there are split until one surface is seen to stay on one
+//!   side of the other.
 //! * It stays within tolerance in both: they coincide.
 //!
 //! A touching point gets a zone, a box that is left out of the search. When
@@ -46,6 +47,8 @@ pub enum Touch {
     No,
     /// The surfaces touch, and the place got a zone.
     Zone,
+    /// They touch along a curve.
+    Along,
     /// They come within tolerance, but no zone fits.
     Unclear,
 }
@@ -226,7 +229,7 @@ impl Tracer<'_> {
         };
         match spread {
             Spread::Area => Err(Fail::Area(g.p)),
-            Spread::Curve => Err(Fail::Along(g.p)),
+            Spread::Curve => Ok(Touch::Along),
             Spread::Point => self.add_zone(at, &g, size, 0.0, Want::None),
             // The gap opens with a higher power of the distance.
             Spread::Opens if (0..2).all(|k| !open[k] || (g.slope[k] * l).abs() < self.tol) => {
@@ -234,6 +237,82 @@ impl Tracer<'_> {
             }
             Spread::Opens => Ok(Touch::Unclear),
         }
+    }
+
+    /// A point within both borders in the pairs where the surfaces only touch.
+    pub fn beside(&mut self) -> Option<Point> {
+        let n = self.grazing.len();
+        // There can be very many of them, all much alike.
+        (0..n).step_by(n / 64 + 1).find_map(|i| {
+            let c = self.grazing[i];
+            Some(self.common(&c)? + self.a.origin())
+        })
+    }
+
+    /// A point within both borders in a pair.
+    fn common(&mut self, c: &Pair) -> Option<Point> {
+        // The middle of what lies within the border.
+        let middle = |s: &Side, c: &Cell| {
+            let own = s.patches[c.patch as usize].range;
+            let mut out = [0.0; 2];
+            for k in 0..2 {
+                let at = |x: f64| own[k].0 + (own[k].1 - own[k].0) * x;
+                let (mut lo, mut hi) = (at(c.lo(k)), at(c.hi(k)));
+                if !s.closed[k] {
+                    (lo, hi) = (lo.max(s.ends(k).0), hi.min(s.ends(k).1));
+                }
+                if !(lo < hi) {
+                    return None;
+                }
+                out[k] = 0.5 * (lo + hi);
+            }
+            Some(out)
+        };
+        let from = middle(&self.a, &c.a)?;
+        let mut foot = [0.0; 2];
+        let mut goal = None;
+        if let Against::Patches(b) = &mut self.b {
+            foot = middle(b, &c.b)?;
+            goal = Some(b.d2(foot[0], foot[1])?.0.p);
+        }
+        let mut look = |t: &mut Self, uv: [f64; 2]| {
+            let mut at = [uv[0], uv[1], foot[0], foot[1]];
+            let g = t.gap(&mut at)?;
+            foot = [at[2], at[3]];
+            (g.height.abs() <= t.tol).then_some((g.p, g.past <= 0.0))
+        };
+        let (p, inside) = look(self, from)?;
+        if inside {
+            return Some(p);
+        }
+        // Go from the middle of the first cell towards that of the second, as
+        // far as the first surface goes. If the second one has begun by then,
+        // the common part lies between that place and the end.
+        let goal = goal?;
+        let mut to = from;
+        for _ in 0..8 {
+            let (s, _) = self.a.d2(to[0], to[1])?;
+            let (w, e, f, g) = (goal - s.p, s.du.norm2(), s.du.dot(s.dv), s.dv.norm2());
+            let (x, y, det) = (w.dot(s.du), w.dot(s.dv), e * g - f * f);
+            to = [to[0] + (x * g - y * f) / det, to[1] + (y * e - x * f) / det];
+        }
+        let mut end = 1.0f64;
+        for k in (0..2).filter(|&k| !self.a.closed[k]) {
+            let ((lo, hi), way) = (self.a.ends(k), to[k] - from[k]);
+            if way != 0.0 {
+                end = end.min((if way > 0.0 { hi } else { lo } - from[k]) / way);
+            }
+        }
+        let on = |s: f64| [0, 1].map(|k: usize| from[k] + (to[k] - from[k]) * s);
+        let (mut lo, mut hi) = (0.0, end * (1.0 - 1e-12));
+        if !look(self, on(hi))?.1 {
+            return None;
+        }
+        for _ in 0..40 {
+            let m = 0.5 * (lo + hi);
+            if look(self, on(m))?.1 { hi = m } else { lo = m }
+        }
+        Some(look(self, on(0.5 * (hi + end)))?.0)
     }
 
     /// Whether the surfaces stay within tolerance on the way of length `l`
@@ -393,6 +472,14 @@ impl Tracer<'_> {
                 lo = lo.clamp(0.0, n - 2.0 * h);
             }
             (from[k], size[k]) = (lo, 2.0 * h);
+            if !self.a.closed[k] {
+                let (a, b) = self.a.limit[k];
+                from[k] = lo.max(a);
+                size[k] = (lo + 2.0 * h).min(b) - from[k];
+                if !(size[k] > 0.0) {
+                    return None;
+                }
+            }
             // The next span may be longer than this one.
             let near = [i.saturating_sub(1), i, (i + 1).min(self.a.spans[k] - 1)];
             let most = near.iter().fold(0.0f64, |m, &j| m.max(breaks[j + 1] - breaks[j]));
@@ -461,7 +548,7 @@ impl Tracer<'_> {
                 Some(self.height(0, x, n)? - self.height(1, x, n)?)
             });
             let stays = along.iter().all(|h| h.is_some_and(|h| h.abs() <= self.tol));
-            return if stays { Err(Fail::Along(p)) } else { Ok(Touch::Unclear) };
+            return Ok(if stays { Touch::Along } else { Touch::Unclear });
         }
         if g.height.abs() > self.tol {
             return Ok(Touch::No);

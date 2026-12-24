@@ -46,6 +46,17 @@ const FINEST: f64 = 1e-12;
 /// are close to touching.
 const CLOSE: f64 = 0.1;
 
+/// Surfaces that touch may have this times the tolerance times how much the gap
+/// between them bends as the square of its slope. Within twice the tolerance of
+/// the place where they are closest it is no more than half of this.
+const SOFT: f64 = 8.0;
+
+/// Pairs looked at to follow a branch into a place where the surfaces seem to
+/// touch.
+const FOLLOW: usize = 3000;
+/// Marks a place of contact in which branches do end.
+const FADES: u32 = u32::MAX;
+
 /// Marks the end of an arc at a crossing instead of a knot.
 pub const ZONE: u32 = 1 << 31;
 
@@ -53,8 +64,6 @@ pub const ZONE: u32 = 1 << 31;
 pub enum Fail {
     /// The parts do not fit together. Another small shift may help.
     Again,
-    /// The surfaces touch along a curve through this point.
-    Along(Point),
     /// The surfaces coincide around this point.
     Area(Point),
     /// Too much work.
@@ -84,6 +93,9 @@ pub struct Pair {
     /// The surfaces come within tolerance here, but not in a way that one point
     /// can stand for. So only rounding error counts from here on.
     exact: bool,
+    /// One surface passes through the other here, even though it does so within
+    /// tolerance. So this is worked out to rounding error, too.
+    crosses: bool,
 }
 
 /// A place where the surfaces touch, with a box around it that is left out of
@@ -109,7 +121,7 @@ pub struct Knot {
     /// The arcs that end here, each as twice its number plus which end.
     pub arcs: SmallVec<[u32; 2]>,
     /// The side of the cell is the border of a surface.
-    border: bool,
+    pub border: bool,
     /// Position along the side, and on the patch of the other surface.
     root: Root,
 }
@@ -215,6 +227,8 @@ struct Expansion {
     bend: [f64; 3],
     error: f64,
     error_d: [f64; 2],
+    /// How much the value changes for a step of length one off the surface.
+    long: f64,
     /// Bound on how much the direction of the intersection changes.
     turn: f64,
 }
@@ -241,6 +255,10 @@ pub struct Tracer<'a> {
     pub knots: Vec<Knot>,
     pub arcs: Vec<Arc>,
     pub leaves: Vec<Pair>,
+    /// Pairs in which one surface stays on one side of the other.
+    pub grazing: Vec<Pair>,
+    /// Which of them hang together: a number for each.
+    places: Vec<u32>,
     /// Search whole patch sides for knots at once. This takes longer than to
     /// look only where a pair needs them, but then every knot is found once.
     pub thorough: bool,
@@ -257,7 +275,13 @@ fn within(x: f64, lo: f64, hi: f64) -> bool {
 }
 
 impl<'a> Tracer<'a> {
-    pub fn new(a: Side<'a>, b: Against<'a>, region: Aabb, tol: f64, noise: f64) -> Self {
+    pub fn new(
+        a: Side<'a>,
+        b: Against<'a>,
+        region: Aabb,
+        tol: f64,
+        noise: f64,
+    ) -> Self {
         Tracer {
             a,
             b,
@@ -270,6 +294,8 @@ impl<'a> Tracer<'a> {
             knots: Vec::new(),
             arcs: Vec::new(),
             leaves: Vec::new(),
+            grazing: Vec::new(),
+            places: Vec::new(),
             thorough: false,
             lines: Vec::new(),
             index: HashMap::default(),
@@ -285,6 +311,8 @@ impl<'a> Tracer<'a> {
         self.knots.clear();
         self.arcs.clear();
         self.leaves.clear();
+        self.grazing.clear();
+        self.places.clear();
         self.lines.clear();
         self.index.clear();
         self.steps = 0;
@@ -292,12 +320,20 @@ impl<'a> Tracer<'a> {
         self.tips()?;
         let mut stack: Vec<Pair> = Vec::with_capacity(64);
         for &(i, j) in starts {
-            let a = self.a.cell(i, [0.5; 2], [0.5; 2]);
-            let b = match &self.b {
-                Against::Smooth(_) => Cell::default(),
-                Against::Patches(b) => b.cell(j, [0.5; 2], [0.5; 2]),
+            let whole = |s: &Side, patch: u32| {
+                let part = s.part(patch)?;
+                let mid = part.map(|r| 0.5 * (r.0 + r.1));
+                Some((s.cell(patch, mid, part.map(|r| 0.5 * (r.1 - r.0))), part))
             };
-            stack.push(Pair { a, b, part: [(0.0, 1.0); 4], axis: None, turn: 0.0, exact: false });
+            let other = match &self.b {
+                Against::Smooth(_) => Some((Cell::default(), [(0.0, 1.0); 2])),
+                Against::Patches(b) => whole(b, j),
+            };
+            let (Some((a, [u, v])), Some((b, [s, t]))) = (whole(&self.a, i), other) else {
+                continue;
+            };
+            let part = [u, v, s, t];
+            stack.push(Pair { a, b, part, axis: None, turn: 0.0, exact: false, crosses: false });
             self.explore(&mut stack)?;
         }
         // Zones may have turned up after pairs around them were settled.
@@ -312,7 +348,47 @@ impl<'a> Tracer<'a> {
             }
             self.explore(&mut stack)?;
         }
-        self.join()
+        self.graze(&mut stack);
+        self.explore(&mut stack)?;
+        loop {
+            let into = self.join()?;
+            if into.is_empty() {
+                return Ok(());
+            }
+            for place in into {
+                self.follow(place, &mut stack)?;
+            }
+        }
+    }
+
+    /// Searches a place where the surfaces seem to touch, because a branch goes
+    /// into it. When there is no end to it the surfaces do touch there, and the
+    /// branch ends.
+    fn follow(&mut self, place: u32, stack: &mut Vec<Pair>) -> Result<(), Fail> {
+        let is_in = |i: usize, s: &Self| s.places[i] == place;
+        let cells: Vec<Pair> =
+            (0..self.grazing.len()).filter(|&i| is_in(i, self)).map(|i| self.grazing[i]).collect();
+        let (leaves, budget) = (self.leaves.len(), self.budget);
+        self.budget = budget.min(self.steps + FOLLOW);
+        stack.extend(cells.iter().map(|&c| Pair { exact: true, crosses: true, ..c }));
+        let got = self.explore(stack);
+        let all = self.budget == budget;
+        self.budget = budget;
+        match got {
+            Ok(()) => {
+                let keep: Vec<bool> = self.places.iter().map(|&p| p != place).collect();
+                let mut it = keep.iter();
+                self.grazing.retain(|_| *it.next().unwrap());
+                self.places.retain(|&p| p != place);
+            }
+            Err(Fail::Hard) if !all => {
+                stack.clear();
+                self.leaves.truncate(leaves);
+                self.places.iter_mut().filter(|p| **p == place).for_each(|p| *p = FADES);
+            }
+            Err(e) => return Err(e),
+        }
+        Ok(())
     }
 
     fn explore(&mut self, stack: &mut Vec<Pair>) -> Result<(), Fail> {
@@ -330,6 +406,10 @@ impl<'a> Tracer<'a> {
             match self.judge(&c) {
                 Verdict::Empty => {}
                 Verdict::Settled(axis, turn) => {
+                    if !c.crosses && c.axis.is_none() && self.grazes(&c) {
+                        self.grazing.push(c);
+                        continue;
+                    }
                     if c.axis.is_none() {
                         c.axis = Some(axis);
                     }
@@ -340,7 +420,7 @@ impl<'a> Tracer<'a> {
                 Verdict::Open(flat) => {
                     if flat && !c.exact {
                         match self.touch(&c)? {
-                            Touch::No => {}
+                            Touch::No | Touch::Along => {}
                             // A new zone may hold this pair or cut it.
                             Touch::Zone => {
                                 stack.push(c);
@@ -348,6 +428,10 @@ impl<'a> Tracer<'a> {
                             }
                             Touch::Unclear => c.exact = true,
                         }
+                    }
+                    if !c.crosses && self.grazes(&c) {
+                        self.grazing.push(c);
+                        continue;
                     }
                     // The bounds of these cells may shrink them further.
                     let old = c.ranges();
@@ -413,7 +497,7 @@ impl<'a> Tracer<'a> {
         for k in 0..2 {
             let slope = near.n.dot(a.way[k]).abs();
             let lean = b.lean(near.n, a.way[k], tilt);
-            let slack = a.turn_n[k] * c + a.turn[k] * s + lean + a.turn[k] * tilt;
+            let slack = a.turn_n[k] * c + a.turn[k] * s + lean + a.turn[k] * tilt + self.noise;
             let share = slope / a.len[k].max(1e-300);
             if slope > slack && share > best.0 {
                 best = (share, 1 - k as u8);
@@ -444,6 +528,7 @@ impl<'a> Tracer<'a> {
         let tilt = a.tilt + (steep - long) / long;
         let [d0, d1] = a.d;
         Some(Expansion {
+            long,
             turn: tilt / (1.0 - c * c).max(0.0).sqrt().max(1e-300),
             value: e.value,
             slope: [e.slope.dot(d0), e.slope.dot(d1)],
@@ -460,6 +545,7 @@ impl<'a> Tracer<'a> {
                 a.rest_d_along(k, e.slope)
                     + e.bend * (off * a.len[k] + reach * a.turn[k])
                     + 0.5 * e.third * reach * reach * (a.len[k] + a.turn[k])
+                    + self.noise * long
             }),
         })
     }
@@ -508,7 +594,8 @@ impl<'a> Tracer<'a> {
             }
             for k in 0..2 {
                 let lean = y.lean(x.way[k]).min(x.len[k] * y.tilt);
-                let slack = x.turn_n[k] * c + x.turn[k] * s + lean + x.turn[k] * y.tilt;
+                let slack =
+                    x.turn_n[k] * c + x.turn[k] * s + lean + x.turn[k] * y.tilt + self.noise;
                 let slope = y.n.dot(x.way[k]).abs();
                 let share = slope / x.len[k].max(1e-300);
                 if slope > slack && share > best.0 {
@@ -521,7 +608,7 @@ impl<'a> Tracer<'a> {
         }
         // Surfaces that run side by side need a closer look.
         for (from, x, y, r) in [(0, a, b, r), (2, b, a, -r)] {
-            match side_by_side(x, y, r, margin) {
+            match side_by_side(x, y, r, margin, self.noise) {
                 Verdict::Open(_) => {}
                 Verdict::Settled(axis, _) => {
                     return Verdict::Settled(from + axis, (a.tilt + b.tilt) / s.max(1e-300));
@@ -530,6 +617,144 @@ impl<'a> Tracer<'a> {
             }
         }
         Verdict::Open(a.tilt + b.tilt < CLOSE)
+    }
+
+    /// Looks at the pairs in which one surface stays on one side of the other,
+    /// within tolerance. Where such pairs hang together and the surface is on
+    /// the same side in all of them, the two only touch. Where it changes sides,
+    /// they cross at a very small angle, and the pairs have to be searched after
+    /// all. Beyond the borders of the surfaces the side does not count.
+    fn graze(&mut self, stack: &mut Vec<Pair>) {
+        let all = std::mem::take(&mut self.grazing);
+        // Boxes on the first surface, counted in patches.
+        let boxes: Vec<[(f64, f64); 2]> = all
+            .iter()
+            .map(|c| {
+                let at = self.a.patches[c.a.patch as usize].at;
+                [0, 1].map(|k| (at[k] as f64 + c.part[k].0, at[k] as f64 + c.part[k].1))
+            })
+            .collect();
+        let mut up: Vec<u32> = (0..all.len() as u32).collect();
+        fn root(up: &mut [u32], mut i: u32) -> u32 {
+            while up[i as usize] != i {
+                up[i as usize] = up[up[i as usize] as usize];
+                i = up[i as usize];
+            }
+            i
+        }
+        let mut order: Vec<u32> = (0..all.len() as u32).collect();
+        order.sort_unstable_by(|&i, &j| boxes[i as usize][0].0.total_cmp(&boxes[j as usize][0].0));
+        // Once round a closed direction, the end meets the start again.
+        let turns = |k: usize| if self.a.closed[k] { self.a.spans[k] as f64 } else { 0.0 };
+        let (tu, tv) = (turns(0), turns(1));
+        for shift in [0.0, tu] {
+            for (n, &i) in order.iter().enumerate() {
+                let [x, y] = boxes[i as usize];
+                let from = if shift == 0.0 { n + 1 } else { 0 };
+                for &j in &order[from..] {
+                    let [z, w] = boxes[j as usize];
+                    if z.0 + shift > x.1 + FINEST {
+                        break;
+                    }
+                    let meets = |t: f64| y.0 <= w.1 + t + FINEST && w.0 + t <= y.1 + FINEST;
+                    if z.1 + shift >= x.0 - FINEST && (meets(0.0) || meets(tv) || meets(-tv)) {
+                        let (p, q) = (root(&mut up, i), root(&mut up, j));
+                        up[p.max(q) as usize] = p.min(q);
+                    }
+                }
+            }
+            if tu == 0.0 {
+                break;
+            }
+        }
+        let mut sides = vec![(false, false); all.len()];
+        for (i, c) in all.iter().enumerate() {
+            let (above, below) = self.sides(c);
+            let s = &mut sides[root(&mut up, i as u32) as usize];
+            *s = (s.0 || above, s.1 || below);
+        }
+        for (i, c) in all.into_iter().enumerate() {
+            let place = root(&mut up, i as u32);
+            if sides[place as usize] == (true, true) {
+                stack.push(Pair { exact: true, crosses: true, ..c });
+            } else {
+                self.grazing.push(c);
+                self.places.push(place);
+            }
+        }
+    }
+
+    /// Whether the first surface goes more than the tolerance above the second
+    /// one in a pair, and whether it goes below it, within both borders.
+    fn sides(&self, c: &Pair) -> (bool, bool) {
+        let room = 0.9 * self.tol;
+        // The part of a cell within the border, in positions from -1 to 1.
+        let inside = |s: &Side, c: &Cell| {
+            let own = &s.patches[c.patch as usize];
+            [0, 1].map(|k: usize| {
+                let (a, b) = own.range[k];
+                let at = |x: f64| ((x - a) / (b - a) - c.mid[k]) / c.half[k];
+                let (from, to) = s.ends(k);
+                (at(from).max(-1.0), at(to).min(1.0))
+            })
+        };
+        let look = |(h, g, bend): (f64, [f64; 2], [f64; 3]), part| {
+            let [low, high] = range_in(h, g, bend, part);
+            (high.0 > room, low.0 < -room)
+        };
+        let part = inside(&self.a, &c.a);
+        match &self.b {
+            Against::Smooth(b) => self.expand(&c.a, b, 0.0).map_or((true, true), |e| {
+                let k = 1.0 / e.long;
+                look((e.value * k, e.slope.map(|x| x * k), e.bend.map(|x| x * k)), part)
+            }),
+            Against::Patches(b) => {
+                let r = c.a.p - c.b.p + self.shift;
+                let one = Facing::new(&c.a, &c.b, r, self.tol).map(|f| look((f.h, f.g, f.bend), part));
+                let part = inside(b, &c.b);
+                let two = Facing::new(&c.b, &c.a, -r, self.tol).map(|f| look((f.h, f.g, f.bend), part));
+                let (one, two) = (one.unwrap_or((true, true)), two.unwrap_or((true, true)));
+                let two = if c.a.n.dot(c.b.n) > 0.0 { (two.1, two.0) } else { two };
+                (one.0 && two.0, one.1 && two.1)
+            }
+        }
+    }
+
+    /// Whether the surfaces only touch in a pair, as far as can be told from it
+    /// alone: they are within tolerance of each other all over it, or one stays
+    /// on one side of the other or passes through it by less than the tolerance.
+    ///
+    /// A branch that runs along the side of a cell also leaves the surface on
+    /// one side in there. But at a branch the gap has a slope. Where surfaces
+    /// touch it has none, up to what the tolerance allows.
+    fn grazes(&self, c: &Pair) -> bool {
+        let room = 0.9 * self.tol;
+        let look = |h: f64, g: [f64; 2], bend: [f64; 3], error: f64| {
+            let [low, high] = range_in(h, g, bend, [(-1.0, 1.0); 2]);
+            let (above, below) = (low.0 - error > -room, high.0 + error < room);
+            let soft = |[x, y]: [f64; 2]| {
+                let slope = [g[0] + bend[0] * x + bend[1] * y, g[1] + bend[1] * x + bend[2] * y];
+                (0..2).all(|k| {
+                    let bend = bend[2 * k].abs() + bend[1].abs();
+                    slope[k] * slope[k] <= SOFT * self.tol * bend
+                })
+            };
+            (above && below) || (above && soft(low.1)) || (below && soft(high.1))
+        };
+        match &self.b {
+            Against::Smooth(b) => self.expand(&c.a, b, 0.0).is_some_and(|e| {
+                // In lengths.
+                let k = 1.0 / e.long;
+                look(e.value * k, e.slope.map(|x| x * k), e.bend.map(|x| x * k), e.error * k)
+            }),
+            Against::Patches(_) => {
+                let r = c.a.p - c.b.p + self.shift;
+                [(&c.a, &c.b, r), (&c.b, &c.a, -r)].into_iter().any(|(x, y, r)| {
+                    Facing::new(x, y, r, self.tol)
+                        .is_some_and(|f| look(f.h, f.g, f.bend, f.error + self.noise))
+                })
+            }
+        }
     }
 
     /// Which cell to split and in which direction.
@@ -844,10 +1069,18 @@ impl<'a> Tracer<'a> {
             o.is_some_and(|o| o.patches[other as usize].at[k] + 1 == o.spans[k] && !o.closed[k])
         });
         let own = |x: f64, last: bool| x >= 0.0 && (x < 1.0 || (last && x <= 1.0));
+        // The search does not go to the very ends of a surface.
+        let reached = |r: &Root| {
+            s.is_within(1 - axis, seg as f64 + r.t)
+                && o.is_none_or(|o| {
+                    let at = o.patches[other as usize].at;
+                    (0..2).all(|k| o.is_within(k, at[k] as f64 + r.x[k]))
+                })
+        };
         let border = s.is_border(axis, x);
         for r in found {
             // Found before from another pair. The first result counts for all.
-            if line.knots.iter().any(|&k| self.knots[k as usize].root.same(&r)) {
+            if !reached(&r) || line.knots.iter().any(|&k| self.knots[k as usize].root.same(&r)) {
                 continue;
             }
             if r.vague
@@ -946,7 +1179,10 @@ impl<'a> Tracer<'a> {
     }
 
     /// Joins the knots of every settled pair, then those around the zones.
-    fn join(&mut self) -> Result<(), Fail> {
+    /// Returns the places of contact that branches run into.
+    fn join(&mut self) -> Result<SmallVec<[u32; 4]>, Fail> {
+        self.arcs.clear();
+        self.knots.iter_mut().for_each(|k| k.arcs.clear());
         for i in 0..self.leaves.len() {
             let c = self.leaves[i];
             let axis = c.axis.unwrap_or(0) as usize;
@@ -971,15 +1207,32 @@ impl<'a> Tracer<'a> {
         // curve ends there. Others lie inside a cell that was not cut at their
         // place. Outside the region there may be nothing on one side.
         let region = self.region.grow(-self.noise);
+        let mut into = SmallVec::new();
         for i in 0..self.knots.len() {
             let k = &self.knots[i];
             let want = if k.border { 1 } else { 2 };
             let few = !k.arcs.is_empty() && k.arcs.len() < want;
-            if k.arcs.len() > want || (few && region.contains(k.p)) {
+            if k.arcs.len() > want {
                 return Err(Fail::Again);
             }
+            if few && region.contains(k.p) {
+                // A branch also ends where the surfaces go on side by side.
+                let near = |c: &Pair| c.a.p.dist(k.p - self.shift) <= c.a.radius() + self.tol;
+                let mut fades = false;
+                for (c, &place) in self.grazing.iter().zip(&self.places) {
+                    if near(c) {
+                        fades = true;
+                        if place != FADES && !into.contains(&place) {
+                            into.push(place);
+                        }
+                    }
+                }
+                if !fades {
+                    return Err(Fail::Again);
+                }
+            }
         }
-        Ok(())
+        Ok(into)
     }
 
     fn link(&mut self, arc: Arc) {
@@ -1062,8 +1315,8 @@ fn overlaps(s: &Side, axis: usize, a: (f64, f64), b: (f64, f64)) -> bool {
     hit(0.0) || (s.closed[axis] && (hit(n) || hit(-n)))
 }
 
-/// Looks at the gap between two cells that are nearly parallel. Here `r` is the
-/// way from the middle of `b` to that of `a`.
+/// The gap between two cells that are nearly parallel, `r` being the way from
+/// the middle of `b` to that of `a`.
 ///
 /// Bounds that hold for each cell alone add up how much both bend. But where
 /// both bend alike the gap hardly bends, so this works with the difference. All
@@ -1072,60 +1325,132 @@ fn overlaps(s: &Side, axis: usize, a: (f64, f64), b: (f64, f64)) -> bool {
 ///
 /// A common point has `y = c + L x + e` with a small error `e`, from the
 /// equation in the tangent plane. Put into the one along `n` this gives
-/// `h + g x + x C x / 2 = 0` with a cubic error. If the left side has no zero,
-/// the pair is empty.
+/// `h + g x + x C x / 2 = 0` with a cubic error. The same number is the height
+/// of `a` over `b` where that is no more than `margin`.
+struct Facing {
+    h: f64,
+    g: [f64; 2],
+    bend: [f64; 3],
+    error: f64,
+    /// Steps on `b` for those on `a`, one column for each.
+    columns: [[f64; 2]; 2],
+    dual: [f64; 2],
+    /// How much steps on `b` can differ from those along its middle
+    /// derivatives.
+    loose: f64,
+    /// The bends of `b`, added up, and the same times the error of `y`.
+    size: [f64; 2],
+    wide: [f64; 2],
+}
+
+impl Facing {
+    #[inline(always)]
+    fn new(a: &Cell, b: &Cell, r: Vec3, margin: f64) -> Option<Facing> {
+        let (bent_a, bent_b) = (a.bent.as_ref()?, b.bent.as_ref()?);
+        let n = b.n;
+        let dual = [b.dual[0].norm(), b.dual[1].norm()];
+        let loose = dual[0] * b.turn[0] + dual[1] * b.turn[1];
+        if !(loose < 0.7) {
+            return None;
+        }
+        let c = b.dual.map(|d| d.dot(r));
+        let l = b.dual.map(|d| [d.dot(a.d[0]), d.dot(a.d[1])]);
+        let [a0, a1, a2] = bent_a.map(|d| d.dot(n));
+        let [b0, b1, b2] = bent_b.map(|d| d.dot(n));
+        let times_b = |v: [f64; 2]| [b0 * v[0] + b1 * v[1], b1 * v[0] + b2 * v[1]];
+        let dot = |v: [f64; 2], w: [f64; 2]| v[0] * w[0] + v[1] * w[1];
+        let columns = [[l[0][0], l[1][0]], [l[0][1], l[1][1]]];
+        let bc = times_b(c);
+        let bl = columns.map(times_b);
+        // Bounds on the error of `y` and on what it does to the products with
+        // `B`.
+        let e = [0, 1]
+            .map(|k: usize| a.off_along(b.dual[k]) + b.off_along(b.dual[k]) + dual[k] * margin);
+        let size = [b0.abs() + b1.abs(), b1.abs() + b2.abs()];
+        let wide = [b0.abs() * e[0] + b1.abs() * e[1], b1.abs() * e[0] + b2.abs() * e[1]];
+        Some(Facing {
+            h: n.dot(r) - 0.5 * dot(c, bc),
+            g: [0, 1].map(|k| n.dot(a.d[k]) - dot(columns[k], bc)),
+            bend: [
+                a0 - dot(columns[0], bl[0]),
+                a1 - dot(columns[0], bl[1]),
+                a2 - dot(columns[1], bl[1]),
+            ],
+            error: a.rest_along(n)
+                + b.rest_along(n)
+                + e[0] * (size[0] + 0.5 * wide[0])
+                + e[1] * (size[1] + 0.5 * wide[1]),
+            columns,
+            dual,
+            loose,
+            size,
+            wide,
+        })
+    }
+}
+
+/// Judges two cells that are nearly parallel by the gap between them. Where it
+/// has no zero, the pair is empty.
 ///
 /// Take two common points on a line where only one position on `a` changes. The
 /// step between them is a mean of the derivatives of either surface, and that
 /// mean is the derivative half way, again with a cubic error. So the derivative
-/// of the left side above is zero half way. If it cannot be, the two are one.
-fn side_by_side(a: &Cell, b: &Cell, r: Vec3, margin: f64) -> Verdict {
-    let (Some(bent_a), Some(bent_b)) = (&a.bent, &b.bent) else { return Verdict::Open(false) };
-    let n = b.n;
-    let dual = [b.dual[0].norm(), b.dual[1].norm()];
-    // How much steps on `b` can differ from those along its middle derivatives.
-    let loose = dual[0] * b.turn[0] + dual[1] * b.turn[1];
-    if !(loose < 0.7) {
-        return Verdict::Open(false);
-    }
-    let c = b.dual.map(|d| d.dot(r));
-    let l = b.dual.map(|d| [d.dot(a.d[0]), d.dot(a.d[1])]);
-    let [a0, a1, a2] = bent_a.map(|d| d.dot(n));
-    let [b0, b1, b2] = bent_b.map(|d| d.dot(n));
-    let times_b = |v: [f64; 2]| [b0 * v[0] + b1 * v[1], b1 * v[0] + b2 * v[1]];
-    let dot = |v: [f64; 2], w: [f64; 2]| v[0] * w[0] + v[1] * w[1];
-    let columns = [[l[0][0], l[1][0]], [l[0][1], l[1][1]]];
-    let bc = times_b(c);
-    let bl = columns.map(times_b);
-    let g = [0, 1].map(|k| n.dot(a.d[k]) - dot(columns[k], bc));
-    let (c0, c1, c2) =
-        (a0 - dot(columns[0], bl[0]), a1 - dot(columns[0], bl[1]), a2 - dot(columns[1], bl[1]));
-    // Bounds on the error of `y` and on what it does to the products with `B`.
-    let e =
-        [0, 1].map(|k: usize| a.off_along(b.dual[k]) + b.off_along(b.dual[k]) + dual[k] * margin);
-    let size = [b0.abs() + b1.abs(), b1.abs() + b2.abs()];
-    let wide = [b0.abs() * e[0] + b1.abs() * e[1], b1.abs() * e[0] + b2.abs() * e[1]];
-
-    let h = n.dot(r) - 0.5 * dot(c, bc);
-    let error = a.rest_along(n)
-        + b.rest_along(n)
-        + e[0] * (size[0] + 0.5 * wide[0])
-        + e[1] * (size[1] + 0.5 * wide[1])
-        + margin;
-    let bend = [c0, c1, c2];
-    if keeps_off_zero(h, g, bend, error) {
+/// of the gap is zero half way. If it cannot be, the two are one.
+fn side_by_side(a: &Cell, b: &Cell, r: Vec3, margin: f64, noise: f64) -> Verdict {
+    let Some(f) = Facing::new(a, b, r, margin) else { return Verdict::Open(false) };
+    if keeps_off_zero(f.h, f.g, f.bend, f.error + margin) {
         return Verdict::Empty;
     }
     let error = [0, 1].map(|k: usize| {
         // Steps on `b` for one along `k` on `a`.
-        let step = [columns[k][0].abs(), columns[k][1].abs()];
-        let more = (step[0] * b.turn[0] + step[1] * b.turn[1] + loose * a.turn[k]) / (1.0 - loose);
-        let off = dual.map(|d| d * (a.turn[k] + more));
-        let of_b =
-            |i: usize| (step[i] + off[i]) * (b.rest_d_along(i, n) + wide[i]) + off[i] * size[i];
-        a.rest_d_along(k, n) + of_b(0) + of_b(1)
+        let step = [f.columns[k][0].abs(), f.columns[k][1].abs()];
+        let more =
+            (step[0] * b.turn[0] + step[1] * b.turn[1] + f.loose * a.turn[k]) / (1.0 - f.loose);
+        let off = f.dual.map(|d| d * (a.turn[k] + more));
+        let of_b = |i: usize| {
+            (step[i] + off[i]) * (b.rest_d_along(i, b.n) + f.wide[i]) + off[i] * f.size[i]
+        };
+        a.rest_d_along(k, b.n) + of_b(0) + of_b(1) + noise
     });
-    one_way(g, bend, error, a.len).map_or(Verdict::Open(false), |k| Verdict::Settled(k, 0.0))
+    one_way(f.g, f.bend, error, a.len).map_or(Verdict::Open(false), |k| Verdict::Settled(k, 0.0))
+}
+
+/// The least and the largest value of `h + g x + x C x / 2` in a box, and where
+/// they are.
+fn range_in(
+    h: f64,
+    g: [f64; 2],
+    c: [f64; 3],
+    [u, v]: [(f64, f64); 2],
+) -> [(f64, [f64; 2]); 2] {
+    let at = |x: f64, y: f64| {
+        h + g[0] * x + g[1] * y + 0.5 * (c[0] * x * x + c[2] * y * y) + c[1] * x * y
+    };
+    let mut out = [(f64::INFINITY, [0.0; 2]), (f64::NEG_INFINITY, [0.0; 2])];
+    let mut see = |x: f64, y: f64| {
+        // Not a number stands for no position.
+        if x >= u.0 && x <= u.1 && y >= v.0 && y <= v.1 {
+            let value = at(x, y);
+            if value < out[0].0 {
+                out[0] = (value, [x, y]);
+            }
+            if value > out[1].0 {
+                out[1] = (value, [x, y]);
+            }
+        }
+    };
+    for x in [u.0, u.1] {
+        see(x, v.0);
+        see(x, v.1);
+        // Where the slope along a side is zero.
+        see(x, -(g[1] + c[1] * x) / c[2]);
+    }
+    for y in [v.0, v.1] {
+        see(-(g[0] + c[1] * y) / c[0], y);
+    }
+    let det = c[0] * c[2] - c[1] * c[1];
+    see((c[1] * g[1] - c[2] * g[0]) / det, (c[1] * g[0] - c[0] * g[1]) / det);
+    out
 }
 
 /// Whether `h + g x + x C x / 2` is more than `error` away from zero for all `x`

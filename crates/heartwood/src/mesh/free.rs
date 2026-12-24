@@ -623,7 +623,7 @@ impl<'a> Sheet<'a, '_> {
         };
         let edge_spots = [spots(&edge[0]), spots(&edge[1])];
         let pair = |k: usize| edge[k].as_ref().map(|l| (l, &edge_spots[k][..]));
-        let mut rows = Rows::new(&plan, &ys, pair(0), pair(1), &others, &inside);
+        let mut rows = Rows::new(&plan, &ys, pair(0), pair(1), &others, inside);
         // The row next to a pole has to be closer when the triangles between
         // them do not follow the surface.
         for _ in 0..3 {
@@ -639,7 +639,7 @@ impl<'a> Sheet<'a, '_> {
             if !more {
                 break;
             }
-            rows = Rows::new(&plan, &ys, pair(0), pair(1), &others, &inside);
+            rows = Rows::new(&plan, &ys, pair(0), pair(1), &others, inside);
         }
 
         // The number of each point in the output.

@@ -603,10 +603,10 @@ fn branches_cross_at_a_saddle() {
 }
 
 #[test]
-fn contact_along_a_curve_or_over_an_area_is_an_error() {
+fn contact_along_a_curve_is_left_out_and_over_an_area_is_an_error() {
     let along = |a: &NurbsSurface, b: Other| {
-        let got = trace(a, b, &everything(), TOL);
-        assert!(matches!(got, Err(FreeError::TouchAlongCurve(_))), "{got:?}");
+        let got = trace(a, b, &everything(), TOL).unwrap();
+        assert!(got.lines.is_empty() && got.crossings.is_empty(), "{got:?}");
     };
     let area = |a: &NurbsSurface, b: Other| {
         let got = trace(a, b, &everything(), TOL);
@@ -618,7 +618,8 @@ fn contact_along_a_curve_or_over_an_area_is_an_error() {
     along(&cyl, Other::Nurbs(&plane));
     along(&plane, Other::Analytic(&c));
     along(&plane, Other::Nurbs(&cyl));
-    let (b, ball) = twin(3, at(Vec3::ZERO, Vec3::X), 2.0, 0.0);
+    // Both of its poles are away from the circle.
+    let (b, ball) = twin(3, at(Vec3::ZERO, vec3(1.0, 0.2, 0.7)), 2.0, 0.0);
     along(&cyl, Other::Analytic(&b));
     along(&cyl, Other::Nurbs(&ball));
     along(&ball, Other::Nurbs(&cyl));

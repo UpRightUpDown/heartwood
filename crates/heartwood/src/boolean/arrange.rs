@@ -107,6 +107,9 @@ pub struct PFin {
     pub fwd: bool,
     /// The piece runs through the inside of the face.
     pub inner: bool,
+    /// The edge of the face that the piece is part of. Not always the `src` of
+    /// the piece, as two edges of one body can run together.
+    pub edge: EdgeId,
 }
 
 /// A stretch of edge between two nodes. Coincident edges of both bodies share
@@ -141,6 +144,9 @@ pub struct Arrangement<'a> {
     /// Pairs of faces on the same surface, and whether their outward normals
     /// agree. Keyed by the face of the first body, then the second.
     pub same: IdMap<u64, bool>,
+    /// Those of them whose surfaces end at different places, so that no single
+    /// one can carry both faces.
+    pub apart: IdMap<u64, ()>,
 }
 
 pub fn pair_key(a: u32, b: u32) -> u64 {
@@ -176,6 +182,7 @@ pub fn arrange<'a>(a: &'a Body, b: &'a Body, tol: f64) -> Result<Arrangement<'a>
         vert_node: Default::default(),
         pieces: Vec::new(),
         same: Default::default(),
+        apart: Default::default(),
     };
     let pairs = ar.face_pairs();
     let met: Vec<SurfacePair> = map(&pairs, 100, |&(x, y)| {
@@ -189,6 +196,14 @@ pub fn arrange<'a>(a: &'a Body, b: &'a Body, tol: f64) -> Result<Arrangement<'a>
                 let sense = |f: u32| ar.faces[f as usize].face.sense;
                 let out = *s == (sense(x) == sense(y));
                 ar.same.insert(pair_key(x, y), out);
+                let free = |f: u32| ar.faces[f as usize].face.surface.free();
+                let apart = match (free(x), free(y)) {
+                    (Some(a), Some(b)) => !a.ends_with(b, tol),
+                    (a, b) => a.is_some() || b.is_some(),
+                };
+                if apart {
+                    ar.apart.insert(pair_key(x, y), ());
+                }
             }
             SurfacePair::Unknown => return Err(BooleanError::Surfaces),
             SurfacePair::Meets { .. } => {}
@@ -661,6 +676,13 @@ impl<'a> Arrangement<'a> {
                 }
             }
         }
+        for side in 0..2 {
+            for e in 0..self.edges.len() {
+                if self.edges[e].side == side {
+                    self.note_faces(e);
+                }
+            }
+        }
     }
 
     fn cut_edge(&mut self, e: usize, index: &mut IdMap<u64, SmallVec<[u32; 2]>>) {
@@ -707,8 +729,10 @@ impl<'a> Arrangement<'a> {
             };
             let q = &mut self.pieces[p as usize];
             if q.src[side].is_some() {
-                // Two edges of one body run together.
+                // Two edges of one body run together. Both give way to the
+                // piece.
                 changed = true;
+                self.edges[self.edge_ix[side][&q.src[side].0] as usize].changed = true;
             }
             q.src[side] = id;
             if whole && dir {
@@ -716,23 +740,25 @@ impl<'a> Arrangement<'a> {
             }
             mine.push((p, dir));
         }
-        self.edges[e].changed = changed;
+        self.edges[e].changed |= changed;
+        self.edges[e].pieces = mine;
+    }
+
+    /// Tells the pieces of an edge about the faces beside it.
+    fn note_faces(&mut self, e: usize) {
+        let AEdge { side, id, edge, changed, .. } = self.edges[e];
         for u in &edge.uses {
             // Every face at a changed edge gets a new boundary.
-            let f = match self.face_ix[side].get(&u.face.0) {
+            let face = match self.face_ix[side as usize].get(&u.face.0) {
                 Some(&f) => f,
-                None if changed => self.add_face(side, u.face),
+                None if changed => self.add_face(side as usize, u.face),
                 None => continue,
             };
-            for &(p, dir) in &mine {
-                self.pieces[p as usize].fins.push(PFin {
-                    face: f,
-                    fwd: u.fwd == dir,
-                    inner: false,
-                });
+            for &(p, dir) in &self.edges[e].pieces {
+                let fin = PFin { face, fwd: u.fwd == dir, inner: false, edge: id };
+                self.pieces[p as usize].fins.push(fin);
             }
         }
-        self.edges[e].pieces = mine;
     }
 
     /// Finds the loops that need a new boundary, and makes pieces for all of
@@ -793,7 +819,7 @@ impl<'a> Arrangement<'a> {
         piece.whole[side] = id;
         for u in &edge.uses {
             if let Some(&f) = self.face_ix[side].get(&u.face.0) {
-                piece.fins.push(PFin { face: f, fwd: u.fwd, inner: false });
+                piece.fins.push(PFin { face: f, fwd: u.fwd, inner: false, edge: id });
             }
         }
         self.edges[e].pieces = smallvec![(self.pieces.len() as u32, true)];
@@ -833,7 +859,8 @@ impl<'a> Arrangement<'a> {
             let fins = &mut self.pieces[p as usize].fins;
             // Two edges of one body can share the piece.
             if fins.iter().all(|f| f.face != face) {
-                fins.extend([true, false].map(|fwd| PFin { face, fwd, inner: true }));
+                let edge = EdgeId::NONE;
+                fins.extend([true, false].map(|fwd| PFin { face, fwd, inner: true, edge }));
             }
         }
     }
@@ -873,7 +900,7 @@ impl<'a> Arrangement<'a> {
                 let mut piece = Piece::new(Arc::new(g), n);
                 for face in [x, y] {
                     for fwd in [true, false] {
-                        piece.fins.push(PFin { face, fwd, inner: true });
+                        piece.fins.push(PFin { face, fwd, inner: true, edge: EdgeId::NONE });
                     }
                 }
                 self.pieces.push(piece);
