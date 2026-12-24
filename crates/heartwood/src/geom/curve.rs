@@ -145,16 +145,7 @@ impl Curve {
                 self.newton_project(p, asinh(q.dot(f.y) / b))
             }
             Curve::Section(s) => {
-                let mut best = (f64::INFINITY, 0.0);
-                for w in s.nodes.windows(2) {
-                    let e = w[1].p - w[0].p;
-                    let k = ((p - w[0].p).dot(e) / e.norm2().max(1e-300)).clamp(0.0, 1.0);
-                    let d = (w[0].p + e * k).dist2(p);
-                    if d < best.0 {
-                        best = (d, w[0].t + k * (w[1].t - w[0].t));
-                    }
-                }
-                let t = self.newton_project(p, best.1);
+                let t = self.newton_project(p, s.nearest(p));
                 if s.closed { poly_wrap(t, lo, s.domain().1) } else { t.clamp(s.domain().0, s.domain().1) }
             }
             Curve::Nurbs(s) => {

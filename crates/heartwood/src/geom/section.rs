@@ -139,7 +139,12 @@ impl SectionCurve {
             let d = if x.norm() > telling(&a, &b, p) {
                 if x.dot(chord) < 0.0 { -x.unit() } else { x.unit() }
             } else {
-                chord.unit()
+                // The way of the circle through three points, inside the surface.
+                // Two chords of different length count by the other's.
+                let (e, f) = (p - prev, next - p);
+                let (l, m) = (e.norm(), f.norm());
+                let way = if l.min(m) > 0.0 { e * (m / l) + f * (l / m) } else { chord };
+                way.reject(a.normal(p)).try_unit().unwrap_or(chord.unit())
             };
             nodes.push(Node { t, p, d });
         }
@@ -181,13 +186,37 @@ impl SectionCurve {
         let nodes = self.nodes.clone();
         loop {
             self.leave_zone(last, reach);
+            let end = |c: &Self| if last { c.nodes.len() - 1 } else { 0 };
+            let way = self.nodes[end(self)].d;
             let done = self.end_within(last, true, reach);
-            if reach <= first || self.fits(last, 2.0 * gap + 1e-8) {
+            if self.fits(last, 2.0 * gap + 1e-8) {
+                return done;
+            }
+            if reach <= first {
+                // So close to another contact the way that was measured can be that of
+                // another branch. Then the way to the next node is better.
+                let (k, off) = (end(self), self.strays(if last { self.nodes.len() - 2 } else { 0 }));
+                let measured = std::mem::replace(&mut self.nodes[k].d, way);
+                if self.strays(if last { k - 1 } else { 0 }) >= off {
+                    self.nodes[k].d = measured;
+                }
                 return done;
             }
             self.nodes = nodes.clone();
             reach = (reach / 1.5).max(first);
         }
+    }
+
+    /// How far the cubic between two nodes goes off the surfaces.
+    fn strays(&self, i: usize) -> f64 {
+        let (a, b) = (self.nodes[i].t, self.nodes[i + 1].t);
+        [0.3, 0.5, 0.7].iter().fold(0.0, |m, k| self.gap(self.guess(a + k * (b - a)).0).max(m))
+    }
+
+    /// How far off the surfaces the curve goes where a cubic stands for it.
+    pub(crate) fn astray(&self) -> f64 {
+        let own = (0..self.own.len()).filter(|&i| self.own[i]);
+        own.fold(0.0, |m, i| self.strays(i).max(m))
     }
 
     /// Whether the cubic at an end stays that close to both surfaces, and the next
@@ -198,9 +227,8 @@ impl SectionCurve {
             return true;
         }
         let (i, j) = if last { (n - 2, n - 3) } else { (0, 1) };
-        let at = |k: f64| self.guess(self.nodes[i].t + k * (self.nodes[i + 1].t - self.nodes[i].t)).0;
         let node = |k: usize| (self.nodes[k].p, self.nodes[k].d);
-        [0.3, 0.5, 0.7].into_iter().all(|k| self.gap(at(k)) <= off)
+        self.strays(i) <= off
             && follows((&self.a, &self.b), node(j), node(j + 1))
     }
 
@@ -253,16 +281,20 @@ impl SectionCurve {
     /// over the sine of their angle. That has to be little compared with the way
     /// to another branch, which is about the sine over the curvature. The sine of
     /// what is left of an angle at the end, `twist`, counts as well.
-    fn clear(&self, last: bool, mut reach: f64, gap: f64, twist: f64) -> f64 {
+    ///
+    /// Two surfaces that are almost the same are nowhere clear of each other. Then
+    /// it is no use to go far.
+    fn clear(&self, last: bool, first: f64, gap: f64, twist: f64) -> f64 {
+        let mut reach = first;
         while 4.0 * reach < self.domain().1 {
             let (sine, bend) = self.sine_at(last, reach);
             // Beyond a tenth nothing is in doubt.
             if sine >= ((32.0 * gap * bend).sqrt() + 8.0 * twist).min(0.1) {
-                break;
+                return reach;
             }
             reach *= 1.5;
         }
-        reach
+        first
     }
 
     /// The sine of the angle between the surfaces about `s` away from an end, and
@@ -279,9 +311,11 @@ impl SectionCurve {
         let (h, dh, _) = self.guess(t);
         let mut feet = self.feet_at(t);
         let (p, na, nb) = slide(&self.a, &self.b, h, dh, &mut feet);
-        let x = na.cross(nb).unit();
+        let x = na.cross(nb);
+        let d = if x.norm() > telling(&self.a, &self.b, p) { x } else { dh.reject(na) };
+        let d = d.unit();
         let at = self.locate(t) + 1;
-        self.nodes.insert(at, Node { t, p, d: if x.dot(dh) < 0.0 { -x } else { x } });
+        self.nodes.insert(at, Node { t, p, d: if d.dot(dh) < 0.0 { -d } else { d } });
         if let Some(f) = feet {
             self.feet.insert(at, f);
         }
@@ -379,6 +413,30 @@ impl SectionCurve {
             (d0 + (c2 * 2.0 + c3 * (3.0 * s)) * s) / h,
             (c2 * 2.0 + c3 * (6.0 * s)) / (h * h),
         )
+    }
+
+    /// About where the curve is nearest to a point. The two sides of a thin
+    /// crescent are closer to each other than the curve is to its chords, so
+    /// chords only say which cubics are too far away.
+    pub(crate) fn nearest(&self, p: Point) -> f64 {
+        let mut best = (f64::INFINITY, 0.0);
+        for (i, w) in self.nodes.windows(2).enumerate() {
+            let (e, h) = (w[1].p - w[0].p, w[1].t - w[0].t);
+            let k = ((p - w[0].p).dot(e) / e.norm2().max(1e-300)).clamp(0.0, 1.0);
+            if (w[0].p + e * k).dist(p) - 0.2 * e.norm() > best.0 {
+                continue;
+            }
+            let mut t = k * h;
+            for _ in 0..2 {
+                let (q, d, _) = self.guess_in(i, t);
+                t = (t + (p - q).dot(d) / d.norm2().max(1e-300)).clamp(0.0, h);
+            }
+            let d = self.guess_in(i, t).0.dist(p);
+            if d < best.0 {
+                best = (d, w[0].t + t);
+            }
+        }
+        best.1
     }
 
     /// The normals of the two surfaces at a node.

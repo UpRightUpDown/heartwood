@@ -271,10 +271,12 @@ impl<'a, S: Shape, const N: usize, const M: usize> Tracer<'a, S, N, M> {
                 (x - a.lo) / a.step * BASE as f64
             });
             let at: SmallVec<[f64; 2]> = at.collect();
-            if (0..2).all(|k| at[k] <= self.axes[k].end() as f64)
-                && self.add_zone([at[0], at[1]]).is_err()
-            {
-                return None;
+            while (0..2).all(|k| at[k] <= self.axes[k].end() as f64) {
+                match self.add_zone([at[0], at[1]]) {
+                    Ok(()) => break,
+                    Err(Failed::Again) => {}
+                    Err(Failed::Stuck) => return None,
+                }
             }
         }
         for _ in 0..12 {
@@ -445,6 +447,10 @@ impl<'a, S: Shape, const N: usize, const M: usize> Tracer<'a, S, N, M> {
             return Err(Failed::Again);
         }
         for k in 0..self.zones.len() {
+            // Nothing leads to a belt.
+            if (0..2).any(|d| self.zones[k].size[d] == self.axes[d].end()) {
+                continue;
+            }
             for id in self.border(&self.zones[k].clone())? {
                 self.knots[id as usize].links.push(Link { to: ZONE | k as u32, axis: 0, range: (0, 0), cell: u32::MAX });
             }
@@ -571,6 +577,15 @@ impl<'a, S: Shape, const N: usize, const M: usize> Tracer<'a, S, N, M> {
         if self.zones.iter().any(|z| held(z) || z.p.dist(p) <= 1e-6 + 10.0 * self.tol) {
             return Ok(());
         }
+        if let Some(z) = [1, 0].into_iter().find_map(|k| self.belt(at, k)) {
+            // What was found inside it before goes with it.
+            let apart = |o: &Zone| {
+                (0..2).any(|k| self.offset(k, o.x[k], z.x[k]) >= z.size[k] && self.offset(k, z.x[k], o.x[k]) >= o.size[k])
+            };
+            let kept = self.zones.iter().copied().filter(apart).chain([z]).collect();
+            self.zones = kept;
+            return Err(Failed::Again);
+        }
         let k = self.shape.curvature(p).max(1e-9);
         let units = self.units(at);
         // Half the side of the box, as a length. What is left of a contact of higher
@@ -647,6 +662,86 @@ impl<'a, S: Shape, const N: usize, const M: usize> Tracer<'a, S, N, M> {
         }
         self.zones.push(z);
         Err(Failed::Again)
+    }
+
+    /// A belt across axis `k` around the whole surface, in which the two surfaces
+    /// touch along a circle or miss that by less than the tolerance. The function has
+    /// one lowest place on every line across it, no zero on its two borders, and is
+    /// nowhere farther below zero than half the tolerance. So the strip within
+    /// tolerance has the same side of the other surface on both borders, which makes
+    /// it a contact and not a pair of crossings.
+    fn belt(&mut self, at: [f64; 2], k: usize) -> Option<Zone> {
+        let o = 1 - k;
+        if !self.axes[o].periodic {
+            return None;
+        }
+        let p = self.point(at);
+        let width = 0.32 / self.shape.curvature(p).max(1e-9) / self.units(at)[k].max(1e-12);
+        (0..10).find_map(|i| {
+            let want = (width / (1u32 << i) as f64).min(0.25) * BASE as f64;
+            let h = 1u32 << (want.max(4.0) as u32).ilog2();
+            let size = [0, 1].map(|d| if d == k { 2 * h } else { self.axes[d].end() });
+            let mut z = Zone { x: [0; 2], size, at, p, joint: false, valley: None };
+            z.x[k] = self.corner(k, ((at[k] / h as f64).round() as i64 - 1) * h as i64, 2 * h);
+            self.touches(&z, k).then_some(z)
+        })
+    }
+
+    /// Whether the surfaces only touch in a belt across axis `k`.
+    fn touches(&mut self, z: &Zone, k: usize) -> bool {
+        // Cells this long follow the function well with their control values.
+        const LONG: u32 = BASE >> 3;
+        let (o, h) = (1 - k, z.size[k] / 2);
+        let put = |along: u32, across: u32| if k == 0 { [across, along] } else { [along, across] };
+        // Derivatives by the length of a cell, from those by its angle.
+        let axis = self.axes[k];
+        let rate = |size: u32| {
+            let d = 0.5 * axis.step * size as f64 / BASE as f64;
+            if axis.angle { d / sin_cos(d).0 } else { 1.0 }
+        };
+        let (_, on) = self.base(k, z.at[k]);
+        let base = (z.at[k] / BASE as f64) as u32;
+        let base = base.min(self.axes[k].count - 1) << BITS;
+        let mut up = 0.0;
+        for x in (0..self.axes[o].count * 8).map(|i| i * LONG) {
+            // How far the other surface is at the borders, and the function there.
+            let mut unit = f64::INFINITY;
+            for side in [0, 2 * h] {
+                let y = self.axes[k].wrap(z.x[k] + side);
+                let mut hits = SmallVec::new();
+                self.on_line(k as u8, y, x, x + LONG, &mut hits);
+                let there = put(x, y).map(f64::from);
+                let f = self.value(there);
+                if up == 0.0 {
+                    up = f.signum();
+                }
+                if !hits.is_empty() || f * up <= self.noise {
+                    return false;
+                }
+                unit = unit.min(f.abs() / self.shape.gap(self.point(there)).abs());
+            }
+            // Across the belt the function is a valley.
+            let mut bend = f64::INFINITY;
+            for side in [0, h] {
+                let net = self.cell(put(x, self.axes[k].wrap(z.x[k] + side)), put(LONG, h));
+                let twice = self.slope(&self.slope(&net, k, h), k, h);
+                bend = twice.as_flattened().iter().fold(bend, |m, c| m.min(c * up));
+            }
+            if bend <= 0.0 {
+                return false;
+            }
+            let scale = rate(h) * BASE as f64 / h as f64;
+            let bend = bend * scale * scale;
+            // From the value and slope on one line along it follows how deep it is.
+            let net = self.cell(put(x, base), put(LONG, BASE));
+            let low = across(&net, k, on).iter().fold(f64::INFINITY, |m, c| m.min(c * up));
+            let slope = across(&self.slope(&net, k, BASE), k, on);
+            let slope = rate(BASE) * slope.iter().fold(0.0f64, |m, c| m.max(c.abs()));
+            if low - 0.5 * slope * slope / bend < -0.5 * self.tol * unit {
+                return false;
+            }
+        }
+        true
     }
 
     /// The length of a base interval on both axes.
@@ -1251,6 +1346,27 @@ impl<'a, S: Shape, const N: usize, const M: usize> Tracer<'a, S, N, M> {
 /// contact.
 fn place(z: &Zone, v: &Valley, t: f64, s: f64) -> [f64; 2] {
     [0, 1].map(|k| z.at[k] + v.g[k] * t + v.e[k] * s)
+}
+
+/// The control values on the line across a net where axis `k` has these weights.
+fn across<const N: usize, const M: usize>(
+    net: &Net<N, M>,
+    k: usize,
+    (a, b): (f64, f64),
+) -> SmallVec<[f64; 8]> {
+    let (n, m) = if k == 0 { (N, M) } else { (M, N) };
+    (0..m)
+        .map(|j| {
+            let mut w: SmallVec<[f64; 8]> =
+                (0..n).map(|i| if k == 0 { net[i][j] } else { net[j][i] }).collect();
+            for r in 1..n {
+                for i in 0..n - r {
+                    w[i] = w[i] * a + w[i + 1] * b;
+                }
+            }
+            w[0]
+        })
+        .collect()
 }
 
 /// The root of a monotone polynomial in Bernstein form between `a` and `b`.

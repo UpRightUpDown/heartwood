@@ -277,12 +277,12 @@ impl<'a> FromApex<'a> {
     /// The curve between two stops.
     fn piece(&self, sweep: &Rulings, ends: [(f64, Stop); 2], closed: bool, out: &mut Out) {
         let at = |h: f64| {
-            for e in ends.iter().filter(|e| !closed && e.0 == h) {
-                match e.1 {
-                    Stop::Tip => return Some(self.p),
-                    Stop::Other => return self.q,
-                    Stop::Pole => return None,
-                }
+            if let Some(e) = ends.iter().find(|e| !closed && e.0 == h) {
+                return match e.1 {
+                    Stop::Tip => Some(self.p),
+                    Stop::Other => self.q,
+                    Stop::Pole => None,
+                };
             }
             let v = self.along(h);
             let x = self.p + self.ruling(h) * v;

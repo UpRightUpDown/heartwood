@@ -41,7 +41,27 @@ pub enum SurfacePair {
 
 /// Intersects two surfaces inside `region`. Everything inside the region is
 /// found; the result may extend beyond it.
+///
+/// The tolerance decides what is a touch. Where the surfaces run beside each other
+/// a little farther apart than that, it cannot tell, and the next larger one that
+/// the caller tries can. It is `Unknown` then. But two bends of a pipe that do
+/// not quite fit are too far apart in one place and too close in another for any
+/// of them. A finer tolerance can tell where they pass through each other.
 pub fn intersect_surfaces(a: &Surface, b: &Surface, region: &Aabb, tol: f64) -> SurfacePair {
+    let read = |k: f64| meet(a, b, region, k * tol);
+    let known = |s: &SurfacePair| !matches!(s, SurfacePair::Unknown);
+    let first = read(1.0);
+    if known(&first) || a.free().is_some() || b.free().is_some() {
+        return first;
+    }
+    let larger = [10.0, 100.0].into_iter().filter(|k| k * tol <= 100.0 * crate::TOL);
+    if larger.map(read).any(|s| known(&s)) {
+        return first;
+    }
+    [1e-2, 1e-4].into_iter().map(read).find(known).unwrap_or(first)
+}
+
+fn meet(a: &Surface, b: &Surface, region: &Aabb, tol: f64) -> SurfacePair {
     if let Some(same) = a.coincides(b, region, tol) {
         return SurfacePair::Coincident(same);
     }
@@ -142,6 +162,9 @@ impl Out {
             if t1 - t0 <= self.tol {
                 continue;
             }
+            // Between two contacts that are almost one, a cubic can miss the surfaces. A
+            // cubic is not better than 1e-8 when the surfaces are read more finely.
+            self.lost |= s.astray() > 2.0 * self.tol.max(1e-8);
             self.curves.push(SectionPiece {
                 curve: Curve::Section(Arc::new(s)),
                 t0,
@@ -933,13 +956,14 @@ fn tube(t: &Surface, b: &Surface, out: &mut Out) {
         }
         return;
     }
-    if let Surface::Sphere { f: g, r } = b
-        && (r - minor).abs() <= 0.1 * out.tol
-        && f.o.dist(g.o) - major <= 0.1 * out.tol
-        && major - (g.o - f.o).reject(f.z).norm() <= 0.1 * out.tol
-    {
-        // The sphere fills the tube and touches it along a circle.
-        return;
+    if let Surface::Sphere { f: g, r } = b {
+        let q = f.to_local(g.o);
+        let off = crate::math::hypot(crate::math::hypot(q.x, q.y) - major, q.z);
+        if (r - minor).abs() + off <= 0.5 * out.tol {
+            // The sphere fills the tube. Farther off its centre circle, they cross
+            // beside the circle where they would touch.
+            return;
+        }
     }
     let on = OnTube::new(t, b);
     // How fast the equation changes across the tube.
@@ -1002,7 +1026,7 @@ impl<'a> OnTorus<'a> {
 
     /// Puts the apex at the ends of a curve that lead into it, with the direction
     /// there and with nodes close to it.
-    fn into_apex(&self, c: &mut Traced, x: Point) {
+    fn join_apex(&self, c: &mut Traced, x: Point) {
         if c.closed {
             return;
         }
@@ -1130,34 +1154,30 @@ fn torus_general(t: &Surface, b: &Surface, out: &mut Out) {
     if let Some(u) = touching_circle(t, b, out) {
         return beside_circle(t, b, u, out);
     }
-    // Whether a contact is a touch is asked of the tolerance. Where the surfaces run
-    // beside each other almost touching, as two bends of a pipe do that do not
-    // quite fit, only a finer one can tell.
-    for tol in [1.0, 1e-2, 1e-4].map(|k| k * out.tol) {
-        // An apex that is off the torus by little more than the tolerance is neither
-        // on it nor clear of it.
-        let off = b.apex().map_or(0.0, |x| t.dist(x).abs());
-        if off > tol && off <= 10.0 * tol {
-            continue;
-        }
-        let shape = OnTorus { tol, ..OnTorus::new(t, b, out) };
-        for turn in [0.1371, 0.4219, 0.6173] {
-            let axes = shape.axes(turn);
-            let nets = trig_nets(&axes, |uv| b.implicit(t.eval(uv)));
-            let Some(got) = shape.trace(axes, nets, None) else { continue };
-            let mut curves = Vec::new();
-            for l in got.lines {
-                let points = l.points.iter().map(|&p| land(t, b, p)).collect();
-                let mut c = Traced::new(points, l.closed);
-                if let Some(x) = shape.tip() {
-                    shape.into_apex(&mut c, x);
-                }
-                curves.push(c);
+    // An apex that is off the torus by little more than the tolerance is neither on
+    // it nor clear of it.
+    let off = b.apex().map_or(0.0, |x| t.dist(x).abs());
+    if off > out.tol && off <= 10.0 * out.tol {
+        out.lost = true;
+        return;
+    }
+    let shape = OnTorus::new(t, b, out);
+    for turn in [0.1371, 0.4219, 0.6173] {
+        let axes = shape.axes(turn);
+        let nets = trig_nets(&axes, |uv| b.implicit(t.eval(uv)));
+        let Some(got) = shape.trace(axes, nets, None) else { continue };
+        let mut curves = Vec::new();
+        for l in got.lines {
+            let points = l.points.iter().map(|&p| land(t, b, p)).collect();
+            let mut c = Traced::new(points, l.closed);
+            if let Some(x) = shape.tip() {
+                shape.join_apex(&mut c, x);
             }
-            let mut crossings = got.crossings;
-            crossings.retain(|p| shape.real(*p));
-            return out.traced(t, b, Branches { curves, crossings, lost: false });
+            curves.push(c);
         }
+        let mut crossings = got.crossings;
+        crossings.retain(|p| shape.real(*p));
+        return out.traced(t, b, Branches { curves, crossings, lost: false });
     }
     out.lost = true;
 }

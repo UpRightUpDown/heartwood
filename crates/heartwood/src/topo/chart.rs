@@ -905,7 +905,7 @@ impl Chart {
         if self.top().is_some() {
             return self.top_inside();
         }
-        c.b_periodic() && self.side_on(b, a, true).unwrap_or_else(|| self.side_by_gap(a))
+        c.b_periodic() && self.side_on(b, a, true).unwrap_or_else(|| self.side_by_row(a, b))
     }
 
     /// Decides from the first boundary above `b` in column `a`.
@@ -954,6 +954,19 @@ impl Chart {
             }
             false
         })
+    }
+
+    /// For a place of a torus where neither the column nor the row tells the side. When
+    /// the column passes through a point where two loops touch, and the row meets no
+    /// boundary, the whole row lies on one side. So a column through the middle of a
+    /// boundary piece decides.
+    fn side_by_row(&self, a: f64, b: f64) -> bool {
+        if self.column(a, false).is_empty() || !self.column(b, true).is_empty() {
+            return self.side_by_gap(a);
+        }
+        let long = self.loops.iter().flat_map(|l| &l.segs).filter(|s| s.da.abs() > 1e-7);
+        let mut there = long.filter_map(|s| self.side_on(s.a0 + 0.4871 * s.da, b, false));
+        there.next().unwrap_or_else(|| self.side_by_gap(a))
     }
 
     /// For a torus column that meets no boundary: walk to larger `u` until the

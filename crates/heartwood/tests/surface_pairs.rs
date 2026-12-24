@@ -7,8 +7,9 @@ use heartwood::boolean::{Op, boolean, intersect, subtract, union};
 use heartwood::geom::{Curve, Surface};
 use heartwood::intersect::{SurfacePair, curve_surface, intersect_surfaces};
 use heartwood::mass::{mass, volume};
-use heartwood::math::{Aabb, Frame, Transform, Vec3, sin_cos, vec::vec3};
+use heartwood::math::{Aabb, Frame, Transform, Vec3, powf, sin_cos, vec::vec3};
 use heartwood::primitives::{block, cone, cylinder, sphere, torus};
+use heartwood::query::{Side, contains};
 use heartwood::sweep::{Path, Profile, SweepError, pipe, revolve};
 use heartwood::topo::{Body, check};
 use std::f64::consts::{FRAC_PI_2, PI, TAU};
@@ -462,4 +463,80 @@ fn a_cone_that_lies_along_the_wall_of_another() {
     common(&a, &b, 9.4512612, 1e-6);
     let u = union(&a, &b).unwrap();
     assert!((volume(&u) - 57.9478690).abs() < 1e-5, "{}", volume(&u));
+}
+
+/// Asks both orders of two solids for their common part, and whether a point that is
+/// clearly in both is in it.
+#[track_caller]
+fn in_common(a: &Body, b: &Body, p: Vec3) {
+    for (x, y) in [(a, b), (b, a)] {
+        let c = intersect(x, y).unwrap();
+        audit_body(&c).unwrap();
+        assert_eq!(contains(&c, p, 0.0), Side::In, "{p:?}");
+    }
+}
+
+/// An outside audit found the common part empty, because the curve was lost next to
+/// an apex 10,000 radii away.
+#[test]
+fn a_ball_on_the_wall_of_a_slender_cone() {
+    let ball = sphere(&at(10.0, 0.0, 10.0), 1.0);
+    for wider in [1.0, 0.1, 0.02, 0.01, 0.005, 0.002, 0.0002] {
+        in_common(&cone(&Frame::WORLD, 10.0, 10.0 + wider, 20.0), &ball, vec3(9.5, 0.0, 10.0));
+    }
+}
+
+/// The same audit: the circle in which the two meet was measured from the centre of
+/// the large ball, where its place is rounded to more than its size.
+#[test]
+fn a_tiny_ball_on_a_huge_one() {
+    for (huge, tiny) in
+        [(1e6, 1e-3), (1e5, 1e-3), (1e4, 1e-3), (1e3, 1e-3), (1e6, 1e-2), (1e6, 0.1), (1e6, 1.0)]
+    {
+        let (a, b) = (sphere(&Frame::WORLD, huge), sphere(&at(huge, 0.0, 0.0), tiny));
+        in_common(&a, &b, vec3(huge - 0.5 * tiny, 0.0, 0.0));
+    }
+}
+
+/// Two lenses, one so flat that only a coarse tolerance is sure of it, and one that a
+/// coarse tolerance takes for a touch. The second one may not go missing.
+#[test]
+fn a_flat_lens_beside_a_flatter_one() {
+    let two = |x: f64, y: f64| {
+        union(&sphere(&at(x, 0.0, 0.0), 10.0), &sphere(&at(y, 50.0, 0.0), 10.0)).unwrap()
+    };
+    let (a, b) = (two(0.0, 0.0), two(20.0 - 1.05e-7, 20.0 - 8e-7));
+    let p = vec3(10.0 - 4e-7, 50.0, 0.0);
+    if let Ok(c) = intersect(&a, &b) {
+        assert_eq!(contains(&c, p, 0.0), Side::In);
+    }
+}
+
+/// A ball as thick as the tube of a ring fills it only when its centre is on the
+/// centre circle. A millionth beside it, the two cross along curves that hug the
+/// circle where they would touch.
+#[test]
+fn a_ball_a_little_beside_the_middle_of_a_tube() {
+    let ring = torus(&Frame::WORLD, 10.0, 1.0);
+    for k in 2..=12 {
+        let h = powf(10.0, -7.0 + 0.5 * k as f64);
+        let ball = sphere(&at(10.0, 0.0, h), 1.0);
+        let p = vec3(10.0, 0.0, 1.0 + 0.5 * h);
+        for (op, want) in [(Op::Union, Side::In), (Op::Intersect, Side::Out)] {
+            let c = boolean(&ring, &ball, op).unwrap();
+            audit_body(&c).unwrap();
+            assert_eq!(contains(&c, p, 0.0), want, "{op:?} with the ball {h:e} higher");
+        }
+    }
+}
+
+/// Two rods that meet at a millionth of a radian, millions of radii away. The curve
+/// was right where it was measured and off both of them at its ends.
+#[test]
+fn ends_of_long_curves_are_on_both_surfaces() {
+    let a = Surface::Cylinder { f: Frame::WORLD, r: 1.0 };
+    let b = Surface::Cylinder { f: along(Vec3::ZERO, vec3(1e-6, 0.0, 1.0)), r: 2.0 };
+    let region = Aabb { min: vec3(-1.0, -1.0, -4e6), max: vec3(1.0, 1.0, 4e6) };
+    let (n, off, _) = curves(&a, &b, &region);
+    assert!(n > 0 && off < 1e-7, "{n} curves, {off:e} off");
 }
