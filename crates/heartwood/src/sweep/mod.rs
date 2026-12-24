@@ -47,7 +47,8 @@ pub enum Unsupported {
     /// An ellipse with draft.
     EllipseDrafted,
     /// An arc turned about an axis that its full circle meets away from its
-    /// centre. The torus would run through itself.
+    /// centre. The torus would run through itself. The bulging side of a barrel
+    /// is one of these for now, although the arc stays away from the axis.
     SpindleTorus,
 }
 
