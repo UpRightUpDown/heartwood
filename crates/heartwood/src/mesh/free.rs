@@ -92,6 +92,7 @@ pub fn mesh_free(
     }
     let lim = sheet.limits(shape);
     let left = sheet.fill(&bends, &lim, loops)?;
+    if std::env::var("DBG").is_ok() { eprintln!("shape {shape:?} tris {} left {:?}", sheet.part.tris.len(), left.iter().map(|l| l.len()).collect::<Vec<_>>()); }
     if left.is_empty() {
         return Ok(true);
     }
@@ -142,6 +143,10 @@ impl<'a> Sheet<'a, '_> {
     fn look(&self, q: Vec2) -> (Point, Vec3, Vec3) {
         let uv = self.map.uv(q);
         self.srf.d1(uv.x, uv.y)
+    }
+    fn normal(&self, q: Vec2) -> Vec3 {
+        let uv = self.map.uv(q);
+        self.srf.normal(uv.x, uv.y) * self.map.flip
     }
     fn make(&mut self, q: Vec2) -> Corner {
         let (p, du, dv) = self.look(q);
@@ -406,8 +411,7 @@ impl<'a> Sheet<'a, '_> {
                 }
                 let x = from + way * j as f64 / steps as f64;
                 let q = if level { vec2(x, at.y) } else { vec2(at.x, x) };
-                let uv = self.map.uv(q);
-                let n = self.srf.normal(uv.x, uv.y) * self.map.flip;
+                let n = self.normal(q);
                 out.push(Corner {
                     id: ids[i],
                     normal: self.add_normal(n),
@@ -630,10 +634,7 @@ impl<'a> Sheet<'a, '_> {
         y: f64,
         above: bool,
     ) {
-        let normal = |s: &Self, x: f64| {
-            let uv = s.map.uv(vec2(x, y));
-            s.srf.normal(uv.x, uv.y) * s.map.flip
-        };
+        let normal = |s: &Self, x: f64| s.normal(vec2(x, y));
         let x0 = rows.pts[range.start].q.x;
         let first = normal(self, x0);
         let smooth = [1.0, 2.6, 4.4].map(|x| normal(self, x0 + x).dist(first) < 1e-6);
@@ -705,16 +706,14 @@ impl<'a> Sheet<'a, '_> {
         }
         let mut tris = Vec::new();
         sweep.triangulate(&mut tris)?;
-        let places = corners
-            .iter()
-            .map(|c| (self.spot(c), bends.at(c.q)))
-            .collect();
+        let places = corners.iter().map(|c| self.place(c, bends)).collect();
         let mut skin = FreeSkin {
             sheet: self,
             bends,
             corners,
             places,
             limit: lim.height,
+            straight: lim.straight,
         };
         let mut net = Net::new(&mut q, &mut tris);
         net.flip_all(&skin);
@@ -729,7 +728,7 @@ impl<'a> Sheet<'a, '_> {
         } = skin;
         let mut upright = true;
         for t in &tris {
-            let c = t.map(|i| &places[i as usize].0);
+            let c = t.map(|i| &places[i as usize].spot);
             let n = (c[1].p - c[0].p).cross(c[2].p - c[0].p);
             let long = c[0].p.dist2(c[1].p).max(c[1].p.dist2(c[2].p));
             let long = long.max(c[2].p.dist2(c[0].p));
@@ -737,6 +736,19 @@ impl<'a> Sheet<'a, '_> {
             sheet.emit(t.map(|i| &corners[i as usize]));
         }
         Ok(upright)
+    }
+
+    fn place(&self, c: &Corner, bends: &Bends) -> Place {
+        let uv = self.map.uv(c.q);
+        let pole = self.s.poles().iter().find(|p| {
+            let x = if p.sideways { uv.x } else { uv.y };
+            x == p.at
+        });
+        Place {
+            spot: self.spot(c),
+            bend: bends.at(c.q),
+            pole: pole.map(|p| p.sideways == self.map.turn),
+        }
     }
 
     /// Distance from the surface of a point that is about at the parameters
@@ -757,21 +769,46 @@ impl<'a> Sheet<'a, '_> {
     }
 }
 
+/// What is known about a corner.
+struct Place {
+    spot: Spot,
+    bend: Bend,
+    /// Set at a pole, where the parameter along the row says nothing. True when
+    /// that is `x`, false when it is `y`.
+    pole: Option<bool>,
+}
+
 struct FreeSkin<'a, 'b, 'c> {
     sheet: Sheet<'a, 'b>,
     bends: &'c Bends,
     corners: Vec<Corner>,
-    places: Vec<(Spot, Bend)>,
+    places: Vec<Place>,
     limit: f64,
+    straight: bool,
 }
 
 impl FreeSkin<'_, '_, '_> {
+    /// The parameters of a corner as seen from others. A pole lies in the
+    /// direction of whatever it is joined to.
+    fn seen(&self, a: u32, from: Vec2) -> Vec2 {
+        let q = self.corners[a as usize].q;
+        match self.places[a as usize].pole {
+            None => q,
+            Some(true) => vec2(from.x, q.y),
+            Some(false) => vec2(q.x, from.y),
+        }
+    }
+
     /// Number of points at which the height over an edge has to be looked up,
     /// because the normals at its ends do not tell all about it.
     fn unsure(&self, a: u32, b: u32) -> usize {
-        let (p, q) = (self.corners[a as usize].q, self.corners[b as usize].q);
+        if self.straight {
+            return 0;
+        }
+        let q = |i: u32| self.corners[i as usize].q;
+        let (p, q) = (self.seen(a, q(b)), self.seen(b, q(a)));
         let d = q - p;
-        let ends = [a, b].map(|v| self.places[v as usize].1.length2(d));
+        let ends = [a, b].map(|v| self.places[v as usize].bend.length2(d));
         let mid = self.bends.at((p + q) * 0.5).length2(d);
         let most = ends[0].max(ends[1]).max(mid) / 8.0;
         let cells = self.bends.crossed(p, q);
@@ -781,45 +818,60 @@ impl FreeSkin<'_, '_, '_> {
             0
         }
     }
+
+    /// Height over the edge between two corners.
+    fn over(&self, a: u32, b: u32) -> f64 {
+        let (x, y) = (&self.places[a as usize], &self.places[b as usize]);
+        let (mut s, mut t) = (x.spot, y.spot);
+        let q = |i: u32| self.corners[i as usize].q;
+        let (p, q) = (self.seen(a, q(b)), self.seen(b, q(a)));
+        match (x.pole, y.pole) {
+            (None, None) => {}
+            (Some(_), Some(_)) if s.p == t.p => return 0.0,
+            _ if self.straight => return 0.0,
+            (Some(_), _) => s.n = self.sheet.normal(p),
+            _ => t.n = self.sheet.normal(q),
+        }
+        let g = sag(&s, &t);
+        if g.abs() > self.limit {
+            return g;
+        }
+        let n = self.unsure(a, b);
+        let mut worst = g;
+        for k in 1..=n {
+            let k = k as f64 / (n + 1) as f64;
+            let g = self.sheet.gap(s.p.lerp(t.p, k), p.lerp(q, k));
+            if g.abs() > worst.abs() {
+                worst = g;
+            }
+        }
+        worst
+    }
 }
 
 impl Skin for FreeSkin<'_, '_, '_> {
     fn gap(&self, c: &[u32]) -> f64 {
-        let at = |i: u32| (self.places[i as usize].0.p, self.corners[i as usize].q);
         if let [a, b] = *c {
-            let g = sag(&self.places[a as usize].0, &self.places[b as usize].0);
-            if g.abs() > self.limit {
-                return g;
-            }
-            let n = self.unsure(a, b);
-            let ((p, s), (q, t)) = (at(a), at(b));
-            let mut worst = g;
-            for k in 1..=n {
-                let k = k as f64 / (n + 1) as f64;
-                let g = self.sheet.gap(p.lerp(q, k), s.lerp(t, k));
-                if g.abs() > worst.abs() {
-                    worst = g;
-                }
-            }
-            return worst;
+            return self.over(a, b);
         }
         // The heights over the edges give the height inside, unless one of them
         // is too long for that.
         if (0..3).all(|k| self.unsure(c[k], c[(k + 1) % 3]) == 0) {
             return 0.0;
         }
-        let c = [at(c[0]), at(c[1]), at(c[2])];
+        let q = |k: usize| self.corners[c[k] as usize].q;
+        let p = |k: usize| self.places[c[k] as usize].spot.p;
         let mut worst = 0.0;
-        for w in [
-            [1.0, 1.0, 1.0],
-            [4.0, 1.0, 1.0],
-            [1.0, 4.0, 1.0],
-            [1.0, 1.0, 4.0],
-        ] {
+        for w in [[1.0, 1.0, 1.0], [4.0, 1.0, 1.0], [1.0, 4.0, 1.0], [1.0, 1.0, 4.0]] {
+            let at = p(0) * w[0] + p(1) * w[1] + p(2) * w[2];
+            let mut to = vec2(0.0, 0.0);
+            for k in 0..3 {
+                let (i, j) = ((k + 1) % 3, (k + 2) % 3);
+                let others = (q(i) * w[i] + q(j) * w[j]) / (w[i] + w[j]);
+                to += self.seen(c[k], others) * w[k];
+            }
             let k = 1.0 / (w[0] + w[1] + w[2]);
-            let p = (c[0].0 * w[0] + c[1].0 * w[1] + c[2].0 * w[2]) * k;
-            let q = (c[0].1 * w[0] + c[1].1 * w[1] + c[2].1 * w[2]) * k;
-            let g = self.sheet.gap(p, q);
+            let g = self.sheet.gap(at * k, to * k);
             if g.abs() > f64::abs(worst) {
                 worst = g;
             }
@@ -829,14 +881,14 @@ impl Skin for FreeSkin<'_, '_, '_> {
 
     fn made(&mut self, q: Vec2) {
         let c = self.sheet.make(q);
-        self.places.push((self.sheet.spot(&c), self.bends.at(q)));
+        self.places.push(self.sheet.place(&c, self.bends));
         self.corners.push(c);
     }
 
     #[inline]
     fn measure(&self, around: [u32; 4], _: f64) -> [f64; 3] {
         let sum = around.iter().fold([0f64; 3], |s, &i| {
-            let b = &self.places[i as usize].1;
+            let b = &self.places[i as usize].bend;
             [s[0] + b.xx, s[1] + b.xy, s[2] + b.yy]
         });
         let a = sum[0].max(1e-300).sqrt();

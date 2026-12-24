@@ -12,6 +12,7 @@ mod face;
 mod free;
 mod refine;
 mod rows;
+mod steps;
 pub mod triangulate;
 
 use crate::geom::{Curve, Surface};
@@ -20,6 +21,7 @@ use crate::topo::{Body, EdgeId, Face, FaceId};
 use bend::{Shape, shape};
 use face::{Part, Shared, Work, mesh_face};
 use std::f64::consts::FRAC_PI_2;
+use steps::{Reach, Steps};
 
 /// How closely a mesh follows the body.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -404,7 +406,7 @@ fn sample_edges(
     // Appends the points of some edges and the number of points of each.
     let sample = |ids: &[EdgeId], pos: &mut Vec<[f64; 3]>, count: &mut Vec<u32>| {
         let mut turns = Turns::default();
-        let mut ts = Vec::new();
+        let mut steps = Steps::default();
         let start = pos.len();
         for (i, &id) in ids.iter().enumerate() {
             if i == 32 {
@@ -440,13 +442,9 @@ fn sample_edges(
                     }));
                 }
                 curve => {
-                    ts.clear();
-                    curve.sample_params(g.t0, g.t1, chord, angle, &mut ts);
-                    let inner = &ts[1 - ring..ts.len() - 1];
-                    pos.extend(inner.iter().map(|&t| {
-                        let p = curve.eval(t);
-                        [p.x, p.y, p.z]
-                    }));
+                    let reach = Reach { chord, angle };
+                    let add = |p: Vec3| pos.push([p.x, p.y, p.z]);
+                    steps.walk(curve, [g.t0, g.t1], reach, ring == 1, add);
                 }
             }
             count.push((pos.len() - from) as u32);
