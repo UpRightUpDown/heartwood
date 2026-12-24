@@ -495,7 +495,8 @@ impl<'a> Web<'a> {
             fail: None,
             known: Cell::default(),
         });
-        self.half.extend([LOOSE; 2]);
+        // New edges only grow at corners that were gone around.
+        self.half.extend([Half { seen: true, ..LOOSE }; 2]);
         self.edges.len() as u32 - 1
     }
 
