@@ -38,7 +38,13 @@ enum Clue {
 /// around.
 pub type Keep = Vec<Option<bool>>;
 
-pub fn label(ar: &Arrangement, fr: &mut Frags, op: Op) -> Result<Keep, BooleanError> {
+/// What an operation does with fragments in these states.
+pub fn keeps(fr: &Frags, states: &[State], op: Op) -> Keep {
+    fr.frags.iter().zip(states).map(|(f, &s)| decide(op, f.side, s)).collect()
+}
+
+/// Where each fragment lies.
+pub fn states(ar: &Arrangement, fr: &mut Frags) -> Result<Vec<State>, BooleanError> {
     let whole = add_far_faces(ar, fr);
     let n = fr.frags.len();
     let mut up: Vec<u32> = (0..n as u32).collect();
@@ -155,7 +161,7 @@ pub fn label(ar: &Arrangement, fr: &mut Frags, op: Op) -> Result<Keep, BooleanEr
             }
         }
     }
-    let mut keep = Vec::with_capacity(n);
+    let mut states = Vec::with_capacity(n);
     for k in 0..n {
         let r = find(&mut up, k as u32) as usize;
         let state = match group[r] {
@@ -166,9 +172,9 @@ pub fn label(ar: &Arrangement, fr: &mut Frags, op: Op) -> Result<Keep, BooleanEr
                 s
             }
         };
-        keep.push(decide(op, fr.frags[k].side, state));
+        states.push(state);
     }
-    Ok(keep)
+    Ok(states)
 }
 
 fn decide(op: Op, side: u8, state: State) -> Option<bool> {
@@ -277,17 +283,17 @@ fn by_point(ar: &Arrangement, f: &Frag) -> Option<State> {
 }
 
 /// The faces around a piece.
-struct Around<'a> {
+pub(super) struct Around<'a> {
     piece: &'a Piece,
     m: Vec3,
     tangent: Vec3,
     /// Outward normal and direction into the face, for each fin.
-    dirs: SmallVec<[(Vec3, Vec3); 4]>,
+    pub dirs: SmallVec<[(Vec3, Vec3); 4]>,
     len: f64,
 }
 
 impl<'a> Around<'a> {
-    fn new(ar: &Arrangement, piece: &'a Piece) -> Around<'a> {
+    pub fn new(ar: &Arrangement, piece: &'a Piece) -> Around<'a> {
         let (m, d) = piece.geom.curve.d1(piece.geom.mid_param());
         let t = d.unit();
         let dirs = piece
@@ -302,7 +308,7 @@ impl<'a> Around<'a> {
     }
 
     /// Where fin `i` starts out relative to the body with the fins `others`.
-    fn state(&self, ar: &Arrangement, i: usize, others: &[usize]) -> Option<State> {
+    pub fn state(&self, ar: &Arrangement, i: usize, others: &[usize]) -> Option<State> {
         let fin = self.piece.fins[i];
         let into = self.dirs[i].1;
         for &o in others {

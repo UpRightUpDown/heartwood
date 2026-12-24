@@ -122,6 +122,39 @@ The four OCCT failures give the same result in serial and parallel mode:
 
 Pair 198 shows why C18 compares with an outside reference. The union alone looks nearly right there (187.94 against 188.02), and only the intersection gives the failure away.
 
+## Distances, clashes and sections on OCCT
+
+These cases ran on 24 December 2026, while other programs used about eight cores. That makes the wall-clock times much longer than the processor times. The table gives the processor time of one thread per call, from [cpu.py](../../bench/baselines/cpu.py). `results/occt.json` has the wall-clock times.
+
+| Case | Work | Processor time, ms |
+|---|---|---:|
+| C19/boxes | Distance of two boxes, one of them turned | 5.3 |
+| C19/rods | Distance of two cylinders | 14 |
+| C19/rings | Distance of two tori | 33 |
+| C19/cone-ring | Distance of a cone and a torus | 20 |
+| C19/plate10-pin | Distance of a pin to its hole, in a plate with 100 holes | 27 |
+| C19/plate10-plate10 | Distance of two plates with 100 holes each | 3,875 |
+| C19/slab-ball | Distance of a free-form slab and a sphere | 10 |
+| C19/slab-ring | Distance of a free-form slab and a torus | 11 |
+| C19/slab-slab | Distance of two free-form slabs | 127 |
+| C19/random | Distances of all 250 random pairs | 2,047 |
+| C21/block-hole | Section of a block with a hole | 4.4 |
+| C21/torus | Section of a torus by a tilted plane | 87 |
+| C21/plate32 | Section of a plate through 1024 holes | 922 |
+| C21/plate32-across | Section across the same plate | 344 |
+| C21/menger2 | Section of a sponge with 414 faces | 127 |
+| C21/slab | Section of a free-form slab | 174 |
+| C22/block-hole | Split of a block with a hole | 13 |
+| C22/torus | Split of a torus | 74 |
+| C22/plate32 | Split of a plate through 1024 holes | 2,125 |
+| C22/plate32-across | Split across the same plate | 1,258 |
+| C22/menger2 | Split of a sponge | 277 |
+| C22/slab | Split of a free-form slab | 109 |
+
+- All splits are valid and keep the volume.
+- In one of the 250 random pairs, the distance from OCCT is more than 1e-6 too large. Heartwood found two points that are closer.
+- The assembly of case C20 has 1000 parts and 864 pairs to test. One call per pair took 2.1 s in a first run and 4.7 s in a second one, both wall-clock times.
+
 ## Other behaviour to know about
 
 - **Chamfer corners.** OCCT cuts all 12 edges of the box at a setback of 3 and adds a flat triangle at each corner. The three chamfer planes already meet in one point without it. The result has 26 faces and a volume of 22524, where the plain chamfer has 18 faces and 22542. It is a different design choice and the solid is valid.

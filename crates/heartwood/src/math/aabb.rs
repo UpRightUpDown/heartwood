@@ -127,6 +127,11 @@ impl Aabb {
         }
         Some((t0, t1))
     }
+    /// Squared distance between two boxes, zero when they meet.
+    #[inline]
+    pub fn gap2(&self, o: &Aabb) -> f64 {
+        (self.min - o.max).max(o.min - self.max).max(Vec3::ZERO).norm2()
+    }
     /// Squared distance from a point to the box, zero inside.
     #[inline]
     pub fn dist2(&self, p: Vec3) -> f64 {

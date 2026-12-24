@@ -1,14 +1,20 @@
 //! What the command line and the C interface have in common: file formats by
-//! name, and several meshes in one file.
+//! name, several meshes at once and in one file, and reading files and saving them
+//! without harm to an old one.
 
 #![forbid(unsafe_code)]
 
-use heartwood::mesh::{Mesh, export};
+mod save;
+
+pub use heartwood::mesh::{MOST_POINTS, MeshError, check, mesh, points};
+pub use save::{load, save};
+
+use heartwood::mesh::{Mesh, MeshOptions, export};
 use heartwood::topo::{Body, FaceId};
+use heartwood_step::{Assembly, Placed};
+use std::fmt;
 use std::io::{self, Write};
 use std::path::Path;
-
-pub use heartwood::mesh::{MOST_POINTS, MeshError, mesh, points};
 
 /// The file formats that Heartwood writes. It reads STEP only.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -39,6 +45,21 @@ impl Format {
     }
 }
 
+/// A number for a message. Very large and very small ones get an exponent
+/// instead of hundreds of digits.
+pub struct Number(pub f64);
+
+impl fmt::Display for Number {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        let x = self.0;
+        if x == 0.0 || !x.is_finite() || (1e-4..1e9).contains(&x.abs()) {
+            write!(f, "{x}")
+        } else {
+            write!(f, "{x:e}")
+        }
+    }
+}
+
 /// The kernel still gives the right volume for bodies this far from the origin.
 /// Ten times farther it now and then gives a wrong body without noticing.
 pub const REACH: f64 = 1e7;
@@ -52,6 +73,38 @@ pub fn reach_warning(body: &Body) -> Option<String> {
         "a body reaches {far:.1e} mm from the origin. Beyond {REACH:e} mm results can be wrong"
     );
     (far > REACH && !body.is_empty()).then_some(text)
+}
+
+/// The same for each solid of an assembly that is too far out in one of its places.
+pub fn far_solids(a: &Assembly, placed: &[Placed]) -> Vec<String> {
+    let boxes: Vec<_> = a.solids.iter().map(|s| s.body.bbox()).collect();
+    let mut far = vec![(REACH, None); boxes.len()];
+    for p in placed.iter().filter(|p| !boxes[p.solid].is_empty()) {
+        // A turned box can be larger than the box of the turned solid, so only
+        // the solid itself tells.
+        let ends = boxes[p.solid].corners().map(|c| p.motion.point(c));
+        let most = ends.iter().flat_map(|c| [c.x, c.y, c.z]).fold(0.0, |m: f64, x| m.max(x.abs()));
+        if most > far[p.solid].0 {
+            far[p.solid] = (most, Some(p));
+        }
+    }
+    far.into_iter().filter_map(|(_, p)| reach_warning(&a.body(p?))).collect()
+}
+
+/// Triangulates several bodies, which together get no more points than one alone.
+pub fn mesh_all(
+    bodies: impl Iterator<Item = Body> + Clone,
+    opt: &MeshOptions,
+) -> Result<Vec<Mesh>, MeshError> {
+    let mut total = 0.0;
+    for b in bodies.clone() {
+        check(&b, opt)?;
+        total += points(&b, opt);
+    }
+    if total > MOST_POINTS {
+        return Err(MeshError::TooLarge(total));
+    }
+    bodies.map(|b| mesh(&b, opt)).collect()
 }
 
 /// Several meshes as one. The faces get new numbers where two meshes would use
@@ -104,7 +157,6 @@ struct Readme;
 mod tests {
     use super::*;
     use heartwood::math::Frame;
-    use heartwood::mesh::MeshOptions;
     use heartwood::math::vec::vec3;
     use heartwood::primitives::{block, cylinder};
 
@@ -138,6 +190,12 @@ mod tests {
         assert_eq!(at(9.9e6), None);
         assert!(at(-1.1e7).unwrap().contains("1.1e7"));
         assert_eq!(reach_warning(&Body::new()), None);
+    }
+
+    #[test]
+    fn numbers_in_messages_are_short() {
+        let shown = [1e300, -1e300, 5e-324, 0.0, 2.5, f64::NAN].map(|x| Number(x).to_string());
+        assert_eq!(shown, ["1e300", "-1e300", "5e-324", "0", "2.5", "NaN"]);
     }
 
     #[test]

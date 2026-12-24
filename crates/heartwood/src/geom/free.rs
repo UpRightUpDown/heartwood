@@ -16,9 +16,9 @@
 
 use super::Surface;
 use super::nurbs::{BezierPatch, Hom, NurbsSurface, SurfaceD2};
-use crate::math::{Aabb, Frame, Point, Transform, Vec2, Vec3, asin, vec::vec2};
+use crate::math::{Aabb, Frame, Point, Transform, Vec2, Vec3, powi, vec::vec2};
 use smallvec::{SmallVec, smallvec};
-use std::f64::consts::{PI, TAU};
+use std::f64::consts::TAU;
 use std::fmt;
 use std::sync::OnceLock;
 
@@ -148,6 +148,16 @@ impl Free {
             return Err(FreeError::Folded);
         }
         Ok(Free { s, frame, poles: ends, border, tree: OnceLock::new() })
+    }
+
+    /// A surface that is in standard form already.
+    pub(crate) fn from_parts(
+        s: NurbsSurface,
+        frame: Frame,
+        poles: Vec<Pole>,
+        border: ((f64, f64), (f64, f64)),
+    ) -> Free {
+        Free { s, frame, poles: poles.into(), border, tree: OnceLock::new() }
     }
 
     pub fn surface(&self) -> &NurbsSurface {
@@ -535,7 +545,7 @@ impl Free {
             let mut moved = true;
             for axis in 0..2 {
                 let far = (0..14).find_map(|i| {
-                    let k = 0.5f64.powi(i);
+                    let k = powi(0.5, i);
                     let q = if axis == 0 {
                         vec2((uv.x + k * x * hu).clamp(part.0.0, part.0.1), at.y)
                     } else {
@@ -602,33 +612,6 @@ impl Free {
             let (bu, bv) = self.s.breaks();
             Box::new(self.block((0, bu.len() - 1), (0, bv.len() - 1)))
         })
-    }
-
-    /// Calls `f` with places that come closer to `p` than anything around them,
-    /// as far as they are closer than the square root of `limit`. `f` may lower
-    /// the limit. The same place can come several times.
-    pub(crate) fn feet(&self, p: Point, limit: &std::cell::Cell<f64>, mut f: impl FnMut(Point)) {
-        let mut todo: SmallVec<[&Cell; 32]> = smallvec![self.cells()];
-        while let Some(c) = todo.pop() {
-            let (to, r) = (c.bbox.center() - p, 0.5 * c.bbox.diagonal());
-            // The way to such a place runs along the normal there, unless it is on
-            // the border of the surface, which no face reaches.
-            let far = to.norm();
-            let wide = if far > r { c.spread + asin(r / far) } else { PI };
-            if c.bbox.dist2(p) >= limit.get() || c.axis.angle(to).min(c.axis.angle(-to)) > wide {
-                continue;
-            }
-            if let Some([a, b]) = self.halves(c) {
-                let near = a.bbox.dist2(p) < b.bbox.dist2(p);
-                todo.extend(if near { [b, a] } else { [a, b] });
-                continue;
-            }
-            let middle = vec2(0.5 * (c.u.0 + c.u.1), 0.5 * (c.v.0 + c.v.1));
-            let q = self.eval(self.s.project(p, Some(middle)));
-            if q.dist2(p) < limit.get() {
-                f(q);
-            }
-        }
     }
 
     /// The two halves of a cell. `None` for one that is flat enough.

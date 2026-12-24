@@ -554,6 +554,30 @@ mod tests {
         }
     }
 
+    /// Next to the axis only rounding tells one side from another. Whatever side is
+    /// taken, the normal and the closest point have to be right.
+    #[test]
+    fn points_on_the_axis_have_a_normal_and_a_closest_point() {
+        for s in samples() {
+            let f = s.frame();
+            for k in 1..200 {
+                let p = f.o + f.z * (0.137 * k as f64);
+                let (d, n) = s.near(p);
+                let h = (p - f.o).dot(f.z);
+                let want = match &s {
+                    Surface::Plane(_) => h,
+                    Surface::Cylinder { r, .. } => -r,
+                    Surface::Cone { r, sin, cos, .. } => -r * cos - h * sin,
+                    Surface::Sphere { r, .. } => h - r,
+                    Surface::Torus { major, minor, .. } => (major * major + h * h).sqrt() - minor,
+                    Surface::Nurbs(_) => unreachable!(),
+                };
+                assert!((d - want).abs() < 1e-13 && (n.norm() - 1.0).abs() < 1e-14, "{s:?} {d}");
+                assert!(s.dist(p - n * d).abs() < 1e-12, "{s:?} at {h}");
+            }
+        }
+    }
+
     #[test]
     fn second_derivatives_and_normal_curvature_agree_with_differences() {
         for s in samples() {

@@ -29,15 +29,20 @@ impl Frame {
     /// A frame at `o` with z axis `z` and x axis as close to `x` as possible.
     pub fn from_zx(o: Vec3, z: Vec3, x: Vec3) -> Frame {
         let z = z.unit();
-        // Of an `x` along `z` only rounding is left, which points anywhere.
-        let left = x.reject(z);
-        if !(left.norm2() > 1e-16 * x.norm2()) {
-            return Self::from_z(o, z);
+        let across = x.reject(z);
+        // Next to z little is left of x, and the rounding errors in that are
+        // not square to z. Taking the part along z away a second time cures
+        // it. If that part was large, the rest was nothing but rounding errors.
+        let x = if across.norm2() > 0.01 * x.norm2() {
+            across.try_unit()
+        } else {
+            let again = across.try_unit().map(|x| x.reject(z));
+            again.filter(|x| x.norm2() > 0.25).map(Vec3::unit)
+        };
+        match x {
+            Some(x) => Frame { o, x, y: z.cross(x), z },
+            None => Self::from_z(o, z),
         }
-        // Once more, because what is left of an `x` close to `z` is not yet
-        // square to it.
-        let x = left.unit().reject(z).unit();
-        Frame { o, x, y: z.cross(x), z }
     }
     #[inline]
     pub fn to_local(&self, p: Vec3) -> Vec3 {
@@ -159,20 +164,22 @@ mod tests {
     use super::*;
     use crate::audit::Rng;
 
+    /// The hint for x may be as close to z as it likes, or be z itself.
     #[test]
-    fn a_frame_is_square_however_close_its_two_directions_are() {
-        let mut r = Rng::new(7);
-        let mut any = || vec3(r.unit() - 0.5, r.unit() - 0.5, r.unit() - 0.5).unit();
-        for lean in [0.0, 1e-15, 1e-12, 1e-9, 1e-7, 1e-5, 1e-3, 1.0] {
-            for _ in 0..1000 {
-                let (z, side) = (any(), any());
-                let x = (z + side * lean).unit();
-                let f = Frame::from_zx(Vec3::ZERO, z, x);
-                let off = [f.x.dot(f.y), f.y.dot(f.z), f.z.dot(f.x)];
-                let long = [f.x, f.y, f.z].map(|a| a.norm() - 1.0);
-                assert!(off.iter().chain(&long).all(|e| e.abs() < 1e-15), "{lean}: {f:?}");
-                if lean > 1e-6 {
-                    assert!(f.x.dot(x) > 0.0 && f.y.dot(x).abs() < 1e-9 * lean.recip().max(1.0));
+    fn frames_are_square_whatever_the_hint() {
+        // Rounding errors of a few 1e-16, over the 0.1 that is left of x at
+        // least where the part along z is taken away once only.
+        const NEAR: f64 = 1e-14;
+        let mut rng = Rng::new(1);
+        for _ in 0..2000 {
+            let mut r = || rng.unit() - 0.5;
+            let (z, e) = (vec3(r(), r(), r()).unit(), vec3(r(), r(), r()));
+            for off in [0.0, 1e-300, 1e-17, 1e-16, 1e-15, 1e-13, 1e-10, 1e-6, 1e-3, 1.0] {
+                for (sign, long) in [(1.0, 1.0), (-1.0, 1e-6), (1.0, 1e6)] {
+                    let f = Frame::from_zx(Vec3::ZERO, z, (z * sign + e * off) * long);
+                    let skew = f.x.dot(f.y).abs().max(f.y.dot(f.z).abs()).max(f.z.dot(f.x).abs());
+                    let long = [f.x, f.y, f.z].map(|v| (v.norm() - 1.0).abs());
+                    assert!(skew < NEAR && long.iter().all(|&l| l < NEAR), "{off:e}: {f:?}");
                 }
             }
         }

@@ -275,8 +275,8 @@ export class Body extends Thing {
   }
 
   toSTEP(name = "Part") {
-    // The start of an HwStepOptions. The module does not know the time.
-    const options = new Texts(24, [[0, name], [4, new Date().toISOString().slice(0, 19)]]);
+    // An HwStepOptions, whose size the header gives. The module does not know the time.
+    const options = new Texts(32, [[0, name], [4, new Date().toISOString().slice(0, 19)]]);
     const out = room(4);
     this.kernel.call("hw_step_bytes", Uint32Array.of(this.id), 1, options, out, null);
     return this.kernel.bytes(new Thing(this.kernel, out.number()));

@@ -10,7 +10,7 @@
 use crate::geom::free::Free;
 use crate::geom::nurbs::{NurbsSurface, SurfaceD2};
 use crate::math::vec::vec2;
-use crate::math::{Point, Vec2, Vec3};
+use crate::math::{Point, Vec2, Vec3, ln};
 use std::f64::consts::TAU;
 
 /// The plane in which a face is laid out. Its outside is on the left-handed
@@ -137,7 +137,7 @@ fn crowd(v: &[f64], speed: impl Fn(usize) -> f64) -> Vec<f64> {
         let ratio = (last / next).max(next / last);
         last = next;
         let n = if ratio > MOST && ratio.is_finite() && w[1] - w[0] > tiny && v.len() < 100 {
-            (ratio.ln() / MOST.ln()).ceil().min(6.0) as usize
+            (ln(ratio) / ln(MOST)).ceil().min(6.0) as usize
         } else {
             1
         };
@@ -700,6 +700,7 @@ pub fn shape(s: &Free) -> Shape {
 
 /// The area of a surface as measured by the size of its second fundamental
 /// form, about. A mesh needs triangles in proportion to that.
+#[cfg(feature = "parallel")]
 pub fn bulk(s: &Free) -> f64 {
     let ((u0, u1), (v0, v1)) = s.surface().domain();
     let sum: f64 = [(0.21, 0.21), (0.79, 0.21), (0.21, 0.79), (0.79, 0.79)]

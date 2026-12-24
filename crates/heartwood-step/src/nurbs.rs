@@ -10,7 +10,7 @@ use crate::error::ErrorKind;
 use crate::part21::{Cursor, Entity, File, Result};
 use heartwood::geom::nurbs::{Hom, MAX_DEGREE, NurbsCurve, NurbsError, NurbsSurface};
 use heartwood::geom::{Curve, Surface};
-use heartwood::math::{Frame, Point, Vec3};
+use heartwood::math::{Frame, Point, Vec3, powi};
 use std::f64::consts::TAU;
 
 /// Differences up to this, in millimetres, are taken for rounding in the file.
@@ -427,7 +427,7 @@ pub fn line_or_circle(c: &NurbsCurve) -> Option<Curve> {
     let (u, v) = (q - p, r - p);
     let n = u.cross(v);
     let n2 = n.norm2();
-    if n2 < 1e-12 * size.powi(4) {
+    if n2 < 1e-12 * powi(size, 4) {
         return None;
     }
     let o = p + (v.cross(n) * -u.norm2() + u.cross(n) * v.norm2()) * (-0.5 / n2);
@@ -635,6 +635,11 @@ pub fn tidy_curve(c: NurbsCurve) -> NurbsCurve {
     NurbsCurve::from_homogeneous(c.degree(), c.knots().to_vec(), points).unwrap_or(c)
 }
 
+/// How often a knot is there.
+fn times(knots: &[f64], x: f64) -> usize {
+    knots.partition_point(|&k| k <= x) - knots.partition_point(|&k| k < x)
+}
+
 /// The inner parameters at which a curve turns a corner.
 pub fn corners(c: &NurbsCurve) -> Vec<f64> {
     let (knots, p, breaks) = (c.knots(), c.degree(), c.breaks());
@@ -649,7 +654,7 @@ pub fn corners(c: &NurbsCurve) -> Vec<f64> {
     let h = 1e-9 * (hi - lo);
     let inner = breaks[1..breaks.len() - 1].iter().copied();
     inner
-        .filter(|&x| knots.iter().filter(|&&k| k == x).count() >= p)
+        .filter(|&x| times(knots, x) >= p)
         .filter(|&x| {
             let way = |t: f64| c.d1(t).1.try_unit();
             match (way(x - h), way(x + h)) {
@@ -691,7 +696,7 @@ pub fn creases(s: &NurbsSurface, along_v: bool) -> Vec<f64> {
     };
     let inner = here[1..here.len() - 1].iter().copied();
     inner
-        .filter(|&x| knots.iter().filter(|&&k| k == x).count() >= p && bent(x))
+        .filter(|&x| times(knots, x) >= p && bent(x))
         .collect()
 }
 

@@ -14,7 +14,7 @@ from ._library import (
     Object,
     library,
 )
-from ._values import ORIGIN, axis, frame_of, placement, rows, struct
+from ._values import ORIGIN, axis, frame_of, numbers, placement, rows, struct
 
 (
     _MOVE_TO,
@@ -92,14 +92,14 @@ class Profile(_Drawing):
 
     def arc_through(self, middle, end):
         """The arc through a point to another one."""
-        (a, b), (x, y) = middle, end
-        return self._draw(_ARC_THROUGH, a, b, x, y)
+        middle, end = numbers(middle, 2, "middle"), numbers(end, 2, "end")
+        return self._draw(_ARC_THROUGH, *middle, *end)
 
     def arc_to(self, center, end, clockwise=False):
         """The arc around a centre. The whole circle when `end` is where the wire
         is now."""
-        (a, b), (x, y) = center, end
-        return self._draw(_ARC_TO, a, b, x, y, clockwise=clockwise)
+        center, end = numbers(center, 2, "center"), numbers(end, 2, "end")
+        return self._draw(_ARC_TO, *center, *end, clockwise=clockwise)
 
     def tangent_arc_to(self, x, y):
         """The arc that goes on in the direction of the segment before it."""
@@ -108,8 +108,9 @@ class Profile(_Drawing):
     def ellipse_arc_to(self, center, radii, tilt, end, clockwise=False):
         """An arc of the ellipse whose first half axis is turned by `tilt` from the
         x axis. Both ends must lie on it."""
-        (a, b), (rx, ry), (x, y) = center, radii, end
-        return self._draw(_ELLIPSE_ARC_TO, a, b, rx, ry, tilt, x, y, clockwise=clockwise)
+        center, radii = numbers(center, 2, "center"), numbers(radii, 2, "radii")
+        end = numbers(end, 2, "end")
+        return self._draw(_ELLIPSE_ARC_TO, *center, *radii, tilt, *end, clockwise=clockwise)
 
     def close(self):
         """Ends the wire, with a line back to its start unless it is there
@@ -118,31 +119,29 @@ class Profile(_Drawing):
 
     def polygon(self, corners):
         """A whole wire of lines."""
-        start = True
-        for x, y in corners:
-            self._draw(_MOVE_TO if start else _LINE_TO, x, y)
-            start = False
+        corners = [numbers(corner, 2, "corners") for corner in corners]
+        for i, corner in enumerate(corners):
+            self._draw(_LINE_TO if i else _MOVE_TO, *corner)
         return self.close()
 
     def circle(self, center, radius):
-        x, y = center
-        return self._draw(_CIRCLE, x, y, radius)
+        return self._draw(_CIRCLE, *numbers(center, 2, "center"), radius)
 
     def ellipse(self, center, radii, tilt=0.0):
-        (x, y), (a, b) = center, radii
-        return self._draw(_ELLIPSE, x, y, a, b, tilt)
+        center, radii = numbers(center, 2, "center"), numbers(radii, 2, "radii")
+        return self._draw(_ELLIPSE, *center, *radii, tilt)
 
     def rectangle(self, corner, opposite, radius=0.0):
         """Between two opposite corners, rounded when a radius is given."""
-        (x0, y0), (x1, y1) = corner, opposite
+        ends = *numbers(corner, 2, "corner"), *numbers(opposite, 2, "opposite")
         if radius:
-            return self._draw(_ROUNDED_RECTANGLE, x0, y0, x1, y1, radius)
-        return self._draw(_RECTANGLE, x0, y0, x1, y1)
+            return self._draw(_ROUNDED_RECTANGLE, *ends, radius)
+        return self._draw(_RECTANGLE, *ends)
 
     def slot(self, start, end, radius):
         """The outline of a disc that moves from one point to another."""
-        (x0, y0), (x1, y1) = start, end
-        return self._draw(_SLOT, x0, y0, x1, y1, radius)
+        start, end = numbers(start, 2, "start"), numbers(end, 2, "end")
+        return self._draw(_SLOT, *start, *end, radius)
 
     def placed(self, at):
         """The same drawing on another frame, as a new profile."""
@@ -168,14 +167,14 @@ class Path(_Drawing):
 
     def __init__(self, start=ORIGIN):
         super().__init__()
-        self._start, self._radius = struct(start), None
+        self._start, self._radius = struct(start, "start"), None
 
     @classmethod
     def through(cls, points, radius=0.0):
         """Lines between points, with an arc of the given radius at every point
         between the first and the last. A radius of 0 leaves the corners sharp."""
         new = cls()
-        new._start, new._radius = rows(points, HwVec3, 3, "the points"), radius
+        new._start, new._radius = rows(points, HwVec3, 3, "points"), radius
         return new
 
     def _make(self, out):
@@ -195,8 +194,8 @@ class Path(_Drawing):
 
     def arc_through(self, middle, end):
         """The arc through a point to another one."""
-        (a, b, c), (x, y, z) = middle, end
-        return self._go(_PATH_ARC_THROUGH, a, b, c, x, y, z)
+        middle, end = numbers(middle, 3, "middle"), numbers(end, 3, "end")
+        return self._go(_PATH_ARC_THROUGH, *middle, *end)
 
     def tangent_arc_to(self, x, y, z):
         """The arc that goes on in the direction of the step before it."""
@@ -231,7 +230,7 @@ def extrude(profile, along, *, draft=0.0) -> Body:
     if hasattr(along, "__len__"):
         if draft:
             raise ArgumentError("a draft needs a height, not a vector")
-        return made(library.hw_extrude, _need(profile, Profile), byref(struct(along)))
+        return made(library.hw_extrude, _need(profile, Profile), byref(struct(along, "along")))
     if draft:
         return made(library.hw_extrude_drafted, _need(profile, Profile), along, draft)
     return made(library.hw_extrude_between, _need(profile, Profile), 0.0, along)

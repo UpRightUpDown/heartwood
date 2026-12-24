@@ -299,6 +299,9 @@ pub struct Plan<'a> {
     pub closed: [bool; 2],
     /// The rows go all the way round in `y` as well.
     pub round: bool,
+    /// Whether the first and the last row are there to keep a pole apart from
+    /// the boundary.
+    pub poles: [bool; 2],
     /// The lowest `y` on a surface that closes in `y`.
     pub base: f64,
 }
@@ -606,9 +609,20 @@ impl Rows {
                 None => 0.0,
             })
             .collect();
-        let margin: Vec<f64> = (0..n)
+        let mut margin: Vec<f64> = (0..n)
             .map(|r| 0.4 * gaps[r].max(gaps[(r + n - 1) % n]))
             .collect();
+        // The row next to a pole lies beyond the boundary and has to go all the
+        // way round, however close the two are.
+        for (r, low) in [(0, true), (n - 1, false)] {
+            if plan.poles[!low as usize] && !self.rows[r].is_edge() {
+                let to = |c: &Corner| if low { c.q.y - ys[r] } else { ys[r] - c.q.y };
+                let room = loops.iter().flatten().map(to).fold(f64::INFINITY, f64::min);
+                if room > 0.0 {
+                    margin[r] = margin[r].min(0.5 * room);
+                }
+            }
+        }
         let most = margin.iter().fold(0.0, |a: f64, &b| a.max(b));
         let x0 = plan.look.bends.xs[0];
         let home = |x: f64| {

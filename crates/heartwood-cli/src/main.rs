@@ -8,14 +8,17 @@ mod arguments;
 mod report;
 
 use arguments::{Arguments, Opt};
-use heartwood::boolean::{intersect, subtract_all, union};
-use heartwood::mesh::{Mesh, MeshOptions};
+use heartwood::boolean::{intersect, subtract_all, union_all};
+use heartwood::mesh::MeshOptions;
 use heartwood::{Body, audit, topo};
 use heartwood_io::Format;
-use heartwood_step::{ReadOptions, Schema, WriteOptions};
-use report::{Report, count, quoted, short};
+use heartwood_step::{
+    Assembly, ErrorKind, MAX_FACES, Placed, ReadOptions, Schema, Unit, WriteOptions,
+};
+use report::{Amount, CHECK, Report, count, quoted, short, within};
+use std::collections::HashMap;
 use std::fmt::Write as _;
-use std::io::{Read, Write as _};
+use std::io::{self, Read, Write};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::Path;
 use std::process::ExitCode;
@@ -58,8 +61,11 @@ struct Command {
 const TOLERANCE: Opt = Opt {
     names: &["--tolerance"],
     value: "MM",
-    help: "accept gaps up to this size, 0.000001 by default",
+    help: "accept gaps up to this size, by default 0.000001 or what the file asks for",
 };
+
+const RESULT: Opt =
+    Opt { names: &["--output", "-o"], value: "FILE", help: "where to write the result" };
 
 const OUTPUT: &[Opt] = &[
     Opt {
@@ -79,13 +85,15 @@ const OUTPUT: &[Opt] = &[
     },
     Opt { names: &["--name"], value: "TEXT", help: "name of the product in a STEP file" },
     Opt { names: &["--schema"], value: "NAME", help: "ap214 (default) or ap242, for STEP files" },
+    Opt { names: &["--unit"], value: "NAME", help: "mm (default), cm, m or in, for STEP files" },
 ];
 
 const COMMANDS: &[Command] = &[
     Command {
         name: "info",
         form: "FILE...",
-        help: "Shows size, volume, area, centroid, inertia and validity of every solid.",
+        help: "Shows size, volume, area, centroid, inertia and validity of every solid. A solid\n\
+               that is placed more than once is shown in its first place.",
         options: &[&[
             Opt {
                 names: &["--json"],
@@ -93,6 +101,11 @@ const COMMANDS: &[Command] = &[
                 help: "print JSON, a list with an entry per file",
             },
             TOLERANCE,
+            Opt {
+                names: &["--density"],
+                value: "KG/M3",
+                help: "show the mass for this density, such as 7850 for steel",
+            },
         ]],
         run: info,
     },
@@ -110,8 +123,9 @@ const COMMANDS: &[Command] = &[
     Command {
         name: "convert",
         form: "INPUT OUTPUT",
-        help: "Writes the solids of a STEP file as another STEP file or as a mesh.",
-        options: &[OUTPUT],
+        help: "Writes a STEP file as another STEP file, with its names and its assembly, or as a\n\
+               mesh. INPUT -o OUTPUT means the same.",
+        options: &[&[RESULT], OUTPUT],
         run: convert,
     },
     Command {
@@ -121,10 +135,7 @@ const COMMANDS: &[Command] = &[
                \x20 union      joins all solids of all files\n\
                \x20 subtract   cuts the other files from every solid of the first one\n\
                \x20 intersect  keeps what all files have in common",
-        options: &[
-            &[Opt { names: &["--output", "-o"], value: "FILE", help: "where to write the result" }],
-            OUTPUT,
-        ],
+        options: &[&[RESULT], OUTPUT],
         run: boolean,
     },
 ];
@@ -222,52 +233,95 @@ fn print(text: &str) -> Outcome {
 
 // --------------------------------------------------------------------- files
 
+/// A STEP file with each solid once, however often it is placed.
 struct Input {
     file: String,
-    solids: Vec<(String, Body)>,
+    assembly: Assembly,
+    placed: Vec<Placed>,
     warnings: Vec<String>,
+    /// Whether the file is all there and nothing about it was a guess.
+    well: bool,
 }
 
 impl Input {
     /// Reads a file and prints what is wrong with it.
     fn read(file: &str) -> Result<Input, Failure> {
+        let about = |e: &dyn std::fmt::Display| Failure::new(format!("{file}: {e}"));
         let mut data = Vec::new();
-        let read = if file == "-" {
-            std::io::stdin().lock().read_to_end(&mut data).map(|_| ())
+        if file == "-" {
+            io::stdin().lock().read_to_end(&mut data).map_err(|e| about(&e))?;
         } else {
-            std::fs::read(file).map(|d| data = d)
-        };
-        read.map_err(|e| Failure::new(format!("{file}: {e}")))?;
+            data = heartwood_io::load(Path::new(file)).map_err(|e| about(&e))?;
+        }
         // The commands that need it check the solids themselves.
-        let read = heartwood_step::read_with(&data, &ReadOptions { check: false })
-            .map_err(|e| Failure::new(format!("{file}: {e}")))?;
-        let mut warnings: Vec<String> = read.warnings.iter().map(|w| w.to_string()).collect();
-        warnings.extend(read.bodies.iter().filter_map(heartwood_io::reach_warning));
+        let (assembly, found) = heartwood_step::read_assembly(&data, &ReadOptions { check: false })
+            .map_err(|e| about(&e))?;
+        let placed = assembly.placed();
+        let far = heartwood_io::far_solids(&assembly, &placed);
+        let well = far.is_empty() && found.iter().all(|w| w.kind == ErrorKind::Accuracy);
+        let mut warnings: Vec<String> = found.iter().map(|w| w.to_string()).collect();
+        warnings.extend(far);
         for w in &warnings {
             eprintln!("{file}: {w}");
         }
-        let solids = read.names.into_iter().zip(read.bodies).collect();
-        Ok(Input { file: file.to_owned(), solids, warnings })
+        Ok(Input { file: file.to_owned(), assembly, placed, warnings, well })
     }
 
     /// For commands that would do nothing with an empty file.
     fn read_some(file: &str) -> Result<Input, Failure> {
         let input = Input::read(file)?;
-        if input.solids.is_empty() {
-            return Err(Failure::new(format!("{file}: there is no solid that can be read")));
+        if input.placed.is_empty() {
+            return Err(Failure::new(format!("{file}: there is no solid to work with")));
         }
         Ok(input)
     }
 
-    /// Something to call a solid.
-    fn title(&self, i: usize) -> String {
-        match (&self.solids[i].0[..], self.solids.len()) {
+    /// Each solid in its first place, with the number of its places.
+    fn solids(&self) -> Vec<(Placed, usize)> {
+        let mut out: Vec<(Placed, usize)> = Vec::new();
+        let mut at = vec![None; self.assembly.solids.len()];
+        for p in &self.placed {
+            match at[p.solid] {
+                Some(i) => {
+                    let first: &mut (Placed, usize) = &mut out[i];
+                    first.1 += 1;
+                }
+                None => {
+                    at[p.solid] = Some(out.len());
+                    out.push((*p, 1));
+                }
+            }
+        }
+        out
+    }
+
+    /// Something to call the solid with number `i` of `n`.
+    fn title(&self, p: &Placed, i: usize, n: usize) -> String {
+        match (self.assembly.name(p), n) {
             ("", 1) => "solid".into(),
             ("", _) => format!("solid {}", i + 1),
             (name, 1) => format!("solid {name:?}"),
             (name, _) => format!("solid {} {name:?}", i + 1),
         }
     }
+
+    /// The tolerance that a solid is checked with, unless the user says another.
+    fn tolerance(&self, p: &Placed) -> f64 {
+        self.assembly.tolerance(p).max(CHECK)
+    }
+}
+
+/// Every solid in every place, one after the other.
+fn bodies(a: &Assembly) -> Result<impl Iterator<Item = Body> + Clone + '_, Failure> {
+    let placed = a.placed();
+    let faces: usize = placed.iter().map(|p| a.solids[p.solid].body.face_count()).sum();
+    if faces > MAX_FACES {
+        return Err(Failure::new(format!(
+            "the placed solids have {faces} faces together, and {MAX_FACES} are the most that \
+             can be here at once"
+        )));
+    }
+    Ok(placed.into_iter().map(|p| a.body(&p)))
 }
 
 /// Where and how to write a result, taken from the options before any work.
@@ -276,6 +330,8 @@ struct Output {
     format: Format,
     mesh: MeshOptions,
     step: WriteOptions,
+    /// The name that the user wants for the whole.
+    name: Option<String>,
 }
 
 impl Output {
@@ -293,65 +349,86 @@ impl Output {
             })?,
         };
         let is_mesh = format != Format::Step;
-        for (name, for_mesh) in
-            [("--chord", true), ("--angle", true), ("--name", false), ("--schema", false)]
-        {
+        let for_meshes = ["--chord", "--angle"].map(|name| (name, true));
+        let for_step = ["--name", "--schema", "--unit"].map(|name| (name, false));
+        for (name, for_mesh) in for_meshes.into_iter().chain(for_step) {
             if args.has(name) && for_mesh != is_mesh {
                 let kind = if for_mesh { "meshes" } else { "STEP files" };
                 return Err(Failure::usage(format!("{name} is for {kind} only")));
             }
         }
         let mut mesh = MeshOptions::default();
-        mesh.chord = args.number("--chord", mesh.chord)?;
-        mesh.angle = args.number("--angle", mesh.angle.to_degrees())?.to_radians();
-        let mut step = WriteOptions::default();
-        if let Some(name) = args.text("--name") {
-            step.name = name.to_owned();
-        }
-        step.schema = match args.text("--schema") {
+        mesh.chord = args.number("--chord")?.unwrap_or(mesh.chord);
+        mesh.angle = args.number("--angle")?.map_or(mesh.angle, f64::to_radians);
+        let schema = match args.text("--schema") {
             None | Some("ap214" | "AP214") => Schema::Ap214,
             Some("ap242" | "AP242") => Schema::Ap242,
             Some(s) => return Err(Failure::usage(format!("there is no schema {s:?}"))),
         };
-        Ok(Output { file: file.to_owned(), format, mesh, step })
+        let unit = match args.text("--unit") {
+            None | Some("mm") => Unit::Millimetre,
+            Some("cm") => Unit::Centimetre,
+            Some("m") => Unit::Metre,
+            Some("in") => Unit::Inch,
+            Some(u) => return Err(Failure::usage(format!("there is no unit {u:?}"))),
+        };
+        let step = WriteOptions { schema, unit, ..Default::default() };
+        let name = args.text("--name").map(str::to_owned);
+        Ok(Output { file: file.to_owned(), format, mesh, step, name })
     }
 
-    /// Writes the file in one go, so that a failure leaves an old one alone.
-    fn write(&self, bodies: &[Body]) -> Outcome {
-        let mut data = Vec::new();
-        let mut well = true;
-        let about = |e: String| Failure::new(format!("{}: {e}", self.file));
+    /// Writes the file. A failure leaves an old one alone.
+    fn write(&self, mut a: Assembly) -> Outcome {
+        let about = |e: &dyn std::fmt::Display| Failure::new(format!("{}: {e}", self.file));
+        let placed = a.placed();
+        let (mut notes, mut meshes) = (Vec::new(), Vec::new());
         let what = if self.format == Format::Step {
-            let refs: Vec<&Body> = bodies.iter().collect();
-            let notes = heartwood_step::write(&refs, &self.step, &mut data);
-            for note in notes.map_err(|e| about(e.to_string()))? {
-                eprintln!("{}: {note}", self.file);
-                well = false;
-            }
-            count(bodies.iter().map(Body::face_count).sum(), "face")
+            count(placed.iter().map(|p| a.solids[p.solid].body.face_count()).sum(), "face")
         } else {
-            let meshes = bodies.iter().map(|b| heartwood_io::mesh(b, &self.mesh));
-            let meshes: Vec<Mesh> =
-                meshes.collect::<Result<_, _>>().map_err(|e| about(e.to_string()))?;
-            for m in &meshes {
-                if !m.bad_faces.is_empty() {
-                    let n = count(m.bad_faces.len(), "face");
-                    eprintln!("{}: triangles may overlap in {n}", self.file);
-                    well = false;
-                }
+            meshes = heartwood_io::mesh_all(bodies(&a)?, &self.mesh).map_err(|e| about(&e))?;
+            for m in meshes.iter().filter(|m| !m.bad_faces.is_empty()) {
+                let n = count(m.bad_faces.len(), "face");
+                notes.push(format!("triangles may overlap in {n}"));
             }
-            heartwood_io::write_meshes(self.format, &meshes, &mut data)
-                .map_err(|e| about(e.to_string()))?;
             count(meshes.iter().map(|m| m.triangles.len()).sum(), "triangle")
         };
-        let written = if self.file == "-" {
-            std::io::stdout().lock().write_all(&data)
-        } else {
-            std::fs::write(&self.file, &data)
+        let mut step = self.step.clone();
+        match (&self.name, &a.roots[..]) {
+            (Some(name), &[root]) => {
+                let old = std::mem::replace(&mut a.parts[root].name, name.clone());
+                // A solid that is called like its part goes with it.
+                for &s in &a.parts[root].solids {
+                    if a.solids[s].name == old {
+                        a.solids[s].name = name.clone();
+                    }
+                }
+            }
+            (Some(name), _) => a.gather(name),
+            _ => {}
+        }
+        if let &[root] = &a.roots[..] {
+            step.name = a.parts[root].name.clone();
+        }
+        let mut contents = |mut out: &mut dyn Write| -> io::Result<()> {
+            if self.format == Format::Step {
+                notes = heartwood_step::write_assembly(&a, &step, out)?;
+                Ok(())
+            } else {
+                heartwood_io::write_meshes(self.format, &meshes, &mut out)
+            }
         };
-        written.map_err(|e| about(e.to_string()))?;
-        eprintln!("{}: {}, {what}", self.file, count(bodies.len(), "solid"));
-        Ok(well)
+        let done = if self.file == "-" {
+            let mut data = Vec::new();
+            contents(&mut data).and_then(|()| io::stdout().lock().write_all(&data))
+        } else {
+            heartwood_io::save(Path::new(&self.file), contents)
+        };
+        done.map_err(|e| about(&e))?;
+        for note in &notes {
+            eprintln!("{}: {note}", self.file);
+        }
+        eprintln!("{}: {}, {what}", self.file, count(placed.len(), "solid"));
+        Ok(notes.is_empty())
     }
 }
 
@@ -362,29 +439,50 @@ fn some_files(args: &Arguments) -> Result<&[String], Failure> {
 // ------------------------------------------------------------------ commands
 
 fn info(args: &Arguments) -> Outcome {
-    let tolerance = args.number("--tolerance", 1e-6)?;
+    let (tolerance, density) = (args.number("--tolerance")?, args.number("--density")?);
     let mut well = true;
     let mut entries = Vec::new();
     for file in some_files(args)? {
         let input = Input::read(file)?;
-        well &= input.warnings.is_empty();
-        let report = |(name, body): &(String, Body)| Report::new(name, body, tolerance);
-        let reports: Vec<Report> = input.solids.iter().map(report).collect();
+        well &= input.well;
+        let solids = input.solids();
+        let report = |(p, places): &(Placed, usize)| {
+            let (a, tolerance) = (&input.assembly, tolerance.unwrap_or(input.tolerance(p)));
+            Report::new(a.name(p), &a.body(p), *places, tolerance, density)
+        };
+        let reports: Vec<Report> = solids.iter().map(report).collect();
+        let mut total = Amount::default();
+        let first: HashMap<usize, usize> =
+            solids.iter().enumerate().map(|(i, s)| (s.0.solid, i)).collect();
+        for p in &input.placed {
+            let i = first[&p.solid];
+            total.add(reports[i].amount, p.motion.scale / solids[i].0.motion.scale);
+        }
         if args.has("--json") {
             let solids: Vec<_> = reports.iter().map(Report::json).collect();
             let warnings: Vec<_> = input.warnings.iter().map(|w| quoted(w)).collect();
             entries.push(format!(
-                "{{\"file\":{},\"solids\":[{}],\"warnings\":[{}]}}",
+                "{{\"file\":{},\"solids\":[{}],\"total\":{{{}}},\"warnings\":[{}]}}",
                 quoted(file),
                 solids.join(","),
+                total.json(density),
                 warnings.join(",")
             ));
             continue;
         }
-        let mut text = format!("{file}: {}\n", count(reports.len(), "solid"));
+        let (all, n) = (input.placed.len(), reports.len());
+        let mut text = format!("{file}: {}", count(all, "solid"));
+        if n < all {
+            write!(text, ", {n} different").unwrap();
+        }
+        text.push('\n');
         for (i, r) in reports.iter().enumerate() {
-            writeln!(text, "  {}", input.title(i)).unwrap();
+            writeln!(text, "  {}", input.title(&solids[i].0, i, n)).unwrap();
             r.text(&mut text);
+        }
+        if all > 1 {
+            writeln!(text, "  all {all} solids").unwrap();
+            total.text(density, &mut text);
         }
         print(&text)?;
     }
@@ -395,12 +493,15 @@ fn info(args: &Arguments) -> Outcome {
 }
 
 fn check(args: &Arguments) -> Outcome {
-    let tolerance = args.number("--tolerance", 1e-6)?;
+    let tolerance = args.number("--tolerance")?;
     let mut well = true;
     for file in some_files(args)? {
         let input = Input::read_some(file)?;
-        well &= input.warnings.is_empty();
-        for (i, (_, body)) in input.solids.iter().enumerate() {
+        well &= input.well;
+        let solids = input.solids();
+        for (i, (p, _)) in solids.iter().enumerate() {
+            let body = &input.assembly.body(p);
+            let tolerance = tolerance.unwrap_or(input.tolerance(p));
             let mut fault = topo::check(body, tolerance).err().map(|e| e.to_string());
             // Broken topology would only confuse the audit, and it takes forever where
             // rounding is worse than its tolerance.
@@ -409,22 +510,26 @@ fn check(args: &Arguments) -> Outcome {
                 fault = audit::audit_body(body).err().map(|e| format!("audit: {e}"));
             }
             well &= fault.is_none();
-            let fine = if audited { "valid" } else { "valid, not audited" };
-            let verdict = fault.unwrap_or_else(|| fine.into());
-            print(&format!("{}: {}: {verdict}\n", input.file, input.title(i)))?;
+            let verdict = fault.unwrap_or_else(|| {
+                let audit = if audited { "" } else { ", not audited" };
+                format!("valid{}{audit}", within(tolerance))
+            });
+            let title = input.title(p, i, solids.len());
+            print(&format!("{}: {title}: {verdict}\n", input.file))?;
         }
     }
     Ok(well)
 }
 
 fn convert(args: &Arguments) -> Outcome {
-    let [from, to] = &args.files[..] else {
-        return Err(Failure::usage("convert needs an input and an output file"));
+    let (from, to) = match (&args.files[..], args.text("--output")) {
+        ([from, to], None) => (from, &to[..]),
+        ([from], Some(to)) => (from, to),
+        _ => return Err(Failure::usage("convert needs an input and an output file")),
     };
     let output = Output::new(to, args)?;
     let input = Input::read_some(from)?;
-    let bodies: Vec<Body> = input.solids.into_iter().map(|s| s.1).collect();
-    Ok(output.write(&bodies)? & input.warnings.is_empty())
+    Ok(output.write(input.assembly)? & input.well)
 }
 
 fn boolean(args: &Arguments) -> Outcome {
@@ -441,48 +546,54 @@ fn boolean(args: &Arguments) -> Outcome {
         args.text("--output").ok_or_else(|| Failure::usage("say where to write with -o FILE"))?;
     let output = Output::new(output, args)?;
 
-    let mut well = true;
-    let mut read = |file: &String| -> Result<Vec<Body>, Failure> {
+    let (mut well, mut tolerance) = (true, CHECK);
+    let mut read = |file: &String| -> Result<(Input, Vec<Body>), Failure> {
         let input = Input::read_some(file)?;
-        well &= input.warnings.is_empty();
-        Ok(input.solids.into_iter().map(|s| s.1).collect())
+        well &= input.well;
+        tolerance = input.placed.iter().map(|p| input.tolerance(p)).fold(tolerance, f64::max);
+        let bodies = bodies(&input.assembly)?.collect();
+        Ok((input, bodies))
     };
-    let first = read(first)?;
-    let others: Vec<Vec<Body>> = others.iter().map(read).collect::<Result<_, _>>()?;
+    let (input, first) = read(first)?;
+    let others = others.iter().map(|f| Ok(read(f)?.1)).collect::<Result<Vec<_>, _>>()?;
     let refused = |e: heartwood::boolean::BooleanError| {
         Failure::new(format!("{operation}: the kernel refused: {e}"))
     };
-    let join = |bodies: Vec<Body>| -> Result<Body, Failure> {
-        let mut bodies = bodies.into_iter();
-        let first = bodies.next().unwrap_or_default();
-        bodies.try_fold(first, |a, b| union(&a, &b)).map_err(refused)
-    };
     let result = match &operation[..] {
-        "union" => vec![join(first.into_iter().chain(others.into_iter().flatten()).collect())?],
+        "union" => vec![union_all(&[first, others.concat()].concat()).map_err(refused)?],
         "subtract" => {
-            let tools: Vec<Body> = others.into_iter().flatten().collect();
+            let tools = others.concat();
             let cut = first.iter().map(|b| subtract_all(b, &tools));
             cut.collect::<Result<_, _>>().map_err(refused)?
         }
         _ => {
-            let mut out = join(first)?;
+            let mut out = union_all(&first).map_err(refused)?;
             for other in others {
-                out = intersect(&out, &join(other)?).map_err(refused)?;
+                let other = union_all(&other).map_err(refused)?;
+                out = intersect(&out, &other).map_err(refused)?;
             }
             vec![out]
         }
     };
-    let result: Vec<Body> = result.into_iter().filter(|b| !b.is_empty()).collect();
+    // What is left of a solid keeps its name.
+    let name = |p| Some(input.assembly.name(p)).filter(|n| !n.is_empty()).unwrap_or("Part");
+    let names = input.placed.iter().map(name);
+    let result: Vec<(&str, Body)> = names.zip(result).filter(|r| !r.1.is_empty()).collect();
     if result.is_empty() {
         eprintln!("{operation}: nothing is left");
     }
-    for b in &result {
-        if let Err(e) = topo::check(b, 1e-6) {
+    for (_, b) in &result {
+        if let Err(e) = topo::check(b, tolerance) {
             eprintln!("{operation}: the result has a fault: {e}");
             well = false;
         }
     }
-    let volume: f64 = result.iter().map(heartwood::mass::volume).sum();
+    let volume: f64 = result.iter().map(|r| heartwood::mass::volume(&r.1)).sum();
     eprintln!("{operation}: volume {} mm3", short(volume));
-    Ok(output.write(&result)? & well)
+    let whole = match &input.assembly.roots[..] {
+        &[root] => &input.assembly.parts[root].name,
+        _ => &output.step.name,
+    };
+    let result = Assembly::of(whole, result.iter().map(|(name, b)| (*name, b)));
+    Ok(output.write(result)? & well)
 }

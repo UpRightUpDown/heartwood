@@ -3,7 +3,9 @@
 
 use heartwood::audit::Rng;
 use heartwood::boolean::{subtract, union as unite};
+use heartwood::mass::mass;
 use heartwood::math::{Frame, Transform, Vec3, vec::vec3};
+use heartwood::mesh::{MeshOptions, mesh_serial};
 use heartwood::primitives::*;
 use heartwood::topo::Body;
 
@@ -40,4 +42,20 @@ pub fn any_move(rng: &mut Rng) -> Transform {
     let mut r = || rng.unit() - 0.5;
     Transform::rotate(Vec3::ZERO, vec3(r(), r(), r()).unit(), 3.0 * r())
         .after(&Transform::translate(vec3(2.0 * r(), 2.0 * r(), 2.0 * r())))
+}
+
+/// What is wrong with the mesh of a body, if anything. Every triangle is within
+/// the chord height of the true surface, which says how far off the volume may
+/// be.
+pub fn mesh_fault(b: &Body, volume: f64, chord: f64) -> Option<String> {
+    let m = mesh_serial(b, &MeshOptions { chord, angle: 0.5 }).unwrap();
+    if !m.is_closed() {
+        return Some("not closed".into());
+    }
+    if !m.bad_faces.is_empty() {
+        return Some(format!("bad faces {:?}", m.bad_faces));
+    }
+    let off = (m.volume() - volume).abs();
+    let most = chord * m.area().max(mass(b).area) + 1e-9 * volume;
+    (off > most).then(|| format!("volume {} instead of {volume}", m.volume()))
 }

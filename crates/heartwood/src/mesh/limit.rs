@@ -1,10 +1,11 @@
 //! What a mesh may ask for. Tolerances that are too small by a few zeros would
 //! otherwise take for ever or use up all memory.
 
-use super::{MeshOptions, bend};
+use super::MeshOptions;
 use crate::geom::curve::arc_step;
-use crate::geom::{Curve, Surface};
-use crate::topo::{Body, EdgeGeom, Face};
+use crate::geom::{Curve, Free, Surface};
+use crate::math::{Aabb, vec::vec2};
+use crate::topo::{Body, EdgeGeom, Face, FaceId};
 use std::fmt;
 
 /// The largest number of points that a mesh may have.
@@ -46,8 +47,8 @@ impl fmt::Display for MeshError {
 }
 impl std::error::Error for MeshError {}
 
-/// Whether a body can be meshed with these options.
-pub(super) fn check(body: &Body, opt: &MeshOptions) -> Result<(), MeshError> {
+/// Whether [`mesh`](super::mesh) would accept these options.
+pub fn check(body: &Body, opt: &MeshOptions) -> Result<(), MeshError> {
     let edges = body.edges().map(|(_, e)| edge_radius(&e.geom));
     let faces = body.faces().map(|(_, f)| match &f.surface {
         Surface::Cylinder { r, .. } | Surface::Sphere { r, .. } => *r,
@@ -102,13 +103,12 @@ pub fn points(body: &Body, opt: &MeshOptions) -> f64 {
     }
     // Half of the chord is left for the second direction.
     let step = |r: f64| arc_step(r, 0.5 * opt.chord, opt.angle);
-    let inner = |f: &Face| {
+    let inner = |(id, f): (FaceId, &Face)| {
         let full = match &f.surface {
             Surface::Sphere { r, .. } => 13.0 / (step(*r) * step(*r)),
             Surface::Torus { major, minor, .. } => 40.0 / (step(major + minor) * step(*minor)),
-            // The boundary says little here, since a patch with straight edges can be
-            // as bumpy as any.
-            Surface::Nurbs(s) => return bend::bulk(s) / opt.chord,
+            // The rim says little about a patch, which can be as bumpy as any.
+            Surface::Nurbs(s) => return free_points(s, &body.face_bbox(id), opt),
             _ => return 0.0,
         };
         if f.loops.is_empty() {
@@ -117,7 +117,40 @@ pub fn points(body: &Body, opt: &MeshOptions) -> f64 {
         let rim: f64 = f.fins().map(|x| edges[x.edge.0 as usize]).sum();
         full.min(rim * rim / 8.0)
     };
-    edges.iter().sum::<f64>() + body.faces().map(|(_, f)| inner(f)).sum::<f64>()
+    edges.iter().sum::<f64>() + body.faces().map(inner).sum::<f64>()
+}
+
+/// About how many points the inside of a free-form face needs. Triangles have
+/// to be smaller the more a surface bends in both directions, so this adds up
+/// the Gaussian curvature of its pieces, but only near the face.
+fn free_points(s: &Free, face: &Aabb, opt: &MeshOptions) -> f64 {
+    const MOST: usize = 1024;
+    let near = face.grow(0.01 * face.diagonal());
+    let (us, vs) = s.surface().breaks();
+    let (nu, nv) = (us.len() - 1, vs.len() - 1);
+    // A few pieces speak for the others when there are very many.
+    let every = (nu * nv).div_ceil(MOST);
+    let mut sum = 0.0;
+    for i in (0..nu * nv).step_by(every) {
+        let (u, v) = (&us[i % nu..], &vs[i / nu..]);
+        let (du, dv) = (u[1] - u[0], v[1] - v[0]);
+        for (a, b) in [(0.21, 0.21), (0.79, 0.21), (0.21, 0.79), (0.79, 0.79)] {
+            let d = s.d2(vec2(u[0] + du * a, v[0] + dv * b));
+            if !near.contains(d.p) {
+                continue;
+            }
+            let across = d.du.cross(d.dv);
+            let n = across.unit();
+            let bend = (d.duu.dot(n) * d.dvv.dot(n) - d.duv.dot(n) * d.duv.dot(n)).abs();
+            // Measured: these are 1 to 2 times the real number.
+            let by_chord = bend.sqrt() / (3.0 * opt.chord);
+            let by_angle = 1.5 * bend / across.norm() / (opt.angle * opt.angle);
+            let most = by_chord.max(by_angle);
+            // There is no normal at a pole.
+            sum += if most.is_finite() { 0.25 * most * du * dv } else { 0.0 };
+        }
+    }
+    sum * every as f64
 }
 
 /// About how many points an edge needs to stay within the tolerances.

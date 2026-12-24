@@ -164,8 +164,15 @@ value! {
         name: Argument::make(h),
         time: Argument::make(h),
         tolerance: h.number(),
-        schema: h.below(4) as i32 - 1,
+        schema: if h.wrong() { h.below(9) as i32 - 3 } else { h.below(2) as i32 },
+        unit: if h.wrong() { h.below(9) as i32 - 3 } else { h.below(4) as i32 },
+        names: match h.below(2) {
+            // SAFETY: null.
+            0 => unsafe { List::new(std::ptr::null()) },
+            _ => Argument::make(h),
+        },
     };
+    Text: |h| Argument::make(h);
 }
 impl<T: Object> Value for Handle<T> {
     fn value(h: &mut Hostility) -> Self {
@@ -260,7 +267,7 @@ impl<T: Object> Argument for Handle<T> {
             let i = h.below(n.max(1));
             if n == 0 { 0 } else { h.live[T::NAME][i] }
         };
-        if h.show && T::NAME == "body" {
+        if h.show && T::NAME == HwBody::NAME {
             let body = Handle::<HwBody>::from_number(number).get("it");
             eprintln!("{:#?}", body.map(|b| (b.bbox(), b)));
         }
@@ -309,7 +316,7 @@ macro_rules! functions {
     };
     (@one ($($a:tt)+) $f:ident) => {
         (stringify!($f), Box::new(|h: &mut Hostility| {
-            ($f as extern "C" fn($($a),+) -> HwStatus).call(h)
+            Call::call(&($f as extern "C" fn($($a),+) -> HwStatus), h)
         }))
     };
 }
@@ -323,13 +330,14 @@ fn functions() -> Vec<Entry> {
         (_ _ _):
             hw_sphere hw_union hw_subtract hw_intersect hw_mirror hw_place hw_transform
             hw_profile_place hw_extrude hw_pipe hw_vertex hw_face hw_face_area hw_edge
-            hw_mesh hw_bytes_view hw_step_read hw_import_counts hw_import_warning;
+            hw_mesh hw_bytes_view hw_step_read hw_import_counts hw_import_warning
+            hw_import_tolerance hw_union_all hw_edge_length;
         (_ _ _ _):
             hw_cylinder hw_torus hw_boolean hw_subtract_all hw_rotate hw_scale hw_profile
             hw_path hw_path_rounded hw_extrude_between hw_extrude_drafted hw_revolve
             hw_closest hw_first_hits hw_faces hw_edges hw_vertices hw_shells hw_face_point
             hw_face_normal hw_mesh_face hw_mesh_range hw_mesh_bytes hw_mesh_save
-            hw_import_body;
+            hw_import_body hw_import_bytes hw_import_save hw_find_face hw_find_edge;
         (_ _ _ _ _):
             hw_block hw_cone hw_prism hw_translate hw_locate hw_face_edges hw_edge_point
             hw_tag_faces hw_step_bytes hw_step_save;
@@ -375,7 +383,7 @@ fn stock(h: &mut Hostility) {
         let list = unsafe { List::new(points.as_ptr()) };
         add::<HwPath>(h, |o| hw_path_rounded(list, 3, radius, o));
     }
-    let body = Handle::<HwBody>::from_number(h.live["body"][0]);
+    let body = Handle::<HwBody>::from_number(h.live[HwBody::NAME][0]);
     // SAFETY: a null pointer.
     add::<HwMesh>(h, |o| hw_mesh(body, unsafe { In::new(std::ptr::null()) }, o));
     // SAFETY: one body and null pointers.
@@ -385,7 +393,7 @@ fn stock(h: &mut Hostility) {
     };
     add::<HwBytes>(h, |o| hw_step_bytes(list, 1, options, o, notes));
     let (mut data, mut size) = (std::ptr::null(), 0);
-    let bytes = Handle::<HwBytes>::from_number(h.live["byte buffer"][0]);
+    let bytes = Handle::<HwBytes>::from_number(h.live[HwBytes::NAME][0]);
     // SAFETY: places on the stack, and then the bytes of a live buffer.
     unsafe {
         assert_eq!(hw_bytes_view(bytes, Out::new(&mut data), Out::new(&mut size)), HW_OK);
@@ -479,7 +487,7 @@ fn run(seed: u64, calls: usize) -> BTreeMap<String, (u64, usize)> {
             if status != HW_OK {
                 assert!(n == 0 || h.bad_slot, "{name} failed but left {n:#x}");
             } else if n != 0 {
-                let keep = kind != "body" || face_count(n) < 60;
+                let keep = kind != HwBody::NAME || face_count(n) < 60;
                 if keep {
                     h.live.entry(kind).or_default().push(n)
                 } else {
@@ -529,7 +537,12 @@ fn every_function_is_called() {
     let header = include_str!("../include/heartwood.h");
     let known: Vec<&str> = functions().iter().map(|f| f.0).collect();
     for s in header.split("HW_API HwStatus ").skip(1) {
-        let name = s.split_once('(').unwrap().0;
-        assert!(name == "hw_free" || known.contains(&name), "{name} is missing in this file");
+        let (name, arguments) = s.split_once('(').unwrap();
+        let count = arguments.split_once(')').unwrap().0.split(',').count();
+        let line = vec!["_"; count].join(" ");
+        assert!(
+            name == "hw_free" || known.contains(&name),
+            "add {name} to `functions` in this file, in the line of ({line})"
+        );
     }
 }

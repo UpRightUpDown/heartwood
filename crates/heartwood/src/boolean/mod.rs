@@ -22,6 +22,7 @@
 mod arrange;
 mod inside;
 mod label;
+pub(crate) mod plane;
 mod sew;
 mod split;
 
@@ -102,19 +103,27 @@ impl std::error::Error for BooleanError {}
 ///
 /// A result can have several separate lumps, or none.
 pub fn boolean(a: &Body, b: &Body, op: Op) -> Result<Body, BooleanError> {
-    let near = |x: &Body| x.is_empty() || x.bbox().max_abs() <= crate::REACH;
-    if !near(a) || !near(b) {
+    usable(a)?;
+    usable(b)?;
+    retry(|tol| attempt(a, b, op, tol))
+}
+
+/// Refuses bodies that no boolean can use.
+fn usable(b: &Body) -> Result<(), BooleanError> {
+    if !b.is_empty() && !(b.bbox().max_abs() <= crate::REACH) {
         return Err(BooleanError::TooFar);
     }
-    if !a.is_closed() || !b.is_closed() {
-        return Err(BooleanError::NotSolid);
-    }
+    if b.is_closed() { Ok(()) } else { Err(BooleanError::NotSolid) }
+}
+
+/// Makes a few attempts at different tolerances.
+fn retry<T>(attempt: impl Fn(f64) -> Result<T, BooleanError>) -> Result<T, BooleanError> {
     let mut first = None;
     // The laws rarely fail. When they do, two features usually differ by about
     // one tolerance, and another tolerance puts them clearly on one side.
     for tol in [1.0, 10.0, 0.1, 100.0] {
-        match attempt(a, b, op, crate::TOL * tol) {
-            Ok(body) => return Ok(body),
+        match attempt(crate::TOL * tol) {
+            Ok(x) => return Ok(x),
             Err(e) => {
                 first.get_or_insert(e);
             }
@@ -147,7 +156,8 @@ pub fn attempt(a: &Body, b: &Body, op: Op, tol: f64) -> Result<Body, BooleanErro
     let (a, b) = if swap { (b, a) } else { (a, b) };
     let arr = arrange::arrange(a, b, tol)?;
     let mut frags = split::split(&arr)?;
-    let keep = label::label(&arr, &mut frags, op)?;
+    let states = label::states(&arr, &mut frags)?;
+    let keep = label::keeps(&frags, &states, op);
     sew::sew(arr, frags, keep, op)
 }
 
@@ -198,9 +208,7 @@ pub fn union_all(bodies: &[Body]) -> Result<Body, BooleanError> {
     // Empty bodies have no place.
     let some = bodies.iter().filter(|b| !b.is_empty());
     let mut list: Vec<(Aabb, &Body)> = some.map(|b| (b.bbox(), b)).collect();
-    if !list.iter().all(|b| b.0.max_abs() <= crate::REACH) {
-        return Err(BooleanError::TooFar);
-    }
+    list.iter().try_for_each(|b| usable(b.1))?;
     go(&mut list)
 }
 

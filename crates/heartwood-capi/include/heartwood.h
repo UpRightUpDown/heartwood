@@ -64,7 +64,7 @@ extern "C" {
 #endif
 
 /* Grows whenever a function or structure changes in a way that breaks callers. */
-#define HW_ABI_VERSION 1
+#define HW_ABI_VERSION 2
 
 #define HW_TOLERANCE 1e-7
 #define HW_REACH 1e7
@@ -111,7 +111,8 @@ typedef int32_t HwStatus;
 HW_API uint32_t hw_abi_version(void);
 /* Version of the library, such as "0.1.0". */
 HW_API const char *hw_version(void);
-/* A sentence about the last call on this thread that failed. Never NULL. */
+/* A sentence about the last call on this thread that failed. Never NULL. Take it
+ * before the next call, because freeing something can fail too. */
 HW_API const char *hw_last_error(void);
 /* Releases an object of any kind. NULL is fine. */
 HW_API HwStatus hw_free(const void *object);
@@ -181,6 +182,8 @@ HW_API HwStatus hw_intersect(const HwBody *a, const HwBody *b, HwBody **out);
  * together, which is much faster than one by one. */
 HW_API HwStatus hw_subtract_all(const HwBody *body, const HwBody *const *tools, size_t count,
                                 HwBody **out);
+/* Unites many bodies, neighbours first, which is much faster than one by one. */
+HW_API HwStatus hw_union_all(const HwBody *const *bodies, size_t count, HwBody **out);
 
 /* --------------------------------------------------------------- transforms */
 
@@ -194,7 +197,8 @@ HW_API HwStatus hw_mirror(const HwBody *body, const HwAxis *plane, HwBody **out)
 /* Moves the body so that the world frame lands on `frame`. */
 HW_API HwStatus hw_place(const HwBody *body, const HwFrame *frame, HwBody **out);
 /* Any mix of the above. The matrix must scale all directions alike and must not
- * shear. */
+ * shear. Seven digits are enough: its axes may be off by a millionth, and are made
+ * square and of one length again. */
 HW_API HwStatus hw_transform(const HwBody *body, const HwTransform *transform, HwBody **out);
 
 /* ------------------------------------------------------------------- sweeps */
@@ -361,7 +365,6 @@ typedef struct HwVertex {
     double tolerance;
 } HwVertex;
 HW_API HwStatus hw_vertices(const HwBody *body, HwVertex *out, size_t capacity, size_t *count);
-/* One vertex. This searches for it, so use hw_vertices to get many. */
 HW_API HwStatus hw_vertex(const HwBody *body, uint32_t id, HwVertex *out);
 /* The number of the connected shell, from 0, that each face belongs to, in the
  * order of hw_faces. */
@@ -407,6 +410,17 @@ HW_API HwStatus hw_face_point(const HwBody *body, uint32_t face, HwVec3 *point, 
 /* The outward unit normal of the face's surface at the place closest to a point. */
 HW_API HwStatus hw_face_normal(const HwBody *body, uint32_t face, const HwVec3 *point,
                                HwVec3 *normal);
+
+/* The face that somebody means who points at it.
+ *
+ * With a `point` it is the face closest to it. With a direction `facing` as well,
+ * only faces count whose outward normal at their closest place is less than 45
+ * degrees away from it. With a direction alone it is the face that reaches
+ * farthest that way. When two are equally close, such as at a common edge, the one
+ * that points more along `facing` counts, and then the one with the lower number.
+ * HW_ERROR_NOT_FOUND when no face points that way. */
+HW_API HwStatus hw_find_face(const HwBody *body, const HwVec3 *point, const HwVec3 *facing,
+                             uint32_t *face);
 
 typedef struct HwFin {
     uint32_t edge;
@@ -459,6 +473,13 @@ HW_API HwStatus hw_edge(const HwBody *body, uint32_t edge, HwEdge *out);
  * tangent there. `tangent` may be NULL. */
 HW_API HwStatus hw_edge_point(const HwBody *body, uint32_t edge, double fraction, HwVec3 *point,
                               HwVec3 *tangent);
+
+HW_API HwStatus hw_edge_length(const HwBody *body, uint32_t edge, double *out);
+/* The edge closest to a point. With a direction `along`, only edges count that run
+ * less than 45 degrees away from it at their closest place, either way around.
+ * `along` may be NULL. The rest is as in hw_find_face. */
+HW_API HwStatus hw_find_edge(const HwBody *body, const HwVec3 *point, const HwVec3 *along,
+                             uint32_t *edge);
 
 /* Writes a number of your own on faces. Faces that are cut from them later inherit
  * it, so it tells where a face came from. NULL stands for all faces. Numbers of
@@ -535,7 +556,9 @@ HW_API HwStatus hw_mesh_measure(const HwMesh *mesh, HwMeshMeasure *out);
 
 /* -------------------------------------------------------------------- files */
 
-/* Paths and other strings are UTF-8. */
+/* Paths and other strings are UTF-8. A function that writes a file makes a new one
+ * in the same folder and then renames it, so an old file stays as it was when
+ * something goes wrong. */
 
 #define HW_FORMAT_STL 0
 #define HW_FORMAT_STL_TEXT 1
@@ -551,9 +574,15 @@ HW_API HwStatus hw_mesh_save(const HwMesh *const *meshes, size_t count, int32_t 
 
 #define HW_AP214 0
 #define HW_AP242 1
+/* The unit of length in the file. The numbers of bodies are millimetres. */
+#define HW_MILLIMETRES 0
+#define HW_CENTIMETRES 1
+#define HW_METRES 2
+#define HW_INCHES 3
 /* NULL options stand for all defaults. */
 typedef struct HwStepOptions {
-    /* Name of the product, or NULL for "Part". */
+    /* Name of the product, or of the assembly when there are `names`. NULL stands
+     * for "Part". */
     const char *name;
     /* Time for the file header, such as "2026-01-31T12:00:00", or NULL for now. In
      * WebAssembly, which has no clock, NULL gives 1970. */
@@ -563,6 +592,11 @@ typedef struct HwStepOptions {
     double tolerance;
     /* HW_AP214 or HW_AP242. */
     int32_t schema;
+    /* HW_MILLIMETRES, HW_CENTIMETRES, HW_METRES or HW_INCHES. */
+    int32_t unit;
+    /* NULL, or a name for every body. Each body then becomes a part of its own, and
+     * several of them an assembly. Without names all bodies are one part. */
+    const char *const *names;
 } HwStepOptions;
 /* The contents of a STEP file with some bodies. `notes` may be NULL. Otherwise it
  * becomes NULL when all is well, or a text with a line for each face that other
@@ -577,17 +611,30 @@ HW_API HwStatus hw_step_save(const HwBody *const *bodies, size_t count,
 HW_API HwStatus hw_bytes_view(const HwBytes *bytes, const uint8_t **data, size_t *size);
 
 /* Reads all solids of a STEP file. A solid that cannot be read becomes a warning,
- * and the others are still there. */
+ * and the others are still there. The import holds a solid once, however often the
+ * parts of the file place it. */
 HW_API HwStatus hw_step_read(const uint8_t *data, size_t size, HwImport **out);
 HW_API HwStatus hw_step_load(const char *path, HwImport **out);
+/* `bodies` counts every place of every solid. */
 HW_API HwStatus hw_import_counts(const HwImport *import, size_t *bodies, size_t *warnings);
-/* A body of an import, to be freed on its own, and its name, which belongs to the
- * import. `name` may be NULL. */
+/* A solid in one of its places, to be freed on its own, and its name, which belongs
+ * to the import. `out` and `name` may be NULL. The body is made by this call, so
+ * take the bodies one after the other when there is not enough memory for all. */
 HW_API HwStatus hw_import_body(const HwImport *import, size_t index, HwBody **out,
                                const char **name);
+/* How far an edge of this body is from its faces at most. It is close to 0 for most
+ * files. Use the larger one of 1e-6 and this number in hw_check. */
+HW_API HwStatus hw_import_tolerance(const HwImport *import, size_t index, double *out);
 /* A sentence about something that was left out or looks wrong. It belongs to the
  * import. */
 HW_API HwStatus hw_import_warning(const HwImport *import, size_t index, const char **text);
+/* A STEP file with everything that the import holds: the parts, their names and
+ * their places, and every solid once. `names` in the options must be NULL. The rest
+ * is as in hw_step_bytes and hw_step_save. */
+HW_API HwStatus hw_import_bytes(const HwImport *import, const HwStepOptions *options,
+                                HwBytes **out, HwBytes **notes);
+HW_API HwStatus hw_import_save(const HwImport *import, const HwStepOptions *options,
+                               const char *path, HwBytes **notes);
 
 /* ------------------------------------------------- steps of drawings and paths */
 
