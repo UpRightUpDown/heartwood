@@ -128,9 +128,7 @@ impl<'a> Judge<'a> {
         all.sort_by(|a, b| b.total_cmp(a));
         let at = |x: Vec2, h: f64| f.x * x.x + f.y * x.y + f.z * h;
         let sum = |p| self.bodies.iter().map(|b| winding(b, p)).sum::<f64>();
-        all.windows(2)
-            .flat_map(|w| [p, q].map(|x| sum(at(x, 0.5 * (w[0] + w[1])))))
-            .collect()
+        all.windows(2).flat_map(|w| [p, q].map(|x| sum(at(x, 0.5 * (w[0] + w[1]))))).collect()
     }
 
     /// The same for two rays next to each other: what one of them finds between two of its
@@ -190,23 +188,26 @@ impl<'a> Judge<'a> {
     /// Whether something lies in front of the height `h` beside a line. What belongs to the
     /// line itself comes closer to it as the ray does.
     fn covered(&self, p: Vec2, side: Vec2, h: f64, near: f64) -> Option<bool> {
-        let gap = |d: f64| {
-            let hits = self.hits(p + side * d);
-            // The highest way out of matter towards the viewer.
-            hits.first().map_or(0.0, |t| (t.3 - h).max(0.0))
+        // Heights of the places where the rays go into matter, above the line.
+        let above = |d: f64| -> Hits {
+            let mut h1 = self.hits(p + side * d);
+            h1.retain(|t| t.2 && t.3 - h > 1e-9 * self.size.max(1.0));
+            h1
         };
-        let (a, b) = (gap(near), gap(0.1 * near));
-        if b <= 1e-9 * self.size.max(1.0) {
-            return Some(false);
+        let (far, close) = (above(0.1 * near), above(0.01 * near));
+        let mut clear = true;
+        for c in &close {
+            // The same sheet ten times farther away.
+            let gap = c.3 - h;
+            let same = far.iter().filter(|b| (b.0, b.1) == (c.0, c.1)).map(|b| gap / (b.3 - h));
+            let k =
+                same.fold(0.0, |a: f64, k| if (k - 1.0).abs() < (a - 1.0).abs() { k } else { a });
+            if (0.7..1.4).contains(&k) {
+                return Some(true);
+            }
+            clear &= k > 0.0 && k < 0.5;
         }
-        let k = b / a;
-        if k > 0.7 {
-            Some(true)
-        } else if k < 0.5 {
-            Some(false)
-        } else {
-            None
-        }
+        clear.then_some(false)
     }
 
     /// Everything that is wrong, as text, up to a few entries. `asks` is the number of rays
@@ -264,11 +265,16 @@ impl<'a> Judge<'a> {
                 } else if want != k.line.visible {
                     let say = |v: bool| if v { "visible" } else { "hidden" };
                     bad.push(format!(
-                        "{:?} {:?} is {} at {x:.3} {q:?} height {h:.4}, drawn as {}",
+                        "{:?} {:?} is {} at {x:.3} {q:?} height {h:.4}, drawn as {} (body {} t {}..{} hits {:?} {:?})",
                         k.line.kind,
                         k.line.from,
                         say(want),
-                        say(k.line.visible)
+                        say(k.line.visible),
+                        k.line.body,
+                        k.line.t0,
+                        k.line.t1,
+                        self.hits(q + side * (0.01 * near)),
+                        self.hits(q - side * (0.01 * near))
                     ));
                 }
             }
@@ -323,7 +329,13 @@ impl<'a> Judge<'a> {
                     continue;
                 }
                 let d = self.closest(q, 3e-6, |l| l.visible || !visible);
-                if d > 3e-6 && !(self.sure_pair(p, q) && self.sure(p) && self.sure(q) && self.sure(a) && self.sure(b)) {
+                if d > 3e-6
+                    && !(self.sure_pair(p, q)
+                        && self.sure(p)
+                        && self.sure(q)
+                        && self.sure(a)
+                        && self.sure(b))
+                {
                     bad.push("KERNEL: rays and solid angles differ".into());
                 } else if d > 3e-6 {
                     let kind = if visible { "visible " } else { "" };
