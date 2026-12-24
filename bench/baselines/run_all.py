@@ -72,7 +72,8 @@ class Load:
         self.p = psutil.Process(process.pid); self.a, self.t = self.busy(), time.perf_counter()
     def busy(self):
         c = psutil.cpu_times()
-        try: own = sum(self.p.cpu_times()[:2])
+        # The Python of a virtual environment on Windows is a small program that starts the real one.
+        try: own = sum(sum(p.cpu_times()[:2]) for p in (self.p, *self.p.children(recursive=True)))
         except psutil.Error: own = 0
         return c.user + c.system - own
     def cores(self):
@@ -130,14 +131,17 @@ def main():
     ap.add_argument("--threads", help="only these numbers of threads, 0 for all of the machine")
     ap.add_argument("--rivals", default=os.environ.get("BENCH_RIVALS"), help="the folder that rivals.py filled")
     ap.add_argument("--quick", action="store_true")
+    ap.add_argument("--small", action="store_true", help="leave out the cases that are marked large")
     ap.add_argument("--limit", type=float, help="seconds for one case; 600, or 60 with --quick")
     ap.add_argument("--pairs", type=int, help="only so many of the random pairs")
     ap.add_argument("--no-build", action="store_true", help="take Heartwood as it was built last")
     a = ap.parse_args()
     a.limit = a.limit or (60 if a.quick else 600)
+    all_cases = json.load(open(os.path.join(HERE, "cases.json")))["cases"]
     split = lambda s: [x for x in (s or "").split(",") if x]
-    table, cases = kernels(a.rivals), json.load(open(os.path.join(HERE, "cases.json")))["cases"]
+    table, cases = kernels(a.rivals), all_cases
     os.makedirs(RESULTS, exist_ok=True)
+    if a.small: cases = [c for c in cases if not c.get("large")]
     threads = [int(t) for t in split(a.threads)]
     for name in split(a.kernels) or table:
         k = table[name]
@@ -148,7 +152,7 @@ def main():
         path = os.path.join(RESULTS, name + ".json")
         old = json.load(open(path, encoding="utf-8")) if os.path.exists(path) else {}
         # Rows of cases that are gone, or have another number now, say nothing.
-        known = {c["name"] for c in cases}
+        known = {c["name"] for c in all_cases}
         for part in ("time", "memory"): old[part] = [r for r in old.get(part, []) if r["case"] in known]
         out = dict(kernel=name, title=k["title"], machine=f"{platform.system()} {platform.release()}, {ALL} threads",
                    time=old["time"], memory=old["memory"], fuzz=old.get("fuzz"))

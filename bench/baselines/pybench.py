@@ -54,22 +54,36 @@ class Counters(ctypes.Structure):
     _fields_ = [("size", ctypes.c_uint32), ("faults", ctypes.c_uint32)] + [
         (n, ctypes.c_size_t) for n in ("peak_working", "working", "p0", "p1", "p2", "p3", "pagefile", "peak_pagefile", "private")]
 
+class Summary(ctypes.Structure):
+    _fields_ = [("size", ctypes.c_uint32), ("_", ctypes.c_uint32)] + [(n, ctypes.c_size_t) for n in ("allocated", "committed", "reserved", "most")]
+
 def _windows():
     k = ctypes.WinDLL("kernel32")
     k.GetCurrentProcess.restype = k.GetProcessHeap.restype = k.VirtualAlloc.restype = ctypes.c_void_p
     k.K32GetProcessMemoryInfo.argtypes = [ctypes.c_void_p, ctypes.POINTER(Counters), ctypes.c_uint32]
     k.HeapCompact.argtypes = [ctypes.c_void_p, ctypes.c_uint32]
+    k.HeapAlloc.restype, k.HeapAlloc.argtypes = ctypes.c_void_p, [ctypes.c_void_p, ctypes.c_uint32, ctypes.c_size_t]
+    k.HeapSummary.argtypes = [ctypes.c_void_p, ctypes.c_uint32, ctypes.POINTER(Summary)]
     k.VirtualAlloc.argtypes = [ctypes.c_void_p, ctypes.c_size_t, ctypes.c_uint32, ctypes.c_uint32]
     def read():
         c = Counters(size=ctypes.sizeof(Counters))
         k.K32GetProcessMemoryInfo(k.GetCurrentProcess(), ctypes.byref(c), c.size)
         return c
+    heap = k.GetProcessHeap()
     def held():
-        k.HeapCompact(k.GetProcessHeap(), 0)
-        return read().private
+        s = Summary(size=ctypes.sizeof(Summary))
+        k.HeapSummary(heap, 0, ctypes.byref(s))
+        return s.allocated
     def watch():
+        # What was freed before stays with the heap and would hide what comes next. So fill the gaps.
+        k.HeapCompact(heap, 0)
+        for size in (1 << 18, 1 << 16, 1 << 14, 1 << 12, 1 << 10, 512, 256, 128, 64):
+            for _ in range(200000):
+                before = read().private
+                k.HeapAlloc(heap, 0, size)
+                if read().private > before: break
         # Windows cannot forget a peak, so take memory up to the old one and keep it.
-        gap = read().peak_pagefile - held()
+        gap = read().peak_pagefile - read().private
         if gap > 0: k.VirtualAlloc(None, gap, 0x3000, 4)
         return read().peak_pagefile
     return held, watch, lambda: read().peak_pagefile
@@ -80,7 +94,13 @@ def _linux():
     def watch():
         open("/proc/self/clear_refs", "w").write("5")
         return status("VmHWM:")
-    return lambda: status("RssAnon:"), watch, lambda: status("VmHWM:")
+    try:
+        # glibc 2.33 and newer. The eighth number is what the program holds, the fifth what it holds in blocks of their own.
+        info = ctypes.CDLL(None).mallinfo2
+        info.restype = type("Info", (ctypes.Structure,), dict(_fields_=[(f"n{i}", ctypes.c_size_t) for i in range(10)]))
+        held = lambda: (lambda i: i.n7 + i.n4)(info())
+    except AttributeError: held = lambda: status("RssAnon:")
+    return held, watch, lambda: status("VmHWM:")
 
 held, watch, peak = _windows() if sys.platform == "win32" else _linux()
 

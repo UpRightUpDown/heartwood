@@ -28,7 +28,7 @@ A part of it runs with, for example, `python run_all.py --kernels heartwood,occt
 - **New solids for each run.** A kernel may remember things about a solid that it has seen. So each run starts from solids that were just made, and making them does not count.
 - **Processor time for one thread.** On one thread the table compares processor time, which other programs disturb far less than the time on the wall. Each program is kept on as many cores as it has threads.
 - **The best way of each kernel.** `kernels.json` lists several ways of running a kernel, and the table takes the fastest for each case. For OpenCASCADE these are the options that its manual gives for speed: no history, no check for solids that are inside out, tight boxes, gluing where solids only touch, and all of that in parallel. Manifold runs with each step finished and also in its lazy way, where a chain of steps is put together first and worked out once.
-- **Memory as the system sees it.** The table compares how much the process grows, at its peak and for each result that is kept. Gaps in the heap count for everybody.
+- **Memory as the system sees it.** The table compares how much the process grows at its peak, and how much of its heap each result keeps. No kernel has to help with that, so it is the same for all.
 - **Only right answers count.** A volume that is off by more than 1e-5 is a wrong answer, and so is a wrong count of points or hits. The table still shows it as `wrong`. Kernels without an exact volume are measured through a fine mesh and get more room.
 
 ## What to keep in mind
@@ -36,7 +36,7 @@ A part of it runs with, for example, `python run_all.py --kernels heartwood,occt
 - **Mesh kernels do another job.** Manifold, CGAL, geogram, libigl and the booleans of Cherchi et al. work on triangles. Here a circle has 128 sides, so a drilled plate has about 1.6e-4 more volume than the exact one. The table shows this error beside the time. Exact surfaces have no such error, and a mesh would need about 50,000 sides to a circle to come within 1e-9. On parts with flat faces only, such as C2, C9 and C26, both do the same job.
 - **The language between.** OpenCASCADE and Manifold are called from Python, which adds a few microseconds to each call. That matters for nothing but the 1000 moves of C24, where the frames are prepared before the clock starts.
 - **One chord, no angle.** The suite's adapters take a chord for a mesh and no angle, so those kernels may make fewer or more triangles in C15. The rows have the number of triangles.
-- **Small amounts of memory.** A process grows in steps. Below 0.25 MB the table prints the number and compares nothing.
+- **Small amounts of memory.** A process grows in steps. Peaks below 0.25 MB are printed and not compared.
 - **Points name edges.** The suite's adapters find the edge for a fillet by a point, and that is part of their time. With 12 edges it is a small part.
 
 ## Files

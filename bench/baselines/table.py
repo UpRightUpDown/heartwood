@@ -13,13 +13,13 @@ from run_all import kernels
 
 GOAL = 1.5
 WRONG = 1e-5            # a volume that is further off is a wrong answer, for an exact kernel
-SMALL = 0.25e6          # below this the memory of a process says nothing, as it grows in larger steps
+SMALL = 0.25e6          # below this the peak of a process says nothing, as it grows in larger steps
 
 MEASURES = {
     "cpu": ("Processor time on one thread, least of the runs", "time", lambda m: m.split()[0] == "1", lambda r: r["cpu_ms"][0], "ms"),
     "wall": ("Time on the wall with as many threads as the kernel likes, least of the runs", "time", lambda m: True, lambda r: r["wall_ms"][0], "ms"),
     "peak": ("Memory by which the process grows at its peak, on one thread", "memory", lambda m: True, lambda r: r["peak_bytes"] / 1e6, "MB"),
-    "kept": ("Memory that the result keeps, on one thread", "memory", lambda m: True, lambda r: r["kept_bytes"] / 1e6, "MB"),
+    "kept": ("Memory that the result keeps, on one thread", "memory", lambda m: True, lambda r: r["kept_bytes"] / 1e3, "kB"),
 }
 
 
@@ -52,7 +52,7 @@ def number(v):
 
 def times(f): return f"{f:,.0f}×" if f >= 10 else f"{f:.1f}×"
 
-def small(name, v): return name in ("peak", "kept") and v < SMALL / 1e6
+def small(name, v): return name == "peak" and v < SMALL / 1e6
 
 
 def main():
@@ -92,7 +92,7 @@ def main():
                 if o[0] is None: cells.append(o[1]); continue
                 text = number(o[0])
                 if v is not None and not (small(name, o[0]) and small(name, v)):
-                    f = o[0] / max(v, 1e-6 if unit == "ms" else 1e-3)
+                    f = max(o[0], 1e-6) / max(v, 1e-6)
                     text = f"{times(f)} ({text})" if f >= GOAL else f"**{times(f)}** ({text})"
                     if f < GOAL: behind.append((name, c, n, v, o[0], f, unit, o[2]["mode"]))
                 if "mesh" in table[n] and part == "time" and o[2].get("off"): text += f", off by {o[2]['off']:.0e}"

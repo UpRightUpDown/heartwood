@@ -21,7 +21,7 @@ Where the count depends on where the seam falls, the table says "varies".
 5. Freeing the inputs and the result does not count. Neither does what only the runner needs, such as finding an edge by a point.
 6. Record how many cores other programs kept busy during the repeats.
 
-Memory is measured in a new process for each case, which first runs one small boolean. Two numbers count. The peak is how much the process grows at the most while the operation runs for the first time. The rest is what each further result adds that is kept, over 1 to 100 results. Both are what the system says about the process, so a kernel needs no part in it and gaps in its heap count too.
+Memory is measured in a new process for each case, which first runs one small boolean. Two numbers count. The peak is how much the process grows at the most while the operation runs for the first time. The other number is what each further result adds that is kept, over 1 to 100 results. The first is what the system says about the process. The gaps in its heap are filled before, so that nothing hides in them. The second is what the heap says that the program holds. A kernel needs no part in either.
 
 ## Booleans
 
