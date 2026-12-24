@@ -55,7 +55,7 @@ impl NurbsCurve {
     /// `a1`, at most one turn.
     ///
     /// The parameter is the angle at the ends and in the middle of each piece,
-    /// and within 0.016 rad of it elsewhere. Pieces are at most a quarter turn.
+    /// and within 0.017 rad of it elsewhere. Pieces are at most a quarter turn.
     pub fn arc(frame: &Frame, radius: f64, a0: f64, a1: f64) -> Result<Self, NurbsError> {
         Self::ellipse_arc(frame, radius, radius, a0, a1)
     }

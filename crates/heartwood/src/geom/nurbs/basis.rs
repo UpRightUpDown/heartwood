@@ -229,3 +229,34 @@ pub(super) fn clip(net: &mut [Hom], at: usize, stride: usize, degree: usize, x0:
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_avx_path_gives_the_same_bits_as_the_plain_one() {
+        let net: Vec<Hom> = (0..64)
+            .map(|k| {
+                let k = k as f64;
+                [
+                    k * 0.37 - 9.0,
+                    1.0 / (k + 3.0),
+                    (k * 7.3) % 5.1,
+                    1.0 + (k * 0.77) % 0.9,
+                ]
+            })
+            .collect();
+        for k in 0..400 {
+            let (x, y) = (k as f64 / 399.0, (k as f64 * 0.618) % 1.0);
+            let plain = surface_body::<4, 3, 6>(3, 3, &net[..16], x, y);
+            assert_eq!(surface::<3, 6>(3, 3, &net[..16], x, y), plain);
+            let plain = surface_body::<CAP, 3, 6>(7, 7, &net, x, y);
+            assert_eq!(surface::<3, 6>(7, 7, &net, x, y), plain);
+            assert_eq!(
+                curve::<3>(5, &net[..6], x),
+                curve_body::<6, 3>(5, &net[..6], x)
+            );
+        }
+    }
+}

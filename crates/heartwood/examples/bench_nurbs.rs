@@ -167,6 +167,13 @@ fn main() {
         black_box(NurbsSurface::interpolate_grid(&grid, n, 3, 3).unwrap());
     });
 
+    for degree in [2, 5, 9] {
+        let s = NurbsSurface::interpolate_grid(&grid, n, degree, degree).unwrap();
+        time(&format!("  degree {degree} x {degree} d1"), M, || {
+            all(&at, |&(u, v)| s.d1(u, v))
+        });
+    }
+
     println!("cubic curve, 50 points");
     let row: Vec<Point> = (0..50)
         .map(|i| wave(i as f64 / 10.0, i as f64 / 20.0))
@@ -186,6 +193,16 @@ fn main() {
     });
     time("  project, global", near.len(), || {
         all(&near, |&(p, _)| c.project(p, None, c.domain()));
+    });
+
+    let dense: Vec<Point> = (0..2000)
+        .map(|i| wave(i as f64 / 400.0, i as f64 / 800.0))
+        .collect();
+    time("  interpolate 50 points", 1, || {
+        black_box(NurbsCurve::interpolate(&row, 3, Spacing::Chord, (None, None)).unwrap());
+    });
+    time("  fit 2000 points to 1e-5", 1, || {
+        black_box(NurbsCurve::fit(&dense, 3, 1e-5).unwrap());
     });
 
     println!("points at equal distance from everything");

@@ -104,7 +104,7 @@ fn a_rational_circle_is_round_at_every_parameter() {
             assert!((p.norm() - 1.0).abs() < 1e-14);
             assert!(p.dot(d).abs() < 1e-14 * (1.0 + 1.0 / (a1 - a0)));
             let (s, co) = sin_cos(t);
-            assert!(p.dist(Vec3::new(co, s, 0.0)) < 0.018);
+            assert!(p.dist(Vec3::new(co, s, 0.0)) < 0.017);
         }
         assert_eq!(c.is_closed(), a1 - a0 == TAU);
     }
@@ -363,6 +363,7 @@ fn bad_input_is_an_error() {
     assert!(c.split(0.0).is_err() && c.trimmed(-1.0, 0.5).is_err() && c.trimmed(0.5, 0.5).is_err());
     assert!(c.elevate_degree(20).is_err());
     // Odd queries still give an answer.
+    assert_eq!(c.project(Vec3::X, None, (f64::NAN, f64::NAN)), 0.0);
     assert!(
         c.project(Vec3::splat(f64::NAN), None, (0.0, 1.0))
             .is_finite()
@@ -826,4 +827,138 @@ fn fitting_reaches_its_tolerance() {
         NurbsCurve::approximate(step, (0.0, 1.0), 3, 1e-6),
         Err(NurbsError::Tolerance { .. })
     ));
+}
+
+#[test]
+fn nothing_panics_on_random_input() {
+    let mut rng = Rng(17);
+    let odd = [
+        0.0,
+        -1.0,
+        1e-300,
+        1e300,
+        f64::NAN,
+        f64::INFINITY,
+        0.5 + 1e-16,
+        1e-9,
+        1e6,
+        3.0,
+    ];
+    let mut made = 0;
+    for round in 0..4000 {
+        let bad = if round % 3 == 0 { 0.1 } else { 0.0 };
+        let mut any = |odds: f64| {
+            if rng.next() < odds {
+                odd[(rng.next() * odd.len() as f64) as usize]
+            } else {
+                rng.range(-1.0, 3.0)
+            }
+        };
+        let (degree, n) = (round % 6, (any(0.0) * 3.0).abs() as usize);
+        let mut knots: Vec<f64> = (0..n + degree + 1)
+            .map(|i| {
+                if i % 2 == 0 {
+                    any(0.0).floor()
+                } else {
+                    any(bad)
+                }
+            })
+            .collect();
+        if round % 20 != 0 {
+            knots.sort_by(f64::total_cmp);
+        }
+        let points: Vec<Point> = (0..n)
+            .map(|_| Vec3::new(any(bad), any(bad), any(bad)))
+            .collect();
+        let weights = (round % 2 == 0).then(|| (0..n).map(|_| any(bad).abs()).collect());
+        let ends = (Some(Vec3::new(any(bad), 0.0, 1.0)), None);
+        let _ = NurbsCurve::interpolate(&points, degree, Spacing::Centripetal, ends);
+        let _ = NurbsCurve::fit(&points, degree, 1e-2);
+        let _ = NurbsSurface::interpolate_grid(&points, degree, 2, 3);
+        let Ok(c) = NurbsCurve::new(degree, knots, points, weights) else {
+            continue;
+        };
+        made += 1;
+        let (a, b) = c.domain();
+        let q = Vec3::new(any(bad), any(bad), 0.0);
+        let (s, t) = (any(0.3), any(0.3));
+        let _ = (
+            c.d2(s),
+            c.bbox(s, t),
+            c.split(s),
+            c.trimmed(s, t),
+            c.insert_knot(s, 9),
+        );
+        let _ = (c.elevate_degree(3), c.with_domain(s, t));
+        let _ = (
+            c.project(q, None, (a, b)),
+            c.project(q, None, (s, t)),
+            c.project(q, Some(s), (t, b)),
+        );
+        let _ = NurbsSurface::revolve(&c, q, Vec3::new(s, 0.0, 1.0), 0.0, t);
+        let up = c.reversed().transformed(&Transform::translate(Vec3::Z));
+        let Ok(r) = NurbsSurface::ruled(&c, &up) else {
+            continue;
+        };
+        let _ = (
+            r.d2(s, t),
+            r.normal(s, t),
+            r.bbox((s, t), (t, s)),
+            r.iso_u(s),
+            r.iso_v(t),
+        );
+        let _ = (r.project(q, None), r.project_local(q, Vec2::new(s, t)));
+        let _ = (
+            r.trimmed((s, t), (0.1, 0.9)),
+            r.patches().map(|p| p.normal_cone()).last(),
+        );
+    }
+    assert!(made > 500, "only {made} valid curves");
+}
+
+#[test]
+fn projection_onto_a_nearly_round_surface_ends_and_is_right() {
+    // From the centre every point is almost, but not quite, equally far.
+    let round = |u: f64, v: f64| {
+        let ((s, c), (t, d)) = (sin_cos(u), sin_cos(v));
+        Vec3::new(c * d, s * d, t)
+    };
+    for tol in [1e-3, 1e-6] {
+        let (s, _) = NurbsSurface::approximate(round, (0.0, 6.0), (-1.2, 1.2), 3, tol).unwrap();
+        let uv = s.project(Vec3::ZERO, None);
+        let found = s.eval(uv.x, uv.y).norm();
+        for k in 0..10000 {
+            let (u, v) = (
+                6.0 * (k % 100) as f64 / 99.0,
+                -1.2 + 2.4 * (k / 100) as f64 / 99.0,
+            );
+            assert!(found <= s.eval(u, v).norm() * (1.0 + 1e-13));
+        }
+    }
+}
+
+#[test]
+fn editing_is_accurate_with_very_uneven_knots() {
+    let mut rng = Rng(18);
+    for degree in 1..=9 {
+        let inner = [1e-7, 1.1e-7, 1e-4, 2e-3, 0.5, 0.9];
+        let ends = |t: f64| vec![t; degree + 1];
+        let knots = [ends(0.0), inner.to_vec(), ends(1.0)].concat();
+        let n = degree + 7;
+        let points = (0..n).map(|_| rng.point(1.0)).collect();
+        let c = NurbsCurve::new(degree, knots, points, rng.weights(n)).unwrap();
+        let shapes = [
+            c.elevate_degree(2).unwrap(),
+            c.insert_knot(3e-6, degree).unwrap(),
+            c.trimmed(5e-8, 0.7).unwrap(),
+        ];
+        for shape in &shapes {
+            for t in [6e-8, 1e-7, 1.05e-7, 4e-6, 1e-3, 0.3, 0.6] {
+                assert!(
+                    shape.eval(t).dist(c.eval(t)) < 1e-13,
+                    "degree {degree} at {t}"
+                );
+            }
+        }
+    }
 }

@@ -175,7 +175,7 @@ impl Banded {
             let size = (k..=last)
                 .map(|j| self.a[self.index(k, j)].abs())
                 .fold(0.0, f64::max);
-            if !(pivot.abs() > 1e-13 * size) {
+            if pivot.abs() <= 1e-13 * size || !pivot.is_finite() {
                 return Err(NurbsError::Singular);
             }
             for i in k + 1..=last {
@@ -373,7 +373,8 @@ impl NurbsCurve {
                 if report.max_error <= tolerance {
                     return Ok((curve, report));
                 }
-                if round == 2 {
+                // Not worth it while the curve is still far too stiff.
+                if round == 2 || report.max_error > 30.0 * tolerance {
                     break;
                 }
                 let moved: Vec<f64> = (0..n)
@@ -400,8 +401,9 @@ impl NurbsCurve {
                 }
                 (params, curve) = (moved, next);
             }
-            // Split every span whose error is too large in the middle of its
-            // points.
+            // Split every span whose error is too large, into parts with the
+            // same number of points. The error falls with the power degree + 1
+            // of the length, which tells how many parts are needed.
             let ends: Vec<f64> = [domain.0]
                 .into_iter()
                 .chain(inner.iter().copied())
@@ -411,10 +413,17 @@ impl NurbsCurve {
             for w in ends.windows(2) {
                 let from = params.partition_point(|&t| t < w[0]);
                 let to = params.partition_point(|&t| t < w[1]).max(from);
-                let bad = (from..to).any(|i| curve.eval(params[i]).dist(points[i]) > tolerance);
-                if bad && to - from >= 3 {
-                    let m = (from + to) / 2;
-                    more.push(0.5 * (params[m - 1] + params[m]));
+                let error = (from..to)
+                    .map(|i| curve.eval(params[i]).dist(points[i]))
+                    .fold(0.0, f64::max);
+                let count = to - from;
+                if error > tolerance && count >= 3 {
+                    let parts = libm::pow(error / tolerance, 1.0 / (degree + 1) as f64).ceil();
+                    let parts = (parts as usize).clamp(2, (count / 2).max(2));
+                    for k in 1..parts {
+                        let m = from + count * k / parts;
+                        more.push(0.5 * (params[m - 1] + params[m]));
+                    }
                 }
             }
             if more.len() == inner.len() {
@@ -444,6 +453,7 @@ impl NurbsCurve {
         if !(t0.is_finite() && t1.is_finite() && t1 > t0) {
             return Err(NurbsError::EmptyDomain);
         }
+        check_tolerance(tolerance)?;
         let mut ts = nodes((t0, t1), degree);
         let mut points: Vec<Point> = ts.iter().map(|&t| f(t)).collect();
         loop {
@@ -460,7 +470,8 @@ impl NurbsCurve {
                 let (m, p, e) = at(0.5);
                 let worst = e.max(at(0.2).2).max(at(0.8).2);
                 errors.push(worst);
-                if !(worst <= tolerance) && m > a && m < b {
+                let met = worst <= tolerance;
+                if !met && m > a && m < b {
                     more_t.push(m);
                     more_p.push(p);
                 }
@@ -478,6 +489,17 @@ impl NurbsCurve {
             }
             (ts, points) = (more_t, more_p);
         }
+    }
+}
+
+/// A tolerance of zero can never be met, so refining would only waste time.
+fn check_tolerance(tolerance: f64) -> Result<(), NurbsError> {
+    if tolerance > 0.0 {
+        Ok(())
+    } else {
+        Err(NurbsError::Tolerance {
+            error: f64::INFINITY,
+        })
     }
 }
 
@@ -625,6 +647,7 @@ impl NurbsSurface {
         {
             return Err(NurbsError::EmptyDomain);
         }
+        check_tolerance(tolerance)?;
         let (mut us, mut vs) = (nodes(u, degree), nodes(v, degree));
         let middles = |ts: &[f64]| {
             ts.windows(2)
@@ -682,7 +705,7 @@ impl NurbsSurface {
             };
             let (nu, nv) = (refine(&us, &mid_u, &bad_u), refine(&vs, &mid_v, &bad_v));
             let stuck = nu.len() == us.len() && nv.len() == vs.len();
-            if stuck || nu.len() > 1025 || nv.len() > 1025 || !(tolerance >= 0.0) {
+            if stuck || nu.len() > 1025 || nv.len() > 1025 {
                 return Err(NurbsError::Tolerance {
                     error: report.max_error,
                 });

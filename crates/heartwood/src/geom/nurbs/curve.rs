@@ -212,6 +212,9 @@ impl NurbsCurve {
         } else {
             (r0, r1) = (r0.clamp(a, b), r1.clamp(a, b));
         }
+        if r0.is_nan() || r1.is_nan() {
+            return a;
+        }
         if r1 <= r0 || !p.is_finite() {
             return r0;
         }
