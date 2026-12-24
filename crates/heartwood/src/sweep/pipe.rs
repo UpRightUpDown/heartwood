@@ -26,8 +26,7 @@ pub struct PipeOptions {
     pub scale: f64,
     /// How far the walls may be from the exact sweep. Lines, bends and shifts are
     /// exact, unless the profile turns or grows on them. For all others this is a
-    /// bound for every point of the walls. What rounding costs comes on top, and
-    /// from 1e4 on 1e-13 of the largest coordinate takes the place of the default.
+    /// bound for every point of the walls. What rounding costs comes on top.
     pub tolerance: f64,
 }
 
@@ -40,9 +39,6 @@ impl Default for PipeOptions {
 /// A hundredth of [`TOL`]. The walls are of degree seven, so ten times more would
 /// only save a quarter of them.
 pub(super) const PIPE_TOLERANCE: f64 = EXACT;
-
-/// Numbers of size one cannot tell sections apart that are closer than this.
-const ROUNDING: f64 = 1e-13;
 
 /// Moves a profile along a path that starts in its plane and square to it. The
 /// profile stays where it was drawn and moves with the path like a rigid body,
@@ -228,7 +224,8 @@ impl<'a> Walk<'a> {
             twist: twist / total,
             grow: (self.o.scale - 1.0) / total,
             reach: self.reach,
-            tol: self.o.tolerance.max(ROUNDING * far),
+            tol: self.o.tolerance.max(1e-14 * far),
+            far,
         };
         let mut tube = Tube {
             segs: self.segs,

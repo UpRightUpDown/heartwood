@@ -101,6 +101,21 @@ impl Stretch {
         self.w.len() - 1
     }
 
+    /// Where the control point `i` of the way of a point of the profile is.
+    pub fn at(&self, i: usize, p: Vec2) -> Point {
+        (self.o.0[i] + self.a.0[i] * p.x + self.b.0[i] * p.y) / self.w[i]
+    }
+
+    /// The velocity of one of the three ways, times the square of the weight.
+    pub fn velocity(&self, way: &Way) -> Way {
+        if self.w.iter().all(|&w| w == 1.0) {
+            return way.slope(1.0);
+        }
+        let n = self.degree() as f64;
+        let dw: Poly = self.w.windows(2).map(|p| (p[1] - p[0]) * n).collect();
+        way.slope(1.0).times(&self.w).plus(-1.0, &way.times(&dw))
+    }
+
     /// Rows of control points for a row of points `(w x, w y, w)` in the plane of
     /// the profile.
     pub fn rows<'a>(&'a self, flat: &'a [[f64; 3]]) -> impl Iterator<Item = Vec<Hom>> + 'a {
@@ -293,6 +308,8 @@ pub(super) struct Law {
     /// The farthest that the profile reaches from the path.
     pub reach: f64,
     pub tol: f64,
+    /// The largest coordinate on the way.
+    pub far: f64,
 }
 
 /// Where a section has got to: the length of the path so far, the normal of the
@@ -367,6 +384,11 @@ pub(super) fn length(net: &[Hom]) -> f64 {
 }
 
 pub(super) fn halves(net: &[Hom]) -> [Vec<Hom>; 2] {
+    split(net, 0.5)
+}
+
+/// Both parts of a piece of a curve, cut at a fraction of it.
+fn split(net: &[Hom], x: f64) -> [Vec<Hom>; 2] {
     let n = net.len();
     let mut right = net.to_vec();
     let mut left = Vec::with_capacity(n);
@@ -374,7 +396,7 @@ pub(super) fn halves(net: &[Hom]) -> [Vec<Hom>; 2] {
         left.push(right[0]);
         for i in 0..n - 1 - k {
             let (a, b) = (right[i], right[i + 1]);
-            right[i] = std::array::from_fn(|c| 0.5 * (a[c] + b[c]));
+            right[i] = std::array::from_fn(|c| (1.0 - x) * a[c] + x * b[c]);
         }
     }
     [left, right]
@@ -409,11 +431,14 @@ impl Law {
     ) -> Result<(), Stuck> {
         let mut todo: Vec<(Vec<Hom>, f64, u32)> = vec![(net.to_vec(), long, 0)];
         while let Some((net, long, depth)) = todo.pop() {
-            if let Some((s, end)) = self.piece(&net, long, at) {
-                out.push(s);
-                *at = end;
-                continue;
-            }
+            let off = match self.piece(&net, long, at) {
+                Ok((s, end)) => {
+                    out.push(s);
+                    *at = end;
+                    continue;
+                }
+                Err(off) => off,
+            };
             if depth == 24 || out.len() > 50_000 {
                 return Err(match self.turning {
                     Turning::Upright(up) if up.unit().cross(at.t).norm() < 0.01 => {
@@ -422,9 +447,18 @@ impl Law {
                     _ => Stuck::Stops,
                 });
             }
-            let [l, r] = halves(&net);
-            todo.push((r, 0.5 * long, depth + 1));
-            todo.push((l, 0.5 * long, depth + 1));
+            // The error goes down with the eighth power of the length. Thirds and
+            // halves together come closer to the number of pieces that it takes
+            // than halves alone.
+            let parts = libm::pow(off, 0.125).min(20.0).ceil();
+            if [3.0, 5.0, 6.0, 9.0].contains(&parts) {
+                let [l, r] = split(&net, 1.0 / 3.0);
+                let [m, r] = halves(&r);
+                todo.extend([r, m, l].map(|p| (p, long / 3.0, depth + 1)));
+            } else {
+                let [l, r] = halves(&net);
+                todo.extend([r, l].map(|p| (p, 0.5 * long, depth + 1)));
+            }
         }
         Ok(())
     }
@@ -454,10 +488,12 @@ impl Law {
         }
     }
 
-    /// One piece of the motion for one piece of the path, if that is close enough.
-    fn piece(&self, net: &[Hom], long: f64, from: &Progress) -> Option<(Stretch, Progress)> {
+    /// One piece of the motion for one piece of the path. If that is not close
+    /// enough, it says how many times too far off it is.
+    fn piece(&self, net: &[Hom], long: f64, from: &Progress) -> Result<(Stretch, Progress), f64> {
+        const FAR: f64 = f64::INFINITY;
         let fixed = matches!(self.turning, Turning::Fixed);
-        let chord = (point(&net[net.len() - 1]) - point(&net[0])).try_unit()?;
+        let chord = (point(&net[net.len() - 1]) - point(&net[0])).try_unit().ok_or(FAR)?;
         let run = velocity(net);
         let w: Poly = net.iter().map(|h| h[3]).collect();
         let plain = w.iter().all(|&x| x == w[0]);
@@ -466,7 +502,7 @@ impl Law {
         let least = |p: &mut dyn Iterator<Item = f64>| p.fold(f64::INFINITY, f64::min);
         let slowest = least(&mut run.0.iter().map(|d| d.dot(chord))) / (heavy * heavy);
         if !(slowest * light * light > 0.2 * run.size()) {
-            return None;
+            return Err(FAR);
         }
 
         // The section at the ends and at the four places between them, from one
@@ -483,12 +519,12 @@ impl Law {
                     let j = jet(net, stops[i - 1] + h * y);
                     gone += w * h * j.speed;
                     if let Turning::Least = self.turning {
-                        back += w * h * self.across(from, &j)?.1;
+                        back += w * h * self.across(from, &j).ok_or(FAR)?.1;
                     }
                 }
             }
             let j = jet(net, x);
-            let (e, spin) = self.across(from, &j)?;
+            let (e, spin) = self.across(from, &j).ok_or(FAR)?;
             let spin = if let Turning::Upright(_) = self.turning { spin } else { 0.0 };
             let spin = spin + self.twist * j.speed;
             let (t, dt) = if fixed { (from.t, Vec3::ZERO) } else { (j.t, j.dt) };
@@ -528,7 +564,7 @@ impl Law {
         let grown: Poly = gone.0.iter().map(|v| 1.0 + self.grow * (from.length + v.x)).collect();
         let small = least(&mut grown.iter().copied());
         if !(small > 0.0) {
-            return None;
+            return Err(FAR);
         }
         let area = mul(&grown, &grown);
         let bent = |v: &Way| size(&plus(&v.dot(v), -1.0, &area)) / (2.0 * small);
@@ -552,6 +588,7 @@ impl Law {
             shape += off * (self.twist.abs() * size(&grown) + self.grow.abs());
         }
         // Last the turn about the path.
+        let mut steep = 1.0;
         match self.turning {
             Turning::Least => {
                 let spin = s.a.slope(1.0).dot(&s.b);
@@ -565,15 +602,20 @@ impl Law {
                 let wide = least(&mut run.0.iter().map(|d| up.cross(*d).dot(e)));
                 let flat = wide / (run.size() * up.norm());
                 if !(flat > 1e-3) {
-                    return None;
+                    return Err(FAR);
                 }
                 let tilt = s.a.times(&[c]).plus(-k, &s.b);
                 let tilt = tilt.0.iter().map(|v| v.dot(up).abs()).fold(0.0, f64::max);
                 shape += tilt / (up.norm() * flat);
+                steep = flat;
             }
             Turning::Fixed => {}
         }
-        (error + self.reach * shape <= self.tol).then_some((s, end))
+        // The points of the path are rounded, and that turns a short piece by more
+        // than a long one. Nothing can be closer than this.
+        let noise = 64.0 * f64::EPSILON * self.far * (1.0 + self.reach / (slowest * steep));
+        let off = (error + self.reach * shape) / (self.tol + noise.min(1e-12 * self.far));
+        if off <= 1.0 { Ok((s, end)) } else { Err(off) }
     }
 
     /// How sharply the walls bend at the joint of two pieces, as an angle that is

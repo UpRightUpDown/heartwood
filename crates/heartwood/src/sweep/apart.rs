@@ -110,10 +110,7 @@ enum Task {
 pub(super) fn clear(sheets: Vec<Sheet>, lids: &[Lid]) -> Result<(), (Tag, Tag)> {
     let mut cells: Vec<Cell> = Vec::new();
     let mut tasks: Vec<Task> = Vec::new();
-    // The origin near the walls keeps rounding small.
-    let mut all = Aabb::EMPTY;
-    sheets.iter().flat_map(|s| &s.patches).flat_map(|p| &p.net).for_each(|h| all.add(place(h)));
-    let (o, size) = (all.center(), all.diagonal());
+    let all = bounds(sheets.iter().flat_map(|s| &s.patches));
     let mut grids: Vec<(usize, usize, usize, bool)> = Vec::with_capacity(sheets.len());
     for (s, sheet) in sheets.into_iter().enumerate() {
         let (mut around, mut patches) = (sheet.around, sheet.patches);
@@ -132,13 +129,10 @@ pub(super) fn clear(sheets: Vec<Sheet>, lids: &[Lid]) -> Result<(), (Tag, Tag)> 
             rows *= 2;
         }
         let first = cells.len();
-        for (i, mut p) in patches.into_iter().enumerate() {
-            for h in &mut p.net {
-                (h[0], h[1], h[2]) = (h[0] - o.x * h[3], h[1] - o.y * h[3], h[2] - o.z * h[3]);
-            }
+        for (i, p) in patches.into_iter().enumerate() {
             let row = i / around;
             let apex = [sheet.apex[0] && row == 0, sheet.apex[1] && row + 1 == rows];
-            cells.push(Cell::new(p, s as u32, apex, size));
+            cells.push(Cell::new(centred(p, &all), s as u32, apex, all.diagonal()));
         }
         grids.push((first, around, rows, sheet.closed));
         let at = |k: usize, j: usize| (first + j % rows * around + k % around) as u32;
@@ -196,6 +190,66 @@ pub(super) fn clear(sheets: Vec<Sheet>, lids: &[Lid]) -> Result<(), (Tag, Tag)> 
             }
         }
     }
+    settle(cells, tasks, lids, &all)
+}
+
+/// Checks only some groups of walls against each other, which do not touch. A
+/// group can hold one of the ends, which is then checked with it.
+pub(super) fn clear_pairs(
+    groups: Vec<Vec<Patch>>,
+    pairs: &[[usize; 2]],
+    lids: &[(usize, Lid)],
+) -> Result<(), (Tag, Tag)> {
+    let all = bounds(groups.iter().flatten());
+    let mut cells: Vec<Cell> = Vec::new();
+    let mut ranges: Vec<std::ops::Range<usize>> = Vec::with_capacity(groups.len());
+    for group in groups {
+        let first = cells.len();
+        let cell = |p| Cell::new(centred(p, &all), 0, [false; 2], all.diagonal());
+        cells.extend(group.into_iter().map(cell));
+        ranges.push(first..cells.len());
+    }
+    let mut tasks: Vec<Task> = Vec::new();
+    for [i, j] in pairs {
+        for a in ranges[*i].clone() {
+            let close = |b: &usize| gap(&cells[a].bbox, &cells[*b].bbox) <= TOL;
+            let near = ranges[*j].clone().filter(close);
+            tasks.extend(near.map(|b| Task::Apart(a as u32, b as u32)));
+        }
+        for (l, (home, _)) in lids.iter().enumerate() {
+            for (at, other) in [(i, j), (j, i)] {
+                if home == at {
+                    let walls = ranges[*other].clone();
+                    tasks.extend(walls.map(|k| Task::Lid(k as u32, l, None)));
+                }
+            }
+        }
+    }
+    let lids: Vec<Lid> = lids.iter().map(|l| l.1).collect();
+    settle(cells, tasks, &lids, &all)
+}
+
+fn bounds<'a>(patches: impl Iterator<Item = &'a Patch>) -> Aabb {
+    Aabb::from_points(patches.flat_map(|p| &p.net).map(place))
+}
+
+/// The origin near the walls keeps rounding small.
+fn centred(mut p: Patch, all: &Aabb) -> Patch {
+    let o = all.center();
+    for h in &mut p.net {
+        (h[0], h[1], h[2]) = (h[0] - o.x * h[3], h[1] - o.y * h[3], h[2] - o.z * h[3]);
+    }
+    p
+}
+
+/// Works through the tasks and all that comes from them.
+fn settle(
+    cells: Vec<Cell>,
+    mut tasks: Vec<Task>,
+    lids: &[Lid],
+    all: &Aabb,
+) -> Result<(), (Tag, Tag)> {
+    let (o, size) = (all.center(), all.diagonal());
     let lids: Vec<Lid> =
         lids.iter().map(|l| Lid { plane: l.plane.at(l.plane.o - o), ..*l }).collect();
     let most = 20_000 + 100 * cells.len();

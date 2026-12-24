@@ -4,13 +4,14 @@ use super::apart::{self, Lid, Patch, Sheet, Tag};
 use super::carrier::{self, Wall};
 use super::grid::{End, Grid, Shape};
 use super::motion::{Stand, Stretch, stand};
+use super::onward;
 use super::profile::{Segment, Wire, perp};
 use super::section::{Cut, arc, line};
 use super::{SweepError, spline};
 use crate::geom::Curve;
 use crate::geom::nurbs::{Hom, NurbsCurve};
 use crate::math::vec::vec2;
-use crate::math::{Frame, Point, Vec2, Vec3};
+use crate::math::{Aabb, Frame, Point, Vec2, Vec3};
 use crate::topo::{Body, EdgeGeom};
 use std::borrow::Cow;
 use std::sync::Arc;
@@ -202,15 +203,11 @@ impl Tube<'_> {
         grid.assemble(&rings, &curves)
     }
 
-    /// Proves that the walls meet only at their borders. Returns the pieces of the
-    /// path whose walls may meet.
-    pub fn prove(&self) -> Result<(), (u32, u32)> {
-        let nets: Vec<_> = self.segs.iter().map(spline::nets_of).collect();
+    /// All layers from `first` on as polynomial motions, with their numbers. The
+    /// ones of a closed sweep go on from the start again.
+    fn courses(&self, first: usize) -> Vec<(usize, Cow<'_, [Stretch]>)> {
         let m = self.layers.len();
-        // The proof begins where the section is square to the sweep.
-        let square = |j: &usize| self.stops[*j].cut.is_square();
-        let first = if self.closed { (0..m).find(square).unwrap_or(0) } else { 0 };
-        let courses: Vec<(usize, Cow<[Stretch]>)> = (first..first + m)
+        (first..first + m)
             .map(|i| {
                 let i = i % m;
                 let whole = match &self.layers[i].0 {
@@ -223,7 +220,7 @@ impl Tube<'_> {
                         Cow::Owned(vec![Stretch::straight(&ends[0], &ends[1], *long)])
                     }
                     Course::Bend { axis, angle, .. } => {
-                        let n = (angle / 1.6).ceil().max(1.0) as usize;
+                        let n = (angle / 0.5).ceil().max(1.0) as usize;
                         let mut s = stand(&self.stops[i].cut.f, 1.0);
                         let part = |_| {
                             let t = Stretch::turn(&s, *axis, angle / n as f64);
@@ -235,41 +232,72 @@ impl Tube<'_> {
                 };
                 (i, whole)
             })
-            .collect();
-        let sheet = |w: &Wire| {
-            let mut patches: Vec<Patch> = Vec::new();
-            for (i, course) in &courses {
-                for s in course.iter() {
-                    for k in w.range() {
-                        let tag = Tag { column: k as u32, layer: *i as u32 };
-                        patches.extend(nets[k].iter().map(|net| Patch {
-                            tag,
-                            degree: [net.len() - 1, s.degree()],
-                            net: s.rows(net).flatten().collect(),
-                        }));
-                    }
-                }
-            }
-            Sheet {
-                around: w.range().map(|k| nets[k].len()).sum(),
-                closed: self.closed,
-                apex: [false; 2],
-                patches,
-            }
+            .collect()
+    }
+
+    /// Proves that the walls meet only at their borders. Returns the pieces of the
+    /// path whose walls may meet.
+    pub fn prove(&self) -> Result<(), (u32, u32)> {
+        let nets: Vec<_> = self.segs.iter().map(spline::nets_of).collect();
+        let m = self.layers.len();
+        // The proof begins where the section is square to the sweep.
+        let square = |j: &usize| self.stops[*j].cut.is_square();
+        let first = if self.closed { (0..m).find(square).unwrap_or(0) } else { 0 };
+        let courses = self.courses(first);
+        // Which layer each stretch belongs to.
+        let all: Vec<(usize, &Stretch)> =
+            courses.iter().flat_map(|(i, c)| c.iter().map(|s| (*i, s))).collect();
+        let walls = |(i, s): (usize, &Stretch), w: &Wire| -> Vec<Patch> {
+            let patch = |k: usize, net: &[[f64; 3]]| Patch {
+                tag: Tag { column: k as u32, layer: i as u32 },
+                degree: [net.len() - 1, s.degree()],
+                net: s.rows(net).flatten().collect(),
+            };
+            w.range().flat_map(|k| nets[k].iter().map(move |net| patch(k, net))).collect()
         };
-        let sheets: Vec<Sheet> = self.wires.iter().map(sheet).collect();
+        let named = |(a, b): (Tag, Tag)| {
+            let [a, b] = [a, b].map(|t| self.layers[t.layer as usize].1);
+            (a.min(b), a.max(b))
+        };
         let lid = |j: usize, touch: [bool; 2]| {
             let s = &self.stops[j];
             Lid { plane: s.cut.f, segs: &s.segs, wires: self.wires, touch }
         };
+        let mut flat = Aabb::EMPTY;
+        self.segs.iter().for_each(|s| flat = flat.union(s.bounds()));
+        let (p, q) = (flat.min, flat.max);
+        let corners = [vec2(p.x, p.y), vec2(q.x, p.y), vec2(p.x, q.y), vec2(q.x, q.y)];
+        let ways: Vec<&Stretch> = all.iter().map(|s| s.1).collect();
+        if let Some(open) = onward::unsettled(&ways, &corners, self.closed) {
+            if open.is_empty() {
+                return Ok(());
+            }
+            let mut used: Vec<usize> = open.iter().flatten().copied().collect();
+            used.sort_unstable();
+            used.dedup();
+            let at = |i: usize| used.partition_point(|&u| u < i);
+            let pairs: Vec<[usize; 2]> = open.iter().map(|p| p.map(at)).collect();
+            let group = |&i: &usize| self.wires.iter().flat_map(|w| walls(all[i], w)).collect();
+            let ends = [(0, 0), (all.len() - 1, m)].into_iter();
+            let lids: Vec<(usize, Lid)> = ends
+                .filter(|(i, _)| !self.closed && used.contains(i))
+                .map(|(i, j)| (at(i), lid(j, [false; 2])))
+                .collect();
+            return apart::clear_pairs(used.iter().map(group).collect(), &pairs, &lids)
+                .map_err(named);
+        }
+        let sheet = |w: &Wire| Sheet {
+            around: w.range().map(|k| nets[k].len()).sum(),
+            closed: self.closed,
+            apex: [false; 2],
+            patches: all.iter().flat_map(|&s| walls(s, w)).collect(),
+        };
+        let sheets: Vec<Sheet> = self.wires.iter().map(sheet).collect();
         let lids = if self.closed {
             vec![lid(first, [true, true])]
         } else {
             vec![lid(0, [true, false]), lid(m, [false, true])]
         };
-        apart::clear(sheets, &lids).map_err(|(a, b)| {
-            let [a, b] = [a, b].map(|t| self.layers[t.layer as usize].1);
-            (a.min(b), a.max(b))
-        })
+        apart::clear(sheets, &lids).map_err(named)
     }
 }

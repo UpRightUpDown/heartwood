@@ -19,9 +19,10 @@
 //! A [`Loft`] passes exactly through its sections, and its walls are lines or cubic
 //! splines from one to the next.
 //!
-//! A sweep or a loft that would run into itself is refused. The module `apart` proves
-//! that the walls stay clear of each other, and what it cannot prove counts as a
-//! contact.
+//! A sweep or a loft that would run into itself is refused. The module `onward` shows
+//! that a section moves away from where it was, which settles most of a sweep at
+//! once. The module `apart` proves for single walls that they stay clear of each
+//! other, and what it cannot prove counts as a contact.
 //!
 //! The results are as plain as those of booleans: no seams, one face for
 //! neighbours on one surface, and an edge wherever two different surfaces meet,
@@ -39,6 +40,7 @@ mod extrude;
 mod grid;
 mod loft;
 mod motion;
+mod onward;
 mod overlap;
 mod patch;
 mod path;

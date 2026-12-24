@@ -118,7 +118,7 @@ fn motions_keep_to_their_law() {
         (&arc, Turning::Least, 0.4, 0.02, 1e-9),
         (&arc, Turning::Upright(up), 0.0, 0.02, 1e-9),
     ] {
-        let law = Law { turning, twist, grow, reach: 2.0, tol };
+        let law = Law { turning, twist, grow, reach: 2.0, tol, far: 10.0 };
         let t0 = c.domain().0;
         let t = c.d1(t0).1.unit();
         let start = Progress { length: 0.0, t, x: t.any_perp() };
