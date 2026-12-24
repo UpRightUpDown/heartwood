@@ -44,7 +44,11 @@ pub fn run<K: Kernel>(k: &mut K, args: &[String]) {
     // With `BENCH_LOUD`, a panic of the kernel says where it happened.
     let loud = std::panic::take_hook();
     let show = std::env::var_os("BENCH_LOUD").is_some();
-    std::panic::set_hook(Box::new(move |p| if show { loud(p) }));
+    std::panic::set_hook(Box::new(move |p| {
+        if show {
+            loud(p)
+        }
+    }));
     match words[..] {
         ["time", ..] => {
             let cases = Cases::load(&folder());

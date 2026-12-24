@@ -53,6 +53,8 @@ target_compile_definitions(cherchi PRIVATE TBB_PARALLEL=1)
 target_link_libraries(cherchi PRIVATE cinolib tbb)
 if(MSVC)
     # The options that its own build sets.
+    # Its headers open the namespace std before those of Windows, which know another `byte`.
+    target_compile_definitions(cherchi PRIVATE _HAS_STD_BYTE=0 NOMINMAX WIN32_LEAN_AND_MEAN)
     target_compile_options(cherchi PRIVATE /fp:strict /Oi /arch:AVX2 /D_CRT_SECURE_NO_WARNINGS /EHsc /bigobj)
 else()
     target_compile_options(cherchi PRIVATE -frounding-math -mavx2)

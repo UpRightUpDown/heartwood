@@ -108,7 +108,7 @@
     "sources": [{
       "url": "https://github.com/esaueng/remus",
       "commit": "8f5a27161fd0a95d845eceae8b9aefde046bb383",
-      "only": ["/Cargo.toml", "/Cargo.lock", "/LICENSE*", "/crates/*/Cargo.toml", "/crates/*/src/"],
+      "only": ["/Cargo.toml", "/Cargo.lock", "/LICENSE*", "/crates/*/Cargo.toml", "/crates/*/README.md", "/crates/*/src/"],
       "crates": {"remus-kernel": "crates/remus", "remus-operations": "crates/operations", "remus-topology": "crates/topology"}
     }],
     "threads": true
@@ -137,14 +137,14 @@
     "licence": "Apache-2.0",
     "runner": "truck",
     "measures_to": 0.01,
-    "threads": true
+    "modes": [[1, "tolerance=0.05"], [1, "tolerance=0.01"], [2, "tolerance=0.05", "large"], [4, "tolerance=0.05", "large"], [0, "tolerance=0.05"]]
   },
   "monstertruck": {
     "title": "monstertruck 0.4.3",
     "licence": "Apache-2.0",
     "runner": "monstertruck",
     "measures_to": 0.01,
-    "threads": true
+    "modes": [[1, "tolerance=0.05"], [1, "tolerance=0.01"], [2, "tolerance=0.05", "large"], [4, "tolerance=0.05", "large"], [0, "tolerance=0.05"]]
   },
   "cgal-corefine": {
     "title": "CGAL 6.2.1 corefinement",

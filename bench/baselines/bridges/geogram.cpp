@@ -4,6 +4,8 @@
 #include <geogram/basic/command_line.h>
 #include <geogram/basic/command_line_args.h>
 #include <geogram/basic/logger.h>
+#include <geogram/basic/process.h>
+#include <cstdlib>
 #include <geogram/mesh/mesh.h>
 #include <geogram/mesh/mesh_surface_intersection.h>
 using namespace GEO;
@@ -18,6 +20,10 @@ static void start() {
     CmdLine::import_arg_group("standard");
     CmdLine::import_arg_group("algo");
     Logger::instance()->set_quiet(true);
+    if (const char* n = std::getenv("BENCH_THREADS")) {
+        Process::set_max_threads(index_t(std::atoi(n)));
+        Process::enable_multithreading(std::atoi(n) > 1);
+    }
 }
 std::unique_ptr<Solid> make_solid(const Triangles& t) {
     start();
