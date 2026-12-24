@@ -974,8 +974,9 @@ impl Plan {
     /// The vertex at `p` on an edge, or a place for a new one.
     fn place(&self, b: &Body, e: EdgeId, t: f64, p: Point) -> Place {
         let edge = b.edge(e);
-        for v in edge.v {
-            if v.is_some() && b.vertex(v).p.dist(p) < SAME {
+        // A vertex can lie beside the end of its curve by its tolerance.
+        for (v, end) in edge.v.into_iter().zip([edge.geom.start(), edge.geom.end()]) {
+            if v.is_some() && (b.vertex(v).p.dist(p) < SAME || end.dist(p) < SAME) {
                 return Place::Corner(Corner::Old(v.0));
             }
         }

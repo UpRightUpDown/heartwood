@@ -163,6 +163,8 @@ pub struct Solid<'g, 'f, 'a> {
     faces: Vec<FaceIn>,
     /// Edges of poly loops, by their end points.
     straight: HashMap<(u32, u32), u32>,
+    /// Vertices in the same place, at the two ends of an edge without length.
+    same: Vec<[u32; 2]>,
     /// What edges have been split into, in the direction of their curves.
     parts: HashMap<u32, Vec<u32>>,
     notes: Vec<StepError>,
@@ -224,6 +226,7 @@ fn attempt(geo: &Geometry, slots: &mut Slots, e: Entity, turn: Turn) -> (Result<
         smooth: HashMap::new(),
         faces: Vec::new(),
         straight: HashMap::new(),
+        same: Vec::new(),
         parts: HashMap::new(),
         notes: Vec::new(),
         off: 0.0,
@@ -515,8 +518,12 @@ impl Solid<'_, '_, '_> {
                 return Ok((gone, true));
             }
             let (t0, t1) = (t.min(u), t.max(u));
-            if !(t1 - t0).is_finite() || curve.eval(t0).dist(curve.eval(t1)) < 1e-9 {
+            if !(t1 - t0).is_finite() {
                 return Err(self.error(e, ErrorKind::Value, "this edge has no length"));
+            }
+            if p.dist(q) < 1e-9 || curve.eval(t0).dist(curve.eval(t1)) < 1e-9 {
+                self.same.push([a, b]);
+                return Ok((gone, true));
             }
             let (curve, t0, t1) = match curve {
                 Curve::Line { o, d } => (Curve::Line { o: o + d * t0, d }, 0.0, t1 - t0),
@@ -869,7 +876,71 @@ impl Solid<'_, '_, '_> {
         Ok(())
     }
 
+    /// Finds pairs of edges that each go all the way around one circle, between the
+    /// same two vertices. These lie so close together that the angle does not show
+    /// which edge is the whole circle and which has no length. It makes no difference,
+    /// so the first one goes.
+    fn drop_second_turns(&mut self) {
+        let full = |e: &EdgeIn| {
+            let Shape::Exact(c) = &e.shape else { return false };
+            c.period().is_some() && e.v[0] != e.v[1] && e.t1 - e.t0 > TAU - 1e-6
+        };
+        let mut around: HashMap<[u32; 2], Vec<usize>> = HashMap::new();
+        for (i, e) in self.edges.iter().enumerate().filter(|(_, e)| full(e)) {
+            around.entry([e.v[0].min(e.v[1]), e.v[0].max(e.v[1])]).or_default().push(i);
+        }
+        for (v, list) in around {
+            let [i, j] = list[..] else { continue };
+            let (Shape::Exact(a), Shape::Exact(b)) = (&self.edges[i].shape, &self.edges[j].shape)
+            else {
+                continue;
+            };
+            let near = |t: f64| {
+                let p = a.eval(t);
+                b.eval(b.project(p, 0.0)).dist(p) < 10.0 * ROUNDING
+            };
+            if [1.0, 3.0, 5.0].into_iter().all(near) {
+                self.edges[i].shape = Shape::Gone;
+                self.same.push(v);
+            }
+        }
+    }
+
+    /// Makes one vertex of those that lie in the same place, and takes edges without
+    /// length out of the loops.
+    fn join_vertices(&mut self) {
+        if self.same.is_empty() {
+            return;
+        }
+        let mut up: Vec<u32> = (0..self.vertices.len() as u32).collect();
+        fn find(up: &mut [u32], mut i: u32) -> u32 {
+            while up[i as usize] != i {
+                up[i as usize] = up[up[i as usize] as usize];
+                i = up[i as usize];
+            }
+            i
+        }
+        for [a, b] in std::mem::take(&mut self.same) {
+            let (a, b) = (find(&mut up, a), find(&mut up, b));
+            let gap = self.vertices[a as usize].p.dist(self.vertices[b as usize].p);
+            let kept = &mut self.vertices[a.min(b) as usize];
+            kept.gap = kept.gap.max(gap);
+            up[a.max(b) as usize] = a.min(b);
+        }
+        for v in self.edges.iter_mut().flat_map(|e| &mut e.v).filter(|v| **v != NONE) {
+            *v = find(&mut up, *v);
+        }
+        for f in &mut self.raw {
+            for l in &mut f.loops {
+                l.retain(|u| !matches!(self.edges[u.edge as usize].shape, Shape::Gone));
+            }
+            f.loops.retain(|l| !l.is_empty());
+        }
+    }
+
     fn finish(&mut self, e: Entity, closed: bool) -> Result<Body> {
+        self.drop_second_turns();
+        self.join_vertices();
         self.turn_loops(e);
         for i in 0..self.edges.len() as u32 {
             self.split_corners(i);

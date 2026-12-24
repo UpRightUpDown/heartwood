@@ -368,14 +368,10 @@ impl<'f, 'a> Geometry<'f, 'a> {
         match name {
             b"VECTOR" => {
                 c.skip()?;
+                // The length says nothing about a line, and may be zero for an edge
+                // without length.
                 let d = self.direction(c.reference()?)?;
-                let n = c.real()?;
-                if n == 0.0 {
-                    return Err(self
-                        .file
-                        .error(e, ErrorKind::Value, "this vector has no length"));
-                }
-                Ok(if n < 0.0 { -d } else { d })
+                Ok(if c.real()? < 0.0 { -d } else { d })
             }
             b"DIRECTION" => self.direction(id),
             _ => Err(self.wrong(e, "VECTOR")),

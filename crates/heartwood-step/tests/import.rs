@@ -6,7 +6,7 @@ mod common;
 use common::*;
 use heartwood::Body;
 use heartwood::geom::{Curve, Surface};
-use heartwood::math::Aabb;
+use heartwood::math::{Aabb, Frame};
 use heartwood::math::vec::vec3;
 use heartwood::primitives::*;
 use heartwood_step::{ErrorKind, Import, WriteOptions, read, write};
@@ -492,6 +492,66 @@ fn loops_that_run_the_wrong_way_are_turned() {
         import.bodies.iter().for_each(|b| all.append(b));
         same(&b, &all, 1e-7).unwrap_or_else(|e| panic!("{name}: {e}"));
     }
+}
+
+/// The circles of this hole are written as two edges between vertices that lie 1e-6 mm
+/// beside each other at the same angle, so each of them looks like a whole turn.
+#[test]
+fn a_circle_does_not_go_around_twice() {
+    let import = read(&data("twice_around")).unwrap();
+    assert!(import.warnings.is_empty(), "{:?}", import.warnings);
+    let got = heartwood::mass::volume(&import.bodies[0]);
+    assert!((got - (4000.0 - 250.0 * std::f64::consts::PI)).abs() < 1e-6, "{got}");
+}
+
+/// An edge between two vertices in the same place, as some systems leave behind.
+#[test]
+fn an_edge_without_length_is_left_out() {
+    let b = heartwood::primitives::block(&Frame::WORLD, vec3(1.0, 2.0, 3.0));
+    let t = text(&b);
+    // The first edge gets one more behind it in both of its loops.
+    let edge = t.split("=EDGE_CURVE('',#").next().unwrap().rsplit('#').next().unwrap();
+    let args = t.split("=EDGE_CURVE('',#").nth(1).unwrap();
+    let end: &str = args.split(",#").nth(1).unwrap();
+    let point = t.split(&format!("#{end}=VERTEX_POINT('',#")).nth(1).unwrap();
+    let point = point.split(')').next().unwrap();
+    for length in ["0.", "1."] {
+        let mut file = t.replace(
+            "ENDSEC;\nEND-ISO",
+            &format!(
+                "#9001=VERTEX_POINT('',#{point});\n#9002=DIRECTION('',(0.,0.,1.));\n\
+                 #9003=VECTOR('',#9002,{length});\n#9004=LINE('',#{point},#9003);\n\
+                 #9005=EDGE_CURVE('',#{end},#9001,#9004,.T.);\n\
+                 #9006=ORIENTED_EDGE('',*,*,#9005,.T.);\n\
+                 #9007=ORIENTED_EDGE('',*,*,#9005,.F.);\nENDSEC;\nEND-ISO"
+            ),
+        );
+        // The edges that start or end there use the new vertex on one side.
+        let uses: Vec<(String, bool)> = t
+            .lines()
+            .filter_map(|l| {
+                let (id, rest) = l.split_once(&format!("=ORIENTED_EDGE('',*,*,#{edge},."))?;
+                Some((id.to_owned(), rest.starts_with('T')))
+            })
+            .collect();
+        assert_eq!(uses.len(), 2);
+        for (id, fwd) in uses {
+            let line = file.lines().find(|l| l.contains("=EDGE_LOOP(") && in_list(l, &id));
+            let line = line.unwrap().to_owned();
+            let new = if fwd { format!("{id},#9006") } else { format!("#9007,{id}") };
+            let longer = line.replacen(&id, &new, 1);
+            file = file.replace(&line, &longer);
+        }
+        let import = read(file.as_bytes()).unwrap();
+        assert!(import.warnings.is_empty(), "{:?}", import.warnings);
+        assert_eq!(counts(&import.bodies[0]), counts(&b));
+        assert!((heartwood::mass::volume(&import.bodies[0]) - 6.0).abs() < 1e-12);
+    }
+}
+
+/// Whether a list of references has this one.
+fn in_list(line: &str, id: &str) -> bool {
+    line.split(['(', ')', ',']).any(|x| x == id)
 }
 
 /// OpenCASCADE writes every second rounding of a round rim with a loop that runs
