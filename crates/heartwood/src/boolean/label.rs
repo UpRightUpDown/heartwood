@@ -32,6 +32,8 @@ enum Clue {
     Is(u32, State),
     /// The other body does not come between these two.
     Alike(u32, u32),
+    /// The other body cuts this face here, but the cut has been lost.
+    Lost(FaceId),
 }
 
 /// What happens to each fragment: `None` drops it, `Some(true)` turns it
@@ -94,19 +96,48 @@ pub fn label(ar: &Arrangement, fr: &mut Frags, op: Op) -> Result<Keep, BooleanEr
         }
         let around = Around::new(ar, piece);
         for s in 0..2 {
-            for &i in &sides[s] {
-                if of[i] == NONE {
+            for (at, &i) in sides[s].iter().enumerate() {
+                let state = around.state(ar, i, &sides[1 - s]);
+                if of[i] != NONE {
+                    clues.extend(state.map(|state| Clue::Is(of[i], state)));
                     continue;
                 }
-                if let Some(state) = around.state(ar, i, &sides[1 - s]) {
-                    clues.push(Clue::Is(of[i], state));
+                // A piece that ends inside the face. It has the same on both of
+                // its sides, or a part of the cut is missing.
+                let face = piece.fins[i].face;
+                let twin = sides[s][at + 1..].iter().find(|&&j| piece.fins[j].face == face);
+                let other = twin.and_then(|&j| around.state(ar, j, &sides[1 - s]));
+                if state.zip(other).is_some_and(|(a, b)| a != b) {
+                    clues.push(Clue::Lost(ar.faces[face as usize].id));
                 }
             }
         }
     });
+    // An edge that pierces a face is inside on one side of it only.
+    for (e, ed) in ar.edges.iter().enumerate() {
+        for &(p, dir) in &ed.pieces {
+            let (piece, of) = (&ar.pieces[p as usize], &fr.of_fin[p as usize]);
+            for (k, n) in piece.n.into_iter().enumerate() {
+                if n == NONE || ar.nodes[n as usize].pierce.0 != e as u32 {
+                    continue;
+                }
+                let own = |f: &PFin| ar.faces[f.face as usize].side == ed.side;
+                if !piece.fins.iter().all(own) {
+                    continue;
+                }
+                // The piece comes after its first node in its own direction.
+                let inside = ar.nodes[n as usize].pierce.1[((k == 0) == dir) as usize];
+                let state = if inside { State::In } else { State::Out };
+                for &k in of.iter().filter(|&&k| k != NONE) {
+                    note(k, state, &fr.frags)?;
+                }
+            }
+        }
+    }
     for clue in clues {
         match clue {
             Clue::Is(k, state) => note(k, state, &fr.frags)?,
+            Clue::Lost(id) => return Err(BooleanError::Labels(id)),
             Clue::Alike(j, k) => {
                 let (x, y) = (find(&mut up, j), find(&mut up, k));
                 up[x.max(y) as usize] = x.min(y);

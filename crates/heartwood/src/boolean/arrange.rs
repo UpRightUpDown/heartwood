@@ -97,6 +97,9 @@ pub struct Node {
     pub vert: [VertId; 2],
     /// Something of both bodies passes through this node.
     pub shared: bool,
+    /// The edge that pierces a face of the other body here, if nothing else
+    /// happens at this node, and whether it is inside just before and after.
+    pub pierce: (u32, [bool; 2]),
 }
 
 /// Use of a piece by a face.
@@ -162,11 +165,21 @@ struct Event {
     /// Faces that hold the point inside.
     faces: SmallVec<[u32; 2]>,
     shared: bool,
+    /// Whether the first of `edges` is inside the other body before and after.
+    inside: Option<[bool; 2]>,
 }
 
 impl Event {
     fn new(p: Point, tol: f64) -> Event {
-        Event { p, tol, vert: None, edges: smallvec![], faces: smallvec![], shared: true }
+        Event {
+            p,
+            tol,
+            vert: None,
+            edges: smallvec![],
+            faces: smallvec![],
+            shared: true,
+            inside: None,
+        }
     }
 }
 
@@ -405,7 +418,12 @@ impl<'a> Arrangement<'a> {
             }
             match face.chart.locate(ev.p, tol) {
                 Loc::Out => continue,
-                Loc::In => ev.faces.push(g),
+                Loc::In => {
+                    ev.faces.push(g);
+                    if z.before != 0 && z.after != 0 {
+                        ev.inside = Some([z.before, z.after].map(|b| (b > 0) != face.face.sense));
+                    }
+                }
                 Loc::On { lp, fin, t } => {
                     let id = face.face.loops[lp as usize][fin as usize].edge;
                     if let Some(&k) = self.edge_ix[face.side as usize].get(&id.0) {
@@ -522,9 +540,11 @@ impl<'a> Arrangement<'a> {
         // Pick the position of each node: a vertex if there is one, the best
         // conditioned event otherwise.
         let mut best: Vec<u32> = vec![NONE; n];
+        let mut alone = vec![true; n];
         let rank = |e: &Event| (e.vert.map_or(2, |v| v.0), e.tol);
         for i in 0..n as u32 {
             let r = find(&mut up, i) as usize;
+            alone[r] = best[r] == NONE;
             if best[r] == NONE
                 || rank(&events[i as usize]).partial_cmp(&rank(&events[best[r] as usize]))
                     == Some(std::cmp::Ordering::Less)
@@ -542,11 +562,15 @@ impl<'a> Arrangement<'a> {
                     tol: self.tol,
                     vert: [VertId::NONE; 2],
                     shared: false,
+                    pierce: (NONE, [false; 2]),
                 });
             }
             let k = number[r];
             let ev = &events[i as usize];
             let node = &mut self.nodes[k as usize];
+            if let (Some(inside), true) = (ev.inside, alone[r]) {
+                node.pierce = (ev.edges[0].0, inside);
+            }
             node.tol = node.tol.max(node.p.dist(ev.p) + self.tol);
             if let Some((s, v)) = ev.vert {
                 if node.vert[s as usize].is_none() {
@@ -833,7 +857,8 @@ impl<'a> Arrangement<'a> {
         let mut vert = [VertId::NONE; 2];
         vert[side] = v;
         let k = self.nodes.len() as u32;
-        self.nodes.push(Node { p: vx.p, tol: self.tol.max(vx.tol), vert, shared: false });
+        let pierce = (NONE, [false; 2]);
+        self.nodes.push(Node { p: vx.p, tol: self.tol.max(vx.tol), vert, shared: false, pierce });
         self.vert_node[side].insert(v.0, k);
         k
     }
