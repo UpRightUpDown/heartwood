@@ -6,11 +6,12 @@ use crate::geom::{Curve, Surface};
 use crate::intersect::{SectionPiece, SurfacePair, curve_surface, intersect_surfaces};
 use crate::math::poly::{self, Params, Zeros, zeros};
 use crate::math::vec::vec3;
-use crate::math::{Aabb, Point};
+use crate::math::{Aabb, Point, Vec3};
 use crate::par::{gather, map};
 use crate::topo::{Body, Chart, Edge, EdgeGeom, EdgeId, Face, FaceId, Loc, Loop, VertId};
 use smallvec::{SmallVec, smallvec};
-use std::collections::HashMap;
+use std::cmp::Ordering;
+use std::collections::{BTreeSet, HashMap};
 use std::hash::{BuildHasherDefault, Hasher};
 use std::sync::{Arc, Mutex, OnceLock};
 
@@ -168,6 +169,59 @@ pub struct Arrangement<'a> {
     pub unlike: IdMap<u64, ()>,
     /// Pieces between each pair of nodes.
     between: IdMap<u64, SmallVec<[u32; 2]>>,
+    /// Pieces without nodes.
+    rings: Rings,
+}
+
+/// Pieces that close on themselves and have no node, in the order of the middles
+/// of their boxes along one direction. A plate can have thousands of them, so to
+/// look at every one for each new one would take far longer than all the rest.
+#[derive(Clone, Default)]
+struct Rings {
+    along: BTreeSet<(Place, u32)>,
+    /// Half the diagonal of the largest box.
+    most: f64,
+}
+
+/// A number that can be sorted.
+#[derive(Clone, Copy)]
+struct Place(f64);
+impl Ord for Place {
+    fn cmp(&self, o: &Place) -> Ordering {
+        self.0.total_cmp(&o.0)
+    }
+}
+impl PartialOrd for Place {
+    fn partial_cmp(&self, o: &Place) -> Option<Ordering> {
+        Some(self.cmp(o))
+    }
+}
+impl PartialEq for Place {
+    fn eq(&self, o: &Place) -> bool {
+        self.cmp(o).is_eq()
+    }
+}
+impl Eq for Place {}
+
+impl Rings {
+    fn add(&mut self, b: &Aabb, piece: u32) {
+        self.along.insert((Place(b.center().dot(skew())), piece));
+        self.most = self.most.max(0.5 * b.diagonal());
+    }
+
+    /// The pieces whose box may be within `tol` of a point.
+    fn near(&self, p: Point, tol: f64) -> impl Iterator<Item = u32> + '_ {
+        let at = p.dot(skew());
+        // Twice the tolerance reaches into the corner of a box that has grown by
+        // it, and the last part is more than the rounding.
+        let r = self.most + 2.0 * tol + 1e-12 * (p.norm() + self.most);
+        self.along.range((Place(at - r), 0)..=(Place(at + r), NONE)).map(|x| x.1)
+    }
+}
+
+/// A direction in which the points of regular patterns do not line up.
+fn skew() -> Vec3 {
+    vec3(0.6172, 0.5383, 0.5738).unit()
 }
 
 pub fn pair_key(a: u32, b: u32) -> u64 {
@@ -207,6 +261,7 @@ pub fn arrange<'a>(a: &'a Body, b: &'a Body, tol: f64) -> Result<Arrangement<'a>
         apart: Default::default(),
         unlike: Default::default(),
         between: Default::default(),
+        rings: Default::default(),
     };
     let pairs = ar.face_pairs();
     let met: Vec<SurfacePair> = map(&pairs, 100, |&(x, y)| {
@@ -566,9 +621,7 @@ impl<'a> Arrangement<'a> {
             }
         }
         let n = events.len();
-        // Sorted along a direction in which the points of regular patterns do
-        // not line up.
-        let skew = vec3(0.6172, 0.5383, 0.5738).unit();
+        let skew = skew();
         let key: Vec<f64> = events.iter().map(|e| e.p.dot(skew)).collect();
         let mut order: Vec<u32> = (0..n as u32).collect();
         order.sort_unstable_by(|&i, &j| key[i as usize].total_cmp(&key[j as usize]));
@@ -595,7 +648,7 @@ impl<'a> Arrangement<'a> {
             let r = find(&mut up, i) as usize;
             if best[r] == NONE
                 || rank(&events[i as usize]).partial_cmp(&rank(&events[best[r] as usize]))
-                    == Some(std::cmp::Ordering::Less)
+                    == Some(Ordering::Less)
             {
                 best[r] = i;
             }
@@ -760,14 +813,23 @@ impl<'a> Arrangement<'a> {
 
     /// The piece between two nodes that follows a curve, if there is one.
     fn piece_along(&self, n: [u32; 2], g: &EdgeGeom) -> Option<u32> {
+        let tol = 4.0 * self.tol;
+        let same = |p: &u32| same_piece(&self.pieces[*p as usize].geom, g, tol);
+        if n == [NONE; 2] {
+            // The first one that was made, as in the lists between nodes.
+            return self.rings.near(g.mid(), tol).filter(same).min();
+        }
         let list = self.between.get(&pair_key(n[0].min(n[1]), n[0].max(n[1])))?;
-        let same = |p: &u32| same_piece(&self.pieces[*p as usize].geom, g, 4.0 * self.tol);
         list.iter().copied().find(same)
     }
 
     fn add_piece(&mut self, piece: Piece) -> u32 {
         let (p, n) = (self.pieces.len() as u32, piece.n);
-        self.between.entry(pair_key(n[0].min(n[1]), n[0].max(n[1]))).or_default().push(p);
+        if n == [NONE; 2] {
+            self.rings.add(&piece.geom.bbox, p);
+        } else {
+            self.between.entry(pair_key(n[0].min(n[1]), n[0].max(n[1]))).or_default().push(p);
+        }
         self.pieces.push(piece);
         p
     }
@@ -1057,9 +1119,9 @@ impl<'a> Arrangement<'a> {
         let (mut i, mut j) = (0, 0);
         while i < l.len() && j < r.len() {
             match l[i].cmp(&r[j]) {
-                std::cmp::Ordering::Less => i += 1,
-                std::cmp::Ordering::Greater => j += 1,
-                std::cmp::Ordering::Equal => {
+                Ordering::Less => i += 1,
+                Ordering::Greater => j += 1,
+                Ordering::Equal => {
                     let node = &self.nodes[l[i] as usize];
                     let (t, d) = whole.nearest(node.p, c.closed);
                     let near = node.tol + 2.0 * self.tol;
