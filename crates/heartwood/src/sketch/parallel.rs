@@ -108,11 +108,24 @@ fn close(run: &mut Vec<(f64, Vec<Vec2>)>, end: f64, s: &Segment) -> Option<Optio
     let run = std::mem::take(run);
     let mut points: Vec<Point> = Vec::with_capacity(DEGREE * run.len() + 1);
     let mut knots = vec![run.first()?.0; DEGREE + 1];
+    let up = |p: &Vec2| vec3(p.x, p.y, 0.0);
     for (k, (t, net)) in run.iter().enumerate() {
-        if k > 0 {
-            knots.extend([*t; DEGREE]);
+        if k == 0 {
+            points.extend(net.iter().map(up));
+            continue;
         }
-        points.extend(net[usize::from(k > 0)..].iter().map(|p| vec3(p.x, p.y, 0.0)));
+        // Where the old curve runs evenly through a joint, both pieces have one
+        // derivative there. Then the point at the joint follows from its neighbours,
+        // and without it the curve is smooth however tightly it bends.
+        let (before, after) = (*t - run[k - 1].0, run.get(k + 1).map_or(end, |r| r.0) - *t);
+        let old = &run[k - 1].1;
+        let mean = old[DEGREE - 1].lerp(net[1], before / (before + after));
+        let even = dist(mean, net[0]) <= 1e-9 * dist(old[DEGREE - 1], net[1]);
+        if even {
+            points.pop();
+        }
+        knots.extend(std::iter::repeat_n(*t, DEGREE - even as usize));
+        points.extend(net[1..].iter().map(up));
     }
     knots.extend([end; DEGREE + 1]);
     let c = NurbsCurve::new(DEGREE, knots, points, None).ok()?;

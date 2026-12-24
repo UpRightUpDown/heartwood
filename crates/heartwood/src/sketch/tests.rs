@@ -632,14 +632,7 @@ fn judge(p: &Profile, d: f64, q: &Option<Profile>, sharp: bool, tol: f64, rng: &
         }
     }
     if let Some(q) = q {
-        let body = match extrude(q, Vec3::Z) {
-            Ok(b) => b,
-            // Hundreds of metres out, a control point is known to about 1e-10. A span
-            // of a spline that was cut next to a knot is too short then for its
-            // direction to be as exact as a smooth surface has to be.
-            Err(crate::sweep::SweepError::Surface(_)) if q.segs[0].a.norm() > 1e5 => return,
-            Err(e) => panic!("{e}"),
-        };
+        let body = extrude(q, Vec3::Z).unwrap_or_else(|e| panic!("{e}"));
         check(&body, TOL).unwrap();
         assert!((volume(&body) - q.area()).abs() < 1e-7 * q.area().max(1.0));
     }

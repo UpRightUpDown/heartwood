@@ -7,8 +7,9 @@ use super::nodes::{find, unite};
 use crate::TOL;
 use crate::math::{Frame, Vec2};
 use crate::sweep::profile::{
-    Profile, Segment, SegmentId, Wire, dist, join_up, open_corner, signed_area,
+    Profile, Segment, SegmentId, Shape, Wire, dist, join_up, open_corner, signed_area,
 };
+use crate::sweep::spline;
 
 /// A closed way along halves that visits no node twice.
 type Ring = Vec<Half>;
@@ -200,7 +201,17 @@ fn wire(
             seg = seg.reversed();
         }
         seg.id = id(h);
-        out.push(seg);
+        // A spline that was cut next to a knot, or that hardly moves at one, has a
+        // direction there that is made of rounding. It is cut where it is not smooth,
+        // as a drawn one is.
+        let parts = match &seg.shape {
+            Shape::Spline(c) if c.breaks().len() > 2 => spline::segments(c, seg.id),
+            _ => None,
+        };
+        match parts {
+            Some(parts) if parts.len() > 1 => out.extend(parts),
+            _ => out.push(seg),
+        }
         i = j;
     }
     Ok(out)

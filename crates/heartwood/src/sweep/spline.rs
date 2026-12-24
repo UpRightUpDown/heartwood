@@ -344,7 +344,7 @@ impl Fan {
 /// A curve that was drawn, as segments: split where it has a corner, and as
 /// lines and arcs where it is one. `None` when the curve comes to a stop at one
 /// of the ends of a part, so that it has no direction there.
-pub(super) fn segments(c: &NurbsCurve, id: SegmentId) -> Option<SmallVec<[Segment; 1]>> {
+pub(crate) fn segments(c: &NurbsCurve, id: SegmentId) -> Option<SmallVec<[Segment; 1]>> {
     let all: Vec<Net> = nets(c).collect();
     let breaks = c.breaks();
     let (t0, t1) = c.domain();
