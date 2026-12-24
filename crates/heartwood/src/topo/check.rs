@@ -1,7 +1,7 @@
 //! Validity checks.
 
 use super::body::{Body, EdgeId, Face, FaceId, VertId};
-use crate::geom::Surface;
+use crate::geom::{Curve, Surface};
 use crate::math::Point;
 use crate::par;
 use std::collections::HashSet;
@@ -59,7 +59,7 @@ pub fn check(b: &Body, tol: f64) -> Result<(), CheckError> {
             if v.is_some() {
                 let v = b.vertex(v);
                 let d = v.p.dist(p);
-                if d > tol + v.tol {
+                if d.is_nan() || d > tol + v.tol {
                     return Err(CheckError::VertexOffEdge(id, d));
                 }
             }
@@ -103,9 +103,10 @@ fn check_face(b: &Body, id: FaceId, f: &Face, tol: f64) -> Result<(), CheckError
             // Points that follow each other are close to each other on the
             // surface, too.
             let mut at = None;
-            let mut dist = |p: Point| match &f.surface {
+            let mut dist = |t: f64, p: Point| match &f.surface {
                 Surface::Nurbs(s) => {
-                    let near = at.map(|h| s.foot(p, Some(h))).filter(|uv| s.eval(*uv).dist(p) <= 4.0 * tol);
+                    let known = if let Curve::Section(c) = &g.curve { c.foot_on(s, t) } else { None };
+                    let near = known.or(at).map(|h| s.foot(p, Some(h))).filter(|uv| s.eval(*uv).dist(p) <= 4.0 * tol);
                     let uv = near.unwrap_or_else(|| s.foot(p, None));
                     at = Some(uv);
                     s.near_at(p, uv).0
@@ -113,8 +114,9 @@ fn check_face(b: &Body, id: FaceId, f: &Face, tol: f64) -> Result<(), CheckError
                 s => s.dist(p),
             };
             for k in 0..=6 {
-                let d = dist(g.curve.eval(g.t0 + (g.t1 - g.t0) * k as f64 / 6.0)).abs();
-                if d > 4.0 * tol {
+                let t = g.t0 + (g.t1 - g.t0) * k as f64 / 6.0;
+                let d = dist(t, g.curve.eval(t)).abs();
+                if d.is_nan() || d > 4.0 * tol {
                     return Err(CheckError::EdgeOffFace(x.edge, id, d));
                 }
             }
