@@ -383,7 +383,11 @@ pub(crate) fn integrate_edge<const N: usize>(
     }
 }
 
-/// Quadrature stops at this error, relative to the size of the body.
+/// Quadrature stops at this error, relative to the size of the body or, where
+/// that is more, to the distance of a round surface's axis. The integrands are
+/// rounded at that scale. For a gently curved face it is far larger than the
+/// body, and a finer target would have the quadrature split rounding noise
+/// without end.
 const TARGET: f64 = 1e-16;
 
 /// Makes all outputs comparable for a body of the given size.
@@ -1076,7 +1080,8 @@ fn ruled_face(b: &Body, f: &Face, about: Point, size: f64, err: &mut f64) -> Sum
             }
         }
         let a = Around { c: &g.curve, f: fr, about, cx: c.x, cy: c.y, p: &p, torus: None };
-        along(a, g, fin.fwd, size, &mut s, is_cone.then_some(&mut turned), err);
+        let span = size.max((c.x * c.x + c.y * c.y).sqrt());
+        along(a, g, fin.fwd, span, &mut s, is_cone.then_some(&mut turned), err);
     }
     add(&mut s, 1.0, &combine_turn(c.x, c.y, &p.coef(&rings)));
     for i in 0..10 {
@@ -1099,7 +1104,7 @@ fn sphere_face(b: &Body, f: &Face, s: &Surface, about: Point, size: f64, err: &m
     for fin in f.fins() {
         let g = &*b.edge(fin.edge).geom;
         let a = Around { c: &g.curve, f: fr, about, cx: c.x, cy: c.y, p: &p, torus: None };
-        along(a, g, fin.fwd, size, &mut out, None, err);
+        along(a, g, fin.fwd, size.max(c.norm()), &mut out, None, err);
     }
     let sense = if f.sense { 1.0 } else { -1.0 };
     // Without the north pole the area comes out positive, with it negative.
@@ -1114,7 +1119,7 @@ fn torus_face(b: &Body, f: &Face, about: Point, size: f64, err: &mut f64) -> Sum
     let c = fr.dir_to_local(fr.o - about);
     let ring = Ring::new(*major, *minor, c.z);
     let mut s = [0.0; 12];
-    let scale = scales(size, 1.0);
+    let scale = scales(size.max(major.abs() + minor), 1.0);
     // Area of the face in the parameter plane, up to whole tori. The loops are
     // strung together into one closed path through the unrolled plane, and the
     // links between them are taken off again.
