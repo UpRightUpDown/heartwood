@@ -483,7 +483,7 @@ fn show(b: &Body) {
             Surface::Cylinder { r, .. } => format!("cylinder r {r:.3}"),
             Surface::Cone { r, sin, cos, .. } => format!("cone r {r:.3} tan {:.3}", sin / cos),
             Surface::Sphere { r, .. } => format!("sphere r {r:.3}"),
-            Surface::Torus { major, minor, .. } => format!("torus {major:.3} {minor:.3}"),
+            other => format!("{other:?}"),
         };
         let loops: Vec<Vec<u32>> =
             f.loops.iter().map(|l| l.iter().map(|x| x.edge.0).collect()).collect();
