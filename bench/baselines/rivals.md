@@ -15,7 +15,7 @@ Every open source kernel for exact solids that we found on 24 December 2026, the
 | [cad-kernel](https://crates.io/crates/cad-kernel) 0.42.1 | Rust | MIT or Apache-2.0 | 24 Dec 2026 | Booleans, fillets, shells, STEP, no chamfers | The adapter of the suite |
 | [anvil-brep](https://github.com/swperb/anvilcad) 0.2.0 | Rust | MIT or Apache-2.0 | 10 Dec 2026 | Booleans of two solids, blends, shells | The adapter of the suite |
 | [remus](https://github.com/esaueng/remus) 2026.2.2 | Rust | Apache-2.0 | 24 Dec 2026 | Booleans, fillets, chamfers, shells, STEP | `runners/remus`. Its layout is that of brepkit |
-| [brepkit](https://github.com/andymai/brepkit) 4.12.12 | Rust | AGPL-3.0 | 21 Dec 2026 | The same | `runners/brepkit` |
+| [brepkit](https://github.com/andymai/brepkit) 4.12.12 | Rust | AGPL-3.0 | 21 Dec 2026 | The same, and distances, sections and splits | `runners/brepkit`. When an exact boolean fails it makes one of triangles, which the runner reports |
 | [vcad](https://github.com/muni-works/vcad) 0.10.0 | Rust | MIT for the crates, Apache-2.0 for the project | 24 Dec 2026 | Booleans, which may fall back to triangles, and blends of all edges at once | `runners/vcad` |
 | [truck](https://github.com/ricosjp/truck) at 32d7780 | Rust | Apache-2.0 | 24 Dec 2026 | Booleans of two solids with a tolerance, STEP | `runners/truck` |
 | [monstertruck](https://github.com/virtualritz/monstertruck) 0.4.3 | Rust | Apache-2.0 | 23 Nov 2026 | The same, grown out of truck | `runners/monstertruck` |

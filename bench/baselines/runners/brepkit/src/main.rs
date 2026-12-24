@@ -3,32 +3,71 @@
 //! Its volumes come from exact integrals where it has them, and otherwise from a
 //! mesh with a chord of 0.001 mm.
 
+use brepkit_check::classify::{ClassifyOptions, PointClassification, SolidClassifier};
+use brepkit_check::properties::face_integrator::integrate_face;
 use brepkit_io::step::{read_step, write_step};
 use brepkit_math::mat::Mat4;
+use brepkit_math::nurbs::curve::NurbsCurve;
+use brepkit_math::nurbs::intersection::intersect_nurbs_nurbs;
+use brepkit_math::nurbs::surface::NurbsSurface;
 use brepkit_math::vec::Point3;
 use brepkit_operations::OperationsError;
 use brepkit_operations::blend_ops::{chamfer_v2, fillet_v2};
-use brepkit_operations::boolean::{BooleanOp, BooleanOptions, boolean, compound_cut};
-use brepkit_operations::classify::{PointClassification, classify_point};
+use brepkit_operations::boolean::{BooleanOp, BooleanOptions, boolean, compound_cut, mesh_fallback_count};
+use brepkit_operations::compound_ops::fuse_all;
 use brepkit_operations::copy::copy_and_transform_solid;
-use brepkit_operations::distance::{point_to_edge, point_to_face};
+use brepkit_operations::distance::{point_to_edge, point_to_face, solid_to_solid_distance};
 use brepkit_operations::extrude::extrude;
 use brepkit_operations::measure::solid_volume;
 use brepkit_operations::primitives as prim;
+use brepkit_operations::section::section;
 use brepkit_operations::shell_op::shell;
+use brepkit_operations::split::split;
 use brepkit_operations::tessellate::tessellate_solid_with_tolerance;
 use brepkit_operations::transform::transform_solid;
 use brepkit_operations::validate::validate_solid;
 use brepkit_topology::Topology;
 use brepkit_topology::builder::make_planar_face;
-use brepkit_topology::edge::EdgeId;
+use brepkit_topology::compound::Compound;
+use brepkit_topology::edge::{Edge, EdgeCurve, EdgeId};
 use brepkit_topology::explorer::{solid_edges, solid_faces};
+use brepkit_topology::face::{Face, FaceSurface};
 use brepkit_topology::solid::SolidId;
-use kernel_bench::{Error, Frame, Kernel, Mesh, Res, Shape, Vec3, aside};
+use brepkit_topology::vertex::Vertex;
+use brepkit_topology::wire::{OrientedEdge, Wire};
+use kernel_bench::{Error, Frame, KNOTS, Kernel, Mesh, Res, Shape, Sheet, Vec3, aside, station};
 
 struct Brepkit {
     /// All solids live here, and solids are numbers.
     t: Topology,
+    /// How many results came out of its booleans of meshes up to now.
+    meshes: u64,
+    /// Whether free-form surfaces met since the last run.
+    splines: bool,
+}
+
+/// brepkit keeps the curves in which free-form surfaces met lately, so a second
+/// run would only look them up. There is no call to empty that store. It holds
+/// 2^19 points, so one pair of surfaces with exactly as many pushes out the rest.
+fn forget() -> Res<()> {
+    let sheet = |n: usize, z: f64| {
+        // Neither is flat, and they are far apart, so there is nothing to find.
+        let row = |x: f64| (0..n).map(|j| Point3::new(x, j as f64, z + x * (j % 2) as f64)).collect();
+        let knots = [0.0].into_iter().chain((0..n).map(|j| j as f64)).chain([n as f64 - 1.0]).collect();
+        NurbsSurface::new(1, 1, vec![0.0, 0.0, 1.0, 1.0], knots, vec![row(0.0), row(1.0)], vec![vec![1.0; n]; 2])
+    };
+    intersect_nurbs_nurbs(&sheet(2, 0.0)?, &sheet((1 << 18) - 2, 1000.0)?, 5, 0.0)?;
+    Ok(())
+}
+
+/// The free-form surface `heights` above its frame.
+fn sheet(at: &Frame, heights: &[Vec<f64>]) -> Res<NurbsSurface> {
+    let m = matrix(at);
+    let grid: Vec<Vec<Point3>> = (heights.iter().enumerate())
+        .map(|(i, row)| row.iter().enumerate().map(|(j, z)| m.mul_point(Point3::new(station(i), station(j), *z))).collect())
+        .collect();
+    let ones = grid.iter().map(|row| vec![1.0; row.len()]).collect();
+    Ok(NurbsSurface::new(3, 3, KNOTS.to_vec(), KNOTS.to_vec(), grid, ones)?)
 }
 
 fn matrix(f: &Frame) -> Mat4 {
@@ -37,6 +76,30 @@ fn matrix(f: &Frame) -> Mat4 {
 }
 fn point(p: &Vec3) -> Point3 {
     Point3::new(p[0], p[1], p[2])
+}
+
+fn direction(p: &Vec3) -> brepkit_math::vec::Vec3 {
+    brepkit_math::vec::Vec3::new(p[0], p[1], p[2])
+}
+
+/// The free-form surface with its four borders, moved down along z by `depth`.
+fn slab(t: &mut Topology, heights: &[Vec<f64>], depth: f64) -> Res<SolidId> {
+    let surface = sheet(&Frame { o: [0.0; 3], x: [1.0, 0.0, 0.0], y: [0.0, 1.0, 0.0], z: [0.0, 0.0, 1.0] }, heights)?;
+    let grid = surface.control_points().to_vec();
+    let n = grid.len() - 1;
+    let corner = [grid[0][0], grid[n][0], grid[n][n], grid[0][n]].map(|p| t.add_vertex(Vertex::new(p, 1e-7)));
+    let column = |j: usize| grid.iter().map(|row| row[j]).collect::<Vec<_>>();
+    // Each border runs with its parameter, so two of them are walked backwards.
+    let borders = [(0, 1, column(0), true), (1, 2, grid[n].clone(), true), (3, 2, column(n), false), (0, 3, grid[0].clone(), false)];
+    let mut wire = Vec::new();
+    for (from, to, points, forward) in borders {
+        let ones = vec![1.0; points.len()];
+        let curve = EdgeCurve::NurbsCurve(NurbsCurve::new(3, KNOTS.to_vec(), points, ones)?);
+        wire.push(OrientedEdge::new(t.add_edge(Edge::new(corner[from], corner[to], curve)), forward));
+    }
+    let wire = t.add_wire(Wire::new(wire, true)?);
+    let face = t.add_face(Face::new(wire, vec![], FaceSurface::Nurbs(surface)));
+    Ok(extrude(t, face, direction(&[0.0, 0.0, -1.0]), depth)?)
 }
 
 impl Brepkit {
@@ -66,7 +129,16 @@ impl Kernel for Brepkit {
                 let face = make_planar_face(t, &p, 1e-7)?;
                 (at, extrude(t, face, brepkit_math::vec::Vec3::new(0.0, 0.0, 1.0), *h)?)
             }
-            _ => return Err(Error::Unsupported),
+            Shape::Slab { at, heights, depth } => {
+                self.splines = true;
+                (at, slab(t, heights, *depth)?)
+            }
+            Shape::Field { at, heights } => {
+                self.splines = true;
+                // brepkit cuts the slab at z = 0 itself.
+                let deep = slab(t, heights, 60.0)?;
+                (at, split(t, deep, Point3::new(0.0, 0.0, 0.0), direction(&[0.0, 0.0, 1.0]))?.positive)
+            }
         };
         transform_solid(t, id, &matrix(at))?;
         Ok(id)
@@ -79,6 +151,10 @@ impl Kernel for Brepkit {
     }
     fn cut(&mut self, a: &SolidId, b: &SolidId) -> Res<SolidId> {
         Ok(boolean(&mut self.t, BooleanOp::Cut, *a, *b)?)
+    }
+    fn union_all(&mut self, all: &[&SolidId]) -> Res<SolidId> {
+        let all = self.t.add_compound(Compound::new(all.iter().map(|s| **s).collect()));
+        Ok(fuse_all(&mut self.t, all)?)
     }
     fn cut_all(&mut self, a: &SolidId, tools: &[&SolidId]) -> Res<SolidId> {
         let tools: Vec<SolidId> = tools.iter().map(|t| **t).collect();
@@ -116,6 +192,10 @@ impl Kernel for Brepkit {
         Ok(solid_volume(&self.t, *a, 1e-3)?)
     }
     fn check(&mut self, a: &SolidId) -> Res<Option<String>> {
+        let made = mesh_fallback_count();
+        if std::mem::replace(&mut self.meshes, made) != made {
+            return Ok(Some("a boolean of meshes made this, so its faces are triangles".into()));
+        }
         let r = validate_solid(&self.t, *a)?;
         Ok((!r.is_valid()).then(|| format!("{:?}", r.issues.first())))
     }
@@ -125,16 +205,47 @@ impl Kernel for Brepkit {
         Ok(Mesh { points, triangles: m.indices.chunks_exact(3).map(|t| [t[0], t[1], t[2]]).collect() })
     }
     fn inside(&mut self, a: &SolidId, points: &[Vec3]) -> Res<usize> {
+        let (solid, options) = (SolidClassifier::new(&self.t, *a)?, ClassifyOptions::default());
         let mut n = 0;
         for p in points {
-            n += usize::from(matches!(classify_point(&self.t, *a, point(p), 0.1, 1e-7)?, PointClassification::Inside));
+            n += usize::from(matches!(solid.classify(point(p), &options)?, PointClassification::Inside));
         }
         Ok(n)
+    }
+    fn hits(&mut self, a: &SolidId, rays: &[(Vec3, Vec3)]) -> Res<usize> {
+        let solid = SolidClassifier::new(&self.t, *a)?;
+        let mut n = 0;
+        for (from, to) in rays {
+            n += solid.ray_crossings(point(from), direction(to))? as usize;
+        }
+        Ok(n)
+    }
+    fn distance(&mut self, a: &SolidId, b: &SolidId) -> Res<f64> {
+        Ok(solid_to_solid_distance(&self.t, *a, *b)?.distance)
+    }
+    fn section(&mut self, a: &SolidId, o: Vec3, n: Vec3) -> Res<f64> {
+        let cut = section(&mut self.t, *a, point(&o), direction(&n))?;
+        let mut area = 0.0;
+        for f in cut.faces {
+            area += integrate_face(&self.t, f, 5)?.area;
+        }
+        Ok(area)
+    }
+    fn split(&mut self, a: &SolidId, o: Vec3, n: Vec3) -> Res<[SolidId; 2]> {
+        let parts = split(&mut self.t, *a, point(&o), direction(&n))?;
+        Ok([parts.positive, parts.negative])
+    }
+    fn cross(&mut self, a: &Sheet, b: &Sheet) -> Res<Vec<Vec<Vec3>>> {
+        self.splines = true;
+        // Its booleans ask for 32 samples and steps of 0.01 too.
+        let found = intersect_nurbs_nurbs(&sheet(&a.at, &a.heights)?, &sheet(&b.at, &b.heights)?, 32, 0.01)?;
+        Ok(found.iter().map(|c| c.points.iter().map(|p| [p.point.x(), p.point.y(), p.point.z()]).collect()).collect())
     }
     fn write_step(&mut self, a: &SolidId) -> Res<Vec<u8>> {
         Ok(write_step(&self.t, &[*a])?.into_bytes())
     }
     fn read_step(&mut self, text: &[u8]) -> Res<SolidId> {
+        self.splines = true;
         match read_step(std::str::from_utf8(text)?, &mut self.t)?[..] {
             [id] => Ok(id),
             ref all => Err(Error::Refused(format!("{} solids instead of one", all.len()))),
@@ -142,10 +253,13 @@ impl Kernel for Brepkit {
     }
     fn reset(&mut self) {
         self.t = Topology::new();
+        if std::mem::take(&mut self.splines) {
+            forget().expect("the two surfaces are valid");
+        }
     }
 }
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    kernel_bench::run(&mut Brepkit { t: Topology::new() }, &args);
+    kernel_bench::run(&mut Brepkit { t: Topology::new(), meshes: 0, splines: false }, &args);
 }
