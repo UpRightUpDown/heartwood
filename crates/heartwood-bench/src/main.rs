@@ -10,6 +10,7 @@
 //! ```
 
 mod cases;
+mod clock;
 mod fuzz;
 mod mem;
 #[cfg(feature = "profile")]

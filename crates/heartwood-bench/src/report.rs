@@ -12,6 +12,9 @@ use std::time::Instant;
 pub struct Times {
     pub min: f64,
     pub median: f64,
+    /// Least processor time of the calling thread. Other programs disturb it
+    /// far less than the other two.
+    pub cpu: f64,
     pub n: usize,
     pub mem: Memory,
 }
@@ -27,7 +30,7 @@ fn mode() -> &'static str {
 impl Times {
     fn row(&self, case: &str) -> Value {
         json!({"case": case, "kernel": "heartwood", "mode": mode(), "ms_min": self.min,
-            "ms_median": self.median, "n": self.n, "allocations": self.mem.count,
+            "ms_median": self.median, "ms_cpu": self.cpu, "n": self.n, "allocations": self.mem.count,
             "peak_bytes": self.mem.peak, "kept_bytes": self.mem.kept, "error": null})
     }
 }
@@ -37,19 +40,21 @@ pub fn measure<I, O>(mut setup: impl FnMut() -> I, mut op: impl FnMut(I) -> O) -
     let input = setup();
     let (mem, mut out) = count(|| op(input));
     let mut times: Vec<f64> = Vec::new();
+    let mut cpu = f64::INFINITY;
     let start = Instant::now();
     while times.len() < 5 || (start.elapsed().as_secs_f64() < 0.4 && times.len() < 2000) {
         if start.elapsed().as_secs_f64() > 20.0 && !times.is_empty() {
             break;
         }
         let input = setup();
-        let t = Instant::now();
+        let (t, c) = (Instant::now(), crate::clock::now());
         let next = op(input);
+        cpu = cpu.min(crate::clock::since(c));
         times.push(t.elapsed().as_secs_f64() * 1e3);
         out = next;
     }
     times.sort_by(f64::total_cmp);
-    (Times { min: times[0], median: times[times.len() / 2], n: times.len(), mem }, out)
+    (Times { min: times[0], median: times[times.len() / 2], cpu, n: times.len(), mem }, out)
 }
 
 pub struct Report {
@@ -64,8 +69,8 @@ pub fn root() -> PathBuf {
 impl Report {
     pub fn new(filter: &[String]) -> Report {
         println!(
-            "{:<30}{:>12}{:>12}{:>9}{:>9}{:>7}{:>7}{:>11}  notes",
-            "case", "min ms", "median ms", "allocs", "peak kB", "faces", "edges", "volume off"
+            "{:<30}{:>12}{:>12}{:>10}{:>9}{:>9}{:>7}{:>7}{:>11}  notes",
+            "case", "min ms", "median ms", "cpu ms", "allocs", "peak kB", "faces", "edges", "volume off"
         );
         Report { rows: Vec::new(), filter: filter.to_vec() }
     }
@@ -96,9 +101,10 @@ impl Report {
             let (t, out) = measure(setup, op);
             let mut row = t.row(case);
             let line = format!(
-                "{case:<30}{:>12.4}{:>12.4}{:>9}{:>9.1}",
+                "{case:<30}{:>12.4}{:>12.4}{:>10.4}{:>9}{:>9.1}",
                 t.min,
                 t.median,
+                t.cpu,
                 t.mem.count,
                 t.mem.peak as f64 / 1e3
             );
@@ -156,9 +162,10 @@ impl Report {
             let (t, out) = measure(setup, op);
             let facts = facts(&out);
             println!(
-                "{case:<30}{:>12.4}{:>12.4}{:>9}{:>9.1}  {facts}",
+                "{case:<30}{:>12.4}{:>12.4}{:>10.4}{:>9}{:>9.1}  {facts}",
                 t.min,
                 t.median,
+                t.cpu,
                 t.mem.count,
                 t.mem.peak as f64 / 1e3
             );

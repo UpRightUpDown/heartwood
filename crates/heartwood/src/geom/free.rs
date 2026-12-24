@@ -309,48 +309,67 @@ impl Free {
     }
 
     /// A box around the part with parameters in the given ranges, which may
-    /// reach beyond the domain.
+    /// reach beyond the domain. It is about half a percent larger than need be
+    /// at most.
     pub fn bbox_of(&self, u: (f64, f64), v: (f64, f64)) -> Aabb {
-        let clip = |a: (f64, f64), b: (f64, f64)| (a.0.max(b.0), a.1.min(b.1));
-        // A box of points of the surface shows which cells can make the result
-        // larger. Only these are looked at more closely.
-        let (mut known, mut out) = (Aabb::EMPTY, Aabb::EMPTY);
-        let mut near: SmallVec<[&Cell; 32]> = SmallVec::new();
-        let mut todo: SmallVec<[&Cell; 32]> = smallvec![self.cells()];
-        while let Some(c) = todo.pop() {
-            let (x, y) = (clip(c.u, u), clip(c.v, v));
-            if x.0 > x.1 || y.0 > y.1 {
-                continue;
-            }
-            if let Part::Block = c.part {
-                todo.extend(self.halves(c).into_iter().flatten());
-                continue;
-            }
-            for (u, v) in [(x.0, y.0), (x.1, y.0), (x.0, y.1), (x.1, y.1)] {
-                known.add(self.eval(vec2(u, v)));
-            }
-            near.push(c);
-        }
-        let slack = 1e-3 * known.diagonal();
-        while let Some(c) = near.pop() {
-            let (x, y) = (clip(c.u, u), clip(c.v, v));
-            if x.0 > x.1 || y.0 > y.1 {
-                continue;
-            }
-            let whole = x == c.u && y == c.v;
-            if whole && (known.grow(slack).contains_box(&c.bbox) || out.contains_box(&c.bbox)) {
-                out = out.union(c.bbox);
-            } else if let Some(two) = self.halves(c) {
-                for c in two {
-                    let (x, y) = (clip(c.u, u), clip(c.v, v));
-                    if x.0 <= x.1 && y.0 <= y.1 {
-                        let mid = vec2(0.5 * (x.0 + x.1), 0.5 * (y.0 + y.1));
-                        [vec2(x.0, y.0), vec2(x.1, y.1), mid].iter().for_each(|p| known.add(self.eval(*p)));
-                    }
+        type Range = (f64, f64);
+        const DEEP: u32 = 12;
+        let (bu, bv) = self.s.breaks();
+        // The part of each stretch between two breaks that is in the range, as
+        // fractions of the stretch.
+        let inside = |b: &[f64], r: Range| -> SmallVec<[(usize, Range); 8]> {
+            let part = |(i, w): (usize, &[f64])| {
+                let at = |x: f64| ((x - w[0]) / (w[1] - w[0])).clamp(0.0, 1.0);
+                (r.0 < w[1] && r.1 > w[0]).then(|| (i, (at(r.0), at(r.1))))
+            };
+            b.windows(2).enumerate().filter_map(part).collect()
+        };
+        // Corners of a control net are points of the surface. The box of these
+        // shows which pieces can make the result larger, and only those are
+        // looked at more closely.
+        let known = std::cell::Cell::new(Aabb::EMPTY);
+        let (nu, nv) = (self.s.degrees().0 + 1, self.s.degrees().1 + 1);
+        let look = |i: usize, j: usize, x: Range, y: Range, depth: u32| {
+            let net: SmallVec<[Point; 16]> = self.s.part(i, j, x, y).iter().map(at).collect();
+            let mut b = known.get();
+            [0, nu - 1, nu * (nv - 1), nu * nv - 1].iter().for_each(|&k| b.add(net[k]));
+            known.set(b);
+            // How far the rows and the columns are from straight.
+            let bent = |step: usize, k: usize| (net[k] + net[k + 2 * step] - net[k + step] * 2.0).norm2();
+            let (mut rows, mut columns) = (0.0f64, 0.0f64);
+            for k in 0..nu * nv {
+                if k % nu + 2 < nu {
+                    rows = rows.max(bent(1, k));
                 }
-                near.extend(two);
+                if k / nu + 2 < nv {
+                    columns = columns.max(bent(nu, k));
+                }
+            }
+            (i, j, x, y, depth, Aabb::from_points(net), rows >= columns)
+        };
+        let mut todo: SmallVec<[_; 32]> = SmallVec::new();
+        let across = inside(bv, v);
+        for (i, x) in inside(bu, u) {
+            todo.extend(across.iter().map(|&(j, y)| look(i, j, x, y, 0)));
+        }
+        if todo.is_empty() {
+            return self.s.bbox(u, v);
+        }
+        let mut out = Aabb::EMPTY;
+        while let Some((i, j, x, y, depth, bbox, along_u)) = todo.pop() {
+            let close = known.get().grow(5e-3 * known.get().diagonal()).contains_box(&bbox);
+            if close || depth == DEEP || out.contains_box(&bbox) {
+                out = out.union(bbox);
+                continue;
+            }
+            let half = |r: Range| {
+                let m = 0.5 * (r.0 + r.1);
+                [(r.0, m), (m, r.1)]
+            };
+            if along_u {
+                todo.extend(half(x).map(|x| look(i, j, x, y, depth + 1)));
             } else {
-                out = out.union(if whole { c.bbox } else { self.s.bbox(x, y) });
+                todo.extend(half(y).map(|y| look(i, j, x, y, depth + 1)));
             }
         }
         out
