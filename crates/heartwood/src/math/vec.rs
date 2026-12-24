@@ -105,12 +105,11 @@ impl Vec3 {
     ///
     /// Of a vector almost along `n` little more than rounding is left, which is not
     /// perpendicular to anything. Taking the part along `n` out twice leaves a vector
-    /// that is. Where the second time takes most of it away as well, it needs a third.
+    /// that is, however short.
     #[inline]
     pub fn reject(self, n: Vec3) -> Vec3 {
         let q = self - n * self.dot(n);
-        let r = q - n * q.dot(n);
-        if r.norm2() < 0.25 * q.norm2() { r - n * r.dot(n) } else { r }
+        q - n * q.dot(n)
     }
     #[inline]
     pub fn is_finite(self) -> bool {
