@@ -127,12 +127,18 @@ pub fn find_root_to(
 ) -> f64 {
     let (mut a, mut fa, mut b, mut fb) = (a, fa, b, fb);
     let mut side = 0i8;
-    for it in 0..80 {
+    let mut halve = false;
+    // A little further towards the other end. A step next to nothing means that
+    // the value at an end is next to nothing. That end is not the root that is
+    // asked for unless the sign changes there.
+    let on = |m: f64, to: f64| m + 4.0 * (2.0 * f64::EPSILON * m.abs() + tol) * (to - m).signum();
+    for it in 0..120 {
         let w = b - a;
         if w.abs() <= 4.0 * f64::EPSILON * (a.abs() + b.abs()) + tol + 1e-300 {
             break;
         }
-        let mut m = if it % 4 == 3 { a + 0.5 * w } else { b - fb * w / (fb - fa) };
+        let mut m = if halve || it % 4 == 3 { a + 0.5 * w } else { b - fb * w / (fb - fa) };
+        halve = false;
         if !(m > a.min(b) && m < a.max(b)) {
             m = a + 0.5 * w;
         }
@@ -142,7 +148,12 @@ pub fn find_root_to(
         }
         if (fm > 0.0) == (fb > 0.0) {
             if (m - b).abs() <= 2.0 * f64::EPSILON * m.abs() + tol {
-                return m;
+                let q = on(m, a);
+                let past = !(q > a.min(b) && q < a.max(b));
+                if past || (g(q) > 0.0) != (fb > 0.0) {
+                    return m;
+                }
+                halve = true;
             }
             b = m;
             fb = fm;
@@ -152,7 +163,12 @@ pub fn find_root_to(
             side = 1;
         } else {
             if (m - a).abs() <= 2.0 * f64::EPSILON * m.abs() + tol {
-                return m;
+                let q = on(m, b);
+                let past = !(q > a.min(b) && q < a.max(b));
+                if past || (g(q) > 0.0) == (fb > 0.0) {
+                    return m;
+                }
+                halve = true;
             }
             a = m;
             fa = fm;
@@ -490,6 +506,23 @@ mod tests {
         for (z, r) in z.iter().zip(r) {
             assert!((z.t - r).abs() < 1e-6, "{} {}", z.t, r);
         }
+    }
+
+    /// A value next to zero at an end once passed for the root.
+    #[test]
+    fn a_root_in_the_middle_and_almost_one_at_an_end() {
+        // Zero at a quarter and, but for rounding, at the end.
+        for tiny in [1e-17, 1e-12, 1e-6] {
+            let f = |x: f64| (x - 0.25) * (1.0 - x + tiny);
+            for (a, b) in [(0.0, 1.0), (1.0, 0.0)] {
+                let x = find_root(f, a, f(a), b, f(b));
+                assert!((x - 0.25).abs() < 1e-15, "{tiny}: {x}");
+            }
+        }
+        let c = [1.0, 0.2, -0.3, -0.2, -1e-18];
+        let mut out = Vec::new();
+        bernstein_roots(&c, &mut |x| out.push(x));
+        assert!(out.len() == 1 && out[0] > 0.1 && out[0] < 0.9, "{out:?}");
     }
 
     #[test]

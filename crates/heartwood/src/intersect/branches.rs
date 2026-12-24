@@ -328,9 +328,20 @@ pub struct Path<'a> {
     pub marks: &'a dyn Fn() -> Params,
     pub near: &'a dyn Fn(Point) -> bool,
     pub sides: (&'a Surface, &'a Surface),
-    /// The direction by the parameter, for a path that is only about right: its
-    /// points are off the surfaces by up to this much.
-    pub loose: Option<(&'a dyn Fn(f64) -> Vec3, f64)>,
+    /// For a path that is only about right.
+    pub loose: Option<Loose<'a>>,
+}
+
+/// The points of a path that is only about right are used as they are where the
+/// surfaces hardly tell the branches apart.
+#[derive(Clone, Copy)]
+pub struct Loose<'a> {
+    /// The direction by the parameter.
+    pub way: &'a dyn Fn(f64) -> Vec3,
+    /// How far the points are off the surfaces, at most.
+    pub gap: f64,
+    /// How far a cubic between two of them may be.
+    pub most: f64,
 }
 
 /// A place on a curve that two surfaces have in common, with what tells how fast
@@ -398,7 +409,7 @@ impl Path<'_> {
         let at = (self.at)(t).filter(|p| p.is_finite()).map(|p| {
             let (k, l) = (a.max_curvature(p), b.max_curvature(p));
             let mut x = Place::new(p, a.normal(p).cross(b.normal(p)), k + l);
-            if let Some((way, gap)) = self.loose {
+            if let Some(Loose { way, gap, .. }) = self.loose {
                 x.d = way(t);
                 // A gap between the surfaces moves the curve by the gap over the
                 // sine, which has to be little compared with the way to another
@@ -417,9 +428,9 @@ impl Path<'_> {
     fn hides(&self, a: &Stop, b: &Stop) -> bool {
         let (Some(p), Some(q)) = (a.at, b.at) else { return false };
         let at = |k: f64| self.stop(a.t + k * (b.t - a.t)).at;
-        if let (true, Some((_, gap))) = (p.fixed || q.fixed, self.loose) {
+        if let (true, Some(l)) = (p.fixed || q.fixed, self.loose) {
             // The cubic is the curve here, so it has to be as good as the points.
-            let least = 2.0 * gap + 1e-10;
+            let least = (2.0 * l.gap + 1e-10).min(l.most);
             return [0.3, 0.65].into_iter().any(|k| {
                 let x = p.cubic(&q, k);
                 let off = self.sides.0.dist(x).abs().max(self.sides.1.dist(x).abs());

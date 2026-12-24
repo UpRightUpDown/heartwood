@@ -783,37 +783,49 @@ impl<'a, S: Shape, const N: usize, const M: usize> Tracer<'a, S, N, M> {
                 -1
             }
         };
-        let (t0, t1) = self.part(z, [0.0; 2], v.g);
-        const STEPS: i32 = 32;
-        let mut signs: SmallVec<[i32; 8]> = SmallVec::new();
-        for i in 0..=STEPS {
-            let s = low(t0 + (t1 - t0) * (0.001 + 0.998 * i as f64 / STEPS as f64));
-            if signs.last() != Some(&s) {
-                signs.push(s);
+        // How far the box goes along the valley, corners included.
+        let corners = [(0, 0), (0, 1), (1, 0), (1, 1)].map(|(i, j)| {
+            let x = [z.x[0] as f64 + (i * z.size[0]) as f64, z.x[1] as f64 + (j * z.size[1]) as f64];
+            self.seen(z, v, x).0
+        });
+        // The contact is one place, so on each side of it the bottom is above zero, or
+        // two branches come in where it is below. Those can leave the box before its
+        // last corner, and what is left of the box there is above zero.
+        let mut sum = 0;
+        for end in [corners.iter().fold(0.0, |m, t| f64::min(m, *t)), corners.iter().fold(0.0, |m, t| f64::max(m, *t))] {
+            const STEPS: i32 = 16;
+            let (mut last, mut below) = (0, false);
+            for i in 1..=STEPS {
+                let s = low(0.999 * end * i as f64 / STEPS as f64);
+                if (last == 1 && s < 1) || (last == 0 && below && s < 0) {
+                    return None;
+                }
+                (last, below) = (s, below || s < 0);
             }
+            if last == 0 && !below {
+                return None;
+            }
+            sum += if below { 2 } else { 0 };
         }
-        // Two branches come in at an end where the bottom is below zero.
-        match signs[..] {
-            [1] | [1, 0, 1] => Some(0),
-            [1, 0, -1] | [-1, 0, 1] | [1, -1] | [-1, 1] => Some(2),
-            [-1, 0, -1] => Some(4),
-            _ => None,
-        }
+        Some(sum)
+    }
+
+    /// A place seen from a contact: how far it is along the valley and across it.
+    fn seen(&self, z: &Zone, v: &Valley, x: [f64; 2]) -> (f64, f64) {
+        let d = [0, 1].map(|k| {
+            let end = self.axes[k].end() as f64;
+            let d = x[k] - z.at[k];
+            if self.axes[k].periodic { d - (d / end).round() * end } else { d }
+        });
+        let det = v.g[0] * v.e[1] - v.g[1] * v.e[0];
+        ((d[0] * v.e[1] - d[1] * v.e[0]) / det, (v.g[0] * d[1] - v.g[1] * d[0]) / det)
     }
 
     /// Points on a branch from the border of a zone to the contact in it.
     fn lead(&self, z: &Zone, from: [f64; 2]) -> Vec<Point> {
         let mut out = Vec::new();
         let Some(v) = &z.valley else { return out };
-        // The knot, seen from the contact, along the valley and across it.
-        let d = [0, 1].map(|k| {
-            let end = self.axes[k].end() as f64;
-            let d = from[k] - z.at[k];
-            if self.axes[k].periodic { d - (d / end).round() * end } else { d }
-        });
-        let det = v.g[0] * v.e[1] - v.g[1] * v.e[0];
-        let t = (d[0] * v.e[1] - d[1] * v.e[0]) / det;
-        let s = (v.g[0] * d[1] - v.g[1] * d[0]) / det;
+        let (t, s) = self.seen(z, v, from);
         // Whether it is on the far side of the valley. The function is zero there and
         // rises away from the bottom.
         let f = |s: f64| self.value(place(z, v, t, s)) * v.up;

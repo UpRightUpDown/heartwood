@@ -15,7 +15,7 @@
 //!   part of the intersection. If they touch along it, it counts twice, and what
 //!   is left is a conic.
 
-use super::branches::{self, Branches, Path};
+use super::branches::{self, Branches, Loose, Path};
 use super::surfaces::{Out, Quadric, Rulings, SectionPiece, plane_cone, plane_cylinder};
 use crate::geom::{Curve, Surface};
 use crate::math::poly::Params;
@@ -27,10 +27,16 @@ use std::f64::consts::PI;
 /// these pairs. Returns whether they are.
 pub(super) fn from_apex(a: &Surface, b: &Surface, out: &mut Out) -> bool {
     for (s, t) in [(a, b), (b, a)] {
-        if let Some((p, w)) = touching_ruling(s, t, out) {
+        if let Some((p, w)) = touching_ruling(s, t, out, out.tol) {
             beside_ruling(s, t, p, w, out);
             return true;
         }
+    }
+    // Surfaces that part along a line by little more than the tolerance neither
+    // touch nor cross clearly. The next larger tolerance is for them.
+    if touching_ruling(a, b, out, 10.0 * out.tol).is_some() {
+        out.lost = true;
+        return true;
     }
     for (s, t) in [(a, b), (b, a)] {
         if let Some(sweep) = FromApex::new(s, t, out) {
@@ -148,6 +154,10 @@ impl<'a> FromApex<'a> {
             }
         }
         if !on && !shared {
+            // A ruling that is off by little more than the tolerance is neither a
+            // line of the other surface nor clear of it. The next larger tolerance
+            // is for that.
+            out.lost |= gap > 0.0 && gap <= 10.0 * out.tol;
             return None;
         }
         // The apex of a slender cone can be far off although the ruling fits.
@@ -296,7 +306,8 @@ impl<'a> FromApex<'a> {
                 None => self.way(h),
             }
         };
-        let (sides, loose) = ((self.cone, self.other), Some((&way as &dyn Fn(f64) -> Vec3, self.gap)));
+        let sides = (self.cone, self.other);
+        let loose = Some(Loose { way: &way, gap: self.gap, most: 0.5 * out.tol });
         let path = Path { at: &at, marks: &marks, near: &near, sides, loose };
         // So close to an apex no point tells more than the ruling does.
         let still: SmallVec<[(Point, f64); 2]> =
@@ -374,7 +385,7 @@ pub(super) fn rulings_along(cone: &Surface, n: Vec3) -> SmallVec<[Vec3; 2]> {
 /// A line that lies in two cylinders or cones, by a point and its direction, if
 /// they touch along it. Next to it they may cross, but by less than the
 /// tolerance.
-fn touching_ruling(a: &Surface, b: &Surface, out: &Out) -> Option<(Point, Vec3)> {
+fn touching_ruling(a: &Surface, b: &Surface, out: &Out, tol: f64) -> Option<(Point, Vec3)> {
     let (f, g) = (a.frame(), b.frame());
     let (r, sin, cos) = match a {
         Surface::Cylinder { r, .. } => (*r, 0.0, 1.0),
@@ -401,7 +412,7 @@ fn touching_ruling(a: &Surface, b: &Surface, out: &Out) -> Option<(Point, Vec3)>
             }
         }
         let len = v1 - v0;
-        if len < 0.05 * reach || [v0, v1].iter().any(|&v| b.dist(p + w * v).abs() > out.tol) {
+        if len < 0.05 * reach || [v0, v1].iter().any(|&v| b.dist(p + w * v).abs() > tol) {
             return None;
         }
         // Across the line, at the distance y, the surfaces are `gap + twist y +
@@ -423,8 +434,8 @@ fn touching_ruling(a: &Surface, b: &Surface, out: &Out) -> Option<(Point, Vec3)>
         let slope = (all[N as usize].2 - all[0].2).abs() / len;
         let round = |s: &(f64, f64, f64)| s.0.abs() + s.1 * (2.0 * s.1 / slope).sqrt();
         let deep = |s: &(f64, f64, f64)| (s.0 - 0.5 * s.1 * s.1 / s.2).abs();
-        let flat = all.iter().all(|s| deep(s).min(round(s)) <= out.tol)
-            && all.windows(2).all(|w| w[0].2 * w[1].2 > 0.0 || w.iter().all(|s| round(s) <= out.tol));
+        let flat = all.iter().all(|s| deep(s).min(round(s)) <= tol)
+            && all.windows(2).all(|w| w[0].2 * w[1].2 > 0.0 || w.iter().all(|s| round(s) <= tol));
         flat.then_some((p + w * (0.5 * (v0 + v1)), w))
     })
 }
@@ -457,22 +468,41 @@ fn beside_ruling(a: &Surface, b: &Surface, p: Point, w: Vec3, out: &mut Out) {
     let twist = a.normal(x).cross(b.normal(x)).norm();
     for c in conic.curves {
         // Not on the mirror image of a cone.
-        let right = |y: Point| b.apex().is_none_or(|o| (y - o).dot(b.frame().z) >= 0.0);
+        let height = |t: f64| {
+            b.apex().map_or(1.0, |o| (c.curve.eval(t) - o).dot(b.frame().z))
+        };
+        let (mut low, mut high) = (height(c.t0).min(height(c.t1)), height(c.t0).max(height(c.t1)));
+        if c.closed {
+            // An ellipse, along which that goes like a sine.
+            let (x, y) = (height(0.0), height(PI));
+            let mid = 0.5 * (x + y);
+            let (x, y) = (x - mid, height(0.5 * PI) - mid);
+            let r = (x * x + y * y).sqrt();
+            (low, high) = (mid - r, mid + r);
+        }
+        if high <= 0.0 {
+            continue;
+        }
         let gap = (0..=32).map(|i| c.curve.eval(c.t0 + (c.t1 - c.t0) * i as f64 / 32.0));
         let gap = gap.filter(|y| out.region.dist2(*y) == 0.0).map(|y| b.dist(y).abs());
         let gap = gap.fold(0.0, f64::max);
-        if gap <= 0.5 * out.tol {
+        if gap <= 0.5 * out.tol && low >= 0.0 {
             // Usually it is as good as exact.
             out.curves.push(c);
             continue;
         }
-        let at = |t: f64| Some(c.curve.eval(t)).filter(|y| right(*y));
+        let at = |t: f64| (height(t) >= 0.0).then(|| c.curve.eval(t));
         let way = |t: f64| c.curve.d1(t).1.unit();
         let gap = gap.min(4.0 * out.tol) + 2.0 * twist * twist / round;
-        let loose = Some((&way as &dyn Fn(f64) -> Vec3, gap));
+        let loose = Some(Loose { way: &way, gap, most: 0.5 * out.tol });
         let path = Path { at: &at, marks: &Params::new, near: &|_| true, sides: (a, b), loose };
         let mut br = Branches::default();
         branches::sample(&path, [c.t0, c.t1], c.closed, &out.region, &[], &mut br.curves);
+        // Where it is taken for the curve it has to be good enough for one.
+        for l in &br.curves {
+            let kept = l.points.iter().zip(&l.fixed).filter(|x| x.1.is_some());
+            out.lost |= kept.into_iter().any(|x| b.dist(*x.0).abs() > out.tol);
+        }
         out.traced(a, b, br);
     }
 }

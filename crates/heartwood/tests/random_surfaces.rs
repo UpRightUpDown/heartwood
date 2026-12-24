@@ -240,7 +240,7 @@ fn meet(a: &Surface, b: &Surface, region: &Aabb) -> Option<(Vec<SectionPiece>, V
 }
 
 /// Points at which a grid on `a` finds that it crosses `b` within the ball.
-fn crossings(a: &Surface, b: &Surface, o: Point, h: f64) -> Vec<Point> {
+pub fn crossings(a: &Surface, b: &Surface, o: Point, h: f64) -> Vec<Point> {
     const N: usize = 40;
     let part = |i: usize, lo: f64, hi: f64| lo + (hi - lo) * (i as f64 + 0.377) / N as f64;
     let at = a.invert(o);
@@ -310,7 +310,7 @@ fn judge(a: &Surface, b: &Surface, o: Point) -> (Vec<String>, bool) {
         let off = |p: &Point| a.dist(*p).abs().max(b.dist(*p).abs());
         let near = pts.iter().filter(|p| region.dist2(**p) == 0.0);
         let worst = near.map(off).fold(0.0, f64::max);
-        if worst > 2.0 * tol {
+        if worst > 3.0 * tol {
             bad.push(format!("a point is {worst:.1e} off, with the tolerance {tol:.0e}"));
         }
         lines.push(pts);

@@ -358,7 +358,7 @@ pub(super) fn plane_cone(f: &Frame, cone: &Surface, out: &mut Out) {
         }
         return;
     }
-    let far = |t: f64| !(t.abs() <= 1e4 * (out.region.diagonal() + r.abs()));
+    let far = |t: f64| !(t.abs() <= 1e3 * (out.region.diagonal() + r.abs()));
     if far(t1) || far(t2) {
         // Too long for a conic about a centre to be accurate.
         return stretched_conic(f, cone, out);
@@ -1123,6 +1123,13 @@ fn torus_general(t: &Surface, b: &Surface, out: &mut Out) {
     if let Some(u) = touching_circle(t, b, out) {
         return beside_circle(t, b, u, out);
     }
+    // An apex that is off the torus by little more than the tolerance is neither on
+    // it nor clear of it. The next larger tolerance is for that.
+    let off = b.apex().map_or(0.0, |x| t.dist(x).abs());
+    if off > out.tol && off <= 10.0 * out.tol {
+        out.lost = true;
+        return;
+    }
     let shape = OnTorus::new(t, b, out);
     for turn in [0.1371, 0.4219, 0.6173] {
         let axes = shape.axes(turn);
@@ -1309,14 +1316,22 @@ fn trig_nets(axes: &[Axis; 2], f: impl Fn(Vec2) -> f64) -> Vec<Net<5, 5>> {
 /// Moves `p`, which is close to both surfaces, onto both.
 fn land(a: &Surface, b: &Surface, p: Point) -> Point {
     let mut q = p;
-    for _ in 0..4 {
-        let ((da, na), (db, nb)) = (a.near(q), b.near(q));
+    let ((mut da, mut na), (mut db, mut nb)) = (a.near(q), b.near(q));
+    for _ in 0..8 {
         let c = na.dot(nb);
-        let det = 1.0 - c * c;
-        if da.abs().max(db.abs()) < 1e-15 * (1.0 + q.norm()) || det < 1e-10 {
+        let (det, err) = (1.0 - c * c, da.abs().max(db.abs()));
+        if err < 1e-15 * (1.0 + q.norm()) || det < 1e-10 {
             break;
         }
-        q = q - na * ((da - c * db) / det) - nb * ((db - c * da) / det);
+        let way = na * ((da - c * db) / det) + nb * ((db - c * da) / det);
+        // Next to an apex a full step can lead away.
+        let better = [1.0, 0.5, 0.25, 0.125].into_iter().find_map(|k| {
+            let q = q - way * k;
+            let (x, y) = (a.near(q), b.near(q));
+            (x.0.abs().max(y.0.abs()) < err).then_some((q, x, y))
+        });
+        let Some(next) = better else { break };
+        (q, (da, na), (db, nb)) = next;
     }
     if q.dist(p) < 1e-6 * (1.0 + p.norm()) { q } else { p }
 }
