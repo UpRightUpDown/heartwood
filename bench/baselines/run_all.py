@@ -89,7 +89,8 @@ class Load:
         except psutil.Error: own = 0
         return c.user + c.system - own
     def cores(self):
-        return round(max(self.busy() - self.a, 0) / max(time.perf_counter() - self.t, 1e-3), 1)
+        # The system counts in steps of 16 ms, so a short time can seem to hold more than all cores.
+        return round(min(max(self.busy() - self.a, 0) / max(time.perf_counter() - self.t, 1e-3), ALL), 1)
 
 
 def wanted(cases, only, kind):

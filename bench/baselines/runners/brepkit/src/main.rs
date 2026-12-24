@@ -4,6 +4,7 @@
 //! mesh with a chord of 0.001 mm.
 
 use brepkit_check::classify::{ClassifyOptions, PointClassification, SolidClassifier};
+use brepkit_check::properties::face_integrator::integrate_face;
 use brepkit_io::step::{read_step, write_step};
 use brepkit_math::mat::Mat4;
 use brepkit_math::nurbs::curve::NurbsCurve;
@@ -17,7 +18,7 @@ use brepkit_operations::compound_ops::fuse_all;
 use brepkit_operations::copy::copy_and_transform_solid;
 use brepkit_operations::distance::{point_to_edge, point_to_face, solid_to_solid_distance};
 use brepkit_operations::extrude::extrude;
-use brepkit_operations::measure::{face_area, solid_volume};
+use brepkit_operations::measure::solid_volume;
 use brepkit_operations::primitives as prim;
 use brepkit_operations::section::section;
 use brepkit_operations::shell_op::shell;
@@ -226,7 +227,7 @@ impl Kernel for Brepkit {
         let cut = section(&mut self.t, *a, point(&o), direction(&n))?;
         let mut area = 0.0;
         for f in cut.faces {
-            area += face_area(&self.t, f, 1e-3)?;
+            area += integrate_face(&self.t, f, 5)?.area;
         }
         Ok(area)
     }
