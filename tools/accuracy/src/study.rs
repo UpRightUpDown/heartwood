@@ -70,6 +70,7 @@ pub fn slit() {
     use heartwood::query::{Side, contains};
     let mut r = Rng::new(9);
     let mut bad = [0; 4];
+    let mut why = std::collections::BTreeMap::new();
     for k in 0..400 {
         let t = turned(&mut r);
         let ring = torus(&Frame::WORLD, 10.0, 3.0).transformed(&t);
@@ -87,7 +88,15 @@ pub fn slit() {
         let e = n.reject(z).unit();
         let deep = r.size(-3.0, -0.5);
         let rod = cone(&Frame::from_z(p - n * deep + e, z), 1.0, 0.2, if k % 2 == 0 { 0.2 } else { 1.0 }).transformed(&t);
-        let Ok(b) = boolean(&ring, &rod, Op::Subtract) else { bad[3] += 1; continue };
+        let b = match boolean(&ring, &rod, Op::Subtract) {
+            Ok(b) => b,
+            Err(e) => {
+                bad[3] += 1;
+                *why.entry(format!("{e}").chars().filter(|c| !c.is_ascii_digit()).collect::<String>()).or_insert(0) += 1;
+                if bad[3] < 3 { println!("refused, case {k}: {deep:.1e} deep at u {u} v {v} w {w} lean {lean}: {e}") }
+                continue
+            }
+        };
         // The middle of the tube on the other side is inside.
         let far = t.point(vec3(-10.0 * u.cos(), -10.0 * u.sin(), 0.0));
         let wrong = contains(&b, far, 1e-7) != Side::In;
@@ -107,6 +116,7 @@ pub fn slit() {
             Err(_) => bad[2] += 1,
         }
     }
+    println!("reasons {why:?}");
     println!("of 400 rings with a slit: the inside test is wrong in {}, the next cut is wrong in {} and refused in {}, the first is refused in {}", bad[0], bad[1], bad[2], bad[3]);
 }
 
@@ -144,6 +154,53 @@ pub fn nearly() {
             let p = vec3(20.0, 0.0, 40.0);
             let tool = half(n, p + n * h, 300.0);
             println!("cone cut {h} from its tip, {e:e} off a ruling: {}", verdict(&body, &tool, |_| None));
+        }
+    }
+}
+
+/// One of the cuts of `slit` that is refused, with the curves of its surfaces.
+pub fn refused() {
+    use heartwood::geom::Surface;
+    use heartwood::intersect::*;
+    use heartwood::math::{Aabb, poly::Zeros};
+    let (u, v, w, lean, deep) = (4.145602575790592, 0.4746185620426866, 2.3867499402190706, 1.0407151276763682, 2.9e-2);
+    let ring = torus(&Frame::WORLD, 10.0, 3.0);
+    let s = Surface::Torus { f: Frame::WORLD, major: 10.0, minor: 3.0 };
+    let p = s.eval(heartwood::math::vec::vec2(u, v));
+    let n = s.normal(p);
+    let a = n.any_perp();
+    let d = a * f64::cos(w) + n.cross(a) * f64::sin(w);
+    let z = n * f64::cos(lean) + d * f64::sin(lean);
+    let e = n.reject(z).unit();
+    for (name, rod) in [("cone 0.2 high", cone(&Frame::from_z(p - n * deep + e, z), 1.0, 0.2, 0.2)), ("cone 1 high", cone(&Frame::from_z(p - n * deep + e, z), 1.0, 0.2, 1.0)), ("rod", cylinder(&Frame::from_z(p - n * deep + e, z), 1.0, 1.0))] {
+        println!("{name}: {:?}", boolean(&ring, &rod, Op::Subtract).map(|b| b.face_count()));
+        for (id, f) in rod.faces() {
+            let bb = rod.face_bbox(id);
+            match intersect_surfaces(&s, &f.surface, &bb.grow(1e-7), 1e-7) {
+                SurfacePair::Meets { curves, singular } => {
+                    println!("  with {:.9}: {} curves, singular {singular:?}, box {bb:?}", format!("{:?}", f.surface), curves.len());
+                    for c in &curves {
+                        let q = [c.t0, 0.5 * (c.t0 + c.t1), c.t1].map(|t| c.curve.eval(t));
+                        println!("    {:.8} {}..{} closed {} ends {:?} {:?} off {:?}", format!("{:?}", c.curve), c.t0, c.t1, c.closed, q[0], q[2], q.map(|q| s.dist(q).abs().max(f.surface.dist(q).abs())));
+                    }
+                }
+                x => println!("  {x:?}"),
+            }
+        }
+        for (_, g) in rod.edges() {
+            let hits = curve_surface(&g.geom.curve, g.geom.t0, g.geom.t1, &s, 1e-7);
+            println!("  edge {:.6} meets the ring at {hits:?}", format!("{:?}", g.geom.curve));
+            let Zeros::At(hits) = hits else { continue };
+            for q in hits.iter().map(|h| g.geom.curve.eval(h.t)) {
+                for f in g.uses.iter().map(|u| rod.face(u.face)) {
+                    let bb = Aabb::from_points([q - Vec3::splat(1.0), q + Vec3::splat(1.0)]);
+                    for region in [bb, rod.bbox()] {
+                        let SurfacePair::Meets { curves, .. } = intersect_surfaces(&s, &f.surface, &region, 1e-7) else { continue };
+                        let far: Vec<String> = curves.iter().map(|c| format!("{:.1e} at {:.3} of {:.3}", c.curve.eval(c.curve.project(q, c.t0)).dist(q), c.curve.project(q, c.t0), c.t1)).collect();
+                        println!("    {q:?} from the curves with {:.5}: {far:?}", format!("{:?}", f.surface));
+                    }
+                }
+            }
         }
     }
 }

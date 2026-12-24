@@ -93,3 +93,16 @@ pub fn wrong(){
   if a!=want && seen[0]<6 { println!("{p:?} depth {d:e} want {want:?} contains {a:?} ray {b:?} many {m:?}; closest {:?}",closest_point(&c.body,p)); for (id,f) in c.body.faces(){let q=p-f.surface.normal(p)*f.surface.dist(p); println!("    {id:?} dist {:e} foot {q:?} {:?}",f.surface.dist(p),c.body.locate(id,q,1e-7));} } }
  println!("of {n}: contains {} ray {} many {}",seen[0],seen[1],seen[2]);
 }
+/// A stored pair of surfaces with a piece of its section: how far the points between nodes run.
+pub fn boxed(){
+ let g:Vec<f64>=std::env::args().nth(4).unwrap().split(", ").map(h).collect();
+ let (ka,kb):(usize,usize)=(std::env::args().nth(5).unwrap().parse().unwrap(),std::env::args().nth(6).unwrap().parse().unwrap());
+ let (a,b)=(surface(ka,&g[..11]).unwrap(),surface(kb,&g[11..22]).unwrap());
+ let c=crate::maths::p3(&g[22..]); let e=heartwood::math::Vec3::splat(g[25]);
+ let r=heartwood::math::Aabb{min:c-e,max:c+e};
+ println!("{a:?}\n{b:?}\nhalf {}",g[25]);
+ let (x,y)=(g[26].min(g[27]),g[26].max(g[27]));
+ if let heartwood::intersect::SurfacePair::Meets{curves,..}=heartwood::intersect::intersect_surfaces(&a,&b,&r,1e-7) { for c in &curves { let heartwood::geom::Curve::Section(s)=&c.curve else {continue}; let (t0,t1)=(c.t0+(c.t1-c.t0)*x,c.t0+(c.t1-c.t0)*y); let bb=c.curve.bbox(t0,t1); println!("curve {}..{} nodes {} piece {t0}..{t1} box {bb:?}",c.t0,c.t1,s.nodes.len());
+   let mut w=(0.0,0.0); for i in 0..=2000 { let t=t0+(t1-t0)*i as f64/2000.0; let p=c.curve.eval(t); let d=(bb.min-p).max(p-bb.max).max_elem(); if d>w.0 {w=(d,t)} } let t=w.1; let p=c.curve.eval(t); let k=s.nodes.windows(2).find(|n|n[0].t<=t&&t<=n[1].t);
+   println!("  out by {:e} at {t}: {p:?} rough {:?} off {:e} {:e} sin {:e}; between {:?}",w.0,s.rough(t).0,a.dist(p),b.dist(p),a.normal(p).cross(b.normal(p)).norm(),k.map(|n|(n[0].t,n[0].p,n[0].d,n[1].t,n[1].p,n[1].d))); } }
+}

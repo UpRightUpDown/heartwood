@@ -209,6 +209,16 @@ pub fn sheets() {
                     for c in &curves {
                         let x = c.curve.project(p, c.t0);
                         best = best.min(c.curve.eval(x.clamp(c.t0, c.t1)).dist(p));
+                        // The projection may settle in the wrong place, so look closer
+                        // around the nearest of many points.
+                        let at = |i: usize| c.t0 + (c.t1 - c.t0) * i as f64 / 600.0;
+                        let i = (0..=600).min_by(|&i, &j| c.curve.eval(at(i)).dist(p).total_cmp(&c.curve.eval(at(j)).dist(p))).unwrap();
+                        let (mut x, mut y) = (at(i.saturating_sub(1)), at((i + 1).min(600)));
+                        for _ in 0..60 {
+                            let (m, n) = (x + (y - x) * 0.382, x + (y - x) * 0.618);
+                            if c.curve.eval(m).dist(p) < c.curve.eval(n).dist(p) { y = n } else { x = m }
+                        }
+                        best = best.min(c.curve.eval(0.5 * (x + y)).dist(p));
                     }
                     if best > 1e-5 && best > lost { lost = best; note = format!("no curve at {p:?}, the nearest is {best:.1e} away, {} curves", curves.len()) }
                 }

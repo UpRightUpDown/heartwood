@@ -117,6 +117,9 @@ pub fn run() {
             for (i, (w, _)) in c.solids[s].walls.iter().enumerate() {
                 // Coincident planes would need the rules for shared faces.
                 let ids: Vec<_> = c.body.faces().filter(|f| f.1.surface == *w).map(|f| f.0).collect();
+                // A joined face has the surface of only one of its parts. What is wrong
+                // with a face that is lost shows in the tests of whole bodies.
+                if ids.is_empty() { continue }
                 let bb = c.solids[s].body.bbox();
                 for _ in 0..12 {
                     let q0 = bb.min + vec3(bb.size().x * r.unit(), bb.size().y * r.unit(), bb.size().z * r.unit());
