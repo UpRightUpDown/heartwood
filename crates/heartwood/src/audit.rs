@@ -481,9 +481,12 @@ pub fn audit_body(body: &Body) -> Result<(), AuditFailure> {
     let shells = body.shells();
     for (i, shell) in shells.iter().enumerate() {
         // A shell inside the others is a void and encloses negative volume.
-        let p = on_shell(body, shell);
+        // Shells can touch along an edge, and a point there is neither inside
+        // nor outside.
         let others = shells.iter().enumerate().filter(|s| s.0 != i).flat_map(|s| s.1);
-        let w = winding_to(body, others.map(|&f| body.face(f)), p, COARSE);
+        let wind = |p| winding_to(body, others.clone().map(|&f| body.face(f)), p, COARSE);
+        let clear = |w: &f64| (w - w.round()).abs() < 1e-3;
+        let w = on_shell(body, shell).map(wind).find(clear).unwrap_or(0.0);
         let v: f64 = shell.iter().map(|f| parts[f.0 as usize]).sum();
         if (w > 0.5) == (v > 0.0) {
             return Err(AuditFailure::InsideOutShell(shell[0], v));
@@ -492,13 +495,13 @@ pub fn audit_body(body: &Body) -> Result<(), AuditFailure> {
     Ok(())
 }
 
-/// Some point of a shell.
-fn on_shell(b: &Body, shell: &[FaceId]) -> Point {
-    let edge = shell.iter().find_map(|&f| b.face(f).fins().next());
-    match edge {
-        Some(fin) => b.edge(fin.edge).geom.mid(),
-        None => b.face(shell[0]).surface.eval(vec2(0.3711, 0.2513)),
-    }
+/// Some points of a shell.
+fn on_shell(b: &Body, shell: &[FaceId]) -> impl Iterator<Item = Point> {
+    let mids = shell.iter().flat_map(|&f| b.face(f).fins()).map(|x| b.edge(x.edge).geom.mid());
+    // A whole sphere or torus has no edges.
+    let whole = b.face(shell[0]).loops.is_empty();
+    let any = whole.then(|| b.face(shell[0]).surface.eval(vec2(0.3711, 0.2513)));
+    mids.chain(any)
 }
 
 #[cfg(test)]
@@ -749,5 +752,33 @@ mod tests {
         let mut r = Rng::new(0);
         assert_eq!(r.next_u64(), 0xE220_A839_7B1D_CDAF);
         assert_eq!(r.next_u64(), 0x6E78_9E6A_A1B9_65F4);
+    }
+
+    /// A wedge that stands in the inner corner of an L touches it along an edge.
+    /// Most of what is around that edge is inside the L, but the wedge is not.
+    #[test]
+    fn shells_may_touch_along_an_edge() {
+        let l = [(0., 0.), (4., 0.), (4., 2.), (2., 2.), (2., 4.), (0., 4.)];
+        let l = prism(&Frame::WORLD, &l.map(|p| vec2(p.0, p.1)), 3.0);
+        let wedge = [vec2(2.0, 2.0), vec2(4.0, 2.5), vec2(2.5, 4.0)];
+        let wedge = prism(&Frame::WORLD, &wedge, 3.0);
+        let faces: Vec<_> = wedge.faces().map(|f| f.1).collect();
+        // Every edge of every face comes first once.
+        for (i, turn) in (0..faces.len()).flat_map(|i| (0..4).map(move |k| (i, k))) {
+            let mut both = l.clone();
+            let verts: Vec<_> = wedge.vertices().map(|(_, v)| both.add_vertex(v.p)).collect();
+            let put = |v: VertId| verts[v.0 as usize];
+            let edges: Vec<_> =
+                wedge.edges().map(|(_, e)| both.add_edge(e.geom.clone(), e.v.map(put))).collect();
+            for f in faces[i..].iter().chain(&faces[..i]) {
+                let mut ends: Vec<_> =
+                    f.fins().map(|x| fin(edges[x.edge.0 as usize], x.fwd)).collect();
+                let n = ends.len();
+                ends.rotate_left(turn % n);
+                both.add_face(Face::new(f.surface.clone(), f.sense, [ends]));
+            }
+            assert_eq!(both.shells().len(), 2);
+            assert_eq!(audit_body(&both), Ok(()));
+        }
     }
 }
