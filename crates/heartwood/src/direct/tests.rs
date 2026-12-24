@@ -1014,3 +1014,24 @@ fn a_rim_does_not_cross_a_hump() {
         });
     }
 }
+
+/// A bore across a rod gets wider until it breaks out through the side. Its two
+/// rims join there, which is not followed, and the bore must not go away.
+#[test]
+fn a_bore_does_not_close_when_its_rims_join() {
+    let part = |r: f64, q: f64| {
+        let bore = cylinder(&Frame::from_z(vec3(9.0, -30.0, 7.0), Vec3::Y), q, 60.0);
+        subtract(&cylinder(&Frame::WORLD, r, 40.0), &bore).unwrap()
+    };
+    everywhere(&part(15.0, 4.0), |b, k, t| {
+        let (rod, bore) =
+            (face_at(b, t.point(vec3(-15.0, 0.0, 9.0))), face_at(b, t.point(vec3(9.0, 0.0, 11.0))));
+        let c = offset_faces(b, &[(rod, -0.7 * k), (bore, -0.7 * k)]).unwrap();
+        expect(&c, counts(b), crate::mass::volume(&part(14.3, 4.7)) * k.powi(3));
+        for d in [1.1, 1.8, 2.5, 6.0] {
+            for list in [&[(rod, -d * k), (bore, -d * k)][..], &[(bore, -2.0 * d * k)]] {
+                assert!(offset_faces(b, list).is_err(), "{list:?}");
+            }
+        }
+    });
+}

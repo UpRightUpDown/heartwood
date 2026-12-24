@@ -12,6 +12,11 @@
 //! It is checked before it is returned. Where no result is clearly right the
 //! operation says why instead of guessing.
 //!
+//! Only what can be seen of a face moves, and only the faces around it are
+//! carried on. A part of an earlier shape that is hidden inside the body, or was
+//! cut away, does not come back. A pocket whose floor is pushed out past the top
+//! becomes a boss.
+//!
 //! The cost depends on the size of the edit and not on the size of the body.
 //! Faces, edges and vertices that did not change keep their handles.
 

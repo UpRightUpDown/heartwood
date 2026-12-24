@@ -40,7 +40,8 @@ impl Web<'_> {
         let mut now = 0.0;
         for _ in 0..ROUNDS + self.faces.len() {
             let bad = self.solve();
-            let folded = if bad.is_empty() { self.folded() } else { Vec::new() };
+            let mut folded = self.folded();
+            folded.retain(|x| bad.iter().all(|b| b.0 != x.1 / 2 && b.0 != x.2 / 2));
             if bad.is_empty() && folded.is_empty() {
                 return self.stays_on_side();
             }
@@ -265,6 +266,10 @@ impl Web<'_> {
         let sense = self.faces[f as usize].sense;
         if let Some(gap) = band(&surf, sense, (&g, h & 1 == 1), (&q, k & 1 == 1)) {
             return gap < SHORT;
+        }
+        // Two rings that met have become one, and both edges find that one.
+        if super::heal::close_by(&g, &q) {
+            return true;
         }
         if matches!(&*surf, Surface::Torus { .. }) {
             return false;
