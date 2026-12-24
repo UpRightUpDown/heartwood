@@ -43,6 +43,12 @@ What makes this reliable is that no question is asked twice. Rounding errors do 
 
 What makes it honest is the labels. A cut edge says on which side each of its neighbours lies, and most parts have several cut edges. So most labels are worked out more than once. If two answers differ, something was measured wrongly. The kernel then tries again with a tolerance that is ten times larger, ten times smaller and a hundred times larger, and after that it returns an error. It does not repair the result.
 
+## Sketches
+
+A [sketch](../crates/heartwood/src/sketch/mod.rs) is a set of loose curves in a plane. They are cut wherever they meet, and the faces of the resulting map are the regions that can be swept. Contacts become nodes with numbers, as in a boolean, and two curves have one contact for each stretch in which they are closer than the tolerance. For every connected group of pieces, the numbers of nodes, pieces and loops have to satisfy Euler's formula, which finds pieces in a wrong order around a node.
+
+Offsets and booleans of profiles draw such a map too, and choose faces by how often the old boundaries go around them. [Research note 20](research/20-sketches.md) has the rules for near misses and the reasons why an offset is complete.
+
 ## Sweeps
 
 A [sweep](../crates/heartwood/src/sweep/mod.rs) moves a flat profile and writes the solid that it passes through. It makes the faces, edges and vertices directly, without a boolean.
