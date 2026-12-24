@@ -27,7 +27,9 @@ fn sound(b: &Body, counts: [usize; 3]) {
     assert_eq!([b.face_count(), b.edge_count(), b.vertex_count()], counts, "faces, edges, corners");
     let size = b.bbox().diagonal();
     let m = mesh::mesh(b, &mesh::MeshOptions { chord: 1e-3 * size, angle: 0.3 });
-    assert!(m.is_closed() && m.bad_faces.is_empty(), "the mesh has flaws");
+    assert!(m.is_closed(), "the mesh is open");
+    let bad = m.bad_faces.iter().map(|&f| format!("{:?}", b.face(f).surface));
+    assert!(m.bad_faces.is_empty(), "chord {}, bad faces {:?}", 1e-3 * size, bad.collect::<Vec<_>>());
     let mass::Mass { volume: v, area: a, .. } = mass::mass(b);
     assert!((m.volume() - v).abs() <= 2e-3 * size * a, "mesh volume {}, want {v}", m.volume());
 }
@@ -988,4 +990,298 @@ fn booleans_of_one_swept_body_with_another() {
     let rod = pipe(&bar(&bent(), Vec3::Z, 0.9, 1.1), &bent()).unwrap();
     combine(&pocketed(), &hose).unwrap();
     combine(&pocketed(), &rod).unwrap();
+}
+
+#[test]
+fn a_mesh_of_a_narrow_belt_inside_a_ring() {
+    // The wall next to the axis is so narrow that its mesh has one row, and it
+    // passes the place where the angle around the tube jumps.
+    let at = |v: f64| vec2(5.0 - sin_cos(v).1, sin_cos(v).0);
+    let mut d = Profile::on(W);
+    d.move_to(at(-0.1)).line_to((4.5, -0.1)).line_to((4.5, 0.05)).line_to(at(0.05));
+    d.arc_through(at(-0.02), at(-0.1));
+    let p = d.close().build().unwrap();
+    sound(&revolve(&p, Vec3::ZERO, Vec3::Y, TAU).unwrap(), [4, 4, 0]);
+}
+
+/// Closed wires of lines and arcs with their exact measures, worked out from
+/// the corners and not by the code under test.
+struct Sketch {
+    /// Corners of each wire and how far the segment after each bulges to its
+    /// right, as a fraction of half its length. Anticlockwise.
+    wires: Vec<Vec<(Vec2, f64)>>,
+}
+
+impl Sketch {
+    /// A star shape around the origin with some arcs, and some holes, all
+    /// within a distance of about `size`. The wires can cross.
+    fn random(rng: &mut Rng, size: f64, arcs: bool) -> Sketch {
+        let mut star = |o: Vec2, r: f64| {
+            let n = 3 + (rng.unit() * 7.0) as usize;
+            let mut bend = || match arcs && rng.unit() < 0.5 {
+                true => 1.2 * rng.unit() - 0.5,
+                false => 0.0,
+            };
+            let bends: Vec<f64> = (0..n).map(|_| bend()).collect();
+            let place = |(i, b): (usize, f64)| {
+                let (s, c) = sin_cos(TAU * (i as f64 + 0.7 * rng.unit()) / n as f64);
+                (o + vec2(c, s) * (r * (0.6 + 0.4 * rng.unit())), b)
+            };
+            bends.into_iter().enumerate().map(place).collect::<Vec<_>>()
+        };
+        let mut wires = vec![star(vec2(0.0, 0.0), size)];
+        for k in 0..size.to_bits() % 4 {
+            let (s, c) = sin_cos(TAU * k as f64 / 3.0);
+            wires.push(star(vec2(c, s) * (0.3 * size), 0.17 * size));
+        }
+        Sketch { wires }
+    }
+
+    fn draw(&self, f: Frame, rng: &mut Rng) -> Draw {
+        let mut d = Profile::on(f);
+        for w in &self.wires {
+            // Any starting corner and either way around.
+            let n = w.len();
+            let from = (rng.unit() * n as f64) as usize;
+            let back = rng.unit() < 0.5;
+            let at = |i: usize| if back { w[(from + n - i % n) % n] } else { w[(from + i) % n] };
+            d.move_to(at(0).0);
+            for i in 0..n {
+                let (a, b) = (at(i).0, at(i + 1).0);
+                let bend = if back { -at(i + 1).1 } else { at(i).1 };
+                if bend == 0.0 {
+                    d.line_to(b);
+                } else {
+                    let half = (b - a) * 0.5;
+                    d.arc_through(a + half + vec2(half.y, -half.x) * bend, b);
+                }
+            }
+            d.close();
+        }
+        d
+    }
+
+    /// Area, first moment about `x = 0`, and length of the boundary.
+    fn measures(&self) -> [f64; 3] {
+        let mut out = [0.0; 3];
+        for (k, w) in self.wires.iter().enumerate() {
+            let sign = if k == 0 { 1.0 } else { -1.0 };
+            for (i, &(a, bend)) in w.iter().enumerate() {
+                let b = w[(i + 1) % w.len()].0;
+                let cross = a.x * b.y - a.y * b.x;
+                let chord = (b - a).norm();
+                let (mut area, mut moment, mut length) = (0.5 * cross, cross * (a.x + b.x) / 6.0, chord);
+                if bend != 0.0 {
+                    // The piece between the chord and the arc.
+                    let t = 4.0 * crate::math::atan2(bend.abs(), 1.0);
+                    let (sn, cs) = sin_cos(0.5 * t);
+                    let r = 0.5 * chord / sn;
+                    let piece = 0.5 * r * r * (t - 2.0 * sn * cs) * bend.signum();
+                    let out = vec2(b.y - a.y, a.x - b.x) / chord * bend.signum();
+                    let c = (a + b) * 0.5 - out * (r * cs);
+                    let off = 4.0 * r * sn * sn * sn / (3.0 * (t - 2.0 * sn * cs));
+                    area += piece;
+                    moment += piece * (c + out * off).x;
+                    length = r * t;
+                }
+                out[0] += sign * area;
+                out[1] += sign * moment;
+                out[2] += length;
+            }
+        }
+        out
+    }
+
+    /// Whether the wires cross when every arc is replaced by many chords, and
+    /// the shortest distance between chords that are not neighbours.
+    fn crosses(&self) -> (bool, f64) {
+        let mut all: Vec<(usize, usize, usize, Vec2, Vec2)> = Vec::new();
+        for (k, w) in self.wires.iter().enumerate() {
+            let first = all.len();
+            for (i, &(a, bend)) in w.iter().enumerate() {
+                let half = (w[(i + 1) % w.len()].0 - a) * 0.5;
+                let n = if bend == 0.0 { 1 } else { 24 };
+                let t = 2.0 * crate::math::atan2(bend, 1.0);
+                let at = |j: usize| {
+                    if bend == 0.0 {
+                        return a + half * (2.0 * j as f64);
+                    }
+                    let x = t * (2.0 * j as f64 / n as f64 - 1.0);
+                    let ((s, c), (st, ct)) = (sin_cos(x), sin_cos(t));
+                    a + half + half * (s / st) + vec2(half.y, -half.x) * ((c - ct) / st)
+                };
+                for j in 0..n {
+                    all.push((k, all.len() - first, 0, at(j), at(j + 1)));
+                }
+            }
+            let n = all.len() - first;
+            all[first..].iter_mut().for_each(|s| s.2 = n);
+        }
+        let (mut hit, mut gap) = (false, f64::INFINITY);
+        for (i, s) in all.iter().enumerate() {
+            for t in &all[i + 1..] {
+                if s.0 == t.0 && (t.1 - s.1 == 1 || t.1 + 1 - s.1 == s.2) {
+                    continue;
+                }
+                let side = |a: Vec2, b: Vec2, p: Vec2| (b - a).x * (p - a).y - (b - a).y * (p - a).x;
+                hit |= side(s.3, s.4, t.3) * side(s.3, s.4, t.4) < 0.0
+                    && side(t.3, t.4, s.3) * side(t.3, t.4, s.4) < 0.0;
+                let off = |p: Vec2, a: Vec2, b: Vec2| {
+                    let k = ((p - a).dot(b - a) / (b - a).dot(b - a)).clamp(0.0, 1.0);
+                    (a + (b - a) * k - p).norm()
+                };
+                for d in [off(s.3, t.3, t.4), off(s.4, t.3, t.4), off(t.3, s.3, s.4), off(t.4, s.3, s.4)] {
+                    gap = gap.min(d);
+                }
+            }
+        }
+        (hit, gap)
+    }
+
+    fn corners(&self) -> usize {
+        self.wires.iter().map(|w| w.len()).sum()
+    }
+}
+
+fn any_frame(rng: &mut Rng, far: f64) -> Frame {
+    let mut p = |s: f64| vec3(rng.unit() - 0.5, rng.unit() - 0.5, rng.unit() - 0.5) * s;
+    Frame::from_zx(p(far), p(1.0).unit(), p(1.0))
+}
+
+/// Sizes from 1e-3 to 1e4.
+fn any_size(rng: &mut Rng) -> f64 {
+    10f64.powf(7.0 * rng.unit() - 3.0)
+}
+
+#[track_caller]
+fn close(got: f64, want: f64, what: &str) {
+    assert!((got - want).abs() <= 1e-9 * want.abs(), "{what}: got {got}, want {want}");
+}
+
+fn random_sweeps(seed: u64) {
+    let mut rng = Rng::new(seed);
+    let (mut fine, mut turned) = (0, 0);
+    for i in 0..60 {
+        let size = any_size(&mut rng);
+        let mut sketch = Sketch::random(&mut rng, size, true);
+        let f = any_frame(&mut rng, 2.0 * size);
+        let (crosses, gap) = sketch.crosses();
+        if sketch.draw(f, &mut rng).build().is_err() {
+            assert!(crosses || gap < 0.02 * size, "{seed} {i}: refused, with a gap of {gap}");
+            continue;
+        }
+        assert!(!crosses, "{seed} {i}: accepted, though it crosses itself");
+        fine += 1;
+        let n = sketch.corners();
+        let h = size * (0.1 + rng.unit());
+        let [area, _, length] = sketch.measures();
+        let b = extrude(&sketch.draw(f, &mut rng).build().unwrap(), f.z * h).unwrap();
+        sound(&b, [n + 2, 3 * n, 2 * n]);
+        let m = mass::mass(&b);
+        close(m.volume, area * h, "volume");
+        close(m.area, 2.0 * area + length * h, "area");
+        // Turned about an axis at some distance.
+        let far = vec2(size * (1.6 + 4.0 * rng.unit()), 0.0);
+        sketch.wires.iter_mut().flatten().for_each(|c| c.0 += far);
+        let p = sketch.draw(f, &mut rng).build().unwrap();
+        let moment = sketch.measures()[1];
+        match revolve(&p, f.o, f.y, TAU) {
+            Ok(b) => {
+                turned += 1;
+                sound(&b, [n, n, 0]);
+                close(mass::volume(&b), TAU * moment, "volume of a turn");
+                let angle = 6.0 * rng.unit() + 0.1;
+                let b = revolve(&p, f.o, f.y, angle).unwrap();
+                sound(&b, [n + 2, 3 * n, 2 * n]);
+                close(mass::volume(&b), angle * moment, "volume of a part of a turn");
+            }
+            Err(SweepError::Unsupported(Unsupported::SpindleTorus, id)) => {
+                let s = p.wires().nth(id.wire as usize).unwrap().0;
+                let s = s.iter().find(|s| s.id == id).unwrap();
+                assert!(matches!(s.shape, Shape::Arc { c, r, .. } if c.x < 1.0001 * r));
+            }
+            Err(e) => panic!("{seed} {i}: {e}"),
+        }
+    }
+    assert!(fine >= 20 && turned >= 5, "only {fine} and {turned} of 60 were tried");
+}
+
+#[test]
+fn random_profiles_1() {
+    random_sweeps(1);
+}
+
+#[test]
+fn random_profiles_2() {
+    random_sweeps(2);
+}
+
+#[test]
+fn random_profiles_3() {
+    random_sweeps(3);
+}
+
+#[test]
+fn random_drafts() {
+    let mut rng = Rng::new(4);
+    let mut fine = 0;
+    for _ in 0..80 {
+        let size = any_size(&mut rng);
+        let sketch = Sketch::random(&mut rng, size, false);
+        let f = any_frame(&mut rng, 2.0 * size);
+        let Ok(p) = sketch.draw(f, &mut rng).build() else { continue };
+        let (h, draft) = (size * (0.05 + 0.2 * rng.unit()), 0.3 * (rng.unit() - 0.5));
+        let Ok(b) = extrude_drafted(&p, h, draft) else { continue };
+        fine += 1;
+        let n = sketch.corners();
+        sound(&b, [n + 2, 3 * n, 2 * n]);
+        // The area shrinks with the boundary, and grows again at the corners.
+        let [area, _, length] = sketch.measures();
+        let mut turn = 0.0;
+        for (k, w) in sketch.wires.iter().enumerate() {
+            for i in 0..w.len() {
+                let at = |j: usize| w[(i + j) % w.len()].0;
+                let (d, e) = (at(1) - at(0), at(2) - at(1));
+                let (d, e) = (d / d.norm(), e / e.norm());
+                let half = (d.x * e.y - d.y * e.x) / (1.0 + d.dot(e));
+                turn += if k == 0 { half } else { -half };
+            }
+        }
+        let (s, c) = sin_cos(draft);
+        let d = h * s / c;
+        close(mass::volume(&b), h * (area - 0.5 * d * length + d * d * turn / 3.0), "volume");
+    }
+    assert!(fine >= 20, "only {fine} of 80 were tried");
+}
+
+#[test]
+fn random_pipes() {
+    let mut rng = Rng::new(5);
+    let (mut fine, mut met) = (0, 0);
+    for i in 0..120 {
+        let size = any_size(&mut rng);
+        let far = any_frame(&mut rng, size);
+        let n = 3 + i % 4;
+        let c: Vec<Vec3> =
+            (0..n).map(|_| far.o + vec3(rng.unit(), rng.unit(), rng.unit()) * size).collect();
+        let bend = size * 0.2 * rng.unit() * (i % 3) as f64;
+        let path = Path::rounded(&c, bend);
+        let r = size * (0.01 + 0.05 * rng.unit());
+        let (p, area) = match i % 2 {
+            0 => (round(&path, r, 0.5 * r), 0.75 * PI * r * r),
+            _ => (bar(&path, far.x, r, 1.5 * r), 1.5 * r * r),
+        };
+        match pipe(&p, &path) {
+            Ok(b) => {
+                fine += 1;
+                let counts = [b.face_count(), b.edge_count(), b.vertex_count()];
+                sound(&b, counts);
+                close(mass::volume(&b), area * path.length(), "volume");
+            }
+            Err(SweepError::Path(PathError::Contact(..))) => met += 1,
+            Err(SweepError::Path(_)) => {}
+            Err(e) => panic!("{i}: {e}"),
+        }
+    }
+    assert!(fine >= 40 && met >= 1, "{fine} pipes, {met} that run into themselves");
 }

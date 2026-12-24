@@ -435,9 +435,21 @@ impl Sheet<'_, '_> {
         let y0 = lo.map_or(-HALF_PI, |r| edge(r, true));
         let mut y1 = hi.map_or(HALF_PI, |r| edge(r, false));
         let torus = matches!(self.s, Surface::Torus { .. });
+        let mut above: Option<Vec<Corner>> = None;
         if torus {
-            y1 = y0 + around(y1 - y0);
+            let up = y0 + around(y1 - y0) - y1;
+            y1 += up;
+            // The upper row has to be above the lower one in numbers too, for
+            // the case that the two are joined directly.
+            if up.abs() > 1.0
+                && let Some(h) = hi
+            {
+                let mut h = h.to_vec();
+                h.iter_mut().for_each(|c| c.q.y += up);
+                above = Some(h);
+            }
         }
+        let hi = above.as_deref().or(hi);
         let x0 = lo.or(hi).map_or(0.0, |r| r[0].q.x);
         let (_, dy) = self.steps(0.0);
         let n = ((y1 - y0) / dy - 1e-9).ceil().max(1.0) as usize;
