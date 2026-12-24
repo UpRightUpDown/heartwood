@@ -91,7 +91,7 @@ pub(super) fn between_curves(
             break;
         }
         let at = |s: f64, t: f64| a.curve.eval(s).dist2(b.curve.eval(t));
-        let gap = Gap { grid: &grid, at: &at, square: &|x| x, signed: false };
+        let gap = Gap { grid: &grid, at: &at, value: Value::Square(0.0) };
         let mut exact = |x: f64, y: f64| {
             let (x, y) = downhill((a, s), (b, t), (x, y));
             emit(x, y)
@@ -145,12 +145,45 @@ pub(super) struct Gap<'a> {
     pub grid: &'a Rows<'a>,
     /// A single value.
     pub at: &'a dyn Fn(f64, f64) -> f64,
-    /// Turns a value into the square of the distance.
-    pub square: &'a dyn Fn(f64) -> f64,
-    /// Whether the values are negative on one side of the other shape. Then the
-    /// places wanted are those where the function is closest to zero without
-    /// changing its sign.
-    pub signed: bool,
+    pub value: Value,
+}
+
+/// What the values of a function say about the distance from the other shape.
+#[derive(Clone, Copy)]
+pub(super) enum Value {
+    /// They are the distance, negative on one side of the shape. The places wanted are
+    /// those where it is closest to zero without changing its sign.
+    Signed,
+    /// They are the square of the distance from a point or a line, and the shape is
+    /// everything this far from it. This has no kink at the point or line, where the
+    /// distance itself has one.
+    Square(f64),
+}
+
+impl Value {
+    /// The value on the shape.
+    fn level(self) -> f64 {
+        match self {
+            Value::Signed => 0.0,
+            Value::Square(r) => r * r,
+        }
+    }
+
+    /// The distance from the shape.
+    fn dist(self, x: f64) -> f64 {
+        match self {
+            Value::Signed => x.abs(),
+            Value::Square(r) => (x.max(0.0).sqrt() - r).abs(),
+        }
+    }
+
+    /// How much a value from `lo` on can change while the distance stays the same.
+    fn same(self, lo: f64) -> f64 {
+        match self {
+            Value::Signed => SAME,
+            Value::Square(_) => 2.0 * SAME * lo.max(0.0).sqrt() + SAME * SAME,
+        }
+    }
 }
 
 /// How a search ended.
@@ -201,17 +234,18 @@ pub(super) fn settle(
         let (mut lo, mut hi) = c.range();
         let err = 4.0 * off[0].max(off[1]) + 1e-15 * lo.abs().max(hi.abs());
         (lo, hi) = (lo - err, hi + err);
-        let tiny = if f.signed { SAME } else { 2.0 * SAME * lo.max(0.0).sqrt() + SAME * SAME };
-        // In what follows the least value is wanted.
-        let crosses = f.signed && lo < 0.0 && hi > 0.0;
+        let (tiny, level) = (f.value.same(lo), f.value.level());
+        // In what follows the least value is wanted. A square has nothing below nought.
+        let below = level > 0.0 || matches!(f.value, Value::Signed);
+        let crosses = below && lo < level && hi > level;
+        let inside = below && hi <= level;
         if crosses {
             out = Settled::Crosses;
-        } else if (f.square)(if hi <= 0.0 { hi - tiny } else { (lo + tiny).max(0.0) }) > limit.get()
-        {
+        } else if sq(f.value.dist(if inside { hi } else { lo }) + SAME) > limit.get() {
             // Not closer than what is known, by more than matters.
             continue;
         }
-        if f.signed && hi <= 0.0 {
+        if inside {
             c.flip();
             (lo, hi) = (-hi, -lo);
         }
@@ -247,6 +281,16 @@ pub(super) fn settle(
             let (x, y) = c.bottom();
             emit(mix(u, x), mix(v, y));
             continue;
+        }
+        // Where the distance is the same along a curve that crosses the piece, none of
+        // this ends before the pieces are very small. This bound is close much sooner.
+        if !crosses {
+            let least = c.least() - err;
+            // Inside, the values have changed their sign above.
+            let value = if inside { level.min(-least) } else { level.max(least) };
+            if sq(f.value.dist(value) + SAME) > limit.get() {
+                continue;
+            }
         }
         // Halve the direction in which it bends more.
         let halves = |r: Range| {
@@ -329,6 +373,45 @@ impl Net {
         )
     }
 
+    /// A lower bound that is off by the third power of the size of a piece, while the
+    /// least coefficient is off by the second. It is the least value of the parabola
+    /// that fits the middle, together with the least coefficient of the rest.
+    fn least(&self) -> f64 {
+        let (v, [gx, gy], [a, m, b]) = self.eval(0.5, 0.5);
+        // Coefficients of the distance from the middle, and of its square.
+        let n = N as f64;
+        let line = |i: usize| i as f64 / n - 0.5;
+        let square = |i: usize| (i * i - i) as f64 / (n * (n - 1.0)) - i as f64 / n + 0.25;
+        let part = |i: usize, j: usize| {
+            let (x, y) = (line(i), line(j));
+            v + gx * x + gy * y + 0.5 * (a * square(i) + b * square(j)) + m * x * y
+        };
+        let all = (0..M).flat_map(|i| (0..M).map(move |j| (i, j)));
+        let rest = around(all.map(|(i, j)| self.0[i][j] - part(i, j))).0;
+        // Take out what bends downwards. In the square it adds no more than this.
+        let low = 0.5 * (a + b - (sq(a - b) + 4.0 * m * m).sqrt());
+        let down = (-low).max(0.0);
+        let (a, b, low) = (a + down, b + down, low.max(0.0));
+        let at = |x: f64, y: f64| gx * x + gy * y + 0.5 * (a * x * x + b * y * y) + m * x * y;
+        // The least value along a line at `x`, for a slope and a bend.
+        let lowest =
+            |g: f64, k: f64| if k > 0.0 { (-g / k).clamp(-0.5, 0.5) } else { 0.5f64.copysign(-g) };
+        let sides =
+            [-0.5, 0.5].map(|e| at(e, lowest(gy + m * e, b)).min(at(lowest(gx + m * e, a), e)));
+        let mut least = sides[0].min(sides[1]);
+        let det = a * b - m * m;
+        if det > 1e-6 * a * b {
+            let (x, y) = ((m * gy - b * gx) / det, (m * gx - a * gy) / det);
+            if x.abs() < 0.5 && y.abs() < 0.5 {
+                least = least.min(at(x, y));
+            }
+        } else {
+            // A valley crosses two sides, and is this much lower between them.
+            least -= 0.25 * low;
+        }
+        v + least + rest - 0.25 * down
+    }
+
     /// The lowest place of a function that bends upwards.
     fn bottom(&self) -> (f64, f64) {
         let (mut x, mut y) = (0.5, 0.5);
@@ -406,6 +489,42 @@ mod tests {
     use super::*;
     use crate::audit::Rng;
 
+    /// Parabolas, valleys, saddles and all in between, with a little of higher degree.
+    #[test]
+    fn the_lower_bound_is_below_and_close() {
+        let mut r = Rng::new(7);
+        let xs = poly::nodes(N);
+        for round in 0..3000 {
+            let mut k = || 2.0 * r.unit() - 1.0;
+            let (g, h, size) = ([k(), k()], [k(), k()], [0.0, 1e-3, 0.1][round % 3]);
+            let far = [k(), k(), k()].map(|x| x * size);
+            // Bends upwards, not at all, or by any amounts.
+            let bend = match round / 3 % 3 {
+                0 => [h[0] * h[0], h[0] * h[1], h[1] * h[1]],
+                1 => [h[0] * h[0] + 1e-9, h[0] * h[1], h[1] * h[1]],
+                _ => [k(), k(), k()],
+            };
+            let g = if round % 2 == 0 { g } else { [h[0] * g[0], h[1] * g[0]] };
+            let f = |x: f64, y: f64| {
+                let (x, y) = (x - 0.5, y - 0.5);
+                1.0 + g[0] * x
+                    + g[1] * y
+                    + 0.5 * (bend[0] * x * x + bend[2] * y * y)
+                    + bend[1] * x * y
+                    + far[0] * x * x * x
+                    + far[1] * x * y * y
+                    + far[2] * y * y * y * y
+            };
+            let c = Net::new(&std::array::from_fn(|i| std::array::from_fn(|j| f(xs[i], xs[j]))));
+            let all = (0..=60).flat_map(|i| (0..=60).map(move |j| (i, j)));
+            let brute = all.map(|(i, j)| f(i as f64 / 60.0, j as f64 / 60.0)).fold(9.0, f64::min);
+            let least = c.least();
+            assert!(least <= brute + 1e-14, "{round}: {least} {brute}");
+            let down = bend[0].min(bend[2]) - bend[1].abs() < 0.0 && round / 3 % 3 == 2;
+            assert!(down || least >= brute - 1e-3 - 4.0 * size, "{round}: {least} {brute}");
+        }
+    }
+
     #[test]
     fn nets_agree_with_what_they_were_made_from() {
         let f = |x: f64, y: f64| x * x * x * y - 2.0 * x * y * y + 0.5 * y - 3.0;
@@ -437,8 +556,8 @@ mod tests {
             let limit = Cell::new(f64::INFINITY);
             let mut best = f64::INFINITY;
             let grid = |xs: &[f64; M], ys: &[f64; M]| Some(xs.map(|x| ys.map(|y| f(x, y))));
-            let square = |x: f64| if signed { x * x } else { x };
-            let gap = Gap { grid: &grid, at: &f, square: &square, signed };
+            let value = if signed { Value::Signed } else { Value::Square(0.0) };
+            let gap = Gap { grid: &grid, at: &f, value };
             let end = settle(&gap, ((-1.0, 2.0), (0.0, 3.0)), &limit, &mut |x, y| {
                 best = best.min(f(x, y).abs());
                 limit.set(if signed { best * best } else { best });

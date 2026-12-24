@@ -920,3 +920,33 @@ fn slender_cones() {
         }
     }
 }
+
+/// Next to the axis of a large hole or the centre of a large hollow, the distance from
+/// the wall changes as fast as anywhere, though hardly by comparison with its size.
+#[test]
+fn small_free_form_balls_in_the_middle_of_large_hollows() {
+    for (big, small) in [(100.0, 1e-3), (100.0, 1.0), (1e4, 1e-2), (1e4, 1.0), (1e4, 100.0)] {
+        let o = Vec3::ZERO;
+        let hole = mould(&cylinder(&at(0.0, 0.0, -2.0 * big), big, 4.0 * big), big);
+        let hollow = mould(&sphere(&Frame::WORLD, big), big);
+        for c in
+            [o, vec3(0.0, 0.0, 0.2), vec3(0.3, 0.0, 0.2), vec3(-0.5, 0.7, 0.0), vec3(3.0, 4.0, 1.0)]
+        {
+            let c = c * small;
+            let ball = sphere(&along(c, vec3(0.2, 0.3, 0.9)), small);
+            let ball = to_nurbs(&ball).unwrap();
+            let off = (c.x * c.x + c.y * c.y).sqrt();
+            for (wall, off) in [(&hole, off), (&hollow, c.norm())] {
+                let d = distance(wall, &ball).unwrap();
+                let want = big - small - off;
+                assert!(
+                    (d.dist - want).abs() < 2e-9,
+                    "{big:e} {small:e} {c:?}: {:e}",
+                    d.dist - want
+                );
+                assert_eq!(closer_than(wall, &ball, want + 1e-7), Ok(true));
+                assert_eq!(closer_than(wall, &ball, want - 1e-7), Ok(false));
+            }
+        }
+    }
+}

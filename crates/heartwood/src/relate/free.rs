@@ -7,7 +7,7 @@
 //! each of them the distance is a smooth function of the parameters, and the module
 //! `smooth` finds where it can be least.
 
-use super::smooth::{self, Gap, Grid, M, N, Settled, settle};
+use super::smooth::{self, Gap, Grid, M, N, Settled, Value, settle};
 use crate::geom::free::Cell;
 use crate::geom::{Free, Surface};
 use crate::math::poly::{Params as Turns, turning_points_of};
@@ -172,7 +172,7 @@ impl<'a> Part<'a> {
                 Some(self.points(us, vs).map(|r| r.map(|q| q.dist2(p))))
             };
             let at = |u: f64, v: f64| self.s.eval(vec2(u, v)).dist2(p);
-            let gap = Gap { grid: &grid, at: &at, square: &|x| x, signed: false };
+            let gap = Gap { grid: &grid, at: &at, value: Value::Square(0.0) };
             good &= settle(&gap, self.clip(c), limit, &mut |u, v| emit(vec2(u, v))) != Settled::Not;
         }
         good
@@ -193,24 +193,32 @@ impl<'a> Part<'a> {
             (d <= limit.get()).then_some(d)
         });
         // The distance from an axis or a centre has a kink there, and its square has
-        // none.
+        // none. Away from it the distance is as smooth, and loses less to rounding when
+        // the shape is large.
         let round = match o {
-            Surface::Cylinder { r, .. } | Surface::Sphere { r, .. } => Some(*r),
+            Surface::Cylinder { f, r } => Some((f.o, Some(f.z), *r)),
+            Surface::Sphere { f, r } => Some((f.o, None, *r)),
             _ => None,
         };
-        let f = |q: Point| if round.is_some() { o.implicit(q) } else { o.dist(q) };
-        let square = |x: f64| match round {
-            Some(r) => sq((r * r + 2.0 * r * x).max(0.0).sqrt() - r),
-            None => x * x,
+        let from = |q: Point, (o, z): (Point, Option<Vec3>)| {
+            let w = q - o;
+            z.map_or(w, |z| w.reject(z)).norm2()
         };
-        let grid = |us: &[f64; M], vs: &[f64; M]| Some(self.points(us, vs).map(|r| r.map(f)));
-        let at = |u: f64, v: f64| f(self.s.eval(vec2(u, v)));
-        let gap = Gap { grid: &grid, at: &at, square: &square, signed: true };
         let mut out = Settled::Clear;
         for (d, c) in cells {
             if d > limit.get() {
                 break;
             }
+            let mid = c.bbox.center();
+            let round = round.filter(|(p, z, _)| from(mid, (*p, *z)) < 4.0 * sq(c.bbox.diagonal()));
+            let f = |q: Point| match round {
+                Some((p, z, _)) => from(q, (p, z)),
+                None => o.dist(q),
+            };
+            let grid = |us: &[f64; M], vs: &[f64; M]| Some(self.points(us, vs).map(|r| r.map(f)));
+            let at = |u: f64, v: f64| f(self.s.eval(vec2(u, v)));
+            let value = round.map_or(Value::Signed, |(_, _, r)| Value::Square(r));
+            let gap = Gap { grid: &grid, at: &at, value };
             out = out.and(settle(&gap, self.clip(c), limit, &mut |u, v| emit(vec2(u, v))));
         }
         out
@@ -348,7 +356,7 @@ impl<'a> Part<'a> {
                 let p = self.s.eval(vec2(u, v));
                 o.gap(p, foot(p))
             };
-            let gap = Gap { grid: &grid, at: &at, square: &|x| x * x, signed: true };
+            let gap = Gap { grid: &grid, at: &at, value: Value::Signed };
             out = out.and(settle(&gap, self.clip(c), limit, &mut |u, v| {
                 let uv = vec2(u, v);
                 emit(uv, foot(self.s.eval(uv)))
