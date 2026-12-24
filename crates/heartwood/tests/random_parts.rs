@@ -3,7 +3,7 @@
 
 mod common;
 
-use common::{any_move, parts};
+use common::{any_move, mesh_fault, parts};
 use heartwood::audit::Rng;
 use heartwood::boolean::{Op, boolean};
 use heartwood::geom::Surface;
@@ -14,7 +14,8 @@ use heartwood::primitives::*;
 use heartwood::query::{Side, contains};
 use heartwood::topo::check::check;
 
-/// Inclusion and exclusion have to give back the volumes of the parts.
+/// Inclusion and exclusion have to give back the volumes of the parts, and the
+/// meshes have to have the same volumes.
 #[test]
 fn volumes_add_up() {
     let all = parts();
@@ -34,6 +35,9 @@ fn volumes_add_up() {
                             *v = mass(&c).volume;
                             if let Err(e) = check(&c, 1e-7) {
                                 say(format!("{op:?} {e:?}"));
+                            }
+                            if let Some(e) = mesh_fault(&c, *v, 0.01) {
+                                say(format!("{op:?} mesh: {e}"));
                             }
                         }
                     }

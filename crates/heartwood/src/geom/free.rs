@@ -150,6 +150,16 @@ impl Free {
         Ok(Free { s, frame, poles: ends, border, tree: OnceLock::new() })
     }
 
+    /// A surface that is in standard form already.
+    pub(crate) fn from_parts(
+        s: NurbsSurface,
+        frame: Frame,
+        poles: Vec<Pole>,
+        border: ((f64, f64), (f64, f64)),
+    ) -> Free {
+        Free { s, frame, poles: poles.into(), border, tree: OnceLock::new() }
+    }
+
     pub fn surface(&self) -> &NurbsSurface {
         &self.s
     }

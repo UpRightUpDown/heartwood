@@ -68,11 +68,11 @@ impl Arguments {
         self.found.iter().find(|f| f.0 == name).map(|f| &f.1[..])
     }
 
-    /// A number larger than 0.
-    pub fn number(&self, name: &str, default: f64) -> Result<f64, Failure> {
-        let Some(text) = self.text(name) else { return Ok(default) };
+    /// A number larger than 0, if the option is there.
+    pub fn number(&self, name: &str) -> Result<Option<f64>, Failure> {
+        let Some(text) = self.text(name) else { return Ok(None) };
         match text.parse() {
-            Ok(x) if x > 0.0 && f64::is_finite(x) => Ok(x),
+            Ok(x) if x > 0.0 && f64::is_finite(x) => Ok(Some(x)),
             _ => Err(Failure::usage(format!("{name} must be a number above 0, not {text:?}"))),
         }
     }

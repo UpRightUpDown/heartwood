@@ -27,6 +27,7 @@ cargo fmt --all
 cargo test --workspace                                    # everything, also C and Python
 cargo run --release -p heartwood-bench -- C1 C4/N8        # the time of some cases
 cargo run --release -p heartwood-bench -- fuzz            # random booleans, checked and audited
+cargo run --release -p heartwood-bench -- digest          # a hash of 9,000 results, to see if a change alters bits
 ```
 
 ## Rules of the kernel
@@ -48,7 +49,7 @@ cargo run --release -p heartwood-bench -- fuzz            # random booleans, che
 ## Adding a function
 
 1. Write it in `crates/heartwood`, with a comment that says what it returns and when it refuses.
-2. Add it to the C interface. `crates/heartwood-capi/src/lib.rs` lists the four places, and tests compare them.
+2. Add it to the C interface. `crates/heartwood-capi/src/lib.rs` shows the steps with an example, and tests name each line that is missing.
 3. Add it to the Python package, and to the command line if it makes sense in a shell.
 4. Add a case to the benchmark, with the exact answer, and to `bench/baselines` if another kernel can do it.
 

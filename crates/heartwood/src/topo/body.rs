@@ -94,6 +94,13 @@ impl Loop {
         let chart = chart.map_or_else(OnceLock::new, OnceLock::from);
         Loop::with_cell(v.into_iter().collect(), chart)
     }
+    /// Where the memory is that versions of this loop share.
+    pub(crate) fn address(&self) -> Option<*const ()> {
+        match &self.0 {
+            Fins::One(..) => None,
+            Fins::Many(d) => Some(Arc::as_ptr(d).cast()),
+        }
+    }
     pub fn ptr_eq(&self, o: &Loop) -> bool {
         match (&self.0, &o.0) {
             // Edges are never exchanged under their handle.

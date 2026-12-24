@@ -27,7 +27,7 @@ impl Random {
     }
 }
 
-fn slab(seed: u64, shift: Vec3) -> Body {
+pub fn slab(seed: u64, shift: Vec3) -> Body {
     let mut r = Random(seed);
     let knots = vec![0.0, 0.0, 0.0, 0.0, 8.0, 16.0, 24.0, 32.0, 40.0, 40.0, 40.0, 40.0];
     let at = [0.0, 8.0 / 3.0, 8.0, 16.0, 24.0, 32.0, 112.0 / 3.0, 40.0];
@@ -38,7 +38,7 @@ fn slab(seed: u64, shift: Vec3) -> Body {
     extrude_surface(&s, vec3(0.0, 0.0, -20.0)).expect("slab")
 }
 
-fn drilled(n: usize) -> Body {
+pub fn drilled(n: usize) -> Body {
     subtract_all(&plate(n), &holes(n)).expect("plate with holes")
 }
 

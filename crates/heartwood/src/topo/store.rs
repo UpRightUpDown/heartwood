@@ -22,6 +22,12 @@ pub struct Chunk<T, C> {
     pub notes: C,
 }
 
+impl<T, C: Default> Chunk<T, C> {
+    pub fn from_slots(slots: [Option<T>; LEN]) -> Self {
+        Chunk { slots, notes: C::default() }
+    }
+}
+
 impl<T, C> Chunk<T, C> {
     /// Entries with their places in the chunk.
     pub fn iter(&self) -> impl Iterator<Item = (u32, &T)> + '_ {
@@ -30,7 +36,7 @@ impl<T, C> Chunk<T, C> {
 }
 
 /// A chunk, or nothing where all entries are gone.
-type Place<T, C> = Option<Arc<Chunk<T, C>>>;
+pub type Place<T, C> = Option<Arc<Chunk<T, C>>>;
 
 #[derive(Debug)]
 pub struct Store<T, W = (), C = ()> {
@@ -136,6 +142,16 @@ impl<T: Clone, W: Default, C: Clone + Default> Store<T, W, C> {
             live: self.live,
             notes: W::default(),
         }
+    }
+
+    /// All chunks in their places.
+    pub fn places(&self) -> &[Place<T, C>] {
+        &self.chunks
+    }
+    /// The table that has these chunks. `next` is the first free handle.
+    pub fn from_places(chunks: Vec<Place<T, C>>, next: u32) -> Self {
+        let live = chunks.iter().flatten().map(|c| c.iter().count() as u32).sum();
+        Store { chunks: Arc::new(chunks), next, live, notes: W::default() }
     }
 
     /// Chunks that two versions of a table have in common.

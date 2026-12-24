@@ -21,7 +21,7 @@ from ctypes import (
 from pathlib import Path
 from types import SimpleNamespace
 
-ABI_VERSION = 1
+ABI_VERSION = 2
 NONE = 0xFFFFFFFF
 
 
@@ -172,6 +172,8 @@ class HwStepOptions(ctypes.Structure):
         ("time", c_char_p),
         ("tolerance", c_double),
         ("schema", c_int32),
+        ("unit", c_int32),
+        ("names", POINTER(c_char_p)),
     ]
 
 
@@ -206,6 +208,7 @@ FUNCTIONS = {
     "hw_subtract": [OBJECT, OBJECT, OBJECTS],
     "hw_intersect": [OBJECT, OBJECT, OBJECTS],
     "hw_subtract_all": [OBJECT, OBJECTS, c_size_t, OBJECTS],
+    "hw_union_all": [OBJECTS, c_size_t, OBJECTS],
     "hw_translate": [OBJECT, c_double, c_double, c_double, OBJECTS],
     "hw_rotate": [OBJECT, AXIS, c_double, OBJECTS],
     "hw_scale": [OBJECT, VEC3, c_double, OBJECTS],
@@ -243,9 +246,12 @@ FUNCTIONS = {
     "hw_face_area": [OBJECT, c_uint32, NUMBER],
     "hw_face_point": [OBJECT, c_uint32, VEC3, VEC3],
     "hw_face_normal": [OBJECT, c_uint32, VEC3, VEC3],
+    "hw_find_face": [OBJECT, VEC3, VEC3, IDS],
     "hw_face_edges": [OBJECT, c_uint32, POINTER(HwFin), c_size_t, SIZE],
     "hw_edge": [OBJECT, c_uint32, POINTER(HwEdge)],
     "hw_edge_point": [OBJECT, c_uint32, c_double, VEC3, VEC3],
+    "hw_edge_length": [OBJECT, c_uint32, NUMBER],
+    "hw_find_edge": [OBJECT, VEC3, VEC3, IDS],
     "hw_tag_faces": [OBJECT, IDS, c_size_t, c_uint64, OBJECTS],
     "hw_mesh": [OBJECT, OPTIONS, OBJECTS],
     "hw_mesh_face": [OBJECT, c_uint32, OPTIONS, OBJECTS],
@@ -263,7 +269,10 @@ FUNCTIONS = {
     "hw_step_load": [c_char_p, OBJECTS],
     "hw_import_counts": [OBJECT, SIZE, SIZE],
     "hw_import_body": [OBJECT, c_size_t, OBJECTS, POINTER(c_char_p)],
+    "hw_import_tolerance": [OBJECT, c_size_t, NUMBER],
     "hw_import_warning": [OBJECT, c_size_t, POINTER(c_char_p)],
+    "hw_import_bytes": [OBJECT, STEP_OPTIONS, OBJECTS, OBJECTS],
+    "hw_import_save": [OBJECT, STEP_OPTIONS, c_char_p, OBJECTS],
 }
 
 # Functions without arguments that return something else.
@@ -428,6 +437,14 @@ class Object:
         if handle:
             self._as_parameter_ = None
             free(handle)
+
+
+def handles(objects):
+    """An array of objects for a function, which keeps them alive, and how many
+    there are."""
+    array = (c_void_p * len(objects))(*(o._as_parameter_ for o in objects))
+    array.owners = objects
+    return array, len(objects)
 
 
 def listed(function, kind, *arguments, room=64):

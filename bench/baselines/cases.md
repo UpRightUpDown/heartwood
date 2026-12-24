@@ -169,3 +169,49 @@ A pair fails if any of these holds:
 - vol(A∩B) is off the reference by more than 5e-3 of the smaller solid, or 1e-2 for a mesh kernel.
 
 The last rule matters because a kernel that misses an intersection altogether passes the two identities: it returns both solids as the union and nothing as the intersection. The reference uses no solid kernel. `gen_pairs.py` lays an 800 x 800 grid of lines over one solid and adds up the exact interval each line spends inside both. For two tori it samples along the lines.
+
+## C19 Distances
+
+The least distance between two solids, with the points it is measured between. A turn is written as a point on its axis, the direction of the axis and an angle in radians. It comes after a move.
+
+| Case | First solid | Second solid | Distance |
+|---|---|---|---:|
+| boxes | Box (0,0,0) (10,10,10) | Box (20,3,4) (30,13,14), turned about (25,8,9) (1,2,3) by 1 | 6.3478184640 |
+| rods | Cylinder (0,0,0) r 2 h 20 | Cylinder (9,0,0) r 3 h 20, turned about (9,0,10) (1,0.2,0) by 0.8 | 3.8252260813 |
+| rings | Torus R 10 r 3 | Torus R 8 r 2, moved to (3,2,9), turned about that point (1,0.3,0) by 0.4 | see below |
+| cone-ring | Cone (0,0,0) r₁ 4 r₂ 1 h 9 | Torus R 8 r 2, moved to (14,2,9), turned about that point (1,0.3,0) by 1.1 | see below |
+| plate10-pin | C4/N10 plate | Cylinder (45,45,-5) r 2.5 h 20, in one of the holes | 0.5 |
+| plate10-plate10 | C4/N10 plate | The same, turned about (50,50,0) (0,0,1) by 0.3 and moved up by 7 | 2 |
+| slab-ball | C13 slab 1 | Sphere (17,21,19) r 3 | see below |
+| slab-ring | C13 slab 1 | Torus R 8 r 2, moved to (20,20,20), turned about that point (1,0.3,0) by 0.4 | see below |
+| slab-slab | C13 slab 1 | C13 slab 2, moved by (5,3,26) | see below |
+| random | The first solid of each generic pair of C18 | The second one, moved by (12,0,0) | |
+
+Where the table gives no distance there is no formula, and the kernels are compared with each other. A distance is measured between two points that exist, so of two different answers the larger one is wrong.
+
+C19/random is one time for all 250 pairs.
+
+## C20 Assembly
+
+1000 parts on a grid, 10 by 10 by 10. Part (i, j, k) stands at (10i, 10j, 4k), and (i + 2j + 3k) mod 3 says what it is:
+
+| Kind | Part |
+|---|---|
+| 0 | Box (0,0,0) (10,10,3) minus cylinder (5,5,-1) r 2 h 5 |
+| 1 | Cylinder (5,5,-1) r 2 h 5 |
+| 2 | Cylinder (5,5,-2) r 1.9 h 6 |
+
+Find all pairs that are less than 0.2 apart. A kernel without a call for that tests the boxes of all pairs first, which is not timed.
+
+## C21 Sections and C22 splits
+
+C21 finds the curves in which a plane cuts a solid. C22 cuts the solid in two along the plane. The volumes of the parts have to add up.
+
+| Case | Solid | Point of the plane | Normal |
+|---|---|---|---|
+| block-hole | C1 | (50,30,10) | (0,0.1,1) |
+| torus | Torus R 10 r 3 | (0,0,1) | (0.3,0.2,1) |
+| plate32 | C4/N32 plate | (0,0,2.5) | (0,0,1) |
+| plate32-across | C4/N32 plate | (160,160,2.5) | (1,0.3,0.2) |
+| menger2 | C9/L2 | (13.5,13.5,13.5) | (1,1,1) |
+| slab | C13 slab 1 | (20,20,0) | (1,0.3,0.1) |

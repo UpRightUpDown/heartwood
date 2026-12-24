@@ -13,6 +13,7 @@ These scripts measure how fast and how correct other solid modelling kernels are
 | `manifold_bench.py` | Runs the cases on Manifold, with 128 segments to a circle |
 | `solidcore/` | Rust program that runs the cases on SolidCore |
 | `run_solidcore.py` | Calls that program one case at a time, with a limit of 120 s each |
+| `cpu.py` | Prints the processor time of OCCT for the cases C19, C21 and C22 |
 | `memory.py` | Compares the memory of a finished body in OCCT and in Heartwood |
 | `table.py` | Prints the tables for the report from `results/` |
 | `gen_pairs.py` | Writes `pairs.json`: the 500 C18 pairs and a reference overlap for each |
@@ -44,6 +45,14 @@ python fuzz.py manifold
 ```
 
 The section names for `occt.py` are the keys of `ALL` at the end of the file. Running a case again replaces its row.
+
+Wall-clock times say little while other programs are busy. For distances, sections and splits, `cpu.py` prints the processor time of one thread instead. Heartwood's own benchmark prints its processor time in the column `cpu ms`.
+
+```sh
+python cpu.py distances
+python cpu.py sections
+RAYON_NUM_THREADS=1 cargo run --release -p heartwood-bench C19 C20 C21 C22
+```
 
 ## Compare memory
 

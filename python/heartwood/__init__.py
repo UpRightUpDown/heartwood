@@ -23,6 +23,7 @@ from ._body import (
     prism,
     sphere,
     torus,
+    union,
 )
 from ._files import HeartwoodWarning, Import, from_bytes, load, save, to_bytes
 from ._library import (
@@ -94,4 +95,5 @@ __all__ = [
     "sphere",
     "to_bytes",
     "torus",
+    "union",
 ]

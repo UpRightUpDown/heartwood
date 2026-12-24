@@ -1,6 +1,8 @@
 //! STEP files (ISO 10303-21, AP203, AP214 and AP242) for Heartwood.
 //!
 //! [`write()`] turns bodies into a file and [`read`] turns a file into bodies.
+//! [`write_assembly`] and [`read_assembly`] keep names, and hold a part once
+//! however often it is placed.
 //!
 //! Heartwood has no seams: the side of a cylinder is bounded by two closed
 //! edges without vertices, and a whole sphere has no boundary. Other systems
@@ -58,9 +60,11 @@ mod shells;
 mod solid;
 mod sweep;
 mod trail;
+mod tree;
 mod verify;
 mod write;
 
-pub use assembly::{Import, ReadOptions, read, read_with};
+pub use assembly::{Import, ReadOptions, read, read_assembly, read_with};
 pub use error::{ErrorKind, StepError, Warning};
-pub use write::{Schema, WriteOptions, write};
+pub use tree::{Assembly, Child, MAX_FACES, Part, Placed, Solid};
+pub use write::{Schema, Unit, WriteOptions, write, write_assembly};
