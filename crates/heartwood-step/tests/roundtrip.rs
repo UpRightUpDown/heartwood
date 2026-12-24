@@ -4,7 +4,11 @@ mod common;
 
 use common::*;
 use heartwood::Body;
-use heartwood::math::Transform;
+use heartwood::boolean::{subtract, union};
+use heartwood::mass::volume;
+use heartwood::math::vec::vec3;
+use heartwood::math::{Frame, Transform};
+use heartwood::primitives::{block, cylinder};
 use heartwood::topo::check;
 use heartwood_step::{Schema, WriteOptions, read, write};
 
@@ -60,6 +64,33 @@ fn every_body_comes_back_from_any_pose() {
             there_and_back(&format!("{name}, pose {i}"), &b.transformed(&rng.pose()));
         }
     }
+}
+
+/// A hole that breaks through a wall by about the tolerance of the kernel. Its circle
+/// then has a vertex that lies beside it, where the seam of the hole starts as well.
+#[test]
+fn a_hole_a_hair_from_a_wall_comes_back() {
+    let mut rng = Rng(5);
+    let mut count = 0;
+    for k in 0..400 {
+        let mut d = || vec3(rng.unit() - 0.5, rng.unit() - 0.5, rng.unit() - 0.5);
+        let f = Frame::from_zx(d() * 200.0, d(), d());
+        let at = |x: f64, y: f64, z: f64| f.at(f.o + f.x * x + f.y * y + f.z * z);
+        let hair = [1e-6, 1.0001e-6, 9.9e-7, 2e-6, 1e-7, 3e-7][k % 6];
+        let block = block(&f, vec3(20.0, 20.0, 10.0));
+        let (one, two) = if k % 4 < 2 { (5.0 - hair, 9.0) } else { (5.0 - hair, 5.0 + hair) };
+        let tool = cylinder(&at(one, two, -1.0), 5.0, 12.0);
+        let made = if k % 2 == 0 { subtract(&block, &tool) } else { union(&block, &tool) };
+        let Ok(b) = made else { continue };
+        count += 1;
+        let mut out = Vec::new();
+        write(&[&b], &WriteOptions::default(), &mut out).unwrap();
+        let import = read(&out).unwrap();
+        assert!(import.warnings.is_empty(), "{k}: {:?}", import.warnings);
+        let (got, want) = (volume(&import.bodies[0]), volume(&b));
+        assert!((got - want).abs() < 1e-7 * want, "{k}: {got} instead of {want}");
+    }
+    assert!(count > 300, "{count}");
 }
 
 #[test]

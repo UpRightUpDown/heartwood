@@ -1,0 +1,11 @@
+[package]
+name = "bench-smlib"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[workspace]
+
+[dependencies]
+kernel-bench = { path = "../../../../crates/kernel-bench" }
+smlib = { git = "https://github.com/abstractFlo/smlib-rs", rev = "53732a8bb3b6ec32e668dd91e9194b27edbd6797" }

@@ -4,6 +4,7 @@ use crate::args::Handle;
 use crate::fail::{Answer, Fail, bad, call};
 use crate::types::*;
 use heartwood::Body;
+use heartwood::report::Report;
 use heartwood::sweep::{Path, Profile};
 use std::any::Any;
 use std::collections::HashMap;
@@ -43,6 +44,10 @@ objects! {
     HwMesh => crate::mesh::MeshObject, "a mesh";
     HwImport => crate::file::ImportObject, "an import";
     HwBytes => crate::file::BytesObject, "a byte buffer";
+    HwVersions => crate::file::VersionsObject, "a file with versions";
+    HwGroup => crate::relate::GroupObject, "a group";
+    HwSection => crate::relate::SectionObject, "a section";
+    HwReport => Report, "a report";
 }
 
 /// The numbers are spread out already.

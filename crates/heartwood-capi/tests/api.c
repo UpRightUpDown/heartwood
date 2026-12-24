@@ -109,7 +109,7 @@ static void booleans(void) {
     OK(hw_block(NULL, 2, 2, 2, &a));
     OK(hw_translate(a, 1, 1, 1, &b));
     for (op = HW_UNION; op <= HW_INTERSECT; op++) {
-        OK(hw_boolean(a, b, op, &c));
+        OK(hw_boolean(a, b, op, &c, NULL));
         NEAR(volume(c), want[op], 1e-12);
         OK(hw_audit_boolean(a, b, c, op, 200, 1));
         FAILS(hw_audit_boolean(a, b, c, (op + 1) % 3, 200, 1), HW_ERROR_INVALID);
@@ -126,7 +126,7 @@ static void booleans(void) {
     OK(hw_translate(tools[0], 1.5, 0.5, -1, &tools[1]));
     OK(hw_free(tools[0]));
     OK(hw_translate(tools[1], -1, 1, 0, &tools[0]));
-    OK(hw_subtract_all(a, (const HwBody *const *)tools, 2, &c));
+    OK(hw_subtract_all(a, (const HwBody *const *)tools, 2, &c, NULL));
     NEAR(volume(c), 8 - 2 * PI / 8, 1e-12);
     OK(hw_free(c));
     /* A copy lives on by itself. */
@@ -145,13 +145,14 @@ static void booleans(void) {
     OK(hw_block(NULL, 2, 2, 2, &list[0]));
     OK(hw_translate(list[0], 1, 1, 1, &list[1]));
     OK(hw_translate(list[0], 9, 0, 0, &list[2]));
-    OK(hw_union_all((const HwBody *const *)list, 3, &c));
+    OK(hw_union_all((const HwBody *const *)list, 3, &c, NULL));
     NEAR(volume(c), 15 + 8, 1e-12);
     OK(hw_free(c));
-    OK(hw_union_all(NULL, 0, &c));
+    OK(hw_union_all(NULL, 0, &c, NULL));
     NEAR(volume(c), 0, 0);
     OK(hw_free(list[1]));
-    SAYS(hw_union_all((const HwBody *const *)list, 3, &a), HW_ERROR_HANDLE, "body 1 is not a live");
+    SAYS(hw_union_all((const HwBody *const *)list, 3, &a, NULL), HW_ERROR_HANDLE,
+         "body 1 is not a live");
     OK(hw_free(c));
     OK(hw_free(list[0]));
     OK(hw_free(list[2]));
@@ -484,6 +485,7 @@ static void topology(void) {
 static void meshes(void) {
     HwBody *b;
     HwMesh *pair[2];
+    const HwMesh **many;
     HwMeshView v;
     HwDrawing d;
     HwMeshMeasure m;
@@ -524,6 +526,15 @@ static void meshes(void) {
     NEAR(m.area, 12 * PI, 0.01);
     OK(hw_mesh_range(pair[1], 0, &first, &count));
     CHECK(first == 0 && count > 100);
+    /* The same mesh so often that the file would have gigabytes. */
+    count = 1 + 50000000 / v.position_count;
+    many = (const HwMesh **)malloc(count * sizeof *many);
+    CHECK(many != NULL);
+    for (i = 0; i < count; i++) {
+        many[i] = pair[0];
+    }
+    FAILS(hw_mesh_bytes(many, count, HW_FORMAT_GLB, &bytes), HW_ERROR_TOO_LARGE);
+    free((void *)many);
     for (format = HW_FORMAT_STL; format <= HW_FORMAT_GLB; format++) {
         OK(hw_mesh_bytes((const HwMesh *const *)pair, 1, format, &bytes));
         OK(hw_bytes_view(bytes, &data, &size));
@@ -565,7 +576,7 @@ static void files(void) {
     OK(hw_bytes_view(bytes, &data, &size));
     CHECK(strstr((const char *)data, "2026-01-31T12:00:00") != NULL);
     CHECK(strstr((const char *)data, "Two parts") != NULL);
-    OK(hw_step_read(data, size, &import));
+    OK(hw_import_read(data, size, &import));
     OK(hw_import_counts(import, &bodies, &warnings));
     CHECK(bodies == 2 && warnings == 0);
     OK(hw_import_body(import, 1, &b, &text));
@@ -574,7 +585,7 @@ static void files(void) {
     NEAR(volume(b), 6, 1e-10);
     OK(hw_free(b));
     OK(hw_step_save((const HwBody *const *)list, 2, NULL, "two.step", NULL));
-    OK(hw_step_load("two.step", &import));
+    OK(hw_import_load("two.step", &import));
     OK(hw_import_body(import, 0, &b, NULL));
     NEAR(volume(b), 12 * PI, 1e-9);
     OK(hw_free(b));
@@ -589,12 +600,12 @@ static void files(void) {
     opt.names = names;
     OK(hw_step_bytes((const HwBody *const *)list, 2, &opt, &bytes, NULL));
     OK(hw_bytes_view(bytes, &data, &size));
-    OK(hw_step_read(data, size, &import));
+    OK(hw_import_read(data, size, &import));
     SAYS(hw_import_save(import, &opt, "again.step", NULL), HW_ERROR_ARGUMENT, "names of its own");
     OK(hw_import_save(import, NULL, "again.step", &notes));
     CHECK(notes == NULL);
     OK(hw_free(import));
-    OK(hw_step_load("again.step", &import));
+    OK(hw_import_load("again.step", &import));
     OK(hw_import_counts(import, &bodies, &warnings));
     CHECK(bodies == 2 && warnings == 0);
     for (size = 0; size < 2; size++) {
@@ -610,13 +621,13 @@ static void files(void) {
     OK(hw_import_bytes(import, NULL, &bytes, NULL));
     OK(hw_free(import));
 
-    FAILS(hw_step_read((const uint8_t *)"solid", 5, &import), HW_ERROR_STEP);
-    FAILS(hw_step_load("missing.step", &import), HW_ERROR_FILE);
+    FAILS(hw_import_read((const uint8_t *)"solid", 5, &import), HW_ERROR_STEP);
+    FAILS(hw_import_load("missing.step", &import), HW_ERROR_FILE);
     CHECK(strstr(hw_last_error(), "missing.step") != NULL);
     /* A solid that makes no sense becomes a warning. */
     text = "ISO-10303-21;HEADER;ENDSEC;DATA;#1=MANIFOLD_SOLID_BREP('x',#2);ENDSEC;"
            "END-ISO-10303-21;";
-    OK(hw_step_read((const uint8_t *)text, strlen(text), &import));
+    OK(hw_import_read((const uint8_t *)text, strlen(text), &import));
     OK(hw_import_counts(import, &bodies, &warnings));
     CHECK(bodies == 0 && warnings > 0);
     OK(hw_import_warning(import, 0, &text));
@@ -625,6 +636,219 @@ static void files(void) {
     OK(hw_free(bytes));
     OK(hw_free(list[0]));
     OK(hw_free(list[1]));
+}
+
+/* Files in the format of Heartwood, and files that grow by a version at a time. */
+static void versions(void) {
+    HwBody *list[2], *b, *c;
+    const char *names[2] = {"Pin", "Plate"}, *name;
+    HwBytes *bytes;
+    HwImport *import;
+    HwVersions *file, *other;
+    HwFace face;
+    const uint8_t *data;
+    uint8_t *damaged;
+    size_t size, bodies, warnings, count, i;
+    uint32_t top;
+    HwVec3 up = vec(0, 0, 1);
+    OK(hw_cylinder(NULL, 2, 3, &b));
+    OK(hw_tag_faces(b, NULL, 0, 77, &list[0]));
+    OK(hw_free(b));
+    OK(hw_block(NULL, 9, 9, 3, &list[1]));
+    OK(hw_native_bytes((const HwBody *const *)list, 2, names, &bytes));
+    OK(hw_bytes_view(bytes, &data, &size));
+    OK(hw_import_read(data, size, &import));
+    OK(hw_import_counts(import, &bodies, &warnings));
+    CHECK(bodies == 2 && warnings == 0);
+    OK(hw_import_body(import, 0, &b, &name));
+    CHECK(strcmp(name, "Pin") == 0);
+    OK(hw_find_face(b, NULL, &up, &top));
+    OK(hw_face(b, top, &face));
+    CHECK(face.tag == 77);
+    OK(hw_free(b));
+    OK(hw_free(import));
+    damaged = (uint8_t *)malloc(size);
+    CHECK(damaged != NULL);
+    memcpy(damaged, data, size);
+    damaged[size / 2] ^= 1;
+    FAILS(hw_import_read(damaged, size, &import), HW_ERROR_NOT_FOUND);
+    damaged[8] = 200;
+    SAYS(hw_import_read(damaged, size, &import), HW_ERROR_DAMAGED, "a newer version");
+    free(damaged);
+    OK(hw_free(bytes));
+    OK(hw_native_save((const HwBody *const *)list, 1, NULL, "one.hw"));
+    OK(hw_import_load("one.hw", &import));
+    OK(hw_import_body(import, 0, NULL, &name));
+    CHECK(name[0] == 0);
+    OK(hw_free(import));
+
+    remove("model.hw");
+    OK(hw_versions_open("model.hw", &file));
+    OK(hw_versions_count(file, &count));
+    CHECK(count == 0);
+    SAYS(hw_versions_get(file, 0, &import), HW_ERROR_NOT_FOUND, "model.hw: the file holds no");
+    for (i = 0; i < 3; i++) {
+        OK(hw_versions_append(file, (const HwBody *const *)&list[1], 1, &names[1]));
+        OK(hw_translate(list[0], 2.5 + 2 * (double)i, 4, 0, &b));
+        OK(hw_subtract(list[1], b, &c));
+        OK(hw_free(b));
+        OK(hw_free(list[1]));
+        list[1] = c;
+    }
+    OK(hw_versions_append(file, (const HwBody *const *)list, 2, names));
+    OK(hw_versions_open("model.hw", &other));
+    OK(hw_versions_append(other, NULL, 0, NULL));
+    SAYS(hw_versions_append(file, NULL, 0, NULL), HW_ERROR_FILE, "has changed since it was opened");
+    OK(hw_versions_count(other, &count));
+    CHECK(count == 5);
+    OK(hw_versions_get(other, 3, &import));
+    OK(hw_import_body(import, 1, &b, &name));
+    CHECK(strcmp(name, "Plate") == 0);
+    NEAR(volume(b), volume(list[1]), 0);
+    OK(hw_free(b));
+    OK(hw_free(import));
+    OK(hw_free(other));
+    OK(hw_free(file));
+    OK(hw_step_save((const HwBody *const *)list, 1, NULL, "step.hw", NULL));
+    FAILS(hw_versions_open("step.hw", &file), HW_ERROR_DAMAGED);
+    OK(hw_free(list[0]));
+    OK(hw_free(list[1]));
+}
+
+static void relations(void) {
+    HwBody *list[3], *below, *above;
+    HwGroup *group;
+    HwSection *section;
+    HwProfile *profile;
+    HwDistance d;
+    HwPair pairs[4];
+    HwClosest closest;
+    HwSectionCurve curves[8];
+    HwFrame frame;
+    HwVec3 p = vec(20, 1, 4), line[200];
+    HwAxis plane = axis(vec(0, 0, 1), vec(0, 0, 2));
+    HwAxis top = axis(vec(0, 0, 9), vec(0, 0, 1));
+    size_t count, i;
+    int32_t answer;
+    double area;
+    OK(hw_block(NULL, 4, 4, 4, &list[0]));
+    OK(hw_translate(list[0], 4, 0, 0, &list[1]));
+    OK(hw_translate(list[0], 10, 0, 1, &list[2]));
+    OK(hw_distance(list[0], list[2], &d));
+    NEAR(d.distance, 6, 1e-12);
+    CHECK(d.clash == HW_APART && d.points[0].x == 4 && d.points[1].x == 10);
+    CHECK(d.kinds[0] != HW_NOTHING && d.ids[0] != HW_NONE);
+    OK(hw_clash(list[0], list[1], &answer));
+    CHECK(answer == HW_TOUCH);
+    OK(hw_clash(list[0], list[0], &answer));
+    CHECK(answer == HW_OVERLAP);
+    OK(hw_closer_than(list[0], list[2], 6.1, &answer));
+    CHECK(answer == 1);
+    OK(hw_closer_than(list[0], list[2], 6, &answer));
+    CHECK(answer == 0);
+    SAYS(hw_closer_than(list[0], list[2], -1, &answer), HW_ERROR_ARGUMENT,
+         "the clearance is -1, but must be zero or more");
+
+    OK(hw_group((const HwBody *const *)list, 3, &group));
+    OK(hw_group_clashes(group, 0, NULL, 0, &count));
+    CHECK(count == 1);
+    FAILS(hw_group_clashes(group, 7, pairs, 1, &count), HW_ERROR_ROOM);
+    OK(hw_group_clashes(group, 7, pairs, 4, &count));
+    CHECK(count == 3 && pairs[0].a == 0 && pairs[0].b == 1 && pairs[2].b == 2);
+    NEAR(pairs[2].distance.distance, 2, 1e-12);
+    OK(hw_group_nearest(group, list[2], &i, &d));
+    CHECK(i == 2 && d.clash == HW_OVERLAP);
+    OK(hw_group_closest(group, &p, &i, &closest));
+    CHECK(i == 2 && closest.kind == HW_FACE);
+    NEAR(closest.distance, 6, 1e-12);
+    OK(hw_free(group));
+    OK(hw_group(NULL, 0, &group));
+    FAILS(hw_group_closest(group, &p, &i, &closest), HW_ERROR_NOT_FOUND);
+    OK(hw_free(group));
+
+    /* A square tube with a round hole. */
+    OK(hw_cylinder(NULL, 1, 9, &below));
+    OK(hw_translate(below, 2, 2, -1, &above));
+    OK(hw_free(below));
+    OK(hw_free(list[1]));
+    OK(hw_subtract(list[0], above, &list[1]));
+    OK(hw_free(above));
+    OK(hw_section(list[1], &plane, &section));
+    OK(hw_section_area(section, &area));
+    NEAR(area, 16 - PI, 1e-12);
+    OK(hw_section_frame(section, &frame));
+    CHECK(frame.z.z == 1 && frame.origin.z == 1);
+    OK(hw_section_curves(section, curves, 8, &count));
+    CHECK(count == 5 && curves[4].hole == 1 && curves[4].outline == 1 && curves[0].hole == 0);
+    CHECK(curves[4].curve.kind == HW_CIRCLE && curves[4].curve.frame.z.z == -1);
+    for (i = 0; i < 4; i++) {
+        /* Each line starts where the one before it ends. */
+        HwVec3 a = curves[i].end, b = curves[(i + 1) % 4].start;
+        CHECK(curves[i].curve.kind == HW_LINE && a.x == b.x && a.y == b.y);
+        NEAR((a.x - curves[i].start.x) / 4, curves[i].curve.frame.z.x, 1e-15);
+    }
+    OK(hw_section_line(section, 4, NULL, line, 200, &count));
+    CHECK(count > 20);
+    /* Around a hole the outline runs clockwise. */
+    CHECK((line[0].x - 2) * (line[1].y - 2) - (line[0].y - 2) * (line[1].x - 2) < 0);
+    FAILS(hw_section_line(section, 5, NULL, line, 200, &count), HW_ERROR_NOT_FOUND);
+    OK(hw_section_profile(section, &profile));
+    OK(hw_profile_area(profile, &area));
+    NEAR(area, 16 - PI, 1e-12);
+    OK(hw_free(profile));
+    OK(hw_free(section));
+    OK(hw_split(list[1], &plane, &below, &above));
+    NEAR(volume(below), 16 - PI, 1e-12);
+    NEAR(volume(above), 3 * (16 - PI), 1e-11);
+    OK(hw_free(below));
+    OK(hw_free(above));
+    /* A plane that misses the body. */
+    OK(hw_section(list[1], &top, &section));
+    OK(hw_section_curves(section, NULL, 0, &count));
+    CHECK(count == 0);
+    OK(hw_free(section));
+    OK(hw_empty(&above));
+    SAYS(hw_distance(above, list[0], &d), HW_ERROR_RELATE, "has no faces");
+    OK(hw_free(above));
+    for (i = 0; i < 3; i++) {
+        OK(hw_free(list[i]));
+    }
+}
+
+static void reports(void) {
+    HwBody *a, *b, *c;
+    HwReport *same, *both, *none;
+    HwOrigin from[2];
+    HwRun runs[2];
+    uint32_t to[2];
+    size_t count;
+    double tolerance;
+    OK(hw_block(NULL, 1, 2, 3, &a));
+    OK(hw_report_same(a, &same));
+    OK(hw_report_after(same, HW_FACE, 0, 3, to, 2, &count));
+    CHECK(count == 1 && to[0] == 3);
+    OK(hw_report_after(same, HW_FACE, 1, 3, to, 2, &count));
+    CHECK(count == 0);
+    OK(hw_report_before(same, HW_EDGE, 11, from, 2, &count));
+    CHECK(count == 1 && from[0].input == 0 && from[0].id == 11);
+    OK(hw_report_runs(same, HW_VERTEX, runs, 2, &count));
+    CHECK(count == 1 && runs[0].before == 0 && runs[0].after == 0 && runs[0].count >= 8);
+    OK(hw_report_changed(same, NULL, 0, &count));
+    CHECK(count == 0);
+    OK(hw_report_tolerance(same, &tolerance));
+    NEAR(tolerance, HW_TOLERANCE, 0);
+    FAILS(hw_report_after(same, HW_NOTHING, 0, 3, to, 2, &count), HW_ERROR_ARGUMENT);
+    OK(hw_translate(a, 1, 0, 0, &b));
+    OK(hw_report_then(same, same, 0, &both));
+    SAYS(hw_report_then(same, same, 1, &none), HW_ERROR_ARGUMENT, "is not the result of the first");
+    CHECK(none == NULL);
+    /* The kernel gives none for its operations yet. */
+    SAYS(hw_boolean(a, b, HW_UNION, &c, &none), HW_ERROR_ARGUMENT, "no report yet");
+    CHECK(c == NULL && none == NULL);
+    OK(hw_free(same));
+    OK(hw_free(both));
+    OK(hw_free(a));
+    OK(hw_free(b));
 }
 
 int main(void) {
@@ -638,6 +862,9 @@ int main(void) {
     topology();
     meshes();
     files();
+    versions();
+    relations();
+    reports();
     CHECK(hw_live_objects() == 0);
     printf("%d failures\n", failures);
     return failures != 0;

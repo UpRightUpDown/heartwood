@@ -42,11 +42,13 @@ fn rust_types(c: &str) -> Vec<String> {
         "char" => "c_char".to_owned(),
         t => t.to_owned(),
     };
-    let objects = ["HwBody", "HwProfile", "HwPath", "HwMesh", "HwImport", "HwBytes"];
     let constant = c.starts_with("const ");
     let base = c.trim_start_matches("const ").trim_end_matches(['*', ' ']);
     let base = base.trim_end_matches("const").trim_end_matches(['*', ' ']);
-    let (object, t) = (objects.contains(&base), plain(base));
+    // An object is a structure that the header names and never describes.
+    let object =
+        include_str!("../include/heartwood.h").contains(&format!("typedef struct {base} {base};"));
+    let t = plain(base);
     match (constant, c.matches('*').count()) {
         (false, 0) => vec![t],
         (true, 1) if base == "void" => vec!["Handle<HwBody>".into()],
@@ -54,6 +56,7 @@ fn rust_types(c: &str) -> Vec<String> {
         (true, 1) if object => vec![format!("Handle<{t}>")],
         (true, 1) => vec![format!("In<{t}>"), format!("List<{t}>")],
         (true, 2) if object => vec![format!("List<Handle<{t}>>")],
+        (true, 2) if c.contains("*const") => vec!["List<Text>".into()],
         (true, 2) => vec![format!("Out<*const{t}>")],
         (false, 2) if object => vec![format!("OutHandle<{t}>")],
         (false, 1) if !object => vec![format!("Out<{t}>"), format!("OutList<{t}>")],
