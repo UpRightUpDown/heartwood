@@ -470,6 +470,45 @@ fn faces_that_shrink_away_are_taken_out() {
     });
 }
 
+/// The top of the cone runs out of a side of the block, and one edge of the top
+/// shrinks to nothing on the way. There the plane of the top only just cuts into
+/// the cone, so that the next corner can lie on either side.
+#[test]
+fn a_cone_grows_past_the_side_of_a_block() {
+    let part = |h: f64| {
+        let block = boxed([-6.0, -8.0, 0.0], [8.0, 8.0, 15.7]);
+        union(&cone(&Frame::WORLD, 11.0, 11.0 - 0.4 * h, h), &block).unwrap()
+    };
+    everywhere(&part(10.0), |b, k, t| {
+        let volume = |h: f64| crate::mass::volume(&part(h)) * k.powi(3);
+        let top = face_at(b, t.point(vec3(2.5, 1.0, 10.0)));
+        let up = offset_faces(b, &[(top, 4.8 * k)]).unwrap();
+        expect(&up, counts(&part(14.8)), volume(14.8));
+        let back = offset_faces(&up, &[(top, -4.8 * k)]).unwrap();
+        expect(&back, counts(b), volume(10.0));
+    });
+}
+
+/// Two steps on one block that slide past each other. The convex edge between
+/// them shrinks to nothing and comes back as a concave one.
+#[test]
+fn steps_slide_past_each_other() {
+    let part = |a: f64, b: f64| {
+        let low = boxed([0.0; 3], [30.0, 10.0, 10.0]);
+        let left = boxed([0.0, 0.0, 0.0], [a, 20.0, 10.0]);
+        let right = boxed([b, 0.0, 0.0], [30.0 - b, 10.0, 20.0]);
+        union(&union(&low, &left).unwrap(), &right).unwrap()
+    };
+    everywhere(&part(12.0, 18.0), |b, k, t| {
+        let left = face_at(b, t.point(vec3(12.0, 15.0, 5.0)));
+        let past = offset_faces(b, &[(left, 11.0 * k)]).unwrap();
+        // 30 x 10 x 10, and on it 23 x 10 x 10 and 12 x 10 x 10.
+        expect(&past, counts(&part(23.0, 18.0)), 6500.0 * k.powi(3));
+        let back = offset_faces(&past, &[(left, -11.0 * k)]).unwrap();
+        expect(&back, counts(b), 5400.0 * k.powi(3));
+    });
+}
+
 #[test]
 fn rounds_shrink_to_sharp_edges() {
     let b = slab(&[(0.0, 0.0, 2.0), (30.0, 0.0, 3.0), (30.0, 20.0, 3.0), (0.0, 20.0, 0.0)], 12.0);

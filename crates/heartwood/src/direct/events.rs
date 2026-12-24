@@ -7,7 +7,7 @@
 //! everything that happens there at once, and the rest is placed again.
 
 use super::heal::Wound;
-use super::solve::{Flaw, NEAR, SHORT};
+use super::solve::{FIT, Flaw, NEAR, SHORT};
 use super::verify::{band, one_region};
 use super::web::{NONE, Web};
 use super::{DirectError, Result};
@@ -190,7 +190,8 @@ impl Web<'_> {
             let link = &self.edges[e as usize];
             let Some(g) = &link.seen else { continue };
             let len = g.length_hint();
-            if len < NEAR && len < 0.1 * link.base.length_hint() {
+            let short = |len| len < NEAR || len < self.blur(e, g, lo);
+            if len < 0.1 * link.base.length_hint() && short(len) {
                 zero.push(e);
             }
         }
@@ -259,6 +260,32 @@ impl Web<'_> {
         }
         // Corners that nobody took apart are where they were.
         self.settle_at(&mut w, s)
+    }
+
+    /// How far the ends of an edge can be off along the edge. Where a surface
+    /// touches the line of two others, a small distance from it is a long way
+    /// along that line, and longer the flatter the surface is.
+    fn blur(&self, e: u32, g: &EdgeGeom, s: f64) -> f64 {
+        let mut most: f64 = 0.0;
+        for (h, t) in [(2 * e + 1, g.t0), (2 * e, g.t1)] {
+            let v = self.start(h);
+            if v == NONE {
+                continue;
+            }
+            let (p, d) = g.curve.d1(t);
+            let Some(d) = d.try_unit() else { continue };
+            let [a, b, c] = self.star(v)[..] else { continue };
+            let [Some(a), Some(b), Some(c)] = [a, b, c].map(|h| self.surf(self.left(h), s)) else {
+                continue;
+            };
+            let turn = a.normal(p).cross(b.normal(p)).dot(c.normal(p));
+            let bend = [&a, &b, &c].map(|x| x.normal_curvature(p, d).abs());
+            let bend = bend.into_iter().fold(0.0, f64::max);
+            if turn.abs() < 1e-3 && bend > 0.0 {
+                most = most.max((8.0 * FIT / bend).sqrt());
+            }
+        }
+        most
     }
 
     /// The number of faces, edges and corners.

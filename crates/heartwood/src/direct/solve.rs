@@ -133,10 +133,12 @@ pub(super) fn crossing(a: &Surface, b: &Surface, region: &Aabb) -> Option<Surfac
     (!lost(a, b) && !lost(b, a)).then(|| intersect_surfaces(a, b, region, TOL))
 }
 
-/// Whether the line through `m` along `d` lies on a plane, a cylinder or a cone.
-/// A short chord of a curve is close to these surfaces too, so its direction
-/// has to be right and not only its place.
-fn is_ruling(s: &Surface, m: Point, d: Vec3) -> bool {
+/// Whether the piece of length `len` around `m` of a line along `d` lies on a
+/// plane, a cylinder or a cone. A short chord of a curve is close to these
+/// surfaces too, so its direction has to be right and not only its place. Charts
+/// take such a line for one that runs exactly along the surface, so a long one
+/// must not drift to the side either.
+fn is_ruling(s: &Surface, m: Point, d: Vec3, len: f64) -> bool {
     let along = match s {
         Surface::Plane(f) => return d.dot(f.z).abs() < 1e-6 && s.dist(m).abs() < FIT,
         Surface::Cylinder { f, .. } => f.z,
@@ -146,7 +148,7 @@ fn is_ruling(s: &Surface, m: Point, d: Vec3) -> bool {
         },
         _ => return false,
     };
-    d.cross(along).norm2() < 1e-12 && s.dist(m).abs() < FIT
+    d.cross(along).norm() < (TOL / len).min(1e-6) && s.dist(m).abs() < FIT
 }
 
 /// The point on both surfaces closest to `p`, roughly.
@@ -503,7 +505,7 @@ impl Web<'_> {
                 }
                 let c = Curve::Line { o: ends[0], d: d / len };
                 let m = c.eval(0.5 * len);
-                if !is_ruling(a, m, d / len) || !is_ruling(b, m, d / len) {
+                if !is_ruling(a, m, d / len, len) || !is_ruling(b, m, d / len, len) {
                     return None;
                 }
                 let ok = d.dot(self.way(e, a, b, m)) > 0.0;

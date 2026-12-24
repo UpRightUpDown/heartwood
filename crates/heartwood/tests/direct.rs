@@ -292,7 +292,8 @@ fn same_body(a: &Body, b: &Body, what: &str) {
     assert_eq!(tight(a), tight(b), "{what}: counts");
     let (v, w) = (mass::volume(a), mass::volume(b));
     assert!((v - w).abs() < 1e-6 * (1.0 + v.abs()), "{what}: volume {v} became {w}");
-    for (id, v) in a.vertices() {
+    // A corner that only divides a curve can be anywhere on it, or gone.
+    for (id, v) in a.vertices().filter(|v| !is_loose(a, v.0)) {
         let near = b.vertices().map(|w| w.1.p).min_by(|x, y| x.dist2(v.p).total_cmp(&y.dist2(v.p)));
         let Some(p) = near else { continue };
         // Where two surfaces touch, a corner can slide a long way along them
@@ -303,8 +304,7 @@ fn same_body(a: &Body, b: &Body, what: &str) {
             .flat_map(|e| e.1.uses.iter().map(|u| u.face).collect::<Vec<_>>())
             .map(|f| a.face(f).surface.dist(p).abs())
             .fold(0.0, f64::max);
-        // A corner that only divides a curve can be anywhere on it.
-        let w = if is_loose(a, id) { 0.0 } else { p.dist(v.p) };
+        let w = p.dist(v.p);
         assert!(
             off < 1e-6 && w < 1e-3,
             "{what}: corner {id:?} is {w} away and {off} off its faces"
@@ -542,9 +542,10 @@ fn first_axis(b: &Body, up: Vec3) -> Vec3 {
 }
 
 /// Parts that once went wrong. They are tried every time.
-const HARD: [u64; 26] = [
+const HARD: [u64; 31] = [
     676, 995, 1023, 1043, 1161, 1576, 1966, 1977, 2402, 2647, 2718, 3066, 3276, 4293, 4625, 5060,
-    6079, 6189, 7598, 8883, 9528, 9785, 11393, 20529, 22270, 24480,
+    6079, 6189, 7598, 8883, 9528, 9785, 11393, 20529, 22270, 24480, 27976, 28233, 29641, 30488,
+    45276,
 ];
 
 #[test]

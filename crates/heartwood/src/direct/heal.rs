@@ -31,6 +31,8 @@ pub(super) struct Wound {
     pub kept: Vec<u32>,
     /// Edges that have to be placed again.
     pub stale: Vec<u32>,
+    /// The faces next to edges that shrank to nothing, and the signs of these.
+    gone: Vec<([u32; 2], i8)>,
 }
 
 /// How to close the gap that faces leave.
@@ -89,7 +91,9 @@ impl Web<'_> {
     /// Takes out an edge that has no length.
     pub fn contract(&mut self, w: &mut Wound, e: u32, lo: f64) {
         self.cut_ends(w, e, lo);
-        w.faces.extend([self.left(2 * e), self.left(2 * e + 1)]);
+        let sides = [self.left(2 * e), self.left(2 * e + 1)];
+        w.faces.extend(sides);
+        w.gone.push((sides, self.edges[e as usize].sign));
         self.unlink(2 * e);
         self.unlink(2 * e + 1);
         self.edges[e as usize].live = false;
@@ -580,9 +584,12 @@ impl Web<'_> {
             self.chain(h ^ 1, n);
         }
         self.set_end(h ^ 1, far);
-        self.verts[far as usize].leave = h;
         // The far corner may be one that nobody went around yet.
-        self.half[h as usize].seen = self.half[(k ^ 1) as usize].seen;
+        let seen = self.half[(k ^ 1) as usize].seen;
+        self.half[h as usize].seen = seen;
+        if seen {
+            self.verts[far as usize].leave = h;
+        }
         self.edges[(k / 2) as usize].live = false;
         self.edges[e].fresh = true;
         self.edges[e].born = s;
@@ -715,8 +722,25 @@ impl Web<'_> {
             }
             new
         });
+        // Past the place where an edge shrank to nothing, its line goes on with
+        // the faces the other way round. That is right for two steps that slide
+        // past each other, whose sides are parallel and never meet. Where the
+        // other two faces can share an edge, it is a corner turned inside out.
+        let returns = |c: &Cut| {
+            let pair = [c.pair.0, c.pair.1].map(|i| faces[i as usize]);
+            w.gone.iter().any(|(old, sign)| {
+                let old = old.map(|f| self.root(f));
+                (old == pair || old == [pair[1], pair[0]]) && *sign == -c.sign
+            })
+        };
+        let (turned, plain): (Vec<&Split>, Vec<&Split>) = found
+            .iter()
+            .partition(|x| x.cuts.iter().any(|c| c.from.dist(c.to) > SHORT && returns(c)));
         let mut good: Option<(Self, Wound)> = None;
-        for split in found.iter().copied() {
+        for (i, split) in plain.iter().chain(&turned).copied().enumerate() {
+            if i == plain.len() && good.is_some() {
+                break;
+            }
             let mut c = self.clone();
             let mut cw = w.clone();
             let old = cw.stale.len();
@@ -843,8 +867,9 @@ impl Knitting<'_, '_> {
 
     fn find_splits(&mut self, i: usize, j: usize) -> Vec<Split> {
         let mut out = Vec::new();
-        for k in i + 1..j {
-            let Some(p) = self.meet([i, k, j]) else { continue };
+        let whole = i == 0 && j == self.faces.len() - 1;
+        let ways = (i + 1..j).flat_map(|k| self.meet([i, k, j]).into_iter().map(move |p| (k, p)));
+        for (k, p) in ways.collect::<Vec<_>>() {
             let left = self.beyond(i, k, p);
             if left.is_empty() {
                 continue;
@@ -856,7 +881,6 @@ impl Knitting<'_, '_> {
                         self.too_many = true;
                         return out;
                     }
-                    let whole = i == 0 && j == self.faces.len() - 1;
                     if whole {
                         let last = self.star[0];
                         let sign = self.web.edges[(last / 2) as usize].sign;
@@ -938,11 +962,13 @@ impl Knitting<'_, '_> {
         (q - p).dot(way) > 0.0
     }
 
-    /// The common point of three faces that is closest to the corner.
-    fn meet(&self, f: [usize; 3]) -> Option<Point> {
+    /// The common points of three faces that are closest to the corner. Where a
+    /// plane only just cuts into a round face there are two of them, one on each
+    /// side.
+    fn meet(&self, f: [usize; 3]) -> SmallVec<[Point; 2]> {
         let s = f.map(|i| &self.surfs[i]);
         if let [Surface::Plane(a), Surface::Plane(b), Surface::Plane(c)] = s {
-            return super::solve::three_planes([a, b, c], self.from);
+            return super::solve::three_planes([a, b, c], self.from).into_iter().collect();
         }
         // Sides of the corner along which two surfaces touch.
         let n = self.faces.len();
@@ -960,11 +986,25 @@ impl Knitting<'_, '_> {
         starts.push(self.from);
         for &h in self.star {
             let g = &self.web.edges[(h / 2) as usize].base;
-            starts.push(if h & 1 == 1 { g.start() } else { g.end() });
+            // Where a surface touches the line of two others, the search cannot
+            // tell from the corner itself which way to go.
+            for along in [0.0, 1e-3, 1e-2, 1e-1] {
+                let along = if h & 1 == 1 { along } else { 1.0 - along };
+                starts.push(g.curve.eval(g.t0 + along * (g.t1 - g.t0)));
+            }
         }
-        starts
-            .into_iter()
-            .filter_map(|p| super::solve::common_point(&s, &touch, p))
-            .min_by(|a, b| a.dist2(self.from).total_cmp(&b.dist2(self.from)))
+        let mut found: SmallVec<[Point; 8]> =
+            starts.into_iter().filter_map(|p| super::solve::common_point(&s, &touch, p)).collect();
+        found.sort_by(|a, b| a.dist2(self.from).total_cmp(&b.dist2(self.from)));
+        let mut out: SmallVec<[Point; 2]> = SmallVec::new();
+        for p in found {
+            let close = out
+                .first()
+                .is_none_or(|q| p.dist(self.from) <= 1.5 * q.dist(self.from) && q.dist(p) > SHORT);
+            if close && out.len() < 2 {
+                out.push(p);
+            }
+        }
+        out
     }
 }
