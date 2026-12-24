@@ -988,23 +988,36 @@ impl Chart {
 
     /// The side of a point on a ring whose column and row meet no boundary, or
     /// only graze one. The side is the same all along both of them, so any other
-    /// column will do in which the boundaries are clear of the row and of each
-    /// other, and the same for rows.
+    /// column will do that no boundary grazes, and the same for rows. That is
+    /// surest where the boundaries are farthest from the row and from each other.
     fn side_by_gap(&self, a: f64, b: f64) -> Option<bool> {
-        // Far above rounding, and above the square root of it that a grazing
-        // column brings.
-        const CLEAR: f64 = 1e-5;
-        [false, true].into_iter().find_map(|swap| {
+        // How far they are from each other goes by the size of the face, which can
+        // be tiny on a large ring. Below the second number it may be rounding.
+        const CLEAR: f64 = 1e-3;
+        const LEAST: f64 = 1e-10;
+        let mut best = (LEAST, None);
+        for swap in [false, true] {
             let y = if swap { a } else { b };
-            let segs = self.loops.iter().flat_map(|l| l.segs(swap));
-            segs.filter(|s| s.da.abs() > CLEAR).find_map(|s| {
+            for s in self.loops.iter().flat_map(|l| l.segs(swap)) {
                 let hits = self.column(s.a0 + 0.4871 * s.da, swap);
-                let far = |x: f64, y: f64| angle_diff(x, y).abs() > CLEAR;
-                let alone = |i: usize| hits[..i].iter().all(|g| far(hits[i].b, g.b));
-                let clear = (0..hits.len()).all(|i| far(hits[i].b, y) && alone(i));
-                if clear { self.first_above(&hits, y, swap) } else { None }
-            })
-        })
+                let up = |h: &Hit| around(h.b - y);
+                let Some(first) = hits.iter().min_by(|g, h| up(g).total_cmp(&up(h))) else {
+                    continue;
+                };
+                let others = |i: usize| hits[..i].iter().map(|g| g.b).chain([y]);
+                let gaps = (0..hits.len())
+                    .flat_map(|i| others(i).map(move |x| (i, x)))
+                    .map(|(i, x)| angle_diff(hits[i].b, x).abs());
+                let gap = gaps.fold(s.da.abs(), f64::min);
+                if gap > best.0 {
+                    best = (gap, Some(!self.inside_above(first.up, swap)));
+                }
+                if gap > CLEAR {
+                    return best.1;
+                }
+            }
+        }
+        best.1
     }
 
     /// Where the boundary turns at a pole at the height `b`: start and way.
