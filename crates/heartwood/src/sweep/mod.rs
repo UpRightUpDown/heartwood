@@ -75,6 +75,9 @@ pub enum SweepError {
     BadAxis,
     /// The segment lies on both sides of the axis.
     CrossesAxis(SegmentId),
+    /// The segment is curved and touches the axis between its ends. The body
+    /// would touch itself at that point.
+    TouchesAxis(SegmentId),
     /// The turn is so small that the segment would sweep out nothing, or almost
     /// a full turn so that its ends would touch.
     TooThin(SegmentId),
@@ -106,6 +109,9 @@ impl fmt::Display for SweepError {
             SweepError::BadAngle => write!(f, "the angle is not between zero and a full turn"),
             SweepError::BadAxis => write!(f, "the axis does not lie in the plane of the profile"),
             SweepError::CrossesAxis(s) => write!(f, "{s} is on the other side of the axis"),
+            SweepError::TouchesAxis(s) => {
+                write!(f, "{s} is an arc that touches the axis between its ends")
+            }
             SweepError::TooThin(s) => write!(f, "the ends of the sweep are too close at {s}"),
             SweepError::Path(e) => write!(f, "{e}"),
             SweepError::Surface(e) => write!(f, "{e}"),

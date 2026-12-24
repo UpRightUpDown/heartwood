@@ -381,13 +381,33 @@ fn covers(b: &Body, f: &Face, x: Point) -> bool {
     // At a corner, the sum of both edges' directions gives the right side.
     let v = e.v[(t - g.t0 > end) as usize];
     let mut sum = Vec3::ZERO;
+    // A short way along each edge that ends in the corner.
+    let mut arms: Vec<(usize, f64)> = Vec::new();
     for (j, fin) in fins.iter().enumerate() {
         let e = b.edge(fin.edge);
-        for (k, t) in [(0, e.geom.t0), (1, e.geom.t1)] {
+        let (t0, t1) = (e.geom.t0, e.geom.t1);
+        for (k, t, u) in [(0, t0, t0 + 1e-2 * (t1 - t0)), (1, t1, t1 - 1e-2 * (t1 - t0))] {
             if e.v[k] == v {
                 sum += side(j, t).0;
+                arms.push((j, u));
             }
         }
+    }
+    if let [(i, t), (j, u)] = arms[..]
+        && sum.norm() < 1e-3
+    {
+        // Both edges leave a cusp in the same direction. The face is either in the
+        // thin gap between them, or everywhere but there. The point is not
+        // there, because the corner is closest to it.
+        let q = |(i, t): (usize, f64)| b.edge(fins[i].edge).geom.curve.eval(t);
+        let (p, q) = (q((i, t)), q((j, u)));
+        let to = if unrolls {
+            let d = way(s.invert(q), s.invert(p));
+            vec3(d.x, d.y, 0.0)
+        } else {
+            q - p
+        };
+        return side(i, t).0.dot(to) < 0.0;
     }
     sum.dot(to) > 0.0
 }

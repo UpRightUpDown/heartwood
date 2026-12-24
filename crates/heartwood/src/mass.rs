@@ -943,6 +943,8 @@ struct Straight {
     cos: f64,
     /// Coefficients of t, t²/2, t³/3, t⁴/4.
     poly: [[f64; 4]; 6],
+    /// Those powers where the integral starts.
+    from: [f64; 4],
 }
 
 impl Straight {
@@ -960,15 +962,27 @@ impl Straight {
             [r * r * h, r * r * c + 2.0 * r * s * h, 2.0 * r * s * c + s * s * h, s * s * c],
             [r * h * h, 2.0 * r * h * c + s * h * h, r * c * c + 2.0 * s * h * c, s * c * c],
         ];
-        Straight { k, sin: s, cos: c, poly }
+        Straight { k, sin: s, cos: c, poly, from: [0.0; 4] }
+    }
+
+    /// The same, for a face that is no farther than `size` from the reference
+    /// point. The integral starts at the apex of a cone, if it is that close.
+    /// Then it is nothing at the apex, whatever way the boundary goes around it.
+    fn within(mut self, size: f64) -> Straight {
+        // Where the distance from the axis is zero.
+        let t = -self.k * self.cos / self.sin;
+        if t.abs() <= size {
+            self.from = [t, t * t / 2.0, t * t * t / 3.0, t * t * t * t / 4.0];
+        }
+        self
     }
 
     /// t, t²/2, t³/3, t⁴/4 at a point of the line.
     #[inline]
     fn powers(&self, rho: f64, z: f64) -> [f64; 4] {
         let t = (rho - self.k * self.cos) * self.sin + (z + self.k * self.sin) * self.cos;
-        let t2 = t * t;
-        [t, t2 / 2.0, t2 * t / 3.0, t2 * t2 / 4.0]
+        let (t2, from) = (t * t, &self.from);
+        [t - from[0], t2 / 2.0 - from[1], t2 * t / 3.0 - from[2], t2 * t2 / 4.0 - from[3]]
     }
 
     #[inline]
@@ -1107,9 +1121,8 @@ impl Profile for Ring {
     }
 }
 
-/// An edge on a surface of revolution. The last output is the angle swept about
-/// the axis, or for a torus the area swept from the origin of the unrolled
-/// parameter plane.
+/// An edge on a surface of revolution. The last output is the area swept from the
+/// origin of the unrolled parameter plane, for a torus.
 struct Around<'a, P: Profile> {
     c: &'a Curve,
     f: &'a Frame,
@@ -1160,7 +1173,6 @@ impl<P: Profile> Integrand<12> for Around<'_, P> {
         let (c, s) = (q.x / rho, q.y / rho);
         let mut out =
             combine(self.cx, self.cy, &powers(c, s), &self.p.at(rho, q.z)).map(|x| -x * du);
-        out[11] = du;
         if let Some(w) = &self.torus {
             let (x, y) = (rho - w.ring.major, q.z - w.ring.h);
             let dv = (x * d.z - y * (c * d.x + s * d.y)) / (x * x + y * y);
@@ -1235,50 +1247,24 @@ fn add(s: &mut Sum, k: f64, v: &Sum) {
     }
 }
 
-/// Adds one edge of a cylinder, cone or sphere face to the sums, and its angle
-/// integrals to `turned`.
+/// Adds one edge of a cylinder, cone or sphere face to the sums.
 fn along<P: Profile>(
     mut a: Around<P>,
     g: &EdgeGeom,
     fwd: bool,
     size: f64,
     s: &mut Sum,
-    turned: Option<&mut Trig>,
     err: &mut f64,
 ) {
     let way = turns(&g.curve, a.f, size);
-    let t = if way != 0.0 {
+    if way != 0.0 {
         let Curve::Circle { f: h, r } = &g.curve else { unreachable!() };
         let t = turn_arc(&a, g, fwd, way);
         let k = a.p.at(*r, (h.o - a.about).dot(a.f.z));
         add(s, -1.0, &combine(a.cx, a.cy, &t, &k));
-        t
-    } else {
-        let before = s[11];
-        integrate_edge(&mut a, g, fwd, None, &scales(size, 0.0), (TARGET, size), s, err);
-        if turned.is_none() {
-            return;
-        }
-        // An edge that runs into the apex does so along its tangent.
-        let end = |t: f64, way: f64| {
-            let (p, d) = a.c.d1(t);
-            let q = a.local(p);
-            if q.x * q.x + q.y * q.y > 1e-16 * size * size {
-                return direction(&a, t);
-            }
-            let d = a.f.dir_to_local(d) * way;
-            let rho = (d.x * d.x + d.y * d.y).sqrt();
-            (d.x / rho, d.y / rho)
-        };
-        let (p, q) = (end(g.t0, 1.0), end(g.t1, -1.0));
-        let (p, q) = if fwd { (p, q) } else { (q, p) };
-        arc(p, q, s[11] - before)
-    };
-    if let Some(turned) = turned {
-        for i in 0..10 {
-            turned[i] += t[i];
-        }
+        return;
     }
+    integrate_edge(&mut a, g, fwd, None, &scales(size, 0.0), (TARGET, size), s, err);
 }
 
 /// A cylinder face between full circles about the axis, such as the wall of a
@@ -1333,14 +1319,11 @@ fn ruled_face(b: &Body, f: &Face, about: Point, size: f64, err: &mut f64) -> Sum
         Surface::Cone { r, sin, cos, .. } => (*r, *sin, *cos),
         _ => unreachable!(),
     };
-    let p = Straight::new(r, c.z, sin, cos);
-    let is_cone = sin != 0.0;
+    let p = Straight::new(r, c.z, sin, cos).within(size);
     let mut s = [0.0; 12];
-    let mut turned = [0.0; 10];
     // Full circles about the axis differ in their powers of t only, so these
     // are added up first.
     let mut rings = [0.0; 4];
-    let mut sweep = 0.0;
     for fin in f.fins() {
         let g = &*b.edge(fin.edge).geom;
         // The straight lines on these surfaces run along the axis.
@@ -1356,24 +1339,14 @@ fn ruled_face(b: &Body, f: &Face, about: Point, size: f64, err: &mut f64) -> Sum
                 for i in 0..4 {
                     rings[i] -= way * q[i];
                 }
-                sweep += way;
                 continue;
             }
         }
         let a = Around { c: &g.curve, f: fr, about, cx: c.x, cy: c.y, p: &p, torus: None };
         let span = size.max((c.x * c.x + c.y * c.y).sqrt());
-        along(a, g, fin.fwd, span, &mut s, is_cone.then_some(&mut turned), err);
+        along(a, g, fin.fwd, span, &mut s, err);
     }
     add(&mut s, 1.0, &combine_turn(c.x, c.y, &p.coef(&rings)));
-    for i in 0..10 {
-        turned[i] += sweep * MEAN[i];
-    }
-    // The integral along v starts somewhere on the cone, not at the apex. That
-    // makes a difference when the boundary goes around the apex or through it.
-    if is_cone && turned[0].abs() > 1e-9 {
-        let apex = c.z - r * cos / sin;
-        add(&mut s, 1.0, &combine(c.x, c.y, &turned, &p.at(0.0, apex)));
-    }
     s
 }
 
@@ -1385,7 +1358,7 @@ fn sphere_face(b: &Body, f: &Face, s: &Surface, about: Point, size: f64, err: &m
     for fin in f.fins() {
         let g = &*b.edge(fin.edge).geom;
         let a = Around { c: &g.curve, f: fr, about, cx: c.x, cy: c.y, p: &p, torus: None };
-        along(a, g, fin.fwd, size.max(c.norm()), &mut out, None, err);
+        along(a, g, fin.fwd, size.max(c.norm()), &mut out, err);
     }
     let sense = if f.sense { 1.0 } else { -1.0 };
     // Without the north pole the area comes out positive, with it negative.

@@ -16,9 +16,10 @@
 //! lie on its two sides. They are the nodes of a graph whose links are the
 //! branches inside the cells, so curves come out by walking the graph.
 
+use super::branches::Place;
 use crate::math::poly::{bernstein_roots, find_root};
 use crate::math::vec::{Vec2, vec2};
-use crate::math::{Point, Vec3, atan2, hypot, sin_cos};
+use crate::math::{Point, Vec3, atan2, sin_cos};
 use smallvec::SmallVec;
 use std::collections::HashMap;
 
@@ -152,14 +153,15 @@ pub struct Tracer<'a, S, const N: usize, const M: usize> {
     /// One net for each pair of base intervals, `u` first.
     pub nets: Vec<Net<N, M>>,
     pub tol: f64,
-    noise: f64,
+    /// Values of the function below this say nothing about its sign.
+    pub noise: f64,
     zones: Vec<Zone>,
     knots: Vec<Knot>,
     lines: HashMap<(u8, u32, u32), SmallVec<[u32; 4]>>,
     /// Curves keep a point, listed in `pins`, wherever they cross the start of
-    /// the domain in `u`. The surfaces touch there, so the direction of the
-    /// curve cannot be told from the normals.
-    pub pinned: bool,
+    /// this base interval in `u`. The surfaces touch there, so the direction of
+    /// the curve cannot be told from the normals.
+    pub pinned: Option<u32>,
     /// Those points, and the direction of the curve there.
     pins: Vec<(Point, Vec3)>,
     /// Cosine of the half angle of a cell, and the factor for splitting it, by
@@ -214,7 +216,7 @@ impl<'a, S: Shape, const N: usize, const M: usize> Tracer<'a, S, N, M> {
             zones: Vec::new(),
             knots: Vec::new(),
             lines: HashMap::new(),
-            pinned: false,
+            pinned: None,
             pins: Vec::new(),
             trig,
         }
@@ -536,14 +538,7 @@ impl<'a, S: Shape, const N: usize, const M: usize> Tracer<'a, S, N, M> {
                 let want = (r / units[d].max(1e-12)).min(0.25) * BASE as f64;
                 let h = 1u32 << (want.max(4.0) as u32).ilog2();
                 let x = (at[d] / h as f64).round() as i64 - 1;
-                let end = self.axes[d].end() as i64;
-                let x = x * h as i64;
-                let x = if self.axes[d].periodic {
-                    x.rem_euclid(end)
-                } else {
-                    x.clamp(0, end - 2 * h as i64)
-                };
-                (z.x[d], z.size[d]) = (x as u32, 2 * h);
+                (z.x[d], z.size[d]) = (self.corner(d, x * h as i64, 2 * h), 2 * h);
             }
             for o in &mut self.zones {
                 let clear = (0..2).any(|d| {
@@ -582,12 +577,18 @@ impl<'a, S: Shape, const N: usize, const M: usize> Tracer<'a, S, N, M> {
                 for d in 0..2 {
                     let h = z.size[d] / 2;
                     let x = ((old.at[d] / h as f64).round() as i64 - 1) * h as i64;
-                    z.x[d] = x.rem_euclid(self.axes[d].end() as i64) as u32;
+                    z.x[d] = self.corner(d, x, 2 * h);
                 }
                 self.zones.push(z);
                 Err(Failed::Again)
             }
         }
+    }
+
+    /// Where a box of a given size starts, moved into the domain.
+    fn corner(&self, k: usize, x: i64, size: u32) -> u32 {
+        let end = self.axes[k].end() as i64;
+        (if self.axes[k].periodic { x.rem_euclid(end) } else { x.clamp(0, end - size as i64) }) as u32
     }
 
     /// Knots on the border of a zone.
@@ -729,12 +730,16 @@ impl<'a, S: Shape, const N: usize, const M: usize> Tracer<'a, S, N, M> {
 
     fn curves(&mut self) -> Option<Traced> {
         let mut out = Traced { lines: Vec::new(), crossings: SmallVec::new(), pins: Vec::new() };
-        if self.pinned {
-            let at = self.knots.iter().filter(|k| k.x[0] == 0.0);
+        if let Some(i) = self.pinned {
+            let at = self.knots.iter().filter(|k| k.x[0] == (i << BITS) as f64);
             self.pins = at.map(|k| (self.point(k.x), self.way(k.x))).collect();
         }
-        for z in &self.zones {
-            if z.saddle && self.shape.wanted(z.p, 0.0) {
+        for (k, z) in self.zones.iter().enumerate() {
+            // Rounding can hide which kind of a place it is, but not how many
+            // branches lead there.
+            let to = ZONE | k as u32;
+            let links = || self.knots.iter().flat_map(|k| &k.links).filter(|l| l.to == to).count();
+            if (z.saddle || links() > 2) && self.shape.wanted(z.p, 0.0) {
                 out.crossings.push(z.p);
             }
         }
@@ -801,36 +806,33 @@ impl<'a, S: Shape, const N: usize, const M: usize> Tracer<'a, S, N, M> {
     fn fill(&self, a: u32, l: &Link, pts: &mut Vec<Point>) {
         let k = l.axis as usize;
         let (x0, mut x1) = (self.knots[a as usize].x, self.knots[l.to as usize].x);
-        // Two ends of a link are less than a base interval apart.
+        // Two ends of a link are at most a base interval apart.
         let end = self.axes[k].end() as f64;
-        if x1[k] - x0[k] > 0.5 * end {
-            x1[k] -= end;
-        } else if x0[k] - x1[k] > 0.5 * end {
-            x1[k] += end;
+        if self.axes[k].periodic && (x1[k] - x0[k]).abs() > 0.5 * end {
+            x1[k] += if x1[k] > x0[k] { -end } else { end };
         }
         let (p, q) = (self.point(x0), self.point(x1));
-        self.refine(l, (x0[k], p), (x1[k], q), 0, pts);
+        self.refine(l, (x0[k], self.look(p)), (x1[k], self.look(q)), 0, pts);
     }
 
-    fn refine(&self, l: &Link, a: (f64, Point), b: (f64, Point), depth: u32, pts: &mut Vec<Point>) {
-        let e = b.1 - a.1;
+    fn refine(&self, l: &Link, a: (f64, Place), b: (f64, Place), depth: u32, pts: &mut Vec<Point>) {
+        let e = b.1.p - a.1.p;
         let len = e.norm();
         if depth > 12 || len < 1e-6 {
             return;
         }
-        let ok = |p: Point| {
-            let t = self.along(p);
-            let c = t.dot(e).abs();
-            // The chord may stand at up to 0.13 radian from the curve.
-            t.cross(e).norm() < 0.13 * c
+        // The chord may stand at up to 0.13 radian from the curve.
+        let ok = |a: &Place| a.d.cross(e).norm() <= 0.13 * a.d.dot(e).abs();
+        let at = |k: f64| {
+            let x = a.0 + k * (b.0 - a.0);
+            (x, self.look(self.point(self.solve_at(l, x))))
         };
-        if ok(a.1) && ok(b.1) {
+        if ok(&a.1) && ok(&b.1) && !a.1.hides(&b.1, |k| Some(at(k).1)) {
             return;
         }
-        let x = 0.5 * (a.0 + b.0);
-        let m = (x, self.point(self.solve_at(l, x)));
+        let m = at(0.5);
         self.refine(l, a, m, depth + 1, pts);
-        pts.push(m.1);
+        pts.push(m.1.p);
         self.refine(l, m, b, depth + 1, pts);
     }
 
@@ -853,11 +855,12 @@ impl<'a, S: Shape, const N: usize, const M: usize> Tracer<'a, S, N, M> {
         if k == 0 { [x, y] } else { [y, x] }
     }
 
-    fn along(&self, p: Point) -> Vec3 {
-        match self.pins.iter().find(|x| x.0 == p) {
-            Some(x) => x.1,
-            None => self.shape.along(p),
+    fn look(&self, p: Point) -> Place {
+        let mut at = Place::new(p, self.shape.along(p), self.shape.curvature(p));
+        if let Some(x) = self.pins.iter().find(|x| x.0 == p) {
+            at.d = x.1.unit();
         }
+        at
     }
 
     /// The function itself at any place of the domain.
@@ -881,7 +884,7 @@ impl<'a, S: Shape, const N: usize, const M: usize> Tracer<'a, S, N, M> {
         const H: f64 = 1e-4 * BASE as f64;
         let du = self.value([x[0] + H, x[1]]) - self.value([x[0] - H, x[1]]);
         let dv = self.value([x[0], x[1] + H]) - self.value([x[0], x[1] - H]);
-        let k = H / hypot(du, dv).max(1e-300);
+        let k = H / (du * du + dv * dv).sqrt().max(1e-300);
         self.point([x[0] + dv * k, x[1] - du * k]) - self.point([x[0] - dv * k, x[1] + du * k])
     }
 
@@ -889,8 +892,9 @@ impl<'a, S: Shape, const N: usize, const M: usize> Tracer<'a, S, N, M> {
     fn thin(&self, l: &mut Line) {
         let n = l.points.len();
         let pts = &l.points;
+        let at: Vec<Place> = pts.iter().map(|&p| self.look(p)).collect();
         let dir: Vec<Option<Vec3>> =
-            pts.iter().map(|&p| self.along(p).try_unit().filter(|_| self.regular(p))).collect();
+            at.iter().map(|x| Some(x.d).filter(|d| *d != Vec3::ZERO && self.regular(x.p))).collect();
         let mut keep: Vec<Point> = vec![pts[0]];
         let mut last = 0;
         for i in 1..n - 1 {
@@ -908,7 +912,13 @@ impl<'a, S: Shape, const N: usize, const M: usize> Tracer<'a, S, N, M> {
                 last = i;
                 continue;
             }
-            if tight || (small && turn(dir[last]) < 0.15 && turn(dir[i + 1]) < 0.15) {
+            let (a, b) = (&at[last], &at[i + 1]);
+            // Between two points that are left, the ones dropped tell the way.
+            let way = || at[last..=i + 1].windows(2);
+            let hides = || {
+                !a.steady(b) && way().any(|w| a.strays(b, &w[1]) || a.strays(b, &w[0].halfway(&w[1])))
+            };
+            if tight || (small && turn(dir[last]) < 0.15 && turn(dir[i + 1]) < 0.15 && !hides()) {
                 continue;
             }
             keep.push(pts[i]);

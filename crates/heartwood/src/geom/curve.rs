@@ -413,9 +413,11 @@ pub fn trig_turning_params(
     noise: f64,
     out: &mut Params,
 ) {
-    // On an arc, a trigonometric polynomial times a power of (1 + x^2) is an
-    // ordinary polynomial in the tangent x of the half angle. The derivative is
-    // again a trigonometric polynomial, so its roots come out the same way.
+    // On an arc, a trigonometric polynomial times a power of 1 + x^2 is an
+    // ordinary polynomial p in the tangent x of the half angle. The derivative
+    // is zero where p' (1 + x^2) = 2 deg x p. All of it is worked out from
+    // values on the arc, which are the only ones that are small where it runs
+    // along something.
     let n = 2 * deg;
     let pieces = ((t1 - t0) / (TAU / 4.0 + 0.01)).ceil().max(1.0) as usize;
     let xs = poly::nodes(n);
@@ -430,12 +432,25 @@ pub fn trig_turning_params(
         }
         for i in 0..=n {
             let x = (2.0 * xs[i] - 1.0) * w;
-            let t = mid + 2.0 * libm::atan(x);
-            vals[i] = trig_derivative(&f, t, deg) * powi(1.0 + x * x, deg as u32);
+            vals[i] = f(mid + 2.0 * libm::atan(x)) * powi(1.0 + x * x, deg as u32);
         }
-        poly::roots_from_values(&vals[..=n], noise, |x| {
-            out.push(mid + 2.0 * libm::atan((2.0 * x - 1.0) * w))
-        });
+        let c = poly::control_values(&vals[..=n]);
+        // Products of polynomials by their control values.
+        let mut d = [0.0; poly::MAX_DEGREE + 1];
+        let m = (n + 1) as f64;
+        for (k, d) in d[..n + 2].iter_mut().enumerate() {
+            let at = |i: usize| if (1..=n).contains(&i) { c[i] - c[i - 1] } else { 0.0 };
+            let (l, r) = (m - k as f64, k as f64);
+            let first = (1.0 + w * w) * (l * (l - 1.0) * at(k + 1) + r * (r - 1.0) * at(k.wrapping_sub(1)));
+            let slope = (first + (1.0 - w * w) * 2.0 * r * l * at(k)) / (4.0 * w * m);
+            let before = if k > 0 { c[k - 1] } else { 0.0 };
+            *d = slope - deg as f64 * w * (r * before - l * c[k]) / m;
+        }
+        let d = &d[..n + 2];
+        if d.iter().all(|v| v.abs() <= noise) {
+            continue;
+        }
+        poly::bernstein_roots(d, &mut |x| out.push(mid + 2.0 * libm::atan((2.0 * x - 1.0) * w)));
     }
 }
 
@@ -452,20 +467,6 @@ pub fn arc_step(r: f64, chord: f64, angle: f64) -> f64 {
     let k = 1.0 - chord / r;
     let by_chord = if k <= -1.0 { TAU } else { 2.0 * crate::math::acos(k) };
     by_chord.min(angle).max(1e-4)
-}
-
-/// Derivative at `t` of a trigonometric polynomial of degree `n`, exact, from
-/// `2n` samples (M. Riesz's interpolation formula).
-fn trig_derivative(f: impl Fn(f64) -> f64, t: f64, n: usize) -> f64 {
-    let m = 2 * n;
-    let mut sum = 0.0;
-    for k in 1..=m {
-        let a = (2 * k - 1) as f64 * std::f64::consts::PI / m as f64;
-        let s = libm::sin(0.5 * a);
-        let term = f(t + a) / (s * s);
-        sum += if k % 2 == 1 { term } else { -term };
-    }
-    sum / (4.0 * n as f64)
 }
 
 /// Angle parameter of the closest point of an ellipse to `(x, y)`.

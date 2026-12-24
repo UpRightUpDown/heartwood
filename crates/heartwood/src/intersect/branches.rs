@@ -6,10 +6,13 @@
 //! roots exist, so its zeros give the exact topology of the intersection:
 //! loops, crossings and all.
 
+use crate::geom::Surface;
 use crate::geom::curve::trig_turning_params;
-use crate::math::poly::{Params, zeros};
-use crate::math::{Aabb, Point, sin_cos};
-use smallvec::SmallVec;
+use crate::geom::section::touch_zone;
+use crate::math::poly::{Params, Zero, zeros};
+use crate::math::{Aabb, Point, Vec3, acos, sin_cos, sq, wrap_angle};
+use smallvec::{SmallVec, smallvec};
+use std::cell::OnceCell;
 use std::f64::consts::{PI, TAU};
 
 /// A family of curves swept over an angle, each meeting the other surface in
@@ -25,7 +28,20 @@ pub trait Sweep {
     /// The root on side `s` (0 is where both merge), if it exists.
     fn root(&self, u: f64, s: i8) -> Option<Point>;
     /// Parameters where a root runs off to infinity.
-    fn poles(&self) -> Params;
+    fn poles(&self) -> Params {
+        Params::new()
+    }
+    /// Parameters at which a root may enter or leave a zone that holds the
+    /// region of interest. A sweep without any is followed everywhere.
+    fn marks(&self) -> Params {
+        Params::new()
+    }
+    /// Whether a root is in that zone.
+    fn near(&self, _: Point) -> bool {
+        true
+    }
+    /// The swept surface and the other one.
+    fn sides(&self) -> (&Surface, &Surface);
 }
 
 /// The turn from one node to the next.
@@ -34,12 +50,24 @@ const TURN: f64 = 0.3;
 pub struct Traced {
     pub points: Vec<Point>,
     pub closed: bool,
+    /// The directions at points that are to stay as they are. Empty when all are
+    /// to be moved onto both surfaces.
+    pub fixed: Vec<Option<Vec3>>,
 }
 
+impl Traced {
+    pub fn new(points: Vec<Point>, closed: bool) -> Traced {
+        Traced { points, closed, fixed: Vec::new() }
+    }
+}
+
+#[derive(Default)]
 pub struct Branches {
     pub curves: Vec<Traced>,
     /// Points where branches cross each other.
     pub crossings: SmallVec<[Point; 2]>,
+    /// Some may be missing.
+    pub lost: bool,
 }
 
 pub fn trace(sw: &impl Sweep, region: &Aabb, tol: f64) -> Branches {
@@ -99,40 +127,58 @@ fn goes_on(a: &Traced, x: bool, b: &Traced, y: bool, crossings: &[Point]) -> boo
     !a.closed
         && !b.closed
         && p.dist(q) < 1e-8 * (1.0 + p.abs().max_elem())
-        && p.dist(q) < 1e-2 * size
+        && p.dist(q) < 0.1 * size
         && (p - before).angle(after - q) < 2.0 * TURN
         && crossings.iter().all(|c| c.dist(p) > 1e-6 * (1.0 + p.abs().max_elem()))
 }
 
 fn stretches(sw: &impl Sweep, region: &Aabb, tol: f64) -> Branches {
-    let mut out = Branches { curves: Vec::new(), crossings: SmallVec::new() };
+    let mut out = Branches::default();
     let mut turning = Params::new();
-    // Start where there are no roots, if there is such a place.
+    // Start where there are no roots, if there is such a place. Where it is
+    // hard to tell whether there are any, a crossing at the start would be lost.
     let n = 4 * sw.degree() + 3;
-    let start = (0..n)
-        .map(|i| TAU * (i as f64 + 0.137) / n as f64)
-        .min_by(|a, b| sw.reach(*a).total_cmp(&sw.reach(*b)))
-        .unwrap();
+    let tries = (0..n).map(|i| TAU * (i as f64 + 0.137) / n as f64).map(|u| (sw.reach(u), u));
+    let tries: SmallVec<[(f64, f64); 12]> = tries.collect();
+    let by_reach = |a: &&(f64, f64), b: &&(f64, f64)| a.0.total_cmp(&b.0);
+    let least = tries.iter().min_by(by_reach).unwrap();
+    let start = if least.0 < -tol { least.1 } else { tries.iter().max_by(by_reach).unwrap().1 };
     trig_turning_params(|u| sw.poly(u), sw.degree(), start, start + TAU, 0.0, &mut turning);
     let zs = zeros(|u| sw.reach(u), start, start + TAU, &turning, tol);
     if zs == crate::math::poly::Zeros::Everywhere {
+        // The surfaces touch along a closed curve. Unless a root runs off to
+        // infinity somewhere: then the swept curve itself is in both there.
+        out.lost = !sw.poles().is_empty();
         return out;
     }
     let zs: Vec<_> = zs.points().iter().filter(|z| z.t > start && z.t < start + TAU).copied().collect();
     // Touches from the empty side are contacts without crossing; drop them.
-    let marks: Vec<_> = zs.iter().filter(|z| z.before > 0 || z.after > 0).copied().collect();
+    // A ruling can also lie within tolerance of the other surface while that
+    // passes through at a clear angle. Branches cross only where the surfaces
+    // touch, or a gap of the tolerance would make them.
+    let (a, b) = sw.sides();
+    let touches = |z: &Zero| {
+        sw.root(z.t, 0).is_none_or(|p| {
+            let sine = a.normal(p).cross(b.normal(p)).norm();
+            sine < 0.01 || sq(sine) < 32.0 * tol * a.max_curvature(p).max(b.max_curvature(p))
+        })
+    };
+    let wanted = |z: &&Zero| (z.before > 0) != (z.after > 0) || z.before > 0 && touches(z);
+    let ends: Vec<_> = zs.iter().filter(wanted).copied().collect();
+    let crossings = ends.iter().filter(|z| !z.crosses());
+    out.crossings.extend(crossings.filter_map(|z| sw.root(z.t, 0)));
+    let mut tr = Tracer { sw, region, still: SmallVec::new(), marks: OnceCell::new(), out };
+    tr.still.extend(tr.out.crossings.iter().map(|&p| (p, touch_zone(a, b, p, tol))));
 
-    if marks.is_empty() {
+    if ends.is_empty() {
         if sw.reach(start) > 0.0 {
-            for s in [-1i8, 1] {
-                split_at_poles(sw, start, start + TAU, s, true, region, &mut out);
-            }
+            tr.whole_turn(start);
         }
-        return out;
+        return tr.out;
     }
-    let k = marks.len();
+    let k = ends.len();
     for i in 0..k {
-        let (a, b) = (marks[i], marks[(i + 1) % k]);
+        let (a, b) = (ends[i], ends[(i + 1) % k]);
         if a.after <= 0 {
             continue;
         }
@@ -140,172 +186,371 @@ fn stretches(sw: &impl Sweep, region: &Aabb, tol: f64) -> Branches {
         if i + 1 == k {
             ub += TAU;
         }
-        let (cross_a, cross_b) = (!a.crosses(), !b.crosses());
-        if cross_a && let Some(p) = sw.root(a.t, 0) {
-            out.crossings.push(p);
-        }
-        let poles: SmallVec<[f64; 4]> = sw
-            .poles()
-            .iter()
-            .map(|&p| crate::math::wrap_angle(p, ua))
-            .filter(|&p| p > ua + 1e-12 && p < ub - 1e-12)
-            .collect();
-        if cross_a || cross_b || !poles.is_empty() {
-            half_loops(sw, ua, ub, cross_a, cross_b, &poles, region, &mut out);
-        } else {
-            // One loop: out along one root and back along the other. The
-            // cosine makes the square root at each end smooth.
-            let (m, h) = (0.5 * (ua + ub), 0.5 * (ub - ua));
-            let f = |th: f64| {
-                let (sn, cs) = sin_cos(th);
-                let s = if th <= 0.0 || th == PI || th >= TAU { 0 } else if sn > 0.0 { 1 } else { -1 };
-                sw.root(m - h * cs, s)
-            };
-            sample(&f, 0.0, TAU, true, region, &mut out);
-        }
+        tr.stretch(ua, ub, !a.crosses(), !b.crosses());
     }
-    out
+    tr.out
 }
 
-/// A stretch between two marks when at least one end is a crossing of
-/// branches, or a root runs off to infinity in between.
-fn half_loops(
-    sw: &impl Sweep,
-    ua: f64,
-    ub: f64,
-    cross_a: bool,
-    cross_b: bool,
-    poles: &[f64],
-    region: &Aabb,
-    out: &mut Branches,
-) {
-    let h = ub - ua;
-    if poles.is_empty() && cross_a != cross_b {
-        // One end joins both roots, the other is a crossing: one open curve.
-        let f = |x: f64| {
-            // x in [-1, 1]; 0 is the end where the roots join.
-            let k = 1.0 - x * x;
-            let u = if cross_a { ua + h * k } else { ub - h * k };
-            let s = if x == 0.0 || x.abs() == 1.0 { 0 } else if x > 0.0 { 1 } else { -1 };
+/// The way of a curve through the sweep: which angle and which root belong to
+/// its own parameter.
+#[derive(Clone, Copy)]
+enum Route {
+    /// One root, with the angle as the parameter.
+    Turn { s: i8 },
+    /// One root between two angles, over 0 to π. The cosine makes a square root
+    /// at an end smooth. `merge` says at which ends the roots merge.
+    Side { a: f64, b: f64, s: i8, merge: [bool; 2] },
+    /// Out along one root and back along the other, over a whole turn.
+    Loop { a: f64, b: f64 },
+    /// Along one root from a crossing to where the roots join, and back along
+    /// the other one, over -1 to 1.
+    Bow { crossing: f64, join: f64 },
+}
+
+impl Route {
+    fn at(&self, t: f64) -> (f64, i8) {
+        let sign = |x: f64| if x > 0.0 { 1 } else { -1 };
+        match *self {
+            Route::Turn { s } => (t, s),
+            Route::Side { a, b, s, merge } => {
+                let u = 0.5 * (a + b) - 0.5 * (b - a) * sin_cos(t).1;
+                (u, if (t <= 0.0 && merge[0]) || (t >= PI && merge[1]) { 0 } else { s })
+            }
+            Route::Loop { a, b } => {
+                let (sn, cs) = sin_cos(t);
+                let s = if t <= 0.0 || t == PI || t >= TAU { 0 } else { sign(sn) };
+                (0.5 * (a + b) - 0.5 * (b - a) * cs, s)
+            }
+            Route::Bow { crossing, join } => {
+                let s = if t == 0.0 || t.abs() == 1.0 { 0 } else { sign(t) };
+                (crossing + (join - crossing) * (1.0 - t * t), s)
+            }
+        }
+    }
+    /// The parameters, one or two, that belong to an angle.
+    fn back(&self, u: f64) -> SmallVec<[f64; 2]> {
+        let turn = |a: f64, b: f64| acos((a + b - 2.0 * u) / (b - a));
+        match *self {
+            Route::Turn { .. } => smallvec![u],
+            Route::Side { a, b, .. } => smallvec![turn(a, b)],
+            Route::Loop { a, b } => smallvec![turn(a, b), TAU - turn(a, b)],
+            Route::Bow { crossing, join } => {
+                let x = ((u - join) / (crossing - join)).max(0.0).sqrt();
+                smallvec![x, -x]
+            }
+        }
+    }
+}
+
+struct Tracer<'a, S> {
+    sw: &'a S,
+    region: &'a Aabb,
+    /// The crossings, and how far around each the surfaces are hard to tell
+    /// apart.
+    still: SmallVec<[(Point, f64); 2]>,
+    /// The marks of the sweep, found when they are needed first.
+    marks: OnceCell<Params>,
+    out: Branches,
+}
+
+impl<S: Sweep> Tracer<'_, S> {
+    /// Both roots all the way round.
+    fn whole_turn(&mut self, start: f64) {
+        let mut stops = self.poles(start);
+        for s in [-1i8, 1] {
+            let Some(&first) = stops.first() else {
+                self.sample(Route::Turn { s }, start, start + TAU, true, start);
+                continue;
+            };
+            stops.push(first + TAU);
+            for w in stops.windows(2) {
+                let route = Route::Side { a: w[0], b: w[1], s, merge: [false; 2] };
+                self.sample(route, 0.0, PI, false, w[0]);
+            }
+            stops.pop();
+        }
+    }
+
+    /// Where a root runs off to infinity, in the turn from `from` on.
+    fn poles(&self, from: f64) -> SmallVec<[f64; 6]> {
+        let mut out: SmallVec<[f64; 6]> =
+            self.sw.poles().iter().map(|&p| wrap_angle(p, from)).collect();
+        out.sort_unstable_by(f64::total_cmp);
+        out
+    }
+
+    /// The angles between two neighbouring zeros of the reach, where there are
+    /// two roots. `cross` says which ends are crossings of branches.
+    fn stretch(&mut self, a: f64, b: f64, cross_a: bool, cross_b: bool) {
+        let mut stops = self.poles(a);
+        stops.retain(|p| *p > a + 1e-12 && *p < b - 1e-12);
+        if stops.is_empty() && !cross_a && !cross_b {
+            return self.sample(Route::Loop { a, b }, 0.0, TAU, true, a);
+        }
+        if stops.is_empty() && cross_a != cross_b {
+            let (crossing, join) = if cross_a { (a, b) } else { (b, a) };
+            return self.sample(Route::Bow { crossing, join }, -1.0, 1.0, false, a);
+        }
+        stops.insert(0, a);
+        stops.push(b);
+        for s in [-1i8, 1] {
+            for w in stops.windows(2) {
+                let merge = [w[0] == a, w[1] == b];
+                self.sample(Route::Side { a: w[0], b: w[1], s, merge }, 0.0, PI, false, a);
+            }
+        }
+    }
+
+    /// Samples a curve whose parameter runs from `t0` to `t1`. Its angles are in
+    /// the turn from `from` on.
+    fn sample(&mut self, route: Route, t0: f64, t1: f64, closed: bool, from: f64) {
+        let (sw, marks) = (self.sw, &self.marks);
+        let at = |t: f64| {
+            let (u, s) = route.at(t);
             sw.root(u, s)
         };
-        sample(&f, -1.0, 1.0, false, region, out);
-        return;
+        let marks = || {
+            let all = marks.get_or_init(|| sw.marks()).iter();
+            all.flat_map(|&u| route.back(wrap_angle(u, from))).collect()
+        };
+        let near = |p| sw.near(p);
+        let path = Path { at: &at, marks: &marks, near: &near, sides: sw.sides(), loose: None };
+        sample(&path, [t0, t1], closed, self.region, &self.still, &mut self.out.curves);
     }
-    let mut stops: SmallVec<[f64; 6]> = SmallVec::new();
-    stops.push(ua);
-    stops.extend(poles.iter().copied());
-    stops.push(ub);
-    stops.sort_unstable_by(f64::total_cmp);
-    for s in [-1i8, 1] {
-        for w in stops.windows(2) {
-            let (a, b) = (w[0], w[1]);
-            let f = |th: f64| {
-                let (_, c) = sin_cos(th);
-                let u = 0.5 * (a + b) - 0.5 * (b - a) * c;
-                let end = (th <= 0.0 && a == ua) || (th >= PI && b == ub);
-                sw.root(u, if end { 0 } else { s })
-            };
-            sample(&f, 0.0, PI, false, region, out);
+}
+
+/// A curve that two surfaces have in common, by a parameter of its own.
+pub struct Path<'a> {
+    pub at: &'a dyn Fn(f64) -> Option<Point>,
+    /// The parameters at which it enters or leaves some zone that holds the
+    /// region, and whether a point is in that zone.
+    pub marks: &'a dyn Fn() -> Params,
+    pub near: &'a dyn Fn(Point) -> bool,
+    pub sides: (&'a Surface, &'a Surface),
+    /// The direction by the parameter, for a path that is only about right: its
+    /// points are off the surfaces by up to this much.
+    pub loose: Option<(&'a dyn Fn(f64) -> Vec3, f64)>,
+}
+
+/// A place on a curve that two surfaces have in common, with what tells how fast
+/// the curve can turn there.
+#[derive(Clone, Copy)]
+pub struct Place {
+    pub p: Point,
+    /// Direction of the curve either way, or zero where nothing tells it.
+    pub d: Vec3,
+    /// The sine of the angle between the surfaces.
+    pub sine: f64,
+    /// The curvatures of both surfaces together.
+    pub bend: f64,
+    /// Whether the place and the direction are better than any that the normals
+    /// of the surfaces lead to.
+    pub fixed: bool,
+}
+
+impl Place {
+    /// `x` is the product of the two normals, which runs along the curve.
+    pub fn new(p: Point, x: Vec3, bend: f64) -> Place {
+        let sine = x.norm();
+        Place { p, d: if sine > 1e-6 { x / sine } else { Vec3::ZERO }, sine, bend, fixed: false }
+    }
+    /// Whether the surfaces bend too little on the way to another place to
+    /// stand at a much smaller angle in between. The curve cannot turn sharply
+    /// there then, as it does beside another branch.
+    pub fn steady(&self, o: &Place) -> bool {
+        self.bend.max(o.bend) * self.p.dist(o.p) <= 0.5 * (self.sine + o.sine)
+    }
+    /// Whether one of some places on the curve on the way to `o` is far from the
+    /// cubic that will stand for the curve. `at` gives the place at a fraction of
+    /// the way.
+    pub fn hides(&self, o: &Place, at: impl Fn(f64) -> Option<Place>) -> bool {
+        // Next to an end where the surfaces almost touch, less will do to lead
+        // away from the curve.
+        let near = match self.sine / o.sine {
+            r if r < 0.2 => Some(0.1),
+            r if r > 5.0 => Some(0.9),
+            _ => None,
+        };
+        !self.steady(o)
+            && [Some(0.35), Some(0.65), near]
+                .into_iter()
+                .flatten()
+                .any(|k| at(k).is_none_or(|m| self.strays(o, &m)))
+    }
+    /// Whether a place on the curve between this one and `o` is far from that
+    /// cubic.
+    pub fn strays(&self, o: &Place, m: &Place) -> bool {
+        let e = o.p - self.p;
+        let s = (m.p - self.p).dot(e) / e.norm2();
+        let off = m.p.dist(self.cubic(o, s));
+        off > 0.02 * e.norm() || m.bend * off > 0.25 * m.sine
+    }
+    /// About where the curve is halfway to `o`, when it hides nothing there.
+    pub fn halfway(&self, o: &Place) -> Place {
+        Place {
+            p: self.cubic(o, 0.5),
+            d: Vec3::ZERO,
+            sine: 0.5 * (self.sine + o.sine),
+            bend: self.bend.max(o.bend),
+            fixed: false,
         }
     }
-}
-
-fn split_at_poles(
-    sw: &impl Sweep,
-    ua: f64,
-    ub: f64,
-    s: i8,
-    closed: bool,
-    region: &Aabb,
-    out: &mut Branches,
-) {
-    let mut poles: SmallVec<[f64; 4]> =
-        sw.poles().iter().map(|&p| crate::math::wrap_angle(p, ua)).collect();
-    poles.sort_unstable_by(f64::total_cmp);
-    if poles.is_empty() {
-        sample(&|u| sw.root(u, s), ua, ub, closed, region, out);
-        return;
-    }
-    let n = poles.len();
-    for i in 0..n {
-        let a = poles[i];
-        let b = if i + 1 < n { poles[i + 1] } else { poles[0] + TAU };
-        sample(&|u| sw.root(u, s), a, b, false, region, out);
+    /// Where the cubic from here to `o` is at a fraction of the way.
+    fn cubic(&self, o: &Place, s: f64) -> Point {
+        let e = o.p - self.p;
+        let l = e.norm();
+        let dir = |d: Vec3| if d == Vec3::ZERO { e } else { d * l.copysign(d.dot(e)) };
+        let w = 1.0 - s;
+        self.p + e * (s * s * (1.0 + 2.0 * w)) + (dir(self.d) * w - dir(o.d) * s) * (s * w)
     }
 }
 
-/// Turns a parametrised curve into nodes no more than about 17 degrees of
-/// turning apart, keeping only the parts that can touch the region.
+#[derive(Clone, Copy)]
+struct Stop {
+    t: f64,
+    at: Option<Place>,
+    /// The curve is outside the zone from here to the next sample.
+    away: bool,
+}
+
+impl Stop {
+    fn p(&self) -> Option<Point> {
+        self.at.map(|x| x.p)
+    }
+}
+
+impl Path<'_> {
+    fn stop(&self, t: f64) -> Stop {
+        let (a, b) = self.sides;
+        let at = (self.at)(t).filter(|p| p.is_finite()).map(|p| {
+            let (k, l) = (a.max_curvature(p), b.max_curvature(p));
+            let mut x = Place::new(p, a.normal(p).cross(b.normal(p)), k + l);
+            if let Some((way, gap)) = self.loose {
+                x.d = way(t);
+                // A gap between the surfaces moves the curve by the gap over the
+                // sine, which has to be little compared with the way to another
+                // branch. An apex has no normal at all.
+                let tip = |s: &Surface| s.apex().is_some_and(|x| x == p);
+                let least = (32.0 * gap * k.max(l)).sqrt();
+                x.fixed = x.sine < least || tip(a) || tip(b);
+            }
+            x
+        });
+        Stop { t, at, away: false }
+    }
+
+    /// Whether the curve does something between two samples that they do not
+    /// show. Unless that is out of the question, two places in between tell.
+    fn hides(&self, a: &Stop, b: &Stop) -> bool {
+        let (Some(p), Some(q)) = (a.at, b.at) else { return false };
+        let at = |k: f64| self.stop(a.t + k * (b.t - a.t)).at;
+        if let (true, Some((_, gap))) = (p.fixed || q.fixed, self.loose) {
+            // The cubic is the curve here, so it has to be as good as the points.
+            let least = 2.0 * gap + 1e-10;
+            return [0.3, 0.65].into_iter().any(|k| {
+                let x = p.cubic(&q, k);
+                let off = self.sides.0.dist(x).abs().max(self.sides.1.dist(x).abs());
+                off > least || at(k).is_none_or(|m| m.p.dist(x) > 0.02 * p.p.dist(q.p))
+            });
+        }
+        p.hides(&q, at)
+    }
+}
+
+/// Turns a curve into nodes no more than about 17 degrees of turning apart,
+/// keeping only the parts that can touch the region. Next to a crossing, listed
+/// in `still` with a radius, it stops short of telling the branches apart.
 pub fn sample(
-    f: &impl Fn(f64) -> Option<Point>,
-    a: f64,
-    b: f64,
+    path: &Path,
+    [a, b]: [f64; 2],
     closed: bool,
     region: &Aabb,
-    out: &mut Branches,
+    still: &[(Point, f64)],
+    out: &mut Vec<Traced>,
 ) {
     const START: usize = 12;
-    let mut pts: Vec<(f64, Option<Point>)> = Vec::with_capacity(64);
+    let mut pts: Vec<Stop> = Vec::with_capacity(64);
     for i in 0..=START {
         let t = a + (b - a) * i as f64 / START as f64;
         // Unequal steps avoid sampling symmetric curves at matching places.
         let t = if i == 0 || i == START { t } else { t + (b - a) * 0.01 * ((i * 7 % 5) as f64 - 2.0) / 5.0 };
-        let t = if i == START { b } else { t };
-        pts.push((t, f(t).filter(|p| p.is_finite())));
+        pts.push(path.stop(if i == START { b } else { t }));
     }
     if closed {
-        pts[START].1 = pts[0].1;
+        pts[START] = Stop { t: b, ..pts[0] };
     }
-    let far = |p: Point, l: f64| region.dist2(p) > l * l;
+    // Samples far from the region say nothing about the way between them. The
+    // equation tells where the curve comes near.
+    let far = |w: &[Stop]| match (w[0].p(), w[1].p()) {
+        (Some(p), Some(q)) => region.dist2(p).min(region.dist2(q)) > p.dist2(q),
+        _ => true,
+    };
+    if pts.windows(2).any(far) {
+        // A mark at an end tells nothing new.
+        let least = 1e-9 * (b - a);
+        let inside = |t: &f64| *t > a + least && *t < b - least;
+        let mut ts: Params = (path.marks)().into_iter().filter(inside).collect();
+        ts.sort_unstable_by(f64::total_cmp);
+        ts.insert(0, a);
+        ts.push(b);
+        for w in ts.windows(2).filter(|w| w[0] < w[1]) {
+            let mid = path.stop(0.5 * (w[0] + w[1]));
+            let away = !mid.p().is_some_and(path.near);
+            pts.push(mid);
+            if w[1] < b {
+                pts.push(path.stop(w[1]));
+            }
+            for p in pts.iter_mut().filter(|p| p.t >= w[0] && p.t < w[1]) {
+                p.away = away;
+            }
+        }
+        pts.sort_by(|x, y| x.t.total_cmp(&y.t));
+        pts.dedup_by(|next, kept| next.t == kept.t);
+    }
+    let in_still = |p: Point, q: Point| {
+        still.iter().any(|&(x, r)| p.dist2(x) < r * r && q.dist2(x) < r * r)
+    };
     for _ in 0..40 {
         let mut next = Vec::with_capacity(pts.len() * 2);
-        let mut grew = false;
         let n = pts.len();
+        // The point beside a segment, or its own end where the next one is of no
+        // interest.
+        let beside = |i: usize, away: bool, own: Point| if away { Some(own) } else { pts[i].p() };
         for i in 0..n - 1 {
             next.push(pts[i]);
-            let (t0, p0) = pts[i];
-            let (t1, p1) = pts[i + 1];
-            if (t1 - t0).abs() < 1e-13 * (1.0 + t0.abs()) {
+            let (x, y) = (&pts[i], &pts[i + 1]);
+            if x.away || (y.t - x.t).abs() < 1e-13 * (1.0 + x.t.abs()) {
                 continue;
             }
-            let split = match (p0, p1) {
+            let split = match (x.p(), y.p()) {
                 (None, None) => false,
-                (Some(p), None) | (None, Some(p)) => !far(p, 0.0) || (t1 - t0).abs() > 1e-9,
+                (Some(p), None) | (None, Some(p)) => region.dist2(p) == 0.0 || (y.t - x.t).abs() > 1e-9,
                 (Some(p), Some(q)) => {
-                    let l = p.dist(q);
-                    if far(p, l) && far(q, l) {
-                        false
-                    } else {
-                        // Angle to the neighbouring chords.
-                        let bend = |r: Option<Point>, x: Point, y: Point| {
-                            r.is_none_or(|r| (x - r).angle(y - x) > TURN && x.dist(r) > 1e-9)
-                        };
-                        let before = if i > 0 {
-                            pts[i - 1].1
-                        } else if closed {
-                            pts[n - 2].1
-                        } else {
-                            Some(p)
-                        };
-                        let after = if i + 2 < n {
-                            pts[i + 2].1
-                        } else if closed {
-                            pts[1].1
-                        } else {
-                            Some(q)
-                        };
-                        l > 1e-7 && (bend(before, p, q) || bend(after.map(|_| p), q, after.unwrap_or(q)))
-                    }
+                    // Angle to the neighbouring chords.
+                    let turns = |r: Option<Point>, x: Point, y: Point| {
+                        r.is_none_or(|r| (x - r).angle(y - x) > TURN && x.dist(r) > 1e-9)
+                    };
+                    let before = match i {
+                        0 if closed => beside(n - 2, pts[n - 2].away, p),
+                        0 => Some(p),
+                        _ => beside(i - 1, pts[i - 1].away, p),
+                    };
+                    let after = match i + 2 {
+                        k if k < n => beside(k, y.away, q),
+                        _ if closed => beside(1, pts[0].away, q),
+                        _ => Some(q),
+                    };
+                    p.dist(q) > 1e-7
+                        && !in_still(p, q)
+                        && (turns(before, p, q) || turns(after, q, p) || path.hides(x, y))
                 }
             };
             if split {
-                let t = 0.5 * (t0 + t1);
-                next.push((t, f(t).filter(|p| p.is_finite())));
-                grew = true;
+                next.push(path.stop(0.5 * (x.t + y.t)));
             }
         }
         next.push(pts[n - 1]);
+        let grew = next.len() > n;
         pts = next;
         if !grew || pts.len() > 4000 {
             break;
@@ -313,47 +558,52 @@ pub fn sample(
     }
     // Collect runs of segments that can reach the region.
     let n = pts.len();
-    let keep: Vec<bool> = (0..n - 1)
-        .map(|i| match (pts[i].1, pts[i + 1].1) {
+    let keep: Vec<bool> = pts
+        .windows(2)
+        .map(|w| match (w[0].p(), w[1].p()) {
             (Some(p), Some(q)) => {
-                let l = p.dist(q);
-                !(far(p, l) && far(q, l))
-                    && Aabb::from_points([p, q]).grow(0.2 * l).overlaps(region)
+                !w[0].away && Aabb::from_points([p, q]).grow(0.2 * p.dist(q)).overlaps(region)
             }
             _ => false,
         })
         .collect();
+    let place = |p: &Stop| p.at.unwrap();
     if closed && keep.iter().all(|&k| k) {
-        out.curves.push(Traced { points: dedup(pts.iter().map(|p| p.1.unwrap())), closed: true });
+        let c = line(pts.iter().map(place), true);
+        // A loop can be so small that it is a point.
+        if c.points.len() > 3 {
+            out.push(c);
+        }
         return;
     }
-    let m = keep.len();
+    let m = n - 1;
     let first = if closed { (0..m).find(|&i| !keep[i]).unwrap_or(0) } else { 0 };
-    let mut run: Vec<Point> = Vec::new();
+    let mut run: Vec<Place> = Vec::new();
     for j in 0..m {
         let i = (first + j) % m;
         if keep[i] {
             if run.is_empty() {
-                run.push(pts[i].1.unwrap());
+                run.push(place(&pts[i]));
             }
-            run.push(pts[i + 1].1.unwrap());
+            run.push(place(&pts[i + 1]));
         } else if run.len() >= 2 {
-            out.curves.push(Traced { points: dedup(run.drain(..)), closed: false });
+            out.push(line(run.drain(..), false));
         }
     }
     if run.len() >= 2 {
-        out.curves.push(Traced { points: dedup(run.into_iter()), closed: false });
+        out.push(line(run.into_iter(), false));
     }
-    out.curves.retain(|c| c.points.len() >= 2);
+    out.retain(|c| c.points.len() >= 2);
 }
 
-fn dedup(it: impl Iterator<Item = Point>) -> Vec<Point> {
-    let mut v: Vec<Point> = Vec::new();
-    let all: Vec<Point> = it.collect();
+/// A curve through some places, without any that are next to equal.
+fn line(it: impl Iterator<Item = Place>, closed: bool) -> Traced {
+    let mut v: Vec<Place> = Vec::new();
+    let all: Vec<Place> = it.collect();
     let last = all.len() - 1;
     for (i, p) in all.into_iter().enumerate() {
         match v.last() {
-            Some(q) if q.dist(p) < 1e-9 => {
+            Some(q) if q.p.dist(p.p) < 1e-9 => {
                 if i == last && v.len() > 1 {
                     v.pop();
                     v.push(p);
@@ -362,5 +612,9 @@ fn dedup(it: impl Iterator<Item = Point>) -> Vec<Point> {
             _ => v.push(p),
         }
     }
-    v
+    let mut out = Traced::new(v.iter().map(|p| p.p).collect(), closed);
+    if v.iter().any(|p| p.fixed) {
+        out.fixed = v.iter().map(|p| p.fixed.then_some(p.d)).collect();
+    }
+    out
 }

@@ -341,8 +341,13 @@ impl Surface {
                 let d = p - f.o;
                 let z = d.dot(f.z);
                 let rho2 = (d - f.z * z).norm2();
-                let g = rho2 + z * z + major * major - minor * minor;
-                (g * g - 4.0 * major * major * rho2) / (8.0 * major * major * minor)
+                let rho = rho2.sqrt();
+                // The distances from the tube's centre, on this side of the axis
+                // and on the other. Only the difference to the radius is small,
+                // and no large numbers cancel.
+                let near = (sq(rho - major) + z * z).sqrt();
+                let far = sq(rho + major) + z * z - minor * minor;
+                (near - minor) * (near + minor) * far / (8.0 * major * major * minor)
             }
             // Not a polynomial. Callers that need one treat these apart.
             Surface::Nurbs(_) => self.dist(p),

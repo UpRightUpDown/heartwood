@@ -272,6 +272,17 @@ pub fn bernstein<const M: usize>(vals: &[f64; M]) -> [f64; M] {
     std::array::from_fn(|i| (0..M).map(|j| inv[i * M + j] * vals[j]).sum())
 }
 
+/// The same for a degree that is not known beforehand. The rest is zero.
+pub fn control_values(vals: &[f64]) -> [f64; MAX_DEGREE + 1] {
+    let m = vals.len();
+    let inv = &table(m - 1).1;
+    let mut c = [0.0; MAX_DEGREE + 1];
+    for i in 0..m {
+        c[i] = (0..m).map(|j| inv[i * m + j] * vals[j]).sum();
+    }
+    c
+}
+
 /// Turning points in `(0, 1)` of the polynomial of degree `n` whose values at
 /// [`nodes`]`(n)` are `vals`. Turning points that move the value by less than
 /// `noise` in total are not reported.
@@ -280,12 +291,7 @@ pub fn turning_points(vals: &[f64], noise: f64, mut emit: impl FnMut(f64)) {
     if n < 2 {
         return;
     }
-    let inv = &table(n).1;
-    let m = n + 1;
-    let mut c = [0.0; MAX_DEGREE + 1];
-    for i in 0..m {
-        c[i] = (0..m).map(|j| inv[i * m + j] * vals[j]).sum();
-    }
+    let c = control_values(vals);
     let mut d = [0.0; MAX_DEGREE + 1];
     let mut total = 0.0;
     for i in 0..n {
@@ -296,21 +302,6 @@ pub fn turning_points(vals: &[f64], noise: f64, mut emit: impl FnMut(f64)) {
         return;
     }
     bernstein_roots(&d[..n], &mut emit);
-}
-
-/// Roots in `(0, 1)` of the polynomial whose values at [`nodes`] are `vals`.
-/// A polynomial that stays below `noise` has none.
-pub fn roots_from_values(vals: &[f64], noise: f64, mut emit: impl FnMut(f64)) {
-    if vals.iter().all(|v| v.abs() <= noise) {
-        return;
-    }
-    let m = vals.len();
-    let inv = &table(m - 1).1;
-    let mut c = [0.0; MAX_DEGREE + 1];
-    for i in 0..m {
-        c[i] = (0..m).map(|j| inv[i * m + j] * vals[j]).sum();
-    }
-    bernstein_roots(&c[..m], &mut emit);
 }
 
 /// Roots in `(0, 1)` of a polynomial in Bernstein form. A root of higher

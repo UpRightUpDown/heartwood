@@ -1,7 +1,7 @@
 //! Profiles moved along a path.
 
 use super::path::{Path, PathError, Piece};
-use super::profile::{EXACT, Profile, Segment, Wire, perp, reverse};
+use super::profile::{EXACT, Profile, Segment, Shape, Wire, perp, reverse};
 use super::section::{Cut, Rim, arc, corners, fin, line};
 use super::{SweepError, carrier, contact, revolve, section};
 use crate::TOL;
@@ -364,6 +364,7 @@ impl Run {
                 let clear = apart(&p.piece, &q.piece, 2.0 * reach + TOL)
                     || beyond(&q.piece, p.end, 1.0, reach)
                     || beyond(&p.piece, q.start, -1.0, reach)
+                    || p.beside(q, segs)
                     || !(p.enters(q, segs, wires, reach) || q.enters(p, segs, wires, reach));
                 if !clear {
                     return Some((p.of, q.of));
@@ -403,6 +404,54 @@ impl Part {
             }
         };
         vec2(w.dot(self.f.x), w.dot(self.f.y))
+    }
+
+    /// Whether a plane separates this part from another one, both straight or
+    /// both bent about the same axis. Without this, long runs close to each other
+    /// would have to be searched in very small steps.
+    fn beside(&self, other: &Part, segs: &[Segment]) -> bool {
+        let (p, mut q, mut g) = (&self.piece, other.piece, other.f);
+        match (&p.bend, &q.bend) {
+            (None, None) => {}
+            (Some(b), Some(c))
+                if b.axis.cross(c.axis).norm() <= 1e-12
+                    && (c.c - b.c).reject(b.axis).norm() <= EXACT =>
+            {
+                // Seen in a half plane that ends at the axis, where turning
+                // about it changes nothing.
+                let out = |a: Point| (a - b.c).reject(b.axis).unit();
+                let (e, d) = (out(p.a), out(q.a));
+                let to = |v: Vec3| e * v.dot(d) + b.axis * v.dot(b.axis);
+                q.a = b.c + to(q.a - b.c);
+                (g.x, g.y) = (to(g.x), to(g.y));
+            }
+            _ => return false,
+        }
+        let straight = p.bend.is_none();
+        // The way along `n` that a part takes up.
+        let span = |p: &Piece, f: &Frame, n: Vec3| {
+            let d = vec2(f.x.dot(n), f.y.dot(n));
+            let end = |d: Vec2| {
+                // Along a straight part no point of the profile is farther than
+                // another.
+                let far = segs.iter().filter(|_| d.norm() > 0.0).map(|s| s.farthest(d).dot(d));
+                far.reduce(f64::max).unwrap_or(0.0)
+            };
+            let (a, b) = (p.a.dot(n), if straight { p.b.dot(n) } else { p.a.dot(n) });
+            (a.min(b) - end(-d), a.max(b) + end(d))
+        };
+        let apart = |n: Vec3| {
+            let Some(n) = n.try_unit() else { return false };
+            let ((a, b), (c, d)) = (span(p, &self.f, n), span(&q, &g, n));
+            c - b > TOL + EXACT || a - d > TOL + EXACT
+        };
+        // Two boxes in space are separated by a wall of one of them or by a plane
+        // along both, and two round bars by the way between them.
+        let walls = segs.iter().filter(|s| matches!(s.shape, Shape::Line)).map(|s| perp(s.b - s.a));
+        let t = p.directions().0;
+        apart((q.a - p.a).reject(t))
+            || straight && apart(t.cross(q.directions().0))
+            || walls.into_iter().any(|n| [&self.f, &g].iter().any(|f| apart(f.x * n.x + f.y * n.y)))
     }
 
     /// Whether the wall of this part gets into another one, or so close to it

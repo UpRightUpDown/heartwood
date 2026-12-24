@@ -1,0 +1,465 @@
+//! Planes, cylinders, cones, balls and tori in positions that went wrong once:
+//! touching, nearly touching, sharing a line or an apex, and of very different
+//! size.
+
+use heartwood::audit::{Rng, audit_body};
+use heartwood::boolean::{Op, boolean, intersect, subtract, union};
+use heartwood::geom::{Curve, Surface};
+use heartwood::intersect::{SurfacePair, curve_surface, intersect_surfaces};
+use heartwood::mass::{mass, volume};
+use heartwood::math::{Aabb, Frame, Transform, Vec3, sin_cos, vec::vec3};
+use heartwood::primitives::{block, cone, cylinder, sphere, torus};
+use heartwood::sweep::{Path, Profile, SweepError, pipe, revolve};
+use heartwood::topo::{Body, check};
+use std::f64::consts::{FRAC_PI_2, PI, TAU};
+
+const DEG: f64 = PI / 180.0;
+
+fn at(x: f64, y: f64, z: f64) -> Frame {
+    Frame::WORLD.at(vec3(x, y, z))
+}
+
+fn along(o: Vec3, z: Vec3) -> Frame {
+    Frame::from_z(o, z)
+}
+
+/// The direction at an angle from z, towards an azimuth, in degrees.
+fn dir(tilt: f64, azimuth: f64) -> Vec3 {
+    let ((s, c), (sa, ca)) = (sin_cos(tilt * DEG), sin_cos(azimuth * DEG));
+    vec3(s * ca, s * sa, c)
+}
+
+/// How far the edges of a body are from the faces beside them, at most.
+fn off(b: &Body) -> f64 {
+    let mut worst = 0.0f64;
+    for (_, f) in b.faces() {
+        for x in f.fins() {
+            let g = &b.edge(x.edge).geom;
+            for i in 0..=100 {
+                let p = g.curve.eval(g.t0 + (g.t1 - g.t0) * i as f64 / 100.0);
+                worst = worst.max(f.surface.dist(p).abs());
+            }
+        }
+    }
+    worst
+}
+
+/// The volumes of the union, the common part and the difference of two bodies.
+/// The results are sound, their edges lie on their faces, and the volumes add
+/// up.
+#[track_caller]
+fn all(a: &Body, b: &Body) -> [f64; 3] {
+    let v = [Op::Union, Op::Intersect, Op::Subtract].map(|op| {
+        let c = boolean(a, b, op).unwrap_or_else(|e| panic!("{op:?}: {e}"));
+        check(&c, 1e-6).unwrap_or_else(|e| panic!("{op:?}: {e}"));
+        assert!(off(&c) < 1.2e-6, "{op:?}: an edge is {:e} off its face", off(&c));
+        volume(&c)
+    });
+    let (x, y) = (volume(a), volume(b));
+    // Surfaces closer than the tolerance count as one, which costs up to the
+    // tolerance times their area.
+    let slack = |v: f64| 1e-8 * v + 1e-6 * mass(a).area.min(mass(b).area);
+    assert!((x + y - v[0] - v[1]).abs() < slack(x + y), "{x} and {y} give {v:?}");
+    assert!((x - v[1] - v[2]).abs() < slack(x), "{x} and {y} give {v:?}");
+    v
+}
+
+#[track_caller]
+fn common(a: &Body, b: &Body, want: f64, tol: f64) {
+    let v = all(a, b)[1];
+    assert!((v - want).abs() < tol, "the common part has the volume {v} and not {want}");
+}
+
+/// The curves of two surfaces, how far their points are off either surface, and
+/// how far outside the region they reach.
+fn curves(a: &Surface, b: &Surface, region: &Aabb) -> (usize, f64, f64) {
+    let SurfacePair::Meets { curves, .. } = intersect_surfaces(a, b, region, 1e-7) else {
+        return (0, f64::INFINITY, 0.0);
+    };
+    let (mut worst, mut far) = (0.0f64, 0.0f64);
+    for c in &curves {
+        for i in 0..=1000 {
+            let p = c.curve.eval(c.t0 + (c.t1 - c.t0) * i as f64 / 1000.0);
+            worst = worst.max(a.dist(p).abs()).max(b.dist(p).abs());
+            far = far.max(region.dist2(p).sqrt());
+        }
+    }
+    (curves.len(), worst, far)
+}
+
+fn cube(o: Vec3, r: f64) -> Aabb {
+    Aabb { min: o - Vec3::splat(r), max: o + Vec3::splat(r) }
+}
+
+/// Moves surfaces to a random position.
+struct Turn(Transform, f64);
+
+impl Turn {
+    fn new(r: &mut Rng) -> Turn {
+        let v = vec3(r.unit() - 0.5, r.unit() - 0.5, r.unit() - 0.5).unit();
+        Turn(Transform::rotate(Vec3::ZERO, v, r.unit() * TAU), r.unit() * TAU)
+    }
+    /// The frame `f`, turned.
+    fn put(&self, f: Frame) -> Frame {
+        let (x, z) = (self.0.dir(f.x), self.0.dir(f.z));
+        Frame { o: self.0.point(f.o), x, y: z.cross(x), z }
+    }
+    /// A direction square to z.
+    fn side(&self) -> Vec3 {
+        let (s, c) = sin_cos(self.1);
+        vec3(c, s, 0.0)
+    }
+}
+
+/// The apex of a cone that is nearly a cylinder is millions of times farther
+/// away than the part of it that matters.
+#[test]
+fn cones_that_are_nearly_cylinders() {
+    let ball = sphere(&at(10.0, 0.0, 25.0), 6.0);
+    let rod = cylinder(&along(vec3(-20.0, 1.0, 25.0), Vec3::X), 3.0, 40.0);
+    let straight = cylinder(&Frame::WORLD, 10.0, 50.0);
+    let want = [&ball, &rod].map(|b| volume(&intersect(&straight, b).unwrap()));
+    for taper in [1e-2, 1e-3, 1e-4, 1e-5, 1e-6] {
+        let c = cone(&Frame::WORLD, 10.0, 10.0 + taper, 50.0);
+        // The wall moves out by half the taper at the height of the ball.
+        common(&c, &ball, want[0], 60.0 * taper + 1e-6);
+        common(&c, &rod, want[1], 60.0 * taper + 1e-6);
+    }
+}
+
+/// The tube around the axis that such an arc makes ends in a point there, which
+/// no face can hold.
+#[test]
+fn an_arc_that_touches_the_axis_is_refused() {
+    let plane = Frame::from_zx(Vec3::ZERO, -Vec3::Y, Vec3::X);
+    let mut d = Profile::on(plane);
+    d.circle((1.0, 0.0), 1.0);
+    let round = d.build().unwrap();
+    let mut d = Profile::on(plane);
+    d.move_to((1.0, 1.0)).arc_through((0.0, 0.0), (1.0, -1.0)).close();
+    let half = d.build().unwrap();
+    for angle in [1.0, PI, TAU] {
+        for p in [&round, &half] {
+            let e = revolve(p, Vec3::ZERO, Vec3::Z, angle).err();
+            assert!(matches!(e, Some(SweepError::TouchesAxis(_))), "{e:?}");
+        }
+    }
+    // An arc that ends on the axis is the usual way to make a ball.
+    let mut d = Profile::on(plane);
+    d.move_to((0.0, -1.0)).arc_through((1.0, 0.0), (0.0, 1.0)).close();
+    let ball = revolve(&d.build().unwrap(), Vec3::ZERO, Vec3::Z, TAU).unwrap();
+    assert!((volume(&ball) - 4.0 / 3.0 * PI).abs() < 1e-12);
+}
+
+/// The sweep starts at one of 11 angles. A touch at just that angle was lost.
+#[test]
+fn a_touch_at_any_angle() {
+    for k in 0..11 {
+        let (s, c) = sin_cos(PI - TAU * (k as f64 + 0.137) / 11.0);
+        let rod = cylinder(&Frame::from_zx(vec3(0.0, 0.0, -3.0), Vec3::Z, vec3(c, s, 0.0)), 1.0, 6.0);
+        // Viviani's body, twice as large as usual.
+        common(&rod, &sphere(&at(1.0, 0.0, 0.0), 2.0), 16.0 / 9.0 * (3.0 * PI - 4.0), 1e-9);
+    }
+}
+
+#[test]
+fn a_ring_and_a_plane_or_ball_a_hair_off_its_axis() {
+    let ring = torus(&Frame::WORLD, 10.0, 2.0);
+    // The part above the height 0.5 is a segment of a circle, turned.
+    let segment = 4.0 * libm::acos(0.25) - 0.5 * libm::sqrt(3.75);
+    for tilt in [0.0, 1e-10, 1e-9, 3e-9, 1e-8, 1e-7, 1e-6] {
+        let f = Frame::from_zx(vec3(0.0, 0.0, 0.5), vec3(tilt, 0.0, 1.0), Vec3::X);
+        let o = f.o - (f.x + f.y) * 20.0 - f.z * 10.0;
+        let b = block(&Frame { o, ..f }, vec3(40.0, 40.0, 10.0));
+        let v = all(&ring, &b)[2];
+        assert!((v - 20.0 * PI * segment).abs() < 100.0 * tilt + 1e-6, "{tilt}: {v}");
+    }
+    let n = 4000;
+    let slices = (0..n).map(|i| {
+        let (s, c) = sin_cos(PI * (i as f64 + 0.5) / n as f64);
+        let out = (10.0 + 2.0 * s).min((100.0 - 4.0 * c * c).sqrt());
+        let inner = 10.0 - 2.0 * s;
+        PI * (out * out - inner * inner).max(0.0) * 2.0 * s * PI / n as f64
+    });
+    let want: f64 = slices.sum();
+    for d in [0.0, 1e-9, 3e-8, 1e-7, 1e-6] {
+        common(&ring, &sphere(&at(d, 0.0, 0.0), 10.0), want, 1e-4);
+    }
+}
+
+/// Next to a touch the direction of the common curve was rounding noise.
+#[test]
+fn volumes_next_to_a_touch_add_up() {
+    let mut r = Rng::new(7);
+    for _ in 0..6 {
+        let t = Turn::new(&mut r);
+        for (k, gap) in [(1.0, 0.0), (1.0, 1e-7), (100.0, 1e-8), (100.0, 1e-7)] {
+            let ball = sphere(&t.put(Frame::WORLD), 2.0 * k);
+            let o = t.side() * (k - gap) - Vec3::Z * (3.0 * k);
+            let hole = cylinder(&t.put(Frame::WORLD.at(o)), k, 6.0 * k);
+            let m = [Op::Subtract, Op::Intersect].map(|op| mass(&boolean(&ball, &hole, op).unwrap()));
+            let miss = (volume(&ball) - m[0].volume - m[1].volume).abs();
+            assert!(miss < 1e-10 * k * k * k, "{k}, {gap}: {miss}");
+        }
+    }
+}
+
+/// Points of a curve were off both surfaces, by up to thousands of millimetres.
+#[test]
+fn curves_next_to_a_near_crossing_stay_on_both_surfaces() {
+    let mut r = Rng::new(7);
+    for i in 0..60 {
+        let t = Turn::new(&mut r);
+        let e = t.side();
+        for gap in [2.2e-10, 1e-8, -2.2e-10] {
+            let rod = Surface::Cylinder { f: t.put(Frame::WORLD.at(e * (1.014 - 0.790 - gap))), r: 0.790 };
+            let ball = Surface::Sphere { f: t.put(Frame::WORLD), r: 1.014 };
+            let (_, d, far) = curves(&rod, &ball, &cube(Vec3::ZERO, 2.0));
+            assert!(d < 1.1e-7 && far < 1.0, "rod in ball {i}, {gap}: {d}, {far}");
+        }
+        for gap in [7.6e-6, 1e-7, -1e-8, -1e-7] {
+            for angle in [0.3, FRAC_PI_2] {
+                let (s, c) = sin_cos(angle);
+                let thick = Surface::Cylinder { f: t.put(Frame::WORLD), r: 2.488 };
+                let z = Vec3::Z * c + Vec3::Z.cross(e) * s;
+                let f = t.put(along(e * (2.488 - 0.793 - gap), z));
+                let (_, d, _) = curves(&thick, &Surface::Cylinder { f, r: 0.793 }, &cube(Vec3::ZERO, 4.0));
+                assert!(d < 1.1e-7, "rod in rod {i}, {gap}, {angle}: {d}");
+            }
+        }
+        // A cone with a ruling that touches a ring.
+        for (gap, r, side) in [(1e-6, 0.6, 1.0), (1e-8, 0.6, -1.0), (-1e-6, 3.0, -1.0)] {
+            let ((s1, c1), (s2, c2), (s, c)) = (sin_cos(t.1 * 1.7), sin_cos(t.1 * 3.1), sin_cos(0.4));
+            let ring = Surface::Torus { f: t.put(Frame::WORLD), major: 3.0, minor: 1.0 };
+            let n = e * c1 + Vec3::Z * s1;
+            let p = e * 3.0 + n * (1.0 + gap);
+            let round = Vec3::Z.cross(e);
+            let w = round * c2 + n.cross(round) * s2;
+            let out = w * s - n * (side * c);
+            let f = t.put(along(p - out * r, w * c + n * (side * s)));
+            let (_, d, _) = curves(&ring, &Surface::Cone { f, r, sin: s, cos: c }, &cube(t.0.point(p), 1.0));
+            assert!(d < 1.5e-7, "cone at ring {i}, {gap}, {side}: {d}");
+        }
+    }
+}
+
+#[test]
+fn surfaces_of_very_different_size() {
+    let n = vec3(0.3, 0.5, 0.8).unit();
+    let small = cube(Vec3::ZERO, 1.5);
+    let ball = |o: Vec3, r: f64| Surface::Sphere { f: Frame::WORLD.at(o), r };
+    let rod = |o: Vec3, r: f64| Surface::Cylinder { f: along(o, n.any_perp()), r };
+    for r in [1e2, 1e4, 1e6] {
+        for (a, b) in [(ball(Vec3::ZERO, 1.0), ball(n * (r + 0.3), r)), (rod(Vec3::ZERO, 1.0), rod(n * (r + 0.3), r))] {
+            for (a, b) in [(&a, &b), (&b, &a)] {
+                let (n, d, _) = curves(a, b, &small);
+                assert!(n > 0 && d < 1e-9, "{r}: {n} curves, {d} off");
+            }
+        }
+        // A ball on a ring.
+        let o = vec3(r + 0.3, 0.0, 0.2);
+        let ring = Surface::Torus { f: Frame::WORLD, major: r, minor: 0.7 };
+        let (n, d, _) = curves(&ball(o, 1.0), &ring, &cube(o, 1.5));
+        assert!(n > 0 && d < 1e-9, "{r}: {n} curves, {d} off");
+    }
+}
+
+#[test]
+fn long_lines_meet_a_small_ring() {
+    let ring = Surface::Torus { f: Frame::WORLD, major: 5.0, minor: 1.5 };
+    let mut r = Rng::new(3);
+    for _ in 0..60 {
+        let mut u = || r.unit() - 0.5;
+        let d = vec3(u(), u(), u()).unit();
+        let p = vec3(8.0 * u(), 8.0 * u(), 2.0 * u());
+        let count = |back: f64, t1: f64| {
+            let line = Curve::Line { o: p - d * back, d };
+            let z = curve_surface(&line, 0.0, t1, &ring, 1e-7);
+            z.points().iter().filter(|z| z.crosses()).count()
+        };
+        let want = count(20.0, 40.0);
+        for l in [1e4, 1e6, 1e7] {
+            assert_eq!(count(0.7 * l, 1.4 * l), want, "a line of {l} mm");
+        }
+    }
+}
+
+/// Half of all posts with a draft were refused in the wall of a larger cylinder.
+#[test]
+fn drafted_posts_in_a_round_wall() {
+    let wall = cylinder(&at(0.0, 0.0, -20.0), 200.0, 60.0);
+    let o = Frame::WORLD.at(vec3(68.13053762155785, -188.03784151972573, 0.0));
+    common(&cone(&o, 5.0, 4.302, 20.0), &wall, 677.485988519, 1e-6);
+    let top = 5.0 - 20.0 * libm::tan(2.0 * DEG);
+    let mut r = Rng::new(1);
+    let mut first = None;
+    for _ in 0..40 {
+        let (s, c) = sin_cos(r.unit() * TAU);
+        let v = volume(&subtract(&wall, &cone(&at(200.0 * c, 200.0 * s, 0.0), 5.0, top, 20.0)).unwrap());
+        assert!((v - *first.get_or_insert(v)).abs() < 1e-6, "{v}");
+    }
+}
+
+#[test]
+fn rods_that_are_nearly_parallel() {
+    // Two circles of radius 1 and 1.5 with their centres 1 apart, 10 high.
+    let (r, q, d) = (1.0f64, 1.5f64, 1.0f64);
+    let x = (d * d + r * r - q * q) / (2.0 * d);
+    let part = |r: f64, x: f64| r * r * libm::acos(x / r) - x * libm::sqrt(r * r - x * x);
+    let lens = part(r, x) + part(q, d - x);
+    let a = cylinder(&Frame::WORLD, r, 10.0);
+    for tilt in [0.0, 1e-9, 1e-8, 1e-7, 1e-6, 1e-5] {
+        for way in [Vec3::X, Vec3::Y] {
+            let b = cylinder(&along(vec3(1.0, 0.0, -1.0), Vec3::Z + way * tilt), q, 12.0);
+            common(&a, &b, 10.0 * lens, 200.0 * tilt + 1e-7);
+        }
+    }
+}
+
+/// The part of a large ring that a small body can reach is a millionth of it.
+#[test]
+fn small_bodies_on_a_huge_ring() {
+    for k in [1e2, 1e4, 1e6] {
+        let ring = torus(&Frame::WORLD, k, 0.3 * k);
+        let o = vec3(1.3 * k, 0.0, 0.0);
+        // The wall is as good as flat there, and cuts them in the middle.
+        let flat = 2.0 * k.recip();
+        let post = cone(&along(o - Vec3::X, Vec3::X), 1.0, 0.6, 2.0);
+        common(&post, &ring, PI / 3.0 * (1.0 + 0.8 + 0.64), 10.0 * flat);
+        let ball = sphere(&Frame::WORLD.at(o), 0.7);
+        common(&ball, &ring, 2.0 / 3.0 * PI * 0.343, 10.0 * flat);
+        let small = torus(&Frame::WORLD.at(o), 1.8, 0.57);
+        common(&small, &ring, PI * PI * 1.8 * 0.57 * 0.57, 40.0 * flat);
+    }
+    let ring = Surface::Torus { f: Frame::WORLD, major: 4769.0, minor: 1250.0 };
+    let o = vec3(6019.0, 0.0, 0.0);
+    for z in [Vec3::Z, Vec3::X, Vec3::Y, vec3(0.3, 0.5, 0.7).unit()] {
+        let (n, d, _) = curves(&ring, &Surface::Torus { f: along(o, z), major: 1.8, minor: 0.57 }, &cube(o, 2.5));
+        assert!(n > 0 && d < 1e-7, "{z:?}: {n} curves, {d} off");
+    }
+}
+
+/// Runs a hundredth of a millimetre apart once took half a minute.
+#[test]
+fn a_pipe_that_comes_back_close_beside_itself() {
+    for gap in [0.1, 0.01, 0.001] {
+        let mut d = Profile::on(Frame::from_zx(Vec3::ZERO, Vec3::X, Vec3::Y));
+        d.rectangle((-1.0, -1.0), (1.0, 1.0));
+        let w = 2.0 + gap;
+        let mut path = Path::start(Vec3::ZERO);
+        path.line_to(vec3(40.0, 0.0, 0.0)).line_to(vec3(40.0, w, 0.0)).line_to(vec3(0.0, w, 0.0));
+        let start = std::time::Instant::now();
+        let b = pipe(&d.build().unwrap(), &path).unwrap();
+        assert!((volume(&b) - 4.0 * (80.0 + w)).abs() < 1e-9, "{}", volume(&b));
+        assert!(start.elapsed().as_secs() < 10, "{:?}", start.elapsed());
+    }
+}
+
+/// Flat faces that are flush but for a few nanometres. A point of one was not
+/// found in the other, and the block counted as outside.
+#[test]
+fn a_block_sunk_flush_into_a_cylinder() {
+    let rod = cylinder(&Frame::WORLD, 2.0, 5.0);
+    for gap in [0.0, 1e-10, 7e-9, 5e-8, 9e-8] {
+        for up in [gap, -gap] {
+            let f = Frame::from_zx(vec3(0.3, -0.8, 5.0 + up), -Vec3::Z, vec3(-1.0, 1.0, 0.0));
+            common(&rod, &block(&f, vec3(1.2, 1.5, 2.0)), 3.6, 1e-6);
+        }
+    }
+}
+
+/// A cone from its apex along `d`, between two distances on its axis.
+fn tip(p: Vec3, d: Vec3, half: f64, from: f64, to: f64) -> Body {
+    let t = libm::tan(half * DEG);
+    cone(&along(p + d.unit() * from, d), from * t, to * t, to - from)
+}
+
+/// Pairs in which a cone's apex lies on the other surface, or a ruling in both.
+/// The volumes of the common parts were counted along lines, and 1.729218 comes
+/// from OpenCASCADE.
+fn apexes() -> Vec<(&'static str, Body, Body, f64)> {
+    let ball = || sphere(&Frame::WORLD, 1.0);
+    let rod = || cylinder(&at(0.0, 0.0, -3.0), 1.0, 6.0);
+    let on_ball = |t: f64, half: f64| tip(Vec3::Z, -dir(t, 20.0), half, 0.0, 3.0);
+    let on_rod = |t: f64, half: f64| {
+        let ((s, c), (sa, ca)) = (sin_cos(t * DEG), sin_cos(0.4));
+        tip(Vec3::X, -vec3(c, s * sa, s * ca), half, 0.0, 3.0)
+    };
+    let shared = |a: f64| tip(vec3(1.0, 0.0, -2.0), dir(25.0, a), 25.0, 0.0, 3.5);
+    let wall = || cylinder(&at(0.0, 0.0, -30.0), 5.0, 60.0);
+    let post = |a: f64| tip(vec3(5.0, 0.0, -30.0), dir(5.0, a), 5.0, 20.0, 45.0);
+    let one = |half: f64| tip(Vec3::ZERO, Vec3::Z, half, 0.0, 2.0);
+    let two = |t: f64, half: f64| tip(Vec3::ZERO, dir(t, 10.0), half, 0.0, 2.0);
+    let lean = || tip(vec3(0.0, 0.0, -2.0), dir(25.0, 180.0), 25.0, 0.0, 4.0);
+    let other = |a: f64| tip(vec3(0.0, 0.0, -1.0), dir(20.0, a), 20.0, 0.0, 3.0);
+    vec![
+        ("ball, straight", ball(), on_ball(0.0, 30.0), 1.8325957),
+        ("ball, tilted 10", ball(), on_ball(10.0, 30.0), 1.7619959),
+        ("ball, tilted 30", ball(), on_ball(30.0, 30.0), 1.2753277),
+        ("ball, cusp", ball(), on_ball(60.0, 30.0), 0.3763366),
+        ("ball, node", ball(), on_ball(60.0, 45.0), 0.9833417),
+        ("ball, tilted 80", ball(), on_ball(80.0, 30.0), 0.0800957),
+        ("rod, straight", rod(), on_rod(0.0, 30.0), 2.2672492),
+        ("rod, tilted 10", rod(), on_rod(10.0, 30.0), 2.3593567),
+        ("rod, cusp", rod(), on_rod(60.0, 30.0), 4.4452115),
+        ("rod, node", rod(), on_rod(70.0, 45.0), 6.7813215),
+        ("one apex, equal", one(30.0), two(40.0, 30.0), 0.6073332),
+        ("one apex", one(30.0), two(30.0, 20.0), 0.4765858),
+        ("one apex, inside", one(30.0), two(10.0, 20.0), 1.0878339),
+        ("one apex, apart", one(25.0), two(50.0, 25.0), 0.0),
+        ("shared ruling, rod 90", rod(), shared(90.0), 1.729218),
+        ("shared ruling, rod 130", rod(), shared(130.0), 4.2149940),
+        ("shared ruling, rod 50", rod(), shared(50.0), 0.3415118),
+        ("touch along a ruling, rod", rod(), shared(180.0), 6.9083547),
+        ("touch from outside, rod", rod(), shared(0.0), 0.0),
+        ("post in a wall 90", wall(), post(90.0), 181.3192770),
+        ("post in a wall 130", wall(), post(130.0), 444.2892350),
+        ("post in a wall 180", wall(), post(180.0), 666.2908372),
+        ("shared ruling, cones 80", lean(), other(80.0), 0.8616169),
+        ("shared ruling, cones 130", lean(), other(130.0), 2.6184125),
+        ("touch along a ruling, cones", lean(), other(180.0), 3.7456235),
+    ]
+}
+
+#[test]
+fn cones_with_their_apex_on_the_other_surface() {
+    let t = Transform::rotate(Vec3::ZERO, vec3(0.3, -0.5, 0.7).unit(), 1.234);
+    let t = Transform::translate(vec3(3.0, -7.0, 11.0)).after(&t);
+    for (name, a, b, want) in apexes() {
+        for (a, b) in [(&a, &b), (&b, &a), (&a.transformed(&t), &b.transformed(&t))] {
+            println!("{name}");
+            common(a, b, want, 1e-6 * want + 1e-7);
+            for op in [Op::Intersect, Op::Subtract] {
+                audit_body(&boolean(a, b, op).unwrap()).unwrap_or_else(|e| panic!("{name}, {op:?}: {e}"));
+            }
+        }
+    }
+}
+
+/// The same with the apex a little off the other surface, on both sides of it
+/// and of the tolerance.
+#[test]
+fn cones_with_their_apex_close_to_the_other_surface() {
+    for (name, a, b, want) in apexes() {
+        for d in [1e-12, 1e-10, 1e-8, 9e-8, 1.1e-7, 1e-6, 1e-5] {
+            for way in [vec3(0.6, 0.1, 0.8), vec3(-0.6, -0.1, -0.8)] {
+                println!("{name}, moved by {d:e} towards {way:?}");
+                let b = b.transformed(&Transform::translate(way * d));
+                common(&a, &b, want, 1e-6 * want + 100.0 * d + 1e-6);
+            }
+        }
+    }
+}
+
+/// The volume of a face took the angle around the apex from quadrature, which
+/// cannot see an edge that passes it by a tenth of a micrometre.
+#[test]
+fn a_cone_that_lies_along_the_wall_of_another() {
+    let a = cone(&Frame::WORLD, 0.9557344166416744, 0.8412473812625962, 6.0);
+    let z = vec3(0.1476815890818991, 0.47060297265621176, -0.8698982643811758);
+    let o = vec3(-0.5383098474356394, -1.7153808775252375, 6.061880601073702);
+    let b = cone(&along(o, z), 3.0, 0.0, 5.534513496827963);
+    common(&a, &b, 9.4512612, 1e-6);
+    let u = union(&a, &b).unwrap();
+    assert!((volume(&u) - 57.9478690).abs() < 1e-5, "{}", volume(&u));
+}

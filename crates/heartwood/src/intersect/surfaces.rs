@@ -1,13 +1,14 @@
 //! Surface against surface.
 
-use super::branches::{self, Branches, Sweep, Traced};
+use super::apex::from_apex;
+use super::branches::{self, Branches, Path, Sweep, Traced};
 use super::free::{FreeError, Other, trace_within};
-use super::net::{Axis, Net, Shape, Tracer};
+use super::net::{self, Axis, Net, Shape, Tracer};
 use crate::geom::curve::trig_turning_params;
 use crate::geom::{Curve, Free, SectionCurve, Surface};
 use crate::math::poly::{Params, bernstein, nodes, quadratic, zeros};
 use crate::math::vec::{Vec2, vec2, vec3};
-use crate::math::{Aabb, Frame, Point, Vec3, atan2, sin_cos, sq};
+use crate::math::{Aabb, Frame, Point, Vec3, asin, atan2, sin_cos, sq, wrap_angle};
 use smallvec::{SmallVec, smallvec};
 use std::f64::consts::{PI, TAU};
 use std::sync::Arc;
@@ -54,8 +55,8 @@ pub fn intersect_surfaces(a: &Surface, b: &Surface, region: &Aabb, tol: f64) -> 
             (Plane(f), Plane(g)) => plane_plane(f, g, &mut out),
             (Plane(f), Cylinder { .. }) => plane_cylinder(f, b, &mut out),
             (Cylinder { .. }, Plane(f)) => plane_cylinder(f, a, &mut out),
-            (Plane(f), Cone { .. }) => plane_cone(f, b, a, &mut out),
-            (Cone { .. }, Plane(f)) => plane_cone(f, a, b, &mut out),
+            (Plane(f), Cone { .. }) => plane_cone(f, b, &mut out),
+            (Cone { .. }, Plane(f)) => plane_cone(f, a, &mut out),
             (Cylinder { f, r }, Cylinder { f: g, r: q }) => {
                 cylinder_cylinder(f, *r, g, *q, a, b, &mut out)
             }
@@ -80,18 +81,22 @@ pub fn intersect_surfaces(a: &Surface, b: &Surface, region: &Aabb, tol: f64) -> 
     SurfacePair::Meets { curves: out.curves, singular: out.singular }
 }
 
-struct Out {
-    curves: SmallVec<[SectionPiece; 2]>,
-    singular: SmallVec<[Point; 2]>,
+pub(super) struct Out {
+    pub curves: SmallVec<[SectionPiece; 2]>,
+    pub singular: SmallVec<[Point; 2]>,
     /// The curves could not be found.
-    lost: bool,
+    pub lost: bool,
     /// The surfaces turned out to be the same.
     same: Option<bool>,
-    region: Aabb,
-    tol: f64,
+    pub region: Aabb,
+    pub tol: f64,
 }
 
 impl Out {
+    /// Nothing found yet, for the same region.
+    pub(super) fn empty(&self) -> Out {
+        Out { curves: smallvec![], singular: smallvec![], ..*self }
+    }
     fn line(&mut self, o: Point, d: Vec3) {
         let d = d.unit();
         // Keep a margin so that ends on the region's border stay inside.
@@ -124,9 +129,15 @@ impl Out {
         let t = far.fold(0.0, f64::max);
         self.curves.push(SectionPiece { curve, t0: -t, t1: t, closed: false });
     }
-    fn traced(&mut self, a: &Surface, b: &Surface, br: Branches) {
+    pub(super) fn traced(&mut self, a: &Surface, b: &Surface, br: Branches) {
+        self.lost |= br.lost;
         for c in br.curves {
-            let s = SectionCurve::new(a.clone(), b.clone(), &c.points, c.closed);
+            // The angles of the two ends can be a whole turn apart, so the points
+            // are not equal to the last digit.
+            let still = |p: Point| br.crossings.iter().any(|x| x.dist(p) <= self.tol);
+            let ends = [c.points[0], c.points[c.points.len() - 1]];
+            let touch = ends.map(|p| !c.closed && still(p));
+            let s = SectionCurve::between(a.clone(), b.clone(), &c.points, c.closed, &c.fixed, touch);
             let (t0, t1) = s.domain();
             if t1 - t0 <= self.tol {
                 continue;
@@ -201,7 +212,7 @@ fn parallel(sin: f64, out: &Out) -> bool {
     sin * (out.region.diagonal() + 1.0) <= 0.1 * out.tol
 }
 
-fn plane_cylinder(f: &Frame, cyl: &Surface, out: &mut Out) {
+pub(super) fn plane_cylinder(f: &Frame, cyl: &Surface, out: &mut Out) {
     let Surface::Cylinder { f: g, r } = cyl else { unreachable!() };
     let c = f.z.dot(g.z);
     // Axis point nearest the region.
@@ -218,7 +229,7 @@ fn plane_cylinder(f: &Frame, cyl: &Surface, out: &mut Out) {
         return;
     }
     if c.abs() < 0.02 {
-        return stretched_ellipse(f, g, *r, c, q, cyl, out);
+        return stretched_conic(f, cyl, out);
     }
     let o = q + g.z * ((f.o - q).dot(f.z) / c);
     let minor = g.z.cross(f.z).unit();
@@ -226,20 +237,37 @@ fn plane_cylinder(f: &Frame, cyl: &Surface, out: &mut Out) {
     out.closed(Curve::Ellipse { f: Frame { o, x: major, y: f.z.cross(major), z: f.z }, a: r / c.abs(), b: *r });
 }
 
-/// A plane almost parallel to the axis cuts a cylinder in an ellipse so long
-/// that its angle says nothing about places within the region. Only the two
-/// sides of it that run through the region are made, or one curve around its
-/// tip. `q` is the point of the axis next to the region.
-fn stretched_ellipse(f: &Frame, g: &Frame, r: f64, c: f64, q: Point, cyl: &Surface, out: &mut Out) {
+/// The section of a cylinder or cone `s` by a plane, for conics so long that
+/// their own parameters say nothing about places within the region. Only the
+/// two sides of it that run through the region are made, or one curve around
+/// its tip.
+fn stretched_conic(plane: &Frame, s: &Surface, out: &mut Out) {
+    let (g, r, tan) = match s {
+        Surface::Cylinder { f, r } => (f, *r, 0.0),
+        Surface::Cone { f, r, sin, cos } => (f, *r, sin / cos),
+        _ => unreachable!(),
+    };
+    let up = (out.region.center() - g.o).dot(g.z);
+    let (q, r) = (g.o + g.z * up, r + up * tan);
     let reach = 0.6 * out.region.diagonal() + 10.0 * out.tol;
-    // The plane passes the axis at the distance `h0 + k v`, `v` along the axis.
-    let n = f.z.reject(g.z);
-    let (h0, k) = ((f.o - q).dot(f.z) / n.norm(), -c / n.norm());
+    // The plane passes the axis at the distance `h0 + k v`, `v` along the axis,
+    // where the wall is at `r + tan v`. The curve is where the wall is farther
+    // out, on both sides of the axis.
+    let n = plane.z.reject(g.z);
+    let (h0, k) = ((plane.o - q).dot(plane.z) / n.norm(), -plane.z.dot(g.z) / n.norm());
     let n = n.unit();
     let side = g.z.cross(n);
-    // Where the plane is as far from the axis as the wall: the tips.
-    let (a, b) = ((-r - h0) / k, (r - h0) / k);
-    let (tip0, tip1) = (a.min(b), a.max(b));
+    let (mut tip0, mut tip1) = (f64::NEG_INFINITY, f64::INFINITY);
+    for (room, slope) in [(r - h0, tan - k), (r + h0, tan + k)] {
+        let v = -room / slope;
+        if slope > 0.0 {
+            tip0 = tip0.max(v);
+        } else if slope < 0.0 {
+            tip1 = tip1.min(v);
+        } else if room <= 0.0 {
+            return;
+        }
+    }
     let (v0, v1) = (tip0.max(-reach), tip1.min(reach));
     if v0 >= v1 {
         return;
@@ -247,16 +275,18 @@ fn stretched_ellipse(f: &Frame, g: &Frame, r: f64, c: f64, q: Point, cyl: &Surfa
     // An angle that is even between the ends. A curve that turns at a tip goes
     // there and back.
     let at = |v: f64, s: f64| {
-        let h = (h0 + k * v).clamp(-r, r);
+        let (h, r) = (h0 + k * v, r + tan * v);
+        let h = h.clamp(-r.abs(), r.abs());
         Some(q + g.z * v + n * h + side * (((r - h) * (r + h)).max(0.0).sqrt() * s))
     };
     let round = |x: f64| 0.5 * (1.0 - sin_cos(x * PI).1);
     let len = v1 - v0;
-    let plane = Surface::Plane(*f);
+    let flat = Surface::Plane(*plane);
     let mut run = |f: &dyn Fn(f64) -> Option<Point>, x0: f64, x1: f64, closed: bool| {
-        let mut br = Branches { curves: Vec::new(), crossings: SmallVec::new() };
-        branches::sample(&f, x0, x1, closed, &out.region, &mut br);
-        out.traced(cyl, &plane, br);
+        let mut br = Branches::default();
+        let path = Path { at: f, marks: &Params::new, near: &|_| true, sides: (s, &flat), loose: None };
+        branches::sample(&path, [x0, x1], closed, &out.region, &[], &mut br.curves);
+        out.traced(s, &flat, br);
     };
     let sign = |x: f64| if x > 0.0 { 1.0 } else { -1.0 };
     match (v0 == tip0, v1 == tip1) {
@@ -271,15 +301,26 @@ fn stretched_ellipse(f: &Frame, g: &Frame, r: f64, c: f64, q: Point, cyl: &Surfa
     }
 }
 
-fn plane_cone(f: &Frame, cone: &Surface, plane: &Surface, out: &mut Out) {
-    let Surface::Cone { f: g, sin, cos, .. } = cone else { unreachable!() };
+pub(super) fn plane_cone(f: &Frame, cone: &Surface, out: &mut Out) {
+    let Surface::Cone { f: g, r, sin, cos } = cone else { unreachable!() };
     let apex = cone.apex().unwrap();
-    let h = (f.o - apex).dot(f.z);
     let c = f.z.dot(g.z);
     let e = f.z.reject(g.z);
     let s = e.norm();
     let e = e.unit();
-    if h.abs() <= 0.1 * out.tol {
+    // The two rulings in the plane of symmetry are the ones that come closest to
+    // the plane and go farthest beyond it. A cone that stays on one side only
+    // touches.
+    let from = (f.o - apex).dot(f.z);
+    let (w1, w2) = (e * *sin + g.z * *cos, g.z * *cos - e * *sin);
+    let (d1, d2) = (f.z.dot(w1), f.z.dot(w2));
+    let near = out.region.dist2(apex).sqrt();
+    let ends = [near, near + out.region.diagonal()].map(|v| [d1 * v - from, d2 * v - from]);
+    let ends = ends.as_flattened();
+    if ends.iter().all(|&h| h <= out.tol) || ends.iter().all(|&h| h >= -out.tol) {
+        return;
+    }
+    if from.abs() <= 0.1 * out.tol {
         // Rulings from the apex.
         let k = -c * cos / (s * sin);
         if k.abs() < 1.0 {
@@ -301,38 +342,38 @@ fn plane_cone(f: &Frame, cone: &Surface, plane: &Surface, out: &mut Out) {
         out.singular.push(apex);
         return;
     }
-    // The two rulings in the plane of symmetry.
-    let (w1, w2) = (e * *sin + g.z * *cos, g.z * *cos - e * *sin);
-    let (d1, d2) = (f.z.dot(w1), f.z.dot(w2));
-    let (t1, t2) = (h / d1, h / d2);
-    let reach = out.region.diagonal() + out.region.center().dist(apex);
-    let vertex = |t: f64, w: Vec3| apex + w * t;
-    if d1.abs() < 1e-13 || d2.abs() < 1e-13 {
-        let (t, w, other) = if d1.abs() < d2.abs() { (t2, w2, w1) } else { (t1, w1, w2) };
-        if t <= 0.0 {
-            return;
+    // Those two rulings again, but from the circle at the height of the region,
+    // because the apex of a slender cone is far away.
+    let up = (out.region.center() - g.o).dot(g.z);
+    let (q, r) = (g.o + g.z * up, r + up * sin / cos);
+    let (q1, q2) = (q + e * r, q - e * r);
+    let (t1, t2) = ((f.o - q1).dot(f.z) / d1, (f.o - q2).dot(f.z) / d2);
+    // On which side of the apex the rulings meet the plane.
+    let (n1, n2) = (r + t1 * sin, r + t2 * sin);
+    if d1.abs().min(d2.abs()) < 1e-13 && d1.abs().max(d2.abs()) > 1e-6 {
+        let (p, n, other) = if d1.abs() < d2.abs() { (q2 + w2 * t2, n2, w1) } else { (q1 + w1 * t1, n1, w2) };
+        if n > 0.0 {
+            let x = other.reject(f.z).unit();
+            out.open(Curve::Parabola { f: Frame { o: p, x, y: f.z.cross(x), z: f.z }, focal: n * sin });
         }
-        let x = other.reject(f.z).unit();
-        let o = vertex(t, w);
-        out.open(Curve::Parabola { f: Frame { o, x, y: f.z.cross(x), z: f.z }, focal: t * sin * sin });
         return;
     }
-    if t1.abs().max(t2.abs()) > 1e4 * reach {
-        // Too close to a parabola for a conic about a centre to be accurate.
-        ruled(cone, plane, out);
-        return;
+    let far = |t: f64| !(t.abs() <= 1e4 * (out.region.diagonal() + r.abs()));
+    if far(t1) || far(t2) {
+        // Too long for a conic about a centre to be accurate.
+        return stretched_conic(f, cone, out);
     }
-    let (p1, p2) = (vertex(t1, w1), vertex(t2, w2));
+    let (p1, p2) = (q1 + w1 * t1, q2 + w2 * t2);
     let o = p1.lerp(p2, 0.5);
     let a = 0.5 * p1.dist(p2);
     let ecc2 = s * s / (cos * cos);
-    if t1 > 0.0 && t2 > 0.0 {
+    if n1 > 0.0 && n2 > 0.0 {
         let x = (p1 - o).unit();
         let b = a * (1.0 - ecc2).max(0.0).sqrt();
         let fr = Frame { o, x, y: f.z.cross(x), z: f.z };
         out.closed(Curve::Ellipse { f: fr, a, b });
-    } else if t1 * t2 < 0.0 {
-        let x = (if t1 > 0.0 { p1 } else { p2 } - o).unit();
+    } else if n1 * n2 < 0.0 {
+        let x = (if n1 > 0.0 { p1 } else { p2 } - o).unit();
         let b = a * (ecc2 - 1.0).max(0.0).sqrt();
         out.open(Curve::Hyperbola { f: Frame { o, x, y: f.z.cross(x), z: f.z }, a, b });
     }
@@ -350,18 +391,16 @@ fn cylinder_cylinder(
     let x = f.z.cross(g.z);
     let sin = x.norm();
     if parallel(sin, out) {
-        let c = out.region.center();
-        let o1 = f.o + f.z * (c - f.o).dot(f.z);
-        let d = (g.o - o1).reject(f.z);
+        // From the axis of the thinner one, for accuracy.
+        let (f, r, g, q) = if r <= q { (f, r, g, q) } else { (g, q, f, r) };
+        let o = f.o + f.z * (out.region.center() - f.o).dot(f.z);
+        let d = (g.o - o).reject(f.z);
         let dist = d.norm();
-        if dist >= r + q - out.tol || dist <= (r - q).abs() + out.tol {
-            return;
+        if let Some((k, w)) = circles(r, q, dist, out.tol) {
+            let e = d / dist;
+            out.line(o + e * k + f.z.cross(e) * w, f.z);
+            out.line(o + e * k - f.z.cross(e) * w, f.z);
         }
-        let e = d / dist;
-        let k = (dist * dist + r * r - q * q) / (2.0 * dist);
-        let w = f.z.cross(e) * (r * r - k * k).max(0.0).sqrt();
-        out.line(o1 + e * k + w, f.z);
-        out.line(o1 + e * k - w, f.z);
         return;
     }
     let n = x / sin;
@@ -381,6 +420,18 @@ fn cylinder_cylinder(
     }
     // Sweep the thinner one, whose rulings all cross the other.
     if r <= q { ruled(a, b, out) } else { ruled(b, a, out) }
+}
+
+/// Where a circle of radius `r` meets one of radius `q >= r` that has its
+/// centre at the distance `d`: how far from the centre of the small one towards
+/// that of the other, and how far to both sides. The small numbers are never
+/// the difference of large ones.
+fn circles(r: f64, q: f64, d: f64, tol: f64) -> Option<(f64, f64)> {
+    if d >= r + q - tol || d <= q - r + tol {
+        return None;
+    }
+    let k = ((d - q) * (d + q) + r * r) / (2.0 * d);
+    Some((k, ((r - k) * (r + k)).max(0.0).sqrt()))
 }
 
 // ---------------------------------------------------------------------------
@@ -455,12 +506,12 @@ fn coaxial(a: &Surface, b: &Surface, out: &mut Out) -> bool {
         (Profile::Circle { rho: x1, z: z1, r: r1 }, Profile::Circle { rho: x2, z: z2, r: r2 }) => {
             // A sphere's profile is a circle centred on the axis; only its half
             // with positive radius counts, which the filter below sees to.
+            let ((x1, z1, r1), (x2, z2, r2)) =
+                if r1 <= r2 { ((x1, z1, r1), (x2, z2, r2)) } else { ((x2, z2, r2), (x1, z1, r1)) };
             let (dx, dz) = (x2 - x1, z2 - z1);
             let d = (dx * dx + dz * dz).sqrt();
-            if d < r1 + r2 - out.tol && d > (r1 - r2).abs() + out.tol {
+            if let Some((k, w)) = circles(r1, r2, d, out.tol) {
                 let (ex, ez) = (dx / d, dz / d);
-                let k = (d * d + r1 * r1 - r2 * r2) / (2.0 * d);
-                let w = (r1 * r1 - k * k).max(0.0).sqrt();
                 hits.push((x1 + ex * k - ez * w, z1 + ez * k + ex * w));
                 hits.push((x1 + ex * k + ez * w, z1 + ez * k - ex * w));
             }
@@ -485,69 +536,137 @@ fn coaxial(a: &Surface, b: &Surface, out: &mut Out) -> bool {
 // ---------------------------------------------------------------------------
 // Rulings against a quadric
 
-/// `m |p - o|^2 - k ((p - o) . z)^2 = c`
-struct Quadric {
+/// `m |q|^2 - s z^2 - 2 l z = c`, where `z` is the height over `o` and `q` the
+/// way from the axis. Heights and ways are kept apart, because they can be of
+/// very different size.
+pub(super) struct Quadric {
     o: Point,
     z: Vec3,
     m: f64,
-    k: f64,
+    s: f64,
+    l: f64,
     c: f64,
 }
 
-fn quadric(s: &Surface) -> Option<Quadric> {
-    match s {
-        Surface::Cylinder { f, r } => Some(Quadric { o: f.o, z: f.z, m: 1.0, k: 1.0, c: r * r }),
-        Surface::Sphere { f, r } => Some(Quadric { o: f.o, z: f.z, m: 1.0, k: 0.0, c: r * r }),
-        Surface::Cone { f, cos, .. } => {
-            Some(Quadric { o: s.apex().unwrap(), z: f.z, m: cos * cos, k: 1.0, c: 0.0 })
+impl Quadric {
+    /// The equation of a surface for places around `near`, up to about `size`
+    /// away.
+    pub fn new(s: &Surface, near: Point, size: f64) -> Option<Quadric> {
+        match s {
+            Surface::Cylinder { f, r } => {
+                let o = f.o + f.z * (near - f.o).dot(f.z);
+                Some(Quadric { o, z: f.z, m: 1.0, s: 0.0, l: 0.0, c: r * r })
+            }
+            Surface::Sphere { f, r } => {
+                Some(Quadric { o: f.o, z: f.z, m: 1.0, s: -1.0, l: 0.0, c: r * r })
+            }
+            Surface::Cone { f, sin, cos, .. } => {
+                let (o, r) = ring(s, near, size);
+                let l = r * cos * sin;
+                Some(Quadric { o, z: f.z, m: cos * cos, s: sin * sin, l, c: sq(r * cos) })
+            }
+            _ => None,
         }
-        _ => None,
+    }
+    /// The coefficients `a`, `b`, `c` of `a v^2 + 2 b v + c` along the line
+    /// through `p` with the direction `w`.
+    fn along(&self, p: Point, w: Vec3) -> (f64, f64, f64) {
+        let d = p - self.o;
+        let (dz, wz) = (d.dot(self.z), w.dot(self.z));
+        let (q, x) = (d - self.z * dz, w - self.z * wz);
+        (
+            self.m * x.norm2() - self.s * wz * wz,
+            self.m * q.dot(x) - (self.s * dz + self.l) * wz,
+            self.m * q.norm2() - (self.s * dz + 2.0 * self.l) * dz - self.c,
+        )
+    }
+    pub fn at(&self, p: Point) -> f64 {
+        self.along(p, Vec3::ZERO).2
+    }
+    /// Half the second derivative along `x`.
+    pub fn bend(&self, x: Vec3) -> Vec3 {
+        let up = x.dot(self.z);
+        (x - self.z * up) * self.m - self.z * (self.s * up)
+    }
+    /// Half the gradient at `p`.
+    pub fn slope(&self, p: Point) -> Vec3 {
+        self.bend(p - self.o) - self.z * self.l
     }
 }
 
-struct Rulings<'a> {
+/// The point of the axis of a cylinder or cone at the height of `near`, and the
+/// radius there. At a cone's apex when that is only a few times `size` away:
+/// what is measured from farther off is not accurate.
+fn ring(s: &Surface, near: Point, size: f64) -> (Point, f64) {
+    let f = s.frame();
+    let up = (near - f.o).dot(f.z);
+    match s {
+        Surface::Cylinder { r, .. } => (f.o + f.z * up, *r),
+        Surface::Cone { r, sin, cos, .. } => {
+            let at = r + up * sin / cos;
+            if at <= 4.0 * size * sin {
+                (s.apex().unwrap(), 0.0)
+            } else {
+                (f.o + f.z * up, at)
+            }
+        }
+        _ => unreachable!(),
+    }
+}
+
+pub(super) struct Rulings<'a> {
     a: &'a Surface,
     b: &'a Surface,
-    /// Origin of all rulings when `a` is a cone, a point on the axis otherwise.
+    /// The circle that all rulings start on, or the apex.
     o: Point,
+    r: f64,
     q: Quadric,
+    /// Heights over `o` between which the region lies.
+    lo: f64,
+    hi: f64,
     limit: f64,
 }
 
-impl Rulings<'_> {
+impl<'a> Rulings<'a> {
+    pub fn new(a: &'a Surface, b: &'a Surface, region: &Aabb) -> Option<Self> {
+        let c = region.center();
+        let size = region.diagonal();
+        let q = Quadric::new(b, c, size)?;
+        let (o, r) = ring(a, c, size);
+        let z = a.frame().z;
+        let mid = (c - o).dot(z);
+        let s = region.size();
+        let half = 0.5 * (s.x * z.x.abs() + s.y * z.y.abs() + s.z * z.z.abs());
+        let half = 1.05 * half + 1e-3 * region.diagonal();
+        let limit = 1e3 * (region.diagonal() + mid.abs() + 1.0);
+        Some(Rulings { a, b, o, r, q, lo: mid - half, hi: mid + half, limit })
+    }
     fn ruling(&self, u: f64) -> (Point, Vec3) {
         let (s, c) = sin_cos(u);
+        let f = self.a.frame();
+        let e = f.x * c + f.y * s;
         match self.a {
-            Surface::Cylinder { f, r } => (self.o + (f.x * c + f.y * s) * *r, f.z),
-            Surface::Cone { f, sin, cos, .. } => (self.o, (f.x * c + f.y * s) * *sin + f.z * *cos),
-            _ => unreachable!(),
+            Surface::Cone { sin, cos, .. } => (self.o + e * self.r, e * *sin + f.z * *cos),
+            _ => (self.o + e * self.r, f.z),
         }
     }
     /// Coefficients of `a v^2 + 2 b v + c` along the ruling.
     fn coeffs(&self, u: f64) -> (f64, f64, f64) {
         let (p, w) = self.ruling(u);
-        let Quadric { o, z, m, k, c } = &self.q;
-        let d = p - *o;
-        let (dz, wz) = (d.dot(*z), w.dot(*z));
-        (
-            m - k * wz * wz,
-            m * d.dot(w) - k * dz * wz,
-            // Written to stay accurate far from the quadric's centre.
-            m * d.norm2() - k * dz * dz - c,
-        )
+        self.q.along(p, w)
     }
     fn valid(&self, p: Point, v: f64) -> bool {
-        if !v.is_finite() || v.abs() > self.limit {
-            return false;
-        }
         let eps = 1e-9;
-        if matches!(self.a, Surface::Cone { .. }) && v < -eps {
-            return false;
-        }
-        match self.b {
-            Surface::Cone { f, .. } => (p - self.q.o).dot(f.z) > -eps,
-            _ => true,
-        }
+        // Not on the mirror image of a cone.
+        v.abs() <= self.limit
+            && match self.a {
+                Surface::Cone { sin, .. } => self.r + (v + eps) * sin >= 0.0,
+                _ => true,
+            }
+            && match self.b {
+                Surface::Cone { f, .. } => (p - self.b.apex().unwrap()).dot(f.z) > -eps,
+                _ => true,
+            }
     }
 }
 
@@ -555,15 +674,14 @@ impl Sweep for Rulings<'_> {
     fn reach(&self, u: f64) -> f64 {
         let (a, b, c) = self.coeffs(u);
         let d = b * b - a * c;
-        if a.abs() < 1e-9 {
-            return d.signum() * d.abs().sqrt().max(1e-3);
-        }
         let (p, w) = self.ruling(u);
         let v = -b / a;
-        if v.abs() > self.limit {
-            return if d >= 0.0 { 1.0 } else { -1.0 };
+        if v.abs() <= self.limit {
+            self.b.dist(p + w * v).abs().copysign(d)
+        } else {
+            // The roots merge too far away to matter.
+            if d >= 0.0 { 1.0 } else { -1.0 }
         }
-        self.b.dist(p + w * v).abs().copysign(d)
     }
     fn poly(&self, u: f64) -> f64 {
         let (a, b, c) = self.coeffs(u);
@@ -575,10 +693,11 @@ impl Sweep for Rulings<'_> {
     fn root(&self, u: f64, s: i8) -> Option<Point> {
         let (a, b, c) = self.coeffs(u);
         let (p, w) = self.ruling(u);
-        let v = if s == 0 {
-            if a.abs() < 1e-12 { -c / (2.0 * b) } else { -b / a }
+        let d = b * b - a * c;
+        let v = if s == 0 || d <= 0.0 {
+            -b / a
         } else {
-            let r = (b * b - a * c).max(0.0).sqrt();
+            let r = d.sqrt();
             let q = if b > 0.0 { -b - r } else { -b + r };
             // Which of q/a and c/q is the root with +r on top.
             if (b > 0.0) == (s > 0) { c / q } else { q / a }
@@ -588,179 +707,199 @@ impl Sweep for Rulings<'_> {
     }
     fn poles(&self) -> Params {
         let cone = matches!(self.a, Surface::Cone { .. });
-        let mut turning = Params::new();
-        let mut out = Params::new();
         let flat = !cone && self.coeffs(0.0).0.abs() < 1e-12;
         if !cone && !flat {
-            return out;
+            return Params::new();
         }
         let f = |u: f64| if flat { self.coeffs(u).1 } else { self.coeffs(u).0 };
-        let deg = if flat { 1 } else { 2 };
-        trig_turning_params(f, deg, 0.0, TAU, 1e-14, &mut turning);
-        out.extend(zeros(f, 0.0, TAU, &turning, 1e-13).points().iter().map(|z| z.t));
+        trig_zeros(f, if flat { 1 } else { 2 }, 1e-13)
+    }
+    /// Where the other surface crosses the circles at the two ends of the
+    /// region.
+    fn marks(&self) -> Params {
+        let f = self.a.frame();
+        let slope = if let Surface::Cone { sin, cos, .. } = self.a { sin / cos } else { 0.0 };
+        let mut out = Params::new();
+        for h in [self.lo, self.hi] {
+            let (o, r) = (self.o + f.z * h, self.r + h * slope);
+            if r > 0.0 {
+                let at = |u: f64| {
+                    let (s, c) = sin_cos(u);
+                    self.q.at(o + (f.x * c + f.y * s) * r)
+                };
+                out.extend(trig_zeros(at, 2, 0.0));
+            }
+        }
         out
     }
+    fn near(&self, p: Point) -> bool {
+        (self.lo..=self.hi).contains(&(p - self.o).dot(self.a.frame().z))
+    }
+    fn sides(&self) -> (&Surface, &Surface) {
+        (self.a, self.b)
+    }
 }
 
-/// `a` is a cylinder or cone, `b` any quadric or a plane.
+/// The zeros of a trigonometric polynomial over a whole turn.
+fn trig_zeros(f: impl Fn(f64) -> f64, degree: usize, tol: f64) -> Params {
+    let mut turning = Params::new();
+    trig_turning_params(&f, degree, 0.0, TAU, 0.1 * tol, &mut turning);
+    zeros(f, 0.0, TAU, &turning, tol).points().iter().map(|z| z.t).collect()
+}
+
+/// `a` is a cylinder or cone, `b` any quadric.
 fn ruled(a: &Surface, b: &Surface, out: &mut Out) {
-    let limit = 1e3 * (out.region.diagonal() + out.region.center().dist(a.frame().o) + 1.0);
-    let o = match a {
-        Surface::Cylinder { f, .. } => f.o + f.z * (out.region.center() - f.o).dot(f.z),
-        _ => a.apex().unwrap(),
-    };
-    let br = match quadric(b) {
-        Some(q) => branches::trace(&Rulings { a, b, o, q, limit }, &out.region, out.tol),
-        None => branches::trace(&PlaneRulings { a, b, o, limit }, &out.region, out.tol),
-    };
-    let from = out.curves.len();
+    if from_apex(a, b, out) {
+        return;
+    }
+    let sweep = Rulings::new(a, b, &out.region).expect("the other surface is a quadric");
+    let br = branches::trace(&sweep, &out.region, out.tol);
     out.traced(a, b, br);
-    // A branch that runs into an apex stops just short of it.
-    for s in [a, b] {
-        let Some(x) = s.apex() else { continue };
-        let other = if std::ptr::eq(s, a) { b } else { a };
-        if other.dist(x).abs() > out.tol {
-            continue;
-        }
-        out.singular.push(x);
-        for c in &mut out.curves[from..] {
-            let Curve::Section(sc) = &c.curve else { continue };
-            if c.closed {
-                continue;
-            }
-            let mut pts: Vec<Point> = sc.nodes.iter().map(|n| n.p).collect();
-            let near = 1e-3 * (1.0 + out.region.diagonal());
-            let mut changed = false;
-            if pts[0].dist(x) < near {
-                while pts.len() > 1 && pts[1].dist(x) < 1e-6 {
-                    pts.remove(0);
-                }
-                pts[0] = x;
-                changed = true;
-            }
-            let l = pts.len();
-            if pts[l - 1].dist(x) < near && l > 2 {
-                while pts.len() > 2 && pts[pts.len() - 2].dist(x) < 1e-6 {
-                    pts.pop();
-                }
-                *pts.last_mut().unwrap() = x;
-                changed = true;
-            }
-            if changed && pts.len() >= 2 {
-                let n = SectionCurve::new(sc.a.clone(), sc.b.clone(), &pts, false);
-                (c.t0, c.t1) = n.domain();
-                c.curve = Curve::Section(Arc::new(n));
-            }
-        }
-    }
-}
-
-/// Rulings of a cone against a plane, for conics too stretched for a centre.
-struct PlaneRulings<'a> {
-    a: &'a Surface,
-    b: &'a Surface,
-    o: Point,
-    limit: f64,
-}
-
-impl PlaneRulings<'_> {
-    fn dir(&self, u: f64) -> Vec3 {
-        let Surface::Cone { f, sin, cos, .. } = self.a else { unreachable!() };
-        let (s, c) = sin_cos(u);
-        (f.x * c + f.y * s) * *sin + f.z * *cos
-    }
-}
-
-impl Sweep for PlaneRulings<'_> {
-    fn reach(&self, _: f64) -> f64 {
-        1.0
-    }
-    fn poly(&self, _: f64) -> f64 {
-        1.0
-    }
-    fn degree(&self) -> usize {
-        1
-    }
-    fn root(&self, u: f64, s: i8) -> Option<Point> {
-        if s < 0 {
-            return None;
-        }
-        let w = self.dir(u);
-        let Surface::Plane(g) = self.b else { unreachable!() };
-        let v = (g.o - self.o).dot(g.z) / w.dot(g.z);
-        (v > 0.0 && v < self.limit).then(|| self.o + w * v)
-    }
-    fn poles(&self) -> Params {
-        let f = |u: f64| self.dir(u).dot(self.b.frame().z);
-        let mut turning = Params::new();
-        trig_turning_params(f, 1, 0.0, TAU, 1e-15, &mut turning);
-        zeros(f, 0.0, TAU, &turning, 1e-14).points().iter().map(|z| z.t).collect()
-    }
 }
 
 // ---------------------------------------------------------------------------
 // Circles of latitude of a torus against a plane or sphere
 
-struct Tube<'a> {
+/// The equation of a plane or sphere on a torus, half the square of the
+/// distance from the centre for a sphere. Around the axis of the torus it goes
+/// like a cosine, from the direction `e` on.
+struct OnTube<'a> {
+    t: &'a Surface,
+    b: &'a Surface,
     f: &'a Frame,
     major: f64,
     minor: f64,
-    b: &'a Surface,
     /// Direction in the equator plane towards which the distance to `b` rises.
     e: Vec3,
+    y: Vec3,
     amp: f64,
 }
 
-impl Tube<'_> {
-    /// `(rho, z, k)`: the circle's radius and height, and the part of the
-    /// equation that does not depend on the angle around it.
-    fn ring(&self, v: f64) -> (f64, f64, f64) {
+impl<'a> OnTube<'a> {
+    fn new(t: &'a Surface, b: &'a Surface) -> Self {
+        let Surface::Torus { f, major, minor } = t else { unreachable!() };
+        let dir = match b {
+            Surface::Plane(g) => g.z.reject(f.z),
+            _ => (f.o - b.frame().o).reject(f.z),
+        };
+        let amp = dir.norm();
+        let e = if amp > 0.0 { dir / amp } else { f.x };
+        OnTube { t, b, f, major: *major, minor: *minor, e, y: f.z.cross(e), amp }
+    }
+    fn at(&self, rho: f64, z: f64, cos: f64, sin: f64) -> Point {
+        self.f.o + (self.e * cos + self.y * sin) * rho + self.f.z * z
+    }
+    /// The radius and height of the circle at the angle `v` of the tube, and the
+    /// least and the largest value on it.
+    fn ring(&self, v: f64) -> (f64, f64, f64, f64) {
         let (s, c) = sin_cos(v);
         let (rho, z) = (self.major + self.minor * c, self.minor * s);
-        let k = match self.b {
-            Surface::Plane(g) => (self.f.o - g.o).dot(g.z) + z * self.f.z.dot(g.z),
+        let (lo, hi) = match self.b {
+            Surface::Plane(g) => {
+                let k = (self.f.o - g.o).dot(g.z) + z * self.f.z.dot(g.z);
+                (k - rho * self.amp, k + rho * self.amp)
+            }
             Surface::Sphere { f: g, r } => {
-                let q = self.f.o - g.o;
-                0.5 * (q.norm2() + rho * rho + z * z - r * r) + z * q.dot(self.f.z)
+                let h = z + (self.f.o - g.o).dot(self.f.z);
+                // Each a difference of lengths, not of squares, because the
+                // torus and the sphere can be of very different size.
+                let half = |x: f64| {
+                    let d = (h * h + x * x).sqrt();
+                    0.5 * (d - r) * (d + r)
+                };
+                (half(self.major - self.amp + self.minor * c), half(rho + self.amp))
             }
             _ => unreachable!(),
         };
-        (rho, z, k)
-    }
-    fn at(&self, rho: f64, z: f64, cos: f64, sin: f64) -> Point {
-        let y = self.f.z.cross(self.e);
-        self.f.o + (self.e * cos + y * sin) * rho + self.f.z * z
+        (rho, z, lo, hi)
     }
 }
 
+/// The circles around the axis of a torus.
+struct Tube<'a>(OnTube<'a>);
+
 impl Sweep for Tube<'_> {
     fn reach(&self, v: f64) -> f64 {
-        let (rho, z, k) = self.ring(v);
+        let (rho, z, lo, hi) = self.0.ring(v);
         // The surface ends at the axis, where a tube that crosses it goes on.
-        let g = if rho > 0.0 { sq(rho * self.amp) - k * k } else { -1.0 };
-        let p = self.at(rho, z, if (k > 0.0) == (rho > 0.0) { -1.0 } else { 1.0 }, 0.0);
-        self.b.dist(p).abs().copysign(g)
+        let g = if rho > 0.0 { -lo * hi } else { -1.0 };
+        let p = self.0.at(rho, z, if lo + hi > 0.0 { -1.0 } else { 1.0 }, 0.0);
+        self.0.b.dist(p).abs().copysign(g)
     }
     fn poly(&self, v: f64) -> f64 {
-        let (rho, _, k) = self.ring(v);
-        sq(rho * self.amp) - k * k
+        let (_, _, lo, hi) = self.0.ring(v);
+        -lo * hi
     }
     fn degree(&self) -> usize {
         2
     }
     fn root(&self, v: f64, s: i8) -> Option<Point> {
-        let (rho, z, k) = self.ring(v);
+        let (rho, z, lo, hi) = self.0.ring(v);
         let (c, sn) = if s == 0 {
-            (if k > 0.0 { -1.0 } else { 1.0 }, 0.0)
+            (if lo + hi > 0.0 { -1.0 } else { 1.0 }, 0.0)
         } else {
-            let a = rho * self.amp;
-            let c = (-k / a).clamp(-1.0, 1.0);
-            (c, (((a - k) * (a + k)).max(0.0).sqrt() / a).min(1.0) * s as f64)
+            // Squares of the cosine and sine of half the angle.
+            let (a, b) = (hi.max(0.0), (-lo).max(0.0));
+            let sum = (a + b).max(1e-300);
+            ((b - a) / sum, 2.0 * (a * b).sqrt() / sum * s as f64)
         };
-        Some(self.at(rho, z, c, sn))
+        Some(self.0.at(rho, z, c, sn))
     }
-    fn poles(&self) -> Params {
-        Params::new()
+    fn sides(&self) -> (&Surface, &Surface) {
+        (self.0.t, self.0.b)
+    }
+}
+
+/// The circles of the tube of a torus, for a plane or sphere that is almost
+/// coaxial with it. That meets the circles around the axis at next to no angle.
+struct Hoops<'a>(OnTube<'a>);
+
+impl Hoops<'_> {
+    /// The equation is `h cos(v - v0) = c` on the circle at the angle `u`.
+    fn hoop(&self, u: f64) -> (f64, f64, f64) {
+        let t = &self.0;
+        let across = t.amp * sin_cos(u).1;
+        let (a, b, c) = match t.b {
+            Surface::Plane(g) => {
+                (across, t.f.z.dot(g.z), (g.o - t.f.o).dot(g.z) - t.major * across)
+            }
+            Surface::Sphere { f: g, r } => {
+                let q = t.f.o - g.o;
+                let k = q.norm2() + sq(t.major) + sq(t.minor) - r * r;
+                (t.major + across, q.dot(t.f.z), -0.5 * k - t.major * across)
+            }
+            _ => unreachable!(),
+        };
+        (atan2(b, a), t.minor * (a * a + b * b).sqrt(), c)
+    }
+    fn at(&self, u: f64, v: f64) -> Option<Point> {
+        let ((s, c), (sv, cv)) = (sin_cos(u), sin_cos(v));
+        let rho = self.0.major + self.0.minor * cv;
+        (rho >= 0.0).then(|| self.0.at(rho, self.0.minor * sv, c, s))
+    }
+}
+
+impl Sweep for Hoops<'_> {
+    fn reach(&self, u: f64) -> f64 {
+        let (v0, h, c) = self.hoop(u);
+        let p = self.at(u, if c > 0.0 { v0 } else { v0 + PI });
+        p.map_or(1.0, |p| self.0.b.dist(p).abs()).copysign((h - c) * (h + c))
+    }
+    fn poly(&self, u: f64) -> f64 {
+        let (_, h, c) = self.hoop(u);
+        (h - c) * (h + c)
+    }
+    fn degree(&self) -> usize {
+        2
+    }
+    fn root(&self, u: f64, s: i8) -> Option<Point> {
+        let (v0, h, c) = self.hoop(u);
+        let way = atan2(((h - c) * (h + c)).max(0.0).sqrt(), c);
+        let way = if s == 0 { if c > 0.0 { 0.0 } else { PI } } else { way * s as f64 };
+        self.at(u, v0 + way)
+    }
+    fn sides(&self) -> (&Surface, &Surface) {
+        (self.0.t, self.0.b)
     }
 }
 
@@ -796,13 +935,17 @@ fn tube(t: &Surface, b: &Surface, out: &mut Out) {
         // The sphere fills the tube and touches it along a circle.
         return;
     }
-    let dir = match b {
-        Surface::Plane(g) => g.z.reject(f.z),
-        _ => (f.o - b.frame().o).reject(f.z),
+    let on = OnTube::new(t, b);
+    // How fast the equation changes across the tube.
+    let across = match b {
+        Surface::Plane(_) => 1.0,
+        _ => major.abs().max((f.o - b.frame().o).dot(f.z).abs()),
     };
-    let amp = dir.norm();
-    let sw = Tube { f, major: *major, minor: *minor, b, e: dir.unit(), amp };
-    let br = branches::trace(&sw, &out.region, out.tol);
+    let br = if on.amp * (major.abs() + minor) < 1e-3 * minor * across {
+        branches::trace(&Hoops(on), &out.region, out.tol)
+    } else {
+        branches::trace(&Tube(on), &out.region, out.tol)
+    };
     out.traced(t, b, br);
 }
 
@@ -828,6 +971,49 @@ impl<'a> OnTorus<'a> {
         OnTorus { t, twin, b, region: &out.region, tol: out.tol }
     }
 
+    /// The parts of a turn around the axis and around the tube that hold every
+    /// point in the region. On a whole turn, a small region of a very large
+    /// torus would be lost between two steps of the grid. The grid starts at
+    /// another place for each `turn`, so that nothing special lies on its lines.
+    fn axes(&self, turn: f64) -> [Axis; 2] {
+        let Surface::Torus { f, major, minor } = self.t else { unreachable!() };
+        let (c, r) = (self.region.center() - f.o, 0.5 * self.region.diagonal() + self.tol);
+        let (x, y, z) = (c.dot(f.x), c.dot(f.y), c.dot(f.z));
+        let rho = (x * x + y * y).sqrt();
+        let out = (sq(rho - major) + z * z).sqrt();
+        // Past its own axis a tube is on the other side.
+        let around = if major < minor { 0.0 } else { rho };
+        [
+            arc(atan2(y, x), r / around, turn, turn),
+            arc(atan2(z, rho - major), r / out, turn, turn * 0.83 - PI),
+        ]
+    }
+
+    /// Finds the curves, given the control values of the equation.
+    fn trace<const N: usize>(
+        &self,
+        axes: [Axis; 2],
+        nets: Vec<Net<N, 5>>,
+        pinned: Option<u32>,
+    ) -> Option<net::Traced> {
+        let far = self.region.min.abs().max_elem().max(self.region.max.abs().max_elem());
+        let Surface::Torus { major, minor, .. } = self.t else { unreachable!() };
+        let mut tracer = Tracer::<_, N, 5>::new(self, axes, nets, self.tol);
+        // Points on the torus are no more accurate than this.
+        tracer.noise = tracer.noise.max(1e-15 * (far + major.abs() + minor));
+        tracer.pinned = pinned;
+        tracer.run()
+    }
+}
+
+/// The part of a turn within an angle with the sine `sin` on both sides of `at`,
+/// and a little more, or a whole turn from `lo` on.
+fn arc(at: f64, sin: f64, turn: f64, lo: f64) -> Axis {
+    if sin < 0.7 {
+        let h = asin(sin);
+        return Axis { lo: at - h * (1.1 + 0.1 * turn), step: 2.3 * h, count: 1, angle: true, periodic: false };
+    }
+    Axis { lo, step: TAU / 4.0, count: 4, angle: true, periodic: true }
 }
 
 impl Shape for OnTorus<'_> {
@@ -851,10 +1037,10 @@ impl Shape for OnTorus<'_> {
     }
     fn speeds(&self, c: Vec2, h: Vec2) -> (f64, f64) {
         let Surface::Torus { major, minor, .. } = self.t else { unreachable!() };
-        // The widest circle in the range; `v` runs from -π. Past the axis of a
-        // torus that crosses itself the circles grow again.
-        let near = (c.y.abs() - h.y).clamp(0.0, PI);
-        let far = (c.y.abs() + h.y).min(PI);
+        // The widest circle in the range. Past the axis of a torus that crosses
+        // itself the circles grow again.
+        let v = wrap_angle(c.y, -PI).abs();
+        let (near, far) = ((v - h.y).max(0.0), (v + h.y).min(PI));
         let rho = |v: f64| (major + minor * sin_cos(v).1).abs();
         (rho(near).max(rho(far)), *minor)
     }
@@ -880,18 +1066,17 @@ fn torus_general(t: &Surface, b: &Surface, out: &mut Out) {
     }
     let shape = OnTorus::new(t, b, out);
     for turn in [0.1371, 0.4219, 0.6173] {
-        let axis = |lo: f64| Axis { lo, step: TAU / 4.0, count: 4, angle: true, periodic: true };
-        let axes = [axis(turn), axis(turn * 0.83 - PI)];
+        let axes = shape.axes(turn);
         let nets = trig_nets(&axes, |uv| b.implicit(t.eval(uv)));
-        let Some(got) = Tracer::<_, 5, 5>::new(&shape, axes, nets, out.tol).run() else { continue };
+        let Some(got) = shape.trace(axes, nets, None) else { continue };
         let mut curves = Vec::new();
         for l in got.lines {
             let points = l.points.iter().map(|&p| land(t, b, p)).collect();
-            curves.push(Traced { points, closed: l.closed });
+            curves.push(Traced::new(points, l.closed));
         }
         let mut crossings = got.crossings;
         crossings.retain(|p| shape.real(*p));
-        return out.traced(t, b, Branches { curves, crossings });
+        return out.traced(t, b, Branches { curves, crossings, lost: false });
     }
     out.lost = true;
 }
@@ -937,16 +1122,25 @@ fn touching_circle(t: &Surface, b: &Surface, out: &Out) -> Option<f64> {
 fn beside_circle(t: &Surface, b: &Surface, u: f64, out: &mut Out) {
     let shape = OnTorus::new(t, b, out);
     for turn in [0.1371, 0.4219, 0.6173] {
-        let axis = |lo: f64| Axis { lo, step: TAU / 4.0, count: 4, angle: true, periodic: true };
-        let axes = [axis(u), axis(turn * 0.83 - PI)];
+        let mut axes = shape.axes(turn);
+        // The circle has to be on a line of the grid, if it is in there.
+        let a = &mut axes[0];
+        let mut pinned = None;
+        if a.periodic {
+            (a.lo, pinned) = (u, Some(0));
+        } else {
+            let before = wrap_angle(u, a.lo) - a.lo;
+            if before < a.step {
+                a.step = before.max(a.step - before);
+                (a.lo, a.count, pinned) = (u - a.step, 2, Some(1));
+            }
+        }
         let nets = trig_nets(&axes, |uv| b.implicit(t.eval(uv)));
         let nets = nets.iter().enumerate().map(|(k, n)| {
-            let from = 0.5 * axes[0].step * (k as u32 / axes[1].count) as f64;
+            let from = 0.5 * (axes[0].lo - u + axes[0].step * (k as u32 / axes[1].count) as f64);
             without_square(n, sin_cos(from).0, sin_cos(from + 0.5 * axes[0].step).0)
         });
-        let mut tracer = Tracer::<_, 3, 5>::new(&shape, axes, nets.collect(), out.tol);
-        tracer.pinned = true;
-        let Some(got) = tracer.run() else { continue };
+        let Some(got) = shape.trace(axes, nets.collect(), pinned) else { continue };
         let mut curves = Vec::new();
         for l in got.lines {
             // Cut the curve where it crosses the circle.
@@ -964,14 +1158,14 @@ fn beside_circle(t: &Surface, b: &Surface, u: f64, out: &mut Out) {
                 if pin || i + 1 == pts.len() {
                     let part = pts[from..=i].iter();
                     let place = |p: &Point| if got.pins.contains(p) { *p } else { land(t, b, *p) };
-                    curves.push(Traced { points: part.map(place).collect(), closed });
+                    curves.push(Traced::new(part.map(place).collect(), closed));
                     from = i;
                 }
             }
         }
         let mut crossings = got.crossings;
         crossings.extend(got.pins);
-        return out.traced(t, b, Branches { curves, crossings });
+        return out.traced(t, b, Branches { curves, crossings, lost: false });
     }
     out.lost = true;
 }
@@ -1072,19 +1266,18 @@ pub fn line_quadric(o: Point, d: Vec3, s: &Surface) -> SmallVec<[f64; 2]> {
             if k == 0.0 { smallvec![] } else { smallvec![(f.o - o).dot(f.z) / k] }
         }
         _ => {
-            let Some(q) = quadric(s) else { return smallvec![] };
-            // Start from the point nearest the centre, for accuracy.
-            let t0 = (q.o - o).dot(d) / d.norm2();
-            let p = o + d * t0 - q.o;
-            let (pz, dz) = (p.dot(q.z), d.dot(q.z));
-            let a = q.m * d.norm2() - q.k * dz * dz;
-            let b = 2.0 * (q.m * p.dot(d) - q.k * pz * dz);
-            let c = q.m * p.norm2() - q.k * pz * pz - q.c;
-            quadratic(a, b, c)
+            // Start from the point nearest the axis, for accuracy.
+            let f = s.frame();
+            let (x, w) = (d.reject(f.z), f.o - o);
+            let t0 = if x.norm2() > 1e-12 * d.norm2() { w.dot(x) / x.norm2() } else { w.dot(d) / d.norm2() };
+            let p = o + d * t0;
+            let Some(q) = Quadric::new(s, p, 0.0) else { return smallvec![] };
+            let (a, b, c) = q.along(p, d);
+            quadratic(a, 2.0 * b, c)
                 .into_iter()
                 .map(|t| t + t0)
                 .filter(|&t| match s {
-                    Surface::Cone { f, .. } => (o + d * t - q.o).dot(f.z) >= 0.0,
+                    Surface::Cone { f, .. } => (o + d * t - s.apex().unwrap()).dot(f.z) >= 0.0,
                     _ => true,
                 })
                 .collect()
