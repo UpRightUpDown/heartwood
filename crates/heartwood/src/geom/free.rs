@@ -16,7 +16,7 @@
 
 use super::Surface;
 use super::nurbs::{BezierPatch, Hom, NurbsSurface, SurfaceD2};
-use crate::math::{Aabb, Frame, Point, Transform, Vec2, Vec3, vec::vec2};
+use crate::math::{Aabb, Frame, Point, Transform, Vec2, Vec3, sin_cos, vec::vec2};
 use smallvec::{SmallVec, smallvec};
 use std::f64::consts::TAU;
 use std::fmt;
@@ -86,14 +86,16 @@ pub(crate) struct Cell {
     halves: OnceLock<Option<Box<[Cell; 2]>>>,
 }
 
-/// How a surface lies to another one around some point of it.
-enum Beside {
-    /// They coincide, with the same or with opposite normals.
+/// How a part of a surface lies to another surface.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum Beside {
+    /// They coincide. The flag tells whether the normals agree.
     Runs(bool),
-    /// They meet there, but do not coincide.
+    /// They do not coincide.
     Crosses,
+    /// No more than a point or a line of the part is on the other surface.
     Away,
-    /// The other surface ends before it gets there.
+    /// The part is not in the region, or the other surface ends before it.
     Beyond,
 }
 
@@ -422,28 +424,20 @@ impl Free {
         true
     }
 
-    /// Whether the part of the surface in `region` lies on another surface, and
-    /// if so whether the normals agree. What either of them does beyond its
-    /// border does not count, so pieces of one surface that overlap lie on each
-    /// other.
+    /// How the part of the surface in `region` lies to another surface. What
+    /// either of them does beyond its border does not count, so pieces of one
+    /// surface that overlap lie on each other.
     ///
     /// Most surfaces that come here do not, and the first point shows it. When
     /// the two are known to coincide around the point `seen`, the parts of this
     /// surface that are away from the other one do not count either.
-    pub fn lies_on(
-        &self,
-        o: &Surface,
-        region: &Aabb,
-        tol: f64,
-        seen: Option<Point>,
-    ) -> Option<bool> {
+    pub(crate) fn lies_on(&self, o: &Surface, region: &Aabb, tol: f64, seen: Option<Point>) -> Beside {
         let region = region.grow(tol);
-        let size = region.diagonal();
-        let part_of = |c: &Cell| {
-            let clip = |r: (f64, f64), b: (f64, f64)| (r.0.max(b.0), r.1.min(b.1));
-            (clip(c.u, self.border.0), clip(c.v, self.border.1))
-        };
+        let clip = |r: (f64, f64), b: (f64, f64)| (r.0.max(b.0), r.1.min(b.1));
         let mut same = None;
+        // They may share so little that no point of a grid falls on it. So look
+        // closer and closer around the point that is known, until the grid stays
+        // within the borders of both.
         if let Some(p) = seen {
             let uv = self.foot(p, None);
             let mut c = self.cells();
@@ -451,108 +445,156 @@ impl Free {
                 let holds = uv.x >= a.u.0 && uv.x <= a.u.1 && uv.y >= a.v.0 && uv.y <= a.v.1;
                 c = if holds { a } else { b };
             }
-            let Beside::Runs(agrees) = self.agrees_at(part_of(c), uv, o, size, tol) else {
-                return None;
-            };
-            same = Some(agrees);
+            let (u, v) = (clip(c.u, self.border.0), clip(c.v, self.border.1));
+            let mut k = 1.0;
+            while same.is_none() && k > 1e-9 {
+                let around = |x: f64, r: (f64, f64)| (x - k * (r.1 - r.0), x + k * (r.1 - r.0));
+                let part = (clip(around(uv.x, u), u), clip(around(uv.y, v), v));
+                match self.part_beside(part, o, &region, tol, false) {
+                    Beside::Runs(agrees) => same = Some(agrees),
+                    // They part here, so they only touch.
+                    Beside::Away | Beside::Crosses => return Beside::Crosses,
+                    Beside::Beyond => {}
+                }
+                k *= 0.25;
+            }
+            if same.is_none() {
+                return Beside::Beyond;
+            }
         }
         let mut todo: SmallVec<[&Cell; 32]> = smallvec![self.cells()];
         while let Some(c) = todo.pop() {
             if !c.bbox.overlaps(&region) {
                 continue;
             }
-            let part = part_of(c);
-            if !(part.0.0 < part.0.1 && part.1.0 < part.1.1) {
-                continue;
-            }
             if let Some(two) = self.halves(c) {
                 todo.extend(two);
                 continue;
             }
-            let at = |x: f64, y: f64| {
-                let (u, v) = part;
-                vec2(u.0 + (u.1 - u.0) * x, v.0 + (v.1 - v.0) * y)
-            };
-            // Few points at first, and many where the region or the other
-            // surface may take up only a small part of the piece.
-            let few = (0..9).map(|i| (0.07 + 0.43 * (i % 3) as f64, 0.05 + 0.45 * (i / 3) as f64));
-            let more = if o.free().is_some() { 81 } else { 0 };
-            let more = (0..more).map(|i| (0.02 + 0.12 * (i % 9) as f64, 0.02 + 0.12 * (i / 9) as f64));
-            for uv in few.chain(more).map(|(x, y)| at(x, y)) {
-                let p = self.eval(uv);
-                if !region.contains(p) {
-                    continue;
-                }
-                match self.agrees_at(part, uv, o, size, tol) {
-                    Beside::Runs(agrees) => {
-                        same = same.or(Some(agrees));
-                        // One smooth piece lies on the other surface as a whole.
-                        break;
-                    }
-                    Beside::Away if seen.is_some() => {}
-                    Beside::Away | Beside::Crosses => return None,
-                    Beside::Beyond => {}
-                }
+            let part = (clip(c.u, self.border.0), clip(c.v, self.border.1));
+            if !(part.0.0 < part.0.1 && part.1.0 < part.1.1) {
+                continue;
+            }
+            match self.part_beside(part, o, &region, tol, seen.is_none()) {
+                Beside::Runs(agrees) => same = same.or(Some(agrees)),
+                Beside::Away if seen.is_some() => {}
+                Beside::Away | Beside::Crosses => return Beside::Crosses,
+                Beside::Beyond => {}
             }
         }
-        same
+        same.map_or(Beside::Beyond, Beside::Runs)
     }
 
-    /// How the surface lies to another one around `uv`, a place in the given
-    /// `part` of one smooth piece. The box of a flat face holds only points of
-    /// its plane, so this has to look past the points in the box.
-    fn agrees_at(
+    /// How a part of one smooth piece lies to another surface in a region. With
+    /// `hasty` the first point that is off settles it.
+    ///
+    /// The part is cut down to about the region, and looked at in a grid of
+    /// Chebyshev points. The distance times the weights is a polynomial, or
+    /// close to one, and there are enough points for its degree. It can then be
+    /// a few times the tolerance between them at most.
+    fn part_beside(
         &self,
         part: ((f64, f64), (f64, f64)),
-        uv: Vec2,
         o: &Surface,
-        size: f64,
+        region: &Aabb,
         tol: f64,
+        hasty: bool,
     ) -> Beside {
-        // Distance and normal of the other surface, if it goes that far.
-        let near = |p: Point| match o.free() {
-            Some(f) => {
-                let at = f.foot(p, None);
-                f.within(at).then(|| f.near_at(p, at))
-            }
-            None => Some(o.near(p)),
+        // How far a point is from the other surface, and the normal there. None
+        // when the point below it is not in the region, or beyond the border.
+        // Whether the point itself is in the region does not matter: the box of
+        // a flat face holds only points of its plane.
+        let mut hint: Option<Vec2> = None;
+        let mut near = |p: Point| {
+            let (d, n, q) = match o.free() {
+                Some(f) => {
+                    // Most points lie on the other surface, next to the foot of
+                    // the last one. A foot that close needs no search.
+                    let beside = hint.map(|h| f.foot(p, Some(h)));
+                    let beside = beside.filter(|&at| f.within(at) && f.eval(at).dist(p) <= tol);
+                    let at = beside.unwrap_or_else(|| f.foot(p, None));
+                    if !f.within(at) {
+                        return None;
+                    }
+                    hint = Some(at);
+                    let (d, n) = f.near_at(p, at);
+                    (d, n, f.eval(at))
+                }
+                None => {
+                    let (d, n) = o.near(p);
+                    (d, n, p - n * d)
+                }
+            };
+            region.contains(q).then_some((d, n))
         };
-        let (p, du, dv) = self.s.d1(uv.x, uv.y);
-        let Some((d, n)) = near(p) else { return Beside::Beyond };
-        if !(d.abs() <= tol) {
-            return Beside::Away;
-        }
-        let step = |d: Vec3, (a, b): (f64, f64)| (0.3 * size / d.norm().max(1e-300)).min(0.5 * (b - a));
-        let (hu, hv) = (step(du, part.0), step(dv, part.1));
-        let mut seen = false;
-        for (x, y) in [(-1.0, -0.9), (0.9, 1.0), (-0.9, 1.0), (1.0, -0.9), (0.45, 0.1)] {
-            // Steps in `u` and then in `v`, as far as the other surface goes.
-            let mut at = uv;
-            let mut moved = true;
-            for axis in 0..2 {
-                let far = (0..14).find_map(|i| {
-                    let k = 0.5f64.powi(i);
-                    let q = if axis == 0 {
-                        vec2((uv.x + k * x * hu).clamp(part.0.0, part.0.1), at.y)
-                    } else {
-                        vec2(at.x, (uv.y + k * y * hv).clamp(part.1.0, part.1.1))
-                    };
-                    near(self.eval(q)).map(|(d, _)| (q, d))
-                });
-                let Some((q, d)) = far else {
-                    moved = false;
-                    continue;
-                };
-                if !(d.abs() <= tol) {
+        let times = match o {
+            Surface::Plane(_) | Surface::Nurbs(_) => 1,
+            _ => 2,
+        };
+        let count = |degree: usize| (degree * times + 1).clamp(4, 13);
+        let (nu, nv) = (count(self.s.degrees().0), count(self.s.degrees().1));
+        let (mut off, mut same) = (false, None);
+        let mut todo: SmallVec<[_; 16]> = smallvec![(part, 0)];
+        while let Some(((u, v), depth)) = todo.pop() {
+            let bbox = self.s.bbox(u, v);
+            if !bbox.overlaps(region) {
+                continue;
+            }
+            let (mu, mv) = (0.5 * (u.0 + u.1), 0.5 * (v.0 + v.1));
+            let (p, du, dv) = self.s.d1(mu, mv);
+            if near(p).is_some_and(|(d, _)| !(d.abs() <= tol)) {
+                off = true;
+                if hasty || same.is_some() {
                     return Beside::Crosses;
                 }
-                moved &= self.eval(q).dist(self.eval(at)) > 10.0 * tol;
-                at = q;
             }
-            seen |= moved;
+            // Halve it across the direction in which it is too long.
+            let (size, all) = (bbox.size(), region.size());
+            let ratio = |k: usize| size[k] / all[k];
+            let k = (0..3).max_by(|&a, &b| ratio(a).total_cmp(&ratio(b))).unwrap();
+            if ratio(k) > 1.5 && depth < 40 {
+                if (du[k] * (u.1 - u.0)).abs() >= (dv[k] * (v.1 - v.0)).abs() {
+                    todo.extend([(((u.0, mu), v), depth + 1), (((mu, u.1), v), depth + 1)]);
+                } else {
+                    todo.extend([((u, (v.0, mv)), depth + 1), ((u, (mv, v.1)), depth + 1)]);
+                }
+                continue;
+            }
+            let at = |r: (f64, f64), i: usize, n: usize| {
+                let k = 0.5 - 0.5 * sin_cos(std::f64::consts::PI * i as f64 / (n - 1) as f64).1;
+                r.0 + (r.1 - r.0) * k
+            };
+            // The points of the row before that lie on the other surface.
+            let mut before: SmallVec<[Option<Point>; 13]> = smallvec![None; nu];
+            for j in 0..nv {
+                let mut last: Option<Point> = None;
+                for i in 0..nu {
+                    let (p, du, dv) = self.s.d1(at(u, i, nu), at(v, j, nv));
+                    let on = near(p).filter(|(d, _)| {
+                        let on = d.abs() <= tol;
+                        off |= !on;
+                        on
+                    });
+                    if off && (hasty || same.is_some()) {
+                        return Beside::Crosses;
+                    }
+                    // Surfaces that share no more than an edge do not coincide.
+                    if let (Some((_, n)), Some(x), Some(y)) = (on, last, before[i])
+                        && (x - p).cross(y - p).norm() > 100.0 * tol * tol
+                    {
+                        same = same.or(Some(n.dot(du.cross(dv)) > 0.0));
+                    }
+                    last = on.map(|_| p);
+                    before[i] = last;
+                }
+            }
         }
-        // Surfaces that share no more than an edge do not coincide.
-        if seen { Beside::Runs(n.dot(du.cross(dv)) > 0.0) } else { Beside::Beyond }
+        match same {
+            Some(_) if off => Beside::Crosses,
+            Some(agrees) => Beside::Runs(agrees),
+            None if off => Beside::Away,
+            None => Beside::Beyond,
+        }
     }
 
     /// Whether parameters are within the border.

@@ -154,10 +154,10 @@ fn free_form(s: &Free, a: &Surface, b: &Surface, swapped: bool, out: &mut Out) {
     let beside = match &got {
         Ok(t) => t.beside,
         Err(FreeError::Overlap(p)) => Some(*p),
-        Err(FreeError::Unresolved) => None,
+        Err(_) => None,
     };
-    if let Some(p) = beside {
-        out.same = s.lies_on(b, &out.region, out.tol, Some(p));
+    if beside.is_some() {
+        out.same = a.runs_along(b, &out.region, out.tol, beside);
         if out.same.is_some() {
             return;
         }

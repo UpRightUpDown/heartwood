@@ -1,9 +1,15 @@
 //! Free-form surfaces that touch others, or nearly do.
 
+use heartwood::audit::{audit_body, audit_boolean};
+use heartwood::boolean::{Op, boolean};
+use heartwood::convert::to_nurbs;
 use heartwood::geom::Surface;
 use heartwood::geom::nurbs::NurbsSurface;
 use heartwood::intersect::{SurfacePair, intersect_surfaces};
+use heartwood::mass::volume;
 use heartwood::math::{Aabb, Frame, Point, Transform, Vec3, vec::vec3};
+use heartwood::primitives::block_between;
+use heartwood::topo::check::check;
 
 const TOL: f64 = 1e-7;
 
@@ -85,6 +91,48 @@ fn curves_are_exact_next_to_the_place_where_the_surfaces_touch() {
                         }
                     }
                 }
+            }
+        }
+    }
+}
+
+/// `z = c x^9` keeps close to the plane over most of its length. Where the
+/// other end is farther off than the tolerance, the two are not the same.
+#[test]
+fn a_sheet_that_leaves_a_plane_slowly_is_not_the_plane() {
+    let knots = [[0.0; 10], [1.0; 10]].concat();
+    let region = Aabb { min: vec3(0.0, 0.0, -1e-3), max: vec3(1.0, 1.0, 1e-3) };
+    for (c, same) in [(5e-8, true), (2e-7, false), (1e-6, false), (1e-5, false), (1e-4, false)] {
+        let z = |i: usize| if i == 9 { c } else { 0.0 };
+        let net =
+            (0..20).map(|k| vec3((k % 10) as f64 / 9.0, (k / 10) as f64, z(k % 10))).collect();
+        let s =
+            NurbsSurface::new(9, 1, knots.clone(), vec![0.0, 0.0, 1.0, 1.0], net, None).unwrap();
+        for b in planes(4.0) {
+            let found = sheet(&s).coincides(&b, &region, TOL);
+            assert_eq!(found, same.then_some(true), "{c:e} off at the far end");
+        }
+    }
+}
+
+/// The large face is one smooth piece, and the small one takes up only a tiny
+/// part of it.
+#[test]
+fn a_tiny_box_joins_a_large_free_form_face() {
+    let turn = Transform::rotate(vec3(1.0, 2.0, 3.0), vec3(1.0, 2.0, 0.5), 0.7);
+    let big =
+        to_nurbs(&block_between(vec3(0.0, 0.0, 0.0), vec3(100.0, 100.0, 20.0)).transformed(&turn))
+            .unwrap();
+    for size in [1.0, 0.1] {
+        let (o, d) = (vec3(37.3, 37.3, 20.0), Vec3::splat(size));
+        let small = block_between(o, o + d).transformed(&turn);
+        for small in [to_nurbs(&small).unwrap(), small] {
+            for (a, b) in [(&big, &small), (&small, &big)] {
+                let r = boolean(a, b, Op::Union).unwrap();
+                check(&r, 1e-6).unwrap();
+                audit_body(&r).unwrap();
+                audit_boolean(a, b, &r, |x, y| x || y, 100, 3).unwrap();
+                assert!((volume(&r) - 2e5 - size.powi(3)).abs() < 1e-6);
             }
         }
     }
