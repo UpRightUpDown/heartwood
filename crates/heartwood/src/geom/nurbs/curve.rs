@@ -101,10 +101,11 @@ impl NurbsCurve {
     pub(crate) fn beziers(&self) -> &[Hom] {
         &self.beziers
     }
-    /// The same curve with other control points for its Bezier pieces, as many
-    /// as before.
-    pub(crate) fn with_beziers(self, beziers: Vec<Hom>) -> Self {
-        Self::assemble(self.axis, self.points, beziers, self.rational)
+    /// The same curve with control points for its Bezier pieces that were rounded in
+    /// another way. `None` when they stand for another curve.
+    pub(crate) fn with_beziers(self, beziers: Vec<Hom>) -> Option<Self> {
+        super::alike(&beziers, &self.beziers, self.bounds.diagonal())
+            .then(|| Self::assemble(self.axis, self.points, beziers, self.rational))
     }
 
     fn ends_meet(&self) -> bool {

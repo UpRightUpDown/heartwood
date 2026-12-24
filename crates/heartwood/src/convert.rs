@@ -20,7 +20,9 @@ pub enum ConvertError {
 impl fmt::Display for ConvertError {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
         match self {
-            ConvertError::Torus(id) => write!(f, "face {} is on a torus that crosses its axis", id.0),
+            ConvertError::Torus(id) => {
+                write!(f, "face {} is on a torus that crosses its axis", id.0)
+            }
             ConvertError::Nurbs(id, e) => write!(f, "face {}: {e}", id.0),
             ConvertError::Free(id, e) => write!(f, "face {}: {e}", id.0),
         }
@@ -38,13 +40,13 @@ pub fn to_nurbs(b: &Body) -> Result<Body, ConvertError> {
 /// The same for the faces that `pick` chooses, and their edges.
 pub fn to_nurbs_where(b: &Body, pick: impl Fn(FaceId) -> bool) -> Result<Body, ConvertError> {
     let mut out = Body::new();
-    let mut vmap = vec![VertId::NONE; b.verts.capacity()];
+    let mut vmap = b.verts.beside(VertId::NONE);
     for (id, v) in b.vertices() {
-        vmap[id.0 as usize] = out.add_vertex_tol(v.p, v.tol);
+        vmap[id.0] = out.add_vertex_tol(v.p, v.tol);
     }
-    let mut emap = vec![EdgeId::NONE; b.edges.capacity()];
+    let mut emap = b.edges.beside(EdgeId::NONE);
     for (id, e) in b.edges() {
-        let v = e.v.map(|v| if v.is_none() { v } else { vmap[v.0 as usize] });
+        let v = e.v.map(|v| if v.is_none() { v } else { vmap[v.0] });
         let geom = match curve(&e.geom) {
             Some(c) if e.uses.iter().any(|u| pick(u.face)) => {
                 let (t0, t1) = c.domain();
@@ -52,11 +54,11 @@ pub fn to_nurbs_where(b: &Body, pick: impl Fn(FaceId) -> bool) -> Result<Body, C
             }
             _ => e.geom.clone(),
         };
-        emap[id.0 as usize] = out.add_edge(geom, v);
+        emap[id.0] = out.add_edge(geom, v);
     }
     for (id, f) in b.faces() {
         let loops = f.loops.iter().map(|l| {
-            l.iter().map(|x| Fin { edge: emap[x.edge.0 as usize], fwd: x.fwd }).collect::<Vec<_>>()
+            l.iter().map(|x| Fin { edge: emap[x.edge.0], fwd: x.fwd }).collect::<Vec<_>>()
         });
         let (s, same) = if pick(id) {
             surface(&f.surface, &b.face_bbox(id), id)?
@@ -87,10 +89,11 @@ fn curve(g: &EdgeGeom) -> Option<NurbsCurve> {
 fn surface(s: &Surface, near: &Aabb, id: FaceId) -> Result<(Surface, bool), ConvertError> {
     let f = s.frame();
     let range = |d: Vec3| {
-        let (lo, hi) = near.corners().iter().map(|&p| (p - f.o).dot(d)).fold(
-            (f64::INFINITY, f64::NEG_INFINITY),
-            |r, x| (r.0.min(x), r.1.max(x)),
-        );
+        let (lo, hi) = near
+            .corners()
+            .iter()
+            .map(|&p| (p - f.o).dot(d))
+            .fold((f64::INFINITY, f64::NEG_INFINITY), |r, x| (r.0.min(x), r.1.max(x)));
         let pad = 0.05 * near.diagonal();
         (lo - pad, hi + pad)
     };

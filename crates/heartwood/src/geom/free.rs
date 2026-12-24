@@ -110,11 +110,8 @@ impl PartialEq for Free {
 impl Free {
     pub fn new(s: &NurbsSurface) -> Result<Free, FreeError> {
         check_smooth(s)?;
-        let mut s = if s.closed_v() && !s.closed_u() {
-            s.swapped().reversed_v()
-        } else {
-            s.clone()
-        };
+        let mut s =
+            if s.closed_v() && !s.closed_u() { s.swapped().reversed_v() } else { s.clone() };
         let size = s.bbox(s.domain().0, s.domain().1).diagonal();
         let ends = poles(&s, size);
         let at_ends = |v: &[Pole], low: bool| {
@@ -150,14 +147,54 @@ impl Free {
         Ok(Free { s, frame, poles: ends, border, tree: OnceLock::new() })
     }
 
-    /// A surface that is in standard form already.
+    /// A surface that is in standard form already. `None` when it is not, or when the
+    /// other parts are not those of this surface.
     pub(crate) fn from_parts(
         s: NurbsSurface,
         frame: Frame,
         poles: Vec<Pole>,
         border: ((f64, f64), (f64, f64)),
-    ) -> Free {
-        Free { s, frame, poles: poles.into(), border, tree: OnceLock::new() }
+    ) -> Option<Free> {
+        let (u, v) = s.domain();
+        // What closes has the period 2π, and does so in `u` if not in both.
+        let turn = |r: (f64, f64)| r.0.abs() < 1e-9 && (r.1 - TAU).abs() < 1e-9;
+        let form = match (s.closed_u(), s.closed_v()) {
+            (true, true) => turn(u) && turn(v),
+            (true, false) => turn(u),
+            (false, closed) => !closed,
+        };
+        let within = |r: (f64, f64), all: (f64, f64)| all.0 <= r.0 && r.0 < r.1 && r.1 <= all.1;
+        let low = |p: &Pole| {
+            p.sideways || p.at == v.0 || poles.iter().any(|q| !q.sideways && q.at == v.0)
+        };
+        if !(form && within(border.0, u) && within(border.1, v) && poles.iter().all(low)) {
+            return None;
+        }
+        // Every side that is drawn together is a pole, and no other. Rounding may have
+        // moved its points a little since that was decided.
+        let size = s.bounds().diagonal();
+        let slack = 1e-10 * size + 1e-14 * s.bounds().max_abs();
+        let mut known = 0;
+        for (sideways, place, points) in sides(&s) {
+            let pole = poles.iter().find(|p| p.sideways == sideways && p.at == place);
+            let wide = |p: Point| points.clone().map(|h| at(h).dist(p)).fold(0.0, f64::max);
+            match pole {
+                Some(p) if wide(p.p) <= 4.0 * slack => known += 1,
+                None if points.clone().next().is_some_and(|h| wide(at(h)) > 0.0) => {}
+                _ => return None,
+            }
+        }
+        // The frame stands on the middle.
+        let m = vec2(0.5 * (u.0 + u.1), 0.5 * (v.0 + v.1));
+        let stands = s.eval(m.x, m.y).dist(frame.o) <= 1e-6 * size + slack
+            && s.normal(m.x, m.y).dot(frame.z) > 1.0 - 1e-6;
+        (stands && known == poles.len()).then(|| Free {
+            s,
+            frame,
+            poles: poles.into(),
+            border,
+            tree: OnceLock::new(),
+        })
     }
 
     pub fn surface(&self) -> &NurbsSurface {
@@ -208,7 +245,9 @@ impl Free {
             }
         }
         let uv = self.s.project(p, None);
-        self.settle(p, uv).or_else(|| self.beside_pole(p)).unwrap_or_else(|| self.in_pole(p, uv, uv))
+        self.settle(p, uv)
+            .or_else(|| self.beside_pole(p))
+            .unwrap_or_else(|| self.in_pole(p, uv, uv))
     }
     /// A point in a pole gets the very height of the pole, and the column of
     /// `hint`, since all columns meet there.
@@ -221,7 +260,8 @@ impl Free {
     /// about as close as the right place, and there `u` can be anything.
     fn beside_pole(&self, p: Point) -> Option<Vec2> {
         let far = |x: &&Pole| x.p.dist2(p);
-        let pole = self.poles.iter().filter(|x| !x.sideways).min_by(|a, b| far(a).total_cmp(&far(b)))?;
+        let pole =
+            self.poles.iter().filter(|x| !x.sideways).min_by(|a, b| far(a).total_cmp(&far(b)))?;
         let ((u0, u1), (v0, v1)) = self.s.domain();
         let r = pole.p.dist(p);
         let at = |k: i32| {
@@ -356,7 +396,8 @@ impl Free {
             [0, nu - 1, nu * (nv - 1), nu * nv - 1].iter().for_each(|&k| b.add(net[k]));
             known.set(b);
             // How far the rows and the columns are from straight.
-            let bent = |step: usize, k: usize| (net[k] + net[k + 2 * step] - net[k + step] * 2.0).norm2();
+            let bent =
+                |step: usize, k: usize| (net[k] + net[k + 2 * step] - net[k + step] * 2.0).norm2();
             let (mut rows, mut columns) = (0.0f64, 0.0f64);
             for k in 0..nu * nv {
                 if k % nu + 2 < nu {
@@ -487,7 +528,8 @@ impl Free {
             // surface may take up only a small part of the piece.
             let few = (0..9).map(|i| (0.07 + 0.43 * (i % 3) as f64, 0.05 + 0.45 * (i / 3) as f64));
             let more = if o.free().is_some() { 81 } else { 0 };
-            let more = (0..more).map(|i| (0.02 + 0.12 * (i % 9) as f64, 0.02 + 0.12 * (i / 9) as f64));
+            let more =
+                (0..more).map(|i| (0.02 + 0.12 * (i % 9) as f64, 0.02 + 0.12 * (i / 9) as f64));
             for uv in few.chain(more).map(|(x, y)| at(x, y)) {
                 let p = self.eval(uv);
                 if !region.contains(p) {
@@ -532,7 +574,8 @@ impl Free {
         if !(d.abs() <= tol) {
             return Beside::Away;
         }
-        let step = |d: Vec3, (a, b): (f64, f64)| (0.3 * size / d.norm().max(1e-300)).min(0.5 * (b - a));
+        let step =
+            |d: Vec3, (a, b): (f64, f64)| (0.3 * size / d.norm().max(1e-300)).min(0.5 * (b - a));
         let (hu, hv) = (step(du, part.0), step(dv, part.1));
         let mut seen = false;
         for (x, y) in [(-1.0, -0.9), (0.9, 1.0), (-0.9, 1.0), (1.0, -0.9), (0.45, 0.1)] {
@@ -634,7 +677,16 @@ impl Free {
         let (axis, spread) = join((a.axis, a.spread), (b.axis, b.spread));
         let slab = [a, b].map(|c| c.slab_along(axis));
         let slab = (slab[0].0.min(slab[1].0), slab[0].1.max(slab[1].1));
-        Cell { bbox, axis, spread, u, v, slab, part: Part::Block, halves: Some(Box::new(two)).into() }
+        Cell {
+            bbox,
+            axis,
+            spread,
+            u,
+            v,
+            slab,
+            part: Part::Block,
+            halves: Some(Box::new(two)).into(),
+        }
     }
 
     fn split(&self, c: &Cell) -> Option<[Cell; 2]> {
@@ -683,7 +735,16 @@ impl Free {
         let high = net.iter().map(|h| self::at(h).dot(cone.axis));
         let slab = high.fold((f64::INFINITY, f64::NEG_INFINITY), |s, h| (s.0.min(h), s.1.max(h)));
         let part = Part::Patch(i, j, x, y, depth);
-        Cell { bbox, axis: cone.axis, spread: cone.half_angle, u, v, slab, part, halves: OnceLock::new() }
+        Cell {
+            bbox,
+            axis: cone.axis,
+            spread: cone.half_angle,
+            u,
+            v,
+            slab,
+            part,
+            halves: OnceLock::new(),
+        }
     }
 }
 
@@ -739,21 +800,29 @@ fn check_smooth(s: &NurbsSurface) -> Result<(), FreeError> {
     Ok(())
 }
 
-fn poles(s: &NurbsSurface, size: f64) -> SmallVec<[Pole; 2]> {
+/// The sides of the domain: whether `u` is the same along one, where it is, and its
+/// control points.
+fn sides(s: &NurbsSurface) -> [(bool, f64, impl Iterator<Item = &Hom> + Clone); 4] {
     let (nu, nv) = s.counts();
     let pts = s.control_points();
     let ((u0, u1), (v0, v1)) = s.domain();
-    let mut out = SmallVec::new();
     // Each side as its first control point, the step to the next, and how many.
-    let sides = [
+    [
         (false, v0, 0, 1, nu),
         (false, v1, (nv - 1) * nu, 1, nu),
         (true, u0, 0, nu, nv),
         (true, u1, nu - 1, nu, nv),
-    ];
-    for (sideways, place, from, step, n) in sides {
-        let first = at(&pts[from]);
-        if (1..n).all(|k| at(&pts[from + k * step]).dist(first) <= 1e-10 * size) {
+    ]
+    .map(|(sideways, place, from, step, n)| {
+        (sideways, place, pts[from..].iter().step_by(step).take(n))
+    })
+}
+
+fn poles(s: &NurbsSurface, size: f64) -> SmallVec<[Pole; 2]> {
+    let mut out = SmallVec::new();
+    for (sideways, place, mut points) in sides(s) {
+        let first = points.next().map_or(Vec3::ZERO, at);
+        if points.all(|h| at(h).dist(first) <= 1e-10 * size) {
             out.push(Pole { p: first, at: place, sideways });
         }
     }
@@ -826,11 +895,8 @@ fn goes_on(t: &NurbsSurface, side: usize, by: f64) -> bool {
         // the plane across its axis.
         let mut todo: SmallVec<[(f64, f64, u32); 8]> = smallvec![(0.0, 1.0, 0)];
         while let Some((a, b, depth)) = todo.pop() {
-            let cone = if along_v {
-                t.cone_of(l, k, (a, b), part)
-            } else {
-                t.cone_of(k, l, part, (a, b))
-            };
+            let cone =
+                if along_v { t.cone_of(l, k, (a, b), part) } else { t.cone_of(k, l, part, (a, b)) };
             if cone.half_angle < 0.5 * std::f64::consts::PI {
                 continue;
             }

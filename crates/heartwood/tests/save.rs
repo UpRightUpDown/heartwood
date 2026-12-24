@@ -6,11 +6,12 @@ use common::{any_move, parts};
 use heartwood::audit::Rng;
 use heartwood::boolean::{subtract, union};
 use heartwood::convert::to_nurbs;
+use heartwood::geom::{Curve, Surface};
 use heartwood::mass::mass;
-use heartwood::math::{Frame, vec::vec3};
+use heartwood::math::{Frame, Vec3, vec::vec3};
 use heartwood::primitives::*;
 use heartwood::save::{SaveError, Writer, read};
-use heartwood::topo::{Body, EdgeGeom, check::check};
+use heartwood::topo::{Body, EdgeGeom, Face, Fin, check::check};
 use std::sync::Arc;
 
 fn file(b: &Body) -> Vec<u8> {
@@ -215,7 +216,9 @@ fn a_file_made_to_do_harm_gives_an_error() {
         let len = (bytes.len() - 26) as u64;
         bytes[10..18].copy_from_slice(&len.to_le_bytes());
         seal(&mut bytes);
-        let Ok(b) = read(&bytes).and_then(|s| if s.is_empty() { Ok(Body::new()) } else { s.body(0) }) else {
+        let Ok(b) =
+            read(&bytes).and_then(|s| if s.is_empty() { Ok(Body::new()) } else { s.body(0) })
+        else {
             refused += 1;
             continue;
         };
@@ -262,4 +265,33 @@ fn an_arc_of_many_turns_is_refused() {
     }
     let first = 10;
     assert_eq!(read(&file(&b)).err(), Some(SaveError::Part(first)));
+}
+
+/// What the reader refuses by itself, and what it leaves to `check`.
+#[test]
+fn the_reader_refuses_numbers_that_make_no_sense() {
+    let refused = |b: &Body| read(&file(b)).and_then(|s| s.body(0)).is_err();
+    let cube = block(&Frame::WORLD, vec3(1.0, 1.0, 1.0));
+    assert!(!refused(&cube));
+    let mut b = cube.clone();
+    b.add_vertex_tol(Vec3::ZERO, -5.0);
+    assert!(refused(&b), "a tolerance below nought");
+    let mut b = Body::new();
+    let v = [Vec3::ZERO, Vec3::X].map(|p| b.add_vertex(p));
+    let line = Curve::Line { o: Vec3::ZERO, d: Vec3::ZERO };
+    b.add_edge(Arc::new(EdgeGeom::new(line, 0.0, 1.0)), v);
+    assert!(refused(&b), "a line without a direction");
+    // This ball would have a volume below nought.
+    let mut b = Body::new();
+    let f = Frame { z: -Vec3::Z, ..Frame::WORLD };
+    b.add_face(Face::new(Surface::Sphere { f, r: 1.0 }, true, Vec::<Vec<Fin>>::new()));
+    assert!(refused(&b), "a left-handed frame");
+
+    // A corner that is off its edges makes sense by itself. The parts do not fit, and
+    // that is for `check` to find.
+    let mut b = Body::new();
+    let v = [Vec3::ZERO, vec3(1.0, 0.5, 0.0)].map(|p| b.add_vertex(p));
+    let line = Curve::Line { o: Vec3::ZERO, d: Vec3::X };
+    b.add_edge(Arc::new(EdgeGeom::new(line, 0.0, 1.0)), v);
+    assert!(!refused(&b) && check(&load(&file(&b)), 1e-7).is_err());
 }

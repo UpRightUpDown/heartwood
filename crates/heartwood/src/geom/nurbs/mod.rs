@@ -158,6 +158,15 @@ fn settle_weights(pts: &mut [Hom]) -> Result<bool, NurbsError> {
     Ok(false)
 }
 
+/// Whether two lists of control points stand for the same pieces, up to what rounding
+/// adds up to. Points closer than the tolerance count as the same.
+fn alike(a: &[Hom], b: &[Hom], size: f64) -> bool {
+    let near = |(a, b): (&Hom, &Hom)| {
+        (a[3] - b[3]).abs() <= 1e-9 * a[3] && project(a).dist(project(b)) <= crate::TOL + 1e-9 * size
+    };
+    a.len() == b.len() && a.iter().zip(b).all(near)
+}
+
 #[inline(always)]
 fn xyz(h: &Hom) -> Vec3 {
     Vec3::new(h[0], h[1], h[2])

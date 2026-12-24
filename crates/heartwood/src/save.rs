@@ -42,11 +42,43 @@
 //! place in the list of all numbers so far stands for it. Within a record, a
 //! reference is written as the difference from the last one of its kind, which is
 //! small as a rule.
+//!
+//! # Files from strangers
+//!
+//! Two tests stand between a file and the kernel, and each has its own part.
+//!
+//! [`read`] and [`Saved::body`] refuse what no body of the kernel can hold. That is
+//! every number that makes no sense by itself or next to those of the same shape:
+//!
+//! - Radii and other lengths are above nought, tolerances are not below it, and all
+//!   numbers are finite and small enough to be squared twice.
+//! - Directions have the length one. Frames are right-handed, with axes at right
+//!   angles.
+//! - The half angle of a cone lies between nought and a right angle.
+//! - Knots are in order and weights above nought. A free-form surface is in the form
+//!   that the kernel gives it, with its poles, its border and its frame in place.
+//! - The nodes of the curve between two surfaces are in order, and as far apart as
+//!   their parameters say.
+//! - The ends of an edge are in order and inside the domain of its curve. Where a curve
+//!   closes, an edge runs around it once at most.
+//! - All that a body refers to is there. Faces and edges name each other, and each
+//!   vertex knows how many edges end there.
+//!
+//! [`check`](crate::topo::check) tells whether the parts fit together: edges end at
+//! their vertices and lie on their faces, loops close, and the loops of a face bound
+//! one region. It takes much longer. So the reader leaves it to the caller, who knows
+//! where a file comes from.
+//!
+//! The memory for a body follows the size of the file, with at most about 200 bytes for
+//! each byte of it. Numbers of faces, edges and vertices are never given out twice, so
+//! a model with a long history has many that are free. They are kept, however many
+//! there are, because the next operation would give other numbers without them. Sixteen
+//! groups of 32 free numbers take one byte in the file and 128 bytes in memory.
 
 use crate::geom::nurbs::{Hom, NurbsCurve, NurbsSurface};
 use crate::geom::{Curve, Free, SectionCurve, Surface};
 use crate::math::{Frame, Vec3, vec::vec2, vec::vec3};
-use crate::topo::store::{Chunk, Store};
+use crate::topo::store::{Chunk, Place, Store};
 use crate::topo::{Body, Edge, EdgeGeom, EdgeId, EdgeUse, Face, FaceId, Fin, Loop, VertId, Vertex};
 use std::collections::HashMap;
 use std::fmt;
@@ -76,8 +108,12 @@ impl fmt::Display for SaveError {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
         match self {
             SaveError::NotHeartwood => write!(f, "this is not a file of Heartwood"),
-            SaveError::Newer(v) => write!(f, "a newer version of Heartwood wrote this file (format {v})"),
-            SaveError::Part(at) => write!(f, "the part of the file that starts at byte {at} is damaged"),
+            SaveError::Newer(v) => {
+                write!(f, "a newer version of Heartwood wrote this file (format {v})")
+            }
+            SaveError::Part(at) => {
+                write!(f, "the part of the file that starts at byte {at} is damaged")
+            }
             SaveError::Body(i) => write!(f, "body {i} of the file is damaged"),
         }
     }
@@ -101,6 +137,22 @@ mod kind {
 /// How far numbers that belong together may be from each other, such as the sine and
 /// cosine of an angle. Far more than rounding adds up to in a long history.
 const SLACK: f64 = 1e-6;
+
+/// No number is larger. The kernel works up to [`REACH`](crate::REACH), and products of
+/// four numbers of this size are still finite.
+const LARGEST: f64 = 1e70;
+
+/// How many pieces of curves the edges of a file may go over, for each byte of it. The
+/// box around an edge is made from all pieces of its curve, so many edges on one long
+/// curve would take a time that grows with the square of the file. Files of real models
+/// need a few for each byte.
+const PIECES: usize = 1000;
+
+/// How much memory the patches of free-form surfaces may take: this much in any case,
+/// and this much more for each byte of the file. A control point takes three bytes at
+/// least and has a patch of its own at most, which holds 36 points for the degree 5. Only
+/// large surfaces of a much higher degree would need more.
+const PATCHES: (usize, usize) = (64 << 20, 400);
 
 /// Numbers that are known from the start, because they are everywhere.
 const KNOWN: [f64; 4] = [0.0, 1.0, -1.0, -0.0];
@@ -152,7 +204,10 @@ impl Writer {
     }
 
     /// The same for a version with any number of bodies.
-    pub fn add_all<'a>(&mut self, bodies: impl IntoIterator<Item = (&'a Body, &'a str)>) -> Vec<u8> {
+    pub fn add_all<'a>(
+        &mut self,
+        bodies: impl IntoIterator<Item = (&'a Body, &'a str)>,
+    ) -> Vec<u8> {
         let mut file = Vec::new();
         if !std::mem::replace(&mut self.started, true) {
             file.extend(MAGIC);
@@ -231,8 +286,10 @@ impl Writer {
             let n = s.surface();
             let ((p, q), (ku, kv)) = (n.degrees(), n.knots());
             let points = n.control_points();
-            let again = NurbsSurface::from_homogeneous(p, q, ku.to_vec(), kv.to_vec(), points.to_vec());
-            let exact = again.is_ok_and(|a| same(a.control_points(), points) && same(a.beziers(), n.beziers()));
+            let again =
+                NurbsSurface::from_homogeneous(p, q, ku.to_vec(), kv.to_vec(), points.to_vec());
+            let exact = again
+                .is_ok_and(|a| same(a.control_points(), points) && same(a.beziers(), n.beziers()));
             w.out.push(n.is_rational() as u8 | (!exact as u8) << 1);
             [p, q, ku.len(), kv.len()].into_iter().for_each(|n| w.whole(n as u64));
             w.nums(ku.iter().chain(kv).copied());
@@ -324,7 +381,8 @@ impl Writer {
             w.record(kind::NURBS);
             let (points, knots) = (c.control_points(), c.knots());
             let again = NurbsCurve::from_homogeneous(c.degree(), knots.to_vec(), points.to_vec());
-            let exact = again.is_ok_and(|a| same(a.control_points(), points) && same(a.beziers(), c.beziers()));
+            let exact = again
+                .is_ok_and(|a| same(a.control_points(), points) && same(a.beziers(), c.beziers()));
             w.out.push(c.is_rational() as u8 | (!exact as u8) << 1);
             w.whole(c.degree() as u64);
             w.whole(knots.len() as u64);
@@ -454,7 +512,12 @@ impl Writer {
                 e.uses.iter().map(uses).for_each(|(f, fwd)| w.refer(kind::FACES, f, fwd));
             },
         );
-        let faces = self.table(kind::FACES, &b.faces, |w, f| w.face(f), |w, _, i| w.refer(kind::FACE, i, false));
+        let faces = self.table(
+            kind::FACES,
+            &b.faces,
+            |w, f| w.face(f),
+            |w, _, i| w.refer(kind::FACE, i, false),
+        );
         self.record(kind::BODY);
         self.whole(name.len() as u64);
         self.out.extend(name.as_bytes());
@@ -465,7 +528,8 @@ impl Writer {
 }
 
 fn same(a: &[Hom], b: &[Hom]) -> bool {
-    a.len() == b.len() && a.iter().flatten().zip(b.iter().flatten()).all(|(x, y)| x.to_bits() == y.to_bits())
+    a.len() == b.len()
+        && a.iter().flatten().zip(b.iter().flatten()).all(|(x, y)| x.to_bits() == y.to_bits())
 }
 
 /// What a record referred to last, for each kind. Zero at its start.
@@ -478,9 +542,16 @@ fn check_value(bytes: &[u8]) -> u64 {
 
 type FaceChunk = Chunk<Arc<Face>, crate::topo::ChunkNotes>;
 
-/// Where the entries of a table are: the first free number, and the numbers of
-/// the chunks.
-type Places = (u32, Vec<Option<u32>>);
+/// Where the entries of a table are: the first free number, and which chunks follow
+/// each other.
+type Places = (u32, Vec<Run>);
+
+/// This many chunks from this one on, or as many places without one.
+#[derive(Clone, Copy, Debug)]
+struct Run {
+    from: Option<u32>,
+    n: u32,
+}
 
 /// Everything that the records of a file define.
 #[derive(Debug, Default)]
@@ -498,6 +569,9 @@ struct Tables {
     bodies: Vec<Entry>,
     /// How many bodies there are after each part.
     versions: Vec<usize>,
+    /// What counts towards [`PIECES`] and [`PATCHES`].
+    pieces: usize,
+    patches: usize,
 }
 
 #[derive(Debug)]
@@ -531,10 +605,11 @@ pub fn read(bytes: &[u8]) -> Result<Saved, SaveError> {
     let mut t = Tables { nums: KNOWN.to_vec(), ..Tables::default() };
     let mut end = head;
     while let Some(part) = part(&bytes[end..]) {
-        let mut r = Reader { left: part, last: Last::default(), t: &mut t };
+        let size = end + 16 + part.len();
+        let mut r = Reader { left: part, last: Last::default(), size, t: &mut t };
         r.records().ok_or(SaveError::Part(end))?;
         t.versions.push(t.bodies.len());
-        end += 16 + part.len();
+        end = size;
     }
     Ok(Saved { tables: Arc::new(t), end })
 }
@@ -570,8 +645,9 @@ impl Saved {
     }
     /// Body `i`, in the order in which they were added.
     ///
-    /// What it refers to is known to be there. Whether it is a solid is not
-    /// known: for a file from a stranger, call [`check`](crate::topo::check).
+    /// What it refers to is known to be there, and all numbers make sense by themselves.
+    /// Whether it is a solid is not known: for a file from a stranger, call
+    /// [`check`](crate::topo::check).
     pub fn body(&self, i: usize) -> Result<Body, SaveError> {
         let t = &*self.tables;
         let s = &t.bodies[i];
@@ -616,15 +692,17 @@ impl Saved {
 }
 
 fn table<T: Clone, W: Default, C: Clone + Default>(
-    (next, places): &Places,
+    (next, runs): &Places,
     chunks: &[Arc<Chunk<T, C>>],
 ) -> Store<T, W, C> {
-    let places = places.iter().map(|c| Some(chunks[(*c)? as usize].clone())).collect();
+    let mut places: Vec<Place<T, C>> = Vec::with_capacity(next.div_ceil(32) as usize);
+    for r in runs {
+        places.extend((0..r.n).map(|k| Some(chunks[(r.from? + k) as usize].clone())));
+    }
     Store::from_places(places, *next)
 }
 
-/// Makes sure that the parts of a body refer to each other, and works out what
-/// the file leaves out.
+/// Makes sure that the parts of a body refer to each other.
 fn complete(b: &mut Body) -> Option<()> {
     // A number that is still to be given out may not be in use.
     let free = b.vertices().any(|(v, _)| v.0 as usize >= b.verts.capacity())
@@ -633,7 +711,7 @@ fn complete(b: &mut Body) -> Option<()> {
     if free {
         return None;
     }
-    let mut ends = vec![0u32; b.verts.capacity()];
+    let mut ends = b.verts.beside(0u32);
     let mut uses = 0;
     for (_, e) in b.edges() {
         uses += e.uses.len();
@@ -642,7 +720,7 @@ fn complete(b: &mut Body) -> Option<()> {
             v => {
                 for v in v {
                     b.get_vertex(v)?;
-                    ends[v.0 as usize] += 1;
+                    ends[v.0] += 1;
                 }
             }
         }
@@ -655,23 +733,24 @@ fn complete(b: &mut Body) -> Option<()> {
             return None;
         }
     }
+    // Each fin is one of the uses, and another one each time. So when there are as many,
+    // each use is a fin. A bit for each use of an edge says that it was found.
+    let mut found = b.edges.beside(0u16);
     let mut fins = 0;
     for (id, f) in b.faces() {
         for x in f.fins() {
-            fins += 1;
-            let known = b.get_edge(x.edge)?.uses.contains(&EdgeUse { face: id, fwd: x.fwd });
-            if !known || fins > uses {
+            let use_ = EdgeUse { face: id, fwd: x.fwd };
+            let i = b.get_edge(x.edge)?.uses.iter().position(|u| *u == use_)?;
+            let bits = &mut found[x.edge.0];
+            if *bits >> i & 1 != 0 {
                 return None;
             }
+            *bits |= 1 << i;
+            fins += 1;
         }
     }
-    if fins != uses {
+    if fins != uses || b.vertices().any(|(id, v)| v.ends != ends[id.0]) {
         return None;
-    }
-    let wrong: Vec<VertId> =
-        b.vertices().filter(|(id, v)| v.ends != ends[id.0 as usize]).map(|(id, _)| id).collect();
-    for id in wrong {
-        b.verts.get_mut(id.0)?.ends = ends[id.0 as usize];
     }
     crate::bvh::Index::refresh(b);
     Some(())
@@ -684,6 +763,8 @@ fn complete(b: &mut Body) -> Option<()> {
 struct Reader<'a> {
     left: &'a [u8],
     last: Last,
+    /// Length of the file up to the end of this part.
+    size: usize,
     t: &'a mut Tables,
 }
 
@@ -737,7 +818,7 @@ impl Reader<'_> {
         }
         let x = f64::from_le_bytes(self.bytes(8)?.try_into().ok()?);
         self.t.nums.push(x);
-        x.is_finite().then_some(x)
+        (x.abs() <= LARGEST).then_some(x)
     }
     fn nums<const N: usize>(&mut self) -> Option<[f64; N]> {
         let mut out = [0.0; N];
@@ -755,8 +836,13 @@ impl Reader<'_> {
         let sound = [f.x, f.y, f.z].iter().all(|a| square(*a, *a, 1.0))
             && square(f.x, f.y, 0.0)
             && square(f.y, f.z, 0.0)
-            && square(f.z, f.x, 0.0);
+            && square(f.z, f.x, 0.0)
+            && f.x.cross(f.y).dot(f.z) > 0.0;
         sound.then_some(f)
+    }
+    /// A direction, which has the length one.
+    fn unit(&mut self) -> Option<Vec3> {
+        self.vec().filter(|v| (v.norm2() - 1.0).abs() < SLACK)
     }
     /// A length that has to be larger than zero.
     fn size(&mut self) -> Option<f64> {
@@ -815,7 +901,10 @@ impl Reader<'_> {
                     self.t.edge_chunks.push(c);
                 }
                 kind::VERTICES => {
-                    let c = self.chunk(|r| Some(Vertex { p: r.vec()?, tol: r.num()?, ends: r.index()? }))?;
+                    let c = self.chunk(|r| {
+                        let (p, tol) = (r.vec()?, r.num().filter(|&t| t >= 0.0)?);
+                        Some(Vertex { p, tol, ends: r.index()? })
+                    })?;
                     self.t.vert_chunks.push(c);
                 }
                 kind::BODY => {
@@ -840,10 +929,16 @@ impl Reader<'_> {
         let kv = self.list(nv, Self::num)?;
         let points = nu.checked_sub(p + 1)?.checked_mul(nv.checked_sub(q + 1)?)?;
         let points = self.homs(points, rational)?;
+        let patches =
+            [p + 1, q + 1, size_of::<Hom>()].into_iter().fold(points.len(), usize::saturating_mul);
+        self.t.patches = self.t.patches.saturating_add(patches);
+        if self.t.patches > PATCHES.0 + PATCHES.1 * self.size {
+            return None;
+        }
         let mut s = NurbsSurface::from_homogeneous(p, q, ku, kv, points).ok()?;
         if flags & 2 != 0 {
             let b = self.homs(s.beziers().len(), rational)?;
-            s = s.with_beziers(b);
+            s = s.with_beziers(b)?;
         }
         let frame = self.frame()?;
         let [u0, u1, v0, v1] = self.nums()?;
@@ -851,7 +946,7 @@ impl Reader<'_> {
         let poles = self.list(n, |r| {
             Some(crate::geom::free::Pole { p: r.vec()?, at: r.num()?, sideways: r.byte()? != 0 })
         })?;
-        Some(Free::from_parts(s, frame, poles, ((u0, u1), (v0, v1))))
+        Free::from_parts(s, frame, poles, ((u0, u1), (v0, v1)))
     }
     fn nurbs(&mut self) -> Option<NurbsCurve> {
         let flags = self.byte().filter(|f| f >> 2 == 0)?;
@@ -864,7 +959,7 @@ impl Reader<'_> {
             return Some(c);
         }
         let b = self.homs(c.beziers().len(), rational)?;
-        Some(c.with_beziers(b))
+        c.with_beziers(b)
     }
     fn surface(&mut self) -> Option<Surface> {
         let code = self.byte()?;
@@ -878,8 +973,8 @@ impl Reader<'_> {
             1 => Surface::Cylinder { f, r: self.size()? },
             2 => {
                 let [r, sin, cos] = self.nums()?;
-                ((sin * sin + cos * cos - 1.0).abs() < SLACK).then_some(())?;
-                Surface::Cone { f, r, sin, cos }
+                let sound = (sin * sin + cos * cos - 1.0).abs() < SLACK && sin > 0.0 && cos > 0.0;
+                sound.then_some(Surface::Cone { f, r, sin, cos })?
             }
             3 => Surface::Sphere { f, r: self.size()? },
             4 => Surface::Torus { f, major: self.size()?, minor: self.size()? },
@@ -890,8 +985,18 @@ impl Reader<'_> {
         let (a, b) = (self.surface()?, self.surface()?);
         let flags = self.byte().filter(|f| f >> 3 == 0)?;
         let n = self.count().filter(|&n| n >= 2)?;
-        let nodes = self.list(n, |r| Some(crate::geom::section::Node { t: r.num()?, p: r.vec()?, d: r.vec()? }))?;
-        if nodes[0].t != 0.0 || !nodes.windows(2).all(|w| w[0].t < w[1].t) {
+        let nodes = self.list(n, |r| {
+            Some(crate::geom::section::Node { t: r.num()?, p: r.vec()?, d: r.unit()? })
+        })?;
+        // Parameters are the lengths of the chords. Next to an end where the surfaces
+        // touch they are a little more or less.
+        let apart = |w: &[crate::geom::section::Node]| {
+            let (t, chord) = (w[1].t - w[0].t, w[0].p.dist(w[1].p));
+            t > 0.0 && chord > 0.5 * t && chord < 2.0 * t
+        };
+        let closed = flags & 1 != 0;
+        let meets = !closed || n > 2 && nodes[0].p.dist(nodes[n - 1].p) <= crate::TOL;
+        if nodes[0].t != 0.0 || !nodes.windows(2).all(apart) || !meets {
             return None;
         }
         let free = a.free().is_some() || b.free().is_some();
@@ -900,13 +1005,13 @@ impl Reader<'_> {
             Some([vec2(au, av), vec2(bu, bv)])
         })?;
         let touch = [flags & 2 != 0, flags & 4 != 0];
-        Some(SectionCurve { a, b, nodes, feet, closed: flags & 1 != 0, touch })
+        Some(SectionCurve { a, b, nodes, feet, closed, touch })
     }
     fn geom(&mut self) -> Option<EdgeGeom> {
         let [t0, t1] = self.nums()?;
         let code = self.byte()?;
         let curve = match code {
-            0 => Curve::Line { o: self.vec()?, d: self.vec()? },
+            0 => Curve::Line { o: self.vec()?, d: self.unit()? },
             1 => Curve::Circle { f: self.frame()?, r: self.size()? },
             2 => Curve::Ellipse { f: self.frame()?, a: self.size()?, b: self.size()? },
             3 => Curve::Parabola { f: self.frame()?, focal: self.size()? },
@@ -921,18 +1026,25 @@ impl Reader<'_> {
             }
             _ => return None,
         };
+        self.t.pieces += match &curve {
+            Curve::Section(c) => c.nodes.len(),
+            Curve::Nurbs(c) => c.breaks().len(),
+            _ => 0,
+        };
         // The kernel cuts a curve into pieces of a certain size, so a wrong length could
         // make it ask for any amount of memory.
-        let longest = match &curve {
-            Curve::Circle { .. } | Curve::Ellipse { .. } => std::f64::consts::TAU,
-            Curve::Section(c) => c.nodes[c.nodes.len() - 1].t,
-            Curve::Nurbs(c) => {
-                let (a, b) = c.domain();
-                b - a
+        let fits = match (curve.period(), &curve) {
+            (Some(all), _) => t1 - t0 <= all * (1.0 + SLACK),
+            (None, Curve::Section(_) | Curve::Nurbs(_)) => {
+                let (a, b) = curve.domain();
+                let slack = SLACK * (b - a);
+                t0 >= a - slack && t1 <= b + slack
             }
-            _ => f64::INFINITY,
+            // The arms of a hyperbola leave all bounds soon.
+            _ => [t0, t1].iter().all(|&t| curve.eval(t).abs().max_elem() <= LARGEST),
         };
-        (t0 < t1 && t1 - t0 <= longest * (1.0 + SLACK)).then(|| EdgeGeom::new(curve, t0, t1))
+        (t0 < t1 && fits && self.t.pieces <= PIECES * self.size)
+            .then(|| EdgeGeom::new(curve, t0, t1))
     }
     fn fin(&mut self) -> Option<Fin> {
         let (edge, fwd) = self.refer(kind::EDGES)?;
@@ -970,7 +1082,10 @@ impl Reader<'_> {
         })?;
         Some(Edge { geom, v, uses: uses.into() })
     }
-    fn chunk<T, C: Default>(&mut self, mut one: impl FnMut(&mut Self) -> Option<T>) -> Option<Arc<Chunk<T, C>>> {
+    fn chunk<T, C: Default>(
+        &mut self,
+        mut one: impl FnMut(&mut Self) -> Option<T>,
+    ) -> Option<Arc<Chunk<T, C>>> {
         let slots = u32::from_le_bytes(self.bytes(4)?.try_into().ok()?);
         if slots == 0 {
             return None;
@@ -985,21 +1100,299 @@ impl Reader<'_> {
     }
     fn places(&mut self, chunks: usize) -> Option<Places> {
         let next = self.index()?;
-        let want = next.div_ceil(32) as usize;
-        let (mut out, mut last) = (Vec::new(), 0);
-        while out.len() < want {
+        let want = next.div_ceil(32);
+        let (mut out, mut last, mut got) = (Vec::<Run>::new(), 0, 0);
+        while got < want {
             let b = self.byte()?;
             let n = (b & 15) as u32 + 1;
-            match b >> 4 {
-                0 => out.extend((0..n).map(|_| None)),
+            got += n;
+            let from = match b >> 4 {
+                0 => None,
                 how @ (1 | 2) => {
                     let from = if how == 1 { last } else { self.index()? };
                     last = from.checked_add(n).filter(|&e| e as usize <= chunks)?;
-                    out.extend((from..last).map(Some));
+                    Some(from)
                 }
                 _ => return None,
+            };
+            match out.last_mut() {
+                Some(r) if r.from.map(|f| f + r.n) == from => r.n += n,
+                _ => out.push(Run { from, n }),
             }
         }
-        (out.len() == want).then_some((next, out))
+        // A chunk has one place in a table. Its entries would have two numbers otherwise.
+        let mut used: Vec<(u32, u32)> = out.iter().filter_map(|r| Some((r.from?, r.n))).collect();
+        used.sort_unstable();
+        let twice = used.windows(2).any(|w| w[0].0 + w[0].1 > w[1].0);
+        (got == want && !twice).then_some((next, out))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::boolean::subtract;
+    use crate::math::vec::vec3;
+    use crate::primitives::{block, block_between, cylinder, sphere};
+    use std::time::{Duration, Instant};
+
+    fn back(b: &Body) -> Result<Body, SaveError> {
+        read(&Writer::new().add(b, "x")).and_then(|s| s.body(0))
+    }
+
+    /// A body with nothing but an edge without vertices.
+    fn edge(curve: Curve, t0: f64, t1: f64) -> Body {
+        let mut b = Body::new();
+        let geom = EdgeGeom { curve, t0, t1, bbox: crate::math::Aabb::EMPTY };
+        b.add_edge(Arc::new(geom), [VertId::NONE; 2]);
+        b
+    }
+
+    fn face(s: Surface) -> Body {
+        let mut b = Body::new();
+        b.add_face(Face::new(s, true, Vec::<Vec<Fin>>::new()));
+        b
+    }
+
+    /// A curve between two rods that cross, and one that is closed.
+    fn crossing() -> [SectionCurve; 2] {
+        let rod = |z: Vec3, r: f64| cylinder(&Frame::from_z(z * -5.0, z), r, 10.0);
+        let one = |r: f64, closed: bool| {
+            let cut = subtract(&rod(Vec3::Z, 2.0), &rod(Vec3::X, r)).unwrap();
+            let curves = cut.edges().filter_map(|(_, e)| match &e.geom.curve {
+                Curve::Section(c) if c.closed == closed => Some((**c).clone()),
+                _ => None,
+            });
+            curves.last().unwrap()
+        };
+        // Rods of one size meet in ellipses, and nearly one size in two loops.
+        let whole = one(1.0, true);
+        let half = {
+            let n = whole.nodes.len() / 2;
+            let nodes = whole.nodes[..n].to_vec();
+            SectionCurve { nodes, closed: false, ..whole.clone() }
+        };
+        [half, whole]
+    }
+
+    /// What the constructors of the kernel would refuse, or never make, one at a time.
+    #[test]
+    fn numbers_that_no_shape_can_have_are_refused() {
+        let w = Frame::WORLD;
+        let left = Frame { z: -w.z, ..w };
+        let long = Frame { x: w.x * 1.1, ..w };
+        let skew = Frame { x: (w.x + w.y * 0.01).unit(), ..w };
+        let line = |d: Vec3| edge(Curve::Line { o: Vec3::ZERO, d }, 0.0, 1.0);
+        let circle = |f: Frame, r: f64| edge(Curve::Circle { f, r }, 0.0, 1.0);
+        let cone = |half: f64| {
+            face(Surface::Cone { f: w, r: 1.0, sin: libm::sin(half), cos: libm::cos(half) })
+        };
+        let vertex = |p: Vec3, tol: f64| {
+            let mut b = block(&w, vec3(1.0, 1.0, 1.0));
+            b.add_vertex_tol(p, tol);
+            b
+        };
+        let spline = || {
+            let points = vec![Vec3::ZERO, Vec3::X, vec3(1.0, 1.0, 0.0)];
+            let knots = vec![0.0, 0.0, 0.0, 2.0, 2.0, 2.0];
+            Curve::Nurbs(Arc::new(NurbsCurve::new(2, knots, points, None).unwrap()))
+        };
+        let [open, closed] = crossing();
+        let last = |c: &SectionCurve| c.nodes[c.nodes.len() - 1].t;
+        let section = |c: &SectionCurve, change: &dyn Fn(&mut SectionCurve)| {
+            let mut c = c.clone();
+            change(&mut c);
+            let t = last(&c);
+            edge(Curve::Section(Arc::new(c)), 0.0, t)
+        };
+        let hyperbola = |t: f64| edge(Curve::Hyperbola { f: w, a: 1.0, b: 1.0 }, 0.0, t);
+
+        let good: Vec<(&str, Body)> = vec![
+            ("a line", line(Vec3::X)),
+            ("a circle", circle(w, 1.0)),
+            ("a cone", cone(0.4)),
+            ("a tolerance", vertex(Vec3::ZERO, 1e-5)),
+            ("a spline", edge(spline(), 0.0, 2.0)),
+            ("an open curve", section(&open, &|_| {})),
+            ("a closed curve", section(&closed, &|_| {})),
+            ("a hyperbola", hyperbola(5.0)),
+        ];
+        for (name, b) in good {
+            // Loose edges and vertices are no solid, and only `check` minds.
+            assert!(back(&b).is_ok(), "{name} is refused");
+        }
+        let bad: Vec<(&str, Body)> = vec![
+            ("a tolerance below nought", vertex(Vec3::ZERO, -5.0)),
+            ("a place beyond all bounds", vertex(Vec3::X * 1e80, 0.0)),
+            ("a line without a direction", line(Vec3::ZERO)),
+            ("a line that runs twice as fast", line(Vec3::X * 2.0)),
+            ("a circle of no size", circle(w, 0.0)),
+            ("a circle of a size below nought", circle(w, -1.0)),
+            ("a circle on a left-handed frame", circle(left, 1.0)),
+            ("a circle on a stretched frame", circle(long, 1.0)),
+            ("a circle on a skew frame", circle(skew, 1.0)),
+            ("a ball on a left-handed frame", face(Surface::Sphere { f: left, r: 1.0 })),
+            ("a ball of a size below nought", face(Surface::Sphere { f: w, r: -1.0 })),
+            ("a cone that is a cylinder", cone(0.0)),
+            ("a cone that opens the other way", cone(-0.4)),
+            ("a cone that is a plane", cone(std::f64::consts::FRAC_PI_2 + 1e-9)),
+            ("an edge that ends where it starts", edge(spline(), 1.0, 1.0)),
+            ("an edge that runs backwards", edge(spline(), 2.0, 0.0)),
+            ("an edge beyond the start of its curve", edge(spline(), -0.5, 1.0)),
+            ("an edge beyond the end of its curve", edge(spline(), 1.0, 2.5)),
+            ("an arc of two turns", edge(Curve::Circle { f: w, r: 1.0 }, 0.0, 12.0)),
+            ("a hyperbola beyond all bounds", hyperbola(1e3)),
+            ("nodes in the wrong order", section(&open, &|c| c.nodes.swap(1, 2))),
+            (
+                "nodes of another length",
+                section(&open, &|c| c.nodes.iter_mut().for_each(|n| n.t *= 9.0)),
+            ),
+            ("a node without a direction", section(&open, &|c| c.nodes[1].d = Vec3::ZERO)),
+            ("a curve said to be closed", section(&open, &|c| c.closed = true)),
+        ];
+        for (name, b) in bad {
+            assert!(back(&b).is_err(), "{name} is read");
+        }
+    }
+
+    /// A free-form surface comes with things that were worked out from it. They have to
+    /// be those of this surface.
+    #[test]
+    fn free_form_surfaces_with_the_parts_of_others_are_refused() {
+        let ball = crate::convert::to_nurbs(&sphere(&Frame::WORLD, 2.0)).unwrap();
+        let (_, f) = ball.faces().next().unwrap();
+        let s = f.surface.free().unwrap();
+        let (n, (u, v)) = (s.surface(), s.border());
+        let make = |change: &dyn Fn(&mut Vec<crate::geom::free::Pole>, &mut Frame)| {
+            let (mut poles, mut f) = (s.poles().to_vec(), *s.frame());
+            change(&mut poles, &mut f);
+            Free::from_parts(n.clone(), f, poles, (u, v)).is_some()
+        };
+        assert!(make(&|_, _| {}));
+        assert!(!make(&|p, _| p.clear()), "no poles");
+        assert!(!make(&|p, _| p[0].p = Vec3::ZERO), "a pole elsewhere");
+        assert!(!make(&|p, _| p[0].at += 0.1), "a pole inside");
+        assert!(!make(&|p, _| p[0].sideways = true), "a pole on another side");
+        assert!(!make(&|p, _| p.push(p[0])), "a pole twice");
+        assert!(!make(&|_, f| *f = f.flipped()), "a frame upside down");
+        assert!(!make(&|_, f| f.o = Vec3::ZERO), "a frame elsewhere");
+        let border =
+            |u, v| Free::from_parts(n.clone(), *s.frame(), s.poles().to_vec(), (u, v)).is_some();
+        assert!(!border(u, (v.1, v.0)), "a border that runs backwards");
+        assert!(!border((u.0 - 1.0, u.1), v), "a border beyond the surface");
+        // The kernel always closes in the first direction, with the period 2π.
+        let half = n.clone().with_domain((0.0, 1.0), v);
+        assert!(Free::from_parts(half, *s.frame(), s.poles().to_vec(), ((0.0, 1.0), v)).is_none());
+        // The pieces of a surface are another form of its net.
+        let mut pieces = n.beziers().to_vec();
+        assert!(n.clone().with_beziers(pieces.clone()).is_some());
+        pieces[7][0] += 1e-5;
+        assert!(n.clone().with_beziers(pieces).is_none());
+        let rod = crate::convert::to_nurbs(&cylinder(&Frame::WORLD, 1.0, 1.0)).unwrap();
+        let e = &rod.edges().next().unwrap().1.geom;
+        let Curve::Nurbs(c) = &e.curve else { panic!("{e:?}") };
+        let mut pieces = c.beziers().to_vec();
+        assert!((**c).clone().with_beziers(pieces.clone()).is_some());
+        pieces[1][2] += 1e-5;
+        assert!((**c).clone().with_beziers(pieces).is_none());
+    }
+
+    /// Bodies whose numbers are fine, and whose parts do not know each other.
+    #[test]
+    fn bodies_whose_parts_do_not_belong_together_are_refused() {
+        let cube = block(&Frame::WORLD, vec3(1.0, 1.0, 1.0));
+        assert!(back(&cube).is_ok());
+        // A vertex that counts more edges than end there.
+        let mut b = cube.clone();
+        b.verts.get_mut(3).unwrap().ends = 7;
+        assert_eq!(back(&b).err(), Some(SaveError::Body(0)));
+        // A face with one fin twice, and another one never.
+        let mut b = cube.clone();
+        let (id, f) = b.faces().next().map(|(id, f)| (id, f.clone())).unwrap();
+        let mut fins: Vec<Fin> = f.fins().collect();
+        fins[0] = fins[1];
+        b.swap_face(id, Arc::new(Face::new(f.surface.clone(), f.sense, [fins])));
+        assert_eq!(back(&b).err(), Some(SaveError::Body(0)));
+        // Vertices with two numbers each.
+        let mut b = cube.clone();
+        let chunk = b.verts.places()[0].clone();
+        b.verts = Store::from_places(vec![chunk.clone(), chunk], 64);
+        assert_eq!(back(&b).err(), Some(SaveError::Part(10)));
+        // An edge with a number that is still to be given out.
+        let mut b = cube.clone();
+        b.edges = Store::from_places(b.edges.places().to_vec(), 11);
+        assert_eq!(back(&b).err(), Some(SaveError::Body(0)));
+    }
+
+    /// A small part of the file can stand for much work: here 300,000 edges on one curve
+    /// with 20,000 pieces.
+    #[test]
+    fn many_edges_on_a_long_curve_do_not_take_for_ever() {
+        let n = 20_000;
+        let points = (0..n).map(|i| vec3(i as f64, (i % 2) as f64, 0.0)).collect();
+        let knots = std::iter::once(0).chain(0..n).chain([n - 1]).map(|i| i as f64).collect();
+        let c = Arc::new(NurbsCurve::new(1, knots, points, None).unwrap());
+        let mut w = Writer::new();
+        w.nurbs(&c);
+        for _ in 0..300_000 {
+            w.record(kind::GEOM);
+            w.nums([0.0, (n - 1) as f64]);
+            w.out.push(6);
+            w.whole(0);
+        }
+        let file = w.add_all([]);
+        let start = Instant::now();
+        assert_eq!(read(&file).err(), Some(SaveError::Part(10)));
+        assert!(start.elapsed() < Duration::from_secs(20), "{:?}", start.elapsed());
+    }
+
+    /// Each control point of a surface of degree 15 can stand for a patch with 256.
+    #[test]
+    fn a_net_that_would_take_gigabytes_is_refused() {
+        let n = 400;
+        let mut w = Writer::new();
+        w.record(kind::FREE);
+        w.out.push(0);
+        [15, 15, n + 16, n + 16].into_iter().for_each(|x| w.whole(x));
+        for _ in 0..2 {
+            let inner = (1..n - 15).map(|i| i as f64);
+            let ends = |x: f64| std::iter::repeat_n(x, 16);
+            w.nums(ends(0.0).chain(inner).chain(ends((n - 15) as f64)));
+        }
+        w.nums((0..n * n).flat_map(|i| [(i % n) as f64, (i / n) as f64, 0.0]));
+        assert_eq!(read(&w.add_all([])).err(), Some(SaveError::Part(10)));
+    }
+
+    /// Mirrored, turned, tiny, huge and far away: whatever the kernel makes is read.
+    #[test]
+    fn moved_bodies_are_not_refused() {
+        use crate::math::Transform;
+        let ball = sphere(&Frame::WORLD.at(vec3(4.0, 4.0, 5.0)), 3.0);
+        let plate = block_between(Vec3::ZERO, vec3(10.0, 10.0, 5.0));
+        let part = subtract(&plate, &ball).unwrap();
+        let rod = cylinder(&Frame::from_z(vec3(-1.0, 5.0, 2.0), vec3(1.0, 0.1, 0.05)), 1.5, 20.0);
+        let part = subtract(&part, &rod).unwrap();
+        let mirror = Transform { cols: [Vec3::X, Vec3::Y, -Vec3::Z], ..Transform::IDENTITY };
+        let turn = Transform::rotate(vec3(1.0, 2.0, 3.0), vec3(0.3, 0.5, 0.8), 1.0);
+        let away = Transform::translate(vec3(9e6, -8e6, 7e6));
+        let moves = [
+            Transform::IDENTITY,
+            mirror,
+            turn.after(&mirror),
+            Transform::scale(Vec3::ZERO, 1e-3),
+            Transform::scale(Vec3::ZERO, 1e4).after(&turn),
+            away.after(&turn),
+            away.inverse().after(&turn).after(&away),
+        ];
+        for b in [part.clone(), crate::convert::to_nurbs(&part).unwrap()] {
+            for (i, m) in moves.iter().enumerate() {
+                let mut b = b.transformed(m);
+                for _ in 0..3 {
+                    b = b.transformed(&turn).transformed(m).transformed(&turn.inverse());
+                }
+                // Rounding far from the origin adds up, and more so after a scale.
+                assert!(back(&b).is_ok(), "move {i}: {:?}", back(&b).err());
+            }
+        }
     }
 }

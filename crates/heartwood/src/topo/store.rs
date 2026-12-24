@@ -35,6 +35,43 @@ impl<T, C> Chunk<T, C> {
     }
 }
 
+/// A value beside each entry of a table, found by its handle. Where all entries of a
+/// chunk are gone it takes four bytes, so the handles that a long history has used up
+/// cost next to nothing.
+pub struct Beside<T> {
+    /// Where the values of each chunk are, or `GONE`.
+    at: Vec<u32>,
+    values: Vec<[T; LEN]>,
+}
+
+const GONE: u32 = u32::MAX;
+
+impl<T> Beside<T> {
+    fn slot(&self, i: u32) -> Option<(usize, usize)> {
+        let c = *self.at.get((i >> BITS) as usize)?;
+        (c != GONE).then_some((c as usize, i as usize & (LEN - 1)))
+    }
+    pub fn get(&self, i: u32) -> Option<&T> {
+        self.slot(i).map(|(c, k)| &self.values[c][k])
+    }
+    pub fn get_mut(&mut self, i: u32) -> Option<&mut T> {
+        self.slot(i).map(|(c, k)| &mut self.values[c][k])
+    }
+}
+
+/// For the handles of entries that are there.
+impl<T> std::ops::Index<u32> for Beside<T> {
+    type Output = T;
+    fn index(&self, i: u32) -> &T {
+        self.get(i).expect("a handle that is in use")
+    }
+}
+impl<T> std::ops::IndexMut<u32> for Beside<T> {
+    fn index_mut(&mut self, i: u32) -> &mut T {
+        self.get_mut(i).expect("a handle that is in use")
+    }
+}
+
 /// A chunk, or nothing where all entries are gone.
 pub type Place<T, C> = Option<Arc<Chunk<T, C>>>;
 
@@ -144,6 +181,16 @@ impl<T: Clone, W: Default, C: Clone + Default> Store<T, W, C> {
         }
     }
 
+    /// The same value beside each entry.
+    pub fn beside<U: Copy>(&self, value: U) -> Beside<U> {
+        let mut out = Beside { at: Vec::with_capacity(self.chunks.len()), values: Vec::new() };
+        for c in self.chunks.iter() {
+            out.at.push(if c.is_some() { out.values.len() as u32 } else { GONE });
+            out.values.extend(c.is_some().then_some([value; LEN]));
+        }
+        out
+    }
+
     /// All chunks in their places.
     pub fn places(&self) -> &[Place<T, C>] {
         &self.chunks
@@ -184,6 +231,19 @@ mod tests {
         assert_eq!(a.iter().count(), 999);
         assert_eq!(a.shared_chunks(&b), 32 - 2);
         assert_eq!(a.push(1), 1000);
+    }
+
+    #[test]
+    fn values_beside_a_table_are_found_by_handle_and_take_no_room_for_what_is_gone() {
+        let mut a = Store::<u32>::default();
+        (0..100_000u32).for_each(|i| _ = a.push(i));
+        (5..99_990).for_each(|i| _ = a.remove(i));
+        let mut b = a.beside(7u8);
+        assert_eq!(b.values.len(), 2);
+        b[3] = 1;
+        b[99_995] = 2;
+        assert_eq!((b[3], b[4], b[99_995], b[99_999]), (1, 7, 2, 7));
+        assert_eq!((b.get(5_000), b.get(100_000), b.get(u32::MAX)), (None, None, None));
     }
 
     #[test]
