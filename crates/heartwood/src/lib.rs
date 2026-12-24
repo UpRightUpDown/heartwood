@@ -1,5 +1,14 @@
 //! Heartwood, a boundary representation solid modelling kernel.
 
+mod bvh;
 pub mod geom;
 pub mod intersect;
 pub mod math;
+pub mod primitives;
+pub mod topo;
+
+pub use topo::Body;
+
+/// Points closer than this are the same point. Lengths are in millimetres by
+/// convention, which makes this a tenth of a nanometre.
+pub const TOL: f64 = 1e-7;

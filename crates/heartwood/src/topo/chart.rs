@@ -1,0 +1,620 @@
+//! The boundary of a face laid out in the parameters of its surface.
+//!
+//! Point location and loop nesting work on columns: lines of constant `u`. A
+//! boundary piece that runs towards larger `u` has the face above it, one that
+//! runs towards smaller `u` has the face below it. So the first boundary above
+//! a point decides whether the point is inside, and no seam, winding number or
+//! unwrapped copy of the boundary is needed on periodic surfaces.
+
+use super::body::EdgeGeom;
+use crate::geom::{Curve, Surface};
+use crate::math::poly::find_root;
+use crate::math::{Aabb, Frame, Point, Vec3, angle_diff};
+use smallvec::SmallVec;
+use std::f64::consts::{PI, TAU};
+use std::sync::{Arc, OnceLock};
+
+/// Where a point lies relative to a face.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Loc {
+    In,
+    Out,
+    /// On the boundary: loop, fin within the loop, and edge parameter.
+    On { lp: u32, fin: u32, t: f64 },
+}
+
+/// A stretch of boundary that is monotone in the column coordinate `a`.
+#[derive(Clone, Copy, Debug)]
+struct Seg {
+    /// Column coordinates of the ends. Neighbours store the very same number
+    /// for the end they share, so both always agree on which side of a column
+    /// it lies.
+    a0: f64,
+    a1: f64,
+    /// Signed way from `a0` to `a1`, less than half a turn.
+    da: f64,
+    b0: f64,
+    b1: f64,
+    /// Edge parameters in the direction of the loop.
+    t0: f64,
+    t1: f64,
+    fin: u32,
+}
+
+/// One loop in surface parameters.
+#[derive(Debug)]
+pub struct LoopChart {
+    fins: Vec<(Arc<EdgeGeom>, bool)>,
+    segs: Vec<Seg>,
+    pub bbox: Aabb,
+    /// Same loop with the roles of `u` and `v` exchanged, for a torus.
+    swapped: Vec<Seg>,
+    frame: Frame,
+}
+
+/// A place where a column meets the boundary.
+#[derive(Clone, Copy, Debug)]
+struct Hit {
+    b: f64,
+    lp: u32,
+    /// The loop runs towards larger `a` here.
+    up: bool,
+}
+
+#[derive(Debug)]
+pub struct Chart {
+    /// The surface, with the axis of a sphere turned so that both poles are
+    /// away from the boundary.
+    surface: Surface,
+    sense: bool,
+    pub loops: Vec<Arc<LoopChart>>,
+    /// Whether the north pole of a sphere is inside.
+    top: OnceLock<bool>,
+    bbox: Aabb,
+}
+
+/// Surface parameters with an optional exchange of `u` and `v`.
+#[derive(Clone, Copy)]
+struct Coords<'a> {
+    s: &'a Surface,
+    swap: bool,
+}
+
+impl Coords<'_> {
+    fn at(&self, p: Point) -> (f64, f64) {
+        let q = self.s.invert(p);
+        if self.swap { (q.y, q.x) } else { (q.x, q.y) }
+    }
+    fn a_periodic(&self) -> bool {
+        !self.s.is_plane()
+    }
+    fn b_periodic(&self) -> bool {
+        matches!(self.s, Surface::Torus { .. })
+    }
+    /// Direction in which `a` grows at a point of the surface.
+    fn a_dir(&self, p: Point) -> Vec3 {
+        let f = self.s.frame();
+        if self.s.is_plane() {
+            return f.x;
+        }
+        let around = f.z.cross((p - f.o).reject(f.z)).unit();
+        if self.swap { around.cross(self.s.normal(p)) } else { around }
+    }
+    /// Signed offset of `p` from the column `a0`, zero on the column.
+    fn off(&self, p: Point, a0: f64) -> f64 {
+        let f = self.s.frame();
+        if self.s.is_plane() {
+            return (p - f.o).dot(f.x) - a0;
+        }
+        if self.swap {
+            return angle_diff(self.at(p).0, a0);
+        }
+        let (s, c) = crate::math::sin_cos(a0);
+        (p - f.o).dot(f.y * c - f.x * s)
+    }
+}
+
+impl LoopChart {
+    pub fn new(
+        surface: &Surface,
+        fins: impl IntoIterator<Item = (Arc<EdgeGeom>, bool)>,
+    ) -> LoopChart {
+        let fins: Vec<_> = fins.into_iter().collect();
+        let bbox = fins.iter().fold(Aabb::EMPTY, |b, f| b.union(f.0.bbox));
+        let segs = build(Coords { s: surface, swap: false }, &fins);
+        let swapped = if matches!(surface, Surface::Torus { .. }) {
+            build(Coords { s: surface, swap: true }, &fins)
+        } else {
+            Vec::new()
+        };
+        LoopChart { fins, segs, bbox, swapped, frame: *surface.frame() }
+    }
+
+    fn segs(&self, swap: bool) -> &[Seg] {
+        if swap { &self.swapped } else { &self.segs }
+    }
+
+    fn column(&self, c: Coords, a0: f64, lp: u32, out: &mut SmallVec<[Hit; 16]>) {
+        for s in self.segs(c.swap) {
+            let (x, y) = if c.a_periodic() {
+                (angle_diff(s.a0, a0), angle_diff(s.a1, a0))
+            } else {
+                (s.a0 - a0, s.a1 - a0)
+            };
+            // Half open, so a shared end point counts for one side only.
+            if (x > 0.0) == (y > 0.0) {
+                continue;
+            }
+            // Far apart: they straddle the opposite side of the axis.
+            if c.a_periodic() && (x - y).abs() > PI {
+                continue;
+            }
+            let geom = &self.fins[s.fin as usize].0;
+            let t = match &geom.curve {
+                Curve::Line { .. } if c.s.is_plane() => s.t0 + (s.t1 - s.t0) * (x / (x - y)),
+                curve => {
+                    let f = |t: f64| c.off(curve.eval(t), a0);
+                    let (f0, f1) = (f(s.t0), f(s.t1));
+                    if f0 == 0.0 || (f0 > 0.0) == (f1 > 0.0) {
+                        // Rounding at an end: the column passes through it.
+                        if x.abs() < y.abs() { s.t0 } else { s.t1 }
+                    } else {
+                        find_root(f, s.t0, f0, s.t1, f1)
+                    }
+                }
+            };
+            let b = c.at(geom.curve.eval(t)).1;
+            out.push(Hit { b, lp, up: y > x });
+        }
+    }
+
+    /// Fin and parameter of the boundary point within `tol` of `p`, if any.
+    fn touching(&self, p: Point, tol: f64) -> Option<(u32, f64)> {
+        if !self.bbox.grow(tol).contains(p) {
+            return None;
+        }
+        let mut best: Option<(f64, u32, f64)> = None;
+        for (i, (g, _)) in self.fins.iter().enumerate() {
+            if g.bbox.grow(tol).contains(p) {
+                let (t, d) = g.nearest(p);
+                if d <= tol && best.is_none_or(|b| d < b.0) {
+                    best = Some((d, i as u32, t));
+                }
+            }
+        }
+        best.map(|b| (b.1, b.2))
+    }
+}
+
+/// Cuts the fins of a loop into pieces that are monotone in `a`.
+fn build(c: Coords, fins: &[(Arc<EdgeGeom>, bool)]) -> Vec<Seg> {
+    let mut segs: Vec<Seg> = Vec::with_capacity(fins.len() + 2);
+    let apex = c.s.apex();
+    for (i, (g, fwd)) in fins.iter().enumerate() {
+        let mut ts: SmallVec<[f64; 16]> = SmallVec::new();
+        ts.push(g.t0);
+        let rises = |t: f64| {
+            let (p, d) = g.curve.d1(t);
+            d.dot(c.a_dir(p))
+        };
+        let ruling = match &g.curve {
+            Curve::Line { .. } => true,
+            // A circle square to the axis, or a tube circle, holds one of the
+            // coordinates constant and needs no search for turning points.
+            Curve::Circle { f, .. } if !c.s.is_plane() => {
+                let n = ((g.t1 - g.t0) / 1.6).ceil() as usize;
+                for k in 1..n {
+                    ts.push(g.t0 + (g.t1 - g.t0) * k as f64 / n as f64);
+                }
+                f.z.cross(c.s.frame().z).norm() < 1e-9
+            }
+            _ => false,
+        };
+        if !ruling {
+            if c.s.is_plane() && !matches!(g.curve, Curve::Section(_)) {
+                let f = c.s.frame();
+                ts.truncate(1);
+                ts.extend(g.curve.turning_params(|p| (p - f.o).dot(f.x), 1, g.t0, g.t1, 0.0));
+            } else {
+                let mut cuts: SmallVec<[f64; 32]> = SmallVec::new();
+                cuts.push(g.t0);
+                match &g.curve {
+                    Curve::Section(s) => {
+                        let len = s.domain().1;
+                        // Nodes inside the range, seen on the right turn.
+                        for k in 0..if s.closed { 2 } else { 1 } {
+                            for n in &s.nodes {
+                                let t = n.t + k as f64 * len;
+                                if t > g.t0 + 1e-12 && t < g.t1 - 1e-12 && cuts.last() != Some(&t) {
+                                    cuts.push(t);
+                                }
+                            }
+                        }
+                    }
+                    _ => {
+                        let n = (((g.t1 - g.t0) / 0.8).ceil() as usize).clamp(4, 64);
+                        for k in 1..n {
+                            cuts.push(g.t0 + (g.t1 - g.t0) * k as f64 / n as f64);
+                        }
+                    }
+                }
+                cuts.push(g.t1);
+                ts.clear();
+                ts.push(g.t0);
+                let mut r0 = rises(cuts[0]);
+                for w in cuts.windows(2) {
+                    let r1 = rises(w[1]);
+                    if r0 * r1 < 0.0 {
+                        ts.push(find_root(rises, w[0], r0, w[1], r1));
+                    }
+                    if w[1] < g.t1 {
+                        ts.push(w[1]);
+                    }
+                    r0 = r1;
+                }
+            }
+        }
+        ts.push(g.t1);
+        ts.sort_unstable_by(f64::total_cmp);
+        if !*fwd {
+            ts.reverse();
+        }
+        let at = |t: f64| {
+            let p = g.curve.eval(t);
+            let (mut a, b) = c.at(p);
+            // The angle at an apex is that of the ruling that runs into it.
+            if apex.is_some_and(|x| x.dist2(p) < 1e-14) {
+                a = c.at(g.curve.eval(0.5 * (g.t0 + g.t1))).0;
+            }
+            (a, b)
+        };
+        let mut prev = (ts[0], at(ts[0]));
+        let from = segs.len();
+        for &t in &ts[1..] {
+            let next = (t, at(t));
+            if t != prev.0 {
+                push_split(c, &mut segs, i as u32, prev, next, &at, 0);
+            }
+            prev = next;
+        }
+        // Make neighbours agree on the shared end point to the last bit.
+        if from > 0 && from < segs.len() {
+            join(c, &mut segs, from - 1, from);
+        }
+    }
+    if segs.len() > 1 {
+        let l = segs.len() - 1;
+        join(c, &mut segs, l, 0);
+    }
+    segs
+}
+
+fn push_split(
+    c: Coords,
+    segs: &mut Vec<Seg>,
+    fin: u32,
+    p: (f64, (f64, f64)),
+    q: (f64, (f64, f64)),
+    at: &impl Fn(f64) -> (f64, f64),
+    depth: u32,
+) {
+    let da = if c.a_periodic() { angle_diff(q.1.0, p.1.0) } else { q.1.0 - p.1.0 };
+    if c.a_periodic() && da.abs() > 1.7 && depth < 24 {
+        let t = 0.5 * (p.0 + q.0);
+        let m = (t, at(t));
+        push_split(c, segs, fin, p, m, at, depth + 1);
+        push_split(c, segs, fin, m, q, at, depth + 1);
+        return;
+    }
+    segs.push(Seg { a0: p.1.0, a1: q.1.0, da, b0: p.1.1, b1: q.1.1, t0: p.0, t1: q.0, fin });
+}
+
+/// Gives segment `j` the end of segment `i` as its start, when they differ by
+/// rounding only. They differ by more where a loop passes through an apex.
+fn join(c: Coords, segs: &mut [Seg], i: usize, j: usize) {
+    let (end, start) = (segs[i].a1, segs[j].a0);
+    let gap = if c.a_periodic() { angle_diff(end, start) } else { end - start };
+    if gap.abs() < 1e-3 * (1.0 + 1e-6 * start.abs()) {
+        // A piece at constant `a` stays at constant `a`.
+        if segs[j].a0 == segs[j].a1 {
+            segs[j].a1 = end;
+        }
+        segs[j].a0 = end;
+    }
+}
+
+impl Chart {
+    /// A chart from loops that were laid out on this very surface.
+    pub fn from_loops(surface: Surface, sense: bool, loops: Vec<Arc<LoopChart>>) -> Chart {
+        let bbox = loops.iter().fold(Aabb::EMPTY, |b, l| b.union(l.bbox));
+        Chart { surface, sense, loops, top: OnceLock::new(), bbox }
+    }
+
+    pub fn surface(&self) -> &Surface {
+        &self.surface
+    }
+
+    fn coords(&self, swap: bool) -> Coords<'_> {
+        Coords { s: &self.surface, swap }
+    }
+
+    /// `up` boundary has the face above it, seen along the natural normal.
+    fn inside_above(&self, up: bool, swap: bool) -> bool {
+        (up == self.sense) != swap
+    }
+
+    fn column(&self, a0: f64, swap: bool) -> SmallVec<[Hit; 16]> {
+        let mut out = SmallVec::new();
+        for (i, l) in self.loops.iter().enumerate() {
+            l.column(self.coords(swap), a0, i as u32, &mut out);
+        }
+        out
+    }
+
+    pub fn contains(&self, p: Point) -> bool {
+        self.side(p)
+    }
+
+    /// Locates a point of the surface. Points within `tol` of the boundary
+    /// count as on it.
+    pub fn locate(&self, p: Point, tol: f64) -> Loc {
+        for (i, l) in self.loops.iter().enumerate() {
+            if let Some((fin, t)) = l.touching(p, tol) {
+                return Loc::On { lp: i as u32, fin, t };
+            }
+        }
+        if self.side(p) { Loc::In } else { Loc::Out }
+    }
+
+    fn side(&self, p: Point) -> bool {
+        if self.loops.is_empty() {
+            return true;
+        }
+        let c = self.coords(false);
+        if c.s.is_plane() && !self.bbox.grow(1e-9).contains(p) {
+            return false;
+        }
+        let (a, b) = c.at(p);
+        if let Some(ans) = self.side_on(a, b, false) {
+            return ans;
+        }
+        match c.s {
+            Surface::Sphere { .. } => self.top_inside(),
+            Surface::Torus { .. } => {
+                self.side_on(b, a, true).unwrap_or_else(|| self.side_by_gap(a))
+            }
+            _ => false,
+        }
+    }
+
+    /// Decides from the first boundary above `b` in column `a`.
+    fn side_on(&self, a: f64, b: f64, swap: bool) -> Option<bool> {
+        let hits = self.column(a, swap);
+        let up = |h: &Hit| {
+            let d = h.b - b;
+            if self.coords(swap).b_periodic() { d - (d / TAU).floor() * TAU } else { d }
+        };
+        hits.iter()
+            .filter(|h| up(h) >= 0.0)
+            .min_by(|x, y| up(x).total_cmp(&up(y)))
+            .map(|h| !self.inside_above(h.up, swap))
+    }
+
+    fn top_inside(&self) -> bool {
+        *self.top.get_or_init(|| {
+            for s in self.loops.iter().flat_map(|l| &l.segs) {
+                if s.da.abs() < 1e-7 {
+                    continue;
+                }
+                let hits = self.column(s.a0 + 0.4871 * s.da, false);
+                if let Some(h) = hits.iter().max_by(|x, y| x.b.total_cmp(&y.b)) {
+                    return self.inside_above(h.up, false);
+                }
+            }
+            false
+        })
+    }
+
+    /// For a torus column that meets no boundary: walk to larger `u` until the
+    /// first boundary point and see on which side of it the face lies.
+    fn side_by_gap(&self, a: f64) -> bool {
+        let mut best: Option<(f64, f64)> = None;
+        for l in &self.loops {
+            let n = l.segs.len();
+            for i in 0..n {
+                let (s, r) = (&l.segs[i], &l.segs[(i + n - 1) % n]);
+                let d = s.a0 - a;
+                let d = d - (d / TAU).floor() * TAU;
+                if best.is_none_or(|b| d < b.0) {
+                    // Direction of travel here: up when the loop climbs.
+                    let climb = |s: &Seg| {
+                        let db = angle_diff(s.b1, s.b0);
+                        db / (db.abs() + s.da.abs()).max(1e-300)
+                    };
+                    best = Some((d, climb(s) + climb(r)));
+                }
+            }
+        }
+        best.is_some_and(|(_, climb)| (climb > 0.0) == self.sense)
+    }
+
+    /// A point well inside the face, for classifying it as a whole.
+    pub fn interior_point(&self) -> Option<Point> {
+        let c = self.coords(false);
+        let eval = |a: f64, b: f64| self.surface.eval(crate::math::vec::vec2(a, b));
+        if self.loops.is_empty() {
+            return Some(eval(0.3711, 0.2513));
+        }
+        let mut best: Option<(f64, Point)> = None;
+        let mut try_column = |a: f64, swap: bool| {
+            let mut hits = self.column(a, swap);
+            hits.sort_unstable_by(|x, y| x.b.total_cmp(&y.b));
+            let n = hits.len();
+            for i in 0..n {
+                if !self.inside_above(hits[i].up, swap) {
+                    continue;
+                }
+                let hi = if i + 1 < n {
+                    hits[i + 1].b
+                } else if self.coords(swap).b_periodic() {
+                    hits[0].b + TAU
+                } else if matches!(c.s, Surface::Sphere { .. }) {
+                    PI * 0.5
+                } else {
+                    continue;
+                };
+                let m = hits[i].b + 0.4871 * (hi - hits[i].b);
+                let p = if swap { eval(m, a) } else { eval(a, m) };
+                let w = hi - hits[i].b;
+                if best.is_none_or(|b| w > b.0) {
+                    best = Some((w, p));
+                }
+            }
+            // The cap under the lowest boundary of a sphere or cone.
+            if let Some(h) = hits.first()
+                && !swap
+                && !self.inside_above(h.up, false)
+            {
+                let lo = match &self.surface {
+                    Surface::Sphere { .. } => -PI * 0.5,
+                    Surface::Cone { r, sin, .. } => -r / sin,
+                    _ => return,
+                };
+                let w = h.b - lo;
+                if best.is_none_or(|b| w > b.0) {
+                    best = Some((w, eval(a, lo + 0.4871 * w)));
+                }
+            }
+        };
+        for l in &self.loops {
+            let step = (l.segs.len() / 6).max(1);
+            for s in l.segs.iter().step_by(step) {
+                try_column(s.a0 + 0.4871 * s.da, false);
+            }
+            for s in l.swapped.iter().step_by(step) {
+                try_column(s.a0 + 0.4871 * s.da, true);
+            }
+        }
+        best.map(|b| b.1)
+    }
+
+    /// Groups loops that bound the same connected region. Returns a group
+    /// number for each loop, or `None` when the loops cannot bound regions of
+    /// finite size.
+    pub fn regions(&self) -> Option<Vec<u32>> {
+        let n = self.loops.len();
+        // One extra entry stands for the south pole or the apex.
+        let mut up: Vec<u32> = (0..=n as u32).collect();
+        fn find(up: &mut [u32], mut i: u32) -> u32 {
+            while up[i as usize] != i {
+                up[i as usize] = up[up[i as usize] as usize];
+                i = up[i as usize];
+            }
+            i
+        }
+        let mut union = |x: u32, y: u32| {
+            let (x, y) = (find(&mut up, x), find(&mut up, y));
+            up[x.max(y) as usize] = x.min(y);
+        };
+        if matches!(self.surface, Surface::Torus { .. }) {
+            for (i, l) in self.loops.iter().enumerate() {
+                for swap in [false, true] {
+                    let segs = l.segs(swap);
+                    for s in segs.iter().step_by((segs.len() / 5).max(1)) {
+                        let mut hits = self.column(s.a0 + 0.4871 * s.da, swap);
+                        hits.sort_unstable_by(|x, y| x.b.total_cmp(&y.b));
+                        let m = hits.len();
+                        for k in 0..m {
+                            if hits[k].lp == i as u32 {
+                                let above = self.inside_above(hits[k].up, swap);
+                                let j = if above { (k + 1) % m } else { (k + m - 1) % m };
+                                union(i as u32, hits[j].lp);
+                            }
+                        }
+                    }
+                }
+            }
+        } else {
+            for (i, l) in self.loops.iter().enumerate() {
+                let Some(a) = self.lowest(l) else { continue };
+                let mut hits = self.column(a, false);
+                hits.sort_unstable_by(|x, y| x.b.total_cmp(&y.b));
+                let Some(k) = hits.iter().position(|h| h.lp == i as u32) else { continue };
+                if self.inside_above(hits[k].up, false) {
+                    continue;
+                }
+                if k > 0 {
+                    union(i as u32, hits[k - 1].lp);
+                } else if matches!(self.surface, Surface::Sphere { .. } | Surface::Cone { .. }) {
+                    union(i as u32, n as u32);
+                } else {
+                    return None;
+                }
+            }
+        }
+        Some((0..n as u32).map(|i| find(&mut up, i)).collect())
+    }
+
+    /// Column through (nearly) the lowest point of a loop.
+    fn lowest(&self, l: &LoopChart) -> Option<f64> {
+        let c = self.coords(false);
+        let mut best: Option<(f64, f64)> = None;
+        for s in &l.segs {
+            if s.da == 0.0 {
+                continue;
+            }
+            let g = &l.fins[s.fin as usize].0;
+            let straight = matches!(g.curve, Curve::Line { .. }) && c.s.is_plane();
+            let ks: &[f64] = if straight { &[1e-6, 1.0 - 1e-6] } else { &[1e-6, 0.17, 0.34, 0.5, 0.66, 0.83, 1.0 - 1e-6] };
+            for k in ks {
+                let (a, b) = c.at(g.curve.eval(s.t0 + k * (s.t1 - s.t0)));
+                if best.is_none_or(|x| b < x.0) {
+                    best = Some((b, a));
+                }
+            }
+        }
+        best.map(|b| b.1)
+    }
+}
+
+/// For a sphere, turns the axis until both poles are clear of all edges.
+pub fn work_surface<'a>(s: &Surface, edges: impl Iterator<Item = &'a EdgeGeom> + Clone) -> Surface {
+    let Surface::Sphere { f, r } = s else { return s.clone() };
+    let dirs = [
+        (f.z, f.x),
+        (f.x, f.y),
+        (f.y, f.z),
+        (f.x + f.y * 0.7 + f.z * 0.4, f.x),
+        (f.x * 0.5 - f.y + f.z * 0.6, f.y),
+        (f.x * -0.3 + f.y * 0.5 + f.z, f.x),
+        (f.x + f.y * 0.2 - f.z * 0.9, f.y),
+        (f.x * 0.9 - f.y * 0.8 - f.z * 0.35, f.x),
+    ];
+    let mut best = (f64::NEG_INFINITY, *f);
+    for (z, x) in dirs {
+        let g = Frame::from_zx(f.o, z, x);
+        let clear = edges
+            .clone()
+            .map(|e| {
+                [g.o + g.z * *r, g.o - g.z * *r]
+                    .into_iter()
+                    .map(|q| if e.bbox.dist2(q) > r * r { *r } else { e.nearest(q).1 })
+                    .fold(f64::INFINITY, f64::min)
+            })
+            .fold(f64::INFINITY, f64::min);
+        if clear > 0.2 * r {
+            return Surface::Sphere { f: g, r: *r };
+        }
+        if clear > best.0 {
+            best = (clear, g);
+        }
+    }
+    Surface::Sphere { f: best.1, r: *r }
+}
+
+impl LoopChart {
+    /// Whether this layout can be reused on a chart of `surface`.
+    pub fn fits(&self, surface: &Surface) -> bool {
+        self.frame == *surface.frame()
+    }
+}

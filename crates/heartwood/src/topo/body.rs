@@ -1,0 +1,444 @@
+use super::chart::{Chart, LoopChart, work_surface};
+use super::store::Store;
+use crate::geom::{Curve, Surface};
+use crate::math::{Aabb, Point, Transform, Vec3};
+use smallvec::SmallVec;
+use std::sync::{Arc, OnceLock};
+
+macro_rules! ids {
+    ($($(#[$m:meta])* $n:ident),+) => {$(
+        $(#[$m])*
+        #[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Debug)]
+        pub struct $n(pub u32);
+        impl $n {
+            pub const NONE: $n = $n(u32::MAX);
+            #[inline]
+            pub fn is_none(self) -> bool { self.0 == u32::MAX }
+            #[inline]
+            pub fn is_some(self) -> bool { self.0 != u32::MAX }
+        }
+    )+};
+}
+ids!(FaceId, EdgeId, VertId);
+
+/// Use of an edge by a face. `fwd` when the loop runs along the curve.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Fin {
+    pub edge: EdgeId,
+    pub fwd: bool,
+}
+
+/// A closed chain of fins. Versions of a face share the loops they have in
+/// common, together with their layout in surface parameters.
+#[derive(Clone, Debug)]
+pub struct Loop(Arc<LoopData>);
+
+#[derive(Debug)]
+struct LoopData {
+    fins: Box<[Fin]>,
+    chart: OnceLock<Arc<LoopChart>>,
+}
+
+impl From<Vec<Fin>> for Loop {
+    fn from(v: Vec<Fin>) -> Loop {
+        Loop(Arc::new(LoopData { fins: v.into_boxed_slice(), chart: OnceLock::new() }))
+    }
+}
+
+impl std::ops::Deref for Loop {
+    type Target = [Fin];
+    #[inline]
+    fn deref(&self) -> &[Fin] {
+        &self.0.fins
+    }
+}
+
+impl Loop {
+    pub fn ptr_eq(&self, o: &Loop) -> bool {
+        Arc::ptr_eq(&self.0, &o.0)
+    }
+}
+
+#[derive(Debug)]
+pub struct Face {
+    pub surface: Surface,
+    /// True when the outward normal is the natural normal of the surface.
+    pub sense: bool,
+    pub loops: SmallVec<[Loop; 1]>,
+    /// Free for the caller. Faces cut from this one inherit it.
+    pub tag: u64,
+    chart: OnceLock<Arc<Chart>>,
+    bbox: OnceLock<Aabb>,
+}
+
+impl Clone for Face {
+    fn clone(&self) -> Self {
+        Face {
+            surface: self.surface.clone(),
+            sense: self.sense,
+            loops: self.loops.clone(),
+            tag: self.tag,
+            chart: self.chart.clone(),
+            bbox: self.bbox.clone(),
+        }
+    }
+}
+
+impl Face {
+    pub fn new(
+        surface: Surface,
+        sense: bool,
+        loops: impl IntoIterator<Item = Vec<Fin>>,
+    ) -> Face {
+        Face::with_loops(surface, sense, loops.into_iter().map(Loop::from))
+    }
+    /// A face from loops that may be shared with another face.
+    pub fn with_loops(
+        surface: Surface,
+        sense: bool,
+        loops: impl IntoIterator<Item = Loop>,
+    ) -> Face {
+        Face {
+            surface,
+            sense,
+            loops: loops.into_iter().collect(),
+            tag: 0,
+            chart: OnceLock::new(),
+            bbox: OnceLock::new(),
+        }
+    }
+    pub fn with_tag(mut self, tag: u64) -> Face {
+        self.tag = tag;
+        self
+    }
+    /// Outward unit normal at a point of the face.
+    #[inline]
+    pub fn normal(&self, p: Point) -> Vec3 {
+        let n = self.surface.normal(p);
+        if self.sense { n } else { -n }
+    }
+    pub fn fins(&self) -> impl Iterator<Item = Fin> + Clone + '_ {
+        self.loops.iter().flat_map(|l| l.iter()).copied()
+    }
+}
+
+/// The geometry of an edge. Never changes once made, so versions share it.
+#[derive(Clone, Debug)]
+pub struct EdgeGeom {
+    pub curve: Curve,
+    pub t0: f64,
+    pub t1: f64,
+    pub bbox: Aabb,
+}
+
+impl EdgeGeom {
+    pub fn new(curve: Curve, t0: f64, t1: f64) -> EdgeGeom {
+        let bbox = curve.bbox(t0, t1);
+        EdgeGeom { curve, t0, t1, bbox }
+    }
+    pub fn start(&self) -> Point {
+        self.curve.eval(self.t0)
+    }
+    pub fn end(&self) -> Point {
+        self.curve.eval(self.t1)
+    }
+    pub fn mid_param(&self) -> f64 {
+        // Off centre, so that symmetric parts do not meet at the test point.
+        self.t0 + 0.4831 * (self.t1 - self.t0)
+    }
+    pub fn mid(&self) -> Point {
+        self.curve.eval(self.mid_param())
+    }
+    /// Closest point of the edge: its parameter and distance.
+    pub fn nearest(&self, p: Point) -> (f64, f64) {
+        let mut t = self.curve.project(p, self.t0);
+        if t < self.t0 || t > self.t1 {
+            // Beyond an end: pick the closer one.
+            let (a, b) = (self.start().dist2(p), self.end().dist2(p));
+            t = if a <= b { self.t0 } else { self.t1 };
+        }
+        (t, self.curve.eval(t).dist(p))
+    }
+    /// A rough length, for sizing steps.
+    pub fn length_hint(&self) -> f64 {
+        let n = 8;
+        let mut l = 0.0;
+        let mut p = self.start();
+        for i in 1..=n {
+            let q = self.curve.eval(self.t0 + (self.t1 - self.t0) * i as f64 / n as f64);
+            l += p.dist(q);
+            p = q;
+        }
+        l
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct EdgeUse {
+    pub face: FaceId,
+    pub fwd: bool,
+}
+
+#[derive(Clone, Debug)]
+pub struct Edge {
+    pub geom: Arc<EdgeGeom>,
+    /// Vertices at `t0` and `t1`. Both are `NONE` for a ring.
+    pub v: [VertId; 2],
+    /// The two faces that meet here.
+    pub uses: SmallVec<[EdgeUse; 2]>,
+}
+
+impl Edge {
+    pub fn is_ring(&self) -> bool {
+        self.v[0].is_none()
+    }
+    /// The use on the other side of the edge.
+    pub fn mate(&self, fwd: bool) -> EdgeUse {
+        if self.uses[0].fwd == fwd { self.uses[1] } else { self.uses[0] }
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct Vertex {
+    pub p: Point,
+    /// Radius of the ball in which the curves of the vertex meet.
+    pub tol: f64,
+}
+
+/// A solid. Cloning is cheap, and versions share everything they have in
+/// common.
+#[derive(Clone, Debug, Default)]
+pub struct Body {
+    pub(crate) faces: Store<Arc<Face>>,
+    pub(crate) edges: Store<Edge>,
+    pub(crate) verts: Store<Vertex>,
+    pub(crate) index: crate::bvh::Index,
+}
+
+impl Body {
+    pub fn new() -> Body {
+        Body::default()
+    }
+    #[inline]
+    pub fn face(&self, f: FaceId) -> &Face {
+        self.faces.get(f.0).expect("no such face")
+    }
+    #[inline]
+    pub fn edge(&self, e: EdgeId) -> &Edge {
+        self.edges.get(e.0).expect("no such edge")
+    }
+    #[inline]
+    pub fn vertex(&self, v: VertId) -> &Vertex {
+        self.verts.get(v.0).expect("no such vertex")
+    }
+    pub fn get_face(&self, f: FaceId) -> Option<&Face> {
+        self.faces.get(f.0).map(|f| &**f)
+    }
+    pub fn get_edge(&self, e: EdgeId) -> Option<&Edge> {
+        self.edges.get(e.0)
+    }
+    pub fn faces(&self) -> impl Iterator<Item = (FaceId, &Face)> + '_ {
+        self.faces.iter().map(|(i, f)| (FaceId(i), &**f))
+    }
+    pub fn edges(&self) -> impl Iterator<Item = (EdgeId, &Edge)> + '_ {
+        self.edges.iter().map(|(i, e)| (EdgeId(i), e))
+    }
+    pub fn vertices(&self) -> impl Iterator<Item = (VertId, &Vertex)> + '_ {
+        self.verts.iter().map(|(i, v)| (VertId(i), v))
+    }
+    pub fn face_count(&self) -> usize {
+        self.faces.len()
+    }
+    pub fn edge_count(&self) -> usize {
+        self.edges.len()
+    }
+    pub fn vertex_count(&self) -> usize {
+        self.verts.len()
+    }
+    pub fn is_empty(&self) -> bool {
+        self.faces.is_empty()
+    }
+
+    pub fn add_vertex(&mut self, p: Point) -> VertId {
+        VertId(self.verts.push(Vertex { p, tol: 0.0 }))
+    }
+    pub fn add_vertex_tol(&mut self, p: Point, tol: f64) -> VertId {
+        VertId(self.verts.push(Vertex { p, tol }))
+    }
+    pub fn add_edge(&mut self, geom: Arc<EdgeGeom>, v: [VertId; 2]) -> EdgeId {
+        EdgeId(self.edges.push(Edge { geom, v, uses: SmallVec::new() }))
+    }
+    /// Adds a straight edge between two vertices.
+    pub fn add_line(&mut self, a: VertId, b: VertId) -> EdgeId {
+        let (p, q) = (self.vertex(a).p, self.vertex(b).p);
+        self.add_edge(Arc::new(EdgeGeom::new(Curve::line(p, q), 0.0, p.dist(q))), [a, b])
+    }
+    /// Adds a face and registers it with its edges.
+    pub fn add_face(&mut self, face: Face) -> FaceId {
+        let id = FaceId(self.faces.capacity() as u32);
+        for fin in face.fins() {
+            let e = self.edges.get_mut(fin.edge.0).expect("face uses an unknown edge");
+            e.uses.push(EdgeUse { face: id, fwd: fin.fwd });
+        }
+        let got = self.faces.push(Arc::new(face));
+        debug_assert_eq!(got, id.0);
+        self.index.add(id);
+        id
+    }
+    /// Removes a face and its uses. Edges stay, even without uses.
+    pub fn remove_face(&mut self, f: FaceId) -> Option<Arc<Face>> {
+        let face = self.faces.remove(f.0)?;
+        for fin in face.fins() {
+            if let Some(e) = self.edges.get_mut(fin.edge.0)
+                && let Some(i) = e.uses.iter().position(|u| u.face == f && u.fwd == fin.fwd)
+            {
+                e.uses.remove(i);
+            }
+        }
+        Some(face)
+    }
+    pub fn remove_edge(&mut self, e: EdgeId) {
+        self.edges.remove(e.0);
+    }
+    pub fn remove_vertex(&mut self, v: VertId) {
+        self.verts.remove(v.0);
+    }
+
+    /// The face's boundary laid out in surface parameters.
+    pub fn chart(&self, f: FaceId) -> &Arc<Chart> {
+        let face = self.face(f);
+        face.chart.get_or_init(|| {
+            let surface = work_surface(
+                &face.surface,
+                face.fins().map(|fin| &*self.edge(fin.edge).geom),
+            );
+            let loops = face.loops.iter().map(|l| self.loop_chart(&surface, l)).collect();
+            Arc::new(Chart::from_loops(surface, face.sense, loops))
+        })
+    }
+
+    fn loop_chart(&self, surface: &Surface, l: &Loop) -> Arc<LoopChart> {
+        let make = || {
+            Arc::new(LoopChart::new(
+                surface,
+                l.iter().map(|fin| (self.edge(fin.edge).geom.clone(), fin.fwd)),
+            ))
+        };
+        let c = l.0.chart.get_or_init(make);
+        // The layout of a sphere depends on the axis chosen for the face.
+        if c.fits(surface) { c.clone() } else { make() }
+    }
+
+    pub fn face_bbox(&self, f: FaceId) -> Aabb {
+        let face = self.face(f);
+        *face.bbox.get_or_init(|| {
+            let mut b = Aabb::EMPTY;
+            for fin in face.fins() {
+                b = b.union(self.edge(fin.edge).geom.bbox);
+            }
+            face.surface.extreme_points(|p| {
+                if !b.contains(p) && self.chart(f).contains(p) {
+                    b.add(p);
+                }
+            });
+            b
+        })
+    }
+
+    pub fn bbox(&self) -> Aabb {
+        self.index.bbox(self)
+    }
+
+    /// Outward direction inside the face, square to a fin, at a point of it:
+    /// it points from the edge into the face.
+    pub fn into_face(&self, f: &Face, fin_tangent: Vec3, p: Point) -> Vec3 {
+        f.normal(p).cross(fin_tangent)
+    }
+
+    /// Groups faces that are connected through edges.
+    pub fn shells(&self) -> Vec<Vec<FaceId>> {
+        let mut seen = vec![false; self.faces.capacity()];
+        let mut out = Vec::new();
+        for (id, _) in self.faces() {
+            if seen[id.0 as usize] {
+                continue;
+            }
+            seen[id.0 as usize] = true;
+            let mut shell = vec![id];
+            let mut i = 0;
+            while i < shell.len() {
+                for fin in self.face(shell[i]).fins() {
+                    for u in &self.edge(fin.edge).uses {
+                        if !std::mem::replace(&mut seen[u.face.0 as usize], true) {
+                            shell.push(u.face);
+                        }
+                    }
+                }
+                i += 1;
+            }
+            out.push(shell);
+        }
+        out
+    }
+
+    /// A copy moved by `t`.
+    pub fn transformed(&self, t: &Transform) -> Body {
+        let mut out = Body::new();
+        let mut vmap = vec![VertId::NONE; self.verts.capacity()];
+        for (id, v) in self.vertices() {
+            vmap[id.0 as usize] = out.add_vertex_tol(t.point(v.p), v.tol * t.scale);
+        }
+        let mut emap = vec![EdgeId::NONE; self.edges.capacity()];
+        for (id, e) in self.edges() {
+            let k = e.geom.curve.param_scale(t.scale);
+            let g = EdgeGeom::new(e.geom.curve.transformed(t), e.geom.t0 * k, e.geom.t1 * k);
+            let v = e.v.map(|v| if v.is_none() { v } else { vmap[v.0 as usize] });
+            emap[id.0 as usize] = out.add_edge(Arc::new(g), v);
+        }
+        let mirror = t.is_mirror();
+        for (_, f) in self.faces() {
+            let (s, flip) = f.surface.transformed(t);
+            let loops = f.loops.iter().map(|l| {
+                let mut l: Vec<Fin> = l
+                    .iter()
+                    .map(|x| Fin { edge: emap[x.edge.0 as usize], fwd: x.fwd != mirror })
+                    .collect();
+                if mirror {
+                    l.reverse();
+                }
+                l
+            });
+            out.add_face(Face::new(s, f.sense != flip, loops).with_tag(f.tag));
+        }
+        out
+    }
+
+    /// The faces of `other` added as further lumps, without looking at how the
+    /// two bodies meet.
+    pub fn append(&mut self, other: &Body) {
+        let mut vmap = vec![VertId::NONE; other.verts.capacity()];
+        for (id, v) in other.vertices() {
+            vmap[id.0 as usize] = self.add_vertex_tol(v.p, v.tol);
+        }
+        let mut emap = vec![EdgeId::NONE; other.edges.capacity()];
+        for (id, e) in other.edges() {
+            let v = e.v.map(|v| if v.is_none() { v } else { vmap[v.0 as usize] });
+            emap[id.0 as usize] = self.add_edge(e.geom.clone(), v);
+        }
+        for (_, f) in other.faces() {
+            let loops = f.loops.iter().map(|l| {
+                l.iter()
+                    .map(|x| Fin { edge: emap[x.edge.0 as usize], fwd: x.fwd })
+                    .collect::<Vec<_>>()
+            });
+            self.add_face(Face::new(f.surface.clone(), f.sense, loops).with_tag(f.tag));
+        }
+    }
+
+    /// Table chunks shared with another version, for tests and measurements.
+    pub fn shared_chunks(&self, other: &Body) -> usize {
+        self.faces.shared_chunks(&other.faces)
+            + self.edges.shared_chunks(&other.edges)
+            + self.verts.shared_chunks(&other.verts)
+    }
+}
