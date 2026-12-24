@@ -40,8 +40,10 @@ pub fn touching() {
         for k in 0..6 {
             let t = if k == 0 { Transform::IDENTITY } else { turned(&mut r) };
             let l = 1.5 * big;
-            let a = cylinder(&Frame::from_z(vec3(0.0, 0.0, -l), Vec3::Z), big, 2.0 * l).transformed(&t);
-            let b = cylinder(&Frame::from_z(vec3(-l, big - small, 0.0), Vec3::X), small, 2.0 * l).transformed(&t);
+            let a =
+                cylinder(&Frame::from_z(vec3(0.0, 0.0, -l), Vec3::Z), big, 2.0 * l).transformed(&t);
+            let b = cylinder(&Frame::from_z(vec3(-l, big - small, 0.0), Vec3::X), small, 2.0 * l)
+                .transformed(&t);
             println!("{big}/{small} turn {k}: {}", verdict(&a, &b, |_| None));
         }
     }
@@ -53,13 +55,19 @@ pub fn parallel() {
     for e in [0.0, 1e-9, 1e-8, 1e-7, 1e-6, 1e-5, 1e-4, 1e-3, 1e-2] {
         for k in 0..3 {
             let t = if k == 0 { Transform::IDENTITY } else { turned(&mut r) };
-            let a = cylinder(&Frame::from_z(vec3(0.0, 0.0, 0.0), Vec3::Z), 10.0, 30.0).transformed(&t);
-            let b = cylinder(&Frame::from_z(vec3(12.0, 0.0, -5.0), vec3(0.3 * e, e, 1.0)), 8.0, 40.0).transformed(&t);
+            let a =
+                cylinder(&Frame::from_z(vec3(0.0, 0.0, 0.0), Vec3::Z), 10.0, 30.0).transformed(&t);
+            let b =
+                cylinder(&Frame::from_z(vec3(12.0, 0.0, -5.0), vec3(0.3 * e, e, 1.0)), 8.0, 40.0)
+                    .transformed(&t);
             // The common part of parallel ones is a lens times the length.
             let (d, p, q) = (12.0f64, 10.0f64, 8.0f64);
             let (x, y) = ((d * d + p * p - q * q) / (2.0 * d), (d * d + q * q - p * p) / (2.0 * d));
             let lens = p * p * (x / p).acos() + q * q * (y / q).acos() - d * (p * p - x * x).sqrt();
-            println!("tilt {e:e} turn {k}: {}", verdict(&a, &b, |op| (op == Op::Intersect).then_some(30.0 * lens)));
+            println!(
+                "tilt {e:e} turn {k}: {}",
+                verdict(&a, &b, |op| (op == Op::Intersect).then_some(30.0 * lens))
+            );
         }
     }
 }
@@ -87,14 +95,23 @@ pub fn slit() {
         let z = n * lean.cos() + d * lean.sin();
         let e = n.reject(z).unit();
         let deep = r.size(-3.0, -0.5);
-        let rod = cone(&Frame::from_z(p - n * deep + e, z), 1.0, 0.2, if k % 2 == 0 { 0.2 } else { 1.0 }).transformed(&t);
+        let rod =
+            cone(&Frame::from_z(p - n * deep + e, z), 1.0, 0.2, if k % 2 == 0 { 0.2 } else { 1.0 })
+                .transformed(&t);
         let b = match boolean(&ring, &rod, Op::Subtract) {
             Ok(b) => b,
             Err(e) => {
                 bad[3] += 1;
-                *why.entry(format!("{e}").chars().filter(|c| !c.is_ascii_digit()).collect::<String>()).or_insert(0) += 1;
-                if bad[3] < 3 { println!("refused, case {k}: {deep:.1e} deep at u {u} v {v} w {w} lean {lean}: {e}") }
-                continue
+                *why.entry(
+                    format!("{e}").chars().filter(|c| !c.is_ascii_digit()).collect::<String>(),
+                )
+                .or_insert(0) += 1;
+                if bad[3] < 3 {
+                    println!(
+                        "refused, case {k}: {deep:.1e} deep at u {u} v {v} w {w} lean {lean}: {e}"
+                    )
+                }
+                continue;
             }
         };
         // The middle of the tube on the other side is inside.
@@ -109,7 +126,11 @@ pub fn slit() {
                 if off.abs() > 1e-6 {
                     bad[1] += 1;
                     if bad[1] < 4 {
-                        println!("case {k}: slit {deep:.1e} deep at u {u} v {v} w {w} lean {lean}: volume off by {off}, check {}, audit {}", topo::check(&c, 1e-6).is_ok(), heartwood::audit::audit_body(&c).is_ok());
+                        println!(
+                            "case {k}: slit {deep:.1e} deep at u {u} v {v} w {w} lean {lean}: volume off by {off}, check {}, audit {}",
+                            topo::check(&c, 1e-6).is_ok(),
+                            heartwood::audit::audit_body(&c).is_ok()
+                        );
                     }
                 }
             }
@@ -117,7 +138,10 @@ pub fn slit() {
         }
     }
     println!("reasons {why:?}");
-    println!("of 400 rings with a slit: the inside test is wrong in {}, the next cut is wrong in {} and refused in {}, the first is refused in {}", bad[0], bad[1], bad[2], bad[3]);
+    println!(
+        "of 400 rings with a slit: the inside test is wrong in {}, the next cut is wrong in {} and refused in {}, the first is refused in {}",
+        bad[0], bad[1], bad[2], bad[3]
+    );
 }
 
 /// Rings and tools whose axes are almost the same, and cones cut almost along a ruling.
@@ -128,10 +152,17 @@ pub fn nearly() {
         for k in 0..2 {
             let t = if k == 0 { Transform::IDENTITY } else { turned(&mut r) };
             let ring = torus(&Frame::WORLD, 10.0, 3.0).transformed(&t);
-            let tool = half(vec3(0.3 * e, e, 1.0).unit(), vec3(0.0, 0.0, 1.0), 40.0).transformed(&t);
-            println!("ring cut by a plane tilted by {e:e}, turn {k}: {}", verdict(&ring, &tool, |_| None));
+            let tool =
+                half(vec3(0.3 * e, e, 1.0).unit(), vec3(0.0, 0.0, 1.0), 40.0).transformed(&t);
+            println!(
+                "ring cut by a plane tilted by {e:e}, turn {k}: {}",
+                verdict(&ring, &tool, |_| None)
+            );
             let ball = sphere(&Frame::WORLD.at(vec3(e, 0.0, 1.0)), 10.0).transformed(&t);
-            println!("ring and ball {e:e} mm off its axis, turn {k}: {}", verdict(&ring, &ball, |_| None));
+            println!(
+                "ring and ball {e:e} mm off its axis, turn {k}: {}",
+                verdict(&ring, &ball, |_| None)
+            );
             let at = |z: f64| vec3(e, 0.0, z);
             for (name, tool) in [
                 ("rod", cylinder(&Frame::from_z(at(-20.0), Vec3::Z), 10.0, 40.0)),
@@ -140,7 +171,10 @@ pub fn nearly() {
                 ("tilted rod", cylinder(&Frame::from_z(at(-20.0), vec3(0.0, e, 1.0)), 10.0, 40.0)),
                 ("small ball", sphere(&Frame::WORLD.at(at(0.0)), 7.5)),
             ] {
-                println!("ring and {name} {e:e} off its axis, turn {k}: {}", verdict(&ring, &tool.transformed(&t), |_| None));
+                println!(
+                    "ring and {name} {e:e} off its axis, turn {k}: {}",
+                    verdict(&ring, &tool.transformed(&t), |_| None)
+                );
             }
         }
     }
@@ -153,7 +187,10 @@ pub fn nearly() {
             let n = vec3(-a.cos(), 0.0, a.sin());
             let p = vec3(20.0, 0.0, 40.0);
             let tool = half(n, p + n * h, 300.0);
-            println!("cone cut {h} from its tip, {e:e} off a ruling: {}", verdict(&body, &tool, |_| None));
+            println!(
+                "cone cut {h} from its tip, {e:e} off a ruling: {}",
+                verdict(&body, &tool, |_| None)
+            );
         }
     }
 }
@@ -163,7 +200,8 @@ pub fn refused() {
     use heartwood::geom::Surface;
     use heartwood::intersect::*;
     use heartwood::math::{Aabb, poly::Zeros};
-    let (u, v, w, lean, deep) = (4.145602575790592, 0.4746185620426866, 2.3867499402190706, 1.0407151276763682, 2.9e-2);
+    let (u, v, w, lean, deep) =
+        (4.145602575790592, 0.4746185620426866, 2.3867499402190706, 1.0407151276763682, 2.9e-2);
     let ring = torus(&Frame::WORLD, 10.0, 3.0);
     let s = Surface::Torus { f: Frame::WORLD, major: 10.0, minor: 3.0 };
     let p = s.eval(heartwood::math::vec::vec2(u, v));
@@ -172,16 +210,33 @@ pub fn refused() {
     let d = a * f64::cos(w) + n.cross(a) * f64::sin(w);
     let z = n * f64::cos(lean) + d * f64::sin(lean);
     let e = n.reject(z).unit();
-    for (name, rod) in [("cone 0.2 high", cone(&Frame::from_z(p - n * deep + e, z), 1.0, 0.2, 0.2)), ("cone 1 high", cone(&Frame::from_z(p - n * deep + e, z), 1.0, 0.2, 1.0)), ("rod", cylinder(&Frame::from_z(p - n * deep + e, z), 1.0, 1.0))] {
+    for (name, rod) in [
+        ("cone 0.2 high", cone(&Frame::from_z(p - n * deep + e, z), 1.0, 0.2, 0.2)),
+        ("cone 1 high", cone(&Frame::from_z(p - n * deep + e, z), 1.0, 0.2, 1.0)),
+        ("rod", cylinder(&Frame::from_z(p - n * deep + e, z), 1.0, 1.0)),
+    ] {
         println!("{name}: {:?}", boolean(&ring, &rod, Op::Subtract).map(|b| b.face_count()));
         for (id, f) in rod.faces() {
             let bb = rod.face_bbox(id);
             match intersect_surfaces(&s, &f.surface, &bb.grow(1e-7), 1e-7) {
                 SurfacePair::Meets { curves, singular } => {
-                    println!("  with {:.9}: {} curves, singular {singular:?}, box {bb:?}", format!("{:?}", f.surface), curves.len());
+                    println!(
+                        "  with {:.9}: {} curves, singular {singular:?}, box {bb:?}",
+                        format!("{:?}", f.surface),
+                        curves.len()
+                    );
                     for c in &curves {
                         let q = [c.t0, 0.5 * (c.t0 + c.t1), c.t1].map(|t| c.curve.eval(t));
-                        println!("    {:.8} {}..{} closed {} ends {:?} {:?} off {:?}", format!("{:?}", c.curve), c.t0, c.t1, c.closed, q[0], q[2], q.map(|q| s.dist(q).abs().max(f.surface.dist(q).abs())));
+                        println!(
+                            "    {:.8} {}..{} closed {} ends {:?} {:?} off {:?}",
+                            format!("{:?}", c.curve),
+                            c.t0,
+                            c.t1,
+                            c.closed,
+                            q[0],
+                            q[2],
+                            q.map(|q| s.dist(q).abs().max(f.surface.dist(q).abs()))
+                        );
                     }
                 }
                 x => println!("  {x:?}"),
@@ -195,9 +250,26 @@ pub fn refused() {
                 for f in g.uses.iter().map(|u| rod.face(u.face)) {
                     let bb = Aabb::from_points([q - Vec3::splat(1.0), q + Vec3::splat(1.0)]);
                     for region in [bb, rod.bbox()] {
-                        let SurfacePair::Meets { curves, .. } = intersect_surfaces(&s, &f.surface, &region, 1e-7) else { continue };
-                        let far: Vec<String> = curves.iter().map(|c| format!("{:.1e} at {:.3} of {:.3}", c.curve.eval(c.curve.project(q, c.t0)).dist(q), c.curve.project(q, c.t0), c.t1)).collect();
-                        println!("    {q:?} from the curves with {:.5}: {far:?}", format!("{:?}", f.surface));
+                        let SurfacePair::Meets { curves, .. } =
+                            intersect_surfaces(&s, &f.surface, &region, 1e-7)
+                        else {
+                            continue;
+                        };
+                        let far: Vec<String> = curves
+                            .iter()
+                            .map(|c| {
+                                format!(
+                                    "{:.1e} at {:.3} of {:.3}",
+                                    c.curve.eval(c.curve.project(q, c.t0)).dist(q),
+                                    c.curve.project(q, c.t0),
+                                    c.t1
+                                )
+                            })
+                            .collect();
+                        println!(
+                            "    {q:?} from the curves with {:.5}: {far:?}",
+                            format!("{:?}", f.surface)
+                        );
                     }
                 }
             }

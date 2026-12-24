@@ -12,7 +12,19 @@ target/release/accuracy sections 20 "plane and"     # only the functions with th
 target/release/accuracy curves 5 "" parts           # sizes of ordinary parts only
 ```
 
-Run `open.py` again after every change of the kernel.
+Run `open.py` again after every change of the kernel, and build again.
+
+| Group | What it measures |
+|---|---|
+| `elementary`, `vectors`, `polynomials` | the module `math` |
+| `surfaces`, `curves`, `sections`, `boxes` | the module `geom`, and curves of two surfaces |
+| `crossings`, `quadrics` | lines and conics against surfaces |
+| `splines` | curves, surfaces, cones of normals and closest points in `geom/nurbs`, and the bounds in `intersect/free/side.rs` |
+| `solids` | a boolean of two simple bodies, and then the inside tests, rays and closest points of the result |
+| `masses`, `trees`, `meshes`, `sheets` | volumes, box trees, meshes, cuts through free-form surfaces |
+| `slit`, `nearly`, `parallel`, `touching`, `refused` | bodies drawn by hand for which an error matters. They take no further arguments. |
+
+Four more groups look at one stored input. They take the list of numbers without its brackets as the fourth argument: `debug` (a curve and a surface, then the two numbers of their kinds), `dsect` and `boxed` (two surfaces, then their kinds), `dspl` (a spline, then `curve`, `surface` or `cell`), `dcase` and `wrong` (two solids). With `NO_RINGS=1` in the environment the solids leave out rings. The worst input of each function is in [worst.txt](worst.txt).
 
 For each function the output has the number of inputs, how many of them broke the promise, and the worst input for each measure of the error. Inputs are lists of hexadecimal floats. How a list turns into a surface or a curve is said in `shape.rs` and `crossings.rs`. A frame is its origin, its `z` and a hint for its `x`.
 

@@ -241,7 +241,12 @@ pub fn roots(c: &[Q], a: &Q, b: &Q) -> Vec<Q> {
             && vals[i + 1].abs() > zero
             && vals[i].sign() != vals[i + 1].sign()
         {
-            put(root_between(&|x| (horner(c, x), horner(&d, x)), &stops[i], &stops[i + 1], vals[i].sign()));
+            put(root_between(
+                &|x| (horner(c, x), horner(&d, x)),
+                &stops[i],
+                &stops[i + 1],
+                vals[i].sign(),
+            ));
         }
     }
     out
@@ -257,7 +262,11 @@ pub fn root_between(g: &dyn Fn(&Q) -> (Q, Q), a: &Q, b: &Q, sa: i32) -> Q {
         if f.sign() == 0 {
             return x;
         }
-        if f.sign() == sa { a = x.clone() } else { b = x.clone() }
+        if f.sign() == sa {
+            a = x.clone()
+        } else {
+            b = x.clone()
+        }
         let step = if d.sign() == 0 { q(f64::MAX) } else { &f / &d };
         let mut y = &x - &step;
         if !(y > a && y < b) || step.abs() * 2.0 > last.abs() {

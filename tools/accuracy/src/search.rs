@@ -184,7 +184,8 @@ pub fn climb(
                 best.loose.push(got.loose);
             }
         }
-        let mut keep = |slot: fn(&mut Best) -> &mut Option<(Got, Vec<f64>)>, by: fn(&Got) -> f64| {
+        let mut keep = |slot: fn(&mut Best) -> &mut Option<(Got, Vec<f64>)>,
+                        by: fn(&Got) -> f64| {
             let s = slot(best);
             if s.as_ref().is_none_or(|o| by(got) > by(&o.0)) {
                 *s = Some((got.clone(), g.to_vec()));
@@ -233,7 +234,10 @@ pub fn climb(
         }
     });
     let mut b = all.into_inner().unwrap();
-    print!("## {name}\n{} inputs, {} drawn; broken {} ({} of the drawn)", b.tried, b.drawn, b.bad, b.bad_drawn);
+    print!(
+        "## {name}\n{} inputs, {} drawn; broken {} ({} of the drawn)",
+        b.tried, b.drawn, b.bad, b.bad_drawn
+    );
     if !b.loose.is_empty() {
         b.loose.sort_by(f64::total_cmp);
         let at = |k: f64| b.loose[((b.loose.len() - 1) as f64 * k) as usize];
@@ -242,7 +246,14 @@ pub fn climb(
     println!();
     for (what, x) in [("score", &b.top), ("abs", &b.abs), ("rel", &b.rel), ("broken", &b.broken)] {
         if let Some((g, i)) = x {
-            println!("  {what}: score {:.3e} abs {:.3e} rel {:.3e} {}\n    {}", g.score, g.abs, g.rel, g.note, list(i));
+            println!(
+                "  {what}: score {:.3e} abs {:.3e} rel {:.3e} {}\n    {}",
+                g.score,
+                g.abs,
+                g.rel,
+                g.note,
+                list(i)
+            );
         }
     }
 }

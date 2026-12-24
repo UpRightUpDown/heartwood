@@ -97,7 +97,9 @@ pub type Poly = Vec<Q>;
 
 pub fn padd(a: &Poly, b: &Poly) -> Poly {
     let zero = q(0.0);
-    (0..a.len().max(b.len())).map(|i| a.get(i).unwrap_or(&zero) + b.get(i).unwrap_or(&zero)).collect()
+    (0..a.len().max(b.len()))
+        .map(|i| a.get(i).unwrap_or(&zero) + b.get(i).unwrap_or(&zero))
+        .collect()
 }
 pub fn pscale(a: &Poly, k: &Q) -> Poly {
     a.iter().map(|x| x * k).collect()
@@ -139,7 +141,9 @@ impl Chart {
 
 /// The exact point of a curve with a formula.
 pub fn curve_at(c: &Curve, t: &Q) -> V {
-    let mix = |o: &Vec3, a: (&Vec3, Q), b: (&Vec3, Q)| v(*o).plus(&v(*a.0).times(&a.1)).plus(&v(*b.0).times(&b.1));
+    let mix = |o: &Vec3, a: (&Vec3, Q), b: (&Vec3, Q)| {
+        v(*o).plus(&v(*a.0).times(&a.1)).plus(&v(*b.0).times(&b.1))
+    };
     match c {
         Curve::Line { o, d } => v(*o).plus(&v(*d).times(t)),
         Curve::Circle { f, r } => mix(&f.o, (&f.x, t.cos() * *r), (&f.y, t.sin() * *r)),
@@ -153,7 +157,15 @@ pub fn curve_at(c: &Curve, t: &Q) -> V {
 /// A curve between two parameters as pieces of quotients of polynomials.
 pub fn charts(c: &Curve, t0: f64, t1: f64) -> Vec<Chart> {
     // o w + a cx + b cy
-    let mix = |o: Vec3, a: Vec3, ka: f64, b: Vec3, kb: f64, w: &Poly, cx: &Poly, cy: &Poly| -> [Poly; 3] {
+    let mix = |o: Vec3,
+               a: Vec3,
+               ka: f64,
+               b: Vec3,
+               kb: f64,
+               w: &Poly,
+               cx: &Poly,
+               cy: &Poly|
+     -> [Poly; 3] {
         std::array::from_fn(|i| {
             let x = padd(&pscale(w, &q(o[i])), &pscale(cx, &(q(a[i]) * ka)));
             padd(&x, &pscale(cy, &(q(b[i]) * kb)))
@@ -169,9 +181,17 @@ pub fn charts(c: &Curve, t0: f64, t1: f64) -> Vec<Chart> {
             plain(mix(f.o, f.y, 1.0, f.x, 1.0, &one(), &line(1.0), &sq))
         }
         Curve::Hyperbola { f, a, b } => {
-            let (w, ch, sh) = (line(2.0), vec![q(1.0), q(0.0), q(1.0)], vec![q(-1.0), q(0.0), q(1.0)]);
+            let (w, ch, sh) =
+                (line(2.0), vec![q(1.0), q(0.0), q(1.0)], vec![q(-1.0), q(0.0), q(1.0)]);
             let e = |t: f64| Q(q(t).0.exp());
-            vec![Chart { h: mix(f.o, f.x, *a, f.y, *b, &w, &ch, &sh), w, from: e(t0), to: e(t1), kind: 2, mid: q(0.0) }]
+            vec![Chart {
+                h: mix(f.o, f.x, *a, f.y, *b, &w, &ch, &sh),
+                w,
+                from: e(t0),
+                to: e(t1),
+                kind: 2,
+                mid: q(0.0),
+            }]
         }
         Curve::Circle { .. } | Curve::Ellipse { .. } => {
             let (f, a, b) = match c {
@@ -193,7 +213,14 @@ pub fn charts(c: &Curve, t0: f64, t1: f64) -> Vec<Chart> {
                     let cx = psub(&pscale(&c0, &cm), &pscale(&s0, &sm));
                     let sx = padd(&pscale(&c0, &sm), &pscale(&s0, &cm));
                     let w = vec![q(1.0), q(0.0), q(1.0)];
-                    Chart { h: mix(f.o, f.x, a, f.y, b, &w, &cx, &sx), w, from: -&end, to: end, kind: 1, mid }
+                    Chart {
+                        h: mix(f.o, f.x, a, f.y, b, &w, &cx, &sx),
+                        w,
+                        from: -&end,
+                        to: end,
+                        kind: 1,
+                        mid,
+                    }
                 })
                 .collect()
         }
@@ -232,7 +259,13 @@ pub fn events(s: &Exact, c: &Curve, t0: f64, t1: f64) -> Vec<(Q, bool)> {
     for c in charts(c, t0, t1) {
         let (f, n) = equation(s, &c);
         // The derivative of f / w^n, without the denominator.
-        let turn = psub(&pmul(&derivative(&f), &c.w), &pscale(&pmul(&f, &derivative(&c.w).into_iter().chain([q(0.0)]).collect()), &q(n as f64)));
+        let turn = psub(
+            &pmul(&derivative(&f), &c.w),
+            &pscale(
+                &pmul(&f, &derivative(&c.w).into_iter().chain([q(0.0)]).collect()),
+                &q(n as f64),
+            ),
+        );
         out.push((c.param(&c.from), false));
         out.extend(roots(&f, &c.from, &c.to).iter().map(|x| (c.param(x), true)));
         out.extend(roots(&turn, &c.from, &c.to).iter().map(|x| (c.param(x), false)));
@@ -267,18 +300,24 @@ pub fn frame(g: &[f64]) -> Option<Frame> {
 pub fn draw_sizes(r: &mut Rng, kind: usize, lo: f64, hi: f64) -> Vec<f64> {
     let a = r.size(lo, hi);
     match kind {
-        2 => vec![if r.upto(3) == 0 { 0.0 } else { a }, match r.upto(4) {
-            0 => r.size(-6.0, 0.0),
-            1 => std::f64::consts::FRAC_PI_2 - r.size(-6.0, 0.0),
-            _ => r.range(0.05, 1.5),
-        }],
-        4 => vec![a, match r.upto(4) {
-            // Rings whose tube almost closes, slender ones, and all others.
-            0 => a * (1.0 + r.sign() * r.size(-12.0, -1.0)),
-            1 => a * r.size(-6.0, 0.0),
-            2 => a * r.size(0.0, 2.0),
-            _ => a * r.unit(),
-        }],
+        2 => vec![
+            if r.upto(3) == 0 { 0.0 } else { a },
+            match r.upto(4) {
+                0 => r.size(-6.0, 0.0),
+                1 => std::f64::consts::FRAC_PI_2 - r.size(-6.0, 0.0),
+                _ => r.range(0.05, 1.5),
+            },
+        ],
+        4 => vec![
+            a,
+            match r.upto(4) {
+                // Rings whose tube almost closes, slender ones, and all others.
+                0 => a * (1.0 + r.sign() * r.size(-12.0, -1.0)),
+                1 => a * r.size(-6.0, 0.0),
+                2 => a * r.size(0.0, 2.0),
+                _ => a * r.unit(),
+            },
+        ],
         _ => vec![a, 0.0],
     }
 }
@@ -292,7 +331,9 @@ pub fn surface(kind: usize, g: &[f64]) -> Option<Surface> {
     Some(match kind {
         0 => Surface::Plane(f),
         1 if fine(a) => Surface::Cylinder { f, r: a },
-        2 if (a == 0.0 || fine(a)) && b > least && b < std::f64::consts::FRAC_PI_2 - least => Surface::cone(f, a, b),
+        2 if (a == 0.0 || fine(a)) && b > least && b < std::f64::consts::FRAC_PI_2 - least => {
+            Surface::cone(f, a, b)
+        }
         3 if fine(a) => Surface::Sphere { f, r: a },
         4 if fine(a) && fine(b) => Surface::Torus { f, major: a, minor: b },
         _ => return None,
