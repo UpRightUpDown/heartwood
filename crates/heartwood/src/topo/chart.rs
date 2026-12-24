@@ -1281,9 +1281,11 @@ impl Chart {
             let mut at: SmallVec<[Option<f64>; 8]> = smallvec![None; hits.len()];
             for t in turns {
                 let Some((_, strands)) = t.strands.filter(|s| s.0 == before) else { continue };
-                for b in strands {
+                // The first one goes to the place and the second one comes back.
+                for (b, up) in strands.into_iter().zip([before, !before]) {
                     let off = |k: usize| angle_diff(hits[k].b, b).abs();
-                    let own = (0..hits.len()).filter(|&k| hits[k].lp == t.lp && at[k].is_none());
+                    let own = |k: &usize| hits[*k].lp == t.lp && hits[*k].up == up && at[*k].is_none();
+                    let own = (0..hits.len()).filter(own);
                     if let Some(k) = own.min_by(|&j, &k| off(j).total_cmp(&off(k))) {
                         at[k] = Some(b);
                     }
