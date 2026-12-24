@@ -835,5 +835,11 @@ pub fn between(
             }
         }
     }
-    best.map(|b| b.1)
+    // An end without a clear direction would make trouble for everything that
+    // is done with the body later.
+    let is_loose = |g: &EdgeGeom| match &g.curve {
+        Curve::Section(s) => s.is_loose_at(g.t0) || s.is_loose_at(g.t1),
+        _ => false,
+    };
+    best.map(|b| b.1).filter(|p| !is_loose(&p.geom))
 }

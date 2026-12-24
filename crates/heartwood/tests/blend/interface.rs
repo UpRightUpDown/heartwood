@@ -285,3 +285,24 @@ fn strips_that_meet_outside_a_round_face() {
         assert!(round(&b, &e, r).is_err(), "{r}");
     }
 }
+
+/// A crescent between two round walls. The contacts on its floor cross at an
+/// ever smaller angle as the horn gets narrower.
+#[test]
+fn a_crescent_with_a_sharp_horn() {
+    let a = cylinder(&Frame::WORLD, 3.25, 6.0);
+    // The angle between the contacts is 13 degrees, then 1.7.
+    for (x, fits) in [(2.65, true), (2.5031, true), (2.50001, false), (2.45, false)] {
+        let hole = cylinder(&Frame::WORLD.at(vec3(x, 0.0, -1.0)), 3.25, 8.0);
+        let b = subtract(&a, &hole).unwrap();
+        let mut list = edges_where(&b, |p| p.z == 0.0);
+        list.extend(edges_where(&b, |p| p.y > 0.0 && p.z > 0.0 && p.z < 6.0));
+        list.dedup();
+        assert_eq!(list.len(), 3);
+        match round(&b, &list, 1.25) {
+            Ok(c) if fits => sound(&c),
+            Err(_) if !fits => {}
+            r => panic!("{x}: {:?}", r.map(|_| ())),
+        }
+    }
+}

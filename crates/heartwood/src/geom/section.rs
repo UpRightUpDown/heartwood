@@ -87,12 +87,14 @@ impl SectionCurve {
         }
         // The height of one surface over the other is a quadratic form in the
         // tangent plane, and the curve leaves along one of its zero directions.
-        let e = self.nodes[i].d.reject(na).unit();
-        let f = na.cross(e);
+        // `form` gives it in the directions `e`, `f` and between them.
         let side = if na.dot(nb) < 0.0 { -1.0 } else { 1.0 };
         let gap = |t: Vec3| self.a.normal_curvature(p, t) - side * self.b.normal_curvature(p, t);
-        let (qe, qf) = (gap(e), gap(f));
-        let qm = gap((e + f).unit()) - 0.5 * (qe + qf);
+        let form = |e: Vec3, f: Vec3| {
+            let (qe, qf) = (gap(e), gap(f));
+            let qm = gap((e + f).unit()) - 0.5 * (qe + qf);
+            (qe, qm, (qm * qm - qe * qf).max(0.0).sqrt())
+        };
         // How fast the surfaces bend at this place. The bound for a whole torus
         // is of no use where its inside is narrow.
         let near = |s: &Surface| match s {
@@ -102,14 +104,27 @@ impl SectionCurve {
             _ => s.max_curvature(p),
         };
         let bend = near(&self.a).max(near(&self.b));
-        let root = (qm * qm - qe * qf).max(0.0).sqrt();
-        let turn = -qe / if qm < 0.0 { qm - root } else { qm + root };
+        let e = na.any_perp();
+        let root = form(e, na.cross(e)).2;
+        if root <= 0.004 * bend {
+            return false;
+        }
         let reach = 2e-3 / bend * (root / bend).min(1.0);
-        if !(root > 0.05 * bend && turn.abs() < 0.5) {
+        // Tracing towards such a point can leave many nodes in a small space,
+        // in odd places. The first one farther away shows which way it is.
+        let away = |m: &&Node| (m.t - self.nodes[i].t).abs() > reach;
+        let far =
+            if last { self.nodes.iter().rev().find(away) } else { self.nodes.iter().find(away) };
+        let far = far.unwrap_or(&self.nodes[n - 1 - i]);
+        let way = (far.p - p).reject(na);
+        let e = if last { -way.unit() } else { way.unit() };
+        let f = na.cross(e);
+        let (qe, qm, root) = form(e, f);
+        let turn = -qe / if qm < 0.0 { qm - root } else { qm + root };
+        if way.norm() < 0.5 * far.p.dist(p) || turn.abs() > 0.5 {
             return false;
         }
         self.nodes[i].d = (e + f * turn).unit();
-        // Tracing towards such a point can leave many nodes in a small space.
         let end = self.nodes[i];
         let mut left = n;
         self.nodes.retain(|m| {
@@ -128,6 +143,17 @@ impl SectionCurve {
             self.nodes.insert(if last { n - 1 } else { 1 }, Node { t, p: q, d });
         }
         true
+    }
+
+    /// Whether the curve ends at `t` in a point where its surfaces touch and
+    /// open so slowly that the direction there is lost in rounding.
+    pub fn is_loose_at(&self, t: f64) -> bool {
+        let last = 2.0 * t > self.domain().1;
+        let end = &self.nodes[if last { self.nodes.len() - 1 } else { 0 }];
+        !self.closed
+            && !self.touch[last as usize]
+            && (t - end.t).abs() < 1e-6
+            && self.a.normal(end.p).cross(self.b.normal(end.p)).norm() <= 1e-6
     }
 
     pub fn domain(&self) -> (f64, f64) {
@@ -253,6 +279,8 @@ pub fn slide(a: &Surface, b: &Surface, h: Point, dir: Vec3) -> (Point, Vec3, Vec
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::geom::Curve;
+    use crate::intersect::{SurfacePair, intersect_surfaces};
     use crate::math::{Frame, sin_cos, vec::vec3};
     use std::f64::consts::TAU;
 
@@ -301,6 +329,55 @@ mod tests {
                     assert!((slope - d).norm() < 1e-4, "{n}: {slope:?} {d:?} at {t:e}");
                 }
             }
+        }
+    }
+
+    /// Two tubes of one radius that lie on the same plane. Their lines of
+    /// contact with it cross at a small angle, and the tubes touch there.
+    #[test]
+    fn tubes_that_touch_at_a_small_angle() {
+        let (r, ra, rb) = (1.25, 2.0, 4.5);
+        for angle in [0.5, 0.1, 0.03, 0.01] {
+            // The distance between the centres, from the law of cosines.
+            let (s, c) = sin_cos(angle);
+            let far = (ra * ra + rb * rb - 2.0 * ra * rb * c).sqrt();
+            let torus = |x: f64, major: f64| {
+                let f = Frame::WORLD.at(vec3(x, 0.0, r));
+                Surface::Torus { f, major, minor: r }
+            };
+            let (a, b) = (torus(0.0, ra), torus(far, rb));
+            // Where the lines of contact cross, and the way between them.
+            let y = ra * rb * s / far;
+            let x = (far * far + ra * ra - rb * rb) / (2.0 * far);
+            let p = vec3(x, y, 0.0);
+            let way = (vec3(-y, x, 0.0) / ra + vec3(-y, x - far, 0.0) / rb).unit();
+            let region = Aabb::from_points([p]).grow(2.0);
+            let SurfacePair::Meets { curves, .. } = intersect_surfaces(&a, &b, &region, 1e-7)
+            else {
+                panic!("they are different surfaces");
+            };
+            let mut seen = 0;
+            for c in &curves {
+                let Curve::Section(s) = &c.curve else { continue };
+                let len = s.domain().1;
+                for (t, h) in [(0.0, 1.0), (len, -1.0)] {
+                    let (q, d) = s.d1(t);
+                    if q.dist(p) > 1e-6 {
+                        continue;
+                    }
+                    seen += 1;
+                    assert!(!s.is_loose_at(t));
+                    // One curve leaves between the lines, the other one across.
+                    let along = d.unit().dot(way).abs();
+                    assert!(along.min((along - 1.0).abs()) < 1e-6, "{angle}: {d:?} {way:?}");
+                    for k in 2..9 {
+                        let step = 10f64.powi(-k);
+                        let turn = (s.d1(t + h * step).1 - d).norm();
+                        assert!(turn < 2.0 * step / angle + 1e-9, "{angle}: {turn:e} in {step:e}");
+                    }
+                }
+            }
+            assert!(seen >= 2, "{angle}: {seen}");
         }
     }
 
