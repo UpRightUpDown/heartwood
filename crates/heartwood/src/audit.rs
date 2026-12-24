@@ -16,6 +16,7 @@ use crate::geom::{Curve, Surface};
 use crate::intersect::curve_surface;
 use crate::mass::{Integrand, face_mass, integrate_edge};
 use crate::math::{Aabb, Point, Vec2, Vec3, angle_diff, atan2, vec::vec2, vec::vec3};
+use crate::par::map;
 use crate::topo::{Body, EdgeGeom, Face, FaceId};
 use std::f64::consts::PI;
 use std::fmt;
@@ -58,11 +59,35 @@ pub enum AuditFailure {
     /// The shell that starts with this face has a volume of the wrong sign:
     /// negative for an outer shell or positive for a void.
     InsideOutShell(FaceId, f64),
+    /// A body reaches farther from the origin than [`REACH`](crate::REACH).
+    TooFar,
 }
 
 impl fmt::Display for AuditFailure {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
-        write!(f, "{self:?}")
+        use AuditFailure::*;
+        let at = |p: &Point| format!("({}, {}, {})", p.x, p.y, p.z);
+        match self {
+            Wrong { p, a, b, result, want } => write!(
+                f,
+                "the result winds {result} times around {} and should wind {want} times; \
+                 the first body winds {a} times and the second {b} times",
+                at(p)
+            ),
+            Winding { p, winding } => {
+                write!(f, "a body winds {winding} times around {}, which should be 0 or 1", at(p))
+            }
+            Open(v) => write!(f, "the boundary has a gap: its normals add up to {} and not to zero", at(v)),
+            InsideOutFace(x, area) => {
+                write!(f, "face {} covers the outside of its loops: its area comes out as {area}", x.0)
+            }
+            InsideOutShell(x, volume) => write!(
+                f,
+                "the shell that starts with face {} is inside out: its volume comes out as {volume}",
+                x.0
+            ),
+            TooFar => write!(f, "a body reaches farther than {:e} from the origin", crate::REACH),
+        }
     }
 }
 impl std::error::Error for AuditFailure {}
@@ -72,6 +97,12 @@ impl std::error::Error for AuditFailure {}
 /// smooth place of it the value is one half.
 pub fn winding(body: &Body, p: Point) -> f64 {
     winding_to(body, body.faces().map(|f| f.1), p, 1e-11)
+}
+
+/// Whether a winding is the whole number `n`, up to its error. Not a number is
+/// not.
+fn whole(w: f64, n: f64) -> bool {
+    (w - n).abs() <= 1e-3
 }
 
 /// Winding is off by less than this when it is only compared with integers.
@@ -435,6 +466,22 @@ fn is_clear(body: &Body, p: Point, room: f64) -> bool {
     body.faces().all(|(_, f)| f.surface.dist(p).abs() > room)
 }
 
+/// The first failure among the points, each with the room it needs around it.
+/// Looks at many of them at once.
+fn first_failure(
+    faces: usize,
+    points: &[(Point, f64)],
+    test: impl Fn(Point, f64) -> Result<(), AuditFailure> + Sync + Send,
+) -> Result<(), AuditFailure> {
+    map(points, 2_000 * faces, |&(p, room)| test(p, room)).into_iter().collect()
+}
+
+/// Whether numbers at the far end of the body are precise enough to judge it.
+fn in_reach(b: &Body) -> Result<(), AuditFailure> {
+    let near = b.is_empty() || b.bbox().max_abs() <= crate::REACH;
+    if near { Ok(()) } else { Err(AuditFailure::TooFar) }
+}
+
 fn random_in(b: &Aabb, r: &mut Rng) -> Point {
     let s = b.size();
     b.min + vec3(s.x * r.unit(), s.y * r.unit(), s.z * r.unit())
@@ -450,10 +497,12 @@ pub fn audit_boolean(
     a: &Body,
     b: &Body,
     result: &Body,
-    op: impl Fn(bool, bool) -> bool,
+    op: impl Fn(bool, bool) -> bool + Sync + Send,
     samples: usize,
     seed: u64,
 ) -> Result<(), AuditFailure> {
+    in_reach(a)?;
+    in_reach(b)?;
     let bb = a.bbox().union(b.bbox());
     if bb.is_empty() {
         return Ok(());
@@ -467,29 +516,28 @@ pub fn audit_boolean(
         let wind = |x: &Body| winding_to(x, x.faces().map(|f| f.1), p, COARSE);
         let (wa, wb) = (wind(a), wind(b));
         for w in [wa, wb] {
-            if (w - w.round()).abs() > 1e-3 {
+            if !whole(w, w.round()) {
                 return Err(AuditFailure::Winding { p, winding: w });
             }
         }
         let want = op(wa > 0.5, wb > 0.5) as u8 as f64;
         let wr = wind(result);
-        if (wr - want).abs() > 1e-3 {
+        if !whole(wr, want) {
             return Err(AuditFailure::Wrong { p, a: wa, b: wb, result: wr, want });
         }
         Ok(())
     };
+    let mut points = Vec::new();
     for x in [a, b] {
         let near = NearFaces::new(x, size);
         for i in 0..near.faces.len().max(if near.faces.is_empty() { 0 } else { samples / 2 }) {
             let (p, off) = near.pick(i, &mut r);
-            test(p, 0.3 * off)?;
+            points.push((p, 0.3 * off));
         }
     }
     let around = bb.grow(0.02 * size);
-    for _ in 0..samples {
-        test(random_in(&around, &mut r), 1e-5 * size)?;
-    }
-    Ok(())
+    points.extend((0..samples).map(|_| (random_in(&around, &mut r), 1e-5 * size)));
+    first_failure(a.face_count() + b.face_count() + result.face_count(), &points, test)
 }
 
 /// Checks that a body is closed, that it winds 0 or 1 times around every point
@@ -498,13 +546,14 @@ pub fn audit_body(body: &Body) -> Result<(), AuditFailure> {
     if body.is_empty() {
         return Ok(());
     }
+    in_reach(body)?;
     let bb = body.bbox();
     let size = bb.diagonal();
     let open = closure(body);
     let mut area = 0.0;
     let mut parts = vec![0.0; body.faces().map(|f| f.0.0 as usize + 1).max().unwrap_or(0)];
-    for (id, _) in body.faces() {
-        let m = face_mass(body, id);
+    let ids: Vec<FaceId> = body.faces().map(|f| f.0).collect();
+    for (id, m) in ids.iter().copied().zip(map(&ids, 10_000, |&id| face_mass(body, id))) {
         if m.area <= 0.0 {
             return Err(AuditFailure::InsideOutFace(id, m.area));
         }
@@ -517,20 +566,21 @@ pub fn audit_body(body: &Body) -> Result<(), AuditFailure> {
     let mut r = Rng::new(0x5EED);
     let near = NearFaces::new(body, size);
     let around = bb.grow(0.02 * size);
-    for i in 0..2 * near.faces.len() + 64 {
-        let (p, room) = if i < 2 * near.faces.len() {
-            let (p, off) = near.pick(i, &mut r);
-            (p, 0.3 * off)
-        } else {
-            (random_in(&around, &mut r), 1e-5 * size)
-        };
+    let mut points = Vec::new();
+    for i in 0..2 * near.faces.len() {
+        let (p, off) = near.pick(i, &mut r);
+        points.push((p, 0.3 * off));
+    }
+    points.extend((0..64).map(|_| (random_in(&around, &mut r), 1e-5 * size)));
+    first_failure(ids.len(), &points, |p, room| {
         if is_clear(body, p, room) {
             let w = winding_to(body, body.faces().map(|f| f.1), p, COARSE);
-            if w.abs().min((w - 1.0).abs()) > 1e-3 {
+            if !whole(w, 0.0) && !whole(w, 1.0) {
                 return Err(AuditFailure::Winding { p, winding: w });
             }
         }
-    }
+        Ok(())
+    })?;
     let shells = body.shells();
     for (i, shell) in shells.iter().enumerate() {
         // A shell inside the others is a void and encloses negative volume.
@@ -611,6 +661,18 @@ mod tests {
             audit_body(&b).unwrap();
             audit_body(&b.transformed(&t)).unwrap();
         }
+    }
+
+    #[test]
+    fn bodies_out_of_reach_are_refused_in_words() {
+        let far = Frame { o: vec3(1e9, 0.0, 0.0), ..Frame::WORLD };
+        let (far, near) = (sphere(&far, 10.0), sphere(&Frame::WORLD, 10.0));
+        assert_eq!(audit_body(&far), Err(AuditFailure::TooFar));
+        assert_eq!(audit_boolean(&near, &far, &near, |a, _| a, 10, 1), Err(AuditFailure::TooFar));
+        // A result that is not the one asked for.
+        let wrong = audit_boolean(&near, &near, &near, |_, _| false, 10, 1).unwrap_err();
+        assert!(wrong.to_string().starts_with("the result winds 1"), "{wrong}");
+        assert!(!whole(f64::NAN, 0.0));
     }
 
     #[test]
