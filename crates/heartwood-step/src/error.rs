@@ -45,6 +45,11 @@ impl StepError {
         self.0.entity.get_or_insert(id);
         self
     }
+    /// Adds what follows from the problem.
+    pub(crate) fn and(mut self, more: &str) -> StepError {
+        self.0.message = format!("{}; {more}", self.0.message);
+        self
+    }
     /// Turns the byte offset into a line number.
     pub(crate) fn locate(mut self, text: &[u8]) -> StepError {
         if self.0.line == 0 {

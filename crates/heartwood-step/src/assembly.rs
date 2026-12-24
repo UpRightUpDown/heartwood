@@ -60,6 +60,7 @@ pub fn read_with(text: &[u8], opts: &ReadOptions) -> std::result::Result<Import,
         solids: HashMap::new(),
         out: Import::default(),
         skipped: BTreeMap::new(),
+        unitless: false,
     };
     if !file.duplicates.is_empty() {
         let e = file.entities()[file.duplicates[0] as usize];
@@ -78,12 +79,18 @@ pub fn read_with(text: &[u8], opts: &ReadOptions) -> std::result::Result<Import,
 struct Units {
     length: f64,
     angle: f64,
+    /// The file names a unit of length.
+    named: bool,
 }
 
 const MILLIMETRES: Units = Units {
     length: 1.0,
     angle: 1.0,
+    named: false,
 };
+
+/// Added to what is wrong with a placement.
+const LEFT: &str = "the parts under it are left where they were drawn";
 
 /// A `SHAPE_REPRESENTATION` of any kind.
 struct Shape {
@@ -115,6 +122,8 @@ struct Reader<'f, 'a> {
     out: Import,
     /// Kinds of shapes that were left out: number and first instance.
     skipped: BTreeMap<String, (usize, Entity)>,
+    /// A warning has been given about a unit that the file does not name.
+    unitless: bool,
 }
 
 fn is_solid(name: &[u8]) -> bool {
@@ -221,7 +230,7 @@ impl<'f, 'a> Reader<'f, 'a> {
             let turned = pairs.get(&e.id) == Some(&order);
             match self.placed(t, one, two, turned, &shapes) {
                 Ok(l) => links.push(l),
-                Err(x) => self.warn(x.entity(e.id)),
+                Err(x) => self.warn(x.entity(e.id).and(LEFT)),
             }
         }
         for i in 0..shapes.len() {
@@ -229,7 +238,7 @@ impl<'f, 'a> Reader<'f, 'a> {
                 match self.mapped(id, i, &by_id, &shapes) {
                     Ok(Some(l)) => links.push(l),
                     Ok(None) => {}
-                    Err(x) => self.warn(x.entity(id)),
+                    Err(x) => self.warn(x.entity(id).and(LEFT)),
                 }
             }
         }
@@ -277,10 +286,17 @@ impl<'f, 'a> Reader<'f, 'a> {
         }
         // Solids in a circle of parts, or in no representation at all.
         let units = tree.shapes.first().map_or(MILLIMETRES, |s| s.units);
+        solids.retain(|e| !seen.contains(&e.id));
+        if units.named && let Some(&e) = solids.first() {
+            let m = match solids.len() {
+                1 => "1 solid is in no representation".into(),
+                n => format!("{n} solids are in no representation"),
+            };
+            let m = m + ", so its units are not known; those of the first one are assumed";
+            self.warn(self.file.error(e, ErrorKind::Missing, m));
+        }
         for e in solids {
-            if !seen.contains(&e.id) {
-                self.add(e, units, &Transform::IDENTITY, "");
-            }
+            self.add(e, units, &Transform::IDENTITY, "");
         }
         for (name, (n, e)) in std::mem::take(&mut self.skipped) {
             let m = format!("{name} is not supported and was left out ({n} times)");
@@ -312,7 +328,10 @@ impl<'f, 'a> Reader<'f, 'a> {
         let units = match self.units.get(&context) {
             Some(u) => *u,
             None => {
-                let u = self.context(context)?;
+                let u = self.context(context).unwrap_or_else(|x| {
+                    self.warn(x.entity(context));
+                    MILLIMETRES
+                });
                 self.units.insert(context, u);
                 u
             }
@@ -320,7 +339,7 @@ impl<'f, 'a> Reader<'f, 'a> {
         Ok(Some(Shape { items, units }))
     }
 
-    fn context(&mut self, id: u64) -> Result<Units> {
+    fn context(&self, id: u64) -> Result<Units> {
         let e = self.get(id)?;
         let mut out = MILLIMETRES;
         let Some(mut c) = self.file.part(e, b"GLOBAL_UNIT_ASSIGNED_CONTEXT")? else {
@@ -332,6 +351,7 @@ impl<'f, 'a> Reader<'f, 'a> {
             let is = |n: &[u8]| self.file.part(u, n).map(|p| p.is_some());
             if is(b"LENGTH_UNIT")? {
                 out.length = 1000.0 * self.unit(u, 0)?;
+                out.named = true;
             } else if is(b"PLANE_ANGLE_UNIT")? {
                 out.angle = self.unit(u, 0)?;
             }
@@ -440,6 +460,23 @@ impl<'f, 'a> Reader<'f, 'a> {
         shapes: &[Shape],
     ) -> Result<Link> {
         let (name, mut c) = self.file.record(t)?;
+        // The motion itself instead of two placements. It leads from the first
+        // representation to the second.
+        if let Some(motion) = self.geometry(shapes[two].units).operator(t.id)? {
+            return Ok(if turned {
+                Link {
+                    parent: one,
+                    child: two,
+                    motion: motion.inverse(),
+                }
+            } else {
+                Link {
+                    parent: two,
+                    child: one,
+                    motion,
+                }
+            });
+        }
         if name != b"ITEM_DEFINED_TRANSFORMATION" {
             let m = "only ITEM_DEFINED_TRANSFORMATION is supported as a placement";
             return Err(self.file.error(t, ErrorKind::Unsupported, m));
@@ -526,11 +563,16 @@ impl<'f, 'a> Reader<'f, 'a> {
             ));
         };
         let a = self.geometry(shapes[child].units).placement(origin)?;
-        let b = self.geometry(shapes[parent].units).placement(target)?;
+        let to = self.geometry(shapes[parent].units);
+        let motion = match to.operator(target)? {
+            Some(t) if a == Frame::WORLD => t,
+            Some(t) => t.after(&Transform::to_frame(&a).inverse()),
+            None => between(&a, &to.placement(target)?),
+        };
         Ok(Some(Link {
             parent,
             child,
-            motion: between(&a, &b),
+            motion,
         }))
     }
 
@@ -622,6 +664,10 @@ impl<'f, 'a> Reader<'f, 'a> {
     }
 
     fn solid(&mut self, e: Entity, units: Units) -> Option<Part> {
+        if !units.named && !std::mem::replace(&mut self.unitless, true) {
+            let m = "the file names no unit of length; millimetres are assumed";
+            self.warn(self.file.error(e, ErrorKind::Missing, m));
+        }
         let geo = self.geometry(units);
         let made = match solid::read(&geo, &mut self.slots, e) {
             Ok(x) => x,

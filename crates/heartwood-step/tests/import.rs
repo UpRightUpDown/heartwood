@@ -309,7 +309,9 @@ fn a_faceted_solid_made_of_poly_loops() {
     }
     t += "#50=CLOSED_SHELL('',(#14,#24,#34,#44));\n#51=FACETED_BREP('wedge',#50);\nENDSEC;\nEND-ISO-10303-21;\n";
     let import = read(t.as_bytes()).unwrap();
-    assert!(import.warnings.is_empty(), "{:?}", import.warnings);
+    // The file has no units.
+    assert_eq!(import.warnings.len(), 1, "{:?}", import.warnings);
+    assert!(import.warnings[0].message.contains("millimetres are assumed"));
     assert_eq!(counts(&import.bodies[0]), [4, 6, 4, 0]);
     assert_eq!(import.names, ["wedge"]);
 }

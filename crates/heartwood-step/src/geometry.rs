@@ -3,11 +3,11 @@
 
 use crate::error::ErrorKind;
 use crate::nurbs::{BsplineCurve, BsplineSurface, line_or_circle, plane_of, tidy_curve};
-use crate::part21::{Entity, File, Result};
+use crate::part21::{Cursor, Entity, File, Result, Value};
 use crate::sweep::Sweep;
 use heartwood::geom::nurbs::{NurbsCurve, NurbsError, NurbsSurface};
 use heartwood::geom::{Curve, Surface};
-use heartwood::math::{Frame, HALF_PI, Point, Vec3};
+use heartwood::math::{Frame, HALF_PI, Point, Transform, Vec3};
 use std::cell::Cell;
 use std::sync::Arc;
 
@@ -176,6 +176,60 @@ impl<'f, 'a> Geometry<'f, 'a> {
             None => Vec3::X,
         };
         Ok(Frame::from_zx(o, z, x))
+    }
+
+    /// The motion and scale of a `CARTESIAN_TRANSFORMATION_OPERATOR_3D`, or
+    /// `None` for an instance of another kind.
+    pub fn operator(&self, id: u64) -> Result<Option<Transform>> {
+        let e = self.get(id)?;
+        let (name, mut c) = self.file.record(e)?;
+        if name != b"CARTESIAN_TRANSFORMATION_OPERATOR_3D" {
+            return Ok(None);
+        }
+        // The names in front of the last five parameters are one or three.
+        let (mut rest, mut count) = (c, 0);
+        while rest.more() {
+            rest.skip()?;
+            count += 1;
+        }
+        for _ in 5..count {
+            c.skip()?;
+        }
+        let axis = |c: &mut Cursor| {
+            let d = c.optional_reference()?;
+            d.map(|d| self.direction(d)).transpose()
+        };
+        let (x, y) = (axis(&mut c)?, axis(&mut c)?);
+        let t = self.point(c.reference()?)?;
+        let mut rest = c;
+        let scale = if let Value::Omitted = rest.value()? {
+            c = rest;
+            1.0
+        } else {
+            c.real()?
+        };
+        if !(1e-6..1e6).contains(&scale) {
+            let m = "the scale of this placement makes no sense";
+            return Err(self.file.error(e, ErrorKind::Value, m));
+        }
+        let z = axis(&mut c)?;
+        // The standard takes z for a third axis that is left out. The first two
+        // may contradict that, and then they count.
+        let z = match (x, y, z) {
+            (_, _, Some(z)) => z,
+            (Some(x), Some(y), None) if x.z.abs().max(y.z.abs()) > 1e-9 => {
+                x.cross(y).try_unit().unwrap_or(Vec3::Z)
+            }
+            _ => Vec3::Z,
+        };
+        let f = Frame::from_zx(t, z, x.unwrap_or(Vec3::X));
+        let mirrored = y.is_some_and(|y| y.dot(f.y) < 0.0);
+        let y = if mirrored { -f.y } else { f.y };
+        Ok(Some(Transform {
+            cols: [f.x, y, f.z],
+            t,
+            scale,
+        }))
     }
 
     pub fn curve(&self, id: u64) -> Result<CurveIn> {
