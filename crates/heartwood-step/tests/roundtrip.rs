@@ -93,6 +93,22 @@ fn a_hole_a_hair_from_a_wall_comes_back() {
     assert!(count > 300, "{count}");
 }
 
+/// The first line that tells the inside of this body from its outside runs through the
+/// place where two holes touch, and meets both there within 1e-6 mm.
+#[test]
+fn a_line_through_two_holes_that_touch_proves_nothing() {
+    let f = Frame::from_zx(
+        vec3(53.74242802734685, 60.84128328186134, -74.47654321034295),
+        vec3(-0.9077947717012199, 0.3974046292159455, -0.13408285926868843),
+        vec3(-0.1643866307553866, -0.6312437931574443, -0.757963263772786),
+    );
+    let at = |x: f64| f.at(f.o + f.x * x + f.y * 9.0 - f.z);
+    let block = block(&f, vec3(20.0, 20.0, 10.0));
+    let one = subtract(&block, &cylinder(&at(6.0), 5.0, 12.0)).unwrap();
+    let two = subtract(&one, &cylinder(&at(16.0 - 1e-6), 5.0, 12.0)).unwrap();
+    there_and_back("touching holes", &two);
+}
+
 #[test]
 fn several_bodies_keep_their_order_and_the_name_is_kept() {
     let list = all();

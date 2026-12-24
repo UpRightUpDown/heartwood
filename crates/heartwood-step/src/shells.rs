@@ -155,8 +155,14 @@ impl<'a> Shell<'a> {
     fn last(&self, o: Point, d: Vec3) -> Option<bool> {
         let mut all = self.passes(o, d, (0.0, 4.0 * self.size))?;
         all.sort_by(|a, b| b.hit.t.total_cmp(&a.hit.t));
-        for x in &all {
+        for (i, x) in all.iter().enumerate() {
             if self.within(x)? {
+                // Two faces that touch here come in any order.
+                let next = all[i + 1..].iter();
+                let mut next = next.take_while(|y| x.hit.t - y.hit.t < 1e-6 * self.size);
+                if next.any(|y| self.within(y) != Some(false)) {
+                    return None;
+                }
                 let rise = x.hit.n.dot(d);
                 return (rise.abs() > 0.01).then_some((rise > 0.0) == self.b.face(x.f).sense);
             }
