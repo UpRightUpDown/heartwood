@@ -10,11 +10,11 @@
 //! would become another kind of [`Strip`].
 
 use super::{BlendError, Chamfer, Size};
+use crate::TOL;
 use crate::geom::{Curve, Surface};
 use crate::math::vec::{Vec2, vec2};
 use crate::math::{Aabb, Frame, Point, Vec3, atan2, sin_cos, wrap_angle};
 use crate::topo::{Body, EdgeGeom, EdgeId, Face, FaceId, VertId};
-use crate::TOL;
 use std::f64::consts::TAU;
 use std::sync::Arc;
 
@@ -94,10 +94,10 @@ impl Path {
             (Path::Line { a, b, .. }, Surface::Plane(f)) => {
                 Some(Profile::Line { n: unit(vec2(f.z.dot(*a), f.z.dot(*b))) * sign })
             }
-            (Path::Line { d, .. }, Surface::Cylinder { f, r }) => {
-                (f.z.cross(*d).norm() * (extent + r) <= small)
-                    .then(|| Profile::Circle { c: self.flat(f.o), r: *r, out: sign })
-            }
+            (Path::Line { d, .. }, Surface::Cylinder { f, r }) => (f.z.cross(*d).norm()
+                * (extent + r)
+                <= small)
+                .then(|| Profile::Circle { c: self.flat(f.o), r: *r, out: sign }),
             (Path::Line { .. }, _) => None,
             (Path::Circle { f: e, r: re }, s) => {
                 let f = s.frame();
@@ -108,8 +108,11 @@ impl Path {
                     Surface::Plane(_) => {
                         along.then(|| Profile::Line { n: vec2(0.0, f.z.dot(e.z).signum() * sign) })
                     }
-                    Surface::Sphere { r, .. } => (off <= small)
-                        .then_some(Profile::Circle { c: vec2(0.0, h), r: *r, out: sign }),
+                    Surface::Sphere { r, .. } => (off <= small).then_some(Profile::Circle {
+                        c: vec2(0.0, h),
+                        r: *r,
+                        out: sign,
+                    }),
                     _ if !along || off > small => None,
                     Surface::Cylinder { .. } => Some(Profile::Line { n: vec2(sign, 0.0) }),
                     Surface::Cone { sin, cos, .. } => {
@@ -440,9 +443,10 @@ impl Profile {
                 // The root that starts at the edge for a ray through the edge.
                 let near = (p - o).dot(d);
                 let roots = [-b - h.sqrt(), -b + h.sqrt()];
-                let t = roots.into_iter().filter(|t| *t > TOL).min_by(|x, y| {
-                    (x - near).abs().total_cmp(&(y - near).abs())
-                })?;
+                let t = roots
+                    .into_iter()
+                    .filter(|t| *t > TOL)
+                    .min_by(|x, y| (x - near).abs().total_cmp(&(y - near).abs()))?;
                 Some(o + d * t)
             }
         }
@@ -531,7 +535,11 @@ pub fn offset(face: &Face, d: f64) -> Surface {
         Surface::Torus { minor, .. } => *minor += k,
         // Moving the frame along the axis keeps the radius positive.
         Surface::Cone { f, r, sin, cos } => {
-            if k >= 0.0 { *r += k / *cos } else { f.o += f.z * (-k / *sin) }
+            if k >= 0.0 {
+                *r += k / *cos
+            } else {
+                f.o += f.z * (-k / *sin)
+            }
         }
     }
     s

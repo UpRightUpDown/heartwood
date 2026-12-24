@@ -20,6 +20,7 @@
 //! A request that has no clear answer is refused with an error that names the
 //! edge. A wrong body is never returned.
 
+mod collapse;
 mod corner;
 mod guard;
 mod splice;
@@ -122,7 +123,11 @@ impl fmt::Display for BlendError {
                 write!(f, "the blend along edge {e} needs a free-form surface")
             }
             BlendError::Continues { next, .. } => {
-                write!(f, "edge {e} goes on smoothly into edge {}, which has to be blended too", next.0)
+                write!(
+                    f,
+                    "edge {e} goes on smoothly into edge {}, which has to be blended too",
+                    next.0
+                )
             }
             BlendError::TooLarge { limit: Some(l), .. } => {
                 write!(f, "the blend along edge {e} is too large, the limit is {l}")

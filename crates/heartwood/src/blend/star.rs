@@ -60,10 +60,6 @@ impl Star {
         self.spokes.len()
     }
 
-    pub fn position(&self, s: Spoke) -> Option<usize> {
-        self.spokes.iter().position(|x| *x == s)
-    }
-
     /// The same star with spoke `i` first.
     pub fn turned(&self, i: usize) -> Star {
         let mut s = self.clone();

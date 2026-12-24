@@ -8,7 +8,7 @@
 
 use super::splice::Job;
 use super::star::{Spoke, Star, continues, leaves};
-use super::strip::{Strip, offset};
+use super::strip::{FLAT, Strip, offset};
 use super::{BlendError, Chamfer, Few, Size};
 use crate::TOL;
 use crate::geom::{Curve, Surface};
@@ -98,10 +98,17 @@ impl Job<'_> {
             }
             return Ok(Plan::Runout(i));
         }
+        if let [i, j] = ks[..]
+            && continues(self.body, star.spokes[i], star.spokes[j])
+        {
+            return if alike { Ok(Plan::Joint(i, j)) } else { refuse };
+        }
+        // Edges that touch leave no room for a corner between them.
+        let way = |i: usize| leaves(self.body.edge(edge(i % n)), star.spokes[i % n].end);
+        if (0..n).any(|i| way(i).dot(way(i + 1)) > 0.0 && way(i).cross(way(i + 1)).norm() <= FLAT) {
+            return refuse;
+        }
         if let [i, j] = ks[..] {
-            if continues(self.body, star.spokes[i], star.spokes[j]) {
-                return if alike { Ok(Plan::Joint(i, j)) } else { refuse };
-            }
             for (i, j) in [(i, j), (j, i)] {
                 if (i + 1) % n != j {
                     continue;
@@ -170,10 +177,8 @@ impl Job<'_> {
             Size::Flat(c) if side == 1 => c.swapped().map(Size::Flat),
             size => Some(size),
         };
-        let (x, y) = (
-            first(a, after(star.spokes[j].end))?,
-            first(b, 1 - after(star.spokes[k].end))?,
-        );
+        let (x, y) =
+            (first(a, after(star.spokes[j].end))?, first(b, 1 - after(star.spokes[k].end))?);
         (x == y).then_some(x)
     }
 
@@ -192,9 +197,7 @@ impl Job<'_> {
             Plan::Mitre(i, j) => self.mitre(star, i, j).ok_or_else(|| self.corner(star, i)),
             Plan::Ball(_) => self.ball(star).ok_or_else(|| self.corner(star, 0)),
             Plan::Point(_) => self.point(star).ok_or_else(|| self.corner(star, 0)),
-            Plan::Later { first, .. } => {
-                Err(BlendError::Corner { edge: first, vertex: star.vert })
-            }
+            Plan::Later { first, .. } => Err(BlendError::Corner { edge: first, vertex: star.vert }),
         }
     }
 
@@ -244,7 +247,7 @@ impl Job<'_> {
             let (gone, over) =
                 if u.end == 0 { (g.t1 - h.s, g.t0 - h.s) } else { (h.s - g.t0, h.s - g.t1) };
             let l = g.curve.d1(h.s).1.norm();
-            gone * l > TOL && (wide || over * l <= TOL)
+            gone * l >= -TOL && (wide || over * l <= TOL)
         })
     }
 
@@ -341,7 +344,7 @@ impl Job<'_> {
             self.insert(id, star.spokes[j + 2], fin);
         }
         for (i, h) in hits.iter().enumerate() {
-            self.trim(star.spokes[i + 1], h.s, verts[i], h.p);
+            self.trim(star.spokes[i + 1], h.s, verts[i]);
         }
         self.end_strip(sp, [(hits[0].t, verts[0]), (hits[m - 1].t, verts[m - 1])], chain);
         self.gone.extend(&star);
@@ -363,7 +366,7 @@ impl Job<'_> {
             .min_by(|a, b| (a - from).abs().total_cmp(&(b - from).abs()))
             .filter(|&t| {
                 let gone = if u.end == 0 { g.t1 - t } else { t - g.t0 };
-                gone * g.curve.d1(t).1.norm() > TOL
+                gone * g.curve.d1(t).1.norm() >= -TOL
             })
             .map(|t| Hit { t: 0.0, s: t, p: g.curve.eval(t) })
     }
@@ -391,7 +394,7 @@ impl Job<'_> {
                 2 => {
                     let u = star.spokes[(from + 1) % n];
                     let s = param_on(self.body.edge(u.edge), u.end, p[k])?;
-                    self.trim(u, s, verts[k], p[k]);
+                    self.trim(u, s, verts[k]);
                 }
                 _ => return None,
             }
@@ -418,7 +421,7 @@ impl Job<'_> {
         let piece = between(&sa.surface, &sb.surface, p, ha.p, v, shows)?;
         let verts = [self.add_vert(p), self.add_vert(ha.p)];
         let fin = self.add_piece(piece, verts);
-        self.trim(u, ha.s, verts[1], ha.p);
+        self.trim(u, ha.s, verts[1]);
         self.end_strip(a, [(ta, verts[0]), (ha.t, verts[1])], smallvec![fin]);
         self.end_strip(b, [(hb.t, verts[1]), (tb, verts[0])], smallvec![turn(fin)]);
         self.gone.extend(star);

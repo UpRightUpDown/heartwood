@@ -3,9 +3,9 @@
 use heartwood::audit::audit_body;
 use heartwood::blend::{BlendError, Chamfer, chamfer, edge_faces, fillet, smooth_chain};
 use heartwood::boolean::{subtract, union};
+use heartwood::mass::mass;
 use heartwood::math::vec::{vec2, vec3};
 use heartwood::math::{Frame, Point, Transform, Vec3};
-use heartwood::mass::mass;
 use heartwood::primitives::*;
 use heartwood::topo::{Body, EdgeId, check};
 use std::f64::consts::PI;
@@ -21,7 +21,11 @@ fn expect(b: &Body, volume: f64, counts: (usize, usize, usize)) {
         m.volume,
         m.volume - volume
     );
-    assert_eq!((b.face_count(), b.edge_count(), b.vertex_count()), counts, "faces, edges, vertices");
+    assert_eq!(
+        (b.face_count(), b.edge_count(), b.vertex_count()),
+        counts,
+        "faces, edges, vertices"
+    );
 }
 
 #[track_caller]
@@ -64,9 +68,8 @@ fn bracket() -> Body {
 
 fn bracket_fillet1() -> Body {
     let b = bracket();
-    let at = |x: f64, z: f64| {
-        edges_where(&b, |p| (p.x - x).abs() < 1e-9 && (p.z - z).abs() < 1e-9)[0]
-    };
+    let at =
+        |x: f64, z: f64| edges_where(&b, |p| (p.x - x).abs() < 1e-9 && (p.z - z).abs() < 1e-9)[0];
     fillet(&b, &[(at(8.0, 8.0), 6.0), (at(0.0, 0.0), 14.0)]).unwrap()
 }
 
@@ -197,7 +200,7 @@ mod table {
                         let (u, v) = (a - c, b - c);
                         let r = u.norm();
                         let turn = atan2(u.cross(v), u.dot(v));
-                        let (s, k) = sin_cos(atan2(u.y, u.x) + turn * n);
+                        let (_, k) = sin_cos(atan2(u.y, u.x) + turn * n);
                         sum += w * f(c.x + r * k) * (r * k * turn);
                     }
                 }
@@ -244,10 +247,8 @@ mod table {
             for _ in 0..if i == 2000 { 20 } else { 3 } {
                 let q = cut.at(m);
                 let (na, nb) = (a.normal(q), b.normal(q));
-                let (na, nb) = (
-                    vec2(na.dot(cut.x), na.dot(cut.y)),
-                    vec2(nb.dot(cut.x), nb.dot(cut.y)),
-                );
+                let (na, nb) =
+                    (vec2(na.dot(cut.x), na.dot(cut.y)), vec2(nb.dot(cut.x), nb.dot(cut.y)));
                 let (ea, eb) = (out(a, q) - want, out(b, q) - want);
                 let det = na.cross(nb);
                 m = m - vec2(ea * nb.y - eb * na.y, eb * na.x - ea * nb.x) * (1.0 / det);
@@ -301,7 +302,8 @@ mod table {
             if b > first && sides.contains(&a) {
                 seen += 1;
                 for i in 0..=16 {
-                    let q = x.geom.curve.eval(x.geom.t0 + (x.geom.t1 - x.geom.t0) * i as f64 / 16.0);
+                    let q =
+                        x.geom.curve.eval(x.geom.t0 + (x.geom.t1 - x.geom.t0) * i as f64 / 16.0);
                     let (m, n) = (new.face(a).normal(q), new.face(b).normal(q));
                     assert!((m - n).norm() < 1e-9, "normals differ by {:e}", (m - n).norm());
                 }
@@ -432,7 +434,9 @@ mod table {
     fn planes_and_lengthwise_cylinders() {
         // A half round rail on a plate, a groove, and a flat on a shaft.
         let base = plate(10.0, 6.0);
-        let side = |s: f64| move |p: Point| p.x * s > 0.5 && p.z.abs() < 1e-6 && p.x.abs().max(p.y.abs()) < 9.0;
+        let side = |s: f64| {
+            move |p: Point| p.x * s > 0.5 && p.z.abs() < 1e-6 && p.x.abs().max(p.y.abs()) < 9.0
+        };
         for h in [-1.0, 1.2] {
             let rod = drill(vec3(0.0, -10.0, h), Vec3::Y, 4.0, 20.0);
             blend_at("rail", &add(&base, &rod), side(1.0), 0.8);
@@ -502,5 +506,131 @@ mod table {
             let tip = |p: Point| p.x.abs() < 1e-9 && p.y.abs() < 1e-9;
             blend_at("wedge", &b, tip, 1.0);
         }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Blends that use up a face completely.
+
+mod used_up {
+    use super::*;
+
+    const K: f64 = 1.0 - PI / 4.0;
+
+    /// Runs a case where it stands, and again moved and turned.
+    #[track_caller]
+    fn all_around(
+        b: &Body,
+        edges: &[EdgeId],
+        run: impl Fn(&Body, &[EdgeId]) -> Result<Body, BlendError>,
+        volume: f64,
+        counts: (usize, usize, usize),
+    ) {
+        expect(&run(b, edges).unwrap(), volume, counts);
+        let turn = Transform::rotate(vec3(3.0, -7.0, 2.0), vec3(1.0, 0.4, -0.7).unit(), 1.1);
+        let there = b.transformed(&turn);
+        // The handles of a moved body are packed, so look the edges up again.
+        let mids: Vec<Point> = edges.iter().map(|&e| turn.point(b.edge(e).geom.mid())).collect();
+        let edges = edges_where(&there, |p| mids.iter().any(|m| m.dist(p) < 1e-9));
+        assert_eq!(edges.len(), mids.len());
+        expect(&run(&there, &edges).unwrap(), volume, counts);
+    }
+
+    fn top(b: &Body) -> Vec<EdgeId> {
+        let z = b.bbox().max.z;
+        edges_where(b, |p| (p.z - z).abs() < 1e-9)
+    }
+
+    #[test]
+    fn full_round_on_a_rib() {
+        let b = block(&Frame::WORLD, vec3(10.0, 6.0, 20.0));
+        let long = edges_where(&b, |p| p.z == 20.0 && (p.y == 0.0 || p.y == 6.0));
+        all_around(&b, &long, |b, e| round(b, e, 3.0), 1200.0 - 180.0 * K, (7, 15, 10));
+        let c = Chamfer::Equal(3.0);
+        all_around(&b, &long, |b, e| cut(b, e, c), 1200.0 - 90.0, (7, 15, 10));
+    }
+
+    #[test]
+    fn round_as_high_as_the_plate() {
+        let b = block(&Frame::WORLD, vec3(10.0, 6.0, 3.0));
+        let one = edges_where(&b, |p| p.z == 3.0 && p.y == 0.0);
+        all_around(&b, &one, |b, e| round(b, e, 3.0), 180.0 - 90.0 * K, (6, 12, 8));
+        // Two of them, on both sides and around a corner.
+        let two = edges_where(&b, |p| p.z == 3.0 && (p.y == 0.0 || p.x == 0.0));
+        let corner = 27.0 * (5.0 / 3.0 - PI / 2.0);
+        let v = 180.0 - 9.0 * K * 16.0 + corner;
+        all_around(&b, &two, |b, e| round(b, e, 3.0), v, (6, 12, 8));
+    }
+
+    #[test]
+    fn inner_round_as_long_as_the_legs() {
+        let b = bracket();
+        let e = edges_where(&b, |p| p.x == 8.0 && p.z == 8.0);
+        let v = 30.0 * (576.0 + 1024.0 * K);
+        all_around(&b, &e, |b, e| round(b, e, 32.0), v, (7, 15, 10));
+        assert!(matches!(round(&b, &e, 32.1), Err(BlendError::TooLarge { .. })));
+    }
+
+    #[test]
+    fn a_cube_becomes_a_ball() {
+        let b = block(&Frame::WORLD, vec3(6.0, 6.0, 6.0));
+        all_around(&b, &all_edges(&b), |b, e| round(b, e, 3.0), 36.0 * PI, (8, 12, 6));
+        assert!(matches!(round(&b, &all_edges(&b), 3.01), Err(BlendError::TooLarge { .. })));
+    }
+
+    #[test]
+    fn a_slab_with_a_round_rim() {
+        let b = block(&Frame::WORLD, vec3(20.0, 10.0, 4.0));
+        let v = 4.0 * 96.0 + 4.0 * PI * 22.0 + 32.0 / 3.0 * PI;
+        all_around(&b, &all_edges(&b), |b, e| round(b, e, 2.0), v, (18, 32, 16));
+    }
+
+    #[test]
+    fn discs_and_washers() {
+        let b = cylinder(&Frame::WORLD, 5.0, 4.0);
+        let pill = 36.0 * PI + 4.0 * PI * PI * (3.0 + 8.0 / (3.0 * PI));
+        expect(&round(&b, &all_edges(&b), 2.0).unwrap(), pill, (4, 3, 0));
+        let b = cylinder(&Frame::WORLD, 2.0, 4.0);
+        expect(&round(&b, &all_edges(&b), 2.0).unwrap(), 32.0 / 3.0 * PI, (2, 1, 0));
+        let ring = subtract(
+            &cylinder(&Frame::WORLD, 6.0, 10.0),
+            &cylinder(&Frame::WORLD.at(vec3(0.0, 0.0, -1.0)), 2.0, 12.0),
+        )
+        .unwrap();
+        let v = 320.0 * PI - 64.0 * PI * K;
+        expect(&round(&ring, &top(&ring), 2.0).unwrap(), v, (5, 5, 0));
+        let v = 320.0 * PI - 32.0 * PI;
+        expect(&cut(&ring, &top(&ring), Chamfer::Equal(2.0)).unwrap(), v, (5, 5, 0));
+        // The rim of the bore reaches the outer wall.
+        let one = edges_where(&ring, |p| p.z > 9.9 && p.x * p.x + p.y * p.y < 4.1);
+        let v = 320.0 * PI - 2.0 * PI * (2.0 * 16.0 * K + 64.0 * (5.0 / 6.0 - PI / 4.0));
+        expect(&round(&ring, &one, 4.0).unwrap(), v, (4, 4, 0));
+    }
+
+    #[test]
+    fn an_edge_with_a_slot_in_it() {
+        // Both pieces of the edge get a strip on the same cylinder.
+        let b = block(&Frame::WORLD, vec3(20.0, 10.0, 10.0));
+        let slot = block(&Frame::WORLD.at(vec3(8.0, -1.0, 6.0)), vec3(4.0, 12.0, 5.0));
+        let b = subtract(&b, &slot).unwrap();
+        let e = edges_where(&b, |p| p.y == 0.0 && p.z == 10.0);
+        assert_eq!(e.len(), 2);
+        all_around(&b, &e, |b, e| round(b, e, 3.0), 1840.0 - 144.0 * K, (12, 30, 20));
+        // One after the other.
+        let one = round(&b, &e[..1], 3.0).unwrap();
+        expect(&round(&one, &e[1..], 3.0).unwrap(), 1840.0 - 144.0 * K, (12, 30, 20));
+    }
+
+    #[test]
+    fn roofs() {
+        let c = Chamfer::Equal(3.0);
+        let b = block(&Frame::WORLD, vec3(10.0, 6.0, 20.0));
+        all_around(&b, &top(&b), |b, e| cut(b, e, c), 1092.0, (9, 17, 10));
+        let v = 1200.0 - 32.0 * 9.0 * K + 4.0 * 27.0 * (5.0 / 3.0 - PI / 2.0);
+        all_around(&b, &top(&b), |b, e| round(b, e, 3.0), v, (9, 17, 10));
+        let b = block(&Frame::WORLD, vec3(6.0, 6.0, 20.0));
+        all_around(&b, &top(&b), |b, e| cut(b, e, c), 36.0 * 18.0, (9, 16, 9));
+        let v = 720.0 - 24.0 * 9.0 * K + 4.0 * 27.0 * (5.0 / 3.0 - PI / 2.0);
+        all_around(&b, &top(&b), |b, e| round(b, e, 3.0), v, (9, 16, 9));
     }
 }

@@ -1,5 +1,6 @@
 //! Puts strips and corner patches into the body.
 
+use super::collapse::Short;
 use super::corner::{Piece, Plan, seen_from, turn};
 use super::star::{Spoke, Star};
 use super::strip::Strip;
@@ -8,7 +9,7 @@ use crate::TOL;
 use crate::geom::Surface;
 use crate::math::Point;
 use crate::topo::{Body, Edge, EdgeGeom, EdgeId, Face, FaceId, Fin, Loop, VertId, Vertex};
-use smallvec::SmallVec;
+use smallvec::{SmallVec, smallvec};
 use std::f64::consts::TAU;
 use std::sync::Arc;
 
@@ -47,6 +48,36 @@ pub struct Patch {
     pub rim: Vec<Fin>,
 }
 
+/// A loop of a face as it is after the pass.
+pub enum Part {
+    /// Nothing in it changes.
+    Kept(Loop),
+    New(Vec<Fin>),
+}
+
+impl Part {
+    fn into_loop(self) -> Loop {
+        match self {
+            Part::Kept(l) => l,
+            Part::New(l) => l.into(),
+        }
+    }
+    pub fn fins(&self) -> &[Fin] {
+        match self {
+            Part::Kept(l) => l,
+            Part::New(l) => l,
+        }
+    }
+}
+
+/// A face as it is after the pass.
+pub struct Draft {
+    pub face: FaceId,
+    pub loops: SmallVec<[Part; 1]>,
+    /// Nothing is left of the face.
+    pub gone: bool,
+}
+
 /// One pass over the body: a set of edges that can be blended together.
 pub struct Job<'a> {
     pub body: &'a Body,
@@ -64,8 +95,15 @@ pub struct Job<'a> {
     /// Edges to put into a loop of a face right after a fin that arrives at a
     /// vertex, given by the edge and its end.
     inserts: Vec<(FaceId, Spoke, Fin)>,
-    verts: Vec<Vertex>,
-    edges: Vec<Edge>,
+    pub verts: Vec<Vertex>,
+    pub edges: Vec<Edge>,
+    /// Faces that change, then one face for each strip, then the patches.
+    pub drafts: Vec<Draft>,
+    /// Surface and sense of the new faces.
+    skins: Vec<(Surface, bool)>,
+    /// New edges and vertices that turned out not to be needed.
+    pub spare_edges: Vec<EdgeId>,
+    pub spare_verts: Vec<VertId>,
     /// Shared vertices of sides that are a single point.
     tips: Vec<[VertId; 2]>,
     /// The star at work.
@@ -78,7 +116,6 @@ pub fn stage(body: &Body, todo: &[Item]) -> Result<(Body, Vec<Item>), BlendError
     let mut job = Job::new(body, todo)?;
     let mut later: Vec<(usize, EdgeId, Few<EdgeId>, bool)> = Vec::new();
     let mut groups = Groups((0..todo.len() as u32).collect());
-    let mut plans = Vec::with_capacity(job.stars.len());
     for (k, star) in job.stars.iter().enumerate() {
         let num = |e: EdgeId| job.strip_of[&e.0];
         match job.plan(star)? {
@@ -98,7 +135,6 @@ pub fn stage(body: &Body, todo: &[Item]) -> Result<(Body, Vec<Item>), BlendError
                 }
             }
         }
-        plans.push(());
     }
     if later.is_empty() {
         return Ok((job.run()?, Vec::new()));
@@ -177,6 +213,10 @@ impl<'a> Job<'a> {
             inserts: Vec::new(),
             verts: Vec::new(),
             edges: Vec::new(),
+            drafts: Vec::new(),
+            skins: Vec::new(),
+            spare_edges: Vec::new(),
+            spare_verts: Vec::new(),
             tips: vec![[VertId::NONE; 2]; todo.len()],
             solving: 0,
         };
@@ -205,6 +245,11 @@ impl<'a> Job<'a> {
                     job.gone.verts.push(v[0]);
                     job.strips[i].v = [VertId::NONE; 2];
                     break;
+                }
+                let closed = |s: &Spoke| body.edge(s.edge).v[0] == body.edge(s.edge).v[1];
+                if star.spokes.iter().any(closed) {
+                    // Something round that only touches the edge here.
+                    return Err(refuse);
                 }
                 for sp in &star.spokes {
                     if job.strip_of.contains_key(&sp.edge.0) {
@@ -256,7 +301,7 @@ impl<'a> Job<'a> {
         self.inserts.push((face, arrives, turn(fin)));
     }
 
-    pub fn trim(&mut self, s: Spoke, t: f64, v: VertId, _p: Point) {
+    pub fn trim(&mut self, s: Spoke, t: f64, v: VertId) {
         self.trims.entry(s.edge.0).or_default()[s.end] = Some((t, v));
     }
 
@@ -281,14 +326,36 @@ impl<'a> Job<'a> {
         (self.ends[i][0].at[side].0, self.ends[i][1].at[side].0)
     }
 
-    /// Geometry of an edge made in this pass.
-    pub fn made(&self, e: EdgeId) -> &EdgeGeom {
-        &self.edges[e.0 as usize - self.body.edges.capacity()].geom
+    /// Number of an edge among the ones made in this pass.
+    pub fn made(&self, e: EdgeId) -> Option<usize> {
+        (e.0 as usize).checked_sub(self.body.edges.capacity())
     }
 
-    /// Edges across an end of a strip.
-    pub fn chain(&self, i: usize, end: usize) -> &[Fin] {
-        &self.ends[i][end].chain
+    pub fn geom(&self, e: EdgeId) -> &Arc<EdgeGeom> {
+        match self.made(e) {
+            Some(i) => &self.edges[i].geom,
+            None => &self.body.edge(e).geom,
+        }
+    }
+
+    /// Vertices at the ends of an edge after the pass.
+    pub fn ends_of(&self, e: EdgeId) -> [VertId; 2] {
+        match self.made(e) {
+            Some(i) => self.edges[i].v,
+            None => {
+                let (v, t) = (self.body.edge(e).v, self.trims.get(&e.0));
+                [0, 1].map(|k| t.and_then(|t| t[k]).map_or(v[k], |x| x.1))
+            }
+        }
+    }
+
+    /// The face of a strip after the pass.
+    pub fn strip_face(&self, i: usize) -> &Draft {
+        &self.drafts[self.drafts.len() - self.skins.len() + i]
+    }
+
+    pub fn patch_face(&self, i: usize) -> &Draft {
+        self.strip_face(self.strips.len() + i)
     }
 
     fn run(self) -> Result<Body, BlendError> {
@@ -302,24 +369,29 @@ impl<'a> Job<'a> {
             self.solve(s)?;
         }
         self.stars = stars;
-        self.check_lengths()?;
+        let short = self.check_lengths()?;
+        self.draft();
+        self.collapse(short)?;
         guard::check(&self)?;
-        let out = self.splice()?;
+        let out = self.commit();
+        self.inserts.retain(|x| !self.spare_edges.contains(&x.2.edge));
         Ok((out, self.inserts))
     }
 
-    /// Every contact curve and every edge that was cut back must keep some
-    /// length.
-    fn check_lengths(&self) -> Result<(), BlendError> {
+    /// Refuses contact curves and cut edges that would run backwards. Returns
+    /// the ones that shrink to a point.
+    fn check_lengths(&self) -> Result<Short, BlendError> {
+        let mut short = Short::default();
         for (i, s) in self.strips.iter().enumerate() {
             for side in (0..2).filter(|&k| s.sides[k].curve.is_some()) {
                 let (a, b) = self.range(i, side);
-                let l = match s.sides[side].curve.as_ref().and_then(|c| c.period()) {
-                    Some(p) if b - a > p + 1e-9 => return Err(self.narrow(s.edge)),
-                    _ => (b - a) * s.speed(),
-                };
-                if l <= TOL {
+                let turn = s.sides[side].curve.as_ref().and_then(|c| c.period());
+                let l = (b - a) * s.speed();
+                if l < -TOL || turn.is_some_and(|p| b - a > p + 1e-9) {
                     return Err(self.narrow(s.edge));
+                }
+                if l <= TOL {
+                    short.contacts.push((i, side));
                 }
             }
         }
@@ -329,8 +401,13 @@ impl<'a> Job<'a> {
             let g = &self.body.edge(EdgeId(e)).geom;
             let (a, b) = (t[0].map_or(g.t0, |x| x.0), t[1].map_or(g.t1, |x| x.0));
             let room = g.curve.period().is_none_or(|p| b - a < p - 1e-9);
-            if (b - a) * g.curve.d1(a).1.norm() <= TOL || !room || self.gone.edges.contains_key(&e) {
+            let l = (b - a) * g.curve.d1(a).1.norm();
+            let short_waits = l <= TOL && self.wait.contains_key(&e);
+            if l < -TOL || !room || short_waits || self.gone.edges.contains_key(&e) {
                 return Err(self.narrow(self.near(EdgeId(e))));
+            }
+            if l <= TOL {
+                short.edges.push(EdgeId(e));
             }
         }
         let mut lost: Vec<u32> = self.gone.edges.keys().copied().collect();
@@ -339,28 +416,29 @@ impl<'a> Job<'a> {
             self.wait.contains_key(e) || self.strip_of.contains_key(e) || self.trims.contains_key(e)
         }) {
             Some(e) => Err(self.narrow(self.near(EdgeId(e)))),
-            None => Ok(()),
+            None => Ok(short),
         }
     }
 
-    fn narrow(&self, edge: EdgeId) -> BlendError {
+    pub fn narrow(&self, edge: EdgeId) -> BlendError {
         BlendError::TooLarge { edge, limit: None }
     }
 
     /// A blended edge that meets the given one, to name it in an error.
     fn near(&self, e: EdgeId) -> EdgeId {
         let hit = self.stars.iter().find(|s| s.spokes.iter().any(|x| x.edge == e));
-        let on = |s: &Star| s.spokes.iter().find(|x| self.strip_of.contains_key(&x.edge.0)).copied();
+        let on =
+            |s: &Star| s.spokes.iter().find(|x| self.strip_of.contains_key(&x.edge.0)).copied();
         hit.and_then(on).map_or(e, |s| s.edge)
     }
 
-    /// Builds the new body.
-    fn splice(&mut self) -> Result<Body, BlendError> {
+    /// Works out the loops of all faces that change and of the new ones.
+    fn draft(&mut self) {
         let body = self.body;
-        let first_face = body.faces.capacity() as u32;
+        let first = body.faces.capacity() as u32;
         // The contact curves become edges.
         let mut contact: Vec<[EdgeId; 2]> = Vec::with_capacity(self.strips.len());
-        let mut faces: Vec<Face> = Vec::with_capacity(self.strips.len() + self.patches.len());
+        let mut fresh: Vec<Draft> = Vec::with_capacity(self.strips.len() + self.patches.len());
         for i in 0..self.strips.len() {
             let mut ids = [EdgeId::NONE; 2];
             for side in 0..2 {
@@ -377,17 +455,20 @@ impl<'a> Job<'a> {
             let s = &self.strips[i];
             let up = ids[1].is_some().then_some(Fin { edge: ids[1], fwd: true });
             let down = ids[0].is_some().then_some(Fin { edge: ids[0], fwd: false });
-            let loops: Vec<Vec<Fin>> = if s.is_ring() {
-                up.into_iter().chain(down).map(|f| vec![f]).collect()
+            let loops: SmallVec<[Part; 1]> = if s.is_ring() {
+                up.into_iter().chain(down).map(|f| Part::New(vec![f])).collect()
             } else {
                 let [e0, e1] = &self.ends[i];
                 let l = up.into_iter().chain(e1.chain.iter().copied()).chain(down);
-                vec![l.chain(e0.chain.iter().copied()).collect()]
+                smallvec![Part::New(l.chain(e0.chain.iter().copied()).collect())]
             };
-            faces.push(Face::new(s.surface.clone(), s.sense, loops));
+            fresh.push(Draft { face: FaceId(first + fresh.len() as u32), loops, gone: false });
+            self.skins.push((s.surface.clone(), s.sense));
         }
         for p in &mut self.patches {
-            faces.push(Face::new(p.surface.clone(), p.sense, [std::mem::take(&mut p.rim)]));
+            let loops = smallvec![Part::New(std::mem::take(&mut p.rim))];
+            fresh.push(Draft { face: FaceId(first + fresh.len() as u32), loops, gone: false });
+            self.skins.push((p.surface.clone(), p.sense));
         }
 
         // Faces of the body with an edge that changes.
@@ -401,7 +482,27 @@ impl<'a> Job<'a> {
         touched.sort_unstable();
         touched.dedup();
         touched.retain(|f| !self.gone.faces.contains_key(&f.0));
+        self.drafts.reserve(touched.len() + fresh.len());
+        for face in touched {
+            let mut loops = SmallVec::new();
+            for l in &body.face(face).loops {
+                match self.rebuild(face, l, &contact) {
+                    None => loops.push(Part::Kept(l.clone())),
+                    Some(fins) if fins.is_empty() => {}
+                    Some(fins) => loops.push(Part::New(fins)),
+                }
+            }
+            // A disc whose rim shrank to a point is gone.
+            let gone = loops.is_empty();
+            self.drafts.push(Draft { face, loops, gone });
+        }
+        self.drafts.append(&mut fresh);
+    }
 
+    /// Builds the new body.
+    fn commit(&mut self) -> Body {
+        let body = self.body;
+        let is_new = |e: EdgeId| e.0 as usize >= body.edges.capacity();
         let mut out = body.clone();
         for v in &self.verts {
             out.verts.push(*v);
@@ -409,28 +510,40 @@ impl<'a> Job<'a> {
         for e in &self.edges {
             out.edges.push(e.clone());
         }
-        for f in touched {
-            let face = body.face(f);
-            let mut loops: SmallVec<[Loop; 1]> = SmallVec::with_capacity(face.loops.len());
-            for l in &face.loops {
-                match self.rebuild(f, l, &contact) {
-                    None => loops.push(l.clone()),
-                    Some(fins) if fins.is_empty() => {}
-                    Some(fins) => {
-                        for &fin in fins.iter().filter(|x| x.edge.0 as usize >= body.edges.capacity()) {
-                            out.add_use(fin, f);
-                        }
-                        loops.push(fins.into());
-                    }
+        let first = body.faces.capacity() as u32;
+        let mut skins = std::mem::take(&mut self.skins).into_iter();
+        for d in std::mem::take(&mut self.drafts) {
+            if d.face.0 >= first {
+                let (surface, sense) = skins.next().expect("one for each new face");
+                if d.gone {
+                    continue;
                 }
-            }
-            if loops.is_empty() {
-                // A disc whose rim shrank to a point.
-                out.faces.remove(f.0);
+                let id = FaceId(out.faces.capacity() as u32);
+                let loops = d.loops.into_iter().map(|p| p.into_loop());
+                let face = Face::with_loops(surface, sense, loops);
+                for fin in face.fins() {
+                    out.add_use(fin, id);
+                }
+                out.faces.push(Arc::new(face));
+                out.index.add(id);
                 continue;
             }
-            let new = Face::with_loops(face.surface.clone(), face.sense, loops).with_tag(face.tag);
-            out.swap_face(f, new);
+            let old = body.face(d.face);
+            if d.gone {
+                for fin in old.fins() {
+                    out.drop_use(fin, d.face);
+                }
+                out.faces.remove(d.face.0);
+                continue;
+            }
+            for p in &d.loops {
+                if let Part::New(l) = p {
+                    l.iter().filter(|x| is_new(x.edge)).for_each(|&x| out.add_use(x, d.face));
+                }
+            }
+            let loops = d.loops.into_iter().map(|p| p.into_loop());
+            let face = Face::with_loops(old.surface.clone(), old.sense, loops).with_tag(old.tag);
+            out.swap_face(d.face, face);
         }
         for (&e, t) in &self.trims {
             let edge = out.edges.get_mut(e).expect("a trimmed edge is in the body");
@@ -443,20 +556,14 @@ impl<'a> Job<'a> {
                 }
             }
         }
-        for (k, face) in faces.into_iter().enumerate() {
-            let id = FaceId(first_face + k as u32);
-            for fin in face.fins() {
-                out.add_use(fin, id);
-            }
-            out.faces.push(Arc::new(face));
-            out.index.add(id);
-        }
         // A face at the end of a strip can reach farther than before.
         let mut grown: Vec<FaceId> = self.inserts.iter().map(|x| x.0).collect();
         grown.sort_unstable();
         grown.dedup();
         for f in grown {
-            out.index.note_grown(f);
+            if out.get_face(f).is_some() {
+                out.index.note_grown(f);
+            }
         }
         for &f in self.gone.faces.keys() {
             out.faces.remove(f);
@@ -464,10 +571,13 @@ impl<'a> Job<'a> {
         for e in self.strip_of.keys().chain(self.gone.edges.keys()) {
             out.remove_edge(EdgeId(*e));
         }
-        for &v in &self.gone.verts {
+        for &e in &self.spare_edges {
+            out.remove_edge(e);
+        }
+        for &v in self.gone.verts.iter().chain(&self.spare_verts) {
             out.remove_vertex(v);
         }
-        Ok(out)
+        out
     }
 
     /// The new fins of a loop, or `None` when nothing in it changes.
