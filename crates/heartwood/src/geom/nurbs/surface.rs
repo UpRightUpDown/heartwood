@@ -244,8 +244,8 @@ impl NurbsSurface {
 
     #[inline(always)]
     fn jet<const O: usize, const K: usize>(&self, u: f64, v: f64) -> ([Hom; K], f64, f64) {
-        let (i, x, su) = self.u.locate(u);
-        let (j, y, sv) = self.v.locate(v);
+        let (i, x, su) = self.u.locate(u, self.rational);
+        let (j, y, sv) = self.v.locate(v, self.rational);
         let (p, q) = self.degrees();
         let size = (p + 1) * (q + 1);
         let net = &self.beziers[(j * self.u.spans() + i) * size..][..size];
@@ -410,13 +410,13 @@ impl NurbsSurface {
         let columns: Vec<(usize, f64, [[f64; C]; O])> = us
             .iter()
             .map(|&u| {
-                let (i, x, su) = self.u.locate(u);
+                let (i, x, su) = self.u.locate(u, self.rational);
                 (i, su, bernstein::<C, O>(p, x))
             })
             .collect();
         let mut k = 0;
         for &v in vs {
-            let (j, y, sv) = self.v.locate(v);
+            let (j, y, sv) = self.v.locate(v, self.rational);
             let bv = bernstein::<C, O>(q, y);
             // The net of one patch reduced to a curve in u, and its v slope.
             let mut line = [[[0.0; 4]; C]; O];
@@ -456,8 +456,8 @@ impl NurbsSurface {
     pub fn normal(&self, u: f64, v: f64) -> Vec3 {
         let (_, du, dv) = self.d1(u, v);
         let n = du.cross(dv);
-        let (i, x, su) = self.u.locate(u);
-        let (j, y, sv) = self.v.locate(v);
+        let (i, x, su) = self.u.locate(u, self.rational);
+        let (j, y, sv) = self.v.locate(v, self.rational);
         let size = self.boxes[j * self.u.spans() + i].diagonal();
         // Lengths of the derivatives over the whole patch, compared to it.
         let clear = du.norm2() > sq6(size * su) && dv.norm2() > sq6(size * sv);
@@ -467,8 +467,8 @@ impl NurbsSurface {
         // First order change of du x dv on the way to the middle of the patch.
         let s = self.d2(u, v);
         let (hu, hv) = (
-            if x > 0.5 { -1.0 } else { 1.0 } / su,
-            if y > 0.5 { -1.0 } else { 1.0 } / sv,
+            if x.from_start > 0.5 { -1.0 } else { 1.0 } / su,
+            if y.from_start > 0.5 { -1.0 } else { 1.0 } / sv,
         );
         let change = (s.duu.cross(s.dv) + s.du.cross(s.duv)) * hu
             + (s.duv.cross(s.dv) + s.du.cross(s.dvv)) * hv;
@@ -714,11 +714,11 @@ impl NurbsSurface {
         let size = (p + 1) * (q + 1);
         let mu = self.u.spans();
         let mut out = Aabb::EMPTY;
-        for j in self.v.locate(v.0).0..self.v.spans() {
+        for j in self.v.locate(v.0, false).0..self.v.spans() {
             let Some((y0, y1)) = self.v.overlap(j, v.0, v.1) else {
                 break;
             };
-            for i in self.u.locate(u.0).0..mu {
+            for i in self.u.locate(u.0, false).0..mu {
                 let Some((x0, x1)) = self.u.overlap(i, u.0, u.1) else {
                     break;
                 };

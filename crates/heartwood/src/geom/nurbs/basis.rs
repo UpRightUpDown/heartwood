@@ -38,12 +38,40 @@ fn add(acc: &mut Hom, c: &Hom, b: f64) {
     acc[3] += c[3] * b;
 }
 
-/// The Bernstein polynomials of degree `p` at `x`, then their first and second
-/// derivatives when `O` asks for them.
+/// A position on a piece as its distances from the start and from the end, which
+/// add up to one. Next to the end the distance from it is small. Taken as one
+/// minus the other it has lost most of its digits, and with uneven weights that
+/// shows in the point. So where it matters both are measured.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Place {
+    pub from_start: f64,
+    pub from_end: f64,
+}
+
+impl From<f64> for Place {
+    #[inline(always)]
+    fn from(from_start: f64) -> Place {
+        Place { from_start, from_end: 1.0 - from_start }
+    }
+}
+
+impl Place {
+    /// The place whose distance from the end is known.
+    #[inline(always)]
+    pub fn before_end(from_end: f64) -> Place {
+        Place { from_start: 1.0 - from_end, from_end }
+    }
+}
+
+/// The Bernstein polynomials of degree `p` at a place, then their first and
+/// second derivatives when `O` asks for them.
 #[inline(always)]
-pub(crate) fn bernstein<const C: usize, const O: usize>(p: usize, x: f64) -> [[f64; C]; O] {
+pub(crate) fn bernstein<const C: usize, const O: usize>(
+    p: usize,
+    at: impl Into<Place>,
+) -> [[f64; C]; O] {
     assert!(p < C && O >= 1 && O <= 3);
-    let s = 1.0 - x;
+    let Place { from_start: x, from_end: s } = at.into();
     let mut out = [[0.0; C]; O];
     let mut b = [0.0; C];
     b[0] = 1.0;
@@ -78,7 +106,7 @@ pub(crate) fn bernstein<const C: usize, const O: usize>(p: usize, x: f64) -> [[f
 }
 
 #[inline(always)]
-fn curve_body<const C: usize, const O: usize>(p: usize, net: &[Hom], x: f64) -> [Hom; O] {
+fn curve_body<const C: usize, const O: usize>(p: usize, net: &[Hom], x: Place) -> [Hom; O] {
     assert!(net.len() == p + 1 && p < C);
     let b = bernstein::<C, O>(p, x);
     let mut out = [[0.0; 4]; O];
@@ -92,16 +120,22 @@ fn curve_body<const C: usize, const O: usize>(p: usize, net: &[Hom], x: f64) -> 
 
 /// Homogeneous point of a Bezier curve at `x`, followed by `O - 1` derivatives.
 #[inline]
-pub(crate) fn curve<const O: usize>(p: usize, net: &[Hom], x: f64) -> [Hom; O] {
+pub(crate) fn curve<const O: usize>(p: usize, net: &[Hom], x: impl Into<Place>) -> [Hom; O] {
+    // As single numbers these stay in registers. The pair would go through
+    // memory, which costs as much as the sum for a low degree.
+    let Place { from_start, from_end } = x.into();
     wide(
         #[inline(always)]
-        || match p {
-            1 => curve_body::<2, O>(1, net, x),
-            2 => curve_body::<3, O>(2, net, x),
-            3 => curve_body::<4, O>(3, net, x),
-            4 => curve_body::<5, O>(4, net, x),
-            5 => curve_body::<6, O>(5, net, x),
-            _ => curve_body::<CAP, O>(p, net, x),
+        || {
+            let x = Place { from_start, from_end };
+            match p {
+                1 => curve_body::<2, O>(1, net, x),
+                2 => curve_body::<3, O>(2, net, x),
+                3 => curve_body::<4, O>(3, net, x),
+                4 => curve_body::<5, O>(4, net, x),
+                5 => curve_body::<6, O>(5, net, x),
+                _ => curve_body::<CAP, O>(p, net, x),
+            }
         },
     )
 }
@@ -114,8 +148,8 @@ fn surface_body<const C: usize, const O: usize, const K: usize>(
     p: usize,
     q: usize,
     net: &[Hom],
-    x: f64,
-    y: f64,
+    x: Place,
+    y: Place,
 ) -> [Hom; K] {
     assert!(net.len() == (p + 1) * (q + 1) && p < C && q < C);
     let bu = bernstein::<C, O>(p, x);
@@ -146,20 +180,26 @@ pub(crate) fn surface<const O: usize, const K: usize>(
     p: usize,
     q: usize,
     net: &[Hom],
-    x: f64,
-    y: f64,
+    x: impl Into<Place>,
+    y: impl Into<Place>,
 ) -> [Hom; K] {
+    let Place { from_start: x0, from_end: x1 } = x.into();
+    let Place { from_start: y0, from_end: y1 } = y.into();
     wide(
         #[inline(always)]
-        || match (p, q) {
-            (3, 3) => surface_body::<4, O, K>(3, 3, net, x, y),
-            (2, 2) => surface_body::<3, O, K>(2, 2, net, x, y),
-            (2, 1) => surface_body::<3, O, K>(2, 1, net, x, y),
-            (3, 1) => surface_body::<4, O, K>(3, 1, net, x, y),
-            (1, 1) => surface_body::<2, O, K>(1, 1, net, x, y),
-            (5, 5) => surface_body::<6, O, K>(5, 5, net, x, y),
-            (0..=5, 0..=5) => surface_body::<6, O, K>(p, q, net, x, y),
-            _ => surface_body::<CAP, O, K>(p, q, net, x, y),
+        || {
+            let x = Place { from_start: x0, from_end: x1 };
+            let y = Place { from_start: y0, from_end: y1 };
+            match (p, q) {
+                (3, 3) => surface_body::<4, O, K>(3, 3, net, x, y),
+                (2, 2) => surface_body::<3, O, K>(2, 2, net, x, y),
+                (2, 1) => surface_body::<3, O, K>(2, 1, net, x, y),
+                (3, 1) => surface_body::<4, O, K>(3, 1, net, x, y),
+                (1, 1) => surface_body::<2, O, K>(1, 1, net, x, y),
+                (5, 5) => surface_body::<6, O, K>(5, 5, net, x, y),
+                (0..=5, 0..=5) => surface_body::<6, O, K>(p, q, net, x, y),
+                _ => surface_body::<CAP, O, K>(p, q, net, x, y),
+            }
         },
     )
 }
@@ -248,7 +288,7 @@ mod tests {
             })
             .collect();
         for k in 0..400 {
-            let (x, y) = (k as f64 / 399.0, (k as f64 * 0.618) % 1.0);
+            let (x, y) = (Place::from(k as f64 / 399.0), Place::from((k as f64 * 0.618) % 1.0));
             let plain = surface_body::<4, 3, 6>(3, 3, &net[..16], x, y);
             assert_eq!(surface::<3, 6>(3, 3, &net[..16], x, y), plain);
             let plain = surface_body::<CAP, 3, 6>(7, 7, &net, x, y);

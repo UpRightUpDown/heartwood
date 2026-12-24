@@ -1031,7 +1031,8 @@ fn bent_sheet(long: f64, r: f64) -> NurbsSurface {
 /// Flat for `u` below 0. Above it rises by `u` times the cubic in `v` with the
 /// given Bernstein coefficients.
 fn hinged_sheet(rise: [f64; 4]) -> NurbsSurface {
-    let row = |j: usize| [-1.0, 0.0, 1.0].map(|u| Vec3::new(u, j as f64 / 3.0, rise[j] * u.max(0.0)));
+    let at = |u: f64, j: usize| Vec3::new(u, j as f64 / 3.0, rise[j] * u.max(0.0));
+    let row = |j: usize| [-1.0, 0.0, 1.0].map(|u| at(u, j));
     let points = (0..4).flat_map(row).collect();
     let ends = [[0.0; 4], [1.0; 4]].concat();
     NurbsSurface::new(1, 3, vec![-1.0, -1.0, 0.0, 1.0, 1.0], ends, points, None).unwrap()
@@ -1146,8 +1147,8 @@ fn the_closest_point_is_as_close_as_promised() {
                 let ((s, c), (t, d)) = (sin_cos(0.3 * x), sin_cos(0.3 * y));
                 Vec3::new(s * d, t, c * d) * r
             };
-            let points: Vec<Point> =
-                nodes.iter().flat_map(|&y| nodes.iter().map(move |&x| (x, y))).map(|(x, y)| at(x, y)).collect();
+            let all = (0..256).map(|k| at(nodes[k % 16], nodes[k / 16]));
+            let points: Vec<Point> = all.collect();
             let s = NurbsSurface::interpolate_grid_at(&nodes, &nodes, &points, 15, 15).unwrap();
             let far = |uv: Vec2| s.eval(uv.x, uv.y).norm();
             let (uv, gap) = s.closest(Vec3::ZERO);
@@ -1179,5 +1180,32 @@ fn the_cone_of_an_almost_flat_patch_holds_its_normals() {
             assert!(n.angle(cone.axis) <= cone.half_angle, "{z:e} at {away:e}");
         }
         assert!(cone.half_angle < 2.0 * z + 1e-14 * away + 1e-11);
+    }
+}
+
+#[test]
+fn evaluation_is_as_exact_before_a_knot_as_after_it() {
+    let mut rng = Rng(31);
+    for degree in [2, 3, 5, 9, 15] {
+        for _ in 0..20 {
+            let mut knots = vec![0.0; degree + 1];
+            for _ in 0..6 {
+                let gap = crate::math::powf(10.0, -6.0 * rng.next());
+                knots.push(knots[knots.len() - 1] + gap);
+            }
+            let end = knots[knots.len() - 1] + 1.0;
+            knots.extend(vec![end; degree + 1]);
+            let n = knots.len() - degree - 1;
+            let points = (0..n).map(|_| rng.point(1.0)).collect();
+            let weights = (0..n).map(|_| crate::math::powf(10.0, 6.0 * rng.next() - 3.0)).collect();
+            let c = NurbsCurve::new(degree, knots, points, Some(weights)).unwrap();
+            for &k in &c.breaks()[1..] {
+                for h in [1e-15, 1e-12, 1e-9] {
+                    let t = k - h * end;
+                    let off = c.eval(t).dist(reference_eval(&c, t));
+                    assert!(off < 1e-13, "degree {degree}, {h:e} before {k}: {off:e}");
+                }
+            }
+        }
     }
 }
