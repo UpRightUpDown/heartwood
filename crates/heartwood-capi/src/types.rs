@@ -115,7 +115,10 @@ structs! {
     HwTransform { m: [[f64; 4]; 3] }
     HwDraw { kind: i32, turn: i32, v: [f64; 7] }
     HwStep { kind: i32, unused: i32, v: [f64; 6] }
-    HwMass { volume: f64, area: f64, centroid: HwVec3, inertia: [[f64; 3]; 3], error: f64 }
+    HwMass {
+        volume: f64, area: f64, centroid: HwVec3, inertia: [[f64; 3]; 3], error: f64,
+        area_error: f64
+    }
     HwPlace { side: i32, face: u32 }
     HwClosest { point: HwVec3, distance: f64, kind: i32, id: u32 }
     HwHit { t: f64, point: HwVec3, face: u32, enters: i32 }

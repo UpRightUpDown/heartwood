@@ -29,7 +29,7 @@
 use crate::geom::nurbs::NurbsSurface;
 use crate::geom::{Curve, Free, Surface};
 use crate::math::{
-    Frame, Point, Vec2, Vec3, angle_diff, atan2, cosh, sin_cos, sinh, vec::vec2, vec::vec3,
+    Aabb, Frame, Point, Vec2, Vec3, angle_diff, atan2, cosh, sin_cos, sinh, vec::vec2, vec::vec3,
 };
 use crate::par;
 use crate::topo::chart::work_surface;
@@ -49,9 +49,12 @@ pub struct Mass {
     pub centroid: Point,
     /// Inertia tensor about the centroid, along the world axes.
     pub inertia: [[f64; 3]; 3],
-    /// Estimated absolute error of the volume. It says nothing about the other
-    /// numbers.
+    /// Estimated absolute error of the volume. It says nothing about the centroid and
+    /// the inertia.
     pub error: f64,
+    /// Estimated absolute error of the area. On a free-form face the area has no
+    /// closed form and is worked out to about ten digits.
+    pub area_error: f64,
 }
 
 /// What one face adds to the mass properties of its body. Parts with the same
@@ -72,6 +75,8 @@ pub struct MassPart {
     pub second: [f64; 6],
     /// Estimated absolute error of `volume`.
     pub error: f64,
+    /// Estimated absolute error of `area`.
+    pub area_error: f64,
 }
 
 impl std::ops::AddAssign for MassPart {
@@ -84,6 +89,7 @@ impl std::ops::AddAssign for MassPart {
             self.second[i] += p.second[i];
         }
         self.error += p.error;
+        self.area_error += p.area_error;
     }
 }
 
@@ -224,6 +230,7 @@ impl Mass {
             centroid: s.about + d,
             inertia: [[yy + zz, -xy, -xz], [-xy, xx + zz, -yz], [-xz, -yz, xx + yy]],
             error: s.error,
+            area_error: s.area_error,
         }
     }
 }
@@ -234,7 +241,7 @@ type Sum = [f64; 12];
 
 fn part(b: &Body, f: &Face, key: &Key) -> MassPart {
     let Key { about, size } = *key;
-    let mut err = 0.0;
+    let mut err = [0.0; 12];
     let far = far_face(b, f, about, size, &mut err);
     let (frame, sum) = match &f.surface {
         _ if far.is_some() => far.unwrap(),
@@ -268,8 +275,8 @@ fn part(b: &Body, f: &Face, key: &Key) -> MassPart {
         first: world(s[2], s[3], s[4]) * 0.25,
         second: [cols(0, 0), cols(0, 1), cols(0, 2), cols(1, 1), cols(1, 2), cols(2, 2)],
         // Quadrature, and rounding in the sum over the edges.
-        error: err * size * size * size / 3.0
-            + f64::EPSILON * (2.0 + count.sqrt()) * (s[0] * lever).abs(),
+        error: err[1] / 3.0 + f64::EPSILON * (2.0 + count.sqrt()) * (s[0] * lever).abs(),
+        area_error: err[0] + f64::EPSILON * (2.0 + count.sqrt()) * size * size,
     }
 }
 
@@ -382,7 +389,7 @@ fn angle_diff_or_not(a: f64, b: f64, p: &Bend) -> f64 {
 
 /// The integrals over a face that is gently curved, and the frame they refer
 /// to. `None` for all other faces.
-fn far_face(b: &Body, f: &Face, about: Point, size: f64, err: &mut f64) -> Option<(Frame, Sum)> {
+fn far_face(b: &Body, f: &Face, about: Point, size: f64, err: &mut Sum) -> Option<(Frame, Sum)> {
     let far = FAR * size;
     let mut fr = *f.surface.frame();
     let profile = match &f.surface {
@@ -419,7 +426,7 @@ fn far_face(b: &Body, f: &Face, about: Point, size: f64, err: &mut f64) -> Optio
     for fin in f.fins() {
         let g = &*b.edge(fin.edge).geom;
         a.c = &g.curve;
-        integrate_edge(&mut a, g, fin.fwd, None, &scales(size, 0.0), (TARGET, size), &mut out, err);
+        integrate_edge(&mut a, g, fin.fwd, &[], &scales(size, 0.0), (TARGET, size), &mut out, err);
     }
     Some((fr, out))
 }
@@ -441,12 +448,12 @@ pub(crate) trait Integrand<const N: usize> {
     }
 }
 
-/// Gauss-Legendre rule, with the weights that project samples onto the four
-/// highest Legendre polynomials the samples can tell apart.
+/// Gauss-Legendre rule, with the weights that project samples onto the six
+/// highest Legendre polynomials the samples can tell apart. So it needs six points.
 pub(crate) struct Rule {
     x: Vec<f64>,
     w: Vec<f64>,
-    tail: Vec<[f64; 4]>,
+    tail: Vec<[f64; 6]>,
 }
 
 impl Rule {
@@ -480,6 +487,23 @@ impl Rule {
         r
     }
 
+    /// The error for a function with these last coefficients, in units of half the
+    /// length of the piece.
+    ///
+    /// The coefficients of a smooth function fall geometrically, and the first one
+    /// that the rule gets wrong is the one of twice the degree. Two coefficients are
+    /// looked at together, since odd or even ones may vanish, and the slower one of two
+    /// steps counts, since one can look steep by chance.
+    fn error(&self, tail: impl Fn(usize) -> f64) -> f64 {
+        let pair = |k: usize| tail(k).abs().max(tail(k + 1).abs());
+        let (hi, mid, lo) = (pair(0), pair(2), pair(4));
+        if hi == 0.0 {
+            return 0.0;
+        }
+        let fall = (hi / mid).max(mid / lo).min(1.0);
+        (0..self.x.len().div_ceil(2)).fold(hi, |e, _| e * fall)
+    }
+
     /// Ten points, for long smooth pieces.
     pub(crate) fn long() -> &'static Rule {
         static R: OnceLock<Rule> = OnceLock::new();
@@ -498,17 +522,19 @@ struct Piece<const N: usize> {
     a: f64,
     b: f64,
     sum: [f64; N],
-    /// Estimated error, and how small that is next to the integral.
-    err: f64,
+    /// Estimated errors, the largest of them in the units of the target, and how small
+    /// that is next to the integral.
+    err: [f64; N],
+    worst: f64,
     share: f64,
     split: bool,
     /// States of the integrand at both ends.
     marks: [[f64; 2]; 2],
 }
 
-/// Adds the integral of `f` from `a` to `b` to `out` and an error estimate to
-/// `err`. Both the estimate and `tol` are in units where output `i` is
-/// multiplied by `scale[i]`; an output with scale zero is not watched.
+/// Adds the integral of `f` from `a` to `b` to `out` and error estimates to
+/// `err`. `tol` is in units where output `i` is multiplied by `scale[i]`; an
+/// output with scale zero is not watched.
 pub(crate) fn integrate<const N: usize>(
     f: &mut impl Integrand<N>,
     a: f64,
@@ -517,7 +543,7 @@ pub(crate) fn integrate<const N: usize>(
     scale: &[f64; N],
     tol: f64,
     out: &mut [f64; N],
-    err: &mut f64,
+    err: &mut [f64; N],
 ) {
     let p = sample(f, a, b, rule, scale, tol);
     refine(f, &p, rule, scale, tol, (0, false), out, err);
@@ -535,7 +561,7 @@ fn sample<const N: usize>(
     let start = f.mark();
     let mut sum = [0.0; N];
     let mut heft = [0.0; N];
-    let mut tail = [[0.0; N]; 4];
+    let mut tail = [[0.0; N]; 6];
     for i in 0..rule.x.len() {
         let v = f.at(m + h * rule.x[i]);
         let t = &rule.tail[i];
@@ -546,32 +572,26 @@ fn sample<const N: usize>(
             tail[1][j] += t[1] * v[j];
             tail[2][j] += t[2] * v[j];
             tail[3][j] += t[3] * v[j];
+            tail[4][j] += t[4] * v[j];
+            tail[5][j] += t[5] * v[j];
         }
     }
     let mut split = !f.done(b);
-    // The coefficients of a smooth function fall geometrically. Two coefficients
-    // are looked at together, since odd or even ones may vanish.
-    let (mut e, mut share) = (0.0f64, if split { 1.0f64 } else { 0.0 });
+    let mut err = [0.0; N];
+    let (mut worst, mut share) = (0.0f64, if split { 1.0f64 } else { 0.0 });
     for j in 0..N {
-        let s = scale[j] * h.abs();
-        let hi = tail[0][j].abs().max(tail[1][j].abs()) * s;
-        let lo = tail[2][j].abs().max(tail[3][j].abs()) * s;
-        if hi > 0.0 {
-            let fall = (hi / lo).min(1.0);
-            // The error is about the coefficient of twice the degree. Going
-            // only part of the way there keeps the estimate on the safe side.
-            let steps = rule.x.len() / 2 - 2;
-            let ej = hi * (0..steps).fold(1.0, |x, _| x * fall);
-            // Coefficients at rounding level say nothing about smoothness.
-            if ej > tol && hi > 1e-13 * heft[j] * s {
-                split = true;
-                share = share.max(hi / (heft[j] * s));
-            }
-            e = e.max(ej);
+        err[j] = rule.error(|k| tail[k][j]) * h.abs();
+        let e = err[j] * scale[j];
+        // Coefficients at rounding level say nothing about smoothness.
+        let hi = tail[0][j].abs().max(tail[1][j].abs());
+        if e > tol && hi > 1e-13 * heft[j] {
+            split = true;
+            share = share.max(hi / heft[j]);
         }
+        worst = worst.max(e);
     }
     sum.iter_mut().for_each(|x| *x *= h);
-    Piece { a, b, sum, err: e, share, split, marks: [start, f.mark()] }
+    Piece { a, b, sum, err, worst, share, split, marks: [start, f.mark()] }
 }
 
 /// Splits a piece until its error is low enough. Leaves `f` at its end. `stuck`
@@ -584,11 +604,11 @@ fn refine<const N: usize>(
     tol: f64,
     (depth, stuck): (u32, bool),
     out: &mut [f64; N],
-    err: &mut f64,
+    err: &mut [f64; N],
 ) {
     let mut take = |p: &Piece<N>| {
         (0..N).for_each(|j| out[j] += p.sum[j]);
-        *err += p.err;
+        (0..N).for_each(|j| err[j] += p.err[j]);
     };
     if !p.split || depth >= 40 {
         take(p);
@@ -605,8 +625,8 @@ fn refine<const N: usize>(
     // which two surfaces nearly touch are that noisy.
     // It is all over the piece, though, while a place where the function is not
     // smooth is in one of the halves.
-    let steady = p.share < 1e-4 && l.err.min(r.err) > 0.1 * p.err;
-    if steady && stuck || depth > 12 && l.err + r.err >= p.err {
+    let steady = p.share < 1e-4 && l.worst.min(r.worst) > 0.1 * p.worst;
+    if steady && stuck || depth > 12 && l.worst + r.worst >= p.worst {
         take(&l);
         take(&r);
         return;
@@ -615,27 +635,13 @@ fn refine<const N: usize>(
     refine(f, &r, rule, scale, tol, (depth + 1, steady), out, err);
 }
 
-/// Integrates over a whole edge in the direction of the fin. `peak` is a
-/// parameter where the integrand may have a narrow peak. `aim` is the target
-/// for the error and the size that it is relative to. Where the points of an
-/// edge are not known that well the target is as low as they allow. That size
-/// is infinite for targets far above the rounding of the points.
-pub(crate) fn integrate_edge<const N: usize>(
-    f: &mut impl Integrand<N>,
-    g: &EdgeGeom,
-    fwd: bool,
-    peak: Option<f64>,
-    scale: &[f64; N],
-    (tol, size): (f64, f64),
-    out: &mut [f64; N],
-    err: &mut f64,
-) {
-    let mut cuts: SmallVec<[f64; 32]> = SmallVec::new();
+/// Where to cut an edge so that its pieces are smooth and turn by little.
+fn pieces(g: &EdgeGeom) -> SmallVec<[f64; 32]> {
+    let mut cuts = SmallVec::new();
     match &g.curve {
         c @ (Curve::Section(_) | Curve::Nurbs(_)) => {
             // Smooth between nodes only.
             c.smooth_cuts(g.t0, g.t1, &mut cuts);
-            cuts.pop();
         }
         c => {
             cuts.push(g.t0);
@@ -649,16 +655,32 @@ pub(crate) fn integrate_edge<const N: usize>(
             for k in 1..n {
                 cuts.push(g.t0 + (g.t1 - g.t0) * k as f64 / n as f64);
             }
+            cuts.push(g.t1);
         }
     }
-    if let Some(t) = peak
-        && t > g.t0
-        && t < g.t1
-    {
+    cuts
+}
+
+/// Integrates over a whole edge in the direction of the fin. `more` are the
+/// parameters where the integrand has a narrow peak or a kink. `aim` is the target
+/// for the error and the size that it is relative to. Where the points of an
+/// edge are not known that well the target is as low as they allow. That size
+/// is infinite for targets far above the rounding of the points.
+pub(crate) fn integrate_edge<const N: usize>(
+    f: &mut impl Integrand<N>,
+    g: &EdgeGeom,
+    fwd: bool,
+    more: &[f64],
+    scale: &[f64; N],
+    (tol, size): (f64, f64),
+    out: &mut [f64; N],
+    err: &mut [f64; N],
+) {
+    let mut cuts = pieces(g);
+    for &t in more.iter().filter(|&&t| t > g.t0 && t < g.t1) {
         let i = cuts.partition_point(|&c| c < t);
         cuts.insert(i, t);
     }
-    cuts.push(g.t1);
     if !fwd {
         cuts.reverse();
     }
@@ -685,10 +707,10 @@ pub fn edge_length(g: &EdgeGeom) -> f64 {
             [self.0.d1(t).1.norm()]
         }
     }
-    let (mut out, mut err) = ([0.0], 0.0);
+    let (mut out, mut err) = ([0.0], [0.0]);
     let scale = [1.0 / g.length_hint().max(crate::TOL)];
     let aim = (1e-13, f64::INFINITY);
-    integrate_edge(&mut Speed(&g.curve), g, true, None, &scale, aim, &mut out, &mut err);
+    integrate_edge(&mut Speed(&g.curve), g, true, &[], &scale, aim, &mut out, &mut err);
     out[0]
 }
 
@@ -775,7 +797,7 @@ impl Integrand<12> for FlatCurve<'_> {
     }
 }
 
-fn plane_face(b: &Body, f: &Face, fr: &Frame, about: Point, size: f64, err: &mut f64) -> Sum {
+fn plane_face(b: &Body, f: &Face, fr: &Frame, about: Point, size: f64, err: &mut Sum) -> Sum {
     let h = (fr.o - about).dot(fr.z);
     // Measured from a point of its own. Seen from afar, a tiny face is the difference
     // of large numbers.
@@ -835,7 +857,10 @@ fn plane_face(b: &Body, f: &Face, fr: &Frame, about: Point, size: f64, err: &mut
                 let sc = [sc[0], sc[1], sc[1], sc[2], sc[2], sc[2], 0.0, 0.0, 0.0, 0.0, 0.0, 0.0];
                 let mut fc = FlatCurve { c, f: fr, o: near };
                 let aim = (TARGET.max(f64::EPSILON * reach / size), size);
-                integrate_edge(&mut fc, g, fin.fwd, None, &sc, aim, &mut out, err);
+                let mut miss = [0.0; 12];
+                integrate_edge(&mut fc, g, fin.fwd, &[], &sc, aim, &mut out, &mut miss);
+                err[0] += miss[0];
+                err[1] += miss[0] * h.abs();
                 for i in 0..6 {
                     s[i] += out[i];
                 }
@@ -1300,7 +1325,7 @@ fn along<P: Profile>(
     fwd: bool,
     size: f64,
     s: &mut Sum,
-    err: &mut f64,
+    err: &mut Sum,
 ) {
     let way = turns(&g.curve, a.f, size);
     if way != 0.0 {
@@ -1309,7 +1334,7 @@ fn along<P: Profile>(
         let k = a.p.at(*r, (h.o - a.about).dot(a.f.z));
         add(s, -1.0, &combine(a.cx, a.cy, &t, &k));
     } else {
-        integrate_edge(&mut a, g, fwd, None, &scales(size, 0.0), (TARGET, size), s, err);
+        integrate_edge(&mut a, g, fwd, &[], &scales(size, 0.0), (TARGET, size), s, err);
     }
 }
 
@@ -1354,10 +1379,11 @@ fn bore(b: &Body, f: &Face, fr: &Frame, r: f64, about: Point, size: f64) -> Opti
         first: (c * (1.5 * v) + fr.z * (r2 * p2)) * 0.25,
         second: [m(0, 0) + round, m(0, 1), m(0, 2), m(1, 1) + round, m(1, 2), m(2, 2) + round],
         error: 4.0 * f64::EPSILON * (area * size).abs(),
+        area_error: 4.0 * f64::EPSILON * size * size,
     })
 }
 
-fn ruled_face(b: &Body, f: &Face, about: Point, size: f64, err: &mut f64) -> Sum {
+fn ruled_face(b: &Body, f: &Face, about: Point, size: f64, err: &mut Sum) -> Sum {
     let fr = f.surface.frame();
     let c = fr.dir_to_local(fr.o - about);
     let (r, sin, cos) = match &f.surface {
@@ -1428,7 +1454,7 @@ fn copies(b: &Body, f: &Face, part: f64) -> f64 {
     if b.chart_of(f).contains(q) { 1.0 - part.round() } else { -part.round() }
 }
 
-fn sphere_face(b: &Body, f: &Face, s: &Surface, about: Point, size: f64, err: &mut f64) -> Sum {
+fn sphere_face(b: &Body, f: &Face, s: &Surface, about: Point, size: f64, err: &mut Sum) -> Sum {
     let Surface::Sphere { f: fr, r } = s else { unreachable!() };
     let c = fr.dir_to_local(fr.o - about);
     let p = Round { r: *r, h: c.z };
@@ -1448,7 +1474,7 @@ fn sphere_face(b: &Body, f: &Face, s: &Surface, about: Point, size: f64, err: &m
     out
 }
 
-fn torus_face(b: &Body, f: &Face, about: Point, size: f64, err: &mut f64) -> Sum {
+fn torus_face(b: &Body, f: &Face, about: Point, size: f64, err: &mut Sum) -> Sum {
     let Surface::Torus { f: fr, major, minor } = &f.surface else { unreachable!() };
     let c = fr.dir_to_local(fr.o - about);
     let ring = Ring::new(*major, *minor, c.z);
@@ -1482,7 +1508,7 @@ fn torus_face(b: &Body, f: &Face, about: Point, size: f64, err: &mut f64) -> Sum
                 continue;
             }
             a.torus = Some(Wrap { ring: &ring, at, torn: false });
-            integrate_edge(&mut a, g, fin.fwd, None, &scale, (TARGET, size), &mut s, err);
+            integrate_edge(&mut a, g, fin.fwd, &[], &scale, (TARGET, size), &mut s, err);
             at = a.torus.unwrap().at;
         }
         let start = start.unwrap_or(at);
@@ -1509,40 +1535,52 @@ fn torus_face(b: &Body, f: &Face, about: Point, size: f64, err: &mut f64) -> Sum
 struct OnFree<'a> {
     c: &'a Curve,
     s: &'a Free,
-    about: Point,
+    m: Measure,
     from: f64,
     /// The last place, with `v` unrolled where it is closed.
     at: Vec2,
     torn: bool,
+    /// The largest errors of the area and of the volume that the inner integral
+    /// left, for each unit of the edge's parameter.
+    miss: [f64; 2],
 }
 
-/// Number of sample points in `v` that give the exact integral on one patch of
-/// a polynomial surface, and nearly so on a rational one.
+/// What the integrals over a free-form surface are measured from, the size of the
+/// body, and the size of each output, turned over.
+#[derive(Clone, Copy)]
+struct Measure {
+    about: Point,
+    size: f64,
+    scale: Sum,
+}
+
+/// The area of a free-form face is worked out to this part of its size. It has a
+/// square root in it, so every further digit costs more points, and few ask for it.
+const AREA: f64 = 1e-10;
+
+/// Number of sample points in `v` that give the exact moments on one patch of a
+/// polynomial surface. No smaller number does. The area and the moments of a rational
+/// patch are never exact, so these are watched.
 fn points_across(s: &NurbsSurface, degree: usize) -> usize {
-    let n = (5 * degree).div_ceil(2).max(4);
+    let n = (5 * degree).div_ceil(2).max(6);
     if s.is_rational() { n.max(12) } else { n }.min(63)
 }
 
-/// The integrals along `v` from `a` to `b` at a fixed `u`. These may be more
-/// than a period apart where `v` is closed.
-fn column(s: &NurbsSurface, about: Point, u: f64, a: f64, b: f64) -> Sum {
-    let mut out = [0.0; 12];
+/// The integrals along `v` from `a` to `b` at a fixed `u`, and the errors of the area
+/// and of the volume. `a` and `b` may be more than a period apart where `v` is closed.
+fn column(s: &NurbsSurface, m: &Measure, u: f64, a: f64, b: f64) -> (Sum, [f64; 2]) {
+    let (mut out, mut miss) = ([0.0; 12], [0.0; 2]);
     let (lo, hi, sign) = if a < b { (a, b, 1.0) } else { (b, a, -1.0) };
     let rule = Rule::with(points_across(s, s.degrees().1));
     let (breaks, n) = (s.breaks().1, rule.x.len());
     let period = if s.closed_v() { TAU } else { 0.0 };
-    let first = if period > 0.0 { ((lo - breaks[0]) / period).floor() * period } else { 0.0 };
-    let mut vs: SmallVec<[f64; 64]> = SmallVec::new();
-    let mut ws: SmallVec<[f64; 64]> = SmallVec::new();
-    let mut turn = first;
+    let mut turn = if period > 0.0 { ((lo - breaks[0]) / period).floor() * period } else { 0.0 };
+    let mut spans: SmallVec<[(f64, f64); 8]> = SmallVec::new();
     loop {
         for w in breaks.windows(2) {
             let (x, y) = ((w[0] + turn).max(lo), (w[1] + turn).min(hi));
             if y > x {
-                for i in 0..n {
-                    vs.push(0.5 * (x + y) + 0.5 * (y - x) * rule.x[i]);
-                    ws.push(0.5 * (y - x) * rule.w[i]);
-                }
+                spans.push((x, y));
             }
         }
         turn += period;
@@ -1550,40 +1588,96 @@ fn column(s: &NurbsSurface, about: Point, u: f64, a: f64, b: f64) -> Sum {
             break;
         }
     }
-    let mut at: SmallVec<[(Point, Vec3, Vec3); 64]> = smallvec::smallvec![Default::default(); vs.len()];
-    s.d1_grid(&[u], &vs, &mut at);
-    for ((p, du, dv), w) in at.into_iter().zip(ws) {
-        let (y, n) = (p - about, du.cross(dv));
-        let h = sign * w * y.dot(n);
-        out[0] += sign * w * n.norm();
-        let m = [1.0, y.x, y.y, y.z, y.x * y.x, y.x * y.y, y.x * y.z, y.y * y.y, y.y * y.z, y.z * y.z];
-        for j in 0..10 {
-            out[j + 1] += h * m[j];
+    let watched = if s.is_rational() { 11 } else { 1 };
+    let mut vs: SmallVec<[f64; 64]> = SmallVec::new();
+    let mut at: SmallVec<[(Point, Vec3, Vec3); 64]> = SmallVec::new();
+    // The area of the whole column. All targets are relative to it.
+    let mut full = 0.0;
+    for level in 0..40 {
+        vs.clear();
+        for &(x, y) in &spans {
+            vs.extend(rule.x.iter().map(|r| 0.5 * (x + y) + 0.5 * (y - x) * r));
         }
+        at.resize(vs.len(), Default::default());
+        s.d1_grid(&[u], &vs, &mut at);
+        let mut halves: SmallVec<[(f64, f64); 8]> = SmallVec::new();
+        for (&(x, y), at) in spans.iter().zip(at.chunks(n)) {
+            let (mut sum, mut tail) = ([0.0; 11], [[0.0; 11]; 6]);
+            for (i, (p, du, dv)) in at.iter().enumerate() {
+                let (q, n) = (*p - m.about, du.cross(*dv));
+                let h = q.dot(n);
+                let g = [
+                    n.norm(), h, h * q.x, h * q.y, h * q.z, h * q.x * q.x, h * q.x * q.y,
+                    h * q.x * q.z, h * q.y * q.y, h * q.y * q.z, h * q.z * q.z,
+                ];
+                for j in 0..11 {
+                    sum[j] += rule.w[i] * g[j];
+                }
+                for (tail, t) in tail.iter_mut().zip(&rule.tail[i]) {
+                    for j in 0..watched {
+                        tail[j] += t * g[j];
+                    }
+                }
+            }
+            let half = 0.5 * (y - x);
+            if level == 0 {
+                full += half * sum[0];
+            }
+            let error = |j: usize| half * rule.error(|k| tail[k][j]);
+            // The scales are for integrals over the body, with its size squared as area.
+            let rough = |j: usize| error(j) * m.scale[j] * m.size * m.size > 1e-15 * full;
+            if level < 39 && (error(0) > AREA * full || (1..watched).any(rough)) {
+                halves.extend([(x, 0.5 * (x + y)), (0.5 * (x + y), y)]);
+                continue;
+            }
+            for j in 0..11 {
+                out[j] += sign * half * sum[j];
+            }
+            miss[0] += error(0);
+            miss[1] += error(1);
+        }
+        if halves.is_empty() {
+            break;
+        }
+        spans = halves;
     }
-    out
+    (out, miss)
+}
+
+/// The integrals over `v` at a fixed `u`, to be integrated over `u`.
+struct Sheet<'a> {
+    s: &'a NurbsSurface,
+    m: &'a Measure,
+    v: (f64, f64),
+    miss: [f64; 2],
+}
+
+impl Integrand<12> for Sheet<'_> {
+    fn at(&mut self, u: f64) -> Sum {
+        let (out, miss) = column(self.s, self.m, u, self.v.0, self.v.1);
+        self.miss = [0, 1].map(|j| self.miss[j].max(miss[j]));
+        out
+    }
 }
 
 /// The integrals over `u` from `a` to `b`, which may run over the seam, and over
 /// the range `v`.
-fn sheet(s: &NurbsSurface, about: Point, a: f64, b: f64, v: (f64, f64)) -> Sum {
+fn sheet(s: &NurbsSurface, m: &Measure, a: f64, b: f64, v: (f64, f64), err: &mut Sum) -> Sum {
     let mut out = [0.0; 12];
     let (lo, hi, sign) = if a < b { (a, b, 1.0) } else { (b, a, -1.0) };
-    let breaks = s.breaks().0;
     let rule = Rule::with(points_across(s, s.degrees().0));
+    let mut f = Sheet { s, m, v, miss: [0.0; 2] };
     for turn in if s.closed_u() { -1..2 } else { 0..1 } {
         let turn = turn as f64 * TAU;
-        for w in breaks.windows(2) {
+        for w in s.breaks().0.windows(2) {
             let (x, y) = ((w[0] + turn).max(lo), (w[1] + turn).min(hi));
             if y > x {
-                for i in 0..rule.x.len() {
-                    let u = 0.5 * (x + y) + 0.5 * (y - x) * rule.x[i];
-                    add(&mut out, sign * 0.5 * (y - x) * rule.w[i], &column(s, about, u, v.0, v.1));
-                }
+                integrate(&mut f, x, y, rule, &m.scale, TARGET, &mut out, err);
             }
         }
     }
-    out
+    (0..2).for_each(|j| err[j] += f.miss[j] * (hi - lo));
+    out.map(|x| x * sign)
 }
 
 impl OnFree<'_> {
@@ -1611,6 +1705,59 @@ impl OnFree<'_> {
         self.at = vec2(uv.x, v);
         (p, d, self.at)
     }
+
+    /// Where the edge goes from one patch of the surface to the next. The integrands
+    /// have a kink there, and no number of points gets over that.
+    fn kinks(&mut self, g: &EdgeGeom) -> SmallVec<[f64; 8]> {
+        let (mut out, start) = (SmallVec::new(), self.at);
+        let s = self.s.surface();
+        let axis = |k: usize, p: Vec2| if k == 0 { p.x } else { p.y };
+        let axes = [(s.breaks().0, s.closed_u()), (s.breaks().1, s.closed_v())];
+        if axes.iter().all(|x| x.0.len() < 3 && !x.1) {
+            return out;
+        }
+        let cuts = pieces(g);
+        let mut from = self.place(cuts[0]).2;
+        for w in cuts.windows(2) {
+            let to = self.place(w[1]).2;
+            for (k, &(breaks, closed)) in axes.iter().enumerate() {
+                let way = |x: f64, y: f64| if closed { angle_diff(x, y) } else { x - y };
+                let pad = 1e-6 * (breaks[breaks.len() - 1] - breaks[0]);
+                for &x in breaks {
+                    let (a, b) = (way(axis(k, from), x), way(axis(k, to), x));
+                    // On a closed surface the far side of the surface is no crossing.
+                    if a.abs().min(b.abs()) < pad || a * b > 0.0 || closed && (a - b).abs() > PI {
+                        continue;
+                    }
+                    let off = |t: f64| way(axis(k, self.place(t).2), x);
+                    out.push(crossing(off, (w[0], a), (w[1], b)));
+                }
+            }
+            from = to;
+        }
+        (self.at, self.torn) = (start, false);
+        out
+    }
+}
+
+/// Where `f` is zero between two places at which it has different signs.
+fn crossing(mut f: impl FnMut(f64) -> f64, mut a: (f64, f64), mut b: (f64, f64)) -> f64 {
+    let pad = 1e-13 * (b.0 - a.0).abs();
+    for _ in 0..60 {
+        let t = (a.0 * b.1 - b.0 * a.1) / (b.1 - a.1);
+        let x = f(t);
+        if x == 0.0 || (b.0 - a.0).abs() < pad || t == a.0 || t == b.0 {
+            return t;
+        }
+        // The line through both ends would keep one of them for ever. Half of its
+        // value brings the next place to the other side.
+        if (x > 0.0) == (b.1 > 0.0) {
+            (a.1, b) = (0.5 * a.1, (t, x));
+        } else {
+            (a, b.1) = ((t, x), 0.5 * b.1);
+        }
+    }
+    0.5 * (a.0 + b.0)
 }
 
 impl Integrand<12> for OnFree<'_> {
@@ -1631,7 +1778,9 @@ impl Integrand<12> for OnFree<'_> {
         if speed.abs() * e.sqrt() <= (1e-15 + 8.0 * turn) * d.norm() {
             return [0.0; 12];
         }
-        column(s, self.about, at.x, self.from, at.y).map(|x| -x * speed)
+        let (out, miss) = column(s, &self.m, at.x, self.from, at.y);
+        self.miss = [0, 1].map(|j| self.miss[j].max(miss[j] * speed.abs()));
+        out.map(|x| -x * speed)
     }
     fn mark(&mut self) -> [f64; 2] {
         self.torn = false;
@@ -1646,7 +1795,7 @@ impl Integrand<12> for OnFree<'_> {
     }
 }
 
-fn free_face(b: &Body, f: &Face, s: &Free, about: Point, size: f64, err: &mut f64) -> Sum {
+fn free_face(b: &Body, f: &Face, s: &Free, about: Point, size: f64, err: &mut Sum) -> Sum {
     let surface = s.surface();
     let ((u0, u1), (v0, v1)) = surface.domain();
     let (closed, twice) = (surface.closed_u(), surface.closed_u() && surface.closed_v());
@@ -1654,7 +1803,12 @@ fn free_face(b: &Body, f: &Face, s: &Free, about: Point, size: f64, err: &mut f6
     let (low, top) = s.ends();
     let from = low.or(top).unwrap_or(0.5 * (v0 + v1));
     let mut out = [0.0; 12];
-    let scale = scales(size, 0.0);
+    let mut scale = scales(size, 0.0);
+    // The area has a target of its own, next to the size of the face.
+    let edges = f.fins().fold(Aabb::EMPTY, |x, fin| x.union(b.edge(fin.edge).geom.bbox));
+    let wide = if f.loops.is_empty() { size } else { edges.diagonal() };
+    scale[0] = TARGET / AREA / (wide * wide);
+    let m = Measure { about, size, scale };
     // On a surface that closes both ways the loops are strung together into one
     // closed path through the unrolled plane, as on a torus.
     let (mut turns, mut last) = (0.0, None::<f64>);
@@ -1668,13 +1822,15 @@ fn free_face(b: &Body, f: &Face, s: &Free, about: Point, size: f64, err: &mut f6
                 start = s.foot_of(p, None);
                 start
             });
-            let mut a = OnFree { c: &g.curve, s, about, from, at: here, torn: false };
-            integrate_edge(&mut a, g, fin.fwd, None, &scale, (TARGET, size), &mut out, err);
+            let mut a = OnFree { c: &g.curve, s, m, from, at: here, torn: false, miss: [0.0; 2] };
+            let kinks = a.kinks(g);
+            integrate_edge(&mut a, g, fin.fwd, &kinks, &scale, (TARGET, size), &mut out, err);
+            (0..2).for_each(|j| err[j] += a.miss[j] * (g.t1 - g.t0));
             at = Some(a.at);
         }
         if twice && let Some(at) = at {
             if let Some(u) = last {
-                add(&mut out, -turns, &sheet(surface, about, u, start.x, (v0, v1)));
+                add(&mut out, -turns, &sheet(surface, &m, u, start.x, (v0, v1), err));
             }
             turns += ((at.y - start.y) / TAU).round();
             last = Some(start.x);
@@ -1685,14 +1841,14 @@ fn free_face(b: &Body, f: &Face, s: &Free, about: Point, size: f64, err: &mut f6
     if let Some(top) = top.filter(|_| low.is_some()) {
         // Where the boundary turns in the pole, that turn belongs to it too.
         for (a, way) in b.chart_of(f).turns_at(top) {
-            add(&mut out, -1.0, &sheet(surface, about, a, a + way, (from, top)));
+            add(&mut out, -1.0, &sheet(surface, &m, a, a + way, (from, top), err));
             round = false;
         }
     }
     let area = out[0] * sense;
     // Without the top pole the area comes out positive, with it negative.
     if twice || round && area < 1e-6 * size * size {
-        let whole = sheet(surface, about, u0, u1, (v0, v1));
+        let whole = sheet(surface, &m, u0, u1, (v0, v1), err);
         add(&mut out, sense * copies(b, f, area / whole[0]), &whole);
     }
     out
@@ -2270,6 +2426,64 @@ mod tests {
             let tool = block(&f, vec3(4.0, 4.0, 4.0));
             let Ok(b) = crate::boolean::intersect(&ring, &tool) else { continue };
             assert!(volume(&b).abs() < 1.0, "place {i}: {}", volume(&b));
+        }
+    }
+
+    /// The solid under a steep sheet, and under one with uneven weights. Across the
+    /// sheet the area is no polynomial, and with weights nothing is.
+    #[test]
+    fn a_solid_under_a_steep_or_uneven_sheet() {
+        const DEEP: f64 = 2.0;
+        let wave = |h: f64| vec![(0.0, 1.0), (h, 1.0), (-h, 1.0), (0.0, 1.0)];
+        let hill = |w: f64| vec![(0.0, 1.0), (0.8, w), (0.0, 1.0)];
+        let hills = [0.7, 10.0, 100.0].map(hill);
+        let all: Vec<_> = [0.3, 1.0].map(wave).into_iter().chain(hills).collect();
+        for (rows, along) in all.iter().flat_map(|r| [(r, false), (r, true)]) {
+            let n = rows.len() - 1;
+            let y = |j: usize| j as f64 / n as f64;
+            // The length of the profile and the area under it, by many small steps.
+            let place = |v: f64| {
+                let row_at = |j: usize| vec3(y(j), rows[j].0, 1.0) * rows[j].1;
+                let mut p: Vec<Vec3> = (0..=n).map(row_at).collect();
+                let mut last = [p[0]; 2];
+                for k in (1..=n).rev() {
+                    last = [p[0], p[1]];
+                    p = (0..k).map(|i| p[i].lerp(p[i + 1], v)).collect();
+                }
+                let (q, d) = (p[0] / p[0].z, (last[1] - last[0]) * n as f64 / p[0].z);
+                (q, d - q * d.z)
+            };
+            let (mut length, mut under) = (0.0, 0.0);
+            let (rule, steps) = (Rule::long(), 4000);
+            for i in 0..steps * 10 {
+                let v = ((i / 10) as f64 + 0.5 + 0.5 * rule.x[i % 10]) / steps as f64;
+                let (q, d) = place(v);
+                let w = 0.5 * rule.w[i % 10] / steps as f64;
+                length += w * vec2(d.x, d.y).norm();
+                under += w * q.y * d.x;
+            }
+            // The sheet runs across in `v`, or in `u` when `along`.
+            let row = |i: usize, j: usize| vec3(i as f64, y(j), rows[j].0);
+            let ends = |n: usize| [vec![0.0; n + 1], vec![1.0; n + 1]].concat();
+            let at: Vec<(usize, usize)> = if along {
+                // The normal has to point up here too.
+                (0..2).flat_map(|i| (0..=n).map(move |j| (1 - i, j))).collect()
+            } else {
+                (0..=n).flat_map(|j| (0..2).map(move |i| (i, j))).collect()
+            };
+            let points = at.iter().map(|&(i, j)| row(i, j)).collect();
+            let weights = at.iter().map(|&(_, j)| rows[j].1).collect();
+            let (p, q) = if along { (n, 1) } else { (1, n) };
+            let s = NurbsSurface::new(p, q, ends(p), ends(q), points, Some(weights)).unwrap();
+            let b = crate::sweep::extrude_surface(&s, vec3(0.0, 0.0, -DEEP)).unwrap();
+            let m = mass(&b);
+            let what = format!("{rows:?} {along}");
+            near(m.volume, DEEP, 1e-13, &what);
+            near(m.centroid.z, under - 0.5 * DEEP, 1e-12, &what);
+            let area = 2.0 * length + 4.0 * DEEP;
+            near(m.area, area, 1e-10 * area, &what);
+            near(m.area, area, m.area_error + 1e-12, &what);
+            assert!(m.area_error < 1e-9 * area && m.error < 1e-12, "{what}: {m:?}");
         }
     }
 

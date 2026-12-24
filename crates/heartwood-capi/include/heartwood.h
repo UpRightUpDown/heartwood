@@ -64,7 +64,7 @@ extern "C" {
 #endif
 
 /* Grows whenever a function or structure changes in a way that breaks callers. */
-#define HW_ABI_VERSION 2
+#define HW_ABI_VERSION 3
 
 #define HW_TOLERANCE 1e-7
 #define HW_REACH 1e7
@@ -287,6 +287,8 @@ typedef struct HwMass {
     double inertia[3][3];
     /* Estimated absolute error of the volume. */
     double error;
+    /* The same for the area. */
+    double area_error;
 } HwMass;
 HW_API HwStatus hw_mass(const HwBody *body, HwMass *out);
 /* The smallest box around a body. */

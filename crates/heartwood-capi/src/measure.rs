@@ -19,6 +19,7 @@ pub extern "C" fn hw_mass(body: Handle<HwBody>, out: Out<HwMass>) -> HwStatus {
             centroid: m.centroid.into(),
             inertia: m.inertia,
             error: m.error,
+            area_error: m.area_error,
         };
         out.set(m, "the place for the result")
     })

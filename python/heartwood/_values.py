@@ -186,6 +186,8 @@ class Mass(NamedTuple):
     inertia: tuple
     #: Estimated error of the volume.
     error: float
+    #: Estimated error of the area.
+    area_error: float
     mass: float
 
     def of_density(self, density):

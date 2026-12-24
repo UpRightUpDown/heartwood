@@ -235,8 +235,8 @@ class Body(Object):
             m = HwMass()
             library.hw_mass(self, byref(m))
             inertia = tuple(tuple(row) for row in m.inertia)
-            centroid = vec3(m.centroid)
-            self._mass = Mass(m.volume, m.area, centroid, inertia, m.error, m.volume)
+            centroid, errors = vec3(m.centroid), (m.error, m.area_error)
+            self._mass = Mass(m.volume, m.area, centroid, inertia, *errors, m.volume)
         return self._mass
 
     @property

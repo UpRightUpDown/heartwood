@@ -72,7 +72,7 @@ pub use fail::hw_last_error;
 pub use object::{hw_free, hw_live_objects};
 
 /// Must be the same as `HW_ABI_VERSION` in the header.
-pub const ABI_VERSION: u32 = 2;
+pub const ABI_VERSION: u32 = 3;
 
 #[unsafe(no_mangle)]
 pub extern "C" fn hw_abi_version() -> u32 {

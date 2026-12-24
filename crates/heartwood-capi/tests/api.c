@@ -69,6 +69,7 @@ static void primitives(void) {
     NEAR(volume(b), 24, 1e-12);
     OK(hw_mass(b, &m));
     NEAR(m.area, 52, 1e-12);
+    NEAR(m.area_error, 0, 1e-12);
     NEAR(m.centroid.y, 1.5, 1e-12);
     NEAR(m.inertia[0][0], 24.0 * (9 + 16) / 12, 1e-10);
     NEAR(m.inertia[1][0], 0, 1e-12);

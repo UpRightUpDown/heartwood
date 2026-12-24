@@ -211,7 +211,7 @@ export class Body extends Thing {
   }
 
   get mass() {
-    const out = room(15 * 8);
+    const out = room(16 * 8);
     this.kernel.call("hw_mass", this, out);
     const [volume, area, ...rest] = out.doubles(0, 5);
     return { volume, area, centroid: rest };

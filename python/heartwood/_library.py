@@ -21,7 +21,7 @@ from ctypes import (
 from pathlib import Path
 from types import SimpleNamespace
 
-ABI_VERSION = 2
+ABI_VERSION = 3
 NONE = 0xFFFFFFFF
 
 
@@ -64,6 +64,7 @@ class HwMass(ctypes.Structure):
         ("centroid", HwVec3),
         ("inertia", c_double * 3 * 3),
         ("error", c_double),
+        ("area_error", c_double),
     ]
 
 
