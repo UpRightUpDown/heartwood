@@ -10,13 +10,13 @@ use std::f64::consts::PI;
 pub fn block(a: [f64; 3], b: [f64; 3]) -> Body {
     prim::block_between(vec3(a[0], a[1], a[2]), vec3(b[0], b[1], b[2]))
 }
-fn rod(p: [f64; 3], r: f64, h: f64) -> Body {
+pub fn rod(p: [f64; 3], r: f64, h: f64) -> Body {
     prim::cylinder(&Frame::from_z(vec3(p[0], p[1], p[2]), Vec3::Z), r, h)
 }
 fn rod_along(p: [f64; 3], d: Vec3, r: f64, h: f64) -> Body {
     prim::cylinder(&Frame::from_z(vec3(p[0], p[1], p[2]), d), r, h)
 }
-fn ball(p: [f64; 3], r: f64) -> Body {
+pub fn ball(p: [f64; 3], r: f64) -> Body {
     prim::sphere(&Frame::WORLD.at(vec3(p[0], p[1], p[2])), r)
 }
 
@@ -35,7 +35,7 @@ fn one_by_one(a: Body, tools: &[Body]) -> Result<Body, BooleanError> {
 }
 
 /// Tools of a Menger sponge.
-fn menger(level: u32) -> Vec<Body> {
+pub fn menger(level: u32) -> Vec<Body> {
     let mut out = Vec::new();
     for ax in 0..3 {
         for l in 1..=level {

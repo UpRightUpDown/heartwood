@@ -14,7 +14,7 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Instant;
 
-fn solid(v: &Value) -> Body {
+pub fn solid(v: &Value) -> Body {
     let d: Vec<f64> = v["dims"].as_array().unwrap().iter().map(|x| x.as_f64().unwrap()).collect();
     let row = |i: usize| -> Vec3 {
         let r = &v["rot"][i];
@@ -118,9 +118,14 @@ fn pair(p: &Value, loud: bool) -> (Vec<String>, [f64; 3]) {
     (bad, ms)
 }
 
-pub fn run(one: Option<usize>) {
+/// The fixed pairs.
+pub fn pairs() -> Vec<Value> {
     let text = std::fs::read_to_string(root().join("pairs.json")).expect("pairs.json");
-    let pairs: Vec<Value> = serde_json::from_str(&text).unwrap();
+    serde_json::from_str(&text).unwrap()
+}
+
+pub fn run(one: Option<usize>) {
+    let pairs = pairs();
     std::panic::set_hook(Box::new(|_| {}));
     let next = AtomicUsize::new(0);
     let done = Mutex::new(Vec::new());

@@ -170,25 +170,71 @@ A pair fails if any of these holds:
 
 The last rule matters because a kernel that misses an intersection altogether passes the two identities: it returns both solids as the union and nothing as the intersection. The reference uses no solid kernel. `gen_pairs.py` lays an 800 x 800 grid of lines over one solid and adds up the exact interval each line spends inside both. For two tori it samples along the lines.
 
-## C19 Lofts
+## C19 Distances
+
+The least distance between two solids, with the points it is measured between. A turn is written as a point on its axis, the direction of the axis and an angle in radians. It comes after a move.
+
+| Case | First solid | Second solid | Distance |
+|---|---|---|---:|
+| boxes | Box (0,0,0) (10,10,10) | Box (20,3,4) (30,13,14), turned about (25,8,9) (1,2,3) by 1 | 6.3478184640 |
+| rods | Cylinder (0,0,0) r 2 h 20 | Cylinder (9,0,0) r 3 h 20, turned about (9,0,10) (1,0.2,0) by 0.8 | 3.8252260813 |
+| rings | Torus R 10 r 3 | Torus R 8 r 2, moved to (3,2,9), turned about that point (1,0.3,0) by 0.4 | see below |
+| cone-ring | Cone (0,0,0) r₁ 4 r₂ 1 h 9 | Torus R 8 r 2, moved to (14,2,9), turned about that point (1,0.3,0) by 1.1 | see below |
+| plate10-pin | C4/N10 plate | Cylinder (45,45,-5) r 2.5 h 20, in one of the holes | 0.5 |
+| plate10-plate10 | C4/N10 plate | The same, turned about (50,50,0) (0,0,1) by 0.3 and moved up by 7 | 2 |
+| slab-ball | C13 slab 1 | Sphere (17,21,19) r 3 | see below |
+| slab-ring | C13 slab 1 | Torus R 8 r 2, moved to (20,20,20), turned about that point (1,0.3,0) by 0.4 | see below |
+| slab-slab | C13 slab 1 | C13 slab 2, moved by (5,3,26) | see below |
+| random | The first solid of each generic pair of C18 | The second one, moved by (12,0,0) | |
+
+Where the table gives no distance there is no formula, and the kernels are compared with each other. A distance is measured between two points that exist, so of two different answers the larger one is wrong.
+
+C19/random is one time for all 250 pairs.
+
+## C20 Assembly
+
+1000 parts on a grid, 10 by 10 by 10. Part (i, j, k) stands at (10i, 10j, 4k), and (i + 2j + 3k) mod 3 says what it is:
+
+| Kind | Part |
+|---|---|
+| 0 | Box (0,0,0) (10,10,3) minus cylinder (5,5,-1) r 2 h 5 |
+| 1 | Cylinder (5,5,-1) r 2 h 5 |
+| 2 | Cylinder (5,5,-2) r 1.9 h 6 |
+
+Find all pairs that are less than 0.2 apart. A kernel without a call for that tests the boxes of all pairs first, which is not timed.
+
+## C21 Sections and C22 splits
+
+C21 finds the curves in which a plane cuts a solid. C22 cuts the solid in two along the plane. The volumes of the parts have to add up.
+
+| Case | Solid | Point of the plane | Normal |
+|---|---|---|---|
+| block-hole | C1 | (50,30,10) | (0,0.1,1) |
+| torus | Torus R 10 r 3 | (0,0,1) | (0.3,0.2,1) |
+| plate32 | C4/N32 plate | (0,0,2.5) | (0,0,1) |
+| plate32-across | C4/N32 plate | (160,160,2.5) | (1,0.3,0.2) |
+| menger2 | C9/L2 | (13.5,13.5,13.5) | (1,1,1) |
+| slab | C13 slab 1 | (20,20,0) | (1,0.3,0.1) |
+
+## C23 Lofts
 
 | Case | Operation | Exact volume |
 |---|---|---|
-| C19/ruled | Solid with straight walls between two regular hexagons square to z: corners at radius 10 at z 0, the first at angle 0, and corners at radius 6 at z 15, the first at angle 0.35 | 15/6·(A(0) + 4A(½) + A(1)), with A(t) the area of the polygon whose corners are that far between the two = 2498.860 |
-| C19/smooth | Smooth solid through five circles about z with radii 10, 14, 8, 12, 10 at z 0, 10, 20, 30, 40 | depends on how the kernel runs through the sections |
+| C23/ruled | Solid with straight walls between two regular hexagons square to z: corners at radius 10 at z 0, the first at angle 0, and corners at radius 6 at z 15, the first at angle 0.35 | 15/6·(A(0) + 4A(½) + A(1)), with A(t) the area of the polygon whose corners are that far between the two = 2498.860 |
+| C23/smooth | Smooth solid through five circles about z with radii 10, 14, 8, 12, 10 at z 0, 10, 20, 30, 40 | depends on how the kernel runs through the sections |
 
-## C20 Sweeps along a curve
+## C24 Sweeps along a curve
 
 The path is a cubic B-spline with the poles (-12,1,0), (-8,3,-1), (-3,-4,1), (1,2,4), (5,5,1), (9,0,-2), (12,3,0) and the knots 0, 1, 2, 3, 4, of multiplicity 4 at both ends. The section does not turn about the path (a rotation-minimising frame). Both profiles have their centroid on the path, so the volume is their area times its length.
 
 | Case | Profile | Exact volume |
 |---|---|---|
-| C20/round | Circle of radius 1 | π·L |
-| C20/bar | Rectangle 2 x 1.4, whose long side starts square to z | 2.8·L |
+| C24/round | Circle of radius 1 | π·L |
+| C24/bar | Rectangle 2 x 1.4, whose long side starts square to z | 2.8·L |
 
-## C21 Springs and threads
+## C25 Springs and threads
 
 | Case | Operation | Exact volume |
 |---|---|---|
-| C21/spring | Circle of radius 1 square to a helix about z of radius 10 and pitch 4, for 5 turns | 5π·√((20π)² + 4²) = 988.96 |
-| C21/thread | Trapezoid (9,-0.8), (10,-0.3), (10,0.3), (9,0.8), given as (x, z), about z with pitch 2, for 10 turns | 20π·(0.6·9.5 + 0.5·(9 + ⅓)) = 651.36 |
+| C25/spring | Circle of radius 1 square to a helix about z of radius 10 and pitch 4, for 5 turns | 5π·√((20π)² + 4²) = 988.96 |
+| C25/thread | Trapezoid (9,-0.8), (10,-0.3), (10,0.3), (9,0.8), given as (x, z), about z with pitch 2, for 10 turns | 20π·(0.6·9.5 + 0.5·(9 + ⅓)) = 651.36 |

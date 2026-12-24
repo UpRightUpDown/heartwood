@@ -11,7 +11,7 @@ use super::profile::{Segment, Shape};
 use super::section::Cut;
 use super::spline;
 use crate::geom::nurbs::{Hom, NurbsCurve, NurbsError};
-use crate::math::{Point, Vec3};
+use crate::math::{Point, Vec3, powf};
 
 /// The segments on their cuts as curves with one degree and one set of knots.
 /// `None` where that cannot be done.
@@ -135,7 +135,7 @@ fn with_plain_ends(c: &NurbsCurve) -> Option<NurbsCurve> {
         return Some(c.clone());
     }
     let p = c.degree();
-    let k = (a / b).powf(1.0 / p as f64) - 1.0;
+    let k = powf(a / b, 1.0 / p as f64) - 1.0;
     let knots: Vec<f64> = c.knots().iter().map(|&t| t / (1.0 + k - k * t)).collect();
     let mut out: Vec<Hom> = Vec::with_capacity(points.len());
     for (i, h) in points.iter().enumerate() {

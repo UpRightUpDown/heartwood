@@ -9,11 +9,13 @@ from cases_shared import menger_tools, near_cases
 from OCP import collections as col
 from OCP.Bnd import Bnd_Box
 from OCP.BRep import BRep_Builder, BRep_Tool
-from OCP.BRepAlgoAPI import BRepAlgoAPI_Common, BRepAlgoAPI_Cut, BRepAlgoAPI_Fuse
+from OCP.BRepAlgoAPI import (BRepAlgoAPI_Common, BRepAlgoAPI_Cut, BRepAlgoAPI_Fuse, BRepAlgoAPI_Section,
+                             BRepAlgoAPI_Splitter)
 from OCP.BRepBndLib import BRepBndLib
 from OCP.BRepBuilderAPI import BRepBuilderAPI_Copy, BRepBuilderAPI_MakeFace, BRepBuilderAPI_MakePolygon, BRepBuilderAPI_Transform
 from OCP.BRepCheck import BRepCheck_Analyzer
 from OCP.BRepClass3d import BRepClass3d_SolidClassifier
+from OCP.BRepExtrema import BRepExtrema_DistShapeShape
 from OCP.BRepFilletAPI import BRepFilletAPI_MakeChamfer, BRepFilletAPI_MakeFillet
 from OCP.BRepGProp import BRepGProp
 from OCP.BRepMesh import BRepMesh_IncrementalMesh
@@ -29,7 +31,7 @@ from OCP.TopAbs import TopAbs_ShapeEnum as TA, TopAbs_State as TS
 from OCP.TopExp import TopExp
 from OCP.TopLoc import TopLoc_Location
 from OCP.TopoDS import TopoDS
-from OCP.gp import gp_Ax2, gp_Dir, gp_Lin, gp_Pnt, gp_Trsf, gp_Vec, gp_Ax1
+from OCP.gp import gp_Ax2, gp_Dir, gp_Lin, gp_Pln, gp_Pnt, gp_Trsf, gp_Vec, gp_Ax1
 
 ShapeMap = col.IndexedMap_TopoDS_Shape_TopTools_ShapeMapHasher
 rec = Recorder("occt", "occt.json")
@@ -290,6 +292,98 @@ def C17():
     run("C17/import", "serial", lambda: None, read, plate_volume(32))
     os.remove(f)
 
+# ---- distances, clashes, sections ---------------------------------------------------------------
+def turned(s, o, axis, angle):
+    t = gp_Trsf(); t.SetRotation(gp_Ax1(gp_Pnt(*o), gp_Dir(*axis)), angle)
+    return BRepBuilderAPI_Transform(s, t, True).Shape()
+def moved(s, d):
+    t = gp_Trsf(); t.SetTranslation(gp_Vec(*d)); return BRepBuilderAPI_Transform(s, t, True).Shape()
+def dist(a, b):
+    d = BRepExtrema_DistShapeShape(a, b)
+    if not d.IsDone(): raise RuntimeError("distance not done")
+    return d.Value()
+def slab(seed, *shift): return slab_nurbs(seed, *shift)
+def distance_pairs():
+    ring = lambda R, r: BRepPrimAPI_MakeTorus(R, r).Shape()
+    return {
+        "boxes": lambda: (box(0, 0, 0, 10, 10, 10), turned(box(20, 3, 4, 30, 13, 14), (25, 8, 9), (1, 2, 3), 1.)),
+        "rods": lambda: (cyl(0, 0, 0, 2, 20), turned(cyl(9, 0, 0, 3, 20), (9, 0, 10), (1, .2, 0), .8)),
+        "rings": lambda: (ring(10, 3), turned(moved(ring(8, 2), (3, 2, 9)), (3, 2, 9), (1, .3, 0), .4)),
+        "cone-ring": lambda: (BRepPrimAPI_MakeCone(4, 1, 9).Shape(), turned(moved(ring(8, 2), (14, 2, 9)), (14, 2, 9), (1, .3, 0), 1.1)),
+        "plate10-pin": lambda: (perforated(10), cyl(45, 45, -5, 2.5, 20)),
+        "plate10-plate10": lambda: (perforated(10), moved(turned(perforated(10), (50, 50, 0), (0, 0, 1), .3), (0, 0, 7))),
+        "slab-ball": lambda: (slab(1), sphere(17, 21, 19, 3)),
+        "slab-ring": lambda: (slab(1), turned(moved(ring(8, 2), (20, 20, 20)), (20, 20, 20), (1, .3, 0), .4)),
+        "slab-slab": lambda: (slab(1), slab(2, 5, 3, 26)),
+    }
+def C19():
+    for name, make in distance_pairs().items():
+        a, b = make()                                 # BRepExtrema does not write to its arguments
+        try:
+            t, d = measure(lambda: None, lambda _: dist(a, b)); rec.add(f"C19/{name}", "serial", t, distance=d)
+        except Exception as e: rec.add(f"C19/{name}", "serial", error=f"{type(e).__name__}: {e}")
+def C19r():
+    """The 250 generic pairs of C18 with the second solid moved 12 along x. One time for all of them."""
+    pairs = [p for p in json.load(open(os.path.join(HERE, "pairs.json"))) if not p["lattice"]]
+    pairs = [(p["id"], fuzz_solid(p["a"]), moved(fuzz_solid(p["b"]), (12, 0, 0))) for p in pairs]
+    out = {}; t0 = time.perf_counter()
+    with Load():
+        for i, a, b in pairs:
+            try: out[i] = dist(a, b)
+            except Exception as e: out[i] = f"{type(e).__name__}: {e}"
+    rec.add("C19/random", "serial", [(time.perf_counter() - t0) * 1e3], distances=out)
+def assembly(n):
+    """n x n x n parts 10 apart: plates with a hole, pins that fill it, and pins with play."""
+    out = []
+    for i in range(n):
+        for j in range(n):
+            for k in range(n):
+                x, y, z = 10. * i, 10. * j, 4. * k
+                kind = (i + 2 * j + 3 * k) % 3
+                if kind == 0: out.append(boolean("cut", [box(x, y, z, x + 10, y + 10, z + 3)], [cyl(x + 5, y + 5, z - 1, 2, 5)]))
+                elif kind == 1: out.append(cyl(x + 5, y + 5, z - 1, 2, 5))
+                else: out.append(cyl(x + 5, y + 5, z - 2, 1.9, 6))
+    return out
+def C20():
+    """All pairs of an assembly closer than 0.2, with a box test before each distance."""
+    parts = assembly(10); boxes = []
+    for p in parts:
+        b = Bnd_Box(); BRepBndLib.Add_s(p, b); a, c = b.CornerMin(), b.CornerMax()
+        boxes.append((a.X(), a.Y(), a.Z(), c.X(), c.Y(), c.Z()))
+    def near(p, q): return all(p[i] <= q[i + 3] + .2 and q[i] <= p[i + 3] + .2 for i in range(3))
+    pairs = [(i, j) for i in range(len(parts)) for j in range(i + 1, len(parts)) if near(boxes[i], boxes[j])]
+    t0 = time.perf_counter()
+    with Load(): n = sum(dist(parts[i], parts[j]) < .2 for i, j in pairs)
+    rec.add("C20/assembly1000", "serial", [(time.perf_counter() - t0) * 1e3], parts=len(parts), tested=len(pairs), close=n)
+def sections():
+    menger2 = lambda: boolean("cut", [box(0, 0, 0, 27, 27, 27)], [box(*t) for t in menger_tools(2)], True)
+    return {
+        "block-hole": (lambda: boolean("cut", [box(0, 0, 0, 100, 60, 20)], [cyl(50, 30, -5, 10, 30)]), (50, 30, 10), (0, .1, 1)),
+        "torus": (torus, (0, 0, 1), (.3, .2, 1)),
+        "plate32": (lambda: perforated(32), (0, 0, 2.5), (0, 0, 1)),
+        "plate32-across": (lambda: perforated(32), (160, 160, 2.5), (1, .3, .2)),
+        "menger2": (menger2, (13.5, 13.5, 13.5), (1, 1, 1)),
+        "slab": (lambda: slab(1), (20, 20, 0), (1, .3, .1)),
+    }
+def C21():
+    for name, (make, o, n) in sections().items():
+        s = make(); pln = gp_Pln(gp_Pnt(*o), gp_Dir(*n))
+        def cut(_):
+            x = BRepAlgoAPI_Section(s, pln, False); x.Build()
+            if not x.IsDone(): raise RuntimeError("section not done")
+            return x.Shape()
+        try:
+            t, out = measure(lambda: None, cut); rec.add(f"C21/{name}", "serial", t, edges=len(edges(out)))
+        except Exception as e: rec.add(f"C21/{name}", "serial", error=f"{type(e).__name__}: {e}")
+def C22():
+    for name, (make, o, n) in sections().items():
+        base = make(); f = BRepBuilderAPI_MakeFace(gp_Pln(gp_Pnt(*o), gp_Dir(*n)), -1000., 1000., -1000., 1000.).Face()
+        def cut(x):
+            p = BRepAlgoAPI_Splitter(); p.SetArguments(lst([x[0]])); p.SetTools(lst([x[1]])); p.Build()
+            if not p.IsDone(): raise RuntimeError("split not done")
+            return p.Shape()
+        run(f"C22/{name}", "serial", lambda: (copy(base), copy(f)), cut, volume(base))
+
 # ---- sweeps: see cases.md for the shapes --------------------------------------------------------
 def wire(es):
     from OCP.BRepBuilderAPI import BRepBuilderAPI_MakeWire
@@ -318,7 +412,7 @@ def shell(spine, profile, mode):
     if not b.IsDone(): raise RuntimeError("sweep not done")
     b.MakeSolid(); return b.Shape()
 
-def C19():
+def C23():
     def hexagons():
         ring = lambda z, r, a: [(r * math.cos(a + k * PI / 3), r * math.sin(a + k * PI / 3), z) for k in range(6)]
         return ring(0, 10, 0), ring(15, 6, 0.35)
@@ -327,9 +421,9 @@ def C19():
         c = [((1 - t) * a[0] + t * b[0], (1 - t) * a[1] + t * b[1]) for a, b in zip(p, q)]
         return 0.5 * sum(a[0] * b[1] - a[1] * b[0] for a, b in zip(c, c[1:] + c[:1]))
     exact = 15 / 6 * (slab(0) + 4 * slab(0.5) + slab(1))
-    run("C19/ruled", "serial", lambda: [polygon(p), polygon(q)], lambda x: through(x, True), exact)
+    run("C23/ruled", "serial", lambda: [polygon(p), polygon(q)], lambda x: through(x, True), exact)
     circles = lambda: [ring((0, 0, 10 * i), (0, 0, 1), r) for i, r in enumerate((10, 14, 8, 12, 10))]
-    run("C19/smooth", "serial", circles, lambda x: through(x, False))
+    run("C23/smooth", "serial", circles, lambda x: through(x, False))
 
 POLES = [(-12, 1, 0), (-8, 3, -1), (-3, -4, 1), (1, 2, 4), (5, 5, 1), (9, 0, -2), (12, 3, 0)]
 def spline_spine():
@@ -343,7 +437,7 @@ def spline_spine():
     for i, m in enumerate((4, 1, 1, 1, 4)): knots.SetValue(i + 1, float(i)); mults.SetValue(i + 1, m)
     c = Geom_BSplineCurve(poles, knots, mults, 3)
     return wire([BRepBuilderAPI_MakeEdge(c).Edge()]), GCPnts_AbscissaPoint.Length_s(GeomAdaptor_Curve(c), 1e-10)
-def C20():
+def C24():
     # The path leaves along the first two poles. The bar has a side along z x t.
     o, t = POLES[0], [b - a for a, b in zip(*POLES[:2])]
     n = math.sqrt(sum(x * x for x in t)); t = [x / n for x in t]
@@ -354,8 +448,8 @@ def C20():
     long = spline_spine()[1]
     # The corrected Frenet frame is the one that turns least.
     least = lambda b: b.SetMode(False)
-    run("C20/round", "serial", lambda: (spline_spine()[0], ring(o, t, 1)), lambda x: shell(*x, least), PI * long)
-    run("C20/bar", "serial", lambda: (spline_spine()[0], bar()), lambda x: shell(*x, least), 2.8 * long)
+    run("C24/round", "serial", lambda: (spline_spine()[0], ring(o, t, 1)), lambda x: shell(*x, least), PI * long)
+    run("C24/bar", "serial", lambda: (spline_spine()[0], bar()), lambda x: shell(*x, least), 2.8 * long)
 
 def helix(r, pitch, turns):
     from OCP.BRepBuilderAPI import BRepBuilderAPI_MakeEdge
@@ -367,19 +461,19 @@ def helix(r, pitch, turns):
     l = Geom2d_Line(gp_Pnt2d(0, 0), gp_Dir2d(2 * PI, pitch))
     e = BRepBuilderAPI_MakeEdge(l, s, 0., turns * math.hypot(2 * PI, pitch)).Edge()
     w = wire([e]); BRepLib.BuildCurves3d_s(w); return w
-def C21():
+def C25():
     long = math.hypot(2 * PI * 10, 4)
     frenet = lambda b: b.SetMode(True)
     upright = lambda b: b.SetMode(gp_Dir(0, 0, 1))
     spring = lambda: (helix(10, 4, 5), ring((10, 0, 0), (0, 2 * PI * 10, 4), 1))
-    run("C21/spring", "serial", spring, lambda x: shell(*x, frenet), PI * 5 * long)
+    run("C25/spring", "serial", spring, lambda x: shell(*x, frenet), PI * 5 * long)
     ridge = lambda: polygon([(9, 0, -0.8), (10, 0, -0.3), (10, 0, 0.3), (9, 0, 0.8)])
     # Area times the way of the centroid.
     exact = 2 * PI * 10 * (0.6 * 9.5 + 0.5 * (9 + 1 / 3))
-    run("C21/thread", "serial", lambda: (helix(10, 2, 10), ridge()), lambda x: shell(*x, upright), exact)
+    run("C25/thread", "serial", lambda: (helix(10, 2, 10), ridge()), lambda x: shell(*x, upright), exact)
 
 ALL = dict(C1=C1, C2=C2, C3=C3, C4a=C4_multi, C4b=C4_seq, C5=C5, C6=C6, C7=C7, C8=C8, C9=C9,  C10=C10, C11=C11, C12=C12,
-           C13=C13, C14=C14, C15=C15, C16=C16, C16pp=C16pp, C16pb=C16pb, C16rp=C16rp, C16rb=C16rb, C17=C17, C9L3m=C9L3m, C9L3s=C9L3s, C4c=C4_seq32, C19=C19, C20=C20, C21=C21)
+           C13=C13, C14=C14, C15=C15, C16=C16, C16pp=C16pp, C16pb=C16pb, C16rp=C16rp, C16rb=C16rb, C17=C17, C19=C19, C19r=C19r, C20=C20, C21=C21, C22=C22, C23=C23, C24=C24, C25=C25, C9L3m=C9L3m, C9L3s=C9L3s, C4c=C4_seq32)
 def fuzz_solid(s):
     d = s["dims"]
     m = {"box": lambda: BRepPrimAPI_MakeBox(*map(float, d)), "cylinder": lambda: BRepPrimAPI_MakeCylinder(*map(float, d)),

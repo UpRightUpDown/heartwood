@@ -17,7 +17,7 @@ use super::profile::Segment;
 use crate::geom::nurbs::Hom;
 use crate::mass::Rule;
 use crate::math::vec::vec2;
-use crate::math::{Frame, Point, Vec2, Vec3, sin_cos};
+use crate::math::{Frame, Point, Vec2, Vec3, hypot, powf, sin_cos};
 use smallvec::{SmallVec, smallvec};
 use std::sync::OnceLock;
 
@@ -142,10 +142,10 @@ impl Stretch {
             let mid = q.each_ref().map(|q| 0.5 * (q[0] + q[q.len() - 1]));
             let off = |i: usize| q[i].iter().map(|c| (c - mid[i]).abs()).fold(0.0, f64::max);
             let least = mid[0] - support(segs, vec2(-mid[1], -mid[2]));
-            if least > off(0) + reach * off(1).hypot(off(2)) + 1e-7 * mid[0].abs() {
+            if least > off(0) + reach * hypot(off(1), off(2)) + 1e-7 * mid[0].abs() {
                 continue;
             }
-            if depth == 40 || !(least > -off(0) - reach * off(1).hypot(off(2))) {
+            if depth == 40 || !(least > -off(0) - reach * hypot(off(1), off(2))) {
                 return false;
             }
             let [o, a, b] = q.each_ref().map(|q| bern::halves(q));
@@ -225,7 +225,7 @@ fn inverse(m: [[f64; 4]; 4]) -> [[f64; 4]; 4] {
 /// the axis, with an error below `tol`.
 pub(super) fn pieces_of_turn(angle: f64, reach: f64, tol: f64) -> usize {
     // All derivatives by the angle are as long as the radius.
-    let most = libm::pow(tol * 40320.0 / (REST * reach), 0.125).min(1.5);
+    let most = powf(tol * 40320.0 / (REST * reach), 0.125).min(1.5);
     (angle.abs() / most).ceil().max(1.0) as usize
 }
 
@@ -450,7 +450,7 @@ impl Law {
             // The error goes down with the eighth power of the length. Thirds and
             // halves together come closer to the number of pieces that it takes
             // than halves alone.
-            let parts = libm::pow(off, 0.125).min(20.0).ceil();
+            let parts = powf(off, 0.125).min(20.0).ceil();
             if [3.0, 5.0, 6.0, 9.0].contains(&parts) {
                 let [l, r] = split(&net, 1.0 / 3.0);
                 let [m, r] = halves(&r);

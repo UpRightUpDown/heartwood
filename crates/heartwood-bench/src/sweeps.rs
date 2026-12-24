@@ -47,7 +47,7 @@ fn lofts(r: &mut Report) {
         l.profile(&draw(&low, 0.0)).profile(&draw(&high, 15.0)).ruled();
         l
     };
-    r.body("C19/ruled", Some(volume), two, |l| l.build());
+    r.body("C23/ruled", Some(volume), two, |l| l.build());
     let circles = || {
         let mut l = Loft::new();
         for (i, r) in [10.0, 14.0, 8.0, 12.0, 10.0].into_iter().enumerate() {
@@ -55,11 +55,11 @@ fn lofts(r: &mut Report) {
         }
         l
     };
-    r.body("C19/smooth", None, circles, |l| l.build());
+    r.body("C23/smooth", None, circles, |l| l.build());
 }
 
 fn along_a_curve(r: &mut Report) {
-    if !r.wants("C20") && !r.wants("C20/round") && !r.wants("C20/bar") {
+    if !r.wants("C24") && !r.wants("C24/round") && !r.wants("C24/bar") {
         return;
     }
     let poles: Vec<Point> = vec![
@@ -78,20 +78,20 @@ fn along_a_curve(r: &mut Report) {
     let round = || Profile::on(f).circle((0.0, 0.0), 1.0).build().expect("circle");
     let bar = || Profile::on(f).rectangle((-1.0, -0.7), (1.0, 0.7)).build().expect("bar");
     let long = path.length();
-    r.body("C20/round", Some(PI * long), round, |p| pipe(&p, &path));
-    r.body("C20/bar", Some(2.8 * long), bar, |p| pipe(&p, &path));
+    r.body("C24/round", Some(PI * long), round, |p| pipe(&p, &path));
+    r.body("C24/bar", Some(2.8 * long), bar, |p| pipe(&p, &path));
 }
 
 fn helices(r: &mut Report) {
     let h = Helix::new(Frame::WORLD, 10.0, 4.0, 5.0);
     let wire = || Profile::on(h.start_frame()).circle((0.0, 0.0), 1.0).build().expect("circle");
     let volume = PI * 5.0 * (TAU * 10.0).hypot(4.0);
-    r.body("C21/spring", Some(volume), wire, |p| coil(&p, &h));
+    r.body("C25/spring", Some(volume), wire, |p| coil(&p, &h));
     let h = Helix::new(Frame::WORLD, 10.0, 2.0, 10.0);
     let side = Frame { o: Vec3::ZERO, x: Vec3::X, y: Vec3::Z, z: -Vec3::Y };
     let corners = [(9.0, -0.8), (10.0, -0.3), (10.0, 0.3), (9.0, 0.8)];
     let ridge = || Profile::on(side).polygon(&corners).build().expect("ridge");
     // Area times the way of the centroid.
     let volume = TAU * 10.0 * (0.6 * 9.5 + 0.5 * (9.0 + 1.0 / 3.0));
-    r.body("C21/thread", Some(volume), ridge, |p| coil(&p, &h));
+    r.body("C25/thread", Some(volume), ridge, |p| coil(&p, &h));
 }

@@ -11,7 +11,7 @@ use super::{SweepError, pipe};
 use crate::geom::Surface;
 use crate::geom::nurbs::{Hom, NurbsCurve};
 use crate::math::vec::vec2;
-use crate::math::{Aabb, Frame, Point, Vec3};
+use crate::math::{Aabb, Frame, Point, Vec3, hypot};
 use crate::topo::Body;
 use std::f64::consts::TAU;
 
@@ -244,7 +244,7 @@ fn round(s: &Segment, f: &Frame, screw: &Screw) -> Option<Wall> {
             if slope == 0.0 {
                 return Some((Surface::Cylinder { f: g, r }, out));
             }
-            let l = 1f64.hypot(slope);
+            let l = hypot(1.0, slope);
             let g = if slope > 0.0 { g } else { g.flipped() };
             Some((Surface::Cone { f: g, r, sin: slope.abs() / l, cos: 1.0 / l }, out))
         }

@@ -8,7 +8,7 @@
 use super::profile::{Segment, Shape, dist, perp};
 use super::spline;
 use crate::math::vec::vec2;
-use crate::math::{Vec2, atan2, sin_cos};
+use crate::math::{Vec2, atan2, sin_cos, sq};
 use std::f64::consts::TAU;
 use std::sync::Arc;
 
@@ -212,7 +212,7 @@ fn best_start(marks: &[Vec2], shares: &[f64], ring: &Segment, ruler: &Ruler, v: 
     }
     let at = |x: f64| v.at(ring.point_at(ruler.at(x - x.floor())));
     let off = |from: f64| -> f64 {
-        marks.iter().zip(shares).map(|(m, x)| dist(*m, at(from + x)).powi(2)).sum()
+        marks.iter().zip(shares).map(|(m, x)| sq(dist(*m, at(from + x)))).sum()
     };
     let n = 64;
     let step = 1.0 / n as f64;

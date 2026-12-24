@@ -10,7 +10,7 @@ use super::section::Cut;
 use super::{SweepError, Unsupported, spline};
 use crate::geom::nurbs::{Hom, NurbsCurve, NurbsSurface};
 use crate::geom::{FreeError, Surface};
-use crate::math::{Frame, Point, Vec3};
+use crate::math::{Frame, Point, Vec3, hypot};
 use std::f64::consts::TAU;
 
 /// A surface, and whether its natural normal points out of the solid. The solid
@@ -203,7 +203,7 @@ pub(super) fn between(
         return Some(Ok((Surface::Cylinder { f, r: r[0] }, sweep > 0.0)));
     }
     // From the narrow end, with the axis towards the wide one.
-    let l = h.hypot(grow);
+    let l = hypot(h, grow);
     let (o, r, z) = if grow > 0.0 { (c[0], r[0], axis) } else { (c[1], r[1], -axis) };
     let f = Frame::from_zx(o, z, x);
     Some(Ok((Surface::Cone { f, r, sin: grow.abs() / l, cos: h / l }, sweep > 0.0)))

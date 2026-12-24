@@ -2,7 +2,7 @@ use super::chart::{Chart, Loc, LoopChart, work_surface};
 use super::region::{Places, Spot};
 use super::store::Store;
 use crate::cells::Cells;
-use crate::geom::{Curve, Surface};
+use crate::geom::{Curve, Mover, Surface};
 use crate::mass::{Kept, Mass};
 use crate::math::{Aabb, Point, Transform, Vec3};
 use smallvec::SmallVec;
@@ -93,6 +93,13 @@ impl Loop {
     ) -> Loop {
         let chart = chart.map_or_else(OnceLock::new, OnceLock::from);
         Loop::with_cell(v.into_iter().collect(), chart)
+    }
+    /// Where the memory is that versions of this loop share.
+    pub(crate) fn address(&self) -> Option<*const ()> {
+        match &self.0 {
+            Fins::One(..) => None,
+            Fins::Many(d) => Some(Arc::as_ptr(d).cast()),
+        }
     }
     pub fn ptr_eq(&self, o: &Loop) -> bool {
         match (&self.0, &o.0) {
@@ -600,36 +607,29 @@ impl Body {
         out
     }
 
-    /// A copy moved by `t`.
+    /// A copy moved by `t`. Faces, edges and vertices keep their numbers.
     pub fn transformed(&self, t: &Transform) -> Body {
-        let mut out = Body::new();
-        let mut vmap = vec![VertId::NONE; self.verts.capacity()];
-        for (id, v) in self.vertices() {
-            vmap[id.0 as usize] = out.add_vertex_tol(t.point(v.p), v.tol * t.scale);
-        }
-        let mut emap = vec![EdgeId::NONE; self.edges.capacity()];
-        for (id, e) in self.edges() {
+        let (mirror, mut m) = (t.is_mirror(), Mover::new(t));
+        let verts = self.verts.map(|v| Vertex { p: t.point(v.p), tol: v.tol * t.scale, ..*v });
+        let edges = self.edges.map(|e| {
             let k = e.geom.curve.param_scale(t.scale);
-            let g = EdgeGeom::new(e.geom.curve.transformed(t), e.geom.t0 * k, e.geom.t1 * k);
-            let v = e.v.map(|v| if v.is_none() { v } else { vmap[v.0 as usize] });
-            emap[id.0 as usize] = out.add_edge(Arc::new(g), v);
-        }
-        let mirror = t.is_mirror();
-        for (_, f) in self.faces() {
-            let (s, flip) = f.surface.transformed(t);
+            let g = EdgeGeom::new(e.geom.curve.moved(&mut m), e.geom.t0 * k, e.geom.t1 * k);
+            let uses = e.uses.iter().map(|u| EdgeUse { fwd: u.fwd != mirror, ..*u }).collect();
+            Edge { geom: Arc::new(g), v: e.v, uses }
+        });
+        let faces = self.faces.map(|f| {
+            let (s, flip) = f.surface.moved(&mut m);
             let loops = f.loops.iter().map(|l| {
-                let mut l: Vec<Fin> = l
-                    .iter()
-                    .map(|x| Fin { edge: emap[x.edge.0 as usize], fwd: x.fwd != mirror })
-                    .collect();
+                let mut l: SmallVec<[Fin; 4]> =
+                    l.iter().map(|x| Fin { fwd: x.fwd != mirror, ..*x }).collect();
                 if mirror {
                     l.reverse();
                 }
-                l
+                Loop::with_cell(l, OnceLock::new())
             });
-            out.add_face(Face::new(s, f.sense != flip, loops).with_tag(f.tag));
-        }
-        out
+            Arc::new(Face::with_loops(s, f.sense != flip, loops).with_tag(f.tag))
+        });
+        Body { faces, edges, verts, index: Default::default() }
     }
 
     /// The faces of `other` added as further lumps, without looking at how the
