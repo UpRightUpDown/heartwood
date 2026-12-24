@@ -80,6 +80,11 @@ impl fmt::Display for ProfileError {
                 write!(f, "{s} is not in the plane or does not start where the one before ends")
             }
             ProfileError::Contact(a, b) if a == b => write!(f, "{a} runs into itself"),
+            ProfileError::Contact(a, b) if a.wire == b.wire => write!(
+                f,
+                "wire {} crosses itself: segment {} runs into segment {}",
+                a.wire, a.segment, b.segment
+            ),
             ProfileError::Contact(a, b) => write!(f, "{a} runs into {b}"),
         }
     }
@@ -207,7 +212,17 @@ impl Profile {
             let new = &mut segs[first..];
             let area = signed_area(new);
             if area.abs() <= TOL * new.iter().map(|s| s.length()).sum::<f64>() {
-                return Err(ProfileError::NoArea(i as u32));
+                // The halves of a bow tie can cancel out. Neighbours meet in any
+                // wire without an area.
+                let one = Wire { first: 0, len: new.len() as u32, hole: false };
+                return Err(match contact::check(new, &[one]) {
+                    Err(ProfileError::Contact(a, b))
+                        if a == b || new.len() > 3 && b.segment.abs_diff(a.segment) > 1 =>
+                    {
+                        ProfileError::Contact(a, b)
+                    }
+                    _ => ProfileError::NoArea(i as u32),
+                });
             }
             if area < 0.0 {
                 reverse(new);

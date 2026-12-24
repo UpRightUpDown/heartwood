@@ -49,7 +49,7 @@ cargo run --release -p heartwood-bench -- digest          # a hash of 9,000 resu
 ## Adding a function
 
 1. Write it in `crates/heartwood`, with a comment that says what it returns and when it refuses.
-2. Add it to the C interface. `crates/heartwood-capi/src/lib.rs` lists the four places, and tests compare them.
+2. Add it to the C interface. `crates/heartwood-capi/src/lib.rs` shows the steps with an example, and tests name each line that is missing.
 3. Add it to the Python package, and to the command line if it makes sense in a shell.
 4. Add a case to the benchmark, with the exact answer, and to `bench/baselines` if another kernel can do it.
 

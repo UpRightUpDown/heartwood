@@ -123,6 +123,10 @@ fn drawing_errors_name_the_segment() {
     let mut d = on();
     d.polygon(&[(0.0, 0.0), (2.0, 2.0), (2.0, 0.0), (0.0, 3.0)]);
     assert_eq!(err(&mut d), Contact(id(0, 0), id(0, 2)));
+    // The same with halves whose areas cancel out.
+    let mut d = on();
+    d.polygon(&[(0.0, 0.0), (2.0, 2.0), (2.0, 0.0), (0.0, 2.0)]);
+    assert_eq!(err(&mut d), Contact(id(0, 0), id(0, 2)));
     let mut d = on();
     d.polygon(&[(0.0, 0.0), (4.0, 0.0), (4.0, 2.0), (2.0, 0.0), (0.0, 2.0)]);
     assert_eq!(err(&mut d), Contact(id(0, 0), id(0, 2)));
@@ -145,7 +149,7 @@ fn drawing_errors_name_the_segment() {
     d.move_to((0.0, 0.0)).line_to((4.0, 0.0)).line_to((4.0, 1.0));
     d.arc_through((2.0, -0.5), (0.0, 1.0)).close();
     assert_eq!(err(&mut d), Contact(id(0, 0), id(0, 2)));
-    assert_eq!(err(&mut d).to_string(), "segment 0 of wire 0 runs into segment 2 of wire 0");
+    assert_eq!(err(&mut d).to_string(), "wire 0 crosses itself: segment 0 runs into segment 2");
 }
 
 #[test]

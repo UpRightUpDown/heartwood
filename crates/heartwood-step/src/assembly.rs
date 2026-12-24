@@ -4,16 +4,18 @@ use crate::error::{ErrorKind, StepError, Warning};
 use crate::geometry::Geometry;
 use crate::part21::{Entity, File, Result, decode_string};
 use crate::solid::{self, Slots};
+use crate::tree::{Assembly, Child, MAX_DEPTH, MAX_FACES, MAX_PLACED, Part, Solid};
 use crate::verify::verify;
 use heartwood::Body;
 use heartwood::math::{Frame, Transform};
+use std::cell::Cell;
 use std::collections::{BTreeMap, HashMap, HashSet};
 
-/// What a file holds.
+/// The solids of a file, each in every place that the assembly gives it.
 #[derive(Debug, Default)]
 pub struct Import {
-    /// One body for each solid, placed where the assembly puts it. Lengths are
-    /// millimetres. A solid with hollows is one body.
+    /// One body for each solid in each place. Lengths are millimetres. A solid
+    /// with hollows is one body.
     pub bodies: Vec<Body>,
     /// For each body the name of its solid, or else of its product.
     pub names: Vec<String>,
@@ -27,7 +29,7 @@ pub struct Import {
 
 #[derive(Clone, Copy, Debug)]
 pub struct ReadOptions {
-    /// Run the kernel's checker on every body and report what it finds.
+    /// Run the kernel's checker on every solid and report what it finds.
     pub check: bool,
 }
 
@@ -37,29 +39,78 @@ impl Default for ReadOptions {
     }
 }
 
-/// Placed parts beyond this number are left out, with a warning. A short file
-/// can ask for billions of copies.
-const MAX_PARTS: usize = 1 << 18;
-const MAX_DEPTH: usize = 64;
+/// How often the reader may go over the text. Solids can share their shells and
+/// faces, so a short file can ask for a lot of work. Real files need one pass.
+const MAX_PASSES: usize = 16;
+/// Nobody reads more warnings than this.
+const MAX_WARNINGS: usize = 1000;
 
-/// Reads all solids of a STEP file.
+/// Reads all solids of a STEP file and puts them where the assembly wants them.
 ///
 /// Fails only when the text is not a STEP file or breaks its syntax. A solid
 /// that cannot be read becomes a warning, and the others are still returned.
+///
+/// Every place of a solid takes memory of its own. [`read_assembly`] keeps each
+/// solid once.
 pub fn read(text: &[u8]) -> std::result::Result<Import, StepError> {
     read_with(text, &ReadOptions::default())
 }
 
 pub fn read_with(text: &[u8], opts: &ReadOptions) -> std::result::Result<Import, StepError> {
+    let (assembly, warnings) = read_assembly(text, opts)?;
+    Ok(spread(&assembly, warnings, MAX_FACES))
+}
+
+fn spread(assembly: &Assembly, warnings: Vec<Warning>, most: usize) -> Import {
+    let mut out = Import {
+        warnings,
+        ..Default::default()
+    };
+    let mut faces = 0;
+    for p in assembly.placed() {
+        // A long name takes memory in every place as well.
+        let name = assembly.name(&p);
+        faces += assembly.solids[p.solid].body.face_count() + (name.len() >> 8);
+        if faces > most {
+            let m = format!("the placed solids have more than {most} faces; the rest was left out");
+            out.warnings.push(general(m));
+            break;
+        }
+        out.bodies.push(assembly.body(&p));
+        out.names.push(name.into());
+        out.tolerances.push(assembly.tolerance(&p));
+    }
+    out
+}
+
+/// A warning about the file as a whole.
+fn general(m: impl Into<String>) -> Warning {
+    StepError::new(ErrorKind::Unsupported, 0, m).into()
+}
+
+/// Reads the parts of a STEP file with their names and places. Each solid is
+/// there once, however often it is placed.
+pub fn read_assembly(
+    text: &[u8],
+    opts: &ReadOptions,
+) -> std::result::Result<(Assembly, Vec<Warning>), StepError> {
     let file = File::parse(text)?;
+    let budget = Cell::new(MAX_PASSES * text.len() + (1 << 20));
     let mut r = Reader {
         file: &file,
         opts: *opts,
         slots: Slots::new(file.entities().len()),
+        budget: &budget,
         units: HashMap::new(),
         solids: HashMap::new(),
-        out: Import::default(),
+        out: Assembly::default(),
+        problems: Vec::new(),
+        quiet: 0,
         skipped: BTreeMap::new(),
+        unitless: false,
+        deep: Vec::new(),
+        unread: 0,
+        bare: false,
     };
     if !file.duplicates.is_empty() {
         let e = file.entities()[file.duplicates[0] as usize];
@@ -70,7 +121,26 @@ pub fn read_with(text: &[u8], opts: &ReadOptions) -> std::result::Result<Import,
         r.warn(file.error(e, ErrorKind::Value, m));
     }
     r.run();
-    Ok(r.out)
+    let (out, mut problems) = (r.out, r.problems);
+    StepError::locate_all(&mut problems, file.text());
+    let mut warnings: Vec<Warning> = problems.into_iter().map(Warning::from).collect();
+    if r.bare {
+        warnings.push(general("the file holds no solids"));
+    }
+    if r.quiet > 0 {
+        warnings.push(general(format!("{} more warnings were left out", r.quiet)));
+    }
+    if r.unread > 0 {
+        let m = "solids were left out, because the solids of this file use the same shapes again and again";
+        warnings.push(general(format!("{} {m}", r.unread)));
+    }
+    let places = out.count();
+    if places > MAX_PLACED as u64 {
+        warnings.push(general(format!(
+            "the file puts its solids in {places} places; only the first {MAX_PLACED} are used"
+        )));
+    }
+    Ok((out, warnings))
 }
 
 /// Units of one representation.
@@ -78,12 +148,20 @@ pub fn read_with(text: &[u8], opts: &ReadOptions) -> std::result::Result<Import,
 struct Units {
     length: f64,
     angle: f64,
+    /// The file names a unit of length.
+    named: bool,
 }
 
 const MILLIMETRES: Units = Units {
     length: 1.0,
     angle: 1.0,
+    named: false,
 };
+
+/// Added to what is wrong with a placement.
+const LEFT: &str = "the parts under it are left where they were drawn";
+/// The same when the part has other places.
+const LOST: &str = "this copy of the part is left out";
 
 /// A `SHAPE_REPRESENTATION` of any kind.
 struct Shape {
@@ -96,25 +174,47 @@ struct Link {
     parent: usize,
     child: usize,
     motion: Transform,
+    name: String,
 }
 
-/// A solid before it is placed.
-struct Part {
-    body: Body,
-    name: String,
-    off: f64,
+/// The two representations of a placement, and the name that the product
+/// structure gives it.
+type Pair = (usize, usize, String);
+
+/// How far the walk through the parts has come with one of them.
+#[derive(Clone, Copy, PartialEq)]
+enum State {
+    New,
+    /// The walk is among the parts in it.
+    Open,
+    /// The part in [`Assembly::parts`] and the number of levels under it.
+    /// `None` when there is nothing in it.
+    Done(Option<(usize, usize)>),
 }
 
 struct Reader<'f, 'a> {
     file: &'f File<'a>,
     opts: ReadOptions,
     slots: Slots,
+    /// Bytes that may still be read. See [`MAX_PASSES`].
+    budget: &'f Cell<usize>,
     units: HashMap<u64, Units>,
     /// The solids read so far, by instance and unit.
-    solids: HashMap<(u64, u64), Option<Part>>,
-    out: Import,
+    solids: HashMap<(u64, u64), Option<usize>>,
+    out: Assembly,
+    problems: Vec<StepError>,
+    /// Number of problems that nobody hears about.
+    quiet: usize,
     /// Kinds of shapes that were left out: number and first instance.
     skipped: BTreeMap<String, (usize, Entity)>,
+    /// A warning has been given about a unit that the file does not name.
+    unitless: bool,
+    /// Parts that would lie too deep in others.
+    deep: Vec<usize>,
+    /// Solids that nobody looked at because the budget was used up.
+    unread: usize,
+    /// The file has no solids at all.
+    bare: bool,
 }
 
 fn is_solid(name: &[u8]) -> bool {
@@ -137,8 +237,13 @@ fn find(up: &mut [usize], mut i: usize) -> usize {
 }
 
 impl<'f, 'a> Reader<'f, 'a> {
-    fn warn(&mut self, e: StepError) {
-        self.out.warnings.push(e.locate(self.file.text()).into());
+    fn warn(&mut self, mut e: StepError) {
+        if self.problems.len() < MAX_WARNINGS {
+            e.place(|id| self.file.get(id).map(|e| e.at));
+            self.problems.push(e);
+        } else {
+            self.quiet += 1;
+        }
     }
 
     fn get(&self, id: u64) -> Result<Entity> {
@@ -181,6 +286,7 @@ impl<'f, 'a> Reader<'f, 'a> {
                 _ => {}
             }
         }
+        self.bare = solids.is_empty();
         // Representations joined without a motion describe the same part.
         let mut up: Vec<usize> = (0..shapes.len()).collect();
         let mut links = Vec::new();
@@ -206,30 +312,45 @@ impl<'f, 'a> Reader<'f, 'a> {
                 by_product.entry(id).or_insert(i);
             }
         }
-        let mut pairs: HashMap<u64, (usize, usize)> = HashMap::new();
+        let mut pairs: HashMap<u64, Pair> = HashMap::new();
         for e in uses {
-            if let Ok((relation, assembly, part)) = self.usage(e)
+            if let Ok((relation, assembly, part, name)) = self.usage(e)
                 && let (Some(&a), Some(&p)) = (by_product.get(&assembly), by_product.get(&part))
             {
-                pairs.insert(relation, (find(&mut up, a), find(&mut up, p)));
+                pairs.insert(relation, (find(&mut up, a), find(&mut up, p), name));
             }
         }
+        let mut members: HashSet<(usize, u64)> = HashSet::new();
+        if !placed.is_empty() {
+            for (i, s) in shapes.iter().enumerate() {
+                members.extend(s.items.iter().map(|&id| (i, id)));
+            }
+        }
+        // What went wrong, and with which part.
+        let mut failed: Vec<(StepError, Option<usize>)> = Vec::new();
         for (e, one, two, t) in placed {
             // The first representation is the part and the second the assembly,
             // unless the product structure says otherwise.
             let order = (find(&mut up, one), find(&mut up, two));
-            let turned = pairs.get(&e.id) == Some(&order);
-            match self.placed(t, one, two, turned, &shapes) {
-                Ok(l) => links.push(l),
-                Err(x) => self.warn(x.entity(e.id)),
+            let (turned, name) = match pairs.remove(&e.id) {
+                Some((a, p, name)) => ((a, p) == order, name),
+                None => (false, String::new()),
+            };
+            match self.placed(t, one, two, turned, &shapes, &members) {
+                Ok(l) => links.push(Link { name, ..l }),
+                Err(x) => {
+                    let child = if turned { two } else { one };
+                    failed.push((x.entity(e.id), Some(child)));
+                }
             }
         }
-        for i in 0..shapes.len() {
-            for id in shapes[i].items.clone() {
-                match self.mapped(id, i, &by_id, &shapes) {
+        for (i, s) in shapes.iter().enumerate() {
+            for &id in &s.items {
+                let mut child = None;
+                match self.mapped(id, i, &by_id, &shapes, &mut child) {
                     Ok(Some(l)) => links.push(l),
                     Ok(None) => {}
-                    Err(x) => self.warn(x.entity(id)),
+                    Err(x) => failed.push((x.entity(id), child)),
                 }
             }
         }
@@ -242,45 +363,79 @@ impl<'f, 'a> Reader<'f, 'a> {
             }
         }
         let n = shapes.len();
-        let mut parts: Vec<Vec<usize>> = vec![Vec::new(); n];
-        let mut children: Vec<Vec<(usize, Transform)>> = vec![Vec::new(); n];
+        let mut groups: Vec<Vec<usize>> = vec![Vec::new(); n];
+        let mut children: Vec<Vec<Link>> = Vec::new();
+        children.resize_with(n, Vec::new);
         let mut is_child = vec![false; n];
         for i in 0..n {
-            parts[find(&mut up, i)].push(i);
+            groups[find(&mut up, i)].push(i);
         }
-        for l in links {
-            let (p, c) = (find(&mut up, l.parent), find(&mut up, l.child));
-            if p != c {
-                children[p].push((c, l.motion));
-                is_child[c] = true;
+        for mut l in links {
+            (l.parent, l.child) = (find(&mut up, l.parent), find(&mut up, l.child));
+            if l.parent != l.child {
+                is_child[l.child] = true;
+                children[l.parent].push(l);
             }
+        }
+        for (x, child) in failed {
+            let elsewhere = child.is_some_and(|c| is_child[find(&mut up, c)]);
+            self.warn(x.and(if elsewhere { LOST } else { LEFT }));
         }
         let mut seen = HashSet::new();
-        let visits = MAX_PARTS;
-        let mut tree = Tree {
-            parts,
-            children,
-            names,
-            shapes,
-            seen: &mut seen,
-            path: Vec::new(),
-            visits,
-        };
-        for i in 0..n {
-            if !tree.parts[i].is_empty() && !is_child[i] {
-                self.place(&mut tree, i, &Transform::IDENTITY);
+        let mut state = vec![State::New; n];
+        // Parts that lie in no other one, and then those in a circle.
+        let tops = (0..n).filter(|&i| !is_child[i]);
+        for top in tops.chain((0..n).filter(|&i| is_child[i])) {
+            if groups[top].is_empty() || state[top] != State::New {
+                continue;
+            }
+            state[top] = State::Open;
+            let mut path = vec![(top, 0)];
+            while let Some((i, next)) = path.last_mut() {
+                let i = *i;
+                if let Some(l) = children[i].get(*next) {
+                    *next += 1;
+                    if state[l.child] == State::New {
+                        state[l.child] = State::Open;
+                        path.push((l.child, 0));
+                    }
+                    continue;
+                }
+                path.pop();
+                let name = names.remove(&i).unwrap_or_default();
+                let links = std::mem::take(&mut children[i]);
+                let solids = self.solids_of(&groups[i], &shapes, &mut seen);
+                state[i] = State::Done(self.part(name, solids, links, &state));
             }
         }
-        if tree.visits == 0 {
-            let m = "the assembly places too many parts; the rest was left out";
-            self.warn(StepError::new(ErrorKind::Unsupported, 0, m));
+        // Solids in no representation at all.
+        let units = shapes.first().map_or(MILLIMETRES, |s| s.units);
+        solids.retain(|e| !seen.contains(&e.id));
+        if units.named && let Some(&e) = solids.first() {
+            let m = match solids.len() {
+                1 => "1 solid is in no representation".into(),
+                n => format!("{n} solids are in no representation"),
+            };
+            let m = m + ", so its units are not known; those of the first one are assumed";
+            self.warn(self.file.error(e, ErrorKind::Missing, m));
         }
-        // Solids in a circle of parts, or in no representation at all.
-        let units = tree.shapes.first().map_or(MILLIMETRES, |s| s.units);
         for e in solids {
-            if !seen.contains(&e.id) {
-                self.add(e, units, &Transform::IDENTITY, "");
+            if let Some(solid) = self.solid(e, units) {
+                self.out.parts.push(Part {
+                    solids: vec![solid],
+                    ..Default::default()
+                });
             }
+        }
+        let mut inner = vec![false; self.out.parts.len()];
+        for c in self.out.parts.iter().flat_map(|p| &p.children) {
+            inner[c.part] = true;
+        }
+        self.out.roots = (0..inner.len()).filter(|&i| !inner[i]).collect();
+        for part in std::mem::take(&mut self.deep) {
+            let what = if inner[part] { LOST } else { LEFT };
+            let m = format!("parts lie in each other more than {MAX_DEPTH} times; {what}");
+            self.warn(StepError::new(ErrorKind::Unsupported, 0, m));
         }
         for (name, (n, e)) in std::mem::take(&mut self.skipped) {
             let m = format!("{name} is not supported and was left out ({n} times)");
@@ -312,7 +467,10 @@ impl<'f, 'a> Reader<'f, 'a> {
         let units = match self.units.get(&context) {
             Some(u) => *u,
             None => {
-                let u = self.context(context)?;
+                let u = self.context(context).unwrap_or_else(|x| {
+                    self.warn(x.entity(context));
+                    MILLIMETRES
+                });
                 self.units.insert(context, u);
                 u
             }
@@ -320,7 +478,7 @@ impl<'f, 'a> Reader<'f, 'a> {
         Ok(Some(Shape { items, units }))
     }
 
-    fn context(&mut self, id: u64) -> Result<Units> {
+    fn context(&self, id: u64) -> Result<Units> {
         let e = self.get(id)?;
         let mut out = MILLIMETRES;
         let Some(mut c) = self.file.part(e, b"GLOBAL_UNIT_ASSIGNED_CONTEXT")? else {
@@ -332,6 +490,7 @@ impl<'f, 'a> Reader<'f, 'a> {
             let is = |n: &[u8]| self.file.part(u, n).map(|p| p.is_some());
             if is(b"LENGTH_UNIT")? {
                 out.length = 1000.0 * self.unit(u, 0)?;
+                out.named = true;
             } else if is(b"PLANE_ANGLE_UNIT")? {
                 out.angle = self.unit(u, 0)?;
             }
@@ -398,7 +557,7 @@ impl<'f, 'a> Reader<'f, 'a> {
     }
 
     fn geometry(&self, units: Units) -> Geometry<'f, 'a> {
-        Geometry::new(self.file, units.length, units.angle)
+        Geometry::new(self.file, units.length, units.angle, self.budget)
     }
 
     /// The two representations of a relationship, and the instance that holds
@@ -438,8 +597,28 @@ impl<'f, 'a> Reader<'f, 'a> {
         two: usize,
         turned: bool,
         shapes: &[Shape],
+        members: &HashSet<(usize, u64)>,
     ) -> Result<Link> {
         let (name, mut c) = self.file.record(t)?;
+        // The motion itself instead of two placements. It leads from the first
+        // representation to the second.
+        if let Some(motion) = self.geometry(shapes[two].units).operator(t.id)? {
+            return Ok(if turned {
+                Link {
+                    parent: one,
+                    child: two,
+                    motion: motion.inverse(),
+                    name: String::new(),
+                }
+            } else {
+                Link {
+                    parent: two,
+                    child: one,
+                    motion,
+                    name: String::new(),
+                }
+            });
+        }
         if name != b"ITEM_DEFINED_TRANSFORMATION" {
             let m = "only ITEM_DEFINED_TRANSFORMATION is supported as a placement";
             return Err(self.file.error(t, ErrorKind::Unsupported, m));
@@ -448,7 +627,7 @@ impl<'f, 'a> Reader<'f, 'a> {
         c.skip()?;
         let (mut a, mut b) = (c.reference()?, c.reference()?);
         // Some systems name the two placements the wrong way round.
-        let has = |s: usize, id: u64| shapes[s].items.contains(&id);
+        let has = |s: usize, id: u64| members.contains(&(s, id));
         if has(one, b) && has(two, a) && !(has(one, a) && has(two, b)) {
             std::mem::swap(&mut a, &mut b);
         }
@@ -459,12 +638,14 @@ impl<'f, 'a> Reader<'f, 'a> {
                 parent: one,
                 child: two,
                 motion: between(&b, &a),
+                name: String::new(),
             }
         } else {
             Link {
                 parent: two,
                 child: one,
                 motion: between(&a, &b),
+                name: String::new(),
             }
         })
     }
@@ -480,27 +661,30 @@ impl<'f, 'a> Reader<'f, 'a> {
         Ok((c.reference()?, shape))
     }
 
-    /// Relationship, assembly and part of a placement in the product structure.
-    fn usage(&self, e: Entity) -> Result<(u64, u64, u64)> {
+    /// Relationship, assembly, part and name of a placement in the product
+    /// structure.
+    fn usage(&self, e: Entity) -> Result<(u64, u64, u64, String)> {
         let (_, mut c) = self.file.record(e)?;
         let (relation, property) = (c.reference()?, self.get(c.reference()?)?);
         let (_, mut c) = self.file.record(property)?;
         c.skip()?;
         c.skip()?;
         let (_, mut c) = self.file.record(self.get(c.reference()?)?)?;
-        for _ in 0..3 {
-            c.skip()?;
-        }
-        Ok((relation, c.reference()?, c.reference()?))
+        c.skip()?;
+        let name = decode_string(c.string().unwrap_or(b""));
+        c.skip()?;
+        Ok((relation, c.reference()?, c.reference()?, name))
     }
 
-    /// A `MAPPED_ITEM`: a copy of another representation.
+    /// A `MAPPED_ITEM`: a copy of another representation. `child` tells which
+    /// one, also when its place cannot be read.
     fn mapped(
         &self,
         id: u64,
         parent: usize,
         by_id: &HashMap<u64, usize>,
         shapes: &[Shape],
+        child: &mut Option<usize>,
     ) -> Result<Option<Link>> {
         let Some(e) = self.file.get(id) else {
             return Ok(None);
@@ -509,7 +693,7 @@ impl<'f, 'a> Reader<'f, 'a> {
         if name != b"MAPPED_ITEM" {
             return Ok(None);
         }
-        c.skip()?;
+        let own = decode_string(c.string().unwrap_or(b""));
         let (map, target) = (self.get(c.reference()?)?, c.reference()?);
         let (name, mut c) = self.file.record(map)?;
         if name != b"REPRESENTATION_MAP" {
@@ -518,19 +702,26 @@ impl<'f, 'a> Reader<'f, 'a> {
                 .error(map, ErrorKind::Type, "expected a REPRESENTATION_MAP"));
         }
         let (origin, shape) = (c.reference()?, c.reference()?);
-        let Some(&child) = by_id.get(&shape) else {
+        let Some(&of) = by_id.get(&shape) else {
             return Err(self.file.error(
                 map,
                 ErrorKind::Missing,
                 "the mapped shape does not exist",
             ));
         };
-        let a = self.geometry(shapes[child].units).placement(origin)?;
-        let b = self.geometry(shapes[parent].units).placement(target)?;
+        *child = Some(of);
+        let a = self.geometry(shapes[of].units).placement(origin)?;
+        let to = self.geometry(shapes[parent].units);
+        let motion = match to.operator(target)? {
+            Some(t) if a == Frame::WORLD => t,
+            Some(t) => t.after(&Transform::to_frame(&a).inverse()),
+            None => between(&a, &to.placement(target)?),
+        };
         Ok(Some(Link {
             parent,
-            child,
-            motion: between(&a, &b),
+            child: of,
+            motion,
+            name: own,
         }))
     }
 
@@ -557,17 +748,17 @@ impl<'f, 'a> Reader<'f, 'a> {
             .error(e, ErrorKind::Type, "no product behind this shape"))
     }
 
-    /// Adds the solids of a part and of all parts in it.
-    fn place(&mut self, tree: &mut Tree, i: usize, motion: &Transform) {
-        if tree.path.contains(&i) || tree.path.len() > MAX_DEPTH || tree.visits == 0 {
-            return;
-        }
-        tree.visits -= 1;
-        tree.path.push(i);
-        let name = tree.names.get(&i).cloned().unwrap_or_default();
-        for k in tree.parts[i].clone() {
-            let units = tree.shapes[k].units;
-            for id in tree.shapes[k].items.clone() {
+    /// Reads the solids in some representations of one part.
+    fn solids_of(
+        &mut self,
+        group: &[usize],
+        shapes: &[Shape],
+        seen: &mut HashSet<u64>,
+    ) -> Vec<usize> {
+        let mut out = Vec::new();
+        let mut own = HashSet::new();
+        for s in group.iter().map(|&k| &shapes[k]) {
+            for &id in &s.items {
                 let Some(e) = self.file.get(id) else {
                     let m = format!("a shape lists #{id}, which does not exist");
                     self.warn(StepError::new(ErrorKind::Missing, 0, m));
@@ -577,8 +768,8 @@ impl<'f, 'a> Reader<'f, 'a> {
                     continue;
                 };
                 if is_solid(kind) {
-                    tree.seen.insert(id);
-                    self.add(e, units, motion, &name);
+                    seen.insert(id);
+                    out.extend(self.solid(e, s.units).filter(|&i| own.insert(i)));
                 } else if !kind.starts_with(b"AXIS2_PLACEMENT") && kind != b"MAPPED_ITEM" {
                     let kind = match kind {
                         b"" => "a complex shape".into(),
@@ -588,43 +779,79 @@ impl<'f, 'a> Reader<'f, 'a> {
                 }
             }
         }
-        for k in 0..tree.children[i].len() {
-            let (c, m) = tree.children[i][k];
-            self.place(tree, c, &motion.after(&m));
-        }
-        tree.path.pop();
+        out
     }
 
-    fn add(&mut self, e: Entity, units: Units, motion: &Transform, product: &str) {
+    /// Adds a part after all parts in it. Returns its number and the number of
+    /// levels under it, or `None` when there is nothing in it.
+    fn part(
+        &mut self,
+        name: String,
+        solids: Vec<usize>,
+        links: Vec<Link>,
+        state: &[State],
+    ) -> Option<(usize, usize)> {
+        let mut children = Vec::with_capacity(links.len());
+        let mut levels = 0;
+        for l in links {
+            match state[l.child] {
+                State::Done(Some((part, under))) if under < MAX_DEPTH => {
+                    levels = levels.max(under + 1);
+                    children.push(Child {
+                        part,
+                        name: l.name,
+                        motion: l.motion,
+                    });
+                }
+                State::Done(Some((part, _))) => self.deep.push(part),
+                State::Done(None) => {}
+                _ => {
+                    let m = format!("a part lies in itself; {LOST}");
+                    self.warn(StepError::new(ErrorKind::Unsupported, 0, m));
+                }
+            }
+        }
+        if solids.is_empty() && children.is_empty() {
+            return None;
+        }
+        self.out.parts.push(Part {
+            name,
+            solids,
+            children,
+        });
+        Some((self.out.parts.len() - 1, levels))
+    }
+
+    /// The number of a solid in [`Assembly::solids`]. Reads it when nobody has
+    /// asked for it before.
+    fn solid(&mut self, e: Entity, units: Units) -> Option<usize> {
         let key = (
             e.id,
             units.length.to_bits() ^ units.angle.to_bits().rotate_left(1),
         );
-        if !self.solids.contains_key(&key) {
-            let got = self.solid(e, units);
-            self.solids.insert(key, got);
+        if let Some(known) = self.solids.get(&key) {
+            return *known;
         }
-        let Some(Some(Part { body, name, off })) = self.solids.get(&key) else {
-            return;
-        };
-        let still = *motion == Transform::IDENTITY;
-        self.out.tolerances.push(off * motion.scale);
-        self.out.bodies.push(if still {
-            body.clone()
-        } else {
-            body.transformed(motion)
+        let new = self.read_solid(e, units).map(|s| {
+            self.out.solids.push(s);
+            self.out.solids.len() - 1
         });
-        self.out.names.push(if name.is_empty() {
-            product.into()
-        } else {
-            name.clone()
-        });
+        self.solids.insert(key, new);
+        new
     }
 
-    fn solid(&mut self, e: Entity, units: Units) -> Option<Part> {
+    fn read_solid(&mut self, e: Entity, units: Units) -> Option<Solid> {
+        if !units.named && !std::mem::replace(&mut self.unitless, true) {
+            let m = "the file names no unit of length; millimetres are assumed";
+            self.warn(self.file.error(e, ErrorKind::Missing, m));
+        }
         let geo = self.geometry(units);
         let made = match solid::read(&geo, &mut self.slots, e) {
             Ok(x) => x,
+            Err(_) if self.budget.get() == 0 => {
+                self.unread += 1;
+                return None;
+            }
             Err(x) => {
                 let kind = x.kind();
                 let m = format!("solid #{} was left out: {}", e.id, x.message());
@@ -640,16 +867,23 @@ impl<'f, 'a> Reader<'f, 'a> {
             && let Err(m) = verify(&made.body, made.off)
         {
             self.warn(self.file.error(e, ErrorKind::Topology, m));
+        } else if made.off > solid::CHECK_TOL {
+            // The factor makes up for the rounding of the number.
+            let m = format!(
+                "an edge of this solid is up to {:.1e} mm away from its faces, so check it with that tolerance",
+                1.05 * made.off
+            );
+            self.warn(self.file.error(e, ErrorKind::Accuracy, m));
         }
         let name = self
             .file
             .record(e)
             .and_then(|(_, mut c)| c.string())
             .unwrap_or(b"");
-        Some(Part {
+        Some(Solid {
             body: made.body,
             name: decode_string(name),
-            off: made.off,
+            tolerance: made.off,
         })
     }
 }
@@ -662,14 +896,33 @@ fn between(a: &Frame, b: &Frame) -> Transform {
     Transform::to_frame(b).after(&Transform::to_frame(a).inverse())
 }
 
-struct Tree<'s> {
-    /// For each part, the representations that describe it.
-    parts: Vec<Vec<usize>>,
-    children: Vec<Vec<(usize, Transform)>>,
-    names: HashMap<usize, String>,
-    shapes: Vec<Shape>,
-    seen: &'s mut HashSet<u64>,
-    path: Vec<usize>,
-    /// Parts that may still be placed.
-    visits: usize,
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use heartwood::primitives::sphere;
+
+    #[test]
+    fn placed_solids_stop_at_the_largest_number_of_faces() {
+        let ball = sphere(&Frame::WORLD, 1.0);
+        let mut a = Assembly::of("", [("Ball", &ball)]);
+        for part in 0..5 {
+            let child = |x: f64| Child {
+                part,
+                name: String::new(),
+                motion: Transform::translate(heartwood::math::Vec3::X * x),
+            };
+            a.parts.push(Part {
+                children: vec![child(1.0), child(2.0)],
+                ..Default::default()
+            });
+        }
+        a.roots = vec![5];
+        assert_eq!(a.count(), 32);
+        let all = spread(&a, Vec::new(), 32);
+        assert_eq!((all.bodies.len(), all.warnings.len()), (32, 0));
+        let some = spread(&a, Vec::new(), 20);
+        assert_eq!((some.bodies.len(), some.names.len()), (20, 20));
+        let m = "the placed solids have more than 20 faces; the rest was left out";
+        assert_eq!(some.warnings[0].message, m);
+    }
 }

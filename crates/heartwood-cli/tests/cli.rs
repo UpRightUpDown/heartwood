@@ -1,11 +1,11 @@
 //! Runs the program the way a shell does.
 
 use heartwood::boolean::subtract;
-use heartwood::math::Frame;
 use heartwood::math::vec::vec3;
-use heartwood::primitives::{block, cylinder, sphere};
+use heartwood::math::{Frame, Transform};
+use heartwood::primitives::{block, cylinder, sphere, torus};
 use heartwood::{Body, mass};
-use heartwood_step::WriteOptions;
+use heartwood_step::{Assembly, Child, Part, WriteOptions, read_assembly, write_assembly};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -26,6 +26,8 @@ impl Place {
     /// - `pin.step`: a pin of radius 8 and height 20 beside the hole
     /// - `pair.step`: two balls of radius 3
     /// - `broken.step`: two solids, one of which has a surface that nobody knows
+    /// - `kit.step`: an assembly of the plate and two copies of a smaller assembly,
+    ///   which has the pin twice
     fn new(name: &str) -> Place {
         let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("cli").join(name);
         let _ = std::fs::remove_dir_all(&dir);
@@ -40,6 +42,21 @@ impl Place {
         place.step("pin.step", "Pin", &[&pin]);
         place.step("pair.step", "Pair", &[&balls[0], &balls[1]]);
         place.step("broken.step", "Broken", &[&pin, &balls[0]]);
+        let mut kit = Assembly::of("Kit", [("Plate", &plate), ("Pin", &pin)]);
+        let child = |part, name: &str, x, y| Child {
+            part,
+            name: name.into(),
+            motion: Transform { t: vec3(x, y, 0.0), ..Transform::IDENTITY },
+        };
+        kit.parts.pop();
+        for (name, children) in [
+            ("Pair", vec![child(1, "left", 0.0, 0.0), child(1, "right", 20.0, 0.0)]),
+            ("Kit", vec![child(0, "", 0.0, 0.0), child(2, "", 0.0, 0.0), child(2, "", 0.0, 90.0)]),
+        ] {
+            kit.parts.push(Part { name: name.into(), solids: vec![], children });
+        }
+        kit.roots = vec![3];
+        place.assembly("kit.step", &kit);
         let text = std::fs::read_to_string(place.0.join("broken.step")).unwrap();
         let text = text.replace("SPHERICAL_SURFACE", "STRANGE_SURFACE");
         std::fs::write(place.0.join("broken.step"), text).unwrap();
@@ -50,6 +67,15 @@ impl Place {
         let options = WriteOptions { name: name.into(), ..Default::default() };
         let file = std::fs::File::create(self.0.join(file)).unwrap();
         heartwood_step::write(bodies, &options, file).unwrap();
+    }
+
+    fn assembly(&self, file: &str, a: &Assembly) {
+        let file = std::fs::File::create(self.0.join(file)).unwrap();
+        write_assembly(a, &Default::default(), file).unwrap();
+    }
+
+    fn read(&self, file: &str) -> Assembly {
+        read_assembly(&std::fs::read(self.0.join(file)).unwrap(), &Default::default()).unwrap().0
     }
 
     fn run(&self, line: &str) -> Ran {
@@ -86,6 +112,10 @@ impl Place {
     }
 }
 
+/// A solid with free-form faces, and one with an edge beside its faces.
+const FAN: &[u8] = include_bytes!("../../heartwood-step/tests/data/fan.step");
+const LOOSE: &[u8] = include_bytes!("../../heartwood-step/tests/data/loose.step");
+
 const PI: f64 = std::f64::consts::PI;
 const PLATE: f64 = 24000.0 - 150.0 * PI;
 const PIN: f64 = 1280.0 * PI;
@@ -113,6 +143,16 @@ fn info_tells_the_numbers() {
         assert!(r.text.contains(part), "{part} is not in\n{}", r.text);
     }
 
+    // Kinds of surfaces have a name for many.
+    p.step("ring.step", "Ring", &[&torus(&Frame::WORLD, 9.0, 2.0)]);
+    std::fs::write(p.0.join("fan.step"), FAN).unwrap();
+    let r = p.run("info ring.step fan.step");
+    for part in
+        [" 1 torus\n", " 3 free-form surfaces\n", "    centroid  0 0 0\n", " 0 0 -4.5 to 5 5 3.2\n"]
+    {
+        assert!(r.text.contains(part), "{part} is not in\n{}", r.text);
+    }
+
     let r = p.run("info --json plate.step broken.step");
     assert_eq!(r.code, 1);
     for part in [
@@ -120,12 +160,67 @@ fn info_tells_the_numbers() {
         "\"faces\":7,",
         "\"surfaces\":{\"plane\":6,\"cylinder\":1}",
         "\"min\":[0.0,0.0,0.0],\"max\":[80.0,50.0,6.0]",
-        "\"valid\":true,\"fault\":null",
+        "\"valid\":true,\"tolerance\":1e-6,\"fault\":null",
         "\"warnings\":[]},\n{\"file\":\"broken.step\"",
         "\"warnings\":[\"line ",
     ] {
         assert!(r.text.contains(part), "{part} is not in\n{}", r.text);
     }
+}
+
+/// A solid that is placed often is shown once, and the total counts all places.
+#[test]
+fn info_adds_up_an_assembly() {
+    let p = Place::new("total");
+    let r = p.run("info kit.step --density 7850");
+    assert_eq!((r.code, &r.err[..]), (0, ""));
+    for part in [
+        "kit.step: 5 solids, 2 different\n",
+        "  solid 1 \"Plate\"\n    counts    7 faces",
+        "  solid 2 \"Pin\"\n    places    4, and this is the first\n",
+        "    mass      0.184700775 kg\n",
+        "  all 5 solids\n    volume    39613.7155 mm3\n",
+        "    mass      0.310967667 kg\n",
+    ] {
+        assert!(r.text.contains(part), "{part} is not in\n{}", r.text);
+    }
+    assert!(!p.run("info kit.step").text.contains("mass"));
+    let r = p.run("info --json --density 7850 kit.step");
+    for part in
+        ["\"name\":\"Pin\",\"places\":4,", "\"total\":{\"volume\":39613.71", "\"mass\":0.31096"]
+    {
+        assert!(r.text.contains(part), "{part} is not in\n{}", r.text);
+    }
+
+    // The same part at twice its size has eight times the volume.
+    let mut a = p.read("pin.step");
+    let twice = Transform { scale: 2.0, ..Transform::IDENTITY };
+    let children =
+        [Transform::IDENTITY, twice].map(|motion| Child { part: 0, name: "".into(), motion });
+    a.parts.push(Part { name: "Both".into(), solids: vec![], children: children.into() });
+    a.roots = vec![1];
+    p.assembly("both.step", &a);
+    let r = p.run("info both.step");
+    let total = format!("  all 2 solids\n    volume    {:.4} mm3\n", 9.0 * PIN);
+    assert!(r.text.contains(&total), "{total} is not in\n{}", r.text);
+}
+
+/// An edge of this solid lies up to 0.00001 mm from its faces. The checker
+/// refuses that unless it is told, and so the program tells it.
+#[test]
+fn a_solid_that_is_less_exact_is_checked_with_its_own_tolerance() {
+    let p = Place::new("loose");
+    std::fs::write(p.0.join("loose.step"), LOOSE).unwrap();
+    let r = p.run("check --quick loose.step");
+    assert_eq!(r.code, 0, "{}{}", r.text, r.err);
+    let off = r.text.split_once(" valid within ").unwrap().1.split_once(" mm").unwrap().0;
+    let off: f64 = off.parse().unwrap();
+    assert!(off > 1e-6 && off < 3e-5, "{}", r.text);
+    assert!(r.err.contains("away from its faces"), "{}", r.err);
+    let r = p.run("info loose.step");
+    assert!(r.code == 0 && r.text.contains("valid     yes within "), "{}", r.text);
+    // A user who asks for more gets the answer to that.
+    assert_eq!(p.run("check --quick --tolerance 1e-6 loose.step").code, 1);
 }
 
 #[test]
@@ -192,6 +287,91 @@ fn convert_writes_every_format() {
     near(&p.volumes("d.step"), &[PIN]);
 }
 
+/// Names, the tree and the places stay, and a part that is placed four times is
+/// in the file once.
+#[test]
+fn convert_keeps_an_assembly() {
+    let p = Place::new("assembly");
+    // `boolean` takes its result with -o, and so does this.
+    let r = p.run("convert kit.step -o again.step --unit in");
+    assert_eq!((r.code, &r.err[..]), (0, "again.step: 5 solids, 19 faces\n"));
+    let (a, b) = (p.read("kit.step"), p.read("again.step"));
+    let names = |a: &Assembly| a.parts.iter().map(|p| p.name.clone()).collect::<Vec<_>>();
+    assert_eq!((names(&b), b.solids.len()), (names(&a), 2));
+    assert_eq!(names(&a), ["Plate", "Pin", "Pair", "Kit"]);
+    let places = |a: &Assembly| a.placed().iter().map(|p| p.motion.t).collect::<Vec<_>>();
+    for (x, y) in places(&a).into_iter().zip(places(&b)) {
+        assert!(x.dist(y) < 1e-9, "{x:?} {y:?}");
+    }
+    assert!(std::fs::read_to_string(p.0.join("again.step")).unwrap().contains("INCH"));
+
+    // A name is for the whole.
+    assert_eq!(p.run("convert kit.step b.step --name Set").code, 0);
+    assert_eq!(names(&p.read("b.step")), ["Plate", "Pin", "Pair", "Set"]);
+    // A mesh has every copy.
+    let r = p.run("convert kit.step kit.glb --chord 0.1");
+    assert!(r.code == 0 && r.err.starts_with("kit.glb: 5 solids, "), "{}", r.err);
+
+    // Eighteen levels that each place the one below twice. A list of the solids needs
+    // little memory, but a mesh of all of them would need far too much.
+    let mut a = p.read("plate.step");
+    for i in 0..12 {
+        let at = Frame::WORLD.at(vec3(5.0 + 6.0 * i as f64, 5.0, 0.0));
+        a.solids[0].body = subtract(&a.solids[0].body, &cylinder(&at, 2.0, 6.0)).unwrap();
+    }
+    for part in 0..18 {
+        let child = Child { part, name: String::new(), motion: Transform::IDENTITY };
+        let children = vec![child.clone(), child];
+        a.parts.push(Part { name: String::new(), solids: vec![], children });
+    }
+    a.roots = vec![18];
+    p.assembly("many.step", &a);
+    let r = p.run("info many.step");
+    assert!(r.code == 0 && r.text.contains("places    262144"), "{}{}", r.text, r.err);
+    let r = p.run("convert many.step many.stl");
+    assert!(r.code == 2 && r.err.contains("have 4980736 faces together"), "{}", r.err);
+}
+
+#[test]
+fn results_keep_their_names() {
+    let p = Place::new("names");
+    for (line, want) in [
+        ("subtract kit.step pair.step", &["Plate", "Pin", "Pin", "Pin", "Pin", "Kit"][..]),
+        ("subtract plate.step pin.step", &["Plate"]),
+        ("subtract plate.step pin.step --name Base", &["Base"]),
+        ("union plate.step pin.step", &["Plate"]),
+        ("intersect pin.step plate.step", &["Pin"]),
+    ] {
+        let r = p.run(&format!("boolean {line} -o out.step"));
+        assert_eq!(r.code, 0, "{line}: {}", r.err);
+        let a = p.read("out.step");
+        let names: Vec<&str> = a.parts.iter().map(|p| &p.name[..]).collect();
+        assert_eq!(names, want, "{line}");
+        assert!(a.solids.iter().zip(want).all(|(s, want)| s.name == *want), "{line}");
+    }
+}
+
+#[test]
+fn a_failed_save_leaves_the_old_file_alone() {
+    let p = Place::new("save");
+    let file = p.0.join("old.stl");
+    std::fs::write(&file, "old").unwrap();
+    let count = || std::fs::read_dir(&p.0).unwrap().count();
+    let before = count();
+    assert_eq!(p.run("convert plate.step old.stl --chord 1e-12").code, 2);
+    let mut rights = std::fs::metadata(&file).unwrap().permissions();
+    rights.set_readonly(true);
+    std::fs::set_permissions(&file, rights.clone()).unwrap();
+    let r = p.run("convert plate.step old.stl");
+    #[allow(clippy::permissions_set_readonly_false, reason = "the file goes away")]
+    rights.set_readonly(false);
+    std::fs::set_permissions(&file, rights).unwrap();
+    assert!(r.code == 2 && r.err.contains("old.stl: this file is read-only"), "{}", r.err);
+    assert_eq!((&std::fs::read_to_string(&file).unwrap()[..], count()), ("old", before));
+    assert_eq!(p.run("convert plate.step old.stl").code, 0);
+    assert!(std::fs::read(&file).unwrap().len() > 84 && count() == before);
+}
+
 #[test]
 fn files_can_come_and_go_through_pipes() {
     let p = Place::new("pipes");
@@ -233,6 +413,8 @@ fn booleans_have_the_right_volume() {
 fn mistakes_are_explained() {
     let p = Place::new("mistakes");
     std::fs::write(p.0.join("text.step"), "hello").unwrap();
+    std::fs::create_dir(p.0.join("folder.step")).unwrap();
+    p.step("empty.step", "Empty", &[]);
     for (line, words) in [
         ("", "a command is missing"),
         ("melt plate.step", "no command \"melt\""),
@@ -240,6 +422,14 @@ fn mistakes_are_explained() {
         ("info --cord 1 plate.step", "no option --cord"),
         ("info missing.step", "missing.step: "),
         ("info text.step", "text.step: line 1"),
+        ("info .", ".: this is a folder"),
+        ("info --density 0 plate.step", "above 0"),
+        ("check empty.step", "empty.step: the file holds no solids"),
+        ("convert plate.step folder.step", "folder.step: this is a folder"),
+        ("convert plate.step a.step -o b.step", "an input and an output"),
+        ("convert plate.step -o a.dwg", "names no format"),
+        ("convert plate.step a.step --unit ell", "no unit \"ell\""),
+        ("convert plate.step a.stl --unit cm", "for STEP files only"),
         ("check --tolerance 0 plate.step", "above 0"),
         ("check --tolerance nan plate.step", "above 0"),
         ("check --tolerance", "needs a value"),

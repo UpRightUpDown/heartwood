@@ -185,6 +185,19 @@ pub extern "C" fn hw_subtract_all(
     })
 }
 
+#[unsafe(no_mangle)]
+pub extern "C" fn hw_union_all(
+    list: List<Handle<HwBody>>,
+    count: usize,
+    out: OutHandle<HwBody>,
+) -> HwStatus {
+    make(out, || {
+        // SAFETY: the header asks for `count` bodies.
+        let list = unsafe { list.slice(count, "the array of bodies")? };
+        Ok(boolean::union_all(&bodies(list, "body")?)?)
+    })
+}
+
 /// Copies of several bodies, which share their memory.
 pub fn bodies(list: &[Handle<HwBody>], what: &str) -> Answer<Vec<Body>> {
     let get = |(i, b): (usize, &Handle<HwBody>)| Ok((*b.get(&format!("{what} {i}"))?).clone());
@@ -281,6 +294,10 @@ pub extern "C" fn hw_transform(
     moved(body, out, || similarity(transform.get("the transform")?.m))
 }
 
+/// How far the axes of a matrix may be from square and from equal length, next to
+/// that length. Seven digits are enough to stay below it.
+const SKEW: f64 = 1e-6;
+
 /// Takes a matrix apart that turns, mirrors, scales evenly and shifts.
 fn similarity(m: [[f64; 4]; 3]) -> Answer<Transform> {
     let col = |j: usize| HwVec3 { x: m[0][j], y: m[1][j], z: m[2][j] };
@@ -289,14 +306,23 @@ fn similarity(m: [[f64; 4]; 3]) -> Answer<Transform> {
     for (j, c) in c.iter_mut().enumerate() {
         *c = point(col(j), "the transform")?;
     }
-    let scale = size(c[0].norm(), "the factor of the transform")?;
-    let near = |x: f64, want: f64| (x - want).abs() <= 1e-9 * scale * scale;
+    let mut scale = size(c[0].norm(), "the factor of the transform")?;
+    let mut off = 0.0f64;
     for i in 0..3 {
         for j in 0..=i {
-            if !near(c[i].dot(c[j]), if i == j { scale * scale } else { 0.0 }) {
-                return bad("the transform shears, or scales some directions more than others");
-            }
+            let want = if i == j { scale * scale } else { 0.0 };
+            off = off.max((c[i].dot(c[j]) - want).abs() / (scale * scale));
         }
+    }
+    if off > SKEW {
+        return bad(format_args!(
+            "the transform shears, or scales some directions more than others: its axes are off \
+             by {off:.0e} of their length, and at most {SKEW:e} is allowed"
+        ));
+    }
+    // A turn that was written with a few digits is meant to keep the size.
+    if (scale - 1.0).abs() <= 10.0 * off {
+        scale = 1.0;
     }
     // Remove what rounding left, so that the axes are square to the last digit.
     let x = c[0].unit();

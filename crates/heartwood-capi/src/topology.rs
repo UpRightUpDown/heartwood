@@ -6,8 +6,10 @@ use crate::object::HwBody;
 use crate::types::*;
 use heartwood::Body;
 use heartwood::geom::{Curve, Surface};
-use heartwood::math::Frame;
+use heartwood::math::{Aabb, Frame, Vec3};
 use heartwood::topo::{Edge, EdgeId, Face, FaceId, Fin, VertId, Vertex};
+use heartwood::{TOL, query};
+use std::collections::{HashMap, HashSet};
 
 fn missing(what: &str, id: u32) -> Fail {
     Fail::new(HW_ERROR_NOT_FOUND, format_args!("the body has no {what} {id}"))
@@ -18,6 +20,29 @@ pub fn face_of(body: &Body, id: u32) -> Answer<&Face> {
 pub fn edge_of(body: &Body, id: u32) -> Answer<&Edge> {
     body.get_edge(EdgeId(id)).ok_or_else(|| missing("edge", id))
 }
+
+/// The faces that a list names, all of them faces of the body.
+///
+/// # Safety
+///
+/// As for [`List::slice`].
+pub unsafe fn faces_in(body: &Body, list: List<u32>, count: usize) -> Answer<Vec<FaceId>> {
+    // SAFETY: the same promise.
+    let list = unsafe { list.slice(count, "the array of faces")? };
+    list.iter().map(|&f| face_of(body, f).map(|_| FaceId(f))).collect()
+}
+
+/// The edges that a list names, all of them edges of the body.
+///
+/// # Safety
+///
+/// As for [`List::slice`].
+pub unsafe fn edges_in(body: &Body, list: List<u32>, count: usize) -> Answer<Vec<EdgeId>> {
+    // SAFETY: the same promise.
+    let list = unsafe { list.slice(count, "the array of edges")? };
+    list.iter().map(|&e| edge_of(body, e).map(|_| EdgeId(e))).collect()
+}
+
 fn vertex((id, v): (VertId, &Vertex)) -> HwVertex {
     HwVertex { id: id.0, point: v.p.into(), tolerance: v.tol }
 }
@@ -134,6 +159,106 @@ pub extern "C" fn hw_face_area(body: Handle<HwBody>, face: u32, out: Out<f64>) -
     })
 }
 
+/// Keeps the nearer one of two faces or edges. When they are equally near it is
+/// the one that points more the way that was asked for, and then the first one.
+fn nearer(best: &mut Option<(f64, u32)>, far: f64, id: u32, aim: impl Fn(u32) -> f64) {
+    let better =
+        |&(d, other): &(f64, u32)| far < d - TOL || far <= d + TOL && aim(id) > aim(other) + 1e-9;
+    if best.as_ref().is_none_or(better) {
+        *best = Some((far, id));
+    }
+}
+
+/// A face or edge points the way that was asked for when it is less than 45
+/// degrees away from it. This is the cosine.
+const AIM: f64 = std::f64::consts::FRAC_1_SQRT_2 + 1e-9;
+
+/// The distance from a point to a box.
+fn away(b: &Aabb, p: Vec3) -> f64 {
+    p.max(b.min).min(b.max).dist(p)
+}
+
+fn none_found(what: &str) -> Fail {
+    Fail::new(HW_ERROR_NOT_FOUND, format_args!("no {what}"))
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn hw_find_face(
+    body: Handle<HwBody>,
+    at: In<HwVec3>,
+    facing: In<HwVec3>,
+    face: Out<u32>,
+) -> HwStatus {
+    call(|| {
+        let body = body.get("the body")?;
+        let at = at.maybe("the point")?.map(|p| point(p, "the point")).transpose()?;
+        let facing = facing.maybe("the direction")?;
+        let facing = facing.map(|d| direction(d, "the direction")).transpose()?;
+        let b = body.bbox();
+        // Without a point it is the face that reaches farthest, which is the
+        // closest one when seen from far away.
+        let from = match (at, facing) {
+            (Some(p), _) => p,
+            (None, Some(d)) => b.center() + d * (1e3 * b.diagonal().max(1.0)),
+            (None, None) => return bad("a point, a direction or both are needed to find a face"),
+        };
+        let aim = |f: u32| match (facing, body.chart(FaceId(f)).interior_point()) {
+            (Some(d), Some(p)) => body.face(FaceId(f)).normal(p).dot(d),
+            _ => 0.0,
+        };
+        let mut best = None;
+        for (id, f) in body.faces() {
+            let farther = |d| at.is_some() && away(&body.face_bbox(id), from) > d + TOL;
+            if best.is_some_and(|(d, _)| farther(d)) {
+                continue;
+            }
+            let Some(c) = query::closest_point(&alone(&body, id.0)?, from) else { continue };
+            if facing.is_some_and(|d| f.normal(c.p).dot(d) <= AIM) {
+                continue;
+            }
+            let far = match (at, facing) {
+                (None, Some(d)) => (b.center() - c.p).dot(d),
+                _ => c.dist,
+            };
+            nearer(&mut best, far, id.0, aim);
+        }
+        let (_, id) = best.ok_or_else(|| none_found("face of the body points that way"))?;
+        face.set(id, "the place for the face")
+    })
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn hw_find_edge(
+    body: Handle<HwBody>,
+    at: In<HwVec3>,
+    along: In<HwVec3>,
+    edge: Out<u32>,
+) -> HwStatus {
+    call(|| {
+        let body = body.get("the body")?;
+        let p = point(at.get("the point")?, "the point")?;
+        let along = along.maybe("the direction")?;
+        let along = along.map(|d| direction(d, "the direction")).transpose()?;
+        // How well the edge follows the direction, either way around.
+        let aim = |e: u32| {
+            let c = query::nearest_on(&body, EdgeId(e), p);
+            let g = &body.edge(EdgeId(e)).geom;
+            along.map_or(1.0, |d| g.curve.tangent(g.curve.project(c.p, g.t0)).dot(d).abs())
+        };
+        let mut best = None;
+        for (id, e) in body.edges() {
+            if best.is_some_and(|(d, _)| away(&e.geom.bbox, p) > d + TOL) {
+                continue;
+            }
+            if aim(id.0) > AIM {
+                nearer(&mut best, query::nearest_on(&body, id, p).dist, id.0, aim);
+            }
+        }
+        let (_, id) = best.ok_or_else(|| none_found("edge of the body runs that way"))?;
+        edge.set(id, "the place for the edge")
+    })
+}
+
 #[unsafe(no_mangle)]
 pub extern "C" fn hw_face_point(
     body: Handle<HwBody>,
@@ -239,6 +364,15 @@ pub extern "C" fn hw_edge(body: Handle<HwBody>, edge: u32, out: Out<HwEdge>) -> 
 }
 
 #[unsafe(no_mangle)]
+pub extern "C" fn hw_edge_length(body: Handle<HwBody>, edge: u32, out: Out<f64>) -> HwStatus {
+    call(|| {
+        let body = body.get("the body")?;
+        let length = heartwood::mass::edge_length(&edge_of(&body, edge)?.geom);
+        out.set(length, "the place for the length")
+    })
+}
+
+#[unsafe(no_mangle)]
 pub extern "C" fn hw_edge_point(
     body: Handle<HwBody>,
     edge: u32,
@@ -262,9 +396,8 @@ pub extern "C" fn hw_edge_point(
 pub extern "C" fn hw_vertex(body: Handle<HwBody>, id: u32, out: Out<HwVertex>) -> HwStatus {
     call(|| {
         let body = body.get("the body")?;
-        // The kernel has no lookup that allows for a missing vertex.
-        let v = body.vertices().find(|v| v.0.0 == id).ok_or_else(|| missing("vertex", id))?;
-        out.set(vertex(v), "the place for the vertex")
+        let v = body.get_vertex(VertId(id)).ok_or_else(|| missing("vertex", id))?;
+        out.set(vertex((VertId(id), v)), "the place for the vertex")
     })
 }
 
@@ -282,12 +415,8 @@ pub extern "C" fn hw_tag_faces(
             return Ok(tagged(&body, |_| true, tag));
         }
         // SAFETY: the header asks for `count` faces.
-        let faces = unsafe { faces.slice(count, "the array of faces")? };
-        let mut chosen = std::collections::HashSet::with_capacity(count);
-        for &f in faces {
-            face_of(&body, f)?;
-            chosen.insert(f);
-        }
+        let chosen = unsafe { faces_in(&body, faces, count)? };
+        let chosen: HashSet<FaceId> = chosen.into_iter().collect();
         Ok(tagged(&body, |f| chosen.contains(&f), tag))
     })
 }
@@ -295,7 +424,7 @@ pub extern "C" fn hw_tag_faces(
 /// Builds the body again, because the kernel has no way to change a tag. The
 /// stores hand out rising numbers, so removing a filler at every gap keeps the
 /// numbers as they were.
-fn tagged(body: &Body, chosen: impl Fn(u32) -> bool, tag: u64) -> Body {
+fn tagged(body: &Body, chosen: impl Fn(FaceId) -> bool, tag: u64) -> Body {
     let mut out = Body::new();
     let mut next = 0;
     for (id, v) in body.vertices() {
@@ -325,7 +454,7 @@ fn tagged(body: &Body, chosen: impl Fn(u32) -> bool, tag: u64) -> Body {
             next += 1;
         }
         let loops = f.loops.iter().cloned();
-        let tag = if chosen(id.0) { tag } else { f.tag };
+        let tag = if chosen(id) { tag } else { f.tag };
         out.add_face(Face::with_loops(f.surface.clone(), f.sense, loops).with_tag(tag));
         next += 1;
     }
@@ -336,8 +465,8 @@ fn tagged(body: &Body, chosen: impl Fn(u32) -> bool, tag: u64) -> Body {
 pub fn alone(body: &Body, face: u32) -> Answer<Body> {
     let f = face_of(body, face)?;
     let mut out = Body::new();
-    let mut edges = std::collections::HashMap::new();
-    let mut vertices = std::collections::HashMap::new();
+    let mut edges = HashMap::new();
+    let mut vertices = HashMap::new();
     let mut loops = Vec::with_capacity(f.loops.len());
     for l in &f.loops {
         let mut fins = Vec::with_capacity(l.len());
