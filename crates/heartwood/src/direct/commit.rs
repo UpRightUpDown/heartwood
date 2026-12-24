@@ -213,6 +213,9 @@ impl Web<'_> {
             }
             out.swap_face(p.id, face);
             let remade = remade[f];
+            // A flat face changes within the box of its edges. A curved one can
+            // bulge out of it, or grow as far as the tip of its cone.
+            let whole = whole || !p.old.surface.is_plane();
             list.push(Touched { id: p.id, whole, remade, region, loops: fresh, moved });
         }
         list

@@ -213,6 +213,13 @@ fn random_point(r: &mut Dice, b: &Aabb) -> Point {
     b.min + vec3(s.x * r.unit(), s.y * r.unit(), s.z * r.unit())
 }
 
+/// Whether a surface of the body, carried on past its face, comes within `d` of
+/// a point. An offset by `d` can only move a point from one side to the other
+/// where that is so.
+fn is_swept(b: &Body, p: Point, d: f64) -> bool {
+    b.faces().any(|(_, f)| f.surface.dist(p).abs() < d + 1e-6)
+}
+
 /// Checks an offset of the whole body by the distance of points from it.
 fn offset_is_right(a: &Body, b: &Body, d: f64, r: &mut Dice, what: &str) {
     let room = a.bbox().grow(4.5 * d.abs());
@@ -236,11 +243,8 @@ fn offset_is_right(a: &Body, b: &Body, d: f64, r: &mut Dice, what: &str) {
             assert!(in_a || !in_b, "{what}: too much at {p:?}");
             assert!(!in_a || far > -d - slack || !in_b, "{what}: thin at {p:?}, {far} away");
         }
-        // Faces are carried on to where they meet, so along an acute edge the
-        // new body reaches farther than the offset.
-        if in_a == (d < 0.0) && far > 4.0 * d.abs() {
-            let ok = in_b == in_a;
-            assert!(ok, "{what}: {p:?} is {far} away and changed sides");
+        if in_a != in_b {
+            assert!(is_swept(a, p, d.abs()), "{what}: {p:?} is {far} away and changed sides");
         }
     }
 }
@@ -356,10 +360,14 @@ fn try_seed(seed: u64, tally: &mut Tally) {
                     }
                     let wall = in_c == Side::In;
                     assert!(!wall || in_b == Side::In, "{what}: material outside at {p:?}");
+                    let near = |f: FaceId| b.face(f).surface.dist(p).abs() < t + 1e-6;
+                    if wall {
+                        let ok = ids.iter().any(|&f| !open.contains(&f) && near(f));
+                        assert!(ok, "{what}: material at {p:?}, away from every wall");
+                    }
                     if in_b == Side::In && open.is_empty() {
                         let far = closest_point(b, p).unwrap().dist;
                         assert!(wall || far > t - 1e-6, "{what}: thin at {p:?}, {far}");
-                        assert!(!wall || far < 2.0 * t, "{what}: thick at {p:?}, {far}");
                     }
                 }
             }
