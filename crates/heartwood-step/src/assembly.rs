@@ -257,6 +257,7 @@ impl<'f, 'a> Reader<'f, 'a> {
         let mut shapes: Vec<Shape> = Vec::new();
         let mut by_id: HashMap<u64, usize> = HashMap::new();
         let (mut relations, mut definitions, mut uses) = (Vec::new(), Vec::new(), Vec::new());
+        let mut copies = Vec::new();
         for &e in self.file.entities() {
             let Ok((name, _)) = self.file.record(e) else {
                 continue;
@@ -268,6 +269,7 @@ impl<'f, 'a> Reader<'f, 'a> {
                 }
                 b"SHAPE_DEFINITION_REPRESENTATION" => definitions.push(e),
                 b"CONTEXT_DEPENDENT_SHAPE_REPRESENTATION" => uses.push(e),
+                b"NEXT_ASSEMBLY_USAGE_OCCURRENCE" => copies.push(e),
                 b"" => {
                     if let Ok(Some(_)) = self.file.part(e, b"REPRESENTATION_RELATIONSHIP") {
                         relations.push(e);
@@ -287,6 +289,12 @@ impl<'f, 'a> Reader<'f, 'a> {
             }
         }
         self.bare = solids.is_empty();
+        for e in copies {
+            if let Ok(Some(id)) = self.missing_part(e) {
+                let m = format!("an assembly has the part #{id}, which is not in the file");
+                self.warn(self.file.error(e, ErrorKind::Missing, m));
+            }
+        }
         // Representations joined without a motion describe the same part.
         let mut up: Vec<usize> = (0..shapes.len()).collect();
         let mut links = Vec::new();
@@ -661,6 +669,16 @@ impl<'f, 'a> Reader<'f, 'a> {
         Ok((c.reference()?, shape))
     }
 
+    /// The assembly or the part of a copy, if the file does not have it.
+    fn missing_part(&self, e: Entity) -> Result<Option<u64>> {
+        let (_, mut c) = self.file.record(e)?;
+        for _ in 0..3 {
+            c.skip()?;
+        }
+        let ids = [c.reference()?, c.reference()?];
+        Ok(ids.into_iter().find(|&id| self.file.get(id).is_none()))
+    }
+
     /// Relationship, assembly, part and name of a placement in the product
     /// structure.
     fn usage(&self, e: Entity) -> Result<(u64, u64, u64, String)> {
@@ -770,7 +788,10 @@ impl<'f, 'a> Reader<'f, 'a> {
                 if is_solid(kind) {
                     seen.insert(id);
                     out.extend(self.solid(e, s.units).filter(|&i| own.insert(i)));
-                } else if !kind.starts_with(b"AXIS2_PLACEMENT") && kind != b"MAPPED_ITEM" {
+                } else if !kind.starts_with(b"AXIS2_PLACEMENT")
+                    && !kind.starts_with(b"CARTESIAN_TRANSFORMATION_OPERATOR")
+                    && kind != b"MAPPED_ITEM"
+                {
                     let kind = match kind {
                         b"" => "a complex shape".into(),
                         k => String::from_utf8_lossy(k).into_owned(),
