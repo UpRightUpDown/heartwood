@@ -21,10 +21,10 @@ use crate::topo::{Body, EdgeGeom, Face, FaceId};
 use smallvec::SmallVec;
 use std::cell::Cell;
 
-/// Below this sine a ring counts as seen exactly along its axis or exactly from the
-/// side when its outline is looked for. The outline then moves on the surface, but
-/// in the picture only by the square of this times the size.
-const STRAIGHT: f64 = 1e-7;
+/// A ring that is seen from the side has outlines that cross each other. The direction
+/// that decides about its front is therefore tilted by at least this sine. In the picture
+/// that moves the outline only by the square of this times the size.
+pub(super) const TILT: f64 = 1e-8;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Turn {
@@ -98,9 +98,9 @@ impl Look {
             Surface::Torus { f, minor, .. } => {
                 eps = rough(*minor);
                 let (up, across) = (w.dot(f.z), w.reject(f.z));
-                if up.abs() <= STRAIGHT {
-                    w = across.unit();
-                } else if across.norm() <= STRAIGHT {
+                if up.abs() <= TILT {
+                    w = (across.unit() + f.z * TILT).unit();
+                } else if across.norm() <= 10.0 * TILT {
                     w = f.z * up.signum();
                 }
             }

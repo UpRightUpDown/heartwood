@@ -333,7 +333,8 @@ pub(super) struct Event {
     pub arc: u32,
     pub t: f64,
     pub what: Meet,
-    /// The other piece, for messages.
+    /// The other piece.
+    #[allow(dead_code)]
     pub by: u32,
 }
 
