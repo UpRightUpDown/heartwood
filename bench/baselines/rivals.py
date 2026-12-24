@@ -44,6 +44,15 @@ def fetch(url, commit, folder, only=()):
     git("fetch", "-q", "--depth", "1", "--filter=blob:none", "origin", commit)
     git("checkout", "-q", "FETCH_HEAD")
 
+def same_stack(program):
+    """Gives a program on Windows the stack of 8 MB that Linux gives to each. Otherwise it gets 1 MB, and a
+    kernel that calls itself deeply fails on one system only. The size stands in the header of the file."""
+    data = bytearray(open(program, "rb").read())
+    head = int.from_bytes(data[60:64], "little") + 24
+    if data[head - 24:head - 20] != b"PE\0\0" or data[head:head + 2] != b"\x0b\x02": raise RuntimeError(f"{program} is no program for 64 bits")
+    data[head + 72:head + 80] = (8 << 20).to_bytes(8, "little")
+    open(program, "wb").write(data)
+
 def build(name, k, top):
     folder, settings = os.path.join(top, name), {}
     here = lambda *p: os.path.join(*p).replace("\\", "/")
@@ -66,6 +75,7 @@ def build(name, k, top):
     program = next(f for f in os.listdir(out) if f.endswith("-adapter" + EXE) or f == f"bench-{k.get('runner')}{EXE}")
     os.makedirs(os.path.join(top, "bin"), exist_ok=True)
     shutil.copy(os.path.join(out, program), os.path.join(top, "bin", name + EXE))
+    if EXE: same_stack(os.path.join(top, "bin", name + EXE))
     print(f"{name}: built in {time.time() - start:.0f} s", flush=True)
 
 def unpack(url, digest, folder, drop, part):
