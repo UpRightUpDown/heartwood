@@ -192,7 +192,7 @@ impl Surface {
             Surface::Cone { f, r, sin, cos } => {
                 let d = p - f.o;
                 let z = d.dot(f.z);
-                let q = d - f.z * z;
+                let q = d.reject(f.z);
                 let rho = q.norm();
                 let e = if rho > 1e-300 { q / rho } else { f.x };
                 ((rho - r) * cos - z * sin, e * *cos - f.z * *sin)
@@ -204,8 +204,7 @@ impl Surface {
             }
             Surface::Torus { f, major, minor } => {
                 let d = p - f.o;
-                let z = d.dot(f.z);
-                let q = d - f.z * z;
+                let q = d.reject(f.z);
                 let rho = q.norm();
                 let e = if rho > 1e-300 { q / rho } else { f.x };
                 let w = d - e * *major;
@@ -551,6 +550,30 @@ mod tests {
                 assert!((s.dist(d.p + n * 0.25) - 0.25).abs() < 1e-12, "{s:?}");
                 assert!((s.normal(d.p) - n).norm() < 1e-12);
                 assert!(s.implicit(d.p).abs() < 1e-12);
+            }
+        }
+    }
+
+    /// Next to the axis only rounding tells one side from another. Whatever side is
+    /// taken, the normal and the closest point have to be right.
+    #[test]
+    fn points_on_the_axis_have_a_normal_and_a_closest_point() {
+        for s in samples() {
+            let f = s.frame();
+            for k in 1..200 {
+                let p = f.o + f.z * (0.137 * k as f64);
+                let (d, n) = s.near(p);
+                let h = (p - f.o).dot(f.z);
+                let want = match &s {
+                    Surface::Plane(_) => h,
+                    Surface::Cylinder { r, .. } => -r,
+                    Surface::Cone { r, sin, cos, .. } => -r * cos - h * sin,
+                    Surface::Sphere { r, .. } => h - r,
+                    Surface::Torus { major, minor, .. } => (major * major + h * h).sqrt() - minor,
+                    Surface::Nurbs(_) => unreachable!(),
+                };
+                assert!((d - want).abs() < 1e-13 && (n.norm() - 1.0).abs() < 1e-14, "{s:?} {d}");
+                assert!(s.dist(p - n * d).abs() < 1e-12, "{s:?} at {h}");
             }
         }
     }

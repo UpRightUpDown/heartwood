@@ -506,7 +506,7 @@ fn spread(x: u32) -> u32 {
 
 /// [`closest_point`], for a caller who knows that it is not farther away than
 /// `most`.
-fn closest_within(body: &Body, p: Point, most: f64) -> Option<Closest> {
+pub(crate) fn closest_within(body: &Body, p: Point, most: f64) -> Option<Closest> {
     // A little more than the best distance so far, squared. A point may be past
     // the end of its face by the tolerance. With this slack no such place is left
     // out, so the order in which the faces are looked at makes no difference.
@@ -571,7 +571,7 @@ fn min(a: (f64, EdgeId), b: (f64, EdgeId)) -> (f64, EdgeId) {
 }
 
 /// The edge, or the vertex at its end when `q` is there.
-fn on_edge(body: &Body, e: EdgeId, q: Point) -> Entity {
+pub(crate) fn on_edge(body: &Body, e: EdgeId, q: Point) -> Entity {
     let edge = body.edge(e);
     let at = |v: &VertId| v.is_some() && body.vertex(*v).p.dist(q) <= TOL + body.vertex(*v).tol;
     edge.v.iter().find(|v| at(v)).map_or(Entity::Edge(e), |v| Entity::Vertex(*v))
@@ -579,7 +579,7 @@ fn on_edge(body: &Body, e: EdgeId, q: Point) -> Entity {
 
 /// The point of an edge closest to `p`. It names a vertex when that is an end of
 /// the edge.
-fn nearest_on(body: &Body, id: EdgeId, p: Point) -> Closest {
+pub(crate) fn nearest_on(body: &Body, id: EdgeId, p: Point) -> Closest {
     let e = body.edge(id);
     let g = &e.geom;
     let inner = |q: Point| Closest { p: q, on: Entity::Edge(id), dist: q.dist(p) };
@@ -985,6 +985,22 @@ pub(crate) mod tests {
             .fold(f64::INFINITY, f64::min);
         assert!((d - brute).abs() < 1e-9, "{d} {brute}");
         assert!(t > g.t0 && t < g.t1);
+    }
+
+    /// All points of a rim are equally close to a point on its axis.
+    #[test]
+    fn closest_points_of_a_rim_seen_from_its_axis() {
+        let f = tilted();
+        // A pipe, so that nothing but the rim is close.
+        let outer = cylinder(&f, 2.0, 5.0);
+        let b = crate::boolean::subtract(&outer, &cylinder(&f.at(f.o - f.z), 1.5, 9.0)).unwrap();
+        for k in 0..200 {
+            let h = 0.0371 * k as f64;
+            let c = closest_point(&b, f.o - f.z * h).unwrap();
+            assert!((c.dist - (2.25 + h * h).sqrt()).abs() < 1e-13, "{h}: {c:?}");
+            let q = f.to_local(c.p);
+            assert!(q.z.abs() < 1e-13 && ((q.x * q.x + q.y * q.y).sqrt() - 1.5).abs() < 1e-13);
+        }
     }
 
     #[test]

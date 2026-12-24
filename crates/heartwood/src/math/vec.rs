@@ -102,9 +102,14 @@ impl Vec3 {
         (other - self * (other.dot(self) / self.norm2())).unit()
     }
     /// The part of this vector perpendicular to the unit vector `n`.
+    ///
+    /// Of a vector almost along `n` little more than rounding is left, which is not
+    /// perpendicular to anything. Taking the part along `n` out twice leaves a vector
+    /// that is, however short.
     #[inline]
     pub fn reject(self, n: Vec3) -> Vec3 {
-        self - n * self.dot(n)
+        let q = self - n * self.dot(n);
+        q - n * q.dot(n)
     }
     #[inline]
     pub fn is_finite(self) -> bool {
