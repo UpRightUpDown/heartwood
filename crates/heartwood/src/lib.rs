@@ -1,6 +1,7 @@
 //! Heartwood, a boundary representation solid modelling kernel.
 
 pub mod audit;
+pub mod blend;
 pub mod boolean;
 mod bvh;
 pub mod geom;
