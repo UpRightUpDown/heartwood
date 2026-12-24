@@ -10,6 +10,7 @@ pub mod math;
 pub mod mesh;
 pub mod primitives;
 pub mod query;
+pub mod sweep;
 pub mod topo;
 
 pub use topo::Body;
