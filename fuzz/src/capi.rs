@@ -231,7 +231,7 @@ impl Argument for Text {
             0 => return const { unsafe { Text::new(std::ptr::null()) } },
             1 => b"",
             2 => b"caf\xE9",
-            3 => b"it's \\X2\\ caf\xC3\xA9",
+            3 => b"no/such/it's \\X2\\ caf\xC3\xA9",
             _ => b"no/such/folder/x.step",
         };
         c.texts.push(CString::new(text).unwrap());
