@@ -1,7 +1,7 @@
-use super::basis::{bernstein, weigh};
+use super::basis::{Place, bernstein, weigh};
 use super::curve::{apply, reach};
 use super::knots::{Axis, Lines, transposed};
-use super::project::{Foot, Search, rounding};
+use super::project::{Foot, RELATIVE, Search, rounding};
 use super::{
     Hom, MAX_DEGREE, MIN_WEIGHT, NurbsCurve, NurbsError, basis, homogeneous, hull_box, project,
     settle_weights, xyz,
@@ -252,20 +252,24 @@ impl NurbsSurface {
         self.v.closed
     }
 
+    /// The control points of the patch that holds `(u, v)`, the place in it, and
+    /// the derivatives of that place.
     #[inline(always)]
-    fn jet<const O: usize, const K: usize>(&self, u: f64, v: f64) -> ([Hom; K], f64, f64) {
-        let (i, x, su) = self.u.locate(u, self.rational);
-        let (j, y, sv) = self.v.locate(v, self.rational);
-        let (p, q) = self.degrees();
-        let size = (p + 1) * (q + 1);
-        let net = &self.beziers[(j * self.u.spans() + i) * size..][..size];
-        (basis::surface::<O, K>(p, q, net, x, y), su, sv)
+    fn find(&self, u: f64, v: f64) -> (&[Hom], [Place; 2], [f64; 2]) {
+        let ((i, x, su), (j, y, sv)) = if self.rational {
+            (self.u.locate::<true>(u), self.v.locate::<true>(v))
+        } else {
+            (self.u.locate::<false>(u), self.v.locate::<false>(v))
+        };
+        let size = (self.u.degree + 1) * (self.v.degree + 1);
+        (&self.beziers[(j * self.u.spans() + i) * size..][..size], [x, y], [su, sv])
     }
 
     /// The point at `(u, v)`.
     #[inline]
     pub fn eval(&self, u: f64, v: f64) -> Point {
-        let ([h], _, _) = self.jet::<1, 1>(u, v);
+        let (net, [x, y], _) = self.find(u, v);
+        let [h] = basis::surface::<1, 1>(self.u.degree, self.v.degree, net, x, y);
         if self.rational { project(&h) } else { xyz(&h) }
     }
 
@@ -273,7 +277,8 @@ impl NurbsSurface {
     /// derivatives of the patch after it.
     #[inline]
     pub fn d1(&self, u: f64, v: f64) -> (Point, Vec3, Vec3) {
-        let ([h, hu, hv], su, sv) = self.jet::<2, 3>(u, v);
+        let (net, [x, y], [su, sv]) = self.find(u, v);
+        let [h, hu, hv] = basis::surface::<2, 3>(self.u.degree, self.v.degree, net, x, y);
         self.first(&h, &hu, &hv, su, sv)
     }
 
@@ -294,7 +299,8 @@ impl NurbsSurface {
     /// The point and all first and second derivatives.
     #[inline]
     pub fn d2(&self, u: f64, v: f64) -> SurfaceD2 {
-        let (h, su, sv) = self.jet::<3, 6>(u, v);
+        let (net, [x, y], [su, sv]) = self.find(u, v);
+        let h = basis::surface::<3, 6>(self.u.degree, self.v.degree, net, x, y);
         self.second(&h, su, sv)
     }
 
@@ -420,13 +426,13 @@ impl NurbsSurface {
         let columns: Vec<(usize, f64, [[f64; C]; O])> = us
             .iter()
             .map(|&u| {
-                let (i, x, su) = self.u.locate(u, self.rational);
+                let (i, x, su) = self.u.place(u, self.rational);
                 (i, su, bernstein::<C, O>(p, x))
             })
             .collect();
         let mut k = 0;
         for &v in vs {
-            let (j, y, sv) = self.v.locate(v, self.rational);
+            let (j, y, sv) = self.v.place(v, self.rational);
             let bv = bernstein::<C, O>(q, y);
             // The net of one patch reduced to a curve in u, and its v slope.
             let mut line = [[[0.0; 4]; C]; O];
@@ -466,8 +472,8 @@ impl NurbsSurface {
     pub fn normal(&self, u: f64, v: f64) -> Vec3 {
         let (_, du, dv) = self.d1(u, v);
         let n = du.cross(dv);
-        let (i, x, su) = self.u.locate(u, self.rational);
-        let (j, y, sv) = self.v.locate(v, self.rational);
+        let (i, x, su) = self.u.place(u, self.rational);
+        let (j, y, sv) = self.v.place(v, self.rational);
         let size = self.boxes[j * self.u.spans() + i].diagonal();
         // Lengths of the derivatives over the whole patch, compared to it.
         let clear = du.norm2() > sq6(size * su) && dv.norm2() > sq6(size * sv);
@@ -516,7 +522,7 @@ impl NurbsSurface {
     ///
     /// Every patch is either searched or proved to be no closer than the answer.
     /// The proofs allow for rounding, which is about 1e-14 of the distance to the
-    /// farthest point of the patch. Where a patch has very many points at almost
+    /// farthest point of the surface. Where a patch has very many points at almost
     /// the same distance, the search ends with a larger margin.
     pub fn closest(&self, p: Point) -> (Vec2, f64) {
         let mut near = (f64::INFINITY, 0);
@@ -545,20 +551,30 @@ impl NurbsSurface {
             .map(|(k, b)| (b.dist2(p), k))
             .filter(|x| x.0 < best.d2)
             .collect();
-        order.sort_unstable_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
-        let period = (self.u.period(), self.v.period());
-        let mut search = Search::new(self.degrees(), p, self.noise(p), period, best, &refine);
-        let size = (self.u.degree + 1) * (self.v.degree + 1);
-        for (d2, k) in order {
-            if d2 >= search.best.d2 {
-                break;
+        let noise = self.noise(p);
+        let (Foot { u, v, d2 }, short) = if order.is_empty() {
+            (best, 0.0)
+        } else {
+            order.sort_unstable_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+            let period = (self.u.period(), self.v.period());
+            let mut search = Search::new(self.degrees(), p, noise, period, best, &refine);
+            let size = (self.u.degree + 1) * (self.v.degree + 1);
+            for (d2, k) in order {
+                if d2 >= search.best.d2 {
+                    break;
+                }
+                let (u, v) = range(k);
+                search.visit(u, v, &self.beziers[k * size..][..size]);
             }
-            let (u, v) = range(k);
-            search.visit(u, v, &self.beziers[k * size..][..size]);
-        }
-        let Foot { u, v, d2 } = search.best;
+            // `F` holds the square of a weight.
+            let least = self.points.iter().fold(f64::INFINITY, |w, h| w.min(h[3]));
+            (search.best, search.short.max(search.floor / (least * least)))
+        };
+        // The rounding in the proofs grows with the distance to the farthest point.
+        let far = (self.bounds.min - p).abs().max((self.bounds.max - p).abs()).norm();
+        let error = RELATIVE * (far * far + d2) + 4.0 * noise * far;
         // The difference of the roots, written so that it keeps its digits.
-        let (gap, d) = (search.gap.min(d2), d2.sqrt());
+        let (gap, d) = ((short + error).min(d2), d2.sqrt());
         let gap = if gap > 0.0 { gap / (d + (d2 - gap).sqrt()) } else { 0.0 };
         (Vec2::new(u, v), gap)
     }
@@ -724,11 +740,11 @@ impl NurbsSurface {
         let size = (p + 1) * (q + 1);
         let mu = self.u.spans();
         let mut out = Aabb::EMPTY;
-        for j in self.v.locate(v.0, false).0..self.v.spans() {
+        for j in self.v.place(v.0, false).0..self.v.spans() {
             let Some((y0, y1)) = self.v.overlap(j, v.0, v.1) else {
                 break;
             };
-            for i in self.u.locate(u.0, false).0..mu {
+            for i in self.u.place(u.0, false).0..mu {
                 let Some((x0, x1)) = self.u.overlap(i, u.0, u.1) else {
                     break;
                 };

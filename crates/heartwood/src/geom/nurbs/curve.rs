@@ -190,7 +190,7 @@ impl NurbsCurve {
     /// Homogeneous point and derivatives by the parameter.
     #[inline]
     fn jet<const O: usize>(&self, t: f64) -> [Hom; O] {
-        let (k, x, scale) = self.axis.locate(t, self.rational);
+        let (k, x, scale) = self.axis.place(t, self.rational);
         let m = self.axis.degree + 1;
         let mut h = basis::curve::<O>(m - 1, &self.beziers[k * m..(k + 1) * m], x);
         let mut s = 1.0;
@@ -396,7 +396,7 @@ impl NurbsCurve {
 
     fn part_box(&self, t0: f64, t1: f64) -> Aabb {
         let m = self.axis.degree + 1;
-        let (first, _, _) = self.axis.locate(t0, false);
+        let (first, _, _) = self.axis.place(t0, false);
         let mut out = Aabb::EMPTY;
         for k in first..self.axis.spans() {
             let Some((x0, x1)) = self.axis.overlap(k, t0, t1) else {

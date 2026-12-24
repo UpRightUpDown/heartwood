@@ -647,11 +647,15 @@ impl Axis {
     /// The piece that holds `t`, the place in it, and the derivative of its
     /// distance from the start. A joint belongs to the piece after it.
     ///
-    /// Both distances are measured when `both` is set. They then add up to one
-    /// only up to rounding, which cancels in a rational point. For a polynomial
-    /// one the distance from the end is what is left of one.
+    /// For a rational shape both distances are measured. They then add up to one
+    /// only up to rounding, which cancels in the point. For a polynomial one the
+    /// distance from the end is what is left of one.
     #[inline(always)]
-    pub fn locate(&self, t: f64, both: bool) -> (usize, Place, f64) {
+    pub fn place(&self, t: f64, rational: bool) -> (usize, Place, f64) {
+        if rational { self.locate::<true>(t) } else { self.locate::<false>(t) }
+    }
+    #[inline(always)]
+    pub fn locate<const RATIONAL: bool>(&self, t: f64) -> (usize, Place, f64) {
         let (a, b) = self.domain();
         let t = if t >= a && t <= b { t } else { self.confine(t) };
         let last = self.inv.len() - 1;
@@ -668,7 +672,7 @@ impl Axis {
         let from_start = (t - self.breaks[k]) * inv;
         let mut at = Place::from(from_start);
         // The start itself has to give the first control point.
-        if both && from_start > 0.0 {
+        if RATIONAL && from_start > 0.0 {
             at.from_end = (self.breaks[k + 1] - t) * inv;
         }
         (k, at, inv)

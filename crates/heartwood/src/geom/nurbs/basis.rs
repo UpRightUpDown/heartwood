@@ -161,12 +161,35 @@ fn curve_body<const C: usize, const O: usize>(p: usize, net: &[Hom], x: Place) -
     out
 }
 
+// The functions below take a place apart before they pass it on. Single numbers stay
+// in registers. The pair would go through memory, which costs as much as the sum for
+// a low degree.
+
+/// The same as [`curve`] for degrees above five. On its own this keeps the large
+/// arrays out of the function for the common degrees, which makes both faster.
+#[inline(never)]
+fn high_curve<const O: usize>(p: usize, net: &[Hom], x: Place) -> [Hom; O] {
+    let Place { from_start, from_end } = x;
+    wide(
+        #[inline(always)]
+        || {
+            let x = Place { from_start, from_end };
+            match p {
+                0..=7 => curve_body::<8, O>(p, net, x),
+                _ => curve_body::<CAP, O>(p, net, x),
+            }
+        },
+    )
+}
+
 /// Homogeneous point of a Bezier curve at `x`, followed by `O - 1` derivatives.
 #[inline]
 pub(crate) fn curve<const O: usize>(p: usize, net: &[Hom], x: impl Into<Place>) -> [Hom; O] {
-    // As single numbers these stay in registers. The pair would go through
-    // memory, which costs as much as the sum for a low degree.
-    let Place { from_start, from_end } = x.into();
+    let x = x.into();
+    if p > 5 {
+        return high_curve::<O>(p, net, x);
+    }
+    let Place { from_start, from_end } = x;
     wide(
         #[inline(always)]
         || {
@@ -177,7 +200,7 @@ pub(crate) fn curve<const O: usize>(p: usize, net: &[Hom], x: impl Into<Place>) 
                 3 => curve_body::<4, O>(3, net, x),
                 4 => curve_body::<5, O>(4, net, x),
                 5 => curve_body::<6, O>(5, net, x),
-                _ => curve_body::<CAP, O>(p, net, x),
+                _ => curve_body::<1, O>(0, net, x),
             }
         },
     )
@@ -215,6 +238,30 @@ fn surface_body<const C: usize, const O: usize, const K: usize>(
     out
 }
 
+/// The same as [`surface`] with a degree above five.
+#[inline(never)]
+fn high_surface<const O: usize, const K: usize>(
+    p: usize,
+    q: usize,
+    net: &[Hom],
+    x: Place,
+    y: Place,
+) -> [Hom; K] {
+    let Place { from_start: x0, from_end: x1 } = x;
+    let Place { from_start: y0, from_end: y1 } = y;
+    wide(
+        #[inline(always)]
+        || {
+            let x = Place { from_start: x0, from_end: x1 };
+            let y = Place { from_start: y0, from_end: y1 };
+            match (p, q) {
+                (0..=7, 0..=7) => surface_body::<8, O, K>(p, q, net, x, y),
+                _ => surface_body::<CAP, O, K>(p, q, net, x, y),
+            }
+        },
+    )
+}
+
 /// Homogeneous point of a Bezier patch and its derivatives in the order
 /// `S, Su, Sv, Suu, Suv, Svv`. `K` is 1, 3 or 6 for `O` = 1, 2 or 3. In `net`
 /// the `u` index runs fastest.
@@ -226,8 +273,12 @@ pub(crate) fn surface<const O: usize, const K: usize>(
     x: impl Into<Place>,
     y: impl Into<Place>,
 ) -> [Hom; K] {
-    let Place { from_start: x0, from_end: x1 } = x.into();
-    let Place { from_start: y0, from_end: y1 } = y.into();
+    let (x, y) = (x.into(), y.into());
+    if p > 5 || q > 5 {
+        return high_surface::<O, K>(p, q, net, x, y);
+    }
+    let Place { from_start: x0, from_end: x1 } = x;
+    let Place { from_start: y0, from_end: y1 } = y;
     wide(
         #[inline(always)]
         || {
@@ -240,8 +291,7 @@ pub(crate) fn surface<const O: usize, const K: usize>(
                 (3, 1) => surface_body::<4, O, K>(3, 1, net, x, y),
                 (1, 1) => surface_body::<2, O, K>(1, 1, net, x, y),
                 (5, 5) => surface_body::<6, O, K>(5, 5, net, x, y),
-                (0..=5, 0..=5) => surface_body::<6, O, K>(p, q, net, x, y),
-                _ => surface_body::<CAP, O, K>(p, q, net, x, y),
+                _ => surface_body::<6, O, K>(p, q, net, x, y),
             }
         },
     )

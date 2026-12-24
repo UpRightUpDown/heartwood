@@ -32,7 +32,7 @@ pub fn extrude_surface(s: &NurbsSurface, by: Vec3) -> Result<Body, SweepError> {
     if !free.faces_one_way(toward) {
         match faces(s, toward) {
             Some(true) => {}
-            Some(false) => return Err(SweepError::Flat.into()),
+            Some(false) => return Err(SweepError::Flat),
             None => return Err(SweepError::NotProved),
         }
     }
