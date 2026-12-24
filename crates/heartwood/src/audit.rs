@@ -731,13 +731,23 @@ fn covers(b: &Body, f: &Face, x: Point) -> bool {
     // At a corner, the sum of both edges' directions gives the right side.
     let v = e.v[(t - g.t0 > end) as usize];
     let mut sum = Vec3::ZERO;
+    let mut ends: SmallVec<[(usize, f64, f64); 2]> = SmallVec::new();
     for (j, fin) in fins.iter().enumerate() {
         let e = b.edge(fin.edge);
-        for (k, t) in [(0, e.geom.t0), (1, e.geom.t1)] {
+        for (k, t, way) in [(0, e.geom.t0, 1.0), (1, e.geom.t1, -1.0)] {
             if e.v[k] == v {
                 sum += side(j, t).0;
+                ends.push((j, t, way / e.geom.curve.d1(t).1.norm()));
             }
         }
+    }
+    // Two edges that leave the corner in one direction cancel. The face is either the
+    // sliver between them, which ends before the point, or everything else. A little way
+    // along the edges it shows on which side of the first one the second one is.
+    if let (true, &[x, y]) = (sum.norm() < 1e-2, &ends[..]) {
+        let [m, n] = [x, y].map(|(j, ..)| b.edge(fins[j].edge).geom.length_hint());
+        let [x, y] = [x, y].map(|(j, t, speed)| side(j, t + 1e-2 * m.min(n) * speed));
+        return x.0.dot(x.1 - y.1) <= 0.0;
     }
     sum.dot(to) > 0.0
 }
@@ -1229,6 +1239,29 @@ mod tests {
                 assert!(seams >= 2);
             }
         }
+    }
+
+    /// Where a rod lies on the plane on which half a ball stands, two edges of a face
+    /// leave a corner in one direction.
+    #[test]
+    fn right_solids_with_a_corner_of_no_angle() {
+        use crate::boolean::{intersect, subtract, union};
+        let f = Frame::WORLD;
+        let above = block_between(vec3(-2.0, -2.0, 0.0), vec3(2.0, 2.0, 2.0));
+        let half = intersect(&sphere(&f, 1.0), &above).unwrap();
+        for (r, shift) in [(2.0, 0.0), (0.5, 0.0), (2.0, 0.3), (0.5, 0.3)] {
+            let rod = cylinder(&Frame::from_z(vec3(shift, -1.2, r), Vec3::Y), r, 3.0);
+            for b in [union(&half, &rod).unwrap(), subtract(&half, &rod).unwrap()] {
+                audit_body(&b).unwrap();
+            }
+        }
+        let ball = sphere(&f.at(vec3(1.0, 0.0, 4.0)), 2.0);
+        let ring = torus(&f.at(vec3(1.0, 3.0, 4.0)), 2.0, 1.0);
+        let rod = cylinder(&f.at(vec3(1.0, 0.0, 0.0)), 2.0, 3.0);
+        let one_by_one = subtract(&subtract(&ball, &ring).unwrap(), &rod).unwrap();
+        let at_once = subtract(&ball, &union(&ring, &rod).unwrap()).unwrap();
+        audit_body(&one_by_one).unwrap();
+        audit_body(&at_once).unwrap();
     }
 
     /// The same next to all round walls, where a face ends and its surface goes on.
