@@ -1,7 +1,7 @@
 //! Where curves and surfaces meet.
 
 mod branches;
-mod general;
+mod net;
 pub mod surfaces;
 
 use crate::geom::{Curve, Surface};

@@ -341,10 +341,9 @@ impl<'a> Arrangement<'a> {
         };
         let mut out = SmallVec::new();
         for z in zs {
+            // An edge that only touches the face counts too: curves on both
+            // sides of it may meet at that point.
             let at_end = z.before == 0 || z.after == 0;
-            if !at_end && !z.crosses() {
-                continue;
-            }
             let (p, d) = geom.curve.d1(z.t);
             let sin = d.unit().dot(s.normal(p)).abs();
             let etol = tol / sin.clamp(0.05, 1.0);

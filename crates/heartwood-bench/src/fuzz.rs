@@ -10,6 +10,8 @@ use heartwood::primitives as prim;
 use heartwood::mass::volume;
 use heartwood::topo::{Body, check};
 use serde_json::Value;
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Instant;
 
 fn solid(v: &Value) -> Body {
@@ -29,6 +31,30 @@ fn solid(v: &Value) -> Body {
         "cone" => prim::cone(&f, d[0], d[1], d[2]),
         "torus" => prim::torus(&f, d[0], d[1]),
         k => panic!("unknown solid {k}"),
+    }
+}
+
+/// Prints the topology of a body.
+fn dump(b: &Body) {
+    for (id, f) in b.faces() {
+        let s = format!("{:?}", f.surface);
+        let kind = s.split(&[' ', '(', '{'][..]).next().unwrap();
+        println!("face {} {kind} sense {} loops:", id.0, f.sense);
+        for l in &f.loops {
+            let v: Vec<String> =
+                l.iter().map(|x| format!("{}{}", if x.fwd { "+" } else { "-" }, x.edge.0)).collect();
+            println!("    {}", v.join(" "));
+        }
+    }
+    for (id, e) in b.edges() {
+        let s = format!("{:?}", e.geom.curve);
+        let kind = s.split(&[' ', '(', '{'][..]).next().unwrap();
+        let (p, q, m) = (e.geom.start(), e.geom.end(), e.geom.mid());
+        let f = |p: Vec3| format!("({:.4} {:.4} {:.4})", p.x, p.y, p.z);
+        println!(
+            "edge {} {kind} v {:?} uses {:?} {} {} {}",
+            id.0, e.v.map(|v| v.0 as i32), e.uses.iter().map(|u| (u.face.0, u.fwd)).collect::<Vec<_>>(), f(p), f(m), f(q)
+        );
     }
 }
 
@@ -57,6 +83,9 @@ fn pair(p: &Value, loud: bool) -> (Vec<String>, [f64; 3]) {
                 continue;
             }
         };
+        if loud {
+            dump(&out);
+        }
         if let Err(e) = check(&out, 1e-6) {
             bad.push(format!("{op:?} invalid: {e}"));
             continue;
@@ -93,27 +122,46 @@ pub fn run(one: Option<usize>) {
     let text = std::fs::read_to_string(root().join("pairs.json")).expect("pairs.json");
     let pairs: Vec<Value> = serde_json::from_str(&text).unwrap();
     std::panic::set_hook(Box::new(|_| {}));
+    let next = AtomicUsize::new(0);
+    let done = Mutex::new(Vec::new());
+    let work = || {
+        loop {
+            let i = next.fetch_add(1, Ordering::Relaxed);
+            let Some(p) = pairs.get(i) else { return };
+            if one.is_some_and(|o| o != i) {
+                continue;
+            }
+            let r = std::panic::catch_unwind(|| pair(p, one.is_some()));
+            let r = r.unwrap_or_else(|e| {
+                let m = e.downcast_ref::<String>().cloned();
+                let m = m.or_else(|| e.downcast_ref::<&str>().map(|s| s.to_string()));
+                (vec![format!("panic: {}", m.unwrap_or_default())], [0.0; 3])
+            });
+            done.lock().unwrap().push((i, r));
+        }
+    };
+    let cores = if one.is_some() { 1 } else { 8 };
+    std::thread::scope(|s| {
+        for _ in 0..cores {
+            s.spawn(work);
+        }
+    });
+    let mut done = done.into_inner().unwrap();
+    done.sort_by_key(|d| d.0);
     let mut failed = 0;
-    let mut total = 0.0;
-    let mut times = Vec::new();
-    for (i, p) in pairs.iter().enumerate() {
-        if one.is_some_and(|o| o != i) {
+    let mut times: Vec<f64> = Vec::new();
+    for (i, (bad, ms)) in done {
+        times.extend(ms);
+        if bad.is_empty() {
             continue;
         }
-        let r = std::panic::catch_unwind(|| pair(p, one.is_some()));
-        let (bad, ms) = r.unwrap_or_else(|e| {
-            let m = e.downcast_ref::<String>().cloned();
-            let m = m.or_else(|| e.downcast_ref::<&str>().map(|s| s.to_string()));
-            (vec![format!("panic: {}", m.unwrap_or_default())], [0.0; 3])
-        });
-        total += ms.iter().sum::<f64>();
-        times.extend(ms);
-        if !bad.is_empty() {
-            failed += 1;
-            println!("{i:>4} {} x {}{}: {}", p["a"]["kind"].as_str().unwrap(), p["b"]["kind"].as_str().unwrap(),
-                if p["lattice"] == true { " lattice" } else { "" }, bad.join("; "));
-        }
+        failed += 1;
+        let p = &pairs[i];
+        let kind = |s: &str| p[s]["kind"].as_str().unwrap().to_string();
+        let grid = if p["lattice"] == true { " lattice" } else { "" };
+        println!("{i:>4} {} x {}{grid}: {}", kind("a"), kind("b"), bad.join("; "));
     }
+    let total: f64 = times.iter().sum();
     times.sort_by(f64::total_cmp);
     println!("{failed} pairs failed. {total:.1} ms for all operations, median {:.4} ms, slowest {:.3} ms",
         times[times.len() / 2], times.last().unwrap());

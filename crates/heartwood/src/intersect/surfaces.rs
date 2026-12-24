@@ -1,12 +1,12 @@
 //! Surface against surface.
 
-use super::branches::{self, Branches, Sweep};
-use super::general;
+use super::branches::{self, Branches, Sweep, Traced};
+use super::net::{Axis, Net, Shape, Tracer};
 use crate::geom::curve::trig_turning_params;
 use crate::geom::{Curve, SectionCurve, Surface};
-use crate::math::poly::{Params, quadratic, zeros};
-use crate::math::vec::vec2;
-use crate::math::{Aabb, Frame, Point, Vec3, sin_cos, sq};
+use crate::math::poly::{Params, bernstein, nodes, quadratic, zeros};
+use crate::math::vec::{Vec2, vec2};
+use crate::math::{Aabb, Frame, Point, Vec3, atan2, sin_cos, sq};
 use smallvec::{SmallVec, smallvec};
 use std::f64::consts::{PI, TAU};
 use std::sync::Arc;
@@ -676,9 +676,119 @@ fn tube(t: &Surface, b: &Surface, out: &mut Out) {
     out.traced(t, b, br);
 }
 
+// ---------------------------------------------------------------------------
+// A torus against everything else
+
+/// The points of torus `t`, seen from surface `b`.
+struct OnTorus<'a> {
+    t: &'a Surface,
+    b: &'a Surface,
+    region: &'a Aabb,
+    tol: f64,
+}
+
+impl Shape for OnTorus<'_> {
+    fn point(&self, uv: Vec2) -> Point {
+        self.t.eval(uv)
+    }
+    fn gap(&self, p: Point) -> f64 {
+        let d = self.b.dist(p);
+        // The equation of a cone holds on its mirror image too.
+        match self.b.apex() {
+            Some(x) => d.abs().min(self.b.dist(x * 2.0 - p).abs()),
+            None => d,
+        }
+    }
+    fn along(&self, p: Point) -> Vec3 {
+        self.t.normal(p).cross(self.b.normal(p))
+    }
+    fn speeds(&self, c: Vec2, h: Vec2) -> (f64, f64) {
+        let Surface::Torus { major, minor, .. } = self.t else { unreachable!() };
+        // The widest circle in the range; `v` runs from -π.
+        let near = (c.y.abs() - h.y).max(0.0).min(PI);
+        (major + minor * sin_cos(near).1, *minor)
+    }
+    fn curvature(&self, p: Point) -> f64 {
+        self.t.max_curvature(p) + self.b.max_curvature(p)
+    }
+    fn wanted(&self, p: Point, r: f64) -> bool {
+        let r = r + self.tol;
+        self.region.dist2(p) <= r * r
+            && self.b.apex().is_none_or(|x| (p - x).dot(self.b.frame().z) >= -r)
+    }
+}
+
+/// On a torus, the equation of any quadric or torus is a trigonometric
+/// polynomial of degree two in both angles.
 fn torus_general(t: &Surface, b: &Surface, out: &mut Out) {
-    let br = general::trace(t, b, vec2(0.0, -PI), vec2(TAU, PI), &out.region, out.tol);
-    out.traced(t, b, br);
+    let shape = OnTorus { t, b, region: &out.region, tol: out.tol };
+    for turn in [0.1371, 0.4219, 0.6173] {
+        let axis = |lo: f64| Axis { lo, step: TAU / 4.0, count: 4, angle: true, periodic: true };
+        let axes = [axis(turn), axis(turn * 0.83 - PI)];
+        let nets = trig_nets(&axes, |uv| b.implicit(t.eval(uv)));
+        let Some(got) = Tracer::<_, 5, 5>::new(&shape, axes, nets, out.tol).run() else { continue };
+        let mut curves = Vec::new();
+        for l in got.lines {
+            // The mirror image of a cone meets the torus too.
+            if b.dist(l.points[l.points.len() / 2]).abs() > 1e-6 * (1.0 + l.points[0].norm()) {
+                continue;
+            }
+            let points = l.points.iter().map(|&p| land(t, b, p)).collect();
+            curves.push(Traced { points, closed: l.closed });
+        }
+        return out.traced(t, b, Branches { curves, crossings: got.crossings });
+    }
+    debug_assert!(false, "cannot intersect {t:?} and {b:?}");
+}
+
+/// Control values of a trigonometric polynomial of degree two in both angles.
+fn trig_nets(axes: &[Axis; 2], f: impl Fn(Vec2) -> f64) -> Vec<Net<5, 5>> {
+    let xs = nodes(4);
+    // A place in a base interval, and the fourth power of the length of the
+    // mixture of its two ends, which turns values into homogeneous ones.
+    let place = |a: &Axis, i: u32, s: f64| {
+        let (sn, cs) = sin_cos(0.5 * a.step);
+        let (x, y) = (1.0 - s + s * cs, s * sn);
+        let u = a.lo + a.step * i as f64 + 2.0 * atan2(y, x);
+        (u, sq(x * x + y * y))
+    };
+    let mut nets = Vec::with_capacity((axes[0].count * axes[1].count) as usize);
+    for i in 0..axes[0].count {
+        for j in 0..axes[1].count {
+            let mut net = [[0.0; 5]; 5];
+            for (k, r) in net.iter_mut().enumerate() {
+                let (u, wu) = place(&axes[0], i, xs[k]);
+                for (l, c) in r.iter_mut().enumerate() {
+                    let (v, wv) = place(&axes[1], j, xs[l]);
+                    *c = f(vec2(u, v)) * wu * wv;
+                }
+                *r = bernstein(r);
+            }
+            for l in 0..5 {
+                let col: [f64; 5] = bernstein(&std::array::from_fn(|k| net[k][l]));
+                for k in 0..5 {
+                    net[k][l] = col[k];
+                }
+            }
+            nets.push(net);
+        }
+    }
+    nets
+}
+
+/// Moves `p`, which is close to both surfaces, onto both.
+fn land(a: &Surface, b: &Surface, p: Point) -> Point {
+    let mut q = p;
+    for _ in 0..4 {
+        let ((da, na), (db, nb)) = (a.near(q), b.near(q));
+        let c = na.dot(nb);
+        let det = 1.0 - c * c;
+        if da.abs().max(db.abs()) < 1e-15 * (1.0 + q.norm()) || det < 1e-10 {
+            break;
+        }
+        q = q - na * ((da - c * db) / det) - nb * ((db - c * da) / det);
+    }
+    if q.dist(p) < 1e-6 * (1.0 + p.norm()) { q } else { p }
 }
 
 /// Real solutions of a line against a quadric, for callers that want a ray.

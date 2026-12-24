@@ -211,6 +211,12 @@ fn table(n: usize) -> &'static (Vec<f64>, Vec<f64>) {
     })
 }
 
+/// Bernstein coefficients of the polynomial with these values at [`nodes`].
+pub fn bernstein<const M: usize>(vals: &[f64; M]) -> [f64; M] {
+    let inv = &table(M - 1).1;
+    std::array::from_fn(|i| (0..M).map(|j| inv[i * M + j] * vals[j]).sum())
+}
+
 /// Turning points in `(0, 1)` of the polynomial of degree `n` whose values at
 /// [`nodes`]`(n)` are `vals`. Turning points that move the value by less than
 /// `noise` in total are not reported.

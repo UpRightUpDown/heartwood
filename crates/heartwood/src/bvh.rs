@@ -91,9 +91,6 @@ impl Bvh {
     pub fn len(&self) -> usize {
         self.items.len()
     }
-    pub fn is_empty(&self) -> bool {
-        self.items.is_empty()
-    }
     pub fn bbox(&self) -> Aabb {
         self.nodes.first().map_or(Aabb::EMPTY, |n| n.bb)
     }

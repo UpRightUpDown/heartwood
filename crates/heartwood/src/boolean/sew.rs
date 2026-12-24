@@ -35,8 +35,8 @@ struct Out {
     rep: u32,
     chains: Vec<(Chain, Option<Arc<LoopChart>>)>,
     old: Vec<Old>,
-    /// Made from several fragments.
-    merged: bool,
+    /// The fragments that became this face.
+    parts: SmallVec<[u32; 2]>,
 }
 
 struct Sew<'a> {
@@ -202,7 +202,8 @@ impl Sew<'_> {
             // A closed cut within one fragment can vanish as well.
             let healed = !merged
                 && first.loops.iter().flatten().any(|h| self.gone[h.0 as usize]);
-            let mut out = Out { rep: r, chains: Vec::new(), old: Vec::new(), merged };
+            let mut out =
+                Out { rep: r, chains: Vec::new(), old: Vec::new(), parts: smallvec![r] };
             if !merged && !healed {
                 let flip = self.keep[r as usize].unwrap();
                 let first = &mut self.fr.frags[r as usize];
@@ -259,7 +260,7 @@ impl Sew<'_> {
                 trace(&self.ar.nodes, &self.ar.pieces, &face.surface, sense, &halves, self.ar.tol)
                     .ok_or(BooleanError::Trace(f.id))?;
             out.chains = chains.into_iter().map(|c| (c, None)).collect();
-            out.merged = true;
+            out.parts = list.iter().copied().collect();
             outs.push(out);
         }
         Ok(outs)
@@ -622,23 +623,13 @@ impl Sew<'_> {
                 }
             }
             // Untouched faces stay out of this.
-            let mut seen = vec![false; self.fr.frags.len()];
-            for o in &outs {
-                seen[o.rep as usize] = true;
-                o.old.iter().for_each(|l| seen[l.frag as usize] = true);
-            }
-            let mut stay: IdMap<u32, ()> = Default::default();
-            for (k, f) in self.fr.frags.iter().enumerate() {
-                if f.side == 0 && f.whole && self.keep[k] == Some(false) && !seen[k] {
-                    stay.insert(f.id.0, ());
-                }
-            }
-            // A whole face that was merged into another one has to go even if
-            // none of its loops is left as it was.
-            for o in outs.iter().filter(|o| o.merged) {
-                stay.remove(&self.fr.frags[o.rep as usize].id.0);
-            }
-            self.merged_away(&outs, &mut stay);
+            let mut used = vec![false; self.fr.frags.len()];
+            outs.iter().flat_map(|o| &o.parts).for_each(|&k| used[k as usize] = true);
+            let stay: IdMap<u32, ()> = (0..used.len())
+                .filter(|&k| !used[k] && self.fr.frags[k].side == 0 && self.fr.frags[k].whole)
+                .filter(|&k| self.keep[k].is_some())
+                .map(|k| (self.fr.frags[k].id.0, ()))
+                .collect();
             lost.retain(|f| !stay.contains_key(&f.0));
         }
 
@@ -725,7 +716,7 @@ impl Sew<'_> {
             let face = Face::with_loops(src.surface.clone(), src.sense != flip, loops).with_tag(src.tag);
             if holds {
                 self.body.swap_face(id, face);
-                if o.merged {
+                if o.parts.len() > 1 {
                     self.body.index.note_grown(id);
                 }
             } else {
@@ -758,26 +749,6 @@ impl Sew<'_> {
         }
     }
 
-    /// Whole faces whose loops were all opened by a merge leave no old loop
-    /// behind, so they are found through the merge itself.
-    fn merged_away(&self, outs: &[Out], stay: &mut IdMap<u32, ()>) {
-        for o in outs.iter().filter(|o| o.merged) {
-            for &(p, _) in o.chains.iter().flat_map(|c| &c.0) {
-                for u in &self.uses[p as usize] {
-                    if u.frag != NONE && u.fin != NONE {
-                        let f = &self.fr.frags[u.frag as usize];
-                        let same = f.side == 0
-                            && self.fr.frags[o.rep as usize].side == 0
-                            && f.id == self.fr.frags[o.rep as usize].id;
-                        if same {
-                            stay.remove(&f.id.0);
-                        }
-                    }
-                }
-            }
-        }
-    }
-
     /// Fin of a piece in a face of the result.
     fn chain_fin(&self, (p, fwd): (u32, bool), o: &Out) -> Fin {
         let uses = &self.uses[p as usize];
@@ -785,9 +756,7 @@ impl Sew<'_> {
         let u = if uses.len() == 2 {
             own.clone().next()
         } else {
-            own.clone().find(|u| u.frag == o.rep).or_else(|| {
-                own.clone().find(|u| o.old.iter().any(|l| l.frag == u.frag) || o.merged)
-            })
+            own.clone().find(|u| o.parts.contains(&u.frag))
         };
         Fin { edge: u.expect("piece has a use in each direction").edge, fwd }
     }

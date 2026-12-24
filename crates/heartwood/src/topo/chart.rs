@@ -235,13 +235,6 @@ impl LoopChart {
 /// Where a column meets a piece of a circle, in the two common cases that need
 /// no search: a circle square to the axis, and any circle in a plane.
 #[inline]
-<<<<<<< C:/Users/upright/AppData/Local/Temp/tmp.aH93escj1J/ours
-fn level(c: Coords, curve: &Curve, s: &Seg) -> Option<f64> {
-    let Curve::Circle { f, .. } = curve else { return None };
-    let square = !c.swap && !c.s.is_plane() && f.z.cross(c.s.frame().z).norm2() < 1e-24;
-    // The same number whatever way the loop runs.
-    square.then_some(0.5 * (s.b0 + s.b1))
-=======
 fn on_circle(c: Coords, curve: &Curve, s: &Seg, a0: f64) -> Option<f64> {
     let Curve::Circle { f, r } = curve else { return None };
     let fr = c.s.frame();
@@ -249,7 +242,8 @@ fn on_circle(c: Coords, curve: &Curve, s: &Seg, a0: f64) -> Option<f64> {
         return None;
     }
     if !c.s.is_plane() {
-        return Some(s.b0);
+        // The same number whatever way the loop runs.
+        return Some(0.5 * (s.b0 + s.b1));
     }
     let m = f.o - fr.o;
     let dx = a0 - m.dot(fr.x);
@@ -258,7 +252,6 @@ fn on_circle(c: Coords, curve: &Curve, s: &Seg, a0: f64) -> Option<f64> {
     let rising = (s.da > 0.0) == (s.t1 > s.t0);
     let lower = rising == (f.z.dot(fr.z) > 0.0);
     Some(m.dot(fr.y) + if lower { -h } else { h })
->>>>>>> C:/Users/upright/AppData/Local/Temp/tmp.aH93escj1J/theirs
 }
 
 /// Cuts the fins of a loop into pieces that are monotone in `a`.
@@ -363,7 +356,7 @@ fn build(c: Coords, sense: bool, fins: &[(Arc<EdgeGeom>, bool)]) -> Vec<Seg> {
         join(c, &mut segs, l, 0);
     }
     if let Some(x) = apex {
-        turn_at_apex(c, sense, x, fins, &mut segs);
+        turn_at_apex(sense, x, fins, &mut segs);
     }
     segs
 }
@@ -372,7 +365,6 @@ fn build(c: Coords, sense: bool, fins: &[(Arc<EdgeGeom>, bool)]) -> Vec<Seg> {
 /// to another. The turn becomes a stretch of boundary at the height of the
 /// apex, with the face above it.
 fn turn_at_apex(
-    c: Coords,
     sense: bool,
     apex: Point,
     fins: &[(Arc<EdgeGeom>, bool)],
@@ -607,10 +599,19 @@ impl Chart {
             let d = h.b - b;
             if self.coords(swap).b_periodic() { d - (d / TAU).floor() * TAU } else { d }
         };
-        hits.iter()
-            .filter(|h| up(h) >= 0.0)
-            .min_by(|x, y| up(x).total_cmp(&up(y)))
-            .map(|h| !self.inside_above(h.up, swap))
+        let mut hits: SmallVec<[(f64, bool); 16]> =
+            hits.iter().map(|h| (up(h), h.up)).filter(|h| h.0 >= 0.0).collect();
+        // Where the column grazes a boundary it meets it twice at one height,
+        // in either order. Such a pair leaves the side as it was.
+        while let Some(i) = (0..hits.len()).min_by(|&i, &j| hits[i].0.total_cmp(&hits[j].0)) {
+            let first = hits.swap_remove(i);
+            let pad = 1e-13 * (1.0 + b.abs());
+            match hits.iter().position(|h| h.1 != first.1 && h.0 - first.0 <= pad) {
+                Some(j) => hits.swap_remove(j),
+                None => return Some(!self.inside_above(first.1, swap)),
+            };
+        }
+        None
     }
 
     fn top_inside(&self) -> bool {
@@ -736,22 +737,7 @@ impl Chart {
             up[x.max(y) as usize] = x.min(y);
         };
         if matches!(self.surface, Surface::Torus { .. }) {
-            for (i, l) in self.loops.iter().enumerate() {
-                for swap in [false, true] {
-                    let segs = l.segs(swap);
-                    for s in segs.iter().step_by((segs.len() / 5).max(1)) {
-                        let hits = self.sorted_column(s.a0 + 0.4871 * s.da, swap);
-                        let m = hits.len();
-                        for k in 0..m {
-                            if hits[k].lp == i as u32 {
-                                let above = self.inside_above(hits[k].up, swap);
-                                let j = if above { (k + 1) % m } else { (k + m - 1) % m };
-                                union(i as u32, hits[j].lp);
-                            }
-                        }
-                    }
-                }
-            }
+            self.torus_links(&mut union);
         } else {
             for (i, l) in self.loops.iter().enumerate() {
                 // Any column that crosses the loop will do. The middle of its
@@ -768,6 +754,99 @@ impl Chart {
         }
         let groups = (0..n as u32).map(|i| find(&mut up, i)).collect();
         (groups, find(&mut up, n as u32))
+    }
+
+    /// Links the loops of a torus face that bound one region.
+    ///
+    /// Between two neighbouring turning points in `u` of all the loops, every
+    /// column meets the same boundaries in the same order, so one column from
+    /// each such gap shows all links. A gap that meets no boundary links the
+    /// loops that turn back at its two ends.
+    fn torus_links(&self, link: &mut impl FnMut(u32, u32)) {
+        const NARROW: f64 = 1e-9;
+        if self.loops.len() < 2 {
+            return;
+        }
+        // Turning points: place, loop, and whether the face lies beyond the
+        // turn, towards larger or smaller `u`.
+        let mut turns: Vec<(f64, u32, Option<bool>)> = Vec::new();
+        let around = |a: f64| a - (a / TAU).floor() * TAU;
+        let climb = |s: &Seg| {
+            let db = angle_diff(s.b1, s.b0);
+            db / (db.abs() + s.da.abs()).max(1e-300)
+        };
+        for (lp, l) in self.loops.iter().enumerate() {
+            let (lp, n) = (lp as u32, l.segs.len());
+            let runs = |i: usize| l.segs[i % n].da.abs() > NARROW;
+            let Some(from) = (0..n).find(|&i| runs(i)) else {
+                // A tube circle: the face lies to the left of its direction.
+                let up = l.segs.iter().map(climb).sum::<f64>() > 0.0;
+                turns.push((around(l.segs[0].a0), lp, Some(up != self.sense)));
+                continue;
+            };
+            let mut i = from;
+            while i < from + n {
+                let mut j = i + 1;
+                let mut turn = climb(&l.segs[i % n]);
+                while !runs(j) {
+                    turn += climb(&l.segs[j % n]);
+                    j += 1;
+                }
+                let (s, r) = (&l.segs[i % n], &l.segs[j % n]);
+                if (s.da > 0.0) != (r.da > 0.0) {
+                    turn += climb(r);
+                    let right = s.da > 0.0;
+                    // Climbing, the face is on the side of smaller `u`.
+                    let beyond = ((turn > 0.0) != self.sense) == right;
+                    turns.push((around(s.a1), lp, beyond.then_some(right)));
+                }
+                i = j;
+            }
+        }
+        let mut show = |a: f64| {
+            let hits = self.sorted_column(a, false);
+            let m = hits.len();
+            let above = |k: usize| self.inside_above(hits[k % m].up, false);
+            // Along a column the face lies above and below its boundaries in
+            // turn. A column that grazes one does not show that.
+            if m % 2 == 0 && (0..m).all(|k| above(k) != above(k + 1)) {
+                for k in (0..m).filter(|&k| above(k)) {
+                    link(hits[k].lp, hits[(k + 1) % m].lp);
+                }
+            }
+            m == 0
+        };
+        turns.sort_unstable_by(|x, y| x.0.total_cmp(&y.0));
+        let n = turns.len();
+        let gap = |k: usize| {
+            let next = turns[(k + 1) % n].0 + if k + 1 == n { TAU } else { 0.0 };
+            next - turns[k].0
+        };
+        // Turning points closer than `NARROW` count as one place.
+        let Some(first) = (0..n).find(|&k| gap(k) > NARROW) else {
+            show(turns.first().map_or(0.3711, |t| t.0 + PI));
+            return;
+        };
+        let mut empty: Vec<(bool, usize, usize)> = Vec::new();
+        let mut from = first + 1;
+        for k in first + 1..=first + n {
+            if gap(k % n) > NARROW {
+                let none = show(turns[k % n].0 + 0.4871 * gap(k % n));
+                empty.push((none, from, k));
+                from = k + 1;
+            }
+        }
+        for (i, &(none, a, b)) in empty.iter().enumerate() {
+            if none {
+                let (_, c, d) = empty[(i + 1) % empty.len()];
+                let left = (a..=b).map(|k| turns[k % n]).filter(|t| t.2 == Some(true));
+                let right = (c..=d).map(|k| turns[k % n]).filter(|t| t.2 == Some(false));
+                let mut ends = left.chain(right).map(|t| t.1);
+                if let Some(x) = ends.next() {
+                    ends.for_each(|y| link(x, y));
+                }
+            }
+        }
     }
 
     /// The loop directly below a point in its column.

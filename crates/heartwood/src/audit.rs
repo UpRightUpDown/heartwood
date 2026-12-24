@@ -227,8 +227,6 @@ fn covers(b: &Body, f: &Face, x: Point) -> bool {
     };
     let gap = |q: Point| if torus { flat(q).norm() } else { q.dist(x) };
     let fins: Vec<_> = f.fins().collect();
-    let (i, t, _) =
-        samples(b, f).map(|(i, t, q)| (i, t, gap(q))).min_by(|p, q| p.2.total_cmp(&q.2)).unwrap();
     // Close in on the nearest point between the neighbouring samples.
     let nearest = |i: usize, t: f64| {
         let g = &b.edge(fins[i].edge).geom;
@@ -256,7 +254,39 @@ fn covers(b: &Body, f: &Face, x: Point) -> bool {
         let to = flat(q);
         (vec3(-d.y * turn, d.x * turn, 0.0).unit(), vec3(-to.x, -to.y, 0.0))
     };
-    let t = nearest(i, t);
+    // Every edge with a sample about as close as the closest one can hold the
+    // nearest point, above all the two edges at a corner.
+    let mut close: Vec<(f64, usize, f64)> = Vec::new();
+    let mut reach = f64::INFINITY;
+    let mut last: Option<(usize, Point)> = None;
+    for (i, t, q) in samples(b, f) {
+        let d = gap(q);
+        let step = match last {
+            Some((j, p)) if j == i => {
+                if torus { (flat(p) - flat(q)).norm() } else { p.dist(q) }
+            }
+            _ => 0.0,
+        };
+        last = Some((i, q));
+        reach = reach.min(d + step);
+        match close.last_mut() {
+            Some(c) if c.1 == i => {
+                if d < c.0 {
+                    *c = (d, i, t);
+                }
+            }
+            _ => close.push((d, i, t)),
+        }
+    }
+    let (_, i, t) = close
+        .into_iter()
+        .filter(|c| c.0 <= reach)
+        .map(|(_, i, t)| {
+            let t = nearest(i, t);
+            (gap(b.edge(fins[i].edge).geom.curve.eval(t)), i, t)
+        })
+        .min_by(|p, q| p.0.total_cmp(&q.0))
+        .unwrap();
     let (into, to) = side(i, t);
     let g = &b.edge(fins[i].edge).geom;
     let end = 1e-6 * (g.t1 - g.t0);

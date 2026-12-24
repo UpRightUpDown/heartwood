@@ -28,3 +28,11 @@ opt-level = 1
 [profile.test]
 opt-level = 2
 debug = "line-tables-only"
+
+# For quick rebuilds while working on the code.
+[profile.quick]
+inherits = "release"
+debug = false
+lto = false
+codegen-units = 64
+incremental = true
