@@ -10,11 +10,13 @@ static ALLOCATOR: Counting = Counting;
 
 static ON: AtomicBool = AtomicBool::new(false);
 static COUNT: AtomicU64 = AtomicU64::new(0);
+static BYTES: AtomicU64 = AtomicU64::new(0);
 static LIVE: AtomicI64 = AtomicI64::new(0);
 static PEAK: AtomicI64 = AtomicI64::new(0);
 
 fn grow(bytes: usize) {
     COUNT.fetch_add(1, Relaxed);
+    BYTES.fetch_add(bytes as u64, Relaxed);
     let live = LIVE.fetch_add(bytes as i64, Relaxed) + bytes as i64;
     PEAK.fetch_max(live, Relaxed);
 }
@@ -52,17 +54,23 @@ unsafe impl GlobalAlloc for Counting {
 #[derive(Clone, Copy)]
 pub struct Memory {
     pub count: u64,
+    /// Bytes of all allocations together.
+    pub bytes: u64,
     /// Most bytes in use at one time, above what was in use before.
     pub peak: i64,
+    /// Bytes that are still in use when the operation is done.
+    pub kept: i64,
 }
 
 /// Runs `op` once and counts.
 pub fn count<O>(op: impl FnOnce() -> O) -> (Memory, O) {
     COUNT.store(0, Relaxed);
+    BYTES.store(0, Relaxed);
     LIVE.store(0, Relaxed);
     PEAK.store(0, Relaxed);
     ON.store(true, Relaxed);
     let out = op();
     ON.store(false, Relaxed);
-    (Memory { count: COUNT.load(Relaxed), peak: PEAK.load(Relaxed) }, out)
+    let (count, bytes) = (COUNT.load(Relaxed), BYTES.load(Relaxed));
+    (Memory { count, bytes, peak: PEAK.load(Relaxed), kept: LIVE.load(Relaxed) }, out)
 }
