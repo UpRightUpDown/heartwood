@@ -1,6 +1,10 @@
 //! Validity checks.
 
-use super::body::{Body, EdgeId, FaceId, VertId};
+use super::body::{Body, EdgeId, Face, FaceId, VertId};
+use crate::geom::Surface;
+use crate::math::Point;
+use crate::par;
+use std::collections::HashSet;
 use std::fmt;
 
 #[derive(Clone, Debug, PartialEq)]
@@ -25,7 +29,17 @@ pub enum CheckError {
 
 impl fmt::Display for CheckError {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
-        write!(f, "{self:?}")
+        use CheckError::*;
+        match self {
+            EdgeUses(e, n) => write!(f, "edge {} is used {n} times instead of once in each direction", e.0),
+            OpenLoop(x, l) => write!(f, "loop {l} of face {} is not closed", x.0),
+            EdgeOffFace(e, x, d) => write!(f, "edge {} is {d:.1e} off face {}", e.0, x.0),
+            VertexOffEdge(e, d) => write!(f, "a vertex is {d:.1e} off the end of edge {}", e.0),
+            Loops(x) => write!(f, "the loops of face {} do not bound one region", x.0),
+            Unbounded(x) => write!(f, "face {} has no boundary, and its surface has no end", x.0),
+            StrayUse(e) => write!(f, "edge {} and the faces beside it do not refer to each other", e.0),
+            LooseVertex(v) => write!(f, "no edge ends at vertex {}", v.0),
+        }
     }
 }
 impl std::error::Error for CheckError {}
@@ -33,16 +47,14 @@ impl std::error::Error for CheckError {}
 /// Checks topology and geometry. Gaps up to `tol` plus the recorded vertex
 /// tolerance are accepted.
 pub fn check(b: &Body, tol: f64) -> Result<(), CheckError> {
+    // Every use of an edge has to be found in its face. When every fin is one
+    // of the uses, and none comes twice, it is enough to count them.
+    let mut uses = 0;
     for (id, e) in b.edges() {
         if e.uses.len() != 2 || e.uses[0].fwd == e.uses[1].fwd {
             return Err(CheckError::EdgeUses(id, e.uses.len()));
         }
-        for u in &e.uses {
-            let Some(f) = b.get_face(u.face) else { return Err(CheckError::StrayUse(id)) };
-            if !f.fins().any(|x| x.edge == id && x.fwd == u.fwd) {
-                return Err(CheckError::StrayUse(id));
-            }
-        }
+        uses += 2;
         for (v, p) in [(e.v[0], e.geom.start()), (e.v[1], e.geom.end())] {
             if v.is_some() {
                 let v = b.vertex(v);
@@ -53,44 +65,69 @@ pub fn check(b: &Body, tol: f64) -> Result<(), CheckError> {
             }
         }
     }
-    let ends: std::collections::HashSet<VertId> = b.edges().flat_map(|(_, e)| e.v).collect();
+    let mut seen = HashSet::new();
+    for (id, f) in b.faces() {
+        for x in f.fins() {
+            let owner = b.get_edge(x.edge).map(|e| e.uses.iter().any(|u| u.face == id && u.fwd == x.fwd));
+            if owner != Some(true) || !seen.insert((x.edge, x.fwd)) {
+                return Err(CheckError::StrayUse(x.edge));
+            }
+        }
+    }
+    if seen.len() != uses {
+        let lost = |id: &EdgeId| !seen.contains(&(*id, true)) || !seen.contains(&(*id, false));
+        let id = b.edges().map(|e| e.0).find(lost).expect("an edge without a fin");
+        return Err(CheckError::StrayUse(id));
+    }
+    let ends: HashSet<VertId> = b.edges().flat_map(|(_, e)| e.v).collect();
     if let Some((v, _)) = b.vertices().find(|(v, _)| !ends.contains(v)) {
         return Err(CheckError::LooseVertex(v));
     }
-    for (id, f) in b.faces() {
-        for (li, l) in f.loops.iter().enumerate() {
-            let n = l.len();
-            for i in 0..n {
-                let (x, y) = (l[i], l[(i + 1) % n]);
-                let (Some(ex), Some(ey)) = (b.get_edge(x.edge), b.get_edge(y.edge)) else {
-                    return Err(CheckError::OpenLoop(id, li));
-                };
-                let end = ex.v[x.fwd as usize];
-                let start = ey.v[!y.fwd as usize];
-                if end != start || (end.is_none() && n != 1) {
-                    return Err(CheckError::OpenLoop(id, li));
-                }
+    let faces: Vec<(FaceId, &Face)> = b.faces().collect();
+    par::map(&faces, 3_000, |&(id, f)| check_face(b, id, f, tol)).into_iter().collect()
+}
+
+fn check_face(b: &Body, id: FaceId, f: &Face, tol: f64) -> Result<(), CheckError> {
+    for (li, l) in f.loops.iter().enumerate() {
+        let n = l.len();
+        for i in 0..n {
+            let (x, y) = (l[i], l[(i + 1) % n]);
+            let end = b.edge(x.edge).v[x.fwd as usize];
+            let start = b.edge(y.edge).v[!y.fwd as usize];
+            if end != start || (end.is_none() && n != 1) {
+                return Err(CheckError::OpenLoop(id, li));
             }
-            for x in l.iter() {
-                let g = &b.edge(x.edge).geom;
-                for k in 0..=6 {
-                    let p = g.curve.eval(g.t0 + (g.t1 - g.t0) * k as f64 / 6.0);
-                    let d = f.surface.dist(p).abs();
-                    if d > 4.0 * tol {
-                        return Err(CheckError::EdgeOffFace(x.edge, id, d));
-                    }
+        }
+        for x in l.iter() {
+            let g = &b.edge(x.edge).geom;
+            // Points that follow each other are close to each other on the
+            // surface, too.
+            let mut at = None;
+            let mut dist = |p: Point| match &f.surface {
+                Surface::Nurbs(s) => {
+                    let near = at.map(|h| s.foot(p, Some(h))).filter(|uv| s.eval(*uv).dist(p) <= 4.0 * tol);
+                    let uv = near.unwrap_or_else(|| s.foot(p, None));
+                    at = Some(uv);
+                    s.near_at(p, uv).0
+                }
+                s => s.dist(p),
+            };
+            for k in 0..=6 {
+                let d = dist(g.curve.eval(g.t0 + (g.t1 - g.t0) * k as f64 / 6.0)).abs();
+                if d > 4.0 * tol {
+                    return Err(CheckError::EdgeOffFace(x.edge, id, d));
                 }
             }
         }
-        if f.loops.is_empty() {
-            if !f.surface.is_closed() {
-                return Err(CheckError::Unbounded(id));
-            }
-        } else if f.loops.len() > 1 {
-            match b.chart(id).regions() {
-                Some(r) if r.iter().all(|&g| g == r[0]) => {}
-                _ => return Err(CheckError::Loops(id)),
-            }
+    }
+    if f.loops.is_empty() {
+        if !f.surface.is_closed() {
+            return Err(CheckError::Unbounded(id));
+        }
+    } else if f.loops.len() > 1 {
+        match b.chart(id).regions() {
+            Some(r) if r.iter().all(|&g| g == r[0]) => {}
+            _ => return Err(CheckError::Loops(id)),
         }
     }
     Ok(())
