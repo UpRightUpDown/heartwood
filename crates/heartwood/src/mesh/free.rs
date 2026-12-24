@@ -10,7 +10,7 @@ use super::cut::{Corner, Loop, area2, cut, unroll, winding};
 use super::face::{Part, Shared, Work, around, arr, arr32, heights, level, steady, vec};
 use super::over::{Look, Spot, outward, tilted};
 use super::refine::{Net, Skin, TWIST, largest, peak};
-use super::rows::{Levels, Limits, NONE, Plan, Rows};
+use super::rows::{Levels, Limits, NONE, Plan, Pt, Rows};
 use super::triangulate::{Sweep, Tangled, orient2d};
 use crate::geom::free::{Free, Pole};
 use crate::geom::nurbs::NurbsSurface;
@@ -274,7 +274,7 @@ impl<'a> Sheet<'a, '_> {
             let next = self.srf.confine(uv + step);
             // Every step doubles the number of right digits, so after one this
             // small there is nothing left to gain.
-            if flat.norm2() <= 1e-15 * size2 {
+            if flat.norm2() <= 1e-17 * size2 {
                 let off = (w - flat).norm2();
                 let most = sq((0.01 * self.sh.chord).max(1e-6));
                 return (off <= most).then(|| (next, du.cross(dv) / det.sqrt()));
@@ -623,7 +623,24 @@ impl<'a> Sheet<'a, '_> {
         };
         let edge_spots = [spots(&edge[0]), spots(&edge[1])];
         let pair = |k: usize| edge[k].as_ref().map(|l| (l, &edge_spots[k][..]));
-        let mut rows = Rows::new(&plan, &ys, pair(0), pair(1), &others, inside);
+        let mut rows = Rows::new(&plan, &ys, pair(0), pair(1), &others, &inside);
+        // The row next to a pole has to be closer when the triangles between
+        // them do not follow the surface.
+        for _ in 0..3 {
+            let mut more = false;
+            for k in 0..2 {
+                if let (Some(y), Some(range)) = (poles[k], rows.end(k == 1))
+                    && let Some(near) = self.blunt(&plan, &rows.pts[range], y)
+                {
+                    ys.insert(if k == 0 { 0 } else { ys.len() }, near);
+                    more = true;
+                }
+            }
+            if !more {
+                break;
+            }
+            rows = Rows::new(&plan, &ys, pair(0), pair(1), &others, &inside);
+        }
 
         // The number of each point in the output.
         let mut known: Vec<Option<Corner>> = Vec::new();
@@ -680,6 +697,30 @@ impl<'a> Sheet<'a, '_> {
         };
         known[v as usize] = Some(c);
         c
+    }
+
+    /// Checks the triangles between a row that goes all the way round and the
+    /// pole at the height `y`. Returns where another row is needed if one of
+    /// them is too far from the surface.
+    fn blunt(&self, plan: &Plan, row: &[Pt], y: f64) -> Option<f64> {
+        if plan.lim.straight || row.is_empty() {
+            return None;
+        }
+        let look = &plan.look;
+        let uv = self.map.uv(vec2(row[0].q.x, y));
+        let pole = self.srf.eval(uv.x, uv.y);
+        let high = |p: Point, q: Vec2| look.gap(p, q).abs() > plan.lim.height;
+        let any = (0..row.len()).any(|i| {
+            let (a, b) = (&row[i], &row[(i + 1) % row.len()]);
+            let x = a.q.x + 0.5 * around(b.q.x - a.q.x);
+            let mid = vec2(x, (a.q.y + b.q.y + y) / 3.0);
+            high((a.spot.p + b.spot.p + pole) / 3.0, mid)
+                || high(a.spot.p.lerp(pole, 0.5), vec2(a.q.x, 0.5 * (a.q.y + y)))
+        });
+        // The point of the row that is closest to the pole.
+        let to = row.iter().map(|p| p.q.y - y);
+        let near = to.fold(f64::INFINITY, |a, b| if b.abs() < a.abs() { b } else { a });
+        (any && near != 0.0).then_some(y + 0.5 * near)
     }
 
     /// Triangles between a row that goes all the way round and the pole beyond
