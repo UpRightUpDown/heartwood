@@ -180,7 +180,27 @@
 {"case": "C22/torus", "unsupported": true, "mode": "1", "quick": true},
 {"case": "C22/menger2", "unsupported": true, "mode": "1", "quick": true},
 {"case": "C22/slab", "unsupported": true, "mode": "1", "quick": true},
-{"case": "C23/H50/build", "peak_bytes": 2281472, "kept_bytes": 3821781, "held": 2, "alone_bytes": null, "mode": "1", "quick": true}
+{"case": "C23/H50/build", "peak_bytes": 2281472, "kept_bytes": 3821781, "held": 2, "alone_bytes": null, "mode": "1", "quick": true},
+{"case": "C23/H50/change", "peak_bytes": 10317824, "kept_bytes": 3855837, "held": 3, "alone_bytes": null, "mode": "1", "quick": true},
+{"case": "C23/H100/build", "peak_bytes": 12857344, "kept_bytes": 7848969, "held": 1, "alone_bytes": null, "mode": "1", "quick": true},
+{"case": "C23/H100/change", "peak_bytes": 7077888, "kept_bytes": 7848969, "held": 1, "alone_bytes": null, "mode": "1", "quick": true},
+{"case": "C25/field-box", "unsupported": true, "mode": "1", "quick": true},
+{"case": "C25/field-field", "unsupported": true, "mode": "1", "quick": true},
+{"case": "C25/field+field", "unsupported": true, "mode": "1", "quick": true},
+{"case": "C26/grid3", "unsupported": true, "mode": "1", "quick": true},
+{"case": "C26/grid7x4x4", "unsupported": true, "mode": "1", "quick": true},
+{"case": "C26/grid6", "unsupported": true, "mode": "1", "quick": true},
+{"case": "C26/wall6", "unsupported": true, "mode": "1", "quick": true},
+{"case": "C27/read/bracket-5", "unsupported": true, "mode": "1", "quick": true},
+{"case": "C27/cut/bracket-5", "unsupported": true, "mode": "1", "quick": true},
+{"case": "C27/read/bracket-6", "unsupported": true, "mode": "1", "quick": true},
+{"case": "C27/cut/bracket-6", "unsupported": true, "mode": "1", "quick": true},
+{"case": "C27/read/wavy-5", "unsupported": true, "mode": "1", "quick": true},
+{"case": "C27/cut/wavy-5", "unsupported": true, "mode": "1", "quick": true},
+{"case": "C27/read/wavy-6", "unsupported": true, "mode": "1", "quick": true},
+{"case": "C27/cut/wavy-6", "unsupported": true, "mode": "1", "quick": true},
+{"case": "C28/crossing", "unsupported": true, "mode": "1", "quick": true},
+{"case": "C28/roof", "unsupported": true, "mode": "1", "quick": true}
 ],
 "fuzz": null
 }
