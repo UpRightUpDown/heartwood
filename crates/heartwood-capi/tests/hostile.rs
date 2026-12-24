@@ -11,7 +11,7 @@ use heartwood::audit::Rng;
 use heartwood_capi::args::*;
 use heartwood_capi::object::*;
 use heartwood_capi::types::*;
-use heartwood_capi::{body::*, file::*, measure::*, mesh::*, sweep::*, topology::*};
+use heartwood_capi::{body::*, file::*, measure::*, mesh::*, sketch::*, sweep::*, topology::*};
 use heartwood_capi::{hw_free, hw_last_error, hw_live_objects};
 use std::collections::BTreeMap;
 use std::ffi::{CStr, CString};
@@ -150,6 +150,18 @@ value! {
     HwDraw: |h| {
         let kind = h.below(14) as i32 - 1;
         HwDraw { kind, turn: h.below(3) as i32, v: std::array::from_fn(|_| h.number()) }
+    };
+    HwCurve2: |h| {
+        let kind = h.below(11) as i32 - 1;
+        // Few points, and an array only for the kinds that read it.
+        let points: List<HwVec2> = if (6..9).contains(&kind) || h.wrong() {
+            Argument::make(h)
+        } else {
+            // SAFETY: null.
+            unsafe { List::new(std::ptr::null()) }
+        };
+        let v = std::array::from_fn(|_| h.number());
+        HwCurve2 { kind, turn: h.below(3) as i32, v, points, count: h.below(6) }
     };
     HwStep: |h| {
         let kind = h.below(6) as i32 - 1;
@@ -326,23 +338,25 @@ fn functions() -> Vec<Entry> {
             hw_empty hw_audit;
         (_ _):
             hw_copy hw_profile_area hw_path_start_frame hw_path_length hw_mass hw_bounds
-            hw_check hw_counts hw_mesh_view hw_mesh_drawing hw_mesh_measure hw_step_load;
+            hw_check hw_counts hw_mesh_view hw_mesh_drawing hw_mesh_measure hw_step_load
+            hw_regions_count;
         (_ _ _):
             hw_sphere hw_union hw_subtract hw_intersect hw_mirror hw_place hw_transform
             hw_profile_place hw_extrude hw_pipe hw_vertex hw_face hw_face_area hw_edge
             hw_mesh hw_bytes_view hw_step_read hw_import_counts hw_import_warning
-            hw_import_tolerance hw_union_all hw_edge_length;
+            hw_import_tolerance hw_union_all hw_edge_length hw_regions_area;
         (_ _ _ _):
             hw_cylinder hw_torus hw_boolean hw_subtract_all hw_rotate hw_scale hw_profile
             hw_path hw_path_rounded hw_extrude_between hw_extrude_drafted hw_revolve
             hw_closest hw_first_hits hw_faces hw_edges hw_vertices hw_shells hw_face_point
             hw_face_normal hw_mesh_face hw_mesh_range hw_mesh_bytes hw_mesh_save
-            hw_import_body hw_import_bytes hw_import_save hw_find_face hw_find_edge;
+            hw_import_body hw_import_bytes hw_import_save hw_find_face hw_find_edge
+            hw_regions_profile hw_regions_pieces hw_regions_gaps hw_profile_boolean;
         (_ _ _ _ _):
             hw_block hw_cone hw_prism hw_translate hw_locate hw_face_edges hw_edge_point
-            hw_tag_faces hw_step_bytes hw_step_save;
+            hw_tag_faces hw_step_bytes hw_step_save hw_regions_at hw_profile_offset;
         (_ _ _ _ _ _):
-            hw_audit_boolean hw_edge_line;
+            hw_audit_boolean hw_edge_line hw_sketch_regions;
         (_ _ _ _ _ _ _):
             hw_ray_hits;
     }
@@ -364,6 +378,8 @@ fn stock(h: &mut Hostility) {
     }
     // SAFETY: null pointers.
     let (world, no_points) = unsafe { (In::new(std::ptr::null()), List::new(std::ptr::null())) };
+    // SAFETY: null.
+    let no_points_2: List<HwVec2> = unsafe { List::new(std::ptr::null()) };
     add::<HwBody>(h, |o| hw_block(world, 3.0, 2.0, 4.0, o));
     add::<HwBody>(h, |o| hw_cylinder(world, 1.0, 3.0, o));
     add::<HwBody>(h, |o| hw_cone(world, 2.0, 1.0, 3.0, o));
@@ -375,6 +391,17 @@ fn stock(h: &mut Hostility) {
         // SAFETY: one step.
         add::<HwProfile>(h, |o| hw_profile(world, unsafe { List::new(&s) }, 1, o));
     }
+    let ring = |x: f64| HwCurve2 {
+        kind: HW_SKETCH_CIRCLE,
+        turn: 0,
+        v: [x, 0.0, 2.0, 0.0, 0.0, 0.0, 0.0],
+        points: no_points_2,
+        count: 0,
+    };
+    let rings = [ring(0.0), ring(1.0), ring(3.0)];
+    // SAFETY: three curves.
+    let list = unsafe { List::new(rings.as_ptr()) };
+    add::<HwRegions>(h, |o| hw_sketch_regions(world, list, 3, 0.01, 0.0, o));
     add::<HwPath>(h, |o| hw_path_rounded(no_points, 0, 0.0, o));
     let points = [[0.0, 0.0, 0.0], [0.0, 0.0, 9.0], [9.0, 0.0, 9.0]];
     let points = points.map(|[x, y, z]| HwVec3 { x, y, z });

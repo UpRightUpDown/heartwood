@@ -48,6 +48,15 @@ constants! { i32:
     HW_PATH_ARC_THROUGH = 1,
     HW_PATH_TANGENT_ARC_TO = 2,
     HW_PATH_CLOSE = 3,
+    HW_SKETCH_LINE = 0,
+    HW_SKETCH_ARC_THROUGH = 1,
+    HW_SKETCH_ARC_AROUND = 2,
+    HW_SKETCH_CIRCLE = 3,
+    HW_SKETCH_ELLIPSE = 4,
+    HW_SKETCH_ELLIPSE_ARC = 5,
+    HW_SKETCH_SPLINE = 6,
+    HW_SKETCH_CLOSED_SPLINE = 7,
+    HW_SKETCH_BEZIER = 8,
     HW_OUTSIDE = 0,
     HW_INSIDE = 1,
     HW_ON_BOUNDARY = 2,
@@ -115,6 +124,27 @@ structs! {
     HwTransform { m: [[f64; 4]; 3] }
     HwDraw { kind: i32, turn: i32, v: [f64; 7] }
     HwStep { kind: i32, unused: i32, v: [f64; 6] }
+    HwCurve2 { kind: i32, turn: i32, v: [f64; 7], points: List<HwVec2>, count: usize }
+    HwPiece {
+        piece: u32,
+        curve: u32,
+        forward: i32,
+        loose: i32,
+        left: u32,
+        right: u32,
+        points: [u32; 2],
+        start: HwVec2,
+        end: HwVec2,
+    }
+    HwGap {
+        curve: u32,
+        at_start: i32,
+        other: u32,
+        closed: i32,
+        from: HwVec2,
+        to: HwVec2,
+        size: f64,
+    }
     HwMass { volume: f64, area: f64, centroid: HwVec3, inertia: [[f64; 3]; 3], error: f64 }
     HwPlace { side: i32, face: u32 }
     HwClosest { point: HwVec3, distance: f64, kind: i32, id: u32 }

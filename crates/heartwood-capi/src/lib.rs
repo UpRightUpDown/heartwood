@@ -60,6 +60,7 @@ pub mod file;
 pub mod measure;
 pub mod mesh;
 pub mod object;
+pub mod sketch;
 pub mod sweep;
 pub mod topology;
 pub mod types;

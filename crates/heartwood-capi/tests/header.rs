@@ -42,7 +42,7 @@ fn rust_types(c: &str) -> Vec<String> {
         "char" => "c_char".to_owned(),
         t => t.to_owned(),
     };
-    let objects = ["HwBody", "HwProfile", "HwPath", "HwMesh", "HwImport", "HwBytes"];
+    let objects = ["HwBody", "HwProfile", "HwPath", "HwRegions", "HwMesh", "HwImport", "HwBytes"];
     let constant = c.starts_with("const ");
     let base = c.trim_start_matches("const ").trim_end_matches(['*', ' ']);
     let base = base.trim_end_matches("const").trim_end_matches(['*', ' ']);

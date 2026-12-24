@@ -320,6 +320,105 @@ static void sweeps(void) {
     CHECK(strstr(hw_last_error(), "wire 0 is not closed") != NULL);
 }
 
+static HwCurve2 curve2(int kind, double a, double b, double c, double d) {
+    HwCurve2 s;
+    memset(&s, 0, sizeof s);
+    s.kind = kind;
+    s.v[0] = a;
+    s.v[1] = b;
+    s.v[2] = c;
+    s.v[3] = d;
+    return s;
+}
+
+static void sketches(void) {
+    HwCurve2 c[6];
+    HwVec2 wave[4] = {{0, 1}, {3, 2}, {6, 0.5}, {10, 1}};
+    HwRegions *r;
+    HwPiece pieces[32];
+    HwGap gaps[4];
+    HwProfile *p, *q, *s;
+    HwBody *b;
+    uint32_t left, right, piece, both[2];
+    size_t n;
+    double x, y;
+
+    /* A rectangle of lines that run over, cut in two, with a circle in one half. */
+    c[0] = curve2(HW_SKETCH_LINE, -1, 0, 11, 0);
+    c[1] = curve2(HW_SKETCH_LINE, 10, -1, 10, 6);
+    c[2] = curve2(HW_SKETCH_LINE, 11, 5, -1, 5);
+    c[3] = curve2(HW_SKETCH_LINE, 0, 6, 0, -1);
+    c[4] = curve2(HW_SKETCH_LINE, 6, 0, 6, 5);
+    c[5] = curve2(HW_SKETCH_CIRCLE, 3, 2.5, 1, 0);
+    OK(hw_sketch_regions(NULL, c, 6, 0.01, 0, &r));
+    OK(hw_regions_count(r, &n));
+    CHECK(n == 3);
+    OK(hw_regions_at(r, 1, 1, &left, NULL));
+    OK(hw_regions_at(r, 9, 1, &right, &piece));
+    CHECK(left != right && right != HW_NONE && piece == HW_NONE);
+    OK(hw_regions_area(r, left, &x));
+    NEAR(x, 30 - PI, 1e-12);
+    OK(hw_regions_at(r, 6, 1, &both[0], &piece));
+    CHECK(both[0] == HW_NONE && piece != HW_NONE);
+    both[0] = left;
+    both[1] = right;
+    OK(hw_regions_profile(r, both, 2, &p));
+    OK(hw_extrude_between(p, 0, 2, &b));
+    NEAR(volume(b), 2 * (50 - PI), 1e-10);
+    OK(hw_free(b));
+    OK(hw_regions_pieces(r, NULL, 0, &n));
+    CHECK(n <= 32);
+    OK(hw_regions_pieces(r, pieces, 32, &n));
+    for (x = 0; n > 0; n--) x += pieces[n - 1].loose;
+    CHECK(x == 8);
+    both[1] = 7;
+    SAYS(hw_regions_profile(r, both, 2, &q), HW_ERROR_NOT_FOUND, "there is no region 7");
+    OK(hw_free(r));
+
+    /* The boundary moves in, the hole grows, and nothing is left. */
+    OK(hw_profile_offset(p, -0.5, 0, 0, &q));
+    OK(hw_profile_area(q, &x));
+    NEAR(x, 36 - 2.25 * PI, 1e-7);
+    OK(hw_profile_offset(p, 1, 10, 0, &s));
+    OK(hw_profile_area(s, &y));
+    NEAR(y, 84, 1e-10);
+    OK(hw_free(s));
+    OK(hw_profile_boolean(p, q, HW_INTERSECT, &s));
+    OK(hw_profile_area(s, &y));
+    NEAR(y, x, 1e-7);
+    OK(hw_free(s));
+    OK(hw_profile_boolean(q, p, HW_SUBTRACT, &s));
+    CHECK(s == NULL);
+    OK(hw_free(q));
+    OK(hw_profile_offset(p, -3, 0, 0, &q));
+    CHECK(q == NULL);
+    OK(hw_free(p));
+
+    /* A spline as a side, and an end that misses it. */
+    c[0] = curve2(HW_SKETCH_SPLINE, 0, 0, 0, 0);
+    c[0].points = wave;
+    c[0].count = 4;
+    c[1] = curve2(HW_SKETCH_LINE, 0, 1, 0, 5);
+    c[2] = curve2(HW_SKETCH_LINE, 0, 5, 10, 5);
+    c[3] = curve2(HW_SKETCH_LINE, 10, 5, 10, 1.001);
+    OK(hw_sketch_regions(NULL, c, 4, 0.01, 0, &r));
+    OK(hw_regions_count(r, &n));
+    CHECK(n == 0);
+    OK(hw_regions_gaps(r, gaps, 4, &n));
+    CHECK(n == 1 && !gaps[0].closed);
+    NEAR(gaps[0].size, 0.001, 1e-9);
+    OK(hw_free(r));
+    OK(hw_sketch_regions(NULL, c, 4, 0.01, 0.01, &r));
+    OK(hw_regions_count(r, &n));
+    CHECK(n == 1);
+    OK(hw_regions_gaps(r, gaps, 4, &n));
+    CHECK(n == 1 && gaps[0].closed);
+    OK(hw_free(r));
+    c[1].v[2] = 0;
+    c[1].v[3] = 1;
+    SAYS(hw_sketch_regions(NULL, c, 4, 0.01, 0, &r), HW_ERROR_PROFILE, "curve 1 has no length");
+}
+
 static void questions(void) {
     HwBody *b;
     HwVec3 p[3] = {{1, 1, 1}, {5, 1, 1}, {2, 1, 1}};
@@ -634,6 +733,7 @@ int main(void) {
     booleans();
     transforms();
     sweeps();
+    sketches();
     questions();
     topology();
     meshes();

@@ -2,6 +2,7 @@
 
 use crate::types::*;
 use heartwood::boolean::BooleanError;
+use heartwood::sketch::SketchError;
 use heartwood::sweep::{ProfileError, SweepError};
 use heartwood_io::MeshError;
 use heartwood_step::StepError;
@@ -46,6 +47,7 @@ macro_rules! from {
 from! {
     BooleanError => HW_ERROR_BOOLEAN,
     ProfileError => HW_ERROR_PROFILE,
+    SketchError => HW_ERROR_PROFILE,
     SweepError => HW_ERROR_SWEEP,
     StepError => HW_ERROR_STEP,
     std::io::Error => HW_ERROR_FILE,

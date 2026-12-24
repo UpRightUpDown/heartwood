@@ -4,6 +4,7 @@ use crate::args::Handle;
 use crate::fail::{Answer, Fail, bad, call};
 use crate::types::*;
 use heartwood::Body;
+use heartwood::sketch::Regions;
 use heartwood::sweep::{Path, Profile};
 use std::any::Any;
 use std::collections::HashMap;
@@ -40,6 +41,7 @@ objects! {
     HwBody => Body, "a body";
     HwProfile => Profile, "a profile";
     HwPath => Path, "a path";
+    HwRegions => Regions, "a set of regions";
     HwMesh => crate::mesh::MeshObject, "a mesh";
     HwImport => crate::file::ImportObject, "an import";
     HwBytes => crate::file::BytesObject, "a byte buffer";

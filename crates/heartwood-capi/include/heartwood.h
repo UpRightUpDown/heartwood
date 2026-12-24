@@ -1,8 +1,8 @@
 /* Heartwood, a boundary representation solid modelling kernel: C interface.
  *
  * Objects
- *   Bodies, profiles, paths, meshes, imports and byte buffers live inside the
- *   library. A pointer to one is a name for it, not an address: do not read
+ *   Bodies, profiles, paths, regions, meshes, imports and byte buffers live inside
+ *   the library. A pointer to one is a name for it, not an address: do not read
  *   through it. Release every object with hw_free. A name is never given out
  *   twice while a program runs (on 32 bit systems, not before two thousand
  *   million others), so using an object after hw_free, freeing it twice, or
@@ -74,6 +74,7 @@ extern "C" {
 typedef struct HwBody HwBody;
 typedef struct HwProfile HwProfile;
 typedef struct HwPath HwPath;
+typedef struct HwRegions HwRegions;
 typedef struct HwMesh HwMesh;
 typedef struct HwImport HwImport;
 typedef struct HwBytes HwBytes;
@@ -90,7 +91,7 @@ typedef int32_t HwStatus;
 #define HW_ERROR_NOT_FOUND 3
 /* The boolean operation was refused. */
 #define HW_ERROR_BOOLEAN 4
-/* The drawing is not a profile. */
+/* The drawing is not a profile, or a sketch or offset was refused. */
 #define HW_ERROR_PROFILE 5
 /* The extrusion, turn or pipe was refused. */
 #define HW_ERROR_SWEEP 6
@@ -275,6 +276,106 @@ HW_API HwStatus hw_revolve(const HwProfile *profile, const HwAxis *axis, double 
                            HwBody **out);
 /* Moves a profile along a path that starts in its plane and square to it. */
 HW_API HwStatus hw_pipe(const HwProfile *profile, const HwPath *path, HwBody **out);
+
+/* ----------------------------------------------------------------- sketches */
+
+/* A curve of a sketch, in the x-y plane of a frame. Curves may cross, overlap and
+ * touch in any way. The numbers in `v`:
+ *
+ *   HW_SKETCH_LINE           two points
+ *   HW_SKETCH_ARC_THROUGH    start, a point on the way, end
+ *   HW_SKETCH_ARC_AROUND     centre, start, end; `turn` says which way around
+ *   HW_SKETCH_CIRCLE         centre, radius
+ *   HW_SKETCH_ELLIPSE        centre, two half axes, angle of the first one
+ *   HW_SKETCH_ELLIPSE_ARC    as above, and the angles where it starts and ends
+ *   HW_SKETCH_SPLINE         none: a smooth curve through `points`
+ *   HW_SKETCH_CLOSED_SPLINE  none: a smooth closed curve through `points`
+ *   HW_SKETCH_BEZIER         none: the curve with the control points `points`
+ *
+ * The others are 0. `points` and `count` matter for the last three only. */
+#define HW_SKETCH_LINE 0
+#define HW_SKETCH_ARC_THROUGH 1
+#define HW_SKETCH_ARC_AROUND 2
+#define HW_SKETCH_CIRCLE 3
+#define HW_SKETCH_ELLIPSE 4
+#define HW_SKETCH_ELLIPSE_ARC 5
+#define HW_SKETCH_SPLINE 6
+#define HW_SKETCH_CLOSED_SPLINE 7
+#define HW_SKETCH_BEZIER 8
+
+typedef struct HwCurve2 {
+    int32_t kind;
+    int32_t turn;
+    double v[7];
+    const HwVec2 *points;
+    size_t count;
+} HwCurve2;
+
+/* Cuts curves wherever they meet and finds all bounded regions, numbered from 0,
+ * from left to right by their leftmost points. Ends that miss another curve by up
+ * to `report` are listed as gaps. Those that miss by up to `close` are moved onto
+ * it first; 0 moves nothing. */
+HW_API HwStatus hw_sketch_regions(const HwFrame *frame, const HwCurve2 *curves, size_t count,
+                                  double report, double close, HwRegions **out);
+HW_API HwStatus hw_regions_count(const HwRegions *regions, size_t *out);
+/* Area of a region without its holes. */
+HW_API HwStatus hw_regions_area(const HwRegions *regions, uint32_t region, double *out);
+/* The region around a point, or HW_NONE when it is outside of all or on a curve.
+ * `piece` is the piece of a curve that it lies on, or HW_NONE. It may be NULL. */
+HW_API HwStatus hw_regions_at(const HwRegions *regions, double x, double y, uint32_t *region,
+                              uint32_t *piece);
+/* One or several regions as a profile. Curves between two of them vanish. */
+HW_API HwStatus hw_regions_profile(const HwRegions *regions, const uint32_t *which, size_t count,
+                                   HwProfile **out);
+
+/* A piece of a curve between two places where curves meet or end. A piece that
+ * several curves share has a row for each of them, with the same number. */
+typedef struct HwPiece {
+    uint32_t piece;
+    uint32_t curve;
+    /* Whether the piece runs the way the curve does. */
+    int32_t forward;
+    /* Whether it bounds nothing. */
+    int32_t loose;
+    /* The regions beside it, or HW_NONE. */
+    uint32_t left;
+    uint32_t right;
+    /* Numbers of the places at its ends. Pieces that meet have the same. */
+    uint32_t points[2];
+    HwVec2 start;
+    HwVec2 end;
+} HwPiece;
+HW_API HwStatus hw_regions_pieces(const HwRegions *regions, HwPiece *pieces, size_t capacity,
+                                  size_t *count);
+
+/* An end of a curve that nearly reaches another one. */
+typedef struct HwGap {
+    uint32_t curve;
+    /* Whether it is the start of the curve and not its end. */
+    int32_t at_start;
+    uint32_t other;
+    /* Whether it was closed. */
+    int32_t closed;
+    /* The end, and the closest place on the other curve. */
+    HwVec2 from;
+    HwVec2 to;
+    double size;
+} HwGap;
+HW_API HwStatus hw_regions_gaps(const HwRegions *regions, HwGap *gaps, size_t capacity,
+                                size_t *count);
+
+/* Moves the boundary of a profile outwards, or inwards when `distance` is negative.
+ * Parts may join, split and vanish. When nothing is left, *out is NULL and the
+ * status HW_OK. Corners are round when `sharp` is 0. Otherwise they are sharp
+ * unless their tip would be farther from the old corner than `sharp` times the
+ * distance. `tolerance` bounds the error for ellipses and splines; 0 stands for
+ * 1e-8. Lines and arcs are exact. */
+HW_API HwStatus hw_profile_offset(const HwProfile *profile, double distance, double sharp,
+                                  double tolerance, HwProfile **out);
+/* HW_UNION, HW_SUBTRACT or HW_INTERSECT of two profiles in one plane. When nothing
+ * is left, *out is NULL and the status HW_OK. */
+HW_API HwStatus hw_profile_boolean(const HwProfile *a, const HwProfile *b, int32_t operation,
+                                   HwProfile **out);
 
 /* ------------------------------------------------- measurements and checks */
 
