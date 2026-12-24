@@ -1,0 +1,18 @@
+[package]
+name = "heartwood-io"
+description = "Mesh files and guarded meshing for the Heartwood command line and C interface"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[features]
+default = ["parallel"]
+parallel = ["heartwood/parallel"]
+
+[dependencies]
+heartwood = { path = "../heartwood", default-features = false }
+
+[lints]
+workspace = true

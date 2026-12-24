@@ -1,0 +1,250 @@
+//! What the command line and the C interface have in common: file formats by
+//! name, meshes with a limit on their size, and several meshes in one file.
+
+#![forbid(unsafe_code)]
+
+use heartwood::geom::curve::arc_step;
+use heartwood::geom::{Curve, Surface};
+use heartwood::mesh::{Mesh, MeshOptions, export};
+use heartwood::topo::{Body, EdgeGeom, FaceId};
+use std::collections::HashMap;
+use std::fmt;
+use std::io::{self, Write};
+use std::path::Path;
+
+/// The file formats that Heartwood writes. It reads STEP only.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Format {
+    Step,
+    /// Binary STL.
+    Stl,
+    /// Text STL.
+    StlText,
+    Obj,
+    Ply,
+    /// Binary glTF.
+    Glb,
+}
+
+impl Format {
+    /// The format that belongs to the ending of a file name.
+    pub fn from_path(path: &Path) -> Option<Format> {
+        let ending = path.extension()?.to_str()?.to_ascii_lowercase();
+        Some(match &ending[..] {
+            "step" | "stp" | "p21" => Format::Step,
+            "stl" => Format::Stl,
+            "obj" => Format::Obj,
+            "ply" => Format::Ply,
+            "glb" => Format::Glb,
+            _ => return None,
+        })
+    }
+}
+
+/// The largest number of points that [`mesh`] agrees to make. Tolerances that
+/// are too small by a few zeros would otherwise use up all memory.
+pub const MOST_POINTS: f64 = if cfg!(target_pointer_width = "32") { 5e6 } else { 5e7 };
+
+/// Why a body was not meshed.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum MeshError {
+    /// A tolerance is zero, negative or not a number.
+    Options,
+    /// The mesh would have about this many points, more than [`MOST_POINTS`].
+    TooLarge(f64),
+}
+
+impl fmt::Display for MeshError {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        match self {
+            MeshError::Options => {
+                write!(f, "the chord and angle of a mesh must be positive numbers")
+            }
+            MeshError::TooLarge(n) => write!(
+                f,
+                "the mesh would have about {:.0} million points; use a larger chord or angle",
+                n / 1e6
+            ),
+        }
+    }
+}
+impl std::error::Error for MeshError {}
+
+/// Triangulates a body, unless the options are wrong or ask for a mesh that is
+/// too large.
+pub fn mesh(body: &Body, opt: &MeshOptions) -> Result<Mesh, MeshError> {
+    check(body, opt)?;
+    Ok(heartwood::mesh::mesh(body, opt))
+}
+
+/// Whether [`mesh`] would accept these options.
+pub fn check(body: &Body, opt: &MeshOptions) -> Result<(), MeshError> {
+    if !(opt.chord > 0.0 && opt.chord.is_finite() && opt.angle > 0.0 && opt.angle.is_finite()) {
+        return Err(MeshError::Options);
+    }
+    let n = points(body, opt);
+    if n > MOST_POINTS { Err(MeshError::TooLarge(n)) } else { Ok(()) }
+}
+
+/// About how many points a mesh will have, usually a little too many.
+pub fn points(body: &Body, opt: &MeshOptions) -> f64 {
+    let edges: HashMap<_, f64> =
+        body.edges().map(|(id, e)| (id, edge_points(&e.geom, opt))).collect();
+    // The mesher leaves half of the chord for the second direction.
+    let step = |r: f64| arc_step(r, 0.5 * opt.chord, opt.angle);
+    let inner = |(_, f): (FaceId, &heartwood::topo::Face)| {
+        let full = match &f.surface {
+            Surface::Sphere { r, .. } => 13.0 / (step(*r) * step(*r)),
+            Surface::Torus { major, minor, .. } => 40.0 / (step(major + minor) * step(*minor)),
+            _ => return 0.0,
+        };
+        if f.loops.is_empty() {
+            return full;
+        }
+        let rim: f64 = f.fins().map(|x| edges[&x.edge]).sum();
+        full.min(rim * rim / 8.0)
+    };
+    edges.values().sum::<f64>() + body.faces().map(inner).sum::<f64>()
+}
+
+/// About how many points an edge needs to stay within the tolerances.
+pub fn edge_points(g: &EdgeGeom, opt: &MeshOptions) -> f64 {
+    let chord = 0.5 * opt.chord;
+    match &g.curve {
+        Curve::Line { .. } => 2.0,
+        Curve::Circle { r, .. } => 2.0 + (g.t1 - g.t0) / arc_step(*r, chord, opt.angle),
+        c => {
+            // `n` even pieces of a curve with length `l` that turns by `a` are
+            // off by `l a / 8 n^2`. Halving the pieces wastes up to half.
+            const PIECES: usize = 16;
+            let at = |i: usize| c.d1(g.t0 + (g.t1 - g.t0) * i as f64 / PIECES as f64);
+            let (mut l, mut a, mut last) = (0.0, 0.0, at(0));
+            for i in 1..=PIECES {
+                let next = at(i);
+                l += last.0.dist(next.0);
+                a += last.1.angle(next.1);
+                last = next;
+            }
+            2.0 + 2.0 * (l * a / (8.0 * chord)).sqrt().max(a / opt.angle)
+        }
+    }
+}
+
+/// Several meshes as one. The faces get new numbers where two meshes would use
+/// the same one.
+pub fn join(meshes: &[Mesh]) -> Mesh {
+    let mut out = Mesh::default();
+    let mut next_face = 0;
+    for m in meshes {
+        let (p, n, f) = (out.positions.len() as u32, out.normals.len() as u32, next_face);
+        out.positions.extend_from_slice(&m.positions);
+        out.normals.extend_from_slice(&m.normals);
+        out.triangles.extend(m.triangles.iter().map(|t| t.map(|i| i + p)));
+        out.triangle_normals.extend(m.triangle_normals.iter().map(|t| t.map(|i| i + n)));
+        out.face_of_triangle.extend(m.face_of_triangle.iter().map(|x| FaceId(x.0 + f)));
+        out.bad_faces.extend(m.bad_faces.iter().map(|x| FaceId(x.0 + f)));
+        next_face += m.face_of_triangle.iter().map(|x| x.0 + 1).max().unwrap_or(0);
+    }
+    out
+}
+
+/// Writes meshes to one file. In glTF each stays an object of its own, in the
+/// other formats they are joined.
+pub fn write_meshes(format: Format, meshes: &[Mesh], out: &mut impl Write) -> io::Result<()> {
+    let joined;
+    let one = match meshes {
+        [one] => one,
+        _ if format == Format::Glb => return export::glb(meshes, out),
+        _ => {
+            joined = join(meshes);
+            &joined
+        }
+    };
+    match format {
+        Format::Step => {
+            Err(io::Error::new(io::ErrorKind::InvalidInput, "STEP files hold bodies, not meshes"))
+        }
+        Format::Stl => export::stl(one, out),
+        Format::StlText => export::stl_ascii(one, out),
+        Format::Obj => export::obj(one, out),
+        Format::Ply => export::ply(one, out),
+        Format::Glb => export::glb(std::slice::from_ref(one), out),
+    }
+}
+
+#[doc = include_str!("../README.md")]
+#[cfg(doctest)]
+struct Readme;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use heartwood::boolean::subtract;
+    use heartwood::math::Frame;
+    use heartwood::math::vec::vec3;
+    use heartwood::primitives::{block, cylinder, sphere, torus};
+
+    #[test]
+    fn the_estimate_is_close_to_the_real_number_of_points() {
+        let w = Frame::WORLD;
+        let ball = sphere(&w.at(vec3(5.0, 5.0, 9.0)), 4.0);
+        let cross = cylinder(&Frame::from_z(vec3(-9.0, 1.0, 5.0), vec3(1.0, 0.3, 0.1)), 2.0, 40.0);
+        let bodies = [
+            sphere(&w, 10.0),
+            torus(&w, 10.0, 2.0),
+            cylinder(&w, 5.0, 9.0),
+            subtract(&block(&w, vec3(10.0, 10.0, 10.0)), &ball).unwrap(),
+            subtract(&cylinder(&w, 6.0, 12.0), &cross).unwrap(),
+        ];
+        for b in &bodies {
+            for chord in [0.1, 0.01, 0.001] {
+                let opt = MeshOptions { chord, angle: 0.5 };
+                let (guess, real) =
+                    (points(b, &opt), mesh(b, &opt).unwrap().positions.len() as f64);
+                let k = guess / real;
+                assert!((0.5..6.0).contains(&k), "{guess} for {real} at {chord}");
+            }
+        }
+    }
+
+    #[test]
+    fn hopeless_tolerances_are_refused() {
+        let b = sphere(&Frame::WORLD, 10.0);
+        let go = |chord, angle| mesh(&b, &MeshOptions { chord, angle });
+        assert!(matches!(go(1e-12, 0.5), Err(MeshError::TooLarge(_))));
+        for bad in [0.0, -1.0, f64::NAN, f64::INFINITY] {
+            assert_eq!(go(bad, 0.5), Err(MeshError::Options));
+            assert_eq!(go(0.1, bad), Err(MeshError::Options));
+        }
+    }
+
+    #[test]
+    fn joined_meshes_keep_their_volume_and_their_faces_apart() {
+        let opt = MeshOptions::default();
+        let a = mesh(&block(&Frame::WORLD, vec3(1.0, 2.0, 3.0)), &opt).unwrap();
+        let b = mesh(&cylinder(&Frame::WORLD.at(vec3(5.0, 0.0, 0.0)), 1.0, 1.0), &opt).unwrap();
+        let both = join(&[a.clone(), b.clone()]);
+        assert!(both.is_closed());
+        assert!((both.volume() - a.volume() - b.volume()).abs() < 1e-9);
+        let mut faces = both.face_of_triangle.clone();
+        faces.dedup();
+        assert_eq!(faces.len(), 9);
+        let size = |f, m: &[Mesh]| {
+            let mut v = Vec::new();
+            write_meshes(f, m, &mut v).unwrap();
+            v.len()
+        };
+        let pair = [a, b];
+        assert_eq!(size(Format::Stl, &pair), 84 + 50 * both.triangles.len());
+        assert!(size(Format::Glb, &pair) > size(Format::Glb, &pair[..1]));
+        assert!(write_meshes(Format::Step, &pair, &mut Vec::new()).is_err());
+    }
+
+    #[test]
+    fn formats_follow_the_ending() {
+        let of = |s: &str| Format::from_path(s.as_ref());
+        assert_eq!(of("a/b.STP"), Some(Format::Step));
+        assert_eq!(of("part.v2.glb"), Some(Format::Glb));
+        assert_eq!((of("part"), of("part.x"), of(".stl")), (None, None, None));
+    }
+}

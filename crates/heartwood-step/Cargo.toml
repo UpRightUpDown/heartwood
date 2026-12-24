@@ -7,8 +7,12 @@ license.workspace = true
 repository.workspace = true
 rust-version.workspace = true
 
+[features]
+default = ["parallel"]
+parallel = ["heartwood/parallel"]
+
 [dependencies]
-heartwood = { path = "../heartwood" }
+heartwood = { path = "../heartwood", default-features = false }
 
 [lints]
 workspace = true
