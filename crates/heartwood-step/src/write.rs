@@ -11,8 +11,9 @@ use heartwood::geom::{Curve, Surface};
 use heartwood::math::{Frame, Point, Vec3};
 use heartwood::topo::{Edge, FaceId};
 use std::collections::HashMap;
-use std::hash::{BuildHasherDefault, Hasher};
+use std::hash::{BuildHasherDefault, DefaultHasher, Hash, Hasher};
 use std::io::{self, Write};
+use std::sync::Arc;
 
 /// Which application protocol the file follows.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
@@ -59,6 +60,8 @@ pub fn write(bodies: &[&Body], opts: &WriteOptions, out: impl Write) -> io::Resu
         next: 1,
         directions: HashMap::default(),
         last: ((Vec3::ZERO, Vec3::ZERO), (0, 0)),
+        patches: HashMap::new(),
+        known: HashMap::new(),
         tolerance: opts.tolerance.max(1e-9),
         fitted: false,
         finite: true,
@@ -94,6 +97,22 @@ impl Hasher for BitHash {
     }
 }
 
+/// A key for all that makes up a surface.
+fn numbers(s: &NurbsSurface) -> u128 {
+    let one = |start: u64| {
+        let mut h = DefaultHasher::new();
+        h.write_u64(start);
+        let sizes = (s.degrees(), s.counts());
+        sizes.hash(&mut h);
+        let knots = s.knots().0.iter().chain(s.knots().1);
+        for x in knots.chain(s.control_points().iter().flatten()) {
+            h.write_u64(x.to_bits());
+        }
+        h.finish() as u128
+    };
+    one(1) << 64 | one(2)
+}
+
 type Id = u64;
 
 const CHUNK: usize = 1 << 16;
@@ -106,6 +125,11 @@ struct Out<W> {
     directions: HashMap<(u64, u64, u64), Id, BuildHasherDefault<BitHash>>,
     /// The axes of the last placement and their instances.
     last: ((Vec3, Vec3), (Id, Id)),
+    /// Free-form surfaces by their numbers. Copies of a body have surfaces of
+    /// their own that are the same to the last bit.
+    patches: HashMap<u128, Id>,
+    /// The same by address, for the body that is being written.
+    known: HashMap<*const NurbsSurface, Id>,
     tolerance: f64,
     /// Whether any curve had to be approximated.
     fitted: bool,
@@ -345,6 +369,16 @@ impl<W: Write> Out<W> {
     }
 
     fn patch(&mut self, s: &NurbsSurface) -> Id {
+        let key = numbers(s);
+        if let Some(id) = self.patches.get(&key) {
+            return *id;
+        }
+        let id = self.new_patch(s);
+        self.patches.insert(key, id);
+        id
+    }
+
+    fn new_patch(&mut self, s: &NurbsSurface) -> Id {
         let (nu, nv) = s.counts();
         let net = s.control_points();
         let at = |i: usize, j: usize| place(&net[i + j * nu]);
@@ -475,6 +509,7 @@ impl<W: Write> Out<W> {
         messages: &mut Vec<String>,
     ) -> io::Result<()> {
         let plan = Plan::new(b);
+        self.known.clear();
         for f in &plan.failed {
             messages.push(format!("body {number}: found no seam for face {}", f.0));
         }
@@ -591,7 +626,14 @@ impl<W: Write> Out<W> {
         let surface = match cut.map(|c| &c.surface) {
             None => self.surface(&f.surface),
             Some(Shown::Turned(s)) => self.surface(s),
-            Some(Shown::Patch(s)) => self.patch(s),
+            Some(Shown::Patch(s)) => match self.known.get(&Arc::as_ptr(s)) {
+                Some(id) => *id,
+                None => {
+                    let id = self.patch(s);
+                    self.known.insert(Arc::as_ptr(s), id);
+                    id
+                }
+            },
         };
         let mut loops: Vec<Vec<Use>> = Vec::with_capacity(f.loops.len());
         for l in &f.loops {

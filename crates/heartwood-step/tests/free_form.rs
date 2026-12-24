@@ -9,8 +9,9 @@ use heartwood::audit::audit_body;
 use heartwood::geom::nurbs::NurbsSurface;
 use heartwood::geom::{Curve, Surface};
 use heartwood::mass::mass;
-use heartwood::math::Vec3;
+use heartwood::math::{Transform, Vec3};
 use heartwood::math::vec::vec3;
+use heartwood::primitives::block_between;
 use heartwood::sweep::extrude_surface;
 use heartwood::topo::check;
 use heartwood_step::{ErrorKind, Import, WriteOptions, read, write};
@@ -395,4 +396,37 @@ fn offsets_of_free_form_surfaces_are_refused() {
     let w = &import.warnings[0];
     assert_eq!(w.kind, ErrorKind::Unsupported);
     assert!(w.message.contains("free-form"), "{}", w.message);
+}
+
+#[test]
+fn faces_on_one_surface_share_it_in_the_file_and_in_the_body() {
+    // Grooves across the top of a slab leave many faces on one surface.
+    let mut b = slab(3, Vec3::ZERO);
+    for i in 0..9 {
+        let x = 3.0 + 4.0 * i as f64;
+        let groove = block_between(vec3(x, -1.0, 2.0), vec3(x + 1.0, 41.0, 30.0));
+        b = heartwood::boolean::subtract(&b, &groove).unwrap();
+    }
+    let shared = |b: &Body| {
+        let all = b.faces().filter_map(|f| f.1.surface.free());
+        let all: Vec<*const _> = all.map(|s| s as *const _).collect();
+        let mut own = all.clone();
+        own.sort();
+        own.dedup();
+        (all.len(), own.len())
+    };
+    let (faces, surfaces) = shared(&b);
+    assert!(faces >= 10 && surfaces < 7, "{faces} {surfaces}");
+    // A moved copy has a surface of its own for each face.
+    let moved = b.transformed(&Transform::translate(vec3(1.0, 2.0, 3.0)));
+    for b in [&b, &moved] {
+        let file = save("grooves", b);
+        let text = String::from_utf8_lossy(&file);
+        assert_eq!(text.matches("B_SPLINE_SURFACE_WITH_KNOTS(").count(), surfaces);
+        let import = read(&file).unwrap();
+        assert!(import.warnings.is_empty(), "{:?}", import.warnings);
+        assert_eq!(shared(&import.bodies[0]), (faces, surfaces));
+        let (v, w) = (mass(b).volume, mass(&import.bodies[0]).volume);
+        assert!((v - w).abs() < 1e-6 * v, "{v} {w}");
+    }
 }

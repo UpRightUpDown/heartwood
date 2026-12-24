@@ -8,7 +8,8 @@ use crate::sweep::Sweep;
 use heartwood::geom::nurbs::{NurbsCurve, NurbsError, NurbsSurface};
 use heartwood::geom::{Curve, Surface};
 use heartwood::math::{Frame, HALF_PI, Point, Transform, Vec3};
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
 use std::sync::Arc;
 
 /// Coordinates beyond this (in millimetres) are taken for garbage.
@@ -28,6 +29,8 @@ pub struct Geometry<'f, 'a> {
     /// Radians in one unit of angle.
     pub angle: f64,
     recent: Directions,
+    /// The free-form surfaces read so far. Many faces can lie on one of them.
+    patches: RefCell<HashMap<u64, Arc<NurbsSurface>>>,
 }
 
 /// A curve of the file. `same` is false when the kernel curve runs the other
@@ -44,7 +47,7 @@ pub enum SurfaceIn {
     Exact { surface: Surface, same: bool },
     /// A free-form surface as it is in the file, with the same natural normal.
     /// It may have creases and gaps.
-    Patch(NurbsSurface),
+    Patch(Arc<NurbsSurface>),
     /// The same, but how far it has to reach depends on the face.
     Swept(Sweep),
 }
@@ -57,6 +60,7 @@ impl<'f, 'a> Geometry<'f, 'a> {
             length,
             angle,
             recent,
+            patches: RefCell::default(),
         }
     }
     pub fn get(&self, id: u64) -> Result<Entity> {
@@ -375,6 +379,9 @@ impl<'f, 'a> Geometry<'f, 'a> {
                 .file
                 .error(e, ErrorKind::Value, "this surface refers to itself"));
         }
+        if let Some(s) = self.patches.borrow().get(&id) {
+            return Ok(SurfaceIn::Patch(s.clone()));
+        }
         let (name, mut c) = self.file.record(e)?;
         let natural = |surface| {
             Ok(SurfaceIn::Exact {
@@ -502,7 +509,11 @@ impl<'f, 'a> Geometry<'f, 'a> {
                     let s = s.to_nurbs().map_err(|m| self.refused(e, m))?;
                     match plane_of(&s) {
                         Some(surface) => natural(surface),
-                        None => Ok(SurfaceIn::Patch(s)),
+                        None => {
+                            let s = Arc::new(s);
+                            self.patches.borrow_mut().insert(id, s.clone());
+                            Ok(SurfaceIn::Patch(s))
+                        }
                     }
                 }
                 None => Err(self.wrong(e, "a surface")),

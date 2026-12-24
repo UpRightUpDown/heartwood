@@ -14,7 +14,7 @@ use crate::part21::{Entity, Result};
 use crate::shells::faces_outward;
 use crate::trail::params;
 use heartwood::Body;
-use heartwood::geom::nurbs::{NurbsCurve, NurbsError};
+use heartwood::geom::nurbs::{NurbsCurve, NurbsError, NurbsSurface};
 use heartwood::geom::{Curve, Surface};
 use heartwood::mass::{face_mass, volume};
 use heartwood::math::{Aabb, Point, Vec3, atan2};
@@ -138,6 +138,9 @@ pub struct Solid<'g, 'f, 'a> {
     /// Whether some shell gave no answer to that.
     unsure: bool,
     table: RefCell<Table>,
+    /// Free-form surfaces that are smooth as they are, by the address of the
+    /// one in the file and whether the face has a seam.
+    smooth: HashMap<(*const NurbsSurface, bool), Surface>,
     faces: Vec<FaceIn>,
     /// Edges of poly loops, by their end points.
     straight: HashMap<(u32, u32), u32>,
@@ -185,6 +188,7 @@ fn attempt(
         backwards,
         unsure: false,
         table: RefCell::default(),
+        smooth: HashMap::new(),
         faces: Vec::new(),
         straight: HashMap::new(),
         parts: HashMap::new(),
@@ -841,16 +845,28 @@ impl Solid<'_, '_, '_> {
                 });
                 return Ok(());
             }
-            SurfaceIn::Patch(s) => s,
+            SurfaceIn::Patch(s) => match self.smooth.get(&(Arc::as_ptr(&s), seam)) {
+                Some(surface) => {
+                    self.faces.push(FaceIn {
+                        surface: surface.clone(),
+                        sense: f.keep,
+                        loops: f.loops,
+                        hollow: f.hollow,
+                    });
+                    return Ok(());
+                }
+                None => s,
+            },
             SurfaceIn::Swept(s) => {
                 let points = self.points(&f.loops);
-                s.patch(&points).map_err(|m| match m {
+                let s = s.patch(&points).map_err(|m| match m {
                     NurbsError::EmptyDomain => {
                         let m = "nothing says where this swept surface ends";
                         self.error(at, ErrorKind::Value, m)
                     }
                     m => self.error(at, ErrorKind::Value, m.to_string()),
-                })?
+                });
+                Arc::new(s?)
             }
         };
         let faces = if let Some(p) = plane_of(&patch) {
@@ -859,7 +875,14 @@ impl Solid<'_, '_, '_> {
             // With a seam between them the ends have to meet, even if the file
             // is not very exact.
             let gap = if seam { 0.1 * MAX_GAP } else { ROUNDING };
-            let made = self.smooth_faces(tidy(patch, gap), f.keep, f.loops, f.id);
+            let whole = tidy(NurbsSurface::clone(&patch), gap);
+            let made = match Surface::nurbs(&whole) {
+                Ok(s) => {
+                    self.smooth.insert((Arc::as_ptr(&patch), seam), s.clone());
+                    Ok(vec![(s, f.loops)])
+                }
+                Err(_) => self.smooth_faces(whole, f.keep, f.loops, f.id),
+            };
             made.map_err(|m| match m {
                 Trouble::Surface(m) => self.error(at, ErrorKind::Value, m.to_string()),
                 Trouble::Off(edge, d) => self.too_far(edge, d),
