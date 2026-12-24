@@ -82,7 +82,7 @@ pub fn join<A: Send, B: Send>(
     b: impl FnOnce() -> B + Send,
 ) -> (A, B) {
     #[cfg(feature = "parallel")]
-    if ns >= WORTH {
+    if ns >= WORTH && rayon::current_num_threads() > 1 {
         return rayon::join(a, b);
     }
     let _ = ns;
