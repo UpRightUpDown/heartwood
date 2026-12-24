@@ -108,7 +108,11 @@ pub(super) struct Half {
     pub face: u32,
     pub next: u32,
     pub prev: u32,
+    /// Whether the edges around the vertex it leaves were gone through.
+    pub seen: bool,
 }
+
+const LOOSE: Half = Half { face: NONE, next: NONE, prev: NONE, seen: false };
 
 /// A vertex in the web.
 #[derive(Clone)]
@@ -213,6 +217,10 @@ impl<'a> Web<'a> {
     }
 
     /// Marks an edge and everything that hangs on its ends.
+    ///
+    /// Two parts of a body can touch in one corner. Then the edges around it
+    /// make two separate rounds, and each gets a corner of its own, because the
+    /// edit can take them apart.
     fn wake(&mut self, e: u32) {
         self.edges[e as usize].dirty = true;
         self.load_half(2 * e);
@@ -220,16 +228,25 @@ impl<'a> Web<'a> {
         for d in [1, 0] {
             // Half `2 e + d` ends in `v[d]`, so its twin leaves it.
             let v = self.edges[e as usize].v[d as usize];
-            if v == NONE || self.verts[v as usize].moved {
+            let first = 2 * e + 1 - d;
+            if v == NONE || self.half[first as usize].seen {
                 continue;
             }
-            let first = 2 * e + 1 - d;
-            self.verts[v as usize].moved = true;
-            self.verts[v as usize].p = None;
-            self.verts[v as usize].leave = first;
+            let knot = &mut self.verts[v as usize];
+            let v = if knot.moved {
+                let from = knot.from;
+                self.add_vert(from, first)
+            } else {
+                knot.moved = true;
+                knot.p = None;
+                knot.leave = first;
+                v
+            };
             let mut h = first;
             loop {
                 self.edges[(h / 2) as usize].dirty = true;
+                self.half[h as usize].seen = true;
+                self.set_end(h ^ 1, v);
                 h = self.half[h as usize].prev ^ 1;
                 self.load_half(h);
                 if h == first {
@@ -262,6 +279,10 @@ impl<'a> Web<'a> {
         f
     }
 
+    pub fn find_face(&self, id: FaceId) -> Option<u32> {
+        self.face_ix.get(&id.0).copied()
+    }
+
     pub fn find_edge(&self, id: EdgeId) -> Option<u32> {
         self.edge_ix.get(&id.0).copied()
     }
@@ -286,7 +307,7 @@ impl<'a> Web<'a> {
             seen: None,
             fail: None,
         });
-        self.half.extend([Half { face: NONE, next: NONE, prev: NONE }; 2]);
+        self.half.extend([LOOSE; 2]);
         self.edge_ix.insert(id.0, e);
         e
     }
@@ -451,7 +472,7 @@ impl<'a> Web<'a> {
             seen: None,
             fail: None,
         });
-        self.half.extend([Half { face: NONE, next: NONE, prev: NONE }; 2]);
+        self.half.extend([LOOSE; 2]);
         self.edges.len() as u32 - 1
     }
 

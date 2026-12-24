@@ -534,6 +534,48 @@ fn many_holes_close_one_by_one() {
 }
 
 #[test]
+fn parts_that_touch_in_a_corner_come_apart() {
+    // Two hollows inside a block that meet in one point.
+    let hollows = [boxed([2.0; 3], [3.0; 3]), boxed([5.0; 3], [4.0; 3])];
+    let b = subtract_all(&boxed([0.0; 3], [12.0; 3]), &hollows).unwrap();
+    assert_eq!(counts(&b), [18, 36, 23]);
+    everywhere(&b, |b, k, _| {
+        // Both shrink when the body grows.
+        let c = offset_body(b, 0.5 * k).unwrap();
+        expect(&c, [18, 36, 24], (13.0 * 13.0 * 13.0 - 8.0 - 27.0) * k * k * k);
+        // Growing, they would run into each other.
+        assert!(offset_body(b, -0.5 * k).is_err());
+        // One of them goes, and the other keeps its corner.
+        let one = b.shells().into_iter().find(|s| {
+            let v: f64 = s.iter().map(|&f| crate::mass::face_mass(b, f).area).sum();
+            (v - 6.0 * 9.0 * k * k).abs() < 1e-6 * k * k
+        });
+        let one = one.unwrap();
+        let c = delete_faces(b, &one).unwrap();
+        expect(&c, [12, 24, 16], (12.0 * 12.0 * 12.0 - 64.0) * k * k * k);
+        let list: Vec<(FaceId, f64)> = one.iter().map(|&f| (f, 0.5 * k)).collect();
+        let c = offset_faces(b, &list).unwrap();
+        expect(&c, [18, 36, 24], (12.0 * 12.0 * 12.0 - 8.0 - 64.0) * k * k * k);
+    });
+}
+
+#[test]
+fn a_side_does_not_pass_a_boss() {
+    // The bottom goes up past the root of a boss on the front.
+    let f = Frame::from_z(vec3(13.0, 2.0, 3.0), -Vec3::Y);
+    for tool in [cylinder(&f, 1.2, 6.0), cone(&f, 1.2, 1.0, 6.0)] {
+        let b = union(&boxed([0.0; 3], [40.0, 30.0, 16.0]), &tool).unwrap();
+        everywhere(&b, |b, k, t| {
+            let f = face_at(b, t.point(vec3(1.0, 1.0, 0.0)));
+            for d in [1.9, 2.5, 3.0, 4.1] {
+                let c = offset_faces(b, &[(f, -d * k)]);
+                assert!(matches!(c, Err(DirectError::Torn(_))), "{d}: {:?}", c.map(|c| counts(&c)));
+            }
+        });
+    }
+}
+
+#[test]
 fn ribs_and_flanges_close_up() {
     let k3 = |k: f64| k * k * k;
     // A rib on a block, away from its sides, and one that runs up to them.
@@ -543,7 +585,7 @@ fn ribs_and_flanges_close_up() {
         everywhere(&b, |b, k, _| {
             let c = offset_body(b, -2.0 * k).unwrap();
             expect(&c, [6, 12, 8], 36.0 * 26.0 * 16.0 * k3(k));
-            let c = offset_body(b, -1.0 * k).unwrap();
+            let c = offset_body(b, -k).unwrap();
             let rib = (w - 2.0) * 1.0 * 8.0;
             sound(&c);
             let v = crate::mass::volume(&c);

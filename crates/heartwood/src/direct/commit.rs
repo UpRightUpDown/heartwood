@@ -44,7 +44,11 @@ impl Web<'_> {
                 }
             }
         }
+        let used = self.corners_in_use();
         for (k, off) in self.verts.iter_mut().zip(off) {
+            if k.id.is_some() && used.contains(&k.id) {
+                k.id = VertId::NONE;
+            }
             if !k.live {
                 if k.id.is_some() {
                     out.verts.remove(k.id.0);
@@ -64,6 +68,42 @@ impl Web<'_> {
                 *out.verts.get_mut(k.id.0).unwrap() = Vertex { p, tol };
             }
         }
+    }
+
+    /// Corners that the edit moves or removes, and that edges outside the web
+    /// end in as well. That happens where two parts of a body touch in a point.
+    fn corners_in_use(&self) -> SmallVec<[VertId; 4]> {
+        let mut out = SmallVec::new();
+        let mut region = Aabb::EMPTY;
+        let mut ids: SmallVec<[VertId; 16]> = SmallVec::new();
+        for k in self.verts.iter().filter(|k| k.id.is_some() && (!k.live || k.moved)) {
+            let v = self.body.vertex(k.id);
+            if !k.live || k.p != Some(v.p) {
+                ids.push(k.id);
+                region.add(v.p);
+            }
+        }
+        if ids.is_empty() {
+            return out;
+        }
+        ids.sort_unstable();
+        let region = region.grow(TOL);
+        self.body.index.overlapping(self.body, &region, |f| {
+            let patch = self.find_face(f).map(|i| &self.faces[i as usize]);
+            if patch.is_some_and(|p| p.full) {
+                return;
+            }
+            for (i, l) in self.body.face(f).loops.iter().enumerate() {
+                if patch.is_some_and(|p| p.has_loaded(i as u32))
+                    || l.layout().is_some_and(|c| !c.bbox.overlaps(&region))
+                {
+                    continue;
+                }
+                let ends = l.iter().flat_map(|x| self.body.edge(x.edge).v);
+                out.extend(ends.filter(|v| v.is_some() && ids.binary_search(v).is_ok()));
+            }
+        });
+        out
     }
 
     /// Returns for every edge whether anything about it is new.
@@ -211,7 +251,7 @@ impl Web<'_> {
                     face = face.with_bbox(old.union(region));
                 }
             }
-            out.swap_face(p.id, face.into());
+            out.swap_face(p.id, face);
             let remade = remade[f];
             // A flat face changes within the box of its edges. A curved one can
             // bulge out of it, or grow as far as the tip of its cone.

@@ -16,9 +16,9 @@ use heartwood::math::vec::{vec2, vec3};
 use heartwood::math::{Aabb, Frame, Point, Transform, Vec3};
 use heartwood::primitives::*;
 use heartwood::query::{Side, closest_point, contains};
-use heartwood::topo::{Body, FaceId, check};
+use heartwood::topo::{Body, Face, FaceId, VertId, check};
 use std::collections::BTreeMap;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Instant;
 
 struct Dice(Rng);
@@ -114,9 +114,11 @@ fn part(r: &mut Dice) -> Part {
             .filter(|(_, f)| !body.faces().any(|(_, g)| same_carrier(&f.surface, &g.surface)))
             .map(|f| f.0)
             .collect();
-        // The rest is as before when every old face is still there once.
-        let old = b.face_count() - feature.len();
-        clean = old == body.face_count();
+        // The rest is as before when each surface has as many faces as it had.
+        let on = |b: &Body, g: &Face| {
+            b.faces().filter(|(_, f)| same_carrier(&f.surface, &g.surface)).count()
+        };
+        clean = body.faces().all(|(_, g)| on(&b, g) == on(&body, g));
         before = std::mem::replace(&mut body, b);
     }
     // Anywhere and at any size.
@@ -249,8 +251,21 @@ fn offset_is_right(a: &Body, b: &Body, d: f64, r: &mut Dice, what: &str) {
     }
 }
 
+/// Whether a corner only divides a curve. An edit can take such corners out.
+fn is_loose(b: &Body, v: VertId) -> bool {
+    b.edges().filter(|e| e.1.v.contains(&v)).count() < 3
+}
+
+/// The number of faces, edges and corners without those that only divide a
+/// curve.
+fn tight(b: &Body) -> [usize; 3] {
+    let n = b.vertices().filter(|v| is_loose(b, v.0)).count();
+    let [f, e, v] = counts(b);
+    [f, e - n, v - n]
+}
+
 fn same_body(a: &Body, b: &Body, what: &str) {
-    assert_eq!(counts(a), counts(b), "{what}: counts");
+    assert_eq!(tight(a), tight(b), "{what}: counts");
     let (v, w) = (mass::volume(a), mass::volume(b));
     assert!((v - w).abs() < 1e-6 * (1.0 + v.abs()), "{what}: volume {v} became {w}");
     for (id, v) in a.vertices() {
@@ -265,8 +280,7 @@ fn same_body(a: &Body, b: &Body, what: &str) {
             .map(|f| a.face(f).surface.dist(p).abs())
             .fold(0.0, f64::max);
         // A corner that only divides a curve can be anywhere on it.
-        let loose = a.edges().filter(|e| e.1.v.contains(&id)).count() < 3;
-        let w = if loose { 0.0 } else { p.dist(v.p) };
+        let w = if is_loose(a, id) { 0.0 } else { p.dist(v.p) };
         assert!(
             off < 1e-6 && w < 1e-3,
             "{what}: corner {id:?} is {w} away and {off} off its faces"
@@ -334,6 +348,10 @@ fn try_seed(seed: u64, tally: &mut Tally) {
         let what = format!("seed {seed}, offset face {} by {d}", f.0);
         let c = tally.run("one face", seed, || offset_faces(b, &[(f, d)]));
         if let Ok(c) = c {
+            if std::env::var_os("DIRECT_SHOW").is_some() {
+                println!("SHOW {what}");
+                show(&c);
+            }
             sound(&c, &what);
             if counts(&c) == counts(b)
                 && c.face(f).sense == b.face(f).sense
@@ -416,6 +434,12 @@ fn try_seed(seed: u64, tally: &mut Tally) {
             delete_faces(b, &part.feature)
         });
         if let Ok(c) = c {
+            if std::env::var_os("DIRECT_SHOW").is_some() {
+                println!("SHOW {what}");
+                show(&c);
+                println!("SHOW before the feature");
+                show(&part.before);
+            }
             sound(&c, &what);
             if part.clean {
                 let (v, w) = (mass::volume(&part.before), mass::volume(&c));
@@ -484,19 +508,27 @@ fn first_axis(b: &Body, up: Vec3) -> Vec3 {
         .unwrap_or(up)
 }
 
+/// Parts that once went wrong. They are tried every time.
+const HARD: [u64; 21] = [
+    676, 995, 1023, 1043, 1161, 1576, 1966, 1977, 2402, 2718, 3066, 3276, 4293, 4625, 6079, 6189,
+    7598, 8883, 9528, 9785, 11393,
+];
+
 #[test]
 fn direct_edits_of_random_parts() {
     let get =
         |name: &str, or: u64| std::env::var(name).ok().and_then(|s| s.parse().ok()).unwrap_or(or);
     let (first, n) = (get("DIRECT_FIRST", 0), get("DIRECT_SEEDS", 150));
-    let next = AtomicU64::new(first);
+    let hard = if first == 0 { &HARD[..] } else { &[] };
+    let seeds: Vec<u64> =
+        (first..first + n).chain(hard.iter().copied().filter(|&s| s >= n)).collect();
+    let next = AtomicUsize::new(0);
     let work = || {
         let (mut tally, mut failed) = (Tally::default(), Vec::new());
         loop {
-            let seed = next.fetch_add(1, Ordering::Relaxed);
-            if seed >= first + n {
+            let Some(&seed) = seeds.get(next.fetch_add(1, Ordering::Relaxed)) else {
                 return (tally, failed);
-            }
+            };
             let run = std::panic::AssertUnwindSafe(|| try_seed(seed, &mut tally));
             if let Err(e) = std::panic::catch_unwind(run) {
                 let why = e.downcast_ref::<String>().cloned();
@@ -524,5 +556,5 @@ fn direct_edits_of_random_parts() {
     println!("{:.2} s done in edits", tally.spent);
     failed.sort();
     failed.iter().take(40).for_each(|f| println!("FAIL {f}"));
-    assert!(failed.is_empty(), "{} of {n} parts failed", failed.len());
+    assert!(failed.is_empty(), "{} of {} parts failed", failed.len(), seeds.len());
 }

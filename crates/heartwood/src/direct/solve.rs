@@ -104,6 +104,17 @@ fn whole_turn(g: &EdgeGeom) -> Option<f64> {
     Some(EdgeGeom::new(g.curve.clone(), g.t0, g.t0 + w).length_hint())
 }
 
+/// Where two surfaces meet. `None` when that is not to be had: the tip of a cone
+/// that only just comes through another round surface makes a curve around it
+/// that is too small to follow.
+pub(super) fn crossing(a: &Surface, b: &Surface, region: &Aabb) -> Option<SurfacePair> {
+    let lost = |a: &Surface, b: &Surface| {
+        let (Surface::Cone { sin, .. }, Some(tip)) = (a, a.apex()) else { return false };
+        !b.is_plane() && region.contains(tip) && b.dist(tip).abs() * sin < 1e-5
+    };
+    (!lost(a, b) && !lost(b, a)).then(|| intersect_surfaces(a, b, region, TOL))
+}
+
 /// Whether the line through `m` along `d` lies on a plane, a cylinder or a cone.
 /// A short chord of a curve is close to these surfaces too, so its direction
 /// has to be right and not only its place.
@@ -543,7 +554,7 @@ impl Web<'_> {
         }
         let size = region.diagonal();
         let region = region.grow(2.0 * far + if ring { size } else { 0.1 * size } + 1e-3);
-        let SurfacePair::Meets { curves, .. } = intersect_surfaces(a, b, &region, TOL) else {
+        let Some(SurfacePair::Meets { curves, .. }) = crossing(a, b, &region) else {
             return Err(Flaw::Apart);
         };
         let off = |c: &Curve, p: Point, lo: f64| c.eval(c.project(p, lo)).dist(p);

@@ -170,7 +170,7 @@ pub fn draft(
     angle: f64,
 ) -> Result<Body> {
     let pull = pull.try_unit().filter(|p| p.is_finite()).ok_or(DirectError::BadInput)?;
-    if !(angle.abs() < 1.5) {
+    if !angle.is_finite() || angle.abs() >= 1.5 {
         return Err(DirectError::BadInput);
     }
     let mut changes = Vec::with_capacity(faces.len());

@@ -6,11 +6,12 @@
 //! they share and nowhere else, and no separate shell changed sides. Only the
 //! changed faces are looked at, against everything near them.
 
+use super::solve::crossing;
 use crate::TOL;
 use crate::boolean::point_in_body;
 use crate::bvh::Bvh;
 use crate::geom::{Curve, Surface};
-use crate::intersect::{SurfacePair, curve_surface, intersect_surfaces};
+use crate::intersect::{SurfacePair, curve_surface};
 use crate::mass::face_mass;
 use crate::math::poly::Zeros;
 use crate::math::{Aabb, Frame, Point, Vec3, angle_diff, atan2, sin_cos};
@@ -48,6 +49,8 @@ pub(super) struct Touched {
 impl Touched {
     /// Whether anything about the face can be different within a box.
     fn is_near(&self, b: &Aabb) -> bool {
+        // Edges in one plane can have boxes without any thickness.
+        let b = &b.grow(TOL);
         self.whole
             || self.region.overlaps(b)
                 && (self.remade
@@ -656,7 +659,7 @@ fn flat_fit(b: &Body, f: &Face, t: &Touched) -> bool {
     if near.len() <= MANY {
         return near.iter().all(|&i| near.iter().all(|&j| apart(i, j)));
     }
-    let tree = Bvh::new(near.iter().map(|&i| (boxes[i], i as u32)).collect());
+    let tree = Bvh::new(near.iter().map(|&i| (boxes[i].grow(TOL), i as u32)).collect());
     near.iter().all(|&i| {
         let ok = Cell::new(true);
         let p = some(i);
@@ -709,12 +712,14 @@ fn clash(b: &Body, f: &Look, g: &Look) -> bool {
         // The surfaces touch along the edge. Look for edges that go through.
         return pierces(b, f, g, &shared, &region) || pierces(b, g, f, &shared, &region);
     }
-    let curves = match intersect_surfaces(sf, sg, &region.grow(0.01 * region.diagonal()), TOL) {
-        SurfacePair::Coincident(_) => return overlap(b, f, g) || overlap(b, g, f),
-        SurfacePair::Meets { curves, .. } => curves,
+    let curves = match crossing(sf, sg, &region.grow(0.01 * region.diagonal())) {
+        Some(SurfacePair::Coincident(_)) => return overlap(b, f, g) || overlap(b, g, f),
+        Some(SurfacePair::Meets { curves, .. }) => curves,
+        // What cannot be checked must not pass.
+        _ => return true,
     };
     for c in &curves {
-        let (curve, w) = (&c.curve, c.closed.then(|| c.t1 - c.t0));
+        let (curve, w) = (&c.curve, c.closed.then_some(c.t1 - c.t0));
         let at = |p: Point| {
             let t = curve.project(p, c.t0);
             (curve.eval(t).dist(p) < 20.0 * TOL).then_some(t)
@@ -884,6 +889,7 @@ fn shells_stay(old: &Body, b: &Body, touched: &[&Touched], close: &[FaceId]) -> 
     for t in touched {
         region = region.union(t.region);
     }
+    let region = region.grow(TOL);
     let mut suspects: Vec<Vec<FaceId>> = Vec::new();
     let starts = close.iter().copied().filter(|&f| !is_touched(f));
     'next: for start in starts.chain(touched.iter().map(|t| t.id)) {
