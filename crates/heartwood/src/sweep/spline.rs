@@ -30,7 +30,7 @@ pub(crate) fn place(h: &[f64; 3]) -> Vec2 {
 }
 
 /// The pieces of a curve, in order.
-pub(super) fn nets(c: &NurbsCurve) -> impl Iterator<Item = Net> + '_ {
+pub(crate) fn nets(c: &NurbsCurve) -> impl Iterator<Item = Net> + '_ {
     c.spans().map(|s| s.points.iter().map(|h| [h[0], h[1], h[3]]).collect())
 }
 

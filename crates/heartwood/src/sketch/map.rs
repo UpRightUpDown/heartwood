@@ -9,7 +9,7 @@
 
 use super::SketchError;
 use super::arrange::{Edge, Pieces, rect};
-use super::curve::{backing, closest, heading, part};
+use super::curve::{backing, beside, closest, heading, part};
 use super::nodes::{find, unite};
 use super::tree::{Rect, Tree};
 use crate::TOL;
@@ -102,13 +102,23 @@ impl Map {
             tree: OnceLock::new(),
         };
         map.turn_around()?;
-        #[cfg(test)]
+        #[cfg(any())]
         if std::env::var("SKETCH_TRACE").is_ok() {
             for v in 0..n {
-                println!("node {v} {:?}: {:?}", map.at[v], &map.out[map.first[v] as usize..map.first[v + 1] as usize]);
+                println!(
+                    "node {v} {:?}: {:?}",
+                    map.at[v],
+                    &map.out[map.first[v] as usize..map.first[v + 1] as usize]
+                );
             }
             for (e, x) in map.edges.iter().enumerate() {
-                println!("edge {e} {:?} curve {} {:?} {:?}", x.ends, x.from[0].curve, heading(&x.seg), backing(&x.seg));
+                println!(
+                    "edge {e} {:?} curve {} {:?} {:?}",
+                    x.ends,
+                    x.from[0].curve,
+                    heading(&x.seg),
+                    backing(&x.seg)
+                );
             }
         }
         let mut of = map.trace();
@@ -198,7 +208,7 @@ impl Map {
             for i in 1..g.len() {
                 let mut k = i;
                 while k > 0 {
-                    match self.left_of(v, g[k - 1].1, g[k].1) {
+                    match self.left_of(g[k - 1].1, g[k].1) {
                         Some(true) => break,
                         Some(false) => {}
                         None => {
@@ -222,11 +232,8 @@ impl Map {
 
     /// Whether the half `b` leaves the node to the left of `a`.
     ///
-    /// Both start out in nearly the same direction, and at first they are together
-    /// within the tolerance, where the sign of the gap means nothing. There is no
-    /// other contact before the shorter one ends. So the first place where they are
-    /// apart decides, walking outwards.
-    fn left_of(&self, v: usize, a: Half, b: Half) -> Option<bool> {
+    /// Both start out in nearly the same direction.
+    fn left_of(&self, a: Half, b: Half) -> Option<bool> {
         let (s, t) = (&self.edges[a as usize / 2].seg, &self.edges[b as usize / 2].seg);
         if s.is_line() && t.is_line() {
             let way = |s: &Segment, h: Half| if h & 1 == 0 { s.b - s.a } else { s.a - s.b };
@@ -245,38 +252,7 @@ impl Map {
             if s.is_ring() { part(&s, (0.0, 0.5), s.a, s.point_at(0.5))?.pop() } else { Some(s) }
         };
         let (p, q) = (seg(s, a)?, seg(t, b)?);
-        let swap = p.length() > q.length();
-        let (p, q) = if swap { (q, p) } else { (p, q) };
-        let mut best = 0.0f64;
-        let mut look = |k: f64| {
-            let x = p.point_at(k);
-            let (u, y) = closest(&q, x);
-            // Beside an end of the other one there is no left and right.
-            if u <= 0.0 || u >= 1.0 {
-                return false;
-            }
-            let ahead = q.point_at((u + 1e-4).min(1.0)) - q.point_at((u - 1e-4).max(0.0));
-            let gap = dist(x, y).copysign(ahead.cross(x - y));
-            if gap.abs() > best.abs() {
-                best = gap;
-            }
-            gap.abs() > TOL
-        };
-        let mut k = 2.0 * TOL / p.length();
-        while k < 0.5 && !look(k) {
-            k *= 2.0;
-        }
-        if k >= 0.5 {
-            let _ = look(0.5) || look(0.7) || look(0.9);
-        }
-        #[cfg(test)]
-        if std::env::var("SKETCH_TRACE").is_ok() {
-            println!("order {v} {a} {b}: swap {swap} best {best:e} k {k}");
-        }
-        // Rounding decides below this.
-        let o = self.at[v];
-        let left = (best > 0.0) == swap;
-        (best.abs() > 1e-3 * TOL + 4.0 * f64::EPSILON * (o.x.abs() + o.y.abs())).then_some(left)
+        beside(&p, &q).map(|gap| gap > 0.0)
     }
 
     /// Leaves out the loose pieces around every node.

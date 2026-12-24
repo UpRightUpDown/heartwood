@@ -44,6 +44,7 @@ mod meet;
 mod nodes;
 mod offset;
 mod outline;
+mod parallel;
 mod regions;
 #[cfg(test)]
 mod tests;

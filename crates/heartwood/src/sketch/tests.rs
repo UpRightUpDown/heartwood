@@ -424,9 +424,8 @@ fn random_regions_make_good_solids() {
 /// moved by up to `blur`.
 fn on_a_grid(rng: &mut Rng, n: usize, m: &Move, blur: f64, kinds: u64) -> Sketch {
     let mut s = Sketch::on(W);
-    let near = |rng: &mut Rng, size: u64| {
-        (rng.next_u64() % size) as f64 + blur * (2.0 * rng.unit() - 1.0)
-    };
+    let near =
+        |rng: &mut Rng, size: u64| (rng.next_u64() % size) as f64 + blur * (2.0 * rng.unit() - 1.0);
     while s.len() < n {
         let mut p = || {
             let (x, y) = (near(rng, 7), near(rng, 7));
@@ -522,7 +521,10 @@ fn sketches_on_a_grid_survive_overlaps_and_touches() {
             for x in &small.segs {
                 match &x.shape {
                     crate::sweep::Shape::Spline(c) => {
-                        println!("    {:?}", c.control_points().iter().map(|h| (h[0], h[1])).collect::<Vec<_>>())
+                        println!(
+                            "    {:?}",
+                            c.control_points().iter().map(|h| (h[0], h[1])).collect::<Vec<_>>()
+                        )
                     }
                     shape => println!("    {:?} {:?} {shape:?}", (x.a.x, x.a.y), (x.b.x, x.b.y)),
                 }
@@ -543,30 +545,377 @@ fn trace_one() {
             s.line((-3002.0, 5004.0), (-3002.0, 5001.0));
         }
         Ok("1") => {
-            s.arc_around((-3004.000000008158, 5000.999999997849), (-3001.9999995226394, 5000.999999997849), (-3001.9999995226394, 5000.999999997849), Turn::Left);
-            s.ellipse((-3003.9999994450964, 5001.000000703316), (2.0000006095724796, 1.9999991338619374), PI / 2.0);
+            s.arc_around(
+                (-3004.000000008158, 5000.999999997849),
+                (-3001.9999995226394, 5000.999999997849),
+                (-3001.9999995226394, 5000.999999997849),
+                Turn::Left,
+            );
+            s.ellipse(
+                (-3003.9999994450964, 5001.000000703316),
+                (2.0000006095724796, 1.9999991338619374),
+                PI / 2.0,
+            );
         }
         Ok("2") => {
-            s.line((10.340335702812432, -9.43437589724436), (9.847876155779867, -7.253210077700568));
-            s.bezier(&[(6.709713305380945, -11.629502305989888), (13.000000084343881, -6.999999993782241), (10.340335713411639, -9.434375748213554)]);
-            s.line((12.521501407119471, -8.941916289317248), (9.608626889689573, -8.22416839752577));
+            s.line(
+                (10.340335702812432, -9.43437589724436),
+                (9.847876155779867, -7.253210077700568),
+            );
+            s.bezier(&[
+                (6.709713305380945, -11.629502305989888),
+                (13.000000084343881, -6.999999993782241),
+                (10.340335713411639, -9.434375748213554),
+            ]);
+            s.line(
+                (12.521501407119471, -8.941916289317248),
+                (9.608626889689573, -8.22416839752577),
+            );
         }
         Ok("3") => {
-            s.ellipse((6.709645247324156, -11.629406508781312), (0.9999502768288878, 1.0000881339088874), crate::math::atan2(0.23924932921398243, -0.9709581651495905));
-            s.arc_around((8.763002779584289, -9.186127207433405), (10.087093082990659, -6.282150285445031), (10.832798073661515, -11.615580754145427), Turn::Left);
+            s.ellipse(
+                (6.709645247324156, -11.629406508781312),
+                (0.9999502768288878, 1.0000881339088874),
+                crate::math::atan2(0.23924932921398243, -0.9709581651495905),
+            );
+            s.arc_around(
+                (8.763002779584289, -9.186127207433405),
+                (10.087093082990659, -6.282150285445031),
+                (10.832798073661515, -11.615580754145427),
+                Turn::Left,
+            );
             s.circle((6.709596370279482, -11.629560894622063), 1.0000546963133452);
         }
         Ok("4") => {
-            s.ellipse((5.000000001623247, 1.9999999800570374), (1.9999999884913298, 1.9999999362646732), 0.0);
+            s.ellipse(
+                (5.000000001623247, 1.9999999800570374),
+                (1.9999999884913298, 1.9999999362646732),
+                0.0,
+            );
             s.circle((4.99999991964979, 3.0000000080604408), 3.0000000170118817);
             s.circle((3.9999999656018557, -8.323407711739852e-8), 1.0000000331035763);
         }
         Ok("5") => {
             s.circle((-3001.999999951029, 5002.000000035637), 0.9999999848560037);
             s.circle((-3004.000000018793, 5000.999999931913), 1.9999999893657332);
-            s.line((-3001.9999999325064, 5000.999999957142), (-2999.9999999876027, 5001.999999959175));
+            s.line(
+                (-3001.9999999325064, 5000.999999957142),
+                (-2999.9999999876027, 5001.999999959175),
+            );
         }
         _ => {}
     }
     println!("{:?}", fault_of(&s));
+}
+
+// -------------------------------------------------------------------- offsets
+
+/// Distance of a point from a profile, negative inside, straight from the segments.
+fn signed(p: &Profile, x: Vec2) -> f64 {
+    let mut d = f64::INFINITY;
+    let mut inside = false;
+    for s in &p.segs {
+        d = d.min((curve::closest(s, x).1 - x).norm());
+        crate::sweep::contact::cross(s, x, false, |_, _| inside = !inside);
+    }
+    if inside { -d } else { d }
+}
+
+/// Compares an offset with the distances of random points, and its boundary with the
+/// old one.
+#[track_caller]
+fn judge(p: &Profile, d: f64, q: &Option<Profile>, sharp: bool, tol: f64, rng: &mut Rng) {
+    let mut b = tree::Rect::EMPTY;
+    p.segs.iter().for_each(|s| b = b.with(&arrange::rect(s)));
+    let b = b.grow(d.max(0.0) * 1.2 + 0.1);
+    let size = b.hi - b.lo;
+    for _ in 0..300 {
+        let x = b.lo + vec2(rng.unit() * size.x, rng.unit() * size.y);
+        let old = signed(p, x);
+        if (old - d).abs() < 1e-6 + 2.0 * tol {
+            continue;
+        }
+        let new = q.as_ref().map_or(1.0, |q| signed(q, x));
+        // Sharp corners add to a profile that grows, and take away from the inside.
+        if !sharp || (old < d) == (d > 0.0) {
+            assert_eq!(new < 0.0, old < d, "{x:?} at {old} for {d}");
+        }
+    }
+    for s in q.iter().flat_map(|q| &q.segs) {
+        for k in [0.0, 0.31, 0.5, 0.77] {
+            let x = s.point_at(k);
+            let off = p.segs.iter().map(|o| (curve::closest(o, x).1 - x).norm());
+            let off = off.fold(f64::INFINITY, f64::min);
+            assert!(off >= d.abs() - 2e-7 - tol, "{off} for {d} at {x:?} on {s:?}");
+            assert!(sharp || off <= d.abs() + 2e-7 + tol, "{off} for {d} at {x:?}");
+        }
+    }
+    if let Some(q) = q {
+        let body = match extrude(q, Vec3::Z) {
+            Ok(b) => b,
+            // Hundreds of metres out, a control point is known to about 1e-10. A span
+            // of a spline that was cut next to a knot is too short then for its
+            // direction to be as exact as a smooth surface has to be.
+            Err(crate::sweep::SweepError::Surface(_)) if q.segs[0].a.norm() > 1e5 => return,
+            Err(e) => panic!("{e}"),
+        };
+        check(&body, TOL).unwrap();
+        assert!((volume(&body) - q.area()).abs() < 1e-7 * q.area().max(1.0));
+    }
+}
+
+const SHARP: OffsetOptions =
+    OffsetOptions { corners: Corners::Sharp { limit: f64::INFINITY }, tolerance: 1e-8 };
+
+#[test]
+fn a_rectangle_moves_out_with_round_and_sharp_corners_and_in_until_it_is_gone() {
+    let mut rng = Rng::new(1);
+    for m in moves() {
+        let c = [m.at(0.0, 0.0), m.at(6.0, 0.0), m.at(6.0, 4.0), m.at(0.0, 4.0)];
+        let p = Profile::on(W).polygon(&c).build().unwrap();
+        let q = offset(&p, 0.5).unwrap();
+        assert!((q.as_ref().unwrap().area() - (24.0 + 10.0 + PI / 4.0)).abs() < 1e-7);
+        assert_eq!(q.as_ref().unwrap().segs.len(), 8);
+        judge(&p, 0.5, &q, false, 0.0, &mut rng);
+        let q = offset_with(&p, 0.5, &SHARP).unwrap();
+        assert!((q.as_ref().unwrap().area() - 35.0).abs() < 1e-7);
+        assert_eq!(q.as_ref().unwrap().segs.len(), 4);
+        judge(&p, 0.5, &q, true, 0.0, &mut rng);
+        for d in [0.3, 1.0, 1.9, 1.999] {
+            let q = offset(&p, -d).unwrap();
+            assert!((q.as_ref().unwrap().area() - (6.0 - 2.0 * d) * (4.0 - 2.0 * d)).abs() < 1e-7);
+            assert_eq!(q.as_ref().unwrap().segs.len(), 4);
+        }
+        for d in [2.001, 2.5, 3.5, 7.0, 40.0] {
+            assert!(offset(&p, -d).unwrap().is_none(), "{d}");
+            assert!(offset_with(&p, -d, &SHARP).unwrap().is_none(), "{d}");
+        }
+    }
+}
+
+#[test]
+fn an_offset_splits_joins_and_closes() {
+    let mut rng = Rng::new(2);
+    for m in moves() {
+        // Two rooms with a passage of width 1 between them.
+        let c = [
+            (0.0, 0.0),
+            (4.0, 0.0),
+            (4.0, 1.5),
+            (6.0, 1.5),
+            (6.0, 0.0),
+            (10.0, 0.0),
+            (10.0, 4.0),
+            (6.0, 4.0),
+            (6.0, 2.5),
+            (4.0, 2.5),
+            (4.0, 4.0),
+            (0.0, 4.0),
+        ]
+        .map(|(x, y)| m.at(x, y));
+        let p = Profile::on(W).polygon(&c).build().unwrap();
+        let q = offset(&p, -0.6).unwrap();
+        assert_eq!(q.as_ref().unwrap().wires.len(), 2);
+        judge(&p, -0.6, &q, false, 0.0, &mut rng);
+        let q = offset_with(&p, -0.6, &SHARP).unwrap();
+        assert!((q.as_ref().unwrap().area() - 2.0 * 2.8 * 2.8).abs() < 1e-7);
+        // A letter C whose mouth closes, which leaves a hole.
+        let c = [
+            (0.0, 0.0),
+            (6.0, 0.0),
+            (6.0, 2.5),
+            (5.0, 2.5),
+            (5.0, 1.0),
+            (1.0, 1.0),
+            (1.0, 5.0),
+            (5.0, 5.0),
+            (5.0, 3.5),
+            (6.0, 3.5),
+            (6.0, 6.0),
+            (0.0, 6.0),
+        ]
+        .map(|(x, y)| m.at(x, y));
+        let p = Profile::on(W).polygon(&c).build().unwrap();
+        for d in [0.4, 0.6, 1.0, 1.9, 2.1] {
+            let q = offset(&p, d).unwrap();
+            let wires = if d > 0.5 && d < 2.0 { 2 } else { 1 };
+            assert_eq!(q.as_ref().unwrap().wires.len(), wires, "{d}");
+            judge(&p, d, &q, false, 0.0, &mut rng);
+        }
+        // Holes shrink and vanish, and grow into each other and the outside.
+        let mut draw = Profile::on(W);
+        draw.polygon(&[m.at(0.0, 0.0), m.at(10.0, 0.0), m.at(10.0, 5.0), m.at(0.0, 5.0)]);
+        draw.circle(m.at(3.0, 2.5), 1.0).circle(m.at(6.0, 2.5), 0.5);
+        let p = draw.build().unwrap();
+        for d in [0.4, 0.7, 1.2, -0.3, -0.6, -0.8, -1.2, -1.6, -2.4, -2.6] {
+            let q = offset(&p, d).unwrap();
+            judge(&p, d, &q, false, 0.0, &mut rng);
+        }
+        assert_eq!(offset(&p, 0.7).unwrap().unwrap().wires.len(), 2);
+        assert_eq!(offset(&p, 1.2).unwrap().unwrap().wires.len(), 1);
+    }
+}
+
+#[test]
+fn arcs_stay_arcs_and_splines_keep_the_tolerance() {
+    let mut rng = Rng::new(3);
+    for m in moves() {
+        let mut draw = Profile::on(W);
+        draw.move_to(m.at(0.0, 0.0)).line_to(m.at(8.0, 0.0));
+        draw.tangent_arc_to(m.at(8.0, 4.0)).line_to(m.at(5.0, 4.0));
+        draw.arc_through(m.at(4.0, 3.0), m.at(3.0, 4.0)).line_to(m.at(0.0, 4.0)).close();
+        let p = draw.build().unwrap();
+        for d in [0.5, 0.99, 1.0, 1.5, 3.0, -0.5, -0.9, -1.3, -1.8, -2.2] {
+            for options in [OffsetOptions::default(), SHARP] {
+                let q = offset_with(&p, d, &options).unwrap();
+                assert!(q.iter().flat_map(|q| &q.segs).all(|s| !s.is_spline()));
+                judge(&p, d, &q, options == SHARP, 0.0, &mut rng);
+            }
+        }
+        // An ellipse and a spline with a tight bend.
+        let e = Profile::on(W).ellipse(m.at(0.0, 0.0), (4.0, 2.0), m.angle()).build().unwrap();
+        let s = Profile::on(W)
+            .move_to(m.at(0.0, 0.0))
+            .spline_to(&[m.at(1.0, 2.0), m.at(4.0, 5.0), m.at(7.0, 2.0), m.at(8.0, 0.0)])
+            .line_to(m.at(4.0, -2.0))
+            .close()
+            .build()
+            .unwrap();
+        for d in [0.3, 1.0, 3.0, -0.3, -0.9, -1.1, -1.5, -1.9, -2.5] {
+            for p in [&e, &s] {
+                let q = offset(p, d).unwrap();
+                judge(p, d, &q, false, 1e-8, &mut rng);
+            }
+        }
+        // Outwards, Steiner's formula with the length of the ellipse.
+        let l = 19.376896441095354;
+        let q = offset(&e, 1.0).unwrap().unwrap();
+        let far = (m.o.x.abs() + m.o.y.abs()) * 1e-12;
+        assert!((q.area() - (8.0 * PI + l + PI)).abs() < 1e-6 + far, "{}", q.area());
+    }
+}
+
+/// A closed wire of lines, arcs and splines that does not cross itself: a star with
+/// random radii.
+fn star(rng: &mut Rng, n: usize, m: &Move, c: (f64, f64), r: f64, kinds: u64) -> sweep_draw::Draw {
+    use crate::sweep::Draw;
+    let mut at = |k: usize| {
+        let a = TAU * (k as f64 + 0.6 * rng.unit()) / n as f64;
+        let l = r * (0.35 + 0.65 * rng.unit());
+        let (s, k) = sin_cos(a);
+        m.at(c.0 + l * k, c.1 + l * s)
+    };
+    let p: Vec<Vec2> = (0..n).map(&mut at).collect();
+    let mut d: Draw = Profile::on(W);
+    d.move_to(p[0]);
+    for k in 1..=n {
+        let (a, b) = (p[k - 1], p[k % n]);
+        let mid = a.lerp(b, 0.5) + perp(b - a) * (0.4 * (rng.unit() - 0.5));
+        match rng.next_u64() % kinds {
+            0 | 1 => d.line_to(b),
+            2 => d.arc_through(mid, b),
+            _ => d.spline_to(&[mid, b]),
+        };
+    }
+    d.close();
+    d
+}
+use crate::sweep::draw as sweep_draw;
+
+#[test]
+fn random_offsets_agree_with_the_distance() {
+    let number = |name: &str, or: u64| std::env::var(name).map_or(or, |x| x.parse().unwrap());
+    let mut rng = Rng::new(number("SKETCH_SEED", 30));
+    let (mut made, mut refused) = (0, Vec::new());
+    for round in 0..number("SKETCH_ROUNDS", 150) as usize {
+        let m = moves()[round % 5];
+        let kinds = [2, 3, 4][round / 5 % 3];
+        let n = 3 + (rng.next_u64() % 9) as usize;
+        let mut d = star(&mut rng, n, &m, (0.0, 0.0), 5.0, kinds);
+        if round % 2 == 0 {
+            d.circle(m.at(0.0, 0.0), 0.3 + 0.7 * rng.unit());
+        }
+        let Ok(p) = d.build() else { continue };
+        made += 1;
+        for d in [0.05, 0.4, 1.3, 4.0, 11.0, -0.02, -0.1, -0.4, -0.9, -1.4, -2.0, -6.0] {
+            let d = d * (0.7 + 0.6 * rng.unit());
+            for options in [OffsetOptions::default(), SHARP] {
+                if let Some(only) = std::env::var("SKETCH_AT").ok().filter(|x| x != "all") {
+                    if only != format!("{d:.5}") {
+                        continue;
+                    }
+                    for s in &p.segs {
+                        println!("{:?} {:?} {:?}", s.a - m.o, s.b - m.o, s.shape);
+                    }
+                    for s in offset_with(&p, d, &options).unwrap().unwrap().segs {
+                        println!("  new {:?} {:?} {:?}", s.a - m.o, s.b - m.o, s.shape);
+                    }
+                }
+                if std::env::var("SKETCH_AT").is_ok_and(|x| x == "all") {
+                    println!("round {round} d {d:.5} {:?} {:?}", options.corners, m.o);
+                }
+                match offset_with(&p, d, &options) {
+                    Ok(q) => judge(&p, d, &q, options == SHARP, 1e-8, &mut Rng::new(round as u64)),
+                    Err(e) => refused.push((round, d, e)),
+                }
+            }
+        }
+    }
+    println!("{made} profiles, refused: {refused:#?}");
+    assert!(made > 40 && refused.is_empty(), "{refused:?}");
+}
+
+#[test]
+fn profiles_are_joined_subtracted_and_intersected() {
+    let mut rng = Rng::new(31);
+    for round in 0..60 {
+        let m = moves()[round % 5];
+        let kinds = [2, 3, 4][round / 5 % 3];
+        let mut d = star(&mut rng, 7, &m, (0.0, 0.0), 5.0, kinds);
+        d.circle(m.at(0.0, 0.0), 0.9);
+        let e = star(&mut rng, 5, &m, (2.0, 1.0), 4.0, kinds);
+        let (Ok(a), Ok(b)) = (d.build(), e.build()) else { continue };
+        let of = |how| {
+            combine(&a, &b, how)
+                .unwrap_or_else(|e| panic!("{round} {how:?}: {e} {:#?} {:#?}", a.segs, b.segs))
+        };
+        let area = |p: &Option<Profile>| p.as_ref().map_or(0.0, |p| p.area());
+        let (u, s, i) = (of(Combine::Union), of(Combine::Subtract), of(Combine::Intersect));
+        assert!((area(&u) + area(&i) - a.area() - b.area()).abs() < 1e-6);
+        assert!((area(&s) + area(&i) - a.area()).abs() < 1e-6);
+        for _ in 0..200 {
+            let x = m.at(12.0 * rng.unit() - 6.0, 12.0 * rng.unit() - 6.0);
+            let (p, q) = (signed(&a, x), signed(&b, x));
+            if p.abs().min(q.abs()) < 1e-6 {
+                continue;
+            }
+            let (p, q) = (p < 0.0, q < 0.0);
+            let is = |r: &Option<Profile>| r.as_ref().is_some_and(|r| signed(r, x) < 0.0);
+            assert_eq!([is(&u), is(&s), is(&i)], [p || q, p && !q, p && q]);
+        }
+        for r in [&u, &s, &i].into_iter().flatten() {
+            let body = extrude(r, Vec3::Z).unwrap();
+            check(&body, TOL).unwrap();
+        }
+        // The same plane, seen from behind and from elsewhere.
+        let f = Frame::from_zx(m_up(m.at(3.0, 4.0)), -Vec3::Z, Vec3::new(0.6, 0.8, 0.0));
+        let same = a.placed(W);
+        let mirror = Profile { frame: f, ..seen(&b, &f) };
+        let v = combine(&same, &mirror, Combine::Union).unwrap();
+        assert!((area(&v) - area(&u)).abs() < 1e-6);
+        let off = Profile { frame: f.at(f.o + Vec3::Z * 1e-6), ..mirror };
+        assert_eq!(combine(&a, &off, Combine::Union).err(), Some(SketchError::Planes));
+    }
+}
+
+fn m_up(p: Vec2) -> Vec3 {
+    Vec3::new(p.x, p.y, 0.0)
+}
+
+/// The profile as drawn on a frame that looks at the same plane from behind.
+fn seen(p: &Profile, f: &Frame) -> Profile {
+    let flat = |v: Vec3| vec2(v.x, v.y);
+    let (o, x, y) = (flat(f.o), flat(f.x), flat(f.y));
+    let turn = |s: &Segment| s.seen_from(o, x, -y).mirrored();
+    Profile { segs: p.segs.iter().map(turn).collect(), ..p.clone() }
 }

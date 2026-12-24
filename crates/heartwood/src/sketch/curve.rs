@@ -282,3 +282,39 @@ fn away<'a>(points: impl Iterator<Item = &'a [f64; 4]>) -> Vec2 {
     }
     last
 }
+
+/// How far `q` is to the left of `p`, where both start at one point in nearly the
+/// same direction and have no other contact before the shorter one ends.
+///
+/// At first they are together within the tolerance, and there the sign of the gap
+/// means nothing. The first place where they are apart decides, walking outwards.
+/// `None` when rounding would decide.
+pub(super) fn beside(p: &Segment, q: &Segment) -> Option<f64> {
+    let swap = p.length() > q.length();
+    let (p, q) = if swap { (q, p) } else { (p, q) };
+    let mut best = 0.0f64;
+    let mut look = |k: f64| {
+        let x = p.point_at(k);
+        let (u, y) = closest(q, x);
+        // Beside an end of the other one there is no left and right.
+        if u <= 0.0 || u >= 1.0 {
+            return false;
+        }
+        let ahead = q.point_at((u + 1e-4).min(1.0)) - q.point_at((u - 1e-4).max(0.0));
+        let gap = dist(x, y).copysign(ahead.cross(x - y));
+        if gap.abs() > best.abs() {
+            best = gap;
+        }
+        gap.abs() > TOL
+    };
+    let mut k = 2.0 * TOL / p.length();
+    while k < 0.5 && !look(k) {
+        k *= 2.0;
+    }
+    if k >= 0.5 {
+        let _ = look(0.5) || look(0.7) || look(0.9);
+    }
+    // This is where the shorter one is as seen from the longer one.
+    let gap = if swap { best } else { -best };
+    (best.abs() > 1e-3 * TOL + noise(p.a)).then_some(gap)
+}

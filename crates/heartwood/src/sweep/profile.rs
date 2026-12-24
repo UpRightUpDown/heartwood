@@ -411,7 +411,7 @@ impl Segment {
     }
 
     /// The segment with `y` turned over.
-    pub(super) fn mirrored(&self) -> Segment {
+    pub(crate) fn mirrored(&self) -> Segment {
         let flip = |p: Vec2| vec2(p.x, -p.y);
         let shape = match self.shape {
             Shape::Spline(ref c) => Shape::Spline(Arc::new(spline::mapped_flat(c, flip))),
@@ -439,7 +439,7 @@ impl Segment {
 
     /// The segment in the coordinates `((p - o) . x, (p - o) . y)`, where `x`
     /// and `y` are unit vectors a quarter turn apart.
-    pub(super) fn seen_from(&self, o: Vec2, x: Vec2, y: Vec2) -> Segment {
+    pub(crate) fn seen_from(&self, o: Vec2, x: Vec2, y: Vec2) -> Segment {
         let dir = |d: Vec2| vec2(d.dot(x), d.dot(y));
         let at = |p: Vec2| dir(p - o);
         let shape = match self.shape {
@@ -454,7 +454,7 @@ impl Segment {
     }
 
     /// Direction of travel at the start and at the end.
-    pub(super) fn directions(&self) -> (Vec2, Vec2) {
+    pub(crate) fn directions(&self) -> (Vec2, Vec2) {
         match self.shape {
             Shape::Spline(ref c) => {
                 let at = |t: f64| spline::flat(c.d1(t).1.unit());
