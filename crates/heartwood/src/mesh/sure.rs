@@ -1,22 +1,35 @@
 //! How fast the derivatives of a free-form surface can change, as a table over
 //! the parameters of a face.
 //!
-//! The differences of the control points hold the derivatives of a patch in
-//! their hull. The fourth ones are bounded in this way. The second ones are
-//! known exactly at the corners of each cell of the table, and the fourth ones
-//! tell how much they, and the third ones, can vary in between. So everything
-//! here is a bound, and it gets close to the truth as the cells get small.
+//! Each patch is a polynomial, or one divided by another, and so it is a power
+//! series around the middle of each cell of the table. The first terms of that
+//! are worked out, and the rest is bounded. The sum of the sizes of all terms of
+//! a derivative is a bound of it in the whole cell, and it gets close to the
+//! truth as the cells get small.
 //!
 //! Between patches the higher derivatives may jump. The table knows by how much.
 
 use super::bend::Map;
 use crate::geom::nurbs::{Hom, MAX_DEGREE, NurbsSurface, SurfaceD2};
 use crate::math::vec::vec2;
-use crate::math::{Vec2, Vec3, ln, sin_cos};
-use std::f64::consts::{PI, TAU};
+use crate::math::{Vec2, Vec3};
+use std::f64::consts::TAU;
 
-/// Number of orders of derivatives in the table, with the surface itself.
-const ORDER: usize = 5;
+/// Order up to which the terms of a series are worked out.
+const TERMS: usize = 6;
+
+/// Order up to which the terms are bounded at least, all of one order together.
+const FAR: usize = 16;
+
+/// The highest order there can be in a polynomial.
+const LAST: usize = 2 * MAX_DEGREE;
+
+/// Each order after `FAR` is at most this much of the one before.
+const SHRINK: f64 = 0.75;
+
+/// How much the weight may vary in a cell, with the powers of `SHRINK` taken
+/// out. Otherwise the cell is taken in halves.
+const OVER: f64 = 0.35;
 
 /// Largest sizes of the derivatives in one cell of the table.
 #[derive(Clone, Copy, Debug)]
@@ -64,6 +77,16 @@ impl Pole {
 }
 
 impl Sure {
+    /// Nothing is known.
+    const NONE: Sure = Sure {
+        two: [f64::INFINITY; 3],
+        three: [f64::INFINITY; 4],
+        four: [f64::INFINITY; 5],
+        near: [f64::INFINITY; 3],
+        room: [0.0; 2],
+        pole: None,
+    };
+
     /// The bounds in a triangle inside the cell, which are smaller near a pole.
     #[inline]
     pub fn within(&self, q: [Vec2; 3]) -> Sure {
@@ -121,10 +144,9 @@ struct Jump {
     pull: f64,
     /// Bound of the size of the rest.
     rest: f64,
-    /// By how much the rest grows at most for a step of 1 away from the low end
-    /// of the line, and from the high end, should the surface be only one point
-    /// there.
-    grow: [f64; 2],
+    /// By how much the rest grows at most for a step of 1 away from the pole at
+    /// one end of the line.
+    grow: f64,
 }
 
 /// Nothing when the first derivative jumps.
@@ -143,127 +165,13 @@ pub struct Crossed {
     pub kink: [[f64; 2]; 2],
 }
 
-/// Largest sizes of the derivatives of the polynomials of one patch, by the
-/// number of times in `u` and in `v`.
-#[derive(Clone, Copy, Default)]
-struct Sizes {
-    /// Of the point, seen from the middle of the patch and multiplied by the
-    /// weight.
-    xyz: [[f64; ORDER]; ORDER],
-    /// Of the weight.
-    w: [[f64; ORDER]; ORDER],
-    /// The least weight, and the greatest.
-    least: f64,
-    most: f64,
-}
-
-impl Sizes {
-    /// Bounds of the fourth derivatives when all weights are the same.
-    fn four(&self) -> [f64; 5] {
-        std::array::from_fn(|k| self.xyz[4 - k][k] / self.least)
-    }
-}
-
-/// Differences of the control points of one patch, step by step.
-#[derive(Default)]
-struct Nets {
-    from: Vec<Hom>,
-    to: Vec<Hom>,
-    keep: Vec<Hom>,
-}
-
-impl Nets {
-    /// `net` has the degrees `d` and covers `h` in the parameters. With `more`
-    /// one derivative of the next order is there too, four times by the first
-    /// parameter, or by the second.
-    fn sizes(&mut self, net: &[Hom], d: [usize; 2], h: [f64; 2], rational: bool, more: Option<usize>) -> Sizes {
-        let mut out = Sizes {
-            least: f64::INFINITY,
-            ..Sizes::default()
-        };
-        for p in net {
-            out.least = out.least.min(p[3]);
-            out.most = out.most.max(p[3]);
-        }
-        self.keep.clear();
-        self.keep.extend_from_slice(net);
-        if rational {
-            // The derivatives do not depend on where the surface is, but the
-            // bounds do, and are best with the middle of the patch at zero.
-            let first = net[0].map(|x| x / net[0][3]);
-            let (mut lo, mut hi) = (first, first);
-            for p in net {
-                for k in 0..3 {
-                    lo[k] = lo[k].min(p[k] / p[3]);
-                    hi[k] = hi[k].max(p[k] / p[3]);
-                }
-            }
-            for p in &mut self.keep {
-                for k in 0..3 {
-                    p[k] -= 0.5 * (lo[k] + hi[k]) * p[3];
-                }
-            }
-        }
-        // All nets with `i` steps in `u`, each from the one with one step less
-        // in `v`.
-        let factor = |d: usize, k: usize, h: f64| {
-            (0..k).fold(1.0, |f, i| f * d.saturating_sub(i) as f64 / h)
-        };
-        let last = more.map(|k| [4, 1][k]);
-        let mut wide = d[0] + 1;
-        for i in 0..ORDER {
-            self.from.clear();
-            self.from.extend_from_slice(&self.keep);
-            let mut high = d[1] + 1;
-            for j in 0..ORDER - i + (Some(i) == last) as usize {
-                if i + j > 0 && (rational || i + j >= ORDER - 1) {
-                    let (mut xyz, mut w) = (0f64, 0f64);
-                    for p in &self.from[..wide * high] {
-                        xyz = xyz.max(p[0] * p[0] + p[1] * p[1] + p[2] * p[2]);
-                        w = w.max(p[3].abs());
-                    }
-                    let f = factor(d[0], i, h[0]) * factor(d[1], j, h[1]);
-                    (out.xyz[i][j], out.w[i][j]) = (f * xyz.sqrt(), f * w);
-                } else if rational {
-                    let one = |p: &Hom| (p[0] * p[0] + p[1] * p[1] + p[2] * p[2]) / (p[3] * p[3]);
-                    out.xyz[0][0] = self.from.iter().map(one).fold(0.0, f64::max).sqrt();
-                }
-                if high == 1 {
-                    break;
-                }
-                high -= 1;
-                self.to.clear();
-                let from = &self.from;
-                self.to.extend((0..wide * high).map(|k| {
-                    std::array::from_fn(|c| from[k + wide][c] - from[k][c])
-                }));
-                std::mem::swap(&mut self.from, &mut self.to);
-            }
-            if wide == 1 {
-                break;
-            }
-            // One more step in `u`.
-            self.to.clear();
-            let keep = &self.keep;
-            self.to.extend((0..(wide - 1) * (d[1] + 1)).map(|k| {
-                let k = k / (wide - 1) * wide + k % (wide - 1);
-                std::array::from_fn(|c| keep[k + 1][c] - keep[k][c])
-            }));
-            std::mem::swap(&mut self.keep, &mut self.to);
-            wide -= 1;
-        }
-        out
-    }
-}
-
 /// What happens at a line between two cells of the table.
 #[derive(Clone)]
 enum Line {
     Smooth,
     /// Only the third derivative across it jumps, and higher ones.
     Third,
-    /// By cell along the line. Both numbers for the growth are that at the pole
-    /// that the cell touches.
+    /// By cell along the line.
     Kinks(Vec<Kink>),
 }
 
@@ -317,53 +225,40 @@ impl Table {
         let (fy, ry) = ranks(s.lines[1]);
         let n = [fx.len(), fy.len()];
         let turn = s.map.turn;
-        let rational = s.srf.is_rational();
-        let (bu, bv) = s.srf.breaks();
-        let (p, q) = s.srf.degrees();
-        let mut nets = Nets::default();
-        // The bounds of each patch are worked out when a cell in it asks first.
-        let mu = bu.len() - 1;
-        let mut known: Vec<Option<Sizes>> = vec![None; mu * (bv.len() - 1)];
+        let breaks = s.srf.breaks();
         let span = |v: &[f64], x: f64| v.partition_point(|&b| b <= x).clamp(1, v.len() - 1) - 1;
+        // For each step in one direction the patch, the part of it that is
+        // covered, and the powers for that.
+        let steps = |k: usize, from: &[usize]| -> Vec<Step> {
+            let u = (k == 0) != turn;
+            let (v, p) = if u { (breaks.0, s.srf.degrees().0) } else { (breaks.1, s.srf.degrees().1) };
+            let at = |i: usize| {
+                let uv = s.map.uv(vec2(s.lines[k][i], s.lines[k][i]));
+                if u { uv.x } else { uv.y }
+            };
+            from.iter()
+                .map(|&i| {
+                    let (a, b) = (at(i), at(i + 1));
+                    let patch = span(v, 0.5 * (a + b));
+                    let h = v[patch + 1] - v[patch];
+                    let [a, b] = [a.min(b), a.max(b)].map(|x| ((x - v[patch]) / h).clamp(0.0, 1.0));
+                    Step::new(patch, h, p, [a, b])
+                })
+                .collect()
+        };
+        let (sx, sy) = (steps(0, &fx), steps(1, &fy));
+        let mut work = Work::new(s.srf, turn);
         let mut at = Vec::with_capacity(n[0] * n[1]);
         let mut patch = Vec::with_capacity(n[0] * n[1]);
-        for &b in &fy {
-            for &a in &fx {
-                let uv = |a: usize, b: usize| s.map.uv(vec2(s.lines[0][a], s.lines[1][b]));
-                let (c, d) = (uv(a, b), uv(a + 1, b + 1));
-                let (lo, hi) = (vec2(c.x.min(d.x), c.y.min(d.y)), vec2(c.x.max(d.x), c.y.max(d.y)));
-                let mid = (lo + hi) * 0.5;
-                let (iu, iv) = (span(bu, mid.x), span(bv, mid.y));
-                let whole = known[iv * mu + iu].get_or_insert_with(|| {
-                    let h = [bu[iu + 1] - bu[iu], bv[iv + 1] - bv[iv]];
-                    nets.sizes(s.srf.patch(iu, iv).points, [p, q], h, rational, None)
-                });
-                let cell = Cell::new(s, a, b, hi - lo);
+        for (b, y) in fy.iter().zip(&sy) {
+            work.row(y);
+            for (a, x) in fx.iter().zip(&sx) {
                 let pole = s.poles.iter().find(|p| {
-                    let (v, i) = if p.0 { (s.lines[1], b) } else { (s.lines[0], a) };
+                    let (v, i) = if p.0 { (s.lines[1], *b) } else { (s.lines[0], *a) };
                     (v[i] - p.1).abs() < 1e-9 || (v[i + 1] - p.1).abs() < 1e-9
                 });
-                // The parameter of the surface that runs along the pole.
-                let along = pole.map(|p| (p.0 == turn) as usize);
-                let easy = along.is_none() && whole.most <= 1.5 * whole.least;
-                let mut sure = if !rational && along.is_none() {
-                    cell.sure(whole.four())
-                } else if let Some(sure) = easy.then(|| cell.quotient(whole, along)).flatten() {
-                    sure
-                } else {
-                    // Where the weights differ much the bounds are only good for
-                    // small parts of a patch.
-                    let jets = cell.jets.map(|j| j.map(|j| *j));
-                    parts(s.srf, [iu, iv], lo, hi, &jets, &mut nets, along, 0)
-                };
-                if turn {
-                    sure = sure.turned();
-                }
-                if let (Some(p), Some(&(level, at))) = (&mut sure.pole, pole) {
-                    (p.level, p.at) = (level, at);
-                }
-                at.push(sure);
-                patch.push(if turn { [iv, iu] } else { [iu, iv] });
+                at.push(work.cell(x, y, pole.copied(), 0));
+                patch.push([x.patch, y.patch]);
             }
         }
         let size = |k: usize, i: usize| {
@@ -418,26 +313,10 @@ impl Table {
                 Joint::Smooth => Line::Smooth,
                 Joint::Third => Line::Third,
                 Joint::Kinks(v) => {
-                    let jump = |o: usize| {
-                        let patch = place(i, o)[1 - k];
-                        let pole = at[if k == 0 { o * n[0] } else { o }].pole;
-                        let grow = match pole.filter(|p| p.level == (k == 0)) {
-                            None => |_| f64::INFINITY,
-                            Some(p) => {
-                                let uv = s.map.uv(vec2(p.at, p.at));
-                                let (x, v) = if axis == 0 { (uv.y, bv) } else { (uv.x, bu) };
-                                if 2.0 * x < v[patch] + v[patch + 1] {
-                                    |j: Jump| j.grow[0]
-                                } else {
-                                    |j: Jump| j.grow[1]
-                                }
-                            }
-                        };
-                        v[patch].map(|j| Jump {
-                            grow: [grow(j); 2],
-                            ..j
-                        })
-                    };
+                    let jump = |o: usize| v[place(i, o)[1 - k]].then(|| {
+                        let cell = |i: usize| if k == 0 { &at[o * n[0] + i] } else { &at[i * n[0] + o] };
+                        self::jump(s, [&fx, &fy], k, i, o, [cell(if i > 0 { i } else { n[k] } - 1), cell(i)])
+                    });
                     Line::Kinks((0..n[1 - k]).map(jump).collect())
                 }
             }
@@ -514,7 +393,7 @@ impl Table {
                         let mut most = [0f64; 2];
                         for o in cells(1 - k) {
                             let one = v[o]?;
-                            let rest = one.rest.min(one.grow[0] * far);
+                            let rest = one.rest.min(one.grow * far);
                             most = [most[0].max(one.pull), most[1].max(rest)];
                         }
                         crossed.kinks += 1.0;
@@ -556,203 +435,352 @@ impl Table {
     }
 }
 
-/// One cell of the table while its bounds are worked out, in the parameters of
-/// the surface.
-struct Cell<'a> {
-    /// The surface at the ends in `u`, then in `v`.
-    jets: [[&'a SurfaceD2; 2]; 2],
-    /// Size of the cell.
-    h: Vec2,
+/// A step of the table in one direction.
+struct Step {
+    patch: usize,
+    /// The part of the patch, which runs from 0 to 1.
+    part: [f64; 2],
+    /// Size of the patch in the parameter.
+    size: f64,
+    /// For each control point its polynomial, in powers of the distance from the
+    /// middle of the step. Half of the step counts as 1.
+    powers: Vec<f64>,
 }
 
-impl<'a> Cell<'a> {
-    /// The cell between the lines `a` and `b` and the next ones.
-    fn new(s: &Source<'a>, a: usize, b: usize, h: Vec2) -> Cell<'a> {
-        let at = |i: usize, j: usize| {
-            let (i, j) = if s.map.turn { (j, i) } else { (i, j) };
-            (s.jet)(a + i, b + j)
-        };
-        Cell {
-            jets: [[at(0, 0), at(0, 1)], [at(1, 0), at(1, 1)]],
-            h,
-        }
-    }
-
-    /// The largest size of a derivative at the corners.
-    fn top(&self, f: impl Fn(&SurfaceD2) -> Vec3) -> f64 {
-        let all = self.jets.iter().flatten();
-        all.map(|j| f(j).norm2()).fold(0.0, f64::max).sqrt()
-    }
-
-    /// Bounds of the third and the second derivatives for given ones of the
-    /// fourth.
-    ///
-    /// A derivative is as far from its mean over a side of the cell as the next
-    /// one allows on half the way, and that mean is known. A value between the
-    /// corners is at most an eighth of the next but one off a straight line.
-    fn lower(&self, four: &[f64; 5]) -> ([f64; 4], [f64; 3]) {
-        let j = &self.jets;
-        let (hu, hv) = (self.h.x, self.h.y);
-        let u = |f: fn(&SurfaceD2) -> Vec3| {
-            f(j[0][0]).dist2(f(j[1][0])).max(f(j[0][1]).dist2(f(j[1][1]))).sqrt() / hu
-        };
-        let v = |f: fn(&SurfaceD2) -> Vec3| {
-            f(j[0][0]).dist2(f(j[0][1])).max(f(j[1][0]).dist2(f(j[1][1]))).sqrt() / hv
-        };
-        let more = |k: usize| 0.5 * (hu * four[k] + hv * four[k + 1]);
-        let three = [
-            u(|j| j.duu) + more(0),
-            v(|j| j.duu).min(u(|j| j.duv)) + more(1),
-            u(|j| j.dvv).min(v(|j| j.duv)) + more(2),
-            v(|j| j.dvv) + more(3),
-        ];
-        let more = |k: usize| 0.125 * (hu * hu * four[k] + hv * hv * four[k + 2]);
-        let two = [
-            self.top(|j| j.duu) + more(0),
-            self.top(|j| j.duv) + more(1),
-            self.top(|j| j.dvv) + more(2),
-        ];
-        (three, two)
-    }
-
-    fn sure(&self, four: [f64; 5]) -> Sure {
-        let (three, two) = self.lower(&four);
-        Sure {
-            two,
-            three,
-            four,
-            near: two,
-            room: [0.0; 2],
-            pole: None,
-        }
-    }
-
-    /// The same for a cell with a side that is one point, along which the
-    /// parameter `along` runs.
-    fn end(&self, four: [f64; 5], fifth: f64, along: Option<usize>) -> Sure {
-        let sure = self.sure(four);
-        let grow = |k: usize| [sure.three[1 + k], four[1 + 2 * k], fifth];
-        Sure {
-            pole: along.map(|k| Pole {
-                level: k == 0,
-                at: 0.0,
-                grow: grow(k),
-            }),
-            ..sure
-        }
-    }
-
-    /// The bounds for a rational surface. The fourth derivatives follow from the
-    /// lower ones by the rule for quotients, and the lower ones from those and
-    /// what is known at the corners. Nothing when the cell is too large for that.
-    fn quotient(&self, s: &Sizes, along: Option<usize>) -> Option<Sure> {
-        let i = 1.0 / s.least;
-        let (hu, hv) = (self.h.x, self.h.y);
-        let ends = [self.top(|j| j.du), self.top(|j| j.dv)];
-        // The rule for the derivative that is taken `u` and `v` times, from
-        // bounds of the lower ones.
-        let rule = |lower: &[[f64; ORDER]; ORDER], u: usize, v: usize| {
-            const CHOOSE: [[f64; ORDER]; ORDER] = [
-                [1.0, 0.0, 0.0, 0.0, 0.0],
-                [1.0, 1.0, 0.0, 0.0, 0.0],
-                [1.0, 2.0, 1.0, 0.0, 0.0],
-                [1.0, 3.0, 3.0, 1.0, 0.0],
-                [1.0, 4.0, 6.0, 4.0, 1.0],
-            ];
-            let mut sum = s.xyz[u][v];
-            for a in 0..=u {
-                for b in (a == 0) as usize..=v {
-                    sum += CHOOSE[u][a] * CHOOSE[v][b] * s.w[a][b] * lower[u - a][v - b];
+impl Step {
+    fn new(patch: usize, size: f64, degree: usize, part: [f64; 2]) -> Step {
+        let n = degree + 1;
+        let (m, h) = (0.5 * (part[0] + part[1]), 0.5 * (part[1] - part[0]));
+        let mut b = vec![0.0; n * n];
+        b[0] = 1.0;
+        for r in 1..n {
+            for i in (0..=r).rev() {
+                for k in (0..=r).rev() {
+                    // Each is a mix of two from the degree below.
+                    let old = |i: usize, k: usize| b[i * n + k];
+                    let mut sum = (1.0 - m) * old(i, k);
+                    if k > 0 {
+                        sum -= h * old(i, k - 1);
+                    }
+                    if i > 0 {
+                        sum += m * old(i - 1, k);
+                    }
+                    if i > 0 && k > 0 {
+                        sum += h * old(i - 1, k - 1);
+                    }
+                    b[i * n + k] = sum;
                 }
             }
-            sum * i
-        };
-        let all = |t: &[f64; 5]| {
-            let (three, two) = self.lower(t);
-            let more = |k: usize| 0.125 * (hu * hu * three[k] + hv * hv * three[k + 2]);
-            // By the number of times in `u` and in `v`.
-            [
-                [s.xyz[0][0], ends[1] + more(1), two[2], three[3], t[4]],
-                [ends[0] + more(0), two[1], three[2], t[3], 0.0],
-                [two[0], three[1], t[2], 0.0, 0.0],
-                [three[0], t[1], 0.0, 0.0, 0.0],
-                [t[0], 0.0, 0.0, 0.0, 0.0],
-            ]
-        };
-        let next = |t: &[f64; 5]| -> [f64; 5] {
-            let lower = all(t);
-            std::array::from_fn(|v| rule(&lower, 4 - v, v))
-        };
-        // The bounds are linear in themselves with positive factors, `t <= b + M t`.
-        // Whatever positive numbers this rule makes smaller are such a bound: then
-        // the powers of `M` die away, and the sum of all of them is below.
-        let mut t = next(&[0.0; 5]).map(|x| 1.2 * x + 1e-300);
-        for _ in 0..12 {
-            let to = next(&t);
-            if (0..5).all(|k| to[k] <= t[k]) {
-                let fifth = along.map_or(0.0, |k| if k == 0 { rule(&all(&to), 4, 1) } else { rule(&all(&to), 1, 4) });
-                return Some(self.end(to, fifth, along));
-            }
-            t = std::array::from_fn(|k| (1.1 * to[k]).max(t[k]));
         }
-        None
+        Step {
+            patch,
+            part,
+            size,
+            powers: b,
+        }
+    }
+
+    fn half(&self) -> f64 {
+        0.5 * (self.part[1] - self.part[0]) * self.size
+    }
+
+    /// The lower and the upper half.
+    fn halves(&self, degree: usize) -> [Step; 2] {
+        let [a, b] = self.part;
+        let m = 0.5 * (a + b);
+        [[a, m], [m, b]].map(|part| Step::new(self.patch, self.size, degree, part))
     }
 }
 
-/// Bounds for the part of a rational patch between `lo` and `hi`, from smaller
-/// parts of it when it is too large.
-fn parts(
-    srf: &NurbsSurface,
-    patch: [usize; 2],
-    lo: Vec2,
-    hi: Vec2,
-    jets: &[[SurfaceD2; 2]; 2],
-    nets: &mut Nets,
-    along: Option<usize>,
-    depth: u32,
-) -> Sure {
-    let (bu, bv) = srf.breaks();
-    let part = |lo: f64, hi: f64, v: &[f64], i: usize| {
-        let h = v[i + 1] - v[i];
-        let at = |x: f64| ((x - v[i]) / h).clamp(0.0, 1.0);
-        ((at(lo), at(hi)), (at(hi) - at(lo)) * h)
-    };
-    let (x, hu) = part(lo.x, hi.x, bu, patch[0]);
-    let (y, hv) = part(lo.y, hi.y, bv, patch[1]);
-    let cell = Cell {
-        jets: [[&jets[0][0], &jets[0][1]], [&jets[1][0], &jets[1][1]]],
-        h: hi - lo,
-    };
-    if !(hu > 0.0 && hv > 0.0) {
-        return cell.sure([f64::INFINITY; 5]);
+/// Works out the bounds for the cells of a table.
+struct Work<'a> {
+    srf: &'a NurbsSurface,
+    /// The first parameter of the table is the second one of the surface.
+    turn: bool,
+    degrees: [usize; 2],
+    /// Control points in powers of `y`, for the patch with this number in `x`.
+    row: Vec<Hom>,
+    of: Option<usize>,
+    /// The same in powers of `x` too.
+    both: Vec<Hom>,
+    rest: Vec<Hom>,
+}
+
+/// `n (n - 1) (n - 2) ...` with `k` factors, what is left of a power after `k`
+/// derivatives.
+const FALL: [[f64; 5]; LAST + 1] = {
+    let mut out = [[1.0; 5]; LAST + 1];
+    let mut n = 0;
+    while n <= LAST {
+        let mut k = 1;
+        while k < 5 {
+            out[n][k] = if n >= k { out[n][k - 1] * (n - k + 1) as f64 } else { 0.0 };
+            k += 1;
+        }
+        n += 1;
     }
-    let (p, q) = srf.degrees();
-    let rational = srf.is_rational();
-    let sizes = nets.sizes(&srf.part(patch[0], patch[1], x, y), [p, q], [hu, hv], rational, along);
-    if !rational {
-        let fifth = along.map_or(0.0, |k| [sizes.xyz[4][1], sizes.xyz[1][4]][k] / sizes.least);
-        return cell.end(sizes.four(), fifth, along);
+    out
+};
+
+/// Sum of `FALL[n][k]` times the power `n` of `SHRINK` over all `n` above
+/// `FAR`, by `k`.
+const BEYOND: [f64; 5] = {
+    let mut out = [0.0; 5];
+    let mut k = 0;
+    while k < 5 {
+        let (mut n, mut power) = (1, SHRINK);
+        // What comes after this many is nothing within rounding.
+        while n < 400 {
+            if n > FAR {
+                let (mut fall, mut i) = (1.0, 0);
+                while i < k {
+                    fall *= (n - i) as f64;
+                    i += 1;
+                }
+                out[k] += fall * power;
+            }
+            power *= SHRINK;
+            n += 1;
+        }
+        k += 1;
     }
-    if let Some(sure) = cell.quotient(&sizes, along) {
-        return sure;
+    out
+};
+
+impl<'a> Work<'a> {
+    fn new(srf: &'a NurbsSurface, turn: bool) -> Work<'a> {
+        let (p, q) = srf.degrees();
+        Work {
+            srf,
+            turn,
+            degrees: if turn { [q, p] } else { [p, q] },
+            row: Vec::new(),
+            of: None,
+            both: Vec::new(),
+            rest: Vec::new(),
+        }
     }
-    if depth == 4 {
-        return cell.sure([f64::INFINITY; 5]);
+
+    /// Goes on to another row of cells.
+    fn row(&mut self, _: &Step) {
+        self.of = None;
     }
-    // In halves along the side over which the surface goes further.
-    let long = |f: fn(&SurfaceD2) -> Vec3| jets.iter().flatten().map(|j| f(j).norm()).fold(0.0, f64::max);
-    let mid = (lo + hi) * 0.5;
-    if long(|j| j.du) * hu >= long(|j| j.dv) * hv {
-        let new = [srf.d2(mid.x, lo.y), srf.d2(mid.x, hi.y)];
-        let a = parts(srf, patch, lo, vec2(mid.x, hi.y), &[jets[0], new], nets, along, depth + 1);
-        a.both(&parts(srf, patch, vec2(mid.x, lo.y), hi, &[new, jets[1]], nets, along, depth + 1))
-    } else {
-        let new = [srf.d2(lo.x, mid.y), srf.d2(hi.x, mid.y)];
-        let [[a, b], [c, d]] = *jets;
-        let low = [[a, new[0]], [c, new[1]]];
-        let high = [[new[0], b], [new[1], d]];
-        let a = parts(srf, patch, lo, vec2(hi.x, mid.y), &low, nets, along, depth + 1);
-        a.both(&parts(srf, patch, vec2(lo.x, mid.y), hi, &high, nets, along, depth + 1))
+
+    /// The bounds in the cell of two steps. `pole` tells the side of it that is
+    /// one point: whether `y` is constant there, and where.
+    fn cell(&mut self, x: &Step, y: &Step, pole: Option<(bool, f64)>, depth: u32) -> Sure {
+        let [p, q] = self.degrees;
+        if self.of != Some(x.patch) {
+            let (i, j) = if self.turn { (y.patch, x.patch) } else { (x.patch, y.patch) };
+            let net = self.srf.patch(i, j).points;
+            let step = if self.turn { [q + 1, 1] } else { [1, p + 1] };
+            self.row.clear();
+            for i in 0..=p {
+                for l in 0..=q {
+                    self.row.push(mix((0..=q).map(|j| (y.powers[j * (q + 1) + l], &net[i * step[0] + j * step[1]]))));
+                }
+            }
+            self.of = Some(x.patch);
+        }
+        self.both.clear();
+        for k in 0..=p {
+            for l in 0..=q {
+                self.both.push(mix((0..=p).map(|i| (x.powers[i * (p + 1) + k], &self.row[i * (q + 1) + l]))));
+            }
+        }
+        let half = [x.half(), y.half()];
+        if half[0] > 0.0 && half[1] > 0.0 {
+            let grow = match pole {
+                Some((level, _)) => self.grow(x, y, half, level),
+                None => Some([0.0; 3]),
+            };
+            if let Some(grow) = grow
+                && let Some(s) = Series::new(&mut self.both, self.degrees)
+            {
+                let power = |h: f64| [1.0, h, h * h, h * h * h, h * h * h * h];
+                let (a, b) = (power(1.0 / half[0]), power(1.0 / half[1]));
+                let of = |i: usize, j: usize| s.most(i, j) * a[i] * b[j];
+                let two = [of(2, 0), of(1, 1), of(0, 2)];
+                return Sure {
+                    two,
+                    three: [of(3, 0), of(2, 1), of(1, 2), of(0, 3)],
+                    four: [of(4, 0), of(3, 1), of(2, 2), of(1, 3), of(0, 4)],
+                    near: two,
+                    room: [0.0; 2],
+                    pole: pole.map(|(level, at)| Pole { level, at, grow }),
+                };
+            }
+        }
+        if depth == 8 || !(half[0] > 0.0 && half[1] > 0.0) {
+            return Sure::NONE;
+        }
+        // The weights differ too much for a cell of this size.
+        if x.part[1] - x.part[0] >= y.part[1] - y.part[0] {
+            let [a, b] = x.halves(p).map(|x| self.cell(&x, y, pole, depth + 1));
+            a.both(&b)
+        } else {
+            let [a, b] = y.halves(q).map(|y| {
+                self.of = None;
+                self.cell(x, &y, pole, depth + 1)
+            });
+            self.of = None;
+            a.both(&b)
+        }
+    }
+}
+
+impl Work<'_> {
+    /// How fast the derivatives along a side of the cell that is one point grow
+    /// with the distance from it.
+    ///
+    /// The surface, seen from that point, is the distance times another quotient
+    /// of polynomials. The derivatives along the side leave the distance alone.
+    fn grow(&mut self, x: &Step, y: &Step, half: [f64; 2], level: bool) -> Option<[f64; 3]> {
+        let [p, q] = self.degrees;
+        let (n, other) = if level { (q, p) } else { (p, q) };
+        let step = if level { y } else { x };
+        let at = |along: usize, k: usize| if level { along * (q + 1) + k } else { k * (q + 1) + along };
+        // The side is at -1 or at 1, as seen from the middle.
+        let end = if step.part[0] <= 1.0 - step.part[1] { -1.0 } else { 1.0 };
+        let here = |c: usize| (0..=n).rev().fold(0.0, |sum, k| sum * end + self.both[at(0, k)][c]);
+        let w = here(3);
+        let point = [here(0) / w, here(1) / w, here(2) / w];
+        self.rest.clear();
+        self.rest.resize(self.both.len(), [0.0; 4]);
+        for a in 0..=other {
+            // Division by the distance, from the highest power down.
+            let mut last = [0.0; 3];
+            for k in (0..=n).rev() {
+                let h = self.both[at(a, k)];
+                self.rest[at(a, k)] = [last[0], last[1], last[2], h[3]];
+                last = std::array::from_fn(|c| last[c] * end + h[c] - point[c] * h[3]);
+            }
+        }
+        let s = Series::new(&mut self.rest, self.degrees)?;
+        let h = 1.0 / half[!level as usize];
+        // The distance counts in halves of the cell too.
+        let far = 1.0 / half[level as usize];
+        let most = |k: usize| if level { s.most(k, 0) } else { s.most(0, k) };
+        Some([most(2) * h * h * far, most(3) * h * h * h * far, most(4) * h * h * h * h * far])
+    }
+}
+
+fn mix<'a>(all: impl Iterator<Item = (f64, &'a Hom)>) -> Hom {
+    all.fold([0.0; 4], |sum, (k, h)| std::array::from_fn(|c| sum[c] + k * h[c]))
+}
+
+/// The quotient of two polynomials as a power series in a cell from -1 to 1 in
+/// both directions.
+struct Series {
+    /// Sizes of the terms up to the order `TERMS`.
+    size: [[f64; TERMS + 1]; TERMS + 1],
+    /// The part of a derivative of the second, third or fourth order that comes
+    /// from higher terms, but for how it is taken.
+    high: [f64; 3],
+}
+
+impl Series {
+    /// `both` are the polynomials by powers, with the weight last. Nothing when
+    /// the weight may come close to zero, as far as this can tell.
+    fn new(both: &mut [Hom], [p, q]: [usize; 2]) -> Option<Series> {
+        let at = |k: usize, l: usize| k * (q + 1) + l;
+        // The derivatives do not depend on where the surface is. With its middle
+        // at zero the terms are smallest.
+        let scale = 1.0 / both[0][3];
+        let mid = both[0].map(|x| x * scale);
+        for h in both.iter_mut() {
+            let w = h[3] * scale;
+            *h = [h[0] * scale - mid[0] * w, h[1] * scale - mid[1] * w, h[2] * scale - mid[2] * w, w];
+        }
+        // Sums of the sizes of all terms of one order, for the weight and for
+        // the polynomial, where that is not worked out term by term.
+        let (mut weight, mut sums) = ([0.0; LAST + 1], [0.0; LAST + 1]);
+        for k in 0..=p {
+            for l in 0..=q {
+                let h = &both[at(k, l)];
+                weight[k + l] += h[3].abs();
+                if k + l > TERMS {
+                    sums[k + l] += (h[0] * h[0] + h[1] * h[1] + h[2] * h[2]).sqrt();
+                }
+            }
+        }
+        // An order is the sum of the ones before it, each times one of these.
+        // With the powers of `SHRINK` taken out the factors must not come to more
+        // than 1. Far less than that makes the bounds better.
+        let mut over = 0.0;
+        for w in weight[1..=p + q].iter().rev() {
+            over = (over + w) / SHRINK;
+        }
+        if !(over <= OVER) {
+            return None;
+        }
+        let rational = over > 0.0;
+        let mut terms = [[[0f64; 3]; TERMS + 1]; TERMS + 1];
+        let mut size = [[0f64; TERMS + 1]; TERMS + 1];
+        for order in 1..=TERMS {
+            for k in 0..=order {
+                let l = order - k;
+                let mut t = if k <= p && l <= q {
+                    let h = &both[at(k, l)];
+                    [h[0], h[1], h[2]]
+                } else {
+                    [0.0; 3]
+                };
+                if rational {
+                    for a in 0..=k.min(p) {
+                        for b in 0..=l.min(q) {
+                            if (a, b) != (0, 0) {
+                                let (w, s) = (both[at(a, b)][3], &terms[k - a][l - b]);
+                                t = [t[0] - w * s[0], t[1] - w * s[1], t[2] - w * s[2]];
+                            }
+                        }
+                    }
+                }
+                terms[k][l] = t;
+                size[k][l] = (t[0] * t[0] + t[1] * t[1] + t[2] * t[2]).sqrt();
+                sums[order] += size[k][l];
+            }
+        }
+        let (mut most, mut last) = (0.0, p + q);
+        if rational {
+            last = last.max(FAR);
+            for order in TERMS + 1..=last {
+                sums[order] += (1..=(p + q).min(order)).map(|j| weight[j] * sums[order - j]).sum::<f64>();
+            }
+            // If these are at most `most` times the powers of `SHRINK`, all later
+            // ones are too.
+            let mut power = 1.0;
+            for (order, s) in sums[..=last].iter().enumerate() {
+                if order + p + q > last {
+                    most = f64::max(most, s / power);
+                }
+                power *= SHRINK;
+            }
+        }
+        let high = [2, 3, 4].map(|k| {
+            let sum: f64 = (TERMS + 1..=last).map(|n| sums[n] * FALL[n][k]).sum();
+            sum + most * BEYOND[k]
+        });
+        Some(Series { size, high })
+    }
+
+    /// The largest size in the cell of the derivative that is taken `i` and `j`
+    /// times.
+    fn most(&self, i: usize, j: usize) -> f64 {
+        // Of all ways to take as many derivatives the ones that are asked for
+        // are only some, and all of them together are what `high` counts.
+        const WAYS: [[f64; 5]; 3] = [
+            [1.0, 2.0, 1.0, 0.0, 0.0],
+            [1.0, 3.0, 3.0, 1.0, 0.0],
+            [1.0, 4.0, 6.0, 4.0, 1.0],
+        ];
+        let mut sum = self.high[i + j - 2] / WAYS[i + j - 2][i];
+        for k in i..=TERMS - j {
+            for l in j..=TERMS - k {
+                sum += self.size[k][l] * FALL[k][i] * FALL[l][j];
+            }
+        }
+        sum
     }
 }
 
@@ -761,8 +789,9 @@ enum Joint {
     Smooth,
     /// Only the third derivative across it jumps, and higher ones.
     Third,
-    /// By patch along the joint.
-    Kinks(Vec<Kink>),
+    /// The second one jumps, or may do so. By patch along the joint whether the
+    /// first one does not.
+    Kinks(Vec<bool>),
 }
 
 /// The joints by direction. The seam of a closed direction comes first.
@@ -780,7 +809,7 @@ impl Joints {
             let closed = [srf.closed_u(), srf.closed_v()][k];
             let n = breaks.len() - 1;
             let kinks = |i: usize| {
-                let along = |j: usize| leap(srf, k, [(i + n - 1) % n, i], j);
+                let along = |j: usize| smooth(srf, k, [(i + n - 1) % n, i], j);
                 Joint::Kinks((0..other.len() - 1).map(along).collect())
             };
             let joint = |i: usize| {
@@ -800,13 +829,9 @@ impl Joints {
 }
 
 /// Compares the patches `i` in the direction `k` where they meet, over the
-/// patch `j` in the other direction.
-///
-/// Along the joint the parts of the jump are polynomials after they have been
-/// multiplied by a power of the weight. A polynomial that is known at as many
-/// places as it has coefficients, close together towards the ends, is nowhere
-/// much larger than at these places.
-fn leap(srf: &NurbsSurface, k: usize, i: [usize; 2], j: usize) -> Kink {
+/// patch `j` in the other direction. Returns whether the surface and its first
+/// derivatives are the same on both sides.
+fn smooth(srf: &NurbsSurface, k: usize, i: [usize; 2], j: usize) -> bool {
     let patch = |i: usize| if k == 0 { srf.patch(i, j) } else { srf.patch(j, i) };
     let (a, b) = (patch(i[0]), patch(i[1]));
     let (p, q) = if k == 0 { a.degree } else { (a.degree.1, a.degree.0) };
@@ -829,77 +854,51 @@ fn leap(srf: &NurbsSurface, k: usize, i: [usize; 2], j: usize) -> Kink {
             (0..3).map(|c| (y[c] / y[3] - x[c] / x[3]).abs()).fold(0.0, f64::max) * y[3] / hb
         })
         .fold(0.0, f64::max);
-    for d in 0..=q {
+    (0..=q).all(|d| {
         let (s, o, l) = (sum(d), at(b.points, 0, d), at(a.points, p, d));
         let off = (0..4).map(|c| (s[c] - ratio * o[c]).abs()).fold(0.0, f64::max);
         let gap = (0..4).map(|c| (l[c] - o[c]).abs()).fold(0.0, f64::max);
         // A kink of this size changes no height by as much as a millionth of
         // the length of an edge.
         let fine = 1e-7 * step + 1e-12 * long(&s);
-        if !(off <= fine && gap <= 1e-9 * long(&o) + fine * hb) {
-            return None;
-        }
-    }
-    if p == 1 {
-        return Some(Jump {
-            pull: 0.0,
-            rest: 0.0,
-            grow: [0.0; 2],
-        });
-    }
+        off <= fine && gap <= 1e-9 * long(&o) + fine * hb
+    })
+}
 
-    // The largest of the degrees of the polynomials below is `3 q`.
-    let n = 3 * q + 1;
-    let spread = 1.0 + 2.0 / PI * ln(n as f64);
-    let least = (0..=q).map(|d| at(b.points, 0, d)[3]).fold(f64::INFINITY, f64::min);
-    let line = |s: &[Hom], c: usize, y: f64| -> Hom {
-        let mut net = [[0.0; 4]; MAX_DEGREE + 1];
-        for (d, x) in net.iter_mut().take(q + 1).enumerate() {
-            *x = at(s, c, d);
-        }
-        for m in (1..=q).rev() {
-            for d in 0..m {
-                net[d] = std::array::from_fn(|c| net[d][c] + (net[d + 1][c] - net[d][c]) * y);
-            }
-        }
-        net[0]
+/// How the second derivative across the low side of a cell jumps there. The cell
+/// is the one with the number `i` in the direction `k` and `o` in the other one.
+/// `cells` are the bounds for the one before it and for itself.
+///
+/// The jump is known at both ends of the side. In between it is as far from the
+/// straight line as its own second derivative along the side allows.
+fn jump(s: &Source, from: [&Vec<usize>; 2], k: usize, i: usize, o: usize, cells: [&Sure; 2]) -> Jump {
+    let before = from[k][if i > 0 { i } else { from[k].len() } - 1] + 1;
+    let here = from[k][i];
+    let jet = |line: usize, end: usize| {
+        let end = from[1 - k][o] + end;
+        let d = if k == 0 { (s.jet)(line, end) } else { (s.jet)(end, line) };
+        if (k == 0) != s.map.turn { (d.du, d.duu) } else { (d.dv, d.dvv) }
     };
-    let v3 = |h: &Hom| Vec3::new(h[0], h[1], h[2]);
-    // Both derivatives at every place, and what the weight there does to a
-    // polynomial that is to be bounded.
-    let mut seen = Vec::with_capacity(n);
-    let f = (p * (p - 1)) as f64;
-    for m in 0..n {
-        let y = 0.5 - 0.5 * sin_cos(PI * (m as f64 + 0.5) / n as f64).1;
-        let h = line(b.points, 0, y);
-        let w = 1.0 / h[3];
-        let s = v3(&h) * w;
-        // The derivatives on one side, from the next two rows of points there.
-        let second = |x: Hom, z: Hom, h1: f64| {
-            let d: Hom = std::array::from_fn(|c| p as f64 * (x[c] - h[c]) / h1);
-            let dd: Hom = std::array::from_fn(|c| f * (z[c] - 2.0 * x[c] + h[c]) / (h1 * h1));
-            let ds = (v3(&d) - s * d[3]) * w;
-            (ds, (v3(&dd) - ds * (2.0 * d[3]) - s * dd[3]) * w)
-        };
-        let (ds, right) = second(line(b.points, 1, y), line(b.points, 2, y), hb);
-        let (_, left) = second(line(a.points, p - 1, y), line(a.points, p - 2, y), -ha);
-        let more = h[3] / least;
-        seen.push((ds, right - left, more * more * more, y));
-    }
+    let ends = [0, 1].map(|e| {
+        let ((_, low), (first, high)) = (jet(before, e), jet(here, e));
+        (first, high - low)
+    });
     // Where parts of the same curve meet the second derivatives often differ by
     // a multiple of the first one, which only says how fast the parameter runs.
-    let sum = |f: &dyn Fn(&(Vec3, Vec3, f64, f64)) -> f64| seen.iter().map(f).sum::<f64>();
-    let pull = sum(&|s| s.0.dot(s.1)) / sum(&|s| s.0.norm2()).max(1e-300);
-    // Where the rest is zero at an end it can be divided by the distance from
-    // there, and is still a polynomial.
-    let most = |by: &dyn Fn(f64) -> f64| {
-        let rest = seen.iter().map(|s| s.2 * (s.1 - s.0 * pull).norm() / by(s.3));
-        spread * rest.fold(0.0, f64::max)
-    };
-    let along = size([a.v, a.u]);
-    Some(Jump {
+    let sum = |f: &dyn Fn(&(Vec3, Vec3)) -> f64| ends.iter().map(f).sum::<f64>();
+    let pull = sum(&|e| e.0.dot(e.1)) / sum(&|e| e.0.norm2()).max(1e-300);
+    let rest = ends.map(|e| (e.1 - e.0 * pull).norm());
+    let bend = cells[0].four[2] + cells[1].four[2] + pull.abs() * cells[1].three[2 - k];
+    let v = s.lines[1 - k];
+    let (lo, hi) = (v[from[1 - k][o]], v[from[1 - k][o] + 1]);
+    let h = hi - lo;
+    let pole = cells[1].pole.filter(|p| p.level == (k == 0));
+    Jump {
         pull: pull.abs(),
-        rest: most(&|_| 1.0),
-        grow: [most(&|y| y * along), most(&|y| (1.0 - y) * along)],
-    })
+        rest: rest[0].max(rest[1]) + 0.125 * h * h * bend,
+        grow: pole.map_or(f64::INFINITY, |p| {
+            let far = if (p.at - lo).abs() < (p.at - hi).abs() { rest[1] } else { rest[0] };
+            far / h + 0.5 * h * bend
+        }),
+    }
 }

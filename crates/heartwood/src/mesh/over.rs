@@ -48,8 +48,11 @@ use crate::math::{Point, Vec2, Vec3, sq};
 const BETWEEN: f64 = 1.05;
 
 /// How many times a triangle is taken apart to find out whether it is close
-/// enough. Each time what is not known gets 8 times smaller.
+/// enough. Each time what is not known gets about 8 times smaller. That always
+/// tells in the end, unless the height is just about at the limit, and then one
+/// more point costs less.
 const DEEPEST: u32 = 3;
+const DEEPER: u32 = 8;
 
 /// Largest value on a triangle of the sum over the edges of
 /// `|l_i l_j (l_i - l_j)|`.
@@ -277,7 +280,7 @@ impl Look<'_> {
                 guess.high
             } else if depth >= 2 && guess.doubt == f64::INFINITY && self.jumps(t) {
                 BETWEEN * guess.high
-            } else if depth < DEEPEST {
+            } else if depth < if guess.high < 0.8 * limit { DEEPER } else { DEEPEST } {
                 self.apart(t, limit, depth + 1)
             } else {
                 guess.high.max(1.01 * limit)
@@ -455,8 +458,8 @@ fn guess(
     // The same for `F`, whose derivatives are those of the surface.
     let mut way = third + CUBIC[0] * four;
     let mut speed = 2.0 / 9.0 * three;
-    // Jump of the second derivative of `G`.
-    let mut jump = 0.0;
+    // Jumps of the second derivative of `G` by `x`, and by `y`.
+    let mut jump = [0.0; 2];
     if let Some(j) = crossed {
         // Jumps are at most twice the size of what jumps.
         let leap = 2.0 * (j.third[0] * b.three[0] * x * x * x + j.third[1] * b.three[3] * y * y * y);
@@ -472,12 +475,12 @@ fn guess(
                 let [pull, more] = [j.kink[k][0] * w, j.kink[k][1] * w * w];
                 let d = |s: &Stop| if k == 0 { s.spot.dx } else { s.spot.dy };
                 let fast = c.map(|c| d(c).norm()).into_iter().fold(0.0, f64::max) * w + two;
-                let lean = 1.3 * (2.0 / 9.0 * (three + 2.0 * turn * two) + 0.25 * more);
+                let lean = (2.0 / 9.0 * (three + 2.0 * turn * two) + 0.25 * more) / (1.0 - 0.25 * pull);
                 wide += pull * fast + more;
-                up += if pull < 0.9 { pull * lean + more } else { f64::INFINITY };
+                jump[k] = if pull < 3.0 { pull * lean + more } else { f64::INFINITY };
+                up += jump[k];
             }
             let leap = 2.0 * j.kinks * three + 3.0 * turn * wide;
-            jump = up;
             bubble += up / 36.0;
             rest += CUBIC[1] * leap + CUBIC[2] * up;
             slope += SLOPE[1] * leap + SLOPE[2] * up;
@@ -537,7 +540,7 @@ fn guess(
     }
     let mut doubt = with(&back);
     if (top - limit).abs() <= doubt {
-        let other = thinner(c, (x, y), b, turn, aside, jump);
+        let other = thinner(c, (x, y), b, turn, aside - 0.451 * slip, jump);
         back = Back {
             tilt: back.tilt.min(other.tilt),
             lean: back.lean.min(other.lean),
@@ -570,11 +573,12 @@ impl Back {
     };
 }
 
-/// The way back in a triangle that may be as thin as a line, for a distance of
-/// `aside`. It goes by how fast the parameters run over the surface and not by the
-/// triangle. `up` bounds the jump of the second derivative along the normal.
+/// The way back in a triangle that may be as thin as a line. It goes by how fast
+/// the parameters run over the surface and not by the triangle. `known` is the
+/// length of the part of it that does not come from the slopes at the corners,
+/// and `up` bounds the jumps of the second derivatives along the normal.
 #[cold]
-fn thinner(c: [&Stop; 3], (x, y): (f64, f64), b: &Sure, turn: f64, aside: f64, up: f64) -> Back {
+fn thinner(c: [&Stop; 3], (x, y): (f64, f64), b: &Sure, turn: f64, known: f64, up: [f64; 2]) -> Back {
     // First derivatives are at most this far from those in the middle.
     let mean = |f: fn(&Spot) -> Vec3| {
         let v = c.map(|c| f(&c.spot));
@@ -588,23 +592,41 @@ fn thinner(c: [&Stop; 3], (x, y): (f64, f64), b: &Sure, turn: f64, aside: f64, u
     let (bx, by) = (2.0 / 9.0 * bend(0), 2.0 / 9.0 * bend(1));
     let (ox, oy) = (ox + bx, oy + by);
     let (lx, ly) = (dx.norm(), dy.norm());
-    let area = dx.cross(dy).norm() - ox * ly - oy * lx - ox * oy;
+    let n = dx.cross(dy);
+    let area = n.norm() - ox * ly - oy * lx - ox * oy;
     if !(area > 0.0) {
         return Back::NONE;
     }
     // A length of 1 along the surface is at most this much in the parameters.
     let (ax, ay) = ((ly + oy) / area, (lx + ox) / area);
+    // The slopes at the corners in terms of the derivatives in the middle.
+    let to = 1.0 / n.norm2();
+    let (to_x, to_y) = (dy.cross(n) * to, n.cross(dx) * to);
+    let (mut sx, mut sy) = (0f64, 0f64);
+    for k in 0..3 {
+        let j = (k + 1) % 3;
+        let (d, e) = (c[j].q - c[k].q, c[j].spot.p - c[k].spot.p);
+        for s in [&c[k].spot, &c[j].spot] {
+            let f = s.dx * d.x + s.dy * d.y - e;
+            sx = sx.max(f.dot(to_x).abs());
+            sy = sy.max(f.dot(to_y).abs());
+        }
+    }
+    let (sx, sy) = (0.451 * sx, 0.451 * sy);
+    // What is left because the derivatives are not everywhere those in the
+    // middle.
+    let more = known + ox * sx + oy * sy;
+    let (sx, sy) = (sx + more * ax, sy + more * ay);
     // The derivatives along the mean normal, which is square to them at the
-    // corners.
+    // corners. Where patches meet only the one across the joint has a kink.
     let far = 4.0 / 9.0 * turn;
-    let wx = bx + far * (b.two[0] * x + b.two[1] * y) + 0.25 * up / x.max(1e-300);
-    let wy = by + far * (b.two[1] * x + b.two[2] * y) + 0.25 * up / y.max(1e-300);
-    let lean = wx * ax + wy * ay;
+    let wx = bx + far * (b.two[0] * x + b.two[1] * y) + 0.25 * up[0] / x.max(1e-300);
+    let wy = by + far * (b.two[1] * x + b.two[2] * y) + 0.25 * up[1] / y.max(1e-300);
     Back {
-        tilt: aside * lean,
-        lean,
-        x: aside * ax,
-        y: aside * ay,
+        tilt: sx * wx + sy * wy,
+        lean: wx * ax + wy * ay,
+        x: sx,
+        y: sy,
     }
 }
 
