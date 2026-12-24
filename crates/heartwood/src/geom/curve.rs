@@ -351,33 +351,7 @@ impl Curve {
                     }
                     return out;
                 }
-                // On an arc, g times a power of (1 + x^2) is a polynomial in
-                // the tangent of the half angle.
-                let n = 2 * deg;
-                let pieces = ((t1 - t0) / (TAU / 4.0 + 0.01)).ceil().max(1.0) as usize;
-                let xs = poly::nodes(n);
-                for k in 0..pieces {
-                    let a = t0 + (t1 - t0) * k as f64 / pieces as f64;
-                    let b = t0 + (t1 - t0) * (k + 1) as f64 / pieces as f64;
-                    let mid = 0.5 * (a + b);
-                    let w = libm::tan(0.25 * (b - a));
-                    if k > 0 {
-                        out.push(a);
-                    }
-                    // Turning points of g itself, not of the weighted
-                    // polynomial: zeros of d/dt, found from its samples.
-                    for i in 0..=n {
-                        let x = (2.0 * xs[i] - 1.0) * w;
-                        let t = mid + 2.0 * libm::atan(x);
-                        // Exact derivative of a trigonometric polynomial of
-                        // degree `deg` from shifted samples.
-                        vals[i] = trig_derivative(|s| g(self.eval(s)), t, deg)
-                            * powi(1.0 + x * x, deg as u32);
-                    }
-                    poly::roots_from_values(&vals[..=n], noise, |x| {
-                        out.push(mid + 2.0 * libm::atan((2.0 * x - 1.0) * w))
-                    });
-                }
+                trig_turning_params(|t| g(self.eval(t)), deg, t0, t1, noise, &mut out);
             }
             _ => {
                 let f = |t: f64| g(self.eval(t));
@@ -397,6 +371,41 @@ impl Curve {
             }
         }
         out
+    }
+}
+
+/// Turning points on `[t0, t1]` of a trigonometric polynomial of degree `deg`.
+pub fn trig_turning_params(
+    f: impl Fn(f64) -> f64,
+    deg: usize,
+    t0: f64,
+    t1: f64,
+    noise: f64,
+    out: &mut Params,
+) {
+    // On an arc, a trigonometric polynomial times a power of (1 + x^2) is an
+    // ordinary polynomial in the tangent x of the half angle. The derivative is
+    // again a trigonometric polynomial, so its roots come out the same way.
+    let n = 2 * deg;
+    let pieces = ((t1 - t0) / (TAU / 4.0 + 0.01)).ceil().max(1.0) as usize;
+    let xs = poly::nodes(n);
+    let mut vals = [0.0; poly::MAX_DEGREE + 1];
+    for k in 0..pieces {
+        let a = t0 + (t1 - t0) * k as f64 / pieces as f64;
+        let b = t0 + (t1 - t0) * (k + 1) as f64 / pieces as f64;
+        let mid = 0.5 * (a + b);
+        let w = libm::tan(0.25 * (b - a));
+        if k > 0 {
+            out.push(a);
+        }
+        for i in 0..=n {
+            let x = (2.0 * xs[i] - 1.0) * w;
+            let t = mid + 2.0 * libm::atan(x);
+            vals[i] = trig_derivative(&f, t, deg) * powi(1.0 + x * x, deg as u32);
+        }
+        poly::roots_from_values(&vals[..=n], noise, |x| {
+            out.push(mid + 2.0 * libm::atan((2.0 * x - 1.0) * w))
+        });
     }
 }
 
