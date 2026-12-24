@@ -828,7 +828,13 @@ impl Chart {
     }
 
     pub fn contains(&self, p: Point) -> bool {
-        self.side(p)
+        self.side(p) == Some(true)
+    }
+
+    /// Whether the face may hold a point. It is only sure to be outside if this
+    /// says no.
+    pub fn may_contain(&self, p: Point) -> bool {
+        self.side(p) != Some(false)
     }
 
     /// Locates a point of the surface. Points within `tol` of the boundary
@@ -851,23 +857,26 @@ impl Chart {
             if let Some((lp, _, fin, t)) = best {
                 return Loc::On { lp, fin, t };
             }
-            return if self.side(p) { Loc::In } else { Loc::Out };
+            return if self.may_contain(p) { Loc::In } else { Loc::Out };
         }
         for (i, l) in self.loops.iter().enumerate() {
             if let Some((fin, t)) = l.touching(p, tol) {
                 return Loc::On { lp: i as u32, fin, t };
             }
         }
-        if self.side(p) { Loc::In } else { Loc::Out }
+        // One contact too many ends in an error, and one too few in a wrong solid.
+        if self.may_contain(p) { Loc::In } else { Loc::Out }
     }
 
-    fn side(&self, p: Point) -> bool {
+    /// Whether the face holds a point. `None` if that cannot be told, which only
+    /// happens on a ring.
+    fn side(&self, p: Point) -> Option<bool> {
         if self.loops.is_empty() {
-            return true;
+            return Some(true);
         }
         let c = self.coords(false);
         if c.s.is_plane() && !self.bbox.grow(1e-9).contains(p) {
-            return false;
+            return Some(false);
         }
         let (a, b) = c.at(p);
         if c.b_periodic() {
@@ -895,9 +904,11 @@ impl Chart {
             // What lies behind the closest boundary was not looked up. The
             // closest one decides when it stands alone.
             let above = || hits.iter().filter(|h| h.b >= b);
-            let Some(first) = above().min_by(|x, y| x.b.total_cmp(&y.b)) else { return false };
+            let Some(first) = above().min_by(|x, y| x.b.total_cmp(&y.b)) else {
+                return Some(false);
+            };
             if above().filter(|h| h.b - first.b <= pad).count() == 1 {
-                return !self.inside_above(first.up, false);
+                return Some(!self.inside_above(first.up, false));
             }
         }
         // Every boundary above the point leads into the face or out of it. The
@@ -906,29 +917,30 @@ impl Chart {
         // can swap the two.
         let way = |h: &Hit| if self.inside_above(h.up, false) { -1 } else { 1 };
         let ways: i32 = self.column(a, false).iter().filter(|h| h.b >= b).map(way).sum();
-        ways > 0 || (ways == 0 && self.top().is_some() && self.top_inside())
+        Some(ways > 0 || (ways == 0 && self.top().is_some() && self.top_inside()))
     }
 
     /// Whether the face holds a point, on a surface that closes both ways.
-    fn side_on_ring(&self, a: f64, b: f64) -> bool {
+    fn side_on_ring(&self, a: f64, b: f64) -> Option<bool> {
         let hits = self.column(a, false);
         if let Some(ans) = self.first_above(&hits, b, false) {
-            return ans;
+            return Some(ans);
         }
         if self.top().is_some() {
-            return self.top_inside();
+            return Some(self.top_inside());
         }
         if let Some(ans) = self.first_above(&self.column(b, true), a, true) {
-            return ans;
+            return Some(ans);
         }
         // A column that grazes a loop misses it a little to one side. If not,
         // the boundaries are those of a narrow band all round the ring.
-        if [-1e-3, 1e-3].iter().all(|d| !self.column(a + d, false).is_empty()) {
-            let up = |h: &Hit| around(h.b - b);
-            let first = hits.iter().min_by(|x, y| up(x).total_cmp(&up(y)));
-            return first.is_some_and(|h| !self.inside_above(h.up, false));
+        let up = |h: &Hit| around(h.b - b);
+        if let Some(first) = hits.iter().min_by(|x, y| up(x).total_cmp(&up(y)))
+            && [-1e-3, 1e-3].iter().all(|d| !self.column(a + d, false).is_empty())
+        {
+            return Some(!self.inside_above(first.up, false));
         }
-        self.side_by_gap(a)
+        self.side_by_gap(a, b)
     }
 
     /// Whether the face lies below the first boundary above `b` in a closed
@@ -969,26 +981,25 @@ impl Chart {
         })
     }
 
-    /// For a torus column that meets no boundary: walk to larger `u` until the
-    /// first boundary point and see on which side of it the face lies.
-    fn side_by_gap(&self, a: f64) -> bool {
-        let mut best: Option<(f64, f64)> = None;
-        for l in &self.loops {
-            let n = l.segs.len();
-            for i in 0..n {
-                let (s, r) = (&l.segs[i], &l.segs[(i + n - 1) % n]);
-                let d = around(s.a0 - a);
-                if best.is_none_or(|b| d < b.0) {
-                    // Direction of travel here: up when the loop climbs.
-                    let climb = |s: &Seg| {
-                        let db = angle_diff(s.b1, s.b0);
-                        db / (db.abs() + s.da.abs()).max(1e-300)
-                    };
-                    best = Some((d, climb(s) + climb(r)));
-                }
-            }
-        }
-        best.is_some_and(|(_, climb)| (climb > 0.0) == self.sense)
+    /// The side of a point on a ring whose column and row meet no boundary, or
+    /// only graze one. The side is the same all along both of them, so any other
+    /// column will do in which the boundaries are clear of the row and of each
+    /// other, and the same for rows.
+    fn side_by_gap(&self, a: f64, b: f64) -> Option<bool> {
+        // Far above rounding, and above the square root of it that a grazing
+        // column brings.
+        const CLEAR: f64 = 1e-5;
+        [false, true].into_iter().find_map(|swap| {
+            let y = if swap { a } else { b };
+            let segs = self.loops.iter().flat_map(|l| l.segs(swap));
+            segs.filter(|s| s.da.abs() > CLEAR).find_map(|s| {
+                let hits = self.column(s.a0 + 0.4871 * s.da, swap);
+                let far = |x: f64, y: f64| angle_diff(x, y).abs() > CLEAR;
+                let mut each = hits.iter().enumerate();
+                let clear = each.all(|(i, h)| far(h.b, y) && hits[..i].iter().all(|g| far(h.b, g.b)));
+                if clear { self.first_above(&hits, y, swap) } else { None }
+            })
+        })
     }
 
     /// Where the boundary turns at a pole at the height `b`: start and way.

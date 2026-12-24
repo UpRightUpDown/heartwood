@@ -514,7 +514,9 @@ impl Body {
                 return b.union(s.bbox_of(u, v));
             }
             face.surface.extreme_points(|p| {
-                if !b.contains(p) && self.chart(f).contains(p) {
+                // A box that is too large costs a little time, and one that is too
+                // small hides a contact.
+                if !b.contains(p) && self.chart(f).may_contain(p) {
                     b.add(p);
                 }
             });

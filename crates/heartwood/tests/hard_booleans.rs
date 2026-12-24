@@ -1,6 +1,6 @@
 //! Booleans that went wrong at some point, here or in other kernels.
 
-use heartwood::audit::{audit_body, audit_boolean};
+use heartwood::audit::{Rng, audit_body, audit_boolean};
 use heartwood::boolean::{Op, boolean, intersect, subtract, union, union_all};
 use heartwood::geom::Surface;
 use heartwood::mass::{face_mass, volume};
@@ -393,6 +393,28 @@ fn holes_that_hook_around_each_other() {
             let [back, _, _] = all(&c, &intersect(solid, &bar).unwrap());
             assert!((back - want - cut(&bar)).abs() < 1e-6);
         }
+    }
+}
+
+/// The block on the ring ends on the inner equator, and the rod runs into the
+/// other side of the ring.
+#[test]
+fn a_cut_far_from_a_block_on_a_ring() {
+    let ring = torus(&Frame::WORLD, 3.0, 1.0);
+    let block = block_between(vec3(-1.0, 0.0, -2.0), vec3(1.0, 3.0, 0.0));
+    let rod = cylinder(&Frame::from_z(vec3(-3.0, -3.0, 0.0), Vec3::Y), 1.0, 3.0);
+    let want = volume(&subtract(&rod, &ring).unwrap());
+    let mut r = Rng::new(5);
+    for _ in 0..40 {
+        let axis = vec3(r.unit() - 0.5, r.unit() - 0.5, r.unit() - 0.5).unit();
+        let t = Transform::rotate(Vec3::ZERO, axis, 3.0 * r.unit());
+        let [ring, block, rod] = [&ring, &block, &rod].map(|b| b.transformed(&t));
+        let whole = union(&ring, &block).unwrap();
+        let rest = subtract(&rod, &whole).unwrap();
+        assert!((volume(&rest) - want).abs() < 1e-7, "{} and not {want}", volume(&rest));
+        // The box holds the whole ring.
+        let bb = whole.bbox();
+        assert!((bb.union(ring.bbox()).diagonal() - bb.diagonal()).abs() < 1e-9);
     }
 }
 
