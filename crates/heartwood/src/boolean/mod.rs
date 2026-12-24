@@ -134,3 +134,44 @@ pub fn attempt(a: &Body, b: &Body, op: Op, tol: f64) -> Result<Body, BooleanErro
 fn boxes_meet(a: &Aabb, b: &Aabb, tol: f64) -> bool {
     a.grow(tol).overlaps(b)
 }
+
+/// Cuts many tools from a body.
+///
+/// Tools that are clear of each other are cut together, so the cost of `n`
+/// tools is close to that of one pass over the body.
+pub fn subtract_all(a: &Body, tools: &[Body]) -> Result<Body, BooleanError> {
+    let mut left: Vec<(Aabb, &Body)> = tools.iter().map(|t| (t.bbox(), t)).collect();
+    let mut out = a.clone();
+    while !left.is_empty() {
+        let (batch, rest) = clear_batch(left);
+        out = subtract(&out, &gather(&batch))?;
+        left = rest;
+    }
+    Ok(out)
+}
+
+/// Takes bodies whose boxes do not touch each other.
+fn clear_batch<'a>(list: Vec<(Aabb, &'a Body)>) -> (Vec<&'a Body>, Vec<(Aabb, &'a Body)>) {
+    let mut taken: Vec<(Aabb, &Body)> = Vec::new();
+    let mut rest = Vec::new();
+    for x in list {
+        if taken.iter().any(|t| t.0.grow(10.0 * crate::TOL).overlaps(&x.0)) {
+            rest.push(x);
+        } else {
+            taken.push(x);
+        }
+    }
+    (taken.into_iter().map(|t| t.1).collect(), rest)
+}
+
+fn gather(list: &[&Body]) -> Body {
+    if let [one] = list {
+        return (*one).clone();
+    }
+    let mut out = Body::new();
+    for b in list {
+        out.append(b);
+    }
+    Index::refresh(&mut out);
+    out
+}
