@@ -1,4 +1,5 @@
 use super::*;
+use crate::geom::free::{Free, FreeError};
 use crate::math::{Frame, HALF_PI, Transform, Vec2, sin_cos};
 use std::f64::consts::{PI, TAU};
 
@@ -1003,6 +1004,67 @@ fn editing_is_accurate_with_very_uneven_knots() {
             }
         }
     }
+}
+
+/// A sheet along x with a quarter turn of radius `r` between two straight parts,
+/// as one spline over the length.
+fn bent_sheet(long: f64, r: f64) -> NurbsSurface {
+    let arc = r * HALF_PI;
+    let (a, b, c) = (long, long + arc, 2.0 * long + arc);
+    let w = std::f64::consts::FRAC_1_SQRT_2;
+    let row = [
+        (0.0, 0.0, 1.0),
+        (0.5 * long, 0.0, 1.0),
+        (long, 0.0, 1.0),
+        (long + r, 0.0, w),
+        (long + r, r, 1.0),
+        (long + r, r + 0.5 * long, 1.0),
+        (long + r, r + long, 1.0),
+    ];
+    let points = |y: f64| row.map(|(x, z, _)| Vec3::new(x, y, z));
+    let points = [points(0.0), points(100.0)].concat();
+    let weights = [row.map(|x| x.2); 2].concat();
+    let knots = vec![0.0, 0.0, 0.0, a, a, b, b, c, c, c];
+    NurbsSurface::new(2, 1, knots, vec![0.0, 0.0, 100.0, 100.0], points, Some(weights)).unwrap()
+}
+
+/// Flat for `u` below 0. Above it rises by `u` times the cubic in `v` with the
+/// given Bernstein coefficients.
+fn hinged_sheet(rise: [f64; 4]) -> NurbsSurface {
+    let row = |j: usize| [-1.0, 0.0, 1.0].map(|u| Vec3::new(u, j as f64 / 3.0, rise[j] * u.max(0.0)));
+    let points = (0..4).flat_map(row).collect();
+    let ends = [[0.0; 4], [1.0; 4]].concat();
+    NurbsSurface::new(1, 3, vec![-1.0, -1.0, 0.0, 1.0, 1.0], ends, points, None).unwrap()
+}
+
+#[test]
+fn tight_bends_are_smooth_and_creases_are_found() {
+    let kind = |s: &NurbsSurface| Free::new(s).err();
+    for (long, r) in [(100.0, 0.1), (1000.0, 0.5), (3000.0, 0.1)] {
+        let s = bent_sheet(long, r);
+        assert_eq!(kind(&s), None, "radius {r}");
+        assert_eq!(kind(&s.swapped()), None, "radius {r}, swapped");
+        let far = Transform::translate(Vec3::new(2e6, -1e6, 3e5));
+        assert_eq!(kind(&s.transformed(&far)), None, "radius {r}, far away");
+    }
+    let crease = |s: &NurbsSurface| matches!(kind(s), Some(FreeError::Crease { at: 0.0, .. }));
+    // The angle is (v - 0.13)(v - 0.52)(v - 0.91), so it is zero at three places.
+    let (a, b, c) = (0.13, 0.52, 0.91);
+    let (e1, e2, e3) = ((a + b + c) / 3.0, (a * b + a * c + b * c) / 3.0, a * b * c);
+    let rise = [-e3, e2 - e3, 2.0 * e2 - e1 - e3, 1.0 - 3.0 * e1 + 3.0 * e2 - e3];
+    // Zero at both ends and small all along.
+    let bump = [0.0, 1e-5, 1e-5, 0.0];
+    for rise in [rise, rise.map(|x| 1e-3 * x), bump, [0.0, 0.0, 1e-5, 0.0]] {
+        assert!(crease(&hinged_sheet(rise)), "{rise:?}");
+    }
+    assert!(!crease(&hinged_sheet([0.0; 4])));
+    assert!(!crease(&hinged_sheet([1e-8; 4])));
+    // A sheet that folds back on itself has the same tangent plane on both sides.
+    let points = [0.0, 1.0, 0.5].map(|x| Vec3::new(x, 0.0, 0.0));
+    let points = [points, points.map(|p| p + Vec3::Y)].concat();
+    let knots = vec![-1.0, -1.0, 0.0, 1.0, 1.0];
+    let back = NurbsSurface::new(1, 1, knots, vec![0.0, 0.0, 1.0, 1.0], points, None).unwrap();
+    assert!(crease(&back));
 }
 
 #[test]

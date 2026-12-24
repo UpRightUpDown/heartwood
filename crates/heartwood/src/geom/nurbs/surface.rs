@@ -15,8 +15,8 @@ use crate::math::{Aabb, Point, Transform, Vec2, Vec3};
 /// surface reaches its corner control points.
 #[derive(Clone, Debug)]
 pub struct NurbsSurface {
-    u: Axis,
-    v: Axis,
+    pub(super) u: Axis,
+    pub(super) v: Axis,
     points: Vec<Hom>,
     /// Control points of the Bezier patches, one patch after the other, the
     /// `u` index fastest within a patch and among patches.
@@ -178,66 +178,6 @@ impl NurbsSurface {
         s.u.closed = s.ends_meet(false);
         s.v.closed = s.ends_meet(true);
         s
-    }
-
-    /// Whether the two edges across `u` (or `v`) coincide and the surface
-    /// passes smoothly from one to the other.
-    fn ends_meet(&self, along_v: bool) -> bool {
-        let (nu, nv) = self.counts();
-        let tol = 1e-9 * self.bounds.diagonal() + 8.0 * f64::EPSILON * reach(&self.bounds);
-        let (n, last, stride) = if along_v {
-            (nu, (nv - 1) * nu, 1)
-        } else {
-            (nv, nu - 1, nu)
-        };
-        let ratio = self.points[last][3] / self.points[0][3];
-        let same = (0..n).all(|k| {
-            let (a, b) = (&self.points[k * stride], &self.points[k * stride + last]);
-            project(a).dist(project(b)) <= tol && (b[3] / a[3] / ratio - 1.0).abs() <= 1e-9
-        });
-        if !same {
-            return false;
-        }
-        // Compare the tangents across the seam. An edge without any length is
-        // a pole on both sides, not a seam.
-        let other = if along_v { &self.u } else { &self.v };
-        let (a, b) = if along_v {
-            self.v.domain()
-        } else {
-            self.u.domain()
-        };
-        let mut seen = false;
-        for w in other.breaks.windows(2) {
-            for x in [0.0, 0.23, 0.61, 1.0] {
-                let t = w[0] * (1.0 - x) + w[1] * x;
-                let across = |s: f64| {
-                    if along_v {
-                        self.d1(t, s).2
-                    } else {
-                        self.d1(s, t).1
-                    }
-                    .try_unit()
-                };
-                match (across(a), across(b)) {
-                    (Some(x), Some(y)) if x.dist(y) <= 1e-6 => seen = true,
-                    (None, None) => {}
-                    // Directions at a pole are noise.
-                    _ if self.near_pole(t, a, along_v) => {}
-                    _ => return false,
-                }
-            }
-        }
-        seen
-    }
-
-    fn near_pole(&self, t: f64, s: f64, along_v: bool) -> bool {
-        let d = if along_v {
-            self.d1(t, s).2
-        } else {
-            self.d1(s, t).1
-        };
-        let axis = if along_v { &self.v } else { &self.u };
-        d.norm() * axis.length() <= 1e-9 * self.bounds.diagonal()
     }
 
     /// The whole net as rows along `u`.

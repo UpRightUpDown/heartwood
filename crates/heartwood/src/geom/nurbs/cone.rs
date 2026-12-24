@@ -38,17 +38,21 @@ impl BezierPatch<'_> {
             (0..=p)
                 .all(|i| (w(i, j) * w(0, 0) - w(i, 0) * w(0, j)).abs() <= 1e-12 * w(i, j) * w(0, 0))
         });
-        let (du, dv) = if product {
-            let row = |j: usize| at[j * (p + 1)..][..=p].windows(2).map(|w| w[1] - w[0]);
-            let next = at[p + 1..].iter().zip(&at).map(|(b, a)| *b - *a);
-            (around((0..=q).flat_map(row), tiny, noise), around(next, tiny, noise))
+        let (mut du, mut dv) = (Spread::new(tiny), Spread::new(tiny));
+        if product {
+            for j in 0..=q {
+                let row = &at[j * (p + 1)..][..=p];
+                (0..p).for_each(|i| du.add(row[i + 1] - row[i]));
+            }
+            (p + 1..at.len()).for_each(|k| dv.add(at[k] - at[k - p - 1]));
         } else {
             let w: SmallVec<[f64; 16]> = (0..at.len())
                 .map(|k| self.points[k][3] * BINOMIAL[p][k % (p + 1)] * BINOMIAL[q][k / (p + 1)])
                 .collect();
-            let [du, dv] = [false, true].map(|along_v| slopes((p, q), &at, &w, along_v));
-            (around(du.into_iter(), tiny, noise), around(dv.into_iter(), tiny, noise))
-        };
+            slopes((p, q), &at, &w, false, &mut du);
+            slopes((p, q), &at, &w, true, &mut dv);
+        }
+        let (du, dv) = (du.cone(noise), dv.cone(noise));
         let (Some((a, sa)), Some((b, sb))) = (du, dv) else {
             return UNKNOWN;
         };
@@ -78,12 +82,14 @@ impl BezierPatch<'_> {
 /// falls to the Bernstein polynomial `i + k - 1`. So its coefficients are means
 /// of steps between control points. Steps alone would do as well, but they do
 /// not get more parallel when a patch is halved, and the means do.
-fn slopes((p, q): (usize, usize), at: &[Vec3], w: &[f64], along_v: bool) -> SmallVec<[Vec3; 35]> {
+fn slopes((p, q): (usize, usize), at: &[Vec3], w: &[f64], along_v: bool, out: &mut Spread) {
     // `n` is the degree in the direction of the derivative, `m` the other one.
     let (n, m, step, other) = if along_v { (q, p, p + 1, 1) } else { (p, q, 1, p + 1) };
     let width = 2 * n - 1;
-    // Each sum with that of its factors in the fourth place.
+    // The factors are summed in the fourth place.
+    let at: SmallVec<[[f64; 4]; 16]> = at.iter().map(|p| [p.x, p.y, p.z, 0.0]).collect();
     let mut sums: SmallVec<[[f64; 4]; 35]> = SmallVec::from_elem([0.0; 4], width * (2 * m + 1));
+    let (at, all) = (&at[..], &mut sums[..]);
     basis::wide(
         #[inline(always)]
         || {
@@ -92,36 +98,56 @@ fn slopes((p, q): (usize, usize), at: &[Vec3], w: &[f64], along_v: bool) -> Smal
                     for j in 0..=m {
                         let from = i * step + j * other;
                         let (a, wa) = (at[from], w[from] * (k - i) as f64);
+                        let a = [a[0], a[1], a[2], -1.0];
                         for l in 0..=m {
                             let to = k * step + l * other;
                             let (b, f) = (at[to], wa * w[to]);
-                            let sum = &mut sums[(j + l) * width + i + k - 1];
-                            sum[0] += (b.x - a.x) * f;
-                            sum[1] += (b.y - a.y) * f;
-                            sum[2] += (b.z - a.z) * f;
-                            sum[3] += f;
+                            let sum = &mut all[(j + l) * width + i + k - 1];
+                            for c in 0..4 {
+                                sum[c] += (b[c] - a[c]) * f;
+                            }
                         }
                     }
                 }
             }
         },
     );
-    sums.iter().map(|s| Vec3::new(s[0], s[1], s[2]) / s[3]).collect()
+    sums.iter().for_each(|s| out.add(Vec3::new(s[0], s[1], s[2]) * (1.0 / s[3])));
 }
 
-/// A cone around a set of directions, as its axis and the sine of its half
-/// angle, when that is below 90 degrees. Vectors up to the length `tiny` have no
-/// direction, and that of the others is uncertain by `noise` over their length.
-fn around(steps: impl Iterator<Item = Vec3>, tiny: f64, noise: f64) -> Option<(Vec3, f64)> {
-    let unit = |d: Vec3| {
+/// A set of directions with a cone around them.
+struct Spread {
+    units: SmallVec<[Vec3; 16]>,
+    sum: Vec3,
+    /// Vectors up to this length have no direction.
+    tiny: f64,
+    /// One over the length of the shortest vector.
+    fine: f64,
+}
+
+impl Spread {
+    fn new(tiny: f64) -> Spread {
+        Spread { units: SmallVec::new(), sum: Vec3::ZERO, tiny, fine: 0.0 }
+    }
+    #[inline(always)]
+    fn add(&mut self, d: Vec3) {
         let l = d.norm();
-        (l > tiny).then(|| (d * (1.0 / l), noise / l))
-    };
-    let units: SmallVec<[(Vec3, f64); 35]> = steps.filter_map(unit).collect();
-    let axis = units.iter().fold(Vec3::ZERO, |a, d| a + d.0).try_unit()?;
-    // The chord between unit vectors keeps its digits for small angles, where
-    // the cosine is one.
-    let chord = units.iter().fold(0.0, |c: f64, (d, off)| c.max(d.dist(axis) + off));
-    // An angle has the chord 2 sin(angle / 2).
-    (chord < 1.414).then(|| (axis, chord * (1.0 - 0.25 * chord * chord).sqrt()))
+        if l > self.tiny {
+            let k = 1.0 / l;
+            self.fine = self.fine.max(k);
+            self.sum += d * k;
+            self.units.push(d * k);
+        }
+    }
+    /// The axis and the sine of the half angle, when that is below 90 degrees,
+    /// for vectors that are off by up to `noise`.
+    fn cone(&self, noise: f64) -> Option<(Vec3, f64)> {
+        let axis = self.sum.try_unit()?;
+        // The chord between unit vectors keeps its digits for small angles, where
+        // the cosine is one.
+        let chord2 = self.units.iter().fold(0.0, |c: f64, d| c.max(d.dist2(axis)));
+        let chord = chord2.sqrt() + noise * self.fine;
+        // An angle has the chord 2 sin(angle / 2).
+        (chord < 1.414).then(|| (axis, chord * (1.0 - 0.25 * chord * chord).sqrt()))
+    }
 }

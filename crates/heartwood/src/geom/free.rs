@@ -715,41 +715,14 @@ pub(crate) fn join(a: (Vec3, f64), b: (Vec3, f64)) -> (Vec3, f64) {
     }
 }
 
-/// Finds creases: lines where patches meet at an angle.
+/// Finds creases: lines where patches meet at an angle, and ends that do.
 fn check_smooth(s: &NurbsSurface) -> Result<(), FreeError> {
-    let ((u0, u1), (v0, v1)) = s.domain();
     for along_v in [false, true] {
-        let (breaks, other) = if along_v { (s.breaks().1, s.breaks().0) } else { s.breaks() };
-        let (a, b) = if along_v { (v0, v1) } else { (u0, u1) };
-        let normal = |x: f64, t: f64| if along_v { s.normal(t, x) } else { s.normal(x, t) };
-        let bent = |x: f64, y: f64| {
-            other.windows(2).any(|w| {
-                [0.13, 0.52, 0.91].iter().any(|k| {
-                    let t = w[0] + (w[1] - w[0]) * k;
-                    normal(x, t).dot(normal(y, t)) < 1.0 - 1e-12
-                })
-            })
-        };
-        // Joints of lower continuity than tangents show up as repeated knots.
-        let knots = if along_v { s.knots().1 } else { s.knots().0 };
-        let p = if along_v { s.degrees().1 } else { s.degrees().0 };
-        for &x in &breaks[1..breaks.len() - 1] {
-            let h = 1e-9 * (b - a);
-            if knots.iter().filter(|&&k| k == x).count() >= p && bent(x - h, x + h) {
-                return Err(FreeError::Crease { along_v, at: x });
-            }
+        if let Some(at) = s.creases(along_v).next() {
+            return Err(FreeError::Crease { along_v, at });
         }
         let closed = if along_v { s.closed_v() } else { s.closed_u() };
-        let at = |x: f64, t: f64| if along_v { s.eval(t, x) } else { s.eval(x, t) };
-        let size = s.bbox((u0, u1), (v0, v1)).diagonal();
-        let meet = other.windows(2).all(|w| {
-            [0.0, 0.37, 0.71, 1.0].iter().all(|k| {
-                let t = w[0] + (w[1] - w[0]) * k;
-                at(a, t).dist(at(b, t)) <= 1e-9 * size
-            })
-        });
-        let flat = other.windows(2).all(|w| at(a, w[0]).dist(at(a, w[1])) <= 1e-9 * size);
-        if !closed && meet && !flat {
+        if !closed && s.ends_touch(along_v) {
             return Err(FreeError::Seam { along_v });
         }
     }

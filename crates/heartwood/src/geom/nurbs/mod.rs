@@ -16,6 +16,7 @@ mod build;
 mod cone;
 mod curve;
 mod fit;
+mod joint;
 mod knots;
 mod project;
 mod surface;

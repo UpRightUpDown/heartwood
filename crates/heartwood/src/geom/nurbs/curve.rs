@@ -9,12 +9,12 @@ use crate::math::{Aabb, Point, Transform, Vec3};
 /// and ends at its last one.
 #[derive(Clone, Debug)]
 pub struct NurbsCurve {
-    axis: Axis,
+    pub(super) axis: Axis,
     points: Vec<Hom>,
     /// `degree + 1` control points for each piece between knots.
-    beziers: Vec<Hom>,
+    pub(super) beziers: Vec<Hom>,
     boxes: Vec<Aabb>,
-    bounds: Aabb,
+    pub(super) bounds: Aabb,
     rational: bool,
 }
 

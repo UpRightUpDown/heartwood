@@ -635,66 +635,6 @@ pub fn tidy_curve(c: NurbsCurve) -> NurbsCurve {
     NurbsCurve::from_homogeneous(c.degree(), c.knots().to_vec(), points).unwrap_or(c)
 }
 
-/// The inner parameters at which a curve turns a corner.
-pub fn corners(c: &NurbsCurve) -> Vec<f64> {
-    let (knots, p, breaks) = (c.knots(), c.degree(), c.breaks());
-    // Only as many equal knots as the degree make a corner possible.
-    if !knots[p + 1..knots.len() - p - 1]
-        .windows(p)
-        .any(|w| w[0] == w[p - 1])
-    {
-        return Vec::new();
-    }
-    let (lo, hi) = c.domain();
-    let h = 1e-9 * (hi - lo);
-    let inner = breaks[1..breaks.len() - 1].iter().copied();
-    inner
-        .filter(|&x| knots.iter().filter(|&&k| k == x).count() >= p)
-        .filter(|&x| {
-            let way = |t: f64| c.d1(t).1.try_unit();
-            match (way(x - h), way(x + h)) {
-                (Some(a), Some(b)) => a.dist(b) > 1e-6,
-                _ => false,
-            }
-        })
-        .collect()
-}
-
-/// The inner parameters in one direction at which patches meet at an angle.
-pub fn creases(s: &NurbsSurface, along_v: bool) -> Vec<f64> {
-    let (here, other) = if along_v {
-        (s.breaks().1, s.breaks().0)
-    } else {
-        s.breaks()
-    };
-    let knots = if along_v { s.knots().1 } else { s.knots().0 };
-    let p = if along_v {
-        s.degrees().1
-    } else {
-        s.degrees().0
-    };
-    let h = 1e-9 * (here[here.len() - 1] - here[0]);
-    let normal = |x: f64, t: f64| {
-        if along_v {
-            s.normal(t, x)
-        } else {
-            s.normal(x, t)
-        }
-    };
-    let bent = |x: f64| {
-        other.windows(2).any(|w| {
-            [0.13, 0.52, 0.91].iter().any(|k| {
-                let t = w[0] + (w[1] - w[0]) * k;
-                normal(x - h, t).dot(normal(x + h, t)) < 1.0 - 1e-12
-            })
-        })
-    };
-    let inner = here[1..here.len() - 1].iter().copied();
-    inner
-        .filter(|&x| knots.iter().filter(|&&k| k == x).count() >= p && bent(x))
-        .collect()
-}
-
 /// Whether the two ends of a direction lie on each other, smoothly or not, and
 /// are more than a point.
 pub fn ends_meet(s: &NurbsSurface, along_v: bool) -> bool {
@@ -781,5 +721,38 @@ mod tests {
             assert!((n.eval(t).x - t).abs() < 1e-15);
         }
         assert!(matches!(found(&c), Some(Curve::Line { .. })));
+    }
+
+    #[test]
+    fn tight_bends_are_not_cut() {
+        // Straight, a quarter turn of radius 0.5, straight, over the length.
+        let (long, r) = (1000.0, 0.5);
+        let (a, b) = (long, long + r * std::f64::consts::FRAC_PI_2);
+        let row = [
+            (0.0, 0.0),
+            (0.5 * long, 0.0),
+            (long, 0.0),
+            (long + r, 0.0),
+            (long + r, r),
+            (long + r, r + 0.5 * long),
+            (long + r, r + long),
+        ];
+        let mut c = BsplineCurve {
+            degree: 2,
+            points: row.iter().map(|&(x, z)| vec3(x, 0.0, z)).collect(),
+            weights: Some([1.0, 1.0, 1.0, std::f64::consts::FRAC_1_SQRT_2, 1.0, 1.0, 1.0].to_vec()),
+            knots: vec![0.0, 0.0, 0.0, a, a, b, b, b + long, b + long, b + long],
+        };
+        let cuts = |c: &BsplineCurve| {
+            let c = c.to_nurbs().unwrap();
+            let s = NurbsSurface::extrude(&c, Vec3::Y, 0.0, 100.0).unwrap();
+            assert_eq!(s.creases(true).next(), None);
+            assert_eq!(s.creases(false).collect::<Vec<_>>(), c.corners());
+            c.corners()
+        };
+        assert_eq!(cuts(&c), []);
+        // A real corner is found, however small the bend next to it.
+        c.points[5].x += 0.01;
+        assert_eq!(cuts(&c), [b]);
     }
 }
