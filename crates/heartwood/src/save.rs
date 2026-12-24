@@ -649,7 +649,21 @@ fn complete(b: &mut Body) -> Option<()> {
     if free {
         return None;
     }
-    let mut ends = vec![0u32; b.verts.capacity()];
+    // One count for each vertex. A table can be much longer than what is in it, and a few
+    // bytes of a file are enough for that, so only chunks that are there get room.
+    let mut room = 0;
+    let first: Vec<usize> = b
+        .verts
+        .places()
+        .iter()
+        .map(|c| {
+            let at = room;
+            room += if c.is_some() { 32 } else { 0 };
+            at
+        })
+        .collect();
+    let at = |v: VertId| first[v.0 as usize / 32] + v.0 as usize % 32;
+    let mut ends = vec![0u32; room];
     let mut uses = 0;
     for (_, e) in b.edges() {
         uses += e.uses.len();
@@ -658,7 +672,7 @@ fn complete(b: &mut Body) -> Option<()> {
             v => {
                 for v in v {
                     b.get_vertex(v)?;
-                    ends[v.0 as usize] += 1;
+                    ends[at(v)] += 1;
                 }
             }
         }
@@ -684,10 +698,14 @@ fn complete(b: &mut Body) -> Option<()> {
     if fins != uses {
         return None;
     }
-    let wrong: Vec<VertId> =
-        b.vertices().filter(|(id, v)| v.ends != ends[id.0 as usize]).map(|(id, _)| id).collect();
-    for id in wrong {
-        b.verts.get_mut(id.0)?.ends = ends[id.0 as usize];
+    let wrong: Vec<(VertId, u32)> = b
+        .vertices()
+        .map(|(id, v)| (id, v.ends, ends[at(id)]))
+        .filter(|x| x.1 != x.2)
+        .map(|x| (x.0, x.2))
+        .collect();
+    for (id, n) in wrong {
+        b.verts.get_mut(id.0)?.ends = n;
     }
     crate::bvh::Index::refresh(b);
     Some(())
