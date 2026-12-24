@@ -120,7 +120,7 @@ fn small_features_survive_beside_a_large_gap() {
     let loops: Vec<Vec<_>> = f.loops.iter().map(|l| l.iter().copied().collect()).collect();
     part.add_face(heartwood::topo::Face::new(s, f.sense, loops));
     let part = honest(&part);
-    assert!((part.gap() - off).abs() < 1e-3 * off);
+    assert!((part.gap() - off).abs() < 2e-2 * off);
 
     // A hole with a radius of 2 microns and a step of 1 micron at the far end.
     let hole = cylinder(&Frame::from_z(vec3(35.0, 15.0, -1.0), Vec3::Z), 2e-3, 12.0);

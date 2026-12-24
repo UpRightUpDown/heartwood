@@ -266,7 +266,7 @@ fn part(b: &Body, f: &Face, key: &Key) -> MassPart {
 ///
 /// The integrals over a face run along its boundary. Without the links a slit of
 /// a millionth would count as if it reached all the way across the face.
-fn links(b: &Body, l: &[Fin]) -> Vec<Option<EdgeGeom>> {
+pub(crate) fn links(b: &Body, l: &[Fin]) -> Vec<Option<EdgeGeom>> {
     if b.loose == 0.0 {
         return Vec::new();
     }
@@ -284,7 +284,7 @@ fn links(b: &Body, l: &[Fin]) -> Vec<Option<EdgeGeom>> {
 }
 
 /// The edges of a loop in the direction of the loop, with its [`links`].
-fn rim<'a>(
+pub(crate) fn rim<'a>(
     b: &'a Body,
     l: &'a [Fin],
     links: &'a [Option<EdgeGeom>],

@@ -110,6 +110,8 @@ pub fn mesh_free(
     if left.is_empty() {
         return Ok(true);
     }
+    // No triangle next to the rim can be closer than the rim is.
+    let lim = Limits { height: lim.height + 1.5 * sh.gap(face), ..lim };
     sheet.rest(&bends, &lim, left, &mut w.sweep)
 }
 

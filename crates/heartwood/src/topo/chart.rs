@@ -63,7 +63,8 @@ pub struct LoopChart {
     fins: Fins,
     segs: Segs,
     pub bbox: Aabb,
-    /// The largest gap of an edge.
+    /// The largest gap of an edge, or between two edges at a corner. That far the
+    /// boundary can leave the boxes of the edges.
     gap: f64,
     /// Same loop with the roles of `u` and `v` exchanged, for a surface that
     /// closes in both directions.
@@ -98,7 +99,7 @@ pub struct Chart {
     /// Whether the north pole of a sphere is inside.
     top: OnceLock<bool>,
     bbox: Aabb,
-    /// The largest gap of an edge.
+    /// The largest gap of an edge or at a corner.
     gap: f64,
     index: FinIndex,
 }
@@ -233,14 +234,14 @@ impl LoopChart {
     ) -> LoopChart {
         let fins: Fins = fins.into_iter().collect();
         let bbox = fins.iter().fold(Aabb::EMPTY, |b, f| b.union(f.0.bbox));
-        let segs = build(Coords { s: surface, swap: false }, sense, &fins);
+        let gap = Cell::new(fins.iter().map(|f| f.0.gap).fold(0.0, f64::max));
+        let segs = build(Coords { s: surface, swap: false }, sense, &fins, &gap);
         let swapped = if (Coords { s: surface, swap: false }).b_periodic() {
-            build(Coords { s: surface, swap: true }, sense, &fins).into_boxed_slice()
+            build(Coords { s: surface, swap: true }, sense, &fins, &gap).into_boxed_slice()
         } else {
             Box::default()
         };
-        let gap = fins.iter().map(|f| f.0.gap).fold(0.0, f64::max);
-        LoopChart { fins, segs, bbox, gap, swapped, frame: *surface.frame() }
+        LoopChart { fins, segs, bbox, gap: gap.get(), swapped, frame: *surface.frame() }
     }
 
     fn segs(&self, swap: bool) -> &[Seg] {
@@ -384,7 +385,7 @@ fn on_circle(c: Coords, curve: &Curve, s: &Seg, a0: f64) -> Option<f64> {
 }
 
 /// Cuts the fins of a loop into pieces that are monotone in `a`.
-fn build(c: Coords, sense: bool, fins: &[(Arc<EdgeGeom>, bool)]) -> Segs {
+fn build(c: Coords, sense: bool, fins: &[(Arc<EdgeGeom>, bool)], gap: &Cell<f64>) -> Segs {
     let mut segs = Segs::with_capacity(fins.len());
     // Where all columns meet: at the low end, at the high end.
     let ends = ends(c);
@@ -399,6 +400,9 @@ fn build(c: Coords, sense: bool, fins: &[(Arc<EdgeGeom>, bool)]) -> Segs {
         let (g, h) = (&fins[s.fin as usize].0, &fins[r.fin as usize].0);
         let (p, q) = (g.curve.eval(s.t1), h.curve.eval(r.t0));
         let apart = p.dist(q) > 1e-7 && !pole(p, g.gap.max(h.gap));
+        if apart {
+            gap.set(gap.get().max(p.dist(q)));
+        }
         apart.then(|| (p.x, p.y, p.z) < (q.x, q.y, q.z))
     };
     for (i, (g, fwd)) in fins.iter().enumerate() {
@@ -837,7 +841,7 @@ impl Chart {
         self.loops[lp as usize].column(c, a, lp, &mut hits);
         let Some(b) = hits.iter().map(|h| h.b).min_by(f64::total_cmp) else { return hits };
         let p = self.surface.eval(vec2(a, b));
-        let pad = 1e-6 + 1e-9 * p.norm();
+        let pad = 1e-6 + 1e-9 * p.norm() + self.gap;
         let down = Ray::new(p, c.a_dir(p).cross(c.s.normal(p)), pad);
         let limit = Cell::new(f64::INFINITY);
         tree.visit_nearest(
@@ -940,7 +944,7 @@ impl Chart {
         let (a, b) = c.at(p);
         if let Some(t) = self.index.tree.get().filter(|_| !self.closed_columns()) {
             let (tree, refs) = &**t;
-            let pad = 1e-6 + 1e-9 * p.norm();
+            let pad = 1e-6 + 1e-9 * p.norm() + self.gap;
             let up = Ray::new(p, c.s.normal(p).cross(c.a_dir(p)), pad);
             let mut hits: SmallVec<[Hit; 16]> = SmallVec::new();
             let limit = Cell::new(f64::INFINITY);

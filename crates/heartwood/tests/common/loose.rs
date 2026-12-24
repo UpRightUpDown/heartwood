@@ -60,7 +60,8 @@ pub fn honest(b: &Body) -> Body {
         let at = |k: u32| g.curve.eval(g.t0 + (g.t1 - g.t0) * k as f64 / 16.0);
         let off = |s: &Surface| (0..=16).map(|k| s.dist(at(k)).abs()).fold(0.0, f64::max);
         let gap = e.uses.iter().map(|u| off(&b.face(u.face).surface)).fold(0.0, f64::max);
-        let g = (**g).clone().with_gap(if gap > 1e-8 { gap } else { 0.0 });
+        // A little more for what lies between the samples.
+        let g = (**g).clone().with_gap(if gap > 1e-8 { 1.01 * gap } else { 0.0 });
         edges.push((id, out.add_edge(Arc::new(g), e.v.map(vert))));
     }
     for (_, f) in b.faces() {

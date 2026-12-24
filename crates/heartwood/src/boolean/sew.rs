@@ -495,7 +495,8 @@ impl Sew<'_> {
 
     /// Notes how far a piece is from faces that it did not belong to before: the
     /// face it was imprinted on, the faces of the other edge it stands for, and
-    /// faces that have become one with a face on nearly the same surface.
+    /// faces that have become one with a face on nearly the same surface. At a
+    /// larger tolerance than usual a cut can miss its own two faces, too.
     fn widen_pieces(&mut self, outs: &mut [Out]) {
         // The fragment whose surface each fragment gets.
         let mut rep: Vec<u32> = (0..self.fr.frags.len() as u32).collect();
@@ -514,7 +515,10 @@ impl Sew<'_> {
             for u in self.uses[p].iter().filter(|u| u.fin != NONE) {
                 let fin = piece.fins[u.fin as usize];
                 let (f, r) = (&self.fr.frags[u.frag as usize], &self.fr.frags[rep[u.frag as usize] as usize]);
-                let new = from.is_some_and(|s| fin.inner || s != f.side as usize);
+                let new = match from {
+                    Some(s) => fin.inner || s != f.side as usize,
+                    None => self.ar.tol > crate::TOL,
+                };
                 if new || (f.side, f.id) != (r.side, r.id) {
                     let face = self.ar.bodies[r.side as usize].face(r.id);
                     most = most.max(miss(&piece.geom, &face.surface));

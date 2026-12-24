@@ -284,6 +284,36 @@ pub struct Edge {
     pub uses: SmallVec<[EdgeUse; 2]>,
 }
 
+/// Whether a line comes closer to a loose edge than its gap, or nearly so.
+fn passes(g: &EdgeGeom, o: Point, d: Vec3, len: f64) -> bool {
+    if g.gap == 0.0 {
+        return false;
+    }
+    let Some((mut t, end)) = g.bbox.grow(0.2 * g.gap).clip_line(o, d, 0.0, len) else {
+        return false;
+    };
+    // The distance changes no faster than the way along the line, so that much of
+    // it can be left out. A line that runs beside the edge for long is in doubt.
+    for _ in 0..50 {
+        let room = g.nearest(o + d * t).1 - 1.1 * g.gap;
+        if room <= 0.1 * g.gap {
+            return true;
+        }
+        t += room;
+        if t > end {
+            return false;
+        }
+    }
+    true
+}
+
+impl Vertex {
+    /// The radius if the vertex is loose, and 0 otherwise.
+    pub(crate) fn slack(&self) -> f64 {
+        if self.tol > crate::TOL { self.tol } else { 0.0 }
+    }
+}
+
 impl Edge {
     pub fn is_ring(&self) -> bool {
         self.v[0].is_none()
@@ -599,13 +629,68 @@ impl Body {
     /// chart of the face, and quicker for the common kinds of face.
     #[inline]
     pub(crate) fn locate(&self, f: FaceId, p: Point, tol: f64) -> Spot {
-        self.places(self.face(f)).locate(p, tol).unwrap_or_else(|| {
-            match self.chart(f).locate(p, tol) {
-                Loc::In => Spot::In,
-                Loc::Out => Spot::Out,
-                Loc::On { .. } => Spot::On,
-            }
+        self.locate_wide(f, p, tol, 1.0)
+    }
+
+    /// The same with another width for edges that have a gap, and for loose
+    /// vertices: `tol` and `wide` times the gap.
+    #[inline]
+    pub(crate) fn locate_wide(&self, f: FaceId, p: Point, tol: f64, wide: f64) -> Spot {
+        let face = self.face(f);
+        let places = self.places(face);
+        match places.locate(p, tol + wide * places.gap) {
+            // Only some of the edges may be that wide.
+            Some(s) if s != Spot::On || places.gap == 0.0 => return s,
+            _ => {}
+        }
+        match self.chart_of(face).locate_wide(p, tol, wide) {
+            Loc::On { .. } => Spot::On,
+            _ if places.gap > 0.0 && self.at_vertex(face, p, tol, wide) => Spot::On,
+            Loc::In => Spot::In,
+            Loc::Out => Spot::Out,
+        }
+    }
+
+    /// Whether a point is within `tol` and `wide` times its radius of a loose
+    /// vertex of a face.
+    fn at_vertex(&self, face: &Face, p: Point, tol: f64, wide: f64) -> bool {
+        let ends = face.fins().flat_map(|fin| self.edge(fin.edge).v);
+        ends.filter(|v| v.is_some()).map(|v| self.vertex(v)).any(|v| {
+            let r = v.slack();
+            r > 0.0 && v.p.dist(p) <= tol + wide * r
         })
+    }
+
+    /// Whether a line from `o` along the unit vector `d` passes a loose edge or
+    /// vertex of a face as closely as the curve may be off. It can then slip
+    /// through between this face and the next one, so what it crosses says nothing
+    /// about its two ends. Any other line crosses a face there or stays clear.
+    pub(crate) fn slips(&self, face: &Face, o: Point, d: Vec3, len: f64) -> bool {
+        let places = self.places(face);
+        if places.gap == 0.0 {
+            return false;
+        }
+        let by_vertex = |v: VertId| {
+            let v = self.vertex(v);
+            let t = (v.p - o).dot(d).clamp(0.0, len);
+            v.slack() > 0.0 && v.p.dist(o + d * t) <= 1.2 * v.tol
+        };
+        face.fins().any(|fin| {
+            let e = self.edge(fin.edge);
+            e.v.into_iter().filter(|v| v.is_some()).any(by_vertex) || passes(&e.geom, o, d, len)
+        })
+    }
+
+    /// Whether a point is as close to a loose edge or vertex of a face as the
+    /// curve may be off.
+    pub(crate) fn at_loose_edge(&self, face: &Face, p: Point, tol: f64) -> bool {
+        let gap = self.places(face).gap;
+        let (limit, mut at) = (std::cell::Cell::new((tol + gap) * (tol + gap)), false);
+        self.places(face).edges_near(self, face, p, &limit, |e| {
+            let g = &self.edge(e).geom;
+            at |= g.gap > 0.0 && g.nearest(p).1 <= tol + g.gap;
+        });
+        at || self.at_vertex(face, p, tol, 1.0)
     }
 
     /// Outward direction inside the face, square to a fin, at a point of it:
