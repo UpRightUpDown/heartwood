@@ -15,7 +15,7 @@ use crate::TOL;
 use crate::geom::{Curve, Surface};
 use crate::intersect::curve_surface;
 use crate::mass::{Integrand, face_mass, integrate_edge};
-use crate::math::{Aabb, Point, Vec2, Vec3, angle_diff, atan2, vec::vec2, vec::vec3};
+use crate::math::{Aabb, Point, Vec2, Vec3, angle_diff, atan2, ln, vec::vec2, vec::vec3};
 use crate::par::map;
 use crate::topo::{Body, CheckError, EdgeGeom, EdgeId, Face, FaceId, VertId, check_tables};
 use std::f64::consts::PI;
@@ -64,6 +64,9 @@ pub enum AuditFailure {
     /// The body is not outside on the one side of this face and inside on the other,
     /// next to this point. Another face lies on it.
     Sides(FaceId, Point),
+    /// The body says that this is its volume, but of `points` random points in its box
+    /// `inside` are in it, which does not fit.
+    Volume { volume: f64, inside: usize, points: usize },
     /// The tables do not describe a solid, so there is nothing to measure.
     Broken(CheckError),
 }
@@ -95,6 +98,10 @@ impl fmt::Display for AuditFailure {
             Sides(x, p) => {
                 write!(f, "face {} does not part inside from outside at {}", x.0, at(p))
             }
+            Volume { volume, inside, points } => write!(
+                f,
+                "a volume of {volume:.3e} does not fit {inside} of {points} points in the box"
+            ),
             Broken(e) => write!(f, "{e}"),
         }
     }
@@ -527,6 +534,14 @@ fn first_failure<P: Sync>(
     map(points, 2_000 * faces, test).into_iter().collect()
 }
 
+/// Whether `hits` of `n` random points can fall into something that covers this share
+/// of the space. Says no by mistake once in 1e8 times at most, by Chernoff's bound.
+fn likely(hits: usize, n: usize, share: f64) -> bool {
+    let part = |k: usize, p: f64| if k == 0 { 0.0 } else { k as f64 * ln(k as f64 / n as f64 / p) };
+    let odds = part(hits, share) + part(n - hits, 1.0 - share);
+    (0.0..=1.0).contains(&share) && odds < 20.0
+}
+
 /// Whether numbers at the far end of the body are precise enough to judge it.
 fn in_reach(b: &Body) -> Result<(), AuditFailure> {
     let near = b.is_empty() || b.bbox().max_abs() <= crate::REACH;
@@ -641,9 +656,17 @@ pub fn audit_body(body: &Body) -> Result<(), AuditFailure> {
     })?;
     let around = bb.grow(0.02 * size);
     let points: Vec<Point> = (0..64).map(|_| random_in(&around, &mut r)).collect();
-    first_failure(ids.len(), &points, |&p| {
-        if is_clear(body, p, 1e-5 * size) { measure(p).map(|_| ()) } else { Ok(()) }
-    })?;
+    let found = map(&points, 2_000 * ids.len(), |&p| {
+        if is_clear(body, p, 1e-5 * size) { measure(p).map(Some) } else { Ok(None) }
+    });
+    let found = found.into_iter().filter_map(Result::transpose);
+    let found: Vec<f64> = found.collect::<Result<_, _>>()?;
+    let inside = found.iter().filter(|w| whole(**w, 1.0)).count();
+    let volume: f64 = parts.iter().sum();
+    let s = around.size();
+    if !likely(inside, found.len(), volume / (s.x * s.y * s.z)) {
+        return Err(AuditFailure::Volume { volume, inside, points: found.len() });
+    }
     let shells = body.shells();
     for (i, shell) in shells.iter().enumerate() {
         // A shell inside the others is a void and encloses negative volume.

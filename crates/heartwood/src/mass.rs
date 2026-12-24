@@ -15,9 +15,10 @@
 //! quadrature, split until the estimated error is at rounding level.
 //!
 //! Faces that wrap around their surface need no seam, because the integrands
-//! are periodic. A sphere face that holds the pole opposite to the start of the
-//! `v` integral shows up as a negative area, and the area of a torus face is
-//! known up to whole tori, so both are recognised without locating any point.
+//! are periodic. On a surface that closes, as spheres and tori do, the edges
+//! give the integrals only up to whole copies of the surface, whatever the
+//! formula. The size of the area tells how many are missing. Only next to none
+//! or all of the surface a point has to be located, see [`copies`].
 //!
 //! What was worked out is kept with the face, with each chunk of the table of
 //! faces and with the body. Versions of a body share faces and chunks, so after
@@ -1402,6 +1403,31 @@ fn ruled_face(b: &Body, f: &Face, about: Point, size: f64, err: &mut f64) -> Sum
     s
 }
 
+/// How many whole copies of its closed surface a face needs on top of `part`, which
+/// is what the edges give for its share of the surface.
+fn copies(b: &Body, f: &Face, part: f64) -> f64 {
+    if f.loops.is_empty() {
+        return 1.0;
+    }
+    if (part - part.round()).abs() > 1e-6 {
+        return -part.floor();
+    }
+    // Next to nothing and next to everything are the same number. The place that is
+    // farthest from the edges tells which one it is, since it is not in a sliver.
+    let (u, v) = match &f.surface {
+        Surface::Nurbs(s) => s.surface().domain(),
+        Surface::Sphere { .. } => ((0.0, TAU), (-0.5 * PI, 0.5 * PI)),
+        _ => ((0.0, TAU), (0.0, TAU)),
+    };
+    let at = |r: (f64, f64), k: usize| r.0 + (r.1 - r.0) * (k as f64 + 0.37) / 4.0;
+    let places = (0..16).map(|k| f.surface.eval(vec2(at(u, k % 4), at(v, k / 4))));
+    let room = |q: Point| {
+        f.fins().map(|x| b.edge(x.edge).geom.nearest(q).1).fold(f64::INFINITY, f64::min)
+    };
+    let (_, q) = places.map(|q| (room(q), q)).max_by(|x, y| x.0.total_cmp(&y.0)).unwrap();
+    if b.chart_of(f).contains(q) { 1.0 - part.round() } else { -part.round() }
+}
+
 fn sphere_face(b: &Body, f: &Face, s: &Surface, about: Point, size: f64, err: &mut f64) -> Sum {
     let Surface::Sphere { f: fr, r } = s else { unreachable!() };
     let c = fr.dir_to_local(fr.o - about);
@@ -1413,15 +1439,11 @@ fn sphere_face(b: &Body, f: &Face, s: &Surface, about: Point, size: f64, err: &m
         along(a, g, fin.fwd, size.max(c.norm()), &mut out, err);
     }
     let sense = if f.sense { 1.0 } else { -1.0 };
-    // Without the north pole the area comes out positive, with it negative.
-    // Next to zero the face is either tiny or all but the whole sphere.
-    let north = if out[0].abs() < 1e-6 * r * r {
-        b.chart_of(f).contains(fr.o + fr.z * *r)
-    } else {
-        out[0] * sense < 0.0
-    };
-    if f.loops.is_empty() || north {
-        add(&mut out, TAU * sense, &combine_turn(c.x, c.y, &p.at(0.0, c.z + r)));
+    // The integral starts at the south pole, so a whole sphere is missing where the
+    // face holds the north pole.
+    let n = copies(b, f, out[0] * sense / (2.0 * TAU * r * r));
+    if n != 0.0 {
+        add(&mut out, TAU * sense * n, &combine_turn(c.x, c.y, &p.at(0.0, c.z + r)));
     }
     out
 }
@@ -1474,12 +1496,8 @@ fn torus_face(b: &Body, f: &Face, about: Point, size: f64, err: &mut f64) -> Sum
         last = Some(start);
     }
     let sense = if f.sense { 1.0 } else { -1.0 };
-    let mut flat = (flat + s[11]) * sense;
-    if f.loops.is_empty() {
-        flat = TAU * TAU;
-    } else {
-        flat -= ((flat + 1e-13) / (TAU * TAU)).floor() * TAU * TAU;
-    }
+    let flat = (flat + s[11]) * sense;
+    let flat = flat + copies(b, f, flat / (TAU * TAU)) * TAU * TAU;
     add(&mut s, flat * sense, &combine_turn(c.x, c.y, &ring.mean));
     s
 }
@@ -1632,7 +1650,9 @@ fn free_face(b: &Body, f: &Face, s: &Free, about: Point, size: f64, err: &mut f6
     let surface = s.surface();
     let ((u0, u1), (v0, v1)) = surface.domain();
     let (closed, twice) = (surface.closed_u(), surface.closed_u() && surface.closed_v());
-    let from = s.ends().0.unwrap_or(0.5 * (v0 + v1));
+    // Nothing is left over at the pole where the integral starts.
+    let (low, top) = s.ends();
+    let from = low.or(top).unwrap_or(0.5 * (v0 + v1));
     let mut out = [0.0; 12];
     let scale = scales(size, 0.0);
     // On a surface that closes both ways the loops are strung together into one
@@ -1661,20 +1681,19 @@ fn free_face(b: &Body, f: &Face, s: &Free, about: Point, size: f64, err: &mut f6
         }
     }
     let sense = if f.sense { 1.0 } else { -1.0 };
-    let mut round = closed && s.ends().1.is_some();
-    if let Some(top) = s.ends().1 {
+    let mut round = closed && low.is_some() && top.is_some();
+    if let Some(top) = top.filter(|_| low.is_some()) {
         // Where the boundary turns in the pole, that turn belongs to it too.
         for (a, way) in b.chart_of(f).turns_at(top) {
             add(&mut out, -1.0, &sheet(surface, about, a, a + way, (from, top)));
             round = false;
         }
     }
-    let (area, bare) = (out[0] * sense, f.loops.is_empty());
-    if (round || twice) && (bare || area < 0.0 || twice) {
+    let area = out[0] * sense;
+    // Without the top pole the area comes out positive, with it negative.
+    if twice || round && area < 1e-6 * size * size {
         let whole = sheet(surface, about, u0, u1, (v0, v1));
-        // Without the top pole the area comes out positive, with it negative.
-        let n = if bare { 1.0 } else { -((area + 1e-12 * whole[0]) / whole[0]).floor() };
-        add(&mut out, sense * n, &whole);
+        add(&mut out, sense * copies(b, f, area / whole[0]), &whole);
     }
     out
 }
@@ -2200,34 +2219,66 @@ mod tests {
         near(volume(&union(&rod, &tip).unwrap()), 6.0 * PI - common, 1e-11, "both");
     }
 
-    /// Balls that are whole but for a bore or a flat spot that is next to
-    /// nothing.
+    /// Balls and rings that are whole but for a hole that is next to nothing, and the
+    /// plug from the hole. To the edges the two look the same.
     #[test]
-    fn a_ball_with_a_tiny_hole_is_still_a_ball() {
+    fn a_ball_or_a_ring_with_a_tiny_hole_is_still_whole() {
+        use crate::boolean::{intersect, subtract};
         let f = Frame::WORLD;
-        for (r, hole) in [(1.0f64, 1e-3f64), (1.0, 1e-6), (1e3, 1e-3), (1e3, 1e-4), (1e5, 1e-2)] {
-            let h = (r * r - hole * hole).sqrt();
-            let whole = 4.0 / 3.0 * PI * r * r * r;
-            let ball = Surface::Sphere { f, r };
-            let mut b = Body::new();
-            let [lo, hi] = [-h, h].map(|z| ring(&mut b, Curve::circle(f.at(Vec3::Z * z), hole)));
-            b.add_face(Face::new(ball.clone(), true, [vec![fin(lo, true)], vec![fin(hi, false)]]));
-            b.add_face(Face::new(
-                Surface::Cylinder { f, r: hole },
-                false,
-                [vec![fin(lo, false)], vec![fin(hi, true)]],
-            ));
-            near(volume(&b), 4.0 / 3.0 * PI * h * h * h, 1e-12 * whole, "ball with a bore");
-            let p = vec3(0.6 * r, 0.0, 0.0);
-            assert_eq!(crate::query::contains(&b, p, 1e-7), crate::query::Side::In);
-            for g in [f, f.flipped(), Frame { o: f.o, x: f.y, y: f.z, z: f.x }] {
-                let mut b = Body::new();
-                let flat = g.at(g.z * h);
-                let e = ring(&mut b, Curve::circle(flat, hole));
-                b.add_face(Face::new(ball.clone(), true, [vec![fin(e, false)]]));
-                b.add_face(Face::new(Surface::Plane(flat), true, [vec![fin(e, true)]]));
-                near(volume(&b), whole, 1e-12 * whole, "ball with a flat spot");
-                assert_eq!(crate::query::contains(&b, p, 1e-7), crate::query::Side::In);
+        let nurbs = |b: &Body| crate::convert::to_nurbs(b).unwrap();
+        for (whole, at, side) in [
+            (sphere(&f, 1.0), vec3(0.3, 0.2, 0.5), 1e-3),
+            (sphere(&f, 1.0), vec3(0.3, 0.2, 0.5), 1e-5),
+            (sphere(&f, 1e3), vec3(300.0, 200.0, 500.0), 1e-4),
+            (torus(&f, 3.0, 1.0), vec3(2.9, 0.3, 0.5), 1e-5),
+            (torus(&f, 1e3, 300.0), vec3(960.0, 100.0, 150.0), 1e-4),
+            (torus(&f, 1e4, 3e3), vec3(9600.0, 1000.0, 1500.0), 2e-5),
+            (nurbs(&sphere(&f, 1.0)), vec3(0.3, 0.2, 0.5), 1e-4),
+            (nurbs(&sphere(&f, 1.0)), vec3(0.3, 0.2, 0.5), 3e-6),
+            (nurbs(&sphere(&f, 10.0)), vec3(3.0, 2.0, 5.0), 1e-5),
+            (nurbs(&torus(&f, 3.0, 1.0)), vec3(2.9, 0.3, 0.5), 1e-5),
+        ] {
+            let what = format!("hole of {side} at {at:?}");
+            let tool = block(&f.at(at), vec3(side, side, 9.0 * at.z));
+            let v = volume(&whole);
+            // The plug is as long as the way from its foot up to the surface.
+            let up = crate::query::first_hit(&whole, at, Vec3::Z).unwrap().t;
+            let (hole, room) = (side * side * up, 0.01 * side * side * up);
+            let b = subtract(&whole, &tool).unwrap();
+            near(volume(&b), v - hole, room + 1e-12 * v, &what);
+            crate::audit::audit_body(&b).unwrap_or_else(|e| panic!("{what}: {e}"));
+            let plug = intersect(&whole, &tool).unwrap();
+            near(volume(&plug), hole, room + 1e-15 * v, &what);
+        }
+    }
+
+    /// The edge of a box that dips into a ring by very little. The piece between has two
+    /// corners and next to no area. On the inner side the ring bends away from the edge, and
+    /// there the piece gets longer, but still not as large as one part in 400 of the ring.
+    #[test]
+    fn a_sliver_of_a_ring_is_not_the_whole_ring() {
+        let ring = torus(&Frame::WORLD, 5.0, 2.0);
+        for i in 0..100 {
+            let ((s, c), k) = (sin_cos(0.7 * i as f64), i as f64);
+            let ((t, d), (g, h)) = (sin_cos(0.37 * k), sin_cos(1.3 * k));
+            let n = vec3(c * d, s * d, t);
+            let (x, y) = (vec3(-s, c, 0.0), n.cross(vec3(-s, c, 0.0)));
+            // The edge runs along `z`, with both sides at 45 degrees to the normal.
+            let (z, side) = (x * h + y * g, y * h - x * g);
+            let low = vec3(5.0 * c, 5.0 * s, 0.0) + n * (2.0 - 3e-4);
+            let f = Frame { o: low - z * 2.0, x: (n + side).unit(), y: (n - side).unit(), z };
+            let tool = block(&f, vec3(4.0, 4.0, 4.0));
+            let Ok(b) = crate::boolean::intersect(&ring, &tool) else { continue };
+            assert!(volume(&b).abs() < 1.0, "place {i}: {}", volume(&b));
+        }
+    }
+
+    /// A free-form surface that closes in a point at the end of `v` only.
+    #[test]
+    fn a_free_form_cone_can_have_its_tip_at_either_end() {
+        for f in [Frame::WORLD, tilted()] {
+            for (b, v) in [(cone(&f, 1.0, 0.0, 3.0), PI), (cone(&f, 0.0, 1.0, 3.0), PI)] {
+                near(volume(&crate::convert::to_nurbs(&b).unwrap()), v, 1e-12, "cone");
             }
         }
     }

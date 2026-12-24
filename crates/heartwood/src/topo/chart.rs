@@ -906,7 +906,7 @@ impl Chart {
         if self.top().is_some() {
             return self.top_inside();
         }
-        c.b_periodic() && self.side_on(b, a, true).unwrap_or_else(|| self.side_by_gap(a))
+        c.b_periodic() && self.side_on(b, a, true).unwrap_or_else(|| self.side_by_row(b))
     }
 
     /// Decides from the first boundary above `b` in column `a`.
@@ -959,27 +959,18 @@ impl Chart {
         })
     }
 
-    /// For a torus column that meets no boundary: walk to larger `u` until the
-    /// first boundary point and see on which side of it the face lies.
-    fn side_by_gap(&self, a: f64) -> bool {
-        let mut best: Option<(f64, f64)> = None;
-        for l in &self.loops {
-            let n = l.segs.len();
-            for i in 0..n {
-                let (s, r) = (&l.segs[i], &l.segs[(i + n - 1) % n]);
-                let d = s.a0 - a;
-                let d = d - (d / TAU).floor() * TAU;
-                if best.is_none_or(|b| d < b.0) {
-                    // Direction of travel here: up when the loop climbs.
-                    let climb = |s: &Seg| {
-                        let db = angle_diff(s.b1, s.b0);
-                        db / (db.abs() + s.da.abs()).max(1e-300)
-                    };
-                    best = Some((d, climb(s) + climb(r)));
-                }
-            }
-        }
-        best.is_some_and(|(_, climb)| (climb > 0.0) == self.sense)
+    /// For a point on a torus whose column and row meet no boundary. The row at the height
+    /// `b` stays on one side, and leads to the middle of the widest piece of the
+    /// boundary. So the first boundary above it there decides.
+    fn side_by_row(&self, b: f64) -> bool {
+        let segs = self.loops.iter().flat_map(|l| &l.segs);
+        let widest = segs.max_by(|x, y| x.da.abs().total_cmp(&y.da.abs()));
+        let hits = widest.map(|s| self.column(s.a0 + 0.4871 * s.da, false)).unwrap_or_default();
+        // The two sides of a very narrow face look like one that the column grazes.
+        let above = |h: &Hit| (h.b - b) - ((h.b - b) / TAU).floor() * TAU;
+        let first = || hits.iter().min_by(|x, y| above(x).total_cmp(&above(y)));
+        let side = self.first_above(&hits, b, false).map(|x| x.1);
+        side.or_else(|| first().map(|h| !self.inside_above(h.up, false))).unwrap_or(false)
     }
 
     /// Where the boundary turns at a pole at the height `b`: start and way.
