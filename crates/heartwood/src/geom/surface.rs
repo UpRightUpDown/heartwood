@@ -1,9 +1,12 @@
 //! Surfaces. Analytic surfaces carry a true signed distance, which is what the
 //! intersection and boolean code works with.
 
+use super::free::Free;
+use super::nurbs::NurbsSurface;
 use crate::math::{Aabb, Frame, Point, Transform, Vec2, Vec3, asin, atan2, sin_cos, sq, wrap_angle};
 use crate::math::vec::vec2;
 use std::f64::consts::TAU;
+use std::sync::Arc;
 
 /// An unbounded surface. The natural normal is `du x dv`: along `z` for a
 /// plane, away from the axis or centre for the others.
@@ -20,6 +23,9 @@ pub enum Surface {
     Sphere { f: Frame, r: f64 },
     /// `(u, v) -> o + (R + r cos v) e(u) + r sin v z`
     Torus { f: Frame, major: f64, minor: f64 },
+    /// A free-form surface, which reaches a little beyond its border. The
+    /// parameters are those of its standard form, see [`Free`].
+    Nurbs(Arc<Free>),
 }
 
 /// Position and derivatives up to second order.
@@ -56,7 +62,19 @@ impl Surface {
             | Surface::Cone { f, .. }
             | Surface::Sphere { f, .. }
             | Surface::Torus { f, .. } => f,
+            Surface::Nurbs(s) => s.frame(),
         }
+    }
+
+    /// Takes a NURBS surface into the kernel. It must be smooth.
+    pub fn nurbs(s: &NurbsSurface) -> Result<Surface, super::free::FreeError> {
+        Ok(Surface::Nurbs(Arc::new(Free::new(s)?)))
+    }
+
+    /// The free-form surface, if it is one.
+    #[inline]
+    pub fn free(&self) -> Option<&Free> {
+        if let Surface::Nurbs(s) = self { Some(s) } else { None }
     }
 
     /// Unit direction at angle `u` about the axis.
@@ -82,6 +100,7 @@ impl Surface {
                 let (sv, cv) = sin_cos(v);
                 f.o + Self::radial(f, u) * (major + minor * cv) + f.z * (minor * sv)
             }
+            Surface::Nurbs(s) => s.eval(uv),
         }
     }
 
@@ -103,12 +122,16 @@ impl Surface {
                 dvv: zero,
             };
         }
+        if let Surface::Nurbs(s) = self {
+            let d = s.d2(uv);
+            return SurfaceD2 { p: d.p, du: d.du, dv: d.dv, duu: d.duu, duv: d.duv, dvv: d.dvv };
+        }
         let f = self.frame();
         let (s, c) = sin_cos(u);
         let e = f.x * c + f.y * s;
         let t = f.y * c - f.x * s;
         match self {
-            Surface::Plane(_) => unreachable!(),
+            Surface::Plane(_) | Surface::Nurbs(_) => unreachable!(),
             Surface::Cylinder { r, .. } => SurfaceD2 {
                 p: f.o + e * *r + f.z * v,
                 du: t * *r,
@@ -189,7 +212,19 @@ impl Surface {
                 let n = w.norm();
                 (n - minor, if n > 1e-300 { w / n } else { e })
             }
+            Surface::Nurbs(s) => s.near(p),
         }
+    }
+
+    /// The same as [`near`](Self::near). On a free-form surface the search
+    /// starts at `foot`, if that is known, and leaves the parameters of the
+    /// closest point there.
+    #[inline]
+    pub fn near_from(&self, p: Point, foot: &mut Option<Vec2>) -> (f64, Vec3) {
+        let Surface::Nurbs(s) = self else { return self.near(p) };
+        let uv = s.foot(p, *foot);
+        *foot = Some(uv);
+        s.near_at(p, uv)
     }
 
     #[inline]
@@ -211,10 +246,13 @@ impl Surface {
         if let Surface::Plane(_) = self {
             return vec2(q.x, q.y);
         }
+        if let Surface::Nurbs(s) = self {
+            return s.foot(p, None);
+        }
         let u = wrap_angle(atan2(q.y, q.x), 0.0);
         let rho = (q.x * q.x + q.y * q.y).sqrt();
         match self {
-            Surface::Plane(_) => unreachable!(),
+            Surface::Plane(_) | Surface::Nurbs(_) => unreachable!(),
             Surface::Cylinder { .. } => vec2(u, q.z),
             Surface::Cone { r, sin, cos, .. } => vec2(u, (rho - r) * sin + q.z * cos),
             Surface::Sphere { .. } => vec2(u, atan2(q.z, rho)),
@@ -224,6 +262,9 @@ impl Surface {
 
     /// Closest point on the surface.
     pub fn closest(&self, p: Point) -> Point {
+        if let Surface::Nurbs(s) = self {
+            return s.eval(s.foot(p, None));
+        }
         let (d, n) = self.near(p);
         p - n * d
     }
@@ -236,6 +277,10 @@ impl Surface {
                 (Some(TAU), None)
             }
             Surface::Torus { .. } => (Some(TAU), Some(TAU)),
+            Surface::Nurbs(s) => {
+                let s = s.surface();
+                (s.closed_u().then_some(TAU), s.closed_v().then_some(TAU))
+            }
         }
     }
 
@@ -245,10 +290,24 @@ impl Surface {
         match self {
             Surface::Sphere { f, r } => smallvec::smallvec![f.o + f.z * *r, f.o - f.z * *r],
             Surface::Cone { .. } => smallvec::smallvec![self.apex().unwrap()],
+            Surface::Nurbs(s) => s.poles().iter().map(|p| p.p).collect(),
             _ => smallvec::SmallVec::new(),
         }
     }
 
+    /// Whether the surface has an inside, so that a face can cover all of it.
+    pub fn is_closed(&self) -> bool {
+        match self {
+            Surface::Sphere { .. } | Surface::Torus { .. } => true,
+            Surface::Nurbs(s) => {
+                let (a, b) = s.ends();
+                s.surface().closed_u() && (s.surface().closed_v() || (a.is_some() && b.is_some()))
+            }
+            _ => false,
+        }
+    }
+
+    /// The tip of a cone.
     pub fn apex(&self) -> Option<Point> {
         match self {
             Surface::Cone { f, r, sin, cos } => Some(f.o - f.z * (r * cos / sin)),
@@ -284,6 +343,8 @@ impl Surface {
                 let g = rho2 + z * z + major * major - minor * minor;
                 (g * g - 4.0 * major * major * rho2) / (8.0 * major * major * minor)
             }
+            // Not a polynomial. Callers that need one treat these apart.
+            Surface::Nurbs(_) => self.dist(p),
         }
     }
 
@@ -291,6 +352,7 @@ impl Surface {
         match self {
             Surface::Plane(_) => 1,
             Surface::Torus { .. } => 4,
+            Surface::Nurbs(_) => 8,
             _ => 2,
         }
     }
@@ -312,6 +374,9 @@ impl Surface {
             Surface::Sphere { f, r } => Surface::Sphere { f: fr(f), r: r * s },
             Surface::Torus { f, major, minor } => {
                 Surface::Torus { f: fr(f), major: major * s, minor: minor * s }
+            }
+            Surface::Nurbs(s) => {
+                return (Surface::Nurbs(Arc::new(s.transformed(t))), t.is_mirror());
             }
         };
         (out, false)
@@ -365,6 +430,8 @@ impl Surface {
                 ((major - m2).abs() + (minor - n2).abs() + f.o.dist(g.o) + s <= tol)
                     .then_some(true)
             }
+            (Surface::Nurbs(a), Surface::Nurbs(b)) if a == b => Some(true),
+            (Surface::Nurbs(s), o) | (o, Surface::Nurbs(s)) => s.lies_on(o, region, tol),
             _ => None,
         }
     }
@@ -387,6 +454,7 @@ impl Surface {
                 let rho = (p - f.o).reject(f.z).norm().max(1e-12);
                 (1.0 / minor).max((rho - major).abs() / (minor * rho))
             }
+            Surface::Nurbs(s) => s.sharpest(s.foot(p, None)),
         }
     }
 
@@ -413,6 +481,7 @@ impl Surface {
                 let cv = (rho - major) / minor;
                 -(ta * ta * cv / rho + (1.0 - ta * ta) / minor)
             }
+            Surface::Nurbs(s) => s.bend(s.foot(p, None), t),
         }
     }
 
@@ -421,7 +490,7 @@ impl Surface {
     pub fn extreme_points(&self, mut emit: impl FnMut(Point)) {
         let axes = [Vec3::X, Vec3::Y, Vec3::Z];
         match self {
-            Surface::Plane(_) | Surface::Cylinder { .. } => {}
+            Surface::Plane(_) | Surface::Cylinder { .. } | Surface::Nurbs(_) => {}
             Surface::Cone { .. } => emit(self.apex().unwrap()),
             Surface::Sphere { f, r } => {
                 for a in axes {

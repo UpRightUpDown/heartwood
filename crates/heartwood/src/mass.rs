@@ -19,7 +19,8 @@
 //! `v` integral shows up as a negative area, and the area of a torus face is
 //! known up to whole tori, so both are recognised without locating any point.
 
-use crate::geom::{Curve, Surface};
+use crate::geom::nurbs::NurbsSurface;
+use crate::geom::{Curve, Free, Surface};
 use crate::math::{
     Frame, Point, Vec2, Vec3, angle_diff, atan2, cosh, sin_cos, sinh, vec::vec2, vec::vec3,
 };
@@ -171,6 +172,7 @@ fn part(b: &Body, f: &Face, about: Point, size: f64) -> MassPart {
             (*s.frame(), sphere_face(b, f, &s, about, size, &mut err))
         }
         Surface::Torus { .. } => (*f.surface.frame(), torus_face(b, f, about, size, &mut err)),
+        Surface::Nurbs(s) => (Frame::WORLD, free_face(b, f, s, about, size, &mut err)),
     };
     let s = &sum;
     let count = f.loops.iter().map(|l| l.len()).sum::<usize>() as f64;
@@ -409,6 +411,12 @@ impl Rule {
         R.get_or_init(|| Rule::new(10))
     }
 
+    /// A rule with `n` points.
+    fn with(n: usize) -> &'static Rule {
+        static R: [OnceLock<Rule>; 64] = [const { OnceLock::new() }; 64];
+        R[n].get_or_init(|| Rule::new(n))
+    }
+
     /// Six points, for the short pieces between nodes of a section curve.
     pub(crate) fn short() -> &'static Rule {
         static R: OnceLock<Rule> = OnceLock::new();
@@ -546,22 +554,15 @@ pub(crate) fn integrate_edge<const N: usize>(
     err: &mut f64,
 ) {
     let mut cuts: SmallVec<[f64; 32]> = SmallVec::new();
-    cuts.push(g.t0);
     let rule = match &g.curve {
-        Curve::Section(s) => {
+        c @ (Curve::Section(_) | Curve::Nurbs(_)) => {
             // Smooth between nodes only.
-            let len = s.domain().1;
-            for turn in 0..if s.closed { 2 } else { 1 } {
-                for n in &s.nodes {
-                    let t = n.t + turn as f64 * len;
-                    if t > cuts[cuts.len() - 1] + 1e-9 * len && t < g.t1 - 1e-9 * len {
-                        cuts.push(t);
-                    }
-                }
-            }
-            Rule::short()
+            c.smooth_cuts(g.t0, g.t1, &mut cuts);
+            cuts.pop();
+            if let Curve::Section(_) = c { Rule::short() } else { Rule::long() }
         }
         c => {
+            cuts.push(g.t0);
             let n = match c {
                 Curve::Line { .. } => 1,
                 Curve::Circle { .. } | Curve::Ellipse { .. } => {
@@ -745,7 +746,7 @@ fn plane_face(b: &Body, f: &Face, fr: &Frame, about: Point, size: f64, err: &mut
                 sector(&mut s, m, y, x, [p(3), p(4), p(5), p(5), p(6), p(7)], sign);
                 fan(&mut s, m);
             }
-            c @ Curve::Section(_) => {
+            c @ (Curve::Section(_) | Curve::Nurbs(_)) => {
                 let mut out = [0.0; 12];
                 let sc = scales(size, 0.0);
                 let sc = [sc[0], sc[1], sc[1], sc[2], sc[2], sc[2], 0.0, 0.0, 0.0, 0.0, 0.0, 0.0];
@@ -1378,6 +1379,190 @@ fn torus_face(b: &Body, f: &Face, about: Point, size: f64, err: &mut f64) -> Sum
     }
     add(&mut s, flat * sense, &combine_turn(c.x, c.y, &ring.mean));
     s
+}
+
+// ------------------------------------------------------- free-form surfaces
+
+/// An edge on a free-form surface. The inner integral runs along `v` and
+/// starts at `from`.
+struct OnFree<'a> {
+    c: &'a Curve,
+    s: &'a Free,
+    about: Point,
+    from: f64,
+    /// The last place, with `v` unrolled where it is closed.
+    at: Vec2,
+    torn: bool,
+}
+
+/// Number of sample points in `v` that give the exact integral on one patch of
+/// a polynomial surface, and nearly so on a rational one.
+fn points_across(s: &NurbsSurface, degree: usize) -> usize {
+    let n = (5 * degree).div_ceil(2).max(4);
+    if s.is_rational() { n.max(12) } else { n }.min(63)
+}
+
+/// The integrals along `v` from `a` to `b` at a fixed `u`. These may be more
+/// than a period apart where `v` is closed.
+fn column(s: &NurbsSurface, about: Point, u: f64, a: f64, b: f64) -> Sum {
+    let mut out = [0.0; 12];
+    let (lo, hi, sign) = if a < b { (a, b, 1.0) } else { (b, a, -1.0) };
+    let rule = Rule::with(points_across(s, s.degrees().1));
+    let (breaks, n) = (s.breaks().1, rule.x.len());
+    let period = if s.closed_v() { TAU } else { 0.0 };
+    let first = if period > 0.0 { ((lo - breaks[0]) / period).floor() * period } else { 0.0 };
+    let mut vs: SmallVec<[f64; 64]> = SmallVec::new();
+    let mut ws: SmallVec<[f64; 64]> = SmallVec::new();
+    let mut turn = first;
+    loop {
+        for w in breaks.windows(2) {
+            let (x, y) = ((w[0] + turn).max(lo), (w[1] + turn).min(hi));
+            if y > x {
+                for i in 0..n {
+                    vs.push(0.5 * (x + y) + 0.5 * (y - x) * rule.x[i]);
+                    ws.push(0.5 * (y - x) * rule.w[i]);
+                }
+            }
+        }
+        turn += period;
+        if period == 0.0 || breaks[0] + turn >= hi {
+            break;
+        }
+    }
+    let mut at: SmallVec<[(Point, Vec3, Vec3); 64]> = smallvec::smallvec![Default::default(); vs.len()];
+    s.d1_grid(&[u], &vs, &mut at);
+    for ((p, du, dv), w) in at.into_iter().zip(ws) {
+        let (y, n) = (p - about, du.cross(dv));
+        let h = sign * w * y.dot(n);
+        out[0] += sign * w * n.norm();
+        let m = [1.0, y.x, y.y, y.z, y.x * y.x, y.x * y.y, y.x * y.z, y.y * y.y, y.y * y.z, y.z * y.z];
+        for j in 0..10 {
+            out[j + 1] += h * m[j];
+        }
+    }
+    out
+}
+
+/// The integrals over `u` from `a` to `b`, which may run over the seam, and over
+/// the range `v`.
+fn sheet(s: &NurbsSurface, about: Point, a: f64, b: f64, v: (f64, f64)) -> Sum {
+    let mut out = [0.0; 12];
+    let (lo, hi, sign) = if a < b { (a, b, 1.0) } else { (b, a, -1.0) };
+    let breaks = s.breaks().0;
+    let rule = Rule::with(points_across(s, s.degrees().0));
+    for turn in if s.closed_u() { -1..2 } else { 0..1 } {
+        let turn = turn as f64 * TAU;
+        for w in breaks.windows(2) {
+            let (x, y) = ((w[0] + turn).max(lo), (w[1] + turn).min(hi));
+            if y > x {
+                for i in 0..rule.x.len() {
+                    let u = 0.5 * (x + y) + 0.5 * (y - x) * rule.x[i];
+                    add(&mut out, sign * 0.5 * (y - x) * rule.w[i], &column(s, about, u, v.0, v.1));
+                }
+            }
+        }
+    }
+    out
+}
+
+impl OnFree<'_> {
+    fn place(&mut self, t: f64, p: Point) -> Vec2 {
+        let hint = match self.c {
+            Curve::Section(c) => c.foot_on(self.s, t),
+            _ => None,
+        };
+        let uv = self.s.foot_of(p, Some(hint.unwrap_or(self.at)));
+        let v = if self.s.surface().closed_v() {
+            let step = angle_diff(uv.y, self.at.y);
+            self.torn |= step.abs() > 1.5;
+            self.at.y + step
+        } else {
+            uv.y
+        };
+        self.at = vec2(uv.x, v);
+        self.at
+    }
+}
+
+impl Integrand<12> for OnFree<'_> {
+    fn at(&mut self, t: f64) -> Sum {
+        let (p, d) = self.c.d1(t);
+        let at = self.place(t, p);
+        let s = self.s.surface();
+        let (_, du, dv) = s.d1(at.x, at.y);
+        let (e, f, g) = (du.norm2(), du.dot(dv), dv.norm2());
+        let det = e * g - f * f;
+        if det <= 1e-14 * e * g {
+            return [0.0; 12];
+        }
+        let speed = (d.dot(du) * g - d.dot(dv) * f) / det;
+        if speed.abs() * e.sqrt() <= 1e-15 * d.norm() {
+            return [0.0; 12];
+        }
+        column(s, self.about, at.x, self.from, at.y).map(|x| -x * speed)
+    }
+    fn mark(&mut self) -> [f64; 2] {
+        self.torn = false;
+        [self.at.x, self.at.y]
+    }
+    fn rewind(&mut self, m: [f64; 2]) {
+        self.at = vec2(m[0], m[1]);
+    }
+    fn done(&mut self, t: f64) -> bool {
+        self.place(t, self.c.eval(t));
+        !self.torn
+    }
+}
+
+fn free_face(b: &Body, f: &Face, s: &Free, about: Point, size: f64, err: &mut f64) -> Sum {
+    let surface = s.surface();
+    let ((u0, u1), (v0, v1)) = surface.domain();
+    let (closed, twice) = (surface.closed_u(), surface.closed_u() && surface.closed_v());
+    let from = s.ends().0.unwrap_or(0.5 * (v0 + v1));
+    let mut out = [0.0; 12];
+    let scale = scales(size, 0.0);
+    // On a surface that closes both ways the loops are strung together into one
+    // closed path through the unrolled plane, as on a torus.
+    let (mut turns, mut last) = (0.0, None::<f64>);
+    for l in &f.loops {
+        let mut at: Option<Vec2> = None;
+        let mut start = vec2(0.0, 0.0);
+        for fin in l.iter() {
+            let g = &*b.edge(fin.edge).geom;
+            let p = if fin.fwd { g.start() } else { g.end() };
+            let here = at.unwrap_or_else(|| {
+                start = s.foot_of(p, None);
+                start
+            });
+            let mut a = OnFree { c: &g.curve, s, about, from, at: here, torn: false };
+            integrate_edge(&mut a, g, fin.fwd, None, &scale, TARGET, &mut out, err);
+            at = Some(a.at);
+        }
+        if twice && let Some(at) = at {
+            if let Some(u) = last {
+                add(&mut out, -turns, &sheet(surface, about, u, start.x, (v0, v1)));
+            }
+            turns += ((at.y - start.y) / TAU).round();
+            last = Some(start.x);
+        }
+    }
+    let sense = if f.sense { 1.0 } else { -1.0 };
+    let mut round = closed && s.ends().1.is_some();
+    if let Some(top) = s.ends().1 {
+        // Where the boundary turns in the pole, that turn belongs to it too.
+        for (a, way) in b.chart_of(f).turns_at(top) {
+            add(&mut out, -1.0, &sheet(surface, about, a, a + way, (from, top)));
+            round = false;
+        }
+    }
+    let (area, bare) = (out[0] * sense, f.loops.is_empty());
+    if (round || twice) && (bare || area < 0.0 || twice) {
+        let whole = sheet(surface, about, u0, u1, (v0, v1));
+        // Without the top pole the area comes out positive, with it negative.
+        let n = if bare { 1.0 } else { -((area + 1e-12 * whole[0]) / whole[0]).floor() };
+        add(&mut out, sense * n, &whole);
+    }
+    out
 }
 
 #[cfg(test)]

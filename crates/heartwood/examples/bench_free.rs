@@ -1,6 +1,7 @@
 //! Times the intersection of free-form surfaces with other surfaces. Run with
 //! `cargo run --release --example bench_free`.
 
+use heartwood::audit::Rng;
 use heartwood::geom::Surface;
 use heartwood::geom::nurbs::NurbsSurface;
 use heartwood::intersect::free::{Other, trace};
@@ -48,7 +49,24 @@ fn wavy(seed: u64, n: usize, h: f64) -> NurbsSurface {
     NurbsSurface::new(3, 3, knots.clone(), knots, points, None).unwrap()
 }
 
+/// The surface of case C13 in `bench/baselines/cases.md`.
+fn grid(seed: u64, shift: Vec3) -> NurbsSurface {
+    let mut rng = Rng::new(seed);
+    let knots = [0.0, 0.0, 0.0, 0.0, 8.0, 16.0, 24.0, 32.0, 40.0, 40.0, 40.0, 40.0];
+    let at = [0.0, 8.0 / 3.0, 8.0, 16.0, 24.0, 32.0, 112.0 / 3.0, 40.0];
+    let mut heights = [[0.0; 8]; 8];
+    heights.iter_mut().flatten().for_each(|z| *z = 10.0 + 6.0 * (rng.unit() - 0.5));
+    let points =
+        (0..64).map(|k| Vec3::new(at[k % 8], at[k / 8], heights[k % 8][k / 8]) + shift).collect();
+    NurbsSurface::new(3, 3, knots.to_vec(), knots.to_vec(), points, None).unwrap()
+}
+
 fn main() {
+    let all = Aabb { min: Vec3::splat(-100.0), max: Vec3::splat(100.0) };
+    let (top, bottom) = (grid(1, Vec3::ZERO), grid(2, Vec3::new(15.0, 12.0, 2.0)));
+    println!("{:<44}{:>10}{:>10}   (microseconds)", "", "fastest", "median");
+    time("C13, 5 x 5 spans, nearly parallel", &top, Other::Nurbs(&bottom), &all);
+
     let region = Aabb { min: Vec3::splat(-10.0), max: Vec3::splat(10.0) };
     let f = Frame::from_z(Vec3::new(0.05, 0.1, 0.02), Vec3::new(0.2, 0.1, 1.0).unit());
     let side = Frame::from_z(Vec3::new(0.05, 0.1, 0.3), Vec3::new(1.0, 0.3, 0.1).unit());
@@ -59,7 +77,6 @@ fn main() {
         ("sphere", Surface::Sphere { f, r: 0.7 }),
         ("torus", Surface::Torus { f, major: 0.6, minor: 0.2 }),
     ];
-    println!("{:<44}{:>10}{:>10}   (microseconds)", "", "fastest", "median");
     for (n, label) in [(4, "one bicubic patch"), (11, "8 x 8 spans")] {
         let a = wavy(4, n, 0.5);
         for (name, b) in &others {

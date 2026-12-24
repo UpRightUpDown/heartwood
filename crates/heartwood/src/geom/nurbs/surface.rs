@@ -3,8 +3,8 @@ use super::curve::{apply, reach};
 use super::knots::{Axis, Lines, transposed};
 use super::project::{Foot, Search, rounding};
 use super::{
-    Hom, MAX_DEGREE, NurbsCurve, NurbsError, basis, homogeneous, hull_box, project, settle_weights,
-    xyz,
+    Hom, MAX_DEGREE, MIN_WEIGHT, NurbsCurve, NurbsError, basis, homogeneous, hull_box, project,
+    settle_weights, xyz,
 };
 use crate::math::{Aabb, Point, Transform, Vec2, Vec3, asin};
 use std::f64::consts::{FRAC_PI_2, PI};
@@ -301,6 +301,10 @@ impl NurbsSurface {
     /// smooth across them. `u` then wraps round.
     pub fn closed_u(&self) -> bool {
         self.u.closed
+    }
+    /// The same place with parameters inside the domain.
+    pub(crate) fn confine(&self, uv: Vec2) -> Vec2 {
+        Vec2::new(self.u.confine(uv.x), self.v.confine(uv.y))
     }
     /// The same as [`closed_u`](Self::closed_u) for `v`.
     pub fn closed_v(&self) -> bool {
@@ -827,6 +831,52 @@ impl NurbsSurface {
         ))
     }
 
+    /// A larger surface: the domain grows by the given lengths before its start
+    /// and after its end, and the outer patches go on as the polynomials they
+    /// are. `None` when a weight would not stay positive.
+    pub fn extended(&self, u: (f64, f64), v: (f64, f64)) -> Option<Self> {
+        let mut rows = self.rows();
+        rows.extend(u.0, u.1);
+        let mut columns = self.columns();
+        columns.pts = transposed(&rows.pts, rows.n);
+        columns.extend(v.0, v.1);
+        rows.pts = transposed(&columns.pts, columns.n);
+        let fine = |h: &Hom| h.iter().all(|x| x.is_finite()) && h[3] >= MIN_WEIGHT;
+        rows.pts
+            .iter()
+            .all(fine)
+            .then(|| Self::build(rows, columns.degree, columns.knots, self.rational))
+    }
+
+    /// The same shape over another domain.
+    pub fn with_domain(&self, u: (f64, f64), v: (f64, f64)) -> Self {
+        let mut rows = self.rows();
+        rows.set_domain(u.0, u.1);
+        let mut columns = self.columns();
+        columns.set_domain(v.0, v.1);
+        Self::build(rows, columns.degree, columns.knots, self.rational)
+    }
+
+    /// The parameters where patches meet, with the ends of the domain.
+    pub fn breaks(&self) -> (&[f64], &[f64]) {
+        (&self.u.breaks, &self.v.breaks)
+    }
+
+    /// Control points of patch `(i, j)` between the positions `x` and `y`,
+    /// which run from 0 to 1 over the patch, `u` index fastest.
+    pub(crate) fn part(&self, i: usize, j: usize, x: (f64, f64), y: (f64, f64)) -> Vec<Hom> {
+        let (p, q) = self.degrees();
+        let size = (p + 1) * (q + 1);
+        let mut net = self.beziers[(j * self.u.spans() + i) * size..][..size].to_vec();
+        for b in 0..=q {
+            basis::clip(&mut net, b * (p + 1), 1, p, x.0, x.1);
+        }
+        for a in 0..=p {
+            basis::clip(&mut net, a, p + 1, q, y.0, y.1);
+        }
+        net
+    }
+
     /// The polynomial or rational patches between knots, `u` running fastest.
     pub fn patches(&self) -> impl ExactSizeIterator<Item = BezierPatch<'_>> {
         let mu = self.u.spans();
@@ -845,12 +895,6 @@ impl NurbsSurface {
             points: &self.beziers[k * size..][..size],
             bbox: self.boxes[k],
         }
-    }
-
-    /// The parameters in `u` and `v` between which the patches lie: every knot
-    /// once.
-    pub fn breaks(&self) -> (&[f64], &[f64]) {
-        (&self.u.breaks, &self.v.breaks)
     }
 
     /// A box around the whole surface.

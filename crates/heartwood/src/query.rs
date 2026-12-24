@@ -96,6 +96,14 @@ fn meet(body: &Body, id: FaceId, ray: &Ray, from: f64, mut emit: impl FnMut(Raw)
                 }
             }
         }
+        s @ Surface::Nurbs(free) => {
+            if let Some((a, b)) = free.bbox().grow(TOL).clip_line(ray.o, ray.d, from, f64::INFINITY) {
+                let line = Curve::Line { o: ray.o, d: ray.d };
+                for z in curve_surface(&line, a, b, s, 1e-10).points() {
+                    hit(z.t, !z.crosses());
+                }
+            }
+        }
         s => {
             for t in line_quadric(ray.o, ray.d, s) {
                 hit(t, false);

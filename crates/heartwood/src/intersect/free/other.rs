@@ -9,7 +9,8 @@ pub enum Against<'a> {
     Patches(Side<'a>),
 }
 
-/// An analytic surface, near the origin that the patches also use.
+/// An analytic surface, near the origin that the patches also use. It is never
+/// a free-form one.
 pub struct Smooth {
     pub s: Surface,
 }
@@ -51,6 +52,7 @@ impl Smooth {
             Surface::Cylinder { r, .. } | Surface::Sphere { r, .. } => *r,
             Surface::Cone { r, .. } => r.abs(),
             Surface::Torus { major, minor, .. } => major.abs() + minor,
+            Surface::Nurbs(_) => unreachable!(),
         };
         self.s.frame().o.abs().max_elem() + own
     }
@@ -68,6 +70,7 @@ impl Smooth {
                 let rho = axis(p - f.o, f.z) - r;
                 if rho > 0.0 { cos / rho } else { f64::INFINITY }
             }
+            Surface::Nurbs(_) => f64::INFINITY,
             Surface::Torus { f, major, minor } => {
                 if major > minor {
                     (1.0 / minor).max(1.0 / (major - minor))
@@ -99,7 +102,7 @@ impl Smooth {
                 Some(g) => step.reject(g).norm(),
                 None => step.norm(),
             },
-            Surface::Sphere { .. } | Surface::Torus { .. } => step.norm(),
+            Surface::Sphere { .. } | Surface::Torus { .. } | Surface::Nurbs(_) => step.norm(),
         }
     }
 

@@ -152,6 +152,33 @@ impl Lines {
         self.knots.extend_from_slice(&u[k + 1..]);
     }
 
+    /// Moves the ends of the domain outwards by the given lengths. The first
+    /// and the last piece go on as the polynomials they are.
+    pub fn extend(&mut self, before: f64, after: f64) {
+        for by in [before, after] {
+            if by > 0.0 {
+                let (p, u) = (self.degree, std::mem::take(&mut self.knots));
+                let a = u[p] - by;
+                self.map_rows(|row, out| {
+                    let mut d = [[0.0; 4]; CAP];
+                    d[..=p].copy_from_slice(&row[..=p]);
+                    let first = out.len();
+                    out.resize(first + p, [0.0; 4]);
+                    for r in 1..=p {
+                        for i in (r..=p).rev() {
+                            d[i] = mix(&d[i - 1], &d[i], (a - u[i]) / (u[i + p - r + 1] - u[i]));
+                        }
+                        out[first + p - r] = d[p];
+                    }
+                    out.extend_from_slice(&row[p..]);
+                });
+                self.knots = vec![a; p + 1];
+                self.knots.extend_from_slice(&u[p + 1..]);
+            }
+            self.mirror();
+        }
+    }
+
     /// Cuts off everything after `b` and clamps the end.
     fn end_at(&mut self, b: f64) {
         self.mirror();

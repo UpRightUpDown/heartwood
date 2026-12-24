@@ -45,6 +45,7 @@ pub fn intersect_surfaces(a: &Surface, b: &Surface, region: &Aabb, tol: f64) -> 
     if !coaxial(a, b, &mut out) {
         use Surface::*;
         match (a, b) {
+            (Nurbs(_), _) | (_, Nurbs(_)) => out.lost = true,
             (Plane(f), Plane(g)) => plane_plane(f, g, &mut out),
             (Plane(f), Cylinder { .. }) => plane_cylinder(f, b, &mut out),
             (Cylinder { .. }, Plane(f)) => plane_cylinder(f, a, &mut out),
@@ -299,6 +300,7 @@ fn coaxial(a: &Surface, b: &Surface, out: &mut Out) -> bool {
     }
     // Pick the axis from the first surface that has one.
     let axis = match (a, b) {
+        (Nurbs(_), _) | (_, Nurbs(_)) => return false,
         (Cylinder { f, .. } | Cone { f, .. } | Torus { f, .. }, _)
         | (_, Cylinder { f, .. } | Cone { f, .. } | Torus { f, .. }) => *f,
         (Sphere { f, .. }, Plane(g)) | (Plane(g), Sphere { f, .. }) => g.at(f.o),
@@ -326,6 +328,7 @@ fn coaxial(a: &Surface, b: &Surface, out: &mut Out) -> bool {
             Sphere { f, r } => on_axis(f.o).then_some(Profile::Circle { rho: 0.0, z: h, r: *r }),
             Torus { f, major, minor } => (along(f.z) && on_axis(f.o))
                 .then_some(Profile::Circle { rho: *major, z: h, r: *minor }),
+            Nurbs(_) => None,
         }
     };
     let (Some(pa), Some(pb)) = (profile(a), profile(b)) else { return false };

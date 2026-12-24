@@ -115,6 +115,11 @@ const SHIFTS: [(Vec3, f64); 6] = [
 /// Everything inside `region` is found. Lines may run on a little outside it.
 /// Isolated points where the surfaces only touch are left out.
 pub fn trace(a: &NurbsSurface, b: Other, region: &Aabb, tol: f64) -> Result<FreeTrace, FreeError> {
+    // A free-form surface in the shared surface type is treated as what it is.
+    let b = match b {
+        Other::Analytic(s) => s.free().map_or(b, |f| Other::Nurbs(f.surface())),
+        Other::Nurbs(_) => b,
+    };
     let mut near = region.grow(tol).intersection(a.bounds().grow(tol));
     if let Other::Nurbs(b) = b {
         near = near.intersection(b.bounds().grow(tol));

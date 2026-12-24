@@ -18,6 +18,12 @@ pub struct NurbsCurve {
     rational: bool,
 }
 
+impl PartialEq for NurbsCurve {
+    fn eq(&self, o: &NurbsCurve) -> bool {
+        self.axis.knots == o.axis.knots && self.points == o.points
+    }
+}
+
 /// One polynomial or rational piece of a curve, between two knots.
 #[derive(Clone, Copy, Debug)]
 pub struct BezierSpan<'a> {
@@ -134,6 +140,30 @@ impl NurbsCurve {
     /// direction. Parameters of a closed curve wrap round.
     pub fn is_closed(&self) -> bool {
         self.axis.closed
+    }
+
+    /// The parameters where pieces meet, with the ends of the domain.
+    pub fn breaks(&self) -> &[f64] {
+        &self.axis.breaks
+    }
+
+    /// The parameters strictly between `t0` and `t1` where pieces meet. On a
+    /// closed curve the range may run over the seam.
+    pub fn breaks_in(&self, t0: f64, t1: f64) -> impl Iterator<Item = f64> + '_ {
+        let (a, b) = self.domain();
+        let period = self.axis.period();
+        let turns = if period > 0.0 { 2 } else { 1 };
+        let n = self.axis.breaks.len();
+        let from = usize::from(period == 0.0 || t0 <= a);
+        let base = if period > 0.0 { ((t0 - a) / period).floor() * period } else { 0.0 };
+        debug_assert!(period > 0.0 || (t0 >= a - 1e-9 && t1 <= b + 1e-9));
+        let pad = 1e-12 * (b - a);
+        (0..turns)
+            .flat_map(move |k| {
+                self.axis.breaks[..n - 1].iter().map(move |x| x + base + k as f64 * period)
+            })
+            .skip(from.min(1) * usize::from(period == 0.0))
+            .filter(move |t| *t > t0 + pad && *t < t1 - pad)
     }
 
     /// The polynomial or rational pieces between knots, in order.

@@ -11,7 +11,9 @@
 //! along the edges of the face. For every analytic surface there is a direction
 //! in which the string misses it, or leaves through one known point.
 
+use crate::TOL;
 use crate::geom::{Curve, Surface};
+use crate::intersect::curve_surface;
 use crate::mass::{Integrand, face_mass, integrate_edge};
 use crate::math::{Aabb, Point, Vec2, Vec3, angle_diff, atan2, vec::vec2, vec::vec3};
 use crate::topo::{Body, EdgeGeom, Face, FaceId};
@@ -122,6 +124,23 @@ fn solid_angle(b: &Body, f: &Face, p: Point, tol: f64) -> f64 {
         return 0.0;
     }
     let sense = if f.sense { 1.0 } else { -1.0 };
+    if s.free().is_some() {
+        // Straight away from the surface. The string may still go through it
+        // farther on, where it bends back.
+        let string = n * if d < 0.0 { -1.0 } else { 1.0 };
+        let mut sum = 0.0;
+        for fin in f.fins() {
+            sum += fan(&b.edge(fin.edge).geom, fin.fwd, p, -string, tol);
+        }
+        let far = 2.0 * b.bbox().union(Aabb::from_points([p])).diagonal();
+        let line = Curve::Line { o: p, d: string };
+        for z in curve_surface(&line, 0.0, far, s, TOL).points() {
+            if z.crosses() && covers(b, f, p + string * z.t) {
+                sum += 4.0 * PI * sense * z.after as f64;
+            }
+        }
+        return sum;
+    }
     if f.loops.is_empty() {
         // A whole sphere or torus.
         return if d < 0.0 { 4.0 * PI * sense } else { 0.0 };
@@ -130,7 +149,7 @@ fn solid_angle(b: &Body, f: &Face, p: Point, tol: f64) -> f64 {
     let (string, exit) = match s {
         // Straight away from a plane, or from the convex solid that a cylinder,
         // cone or sphere bounds.
-        Surface::Plane(_) => (n * d.signum(), None),
+        Surface::Plane(_) | Surface::Nurbs(_) => (n * d.signum(), None),
         Surface::Cylinder { .. } | Surface::Cone { .. } | Surface::Sphere { .. } if d > 0.0 => {
             (n, None)
         }
@@ -218,13 +237,19 @@ fn clearest(b: &Body, f: &Face, ways: impl Iterator<Item = (Vec3, Point)>) -> (V
 /// "Shortest" is measured along great circles on a sphere, and in the unrolled
 /// parameter plane on a torus.
 fn covers(b: &Body, f: &Face, x: Point) -> bool {
+    if f.loops.is_empty() {
+        return true;
+    }
     let s = &f.surface;
     let at = s.invert(x);
-    let torus = matches!(s, Surface::Torus { .. });
-    let flat = |q: Point| -> Vec2 {
-        let uv = s.invert(q);
-        vec2(angle_diff(uv.x, at.x), angle_diff(uv.y, at.y))
+    // Whether to measure in the parameter plane.
+    let torus = matches!(s, Surface::Torus { .. } | Surface::Nurbs(_));
+    let periods = s.periods();
+    let way = |a: Vec2, b: Vec2| -> Vec2 {
+        let go = |a: f64, b: f64, p: Option<f64>| p.map_or(a - b, |_| angle_diff(a, b));
+        vec2(go(a.x, b.x, periods.0), go(a.y, b.y, periods.1))
     };
+    let flat = |q: Point| -> Vec2 { way(s.invert(q), at) };
     let gap = |q: Point| if torus { flat(q).norm() } else { q.dist(x) };
     let fins: Vec<_> = f.fins().collect();
     // Parameters past the end of a ring go on from its start.
@@ -264,7 +289,7 @@ fn covers(b: &Body, f: &Face, x: Point) -> bool {
         }
         let h = 1e-6 * (g.t1 - g.t0);
         let (p, r) = (flat(g.curve.eval(put(i, t - h))), flat(g.curve.eval(put(i, t + h))));
-        let d = vec2(angle_diff(r.x, p.x), angle_diff(r.y, p.y));
+        let d = way(r, p);
         let turn = if fins[i].fwd == f.sense { 1.0 } else { -1.0 };
         let to = flat(q);
         (vec3(-d.y * turn, d.x * turn, 0.0).unit(), vec3(-to.x, -to.y, 0.0))

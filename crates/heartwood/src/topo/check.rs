@@ -83,8 +83,7 @@ pub fn check(b: &Body, tol: f64) -> Result<(), CheckError> {
             }
         }
         if f.loops.is_empty() {
-            use crate::geom::Surface;
-            if !matches!(f.surface, Surface::Sphere { .. } | Surface::Torus { .. }) {
+            if !f.surface.is_closed() {
                 return Err(CheckError::Unbounded(id));
             }
         } else if f.loops.len() > 1 {

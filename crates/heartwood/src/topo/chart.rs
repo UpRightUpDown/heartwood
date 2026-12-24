@@ -8,9 +8,9 @@
 
 use super::body::EdgeGeom;
 use crate::bvh::{Bvh, Ray};
-use crate::geom::{Curve, Surface};
+use crate::geom::{Curve, Free, Surface};
 use crate::math::poly::find_root;
-use crate::math::{Aabb, Frame, Point, Vec3, angle_diff};
+use crate::math::{Aabb, Frame, Point, Vec3, angle_diff, vec::vec2};
 use smallvec::SmallVec;
 use std::cell::Cell;
 use std::f64::consts::{PI, TAU};
@@ -48,7 +48,8 @@ struct Seg {
     fin: u32,
 }
 
-/// Stands for the edge of a segment that lies in the apex of a cone.
+/// Stands for the edge of a segment that lies in the apex of a cone, or in a
+/// pole of a free-form surface.
 const TURN: u32 = u32::MAX;
 
 /// The lists of a loop. Most loops have four edges, and those need no memory of
@@ -62,7 +63,8 @@ pub struct LoopChart {
     fins: Fins,
     segs: Segs,
     pub bbox: Aabb,
-    /// Same loop with the roles of `u` and `v` exchanged, for a torus.
+    /// Same loop with the roles of `u` and `v` exchanged, for a surface that
+    /// closes in both directions.
     swapped: Vec<Seg>,
     frame: Frame,
 }
@@ -122,14 +124,61 @@ struct Coords<'a> {
 
 impl Coords<'_> {
     fn at(&self, p: Point) -> (f64, f64) {
-        let q = self.s.invert(p);
+        self.at_from(p, None)
+    }
+    /// The same for a point with coordinates of about `hint`.
+    fn at_from(&self, p: Point, hint: Option<(f64, f64)>) -> (f64, f64) {
+        let q = match self.s.free() {
+            Some(s) => s.foot_of(p, hint.map(|h| self.uv(h))),
+            None => self.s.invert(p),
+        };
         if self.swap { (q.y, q.x) } else { (q.x, q.y) }
     }
+    fn uv(&self, (a, b): (f64, f64)) -> crate::math::Vec2 {
+        if self.swap { vec2(b, a) } else { vec2(a, b) }
+    }
+    /// The coordinates at a parameter of a curve on the surface, with those of
+    /// a place nearby if known.
+    fn on_curve(&self, c: &Curve, t: f64, last: Option<(f64, f64)>) -> (f64, f64) {
+        let known = match (c, self.s.free()) {
+            (Curve::Section(c), Some(s)) => c.foot_on(s, t),
+            _ => None,
+        };
+        let known = known.map(|q| if self.swap { (q.y, q.x) } else { (q.x, q.y) });
+        self.at_from(c.eval(t), known.or(last))
+    }
     fn a_periodic(&self) -> bool {
-        !self.s.is_plane()
+        match self.s {
+            Surface::Nurbs(s) if self.swap => s.surface().closed_v(),
+            Surface::Nurbs(s) => s.surface().closed_u(),
+            s => !s.is_plane(),
+        }
     }
     fn b_periodic(&self) -> bool {
-        matches!(self.s, Surface::Torus { .. })
+        match self.s {
+            Surface::Nurbs(s) if self.swap => s.surface().closed_u(),
+            Surface::Nurbs(s) => s.surface().closed_v(),
+            s => matches!(s, Surface::Torus { .. }),
+        }
+    }
+    /// Way from `a0` to `a1`, the short way round on a closed surface.
+    fn a_way(&self, a1: f64, a0: f64) -> f64 {
+        if self.a_periodic() { angle_diff(a1, a0) } else { a1 - a0 }
+    }
+    /// How fast `a` grows along a curve on a free-form surface at a place with
+    /// about the coordinates `hint`. Zero where the curve keeps `a` constant.
+    fn rise(&self, s: &Free, c: &Curve, t: f64, hint: Option<(f64, f64)>) -> f64 {
+        let at = self.uv(self.on_curve(c, t, hint));
+        let d = c.d1(t).1;
+        let (_, du, dv) = s.surface().d1(at.x, at.y);
+        let (da, db) = if self.swap { (dv, du) } else { (du, dv) };
+        let (e, f, g) = (da.norm2(), da.dot(db), db.norm2());
+        let det = e * g - f * f;
+        if det <= 1e-12 * e * g {
+            return 0.0;
+        }
+        let r = (d.dot(da) * g - d.dot(db) * f) / det;
+        if r.abs() * e.sqrt() < 1e-9 * d.norm() { 0.0 } else { r }
     }
     /// Direction in which `a` grows at a point of the surface.
     fn a_dir(&self, p: Point) -> Vec3 {
@@ -142,6 +191,7 @@ impl Coords<'_> {
     }
     /// Signed offset of `p` from the column `a0`, zero on the column.
     fn off(&self, p: Point, a0: f64) -> f64 {
+        debug_assert!(self.s.free().is_none());
         let f = self.s.frame();
         if self.s.is_plane() {
             return (p - f.o).dot(f.x) - a0;
@@ -165,7 +215,7 @@ impl LoopChart {
         let fins: Fins = fins.into_iter().collect();
         let bbox = fins.iter().fold(Aabb::EMPTY, |b, f| b.union(f.0.bbox));
         let segs = build(Coords { s: surface, swap: false }, sense, &fins);
-        let swapped = if matches!(surface, Surface::Torus { .. }) {
+        let swapped = if (Coords { s: surface, swap: false }).b_periodic() {
             build(Coords { s: surface, swap: true }, sense, &fins).into_vec()
         } else {
             Vec::new()
@@ -183,11 +233,7 @@ impl LoopChart {
 
     fn column_in(&self, c: Coords, a0: f64, lp: u32, segs: &[Seg], out: &mut SmallVec<[Hit; 16]>) {
         for s in segs {
-            let (x, y) = if c.a_periodic() {
-                (angle_diff(s.a0, a0), angle_diff(s.a1, a0))
-            } else {
-                (s.a0 - a0, s.a1 - a0)
-            };
+            let (x, y) = (c.a_way(s.a0, a0), c.a_way(s.a1, a0));
             // Half open, so a shared end point counts for one side only.
             if (x > 0.0) == (y > 0.0) {
                 continue;
@@ -208,6 +254,10 @@ impl LoopChart {
             // Work along the curve whatever way the loop runs, so that two loops
             // on both sides of one edge get the very same number.
             let (t0, t1) = if s.t0 < s.t1 { (s.t0, s.t1) } else { (s.t1, s.t0) };
+            if c.s.free().is_some() {
+                out.push(Hit { b: on_free(c, &geom.curve, (t0, t1), s, a0), lp, up: y > x });
+                continue;
+            }
             let t = match &geom.curve {
                 Curve::Line { o, d } if c.s.is_plane() => {
                     let fx = c.s.frame().x;
@@ -247,12 +297,41 @@ impl LoopChart {
     }
 }
 
+/// Where a column meets a piece of boundary on a free-form surface.
+fn on_free(c: Coords, curve: &Curve, (t0, t1): (f64, f64), s: &Seg, a0: f64) -> f64 {
+    let (first, last) = if s.t0 < s.t1 { (s.b0, s.b1) } else { (s.b1, s.b0) };
+    if t0 == t1 {
+        return first;
+    }
+    let guess = |t: f64| {
+        let k = (t - t0) / (t1 - t0);
+        let step = if c.b_periodic() { angle_diff(last, first) } else { last - first };
+        (a0, first + step * k)
+    };
+    let at = |t: f64| c.on_curve(curve, t, Some(guess(t)));
+    let f = |t: f64| c.a_way(at(t).0, a0);
+    // The ends are known, and next to a pole they cannot be worked out again.
+    let (x, y) = (c.a_way(s.a0, a0), c.a_way(s.a1, a0));
+    let (f0, f1) = if s.t0 < s.t1 { (x, y) } else { (y, x) };
+    let t = if f0 == 0.0 {
+        t0
+    } else if f1 == 0.0 {
+        t1
+    } else {
+        find_root(f, t0, f0, t1, f1)
+    };
+    if t == t0 { first } else if t == t1 { last } else { at(t).1 }
+}
+
 /// Where a column meets a piece of a circle, in the two common cases that need
 /// no search: a circle square to the axis, and any circle in a plane.
 #[inline]
 fn on_circle(c: Coords, curve: &Curve, s: &Seg, a0: f64) -> Option<f64> {
     let Curve::Circle { f, r } = curve else { return None };
     let fr = c.s.frame();
+    if c.s.free().is_some() {
+        return None;
+    }
     if c.swap || f.z.cross(fr.z).norm2() > 1e-24 {
         return None;
     }
@@ -272,15 +351,24 @@ fn on_circle(c: Coords, curve: &Curve, s: &Seg, a0: f64) -> Option<f64> {
 /// Cuts the fins of a loop into pieces that are monotone in `a`.
 fn build(c: Coords, sense: bool, fins: &[(Arc<EdgeGeom>, bool)]) -> Segs {
     let mut segs = Segs::with_capacity(fins.len());
-    let apex = c.s.apex();
+    // Where all columns meet: at the low end, at the high end.
+    let ends = ends(c);
+    let low = ends[0].map(|e| e.1);
+    let pole = |p: Point| ends.iter().flatten().any(|x| x.1.dist2(p) < 1e-14);
     for (i, (g, fwd)) in fins.iter().enumerate() {
         let mut ts: SmallVec<[f64; 16]> = SmallVec::new();
         ts.push(g.t0);
+        // The place looked at last, to start from on a free-form surface.
+        let last = Cell::new(None);
         let rises = |t: f64| {
+            if let Some(s) = c.s.free() {
+                return c.rise(s, &g.curve, t, last.get());
+            }
             let (p, d) = g.curve.d1(t);
             d.dot(c.a_dir(p))
         };
         let ruling = match &g.curve {
+            _ if c.s.free().is_some() => false,
             Curve::Line { .. } => true,
             // A circle square to the axis, or a tube circle, holds one of the
             // coordinates constant and needs no search for turning points.
@@ -300,28 +388,19 @@ fn build(c: Coords, sense: bool, fins: &[(Arc<EdgeGeom>, bool)]) -> Segs {
                 ts.extend(g.curve.turning_params(|p| (p - f.o).dot(f.x), 1, g.t0, g.t1, 0.0));
             } else {
                 let mut cuts: SmallVec<[f64; 32]> = SmallVec::new();
-                cuts.push(g.t0);
-                match &g.curve {
-                    Curve::Section(s) => {
-                        let len = s.domain().1;
-                        // Nodes inside the range, seen on the right turn.
-                        for k in 0..if s.closed { 2 } else { 1 } {
-                            for n in &s.nodes {
-                                let t = n.t + k as f64 * len;
-                                if t > g.t0 + 1e-12 && t < g.t1 - 1e-12 && cuts.last() != Some(&t) {
-                                    cuts.push(t);
-                                }
-                            }
-                        }
+                g.curve.smooth_cuts(g.t0, g.t1, &mut cuts);
+                let more = match &g.curve {
+                    Curve::Section(_) => 1,
+                    Curve::Nurbs(c) => c.degree(),
+                    _ => 4usize.div_ceil(cuts.len() - 1),
+                };
+                if more > 1 {
+                    let old = std::mem::take(&mut cuts);
+                    for w in old.windows(2) {
+                        cuts.extend((0..more).map(|k| w[0] + (w[1] - w[0]) * k as f64 / more as f64));
                     }
-                    _ => {
-                        let n = (((g.t1 - g.t0) / 0.8).ceil() as usize).clamp(4, 64);
-                        for k in 1..n {
-                            cuts.push(g.t0 + (g.t1 - g.t0) * k as f64 / n as f64);
-                        }
-                    }
+                    cuts.push(g.t1);
                 }
-                cuts.push(g.t1);
                 ts.clear();
                 ts.push(g.t0);
                 let mut r0 = rises(cuts[0]);
@@ -344,18 +423,26 @@ fn build(c: Coords, sense: bool, fins: &[(Arc<EdgeGeom>, bool)]) -> Segs {
         }
         let at = |t: f64| {
             let p = g.curve.eval(t);
-            let (mut a, b) = c.at(p);
+            let (mut a, b) = c.on_curve(&g.curve, t, last.get());
             // The angle at an apex is that of the ruling that runs into it.
-            if apex.is_some_and(|x| x.dist2(p) < 1e-14) {
+            if pole(p) {
                 let k = if t - g.t0 < g.t1 - t { 1e-4 } else { -1e-4 };
                 a = c.at(g.curve.eval(t + k * (g.t1 - g.t0))).0;
+                if let Some(s) = c.s.free().filter(|_| !c.swap) {
+                    a = into_pole(s, g.curve.d1(t).1 * k.signum(), a, b);
+                }
             }
+            last.set(Some((a, b)));
             (a, b)
         };
         let mut prev = (ts[0], at(ts[0]));
         let from = segs.len();
         for &t in &ts[1..] {
-            let next = (t, at(t));
+            let mut next = (t, at(t));
+            // Rounding along a line of constant `a`.
+            if c.s.free().is_some() && c.a_way(next.1.0, prev.1.0).abs() < 1e-10 * next.1.0.abs().max(1.0) {
+                next.1.0 = prev.1.0;
+            }
             if t != prev.0 {
                 push_split(c, &mut segs, i as u32, prev, next, &at, 0);
             }
@@ -370,16 +457,60 @@ fn build(c: Coords, sense: bool, fins: &[(Arc<EdgeGeom>, bool)]) -> Segs {
         let l = segs.len() - 1;
         join(c, &mut segs, l, 0);
     }
-    if let Some(x) = apex {
-        turn_at_apex(sense, x, fins, &mut segs);
+    if let Some(x) = low {
+        turn_at_apex(c, sense, x, fins, &mut segs);
+    }
+    if let Some((_, x)) = ends[1] {
+        turn_at_apex(c, !sense, x, fins, &mut segs);
     }
     segs
 }
 
+/// The column along which a curve with the direction `d` leaves a pole at the
+/// height `b`, which is about `a`.
+fn into_pole(s: &Free, d: Vec3, a: f64, b: f64) -> f64 {
+    let up = s.surface().normal(a, b);
+    // Zero where the column runs along `d`.
+    let off = |a: f64| s.surface().d1(a, b).2.unit().dot(up.cross(d.unit()));
+    let (mut x, mut fx) = (a, off(a));
+    let mut y = a + 1e-3;
+    for _ in 0..8 {
+        let fy = off(y);
+        if fy == fx || (y - x).abs() < 1e-15 {
+            break;
+        }
+        let z = y - fy * (y - x) / (fy - fx);
+        if !z.is_finite() || (z - a).abs() > 0.1 {
+            return a;
+        }
+        (x, fx, y) = (y, fy, z);
+    }
+    y
+}
+
+/// Where all columns of a surface run into one point: at the low end and at the
+/// high end, with the height. The poles of a sphere are not among them, since
+/// they are kept clear of the boundary.
+fn ends(c: Coords) -> [Option<(f64, Point)>; 2] {
+    match c.s {
+        _ if c.swap => [None, None],
+        Surface::Cone { r, sin, .. } => [c.s.apex().map(|p| (-r / sin, p)), None],
+        Surface::Nurbs(s) => {
+            let point = |at: Option<f64>| {
+                at.and_then(|x| s.poles().iter().find(|p| !p.sideways && p.at == x).map(|p| (x, p.p)))
+            };
+            let (a, b) = s.ends();
+            [point(a), point(b)]
+        }
+        _ => [None, None],
+    }
+}
+
 /// A loop that passes through the apex of a cone turns there from one ruling
 /// to another. The turn becomes a stretch of boundary at the height of the
-/// apex, with the face above it.
-fn turn_at_apex(sense: bool, apex: Point, fins: &[(Arc<EdgeGeom>, bool)], segs: &mut Segs) {
+/// apex, with the face above it. At a high end the face is below it, which
+/// comes to the same as the opposite `sense`.
+fn turn_at_apex(c: Coords, sense: bool, apex: Point, fins: &[(Arc<EdgeGeom>, bool)], segs: &mut Segs) {
     let n = segs.len();
     let mut i = 0;
     while i < segs.len() {
@@ -389,7 +520,18 @@ fn turn_at_apex(sense: bool, apex: Point, fins: &[(Arc<EdgeGeom>, bool)], segs: 
         if n > 1 && r.fin != TURN && p.is_some_and(|p| p.dist2(apex) < 1e-14) && s.a1 != r.a0 {
             let way = if sense { 1.0 } else { -1.0 };
             let d = (r.a0 - s.a1) * way;
-            let d = d - (d / TAU).floor() * TAU;
+            let d = if c.a_periodic() { d - (d / TAU).floor() * TAU } else { d };
+            if d <= 0.0 {
+                i += 1;
+                continue;
+            }
+            if !c.a_periodic() {
+                let (a0, a1, b) = (s.a1, r.a0, s.b1);
+                let turn = Seg { a0, a1, da: a1 - a0, b0: b, b1: b, t0: 0.0, t1: 0.0, fin: TURN };
+                segs.insert(i + 1, turn);
+                i += 2;
+                continue;
+            }
             let m = (d / 1.6).ceil().max(1.0) as usize;
             let at = |k: usize| match k {
                 0 => s.a1,
@@ -424,7 +566,7 @@ fn push_split(
     at: &impl Fn(f64) -> (f64, f64),
     depth: u32,
 ) {
-    let da = if c.a_periodic() { angle_diff(q.1.0, p.1.0) } else { q.1.0 - p.1.0 };
+    let da = c.a_way(q.1.0, p.1.0);
     if c.a_periodic() && da.abs() > 1.7 && depth < 24 {
         let t = 0.5 * (p.0 + q.0);
         let m = (t, at(t));
@@ -439,7 +581,7 @@ fn push_split(
 /// rounding only. They differ by more where a loop passes through an apex.
 fn join(c: Coords, segs: &mut [Seg], i: usize, j: usize) {
     let (end, start) = (segs[i].a1, segs[j].a0);
-    let gap = if c.a_periodic() { angle_diff(end, start) } else { end - start };
+    let gap = c.a_way(end, start);
     if gap.abs() < 1e-3 * (1.0 + 1e-6 * start.abs()) {
         // A piece at constant `a` stays at constant `a`.
         if segs[j].a0 == segs[j].a1 {
@@ -556,7 +698,27 @@ impl Chart {
     /// Columns are circles on a sphere and a torus, and straight lines on the
     /// other surfaces.
     fn closed_columns(&self) -> bool {
-        matches!(self.surface, Surface::Sphere { .. } | Surface::Torus { .. })
+        matches!(self.surface, Surface::Sphere { .. } | Surface::Torus { .. } | Surface::Nurbs(_))
+    }
+
+    /// The highest place of every column, where they end in one point that the
+    /// face may go around.
+    fn top(&self) -> Option<f64> {
+        match &self.surface {
+            Surface::Sphere { .. } => Some(0.5 * PI),
+            Surface::Nurbs(s) if s.surface().closed_u() => s.ends().1,
+            _ => None,
+        }
+    }
+
+    /// The same for the lowest place.
+    fn bottom(&self) -> Option<f64> {
+        match &self.surface {
+            Surface::Sphere { .. } => Some(-0.5 * PI),
+            Surface::Cone { r, sin, .. } => Some(-r / sin),
+            Surface::Nurbs(s) if s.surface().closed_u() => s.ends().0,
+            _ => None,
+        }
     }
 
     /// The hits of a column from low to high, up to those of loop `lp`. Hits
@@ -569,7 +731,7 @@ impl Chart {
         let mut hits = SmallVec::new();
         self.loops[lp as usize].column(c, a, lp, &mut hits);
         let Some(b) = hits.iter().map(|h| h.b).min_by(f64::total_cmp) else { return hits };
-        let p = self.surface.eval(crate::math::vec::vec2(a, b));
+        let p = self.surface.eval(vec2(a, b));
         let pad = 1e-6 + 1e-9 * p.norm();
         let down = Ray::new(p, c.a_dir(p).cross(c.s.normal(p)), pad);
         let limit = Cell::new(f64::INFINITY);
@@ -668,13 +830,10 @@ impl Chart {
         if let Some(ans) = self.side_on(a, b, false) {
             return ans;
         }
-        match c.s {
-            Surface::Sphere { .. } => self.top_inside(),
-            Surface::Torus { .. } => {
-                self.side_on(b, a, true).unwrap_or_else(|| self.side_by_gap(a))
-            }
-            _ => false,
+        if self.top().is_some() {
+            return self.top_inside();
         }
+        c.b_periodic() && self.side_on(b, a, true).unwrap_or_else(|| self.side_by_gap(a))
     }
 
     /// Decides from the first boundary above `b` in column `a`.
@@ -704,6 +863,11 @@ impl Chart {
 
     fn top_inside(&self) -> bool {
         *self.top.get_or_init(|| {
+            // A boundary through the pole is met by every column on the inside.
+            let top = self.top().filter(|_| self.surface.free().is_some());
+            if self.loops.iter().flat_map(|l| &l.segs).any(|s| s.fin == TURN && Some(s.b0) == top) {
+                return false;
+            }
             for s in self.loops.iter().flat_map(|l| &l.segs) {
                 if s.da.abs() < 1e-7 {
                     continue;
@@ -740,12 +904,68 @@ impl Chart {
         best.is_some_and(|(_, climb)| (climb > 0.0) == self.sense)
     }
 
+    /// Where the boundary turns at a pole at the height `b`: start and way.
+    pub(crate) fn turns_at(&self, b: f64) -> impl Iterator<Item = (f64, f64)> + '_ {
+        let all = self.loops.iter().flat_map(|l| &l.segs);
+        all.filter(move |s| s.fin == TURN && s.b0 == b).map(|s| (s.a0, s.da))
+    }
+
+    /// Ranges of the parameters that hold the face, for a free-form surface.
+    /// They may be a little too wide.
+    pub(crate) fn ranges(&self, s: &Free) -> ((f64, f64), (f64, f64)) {
+        let (whole_u, whole_v) = s.surface().domain();
+        let (mut u, mut v) = ((f64::INFINITY, f64::NEG_INFINITY), (f64::INFINITY, f64::NEG_INFINITY));
+        let add = |r: &mut (f64, f64), x: f64| *r = (r.0.min(x), r.1.max(x));
+        let c = self.coords(false);
+        for l in &self.loops {
+            for g in &l.segs {
+                add(&mut u, g.a0);
+                add(&mut u, g.a1);
+                add(&mut v, g.b0);
+                add(&mut v, g.b1);
+                if g.fin != TURN && g.b0 != g.b1 {
+                    // How far the boundary bulges beyond its ends.
+                    let k = 0.5 * (g.t0 + g.t1);
+                    let mid = 0.5 * (g.b0 + g.b1);
+                    let b = c.on_curve(&l.fins[g.fin as usize].0.curve, k, Some((g.a0, mid))).1;
+                    let bulge = 2.0 * (b - mid);
+                    add(&mut v, mid + bulge);
+                }
+            }
+        }
+        // A face that goes round a pole reaches it, and where a direction is
+        // closed the ends say little.
+        if s.surface().closed_u() || self.loops.is_empty() {
+            u = whole_u;
+            if self.top().is_some() && self.top_inside() {
+                v.1 = whole_v.1;
+            }
+            if let Some(low) = self.bottom() {
+                let a = 0.5 * (whole_u.0 + whole_u.1);
+                let hits = self.sorted_column(a, false);
+                if hits.first().map_or_else(|| self.side_on(a, low, false).unwrap_or(v.1 == whole_v.1), |h| !self.inside_above(h.up, false)) {
+                    v.0 = low;
+                }
+            }
+        }
+        if s.surface().closed_v() || self.loops.is_empty() {
+            v = whole_v;
+        }
+        (u, v)
+    }
+
     /// A point well inside the face, for classifying it as a whole.
     pub fn interior_point(&self) -> Option<Point> {
-        let c = self.coords(false);
-        let eval = |a: f64, b: f64| self.surface.eval(crate::math::vec::vec2(a, b));
+        let eval = |a: f64, b: f64| self.surface.eval(vec2(a, b));
         if self.loops.is_empty() {
-            return Some(eval(0.3711, 0.2513));
+            let uv = match &self.surface {
+                Surface::Nurbs(s) => {
+                    let ((a, b), (c, d)) = s.surface().domain();
+                    vec2(a + 0.3711 * (b - a), c + 0.4513 * (d - c))
+                }
+                _ => vec2(0.3711, 0.2513),
+            };
+            return Some(self.surface.eval(uv));
         }
         let mut best: Option<(f64, Point)> = None;
         let mut try_column = |a: f64, swap: bool| {
@@ -759,8 +979,8 @@ impl Chart {
                     hits[i + 1].b
                 } else if self.coords(swap).b_periodic() {
                     hits[0].b + TAU
-                } else if matches!(c.s, Surface::Sphere { .. }) {
-                    PI * 0.5
+                } else if let Some(top) = self.top().filter(|_| !swap) {
+                    top
                 } else {
                     continue;
                 };
@@ -776,11 +996,7 @@ impl Chart {
                 && !swap
                 && !self.inside_above(h.up, false)
             {
-                let lo = match &self.surface {
-                    Surface::Sphere { .. } => -PI * 0.5,
-                    Surface::Cone { r, sin, .. } => -r / sin,
-                    _ => return,
-                };
+                let Some(lo) = self.bottom() else { return };
                 let w = h.b - lo;
                 if best.is_none_or(|b| w > b.0) {
                     best = Some((w, eval(a, lo + 0.4871 * w)));
@@ -804,7 +1020,7 @@ impl Chart {
     /// finite size.
     pub fn regions(&self) -> Option<Groups> {
         let (groups, rest) = self.groups();
-        let closed = !matches!(self.surface, Surface::Plane(_) | Surface::Cylinder { .. });
+        let closed = self.bottom().is_some() || self.coords(false).b_periodic();
         (closed || !groups.contains(&rest)).then_some(groups)
     }
 
@@ -824,7 +1040,7 @@ impl Chart {
             let (x, y) = (find(&mut up, x), find(&mut up, y));
             up[x.max(y) as usize] = x.min(y);
         };
-        if matches!(self.surface, Surface::Torus { .. }) {
+        if self.coords(false).b_periodic() {
             self.torus_links(&mut union);
         } else {
             if n >= 8 && self.index.fins >= 24 && !self.closed_columns() {

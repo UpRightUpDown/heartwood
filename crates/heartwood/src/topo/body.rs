@@ -361,7 +361,10 @@ impl Body {
 
     /// The face's boundary laid out in surface parameters.
     pub fn chart(&self, f: FaceId) -> &Arc<Chart> {
-        let face = self.face(f);
+        self.chart_of(self.face(f))
+    }
+
+    pub(crate) fn chart_of<'a>(&self, face: &'a Face) -> &'a Arc<Chart> {
         face.chart.get_or_init(|| {
             let surface = work_surface(
                 &face.surface,
@@ -396,6 +399,10 @@ impl Body {
             let mut b = Aabb::EMPTY;
             for fin in face.fins() {
                 b = b.union(self.edge(fin.edge).geom.bbox);
+            }
+            if let Some(s) = face.surface.free() {
+                let (u, v) = self.chart(f).ranges(s);
+                return b.union(s.bbox_of(u, v));
             }
             face.surface.extreme_points(|p| {
                 if !b.contains(p) && self.chart(f).contains(p) {
