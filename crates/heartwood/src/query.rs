@@ -1406,6 +1406,45 @@ pub(crate) mod tests {
         assert_eq!(closest_point(&b, at(f64::NAN)), None);
     }
 
+    /// Bodies that nobody has asked yet, asked by several threads at once.
+    #[test]
+    fn threads_that_ask_a_new_body_together_get_the_right_answers() {
+        use std::sync::Barrier;
+        let mut row = Body::new();
+        for i in 0..400 {
+            row.append(&block(&Frame::WORLD.at(vec3(2.0 * i as f64, 0.0, 0.0)), Vec3::splat(1.0)));
+        }
+        let (few, all) = (4, 400);
+        let mut short = Body::new();
+        for i in 0..few {
+            short.append(&block(&Frame::WORLD.at(vec3(2.0 * i as f64, 0.0, 0.0)), Vec3::splat(1.0)));
+        }
+        let pool = rayon::ThreadPoolBuilder::new().num_threads(2).build().unwrap();
+        let ask = |b: &Body, n: usize| {
+            let down = |i: usize| (vec3(2.0 * (i % n) as f64 + 0.5, 0.5, 3.0), -Vec3::Z);
+            let rays: Vec<_> = (0..1200).map(down).collect();
+            assert!(rays_many(b, &rays).iter().all(|h| h.len() == 2));
+            assert!(rays.iter().take(30).all(|r| ray(b, r.0, r.1).len() == 2));
+            let points: Vec<_> = (0..1200).map(|i| down(i).0 - Vec3::Z * 2.5).collect();
+            assert!(contains_many(b, &points, 1e-7).iter().all(|s| *s == Side::In));
+            assert!((crate::mass::volume(b) - n as f64).abs() < 1e-9);
+        };
+        for (base, n, rounds) in [(&short, few, 400), (&row, all, 40)] {
+            for _ in 0..rounds {
+                let b = base.transformed(&Transform::IDENTITY);
+                let start = Barrier::new(2);
+                std::thread::scope(|s| {
+                    s.spawn(|| {
+                        start.wait();
+                        pool.install(|| rayon::join(|| ask(&b, n), || ask(&b, n)));
+                    });
+                    start.wait();
+                    ask(&b, n);
+                });
+            }
+        }
+    }
+
     /// A sheet with two hills, of which one is cut away. From above the hole the
     /// other hill is closest, though the whole surface comes closer.
     #[test]

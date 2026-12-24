@@ -2,7 +2,7 @@
 //! body that is made for speed and for bodies that change.
 
 use crate::math::{Aabb, Vec3, vec::vec3};
-use crate::par::map;
+use crate::par::{fill, map};
 use crate::simd::{F4, F8};
 use crate::topo::{Body, FaceId};
 use smallvec::SmallVec;
@@ -691,8 +691,7 @@ impl Index {
         }
     }
 
-    fn loose(&self, body: &Body, mut f: impl FnMut(FaceId)) {
-        let from = self.recent.get().map_or(self.covered, |r| r.0);
+    fn loose(&self, body: &Body, from: u32, mut f: impl FnMut(FaceId)) {
         for i in from..body.faces.capacity() as u32 {
             if body.faces.get(i).is_some() {
                 f(FaceId(i));
@@ -706,7 +705,7 @@ impl Index {
     }
 
     /// Makes the tree over the newer faces when it is likely to pay.
-    fn gather(&self, body: &Body) {
+    pub(crate) fn gather(&self, body: &Body) {
         if self.recent.get().is_some() {
             return;
         }
@@ -715,7 +714,7 @@ impl Index {
         if loose < 8 || (loose <= LOOSE && self.asked.fetch_add(1, Ordering::Relaxed) < 8) {
             return;
         }
-        self.recent.get_or_init(|| {
+        fill(&self.recent, || {
             let faces: Vec<u32> = (self.covered..end).filter(|&i| body.faces.get(i).is_some()).collect();
             let items = map(&faces, 200, |&i| (body.face_bbox(FaceId(i)), i));
             (end, Arc::new(Tree::new(&items)))
@@ -728,14 +727,19 @@ impl Index {
         body.faces.get(i).is_some() && (self.grown.is_empty() || !self.grown.contains(&FaceId(i)))
     }
 
-    fn trees(&self) -> impl Iterator<Item = &Tree> {
-        std::iter::once(&*self.tree).chain(self.recent.get().map(|r| &*r.1))
+    /// The trees, and the handle from which on the faces are in neither. Another
+    /// thread may add the newer tree at any time, so a search asks once.
+    fn parts(&self, body: &Body) -> (impl Iterator<Item = &Tree>, u32) {
+        self.gather(body);
+        let recent = self.recent.get();
+        let trees = std::iter::once(&*self.tree).chain(recent.map(|r| &*r.1));
+        (trees, recent.map_or(self.covered, |r| r.0))
     }
 
     /// Calls `f` once for every face whose box overlaps `b`.
     pub fn overlapping(&self, body: &Body, b: &Aabb, mut f: impl FnMut(FaceId)) {
-        self.gather(body);
-        for t in self.trees() {
+        let (trees, rest) = self.parts(body);
+        for t in trees {
             let over = Overlap::new(t, b);
             t.visit(
                 |q| over.test(q),
@@ -746,7 +750,7 @@ impl Index {
                 },
             );
         }
-        self.loose(body, |id| {
+        self.loose(body, rest, |id| {
             if body.face_bbox(id).overlaps(b) {
                 f(id)
             }
@@ -756,8 +760,8 @@ impl Index {
     /// Calls `f` once for every face that the ray may meet: those whose padded
     /// box it meets, and perhaps a few more.
     pub(crate) fn along(&self, body: &Body, r: &Ray, mut f: impl FnMut(FaceId)) {
-        self.gather(body);
-        for t in self.trees() {
+        let (trees, rest) = self.parts(body);
+        for t in trees {
             let near = NearRay::new(t, r);
             t.visit(
                 |q| near.test(q),
@@ -768,7 +772,7 @@ impl Index {
                 },
             );
         }
-        self.loose(body, |id| {
+        self.loose(body, rest, |id| {
             if r.enter(&body.face_bbox(id)) < f64::INFINITY {
                 f(id)
             }
@@ -784,8 +788,8 @@ impl Index {
         which: &[u32],
         mut f: impl FnMut(FaceId, &[u32]),
     ) {
-        self.gather(body);
-        for t in self.trees() {
+        let (trees, rest) = self.parts(body);
+        for t in trees {
             let near: Vec<NearRay> = rays.iter().map(|r| NearRay::new(t, r)).collect();
             t.visit_many(&near, which, |i, some| {
                 if self.current(body, i) {
@@ -794,7 +798,7 @@ impl Index {
             });
         }
         let mut some = Vec::new();
-        self.loose(body, |id| {
+        self.loose(body, rest, |id| {
             let bb = body.face_bbox(id);
             let meets = |i: &u32| rays[*i as usize].enter(&bb) < f64::INFINITY;
             some.clear();
@@ -815,8 +819,8 @@ impl Index {
         limit: &Cell<f64>,
         mut f: impl FnMut(FaceId),
     ) {
-        self.gather(body);
-        for t in self.trees() {
+        let (trees, rest) = self.parts(body);
+        for t in trees {
             let near = NearRay::new(t, r);
             t.visit_nearest(
                 |q| near.keys(q),
@@ -828,7 +832,7 @@ impl Index {
                 },
             );
         }
-        self.loose(body, |id| {
+        self.loose(body, rest, |id| {
             let k = r.enter(&body.face_bbox(id));
             if k < f64::INFINITY && k <= limit.get() {
                 f(id)
@@ -840,15 +844,15 @@ impl Index {
     /// square root of `limit`, the closest first as far as the trees allow. `f`
     /// may lower the limit.
     pub(crate) fn near(&self, body: &Body, p: Vec3, limit: &Cell<f64>, mut f: impl FnMut(FaceId)) {
-        self.gather(body);
-        for t in self.trees() {
+        let (trees, rest) = self.parts(body);
+        for t in trees {
             t.near(p, limit, |i| {
                 if self.current(body, i) {
                     f(FaceId(i))
                 }
             });
         }
-        self.loose(body, |id| {
+        self.loose(body, rest, |id| {
             if body.face_bbox(id).dist2(p) <= limit.get() {
                 f(id)
             }

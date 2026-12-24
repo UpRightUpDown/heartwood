@@ -547,6 +547,9 @@ impl Body {
         if self.is_empty() || (asked as usize) < 32 + self.face_count() / 4 {
             return None;
         }
+        // A cell looks for its faces when it is filled. That must not start other
+        // threads, see `par`, so the trees are made before.
+        self.index.gather(self);
         Some(notes.cells.get_or_init(|| Arc::new(Cells::new(self))))
     }
 

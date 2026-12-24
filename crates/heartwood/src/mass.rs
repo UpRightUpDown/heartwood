@@ -30,6 +30,7 @@ use crate::geom::{Curve, Free, Surface};
 use crate::math::{
     Frame, Point, Vec2, Vec3, angle_diff, atan2, cosh, sin_cos, sinh, vec::vec2, vec::vec3,
 };
+use crate::par;
 use crate::topo::chart::work_surface;
 use crate::topo::{Body, EdgeGeom, Face, FaceId};
 use smallvec::SmallVec;
@@ -83,7 +84,7 @@ impl std::ops::AddAssign for MassPart {
 
 /// Mass properties of a body.
 pub fn mass(b: &Body) -> Mass {
-    *b.faces.notes.mass.get_or_init(|| {
+    *par::fill(&b.faces.notes.mass, || {
         let key = Key::new(b);
         let chunks: Vec<_> = b.faces.chunks().map(|c| c.1).collect();
         let mut sums: Vec<_> = chunks.iter().map(|c| c.notes.mass.get(&key)).collect();

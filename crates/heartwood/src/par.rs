@@ -2,6 +2,13 @@
 //!
 //! Waking the threads of the pool costs some tens of microseconds, more than
 //! many whole booleans. So every caller says about how long one item takes.
+//!
+//! Nothing here may run inside `OnceLock::get_or_init`. A thread that waits for
+//! others to finish its loop takes up other work meanwhile, and when that work
+//! asks for the same cell, both wait for ever. Values that take several threads
+//! are kept with [`fill`].
+
+use std::sync::OnceLock;
 
 /// Work below this many nanoseconds stays on the calling thread.
 #[cfg(feature = "parallel")]
@@ -87,6 +94,19 @@ pub fn join<A: Send, B: Send>(
     }
     let _ = ns;
     (a(), b())
+}
+
+/// The value of a cell, worked out if it has none. Unlike with `get_or_init`,
+/// `make` may use the functions above. Threads that ask at the same time may
+/// each work it out, and all get the first.
+pub fn fill<T>(cell: &OnceLock<T>, make: impl FnOnce() -> T) -> &T {
+    match cell.get() {
+        Some(v) => v,
+        None => {
+            let v = make();
+            cell.get_or_init(|| v)
+        }
+    }
 }
 
 #[cfg(test)]
