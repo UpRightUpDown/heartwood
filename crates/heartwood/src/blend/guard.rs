@@ -141,22 +141,17 @@ impl Zone<'_> {
             Kind::Strip { s, .. } => s.sense,
             Kind::Ball { convex, .. } => *convex,
         };
-        let surface = work_surface(self.surface(), self.rim.iter().map(|x| &*x.1));
-        let fins = |l: &Part| -> Vec<_> {
-            l.fins().iter().map(|x| (self.job.geom(x.edge).clone(), x.fwd)).collect()
-        };
-        let lay = |l: &Part| Arc::new(LoopChart::new(&surface, sense, fins(l)));
-        let loops = self.draft.loops.iter().map(lay).collect();
-        Chart::from_loops(surface, sense, loops)
+        let loops: SmallVec<[&Part; 2]> = self.draft.loops.iter().collect();
+        lay_out(self.job, self.surface(), sense, &loops)
     }
 
     /// Whether a point close to the new face lies on it, or could if the face
     /// ended square to the edge.
     fn shows(&self, q: Point) -> bool {
         match &self.kind {
-            Kind::Strip { s, t0, t1, .. } => {
+            Kind::Strip { s, t0, t1, tube } => {
                 let t = s.station(q, 0.5 * (t0 + t1));
-                t >= t0 - TOL && t <= t1 + TOL && s.shows(q, TOL)
+                t >= tube.0 - TOL && t <= tube.1 + TOL && s.shows(q, TOL)
             }
             Kind::Ball { c, sides, .. } => sides.iter().all(|n| n.dot(q - *c) >= -TOL),
         }
@@ -168,10 +163,15 @@ impl Zone<'_> {
             return false;
         }
         match &self.kind {
-            Kind::Strip { s, t0, t1, .. } => {
+            Kind::Strip { s, t0, t1, tube } => {
                 let t = s.station(q, 0.5 * (t0 + t1));
-                let inner = t >= *t0 && t <= *t1 && s.covers(q, TOL);
-                inner && (s.surface.dist(q).abs() > TOL || self.has(q))
+                if t < tube.0 || t > tube.1 || !s.covers(q, TOL) {
+                    return false;
+                }
+                // Beyond the ends of both contact curves only the middle of the
+                // strip can go on, when it ends on a round face.
+                let sure = t >= *t0 && t <= *t1 && s.surface.dist(q).abs() > TOL;
+                sure || self.has(s.surface.closest(q))
             }
             Kind::Ball { c, r, convex, faces, .. } => {
                 let side = if *convex { -1.0 } else { 1.0 };
@@ -184,6 +184,18 @@ impl Zone<'_> {
             }
         }
     }
+}
+
+/// The layout of a part of the boundary of a face.
+fn lay_out(job: &Job, surface: &Surface, sense: bool, loops: &[&Part]) -> Chart {
+    let edges = loops.iter().flat_map(|l| l.fins()).map(|x| &**job.geom(x.edge));
+    let surface = work_surface(surface, edges);
+    let lay = |l: &&Part| {
+        let fins = l.fins().iter().map(|x| (job.geom(x.edge).clone(), x.fwd));
+        Arc::new(LoopChart::new(&surface, sense, fins))
+    };
+    let loops = loops.iter().map(lay).collect();
+    Chart::from_loops(surface, sense, loops)
 }
 
 pub fn check(job: &Job) -> Result<(), BlendError> {
@@ -464,6 +476,38 @@ fn any_edge(
 /// edge may start at a vertex of the new face.
 fn edges_clash(job: &Job, z: &Zone, f: FaceId, found: &[FaceId]) -> bool {
     let is_rim = |e: EdgeId| z.rim.iter().any(|x| x.0 == e);
+    // A hole that was close to the old outline of the face has to be inside of
+    // the new one. An outline can also be a hole itself, with everything around
+    // it, so the place is compared with the one before.
+    let draft = job.drafts.iter().find(|d| d.face == f);
+    let draft = draft.filter(|d| d.loops.iter().any(|l| matches!(l, Part::Kept(_))));
+    let outlines = OnceCell::new();
+    let falls_out = |p: Point| {
+        let Some(d) = draft else { return false };
+        let (old, new) = outlines.get_or_init(|| {
+            let face = job.body.face(f);
+            let kept: IdMap<()> = d
+                .loops
+                .iter()
+                .filter(|l| matches!(l, Part::Kept(_)))
+                .map(|l| (l.fins()[0].edge.0, ()))
+                .collect();
+            let old: SmallVec<[Part; 1]> = face
+                .loops
+                .iter()
+                .filter(|l| !kept.contains_key(&l[0].edge.0))
+                .map(|l| Part::Kept(l.clone()))
+                .collect();
+            let new = d.loops.iter().filter(|l| matches!(l, Part::New(_)));
+            let lay = |n, l: &mut dyn Iterator<Item = &Part>| {
+                let l: SmallVec<[&Part; 2]> = l.collect();
+                (n > 0).then(|| lay_out(job, &face.surface, face.sense, &l))
+            };
+            (lay(old.len(), &mut old.iter()), lay(new.clone().count(), &mut new.clone()))
+        });
+        let is_in = |c: &Option<Chart>| c.as_ref().is_some_and(|c| c.locate(p, TOL) != Loc::Out);
+        new.is_some() && is_in(old) && !is_in(new)
+    };
     any_edge(job.body, f, found, |id, e| {
         if is_rim(id) || job.loses(id) {
             return false;
@@ -480,7 +524,7 @@ fn edges_clash(job: &Job, z: &Zone, f: FaceId, found: &[FaceId]) -> bool {
                 skip.push(if end == 0 { e.geom.start() } else { e.geom.end() });
             }
         }
-        edge_clashes(job.body, z, &e.geom, &skip)
+        edge_clashes(job.body, z, &e.geom, &skip) || falls_out(e.geom.mid())
     })
 }
 

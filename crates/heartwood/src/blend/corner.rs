@@ -268,7 +268,15 @@ impl Job<'_> {
                     x -= turn;
                 }
             }
-            if d.dot(into(face, edge, fin.fwd, x)) * away * sign > 0.0 {
+            let leaves = d.unit().dot(into(face, edge, fin.fwd, x)) * away * sign;
+            // Where the two only touch, the curve has to come from inside of the
+            // face. A curve that touches the outline from outside misses it.
+            let comes_from_inside = || {
+                let q = curve.eval(t - away * 0.05 * s.reach() / s.speed());
+                let y = edge.geom.curve.project(q, x - 0.5 * TAU);
+                (q - edge.geom.curve.eval(y)).dot(into(face, edge, fin.fwd, y)) >= -TOL
+            };
+            if leaves > FLAT || leaves > -FLAT && (wide || comes_from_inside()) {
                 best = Some(Hit { t, s: x, p });
             }
         }

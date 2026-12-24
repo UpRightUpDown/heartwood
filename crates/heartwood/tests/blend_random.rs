@@ -345,7 +345,15 @@ fn run(seed: u64) -> Ran {
     let bb = old.union(new);
     let s = bb.size();
     // An angle against a curved face can lead to a long way on the other one.
-    let reach = if angle { 20.0 } else { 4.0 } * size;
+    // In a sharp corner a round lies far from the edge.
+    let sharp = |&e: &EdgeId| {
+        let [f, g] = edge_faces(&b, e).unwrap();
+        let p = b.edge(e).geom.mid();
+        let c = b.face(f).normal(p).dot(b.face(g).normal(p));
+        if is_convex(&b, e) { ((1.0 - c) / (1.0 + c).max(1e-3)).sqrt() } else { 1.0 }
+    };
+    let sharp = edges.iter().map(sharp).fold(1.0, f64::max);
+    let reach = if angle { 20.0 } else { 4.0 * sharp } * size;
     let mut any = || vec3(2.0 * d.r.unit() - 1.0, 2.0 * d.r.unit() - 1.0, 2.0 * d.r.unit() - 1.0);
     for k in 0..90 {
         let v = any();
@@ -507,10 +515,10 @@ fn watch_panics() {
 }
 
 /// Seeds that once gave a wrong body. A plain run does them as well.
-const ONCE_WRONG: [u64; 30] = [
+const ONCE_WRONG: [u64; 33] = [
     1810, 7378, 8887, 11750, 12470, 14932, 24531, 25180, 35290, 36467, 1210075, 1400528, 1402188,
     1403091, 1403447, 1404855, 1419272, 1435077, 1435885, 1441786, 1469878, 1471878, 1471909,
-    1492374, 1493241, 1502866, 1599032, 1648830, 1684553, 1687838,
+    1492374, 1493241, 1502866, 1599032, 1648830, 1684553, 1687838, 1840540, 1861220, 1884882,
 ];
 
 #[test]
