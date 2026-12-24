@@ -867,7 +867,7 @@ impl Solid<'_, '_, '_> {
             used[u.edge as usize] = true;
         }
         for (i, e) in self.edges.iter().enumerate().filter(|(i, _)| used[*i]) {
-            for v in e.v {
+            for v in e.v.into_iter().filter(|&v| v != NONE) {
                 let n = &mut count[v as usize];
                 if *n < 2 {
                     ends[v as usize][*n as usize] = i as u32;
@@ -901,7 +901,8 @@ impl Solid<'_, '_, '_> {
         let mut lone = vec![false; self.edges.len()];
         for (i, e) in self.edges.iter_mut().enumerate() {
             let v = e.v[0];
-            if used[i] && !dropped[i] && v == e.v[1] && count[v as usize] == 2 {
+            let closed = v != NONE && v == e.v[1];
+            if used[i] && !dropped[i] && closed && count[v as usize] == 2 {
                 let Shape::Exact(c) = &e.shape else { continue };
                 lone[i] = true;
                 if let Some(period) = c.period() {

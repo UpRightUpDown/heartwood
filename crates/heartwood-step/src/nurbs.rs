@@ -221,8 +221,25 @@ impl BsplineCurve {
 
     pub fn to_nurbs(&self) -> std::result::Result<NurbsCurve, NurbsError> {
         let (points, weights) = (self.points.clone(), self.weights.clone());
-        NurbsCurve::new(self.degree, self.knots.clone(), points, weights)
+        let c = NurbsCurve::new(self.degree, self.knots.clone(), points, weights)?;
+        match without_slivers(c.breaks()) {
+            Some((a, b)) => c.trimmed(a, b),
+            None => Ok(c),
+        }
     }
+}
+
+/// The range between the first and the last knot, if there are others so close
+/// to these that nothing but rounding is between them.
+fn without_slivers(breaks: &[f64]) -> Option<(f64, f64)> {
+    let n = breaks.len();
+    if n < 3 {
+        return None;
+    }
+    let tiny = 1e-9 * (breaks[n - 1] - breaks[0]);
+    let low = breaks.iter().rposition(|x| x - breaks[0] < tiny)?;
+    let high = breaks.iter().position(|x| breaks[n - 1] - x < tiny)?;
+    (low < high && (low > 0 || high < n - 1)).then(|| (breaks[low], breaks[high]))
 }
 
 impl BsplineSurface {
@@ -344,14 +361,19 @@ impl BsplineSurface {
             (0..cols).flat_map(at).collect()
         }
         let (n, m) = (self.u_count, self.v_count);
-        NurbsSurface::new(
+        let s = NurbsSurface::new(
             self.u_degree,
             self.v_degree,
             self.u_knots.clone(),
             self.v_knots.clone(),
             turned(&self.points, n, m),
             self.weights.as_ref().map(|w| turned(w, n, m)),
-        )
+        )?;
+        let (u, v) = s.breaks();
+        match (without_slivers(u), without_slivers(v)) {
+            (None, None) => Ok(s),
+            (a, b) => s.trimmed(a.unwrap_or(s.domain().0), b.unwrap_or(s.domain().1)),
+        }
     }
 }
 

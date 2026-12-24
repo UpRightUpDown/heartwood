@@ -93,3 +93,12 @@ fn free_faces_stay_free() {
         same_nets(&a, &b);
     }
 }
+
+#[test]
+fn a_quilt_of_patches_comes_back() {
+    let a = quilt(3);
+    assert!((mass(&a).volume / 13500.0 - 1.0).abs() < 1e-12);
+    let b = there_and_back("quilt", &a);
+    assert_eq!(free_faces(&b), 18);
+    same_nets(&a, &b);
+}

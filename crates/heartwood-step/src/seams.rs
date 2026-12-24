@@ -15,7 +15,7 @@ use heartwood::geom::nurbs::NurbsSurface;
 use heartwood::geom::{Curve, Free, Surface};
 use heartwood::intersect::curve_surface;
 use heartwood::math::poly::{Zeros, find_root};
-use heartwood::math::{Frame, Point, Vec2, Vec3, angle_diff, atan2, sin_cos};
+use heartwood::math::{Frame, Point, Vec2, Vec3, angle_diff, atan2, sin_cos, unwrap_near};
 use heartwood::topo::{EdgeGeom, EdgeId, Face, FaceId, chart::work_surface};
 use std::f64::consts::{PI, TAU};
 use std::sync::Arc;
@@ -738,8 +738,7 @@ impl Plan {
         first.extend(second);
         first.extend(third);
         first.extend((0..24).map(|k| k as f64 * 2.399963));
-        first.iter_mut().for_each(|a| *a = a.rem_euclid(TAU));
-        first
+        first.iter().map(|&a| x.at_joint(d, a)).collect()
     }
 
     /// Every place where a line of constant parameter meets the boundary.
@@ -991,8 +990,27 @@ impl OnFree<'_> {
         if gap < 1e-9 { t } else { gap }
     }
 
-    /// The middle of the widest range of a closed direction that neither a loop
-    /// nor one of the `covered` ranges reaches.
+    /// The joints between the patches in a closed direction. The first is where
+    /// the surface starts.
+    fn joints(&self, d: usize) -> &[f64] {
+        let (u, v) = self.sheet.s.breaks();
+        let all = if d == 0 { u } else { v };
+        &all[..all.len() - 1]
+    }
+
+    /// A parameter of a closed direction, within the domain. Right next to a
+    /// joint it is the joint, since a surface that starts between the two would
+    /// have a sliver of a patch at its end.
+    fn at_joint(&self, d: usize, a: f64) -> f64 {
+        let t = self.sheet.period[d];
+        let joints = self.joints(d);
+        let near = |j: &&f64| unwrap_near(a - **j, 0.0, t).abs() < 1e-10 * t;
+        joints.iter().find(near).copied().unwrap_or(a.rem_euclid(t))
+    }
+
+    /// A place in the widest range of a closed direction that neither a loop nor
+    /// one of the `covered` ranges reaches. If it can be, this is where the
+    /// surface starts already, or else another joint.
     fn clear(&self, d: usize, covered: Vec<(f64, f64)>) -> Option<f64> {
         let t = self.sheet.period[d];
         let mut all = covered;
@@ -1016,19 +1034,27 @@ impl OnFree<'_> {
         // Go round once from the first start, and look for the widest gap.
         let start = all[0].0;
         let mut reach = start;
-        let mut best = (0.0, None);
+        let mut best = (0.0, 0.0);
         for turn in [0.0, t] {
             for r in &all {
                 let lo = (r.0 + turn).min(start + t);
                 if lo - reach > best.0 {
-                    best = (lo - reach, Some(0.5 * (lo + reach)));
+                    best = (lo - reach, 0.5 * (lo + reach));
                 }
                 reach = reach.max(r.1 + turn);
             }
         }
-        best.1
-            .filter(|_| best.0 > 1e-6 * t)
-            .map(|a| a.rem_euclid(t))
+        let (wide, middle) = best;
+        if wide <= 1e-6 * t {
+            return None;
+        }
+        let off = |j: f64| unwrap_near(j - middle, 0.0, t).abs();
+        let joints = self.joints(d);
+        let good = |j: &f64| off(*j) < 0.35 * wide;
+        let first = joints.first().copied().filter(good);
+        let near = joints.iter().copied().filter(good);
+        let near = near.min_by(|a, b| off(*a).total_cmp(&off(*b)));
+        first.or(near).or_else(|| Some(self.at_joint(d, middle)))
     }
 
     /// Whether a loop that does not run round the surface bounds the face from
