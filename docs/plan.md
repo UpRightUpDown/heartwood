@@ -96,6 +96,33 @@ Notes 08 to 15 in [research](research) hold the theory: definitions, theorems wi
 
 What nobody has proved is marked as such in the notes. The largest gaps are a proof that the whole boolean is right within the tolerance, and one that a mesh of a body never passes through itself. There the random tests, the check and the audit have to do.
 
+## What the audits by other models found
+
+GPT 6.3 Astra asked whether the reasoning is sound, and Gemini Neon whether the structure, the tests and the claims hold (decision 12). Another Claude run turned each finding into a test and ran it. These are the ones that held.
+
+| Finding | State |
+|---|---|
+| A ball that lies up to 4e-4 mm off centre in the tube of a ring counts as filling the tube. | repair in progress |
+| A slender cone loses its whole cut with a ball. | repaired on a branch |
+| A ball of 1e-3 mm on one of 1e4 mm or more gives a wrong solid. | repaired on a branch |
+| The ends of a section curve of two nearly parallel cylinders lie 1e-4 mm off. | repaired on a branch |
+| A second attempt with a larger tolerance removes a sound lens elsewhere. This is a flaw of decision 5. | repair in progress |
+| A free-form patch that is flat only at the points looked at counts as a plane. | repaired on a branch |
+| A curve crosses a free-form plane twice and no crossing is found. | repaired on a branch |
+| A spline curve that is almost zero where it is sampled hides its crossings with a plane. | repair in progress |
+| The cone of normals of a long, nearly flat patch misses some normals. | repaired on a branch |
+| A polynomial loses a root that lies exactly where the search cuts the interval. | repaired |
+| A point on a ring far from a narrow belt of 1e-5 mm gets the wrong side. | repaired on a branch |
+| Nodes may be joined in chains that are longer than the tolerance. | to be checked |
+| The audit accepts an empty result for a thin plate, and two blocks that overlap by 0.01 mm. | repair in progress |
+| `check` misses an outline that crosses itself. | repair in progress |
+| For free-form faces, the audit and the inside test share a function, against decision 8. | repair in progress |
+| Two tests let panics or errors pass. | repair in progress |
+| A small file in the own format can ask for much memory, and the reader accepts numbers that make no sense. | repair in progress |
+| The STEP reader can take an edge for a vertex, with a warning. | repair in progress |
+| The number of points of a mesh is guessed far too low for a sheet that bends one way. | repair in progress |
+| An error names a face, but not the body it belongs to. | repair in progress |
+
 ## Decisions
 
 Each entry gives the choice, what else was considered, and the reason.
