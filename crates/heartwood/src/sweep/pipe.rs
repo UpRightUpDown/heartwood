@@ -25,8 +25,15 @@ pub struct PipeOptions {
     /// changes evenly by length, about the point where the path comes through.
     pub scale: f64,
     /// How far the walls may be from the exact sweep. Lines, bends and shifts are
-    /// exact, unless the profile turns or grows on them. For all others this is a
-    /// bound for every point of the walls. What rounding costs comes on top.
+    /// exact, unless the profile turns or grows on them. The other walls are made of
+    /// pieces. For each piece this bounds how far any point of it is from the exact
+    /// sweep of the section that it starts with.
+    ///
+    /// How far a section has turned about the path adds up from piece to piece, and
+    /// so do the errors of it. Nothing bounds their sum but the number of pieces. It
+    /// is far smaller in fact: on random curves on spheres, where the last section is
+    /// known, its corners were off by less than 1e-12. What rounding costs comes on
+    /// top.
     pub tolerance: f64,
 }
 
@@ -46,8 +53,8 @@ pub(super) const PIPE_TOLERANCE: f64 = EXACT;
 ///
 /// Lines sweep like extrusions and arcs like turns. Where two lines meet at an
 /// angle, both are cut on the plane halfway between them. Along a free-form curve
-/// the walls are free-form surfaces that come closer to the exact sweep than a
-/// hundredth of [`TOL`]. A closed path gives a ring without ends.
+/// the walls are free-form surfaces with a [`tolerance`](PipeOptions::tolerance) of
+/// a hundredth of [`TOL`]. A closed path gives a ring without ends.
 ///
 /// The sweep is refused when the profile reaches across the axis of a bend, or
 /// when the sweep would run into itself further along. Next to a line or an arc,

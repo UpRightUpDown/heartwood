@@ -1,5 +1,6 @@
 //! Profiles along free-form paths.
 
+use super::super::bern::{Poly, mul, plus, raised};
 use super::super::motion::{Law, Progress, Stretch};
 use super::*;
 use crate::geom::Surface;
@@ -146,6 +147,63 @@ fn motions_keep_to_their_law() {
         assert!((end.x - at.x).norm() < 1e-10, "end");
         // The bound is of use only if it is not far too large.
         assert!(all.len() < 80, "{} pieces for {tol:e}", all.len());
+    }
+}
+
+/// A random curve of degree four on a sphere about the origin of `f`: a curve of
+/// degree two in a plane, seen from the pole of the sphere. None if its weights are
+/// not positive.
+fn on_a_sphere(rng: &mut Rng, f: Frame, r: f64) -> Option<NurbsCurve> {
+    let mut any = || -> Poly { (0..3).map(|_| 3.0 * rng.unit() - 1.5).collect() };
+    let (x, y) = (any(), any());
+    let square = plus(&mul(&x, &x), 1.0, &mul(&y, &y));
+    let (x, y) = (raised(&x, 4), raised(&y, 4));
+    let at = |i: usize| {
+        let w = square[i] + 1.0;
+        let p = f.o * w + f.dir_to_world(vec3(2.0 * x[i], 2.0 * y[i], square[i] - 1.0)) * r;
+        [p.x, p.y, p.z, w]
+    };
+    let knots = [[0.0; 5], [1.0; 5]].concat();
+    NurbsCurve::from_homogeneous(4, knots, (0..5).map(at).collect()).ok()
+}
+
+/// Along a curve on a sphere the direction from the centre is square to the path,
+/// and it does not turn about it. So the last section of a bar is known exactly.
+/// Volumes and areas cannot see a section that has turned.
+#[test]
+fn bars_along_curves_on_a_sphere_arrive_without_a_turn() {
+    let mut rng = Rng::new(31);
+    let (f, r) = (tilted(), 10.0);
+    for tolerance in [1e-9, 1e-5] {
+        let (mut made, mut worst) = (0, 0.0f64);
+        for _ in 0..200 {
+            let Some(c) = on_a_sphere(&mut rng, f, r) else { continue };
+            let path = Path::along(&c);
+            let g = path.start_frame();
+            let h = 0.05 + 0.5 * rng.unit();
+            let p = Profile::on(g).rectangle((-h, -h), (h, h)).build().unwrap();
+            let Ok(b) = pipe_with(&p, &path, &PipeOptions { tolerance, ..Default::default() })
+            else {
+                continue;
+            };
+            made += 1;
+            // The place, the direction from the centre and the one square to both.
+            let at = |t: f64| {
+                let (p, d) = c.d1(t);
+                let out = (p - f.o).unit();
+                (p, out, d.unit().cross(out))
+            };
+            let ((p, u, v), (q, x, y)) = (at(0.0), at(1.0));
+            for (i, j) in [(-h, -h), (h, -h), (h, h), (-h, h)] {
+                let e = g.o + g.x * i + g.y * j - p;
+                let want = q + x * e.dot(u) + y * e.dot(v);
+                let off = b.vertices().map(|v| v.1.p.dist(want)).fold(f64::INFINITY, f64::min);
+                worst = worst.max(off);
+            }
+        }
+        println!("{tolerance}: {made} bars, off by {worst:.1e} at most");
+        assert!(made >= 60, "only {made} bars were made");
+        assert!(worst < 1e-12, "off by {worst:.1e} with a tolerance of {tolerance}");
     }
 }
 

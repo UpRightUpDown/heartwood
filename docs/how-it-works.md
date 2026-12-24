@@ -48,7 +48,7 @@ What makes it honest is the labels. A cut edge says on which side each of its ne
 A [sweep](../crates/heartwood/src/sweep/mod.rs) moves a flat profile and writes the solid that it passes through. It makes the faces, edges and vertices directly, without a boolean.
 
 - An extrusion, a turn, and a pipe along lines and arcs have exact walls. A plane, cylinder, cone, sphere or torus is used wherever the wall is one, and a rational free-form surface everywhere else.
-- Along a spline or a helix no surface of that kind is exact. There the [motion](../crates/heartwood/src/sweep/motion.rs) of the profile is replaced by polynomials of degree seven. What they leave over is a polynomial too, and its control values bound the error for every point of the wall. Pieces are split until that bound is below 1e-9 mm.
+- Along a spline or a helix no surface of that kind is exact. There the [motion](../crates/heartwood/src/sweep/motion.rs) of the profile is replaced by polynomials of degree seven. What each of them leaves over is a polynomial too, and its control values bound the error for every point of its part of the wall. Pieces are split until that bound is below 1e-9 mm. The bound is for each piece, seen from the section where it starts.
 - A sweep that runs into itself is refused. While every point of the profile moves away from the plane that an earlier section lies in, no later section can meet that one. That settles most of a sweep [in one step](../crates/heartwood/src/sweep/onward.rs). The rest is settled [wall by wall](../crates/heartwood/src/sweep/apart.rs), and what cannot be proved clear counts as a contact.
 
 ## Speed
