@@ -5,7 +5,7 @@ from math import cos, pi, sin
 import exact
 import heartwood as hw
 
-# Half of the section: the foot, a bend of radius 2 inside, and a quarter of the saddle.
+# The radius of the pipe and the thickness of the sheet. The bends have a radius of 2.
 R, T = 11, 1.5
 
 

@@ -5,8 +5,9 @@ from math import pi
 import exact
 import heartwood as hw
 
-# The middle of a lead, from the body to the foot, is drawn 0.2 thick.
+
 def lead(y):
+    """The section of a lead, 0.2 thick, from the body down to the foot."""
     s = hw.Profile(hw.Frame.XZ.at((0, y + 0.205, 0))).move_to(1.95, 0.975).line_to(2.15, 0.975)
     s.arc_to((2.15, 0.725), (2.4, 0.725), clockwise=True).line_to(2.4, 0.4)
     s.arc_to((2.6, 0.4), (2.6, 0.2)).line_to(3, 0.2).line_to(3, 0).line_to(2.6, 0)
