@@ -16,6 +16,8 @@
 //!   edges have to be blended when one depends on the other.
 //! - [`guard`] looks for other parts of the body that get in the way.
 //! - [`splice`] puts the new faces into the body.
+//! - [`rolling`] has the maths for a ball between surfaces of any kind. It
+//!   stands alone until faces can carry the surfaces it makes.
 //!
 //! A request that has no clear answer is refused with an error that names the
 //! edge. A wrong body is never returned.
@@ -26,6 +28,7 @@ mod collapse;
 mod corner;
 mod guard;
 mod overrun;
+pub mod rolling;
 mod splice;
 mod star;
 mod strip;

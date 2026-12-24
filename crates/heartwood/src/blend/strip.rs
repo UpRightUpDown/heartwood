@@ -6,8 +6,8 @@
 //! turns the ball into a cylinder and a round one turns it into a torus.
 //!
 //! This is the one place that decides which pairs of faces have an analytic
-//! blend. Pairs without one get `Unsupported` here, and a traced canal surface
-//! would become another kind of [`Strip`].
+//! blend. Pairs without one get `Unsupported` here. A surface traced and fitted by
+//! [`super::rolling`] would become another kind of [`Strip`].
 
 use super::{BlendError, Chamfer, Size};
 use crate::TOL;
