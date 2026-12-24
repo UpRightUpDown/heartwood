@@ -118,3 +118,23 @@ fn roofs() {
     let v = 720.0 - 24.0 * 9.0 * K + 4.0 * 27.0 * (5.0 / 3.0 - PI / 2.0);
     all_around(&b, &top(&b), |b, e| round(b, e, 3.0), v, (9, 16, 9));
 }
+
+/// The chamfer around the floor of a round pocket is a cone. The chamfer of the
+/// straight edge in front of it touches that cone along a line, and nothing is
+/// left of the cone but the line.
+#[test]
+fn a_cone_that_shrinks_to_a_line() {
+    let b = block(&Frame::WORLD, vec3(24.0, 10.0, 17.0));
+    let pocket = cylinder(&Frame::WORLD.at(vec3(14.0, 1.0, 12.0)), 3.0, 6.0);
+    let b = subtract(&b, &pocket).unwrap();
+    let floor = edges_where(&b, |p| p.z == 12.0);
+    let mut upright = edges_where(&b, |p| p.z > 12.0 && p.z < 17.0 && p.y == 0.0 && p.x > 9.0);
+    upright.retain(|&e| b.edge(e).geom.mid().x < 20.0);
+    let list: Vec<EdgeId> = floor.into_iter().chain(upright).collect();
+    assert_eq!(list.len(), 4);
+    match cut(&b, &list, Chamfer::Angle(2.0, 0.6)) {
+        Ok(c) => sound(&c),
+        Err(e) => assert!(matches!(e, BlendError::TooLarge { .. }), "{e}"),
+    }
+    sound(&cut(&b, &list, Chamfer::Angle(1.0, 0.6)).unwrap());
+}

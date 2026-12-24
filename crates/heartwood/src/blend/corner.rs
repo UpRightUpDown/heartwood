@@ -259,7 +259,15 @@ impl Job<'_> {
                 continue;
             }
             let (p, d) = curve.d1(t);
-            let Some(x) = param_on(edge, u.end, p) else { continue };
+            let Some(mut x) = param_on(edge, u.end, p) else { continue };
+            // Drawn on beyond the vertex, a long arc comes around to itself.
+            if let (true, Some(turn)) = (wide, edge.geom.curve.period()) {
+                if u.end == 1 && x < edge.geom.t1 - FLAT {
+                    x += turn;
+                } else if u.end == 0 && x > edge.geom.t0 + FLAT {
+                    x -= turn;
+                }
+            }
             if d.dot(into(face, edge, fin.fwd, x)) * away * sign > 0.0 {
                 best = Some(Hit { t, s: x, p });
             }
@@ -315,7 +323,7 @@ impl Job<'_> {
                 return true;
             }
             let touches = |q: Point| {
-                let t = g.curve.project(q, 0.5 * (from + to));
+                let t = g.curve.project(q, new.t0);
                 on_way(t) && g.curve.eval(t).dist(q) <= TOL
             };
             let beyond = &self.body.face(e.mate(x.fwd).face).surface;
@@ -789,6 +797,9 @@ pub fn cutter(face: &Face, c: &Curve) -> Surface {
     }
 }
 
+/// An intersection curve has some dozens of nodes, and rarely a few hundred.
+const MOST_NODES: usize = 5000;
+
 /// The part from `p` to `q` of the curve in which two surfaces meet. `near` is
 /// a point close to the wanted part, and `ok` tells good points from bad.
 pub fn between(
@@ -809,6 +820,11 @@ pub fn between(
     };
     let mut best: Option<(f64, Piece)> = None;
     for c in curves {
+        // Some tori that cross their own axis give curves with a hundred
+        // thousand nodes, and every later step on those takes seconds.
+        if matches!(&c.curve, Curve::Section(s) if s.nodes.len() > MOST_NODES) {
+            continue;
+        }
         // A curve can start and end at one point, where the surfaces touch.
         let at = |x: Point| -> Few<f64> {
             let t = c.curve.project(x, c.t0);

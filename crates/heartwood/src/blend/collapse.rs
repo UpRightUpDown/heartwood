@@ -7,6 +7,7 @@
 //! contracted, and where a face without width is left, the two edges on its
 //! sides become one.
 
+use super::corner::turn;
 use super::splice::{Draft, Job, Part};
 use super::{BlendError, IdMap};
 use crate::TOL;
@@ -49,8 +50,16 @@ impl Job<'_> {
             self.contract(&drop).ok_or_else(|| self.narrow(named))?;
         }
         // Joining two edges can leave the next face without width.
-        while let Some((k, keep, lose)) = self.sliver() {
-            if self.made(lose.edge).is_none() {
+        while let Some((k, keep, lose, gap)) = self.sliver() {
+            // A cone that a plane touches along a line can be a little wider
+            // than nothing, and then its sides are not one edge. With the same
+            // face on both sides, that edge would lead nowhere.
+            let around = |x: Fin| {
+                let has = |d: &&Draft| d.loops.iter().any(|l| l.fins().contains(&turn(x)));
+                self.drafts.iter().find(has).map(|d| d.face)
+            };
+            let is_slit = around(keep).is_some() && around(keep) == around(lose);
+            if self.made(lose.edge).is_none() || gap > TOL || is_slit {
                 return Err(self.narrow(named));
             }
             self.drafts[k].gone = true;
@@ -121,31 +130,31 @@ impl Job<'_> {
     }
 
     /// A face without width: two edges that lie on each other. The first of the
-    /// two fins belongs to the edge that stays.
-    fn sliver(&self) -> Option<(usize, Fin, Fin)> {
+    /// two fins belongs to the edge that stays. Also says how far apart they are.
+    fn sliver(&self) -> Option<(usize, Fin, Fin, f64)> {
         self.drafts.iter().enumerate().filter(|(_, d)| !d.gone && d.count() == 2).find_map(
             |(k, d)| {
                 let mut fins = d.loops.iter().flat_map(|l| l.fins());
                 let (x, y) = (*fins.next()?, *fins.next()?);
+                let gap = self.gap(x, y).filter(|g| x.edge != y.edge && *g <= 100.0 * TOL)?;
                 let old = self.made(y.edge).is_none();
-                (x.edge != y.edge && self.coincide(x, y)).then_some(if old {
-                    (k, y, x)
-                } else {
-                    (k, x, y)
-                })
+                Some(if old { (k, y, x, gap) } else { (k, x, y, gap) })
             },
         )
     }
 
-    fn coincide(&self, x: Fin, y: Fin) -> bool {
+    /// How far apart two edges between the same vertices are.
+    fn gap(&self, x: Fin, y: Fin) -> Option<f64> {
         let (vx, vy) = (self.ends_of(x.edge), self.ends_of(y.edge));
+        if vx != vy && vx != [vy[1], vy[0]] {
+            return None;
+        }
         let (x, y) = (self.geom(x.edge), self.geom(y.edge));
-        (vx == vy || vx == [vy[1], vy[0]])
-            && [0.17, 0.5, 0.71].into_iter().all(|k| {
-                let p = x.curve.eval(x.t0 + (x.t1 - x.t0) * k);
-                let t = y.curve.project(p, y.t0);
-                let within = t >= y.t0 - TOL && t <= y.t1 + TOL || y.curve.period().is_some();
-                within && y.curve.eval(t).dist(p) <= TOL
-            })
+        [0.17, 0.5, 0.71].into_iter().try_fold(0.0, |gap: f64, k| {
+            let p = x.curve.eval(x.t0 + (x.t1 - x.t0) * k);
+            let t = y.curve.project(p, y.t0);
+            let within = t >= y.t0 - TOL && t <= y.t1 + TOL || y.curve.period().is_some();
+            within.then(|| gap.max(y.curve.eval(t).dist(p)))
+        })
     }
 }

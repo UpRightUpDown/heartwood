@@ -306,3 +306,22 @@ fn a_crescent_with_a_sharp_horn() {
         }
     }
 }
+
+/// A tunnel that cuts a notch into the bottom of a boss that hangs over the side
+/// of a block. A strip along the notch that covers all of its wall would take
+/// the end of the tunnel with it.
+#[test]
+fn a_notch_that_goes_on_as_a_tunnel() {
+    let b = block(&Frame::WORLD, vec3(16.0, 5.0, 9.0));
+    let boss = cylinder(&Frame::WORLD.at(vec3(9.75, 1.5, 8.0)), 2.75, 2.25);
+    let along = Frame::from_z(vec3(13.0, -2.0, 7.125), Vec3::Y);
+    let b = subtract(&union(&b, &boss).unwrap(), &cylinder(&along, 1.5, 18.0)).unwrap();
+    let e = edges_where(&b, |p| p.z == 8.0 && (p.x - 11.781).abs() < 1e-3);
+    assert_eq!(e.len(), 1);
+    for r in [0.2, 1.0, 1.2] {
+        sound(&round(&b, &e, r).unwrap_or_else(|e| panic!("{r}: {e}")));
+    }
+    for r in [1.5, 2.25] {
+        assert!(matches!(round(&b, &e, r), Err(BlendError::TooLarge { .. })), "{r}");
+    }
+}
