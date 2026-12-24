@@ -2,7 +2,7 @@
 
 use super::*;
 use crate::audit::audit_body;
-use crate::boolean::{subtract, union};
+use crate::boolean::{subtract, subtract_all, union};
 use crate::geom::Curve;
 use crate::math::vec::{vec2, vec3};
 use crate::primitives::*;
@@ -515,6 +515,22 @@ fn holes_and_bosses_close_up() {
         let c = offset_body(b, -5.0 * k).unwrap();
         expect(&c, [6, 12, 8], 30.0 * 30.0 * 20.0 * k * k * k);
     });
+}
+
+#[test]
+fn many_holes_close_one_by_one() {
+    let n = 18;
+    let side = 10.0 * n as f64;
+    let holes: Vec<Body> = (0..n * n)
+        .map(|i| {
+            let (x, y) = ((i % n) as f64, (i / n) as f64);
+            rod(10.0 * x + 5.0, 10.0 * y + 5.0, -1.0, 1.0 + 0.006 * i as f64, 12.0)
+        })
+        .collect();
+    let b = subtract_all(&boxed([0.0; 3], [side, side, 10.0]), &holes).unwrap();
+    assert_eq!(b.face_count(), 6 + n * n);
+    let c = offset_body(&b, 3.0).unwrap();
+    expect(&c, [6, 12, 8], (side + 6.0) * (side + 6.0) * 16.0);
 }
 
 #[test]

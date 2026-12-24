@@ -16,7 +16,8 @@ use crate::topo::EdgeGeom;
 use smallvec::SmallVec;
 use std::sync::Arc;
 
-/// An edit with more separate events than this is given up.
+/// An edit with more separate events than this, and one more for each face, is
+/// given up. Every hole of a plate can close at a time of its own.
 const ROUNDS: usize = 200;
 
 impl Web<'_> {
@@ -30,7 +31,7 @@ impl Web<'_> {
             }
         }
         let mut now = 0.0;
-        for _ in 0..ROUNDS {
+        for _ in 0..ROUNDS + self.faces.len() {
             let bad = self.solve();
             let folded = if bad.is_empty() { self.folded() } else { Vec::new() };
             if bad.is_empty() && folded.is_empty() {
@@ -75,7 +76,7 @@ impl Web<'_> {
             self.event(&now_edges, &now_faces, lo, s)?;
             now = s;
         }
-        Err(DirectError::BadInput)
+        Err(DirectError::TooManySteps)
     }
 
     /// The last place from `now` where something is sound and the first where

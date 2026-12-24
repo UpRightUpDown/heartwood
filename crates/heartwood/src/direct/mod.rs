@@ -63,6 +63,9 @@ pub enum DirectError {
     Opening(FaceId),
     /// This face cannot be tilted about the neutral plane by the angle.
     NotDraftable(FaceId),
+    /// More faces and edges come and go on the way than are followed. Smaller
+    /// edits one after the other can still work.
+    TooManySteps,
 }
 
 impl std::fmt::Display for DirectError {
@@ -87,6 +90,9 @@ impl std::fmt::Display for DirectError {
             }
             DirectError::Opening(a) => write!(f, "the hollow has no clear opening at face {}", a.0),
             DirectError::NotDraftable(a) => write!(f, "face {} cannot take this draft", a.0),
+            DirectError::TooManySteps => {
+                write!(f, "too many faces and edges come and go in this edit")
+            }
         }
     }
 }
