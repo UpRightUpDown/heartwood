@@ -1,11 +1,14 @@
 //! What the command line and the C interface have in common: file formats by
-//! name, meshes with a limit on their size, several meshes in one file, and
-//! reading files and saving them without harm to an old one.
+//! name, reading a file whatever its format is, files that hold many versions,
+//! meshes with a limit on their size, several meshes in one file, and saving
+//! without harm to an old file.
 
 #![forbid(unsafe_code)]
 
+mod read;
 mod save;
 
+pub use read::{Contents, ReadError, Versions, is_native, native, read, version};
 pub use save::{load, save};
 
 use heartwood::geom::curve::arc_step;
@@ -21,9 +24,11 @@ use std::fmt;
 use std::io::{self, Write};
 use std::path::Path;
 
-/// The file formats that Heartwood writes. It reads STEP only.
+/// The file formats that Heartwood writes. It reads the first two.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Format {
+    /// Its own, which keeps every bit of a body.
+    Heartwood,
     Step,
     /// Binary STL.
     Stl,
@@ -36,10 +41,16 @@ pub enum Format {
 }
 
 impl Format {
+    /// Whether a file of this format holds triangles instead of exact bodies.
+    pub fn is_mesh(self) -> bool {
+        !matches!(self, Format::Heartwood | Format::Step)
+    }
+
     /// The format that belongs to the ending of a file name.
     pub fn from_path(path: &Path) -> Option<Format> {
         let ending = path.extension()?.to_str()?.to_ascii_lowercase();
         Some(match &ending[..] {
+            "hw" => Format::Heartwood,
             "step" | "stp" | "p21" => Format::Step,
             "stl" => Format::Stl,
             "obj" => Format::Obj,
@@ -330,8 +341,8 @@ pub fn write_meshes<M: Borrow<Mesh>>(
         }
     };
     match format {
-        Format::Step => {
-            Err(io::Error::new(io::ErrorKind::InvalidInput, "STEP files hold bodies, not meshes"))
+        Format::Heartwood | Format::Step => {
+            Err(io::Error::new(io::ErrorKind::InvalidInput, "this format holds bodies, not meshes"))
         }
         Format::Stl => export::stl(one, out),
         Format::StlText => export::stl_ascii(one, out),
@@ -442,6 +453,7 @@ mod tests {
     fn formats_follow_the_ending() {
         let of = |s: &str| Format::from_path(s.as_ref());
         assert_eq!(of("a/b.STP"), Some(Format::Step));
+        assert_eq!(of("a/b.hw"), Some(Format::Heartwood));
         assert_eq!(of("part.v2.glb"), Some(Format::Glb));
         assert_eq!((of("part"), of("part.x"), of(".stl")), (None, None, None));
     }
