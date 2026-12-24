@@ -1,9 +1,14 @@
-//! Damaged files must give an error or warnings, never a panic or a hang.
+//! Damaged files must give an error or warnings, never a panic, a hang or a
+//! need for much memory.
 //!
 //! `HEARTWOOD_FUZZ=100000 cargo test -p heartwood-step --release --test fuzz`
 //! tries more of them, and `HEARTWOOD_FUZZ_SEED=1` other ones.
+//! `HEARTWOOD_FUZZ_ROUND=7` repeats one round of these and keeps its file.
+//! `HEARTWOOD_FUZZ_FILES=FOLDER` damages the files of a folder as well, such as
+//! those that `tools/make_samples.py` makes with OpenCASCADE.
 
 mod common;
+mod memory;
 
 use common::*;
 use heartwood_step::{read, write};
@@ -18,7 +23,9 @@ fn files() -> Vec<Vec<u8>> {
             out.push(f);
         }
     }
-    for e in std::fs::read_dir(format!("{}/tests/data", env!("CARGO_MANIFEST_DIR"))).unwrap() {
+    let more = std::env::var("HEARTWOOD_FUZZ_FILES").ok();
+    let folders = [format!("{}/tests/data", env!("CARGO_MANIFEST_DIR"))];
+    for e in folders.into_iter().chain(more).flat_map(|f| std::fs::read_dir(f).unwrap()) {
         let path = e.unwrap().path();
         if path.extension().is_some_and(|x| x == "step") {
             out.push(std::fs::read(path).unwrap());
@@ -101,33 +108,41 @@ fn mutate(t: &mut Vec<u8>, rng: &mut Rng) {
 }
 
 #[test]
-fn damaged_files_never_panic_or_hang() {
+fn damaged_files_never_panic_or_hang_or_fill_the_memory() {
     let number = |name: &str| std::env::var(name).ok().and_then(|n| n.parse::<u64>().ok());
-    let rounds = number("HEARTWOOD_FUZZ").unwrap_or(1500);
+    let rounds = number("HEARTWOOD_FUZZ").unwrap_or(3000);
     let seed = number("HEARTWOOD_FUZZ_SEED").unwrap_or(0);
+    let only = number("HEARTWOOD_FUZZ_ROUND");
     let files = files();
+    let kept = std::env::temp_dir().join("heartwood-step-fuzz.step");
     let (mut solids, mut errors) = (0, 0);
-    let mut slowest = (Duration::ZERO, 0);
-    for round in 0..rounds {
+    let (mut slowest, mut largest) = ((Duration::ZERO, 0), (0, 0));
+    for round in only.map_or(0..rounds, |n| n..n + 1) {
         let start = seed.wrapping_mul(1 << 32).wrapping_add(round) + 1;
         let mut rng = Rng(start.wrapping_mul(0x9e37_79b9_7f4a_7c15));
         let mut t = files[(rng.next() % files.len() as u64) as usize].clone();
         for _ in 0..1 + rng.next() % 3 {
             mutate(&mut t, &mut rng);
         }
-        let clock = Instant::now();
-        let got = std::panic::catch_unwind(|| read(&t));
-        let took = clock.elapsed();
-        if took > slowest.0 {
-            slowest = (took, round);
+        if only.is_some() {
+            std::fs::write(&kept, &t).unwrap();
+            println!("the file is {}", kept.display());
         }
+        let clock = Instant::now();
+        let (got, bytes) = memory::peak(|| {
+            std::panic::catch_unwind(|| {
+                let import = read(&t)?;
+                // What could be read can be written, whatever it is.
+                let bodies: Vec<_> = import.bodies.iter().collect();
+                write(&bodies, &Default::default(), std::io::sink()).unwrap();
+                Ok::<_, heartwood_step::StepError>(import)
+            })
+        });
+        slowest = slowest.max((clock.elapsed(), round));
+        largest = largest.max((bytes >> 10, round));
         let Ok(got) = got else {
-            let path = std::env::temp_dir().join("heartwood-step-fuzz.step");
-            let _ = std::fs::write(&path, &t);
-            panic!(
-                "round {round}: the reader panicked; the file is {}",
-                path.display()
-            );
+            let _ = std::fs::write(&kept, &t);
+            panic!("round {round} panicked; the file is {}", kept.display());
         };
         match got {
             Ok(i) => solids += i.bodies.len(),
@@ -137,13 +152,13 @@ fn damaged_files_never_panic_or_hang() {
             }
         }
     }
-    println!("{solids} solids, {errors} errors, slowest {slowest:?}");
+    println!("{solids} solids, {errors} errors, slowest {slowest:?}, largest {largest:?} kB");
     // Most damage leaves something to read, and some of it none.
-    assert!(solids > rounds as usize / 4 && errors > rounds as usize / 20);
-    assert!(
-        slowest.0 < Duration::from_secs(2),
-        "round {} took {:?}",
-        slowest.1,
-        slowest.0
-    );
+    let enough = solids > rounds as usize / 4 && errors > rounds as usize / 20;
+    assert!(enough || only.is_some());
+    let (took, round) = slowest;
+    // A hang takes far longer than this, and a busy machine does not.
+    assert!(took < Duration::from_secs(20), "round {round} took {took:?}");
+    let (kilobytes, round) = largest;
+    assert!(kilobytes < 1_000_000, "round {round} took {kilobytes} kB");
 }

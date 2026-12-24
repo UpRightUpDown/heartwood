@@ -136,6 +136,27 @@ fn the_next_version_adds_only_what_is_new() {
     assert_eq!(shared(&saved.body(21).unwrap(), &saved.body(20).unwrap()), shared(&next, &last));
 }
 
+/// A model can have many bodies, or none, and each version has its own.
+#[test]
+fn a_version_can_have_many_bodies() {
+    let (a, b) = (plate(2), cylinder(&Frame::WORLD, 2.0, 9.0));
+    let mut w = Writer::new();
+    let mut bytes = w.add_all([(&a, "plate"), (&b, "pin"), (&b, "pin")]);
+    let first = bytes.len();
+    bytes.extend(w.add_all([]));
+    bytes.extend(w.add_all([(&b, "pin"), (&a, "plate")]));
+    // The last version is only a list of what is there already.
+    assert!(bytes.len() - first < 200, "{first} {}", bytes.len());
+    let s = read(&bytes).unwrap();
+    let ranges: Vec<_> = (0..s.versions()).map(|v| s.version(v)).collect();
+    assert_eq!(ranges, [0..3, 3..3, 3..5]);
+    assert_eq!((s.name(1), s.name(4), s.len()), ("pin", "plate", 5));
+    assert_eq!(s.body(4).unwrap().face_count(), a.face_count());
+    // What was cut off in the middle of a version is not there at all.
+    let s = read(&bytes[..first - 1]).unwrap();
+    assert_eq!((s.versions(), s.len()), (0, 0));
+}
+
 #[test]
 fn a_file_that_was_cut_off_keeps_the_versions_before() {
     let a = block_between(vec3(0.0, 0.0, 0.0), vec3(4.0, 4.0, 5.0));
@@ -204,6 +225,31 @@ fn a_file_made_to_do_harm_gives_an_error() {
         }
     }
     assert!(refused > 100 && sound > 100 && faulty > 100, "{refused} {sound} {faulty}");
+}
+
+/// Every byte of a small file in turn, with every small number in its place. A table
+/// can then hold more things than the file says there are.
+#[test]
+fn a_wrong_byte_anywhere_gives_an_error_or_a_body() {
+    let good = file(&block(&Frame::WORLD, vec3(1.0, 2.0, 3.0)));
+    let mut refused = 0;
+    for at in 26..good.len() {
+        for x in 0..40 {
+            let mut bytes = good.clone();
+            bytes[at] = x;
+            seal(&mut bytes);
+            let read = read(&bytes);
+            refused += read.is_err() as usize;
+            let Ok(s) = read else { continue };
+            for i in 0..s.len() {
+                match s.body(i) {
+                    Ok(b) => drop(check(&b, 1e-7)),
+                    Err(_) => refused += 1,
+                }
+            }
+        }
+    }
+    assert!(refused > 1000, "{refused}");
 }
 
 /// An arc of a million turns is cut into as many pieces when its face is laid out.

@@ -1,84 +1,91 @@
-# Competitor baselines
+# Heartwood and the other kernels
 
-These scripts measure how fast and how correct other solid modelling kernels are on the cases in [cases.md](cases.md). Heartwood is compared against the numbers in `results/`. The findings are in [docs/research/07-baselines.md](../../docs/research/07-baselines.md).
+These programs measure how fast solid modelling kernels are, how much memory they take and how right they are, on the cases in [cases.md](cases.md). Every kernel reads the same list of cases, is measured with the same clocks, and has its answers checked against numbers that no kernel worked out. What came out is in [docs/research/07-baselines.md](../../docs/research/07-baselines.md).
+
+## Repeat it
+
+You need Rust, git and Python 3.12. For the mesh kernels you also need CMake and a C++ compiler. Close all other programs, and run this in the folder of this file:
+
+```sh
+pip install cadquery-ocp==8.0.1.1.0 manifold3d==4.0.0 numpy psutil
+python rivals.py ../../../rivals
+python run_all.py --rivals ../../../rivals
+python table.py --out results/table.md
+```
+
+The second line downloads and builds the rivals into a folder outside this repository. That takes one to three hours, and 20 GB of disk. The third line runs every kernel on every case, one after another, which takes many hours, because some rivals need minutes for a case that Heartwood does in milliseconds. The last line writes the tables.
+
+For a first look, or to find faults, `python run_all.py --quick` takes about an hour. Without the second line only Heartwood, OpenCASCADE and Manifold run, and the others are left out with a note.
+
+A part of it runs with, for example, `python run_all.py --kernels heartwood,occt --cases C4,C9 --parts time`. It replaces only the rows that it measured.
+
+## What makes it fair
+
+- **One list of cases.** `make_cases.py` writes `cases.json`, and all runners read it. A size or a name cannot differ between kernels.
+- **One way to measure.** Kernels in Rust run through the crate [kernel-bench](../../crates/kernel-bench), kernels with a Python interface through `pybench.py`. Both do the same steps and use the same calls of the system.
+- **Adapters from others.** Six Rust kernels run through the adapters of the [brep-conformance](https://github.com/springcraft-ai/brep-conformance) suite, which its authors wrote and reviewed. We did not change them. Only the crate that connects them to the suite is replaced, by the one in `protocol/`.
+- **The same compiler settings.** All Rust kernels are built with the settings of Heartwood. SolidCraft keeps the ones its authors chose, as its largest crate needs more memory otherwise.
+- **New solids for each run.** A kernel may remember things about a solid that it has seen. So each run starts from solids that were just made, and making them does not count.
+- **Processor time for one thread.** On one thread the table compares processor time, which other programs disturb far less than the time on the wall. Each program is kept on as many cores as it has threads.
+- **The best way of each kernel.** `kernels.json` lists several ways of running a kernel, and the table takes the fastest for each case. For OpenCASCADE these are the options that its manual gives for speed: no history, no check for solids that are inside out, tight boxes, gluing where solids only touch, and all of that in parallel. Manifold runs with each step finished and also in its lazy way, where a chain of steps is put together first and worked out once.
+- **Memory as the system sees it.** The table compares how much the process grows at its peak, and how much of its heap each result keeps. No kernel has to help with that, so it is the same for all.
+- **Only right answers count.** A volume that is off by more than 1e-5 is a wrong answer, and so is a wrong count of points or hits. The table still shows it as `wrong`. Kernels without an exact volume are measured through a fine mesh and get more room.
+
+## What to keep in mind
+
+- **Mesh kernels do another job.** Manifold, CGAL, geogram, libigl and the booleans of Cherchi et al. work on triangles. Here a circle has 128 sides, so a drilled plate has about 1.6e-4 more volume than the exact one. The table shows this error beside the time. Exact surfaces have no such error, and a mesh would need about 50,000 sides to a circle to come within 1e-9. On parts with flat faces only, such as C2, C9 and C26, both do the same job.
+- **The language between.** OpenCASCADE and Manifold are called from Python, which adds a few microseconds to each call. That matters for nothing but the 1000 moves of C24, where the frames are prepared before the clock starts.
+- **One chord, no angle.** The suite's adapters take a chord for a mesh and no angle, so those kernels may make fewer or more triangles in C15. The rows have the number of triangles.
+- **Small amounts of memory.** A process grows in steps. Peaks below 0.25 MB are printed and not compared.
+- **Points name edges.** The suite's adapters find the edge for a fillet by a point, and that is part of their time. With 12 edges it is a small part.
 
 ## Files
 
 | File | What it does |
 |---|---|
 | `cases.md` | Describes every case, with exact dimensions and exact answers |
-| `common.py` | Timer, result files, splitmix64, the C18 pair generator, reference integrals |
-| `cases_shared.py` | Tool lists used by more than one runner |
-| `occt.py` | Runs the cases on OCCT |
-| `manifold_bench.py` | Runs the cases on Manifold, with 128 segments to a circle |
-| `solidcore/` | Rust program that runs the cases on SolidCore |
-| `run_solidcore.py` | Calls that program one case at a time, with a limit of 120 s each |
-| `cpu.py` | Prints the processor time of OCCT for the cases C19, C21 and C22 |
-| `memory.py` | Compares the memory of a finished body in OCCT and in Heartwood |
-| `table.py` | Prints the tables for the report from `results/` |
-| `gen_pairs.py` | Writes `pairs.json`: the 500 C18 pairs and a reference overlap for each |
-| `fuzz.py` | Runs C18 on one kernel and judges the results |
+| `make_cases.py`, `cases.json` | Write and hold the list of cases |
+| `make_steps.py`, `steps/` | Write and hold the STEP files with rounded numbers |
+| `gen_pairs.py`, `pairs.json` | Write and hold the 500 random pairs of C18 with a reference overlap for each |
+| `kernels.json` | Every kernel: licence, how to get it, how to start it, and the ways of running it |
+| `rivals.py` | Fetches and builds the rivals, each at a fixed commit |
+| `run_all.py` | Runs the kernels and keeps `results/KERNEL.json` |
+| `table.py` | Compares the results with Heartwood |
+| `fuzz.py` | Judges the random pairs |
+| `common.py` | The random numbers, the pairs and the reference integrals |
+| `pybench.py` | Measures a kernel that has a Python interface |
+| `occt.py`, `manifold_bench.py`, `mesh_kernels.py` | OpenCASCADE, Manifold, and the other mesh kernels |
+| `splines.py`, `solvespace.py` | SISL and GoTools, which have no solids and only join the spline case C28, and SolveSpace |
+| `bridges/` | The bridges from Python to the kernels in C and C++ |
+| `protocol/` | Lets the adapters of the brep-conformance suite run our cases |
+| `runners/` | Programs for the Rust kernels that have no such adapter |
 
-## Set up Python
+## Add a kernel
 
-You need `uv`, or Python 3.12 or another version that `cadquery-ocp` has a wheel for.
+Write a class with some of the functions of `Kernel`, in `pybench.py` for Python or in the crate `kernel-bench` for Rust, and call `run` with it. A function that is left out counts as missing. Then add an entry to `kernels.json`. `mesh_kernels.py` and `runners/smlib` are short examples.
 
-```sh
-uv venv --python 3.12 .venv
-uv pip install --python .venv cadquery-ocp==8.0.1.1.0 manifold3d==4.0.0 numpy psutil
-```
+## Add a function to Heartwood
 
-Keep the environment outside the project folder, or make sure git ignores it.
+When Heartwood learns to round an edge, `fn fillet` in [crates/heartwood-bench/src/kernel.rs](../../crates/heartwood-bench/src/kernel.rs) is all that the cases C11, C15 and C16 wait for. The same goes for `chamfer` and `shell`.
 
-## Run OCCT and Manifold
+## While working on Heartwood
 
-Close other programs first. The scripts write how many cores other programs used into each row as `other_cores`.
+`cargo run --release -p heartwood-bench C4 C9` prints a table for some cases, and `cargo run --release -p heartwood-bench fuzz` checks the random pairs with the audit of the kernel as well. Both end with a failing exit code when an answer is wrong.
 
-```sh
-python occt.py                 # every case; allow half an hour
-python occt.py C1 C2 C11       # only these sections
-HEARTWOOD_MODES=serial python occt.py C4c
-python manifold_bench.py       # every case except C4/N32/seq
-python manifold_bench.py C9    # only the cases whose name starts with C9
-python fuzz.py occt
-python fuzz.py manifold
-```
+## Decisions
 
-The section names for `occt.py` are the keys of `ALL` at the end of the file. Running a case again replaces its row.
+Each entry has the choice, what else was weighed, and the reason.
 
-Wall-clock times say little while other programs are busy. For distances, sections and splits, `cpu.py` prints the processor time of one thread instead. Heartwood's own benchmark prints its processor time in the column `cpu ms`.
-
-```sh
-python cpu.py distances
-python cpu.py sections
-RAYON_NUM_THREADS=1 cargo run --release -p heartwood-bench C19 C20 C21 C22
-```
-
-## Compare memory
-
-```sh
-cargo build --release -p heartwood --example memory
-python memory.py ../../target/release/examples/memory.exe
-```
-
-Each kernel cuts the 32 x 32 holes of C4 out of a block, twice and then ten more times, and keeps every result. The script prints how much the private memory of the process grew for each of the ten. It takes half a minute. Two runs on 24 December 2026 gave 2.93 and 3.00 MB for Heartwood, and 7.67 and 8.88 MB for OCCT. That is what the process holds, with the gaps in the heap. `cargo run --release -p heartwood --example memory` counts the bytes that Heartwood asks for itself, which is 2.0 MB for this plate.
-
-## Run SolidCore
-
-This has not been done yet. The Rust program passes the type checker, but SolidCore itself did not finish building in the time available, so there is no `results/solidcore.json`. Allow well over half an hour for the build.
-
-1. Clone https://github.com/tangency-labs/solidcore into an empty folder. On Windows, run `git config core.longpaths true` in the clone and then `git restore --source=HEAD :/`, because some of its test files have long paths. The results here use commit `4b2a82a6b67596b67422410307ed1475ebea6d9a`.
-2. Copy `solidcore/` from this folder next to the clone, under the name `scbench`.
-3. In `scbench`, run `cargo build --release`. One of the crates, `solidcore-kernel`, has 1.29 million lines. Its compiler process used over 7 GB of memory.
-4. Run `python run_solidcore.py PATH/TO/scbench`.
-5. Set `HEARTWOOD_PAIRS` to the full path of `pairs.json`, then run `python fuzz.py solidcore -- PATH/TO/scbench`.
-
-## Add a kernel to C18
-
-Write a program that takes `fuzz START` and prints one JSON object per line for each pair from `START` on. The keys are `id`, `va`, `vb`, and for each of `fuse`, `common` and `cut`: the volume under that name, `NAME_ms` and `NAME_valid`. Put a failure in `error`. Then run `python fuzz.py NAME -- COMMAND`.
-
-## Results
-
-`results/KERNEL.json` is one flat list. Each row has `case`, `kernel`, `mode`, `ms_median`, `ms_min`, `n`, `volume`, `area`, `faces`, `edges`, `vertices`, `valid` and `error`. A value that was not measured is `null`. Some rows also have `exact_volume`, `rel_volume_error`, `solids` or `other_cores`.
-
-`results/fuzz-KERNEL.json` has every C18 pair and `results/fuzz-KERNEL-failures.json` has only the failures, with their seeds.
+1. **The cases are data.** Before, each runner had its own copy of the cases, and names and solids had drifted apart. A second way was one generator for each language. A file that all of them read cannot drift.
+2. **Rust rivals run through the adapters of the brep-conformance suite.** The other way was a runner of ours for each of them. Their authors, or the authors of the suite, know better how to call them, and nobody can say that we called them badly. The adapters are built unchanged, with one crate replaced through Cargo's `patch`.
+3. **Processor time on one thread, and time on the wall with all of them.** Time on the wall alone favours short runs on a busy machine: they fit between two interruptions, and long ones do not. Processor time alone would hide what threads gain.
+4. **The least time is compared, and the median is kept beside it.** Everything that disturbs a run makes it longer, so the least is closest to the truth. It is the same rule for every kernel.
+5. **Peak memory comes from the system, and kept memory from the heap.** Counting allocations inside each kernel would be more exact for the peak, but it only works for Rust. Before the peak is taken, the gaps in the heap are filled, as otherwise a kernel in a large process seems to need nothing.
+6. **OpenCASCADE through its Python wheel.** A program in C++ would avoid a few microseconds for each call. The wheel is the build that most people use, installs with one line, and has the same library inside.
+7. **Mesh kernels are compared, with their error beside the time.** Leaving them out would be easier to defend, as they do another job. But people choose between them, and on flat parts the job is the same.
+8. **A wrong answer does not count as fast.** The limit is 1e-5 of the volume, far wider than our own goal of 1e-9, so that no rival is thrown out for rounding.
+9. **Operands that a kernel uses up are copied off the clock.** SMLib and CGAL's corefinement change their operands. For SMLib the copy does not count. CGAL's copy does count, as it is made inside the bridge, and it is small beside the cut.
+10. **A changed feature runs again from the point of the change.** No kernel here keeps a history, so C23 does what a CAD program on top of any of them has to do.
+11. **128 sides to a circle for all meshes.** It is what the first version of this benchmark used for Manifold. `BENCH_SEGMENTS` changes it.
+12. **No kernel may look up what it found in the run before.** Every run starts from new solids, which is enough for all kernels but brepkit. That one keeps the curves in which free-form surfaces met for the whole program, and it has no call to empty this store. Its runner pushes them out between the runs, off the clock. The other way was to count only the first run of a program, which would bring in the time to load it.
+13. **Copies that share a solid are measured once, for every kernel that can tell.** Heartwood does so inside its own function for a list of copies. OpenCASCADE has no such function, but its copies say whether they share a shape, so its runner asks and measures the shape once. To measure each of the 1,000 copies would have made OpenCASCADE look several hundred times slower than a careful program on top of it is.

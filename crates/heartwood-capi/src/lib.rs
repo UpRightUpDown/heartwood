@@ -12,7 +12,7 @@
 //!
 //! # Adding a function
 //!
-//! Say that the kernel has `round(&Body, &[EdgeId], f64) -> Result<Body, RoundError>`.
+//! Say that the kernel has `round(&Body, &[EdgeId], f64) -> Result<Made, RoundError>`.
 //!
 //! 1. Write the function in the module of its section. The helpers in `args` check
 //!    the numbers, and `make` handles the result, the errors and panics:
@@ -25,8 +25,9 @@
 //!        count: usize,
 //!        radius: f64,
 //!        out: OutHandle<HwBody>,
+//!        report: OutHandle<HwReport>,
 //!    ) -> HwStatus {
-//!        make(out, || {
+//!        make_reported(out, report, || {
 //!            let body = body.get("the body")?;
 //!            // SAFETY: the header asks for `count` edges.
 //!            let edges = unsafe { edges_in(&body, edges, count)? };
@@ -34,6 +35,10 @@
 //!        })
 //!    }
 //!    ```
+//!    An operation that makes a body from others takes `out` and then `report`, which
+//!    may be null, as its last arguments. The kernel gives both as a `Made`. A
+//!    function that keeps all numbers, such as a move, has no report, and `make`
+//!    handles its result.
 //! 2. A new type of error gets a status in the list `from!` in `fail`.
 //! 3. Declare the function in `include/heartwood.h`.
 //! 4. Run `cargo test -p heartwood-capi`. It fails and prints the line that is
@@ -42,8 +47,9 @@
 //!    their numbers into an array and its length:
 //!
 //!    ```python
-//!    def round(self, edges, radius):
-//!        return self._made(library.hw_round, *self._ids(edges, Edge), radius)
+//!    def round(self, edges, radius, *, report=False):
+//!        edges = self._ids(edges, Edge)
+//!        return self._reported(library.hw_round, *edges, radius, inputs=(self,), report=report)
 //!    ```
 //! 6. For the command line, write a function in `heartwood-cli/src/main.rs` and add
 //!    it to `COMMANDS` there.
@@ -60,6 +66,8 @@ pub mod file;
 pub mod measure;
 pub mod mesh;
 pub mod object;
+pub mod relate;
+pub mod report;
 pub mod sweep;
 pub mod topology;
 pub mod types;
@@ -72,7 +80,7 @@ pub use fail::hw_last_error;
 pub use object::{hw_free, hw_live_objects};
 
 /// Must be the same as `HW_ABI_VERSION` in the header.
-pub const ABI_VERSION: u32 = 2;
+pub const ABI_VERSION: u32 = 3;
 
 #[unsafe(no_mangle)]
 pub extern "C" fn hw_abi_version() -> u32 {

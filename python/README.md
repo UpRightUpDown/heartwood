@@ -39,7 +39,9 @@ degrees. On the command line, angles are degrees.
 
 `block`, `cylinder`, `cone`, `sphere`, `torus` and `prism` take a place `at`, which
 is a point or a `Frame`. `Frame.XY`, `Frame.XZ` and `Frame.YZ` are the planes at the
-origin, and `Frame.XZ.at((0, 5, 0))` is the same plane at another point.
+origin, and `Frame.XZ.at((0, 5, 0))` is the same plane at another point. A cylinder, a
+cone or an extrusion goes along the third axis of its frame: that is z for `Frame.XY`,
+x for `Frame.YZ`, and against y for `Frame.XZ`.
 
 A `Body` never changes. `a + b`, `a - b` and `a & b` give new bodies, as do
 `translate`, `rotate`, `scale`, `mirror`, `place` and `transform`. Python releases
@@ -64,8 +66,14 @@ When the kernel refuses something, you get an exception with its reason, such as
 ## Draw and sweep
 
 A `Profile` is a flat drawing on a frame. `move_to` starts a wire, `line_to` and the
-arcs go on from there, and `close` ends it. `circle`, `ellipse`, `rectangle`, `slot`
-and `polygon` add a whole wire. A wire inside another one is a hole.
+arcs go on from there, and `close` ends it. A wire inside another one is a hole. These
+add a whole wire:
+
+- `circle(center, radius)`
+- `ellipse(center, (radius_x, radius_y))`, which has an area but cannot be swept yet
+- `rectangle(corner, opposite, radius=0)`, where the radius rounds the corners
+- `slot(start, end, radius)`, where the ends are the centres of the two round ends
+- `polygon(points)`
 
 ```python
 import math
@@ -162,10 +170,63 @@ It prints `0.247 kg, 6911.5 mm2, 62.83 mm`.
 `body.mass` also has the centroid and the inertia, `bounds` is the box around a body,
 and `closest`, `contains` and `raycast` answer questions about points and rays.
 
+## Distances and clashes
+
+```python
+import heartwood as hw
+
+shaft = hw.cylinder(10, 80)
+wall = hw.block(5, 60, 80, at=(12.5, -30, 0))
+gap = shaft.distance(wall)
+assert gap == 2.5
+assert [p.x for p in gap.points] == [10, 12.5]
+assert shaft.closer_than(wall, 3) and not shaft.clash(wall)
+
+machine = hw.Group(shaft, wall, hw.block(30, 5, 5, at=(0, 0, 20)))
+for a, b, clash, distance in machine.clashes(clearance=3):
+    print(a, b, clash or f"{distance} mm apart")
+```
+
+It prints this:
+
+```text
+0 1 2.5 mm apart
+0 2 overlap
+1 2 overlap
+```
+
+- `a.distance(b)` is a number. It also knows the `points` it is measured between, and
+  the faces, edges or vertices that these are `on`.
+- `a.clash(b)` is `None` when the bodies are apart, `"touch"` when they meet without any
+  space in common, and `"overlap"` when some space is in both.
+- `Group.nearest(body)` and `Group.closest(point)` find the nearest one of many bodies.
+
+## Sections
+
+`section` and `split` take a plane: a `Frame` for its x-y plane, or a point for the level
+plane through it.
+
+```python
+import heartwood as hw
+
+part = hw.block(20, 10, 5) - hw.cylinder(2, 5, at=(10, 5, 0))
+cut = part.section((0, 0, 2))
+outer, hole = cut.outlines
+assert [c.kind for c in outer.curves] == ["line"] * 4 and hole.is_hole
+print(f"{cut.area:.2f} mm2")
+
+gasket = hw.extrude(cut.profile(), 0.5)
+below, above = part.split(hw.Frame.YZ.at((10, 0, 0)))
+assert abs(below.volume - above.volume) < 1e-9
+```
+
+It prints `187.43 mm2`.
+
 ## Files
 
-`load` reads STEP files. `save` writes STEP, STL, OBJ, PLY and GLB, by the ending of
-the name.
+`load` reads STEP files, Parasolid files (`.x_t`, `.x_b`) and files of Heartwood. `save`
+writes the first and the last of these, and STL, OBJ, PLY and
+GLB, by the ending of the name.
 
 ```python
 import heartwood as hw
@@ -190,6 +251,30 @@ hw.save("again.step", kit)
 - `save` takes an `Import` as it is. The file then has the same assembly with the same
   names, and a part that is placed many times is in it once.
 - `tolerances` say how exact the file is where two free-form faces touch.
+
+### Heartwood's own files
+
+STEP turns some curves into splines, and forgets the numbers and tags of faces. A file
+that ends in `.hw` brings back every bit. It can hold many versions of a model, such as
+its history, and stores what they have in common once:
+
+```python
+import heartwood as hw
+
+model = hw.Versions("bracket.hw")
+model.append(hw.block(60, 20, 5).named("Bracket"))
+for x in (10, 30, 50):
+    [bracket] = model[-1].bodies
+    model.append(bracket - hw.cylinder(3, 5, at=(x, 10, 0)))
+
+assert len(model) == 4
+assert len(model[1].bodies[0].faces) == 7
+[bracket] = hw.load("bracket.hw").bodies  # the last version
+assert len(bracket.faces) == 9
+```
+
+A version takes little room when its bodies come from the version before it, as they do
+here. `body.save("part.hw")` writes a file with one version.
 
 ## Meshes
 

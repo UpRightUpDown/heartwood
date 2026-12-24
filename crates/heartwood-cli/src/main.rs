@@ -6,16 +6,17 @@
 
 mod arguments;
 mod report;
+mod svg;
 
 use arguments::{Arguments, Opt};
 use heartwood::boolean::{intersect, subtract_all, union_all};
+use heartwood::math::Vec3;
 use heartwood::mesh::MeshOptions;
-use heartwood::{Body, audit, topo};
-use heartwood_io::Format;
-use heartwood_step::{
-    Assembly, ErrorKind, MAX_FACES, Placed, ReadOptions, Schema, Unit, WriteOptions,
-};
-use report::{Amount, CHECK, Report, count, quoted, short, within};
+use heartwood::relate::{self, Clash, Distance, Group};
+use heartwood::{Body, audit, save, topo};
+use heartwood_io::{Contents, Format};
+use heartwood_step::{Assembly, MAX_FACES, Placed, Schema, Unit, WriteOptions};
+use report::{Amount, CHECK, Report, count, quoted, relation, section, short, within};
 use std::collections::HashMap;
 use std::fmt::Write as _;
 use std::io::{self, Read, Write};
@@ -64,6 +65,12 @@ const TOLERANCE: Opt = Opt {
     help: "accept gaps up to this size, by default 0.000001 or what the file asks for",
 };
 
+const VERSION: Opt = Opt {
+    names: &["--version"],
+    value: "N",
+    help: "which version in a file of Heartwood, from 1 on; the last one by default",
+};
+
 const RESULT: Opt =
     Opt { names: &["--output", "-o"], value: "FILE", help: "where to write the result" };
 
@@ -71,7 +78,7 @@ const OUTPUT: &[Opt] = &[
     Opt {
         names: &["--format"],
         value: "NAME",
-        help: "step, stl, stl-text, obj, ply or glb, instead of the ending of the file",
+        help: "hw, step, stl, stl-text, obj, ply or glb, instead of the ending of the file",
     },
     Opt {
         names: &["--chord"],
@@ -106,6 +113,7 @@ const COMMANDS: &[Command] = &[
                 value: "KG/M3",
                 help: "show the mass for this density, such as 7850 for steel",
             },
+            VERSION,
         ]],
         run: info,
     },
@@ -117,16 +125,61 @@ const COMMANDS: &[Command] = &[
         options: &[&[
             TOLERANCE,
             Opt { names: &["--quick"], value: "", help: "leave the audit out" },
+            VERSION,
         ]],
         run: check,
     },
     Command {
         name: "convert",
         form: "INPUT OUTPUT",
-        help: "Writes a STEP file as another STEP file, with its names and its assembly, or as a\n\
-               mesh. INPUT -o OUTPUT means the same.",
-        options: &[&[RESULT], OUTPUT],
+        help: "Writes a STEP file or a file of Heartwood (.hw) as another one of these, or as a\n\
+               mesh. STEP files keep their names and their assembly. INPUT -o OUTPUT means\n\
+               the same.",
+        options: &[&[RESULT, VERSION], OUTPUT],
         run: convert,
+    },
+    Command {
+        name: "versions",
+        form: "FILE...",
+        help: "Lists the versions in files of Heartwood.",
+        options: &[],
+        run: versions,
+    },
+    Command {
+        name: "distance",
+        form: "FILE FILE",
+        help: "Shows the least distance between the solids of two files, and where it is.",
+        options: &[],
+        run: distance,
+    },
+    Command {
+        name: "clash",
+        form: "FILE...",
+        help: "Lists all solids that touch or overlap, in one file or in several. The program\n\
+               ends with 1 when two solids overlap, or come closer than the clearance.",
+        options: &[&[Opt {
+            names: &["--clearance"],
+            value: "MM",
+            help: "list solids that are closer than this as well",
+        }]],
+        run: clash,
+    },
+    Command {
+        name: "section",
+        form: "FILE",
+        help: "Cuts the solids of a file with a plane, and shows the area and the curves of the\n\
+               cut, or draws it.",
+        options: &[&[
+            Opt {
+                names: &["--at"],
+                value: "X,Y,Z",
+                help: "a point of the plane, the centre of the solids by default",
+            },
+            Opt { names: &["--normal"], value: "X,Y,Z", help: "its normal, 0,0,1 by default" },
+            Opt { names: &["--output", "-o"], value: "FILE", help: "an SVG file for the drawing" },
+            VERSION,
+        ]],
+        run: cut,
     },
     Command {
         name: "boolean",
@@ -205,7 +258,8 @@ fn overview() -> String {
         writeln!(out, "  heartwood {} {}", c.name, c.form).unwrap();
     }
     out + "\nRun `heartwood help COMMAND` for the options of a command.\n\n\
-           Input files are STEP files, and - stands for standard input or output.\n\n\
+           Input files are STEP files, Parasolid files (.x_t, .x_b) or files of Heartwood.\n\
+           - stands for standard input or output.\n\n\
            The program ends with 0 when all is well, 1 when it found a fault or could read\n\
            only part of a file, 2 when it could not do its work, and 3 when the kernel made\n\
            a mistake.\n"
@@ -233,7 +287,7 @@ fn print(text: &str) -> Outcome {
 
 // --------------------------------------------------------------------- files
 
-/// A STEP file with each solid once, however often it is placed.
+/// A file with each solid once, however often it is placed.
 struct Input {
     file: String,
     assembly: Assembly,
@@ -243,24 +297,41 @@ struct Input {
     well: bool,
 }
 
+fn bytes(file: &str) -> Result<Vec<u8>, Failure> {
+    let mut data = Vec::new();
+    let read = if file == "-" {
+        io::stdin().lock().read_to_end(&mut data).map(|_| data)
+    } else {
+        heartwood_io::load(Path::new(file))
+    };
+    read.map_err(|e| Failure::new(format!("{file}: {e}")))
+}
+
+/// The versions in a file, which must be one of Heartwood.
+fn saved(file: &str, data: &[u8]) -> Result<save::Saved, Failure> {
+    save::read(data).map_err(|e| Failure::new(format!("{file}: {e}")))
+}
+
 impl Input {
-    /// Reads a file and prints what is wrong with it.
-    fn read(file: &str) -> Result<Input, Failure> {
-        let about = |e: &dyn std::fmt::Display| Failure::new(format!("{file}: {e}"));
-        let mut data = Vec::new();
-        if file == "-" {
-            io::stdin().lock().read_to_end(&mut data).map_err(|e| about(&e))?;
-        } else {
-            data = heartwood_io::load(Path::new(file)).map_err(|e| about(&e))?;
-        }
-        // The commands that need it check the solids themselves.
-        let (assembly, found) = heartwood_step::read_assembly(&data, &ReadOptions { check: false })
-            .map_err(|e| about(&e))?;
-        let placed = assembly.placed();
-        let far = heartwood_io::far_solids(&assembly, &placed);
-        let well = far.is_empty() && found.iter().all(|w| w.kind == ErrorKind::Accuracy);
-        let mut warnings: Vec<String> = found.iter().map(|w| w.to_string()).collect();
-        warnings.extend(far);
+    /// Reads a file, or one version of it, and prints what is wrong with it.
+    fn read(file: &str, version: Option<usize>) -> Result<Input, Failure> {
+        let data = bytes(file)?;
+        // The commands that need it check the solids themselves. Only for a file of
+        // Heartwood that has to come from here, because it does not say how exact it is.
+        let read = match version {
+            None => heartwood_io::read(&data, heartwood_io::is_native(&data)),
+            Some(v) => {
+                let saved = saved(file, &data)?;
+                let have = saved.versions();
+                if v >= have {
+                    let have = count(have, "version");
+                    return Err(Failure::new(format!("{file}: the file has only {have}")));
+                }
+                heartwood_io::version(&saved, v, data.len(), true)
+            }
+        };
+        let Contents { assembly, placed, warnings, well } =
+            read.map_err(|e| Failure::new(format!("{file}: {e}")))?;
         for w in &warnings {
             eprintln!("{file}: {w}");
         }
@@ -268,8 +339,8 @@ impl Input {
     }
 
     /// For commands that would do nothing with an empty file.
-    fn read_some(file: &str) -> Result<Input, Failure> {
-        let input = Input::read(file)?;
+    fn read_some(file: &str, version: Option<usize>) -> Result<Input, Failure> {
+        let input = Input::read(file, version)?;
         if input.placed.is_empty() {
             return Err(Failure::new(format!("{file}: there is no solid to work with")));
         }
@@ -337,6 +408,7 @@ struct Output {
 impl Output {
     fn new(file: &str, args: &Arguments) -> Result<Output, Failure> {
         let format = match args.text("--format") {
+            Some("hw") => Format::Heartwood,
             Some("step") => Format::Step,
             Some("stl") => Format::Stl,
             Some("stl-text") => Format::StlText,
@@ -348,12 +420,12 @@ impl Output {
                 Failure::usage(format!("{file}: the ending names no format; use --format"))
             })?,
         };
-        let is_mesh = format != Format::Step;
-        let for_meshes = ["--chord", "--angle"].map(|name| (name, true));
-        let for_step = ["--name", "--schema", "--unit"].map(|name| (name, false));
-        for (name, for_mesh) in for_meshes.into_iter().chain(for_step) {
-            if args.has(name) && for_mesh != is_mesh {
-                let kind = if for_mesh { "meshes" } else { "STEP files" };
+        let options = [
+            (format.is_mesh(), "meshes", &["--chord", "--angle"][..]),
+            (format == Format::Step, "STEP files", &["--name", "--schema", "--unit"]),
+        ];
+        for (_, kind, names) in options.into_iter().filter(|o| !o.0) {
+            if let Some(name) = names.iter().find(|name| args.has(name)) {
                 return Err(Failure::usage(format!("{name} is for {kind} only")));
             }
         }
@@ -382,7 +454,7 @@ impl Output {
         let about = |e: &dyn std::fmt::Display| Failure::new(format!("{}: {e}", self.file));
         let placed = a.placed();
         let (mut notes, mut meshes) = (Vec::new(), Vec::new());
-        let what = if self.format == Format::Step {
+        let what = if !self.format.is_mesh() {
             count(placed.iter().map(|p| a.solids[p.solid].body.face_count()).sum(), "face")
         } else {
             meshes = heartwood_io::mesh_all(bodies(&a)?, &self.mesh).map_err(|e| about(&e))?;
@@ -392,6 +464,12 @@ impl Output {
             }
             count(meshes.iter().map(|m| m.triangles.len()).sum(), "triangle")
         };
+        let mut native = Vec::new();
+        if self.format == Format::Heartwood {
+            // The places are gone, and every copy of a part is a body of its own.
+            let all: Vec<Body> = bodies(&a)?.collect();
+            native = heartwood_io::native(all.iter().zip(placed.iter().map(|p| a.name(p))));
+        }
         let mut step = self.step.clone();
         match (&self.name, &a.roots[..]) {
             (Some(name), &[root]) => {
@@ -410,12 +488,12 @@ impl Output {
             step.name = a.parts[root].name.clone();
         }
         let mut contents = |mut out: &mut dyn Write| -> io::Result<()> {
-            if self.format == Format::Step {
-                notes = heartwood_step::write_assembly(&a, &step, out)?;
-                Ok(())
-            } else {
-                heartwood_io::write_meshes(self.format, &meshes, &mut out)
+            match self.format {
+                Format::Heartwood => return out.write_all(&native),
+                Format::Step => notes = heartwood_step::write_assembly(&a, &step, out)?,
+                _ => return heartwood_io::write_meshes(self.format, &meshes, &mut out),
             }
+            Ok(())
         };
         let done = if self.file == "-" {
             let mut data = Vec::new();
@@ -440,10 +518,11 @@ fn some_files(args: &Arguments) -> Result<&[String], Failure> {
 
 fn info(args: &Arguments) -> Outcome {
     let (tolerance, density) = (args.number("--tolerance")?, args.number("--density")?);
+    let version = args.version()?;
     let mut well = true;
     let mut entries = Vec::new();
     for file in some_files(args)? {
-        let input = Input::read(file)?;
+        let input = Input::read(file, version)?;
         well &= input.well;
         let solids = input.solids();
         let report = |(p, places): &(Placed, usize)| {
@@ -493,10 +572,10 @@ fn info(args: &Arguments) -> Outcome {
 }
 
 fn check(args: &Arguments) -> Outcome {
-    let tolerance = args.number("--tolerance")?;
+    let (tolerance, version) = (args.number("--tolerance")?, args.version()?);
     let mut well = true;
     for file in some_files(args)? {
-        let input = Input::read_some(file)?;
+        let input = Input::read_some(file, version)?;
         well &= input.well;
         let solids = input.solids();
         for (i, (p, _)) in solids.iter().enumerate() {
@@ -528,8 +607,147 @@ fn convert(args: &Arguments) -> Outcome {
         _ => return Err(Failure::usage("convert needs an input and an output file")),
     };
     let output = Output::new(to, args)?;
-    let input = Input::read_some(from)?;
+    let input = Input::read_some(from, args.version()?)?;
     Ok(output.write(input.assembly)? & input.well)
+}
+
+fn versions(args: &Arguments) -> Outcome {
+    let mut well = true;
+    for file in some_files(args)? {
+        let data = bytes(file)?;
+        let saved = saved(file, &data)?;
+        let mut text = format!("{file}: {}\n", count(saved.versions(), "version"));
+        for v in 0..saved.versions() {
+            let bodies = saved.version(v);
+            let mut names: Vec<String> = Vec::new();
+            for i in bodies.clone() {
+                let name = format!("{:?}", saved.name(i));
+                if !saved.name(i).is_empty() && !names.contains(&name) {
+                    names.push(name);
+                }
+            }
+            // A long list says no more than its start.
+            let more = if names.len() > 5 { ", ..." } else { "" };
+            names.truncate(5);
+            let (n, names) = (count(bodies.len(), "solid"), names.join(", "));
+            writeln!(text, "{}", format!("  {:<4} {n:<10} {names}{more}", v + 1).trim_end())
+                .unwrap();
+        }
+        print(&text)?;
+        if saved.end() < data.len() {
+            let rest = data.len() - saved.end();
+            eprintln!("{file}: the last {rest} bytes are damaged or not complete");
+            well = false;
+        }
+    }
+    Ok(well)
+}
+
+/// The solids of some files in all their places, and what to call each of them.
+fn gather(files: &[String], well: &mut bool) -> Result<(Vec<Body>, Vec<String>), Failure> {
+    let (mut all, mut names) = (Vec::new(), Vec::new());
+    for file in files {
+        let input = Input::read_some(file, None)?;
+        *well &= input.well;
+        let n = input.placed.len();
+        let title = |(i, p)| format!("{file}: {}", input.title(p, i, n));
+        names.extend(input.placed.iter().enumerate().map(title));
+        all.extend(bodies(&input.assembly)?);
+    }
+    Ok((all, names))
+}
+
+fn refused(e: relate::RelateError) -> Failure {
+    Failure::new(format!("the kernel refused: {e}"))
+}
+
+fn distance(args: &Arguments) -> Outcome {
+    let [a, b] = &args.files[..] else {
+        return Err(Failure::usage("distance needs two files"));
+    };
+    let mut well = true;
+    let (first, first_names) = gather(std::slice::from_ref(a), &mut well)?;
+    let (second, second_names) = gather(std::slice::from_ref(b), &mut well)?;
+    let group = Group::new(first).map_err(refused)?;
+    // Of several with no distance, one that overlaps says more than one that touches.
+    let rank = |d: &Distance| (d.dist, d.clash != Clash::Overlap);
+    let mut best: Option<(usize, usize, Distance)> = None;
+    for (j, body) in second.iter().enumerate() {
+        if let Some((i, d)) = group.nearest(body).map_err(refused)?
+            && best.is_none_or(|b| rank(&d) < rank(&b.2))
+        {
+            best = Some((i, j, d));
+        }
+    }
+    if let Some((i, j, d)) = best {
+        print(&format!("{} and {}: {}\n", first_names[i], second_names[j], relation(&d)))?;
+    }
+    Ok(well)
+}
+
+fn clash(args: &Arguments) -> Outcome {
+    let clearance = args.number("--clearance")?;
+    let mut well = true;
+    let (all, names) = gather(some_files(args)?, &mut well)?;
+    let n = all.len();
+    let found =
+        Group::new(all).and_then(|g| g.clashes(clearance.unwrap_or(0.0))).map_err(refused)?;
+    let mut text = String::new();
+    let mut kinds = [0; 3];
+    for c in &found.pairs {
+        let kind = c.distance.clash;
+        kinds[kind as usize] += 1;
+        well &= clearance.is_none() && kind != Clash::Overlap;
+        let relation = relation(&c.distance);
+        writeln!(text, "{} and {}: {relation}", names[c.a], names[c.b]).unwrap();
+    }
+    for (a, b, e) in &found.unclear {
+        writeln!(text, "{} and {}: not clear: {e}", names[*a], names[*b]).unwrap();
+        well = false;
+    }
+    let [near, touch, overlap] = kinds;
+    write!(
+        text,
+        "{}: {} that overlap, {touch} that touch",
+        count(n, "solid"),
+        count(overlap, "pair")
+    )
+    .unwrap();
+    if let Some(c) = clearance {
+        write!(text, ", {near} that are closer than {} mm", short(c)).unwrap();
+    }
+    print(&(text + "\n"))?;
+    Ok(well)
+}
+
+fn cut(args: &Arguments) -> Outcome {
+    let [file] = &args.files[..] else { return Err(Failure::usage("section needs one file")) };
+    let (at, normal) = (args.vector("--at")?, args.vector("--normal")?.unwrap_or(Vec3::Z));
+    let input = Input::read_some(file, args.version()?)?;
+    let all: Vec<Body> = bodies(&input.assembly)?.collect();
+    let whole = all.iter().fold(heartwood::math::Aabb::EMPTY, |b, x| b.union(x.bbox()));
+    let at = at.unwrap_or(whole.center());
+    let sections = all.iter().map(|b| relate::section(b, at, normal));
+    let sections = sections.collect::<Result<Vec<_>, _>>().map_err(refused)?;
+    let mut text = String::new();
+    for (i, s) in sections.iter().enumerate().filter(|s| !s.1.is_empty()) {
+        writeln!(text, "{file}: {}", input.title(&input.placed[i], i, all.len())).unwrap();
+        section(s, &mut text);
+    }
+    if text.is_empty() {
+        text = format!("{file}: the plane misses all solids\n");
+    }
+    print(&text)?;
+    if let Some(to) = args.text("--output") {
+        let about = |e: &dyn std::fmt::Display| Failure::new(format!("{to}: {e}"));
+        // Fine enough for any size of paper.
+        let chord = (1e-4 * whole.diagonal()).max(1e-6);
+        let opt = MeshOptions { chord, ..Default::default() };
+        let picture = svg::svg(&sections, &opt).map_err(|e| about(&e))?;
+        heartwood_io::save(Path::new(to), |out| out.write_all(picture.as_bytes()))
+            .map_err(|e| about(&e))?;
+    }
+    Ok(input.well)
 }
 
 fn boolean(args: &Arguments) -> Outcome {
@@ -548,7 +766,7 @@ fn boolean(args: &Arguments) -> Outcome {
 
     let (mut well, mut tolerance) = (true, CHECK);
     let mut read = |file: &String| -> Result<(Input, Vec<Body>), Failure> {
-        let input = Input::read_some(file)?;
+        let input = Input::read_some(file, None)?;
         well &= input.well;
         tolerance = input.placed.iter().map(|p| input.tolerance(p)).fold(tolerance, f64::max);
         let bodies = bodies(&input.assembly)?.collect();

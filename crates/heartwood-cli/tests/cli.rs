@@ -332,6 +332,116 @@ fn convert_keeps_an_assembly() {
     assert!(r.code == 2 && r.err.contains("have 4980736 faces together"), "{}", r.err);
 }
 
+/// Everything comes back from a file of Heartwood, and a version can be chosen.
+#[test]
+fn files_of_heartwood_go_in_and_out() {
+    let p = Place::new("native");
+    let r = p.run("convert kit.step kit.hw");
+    assert_eq!((r.code, &r.err[..]), (0, "kit.hw: 5 solids, 19 faces\n"));
+    let r = p.run("info kit.hw --density 7850");
+    assert!(r.code == 0 && r.text.contains("mass      0.310967667 kg\n"), "{}{}", r.text, r.err);
+    let r = p.run("convert kit.hw back.step");
+    assert_eq!(r.code, 0, "{}", r.err);
+    let a = p.read("back.step");
+    let names: Vec<&str> = a.solids.iter().map(|s| &s.name[..]).collect();
+    assert_eq!(names, ["Plate", "Pin", "Pin", "Pin", "Pin"]);
+    // The format shows in the first bytes, not only in the name.
+    std::fs::copy(p.0.join("kit.hw"), p.0.join("odd.step")).unwrap();
+    assert_eq!(p.run("check odd.step").text.matches(": valid\n").count(), 5);
+    assert_eq!(p.run("boolean subtract plate.step pin.step -o part.hw").code, 0);
+
+    let mut model = heartwood_io::Versions::open(&p.0.join("model.hw")).unwrap();
+    let mut b = block(&Frame::WORLD, vec3(40.0, 10.0, 5.0));
+    for i in 0..3 {
+        model.append(vec![("Bar".into(), b.clone())]).unwrap();
+        let at = Frame::WORLD.at(vec3(10.0 + 10.0 * i as f64, 5.0, 0.0));
+        b = subtract(&b, &cylinder(&at, 2.0, 5.0)).unwrap();
+    }
+    model.append(vec![("Bar".into(), b.clone()), (String::new(), b)]).unwrap();
+    let r = p.run("versions model.hw kit.hw");
+    let want = "model.hw: 4 versions\n  1    1 solid    \"Bar\"\n  2    1 solid    \"Bar\"\n  \
+                3    1 solid    \"Bar\"\n  4    2 solids   \"Bar\"\n\
+                kit.hw: 1 version\n  1    5 solids   \"Plate\", \"Pin\"\n";
+    assert_eq!((r.code, &r.text[..]), (0, want));
+    assert!(p.run("info model.hw").text.starts_with("model.hw: 2 solids\n"));
+    let r = p.run("info model.hw --version 2");
+    assert!(r.text.contains("    counts    7 faces"), "{}", r.text);
+    assert_eq!(p.run("convert model.hw first.step --version 1").code, 0);
+    near(&p.volumes("first.step"), &[2000.0]);
+
+    // A file that was cut off keeps what is whole, and says so.
+    let data = std::fs::read(p.0.join("model.hw")).unwrap();
+    std::fs::write(p.0.join("model.hw"), &data[..data.len() - 5]).unwrap();
+    for line in ["versions model.hw", "info model.hw", "check model.hw"] {
+        let r = p.run(line);
+        assert!(r.code == 1 && r.err.contains("damaged or not complete"), "{line}: {}", r.err);
+    }
+}
+
+#[test]
+fn distances_and_clashes_name_the_solids() {
+    let p = Place::new("relate");
+    let ball = sphere(&Frame::WORLD.at(vec3(40.0, 10.0, 11.0)), 3.0);
+    p.step("ball.step", "Ball", &[&ball]);
+    let r = p.run("distance plate.step ball.step");
+    let want = "plate.step: solid \"Plate\" and ball.step: solid \"Ball\": 2 mm apart, from 40 10 6 to \
+                40 10 8\n";
+    assert_eq!((r.code, &r.text[..]), (0, want));
+    assert!(
+        p.run("distance ball.step kit.step").text.contains("kit.step: solid 1 \"Plate\": 2 mm")
+    );
+    assert!(p.run("distance plate.step pin.step").text.ends_with("\"Pin\": overlap\n"));
+
+    let r = p.run("clash plate.step ball.step");
+    assert_eq!((r.code, &r.text[..]), (0, "2 solids: 0 pairs that overlap, 0 that touch\n"));
+    let r = p.run("clash plate.step ball.step --clearance 2.5");
+    assert!(r.code == 1 && r.text.contains("2 mm apart"), "{}", r.text);
+    assert!(r.text.ends_with(", 1 that are closer than 2.5 mm\n"), "{}", r.text);
+    let r = p.run("clash plate.step pin.step ball.step");
+    assert_eq!(r.code, 1);
+    assert!(r.text.contains("\"Plate\" and pin.step: solid \"Pin\": overlap\n"), "{}", r.text);
+    // Parts that touch are how an assembly is meant to be.
+    p.step(
+        "lid.step",
+        "Lid",
+        &[&block(&Frame::WORLD.at(vec3(0.0, 0.0, 6.0)), vec3(80.0, 9.0, 1.0))],
+    );
+    let r = p.run("clash plate.step lid.step");
+    assert!(r.code == 0 && r.text.contains(": touch at "), "{}", r.text);
+}
+
+#[test]
+fn a_section_has_an_area_and_a_drawing() {
+    let p = Place::new("section");
+    let r = p.run("section plate.step -o cut.svg");
+    let want = "plate.step: solid \"Plate\"\n    area      3921.46018 mm2\n    \
+                outlines  1 outline, 1 hole\n    curves    4 lines, 1 circle\n";
+    assert_eq!((r.code, &r.text[..], &r.err[..]), (0, want, ""));
+    let picture = std::fs::read_to_string(p.0.join("cut.svg")).unwrap();
+    assert!(picture.starts_with("<svg ") && picture.ends_with("</svg>\n"));
+    assert!(picture.contains("width=\"83.2000mm\" height=\"53.2000mm\""), "{picture}");
+    assert_eq!((picture.matches('M').count(), picture.matches('Z').count()), (2, 2));
+    let r = p.run("section plate.step --at 20,25,3 --normal 0,-1,0");
+    assert!(r.text.contains("area      420 mm2\n    outlines  2 outlines, 0 holes"), "{}", r.text);
+    assert!(p.run("section plate.step --at 0,0,9").text.contains("misses all solids"));
+    for (line, words) in [
+        ("section plate.step --at 1,2", "must be like 0,0,2.5"),
+        ("section plate.step --at 1,2,x", "must be like 0,0,2.5"),
+        ("section plate.step --normal 0,0,0", "no normal"),
+        ("section plate.step pin.step", "needs one file"),
+        ("distance plate.step", "needs two files"),
+        ("clash", "a file is missing"),
+        ("versions plate.step", "not a file of Heartwood"),
+        ("info plate.step --version 1", "not a file of Heartwood"),
+        ("info plate.step --version 0", "must be 1 or more"),
+        ("convert plate.step a.hw --chord 1", "for meshes only"),
+        ("convert plate.step a.hw --unit mm", "for STEP files only"),
+    ] {
+        let r = p.run(line);
+        assert!(r.code == 2 && r.err.contains(words), "{line}: {}", r.err);
+    }
+}
+
 #[test]
 fn results_keep_their_names() {
     let p = Place::new("names");
@@ -461,7 +571,9 @@ fn help_names_every_option() {
     let p = Place::new("help");
     let r = p.run("help");
     assert_eq!((r.code, &r.err[..]), (0, ""));
-    for command in ["info", "check", "convert", "boolean"] {
+    for command in
+        ["info", "check", "convert", "versions", "distance", "clash", "section", "boolean"]
+    {
         assert!(r.text.contains(&format!("heartwood {command} ")));
         let help = p.run(&format!("help {command}")).text;
         assert_eq!(p.run(&format!("{command} --help")).text, help);

@@ -62,7 +62,7 @@ const step = part.toSTEP("Flänge");
 const text = new TextDecoder().decode(step);
 assert.ok(text.startsWith("ISO-10303-21;") && text.includes(`'${new Date().getUTCFullYear()}-`));
 const out = room(4);
-kernel.call("hw_step_read", step, step.length, out);
+kernel.call("hw_import_read", step, step.length, out);
 const [bodies, warnings] = [room(4), room(4)];
 kernel.call("hw_import_counts", out.number(), bodies, warnings);
 assert.deepEqual([bodies.number(), warnings.number()], [1, 0]);

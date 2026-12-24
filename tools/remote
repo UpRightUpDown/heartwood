@@ -1,0 +1,173 @@
+#!/usr/bin/env bash
+# Runs commands on GitHub's machines, with the files as they are in this worktree.
+#
+#   tools/remote "cargo test --profile quick -p heartwood --lib" \
+#                "cargo test --profile quick -p heartwood --test boolean"
+#
+# Every command gets a machine of its own with 4 cores and 16 GB, and all of them run
+# at the same time. This is free because the repository is public. It also means that
+# anyone can read the files and the output, so nothing secret may be in either.
+#
+# Changes that are not committed go along. New files go along when they are source
+# files in crates, bench, python or examples. The script names the others.
+#
+#   -o SYSTEM   ubuntu-latest (the default), windows-latest, macos-latest or
+#               ubuntu-24.04-arm
+#   -t MINUTES  when to stop a command, 60 by default and at most 350
+#
+# Commands joined by ; all run, as in any shell, and the last one decides whether it
+# failed. A failure on the left of a | counts too.
+#
+# The script waits, prints the end of each output and leaves the whole of it in
+# target/remote. It fails when a command fails.
+set -euo pipefail
+
+system=ubuntu-latest
+minutes=60
+while getopts "o:t:h" option; do
+  case $option in
+    o) system=$OPTARG ;;
+    t) minutes=$OPTARG ;;
+    *) sed -n '2,/^set /{/^#/s/^# \{0,1\}//p}' "$0"; exit 2 ;;
+  esac
+done
+shift $((OPTIND - 1))
+if [ $# = 0 ]; then
+  echo "Name at least one command, in quotes. tools/remote -h explains more." >&2
+  exit 2
+fi
+case $system in *[!a-z0-9.-]*) echo "There is no system '$system'." >&2; exit 2 ;; esac
+case $minutes in ''|*[!0-9]*) echo "-t takes a whole number of minutes." >&2; exit 2 ;; esac
+
+cd "$(git rev-parse --show-toplevel)"
+repository=$(git remote get-url origin | sed -E 's#^(https://github.com/|git@github.com:)##; s#\.git$##')
+id=$(date +%m%d-%H%M%S)-$$
+branch=run/$id
+logs=target/remote/$id
+mkdir -p "$logs"
+
+# The files are gathered in an index of their own, so the worktree, the real index and
+# the current branch stay as they are.
+real_index=$(git rev-parse --git-path index)
+export GIT_INDEX_FILE="$PWD/$logs/index"
+cp "$real_index" "$GIT_INDEX_FILE"
+git add --update
+git ls-files --others --exclude-standard > "$logs/new"
+grep -E '^(crates|bench|python|examples)/.*\.(rs|toml|py|c|h|cpp|hpp|js|html|step|stp)$' "$logs/new" > "$logs/taken" || true
+if [ -s "$logs/taken" ]; then git add --pathspec-from-file="$logs/taken"; fi
+left=$(grep -vxFf "$logs/taken" "$logs/new" || true)
+if [ -n "$left" ]; then printf 'New files that stay here:\n%s\n' "$left" >&2; fi
+
+# No other workflow may start for this branch, and this one is made for the run. So a
+# branch that does not have the script yet can use it from another worktree.
+git rm -r --quiet --cached --ignore-unmatch .github/workflows
+number=0
+{
+  cat <<END
+name: Remote run
+on: push
+permissions:
+  contents: read
+env:
+  CARGO_TERM_COLOR: never
+  CARGO_INCREMENTAL: "0"
+  HEARTWOOD_ALL_TESTS: "1"
+jobs:
+END
+  for command in "$@"; do
+    number=$((number + 1))
+    cat <<END
+  run-$number:
+    name: run-$number
+    runs-on: $system
+    timeout-minutes: $minutes
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install Rust
+        run: rustup toolchain install 1.100 --profile minimal --component clippy,rustfmt && rustup default 1.100
+      - name: Command
+        run: |
+          echo "output of the command:"
+          bash -o pipefail .remote/$number.sh
+END
+  done
+} > "$logs/workflow.yml"
+echo "$logs/workflow.yml" > "$logs/files"
+echo .github/workflows/remote.yml > "$logs/places"
+number=0
+for command in "$@"; do
+  number=$((number + 1))
+  printf '%s\n' "$command" > "$logs/$number.sh"
+  echo "$logs/$number.sh" >> "$logs/files"
+  echo ".remote/$number.sh" >> "$logs/places"
+done
+# One call for all files, because starting a program is slow on a busy computer.
+git hash-object -w --no-filters --stdin-paths < "$logs/files" | paste - "$logs/places" |
+  sed 's/^/100644 /' | git update-index --add --index-info
+
+# The parent is the newest commit that GitHub has, so only what is new is sent.
+parent=$(git rev-list --boundary HEAD --not --remotes=origin | sed -n 's/^-//p' | head -1)
+commit=$(echo "Remote run $id" | git commit-tree "$(git write-tree)" -p "${parent:-HEAD}")
+unset GIT_INDEX_FILE
+rm -f "$logs/index" "$logs/files" "$logs/places"
+
+git push --quiet origin "$commit:refs/heads/$branch"
+trap 'git push --quiet origin --delete "$branch" || echo "The branch $branch is still on GitHub." >&2' EXIT
+
+run=
+for _ in $(seq 60); do
+  run=$(gh run list --repo "$repository" --branch "$branch" --json databaseId --jq '.[0].databaseId // empty' || true)
+  if [ -n "$run" ]; then break; fi
+  sleep 3
+done
+if [ -z "$run" ]; then
+  echo "GitHub did not start the run within three minutes." >&2
+  exit 1
+fi
+echo "https://github.com/$repository/actions/runs/$run"
+
+# One failed request is no answer, so it is asked again. Ten in a row are.
+unanswered=0
+while true; do
+  if status=$(gh run view "$run" --repo "$repository" --json status --jq .status 2> "$logs/errors"); then
+    unanswered=0
+    if [ "$status" = completed ]; then break; fi
+  else
+    unanswered=$((unanswered + 1))
+    if [ $unanswered = 10 ]; then
+      cat "$logs/errors" >&2
+      echo "GitHub no longer answers. The run goes on at the address above." >&2
+      exit 1
+    fi
+  fi
+  sleep 5
+done
+
+failed=0
+jobs=$(gh api "repos/$repository/actions/runs/$run/jobs?per_page=100" --jq '.jobs[] | "\(.id) \(.name) \(.conclusion) \(((.completed_at | fromdate) - (.started_at | fromdate)))"' | tr -d '\r')
+# gh holds back output with colours in it unless it is told otherwise. Each line starts
+# with the time, which no one needs.
+while read -r job name _; do
+  { gh api --allow-escape-sequences "repos/$repository/actions/jobs/$job/logs" || echo "The output could not be read."; } |
+    tr -d '\r' | sed -E 's/\x1b\[[0-9;]*[A-Za-z]//g; s/^[^ ]*[0-9]Z //' > "$logs/$name.txt" &
+done <<< "$jobs"
+wait
+while read -r job name conclusion seconds; do
+  number=${name#run-}
+  if [ "$conclusion" != success ]; then failed=1; fi
+  printf '\n=== %s: %s after %s s: %s\n' "$name" "$conclusion" "$seconds" "${!number}"
+  # What comes before and after is about the machine and the checkout. When the command
+  # never started, that part is what matters.
+  if grep -qx 'output of the command:' "$logs/$name.txt"; then
+    sed '1,/^output of the command:$/d; /^Post job cleanup/,$d; /^##\[/d' "$logs/$name.txt" | tail -n 40
+  else
+    tail -n 40 "$logs/$name.txt"
+  fi
+done <<< "$jobs"
+printf '\nThe whole output is in %s\n' "$logs"
+exit $failed

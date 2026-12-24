@@ -233,11 +233,10 @@ pub struct Made {
     pub report: Report,
 }
 
-#[cfg_attr(not(test), expect(dead_code, reason = "the operations are connected to it next"))]
 impl Report {
     /// Runs of faces, edges and vertices, and the faces of the result that are not
     /// quite what they were.
-    pub(crate) fn new(
+    pub fn new(
         inputs: &[&Body],
         result: &Body,
         runs: [Vec<Run>; 3],
@@ -258,7 +257,7 @@ impl Report {
         }
     }
     /// Everything went on under the same handle, as when a body is only moved.
-    pub(crate) fn same(b: &Body) -> Report {
+    pub fn same(b: &Body) -> Report {
         let runs = Used::of(b).0.map(|len| vec![Run { input: 0, old: 0, new: 0, len }]);
         Report::new(&[b], b, runs, Vec::new(), crate::TOL)
     }

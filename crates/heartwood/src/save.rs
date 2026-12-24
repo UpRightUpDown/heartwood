@@ -5,11 +5,11 @@
 //! to the last bit, so whatever is done to them afterwards gives the same bits
 //! too.
 //!
-//! A file can hold many versions of a body. What versions have in common is
-//! written once, and they share it again when they are read. A [`Writer`]
-//! remembers what its file holds. To save the next version it returns only the
-//! bytes that are new, to be put at the end of the file. After a small change
-//! these are few, however large the body is.
+//! A file can hold many versions of a model, which is one body or several. What
+//! versions have in common is written once, and they share it again when they are
+//! read. A [`Writer`] remembers what its file holds. To save the next version it
+//! returns only the bytes that are new, to be put at the end of the file. After a
+//! small change these are few, however large the body is.
 //!
 //! ```
 //! use heartwood::math::{Frame, vec::vec3};
@@ -30,8 +30,8 @@
 //! # Layout
 //!
 //! All numbers are little endian. A file starts with [`MAGIC`] and the version of
-//! the format in two bytes. After that come parts, one for each call of
-//! [`Writer::add`]: the length of the content in eight bytes, a check value of
+//! the format in two bytes. After that come parts, one for each version of the
+//! model: the length of the content in eight bytes, a check value of
 //! eight bytes, and the content. A part that was cut off, because the power
 //! failed while it was written, is noticed and left out.
 //!
@@ -145,15 +145,23 @@ impl Writer {
         }
     }
 
-    /// The bytes that add a body to the file. They belong at its end.
+    /// The bytes that add a version with one body to the file. They belong at its
+    /// end.
     pub fn add(&mut self, body: &Body, name: &str) -> Vec<u8> {
+        self.add_all([(body, name)])
+    }
+
+    /// The same for a version with any number of bodies.
+    pub fn add_all<'a>(&mut self, bodies: impl IntoIterator<Item = (&'a Body, &'a str)>) -> Vec<u8> {
         let mut file = Vec::new();
         if !std::mem::replace(&mut self.started, true) {
             file.extend(MAGIC);
             file.extend(VERSION.to_le_bytes());
         }
-        self.body(body, name);
-        self.kept.push(body.clone());
+        for (body, name) in bodies {
+            self.body(body, name);
+            self.kept.push(body.clone());
+        }
         file.extend((self.out.len() as u64).to_le_bytes());
         file.extend(check_value(&self.out).to_le_bytes());
         file.append(&mut self.out);
@@ -488,6 +496,8 @@ struct Tables {
     edge_chunks: Vec<Arc<Chunk<Edge, ()>>>,
     vert_chunks: Vec<Arc<Chunk<Vertex, ()>>>,
     bodies: Vec<Entry>,
+    /// How many bodies there are after each part.
+    versions: Vec<usize>,
 }
 
 #[derive(Debug)]
@@ -523,6 +533,7 @@ pub fn read(bytes: &[u8]) -> Result<Saved, SaveError> {
     while let Some(part) = part(&bytes[end..]) {
         let mut r = Reader { left: part, last: Last::default(), t: &mut t };
         r.records().ok_or(SaveError::Part(end))?;
+        t.versions.push(t.bodies.len());
         end += 16 + part.len();
     }
     Ok(Saved { tables: Arc::new(t), end })
@@ -537,7 +548,16 @@ fn part(bytes: &[u8]) -> Option<&[u8]> {
 }
 
 impl Saved {
-    /// How many bodies there are.
+    /// How many versions there are.
+    pub fn versions(&self) -> usize {
+        self.tables.versions.len()
+    }
+    /// The bodies of version `v`, as their places among all bodies of the file.
+    pub fn version(&self, v: usize) -> std::ops::Range<usize> {
+        let ends = &self.tables.versions;
+        (if v == 0 { 0 } else { ends[v - 1] })..ends[v]
+    }
+    /// How many bodies there are in all versions together.
     pub fn len(&self) -> usize {
         self.tables.bodies.len()
     }
@@ -606,6 +626,13 @@ fn table<T: Clone, W: Default, C: Clone + Default>(
 /// Makes sure that the parts of a body refer to each other, and works out what
 /// the file leaves out.
 fn complete(b: &mut Body) -> Option<()> {
+    // A number that is still to be given out may not be in use.
+    let free = b.vertices().any(|(v, _)| v.0 as usize >= b.verts.capacity())
+        || b.edges().any(|(e, _)| e.0 as usize >= b.edges.capacity())
+        || b.faces().any(|(f, _)| f.0 as usize >= b.faces.capacity());
+    if free {
+        return None;
+    }
     let mut ends = vec![0u32; b.verts.capacity()];
     let mut uses = 0;
     for (_, e) in b.edges() {

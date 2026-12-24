@@ -43,6 +43,7 @@ pub struct CurveIn {
 }
 
 /// A surface of the file.
+#[derive(Clone)]
 pub enum SurfaceIn {
     /// `same` is false when the kernel's natural normal points against that of
     /// the file.
@@ -224,7 +225,7 @@ impl<'f, 'a> Geometry<'f, 'a> {
         } else {
             c.real()?
         };
-        if !(1e-6..1e6).contains(&scale) {
+        if !(1e-6..1e6).contains(&scale.abs()) {
             let m = "the scale of this placement makes no sense";
             return Err(self.file.error(e, ErrorKind::Value, m));
         }
@@ -241,10 +242,12 @@ impl<'f, 'a> Geometry<'f, 'a> {
         let f = Frame::from_zx(t, z, x.unwrap_or(Vec3::X));
         let mirrored = y.is_some_and(|y| y.dot(f.y) < 0.0);
         let y = if mirrored { -f.y } else { f.y };
+        // The standard wants a scale above zero, but OpenCASCADE writes -1 for a
+        // mirror image.
         Ok(Some(Transform {
-            cols: [f.x, y, f.z],
+            cols: [f.x, y, f.z].map(|a| a * scale.signum()),
             t,
-            scale,
+            scale: scale.abs(),
         }))
     }
 
@@ -366,14 +369,10 @@ impl<'f, 'a> Geometry<'f, 'a> {
         match name {
             b"VECTOR" => {
                 c.skip()?;
+                // The length says nothing about a line, and may be zero for an edge
+                // without length.
                 let d = self.direction(c.reference()?)?;
-                let n = c.real()?;
-                if n == 0.0 {
-                    return Err(self
-                        .file
-                        .error(e, ErrorKind::Value, "this vector has no length"));
-                }
-                Ok(if n < 0.0 { -d } else { d })
+                Ok(if c.real()? < 0.0 { -d } else { d })
             }
             b"DIRECTION" => self.direction(id),
             _ => Err(self.wrong(e, "VECTOR")),
@@ -438,7 +437,9 @@ impl<'f, 'a> Geometry<'f, 'a> {
                 c.skip()?;
                 let f = self.placement(c.reference()?)?;
                 let (major, minor) = (self.size(e, c.real()?)?, self.size(e, c.real()?)?);
-                if major <= minor {
+                // The tube may just reach the axis. In inches both numbers are rounded.
+                let minor = if (minor - major).abs() < 1e-9 * major { major } else { minor };
+                if major < minor {
                     return Err(self.unsupported(e, "a torus that meets itself is not supported"));
                 }
                 natural(Surface::Torus { f, major, minor })
@@ -563,7 +564,7 @@ impl<'f, 'a> Geometry<'f, 'a> {
 }
 
 /// `profile(u) + v d`
-fn extrusion(profile: &Curve, d: Vec3) -> Option<SurfaceIn> {
+pub fn extrusion(profile: &Curve, d: Vec3) -> Option<SurfaceIn> {
     match profile {
         Curve::Line { o, d: along } => {
             let n = along.cross(d);
@@ -581,7 +582,7 @@ fn extrusion(profile: &Curve, d: Vec3) -> Option<SurfaceIn> {
 }
 
 /// The surface that `profile` sweeps when it turns about the z axis of `axis`.
-fn revolution(profile: &Curve, axis: &Frame) -> Option<SurfaceIn> {
+pub fn revolution(profile: &Curve, axis: &Frame) -> Option<SurfaceIn> {
     let (o, z) = (axis.o, axis.z);
     let foot = |p: Point| o + z * (p - o).dot(z);
     let (surface, t) = match profile {

@@ -1,7 +1,8 @@
 //! What `info` tells about a body, as text and as JSON.
 
-use heartwood::geom::Surface;
+use heartwood::geom::{Curve, Surface};
 use heartwood::math::Vec3;
+use heartwood::relate::{Clash, Distance, Section};
 use heartwood::{Body, mass, topo};
 use std::fmt::Write;
 
@@ -72,6 +73,57 @@ fn kind(s: &Surface) -> Kind {
     }
 }
 
+/// Adds one to the number of things of a kind.
+fn tally(list: &mut Vec<(Kind, usize)>, kind: Kind) {
+    match list.iter_mut().find(|s| s.0 == kind) {
+        Some(s) => s.1 += 1,
+        None => list.push((kind, 1)),
+    }
+}
+
+fn some(one: &str, many: &str, n: usize) -> String {
+    format!("{n} {}", if n == 1 { one } else { many })
+}
+
+/// Such as "6 planes, 1 cylinder".
+fn tallied(list: &[(Kind, usize)]) -> String {
+    list.iter().map(|&([_, one, many], n)| some(one, many, n)).collect::<Vec<_>>().join(", ")
+}
+
+/// What a plane cuts out of a solid.
+pub fn section(s: &Section, out: &mut String) {
+    let mut curves = Vec::new();
+    for (l, c) in s.outlines.iter().flat_map(|l| l.curves.iter().map(move |c| (l, c))) {
+        let kind = match c.geom.curve {
+            Curve::Line { .. } => ["", "line", "lines"],
+            Curve::Circle { .. } if l.curves.len() == 1 => ["", "circle", "circles"],
+            Curve::Circle { .. } => ["", "arc", "arcs"],
+            Curve::Ellipse { .. } => ["", "ellipse", "ellipses"],
+            Curve::Parabola { .. } => ["", "parabola", "parabolas"],
+            Curve::Hyperbola { .. } => ["", "hyperbola", "hyperbolas"],
+            Curve::Section(_) | Curve::Nurbs(_) => ["", "free-form curve", "free-form curves"],
+        };
+        tally(&mut curves, kind);
+    }
+    let holes = s.outlines.iter().filter(|l| l.hole).count();
+    line(out, "area", format!("{} mm2", short(s.area())));
+    let outer = some("outline", "outlines", s.outlines.len() - holes);
+    line(out, "outlines", format!("{outer}, {}", some("hole", "holes", holes)));
+    line(out, "curves", tallied(&curves));
+}
+
+/// How two solids lie to each other.
+pub fn relation(d: &Distance) -> String {
+    match d.clash {
+        Clash::Overlap => "overlap".into(),
+        Clash::Touch => format!("touch at {}", short3(d.p[0])),
+        Clash::Apart => {
+            let [a, b] = d.p.map(short3);
+            format!("{} mm apart, from {a} to {b}", short(d.dist))
+        }
+    }
+}
+
 fn line(out: &mut String, name: &str, value: String) {
     writeln!(out, "    {name:<10}{value}").unwrap();
 }
@@ -93,13 +145,7 @@ impl Report {
         density: Option<f64>,
     ) -> Report {
         let mut surfaces: Vec<(Kind, usize)> = Vec::new();
-        for (_, f) in body.faces() {
-            let kind = kind(&f.surface);
-            match surfaces.iter_mut().find(|s| s.0 == kind) {
-                Some(s) => s.1 += 1,
-                None => surfaces.push((kind, 1)),
-            }
-        }
+        body.faces().for_each(|(_, f)| tally(&mut surfaces, kind(&f.surface)));
         let (b, mass) = (body.bbox(), mass::mass(body));
         Report {
             name: name.to_owned(),
@@ -121,14 +167,12 @@ impl Report {
     }
 
     pub fn text(&self, out: &mut String) {
-        let some = |one, many, n| format!("{n} {}", if n == 1 { one } else { many });
         if self.places > 1 {
             line(out, "places", format!("{}, and this is the first", self.places));
         }
         let counts = self.counts.map(|(many, one, n)| some(one, many, n));
         line(out, "counts", counts.join(", "));
-        let surfaces = self.surfaces.iter().map(|&([_, one, many], n)| some(one, many, n));
-        line(out, "surfaces", surfaces.collect::<Vec<_>>().join(", "));
+        line(out, "surfaces", tallied(&self.surfaces));
         if let Some([min, max]) = self.bounds {
             line(out, "box", format!("{} to {}", short3(min), short3(max)));
             line(out, "size", format!("{} mm", short3(max - min)));
