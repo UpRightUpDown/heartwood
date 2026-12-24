@@ -26,7 +26,11 @@ impl BezierPatch<'_> {
         const UNKNOWN: NormalCone = NormalCone { axis: Vec3::Z, half_angle: PI };
         let (p, q) = self.degree;
         let at: SmallVec<[Vec3; 16]> = self.points.iter().map(project).collect();
-        let tiny = 1e-14 * (self.bbox.diagonal() + reach(&self.bbox));
+        let far = reach(&self.bbox);
+        let tiny = 1e-14 * (self.bbox.diagonal() + far);
+        // Rounding in the difference of two control points, whose coordinates
+        // are off by a few units of the last digit.
+        let noise = 8.0 * f64::EPSILON * far;
         let w = |i: usize, j: usize| self.points[i + j * (p + 1)][3];
         // When the weights are a product of one factor per row and one per
         // column, steps within a row or column are enough.
@@ -37,13 +41,13 @@ impl BezierPatch<'_> {
         let (du, dv) = if product {
             let row = |j: usize| at[j * (p + 1)..][..=p].windows(2).map(|w| w[1] - w[0]);
             let next = at[p + 1..].iter().zip(&at).map(|(b, a)| *b - *a);
-            (around((0..=q).flat_map(row), tiny), around(next, tiny))
+            (around((0..=q).flat_map(row), tiny, noise), around(next, tiny, noise))
         } else {
             let w: SmallVec<[f64; 16]> = (0..at.len())
                 .map(|k| self.points[k][3] * BINOMIAL[p][k % (p + 1)] * BINOMIAL[q][k / (p + 1)])
                 .collect();
             let [du, dv] = [false, true].map(|along_v| slopes((p, q), &at, &w, along_v));
-            (around(du.into_iter(), tiny), around(dv.into_iter(), tiny))
+            (around(du.into_iter(), tiny, noise), around(dv.into_iter(), tiny, noise))
         };
         let (Some((a, sa)), Some((b, sb))) = (du, dv) else {
             return UNKNOWN;
@@ -53,6 +57,9 @@ impl BezierPatch<'_> {
         let cross = a.cross(b);
         let sin = cross.norm();
         let longest = (sa * sa + sb * sb + 2.0 * sa * sb * a.dot(b).abs()).sqrt();
+        // The axes are unit vectors only up to rounding, which counts for more
+        // when they are close together.
+        let longest = longest + 4.0 * f64::EPSILON;
         if longest >= sin * (1.0 - 1e-12) {
             return UNKNOWN;
         }
@@ -104,14 +111,17 @@ fn slopes((p, q): (usize, usize), at: &[Vec3], w: &[f64], along_v: bool) -> Smal
 
 /// A cone around a set of directions, as its axis and the sine of its half
 /// angle, when that is below 90 degrees. Vectors up to the length `tiny` have no
-/// direction.
-fn around(steps: impl Iterator<Item = Vec3>, tiny: f64) -> Option<(Vec3, f64)> {
+/// direction, and that of the others is uncertain by `noise` over their length.
+fn around(steps: impl Iterator<Item = Vec3>, tiny: f64, noise: f64) -> Option<(Vec3, f64)> {
     let unit = |d: Vec3| {
         let l = d.norm();
-        (l > tiny).then(|| d * (1.0 / l))
+        (l > tiny).then(|| (d * (1.0 / l), noise / l))
     };
-    let units: SmallVec<[Vec3; 35]> = steps.filter_map(unit).collect();
-    let axis = units.iter().fold(Vec3::ZERO, |a, d| a + *d).try_unit()?;
-    let cos = units.iter().fold(1.0, |c: f64, d| c.min(d.dot(axis)));
-    (cos > 1e-6).then(|| (axis, (1.0 - cos * cos).max(0.0).sqrt()))
+    let units: SmallVec<[(Vec3, f64); 35]> = steps.filter_map(unit).collect();
+    let axis = units.iter().fold(Vec3::ZERO, |a, d| a + d.0).try_unit()?;
+    // The chord between unit vectors keeps its digits for small angles, where
+    // the cosine is one.
+    let chord = units.iter().fold(0.0, |c: f64, (d, off)| c.max(d.dist(axis) + off));
+    // An angle has the chord 2 sin(angle / 2).
+    (chord < 1.414).then(|| (axis, chord * (1.0 - 0.25 * chord * chord).sqrt()))
 }

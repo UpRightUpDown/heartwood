@@ -1004,3 +1004,21 @@ fn editing_is_accurate_with_very_uneven_knots() {
         }
     }
 }
+
+#[test]
+fn the_cone_of_an_almost_flat_patch_holds_its_normals() {
+    for (z, away) in [(1e-9, 0.0), (1.4e-8, 0.0), (3e-8, 1e3), (1e-7, 1e6)] {
+        let at = |x: f64, y: f64, z: f64| Vec3::new(x + away, y - away, z + away);
+        let pts = vec![at(0.0, 0.0, 0.0), at(1.0, 0.0, 0.0), at(0.0, 1.0, 0.0), at(1.0, 1.0, z)];
+        // The height that is left after rounding.
+        let z = pts[3].z - away;
+        let k = || vec![0.0, 0.0, 1.0, 1.0];
+        let s = NurbsSurface::new(1, 1, k(), k(), pts, None).unwrap();
+        let cone = s.patch(0, 0).normal_cone();
+        for (x, y) in [(0.0, 0.0), (1.0, 0.0), (0.0, 1.0), (1.0, 1.0)] {
+            let n = Vec3::new(-z * y, -z * x, 1.0);
+            assert!(n.angle(cone.axis) <= cone.half_angle, "{z:e} at {away:e}");
+        }
+        assert!(cone.half_angle < 2.0 * z + 1e-14 * away + 1e-11);
+    }
+}
