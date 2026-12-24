@@ -1,0 +1,1057 @@
+//! Triangles of one face.
+
+use super::Samples;
+use super::cut::{Corner, Loop, area2, cut, unroll, winding};
+use super::refine::{Net, Skin};
+use super::triangulate::{Sweep, Tangled, orient2d};
+use crate::geom::curve::arc_step;
+use crate::geom::{Curve, Surface};
+use crate::math::vec::vec2;
+use crate::math::{Frame, HALF_PI, Point, Vec2, Vec3, angle_diff, atan2, sin_cos};
+use crate::topo::{Body, Face, FaceId};
+use std::f64::consts::TAU;
+
+const NONE: u32 = u32::MAX;
+
+/// What all faces read: the body and its sampled edges.
+pub struct Shared<'a> {
+    pub body: &'a Body,
+    pub edges: &'a [Samples],
+    pub pos: &'a [[f64; 3]],
+    pub chord: f64,
+    pub angle: f64,
+}
+
+/// Triangles of a run of faces. Points of edges have their final numbers,
+/// points inside faces follow from `Shared::pos.len()` on.
+#[derive(Default)]
+pub struct Part {
+    pub points: Vec<[f64; 3]>,
+    pub normals: Vec<[f32; 3]>,
+    pub tris: Vec<[u32; 3]>,
+    pub tri_normals: Vec<[u32; 3]>,
+    pub faces: Vec<FaceId>,
+    pub bad: Vec<FaceId>,
+}
+
+/// Memory that is reused from face to face.
+#[derive(Default)]
+pub struct Work {
+    sweep: Sweep,
+    ids: Vec<u32>,
+    ends: Vec<usize>,
+}
+
+impl Work {
+    /// Collects the points of the loops, in loop order.
+    fn collect(&mut self, sh: &Shared, face: &Face) {
+        self.ids.clear();
+        self.ends.clear();
+        for l in &face.loops {
+            for fin in l.iter() {
+                let s = &sh.edges[fin.edge.0 as usize];
+                if fin.fwd {
+                    self.ids.push(s.v[0]);
+                    self.ids.extend(s.first..s.first + s.n);
+                } else {
+                    self.ids.push(s.v[1]);
+                    self.ids.extend((s.first..s.first + s.n).rev());
+                }
+            }
+            self.ends.push(self.ids.len());
+        }
+    }
+
+    fn loops(&self) -> impl Iterator<Item = &[u32]> {
+        let mut from = 0;
+        self.ends
+            .iter()
+            .map(move |&to| &self.ids[std::mem::replace(&mut from, to)..to])
+    }
+}
+
+fn arr(p: Point) -> [f64; 3] {
+    [p.x, p.y, p.z]
+}
+fn arr32(p: Vec3) -> [f32; 3] {
+    [p.x as f32, p.y as f32, p.z as f32]
+}
+fn vec(p: [f64; 3]) -> Point {
+    Vec3::new(p[0], p[1], p[2])
+}
+
+/// Appends the triangles of a face. A face that cannot be laid out properly
+/// still gets triangles that join its neighbours, and is noted in `part.bad`.
+pub fn mesh_face(sh: &Shared, id: FaceId, face: &Face, part: &mut Part, w: &mut Work) {
+    let mark = (
+        part.points.len(),
+        part.normals.len(),
+        part.tris.len(),
+        part.tri_normals.len(),
+    );
+    let mut upright = true;
+    let done = match &face.surface {
+        Surface::Plane(f) => plane(sh, face, f, part, w),
+        s => match walls(sh, face, s, part) {
+            Some(()) => Ok(()),
+            None => curved(sh, face, s, part, w).map(|ok| upright = ok),
+        },
+    };
+    if done.is_ok() && !upright {
+        part.bad.push(id);
+    }
+    if done.is_err() {
+        part.points.truncate(mark.0);
+        part.normals.truncate(mark.1);
+        part.tris.truncate(mark.2);
+        part.tri_normals.truncate(mark.3);
+        fans(sh, face, part, w);
+        part.bad.push(id);
+    }
+    part.faces.resize(part.tris.len(), id);
+}
+
+/// A fan over each loop on its own. The fans of holes cancel the part of the
+/// outer fan that covers them, so the mesh stays closed and its volume right.
+fn fans(sh: &Shared, face: &Face, part: &mut Part, w: &mut Work) {
+    w.collect(sh, face);
+    for l in w.loops() {
+        let n0 = part.normals.len() as u32;
+        part.normals.extend(
+            l.iter()
+                .map(|&i| arr32(face.normal(vec(sh.pos[i as usize])))),
+        );
+        for i in 1..l.len().saturating_sub(1) {
+            let t = [l[0], l[i], l[i + 1]];
+            if t[0] != t[1] && t[1] != t[2] && t[2] != t[0] {
+                part.tris.push(t);
+                part.tri_normals
+                    .push([n0, n0 + i as u32, n0 + i as u32 + 1]);
+            }
+        }
+    }
+}
+
+fn plane(
+    sh: &Shared,
+    face: &Face,
+    f: &Frame,
+    part: &mut Part,
+    w: &mut Work,
+) -> Result<(), Tangled> {
+    w.collect(sh, face);
+    // A mirrored first axis makes loops run anticlockwise on either side.
+    let (x, z) = if face.sense { (f.x, f.z) } else { (-f.x, -f.z) };
+    let flat = |i: u32| {
+        let d = vec(sh.pos[i as usize]) - f.o;
+        vec2(d.dot(x), d.dot(f.y))
+    };
+    let normal = part.normals.len() as u32;
+    let mut quad = false;
+    if let ([a, b, c, d], 1) = (&w.ids[..], w.ends.len()) {
+        let q = [a, b, c, d].map(|&i| flat(i));
+        let left = |i: usize, j: usize, k: usize| orient2d(q[i], q[j], q[k]) > 0.0;
+        if left(0, 1, 2) && left(0, 2, 3) {
+            part.tris.extend([[*a, *b, *c], [*a, *c, *d]]);
+            quad = true;
+        } else if left(0, 1, 3) && left(1, 2, 3) {
+            part.tris.extend([[*a, *b, *d], [*b, *c, *d]]);
+            quad = true;
+        }
+    }
+    if !quad {
+        w.sweep.clear();
+        let mut from = 0;
+        for &to in &w.ends {
+            w.sweep
+                .add_loop(w.ids[from..to].iter().map(|&i| (flat(i), i)));
+            from = to;
+        }
+        if w.ends.is_empty() {
+            return Err(Tangled);
+        }
+        w.sweep.triangulate(&mut part.tris)?;
+    }
+    part.normals.push(arr32(z));
+    part.tri_normals.resize(part.tris.len(), [normal; 3]);
+    Ok(())
+}
+
+/// The side of a round hole or shaft: a cylinder or cone between two circles
+/// square to its axis with the same number of points.
+fn walls(sh: &Shared, face: &Face, s: &Surface, part: &mut Part) -> Option<()> {
+    let (f, sin, cos) = match s {
+        Surface::Cylinder { f, .. } => (f, 0.0, 1.0),
+        Surface::Cone { f, sin, cos, .. } => (f, *sin, *cos),
+        _ => return None,
+    };
+    let [l0, l1] = &face.loops[..] else {
+        return None;
+    };
+    let ([f0], [f1]) = (&l0[..], &l1[..]) else {
+        return None;
+    };
+    let flip = if face.sense { 1.0 } else { -1.0 };
+    let ring = |fin: &crate::topo::Fin| {
+        let e = sh.body.get_edge(fin.edge)?;
+        let Curve::Circle { f: c, r } = &e.geom.curve else {
+            return None;
+        };
+        if !e.is_ring() || c.z.cross(f.z).norm2() > 1e-18 {
+            return None;
+        }
+        let s = &sh.edges[fin.edge.0 as usize];
+        // Direction in which the points run around the axis, and the loop.
+        let turn = c.z.dot(f.z).signum() * flip;
+        let ahead = (turn > 0.0) == fin.fwd;
+        let q = vec(sh.pos[s.v[0] as usize]) - f.o;
+        let u = flip * atan2(q.dot(f.y), q.dot(f.x));
+        Some((s.v[0], s.n + 1, turn > 0.0, ahead, u, c.o, *r))
+    };
+    let (mut a, mut b) = (ring(f0)?, ring(f1)?);
+    if !a.3 {
+        std::mem::swap(&mut a, &mut b);
+    }
+    if !a.3 || b.3 || a.1 != b.1 {
+        return None;
+    }
+    let n = a.1;
+    // `b` starts `shift` whole steps and the fraction `rest` ahead of `a`.
+    let ahead = (b.4 - a.4) / TAU * n as f64;
+    let shift = ahead.round();
+    let rest = ahead - shift;
+    let shared = rest.abs() < 1e-7;
+    let start = (-shift).rem_euclid(n as f64) as u32;
+    let index = |k: u32, up: bool| if up || k == 0 { k } else { n - k };
+
+    let na = part.normals.len() as u32;
+    for c in &[a, b][..if shared { 1 } else { 2 }] {
+        let (k, tilt) = (cos * flip / c.6, f.z * (-sin * flip));
+        for i in 0..n {
+            let e = vec(sh.pos[(c.0 + i) as usize]) - c.5;
+            part.normals.push(arr32(e * k + tilt));
+        }
+    }
+    let nb = if shared { na } else { na + n };
+    let (mut i, mut j) = (0, start);
+    for _ in 0..n {
+        let (i2, j2) = (
+            if i + 1 == n { 0 } else { i + 1 },
+            if j + 1 == n { 0 } else { j + 1 },
+        );
+        let (p, p2, q, q2) = (index(i, a.2), index(i2, a.2), index(j, b.2), index(j2, b.2));
+        let (np, np2, nq, nq2) = if shared {
+            (na + p, na + p2, na + p, na + p2)
+        } else {
+            (na + p, na + p2, nb + q, nb + q2)
+        };
+        let (p, p2, q, q2) = (a.0 + p, a.0 + p2, b.0 + q, b.0 + q2);
+        // The shorter diagonal.
+        if rest > 0.0 {
+            part.tris.extend([[p, p2, q], [p2, q2, q]]);
+            part.tri_normals.extend([[np, np2, nq], [np2, nq2, nq]]);
+        } else {
+            part.tris.extend([[p, p2, q2], [p, q2, q]]);
+            part.tri_normals.extend([[np, np2, nq2], [np, nq2, nq]]);
+        }
+        (i, j) = (i2, j2);
+    }
+    Some(())
+}
+
+/// A curved face while it is being meshed. Parameters `q` keep the outside of
+/// the face on their left-handed side whatever its sense: `x` is `u`, or `-u`
+/// when the outward normal is not the natural one, and `y` is `v`. When `turn`
+/// is set `x` is `v` and `y` is minus that.
+struct Sheet<'a, 'b> {
+    sh: &'a Shared<'a>,
+    part: &'b mut Part,
+    s: Surface,
+    flip: f64,
+    turn: bool,
+}
+
+impl Sheet<'_, '_> {
+    fn to_uv(&self, q: Vec2) -> Vec2 {
+        if self.turn {
+            vec2(-self.flip * q.y, q.x)
+        } else {
+            vec2(self.flip * q.x, q.y)
+        }
+    }
+    fn of_uv(&self, uv: Vec2) -> Vec2 {
+        if self.turn {
+            vec2(uv.y, -self.flip * uv.x)
+        } else {
+            vec2(self.flip * uv.x, uv.y)
+        }
+    }
+    fn pos(&self, id: u32) -> Point {
+        let n = self.sh.pos.len();
+        vec(if (id as usize) < n {
+            self.sh.pos[id as usize]
+        } else {
+            self.part.points[id as usize - n]
+        })
+    }
+    fn normal(&mut self, n: Vec3) -> u32 {
+        self.part.normals.push(arr32(n * self.flip));
+        self.part.normals.len() as u32 - 1
+    }
+    fn corner(&mut self, id: u32) -> Corner {
+        let p = self.pos(id);
+        let normal = self.normal(self.s.normal(p));
+        Corner {
+            id,
+            normal,
+            q: self.of_uv(self.s.invert(p)),
+        }
+    }
+    fn make(&mut self, q: Vec2) -> Corner {
+        let p = self.s.eval(self.to_uv(q));
+        let id = (self.sh.pos.len() + self.part.points.len()) as u32;
+        self.part.points.push(arr(p));
+        let normal = self.normal(self.s.normal(p));
+        Corner { id, normal, q }
+    }
+    fn emit(&mut self, t: [&Corner; 3]) {
+        let [a, b, c] = t.map(|c| c.id);
+        // Copies of one point collapse to an edge that needs no triangle.
+        if a != b && b != c && c != a {
+            self.part.tris.push([a, b, c]);
+            self.part.tri_normals.push(t.map(|c| c.normal));
+        }
+    }
+
+    /// Whether a triangle faces the same way as the surface. One next to an
+    /// edge may not when the face is thinner there than the chord height.
+    fn upright(&self, t: [&Corner; 3]) -> bool {
+        let [a, b, c] = t.map(|c| self.pos(c.id));
+        let n = (b - a).cross(c - a);
+        let long = a.dist2(b).max(b.dist2(c)).max(c.dist2(a));
+        n.norm() <= 1e-10 * long || n.dot(self.s.normal((a + b + c) / 3.0)) * self.flip > 0.0
+    }
+
+    /// Triangles between two rows of points that run around the surface, both
+    /// towards growing `x`, with `lo` on the side of smaller `y`.
+    fn strip(&mut self, lo: &[Corner], hi: &[Corner], checked: bool) -> Result<(), Tangled> {
+        let (n, m) = (lo.len(), hi.len());
+        let x0 = lo[0].q.x;
+        let gap = |c: &Corner| angle_diff(c.q.x, x0);
+        let first = (0..m)
+            .min_by(|&i, &j| gap(&hi[i]).abs().total_cmp(&gap(&hi[j]).abs()))
+            .unwrap();
+        // The same rows as endless rows in the plane.
+        let turns = |i: usize, n: usize| (i / n) as f64 * TAU;
+        let base = x0 + gap(&hi[first]);
+        let low = |i: usize| vec2(x0 + around(lo[i % n].q.x - x0) + turns(i, n), lo[i % n].q.y);
+        let high = |j: usize| {
+            let q = hi[(first + j) % m].q;
+            vec2(base + around(q.x - hi[first].q.x) + turns(j, m), q.y)
+        };
+        let (mut i, mut j) = (0, 0);
+        let (mut a, mut b) = (low(0), high(0));
+        while i < n || j < m {
+            let (a2, b2) = (low(i + 1), high(j + 1));
+            let (p, q) = (&lo[i % n], &hi[(first + j) % m]);
+            if j == m || (i < n && a.x + a2.x <= b.x + b2.x) {
+                let t = [p, &lo[(i + 1) % n], q];
+                if checked && !(orient2d(a, a2, b) > 0.0 && self.upright(t)) {
+                    return Err(Tangled);
+                }
+                self.emit(t);
+                (i, a) = (i + 1, a2);
+            } else {
+                let t = [p, &hi[(first + j + 1) % m], q];
+                if checked && !(orient2d(a, b2, b) > 0.0 && self.upright(t)) {
+                    return Err(Tangled);
+                }
+                self.emit(t);
+                (j, b) = (j + 1, b2);
+            }
+        }
+        Ok(())
+    }
+
+    /// Triangles between a row and a single point beyond it.
+    fn tip(&mut self, row: &[Corner], point: Vec2, above: bool) {
+        let end = self.make(vec2(row[0].q.x, point.y));
+        let cone = matches!(self.s, Surface::Cone { .. });
+        for i in 0..row.len() {
+            let (a, b) = (&row[i], &row[(i + 1) % row.len()]);
+            let mut end = end;
+            if cone {
+                // The normal of the ruling in the middle of the triangle.
+                let x = a.q.x + 0.5 * angle_diff(b.q.x, a.q.x);
+                let p = self.s.eval(self.to_uv(vec2(x, point.y + 1.0)));
+                end.normal = self.normal(self.s.normal(p));
+            }
+            self.emit(if above { [a, b, &end] } else { [b, a, &end] });
+        }
+    }
+
+    /// A row of new points around the surface.
+    fn row(&mut self, x0: f64, y: f64, n: usize) -> Vec<Corner> {
+        (0..n)
+            .map(|i| self.make(vec2(x0 + TAU * i as f64 / n as f64, y)))
+            .collect()
+    }
+
+    /// Largest steps in `x` at height `y`, and in `y`, for points inside a
+    /// doubly curved face. Each direction may use up nearly half the chord
+    /// height.
+    fn steps(&self, y: f64) -> (f64, f64) {
+        let arc = |r: f64| arc_step(r, 0.49 * self.sh.chord, self.sh.angle);
+        match &self.s {
+            Surface::Sphere { r, .. } => {
+                let a = arc(*r);
+                (a / sin_cos(y).1.abs().max(0.05), a)
+            }
+            Surface::Torus { major, minor, .. } => {
+                if self.turn {
+                    (arc(*minor), arc(major + minor))
+                } else {
+                    (arc(major + minor), arc(*minor))
+                }
+            }
+            _ => unreachable!("only doubly curved surfaces need points inside"),
+        }
+    }
+
+    fn doubly_curved(&self) -> bool {
+        matches!(self.s, Surface::Sphere { .. } | Surface::Torus { .. })
+    }
+
+    /// Fills the space from row `lo` up to `hi` or, without `hi`, up to the
+    /// pole. Without `lo` it starts at the other pole.
+    fn rows(&mut self, lo: Option<&[Corner]>, hi: Option<&[Corner]>) -> Result<(), Tangled> {
+        let edge = |r: &[Corner], max: bool| {
+            r.iter()
+                .map(|c| c.q.y)
+                .fold(f64::NAN, |a, b| if max { a.max(b) } else { a.min(b) })
+        };
+        let y0 = lo.map_or(-HALF_PI, |r| edge(r, true));
+        let mut y1 = hi.map_or(HALF_PI, |r| edge(r, false));
+        let torus = matches!(self.s, Surface::Torus { .. });
+        if torus {
+            y1 = y0 + around(y1 - y0);
+        }
+        let x0 = lo.or(hi).map_or(0.0, |r| r[0].q.x);
+        let (_, dy) = self.steps(0.0);
+        let n = ((y1 - y0) / dy - 1e-9).ceil().max(1.0) as usize;
+        let mut last: Option<Vec<Corner>> = lo.map(<[_]>::to_vec);
+        for i in 1..n {
+            let y = y0 + (y1 - y0) * i as f64 / n as f64;
+            let count = (TAU / self.steps(y).0 - 1e-9).ceil().max(3.0) as usize;
+            let row = self.row(x0, y, count);
+            match &last {
+                Some(l) => self.strip(l, &row, false)?,
+                None => self.tip(&row, vec2(x0, y0), false),
+            }
+            last = Some(row);
+        }
+        match (&last, hi) {
+            (Some(l), Some(h)) => self.strip(l, h, n == 1)?,
+            (Some(l), None) => self.tip(l, vec2(x0, y1), true),
+            (None, Some(h)) => self.tip(h, vec2(x0, y0), false),
+            (None, None) => return Err(Tangled),
+        }
+        Ok(())
+    }
+}
+
+/// `x` moved by whole turns into `[0, 2π)`.
+fn around(x: f64) -> f64 {
+    let r = x - (x / TAU).floor() * TAU;
+    if r >= TAU - 1e-12 { 0.0 } else { r }
+}
+
+/// Whether a loop runs around the surface without ever turning back.
+fn steady(l: &[Corner], forward: bool) -> bool {
+    (0..l.len()).all(|i| {
+        let d = angle_diff(l[(i + 1) % l.len()].q.x, l[i].q.x);
+        if forward { d > 0.0 } else { d < 0.0 }
+    })
+}
+
+fn heights(l: &[Corner]) -> (f64, f64) {
+    l.iter()
+        .fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), c| {
+            (a.min(c.q.y), b.max(c.q.y))
+        })
+}
+
+/// For a sphere, an axis that keeps the poles away from the boundary, and that
+/// is square to the boundary circles where they allow it.
+fn sphere_axis(sh: &Shared, face: &Face, f: &Frame, r: f64, w: &Work) -> Frame {
+    let mut axis: Option<Vec3> = None;
+    let level = face.loops.len() <= 2
+        && face.fins().all(|fin| {
+            let Curve::Circle { f: c, .. } = &sh.body.edge(fin.edge).geom.curve else {
+                return false;
+            };
+            let first = *axis.get_or_insert(c.z);
+            sh.body.edge(fin.edge).is_ring() && first.cross(c.z).norm2() < 1e-18
+        });
+    if let (true, Some(z)) = (level, axis) {
+        return Frame::from_zx(f.o, z, f.x);
+    }
+    let dir = |i: &u32| (vec(sh.pos[*i as usize]) - f.o) / r;
+    let mean = w.ids.iter().fold(Vec3::ZERO, |a, i| a + dir(i));
+    let mut tries = vec![f.z, f.x, f.y];
+    if let Some(m) = mean.try_unit() {
+        let p = m.any_perp();
+        let q = m.cross(p);
+        tries.extend([p, q, (p + q).unit(), (p - q).unit(), m]);
+    }
+    for (a, b, c) in [
+        (1.0, 0.7, 0.4),
+        (0.5, -1.0, 0.6),
+        (-0.3, 0.5, 1.0),
+        (0.9, -0.8, -0.35),
+    ] {
+        tries.push((f.x * a + f.y * b + f.z * c).unit());
+    }
+    let reach = |z: &Vec3| {
+        w.ids
+            .iter()
+            .map(|i| dir(i).dot(*z).abs())
+            .fold(0.0, f64::max)
+    };
+    let best = tries
+        .iter()
+        .map(|z| (reach(z), z))
+        .min_by(|a, b| a.0.total_cmp(&b.0))
+        .unwrap();
+    Frame::from_zx(f.o, *best.1, f.x)
+}
+
+/// Returns whether all triangles face the right way.
+fn curved(
+    sh: &Shared,
+    face: &Face,
+    s: &Surface,
+    part: &mut Part,
+    w: &mut Work,
+) -> Result<bool, Tangled> {
+    w.collect(sh, face);
+    let s = match s {
+        Surface::Sphere { f, r } if !w.ids.is_empty() => Surface::Sphere {
+            f: sphere_axis(sh, face, f, *r, w),
+            r: *r,
+        },
+        s => s.clone(),
+    };
+    let flip = if face.sense { 1.0 } else { -1.0 };
+    let mut sheet = Sheet {
+        sh,
+        part,
+        s,
+        flip,
+        turn: false,
+    };
+    if w.ids.is_empty() {
+        match sheet.s {
+            Surface::Sphere { .. } => sheet.rows(None, None)?,
+            Surface::Torus { .. } => {
+                let (dx, dy) = sheet.steps(0.0);
+                let (n, m) = (
+                    (TAU / dx).ceil().max(3.0) as usize,
+                    (TAU / dy).ceil().max(3.0) as usize,
+                );
+                let rows: Vec<_> = (0..m)
+                    .map(|j| sheet.row(0.0, TAU * j as f64 / m as f64, n))
+                    .collect();
+                (0..m).try_for_each(|j| sheet.strip(&rows[j], &rows[(j + 1) % m], false))?;
+            }
+            _ => return Err(Tangled),
+        }
+        return Ok(true);
+    }
+    if let (Surface::Torus { .. }, true) = (&sheet.s, w.ends.len() == 2) {
+        // Rings around the tube: run the rows around the tube as well.
+        let l: Loop = w
+            .loops()
+            .next()
+            .unwrap()
+            .iter()
+            .map(|&i| corner_at(&sheet, i))
+            .collect();
+        sheet.turn = winding(&l, 1) != 0 && winding(&l, 0) == 0;
+    }
+    let mut loops: Vec<Loop> = Vec::with_capacity(w.ends.len());
+    for l in w.loops() {
+        loops.push(lay_out(&mut sheet, l));
+    }
+    if band(&mut sheet, &loops)? {
+        return Ok(true);
+    }
+    if sheet.turn {
+        for c in loops.iter_mut().flatten() {
+            let uv = sheet.to_uv(c.q);
+            c.q = vec2(flip * uv.x, uv.y);
+        }
+        sheet.turn = false;
+    }
+    general(sheet, loops, &mut w.sweep)
+}
+
+fn corner_at(sheet: &Sheet, id: u32) -> Corner {
+    let q = sheet.of_uv(sheet.s.invert(sheet.pos(id)));
+    Corner {
+        id,
+        normal: NONE,
+        q,
+    }
+}
+
+/// Corners of a loop. A loop through the apex of a cone gets one copy of the
+/// apex for each direction in which the face leaves it.
+fn lay_out(sheet: &mut Sheet, ids: &[u32]) -> Loop {
+    let Some(apex) = sheet.s.apex() else {
+        return ids.iter().map(|&i| sheet.corner(i)).collect();
+    };
+    let n = ids.len();
+    let at_apex = |sheet: &Sheet, i: usize| sheet.pos(ids[i % n]).dist2(apex) < 1e-14;
+    let mut out = Vec::with_capacity(n);
+    for i in 0..n {
+        if !at_apex(sheet, i) || n < 3 {
+            out.push(sheet.corner(ids[i]));
+            continue;
+        }
+        let from = corner_at(sheet, ids[(i + n - 1) % n]).q.x;
+        let to = corner_at(sheet, ids[(i + 1) % n]).q.x;
+        let y = corner_at(sheet, ids[i]).q.y;
+        let turn = around(to - from);
+        let k = (turn / sheet.sh.angle.min(0.5)).ceil().max(1.0) as usize;
+        for j in 0..=k {
+            let q = vec2(from + turn * j as f64 / k as f64, y);
+            let p = sheet.s.eval(sheet.to_uv(vec2(q.x, y + 1.0)));
+            let normal = sheet.normal(sheet.s.normal(p));
+            out.push(Corner {
+                id: ids[i],
+                normal,
+                q,
+            });
+        }
+    }
+    out
+}
+
+/// Faces that run around the surface between two rings, or between a ring and
+/// a pole. Returns false for all others, without output.
+fn band(sheet: &mut Sheet, loops: &[Loop]) -> Result<bool, Tangled> {
+    let (mut lo, mut hi) = (None, None);
+    for l in loops {
+        match winding(l, 0) {
+            1 if lo.is_none() && steady(l, true) => lo = Some(l.clone()),
+            -1 if hi.is_none() && steady(l, false) => {
+                let mut l = l.clone();
+                l.reverse();
+                hi = Some(l);
+            }
+            _ => return Ok(false),
+        }
+    }
+    let mark = (sheet.part.tris.len(), sheet.part.tri_normals.len());
+    match (&sheet.s, &lo, &hi) {
+        (Surface::Cylinder { .. } | Surface::Cone { .. }, Some(a), Some(b)) => {
+            if sheet.strip(a, b, true).is_err() {
+                sheet.part.tris.truncate(mark.0);
+                sheet.part.tri_normals.truncate(mark.1);
+                return Ok(false);
+            }
+        }
+        (Surface::Cone { r, sin, .. }, None, Some(b)) => {
+            let y = -r / sin;
+            sheet.tip(b, vec2(0.0, y), false);
+        }
+        (Surface::Sphere { .. } | Surface::Torus { .. }, _, _) => {
+            if matches!(sheet.s, Surface::Torus { .. }) && loops.len() != 2 {
+                return Ok(false);
+            }
+            // Rows of points only fit between level rings.
+            let level = sheet.steps(0.0).1 * 0.2;
+            for l in [&lo, &hi].into_iter().flatten() {
+                let l = {
+                    let mut l = l.clone();
+                    unroll(&mut l, false, true);
+                    l
+                };
+                let (a, b) = heights(&l);
+                if b - a > level {
+                    return Ok(false);
+                }
+            }
+            if let (Surface::Sphere { .. }, Some(a), Some(b)) = (&sheet.s, &lo, &hi)
+                && heights(b).0 <= heights(a).1
+            {
+                return Ok(false);
+            }
+            sheet.rows(lo.as_deref(), hi.as_deref())?;
+        }
+        _ => return Ok(false),
+    }
+    Ok(true)
+}
+
+/// Any other curved face: cut open, filled with a grid where it is doubly
+/// curved, triangulated in the plane and improved.
+fn general(mut sheet: Sheet, mut loops: Vec<Loop>, sweep: &mut Sweep) -> Result<bool, Tangled> {
+    let doubly = sheet.doubly_curved();
+    let torus = matches!(sheet.s, Surface::Torus { .. });
+    level(&mut loops, torus, sheet.sh.chord);
+    if !torus {
+        close_ends(&mut sheet, &mut loops)?;
+    }
+    let simple = loops.len() == 1
+        && winding(&loops[0], 0) == 0
+        && (!torus || winding(&loops[0], 1) == 0)
+        && {
+            unroll(&mut loops[0], true, torus);
+            area2(&loops[0]) > 0.0
+        };
+    let (lo, hi) = loops
+        .iter()
+        .map(|l| heights(l))
+        .fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), (c, d)| {
+            (a.min(c), b.max(d))
+        });
+    // Steps that turn parameters into coordinates in which the surface bends
+    // by the same amount in every direction.
+    let flat = if lo * hi <= 0.0 {
+        0.0
+    } else {
+        lo.abs().min(hi.abs())
+    };
+    let (dx, dy) = if doubly {
+        let (dx, dy) = sheet.steps(flat);
+        (dx.min(1.0), dy)
+    } else {
+        // Nothing bends along the rulings, so distances along them shrink.
+        let r = match &sheet.s {
+            Surface::Cylinder { r, .. } => *r,
+            Surface::Cone { r, sin, .. } => (r + hi * sin).max(r + lo * sin),
+            _ => unreachable!(),
+        };
+        (
+            arc_step(r, sheet.sh.chord, sheet.sh.angle),
+            (hi - lo).max(1e-300) * 50.0,
+        )
+    };
+    if !simple {
+        loops = cut(&loops, 0, torus, dy, &mut |q| sheet.make(q))?;
+        if torus {
+            loops = cut(&loops, 1, false, dx, &mut |q| sheet.make(q))?;
+        }
+    }
+    let scale = |q: Vec2| vec2(q.x / dx, q.y / dy);
+
+    let mut corners: Vec<Corner> = Vec::new();
+    let mut q: Vec<Vec2> = Vec::new();
+    let mut ends = Vec::new();
+    for l in &loops {
+        corners.extend_from_slice(l);
+        q.extend(l.iter().map(|c| scale(c.q)));
+        ends.push(q.len());
+    }
+    let cells = if doubly {
+        grid(&mut sheet, vec2(dx, dy), &mut corners, &mut q, &ends)?
+    } else {
+        Cells::default()
+    };
+    sweep.clear();
+    let mut from = 0;
+    for &to in &ends {
+        sweep.add_loop((from..to).map(|i| (q[i], i as u32)));
+        from = to;
+    }
+    for l in &cells.loops {
+        sweep.add_loop(l.iter().map(|&i| (q[i as usize], i)));
+    }
+    let mut tris = Vec::new();
+    sweep.triangulate(&mut tris)?;
+
+    let cos0 = sin_cos(flat).1;
+    let sphere = matches!(sheet.s, Surface::Sphere { .. });
+    let stretch = move |y: f64| {
+        if sphere {
+            sin_cos(y * dy).1 / cos0
+        } else {
+            1.0
+        }
+    };
+    // Curves on a cylinder or cone already use up the whole chord height.
+    let limit = sheet.sh.chord * if doubly { 0.99 } else { 1.0 + 1e-6 } + 1e-12;
+    let mut skin = FaceSkin {
+        sheet,
+        corners,
+        step: vec2(dx, dy),
+    };
+    let mut net = Net::new(&mut q, &mut tris);
+    net.flip_all(&stretch);
+    let fine = net.refine(limit, &stretch, &mut skin);
+    if !fine {
+        return Err(Tangled);
+    }
+    let FaceSkin {
+        mut sheet, corners, ..
+    } = skin;
+    let mut upright = true;
+    for t in &tris {
+        let t = t.map(|i| &corners[i as usize]);
+        upright &= sheet.upright(t);
+        sheet.emit(t);
+    }
+    for t in &cells.tris {
+        sheet.emit(t.map(|i| &corners[i as usize]));
+    }
+    Ok(upright)
+}
+
+/// Gives points whose parameters differ by rounding only the same parameters.
+/// Otherwise the exact predicates would see tiny triangles between the points
+/// of a level circle.
+fn level(loops: &mut [Loop], torus: bool, chord: f64) {
+    let mut order: Vec<(f64, usize, usize)> = Vec::new();
+    for axis in 0..2 {
+        let angle = axis == 0 || torus;
+        let near = if angle { 1e-11 } else { 1e-11 * (1.0 + chord) };
+        order.clear();
+        for (i, l) in loops.iter().enumerate() {
+            for (j, c) in l.iter().enumerate() {
+                let mut x = if axis == 0 { c.q.x } else { c.q.y };
+                if angle {
+                    x -= (x / TAU).floor() * TAU;
+                    if x > TAU - near {
+                        x -= TAU;
+                    }
+                }
+                order.push((x, i, j));
+            }
+        }
+        order.sort_unstable_by(|a, b| a.0.total_cmp(&b.0).then((a.1, a.2).cmp(&(b.1, b.2))));
+        let mut last = (f64::NEG_INFINITY, 0.0);
+        for &(x, i, j) in &order {
+            if x - last.0 > near {
+                last.1 = x;
+            }
+            last.0 = x;
+            let q = &mut loops[i][j].q;
+            *(if axis == 0 { &mut q.x } else { &mut q.y }) = last.1;
+        }
+    }
+}
+
+struct FaceSkin<'a, 'b> {
+    sheet: Sheet<'a, 'b>,
+    corners: Vec<Corner>,
+    step: Vec2,
+}
+
+impl Skin for FaceSkin<'_, '_> {
+    fn gap(&self, c: &[u32]) -> f64 {
+        let sum = c.iter().fold(Vec3::ZERO, |a, &i| {
+            a + self.sheet.pos(self.corners[i as usize].id)
+        });
+        self.sheet.s.dist(sum / c.len() as f64)
+    }
+    fn made(&mut self, q: Vec2) {
+        let c = self.sheet.make(vec2(q.x * self.step.x, q.y * self.step.y));
+        self.corners.push(c);
+    }
+}
+
+/// Meshes the surroundings of a pole or apex inside the face and puts a loop
+/// in its place.
+fn close_ends(sheet: &mut Sheet, loops: &mut Vec<Loop>) -> Result<(), Tangled> {
+    let (ends, dy): (&[(f64, bool)], f64) = match &sheet.s {
+        Surface::Sphere { .. } => (&[(HALF_PI, true), (-HALF_PI, false)], sheet.steps(0.0).1),
+        Surface::Cone { r, sin, .. } => (&[(-r / sin, false)], f64::INFINITY),
+        _ => return Ok(()),
+    };
+    let mut made = Vec::new();
+    for &(end, above) in ends {
+        let height = |l: &Loop| if above { -heights(l).1 } else { heights(l).0 };
+        let l = loops
+            .iter()
+            .min_by(|a, b| height(a).total_cmp(&height(b)))
+            .ok_or(Tangled)?;
+        let inside = match winding(l, 0) {
+            0 => {
+                let mut l = l.clone();
+                unroll(&mut l, true, false);
+                area2(&l) < 0.0
+            }
+            w => (w > 0) == above,
+        };
+        let near = if above { heights(l).1 } else { heights(l).0 };
+        if !inside {
+            continue;
+        }
+        if (end - near).abs() < 1e-9 {
+            return Err(Tangled);
+        }
+        let y = near + (end - near).signum() * dy.min(0.5 * (end - near).abs());
+        let step = match &sheet.s {
+            Surface::Cone { r, sin, .. } => {
+                let top = loops.iter().map(|l| heights(l).1).fold(near, f64::max);
+                arc_step(r + top * sin, sheet.sh.chord, sheet.sh.angle)
+            }
+            _ => sheet.steps(y).0,
+        };
+        let mut row = sheet.row(0.0, y, (TAU / step).ceil().max(3.0) as usize);
+        if above {
+            sheet.rows(Some(&row), None)?;
+            row.reverse();
+        } else if sheet.doubly_curved() {
+            sheet.rows(None, Some(&row))?;
+        } else {
+            sheet.tip(&row, vec2(0.0, end), false);
+        }
+        made.push(row);
+    }
+    loops.extend(made);
+    Ok(())
+}
+
+/// Grid cells that lie well inside the face, and the holes they leave in the
+/// part that is still to be triangulated.
+#[derive(Default)]
+struct Cells {
+    tris: Vec<[u32; 3]>,
+    loops: Vec<Vec<u32>>,
+}
+
+fn grid(
+    sheet: &mut Sheet,
+    step: Vec2,
+    corners: &mut Vec<Corner>,
+    q: &mut Vec<Vec2>,
+    ends: &[usize],
+) -> Result<Cells, Tangled> {
+    let (mut lo, mut hi) = (vec2(f64::MAX, f64::MAX), vec2(f64::MIN, f64::MIN));
+    for p in q.iter() {
+        lo = vec2(lo.x.min(p.x), lo.y.min(p.y));
+        hi = vec2(hi.x.max(p.x), hi.y.max(p.y));
+    }
+    let size = hi - lo;
+    if !(size.x * size.y < 1e8 && size.x > 0.0 && size.y > 0.0) {
+        return Err(Tangled);
+    }
+    let (nx, ny) = (size.x.ceil() as usize, size.y.ceil() as usize);
+    let cell = vec2(size.x / nx as f64, size.y / ny as f64);
+    let mut keep = vec![true; nx * ny];
+    // Change of the winding number from one cell to the next in its row.
+    let mut wind = vec![0i32; (nx + 1) * ny];
+    let mut from = 0;
+    for &to in ends.iter() {
+        for i in from..to {
+            let j = if i + 1 == to { from } else { i + 1 };
+            let at = |p: Vec2| vec2((p.x - lo.x) / cell.x, (p.y - lo.y) / cell.y);
+            let (a, b) = (at(q[i]), at(q[j]));
+            // Stay a little away from the boundary, for well shaped triangles.
+            let span = |a: f64, b: f64, n: usize| {
+                let l = (a.min(b) - 0.3).floor().max(0.0) as usize;
+                l..((a.max(b) + 0.3).floor() + 1.0).clamp(0.0, n as f64) as usize
+            };
+            for y in span(a.y, b.y, ny) {
+                for x in span(a.x, b.x, nx) {
+                    keep[y * nx + x] = false;
+                }
+            }
+            let (l, h) = (a.y.min(b.y), a.y.max(b.y));
+            for y in (l - 0.5).ceil().max(0.0) as usize..ny {
+                let m = y as f64 + 0.5;
+                if m > h {
+                    break;
+                }
+                if (a.y < m) != (b.y < m) {
+                    let x = a.x + (b.x - a.x) * ((m - a.y) / (b.y - a.y));
+                    let x = (x.floor() + 1.0).clamp(0.0, nx as f64) as usize;
+                    wind[y * (nx + 1) + x] += if b.y < a.y { 1 } else { -1 };
+                }
+            }
+        }
+        from = to;
+    }
+    for y in 0..ny {
+        let mut sum = 0;
+        for x in 0..nx {
+            sum += wind[y * (nx + 1) + x];
+            keep[y * nx + x] &= sum == 1;
+        }
+    }
+    // Cells that touch at a corner only would pinch the hole.
+    loop {
+        let mut changed = false;
+        for y in 1..ny {
+            for x in 1..nx {
+                let i = |dx: usize, dy: usize| (y - dy) * nx + x - dx;
+                let (a, b, c, d) = (keep[i(1, 1)], keep[i(0, 1)], keep[i(0, 0)], keep[i(1, 0)]);
+                if a && c && !b && !d {
+                    keep[i(0, 0)] = false;
+                    changed = true;
+                } else if b && d && !a && !c {
+                    keep[i(1, 0)] = false;
+                    changed = true;
+                }
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+    let mut vert = vec![NONE; (nx + 1) * (ny + 1)];
+    let mut follow = vec![NONE; (nx + 1) * (ny + 1)];
+    let mut out = Cells::default();
+    for y in 0..ny {
+        for x in 0..nx {
+            if !keep[y * nx + x] {
+                continue;
+            }
+            let node = |dx: usize, dy: usize| (y + dy) * (nx + 1) + x + dx;
+            let ring = [node(0, 0), node(1, 0), node(1, 1), node(0, 1)];
+            let v = ring.map(|n| {
+                if vert[n] == NONE {
+                    vert[n] = q.len() as u32;
+                    let p = vec2(
+                        lo.x + cell.x * (n % (nx + 1)) as f64,
+                        lo.y + cell.y * (n / (nx + 1)) as f64,
+                    );
+                    q.push(p);
+                    corners.push(sheet.make(vec2(p.x * step.x, p.y * step.y)));
+                }
+                vert[n]
+            });
+            if (x + y) % 2 == 0 {
+                out.tris.extend([[v[0], v[1], v[2]], [v[0], v[2], v[3]]]);
+            } else {
+                out.tris.extend([[v[0], v[1], v[3]], [v[1], v[2], v[3]]]);
+            }
+            let open = [
+                y == 0 || !keep[(y - 1) * nx + x],
+                x + 1 == nx || !keep[y * nx + x + 1],
+                y + 1 == ny || !keep[(y + 1) * nx + x],
+                x == 0 || !keep[y * nx + x - 1],
+            ];
+            for k in 0..4 {
+                if open[k] {
+                    follow[ring[(k + 1) % 4]] = ring[k] as u32;
+                }
+            }
+        }
+    }
+    for i in 0..follow.len() {
+        let mut l = Vec::new();
+        let mut n = i;
+        while follow[n] != NONE {
+            l.push(vert[n]);
+            n = std::mem::replace(&mut follow[n], NONE) as usize;
+        }
+        if !l.is_empty() {
+            out.loops.push(l);
+        }
+    }
+    Ok(out)
+}
