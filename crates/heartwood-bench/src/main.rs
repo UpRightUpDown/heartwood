@@ -7,6 +7,7 @@
 //! cargo run --release -p heartwood-bench fuzz       the 500 random pairs
 //! cargo run --release -p heartwood-bench fuzz 17    one pair, in detail
 //! cargo run --release -p heartwood-bench digest     fingerprints of the results
+//! cargo run --release -p heartwood-bench real FILE  one STEP file, for `bench/real`
 //! ```
 //!
 //! The table and `fuzz` end with a failing exit code when an answer is wrong. For the
@@ -19,6 +20,7 @@ mod kernel;
 mod mem;
 #[cfg(feature = "profile")]
 mod prof;
+mod real;
 mod table;
 
 use std::process::ExitCode;
@@ -32,6 +34,10 @@ fn main() -> ExitCode {
         }
         Some("digest") => {
             digest::run(args.get(1).is_some_and(|a| a == "each"));
+            true
+        }
+        Some("real") => {
+            real::run(&args[1..]);
             true
         }
         Some("fuzz") => fuzz::run(args.get(1).map(|a| a.parse().expect("number of a pair"))),

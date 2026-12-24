@@ -1,0 +1,208 @@
+"""Says for each step on each solid whether it was right, from the numbers that both kernels gave.
+
+Every rule compares things that are measured in different ways: a volume with that of the other kernel
+and with that of the triangles, two halves with the whole, the area of a cut with the lines in which the
+plane crosses the triangles. A verdict has a word and a cause:
+
+    right     the numbers agree
+    refused   the kernel returned an error, which is its right, but no result
+    wrong     it returned a result, and the result does not fit
+    panic, late, died
+    unclear   the kernels differ, and the third way does not tell who is right
+"""
+import re
+
+STEPS = ["read", "check", "audit", "mass", "mesh", "fine", "save", "step", "turn", "section", "distance", "halves",
+         "join", "drill", "slide", "shift"]
+# How far two volumes may differ: a millionth, and a strip along the whole surface that is as thick as
+# the edges are off their faces, but at least a nanometre.
+PART, SKIN = 1e-6, 1e-6
+
+
+def cause(text):
+    """The text of an error without the numbers in it."""
+    text = re.sub(r"\(-?[\d.e+-]+(, -?[\d.e+-]+)+\)", "(..)", text)
+    return re.sub(r"-?\d+(\.\d+)?(e[+-]?\d+)?", "N", text)
+
+
+class Kernel:
+    """What one kernel said about one file."""
+    def __init__(self, lines, ours):
+        self.ours = ours
+        self.steps = {l["step"]: l for l in lines if "step" in l}
+        self.solids = {l["solid"]: l for l in lines if "solid" in l}
+        self.pairs = dict(next((l["match"] for l in lines if "match" in l), []))
+    def get(self, i, name): return self.steps.get(f"{i}/{name}")
+
+
+def broke(l):
+    """The verdict on a step that has no result."""
+    if "tool" in l: return "tool", l["tool"]
+    if "panic" in l: return "panic", cause(l["panic"])
+    if "late" in l: return "late", "it did not end in time"
+    if "died" in l or l.get("look") == "died":
+        said = l.get("said", "")
+        return "died", "memory" if "memory" in said or "bad_alloc" in said.lower() else cause(said) or f"signal {l.get('code')}"
+    if "refused" in l: return "refused", cause(l["refused"])
+    if l.get("look") == "late": return "unclear", "the result was not measured in time"
+    if "look_panic" in l: return "panic", "while the result was measured: " + cause(l["look_panic"])
+    return None
+
+
+class Solid:
+    """The truth about one solid, as far as it is known, and the rules."""
+    def __init__(self, i, volume, area, off, box):
+        self.i, self.v, self.a, self.off = i, volume, area, off
+        self.size = sum((b - a) ** 2 for a, b in zip(*box)) ** 0.5
+        self.long = max(b - a for a, b in zip(*box)) or 1.0
+    def room(self, part=PART): return part * abs(self.v) + self.a * (SKIN + self.off)
+
+    def body(self, of, part=PART):
+        """What the judges of a kernel said about a body that an operation made."""
+        if "check" in of: return "wrong", "check of the result: " + cause(of["check"])
+        if "audit" in of: return "wrong", "audit of the result: " + cause(of["audit"])
+        if of["volume"] < -self.room(): return "wrong", "the volume of the result is negative"
+        return None
+
+    def same(self, of):
+        bad = self.body(of)
+        if bad: return bad
+        if abs(of["volume"] - self.v) > self.room(): return "wrong", "the volume is another"
+        if abs(of["area"] - self.a) > 1e-5 * self.a + 40 * self.size * self.off: return "wrong", "the area is another"
+        return "right", ""
+
+    def mesh(self, l):
+        if l.get("closed") is False: return "wrong", "the mesh is open"
+        if abs(l["volume"] - self.v) > 1.5 * l["chord"] * self.a + self.room(): return "wrong", "the volume of the mesh is another"
+        if l["bad"]: return "wrong", "the mesh has faces that cross themselves, and says so"
+        return "right", ""
+    fine = mesh
+
+    def save(self, l):
+        if not l["same"]: return "wrong", "saving again gives other bytes"
+        return self.same(l["of"])
+    def step(self, l):
+        if l["solids"] != 1:
+            w = l.get("warnings") or ["nothing was said"]
+            return "refused" if w[0].startswith("solid") else "wrong", cause(w[0])
+        return self.same(l["of"])
+    def turn(self, l): return self.same(l["of"])
+    def join(self, l): return self.same(l["of"])
+
+    def halves(self, l):
+        one, two = l["of"]
+        for of in (one, two):
+            bad = self.body(of)
+            if bad: return bad
+        if abs(one["volume"] + two["volume"] - self.v) > self.room(): return "wrong", "the two parts do not add up to the solid"
+        return "right", ""
+    drill = slide = shift = halves
+
+
+def facts(record):
+    """The solids of a file with what is known about them, and one (kernel, solid, step, verdict, cause) for
+    each step. `solid` is None for the file as a whole."""
+    out = []
+    ours, theirs = Kernel(record["ours"], True), Kernel(record["theirs"], False)
+    file = record["file"]
+    add = lambda who, i, step, verdict, why="", **more: out.append(dict(who=who, solid=i, step=step, verdict=verdict, why=why, **more))
+
+    # Reading. The text itself says how many solids there should be.
+    due = file["solids"] + file["facets"]
+    for who, k in (("ours", ours), ("theirs", theirs)):
+        l = k.steps.get("read")
+        if l is None: continue
+        bad = broke(l)
+        if bad: add(who, None, "read", *bad); continue
+        got = l["solids"]
+        if who == "ours":
+            left = [m for _, m in l["warnings"] if "left out" in m]
+            for m in left: add(who, None, "read", "refused", cause(re.sub(r"^solid #\d+ was left out: ", "", m)), text=m)
+            for kind, m in l["warnings"]:
+                if "left out" not in m: add(who, None, "warning", "note", cause(m), text=m)
+            if left: continue
+        if got < due: add(who, None, "read", "wrong" if who == "ours" else "refused", "fewer solids than the file has, and nothing is said", numbers=[got, due])
+        elif due: add(who, None, "read", "right")
+
+    for i, s in ours.solids.items():
+        m = ours.get(i, "mass")
+        if m is None: continue
+        bad = broke(m)
+        if bad: add("ours", i, "mass", *bad); continue
+        j = ours_pair = theirs.pairs.get(i)
+        t = theirs.steps.get(f"{j}/mass") if j is not None else None
+        exact = theirs.get(i, "exact")
+        w = exact["volume"] if exact and "volume" in exact else t and t.get("volume")
+        us = Solid(i, m["volume"], m["area"], s["off"], s["box"])
+
+        for name in ("check", "audit"):
+            l = ours.get(i, name)
+            if l: add("ours", i, name, *(broke(l) or ("right", "")))
+        if t:
+            valid = theirs.steps.get(f"{j}/check", {}).get("valid")
+            if valid is not None: add("theirs", i, "check", "right" if valid else "wrong", "" if valid else "BRepCheck_Analyzer finds it invalid")
+
+        # The volume. The triangles of both kernels are the third way.
+        if t is None: add("ours", i, "mass", "unclear", "OpenCASCADE has no such solid", numbers=[us.v])
+        else:
+            gap = abs(us.v - w)
+            room = 1e-5 * abs(w) + us.a * (SKIN + us.off) + 2 * m.get("error", 0)
+            if gap <= room: add("ours", i, "mass", "right"); add("theirs", i, "mass", "right")
+            else:
+                near = []
+                for k in (ours, theirs):
+                    l = k.get(i, "fine")
+                    if l and "volume" in l and l.get("closed") is not False and not l["bad"]: near.append((l["volume"], 1.5 * l["chord"] * us.a))
+                far = lambda v: [abs(v - x) > r for x, r in near]
+                a, b = far(us.v), far(w)
+                n = [us.v, w, *(x for x, _ in near)]
+                if near and all(a) and not any(b): add("ours", i, "mass", "wrong", "the volume", numbers=n); add("theirs", i, "mass", "right")
+                elif near and all(b) and not any(a): add("ours", i, "mass", "right"); add("theirs", i, "mass", "wrong", "the volume", numbers=n)
+                else: add("ours", i, "mass", "unclear", "the kernels differ in the volume", numbers=n); add("theirs", i, "mass", "unclear", "", numbers=n)
+
+        for who, k in (("ours", ours), ("theirs", theirs)):
+            solid = us if who == "ours" or w is None else Solid(i, w, t["area"], s["off"], s["box"])
+            for name in STEPS[4:]:
+                l = k.get(i, name)
+                if l is None: continue
+                bad = broke(l)
+                if bad: add(who, i, name, *bad, s=l.get("s")); continue
+                if name == "section": verdict = cut(solid, ours.get(i, name), theirs.get(i, name), who)
+                elif name == "distance": verdict = apart(solid, ours.get(i, name), theirs.get(i, name), who)
+                else: verdict = getattr(solid, name)(l)
+                more = dict(numbers=numbers(solid, l)) if verdict[0] not in ("right",) else {}
+                add(who, i, name, *verdict, s=l.get("s"), **more)
+    return out
+
+
+def numbers(solid, l):
+    of = l.get("of")
+    if isinstance(of, list): return [solid.v, *(x["volume"] for x in of)]
+    if of: return [solid.v, of["volume"], solid.a, of["area"]]
+    return [solid.v] + [l[k] for k in ("volume", "area", "dist", "slices", "bad") if k in l]
+
+
+def cut(solid, a, b, who):
+    """The area of a section, beside that of the other kernel and that of the triangles."""
+    mine, other = (a, b) if who == "ours" else (b, a)
+    x = mine["area"]
+    near = lambda y, r: abs(x - y) <= r
+    # The border of the section is about as long as the surface divided by the length of the solid.
+    border = 4 * solid.a / solid.long
+    if other and "area" in other and near(other["area"], 1e-5 * abs(x) + border * (SKIN + solid.off)): return "right", ""
+    slices = a and a.get("slices")
+    if slices:
+        lo, hi = min(slices), max(slices)
+        r = 1e-4 * solid.size * border + 1e-9
+        if lo - r <= x <= hi + r: return "right", ""
+        return "wrong", "the area of the section"
+    return "unclear", "the area of the section differs, and there are no triangles"
+
+
+def apart(solid, a, b, who):
+    mine, other = (a, b) if who == "ours" else (b, a)
+    if not other or "dist" not in other: return "unclear", "the other kernel has no distance"
+    room = 1e-6 * solid.size + 2 * solid.off + 1e-7
+    # Both kernels name two points, so the smaller distance is one that exists.
+    if mine["dist"] > other["dist"] + room: return "wrong", "there is a smaller distance"
+    return "right", ""

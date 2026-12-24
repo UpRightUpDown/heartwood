@@ -1,0 +1,399 @@
+//! Runs one STEP file through many functions of the kernel, for `bench/real`.
+//!
+//! ```text
+//! heartwood-bench real FILE [--most N] [--skip 0/mesh,1/drill] [--only 0/drill]
+//! ```
+//!
+//! It prints a line of JSON for each step, with numbers and the texts of errors. It does
+//! not say what is right: `bench/real/judge.py` does, with the numbers of OpenCASCADE
+//! beside these. A line `{"start": ..}` comes before each step. When the process is
+//! stopped there, the caller knows which step it was, and starts the program again with
+//! that step in `--skip`.
+//!
+//! Every solid of the file is checked and measured. The `N` solids with the most faces go
+//! through all other steps, 2 by default.
+
+use crate::mem;
+use heartwood::boolean::{BooleanError, intersect, subtract, union};
+use heartwood::geom::Surface;
+use heartwood::math::vec::vec3;
+use heartwood::math::{Aabb, Frame, Transform, Vec3};
+use heartwood::mesh::{Mesh, MeshOptions, mesh};
+use heartwood::{Body, audit, mass, primitives, relate, save, topo};
+use heartwood_step::{ReadOptions, WriteOptions, read_assembly};
+use serde_json::{Map, Value, json};
+use std::io::Write;
+use std::panic::{AssertUnwindSafe, catch_unwind, set_hook};
+use std::sync::Mutex;
+use std::time::Instant;
+
+/// What the last panic said, and where.
+static PANIC: Mutex<String> = Mutex::new(String::new());
+
+/// The steps that the caller left out.
+struct Plan {
+    skip: Vec<String>,
+    only: Vec<String>,
+}
+
+fn say(line: Value) {
+    let mut out = std::io::stdout().lock();
+    // The caller has gone away when this fails, and then nobody needs the rest.
+    if writeln!(out, "{line}").and_then(|()| out.flush()).is_err() {
+        std::process::exit(1);
+    }
+}
+
+/// Runs something that may panic.
+fn guard<T>(f: impl FnOnce() -> T) -> Result<T, String> {
+    catch_unwind(AssertUnwindSafe(f))
+        .map_err(|_| std::mem::take(&mut *PANIC.lock().unwrap_or_else(|e| e.into_inner())))
+}
+
+impl Plan {
+    fn wants(&self, key: &str) -> bool {
+        let has = |l: &[String]| l.iter().any(|x| x == key);
+        !has(&self.skip) && (self.only.is_empty() || has(&self.only))
+    }
+
+    /// Times `work`, and then lets `look` measure what came out of it. The time and the
+    /// memory are those of `work` alone. The result goes back to the caller when there
+    /// is one.
+    fn step<T>(
+        &self,
+        key: &str,
+        work: impl FnOnce() -> Result<T, String>,
+        look: impl FnOnce(&T, &mut Map<String, Value>),
+    ) -> Option<T> {
+        if !self.wants(key) {
+            return None;
+        }
+        say(json!({ "start": key }));
+        let mut line = Map::new();
+        line.insert("step".into(), key.into());
+        let clock = Instant::now();
+        let (memory, made) = mem::count(|| guard(work));
+        let seconds = clock.elapsed().as_secs_f64();
+        line.insert("s".into(), json!(seconds));
+        line.insert("mem".into(), json!(memory.peak));
+        let out = match made {
+            Ok(Ok(x)) => {
+                // Someone who watches the clock should know that the step itself is over.
+                say(json!({ "start": format!("{key}:look"), "s": seconds, "mem": memory.peak }));
+                if let Err(text) = guard(|| look(&x, &mut line)) {
+                    line.insert("look_panic".into(), text.into());
+                }
+                Some(x)
+            }
+            Ok(Err(text)) => {
+                line.insert("refused".into(), text.into());
+                None
+            }
+            Err(text) => {
+                line.insert("panic".into(), text.into());
+                None
+            }
+        };
+        say(Value::Object(line));
+        out
+    }
+}
+
+fn point(p: Vec3) -> Value {
+    json!([p.x, p.y, p.z])
+}
+
+/// Measures a body that an operation made, and lets both judges of the kernel look at it.
+fn facts(b: &Body, tol: f64) -> Value {
+    let m = mass::mass(b);
+    let mut out = Map::new();
+    out.insert("volume".into(), json!(m.volume));
+    out.insert("area".into(), json!(m.area));
+    out.insert("faces".into(), json!(b.face_count()));
+    if let Err(e) = topo::check(b, tol) {
+        out.insert("check".into(), e.to_string().into());
+    }
+    // The audit looks at every face from two points beside every face.
+    if b.face_count() <= 1000
+        && let Err(e) = audit::audit_body(b)
+    {
+        out.insert("audit".into(), e.to_string().into());
+    }
+    Value::Object(out)
+}
+
+fn text<T>(r: Result<T, BooleanError>, what: &str) -> Result<T, String> {
+    r.map_err(|e| format!("{what}: {e}"))
+}
+
+/// The area that a plane cuts out of a mesh.
+fn slice(m: &Mesh, o: Vec3, n: Vec3) -> f64 {
+    let mut twice = 0.0;
+    for t in 0..m.triangles.len() {
+        let c = m.corners(t).map(|p| p - o);
+        let h = c.map(|p| p.dot(n));
+        // The end where the border of the triangle goes up through the plane, and the
+        // one where it comes down.
+        let mut ends = [None; 2];
+        for i in 0..3 {
+            let j = (i + 1) % 3;
+            if (h[i] > 0.0) != (h[j] > 0.0) {
+                ends[(h[i] > 0.0) as usize] = Some(c[i].lerp(c[j], h[i] / (h[i] - h[j])));
+            }
+        }
+        if let [Some(up), Some(down)] = ends {
+            twice += up.cross(down).dot(n);
+        }
+    }
+    (0.5 * twice).abs()
+}
+
+/// The axes of the world, from the longest side of the box to the shortest.
+fn axes(size: Vec3) -> [Vec3; 3] {
+    let mut all = [(size.x, Vec3::X), (size.y, Vec3::Y), (size.z, Vec3::Z)];
+    all.sort_by(|a, b| b.0.total_cmp(&a.0));
+    all.map(|a| a.1)
+}
+
+fn kinds(b: &Body) -> Value {
+    let mut n = [0; 6];
+    for (_, f) in b.faces() {
+        let k = match f.surface {
+            Surface::Plane(_) => 0,
+            Surface::Cylinder { .. } => 1,
+            Surface::Cone { .. } => 2,
+            Surface::Sphere { .. } => 3,
+            Surface::Torus { .. } => 4,
+            Surface::Nurbs(_) => 5,
+        };
+        n[k] += 1;
+    }
+    json!(n)
+}
+
+/// The steps that every solid goes through.
+fn measure(plan: &Plan, i: usize, b: &Body, off: f64, tol: f64) {
+    let bb = b.bbox();
+    say(json!({
+        "solid": i, "faces": b.face_count(), "edges": b.edge_count(), "kinds": kinds(b),
+        "off": off, "box": [point(bb.min), point(bb.max)],
+    }));
+    let key = |s: &str| format!("{i}/{s}");
+    let words = |e: &dyn std::fmt::Display| e.to_string();
+    plan.step(&key("check"), || topo::check(b, tol).map_err(|e| words(&e)), |_, _| ());
+    plan.step(
+        &key("mass"),
+        || Ok(mass::mass(b)),
+        |m, l| {
+            l.insert("volume".into(), json!(m.volume));
+            l.insert("area".into(), json!(m.area));
+            l.insert("centroid".into(), point(m.centroid));
+            l.insert("error".into(), json!(m.error));
+        },
+    );
+    plan.step(&key("audit"), || audit::audit_body(b).map_err(|e| words(&e)), |_, _| ());
+}
+
+/// The steps for a few solids of each file.
+fn work(plan: &Plan, i: usize, b: &Body, tol: f64) {
+    let key = |s: &str| format!("{i}/{s}");
+    let bb: Aabb = b.bbox();
+    let (size, mid, diagonal) = (bb.size(), bb.center(), bb.diagonal());
+    let [long, middle, short] = axes(size);
+    let half = |a: Vec3| 0.5 * size.dot(a);
+
+    let mut fine = None;
+    for (name, part) in [("mesh", 1e-3), ("fine", 1e-4)] {
+        let opt = MeshOptions { chord: part * diagonal, ..MeshOptions::default() };
+        let made = plan.step(
+            &key(name),
+            || Ok(mesh(b, &opt)),
+            |m, l| {
+                l.insert("chord".into(), json!(opt.chord));
+                l.insert("closed".into(), json!(m.is_closed()));
+                l.insert("bad".into(), json!(m.bad_faces.len()));
+                l.insert("triangles".into(), json!(m.triangles.len()));
+                l.insert("volume".into(), json!(m.volume()));
+                l.insert("area".into(), json!(m.area()));
+            },
+        );
+        fine = made.or(fine);
+    }
+
+    plan.step(
+        &key("save"),
+        || {
+            let bytes = save::Writer::new().add(b, "");
+            let back = save::read(&bytes).and_then(|s| s.body(0)).map_err(|e| e.to_string())?;
+            Ok((bytes, back))
+        },
+        |(bytes, back), l| {
+            l.insert("bytes".into(), json!(bytes.len()));
+            l.insert("same".into(), json!(save::Writer::new().add(back, "") == *bytes));
+            l.insert("of".into(), facts(back, tol));
+        },
+    );
+
+    plan.step(
+        &key("step"),
+        || {
+            let mut file = Vec::new();
+            let opt =
+                WriteOptions { time: Some("2026-01-01T00:00:00".into()), ..Default::default() };
+            heartwood_step::write(&[b], &opt, &mut file).map_err(|e| format!("write: {e}"))?;
+            let got = read_assembly(&file, &ReadOptions { check: false });
+            got.map_err(|e| format!("read: {e}")).map(|r| (file.len(), r.0, r.1))
+        },
+        |(bytes, back, warnings), l| {
+            l.insert("bytes".into(), json!(bytes));
+            l.insert("solids".into(), json!(back.solids.len()));
+            let texts: Vec<_> = warnings.iter().take(3).map(|w| &w.message).collect();
+            l.insert("warnings".into(), json!(texts));
+            if let Some(s) = back.solids.first() {
+                l.insert("off".into(), json!(s.tolerance));
+                l.insert("of".into(), facts(&s.body, s.tolerance.max(tol)));
+            }
+        },
+    );
+
+    let turn = Transform::rotate(vec3(10.0, -20.0, 30.0), vec3(1.0, 2.0, 3.0), 1.0);
+    plan.step(
+        &key("turn"),
+        || Ok(b.transformed(&turn)),
+        |t, l| {
+            l.insert("of".into(), facts(t, tol));
+        },
+    );
+
+    plan.step(
+        &key("section"),
+        || relate::section(b, mid, long).map_err(|e| e.to_string()),
+        |s, l| {
+            l.insert("area".into(), json!(s.area()));
+            l.insert("outlines".into(), json!(s.outlines.len()));
+            // A plane along a flat face gives another area on each of its sides.
+            if let Some(m) = &fine {
+                let near = [-1e-5, 0.0, 1e-5].map(|d| slice(m, mid + long * (d * diagonal), long));
+                l.insert("slices".into(), json!(near));
+            }
+        },
+    );
+
+    let beside = b.transformed(&Transform::translate(Vec3::X * (size.x + 0.05 * diagonal)));
+    plan.step(
+        &key("distance"),
+        || relate::distance(b, &beside).map_err(|e| e.to_string()),
+        |d, l| {
+            l.insert("dist".into(), json!(d.dist));
+            l.insert("p".into(), json!([point(d.p[0]), point(d.p[1])]));
+        },
+    );
+
+    // A box that holds one half of the solid.
+    let reach = vec3(1.0, 1.0, 1.0) * (0.1 * diagonal);
+    let low = bb.min - reach;
+    let high = bb.max + reach - middle * (half(middle) + 0.1 * diagonal);
+    let tool = primitives::block_between(low, high);
+    let halves = plan.step(
+        &key("halves"),
+        || {
+            let one = text(intersect(b, &tool), "intersect")?;
+            Ok([one, text(subtract(b, &tool), "subtract")?])
+        },
+        |h, l| {
+            l.insert("of".into(), json!([facts(&h[0], tol), facts(&h[1], tol)]));
+        },
+    );
+    if let Some([one, two]) = halves {
+        plan.step(
+            &key("join"),
+            || text(union(&one, &two), "union"),
+            |u, l| {
+                l.insert("of".into(), facts(u, tol));
+            },
+        );
+    }
+
+    // A rod through the middle, along the shortest side.
+    let r = 0.3 * half(middle);
+    let from = mid - short * (1.2 * half(short) + 0.01 * diagonal);
+    let rod = primitives::cylinder(
+        &Frame::from_z(from, short),
+        r,
+        2.0 * (1.2 * half(short) + 0.01 * diagonal),
+    );
+    let slid = Transform::translate(long * (0.2 * half(long)));
+    let shifted = Transform::translate(vec3(0.031, 0.017, 0.043) * diagonal);
+    let tools =
+        [("drill", rod), ("slide", b.transformed(&slid)), ("shift", b.transformed(&shifted))];
+    for (name, tool) in &tools {
+        plan.step(
+            &key(name),
+            || {
+                let rest = text(subtract(b, tool), "subtract")?;
+                Ok([rest, text(intersect(b, tool), "intersect")?])
+            },
+            |h, l| {
+                l.insert("of".into(), json!([facts(&h[0], tol), facts(&h[1], tol)]));
+            },
+        );
+    }
+}
+
+pub fn run(args: &[String]) {
+    set_hook(Box::new(|info| {
+        let what = info.payload();
+        let what = what
+            .downcast_ref::<String>()
+            .cloned()
+            .or_else(|| what.downcast_ref::<&str>().map(|s| s.to_string()));
+        let place = info.location().map_or(String::new(), |l| format!("{}:{}", l.file(), l.line()));
+        let text = format!("{} at {place}", what.unwrap_or_default());
+        *PANIC.lock().unwrap_or_else(|e| e.into_inner()) = text;
+    }));
+    let after = |name: &str| args.iter().position(|a| a == name).and_then(|i| args.get(i + 1));
+    let list =
+        |name: &str| after(name).map_or(Vec::new(), |l| l.split(',').map(String::from).collect());
+    let plan = Plan { skip: list("--skip"), only: list("--only") };
+    let most = after("--most").map_or(2, |n| n.parse().expect("number of solids"));
+    let data = std::fs::read(&args[0]).expect("a file that can be read");
+
+    // Reading is not optional, because everything else needs it.
+    let read = Plan { skip: Vec::new(), only: Vec::new() };
+    let made = read.step(
+        "read",
+        || read_assembly(&data, &ReadOptions { check: false }).map_err(|e| e.to_string()),
+        |(a, warnings), l| {
+            l.insert("solids".into(), json!(a.solids.len()));
+            l.insert("placed".into(), json!(a.count()));
+            let texts = warnings.iter().take(20);
+            let texts: Vec<_> =
+                texts.map(|w| json!([format!("{:?}", w.kind), w.message])).collect();
+            l.insert("warnings".into(), json!(texts));
+            l.insert("warned".into(), json!(warnings.len()));
+        },
+    );
+    let Some((assembly, _)) = made else { return };
+
+    // Every solid once, in the first of its places.
+    let mut seen = vec![false; assembly.solids.len()];
+    let mut solids = Vec::new();
+    for p in assembly.placed() {
+        if !std::mem::replace(&mut seen[p.solid], true) {
+            let off = assembly.tolerance(&p);
+            solids.push((assembly.body(&p), off, off.max(1e-6)));
+        }
+    }
+    for (i, (b, off, tol)) in solids.iter().enumerate() {
+        measure(&plan, i, b, *off, *tol);
+    }
+    let mut order: Vec<usize> = (0..solids.len()).collect();
+    order.sort_by_key(|&i| (std::cmp::Reverse(solids[i].0.face_count()), i));
+    for &i in order.iter().take(most) {
+        let (b, _, tol) = &solids[i];
+        if !b.is_empty() {
+            work(&plan, i, b, *tol);
+        }
+    }
+    say(json!({ "end": true }));
+}

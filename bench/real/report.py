@@ -1,0 +1,107 @@
+"""Puts the results of many runs together: a table of all steps, and what goes wrong, by cause.
+
+    python bench/real/report.py target/remote/1224-*/run-*.txt
+    python bench/real/report.py --cause "the mesh is open" LOGS     the solids behind a cause
+    python bench/real/report.py --file NAME LOGS                    all that is known about one file
+"""
+import argparse, base64, collections, glob, json, statistics, sys, zlib
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import judge
+
+
+def records(logs):
+    out = {}
+    for log in logs:
+        for path in glob.glob(log) or [log]:
+            with open(path, encoding="utf-8", errors="replace") as f:
+                for line in f:
+                    if line.startswith("R "):
+                        r = json.loads(zlib.decompress(base64.b64decode(line[2:])))
+                        out[r["source"].split("/")[0], r["name"]] = r
+    return list(out.values())
+
+
+def ms(s): return f"{1e3 * s:.3g}" if s < 1 else f"{1e3 * s:,.0f}"
+
+
+def main():
+    sys.stdout.reconfigure(encoding="utf-8")
+    a = argparse.ArgumentParser()
+    a.add_argument("logs", nargs="+"); a.add_argument("--cause"); a.add_argument("--step"); a.add_argument("--file"); a.add_argument("--most", type=int, default=2)
+    a.add_argument("--rows", type=int, default=60)
+    a = a.parse_args()
+    all_ = records(a.logs)
+    if a.file:
+        for r in all_:
+            if a.file in r["name"]:
+                print(json.dumps(r["file"]))
+                for who in ("ours", "theirs"):
+                    for l in r[who]: print(who, json.dumps(l))
+                for f in judge.facts(r): print({k: v for k, v in f.items() if v not in ("", None)})
+        return
+    broken = [r for r in all_ if "broken" in r]
+    fine = [r for r in all_ if "broken" not in r]
+    print(f"{len(all_)} files, {len(broken)} of them broke the tool itself")
+    for r in broken[:5]: print("  ", r["name"], r["broken"][:300])
+    empty = [r for r in fine if not r["file"]["solids"] + r["file"]["facets"]]
+    print(f"{len(empty)} files hold no solid: {collections.Counter(('sheets' if r['file']['sheets'] else 'tessellated' if r['file']['tessellated'] else 'nothing') for r in empty)}")
+    print("programs:", collections.Counter(r["file"]["program"] for r in fine).most_common(12))
+
+    tally = {w: collections.defaultdict(collections.Counter) for w in ("ours", "theirs")}
+    groups = collections.defaultdict(list)
+    times = collections.defaultdict(list)
+    solids = good = files_good = files = 0
+    due = sum(r["file"]["solids"] + r["file"]["facets"] for r in fine)
+    for r in fine:
+        facts = judge.facts(r)
+        # A solid that is not sound to begin with does not count for the later steps.
+        starts = {i: True for i in (l["solid"] for l in r["ours"] if "solid" in l)}
+        for f in facts:
+            if f["who"] == "ours" and f["solid"] is not None and (f["step"] in ("check", "audit") and f["verdict"] != "right" or f["step"] == "mass" and f["verdict"] not in ("right", "unclear")):
+                starts[f["solid"]] = False
+        solids += len(starts); good += sum(starts.values())
+        for f in facts:
+            sound = f["solid"] is None or starts.get(f["solid"], True) or f["step"] in ("check", "audit", "mass")
+            if f["step"] != "warning" and (sound or f["who"] == "theirs"): tally[f["who"]][f["step"]][f["verdict"]] += 1
+            if f["who"] == "ours" and f["verdict"] != "right":
+                groups[f["step"], f["verdict"], f["why"], sound].append((r, f))
+        one = {l["step"]: l for l in r["ours"] if "step" in l}; two = {l["step"]: l for l in r["theirs"] if "step" in l}
+        pairs = dict(next((l["match"] for l in r["theirs"] if "match" in l), []))
+        for key, l in one.items():
+            i, _, name = key.partition("/")
+            other = two.get(f"{pairs.get(int(i))}/{name}" if name in ("mass", "check") else key) if name else two.get("read")
+            if other and "s" in l and "s" in other and not judge.broke(l) and not judge.broke(other):
+                times[name or "read"].append((l["s"], other["s"], r["name"]))
+    print(f"\n{due} solids are written in the files, {solids} were read, {good} of them are sound\n")
+
+    tools = collections.Counter(judge.broke(l)[1] for r in fine for w in ("ours", "theirs") for l in r[w] if "tool" in l)
+    for text, n in tools.most_common(): print(f"MISTAKE OF THIS TOOL, {n} times: {text}")
+    words = ["right", "refused", "wrong", "panic", "late", "died", "unclear"]
+    print("| step | tried | " + " | ".join(words) + " | right | OpenCASCADE right | ms | OpenCASCADE ms | slowest ms | OpenCASCADE slowest ms |")
+    print("|---" * (len(words) + 8) + "|")
+    for step in judge.STEPS:
+        c, o = tally["ours"][step], tally["theirs"][step]
+        n, m = sum(c.values()), sum(o.values())
+        if not n: continue
+        t = times.get(step, [])
+        med = [ms(statistics.median(x[k] for x in t)) if t else "" for k in (0, 1)]
+        top = [ms(max(x[k] for x in t)) if t else "" for k in (0, 1)]
+        print(f"| {step} | {n} | " + " | ".join(str(c[w] or "") for w in words) + f" | {100 * c['right'] / n:.1f}% | {f'{100 * o['right'] / m:.1f}%' if m else ''} | {med[0]} | {med[1]} | {top[0]} | {top[1]} |")
+
+    print("\nWhat goes wrong, by the number of files\n")
+    order = sorted(groups.items(), key=lambda g: (-len({x[0]["name"] for x in g[1]}), g[0]))
+    shown = 0
+    for (step, verdict, why, sound), found in order:
+        if a.cause and a.cause not in why or a.step and a.step != step: continue
+        if not a.cause and not a.step and shown >= a.rows: break
+        shown += 1
+        names = list(dict.fromkeys(x[0]["name"] for x in found))
+        print(f"{len(names):5} files {len(found):5} solids  {step:8} {verdict:8} {'' if sound else '(the solid was not sound) '}{why}")
+        for r, f in found[:a.most]:
+            n = " ".join(f"{x:.9g}" if isinstance(x, (int, float)) else str(x) for x in f.get("numbers", []))
+            print(f"          {r['source']} {r['name']} solid {f['solid']}  {n}  {f.get('text', '')[:200]}")
+
+
+if __name__ == "__main__": main()
