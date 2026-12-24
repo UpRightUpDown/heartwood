@@ -29,6 +29,7 @@ version = "0.1.0"
 dependencies = [
  "kernel-bench",
  "vcad-kernel",
+ "vcad-kernel-math",
 ]
 
 [[package]]

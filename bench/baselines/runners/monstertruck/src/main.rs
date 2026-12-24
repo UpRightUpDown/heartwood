@@ -10,6 +10,7 @@ use monstertruck::modeling::builder::SweepAngle::Closed;
 use monstertruck::modeling::*;
 use monstertruck::solid;
 use std::collections::HashSet;
+use std::panic::{AssertUnwindSafe, catch_unwind};
 
 struct Monstertruck {
     tolerance: f64,
@@ -109,7 +110,9 @@ impl Kernel for Monstertruck {
         Ok(volume(a, 1e-3))
     }
     fn check(&mut self, a: &Solid) -> Res<Option<String>> {
-        Ok((!a.is_geometric_consistent()).then(|| "is_geometric_consistent says no".into()))
+        // Its check may not know the curves that its own booleans make.
+        let fine = catch_unwind(AssertUnwindSafe(|| a.is_geometric_consistent())).map_err(|_| Error::Unsupported)?;
+        Ok((!fine).then(|| "is_geometric_consistent says no".into()))
     }
     fn counts(&mut self, a: &Solid) -> Option<[usize; 3]> {
         let shells = || a.boundaries().iter();

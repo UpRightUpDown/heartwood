@@ -80,9 +80,10 @@ impl Kernel for Smlib {
         boolean(all, BooleanOp::Union)
     }
     fn cut_all(&mut self, a: &Brep, tools: &[&Brep]) -> Res<Brep> {
-        let mut all = vec![a];
-        all.extend(tools);
-        boolean(&all, BooleanOp::Difference)
+        // Its difference of many bodies is not the first one without the rest.
+        let tools = if tools.len() > 1 { boolean(tools, BooleanOp::Union)? } else { copies(tools)?.remove(0) };
+        let a = copies(&[a])?.remove(0);
+        Ok(smlib::boolean(a, tools, BooleanOp::Difference)?)
     }
     fn fillet(&mut self, a: &Brep, at: &[Vec3], r: f64) -> Res<Brep> {
         let mut a = aside(|| a.copy())?;
@@ -114,7 +115,8 @@ impl Kernel for Smlib {
         to_frame(a.copy()?, to)
     }
     fn volume(&mut self, a: &Brep) -> Res<f64> {
-        Ok(a.volume(1e-9)?)
+        // It gives up on some solids when asked for more than it can do.
+        Ok(a.volume(1e-9).or_else(|_| a.volume(1e-6)).or_else(|_| a.volume(1e-4))?)
     }
     fn check(&mut self, a: &Brep) -> Res<Option<String>> {
         Ok((!a.is_manifold_solid()).then(|| "is_manifold_solid says no".into()))

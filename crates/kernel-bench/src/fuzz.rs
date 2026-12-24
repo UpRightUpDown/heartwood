@@ -42,7 +42,7 @@ fn boolean<K: Kernel>(k: &mut K, op: &str, a: &Shape, b: &Shape) -> Res<Value> {
         })?;
         if run == 0 {
             times = Times::default();
-            let issue = match k.check(&out) {
+            let issue = match guard(|| k.check(&out)) {
                 Ok(found) => found,
                 Err(Error::Unsupported) => None,
                 Err(e) => Some(format!("the check gave up: {e:?}")),

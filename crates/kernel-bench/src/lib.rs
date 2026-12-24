@@ -41,8 +41,10 @@ pub fn folder() -> PathBuf {
 /// Answers the command in `args`. Panics of the kernel become rows with an error.
 pub fn run<K: Kernel>(k: &mut K, args: &[String]) {
     let words: Vec<&str> = args.iter().map(String::as_str).collect();
-    let quiet = std::panic::take_hook();
-    std::panic::set_hook(Box::new(|_| {}));
+    // With `BENCH_LOUD`, a panic of the kernel says where it happened.
+    let loud = std::panic::take_hook();
+    let show = std::env::var_os("BENCH_LOUD").is_some();
+    std::panic::set_hook(Box::new(move |p| if show { loud(p) }));
     match words[..] {
         ["time", ..] => {
             let cases = Cases::load(&folder());
@@ -65,5 +67,5 @@ pub fn run<K: Kernel>(k: &mut K, args: &[String]) {
         ["clock"] => println!("{}", clock::test()),
         _ => eprintln!("use: time [CASE...] | memory CASE | fuzz FROM [TO] | clock"),
     }
-    std::panic::set_hook(quiet);
+    drop(std::panic::take_hook());
 }

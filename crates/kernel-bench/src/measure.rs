@@ -105,7 +105,7 @@ fn describe<K: Kernel>(k: &mut K, c: &Case, out: &Out<K::Solid>) -> Res<Value> {
     Ok(match out {
         Out::Solid(s) => {
             let mut row = volume(optional(k.volume(s))?);
-            row["issue"] = match optional(k.check(s)) {
+            row["issue"] = match optional(guard(|| k.check(s))) {
                 Ok(found) => json!(found.flatten()),
                 Err(e) => json!(format!("the check gave up: {e:?}")),
             };

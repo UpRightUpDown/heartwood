@@ -109,6 +109,21 @@ def main():
             print(f"| {c} | {name} | {number(v)} {unit} | {number(o)} {unit} | {f:.2f} | {title(n)} | {mode} |")
         print()
 
+    print("## How many cases each kernel gets right\n")
+    print("Any way of running it counts. `invalid` are right volumes that the kernel's own check turns down.\n")
+    print("| Kernel | Licence | Right | Wrong | Failed | Too slow | No function | Invalid |\n|---|---|---:|---:|---:|---:|---:|---:|")
+    for n in data:
+        found = best(data[n], table[n], "time", lambda m: True, lambda r: r["cpu_ms"][0])
+        why = [f[1] for f in found.values()]
+        invalid = sum(1 for f in found.values() if f[1] is None and f[2].get("issue"))
+        slow = sum(1 for w in why if w and w.startswith("over"))
+        print(f"| {title(n)} | {table[n]['licence']} | {why.count(None)} | {why.count('wrong')} | {why.count('failed')} | {slow} | {why.count('-')} | {invalid} |")
+    print("\nThe wrong answers, with how far the volume is off:\n")
+    for n in others:
+        bad = [(c, f[2]) for c, f in best(data[n], table[n], "time", lambda m: True, lambda r: r["cpu_ms"][0]).items() if f[1] == "wrong"]
+        if bad: print(f"- {title(n)}: " + ", ".join(f"{c} ({r['off']:.0e})" if r.get("off") is not None else f"{c} ({r['count']:,} instead of {r['count_right']:,})" for c, r in bad))
+    print()
+
     print("## What Heartwood gets wrong or cannot do\n")
     seen = {}
     for r in data[ours]["time"]:

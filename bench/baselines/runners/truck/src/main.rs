@@ -8,6 +8,7 @@
 use kernel_bench::{Error, Frame, Kernel, Mesh, Res, Shape, Vec3};
 use std::collections::HashSet;
 use std::f64::consts::TAU;
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use truck_meshalgo::prelude::*;
 use truck_modeling::*;
 use truck_stepio::out;
@@ -137,9 +138,10 @@ impl Kernel for Truck {
         Ok(a.iter().map(|s| volume(s, 1e-3)).sum())
     }
     fn check(&mut self, a: &Vec<Solid>) -> Res<Option<String>> {
-        Ok(a.iter()
-            .any(|s| !s.is_geometric_consistent())
-            .then(|| "is_geometric_consistent says no".into()))
+        // Its check is not written for the curves that its own booleans make.
+        let fine = || a.iter().all(|s| s.is_geometric_consistent());
+        let fine = catch_unwind(AssertUnwindSafe(fine)).map_err(|_| Error::Unsupported)?;
+        Ok((!fine).then(|| "is_geometric_consistent says no".into()))
     }
     fn counts(&mut self, a: &Vec<Solid>) -> Option<[usize; 3]> {
         let shells = || a.iter().flat_map(|s| s.boundaries());
