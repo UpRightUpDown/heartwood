@@ -347,8 +347,12 @@ fn run(seed: u64) -> Ran {
             bb.center() + vec3(s.x * v.x, s.y * v.y, s.z * v.z) * 0.5
         };
         let (x, y) = (winding(&b, p), winding(&c, p));
+        if x.abs().min((x - 1.0).abs()) > 1e-3 {
+            // The boolean before it went wrong.
+            return Ran::Skipped;
+        }
         if y.abs().min((y - 1.0).abs()) > 1e-3 {
-            panic!("{}: winds {y} times around {p:?}, {x} before", what());
+            panic!("{}: winds {y} times around {p:?}", what());
         }
         if (x - y).abs() <= 1e-3 {
             continue;

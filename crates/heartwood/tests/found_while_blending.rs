@@ -1,13 +1,15 @@
 //! Bugs in other modules that the random blends ran into. Each test fails for
 //! now. Remove `ignore` once the module is fixed.
 
+use heartwood::audit::winding;
 use heartwood::boolean::subtract;
 use heartwood::geom::Surface;
-use heartwood::intersect::{SurfacePair, intersect_surfaces};
+use heartwood::intersect::{SurfacePair, curve_surface, intersect_surfaces};
 use heartwood::math::vec::{vec2, vec3};
 use heartwood::math::{Aabb, Frame, Vec3};
-use heartwood::primitives::{cylinder, prism};
+use heartwood::primitives::{block, cylinder, prism};
 use heartwood::topo::check;
+use std::time::{Duration, Instant};
 
 fn curves(a: &Surface, b: &Surface) -> usize {
     let region = Aabb::from_points([vec3(-9.0, -9.0, -9.0), vec3(9.0, 9.0, 9.0)]);
@@ -45,4 +47,37 @@ fn a_torus_that_crosses_its_axis_and_a_cylinder() {
     let t = Surface::Torus { f: Frame::WORLD, major: 2.0, minor: 3.0 };
     let c = Surface::Cylinder { f: Frame::WORLD.at(vec3(-2.0, 1.0, 0.0)), r: 3.0 };
     assert!(curves(&t, &c) >= 1);
+}
+
+#[test]
+#[ignore = "boolean: returns a body that cuts through itself"]
+fn a_hole_across_another_one_that_touch_on_the_side() {
+    // The holes cross, and at (4, 5, 7) their walls also touch from inside. The
+    // result has none of the edges between them. `audit_body` passes it, since
+    // few of its points fall into the holes.
+    let b = block(&Frame::WORLD, vec3(24.0, 24.0, 16.0));
+    let down = cylinder(&Frame::from_z(vec3(6.0, 5.0, -1.0), Vec3::Z), 2.0, 18.0);
+    let along = cylinder(&Frame::from_z(vec3(7.0, -1.0, 7.0), Vec3::Y), 3.0, 26.0);
+    let b = subtract(&subtract(&b, &down).unwrap(), &along).unwrap();
+    // A point inside both holes.
+    let w = winding(&b, vec3(6.2, 5.3, 7.4));
+    assert!(w.abs() < 1e-6, "winds {w} times");
+}
+
+#[test]
+#[ignore = "intersect: up to half a second for one curve and one torus"]
+fn a_section_curve_and_a_thin_torus() {
+    let a = Surface::Cylinder { f: Frame::WORLD, r: 3.0 };
+    let b = Surface::Cylinder { f: Frame::from_z(vec3(1.5, 0.0, 3.0), Vec3::Y), r: 1.5 };
+    let region = Aabb::from_points([vec3(-9.0, -9.0, -9.0), vec3(9.0, 9.0, 9.0)]);
+    let SurfacePair::Meets { curves, .. } = intersect_surfaces(&a, &b, &region, 1e-7) else {
+        panic!("the cylinders cross");
+    };
+    let g = &curves[0];
+    for minor in [0.3, 0.02] {
+        let t = Surface::Torus { f: Frame::WORLD, major: 3.0 + minor, minor };
+        let clock = Instant::now();
+        curve_surface(&g.curve, g.t0, g.t1, &t, 1e-7);
+        assert!(clock.elapsed() < Duration::from_millis(1), "{:?} at {minor}", clock.elapsed());
+    }
 }
