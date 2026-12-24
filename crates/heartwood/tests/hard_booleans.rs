@@ -361,6 +361,41 @@ fn shells_that_touch_along_their_edges() {
     assert_eq!((c.face_count(), c.edge_count()), (84, 168));
 }
 
+/// A slot in the shape of a C and a bar in its opening. Along one line the slot
+/// lies below the bar, along another one the bar lies below the slot. Each solid
+/// has a wall that is flat, round about one axis or round about a point.
+#[test]
+fn holes_that_hook_around_each_other() {
+    let outline = |f: &Frame, pts: &[[f64; 2]]| {
+        prism(f, &pts.iter().map(|p| vec2(p[0] - 5.0, p[1] - 2.5)).collect::<Vec<_>>(), 30.0)
+    };
+    let inner = [[4.5, 0.0], [4.5, 1.0], [1.0, 1.0], [1.0, 4.0], [10.0, 4.0]];
+    let slot = [&[[0.0, 0.0]], &inner[..], &[[10.0, 5.0], [0.0, 5.0]]].concat();
+    let bar = [[2.0, 2.0], [6.0, 2.0], [6.0, 3.0], [2.0, 3.0]];
+    let solids = [
+        block_between(vec3(-6.0, -4.0, 9.0), vec3(6.0, 4.0, 10.0)),
+        cylinder(&Frame::from_z(vec3(0.0, -8.0, 0.0), Vec3::Y), 9.0, 16.0),
+        cylinder(&Frame::from_z(vec3(-8.0, 0.0, 0.0), Vec3::X), 9.0, 16.0),
+        sphere(&Frame::WORLD, 9.0),
+    ];
+    for turn in [0.0, 0.7, 1.9, 3.3, 5.0] {
+        let f = turned(Vec3::ZERO, Vec3::Z, turn);
+        let (slot, bar) = (outline(&f, &slot), outline(&f, &bar));
+        for solid in &solids {
+            let cut = |tool: &Body| volume(&intersect(solid, tool).unwrap());
+            let want = volume(solid) - cut(&slot) - cut(&bar);
+            let [_, _, rest] = all(solid, &union(&slot, &bar).unwrap());
+            assert!((rest - want).abs() < 1e-6, "{rest} and not {want}");
+            // One after the other, and a peg that goes back into the bar.
+            let c = subtract(&subtract(solid, &slot).unwrap(), &bar).unwrap();
+            check(&c, 1e-7).unwrap();
+            assert!((volume(&c) - want).abs() < 1e-6);
+            let [back, _, _] = all(&c, &intersect(solid, &bar).unwrap());
+            assert!((back - want - cut(&bar)).abs() < 1e-6);
+        }
+    }
+}
+
 /// The tip of the cone lies on the wall of the rod.
 #[test]
 #[ignore = "the volume is wrong until mass.rs is repaired"]

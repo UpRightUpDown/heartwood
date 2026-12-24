@@ -1131,29 +1131,41 @@ impl Chart {
         let mut union = |x: u32, y: u32| {
             let (x, y) = (find(&mut up, x), find(&mut up, y));
             up[x.max(y) as usize] = x.min(y);
+            x != y
         };
         if self.coords(false).b_periodic() {
-            self.torus_links(&mut union);
+            self.torus_links(&mut |x, y| {
+                union(x, y);
+            });
         } else {
             if n >= 8 && self.index.fins >= 24 && !self.closed_columns() {
                 self.make_tree();
             }
             for (i, l) in self.loops.iter().enumerate() {
-                // Any column that crosses the loop will do.
                 let Some(a) = l.widest(|_| true).map(|s| s.a0 + 0.4871 * s.da) else { continue };
-                let hits = self.column_below(a, i as u32);
-                let Some(k) = hits.iter().position(|h| h.lp == i as u32) else {
-                    // The sides of a slit that runs along a column.
-                    let low = l.segs.iter().map(|s| s.b0).fold(f64::INFINITY, f64::min);
-                    let hits = self.sorted_column(a, false);
-                    let below = hits.iter().rfind(|h| h.b < low);
-                    union(i as u32, below.map_or(n as u32, |h| h.lp));
-                    continue;
-                };
-                if self.inside_above(hits[k].up, false) {
-                    continue;
+                let mut at = i as u32;
+                loop {
+                    let hits = self.column_below(a, at);
+                    let below = match hits.iter().position(|h| h.lp == at) {
+                        Some(k) if self.inside_above(hits[k].up, false) => break,
+                        Some(k) => hits[..k].last().map(|h| h.lp),
+                        // The sides of a slit that runs along a column.
+                        None => {
+                            let segs = &self.loops[at as usize].segs;
+                            let low = segs.iter().map(|s| s.b0).fold(f64::INFINITY, f64::min);
+                            let hits = self.sorted_column(a, false);
+                            hits.iter().rfind(|h| h.b < low).map(|h| h.lp)
+                        }
+                    };
+                    // Two loops can each be below the other, in different columns.
+                    // Such links run in a circle and none leads out of it. All
+                    // loops of the circle have the face below them, so going on
+                    // down one column always ends at a loop outside.
+                    if union(at, below.unwrap_or(n as u32)) || below.is_none() {
+                        break;
+                    }
+                    at = below.unwrap();
                 }
-                union(i as u32, if k > 0 { hits[k - 1].lp } else { n as u32 });
             }
         }
         let groups = (0..n as u32).map(|i| find(&mut up, i)).collect();
