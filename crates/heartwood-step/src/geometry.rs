@@ -1,0 +1,645 @@
+//! Points, placements, curves and surfaces of a file, turned into kernel
+//! geometry in millimetres.
+
+use crate::error::ErrorKind;
+use crate::nurbs::{BsplineCurve, BsplineSurface};
+use crate::part21::{Entity, File, Result};
+use heartwood::geom::{Curve, Surface};
+use heartwood::math::{Frame, HALF_PI, Point, Vec3};
+use std::cell::Cell;
+
+/// Coordinates beyond this (in millimetres) are taken for garbage.
+const HUGE: f64 = 1e12;
+/// How far instances may refer to each other through wrappers.
+const MAX_DEPTH: u32 = 16;
+
+/// The last directions read, by instance number. Most placements of a file
+/// share a handful of them.
+type Directions = [Cell<(u64, Vec3)>; 16];
+
+/// Reads geometry in the units of one representation.
+pub struct Geometry<'f, 'a> {
+    pub file: &'f File<'a>,
+    /// Millimetres in one unit of length.
+    pub length: f64,
+    /// Radians in one unit of angle.
+    pub angle: f64,
+    recent: Directions,
+}
+
+/// A curve of the file. `same` is false when the kernel curve runs the other
+/// way.
+pub enum CurveIn {
+    Exact { curve: Curve, same: bool },
+    Spline { curve: BsplineCurve, same: bool },
+}
+
+/// A surface of the file. `same` is false when the kernel's natural normal
+/// points against that of the file.
+pub struct SurfaceIn {
+    pub surface: Surface,
+    pub same: bool,
+}
+
+impl<'f, 'a> Geometry<'f, 'a> {
+    pub fn new(file: &'f File<'a>, length: f64, angle: f64) -> Self {
+        let recent = std::array::from_fn(|_| Cell::new((u64::MAX, Vec3::ZERO)));
+        Geometry {
+            file,
+            length,
+            angle,
+            recent,
+        }
+    }
+    pub fn get(&self, id: u64) -> Result<Entity> {
+        self.file.get(id).ok_or_else(|| {
+            crate::StepError::new(ErrorKind::Missing, 0, format!("#{id} does not exist"))
+        })
+    }
+    fn wrong(&self, e: Entity, want: &str) -> crate::StepError {
+        let name = match self.file.record(e) {
+            Ok((n, _)) if !n.is_empty() => String::from_utf8_lossy(n).into_owned(),
+            _ => "a complex instance".into(),
+        };
+        self.file.error(
+            e,
+            ErrorKind::Type,
+            format!("expected {want} but found {name}"),
+        )
+    }
+    fn size(&self, e: Entity, v: f64) -> Result<f64> {
+        let v = v * self.length;
+        if v > 1e-9 && v < HUGE {
+            Ok(v)
+        } else {
+            Err(self.file.error(
+                e,
+                ErrorKind::Value,
+                format!("a size of {v} mm is out of range"),
+            ))
+        }
+    }
+
+    pub fn point(&self, id: u64) -> Result<Point> {
+        let e = self.get(id)?;
+        let (name, mut c) = self.file.record(e)?;
+        if name != b"CARTESIAN_POINT" {
+            return Err(self.wrong(e, "CARTESIAN_POINT"));
+        }
+        c.skip()?;
+        c.open()?;
+        let mut p = [0.0; 3];
+        for x in &mut p {
+            if !c.more() {
+                break;
+            }
+            *x = c.real()? * self.length;
+        }
+        let p = Vec3::new(p[0], p[1], p[2]);
+        if p.abs().max_elem() < HUGE {
+            Ok(p)
+        } else {
+            Err(self
+                .file
+                .error(e, ErrorKind::Value, "this point is too far away"))
+        }
+    }
+
+    pub fn direction(&self, id: u64) -> Result<Vec3> {
+        let slot = &self.recent[(id % 16) as usize];
+        let (known, d) = slot.get();
+        if known == id && id != u64::MAX {
+            return Ok(d);
+        }
+        let d = self.read_direction(id)?;
+        slot.set((id, d));
+        Ok(d)
+    }
+
+    fn read_direction(&self, id: u64) -> Result<Vec3> {
+        let e = self.get(id)?;
+        let (name, mut c) = self.file.record(e)?;
+        if name != b"DIRECTION" {
+            return Err(self.wrong(e, "DIRECTION"));
+        }
+        c.skip()?;
+        c.open()?;
+        let mut p = [0.0; 3];
+        for x in &mut p {
+            if !c.more() {
+                break;
+            }
+            *x = c.real()?;
+        }
+        let d = Vec3::new(p[0], p[1], p[2]);
+        // A unit vector stays as it is, to the last bit.
+        let n = d.norm();
+        if (n - 1.0).abs() < 1e-15 {
+            return Ok(d);
+        }
+        d.try_unit().ok_or_else(|| {
+            self.file
+                .error(e, ErrorKind::Value, "this direction has no length")
+        })
+    }
+
+    /// `AXIS2_PLACEMENT_3D`, or `AXIS1_PLACEMENT` with any x axis.
+    pub fn placement(&self, id: u64) -> Result<Frame> {
+        let e = self.get(id)?;
+        let (name, mut c) = self.file.record(e)?;
+        let full = match name {
+            b"AXIS2_PLACEMENT_3D" => true,
+            b"AXIS1_PLACEMENT" => false,
+            _ => return Err(self.wrong(e, "AXIS2_PLACEMENT_3D")),
+        };
+        c.skip()?;
+        let o = self.point(c.reference()?)?;
+        let z = match c.optional_reference()? {
+            Some(z) => self.direction(z)?,
+            None => Vec3::Z,
+        };
+        let x = if full && c.more() {
+            c.optional_reference()?
+        } else {
+            None
+        };
+        let x = match x {
+            Some(x) => self.direction(x)?,
+            None => Vec3::X,
+        };
+        Ok(Frame::from_zx(o, z, x))
+    }
+
+    pub fn curve(&self, id: u64) -> Result<CurveIn> {
+        self.curve_at(id, 0)
+    }
+
+    fn curve_at(&self, id: u64, depth: u32) -> Result<CurveIn> {
+        let e = self.get(id)?;
+        if depth > MAX_DEPTH {
+            return Err(self
+                .file
+                .error(e, ErrorKind::Value, "this curve refers to itself"));
+        }
+        let (name, mut c) = self.file.record(e)?;
+        let exact = |curve| Ok(CurveIn::Exact { curve, same: true });
+        match name {
+            b"LINE" => {
+                c.skip()?;
+                let o = self.point(c.reference()?)?;
+                exact(Curve::Line {
+                    o,
+                    d: self.vector(c.reference()?)?,
+                })
+            }
+            b"CIRCLE" => {
+                c.skip()?;
+                let f = self.placement(c.reference()?)?;
+                exact(Curve::Circle {
+                    f,
+                    r: self.size(e, c.real()?)?,
+                })
+            }
+            b"ELLIPSE" | b"HYPERBOLA" => {
+                c.skip()?;
+                let f = self.placement(c.reference()?)?;
+                let (a, b) = (self.size(e, c.real()?)?, self.size(e, c.real()?)?);
+                exact(match name {
+                    b"HYPERBOLA" => Curve::Hyperbola { f, a, b },
+                    _ if a == b => Curve::Circle { f, r: a },
+                    _ => Curve::Ellipse { f, a, b },
+                })
+            }
+            b"PARABOLA" => {
+                c.skip()?;
+                let f = self.placement(c.reference()?)?;
+                exact(Curve::Parabola {
+                    f,
+                    focal: self.size(e, c.real()?)?,
+                })
+            }
+            b"SURFACE_CURVE" | b"SEAM_CURVE" | b"INTERSECTION_CURVE" => {
+                c.skip()?;
+                self.curve_at(c.reference()?, depth + 1)
+            }
+            b"TRIMMED_CURVE" => {
+                c.skip()?;
+                let mut base = self.curve_at(c.reference()?, depth + 1)?;
+                c.skip()?;
+                c.skip()?;
+                if !c.boolean()? {
+                    match &mut base {
+                        CurveIn::Exact { same, .. } | CurveIn::Spline { same, .. } => {
+                            *same = !*same
+                        }
+                    }
+                }
+                Ok(base)
+            }
+            b"POLYLINE" => {
+                c.skip()?;
+                c.open()?;
+                let mut points = Vec::new();
+                while c.more() {
+                    points.push(self.point(c.reference()?)?);
+                }
+                let line = match points[..] {
+                    [a, .., b] => (b - a).try_unit().map(|d| (a, d)),
+                    _ => None,
+                };
+                match line {
+                    Some((o, d)) if points.iter().all(|p| (*p - o).reject(d).norm() < 1e-9) => {
+                        exact(Curve::Line { o, d })
+                    }
+                    _ => Err(self.unsupported(e, "a polyline with corners cannot be one edge")),
+                }
+            }
+            _ => match BsplineCurve::read(self.file, e, &mut |id| self.point(id))? {
+                Some(s) => Ok(match s.as_line_or_circle() {
+                    Some(curve) => CurveIn::Exact { curve, same: true },
+                    None => CurveIn::Spline {
+                        curve: s,
+                        same: true,
+                    },
+                }),
+                None => Err(self.wrong(e, "a curve")),
+            },
+        }
+    }
+
+    fn unsupported(&self, e: Entity, m: &str) -> crate::StepError {
+        self.file.error(e, ErrorKind::Unsupported, m)
+    }
+
+    fn vector(&self, id: u64) -> Result<Vec3> {
+        let e = self.get(id)?;
+        let (name, mut c) = self.file.record(e)?;
+        match name {
+            b"VECTOR" => {
+                c.skip()?;
+                let d = self.direction(c.reference()?)?;
+                let n = c.real()?;
+                if n == 0.0 {
+                    return Err(self
+                        .file
+                        .error(e, ErrorKind::Value, "this vector has no length"));
+                }
+                Ok(if n < 0.0 { -d } else { d })
+            }
+            b"DIRECTION" => self.direction(id),
+            _ => Err(self.wrong(e, "VECTOR")),
+        }
+    }
+
+    pub fn surface(&self, id: u64) -> Result<SurfaceIn> {
+        self.surface_at(id, 0)
+    }
+
+    fn surface_at(&self, id: u64, depth: u32) -> Result<SurfaceIn> {
+        let e = self.get(id)?;
+        if depth > MAX_DEPTH {
+            return Err(self
+                .file
+                .error(e, ErrorKind::Value, "this surface refers to itself"));
+        }
+        let (name, mut c) = self.file.record(e)?;
+        let natural = |surface| {
+            Ok(SurfaceIn {
+                surface,
+                same: true,
+            })
+        };
+        match name {
+            b"PLANE" => {
+                c.skip()?;
+                natural(Surface::Plane(self.placement(c.reference()?)?))
+            }
+            b"CYLINDRICAL_SURFACE" => {
+                c.skip()?;
+                let f = self.placement(c.reference()?)?;
+                natural(Surface::Cylinder {
+                    f,
+                    r: self.size(e, c.real()?)?,
+                })
+            }
+            b"SPHERICAL_SURFACE" => {
+                c.skip()?;
+                let f = self.placement(c.reference()?)?;
+                natural(Surface::Sphere {
+                    f,
+                    r: self.size(e, c.real()?)?,
+                })
+            }
+            b"CONICAL_SURFACE" => {
+                c.skip()?;
+                let f = self.placement(c.reference()?)?;
+                let r = c.real()? * self.length;
+                let a = c.real()? * self.angle;
+                if !(0.0..HUGE).contains(&r) || a.abs() < 1e-9 || a.abs() > HALF_PI - 1e-6 {
+                    return Err(self
+                        .file
+                        .error(e, ErrorKind::Value, "impossible size of a cone"));
+                }
+                natural(Surface::cone(f, r, a))
+            }
+            b"TOROIDAL_SURFACE" | b"DEGENERATE_TOROIDAL_SURFACE" => {
+                c.skip()?;
+                let f = self.placement(c.reference()?)?;
+                let (major, minor) = (self.size(e, c.real()?)?, self.size(e, c.real()?)?);
+                if major <= minor {
+                    return Err(self.unsupported(e, "a torus that meets itself is not supported"));
+                }
+                natural(Surface::Torus { f, major, minor })
+            }
+            b"SURFACE_OF_LINEAR_EXTRUSION" => {
+                c.skip()?;
+                let profile = self.exact_curve(c.reference()?, depth)?;
+                let d = self.vector(c.reference()?)?;
+                extrusion(&profile, d).ok_or_else(|| {
+                    self.unsupported(e, "only a line, or a circle square to it, can be extruded")
+                })
+            }
+            b"SURFACE_OF_REVOLUTION" => {
+                c.skip()?;
+                let profile = self.exact_curve(c.reference()?, depth)?;
+                let axis = self.placement(c.reference()?)?;
+                revolution(&profile, &axis).ok_or_else(|| {
+                    self.unsupported(
+                        e,
+                        "this profile does not turn into a plane, quadric or torus",
+                    )
+                })
+            }
+            b"RECTANGULAR_TRIMMED_SURFACE" | b"CURVE_BOUNDED_SURFACE" => {
+                c.skip()?;
+                self.surface_at(c.reference()?, depth + 1)
+            }
+            b"OFFSET_SURFACE" => {
+                c.skip()?;
+                let base = self.surface_at(c.reference()?, depth + 1)?;
+                let d = c.real()? * self.length;
+                let d = if base.same { d } else { -d };
+                let surface = match base.surface {
+                    Surface::Plane(f) => Surface::Plane(f.at(f.o + f.z * d)),
+                    Surface::Cylinder { f, r } => Surface::Cylinder { f, r: r + d },
+                    Surface::Sphere { f, r } => Surface::Sphere { f, r: r + d },
+                    Surface::Cone { f, r, sin, cos } => Surface::Cone {
+                        f: f.at(f.o - f.z * (d * sin)),
+                        r: r + d * cos,
+                        sin,
+                        cos,
+                    },
+                    Surface::Torus { f, major, minor } => Surface::Torus {
+                        f,
+                        major,
+                        minor: minor + d,
+                    },
+                };
+                let ok = match &surface {
+                    Surface::Cylinder { r, .. } | Surface::Sphere { r, .. } => *r > 1e-9,
+                    Surface::Torus { major, minor, .. } => *minor > 1e-9 && minor < major,
+                    _ => true,
+                };
+                if !ok || d.abs() > HUGE {
+                    return Err(self.unsupported(e, "this offset turns the surface inside out"));
+                }
+                Ok(SurfaceIn {
+                    surface,
+                    same: base.same,
+                })
+            }
+            _ => match BsplineSurface::read(self.file, e, &mut |id| self.point(id))? {
+                Some(s) => match s.as_plane() {
+                    Some(surface) => natural(surface),
+                    None => match s.to_surface() {
+                        Ok((surface, same)) => Ok(SurfaceIn { surface, same }),
+                        Err(m) => Err(self.unsupported(e, &m)),
+                    },
+                },
+                None => Err(self.wrong(e, "a surface")),
+            },
+        }
+    }
+
+    /// A profile curve. Direction matters for the normal of the swept surface.
+    fn exact_curve(&self, id: u64, depth: u32) -> Result<Curve> {
+        match self.curve_at(id, depth + 1)? {
+            CurveIn::Exact { curve, same: true } => Ok(curve),
+            CurveIn::Exact { curve, same: false } => Ok(match curve {
+                Curve::Line { o, d } => Curve::Line { o, d: -d },
+                Curve::Circle { f, r } => Curve::Circle { f: f.flipped(), r },
+                Curve::Ellipse { f, a, b } => Curve::Ellipse {
+                    f: f.flipped(),
+                    a,
+                    b,
+                },
+                c => c,
+            }),
+            CurveIn::Spline { .. } => {
+                Err(self.unsupported(self.get(id)?, "swept B-spline curves are not supported yet"))
+            }
+        }
+    }
+}
+
+/// `profile(u) + v d`
+fn extrusion(profile: &Curve, d: Vec3) -> Option<SurfaceIn> {
+    match profile {
+        Curve::Line { o, d: along } => {
+            let n = along.cross(d);
+            (n.norm() > 1e-9).then(|| SurfaceIn {
+                surface: Surface::Plane(Frame::from_zx(*o, n, *along)),
+                same: true,
+            })
+        }
+        Curve::Circle { f, r } if f.z.cross(d).norm() < 1e-9 => Some(SurfaceIn {
+            surface: Surface::Cylinder { f: *f, r: *r },
+            same: f.z.dot(d) > 0.0,
+        }),
+        _ => None,
+    }
+}
+
+/// The surface that `profile` sweeps when it turns about the z axis of `axis`.
+fn revolution(profile: &Curve, axis: &Frame) -> Option<SurfaceIn> {
+    let (o, z) = (axis.o, axis.z);
+    let foot = |p: Point| o + z * (p - o).dot(z);
+    let (surface, t) = match profile {
+        Curve::Line { o: p, d } => {
+            let along = d.dot(z);
+            let away = *p - foot(*p);
+            if d.cross(z).norm() < 1e-9 {
+                let r = away.norm();
+                if r < 1e-9 {
+                    return None;
+                }
+                (
+                    Surface::Cylinder {
+                        f: Frame::from_zx(foot(*p), z, away),
+                        r,
+                    },
+                    0.0,
+                )
+            } else if along.abs() < 1e-9 {
+                // On the side of the axis the file starts from. The other side
+                // has the opposite normal.
+                let t = if z.cross(away).cross(*d).norm() > 1e-9 {
+                    0.0
+                } else {
+                    1.0
+                };
+                (Surface::Plane(Frame::from_zx(foot(*p), z, *d)), t)
+            } else {
+                let square = d.cross(z).unit();
+                if (*p - o).dot(square).abs() > 1e-9 * (1.0 + away.norm()) {
+                    return None;
+                }
+                // A point of the profile on the side the file starts from.
+                let t = if away.norm() > 1e-9 { 0.0 } else { 1.0 };
+                let q = *p + *d * t;
+                let away = q - foot(q);
+                let out = d.dot(away.unit());
+                let up = if out * along > 0.0 { z } else { -z };
+                let half = heartwood::math::atan2(out.abs(), along.abs());
+                (
+                    Surface::cone(Frame::from_zx(foot(q), up, away), away.norm(), half),
+                    t,
+                )
+            }
+        }
+        Curve::Circle { f, r } => {
+            let c = foot(f.o);
+            let major = f.o.dist(c);
+            let reach = 1e-9 * (1.0 + r + major);
+            if f.z.dot(z).abs() > 1e-9 || (f.o - o).dot(f.z).abs() > reach {
+                return None;
+            }
+            // The half of the circle around its x axis counts for a sphere.
+            let t = if f.x.cross(z).norm() > 0.1 { 0.0 } else { 0.7 };
+            if major <= reach {
+                (
+                    Surface::Sphere {
+                        f: Frame::from_zx(c, z, f.x),
+                        r: *r,
+                    },
+                    t,
+                )
+            } else if major > *r {
+                (
+                    Surface::Torus {
+                        f: Frame::from_zx(c, z, f.o - c),
+                        major,
+                        minor: *r,
+                    },
+                    t,
+                )
+            } else {
+                return None;
+            }
+        }
+        _ => return None,
+    };
+    let (p, d) = profile.d1(t);
+    let natural = z.cross(p - o).cross(d);
+    Some(SurfaceIn {
+        same: natural.dot(surface.normal(p)) > 0.0,
+        surface,
+    })
+}
+
+/// A cone in a file reaches over its tip onto a second, mirrored cone. The
+/// kernel keeps one of the two: the one that `p` lies on.
+pub fn cone_side(s: Surface, p: Point) -> Surface {
+    let Surface::Cone { f, r, sin, cos } = &s else {
+        return s;
+    };
+    let Some(apex) = s.apex() else { return s };
+    let h = (p - apex).dot(f.z);
+    if h >= 0.0 {
+        return s;
+    }
+    // Same size of circle at the same distance on the other side of the tip.
+    let o = apex + (apex - f.o);
+    Surface::Cone {
+        f: f.flipped().at(o),
+        r: *r,
+        sin: *sin,
+        cos: *cos,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use heartwood::math::vec::vec3;
+
+    #[test]
+    fn swept_surfaces_become_analytic_with_the_right_normal() {
+        let axis = Frame::from_z(vec3(1.0, 2.0, 3.0), vec3(0.2, 0.3, 1.0));
+        let at = |x: f64, z: f64| axis.to_world(vec3(x, 0.0, z));
+        let up = Frame {
+            o: at(5.0, 1.0),
+            x: axis.x,
+            y: axis.z,
+            z: axis.x.cross(axis.z),
+        };
+        let profiles = [
+            Curve::line(at(4.0, 0.0), at(4.0, 3.0)),
+            Curve::line(at(1.0, 0.0), at(4.0, 0.0)),
+            Curve::line(at(4.0, 0.0), at(2.0, 3.0)),
+            Curve::line(at(0.0, 0.0), at(2.0, -3.0)),
+            Curve::Circle { f: up, r: 2.0 },
+            Curve::Circle {
+                f: up.at(at(0.0, 1.0)),
+                r: 2.0,
+            },
+        ];
+        for c in &profiles {
+            for flip in [false, true] {
+                let c = match c {
+                    Curve::Line { o, d } if flip => Curve::Line { o: *o, d: -*d },
+                    Curve::Circle { f, r } if flip => Curve::Circle {
+                        f: f.flipped(),
+                        r: *r,
+                    },
+                    c => c.clone(),
+                };
+                let s = revolution(&c, &axis).unwrap();
+                for k in 1..8 {
+                    let t = if matches!(c, Curve::Line { .. }) {
+                        if flip && c.eval(1.0).dist(at(0.0, 0.0)) < 2.0 {
+                            -0.3 * k as f64
+                        } else {
+                            0.3 * k as f64
+                        }
+                    } else {
+                        -1.4 + 0.33 * k as f64
+                    };
+                    let p = c.eval(t);
+                    let (_, d) = c.d1(t);
+                    let surface = cone_side(s.surface.clone(), p);
+                    assert!(surface.dist(p).abs() < 1e-12, "{surface:?}");
+                    let n = axis.z.cross(p - axis.o).cross(d);
+                    if n.norm() > 1e-3 {
+                        assert_eq!(n.dot(surface.normal(p)) > 0.0, s.same, "{c:?} {t}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_other_side_of_a_cone() {
+        let s = Surface::cone(
+            Frame::from_z(vec3(1.0, 0.0, 0.0), vec3(0.1, 1.0, 2.0)),
+            2.0,
+            0.5,
+        );
+        let apex = s.apex().unwrap();
+        let p = s.eval(heartwood::math::vec::vec2(0.7, 3.0));
+        let q = apex + (apex - p);
+        let t = cone_side(s.clone(), q);
+        assert!(t.dist(q).abs() < 1e-12 && t.apex().unwrap().dist(apex) < 1e-12);
+        assert_eq!(cone_side(s.clone(), p), s);
+    }
+}

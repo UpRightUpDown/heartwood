@@ -1,0 +1,712 @@
+//! Writing bodies to a file.
+
+use crate::fit::fit;
+use crate::number::{write_int, write_real};
+use crate::part21::encode_string;
+use crate::seams::{Corner, Cut, Plan};
+use crate::shells::lumps;
+use heartwood::Body;
+use heartwood::geom::{Curve, Surface};
+use heartwood::math::{Frame, Point, Vec3};
+use heartwood::topo::{Edge, FaceId};
+use std::collections::HashMap;
+use std::hash::{BuildHasherDefault, Hasher};
+use std::io::{self, Write};
+
+/// Which application protocol the file follows.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum Schema {
+    /// AP214, which every current system reads.
+    #[default]
+    Ap214,
+    Ap242,
+}
+
+#[derive(Clone, Debug)]
+pub struct WriteOptions {
+    /// Name of the product.
+    pub name: String,
+    pub schema: Schema,
+    /// Time for the file header, such as `2026-01-31T12:00:00`. The current
+    /// time in UTC when `None`. Set it to get the same bytes on every run.
+    pub time: Option<String>,
+    /// How far, in millimetres, a B-spline may lie from the exact intersection
+    /// curve it stands for.
+    pub tolerance: f64,
+}
+
+impl Default for WriteOptions {
+    fn default() -> Self {
+        WriteOptions {
+            name: "Part".into(),
+            schema: Schema::default(),
+            time: None,
+            tolerance: 1e-6,
+        }
+    }
+}
+
+/// Writes bodies as solids of one product, one `MANIFOLD_SOLID_BREP` or
+/// `BREP_WITH_VOIDS` for each connected solid. Lengths are millimetres.
+///
+/// Returns a message for each face that needs a seam but did not get one. Such
+/// a face is written without a seam, which other systems may reject.
+pub fn write(bodies: &[&Body], opts: &WriteOptions, out: impl Write) -> io::Result<Vec<String>> {
+    let mut w = Out {
+        buf: Vec::with_capacity(CHUNK + CHUNK / 4),
+        out,
+        next: 1,
+        directions: HashMap::default(),
+        last: ((Vec3::ZERO, Vec3::ZERO), (0, 0)),
+        tolerance: opts.tolerance.max(1e-9),
+        fitted: false,
+        finite: true,
+    };
+    let mut messages = Vec::new();
+    w.header(opts);
+    let mut items = vec![w.placement(&Frame::WORLD)];
+    for (i, b) in bodies.iter().enumerate() {
+        w.body(b, i, &mut items, &mut messages)?;
+    }
+    w.product(opts, &items);
+    w.buf.extend_from_slice(b"ENDSEC;\nEND-ISO-10303-21;\n");
+    w.flush()?;
+    w.out.flush()?;
+    Ok(messages)
+}
+
+/// A quick hash for vectors that are given by their bits.
+#[derive(Default)]
+struct BitHash(u64);
+
+impl Hasher for BitHash {
+    fn finish(&self) -> u64 {
+        self.0 ^ (self.0 >> 29)
+    }
+    fn write(&mut self, bytes: &[u8]) {
+        for b in bytes {
+            self.write_u64(*b as u64);
+        }
+    }
+    fn write_u64(&mut self, x: u64) {
+        self.0 = (self.0.rotate_left(23) ^ x).wrapping_mul(0x9e37_79b9_7f4a_7c15);
+    }
+}
+
+type Id = u64;
+
+const CHUNK: usize = 1 << 16;
+
+struct Out<W> {
+    buf: Vec<u8>,
+    out: W,
+    next: Id,
+    /// Directions are few and used often, so each is written once.
+    directions: HashMap<(u64, u64, u64), Id, BuildHasherDefault<BitHash>>,
+    /// The axes of the last placement and their instances.
+    last: ((Vec3, Vec3), (Id, Id)),
+    tolerance: f64,
+    /// Whether any curve had to be approximated.
+    fitted: bool,
+    finite: bool,
+}
+
+/// One use of an edge piece or of a cut in a loop.
+#[derive(Clone, Copy)]
+struct Use {
+    edge: Id,
+    fwd: bool,
+    from: Corner,
+}
+
+/// An edge or a part of one, as written.
+#[derive(Clone, Copy)]
+struct Piece {
+    id: Id,
+    from: Corner,
+    to: Corner,
+}
+
+impl<W: Write> Out<W> {
+    fn flush(&mut self) -> io::Result<()> {
+        if !self.finite {
+            let m = "a coordinate of the body is not a finite number";
+            return Err(io::Error::new(io::ErrorKind::InvalidData, m));
+        }
+        self.out.write_all(&self.buf)?;
+        self.buf.clear();
+        Ok(())
+    }
+
+    /// Hands the text on once there is a good amount of it.
+    fn flush_full(&mut self) -> io::Result<()> {
+        if self.buf.len() < CHUNK {
+            Ok(())
+        } else {
+            self.flush()
+        }
+    }
+
+    /// Starts an instance. [`Out::end`] closes it.
+    #[inline]
+    fn start(&mut self, name: &str) -> Id {
+        let id = self.next;
+        self.next += 1;
+        self.buf.push(b'#');
+        write_int(&mut self.buf, id);
+        self.buf.push(b'=');
+        self.buf.extend_from_slice(name.as_bytes());
+        id
+    }
+    #[inline]
+    fn end(&mut self) {
+        self.buf.extend_from_slice(b");\n");
+    }
+    #[inline]
+    fn raw(&mut self, s: &str) {
+        self.buf.extend_from_slice(s.as_bytes());
+    }
+    #[inline]
+    fn id(&mut self, id: Id) {
+        self.buf.push(b'#');
+        write_int(&mut self.buf, id);
+    }
+    fn ids(&mut self, ids: &[Id]) {
+        self.buf.push(b'(');
+        for (i, id) in ids.iter().enumerate() {
+            if i > 0 {
+                self.buf.push(b',');
+            }
+            self.id(*id);
+        }
+        self.buf.push(b')');
+    }
+    #[inline]
+    fn real(&mut self, x: f64) {
+        if x.is_finite() {
+            write_real(&mut self.buf, x);
+        } else {
+            self.finite = false;
+        }
+    }
+    fn xyz(&mut self, p: Vec3) {
+        self.buf.push(b'(');
+        self.real(p.x);
+        self.buf.push(b',');
+        self.real(p.y);
+        self.buf.push(b',');
+        self.real(p.z);
+        self.buf.push(b')');
+    }
+
+    fn point(&mut self, p: Point) -> Id {
+        let id = self.start("CARTESIAN_POINT('',");
+        self.xyz(p);
+        self.end();
+        id
+    }
+    fn direction(&mut self, d: Vec3) -> Id {
+        let key = (d.x.to_bits(), d.y.to_bits(), d.z.to_bits());
+        if let Some(&id) = self.directions.get(&key) {
+            return id;
+        }
+        let id = self.start("DIRECTION('',");
+        self.xyz(d);
+        self.end();
+        self.directions.insert(key, id);
+        id
+    }
+    fn placement(&mut self, f: &Frame) -> Id {
+        let o = self.point(f.o);
+        // Neighbours in a file mostly point the same way.
+        let (z, x) = if (f.z, f.x) == self.last.0 {
+            self.last.1
+        } else {
+            let ids = (self.direction(f.z), self.direction(f.x));
+            self.last = ((f.z, f.x), ids);
+            ids
+        };
+        let id = self.start("AXIS2_PLACEMENT_3D('',");
+        self.id(o);
+        self.raw(",");
+        self.id(z);
+        self.raw(",");
+        self.id(x);
+        self.end();
+        id
+    }
+    /// A curve or surface that is given by a placement and sizes.
+    fn placed(&mut self, name: &str, f: &Frame, sizes: &[f64]) -> Id {
+        let f = self.placement(f);
+        let id = self.start(name);
+        self.id(f);
+        for s in sizes {
+            self.buf.push(b',');
+            self.real(*s);
+        }
+        self.end();
+        id
+    }
+
+    fn surface(&mut self, s: &Surface) -> Id {
+        match s {
+            Surface::Plane(f) => self.placed("PLANE('',", f, &[]),
+            Surface::Cylinder { f, r } => self.placed("CYLINDRICAL_SURFACE('',", f, &[*r]),
+            Surface::Cone { f, r, sin, cos } => {
+                let half = heartwood::math::atan2(*sin, *cos);
+                self.placed("CONICAL_SURFACE('',", f, &[*r, half])
+            }
+            Surface::Sphere { f, r } => self.placed("SPHERICAL_SURFACE('',", f, &[*r]),
+            Surface::Torus { f, major, minor } => {
+                self.placed("TOROIDAL_SURFACE('',", f, &[*major, *minor])
+            }
+        }
+    }
+
+    /// A curve that carries an edge from `t0` to `t1`. `start` is the point
+    /// already written for the vertex there.
+    fn curve(&mut self, c: &Curve, t0: f64, t1: f64, start: (Point, Id)) -> Id {
+        match c {
+            Curve::Line { o, d } => {
+                let p = *o + *d * t0;
+                let p = if p == start.0 { start.1 } else { self.point(p) };
+                let d = self.direction(*d);
+                let v = self.start("VECTOR('',");
+                self.id(d);
+                self.raw(",1.");
+                self.end();
+                let id = self.start("LINE('',");
+                self.id(p);
+                self.raw(",");
+                self.id(v);
+                self.end();
+                id
+            }
+            Curve::Circle { f, r } => self.placed("CIRCLE('',", f, &[*r]),
+            Curve::Ellipse { f, a, b } => self.placed("ELLIPSE('',", f, &[*a, *b]),
+            Curve::Parabola { f, focal } => self.placed("PARABOLA('',", f, &[*focal]),
+            Curve::Hyperbola { f, a, b } => self.placed("HYPERBOLA('',", f, &[*a, *b]),
+            Curve::Section(_) => {
+                self.fitted = true;
+                let s = fit(c, t0, t1, self.tolerance);
+                let points: Vec<Id> = s.points.iter().map(|p| self.point(*p)).collect();
+                let id = self.start("B_SPLINE_CURVE_WITH_KNOTS('',3,");
+                self.ids(&points);
+                self.raw(",.UNSPECIFIED.,.F.,.F.,(4");
+                for _ in 2..s.knots.len() {
+                    self.raw(",2");
+                }
+                self.raw(",4),(");
+                for (i, k) in s.knots.iter().enumerate() {
+                    if i > 0 {
+                        self.raw(",");
+                    }
+                    self.real(*k);
+                }
+                self.raw("),.UNSPECIFIED.");
+                self.end();
+                id
+            }
+        }
+    }
+
+    fn body(
+        &mut self,
+        b: &Body,
+        number: usize,
+        items: &mut Vec<Id>,
+        messages: &mut Vec<String>,
+    ) -> io::Result<()> {
+        let plan = Plan::new(b);
+        for f in &plan.failed {
+            messages.push(format!("body {number}: found no seam for face {}", f.0));
+        }
+        // Vertices: the point and the instance that stands for it.
+        let count = b
+            .vertices()
+            .map(|(id, _)| id.0 as usize + 1)
+            .max()
+            .unwrap_or(0);
+        let mut old = vec![(Vec3::ZERO, 0, 0); count];
+        for (id, v) in b.vertices() {
+            old[id.0 as usize] = self.vertex(v.p);
+        }
+        let extra: Vec<_> = plan.extra.iter().map(|x| self.vertex(x.p)).collect();
+        let at = |c: Corner| match c {
+            Corner::Old(i) => old[i as usize],
+            Corner::Extra(i) => extra[i as usize],
+        };
+        // Edges, cut where the plan says so.
+        let mut pieces: Vec<Piece> = Vec::with_capacity(b.edge_count());
+        let mut range = vec![(0u32, 0u32); plan.edge_slots()];
+        let mut stops: Vec<(f64, Corner)> = Vec::new();
+        for (id, e) in b.edges() {
+            let first = pieces.len() as u32;
+            edge_stops(e, plan.on_edge(id), &mut stops);
+            let mut shared = None;
+            for w in stops.windows(2) {
+                let ((t0, from), (t1, to)) = (w[0], w[1]);
+                let start = at(from);
+                let curve = match (shared, &e.geom.curve) {
+                    (Some(c), _) => c,
+                    (None, c) => self.curve(c, t0, t1, (start.0, start.1)),
+                };
+                if !matches!(e.geom.curve, Curve::Section(_)) {
+                    shared = Some(curve);
+                }
+                let id = self.edge(start.2, at(to).2, curve);
+                pieces.push(Piece { id, from, to });
+            }
+            range[id.0 as usize] = (first, pieces.len() as u32);
+            self.flush_full()?;
+        }
+        for lump in lumps(b) {
+            let mut shells = Vec::with_capacity(1 + lump.voids.len());
+            for (i, faces) in std::iter::once(&lump.outer).chain(&lump.voids).enumerate() {
+                let mut ids = Vec::with_capacity(faces.len());
+                for &f in faces {
+                    ids.push(self.face(b, f, &plan, &pieces, &range, &at, i > 0));
+                    self.flush_full()?;
+                }
+                let id = self.start("CLOSED_SHELL('',");
+                self.ids(&ids);
+                self.end();
+                shells.push(id);
+            }
+            // The shell around a hollow is written with its normals away from
+            // the hollow and then turned over, as other systems do.
+            for s in &mut shells[1..] {
+                let id = self.start("ORIENTED_CLOSED_SHELL('',*,");
+                self.id(*s);
+                self.raw(",.F.");
+                self.end();
+                *s = id;
+            }
+            items.push(if shells.len() == 1 {
+                let id = self.start("MANIFOLD_SOLID_BREP('',");
+                self.id(shells[0]);
+                self.end();
+                id
+            } else {
+                let id = self.start("BREP_WITH_VOIDS('',");
+                self.id(shells[0]);
+                self.raw(",");
+                self.ids(&shells[1..]);
+                self.end();
+                id
+            });
+        }
+        self.flush()
+    }
+
+    fn vertex(&mut self, p: Point) -> (Point, Id, Id) {
+        let point = self.point(p);
+        let id = self.start("VERTEX_POINT('',");
+        self.id(point);
+        self.end();
+        (p, point, id)
+    }
+
+    fn edge(&mut self, a: Id, b: Id, curve: Id) -> Id {
+        let id = self.start("EDGE_CURVE('',");
+        self.id(a);
+        self.raw(",");
+        self.id(b);
+        self.raw(",");
+        self.id(curve);
+        self.raw(",.T.");
+        self.end();
+        id
+    }
+
+    fn face(
+        &mut self,
+        b: &Body,
+        id: FaceId,
+        plan: &Plan,
+        pieces: &[Piece],
+        range: &[(u32, u32)],
+        at: &impl Fn(Corner) -> (Point, Id, Id),
+        turn: bool,
+    ) -> Id {
+        let f = b.face(id);
+        let cut = plan.faces[id.0 as usize].as_ref();
+        let surface = self.surface(cut.map_or(&f.surface, |c| &c.surface));
+        let mut loops: Vec<Vec<Use>> = Vec::with_capacity(f.loops.len());
+        for l in &f.loops {
+            let mut uses = Vec::with_capacity(l.len() + 2);
+            for x in l.iter() {
+                let (i, j) = range[x.edge.0 as usize];
+                let own = pieces[i as usize..j as usize].iter();
+                if x.fwd {
+                    uses.extend(own.map(|p| Use {
+                        edge: p.id,
+                        fwd: true,
+                        from: p.from,
+                    }));
+                } else {
+                    let back = own.rev();
+                    uses.extend(back.map(|p| Use {
+                        edge: p.id,
+                        fwd: false,
+                        from: p.to,
+                    }));
+                }
+            }
+            loops.push(uses);
+        }
+        if let Some(cut) = cut {
+            let mut seams = Vec::new();
+            for c in &cut.cuts {
+                let (p, q) = (at(c.a), at(c.b));
+                let curve = self.curve(&c.curve, c.t0, c.t1, (p.0, p.1));
+                seams.push((self.edge(p.2, q.2, curve), c));
+            }
+            open_up(&mut loops, &seams, f.sense);
+        } else if loops.len() > 1 {
+            // The loop around all others comes first.
+            let size = |l: &heartwood::topo::Loop| {
+                let bb = l.iter().map(|x| b.edge(x.edge).geom.bbox);
+                bb.fold(heartwood::math::Aabb::EMPTY, |a, c| a.union(c))
+                    .diagonal()
+            };
+            let sizes: Vec<f64> = f.loops.iter().map(size).collect();
+            let outer = (0..sizes.len()).max_by(|&i, &j| sizes[i].total_cmp(&sizes[j]));
+            loops.swap(0, outer.unwrap_or(0));
+        }
+        let mut bounds = Vec::with_capacity(loops.len());
+        let mut uses = Vec::new();
+        for (i, l) in loops.iter().enumerate() {
+            uses.clear();
+            for u in l {
+                let id = self.start("ORIENTED_EDGE('',*,*,");
+                self.id(u.edge);
+                self.raw(if u.fwd { ",.T." } else { ",.F." });
+                self.end();
+                uses.push(id);
+            }
+            let l = self.start("EDGE_LOOP('',");
+            self.ids(&uses);
+            self.end();
+            let id = self.start(if i == 0 {
+                "FACE_OUTER_BOUND('',"
+            } else {
+                "FACE_BOUND('',"
+            });
+            self.id(l);
+            // Turning a face over turns its loops over as well.
+            self.raw(if turn { ",.F." } else { ",.T." });
+            self.end();
+            bounds.push(id);
+        }
+        let id = self.start("ADVANCED_FACE('',");
+        self.ids(&bounds);
+        self.raw(",");
+        self.id(surface);
+        self.raw(if f.sense != turn { ",.T." } else { ",.F." });
+        self.end();
+        id
+    }
+
+    fn header(&mut self, opts: &WriteOptions) {
+        self.raw("ISO-10303-21;\nHEADER;\nFILE_DESCRIPTION((''),'2;1');\n");
+        self.raw("FILE_NAME(");
+        encode_string(&mut self.buf, &opts.name);
+        self.raw(",");
+        let time = opts.time.clone().unwrap_or_else(now);
+        encode_string(&mut self.buf, &time);
+        self.raw(",(''),(''),'Heartwood','Heartwood','');\n");
+        self.raw(match opts.schema {
+            Schema::Ap214 => "FILE_SCHEMA(('AUTOMOTIVE_DESIGN { 1 0 10303 214 3 1 1 }'));\n",
+            Schema::Ap242 => {
+                "FILE_SCHEMA(('AP242_MANAGED_MODEL_BASED_3D_ENGINEERING_MIM_LF { 1 0 10303 442 1 1 4 }'));\n"
+            }
+        });
+        self.raw("ENDSEC;\nDATA;\n");
+    }
+
+    /// The product structure around the solids, and the units.
+    fn product(&mut self, opts: &WriteOptions, items: &[Id]) {
+        let (about, status, year) = match opts.schema {
+            Schema::Ap214 => (
+                "core data for automotive mechanical design processes",
+                "automotive_design",
+                2000,
+            ),
+            Schema::Ap242 => (
+                "managed model based 3d engineering",
+                "ap242_managed_model_based_3d_engineering",
+                2014,
+            ),
+        };
+        let mut name = Vec::new();
+        encode_string(&mut name, &opts.name);
+        let name = String::from_utf8_lossy(&name).into_owned();
+        // Units first, then what uses them.
+        let n = self.next;
+        let accuracy = if self.fitted {
+            self.tolerance.max(1e-7)
+        } else {
+            1e-7
+        };
+        let mut acc = Vec::new();
+        write_real(&mut acc, accuracy);
+        let acc = String::from_utf8_lossy(&acc).into_owned();
+        let text = [
+            "(LENGTH_UNIT()NAMED_UNIT(*)SI_UNIT(.MILLI.,.METRE.))".to_string(),
+            "(NAMED_UNIT(*)PLANE_ANGLE_UNIT()SI_UNIT($,.RADIAN.))".to_string(),
+            "(NAMED_UNIT(*)SI_UNIT($,.STERADIAN.)SOLID_ANGLE_UNIT())".to_string(),
+            format!(
+                "UNCERTAINTY_MEASURE_WITH_UNIT(LENGTH_MEASURE({acc}),#{n},'distance_accuracy_value','confusion accuracy')"
+            ),
+            format!(
+                "(GEOMETRIC_REPRESENTATION_CONTEXT(3)GLOBAL_UNCERTAINTY_ASSIGNED_CONTEXT((#{}))GLOBAL_UNIT_ASSIGNED_CONTEXT((#{n},#{},#{}))REPRESENTATION_CONTEXT('Context #1','3D Context with UNIT and UNCERTAINTY'))",
+                n + 3,
+                n + 1,
+                n + 2
+            ),
+            format!("APPLICATION_CONTEXT('{about}')"),
+            format!(
+                "APPLICATION_PROTOCOL_DEFINITION('international standard','{status}',{year},#{})",
+                n + 5
+            ),
+            format!("PRODUCT_CONTEXT('',#{},'mechanical')", n + 5),
+            format!("PRODUCT({name},{name},'',(#{}))", n + 7),
+            format!("PRODUCT_RELATED_PRODUCT_CATEGORY('part',$,(#{}))", n + 8),
+            format!("PRODUCT_DEFINITION_FORMATION('','',#{})", n + 8),
+            format!(
+                "PRODUCT_DEFINITION_CONTEXT('part definition',#{},'design')",
+                n + 5
+            ),
+            format!("PRODUCT_DEFINITION('design','',#{},#{})", n + 10, n + 11),
+            format!("PRODUCT_DEFINITION_SHAPE('','',#{})", n + 12),
+        ];
+        for t in &text {
+            self.start(t);
+            self.raw(";\n");
+        }
+        let id = self.start("ADVANCED_BREP_SHAPE_REPRESENTATION('',");
+        self.ids(items);
+        self.raw(",");
+        self.id(n + 4);
+        self.end();
+        self.start("SHAPE_DEFINITION_REPRESENTATION(");
+        self.id(n + 13);
+        self.raw(",");
+        self.id(id);
+        self.end();
+    }
+}
+
+/// Parameters and vertices along an edge, cuts included. For a ring the last
+/// one repeats the first after a full turn.
+fn edge_stops(e: &Edge, splits: impl Iterator<Item = (f64, u32)>, out: &mut Vec<(f64, Corner)>) {
+    out.clear();
+    let g = &e.geom;
+    let inner = splits.map(|s| (s.0, Corner::Extra(s.1)));
+    if e.is_ring() {
+        out.extend(inner);
+        if let Some(&(t, c)) = out.first() {
+            out.push((t + (g.t1 - g.t0), c));
+        }
+    } else {
+        out.push((g.t0, Corner::Old(e.v[0].0)));
+        out.extend(inner);
+        out.push((g.t1, Corner::Old(e.v[1].0)));
+    }
+}
+
+/// Joins loops along their seams. The seam runs forwards behind the first loop
+/// and backwards behind the second.
+fn open_up(loops: &mut Vec<Vec<Use>>, seams: &[(Id, &Cut)], sense: bool) {
+    let both = |(edge, c): &(Id, &Cut)| {
+        let fwd = Use {
+            edge: *edge,
+            fwd: true,
+            from: c.a,
+        };
+        (
+            fwd,
+            Use {
+                edge: *edge,
+                fwd: false,
+                from: c.b,
+            },
+        )
+    };
+    if let [first, second] = seams
+        && first.1.a == first.1.b
+    {
+        // The whole torus: round the axis, round the tube, and both back.
+        let ((u, u2), (v, v2)) = (both(first), both(second));
+        loops.insert(
+            0,
+            if sense {
+                vec![u, v, u2, v2]
+            } else {
+                vec![v, u, v2, u2]
+            },
+        );
+        return;
+    }
+    let mut merged: Vec<Use> = Vec::new();
+    for s in seams {
+        // Takes the loop that starts at a corner, turned so that it does.
+        let mut take = |c: Corner| {
+            for i in 0..loops.len() {
+                if let Some(k) = loops[i].iter().position(|u| u.from == c) {
+                    let mut l = loops.remove(i);
+                    l.rotate_left(k);
+                    return l;
+                }
+            }
+            Vec::new()
+        };
+        // Earlier seams may have used up the loop at either end.
+        let own = |m: &[Use], c: Corner| m.iter().position(|u| u.from == c);
+        let mut one = std::mem::take(&mut merged);
+        let (a, b);
+        if let Some(k) = own(&one, s.1.a) {
+            one.rotate_left(k);
+            (a, b) = (one, take(s.1.b));
+        } else if let Some(k) = own(&one, s.1.b) {
+            one.rotate_left(k);
+            (a, b) = (take(s.1.a), one);
+        } else {
+            debug_assert!(
+                one.is_empty(),
+                "the seams of a face do not follow each other"
+            );
+            (a, b) = (take(s.1.a), take(s.1.b));
+        }
+        let (fwd, back) = both(s);
+        merged = a;
+        merged.push(fwd);
+        merged.extend(b);
+        merged.push(back);
+    }
+    loops.insert(0, merged);
+}
+
+/// The current time in UTC, as the file header wants it.
+fn now() -> String {
+    let since = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
+    let s = since.map_or(0, |d| d.as_secs());
+    let (days, s) = ((s / 86400) as i64, s % 86400);
+    // Days are counted from 1 March of year 0, so leap days come last.
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097);
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = yoe + era * 400 + (m <= 2) as i64;
+    format!(
+        "{y:04}-{m:02}-{d:02}T{:02}:{:02}:{:02}",
+        s / 3600,
+        s / 60 % 60,
+        s % 60
+    )
+}
