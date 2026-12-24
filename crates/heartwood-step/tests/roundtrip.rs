@@ -10,7 +10,10 @@ use heartwood_step::{Schema, WriteOptions, read, write};
 
 fn save(bodies: &[&Body]) -> Vec<u8> {
     let mut out = Vec::new();
-    let opts = WriteOptions { time: Some("2026-01-01T00:00:00".into()), ..Default::default() };
+    let opts = WriteOptions {
+        time: Some("2026-01-01T00:00:00".into()),
+        ..Default::default()
+    };
     let messages = write(bodies, &opts, &mut out).unwrap();
     assert!(messages.is_empty(), "{messages:?}");
     out
@@ -25,7 +28,10 @@ fn there_and_back(name: &str, b: &Body) {
         all.append(b);
     }
     if let Err(m) = same(b, &all, 1e-7) {
-        panic!("{name}: {m}\n{}", String::from_utf8_lossy(&file[..file.len().min(6000)]));
+        panic!(
+            "{name}: {m}\n{}",
+            String::from_utf8_lossy(&file[..file.len().min(6000)])
+        );
     }
 }
 
@@ -61,7 +67,11 @@ fn several_bodies_keep_their_order_and_the_name_is_kept() {
     let list = all();
     let bodies: Vec<&Body> = list.iter().take(8).map(|b| &b.1).collect();
     for schema in [Schema::Ap214, Schema::Ap242] {
-        let opts = WriteOptions { name: "Größe 5''".into(), schema, ..Default::default() };
+        let opts = WriteOptions {
+            name: "Größe 5''".into(),
+            schema,
+            ..Default::default()
+        };
         let mut file = Vec::new();
         write(&bodies, &opts, &mut file).unwrap();
         let import = read(&file).unwrap();

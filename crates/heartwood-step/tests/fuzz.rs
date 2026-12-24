@@ -76,7 +76,18 @@ fn mutate(t: &mut Vec<u8>, rng: &mut Rng) {
         7 => {
             let n = runs(t, |b| b.is_ascii_digit() || matches!(b, b'.' | b'-'));
             let a = n[pick(n.len())];
-            let odd = ["0.", "-1.", "1.E300", "1.E-300", "1.E11", "-0.", "1.E999", "99999999999999999999", "3", "6.283185307179586"];
+            let odd = [
+                "0.",
+                "-1.",
+                "1.E300",
+                "1.E-300",
+                "1.E11",
+                "-0.",
+                "1.E999",
+                "99999999999999999999",
+                "3",
+                "6.283185307179586",
+            ];
             let odd = odd[pick(odd.len())];
             t.splice(a.0..a.1, odd.bytes());
         }
@@ -113,7 +124,10 @@ fn damaged_files_never_panic_or_hang() {
         let Ok(got) = got else {
             let path = std::env::temp_dir().join("heartwood-step-fuzz.step");
             let _ = std::fs::write(&path, &t);
-            panic!("round {round}: the reader panicked; the file is {}", path.display());
+            panic!(
+                "round {round}: the reader panicked; the file is {}",
+                path.display()
+            );
         };
         match got {
             Ok(i) => solids += i.bodies.len(),
@@ -126,5 +140,10 @@ fn damaged_files_never_panic_or_hang() {
     println!("{solids} solids, {errors} errors, slowest {slowest:?}");
     // Most damage leaves something to read, and some of it none.
     assert!(solids > rounds as usize / 4 && errors > rounds as usize / 20);
-    assert!(slowest.0 < Duration::from_secs(2), "round {} took {:?}", slowest.1, slowest.0);
+    assert!(
+        slowest.0 < Duration::from_secs(2),
+        "round {} took {:?}",
+        slowest.1,
+        slowest.0
+    );
 }
