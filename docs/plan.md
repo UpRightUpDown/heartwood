@@ -42,16 +42,16 @@ Things a person can try:
 |---|---|
 | Geometry, topology, primitives, checker, audit | built |
 | Booleans on exact surfaces | built |
-| Booleans on free-form surfaces | built, smooth contact between faces in progress |
+| Booleans on free-form surfaces | built, with smooth contact and pieces of one surface |
 | Mass properties and queries | built |
 | Straight, drafted and turned sweeps, pipes | built |
 | STEP, with free-form faces | built |
-| Meshes | built for exact surfaces, free-form faces in progress |
+| Meshes | built |
 | C, Python, WebAssembly, command line | built, new functions to be added when they are merged |
 | Fillets and chamfers | in progress |
 | Shells, offsets, draft, direct edits | in progress |
 | Splines in profiles, lofts, curved sweeps, helices | in progress |
-| Distance between solids, and sections by a plane | not started |
+| Distance between solids, and sections by a plane | in progress |
 | Full benchmark on a quiet machine | not started |
 | Readme, guide, instructions for agents | not started |
 | Checks, verification, security review, council, PR | not started |
@@ -74,3 +74,4 @@ Each entry gives the choice, what else was considered, and the reason.
 10. **Contact without crossing gives no edge.** Where two surfaces touch along a curve and neither passes through the other by more than the tolerance, the boolean treats them as not meeting. This is what the exact surfaces did from the start.
 11. **Offsets and shells do not go through a mesh.** US patent 12,645,851 covers a way to pass offsets and shells between mesh and exact regions of one solid.
 12. **Claude does all the work and all reviews.** The review rules ask for reviewers from three companies. The user asked for Claude only in this project, so the council has separate Claude reviewers who did not write the code.
+13. **Where a free-form surface ends, the comparison ends.** Free-form surfaces reach a little past their border, so that crossings with an edge are found safely. Two pieces of one surface go different ways out there. So the search and the test for equal surfaces stop just past the border. The other way was to keep no reach at all, which made crossings close to an edge unsafe. Faces on two such pieces are not joined into one after a union, because neither piece is large enough for both.

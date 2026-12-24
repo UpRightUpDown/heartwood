@@ -1,9 +1,9 @@
 //! Surface against surface.
 
 use super::branches::{self, Branches, Sweep, Traced};
+use super::free::{FreeError, Other, trace_within};
 use super::net::{Axis, Net, Shape, Tracer};
 use crate::geom::curve::trig_turning_params;
-use super::free::{Other, trace};
 use crate::geom::{Curve, Free, SectionCurve, Surface};
 use crate::math::poly::{Params, bernstein, nodes, quadratic, zeros};
 use crate::math::vec::{Vec2, vec2, vec3};
@@ -44,7 +44,8 @@ pub fn intersect_surfaces(a: &Surface, b: &Surface, region: &Aabb, tol: f64) -> 
     if let Some(same) = a.coincides(b, region, tol) {
         return SurfacePair::Coincident(same);
     }
-    let mut out = Out { curves: smallvec![], singular: smallvec![], lost: false, region: *region, tol };
+    let (curves, singular) = (smallvec![], smallvec![]);
+    let mut out = Out { curves, singular, lost: false, same: None, region: *region, tol };
     if !coaxial(a, b, &mut out) {
         use Surface::*;
         match (a, b) {
@@ -70,6 +71,9 @@ pub fn intersect_surfaces(a: &Surface, b: &Surface, region: &Aabb, tol: f64) -> 
             (Sphere { .. } | Plane(_), Sphere { .. } | Plane(_)) => {}
         }
     }
+    if let Some(same) = out.same {
+        return SurfacePair::Coincident(same);
+    }
     if out.lost {
         return SurfacePair::Unknown;
     }
@@ -81,6 +85,8 @@ struct Out {
     singular: SmallVec<[Point; 2]>,
     /// The curves could not be found.
     lost: bool,
+    /// The surfaces turned out to be the same.
+    same: Option<bool>,
     region: Aabb,
     tol: f64,
 }
@@ -138,8 +144,25 @@ impl Out {
 
 /// A free-form surface, which is `a`, against any other.
 fn free_form(s: &Free, a: &Surface, b: &Surface, swapped: bool, out: &mut Out) {
-    let other = b.free().map_or(Other::Analytic(b), |s| Other::Nurbs(s.surface()));
-    let Ok(t) = trace(s.surface(), other, &out.region, out.tol) else {
+    let (other, end) = match b.free() {
+        Some(o) => (Other::Nurbs(o.surface()), o.border()),
+        None => (Other::Analytic(b), Default::default()),
+    };
+    let got = trace_within(s.surface(), other, [s.border(), end], &out.region, out.tol);
+    // Pieces of one surface may overlap in a place too small to be noticed at
+    // first.
+    let beside = match &got {
+        Ok(t) => t.beside,
+        Err(FreeError::Overlap(p)) => Some(*p),
+        Err(FreeError::Unresolved) => None,
+    };
+    if let Some(p) = beside {
+        out.same = s.lies_on(b, &out.region, out.tol, Some(p));
+        if out.same.is_some() {
+            return;
+        }
+    }
+    let Ok(t) = got else {
         out.lost = true;
         return;
     };

@@ -17,8 +17,8 @@ mod steps;
 pub mod triangulate;
 
 use crate::geom::{Curve, Surface};
-use crate::math::{Vec3, sin_cos};
-use crate::topo::{Body, EdgeId, Face, FaceId};
+use crate::math::{Point, Vec3, sin_cos};
+use crate::topo::{Body, EdgeGeom, EdgeId, Face, FaceId};
 use bend::{Shape, shape};
 use face::{Part, Shared, Work, mesh_face};
 use std::f64::consts::FRAC_PI_2;
@@ -336,6 +336,20 @@ fn inner_total(body: &Body, shapes: &[Shape], chord: f64, angle: f64) -> usize {
         }
     }
     sum
+}
+
+/// Points along an edge, close enough together to draw it. The first and the
+/// last are its ends, and are the same for an edge that closes on itself.
+pub fn edge_line(g: &EdgeGeom, opt: &MeshOptions) -> Vec<Point> {
+    let reach = Reach { chord: opt.chord, angle: opt.angle, least: 0.0 };
+    let ring = g.start().dist(g.end()) <= crate::TOL;
+    let mut out = Vec::new();
+    if !ring {
+        out.push(g.start());
+    }
+    Steps::default().walk(&g.curve, [g.t0, g.t1], reach, ring, |p| out.push(p));
+    out.push(g.end());
+    out
 }
 
 /// Cosines and sines of evenly spaced angles. Bodies repeat the same circles,

@@ -158,7 +158,8 @@ impl Sew<'_> {
             let joined = fa == fb
                 || (x.side != y.side && {
                     let (l, r) = if x.side == 0 { (fa, fb) } else { (fb, fa) };
-                    self.ar.same.contains_key(&pair_key(l, r))
+                    let key = pair_key(l, r);
+                    self.ar.same.contains_key(&key) && !self.ar.apart.contains_key(&key)
                 });
             if !joined {
                 continue;

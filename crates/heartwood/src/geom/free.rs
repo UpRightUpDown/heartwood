@@ -86,6 +86,17 @@ pub(crate) struct Cell {
     halves: OnceLock<Option<Box<[Cell; 2]>>>,
 }
 
+/// How a surface lies to another one around some point of it.
+enum Beside {
+    /// They coincide, with the same or with opposite normals.
+    Runs(bool),
+    /// They meet there, but do not coincide.
+    Crosses,
+    Away,
+    /// The other surface ends before it gets there.
+    Beyond,
+}
+
 impl PartialEq for Free {
     fn eq(&self, o: &Free) -> bool {
         let same = |a: &[f64], b: &[f64]| a == b;
@@ -412,53 +423,161 @@ impl Free {
     }
 
     /// Whether the part of the surface in `region` lies on another surface, and
-    /// if so whether the normals agree.
-    pub fn lies_on(&self, o: &Surface, region: &Aabb, tol: f64) -> Option<bool> {
+    /// if so whether the normals agree. What either of them does beyond its
+    /// border does not count, so pieces of one surface that overlap lie on each
+    /// other.
+    ///
+    /// Most surfaces that come here do not, and the first point shows it. When
+    /// the two are known to coincide around the point `seen`, the parts of this
+    /// surface that are away from the other one do not count either.
+    pub fn lies_on(
+        &self,
+        o: &Surface,
+        region: &Aabb,
+        tol: f64,
+        seen: Option<Point>,
+    ) -> Option<bool> {
         let region = region.grow(tol);
-        let mut todo: SmallVec<[&Cell; 32]> = smallvec![self.cells()];
+        let size = region.diagonal();
+        let part_of = |c: &Cell| {
+            let clip = |r: (f64, f64), b: (f64, f64)| (r.0.max(b.0), r.1.min(b.1));
+            (clip(c.u, self.border.0), clip(c.v, self.border.1))
+        };
         let mut same = None;
+        if let Some(p) = seen {
+            let uv = self.foot(p, None);
+            let mut c = self.cells();
+            while let Some([a, b]) = self.halves(c) {
+                let holds = uv.x >= a.u.0 && uv.x <= a.u.1 && uv.y >= a.v.0 && uv.y <= a.v.1;
+                c = if holds { a } else { b };
+            }
+            let Beside::Runs(agrees) = self.agrees_at(part_of(c), uv, o, size, tol) else {
+                return None;
+            };
+            same = Some(agrees);
+        }
+        let mut todo: SmallVec<[&Cell; 32]> = smallvec![self.cells()];
         while let Some(c) = todo.pop() {
             if !c.bbox.overlaps(&region) {
+                continue;
+            }
+            let part = part_of(c);
+            if !(part.0.0 < part.0.1 && part.1.0 < part.1.1) {
                 continue;
             }
             if let Some(two) = self.halves(c) {
                 todo.extend(two);
                 continue;
             }
-            for i in 0..9 {
-                let (x, y) = (0.07 + 0.43 * (i % 3) as f64, 0.05 + 0.45 * (i / 3) as f64);
-                let uv = vec2(c.u.0 + (c.u.1 - c.u.0) * x, c.v.0 + (c.v.1 - c.v.0) * y);
-                if !region.contains(self.eval(uv)) {
+            let at = |x: f64, y: f64| {
+                let (u, v) = part;
+                vec2(u.0 + (u.1 - u.0) * x, v.0 + (v.1 - v.0) * y)
+            };
+            // Few points at first, and many where the region or the other
+            // surface may take up only a small part of the piece.
+            let few = (0..9).map(|i| (0.07 + 0.43 * (i % 3) as f64, 0.05 + 0.45 * (i / 3) as f64));
+            let more = if o.free().is_some() { 81 } else { 0 };
+            let more = (0..more).map(|i| (0.02 + 0.12 * (i % 9) as f64, 0.02 + 0.12 * (i / 9) as f64));
+            for uv in few.chain(more).map(|(x, y)| at(x, y)) {
+                let p = self.eval(uv);
+                if !region.contains(p) {
                     continue;
                 }
-                let agrees = self.agrees_at(c, uv, o, region.diagonal(), tol)?;
-                same = same.or(Some(agrees));
-                // One smooth piece lies on the other surface as a whole.
-                break;
+                match self.agrees_at(part, uv, o, size, tol) {
+                    Beside::Runs(agrees) => {
+                        same = same.or(Some(agrees));
+                        // One smooth piece lies on the other surface as a whole.
+                        break;
+                    }
+                    Beside::Away if seen.is_some() => {}
+                    Beside::Away | Beside::Crosses => return None,
+                    Beside::Beyond => {}
+                }
             }
         }
         same
     }
 
-    /// Whether the surface runs along another one around `uv` in the cell `c`,
-    /// and if so whether the normals agree. The box of a flat face holds only
-    /// points of its plane, so this has to look past the points in the box.
-    fn agrees_at(&self, c: &Cell, uv: Vec2, o: &Surface, size: f64, tol: f64) -> Option<bool> {
+    /// How the surface lies to another one around `uv`, a place in the given
+    /// `part` of one smooth piece. The box of a flat face holds only points of
+    /// its plane, so this has to look past the points in the box.
+    fn agrees_at(
+        &self,
+        part: ((f64, f64), (f64, f64)),
+        uv: Vec2,
+        o: &Surface,
+        size: f64,
+        tol: f64,
+    ) -> Beside {
+        // Distance and normal of the other surface, if it goes that far.
+        let near = |p: Point| match o.free() {
+            Some(f) => {
+                let at = f.foot(p, None);
+                f.within(at).then(|| f.near_at(p, at))
+            }
+            None => Some(o.near(p)),
+        };
         let (p, du, dv) = self.s.d1(uv.x, uv.y);
-        let (d, n) = o.near(p);
-        if d.abs() > tol {
-            return None;
+        let Some((d, n)) = near(p) else { return Beside::Beyond };
+        if !(d.abs() <= tol) {
+            return Beside::Away;
         }
         let step = |d: Vec3, (a, b): (f64, f64)| (0.3 * size / d.norm().max(1e-300)).min(0.5 * (b - a));
-        let (hu, hv) = (step(du, c.u), step(dv, c.v));
+        let (hu, hv) = (step(du, part.0), step(dv, part.1));
+        let mut seen = false;
         for (x, y) in [(-1.0, -0.9), (0.9, 1.0), (-0.9, 1.0), (1.0, -0.9), (0.45, 0.1)] {
-            let u = (uv.x + x * hu).clamp(c.u.0, c.u.1);
-            let v = (uv.y + y * hv).clamp(c.v.0, c.v.1);
-            if o.dist(self.eval(vec2(u, v))).abs() > tol {
-                return None;
+            // Steps in `u` and then in `v`, as far as the other surface goes.
+            let mut at = uv;
+            let mut moved = true;
+            for axis in 0..2 {
+                let far = (0..14).find_map(|i| {
+                    let k = 0.5f64.powi(i);
+                    let q = if axis == 0 {
+                        vec2((uv.x + k * x * hu).clamp(part.0.0, part.0.1), at.y)
+                    } else {
+                        vec2(at.x, (uv.y + k * y * hv).clamp(part.1.0, part.1.1))
+                    };
+                    near(self.eval(q)).map(|(d, _)| (q, d))
+                });
+                let Some((q, d)) = far else {
+                    moved = false;
+                    continue;
+                };
+                if !(d.abs() <= tol) {
+                    return Beside::Crosses;
+                }
+                moved &= self.eval(q).dist(self.eval(at)) > 10.0 * tol;
+                at = q;
             }
+            seen |= moved;
         }
-        Some(n.dot(du.cross(dv)) > 0.0)
+        // Surfaces that share no more than an edge do not coincide.
+        if seen { Beside::Runs(n.dot(du.cross(dv)) > 0.0) } else { Beside::Beyond }
+    }
+
+    /// Whether parameters are within the border.
+    fn within(&self, uv: Vec2) -> bool {
+        let ((u0, u1), (v0, v1)) = self.border;
+        (self.s.closed_u() || (uv.x >= u0 && uv.x <= u1))
+            && (self.s.closed_v() || (uv.y >= v0 && uv.y <= v1))
+    }
+
+    /// Whether two surfaces that lie on each other also end at the same places,
+    /// so that either can stand for the other.
+    pub fn ends_with(&self, o: &Free, tol: f64) -> bool {
+        let holds = |a: &Free, b: &Free| {
+            let ((u0, u1), (v0, v1)) = b.border;
+            (0..9).all(|i| {
+                let (x, y) = (0.5 * (i % 3) as f64, 0.5 * (i / 3) as f64);
+                let p = b.eval(vec2(u0 + (u1 - u0) * x, v0 + (v1 - v0) * y));
+                let at = a.foot(p, None);
+                let ((u0, u1), (v0, v1)) = a.border;
+                let u = if a.s.closed_u() { at.x } else { at.x.clamp(u0, u1) };
+                let v = if a.s.closed_v() { at.y } else { at.y.clamp(v0, v1) };
+                a.eval(vec2(u, v)).dist(p) <= 2.0 * tol
+            })
+        };
+        self == o || (holds(self, o) && holds(o, self))
     }
 
     pub fn transformed(&self, t: &Transform) -> Free {

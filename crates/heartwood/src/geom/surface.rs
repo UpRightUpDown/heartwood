@@ -430,7 +430,7 @@ impl Surface {
                     .then_some(true)
             }
             (Surface::Nurbs(a), Surface::Nurbs(b)) if a == b => Some(true),
-            (Surface::Nurbs(s), o) | (o, Surface::Nurbs(s)) => s.lies_on(o, region, tol),
+            (Surface::Nurbs(s), o) | (o, Surface::Nurbs(s)) => s.lies_on(o, region, tol, None),
             _ => None,
         }
     }

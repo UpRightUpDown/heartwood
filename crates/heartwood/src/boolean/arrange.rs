@@ -145,6 +145,9 @@ pub struct Arrangement<'a> {
     /// Pairs of faces on the same surface, and whether their outward normals
     /// agree. Keyed by the face of the first body, then the second.
     pub same: IdMap<u64, bool>,
+    /// Those of them whose surfaces end at different places, so that no single
+    /// one can carry both faces.
+    pub apart: IdMap<u64, ()>,
 }
 
 pub fn pair_key(a: u32, b: u32) -> u64 {
@@ -180,6 +183,7 @@ pub fn arrange<'a>(a: &'a Body, b: &'a Body, tol: f64) -> Result<Arrangement<'a>
         vert_node: Default::default(),
         pieces: Vec::new(),
         same: Default::default(),
+        apart: Default::default(),
     };
     let pairs = ar.face_pairs();
     let met: Vec<SurfacePair> = map(&pairs, 100, |&(x, y)| {
@@ -193,6 +197,12 @@ pub fn arrange<'a>(a: &'a Body, b: &'a Body, tol: f64) -> Result<Arrangement<'a>
                 let sense = |f: u32| ar.faces[f as usize].face.sense;
                 let out = *s == (sense(x) == sense(y));
                 ar.same.insert(pair_key(x, y), out);
+                let free = |f: u32| ar.faces[f as usize].face.surface.free();
+                if let (Some(a), Some(b)) = (free(x), free(y))
+                    && !a.ends_with(b, tol)
+                {
+                    ar.apart.insert(pair_key(x, y), ());
+                }
             }
             SurfacePair::Unknown => return Err(BooleanError::Surfaces),
             SurfacePair::Meets { .. } => {}
