@@ -61,6 +61,23 @@ mod system {
     }
 }
 
+/// WebAssembly has one thread and no clock for the processor, so this is the time
+/// on the wall.
+#[cfg(target_family = "wasm")]
+mod system {
+    use std::sync::OnceLock;
+    use std::time::Instant;
+
+    /// Nanoseconds since the first call.
+    pub fn now() -> u64 {
+        static START: OnceLock<Instant> = OnceLock::new();
+        START.get_or_init(Instant::now).elapsed().as_nanos() as u64
+    }
+    pub fn rate() -> f64 {
+        1e6
+    }
+}
+
 pub fn now() -> u64 {
     system::now()
 }
