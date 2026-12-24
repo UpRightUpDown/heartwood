@@ -200,7 +200,7 @@ pub fn arrange<'a>(a: &'a Body, b: &'a Body, tol: f64) -> Result<Arrangement<'a>
     ar.close_edges();
     ar.cut_edges();
     ar.imprint_edges();
-    ar.section_pieces(&pairs, &met);
+    ar.section_pieces(&pairs, &met)?;
     ar.find_cut_loops();
     Ok(ar)
 }
@@ -836,7 +836,11 @@ impl<'a> Arrangement<'a> {
     }
 
     /// Cuts the intersection curves of face pairs at the nodes on both faces.
-    fn section_pieces(&mut self, pairs: &[(u32, u32)], met: &[SurfacePair]) {
+    fn section_pieces(
+        &mut self,
+        pairs: &[(u32, u32)],
+        met: &[SurfacePair],
+    ) -> Result<(), BooleanError> {
         // Nodes on each face, boundary included.
         let mut on: Vec<SmallVec<[u32; 8]>> =
             self.faces.iter().map(|f| f.inner.iter().copied().collect()).collect();
@@ -862,7 +866,7 @@ impl<'a> Arrangement<'a> {
             .collect();
         let made = map(&jobs, 600, |&(x, y, c)| self.cut_section(x, y, c, &on));
         for (&(x, y, _), pieces) in jobs.iter().zip(made) {
-            for (g, n) in pieces {
+            for (g, n) in pieces? {
                 let mut piece = Piece::new(Arc::new(g), n);
                 for face in [x, y] {
                     for fwd in [true, false] {
@@ -872,6 +876,7 @@ impl<'a> Arrangement<'a> {
                 self.pieces.push(piece);
             }
         }
+        Ok(())
     }
 
     fn cut_section(
@@ -880,11 +885,14 @@ impl<'a> Arrangement<'a> {
         y: u32,
         c: &SectionPiece,
         on: &[SmallVec<[u32; 8]>],
-    ) -> SmallVec<[(EdgeGeom, [u32; 2]); 2]> {
+    ) -> Result<SmallVec<[(EdgeGeom, [u32; 2]); 2]>, BooleanError> {
         let (f, g) = (&self.faces[x as usize], &self.faces[y as usize]);
         let mut ts: SmallVec<[(f64, u32); 8]> = SmallVec::new();
         let whole = EdgeGeomRef { curve: &c.curve, t0: c.t0, t1: c.t1 };
         let (l, r) = (&on[x as usize], &on[y as usize]);
+        // A loop of a curve that crosses itself starts and ends at one node.
+        let ends = [c.t0, c.t1].map(|t| c.curve.eval(t));
+        let knot = !c.closed && ends[0].dist(ends[1]) <= 2.0 * self.tol;
         let (mut i, mut j) = (0, 0);
         while i < l.len() && j < r.len() {
             match l[i].cmp(&r[j]) {
@@ -893,7 +901,10 @@ impl<'a> Arrangement<'a> {
                 std::cmp::Ordering::Equal => {
                     let node = &self.nodes[l[i] as usize];
                     let (t, d) = whole.nearest(node.p, c.closed);
-                    if d <= node.tol + 2.0 * self.tol {
+                    let near = node.tol + 2.0 * self.tol;
+                    if knot && node.p.dist(ends[0]) <= near {
+                        ts.extend([(c.t0, l[i]), (c.t1, l[i])]);
+                    } else if d <= near {
                         ts.push((t, l[i]));
                     }
                     i += 1;
@@ -911,11 +922,15 @@ impl<'a> Arrangement<'a> {
         };
         let mut out = SmallVec::new();
         let n = ts.len();
-        if n == 0 {
-            if c.closed && inside(c.t0 + 0.4831 * (c.t1 - c.t0)) {
+        if n == 0 || (n == 1 && !c.closed) {
+            if inside(c.t0 + 0.4831 * (c.t1 - c.t0)) {
+                // A curve cannot leave both faces without crossing an edge.
+                if !c.closed {
+                    return Err(BooleanError::Surfaces);
+                }
                 out.push((EdgeGeom::new(c.curve.clone(), c.t0, c.t1), [NONE; 2]));
             }
-            return out;
+            return Ok(out);
         }
         let period = c.t1 - c.t0;
         for i in 0..if c.closed { n } else { n - 1 } {
@@ -932,7 +947,7 @@ impl<'a> Arrangement<'a> {
                 out.push((EdgeGeom::new(c.curve.clone(), a, b), [k, l]));
             }
         }
-        out
+        Ok(out)
     }
 }
 

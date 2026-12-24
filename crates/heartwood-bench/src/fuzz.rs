@@ -166,3 +166,16 @@ pub fn run(one: Option<usize>) {
     println!("{failed} pairs failed. {total:.1} ms for all operations, median {:.4} ms, slowest {:.3} ms",
         times[times.len() / 2], times.last().unwrap());
 }
+
+#[cfg(test)]
+mod tests {
+    /// OCCT gives a wrong or invalid result for each of these.
+    #[test]
+    fn pairs_that_defeat_occt() {
+        let text = std::fs::read_to_string(super::root().join("pairs.json")).unwrap();
+        let pairs: Vec<super::Value> = serde_json::from_str(&text).unwrap();
+        for i in [109, 198, 308, 457] {
+            assert_eq!(super::pair(&pairs[i], false).0, Vec::<String>::new(), "pair {i}");
+        }
+    }
+}
