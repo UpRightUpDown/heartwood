@@ -10,6 +10,12 @@ use super::profile::{EXACT, Segment, Shape, norm2, perp};
 use crate::geom::Surface;
 use crate::math::{Frame, Vec3};
 
+/// Whether an arc whose centre lies beyond the axis may be turned, which gives
+/// the bulging side of a barrel. The solid is exact, a torus with a negative
+/// major radius, but rays and some intersections do not know such a torus yet.
+/// The tests for barrels are ignored as long as this is off.
+const BARRELS: bool = false;
+
 /// A surface, and whether its natural normal points out of the solid. The solid
 /// is to the left of the segment.
 pub(super) type Wall = (Surface, bool);
@@ -78,7 +84,9 @@ pub(super) fn revolved(s: &Segment, f: &Frame) -> Result<Wall, Unsupported> {
         Shape::Arc { c, r, sweep } => {
             if c.x.abs() <= EXACT {
                 Ok((Surface::Sphere { f: at(c.y), r }, sweep > 0.0))
-            } else if c.x > r + crate::TOL || (s.a.x > 0.0 && s.b.x > 0.0 && !s.is_ring()) {
+            } else if c.x > r + crate::TOL
+                || (BARRELS && c.x < 0.0 && s.a.x > crate::TOL && s.b.x > crate::TOL)
+            {
                 Ok((Surface::Torus { f: at(c.y), major: c.x, minor: r }, sweep > 0.0))
             } else {
                 Err(Unsupported::SpindleTorus)

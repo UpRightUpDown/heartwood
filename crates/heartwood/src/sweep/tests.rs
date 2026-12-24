@@ -1,6 +1,6 @@
 use super::*;
 use crate::audit::{Rng, audit_body, audit_boolean};
-use crate::boolean::{intersect, subtract, union};
+use crate::boolean::{Op, boolean};
 use crate::math::vec::vec3;
 use crate::math::{Frame, Point, Transform, Vec3, sin_cos};
 use crate::primitives::{block_between, cylinder, sphere};
@@ -25,6 +25,11 @@ fn sound(b: &Body, counts: [usize; 3]) {
         panic!("audit: {e}");
     }
     assert_eq!([b.face_count(), b.edge_count(), b.vertex_count()], counts, "faces, edges, corners");
+    let size = b.bbox().diagonal();
+    let m = mesh::mesh(b, &mesh::MeshOptions { chord: 1e-3 * size, angle: 0.3 });
+    assert!(m.is_closed() && m.bad_faces.is_empty(), "the mesh has flaws");
+    let mass::Mass { volume: v, area: a, .. } = mass::mass(b);
+    assert!((m.volume() - v).abs() <= 2e-3 * size * a, "mesh volume {}, want {v}", m.volume());
 }
 
 #[track_caller]
@@ -603,26 +608,45 @@ fn turns_that_cannot_be_made() {
     assert_eq!(turn(&e, 1.0).unwrap_err(), no);
 }
 
+const BARREL: &str = "revolve makes no barrels";
+
+/// Half of a barrel or of a fat ring's outside, 3 wide and `2 h` high. Its side
+/// is an arc with a centre at `c` from the axis.
+fn staved(c: f64, h: f64) -> Profile {
+    let r = 3.0 - c;
+    let e = (r * r - h * h).sqrt() + c;
+    let mut d = Profile::on(W);
+    d.move_to((0.0, -h)).line_to((e, -h)).arc_to((c, 0.0), (e, h), Turn::Left);
+    d.line_to((0.0, h)).close().build().unwrap()
+}
+
 #[test]
-fn barrels_and_apples() {
-    // Arcs whose circles reach across the axis, though the arcs do not.
-    let barrel = |d: &mut Draw| {
+fn arcs_that_reach_across_the_axis_are_refused() {
+    let why = SweepError::Unsupported(Unsupported::SpindleTorus, SegmentId { wire: 0, segment: 1 });
+    // The centre is beyond the axis, or closer to it than the radius.
+    for c in [-6.0, -0.5, 0.5, 1.2] {
+        let p = staved(c, 1.5);
+        assert_eq!(revolve(&p, Vec3::ZERO, Vec3::Y, TAU).err(), Some(why));
+    }
+}
+
+#[test]
+#[ignore = "revolve refuses barrels, see carrier.rs"]
+fn barrels() {
+    let draw = |d: &mut Draw| {
         d.move_to((0.0, -6.0)).line_to((2.0, -6.0)).arc_to((-6.0, 0.0), (2.0, 6.0), Turn::Left);
         d.line_to((0.0, 6.0)).close();
     };
-    let apple = |d: &mut Draw| {
-        d.move_to((0.0, -2.0)).line_to((3.0, -2.0)).arc_to((1.0, 0.0), (1.0, 8f64.sqrt()), Turn::Left);
-        d.line_to((0.0, 8f64.sqrt())).close();
-    };
-    let measure = |draw: &dyn Fn(&mut Draw)| {
-        let mut d = Profile::on(W);
-        draw(&mut d);
-        pappus(&d.build().unwrap())
-    };
-    let (v, a) = measure(&barrel);
-    turns(&barrel, [3, 2, 0], [5, 9, 6], [4, 6, 4], v, a);
-    let (v, a) = measure(&apple);
-    turns(&apple, [3, 2, 0], [5, 9, 6], [4, 6, 4], v, a);
+    let mut d = Profile::on(W);
+    draw(&mut d);
+    let (v, a) = pappus(&d.build().unwrap());
+    turns(&draw, [3, 2, 0], [5, 9, 6], [4, 6, 4], v, a);
+    for c in [-6.0, -1.0] {
+        let a = revolve(&staved(c, 1.98), Vec3::ZERO, Vec3::Y, TAU).expect(BARREL);
+        assert!((a.bbox().max - vec3(3.0, 1.98, 3.0)).norm() < 1e-6, "{:?}", a.bbox());
+        assert_eq!(crate::query::ray(&a, vec3(0.1, 0.2, 0.3), vec3(1.0, 0.1, 0.2)).len(), 1);
+        combine_with_everything(&a);
+    }
 }
 
 // ----------------------------------------------------------------------- pipes
@@ -851,4 +875,117 @@ fn pipes_do_not_run_into_themselves() {
         let b = pipe(&round(&path, 1.0, 0.0), &path);
         if ok { sound(&b.unwrap(), [4, 3, 0]) } else { hit(b) }
     }
+}
+
+/// All three booleans of two bodies, checked by points and by volume.
+fn combine(a: &Body, b: &Body) -> Result<(), String> {
+    let ops: [(&str, Op); 3] =
+        [("union", Op::Union), ("intersect", Op::Intersect), ("subtract", Op::Subtract)];
+    let mut v = [0.0; 3];
+    for (i, (what, op)) in ops.into_iter().enumerate() {
+        let r = boolean(a, b, op).map_err(|e| format!("{what}: {e:?}"))?;
+        check(&r, crate::TOL).map_err(|e| format!("{what}: check: {e}"))?;
+        audit_body(&r).map_err(|e| format!("{what}: audit: {e}"))?;
+        audit_boolean(a, b, &r, |a, b| op.keeps(a, b), 60, 7).map_err(|e| format!("{what}: {e}"))?;
+        v[i] = mass::volume(&r);
+    }
+    let ([a, b], [u, i, d]) = ([a, b].map(mass::volume), v);
+    if (a + b - u - i).abs() > 1e-6 * (a + b) || (a - i - d).abs() > 1e-6 * a {
+        return Err(format!("{a} and {b} give union {u}, intersection {i}, difference {d}"));
+    }
+    Ok(())
+}
+
+/// Booleans with tools that cut through edges, corners and walls.
+#[track_caller]
+fn combine_with_everything(a: &Body) {
+    let rod = |o: Vec3, z: Vec3, r: f64| cylinder(&Frame::from_zx(o, z, Vec3::X), r, 10.0);
+    let tools = [
+        block_between(vec3(0.3, -5.0, -5.0), vec3(5.0, 5.0, 5.0)),
+        block_between(vec3(0.3, -0.7, -0.4), vec3(5.0, 0.8, 0.9)),
+        rod(vec3(0.2, 0.35, -5.0), Vec3::Z, 0.6),
+        rod(vec3(2.6, 0.3, -5.0), Vec3::Z, 0.9),
+        rod(vec3(2.6, -4.0, 0.1), Vec3::Y, 0.9),
+        sphere(&Frame { o: vec3(2.0, 1.0, 1.0), ..W }, 1.5),
+    ];
+    let bad: Vec<_> = tools
+        .iter()
+        .enumerate()
+        .filter_map(|(i, b)| combine(a, b).err().map(|e| format!("tool {i}: {e}")))
+        .collect();
+    assert!(bad.is_empty(), "{bad:#?}");
+}
+
+/// A whole turn and a partial one.
+#[track_caller]
+fn turned_and_combined(p: &Profile) {
+    combine_with_everything(&revolve(p, Vec3::ZERO, Vec3::Y, TAU).unwrap());
+    combine_with_everything(&revolve(p, Vec3::ZERO, Vec3::Y, 4.0).unwrap());
+}
+
+#[test]
+fn booleans_of_turned_staves() {
+    turned_and_combined(&staved(1.8, 1.0));
+}
+
+#[test]
+fn booleans_of_turned_cones() {
+    let cone = Profile::on(W).polygon(&[(0.0, -2.0), (3.0, -2.0), (0.0, 2.0)]).build();
+    turned_and_combined(&cone.unwrap());
+}
+
+#[test]
+fn booleans_of_turned_balls() {
+    let mut d = Profile::on(W);
+    d.move_to((0.0, -3.0)).arc_to((0.0, 0.0), (0.0, 3.0), Turn::Left).close();
+    turned_and_combined(&d.build().unwrap());
+}
+
+#[test]
+fn booleans_of_turned_rings() {
+    turned_and_combined(&Profile::on(W).circle((2.1, 0.2), 0.9).build().unwrap());
+}
+
+/// A rounded box with a slot through it.
+fn pocketed() -> Body {
+    let mut d = Profile::on(Frame { o: vec3(0.0, 0.0, -1.3), ..W });
+    d.rounded_rectangle((-3.0, -1.7), (3.0, 1.9), 0.8).slot((-1.5, 0.2), (0.4, 0.2), 0.5);
+    extrude(&d.build().unwrap(), vec3(0.0, 0.0, 2.7)).unwrap()
+}
+
+fn bent() -> Path {
+    let c = [vec3(-6.0, 0.1, 0.2), vec3(2.2, 0.1, 0.2), vec3(2.2, 4.0, 0.2), vec3(2.2, 4.0, 5.0)];
+    Path::rounded(&c, 1.4)
+}
+
+#[test]
+fn booleans_of_extrusions() {
+    combine_with_everything(&pocketed());
+}
+
+#[test]
+fn booleans_of_drafted_extrusions() {
+    let mut d = Profile::on(Frame { o: vec3(0.0, 0.0, -1.3), ..W });
+    d.rounded_rectangle((-3.0, -1.7), (3.0, 1.9), 0.8);
+    combine_with_everything(&extrude_drafted(&d.build().unwrap(), 2.7, 0.1).unwrap());
+}
+
+#[test]
+fn booleans_of_hoses() {
+    let hose = pipe(&round(&bent(), 0.8, 0.3), &bent()).unwrap();
+    combine_with_everything(&hose);
+}
+
+#[test]
+fn booleans_of_bent_bars() {
+    let rod = pipe(&bar(&bent(), Vec3::Z, 0.9, 1.1), &bent()).unwrap();
+    combine_with_everything(&rod);
+}
+
+#[test]
+fn booleans_of_one_swept_body_with_another() {
+    let hose = pipe(&round(&bent(), 0.8, 0.3), &bent()).unwrap();
+    let rod = pipe(&bar(&bent(), Vec3::Z, 0.9, 1.1), &bent()).unwrap();
+    combine(&pocketed(), &hose).unwrap();
+    combine(&pocketed(), &rod).unwrap();
 }
