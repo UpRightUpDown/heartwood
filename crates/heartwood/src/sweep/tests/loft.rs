@@ -441,19 +441,6 @@ fn a_mesh_of_twisted_walls() {
     assert!(t.elapsed().as_secs() < 2, "{:?}", t.elapsed());
 }
 
-/// Checks a loft, and says whether its mesh is without bad faces.
-#[track_caller]
-fn whole(b: &Body) -> bool {
-    check(b, 1e-9).unwrap();
-    audit_body(b).unwrap();
-    let size = b.bbox().diagonal();
-    let m = mesh::mesh(b, &mesh::MeshOptions { chord: 1e-3 * size, angle: 0.3 });
-    assert!(m.is_closed(), "the mesh is open");
-    let mass::Mass { volume: v, area: a, .. } = mass::mass(b);
-    assert!((m.volume() - v).abs() <= 2e-3 * size * a, "mesh volume {}, want {v}", m.volume());
-    m.bad_faces.is_empty()
-}
-
 /// A row of random sections, more or less one behind the other.
 fn random_loft(rng: &mut Rng, i: usize) -> Loft {
     let size = any_size(rng);

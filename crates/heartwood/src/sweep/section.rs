@@ -33,7 +33,7 @@ impl Cut {
     pub fn square(f: Frame) -> Cut {
         Cut { f, g: Vec2::default() }
     }
-    fn is_square(&self) -> bool {
+    pub fn is_square(&self) -> bool {
         self.g == Vec2::default()
     }
 

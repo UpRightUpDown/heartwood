@@ -409,6 +409,19 @@ impl Segment {
         Segment { a: flip(self.a), b: flip(self.b), shape, id: self.id }
     }
 
+    /// The segment with all points `k` times as far from the origin.
+    pub(super) fn scaled(&self, k: f64) -> Segment {
+        let shape = match self.shape {
+            Shape::Spline(ref c) => Shape::Spline(Arc::new(spline::mapped_flat(c, |p| p * k))),
+            Shape::Line => Shape::Line,
+            Shape::Arc { c, r, sweep } => Shape::Arc { c: c * k, r: r * k, sweep },
+            Shape::Ellipse { c, u, a, b, from, sweep } => {
+                Shape::Ellipse { c: c * k, u, a: a * k, b: b * k, from, sweep }
+            }
+        };
+        Segment { a: self.a * k, b: self.b * k, shape, id: self.id }
+    }
+
     /// The segment in the coordinates `((p - o) . x, (p - o) . y)`, where `x`
     /// and `y` are unit vectors a quarter turn apart.
     pub(super) fn seen_from(&self, o: Vec2, x: Vec2, y: Vec2) -> Segment {

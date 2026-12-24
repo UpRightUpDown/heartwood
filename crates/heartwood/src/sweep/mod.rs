@@ -1,16 +1,27 @@
 //! Solids swept out by flat profiles: extruded, turned about an axis, moved along
-//! a path, or drawn from one to the next.
+//! a path or a helix, or drawn from one to the next.
 //!
 //! A [`Profile`] is drawn in the plane of a frame and checked once. Every sweep
 //! then writes its faces, edges and corners straight into a body, in time
 //! proportional to the size of the profile.
 //!
-//! The faces of extrusions, turns and pipes are exact. A line and an arc sweep
-//! out planes, cylinders, cones, spheres and tori in most of these motions, and
-//! where they do not, and for all other curves, the face is a rational surface
-//! that is exact as well. The module `carrier` makes that choice. Only lines and
-//! arcs can be drafted so far. A [`Loft`] passes exactly through its sections, and
-//! its walls are lines or cubic splines from one to the next.
+//! The faces of extrusions, turns, and pipes along lines and arcs are exact. A line
+//! and an arc sweep out planes, cylinders, cones, spheres and tori in most of these
+//! motions, and where they do not, and for all other curves, the face is a rational
+//! surface that is exact as well. The module `carrier` makes that choice. Only lines
+//! and arcs can be drafted so far.
+//!
+//! No rational surface follows a section along a free-form curve or a helix. The
+//! module `motion` replaces that motion by one of degree seven, in as many pieces as
+//! it takes to stay within a tolerance. The bound holds for every point of the walls
+//! and not only for samples. The default is a hundredth of [`TOL`](crate::TOL).
+//!
+//! A [`Loft`] passes exactly through its sections, and its walls are lines or cubic
+//! splines from one to the next.
+//!
+//! A sweep or a loft that would run into itself is refused. The module `apart` proves
+//! that the walls stay clear of each other, and what it cannot prove counts as a
+//! contact.
 //!
 //! The results are as plain as those of booleans: no seams, one face for
 //! neighbours on one surface, and an edge wherever two different surfaces meet,
@@ -18,13 +29,17 @@
 
 mod align;
 mod apart;
+mod bern;
 mod carrier;
 mod clash;
+mod coil;
 mod contact;
 mod draw;
 mod extrude;
 mod grid;
 mod loft;
+mod motion;
+mod overlap;
 mod patch;
 mod path;
 mod pipe;
@@ -35,18 +50,21 @@ mod spline;
 mod strip;
 #[cfg(test)]
 mod tests;
+mod tube;
 
 use crate::geom::FreeError;
 use crate::math::Vec2;
 use crate::math::vec::vec2;
 use std::fmt;
 
+pub use coil::{Helix, coil, coil_with};
 pub use draw::{Draw, Turn};
 pub use extrude::{extrude, extrude_between, extrude_drafted, extrude_symmetric};
 pub use loft::{Loft, LoftError};
+pub use motion::Turning;
 pub use patch::extrude_surface;
 pub use path::{Path, PathError};
-pub use pipe::pipe;
+pub use pipe::{PipeOptions, pipe, pipe_with};
 pub use profile::{Profile, ProfileError, Segment, SegmentId, Shape};
 pub use revolve::revolve;
 

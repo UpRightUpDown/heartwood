@@ -9,7 +9,8 @@
 //! * The way from a point of a patch to a point of itself or of a neighbour is
 //!   a sum of steps in `u` and steps in `v`. It cannot come back to where it
 //!   began while no step in `u` can be opposite or parallel to one in `v`.
-//! * At an apex, patches are apart when a plane through it fits between them.
+//! * At an apex, or at a corner that they share, patches are apart when a plane
+//!   through it fits between them.
 //!
 //! What a pair does not show, its halves may. The search ends when the pieces
 //! are as small as [`TOL`], and then the sweep is refused.
@@ -219,13 +220,24 @@ impl Proof {
         let c = |i: u32| &self.cells[i as usize];
         match t {
             Task::One(i) => ahead(&[c(i)]),
-            Task::Beside(i, j, _) | Task::Corner(i, j, _) => ahead(&[c(i), c(j)]),
+            Task::Beside(i, j, _) => ahead(&[c(i), c(j)]),
+            Task::Corner(i, j, at) => {
+                let (a, [m, n]) = (c(i), c(i).degree);
+                ahead(&[a, c(j)]) || {
+                    let corner = a.pts[at[1] * n * (m + 1) + at[0] * m];
+                    fan(a, c(j), corner, 1e-13 * self.size)
+                }
+            }
             Task::Apart(i, j) => {
                 let (a, b) = (c(i), c(j));
                 match shared(a, b) {
                     [false, false] => between(a, b),
                     [true, true] => false,
-                    [low, _] => fan(a, b, usize::from(!low), 1e-13 * self.size),
+                    [low, _] => {
+                        // All of the last row is in the apex too, up to rounding.
+                        let top = if low { 0 } else { a.pts.len() - 1 };
+                        fan(a, b, a.pts[top], 1e-13 * self.size)
+                    }
                 }
             }
             Task::Lid(i, l, Some(_)) => {
@@ -518,19 +530,32 @@ fn between(a: &Cell, b: &Cell) -> bool {
         || [a, b].iter().any(|c| fits(c.cones[U].axis) || fits(c.cones[V].axis))
 }
 
-/// Whether a plane fits between two cells that meet in an apex at one end.
-fn fan(a: &Cell, b: &Cell, end: usize, noise: f64) -> bool {
-    let top = if end == 0 { 0 } else { a.pts.len() - 1 };
-    let apex = a.pts[top];
-    // The rest of the last row is in the apex too, up to rounding.
-    let rays = |c: &Cell| -> SmallVec<[Vec3; 32]> {
-        let away = c.pts.iter().map(|&p| p - apex).filter(|d| d.norm() > noise);
-        away.map(|d| d.unit()).collect()
-    };
-    let (p, q) = (rays(a), rays(b));
-    let mean = |r: &[Vec3]| sum(r.iter().copied()).try_unit().unwrap_or(Vec3::ZERO);
-    let Some(m) = (mean(&q) - mean(&p)).try_unit() else { return false };
-    p.iter().all(|r| r.dot(m) < -1e-12) && q.iter().all(|r| r.dot(m) > 1e-12)
+/// Whether a plane through a point fits between two cells that meet there.
+fn fan(a: &Cell, b: &Cell, at: Point, noise: f64) -> bool {
+    // Every ray should be on the same side as `m`.
+    let mut rays: SmallVec<[Vec3; 64]> = SmallVec::new();
+    let mut m = Vec3::ZERO;
+    for (c, side) in [(a, -1.0), (b, 1.0)] {
+        let from = rays.len();
+        let away = c.pts.iter().map(|&p| p - at).filter(|d| d.norm() > noise);
+        rays.extend(away.map(|d| d * (side / d.norm())));
+        let Some(mean) = sum(rays[from..].iter().copied()).try_unit() else { return false };
+        m += mean;
+    }
+    for _ in 0..24 {
+        let Some(u) = m.try_unit() else { return false };
+        let far = |r: &&Vec3| r.dot(u);
+        let Some(worst) = rays.iter().min_by(|r, s| far(r).total_cmp(&far(s))) else {
+            return false;
+        };
+        if worst.dot(u) > 1e-12 {
+            return true;
+        }
+        // Turn towards the ray that is on the wrong side. If there is a plane,
+        // this finds one.
+        m = u + *worst * (0.05 - worst.dot(u));
+    }
+    false
 }
 
 /// Whether a cell stays away from a flat end.

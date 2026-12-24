@@ -1,5 +1,7 @@
+mod coils;
 mod free;
 mod loft;
+mod ways;
 
 use super::*;
 use crate::audit::{Rng, audit_body, audit_boolean};
@@ -40,6 +42,22 @@ fn sound(b: &Body, counts: [usize; 3]) {
     );
     let mass::Mass { volume: v, area: a, .. } = mass::mass(b);
     assert!((m.volume() - v).abs() <= 2e-3 * size * a, "mesh volume {}, want {v}", m.volume());
+}
+
+/// Checks a body, and says whether its mesh is without bad faces.
+#[track_caller]
+fn whole(b: &Body) -> bool {
+    check(b, 1e-9).unwrap();
+    audit_body(b).unwrap();
+    let size = b.bbox().diagonal();
+    let m = mesh::mesh(b, &mesh::MeshOptions { chord: 1e-3 * size, angle: 0.3 });
+    assert!(m.is_closed(), "the mesh is open");
+    if !m.bad_faces.is_empty() {
+        return false;
+    }
+    let mass::Mass { volume: v, area: a, .. } = mass::mass(b);
+    assert!((m.volume() - v).abs() <= 2e-3 * size * a, "mesh volume {}, want {v}", m.volume());
+    true
 }
 
 #[track_caller]

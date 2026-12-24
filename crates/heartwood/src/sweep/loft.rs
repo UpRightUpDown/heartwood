@@ -3,14 +3,14 @@
 use super::SweepError;
 use super::align::{Outline, match_up};
 use super::apart::{self, Lid, Patch, Sheet, Tag};
-use super::carrier::{self, Wall};
+use super::carrier::{self, Wall, point};
 use super::grid::{End, Grid, Shape as Curves};
-use super::profile::{EXACT, Profile, Segment, Shape, Wire, reverse};
+use super::profile::{EXACT, Profile, Segment, Wire, reverse};
 use super::section::{Cut, line};
 use super::strip::{self, Along};
 use crate::TOL;
-use crate::geom::nurbs::{Hom, NurbsCurve, NurbsSurface};
-use crate::geom::{Curve, Surface};
+use crate::geom::Curve;
+use crate::geom::nurbs::{Hom, NurbsCurve};
 use crate::math::vec::vec2;
 use crate::math::{Aabb, Frame, Point, Vec3};
 use crate::topo::{Body, EdgeGeom};
@@ -327,7 +327,8 @@ impl Plan {
                 column.push(self.cut_up(&all.like, &pair, k, i)?);
                 let ends = [i.checked_sub(before), Some(i + 1 - before)]
                     .map(|j| j.filter(|&j| j < m || self.closed).map(|j| &self.sections[j % m]));
-                let simple = simple(k, ends, self.apex, &pair);
+                let ends = ends.map(|s| s.map(|s| (&s.cut, &s.segs[k])));
+                let simple = carrier::between(ends, self.apex, [&pair[0], &pair[1]]);
                 walls[i * n + k] = Some(match simple {
                     Some(w) => w?,
                     None => {
@@ -338,7 +339,7 @@ impl Plan {
                             }
                             _ => Strip { like: all.like.clone(), rows: pair.to_vec() },
                         };
-                        free(&own.like, (1, vec![0.0, 0.0, 1.0, 1.0]), &own.rows)?
+                        carrier::free(&own.like, (1, vec![0.0, 0.0, 1.0, 1.0]), &own.rows)?
                     }
                 });
             }
@@ -384,20 +385,20 @@ impl Plan {
             }
             patches.push(column);
             let (knots, rows) = strip::joined(&pieces, &along.at);
-            let ends = [0, self.sections.len() - 1].map(|i| &self.sections[i]);
-            let ends = [0, 1].map(|e| self.apex[e].is_none().then_some(ends[e]));
-            let straight = !self.closed && straight(&rows);
-            let simple = straight.then(|| {
-                let pair = [rows[0].clone(), rows[rows.len() - 1].clone()];
-                simple(k, ends, self.apex, &pair)
+            let ends = [0, 1].map(|e| {
+                let s = &self.sections[e * (self.sections.len() - 1)];
+                self.apex[e].is_none().then_some((&s.cut, &s.segs[k]))
             });
-            walls.push(match simple.flatten().or_else(|| flat(&rows).map(Ok)) {
+            let straight = !self.closed && straight(&rows);
+            let simple = straight
+                .then(|| carrier::between(ends, self.apex, [&rows[0], &rows[rows.len() - 1]]));
+            walls.push(match simple.flatten().or_else(|| carrier::flat(&rows).map(Ok)) {
                 Some(w) => w?,
                 None if straight => {
                     let pair = [rows[0].clone(), rows[rows.len() - 1].clone()];
-                    free(&s.like, (1, vec![0.0, 0.0, 1.0, 1.0]), &pair)?
+                    carrier::free(&s.like, (1, vec![0.0, 0.0, 1.0, 1.0]), &pair)?
                 }
-                None => free(&s.like, (3, knots.clone()), &rows)?,
+                None => carrier::free(&s.like, (3, knots.clone()), &rows)?,
             });
             let first: Vec<Hom> = rows.iter().map(|r| r[0]).collect();
             let post = NurbsCurve::from_homogeneous(3, knots, first);
@@ -604,88 +605,6 @@ fn pair_up(mine: &mut [Option<Outline>], own: &[Wire], before: &[Vec<Outline>], 
     mine.iter_mut().zip(out).for_each(|(m, o)| *m = o);
 }
 
-fn point(h: &Hom) -> Point {
-    Vec3::new(h[0], h[1], h[2]) / h[3]
-}
-
-/// The wall between two rows as one of the simple surfaces, if it is one. The
-/// rows belong to segment `k` of the sections at the ends, or to a point.
-fn simple(
-    k: usize,
-    ends: [Option<&Section>; 2],
-    apex: [Option<Point>; 2],
-    rows: &[Vec<Hom>; 2],
-) -> Option<Result<Wall, SweepError>> {
-    if let Some(w) = flat(rows) {
-        return Some(Ok(w));
-    }
-    let round = |s: &Section| match s.segs[k].shape {
-        Shape::Arc { c, r, sweep } => Some((s.cut.at(c), r, sweep, s.cut.dir(s.segs[k].a - c))),
-        _ => None,
-    };
-    let whole = |s: &Section| s.segs[k].is_ring();
-    // Centre and radius at both ends, with the axis of the first.
-    let (axis, c, r, sweep) = match ends {
-        [Some(a), Some(b)] => {
-            let moved =
-                |(p, q): (&Hom, &Hom)| ((p[3] - q[3]).abs() <= 1e-14).then(|| point(q) - point(p));
-            let step = moved((&rows[0][0], &rows[1][0])).unwrap_or(Vec3::ZERO);
-            let all = || rows[0].iter().zip(&rows[1]).map(moved);
-            if step != Vec3::ZERO && all().all(|d| d.is_some_and(|d| (d - step).norm() <= EXACT)) {
-                let (dir, l) = (step.unit(), step.norm());
-                return Some(carrier::extruded(&a.segs[k], &a.cut.f, dir, (0.0, l)));
-            }
-            let ((c, r, sweep, d), (o, q, turn, e)) = (round(a)?, round(b)?);
-            let same = (sweep - turn).abs() * r.max(q) <= EXACT
-                && a.cut.f.z.cross(b.cut.f.z).norm() * r.max(q) <= EXACT
-                && (whole(a) || (d * (q / r) - e).norm() <= EXACT);
-            if !same {
-                return None;
-            }
-            (a.cut.f.z, [c, o], [r, q], sweep)
-        }
-        [Some(a), None] => {
-            let (c, r, sweep, _) = round(a)?;
-            (a.cut.f.z, [c, apex[1]?], [r, 0.0], sweep)
-        }
-        [None, Some(b)] => {
-            let (c, r, sweep, _) = round(b)?;
-            (b.cut.f.z, [apex[0]?, c], [0.0, r], sweep)
-        }
-        [None, None] => return None,
-    };
-    let step = c[1] - c[0];
-    if step.reject(axis).norm() > EXACT {
-        return None;
-    }
-    let (h, grow) = (step.dot(axis), r[1] - r[0]);
-    let x = ends.iter().flatten().next().map(|s| s.cut.f.x)?;
-    if grow.abs() <= EXACT {
-        let f = Frame::from_zx(c[0], axis, x);
-        return Some(Ok((Surface::Cylinder { f, r: r[0] }, sweep > 0.0)));
-    }
-    // From the narrow end, with the axis towards the wide one.
-    let l = h.hypot(grow);
-    let (o, r, z) = if grow > 0.0 { (c[0], r[0], axis) } else { (c[1], r[1], -axis) };
-    let f = Frame::from_zx(o, z, x);
-    Some(Ok((Surface::Cone { f, r, sin: grow.abs() / l, cos: h / l }, sweep > 0.0)))
-}
-
-/// The plane that all rows lie in, if there is one.
-fn flat(rows: &[Vec<Hom>]) -> Option<Wall> {
-    let (first, last) = (&rows[0], &rows[rows.len() - 1]);
-    let n = first.len() - 1;
-    let [a, b, c, d] = [&first[0], &first[n], &last[0], &last[n]].map(point);
-    // Twice the area between the corners, for a wall that may end in a point.
-    let z = (d - a).cross(c - b).try_unit()?;
-    let o = 0.25 * (a + b + c + d).dot(z);
-    if !rows.iter().flatten().all(|h| (point(h).dot(z) - o).abs() <= EXACT) {
-        return None;
-    }
-    let x = if b.dist2(a) >= d.dist2(c) { b - a } else { d - c };
-    Some((Surface::Plane(Frame::from_zx(a.lerp(b, 0.5), z, x)), true))
-}
-
 /// Whether all rows lie between the first and the last, each at one share of the
 /// way, so that the wall is made of straight lines.
 fn straight(rows: &[Vec<Hom>]) -> bool {
@@ -709,22 +628,4 @@ fn straight(rows: &[Vec<Hom>]) -> bool {
 fn straight_line(rows: &[Vec<Hom>]) -> bool {
     let ends: Vec<Vec<Hom>> = rows.iter().map(|r| vec![r[0]]).collect();
     straight(&ends)
-}
-
-/// A wall as a free-form surface. The solid is to the left of the segments and
-/// the rows go up, so its natural normal points out.
-fn free(
-    like: &NurbsCurve,
-    (degree, knots): (usize, Vec<f64>),
-    rows: &[Vec<Hom>],
-) -> Result<Wall, SweepError> {
-    let s = NurbsSurface::from_homogeneous(
-        like.degree(),
-        degree,
-        like.knots().to_vec(),
-        knots,
-        rows.concat(),
-    );
-    let s = s.map_err(|_| SweepError::Surface(crate::geom::FreeError::Folded))?;
-    Ok((Surface::nurbs(&s).map_err(SweepError::Surface)?, true))
 }
