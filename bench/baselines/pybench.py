@@ -230,7 +230,7 @@ def repeat(c):
         out = times.add(lambda: c.go(c.timed, on))
         last = times.wall[-1]
         if facts is None:
-            facts, least = c.describe(out[-1]), 3 if last > 3e3 else 5
+            facts, least = c.describe(out[-1]), 1 if budget < 1 and last > 500 else 3 if last > 3e3 else 5  # a quick look needs one long run
             if last <= 20e3: times = Times()
             start = time.perf_counter()
         del on, out

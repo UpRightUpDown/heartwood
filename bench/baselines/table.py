@@ -95,7 +95,7 @@ def main():
                     f = max(o[0], 1e-6) / max(v, 1e-6)
                     text = f"{times(f)} ({text})" if f >= GOAL else f"**{times(f)}** ({text})"
                     if f < GOAL: behind.append((name, c, n, v, o[0], f, unit, o[2]["mode"]))
-                if "mesh" in table[n] and part == "time" and o[2].get("off"): text += f", off by {o[2]['off']:.0e}"
+                if "mesh" in table[n] and part == "time" and (o[2].get("off") or 0) > 1e-12: text += f", off by {o[2]['off']:.0e}"
                 cells.append(text)
             left = "not run" if not mine else number(v) if v is not None else dict([("-", "no function")]).get(mine[1], mine[1])
             print(f"| {c} | {left} | " + " | ".join(cells) + " |")
