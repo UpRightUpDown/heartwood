@@ -22,6 +22,7 @@ pub mod save;
 mod simd;
 pub mod sweep;
 pub mod topo;
+pub mod view;
 
 pub use placed::Placed;
 pub use topo::Body;

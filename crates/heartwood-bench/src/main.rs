@@ -7,6 +7,8 @@
 //! cargo run --release -p heartwood-bench fuzz       the 500 random pairs
 //! cargo run --release -p heartwood-bench fuzz 17    one pair, in detail
 //! cargo run --release -p heartwood-bench digest     fingerprints of the results
+//! cargo run --release -p heartwood-bench draw 0 3500 60    drawings of random bodies
+//! cargo run --release -p heartwood-bench draw a.step       drawings of bodies in files
 //! ```
 //!
 //! The table and `fuzz` end with a failing exit code when an answer is wrong. For the
@@ -14,6 +16,7 @@
 //! with `rows` and the commands of the crate `kernel-bench`.
 
 mod digest;
+mod drawings;
 mod fuzz;
 mod kernel;
 mod mem;
@@ -33,6 +36,16 @@ fn main() -> ExitCode {
         Some("digest") => {
             digest::run(args.get(1).is_some_and(|a| a == "each"));
             true
+        }
+        Some("draw") => {
+            let number = |i: usize| args.get(i).and_then(|a| a.parse::<usize>().ok());
+            let folder = std::env::var("DRAWINGS").ok();
+            match (number(1), number(2)) {
+                (Some(from), Some(to)) => {
+                    drawings::run(from, to, number(3).unwrap_or(60), folder.as_deref())
+                }
+                _ => drawings::files(&args[1..], 100, folder.as_deref()),
+            }
         }
         Some("fuzz") => fuzz::run(args.get(1).map(|a| a.parse().expect("number of a pair"))),
         _ => table::run(&args),
