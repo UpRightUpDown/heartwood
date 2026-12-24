@@ -1,0 +1,4 @@
+# WebAssembly has no way to ask for SIMD at run time. Every browser since March 2023
+# has it, and the kernel uses it to search its trees of boxes.
+[target.'cfg(target_family = "wasm")']
+rustflags = ["-C", "target-feature=+simd128"]
