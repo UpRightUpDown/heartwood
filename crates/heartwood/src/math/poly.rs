@@ -127,12 +127,21 @@ pub fn find_root_to(
 ) -> f64 {
     let (mut a, mut fa, mut b, mut fb) = (a, fa, b, fb);
     let mut side = 0i8;
-    for it in 0..80 {
+    let mut halve = false;
+    // Whether the sign changes right behind `m`, on the way from one end to the
+    // other. If not, the value at the first end was nothing but rounding, and
+    // the root is somewhere else.
+    let ends_here = |m: f64, near: f64, from: f64, to: f64, f_from: f64| {
+        let q = m + (2.0 * near).copysign(to - from);
+        !(q > from.min(to) && q < from.max(to)) || (g(q) > 0.0) != (f_from > 0.0)
+    };
+    for it in 0..100 {
         let w = b - a;
         if w.abs() <= 4.0 * f64::EPSILON * (a.abs() + b.abs()) + tol + 1e-300 {
             break;
         }
-        let mut m = if it % 4 == 3 { a + 0.5 * w } else { b - fb * w / (fb - fa) };
+        let secant = it % 4 != 3 && !std::mem::take(&mut halve);
+        let mut m = if secant { b - fb * w / (fb - fa) } else { a + 0.5 * w };
         if !(m > a.min(b) && m < a.max(b)) {
             m = a + 0.5 * w;
         }
@@ -140,9 +149,13 @@ pub fn find_root_to(
         if fm == 0.0 {
             return m;
         }
+        let near = 2.0 * f64::EPSILON * m.abs() + tol;
         if (fm > 0.0) == (fb > 0.0) {
-            if (m - b).abs() <= 2.0 * f64::EPSILON * m.abs() + tol {
-                return m;
+            if (m - b).abs() <= near {
+                if ends_here(m, near, b, a, fb) {
+                    return m;
+                }
+                halve = true;
             }
             b = m;
             fb = fm;
@@ -151,8 +164,11 @@ pub fn find_root_to(
             }
             side = 1;
         } else {
-            if (m - a).abs() <= 2.0 * f64::EPSILON * m.abs() + tol {
-                return m;
+            if (m - a).abs() <= near {
+                if ends_here(m, near, a, b, fa) {
+                    return m;
+                }
+                halve = true;
             }
             a = m;
             fa = fm;
