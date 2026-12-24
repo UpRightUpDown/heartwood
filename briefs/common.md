@@ -15,4 +15,6 @@ Read first: AGENTS.md, docs/how-it-works.md, and the decisions in docs/plan.md. 
 - Format only files that you change, with `rustfmt --edition 2024` and the settings in rustfmt.toml, never the whole workspace.
 - Write comments and texts in plain, whole sentences, without em dashes, and without words that praise the work.
 
+As your very last step, after the last push of your branch, push the same commit a second time under the name of your branch with `-finished` at the end, for example `git push origin HEAD:refs/heads/claude/web-finished`. That tells the person who merges that you are done. Nothing else does.
+
 End with a summary as your last message: what was built and how to use it, the decisions, what was measured, what the tests found, faults of the kernel, and what is still missing.
