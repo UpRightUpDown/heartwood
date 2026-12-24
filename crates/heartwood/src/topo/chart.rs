@@ -868,8 +868,8 @@ impl Chart {
         }
         let c = self.coords(false);
         // The point may be off the plane by the tolerance, and the box of a face along
-        // two axes has no thickness.
-        if c.s.is_plane() && !self.bbox.grow(1e-9).contains(c.s.closest(p)) {
+        // two axes has no thickness. Its edges may be off the plane by the tolerance too.
+        if c.s.is_plane() && !self.bbox.grow(2.0 * crate::TOL).contains(c.s.closest(p)) {
             return false;
         }
         let (a, b) = c.at(p);
