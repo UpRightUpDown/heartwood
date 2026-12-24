@@ -1,0 +1,158 @@
+//! Time and memory of one case.
+
+use crate::case::{Case, Out, guard, off};
+use crate::kernel::{Error, Frame, Kernel, Res, Shape};
+use crate::{clock, memory};
+use serde_json::{Value, json};
+use std::time::Instant;
+
+/// Milliseconds of several runs: by the clock on the wall, and of the processor
+/// in all threads.
+#[derive(Default)]
+pub struct Times {
+    pub wall: Vec<f64>,
+    pub cpu: Vec<f64>,
+}
+
+impl Times {
+    pub fn add<T>(&mut self, op: impl FnOnce() -> T) -> T {
+        let (t, c) = (Instant::now(), clock::now());
+        let out = op();
+        let (cpu, wall) = (clock::since(c), t.elapsed().as_secs_f64() * 1e3);
+        self.cpu.push(cpu);
+        self.wall.push(wall);
+        out
+    }
+
+    /// The least and the median of both.
+    pub fn row(&self) -> Value {
+        let both = |v: &[f64]| {
+            let mut v = v.to_vec();
+            v.sort_by(f64::total_cmp);
+            let mid = v.len() / 2;
+            [v[0], if v.len() % 2 == 1 { v[mid] } else { (v[mid - 1] + v[mid]) / 2.0 }]
+        };
+        json!({"n": self.wall.len(), "wall_ms": both(&self.wall), "cpu_ms": both(&self.cpu)})
+    }
+}
+
+fn setting(name: &str, or: f64) -> f64 {
+    std::env::var(name).ok().and_then(|v| v.parse().ok()).unwrap_or(or)
+}
+
+/// Runs a case again and again on new solids. The first run is dropped, unless
+/// it takes more than 20 s. Then it stays the only one.
+fn repeat<K: Kernel>(k: &mut K, c: &Case) -> Res<(Times, Value)> {
+    let budget = setting("BENCH_SECONDS", 1.5);
+    let mut facts = None;
+    let mut times = Times::default();
+    let mut least = 5;
+    let mut start = Instant::now();
+    loop {
+        let on = c.prepare(k)?;
+        let (between, out) = times.add(|| c.perform(k, &on))?;
+        let last = times.wall[times.wall.len() - 1];
+        if facts.is_none() {
+            facts = Some(describe(k, c, &out)?);
+            if last <= 20e3 {
+                times = Times::default();
+                least = if last > 3e3 { 3 } else { 5 };
+            }
+            start = Instant::now();
+        }
+        drop((out, between, on));
+        k.reset();
+        let (n, spent) = (times.wall.len(), start.elapsed().as_secs_f64());
+        let single = n == 1 && last > 20e3;
+        if single || n >= 200 || (n >= least && spent > budget) || (n >= 1 && spent > 60.0) {
+            return Ok((times, facts.unwrap()));
+        }
+    }
+}
+
+fn optional<T>(r: Res<T>) -> Res<Option<T>> {
+    match r {
+        Err(Error::Unsupported) => Ok(None),
+        r => r.map(Some),
+    }
+}
+
+/// What came out, and whether it is right.
+fn describe<K: Kernel>(k: &mut K, c: &Case, out: &Out<K::Solid>) -> Res<Value> {
+    let volume = |v: Option<f64>| json!({"volume": v, "off": v.and_then(|v| off(c, v))});
+    Ok(match out {
+        Out::Solid(s) => {
+            let mut row = volume(optional(k.volume(s))?);
+            row["issue"] = match optional(k.check(s)) {
+                Ok(found) => json!(found.flatten()),
+                Err(e) => json!(format!("the check gave up: {e:?}")),
+            };
+            if let Some(n) = k.counts(s) {
+                row["counts"] = json!(n);
+            }
+            row
+        }
+        Out::Solids(all) => volume(optional(all.iter().map(|s| k.volume(s)).sum::<Res<f64>>())?),
+        Out::Mesh(m) => {
+            let mut row = volume(Some(m.volume()));
+            row["triangles"] = json!(m.triangles.len());
+            row
+        }
+        Out::Volume(v) => volume(Some(*v)),
+        Out::Count(n) => json!({"count": n, "count_right": c.count}),
+        Out::Bytes(n) => json!({"bytes": n}),
+    })
+}
+
+fn failure(name: &str, e: Error) -> Value {
+    match e {
+        Error::Unsupported => json!({"case": name, "unsupported": true}),
+        Error::Refused(e) => json!({"case": name, "error": e.chars().take(300).collect::<String>()}),
+    }
+}
+
+pub fn time<K: Kernel>(k: &mut K, c: &Case) -> Value {
+    let row = guard(|| repeat(k, c));
+    c.tidy();
+    match row {
+        Err(e) => failure(&c.name, e),
+        Ok((times, facts)) => {
+            let mut row = json!({"case": c.name, "tolerance": c.tolerance});
+            for more in [times.row(), facts] {
+                row.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+            }
+            row
+        }
+    }
+}
+
+/// The growth of the process at its peak during the first run, and what each
+/// further result adds that is kept.
+pub fn memory<K: Kernel>(k: &mut K, c: &Case) -> Value {
+    let row = guard(|| {
+        // What a kernel sets up once does not belong to the case.
+        let at = Frame { o: [0.0; 3], x: [1.0, 0.0, 0.0], y: [0.0, 1.0, 0.0], z: [0.0, 0.0, 1.0] };
+        let _ = guard(|| {
+            let a = k.make(&Shape::Block { at, size: [3.0, 3.0, 1.0] })?;
+            let b = k.make(&Shape::Cylinder { at, r: 1.0, h: 2.0 })?;
+            let s = k.cut(&a, &b)?;
+            k.volume(&s)
+        });
+        let on = c.prepare(k)?;
+        let start = Instant::now();
+        let (peak, first) = memory::peak(|| c.perform(k, &on));
+        let mut all = vec![first?];
+        // Small results need many of them, since the system counts in pages.
+        let once = start.elapsed().as_secs_f64();
+        let more = ((1.0 / once) as usize).clamp(1, 100);
+        all.reserve(more);
+        let from = memory::held();
+        for _ in 0..more {
+            all.push(c.perform(k, &on)?);
+        }
+        let kept = memory::held().saturating_sub(from) / more;
+        Ok(json!({"case": c.name, "peak_bytes": peak, "kept_bytes": kept, "held": more}))
+    });
+    c.tidy();
+    row.unwrap_or_else(|e| failure(&c.name, e))
+}

@@ -105,7 +105,8 @@ KNOTS = [0, 8, 16, 24, 32, 40]                 # clamped cubic, multiplicities 4
 FLAT = [0.] * 4 + [8., 16., 24., 32.] + [40.] * 4
 GREVILLE = [sum(FLAT[i + 1:i + 4]) / 3 for i in range(8)]   # control x, so that x(u) = u exactly
 
-def bspline_height(net, X, Y):
+def bspline_heights(net, x, y):
+    """The heights over the points (x[k], y[k])."""
     import numpy as np
     def basis(t):
         t = np.clip(np.asarray(t, float), 0, 40 - 1e-12)
@@ -115,17 +116,40 @@ def bspline_height(net, X, Y):
                  (0 if FLAT[i + p + 1] == FLAT[i + 1] else (FLAT[i + p + 1] - t) / (FLAT[i + p + 1] - FLAT[i + 1]) * N[i + 1])
                  for i in range(len(N) - 1)]
         return np.array(N)
-    return np.einsum("ix,ij,jy->xy", basis(X), np.array(net), basis(Y))
+    return np.einsum("ik,ij,jk->k", basis(x), np.array(net), basis(y))
 
-def nurbs_overlaps(n=2000):
-    """(volume of slab1 inside the C13 box, volume of slab1 inside slab2), midpoint rule."""
+def slab_overlaps(upside_down=False, parts=400):
+    """The volume of slab 1 of C13 in the box, and of slab 1 in slab 2. For C21, slab 2 hangs upside
+    down over slab 1. The heights are cubic along x between the knots, so each line of the grid is
+    cut where the slabs cross and integrated exactly. The sum over y leaves an error of about 1e-7 mm³."""
     import numpy as np
     n1, n2 = bspline_net(1), bspline_net(2)
-    m = lambda a, b: a + (np.arange(n) + .5) * (b - a) / n
-    X = m(10, 30); box = (bspline_height(n1, X, X) - 5).mean() * 400
-    X, Y = m(15, 40), m(12, 40)
-    d = bspline_height(n1, X, Y) - (bspline_height(n2, X - 15, Y - 12) + 2)
-    return float(box), float(np.maximum(d, 0).mean() * 25 * 28)
+    t, w = np.polynomial.legendre.leggauss(8)
+    def grid(marks, n=1):
+        a = np.concatenate([np.linspace(p, q, n + 1)[:-1] for p, q in zip(marks, marks[1:])] + [marks[-1:]])
+        mid, half = (a[1:] + a[:-1]) / 2, (a[1:] - a[:-1]) / 2
+        return (mid[:, None] + half[:, None] * t).ravel(), (half[:, None] * w).ravel()
+    x, wx = grid([10, 16, 24, 30])
+    box = sum(wi * (wx * (bspline_heights(n1, np.full_like(x, xi), x) - 5)).sum() for xi, wi in zip(x, wx))
+    def above(x, y):
+        """Top of slab 1 over the underside of slab 2."""
+        other = bspline_heights(n2, x - 15, 52 - y if upside_down else y - 12)
+        return bspline_heights(n1, x, y) - (21 - other if upside_down else other + 2)
+    knots = lambda shift, lo: sorted({k for k in (*KNOTS, *(k + shift for k in KNOTS)) if lo <= k <= 40} | {lo})
+    y, wy = grid(knots(12, 12), parts)
+    at = np.array([-1, -1 / 3, 1 / 3, 1]) * (1 - 1e-12)
+    fit, total, xs = np.linalg.inv(np.vander(at)), 0., knots(15, 15)
+    for a, b in zip(xs, xs[1:]):
+        # One cubic for each y, highest power first, and its roots between -1 and 1.
+        line = fit @ np.stack([above(np.full_like(y, (a + b) / 2 + (b - a) / 2 * s), y) for s in at])
+        low = np.zeros((len(y), 3, 3)); low[:, 1, 0] = low[:, 2, 1] = 1; low[:, 0] = -(line[1:] / line[0]).T
+        roots = np.linalg.eigvals(low)
+        ends = np.where((abs(roots.imag) < 1e-9) & (abs(roots.real) < 1), roots.real, 1).T
+        ends = np.sort(np.concatenate([[np.full_like(y, -1)], ends, [np.ones_like(y)]]), 0)
+        whole = lambda s: (((line[0] * s / 4 + line[1] / 3) * s + line[2] / 2) * s + line[3]) * s
+        for p, q in zip(ends, ends[1:]):
+            total += (wy * (b - a) / 2 * np.where(np.polyval(line, (p + q) / 2) > 0, whole(q) - whole(p), 0)).sum()
+    return float(box), float(total)
 
 
 # ---- C18 pairs --------------------------------------------------------------------------------
