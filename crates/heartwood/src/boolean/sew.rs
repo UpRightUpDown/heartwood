@@ -55,6 +55,8 @@ struct Sew<'a> {
     based: bool,
     node_vert: Vec<VertId>,
     edge_map: [IdMap<u32, EdgeId>; 2],
+    /// Vertices of the first body where an edge ended and no longer does.
+    left: Vec<VertId>,
     vert_map: [IdMap<u32, VertId>; 2],
 }
 
@@ -67,6 +69,7 @@ pub fn sew(ar: Arrangement, fr: Frags, keep: Keep, op: Op) -> Result<Body, Boole
         based,
         node_vert: Vec::new(),
         edge_map: Default::default(),
+        left: Vec::new(),
         vert_map: Default::default(),
         ar,
         fr,
@@ -173,8 +176,7 @@ impl Sew<'_> {
                     continue;
                 }
                 let face = &self.ar.faces[f as usize];
-                let e = self.ar.pieces[p].src[face.side as usize];
-                let l = face.loop_of(e).expect("edge of a face is in one of its loops");
+                let l = face.loop_of(fin.edge).expect("edge of a face is in one of its loops");
                 let fr = &self.fr.frags[u.frag as usize];
                 if fr.whole || fr.old.binary_search(&l).is_ok() {
                     let list = open.entry(u.frag).or_default();
@@ -456,7 +458,10 @@ impl Sew<'_> {
             let edge = self.ar.bodies[s].edge(e);
             let g = &edge.geom;
             let span = g.t1 - g.t0;
+            // A closed edge that was cut elsewhere now starts at that cut.
+            let moved = piece.n[0] != NONE && g.start().dist(piece.geom.start()) > self.ar.tol;
             if edge.is_ring() == (piece.n[0] == NONE)
+                && !moved
                 && same_range(&g.curve, &piece.geom.curve)
                 && (piece.geom.t1 - piece.geom.t0 - span).abs() < 1e-9 * span
             {
@@ -479,7 +484,7 @@ impl Sew<'_> {
             let known = if self.based { self.ar.pieces[p].whole[0] } else { EdgeId::NONE };
             let count = self.uses[p].len();
             if count == 2 {
-                let e = self.edge_for(p, known);
+                let e = self.edge_for(p, known)?;
                 self.uses[p].iter_mut().for_each(|u| u.edge = e);
                 continue;
             }
@@ -488,7 +493,7 @@ impl Sew<'_> {
                 return Err(BooleanError::Open);
             }
             for (k, (i, j)) in wedges.into_iter().enumerate() {
-                let e = self.edge_for(p, if k == 0 { known } else { EdgeId::NONE });
+                let e = self.edge_for(p, if k == 0 { known } else { EdgeId::NONE })?;
                 self.uses[p][i].edge = e;
                 self.uses[p][j].edge = e;
             }
@@ -567,25 +572,31 @@ impl Sew<'_> {
         out
     }
 
-    fn edge_for(&mut self, p: usize, known: EdgeId) -> EdgeId {
+    fn edge_for(&mut self, p: usize, known: EdgeId) -> Result<EdgeId, BooleanError> {
         let n = self.ar.pieces[p].n;
         let v = n.map(|k| if k == NONE { VertId::NONE } else { self.vert_at(k) });
         let geom = self.ar.pieces[p].geom.clone();
         for (v, q) in [(v[0], geom.start()), (v[1], geom.end())] {
             if v.is_some() {
                 let d = self.body.vertex(v).p.dist(q);
+                // A sound result never needs this much.
+                if d > 100.0 * self.ar.tol.max(self.body.vertex(v).tol) {
+                    return Err(BooleanError::Open);
+                }
                 if d > self.body.vertex(v).tol.max(0.1 * crate::TOL) {
                     self.body.verts.get_mut(v.0).unwrap().tol = d * (1.0 + 1e-9);
                 }
             }
         }
         if known.is_some() {
-            if self.body.edge(known).v != v {
-                self.body.edges.get_mut(known.0).unwrap().v = v;
+            let old = self.body.edge(known).v;
+            if old != v {
+                self.left.extend(old);
+                self.body.set_ends(known, v);
             }
-            return known;
+            return Ok(known);
         }
-        self.body.add_edge(geom, v)
+        Ok(self.body.add_edge(geom, v))
     }
 
     fn vert_at(&mut self, k: u32) -> VertId {
@@ -734,7 +745,6 @@ impl Sew<'_> {
                 self.body.faces.remove(f.0);
             }
         }
-        let mut live: Vec<VertId> = Vec::new();
         let mut new: Vec<EdgeId> = Vec::new();
         for (i, (o, face)) in outs.iter().zip(faces).enumerate() {
             let rep = &self.fr.frags[o.rep as usize];
@@ -751,7 +761,6 @@ impl Sew<'_> {
                         if !self.body.add_use(fin, id) {
                             return Err(BooleanError::Open);
                         }
-                        live.extend(self.body.edge(fin.edge).v);
                         new.push(fin.edge);
                     }
                 }
@@ -776,25 +785,14 @@ impl Sew<'_> {
         }
 
         // Clear away edges and vertices that nothing uses any more.
-        let mut dead: Vec<VertId> = Vec::new();
+        let mut left = std::mem::take(&mut self.left);
         for e in loose {
-            if let Some(edge) = self.body.get_edge(e) {
-                if edge.uses.is_empty() {
-                    dead.extend(edge.v);
-                    self.body.remove_edge(e);
-                } else {
-                    live.extend(edge.v);
-                }
+            if let Some(edge) = self.body.get_edge(e).filter(|e| e.uses.is_empty()) {
+                left.extend(edge.v);
+                self.body.remove_edge(e);
             }
         }
-        live.sort_unstable();
-        dead.sort_unstable();
-        dead.dedup();
-        for v in dead {
-            if v.is_some() && live.binary_search(&v).is_err() {
-                self.body.remove_vertex(v);
-            }
-        }
+        left.into_iter().for_each(|v| self.body.remove_loose_vertex(v));
         Ok(())
     }
 

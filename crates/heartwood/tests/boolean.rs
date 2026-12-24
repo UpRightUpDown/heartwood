@@ -245,6 +245,38 @@ fn many_bodies_at_once() {
 }
 
 #[test]
+fn pegs_in_a_row_in_any_order() {
+    // The outer pegs touch the middle one along a line, so its rims are cut
+    // there first and joined again later.
+    let peg = |i: usize| rod(10.0 * i as f64, 0.0, 0.0, 5.0, 10.0);
+    for [i, j, k] in [[0, 1, 2], [0, 2, 1], [1, 0, 2], [1, 2, 0], [2, 0, 1], [2, 1, 0]] {
+        let b = union(&union(&peg(i), &peg(j)).unwrap(), &peg(k)).unwrap();
+        if let Err(e) = check(&b, 1e-6) {
+            panic!("{i} {j} {k}: {e}");
+        }
+        let used: std::collections::BTreeSet<_> =
+            b.edges().flat_map(|(_, e)| e.v).filter(|v| v.is_some()).collect();
+        assert_eq!(b.vertices().count(), used.len(), "{i} {j} {k}: vertices without an edge");
+    }
+}
+
+#[test]
+fn plates_that_share_one_edge() {
+    // Two plates meet in an upright edge only, so that edge is there twice.
+    // The barrel then fills one of the corners beside it.
+    let barrel = Frame::from_zx(vec3(0.0, 0.0, 6.0), Vec3::Y, Vec3::X);
+    let parts = [
+        boxed([0.0, 0.0, 0.0], [7.0, 15.0, 4.0]),
+        boxed([-7.0, 15.0, 0.0], [7.0, 15.0, 4.0]),
+        cylinder(&barrel, 6.0, 15.0),
+    ];
+    for [i, j, k] in [[0, 1, 2], [0, 2, 1], [1, 0, 2], [1, 2, 0], [2, 0, 1], [2, 1, 0]] {
+        let b = union(&union(&parts[i], &parts[j]).unwrap(), &parts[k]).unwrap();
+        expect(&b, 12, 26, 2288.953804);
+    }
+}
+
+#[test]
 fn far_from_the_origin() {
     // Up to ten kilometres the digits suffice, and beyond that the answer is no.
     for (far, ok) in [(1e4, true), (1e6, true), (9.9e6, true), (1.1e7, false), (1e12, false)] {

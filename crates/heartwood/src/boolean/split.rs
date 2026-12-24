@@ -99,8 +99,7 @@ pub fn split(ar: &Arrangement) -> Result<Frags, BooleanError> {
                 NONE if fin.inner => NONE,
                 // An edge of a loop that nothing touches.
                 NONE => {
-                    let e = ar.pieces[p as usize].src[face.side as usize];
-                    let lp = face.loop_of(e);
+                    let lp = face.loop_of(fin.edge);
                     let k = frags
                         .iter()
                         .position(|fr| lp.is_some_and(|l| fr.old.binary_search(&l).is_ok()));
