@@ -10,7 +10,7 @@ use crate::error::ErrorKind;
 use crate::part21::{Cursor, Entity, File, Result};
 use heartwood::geom::nurbs::{Hom, MAX_DEGREE, NurbsCurve, NurbsError, NurbsSurface};
 use heartwood::geom::{Curve, Surface};
-use heartwood::math::{Frame, Point, Vec3};
+use heartwood::math::{Frame, Point, Vec3, powi};
 use std::f64::consts::TAU;
 
 /// Differences up to this, in millimetres, are taken for rounding in the file.
@@ -427,7 +427,7 @@ pub fn line_or_circle(c: &NurbsCurve) -> Option<Curve> {
     let (u, v) = (q - p, r - p);
     let n = u.cross(v);
     let n2 = n.norm2();
-    if n2 < 1e-12 * size.powi(4) {
+    if n2 < 1e-12 * powi(size, 4) {
         return None;
     }
     let o = p + (v.cross(n) * -u.norm2() + u.cross(n) * v.norm2()) * (-0.5 / n2);

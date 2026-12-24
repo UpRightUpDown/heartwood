@@ -197,9 +197,11 @@ pub fn arrange<'a>(a: &'a Body, b: &'a Body, tol: f64) -> Result<Arrangement<'a>
                 let out = *s == (sense(x) == sense(y));
                 ar.same.insert(pair_key(x, y), out);
                 let free = |f: u32| ar.faces[f as usize].face.surface.free();
-                if let (Some(a), Some(b)) = (free(x), free(y))
-                    && !a.ends_with(b, tol)
-                {
+                let apart = match (free(x), free(y)) {
+                    (Some(a), Some(b)) => !a.ends_with(b, tol),
+                    (a, b) => a.is_some() || b.is_some(),
+                };
+                if apart {
                     ar.apart.insert(pair_key(x, y), ());
                 }
             }

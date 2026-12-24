@@ -283,7 +283,9 @@ impl LoopChart {
             let t = match &geom.curve {
                 Curve::Line { o, d } if c.s.is_plane() => {
                     let fx = c.s.frame().x;
-                    (-c.off(*o, a0) / d.dot(fx)).clamp(t0, t1)
+                    let t = -c.off(*o, a0) / d.dot(fx);
+                    // A line that lies in the column to the last bit.
+                    if t.is_nan() { t0 } else { t.clamp(t0, t1) }
                 }
                 curve => {
                     let f = |t: f64| c.off(curve.eval(t), a0);

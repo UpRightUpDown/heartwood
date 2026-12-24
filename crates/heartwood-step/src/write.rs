@@ -9,7 +9,7 @@ use crate::tree::{Assembly, MAX_FACES, Part, Solid};
 use heartwood::Body;
 use heartwood::geom::nurbs::{Hom, NurbsCurve, NurbsSurface};
 use heartwood::geom::{Curve, Surface};
-use heartwood::math::{Frame, Point, Transform, Vec3};
+use heartwood::math::{Frame, Point, Transform, Vec3, powi};
 use heartwood::topo::{Edge, FaceId};
 use std::collections::{HashMap, HashSet};
 use std::hash::{BuildHasherDefault, DefaultHasher, Hash, Hasher};
@@ -1078,7 +1078,7 @@ impl<W: Write> Out<W> {
 fn rounding(net: &[Hom]) -> f64 {
     let far = |p: Point| p.x.abs().max(p.y.abs()).max(p.z.abs());
     let reach = net.iter().fold(0.0, |r: f64, h| r.max(far(place(h))));
-    (1e-14 * reach).powi(2)
+    powi(1e-14 * reach, 2)
 }
 
 fn place(h: &Hom) -> Point {

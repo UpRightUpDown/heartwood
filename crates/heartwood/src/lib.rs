@@ -1,5 +1,7 @@
 //! Heartwood, a boundary representation solid modelling kernel.
 
+#![cfg_attr(not(test), warn(clippy::disallowed_methods))]
+
 pub mod audit;
 pub mod boolean;
 mod bvh;
