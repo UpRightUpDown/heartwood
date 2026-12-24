@@ -219,13 +219,13 @@ impl Free {
 
     /// Parameters of a point on the surface close to a pole.
     fn beside_pole(&self, p: Point) -> Option<Vec2> {
-        self.settle(p, self.from_pole(p)?)
+        self.settle(p, self.start_by_pole(p)?)
     }
 
     /// Where to start the search for the foot of a point next to the closest pole.
     /// All columns meet there, so a search from another one can end in the pole,
     /// which is about as close as the right place.
-    pub(crate) fn from_pole(&self, p: Point) -> Option<Vec2> {
+    pub(crate) fn start_by_pole(&self, p: Point) -> Option<Vec2> {
         let far = |x: &&Pole| x.p.dist2(p);
         let pole = self.poles.iter().min_by(|a, b| far(a).total_cmp(&far(b)))?;
         let (u, v) = self.s.domain();

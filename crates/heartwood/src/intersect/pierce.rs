@@ -223,7 +223,7 @@ fn follow(
         };
         let p = c.eval(t);
         let mut uv = free.surface().project(p, Some(from));
-        if let Some(from) = free.from_pole(p).filter(|_| round_pole) {
+        if let Some(from) = free.start_by_pole(p).filter(|_| round_pole) {
             let other = free.surface().project(p, Some(from));
             if free.eval(other).dist2(p) < free.eval(uv).dist2(p) {
                 uv = other;
