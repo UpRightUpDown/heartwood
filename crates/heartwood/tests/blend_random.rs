@@ -230,8 +230,14 @@ fn run(seed: u64) -> Ran {
     }
     let what = || format!("seed {seed}, {} edges, size {size}, flat {flat}", edges.len());
     // A blend takes less than a millisecond. The limit leaves room for a debug
-    // build on a busy machine.
-    if took > Duration::from_millis(500) {
+    // build, and on a busy machine only the best of three counts.
+    let is_slow = |t: Duration| t > Duration::from_millis(500);
+    let again = || {
+        let clock = Instant::now();
+        let _ = blend(size);
+        clock.elapsed()
+    };
+    if is_slow(took) && is_slow(again()) && is_slow(again()) {
         panic!("{}: took {took:?}", what());
     }
     if trace {

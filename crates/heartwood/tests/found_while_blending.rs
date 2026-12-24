@@ -91,7 +91,11 @@ fn a_block_beside_the_line_where_a_block_touches_a_boss() {
 #[test]
 #[ignore = "intersect: a curve with 61,368 nodes"]
 fn a_fat_torus_and_a_cylinder_near_its_axis() {
-    // Every later step on such a curve takes seconds.
+    // Every later step on such a curve takes seconds. The curve runs on the part
+    // of the tube beyond the axis, which does not belong to the surface, and the
+    // normal there is that of the other part. This test and the one for a torus
+    // that crosses its axis pass once `OnTorus::wanted` in `surfaces.rs` also
+    // asks for `self.t.dist(p) >= -r`.
     let t = Surface::Torus { f: Frame::WORLD, major: 1.0, minor: 3.0 };
     let c = Surface::Cylinder { f: Frame::WORLD.at(vec3(2.0, 1.0, 0.0)), r: 3.0 };
     let region = Aabb::from_points([vec3(-9.0, -9.0, -9.0), vec3(9.0, 9.0, 9.0)]);
