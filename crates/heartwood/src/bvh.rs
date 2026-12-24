@@ -428,7 +428,7 @@ fn cut(items: &mut [Entry]) -> usize {
     m
 }
 
-/// A test of the four boxes of a node.
+/// A ray against the four boxes of a node.
 struct NearRay {
     /// Rows of [`Quad::b`] with the near and the far side along each axis.
     side: [(usize, usize); 3],
@@ -474,6 +474,29 @@ impl NearRay {
         let t0 = x0.max(y0).max(z0).mul(self.less).max(self.start);
         let t1 = x1.min(y1).min(z1).mul(self.more);
         (t0.le(t1), t0)
+    }
+}
+
+/// A box against the four boxes of a node.
+struct Overlap {
+    lo: [F4; 3],
+    hi: [F4; 3],
+}
+
+impl Overlap {
+    fn new(t: &Tree, b: &Aabb) -> Overlap {
+        let (lo, hi) = (b.min - t.o, b.max - t.o);
+        Overlap {
+            lo: [0, 1, 2].map(|i| F4::splat(below(lo[i]))),
+            hi: [0, 1, 2].map(|i| F4::splat(above(hi[i]))),
+        }
+    }
+    #[inline(always)]
+    fn test(&self, q: &Quad) -> u32 {
+        let along = |i: usize| {
+            F4::new(&q.b[i]).le(self.hi[i]) & self.lo[i].le(F4::new(&q.b[i + 3]))
+        };
+        along(0) & along(1) & along(2)
     }
 }
 
@@ -612,14 +635,8 @@ impl Index {
     pub fn overlapping(&self, body: &Body, b: &Aabb, mut f: impl FnMut(FaceId)) {
         self.gather(body);
         for t in self.trees() {
-            let (lo, hi) = (b.min - t.o, b.max - t.o);
-            let lo = [0, 1, 2].map(|i| F4::splat(below(lo[i])));
-            let hi = [0, 1, 2].map(|i| F4::splat(above(hi[i])));
-            let test = |q: &Quad| {
-                let along = |i: usize| F4::new(&q.b[i]).le(hi[i]) & lo[i].le(F4::new(&q.b[i + 3]));
-                along(0) & along(1) & along(2)
-            };
-            t.visit(test, |i| {
+            let over = Overlap::new(t, b);
+            t.visit(|q| over.test(q), |i| {
                 if self.current(body, i) && body.face_bbox(FaceId(i)).overlaps(b) {
                     f(FaceId(i))
                 }
@@ -716,5 +733,169 @@ impl Index {
     /// Faces whose box meets the half line from `o` along `d`.
     pub fn along_ray(&self, body: &Body, o: Vec3, d: Vec3, pad: f64, f: impl FnMut(FaceId)) {
         self.along(body, &Ray::new(o, d, pad), f)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::audit::Rng;
+    use std::collections::BTreeSet;
+
+    /// Boxes of many sizes, some of them flat, away from the origin.
+    fn boxes(n: usize, r: &mut Rng) -> Vec<(Aabb, u32)> {
+        let far = vec3(300.0, -200.0, 1000.0);
+        (0..n as u32)
+            .map(|i| {
+                let p = far + vec3(r.unit(), r.unit(), r.unit()) * 50.0;
+                let k = libm::pow(10.0, 4.0 * r.unit() - 3.0);
+                let s = vec3(r.unit() * k, r.unit() * k, if i % 3 == 0 { 0.0 } else { k });
+                (Aabb { min: p, max: p + s }, 7 * i)
+            })
+            .collect()
+    }
+
+    fn rays(t: &Tree, r: &Ray) -> BTreeSet<u32> {
+        let (near, mut got) = (NearRay::new(t, r), BTreeSet::new());
+        t.visit(|q| near.test(q).0, |i| assert!(got.insert(i)));
+        got
+    }
+
+    #[test]
+    fn searches_miss_nothing() {
+        let mut r = Rng::new(11);
+        for n in [0, 1, 2, 3, 4, 5, 17, 400] {
+            let list = boxes(n, &mut r);
+            let t = Tree::new(&list);
+            assert_eq!(t.len(), n);
+            for k in 0..300 {
+                let o = vec3(300.0, -200.0, 1000.0) + vec3(r.unit(), r.unit(), r.unit()) * 60.0;
+                let mut d = vec3(r.unit() - 0.5, r.unit() - 0.5, r.unit() - 0.5);
+                match k % 4 {
+                    0 => d.x = 0.0,
+                    1 => d = Vec3::Z,
+                    _ => {}
+                }
+                // Now and then right along the side of a box.
+                let o = if k % 5 == 0 && n > 0 { list[k % n].0.min - d * 3.0 } else { o };
+                let ray = Ray::new(o, d.unit(), 1e-7);
+                let got = rays(&t, &ray);
+                for (b, i) in &list {
+                    if ray.enter(b) < f64::INFINITY {
+                        assert!(got.contains(i), "{b:?} {o:?} {d:?}");
+                    }
+                }
+                // Single precision lets few boxes in that are not hit.
+                let loose = Ray::new(o, d.unit(), 1e-3);
+                let more = list.iter().filter(|(b, _)| loose.enter(b) < f64::INFINITY).count();
+                assert!(got.len() <= more);
+
+                let near = NearPoint::new(&t, o);
+                let test = |q: &Quad| (15, near.test(q).array());
+                let limit = Cell::new(f64::INFINITY);
+                let mut best = f64::INFINITY;
+                t.visit_nearest(test, &limit, |i| {
+                    let d = list[i as usize / 7].0.dist2(o);
+                    best = best.min(d);
+                    limit.set(best);
+                });
+                let want = list.iter().map(|(b, _)| b.dist2(o)).fold(f64::INFINITY, f64::min);
+                assert_eq!(best, want);
+            }
+        }
+    }
+
+    /// `cargo test --release -p heartwood tree_speed -- --ignored --nocapture`
+    #[test]
+    #[ignore = "prints timings"]
+    fn tree_speed() {
+        let best = |f: &mut dyn FnMut() -> usize| {
+            let (mut t, mut got) = (f64::INFINITY, 0);
+            for _ in 0..40 {
+                let s = std::time::Instant::now();
+                got = f();
+                t = t.min(s.elapsed().as_secs_f64());
+            }
+            (t * 1e6, got)
+        };
+        let plate = |n: usize, shift: f64| -> Vec<(Aabb, u32)> {
+            let b = crate::query::tests::plate(n);
+            let by = vec3(shift, shift, 0.0);
+            let moved = |x: Aabb| Aabb { min: x.min + by, max: x.max + by };
+            let faces = b.faces().enumerate();
+            faces.map(|(i, (id, _))| (moved(b.face_bbox(id)), i as u32)).collect()
+        };
+        let ball = |n: usize, shift: f64| -> Vec<(Aabb, u32)> {
+            let mut r = Rng::new(3);
+            let size = (4.0 * std::f64::consts::PI / n as f64).sqrt();
+            (0..n as u32)
+                .map(|i| {
+                    let z = 2.0 * r.unit() - 1.0;
+                    let (s, c) = crate::math::sin_cos(std::f64::consts::TAU * r.unit());
+                    let q = (1.0 - z * z).sqrt();
+                    let p = vec3(q * c + shift, q * s, z);
+                    let h = (Vec3::splat(1.2) - (p - Vec3::X * shift).abs()) * (0.5 * size);
+                    (Aabb { min: p - h, max: p + h }, i)
+                })
+                .collect()
+        };
+        let cases = [
+            ("plate 1030", plate(32, 0.0), plate(32, 3.0)),
+            ("ball 1000", ball(1000, 0.0), ball(1000, 1.0)),
+            ("ball 10000", ball(10000, 0.0), ball(10000, 1.0)),
+        ];
+        println!("{:<14}{:>24}{:>24}", "us, fastest", "two boxes, f64", "four boxes, f32");
+        for (name, a, b) in &cases {
+            let show = |what: &str, x: (f64, usize), y: (f64, usize)| {
+                println!("{name:<12}{what:<14}{:>12.2} {:>8}{:>12.2} {:>8}", x.0, x.1, y.0, y.1);
+            };
+            let old = best(&mut || Bvh::new(a.clone()).nodes.len());
+            let new = best(&mut || Tree::new(a).quads.len());
+            show("build", old, new);
+            let (old, new) = (Bvh::new(a.clone()), Tree::new(a));
+            let x = best(&mut || {
+                let mut n = 0;
+                for (q, _) in b {
+                    old.visit(|x| x.overlaps(q), |_| n += 1);
+                }
+                n
+            });
+            let y = best(&mut || {
+                let mut n = 0;
+                for (q, _) in b {
+                    let test = Overlap::new(&new, q);
+                    new.visit(|x| test.test(x), |i| n += a[i as usize].0.overlaps(q) as usize);
+                }
+                n
+            });
+            assert_eq!(x.1, y.1);
+            show("pairs", x, y);
+            let mut r = Rng::new(9);
+            let bb = a.iter().fold(Aabb::EMPTY, |b, i| b.union(i.0));
+            let rays: Vec<Ray> = (0..1000)
+                .map(|_| {
+                    let s = bb.size();
+                    let o = bb.min + vec3(s.x * r.unit(), s.y * r.unit(), s.z * r.unit());
+                    let d = vec3(r.unit() - 0.5, r.unit() - 0.5, r.unit() - 0.5);
+                    Ray::new(o, d.unit(), 1e-7)
+                })
+                .collect();
+            let x = best(&mut || {
+                let mut n = 0;
+                for r in &rays {
+                    old.visit(|x| r.enter(x) < f64::INFINITY, |_| n += 1);
+                }
+                n
+            });
+            let y = best(&mut || {
+                let mut n = 0;
+                for r in &rays {
+                    let near = NearRay::new(&new, r);
+                    new.visit(|x| near.test(x).0, |_| n += 1);
+                }
+                n
+            });
+            show("1000 rays", x, y);
+        }
     }
 }

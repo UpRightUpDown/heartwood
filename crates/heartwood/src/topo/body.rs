@@ -1,9 +1,11 @@
 use super::chart::{Chart, Loc, LoopChart, work_surface};
 use super::region::{Region, Spot};
 use super::store::Store;
+use crate::cells::Cells;
 use crate::geom::{Curve, Surface};
 use crate::math::{Aabb, Point, Transform, Vec3};
 use smallvec::SmallVec;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, OnceLock};
 
 macro_rules! ids {
@@ -217,9 +219,18 @@ pub struct Vertex {
 }
 
 /// What the table of faces keeps besides the faces.
-#[derive(Clone, Debug, Default)]
+#[derive(Debug, Default)]
 pub(crate) struct Notes {
     bbox: OnceLock<Aabb>,
+    cells: OnceLock<Arc<Cells>>,
+    /// Points that were asked about without cells.
+    asked: AtomicU32,
+}
+
+impl Clone for Notes {
+    fn clone(&self) -> Notes {
+        Notes { bbox: self.bbox.clone(), cells: self.cells.clone(), asked: AtomicU32::new(0) }
+    }
 }
 
 /// What each chunk of the table of faces keeps.
@@ -395,6 +406,22 @@ impl Body {
             });
             all.fold(Aabb::EMPTY, Aabb::union)
         })
+    }
+
+    /// The cells for point queries. They are made once `more` points and those
+    /// before them are enough to pay for it.
+    #[inline]
+    pub(crate) fn cells(&self, more: usize) -> Option<&Cells> {
+        let notes = &self.faces.notes;
+        if let Some(c) = notes.cells.get() {
+            return Some(c);
+        }
+        let more = more.min(1 << 24) as u32;
+        let asked = notes.asked.fetch_add(more, Ordering::Relaxed) + more;
+        if self.is_empty() || (asked as usize) < 32 + self.face_count() / 4 {
+            return None;
+        }
+        Some(notes.cells.get_or_init(|| Arc::new(Cells::new(self))))
     }
 
     /// Locates a point of the surface of a face. The same answer as from the

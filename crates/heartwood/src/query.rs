@@ -8,6 +8,7 @@
 
 use crate::TOL;
 use crate::bvh::Ray;
+use crate::cells::on_face;
 use crate::geom::{Curve, Surface};
 use crate::intersect::{curve_surface, surfaces::line_quadric};
 use crate::math::{Aabb, Point, Vec3, sin_cos, vec::vec3};
@@ -52,7 +53,7 @@ pub struct Closest {
 }
 
 /// A ray that crosses a surface at a smaller sine than this is tangent to it.
-const GRAZE: f64 = 1e-6;
+pub(crate) const GRAZE: f64 = 1e-6;
 
 /// A hit on one face.
 #[derive(Clone, Copy, Debug)]
@@ -183,12 +184,23 @@ pub fn first_hit(body: &Body, o: Point, d: Vec3) -> Option<RayHit> {
 }
 
 /// Whether a point is inside the body, outside, or within `tol` of a face.
+///
+/// The first few points are answered with a ray each. After that the body keeps
+/// a set of cells that makes the answer several times quicker.
 pub fn contains(body: &Body, p: Point, tol: f64) -> Side {
     let bb = body.bbox();
     let tol = tol.max(64.0 * f64::EPSILON * (p.norm() + bb.diagonal()));
     if !bb.grow(tol).contains(p) {
         return Side::Out;
     }
+    let known = body.cells(1).and_then(|c| c.side(body, p, tol));
+    known.unwrap_or_else(|| by_ray(body, p, tol))
+}
+
+/// [`contains`] with a ray through the whole body.
+pub(crate) fn by_ray(body: &Body, p: Point, tol: f64) -> Side {
+    let bb = body.bbox();
+    let tol = tol.max(64.0 * f64::EPSILON * (p.norm() + bb.diagonal()));
     let mut on = FaceId::NONE;
     for attempt in 0..24 {
         let r = Ray::new(p, direction(&bb, p, attempt), tol);
@@ -197,11 +209,8 @@ pub fn contains(body: &Body, p: Point, tol: f64) -> Side {
         let mut clean = true;
         body.index.along(body, &r, |id| {
             if attempt == 0 && id < on {
-                let s = &body.face(id).surface;
-                if s.dist(p).abs() <= tol
-                    && body.face_bbox(id).grow(tol).contains(p)
-                    && body.locate(id, s.closest(p), tol) != Spot::Out
-                {
+                let f = body.face(id);
+                if f.surface.dist(p).abs() <= tol && on_face(body, id, f, p, tol) {
                     on = id;
                 }
             }
