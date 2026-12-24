@@ -809,26 +809,31 @@ impl Sew<'_> {
             let (rep_side, rep_id) = (rep.side, rep.id);
             let holds = self.based && rep_side == 0 && keeper[&rep_id.0] == i as u32;
             let mut loops = SmallVec::with_capacity(o.old.len());
-            for l in &o.old {
-                let f = &self.fr.frags[l.frag as usize];
+            // The loops of a fragment stand together, and there can be thousands.
+            for run in o.old.chunk_by(|a, b| a.frag == b.frag) {
+                let frag = run[0].frag;
+                let f = &self.fr.frags[frag as usize];
                 let (side, id) = (f.side as usize, f.id);
-                let flip = self.keep[l.frag as usize] == Some(true);
-                let old = self.ar.bodies[side].face(id).loops[l.index as usize].clone();
+                let own = &self.ar.bodies[side].face(id).loops;
                 if side == 0 && self.based {
-                    loops.push(old);
+                    loops.extend(run.iter().map(|l| own[l.index as usize].clone()));
                     if holds && id == rep_id {
-                        held.entry(id.0).or_default().push(l.index);
+                        held.entry(id.0).or_default().extend(run.iter().map(|l| l.index));
                     }
                     continue;
                 }
-                let mut v: Fins =
-                    old.iter().map(|&x| self.map_fin(side, x, l.frag, flip)).collect();
-                if flip {
-                    v.reverse();
-                    loops.push(Loop::with_chart(v, None));
-                } else {
-                    let layout = &self.ar.bodies[side].chart(id).loops[l.index as usize];
-                    loops.push(self.with_layout(v, layout));
+                let flip = self.keep[frag as usize] == Some(true);
+                for l in run {
+                    let old = &own[l.index as usize];
+                    let mut v: Fins =
+                        old.iter().map(|&x| self.map_fin(side, x, frag, flip)).collect();
+                    if flip {
+                        v.reverse();
+                        loops.push(Loop::with_chart(v, None));
+                    } else {
+                        let layout = &self.ar.bodies[side].chart(id).loops[l.index as usize];
+                        loops.push(self.with_layout(v, layout));
+                    }
                 }
             }
             olds.push(loops);
@@ -854,9 +859,10 @@ impl Sew<'_> {
         let mut loose: Vec<EdgeId> = Vec::new();
         for &f in &lost {
             let face = self.ar.bodies[0].face(f);
-            let held = held.get(&f.0);
+            // Both lists run upwards.
+            let mut held = held.get(&f.0).map_or(&[][..], |h| h).iter().peekable();
             for (i, l) in face.loops.iter().enumerate() {
-                if held.is_some_and(|h| h.binary_search(&(i as u32)).is_ok()) {
+                if held.next_if(|h| **h == i as u32).is_some() {
                     continue;
                 }
                 for &fin in l.iter() {
@@ -876,19 +882,26 @@ impl Sew<'_> {
             let holds = self.based && rep.side == 0 && keeper[&rep.id.0] == i as u32;
             let n_old = o.old.len();
             let id = if holds { rep.id } else { FaceId(self.body.faces.capacity() as u32) };
-            for (j, l) in face.loops.iter().enumerate() {
-                let stays = holds && j < n_old && {
-                    let f = &self.fr.frags[o.old[j].frag as usize];
-                    f.side == 0 && f.id == rep.id
-                };
-                if !stays {
-                    for &fin in l.iter() {
-                        if !self.body.add_use(fin, id) {
-                            return Err(BooleanError::Open);
-                        }
-                        new.push(fin.edge);
+            let mut j = 0;
+            while j < face.loops.len() {
+                let mut end = j + 1;
+                if holds && j < n_old {
+                    let frag = o.old[j].frag;
+                    end = j + o.old[j..].iter().take_while(|l| l.frag == frag).count();
+                    let f = &self.fr.frags[frag as usize];
+                    if f.side == 0 && f.id == rep.id {
+                        // These stay where they are.
+                        j = end;
+                        continue;
                     }
                 }
+                for &fin in face.loops[j..end].iter().flat_map(|l| l.iter()) {
+                    if !self.body.add_use(fin, id) {
+                        return Err(BooleanError::Open);
+                    }
+                    new.push(fin.edge);
+                }
+                j = end;
             }
             if holds {
                 self.body.swap_face(id, face);
