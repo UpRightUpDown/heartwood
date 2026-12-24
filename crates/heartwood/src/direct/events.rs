@@ -21,6 +21,13 @@ const ROUNDS: usize = 200;
 impl Web<'_> {
     /// Places everything at the end of the edit.
     pub fn settle(&mut self) -> Result<()> {
+        // A ball or a ring without edges is the one kind of face that can shrink
+        // away without anyone noticing.
+        for f in 0..self.faces.len() {
+            if self.faces[f].old.loops.is_empty() && self.surf(f as u32, 1.0).is_none() {
+                self.faces[f].live = false;
+            }
+        }
         let mut now = 0.0;
         for _ in 0..ROUNDS {
             let bad = self.solve();

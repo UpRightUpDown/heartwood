@@ -19,6 +19,7 @@ mod change;
 mod commit;
 mod events;
 mod heal;
+mod shell;
 mod solve;
 #[cfg(test)]
 mod tests;
@@ -26,6 +27,7 @@ mod verify;
 mod web;
 
 pub use change::offset_surface;
+pub use shell::{shell, shell_with};
 
 use crate::geom::Surface;
 use crate::math::{Frame, Point, Transform, Vec3, acos, angle_diff, atan2, sin_cos};
@@ -57,6 +59,8 @@ pub enum DirectError {
     Unhealed(FaceId),
     /// There is more than one way to close the gap this face leaves.
     Ambiguous(FaceId),
+    /// The hollow has no clear opening at this face.
+    Opening(FaceId),
     /// This face cannot be tilted about the neutral plane by the angle.
     NotDraftable(FaceId),
 }
@@ -81,6 +85,7 @@ impl std::fmt::Display for DirectError {
             DirectError::Ambiguous(a) => {
                 write!(f, "there is more than one way to close the gap of face {}", a.0)
             }
+            DirectError::Opening(a) => write!(f, "the hollow has no clear opening at face {}", a.0),
             DirectError::NotDraftable(a) => write!(f, "face {} cannot take this draft", a.0),
         }
     }

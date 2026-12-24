@@ -607,3 +607,160 @@ fn steep_drafts_close_the_top() {
         });
     }
 }
+
+#[test]
+fn boxes_become_shells() {
+    everywhere(&boxed([0.0; 3], [40.0, 30.0, 20.0]), |b, k, t| {
+        let at = |x, y, z| face_at(b, t.point(vec3(x, y, z)));
+        let k3 = k * k * k;
+        let (top, floor) = (at(9.0, 9.0, 20.0), at(9.0, 9.0, 0.0));
+        let (left, right) = (at(0.0, 9.0, 9.0), at(40.0, 9.0, 9.0));
+        let (front, back) = (at(9.0, 0.0, 9.0), at(9.0, 30.0, 9.0));
+        // The case the benchmarks use.
+        let c = shell(b, 2.0 * k, &[top]).unwrap();
+        expect(&c, [11, 24, 16], 7152.0 * k3);
+        let area: f64 = c.faces().map(|f| crate::mass::face_mass(&c, f.0).area).sum();
+        assert!((area - 7432.0 * k * k).abs() < 1e-6 * k * k);
+        // A closed void.
+        let hollow = |x, y, z| (24000.0 - x * y * z) * k3;
+        expect(&shell(b, 2.0 * k, &[]).unwrap(), [12, 24, 16], hollow(36.0, 26.0, 16.0));
+        // Open at two ends, at two faces next to each other, and at a corner.
+        let c = shell(b, 2.0 * k, &[left, right]).unwrap();
+        expect(&c, [10, 24, 16], hollow(40.0, 26.0, 16.0));
+        let c = shell(b, 2.0 * k, &[top, left]).unwrap();
+        expect(&c, [10, 24, 16], hollow(38.0, 26.0, 18.0));
+        let c = shell(b, 2.0 * k, &[top, left, front]).unwrap();
+        expect(&c, [9, 21, 14], hollow(38.0, 28.0, 18.0));
+        // A channel, an L of two plates, and one plate.
+        let c = shell(b, 2.0 * k, &[top, left, right]).unwrap();
+        expect(&c, [10, 24, 16], hollow(40.0, 26.0, 18.0));
+        let c = shell(b, 2.0 * k, &[top, left, right, back]).unwrap();
+        expect(&c, [8, 18, 12], hollow(40.0, 28.0, 18.0));
+        let c = shell(b, 2.0 * k, &[top, left, right, back, front]).unwrap();
+        expect(&c, [6, 12, 8], hollow(40.0, 30.0, 18.0));
+        shell(b, 2.0 * k, &[top, left, right, back, front, floor]).unwrap_err();
+        // Every wall with a thickness of its own.
+        let own = [(floor, 5.0 * k), (left, 1.0 * k), (back, 3.0 * k)];
+        let c = shell_with(b, 2.0 * k, &own, &[top]).unwrap();
+        expect(&c, [11, 24, 16], hollow(37.0, 25.0, 15.0));
+        // Outwards.
+        let grown = |x: f64, y: f64, z: f64| (x * y * z - 24000.0) * k3;
+        let c = shell(b, -2.0 * k, &[top]).unwrap();
+        expect(&c, [11, 24, 16], grown(44.0, 34.0, 22.0));
+        let c = shell(b, -2.0 * k, &[]).unwrap();
+        expect(&c, [12, 24, 16], grown(44.0, 34.0, 24.0));
+        let c = shell(b, -2.0 * k, &[top, left]).unwrap();
+        expect(&c, [10, 24, 16], grown(42.0, 34.0, 22.0));
+        // One wall inwards and the others outwards.
+        let c = shell_with(b, -2.0 * k, &[(floor, 3.0 * k)], &[top]).unwrap();
+        expect(&c, [11, 24, 16], (44.0 * 34.0 * 20.0 - 40.0 * 30.0 * 17.0) * k3);
+        // Too thick.
+        shell(b, 10.0 * k, &[]).unwrap_err();
+        shell(b, 16.0 * k, &[top]).unwrap_err();
+        shell(b, 0.0, &[top]).unwrap_err();
+    });
+}
+
+#[test]
+fn round_bodies_become_shells() {
+    everywhere(&rod(1.0, 2.0, 0.0, 10.0, 20.0), |b, k, t| {
+        let at = |x, y, z| face_at(b, t.point(vec3(x, y, z)));
+        let (top, floor, side) = (at(1.0, 2.0, 20.0), at(1.0, 2.0, 0.0), at(11.0, 2.0, 9.0));
+        let v = |r: f64, h: f64| PI * r * r * h * k * k * k;
+        let c = shell(b, 2.0 * k, &[top]).unwrap();
+        expect(&c, [5, 4, 0], v(10.0, 20.0) - v(8.0, 18.0));
+        let c = shell(b, 2.0 * k, &[top, floor]).unwrap();
+        expect(&c, [4, 4, 0], v(10.0, 20.0) - v(8.0, 20.0));
+        let c = shell(b, 2.0 * k, &[]).unwrap();
+        expect(&c, [6, 4, 0], v(10.0, 20.0) - v(8.0, 16.0));
+        // With the side open only two discs are left, which are two lumps.
+        let c = shell(b, 2.0 * k, &[side]).unwrap();
+        expect(&c, [6, 4, 0], v(10.0, 4.0));
+        let c = shell(b, 2.0 * k, &[side, top]).unwrap();
+        expect(&c, [3, 2, 0], v(10.0, 2.0));
+        let c = shell(b, -3.0 * k, &[top]).unwrap();
+        expect(&c, [5, 4, 0], v(13.0, 23.0) - v(10.0, 20.0));
+        shell(b, 10.0 * k, &[top]).unwrap_err();
+    });
+    everywhere(&cone(&Frame::WORLD, 6.0, 0.0, 8.0), |b, k, t| {
+        let floor = face_at(b, t.point(Vec3::ZERO));
+        // The inner cone is lower by t / sin of the half angle.
+        let k3 = k * k * k;
+        let c = shell(b, 0.6 * k, &[floor]).unwrap();
+        let v = |h: f64| PI / 3.0 * (0.75 * h) * (0.75 * h) * h * k3;
+        expect(&c, [3, 2, 0], v(8.0) - v(7.0));
+        let c = shell(b, 0.6 * k, &[]).unwrap();
+        expect(&c, [4, 2, 0], v(8.0) - v(6.4));
+        let c = shell(b, -0.6 * k, &[floor]).unwrap();
+        expect(&c, [3, 2, 0], v(9.0) - v(8.0));
+    });
+    everywhere(&sphere(&Frame::WORLD, 5.0), |b, k, _| {
+        let v = 4.0 / 3.0 * PI * (125.0 - 64.0) * k * k * k;
+        expect(&shell(b, 1.0 * k, &[]).unwrap(), [2, 0, 0], v);
+        shell(b, 5.0 * k, &[]).unwrap_err();
+    });
+    everywhere(&torus(&Frame::WORLD, 10.0, 3.0), |b, k, _| {
+        let v = 2.0 * PI * PI * 10.0 * (9.0 - 4.0) * k * k * k;
+        expect(&shell(b, 1.0 * k, &[]).unwrap(), [2, 0, 0], v);
+    });
+}
+
+#[test]
+fn parts_become_shells() {
+    everywhere(&bracket(), |b, k, t| {
+        let at = |x, y, z| face_at(b, t.point(vec3(x, y, z)));
+        let k3 = k * k * k;
+        let area = |d: f64| (30.0 - 2.0 * d) * (8.0 - 2.0 * d) + (8.0 - 2.0 * d) * 12.0;
+        let top = at(3.0, 3.0, 10.0);
+        let c = shell(b, 1.0 * k, &[top]).unwrap();
+        expect(&c, [15, 36, 24], (area(0.0) * 10.0 - area(1.0) * 9.0) * k3);
+        // Open at the end of one arm, and inside the corner.
+        let c = shell(b, 1.0 * k, &[at(30.0, 3.0, 5.0)]).unwrap();
+        let inner = area(1.0) + 6.0;
+        expect(&c, [15, 36, 24], (area(0.0) * 10.0 - inner * 8.0) * k3);
+        let c = shell(b, 1.0 * k, &[at(20.0, 8.0, 5.0)]).unwrap();
+        sound(&c);
+        let inner = 28.0 * 7.0 + 6.0 * 12.0 - 6.0;
+        let v = crate::mass::volume(&c);
+        assert!((v - (area(0.0) * 10.0 - inner * 8.0) * k3).abs() < 1e-7 * v, "{}", v / k3);
+    });
+    everywhere(&plate(), |b, k, t| {
+        let at = |x, y, z| face_at(b, t.point(vec3(x, y, z)));
+        let k3 = k * k * k;
+        let v0 = 12000.0 - PI * 250.0 + PI * 96.0;
+        // The hollow goes around the hole and up into the boss.
+        let c = shell(b, 1.0 * k, &[]).unwrap();
+        let v1 = 38.0 * 28.0 * 8.0 - PI * 36.0 * 8.0 + PI * 9.0 * 6.0;
+        expect(&c, [18, 32, 16], (v0 - v1) * k3);
+        let c = shell(b, 1.0 * k, &[at(1.0, 1.0, 0.0)]).unwrap();
+        let v1 = 38.0 * 28.0 * 9.0 - PI * 36.0 * 9.0 + PI * 9.0 * 6.0;
+        expect(&c, [18, 32, 16], (v0 - v1) * k3);
+        let c = shell(b, 1.0 * k, &[at(28.0, 15.0, 16.0)]).unwrap();
+        let v1 = 38.0 * 28.0 * 8.0 - PI * 36.0 * 8.0 + PI * 9.0 * 7.0;
+        expect(&c, [17, 32, 16], (v0 - v1) * k3);
+    });
+}
+
+#[test]
+fn walls_thicker_than_a_round_get_sharp_corners() {
+    let b = slab(&[(0.0, 0.0, 2.0), (30.0, 0.0, 3.0), (30.0, 20.0, 3.0), (0.0, 20.0, 0.0)], 12.0);
+    everywhere(&b, |b, k, t| {
+        let top = face_at(b, t.point(vec3(9.0, 9.0, 12.0)));
+        let lost = |r: f64| (1.0 - PI / 4.0) * r * r;
+        let outer = 600.0 - lost(2.0) - 2.0 * lost(3.0);
+        for (d, n) in [(1.0, [17, 42, 28]), (2.5, [16, 39, 26]), (4.0, [14, 33, 22])] {
+            let left = |r: f64| lost((r - d).max(0.0));
+            let a = (30.0 - 2.0 * d) * (20.0 - 2.0 * d) - left(2.0) - 2.0 * left(3.0);
+            let c = shell(b, d * k, &[top]).unwrap();
+            expect(&c, n, (outer * 12.0 - a * (12.0 - d)) * k * k * k);
+        }
+    });
+    everywhere(&pebble([20.0, 16.0, 12.0], 2.0), |b, k, _| {
+        let c = shell(b, 3.0 * k, &[]).unwrap();
+        let v = 16.0 * 12.0 * 8.0
+            + 4.0 * (16.0 * 12.0 + 12.0 * 8.0 + 8.0 * 16.0)
+            + PI * 4.0 * 36.0
+            + 32.0 / 3.0 * PI;
+        expect(&c, [32, 60, 32], (v - 14.0 * 10.0 * 6.0) * k * k * k);
+    });
+}
