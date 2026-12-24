@@ -11,7 +11,7 @@ use crate::bvh::{Bvh, Ray};
 use crate::geom::{Curve, Free, Surface};
 use crate::math::poly::{find_root, find_root_near};
 use crate::math::{Aabb, Frame, Point, Vec2, Vec3, angle_diff, vec::vec2};
-use smallvec::SmallVec;
+use smallvec::{SmallVec, smallvec};
 use std::cell::Cell;
 use std::f64::consts::{PI, TAU};
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -622,9 +622,8 @@ fn push_split(
 }
 
 /// Gives segment `j` the end of segment `i` as its start, when they differ by
-/// rounding only. They differ by more where a loop passes through an apex.
-/// Makes piece `j` start where piece `i` ends, to the last bit. A piece at
-/// constant `a` stays that way, so then the pieces after it move as well.
+/// rounding only. They differ by more where a loop passes through an apex. A
+/// segment at constant `a` stays that way, so then those after it move as well.
 /// Otherwise a column in the gap would meet the loop an odd number of times.
 fn join(c: Coords, segs: &mut [Seg], i: usize, j: usize) {
     let (end, start) = (segs[i].a1, segs[j].a0);
@@ -871,6 +870,9 @@ impl Chart {
             return false;
         }
         let (a, b) = c.at(p);
+        if c.b_periodic() {
+            return self.side_on_ring(a, b);
+        }
         if let Some((tree, refs)) = self.index.tree.get().filter(|_| !self.closed_columns()) {
             let pad = 1e-6 + 1e-9 * p.norm();
             let up = Ray::new(p, c.s.normal(p).cross(c.a_dir(p)), pad);
@@ -890,46 +892,58 @@ impl Chart {
                     }
                 },
             );
-            // What lies behind the closest boundary was not looked up. It
-            // counts when the line only touches the closest one.
-            match self.first_above(&hits, b, false) {
-                Some((d, inside)) if d <= limit.get() => return inside,
-                None if hits.iter().all(|h| h.b < b) => return false,
-                _ => return self.side_on(a, b, false).unwrap_or(false),
+            // What lies behind the closest boundary was not looked up. The
+            // closest one decides when it stands alone.
+            let above = || hits.iter().filter(|h| h.b >= b);
+            let Some(first) = above().min_by(|x, y| x.b.total_cmp(&y.b)) else { return false };
+            if above().filter(|h| h.b - first.b <= pad).count() == 1 {
+                return !self.inside_above(first.up, false);
             }
         }
-        if let Some(ans) = self.side_on(a, b, false) {
+        // Every boundary above the point leads into the face or out of it. The
+        // difference tells the side, in whatever order they come: a column that
+        // grazes a boundary meets it twice at almost one height, and rounding
+        // can swap the two.
+        let way = |h: &Hit| if self.inside_above(h.up, false) { -1 } else { 1 };
+        let ways: i32 = self.column(a, false).iter().filter(|h| h.b >= b).map(way).sum();
+        ways > 0 || (ways == 0 && self.top().is_some() && self.top_inside())
+    }
+
+    /// Whether the face holds a point, on a surface that closes both ways.
+    fn side_on_ring(&self, a: f64, b: f64) -> bool {
+        let hits = self.column(a, false);
+        if let Some(ans) = self.first_above(&hits, b, false) {
             return ans;
         }
         if self.top().is_some() {
             return self.top_inside();
         }
-        c.b_periodic() && self.side_on(b, a, true).unwrap_or_else(|| self.side_by_gap(a))
+        if let Some(ans) = self.first_above(&self.column(b, true), a, true) {
+            return ans;
+        }
+        // A column that grazes a loop misses it a little to one side. If not,
+        // the boundaries are those of a narrow band all round the ring.
+        if [-1e-3, 1e-3].iter().all(|d| !self.column(a + d, false).is_empty()) {
+            let up = |h: &Hit| around(h.b - b);
+            let first = hits.iter().min_by(|x, y| up(x).total_cmp(&up(y)));
+            return first.is_some_and(|h| !self.inside_above(h.up, false));
+        }
+        self.side_by_gap(a)
     }
 
-    /// Decides from the first boundary above `b` in column `a`.
-    fn side_on(&self, a: f64, b: f64, swap: bool) -> Option<bool> {
-        self.first_above(&self.column(a, swap), b, swap).map(|x| x.1)
-    }
-
-    /// How far above `b` the first boundary is, and whether the face lies
-    /// below it.
-    fn first_above(&self, hits: &[Hit], b: f64, swap: bool) -> Option<(f64, bool)> {
-        let up = |h: &Hit| {
-            let d = h.b - b;
-            if self.coords(swap).b_periodic() { d - (d / TAU).floor() * TAU } else { d }
-        };
+    /// Whether the face lies below the first boundary above `b` in a closed
+    /// column.
+    fn first_above(&self, hits: &[Hit], b: f64, swap: bool) -> Option<bool> {
         let mut hits: SmallVec<[(f64, bool); 16]> =
-            hits.iter().map(|h| (up(h), h.up)).filter(|h| h.0 >= 0.0).collect();
+            hits.iter().map(|h| (around(h.b - b), h.up)).collect();
         // Where the column grazes a boundary it meets it twice at almost one
         // height. Rounding moves these places by its square root, so they come
         // in either order. Any such pair leaves the side as it was.
         while let Some(i) = (0..hits.len()).min_by(|&i, &j| hits[i].0.total_cmp(&hits[j].0)) {
             let first = hits.swap_remove(i);
-            let pad = 1e-6 * (1.0 + b.abs());
-            match hits.iter().position(|h| h.1 != first.1 && h.0 - first.0 <= pad) {
+            match hits.iter().position(|h| h.1 != first.1 && h.0 - first.0 <= 1e-6) {
                 Some(j) => hits.swap_remove(j),
-                None => return Some((first.0, !self.inside_above(first.1, swap))),
+                None => return Some(!self.inside_above(first.1, swap)),
             };
         }
         None
@@ -963,8 +977,7 @@ impl Chart {
             let n = l.segs.len();
             for i in 0..n {
                 let (s, r) = (&l.segs[i], &l.segs[(i + n - 1) % n]);
-                let d = s.a0 - a;
-                let d = d - (d / TAU).floor() * TAU;
+                let d = around(s.a0 - a);
                 if best.is_none_or(|b| d < b.0) {
                     // Direction of travel here: up when the loop climbs.
                     let climb = |s: &Seg| {
@@ -1015,9 +1028,8 @@ impl Chart {
                 v.1 = whole_v.1;
             }
             if let Some(low) = self.bottom() {
-                let a = 0.5 * (whole_u.0 + whole_u.1);
-                let hits = self.sorted_column(a, false);
-                if hits.first().map_or_else(|| self.side_on(a, low, false).unwrap_or(v.1 == whole_v.1), |h| !self.inside_above(h.up, false)) {
+                let hits = self.sorted_column(0.5 * (whole_u.0 + whole_u.1), false);
+                if hits.first().map_or(v.1 == whole_v.1, |h| !self.inside_above(h.up, false)) {
                     v.0 = low;
                 }
             }
@@ -1127,12 +1139,17 @@ impl Chart {
                 self.make_tree();
             }
             for (i, l) in self.loops.iter().enumerate() {
-                // Any column that crosses the loop will do. The middle of its
-                // widest segment is the furthest from doubtful cases.
-                let widest = l.segs.iter().max_by(|x, y| x.da.abs().total_cmp(&y.da.abs()));
-                let Some(a) = widest.map(|s| s.a0 + 0.4871 * s.da) else { continue };
+                // Any column that crosses the loop will do.
+                let Some(a) = l.widest(|_| true).map(|s| s.a0 + 0.4871 * s.da) else { continue };
                 let hits = self.column_below(a, i as u32);
-                let Some(k) = hits.iter().position(|h| h.lp == i as u32) else { continue };
+                let Some(k) = hits.iter().position(|h| h.lp == i as u32) else {
+                    // The sides of a slit that runs along a column.
+                    let low = l.segs.iter().map(|s| s.b0).fold(f64::INFINITY, f64::min);
+                    let hits = self.sorted_column(a, false);
+                    let below = hits.iter().rfind(|h| h.b < low);
+                    union(i as u32, below.map_or(n as u32, |h| h.lp));
+                    continue;
+                };
                 if self.inside_above(hits[k].up, false) {
                     continue;
                 }
@@ -1154,10 +1171,7 @@ impl Chart {
         if self.loops.len() < 2 {
             return;
         }
-        // Turning points: place, loop, and whether the face lies beyond the
-        // turn, towards larger or smaller `u`.
-        let mut turns: Vec<(f64, u32, Option<bool>)> = Vec::new();
-        let around = |a: f64| a - (a / TAU).floor() * TAU;
+        let mut turns: Vec<Turn> = Vec::new();
         let climb = |s: &Seg| {
             let db = angle_diff(s.b1, s.b0);
             db / (db.abs() + s.da.abs()).max(1e-300)
@@ -1167,8 +1181,12 @@ impl Chart {
             let runs = |i: usize| l.segs[i % n].da.abs() > NARROW;
             let Some(from) = (0..n).find(|&i| runs(i)) else {
                 // A tube circle: the face lies to the left of its direction.
-                let up = l.segs.iter().map(climb).sum::<f64>() > 0.0;
-                turns.push((around(l.segs[0].a0), lp, Some(up != self.sense)));
+                // Along the sides of a slit it lies on both.
+                let up = l.segs.iter().map(climb).sum::<f64>();
+                let sides = [true, false].into_iter();
+                let sides = sides.filter(|s| up.abs() < 0.5 || ((up > 0.0) != self.sense) == *s);
+                let u = around(l.segs[0].a0);
+                turns.extend(sides.map(|s| Turn { u, lp, beyond: Some(s), strands: None }));
                 continue;
             };
             let mut i = from;
@@ -1185,52 +1203,121 @@ impl Chart {
                     let right = s.da > 0.0;
                     // Climbing, the face is on the side of smaller `u`.
                     let beyond = ((turn > 0.0) != self.sense) == right;
-                    turns.push((around(s.a1), lp, beyond.then_some(right)));
+                    let (beyond, strands) = (beyond.then_some(right), Some((right, [s.b1, r.b0])));
+                    turns.push(Turn { u: around(s.a1), lp, beyond, strands });
                 }
                 i = j;
             }
         }
         let mut show = |a: f64| {
             let hits = self.sorted_column(a, false);
-            let m = hits.len();
-            let above = |k: usize| self.inside_above(hits[k % m].up, false);
-            // Along a column the face lies above and below its boundaries in
-            // turn. A column that grazes one does not show that.
-            if m.is_multiple_of(2) && (0..m).all(|k| above(k) != above(k + 1)) {
-                for k in (0..m).filter(|&k| above(k)) {
-                    link(hits[k].lp, hits[(k + 1) % m].lp);
-                }
-            }
-            m == 0
+            self.spans(&hits).for_each(|(k, l)| link(hits[k].lp, hits[l].lp));
+            hits.is_empty()
         };
-        turns.sort_unstable_by(|x, y| x.0.total_cmp(&y.0));
+        turns.sort_by(|x, y| x.u.total_cmp(&y.u));
         let n = turns.len();
         let gap = |k: usize| {
-            let next = turns[(k + 1) % n].0 + if k + 1 == n { TAU } else { 0.0 };
-            next - turns[k].0
+            let next = turns[(k + 1) % n].u + if k + 1 == n { TAU } else { 0.0 };
+            next - turns[k].u
         };
         // Turning points closer than `NARROW` count as one place.
         let Some(first) = (0..n).find(|&k| gap(k) > NARROW) else {
-            show(turns.first().map_or(0.3711, |t| t.0 + PI));
+            show(turns.first().map_or(0.3711, |t| t.u + PI));
             return;
         };
         let mut empty: Vec<(bool, usize, usize)> = Vec::new();
         let mut from = first + 1;
         for k in first + 1..=first + n {
             if gap(k % n) > NARROW {
-                let none = show(turns[k % n].0 + 0.4871 * gap(k % n));
+                let none = show(turns[k % n].u + 0.4871 * gap(k % n));
                 empty.push((none, from, k));
                 from = k + 1;
             }
         }
+        for &(_, a, b) in empty.iter().filter(|e| e.2 > e.1) {
+            let here: SmallVec<[Turn; 8]> = (a..=b).map(|k| turns[k % n]).collect();
+            self.links_at(&here, gap((a + n - 1) % n).min(gap(b % n)), link);
+        }
         for (i, &(none, a, b)) in empty.iter().enumerate() {
             if none {
                 let (_, c, d) = empty[(i + 1) % empty.len()];
-                let left = (a..=b).map(|k| turns[k % n]).filter(|t| t.2 == Some(true));
-                let right = (c..=d).map(|k| turns[k % n]).filter(|t| t.2 == Some(false));
-                let mut ends = left.chain(right).map(|t| t.1);
+                let left = (a..=b).map(|k| turns[k % n]).filter(|t| t.beyond == Some(true));
+                let right = (c..=d).map(|k| turns[k % n]).filter(|t| t.beyond == Some(false));
+                let mut ends = left.chain(right).map(|t| t.lp);
                 if let Some(x) = ends.next() {
                     ends.for_each(|y| link(x, y));
+                }
+            }
+        }
+    }
+
+    /// The stretches of a closed column that lie in the face, each from one hit
+    /// to the next.
+    fn spans(&self, hits: &[Hit]) -> impl Iterator<Item = (usize, usize)> {
+        let m = hits.len();
+        let above = |k: usize| self.inside_above(hits[k % m].up, false);
+        // Along a column the face lies above and below its boundaries in turn. A
+        // column that grazes one does not show that.
+        let clear = m.is_multiple_of(2) && (0..m).all(|k| above(k) != above(k + 1));
+        let list: SmallVec<[usize; 8]> = (0..m).filter(|&k| clear && above(k)).collect();
+        list.into_iter().map(move |k| (k, (k + 1) % m))
+    }
+
+    /// Links loops of a torus face where several of them turn at the same `u`,
+    /// so that no column meets all of them. The face goes on from the column
+    /// just before the place to the one just after it wherever both lie in the
+    /// face and no boundary runs along the place itself. `room` is the way to
+    /// the next turning point.
+    fn links_at(&self, turns: &[Turn], room: f64, link: &mut impl FnMut(u32, u32)) {
+        const CLEAR: f64 = 1e-3;
+        let u = turns[0].u;
+        let d = (0.1 * room).min(1e-7);
+        // Start and length of the stretches at the place itself, and their loops,
+        // from the column just before it or just after it. Where a boundary turns
+        // back, its two strands meet in the turn. A little to the side they can
+        // still be far apart, if the turn is flat.
+        let beside = |before: bool| {
+            let hits = self.sorted_column(if before { u - d } else { u + d }, false);
+            let mut at: SmallVec<[Option<f64>; 8]> = smallvec![None; hits.len()];
+            for t in turns {
+                let Some((_, strands)) = t.strands.filter(|s| s.0 == before) else { continue };
+                for b in strands {
+                    let off = |k: usize| angle_diff(hits[k].b, b).abs();
+                    let own = (0..hits.len()).filter(|&k| hits[k].lp == t.lp && at[k].is_none());
+                    if let Some(k) = own.min_by(|&j, &k| off(j).total_cmp(&off(k))) {
+                        at[k] = Some(b);
+                    }
+                }
+            }
+            let span = |(k, l): (usize, usize)| {
+                let [from, to] = [k, l].map(|k| at[k].unwrap_or(hits[k].b));
+                // Between the strands of one turn there is nothing or all of it.
+                let len = match angle_diff(to, from).abs() < 1e-6 {
+                    true if around(hits[l].b - hits[k].b) < PI => 0.0,
+                    true => TAU,
+                    false => around(to - from),
+                };
+                (from, len, hits[k].lp, hits[l].lp)
+            };
+            self.spans(&hits).map(span).collect::<SmallVec<[_; 8]>>()
+        };
+        let (before, after) = (beside(true), beside(false));
+        // Start and length of the boundaries along the place.
+        let walls: SmallVec<[(f64, f64); 8]> = (self.loops.iter().flat_map(|l| &l.segs))
+            .filter(|s| s.da.abs() < 1e-8 && angle_diff(s.a0, u).abs() < 1e-8)
+            .map(|s| (angle_diff(s.b1, s.b0), s))
+            .map(|(db, s)| (if db < 0.0 { s.b1 } else { s.b0 }, db.abs()))
+            .collect();
+        let wall = |b: f64| walls.iter().any(|w| around(b - w.0 + 0.1 * CLEAR) < w.1 + 0.2 * CLEAR);
+        for x in &before {
+            for y in &after {
+                // Two arcs overlap from the start of one of them.
+                let open = [x.0, y.0].iter().any(|&b| {
+                    let len = (x.1 - around(b - x.0)).min(y.1 - around(b - y.0));
+                    len > CLEAR && (0..16).any(|k| !wall(b + len * (k as f64 + 0.5) / 16.0))
+                });
+                if open {
+                    link(x.2, y.2);
                 }
             }
         }
@@ -1241,6 +1328,24 @@ impl Chart {
         let (a, b) = self.coords(false).at(p);
         self.sorted_column(a, false).iter().rfind(|h| h.b < b).map(|h| h.lp)
     }
+}
+
+/// A place where a loop on a torus turns back in `u`, or runs along a tube
+/// circle.
+#[derive(Clone, Copy)]
+struct Turn {
+    u: f64,
+    lp: u32,
+    /// If the face lies beyond the turn, whether that is towards larger `u`.
+    beyond: Option<bool>,
+    /// Whether the loop comes from smaller `u` and goes back there, and the
+    /// heights at which it arrives and leaves.
+    strands: Option<(bool, [f64; 2])>,
+}
+
+/// An angle as a way round from zero, in `[0, 2π)`.
+fn around(a: f64) -> f64 {
+    a - (a / TAU).floor() * TAU
 }
 
 /// For a sphere, turns the axis until both poles are clear of all edges.
@@ -1279,6 +1384,24 @@ pub fn work_surface<'a>(s: &Surface, edges: impl Iterator<Item = &'a EdgeGeom> +
 }
 
 impl LoopChart {
+    /// Whether this is the layout of a loop along these very edges.
+    pub(crate) fn is_of<'a>(&self, edges: impl Iterator<Item = Option<&'a Arc<EdgeGeom>>>) -> bool {
+        let mut own = self.fins.iter();
+        edges.into_iter().all(|e| own.next().zip(e).is_some_and(|(f, e)| Arc::ptr_eq(&f.0, e)))
+    }
+
+    /// The widest segment. A column through its middle is the furthest from the
+    /// corners, where rounding decides which loops the column meets.
+    fn widest(&self, of: impl Fn(&&Seg) -> bool) -> Option<&Seg> {
+        self.segs.iter().filter(of).max_by(|x, y| x.da.abs().total_cmp(&y.da.abs()))
+    }
+
+    /// A point of the loop that is good for finding what lies below the loop.
+    pub fn clear_point(&self) -> Option<Point> {
+        let s = self.widest(|s| s.fin != TURN)?;
+        Some(self.fins[s.fin as usize].0.curve.eval(s.t0 + 0.4871 * (s.t1 - s.t0)))
+    }
+
     /// Whether this layout can be reused on a chart of `surface`.
     pub fn fits(&self, surface: &Surface) -> bool {
         self.frame == *surface.frame()
