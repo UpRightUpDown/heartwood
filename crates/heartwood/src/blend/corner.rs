@@ -26,6 +26,8 @@ pub enum Plan {
     Joint(usize, usize),
     /// Two strips that cut each other, with one edge below them.
     Mitre(usize, usize),
+    /// Two strips that cut each other from one of their faces to the other.
+    Ridge,
     /// Strips of one radius that end on a common ball.
     Ball(Few<usize>),
     /// Chamfers that meet in one point.
@@ -83,6 +85,7 @@ impl Job<'_> {
         let alike = ks.iter().all(|&i| strip(i).convex == strip(ks[0]).convex);
         let same_size = ks.iter().all(|&i| strip(i).size.is_like(strip(ks[0]).size));
         let round = strip(ks[0]).radius().is_some();
+        let steps = ks.iter().any(|&i| strip(i).has_step());
         let later = |first: usize| {
             let rest = ks.iter().filter(|&&i| i != first).map(|&i| edge(i)).collect();
             Ok(Plan::Later { first: edge(first), rest })
@@ -113,19 +116,22 @@ impl Job<'_> {
         if (0..n).any(|i| way(i).dot(way(i + 1)) > 0.0 && way(i).cross(way(i + 1)).norm() <= FLAT) {
             return refuse;
         }
+        if n == 2 && ks.len() == 2 {
+            return if alike { Ok(Plan::Ridge) } else { refuse };
+        }
         if let [i, j] = ks[..] {
             for (i, j) in [(i, j), (j, i)] {
                 if (i + 1) % n != j {
                     continue;
                 }
-                if !alike && n == 3 {
+                if !alike && n == 3 && !steps {
                     // The one like the third edge goes first.
                     let l = (j + 1) % n;
                     let first =
                         if strip(i).convex == is_convex(self.body, star.spokes[l]) { i } else { j };
                     return Ok(self.through(star, &[first, i + j - first], round));
                 }
-                if !alike || n == 2 {
+                if !alike {
                     return refuse;
                 }
                 if n == 3 {
@@ -145,6 +151,9 @@ impl Job<'_> {
                 return later(largest());
             }
             return if alike { later(largest()) } else { refuse };
+        }
+        if steps {
+            return refuse;
         }
         if ks.len() < n {
             return if alike && !round { later(largest()) } else { refuse };
@@ -200,6 +209,7 @@ impl Job<'_> {
             Plan::Runout(i) => self.runout(star.turned(i)),
             Plan::Joint(i, j) => self.joint(star, i, j).ok_or_else(|| self.corner(star, i)),
             Plan::Mitre(i, j) => self.mitre(star, i, j).ok_or_else(|| self.corner(star, i)),
+            Plan::Ridge => self.ridge(star).ok_or_else(|| self.corner(star, 0)),
             Plan::Ball(_) => self.ball(star).ok_or_else(|| self.corner(star, 0)),
             Plan::Point(_) => self.point(star).ok_or_else(|| self.corner(star, 0)),
             Plan::Bend(i) => {
@@ -236,10 +246,15 @@ impl Job<'_> {
         };
         // Where the corner of the face is wider than half a turn, the strip
         // ends inside the face, on the edge drawn on beyond the vertex.
+        // This needs a corner to look at: next to a wall that was taken out, the
+        // edge can start somewhere else.
         let wide = direct && {
-            let v = self.body.vertex(s.v[sp.end]).p;
+            let t = if sp.end == 0 { s.geom.t0 } else { s.geom.t1 };
+            let far = s.step(t).filter(|_| s.has_step_at(side));
+            let v = far.unwrap_or(self.body.vertex(s.v[sp.end]).p);
             let x = if u.end == 0 { edge.geom.t0 } else { edge.geom.t1 };
-            leaves(self.body.edge(sp.edge), sp.end).dot(into(x, v)) < 0.0
+            edge.geom.curve.eval(x).dist(v) <= TOL
+                && leaves(self.body.edge(sp.edge), sp.end).dot(into(x, v)) < 0.0
         };
         let sign = if wide { 1.0 } else { -1.0 };
         let (t0, t1) = (s.geom.t0, s.geom.t1);
@@ -483,6 +498,24 @@ impl Job<'_> {
             self.end_strip(b, [(hb.t, verts[2]), (tb, verts[0])], chain);
             self.insert(star.faces[l], a, turn(out));
         }
+        self.gone.extend(star);
+        Some(())
+    }
+
+    /// Ends two strips on the curve in which they cut each other, at a corner
+    /// with no other edges.
+    fn ridge(&mut self, star: &Star) -> Option<()> {
+        let [a, b] = star.spokes[..] else { return None };
+        let (ta, tb, p) = self.cross(a, b)?;
+        let (sb, sa, q) = self.cross(b, a)?;
+        let (s1, s2) = (self.strip_at(a), self.strip_at(b));
+        let v = self.body.vertex(star.vert).p;
+        let shows = |x: Point| s1.shows(x, 1e-6) && s2.shows(x, 1e-6);
+        let piece = between(&s1.surface, &s2.surface, p, q, v, shows)?;
+        let verts = [self.add_vert(p), self.add_vert(q)];
+        let fin = self.add_piece(piece, verts);
+        self.end_strip(a, [(ta, verts[0]), (sa, verts[1])], smallvec![fin]);
+        self.end_strip(b, [(sb, verts[1]), (tb, verts[0])], smallvec![turn(fin)]);
         self.gone.extend(star);
         Some(())
     }

@@ -77,6 +77,14 @@ impl Path {
         }
     }
 
+    /// A direction at a point, as it shows in the section there.
+    fn turn(&self, p: Point, v: Vec3) -> Vec2 {
+        match self {
+            Path::Line { a, b, .. } => vec2(v.dot(*a), v.dot(*b)),
+            Path::Circle { f, .. } => vec2(v.dot((p - f.o).reject(f.z).unit()), v.dot(f.z)),
+        }
+    }
+
     /// The curve that a point of the section runs along. It has the same
     /// parameters as the edge.
     fn curve(&self, v: Vec2) -> Curve {
@@ -226,6 +234,18 @@ pub struct Strip {
     path: Path,
     /// Centre of the ball in the section.
     ball: Option<(Vec2, f64)>,
+    step: Option<Step>,
+}
+
+/// A wall that was too low for the strip; see [`super::overrun`].
+#[derive(Clone, Copy, Debug)]
+struct Step {
+    side: usize,
+    /// The far edge of the wall.
+    corner: Vec2,
+    /// When the face beyond cuts the strip off: where the contact would be on
+    /// the wall, and that face.
+    cut: Option<(Vec2, Profile)>,
 }
 
 impl Strip {
@@ -327,7 +347,112 @@ impl Strip {
             size
         };
         let geom = g.clone();
-        Ok(Strip { edge, size, geom, v, sides, surface, sense, convex, path, ball })
+        Ok(Strip { edge, size, geom, v, sides, surface, sense, convex, path, ball, step: None })
+    }
+
+    /// The place of an edge in the section, if it runs along the strip and the
+    /// contact on that side lies past it.
+    pub fn passes(&self, side: usize, g: &EdgeGeom) -> Option<Vec2> {
+        let small = 0.1 * TOL;
+        let along = match (&self.path, &g.curve) {
+            (Path::Line { d, .. }, Curve::Line { d: e, .. }) => {
+                e.cross(*d).norm() * g.bbox.diagonal() <= small
+            }
+            (Path::Circle { f, .. }, Curve::Circle { f: h, r }) => {
+                let w = h.o - f.o;
+                h.z.cross(f.z).norm() * r <= small && w.reject(f.z).norm() <= small
+            }
+            _ => false,
+        };
+        let (e, at) = (self.path.edge(), self.sides[side].at);
+        let q = along.then(|| self.path.flat(g.start()))?;
+        let past = match self.sides[side].profile {
+            Profile::Line { .. } => (at - q).dot(unit(q - e)) > TOL,
+            Profile::Circle { c, .. } => {
+                let s = (e - c).cross(at - c).signum();
+                (e - c).cross(q - c) * s > 0.0 && (q - c).cross(at - c) * s > TOL * (q - c).norm()
+            }
+        };
+        past.then_some(q)
+    }
+
+    /// The strip that takes the face `next` in the place of the wall on one
+    /// side, when that wall ends at `corner`. `p` is a point of the far edge.
+    pub fn step_over(
+        &self,
+        side: usize,
+        corner: Vec2,
+        opposite: bool,
+        next: FaceId,
+        face: &Face,
+        p: Point,
+    ) -> Option<Strip> {
+        let lift = |r: f64| if self.convex { -r } else { r };
+        let (top, wall) = (&self.sides[1 - side], &self.sides[side]);
+        let mut s = self.clone();
+        s.sides[side].face = next;
+        // The ball rests on the far edge while the way from it to the edge
+        // points between the directions of the two faces there.
+        let rests = |m: Vec2| {
+            let d = unit(corner - m) * if self.convex { 1.0 } else { -1.0 };
+            let (a, b) = (wall.profile.normal(corner), self.path.turn(p, face.normal(p)));
+            let k = a.cross(b).signum();
+            a.cross(d) * k >= -FLAT && d.cross(b) * k >= -FLAT
+        };
+        if let (true, Some((_, r))) = (opposite, self.ball) {
+            let point = Profile::Circle { c: corner, r: 0.0, out: lift(1.0) };
+            let m = ball(&top.profile, &point, top.at, lift(r)).filter(|m| rests(*m));
+            if let Some(m) = m {
+                let mut at = [corner; 2];
+                at[1 - side] = top.profile.foot(m, lift(r));
+                if !fits(&self.path, m, at, lift(r)) {
+                    return None;
+                }
+                for k in 0..2 {
+                    s.sides[k].at = at[k];
+                    s.sides[k].curve = s.sides[k].curve.as_ref().map(|_| self.path.curve(at[k]));
+                }
+                s.surface = round_surface(&self.path, m, r, self.geom.t0);
+                s.ball = Some((m, r));
+                s.step = Some(Step { side, corner, cut: None });
+                return Some(s);
+            }
+        }
+        let cut = self.path.profile(face, self.geom.bbox.diagonal())?;
+        let at = match self.ball {
+            Some((m, r)) => {
+                // The first place on the way from the other contact.
+                let (from, to) = (top.at - m, wall.at - m);
+                let k = from.cross(to).signum();
+                let angle = |v: Vec2| atan2(from.cross(v) * k, from.dot(v));
+                cut.on_circle(corner, m, r)
+                    .into_iter()
+                    .flatten()
+                    .filter(|v| (0.0..angle(to)).contains(&angle(*v - m)))
+                    .min_by(|a, b| angle(*a - m).total_cmp(&angle(*b - m)))?
+            }
+            None => {
+                let way = wall.at - top.at;
+                let v = cut.meet(top.at, unit(way), corner)?;
+                Some(v).filter(|v| (*v - top.at).norm() < way.norm())?
+            }
+        };
+        if (at - top.at).norm() < 10.0 * TOL {
+            return None;
+        }
+        s.sides[side].at = at;
+        s.sides[side].curve = Some(self.path.curve(at));
+        s.step = Some(Step { side, corner, cut: Some((wall.at, cut)) });
+        Some(s)
+    }
+
+    /// Whether a low wall was taken out for this strip.
+    pub fn has_step(&self) -> bool {
+        self.step.is_some()
+    }
+
+    pub fn has_step_at(&self, side: usize) -> bool {
+        self.step.is_some_and(|s| s.side == side)
     }
 
     pub fn is_ring(&self) -> bool {
@@ -378,14 +503,22 @@ impl Strip {
     /// How far the strip reaches from the edge.
     pub fn reach(&self) -> f64 {
         let q = self.path.edge();
-        (self.sides[0].at - q).norm().max((self.sides[1].at - q).norm())
+        let far = self.step.map_or(0.0, |s| (s.corner - q).norm());
+        (self.sides[0].at - q).norm().max((self.sides[1].at - q).norm()).max(far)
+    }
+
+    /// The far edge of a wall that was taken out, at a parameter of the edge.
+    pub fn step(&self, t: f64) -> Option<Point> {
+        self.step.map(|s| self.path.point(s.corner, t))
     }
 
     /// Whether a point of the blend surface lies on the strip, between the two
     /// faces, as far as the section can tell.
     pub fn shows(&self, q: Point, slack: f64) -> bool {
-        let (c0, c1) = (self.sides[0].at, self.sides[1].at);
-        let v = self.path.flat(q);
+        self.is_between([self.sides[0].at, self.sides[1].at], self.path.flat(q), slack)
+    }
+
+    fn is_between(&self, [c0, c1]: [Vec2; 2], v: Vec2, slack: f64) -> bool {
         match self.ball {
             Some((m, r)) => {
                 let (u0, u1, d) = (c0 - m, c1 - m, v - m);
@@ -429,6 +562,9 @@ impl Strip {
                 None => Aabb::from_points([self.contact(s, t0)]),
             });
         }
+        if let Some(s) = self.step {
+            b = b.union(self.path.curve(s.corner).bbox(t0, t1));
+        }
         b
     }
 
@@ -437,10 +573,15 @@ impl Strip {
     pub fn covers(&self, q: Point, tol: f64) -> bool {
         let side = if self.convex { -1.0 } else { 1.0 };
         let (v, e) = (self.path.flat(q), self.path.edge());
-        let inner = self.sides.iter().all(|s| s.profile.height(v, e) * side >= -tol);
+        let mut inner = self.sides.iter().all(|s| s.profile.height(v, e) * side >= -tol);
+        let mut at = [self.sides[0].at, self.sides[1].at];
+        if let Some(Step { side: k, corner, cut: Some((wall, cut)) }) = self.step {
+            inner &= cut.height(v, corner) * side >= -tol;
+            at[k] = wall;
+        }
         inner
             && match self.ball {
-                Some((m, r)) => self.shows(q, tol) && (v - m).norm() >= r - tol,
+                Some((m, r)) => self.is_between(at, v, tol) && (v - m).norm() >= r - tol,
                 None => {
                     let c = self.sides[0].at;
                     let n = perp(self.sides[1].at - c);
@@ -452,6 +593,27 @@ impl Strip {
 }
 
 impl Profile {
+    /// Where the profile through `p` meets a circle.
+    fn on_circle(&self, p: Vec2, m: Vec2, r: f64) -> [Option<Vec2>; 2] {
+        // Along the direction `n`, the crossing lies at `x` from the centre.
+        let (n, x) = match self {
+            Profile::Line { n } => (*n, n.dot(p - m)),
+            Profile::Circle { c, r: rc, .. } => {
+                let d = (*c - m).norm();
+                if d <= TOL {
+                    return [None; 2];
+                }
+                ((*c - m) * (1.0 / d), 0.5 * (d + (r - rc) * (r + rc) / d))
+            }
+        };
+        let h = (r - x) * (r + x);
+        if h <= 0.0 {
+            return [None; 2];
+        }
+        let w = perp(n) * h.sqrt();
+        [Some(m + n * x + w), Some(m + n * x - w)]
+    }
+
     /// Where the ray from `o` along the unit vector `d` meets the profile
     /// through `p`, on the stretch that starts at `p`.
     fn meet(&self, o: Vec2, d: Vec2, p: Vec2) -> Option<Vec2> {
@@ -485,18 +647,22 @@ impl Profile {
 fn fit_ball(path: &Path, a: &Profile, b: &Profile, lift: f64) -> Option<(Vec2, [Vec2; 2])> {
     let m = ball(a, b, path.edge(), lift)?;
     let at = [a.foot(m, lift), b.foot(m, lift)];
-    if matches!(path, Path::Circle { .. }) {
-        // The ball may not reach the axis from the wrong side, and the used arc
-        // of a torus that crosses its own axis has to face away from it.
-        let (u, w) = (at[0] - m, at[1] - m);
-        let s = u.cross(w).signum();
-        let axis = vec2(-1.0, 0.0);
-        let inward = u.cross(axis) * s > 0.0 && axis.cross(w) * s > 0.0;
-        if m.x < -TOL || at.iter().any(|c| c.x < -TOL) || (inward && m.x < lift.abs() + TOL) {
-            return None;
-        }
+    fits(path, m, at, lift).then_some((m, at))
+}
+
+/// Whether the ball around `m` with these contacts can turn around the axis of
+/// a round edge.
+fn fits(path: &Path, m: Vec2, at: [Vec2; 2], lift: f64) -> bool {
+    if matches!(path, Path::Line { .. }) {
+        return true;
     }
-    Some((m, at))
+    // The ball may not reach the axis from the wrong side, and the used arc of a
+    // torus that crosses its own axis has to face away from it.
+    let (u, w) = (at[0] - m, at[1] - m);
+    let s = u.cross(w).signum();
+    let axis = vec2(-1.0, 0.0);
+    let inward = u.cross(axis) * s > 0.0 && axis.cross(w) * s > 0.0;
+    m.x >= -TOL && at.iter().all(|c| c.x >= -TOL) && !(inward && m.x < lift.abs() + TOL)
 }
 
 /// Largest size below `from` that still fits.

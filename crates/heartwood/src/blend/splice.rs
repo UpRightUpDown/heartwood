@@ -4,12 +4,13 @@ use super::collapse::Short;
 use super::corner::{Piece, Plan, turn};
 use super::star::{Spoke, Star};
 use super::strip::Strip;
-use super::{BlendError, Few, IdMap, Item, guard};
+use super::{BlendError, Few, IdMap, Item, guard, overrun};
 use crate::TOL;
 use crate::geom::Surface;
 use crate::math::Point;
 use crate::topo::{Body, Edge, EdgeGeom, EdgeId, Face, FaceId, Fin, Loop, VertId, Vertex};
 use smallvec::{SmallVec, smallvec};
+use std::borrow::Cow;
 use std::f64::consts::TAU;
 use std::sync::Arc;
 
@@ -87,6 +88,8 @@ pub struct Draft {
 /// One pass over the body: a set of edges that can be blended together.
 pub struct Job<'a> {
     pub body: &'a Body,
+    /// The body with the walls that strips cover completely.
+    pub whole: &'a Body,
     pub strips: Vec<Strip>,
     /// Number of the strip along an edge.
     pub strip_of: IdMap<u32>,
@@ -119,7 +122,8 @@ pub struct Job<'a> {
 /// Blends as many of the edges as can go together. Returns the new body and
 /// what is left to do on it.
 pub fn stage(body: &Body, todo: &[Item]) -> Result<(Body, Vec<Item>), BlendError> {
-    let job = Job::new(body, todo)?;
+    let (work, strips) = prepare(body, todo, todo)?;
+    let job = Job::new(&work, body, strips)?;
     let mut later: Vec<(usize, EdgeId, Few<EdgeId>)> = Vec::new();
     let mut groups = Groups((0..todo.len() as u32).collect());
     for (k, star) in job.stars.iter().enumerate() {
@@ -128,6 +132,7 @@ pub fn stage(body: &Body, todo: &[Item]) -> Result<(Body, Vec<Item>), BlendError
             Plan::Later { first, rest } => later.push((k, first, rest)),
             Plan::Runout(_) => {}
             Plan::Joint(i, j) | Plan::Mitre(i, j) => groups.join(num(i), num(j)),
+            Plan::Ridge => groups.join(num(0), num(1)),
             Plan::Bend(_) | Plan::Across(_) => {
                 let ks: Few<usize> =
                     (0..3).filter(|&k| job.strip_of.contains_key(&star.spokes[k].edge.0)).collect();
@@ -159,9 +164,37 @@ pub fn stage(body: &Body, todo: &[Item]) -> Result<(Body, Vec<Item>), BlendError
         let (k, first, _) = later[0];
         return Err(BlendError::Corner { edge: first, vertex: job.stars[k].vert });
     }
-    let mut sub = Job::new(body, &now)?;
+    let (work, strips) = prepare(body, &now, todo)?;
+    let mut sub = Job::new(&work, body, strips)?;
     sub.wait = rest.iter().map(|i| (i.0.0, ())).collect();
     Ok((sub.run()?, rest))
+}
+
+/// The strips for a list of edges, and the body without the walls that they
+/// cover completely. `all` has the edges of later passes as well.
+fn prepare<'a>(
+    body: &'a Body,
+    now: &[Item],
+    all: &[Item],
+) -> Result<(Cow<'a, Body>, Vec<Strip>), BlendError> {
+    let mut strips = Vec::with_capacity(now.len());
+    for &(e, size) in now {
+        strips.push(Strip::new(body, e, size)?);
+    }
+    let mut work = Cow::Borrowed(body);
+    let is_busy = |e: EdgeId| all.iter().any(|i| i.0 == e);
+    for s in &mut strips {
+        let Some(o) = overrun::find(body, s, is_busy) else { continue };
+        let p = body.edge(o.far.edge).geom.start();
+        let next = body.face(o.next);
+        let Some(over) = s.step_over(o.side, o.corner, o.opposite, o.next, next, p) else {
+            continue;
+        };
+        let refuse = BlendError::TooLarge { edge: s.edge, limit: None };
+        overrun::absorb(work.to_mut(), &o).ok_or(refuse)?;
+        *s = over;
+    }
+    Ok((work, strips))
 }
 
 /// Edges that have to go together.
@@ -181,12 +214,14 @@ impl Groups {
 }
 
 impl<'a> Job<'a> {
-    fn new(body: &'a Body, todo: &[Item]) -> Result<Job<'a>, BlendError> {
+    fn new(body: &'a Body, whole: &'a Body, strips: Vec<Strip>) -> Result<Job<'a>, BlendError> {
+        let count = strips.len();
         let mut job = Job {
             body,
-            strips: Vec::with_capacity(todo.len()),
+            whole,
+            strips,
             strip_of: IdMap::default(),
-            ends: vec![<[End; 2]>::default(); todo.len()],
+            ends: vec![<[End; 2]>::default(); count],
             stars: Vec::new(),
             patches: Vec::new(),
             gone: Gone::default(),
@@ -199,12 +234,12 @@ impl<'a> Job<'a> {
             skins: Vec::new(),
             spare_edges: Vec::new(),
             spare_verts: Vec::new(),
-            tips: vec![[VertId::NONE; 2]; todo.len()],
+            tips: vec![[VertId::NONE; 2]; count],
             solving: 0,
         };
-        for (i, &(e, size)) in todo.iter().enumerate() {
-            job.strips.push(Strip::new(body, e, size)?);
-            job.strip_of.insert(e.0, i as u32);
+        for (i, s) in job.strips.iter_mut().enumerate() {
+            s.v = body.edge(s.edge).v;
+            job.strip_of.insert(s.edge.0, i as u32);
         }
         let mut seen: IdMap<u8> = IdMap::default();
         for i in 0..job.strips.len() {
@@ -537,6 +572,9 @@ impl<'a> Job<'a> {
         }
         // A face at the end of a strip can reach farther than before.
         let mut grown: Vec<FaceId> = self.inserts.iter().map(|x| x.0).collect();
+        for s in self.strips.iter().filter(|s| s.has_step()) {
+            grown.extend(s.sides.iter().map(|x| x.face));
+        }
         grown.sort_unstable();
         grown.dedup();
         for f in grown {

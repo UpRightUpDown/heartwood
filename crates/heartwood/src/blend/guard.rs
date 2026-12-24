@@ -189,14 +189,16 @@ pub fn check(job: &Job) -> Result<(), BlendError> {
     let gone: IdMap<()> = job.drafts.iter().filter(|d| d.gone).map(|d| (d.face.0, ())).collect();
     for (k, z) in zones.iter().enumerate() {
         let mut found: SmallVec<[FaceId; 16]> = SmallVec::new();
-        body.index.visit(body, |b| z.slab.overlaps(b), |f| found.push(f));
+        job.whole.index.visit(job.whole, |b| z.slab.overlaps(b), |f| found.push(f));
         found.sort_unstable();
         for f in found {
-            if job.gone.faces.contains_key(&f.0) || gone.contains_key(&f.0) {
+            let is_gone = job.gone.faces.contains_key(&f.0) || gone.contains_key(&f.0);
+            if is_gone || body.get_face(f).is_none() {
                 continue;
             }
             let own = near.get(&f.0).is_some_and(|l| l.contains(&(k as u32)));
-            if (own && edges_clash(body, z, f, changes)) || (!own && face_clashes(body, z, f)) {
+            if (own && edges_clash(body, z, f, changes)) || (!own && face_clashes(job.whole, z, f))
+            {
                 return Err(BlendError::Blocked { edge: z.edge, face: f });
             }
         }
@@ -300,8 +302,10 @@ fn strip_zone<'a>(
     let slab = match &s.geom.curve {
         Curve::Line { d, .. } => {
             let pts = [e0, e1];
-            let pts =
-                pts.iter().flat_map(|&t| [s.contact(0, t), s.contact(1, t), s.geom.curve.eval(t)]);
+            let pts = pts.iter().flat_map(|&t| {
+                let e = s.geom.curve.eval(t);
+                [s.contact(0, t), s.contact(1, t), e, s.step(t).unwrap_or(e)]
+            });
             let x = (s.contact(0, e0) - s.contact(1, e0)).reject(*d).unit();
             Slab::new([*d, x, d.cross(x)], pts, bb)
         }
@@ -438,9 +442,7 @@ fn is_clear(z: &Zone, s: &Surface) -> bool {
 /// How far the points of a strip and the part it changes are from the edge at
 /// most, and also from the surface of the strip.
 fn width(s: &Strip) -> f64 {
-    let p = s.geom.curve.eval(s.geom.t0);
-    let [a, b] = [0, 1].map(|k| s.contact(k, s.geom.t0).dist(p));
-    1.01 * a.max(b) + TOL
+    1.01 * s.reach() + TOL
 }
 
 /// Whether a curve stays more than `far` away from a surface, as far as a few
