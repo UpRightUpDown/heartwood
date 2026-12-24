@@ -5,6 +5,10 @@
 //   node run.mjs --cases C1,C15                 some cases, by the start of their names
 //   node run.mjs --out FILE                     another file
 //
+// Kernels in Rust without a package for JavaScript run as programs for WASI, with the
+// runners of `bench/baselines`. `RIVALS_WASM` is the folder with their modules, and the
+// README says how to build them. Without it they are left out.
+//
 // `table.mjs` turns the file into tables. Close other programs before a run that counts.
 
 import { spawnSync } from "node:child_process";
@@ -26,9 +30,12 @@ const CASES = [
 /** A case that takes longer than this many milliseconds is stopped. */
 const LIMIT = 60_000;
 
+const RIVALS = process.env.RIVALS_WASM;
+const PROGRAMS = RIVALS ? ["springrep", "truck"] : [];
+
 const { values: options } = parseArgs({
   options: {
-    kernels: { type: "string", default: Object.keys(KERNELS).join() },
+    kernels: { type: "string", default: [...Object.keys(KERNELS), ...PROGRAMS].join() },
     cases: { type: "string", default: "" },
     out: { type: "string", default: fileURLToPath(new URL("results/results.json", import.meta.url)) },
   },
@@ -62,19 +69,37 @@ const save = () => {
   );
 };
 
-const script = fileURLToPath(new URL("case.mjs", import.meta.url));
+const here = (path) => fileURLToPath(new URL(path, import.meta.url));
+
+/** The line of JSON that a process prints last, or why there is none. */
+function lineOf(args) {
+  const { stdout, error, signal, status } = spawnSync(process.execPath, args, {
+    timeout: LIMIT,
+    encoding: "utf8",
+    stdio: ["ignore", "pipe", "ignore"],
+  });
+  const last = stdout.split("\n").findLast((l) => l.startsWith("{") && !l.startsWith('{"start"'));
+  if (last) return JSON.parse(last);
+  return { error: error?.code === "ETIMEDOUT" ? "over 60 s" : `stopped: ${signal ?? status}` };
+}
+
+/** One case of a program for WASI, in the words of `case.mjs`. */
+function program(kernel, name) {
+  const r = lineOf([here("wasi.mjs"), `${RIVALS}/${kernel}.wasm`, "time", name]);
+  const row = { kernel, case: name };
+  if (r.unsupported) row.error = "cannot";
+  else if (r.error) row.error = r.error;
+  else [row.least_ms, row.median_ms] = r.wall_ms;
+  for (const key of ["volume", "off", "n", "triangles"]) if (r[key] !== undefined) row[key] = r[key];
+  return row;
+}
+
 for (const kernel of kernels) {
-  sizes[kernel] = sizeOf(KERNELS[kernel].files);
+  if (KERNELS[kernel]) sizes[kernel] = sizeOf(KERNELS[kernel].files);
   for (const name of cases) {
-    const { stdout, error, signal } = spawnSync(process.execPath, [script, kernel, name], {
-      timeout: LIMIT,
-      encoding: "utf8",
-      stdio: ["ignore", "pipe", "ignore"],
-    });
-    const last = stdout.split("\n").findLast((l) => l.startsWith("{"));
-    const row = last
-      ? JSON.parse(last)
-      : { kernel, case: name, error: error?.code === "ETIMEDOUT" ? "over 60 s" : `stopped: ${signal}` };
+    const row = KERNELS[kernel]
+      ? { kernel, case: name, ...lineOf([here("case.mjs"), kernel, name]) }
+      : program(kernel, name);
     rows.set(`${kernel} ${name}`, row);
     const time = row.median_ms?.toFixed(3) ?? row.error;
     console.log(`${kernel.padEnd(16)}${name.padEnd(22)}${time}`);
