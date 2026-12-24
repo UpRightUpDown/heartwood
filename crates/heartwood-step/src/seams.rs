@@ -308,7 +308,7 @@ impl Plan {
             (0..n).collect()
         };
         let angles = self.candidates(b, f, &first, &around);
-        self.best(angles, |plan, u| {
+        self.best(angles, self.least(b, f, &ends), |plan, u| {
             let mut stops = plan.stops(b, f, s, Line::Meridian(u))?;
             stops.extend(poles.iter().copied());
             stops.sort_by(|a, b| a.s.total_cmp(&b.s));
@@ -444,7 +444,7 @@ impl Plan {
                     }
                 };
                 let (_, path, a) = self
-                    .best(angles, |plan, a| {
+                    .best(angles, self.least(b, f, &ends), |plan, a| {
                         let mut stops = plan.stops(b, f, s, line(a))?;
                         stops.sort_by(|a, b| a.s.total_cmp(&b.s));
                         let mid = |x: &Stop, y: &Stop| {
@@ -633,7 +633,7 @@ impl Plan {
                 let cyclic = sheet.period[1 - d] > 0.0;
                 let tries = self.free_candidates(x, &ends, d);
                 let (_, path, a) = self
-                    .best(tries, |plan, a| {
+                    .best(tries, self.least(x.b, x.f, &ends), |plan, a| {
                         let mut stops = plan.free_stops(x, d, a)?;
                         stops.extend(poles.iter().copied());
                         stops.sort_by(|a, b| a.s.total_cmp(&b.s));
@@ -848,10 +848,20 @@ impl Plan {
         first
     }
 
-    /// The cheapest path over all candidate angles.
+    /// What a cut between two loops costs at least: a new vertex on each that
+    /// has none. Poles, with numbers behind those of the loops, need none.
+    fn least(&self, b: &Body, f: &Face, ends: &[usize]) -> usize {
+        let bare = |e: EdgeId| b.edge(e).is_ring() && self.first[e.0 as usize] == NONE;
+        let loops = ends.iter().filter_map(|&i| f.loops.get(i));
+        loops.filter(|l| l.iter().all(|x| bare(x.edge))).count()
+    }
+
+    /// The cheapest path over all candidate angles. None costs less than
+    /// `least`.
     fn best(
         &self,
         angles: Vec<f64>,
+        least: usize,
         mut path: impl FnMut(&Plan, f64) -> Option<Vec<(Stop, Stop)>>,
     ) -> Option<Found> {
         let mut best: Option<Found> = None;
@@ -865,7 +875,7 @@ impl Plan {
             let cost =
                 4 * (p.len() - 1) + p.iter().map(|(x, y)| inner(x) + inner(y)).sum::<usize>();
             if best.as_ref().is_none_or(|b| cost < b.0) {
-                let done = cost == 0;
+                let done = cost <= least;
                 best = Some((cost, p, a));
                 if done {
                     break;
