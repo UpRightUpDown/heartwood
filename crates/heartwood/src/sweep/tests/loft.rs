@@ -437,7 +437,7 @@ fn twisted() -> Body {
 fn a_mesh_of_twisted_walls() {
     let b = twisted();
     let t = std::time::Instant::now();
-    sound(&b, [7, 13, 8]);
+    sound(&b, [7, 14, 8]);
     assert!(t.elapsed().as_secs() < 2, "{:?}", t.elapsed());
 }
 

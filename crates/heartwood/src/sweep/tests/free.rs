@@ -546,7 +546,6 @@ fn curved_profiles_along_paths() {
 }
 
 #[test]
-#[ignore = "the intersection of a plane with the face around a bend is refused"]
 fn booleans_of_free_form_pipes() {
     let mut d = Profile::on(bent().start_frame());
     d.closed_spline(&[
