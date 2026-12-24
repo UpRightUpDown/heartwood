@@ -127,6 +127,8 @@ pub fn find_root_to(
 ) -> f64 {
     let (mut a, mut fa, mut b, mut fb) = (a, fa, b, fb);
     let mut side = 0i8;
+    // The sign at `b`, kept apart because halving a tiny value can end in zero.
+    let up = fb > 0.0 || fa < 0.0;
     // Nothing is gained by going on below this.
     let least = 1e-20 * (b - a).abs() + 1e-300;
     let mut halve = false;
@@ -145,7 +147,7 @@ pub fn find_root_to(
         if fm == 0.0 {
             return m;
         }
-        let at_b = (fm > 0.0) == (fb > 0.0);
+        let at_b = (fm > 0.0) == up;
         let (end, far) = if at_b { (b, a) } else { (a, b) };
         let close = 2.0 * f64::EPSILON * m.abs() + tol + least;
         if (m - end).abs() <= close {

@@ -78,5 +78,5 @@ pub fn run(){
  println!("turn {tp:?}");
  let mut n=0; 
  let f=|t:f64| s.dist(c.eval(t));
- if tp.len()>0 { let (a,b)=(tp[0],t1); let cnt=std::cell::RefCell::new(vec![]); let x=find_root(|t|{let y=f(t);cnt.borrow_mut().push((t,y));y},a,f(a),b,f(b)); println!("root {x} g {:e}",f(x)); for k in cnt.borrow().iter(){n+=1;println!("   {n} {} {:e}",k.0,k.1);} }
+ { let (a,b)=(tp.first().copied().unwrap_or(t0),t1); let cnt=std::cell::RefCell::new(vec![]); let x=find_root(|t|{let y=f(t);cnt.borrow_mut().push((t,y));y},a,f(a),b,f(b)); println!("root {x} g {:e}",f(x)); for k in cnt.borrow().iter(){n+=1;println!("   {n} {} {:e}",k.0,k.1);} }
 }
