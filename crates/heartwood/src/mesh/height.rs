@@ -199,7 +199,9 @@ pub fn level(s: &Surface, rho: [f64; 2], apart: f64, step: f64, lean: f64) -> f6
             below(*minor, inner).max(outer / (minor + (minor * minor + outer).sqrt()))
         }
         Surface::Cone { cos, .. } => {
-            let along = 0.5 * rho[0] * bend[0];
+            // `1 - cos` of half the angle over a step.
+            let half = 0.5 * bend[0];
+            let along = rho[0] * half / (1.0 + (1.0 - half).sqrt());
             // The same as in `edge`, from the two radii and the angle.
             let m = rho[1] - rho[0];
             let dd = m * m + 2.0 * w[1];
