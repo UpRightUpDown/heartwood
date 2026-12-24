@@ -4,15 +4,16 @@ use crate::args::*;
 use crate::body::bodies;
 use crate::fail::{Answer, Fail, bad, c_string, call};
 use crate::mesh::MeshObject;
-use crate::object::{HwBody, HwBytes, HwImport, HwMesh};
+use crate::object::{HwBody, HwBytes, HwImport, HwMesh, HwVersions};
 use crate::types::*;
+use heartwood::Body;
 use heartwood::mesh::Mesh;
-use heartwood_io::Format;
+use heartwood_io::{Contents, Format, ReadError, Versions};
 use heartwood_step::{Assembly, Placed, Schema, Unit, WriteOptions};
 use std::ffi::{CString, c_char};
 use std::io::{self, Write};
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 
 /// Bytes with a zero after the last one.
 pub struct BytesObject(Vec<u8>);
@@ -38,12 +39,13 @@ pub extern "C" fn hw_bytes_view(
 }
 
 /// Names the file in what went wrong with it.
-fn about(path: &str, e: io::Error) -> Fail {
-    Fail::new(HW_ERROR_FILE, format_args!("{path}: {e}"))
+fn about(path: &str, e: impl Into<Fail>) -> Fail {
+    let e = e.into();
+    Fail::new(e.status, format_args!("{path}: {}", e.text))
 }
 
 /// Writes a file, and returns notes about faces that other systems may reject.
-type Contents = Box<dyn Fn(&mut dyn Write) -> io::Result<Vec<String>>>;
+type Filling = Box<dyn Fn(&mut dyn Write) -> io::Result<Vec<String>>>;
 
 /// Bytes in memory. A file that is too large for it is an error. A plain vector would
 /// end the program.
@@ -71,7 +73,7 @@ fn put_notes(to: OutHandle<HwBytes>, notes: &[String]) -> Answer {
 fn in_memory(
     out: OutHandle<HwBytes>,
     notes: OutHandle<HwBytes>,
-    file: impl FnOnce() -> Answer<Contents>,
+    file: impl FnOnce() -> Answer<Filling>,
 ) -> HwStatus {
     call(|| {
         let ready = out.clear();
@@ -87,7 +89,7 @@ fn in_memory(
 fn on_disk(
     path: Text,
     notes: OutHandle<HwBytes>,
-    file: impl FnOnce() -> Answer<Contents>,
+    file: impl FnOnce() -> Answer<Filling>,
 ) -> HwStatus {
     call(|| {
         notes.clear_if_any()?;
@@ -101,7 +103,7 @@ fn on_disk(
 
 // -------------------------------------------------------------------- meshes
 
-fn mesh_file(meshes: List<Handle<HwMesh>>, count: usize, format: i32) -> Answer<Contents> {
+fn mesh_file(meshes: List<Handle<HwMesh>>, count: usize, format: i32) -> Answer<Filling> {
     let format = match format {
         HW_FORMAT_STL => Format::Stl,
         HW_FORMAT_STL_TEXT => Format::StlText,
@@ -180,7 +182,7 @@ fn step_file(
     list: List<Handle<HwBody>>,
     count: usize,
     options: In<HwStepOptions>,
-) -> Answer<Contents> {
+) -> Answer<Filling> {
     // SAFETY: the header of both callers asks for `count` bodies.
     let list = bodies(unsafe { list.slice(count, "the array of bodies")? }, "body")?;
     let (opt, names) = step_options(options)?;
@@ -190,15 +192,23 @@ fn step_file(
         }));
     };
     // SAFETY: the header asks for as many names as bodies.
-    let names = unsafe { names.slice(count, "the array of names")? };
-    let get = |(i, n): (usize, &Text)| n.get(&format!("name {i}"));
-    let names: Vec<String> = names.iter().enumerate().map(get).collect::<Answer<_>>()?;
+    let names = unsafe { all_names(names, count)? };
     let named = Assembly::of(&opt.name, names.iter().map(|n| &n[..]).zip(&list));
     Ok(Box::new(move |out| heartwood_step::write_assembly(&named, &opt, out)))
 }
 
+/// # Safety
+///
+/// The array has `count` entries unless the pointer is null.
+unsafe fn all_names(names: List<Text>, count: usize) -> Answer<Vec<String>> {
+    // SAFETY: the same promise.
+    let names = unsafe { names.slice(count, "the array of names")? };
+    let get = |(i, n): (usize, &Text)| n.get(&format!("name {i}"));
+    names.iter().enumerate().map(get).collect()
+}
+
 /// An import with the names and the parts that it was read with.
-fn import_file(import: Handle<HwImport>, options: In<HwStepOptions>) -> Answer<Contents> {
+fn import_file(import: Handle<HwImport>, options: In<HwStepOptions>) -> Answer<Filling> {
     let import = import.get("the import")?;
     let (opt, names) = step_options(options)?;
     if names.is_some() {
@@ -259,14 +269,12 @@ pub struct ImportObject {
     warnings: Vec<CString>,
 }
 
-fn import(data: &[u8]) -> Answer<ImportObject> {
-    let (assembly, warnings) = heartwood_step::read_assembly(data, &Default::default())?;
-    let placed = assembly.placed();
-    let mut warnings: Vec<_> = warnings.iter().map(|w| c_string(&w.to_string())).collect();
-    warnings.extend(heartwood_io::far_solids(&assembly, &placed).iter().map(|text| c_string(text)));
+fn import(file: Contents) -> ImportObject {
+    let Contents { assembly, placed, warnings, .. } = file;
     let solids = assembly.solids.iter().map(|s| &s.name);
-    let names = solids.chain(assembly.parts.iter().map(|p| &p.name)).map(|n| c_string(n));
-    Ok(ImportObject { names: names.collect(), placed, warnings, assembly })
+    let names = solids.chain(assembly.parts.iter().map(|p| &p.name)).map(|n| c_string(n)).collect();
+    let warnings = warnings.iter().map(|w| c_string(w)).collect();
+    ImportObject { names, placed, warnings, assembly }
 }
 
 impl ImportObject {
@@ -281,16 +289,21 @@ impl ImportObject {
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn hw_step_read(data: List<u8>, size: usize, out: OutHandle<HwImport>) -> HwStatus {
+pub extern "C" fn hw_import_read(
+    data: List<u8>,
+    size: usize,
+    out: OutHandle<HwImport>,
+) -> HwStatus {
     // SAFETY: the header asks for `size` bytes.
-    make(out, || import(unsafe { data.slice(size, "the data")? }))
+    make(out, || Ok(import(heartwood_io::read(unsafe { data.slice(size, "the data")? }, true)?)))
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn hw_step_load(path: Text, out: OutHandle<HwImport>) -> HwStatus {
+pub extern "C" fn hw_import_load(path: Text, out: OutHandle<HwImport>) -> HwStatus {
     make(out, || {
         let path = path.get("the path")?;
-        import(&heartwood_io::load(Path::new(&path)).map_err(|e| about(&path, e))?)
+        let data = heartwood_io::load(Path::new(&path)).map_err(|e| about(&path, e))?;
+        Ok(import(heartwood_io::read(&data, true).map_err(|e| about(&path, e))?))
     })
 }
 
@@ -350,5 +363,110 @@ pub extern "C" fn hw_import_warning(
         let len = import.warnings.len();
         let warning = import.warnings.get(index).ok_or_else(|| no_entry("warning", index, len))?;
         text.set(warning.as_ptr(), "the place for the text")
+    })
+}
+
+// ------------------------------------------------------- files of Heartwood
+
+/// Bodies with their names. Without an array of names they have none.
+///
+/// # Safety
+///
+/// Both arrays have `count` entries unless their pointer is null.
+unsafe fn named(
+    list: List<Handle<HwBody>>,
+    count: usize,
+    names: List<Text>,
+) -> Answer<Vec<(String, Body)>> {
+    // SAFETY: the same promise.
+    let (list, names) = unsafe {
+        let list = bodies(list.slice(count, "the array of bodies")?, "body")?;
+        let names = match names.is_null() {
+            true => vec![String::new(); count],
+            false => all_names(names, count)?,
+        };
+        (list, names)
+    };
+    Ok(names.into_iter().zip(list).collect())
+}
+
+fn native_file(list: List<Handle<HwBody>>, count: usize, names: List<Text>) -> Answer<Filling> {
+    // SAFETY: the header of both callers asks for `count` bodies and names.
+    let list = unsafe { named(list, count, names)? };
+    let bytes = heartwood_io::native(list.iter().map(|(name, b)| (b, &name[..])));
+    Ok(Box::new(move |out| out.write_all(&bytes).map(|()| Vec::new())))
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn hw_native_bytes(
+    list: List<Handle<HwBody>>,
+    count: usize,
+    names: List<Text>,
+    out: OutHandle<HwBytes>,
+) -> HwStatus {
+    in_memory(out, OutHandle::NULL, || native_file(list, count, names))
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn hw_native_save(
+    list: List<Handle<HwBody>>,
+    count: usize,
+    names: List<Text>,
+    path: Text,
+) -> HwStatus {
+    on_disk(path, OutHandle::NULL, || native_file(list, count, names))
+}
+
+/// The one kind of object that changes, so one thread at a time uses it.
+pub struct VersionsObject {
+    path: String,
+    file: Mutex<Versions>,
+}
+
+impl VersionsObject {
+    fn with<T>(&self, f: impl FnOnce(&mut Versions) -> Result<T, ReadError>) -> Answer<T> {
+        let mut file = self.file.lock().unwrap_or_else(PoisonError::into_inner);
+        f(&mut file).map_err(|e| about(&self.path, e))
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn hw_versions_open(path: Text, out: OutHandle<HwVersions>) -> HwStatus {
+    make(out, || {
+        let path = path.get("the path")?;
+        let file = Versions::open(Path::new(&path)).map_err(|e| about(&path, e))?;
+        Ok(VersionsObject { path, file: Mutex::new(file) })
+    })
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn hw_versions_count(file: Handle<HwVersions>, out: Out<usize>) -> HwStatus {
+    call(|| {
+        let count = file.get("the file")?.with(|f| Ok(f.len()))?;
+        out.set(count, "the place for the number")
+    })
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn hw_versions_get(
+    file: Handle<HwVersions>,
+    index: usize,
+    out: OutHandle<HwImport>,
+) -> HwStatus {
+    make(out, || Ok(import(file.get("the file")?.with(|f| f.get(index, true))?)))
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn hw_versions_append(
+    file: Handle<HwVersions>,
+    list: List<Handle<HwBody>>,
+    count: usize,
+    names: List<Text>,
+) -> HwStatus {
+    call(|| {
+        let file = file.get("the file")?;
+        // SAFETY: the header asks for `count` bodies and names.
+        let list = unsafe { named(list, count, names)? };
+        file.with(|f| f.append(list))
     })
 }
