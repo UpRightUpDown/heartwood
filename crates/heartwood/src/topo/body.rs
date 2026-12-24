@@ -38,13 +38,13 @@ pub struct Loop(Arc<LoopData>);
 
 #[derive(Debug)]
 struct LoopData {
-    fins: Box<[Fin]>,
+    fins: SmallVec<[Fin; 4]>,
     chart: OnceLock<Arc<LoopChart>>,
 }
 
 impl From<Vec<Fin>> for Loop {
     fn from(v: Vec<Fin>) -> Loop {
-        Loop(Arc::new(LoopData { fins: v.into_boxed_slice(), chart: OnceLock::new() }))
+        Loop(Arc::new(LoopData { fins: v.into(), chart: OnceLock::new() }))
     }
 }
 
@@ -58,8 +58,12 @@ impl std::ops::Deref for Loop {
 
 impl Loop {
     /// A loop whose layout is known.
-    pub(crate) fn with_chart(v: Vec<Fin>, chart: Arc<LoopChart>) -> Loop {
-        Loop(Arc::new(LoopData { fins: v.into_boxed_slice(), chart: OnceLock::from(chart) }))
+    pub(crate) fn with_chart(
+        v: impl IntoIterator<Item = Fin>,
+        chart: Option<Arc<LoopChart>>,
+    ) -> Loop {
+        let chart = chart.map_or_else(OnceLock::new, OnceLock::from);
+        Loop(Arc::new(LoopData { fins: v.into_iter().collect(), chart }))
     }
     pub fn ptr_eq(&self, o: &Loop) -> bool {
         Arc::ptr_eq(&self.0, &o.0)
@@ -305,8 +309,8 @@ impl Body {
         Some(face)
     }
     /// Exchanges a face without touching the uses of its edges.
-    pub(crate) fn swap_face(&mut self, f: FaceId, face: Face) {
-        *self.faces.get_mut(f.0).expect("no such face") = Arc::new(face);
+    pub(crate) fn swap_face(&mut self, f: FaceId, face: Arc<Face>) {
+        *self.faces.get_mut(f.0).expect("no such face") = face;
     }
     pub(crate) fn add_use(&mut self, fin: Fin, f: FaceId) {
         let e = self.edges.get_mut(fin.edge.0).expect("no such edge");

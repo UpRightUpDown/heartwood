@@ -11,6 +11,7 @@ use super::inside::point_in_body;
 use super::split::{Frag, Frags};
 use super::{BooleanError, Op};
 use crate::math::{Aabb, Vec3};
+use crate::par::{gather, map};
 use crate::topo::{Chart, EdgeGeom, FaceId, Loc};
 use smallvec::SmallVec;
 use std::f64::consts::TAU;
@@ -24,6 +25,13 @@ pub enum State {
     Same,
     /// On a face of the other body with the opposite outward normal.
     Opposite,
+}
+
+/// What one piece says about the fragments at it.
+enum Clue {
+    Is(u32, State),
+    /// The other body does not come between these two.
+    Alike(u32, u32),
 }
 
 /// What happens to each fragment: `None` drops it, `Some(true)` turns it
@@ -48,16 +56,14 @@ pub fn label(ar: &Arrangement, fr: &mut Frags, op: Op) -> Result<Keep, BooleanEr
 
     // A fragment that reaches out of the box of the other body is outside.
     let boxes = [ar.bodies[1].bbox().grow(ar.tol), ar.bodies[0].bbox().grow(ar.tol)];
-    let mut far = vec![false; n];
-    for (k, f) in fr.frags.iter().enumerate() {
-        if reaches_out(ar, f, &boxes[f.side as usize]) {
-            far[k] = true;
-            note(k as u32, State::Out, &fr.frags)?;
-        }
+    let far = map(&fr.frags, 50, |f| reaches_out(ar, f, &boxes[f.side as usize]));
+    for k in (0..n).filter(|&k| far[k]) {
+        note(k as u32, State::Out, &fr.frags)?;
     }
 
-    for (p, piece) in ar.pieces.iter().enumerate() {
-        let of = &fr.of_fin[p];
+    let numbers: Vec<u32> = (0..ar.pieces.len() as u32).collect();
+    let clues = gather(&numbers, 300, |&p, clues| {
+        let (piece, of) = (&ar.pieces[p as usize], &fr.of_fin[p as usize]);
         let sides: [SmallVec<[usize; 4]>; 2] = [0u8, 1].map(|s| {
             (0..piece.fins.len())
                 .filter(|&i| ar.faces[piece.fins[i].face as usize].side == s)
@@ -72,8 +78,7 @@ pub fn label(ar: &Arrangement, fr: &mut Frags, op: Op) -> Result<Keep, BooleanEr
                     return;
                 }
                 if one != NONE {
-                    let (x, y) = (find(&mut up, one), find(&mut up, k));
-                    up[x.max(y) as usize] = x.min(y);
+                    clues.push(Clue::Alike(one, k));
                 }
                 one = k;
             };
@@ -85,7 +90,7 @@ pub fn label(ar: &Arrangement, fr: &mut Frags, op: Op) -> Result<Keep, BooleanEr
                     }
                 }
             }
-            continue;
+            return;
         }
         let around = Around::new(ar, piece);
         for s in 0..2 {
@@ -94,8 +99,17 @@ pub fn label(ar: &Arrangement, fr: &mut Frags, op: Op) -> Result<Keep, BooleanEr
                     continue;
                 }
                 if let Some(state) = around.state(ar, i, &sides[1 - s]) {
-                    note(of[i], state, &fr.frags)?;
+                    clues.push(Clue::Is(of[i], state));
                 }
+            }
+        }
+    });
+    for clue in clues {
+        match clue {
+            Clue::Is(k, state) => note(k, state, &fr.frags)?,
+            Clue::Alike(j, k) => {
+                let (x, y) = (find(&mut up, j), find(&mut up, k));
+                up[x.max(y) as usize] = x.min(y);
             }
         }
     }
@@ -120,12 +134,8 @@ pub fn label(ar: &Arrangement, fr: &mut Frags, op: Op) -> Result<Keep, BooleanEr
                     if range.len() == 1 {
                         return Some(range.start);
                     }
-                    let l = ar.bodies[s]
-                        .face(mate)
-                        .loops
-                        .iter()
-                        .position(|l| l.iter().any(|y| y.edge == fin.edge))? as u32;
-                    range.into_iter().find(|&o| fr.frags[o as usize].old.contains(&l))
+                    let l = ar.faces[x as usize].loop_of(fin.edge)?;
+                    range.into_iter().find(|&o| fr.frags[o as usize].old.binary_search(&l).is_ok())
                 }),
             };
             if let Some(o) = other {

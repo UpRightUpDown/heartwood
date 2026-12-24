@@ -23,7 +23,11 @@ pub enum Loc {
     In,
     Out,
     /// On the boundary: loop, fin within the loop, and edge parameter.
-    On { lp: u32, fin: u32, t: f64 },
+    On {
+        lp: u32,
+        fin: u32,
+        t: f64,
+    },
 }
 
 /// A stretch of boundary that is monotone in the column coordinate `a`.
@@ -47,11 +51,16 @@ struct Seg {
 /// Stands for the edge of a segment that lies in the apex of a cone.
 const TURN: u32 = u32::MAX;
 
+/// The lists of a loop. Most loops have four edges, and those need no memory of
+/// their own.
+type Fins = SmallVec<[(Arc<EdgeGeom>, bool); 4]>;
+type Segs = SmallVec<[Seg; 4]>;
+
 /// One loop in surface parameters.
 #[derive(Debug)]
 pub struct LoopChart {
-    fins: Vec<(Arc<EdgeGeom>, bool)>,
-    segs: Vec<Seg>,
+    fins: Fins,
+    segs: Segs,
     pub bbox: Aabb,
     /// Same loop with the roles of `u` and `v` exchanged, for a torus.
     swapped: Vec<Seg>,
@@ -67,13 +76,19 @@ struct Hit {
     up: bool,
 }
 
+/// A group number for each loop.
+pub type Groups = SmallVec<[u32; 8]>;
+
+/// The layouts of the loops of a face, usually one.
+pub type LoopCharts = SmallVec<[Arc<LoopChart>; 1]>;
+
 #[derive(Debug)]
 pub struct Chart {
     /// The surface, with the axis of a sphere turned so that both poles are
     /// away from the boundary.
     surface: Surface,
     sense: bool,
-    pub loops: Vec<Arc<LoopChart>>,
+    pub loops: LoopCharts,
     /// Whether the north pole of a sphere is inside.
     top: OnceLock<bool>,
     bbox: Aabb,
@@ -147,11 +162,11 @@ impl LoopChart {
         sense: bool,
         fins: impl IntoIterator<Item = (Arc<EdgeGeom>, bool)>,
     ) -> LoopChart {
-        let fins: Vec<_> = fins.into_iter().collect();
+        let fins: Fins = fins.into_iter().collect();
         let bbox = fins.iter().fold(Aabb::EMPTY, |b, f| b.union(f.0.bbox));
         let segs = build(Coords { s: surface, swap: false }, sense, &fins);
         let swapped = if matches!(surface, Surface::Torus { .. }) {
-            build(Coords { s: surface, swap: true }, sense, &fins)
+            build(Coords { s: surface, swap: true }, sense, &fins).into_vec()
         } else {
             Vec::new()
         };
@@ -255,8 +270,8 @@ fn on_circle(c: Coords, curve: &Curve, s: &Seg, a0: f64) -> Option<f64> {
 }
 
 /// Cuts the fins of a loop into pieces that are monotone in `a`.
-fn build(c: Coords, sense: bool, fins: &[(Arc<EdgeGeom>, bool)]) -> Vec<Seg> {
-    let mut segs: Vec<Seg> = Vec::with_capacity(fins.len() + 2);
+fn build(c: Coords, sense: bool, fins: &[(Arc<EdgeGeom>, bool)]) -> Segs {
+    let mut segs = Segs::with_capacity(fins.len());
     let apex = c.s.apex();
     for (i, (g, fwd)) in fins.iter().enumerate() {
         let mut ts: SmallVec<[f64; 16]> = SmallVec::new();
@@ -364,12 +379,7 @@ fn build(c: Coords, sense: bool, fins: &[(Arc<EdgeGeom>, bool)]) -> Vec<Seg> {
 /// A loop that passes through the apex of a cone turns there from one ruling
 /// to another. The turn becomes a stretch of boundary at the height of the
 /// apex, with the face above it.
-fn turn_at_apex(
-    sense: bool,
-    apex: Point,
-    fins: &[(Arc<EdgeGeom>, bool)],
-    segs: &mut Vec<Seg>,
-) {
+fn turn_at_apex(sense: bool, apex: Point, fins: &[(Arc<EdgeGeom>, bool)], segs: &mut Segs) {
     let n = segs.len();
     let mut i = 0;
     while i < segs.len() {
@@ -407,7 +417,7 @@ fn turn_at_apex(
 
 fn push_split(
     c: Coords,
-    segs: &mut Vec<Seg>,
+    segs: &mut Segs,
     fin: u32,
     p: (f64, (f64, f64)),
     q: (f64, (f64, f64)),
@@ -441,7 +451,7 @@ fn join(c: Coords, segs: &mut [Seg], i: usize, j: usize) {
 
 impl Chart {
     /// A chart from loops that were laid out on this very surface.
-    pub fn from_loops(surface: Surface, sense: bool, loops: Vec<Arc<LoopChart>>) -> Chart {
+    pub fn from_loops(surface: Surface, sense: bool, loops: LoopCharts) -> Chart {
         let bbox = loops.iter().fold(Aabb::EMPTY, |b, l| b.union(l.bbox));
         let fins = loops.iter().map(|l| l.fins.len()).sum();
         let index = FinIndex { fins, ..FinIndex::default() };
@@ -452,7 +462,7 @@ impl Chart {
     /// planes, cylinders and cones, so a column query is a ray through the tree.
     fn fin_tree(&self) -> Option<&(Bvh, Vec<FinRef>)> {
         let ix = &self.index;
-        if ix.fins < 24 || matches!(self.surface, Surface::Sphere { .. } | Surface::Torus { .. }) {
+        if ix.fins < 24 || self.closed_columns() {
             return None;
         }
         if let Some(t) = ix.tree.get() {
@@ -461,8 +471,13 @@ impl Chart {
         if ix.asked.fetch_add(1, Ordering::Relaxed) < 16 {
             return None;
         }
-        Some(ix.tree.get_or_init(|| {
-            let (mut refs, mut items) = (Vec::with_capacity(ix.fins), Vec::with_capacity(ix.fins));
+        Some(self.make_tree())
+    }
+
+    fn make_tree(&self) -> &(Bvh, Vec<FinRef>) {
+        self.index.tree.get_or_init(|| {
+            let n = self.index.fins;
+            let (mut refs, mut items) = (Vec::with_capacity(n), Vec::with_capacity(n));
             for (lp, l) in self.loops.iter().enumerate() {
                 let mut from = 0;
                 for (fin, g) in l.fins.iter().enumerate() {
@@ -478,7 +493,35 @@ impl Chart {
                 }
             }
             (Bvh::new(items), refs)
-        }))
+        })
+    }
+
+    /// Calls `f` with the loop, the fin and the box of every fin whose box
+    /// overlaps `b`. `asks` is how often this will be asked in all, which
+    /// decides whether a tree is worth its cost.
+    pub(crate) fn fins_near(&self, b: &Aabb, asks: usize, mut f: impl FnMut(u32, u32, &Aabb)) {
+        let n = self.index.fins;
+        if self.index.tree.get().is_some() || (n >= 24 && asks >= 8) {
+            let (tree, refs) = self.make_tree();
+            tree.visit(
+                |x| x.overlaps(b),
+                |i| {
+                    let r = &refs[i as usize];
+                    f(r.lp, r.fin, &self.loops[r.lp as usize].fins[r.fin as usize].0.bbox);
+                },
+            );
+            return;
+        }
+        for (lp, l) in self.loops.iter().enumerate() {
+            if !l.bbox.overlaps(b) {
+                continue;
+            }
+            for (fin, g) in l.fins.iter().enumerate() {
+                if g.0.bbox.overlaps(b) {
+                    f(lp as u32, fin as u32, &g.0.bbox);
+                }
+            }
+        }
     }
 
     pub fn surface(&self) -> &Surface {
@@ -506,11 +549,56 @@ impl Chart {
     /// edge, the one with the face below it comes first.
     fn sorted_column(&self, a0: f64, swap: bool) -> SmallVec<[Hit; 16]> {
         let mut hits = self.column(a0, swap);
+        self.sort_hits(&mut hits, swap);
+        hits
+    }
+
+    /// Columns are circles on a sphere and a torus, and straight lines on the
+    /// other surfaces.
+    fn closed_columns(&self) -> bool {
+        matches!(self.surface, Surface::Sphere { .. } | Surface::Torus { .. })
+    }
+
+    /// The hits of a column from low to high, up to those of loop `lp`. Hits
+    /// farther below the loop than the closest one may be missing.
+    fn column_below(&self, a: f64, lp: u32) -> SmallVec<[Hit; 16]> {
+        let Some((tree, refs)) = self.index.tree.get().filter(|_| !self.closed_columns()) else {
+            return self.sorted_column(a, false);
+        };
+        let c = self.coords(false);
+        let mut hits = SmallVec::new();
+        self.loops[lp as usize].column(c, a, lp, &mut hits);
+        let Some(b) = hits.iter().map(|h| h.b).min_by(f64::total_cmp) else { return hits };
+        let p = self.surface.eval(crate::math::vec::vec2(a, b));
+        let pad = 1e-6 + 1e-9 * p.norm();
+        let down = Ray::new(p, c.a_dir(p).cross(c.s.normal(p)), pad);
+        let limit = Cell::new(f64::INFINITY);
+        tree.visit_nearest(
+            |x| down.enter(x),
+            &limit,
+            |i| {
+                let r = refs[i as usize];
+                if r.lp == lp {
+                    return;
+                }
+                let l = &self.loops[r.lp as usize];
+                let old = hits.len();
+                l.column_in(c, a, r.lp, &l.segs[r.from as usize..r.to as usize], &mut hits);
+                // One at the same height is the other side of the same edge.
+                for h in hits[old..].iter().filter(|h| h.b < b) {
+                    limit.set(limit.get().min(b - h.b + 2.0 * pad));
+                }
+            },
+        );
+        self.sort_hits(&mut hits, false);
+        hits
+    }
+
+    fn sort_hits(&self, hits: &mut [Hit], swap: bool) {
         hits.sort_unstable_by(|x, y| {
             let above = |h: &Hit| self.inside_above(h.up, swap);
             x.b.total_cmp(&y.b).then(above(x).cmp(&above(y)))
         });
-        hits
     }
 
     pub fn contains(&self, p: Point) -> bool {
@@ -556,7 +644,7 @@ impl Chart {
             return false;
         }
         let (a, b) = c.at(p);
-        if let Some((tree, refs)) = self.index.tree.get() {
+        if let Some((tree, refs)) = self.index.tree.get().filter(|_| !self.closed_columns()) {
             let pad = 1e-6 + 1e-9 * p.norm();
             let up = Ray::new(p, c.s.normal(p).cross(c.a_dir(p)), pad);
             let mut hits: SmallVec<[Hit; 16]> = SmallVec::new();
@@ -714,7 +802,7 @@ impl Chart {
     /// Groups loops that bound the same connected region. Returns a group
     /// number for each loop, or `None` when the loops cannot bound regions of
     /// finite size.
-    pub fn regions(&self) -> Option<Vec<u32>> {
+    pub fn regions(&self) -> Option<Groups> {
         let (groups, rest) = self.groups();
         let closed = !matches!(self.surface, Surface::Plane(_) | Surface::Cylinder { .. });
         (closed || !groups.contains(&rest)).then_some(groups)
@@ -722,9 +810,9 @@ impl Chart {
 
     /// Group number of each loop, and the number of the group that reaches the
     /// low end of the surface without meeting a loop.
-    pub fn groups(&self) -> (Vec<u32>, u32) {
+    pub fn groups(&self) -> (Groups, u32) {
         let n = self.loops.len();
-        let mut up: Vec<u32> = (0..=n as u32).collect();
+        let mut up: SmallVec<[u32; 8]> = (0..=n as u32).collect();
         fn find(up: &mut [u32], mut i: u32) -> u32 {
             while up[i as usize] != i {
                 up[i as usize] = up[up[i as usize] as usize];
@@ -739,12 +827,15 @@ impl Chart {
         if matches!(self.surface, Surface::Torus { .. }) {
             self.torus_links(&mut union);
         } else {
+            if n >= 8 && self.index.fins >= 24 && !self.closed_columns() {
+                self.make_tree();
+            }
             for (i, l) in self.loops.iter().enumerate() {
                 // Any column that crosses the loop will do. The middle of its
                 // widest segment is the furthest from doubtful cases.
                 let widest = l.segs.iter().max_by(|x, y| x.da.abs().total_cmp(&y.da.abs()));
                 let Some(a) = widest.map(|s| s.a0 + 0.4871 * s.da) else { continue };
-                let hits = self.sorted_column(a, false);
+                let hits = self.column_below(a, i as u32);
                 let Some(k) = hits.iter().position(|h| h.lp == i as u32) else { continue };
                 if self.inside_above(hits[k].up, false) {
                     continue;

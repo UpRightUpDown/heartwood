@@ -1,5 +1,6 @@
 //! Timing and results.
 
+use crate::mem::{Memory, count};
 use heartwood::boolean::BooleanError;
 use heartwood::mass::volume;
 use heartwood::topo::{Body, check};
@@ -12,12 +13,13 @@ pub struct Times {
     pub min: f64,
     pub median: f64,
     pub n: usize,
+    pub mem: Memory,
 }
 
 /// Times `op` on fresh input. The first run is a warm-up and is dropped.
 pub fn measure<I, O>(mut setup: impl FnMut() -> I, mut op: impl FnMut(I) -> O) -> (Times, O) {
     let input = setup();
-    let mut out = op(input);
+    let (mem, mut out) = count(|| op(input));
     let mut times: Vec<f64> = Vec::new();
     let start = Instant::now();
     while times.len() < 5 || (start.elapsed().as_secs_f64() < 0.4 && times.len() < 2000) {
@@ -31,7 +33,7 @@ pub fn measure<I, O>(mut setup: impl FnMut() -> I, mut op: impl FnMut(I) -> O) -
         out = next;
     }
     times.sort_by(f64::total_cmp);
-    (Times { min: times[0], median: times[times.len() / 2], n: times.len() }, out)
+    (Times { min: times[0], median: times[times.len() / 2], n: times.len(), mem }, out)
 }
 
 pub struct Report {
@@ -46,8 +48,8 @@ pub fn root() -> PathBuf {
 impl Report {
     pub fn new(filter: &[String]) -> Report {
         println!(
-            "{:<30}{:>12}{:>12}{:>7}{:>7}{:>10}  notes",
-            "case", "min ms", "median ms", "faces", "edges", "volume off"
+            "{:<30}{:>12}{:>12}{:>9}{:>9}{:>7}{:>7}{:>11}  notes",
+            "case", "min ms", "median ms", "allocs", "peak kB", "faces", "edges", "volume off"
         );
         Report { rows: Vec::new(), filter: filter.to_vec() }
     }
@@ -68,36 +70,54 @@ impl Report {
         if !self.wants(case) {
             return None;
         }
-        let (t, out) = measure(setup, op);
-        let mut row = json!({"case": case, "kernel": "heartwood", "mode": "default",
-            "ms_min": t.min, "ms_median": t.median, "n": t.n, "error": null});
-        let line = format!("{case:<30}{:>12.4}{:>12.4}", t.min, t.median);
-        match &out {
-            Err(e) => {
-                println!("{line}  FAILED: {e}");
-                row["error"] = json!(e.to_string());
-            }
-            Ok(b) => {
-                let v = volume(b);
-                let off = exact.map(|x| (v / x - 1.0).abs());
-                let bad = check(b, 1e-6).err().map(|e| e.to_string());
-                println!(
-                    "{line}{:>7}{:>7}{:>10}  {}",
-                    b.face_count(),
-                    b.edge_count(),
-                    off.map_or("-".into(), |o| format!("{o:.0e}")),
-                    bad.as_deref().unwrap_or(if off.is_some_and(|o| o > 1e-6) { "WRONG" } else { "" })
-                );
-                row["volume"] = json!(v);
-                row["faces"] = json!(b.face_count());
-                row["edges"] = json!(b.edge_count());
-                row["vertices"] = json!(b.vertex_count());
-                row["valid"] = json!(bad.is_none());
-                row["rel_volume_error"] = json!(off);
-            }
+        #[cfg(feature = "profile")]
+        {
+            crate::prof::run(case, setup, op);
+            None
         }
-        self.rows.push(row);
-        out.ok()
+        #[cfg(not(feature = "profile"))]
+        {
+            let (t, out) = measure(setup, op);
+            let mut row = json!({"case": case, "kernel": "heartwood", "mode": "default",
+            "ms_min": t.min, "ms_median": t.median, "n": t.n, "allocations": t.mem.count, "peak_bytes": t.mem.peak, "kept_bytes": t.mem.kept, "error": null});
+            let line = format!(
+                "{case:<30}{:>12.4}{:>12.4}{:>9}{:>9.1}",
+                t.min,
+                t.median,
+                t.mem.count,
+                t.mem.peak as f64 / 1e3
+            );
+            match &out {
+                Err(e) => {
+                    println!("{line}  FAILED: {e}");
+                    row["error"] = json!(e.to_string());
+                }
+                Ok(b) => {
+                    let v = volume(b);
+                    let off = exact.map(|x| (v / x - 1.0).abs());
+                    let bad = check(b, 1e-6).err().map(|e| e.to_string());
+                    println!(
+                        "{line}{:>7}{:>7}{:>11}  {}",
+                        b.face_count(),
+                        b.edge_count(),
+                        off.map_or("-".into(), |o| format!("{o:.0e}")),
+                        bad.as_deref().unwrap_or(if off.is_some_and(|o| o > 1e-6) {
+                            "WRONG"
+                        } else {
+                            ""
+                        })
+                    );
+                    row["volume"] = json!(v);
+                    row["faces"] = json!(b.face_count());
+                    row["edges"] = json!(b.edge_count());
+                    row["vertices"] = json!(b.vertex_count());
+                    row["valid"] = json!(bad.is_none());
+                    row["rel_volume_error"] = json!(off);
+                }
+            }
+            self.rows.push(row);
+            out.ok()
+        }
     }
 
     pub fn save(&self) {

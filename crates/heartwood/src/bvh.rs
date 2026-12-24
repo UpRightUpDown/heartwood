@@ -1,6 +1,7 @@
 //! Box tree over the faces of a body.
 
 use crate::math::{Aabb, Vec3, vec::vec3};
+use crate::par::map;
 use crate::topo::{Body, FaceId};
 use std::cell::Cell;
 use std::sync::{Arc, OnceLock};
@@ -210,7 +211,8 @@ impl Index {
         let fresh = body.faces.capacity() as u32 - body.index.covered;
         let loose = fresh as usize + body.index.grown.len();
         if loose > 48 + body.index.tree.len() / 16 {
-            let items = body.faces().map(|(id, _)| (body.face_bbox(id), id.0)).collect();
+            let faces: Vec<FaceId> = body.faces().map(|f| f.0).collect();
+            let items = map(&faces, 200, |&id| (body.face_bbox(id), id.0));
             body.index = Index {
                 tree: Arc::new(Bvh::new(items)),
                 covered: body.faces.capacity() as u32,
@@ -249,7 +251,8 @@ impl Index {
         if self.recent.get().is_none() && (end - self.covered) as usize > 48 + self.tree.len() / 16 {
             self.recent.get_or_init(|| {
                 let faces = (self.covered..end).filter(|&i| body.faces.get(i).is_some());
-                let items = faces.map(|i| (body.face_bbox(FaceId(i)), i)).collect();
+                let faces: Vec<u32> = faces.collect();
+                let items = map(&faces, 200, |&i| (body.face_bbox(FaceId(i)), i));
                 (end, Arc::new(Bvh::new(items)))
             });
         }

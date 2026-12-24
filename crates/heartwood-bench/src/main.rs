@@ -10,6 +10,9 @@
 
 mod cases;
 mod fuzz;
+mod mem;
+#[cfg(feature = "profile")]
+mod prof;
 mod report;
 
 fn main() {

@@ -70,8 +70,12 @@ pub enum BooleanError {
 impl fmt::Display for BooleanError {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
         match self {
-            BooleanError::Trace(id) => write!(f, "the cut boundary of face {} does not close", id.0),
-            BooleanError::Regions(id) => write!(f, "the cut boundary of face {} bounds no region", id.0),
+            BooleanError::Trace(id) => {
+                write!(f, "the cut boundary of face {} does not close", id.0)
+            }
+            BooleanError::Regions(id) => {
+                write!(f, "the cut boundary of face {} bounds no region", id.0)
+            }
             BooleanError::Labels(id) => {
                 write!(f, "contradictory evidence about face {} of the first or second body", id.0)
             }
@@ -91,10 +95,7 @@ pub fn boolean(a: &Body, b: &Body, op: Op) -> Result<Body, BooleanError> {
     // one tolerance, and another tolerance puts them clearly on one side.
     for tol in [1.0, 10.0, 0.1, 100.0] {
         match attempt(a, b, op, crate::TOL * tol) {
-            Ok(mut body) => {
-                Index::refresh(&mut body);
-                return Ok(body);
-            }
+            Ok(body) => return Ok(body),
             Err(e) => {
                 first.get_or_insert(e);
             }
