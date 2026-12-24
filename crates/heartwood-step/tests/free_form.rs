@@ -320,12 +320,16 @@ fn rational_surfaces_in_every_form() {
 
 /// Moves the second control point of the first spline edge of a slab up.
 fn with_edge_off(by: f64) -> Vec<u8> {
-    let file = save("slab", &slab(1, Vec3::ZERO));
-    let text = std::str::from_utf8(&file).unwrap();
+    with_curve_off(&save("slab", &slab(1, Vec3::ZERO)), 0, by)
+}
+
+fn with_curve_off(file: &[u8], number: usize, by: f64) -> Vec<u8> {
+    let text = std::str::from_utf8(file).unwrap();
     let mut new = String::new();
-    let mut first = true;
-    let file = edit(&file, "B_SPLINE_CURVE_WITH_KNOTS", |x| {
-        if !std::mem::replace(&mut first, false) {
+    let mut n = 0;
+    let file = edit(file, "B_SPLINE_CURVE_WITH_KNOTS", |x| {
+        n += 1;
+        if n != number + 1 {
             return format!("B_SPLINE_CURVE_WITH_KNOTS({x})");
         }
         let id = x.split(',').nth(3).unwrap();
@@ -356,6 +360,30 @@ fn edges_that_are_a_little_off_are_worked_out_anew() {
         assert!((mass(b).volume / a - 1.0).abs() < 1e-8);
         check(b, 1e-9).unwrap();
     }
+}
+
+/// Where two faces touch, there is no crossing that could say where the edge
+/// belongs, so it stays where the file has it.
+#[test]
+fn a_solid_that_is_less_exact_than_the_check_says_so() {
+    let file = save("quilt", &quilt(3));
+    let mut seen = 0;
+    for number in 0..12 {
+        let import = read(&with_curve_off(&file, number, 3e-5)).unwrap();
+        let off = import.tolerances[0];
+        assert_eq!(import.warnings.len(), (off > 1e-6) as usize, "{:?}", import.warnings);
+        if off > 1e-6 {
+            seen += 1;
+            assert!(off < 3e-5);
+            check(&import.bodies[0], 1e-6).unwrap_err();
+            check(&import.bodies[0], off).unwrap();
+            let m = &import.warnings[0].message;
+            let (start, end) = ("an edge of this solid is up to ", " mm away from its faces");
+            let told: f64 = m.strip_prefix(start).unwrap().split_once(end).unwrap().0.parse().unwrap();
+            assert!((off..1.2 * off).contains(&told), "{m}");
+        }
+    }
+    assert!(seen > 0);
 }
 
 #[test]

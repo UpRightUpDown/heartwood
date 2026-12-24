@@ -859,6 +859,13 @@ impl<'f, 'a> Reader<'f, 'a> {
             && let Err(m) = verify(&made.body, made.off)
         {
             self.warn(self.file.error(e, ErrorKind::Topology, m));
+        } else if made.off > solid::CHECK_TOL {
+            // The factor makes up for the rounding of the number.
+            let m = format!(
+                "an edge of this solid is up to {:.1e} mm away from its faces, so check it with that tolerance",
+                1.05 * made.off
+            );
+            self.warn(self.file.error(e, ErrorKind::Value, m));
         }
         let name = self
             .file
