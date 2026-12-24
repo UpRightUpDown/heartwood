@@ -9,7 +9,7 @@
 
 use heartwood::Body;
 use heartwood::mass::mass;
-use heartwood::math::{Point, Vec3};
+use heartwood::math::Point;
 use heartwood::topo::check;
 use heartwood_step::Assembly;
 use std::collections::BTreeMap;
@@ -17,55 +17,97 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Instant;
 
-/// Volume, area, centre of mass and faces of all placed solids together.
-#[derive(Clone, Copy, Default, Debug)]
-struct Sum {
+/// The number of faces when neighbours on one surface count as one. SolidWorks
+/// cuts every closed face in two when it writes STEP, but not for Parasolid.
+fn faces(b: &Body) -> usize {
+    let mut up: Vec<usize> = (0..b.face_count()).collect();
+    fn find(up: &mut [usize], mut i: usize) -> usize {
+        while up[i] != i {
+            up[i] = up[up[i]];
+            i = up[i];
+        }
+        i
+    }
+    let mut sides: BTreeMap<u32, Vec<usize>> = BTreeMap::new();
+    let list: Vec<_> = b.faces().collect();
+    for (i, (_, f)) in list.iter().enumerate() {
+        for fin in f.fins() {
+            sides.entry(fin.edge.0).or_default().push(i);
+        }
+    }
+    let mut count = list.len();
+    for s in sides.values() {
+        let [i, j] = s[..] else { continue };
+        if s.iter().any(|&i| list[i].1.surface.free().is_some()) {
+            continue;
+        }
+        let region = b.face_bbox(list[i].0).union(b.face_bbox(list[j].0));
+        let one = list[i].1.surface.coincides(&list[j].1.surface, &region, 1e-6);
+        let (i, j) = (find(&mut up, i), find(&mut up, j));
+        if one.is_some() && i != j {
+            up[i] = j;
+            count -= 1;
+        }
+    }
+    count
+}
+
+/// One solid in its place.
+#[derive(Clone, Copy, Debug)]
+struct Seen {
     volume: f64,
     area: f64,
-    moment: Vec3,
+    centre: Point,
     faces: usize,
-    solids: usize,
 }
 
-fn sum(a: &Assembly) -> Sum {
-    let mut s = Sum::default();
-    for p in a.placed() {
-        let body: Body = a.body(&p);
-        let m = mass(&body);
-        s.volume += m.volume;
-        s.area += m.area;
-        s.moment = s.moment + m.centroid * m.volume;
-        s.faces += body.face_count();
-        s.solids += 1;
-    }
-    s
+fn seen(a: &Assembly) -> Vec<Seen> {
+    let whole = a.solids.iter().map(|s| (mass(&s.body), faces(&s.body)));
+    let whole: Vec<_> = whole.collect();
+    let place = |p: heartwood_step::Placed| {
+        let (m, faces) = whole[p.solid];
+        let k = p.motion.scale;
+        let centre = p.motion.point(m.centroid);
+        Seen { volume: m.volume * k * k * k, area: m.area * k * k, centre, faces }
+    };
+    a.placed().into_iter().map(place).collect()
 }
 
-impl Sum {
-    fn centre(&self) -> Point {
-        self.moment / self.volume
-    }
-    fn differs(&self, o: &Sum) -> Option<String> {
+impl Seen {
+    /// The largest difference in size and place, relative to the size.
+    fn off(&self, o: &Seen) -> f64 {
         let far = |a: f64, b: f64| (a - b).abs() / b.abs().max(1e-9);
-        let size = self.area.sqrt();
-        let mut out = Vec::new();
-        if self.solids != o.solids {
-            out.push(format!("solids {} and {}", self.solids, o.solids));
-        }
-        if self.faces != o.faces {
-            out.push(format!("faces {} and {}", self.faces, o.faces));
-        }
-        for (name, d) in [
-            ("volume", far(self.volume, o.volume)),
-            ("area", far(self.area, o.area)),
-            ("centre", self.centre().dist(o.centre()) / size),
-        ] {
-            if !(d < 1e-6) {
-                out.push(format!("{name} by {d:.1e}"));
-            }
-        }
-        (!out.is_empty()).then(|| out.join(", "))
+        let centre = self.centre.dist(o.centre) / o.area.max(1e-9).sqrt();
+        far(self.volume, o.volume).max(far(self.area, o.area)).max(centre)
     }
+}
+
+/// How many solids are in both lists, and what is odd about the others.
+fn pair(ours: &[Seen], theirs: &[Seen]) -> (usize, Vec<String>) {
+    let mut left: Vec<&Seen> = theirs.iter().collect();
+    let (mut same, mut odd) = (0, Vec::new());
+    for a in ours {
+        let near = |b: &&&Seen| a.off(b) + if a.faces == b.faces { 0.0 } else { 1e-7 };
+        let best = left.iter().enumerate().min_by(|x, y| near(&x.1).total_cmp(&near(&y.1)));
+        let Some((i, b)) = best.map(|(i, b)| (i, *b)) else { break };
+        let off = a.off(b);
+        if off < 1e-6 && a.faces == b.faces {
+            same += 1;
+            left.remove(i);
+        } else if off < 1e-2 {
+            odd.push(format!(
+                "a solid is off by {off:.1e}, with {} and {} faces",
+                a.faces, b.faces
+            ));
+            left.remove(i);
+        } else {
+            odd.push(format!("a solid of {:.6e} mm3 has no partner", a.volume));
+        }
+    }
+    if !left.is_empty() {
+        odd.push(format!("{} solids are only in the STEP file", left.len()));
+    }
+    (same, odd)
 }
 
 #[derive(Default)]
@@ -78,6 +120,9 @@ struct Total {
     valid: usize,
     twins: usize,
     same: usize,
+    /// Solids that are equal to one of the STEP file, of all in such files.
+    pairs: usize,
+    placed: usize,
     bytes: usize,
     times: Vec<(f64, String)>,
     why: BTreeMap<String, usize>,
@@ -138,14 +183,15 @@ fn one(i: usize, line: &str, total: &Mutex<Total>) {
                 match heartwood_step::read_assembly(&step, &Default::default()) {
                     Err(e) => say(format!("TWIN cannot be read: {e}")),
                     Ok((a, warnings)) => {
-                        let (ours, theirs) = (sum(&x.assembly), sum(&a));
-                        match ours.differs(&theirs) {
-                            None => t.same = 1,
-                            Some(d) => say(format!(
-                                "TWIN differs: {d} ({} warnings about the STEP file{})",
-                                warnings.len(),
-                                warnings.first().map_or(String::new(), |w| format!(", first: {w}"))
-                            )),
+                        let (ours, theirs) = (seen(&x.assembly), seen(&a));
+                        let (same, odd) = pair(&ours, &theirs);
+                        (t.pairs, t.placed) = (same, ours.len());
+                        t.same = (odd.is_empty() && same > 0) as usize;
+                        for m in odd {
+                            say(format!("TWIN {m}"));
+                        }
+                        for w in warnings {
+                            say(format!("TWIN STEP file: {w}"));
                         }
                     }
                 }
@@ -162,6 +208,8 @@ fn one(i: usize, line: &str, total: &Mutex<Total>) {
     all.valid += t.valid;
     all.twins += t.twins;
     all.same += t.same;
+    all.pairs += t.pairs;
+    all.placed += t.placed;
     all.times.extend(t.times);
     all.lines.extend(t.lines);
     for (k, n) in t.why {
@@ -195,6 +243,10 @@ fn main() {
     println!("files {}, parsed {}, read whole {}", t.files, t.parsed, t.whole);
     println!("bodies {}, solids {}, valid {}", t.bodies, t.solids, t.valid);
     println!("with a STEP file {}, equal to it {}", t.twins, t.same);
+    println!(
+        "solids in places of files with a STEP file {}, equal to one there {}",
+        t.placed, t.pairs
+    );
     let sum: f64 = t.times.iter().map(|x| x.0).sum();
     let middle = t.times.get(t.times.len() / 2).map_or(0.0, |x| x.0);
     println!("time: {sum:.0} ms for {} kB, median {middle:.2} ms", t.bytes / 1024);
