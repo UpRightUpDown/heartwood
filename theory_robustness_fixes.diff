@@ -1,0 +1,100 @@
+--- a/crates/heartwood/src/boolean/arrange.rs	2026-12-24 13:52:32.458007000 -0500
++++ b/crates/heartwood/src/boolean/arrange.rs	2026-12-24 14:21:19.524320200 -0500
+@@ -201,6 +201,9 @@
+                     (Some(a), Some(b)) => !a.ends_with(b, tol),
+                     (a, b) => a.is_some() || b.is_some(),
+                 };
++                // Trial: faces become one only if every edge of both stays within
++                // the tolerance of whichever surface is kept.
++                let apart = apart || crate::fixed("apart") && !(ar.lies(x, y) && ar.lies(y, x));
+                 if apart {
+                     ar.apart.insert(pair_key(x, y), ());
+                 }
+@@ -230,6 +233,18 @@
+ }
+ 
+ impl<'a> Arrangement<'a> {
++    /// Whether all edges of one face lie on the surface of another.
++    fn lies(&self, x: u32, y: u32) -> bool {
++        let (f, s) = (&self.faces[x as usize], &self.faces[y as usize].face.surface);
++        let body = self.bodies[f.side as usize];
++        f.face.fins().all(|fin| {
++            let g = &body.edge(fin.edge).geom;
++            (0..=4).all(|i| {
++                s.dist(g.curve.eval(g.t0 + (g.t1 - g.t0) * i as f64 / 4.0)).abs() <= self.tol
++            })
++        })
++    }
++
+     fn add_face(&mut self, side: usize, id: FaceId) -> u32 {
+         let body = self.bodies[side];
+         let faces = &mut self.faces;
+@@ -931,7 +946,15 @@
+                 std::cmp::Ordering::Equal => {
+                     let node = &self.nodes[l[i] as usize];
+                     let (t, d) = whole.nearest(node.p, c.closed);
+-                    let near = node.tol + 2.0 * self.tol;
++                    // Trial: a node within the tolerance of both surfaces lies
++                    // within 2 tol / sin of their curve.
++                    let near = if crate::fixed("near") {
++                        let q = c.curve.eval(t);
++                        let sin = f.face.surface.normal(q).cross(g.face.surface.normal(q)).norm();
++                        node.tol + 2.0 * self.tol / sin.max(crate::least_sine())
++                    } else {
++                        node.tol + 2.0 * self.tol
++                    };
+                     if knot && node.p.dist(ends[0]) <= near {
+                         ts.extend([(c.t0, l[i]), (c.t1, l[i])]);
+                     } else if d <= near {
+--- a/crates/heartwood/src/boolean/label.rs	2026-12-24 13:52:32.182277800 -0500
++++ b/crates/heartwood/src/boolean/label.rs	2026-12-24 13:52:35.267950700 -0500
+@@ -273,6 +273,17 @@
+             }
+         }
+     }
++    // Trial: a point within the tolerance of the other boundary has no side.
++    if crate::fixed("doubt") {
++        let o = ar.bodies[1 - s];
++        if o.faces().any(|(id, g)| {
++            o.face_bbox(id).grow(ar.tol).contains(p)
++                && g.surface.dist(p).abs() <= ar.tol
++                && o.chart(id).locate(g.surface.closest(p), ar.tol) != Loc::Out
++        }) {
++            return None;
++        }
++    }
+     point_in_body(ar.bodies[1 - s], p, ar.tol).map(|i| if i { State::In } else { State::Out })
+ }
+ 
+--- a/crates/heartwood/src/query.rs	2026-12-24 13:52:34.108684100 -0500
++++ b/crates/heartwood/src/query.rs	2026-12-24 14:37:27.043901800 -0500
+@@ -72,7 +72,7 @@
+ fn meet(body: &Body, id: FaceId, ray: &Ray, from: f64, mut emit: impl FnMut(Raw)) {
+     let face = body.face(id);
+     let bb = body.face_bbox(id);
+-    let near = bb.grow(TOL);
++    let near = bb.grow(if crate::fixed("room") { 1e-4 + 1e-2 * bb.diagonal() } else { TOL });
+     let sense = if face.sense { 1.0 } else { -1.0 };
+     // `k` is the cosine between the ray and the natural normal of the surface.
+     let mut hit = |t: f64, k: f64, touch: bool| {
+--- a/crates/heartwood/src/topo/chart.rs	2026-12-24 13:52:27.740438800 -0500
++++ b/crates/heartwood/src/topo/chart.rs	2026-12-24 14:37:27.040375200 -0500
+@@ -867,7 +867,17 @@
+             return true;
+         }
+         let c = self.coords(false);
+-        if c.s.is_plane() && !self.bbox.grow(1e-9).contains(p) {
++        // Trial: the question is about the foot of the point on the plane.
++        // The box is made of the edges, and they may lie off the surface. So the
++        // quick test only says what is far away.
++        let (p, room) = if crate::fixed("room") {
++            (p, 1e-4 + 1e-2 * self.bbox.diagonal())
++        } else if c.s.is_plane() && crate::fixed("plane") {
++            (c.s.closest(p), 1e-9 + 1e-15 * p.norm())
++        } else {
++            (p, 1e-9)
++        };
++        if c.s.is_plane() && !self.bbox.grow(room).contains(p) {
+             return false;
+         }
+         let (a, b) = c.at(p);
