@@ -6,13 +6,13 @@
 //! answers have to agree. Labels spread over edges that the other body does not
 //! touch. Only a part that never meets the other body needs a ray.
 
-use super::arrange::{Arrangement, IdMap, NONE, PFin, Piece, find, pair_key};
+use super::arrange::{Arrangement, NONE, Piece, find, pair_key};
 use super::inside::point_in_body;
 use super::split::{Frag, Frags};
 use super::{BooleanError, Op};
 use crate::math::{Aabb, Vec3};
 use crate::par::{gather, map};
-use crate::topo::{Chart, EdgeGeom, FaceId, Loc};
+use crate::topo::{Chart, EdgeGeom, Face, FaceId, Loc};
 use smallvec::SmallVec;
 use std::f64::consts::TAU;
 
@@ -39,7 +39,8 @@ enum Clue {
 pub type Keep = Vec<Option<bool>>;
 
 pub fn label(ar: &Arrangement, fr: &mut Frags, op: Op) -> Result<Keep, BooleanError> {
-    let whole = add_far_faces(ar, fr);
+    add_far_faces(ar, fr);
+    let whole = &fr.whole;
     let n = fr.frags.len();
     let mut up: Vec<u32> = (0..n as u32).collect();
     let mut found: Vec<Option<State>> = vec![None; n];
@@ -188,13 +189,11 @@ fn decide(op: Op, side: u8, state: State) -> Option<bool> {
 }
 
 /// Adds faces within the box of the other body that were too far from its
-/// faces to take part so far. Returns the fragment of each such face, and of
-/// each face that stayed whole.
-fn add_far_faces(ar: &Arrangement, fr: &mut Frags) -> [IdMap<u32, u32>; 2] {
-    let mut whole: [IdMap<u32, u32>; 2] = Default::default();
+/// faces to take part so far, and notes the fragments of all whole faces.
+fn add_far_faces(ar: &Arrangement, fr: &mut Frags) {
     for (k, f) in fr.frags.iter().enumerate() {
         if f.whole {
-            whole[f.side as usize].insert(f.id.0, k as u32);
+            fr.whole[f.side as usize].insert(f.id.0, k as u32);
         }
     }
     for s in 0..2 {
@@ -209,11 +208,10 @@ fn add_far_faces(ar: &Arrangement, fr: &mut Frags) -> [IdMap<u32, u32>; 2] {
         list.sort_unstable();
         list.dedup();
         for id in list {
-            whole[s].insert(id.0, fr.frags.len() as u32);
+            fr.whole[s].insert(id.0, fr.frags.len() as u32);
             fr.frags.push(Frag { side: s as u8, id, whole: true, ..Default::default() });
         }
     }
-    whole
 }
 
 fn frag_box(ar: &Arrangement, f: &Frag) -> Aabb {
@@ -279,11 +277,9 @@ fn by_point(ar: &Arrangement, f: &Frag) -> Option<State> {
 /// The faces around a piece.
 struct Around<'a> {
     piece: &'a Piece,
-    m: Vec3,
     tangent: Vec3,
     /// Outward normal and direction into the face, for each fin.
     dirs: SmallVec<[(Vec3, Vec3); 4]>,
-    len: f64,
 }
 
 impl<'a> Around<'a> {
@@ -298,7 +294,7 @@ impl<'a> Around<'a> {
                 (n, n.cross(if f.fwd { t } else { -t }))
             })
             .collect();
-        Around { piece, m, tangent: t, dirs, len: piece.geom.length_hint() }
+        Around { piece, tangent: t, dirs }
     }
 
     /// Where fin `i` starts out relative to the body with the fins `others`.
@@ -320,8 +316,8 @@ impl<'a> Around<'a> {
         }
         // Angle from each other fin, counter-clockwise around the piece, and
         // whether the other body fills the sector that starts there.
-        let mut first: Option<(f64, bool)> = None;
-        let mut last: Option<(f64, bool)> = None;
+        let mut first: Option<(f64, usize, bool)> = None;
+        let mut last: Option<(f64, usize, bool)> = None;
         for &o in others {
             let (n, d) = self.dirs[o];
             let e = self.tangent.cross(d);
@@ -331,33 +327,47 @@ impl<'a> Around<'a> {
             if a < 0.0 {
                 a += TAU;
             }
-            if sin.abs() < 1e-3 && cos > 0.0 {
-                // Nearly the same direction: see which way the faces part.
-                let outside = self.parting(ar, fin, into, self.piece.fins[o])?;
-                a = if outside != fills { 1e-9 } else { TAU - 1e-9 };
+            if sin.abs() < SAME && cos > 0.0 {
+                a = if self.ahead(ar, o, i)? { 0.0 } else { TAU };
             }
-            if first.is_none_or(|f| a < f.0) {
-                first = Some((a, fills));
+            // Two faces of the other body can leave in one direction too, where
+            // that body touches itself.
+            let nearer = |x: Option<(f64, usize, bool)>, y: (f64, usize)| match x {
+                Some(x) if (x.0 - y.0).abs() < SAME => self.ahead(ar, x.1, y.1),
+                Some(x) => Some(y.0 < x.0),
+                None => Some(true),
+            };
+            if nearer(first, (a, o))? {
+                first = Some((a, o, fills));
             }
-            if last.is_none_or(|l| a > l.0) {
-                last = Some((a, fills));
+            if last.is_none() || !nearer(last, (a, o))? {
+                last = Some((a, o, fills));
             }
         }
-        let (before, after) = (first?.1, !last?.1);
+        let (before, after) = (first?.2, !last?.2);
         (before == after).then_some(if before { State::In } else { State::Out })
     }
 
-    /// Whether the face of `fin` moves to the outer side of the face of
-    /// `other`, for two faces that leave the piece in the same direction.
-    fn parting(&self, ar: &Arrangement, fin: PFin, into: Vec3, other: PFin) -> Option<bool> {
-        let (f, g) = (ar.faces[fin.face as usize].face, ar.faces[other.face as usize].face);
-        for k in [1e-3, 3e-3, 0.01, 0.03, 0.1, 0.3] {
-            let q = f.surface.closest(self.m + into * (k * self.len));
-            let d = g.surface.dist(q);
-            if d.abs() > 5.0 * ar.tol {
-                return Some((d > 0.0) == g.sense);
-            }
-        }
-        None
+    /// Whether fin `j` is counter-clockwise from fin `i`, for two faces that
+    /// leave the piece in the same direction.
+    fn ahead(&self, ar: &Arrangement, i: usize, j: usize) -> Option<bool> {
+        let at = |k: usize| (ar.faces[self.piece.fins[k].face as usize].face, self.dirs[k].1);
+        ahead(self.piece, at(i), at(j), ar.tol)
     }
+}
+
+/// Directions around a piece that differ by less count as the same.
+pub const SAME: f64 = 1e-3;
+
+/// Whether `y` is counter-clockwise from `x`, for two faces that leave a piece
+/// in the same direction, each given with that direction. The faces curve
+/// apart further out.
+pub fn ahead(piece: &Piece, x: (&Face, Vec3), y: (&Face, Vec3), tol: f64) -> Option<bool> {
+    let (m, d) = piece.geom.curve.d1(piece.geom.mid_param());
+    let (t, len) = (d.unit(), piece.geom.length_hint());
+    [1e-3, 3e-3, 0.01, 0.03, 0.1, 0.3].iter().find_map(|k| {
+        let at = |x: (&Face, Vec3)| x.0.surface.closest(m + x.1 * (k * len)) - m;
+        let gap = t.dot(at(x).cross(at(y))) / (k * len);
+        (gap.abs() > 5.0 * tol).then_some(gap > 0.0)
+    })
 }

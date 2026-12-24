@@ -128,6 +128,15 @@ impl Piece {
     fn new(geom: Arc<EdgeGeom>, n: [u32; 2]) -> Piece {
         Piece { geom, n, fins: smallvec![], src: [EdgeId::NONE; 2], whole: [EdgeId::NONE; 2] }
     }
+
+    /// Lets the piece run through the inside of a face, if it is not at the face
+    /// already.
+    fn cut(&mut self, face: u32) {
+        if self.fins.iter().all(|f| f.face != face) {
+            let edge = EdgeId::NONE;
+            self.fins.extend([true, false].map(|fwd| PFin { face, fwd, inner: true, edge }));
+        }
+    }
 }
 
 pub struct Arrangement<'a> {
@@ -147,6 +156,8 @@ pub struct Arrangement<'a> {
     /// Those of them whose surfaces end at different places, so that no single
     /// one can carry both faces.
     pub apart: IdMap<u64, ()>,
+    /// Pieces between each pair of nodes.
+    between: IdMap<u64, SmallVec<[u32; 2]>>,
 }
 
 pub fn pair_key(a: u32, b: u32) -> u64 {
@@ -183,6 +194,7 @@ pub fn arrange<'a>(a: &'a Body, b: &'a Body, tol: f64) -> Result<Arrangement<'a>
         pieces: Vec::new(),
         same: Default::default(),
         apart: Default::default(),
+        between: Default::default(),
     };
     let pairs = ar.face_pairs();
     let met: Vec<SurfacePair> = map(&pairs, 100, |&(x, y)| {
@@ -354,12 +366,16 @@ impl<'a> Arrangement<'a> {
         // Edges that lie in a face still have to be crossed with the edges of
         // that face, where the face beyond the edge does not do it for them.
         let mut coplanar: Vec<(u32, u32)> = Vec::new();
+        let mut asks = vec![0; self.faces.len()];
         for (e, ed) in self.edges.iter().enumerate() {
             for &g in &ed.on {
                 coplanar.push((e as u32, g));
+                asks[g as usize] += 1;
             }
         }
-        events.extend(gather(&coplanar, 400, |&(e, g), out| self.edge_edges(e, g, out)));
+        events.extend(gather(&coplanar, 400, |&(e, g), out| {
+            self.edge_edges(e, g, asks[g as usize], out)
+        }));
         events
     }
 
@@ -427,18 +443,21 @@ impl<'a> Arrangement<'a> {
     }
 
     /// Crossings of an edge with the boundary of a face it lies in, for the
-    /// parts of the boundary where the next face continues smoothly.
-    fn edge_edges(&self, e: u32, g: u32, out: &mut Vec<Event>) {
+    /// parts of the boundary where the next face continues smoothly. `asks` is
+    /// how many edges lie in the face.
+    fn edge_edges(&self, e: u32, g: u32, asks: usize, out: &mut Vec<Event>) {
         let tol = self.tol;
         let ed = &self.edges[e as usize];
         let geom = &ed.edge.geom;
         let face = &self.faces[g as usize];
         let body = self.bodies[face.side as usize];
-        for fin in face.face.fins() {
+        let mut near: SmallVec<[(u32, u32); 16]> = SmallVec::new();
+        face.chart.fins_near(&geom.bbox.grow(tol), asks, |lp, fin, _| near.push((lp, fin)));
+        // The order does not depend on whether the face has a tree.
+        near.sort_unstable();
+        for (lp, fin) in near {
+            let fin = face.face.loops[lp as usize][fin as usize];
             let other = body.edge(fin.edge);
-            if !other.geom.bbox.grow(tol).overlaps(&geom.bbox) {
-                continue;
-            }
             let mate = other.mate(fin.fwd);
             let m = other.geom.mid();
             let n = face.face.surface.normal(m);
@@ -666,14 +685,21 @@ impl<'a> Arrangement<'a> {
     }
 
     fn cut_edges(&mut self) {
-        let mut index: IdMap<u64, SmallVec<[u32; 2]>> = Default::default();
         // Edges of the first body come first, so that a shared piece runs in
         // the direction of its edge and can stand for it in the result.
         for side in 0..2 {
             for e in 0..self.edges.len() {
                 if self.edges[e].side == side {
-                    self.cut_edge(e, &mut index);
+                    self.cut_edge(e);
                 }
+            }
+        }
+        // Every face at a changed edge gets a new boundary. All of them have to
+        // be known before the first piece hears about its faces.
+        for e in 0..self.edges.len() {
+            let AEdge { side, edge, changed, .. } = self.edges[e];
+            for u in edge.uses.iter().filter(|_| changed) {
+                self.add_face(side as usize, u.face);
             }
         }
         for side in 0..2 {
@@ -685,12 +711,28 @@ impl<'a> Arrangement<'a> {
         }
     }
 
-    fn cut_edge(&mut self, e: usize, index: &mut IdMap<u64, SmallVec<[u32; 2]>>) {
+    /// The piece between two nodes that follows a curve, if there is one.
+    fn piece_along(&self, n: [u32; 2], g: &EdgeGeom) -> Option<u32> {
+        let list = self.between.get(&pair_key(n[0].min(n[1]), n[0].max(n[1])))?;
+        let same = |p: &u32| same_piece(&self.pieces[*p as usize].geom, g, 4.0 * self.tol);
+        list.iter().copied().find(same)
+    }
+
+    fn add_piece(&mut self, piece: Piece) -> u32 {
+        let (p, n) = (self.pieces.len() as u32, piece.n);
+        self.between.entry(pair_key(n[0].min(n[1]), n[0].max(n[1]))).or_default().push(p);
+        self.pieces.push(piece);
+        p
+    }
+
+    fn cut_edge(&mut self, e: usize) {
         let spans = self.spans(e);
         let (side, id, edge) = (self.edges[e].side as usize, self.edges[e].id, self.edges[e].edge);
         let geom = &edge.geom;
         let mut mine: SmallVec<[(u32, bool); 4]> = SmallVec::new();
-        let mut changed = spans.len() != 1;
+        // A ring with a node is no longer a ring, also if the node is where the
+        // ring starts.
+        let mut changed = spans.len() != 1 || (edge.is_ring() && spans[0].2 != NONE);
         for (t0, t1, n0, n1) in spans {
             let whole = t0 == geom.t0 && t1 == geom.t1;
             let g = if whole {
@@ -703,12 +745,7 @@ impl<'a> Arrangement<'a> {
                 continue;
             }
             changed |= !whole;
-            let list = index.entry(pair_key(n0.min(n1), n0.max(n1))).or_default();
-            let found = list
-                .iter()
-                .copied()
-                .find(|&p| same_piece(&self.pieces[p as usize].geom, &g, 4.0 * self.tol));
-            let (p, dir) = match found {
+            let (p, dir) = match self.piece_along([n0, n1], &g) {
                 Some(p) => {
                     let q = &self.pieces[p as usize];
                     let dir = if n0 != n1 {
@@ -720,23 +757,19 @@ impl<'a> Arrangement<'a> {
                     };
                     (p, dir)
                 }
-                None => {
-                    self.pieces.push(Piece::new(g, [n0, n1]));
-                    let p = self.pieces.len() as u32 - 1;
-                    list.push(p);
-                    (p, true)
-                }
+                None => (self.add_piece(Piece::new(g, [n0, n1])), true),
             };
             let q = &mut self.pieces[p as usize];
             if q.src[side].is_some() {
-                // Two edges of one body run together. Both give way to the
-                // piece.
+                // Two edges of one body run together. The piece stands for the
+                // first one, and the faces at both get new boundaries.
                 changed = true;
                 self.edges[self.edge_ix[side][&q.src[side].0] as usize].changed = true;
-            }
-            q.src[side] = id;
-            if whole && dir {
-                q.whole[side] = id;
+            } else {
+                q.src[side] = id;
+                if whole && dir {
+                    q.whole[side] = id;
+                }
             }
             mine.push((p, dir));
         }
@@ -746,14 +779,9 @@ impl<'a> Arrangement<'a> {
 
     /// Tells the pieces of an edge about the faces beside it.
     fn note_faces(&mut self, e: usize) {
-        let AEdge { side, id, edge, changed, .. } = self.edges[e];
+        let AEdge { side, id, edge, .. } = self.edges[e];
         for u in &edge.uses {
-            // Every face at a changed edge gets a new boundary.
-            let face = match self.face_ix[side as usize].get(&u.face.0) {
-                Some(&f) => f,
-                None if changed => self.add_face(side as usize, u.face),
-                None => continue,
-            };
+            let Some(&face) = self.face_ix[side as usize].get(&u.face.0) else { continue };
             for &(p, dir) in &self.edges[e].pieces {
                 let fin = PFin { face, fwd: u.fwd == dir, inner: false, edge: id };
                 self.pieces[p as usize].fins.push(fin);
@@ -856,13 +884,50 @@ impl<'a> Arrangement<'a> {
             }
         });
         for (p, face) in inside {
-            let fins = &mut self.pieces[p as usize].fins;
-            // Two edges of one body can share the piece.
-            if fins.iter().all(|f| f.face != face) {
-                let edge = EdgeId::NONE;
-                fins.extend([true, false].map(|fwd| PFin { face, fwd, inner: true, edge }));
-            }
+            self.pieces[p as usize].cut(face);
         }
+        // Where a body touches itself, one of its edges can lie inside another
+        // of its faces. That face matters where the edge meets the other body.
+        let numbers: Vec<u32> = (0..self.pieces.len() as u32).collect();
+        let own = gather(&numbers, 300, |&p, out| {
+            let piece = &self.pieces[p as usize];
+            let has = |s: usize| piece.fins.iter().any(|f| self.faces[f.face as usize].side == s as u8);
+            for s in (0..2).filter(|&s| piece.src[s].is_some() && has(1 - s)) {
+                self.around(s, piece.geom.mid(), |f| {
+                    let lies = |k: f64| {
+                        let g = &piece.geom;
+                        let q = g.curve.eval(g.t0 + k * (g.t1 - g.t0));
+                        self.faces[f as usize].face.surface.dist(q).abs() <= self.tol
+                    };
+                    if piece.fins.iter().all(|x| x.face != f)
+                        && lies(0.2017)
+                        && lies(0.7613)
+                        && self.holds(f, piece.geom.mid())
+                    {
+                        out.push((p, f));
+                    }
+                });
+            }
+        });
+        for (p, face) in own {
+            self.pieces[p as usize].cut(face);
+        }
+    }
+
+    /// Faces of a body whose box is at a point.
+    fn around(&self, side: usize, p: Point, mut visit: impl FnMut(u32)) {
+        let body = self.bodies[side];
+        body.index.overlapping(body, &Aabb { min: p, max: p }.grow(self.tol), |f| {
+            if let Some(&f) = self.face_ix[side].get(&f.0) {
+                visit(f);
+            }
+        });
+    }
+
+    /// Whether a point is inside a face.
+    fn holds(&self, f: u32, p: Point) -> bool {
+        let f = &self.faces[f as usize];
+        f.face.surface.dist(p).abs() <= self.tol && f.chart.locate(p, self.tol) == Loc::In
     }
 
     /// Cuts the intersection curves of face pairs at the nodes on both faces.
@@ -885,6 +950,25 @@ impl<'a> Arrangement<'a> {
             l.sort_unstable();
             l.dedup();
         }
+        // Where a body touches itself, a point of one edge can lie inside
+        // another face.
+        let numbers: Vec<u32> = (0..self.nodes.len() as u32).collect();
+        let own = gather(&numbers, 300, |&k, out| {
+            let node = &self.nodes[k as usize];
+            for s in (0..2).filter(|_| node.shared) {
+                self.around(s, node.p, |f| {
+                    if on[f as usize].binary_search(&k).is_err() && self.holds(f, node.p) {
+                        out.push((f, k));
+                    }
+                });
+            }
+        });
+        for (f, k) in own {
+            let list = &mut on[f as usize];
+            if let Err(i) = list.binary_search(&k) {
+                list.insert(i, k);
+            }
+        }
         let jobs: Vec<(u32, u32, &SectionPiece)> = pairs
             .iter()
             .zip(met)
@@ -897,13 +981,13 @@ impl<'a> Arrangement<'a> {
         let made = map(&jobs, 600, |&(x, y, c)| self.cut_section(x, y, c, &on));
         for (&(x, y, _), pieces) in jobs.iter().zip(made) {
             for (g, n) in pieces? {
-                let mut piece = Piece::new(Arc::new(g), n);
-                for face in [x, y] {
-                    for fwd in [true, false] {
-                        piece.fins.push(PFin { face, fwd, inner: true, edge: EdgeId::NONE });
-                    }
-                }
-                self.pieces.push(piece);
+                // Where a body touches itself, one of its edges can already run
+                // along here.
+                let p = match self.piece_along(n, &g) {
+                    Some(p) => p,
+                    None => self.add_piece(Piece::new(Arc::new(g), n)),
+                };
+                [x, y].into_iter().for_each(|f| self.pieces[p as usize].cut(f));
             }
         }
         Ok(())

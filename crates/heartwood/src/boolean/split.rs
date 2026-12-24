@@ -1,7 +1,7 @@
 //! Cuts faces into fragments along the pieces that run through them.
 
 use super::BooleanError;
-use super::arrange::{AFace, Arrangement, NONE, Node, Piece};
+use super::arrange::{AFace, Arrangement, IdMap, NONE, Node, Piece};
 use crate::bvh::Bvh;
 use crate::geom::Surface;
 use crate::math::{Aabb, Point, Vec3};
@@ -9,6 +9,7 @@ use crate::par::map;
 use crate::topo::{Chart, FaceId, LoopChart, LoopCharts, work_surface};
 use smallvec::{SmallVec, smallvec};
 use std::cell::Cell;
+use std::f64::consts::TAU;
 use std::sync::Arc;
 
 /// Half pieces: a piece and whether it is used in the direction of its curve.
@@ -39,6 +40,8 @@ pub struct Frags {
     /// First fragment of each face of the arrangement. The next face starts
     /// where this one ends.
     pub first: Vec<u32>,
+    /// Fragment of each face that stays whole, for each body.
+    pub whole: [IdMap<u32, u32>; 2],
 }
 
 pub fn split(ar: &Arrangement) -> Result<Frags, BooleanError> {
@@ -46,6 +49,7 @@ pub fn split(ar: &Arrangement) -> Result<Frags, BooleanError> {
         frags: Vec::with_capacity(ar.faces.len()),
         of_fin: ar.pieces.iter().map(|p| smallvec![NONE; p.fins.len()]).collect(),
         first: Vec::with_capacity(ar.faces.len() + 1),
+        whole: Default::default(),
     };
     // Pieces at each face, and which of their fins: the list of face `f` is
     // `at[start[f]..start[f + 1]]`.
@@ -97,6 +101,8 @@ pub fn split(ar: &Arrangement) -> Result<Frags, BooleanError> {
             let fin = ar.pieces[p as usize].fins[i as usize];
             let k = match owner[2 * p as usize + fin.fwd as usize] {
                 NONE if fin.inner => NONE,
+                // The only fragment has all edges of the face.
+                NONE if frags.len() == 1 => base,
                 // An edge of a loop that nothing touches.
                 NONE => {
                     let lp = face.loop_of(fin.edge);
@@ -232,11 +238,8 @@ fn split_face(ar: &Arrangement, f: usize) -> Result<SmallVec<[Frag; 1]>, Boolean
             groups[k - 1]
         } else {
             let near = !plane || near_hole(&af.chart.loops[i as usize].bbox);
-            let below = near.then(|| {
-                let fin = face.loops[i as usize][0];
-                chart.loop_below(ar.bodies[side].edge(fin.edge).geom.mid())
-            });
-            below.flatten().map_or(rest, |l| groups[l as usize])
+            let p = af.chart.loops[i as usize].clear_point().filter(|_| near);
+            p.and_then(|p| chart.loop_below(p)).map_or(rest, |l| groups[l as usize])
         };
         frags[slot[g as usize] as usize].old.push(i);
     }
@@ -439,18 +442,41 @@ pub fn trace(
     Some(loops)
 }
 
+/// Where to start a round of directions that are sorted by angle: behind the
+/// widest gap. All that agree stand next to each other from there, and the last
+/// one is not a neighbour of the first.
+pub fn round_start(angles: &[f64]) -> usize {
+    let gap = |i: usize| match i {
+        0 => angles[0] + TAU - angles[angles.len() - 1],
+        _ => angles[i] - angles[i - 1],
+    };
+    (0..angles.len()).max_by(|&i, &j| gap(i).total_cmp(&gap(j))).unwrap_or(0)
+}
+
 /// Orders neighbours whose directions agree by where they go later.
 fn settle_ties(rays: &mut [Ray], pieces: &[Piece], n: Vec3, tol: f64) {
     let m = rays.len();
+    let angles: SmallVec<[f64; 8]> = rays.iter().map(|r| r.angle).collect();
+    rays.rotate_left(round_start(&angles));
     for _ in 0..m {
         let mut swapped = false;
-        for i in 0..m {
-            let j = (i + 1) % m;
+        for (i, j) in (1..m).map(|j| (j - 1, j)) {
             let gap = crate::math::angle_diff(rays[j].angle, rays[i].angle);
-            if gap.abs() < 1e-3 && m > 1 {
+            if gap.abs() < 1e-3 {
                 let a = (&pieces[rays[i].piece as usize], rays[i].end);
                 let b = (&pieces[rays[j].piece as usize], rays[j].end);
-                if turns_left(a, b, n, tol) == Some(false) {
+                let swap = match turns_left(a, b, n, tol) {
+                    Some(left) => !left,
+                    // Both run together to the end, as the sides of a slit. Going
+                    // round the node, the face starts at an edge that leaves and
+                    // ends at one that arrives.
+                    None => {
+                        let starts = rays[(i + m - 1) % m].out != NONE;
+                        let ends = |k: usize| rays[k].into != NONE;
+                        ends(i) != starts && ends(j) == starts
+                    }
+                };
+                if swap {
                     rays.swap(i, j);
                     swapped = true;
                 }

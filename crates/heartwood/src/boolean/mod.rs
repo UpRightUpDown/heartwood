@@ -25,10 +25,11 @@ mod label;
 mod sew;
 mod split;
 
-use crate::bvh::Index;
+use crate::bvh::{Bvh, Index};
 use crate::math::Aabb;
 use crate::par::join;
-use crate::topo::{Body, FaceId};
+use crate::topo::{Body, FaceId, check};
+use std::cell::Cell;
 use std::fmt;
 
 pub use inside::point_in_body;
@@ -103,18 +104,25 @@ pub fn boolean(a: &Body, b: &Body, op: Op) -> Result<Body, BooleanError> {
     if !near(a) || !near(b) {
         return Err(BooleanError::TooFar);
     }
-    let mut first = None;
+    let first = match attempt(a, b, op, crate::TOL) {
+        Ok(body) => return Ok(body),
+        Err(e) => e,
+    };
     // The laws rarely fail. When they do, two features usually differ by about
-    // one tolerance, and another tolerance puts them clearly on one side.
-    for tol in [1.0, 10.0, 0.1, 100.0] {
-        match attempt(a, b, op, crate::TOL * tol) {
-            Ok(body) => return Ok(body),
-            Err(e) => {
-                first.get_or_insert(e);
-            }
+    // one tolerance, and another tolerance puts them clearly on one side. The
+    // small one comes first, as the others can lose a thin feature.
+    //
+    // Such a result has to pass the check at the usual tolerance, unless the
+    // operands do not.
+    let sound = |x: &Body| check(x, crate::TOL).is_ok();
+    for tol in [0.1, 10.0, 100.0] {
+        if let Ok(body) = attempt(a, b, op, crate::TOL * tol)
+            && (sound(&body) || !(sound(a) && sound(b)))
+        {
+            return Ok(body);
         }
     }
-    Err(first.unwrap())
+    Err(first)
 }
 
 pub fn union(a: &Body, b: &Body) -> Result<Body, BooleanError> {
@@ -200,16 +208,20 @@ pub fn union_all(bodies: &[Body]) -> Result<Body, BooleanError> {
 
 /// Takes bodies whose boxes do not touch each other.
 fn clear_batch(list: Vec<(Aabb, &Body)>) -> (Vec<&Body>, Vec<(Aabb, &Body)>) {
-    let mut taken: Vec<(Aabb, &Body)> = Vec::new();
-    let mut rest = Vec::new();
-    for x in list {
-        if taken.iter().any(|t| t.0.grow(10.0 * crate::TOL).overlaps(&x.0)) {
-            rest.push(x);
-        } else {
-            taken.push(x);
-        }
+    let tree = Bvh::new(list.iter().enumerate().map(|(i, x)| (x.0, i as u32)).collect());
+    let mut taken = vec![false; list.len()];
+    for (i, x) in list.iter().enumerate() {
+        let near = x.0.grow(10.0 * crate::TOL);
+        let clear = Cell::new(true);
+        tree.visit(
+            |b| clear.get() && b.overlaps(&near),
+            |j| clear.set(clear.get() && !taken[j as usize]),
+        );
+        taken[i] = clear.get();
     }
-    (taken.into_iter().map(|t| t.1).collect(), rest)
+    let mut taken = taken.into_iter();
+    let (batch, rest): (Vec<_>, Vec<_>) = list.into_iter().partition(|_| taken.next().unwrap());
+    (batch.into_iter().map(|t| t.1).collect(), rest)
 }
 
 fn gather(list: &[&Body]) -> Body {

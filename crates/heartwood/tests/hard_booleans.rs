@@ -311,3 +311,61 @@ fn a_plug_that_fills_its_hole() {
     assert_eq!(union(&hollow, &cube(3.0)).unwrap().face_count(), 6);
     assert_eq!(union(&cube(3.0), &hollow).unwrap().face_count(), 6);
 }
+
+/// The ring touches the end of the rod along the middle of its rim, so all of
+/// that end stays.
+#[test]
+fn a_ring_on_the_rim_of_a_rod() {
+    let ring = 4.0 * PI * PI;
+    let on = |t: f64| torus(&turned(vec3(0.0, 0.0, 4.0), Vec3::Z, t), 2.0, 1.0);
+    let rod = |r: f64, t: f64| cylinder(&turned(Vec3::ZERO, Vec3::Z, -t), r, 3.0);
+    let v = 12.0 * PI;
+    every_way(|t| (rod(2.0, t), on(t)), [v + ring, 0.0, v, ring], 1e-7);
+    let tube = |t: f64| {
+        let hole = cylinder(&Frame::from_z(vec3(0.0, 0.0, -1.0), Vec3::Z), 2.0, 5.0);
+        subtract(&rod(3.0, t), &hole).unwrap()
+    };
+    let v = 15.0 * PI;
+    every_way(|t| (tube(t), on(t)), [v + ring, 0.0, v, ring], 1e-7);
+}
+
+/// Two parts of the ring's wall end at the same place of the ring.
+#[test]
+fn a_rod_that_ends_in_a_ring() {
+    let ring = torus(&Frame::from_zx(vec3(2.0, 2.0, 1.0), Vec3::Y, Vec3::Z), 3.0, 1.0);
+    let rod = cylinder(&Frame::from_zx(vec3(-1.0, 2.0, 0.0), -Vec3::Z, Vec3::X), 2.0, 1.0);
+    let [_, common, rest] = all(&ring, &rod);
+    assert!(common < 4.0 * PI && rest > 0.0, "{common} and {rest}");
+}
+
+#[test]
+fn a_cone_whose_wall_only_grazes_a_frustum() {
+    let a = cone(&Frame::from_z(vec3(2.0, -1.0, 0.0), -Vec3::Y), 0.0, 1.0, 2.0);
+    all(&a, &cone(&Frame::from_z(vec3(2.0, 0.0, 0.0), Vec3::Z), 1.0, 2.0, 3.0));
+}
+
+/// The black cells of a chess board of three layers. Every cell touches others
+/// along edges, and nothing else.
+#[test]
+fn shells_that_touch_along_their_edges() {
+    let t = Transform::rotate(vec3(1.0, 2.0, 0.5), vec3(0.3, -0.5, 0.8).unit(), 0.777);
+    let black = (0..27).map(|k| [k % 3, k / 3 % 3, k / 9]).filter(|c| (c[0] + c[1] + c[2]) % 2 == 0);
+    let cube = |[x, y, z]: [i32; 3]| {
+        let p = vec3(x as f64, y as f64, z as f64);
+        block_between(p, p + vec3(1.0, 1.0, 1.0)).transformed(&t)
+    };
+    let c = union_all(&black.map(cube).collect::<Vec<_>>()).unwrap();
+    check(&c, 1e-7).unwrap();
+    audit_body(&c).unwrap();
+    assert!((volume(&c) - 14.0).abs() < 1e-9);
+    assert_eq!((c.face_count(), c.edge_count()), (84, 168));
+}
+
+/// The tip of the cone lies on the wall of the rod.
+#[test]
+#[ignore = "the volume is wrong until mass.rs is repaired"]
+fn a_cone_whose_tip_lies_on_a_rod() {
+    let a = cylinder(&Frame::from_z(Vec3::ZERO, Vec3::Z), 1.0, 5.0);
+    let [_, common, _] = all(&a, &cone(&Frame::from_z(vec3(0.0, 1.0, 1.0), Vec3::Z), 0.0, 1.0, 3.0));
+    assert!((common - 1.31635).abs() < 1e-3, "{common}");
+}
