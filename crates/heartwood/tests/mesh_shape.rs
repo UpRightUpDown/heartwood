@@ -5,10 +5,12 @@ mod common;
 
 use common::mesh_fault;
 use heartwood::audit::Rng;
-use heartwood::boolean::{Op, boolean};
+use heartwood::boolean::{Op, boolean, subtract};
 use heartwood::convert::to_nurbs;
 use heartwood::mass::mass;
-use heartwood::math::{Frame, Vec3, vec::vec3};
+use heartwood::math::{Frame, Vec3, vec::{vec2, vec3}};
+use heartwood::mesh::triangulate::orient2d;
+use heartwood::mesh::{MeshOptions, mesh_serial};
 use heartwood::primitives::*;
 use heartwood::topo::Body;
 use std::f64::consts::{PI, TAU};
@@ -88,4 +90,44 @@ fn shallow_notches_do_not_change_the_shape() {
     }
     assert!(seen > 2500, "{seen} meshes only");
     assert!(wrong.is_empty(), "{} of {seen} wrong:\n{}", wrong.len(), wrong.join("\n"));
+}
+
+/// A plate with a slot that is thinner than the chord height between two arcs.
+/// The chords of the arcs cross, and the region between them would be covered
+/// twice. The edges have to get finer until they do not.
+#[test]
+fn thin_slots_do_not_cross_themselves() {
+    let mut wrong = Vec::new();
+    for wall in [0.006, 0.003, 0.0015] {
+        for i in 0..60 {
+            let big = 5.02 + 2.48 * i as f64 / 59.0;
+            let (s, c) = 0.3f64.sin_cos();
+            let e = vec3(c, s, 0.0);
+            let up = |x: f64, z: f64| Frame::from_zx(e * x + Vec3::Z * z, Vec3::Z, e);
+            let moon = subtract(
+                &cylinder(&up(0.0, -1.0), 5.0, 4.0),
+                &cylinder(&up(big - 5.0 + wall, -2.0), big, 6.0),
+            );
+            let plate = block(&Frame { o: vec3(-9.0, -9.0, 0.0), ..Frame::WORLD }, vec3(18.0, 18.0, 2.0));
+            let body = subtract(&plate, &moon.unwrap()).unwrap();
+            let m = mesh_serial(&body, &MeshOptions { chord: 0.01, angle: 0.5 });
+            // The edges around the top, which are those without a partner in it.
+            let mut rim = Vec::new();
+            for t in &m.triangles {
+                if t.iter().all(|&i| m.positions[i as usize][2] == 2.0) {
+                    rim.extend((0..3).map(|k| (t[k], t[(k + 1) % 3])));
+                }
+            }
+            let all: std::collections::HashSet<_> = rim.iter().copied().collect();
+            rim.retain(|&(a, b)| !all.contains(&(b, a)));
+            let at = |i: u32| vec2(m.positions[i as usize][0], m.positions[i as usize][1]);
+            let apart = |a, b, c, d| orient2d(at(a), at(b), at(c)) * orient2d(at(a), at(b), at(d)) < 0.0;
+            let cross = |&(a, b): &(u32, u32), &(c, d): &(u32, u32)| apart(a, b, c, d) && apart(c, d, a, b);
+            let n = rim.iter().map(|x| rim.iter().filter(|y| cross(x, y)).count()).sum::<usize>() / 2;
+            if n > 0 || !m.is_closed() || !m.bad_faces.is_empty() {
+                wrong.push(format!("wall {wall}, radius {big:.3}: {n} crossings, bad {:?}", m.bad_faces));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{} wrong:\n{}", wrong.len(), wrong.join("\n"));
 }
