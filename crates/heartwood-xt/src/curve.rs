@@ -2,14 +2,16 @@
 
 use crate::error::{ErrorKind, Result};
 use crate::file::Node;
-use crate::surface::{Geometry, Shape, unit};
+use crate::surface::{CLOSE, Geometry, Shape, unit};
 use heartwood::geom::nurbs::NurbsCurve;
 use heartwood::geom::section::slide;
-use heartwood::geom::{Curve, SectionCurve, Surface};
+use heartwood::geom::{Curve, Surface};
 use heartwood::math::vec::{vec2, vec3};
 use heartwood::math::{Point, Vec3};
 use heartwood_step::nurbs::{BsplineCurve, line_or_circle, tidy_curve};
 use std::sync::Arc;
+
+const BLEND_BOUND: u16 = 59;
 
 /// Parasolid takes points closer than this for the same, in millimetres.
 pub const RESOLUTION: f64 = 1e-5;
@@ -205,19 +207,20 @@ fn chart(n: Node) -> Result<(Vec<Point>, bool)> {
     Ok((points, ring))
 }
 
-/// The joints of a spline and the points of two surfaces halfway between them, with
-/// the largest distance that these had from the spline. Nothing if the surfaces do
-/// not cross there, or somewhere else.
-fn halfway(c: &NurbsCurve, a: &Surface, b: &Surface) -> Option<(Vec<Point>, f64)> {
+/// The joints of a spline and the points of the curve that it stands for halfway
+/// between them, with the largest distance that these had from the spline. `snap`
+/// finds a point of the curve near another one. Nothing if that fails, or leads
+/// somewhere else.
+fn halfway(
+    c: &NurbsCurve,
+    snap: &mut dyn FnMut(Point, Vec3) -> Option<Point>,
+) -> Option<(Vec<Point>, f64)> {
     let mut out = vec![c.eval(c.domain().0)];
     let mut off = 0.0f64;
-    let mut feet = None;
     for w in c.breaks().windows(2) {
         let (p, d) = c.d1(0.5 * (w[0] + w[1]));
-        let (q, na, nb) = slide(a, b, p, d.try_unit()?, &mut feet);
-        let step = w[1] - w[0];
-        let on = a.dist(q).abs().max(b.dist(q).abs()) < 1e-6;
-        if !on || na.cross(nb).norm() < 1e-3 || !(q.dist(p) < 0.1 * step) {
+        let q = snap(p, d.try_unit()?)?;
+        if !(q.dist(p) < 0.1 * (w[1] - w[0])) {
             return None;
         }
         off = off.max(q.dist(p));
@@ -286,22 +289,39 @@ impl<'f> Geometry<'f> {
         let bad = || n.error(ErrorKind::Value, "the points on this curve do not form a curve");
         let mut along = directions(&points, ring).ok_or_else(bad)?;
         let sides = self.sides(n, depth);
+        let bound = if sides.is_none() { self.bound(n, depth) } else { None };
         if let Some([a, b]) = &sides {
             sharpen(&points, &mut along, a, b);
         }
         let first = through(&points, &along, ring).ok_or_else(bad)?;
-        let Some([a, b]) = sides else { return Ok(first) };
+        let mut feet = None;
+        let mut snap = |p: Point, d: Vec3| match (&sides, &bound) {
+            (Some([a, b]), _) => {
+                let (q, na, nb) = slide(a, b, p, d, &mut feet);
+                let on = a.dist(q).abs().max(b.dist(q).abs()) < 1e-6;
+                (on && na.cross(nb).norm() >= 1e-3).then_some(q)
+            }
+            (_, Some(blend)) => match &**blend {
+                Shape::Blend(b) => b.contact(p, d),
+                _ => None,
+            },
+            _ => None,
+        };
         // The points in the file can be so far apart that a spline through them
         // strays between them. The surfaces tell where the curve is there.
         let mut best = first;
-        for _ in 0..4 {
-            let Some((points, off)) = halfway(&best, &a, &b) else { break };
-            if off < STRAY {
+        // Where surfaces touch, no exact curve takes the place of this one.
+        let (stray, rounds) = if bound.is_some() { (CLOSE, 7) } else { (STRAY, 4) };
+        for _ in 0..rounds {
+            let Some((points, off)) = halfway(&best, &mut snap) else { break };
+            if off < stray {
                 break;
             }
             self.spend(n, 8 * points.len())?;
             let Some(mut along) = directions(&points, ring) else { break };
-            sharpen(&points, &mut along, &a, &b);
+            if let Some([a, b]) = &sides {
+                sharpen(&points, &mut along, a, b);
+            }
             match through(&points, &along, ring) {
                 Some(c) => best = c,
                 None => break,
@@ -310,17 +330,17 @@ impl<'f> Geometry<'f> {
         Ok(best)
     }
 
+    /// The blend whose ball touches a surface along this curve.
+    fn bound(&self, n: Node<'f>, depth: u32) -> Option<Arc<Shape>> {
+        let side = |i: usize| n.need_at("surface", i).ok().filter(|s| s.kind() == BLEND_BOUND);
+        let blend = side(0).or_else(|| side(1))?.need("blend").ok()?;
+        self.surface(blend, depth + 1).ok()
+    }
+
     /// The two surfaces of an intersection curve, if the kernel has both.
     fn sides(&self, n: Node<'f>, depth: u32) -> Option<[Surface; 2]> {
         let side = |i: usize| self.kernel_surface(n.need_at("surface", i).ok()?, depth + 1);
         Some([side(0)?, side(1)?])
-    }
-
-    /// The exact curve in which the two surfaces of an intersection meet.
-    pub fn section(&self, n: Node<'f>, depth: u32) -> Option<SectionCurve> {
-        let [a, b] = self.sides(n, depth)?;
-        let (points, ring) = chart(n).ok()?;
-        SectionCurve::new(a, b, &points, ring).into()
     }
 
     /// A curve that is drawn in the parameters of a surface.
