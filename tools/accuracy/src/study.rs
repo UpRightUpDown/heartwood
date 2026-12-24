@@ -63,3 +63,49 @@ pub fn parallel() {
         }
     }
 }
+
+/// A ring with a thin slit in its surface, where the rim of a countersink dips into it.
+/// Then a ball is cut out of the ring far from the slit.
+pub fn slit() {
+    use heartwood::query::{Side, contains};
+    let mut r = Rng::new(9);
+    let mut bad = [0; 4];
+    for k in 0..400 {
+        let t = turned(&mut r);
+        let ring = torus(&Frame::WORLD, 10.0, 3.0).transformed(&t);
+        let (u, v) = (r.range(0.0, 6.28), r.range(-3.1, 3.1));
+        let s = heartwood::geom::Surface::Torus { f: Frame::WORLD, major: 10.0, minor: 3.0 };
+        let p = s.eval(heartwood::math::vec::vec2(u, v));
+        let n = s.normal(p);
+        let a = n.any_perp();
+        let w = r.range(0.0, 6.28);
+        let d = a * w.cos() + n.cross(a) * w.sin();
+        // The tool leans by some angle, and its lowest point is a little below the
+        // skin of the ring.
+        let lean = r.range(0.3, 1.2);
+        let z = n * lean.cos() + d * lean.sin();
+        let e = n.reject(z).unit();
+        let deep = r.size(-3.0, -0.5);
+        let rod = cone(&Frame::from_z(p - n * deep + e, z), 1.0, 0.2, if k % 2 == 0 { 0.2 } else { 1.0 }).transformed(&t);
+        let Ok(b) = boolean(&ring, &rod, Op::Subtract) else { bad[3] += 1; continue };
+        // The middle of the tube on the other side is inside.
+        let far = t.point(vec3(-10.0 * u.cos(), -10.0 * u.sin(), 0.0));
+        let wrong = contains(&b, far, 1e-7) != Side::In;
+        bad[0] += wrong as i32;
+        let ball = sphere(&Frame::WORLD.at(far), 1.0);
+        let want = mass::volume(&b) - mass::volume(&ball);
+        match boolean(&b, &ball, Op::Subtract) {
+            Ok(c) => {
+                let off = mass::volume(&c) - want;
+                if off.abs() > 1e-6 {
+                    bad[1] += 1;
+                    if bad[1] < 4 {
+                        println!("case {k}: slit {deep:.1e} deep at u {u} v {v} w {w} lean {lean}: volume off by {off}, check {}, audit {}", topo::check(&c, 1e-6).is_ok(), heartwood::audit::audit_body(&c).is_ok());
+                    }
+                }
+            }
+            Err(_) => bad[2] += 1,
+        }
+    }
+    println!("of 400 rings with a slit: the inside test is wrong in {}, the next cut is wrong in {} and refused in {}, the first is refused in {}", bad[0], bad[1], bad[2], bad[3]);
+}

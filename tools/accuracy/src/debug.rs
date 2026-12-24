@@ -1,6 +1,45 @@
 use crate::crossings::*; use crate::shape::*; use crate::big::*;
 use heartwood::math::poly::*;
 fn h(s:&str)->f64{ let (n,s)=if let Some(x)=s.strip_prefix('-'){(-1.0,x)}else{(1.0,s)}; let s=&s[2..]; let (m,e)=s.split_once('p').unwrap(); let (i,f)=m.split_once('.').unwrap_or((m,"")); let mut x=i.parse::<f64>().unwrap(); let mut k=1.0/16.0; for c in f.chars(){x+=k*c.to_digit(16).unwrap() as f64;k/=16.0;} n*x*2f64.powi(e.parse().unwrap()) }
+pub fn cas(){
+ use heartwood::{audit,mass,topo}; use heartwood::boolean::*;
+ let g:Vec<f64>=std::env::args().nth(4).unwrap().split(", ").map(h).collect();
+ let c=crate::solids::case(&g).unwrap();
+ println!("op {:?} size {}",c.op,c.size);
+ for s in &c.solids { for w in &s.walls { println!("  wall {} {:?}",w.1,w.0); } println!("  --"); }
+ println!("volume {} check {:?} audit {:?} {:?}",mass::volume(&c.body),topo::check(&c.body,1e-7).is_ok(),audit::audit_body(&c.body), audit::audit_boolean(&c.solids[0].body,&c.solids[1].body,&c.body,|a,b| match c.op { Op::Union=>a||b, Op::Subtract=>a&&!b, _=>a&&b },200,1).map_err(|e|format!("{e:?}").chars().take(300).collect::<String>()));
+ for (id,f) in c.body.faces() { println!("  face {id:?} sense {} {} loops {:?}",f.sense,format!("{:?}",f.surface).chars().take(9).collect::<String>(),f.loops.iter().map(|l|l.len()).collect::<Vec<_>>()); }
+ for (id,e) in c.body.edges() { println!("  edge {id:?} {} {}..{} box {:?} v {:?}",format!("{:?}",e.geom.curve).chars().take(8).collect::<String>(),e.geom.t0,e.geom.t1,e.geom.bbox,e.v); }
+ for (id,e) in c.body.edges() { let mut w=0.0f64; let mut at=0.0; for k in 0..=400 { let t=e.geom.t0+(e.geom.t1-e.geom.t0)*k as f64/400.0; let p=e.geom.curve.eval(t); let mut fs=vec![]; for (_,f) in c.body.faces(){ if f.fins().any(|x|x.edge==id){fs.push(Exact::new(&f.surface).dist(&v_(p)).abs().f())} } let m=fs.iter().fold(0.0f64,|a,b|a.max(*b)); if m>w {w=m;at=t} } println!("  edge {id:?} off its faces by {w:.2e} at {at}"); if w>1e-6 { if let heartwood::geom::Curve::Section(s)=&e.geom.curve { println!("   nodes {}",s.nodes.len()); for n in &s.nodes { println!("     {} sin {:.2e} {:?} {:?}",n.t,s.a.normal(n.p).cross(s.b.normal(n.p)).norm(),n.p,n.d); } } } }
+ if let Some(q)=std::env::args().nth(5) { let x:Vec<f64>=q.split(',').map(|x|x.parse().unwrap()).collect(); let p=heartwood::math::vec::vec3(x[0],x[1],x[2]); println!("point {p:?} depth {}",c.depth(&v_(p))); for (id,f) in c.body.faces(){ println!("   {id:?} dist {:.3e} uv {:?} {:?} chart {:?}",f.surface.dist(p),f.surface.invert(p),c.body.locate(id,p,1e-9),c.body.chart(id).locate(p,1e-9)); if f.surface.dist(p).abs()<1e-6 { let ch=c.body.chart(id); println!("   hits {:?}",ch.column(f.surface.invert(p).x,false)); for s in ch.loops.iter().flat_map(|l|l.segs(false)) { println!("     seg {s:?}"); }
+      for e in c.body.edges().filter(|e|f.fins().any(|x|x.edge==e.0)) { if let heartwood::geom::Curve::Section(s)=&e.1.geom.curve { let u=|t:f64|f.surface.invert(e.1.geom.curve.eval(t)); let mut turns=vec![]; let n=4000; let h=(e.1.geom.t1-e.1.geom.t0)/n as f64; for i in 1..n { let t=e.1.geom.t0+h*i as f64; let (a,b,c)=(u(t-h).x,u(t).x,u(t+h).x); if (b-a)*(c-b)<0.0 { turns.push((t,b)); } } println!("     edge {:?} turns in u at {turns:?}; nodes {:?}",e.0,s.nodes.iter().filter(|n|n.t>=e.1.geom.t0&&n.t<=e.1.geom.t1).map(|n|(n.t,u(n.t).x)).collect::<Vec<_>>()); } } }
+      for k in -5..=5 { let mut uv=f.surface.invert(p); uv.x+=k as f64*0.02; let z=f.surface.eval(uv); print!(" {:?}/{:.3}",c.body.locate(id,z,1e-9),c.depth(&v_(z))); } println!(); } }
+ let v:Vec<f64>=[Op::Union,Op::Subtract,Op::Intersect].iter().map(|o|boolean(&c.solids[0].body,&c.solids[1].body,*o).map_or(f64::NAN,|b|mass::volume(&b))).collect();
+ let (a,b)=(mass::volume(&c.solids[0].body),mass::volume(&c.solids[1].body)); println!("a {a} b {b} union {} sub {} int {}; laws {:e} {:e}",v[0],v[1],v[2],v[0]+v[2]-a-b,v[1]+v[2]-a);
+ // Volume by points, from the exact walls.
+ let bb=c.solids[0].body.bbox().union(c.solids[1].body.bbox()); let mut r=crate::search::Rng::new(1); let (mut n,mut m)=(0,0); let t=60000; for _ in 0..t { let s=bb.size(); let p=bb.min+heartwood::math::vec::vec3(s.x*r.unit(),s.y*r.unit(),s.z*r.unit()); if c.depth(&v_(p))<0.0 {n+=1} if heartwood::query::contains(&c.body,p,1e-7)==heartwood::query::Side::In {m+=1} }
+ let s=bb.size(); let w=s.x*s.y*s.z/t as f64; println!("by points: exact {} contains {}",n as f64*w,m as f64*w);
+}
+fn v_(p:heartwood::math::Vec3)->V{v(p)}
+pub fn spl(){
+ use heartwood::math::vec::vec3;
+ let g:Vec<f64>=std::env::args().nth(4).unwrap().split(", ").map(h).collect();
+ match std::env::args().nth(5).unwrap().as_str() {
+  "curve" => { let c=crate::splines::curve(&g).unwrap(); let last=9+60; let p=vec3(g[last+1],g[last+2],g[last+3]);
+    println!("deg {} breaks {:?} closed {} rational {}",c.c.degree(),c.c.breaks(),c.c.is_closed(),c.c.is_rational()); for h in c.c.control_points(){println!("  {:?} w {}",h.iter().map(|x|x/h[3]).collect::<Vec<_>>(),h[3]);}
+    println!("p {p:?}"); let e=c.c.domain().1; let t=c.c.project(p,None,(0.0,e)); println!("t {t} dist {}",c.c.eval(t).dist(p));
+    let b=(0..=100000).map(|i|e*i as f64/100000.0).min_by(|a,b|c.c.eval(*a).dist(p).total_cmp(&c.c.eval(*b).dist(p))).unwrap(); println!("sampled {b} {}",c.c.eval(b).dist(p)); }
+ "cell" => { use heartwood::math::Vec3; let s=crate::splines::sheet(&g,5).unwrap(); let n=18+324; let (m,h)=([g[n],g[n+1]],[g[n+2],g[n+3]]);
+    println!("deg {:?} rational {} m {m:?} h {h:?}",s.s.degrees(),s.s.is_rational());
+    let mut side=heartwood::intersect::free::side::Side::new(&s.s,s.s.bounds().center(),(s.s.domain(),0.0),1e-9,1e-13); let id=side.patch(0,0); let c=side.cell(id,m,h);
+    println!("poles {} stretch {:?}\n{c:?}\nbend {:?}\nthird {:?}",side.patches[id as usize].poles.len(),side.stretch,side.patches[id as usize].bend,side.patches[id as usize].third);
+    for w in side.patches[id as usize].net.iter(){println!("   {w:?}");}
+    for i in 0..=8 { for j in 0..=8 { let (a,b)=(i as f64/4.0-1.0,j as f64/4.0-1.0); let q=heartwood::intersect::free::side::second(&side.patches[id as usize].net,side.patches[id as usize].degree,side.patches[id as usize].rational,m[0]+h[0]*a,m[1]+h[1]*b); let r=q[0]-(c.p+c.d[0]*a+c.d[1]*b); if j%4==0&&i%4==0 {println!("{a} {b}: off {:.3e} of {:.3e}, n {:.3e} of {:.3e}; axes {:.3e}/{:.3e} {:.3e}/{:.3e} {:.3e}/{:.3e} uu {:.3e} uv {:.3e} vv {:.3e}",r.norm(),c.off,r.dot(c.n).abs(),c.off_n,r.x,c.off_along(Vec3::X),r.y,c.off_along(Vec3::Y),r.z,c.off_along(Vec3::Z),q[3].norm(),q[4].norm(),q[5].norm());} } } }
+  _ => { let s=crate::splines::sheet(&g,5).unwrap(); let n=18+324; println!("deg {:?} breaks {:?} closed {} {} rational {}",s.s.degrees(),s.s.breaks(),s.s.closed_u(),s.s.closed_v(),s.s.is_rational()); println!("counts {:?}",s.s.counts()); for h in s.s.control_points(){println!("  {:?} w {}",h[..3].iter().map(|x|x/h[3]).collect::<Vec<_>>(),h[3]);} println!("rest {:?}",&g[n..]); 
+    let p=vec3(g[n],g[n+1],g[n+2]); let uv=s.s.project(p,None); println!("uv {uv:?} dist {}",s.s.eval(uv.x,uv.y).dist(p));
+    let ((_,u),(_,w))=s.s.domain(); let b=(0..1000*1000).map(|k|(u*(k%1000) as f64/999.0,w*(k/1000) as f64/999.0)).min_by(|a,b|s.s.eval(a.0,a.1).dist(p).total_cmp(&s.s.eval(b.0,b.1).dist(p))).unwrap(); println!("sampled {b:?} {}",s.s.eval(b.0,b.1).dist(p)); }
+ }
+}
 pub fn sect(){
  let g:Vec<f64>=std::env::args().nth(4).unwrap().split(", ").map(h).collect();
  let (ka,kb):(usize,usize)=(std::env::args().nth(5).unwrap().parse().unwrap(),std::env::args().nth(6).unwrap().parse().unwrap());

@@ -10,9 +10,12 @@ mod big;
 mod debug;
 mod crossings;
 mod maths;
+mod meshes;
 mod search;
 mod sections;
 mod shape;
+mod solids;
+mod splines;
 mod study;
 mod surfaces;
 
@@ -28,9 +31,9 @@ fn main() {
     search::PARTS.store(parts, std::sync::atomic::Ordering::Relaxed);
     // Panics are counted, not printed.
     std::panic::set_hook(Box::new(|_| {}));
-    let groups: [(&str, fn()); 13] =
+    let groups: [(&str, fn()); 22] =
         [("elementary", maths::elementary), ("vectors", maths::vectors), ("polynomials", maths::polynomials), ("surfaces", surfaces::run),
-         ("crossings", crossings::run), ("quadrics", crossings::quadrics), ("curves", crossings::curves), ("sections", sections::run), ("boxes", sections::boxes), ("debug", debug::run), ("dsect", debug::sect), ("touching", study::touching), ("parallel", study::parallel)];
+         ("crossings", crossings::run), ("quadrics", crossings::quadrics), ("curves", crossings::curves), ("sections", sections::run), ("boxes", sections::boxes), ("splines", splines::run), ("solids", solids::run), ("masses", solids::masses), ("trees", meshes::trees), ("meshes", meshes::meshes), ("sheets", meshes::sheets), ("debug", debug::run), ("dsect", debug::sect), ("dspl", debug::spl), ("dcase", debug::cas), ("slit", study::slit), ("touching", study::touching), ("parallel", study::parallel)];
     let name = a.first().map_or("", |s| s.as_str());
     match groups.iter().find(|g| g.0 == name) {
         Some(g) => g.1(),

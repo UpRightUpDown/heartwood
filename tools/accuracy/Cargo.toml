@@ -15,3 +15,5 @@ rayon = "1"
 
 [profile.release]
 debug = 1
+incremental = true
+codegen-units = 16
