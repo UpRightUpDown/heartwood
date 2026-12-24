@@ -262,7 +262,7 @@ fn known_layout(s: &Scan, kind: u16, version: u32) -> Result<Layout> {
                 "nodes of type {kind} are not known in version {version} of the schema, and the file does not describe them"
             )
         }
-        Lookup::Between(..) => {
+        Lookup::Between => {
             let name = name_of(kind).unwrap_or("this type");
             format!(
                 "how version {version} of the schema stores {name} is not known, and the file does not say"

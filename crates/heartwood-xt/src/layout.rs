@@ -75,7 +75,7 @@ pub enum Lookup {
     /// Nothing is known about this type.
     Unknown,
     /// It changed between two versions, and this one lies between them.
-    Between(u32, u32),
+    Between,
 }
 
 fn parse(name: &str, text: &str) -> Layout {
@@ -107,12 +107,12 @@ pub fn lookup(kind: u16, version: u32) -> Lookup {
     let below = SEEN.iter().rfind(|&&v| v <= version).copied();
     let above = SEEN.iter().find(|&&v| v >= version).copied();
     let (Some(below), Some(above)) = (below, above) else {
-        return Lookup::Between(below.unwrap_or(0), above.unwrap_or(u32::MAX));
+        return Lookup::Between;
     };
     match (at(below), at(above)) {
         (Some(a), Some(b)) if a == b => Lookup::Found(parse(known.name, a)),
         (None, None) => Lookup::Unknown,
-        _ => Lookup::Between(below, above),
+        _ => Lookup::Between,
     }
 }
 
@@ -142,8 +142,8 @@ mod tests {
     #[test]
     fn a_version_between_two_others_is_only_known_if_they_agree() {
         assert!(matches!(lookup(50, 27000), Lookup::Found(_)));
-        assert!(matches!(lookup(12, 22000), Lookup::Between(20000, 25001)));
-        assert!(matches!(lookup(50, 90000), Lookup::Between(35102, _)));
+        assert!(matches!(lookup(12, 22000), Lookup::Between));
+        assert!(matches!(lookup(50, 90000), Lookup::Between));
         assert!(matches!(lookup(999, 13006), Lookup::Unknown));
     }
 }

@@ -8,19 +8,31 @@
 use crate::curve::{RESOLUTION, through};
 use crate::error::{ErrorKind, Result};
 use crate::file::Node;
-use crate::surface::{CLOSE, Fitted, Geometry};
+use crate::surface::{Fitted, Geometry};
+use heartwood::TOL;
 use heartwood::geom::nurbs::{NurbsCurve, NurbsSurface, Spacing};
 use heartwood::geom::{Curve, Surface};
 use heartwood::math::{Frame, Point, Vec3, sin_cos};
 use heartwood_step::given::SurfaceIn;
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::sync::Arc;
 
 /// How far the surface goes on beyond the face, as a part of its size.
 const MARGIN: f64 = 0.02;
-/// A blend that a spline cannot follow this closely, in millimetres, is refused.
+/// How close a spline has to come to the true surface, in millimetres. The first is
+/// a hundredth of the tolerance of the kernel, and the others are for blends whose
+/// path is not smooth enough for that.
+const CLOSER: [f64; 3] = [0.01 * TOL, 1e-7, 0.1 * LOOSE];
+/// A blend that a spline cannot follow this closely is refused.
 const LOOSE: f64 = 1e-4;
+const DEGREE: usize = 7;
+/// How far the path that numbers the places may be from the centres themselves, as a
+/// part of the radius. The places are then moved to where they belong, so this only
+/// keeps the numbering smooth.
+const SMOOTH: f64 = 1e-6;
+/// The ball is put into no more places than this for one spline.
+const PLACES: usize = 300;
 
 pub struct Blend {
     /// The cylinder or ring that it is.
@@ -56,7 +68,9 @@ fn simple(spine: &Curve, r: f64) -> std::result::Result<Option<Surface>, &'stati
         Curve::Circle { f, r: major } => {
             let r = if (r - major).abs() < 1e-9 * major { *major } else { r };
             if r > *major {
-                return Err("a ball that rolls around a circle smaller than itself is not supported");
+                return Err(
+                    "a ball that rolls around a circle smaller than itself is not supported",
+                );
             }
             Some(Surface::Torus { f: *f, major: *major, minor: r })
         }
@@ -92,42 +106,57 @@ fn touch(sides: &[Surface; 2], at: [f64; 2], guess: Point, across: Vec3) -> Opti
 
 impl Ball {
     fn new(sides: [Surface; 2], r: f64, points: &[Point], closed: bool) -> Option<Ball> {
-        let at = [0, 1].map(|i| r * sides[i].dist(points[0]).signum());
-        // The centres in the file have to be those of balls that touch.
-        let fits = |p: &Point| (0..2).all(|i| (sides[i].dist(*p) - at[i]).abs() < 1e-3 * r + RESOLUTION);
-        if !points.iter().all(fits) {
-            return None;
-        }
+        let middle = points[points.len() / 2];
+        let at = [0, 1].map(|i| r * sides[i].dist(middle).signum());
+        // The centres in the file have to be those of balls that touch. The path can go
+        // on beyond the end of a surface, where nothing is left to touch.
+        let fits =
+            |p: &Point| (0..2).all(|i| (sides[i].dist(*p) - at[i]).abs() < 1e-3 * r + RESOLUTION);
+        let runs = points.split(|p| !fits(p));
+        let run = runs.max_by_key(|run| run.len()).filter(|run| run.len() > 1)?;
+        let closed = closed && run.len() == points.len();
+        let points = run;
         let along = crate::curve::directions(points, closed)?;
         let guide = through(points, &along, closed)?;
-        // Points on the path itself, more of them until a smooth curve stays close.
-        let mut each = 2;
+        // Points on the path itself, and more of them where a smooth curve through
+        // them strays from it.
+        let place = |t: f64| {
+            let (p, d) = guide.d1(t);
+            Some(touch(&sides, at, p, d.try_unit()?)?.centre)
+        };
+        let mut known: Vec<(f64, Point)> = Vec::new();
+        for w in guide.breaks().windows(2) {
+            for t in [w[0], 0.5 * (w[0] + w[1])] {
+                known.push((t, place(t)?));
+            }
+        }
+        let end = guide.domain().1;
+        known.push((end, if closed { known[0].1 } else { place(end)? }));
         loop {
-            let mut centres = Vec::new();
-            for w in guide.breaks().windows(2) {
-                for i in 0..each {
-                    let (p, d) = guide.d1(w[0] + (w[1] - w[0]) * i as f64 / each as f64);
-                    centres.push(touch(&sides, at, p, d.try_unit()?)?.centre);
-                }
-            }
-            if closed {
-                centres.push(centres[0]);
-            } else {
-                let (p, d) = guide.d1(guide.domain().1);
-                centres.push(touch(&sides, at, p, d.try_unit()?)?.centre);
-            }
+            let centres: Vec<Point> = known.iter().map(|k| k.1).collect();
             let along = crate::curve::directions(&centres, closed)?;
             let ends = (Some(along[0]), Some(along[along.len() - 1]));
             let path = NurbsCurve::interpolate(&centres, 5, Spacing::Chord, ends).ok()?;
-            let mut off = 0.0f64;
-            for w in path.breaks().windows(2) {
-                let (p, d) = path.d1(0.5 * (w[0] + w[1]));
-                off = off.max(touch(&sides, at, p, d.try_unit()?)?.centre.dist(p));
+            let (mut from, mut off) = (0.0, 0.0f64);
+            let mut more = Vec::with_capacity(2 * known.len());
+            for w in known.windows(2) {
+                let to = from + w[0].1.dist(w[1].1);
+                let (p, d) = path.d1(0.5 * (from + to));
+                let t = d.try_unit().and_then(|d| touch(&sides, at, p, d));
+                let miss = t.map_or(f64::INFINITY, |t| t.centre.dist(p));
+                off = off.max(miss);
+                more.push(w[0]);
+                if miss > SMOOTH * r {
+                    let t = 0.5 * (w[0].0 + w[1].0);
+                    more.push((t, place(t)?));
+                }
+                from = to;
             }
-            if off < 1e-3 * r || each >= 16 {
+            if off <= SMOOTH * r || more.len() > PLACES {
                 return (off < 0.05 * r).then_some(Ball { r, sides, at, path, closed });
             }
-            each *= 2;
+            more.push((end, known[known.len() - 1].1));
+            known = more;
         }
     }
 
@@ -162,52 +191,71 @@ impl Ball {
 
     fn fitted(&self, points: &[Point]) -> std::result::Result<Fitted, String> {
         let (lo, hi) = self.path.domain();
-        let mut range = (lo, hi);
+        let mut face = (lo, hi);
         if !self.closed && !points.is_empty() {
             let at = points.iter().map(|&p| self.path.project(p, None, (lo, hi)));
-            let far = at.fold((hi, lo), |r, t| (r.0.min(t), r.1.max(t)));
-            let more = MARGIN * (far.1 - far.0);
-            if !(more > 0.0) {
-                return Err("the face on this blend has no length".into());
-            }
-            range = (far.0 - more, far.1 + more);
-            // Beyond the ends of a surface the ball may find no place.
-            for (end, inner) in [(&mut range.0, far.0), (&mut range.1, far.1)] {
-                if self.place(*end).is_none() {
-                    *end = inner;
+            face = at.fold((hi, lo), |r, t| (r.0.min(t), r.1.max(t)));
+        }
+        if !(face.1 > face.0) {
+            return Err("the face on this blend has no length".into());
+        }
+        // Beyond the ends of a surface the ball may find no place.
+        for margin in [MARGIN, 0.1 * MARGIN, 0.0] {
+            let more = if self.closed { 0.0 } else { margin * (face.1 - face.0) };
+            for close in CLOSER {
+                match self.spline((face.0 - more, face.1 + more), close)? {
+                    Tried::Done(s) => return Ok(s),
+                    Tried::Rough => {}
+                    Tried::Lost => break,
                 }
             }
         }
+        let m = "a ball cannot be followed between the surfaces of this blend";
+        Err(format!("{m} within {LOOSE:.0e} mm"))
+    }
+
+    /// A spline for a part of the path that stays as close as asked, or nearly.
+    fn spline(&self, range: (f64, f64), close: f64) -> std::result::Result<Tried, String> {
         let known: RefCell<HashMap<u64, Option<Touch>>> = RefCell::default();
-        let lost = std::cell::Cell::new(false);
+        let lost = Cell::new(false);
+        let many = Cell::new(false);
         let at = |u: f64, v: f64| {
-            let t = *known.borrow_mut().entry(u.to_bits()).or_insert_with(|| self.place(u));
-            t.and_then(|t| self.arc(&t, v)).unwrap_or_else(|| {
+            many.set(many.get() || known.borrow().len() > PLACES);
+            if !lost.get() && !many.get() {
+                let t = *known.borrow_mut().entry(u.to_bits()).or_insert_with(|| self.place(u));
+                if let Some(p) = t.and_then(|t| self.arc(&t, v)) {
+                    return p;
+                }
                 lost.set(true);
-                points.first().copied().unwrap_or(Vec3::ZERO)
-            })
+            }
+            Vec3::new(u, v, 0.0)
         };
         let across = (-MARGIN, 1.0 + MARGIN);
-        let tried = at(range.0, 0.5).dist(at(range.1, 0.5));
-        let none = || "the ball of this blend finds no place between its surfaces".to_string();
-        if lost.get() || !tried.is_finite() {
-            return Err(none());
-        }
-        let made = NurbsSurface::approximate(at, range, across, 5, CLOSE);
+        let made = NurbsSurface::approximate(at, range, across, DEGREE, close);
         if lost.get() {
-            return Err(none());
+            return Ok(Tried::Lost);
         }
-        let (s, report) = made.map_err(|e| format!("this blend cannot be followed: {e}"))?;
-        if !(report.max_error <= LOOSE) {
-            let m = format!("a spline follows this blend only within {:.1e} mm", report.max_error);
-            return Err(m);
+        if many.get() {
+            return Ok(Tried::Rough);
+        }
+        let Ok((s, report)) = made else { return Ok(Tried::Rough) };
+        if !(report.max_error <= 10.0 * close) {
+            return Ok(Tried::Rough);
         }
         let (u, v) = (0.5 * (range.0 + range.1), 0.5);
-        let t = self.place(u).ok_or_else(none)?;
+        let Some(t) = self.place(u) else { return Ok(Tried::Lost) };
         let same = s.normal(u, v).dot(s.eval(u, v) - t.centre) > 0.0;
         let surface = SurfaceIn::Patch(Arc::new(s));
-        Ok(Fitted { surface, same, off: report.max_error })
+        Ok(Tried::Done(Fitted { surface, same, off: report.max_error }))
     }
+}
+
+/// What became of a spline.
+enum Tried {
+    Done(Fitted),
+    Rough,
+    /// The ball found no place somewhere.
+    Lost,
 }
 
 impl Blend {

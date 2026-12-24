@@ -2,7 +2,7 @@
 
 use crate::error::{ErrorKind, Result, XtError};
 use crate::file::{File, Node};
-use crate::surface::{CLOSE, Geometry, Shape};
+use crate::surface::{Geometry, Shape};
 use heartwood::Body;
 use heartwood::geom::{Curve, Surface};
 use heartwood::math::{Aabb, Point, Vec3};
@@ -48,6 +48,8 @@ struct Reader<'g, 'f> {
     notes: Vec<XtError>,
     /// The largest distance of a surface from the one in the file.
     off: f64,
+    /// The surfaces that were approximated.
+    followed: Vec<u32>,
 }
 
 pub fn read<'f>(geo: &Geometry<'f>, n: Node<'f>) -> Result<Made> {
@@ -71,6 +73,7 @@ pub fn read<'f>(geo: &Geometry<'f>, n: Node<'f>) -> Result<Made> {
         seen: HashSet::new(),
         notes: Vec::new(),
         off: 0.0,
+        followed: Vec::new(),
     };
     let pieces = r.pieces(n)?;
     if pieces.is_empty() {
@@ -86,6 +89,15 @@ pub fn read<'f>(geo: &Geometry<'f>, n: Node<'f>) -> Result<Made> {
         r.given.shells.push(shell);
     }
     r.name_hollows(&regions)?;
+    if let Some(s) = r.followed.first().and_then(|&i| geo.file.get(i)) {
+        let m = format!(
+            "{} surfaces of the body {}, of which this is the first, have no formula and were approximated within {:.1e} mm",
+            r.followed.len(),
+            n.index(),
+            r.off.max(1e-12)
+        );
+        r.notes.push(s.error(ErrorKind::Accuracy, m));
+    }
     let Sewn { body, notes, off, from } = sew(&r.given).map_err(|e| from_step(geo.file, n, &e))?;
     r.notes.extend(notes.iter().map(|e| from_step(geo.file, n, e)));
     let from = from.into_iter().map(|i| i as u32).collect();
@@ -170,9 +182,7 @@ impl<'f> Reader<'_, 'f> {
         let fitted = fitted.map_err(|m| surface.error(ErrorKind::Unsupported, m))?;
         if fitted.off > 0.0 {
             self.off = self.off.max(fitted.off);
-            let m =
-                format!("this surface was approximated within {:.1e} mm", fitted.off.max(CLOSE));
-            self.notes.push(surface.error(ErrorKind::Accuracy, m));
+            self.followed.push(surface.index());
         }
         let along = (sense(n)? == sense(surface)?) == fitted.same;
         Ok(GivenFace { id: n.index() as u64, surface: fitted.surface, outward: along, loops })
