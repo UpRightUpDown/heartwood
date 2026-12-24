@@ -331,3 +331,19 @@ fn faces_along_the_axes_that_are_almost_flush() {
         }
     }
 }
+
+/// A plane that touches a ring from inside in two places cuts it in two circles that
+/// cross there. In every position half of the ring is on each side.
+#[test]
+#[ignore = "refused in some positions: contradictory evidence about the face of the ring"]
+fn a_plane_that_touches_a_ring_twice() {
+    let ring = torus(&Frame::WORLD, 5.0, 1.0);
+    let f = Frame::from_z(Vec3::ZERO, vec3(-0.2, 0.0, 24f64.sqrt() / 5.0));
+    let half = block(&f.at(f.to_world(Vec3::splat(-9.0))), vec3(18.0, 18.0, 9.0));
+    for k in 0..12 {
+        let axis = vec3(1.0, 0.3 * k as f64, 0.7 - 0.2 * k as f64).unit();
+        let t = Transform::rotate(Vec3::ZERO, axis, 0.4 * k as f64);
+        let v = all(&ring.transformed(&t), &half.transformed(&t));
+        assert!((v[1] - 0.5 * volume(&ring)).abs() < 1e-6, "{k}: {v:?}");
+    }
+}
