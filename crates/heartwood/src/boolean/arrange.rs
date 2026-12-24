@@ -1,6 +1,6 @@
 //! Nodes and edge pieces: everything the two boundaries have in common.
 
-use super::boxes_meet;
+use super::{BooleanError, boxes_meet};
 use crate::bvh::Bvh;
 use crate::geom::{Curve, Surface};
 use crate::intersect::{SectionPiece, SurfacePair, curve_surface, intersect_surfaces};
@@ -164,7 +164,7 @@ impl Event {
     }
 }
 
-pub fn arrange<'a>(a: &'a Body, b: &'a Body, tol: f64) -> Arrangement<'a> {
+pub fn arrange<'a>(a: &'a Body, b: &'a Body, tol: f64) -> Result<Arrangement<'a>, BooleanError> {
     let mut ar = Arrangement {
         bodies: [a, b],
         tol,
@@ -184,9 +184,14 @@ pub fn arrange<'a>(a: &'a Body, b: &'a Body, tol: f64) -> Arrangement<'a> {
         intersect_surfaces(&f.face.surface, &g.face.surface, &region, tol)
     });
     for (&(x, y), m) in pairs.iter().zip(&met) {
-        if let SurfacePair::Coincident(s) = m {
-            let out = *s == (ar.faces[x as usize].face.sense == ar.faces[y as usize].face.sense);
-            ar.same.insert(pair_key(x, y), out);
+        match m {
+            SurfacePair::Coincident(s) => {
+                let sense = |f: u32| ar.faces[f as usize].face.sense;
+                let out = *s == (sense(x) == sense(y));
+                ar.same.insert(pair_key(x, y), out);
+            }
+            SurfacePair::Unknown => return Err(BooleanError::Surfaces),
+            SurfacePair::Meets { .. } => {}
         }
     }
     let mut events = ar.edge_events(&pairs, &met);
@@ -197,7 +202,7 @@ pub fn arrange<'a>(a: &'a Body, b: &'a Body, tol: f64) -> Arrangement<'a> {
     ar.imprint_edges();
     ar.section_pieces(&pairs, &met);
     ar.find_cut_loops();
-    ar
+    Ok(ar)
 }
 
 /// A distance cannot change faster than the point moves, so a box whose centre

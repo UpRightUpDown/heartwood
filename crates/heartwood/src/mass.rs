@@ -263,6 +263,19 @@ impl Rule {
     }
 }
 
+/// The rule applied to one piece of a curve.
+struct Piece<const N: usize> {
+    a: f64,
+    b: f64,
+    sum: [f64; N],
+    /// Estimated error, and how small that is next to the integral.
+    err: f64,
+    share: f64,
+    split: bool,
+    /// States of the integrand at both ends.
+    marks: [[f64; 2]; 2],
+}
+
 /// Adds the integral of `f` from `a` to `b` to `out` and an error estimate to
 /// `err`. Both the estimate and `tol` are in units where output `i` is
 /// multiplied by `scale[i]`; an output with scale zero is not watched.
@@ -273,12 +286,23 @@ pub(crate) fn integrate<const N: usize>(
     rule: &Rule,
     scale: &[f64; N],
     tol: f64,
-    depth: u32,
     out: &mut [f64; N],
     err: &mut f64,
 ) {
+    let p = sample(f, a, b, rule, scale, tol);
+    refine(f, &p, rule, scale, tol, 0, out, err);
+}
+
+fn sample<const N: usize>(
+    f: &mut impl Integrand<N>,
+    a: f64,
+    b: f64,
+    rule: &Rule,
+    scale: &[f64; N],
+    tol: f64,
+) -> Piece<N> {
     let (m, h) = (0.5 * (a + b), 0.5 * (b - a));
-    let mark = f.mark();
+    let start = f.mark();
     let mut sum = [0.0; N];
     let mut heft = [0.0; N];
     let mut tail = [[0.0; N]; 4];
@@ -297,7 +321,7 @@ pub(crate) fn integrate<const N: usize>(
     let mut split = !f.done(b);
     // The coefficients of a smooth function fall geometrically. Two coefficients
     // are looked at together, since odd or even ones may vanish.
-    let mut e = 0.0f64;
+    let (mut e, mut share) = (0.0f64, if split { 1.0f64 } else { 0.0 });
     for j in 0..N {
         let s = scale[j] * h.abs();
         let hi = tail[0][j].abs().max(tail[1][j].abs()) * s;
@@ -309,20 +333,51 @@ pub(crate) fn integrate<const N: usize>(
             let steps = rule.x.len() / 2 - 2;
             let ej = hi * (0..steps).fold(1.0, |x, _| x * fall);
             // Coefficients at rounding level say nothing about smoothness.
-            split |= ej > tol && hi > 1e-13 * heft[j] * s;
+            if ej > tol && hi > 1e-13 * heft[j] * s {
+                split = true;
+                share = share.max(hi / (heft[j] * s));
+            }
             e = e.max(ej);
         }
     }
-    if split && depth < 40 {
-        f.rewind(mark);
-        integrate(f, a, m, rule, scale, tol, depth + 1, out, err);
-        integrate(f, m, b, rule, scale, tol, depth + 1, out, err);
+    sum.iter_mut().for_each(|x| *x *= h);
+    Piece { a, b, sum, err: e, share, split, marks: [start, f.mark()] }
+}
+
+/// Splits a piece until its error is low enough. Leaves `f` at its end.
+fn refine<const N: usize>(
+    f: &mut impl Integrand<N>,
+    p: &Piece<N>,
+    rule: &Rule,
+    scale: &[f64; N],
+    tol: f64,
+    depth: u32,
+    out: &mut [f64; N],
+    err: &mut f64,
+) {
+    let mut take = |p: &Piece<N>| {
+        (0..N).for_each(|j| out[j] += p.sum[j]);
+        *err += p.err;
+    };
+    if !p.split || depth >= 40 {
+        take(p);
+        f.rewind(p.marks[1]);
         return;
     }
-    for j in 0..N {
-        out[j] += h * sum[j];
+    let m = 0.5 * (p.a + p.b);
+    f.rewind(p.marks[0]);
+    let l = sample(f, p.a, m, rule, scale, tol);
+    let r = sample(f, m, p.b, rule, scale, tol);
+    // The error of a smooth function falls steeply once it is small. Noise does
+    // not, and more pieces would not help against it. The points of a curve in
+    // which two surfaces nearly touch are that noisy.
+    if p.share < 1e-4 && l.err + r.err > 0.25 * p.err {
+        take(&l);
+        take(&r);
+        return;
     }
-    *err += e;
+    refine(f, &l, rule, scale, tol, depth + 1, out, err);
+    refine(f, &r, rule, scale, tol, depth + 1, out, err);
 }
 
 /// Integrates over a whole edge in the direction of the fin. `peak` is a
@@ -379,7 +434,7 @@ pub(crate) fn integrate_edge<const N: usize>(
         cuts.reverse();
     }
     for w in cuts.windows(2) {
-        integrate(f, w[0], w[1], rule, scale, tol, 0, out, err);
+        integrate(f, w[0], w[1], rule, scale, tol, out, err);
     }
 }
 

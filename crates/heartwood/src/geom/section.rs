@@ -7,7 +7,8 @@
 //! is no approximation error for later operations to build on.
 
 use super::Surface;
-use crate::math::{Aabb, Point, Transform, Vec3};
+use crate::math::poly::find_root;
+use crate::math::{Aabb, Point, Transform, Vec3, sin_cos};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Node {
@@ -25,6 +26,10 @@ pub struct SectionCurve {
     pub nodes: Vec<Node>,
     /// The last node repeats the first.
     pub closed: bool,
+    /// The surfaces touch at the first and at the last node. The normals say
+    /// little about the curve there, so the cubic next to such a node is kept
+    /// so short that it is exact by itself.
+    touch: [bool; 2],
 }
 
 impl SectionCurve {
@@ -63,7 +68,83 @@ impl SectionCurve {
             };
             nodes.push(Node { t, p: points[i], d });
         }
-        SectionCurve { a, b, nodes, closed }
+        let mut c = SectionCurve { a, b, nodes, closed, touch: [false; 2] };
+        if !closed {
+            c.touch = [c.refine_end(false), c.refine_end(true)];
+        }
+        c
+    }
+
+    /// Where the surfaces touch in an end node, takes the direction of the
+    /// curve from their curvatures and adds a node close by. Returns whether it
+    /// did.
+    fn refine_end(&mut self, last: bool) -> bool {
+        let n = self.nodes.len();
+        let (i, j) = if last { (n - 1, n - 2) } else { (0, 1) };
+        let p = self.nodes[i].p;
+        let (na, nb) = (self.a.normal(p), self.b.normal(p));
+        if na.cross(nb).norm() > 1e-6 {
+            return false;
+        }
+        // The height of one surface over the other is a quadratic form in the
+        // tangent plane, and the curve leaves along one of its zero directions.
+        let e = self.nodes[i].d.reject(na).unit();
+        let f = na.cross(e);
+        let side = if na.dot(nb) < 0.0 { -1.0 } else { 1.0 };
+        let gap = |t: Vec3| self.a.normal_curvature(p, t) - side * self.b.normal_curvature(p, t);
+        let (qe, qf) = (gap(e), gap(f));
+        let qm = gap((e + f).unit()) - 0.5 * (qe + qf);
+        let bend = self.a.max_curvature(p).max(self.b.max_curvature(p));
+        let root = (qm * qm - qe * qf).max(0.0).sqrt();
+        let turn = -qe / if qm < 0.0 { qm - root } else { qm + root };
+        let mut reach = 2e-3 / bend * (root / bend).min(1.0);
+        if root > 0.05 * bend && turn.abs() < 0.5 {
+            self.nodes[i].d = (e + f * turn).unit();
+        } else {
+            // Contact of a higher order, as at the joint of two bends of a
+            // pipe: measure at two distances which way the curve goes.
+            reach = 2e-3 / bend;
+            let way = |s: f64| self.way_out(p, e, f, s);
+            let (Some(near), Some(far)) = (way(reach), way(2.0 * reach)) else { return false };
+            let (sin, cos) = sin_cos(2.0 * near - far);
+            let out = e * cos + f * sin;
+            self.nodes[i].d = out;
+        }
+        let len = (self.nodes[j].t - self.nodes[i].t).abs();
+        if len > 2.0 * reach {
+            let t = if last { self.nodes[i].t - reach } else { reach };
+            let (h, dh, _) = self.guess(t);
+            let (q, na, nb) = slide(&self.a, &self.b, h, dh);
+            let x = na.cross(nb).unit();
+            let d = if x.dot(dh) < 0.0 { -x } else { x };
+            self.nodes.insert(if last { n - 1 } else { 1 }, Node { t, p: q, d });
+        }
+        true
+    }
+
+    /// The angle from `e` towards `f` at which the surfaces, which touch at
+    /// `p`, pass through each other at the distance `s` from it.
+    fn way_out(&self, p: Point, e: Vec3, f: Vec3, s: f64) -> Option<f64> {
+        const N: i32 = 8;
+        // Nodes run forward, so the curve leaves the last one backwards.
+        let s = if p == self.nodes[0].p { s } else { -s };
+        let gap = |x: f64| {
+            let (sin, cos) = sin_cos(x);
+            self.b.dist(self.a.closest(p + (e * cos + f * sin) * s))
+        };
+        let at = |k: i32| 0.5 * k as f64 / N as f64;
+        let mut best: Option<f64> = None;
+        for k in -N..N {
+            let (x, y) = (at(k), at(k + 1));
+            let (g, h) = (gap(x), gap(y));
+            if (g > 0.0) != (h > 0.0) {
+                let r = find_root(gap, x, g, y, h);
+                if best.is_none_or(|b| r.abs() < b.abs()) {
+                    best = Some(r);
+                }
+            }
+        }
+        best
     }
 
     pub fn domain(&self) -> (f64, f64) {
@@ -103,6 +184,10 @@ impl SectionCurve {
     pub fn d1(&self, t: f64) -> (Point, Vec3) {
         let t = self.wrap(t);
         let (h, dh, ddh) = self.guess(t);
+        let n = self.nodes.len();
+        if self.touch[0] && t < self.nodes[1].t || self.touch[1] && t > self.nodes[n - 2].t {
+            return (h, dh);
+        }
         let (p, na, nb) = slide(&self.a, &self.b, h, dh);
         // Differentiate (p(t) - h(t)) . h'(t) = 0 along the known direction.
         let x = na.cross(nb);
@@ -124,6 +209,7 @@ impl SectionCurve {
                 .map(|n| Node { t: n.t * tr.scale, p: tr.point(n.p), d: tr.dir(n.d) })
                 .collect(),
             closed: self.closed,
+            touch: self.touch,
         }
     }
 

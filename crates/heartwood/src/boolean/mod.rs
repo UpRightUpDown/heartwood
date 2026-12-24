@@ -55,6 +55,8 @@ impl Op {
 /// Why a boolean was refused. The inputs are unchanged.
 #[derive(Clone, Debug, PartialEq)]
 pub enum BooleanError {
+    /// The curves in which two surfaces meet could not be found.
+    Surfaces,
     /// The loops of a cut face do not close.
     Trace(FaceId),
     /// The loops of a cut face do not bound regions.
@@ -79,6 +81,7 @@ impl fmt::Display for BooleanError {
             BooleanError::Labels(id) => {
                 write!(f, "contradictory evidence about face {} of the first or second body", id.0)
             }
+            BooleanError::Surfaces => write!(f, "could not work out where two surfaces meet"),
             BooleanError::Undecided => write!(f, "could not tell inside from outside for a part"),
             BooleanError::Open => write!(f, "the result does not close along an edge"),
         }
@@ -126,7 +129,7 @@ pub fn attempt(a: &Body, b: &Body, op: Op, tol: f64) -> Result<Body, BooleanErro
     // Build the result on the larger body, so that it shares the most.
     let swap = op != Op::Subtract && b.face_count() > a.face_count();
     let (a, b) = if swap { (b, a) } else { (a, b) };
-    let arr = arrange::arrange(a, b, tol);
+    let arr = arrange::arrange(a, b, tol)?;
     let mut frags = split::split(&arr)?;
     let keep = label::label(&arr, &mut frags, op)?;
     sew::sew(arr, frags, keep, op)

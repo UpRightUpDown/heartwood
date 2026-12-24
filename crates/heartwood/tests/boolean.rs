@@ -1,7 +1,7 @@
 //! Booleans on simple solids, with volumes known from formulas.
 
 use heartwood::boolean::{Op, boolean, intersect, point_in_body, subtract, union};
-use heartwood::math::{Frame, Point, Transform, Vec3, vec::vec3};
+use heartwood::math::{Frame, Point, Transform, Vec3, vec::vec2, vec::vec3};
 use heartwood::primitives::*;
 use heartwood::topo::{Body, check};
 use std::f64::consts::PI;
@@ -120,6 +120,20 @@ fn holes() {
     expect(&subtract(&a, &rod(0.0, 2.0, -1.0, 1.0, 3.0)).unwrap(), 8, 18, 16.0 - PI * 0.5);
     // At a corner.
     expect(&subtract(&a, &rod(0.0, 0.0, -1.0, 1.0, 3.0)).unwrap(), 7, 15, 16.0 - PI * 0.25);
+}
+
+/// The wall of the hole touches the corner of a notch, so that four faces meet
+/// along one line, two of them in the same direction.
+#[test]
+fn a_hole_that_touches_an_inner_corner() {
+    let u = [(0, 0), (19, 0), (19, 16), (13, 16), (13, 12), (6, 12), (6, 16), (0, 16)];
+    let corners = u.map(|(x, y)| vec2(x as f64, y as f64));
+    let b = prism(&Frame::WORLD, &corners, 19.0);
+    let hole = rod(6.0, 9.0, 5.0, 3.0, 15.0);
+    let v = (19.0 * 16.0 - 7.0 * 4.0) * 19.0;
+    let common = 9.0 * PI * 14.0;
+    expect(&subtract(&b, &hole).unwrap(), 12, 28, v - common);
+    expect(&union(&b, &hole).unwrap(), 12, 26, v + 9.0 * PI);
 }
 
 #[test]

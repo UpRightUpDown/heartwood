@@ -80,7 +80,7 @@ pub fn sew(ar: Arrangement, fr: Frags, keep: Keep, op: Op) -> Result<Body, Boole
     }
     let mut outs = s.merge_faces()?;
     s.merge_pieces(&mut outs);
-    s.make_edges();
+    s.make_edges()?;
     s.build(outs);
     // Freeing the working data takes about as long as the new index.
     let Sew { mut body, ar, fr, uses, .. } = s;
@@ -467,7 +467,7 @@ impl Sew<'_> {
     }
 
     /// Gives every used piece its edge, or two edges where four faces meet.
-    fn make_edges(&mut self) {
+    fn make_edges(&mut self) -> Result<(), BooleanError> {
         self.node_vert = vec![VertId::NONE; self.ar.nodes.len()];
         for p in 0..self.uses.len() {
             if self.gone[p] || self.uses[p].is_empty() {
@@ -482,12 +482,17 @@ impl Sew<'_> {
                 self.uses[p].iter_mut().for_each(|u| u.edge = e);
                 continue;
             }
-            for (k, (i, j)) in self.wedges(p).into_iter().enumerate() {
+            let wedges = self.wedges(p);
+            if 2 * wedges.len() != count {
+                return Err(BooleanError::Open);
+            }
+            for (k, (i, j)) in wedges.into_iter().enumerate() {
                 let e = self.edge_for(p, if k == 0 { known } else { EdgeId::NONE });
                 self.uses[p][i].edge = e;
                 self.uses[p][j].edge = e;
             }
         }
+        Ok(())
     }
 
     /// Pairs the uses of a piece that bound the same wedge of material.
@@ -496,7 +501,9 @@ impl Sew<'_> {
         let (m, d) = piece.geom.curve.d1(piece.geom.mid_param());
         let t = d.unit();
         let mut base = Vec3::ZERO;
-        let mut list: SmallVec<[(f64, bool, usize); 4]> = SmallVec::new();
+        // Angle, whether material lies ahead, the use, its face and the
+        // direction into it.
+        let mut list: SmallVec<[(f64, bool, usize, &Face, Vec3); 4]> = SmallVec::new();
         for (i, u) in self.uses[p].iter().enumerate() {
             let (side, id) = if u.fin != NONE {
                 let f = &self.ar.faces[piece.fins[u.fin as usize].face as usize];
@@ -507,7 +514,8 @@ impl Sew<'_> {
                 (s, e.uses[(e.uses[0].fwd != u.fwd) as usize].face)
             };
             let flip = u.frag != NONE && self.keep[u.frag as usize] == Some(true);
-            let n = self.ar.bodies[side].face(id).normal(m) * if flip { -1.0 } else { 1.0 };
+            let face = self.ar.bodies[side].face(id);
+            let n = face.normal(m) * if flip { -1.0 } else { 1.0 };
             let into = n.cross(if u.fwd { t } else { -t });
             if i == 0 {
                 base = into;
@@ -516,12 +524,34 @@ impl Sew<'_> {
             if a < -1e-9 {
                 a += TAU;
             }
-            list.push((a, t.cross(into).dot(n) < 0.0, i));
+            list.push((a, t.cross(into).dot(n) < 0.0, i, face, into));
         }
         list.sort_by(|a, b| a.0.total_cmp(&b.0));
         let n = list.len();
+        // Faces that leave the edge in the same direction are in the order in
+        // which they curve apart.
+        let len = piece.geom.length_hint();
+        let ahead = |x: usize, y: usize| {
+            [1e-3, 3e-3, 0.01, 0.03, 0.1, 0.3].iter().find_map(|k| {
+                let at = |i: usize| list[i].3.surface.closest(m + list[i].4 * (k * len)) - m;
+                let gap = t.dot(at(x).cross(at(y))) / (k * len);
+                (gap.abs() > 5.0 * self.ar.tol).then_some(gap > 0.0)
+            })
+        };
+        let mut order: SmallVec<[usize; 4]> = (0..n).collect();
+        for _ in 0..n {
+            for i in 0..n {
+                let (x, y) = (order[i], order[(i + 1) % n]);
+                let gap = crate::math::angle_diff(list[y].0, list[x].0);
+                if gap.abs() < 1e-3 && ahead(x, y) == Some(false) {
+                    order.swap(i, (i + 1) % n);
+                }
+            }
+        }
+        let list: SmallVec<[(bool, usize); 4]> =
+            order.iter().map(|&i| (list[i].1, list[i].2)).collect();
         let mut out: SmallVec<[(usize, usize); 2]> =
-            (0..n).filter(|&i| list[i].1).map(|i| (list[i].2, list[(i + 1) % n].2)).collect();
+            (0..n).filter(|&i| list[i].0).map(|i| (list[i].1, list[(i + 1) % n].1)).collect();
         // The pair with an untouched face of the first body keeps the edge.
         out.sort_by_key(|&(i, j)| {
             let fixed = |k: usize| {
