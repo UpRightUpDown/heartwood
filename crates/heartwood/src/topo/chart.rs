@@ -1373,6 +1373,17 @@ struct Turn {
     strands: Option<(bool, [f64; 2])>,
 }
 
+/// Whether these loops together go round a tube or a ring. Loops that bound a
+/// region never do: their turns add up to zero.
+pub fn winds<'a>(s: &Surface, loops: impl Iterator<Item = &'a LoopChart>) -> bool {
+    if !matches!(s, Surface::Cylinder { .. } | Surface::Torus { .. }) {
+        return false;
+    }
+    let way = |segs: &[Seg]| segs.iter().map(|s| s.da).sum::<f64>();
+    let sum = loops.fold([0.0; 2], |t, l| [t[0] + way(&l.segs), t[1] + way(&l.swapped)]);
+    sum.iter().any(|t| t.abs() > PI)
+}
+
 /// An angle as a way round from zero, in `[0, 2π)`.
 fn around(a: f64) -> f64 {
     a - (a / TAU).floor() * TAU

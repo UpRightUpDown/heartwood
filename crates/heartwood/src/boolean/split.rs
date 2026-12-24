@@ -6,7 +6,7 @@ use crate::bvh::Bvh;
 use crate::geom::Surface;
 use crate::math::{Aabb, Point, Vec3};
 use crate::par::map;
-use crate::topo::{Chart, FaceId, LoopChart, LoopCharts, work_surface};
+use crate::topo::{Chart, FaceId, LoopChart, LoopCharts, winds, work_surface};
 use smallvec::{SmallVec, smallvec};
 use std::cell::Cell;
 use std::f64::consts::TAU;
@@ -193,9 +193,19 @@ fn split_face(ar: &Arrangement, f: usize) -> Result<SmallVec<[Frag; 1]>, Boolean
             names.push(g);
         }
     }
+    // A region is all of the face or a part of it, and later steps join regions
+    // only along whole pieces. So this holds for the faces of the result as well.
+    let sound = |fr: &Frag| {
+        let old = fr.old.iter().map(|&i| &*af.chart.loops[i as usize]);
+        match winds(chart.surface(), fr.charts.iter().map(|c| &**c).chain(old)) {
+            true => Err(BooleanError::Regions(af.id)),
+            false => Ok(()),
+        }
+    };
     let olds = face.loops.len() - af.cut.len();
     if names.len() == 1 && (olds == 0 || torus || names[0] == rest) {
-        return Ok(smallvec![whole(chains, charts)]);
+        let all = whole(chains, charts);
+        return sound(&all).map(|()| smallvec![all]);
     }
     if olds > 0 && !torus && !names.contains(&rest) {
         // Regions without the outer part: the old loops are inside them.
@@ -244,6 +254,7 @@ fn split_face(ar: &Arrangement, f: usize) -> Result<SmallVec<[Frag; 1]>, Boolean
         frags[slot[g as usize] as usize].old.push(i);
     }
     frags.retain(|f| !f.loops.is_empty() || !f.old.is_empty());
+    frags.iter().try_for_each(sound)?;
     Ok(frags)
 }
 
