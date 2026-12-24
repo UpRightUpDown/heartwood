@@ -66,6 +66,8 @@ pub struct LoopChart {
     /// Same loop with the roles of `u` and `v` exchanged, for a surface that
     /// closes in both directions.
     swapped: Vec<Seg>,
+    /// Only columns from the first number up to the second can meet the loop.
+    reach: (f64, f64),
     frame: Frame,
 }
 
@@ -234,7 +236,14 @@ impl LoopChart {
         } else {
             Vec::new()
         };
-        LoopChart { fins, segs, bbox, swapped, frame: *surface.frame() }
+        // Where columns run in a circle, there is no first one.
+        let reach = match surface.is_plane() {
+            true => segs.iter().fold((f64::INFINITY, f64::NEG_INFINITY), |r, s| {
+                (r.0.min(s.a0).min(s.a1), r.1.max(s.a0).max(s.a1))
+            }),
+            false => (f64::NEG_INFINITY, f64::INFINITY),
+        };
+        LoopChart { fins, segs, bbox, swapped, reach, frame: *surface.frame() }
     }
 
     fn segs(&self, swap: bool) -> &[Seg] {
@@ -242,6 +251,9 @@ impl LoopChart {
     }
 
     fn column(&self, c: Coords, a0: f64, lp: u32, out: &mut SmallVec<[Hit; 16]>) {
+        if !c.swap && (a0 < self.reach.0 || a0 >= self.reach.1) {
+            return;
+        }
         self.column_in(c, a0, lp, self.segs(c.swap), out);
     }
 
