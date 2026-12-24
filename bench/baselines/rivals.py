@@ -7,8 +7,8 @@ replaced by the one in protocol/, which can also run our cases. A kernel with a 
 program in runners/. All kernels are built with the same settings as Heartwood, unless kernels.json
 has a reason for others.
 
-The kernels in C and C++ come together under the name `bridges`. They need CMake and a C++ compiler, and
-a Python environment of their own, which this script makes.
+The kernels in C and C++ come together under the name `bridges`. They need CMake and a C++ compiler, on
+Linux the packages that README.md names, and a Python environment of their own, which this script makes.
 
 This runs the build scripts of the downloaded code. We read those of the listed commits.
 """
@@ -98,16 +98,20 @@ def bridges(top):
         fetch(GITHUB + url, commit, os.path.join(sources, folder))
         if parts: subprocess.run(["git", "-C", os.path.join(sources, folder), "submodule", "update", "-q", "--init", "--depth", "1", "--", *parts], check=True)
     slashes = lambda p: p.replace("\\", "/")
-    subprocess.run(["cmake", "-S", os.path.join(HERE, "bridges"), "-B", out, "-DSOURCES=" + slashes(sources), "-DCMAKE_BUILD_TYPE=Release"], check=True)
+    def attempt(what, *cmd):
+        """One kernel that cannot be built must not keep the others from it."""
+        try: subprocess.run(cmd, check=True); return True
+        except (subprocess.CalledProcessError, OSError) as e: print(f"{what}: NOT built: {e}", flush=True); return False
+    prepared = attempt("the bridges", "cmake", "-S", os.path.join(HERE, "bridges"), "-B", out, "-DSOURCES=" + slashes(sources), "-DCMAKE_BUILD_TYPE=Release")
     # SolveSpace wants to be the top project, so it gets our bridge as an addition.
     apart = os.path.join(top, "solvespace-build")
-    subprocess.run(["cmake", "-S", os.path.join(sources, "solvespace"), "-B", apart, "-DCMAKE_BUILD_TYPE=Release", "-DENABLE_GUI=OFF", "-DENABLE_CLI=ON", "-DENABLE_TESTS=OFF",
-                    "-DCMAKE_POSITION_INDEPENDENT_CODE=ON", "-DCMAKE_PROJECT_solvespace_INCLUDE=" + slashes(os.path.join(HERE, "bridges", "solvespace.cmake"))], check=True)
+    solvespace = attempt("solvespace", "cmake", "-S", os.path.join(sources, "solvespace"), "-B", apart, "-DCMAKE_BUILD_TYPE=Release", "-DENABLE_GUI=OFF", "-DENABLE_CLI=ON", "-DENABLE_TESTS=OFF",
+                         "-DCMAKE_POSITION_INDEPENDENT_CODE=ON", "-DCMAKE_PROJECT_solvespace_INCLUDE=" + slashes(os.path.join(HERE, "bridges", "solvespace.cmake")))
     ready = os.path.join(top, "bridges")
     os.makedirs(ready, exist_ok=True)
     for target in ("corefine", "nef", "geogram_bridge", "cherchi", "sisl_bridge", "gotools_bridge", "solvespace_bridge"):
-        try: subprocess.run(["cmake", "--build", apart if target == "solvespace_bridge" else out, "--config", "Release", "--target", target, "-j", os.environ.get("BUILD_JOBS", "3")], check=True)
-        except subprocess.CalledProcessError as e: print(f"{target}: NOT built: {e}", flush=True)
+        can, where = (solvespace, apart) if target == "solvespace_bridge" else (prepared, out)
+        if can: attempt(target, "cmake", "--build", where, "--config", "Release", "--target", target, "-j", os.environ.get("BUILD_JOBS", "3"))
     for place in (out, apart, os.path.join(sources, "cgal", "auxiliary", "gmp", "bin")):
         for folder, _, files in os.walk(place):
             for f in files:

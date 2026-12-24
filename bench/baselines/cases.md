@@ -21,7 +21,13 @@ Where the count depends on where the seam falls, the table says "varies".
 5. Freeing the inputs and the result does not count. Neither does what only the runner needs, such as finding an edge by a point.
 6. Record how many cores other programs kept busy during the repeats.
 
-Memory is measured in a new process for each case, which first runs one small boolean. Two numbers count. The peak is how much the process grows at the most while the operation runs for the first time. The other number is what each further result adds that is kept, over 1 to 100 results. The first is what the system says about the process. The gaps in its heap are filled before, so that nothing hides in them. The second is what the heap says that the program holds. A kernel needs no part in either.
+Memory is measured in a new process for each case, which first runs one small boolean. Three numbers count:
+
+- The peak is how much the process grows at the most while the operation runs for the first time. The system says so. The gaps in the heap are filled before, so that nothing hides in them.
+- The second number is what each further result adds to the heap while the solids that it came from are still there. A kernel whose results share faces with them needs little here.
+- The third is what a result takes once those solids are gone. Each result gets operands of its own, which are dropped right after the operation. It is left out where making the operands and the result takes more than 6 s.
+
+The last two are averages over 100 results, or as many as fit into 6 s but at least 10, and fewer only where 10 would take more than 30 s. A kernel needs no part in any of the three.
 
 ## Booleans
 
@@ -198,7 +204,7 @@ The least distance between two solids. A turn is written as a point on its axis,
 
 There is no formula for the five with a ring or a slab. OpenCASCADE and Heartwood agree on the numbers here. A distance is measured between two points that exist, so of two different answers the larger one is wrong.
 
-Each case also has a form that ends in `/again`: the same question about the same solids for the second time. A kernel may remember what it found out about them, and here that is allowed to help. C19/random is one time for all 250 pairs, and its number is the sum of the distances.
+Each case also has a form that ends in `/again`: the same question about the same solids for the second time. A kernel may remember what it found out about them, and here that is allowed to help. C19/random is one time for all 250 pairs, and its number is the sum of the distances. No formula gives that sum. Heartwood and springrep, which share no code, agree on 15 digits of it, so theirs is taken as the right one.
 
 ## C20 Assembly
 
@@ -225,7 +231,7 @@ C21 finds the curves in which a plane cuts a solid. C22 cuts the solid in two al
 | menger2 | C9/L2 | (13.5,13.5,13.5) | (1,1,1) |
 | slab | C13 slab 1 | (20,20,0) | (1,0.3,0.1) |
 
-The area of the cut is (6000 - 100π)√1.01 for block-hole and 102400 - 9216π for plate32.
+The area of the cut is (6000 - 100π)√1.01 for block-hole and 102400 - 9216π for plate32. The other four come from `common.py`, which adds up the triangles and hexagons in which the plane cuts each cube of the sponge, uses the closed form of a strip of a circle for the holes of the plate, and integrates over rings for the torus and over y for the slab. OpenCASCADE returns the curves and no face. Its runner makes faces of them after the clock has stopped, to check their area.
 
 ## C23 A history of features
 

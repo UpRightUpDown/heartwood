@@ -4,7 +4,13 @@ These programs measure how fast solid modelling kernels are, how much memory the
 
 ## Repeat it
 
-You need Rust, git and Python 3.12. For the mesh kernels you also need CMake and a C++ compiler. Close all other programs, and run this in the folder of this file:
+You need Rust, git and Python 3.12. For the kernels in C and C++ you also need CMake and a C++ compiler. On Linux they need a few libraries of the system too:
+
+```sh
+sudo apt install libgmp-dev libmpfr-dev libboost-dev libpng-dev libfreetype-dev libfontconfig-dev libcairo2-dev libpixman-1-dev libjson-c-dev
+```
+
+Close all other programs, and run this in the folder of this file:
 
 ```sh
 pip install cadquery-ocp==8.0.1.1.0 manifold3d==4.0.0 numpy psutil
@@ -28,7 +34,7 @@ A part of it runs with, for example, `python run_all.py --kernels heartwood,occt
 - **New solids for each run.** A kernel may remember things about a solid that it has seen. So each run starts from solids that were just made, and making them does not count.
 - **Processor time for one thread.** On one thread the table compares processor time, which other programs disturb far less than the time on the wall. Each program is kept on as many cores as it has threads.
 - **The best way of each kernel.** `kernels.json` lists several ways of running a kernel, and the table takes the fastest for each case. For OpenCASCADE these are the options that its manual gives for speed: no history, no check for solids that are inside out, tight boxes, gluing where solids only touch, and all of that in parallel. Manifold runs with each step finished and also in its lazy way, where a chain of steps is put together first and worked out once.
-- **Memory as the system sees it.** The table compares how much the process grows at its peak, and how much of its heap each result keeps. No kernel has to help with that, so it is the same for all.
+- **Memory as the system sees it.** The table compares how much the process grows at its peak, how much each result adds to the heap, and how much it takes once the solids that it came from are gone. No kernel has to help with that, so it is the same for all.
 - **Only right answers count.** A volume that is off by more than 1e-5 is a wrong answer, and so is a wrong count of points or hits. The table still shows it as `wrong`. Kernels without an exact volume are measured through a fine mesh and get more room.
 
 ## What to keep in mind
@@ -36,7 +42,8 @@ A part of it runs with, for example, `python run_all.py --kernels heartwood,occt
 - **Mesh kernels do another job.** Manifold, CGAL, geogram, libigl and the booleans of Cherchi et al. work on triangles. Here a circle has 128 sides, so a drilled plate has about 1.6e-4 more volume than the exact one. The table shows this error beside the time. Exact surfaces have no such error, and a mesh would need about 50,000 sides to a circle to come within 1e-9. On parts with flat faces only, such as C2, C9 and C26, both do the same job.
 - **The language between.** OpenCASCADE and Manifold are called from Python, which adds a few microseconds to each call. That matters for nothing but the 1000 moves of C24, where the frames are prepared before the clock starts.
 - **One chord, no angle.** The suite's adapters take a chord for a mesh and no angle, so those kernels may make fewer or more triangles in C15. The rows have the number of triangles.
-- **Small amounts of memory.** A process grows in steps. Peaks below 0.25 MB are printed and not compared.
+- **Small amounts of memory.** A process grows in steps, and a result that is only a number keeps nothing. Two peaks below 0.25 MB, or two results below 1 kB, are printed and not compared.
+- **Stores that only grow.** brepkit and remus keep all solids in one store and never give memory back, also not for a solid that was deleted. So a result on its own still holds its operands there, and the number for it is large. A program could start a new store for each part, which our cases do between the runs.
 - **Points name edges.** The suite's adapters find the edge for a fillet by a point, and that is part of their time. With 12 edges it is a small part.
 
 ## Files
@@ -44,7 +51,7 @@ A part of it runs with, for example, `python run_all.py --kernels heartwood,occt
 | File | What it does |
 |---|---|
 | `cases.md` | Describes every case, with exact dimensions and exact answers |
-| `make_cases.py`, `cases.json` | Write and hold the list of cases |
+| `make_cases.py`, `cases.json` | Write and hold the list of cases. The kept file counts, as other systems round the last digit of some numbers differently |
 | `make_steps.py`, `steps/` | Write and hold the STEP files with rounded numbers |
 | `gen_pairs.py`, `pairs.json` | Write and hold the 500 random pairs of C18 with a reference overlap for each |
 | `kernels.json` | Every kernel: licence, how to get it, how to start it, and the ways of running it |
@@ -89,3 +96,4 @@ Each entry has the choice, what else was weighed, and the reason.
 11. **128 sides to a circle for all meshes.** It is what the first version of this benchmark used for Manifold. `BENCH_SEGMENTS` changes it.
 12. **No kernel may look up what it found in the run before.** Every run starts from new solids, which is enough for all kernels but brepkit. That one keeps the curves in which free-form surfaces met for the whole program, and it has no call to empty this store. Its runner pushes them out between the runs, off the clock. The other way was to count only the first run of a program, which would bring in the time to load it.
 13. **Copies that share a solid are measured once, for every kernel that can tell.** Heartwood does so inside its own function for a list of copies. OpenCASCADE has no such function, but its copies say whether they share a shape, so its runner asks and measures the shape once. To measure each of the 1,000 copies would have made OpenCASCADE look several hundred times slower than a careful program on top of it is.
+14. **Two numbers for the memory of a result.** Some kernels, such as arris, let a result share faces with the solids that it came from. A result then adds little while those solids are there, and that is a real gain for a program that keeps its history. But it holds on to them, so a part that stands alone costs more than that number says. Either number alone would favour one design, so both are measured and both have to reach the goal.

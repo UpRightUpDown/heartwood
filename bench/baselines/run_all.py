@@ -118,7 +118,8 @@ def times(k, mode, names, a):
 def memory(k, mode, names, a):
     for name in names:
         p = start(k, mode, ["memory", name], a.quick)
-        row = Lines(p).next(a.limit)
+        # A case makes many results here, and may take up to 25 s with --quick when each of them is fast enough.
+        row = Lines(p).next(a.limit + 25)
         p.kill(); p.wait()
         yield dict(case=name, error=row) if isinstance(row, str) else row
 
@@ -172,7 +173,9 @@ def main():
         def save():
             row = lambda r: json.dumps(r, ensure_ascii=False)
             parts = [f"{row(key)}: " + ("[\n" + ",\n".join(map(row, v)) + "\n]" if isinstance(v, list) else row(v)) for key, v in out.items()]
-            with open(path, "w", encoding="utf-8", newline="\n") as f: f.write("{\n" + ",\n".join(parts) + "\n}\n")
+            # The old file stays whole until the new one is.
+            with open(path + ".new", "w", encoding="utf-8", newline="\n") as f: f.write("{\n" + ",\n".join(parts) + "\n}\n")
+            os.replace(path + ".new", path)
         for mode in k["modes"]:
             if threads and mode[0] not in threads: continue
             label = f"{mode[0] or 'all'} {mode[1]}".strip()
