@@ -3,9 +3,10 @@
 use crate::fit::fit;
 use crate::number::{write_int, write_real};
 use crate::part21::encode_string;
-use crate::seams::{Corner, Cut, Plan};
+use crate::seams::{Corner, Cut, Plan, Shown};
 use crate::shells::lumps;
 use heartwood::Body;
+use heartwood::geom::nurbs::{Hom, NurbsCurve, NurbsSurface};
 use heartwood::geom::{Curve, Surface};
 use heartwood::math::{Frame, Point, Vec3};
 use heartwood::topo::{Edge, FaceId};
@@ -260,7 +261,145 @@ impl<W: Write> Out<W> {
             Surface::Torus { f, major, minor } => {
                 self.placed("TOROIDAL_SURFACE('',", f, &[*major, *minor])
             }
+            Surface::Nurbs(s) => self.patch(s.surface()),
         }
+    }
+
+    /// Repeated knots as numbers of times and as values.
+    fn knots(&mut self, axes: &[&[f64]]) {
+        let runs = |k: &[f64]| -> Vec<(f64, u64)> {
+            let mut out: Vec<(f64, u64)> = Vec::new();
+            for &k in k {
+                match out.last_mut() {
+                    Some(x) if x.0 == k => x.1 += 1,
+                    _ => out.push((k, 1)),
+                }
+            }
+            out
+        };
+        let axes: Vec<_> = axes.iter().map(|k| runs(k)).collect();
+        for a in &axes {
+            self.list(a, |w, x| write_int(&mut w.buf, x.1));
+            self.raw(",");
+        }
+        for a in &axes {
+            self.list(a, |w, x| w.real(x.0));
+            self.raw(",");
+        }
+        self.raw(".UNSPECIFIED.");
+    }
+
+    fn list<T>(&mut self, items: &[T], mut f: impl FnMut(&mut Self, &T)) {
+        self.raw("(");
+        for (i, x) in items.iter().enumerate() {
+            if i > 0 {
+                self.raw(",");
+            }
+            f(self, x);
+        }
+        self.raw(")");
+    }
+
+    fn nurbs_curve(&mut self, c: &NurbsCurve) -> Id {
+        let mut points: Vec<Id> = Vec::with_capacity(c.control_points().len());
+        let first = place(&c.control_points()[0]);
+        for (i, h) in c.control_points().iter().enumerate() {
+            let p = place(h);
+            points.push(if i > 0 && p == first {
+                points[0]
+            } else {
+                self.point(p)
+            });
+        }
+        let closed = if points[0] == points[points.len() - 1] {
+            ".T."
+        } else {
+            ".F."
+        };
+        let rational = c.is_rational();
+        let id = self.start(if rational {
+            "(BOUNDED_CURVE()B_SPLINE_CURVE("
+        } else {
+            "B_SPLINE_CURVE_WITH_KNOTS('',"
+        });
+        write_int(&mut self.buf, c.degree() as u64);
+        self.raw(",");
+        self.ids(&points);
+        self.raw(",.UNSPECIFIED.,");
+        self.raw(closed);
+        self.raw(",.F.");
+        self.raw(if rational {
+            ")B_SPLINE_CURVE_WITH_KNOTS("
+        } else {
+            ","
+        });
+        self.knots(&[c.knots()]);
+        if rational {
+            self.raw(")CURVE()GEOMETRIC_REPRESENTATION_ITEM()RATIONAL_B_SPLINE_CURVE(");
+            self.list(c.control_points(), |w, h| w.real(h[3]));
+            self.raw(")REPRESENTATION_ITEM('')");
+        }
+        self.end();
+        id
+    }
+
+    fn patch(&mut self, s: &NurbsSurface) -> Id {
+        let (nu, nv) = s.counts();
+        let net = s.control_points();
+        let at = |i: usize, j: usize| place(&net[i + j * nu]);
+        // Rows of constant `u`, as the file wants them. Points that lie on each
+        // other at a pole or where the surface closes are written once.
+        let mut rows: Vec<Vec<Id>> = Vec::with_capacity(nu);
+        for i in 0..nu {
+            let mut row: Vec<Id> = Vec::with_capacity(nv);
+            for j in 0..nv {
+                let p = at(i, j);
+                row.push(if i > 0 && at(0, j) == p {
+                    rows[0][j]
+                } else if i > 0 && at(i - 1, j) == p {
+                    rows[i - 1][j]
+                } else if j > 0 && at(i, 0) == p {
+                    row[0]
+                } else {
+                    self.point(p)
+                });
+            }
+            rows.push(row);
+        }
+        let flag = |x: bool| if x { ".T." } else { ".F." };
+        let closed_u = rows[0] == rows[nu - 1];
+        let closed_v = rows.iter().all(|r| r[0] == r[nv - 1]);
+        let rational = s.is_rational();
+        let id = self.start(if rational {
+            "(BOUNDED_SURFACE()B_SPLINE_SURFACE("
+        } else {
+            "B_SPLINE_SURFACE_WITH_KNOTS('',"
+        });
+        write_int(&mut self.buf, s.degrees().0 as u64);
+        self.raw(",");
+        write_int(&mut self.buf, s.degrees().1 as u64);
+        self.raw(",");
+        self.list(&rows, |w, r| w.ids(r));
+        self.raw(",.UNSPECIFIED.,");
+        self.raw(flag(closed_u));
+        self.raw(",");
+        self.raw(flag(closed_v));
+        self.raw(",.F.");
+        self.raw(if rational {
+            ")B_SPLINE_SURFACE_WITH_KNOTS("
+        } else {
+            ","
+        });
+        self.knots(&[s.knots().0, s.knots().1]);
+        if rational {
+            self.raw(")GEOMETRIC_REPRESENTATION_ITEM()RATIONAL_B_SPLINE_SURFACE(");
+            let us: Vec<usize> = (0..nu).collect();
+            let vs: Vec<usize> = (0..nv).collect();
+            self.list(&us, |w, i| w.list(&vs, |w, j| w.real(net[i + j * nu][3])));
+            self.raw(")REPRESENTATION_ITEM('')SURFACE()");
+        }
+        self.end();
+        id
     }
 
     /// A curve that carries an edge from `t0` to `t1`. `start` is the point
@@ -286,6 +425,11 @@ impl<W: Write> Out<W> {
             Curve::Ellipse { f, a, b } => self.placed("ELLIPSE('',", f, &[*a, *b]),
             Curve::Parabola { f, focal } => self.placed("PARABOLA('',", f, &[*focal]),
             Curve::Hyperbola { f, a, b } => self.placed("HYPERBOLA('',", f, &[*a, *b]),
+            Curve::Nurbs(c) => {
+                let whole = (t0, t1) == c.domain();
+                let part = if whole { None } else { c.trimmed(t0, t1).ok() };
+                self.nurbs_curve(part.as_ref().unwrap_or(c))
+            }
             Curve::Section(_) => {
                 self.fitted = true;
                 let s = fit(c, t0, t1, self.tolerance);
@@ -351,7 +495,7 @@ impl<W: Write> Out<W> {
                     (Some(c), _) => c,
                     (None, c) => self.curve(c, t0, t1, (start.0, start.1)),
                 };
-                if !matches!(e.geom.curve, Curve::Section(_)) {
+                if !matches!(e.geom.curve, Curve::Section(_) | Curve::Nurbs(_)) {
                     shared = Some(curve);
                 }
                 let id = self.edge(start.2, at(to).2, curve);
@@ -431,7 +575,11 @@ impl<W: Write> Out<W> {
     ) -> Id {
         let f = b.face(id);
         let cut = plan.faces[id.0 as usize].as_ref();
-        let surface = self.surface(cut.map_or(&f.surface, |c| &c.surface));
+        let surface = match cut.map(|c| &c.surface) {
+            None => self.surface(&f.surface),
+            Some(Shown::Turned(s)) => self.surface(s),
+            Some(Shown::Patch(s)) => self.patch(s),
+        };
         let mut loops: Vec<Vec<Use>> = Vec::with_capacity(f.loops.len());
         for l in &f.loops {
             let mut uses = Vec::with_capacity(l.len() + 2);
@@ -455,7 +603,7 @@ impl<W: Write> Out<W> {
             }
             loops.push(uses);
         }
-        if let Some(cut) = cut {
+        if let Some(cut) = cut.filter(|c| !c.cuts.is_empty()) {
             let mut seams = Vec::new();
             for c in &cut.cuts {
                 let (p, q) = (at(c.a), at(c.b));
@@ -596,6 +744,10 @@ impl<W: Write> Out<W> {
         self.id(id);
         self.end();
     }
+}
+
+fn place(h: &Hom) -> Point {
+    Vec3::new(h[0], h[1], h[2]) / h[3]
 }
 
 /// Parameters and vertices along an edge, cuts included. For a ring the last

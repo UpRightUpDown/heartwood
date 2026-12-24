@@ -18,6 +18,8 @@
 //! ```
 
 mod assembly;
+mod crease;
+mod edges;
 mod error;
 mod fit;
 mod geometry;
@@ -27,6 +29,8 @@ pub mod part21;
 mod seams;
 mod shells;
 mod solid;
+mod sweep;
+mod trail;
 mod write;
 
 pub use assembly::{Import, ReadOptions, read, read_with};

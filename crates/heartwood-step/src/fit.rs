@@ -97,6 +97,7 @@ mod tests {
             weights: None,
             knots,
         };
+        let b = b.to_nurbs().unwrap();
         for i in 0..=1000 {
             let t = 0.3 + 4.7 * i as f64 / 1000.0;
             assert!(b.eval(t).dist(c.eval(t)) < 1e-6);
