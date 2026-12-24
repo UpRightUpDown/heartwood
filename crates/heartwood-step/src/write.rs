@@ -303,9 +303,10 @@ impl<W: Write> Out<W> {
     fn nurbs_curve(&mut self, c: &NurbsCurve) -> Id {
         let mut points: Vec<Id> = Vec::with_capacity(c.control_points().len());
         let first = place(&c.control_points()[0]);
+        let tiny = rounding(c.control_points());
         for (i, h) in c.control_points().iter().enumerate() {
             let p = place(h);
-            points.push(if i > 0 && p == first {
+            points.push(if i > 0 && p.dist2(first) <= tiny {
                 points[0]
             } else {
                 self.point(p)
@@ -348,17 +349,21 @@ impl<W: Write> Out<W> {
         let net = s.control_points();
         let at = |i: usize, j: usize| place(&net[i + j * nu]);
         // Rows of constant `u`, as the file wants them. Points that lie on each
-        // other at a pole or where the surface closes are written once.
+        // other at a pole or where the surface closes are written once, also if
+        // rounding has moved them apart. OpenCASCADE takes a surface for open
+        // when the points of its ends are not exactly the same.
+        let tiny = rounding(net);
+        let same = |p: Point, q: Point| p.dist2(q) <= tiny;
         let mut rows: Vec<Vec<Id>> = Vec::with_capacity(nu);
         for i in 0..nu {
             let mut row: Vec<Id> = Vec::with_capacity(nv);
             for j in 0..nv {
                 let p = at(i, j);
-                row.push(if i > 0 && at(0, j) == p {
+                row.push(if i > 0 && same(at(0, j), p) {
                     rows[0][j]
-                } else if i > 0 && at(i - 1, j) == p {
+                } else if i > 0 && same(at(i - 1, j), p) {
                     rows[i - 1][j]
-                } else if j > 0 && at(i, 0) == p {
+                } else if j > 0 && same(at(i, 0), p) {
                     row[0]
                 } else {
                     self.point(p)
@@ -395,7 +400,15 @@ impl<W: Write> Out<W> {
             self.raw(")GEOMETRIC_REPRESENTATION_ITEM()RATIONAL_B_SPLINE_SURFACE(");
             let us: Vec<usize> = (0..nu).collect();
             let vs: Vec<usize> = (0..nv).collect();
-            self.list(&us, |w, i| w.list(&vs, |w, j| w.real(net[i + j * nu][3])));
+            let weight = |i: usize, j: usize| {
+                let w = net[i + j * nu][3];
+                let near = |x: &f64| (x - w).abs() <= 1e-14 * w;
+                let last =
+                    |closed: bool, i: usize, n: usize| if closed && i == n - 1 { 0 } else { i };
+                let first = net[last(closed_u, i, nu) + last(closed_v, j, nv) * nu][3];
+                Some(first).filter(near).unwrap_or(w)
+            };
+            self.list(&us, |w, i| w.list(&vs, |w, j| w.real(weight(*i, *j))));
             self.raw(")REPRESENTATION_ITEM('')SURFACE()");
         }
         self.end();
@@ -744,6 +757,14 @@ impl<W: Write> Out<W> {
         self.id(id);
         self.end();
     }
+}
+
+/// The square of the distance that rounding may put between two control points
+/// that should be the same.
+fn rounding(net: &[Hom]) -> f64 {
+    let far = |p: Point| p.x.abs().max(p.y.abs()).max(p.z.abs());
+    let reach = net.iter().fold(0.0, |r: f64, h| r.max(far(place(h))));
+    (1e-14 * reach).powi(2)
 }
 
 fn place(h: &Hom) -> Point {

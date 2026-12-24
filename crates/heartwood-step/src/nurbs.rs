@@ -169,6 +169,9 @@ impl BsplineCurve {
         if points.len() <= deg {
             return Err(bad("the curve has too few control points for its degree"));
         }
+        if !points.iter().all(near_enough) {
+            return Err(bad(TOO_FAR));
+        }
         for _ in 0..3 {
             c.skip()?;
         }
@@ -228,6 +231,13 @@ impl BsplineCurve {
         }
     }
 }
+
+/// Farther out rounding moves the points of a spline by more than the accuracy
+/// that edges and faces need to meet.
+fn near_enough(p: &Point) -> bool {
+    p.abs().max_elem() < 1e8
+}
+const TOO_FAR: &str = "the control points are too far away for an exact shape";
 
 /// The range between the first and the last knot, if there are others so close
 /// to these that nothing but rounding is between them.
@@ -289,6 +299,9 @@ impl BsplineSurface {
         c.close()?;
         if rows <= du || cols <= dv {
             return Err(bad("the surface has too few control points for its degree"));
+        }
+        if !points.iter().all(near_enough) {
+            return Err(bad(TOO_FAR));
         }
         for _ in 0..4 {
             c.skip()?;
