@@ -104,6 +104,60 @@ impl Hand {
 
 /// Makes a curve at a height.
 pub type Curve<'a> = &'a dyn Fn(&mut Hand, f64) -> usize;
+/// The faces of solids with flat sides. Each is a list of corners that run anticlockwise
+/// seen from outside. Corners and edges with the same places are in the file once. The
+/// planes of the faces that `turned` names have their normals inside.
+pub fn flat(h: &mut Hand, faces: &[Vec<[f64; 3]>], turned: impl Fn(usize) -> bool) -> Vec<usize> {
+    let mut vertices: Vec<([f64; 3], usize)> = Vec::new();
+    let mut edges: Vec<([usize; 2], usize)> = Vec::new();
+    let mut out = Vec::new();
+    for (k, f) in faces.iter().enumerate() {
+        let n = f.len();
+        let v: Vec<usize> = f
+            .iter()
+            .map(|p| match vertices.iter().find(|v| v.0 == *p) {
+                Some(v) => v.1,
+                None => {
+                    let v = h.vertex(*p);
+                    vertices.push((*p, v));
+                    v
+                }
+            })
+            .collect();
+        let mut uses = Vec::new();
+        for i in 0..n {
+            let (a, b) = (v[i], v[(i + 1) % n]);
+            let old = edges.iter().find(|e| e.0 == [a, b] || e.0 == [b, a]).copied();
+            uses.push(match old {
+                Some((ends, e)) => (e, ends == [a, b]),
+                None => {
+                    let l = h.line(f[i], f[(i + 1) % n]);
+                    let e = h.edge(a, b, l);
+                    edges.push(([a, b], e));
+                    (e, true)
+                }
+            });
+        }
+        let less = |a: [f64; 3], b: [f64; 3]| [0, 1, 2].map(|i| a[i] - b[i]);
+        let (x, y) = (less(f[1], f[0]), less(f[n - 1], f[0]));
+        let z = [0, 1, 2].map(|i| {
+            let (j, k) = ((i + 1) % 3, (i + 2) % 3);
+            x[j] * y[k] - x[k] * y[j]
+        });
+        let z = if turned(k) { z.map(|z| 0.0 - z) } else { z };
+        let (b, s) = (h.bound(&uses), h.plane(f[0], z, x));
+        out.push(h.face(&[b], s, !turned(k)));
+    }
+    out
+}
+
+/// The sides of a box, as [`flat`] wants them.
+pub fn sides(lo: [f64; 3], hi: [f64; 3]) -> Vec<Vec<[f64; 3]>> {
+    let at = |k: usize| [0, 1, 2].map(|i| if k >> i & 1 == 0 { lo[i] } else { hi[i] });
+    let all = [[0, 2, 3, 1], [4, 5, 7, 6], [0, 1, 5, 4], [2, 6, 7, 3], [0, 4, 6, 2], [1, 3, 7, 5]];
+    all.map(|f| f.map(at).to_vec()).to_vec()
+}
+
 /// A piece of an outline: where it starts, its curve, and the wall over it if that is not
 /// the curve moved upwards.
 pub type Piece<'a> = ([f64; 2], Curve<'a>, Option<Wall<'a>>);

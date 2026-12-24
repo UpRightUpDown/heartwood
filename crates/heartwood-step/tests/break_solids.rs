@@ -365,3 +365,261 @@ fn the_box_of_a_turned_circle_holds_it_closely() {
     }
     assert_eq!(n, 2);
 }
+
+/// Two boxes that touch along the edge from (1, 1, 0) to (1, 1, 1), which is in the file
+/// once with four faces. Some planes have their normals inside.
+#[test]
+fn an_edge_with_four_faces_is_divided_whichever_way_the_planes_look() {
+    let mut faces = sides([0.0; 3], [1.0; 3]);
+    faces.extend(sides([1.0, 1.0, 0.0], [2.0, 2.0, 1.0]));
+    for mask in [0u32, 0xFFF, 0x555, 0xAAA, 0x3F, 0xFC0, 0x924, 0x249, 0x492] {
+        let mut h = Hand::default();
+        let f = flat(&mut h, &faces, |k| mask >> k & 1 == 1);
+        let solid = h.solid(&f);
+        let b = with_volume(&h.text(&[solid]), 2.0);
+        assert_eq!((b.edge_count(), b.shells().len()), (24, 2), "{mask:x}");
+        for (_, e) in b.edges() {
+            // Both faces of an edge belong to one box.
+            let side = |i: usize| b.face_bbox(e.uses[i].face).center();
+            let first = |i: usize| side(i).x + side(i).y < 2.0;
+            assert_eq!(first(0), first(1), "{mask:x}");
+        }
+    }
+}
+
+/// A vertex in the middle of an edge is there because the file wants it.
+#[test]
+fn a_vertex_in_the_middle_of_an_edge_stays() {
+    let mut faces = sides([0.0; 3], [2.0; 3]);
+    let (a, b, m) = ([0.0; 3], [2.0, 0.0, 0.0], [1.0, 0.0, 0.0]);
+    for f in &mut faces {
+        for i in 0..4 {
+            let ends = (f[i], f[(i + 1) % 4]);
+            if ends == (a, b) || ends == (b, a) {
+                f.insert(i + 1, m);
+                break;
+            }
+        }
+    }
+    let mut h = Hand::default();
+    let f = flat(&mut h, &faces, |_| false);
+    let solid = h.solid(&f);
+    let b = with_volume(&h.text(&[solid]), 8.0);
+    assert_eq!((b.edge_count(), b.vertex_count()), (13, 9));
+}
+
+/// Two boxes in one surface model, both inside out. It does not say what they are.
+#[test]
+fn solids_of_negative_volume_are_refused() {
+    let mut h = Hand::default();
+    let mut shells = Vec::new();
+    for x in [0.0, 5.0] {
+        let mut faces = sides([x, 0.0, 0.0], [x + 1.0, 1.0, 1.0]);
+        faces.iter_mut().for_each(|f| f.reverse());
+        let f = flat(&mut h, &faces, |_| false);
+        shells.push(format!("#{}", h.shell(&f)));
+    }
+    let solid = h.add(&format!("SHELL_BASED_SURFACE_MODEL('',({}))", shells.join(",")));
+    refused(&h.text(&[solid]), "its faces bound a negative volume");
+}
+
+/// A corner of a box where one edge ends at a vertex of its own, and an edge without
+/// length joins that to the vertex of the other two.
+#[test]
+fn an_edge_without_length_joins_its_two_vertices() {
+    let b = block(&Frame::WORLD, vec3(1.0, 2.0, 3.0));
+    let t = text(&b);
+    let line = lines(&t, "EDGE_CURVE")[0];
+    let (id, args) = line.split_once("=EDGE_CURVE('',").unwrap();
+    let args: Vec<&str> = args.split(',').collect();
+    let vertex = t.lines().find(|l| l.starts_with(&format!("{}=", args[1]))).unwrap();
+    let point = vertex.split(',').nth(1).unwrap().trim_end_matches(");");
+    let mut new =
+        t.replace(line, &format!("{id}=EDGE_CURVE('',{},#9001,{},.T.);", args[0], args[2]));
+    let uses: Vec<&str> =
+        lines(&t, "ORIENTED_EDGE").into_iter().filter(|l| l.contains(&format!(",{id},"))).collect();
+    assert_eq!(uses.len(), 2);
+    for u in uses {
+        let use_ = u.split('=').next().unwrap();
+        let fwd = u.contains(".T.");
+        let l = lines(&new, "EDGE_LOOP")
+            .into_iter()
+            .find(|l| l.split(['(', ')', ',']).any(|x| x == use_))
+            .unwrap()
+            .to_owned();
+        let longer = if fwd { format!("{use_},#9007") } else { format!("#9006,{use_}") };
+        new = new.replace(&l, &l.replacen(use_, &longer, 1));
+    }
+    let new = more(
+        &new,
+        &format!(
+            "#9001=VERTEX_POINT('',{point});\n#9002=DIRECTION('',(0.,0.,1.));\n#9003=VECTOR('',#9002,1.);\n\
+         #9004=LINE('',{point},#9003);\n#9005=EDGE_CURVE('',{},#9001,#9004,.T.);\n\
+         #9006=ORIENTED_EDGE('',*,*,#9005,.T.);\n#9007=ORIENTED_EDGE('',*,*,#9005,.F.);\n",
+            args[1]
+        ),
+    );
+    let got = with_volume(&new, 6.0);
+    assert_eq!((got.edge_count(), got.vertex_count()), (12, 8));
+}
+
+/// The side of this solid follows two quarter circles of radius 1 that run into each other
+/// without a corner, first around (1, 0) and then around (1, 2). It is one face with an
+/// upright seam in the middle, whose vertices belong to nothing but the two arcs.
+#[test]
+fn arcs_around_two_centres_stay_two_arcs() {
+    let c = [[2.0, 0.0], [1.0, 1.0], [0.0, 2.0], [-1.0, 2.0], [-1.0, 0.0]];
+    let mut h = Hand::default();
+    let mut layers = Vec::new();
+    for z in [0.0, 1.0] {
+        let v = c.map(|p| h.vertex([p[0], p[1], z]));
+        let mut curves = Vec::new();
+        for (o, up) in [([1.0, 0.0, z], Z), ([1.0, 2.0, z], DOWN)] {
+            let f = h.frame(o, up, X);
+            curves.push(h.add(&format!("CIRCLE('',#{f},1.)")));
+        }
+        for i in 2..5 {
+            curves.push(straight(c[i], c[(i + 1) % 5])(&mut h, z));
+        }
+        let e: Vec<usize> = (0..5).map(|i| h.edge(v[i], v[(i + 1) % 5], curves[i])).collect();
+        layers.push((v, e));
+    }
+    let posts: Vec<usize> = (0..5)
+        .map(|i| {
+            let l = h.line([c[i][0], c[i][1], 0.0], [c[i][0], c[i][1], 1.0]);
+            h.edge(layers[0].0[i], layers[1].0[i], l)
+        })
+        .collect();
+    let (low, high) = (layers[0].1.clone(), layers[1].1.clone());
+    let s = 0.5f64.sqrt();
+    let profile = [[2.0, 0.0], [2.0, 1.0], [1.0, 1.0], [0.0, 1.0], [0.0, 2.0]];
+    let ids: Vec<String> =
+        profile.iter().map(|p| format!("#{}", h.point([p[0], p[1], 0.0]))).collect();
+    let curve = h.add(&format!(
+        "(BOUNDED_CURVE()B_SPLINE_CURVE(2,({}),.UNSPECIFIED.,.F.,.F.)B_SPLINE_CURVE_WITH_KNOTS((3,2,3),(0.,1.,2.),.UNSPECIFIED.)CURVE()GEOMETRIC_REPRESENTATION_ITEM()RATIONAL_B_SPLINE_CURVE((1.,{s:?},1.,{s:?},1.))REPRESENTATION_ITEM(''))",
+        ids.join(",")
+    ));
+    let v = h.vector(Z, 1.0);
+    let wall = h.add(&format!("SURFACE_OF_LINEAR_EXTRUSION('',#{curve},#{v})"));
+    // Up and down the seam between the two arcs at the bottom.
+    let b = h.bound(&[
+        (low[0], true),
+        (posts[1], true),
+        (posts[1], false),
+        (low[1], true),
+        (posts[2], true),
+        (high[1], false),
+        (high[0], false),
+        (posts[0], false),
+    ]);
+    let mut faces = vec![h.face(&[b], wall, true)];
+    for i in 2..5 {
+        let j = (i + 1) % 5;
+        let b = h.bound(&[(low[i], true), (posts[j], true), (high[i], false), (posts[i], false)]);
+        let d = [c[j][0] - c[i][0], c[j][1] - c[i][1]];
+        let p = h.plane([c[i][0], c[i][1], 0.0], [d[1], -d[0], 0.0], Z);
+        faces.push(h.face(&[b], p, true));
+    }
+    let back: Vec<Use> = low.iter().rev().map(|&e| (e, false)).collect();
+    let (b, p) = (h.bound(&back), h.plane([0.0; 3], DOWN, X));
+    faces.push(h.face(&[b], p, true));
+    let on: Vec<Use> = high.iter().map(|&e| (e, true)).collect();
+    let (b, p) = (h.bound(&on), h.plane([0.0, 0.0, 1.0], Z, X));
+    faces.push(h.face(&[b], p, true));
+    let solid = h.solid(&faces);
+    // What the first arc has beyond the chord, the second one lacks.
+    let got = with_volume(&h.text(&[solid]), 4.0);
+    assert_eq!((got.face_count(), got.edge_count(), got.vertex_count()), (6, 14, 10));
+}
+
+/// The rims of a cylinder in two arcs each, with the seam at one of the two vertices. The
+/// arcs become one closed edge if they are on one circle. With the radii 2 and 2 + 5e-7
+/// they are not, although both are close enough to the face.
+#[test]
+fn arcs_become_one_only_on_one_circle() {
+    for (r, edges) in [(2.0, 2), (2.0 + 5e-7, 4)] {
+        let mut h = Hand::default();
+        let mut rims = Vec::new();
+        for z in [0.0, 1.0] {
+            let v = [2.0, -2.0].map(|x| h.vertex([x, 0.0, z]));
+            let arcs = [2.0, r].map(|r| {
+                let f = h.frame([0.0, 0.0, z], Z, X);
+                h.add(&format!("CIRCLE('',#{f},{r:?})"))
+            });
+            rims.push((v, [h.edge(v[0], v[1], arcs[0]), h.edge(v[1], v[0], arcs[1])]));
+        }
+        let l = h.line([2.0, 0.0, 0.0], [2.0, 0.0, 1.0]);
+        let seam = h.edge(rims[0].0[0], rims[1].0[0], l);
+        let ([a, b], [c, d]) = (rims[0].1, rims[1].1);
+        let wall =
+            h.bound(&[(a, true), (b, true), (seam, true), (d, false), (c, false), (seam, false)]);
+        let f = h.frame([0.0; 3], Z, X);
+        let s = h.add(&format!("CYLINDRICAL_SURFACE('',#{f},2.)"));
+        let mut faces = vec![h.face(&[wall], s, true)];
+        let (low, p) = (h.bound(&[(b, false), (a, false)]), h.plane([0.0; 3], DOWN, X));
+        faces.push(h.face(&[low], p, true));
+        let (high, p) = (h.bound(&[(c, true), (d, true)]), h.plane([0.0, 0.0, 1.0], Z, X));
+        faces.push(h.face(&[high], p, true));
+        let solid = h.solid(&faces);
+        let got = one(&h.text(&[solid]));
+        assert_eq!(got.edge_count(), edges, "{r}");
+        assert!((volume(&got) - 4.0 * PI).abs() < 1e-5);
+    }
+}
+
+/// The seam of a cylinder, which its face has to use once in each direction.
+#[test]
+fn an_edge_used_twice_in_one_direction_is_no_seam() {
+    let t = text(&heartwood::primitives::cylinder(&Frame::WORLD, 2.0, 1.0));
+    let l = lines(&t, "LINE")[0].split('=').next().unwrap();
+    let edge = lines(&t, "EDGE_CURVE").into_iter().find(|e| e.contains(&format!(",{l},"))).unwrap();
+    let edge = edge.split('=').next().unwrap();
+    let uses: Vec<&str> = lines(&t, "ORIENTED_EDGE")
+        .into_iter()
+        .filter(|u| u.contains(&format!(",{edge},")))
+        .collect();
+    assert_eq!(uses.len(), 2);
+    let back = uses.iter().find(|u| u.contains(".F.")).unwrap();
+    refused(
+        &t.replace(back, &back.replace(".F.", ".T.")),
+        "do not agree about which side is outside",
+    );
+}
+
+/// A vertex 5e-8 before a corner of its spline. The corner is that vertex.
+#[test]
+fn a_corner_at_the_end_of_an_edge_is_its_vertex() {
+    let c = [[0.0, 0.0], [2.0 - 5e-8, 0.0], [2.0, 1.0], [0.0, 1.0]];
+    let bend = |h: &mut Hand, z: f64| {
+        let p = [[1.0, 0.0, z], [2.0, 0.0, z], [2.0, 0.6, z], [2.0, 1.0, z]];
+        let ids = p.map(|p| format!("#{}", h.point(p)));
+        h.add(&format!("B_SPLINE_CURVE_WITH_KNOTS('',1,({}),.UNSPECIFIED.,.F.,.F.,(2,1,1,2),(0.,1.,2.,3.),.UNSPECIFIED.)", ids.join(",")))
+    };
+    let l = [0, 2, 3].map(|i| straight(c[i], c[(i + 1) % 4]));
+    let got = one(&prism(
+        1.0,
+        &[(c[0], &l[0], None), (c[1], &bend, None), (c[2], &l[1], None), (c[3], &l[2], None)],
+    ));
+    assert_eq!((got.face_count(), got.vertex_count()), (6, 8));
+    assert!((volume(&got) - 2.0).abs() < 1e-6);
+}
+
+/// A ball of radius 5 with two flat cuts at a distance of 4. The file says that the second
+/// round edge runs against its circle, which is wrong. The disc in it is then everything
+/// outside the circle, with an area of -9 pi, and the ball keeps its cap.
+#[test]
+#[ignore = "the reader returns the whole ball without a warning, because Solid::backward in \
+            solid.rs:805 asks one face for all of a shell, and `check` accepts the disc"]
+fn an_edge_against_its_circle_never_gives_a_wrong_solid() {
+    let b = common::cut_ball(2);
+    let t = text(&b);
+    let edge = lines(&t, "EDGE_CURVE")[1];
+    let import = go(&t.replace(edge, &edge.replace(".T.", ".F.")));
+    let right = |s: &Body| (volume(s) - volume(&b)).abs() < 1e-9 * volume(&b);
+    assert!(
+        import.bodies.iter().all(right),
+        "{} instead of {}",
+        volume(&import.bodies[0]),
+        volume(&b)
+    );
+}
