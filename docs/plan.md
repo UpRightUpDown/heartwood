@@ -63,6 +63,9 @@ The code has to agree with the theory it rests on. Eight areas of theory are rea
 | Placed copies | built in the kernel, to be added to C and Python |
 | A list of what an operation did to each face | built, to be connected to the operations |
 | Drawings with outlines and hidden lines | in progress |
+| From a sketch of loose curves to closed profiles, and offsets in the plane | in progress |
+| Reader for Parasolid's published file format | in progress, if its terms allow one |
+| Speed and size of the WebAssembly build, against other kernels in the browser | in progress |
 | Random solids that are harsh on purpose, and judges that share no code with the kernel | in progress |
 | A proof for the result of a boolean | in progress, as research |
 | Ten thousand real parts through the reader and the operations | in progress |
@@ -74,7 +77,7 @@ The code has to agree with the theory it rests on. Eight areas of theory are rea
 | Readme, guide, instructions for agents | in progress |
 | Checks, verification, security review, council, PR | not started |
 
-Parts in progress are built on branches of their own and merged into `kernel`. All of it ships as one PR.
+Parts in progress are built on branches of their own and merged into `kernel`. All of it ships as one PR. Drawings, sketches, Parasolid files and the WebAssembly work started last (decision 24). What of them is not ready when the rest is repaired and measured ships in a second PR.
 
 ## Theory and code
 
@@ -120,3 +123,4 @@ Each entry gives the choice, what else was considered, and the reason.
 21. **The pull request is open as a draft while the work goes on.** GitHub's machines then test every push on Linux, Windows and macOS. The other way was to open it at the end, and to learn only then what fails on a system that none of our computers has.
 22. **Drawings are in the first version.** The plan left them out at first. They read bodies and change nothing, so they can be built beside everything else, and a CAD program needs them for every view that it prints. In OpenCASCADE this function is slow and loses lines. The other way was to let each program draw outlines from triangles, which are not exact and change with the mesh.
 23. **Judges from outside come before the council.** The audit by another model found eleven wrong results that `check`, `audit` and all random tests had passed, because their solids had friendly sizes and because every judge trusted the same section curves. So four more searches run while the repairs go on: random solids with sizes and distances over many decades and judges that work from formulas, fuzzing that follows the coverage of the code, a comparison of each numerical function with arithmetic of 60 digits, and ten thousand parts that people drew. The other way was to let the council find such faults by reading, which finds a few of them and gives no measure of how many are left.
+24. **Four parts were added late, because nothing waits for them.** Every repair of the kernel already had its builder, and there was room for more builders on machines of their own. The four parts live in new files and only read what the kernel makes: drawings (decision 22), profiles from a sketch of loose curves, a reader for the file format that Siemens has published for Parasolid, and the speed of the WebAssembly build. The reader also gives a judge that no other test has: the same models written by Parasolid itself. Sheet bodies were the other candidate. They would change the rule that each edge has exactly two uses, and so every part of the kernel, which is wrong while all of it is under repair.
