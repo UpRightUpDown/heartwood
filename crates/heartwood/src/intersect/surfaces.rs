@@ -803,11 +803,6 @@ impl<'a> OnTorus<'a> {
         OnTorus { t, twin, b, region: &out.region, tol: out.tol }
     }
 
-    /// Whether a point where the equations hold is on both surfaces, not on
-    /// the mirror image of a cone or the other sheet of a torus.
-    fn real(&self, p: Point) -> bool {
-        self.t.dist(p).abs().max(self.b.dist(p).abs()) <= 1e-6 * (1.0 + p.norm())
-    }
 }
 
 impl Shape for OnTorus<'_> {
@@ -846,6 +841,10 @@ impl Shape for OnTorus<'_> {
         self.region.dist2(p) <= r * r
             && self.b.apex().is_none_or(|x| (p - x).dot(self.b.frame().z) >= -r)
     }
+    /// Not on the mirror image of a cone or the other sheet of a torus.
+    fn real(&self, p: Point) -> bool {
+        self.t.dist(p).abs().max(self.b.dist(p).abs()) <= 1e-6 * (1.0 + p.norm())
+    }
 }
 
 /// On a torus, the equation of any quadric or torus is a trigonometric
@@ -862,9 +861,6 @@ fn torus_general(t: &Surface, b: &Surface, out: &mut Out) {
         let Some(got) = Tracer::<_, 5, 5>::new(&shape, axes, nets, out.tol).run() else { continue };
         let mut curves = Vec::new();
         for l in got.lines {
-            if !shape.real(l.points[l.points.len() / 2]) {
-                continue;
-            }
             let points = l.points.iter().map(|&p| land(t, b, p)).collect();
             curves.push(Traced { points, closed: l.closed });
         }

@@ -12,7 +12,7 @@ use crate::cells::{on_face, rounding};
 use crate::geom::{Curve, Surface};
 use crate::intersect::{curve_surface, surfaces::line_quadric};
 use crate::math::{Aabb, Point, Vec3, sin_cos, vec::vec3};
-use crate::topo::{Body, EdgeGeom, EdgeId, FaceId, Spot, VertId};
+use crate::topo::{Body, EdgeId, FaceId, Spot, VertId};
 use smallvec::SmallVec;
 use std::cell::Cell;
 
@@ -610,7 +610,7 @@ fn nearest_on(body: &Body, id: EdgeId, p: Point) -> Closest {
             end((b.dist2(p) < a.dist2(p)) as usize)
         }
         _ => {
-            let t = nearest_param(g, p);
+            let t = g.nearest_param(p);
             match e.is_ring() {
                 false if t == g.t0 => end(0),
                 false if t == g.t1 => end(1),
@@ -620,41 +620,13 @@ fn nearest_on(body: &Body, id: EdgeId, p: Point) -> Closest {
     }
 }
 
-/// Parameter of the point of an edge closest to `p`, for curves that can have
-/// several places where the distance is smallest nearby. The closest one of the
-/// whole curve may lie beyond the ends of the edge.
-fn nearest_param(g: &EdgeGeom, p: Point) -> f64 {
-    let c = &g.curve;
-    let d2 = |q: Point| q.dist2(p);
-    let far = p.dist2(g.start()).max(p.dist2(g.end())) + g.bbox.size().norm2();
-    let turning = c.turning_params(d2, 2, g.t0, g.t1, 1e-14 * far);
-    let mut best = (g.t0, d2(g.start()));
-    for t in turning.into_iter().chain([g.t1]) {
-        let d = d2(c.eval(t));
-        if d < best.1 {
-            best = (t, d);
-        }
-    }
-    let mut t = best.0;
-    for _ in 0..3 {
-        let (q, d) = c.d1(t);
-        let r = q - p;
-        let bend = d.norm2() + r.dot(c.d2(t));
-        if bend <= 0.0 {
-            break;
-        }
-        t = (t - r.dot(d) / bend).clamp(g.t0, g.t1);
-    }
-    if d2(c.eval(t)) < best.1 { t } else { best.0 }
-}
-
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
     use crate::audit::Rng;
     use crate::math::{Frame, Transform};
     use crate::primitives::*;
-    use crate::topo::{Edge, Face, Fin, Loc};
+    use crate::topo::{Edge, EdgeGeom, Face, Fin, Loc};
     use std::f64::consts::{PI, TAU};
     use std::sync::Arc;
 
@@ -1006,7 +978,7 @@ pub(crate) mod tests {
         let c = Curve::Ellipse { f: Frame::WORLD, a: 3.0, b: 1.0 };
         let g = EdgeGeom::new(c, PI + 0.3, TAU - 0.4);
         let p = vec3(0.1, 0.05, 0.0);
-        let t = nearest_param(&g, p);
+        let t = g.nearest(p).0;
         let d = g.curve.eval(t).dist(p);
         let brute = (0..=100_000)
             .map(|i| g.curve.eval(g.t0 + (g.t1 - g.t0) * i as f64 / 1e5).dist(p))

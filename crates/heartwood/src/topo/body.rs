@@ -203,11 +203,45 @@ impl EdgeGeom {
     pub fn nearest(&self, p: Point) -> (f64, f64) {
         let mut t = self.curve.project(p, self.t0);
         if t < self.t0 || t > self.t1 {
-            // Beyond an end: pick the closer one.
-            let (a, b) = (self.start().dist2(p), self.end().dist2(p));
-            t = if a <= b { self.t0 } else { self.t1 };
+            t = match self.curve {
+                Curve::Line { .. } => t.clamp(self.t0, self.t1),
+                // From the point of a circle closest to `p` the distance grows
+                // all the way to the opposite point.
+                Curve::Circle { .. } => {
+                    let (a, b) = (self.start().dist2(p), self.end().dist2(p));
+                    if a <= b { self.t0 } else { self.t1 }
+                }
+                _ => self.nearest_param(p),
+            };
         }
         (t, self.curve.eval(t).dist(p))
+    }
+    /// Parameter of the point of the edge closest to `p`, for curves that can have
+    /// several places where the distance is smallest nearby. The closest one of the
+    /// whole curve may lie beyond the ends of the edge.
+    pub(crate) fn nearest_param(&self, p: Point) -> f64 {
+        let c = &self.curve;
+        let d2 = |q: Point| q.dist2(p);
+        let far = d2(self.start()).max(d2(self.end())) + self.bbox.size().norm2();
+        let turning = c.turning_params(d2, 2, self.t0, self.t1, 1e-14 * far);
+        let mut best = (self.t0, d2(self.start()));
+        for t in turning.into_iter().chain([self.t1]) {
+            let d = d2(c.eval(t));
+            if d < best.1 {
+                best = (t, d);
+            }
+        }
+        let mut t = best.0;
+        for _ in 0..3 {
+            let (q, d) = c.d1(t);
+            let r = q - p;
+            let bend = d.norm2() + r.dot(c.d2(t));
+            if bend <= 0.0 {
+                break;
+            }
+            t = (t - r.dot(d) / bend).clamp(self.t0, self.t1);
+        }
+        if d2(c.eval(t)) < best.1 { t } else { best.0 }
     }
     /// A rough length, for sizing steps.
     pub fn length_hint(&self) -> f64 {
@@ -322,6 +356,9 @@ impl Body {
     pub fn get_edge(&self, e: EdgeId) -> Option<&Edge> {
         self.edges.get(e.0)
     }
+    pub fn get_vertex(&self, v: VertId) -> Option<&Vertex> {
+        self.verts.get(v.0)
+    }
     pub fn faces(&self) -> impl Iterator<Item = (FaceId, &Face)> + '_ {
         self.faces.iter().map(|(i, f)| (FaceId(i), &**f))
     }
@@ -386,9 +423,12 @@ impl Body {
     pub(crate) fn swap_face(&mut self, f: FaceId, face: Arc<Face>) {
         *self.faces.get_mut(f.0).expect("no such face") = face;
     }
-    pub(crate) fn add_use(&mut self, fin: Fin, f: FaceId) {
-        let e = self.edges.get_mut(fin.edge.0).expect("no such edge");
+    /// Returns whether there is such an edge.
+    #[must_use]
+    pub(crate) fn add_use(&mut self, fin: Fin, f: FaceId) -> bool {
+        let Some(e) = self.edges.get_mut(fin.edge.0) else { return false };
         e.uses.push(EdgeUse { face: f, fwd: fin.fwd });
+        true
     }
     pub(crate) fn drop_use(&mut self, fin: Fin, f: FaceId) {
         if let Some(e) = self.edges.get_mut(fin.edge.0)

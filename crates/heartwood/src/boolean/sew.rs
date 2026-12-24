@@ -8,7 +8,7 @@ use crate::bvh::Index;
 use crate::geom::Curve;
 use crate::math::Vec3;
 use crate::par::{join, map, map_into};
-use crate::topo::{Body, EdgeGeom, EdgeId, Face, FaceId, Fin, Loop, LoopChart, VertId};
+use crate::topo::{Body, Edge, EdgeGeom, EdgeId, Face, FaceId, Fin, Loop, LoopChart, VertId};
 use smallvec::{SmallVec, smallvec};
 use std::f64::consts::TAU;
 use std::sync::Arc;
@@ -81,7 +81,7 @@ pub fn sew(ar: Arrangement, fr: Frags, keep: Keep, op: Op) -> Result<Body, Boole
     let mut outs = s.merge_faces()?;
     s.merge_pieces(&mut outs);
     s.make_edges()?;
-    s.build(outs);
+    s.build(outs)?;
     // Freeing the working data takes about as long as the new index.
     let Sew { mut body, ar, fr, uses, .. } = s;
     let ns = 300 * uses.len();
@@ -632,7 +632,7 @@ impl Sew<'_> {
         *self.vert_map[side].entry(v.0).or_insert_with(|| body.add_vertex_tol(old.p, old.tol))
     }
 
-    fn build(&mut self, outs: Vec<Out>) {
+    fn build(&mut self, outs: Vec<Out>) -> Result<(), BooleanError> {
         self.node_vert.resize(self.ar.nodes.len(), VertId::NONE);
         // Faces of the first body that change or go.
         let mut lost: Vec<FaceId> = Vec::new();
@@ -733,6 +733,7 @@ impl Sew<'_> {
             }
         }
         let mut live: Vec<VertId> = Vec::new();
+        let mut new: Vec<EdgeId> = Vec::new();
         for (i, (o, face)) in outs.iter().zip(faces).enumerate() {
             let rep = &self.fr.frags[o.rep as usize];
             let holds = self.based && rep.side == 0 && keeper[&rep.id.0] == i as u32;
@@ -745,8 +746,11 @@ impl Sew<'_> {
                 };
                 if !stays {
                     for &fin in l.iter() {
-                        self.body.add_use(fin, id);
+                        if !self.body.add_use(fin, id) {
+                            return Err(BooleanError::Open);
+                        }
                         live.extend(self.body.edge(fin.edge).v);
+                        new.push(fin.edge);
                     }
                 }
             }
@@ -761,6 +765,12 @@ impl Sew<'_> {
         }
         if self.op == Op::Union {
             self.copy_far();
+        }
+
+        // The laws above should make this impossible.
+        let whole = |e: &Edge| matches!(e.uses[..], [a, b] if a.fwd != b.fwd);
+        if !new.iter().all(|&e| whole(self.body.edge(e))) {
+            return Err(BooleanError::Open);
         }
 
         // Clear away edges and vertices that nothing uses any more.
@@ -783,6 +793,7 @@ impl Sew<'_> {
                 self.body.remove_vertex(v);
             }
         }
+        Ok(())
     }
 
     /// Fin of a piece in a face of the result.
@@ -794,7 +805,8 @@ impl Sew<'_> {
         } else {
             own.clone().find(|u| o.parts.contains(&u.frag))
         };
-        Fin { edge: u.expect("piece has a use in each direction").edge, fwd }
+        // An edge that does not exist is noticed when the face gets its handle.
+        Fin { edge: u.map_or(EdgeId::NONE, |u| u.edge), fwd }
     }
 
     /// Copies the faces of the second body that are away from the first.

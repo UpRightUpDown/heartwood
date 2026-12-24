@@ -90,6 +90,9 @@ pub trait Shape {
     fn curvature(&self, p: Point) -> f64;
     /// Whether anything within `r` of `p` is of interest.
     fn wanted(&self, p: Point, r: f64) -> bool;
+    /// Whether a place where the function vanishes is on both surfaces. The
+    /// equation can hold elsewhere too, as on the mirror image of a cone.
+    fn real(&self, p: Point) -> bool;
 }
 
 /// A stretch of the zero set. It ends at a crossing, or where the domain or
@@ -755,6 +758,8 @@ impl<'a, S: Shape, const N: usize, const M: usize> Tracer<'a, S, N, M> {
                     pts.push(self.zones[(first[1 - via].to & !ZONE) as usize].p);
                 }
                 pts.push(self.point(self.knots[i].x));
+                // All of a curve is, or nothing of it.
+                let real = self.shape.real(pts[pts.len() - 1]);
                 let closed = loop {
                     done[at as usize] = true;
                     let l = self.knots[at as usize].links[via];
@@ -762,7 +767,9 @@ impl<'a, S: Shape, const N: usize, const M: usize> Tracer<'a, S, N, M> {
                         pts.push(self.zones[(l.to & !ZONE) as usize].p);
                         break false;
                     }
-                    self.fill(at, &l, &mut pts);
+                    if real {
+                        self.fill(at, &l, &mut pts);
+                    }
                     pts.push(self.point(self.knots[l.to as usize].x));
                     if l.to == i as u32 {
                         break true;
@@ -776,7 +783,9 @@ impl<'a, S: Shape, const N: usize, const M: usize> Tracer<'a, S, N, M> {
                     via = usize::from(next[0].cell == l.cell);
                     at = l.to;
                 };
-                out.lines.push(Line { points: pts, closed });
+                if real {
+                    out.lines.push(Line { points: pts, closed });
+                }
             }
         }
         for l in &mut out.lines {

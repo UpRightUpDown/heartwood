@@ -63,8 +63,8 @@ pub extern "C" fn hw_locate(
         // SAFETY: the header asks for `count` points and `count` places.
         let (list, mut room) =
             unsafe { (list.slice(count, "the array of points")?, out.room(count, "the array")?) };
-        for p in points(list)? {
-            let (side, face) = match query::contains(&body, p, tol) {
+        for side in query::contains_many(&body, &points(list)?, tol) {
+            let (side, face) = match side {
                 Side::Out => (HW_OUTSIDE, HW_NONE),
                 Side::In => (HW_INSIDE, HW_NONE),
                 Side::On(f) => (HW_ON_BOUNDARY, f.0),
@@ -87,8 +87,9 @@ pub extern "C" fn hw_closest(
         // SAFETY: the header asks for `count` points and `count` places.
         let (list, mut room) =
             unsafe { (list.slice(count, "the array of points")?, out.room(count, "the array")?) };
-        for p in points(list)? {
-            let (point, distance, (kind, id)) = match query::closest_point(&body, p) {
+        let list = points(list)?;
+        for (&p, closest) in list.iter().zip(query::closest_many(&body, &list)) {
+            let (point, distance, (kind, id)) = match closest {
                 None => (p, f64::INFINITY, (HW_NOTHING, HW_NONE)),
                 Some(c) => {
                     let on = match c.on {
@@ -153,8 +154,8 @@ pub extern "C" fn hw_ray_hits(
             )
         };
         starts.push(0);
-        for (o, d) in rays(list)? {
-            query::ray(&body, o, d).iter().for_each(|h| hits.push(hit(h)));
+        for list in query::rays_many(&body, &rays(list)?).iter() {
+            list.iter().for_each(|h| hits.push(hit(h)));
             starts.push(hits.used());
         }
         hits.finish(total, "the place for the total")
