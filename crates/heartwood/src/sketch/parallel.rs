@@ -314,7 +314,7 @@ impl Old {
                 if (2..N - 1).contains(&k) {
                     m[i][k - 2] = w;
                 } else {
-                    rest = rest - c[k] * w;
+                    rest -= c[k] * w;
                 }
             }
             r[i] = rest;
@@ -328,13 +328,13 @@ impl Old {
                 for k in i..4 {
                     m[j][k] -= f * m[i][k];
                 }
-                r[j] = r[j] - r[i] * f;
+                r[j] -= r[i] * f;
             }
         }
         for i in (0..4).rev() {
             let mut v = r[i];
             for k in i + 1..4 {
-                v = v - c[k + 2] * m[i][k];
+                v -= c[k + 2] * m[i][k];
             }
             c[i + 2] = v / m[i][i];
         }

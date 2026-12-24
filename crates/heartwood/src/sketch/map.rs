@@ -102,25 +102,6 @@ impl Map {
             tree: OnceLock::new(),
         };
         map.turn_around()?;
-        #[cfg(any())]
-        if std::env::var("SKETCH_TRACE").is_ok() {
-            for v in 0..n {
-                println!(
-                    "node {v} {:?}: {:?}",
-                    map.at[v],
-                    &map.out[map.first[v] as usize..map.first[v + 1] as usize]
-                );
-            }
-            for (e, x) in map.edges.iter().enumerate() {
-                println!(
-                    "edge {e} {:?} curve {} {:?} {:?}",
-                    x.ends,
-                    x.from[0].curve,
-                    heading(&x.seg),
-                    backing(&x.seg)
-                );
-            }
-        }
         let mut of = map.trace();
         // Before anything is taken away: with a wrong order around a node, a piece
         // that is part of a ring can have one loop on both sides.

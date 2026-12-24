@@ -315,6 +315,57 @@ fn a_tiny_loop_is_a_region_and_one_below_the_tolerance_is_none() {
     }
 }
 
+/// Inputs that random sketches found, each cut down to the numbers that matter.
+#[test]
+fn faults_of_the_past_stay_repaired() {
+    // Three points a little farther apart than the tolerance, each within it of the
+    // line through the other two. Every line was sent around the third point again
+    // and again.
+    let mut s = Sketch::on(W);
+    s.line((9.847876215239607, -7.25321020635206), (7.905959783363507, -6.774711571607329));
+    s.line((8.145209217409766, -5.803753451211519), (7.666710533878762, -7.745669782460332));
+    s.line((7.905959845563986, -6.774711437149884), (5.978004291461231, -10.419294839984389));
+    assert_eq!(s.regions().unwrap().len(), 0);
+    // Two circles that are together on one side and 1.7e-7 apart on the other. The
+    // order around their common point was taken where they are together.
+    let mut s = Sketch::on(W);
+    s.circle((-0.6442177706967781, 0.7648421631358959), 1.9999999900628636);
+    s.circle((-0.6442176886689882, 0.7648421425034271), 1.99999990834726);
+    assert!(s.regions().is_ok());
+    // A line touches a hairpin with a radius of a few thousandths, beside its tip.
+    let mut s = Sketch::on(W);
+    s.line((0.0, 1.0), (-4.0, 1.0));
+    s.bezier(&[(-4.0, 5.0), (-1.0, 1.0), (0.0, 0.0), (-2.0, 2.0)]);
+    s.line((-2.0, 4.0), (-2.0, 1.0));
+    euler(&s.regions().unwrap());
+    // The leftmost point of the triangle is at the height of the lowest point of the
+    // ellipse, where a line cuts it. The triangle counted as a hole in the ellipse.
+    let mut s = Sketch::on(W);
+    s.ellipse((0.0, 5.0), (1.0, 3.0), 0.0);
+    s.line((0.0, 5.0), (0.0, 0.0));
+    s.line((1.0, 2.0), (3.0, 2.5));
+    s.line((3.0, 2.5), (3.0, 4.0));
+    s.line((3.0, 4.0), (1.0, 2.0));
+    let r = expect(&s, &[3.0 * PI, 1.5], 2, 1e-9);
+    assert!((0..2).all(|i| r.profile(i).unwrap().wires().count() == 1));
+    // A small triangle that shrinks by more than it has room for, with one side that
+    // is an arc. Lines were cut where they cross although all of it fits into the
+    // disc and two corners.
+    let p = Profile::on(W)
+        .move_to((1.3474830502029524, 1.555846513821868))
+        .line_to((-3.0745209435486256, -1.5302229581248805))
+        .line_to((2.3410424600150384, -1.3761642345128053))
+        .arc_to(
+            (4.91956561100205, 1.1319574048251109),
+            (1.3474830502029524, 1.555846513821868),
+            Turn::Right,
+        )
+        .close()
+        .build()
+        .unwrap();
+    assert!(offset(&p, -1.553078306800448).unwrap().is_none());
+}
+
 /// Euler's formula in the form that holds for any drawing: V - E + F = 1 + C.
 #[track_caller]
 fn euler(r: &Regions) {
@@ -330,8 +381,11 @@ fn euler(r: &Regions) {
     assert_eq!(v + r.len() + 1, 1 + c + r.pieces().len(), "V + F = 1 + C + E");
 }
 
-fn random(rng: &mut Rng, n: usize, m: &Move, kinds: u64) -> Vec<Box<dyn Fn(&mut Sketch)>> {
-    let mut out: Vec<Box<dyn Fn(&mut Sketch)>> = Vec::new();
+/// Something that draws one curve.
+type Drawn = Box<dyn Fn(&mut Sketch)>;
+
+fn random(rng: &mut Rng, n: usize, m: &Move, kinds: u64) -> Vec<Drawn> {
+    let mut out: Vec<Drawn> = Vec::new();
     let p = |rng: &mut Rng| (rng.unit() * 10.0, rng.unit() * 10.0);
     for _ in 0..n {
         let (a, b, c, d) = (p(rng), p(rng), p(rng), p(rng));

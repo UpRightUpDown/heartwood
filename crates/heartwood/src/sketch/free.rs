@@ -763,7 +763,7 @@ fn side_by_side(x: &Bit, y: &Bit) -> Option<Stretch> {
 
 /// Moves the best place of two nearly parallel pieces to where they are parallel,
 /// if that is within both.
-fn refined(x: &Bit, y: &Bit, a: f64, b: f64, sure: bool) -> (f64, f64, bool) {
+fn refined(x: &Bit, y: &Bit, a: f64, b: f64, crosses: bool) -> (f64, f64, bool) {
     let (mut s, mut t) = (a, b);
     for _ in 0..12 {
         let ([p, d, dd], [q, e, ee]) = (jet(&x.net, s), jet(&y.net, t));
