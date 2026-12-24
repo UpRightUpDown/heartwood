@@ -356,7 +356,7 @@ fn a_groove_across_the_end() {
         for r in [0.7, 1.5, 2.0, 2.9, 3.0, 3.5] {
             // The strip takes the part of the groove up to `x = r` with it. At
             // `x = 2 - cos a` the half round groove is `sin a` deep.
-            let end: f64 = f64::max(1.0, f64::min(r, 3.0));
+            let end = f64::clamp(r, 1.0, 3.0);
             let groove = |taken: &dyn Fn(f64) -> f64| {
                 if square {
                     sum(1.0, end, taken)

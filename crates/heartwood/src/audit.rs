@@ -480,9 +480,8 @@ pub(crate) fn is_bounded<'a>(
     };
     let mut turn = [0.0; 2];
     for (g, fwd) in fins {
-        let at = |k: usize| {
-            surface.invert(g.curve.eval(g.t0 + (g.t1 - g.t0) * k as f64 / steps as f64))
-        };
+        let at =
+            |k: usize| surface.invert(g.curve.eval(g.t0 + (g.t1 - g.t0) * k as f64 / steps as f64));
         let sign = if fwd { 1.0 } else { -1.0 };
         let mut last = at(0);
         for q in (1..=steps).map(at) {

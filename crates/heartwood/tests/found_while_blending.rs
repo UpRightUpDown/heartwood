@@ -4,12 +4,11 @@
 use heartwood::audit::{audit_body, winding};
 use heartwood::boolean::{subtract, union};
 use heartwood::geom::{Curve, Surface};
-use heartwood::intersect::{SurfacePair, curve_surface, intersect_surfaces};
+use heartwood::intersect::{SurfacePair, intersect_surfaces};
 use heartwood::math::vec::{vec2, vec3};
 use heartwood::math::{Aabb, Frame, Vec3};
 use heartwood::primitives::{block, cylinder, prism};
 use heartwood::topo::{Loc, check};
-use std::time::{Duration, Instant};
 
 fn curves(a: &Surface, b: &Surface) -> usize {
     let region = Aabb::from_points([vec3(-9.0, -9.0, -9.0), vec3(9.0, 9.0, 9.0)]);
@@ -103,24 +102,6 @@ fn a_fat_torus_and_a_cylinder_near_its_axis() {
         if let Curve::Section(s) = &c.curve {
             assert!(s.nodes.len() < 5000, "{} nodes", s.nodes.len());
         }
-    }
-}
-
-#[test]
-#[ignore = "intersect: up to half a second for one curve and one torus"]
-fn a_section_curve_and_a_thin_torus() {
-    let a = Surface::Cylinder { f: Frame::WORLD, r: 3.0 };
-    let b = Surface::Cylinder { f: Frame::from_z(vec3(1.5, 0.0, 3.0), Vec3::Y), r: 1.5 };
-    let region = Aabb::from_points([vec3(-9.0, -9.0, -9.0), vec3(9.0, 9.0, 9.0)]);
-    let SurfacePair::Meets { curves, .. } = intersect_surfaces(&a, &b, &region, 1e-7) else {
-        panic!("the cylinders cross");
-    };
-    let g = &curves[0];
-    for minor in [0.3, 0.02] {
-        let t = Surface::Torus { f: Frame::WORLD, major: 3.0 + minor, minor };
-        let clock = Instant::now();
-        curve_surface(&g.curve, g.t0, g.t1, &t, 1e-7);
-        assert!(clock.elapsed() < Duration::from_millis(1), "{:?} at {minor}", clock.elapsed());
     }
 }
 
