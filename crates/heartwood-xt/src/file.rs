@@ -4,6 +4,7 @@ use crate::error::{ErrorKind, NodeName, Result, XtError};
 use crate::layout::{BASE, Field, Layout, Lookup, Times, lookup, name_of};
 use crate::scan::{Scan, place};
 use std::collections::HashMap;
+use std::collections::hash_map::Entry;
 
 /// A layout with the place of each field among the numbers of a node.
 #[derive(Debug)]
@@ -29,7 +30,7 @@ impl Placed {
 }
 
 #[derive(Clone, Copy, Debug)]
-struct Entry {
+struct Start {
     kind: u16,
     index: u32,
     /// Where it starts in the file.
@@ -48,7 +49,7 @@ pub struct File<'a> {
     /// The name of the schema, such as `SCH_3000310_30000_13006`.
     pub schema: String,
     layouts: HashMap<u16, Placed>,
-    nodes: Vec<Entry>,
+    nodes: Vec<Start>,
     /// All numbers of all nodes, one after the other. Letters, truth values and
     /// indices are numbers too, and what is missing is not a number.
     values: Vec<f64>,
@@ -142,15 +143,22 @@ impl<'a> File<'a> {
         let at = s.pos;
         let kind = s.short()?;
         if kind == 1 {
-            return Ok(false);
+            // The last node is a one and a zero. A file that was cut off can end with
+            // the first digit of a larger number.
+            return match s.pointer()? {
+                0 => Ok(false),
+                _ => Err(s.error("the file does not end the way it should")),
+            };
         }
         let kind = u16::try_from(kind).map_err(|_| s.error("this is no type of a node"))?;
-        if !self.layouts.contains_key(&kind) {
-            let layout =
-                if carried { carried_layout(s, kind)? } else { known_layout(s, kind, version)? };
-            self.layouts.insert(kind, Placed::new(layout));
-        }
-        let layout = &self.layouts[&kind].layout;
+        let layout = match self.layouts.entry(kind) {
+            Entry::Occupied(l) => l.into_mut(),
+            Entry::Vacant(l) => l.insert(Placed::new(match carried {
+                true => carried_layout(s, kind)?,
+                false => known_layout(s, kind, version)?,
+            })),
+        };
+        let layout = &layout.layout;
         let count = if layout.varies() { s.int()? } else { 0 };
         if count < 0 || count as usize > s.left() {
             return Err(s.error("a list is longer than the file"));
@@ -173,7 +181,7 @@ impl<'a> File<'a> {
         for _ in 0..user {
             s.int()?;
         }
-        self.nodes.push(Entry { kind, index, at, from });
+        self.nodes.push(Start { kind, index, at, from });
         Ok(true)
     }
 
@@ -362,7 +370,7 @@ pub struct Node<'f> {
 }
 
 impl<'f> Node<'f> {
-    fn entry(&self) -> Entry {
+    fn entry(&self) -> Start {
         self.file.nodes[self.i]
     }
     pub fn file(&self) -> &'f File<'f> {

@@ -60,7 +60,7 @@ pub enum Shape {
         base: Arc<Shape>,
         d: f64,
     },
-    Blend(Blend),
+    Blend(Box<Blend>),
 }
 
 /// A surface for one face.
@@ -315,7 +315,7 @@ impl<'f> Geometry<'f> {
                 }
                 exact(Surface::Torus { f, major, minor })
             }
-            56 => Ok(Shape::Blend(self.blend(n, depth)?)),
+            56 => Ok(Shape::Blend(Box::new(self.blend(n, depth)?))),
             60 => {
                 let base = self.surface(n.need("surface")?, depth + 1)?;
                 let d = n.need_real("offset")? * 1e3;

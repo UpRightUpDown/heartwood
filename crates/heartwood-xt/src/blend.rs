@@ -99,7 +99,7 @@ fn touch(sides: &[Surface; 2], at: [f64; 2], guess: Point, across: Vec3) -> Opti
         if !(step.norm() < 4.0 * at[0].abs()) {
             return None;
         }
-        c = c + step;
+        c += step;
     }
     None
 }
@@ -204,7 +204,7 @@ impl Ball {
             let more = if self.closed { 0.0 } else { margin * (face.1 - face.0) };
             for close in CLOSER {
                 match self.spline((face.0 - more, face.1 + more), close)? {
-                    Tried::Done(s) => return Ok(s),
+                    Tried::Done(s) => return Ok(*s),
                     Tried::Rough => {}
                     Tried::Lost => break,
                 }
@@ -246,13 +246,13 @@ impl Ball {
         let Some(t) = self.place(u) else { return Ok(Tried::Lost) };
         let same = s.normal(u, v).dot(s.eval(u, v) - t.centre) > 0.0;
         let surface = SurfaceIn::Patch(Arc::new(s));
-        Ok(Tried::Done(Fitted { surface, same, off: report.max_error }))
+        Ok(Tried::Done(Box::new(Fitted { surface, same, off: report.max_error })))
     }
 }
 
 /// What became of a spline.
 enum Tried {
-    Done(Fitted),
+    Done(Box<Fitted>),
     Rough,
     /// The ball found no place somewhere.
     Lost,
@@ -313,9 +313,13 @@ impl<'f> Geometry<'f> {
         } else {
             self.spend(n, 64 * points.len())?;
             let closed = points[0] == points[points.len() - 1];
+            // The surfaces have to reach everything that the ball does.
+            let steps = [Vec3::X, Vec3::Y, Vec3::Z].map(|d| d * (1.5 * r));
+            let round = |&p: &Point| steps.into_iter().flat_map(move |d| [p + d, p - d]);
+            let near: Vec<Point> = points.iter().flat_map(round).collect();
             let side = |i: usize| {
                 let s = n.need_at("surface", i).ok()?;
-                self.reaching(s, &points, depth + 1)
+                self.reaching(s, &near, depth + 1)
             };
             match (side(0), side(1)) {
                 (Some(a), Some(b)) => Ball::new([a, b], r, &points, closed),

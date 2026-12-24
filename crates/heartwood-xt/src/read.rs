@@ -10,7 +10,7 @@ use heartwood::math::Transform;
 use heartwood::math::vec::vec3;
 use heartwood_step::given::{CHECK_TOL, verify};
 use heartwood_step::{Assembly, Child, Part, Solid};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 const ASSEMBLY: u16 = 10;
 const INSTANCE: u16 = 11;
@@ -118,16 +118,18 @@ impl<'f> Reader<'f> {
     }
 
     fn run(&mut self) {
-        let mut inner = HashMap::new();
+        let mut inner = HashSet::new();
         for n in self.file.nodes().filter(|n| n.kind() == INSTANCE) {
-            inner.insert(n.pointer("part"), ());
+            inner.insert(n.pointer("part"));
         }
         let is_part = |n: &Node| matches!(n.kind(), ASSEMBLY | BODY);
         let parts: Vec<Node> = self.file.nodes().filter(is_part).collect();
         self.out.bodies = parts.iter().filter(|n| n.kind() == BODY).count();
-        // Those that lie in no other one come first, and then those in a circle.
-        let (tops, rest): (Vec<Node>, Vec<Node>) =
-            parts.into_iter().partition(|n| !inner.contains_key(&n.index()));
+        // Those that lie in no other one come first, and then those in a circle, from
+        // which everything in them is reached.
+        let (tops, mut rest): (Vec<Node>, Vec<Node>) =
+            parts.into_iter().partition(|n| !inner.contains(&n.index()));
+        rest.sort_by_key(|n| n.kind());
         for n in tops.into_iter().chain(rest) {
             if self.parts.contains_key(&n.index()) {
                 continue;
@@ -220,7 +222,7 @@ impl<'f> Reader<'f> {
             return out;
         }
         let mut at = n.follow("sub_instance");
-        let mut seen = std::collections::HashSet::new();
+        let mut seen = HashSet::new();
         while let Some(i) = at {
             // An instance belongs to one assembly only.
             let mine = i.kind() == INSTANCE && i.pointer("assembly") == n.index();

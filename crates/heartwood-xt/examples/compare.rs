@@ -254,7 +254,7 @@ fn main() {
         println!("  {ms:8.1} ms {path}");
     }
     let mut why: Vec<_> = t.why.into_iter().collect();
-    why.sort_by(|a, b| b.1.cmp(&a.1));
+    why.sort_by_key(|w| std::cmp::Reverse(w.1));
     for (m, n) in why.iter().take(40) {
         println!("{n:6}  {m}");
     }

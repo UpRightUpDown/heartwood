@@ -399,12 +399,13 @@ impl<'f> Geometry<'f> {
 mod tests {
     use super::*;
     use heartwood::math::Frame;
+    use std::f64::consts::TAU;
 
     #[test]
     fn a_curve_through_points_follows_a_circle() {
         let f = Frame::from_z(vec3(1.0, 2.0, 3.0), vec3(0.3, 1.0, -0.2));
         let points: Vec<Point> =
-            (0..=16).map(|i| around(&f, i as f64 * std::f64::consts::TAU / 16.0, 10.0)).collect();
+            (0..=16).map(|i| Curve::Circle { f, r: 10.0 }.eval(i as f64 * TAU / 16.0)).collect();
         let c = through(&points, &directions(&points, true).unwrap(), true).unwrap();
         let (lo, hi) = c.domain();
         for i in 0..1000 {
