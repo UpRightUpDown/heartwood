@@ -36,3 +36,13 @@ debug = false
 lto = false
 codegen-units = 64
 incremental = true
+
+# For WebAssembly modules that a page downloads. There a panic ends the module
+# in any case.
+[profile.web]
+inherits = "release"
+debug = false
+strip = true
+lto = "fat"
+codegen-units = 1
+panic = "abort"
