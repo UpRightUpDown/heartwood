@@ -712,11 +712,11 @@ impl Solid<'_, '_, '_> {
         // one of the two has to be turned.
         let mut near: Vec<Vec<(usize, u32, bool)>> = vec![Vec::new(); self.raw.len()];
         for (edge, u) in uses.iter().enumerate() {
-            if let &[(a, x), (b, y)] = &u[..] {
-                if a != b {
-                    near[a].push((b, edge as u32, x == y));
-                    near[b].push((a, edge as u32, x == y));
-                }
+            if let &[(a, x), (b, y)] = &u[..]
+                && a != b
+            {
+                near[a].push((b, edge as u32, x == y));
+                near[b].push((a, edge as u32, x == y));
             }
         }
         let mut side: Vec<Option<bool>> = vec![None; self.raw.len()];

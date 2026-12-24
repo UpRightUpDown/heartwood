@@ -277,6 +277,6 @@ mod tests {
             text.ends_with(&format!(r#""buffers":[{{"byteLength":{bin}}}]}}"#))
                 || text.ends_with(' ')
         );
-        assert_eq!(u32_at(&file(|w| glb(&[], w)), 8) % 4, 0);
+        assert_eq!(u32_at(&file(|w| glb::<Mesh>(&[], w)), 8) % 4, 0);
     }
 }
