@@ -57,23 +57,26 @@ class Bridge(Kernel):
         if os.name == "nt": os.add_dll_directory(folder)
         lib = self.lib = ctypes.CDLL(os.path.join(folder, file))
         lib.message.restype = ctypes.c_char_p
-        for f in (lib.solid, lib.boolean, lib.read): f.restype = ctypes.c_void_p
+        for f in (lib.solid, lib.combine, lib.read): f.restype = ctypes.c_void_p
         for f in (lib.read, lib.drop_solid, lib.drop_triangles): f.argtypes = [ctypes.c_void_p]
         lib.points.argtypes = lib.corners.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
         lib.solid.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_void_p, ctypes.c_int]
         kernel = self
         class Solid:
             def __init__(self, at):
-                if not at: raise RuntimeError(kernel.lib.message().decode(errors="replace"))
                 self.at = at
-            def __del__(self): kernel.lib.drop_solid(self.at)
+                if at: return
+                said = kernel.lib.message().decode(errors="replace")
+                # The bridge says so when the kernel cannot take that many solids in one operation.
+                raise Unsupported if said.startswith(("only two", "more than 32")) else RuntimeError(said)
+            def __del__(self): self.at and kernel.lib.drop_solid(self.at)
         self.Solid = Solid
     def make(self, s):
         P, T = triangles(s)
         P, T = np.ascontiguousarray(P), np.ascontiguousarray(T)
         return self.Solid(self.lib.solid(P.ctypes.data, len(P), T.ctypes.data, len(T)))
     def boolean(self, op, all_):
-        return self.Solid(self.lib.boolean(OPS[op], (ctypes.c_void_p * len(all_))(*[s.at for s in all_]), len(all_)))
+        return self.Solid(self.lib.combine(OPS[op], (ctypes.c_void_p * len(all_))(*[s.at for s in all_]), len(all_)))
     def union(self, a, b): return self.boolean("union", [a, b])
     def common(self, a, b): return self.boolean("common", [a, b])
     def cut(self, a, b): return self.boolean("cut", [a, b])

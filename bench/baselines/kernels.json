@@ -119,6 +119,12 @@
     "runner": "keel",
     "threads": false
   },
+  "brepkit": {
+    "title": "brepkit 4.12.12",
+    "licence": "AGPL-3.0",
+    "runner": "brepkit",
+    "threads": true
+  },
   "vcad": {
     "title": "vcad-kernel 0.10.0",
     "licence": "MIT",

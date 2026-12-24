@@ -37,7 +37,8 @@ EXPORT const char* message() { return said.c_str(); }
 EXPORT void* solid(const double* p, int points, const uint32_t* t, int count) {
     return guarded([&]() -> void* { return make_solid({{p, p + 3 * points}, {t, t + 3 * count}}).release(); });
 }
-EXPORT void* boolean(int op, const Solid* const* all, int count) {
+// Not called `boolean`, which is a type in the headers of Windows.
+EXPORT void* combine(int op, const Solid* const* all, int count) {
     return guarded([&]() -> void* { return make_boolean(Op(op), {all, all + count}).release(); });
 }
 EXPORT void* read(const Solid* s) { return guarded([&]() -> void* { return new Triangles(triangles(*s)); }); }

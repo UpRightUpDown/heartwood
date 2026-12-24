@@ -89,7 +89,7 @@ EXPORT void* shape(int kind, const double* p, int n, double h, const double* f) 
         return build(c, at(0), at(3), at(6), at(9), h, kind >= 2);
     });
 }
-EXPORT void* boolean(int op, Solid* const* all, int count) {
+EXPORT void* combine(int op, Solid* const* all, int count) {
     return guarded([&]() -> void* {
         if (count != 2) throw std::runtime_error("only two at a time");
         auto s = std::make_unique<Solid>();

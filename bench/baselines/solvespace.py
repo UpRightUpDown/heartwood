@@ -12,15 +12,15 @@ class SolveSpace(Kernel):
         folder = os.path.abspath(os.environ.get("BENCH_BRIDGES", "."))
         lib = self.lib = ctypes.CDLL(os.path.join(folder, {"nt": "solvespace_bridge.dll", "posix": "libsolvespace_bridge.so"}[os.name]))
         lib.message.restype = ctypes.c_char_p
-        lib.shape.restype = lib.boolean.restype = ctypes.c_void_p
+        lib.shape.restype = lib.combine.restype = ctypes.c_void_p
         lib.shape.argtypes = [ctypes.c_int, ctypes.c_void_p, ctypes.c_int, ctypes.c_double, ctypes.c_void_p]
         lib.measure.argtypes = [ctypes.c_void_p] * 3
         lib.drop_solid.argtypes = [ctypes.c_void_p]
         class Solid:
             def __init__(self, at):
-                if not at: raise RuntimeError(lib.message().decode(errors="replace"))
                 self.at = at
-            def __del__(self): lib.drop_solid(self.at)
+                if not at: raise RuntimeError(lib.message().decode(errors="replace"))
+            def __del__(self): self.at and lib.drop_solid(self.at)
         self.Solid = Solid
     def make(self, s):
         k, x, z = s["kind"], *(np.array(s.get(n, d), float) for n, d in (("x", (1, 0, 0)), ("z", (0, 0, 1))))
@@ -34,7 +34,7 @@ class SolveSpace(Kernel):
         else: raise Unsupported
         p, f = np.array(p, float), np.concatenate([np.array(s["at"], float), x, np.cross(z, x), z])
         return self.Solid(self.lib.shape(kind, p.ctypes.data, len(p) // 2, float(h), f.ctypes.data))
-    def boolean(self, op, a, b): return self.Solid(self.lib.boolean(op, (ctypes.c_void_p * 2)(a.at, b.at), 2))
+    def boolean(self, op, a, b): return self.Solid(self.lib.combine(op, (ctypes.c_void_p * 2)(a.at, b.at), 2))
     def union(self, a, b): return self.boolean(0, a, b)
     def common(self, a, b): return self.boolean(1, a, b)
     def cut(self, a, b): return self.boolean(2, a, b)

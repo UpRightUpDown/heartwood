@@ -147,8 +147,11 @@ def main():
             continue
         path = os.path.join(RESULTS, name + ".json")
         old = json.load(open(path, encoding="utf-8")) if os.path.exists(path) else {}
+        # Rows of cases that are gone, or have another number now, say nothing.
+        known = {c["name"] for c in cases}
+        for part in ("time", "memory"): old[part] = [r for r in old.get(part, []) if r["case"] in known]
         out = dict(kernel=name, title=k["title"], machine=f"{platform.system()} {platform.release()}, {ALL} threads",
-                   time=old.get("time", []), memory=old.get("memory", []), fuzz=old.get("fuzz"))
+                   time=old["time"], memory=old["memory"], fuzz=old.get("fuzz"))
         def save():
             row = lambda r: json.dumps(r, ensure_ascii=False)
             parts = [f"{row(key)}: " + ("[\n" + ",\n".join(map(row, v)) + "\n]" if isinstance(v, list) else row(v)) for key, v in out.items()]
