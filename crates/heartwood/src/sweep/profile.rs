@@ -141,6 +141,11 @@ impl Wire {
     pub fn next(&self, k: usize) -> usize {
         if k + 1 == (self.first + self.len) as usize { self.first as usize } else { k + 1 }
     }
+    /// The segment before `k`.
+    #[inline]
+    pub fn before(&self, k: usize) -> usize {
+        if k == self.first as usize { self.range().end - 1 } else { k - 1 }
+    }
 }
 
 /// A checked flat region: one or more outer boundaries, each with any number of

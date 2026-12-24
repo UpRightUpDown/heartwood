@@ -6,8 +6,9 @@ mod ways;
 use super::*;
 use crate::audit::{Rng, audit_body, audit_boolean};
 use crate::boolean::{Op, boolean};
+use crate::geom::{Curve, Surface};
 use crate::math::vec::vec3;
-use crate::math::{Frame, Point, Transform, Vec3, sin_cos};
+use crate::math::{Frame, Point, Transform, Vec3, sin_cos, sq};
 use crate::primitives::{block_between, cylinder, sphere};
 use crate::topo::{Body, check};
 use crate::{mass, mesh};
@@ -481,6 +482,52 @@ fn drafted_walls() {
     sound(&extrude_drafted(&half, 2.0, 0.0).unwrap(), [4, 6, 4]);
 }
 
+/// A disc without a part of another one. The rims meet in two sharp corners.
+fn bitten(f: Frame, size: f64) -> Profile {
+    let at = |x: f64, y: f64| Vec2 { x: x * size, y: y * size };
+    let y = (16.0f64 - 6.25).sqrt();
+    let mut d = Profile::on(f);
+    d.move_to(at(2.5, y)).arc_to(at(0.0, 0.0), at(2.5, -y), Turn::Left);
+    d.arc_to(at(5.0, 0.0), at(2.5, y), Turn::Right).close();
+    d.build().unwrap()
+}
+
+/// With a small draft, two cones share a piece of a conic that is far larger than
+/// the body.
+#[test]
+fn small_drafts_of_sharp_corners() {
+    let half = |size: f64| {
+        let mut d = Profile::on(tilted());
+        d.move_to(Vec2 { x: 4.0 * size, y: 0.0 });
+        d.arc_to(Vec2 { x: 0.0, y: 0.0 }, Vec2 { x: -4.0 * size, y: 0.0 }, Turn::Left).close();
+        d.build().unwrap()
+    };
+    // Areas after all outlines have moved in by `d`, for a size of one.
+    let bite = |d: f64| PI * sq(4.0 - d) - lens(4.0 - d, 4.0 + d, 5.0);
+    let cut = |d: f64| {
+        let w = (sq(4.0 - d) - sq(d)).sqrt();
+        sq(4.0 - d) * crate::math::atan2(w, d) - d * w
+    };
+    for size in [1.0, 100.0, 6000.0] {
+        let cases: [(_, &dyn Fn(f64) -> f64); 2] =
+            [(bitten(tilted(), size), &bite), (half(size), &cut)];
+        for (k, (p, area)) in (2..=18).flat_map(|k| cases.iter().map(move |c| (k, c))) {
+            let draft = crate::math::powf(10.0, -0.5 * f64::from(k));
+            let (s, c) = sin_cos(draft);
+            for (h, draft, lean) in [(2.0, draft, s / c), (-3.0, -draft, -s / c)] {
+                let b = extrude_drafted(p, h * size, draft)
+                    .unwrap_or_else(|e| panic!("size {size}, draft {draft}: {e}"));
+                check(&b, 1e-9f64.max(1e-14 * size)).unwrap();
+                audit_body(&b).unwrap();
+                let want = integral(|z| area(z * lean), h.abs());
+                // The mass of cones with a far apex is a little rough.
+                let got = mass::volume(&b) / size / size / size;
+                assert!((got / want - 1.0).abs() < 1e-10, "draft {draft}: {got}, not {want}");
+            }
+        }
+    }
+}
+
 #[test]
 fn drafts_that_use_up_a_wall_are_refused() {
     let id = |wire, segment| SegmentId { wire, segment };
@@ -533,6 +580,51 @@ fn drafts_that_use_up_a_wall_are_refused() {
     assert!(collapse(&p, 0.55, 1.0).is_some());
     assert_eq!(extrude_drafted(&p, 1.0, FRAC_PI_2).unwrap_err(), SweepError::BadDraft);
     assert_eq!(extrude_drafted(&p, 0.0, 0.1).unwrap_err(), SweepError::Flat);
+}
+
+/// A plate whose lower side has a step: an arc of radius `r1` around a point `y1`
+/// over the step, a line, and an arc of radius `r2` that turns the other way. The
+/// line is as long as it takes to have `left` of it after a move by `d`. Also says
+/// how long it is after any other move.
+fn step(f: Frame, [r1, y1, r2, y2]: [f64; 4], d: f64, left: f64) -> (Draw, impl Fn(f64) -> f64) {
+    let arcs = move |d: f64| {
+        let (a, b) = (r1 * r1 - y1 * y1, r2 * r2 - y2 * y2);
+        (a - 2.0 * d * (r1 - y1)).sqrt() + (b + 2.0 * d * (r2 + y2)).sqrt()
+    };
+    let whole = left + arcs(d);
+    let long = whole - arcs(0.0);
+    let (c, e) = (-(r1 * r1 - y1 * y1).sqrt(), long + (r2 * r2 - y2 * y2).sqrt());
+    let far = 5.0 * (r1 + r2);
+    let mut p = Profile::on(f);
+    p.move_to((-far, y1 - r1)).line_to((c, y1 - r1));
+    p.arc_to((c, y1), (0.0, 0.0), Turn::Left).line_to((long, 0.0));
+    p.arc_to((e, y2), (e - r2, y2), Turn::Right);
+    p.line_to((e - r2, far)).line_to((-far, far)).close();
+    (p, move |d| whole - arcs(d))
+}
+
+#[test]
+fn a_draft_that_uses_up_a_wall_for_a_while_is_refused() {
+    let (sizes, d) = ([66.528, 53.305, 89.035, 74.247], 57.878);
+    let far = Frame::from_zx(vec3(4e4, -7e4, 1e4), vec3(0.3, -0.5, 0.8), vec3(1.0, 0.2, 0.0));
+    for f in [W, tilted(), far] {
+        let (p, line) = step(f, sizes, d, 0.02);
+        let p = p.build().unwrap();
+        let drafted = |d: f64| extrude_drafted(&p, 2.0 * d, crate::math::atan2(0.5, 1.0));
+        // The line has some length at both ends and at the eighths between them,
+        // but not all the way.
+        assert!((0..=8).all(|i| line(d * i as f64 / 8.0) > 0.019));
+        assert!(line(50.73) > 0.0 && line(50.74) < 0.0 && line(57.84) < 0.0 && line(57.85) > 0.0);
+        for d in [10.0, 50.0, 50.73] {
+            let b = drafted(d).unwrap();
+            check(&b, 1e-9).unwrap();
+            audit_body(&b).unwrap();
+        }
+        for d in [50.74, 54.868, 57.84, 57.85, d] {
+            let id = SegmentId { wire: 0, segment: 2 };
+            assert_eq!(drafted(d).unwrap_err(), SweepError::Collapses(id), "{d}");
+        }
+    }
 }
 
 // ----------------------------------------------------------------- revolutions
@@ -1176,6 +1268,11 @@ fn booleans_of_drafted_extrusions() {
     let mut d = Profile::on(Frame { o: vec3(0.0, 0.0, -1.3), ..W });
     d.rounded_rectangle((-3.0, -1.7), (3.0, 1.9), 0.8);
     combine_with_everything(&extrude_drafted(&d.build().unwrap(), 2.7, 0.1).unwrap());
+    // The edges between two cones are free-form curves here.
+    let f = Frame { o: vec3(0.0, 0.0, -1.0), ..W };
+    let b = extrude_drafted(&bitten(f, 1.0), 2.7, 1e-4).unwrap();
+    assert_eq!(b.edges().filter(|e| matches!(e.1.geom.curve, Curve::Nurbs(_))).count(), 2);
+    combine_with_everything(&b);
 }
 
 #[test]
@@ -1469,6 +1566,67 @@ fn random_drafts() {
         close(mass::volume(&b), h * (area - 0.5 * d * length + d * d * turn / 3.0), "volume");
     }
     assert!(fine >= 20, "only {fine} of 80 were tried");
+}
+
+/// Where a drafted body is made, every lower one is made as well, because it is a
+/// part of it. The areas at the tops of the lower ones add up to the volume.
+#[test]
+fn random_drafts_with_arcs() {
+    let mut rng = Rng::new(8);
+    let (mut fine, mut worst) = (0, 0.0f64);
+    for i in 0..120 {
+        let size = any_size(&mut rng);
+        let sketch = Sketch::random(&mut rng, size, true);
+        let f = any_frame(&mut rng, 2.0 * size);
+        let Ok(p) = sketch.draw(f, &mut rng).build() else { continue };
+        if sketch.scattered() {
+            continue;
+        }
+        let (h, draft) = (size * (0.05 + 0.4 * rng.unit()), 0.6 * (rng.unit() - 0.5));
+        let Ok(b) = extrude_drafted(&p, h, draft) else { continue };
+        fine += 1;
+        check(&b, 1e-9).unwrap_or_else(|e| panic!("{i}, size {size}: {e}"));
+        audit_body(&b).unwrap_or_else(|e| {
+            panic!("{i}, size {size}, height {h}, draft {draft}: {e:?}\n{:#?}", p.segs)
+        });
+        let bottom = sketch.measures()[0];
+        let top = |h: f64| {
+            let b = extrude_drafted(&p, h, draft).unwrap_or_else(|e| panic!("{i} {h}: {e}"));
+            let flat = |s: &Surface| matches!(s, Surface::Plane(g) if g.z.cross(f.z).norm() < 1e-9);
+            let caps = b.faces().filter(|(_, face)| flat(&face.surface));
+            caps.map(|(id, _)| mass::face_mass(&b, id).area).sum::<f64>() - bottom
+        };
+        let sum: f64 = mass::Rule::with(16).unit().map(|(x, w)| w * h * top(x * h)).sum();
+        worst = worst.max((mass::volume(&b) / sum - 1.0).abs());
+    }
+    println!("{fine} drafts, volumes off by {worst:.1e} at most");
+    assert!(fine >= 20, "only {fine} of 120 were tried");
+    // An arc that is nearly used up makes the area a rough function of the height.
+    assert!(worst < 1e-6, "a volume is off by {worst:.1e}");
+}
+
+#[test]
+fn random_drafts_that_use_up_a_wall_for_a_while() {
+    let mut rng = Rng::new(10);
+    let mut seen = [0; 2];
+    for i in 0..3000 {
+        let mut any = |a: f64, b: f64| a + (b - a) * rng.unit();
+        let (r1, r2) = (any(1.0, 90.0), any(1.0, 90.0));
+        let (y1, y2) = (r1 * any(0.3, 0.98), r2 * any(0.3, 0.98));
+        // As far as the first arc still reaches the line, and the second one still
+        // goes up from it.
+        let d = any(0.5, 0.999) * (0.5 * (r1 + y1)).min(y2);
+        let (p, line) = step(W, [r1, y1, r2, y2], d, d * crate::math::powf(10.0, any(-5.0, -1.0)));
+        let least = (0..=2000).map(|k| line(d * k as f64 / 2000.0)).fold(f64::INFINITY, f64::min);
+        // It has to be there at the start, and samples cannot settle close cases.
+        if line(0.0) < 1e-3 || least.abs() < 1e-4 {
+            continue;
+        }
+        let made = extrude_drafted(&p.build().unwrap(), d, crate::math::atan2(1.0, 1.0));
+        assert_eq!(made.is_ok(), least > 0.0, "{i}: {least} {:?}", made.err());
+        seen[usize::from(least > 0.0)] += 1;
+    }
+    assert!(seen.iter().all(|&n| n > 100), "{seen:?}");
 }
 
 #[test]
