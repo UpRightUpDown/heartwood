@@ -1,10 +1,10 @@
-# Builds the bridges to the mesh kernels in C++. SOURCES is the folder with the unpacked downloads
-# that README.md names. One target for each kernel: nef, corefine, geogram_bridge, cherchi.
+# Builds the bridges to the kernels in C and C++. SOURCES is the folder with the unpacked downloads
+# that README.md names. One target for each kernel: nef, corefine, geogram_bridge, cherchi, sisl_bridge.
 cmake_minimum_required(VERSION 3.21)
 project(mesh_bridges C CXX)
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
-set(SOURCES "" CACHE PATH "folder with cgal, boost, geogram and cherchi")
+set(SOURCES "" CACHE PATH "folder with cgal, boost, geogram, cherchi and sisl")
 
 foreach(name nef corefine)
     add_library(${name} SHARED EXCLUDE_FROM_ALL cgal.cpp)
@@ -52,3 +52,8 @@ if(MSVC)
 else()
     target_compile_options(cherchi PRIVATE -frounding-math -mavx2)
 endif()
+
+add_subdirectory(${SOURCES}/sisl sisl EXCLUDE_FROM_ALL)
+add_library(sisl_bridge SHARED EXCLUDE_FROM_ALL sisl.c)
+target_include_directories(sisl_bridge PRIVATE ${SOURCES}/sisl/include)
+target_link_libraries(sisl_bridge PRIVATE sisl)

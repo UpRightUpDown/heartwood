@@ -23,7 +23,8 @@ pub mod memory;
 pub mod random;
 
 pub use case::{Case, Cases, Out};
-pub use kernel::{Error, Frame, KNOTS, Kernel, Mesh, Res, Shape, Vec3, station};
+pub use measure::aside;
+pub use kernel::{Error, Frame, KNOTS, Kernel, Mesh, Res, Shape, Sheet, Vec3, station};
 pub use measure::Times;
 
 use serde_json::json;

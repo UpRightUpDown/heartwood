@@ -1,18 +1,34 @@
-"""Fetches and builds the rivals that are written in Rust. Usage: python rivals.py FOLDER [NAME...]
+"""Fetches and builds the rivals. Usage: python rivals.py FOLDER [NAME...]
 
-FOLDER must lie outside this repository. Each kernel in kernels.json with an `adapter` gets a folder
-of its own there, at the commit that kernels.json names, and its program goes to FOLDER/bin. The
-adapters are those of the brep-conformance suite, unchanged. Only the crate that connects them to the
-suite is replaced by the one in protocol/, which can also run our cases. All kernels are built with
-the same settings as Heartwood, unless kernels.json has a reason for others.
+FOLDER must lie outside this repository. Each kernel gets a folder of its own there, at the commit
+that kernels.json names, and its program goes to FOLDER/bin. A kernel with an `adapter` runs through
+the adapter of the brep-conformance suite, unchanged. Only the crate that connects it to the suite is
+replaced by the one in protocol/, which can also run our cases. A kernel with a `runner` has a small
+program in runners/. All kernels are built with the same settings as Heartwood, unless kernels.json
+has a reason for others.
+
+The mesh kernels and SISL, which are in C and C++, come together under the name `bridges`. They need CMake and a C++ compiler, and
+a Python environment of their own, which this script makes.
 
 This runs the build scripts of the downloaded code. We read those of the listed commits.
 """
-import json, os, shutil, subprocess, sys, time
+import hashlib, json, os, shutil, subprocess, sys, tarfile, time, urllib.request, venv, zipfile
 from common import HERE
 
 EXE = ".exe" if os.name == "nt" else ""
 PROFILE = {"lto": '"thin"', "codegen-units": "4", "debug": "false"}
+
+GITHUB = "https://github.com/"
+ARCHIVES = [      # where from, its SHA-256, the folder it goes to, how many leading folders to drop, and which part
+    ("CGAL/cgal/releases/download/v6.2.1/CGAL-6.2.1-library.zip", "db49ffa9d2c5a3386e0725983bf3478e3fd2ade43553f8fc3900e18554decd49", "cgal", 0, ""),
+    ("CGAL/cgal/releases/download/v6.2.1/CGAL-6.2.1-win64-auxiliary-libraries-gmp-mpfr.zip", "606e242c7d3b2dcdd7a04143282b4594debbe6d182f9b094ece0f3c8c6bc7988", "cgal", 0, ""),
+    ("boostorg/boost/releases/download/boost-1.93.0/boost-1.93.0-b2-nodocs.tar.gz", "cf649f7bb8113fcafbe5741727e70b39101c231247d20155a180de6c8f4ddb1d", "boost", 1, "boost-1.93.0/boost/"),
+]
+REPOSITORIES = [
+    ("BrunoLevy/geogram", "4a80bf36d5c0662931c95c69b787868d5c419138", "geogram"),
+    ("gcherchi/InteractiveAndRobustMeshBooleans", "7bd6c2697695f555f9a15d7e154e084d841316f0", "cherchi"),
+    ("SINTEF-Geometry/SISL", "3eab298aa2eb42da61378ce99e1b36764a9bc942", "sisl"),
+]
 
 def fetch(url, commit, folder, only=()):
     """One commit without its history. `only` names the parts to check out, as git's sparse patterns."""
@@ -25,10 +41,13 @@ def fetch(url, commit, folder, only=()):
     git("checkout", "-q", "FETCH_HEAD")
 
 def build(name, k, top):
-    folder = os.path.join(top, name)
-    fetch(*k["adapter"], folder)
+    folder, settings = os.path.join(top, name), {}
     here = lambda *p: os.path.join(*p).replace("\\", "/")
-    settings = {'patch.crates-io.brep-protocol.path': json.dumps(here(HERE, "protocol"))}
+    if "adapter" in k:
+        fetch(*k["adapter"], folder)
+        settings['patch.crates-io.brep-protocol.path'] = json.dumps(here(HERE, "protocol"))
+        code = folder
+    else: code = os.path.join(HERE, "runners", k["runner"])
     for s in k.get("sources", ()):
         source = os.path.join(top, name + "-source")
         fetch(s["url"], s["commit"], source, s.get("only", ()))
@@ -36,19 +55,61 @@ def build(name, k, top):
             settings[f'patch."{s["url"]}".{crate}.path'] = json.dumps(here(source, path))
     for key, v in dict(PROFILE, **k.get("profile", {})).items(): settings[f"profile.release.{key}"] = v
     cmd = ["cargo"] + [x for key, v in settings.items() for x in ("--config", f"{key}={v}")]
-    env = dict(os.environ, RUSTUP_TOOLCHAIN=os.environ.get("RUSTUP_TOOLCHAIN", "stable"))
+    env = dict(os.environ, RUSTUP_TOOLCHAIN=os.environ.get("RUSTUP_TOOLCHAIN", "stable"), CARGO_TARGET_DIR=os.path.join(folder, "target"))
     start = time.time()
-    subprocess.run(cmd + ["build", "--release", "-j", os.environ.get("BUILD_JOBS", "3")], cwd=folder, env=env, check=True)
+    subprocess.run(cmd + ["build", "--release", "-j", os.environ.get("BUILD_JOBS", "3")], cwd=code, env=env, check=True)
     out = os.path.join(folder, "target", "release")
-    program = next(f for f in os.listdir(out) if f.endswith("-adapter" + EXE))
+    program = next(f for f in os.listdir(out) if f.endswith("-adapter" + EXE) or f == f"bench-{k.get('runner')}{EXE}")
     os.makedirs(os.path.join(top, "bin"), exist_ok=True)
     shutil.copy(os.path.join(out, program), os.path.join(top, "bin", name + EXE))
     print(f"{name}: built in {time.time() - start:.0f} s", flush=True)
+
+def unpack(url, digest, folder, drop, part):
+    """Downloads an archive, checks it, and unpacks it without its first folders."""
+    done = os.path.join(folder, os.path.basename(url) + ".done")
+    if os.path.exists(done): return
+    data = urllib.request.urlopen(GITHUB + url).read()
+    if hashlib.sha256(data).hexdigest() != digest: raise ValueError(f"{url} is not the file that we know")
+    os.makedirs(folder, exist_ok=True)
+    path = os.path.join(folder, os.path.basename(url))
+    with open(path, "wb") as f: f.write(data)
+    if path.endswith(".zip"): zipfile.ZipFile(path).extractall(folder)
+    else:
+        with tarfile.open(path) as t:
+            for m in t:
+                if not m.name.startswith(part): continue
+                m.name = "/".join(m.name.split("/")[drop:])
+                t.extract(m, folder, filter="data")
+    os.remove(path)
+    open(done, "w").close()
+
+def bridges(top):
+    start, sources, out = time.time(), os.path.join(top, "bridge-sources"), os.path.join(top, "bridge-build")
+    env = os.path.join(top, "python")
+    python = os.path.join(env, "Scripts" if EXE else "bin", "python" + EXE)
+    if not os.path.exists(python): venv.create(env, with_pip=True)
+    subprocess.run([python, "-m", "pip", "install", "-q", "--only-binary", ":all:", "libigl==2.6.3", "numpy", "psutil"], check=True)
+    for url, digest, folder, drop, part in ARCHIVES: unpack(url, digest, os.path.join(sources, folder), drop, part)
+    for url, commit, folder in REPOSITORIES:
+        fetch(GITHUB + url, commit, os.path.join(sources, folder))
+        subprocess.run(["git", "-C", os.path.join(sources, folder), "submodule", "update", "-q", "--init", "--depth", "1"], check=True)
+    subprocess.run(["cmake", "-S", os.path.join(HERE, "bridges"), "-B", out, "-DSOURCES=" + sources.replace("\\", "/"), "-DCMAKE_BUILD_TYPE=Release"], check=True)
+    ready = os.path.join(top, "bridges")
+    os.makedirs(ready, exist_ok=True)
+    for target in ("corefine", "nef", "geogram_bridge", "cherchi", "sisl_bridge"):
+        try: subprocess.run(["cmake", "--build", out, "--config", "Release", "--target", target, "-j", os.environ.get("BUILD_JOBS", "3")], check=True)
+        except subprocess.CalledProcessError as e: print(f"{target}: NOT built: {e}", flush=True)
+    for place in (out, os.path.join(sources, "cgal", "auxiliary", "gmp", "bin")):
+        for folder, _, files in os.walk(place):
+            for f in files:
+                if f.endswith((".dll", ".so")) and "debug" not in folder.lower(): shutil.copy(os.path.join(folder, f), ready)
+    print(f"bridges: built in {time.time() - start:.0f} s", flush=True)
 
 if __name__ == "__main__":
     if len(sys.argv) < 2 or os.path.abspath(sys.argv[1]).startswith(os.path.abspath(os.path.join(HERE, "..", ".."))):
         sys.exit(__doc__)
     table = json.load(open(os.path.join(HERE, "kernels.json"), encoding="utf-8"))
-    for name in sys.argv[2:] or [n for n, k in table.items() if "adapter" in k]:
-        try: build(name, table[name], os.path.abspath(sys.argv[1]))
-        except (subprocess.CalledProcessError, StopIteration) as e: print(f"{name}: NOT built: {e}", flush=True)
+    top = os.path.abspath(sys.argv[1])
+    for name in sys.argv[2:] or [n for n, k in table.items() if "adapter" in k or "runner" in k] + ["bridges"]:
+        try: bridges(top) if name == "bridges" else build(name, table[name], top)
+        except (subprocess.CalledProcessError, StopIteration, OSError, ValueError) as e: print(f"{name}: NOT built: {e}", flush=True)

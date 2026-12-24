@@ -22,6 +22,7 @@ from OCP.BRepOffsetAPI import BRepOffsetAPI_MakeThickSolid
 from OCP.BRepPrimAPI import (BRepPrimAPI_MakeBox, BRepPrimAPI_MakeCone, BRepPrimAPI_MakeCylinder,
                              BRepPrimAPI_MakePrism, BRepPrimAPI_MakeSphere, BRepPrimAPI_MakeTorus)
 from OCP.Geom import Geom_BSplineSurface
+from OCP.GeomAPI import GeomAPI_IntSS
 from OCP.GProp import GProp_GProps
 from OCP.IntCurvesFace import IntCurvesFace_ShapeIntersector
 from OCP.OSD import OSD_ThreadPool
@@ -60,13 +61,14 @@ def axes(s, two=gp_Ax2):
 def at(s):
     """The move from the world frame to that of the shape."""
     t = gp_Trsf(); t.SetTransformation(axes(s, gp_Ax3), gp_Ax3()); return t
-def freeform(s):
+def surface(s):
     P, t = col.Array2_gp_Pnt(1, 8, 1, 8), at(s)
     for i in range(8):
         for j in range(8): P.SetValue(i + 1, j + 1, gp_Pnt(GREVILLE[i], GREVILLE[j], s["heights"][i][j]).Transformed(t))
     K, M = col.Array1_double(1, 6), col.Array1_int(1, 6)
     for i in range(6): K.SetValue(i + 1, float(KNOTS[i])); M.SetValue(i + 1, 4 if i in (0, 5) else 1)
-    return BRepBuilderAPI_MakeFace(Geom_BSplineSurface(P, K, K, M, M, 3, 3), 1e-7).Face()
+    return Geom_BSplineSurface(P, K, K, M, M, 3, 3)
+def freeform(s): return BRepBuilderAPI_MakeFace(surface(s), 1e-7).Face()
 
 
 class Occt(Kernel):
@@ -143,6 +145,15 @@ class Occt(Kernel):
         for r in rays:
             x.Perform(r, 0, 1e9); n += x.NbPnt()
         return n
+    def cross(self, a, b):
+        i = GeomAPI_IntSS(surface(a), surface(b), 1e-7)
+        if not i.IsDone(): raise RuntimeError("the intersection did not finish")
+        out = []
+        for n in range(1, i.NbLines() + 1):
+            c = i.Line(n); u, v = c.FirstParameter(), c.LastParameter()
+            # A few hundred points, to know the length. That is not part of the work.
+            out.append(aside(lambda: [c.Value(u + (v - u) * k / 400).Coord() for k in range(401)]))
+        return out
     def save(self, a, path):
         w = STEPControl_Writer(); w.Transfer(a, STEPControl_AsIs); w.Write(path)
         return path

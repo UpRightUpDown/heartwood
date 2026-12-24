@@ -118,6 +118,60 @@ def bspline_heights(net, x, y):
         return np.array(N)
     return np.einsum("ik,ij,jk->k", basis(x), np.array(net), basis(y))
 
+def crossing(upside_down=False, step=.04):
+    """How many curves the two surfaces of C24 have in common, and how long these are together."""
+    import numpy as np
+    n1, n2 = bspline_net(1), bspline_net(2)
+    lo, hi = np.array([15., 12.]), np.array([40., 40.])
+    def gap(p):
+        x, y = p.T
+        other = bspline_heights(n2, x - 15, 52 - y if upside_down else y - 12)
+        return bspline_heights(n1, x, y) - (21 - other if upside_down else other + 2)
+    e = 1e-5
+    star = np.array([[0, 0], [e, 0], [-e, 0], [0, e], [0, -e]])
+    def look(p):
+        """The gap at a point and its slope."""
+        g = gap(np.clip(p + star, lo, hi))
+        w = np.clip(p + star, lo, hi)
+        return g[0], np.array([(g[1] - g[2]) / (w[1] - w[2])[0], (g[3] - g[4]) / (w[3] - w[4])[1]])
+    def onto(p):
+        for _ in range(3):
+            g, s = look(p); p = p - s * g / (s @ s)
+        return p
+    # Every place where the sign changes along a line of a fine grid starts a curve, unless one of the
+    # curves so far has been there.
+    xs, ys = (np.linspace(l, h, 141) for l, h in zip(lo, hi))
+    X, Y = np.meshgrid(xs, ys, indexing="ij")
+    G = gap(np.stack([X.ravel(), Y.ravel()], 1)).reshape(X.shape)
+    seeds = [((X[i, j] + X[i + 1, j]) / 2, Y[i, j]) for i, j in zip(*np.nonzero(G[1:] * G[:-1] < 0))]
+    seeds += [(X[i, j], (Y[i, j] + Y[i, j + 1]) / 2) for i, j in zip(*np.nonzero(G[:, 1:] * G[:, :-1] < 0))]
+    curves = []
+    def walk(p, way):
+        out = [p]
+        while True:
+            _, s = look(p)
+            t = way * np.array([-s[1], s[0]]) / np.linalg.norm(s)
+            _, s = look(np.clip(p + t * step / 2, lo, hi))
+            t = way * np.array([-s[1], s[0]]) / np.linalg.norm(s)
+            q = p + t * step
+            if (q < lo).any() or (q > hi).any():
+                # The last bit up to the border, along the curve's direction.
+                room = [((h if d > 0 else l) - c) / d for c, d, l, h in zip(p, t, lo, hi) if d]
+                return np.array(out + [np.clip(p + t * min(r for r in room if r >= 0), lo, hi)]), False
+            p = onto(q); out.append(p)
+            if len(out) > 3 and np.linalg.norm(p - out[0]) < step: return np.array(out + [out[0]]), True
+    for s in seeds:
+        s = np.array(s)
+        if any(np.linalg.norm(c - s, axis=1).min() < .4 for c in curves): continue
+        c, closed = walk(onto(s), 1)
+        if not closed: c = np.concatenate([walk(c[0], -1)[0][::-1], c[1:]])
+        curves.append(c)
+    length = 0.
+    for c in curves:
+        p = np.column_stack([c, bspline_heights(n1, *np.clip(c, lo, hi).T)])
+        length += np.linalg.norm(np.diff(p, axis=0), axis=1).sum()
+    return len(curves), float(length)
+
 def slab_overlaps(upside_down=False, parts=400):
     """The volume of slab 1 of C13 in the box, and of slab 1 in slab 2. For C21, slab 2 hangs upside
     down over slab 1. The heights are cubic along x between the knots, so each line of the grid is

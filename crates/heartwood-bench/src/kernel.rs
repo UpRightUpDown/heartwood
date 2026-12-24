@@ -5,14 +5,15 @@
 
 use heartwood::boolean::{self, BooleanError};
 use heartwood::geom::nurbs::NurbsSurface;
-use heartwood::math::{self, Point, Transform, vec::vec2, vec::vec3};
+use heartwood::intersect::free::{Other, trace};
+use heartwood::math::{self, Aabb, Point, Transform, vec::vec2, vec::vec3};
 use heartwood::mesh::{MeshOptions, mesh};
 use heartwood::primitives as prim;
 use heartwood::query::{Side, contains_many, rays_many};
 use heartwood::sweep::{Profile, extrude, extrude_surface};
 use heartwood::topo::{Body, check};
 use heartwood_step::{ReadOptions, WriteOptions};
-use kernel_bench::{Error, Frame, KNOTS, Kernel, Mesh, Res, Shape, Vec3, station};
+use kernel_bench::{Error, Frame, KNOTS, Kernel, Mesh, Res, Shape, Sheet, Vec3, aside, station};
 
 pub struct Heartwood;
 
@@ -22,9 +23,9 @@ fn point(p: Vec3) -> Point {
 fn frame(f: &Frame) -> math::Frame {
     math::Frame { o: point(f.o), x: point(f.x), y: point(f.y), z: point(f.z) }
 }
-/// The kernel takes its tools as one slice of bodies.
+/// The kernel takes its tools as one slice of bodies, which a program has.
 fn slice(all: &[&Body]) -> Vec<Body> {
-    all.iter().map(|b| (*b).clone()).collect()
+    aside(|| all.iter().map(|b| (*b).clone()).collect())
 }
 fn done(r: Result<Body, BooleanError>) -> Res<Body> {
     Ok(r?)
@@ -112,6 +113,13 @@ impl Kernel for Heartwood {
     fn hits(&mut self, a: &Body, rays: &[(Vec3, Vec3)]) -> Res<usize> {
         let r: Vec<(Point, math::Vec3)> = rays.iter().map(|(o, d)| (point(*o), point(*d))).collect();
         Ok(rays_many(a, &r).all().len())
+    }
+    fn cross(&mut self, a: &Sheet, b: &Sheet) -> Res<Vec<Vec<Vec3>>> {
+        let s = surface(&frame(&a.at), &a.heights)?;
+        let t = surface(&frame(&b.at), &b.heights)?;
+        let all = Aabb { min: vec3(-1e3, -1e3, -1e3), max: vec3(1e3, 1e3, 1e3) };
+        let found = trace(&s, Other::Nurbs(&t), &all, heartwood::TOL)?;
+        Ok(found.lines.into_iter().map(|l| l.points.iter().map(|p| [p.x, p.y, p.z]).collect()).collect())
     }
     fn write_step(&mut self, a: &Body) -> Res<Vec<u8>> {
         let mut out = Vec::new();

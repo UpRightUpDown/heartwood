@@ -4,7 +4,7 @@ cases.md describes the cases in words and says what each kind of solid and step 
 """
 import json, math, os
 import numpy as np
-from common import (FLAT, HERE, PI, SplitMix64, bspline_heights, bspline_net, cone_cross_overlap, crossed_overlap,
+from common import (FLAT, HERE, PI, SplitMix64, bspline_heights, bspline_net, cone_cross_overlap, crossed_overlap, crossing,
                     slab_overlaps, torus_cyl_overlap)
 
 GROUPS, CASES = {}, []
@@ -155,6 +155,14 @@ def free_form():
     pair("C21/field-box", "cut", a, turned(tool, R, t), whole(1) - in_box)
     pair("C21/field-field", "cut", a, b, whole(1) - overlap)
     pair("C21/field+field", "union", a, b, whole(1) + whole(2) - overlap)
+
+def surfaces():
+    """Only the curves in which two free-form surfaces meet, for libraries that have no solids."""
+    sheet = lambda seed, at, **axes: solid("sheet", at, heights=heights(seed), **axes)
+    a = sheet(1, (0, 0, 0))
+    for name, b, upside_down in (("C24/crossing", sheet(2, (15, 12, 2)), False), ("C24/roof", sheet(2, (15, 52, 21), z=(0, 0, -1)), True)):
+        curves, length = crossing(upside_down)
+        CASES.append(dict(name=name, make=[], before=[], timed=[["cross", a, b]], tol=1e-2, volume=length, curves=curves))
 
 def field_volume(h):
     w = [(FLAT[i + 4] - FLAT[i]) / 4 for i in range(8)]
@@ -308,7 +316,7 @@ def field_over_disc(h, x, y, r):
     return float(sum(wi * si * PI / 8 * bspline_heights(h, x + si * np.cos(a), y + si * np.sin(a)).sum() for si, wi in zip(s, w)))
 
 if __name__ == "__main__":
-    simple(); tangent(); shapes = blends(); free_form(); flush(); use(*shapes); history(); assembly(); stacks()
+    simple(); tangent(); shapes = blends(); free_form(); surfaces(); flush(); use(*shapes); history(); assembly(); stacks()
     CASES.sort(key=lambda c: int(c["name"].split("/")[0][1:]))
     row = lambda x: json.dumps(x, separators=(",", ":"))
     groups = ",\n".join(f"{row(k)}:{row(v)}" for k, v in GROUPS.items())

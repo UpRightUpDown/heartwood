@@ -1,6 +1,6 @@
 //! The list of cases and how a kernel carries one out.
 
-use crate::kernel::{Error, Frame, Kernel, Mesh, Res, Shape, Vec3};
+use crate::kernel::{Error, Frame, Kernel, Mesh, Res, Shape, Sheet, Vec3};
 use crate::random::questions;
 use serde_json::Value;
 use std::collections::HashMap;
@@ -31,6 +31,7 @@ enum Step {
     Mesh(usize, f64, f64),
     Points(usize, Vec<Vec3>),
     Rays(usize, Vec<(Vec3, Vec3)>),
+    Cross(Sheet, Sheet),
     Save(usize),
     /// A file that belongs to the cases, or else the one that was saved.
     Load(Option<PathBuf>),
@@ -62,6 +63,7 @@ pub enum Out<S> {
     Volume(f64),
     Count(usize),
     Bytes(usize),
+    Curves(Vec<Vec<Vec3>>),
 }
 
 fn num(v: &Value) -> f64 {
@@ -113,7 +115,9 @@ fn op(v: &Value) -> Op {
 fn step(v: &Value, folder: &Path) -> Step {
     let range = |v: &Value| index(&v[0])..index(&v[1]);
     let asked = |v: &Value| questions(v["seed"].as_u64().unwrap(), index(&v["n"]), vec3(&v["lo"]), vec3(&v["hi"]));
+    let sheet = |v: &Value| Sheet { at: frame(v), heights: list(&v["heights"], |row| list(row, num)) };
     match v[0].as_str().expect("name of a step") {
+        "cross" => Step::Cross(sheet(&v[1]), sheet(&v[2])),
         "chain" => Step::Chain(index(&v[1]), list(&v[2], |s| (op(&s[0]), index(&s[1])))),
         "union_all" => Step::UnionAll(range(&v[1])),
         "cut_all" => Step::CutAll(index(&v[1]), range(&v[2])),
@@ -144,7 +148,7 @@ impl Cases {
             volume: c["volume"].as_f64(),
             tolerance: num(&c["tol"]),
             also: c.get("also").map_or(Vec::new(), |a| list(a, num)),
-            count: c.get("inside").or(c.get("hits")).and_then(Value::as_u64),
+            count: c.get("inside").or(c.get("hits")).or(c.get("curves")).and_then(Value::as_u64),
             make: list(&c["make"], |g| groups[g.as_str().unwrap()].clone()),
             before: list(&c["before"], |s| step(s, folder)),
             timed: list(&c["timed"], |s| step(s, folder)),
@@ -207,6 +211,7 @@ fn go<K: Kernel>(k: &mut K, s: &Step, on: &Shelf<K::Solid>) -> Res<Out<K::Solid>
         Step::Mesh(a, chord, angle) => return k.mesh(on.at(*a), *chord, *angle).map(Out::Mesh),
         Step::Points(a, p) => return k.inside(on.at(*a), p).map(Out::Count),
         Step::Rays(a, r) => return k.hits(on.at(*a), r).map(Out::Count),
+        Step::Cross(a, b) => return k.cross(a, b).map(Out::Curves),
         Step::Save(a) => {
             let text = k.write_step(on.at(*a))?;
             std::fs::write(scratch(), &text)?;

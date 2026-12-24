@@ -94,5 +94,91 @@
       "crates": {"anvil-brep": "crates/anvil-brep", "anvil-step": "crates/anvil-step"}
     }],
     "threads": true
+  },
+  "smlib": {
+    "title": "SMLib (smlib-rs)",
+    "licence": "Apache-2.0",
+    "runner": "smlib",
+    "threads": false
+  },
+  "remus": {
+    "title": "remus 2026.2.2",
+    "licence": "Apache-2.0",
+    "runner": "remus",
+    "sources": [{
+      "url": "https://github.com/esaueng/remus",
+      "commit": "8f5a27161fd0a95d845eceae8b9aefde046bb383",
+      "only": ["/Cargo.toml", "/Cargo.lock", "/LICENSE*", "/crates/*/Cargo.toml", "/crates/*/src/"],
+      "crates": {"remus-kernel": "crates/remus", "remus-operations": "crates/operations", "remus-topology": "crates/topology"}
+    }],
+    "threads": true
+  },
+  "vcad": {
+    "title": "vcad-kernel 0.10.0",
+    "licence": "MIT",
+    "runner": "vcad",
+    "measures_to": 0.01,
+    "threads": true
+  },
+  "truck": {
+    "title": "truck (32d7780)",
+    "licence": "Apache-2.0",
+    "runner": "truck",
+    "measures_to": 0.01,
+    "threads": true
+  },
+  "monstertruck": {
+    "title": "monstertruck 0.4.3",
+    "licence": "Apache-2.0",
+    "runner": "monstertruck",
+    "measures_to": 0.01,
+    "threads": true
+  },
+  "cgal-corefine": {
+    "title": "CGAL 6.2.1 corefinement",
+    "licence": "GPL-3.0-or-later",
+    "mesh": "128 sides to a circle",
+    "program": ["{rivals}/python/{scripts}/python{exe}", "{here}/mesh_kernels.py"],
+    "settings": {"BENCH_KERNEL": "corefine", "BENCH_BRIDGES": "{rivals}/bridges"},
+    "threads": false
+  },
+  "cgal-nef": {
+    "title": "CGAL 6.2.1 Nef polyhedra",
+    "licence": "GPL-3.0-or-later",
+    "mesh": "128 sides to a circle",
+    "program": ["{rivals}/python/{scripts}/python{exe}", "{here}/mesh_kernels.py"],
+    "settings": {"BENCH_KERNEL": "nef", "BENCH_BRIDGES": "{rivals}/bridges"},
+    "threads": false
+  },
+  "geogram": {
+    "title": "geogram 1.10.2",
+    "licence": "BSD-3-Clause",
+    "mesh": "128 sides to a circle",
+    "program": ["{rivals}/python/{scripts}/python{exe}", "{here}/mesh_kernels.py"],
+    "settings": {"BENCH_KERNEL": "geogram", "BENCH_BRIDGES": "{rivals}/bridges"},
+    "threads": true
+  },
+  "cherchi": {
+    "title": "Cherchi et al. (7bd6c26)",
+    "licence": "MIT",
+    "mesh": "128 sides to a circle",
+    "program": ["{rivals}/python/{scripts}/python{exe}", "{here}/mesh_kernels.py"],
+    "settings": {"BENCH_KERNEL": "cherchi", "BENCH_BRIDGES": "{rivals}/bridges"},
+    "threads": true
+  },
+  "libigl": {
+    "title": "libigl 2.6.3",
+    "licence": "GPL-3.0 for this part",
+    "mesh": "128 sides to a circle",
+    "program": ["{rivals}/python/{scripts}/python{exe}", "{here}/mesh_kernels.py"],
+    "settings": {"BENCH_KERNEL": "libigl", "BENCH_BRIDGES": "{rivals}/bridges"},
+    "threads": true
+  },
+  "sisl": {
+    "title": "SISL 4.7 (3eab298)",
+    "licence": "AGPL-3.0",
+    "program": ["{rivals}/python/{scripts}/python{exe}", "{here}/splines.py"],
+    "settings": {"BENCH_BRIDGES": "{rivals}/bridges"},
+    "threads": false
   }
 }

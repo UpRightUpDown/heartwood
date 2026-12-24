@@ -1,10 +1,11 @@
 //! Time and memory of one case.
 
 use crate::case::{Case, Out, guard, off};
-use crate::kernel::{Error, Frame, Kernel, Res, Shape};
+use crate::kernel::{Error, Frame, Kernel, Res, Shape, Vec3};
 use crate::{clock, memory};
 use serde_json::{Value, json};
-use std::time::Instant;
+use std::cell::Cell;
+use std::time::{Duration, Instant};
 
 /// Milliseconds of several runs: by the clock on the wall, and of the processor
 /// in all threads.
@@ -14,13 +15,31 @@ pub struct Times {
     pub cpu: Vec<f64>,
 }
 
+thread_local! {
+    /// What [`aside`] took since the last start of a clock.
+    static ASIDE: Cell<(Duration, f64)> = const { Cell::new((Duration::ZERO, 0.0)) };
+}
+
+/// Runs something in the middle of a kernel's function that must not count,
+/// since only this program needs it: finding an edge by a point, or copying
+/// solids that the kernel wants to have for itself.
+pub fn aside<T>(work: impl FnOnce() -> T) -> T {
+    let (t, c) = (Instant::now(), clock::now());
+    let out = work();
+    let (wall, cpu) = ASIDE.get();
+    ASIDE.set((wall + t.elapsed(), cpu + clock::since(c)));
+    out
+}
+
 impl Times {
     pub fn add<T>(&mut self, op: impl FnOnce() -> T) -> T {
+        ASIDE.set((Duration::ZERO, 0.0));
         let (t, c) = (Instant::now(), clock::now());
         let out = op();
-        let (cpu, wall) = (clock::since(c), t.elapsed().as_secs_f64() * 1e3);
-        self.cpu.push(cpu);
-        self.wall.push(wall);
+        let (cpu, wall) = (clock::since(c), t.elapsed());
+        let (not_wall, not_cpu) = ASIDE.get();
+        self.cpu.push(cpu - not_cpu);
+        self.wall.push((wall - not_wall).as_secs_f64() * 1e3);
         out
     }
 
@@ -101,6 +120,13 @@ fn describe<K: Kernel>(k: &mut K, c: &Case, out: &Out<K::Solid>) -> Res<Value> {
         Out::Volume(v) => volume(Some(*v)),
         Out::Count(n) => json!({"count": n, "count_right": c.count}),
         Out::Bytes(n) => json!({"bytes": n}),
+        Out::Curves(all) => {
+            let far = |p: &[Vec3]| (0..3).map(|i| (p[1][i] - p[0][i]).powi(2)).sum::<f64>().sqrt();
+            let mut row = volume(Some(all.iter().flat_map(|c| c.windows(2)).map(far).sum()));
+            row["count"] = json!(all.len());
+            row["count_right"] = json!(c.count);
+            row
+        }
     })
 }
 

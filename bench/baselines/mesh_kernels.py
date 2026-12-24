@@ -1,7 +1,7 @@
 """The booleans of CGAL, libigl, geogram and Cherchi et al. on triangle meshes. Usage: see pybench.py.
 
 BENCH_KERNEL chooses one: nef, corefine, geogram, cherchi or libigl. The first four are libraries that
-meshes/CMakeLists.txt builds into the folder BENCH_BRIDGES. All start from the same meshes, in which a
+bridges/CMakeLists.txt builds into the folder BENCH_BRIDGES. All start from the same meshes, in which a
 circle has BENCH_SEGMENTS sides (128 unless told otherwise), so every volume is that of a polyhedron.
 """
 import ctypes, math, os, sys
@@ -50,7 +50,7 @@ def volume(P, T):
 
 
 class Bridge(Kernel):
-    """A kernel behind the functions of meshes/bridge.h."""
+    """A kernel behind the functions of bridges/bridge.h."""
     def __init__(self, name):
         folder = os.path.abspath(os.environ.get("BENCH_BRIDGES", "."))
         file = {"nt": f"{name}.dll", "posix": f"lib{name}.so"}[os.name]

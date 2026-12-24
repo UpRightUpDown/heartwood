@@ -40,6 +40,7 @@ class Kernel:
     def inside(self, a, points): raise Unsupported
     def hits(self, a, rays): raise Unsupported
     def questions(self, rays): return rays               # points or rays in the kernel's own form
+    def cross(self, a, b): raise Unsupported             # the curves of two surfaces, each as points
     def save(self, a, path): raise Unsupported
     def load(self, path): raise Unsupported
 
@@ -93,6 +94,10 @@ def questions(ask):
         return q * math.cos(a), q * math.sin(a), z
     return points, [way() for _ in points]
 
+class Curves:
+    """Curves are one result, not a list of solids."""
+    def __init__(self, lines): self.lines = lines
+
 class Case:
     def __init__(self, k, c, groups):
         self.k, self.name, self.c = k, c["name"], c
@@ -120,6 +125,7 @@ class Case:
         if op == "mesh": return k.mesh(at(s[1]), s[2], s[3])
         if op == "points": return k.inside(at(s[1]), s[2])
         if op == "rays": return k.hits(at(s[1]), s[2])
+        if op == "cross": return Curves(k.cross(s[1], s[2]))
         if op == "save": return k.save(at(s[1]), SCRATCH)
         if op == "load": return k.load(os.path.join(HERE, s[1]) if len(s) > 1 else SCRATCH)
         raise ValueError(op)
@@ -147,6 +153,8 @@ class Case:
             return dict(volume(v), triangles=n)
         if op in ("volume", "volume_all"): return volume(out)
         if op in ("points", "rays"): return dict(count=out, count_right=c.get("inside", c.get("hits")))
+        if op == "cross":
+            return dict(volume(sum(math.dist(p, q) for l in out.lines for p, q in zip(l, l[1:]))), count=len(out.lines), count_right=c.get("curves"))
         if op == "save": return dict(bytes=os.path.getsize(SCRATCH))
         if op == "move_all": return volume(sum(map(k.exact_volume, out)))
         n = k.counts(out)

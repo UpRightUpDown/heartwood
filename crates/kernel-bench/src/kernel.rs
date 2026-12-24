@@ -28,6 +28,13 @@ pub enum Shape {
     Field { at: Frame, heights: Vec<Vec<f64>> },
 }
 
+/// A bare free-form surface: that of a field, which has no thickness.
+#[derive(Clone, Debug)]
+pub struct Sheet {
+    pub at: Frame,
+    pub heights: Vec<Vec<f64>>,
+}
+
 /// The knots of the free-form shapes in both directions.
 pub const KNOTS: [f64; 12] = [0.0, 0.0, 0.0, 0.0, 8.0, 16.0, 24.0, 32.0, 40.0, 40.0, 40.0, 40.0];
 
@@ -127,6 +134,11 @@ pub trait Kernel {
     }
     /// How often the rays, each a start and a direction, meet the surface.
     fn hits(&mut self, a: &Self::Solid, rays: &[(Vec3, Vec3)]) -> Res<usize> {
+        Err(Error::Unsupported)
+    }
+    /// The curves in which two surfaces meet, each as points along it. It starts
+    /// from the control points.
+    fn cross(&mut self, a: &Sheet, b: &Sheet) -> Res<Vec<Vec<Vec3>>> {
         Err(Error::Unsupported)
     }
     fn write_step(&mut self, a: &Self::Solid) -> Res<Vec<u8>> {

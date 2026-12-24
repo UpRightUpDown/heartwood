@@ -23,9 +23,10 @@ def kernels(rivals):
     """The kernels by name, each with its program and its modes: threads, options and which cases."""
     table = json.load(open(os.path.join(HERE, "kernels.json"), encoding="utf-8"))
     for name, k in table.items():
-        words = dict(root=ROOT, here=HERE, exe=EXE, python=sys.executable, rivals=os.path.abspath(rivals or "."))
+        words = dict(root=ROOT, here=HERE, exe=EXE, scripts="Scripts" if EXE else "bin", python=sys.executable, rivals=os.path.abspath(rivals or "."))
         program = k.get("program") or ["{rivals}/bin/" + name + "{exe}"]
         k["program"] = [p.format(**words) for p in program]
+        k["settings"] = {key: v.format(**words) for key, v in k.get("settings", {}).items()}
         k["modes"] = k.get("modes") or [[1, ""]] + ([[2, "", "large"], [4, "", "large"], [0, ""]] if k["threads"] else [])
     return table
 
@@ -37,7 +38,7 @@ def cores(n):
 def start(k, mode, args, quick):
     """Starts a program that keeps to its threads, by its settings and by the cores it may use."""
     n, options = mode[0] or ALL, mode[1]
-    env = dict(os.environ, RAYON_NUM_THREADS=str(n), OMP_NUM_THREADS=str(n), BENCH_THREADS=str(n), BENCH_OPTIONS=options, BENCH_DIR=HERE)
+    env = dict(os.environ, RAYON_NUM_THREADS=str(n), OMP_NUM_THREADS=str(n), BENCH_THREADS=str(n), BENCH_OPTIONS=options, BENCH_DIR=HERE, **k["settings"])
     if quick: env["BENCH_SECONDS"] = "0.2"
     me = psutil.Process()
     before = me.cpu_affinity() if hasattr(me, "cpu_affinity") else None

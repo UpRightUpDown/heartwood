@@ -9,3 +9,4 @@ publish = false
 [dependencies]
 kernel-bench = { path = "../../../../crates/kernel-bench" }
 vcad-kernel = "=0.10.0"
+vcad-kernel-math = "=0.10.0"
