@@ -125,6 +125,7 @@ fn run(body: &Body, opt: &MeshOptions, parallel: bool, out: &mut Mesh) {
     }
 }
 
+#[cfg_attr(not(feature = "parallel"), allow(unused_labels))]
 fn attempt(body: &Body, opt: &MeshOptions, finer: &[u8], parallel: bool, out: &mut Mesh) {
     let angle = opt.angle.min(FRAC_PI_2);
     let mut pos = std::mem::take(&mut out.positions);
@@ -328,6 +329,7 @@ impl Turns {
 /// Fills `pos` with the points of all edges that bound a face. Vertices come
 /// first, then the inner points of each edge in turn. The result is indexed by
 /// edge number.
+#[cfg_attr(not(feature = "parallel"), allow(unused_labels))]
 fn sample_edges(
     body: &Body,
     chord: f64,
