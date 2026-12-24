@@ -5,7 +5,7 @@
 //! quicker to look only at the patches in their way.
 
 use heartwood::geom::nurbs::{BezierPatch, NurbsSurface};
-use heartwood::math::{Aabb, Point, Vec3};
+use heartwood::math::{Aabb, Point, Vec3, acos};
 use std::f64::consts::FRAC_PI_2;
 
 type Net = Vec<[f64; 4]>;
@@ -73,7 +73,7 @@ pub fn crossings(s: &NurbsSurface, o: Point, d: Vec3, (near, far): (f64, f64)) -
             bbox: Aabb::from_points(k.net.iter().map(at)),
         }
         .normal_cone();
-        let lean = cone.axis.dot(d).abs().min(1.0).acos();
+        let lean = acos(cone.axis.dot(d).abs());
         if lean + cone.half_angle < FRAC_PI_2 - 0.05 {
             match solve(s, &k, o, x, y) {
                 Meets::Misses => continue,

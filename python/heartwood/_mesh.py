@@ -4,7 +4,7 @@ from ctypes import byref, c_double, c_float, c_size_t, c_uint32, c_void_p
 from typing import NamedTuple
 
 from ._library import HwDrawing, HwMeshMeasure, HwMeshView, HwVec3, Object, library, listed
-from ._values import mesh_options, vec3
+from ._values import mesh_options, vec3, whole
 
 
 class Drawing(NamedTuple):
@@ -106,6 +106,7 @@ class Mesh(Object):
     def triangles_of(self, face):
         """The `range` of the triangles of a face, given by its number."""
         first, count = c_size_t(), c_size_t()
+        face = whole(face, 32, "the number of the face")
         library.hw_mesh_range(self, face, byref(first), byref(count))
         return range(first.value, first.value + count.value)
 

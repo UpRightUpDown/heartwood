@@ -37,6 +37,15 @@ def kind(text):
     return base
 
 
+def _spelled(type_):
+    """How `_library.py` writes a type."""
+    names = [n for n, t in vars(_library).items() if t is type_ and not n.startswith("_")]
+    if names:
+        # The names of that file, such as OBJECT, say more than c_void_p.
+        return min(names, key=lambda n: (n.startswith("c_"), n))
+    return f"POINTER({type_._type_.__name__})"
+
+
 def split(text):
     """Type and names of `double x, y` or `uint32_t faces[2]`."""
     first, *more = text.split(",")
@@ -59,7 +68,9 @@ class Header(unittest.TestCase):
         for name, (result, arguments) in found.items():
             with self.subTest(name):
                 if result == "HwStatus":
-                    self.assertEqual(_library.FUNCTIONS[name], arguments)
+                    line = ", ".join(map(_spelled, arguments))
+                    line = f'FUNCTIONS in _library.py needs the line "{name}": [{line}],'
+                    self.assertEqual(_library.FUNCTIONS.get(name), arguments, line)
                 else:
                     self.assertEqual(arguments, [])
                     self.assertEqual(_library.ANSWERS[name], kind(result))

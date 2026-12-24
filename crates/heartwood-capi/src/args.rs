@@ -11,6 +11,7 @@ use crate::types::*;
 use heartwood::TOL;
 use heartwood::math::vec::vec3;
 use heartwood::math::{Frame, Vec3};
+use heartwood_io::Number;
 use std::ffi::{CStr, c_char};
 use std::ptr;
 use std::sync::Arc;
@@ -30,7 +31,7 @@ macro_rules! plain {
         unsafe impl Plain for $t {}
     )+};
 }
-plain!(u8, u32, usize, f64, HwVec2, HwVec3, HwFrame, HwAxis, HwTransform, HwDraw, HwStep);
+plain!(u8, u32, usize, f64, Text, HwVec2, HwVec3, HwFrame, HwAxis, HwTransform, HwDraw, HwStep);
 plain!(HwMeshOptions, HwStepOptions);
 // SAFETY: a raw pointer.
 unsafe impl<T: Object> Plain for Handle<T> {}
@@ -285,6 +286,9 @@ impl<T> Clone for OutHandle<T> {
 impl<T> Copy for OutHandle<T> {}
 
 impl<T: Object> OutHandle<T> {
+    /// For a result that nobody asked for.
+    pub const NULL: OutHandle<T> = OutHandle(Out(ptr::null_mut()));
+
     /// # Safety
     ///
     /// `p` is null, or can be written to for as long as the value is used.
@@ -298,6 +302,10 @@ impl<T: Object> OutHandle<T> {
     /// Null until there is an object.
     pub fn clear(self) -> Answer {
         self.0.set(Handle::NULL, "the place for the result")
+    }
+    /// The same for a result that may be left out.
+    pub fn clear_if_any(self) -> Answer {
+        if self.is_null() { Ok(()) } else { self.clear() }
     }
     pub fn put(self, value: T::Real) -> Answer {
         self.put_shared(Arc::new(value))
@@ -327,6 +335,7 @@ pub fn number(x: f64, what: &str) -> Answer<f64> {
         return bad(format_args!("{what} is not a finite number"));
     }
     if x.abs() > REACH {
+        let x = Number(x);
         return bad(format_args!("{what} is {x}, beyond the largest size of {REACH}"));
     }
     Ok(x)
@@ -335,7 +344,8 @@ pub fn number(x: f64, what: &str) -> Answer<f64> {
 /// A length that must be there.
 pub fn size(x: f64, what: &str) -> Answer<f64> {
     if number(x, what)? <= TOL {
-        return bad(format_args!("{what} is {x}, but must be larger than {TOL}"));
+        let (x, least) = (Number(x), Number(TOL));
+        return bad(format_args!("{what} is {x}, but must be larger than {least}"));
     }
     Ok(x)
 }
@@ -347,7 +357,10 @@ pub fn finite(x: f64, what: &str) -> Answer<f64> {
 
 /// A tolerance, which may be zero.
 pub fn tolerance(x: f64, what: &str) -> Answer<f64> {
-    if x >= 0.0 { number(x, what) } else { bad(format_args!("{what} is {x}, but must not be")) }
+    if x >= 0.0 {
+        return number(x, what);
+    }
+    bad(format_args!("{what} is {}, but must be zero or more", Number(x)))
 }
 
 pub fn point(p: HwVec3, what: &str) -> Answer<Vec3> {

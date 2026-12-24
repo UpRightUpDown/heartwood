@@ -15,6 +15,7 @@ from OCP.Bnd import Bnd_Box
 from OCP.BRep import BRep_Builder
 from OCP.BRepAlgoAPI import BRepAlgoAPI_Common, BRepAlgoAPI_Cut, BRepAlgoAPI_Fuse
 from OCP.BRepBndLib import BRepBndLib
+from OCP.BRepBuilderAPI import BRepBuilderAPI_NurbsConvert
 from OCP.BRepFilletAPI import BRepFilletAPI_MakeFillet
 from OCP.BRepGProp import BRepGProp
 from OCP.BRepPrimAPI import (
@@ -133,3 +134,26 @@ save("assembly", compound(block, pair.Moved(TopLoc_Location(up))), assembly=1)
 
 with open(os.path.join(out, "expected.txt"), "w", newline="\n") as f:
     f.write("\n".join(expected) + "\n")
+
+# Parts in a mirrored place. The normals in the file are right, and the loops
+# run the wrong way round.
+plain = BRepPrimAPI_MakeBox(4.0, 3.0, 2.0).Shape()
+drill = BRepPrimAPI_MakeCylinder(gp_Ax2(gp_Pnt(1, 1, -1), gp_Dir(0, 0, 1)), 0.5, 5.0).Shape()
+drilled = BRepAlgoAPI_Cut(plain, drill).Shape()
+rounding = BRepFilletAPI_MakeFillet(plain)
+rounding.Add(0.4, to_edge(next(parts(plain, T.TopAbs_EDGE))))
+mirror = gp_Trsf()
+mirror.SetMirror(gp_Ax2(gp_Pnt(10, 0, 0), gp_Dir(1, 0, 0)))
+images = []
+for i, s in enumerate([
+    drilled,
+    rounding.Shape(),
+    BRepBuilderAPI_NurbsConvert(drilled).Shape(),
+    BRepPrimAPI_MakeSphere(2.0).Shape(),
+    BRepPrimAPI_MakeCone(2.0, 1.0, 3.0).Shape(),
+    hollow,
+]):
+    move = gp_Trsf()
+    move.SetTranslation(gp_Vec(0, 20.0 * i, 0))
+    images.append(s.Located(TopLoc_Location(move.Multiplied(mirror)), False))
+save("mirrored", compound(*images))

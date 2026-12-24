@@ -70,6 +70,61 @@ jobs:
       - run: rustup toolchain install ${{ env.RUSTUP_TOOLCHAIN }} --profile minimal
       - run: cargo test --locked --workspace --no-fail-fast
 
+  # The same model has to come out with the same bits on every system, whatever the
+  # number of threads. Each system writes a line for every result.
+  fingerprints:
+    name: Fingerprints on ${{ matrix.system }}
+    runs-on: ${{ matrix.system }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        system: [ubuntu-latest, windows-latest, macos-latest]
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
+      - run: cargo build --locked --profile quick -p heartwood-bench
+      - run: ./target/quick/heartwood-bench digest each > ${{ matrix.system }}.txt
+      - run: RAYON_NUM_THREADS=1 ./target/quick/heartwood-bench digest each > ${{ matrix.system }}-1.txt
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: fingerprints-${{ matrix.system }}
+          path: "*-latest*.txt"
+          if-no-files-found: error
+
+  same:
+    name: The same bits on every system
+    needs: fingerprints
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          merge-multiple: true
+      - run: |
+          for f in *.txt; do tr -d '\r' < "$f" | cmp - ubuntu-latest.txt || diff "$f" ubuntu-latest.txt | head -20; done
+          test "$(for f in *.txt; do tr -d '\r' < "$f" | sha256sum; done | sort -u | wc -l)" = 1
+
+  rust:
+    name: Rust 1.95, the oldest supported
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      RUSTUP_TOOLCHAIN: "1.95"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: This is the release that Cargo.toml promises
+        run: grep -Fx "rust-version = \"$RUSTUP_TOOLCHAIN\"" Cargo.toml
+      - run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
+      - run: cargo check --locked --workspace --all-targets
+
   python:
     name: Python 3.10, the oldest supported
     runs-on: ubuntu-latest

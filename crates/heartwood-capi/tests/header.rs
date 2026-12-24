@@ -171,7 +171,8 @@ fn structures_have_the_same_layout() {
             let (t, names) = line.split_once(' ').unwrap();
             for field in names.split(',').map(str::trim) {
                 let (mut size, align) = if field.starts_with('*') { pointer } else { known[t] };
-                let field = field.trim_start_matches('*');
+                // Such as `*const *names`.
+                let field = field.rsplit(['*', ' ']).next().unwrap();
                 let mut parts = field.split('[');
                 let field = parts.next().unwrap();
                 for n in parts {

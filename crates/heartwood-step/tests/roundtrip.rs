@@ -97,7 +97,9 @@ fn a_body_with_a_broken_coordinate_is_refused() {
 }
 
 #[test]
-fn an_empty_list_of_bodies_gives_an_empty_import() {
+fn a_file_without_solids_says_so() {
     let import = read(&save(&[])).unwrap();
-    assert!(import.bodies.is_empty() && import.warnings.is_empty());
+    assert!(import.bodies.is_empty());
+    let [w] = &import.warnings[..] else { panic!("{:?}", import.warnings) };
+    assert_eq!(w.to_string(), "the file holds no solids");
 }

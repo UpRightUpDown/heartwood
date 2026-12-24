@@ -22,6 +22,7 @@
 mod arrange;
 mod inside;
 mod label;
+pub(crate) mod plane;
 mod sew;
 mod split;
 
@@ -103,12 +104,17 @@ pub fn boolean(a: &Body, b: &Body, op: Op) -> Result<Body, BooleanError> {
     if !near(a) || !near(b) {
         return Err(BooleanError::TooFar);
     }
+    retry(|tol| attempt(a, b, op, tol))
+}
+
+/// Makes a few attempts at different tolerances.
+fn retry<T>(attempt: impl Fn(f64) -> Result<T, BooleanError>) -> Result<T, BooleanError> {
     let mut first = None;
     // The laws rarely fail. When they do, two features usually differ by about
     // one tolerance, and another tolerance puts them clearly on one side.
     for tol in [1.0, 10.0, 0.1, 100.0] {
-        match attempt(a, b, op, crate::TOL * tol) {
-            Ok(body) => return Ok(body),
+        match attempt(crate::TOL * tol) {
+            Ok(x) => return Ok(x),
             Err(e) => {
                 first.get_or_insert(e);
             }
@@ -141,7 +147,8 @@ pub fn attempt(a: &Body, b: &Body, op: Op, tol: f64) -> Result<Body, BooleanErro
     let (a, b) = if swap { (b, a) } else { (a, b) };
     let arr = arrange::arrange(a, b, tol)?;
     let mut frags = split::split(&arr)?;
-    let keep = label::label(&arr, &mut frags, op)?;
+    let states = label::states(&arr, &mut frags)?;
+    let keep = label::keeps(&frags, &states, op);
     sew::sew(arr, frags, keep, op)
 }
 

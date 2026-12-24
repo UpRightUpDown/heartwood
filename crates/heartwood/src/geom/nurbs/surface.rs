@@ -189,6 +189,16 @@ impl NurbsSurface {
         s
     }
 
+    /// The control points of all Bezier patches.
+    pub(crate) fn beziers(&self) -> &[Hom] {
+        &self.beziers
+    }
+    /// The same surface with other control points for its Bezier patches, as
+    /// many as before.
+    pub(crate) fn with_beziers(self, beziers: Vec<Hom>) -> Self {
+        Self::assemble(self.u, self.v, self.points, beziers, self.rational)
+    }
+
     /// Whether the two edges across `u` (or `v`) coincide and the surface
     /// passes smoothly from one to the other.
     fn ends_meet(&self, along_v: bool) -> bool {
@@ -670,7 +680,7 @@ impl NurbsSurface {
                     let solve = |a: f64, b: f64, c: f64| {
                         let det = a * c - b * b;
                         (a > 0.0 && det > 1e-10 * a * c)
-                            .then(|| ((b * gv - c * gu) / det, (b * gu - a * gv) / det))
+                            .then_some(((b * gv - c * gu) / det, (b * gu - a * gv) / det))
                     };
                     solve(a, b, c).unwrap_or_else(|| {
                         exact = false;

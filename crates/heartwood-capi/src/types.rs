@@ -1,7 +1,7 @@
 //! Structures and constants, the same as in the header. A test compares them.
 #![allow(missing_docs)]
 
-use crate::args::Text;
+use crate::args::{List, Text};
 use heartwood::math::{Aabb, Frame, Vec3};
 
 pub type HwStatus = i32;
@@ -75,6 +75,10 @@ constants! { i32:
     HW_FORMAT_GLB = 4,
     HW_AP214 = 0,
     HW_AP242 = 1,
+    HW_MILLIMETRES = 0,
+    HW_CENTIMETRES = 1,
+    HW_METRES = 2,
+    HW_INCHES = 3,
 }
 pub const HW_NONE: u32 = u32::MAX;
 
@@ -151,7 +155,14 @@ structs! {
         index_count: usize,
     }
     HwMeshMeasure { volume: f64, area: f64, closed: i32 }
-    HwStepOptions { name: Text, time: Text, tolerance: f64, schema: i32 }
+    HwStepOptions {
+        name: Text,
+        time: Text,
+        tolerance: f64,
+        schema: i32,
+        unit: i32,
+        names: List<Text>,
+    }
 }
 
 impl From<Vec3> for HwVec3 {

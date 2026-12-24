@@ -18,7 +18,7 @@
 
 use crate::math::poly::{bernstein_roots, find_root};
 use crate::math::vec::{Vec2, vec2};
-use crate::math::{Point, Vec3, atan2, sin_cos};
+use crate::math::{Point, Vec3, atan2, hypot, sin_cos};
 use smallvec::SmallVec;
 use std::collections::HashMap;
 
@@ -881,7 +881,7 @@ impl<'a, S: Shape, const N: usize, const M: usize> Tracer<'a, S, N, M> {
         const H: f64 = 1e-4 * BASE as f64;
         let du = self.value([x[0] + H, x[1]]) - self.value([x[0] - H, x[1]]);
         let dv = self.value([x[0], x[1] + H]) - self.value([x[0], x[1] - H]);
-        let k = H / du.hypot(dv).max(1e-300);
+        let k = H / hypot(du, dv).max(1e-300);
         self.point([x[0] + dv * k, x[1] - du * k]) - self.point([x[0] - dv * k, x[1] + du * k])
     }
 

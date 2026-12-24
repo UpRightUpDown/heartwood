@@ -98,6 +98,16 @@ impl NurbsCurve {
         curve
     }
 
+    /// The control points of all Bezier pieces.
+    pub(crate) fn beziers(&self) -> &[Hom] {
+        &self.beziers
+    }
+    /// The same curve with other control points for its Bezier pieces, as many
+    /// as before.
+    pub(crate) fn with_beziers(self, beziers: Vec<Hom>) -> Self {
+        Self::assemble(self.axis, self.points, beziers, self.rational)
+    }
+
     fn ends_meet(&self) -> bool {
         let (a, b) = self.domain();
         let ((p, dp), (q, dq)) = (self.d1(a), self.d1(b));

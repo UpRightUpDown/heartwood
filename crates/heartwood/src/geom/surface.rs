@@ -1,6 +1,7 @@
 //! Surfaces. Analytic surfaces carry a true signed distance, which is what the
 //! intersection and boolean code works with.
 
+use super::Mover;
 use super::free::{Beside, Free};
 use super::nurbs::NurbsSurface;
 use crate::math::{Aabb, Frame, Point, Transform, Vec2, Vec3, asin, atan2, sin_cos, sq, wrap_angle};
@@ -192,7 +193,7 @@ impl Surface {
             Surface::Cone { f, r, sin, cos } => {
                 let d = p - f.o;
                 let z = d.dot(f.z);
-                let q = d - f.z * z;
+                let q = d.reject(f.z);
                 let rho = q.norm();
                 let e = if rho > 1e-300 { q / rho } else { f.x };
                 ((rho - r) * cos - z * sin, e * *cos - f.z * *sin)
@@ -204,8 +205,7 @@ impl Surface {
             }
             Surface::Torus { f, major, minor } => {
                 let d = p - f.o;
-                let z = d.dot(f.z);
-                let q = d - f.z * z;
+                let q = d.reject(f.z);
                 let rho = q.norm();
                 let e = if rho > 1e-300 { q / rho } else { f.x };
                 let w = d - e * *major;
@@ -360,6 +360,13 @@ impl Surface {
     /// The surface after a transform, and whether its natural normal now
     /// points the other way. Analytic normals always follow the geometry.
     pub fn transformed(&self, t: &Transform) -> (Surface, bool) {
+        self.moved(&mut Mover::new(t))
+    }
+
+    /// The same, sharing free-form surfaces with everything else that goes
+    /// through this mover.
+    pub(crate) fn moved(&self, m: &mut Mover) -> (Surface, bool) {
+        let t = m.t;
         let fr = |f: &Frame| {
             let (x, z) = (t.dir(f.x), t.dir(f.z));
             Frame { o: t.point(f.o), x, y: z.cross(x), z }
@@ -376,7 +383,8 @@ impl Surface {
                 Surface::Torus { f: fr(f), major: major * s, minor: minor * s }
             }
             Surface::Nurbs(s) => {
-                return (Surface::Nurbs(Arc::new(s.transformed(t))), t.is_mirror());
+                let new = m.free.find(s).unwrap_or_else(|| m.free.keep(s, s.transformed(t)));
+                return (Surface::Nurbs(new), t.is_mirror());
             }
         };
         (out, false)
@@ -572,6 +580,30 @@ mod tests {
                 assert!((s.dist(d.p + n * 0.25) - 0.25).abs() < 1e-12, "{s:?}");
                 assert!((s.normal(d.p) - n).norm() < 1e-12);
                 assert!(s.implicit(d.p).abs() < 1e-12);
+            }
+        }
+    }
+
+    /// Next to the axis only rounding tells one side from another. Whatever side is
+    /// taken, the normal and the closest point have to be right.
+    #[test]
+    fn points_on_the_axis_have_a_normal_and_a_closest_point() {
+        for s in samples() {
+            let f = s.frame();
+            for k in 1..200 {
+                let p = f.o + f.z * (0.137 * k as f64);
+                let (d, n) = s.near(p);
+                let h = (p - f.o).dot(f.z);
+                let want = match &s {
+                    Surface::Plane(_) => h,
+                    Surface::Cylinder { r, .. } => -r,
+                    Surface::Cone { r, sin, cos, .. } => -r * cos - h * sin,
+                    Surface::Sphere { r, .. } => h - r,
+                    Surface::Torus { major, minor, .. } => (major * major + h * h).sqrt() - minor,
+                    Surface::Nurbs(_) => unreachable!(),
+                };
+                assert!((d - want).abs() < 1e-13 && (n.norm() - 1.0).abs() < 1e-14, "{s:?} {d}");
+                assert!(s.dist(p - n * d).abs() < 1e-12, "{s:?} at {h}");
             }
         }
     }
