@@ -8,7 +8,8 @@
 
 use super::Surface;
 use crate::math::poly::find_root;
-use crate::math::{Aabb, Point, Transform, Vec3, sin_cos};
+use super::free::between;
+use crate::math::{Aabb, Point, Transform, Vec2, Vec3, sin_cos, vec::vec2};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Node {
@@ -24,6 +25,8 @@ pub struct SectionCurve {
     pub a: Surface,
     pub b: Surface,
     pub nodes: Vec<Node>,
+    /// Where the nodes are on free-form surfaces. Empty when neither is one.
+    feet: Vec<[Vec2; 2]>,
     /// The last node repeats the first.
     pub closed: bool,
     /// The surfaces touch at the first and at the last node. The normals say
@@ -41,6 +44,11 @@ impl SectionCurve {
         assert!(n >= 2, "an intersection curve needs two points");
         let mut nodes = Vec::with_capacity(n);
         let mut t = 0.0;
+        let free = a.free().is_some() || b.free().is_some();
+        let mut feet = Vec::with_capacity(if free { n } else { 0 });
+        let foot = |s: &Surface, p: Point, last: Option<Vec2>| {
+            s.free().map_or(vec2(0.0, 0.0), |s| s.foot_of(p, last))
+        };
         for i in 0..n {
             if i > 0 {
                 t += points[i].dist(points[i - 1]);
@@ -60,7 +68,15 @@ impl SectionCurve {
                 points[n - 1]
             };
             let chord = next - prev;
-            let x = a.normal(points[i]).cross(b.normal(points[i]));
+            let x = if free {
+                let last = feet.last().copied();
+                let f = [foot(&a, points[i], last.map(|l: [Vec2; 2]| l[0])), foot(&b, points[i], last.map(|l| l[1]))];
+                feet.push(f);
+                let n = |s: &Surface, uv: Vec2| s.near_from(points[i], &mut Some(uv)).1;
+                n(&a, f[0]).cross(n(&b, f[1]))
+            } else {
+                a.normal(points[i]).cross(b.normal(points[i]))
+            };
             let d = if x.norm() > 1e-6 {
                 if x.dot(chord) < 0.0 { -x.unit() } else { x.unit() }
             } else {
@@ -68,7 +84,7 @@ impl SectionCurve {
             };
             nodes.push(Node { t, p: points[i], d });
         }
-        let mut c = SectionCurve { a, b, nodes, closed, touch: [false; 2] };
+        let mut c = SectionCurve { a, b, nodes, feet, closed, touch: [false; 2] };
         if !closed {
             c.touch = [c.refine_end(false), c.refine_end(true)];
         }
@@ -114,10 +130,15 @@ impl SectionCurve {
         if len > 2.0 * reach {
             let t = if last { self.nodes[i].t - reach } else { reach };
             let (h, dh, _) = self.guess(t);
-            let (q, na, nb) = slide(&self.a, &self.b, h, dh);
+            let mut feet = self.feet_at(t);
+            let (q, na, nb) = slide(&self.a, &self.b, h, dh, &mut feet);
             let x = na.cross(nb).unit();
             let d = if x.dot(dh) < 0.0 { -x } else { x };
-            self.nodes.insert(if last { n - 1 } else { 1 }, Node { t, p: q, d });
+            let at = if last { n - 1 } else { 1 };
+            self.nodes.insert(at, Node { t, p: q, d });
+            if let Some(f) = feet {
+                self.feet.insert(at, f);
+            }
         }
         true
     }
@@ -177,6 +198,26 @@ impl SectionCurve {
         )
     }
 
+    /// About where the curve is on free-form surfaces.
+    fn feet_at(&self, t: f64) -> Option<[Vec2; 2]> {
+        if self.feet.is_empty() {
+            return None;
+        }
+        let i = self.locate(t);
+        let (a, b) = (&self.nodes[i], &self.nodes[i + 1]);
+        let k = (t - a.t) / (b.t - a.t).max(1e-300);
+        let (f, g) = (self.feet[i], self.feet[i + 1]);
+        let go = |s: &Surface, j: usize| s.free().map_or(f[j], |s| between(s.surface(), f[j], g[j], k));
+        Some([go(&self.a, 0), go(&self.b, 1)])
+    }
+
+    /// Where the curve is on a free-form surface that it was made from.
+    pub(crate) fn foot_on(&self, s: &super::Free, t: f64) -> Option<Vec2> {
+        let mine = |o: &Surface| o.free().is_some_and(|o| std::ptr::eq(o, s) || o == s);
+        let side = if mine(&self.a) { 0 } else if mine(&self.b) { 1 } else { return None };
+        self.feet_at(self.wrap(t)).map(|f| f[side])
+    }
+
     pub fn eval(&self, t: f64) -> Point {
         self.d1(t).0
     }
@@ -188,7 +229,7 @@ impl SectionCurve {
         if self.touch[0] && t < self.nodes[1].t || self.touch[1] && t > self.nodes[n - 2].t {
             return (h, dh);
         }
-        let (p, na, nb) = slide(&self.a, &self.b, h, dh);
+        let (p, na, nb) = slide(&self.a, &self.b, h, dh, &mut self.feet_at(t));
         // Differentiate (p(t) - h(t)) . h'(t) = 0 along the known direction.
         let x = na.cross(nb);
         let along = x.dot(dh);
@@ -208,6 +249,7 @@ impl SectionCurve {
                 .iter()
                 .map(|n| Node { t: n.t * tr.scale, p: tr.point(n.p), d: tr.dir(n.d) })
                 .collect(),
+            feet: self.feet.clone(),
             closed: self.closed,
             touch: self.touch,
         }
@@ -237,10 +279,40 @@ impl SectionCurve {
 }
 
 /// Moves `h` onto both surfaces inside the plane through `h` normal to `dir`.
-/// Returns the point and the two surface normals there.
-pub fn slide(a: &Surface, b: &Surface, h: Point, dir: Vec3) -> (Point, Vec3, Vec3) {
-    let mut p = h;
+/// Returns the point and the two surface normals there. `feet` says about where
+/// that is on free-form surfaces, and is brought up to date.
+pub fn slide(
+    a: &Surface,
+    b: &Surface,
+    h: Point,
+    dir: Vec3,
+    feet: &mut Option<[Vec2; 2]>,
+) -> (Point, Vec3, Vec3) {
     let dir = dir.unit();
+    let step = |p: Point, da: f64, na: Vec3, db: f64, nb: Vec3| {
+        let x = na.cross(nb);
+        let det = x.dot(dir);
+        if det.abs() > 1e-7 {
+            (nb.cross(dir) * da + dir.cross(na) * db + x * (p - h).dot(dir)) / det
+        } else {
+            // Surfaces touch here: settle for the middle between them.
+            (na * da + nb * db) * 0.5
+        }
+    };
+    if a.free().is_some() || b.free().is_some() {
+        let known = feet.is_some();
+        for global in [!known, true] {
+            let [f, g] = feet.unwrap_or_default();
+            let mut sides = [Side::new(a, f, h, global), Side::new(b, g, h, global)];
+            if let Some(found) = slide_free(&mut sides, h, &step) {
+                *feet = Some(sides.map(|s| s.uv));
+                return found;
+            }
+        }
+        // Next to a pole the parameters are of little help: search anew for the
+        // closest points in every step.
+    }
+    let mut p = h;
     let (mut da, mut na) = a.near(p);
     let (mut db, mut nb) = b.near(p);
     for _ in 0..8 {
@@ -248,15 +320,7 @@ pub fn slide(a: &Surface, b: &Surface, h: Point, dir: Vec3) -> (Point, Vec3, Vec
         if err < 1e-14 {
             break;
         }
-        let x = na.cross(nb);
-        let det = x.dot(dir);
-        let step = if det.abs() > 1e-7 {
-            (nb.cross(dir) * da + dir.cross(na) * db + x * (p - h).dot(dir)) / det
-        } else {
-            // Surfaces touch here: settle for the middle between them.
-            (na * da + nb * db) * 0.5
-        };
-        let q = p - step;
+        let q = p - step(p, da, na, db, nb);
         let (da2, na2) = a.near(q);
         let (db2, nb2) = b.near(q);
         if da2.abs().max(db2.abs()) >= err {
@@ -265,4 +329,80 @@ pub fn slide(a: &Surface, b: &Surface, h: Point, dir: Vec3) -> (Point, Vec3, Vec
         (p, da, na, db, nb) = (q, da2, na2, db2, nb2);
     }
     (p, na, nb)
+}
+
+/// One of the two surfaces of a section curve, with the place on it that
+/// belongs to the current point. The place is improved together with the point,
+/// which takes a third of the time of a search for the closest point in every
+/// step.
+struct Side<'a> {
+    s: &'a Surface,
+    uv: Vec2,
+    at: (Point, Vec3, Vec3),
+}
+
+impl<'a> Side<'a> {
+    fn new(s: &'a Surface, uv: Vec2, p: Point, global: bool) -> Side<'a> {
+        let uv = s.free().filter(|_| global).map_or(uv, |s| s.foot(p, None));
+        Side { s, uv, at: Default::default() }
+    }
+    /// Distance from the tangent plane, the normal, and the whole error.
+    fn look(&mut self, p: Point) -> (f64, Vec3, f64) {
+        let Some(s) = self.s.free() else {
+            let (d, n) = self.s.near(p);
+            return (d, n, d.abs());
+        };
+        self.at = s.surface().d1(self.uv.x, self.uv.y);
+        let (q, du, dv) = self.at;
+        let (n, w) = (du.cross(dv).unit(), p - q);
+        (w.dot(n), n, w.norm())
+    }
+    /// Moves the place to where `p` is in the tangent plane. False where the
+    /// parameters do not span it.
+    fn follow(&mut self, p: Point) -> bool {
+        let Some(s) = self.s.free() else { return true };
+        let (q, du, dv) = self.at;
+        let w = p - q;
+        let (e, f, g) = (du.norm2(), du.dot(dv), dv.norm2());
+        let det = e * g - f * f;
+        if det <= 1e-10 * e * g {
+            return false;
+        }
+        let (a, b) = (w.dot(du), w.dot(dv));
+        let to = vec2((a * g - b * f) / det, (b * e - a * f) / det);
+        let ((u0, u1), (v0, v1)) = s.surface().domain();
+        // A step across much of the surface is a sign that this went astray.
+        let far = to.x.abs() > 0.25 * (u1 - u0) || to.y.abs() > 0.25 * (v1 - v0);
+        self.uv = s.surface().confine(vec2(self.uv.x + to.x, self.uv.y + to.y));
+        !far
+    }
+}
+
+/// Newton's method for the point and its places on both surfaces at once.
+fn slide_free(
+    [a, b]: &mut [Side; 2],
+    h: Point,
+    step: &impl Fn(Point, f64, Vec3, f64, Vec3) -> Vec3,
+) -> Option<(Point, Vec3, Vec3)> {
+    let noise = 1e-15 * (10.0 + h.abs().max_elem());
+    let mut p = h;
+    let (mut x, mut y) = (a.look(p), b.look(p));
+    for _ in 0..12 {
+        let err = x.2.max(y.2);
+        if err <= noise {
+            break;
+        }
+        let old = (a.uv, b.uv);
+        let q = p - step(p, x.0, x.1, y.0, y.1);
+        if !(a.follow(q) && b.follow(q)) {
+            return None;
+        }
+        let (x2, y2) = (a.look(q), b.look(q));
+        if !(x2.2.max(y2.2) < err) {
+            (a.uv, b.uv) = old;
+            break;
+        }
+        (p, x, y) = (q, x2, y2);
+    }
+    (x.2.max(y.2) < 1e4 * noise).then_some((p, x.1, y.1))
 }

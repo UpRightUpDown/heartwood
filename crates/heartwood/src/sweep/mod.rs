@@ -17,6 +17,7 @@ mod carrier;
 mod contact;
 mod draw;
 mod extrude;
+mod patch;
 mod path;
 mod pipe;
 mod profile;
@@ -25,12 +26,14 @@ mod section;
 #[cfg(test)]
 mod tests;
 
+use crate::geom::FreeError;
 use crate::math::Vec2;
 use crate::math::vec::vec2;
 use std::fmt;
 
 pub use draw::{Draw, Turn};
 pub use extrude::{extrude, extrude_between, extrude_drafted, extrude_symmetric};
+pub use patch::extrude_surface;
 pub use path::{Path, PathError};
 pub use pipe::pipe;
 pub use profile::{Profile, ProfileError, Segment, SegmentId, Shape};
@@ -49,13 +52,17 @@ pub enum Unsupported {
     /// An arc with an end on the axis and its centre away from it. Its surface
     /// has a point or a dimple there.
     SpindleTorus,
+    /// A free-form surface that closes on itself or has a side drawn together to
+    /// a point, pushed straight.
+    ClosedSurface,
 }
 
 /// Why a sweep was refused.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum SweepError {
     Unsupported(Unsupported, SegmentId),
-    /// The vector or height of an extrusion does not leave the profile's plane.
+    /// The vector or height of an extrusion does not leave the profile's plane,
+    /// or not everywhere on the same side of a surface.
     Flat,
     /// The draft angle is not between -90 and 90 degrees.
     BadDraft,
@@ -71,6 +78,8 @@ pub enum SweepError {
     /// The turn is so small that the segment would sweep out nothing, or almost
     /// a full turn so that its ends would touch.
     TooThin(SegmentId),
+    /// The surface cannot carry a face.
+    Surface(FreeError),
     /// The path itself is at fault.
     Path(PathError),
 }
@@ -81,6 +90,7 @@ impl fmt::Display for Unsupported {
             Unsupported::EllipticCylinder => "its wall would be a cylinder that is not round",
             Unsupported::EllipseTurned => "an ellipse cannot be turned about an axis yet",
             Unsupported::EllipseDrafted => "an ellipse cannot be drafted yet",
+            Unsupported::ClosedSurface => "the surface closes on itself or has a pole",
             Unsupported::SpindleTorus => "it meets the axis at an angle, where its surface would have a point or a dimple",
         })
     }
@@ -98,6 +108,7 @@ impl fmt::Display for SweepError {
             SweepError::CrossesAxis(s) => write!(f, "{s} is on the other side of the axis"),
             SweepError::TooThin(s) => write!(f, "the ends of the sweep are too close at {s}"),
             SweepError::Path(e) => write!(f, "{e}"),
+            SweepError::Surface(e) => write!(f, "{e}"),
         }
     }
 }

@@ -1,0 +1,562 @@
+//! Free-form surfaces as faces use them.
+//!
+//! A NURBS surface comes with any parametrisation and ends at its border. The
+//! algorithms on faces want neither. So a surface is brought into a standard
+//! form when it is taken into the kernel:
+//!
+//! - A closed direction is always `u`, with the period 2π. Open directions run
+//!   over about the length of the surface.
+//! - It reaches a little beyond its border, where the outer patches go on as the
+//!   polynomials they are. Faces that end at the border then have surface on
+//!   both sides of their edges, like all other faces.
+//! - An edge that is drawn together to a point is at the low end of `v`, or at
+//!   both ends.
+//!
+//! None of this moves the surface or turns its normals.
+
+use super::Surface;
+use super::nurbs::{BezierPatch, Hom, NurbsSurface, SurfaceD2};
+use crate::math::{Aabb, Frame, Point, Transform, Vec2, Vec3, vec::vec2};
+use smallvec::SmallVec;
+use std::f64::consts::TAU;
+use std::fmt;
+use std::sync::OnceLock;
+
+/// Why a surface cannot carry a face.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum FreeError {
+    /// The surface has a crease along `u` = `at` (or `v` = `at`). It has to be
+    /// split there first, so that every face is smooth.
+    Crease { along_v: bool, at: f64 },
+    /// The two ends of a direction meet, but at an angle. It has to be split.
+    Seam { along_v: bool },
+    /// The surface has no area, or folds over itself at a point.
+    Folded,
+}
+
+impl fmt::Display for FreeError {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        let name = |v: &bool| if *v { "v" } else { "u" };
+        match self {
+            FreeError::Crease { along_v, at } => {
+                write!(f, "the surface has a crease at {} = {at}", name(along_v))
+            }
+            FreeError::Seam { along_v } => {
+                write!(f, "the ends of {} meet at an angle", name(along_v))
+            }
+            FreeError::Folded => write!(f, "the surface has no area or is folded"),
+        }
+    }
+}
+impl std::error::Error for FreeError {}
+
+/// An edge of the domain that is drawn together to a point.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Pole {
+    pub p: Point,
+    /// Its place in `v`, or in `u` when `sideways`.
+    pub at: f64,
+    pub sideways: bool,
+}
+
+/// A NURBS surface in standard form.
+#[derive(Debug)]
+pub struct Free {
+    s: NurbsSurface,
+    /// Stands on the middle of the surface, `z` along the normal.
+    frame: Frame,
+    poles: SmallVec<[Pole; 2]>,
+    tree: OnceLock<Vec<Cell>>,
+}
+
+/// A piece of the surface in a tree of ever smaller pieces.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Cell {
+    pub bbox: Aabb,
+    /// All normals are within `spread` of `axis`.
+    pub axis: Vec3,
+    pub spread: f64,
+    pub u: (f64, f64),
+    pub v: (f64, f64),
+    /// How far it reaches along `axis`. For pieces that are not split only.
+    pub slab: (f64, f64),
+    /// The first of its two parts, which lie next to each other. Zero for a
+    /// piece that is not split.
+    pub parts: u32,
+}
+
+impl PartialEq for Free {
+    fn eq(&self, o: &Free) -> bool {
+        let same = |a: &[f64], b: &[f64]| a == b;
+        std::ptr::eq(self, o)
+            || (self.s.control_points() == o.s.control_points()
+                && same(self.s.knots().0, o.s.knots().0)
+                && same(self.s.knots().1, o.s.knots().1))
+    }
+}
+
+impl Free {
+    pub fn new(s: &NurbsSurface) -> Result<Free, FreeError> {
+        check_smooth(s)?;
+        let mut s = if s.closed_v() && !s.closed_u() {
+            s.swapped().reversed_v()
+        } else {
+            s.clone()
+        };
+        let size = s.bbox(s.domain().0, s.domain().1).diagonal();
+        let ends = poles(&s, size);
+        let at_ends = |v: &[Pole], low: bool| {
+            let (a, b) = s.domain().1;
+            v.iter().any(|p| !p.sideways && p.at == if low { a } else { b })
+        };
+        if at_ends(&ends, false) && !at_ends(&ends, true) {
+            s = s.reversed_u().reversed_v();
+        }
+        // Lengths of the two directions, from the rows of the control net.
+        let (nu, nv) = s.counts();
+        let net: Vec<Point> = s.control_points().iter().map(at).collect();
+        let long = |n: usize, m: usize, at: &dyn Fn(usize, usize) -> usize| {
+            let row = |j: usize| (1..n).map(|i| net[at(i, j)].dist(net[at(i - 1, j)])).sum::<f64>();
+            (0..m).map(row).sum::<f64>() / m as f64
+        };
+        let (lu, lv) = (long(nu, nv, &|i, j| i + j * nu), long(nv, nu, &|i, j| j + i * nu));
+        if !(lu > 1e-12 * size && lv > 1e-12 * size && size > 0.0) {
+            return Err(FreeError::Folded);
+        }
+        let range = |closed: bool, l: f64| if closed { (0.0, TAU) } else { (0.0, l) };
+        s = s.with_domain(range(s.closed_u(), lu), range(s.closed_v(), lv));
+        let ends = poles(&s, size);
+        let s = with_margin(s, &ends);
+        let ((u0, u1), (v0, v1)) = s.domain();
+        let (u, v) = (0.5 * (u0 + u1), 0.5 * (v0 + v1));
+        let (o, x, _) = s.d1(u, v);
+        let frame = Frame::from_zx(o, s.normal(u, v), x);
+        if !frame.z.is_finite() || frame.z.norm2() < 0.5 {
+            return Err(FreeError::Folded);
+        }
+        Ok(Free { s, frame, poles: ends, tree: OnceLock::new() })
+    }
+
+    pub fn surface(&self) -> &NurbsSurface {
+        &self.s
+    }
+    pub fn frame(&self) -> &Frame {
+        &self.frame
+    }
+    pub fn poles(&self) -> &[Pole] {
+        &self.poles
+    }
+    /// The heights in `v` at which the surface closes in a point.
+    pub fn ends(&self) -> (Option<f64>, Option<f64>) {
+        let ((_, _), (a, b)) = self.s.domain();
+        let end = |x: f64| self.poles.iter().any(|p| !p.sideways && p.at == x).then_some(x);
+        (end(a), end(b))
+    }
+
+    pub fn eval(&self, uv: Vec2) -> Point {
+        self.s.eval(uv.x, uv.y)
+    }
+    pub fn d2(&self, uv: Vec2) -> SurfaceD2 {
+        self.s.d2(uv.x, uv.y)
+    }
+    /// Parameters of the closest point, searched for near `hint` if there is
+    /// one.
+    pub fn foot(&self, p: Point, hint: Option<Vec2>) -> Vec2 {
+        match hint {
+            Some(h) => self.s.project_local(p, h),
+            None => self.s.project(p, None),
+        }
+    }
+    /// Parameters of a point that lies on the surface, or within a small
+    /// distance of it. `hint` is a guess.
+    pub fn foot_of(&self, p: Point, hint: Option<Vec2>) -> Vec2 {
+        if let Some(h) = hint {
+            let uv = self.s.project(p, Some(h));
+            if self.eval(uv).dist2(p) < 1e-12 {
+                return uv;
+            }
+        }
+        self.s.project(p, None)
+    }
+    /// Distance from the surface, positive on the side of the normal, and the
+    /// normal, both at `uv`, the parameters of the closest point.
+    pub fn near_at(&self, p: Point, uv: Vec2) -> (f64, Vec3) {
+        let (q, du, dv) = self.s.d1(uv.x, uv.y);
+        let n = du.cross(dv);
+        let l2 = n.norm2();
+        let n = if l2 > 1e-12 * du.norm2() * dv.norm2() && l2 > 0.0 {
+            n / l2.sqrt()
+        } else {
+            self.s.normal(uv.x, uv.y)
+        };
+        let w = p - q;
+        let d = w.dot(n);
+        // Off the end of the surface the closest point is not straight below.
+        let l = w.norm();
+        if d.abs() > 0.999 * l || l < 1e-9 { (d, n) } else { (l.copysign(d), n) }
+    }
+    pub fn near(&self, p: Point) -> (f64, Vec3) {
+        self.near_at(p, self.foot(p, None))
+    }
+    /// Whether `uv` is inside the domain, not at an end that is a border.
+    pub fn inside(&self, uv: Vec2) -> bool {
+        let ((u0, u1), (v0, v1)) = self.s.domain();
+        let low = self.ends();
+        (self.s.closed_u() || (uv.x > u0 && uv.x < u1))
+            && (self.s.closed_v()
+                || ((uv.y > v0 || low.0.is_some()) && (uv.y < v1 || low.1.is_some())))
+    }
+
+    /// Curvature of the section along the unit direction `t`, positive when the
+    /// surface bends towards the normal.
+    pub fn bend(&self, uv: Vec2, t: Vec3) -> f64 {
+        let s = self.d2(uv);
+        let n = self.s.normal(uv.x, uv.y);
+        let (e, f, g) = (s.du.norm2(), s.du.dot(s.dv), s.dv.norm2());
+        let det = e * g - f * f;
+        if det <= 1e-12 * e * g {
+            return 0.0;
+        }
+        let (a, b) = (t.dot(s.du), t.dot(s.dv));
+        let (x, y) = ((a * g - b * f) / det, (b * e - a * f) / det);
+        let form = s.duu.dot(n) * x * x + 2.0 * s.duv.dot(n) * x * y + s.dvv.dot(n) * y * y;
+        form / (e * x * x + 2.0 * f * x * y + g * y * y).max(1e-300)
+    }
+
+    /// The larger of the two principal curvatures.
+    pub fn sharpest(&self, uv: Vec2) -> f64 {
+        let s = self.d2(uv);
+        let n = self.s.normal(uv.x, uv.y);
+        let (e, f, g) = (s.du.norm2(), s.du.dot(s.dv), s.dv.norm2());
+        let (l, m, k) = (s.duu.dot(n), s.duv.dot(n), s.dvv.dot(n));
+        let det = e * g - f * f;
+        if det <= 1e-12 * e * g {
+            return 1.0 / self.s.bbox(self.s.domain().0, self.s.domain().1).diagonal();
+        }
+        let mean = 0.5 * (e * k - 2.0 * f * m + g * l) / det;
+        let gauss = (l * k - m * m) / det;
+        mean.abs() + (mean * mean - gauss).max(0.0).sqrt()
+    }
+
+    /// Whether all normals are on the side of `d`.
+    pub fn faces_one_way(&self, d: Vec3) -> bool {
+        let cells = self.cells();
+        let mut todo = vec![0u32];
+        while let Some(k) = todo.pop() {
+            let c = &cells[k as usize];
+            if c.axis.angle(d) + c.spread < 0.5 * std::f64::consts::PI {
+                continue;
+            }
+            if c.parts == 0 {
+                return false;
+            }
+            todo.extend([c.parts, c.parts + 1]);
+        }
+        true
+    }
+
+    /// Whether the part of the surface in `region` lies on another surface, and
+    /// if so whether the normals agree.
+    pub fn lies_on(&self, o: &Surface, region: &Aabb, tol: f64) -> Option<bool> {
+        let cells = self.cells();
+        let region = region.grow(tol);
+        let (mut todo, mut same) = (vec![0u32], None);
+        while let Some(k) = todo.pop() {
+            let c = &cells[k as usize];
+            if !c.bbox.overlaps(&region) {
+                continue;
+            }
+            if c.parts > 0 {
+                todo.extend([c.parts, c.parts + 1]);
+                continue;
+            }
+            for i in 0..9 {
+                let (x, y) = (0.07 + 0.43 * (i % 3) as f64, 0.05 + 0.45 * (i / 3) as f64);
+                let uv = vec2(c.u.0 + (c.u.1 - c.u.0) * x, c.v.0 + (c.v.1 - c.v.0) * y);
+                let p = self.eval(uv);
+                if !region.contains(p) {
+                    continue;
+                }
+                let (d, n) = o.near(p);
+                if d.abs() > tol {
+                    return None;
+                }
+                same = same.or(Some(n.dot(self.s.normal(uv.x, uv.y)) > 0.0));
+            }
+        }
+        same
+    }
+
+    pub fn transformed(&self, t: &Transform) -> Free {
+        let z = t.dir(self.frame.z) * if t.is_mirror() { -1.0 } else { 1.0 };
+        let s = self.s.transformed(t);
+        Free {
+            frame: Frame::from_zx(t.point(self.frame.o), z, t.dir(self.frame.x)),
+            poles: self.poles.iter().map(|p| Pole { p: t.point(p.p), ..*p }).collect(),
+            s,
+            tree: OnceLock::new(),
+        }
+    }
+
+    /// The pieces of the surface as a tree. The first cell is the whole.
+    pub(crate) fn cells(&self) -> &[Cell] {
+        self.tree.get_or_init(|| {
+            let (bu, bv) = self.s.breaks();
+            let mut out = Vec::new();
+            out.push(self.block((0, bu.len() - 1), (0, bv.len() - 1)));
+            let mut todo = vec![(0usize, Job::Block((0, bu.len() - 1), (0, bv.len() - 1)))];
+            while let Some((k, job)) = todo.pop() {
+                let Some(parts) = self.split(&out[k], job) else { continue };
+                out[k].parts = out.len() as u32;
+                for (cell, job) in parts {
+                    todo.push((out.len(), job));
+                    out.push(cell);
+                }
+                // Boxes and cones of blocks come from their parts at the end.
+            }
+            for k in (0..out.len()).rev() {
+                if out[k].parts > 0 {
+                    let (a, b) = (out[out[k].parts as usize], out[out[k].parts as usize + 1]);
+                    let c = &mut out[k];
+                    c.bbox = a.bbox.union(b.bbox);
+                    (c.axis, c.spread) = join((a.axis, a.spread), (b.axis, b.spread));
+                }
+            }
+            out
+        })
+    }
+
+    fn block(&self, i: (usize, usize), j: (usize, usize)) -> Cell {
+        let (bu, bv) = self.s.breaks();
+        Cell {
+            bbox: Aabb::EMPTY,
+            axis: Vec3::Z,
+            spread: std::f64::consts::PI,
+            u: (bu[i.0], bu[i.1]),
+            v: (bv[j.0], bv[j.1]),
+            slab: (f64::NEG_INFINITY, f64::INFINITY),
+            parts: 0,
+        }
+    }
+
+    fn split(&self, c: &Cell, job: Job) -> Option<[(Cell, Job); 2]> {
+        match job {
+            Job::Block(i, j) if i.1 - i.0 > 1 || j.1 - j.0 > 1 => {
+                // Halve the side with more length.
+                let wide = i.1 - i.0 > 1
+                    && (j.1 - j.0 == 1 || c.u.1 - c.u.0 >= c.v.1 - c.v.0);
+                let half = |r: (usize, usize)| {
+                    let m = (r.0 + r.1) / 2;
+                    [(r.0, m), (m, r.1)]
+                };
+                Some(if wide {
+                    half(i).map(|i| self.start(i, j))
+                } else {
+                    half(j).map(|j| self.start(i, j))
+                })
+            }
+            Job::Block(i, j) => self.split(c, Job::Part(i.0, j.0, (0.0, 1.0), (0.0, 1.0), 0)),
+            Job::Part(i, j, x, y, depth) => {
+                const FLAT: f64 = 0.2;
+                if c.spread <= FLAT || depth >= 9 {
+                    return None;
+                }
+                // Halve the side along which the normals turn more.
+                let turn = |along_v: bool| {
+                    let at = |k: f64| {
+                        let mix = |r: (f64, f64), k: f64| r.0 + (r.1 - r.0) * k;
+                        let (u, v) = if along_v { (0.5, k) } else { (k, 0.5) };
+                        self.s.normal(mix(c.u, u), mix(c.v, v))
+                    };
+                    at(0.02).dist(at(0.5)) + at(0.5).dist(at(0.98))
+                };
+                let half = |r: (f64, f64)| {
+                    let m = 0.5 * (r.0 + r.1);
+                    [(r.0, m), (m, r.1)]
+                };
+                let part = |x, y| (self.piece(i, j, x, y), Job::Part(i, j, x, y, depth + 1));
+                Some(if turn(false) >= turn(true) {
+                    half(x).map(|x| part(x, y))
+                } else {
+                    half(y).map(|y| part(x, y))
+                })
+            }
+        }
+    }
+
+    fn start(&self, i: (usize, usize), j: (usize, usize)) -> (Cell, Job) {
+        let job = Job::Block(i, j);
+        if i.1 - i.0 > 1 || j.1 - j.0 > 1 {
+            return (self.block(i, j), job);
+        }
+        (self.piece(i.0, j.0, (0.0, 1.0), (0.0, 1.0)), job)
+    }
+
+    fn piece(&self, i: usize, j: usize, x: (f64, f64), y: (f64, f64)) -> Cell {
+        let net: Vec<Hom> = self.s.part(i, j, x, y);
+        let (bu, bv) = self.s.breaks();
+        let at = |b: &[f64], i: usize, x: (f64, f64)| {
+            let to = |x: f64| if x == 1.0 { b[i + 1] } else { b[i] + (b[i + 1] - b[i]) * x };
+            (to(x.0), to(x.1))
+        };
+        let bbox = net.iter().map(self::at).fold(Aabb::EMPTY, |mut b, p| {
+            b.add(p);
+            b
+        });
+        let (u, v) = (at(bu, i, x), at(bv, j, y));
+        let cone = BezierPatch { u, v, degree: self.s.degrees(), points: &net, bbox }.normal_cone();
+        let high = net.iter().map(|h| self::at(h).dot(cone.axis));
+        let slab = high.fold((f64::INFINITY, f64::NEG_INFINITY), |s, h| (s.0.min(h), s.1.max(h)));
+        Cell { bbox, axis: cone.axis, spread: cone.half_angle, u, v, slab, parts: 0 }
+    }
+}
+
+/// What is left to do for a cell of the tree: a block of patches, or a part of
+/// one patch.
+#[derive(Clone, Copy)]
+enum Job {
+    Block((usize, usize), (usize, usize)),
+    Part(usize, usize, (f64, f64), (f64, f64), u32),
+}
+
+fn at(h: &Hom) -> Point {
+    Vec3 { x: h[0], y: h[1], z: h[2] } / h[3]
+}
+
+/// A cone of directions around two others.
+pub(crate) fn join(a: (Vec3, f64), b: (Vec3, f64)) -> (Vec3, f64) {
+    let angle = a.0.angle(b.0);
+    if angle + b.1 <= a.1 {
+        return a;
+    }
+    if angle + a.1 <= b.1 {
+        return b;
+    }
+    let half = 0.5 * (angle + a.1 + b.1);
+    match (a.0 + b.0).try_unit() {
+        // The middle direction, a little wider than need be when the two
+        // cones differ in size.
+        Some(axis) if half < 1.5 => (axis, 0.5 * angle + a.1.max(b.1)),
+        _ => (a.0, std::f64::consts::PI),
+    }
+}
+
+/// Finds creases: lines where patches meet at an angle.
+fn check_smooth(s: &NurbsSurface) -> Result<(), FreeError> {
+    let ((u0, u1), (v0, v1)) = s.domain();
+    for along_v in [false, true] {
+        let (breaks, other) = if along_v { (s.breaks().1, s.breaks().0) } else { s.breaks() };
+        let (a, b) = if along_v { (v0, v1) } else { (u0, u1) };
+        let normal = |x: f64, t: f64| if along_v { s.normal(t, x) } else { s.normal(x, t) };
+        let bent = |x: f64, y: f64| {
+            other.windows(2).any(|w| {
+                [0.13, 0.52, 0.91].iter().any(|k| {
+                    let t = w[0] + (w[1] - w[0]) * k;
+                    normal(x, t).dot(normal(y, t)) < 1.0 - 1e-12
+                })
+            })
+        };
+        // Joints of lower continuity than tangents show up as repeated knots.
+        let knots = if along_v { s.knots().1 } else { s.knots().0 };
+        let p = if along_v { s.degrees().1 } else { s.degrees().0 };
+        for &x in &breaks[1..breaks.len() - 1] {
+            let h = 1e-9 * (b - a);
+            if knots.iter().filter(|&&k| k == x).count() >= p && bent(x - h, x + h) {
+                return Err(FreeError::Crease { along_v, at: x });
+            }
+        }
+        let closed = if along_v { s.closed_v() } else { s.closed_u() };
+        let at = |x: f64, t: f64| if along_v { s.eval(t, x) } else { s.eval(x, t) };
+        let size = s.bbox((u0, u1), (v0, v1)).diagonal();
+        let meet = other.windows(2).all(|w| {
+            [0.0, 0.37, 0.71, 1.0].iter().all(|k| {
+                let t = w[0] + (w[1] - w[0]) * k;
+                at(a, t).dist(at(b, t)) <= 1e-9 * size
+            })
+        });
+        let flat = other.windows(2).all(|w| at(a, w[0]).dist(at(a, w[1])) <= 1e-9 * size);
+        if !closed && meet && !flat {
+            return Err(FreeError::Seam { along_v });
+        }
+    }
+    Ok(())
+}
+
+fn poles(s: &NurbsSurface, size: f64) -> SmallVec<[Pole; 2]> {
+    let (nu, nv) = s.counts();
+    let pts = s.control_points();
+    let ((u0, u1), (v0, v1)) = s.domain();
+    let mut out = SmallVec::new();
+    // Each side as its first control point, the step to the next, and how many.
+    let sides = [
+        (false, v0, 0, 1, nu),
+        (false, v1, (nv - 1) * nu, 1, nu),
+        (true, u0, 0, nu, nv),
+        (true, u1, nu - 1, nu, nv),
+    ];
+    for (sideways, place, from, step, n) in sides {
+        let first = at(&pts[from]);
+        if (1..n).all(|k| at(&pts[from + k * step]).dist(first) <= 1e-10 * size) {
+            out.push(Pole { p: first, at: place, sideways });
+        }
+    }
+    out
+}
+
+/// Lets the surface reach beyond its border, except at poles.
+fn with_margin(s: NurbsSurface, poles: &[Pole]) -> NurbsSurface {
+    let ((u0, u1), (v0, v1)) = s.domain();
+    let (bu, bv) = s.breaks();
+    let ends = |b: &[f64], closed: bool, sideways: bool| {
+        let n = b.len() - 1;
+        let reach = |at: f64, first: f64| {
+            let pole = poles.iter().any(|p| p.sideways == sideways && p.at == at);
+            if closed || pole { 0.0 } else { (0.1 * first).min(0.02 * (b[n] - b[0])) }
+        };
+        [reach(b[0], b[1] - b[0]), reach(b[n], b[n] - b[n - 1])]
+    };
+    let (gu, gv) = (ends(bu, s.closed_u(), true), ends(bv, s.closed_v(), false));
+    let mut grow = [gu[0], gu[1], gv[0], gv[1]];
+    // The surface must go on as before, not shrink to a point or fold back.
+    let fine = |t: &NurbsSurface, side: usize, by: f64| {
+        (0..9).all(|k| {
+            let k = (k as f64 + 0.5) / 9.0;
+            let (u, v) = (u0 + (u1 - u0) * k, v0 + (v1 - v0) * k);
+            let (a, b) = match side {
+                0 => ((u0, v), (u0 - by, v)),
+                1 => ((u1, v), (u1 + by, v)),
+                2 => ((u, v0), (u, v0 - by)),
+                _ => ((u, v1), (u, v1 + by)),
+            };
+            let area = |x: (f64, f64)| {
+                let (_, du, dv) = t.d1(x.0, x.1);
+                du.cross(dv)
+            };
+            let (m, n) = (area(a), area(b));
+            let ratio = m.dot(n) / m.norm2().max(1e-300);
+            m.norm2() == 0.0 || (ratio > 0.5 && ratio < 2.0)
+        })
+    };
+    for _ in 0..8 {
+        if let Some(t) = s.extended((grow[0], grow[1]), (grow[2], grow[3])) {
+            let bad: Vec<usize> = (0..4).filter(|&i| grow[i] > 0.0 && !fine(&t, i, grow[i])).collect();
+            if bad.is_empty() {
+                return t;
+            }
+            bad.into_iter().for_each(|i| grow[i] *= 0.25);
+        } else {
+            grow.iter_mut().for_each(|g| *g *= 0.25);
+        }
+    }
+    s
+}
+
+/// Parameters between two others, the short way round where a direction is
+/// closed.
+pub(crate) fn between(s: &NurbsSurface, a: Vec2, b: Vec2, k: f64) -> Vec2 {
+    let go = |a: f64, b: f64, closed: bool| {
+        let d = if closed { crate::math::angle_diff(b, a) } else { b - a };
+        a + d * k
+    };
+    vec2(go(a.x, b.x, s.closed_u()), go(a.y, b.y, s.closed_v()))
+}
