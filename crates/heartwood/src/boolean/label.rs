@@ -220,20 +220,22 @@ fn add_far_faces(ar: &Arrangement, fr: &mut Frags) {
     }
 }
 
-fn frag_box(ar: &Arrangement, f: &Frag) -> Aabb {
+/// Whether all boxes of the boundary of a fragment are inside a box. The first
+/// one that is not decides, as a plate can have thousands.
+fn boxed_in(ar: &Arrangement, f: &Frag, o: &Aabb) -> bool {
+    let holds = |b: &Aabb| o.contains_box(b);
     let body = ar.bodies[f.side as usize];
     if f.whole {
-        return body.face_bbox(f.id);
+        return holds(&body.face_bbox(f.id));
     }
     let chart = body.chart(f.id);
-    let new = f.charts.iter().fold(Aabb::EMPTY, |b, c| b.union(c.bbox));
-    f.old.iter().fold(new, |b, &i| b.union(chart.loops[i as usize].bbox))
+    f.charts.iter().all(|c| holds(&c.bbox))
+        && f.old.iter().all(|&i| holds(&chart.loops[i as usize].bbox))
 }
 
 /// Whether some boundary point of the fragment is outside a box.
 fn reaches_out(ar: &Arrangement, f: &Frag, o: &Aabb) -> bool {
-    let bb = frag_box(ar, f);
-    if o.contains(bb.min) && o.contains(bb.max) {
+    if boxed_in(ar, f, o) {
         return false;
     }
     // Boxes of curves are not tight, so make sure with real points.
