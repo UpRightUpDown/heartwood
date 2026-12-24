@@ -115,22 +115,34 @@ pub fn zeros(g: impl Fn(f64) -> f64, t0: f64, t1: f64, turning: &Params, tol: f6
 pub fn find_root(g: impl Fn(f64) -> f64, a: f64, fa: f64, b: f64, fb: f64) -> f64 {
     let (mut a, mut fa, mut b, mut fb) = (a, fa, b, fb);
     let mut side = 0i8;
+    // Where `g` is nothing but rounding at an end, the first guess is right
+    // beside that end, wherever the root is. Then the interval is cut in half.
+    let ends = [a, b];
+    let mut halve = false;
+    let beside = |m: f64, end: f64, far: f64, fm: f64| {
+        !ends.contains(&end) || (g(m + (far - m) * 1e-14) > 0.0) != (fm > 0.0)
+    };
     for it in 0..80 {
         let w = b - a;
         if w.abs() <= 4.0 * f64::EPSILON * (a.abs() + b.abs()) + 1e-300 {
             break;
         }
-        let mut m = if it % 4 == 3 { a + 0.5 * w } else { b - fb * w / (fb - fa) };
+        let mut m = if halve || it % 4 == 3 { a + 0.5 * w } else { b - fb * w / (fb - fa) };
         if !(m > a.min(b) && m < a.max(b)) {
             m = a + 0.5 * w;
         }
+        halve = false;
         let fm = g(m);
         if fm == 0.0 {
             return m;
         }
         if (fm > 0.0) == (fb > 0.0) {
             if (m - b).abs() <= 2.0 * f64::EPSILON * m.abs() {
-                return m;
+                if beside(m, b, a, fm) {
+                    return m;
+                }
+                halve = true;
+                continue;
             }
             b = m;
             fb = fm;
@@ -140,7 +152,11 @@ pub fn find_root(g: impl Fn(f64) -> f64, a: f64, fa: f64, b: f64, fb: f64) -> f6
             side = 1;
         } else {
             if (m - a).abs() <= 2.0 * f64::EPSILON * m.abs() {
-                return m;
+                if beside(m, a, b, fm) {
+                    return m;
+                }
+                halve = true;
+                continue;
             }
             a = m;
             fa = fm;
@@ -468,6 +484,38 @@ mod tests {
         turning_points_of(&g, 0.0, 6.0, 1e-9, &mut out);
         let z = zeros(g, 0.1, 6.0, &out, 1e-9);
         assert_eq!(z.points().len(), 9);
+    }
+
+    #[test]
+    fn a_root_is_found_past_an_end_that_is_nearly_one() {
+        for k in 0..200 {
+            let end = k as f64 * 1e-17;
+            let g = |t: f64| (t - 0.3) * (t - 1.0) - end;
+            let x = find_root(g, 0.0, g(0.0), 1.0, -end);
+            assert!(end == 0.0 || (x - 0.3).abs() < 1e-14, "{end}: {x}");
+            let g = |t: f64| (0.7 - t) * t + end;
+            let x = find_root(g, 0.0, end, 1.0, g(1.0));
+            assert!(end == 0.0 || (x - 0.7).abs() < 1e-14, "{end}: {x}");
+        }
+    }
+
+    #[test]
+    fn a_circle_meets_a_cylinder_four_times() {
+        use crate::geom::{Curve, Surface};
+        use crate::math::Frame;
+        use crate::math::vec::vec3;
+        let mut n = [0; 9];
+        for i in 0..1000 {
+            let f = Frame::from_z(vec3(-11.96, -2.531, 14.6), crate::math::Vec3::X);
+            let s = Surface::Cylinder { f, r: 4.9 };
+            let c = Curve::Circle { f: Frame::WORLD.at(vec3(0.0, 0.0, 19.0)), r: 8.0 + 0.005 * i as f64 };
+            let Zeros::At(z) = crate::intersect::curve_surface(&c, 0.0, std::f64::consts::TAU, &s, 1e-7)
+            else {
+                panic!()
+            };
+            n[z.len()] += 1;
+        }
+        assert_eq!(n, [0, 0, 0, 0, 1000, 0, 0, 0, 0]);
     }
 
     #[test]
