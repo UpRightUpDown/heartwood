@@ -13,7 +13,7 @@ use crate::TOL;
 use crate::boolean::{point_in_body, subtract};
 use crate::bvh::Index;
 use crate::math::Aabb;
-use crate::topo::{Body, Edge, EdgeGeom, EdgeId, Face, FaceId, Fin, Loop, VertId};
+use crate::topo::{Body, Edge, EdgeGeom, EdgeId, Face, FaceId, Fin, Loop, VertId, check};
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
@@ -58,7 +58,10 @@ pub fn shell_with(
         }
     }
     if !opens_plainly(body, open, &is_open) {
-        return subtract(&outer, &inner).map_err(|_| DirectError::Opening(open[0]));
+        // When two lumps of the result touch along an edge, it has four uses,
+        // which a body cannot hold.
+        let cut = subtract(&outer, &inner).ok().filter(|b| check(b, 1e-6).is_ok());
+        return cut.ok_or(DirectError::Opening(open[0]));
     }
     let (shell, touched) = Join { inner: &inner, open: &is_open, out: outer.clone() }.run()?;
     // Both skins are sound by themselves, so what is left are the rims and
@@ -262,7 +265,7 @@ impl Join<'_> {
         let mut groups: Vec<Vec<Loop>> = vec![Vec::new()];
         if loops.len() > 1 && (old.loops.len() > 1 || !cut.is_empty()) {
             let face = Face::with_loops(old.surface.clone(), old.sense, loops.iter().cloned());
-            self.out.swap_face(id, face);
+            self.out.swap_face(id, face.into());
             let of = self.out.chart(id).groups().0;
             let mut names: Vec<u32> = Vec::new();
             groups.clear();
@@ -283,7 +286,7 @@ impl Join<'_> {
                 for x in face.fins() {
                     self.out.add_use(x, id);
                 }
-                self.out.swap_face(id, face);
+                self.out.swap_face(id, face.into());
                 id
             } else {
                 self.out.add_face(face)

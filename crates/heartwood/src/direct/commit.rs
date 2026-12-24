@@ -211,7 +211,7 @@ impl Web<'_> {
                     face = face.with_bbox(old.union(region));
                 }
             }
-            out.swap_face(p.id, face);
+            out.swap_face(p.id, face.into());
             let remade = remade[f];
             // A flat face changes within the box of its edges. A curved one can
             // bulge out of it, or grow as far as the tip of its cone.

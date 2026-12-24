@@ -360,7 +360,7 @@ fn in_one_region<'a>(
     let some = |i: usize| loops[i][0].0.mid();
     (0..n).all(|i| {
         let one = &chart.loops[i];
-        let own = Chart::from_loops(s.clone(), sense, vec![one.clone()]);
+        let own = Chart::from_loops(s.clone(), sense, [one.clone()].into_iter().collect());
         let mut other = None;
         (0..n).filter(|&j| i != j && (new(i) || new(j))).all(|j| {
             let p = some(j);
@@ -372,7 +372,8 @@ fn in_one_region<'a>(
             // point is on neither, it is out there.
             let (rest, far) = other.get_or_insert_with(|| {
                 let (g, low) = own.groups();
-                let rest = Chart::from_loops(s.clone(), !sense, vec![one.clone()]);
+                let rest =
+                    Chart::from_loops(s.clone(), !sense, [one.clone()].into_iter().collect());
                 (rest, (g[0] == low) != (turns[i] != 0))
             });
             !rest.contains(p) && *far
@@ -642,7 +643,8 @@ fn flat_fit(b: &Body, f: &Face, t: &Touched) -> bool {
                     let fins = loops[i].iter().map(|x| (b.edge(x.edge).geom.clone(), x.fwd));
                     let c = Arc::new(LoopChart::new(&f.surface, f.sense, fins));
                     let sense = f.sense == (i == out);
-                    Chart::from_loops(f.surface.clone(), sense, vec![c]).contains(p)
+                    Chart::from_loops(f.surface.clone(), sense, [c].into_iter().collect())
+                        .contains(p)
                 }
             }
     };
