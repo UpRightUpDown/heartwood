@@ -107,7 +107,8 @@ fn faces(s: &NurbsSurface, d: Vec3) -> Option<bool> {
         let at = |b: &[f64], i: usize, x: f64| b[i] + (b[i + 1] - b[i]) * x;
         let wrong = |x, y| s.normal(at(bu, i, x), at(bv, j, y)).dot(d) <= 1e-12;
         let (mx, my) = (0.5 * (x.0 + x.1), 0.5 * (y.0 + y.1));
-        if [(x.0, y.0), (x.1, y.0), (x.0, y.1), (x.1, y.1), (mx, my)].iter().any(|&(x, y)| wrong(x, y)) {
+        let places = [(x.0, y.0), (x.1, y.0), (x.0, y.1), (x.1, y.1), (mx, my)];
+        if places.iter().any(|&(x, y)| wrong(x, y)) {
             return Some(false);
         }
         for x in [(x.0, mx), (mx, x.1)] {
@@ -212,12 +213,15 @@ mod tests {
             // Where the control points have to be for `x` and `y` to run evenly.
             let mean = |i: usize| knots[i + 1..=i + degree].iter().sum::<f64>() / degree as f64;
             let at = |k: usize| vec3(mean(k % n), mean(k / n), 0.0);
-            let points: Vec<Point> = (0..n * n).map(|k| at(k) + Vec3::Z * (steep * rng.unit())).collect();
+            let mut random = || Vec3::Z * (steep * rng.unit());
+            let points = (0..n * n).map(|k| at(k) + random()).collect();
             let row: Vec<f64> = (0..n).map(|_| 0.5 + rng.unit()).collect();
-            let weights = (k % 2 == 1).then(|| (0..n * n).map(|k| row[k % n] * row[k / n]).collect());
-            let s = NurbsSurface::new(degree, degree, knots.clone(), knots.clone(), points, weights).unwrap();
+            let weight = |k: usize| row[k % n] * row[k / n];
+            let weights = (k % 2 == 1).then(|| (0..n * n).map(weight).collect());
+            let (ku, kv) = (knots.clone(), knots.clone());
+            let s = NurbsSurface::new(degree, degree, ku, kv, points, weights).unwrap();
             for by in [vec3(0.0, 0.0, 3.0), vec3(0.0, 0.0, -20.0)] {
-                assert!(extrude_surface(&s, by).is_ok(), "{k}, {by:?}: {:?}", extrude_surface(&s, by).err());
+                assert_eq!(extrude_surface(&s, by).err(), None, "{k}, {by:?}");
             }
         }
         // The slope grows from 0 to 24, which is 87.6 degrees.

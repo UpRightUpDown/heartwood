@@ -442,8 +442,11 @@ impl NurbsCurve {
         Ok((curve, report))
     }
 
-    /// A curve that stays within `tolerance` of the function `f` on `[t0, t1]`
-    /// at equal parameters, by interpolation at as many points as needed.
+    /// A curve through as many points of the function `f` on `[t0, t1]` as it
+    /// takes to come within `tolerance` of it at equal parameters.
+    ///
+    /// The tolerance is an aim and not a promise: the error is measured at three
+    /// places between neighbouring points, and can be larger elsewhere.
     pub fn approximate(
         f: impl Fn(f64) -> Point,
         (t0, t1): (f64, f64),
@@ -642,10 +645,11 @@ impl NurbsSurface {
         Self::new(p, q, knots_u, knots_v, pts.iter().map(xyz).collect(), None)
     }
 
-    /// A surface that stays within `tolerance` of the function `f` at equal
-    /// parameters, by interpolation on a grid that is refined where the error
-    /// is too large. The error is measured in the middle of the grid cells and
-    /// of their edges.
+    /// A surface through a grid of points of the function `f`, which is refined
+    /// until the surface is within `tolerance` of it at equal parameters.
+    ///
+    /// The tolerance is an aim and not a promise: the error is measured in the
+    /// middle of the grid cells and of their edges, and can be larger elsewhere.
     pub fn approximate(
         f: impl Fn(f64, f64) -> Point,
         u: (f64, f64),

@@ -767,7 +767,8 @@ fn with_margin(s: NurbsSurface, poles: &[Pole]) -> NurbsSurface {
     // is of no use any more. A side that folds even then gets none.
     for round in 0..=8 {
         if let Some(t) = s.extended((grow[0], grow[1]), (grow[2], grow[3])) {
-            let bad: Vec<usize> = (0..4).filter(|&i| grow[i] > 0.0 && !goes_on(&t, i, grow[i])).collect();
+            let bad = (0..4).filter(|&i| grow[i] > 0.0 && !goes_on(&t, i, grow[i]));
+            let bad: Vec<usize> = bad.collect();
             if bad.is_empty() {
                 return t;
             }

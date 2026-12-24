@@ -280,7 +280,13 @@ Extract Bezier patches once, store them in local coordinates, and evaluate those
 | Position only, double-double, AVX2 | 57 ns |
 | Point and first derivatives, double-double, scalar | 590 to 750 ns |
 
-The linear-time method of [Woźny and Chudy](https://arxiv.org/abs/1803.06843) (abstract) pays off at high degree. For degree 2 to 5, use fixed-size kernels generated per degree.
+For degree 2 to 5, use fixed-size kernels generated per degree, with the basis from the triangle of de Casteljau. From degree 7 on, take the basis from the powers of `x` and `1 - x` and stored binomial numbers. The linear-time method of [Woźny and Chudy](https://arxiv.org/abs/1803.06843) pays off against de Casteljau's algorithm on the points, with which they compare it, but not against these two at any degree that we accept. For one point of a curve piece, measured in December 2026, with the largest error in units of 2^-53:
+
+| Method | Degree 3 | Degree 5 | Degree 7 | Degree 9 | Degree 15 |
+|---|---|---|---|---|---|
+| Basis from the triangle | 8 ns, 2.0 | 15 ns, 2.9 | 25 ns, 2.7 | 36 ns, 3.4 | 83 ns, 4.2 |
+| Basis from powers | 9 ns, 2.0 | 12 ns, 3.3 | 16 ns, 3.1 | 19 ns, 3.4 | 32 ns, 4.3 |
+| Woźny and Chudy | 15 ns, 2.8 | 23 ns, 3.4 | 34 ns, 4.0 | 47 ns, 4.1 | 83 ns, 4.5 |
 
 ### Bounding volumes
 

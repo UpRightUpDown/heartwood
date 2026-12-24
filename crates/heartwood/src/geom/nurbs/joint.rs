@@ -215,8 +215,8 @@ impl Axis {
         let pairs = after.clone().zip(after.skip(1));
         pairs.filter(|&(i, j)| {
             let (a, b) = (self.breaks[i + 1], self.breaks[j]);
-            let (from, to) = (self.knots.partition_point(|&k| k < a), self.knots.partition_point(|&k| k <= b));
-            to - from >= self.degree
+            let first = self.knots.partition_point(|&k| k < a);
+            self.knots.partition_point(|&k| k <= b) - first >= self.degree
         })
     }
 }

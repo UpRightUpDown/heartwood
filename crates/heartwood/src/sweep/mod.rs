@@ -106,7 +106,8 @@ impl fmt::Display for SweepError {
             SweepError::Flat => write!(f, "the extrusion does not leave the plane of the profile"),
             SweepError::NotProved => write!(
                 f,
-                "could not prove that the extrusion leaves the surface everywhere on one side, try a direction closer to its normals"
+                "could not prove that the extrusion leaves the surface everywhere on one side, \
+                 try a direction closer to its normals"
             ),
             SweepError::BadDraft => write!(f, "the draft angle is not between -90 and 90 degrees"),
             SweepError::Collapses(s) => write!(f, "the draft uses up {s} below the full height"),
