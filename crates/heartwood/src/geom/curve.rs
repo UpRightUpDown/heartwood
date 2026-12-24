@@ -1,0 +1,532 @@
+//! Curves.
+
+use super::section::SectionCurve;
+use crate::math::poly::{self, Params};
+use crate::math::{
+    Aabb, Frame, Point, Transform, Vec3, asinh, atan2, cosh, sin_cos, sinh, wrap_angle,
+};
+use std::f64::consts::TAU;
+use std::sync::Arc;
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Curve {
+    /// `o + t d`, `d` a unit vector.
+    Line { o: Point, d: Vec3 },
+    /// `o + r (cos t x + sin t y)`
+    Circle { f: Frame, r: f64 },
+    /// `o + a cos t x + b sin t y`
+    Ellipse { f: Frame, a: f64, b: f64 },
+    /// `o + t y + t^2 / (4 focal) x`
+    Parabola { f: Frame, focal: f64 },
+    /// `o + a cosh t x + b sinh t y`
+    Hyperbola { f: Frame, a: f64, b: f64 },
+    /// The exact intersection of two surfaces.
+    Section(Arc<SectionCurve>),
+}
+
+impl Curve {
+    pub fn line(a: Point, b: Point) -> Curve {
+        Curve::Line { o: a, d: (b - a).unit() }
+    }
+    pub fn circle(f: Frame, r: f64) -> Curve {
+        Curve::Circle { f, r }
+    }
+
+    #[inline]
+    pub fn eval(&self, t: f64) -> Point {
+        match self {
+            Curve::Line { o, d } => *o + *d * t,
+            Curve::Circle { f, r } => {
+                let (s, c) = sin_cos(t);
+                f.o + (f.x * c + f.y * s) * *r
+            }
+            Curve::Ellipse { f, a, b } => {
+                let (s, c) = sin_cos(t);
+                f.o + f.x * (a * c) + f.y * (b * s)
+            }
+            Curve::Parabola { f, focal } => f.o + f.y * t + f.x * (t * t / (4.0 * focal)),
+            Curve::Hyperbola { f, a, b } => f.o + f.x * (a * cosh(t)) + f.y * (b * sinh(t)),
+            Curve::Section(s) => s.eval(t),
+        }
+    }
+
+    pub fn d1(&self, t: f64) -> (Point, Vec3) {
+        match self {
+            Curve::Line { o, d } => (*o + *d * t, *d),
+            Curve::Circle { f, r } => {
+                let (s, c) = sin_cos(t);
+                (f.o + (f.x * c + f.y * s) * *r, (f.y * c - f.x * s) * *r)
+            }
+            Curve::Ellipse { f, a, b } => {
+                let (s, c) = sin_cos(t);
+                (f.o + f.x * (a * c) + f.y * (b * s), f.y * (b * c) - f.x * (a * s))
+            }
+            Curve::Parabola { f, focal } => {
+                (f.o + f.y * t + f.x * (t * t / (4.0 * focal)), f.y + f.x * (t / (2.0 * focal)))
+            }
+            Curve::Hyperbola { f, a, b } => {
+                let (s, c) = (sinh(t), cosh(t));
+                (f.o + f.x * (a * c) + f.y * (b * s), f.x * (a * s) + f.y * (b * c))
+            }
+            Curve::Section(s) => s.d1(t),
+        }
+    }
+
+    /// Second derivative. Differenced for intersection curves, where it only
+    /// serves to order near-tangent directions and to place samples.
+    pub fn d2(&self, t: f64) -> Vec3 {
+        match self {
+            Curve::Line { .. } => Vec3::ZERO,
+            Curve::Circle { f, .. } | Curve::Ellipse { f, .. } => f.o - self.eval(t),
+            Curve::Parabola { f, focal } => f.x / (2.0 * focal),
+            Curve::Hyperbola { f, .. } => self.eval(t) - f.o,
+            Curve::Section(s) => {
+                let (lo, hi) = s.domain();
+                let h = (hi - lo) * 1e-5;
+                let (a, b) = if s.closed { (t - h, t + h) } else { ((t - h).max(lo), (t + h).min(hi)) };
+                (s.d1(b).1 - s.d1(a).1) / (b - a)
+            }
+        }
+    }
+
+    pub fn tangent(&self, t: f64) -> Vec3 {
+        self.d1(t).1.unit()
+    }
+
+    /// Period of the parametrisation, for curves that close on themselves.
+    pub fn period(&self) -> Option<f64> {
+        match self {
+            Curve::Circle { .. } | Curve::Ellipse { .. } => Some(TAU),
+            Curve::Section(s) if s.closed => Some(s.domain().1),
+            _ => None,
+        }
+    }
+
+    /// Parameters over which the curve exists.
+    pub fn domain(&self) -> (f64, f64) {
+        match self {
+            Curve::Circle { .. } | Curve::Ellipse { .. } => (0.0, TAU),
+            Curve::Section(s) => s.domain(),
+            _ => (f64::NEG_INFINITY, f64::INFINITY),
+        }
+    }
+
+    /// Parameter of the closest point of the whole curve. For a periodic curve
+    /// the result lies within one period starting at `lo`.
+    pub fn project(&self, p: Point, lo: f64) -> f64 {
+        match self {
+            Curve::Line { o, d } => (p - *o).dot(*d),
+            Curve::Circle { f, .. } => {
+                let q = p - f.o;
+                wrap_angle(atan2(q.dot(f.y), q.dot(f.x)), lo)
+            }
+            Curve::Ellipse { f, a, b } => {
+                let q = p - f.o;
+                let (x, y) = (q.dot(f.x), q.dot(f.y));
+                wrap_angle(ellipse_angle(x, y, *a, *b), lo)
+            }
+            Curve::Parabola { f, focal } => {
+                let q = p - f.o;
+                let (x, y) = (q.dot(f.x), q.dot(f.y));
+                self.newton_project(p, if x > 0.0 { (4.0 * focal * x).sqrt().copysign(y) } else { y })
+            }
+            Curve::Hyperbola { f, b, .. } => {
+                let q = p - f.o;
+                self.newton_project(p, asinh(q.dot(f.y) / b))
+            }
+            Curve::Section(s) => {
+                let mut best = (f64::INFINITY, 0.0);
+                for w in s.nodes.windows(2) {
+                    let e = w[1].p - w[0].p;
+                    let k = ((p - w[0].p).dot(e) / e.norm2().max(1e-300)).clamp(0.0, 1.0);
+                    let d = (w[0].p + e * k).dist2(p);
+                    if d < best.0 {
+                        best = (d, w[0].t + k * (w[1].t - w[0].t));
+                    }
+                }
+                let t = self.newton_project(p, best.1);
+                if s.closed { poly_wrap(t, lo, s.domain().1) } else { t.clamp(s.domain().0, s.domain().1) }
+            }
+        }
+    }
+
+    fn newton_project(&self, p: Point, mut t: f64) -> f64 {
+        for _ in 0..12 {
+            let (c, d) = self.d1(t);
+            let r = c - p;
+            // Gauss-Newton with the curvature term when it helps convergence.
+            let mut den = d.norm2();
+            let full = den + r.dot(self.d2(t));
+            if full > 0.25 * den {
+                den = full;
+            }
+            let step = r.dot(d) / den.max(1e-300);
+            t -= step;
+            if step.abs() * d.norm() < 1e-15 * (1.0 + c.norm()) {
+                break;
+            }
+        }
+        t
+    }
+
+    pub fn transformed(&self, tr: &Transform) -> Curve {
+        // The frame of a mirrored conic turns over, which keeps the parameter.
+        let fr = |f: &Frame| {
+            let (x, y) = (tr.dir(f.x), tr.dir(f.y));
+            Frame { o: tr.point(f.o), x, y, z: x.cross(y) }
+        };
+        let s = tr.scale;
+        match self {
+            Curve::Line { o, d } => Curve::Line { o: tr.point(*o), d: tr.dir(*d) },
+            Curve::Circle { f, r } => Curve::Circle { f: fr(f), r: r * s },
+            Curve::Ellipse { f, a, b } => Curve::Ellipse { f: fr(f), a: a * s, b: b * s },
+            Curve::Parabola { f, focal } => Curve::Parabola { f: fr(f), focal: focal * s },
+            Curve::Hyperbola { f, a, b } => Curve::Hyperbola { f: fr(f), a: a * s, b: b * s },
+            Curve::Section(c) => Curve::Section(Arc::new(c.transformed(tr))),
+        }
+    }
+
+    /// Factor by which parameters of this curve grow under a scale.
+    pub fn param_scale(&self, scale: f64) -> f64 {
+        match self {
+            Curve::Line { .. } | Curve::Parabola { .. } | Curve::Section(_) => scale,
+            _ => 1.0,
+        }
+    }
+
+    pub fn bbox(&self, t0: f64, t1: f64) -> Aabb {
+        let mut b = Aabb::from_points([self.eval(t0), self.eval(t1)]);
+        let mut conic = |f: &Frame, a: f64, c: f64| {
+            for i in 0..3 {
+                let t = wrap_angle(atan2(c * f.y[i], a * f.x[i]), t0);
+                for t in [t, wrap_angle(t + std::f64::consts::PI, t0)] {
+                    if t < t1 {
+                        b.add(self.eval(t));
+                    }
+                }
+            }
+        };
+        match self {
+            Curve::Line { .. } => {}
+            Curve::Circle { f, r } => conic(f, *r, *r),
+            Curve::Ellipse { f, a, b } => conic(f, *a, *b),
+            Curve::Parabola { f, focal } => {
+                for i in 0..3 {
+                    let t = -2.0 * focal * f.y[i] / f.x[i];
+                    if t > t0 && t < t1 {
+                        b.add(self.eval(t));
+                    }
+                }
+            }
+            Curve::Hyperbola { f, a, b: hb } => {
+                for i in 0..3 {
+                    let k = -hb * f.y[i] / (a * f.x[i]);
+                    if k.abs() < 1.0 {
+                        let t = 0.5 * libm::log((1.0 + k) / (1.0 - k));
+                        if t > t0 && t < t1 {
+                            b.add(self.eval(t));
+                        }
+                    }
+                }
+            }
+            Curve::Section(s) => b = s.bbox(t0, t1),
+        }
+        b
+    }
+
+    /// Plane that holds the whole curve, as a point and unit normal. A line
+    /// has none, because it has many.
+    pub fn plane(&self) -> Option<(Point, Vec3)> {
+        match self {
+            Curve::Circle { f, .. }
+            | Curve::Ellipse { f, .. }
+            | Curve::Parabola { f, .. }
+            | Curve::Hyperbola { f, .. } => Some((f.o, f.z)),
+            _ => None,
+        }
+    }
+
+    /// Splits `[t0, t1]` so that straight chords between the results stay
+    /// within `chord` of the curve and turn by at most `angle` radians.
+    /// The first and last results are `t0` and `t1`.
+    pub fn sample_params(&self, t0: f64, t1: f64, chord: f64, angle: f64, out: &mut Vec<f64>) {
+        let even = |n: usize, out: &mut Vec<f64>| {
+            for i in 0..n {
+                out.push(t0 + (t1 - t0) * i as f64 / n as f64);
+            }
+            out.push(t1);
+        };
+        match self {
+            Curve::Line { .. } => even(1, out),
+            Curve::Circle { r, .. } => {
+                let step = arc_step(*r, chord, angle);
+                even(((t1 - t0) / step).ceil().max(1.0) as usize, out)
+            }
+            Curve::Ellipse { a, b, .. } => {
+                let step = arc_step(a.max(*b), chord, angle * a.min(*b) / a.max(*b));
+                even(((t1 - t0) / step).ceil().clamp(1.0, 4096.0) as usize, out)
+            }
+            _ => {
+                out.push(t0);
+                let start = match self {
+                    Curve::Section(s) => {
+                        let len = s.domain().1;
+                        ((t1 - t0) / len * (s.nodes.len() - 1) as f64).ceil().max(1.0) as usize
+                    }
+                    _ => 4,
+                };
+                let mut a = (t0, self.d1(t0));
+                for i in 1..=start {
+                    let t = if i == start { t1 } else { t0 + (t1 - t0) * i as f64 / start as f64 };
+                    let b = (t, self.d1(t));
+                    self.refine(a, b, chord, angle, 0, out);
+                    out.push(t);
+                    a = b;
+                }
+            }
+        }
+    }
+
+    fn refine(
+        &self,
+        a: (f64, (Point, Vec3)),
+        b: (f64, (Point, Vec3)),
+        chord: f64,
+        angle: f64,
+        depth: u32,
+        out: &mut Vec<f64>,
+    ) {
+        let turn = a.1.1.angle(b.1.1);
+        let len = a.1.0.dist(b.1.0);
+        if depth >= 12 || (turn <= angle && len * turn * 0.125 <= chord) {
+            return;
+        }
+        let t = 0.5 * (a.0 + b.0);
+        let m = (t, self.d1(t));
+        self.refine(a, m, chord, angle, depth + 1, out);
+        out.push(t);
+        self.refine(m, b, chord, angle, depth + 1, out);
+    }
+
+    /// Turning points of `g(curve(t))` on `[t0, t1]`, where `g` is a
+    /// polynomial of degree `deg` in space. Exact for lines and conics.
+    pub fn turning_params(
+        &self,
+        g: impl Fn(Point) -> f64,
+        deg: usize,
+        t0: f64,
+        t1: f64,
+        noise: f64,
+    ) -> Params {
+        let mut out = Params::new();
+        let mut vals = [0.0; poly::MAX_DEGREE + 1];
+        match self {
+            Curve::Line { .. } => {
+                if deg < 2 {
+                    return out;
+                }
+                let xs = poly::nodes(deg);
+                for i in 0..=deg {
+                    vals[i] = g(self.eval(t0 + (t1 - t0) * xs[i]));
+                }
+                poly::turning_points(&vals[..=deg], noise, |x| out.push(t0 + (t1 - t0) * x));
+            }
+            Curve::Circle { .. } | Curve::Ellipse { .. } => {
+                if deg == 1 {
+                    // a cos t + b sin t + c has closed form turning points.
+                    let (p0, p1, p2) = (self.eval(0.0), self.eval(TAU * 0.25), self.eval(TAU * 0.5));
+                    let (g0, g1, g2) = (g(p0), g(p1), g(p2));
+                    let c = 0.5 * (g0 + g2);
+                    let (a, b) = (0.5 * (g0 - g2), g1 - c);
+                    if a.abs() + b.abs() > noise {
+                        let t = atan2(b, a);
+                        let mut k = wrap_angle(t, t0);
+                        if k - std::f64::consts::PI > t0 {
+                            k -= std::f64::consts::PI;
+                        }
+                        while k < t1 {
+                            out.push(k);
+                            k += std::f64::consts::PI;
+                        }
+                    }
+                    return out;
+                }
+                // On an arc, g times a power of (1 + x^2) is a polynomial in
+                // the tangent of the half angle.
+                let n = 2 * deg;
+                let pieces = ((t1 - t0) / (TAU / 4.0 + 0.01)).ceil().max(1.0) as usize;
+                let xs = poly::nodes(n);
+                for k in 0..pieces {
+                    let a = t0 + (t1 - t0) * k as f64 / pieces as f64;
+                    let b = t0 + (t1 - t0) * (k + 1) as f64 / pieces as f64;
+                    let mid = 0.5 * (a + b);
+                    let w = libm::tan(0.25 * (b - a));
+                    if k > 0 {
+                        out.push(a);
+                    }
+                    // Turning points of g itself, not of the weighted
+                    // polynomial: zeros of d/dt, found from its samples.
+                    for i in 0..=n {
+                        let x = (2.0 * xs[i] - 1.0) * w;
+                        let t = mid + 2.0 * libm::atan(x);
+                        // Exact derivative of a trigonometric polynomial of
+                        // degree `deg` from shifted samples.
+                        vals[i] = trig_derivative(|s| g(self.eval(s)), t, deg)
+                            * powi(1.0 + x * x, deg as u32);
+                    }
+                    poly::roots_from_values(&vals[..=n], noise, |x| {
+                        out.push(mid + 2.0 * libm::atan((2.0 * x - 1.0) * w))
+                    });
+                }
+            }
+            _ => {
+                let f = |t: f64| g(self.eval(t));
+                match self {
+                    Curve::Section(s) => {
+                        // Work between nodes, where the curve is smooth.
+                        let mut a = t0;
+                        for n in s.nodes.iter().filter(|n| n.t > t0 && n.t < t1) {
+                            poly::turning_points_of(&f, a, n.t, noise, &mut out);
+                            out.push(n.t);
+                            a = n.t;
+                        }
+                        poly::turning_points_of(&f, a, t1, noise, &mut out);
+                    }
+                    _ => poly::turning_points_of(&f, t0, t1, noise, &mut out),
+                }
+            }
+        }
+        out
+    }
+}
+
+fn powi(x: f64, n: u32) -> f64 {
+    (0..n).fold(1.0, |a, _| a * x)
+}
+
+fn poly_wrap(t: f64, lo: f64, period: f64) -> f64 {
+    t - ((t - lo) / period).floor() * period
+}
+
+/// Largest angle step on a circle of radius `r` that keeps the chord height.
+pub fn arc_step(r: f64, chord: f64, angle: f64) -> f64 {
+    let k = 1.0 - chord / r;
+    let by_chord = if k <= -1.0 { TAU } else { 2.0 * crate::math::acos(k) };
+    by_chord.min(angle).max(1e-4)
+}
+
+/// Derivative at `t` of a trigonometric polynomial of degree `n`, exact, from
+/// `2n` samples (M. Riesz's interpolation formula).
+fn trig_derivative(f: impl Fn(f64) -> f64, t: f64, n: usize) -> f64 {
+    let m = 2 * n;
+    let mut sum = 0.0;
+    for k in 1..=m {
+        let a = (2 * k - 1) as f64 * std::f64::consts::PI / m as f64;
+        let s = libm::sin(0.5 * a);
+        let term = f(t + a) / (s * s);
+        sum += if k % 2 == 1 { term } else { -term };
+    }
+    sum / (4.0 * n as f64)
+}
+
+/// Angle parameter of the closest point of an ellipse to `(x, y)`.
+fn ellipse_angle(x: f64, y: f64, a: f64, b: f64) -> f64 {
+    // Robust iteration on the evolute, in the first quadrant.
+    let (px, py) = (x.abs(), y.abs());
+    let (mut c, mut s) = (std::f64::consts::FRAC_1_SQRT_2, std::f64::consts::FRAC_1_SQRT_2);
+    for _ in 0..60 {
+        let (ex, ey) = ((a * a - b * b) * c * c * c / a, (b * b - a * a) * s * s * s / b);
+        let (rx, ry) = (a * c - ex, b * s - ey);
+        let (qx, qy) = (px - ex, py - ey);
+        let r = (rx * rx + ry * ry).sqrt();
+        let q = (qx * qx + qy * qy).sqrt().max(1e-300);
+        let nc = ((qx * r / q + ex) / a).clamp(0.0, 1.0);
+        let ns = ((qy * r / q + ey) / b).clamp(0.0, 1.0);
+        let l = (nc * nc + ns * ns).sqrt().max(1e-300);
+        let (nc, ns) = (nc / l, ns / l);
+        let done = (nc - c).abs() + (ns - s).abs() < 1e-16;
+        (c, s) = (nc, ns);
+        if done {
+            break;
+        }
+    }
+    atan2(s.copysign(y), c.copysign(x))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::geom::Surface;
+    use crate::math::poly::zeros;
+    use crate::math::vec::vec3;
+
+    #[test]
+    fn projection_finds_the_closest_point() {
+        let f = Frame::from_z(vec3(1.0, 2.0, 3.0), vec3(1.0, 1.0, 0.3));
+        let curves = [
+            Curve::Circle { f, r: 2.0 },
+            Curve::Ellipse { f, a: 5.0, b: 1.0 },
+            Curve::Parabola { f, focal: 0.7 },
+            Curve::Hyperbola { f, a: 1.0, b: 2.0 },
+        ];
+        for c in &curves {
+            for q in [vec3(3.0, 1.0, 0.5), vec3(-2.0, 0.1, 7.0), vec3(1.3, 2.2, 3.1)] {
+                let t = c.project(q, 0.0);
+                let d = c.eval(t).dist(q);
+                let best = (0..20000)
+                    .map(|i| c.eval(-10.0 + i as f64 * 1e-3).dist(q))
+                    .fold(f64::INFINITY, f64::min);
+                assert!(d <= best + 1e-9, "{c:?} {q:?}: {d} vs {best}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_circle_against_a_torus_finds_all_eight_crossings() {
+        let torus = Surface::Torus { f: Frame::WORLD, major: 5.0, minor: 1.0 };
+        let c = Curve::Circle { f: Frame::from_zx(vec3(0.0, 0.0, 0.4), vec3(0.05, 0.02, 1.0), Vec3::X).at(vec3(3.2, 0.0, 0.0)), r: 4.5 };
+        let (t0, t1) = (0.3, 0.3 + TAU);
+        let turn = c.turning_params(|p| torus.implicit(p), 4, t0, t1, 1e-13);
+        let g = |t: f64| torus.dist(c.eval(t));
+        let z = zeros(g, t0, t1, &turn, 1e-9);
+        // Count sign changes by brute force.
+        let n = 200_000;
+        let brute = (0..n)
+            .filter(|i| {
+                let a = t0 + TAU * *i as f64 / n as f64;
+                (g(a) > 0.0) != (g(a + TAU / n as f64) > 0.0)
+            })
+            .count();
+        assert_eq!(z.points().iter().filter(|z| z.crosses()).count(), brute);
+        for z in z.points() {
+            assert!(g(z.t).abs() < 1e-12);
+        }
+    }
+
+    #[test]
+    fn an_intersection_curve_lies_on_both_surfaces_and_its_derivative_is_exact() {
+        // Two crossed cylinders: x^2 + y^2 = 1 and y^2 + z^2 = 4.
+        let a = Surface::Cylinder { f: Frame::WORLD, r: 1.0 };
+        let b = Surface::Cylinder { f: Frame::from_z(Vec3::ZERO, Vec3::X), r: 2.0 };
+        let pts: Vec<Point> = (0..=16)
+            .map(|i| {
+                let (s, c) = sin_cos(TAU * (i % 16) as f64 / 16.0);
+                vec3(c, s, (4.0 - s * s).sqrt())
+            })
+            .collect();
+        let c = Curve::Section(Arc::new(SectionCurve::new(a.clone(), b.clone(), &pts, true)));
+        let len = c.period().unwrap();
+        for i in 0..100 {
+            let t = len * (i as f64 + 0.37) / 100.0;
+            let (p, d) = c.d1(t);
+            assert!(a.dist(p).abs() < 1e-13 && b.dist(p).abs() < 1e-13);
+            let h = 1e-6;
+            let fd = (c.eval(t + h) - c.eval(t - h)) / (2.0 * h);
+            assert!((fd - d).norm() < 1e-7, "{fd:?} {d:?}");
+        }
+        let q = vec3(0.6, 0.9, 1.7);
+        let t = c.project(q, 0.0);
+        let best = (0..20000).map(|i| c.eval(len * i as f64 / 2e4).dist(q)).fold(9.0, f64::min);
+        assert!(c.eval(t).dist(q) <= best + 1e-9);
+    }
+}

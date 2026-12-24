@@ -1,0 +1,182 @@
+//! The exact intersection curve of two surfaces.
+//!
+//! The curve is stored as a short list of nodes that lie on both surfaces. A
+//! cubic through the nodes gives a first guess; evaluation then slides the
+//! guess onto both surfaces inside the plane normal to the cubic. The result is
+//! a smooth, deterministic parametrisation of the true intersection, so there
+//! is no approximation error for later operations to build on.
+
+use super::Surface;
+use crate::math::{Aabb, Point, Transform, Vec3};
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Node {
+    /// Parameter: distance along the chords from the first node.
+    pub t: f64,
+    pub p: Point,
+    /// Unit tangent.
+    pub d: Vec3,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct SectionCurve {
+    pub a: Surface,
+    pub b: Surface,
+    pub nodes: Vec<Node>,
+    /// The last node repeats the first.
+    pub closed: bool,
+}
+
+impl SectionCurve {
+    /// Builds the curve through `points`, which must lie on both surfaces and
+    /// be close enough together that the tangent turns by well under a right
+    /// angle between neighbours. A closed curve repeats its first point.
+    pub fn new(a: Surface, b: Surface, points: &[Point], closed: bool) -> SectionCurve {
+        let n = points.len();
+        assert!(n >= 2, "an intersection curve needs two points");
+        let mut nodes = Vec::with_capacity(n);
+        let mut t = 0.0;
+        for i in 0..n {
+            if i > 0 {
+                t += points[i].dist(points[i - 1]);
+            }
+            let prev = if i > 0 {
+                points[i - 1]
+            } else if closed {
+                points[n - 2]
+            } else {
+                points[0]
+            };
+            let next = if i + 1 < n {
+                points[i + 1]
+            } else if closed {
+                points[1]
+            } else {
+                points[n - 1]
+            };
+            let chord = next - prev;
+            let x = a.normal(points[i]).cross(b.normal(points[i]));
+            let d = if x.norm() > 1e-6 {
+                if x.dot(chord) < 0.0 { -x.unit() } else { x.unit() }
+            } else {
+                chord.unit()
+            };
+            nodes.push(Node { t, p: points[i], d });
+        }
+        SectionCurve { a, b, nodes, closed }
+    }
+
+    pub fn domain(&self) -> (f64, f64) {
+        (0.0, self.nodes[self.nodes.len() - 1].t)
+    }
+
+    fn locate(&self, t: f64) -> usize {
+        let i = self.nodes.partition_point(|n| n.t <= t);
+        i.clamp(1, self.nodes.len() - 1) - 1
+    }
+
+    fn wrap(&self, t: f64) -> f64 {
+        let len = self.domain().1;
+        if self.closed && !(0.0..=len).contains(&t) { t - (t / len).floor() * len } else { t }
+    }
+
+    /// The guess and its first two derivatives.
+    fn guess(&self, t: f64) -> (Point, Vec3, Vec3) {
+        let i = self.locate(t);
+        let (a, b) = (&self.nodes[i], &self.nodes[i + 1]);
+        let h = (b.t - a.t).max(1e-300);
+        let s = (t - a.t) / h;
+        let (d0, d1) = (a.d * h, b.d * h);
+        let c2 = (b.p - a.p) * 3.0 - d0 * 2.0 - d1;
+        let c3 = (a.p - b.p) * 2.0 + d0 + d1;
+        (
+            a.p + (d0 + (c2 + c3 * s) * s) * s,
+            (d0 + (c2 * 2.0 + c3 * (3.0 * s)) * s) / h,
+            (c2 * 2.0 + c3 * (6.0 * s)) / (h * h),
+        )
+    }
+
+    pub fn eval(&self, t: f64) -> Point {
+        self.d1(t).0
+    }
+
+    pub fn d1(&self, t: f64) -> (Point, Vec3) {
+        let t = self.wrap(t);
+        let (h, dh, ddh) = self.guess(t);
+        let (p, na, nb) = slide(&self.a, &self.b, h, dh);
+        // Differentiate (p(t) - h(t)) . h'(t) = 0 along the known direction.
+        let x = na.cross(nb);
+        let along = x.dot(dh);
+        if along.abs() < 1e-9 * dh.norm() {
+            return (p, dh);
+        }
+        let speed = (dh.norm2() - (p - h).dot(ddh)) / along;
+        (p, x * speed)
+    }
+
+    pub fn transformed(&self, tr: &Transform) -> SectionCurve {
+        SectionCurve {
+            a: self.a.transformed(tr).0,
+            b: self.b.transformed(tr).0,
+            nodes: self
+                .nodes
+                .iter()
+                .map(|n| Node { t: n.t * tr.scale, p: tr.point(n.p), d: tr.dir(n.d) })
+                .collect(),
+            closed: self.closed,
+        }
+    }
+
+    pub fn bbox(&self, t0: f64, t1: f64) -> Aabb {
+        let mut bb = Aabb::EMPTY;
+        let len = self.domain().1;
+        let mut cover = |a: f64, b: f64| {
+            let (i, j) = (self.locate(a), self.locate(b));
+            for k in i..=j {
+                let (p, q) = (&self.nodes[k], &self.nodes[k + 1]);
+                let h = (q.t - p.t) / 3.0;
+                // Hull of the cubic, padded for its distance from the curve.
+                let s = Aabb::from_points([p.p, q.p, p.p + p.d * h, q.p - q.d * h]);
+                bb = bb.union(s.grow(0.02 * h));
+            }
+        };
+        if self.closed && t1 > len {
+            cover(self.wrap(t0), len);
+            cover(0.0, self.wrap(t1));
+        } else {
+            cover(t0, t1);
+        }
+        bb
+    }
+}
+
+/// Moves `h` onto both surfaces inside the plane through `h` normal to `dir`.
+/// Returns the point and the two surface normals there.
+pub fn slide(a: &Surface, b: &Surface, h: Point, dir: Vec3) -> (Point, Vec3, Vec3) {
+    let mut p = h;
+    let dir = dir.unit();
+    let (mut da, mut na) = a.near(p);
+    let (mut db, mut nb) = b.near(p);
+    for _ in 0..8 {
+        let err = da.abs().max(db.abs());
+        if err < 1e-14 {
+            break;
+        }
+        let x = na.cross(nb);
+        let det = x.dot(dir);
+        let step = if det.abs() > 1e-7 {
+            (nb.cross(dir) * da + dir.cross(na) * db + x * (p - h).dot(dir)) / det
+        } else {
+            // Surfaces touch here: settle for the middle between them.
+            (na * da + nb * db) * 0.5
+        };
+        let q = p - step;
+        let (da2, na2) = a.near(q);
+        let (db2, nb2) = b.near(q);
+        if da2.abs().max(db2.abs()) >= err {
+            break;
+        }
+        (p, da, na, db, nb) = (q, da2, na2, db2, nb2);
+    }
+    (p, na, nb)
+}
