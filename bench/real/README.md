@@ -39,7 +39,7 @@ The archive of New York University that hosts ABC was offline for maintenance on
 
 ## The steps
 
-Each file has a process of its own with 3 GB of memory. A step may take 15 seconds, reading 40, and all steps of one kernel on a file 75. A process that has to be stopped starts again without that step. All solids are read, checked, audited and measured. The two with the most faces go through the other steps.
+Each file has a process of its own with 3 GB of memory. A step may take 15 seconds, reading 40, and all steps of one kernel on a file 50. A process that has to be stopped starts again without that step. All solids are read, checked, audited and measured. The two with the most faces go through the other steps.
 
 | Step | What is done | Right when |
 |---|---|---|

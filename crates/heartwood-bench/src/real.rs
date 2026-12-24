@@ -16,11 +16,12 @@
 use crate::mem;
 use heartwood::boolean::{BooleanError, intersect, subtract, union};
 use heartwood::geom::{Curve, Surface};
+use heartwood::intersect::surfaces::{SurfacePair, intersect_surfaces};
 use heartwood::math::vec::vec3;
 use heartwood::math::{Aabb, Frame, Transform, Vec3};
 use heartwood::mesh::{Mesh, MeshOptions, mesh};
 use heartwood::topo::CheckError;
-use heartwood::{Body, audit, mass, primitives, relate, save, topo};
+use heartwood::{Body, TOL, audit, mass, primitives, relate, save, topo};
 use heartwood_step::{ReadOptions, WriteOptions, read_assembly};
 use serde_json::{Map, Value, json};
 use std::io::Write;
@@ -122,7 +123,7 @@ fn facts(b: &Body, Rules { tol, audit }: Rules) -> Value {
     out.insert("area".into(), json!(m.area));
     out.insert("faces".into(), json!(b.face_count()));
     if let Err(e) = topo::check(b, tol) {
-        out.insert("check".into(), e.to_string().into());
+        out.insert("check".into(), format!("{e}{}", between(b, &e)).into());
     }
     out.insert("audited".into(), json!(audit));
     if audit && let Err(e) = audit::audit_body(b) {
@@ -131,9 +132,57 @@ fn facts(b: &Body, Rules { tol, audit }: Rules) -> Value {
     Value::Object(out)
 }
 
-fn text<T>(r: Result<T, BooleanError>, what: &str) -> Result<T, String> {
-    r.map_err(|e| format!("{what}: {e}"))
+/// The first two surfaces whose curves the kernel cannot find.
+fn unknown_pair(a: &Body, b: &Body) -> Option<String> {
+    let boxes: Vec<_> = b.faces().map(|(g, y)| (y, b.face_bbox(g).grow(TOL))).collect();
+    for (f, x) in a.faces() {
+        let near = a.face_bbox(f).grow(TOL);
+        for (y, other) in &boxes {
+            if near.overlaps(other) {
+                let region = near.intersection(*other);
+                let met = intersect_surfaces(&x.surface, &y.surface, &region, TOL);
+                if matches!(met, SurfacePair::Unknown) {
+                    let mut names = [surface_name(&x.surface), surface_name(&y.surface)];
+                    names.sort();
+                    return Some(format!("{} and {}", names[0], names[1]));
+                }
+            }
+        }
+    }
+    None
 }
+
+/// An operation on two bodies. The text of an error also names the surfaces behind it.
+fn combine(
+    a: &Body,
+    b: &Body,
+    (what, operation): (&str, fn(&Body, &Body) -> Result<Body, BooleanError>),
+) -> Result<Body, String> {
+    let clock = Instant::now();
+    operation(a, b).map_err(|e| {
+        let kinds = match &e {
+            // The search goes over all pairs again, so it is only made when it is quick.
+            BooleanError::Surfaces if clock.elapsed().as_secs_f64() < 3.0 => {
+                unknown_pair(a, b).unwrap_or("no pair of surfaces".into())
+            }
+            // The error does not say to which of the two bodies the face belongs.
+            BooleanError::Trace(f) | BooleanError::Labels(f) | BooleanError::Regions(f) => {
+                let of =
+                    |b: &Body| b.faces().find(|x| x.0 == *f).map(|x| surface_name(&x.1.surface));
+                let mut names: Vec<_> = [of(a), of(b)].into_iter().flatten().collect();
+                names.sort();
+                names.dedup();
+                names.join(" or ")
+            }
+            _ => return format!("{what}: {e}"),
+        };
+        format!("{what}: {e} [{kinds}]")
+    })
+}
+
+const UNION: (&str, fn(&Body, &Body) -> Result<Body, BooleanError>) = ("union", union);
+const SUBTRACT: (&str, fn(&Body, &Body) -> Result<Body, BooleanError>) = ("subtract", subtract);
+const INTERSECT: (&str, fn(&Body, &Body) -> Result<Body, BooleanError>) = ("intersect", intersect);
 
 /// The area that a plane cuts out of a mesh.
 fn slice(m: &Mesh, o: Vec3, n: Vec3) -> f64 {
@@ -199,7 +248,7 @@ fn between(b: &Body, e: &CheckError) -> String {
     let mut sides: Vec<_> =
         edge.uses.iter().map(|u| surface_name(&b.face(u.face).surface)).collect();
     sides.sort();
-    format!(" ({curve} between {})", sides.join(" and "))
+    format!(" [{curve} between {}]", sides.join(" and "))
 }
 
 fn kinds(b: &Body) -> Value {
@@ -358,8 +407,8 @@ fn work(plan: &Plan, i: usize, b: &Body, rules: Rules) {
     let halves = plan.step(
         &key("halves"),
         || {
-            let one = text(intersect(b, &tool), "intersect")?;
-            Ok([one, text(subtract(b, &tool), "subtract")?])
+            let one = combine(b, &tool, INTERSECT)?;
+            Ok([one, combine(b, &tool, SUBTRACT)?])
         },
         |h, l| {
             l.insert("of".into(), json!([facts(&h[0], rules), facts(&h[1], rules)]));
@@ -368,7 +417,7 @@ fn work(plan: &Plan, i: usize, b: &Body, rules: Rules) {
     if let Some([one, two]) = halves {
         plan.step(
             &key("join"),
-            || text(union(&one, &two), "union"),
+            || combine(&one, &two, UNION),
             |u, l| {
                 l.insert("of".into(), facts(u, rules));
             },
@@ -391,8 +440,8 @@ fn work(plan: &Plan, i: usize, b: &Body, rules: Rules) {
         plan.step(
             &key(name),
             || {
-                let rest = text(subtract(b, tool), "subtract")?;
-                Ok([rest, text(intersect(b, tool), "intersect")?])
+                let rest = combine(b, tool, SUBTRACT)?;
+                Ok([rest, combine(b, tool, INTERSECT)?])
             },
             |h, l| {
                 l.insert("of".into(), json!([facts(&h[0], rules), facts(&h[1], rules)]));

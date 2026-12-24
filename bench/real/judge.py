@@ -17,10 +17,17 @@ STEPS = ["read", "check", "audit", "mass", "mesh", "fine", "save", "step", "turn
 # How far two volumes may differ: a millionth, and a strip along the whole surface that is as thick as
 # the edges are off their faces, but at least a nanometre.
 PART, SKIN = 1e-6, 1e-6
+GAP = "the boundary has a gap"
+KNOWN = "[the reader says how far the edges are off]"
+
+
+# Which kinds of faces an error is about. `real.rs` adds this at the end of the text.
+KINDS = re.compile(r" \[([a-z -]+)\]| \((\w+ between [a-z -]+)\)")
 
 
 def cause(text):
-    """The text of an error without the numbers in it."""
+    """The text of an error without the numbers and the kinds of faces in it."""
+    text = KINDS.sub("", text)
     text = re.sub(r"\(-?[\d.e+-]+(, -?[\d.e+-]+)+\)", "(..)", text)
     return re.sub(r"-?\d+(\.\d+)?(e[+-]?\d+)?", "N", text)
 
@@ -59,8 +66,10 @@ def broke(l):
 
 class Solid:
     """The truth about one solid, as far as it is known, and the rules."""
-    def __init__(self, i, volume, area, off, box):
-        self.i, self.v, self.a, self.off = i, volume, area, off
+    def __init__(self, i, volume, area, off, box, loose=False):
+        # `loose` is a solid whose edges the reader says are off its faces, and whose boundary therefore has
+        # gaps. The auditor finds them again in every result.
+        self.i, self.v, self.a, self.off, self.loose = i, volume, area, off, loose
         self.size = sum((b - a) ** 2 for a, b in zip(*box)) ** 0.5
         self.long = max(b - a for a, b in zip(*box)) or 1.0
     def room(self, part=PART): return part * abs(self.v) + self.a * (SKIN + self.off)
@@ -68,7 +77,7 @@ class Solid:
     def body(self, of, part=PART):
         """What the judges of a kernel said about a body that an operation made."""
         if "check" in of: return "wrong", "check of the result: " + cause(of["check"])
-        if "audit" in of: return "wrong", "audit of the result: " + cause(of["audit"])
+        if "audit" in of and not (self.loose and GAP in of["audit"]): return "wrong", "audit of the result: " + cause(of["audit"])
         if of["volume"] < -self.room(): return "wrong", "the volume of the result is negative"
         return None
 
@@ -148,14 +157,15 @@ def facts(record):
         if t and "volume" not in t: t = None
         exact = theirs.get(i, "exact")
         w = exact["volume"] if exact and "volume" in exact else t and t.get("volume")
-        us = Solid(i, m["volume"], m["area"], s["off"], s["box"])
+        loose = s["off"] > 1e-6 and GAP in ((ours.get(i, "audit") or {}).get("refused") or "")
+        us = Solid(i, m["volume"], m["area"], s["off"], s["box"], loose)
 
         for name in ("check", "audit"):
             l = ours.get(i, name)
             if not l: continue
             verdict, why = broke(l) or ("right", "")
             # An edge that is off its faces leaves a gap. The reader may know that the file is not exact.
-            if verdict == "refused": why += " [the reader says how far the edges are off]" if s["off"] > 1e-6 else " [the reader says nothing]"
+            if verdict == "refused": why += " " + KNOWN if s["off"] > 1e-6 else " [the reader says nothing]"
             add("ours", i, name, verdict, why, text=words(l) + f" [off {s['off']:.1e}]")
         if t:
             valid = theirs.steps.get(f"{j}/check", {}).get("valid")

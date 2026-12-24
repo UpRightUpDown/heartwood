@@ -1,10 +1,11 @@
 """Puts the results of many runs together: a table of all steps, and what goes wrong, by cause.
 
     python bench/real/report.py target/remote/1224-*/run-*.txt
+    python bench/real/report.py --causes LOGS                       the causes, over all steps
     python bench/real/report.py --cause "the mesh is open" LOGS     the solids behind a cause
     python bench/real/report.py --file NAME LOGS                    all that is known about one file
 """
-import argparse, base64, collections, glob, json, statistics, sys, zlib
+import argparse, base64, collections, glob, json, re, statistics, sys, zlib
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -37,12 +38,31 @@ def share(c):
 def ms(s): return f"{1e3 * s:.3g}" if s < 1 else f"{1e3 * s:,.0f}"
 
 
+def causes(groups, most):
+    """The same cause in all steps counts once."""
+    whole = collections.defaultdict(list)
+    for (step, verdict, why, sound), found in groups:
+        if step == "warning" or not sound: continue
+        why = re.sub(r"^(subtract|union|intersect|the plane could not cut the solid|check of the result|audit of the result): ", "", why)
+        whole[verdict == "unclear", why] += [(r, f, step) for r, f in found]
+    print("\nThe causes, by the number of files with a solid that they hit in any step\n")
+    files = lambda found: {(r["source"], r["name"]) for r, _, _ in found}
+    for (unclear, why), found in sorted(whole.items(), key=lambda g: (g[0][0], -len(files(g[1])))):
+        names = {n for _, n in files(found)}
+        steps = collections.Counter(s for _, _, s in found).most_common()
+        kinds = collections.Counter(a or b for _, f, _ in found for a, b in set(judge.KINDS.findall(f.get("text", "")))).most_common(6)
+        print(f"{len(names):5} files {len({document(n) for n in names}):5} documents {len({(r['name'], f['solid']) for r, f, _ in found}):5} solids  {'(unclear) ' if unclear else ''}{why}")
+        print("          in " + ", ".join(f"{s} {n}" for s, n in steps) + ("; about " + ", ".join(f"{k} {n}" for k, n in kinds) if kinds else ""))
+        seen = list(dict.fromkeys(f"{r['source']} {r['name'].rpartition('/')[2]}" for r, f, _ in sorted(found, key=lambda x: x[0]["file"]["faces"])))
+        for n in seen[:most]: print(f"          {n}")
+
+
 def main():
     sys.stdout.reconfigure(encoding="utf-8")
     a = argparse.ArgumentParser()
     a.add_argument("logs", nargs="+"); a.add_argument("--cause"); a.add_argument("--step"); a.add_argument("--file"); a.add_argument("--most", type=int, default=2)
     a.add_argument("--all", action="store_true", help="also what goes wrong with solids that were not sound when they were read")
-    a.add_argument("--rows", type=int, default=60)
+    a.add_argument("--rows", type=int, default=60); a.add_argument("--causes", action="store_true", help="put the steps together, and name the smallest files")
     a = a.parse_args()
     all_ = records(a.logs)
     if a.file:
@@ -64,15 +84,18 @@ def main():
     tally = {w: collections.defaultdict(collections.Counter) for w in ("ours", "theirs")}
     groups = collections.defaultdict(list)
     times = collections.defaultdict(list)
-    solids = good = files_good = files = 0
+    solids = good = loose = 0
     due = sum(r["file"]["solids"] + r["file"]["facets"] for r in fine)
     for r in fine:
         facts = judge.facts(r)
         # A solid that is not sound to begin with does not count for the later steps.
         starts = {i: True for i in (l["solid"] for l in r["ours"] if "solid" in l)}
         for f in facts:
-            if f["who"] == "ours" and f["solid"] is not None and (f["step"] in ("check", "audit") and f["verdict"] != "right" or f["step"] == "mass" and f["verdict"] not in ("right", "unclear")):
-                starts[f["solid"]] = False
+            if f["who"] != "ours" or f["solid"] is None or f["verdict"] == "right": continue
+            # Gaps that the reader knows of are no fault of the solid.
+            known = f["step"] == "audit" and f["why"].startswith(judge.GAP) and f["why"].endswith(judge.KNOWN)
+            loose += known
+            if f["step"] in ("check", "audit") and not known or f["step"] == "mass" and f["verdict"] != "unclear": starts[f["solid"]] = False
         # The same rule for the other kernel.
         bad = {f["solid"] for f in facts if f["who"] == "theirs" and f["step"] in ("check", "mass") and f["verdict"] == "wrong"}
         solids += len(starts); good += sum(starts.values())
@@ -88,7 +111,7 @@ def main():
             other = two.get(f"{pairs.get(int(i))}/{name}" if name in ("mass", "check") else key) if name else two.get("read")
             if other and "s" in l and "s" in other and not judge.broke(l) and not judge.broke(other):
                 times[name or "read"].append((l["s"], other["s"], r["name"]))
-    print(f"\n{due} solids are written in the files, {solids} were read, {good} of them are sound\n")
+    print(f"\n{due} solids are written in the files, {solids} were read, {good} of them are sound, {loose} have gaps that the reader knows of\n")
 
     tools = collections.Counter(judge.broke(l)[1] for r in fine for w in ("ours", "theirs") for l in r[w] if "tool" in l)
     for text, n in tools.most_common(): print(f"MISTAKE OF THIS TOOL, {n} times: {text}")
@@ -104,10 +127,11 @@ def main():
         top = [ms(max(x[k] for x in t)) if t else "" for k in (0, 1)]
         print(f"| {step} | {n} | " + " | ".join(str(c[w] or "") for w in words) + f" | {share(c)} | {share(o)} | {med[0]} | {med[1]} | {top[0]} | {top[1]} |")
 
-    print("\nWhat goes wrong, by the number of files\n")
+    if not a.causes: print("\nWhat goes wrong, by the number of files\n")
     order = sorted(groups.items(), key=lambda g: (-len({x[0]["name"] for x in g[1]}), g[0]))
     # What an unsound solid does later says little, so it is only counted.
     after = [x for (_, _, _, sound), found in order for x in found if not sound]
+    if a.causes: causes(order, a.most); return
     if not a.all: order = [g for g in order if g[0][3]]
     shown = 0
     for (step, verdict, why, sound), found in order:

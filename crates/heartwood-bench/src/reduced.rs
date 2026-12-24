@@ -80,28 +80,62 @@ fn blocks_that_touch_along_an_edge() -> Outcome {
     judge("the union", &union(&one, &two).map_err(|e| format!("union: {e}"))?, 2.0)
 }
 
-/// A bar with `n` square holes and a channel below them, and its copy moved along the bar
-/// by a fifth of its length: the housing of a pin socket.
-fn socket(n: usize) -> Outcome {
-    let length = 2.54 * n as f64;
-    let mut bar = primitives::block_between(vec3(-1.27, 0.0, 0.0), vec3(1.27, length, 8.0));
-    let channel = primitives::block_between(vec3(-0.85, -1.0, -1.0), vec3(0.85, length + 1.0, 0.5));
-    let mut cut = |tool: &Body| -> Outcome {
-        bar = subtract(&bar, tool).map_err(|e| format!("subtract: {e}"))?;
-        Ok(())
+/// A plate with a pin through it and a slot on both sides of the pin, and its copy moved
+/// so that a slot of the copy ends inside the pin: the contacts of a pin socket.
+fn pin_between_slots() -> Outcome {
+    let plate = primitives::block_between(vec3(-1.0, -2.0, 0.0), vec3(1.0, 2.0, 1.0));
+    let slots = primitives::block_between(vec3(-0.1, -0.375, -1.0), vec3(0.1, 0.375, 2.0));
+    let pin = primitives::block_between(vec3(-0.1, -0.25, -1.0), vec3(0.1, 0.25, 2.0));
+    let part = subtract(&plate, &slots).map_err(|e| format!("subtract: {e}"))?;
+    let part = union(&part, &pin).map_err(|e| format!("union: {e}"))?;
+    let whole = mass::volume(&part);
+    judge("the plate", &part, 8.0 - 0.15 + 0.2)?;
+    let moved = part.transformed(&Transform::translate(vec3(0.0, 0.54, 0.0)));
+    let both = intersect(&part, &moved).map_err(|e| format!("intersect: {e}"))?;
+    let rest = subtract(&part, &moved).map_err(|e| format!("subtract: {e}"))?;
+    let common = mass::volume(&both);
+    judge("the common part", &both, common)?;
+    judge("the rest", &rest, whole - common)
+}
+
+/// The file of a block in which one face lies 0.001 mm beside its edges. The reader has
+/// to say how far, or refuse the solid.
+fn plane_beside_its_edges() -> Outcome {
+    let b = primitives::block_between(Vec3::ZERO, vec3(10.0, 20.0, 30.0));
+    let mut file = Vec::new();
+    heartwood_step::write(&[&b], &Default::default(), &mut file).map_err(|e| e.to_string())?;
+    let text = String::from_utf8(file).map_err(|e| e.to_string())?;
+    // The place of the first plane gets a point of its own.
+    let refs = |line: &str| -> Vec<usize> {
+        let inside = line.split_once('(').map_or("", |x| x.1);
+        inside.split('#').skip(1).filter_map(number).collect()
     };
-    cut(&channel)?;
-    for i in 0..n {
-        let y = 2.54 * i as f64 + 1.27;
-        cut(&primitives::block_between(vec3(-0.3, y - 0.3, -1.0), vec3(0.3, y + 0.3, 9.0)))?;
+    let line = |n: usize| text.lines().find(|l| l.starts_with(&format!("#{n}="))).unwrap_or("");
+    let plane = text.lines().find(|l| l.contains("=PLANE(")).ok_or("no plane")?;
+    let place = line(refs(plane)[0]);
+    let point = line(refs(place)[0]);
+    let list = point.rsplit_once('(').ok_or("no point")?.1.trim_end_matches([')', ';']);
+    let moved: Vec<String> = list
+        .split(',')
+        .map(|x| format!("{:?}", x.trim().parse::<f64>().unwrap_or(0.0) + 0.001))
+        .collect();
+    let new = place.replace(&format!("#{},", refs(place)[0]), "#99999,");
+    let extra = format!("{new}\n#99999=CARTESIAN_POINT('',({}));", moved.join(","));
+    let text = text.replace(place, &extra);
+    let import = heartwood_step::read(text.as_bytes()).map_err(|e| e.to_string())?;
+    let off = import.tolerances.first().copied().unwrap_or(f64::INFINITY);
+    if off < 0.9e-3 {
+        let said: Vec<_> = import.warnings.iter().map(|w| w.to_string()).collect();
+        return Err(format!(
+            "read: the edges are said to be {off:e} off, with the warnings {said:?}"
+        ));
     }
-    let moved = bar.transformed(&Transform::translate(vec3(0.0, 0.2 * length, 0.0)));
-    let whole = mass::volume(&bar);
-    let both = intersect(&bar, &moved).map_err(|e| format!("intersect: {e}"))?;
-    let rest = subtract(&bar, &moved).map_err(|e| format!("subtract: {e}"))?;
-    let part = mass::volume(&both);
-    judge("the common part", &both, part)?;
-    judge("the rest", &rest, whole - part)
+    Ok(())
+}
+
+/// The number at the start of a text.
+fn number(text: &str) -> Option<usize> {
+    text.split(|c: char| !c.is_ascii_digit()).next()?.parse().ok()
 }
 
 type Case = (String, Box<dyn Fn() -> Outcome + std::panic::UnwindSafe>);
@@ -139,8 +173,8 @@ fn cases() -> Vec<Case> {
     let mut one = |name: &str, case: fn() -> Outcome| all.push((name.into(), Box::new(case)));
     one("a flange whose flat side touches its pin", flange_that_touches_its_pin);
     one("two blocks that touch along an edge", blocks_that_touch_along_an_edge);
-    one("a pin socket with 7 holes, moved along itself", || socket(7));
-    one("a pin socket with 11 holes, moved along itself", || socket(11));
+    one("a pin between two slots, and its copy moved along the slots", pin_between_slots);
+    one("a file in which a plane lies beside its edges", plane_beside_its_edges);
     all
 }
 
