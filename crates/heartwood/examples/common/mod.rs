@@ -193,11 +193,17 @@ pub fn queries(b: &Body, count: usize) -> (Vec<Point>, Vec<Vec3>) {
 
 /// Median and fastest time of repeated runs, in microseconds.
 pub fn time(mut f: impl FnMut()) -> (f64, f64) {
+    time_with(|| (), |()| f())
+}
+
+/// The same for work that needs a new input each time. Making it does not count.
+pub fn time_with<I>(mut input: impl FnMut() -> I, mut f: impl FnMut(I)) -> (f64, f64) {
     let mut t = Vec::new();
     let end = Instant::now() + Duration::from_millis(700);
     while t.len() < 7 || (Instant::now() < end && t.len() < 5000) {
+        let i = input();
         let s = Instant::now();
-        f();
+        f(i);
         t.push(s.elapsed().as_secs_f64() * 1e6);
     }
     t.sort_by(f64::total_cmp);

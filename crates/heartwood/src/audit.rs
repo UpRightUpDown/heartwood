@@ -90,8 +90,11 @@ impl Integrand<1> for Potential<'_> {
     fn at(&mut self, t: f64) -> [f64; 1] {
         let (q, d) = self.c.d1(t);
         let r = q - self.p;
-        let n = r.norm();
-        [r.cross(d).dot(self.a) / (n * (n + r.dot(self.a)))]
+        let (n, k) = (r.norm(), r.dot(self.a));
+        // The string passes very close to the edge when the point is close to a
+        // wall. The plain sum would lose all its digits there.
+        let past = if k < 0.0 { r.cross(self.a).norm2() / (n - k) } else { n + k };
+        [r.cross(d).dot(self.a) / (n * past)]
     }
 }
 
@@ -134,6 +137,9 @@ fn solid_angle(b: &Body, f: &Face, p: Point, tol: f64) -> f64 {
         Surface::Cylinder { .. } | Surface::Cone { .. } | Surface::Sphere { .. } if d > 0.0 => {
             (n, None)
         }
+        // Out through the wall from just inside it. A string along the wall would
+        // pass so close to the edges there that the quadrature misses them.
+        Surface::Cylinder { r, .. } if d > -1e-4 * r => (n, Some(p - n * d)),
         // Along the axis from inside a cylinder, towards the closer end so that
         // it passes few edges. A cone is open towards positive z only.
         Surface::Cylinder { .. } => {
@@ -211,21 +217,25 @@ fn clearest(b: &Body, f: &Face, ways: impl Iterator<Item = (Vec3, Point)>) -> (V
     ways[best]
 }
 
-/// Whether a face on a sphere or torus covers a point of its surface.
+/// Whether a face on a cylinder, sphere or torus covers a point of its surface.
 ///
 /// The shortest way over the surface from the point to the boundary crosses no
 /// other boundary, so the side of the boundary on which it arrives decides.
 /// "Shortest" is measured along great circles on a sphere, and in the unrolled
-/// parameter plane on a torus.
+/// parameter plane on a cylinder or torus.
 fn covers(b: &Body, f: &Face, x: Point) -> bool {
     let s = &f.surface;
     let at = s.invert(x);
-    let torus = matches!(s, Surface::Torus { .. });
+    let unrolls = !matches!(s, Surface::Sphere { .. });
     let flat = |q: Point| -> Vec2 {
         let uv = s.invert(q);
-        vec2(angle_diff(uv.x, at.x), angle_diff(uv.y, at.y))
+        let v = match s {
+            Surface::Cylinder { r, .. } => (uv.y - at.y) / r,
+            _ => angle_diff(uv.y, at.y),
+        };
+        vec2(angle_diff(uv.x, at.x), v)
     };
-    let gap = |q: Point| if torus { flat(q).norm() } else { q.dist(x) };
+    let gap = |q: Point| if unrolls { flat(q).norm() } else { q.dist(x) };
     let fins: Vec<_> = f.fins().collect();
     // Close in on the nearest point between the neighbouring samples.
     let nearest = |i: usize, t: f64| {
@@ -244,7 +254,7 @@ fn covers(b: &Body, f: &Face, x: Point) -> bool {
         let g = &b.edge(fins[i].edge).geom;
         let (q, d) = g.curve.d1(t);
         let d = if fins[i].fwd { d } else { -d };
-        if !torus {
+        if !unrolls {
             return (f.normal(q).cross(d).unit(), x - q);
         }
         let h = 1e-6 * (g.t1 - g.t0);
@@ -263,7 +273,7 @@ fn covers(b: &Body, f: &Face, x: Point) -> bool {
         let d = gap(q);
         let step = match last {
             Some((j, p)) if j == i => {
-                if torus { (flat(p) - flat(q)).norm() } else { p.dist(q) }
+                if unrolls { (flat(p) - flat(q)).norm() } else { p.dist(q) }
             }
             _ => 0.0,
         };
@@ -570,6 +580,25 @@ mod tests {
                 let w = winding(&b, p);
                 let want = (crate::query::contains(&b, p, 1e-9) == crate::query::Side::In) as u8;
                 assert!((w - want as f64).abs() < 1e-9, "{w} at {p:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn points_level_with_a_cylinder_wall_that_ends_nearby() {
+        // A rod with a bite taken out of its side, seen from where the wall was.
+        let rod = cylinder(&Frame::WORLD, 1.0, 4.0);
+        let bite = block(&Frame::WORLD.at(vec3(0.3, -0.7, 1.0)), vec3(2.0, 1.5, 2.0));
+        let b = crate::boolean::subtract(&rod, &bite).unwrap();
+        for away in [1e-13, 1e-10, 1e-7, 1e-4, 1e-2] {
+            for (angle, z, want) in
+                [(0.1, 2.2, 0.0), (0.1, 1.1, 0.0), (0.1, 0.5, 1.0), (2.0, 2.0, 1.0), (1.2, 3.3, 1.0)]
+            {
+                let (s, c) = sin_cos(angle);
+                let p = vec3(c, s, 0.0) * (1.0 - away) + Vec3::Z * z;
+                assert!((winding(&b, p) - want).abs() < 1e-6, "{} {away} {p:?}", winding(&b, p));
+                let q = vec3(c, s, 0.0) * (1.0 + away) + Vec3::Z * z;
+                assert!(winding(&b, q).abs() < 1e-6, "{} {away} {q:?}", winding(&b, q));
             }
         }
     }

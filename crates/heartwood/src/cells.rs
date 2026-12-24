@@ -29,6 +29,9 @@ type Slot = OnceLock<Box<Cell>>;
 
 #[derive(Debug)]
 pub(crate) struct Cells {
+    pub bb: Aabb,
+    /// Smallest tolerance that is above rounding for every point near the body.
+    pub least: f64,
     lo: Point,
     /// Size of a cell, and cells per unit of length.
     size: Vec3,
@@ -74,7 +77,14 @@ const MOST: usize = 12;
 const DEPTH: u32 = 7;
 
 /// Distance and natural normal of each surface of a cell.
-type Near = [(f64, Vec3); MOST];
+type Near = SmallVec<[(f64, Vec3); MOST]>;
+
+/// Rounding in a distance from a point at `far` from the origin to a face of a
+/// body in the given box.
+#[inline]
+pub(crate) fn rounding(far: f64, bb: &Aabb) -> f64 {
+    64.0 * f64::EPSILON * (far + bb.diagonal())
+}
 
 impl Cells {
     /// Cells for a body that is not empty.
@@ -103,7 +113,10 @@ impl Cells {
         let cell = vec3(size.x / n[0] as f64, size.y / n[1] as f64, size.z / n[2] as f64);
         let k = |i: usize| if cell[i] > 0.0 { 1.0 / cell[i] } else { 0.0 };
         let count = n.iter().map(|&n| n as usize).product();
+        let far = bb.min.abs().max(bb.max.abs()).norm();
         Cells {
+            bb,
+            least: 1.01 * rounding(far, &bb),
             lo: bb.min,
             size: cell,
             k: vec3(k(0), k(1), k(2)),
@@ -120,10 +133,6 @@ impl Cells {
         // Negative numbers become zero.
         let at = |i: usize| ((q[i] * self.k[i]) as u32).min(self.n[i] - 1) as usize;
         (at(0) * self.n[1] as usize + at(1)) * self.n[2] as usize + at(2)
-    }
-
-    pub fn len(&self) -> usize {
-        self.slots.len()
     }
 
     fn cell(&self, body: &Body, i: usize) -> Cell {
@@ -165,7 +174,168 @@ impl Cells {
     }
 }
 
+/// A point of a batch, with its number.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Asked {
+    p: Point,
+    i: u32,
+}
+
+/// Points of one leaf that are worked on together.
+const ROW: usize = 32;
+
+impl Cells {
+    /// Finds the sides of points that lie in the box of the body, or within the
+    /// tolerance of it. The same answers as from [`Cells::side`], and `None`
+    /// where a ray has to find out.
+    ///
+    /// The points are sorted by cell. All points of a cell then go through the
+    /// same few surfaces together, which the processor does several at a time.
+    pub fn sides(
+        &self,
+        body: &Body,
+        points: impl Iterator<Item = (usize, Point)> + Clone,
+        tol: f64,
+        mut emit: impl FnMut(usize, Option<Side>),
+    ) {
+        if tol > self.room {
+            return points.for_each(|(i, _)| emit(i, None));
+        }
+        let mut ends = vec![0u32; self.slots.len() + 1];
+        let keys: Vec<u32> = points.clone().map(|(_, p)| self.index(p) as u32).collect();
+        for &k in &keys {
+            ends[k as usize + 1] += 1;
+        }
+        for c in 0..self.slots.len() {
+            ends[c + 1] += ends[c];
+        }
+        let none = Asked { p: Vec3::ZERO, i: 0 };
+        let mut list = vec![none; keys.len()];
+        for ((i, p), &k) in points.zip(&keys) {
+            let at = &mut ends[k as usize];
+            list[*at as usize] = Asked { p, i: i as u32 };
+            *at += 1;
+        }
+        // Each end has moved to that of its own cell.
+        let mut from = 0;
+        for (c, &to) in ends[..self.slots.len()].iter().enumerate() {
+            let part = &mut list[from..to as usize];
+            from = to as usize;
+            if !part.is_empty() {
+                let cell = self.slots[c].get_or_init(|| Box::new(self.cell(body, c)));
+                self.go(body, cell, 0, part, tol, &mut emit);
+            }
+        }
+    }
+
+    fn go(
+        &self,
+        body: &Body,
+        cell: &Cell,
+        depth: u32,
+        list: &mut [Asked],
+        tol: f64,
+        emit: &mut impl FnMut(usize, Option<Side>),
+    ) {
+        match &cell.kind {
+            Kind::Hard => list.iter().for_each(|a| emit(a.i as usize, None)),
+            Kind::Leaf(tests) => {
+                list.chunks(ROW).for_each(|row| cell.row(body, tests, row, tol, emit));
+            }
+            Kind::Split(kids) => {
+                let half = |list: &mut [Asked], ax: usize| {
+                    let mut m = 0;
+                    for i in 0..list.len() {
+                        if list[i].p[ax] <= cell.mid[ax] {
+                            list.swap(m, i);
+                            m += 1;
+                        }
+                    }
+                    m
+                };
+                let mut parts = [list, &mut [], &mut [], &mut [], &mut [], &mut [], &mut [], &mut []];
+                for ax in 0..3 {
+                    for k in 0..1 << ax {
+                        let list = std::mem::take(&mut parts[k]);
+                        let m = half(list, ax);
+                        (parts[k], parts[k | 1 << ax]) = list.split_at_mut(m);
+                    }
+                }
+                for (k, part) in parts.into_iter().enumerate().filter(|p| !p.1.is_empty()) {
+                    let make = || Box::new(cell.child(body, k, self.room, depth + 1));
+                    self.go(body, kids[k].get_or_init(make), depth + 1, part, tol, emit);
+                }
+            }
+        }
+    }
+}
+
 impl Cell {
+    /// [`Cell::side`] for a few points at once.
+    fn row(
+        &self,
+        body: &Body,
+        tests: &[Test],
+        row: &[Asked],
+        tol: f64,
+        emit: &mut impl FnMut(usize, Option<Side>),
+    ) {
+        let n = row.len().min(ROW);
+        let (mut signs, mut close) = ([0u32; ROW], [false; ROW]);
+        // For each test point, whether the way to it is known to be clear.
+        let mut clear = [u32::MAX; ROW];
+        for (i, (_, f)) in self.faces.iter().enumerate() {
+            let mut d = [0.0; ROW];
+            // The same steps for all kinds, written out for each so that the
+            // loops have no branches.
+            macro_rules! curved {
+                ($s:expr) => {{
+                    let s = $s;
+                    let mut away = [Vec3::ZERO; ROW];
+                    for k in 0..n {
+                        (d[k], away[k]) = s.near(row[k].p);
+                    }
+                    for (j, t) in tests.iter().enumerate() {
+                        for k in 0..n {
+                            let ok = (d[k] < 0.0) | ((t.p - row[k].p).dot(away[k]) + d[k] > 0.0);
+                            clear[k] &= !((!ok as u32) << j);
+                        }
+                    }
+                }};
+            }
+            match &f.surface {
+                s @ Surface::Plane(_) => (0..n).for_each(|k| d[k] = s.near(row[k].p).0),
+                s @ Surface::Cylinder { .. } => curved!(s),
+                s @ Surface::Cone { .. } => curved!(s),
+                s @ Surface::Sphere { .. } => curved!(s),
+                s @ Surface::Torus { .. } => {
+                    (0..n).for_each(|k| d[k] = s.near(row[k].p).0);
+                    for (j, t) in tests.iter().enumerate() {
+                        let e = s.dist(t.p).abs();
+                        for k in 0..n {
+                            let ok = d[k].abs() + e > row[k].p.dist(t.p);
+                            clear[k] &= !((!ok as u32) << j);
+                        }
+                    }
+                }
+            }
+            for k in 0..n {
+                signs[k] |= ((d[k] < 0.0) as u32) << i;
+                close[k] |= d[k].abs() <= tol;
+            }
+        }
+        for k in 0..n {
+            let known = tests.iter().enumerate().find(|(j, t)| {
+                !close[k] && t.signs == signs[k] && clear[k] >> j & 1 == 1
+            });
+            let side = match known {
+                Some((_, t)) => Some(if t.inside { Side::In } else { Side::Out }),
+                None => self.side(body, tests, row[k].p, tol),
+            };
+            emit(row[k].i as usize, side);
+        }
+    }
+
     fn new<'a>(
         body: &Body,
         mid: Point,
@@ -217,26 +387,31 @@ impl Cell {
             [-0.83, 0.81, 0.79],
             [0.79, 0.83, 0.81],
         ];
-        // For each set of signs the point farthest from all surfaces, and how
-        // many points have these signs.
+        // For each set of signs the point farthest from all curved surfaces, and
+        // how many points have these signs.
         let mut best: SmallVec<[(Test, f64, u32); 9]> = SmallVec::new();
         for s in SPOTS {
             let h = self.half;
             let p = self.mid + vec3(s[0] * h.x, s[1] * h.y, s[2] * h.z);
-            let (mut signs, mut clear) = (0, f64::INFINITY);
+            let (mut signs, mut clear, mut away) = (0, f64::INFINITY, f64::INFINITY);
             for (i, (_, f)) in self.faces.iter().enumerate() {
                 let d = f.surface.dist(p);
                 signs |= ((d < 0.0) as u32) << i;
                 clear = clear.min(d.abs());
+                if !f.surface.is_plane() {
+                    away = away.min(d.abs());
+                }
+            }
+            if clear < room {
+                continue;
             }
             let t = Test { p, signs, inside: false };
             match best.iter_mut().find(|b| b.0.signs == signs) {
-                Some(b) if b.1 >= clear => b.2 += 1,
-                Some(b) => *b = (t, clear, b.2 + 1),
-                None => best.push((t, clear, 1)),
+                Some(b) if b.1 >= away => b.2 += 1,
+                Some(b) => *b = (t, away, b.2 + 1),
+                None => best.push((t, away, 1)),
             }
         }
-        best.retain(|b| b.1 > room);
         best.sort_by_key(|b| std::cmp::Reverse(b.2));
         let mut tests: SmallVec<[Test; 3]> = SmallVec::new();
         for (mut t, _, _) in best {
@@ -256,16 +431,12 @@ impl Cell {
     }
 
     fn near(&self, p: Point) -> Near {
-        let mut near = [(0.0, Vec3::ZERO); MOST];
-        for ((_, f), n) in self.faces.iter().zip(&mut near) {
-            *n = f.surface.near(p);
-        }
-        near
+        self.faces.iter().map(|(_, f)| f.surface.near(p)).collect()
     }
 
     #[inline]
     fn side(&self, body: &Body, tests: &[Test], p: Point, tol: f64) -> Option<Side> {
-        let mut near = [(0.0, Vec3::ZERO); MOST];
+        let mut near = Near::new();
         let mut signs = 0;
         for (i, (id, f)) in self.faces.iter().enumerate() {
             let (d, n) = f.surface.near(p);
@@ -273,7 +444,7 @@ impl Cell {
                 return Some(Side::On(*id));
             }
             signs |= ((d < 0.0) as u32) << i;
-            near[i] = (d, n);
+            near.push((d, n));
         }
         let answer = |inside: bool| Some(if inside { Side::In } else { Side::Out });
         let mut closest = (u32::MAX, 0);

@@ -10,7 +10,7 @@ mod common;
 
 use heartwood::Body;
 use heartwood::mass::mass;
-use heartwood::query::{Side, closest_point, contains, first_hit, ray};
+use heartwood::query::{Side, closest_point, contains, contains_many, first_hit, ray};
 use heartwood::topo::check;
 use std::hint::black_box;
 
@@ -21,6 +21,7 @@ fn line(body: &str, what: &str, unit: &str, k: f64, t: (f64, f64), note: String)
 }
 
 fn main() {
+    let one = rayon::ThreadPoolBuilder::new().num_threads(1).build().unwrap();
     let pick: Vec<String> = std::env::args().skip(1).collect();
     println!("{:<10}{:<28}{:>10}{:>10}", "body", "work", "median", "fastest");
     let bodies: [(&str, fn() -> Body); 3] = [
@@ -43,6 +44,16 @@ fn main() {
             n = points.iter().filter(|p| contains(&b, **p, 1e-7) == Side::In).count()
         });
         line(name, "point, one by one", "us", per, t, format!("{n} inside"));
+        let count = |sides: Vec<Side>| sides.iter().filter(|s| **s == Side::In).count();
+        let t = common::time(|| n = one.install(|| count(contains_many(&b, &points, 1e-7))));
+        line(name, "points, one thread", "us", per, t, format!("{n} inside"));
+        let t = common::time(|| n = count(contains_many(&b, &points, 1e-7)));
+        line(name, "points, all threads", "us", per, t, format!("{n} inside"));
+        let t = common::time_with(make, |b| {
+            n = one.install(|| count(contains_many(&b, &points, 1e-7)));
+        });
+        line(name, "points, body seen first", "us", per, t, format!("{n} inside"));
+
         let t = common::time(|| n = all().map(|(p, d)| ray(&b, *p, *d).len()).sum());
         line(name, "ray, one by one", "us", per, t, format!("{n} hits"));
         let t = common::time(|| n = all().filter(|q| first_hit(&b, *q.0, *q.1).is_some()).count());
@@ -57,12 +68,7 @@ fn main() {
         let m = mass(&b);
         let t = common::time(|| _ = black_box(mass(black_box(&b))));
         line(name, "mass, same body", "us", 1.0, t, format!("volume {:.6}", m.volume));
-        let fresh: Vec<Body> = (0..200).map(|_| make()).collect();
-        let mut i = 0;
-        let t = common::time(|| {
-            _ = black_box(mass(black_box(&fresh[i % 200])));
-            i += 1;
-        });
+        let t = common::time_with(make, |b| _ = black_box(mass(&b)));
         line(name, "mass, body seen first", "us", 1.0, t, format!("area {:.6}", m.area));
     }
 }

@@ -8,7 +8,7 @@
 
 use crate::TOL;
 use crate::bvh::Ray;
-use crate::cells::on_face;
+use crate::cells::{on_face, rounding};
 use crate::geom::{Curve, Surface};
 use crate::intersect::{curve_surface, surfaces::line_quadric};
 use crate::math::{Aabb, Point, Vec3, sin_cos, vec::vec3};
@@ -188,19 +188,61 @@ pub fn first_hit(body: &Body, o: Point, d: Vec3) -> Option<RayHit> {
 /// The first few points are answered with a ray each. After that the body keeps
 /// a set of cells that makes the answer several times quicker.
 pub fn contains(body: &Body, p: Point, tol: f64) -> Side {
-    let bb = body.bbox();
-    let tol = tol.max(64.0 * f64::EPSILON * (p.norm() + bb.diagonal()));
-    if !bb.grow(tol).contains(p) {
+    let Some(cells) = body.cells(1) else { return by_ray(body, p, tol) };
+    let tol = if tol >= cells.least { tol } else { tol.max(rounding(p.norm(), &cells.bb)) };
+    if !cells.bb.grow(tol).contains(p) {
         return Side::Out;
     }
-    let known = body.cells(1).and_then(|c| c.side(body, p, tol));
-    known.unwrap_or_else(|| by_ray(body, p, tol))
+    cells.side(body, p, tol).unwrap_or_else(|| by_ray(body, p, tol))
+}
+
+/// [`contains`] for many points. The answers are the same, and come several
+/// times quicker from a few hundred points on.
+pub fn contains_many(body: &Body, points: &[Point], tol: f64) -> Vec<Side> {
+    let cells = body.cells(points.len()).filter(|c| tol >= c.least);
+    in_blocks(points, Side::Out, |points, out| {
+        let Some(cells) = cells else {
+            for (p, out) in points.iter().zip(out) {
+                *out = contains(body, *p, tol);
+            }
+            return;
+        };
+        let near = cells.bb.grow(tol);
+        let inside = points.iter().copied().enumerate().filter(|(_, p)| near.contains(*p));
+        cells.sides(body, inside, tol, |i, side| {
+            out[i] = side.unwrap_or_else(|| by_ray(body, points[i], tol));
+        });
+    })
+}
+
+/// Queries that one thread works on at a time. Blocks are fixed, and no answer
+/// depends on another, so the number of threads makes no difference.
+const BLOCK: usize = 1 << 14;
+
+fn in_blocks<Q: Sync, A: Copy + Send>(
+    queries: &[Q],
+    none: A,
+    work: impl Fn(&[Q], &mut [A]) + Sync,
+) -> Vec<A> {
+    let mut out = vec![none; queries.len()];
+    #[cfg(feature = "parallel")]
+    if queries.len() >= 2 * BLOCK {
+        use rayon::prelude::*;
+        let parts = queries.par_chunks(BLOCK).zip(out.par_chunks_mut(BLOCK));
+        parts.for_each(|(q, a)| work(q, a));
+        return out;
+    }
+    queries.chunks(BLOCK).zip(out.chunks_mut(BLOCK)).for_each(|(q, a)| work(q, a));
+    out
 }
 
 /// [`contains`] with a ray through the whole body.
 pub(crate) fn by_ray(body: &Body, p: Point, tol: f64) -> Side {
     let bb = body.bbox();
-    let tol = tol.max(64.0 * f64::EPSILON * (p.norm() + bb.diagonal()));
+    let tol = tol.max(rounding(p.norm(), &bb));
+    if !bb.grow(tol).contains(p) {
+        return Side::Out;
+    }
     let mut on = FaceId::NONE;
     for attempt in 0..24 {
         let r = Ray::new(p, direction(&bb, p, attempt), tol);
@@ -454,6 +496,121 @@ pub(crate) mod tests {
         b.min + vec3(s.x * r.unit(), s.y * r.unit(), s.z * r.unit())
     }
 
+    /// Parts made by a few random booleans on simple shapes, with faces of all
+    /// kinds that meet at all angles.
+    pub(crate) fn random_bodies(seed: u64, count: usize) -> Vec<Body> {
+        use crate::boolean::{Op, boolean};
+        let mut r = Rng::new(seed);
+        let mut out = Vec::new();
+        while out.len() < count {
+            let mut shape = |near: f64| {
+                let mut v = || vec3(r.unit() - 0.5, r.unit() - 0.5, r.unit() - 0.5);
+                let (o, z, x) = (v() * near, v(), v());
+                let f = Frame::from_zx(o, z, x);
+                let mut k = || 0.6 + 1.4 * r.unit();
+                let (a, b, c) = (k(), k(), k());
+                match (k() * 1e3) as u32 % 6 {
+                    0 | 1 => block(&f.at(o - (f.x * a + f.y * b + f.z * c)), vec3(a, b, c) * 2.0),
+                    2 => cylinder(&f.at(o - f.z * b), a, 2.0 * b),
+                    3 => cone(&f.at(o - f.z * b), a, 0.4 * c, 2.0 * b),
+                    4 => sphere(&f, a),
+                    _ => torus(&f, 1.2 + 0.4 * a, 0.3 * b),
+                }
+            };
+            let mut body = shape(0.5);
+            for i in 0..3 {
+                let op = [Op::Subtract, Op::Union, Op::Subtract][i];
+                if let Ok(next) = boolean(&body, &shape(3.0), op)
+                    && !next.is_empty()
+                {
+                    body = next;
+                }
+            }
+            out.push(body);
+        }
+        out
+    }
+
+    /// Points all over a body, and close to its faces, edges and corners at
+    /// about the given distances.
+    pub(crate) fn telling_points(r: &mut Rng, b: &Body, each: usize, away: &[f64]) -> Vec<Point> {
+        let bb = b.bbox().grow(0.05 * b.bbox().diagonal());
+        let mut out: Vec<Point> = (0..8 * each).map(|_| random_in(r, &bb)).collect();
+        let mut near = |r: &mut Rng, p: Point| {
+            for &d in away {
+                let v = vec3(r.unit() - 0.5, r.unit() - 0.5, r.unit() - 0.5).unit();
+                out.push(p + v * (d * (0.5 + r.unit())));
+            }
+        };
+        for (_, v) in b.vertices() {
+            near(r, v.p);
+        }
+        for (_, e) in b.edges() {
+            for _ in 0..each {
+                let g = &e.geom;
+                let t = g.t0 + (g.t1 - g.t0) * r.unit();
+                near(r, g.curve.eval(t));
+            }
+        }
+        for (id, f) in b.faces() {
+            for _ in 0..4 * each {
+                let p = f.surface.closest(random_in(r, &b.face_bbox(id)));
+                near(r, p);
+            }
+        }
+        out
+    }
+
+    /// Everything that finds the side of a point gives the same answer, and the
+    /// right one.
+    #[test]
+    fn cells_rays_and_batches_agree_on_random_bodies() {
+        let mut r = Rng::new(77);
+        let mut seen = [0; 3];
+        for b in random_bodies(5, 16).iter().chain([&plate(5)]) {
+            let away = [0.0, 1e-8, 1e-5, 1e-3, 0.05];
+            let points = telling_points(&mut r, b, 6, &away);
+            for tol in [1e-9, 1e-7, 1e-4] {
+                let batch = contains_many(b, &points, tol);
+                for (p, &got) in points.iter().zip(&batch) {
+                    assert_eq!(got, by_ray(b, *p, tol), "{p:?} at {tol}");
+                    assert_eq!(got, contains(b, *p, tol), "{p:?} at {tol}");
+                    seen[matches!(got, Side::In) as usize + 2 * matches!(got, Side::On(_)) as usize] += 1;
+                }
+                // A solid angle knows nothing of rays, cells or faces. It feels
+                // the tiny gaps along an edge when it is as close as they are
+                // wide.
+                for (p, got) in points.iter().zip(&batch).step_by(331) {
+                    let d = closest_point(b, *p).unwrap().dist;
+                    if let Side::On(_) = got {
+                        // Near the end of a face both ways of being off add up.
+                        assert!(d <= 1.5 * tol, "{p:?}: {d} at {tol}");
+                    } else if d > 1e-6 {
+                        let w = crate::audit::winding(b, *p);
+                        let want = if *got == Side::In { 1.0 } else { 0.0 };
+                        assert!((w - want).abs() < 1e-3, "{p:?}: {w}, {got:?}");
+                    }
+                }
+            }
+        }
+        assert!(seen.iter().all(|&n| n > 3_000), "{seen:?}");
+    }
+
+    #[test]
+    fn a_first_look_and_a_warm_body_give_the_same_side() {
+        let mut r = Rng::new(12);
+        for b in random_bodies(9, 6) {
+            // A copy without any cache. It has its faces in the same order.
+            let copy = || b.transformed(&Transform::IDENTITY);
+            let warm = copy();
+            let points = telling_points(&mut r, &b, 1, &[1e-8, 0.01]);
+            let sides = contains_many(&warm, &points, 1e-7);
+            for (p, side) in points.iter().zip(sides).step_by(17) {
+                assert_eq!(contains(&copy(), *p, 1e-7), side);
+            }
+        }
+    }
+
     #[test]
     fn points_rays_and_distances_agree_with_known_shapes() {
         let mut r = Rng::new(3);
@@ -690,66 +847,6 @@ pub(crate) mod tests {
             time("ray, first hit", &|| all().filter_map(|(p, d)| first_hit(&b, *p, *d)).count());
             time("closest point", &|| {
                 pts.iter().take(1000).filter_map(|p| closest_point(&b, *p)).count()
-            });
-        }
-    }
-
-    #[test]
-    #[ignore = "scratch"]
-    fn scratch() {
-        for n in [10, 32] {
-            let b = plate(n);
-            let (lo, hi) = (b.bbox().min, b.bbox().max);
-            let pad = (hi - lo) * 0.05;
-            let bb = Aabb { min: lo - pad, max: hi + pad };
-            let mut r = Rng::new(16);
-            let count = 100_000;
-            let pts: Vec<Point> = (0..count).map(|_| random_in(&mut r, &bb)).collect();
-            let dirs: Vec<Vec3> = (0..count)
-                .map(|_| {
-                    let z = 2.0 * r.unit() - 1.0;
-                    let (s, c) = sin_cos(TAU * r.unit());
-                    let q = (1.0 - z * z).sqrt();
-                    vec3(q * c, q * s, z)
-                })
-                .collect();
-            let time = |what: &str, f: &dyn Fn() -> usize| {
-                let mut best = f64::INFINITY;
-                let mut got = 0;
-                for _ in 0..15 {
-                    let t = std::time::Instant::now();
-                    got = f();
-                    best = best.min(t.elapsed().as_secs_f64());
-                }
-                println!("{:5} holes, {what}: {:.4} us, {got}", n * n, best * 1e6 / count as f64);
-            };
-            let all = || pts.iter().zip(&dirs);
-            let rays = || all().map(|(p, d)| Ray::new(*p, *d, TOL));
-            time("boxes along ray", &|| {
-                let mut n = 0;
-                for r in rays() {
-                    b.index.along(&b, &r, |_| n += 1);
-                }
-                n
-            });
-            time("surface hits in box", &|| {
-                let mut n = 0;
-                for r in rays() {
-                    b.index.along(&b, &r, |id| {
-                        let bb = b.face_bbox(id).grow(TOL);
-                        for t in line_quadric(r.o, r.d, &b.face(id).surface) {
-                            n += (t >= 0.0 && bb.contains(r.o + r.d * t)) as usize;
-                        }
-                    });
-                }
-                n
-            });
-            time("meet", &|| {
-                let mut n = 0;
-                for r in rays() {
-                    b.index.along(&b, &r, |id| meet(&b, id, &r, -TOL, |_| n += 1));
-                }
-                n
             });
         }
     }
