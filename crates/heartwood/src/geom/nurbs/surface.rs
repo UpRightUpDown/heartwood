@@ -491,15 +491,24 @@ impl NurbsSurface {
 
     /// Parameters of the closest point to `p`.
     ///
-    /// Without a hint the search is global. Every patch is either searched or
-    /// proved to be no closer than the answer, up to a relative rounding error
-    /// of about 1e-14 in the distance. With a hint only the nearest minimum
-    /// downhill from the hint is found.
+    /// Without a hint the search is global, as in [`closest`](Self::closest).
+    /// With a hint only the nearest minimum downhill from the hint is found.
     pub fn project(&self, p: Point, hint: Option<Vec2>) -> Vec2 {
-        if let Some(h) = hint {
-            let foot = self.descend(p, h.x, h.y, 40);
-            return Vec2::new(foot.u, foot.v);
-        }
+        let Some(h) = hint else {
+            return self.closest(p).0;
+        };
+        let foot = self.descend(p, h.x, h.y, 40);
+        Vec2::new(foot.u, foot.v)
+    }
+
+    /// Parameters of the closest point to `p`, and the length by which another
+    /// point can be closer at most.
+    ///
+    /// Every patch is either searched or proved to be no closer than the answer.
+    /// The proofs allow for rounding, which is about 1e-14 of the distance to the
+    /// farthest point of the patch. Where a patch has very many points at almost
+    /// the same distance, the search ends with a larger margin.
+    pub fn closest(&self, p: Point) -> (Vec2, f64) {
         let mut near = (f64::INFINITY, 0);
         for (k, b) in self.boxes.iter().enumerate() {
             let d2 = b.dist2(p);
@@ -517,7 +526,7 @@ impl NurbsSurface {
         let (u, v) = range(near.1);
         let best = refine(0.5 * (u.0 + u.1), 0.5 * (v.0 + v.1));
         if !best.d2.is_finite() {
-            return Vec2::new(best.u, best.v);
+            return (Vec2::new(best.u, best.v), f64::INFINITY);
         }
         let mut order: Vec<(f64, usize)> = self
             .boxes
@@ -526,22 +535,22 @@ impl NurbsSurface {
             .map(|(k, b)| (b.dist2(p), k))
             .filter(|x| x.0 < best.d2)
             .collect();
-        if !order.is_empty() {
-            order.sort_unstable_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
-            let noise = self.noise(p);
-            let period = (self.u.period(), self.v.period());
-            let mut search = Search::new(self.degrees(), p, noise, period, best, &refine);
-            let size = (self.u.degree + 1) * (self.v.degree + 1);
-            for (d2, k) in order {
-                if d2 >= search.best.d2 {
-                    break;
-                }
-                let (u, v) = range(k);
-                search.visit(u, v, &self.beziers[k * size..][..size]);
+        order.sort_unstable_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+        let period = (self.u.period(), self.v.period());
+        let mut search = Search::new(self.degrees(), p, self.noise(p), period, best, &refine);
+        let size = (self.u.degree + 1) * (self.v.degree + 1);
+        for (d2, k) in order {
+            if d2 >= search.best.d2 {
+                break;
             }
-            return Vec2::new(search.best.u, search.best.v);
+            let (u, v) = range(k);
+            search.visit(u, v, &self.beziers[k * size..][..size]);
         }
-        Vec2::new(best.u, best.v)
+        let Foot { u, v, d2 } = search.best;
+        // The difference of the roots, written so that it keeps its digits.
+        let (gap, d) = (search.gap.min(d2), d2.sqrt());
+        let gap = if gap > 0.0 { gap / (d + (d2 - gap).sqrt()) } else { 0.0 };
+        (Vec2::new(u, v), gap)
     }
 
     /// Closest point downhill from `hint` with at most four Newton steps. Meant

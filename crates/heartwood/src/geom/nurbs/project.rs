@@ -41,6 +41,9 @@ pub(super) struct Search<'a> {
     /// Periods in `u` and `v`, zero for open directions.
     period: (f64, f64),
     pub best: Foot,
+    /// No point has a squared distance below that of `best` less this. It holds
+    /// the margins that the proofs needed and the rounding in them.
+    pub gap: f64,
     /// Walks downhill from a parameter to a nearby minimum.
     refine: &'a dyn Fn(f64, f64) -> Foot,
     stack: Vec<Piece>,
@@ -57,6 +60,19 @@ struct Piece {
     u: (f64, f64),
     v: (f64, f64),
 }
+
+/// What is known about a piece.
+enum Next {
+    /// No point of it has a squared distance below the best one less this.
+    Done(f64),
+    /// It has to be cut. The closest point seems to be at `near`, and `short` is
+    /// how far below the best one a squared distance may be.
+    Split { along_v: bool, near: (f64, f64), short: f64 },
+}
+
+/// Rounding error in a coefficient of the squared distance, as a part of its
+/// terms.
+const RELATIVE: f64 = 64.0 * f64::EPSILON;
 
 /// Bounds on the second derivatives of `F` over a piece, in positions from 0
 /// to 1: the smallest `Fuu` and `Fvv` and the largest `|Fuv|`.
@@ -111,6 +127,7 @@ impl<'a> Search<'a> {
             noise,
             period,
             best,
+            gap: rounding(best.d2, noise),
             refine,
             stack: Vec::with_capacity(16),
             nets: Vec::with_capacity(16 * size),
@@ -132,36 +149,52 @@ impl<'a> Search<'a> {
                 h[3],
             ]
         }));
+        // The rounding error of all comparisons in this patch, from its farthest
+        // control point.
+        let far2 = |h: &Hom| (h[0] * h[0] + h[1] * h[1] + h[2] * h[2]) / (h[3] * h[3]);
+        let far2 = self.nets.iter().map(far2).fold(0.0, f64::max);
+        let error = RELATIVE * (far2 + self.best.d2) + 4.0 * self.noise * far2.sqrt();
+        let mut need = 0.0f64;
         self.stack.push(Piece { u, v });
         let mut count = 0u32;
         while let Some(piece) = self.stack.pop() {
             let at = self.nets.len() - size;
-            // The margin starts at rounding error and doubles every 32 pieces.
-            // That guarantees an end when a piece is so close to a constant
-            // distance that rounding decides every comparison.
-            let slack = (1u64 << (count / 32).min(52)) as f64;
+            // The margin is that of rounding for the first 2048 pieces, which is
+            // more than a patch of degree 15 with a hundred equal minima needs.
+            // Then it doubles every 32 pieces and passes everything after 1472
+            // more. So the search ends even where rounding decides every
+            // comparison.
+            let slack = (1u64 << (count.saturating_sub(2048) / 32).min(52)) as f64;
             count += 1;
             if count > 4096 {
                 // Only reached when coordinates overflow to infinity.
                 self.stack.clear();
+                self.gap = f64::INFINITY;
                 return;
             }
             match self.settle(piece, at, slack) {
-                None => self.nets.truncate(at),
-                Some((split_v, near)) => self.split(piece, at, split_v, near),
+                Next::Done(short) => {
+                    need = need.max(short);
+                    self.nets.truncate(at);
+                }
+                Next::Split { along_v, near, short } => {
+                    if !self.split(piece, at, along_v, near) {
+                        need = need.max(short);
+                    }
+                }
             }
         }
+        self.gap = self.gap.max(need + error);
     }
 
     /// Tries to prove that the piece holds nothing closer than `best`, after
-    /// improving `best` where that is easy. Returns the direction to split in,
-    /// and where the closest point seems to be, when it cannot.
-    fn settle(&mut self, piece: Piece, at: usize, slack: f64) -> Option<(bool, (f64, f64))> {
+    /// improving `best` where that is easy.
+    fn settle(&mut self, piece: Piece, at: usize, slack: f64) -> Next {
         let (m, n) = (2 * self.degree.0 + 1, 2 * self.degree.1 + 1);
         self.square(at);
-        let rel = 64.0 * f64::EPSILON * slack;
+        let rel = RELATIVE * slack;
         let abs = 4.0 * self.noise * slack;
-        let mut next = None;
+        let mut next = Next::Done(0.0);
         for attempt in 0..3 {
             let best = self.best.d2;
             let (mut floor, mut done) = (f64::INFINITY, true);
@@ -176,12 +209,15 @@ impl<'a> Search<'a> {
                     (low, low_at) = (nn / ww, i);
                 }
             }
+            // The squared distance is a mean of the ratios, so none is below the
+            // smallest one.
+            let short = (best - low).max(0.0);
             if done {
-                return None;
+                return Next::Done(short);
             }
             let bend = self.bend(m, n);
             if self.covered(&piece, at, self.best, &bend, floor) {
-                return None;
+                return Next::Done(self.over_weight(floor));
             }
             let near = (
                 (low_at % m) as f64 / (m - 1) as f64,
@@ -191,7 +227,7 @@ impl<'a> Search<'a> {
                     0.0
                 },
             );
-            next = Some((bend.split_v, near));
+            next = Next::Split { along_v: bend.split_v, near, short };
             let convex = bend.drop(0.0, 0.0) <= floor;
             if attempt == 2 || !(convex || self.value(at, near).0 < 0.0) {
                 break;
@@ -201,12 +237,17 @@ impl<'a> Search<'a> {
             if foot.d2 < self.best.d2 {
                 self.best = foot;
             } else if convex && self.covered(&piece, at, foot, &bend, floor) {
-                return None;
+                return Next::Done(self.over_weight(floor));
             } else {
                 break;
             }
         }
         next
+    }
+
+    /// What a value of `F` can be as a squared distance.
+    fn over_weight(&self, f: f64) -> f64 {
+        f / self.squares.iter().map(|s| s[1]).fold(f64::INFINITY, f64::min)
     }
 
     /// Bernstein coefficients of the squared distance.
@@ -327,8 +368,9 @@ impl<'a> Search<'a> {
     ///
     /// Cutting through the best point found makes `F` start from zero with no
     /// slope in both parts, so that its coefficients are more often positive.
-    /// Without such a point the cut is in the middle.
-    fn split(&mut self, piece: Piece, at: usize, split_v: bool, near: (f64, f64)) {
+    /// Without such a point the cut is in the middle. Returns false when the piece
+    /// is too small to divide, and drops it.
+    fn split(&mut self, piece: Piece, at: usize, split_v: bool, near: (f64, f64)) -> bool {
         let (p, q) = self.degree;
         let cut = |(a, b): (f64, f64), foot: f64, period: f64| {
             let x = place(foot, (a, b), period);
@@ -340,9 +382,9 @@ impl<'a> Search<'a> {
         let cut_v = cut(piece.v, self.best.v, self.period.1);
         let split_v = (split_v && cut_v.is_some()) || cut_u.is_none();
         let Some((x, t)) = (if split_v { cut_v } else { cut_u }) else {
-            // Too small to divide: the parameters have no more digits.
+            // The parameters have no more digits.
             self.nets.truncate(at);
-            return;
+            return false;
         };
         let size = self.nets.len() - at;
         self.nets.extend_from_within(at..);
@@ -367,6 +409,7 @@ impl<'a> Search<'a> {
         } else {
             self.stack.extend([high, low]);
         }
+        true
     }
 }
 

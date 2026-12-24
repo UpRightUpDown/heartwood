@@ -1131,6 +1131,40 @@ fn knots_that_differ_by_rounding_can_hide_a_jump() {
 }
 
 #[test]
+fn the_closest_point_is_as_close_as_promised() {
+    // Seen from the centre, a sphere with ripples of equal depth, one of which
+    // is a little deeper.
+    let mut rng = Rng(0x9E3779B97F4A7C15);
+    let nodes: Vec<f64> = (0..16).map(|i| -sin_cos(PI * (0.5 - i as f64 / 15.0)).0).collect();
+    let wave = |x: f64| sin_cos(12.0 * crate::math::acos(x)).1;
+    for (height, deeper) in [(1e-7, 1e-3), (1e-7, 1e-2), (1e-5, 1e-3)] {
+        for _ in 0..2 {
+            let (x0, y0) = (rng.range(-1.0, 1.0), rng.range(-1.0, 1.0));
+            let at = |x: f64, y: f64| {
+                let bowl = (x - x0) * (x - x0) + (y - y0) * (y - y0);
+                let r = 1.0 + height * (wave(x) * wave(y) + deeper * bowl);
+                let ((s, c), (t, d)) = (sin_cos(0.3 * x), sin_cos(0.3 * y));
+                Vec3::new(s * d, t, c * d) * r
+            };
+            let points: Vec<Point> =
+                nodes.iter().flat_map(|&y| nodes.iter().map(move |&x| (x, y))).map(|(x, y)| at(x, y)).collect();
+            let s = NurbsSurface::interpolate_grid_at(&nodes, &nodes, &points, 15, 15).unwrap();
+            let far = |uv: Vec2| s.eval(uv.x, uv.y).norm();
+            let (uv, gap) = s.closest(Vec3::ZERO);
+            let found = far(uv);
+            let mut seeds: Vec<Vec2> = (0..49 * 49)
+                .map(|k| Vec2::new((k % 49) as f64 / 24.0 - 1.0, (k / 49) as f64 / 24.0 - 1.0))
+                .collect();
+            seeds.sort_by(|a, b| far(*a).total_cmp(&far(*b)));
+            let best = |uv: &Vec2| far(s.project(Vec3::ZERO, Some(*uv)));
+            let best = seeds[..60].iter().map(best).fold(f64::INFINITY, f64::min);
+            assert!(found - best <= gap, "{:e} too far, promised {gap:e}", found - best);
+            assert!(gap < 1e-13, "{gap:e}");
+        }
+    }
+}
+
+#[test]
 fn the_cone_of_an_almost_flat_patch_holds_its_normals() {
     for (z, away) in [(1e-9, 0.0), (1.4e-8, 0.0), (3e-8, 1e3), (1e-7, 1e6)] {
         let at = |x: f64, y: f64, z: f64| Vec3::new(x + away, y - away, z + away);

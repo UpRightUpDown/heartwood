@@ -227,9 +227,11 @@ impl NurbsCurve {
     /// Parameter in `range` of the closest point to `p`.
     ///
     /// Without a hint the search is global. Every piece of the curve is either
-    /// searched or proved to be no closer than the answer, up to a relative
-    /// rounding error of about 1e-14 in the distance. With a hint only the
-    /// nearest minimum downhill from the hint is found.
+    /// searched or proved to be no closer than the answer. The proofs allow for
+    /// rounding, which is about 1e-14 of the distance to the farthest point of
+    /// the piece. Where a piece has very many points at almost the same distance,
+    /// the search ends with a larger margin. With a hint only the nearest minimum
+    /// downhill from the hint is found.
     ///
     /// On a closed curve the range may run past the end of the domain, by up to
     /// one period in all, and the answer lies in the range as given.
