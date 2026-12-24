@@ -7,6 +7,11 @@ import { readFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { setFlagsFromString } from "node:v8";
+
+// Node 22.24 crashes when a program opens a file after its memory has grown, unless this
+// shortcut for calls out of WebAssembly is off.
+setFlagsFromString("--no-turbo-fast-api-calls");
 
 // Node warns that its WASI is an experiment. Nothing else is held back.
 const { emitWarning } = process;
