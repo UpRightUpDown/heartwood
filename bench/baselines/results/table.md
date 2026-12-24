@@ -17,9 +17,9 @@ The second line of each measure leaves out the kernels that work on triangles.
 | Time on the wall with as many threads as the kernel likes, least of the runs | with exact surfaces | 110 | 108 | 0 | 2 |
 | Memory by which the process grows at its peak, on one thread | all | 89 | 79 | 2 | 8 |
 | Memory by which the process grows at its peak, on one thread | with exact surfaces | 86 | 78 | 3 | 5 |
-| Memory that a result adds while the solids that it came from are still there | all | 74 | 20 | 8 | 46 |
+| Memory that a result adds while the solids that it came from are still there | all | 74 | 20 | 6 | 48 |
 | Memory that a result adds while the solids that it came from are still there | with exact surfaces | 74 | 20 | 8 | 46 |
-| Memory of a result once the solids that it came from are gone | all | 35 | 19 | 5 | 11 |
+| Memory of a result once the solids that it came from are gone | all | 35 | 17 | 5 | 13 |
 | Memory of a result once the solids that it came from are gone | with exact surfaces | 29 | 29 | 0 | 0 |
 
 ## Where Heartwood needs more than two thirds of another kernel
@@ -96,12 +96,18 @@ The second line of each measure leaves out the kernels that work on triangles.
 | C2 | 17.6 | Cherchi et al. (7bd6c26) 0.05× (0.97), libigl 2.6.3 0.08× (1.42), arris 0.15.0 0.40× (7.03), anvil-brep 0.2.0 0.53× (9.34), geogram 1.10.2 0.70× (12.4), truck (32d7780) 0.73× (12.9), brepkit 4.12.12 0.74× (13.1), cad-kernel 0.42.1 0.96× (17.0) |
 | C8/sphere+sphere | 5.21 | brepkit 4.12.12 0.15× (0.77), anvil-brep 0.2.0 0.46× (2.42), cad-kernel 0.42.1 1.16× (6.02) |
 | C3 | 8.60 | libigl 2.6.3 0.15× (1.27), arris 0.15.0 0.61× (5.26), anvil-brep 0.2.0 1.03× (8.90), geogram 1.10.2 1.41× (12.2) |
+| C14/gap/1e-9 | 6.75 | libigl 2.6.3 0.15× (1.03), arris 0.15.0 0.79× (5.32), truck (32d7780) 1.18× (7.98), anvil-brep 0.2.0 1.32× (8.89), geogram 1.10.2 1.42× (9.59) |
+| C14/gap/1e-7 | 6.75 | libigl 2.6.3 0.15× (1.03), brepkit 4.12.12 1.18× (7.93), truck (32d7780) 1.18× (7.98), anvil-brep 0.2.0 1.32× (8.89), geogram 1.10.2 1.42× (9.59) |
 | C9/L1/seq | 45.9 | libigl 2.6.3 0.17× (7.84), anvil-brep 0.2.0 0.61× (28.0), geogram 1.10.2 0.75× (34.2), cad-kernel 0.42.1 1.00× (45.8), arris 0.15.0 1.03× (47.3), brepkit 4.12.12 1.23× (56.4) |
 | C8/torus-box | 6.76 | brepkit 4.12.12 0.18× (1.18), arris 0.15.0 0.22× (1.50), anvil-brep 0.2.0 0.36× (2.43), cad-kernel 0.42.1 0.44× (2.94) |
 | C10/tangent-boss | 8.63 | arris 0.15.0 0.18× (1.54), brepkit 4.12.12 0.77× (6.63), anvil-brep 0.2.0 0.83× (7.15), cad-kernel 0.42.1 1.33× (11.5) |
 | C8/sphere-box | 8.23 | arris 0.15.0 0.18× (1.50), anvil-brep 0.2.0 0.39× (3.25), cad-kernel 0.42.1 0.75× (6.21), brepkit 4.12.12 0.76× (6.22) |
+| C14/overlap/1e-7 | 6.75 | libigl 2.6.3 0.23× (1.55), arris 0.15.0 0.87× (5.87), brepkit 4.12.12 1.31× (8.81), anvil-brep 0.2.0 1.32× (8.89) |
+| C14/overlap/1e-9 | 6.75 | libigl 2.6.3 0.23× (1.55), arris 0.15.0 0.87× (5.87), anvil-brep 0.2.0 1.32× (8.89) |
+| C14/step/1e-9 | 6.63 | libigl 2.6.3 0.27× (1.79), arris 0.15.0 0.97× (6.42), anvil-brep 0.2.0 1.34× (8.86), brepkit 4.12.12 1.41× (9.38) |
 | C9/L2/seq | 682 | libigl 2.6.3 0.27× (184), geogram 1.10.2 0.35× (241), anvil-brep 0.2.0 0.41× (280), cad-kernel 0.42.1 0.76× (522), arris 0.15.0 1.42× (969) |
 | C1 | 4.67 | arris 0.15.0 0.29× (1.36), anvil-brep 0.2.0 1.04× (4.86), brepkit 4.12.12 1.40× (6.57) |
+| C14/step/1e-7 | 6.64 | libigl 2.6.3 0.30× (2.00), anvil-brep 0.2.0 1.33× (8.86), brepkit 4.12.12 1.48× (9.86) |
 | C8/torus*cylinder | 35.4 | brepkit 4.12.12 0.30× (10.8), arris 0.15.0 0.63× (22.3) |
 | C6/common | 10.5 | brepkit 4.12.12 0.31× (3.29), anvil-brep 0.2.0 0.43× (4.53), cad-kernel 0.42.1 0.78× (8.16), arris 0.15.0 0.99× (10.4), springrep 2.6.1 1.39× (14.7) |
 | C22/block-hole | 22.8 | arris 0.15.0 0.35× (7.99), brepkit 4.12.12 0.90× (20.5) |
@@ -126,24 +132,18 @@ The second line of each measure leaves out the kernels that work on triangles.
 | C22/plate32-across | 544 | brepkit 4.12.12 0.74× (405) |
 | C15/ball | 202 | anvil-brep 0.2.0 0.75× (152), arris 0.15.0 1.03× (208) |
 | C9/L1/multi | 45.9 | cad-kernel 0.42.1 0.76× (34.9), arris 0.15.0 0.86× (39.3), brepkit 4.12.12 1.03× (47.4), geogram 1.10.2 1.20× (55.0) |
-| C14/gap/1e-9 | 6.75 | arris 0.15.0 0.79× (5.32), truck (32d7780) 1.18× (7.98), anvil-brep 0.2.0 1.32× (8.89), geogram 1.10.2 1.42× (9.59) |
 | C15/ring | 292 | arris 0.15.0 0.79× (231), springrep 2.6.1 1.08× (315), anvil-brep 0.2.0 1.09× (318), cad-kernel 0.42.1 1.12× (328) |
 | C10/tangent-hole | 10.1 | brepkit 4.12.12 0.81× (8.14), cad-kernel 0.42.1 1.28× (12.9) |
-| C14/overlap/1e-7 | 6.75 | arris 0.15.0 0.87× (5.87), brepkit 4.12.12 1.31× (8.81), anvil-brep 0.2.0 1.32× (8.89) |
-| C14/overlap/1e-9 | 6.75 | arris 0.15.0 0.87× (5.87), anvil-brep 0.2.0 1.32× (8.89) |
 | C4/N10/multi | 197 | brepkit 4.12.12 0.87× (172) |
 | C4/N32/multi | 1,991 | brepkit 4.12.12 0.94× (1,868) |
 | C22/menger2 | 489 | arris 0.15.0 0.96× (467) |
-| C14/step/1e-9 | 6.63 | arris 0.15.0 0.97× (6.42), anvil-brep 0.2.0 1.34× (8.86), brepkit 4.12.12 1.41× (9.38) |
 | C4/N10/seq | 197 | cad-kernel 0.42.1 0.98× (192) |
 | C15/plate32 | 3,884 | brepkit 4.12.12 1.00× (3,883) |
 | C14/step/1e-3 | 9.15 | anvil-brep 0.2.0 1.02× (9.30), brepkit 4.12.12 1.10× (10.1), arris 0.15.0 1.25× (11.5) |
-| C14/gap/1e-7 | 6.75 | brepkit 4.12.12 1.18× (7.93), truck (32d7780) 1.18× (7.98), anvil-brep 0.2.0 1.32× (8.89), geogram 1.10.2 1.42× (9.59) |
 | C8/cone-cylinder | 12.2 | brepkit 4.12.12 1.21× (14.8) |
 | C23/H100/build | 291 | cad-kernel 0.42.1 1.24× (360) |
 | C14/step/1e-5 | 9.16 | arris 0.15.0 1.25× (11.5) |
 | C23/H100/change | 281 | cad-kernel 0.42.1 1.28× (360) |
-| C14/step/1e-7 | 6.64 | anvil-brep 0.2.0 1.33× (8.86), brepkit 4.12.12 1.48× (9.86) |
 | C23/H50/build | 147 | cad-kernel 0.42.1 1.44× (212) |
 
 ### Memory of a result once the solids that it came from are gone
@@ -151,21 +151,48 @@ The second line of each measure leaves out the kernels that work on triangles.
 | Case | Heartwood in kB | The others, with kB in brackets |
 |---|---:|---|
 | C2 | 24.0 | Cherchi et al. (7bd6c26) 0.04× (0.97), libigl 2.6.3 0.06× (1.32), geogram 1.10.2 0.51× (12.4) |
+| C14/gap/1e-9 | 20.2 | libigl 2.6.3 0.05× (0.96), geogram 1.10.2 0.48× (9.59) |
+| C14/gap/1e-7 | 20.2 | libigl 2.6.3 0.05× (0.96), geogram 1.10.2 0.48× (9.59) |
+| C14/overlap/1e-9 | 20.2 | libigl 2.6.3 0.06× (1.12), geogram 1.10.2 0.70× (14.2) |
+| C14/overlap/1e-7 | 20.2 | libigl 2.6.3 0.06× (1.22), geogram 1.10.2 0.70× (14.2) |
 | C3 | 15.4 | libigl 2.6.3 0.08× (1.19), geogram 1.10.2 0.79× (12.2) |
 | C9/L1/seq | 51.9 | libigl 2.6.3 0.15× (7.84), geogram 1.10.2 0.66× (34.2) |
+| C14/step/1e-9 | 10.1 | libigl 2.6.3 0.16× (1.57) |
+| C14/step/1e-7 | 10.1 | libigl 2.6.3 0.17× (1.75) |
 | C14/gap/1e-3 | 20.8 | geogram 1.10.2 0.46× (9.59) |
 | C14/gap/1e-5 | 20.8 | geogram 1.10.2 0.46× (9.59) |
-| C14/gap/1e-9 | 20.2 | geogram 1.10.2 0.48× (9.59) |
-| C14/gap/1e-7 | 20.2 | geogram 1.10.2 0.48× (9.59) |
-| C14/overlap/1e-7 | 20.2 | geogram 1.10.2 0.70× (14.2) |
 | C14/overlap/1e-3 | 20.2 | geogram 1.10.2 0.70× (14.2) |
 | C14/overlap/1e-5 | 20.2 | geogram 1.10.2 0.70× (14.2) |
-| C14/overlap/1e-9 | 20.2 | geogram 1.10.2 0.70× (14.2) |
 | C9/L1/multi | 51.9 | geogram 1.10.2 1.06× (55.0) |
 | C9/L2/multi | 680 | geogram 1.10.2 1.27× (863) |
 | C10/tangent-boss | 13.7 | libigl 2.6.3 1.39× (19.1) |
 | C14/step/1e-5 | 13.7 | geogram 1.10.2 1.43× (19.6) |
 | C14/step/1e-3 | 13.7 | geogram 1.10.2 1.44× (19.7) |
+
+## Each kernel in one line
+
+The median of its factors against Heartwood, over the cases that both get right, with the number of cases in brackets. More than 1 means that Heartwood needs less.
+
+| Kernel | Processor time | Time on the wall | Memory at the peak | Memory a result adds | Memory of a result alone |
+|---|---:|---:|---:|---:|---:|
+| OpenCASCADE 8.0.1 | 44× (105) | 39× (105) |  |  |  |
+| Manifold 4.0.0 | 19× (67) | 21× (72) |  |  |  |
+| springrep 2.6.1 | 25× (80) | 90× (80) | 14× (54) | 4.5× (61) |  |
+| arris 0.15.0 | 120× (52) | 286× (52) | 161× (39) | 0.9× (42) |  |
+| cad-kernel 0.42.1 | 14× (54) | 18× (54) | 6.6× (24) | 1.5× (53) |  |
+| anvil-brep 0.2.0 | 21× (30) | 77× (30) | 12× (9) | 1.0× (30) |  |
+| SMLib (smlib-rs) | 23× (40) | 107× (40) | 12× (32) | 8.6× (40) |  |
+| keel 0.1 (f8b68bb) | 50× (21) | 123× (21) |  |  |  |
+| brepkit 4.12.12 | 29× (82) | 73× (82) | 7.2× (50) | 1.5× (69) |  |
+| truck (32d7780) | 12× (7) | 21× (7) |  | 1.2× (7) |  |
+| CGAL 6.2.1 corefinement | 56× (28) | 176× (28) |  |  |  |
+| CGAL 6.2.1 Nef polyhedra | 50× (35) | 198× (35) |  |  |  |
+| geogram 1.10.2 | 46× (35) | 184× (35) | 71× (19) | 2.9× (35) | 1.4× (29) |
+| Cherchi et al. (7bd6c26) | 6,056× (10) | 10,322× (10) | 4,474× (6) | 8.6× (6) | 2.2× (5) |
+| libigl 2.6.3 | 327× (31) | 401× (31) | 373× (17) | 3.7× (25) | 0.8× (18) |
+| SISL 4.7 (3eab298) | 111× (2) | 306× (2) |  |  |  |
+| GoTools 5.0 (084589a) | 902× (2) | 1,252× (2) |  |  |  |
+| SolveSpace (1afc496) | 50× (31) | 48× (31) | 12× (11) | 19× (31) | 9.0× (29) |
 
 ## How many cases each kernel gets right
 
@@ -598,15 +625,15 @@ The first column is Heartwood in MB. The others are factors, with MB in brackets
 | C11/chamfer-box12 | no function |  |  | 1.56 | 0.12 | - | 1.77 | 1.69 |  | failed | - | - | - | - | - | - | - | - | - |
 | C12 | no function |  |  | 0.045 | 0.066 | 1.93 | 0.025 | 0.59 |  | 0.000 | - | - | - | - | - | - | - | - | - |
 | C13/slab-box | 0.21 |  |  | - | over 20 s | - | - | - |  | 4.6× (0.98) | - | - | - | - | - | - | - | - | - |
-| C13/slab-slab | 0.41 |  |  | - | - | - | - | - |  | wrong | - | - | - | - | - |  | - | - | - |
-| C13/slab+slab | 0.41 |  |  | - | - | - | - | - |  | wrong | - | - | - | - | - |  | - | - | - |
-| C13/slab*slab | 0.43 |  |  | - | - | - | - | - |  | wrong | - | - | - | - | - |  | - | - | - |
-| C14/gap/1e-9 | 0.025 |  |  | 12× (0.30) | 0.11 | 0.13 | 0.000 | 10× (0.26) |  | 0.082 | 0.000 | - | - | 0.033 | failed |  | - | - | 0.086 |
-| C14/overlap/1e-9 | 0.025 |  |  | 13× (0.33) | 0.10 | 0.094 | 0.000 | 12× (0.29) |  | 0.000 | failed | - | - | 0.057 | failed |  | - | - | 0.086 |
-| C14/step/1e-9 | 0.025 |  |  | 0.22 | 0.10 | 0.16 | 0.074 | 16× (0.39) |  | 0.25 | failed | - | - | 0.078 | failed |  | - | - | 0.22 |
-| C14/gap/1e-7 | 0.025 |  |  | 14× (0.34) | failed | 0.11 | 0.025 | 11× (0.28) |  | 0.14 | 0.000 | - | - | 0.033 | failed |  | - | - | 0.086 |
-| C14/overlap/1e-7 | 0.025 |  |  | 14× (0.34) | 0.086 | 0.098 | 0.000 | 12× (0.29) |  | 0.094 | failed | - | - | 0.074 | failed |  | - | - | 0.14 |
-| C14/step/1e-7 | 0.033 |  |  | 13× (0.43) | failed | 0.17 | 0.000 | 11× (0.37) |  | 0.004 | failed | - | - | 0.13 | failed |  | - | - | 0.22 |
+| C13/slab-slab | 0.41 |  |  | - | - | - | - | - |  | wrong | - | - | - | - | - | - | - | - | - |
+| C13/slab+slab | 0.41 |  |  | - | - | - | - | - |  | wrong | - | - | - | - | - | - | - | - | - |
+| C13/slab*slab | 0.43 |  |  | - | - | - | - | - |  | wrong | - | - | - | - | - | - | - | - | - |
+| C14/gap/1e-9 | 0.025 |  |  | 12× (0.30) | 0.11 | 0.13 | 0.000 | 10× (0.26) |  | 0.082 | 0.000 | - | - | 0.033 | failed | 0.041 | - | - | 0.086 |
+| C14/overlap/1e-9 | 0.025 |  |  | 13× (0.33) | 0.10 | 0.094 | 0.000 | 12× (0.29) |  | 0.000 | failed | - | - | 0.057 | failed | 0.082 | - | - | 0.086 |
+| C14/step/1e-9 | 0.025 |  |  | 0.22 | 0.10 | 0.16 | 0.074 | 16× (0.39) |  | 0.25 | failed | - | - | 0.078 | failed | 0.21 | - | - | 0.22 |
+| C14/gap/1e-7 | 0.025 |  |  | 14× (0.34) | failed | 0.11 | 0.025 | 11× (0.28) |  | 0.14 | 0.000 | - | - | 0.033 | failed | 0.020 | - | - | 0.086 |
+| C14/overlap/1e-7 | 0.025 |  |  | 14× (0.34) | 0.086 | 0.098 | 0.000 | 12× (0.29) |  | 0.094 | failed | - | - | 0.074 | failed | 0.13 | - | - | 0.14 |
+| C14/step/1e-7 | 0.033 |  |  | 13× (0.43) | failed | 0.17 | 0.000 | 11× (0.37) |  | 0.004 | failed | - | - | 0.13 | failed | 0.23 | - | - | 0.22 |
 | C14/gap/1e-5 | 0.025 |  |  | 12× (0.29) | 0.094 | 0.070 | failed | 13× (0.31) |  | 0.10 | 0.000 | - | - | 0.033 | failed |  | - | - | 0.078 |
 | C14/overlap/1e-5 | 0.025 |  |  | 11× (0.26) | 0.10 | 0.14 | 0.025 | 10× (0.26) |  | 0.10 | 0.10 | - | - | 0.070 | failed |  | - | - | 0.15 |
 | C14/step/1e-5 | 0.025 |  |  | 14× (0.34) | 0.12 | 0.16 | failed | 16× (0.39) |  | 18× (0.43) | failed | - | - | 0.098 | failed |  | - | - | failed |
@@ -731,15 +758,15 @@ The first column is Heartwood in kB. The others are factors, with kB in brackets
 | C11/chamfer-box12 | no function |  |  | 177 | 38.7 | - | 17.4 | 351 |  | failed | - | - | - | - | - | - | - | - | - |
 | C12 | no function |  |  | 31.2 | 2.53 | 58.2 | 8.89 | 137 |  | 7.80 | - | - | - | - | - | - | - | - | - |
 | C13/slab-box | 14.4 |  |  | - | over 20 s | - | - | - |  | 32× (467) | - | - | - | - | - | - | - | - | - |
-| C13/slab-slab | 32.1 |  |  | - | - | - | - | - |  | wrong | - | - | - | - | - |  | - | - | - |
-| C13/slab+slab | 49.8 |  |  | - | - | - | - | - |  | wrong | - | - | - | - | - |  | - | - | - |
-| C13/slab*slab | 29.9 |  |  | - | - | - | - | - |  | wrong | - | - | - | - | - |  | - | - | - |
-| C14/gap/1e-9 | 6.75 |  |  | 4.4× (29.8) | **0.8×** (5.32) | 2.2× (15.1) | **1.3×** (8.89) | 13× (86.2) |  | 1.9× (12.8) | **1.2×** (7.98) | - | - | **1.4×** (9.59) | failed |  | - | - | 20× (138) |
-| C14/overlap/1e-9 | 6.75 |  |  | 4.4× (29.7) | **0.9×** (5.87) | 2.2× (15.1) | **1.3×** (8.89) | 13× (86.2) |  | 1.9× (12.5) | failed | - | - | 2.1× (14.2) | failed |  | - | - | 20× (138) |
-| C14/step/1e-9 | 6.63 |  |  | 2.7× (17.6) | **1.0×** (6.42) | 2.5× (16.4) | **1.3×** (8.86) | 6.5× (43.5) |  | **1.4×** (9.38) | failed | - | - | 2.7× (17.6) | failed |  | - | - | 23× (155) |
-| C14/gap/1e-7 | 6.75 |  |  | 8.0× (54.1) | failed | 2.4× (15.9) | **1.3×** (8.89) | 13× (86.2) |  | **1.2×** (7.93) | **1.2×** (7.98) | - | - | **1.4×** (9.59) | failed |  | - | - | 21× (141) |
-| C14/overlap/1e-7 | 6.75 |  |  | 8.0× (54.2) | **0.9×** (5.87) | 2.3× (15.4) | **1.3×** (8.89) | 13× (86.2) |  | **1.3×** (8.81) | failed | - | - | 2.1× (14.2) | failed |  | - | - | 20× (138) |
-| C14/step/1e-7 | 6.64 |  |  | 3.5× (23.5) | failed | 2.6× (17.2) | **1.3×** (8.86) | 8.0× (53.4) |  | **1.5×** (9.86) | failed | - | - | 2.9× (19.6) | failed |  | - | - | 23× (155) |
+| C13/slab-slab | 32.1 |  |  | - | - | - | - | - |  | wrong | - | - | - | - | - | - | - | - | - |
+| C13/slab+slab | 49.8 |  |  | - | - | - | - | - |  | wrong | - | - | - | - | - | - | - | - | - |
+| C13/slab*slab | 29.9 |  |  | - | - | - | - | - |  | wrong | - | - | - | - | - | - | - | - | - |
+| C14/gap/1e-9 | 6.75 |  |  | 4.4× (29.8) | **0.8×** (5.32) | 2.2× (15.1) | **1.3×** (8.89) | 13× (86.2) |  | 1.9× (12.8) | **1.2×** (7.98) | - | - | **1.4×** (9.59) | failed | **0.2×** (1.03) | - | - | 20× (138) |
+| C14/overlap/1e-9 | 6.75 |  |  | 4.4× (29.7) | **0.9×** (5.87) | 2.2× (15.1) | **1.3×** (8.89) | 13× (86.2) |  | 1.9× (12.5) | failed | - | - | 2.1× (14.2) | failed | **0.2×** (1.55) | - | - | 20× (138) |
+| C14/step/1e-9 | 6.63 |  |  | 2.7× (17.6) | **1.0×** (6.42) | 2.5× (16.4) | **1.3×** (8.86) | 6.5× (43.5) |  | **1.4×** (9.38) | failed | - | - | 2.7× (17.6) | failed | **0.3×** (1.79) | - | - | 23× (155) |
+| C14/gap/1e-7 | 6.75 |  |  | 8.0× (54.1) | failed | 2.4× (15.9) | **1.3×** (8.89) | 13× (86.2) |  | **1.2×** (7.93) | **1.2×** (7.98) | - | - | **1.4×** (9.59) | failed | **0.2×** (1.03) | - | - | 21× (141) |
+| C14/overlap/1e-7 | 6.75 |  |  | 8.0× (54.2) | **0.9×** (5.87) | 2.3× (15.4) | **1.3×** (8.89) | 13× (86.2) |  | **1.3×** (8.81) | failed | - | - | 2.1× (14.2) | failed | **0.2×** (1.55) | - | - | 20× (138) |
+| C14/step/1e-7 | 6.64 |  |  | 3.5× (23.5) | failed | 2.6× (17.2) | **1.3×** (8.86) | 8.0× (53.4) |  | **1.5×** (9.86) | failed | - | - | 2.9× (19.6) | failed | **0.3×** (2.00) | - | - | 23× (155) |
 | C14/gap/1e-5 | 6.24 |  |  | 4.1× (25.4) | **0.0×** (0.22) | 2.4× (15.1) | failed | 19× (121) |  | 2.2× (13.5) | **1.3×** (7.98) | - | - | 1.5× (9.59) | failed |  | - | - | 19× (121) |
 | C14/overlap/1e-5 | 10.4 |  |  | 3.7× (38.9) | **0.6×** (6.41) | **1.4×** (15.1) | **0.9×** (8.89) | 8.3× (86.2) |  | **1.3×** (13.5) | **1.2×** (12.5) | - | - | **1.4×** (14.2) | failed |  | - | - | 13× (138) |
 | C14/step/1e-5 | 9.16 |  |  | 3.4× (31.5) | **1.3×** (11.5) | 1.8× (16.9) | failed | 5.7× (52.1) |  | 7.2× (65.6) | failed | - | - | 2.1× (19.6) | failed |  | - | - | failed |
@@ -864,15 +891,15 @@ The first column is Heartwood in kB. The others are factors, with kB in brackets
 | C11/chamfer-box12 | no function |  |  |  |  | - |  |  |  | failed | - | - | - | - | - | - | - | - | - |
 | C12 | no function |  |  |  |  |  |  |  |  |  | - | - | - | - | - | - | - | - | - |
 | C13/slab-box | 95.7 |  |  | - | over 20 s | - | - | - |  |  | - | - | - | - | - | - | - | - | - |
-| C13/slab-slab | 156 |  |  | - | - | - | - | - |  |  | - | - | - | - | - |  | - | - | - |
-| C13/slab+slab | 232 |  |  | - | - | - | - | - |  |  | - | - | - | - | - |  | - | - | - |
-| C13/slab*slab | 114 |  |  | - | - | - | - | - |  |  | - | - | - | - | - |  | - | - | - |
-| C14/gap/1e-9 | 20.2 |  |  |  |  |  |  |  |  |  |  | - | - | **0.5×** (9.59) | failed |  | - | - | 6.8× (138) |
-| C14/overlap/1e-9 | 20.2 |  |  |  |  |  |  |  |  |  | failed | - | - | **0.7×** (14.2) | failed |  | - | - | 6.8× (138) |
-| C14/step/1e-9 | 10.1 |  |  |  |  |  |  |  |  |  | failed | - | - | 1.8× (17.6) | failed |  | - | - | 15× (155) |
-| C14/gap/1e-7 | 20.2 |  |  |  | failed |  |  |  |  |  |  | - | - | **0.5×** (9.59) | failed |  | - | - | 7.0× (141) |
-| C14/overlap/1e-7 | 20.2 |  |  |  |  |  |  |  |  |  | failed | - | - | **0.7×** (14.2) | failed |  | - | - | 6.8× (138) |
-| C14/step/1e-7 | 10.1 |  |  |  | failed |  |  |  |  |  | failed | - | - | 1.9× (19.6) | failed |  | - | - | 15× (155) |
+| C13/slab-slab | 156 |  |  | - | - | - | - | - |  |  | - | - | - | - | - | - | - | - | - |
+| C13/slab+slab | 232 |  |  | - | - | - | - | - |  |  | - | - | - | - | - | - | - | - | - |
+| C13/slab*slab | 114 |  |  | - | - | - | - | - |  |  | - | - | - | - | - | - | - | - | - |
+| C14/gap/1e-9 | 20.2 |  |  |  |  |  |  |  |  |  |  | - | - | **0.5×** (9.59) | failed | **0.0×** (0.96) | - | - | 6.8× (138) |
+| C14/overlap/1e-9 | 20.2 |  |  |  |  |  |  |  |  |  | failed | - | - | **0.7×** (14.2) | failed | **0.1×** (1.12) | - | - | 6.8× (138) |
+| C14/step/1e-9 | 10.1 |  |  |  |  |  |  |  |  |  | failed | - | - | 1.8× (17.6) | failed | **0.2×** (1.57) | - | - | 15× (155) |
+| C14/gap/1e-7 | 20.2 |  |  |  | failed |  |  |  |  |  |  | - | - | **0.5×** (9.59) | failed | **0.0×** (0.96) | - | - | 7.0× (141) |
+| C14/overlap/1e-7 | 20.2 |  |  |  |  |  |  |  |  |  | failed | - | - | **0.7×** (14.2) | failed | **0.1×** (1.22) | - | - | 6.8× (138) |
+| C14/step/1e-7 | 10.1 |  |  |  | failed |  |  |  |  |  | failed | - | - | 1.9× (19.6) | failed | **0.2×** (1.75) | - | - | 15× (155) |
 | C14/gap/1e-5 | 20.8 |  |  |  |  |  | failed |  |  |  |  | - | - | **0.5×** (9.59) | failed |  | - | - | 5.8× (121) |
 | C14/overlap/1e-5 | 20.2 |  |  |  |  |  |  |  |  |  |  | - | - | **0.7×** (14.2) | failed |  | - | - | 6.8× (138) |
 | C14/step/1e-5 | 13.7 |  |  |  |  |  | failed |  |  |  | failed | - | - | **1.4×** (19.6) | failed |  | - | - | failed |

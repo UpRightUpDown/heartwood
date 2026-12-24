@@ -7,7 +7,7 @@ A factor of 3 means that the other kernel needs three times as much as Heartwood
 1.5 on every case. For each case and each kernel the best of its ways of running counts, and only
 right answers count. How the numbers are chosen is in README.md.
 """
-import argparse, json, os, sys
+import argparse, json, os, statistics, sys
 from common import HERE, RESULTS
 from run_all import kernels
 
@@ -117,6 +117,16 @@ def goal(found, factors, table):
             print(f"| {c} | {number(found[name][OURS][c][0])} | " + ", ".join(f"{table[n]['title']} {f:.2f}× ({number(found[name][n][c][0])})" for f, n in r if f < GOAL) + " |")
         print()
 
+def typical(factors, table, names):
+    print("## Each kernel in one line\n")
+    print("The median of its factors against Heartwood, over the cases that both get right, with the number of cases in brackets. More than 1 means that Heartwood needs less.\n")
+    print("| Kernel | Processor time | Time on the wall | Memory at the peak | Memory a result adds | Memory of a result alone |\n|---|---:|---:|---:|---:|---:|")
+    for n in names:
+        if n == OURS: continue
+        cells = [[f for rows in factors[name].values() for f, m in rows if m == n] for name in MEASURES]
+        if any(cells): print(f"| {table[n]['title']} | " + " | ".join(f"{times(statistics.median(f))} ({len(f)})" if f else "" for f in cells) + " |")
+    print()
+
 def every_case(found, factors, name, table, order):
     what, part, *_, unit = MEASURES[name]
     others = [n for n in found if n != OURS]
@@ -202,6 +212,7 @@ def main():
     found = {name: measure(data, table, name) for name in MEASURES}
     factors = {name: compare(found[name], name) for name in MEASURES}
     goal(found, factors, table)
+    typical(factors, table, data)
     answers(data, table)
     pairs(data, table)
     threads(data, table, order)

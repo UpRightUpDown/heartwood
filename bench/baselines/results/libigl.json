@@ -136,7 +136,20 @@
 {"case": "C13/slab-box", "unsupported": true, "mode": "1", "quick": true},
 {"case": "C13/slab-slab", "unsupported": true, "mode": "1", "quick": true},
 {"case": "C13/slab+slab", "unsupported": true, "mode": "1", "quick": true},
-{"case": "C13/slab*slab", "unsupported": true, "mode": "1", "quick": true}
+{"case": "C13/slab*slab", "unsupported": true, "mode": "1", "quick": true},
+{"case": "C14/gap/1e-9", "peak_bytes": 40960, "kept_bytes": 1032, "held": 100, "alone_bytes": 965, "mode": "1", "quick": true},
+{"case": "C14/overlap/1e-9", "peak_bytes": 81920, "kept_bytes": 1549, "held": 30, "alone_bytes": 1118, "mode": "1", "quick": true},
+{"case": "C14/step/1e-9", "peak_bytes": 208896, "kept_bytes": 1787, "held": 23, "alone_bytes": 1570, "mode": "1", "quick": true},
+{"case": "C14/gap/1e-7", "peak_bytes": 20480, "kept_bytes": 1032, "held": 100, "alone_bytes": 965, "mode": "1", "quick": true},
+{"case": "C14/overlap/1e-7", "peak_bytes": 126976, "kept_bytes": 1549, "held": 29, "alone_bytes": 1216, "mode": "1", "quick": true},
+{"case": "C14/step/1e-7", "peak_bytes": 229376, "kept_bytes": 2002, "held": 17, "alone_bytes": 1746, "mode": "1", "quick": true},
+{"case": "C14/gap/1e-5", "peak_bytes": 45056, "kept_bytes": 1032, "held": 100, "alone_bytes": 965, "mode": "1", "quick": true},
+{"case": "C14/overlap/1e-5", "peak_bytes": 122880, "kept_bytes": 1549, "held": 29, "alone_bytes": 1216, "mode": "1", "quick": true},
+{"case": "C14/step/1e-5", "peak_bytes": 143360, "kept_bytes": 2002, "held": 18, "alone_bytes": 1746, "mode": "1", "quick": true},
+{"case": "C14/gap/1e-3", "peak_bytes": 45056, "kept_bytes": 1032, "held": 100, "alone_bytes": 965, "mode": "1", "quick": true},
+{"case": "C14/overlap/1e-3", "peak_bytes": 126976, "kept_bytes": 1550, "held": 43, "alone_bytes": 1343, "mode": "1", "quick": true},
+{"case": "C14/step/1e-3", "peak_bytes": 258048, "kept_bytes": 2145, "held": 15, "alone_bytes": 1855, "mode": "1", "quick": true},
+{"case": "C15/ball", "unsupported": true, "mode": "1", "quick": true}
 ],
 "fuzz": null
 }
