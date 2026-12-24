@@ -91,6 +91,10 @@ impl Hand {
         ));
         let ids: Vec<_> = items.iter().map(|i| format!("#{i}")).collect();
         self.add(&format!("SHAPE_REPRESENTATION('',({}),#{units})", ids.join(",")));
+        self.file()
+    }
+    /// The whole file as it is so far.
+    pub fn file(&self) -> String {
         format!(
             "ISO-10303-21;\nHEADER;\nENDSEC;\nDATA;\n{}ENDSEC;\nEND-ISO-10303-21;\n",
             self.lines
@@ -100,6 +104,11 @@ impl Hand {
 
 /// Makes a curve at a height.
 pub type Curve<'a> = &'a dyn Fn(&mut Hand, f64) -> usize;
+/// A piece of an outline: where it starts, its curve, and the wall over it if that is not
+/// the curve moved upwards.
+pub type Piece<'a> = ([f64; 2], Curve<'a>, Option<Wall<'a>>);
+/// A piece of the outline of a solid of revolution, as [`turned`] wants it.
+pub type Turned<'a> = ([f64; 3], &'a dyn Fn(&mut Hand) -> usize, bool);
 /// Makes the surface over a curve, and says whether its normal points outwards.
 pub type Wall<'a> = &'a dyn Fn(&mut Hand) -> (usize, bool);
 
@@ -115,10 +124,9 @@ pub fn up(h: &mut Hand, curve: Curve) -> (usize, bool) {
 }
 
 /// A solid between the plane z = 0 and the plane at `height`. Its outline runs
-/// anticlockwise. Each piece has the corner where it starts, its curve, and the wall
-/// over it if that is not the curve moved upwards. The volume is the area times the
+/// anticlockwise. The volume is the area times the
 /// height.
-pub fn prism(height: f64, pieces: &[([f64; 2], Curve, Option<Wall>)]) -> String {
+pub fn prism(height: f64, pieces: &[Piece]) -> String {
     let mut h = Hand::default();
     let n = pieces.len();
     let at = |i: usize, z: f64| [pieces[i % n].0[0], pieces[i % n].0[1], z];
@@ -170,7 +178,7 @@ pub fn straight(a: [f64; 2], b: [f64; 2]) -> impl Fn(&mut Hand, f64) -> usize {
 /// (x, y, z), and run anticlockwise seen with the distance from the axis to the right
 /// and z up. A corner on the axis gives no edge. The last part of a piece says whether the
 /// normal of its surface, which is the way it turns times the profile, points outwards.
-pub fn turned(pieces: &[([f64; 3], &dyn Fn(&mut Hand) -> usize, bool)]) -> String {
+pub fn turned(pieces: &[Turned]) -> String {
     let mut h = Hand::default();
     let rings: Vec<Option<usize>> = pieces
         .iter()
