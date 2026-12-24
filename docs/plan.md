@@ -88,7 +88,7 @@ Notes 08 to 15 in [research](research) hold the theory: definitions, theorems wi
 | [Solids](research/08-theory-solids.md) | The algebra of solids has 23 laws without exception. Four conditions decide whether a set of faces bounds a solid. | Holes that hook into each other fell into wrong regions, points on a ring got the wrong side, and `check` saw neither. | repair in progress, the laws are a random test |
 | [Tolerances](research/09-theory-tolerances.md) | A quick test may only reject what is far away. Two faces become one only if every edge of both lies within the tolerance of both surfaces. A band around a curve widens with 1/sin of the angle. | Faces that differ by 2e-9 to 1e-7 mm gave wrong solids, and a small pad on a large plate drifted by 400 tolerances. | repair in progress |
 | [Intersection](research/10-theory-intersection.md) | No branch is lost if each pair of cells passes a test on normals, and none is mixed up if a bound holds along the whole cubic between two nodes. | Cones with their apex on the other surface lost rulings, and contacts on rings were taken for steady after a few samples. | repair in progress, with a table of all 82 ways in which two exact surfaces can meet |
-| [Splines](research/11-theory-splines.md) | Control points bound a whole piece: its box, its normals and its distance to a point. | "Not decided" was read as "turns away", and joints were judged beside the joint. | repaired on a branch |
+| [Splines](research/11-theory-splines.md) | Control points bound a whole piece: its box, its normals and its distance to a point. | "Not decided" was read as "turns away", and joints were judged beside the joint. | repaired |
 | [Offsets, rounds, sweeps](research/12-theory-offsets.md) | A round lies between the opening and the solid, so the order of edges cannot matter. A side of a profile can vanish and come back at two moments, which have a closed form. | Eight samples along a draft missed a wall that turned inside out. A chamfer beside a hole could run around the hole. | repair in progress |
 | [Volumes and tests](research/13-theory-measures.md) | Integrals along the edges are enough if one form stays smooth on the closed face. An audit proves only what its points see. | Tiny holes in large closed surfaces gave a volume of zero, and errors on rational surfaces were not estimated across the face. | repair in progress |
 | [Meshes](research/14-theory-meshes.md) | Second derivatives bound how far a triangle is from its surface, and curvature sets the least number of triangles. | Cones near a tip and surfaces of high degree went up to 1.57 times beyond the chord height. | repair in progress |
@@ -110,7 +110,7 @@ GPT 6.3 Astra asked whether the reasoning is sound, and Gemini Neon whether the 
 | A free-form patch that is flat only at the points looked at counts as a plane. | repaired on a branch |
 | A curve crosses a free-form plane twice and no crossing is found. | repaired on a branch |
 | A spline curve that is almost zero where it is sampled hides its crossings with a plane. | repair in progress |
-| The cone of normals of a long, nearly flat patch misses some normals. | repaired on a branch |
+| The cone of normals of a long, nearly flat patch misses some normals. | repaired |
 | A polynomial loses a root that lies exactly where the search cuts the interval. | repaired |
 | A point on a ring far from a narrow belt of 1e-5 mm gets the wrong side. | repaired on a branch |
 | Nodes may be joined in chains that are longer than the tolerance. | to be checked |
