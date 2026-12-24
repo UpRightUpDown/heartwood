@@ -72,11 +72,15 @@ pub fn find(body: &Body, s: &Strip, is_busy: impl Fn(EdgeId) -> bool) -> Option<
 }
 
 /// Takes a wall out of the body and lets the blended edge stand for both edges
-/// along it.
-pub fn absorb(body: &mut Body, o: &Overrun) -> Option<()> {
+/// along it. Fails where an edge that has to stay would go with the wall.
+pub fn absorb(body: &mut Body, o: &Overrun, is_busy: impl Fn(EdgeId) -> bool) -> Option<()> {
     let wall = body.get_face(o.wall)?;
     let across: SmallVec<[Fin; 2]> =
         wall.fins().filter(|x| x.edge != o.edge.edge && x.edge != o.far.edge).collect();
+    // Another wall that was taken out before can have brought one here.
+    if across.iter().any(|x| is_busy(x.edge)) {
+        return None;
+    }
     for x in across {
         let [a, b] = body.edge(x.edge).v;
         let (keep, drop) = if body.edge(o.edge.edge).v.contains(&a) { (a, b) } else { (b, a) };

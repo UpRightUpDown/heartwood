@@ -93,8 +93,12 @@ impl Integrand<1> for Potential<'_> {
     fn at(&mut self, t: f64) -> [f64; 1] {
         let (q, d) = self.c.d1(t);
         let r = q - self.p;
-        let n = r.norm();
-        [r.cross(d).dot(self.a) / (n * (n + r.dot(self.a)))]
+        let (n, k) = (r.norm(), r.dot(self.a));
+        // Where the edge passes close to the string, `n + k` is the difference
+        // of two large numbers. Its noise would keep the integration busy for
+        // seconds.
+        let far = if k < 0.0 { r.cross(self.a).norm2() / (n - k) } else { n + k };
+        [r.cross(d).dot(self.a) / (n * far)]
     }
 }
 
@@ -733,6 +737,36 @@ mod tests {
         b.remove_edge(rim);
         let side = b.add_face(new);
         assert_eq!(audit_body(&b), Err(AuditFailure::EndlessFace(side)));
+    }
+
+    /// Counts how often an integrand is asked.
+    struct Counted<'a>(Potential<'a>, usize);
+
+    impl Integrand<1> for Counted<'_> {
+        fn at(&mut self, t: f64) -> [f64; 1] {
+            self.1 += 1;
+            self.0.at(t)
+        }
+    }
+
+    #[test]
+    fn an_edge_close_to_the_string_takes_few_steps() {
+        let m = Transform::rotate(vec3(1.0, 2.0, 3.0), vec3(0.3, -0.2, 0.4), 0.7);
+        let c = Curve::circle(Frame::WORLD, 2.0).transformed(&m);
+        let g = EdgeGeom::new(c, 0.0, 0.5 * PI);
+        for off in [1e-3, 1e-5, 1e-7] {
+            // The string points at a place just outside the arc.
+            let ((s, c), p) = (sin_cos(0.9), vec3(0.4, -0.3, 1.5));
+            let to = vec3(c, s, 0.0) * (2.0 + off);
+            let string = m.dir((to - p).unit());
+            let c = Potential { c: &g.curve, p: m.point(p), a: -string };
+            let mut f = Counted(c, 0);
+            let peak = Some(0.9);
+            let (mut out, mut err) = ([0.0], 0.0);
+            integrate_edge(&mut f, &g, true, peak, &[1.0], COARSE, &mut out, &mut err);
+            assert!(f.1 < 5000, "{off}: {} steps", f.1);
+            assert!(err < 1e-4, "{off}: error {err}");
+        }
     }
 
     #[test]

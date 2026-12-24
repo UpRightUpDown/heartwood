@@ -193,7 +193,7 @@ fn prepare<'a>(
             continue;
         };
         let refuse = BlendError::TooLarge { edge: s.edge, limit: None };
-        overrun::absorb(work.to_mut(), &o).ok_or(refuse)?;
+        overrun::absorb(work.to_mut(), &o, is_busy).ok_or(refuse)?;
         *s = over;
     }
     Ok((work, strips))

@@ -206,3 +206,22 @@ fn a_pocket_with_a_thin_wall() {
         assert!(matches!(r, Err(BlendError::Blocked { .. })), "{d}: {:?}", r.err());
     }
 }
+
+/// A notch in the rim of a block, with both the end and the floor of the notch
+/// narrower than the ball. The strips would take out two walls that meet.
+#[test]
+fn two_walls_of_a_notch_that_are_both_too_narrow() {
+    let b = block(&Frame::WORLD, vec3(14.0, 13.0, 14.0));
+    let b = subtract(&b, &block(&Frame::WORLD.at(vec3(13.0, 6.0, 12.0)), vec3(4.0, 3.0, 4.0)));
+    let b = b.unwrap();
+    let floor = edges_where(&b, |p| p.x == 14.0 && p.z == 12.0);
+    for y in [6.0, 9.0] {
+        let end = edges_where(&b, |p| p.y == y && p.z == 14.0);
+        let both = [floor[0], end[0]];
+        assert_eq!((floor.len(), end.len()), (1, 1));
+        for r in [2.5, 3.5] {
+            assert!(matches!(round(&b, &both, r), Err(BlendError::TooLarge { .. })), "{r}");
+        }
+        sound(&round(&b, &both, 0.4).unwrap());
+    }
+}
