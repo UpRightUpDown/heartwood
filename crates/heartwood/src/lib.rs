@@ -19,6 +19,7 @@ pub mod relate;
 pub mod report;
 pub mod save;
 mod simd;
+pub mod sketch;
 pub mod sweep;
 pub mod topo;
 
