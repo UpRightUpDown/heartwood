@@ -280,7 +280,9 @@ impl Look<'_> {
                 guess.high
             } else if depth >= 2 && guess.doubt == f64::INFINITY && self.jumps(t) {
                 BETWEEN * guess.high
-            } else if depth < if guess.high < 0.8 * limit { DEEPER } else { DEEPEST } {
+            } else if depth < DEEPEST
+                || depth < DEEPER && (guess.high < 0.9 * limit || guess.high + 0.125 * guess.doubt < limit)
+            {
                 self.apart(t, limit, depth + 1)
             } else {
                 guess.high.max(1.01 * limit)
@@ -293,40 +295,64 @@ impl Look<'_> {
         most
     }
 
-    /// The middle of the edge between two corners, with parameters that are close
-    /// to those of its foot. Those in the middle may be far from that where the
-    /// parameters run unevenly.
-    fn halfway(&self, a: &Node, b: &Node, limit: f64) -> Node {
-        let mut q = (a.at.q + b.at.q) * 0.5;
-        let (s, t) = (&a.at.spot, &b.at.spot);
-        let d = b.at.q - a.at.q;
-        let (dx, dy) = (s.dx + t.dx, s.dy + t.dy);
-        // Close to a pole a short way can lead round the surface.
-        let step = |q: Vec2, step: Vec2| {
-            if self.bends.wraps(4.0 * step.x.abs(), 4.0 * step.y.abs()) {
-                q
-            } else {
-                self.bends.hold(q + step)
-            }
-        };
-        if let Some(way) = Dual::new(dx * 0.5, dy * 0.5) {
-            // The difference of the slopes at the ends, as in `Edge`.
-            let even = (s.dx - t.dx) * (0.5 * d.x) + (s.dy - t.dy) * (0.5 * d.y);
-            q = step(q, way.of(even) * -0.25);
+    /// A step from `q` that does not leave the surface. Close to a pole a short
+    /// way can lead round it, and then there is no step.
+    #[inline]
+    fn step(&self, q: Vec2, step: Vec2) -> Vec2 {
+        if self.bends.wraps(4.0 * step.x.abs(), 4.0 * step.y.abs()) {
+            q
+        } else {
+            self.bends.hold(q + step)
         }
-        let mut at = self.stop(q);
-        let p = s.p.lerp(t.p, 0.5);
+    }
+
+    /// Parameters close to those of the foot of the middle of an edge. Those in
+    /// the middle may be far from that where the parameters run unevenly.
+    pub fn between(&self, a: &Stop, b: &Stop) -> Vec2 {
+        let q = (a.q + b.q) * 0.5;
+        let (s, t, d) = (&a.spot, &b.spot, b.q - a.q);
+        let Some(way) = Dual::new((s.dx + t.dx) * 0.5, (s.dy + t.dy) * 0.5) else {
+            return q;
+        };
+        // The difference of the slopes at the ends, as in `Edge`.
+        let even = (s.dx - t.dx) * (0.5 * d.x) + (s.dy - t.dy) * (0.5 * d.y);
+        self.step(q, way.of(even) * -0.25)
+    }
+
+    /// The middle of the edge between two corners.
+    fn halfway(&self, a: &Node, b: &Node, limit: f64) -> Node {
+        let mut at = self.stop(self.between(&a.at, &b.at));
+        let p = a.at.spot.p.lerp(b.at.spot.p, 0.5);
         let mut off = at.spot.p - p;
-        // What is left along the surface comes back in every smaller triangle.
-        let n = at.spot.n;
-        if (off - n * off.dot(n)).norm2() > ASIDE * ASIDE * limit * limit
-            && let Some(way) = Dual::new(at.spot.dx, at.spot.dy)
-        {
-            at = self.stop(step(q, -way.of(off)));
-            off = at.spot.p - p;
+        // What is left along the surface comes back in every smaller triangle, so
+        // it has to go. Each step leaves about the square of it.
+        for _ in 0..5 {
+            let n = at.spot.n;
+            if (off - n * off.dot(n)).norm2() <= ASIDE * ASIDE * limit * limit {
+                break;
+            }
+            let Some(way) = Dual::new(at.spot.dx, at.spot.dy) else { break };
+            let next = self.stop(self.step(at.q, -way.of(off)));
+            let left = next.spot.p - p;
+            if left.norm2() >= off.norm2() {
+                break;
+            }
+            (at, off) = (next, left);
         }
         at.spot.p = p;
         Node { at, off }
+    }
+
+    /// Parameters close to those of the foot of the middle of a triangle.
+    pub fn centre(&self, c: [&Stop; 3]) -> Vec2 {
+        let third = 1.0 / 3.0;
+        let q = (c[0].q + c[1].q + c[2].q) * third;
+        let mean = |d: fn(&Spot) -> Vec3| (d(&c[0].spot) + d(&c[1].spot) + d(&c[2].spot)) * third;
+        let Some(way) = Dual::new(mean(|s| s.dx), mean(|s| s.dy)) else {
+            return q;
+        };
+        let e = Corners::new(c, None).edges;
+        self.step(q, way.of(e[0].even + e[1].even + e[2].even) * (-1.0 / 9.0))
     }
 
     /// Whether first derivatives jump inside a triangle.
@@ -340,6 +366,16 @@ impl Look<'_> {
     #[inline]
     fn guess(&self, c: [&Stop; 3], off: Option<[Vec3; 3]>, limit: f64) -> Guess {
         let corners = Corners::new(c, off);
+        // No place of a triangle is further from all three corners than its
+        // longest side over the root of three. That is little for a triangle at a
+        // pole, which may still reach far round the surface.
+        let near = corners.long / 3f64.sqrt() + corners.high.map(f64::abs).into_iter().fold(0.0, f64::max) + corners.flat;
+        if near <= limit {
+            return Guess {
+                high: corners.top,
+                doubt: near - corners.top,
+            };
+        }
         let q = c.map(|c| c.q);
         let (lo, hi) = range(q);
         let (x, y) = (hi.x - lo.x, hi.y - lo.y);
@@ -521,6 +557,8 @@ struct Corners {
     odd: f64,
     /// The largest size of the quadratic with these values.
     top: f64,
+    /// The longest side.
+    long: f64,
     /// The largest distance between two normals.
     turn: f64,
     /// The largest slope of `F` along the surface, and along its normal.
@@ -539,6 +577,7 @@ impl Corners {
             mids: [0.0; 3],
             odd: 0.0,
             top: 0.0,
+            long: 0.0,
             turn: 0.0,
             slip: 0.0,
             steep: 0.0,
@@ -556,6 +595,7 @@ impl Corners {
             let d = c[j].q - c[k].q;
             let e = r.p - p.p;
             let (s, t) = (e.dot(p.n), e.dot(r.n));
+            out.long = out.long.max(e.norm2());
             let (f, g) = (p.dx * d.x + p.dy * d.y - e, r.dx * d.x + r.dy * d.y - e);
             out.slip = out.slip.max(f.norm2() - s * s).max(g.norm2() - t * t);
             out.steep = out.steep.max(s.abs()).max(t.abs());
@@ -577,6 +617,7 @@ impl Corners {
         }
         out.slip = out.slip.max(0.0).sqrt();
         out.turn = out.turn.sqrt();
+        out.long = out.long.sqrt();
         out.top = dome(out.high, out.mids);
         out
     }

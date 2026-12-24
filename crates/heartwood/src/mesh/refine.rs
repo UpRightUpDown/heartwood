@@ -26,6 +26,17 @@ pub trait Skin {
     fn turn(&self, _: u32, _: u32) -> f64 {
         0.0
     }
+    /// The place for a new point in the middle of the edge between two corners
+    /// with the parameters `q`. That is not in the middle of these where they
+    /// run unevenly: a triangle beside the edge that is thin enough would come
+    /// out turned over.
+    fn between(&self, _: [u32; 2], q: [Vec2; 2]) -> Vec2 {
+        (q[0] + q[1]) * 0.5
+    }
+    /// The same for the middle of a triangle.
+    fn middle(&self, _: [u32; 3], q: [Vec2; 3]) -> Vec2 {
+        (q[0] + q[1] + q[2]) * (1.0 / 3.0)
+    }
     /// Takes note of a new corner.
     fn made(&mut self, q: Vec2);
     /// How lengths are measured between four corners, whose mean `y` is given:
@@ -252,9 +263,15 @@ impl<'a> Net<'a> {
         3 * (self.tris.len() as u32 - 1)
     }
 
-    /// Splits the inner edge `h` at its middle. Returns false when rounding
+    /// Splits the inner edge `h` in the middle. Returns false when rounding
     /// would turn a triangle over.
-    fn split_edge(&mut self, h: u32) -> bool {
+    fn split_edge(&mut self, h: u32, skin: &impl Skin) -> bool {
+        let (a, b) = (self.at(h), self.at(next(h)));
+        let q = [self.p(a), self.p(b)];
+        self.split_edge_at(h, skin.between([a, b], q)) || self.split_edge_at(h, (q[0] + q[1]) * 0.5)
+    }
+
+    fn split_edge_at(&mut self, h: u32, at: Vec2) -> bool {
         let o = self.twin(h);
         let (a, b, c, d) = (
             self.at(h),
@@ -263,7 +280,7 @@ impl<'a> Net<'a> {
             self.at(prev(o)),
         );
         let m = self.q.len() as u32;
-        self.q.push((self.p(a) + self.p(b)) * 0.5);
+        self.q.push(at);
         if !(self.left(a, m, c) && self.left(m, b, c) && self.left(b, m, d) && self.left(m, a, d)) {
             self.q.pop();
             return false;
@@ -377,11 +394,13 @@ impl<'a> Net<'a> {
                 let split = if worst.1 != NONE {
                     match self.aside(worst.1, skin) {
                         Some((t, at)) => self.split_tri(t, at),
-                        None => self.split_edge(worst.1),
+                        None => self.split_edge(worst.1, skin),
                     }
                 } else if far > most {
-                    let [a, b, c] = self.tris[t].map(|v| self.p(v));
-                    self.split_tri(t as u32, (a + b + c) * (1.0 / 3.0))
+                    let q = self.tris[t].map(|v| self.p(v));
+                    let at = skin.middle(self.tris[t], q);
+                    self.split_tri(t as u32, at)
+                        || self.split_tri(t as u32, (q[0] + q[1] + q[2]) * (1.0 / 3.0))
                 } else if !skin.tilted(self.tris[t]) {
                     high = high.max(far).max(largest(g));
                     self.fine[t] = true;
@@ -391,7 +410,7 @@ impl<'a> Net<'a> {
                     && !self.twisted(t as u32, skin)
                     && let Some(h) = self.sharpest(t as u32, skin)
                 {
-                    self.split_edge(h)
+                    self.split_edge(h, skin)
                 } else {
                     high = high.max(far).max(largest(g));
                     t += 1;

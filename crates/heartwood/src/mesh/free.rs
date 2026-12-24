@@ -1115,6 +1115,16 @@ impl Skin for FreeSkin<'_, '_, '_> {
         n(a).dist(n(b))
     }
 
+    fn between(&self, e: [u32; 2], q: [Vec2; 2]) -> Vec2 {
+        self.look.between(&self.stop(e[0], q[1]), &self.stop(e[1], q[0]))
+    }
+
+    fn middle(&self, t: [u32; 3], _: [Vec2; 3]) -> Vec2 {
+        let q = |k: usize| self.corners[t[k] as usize].q;
+        let s = [0, 1, 2].map(|k| self.stop(t[k], (q((k + 1) % 3) + q((k + 2) % 3)) * 0.5));
+        self.look.centre([&s[0], &s[1], &s[2]])
+    }
+
     fn made(&mut self, q: Vec2) {
         let c = self.sheet.make(q);
         self.places.push(self.sheet.place(&c, self.look.bends));
