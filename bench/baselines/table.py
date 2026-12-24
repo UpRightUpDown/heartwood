@@ -99,11 +99,13 @@ def compare(found, name):
 
 def goal(found, factors, table):
     print("## The goal, case by case\n")
-    print("A case counts when Heartwood and at least one other kernel get it right. The closest of the others decides.\n")
-    print("| Measure | Cases | At least 1.5 times ahead | Ahead by less | Behind |\n|---|---:|---:|---:|---:|")
+    print("A case counts when Heartwood and at least one other kernel get it right. The closest of the others decides.")
+    print("The second line of each measure leaves out the kernels that work on triangles.\n")
+    print("| Measure | Others | Cases | At least 1.5 times ahead | Ahead by less | Behind |\n|---|---|---:|---:|---:|---:|")
     for name in MEASURES:
-        f = [rows[0][0] for rows in factors[name].values()]
-        if f: print(f"| {MEASURES[name][0]} | {len(f)} | {sum(x >= GOAL for x in f)} | {sum(1 <= x < GOAL for x in f)} | {sum(x < 1 for x in f)} |")
+        for others, fits in (("all", lambda n: True), ("with exact surfaces", lambda n: "mesh" not in table[n])):
+            f = [min(x for x, n in rows if fits(n)) for rows in factors[name].values() if any(fits(n) for _, n in rows)]
+            if f: print(f"| {MEASURES[name][0]} | {others} | {len(f)} | {sum(x >= GOAL for x in f)} | {sum(1 <= x < GOAL for x in f)} | {sum(x < 1 for x in f)} |")
     print("\n## Where Heartwood needs more than two thirds of another kernel\n")
     if not any(rows[0][0] < GOAL for f in factors.values() for rows in f.values()): print("Nowhere.\n")
     for name, (what, *_, unit) in MEASURES.items():

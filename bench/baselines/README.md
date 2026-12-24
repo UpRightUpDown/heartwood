@@ -4,7 +4,13 @@ These programs measure how fast solid modelling kernels are, how much memory the
 
 ## Repeat it
 
-You need Rust, git and Python 3.12. For the mesh kernels you also need CMake and a C++ compiler. Close all other programs, and run this in the folder of this file:
+You need Rust, git and Python 3.12. For the kernels in C and C++ you also need CMake and a C++ compiler. On Linux they need a few libraries of the system too:
+
+```sh
+sudo apt install libgmp-dev libmpfr-dev libboost-dev libpng-dev libfreetype-dev libfontconfig-dev libcairo2-dev libpixman-1-dev libjson-c-dev
+```
+
+Close all other programs, and run this in the folder of this file:
 
 ```sh
 pip install cadquery-ocp==8.0.1.1.0 manifold3d==4.0.0 numpy psutil

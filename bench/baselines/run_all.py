@@ -173,7 +173,9 @@ def main():
         def save():
             row = lambda r: json.dumps(r, ensure_ascii=False)
             parts = [f"{row(key)}: " + ("[\n" + ",\n".join(map(row, v)) + "\n]" if isinstance(v, list) else row(v)) for key, v in out.items()]
-            with open(path, "w", encoding="utf-8", newline="\n") as f: f.write("{\n" + ",\n".join(parts) + "\n}\n")
+            # The old file stays whole until the new one is.
+            with open(path + ".new", "w", encoding="utf-8", newline="\n") as f: f.write("{\n" + ",\n".join(parts) + "\n}\n")
+            os.replace(path + ".new", path)
         for mode in k["modes"]:
             if threads and mode[0] not in threads: continue
             label = f"{mode[0] or 'all'} {mode[1]}".strip()
