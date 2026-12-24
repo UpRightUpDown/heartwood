@@ -369,7 +369,7 @@ impl Web<'_> {
         let (g, part) = self.meeting(e, &a, &b, ends)?;
         // An arc that shrinks past nothing comes out as almost a whole turn.
         if !ring && part > 0.5 {
-            let old = turns(&link.base);
+            let old = self.part_at(e, link.born).unwrap_or(part);
             if part - old > 0.5 && !self.grows(e, link.born, old, s, part, 0) {
                 return Err(Flaw::Short);
             }
@@ -386,13 +386,17 @@ impl Web<'_> {
             return false;
         }
         let m = 0.5 * (s0 + s1);
-        let (l, r) = (self.left(2 * e + 1), self.left(2 * e));
-        let (Some(a), Some(b)) = (self.surf(l, m), self.surf(r, m)) else { return false };
-        let [Some(p), Some(q)] = self.edges[e as usize].v.map(|v| self.vertex_at(v, m)) else {
-            return false;
-        };
-        let Ok((_, z)) = self.meeting(e, &a, &b, [p, q]) else { return false };
+        let Some(z) = self.part_at(e, m) else { return false };
         self.grows(e, s0, x, m, z, depth + 1) && self.grows(e, m, z, s1, y, depth + 1)
+    }
+
+    /// The part of a whole turn that an edge covers at `s`.
+    fn part_at(&self, e: u32, s: f64) -> Option<f64> {
+        let (a, b) = (self.surf(self.left(2 * e + 1), s)?, self.surf(self.left(2 * e), s)?);
+        let [Some(p), Some(q)] = self.edges[e as usize].v.map(|v| self.vertex_at(v, s)) else {
+            return None;
+        };
+        Some(self.meeting(e, &a, &b, [p, q]).ok()?.1)
     }
 
     /// The piece of the intersection of two surfaces that an edge runs along,
@@ -581,6 +585,21 @@ impl Web<'_> {
             match self.edge_at(e, 1.0, ends) {
                 Ok(g) => self.edges[e as usize].geom = Some(Arc::new(g)),
                 Err(f) => bad.push((e, f)),
+            }
+        }
+        if std::env::var_os("DBG").is_some() {
+            for v in 0..self.verts.len() as u32 {
+                let k = &self.verts[v as usize];
+                if k.live && k.p.is_none() {
+                    let f: Vec<u32> = self.star(v).iter().map(|&h| self.faces[self.left(h) as usize].id.0).collect();
+                    let sg: Vec<i8> = self.star(v).iter().map(|&h| self.edges[(h/2) as usize].sign).collect();
+                    eprintln!("DBG corner {v} {:?} faces {f:?} signs {sg:?} from {:?} turn {}", k.id, k.from, k.turn);
+                }
+            }
+            for &(e, f) in &bad {
+                let [a, b] = [2 * e + 1, 2 * e].map(|h| self.faces[self.left(h) as usize].id.0);
+                let l = &self.edges[e as usize];
+                eprintln!("DBG edge {e} {:?} faces {a} {b} sign {} {f:?} v {:?} {:?}", l.id, l.sign, l.v, l.v.map(|v| if v == NONE { None } else { self.verts[v as usize].p }));
             }
         }
         bad

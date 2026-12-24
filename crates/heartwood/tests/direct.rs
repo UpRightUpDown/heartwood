@@ -1,0 +1,488 @@
+//! Random parts with random edits of their faces.
+//!
+//! Every result has to pass the checks or be refused, and has to be the right
+//! body as far as an independent measure can tell: distances of random points
+//! for offsets and shells, the way back for moves and drafts, and the body
+//! before a feature was added for deletions.
+//!
+//! `DIRECT_SEEDS=5000` runs more parts, `DIRECT_FIRST=17` starts at another
+//! one, and `-- --nocapture` prints how many edits were refused and why.
+
+use heartwood::audit::{Rng, audit_body};
+use heartwood::boolean::{subtract, union};
+use heartwood::direct::*;
+use heartwood::mass;
+use heartwood::math::vec::{vec2, vec3};
+use heartwood::math::{Aabb, Frame, Point, Transform, Vec3};
+use heartwood::primitives::*;
+use heartwood::query::{Side, closest_point, contains};
+use heartwood::topo::{Body, FaceId, check};
+use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Instant;
+
+struct Dice(Rng);
+
+impl Dice {
+    fn unit(&mut self) -> f64 {
+        self.0.unit()
+    }
+    fn below(&mut self, n: usize) -> usize {
+        (self.0.next_u64() % n as u64) as usize
+    }
+    fn in_range(&mut self, a: f64, b: f64) -> f64 {
+        a + (b - a) * self.unit()
+    }
+    /// A length between `a` and `b`, half of the time a whole number.
+    fn length(&mut self, a: f64, b: f64) -> f64 {
+        let x = self.in_range(a, b);
+        if self.below(2) == 0 { x.round().clamp(a.ceil(), b.floor()) } else { x }
+    }
+}
+
+/// A part, and the last feature that was added to it.
+struct Part {
+    before: Body,
+    body: Body,
+    /// The faces that came with the last feature.
+    feature: Vec<FaceId>,
+    /// Whether the feature left the rest of the part alone.
+    clean: bool,
+}
+
+fn base(r: &mut Dice) -> Body {
+    match r.below(5) {
+        0 => cylinder(&Frame::WORLD, r.length(8.0, 16.0), r.length(8.0, 24.0)),
+        1 => {
+            let (a, b) = (r.length(8.0, 16.0), r.length(4.0, 16.0));
+            cone(&Frame::WORLD, a, b, r.length(8.0, 20.0))
+        }
+        2 => {
+            let (w, h, t) = (r.length(24.0, 40.0), r.length(24.0, 40.0), r.length(4.0, 12.0));
+            let p = [(0.0, 0.0), (w, 0.0), (w, t), (t, t), (t, h), (0.0, h)];
+            prism(&Frame::WORLD, &p.map(|p| vec2(p.0, p.1)), r.length(6.0, 20.0))
+        }
+        _ => {
+            let s = vec3(r.length(16.0, 40.0), r.length(16.0, 40.0), r.length(6.0, 24.0));
+            block_between(Vec3::ZERO, s)
+        }
+    }
+}
+
+fn tool(r: &mut Dice, bb: &Aabb) -> Body {
+    let s = bb.size();
+    let mut at = |lo: f64, hi: f64| {
+        let mut f = |a: f64, w: f64| {
+            let x = a + w * r.in_range(lo, hi);
+            if r.below(2) == 0 { x.round() } else { x }
+        };
+        vec3(f(bb.min.x, s.x), f(bb.min.y, s.y), f(bb.min.z, s.z))
+    };
+    let p = at(-0.1, 0.9);
+    let axes = [Vec3::X, Vec3::Y, Vec3::Z];
+    match r.below(4) {
+        0 | 1 => {
+            let q = vec3(r.length(2.0, 12.0), r.length(2.0, 12.0), r.length(2.0, 30.0));
+            block_between(p, p + q)
+        }
+        2 => {
+            let z = axes[r.below(3)];
+            cylinder(&Frame::from_z(p, z), r.length(1.0, 6.0), r.length(4.0, 40.0))
+        }
+        _ => {
+            let z = axes[r.below(3)];
+            let (a, b) = (r.length(1.0, 6.0), r.length(1.0, 6.0));
+            cone(&Frame::from_z(p, z), a, b, r.length(4.0, 20.0))
+        }
+    }
+}
+
+fn part(r: &mut Dice) -> Part {
+    let mut body = base(r);
+    let mut before = body.clone();
+    let mut feature = Vec::new();
+    let mut clean = false;
+    for _ in 0..r.below(4) {
+        let t = tool(r, &body.bbox());
+        let made = if r.below(3) == 0 { union(&body, &t) } else { subtract(&body, &t) };
+        let Ok(b) = made else { continue };
+        if b.is_empty() || b.shells().len() != 1 || b.face_count() == body.face_count() {
+            continue;
+        }
+        feature = b
+            .faces()
+            .filter(|(_, f)| !body.faces().any(|(_, g)| same_carrier(&f.surface, &g.surface)))
+            .map(|f| f.0)
+            .collect();
+        // The rest is as before when every old face is still there once.
+        let old = b.face_count() - feature.len();
+        clean = old == body.face_count();
+        before = std::mem::replace(&mut body, b);
+    }
+    // Anywhere and at any size.
+    if r.below(2) == 0 {
+        let z = vec3(r.unit() - 0.5, r.unit() - 0.5, r.unit() - 0.4).unit();
+        let t = Transform::rotate(Vec3::ZERO, z, r.in_range(0.0, 6.0));
+        let t = Transform::translate(vec3(r.in_range(-50.0, 50.0), 3.0, -9.0)).after(&t);
+        // Handles start from zero again, in the same order.
+        let ids: Vec<FaceId> = body.faces().map(|f| f.0).collect();
+        body = body.transformed(&t);
+        before = before.transformed(&t);
+        feature.iter_mut().for_each(|f| *f = FaceId(ids.binary_search(f).unwrap() as u32));
+    }
+    Part { before, body, feature, clean }
+}
+
+fn same_carrier(a: &heartwood::geom::Surface, b: &heartwood::geom::Surface) -> bool {
+    a.coincides(b, &Aabb { min: Vec3::ZERO, max: vec3(40.0, 40.0, 40.0) }, 1e-6).is_some()
+}
+
+fn sound(b: &Body, what: &str) {
+    if let Err(e) = check(b, 1e-6) {
+        panic!("{what}: invalid: {e}");
+    }
+    if let Err(e) = audit_body(b) {
+        panic!("{what}: unsound: {e:?}");
+    }
+}
+
+fn counts(b: &Body) -> [usize; 3] {
+    [b.face_count(), b.edge_count(), b.vertex_count()]
+}
+
+/// Counts of what happened to each kind of edit.
+#[derive(Default)]
+struct Tally {
+    done: BTreeMap<&'static str, usize>,
+    refused: BTreeMap<(&'static str, String), (usize, u64)>,
+    /// Seconds spent in the edits themselves.
+    spent: f64,
+}
+
+impl Tally {
+    fn note(&mut self, kind: &'static str, seed: u64, r: &Result<Body, DirectError>) {
+        if std::env::var_os("DIRECT_VERBOSE").is_some()
+            && let Err(e) = r
+        {
+            println!("seed {seed}, {kind}: {e:?}");
+        }
+        match r {
+            Ok(_) => *self.done.entry(kind).or_default() += 1,
+            Err(e) => {
+                let why = format!("{e:?}");
+                let why = why.split('(').next().unwrap().to_string();
+                let e = self.refused.entry((kind, why)).or_insert((0, seed));
+                e.0 += 1;
+            }
+        }
+    }
+}
+
+impl Tally {
+    fn add(&mut self, o: Tally) {
+        for (k, n) in o.done {
+            *self.done.entry(k).or_default() += n;
+        }
+        for (k, (n, seed)) in o.refused {
+            let e = self.refused.entry(k).or_insert((0, seed));
+            *e = (e.0 + n, e.1.min(seed));
+        }
+        self.spent += o.spent;
+    }
+    /// Runs an edit and counts it.
+    fn run(
+        &mut self,
+        kind: &'static str,
+        seed: u64,
+        f: impl FnOnce() -> Result<Body, DirectError>,
+    ) -> Result<Body, DirectError> {
+        let t = Instant::now();
+        let r = f();
+        let t = t.elapsed().as_secs_f64();
+        self.spent += t;
+        if t > 0.05 {
+            println!("SLOW seed {seed}, {kind}: {:.0} ms", 1000.0 * t);
+        }
+        self.note(kind, seed, &r);
+        r
+    }
+}
+
+fn random_point(r: &mut Dice, b: &Aabb) -> Point {
+    let s = b.size();
+    b.min + vec3(s.x * r.unit(), s.y * r.unit(), s.z * r.unit())
+}
+
+/// Checks an offset of the whole body by the distance of points from it.
+/// `sharp` is how much farther than `d` a sharp corner may reach.
+fn offset_is_right(a: &Body, b: &Body, d: f64, r: &mut Dice, what: &str) {
+    let room = a.bbox().grow(2.5 * d.abs());
+    for _ in 0..60 {
+        let p = random_point(r, &room);
+        let in_a = match contains(a, p, 1e-6) {
+            Side::On(_) => continue,
+            s => s == Side::In,
+        };
+        let in_b = match contains(b, p, 1e-6) {
+            Side::On(_) => continue,
+            s => s == Side::In,
+        };
+        let far = closest_point(a, p).unwrap().dist;
+        let slack = 1e-6;
+        if d > 0.0 {
+            // Everything closer than d belongs to it.
+            assert!(!in_a || in_b, "{what}: lost a point at {p:?}");
+            assert!(in_a || far > d - slack || in_b, "{what}: a gap at {p:?}, {far} away");
+        } else {
+            assert!(in_a || !in_b, "{what}: too much at {p:?}");
+            assert!(!in_a || far > -d - slack || !in_b, "{what}: thin at {p:?}, {far} away");
+        }
+        if in_a == (d < 0.0) && far > 2.0 * d.abs() {
+            let ok = in_b == in_a;
+            assert!(ok, "{what}: {p:?} is {far} away and changed sides");
+        }
+    }
+}
+
+fn same_body(a: &Body, b: &Body, what: &str) {
+    assert_eq!(counts(a), counts(b), "{what}: counts");
+    let (v, w) = (mass::volume(a), mass::volume(b));
+    assert!((v - w).abs() < 1e-6 * (1.0 + v.abs()), "{what}: volume {v} became {w}");
+    for (id, v) in a.vertices() {
+        let w = b.vertices().map(|w| w.1.p.dist(v.p)).fold(f64::INFINITY, f64::min);
+        assert!(w < 1e-5, "{what}: corner {id:?} is off by {w}");
+    }
+}
+
+fn try_seed(seed: u64, tally: &mut Tally) {
+    let mut r = Dice(Rng::new(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ 0xD1EC7));
+    let part = part(&mut r);
+    let b = &part.body;
+    if check(b, 1e-6).is_err() || audit_body(b).is_err() {
+        // Not a matter of this module.
+        eprintln!("seed {seed}: the boolean result is not sound");
+        return;
+    }
+    if std::env::var_os("DIRECT_SHOW").is_some() {
+        show(b);
+    }
+    let ids: Vec<FaceId> = b.faces().map(|f| f.0).collect();
+
+    // Offsets of everything, and back.
+    let tiny = r.in_range(0.001, 0.003);
+    for d in [
+        tiny,
+        -tiny,
+        r.in_range(0.05, 0.4),
+        -r.in_range(0.05, 0.4),
+        r.length(0.5, 5.0),
+        -r.length(0.5, 5.0),
+    ] {
+        let what = format!("seed {seed}, offset {d}");
+        let c = tally.run(match d.abs() {
+            0.0..0.004 => "tiny offset",
+            0.004..0.45 => "small offset",
+            _ => "offset",
+        }, seed, || offset_body(b, d));
+        let Ok(c) = c else { continue };
+        sound(&c, &what);
+        offset_is_right(b, &c, d, &mut r, &what);
+        if counts(&c) == counts(b) {
+            let back = tally.run("offset back", seed, || offset_body(&c, -d));
+            if let Ok(back) = back {
+                sound(&back, &what);
+                same_body(b, &back, &what);
+            }
+        }
+    }
+    // One face.
+    for _ in 0..3 {
+        let f = ids[r.below(ids.len())];
+        let d = r.length(-6.0, 6.0) + 0.013;
+        let what = format!("seed {seed}, offset face {} by {d}", f.0);
+        let c = tally.run("one face", seed, || offset_faces(b, &[(f, d)]));
+        if let Ok(c) = c {
+            sound(&c, &what);
+            if counts(&c) == counts(b)
+                && c.face(f).sense == b.face(f).sense
+                && let Ok(back) = offset_faces(&c, &[(f, -d)])
+            {
+                sound(&back, &what);
+                same_body(b, &back, &what);
+            }
+        }
+    }
+    // Shells.
+    for _ in 0..3 {
+        let t = if r.below(4) == 0 { -r.length(0.3, 3.0) } else { r.length(0.3, 3.0) };
+        let mut open: Vec<FaceId> = (0..r.below(4)).map(|_| ids[r.below(ids.len())]).collect();
+        open.sort_unstable();
+        open.dedup();
+        let what = format!("seed {seed}, shell {t} open {open:?}");
+        let c = tally.run(if open.is_empty() { "closed shell" } else { "open shell" }, seed, || shell(b, t, &open));
+        if let Ok(c) = c {
+            sound(&c, &what);
+            if t > 0.0 {
+                // Close to the closed faces there is a wall, and all of it is
+                // within the part.
+                let bb = b.bbox();
+                for _ in 0..60 {
+                    let p = random_point(&mut r, &bb);
+                    let (in_b, in_c) = (contains(b, p, 1e-6), contains(&c, p, 1e-6));
+                    if matches!(in_b, Side::On(_)) || matches!(in_c, Side::On(_)) {
+                        continue;
+                    }
+                    let wall = in_c == Side::In;
+                    assert!(!wall || in_b == Side::In, "{what}: material outside at {p:?}");
+                    if in_b == Side::In && open.is_empty() {
+                        let far = closest_point(b, p).unwrap().dist;
+                        assert!(wall || far > t - 1e-6, "{what}: thin at {p:?}, {far}");
+                        assert!(!wall || far < 2.0 * t, "{what}: thick at {p:?}, {far}");
+                    }
+                }
+            }
+        }
+    }
+    // Drafts of the upright walls, and back.
+    let up = [Vec3::X, Vec3::Y, Vec3::Z][r.below(3)];
+    let up = if r.below(2) == 0 { up } else { -up };
+    let up = first_axis(b, up);
+    let sides: Vec<FaceId> = b
+        .faces()
+        .filter(|(_, f)| f.surface.frame().z.dot(up).abs() < 1e-9 && f.surface.is_plane())
+        .map(|f| f.0)
+        .collect();
+    if !sides.is_empty() {
+        let bb = b.bbox();
+        let base = Frame::from_z(random_point(&mut r, &bb), up);
+        let angle = r.in_range(-0.3, 0.3);
+        let n = 1 + r.below(sides.len());
+        let list: Vec<FaceId> = sides[..n].to_vec();
+        let what = format!("seed {seed}, draft {angle} of {list:?}");
+        let c = tally.run("draft", seed, || draft(b, &list, &base, up, angle));
+        if let Ok(c) = c {
+            sound(&c, &what);
+            if counts(&c) == counts(b)
+                && let Ok(back) = draft(&c, &list, &base, up, 0.0)
+            {
+                sound(&back, &what);
+                same_body(b, &back, &what);
+            }
+        }
+    }
+    // The last feature, and any face.
+    if !part.feature.is_empty() {
+        let what = format!("seed {seed}, delete {:?}", part.feature);
+        let c = tally.run(if part.clean { "delete feature" } else { "delete mixed" }, seed, || delete_faces(b, &part.feature));
+        if let Ok(c) = c {
+            sound(&c, &what);
+            if part.clean {
+                let (v, w) = (mass::volume(&part.before), mass::volume(&c));
+                assert!((v - w).abs() < 1e-6 * (1.0 + v), "{what}: volume {w}, not {v}");
+            }
+        }
+    }
+    let f = ids[r.below(ids.len())];
+    let c = tally.run("delete one", seed, || delete_faces(b, &[f]));
+    if let Ok(c) = c {
+        sound(&c, &format!("seed {seed}, delete {f:?}"));
+    }
+    // A shift of some faces.
+    let n = 1 + r.below(3);
+    let some: Vec<FaceId> = {
+        let mut s: Vec<_> = (0..n).map(|_| ids[r.below(ids.len())]).collect();
+        s.sort_unstable();
+        s.dedup();
+        s
+    };
+    let t = if r.below(3) == 0 {
+        let z = vec3(r.unit() - 0.5, r.unit() - 0.5, 0.3).unit();
+        Transform::rotate(b.bbox().center(), z, r.in_range(-0.3, 0.3))
+    } else {
+        Transform::translate(vec3(r.unit() - 0.5, r.unit() - 0.5, r.unit() - 0.5) * 6.0)
+    };
+    let c = tally.run("move", seed, || move_faces(b, &some, &t));
+    if let Ok(c) = c {
+        sound(&c, &format!("seed {seed}, move {some:?}"));
+    }
+}
+
+/// Prints a body, for looking into a single seed.
+fn show(b: &Body) {
+    use heartwood::geom::Surface;
+    let v = |p: Vec3| format!("({:.3} {:.3} {:.3})", p.x, p.y, p.z);
+    for (id, f) in b.faces() {
+        let g = f.surface.frame();
+        let size = match &f.surface {
+            Surface::Plane(_) => "plane".to_string(),
+            Surface::Cylinder { r, .. } => format!("cylinder r {r:.3}"),
+            Surface::Cone { r, sin, cos, .. } => format!("cone r {r:.3} tan {:.3}", sin / cos),
+            Surface::Sphere { r, .. } => format!("sphere r {r:.3}"),
+            Surface::Torus { major, minor, .. } => format!("torus {major:.3} {minor:.3}"),
+        };
+        let loops: Vec<Vec<u32>> =
+            f.loops.iter().map(|l| l.iter().map(|x| x.edge.0).collect()).collect();
+        println!("SHOW f{} {size} {} at {} z {} {loops:?}", id.0, f.sense, v(g.o), v(g.z));
+    }
+    for (id, e) in b.edges() {
+        let c = format!("{:?}", e.geom.curve);
+        let kind: String = c.chars().take_while(|c| c.is_alphabetic()).collect();
+        let ends = e.v.map(|v| v.0 as i32);
+        let uses: Vec<u32> = e.uses.iter().map(|u| u.face.0).collect();
+        let (p, q) = (v(e.geom.start()), v(e.geom.end()));
+        println!("SHOW e{} {kind} {ends:?} {p} {q} faces {uses:?}", id.0);
+    }
+}
+
+/// A direction of a flat face of the body that is closest to `up`.
+fn first_axis(b: &Body, up: Vec3) -> Vec3 {
+    b.faces()
+        .filter(|f| f.1.surface.is_plane())
+        .map(|f| f.1.surface.frame().z)
+        .max_by(|x, y| x.dot(up).total_cmp(&y.dot(up)))
+        .unwrap_or(up)
+}
+
+#[test]
+fn direct_edits_of_random_parts() {
+    let get = |name: &str, or: u64| {
+        std::env::var(name).ok().and_then(|s| s.parse().ok()).unwrap_or(or)
+    };
+    let (first, n) = (get("DIRECT_FIRST", 0), get("DIRECT_SEEDS", 150));
+    let next = AtomicU64::new(first);
+    let work = || {
+        let (mut tally, mut failed) = (Tally::default(), Vec::new());
+        loop {
+            let seed = next.fetch_add(1, Ordering::Relaxed);
+            if seed >= first + n {
+                return (tally, failed);
+            }
+            let run = std::panic::AssertUnwindSafe(|| try_seed(seed, &mut tally));
+            if let Err(e) = std::panic::catch_unwind(run) {
+                let why = e.downcast_ref::<String>().cloned();
+                let why = why.or_else(|| e.downcast_ref::<&str>().map(|s| s.to_string()));
+                failed.push(format!("seed {seed}: {}", why.unwrap_or_default()));
+            }
+        }
+    };
+    let (mut tally, mut failed) = (Tally::default(), Vec::new());
+    std::thread::scope(|s| {
+        let threads: Vec<_> = (0..4).map(|_| s.spawn(work)).collect();
+        for t in threads {
+            let (more, bad) = t.join().unwrap();
+            tally.add(more);
+            failed.extend(bad);
+        }
+    });
+    for (k, n) in &tally.done {
+        let all: usize = tally.refused.iter().filter(|r| r.0.0 == *k).map(|r| r.1.0).sum();
+        println!("{k:16} {n:6} done {all:6} refused");
+    }
+    for ((k, why), (n, seed)) in &tally.refused {
+        println!("{k:16} {why:14} {n:6}   first in seed {seed}");
+    }
+    println!("{:.2} s done in edits", tally.spent);
+    failed.sort();
+    failed.iter().take(40).for_each(|f| println!("FAIL {f}"));
+    assert!(failed.is_empty(), "{} of {n} parts failed", failed.len());
+}

@@ -180,6 +180,7 @@ fn loops_fit(b: &Body, t: &Touched) -> bool {
         return super::web::Web::closes(&f.surface);
     }
     if crosses_itself(b, f, t) {
+        if std::env::var_os("DBG").is_some() { eprintln!("DBG crosses itself {:?}", t.id); }
         return false;
     }
     if f.surface.is_plane() && f.loops.len() > MANY {
@@ -316,6 +317,7 @@ fn crosses_itself(b: &Body, f: &Face, t: &Touched) -> bool {
         let bb = g.bbox.grow(TOL);
         for &(h, k, other) in list[i + 1..].iter().take_while(|x| key(x.0) <= bb.max.x) {
             if (new || other) && e != k && bb.overlaps(&h.bbox) && edges_cross(b, f, e, k) {
+                if std::env::var_os("DBG").is_some() { eprintln!("DBG cross {e:?} {k:?}"); }
                 return true;
             }
         }

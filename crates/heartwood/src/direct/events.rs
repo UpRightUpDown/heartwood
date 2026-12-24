@@ -252,6 +252,13 @@ impl Web<'_> {
             }
         }
         self.tidy(&mut w, lo, s, &[])?;
+        if w.stale.is_empty() {
+            // Nothing came loose, so nothing will be better the next time.
+            return Err(match bad.first() {
+                Some(&(e, flaw)) => self.refusal(e, flaw),
+                None => DirectError::Torn(self.faces[folded[0] as usize].id),
+            });
+        }
         // Corners that nobody took apart are where they were.
         self.settle_at(&mut w, s)
     }

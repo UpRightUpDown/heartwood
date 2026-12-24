@@ -313,7 +313,7 @@ fn finish(body: &Body, w: &mut Web) -> Result<Body> {
     if out.is_empty() {
         return Err(DirectError::Vanishes);
     }
-    if let Err(e) = verify(Some(body), &out, &touched, |_, _| false) { eprintln!("DBG {e:?}"); return Err(e.into()); }
+    verify(Some(body), &out, &touched, |_, _| false)?;
     Ok(out)
 }
 
