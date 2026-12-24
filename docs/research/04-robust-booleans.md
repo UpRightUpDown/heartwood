@@ -2,6 +2,8 @@
 
 Research note 04, December 2026.
 
+The theory of this area is in [note 08](08-theory-solids.md) (when faces bound a solid, and laws to test booleans with) and [note 09](09-theory-tolerances.md) (what a tolerance can promise). Where this note was wrong, it has been corrected from them.
+
 ## What was read
 
 Read closely: [Smith's thesis](https://www.cl.cam.ac.uk/techreports/UCAM-CL-TR-766.pdf) (chapter 4 and section 9.2.4), [Jackson 1995](https://ftp1.cs.wisc.edu/pub/users/prem/jackson-SM-95.pdf), [EMBER](https://www.graphics.rwth-aachen.de/media/papers/339/ember_exact_mesh_booleans_via_efficient_and_robust_local_arrangements.pdf), [Cherchi et al. 2022](https://arxiv.org/pdf/2205.14151), [Lévy 2024](https://arxiv.org/pdf/2405.12949), [ESOLID](http://gamma.cs.unc.edu/ESOLID/keyser02.pdf), [Hoffmann, Hopcroft and Karasick](https://www.cs.purdue.edu/cgvlab/www/resources/papers/Hoffmann-IEEE-1989-Robust_set_operations_on_polyhedral_solids.pdf), the [Manifold wiki](https://github.com/elalish/manifold/wiki/Manifold-Library).
@@ -111,13 +113,15 @@ Chains (A near B, B near C, A not near C) come from merging by pairwise closenes
 4. Add cannot-link pairs: two carriers that bound a thin wall of the same input body never join. If B is near both sides of a thin wall, B joins the nearer one and the other relation stays "distinct".
 5. Mark leaders between `tol` and `3 tol` apart as close, and intersect them at higher precision.
 
+**"Within `tol`" has to hold over the whole faces, and not only over the region where they overlap.** Two planes that are `tol` apart over a region of radius r can be `tol` · L/r apart at the distance L. A pad of 2 mm on a plate of 1,000 mm that is tilted by 4e-8 rad agrees with it everywhere under the pad, and its plane is 400 tolerances off at the far edge of the plate. So two flat faces become one only if every edge of both lies within the tolerance of both planes. If not, they still count as coincident for the labels, and an edge stays between them (theorem D of [note 09](09-theory-tolerances.md)). A chain in which A is near B, B near C, and A not near C is refused.
+
 Merging moves geometry. If plane P is replaced by a leader P' at distance d, a vertex on P moves by up to about d/sin θ, where θ is the smallest angle between the planes at that vertex. So keep each body's own carrier and store "S is represented by L within d". Record any residual as a local tolerance.
 
 ### Decision per configuration
 
 | Configuration | Treatment |
 |---|---|
-| Coplanar faces | Same leader. Overlay both boundaries in 2D in the leader's parameters. |
+| Coplanar faces | Same leader, if every edge of both faces lies within `tol` of both planes. Overlay both boundaries in 2D in the leader's parameters. |
 | Shared cylinder, extent L | Same leader if axis offset + radius difference + L sin θ is at most `tol`. Overlay in (angle, height), with the seam as a label only. |
 | Edge lying in a face | Follows by identity: one of the edge's two carriers is the face's leader. It becomes a curve in the 2D overlay, and X(e,f') is never asked. |
 | Vertex on an edge or face | The vertex gains a carrier in its incidence set. All later tests on it are set lookups. |
@@ -152,7 +156,7 @@ Let A split into outside and inside fragments, and B likewise. Then the union ta
 
 Useful integral checks are these:
 
-- The integral of the normal over the output boundary is zero, within the error bound. This finds gaps between curves and topology.
+- The integral of the normal over the output boundary is zero, within the error bound. This finds gaps between curves and topology and nothing else, because it is zero for every closed body, right or wrong.
 - 0 ≤ vol(A∩B) ≤ min(vol A, vol B), for each output shell as well as the total.
 - Random points p, kept away from the boundary, satisfy w(C,p) = g(w(A,p),w(B,p)). The winding code must share nothing with the boolean. Of the tests here, only this one reliably finds a wrong shell label.
 
@@ -166,7 +170,7 @@ Store these with the result, so that a small separate checker can verify them:
 4. Embedding: every tube/tube and tube/sphere overlap contracts to a shared vertex or edge, as Jackson requires. Sakkalis et al. prove the matching statement for interval solids: if the boxes cover the boundary, each box and each nonempty box overlap cuts the surface in one disc that separates the box into two balls, then the thickened solid is homeomorphic to the original.
 5. Labels: one certified point test for each component of K.
 
-If all five hold, the output is the boolean of two solids that lie within the recorded tolerances of the inputs. We believe this is provable for transversal and identity contacts. Tangency at a spline point stays outside it, and must be merged under a local tolerance or refused.
+This list does not prove that the output is the boolean of two solids near the inputs. That needs one movement of the inputs that explains all decisions at once, and such a movement need not exist. [Note 09](09-theory-tolerances.md) states what is likely to be true instead, for inputs whose features keep a gap, and marks it as not proved. [Note 08](08-theory-solids.md) has four conditions that prove a weaker and still useful thing, that the output is the boundary of a solid. Tangency at a spline point stays outside it, and must be merged under a local tolerance or refused.
 
 ## 5. Performance reported in the papers
 
@@ -274,6 +278,8 @@ boolean(A, B, g) -> Result<(Body, Certificate), Refusal>
 9  Select and sew
    keep F with c(F) != 0, reverse it when c(F) = -1
    at edges with more than two kept fragments pair them by radial order,
+   so that each pair bounds one wedge of material (note 08); pair them again
+   when a body is turned inside out;
    or refuse if the caller wants manifold output
    untouched faces of A are kept or dropped without a visit, by the box rule
 
@@ -297,7 +303,7 @@ Build it in stages: planes only; then plane and cylinder with shared cylinders; 
 - **Two tables at once.** Compute crossings from Smith's shadow table, which always closes, and from the root finder, which is accurate. Refine where they disagree.
 - **Coincidence from design intent.** When a feature is built on a face, give it that face's carrier id. The boolean then reads flush contact as identity, with no numeric test.
 - **Undo-aware booleans.** Store the certificate, node table and arcs with the feature. When a parameter changes, recheck the stored root intervals first. If they still hold, only positions change.
-- **Metamorphic fuzzing.** Compare (A−B)∪(A∩B) with A, A∪B with B∪A, and a rigid motion of the inputs with a motion of the output. Compare Euler numbers as well as volumes. Generate cases with contacts at 0, 0.5, 1 and 2 times the tolerance.
+- **Metamorphic fuzzing.** Compare (A−B)∪(A∩B) with A, A∪B with B∪A, and a rigid motion of the inputs with a motion of the output. [Note 08](08-theory-solids.md) has a table of 23 laws for this. Compare random points as well as volumes, because no identity between volumes finds a wrong label. Compare Euler numbers only after both sides are in one coarsest form. Generate cases with contacts at 0, 0.5, 1 and 2 times the tolerance.
 - **A checker proved separately.** The certificate checker needs only integer sums and interval evaluations. Keep it small, share no code with the kernel, and consider proving it formally.
 
 ### Open questions
