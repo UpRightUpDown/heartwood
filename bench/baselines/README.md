@@ -45,7 +45,7 @@ A part of it runs with, for example, `python run_all.py --kernels heartwood,occt
 | File | What it does |
 |---|---|
 | `cases.md` | Describes every case, with exact dimensions and exact answers |
-| `make_cases.py`, `cases.json` | Write and hold the list of cases |
+| `make_cases.py`, `cases.json` | Write and hold the list of cases. The kept file counts, as other systems round the last digit of some numbers differently |
 | `make_steps.py`, `steps/` | Write and hold the STEP files with rounded numbers |
 | `gen_pairs.py`, `pairs.json` | Write and hold the 500 random pairs of C18 with a reference overlap for each |
 | `kernels.json` | Every kernel: licence, how to get it, how to start it, and the ways of running it |

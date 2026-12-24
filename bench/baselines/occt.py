@@ -185,17 +185,12 @@ class Occt(Kernel):
         TopExp.MapShapes_s(plane_, TA.TopAbs_EDGE, edges)
         for i, f in enumerate(faces):
             for e in subs(f, TA.TopAbs_EDGE): beside.setdefault(edges.FindIndex(e), []).append(i)
-        solid = {i: True for fs in beside.values() if len(fs) == 1 for i in fs}
-        todo = list(solid)
-        while todo:
-            i = todo.pop()
-            for fs in beside.values():
-                if i in fs:
-                    for j in fs:
-                        if j not in solid: solid[j] = not solid[i]; todo.append(j)
-        area = 0.0
-        for i, f in enumerate(faces):
-            if solid[i]: p = GProp_GProps(); BRepGProp.SurfaceProperties_s(f, p, 1e-10); area += p.Mass()
+        found, now, solid, area = set(), {i for fs in beside.values() if len(fs) == 1 for i in fs}, True, 0.0
+        while now:
+            for i in now if solid else ():
+                p = GProp_GProps(); BRepGProp.SurfaceProperties_s(faces[i], p, 1e-10); area += p.Mass()
+            found |= now
+            now, solid = {j for fs in beside.values() if now.intersection(fs) for j in fs} - found, not solid
         return area
     def split(self, a, o, n):
         f = BRepBuilderAPI_MakeFace(plane(o, n), -1000., 1000., -1000., 1000.).Face()
