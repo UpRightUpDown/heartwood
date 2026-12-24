@@ -7,7 +7,7 @@ These programs measure how fast solid modelling kernels are, how much memory the
 You need Rust, git and Python 3.12. For the kernels in C and C++ you also need CMake and a C++ compiler. On Linux they need a few libraries of the system too:
 
 ```sh
-sudo apt install libgmp-dev libmpfr-dev libboost-dev libpng-dev libfreetype-dev libfontconfig-dev libcairo2-dev libpixman-1-dev libjson-c-dev
+sudo apt install libgmp-dev libmpfr-dev libpng-dev libfreetype-dev libfontconfig-dev libcairo2-dev libpixman-1-dev libjson-c-dev
 ```
 
 Close all other programs, and run this in the folder of this file:

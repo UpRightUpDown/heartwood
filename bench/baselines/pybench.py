@@ -244,7 +244,13 @@ def repeat(c):
 def guarded(c, name, f):
     try: return dict(case=name, **f())
     except Unsupported: return dict(case=name, unsupported=True)
-    except Exception as e: return dict(case=name, error=f"{type(e).__name__}: {e}"[:300])
+    except Exception as e:
+        # Python on Windows goes on after a crash inside a library, whose memory is damaged then. End here
+        # as Linux does, so that run_all.py starts a new program for the next case.
+        if isinstance(e, OSError) and "access violation" in str(e):
+            print(e, file=sys.stderr, flush=True)
+            os._exit(139)
+        return dict(case=name, error=f"{type(e).__name__}: {e}"[:300])
     finally:
         if c: c.tidy()
 
