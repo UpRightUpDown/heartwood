@@ -198,6 +198,21 @@ impl<'a> File<'a> {
         }
     }
 
+    /// A file without a text that has nothing but these numbers, for solids that
+    /// come from elsewhere.
+    pub(crate) fn bare(mut ids: Vec<u64>) -> File<'static> {
+        ids.sort_unstable();
+        ids.dedup();
+        let index = ids.iter().enumerate().map(|(i, &id)| (id, i as u32)).collect();
+        File {
+            text: &[],
+            entities: ids.into_iter().map(|id| Entity { id, at: 0 }).collect(),
+            index: Index::Sorted(index),
+            duplicates: Vec::new(),
+            header: Vec::new(),
+        }
+    }
+
     pub fn text(&self) -> &'a [u8] {
         self.text
     }

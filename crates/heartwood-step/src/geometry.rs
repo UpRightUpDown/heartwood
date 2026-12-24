@@ -43,6 +43,7 @@ pub struct CurveIn {
 }
 
 /// A surface of the file.
+#[derive(Clone)]
 pub enum SurfaceIn {
     /// `same` is false when the kernel's natural normal points against that of
     /// the file.
