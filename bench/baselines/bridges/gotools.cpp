@@ -6,6 +6,7 @@
 #include "GoTools/intersections/IntersectionPoint.h"
 #include "GoTools/intersections/SfSfIntersector.h"
 #include "GoTools/intersections/SplineSurfaceInt.h"
+#include <iostream>
 #include <memory>
 #include <vector>
 
@@ -19,6 +20,8 @@ struct Found { std::vector<std::shared_ptr<Go::ParamCurve>> curves; int status =
 
 EXPORT Found* cross(const double* knots, const double* a, const double* b, double tolerance) {
     auto* f = new Found;
+    // It tells the screen about each step, which would cost it time.
+    std::streambuf* screen = std::cout.rdbuf(nullptr);
     try {
         auto surface = [&](const double* c) {
             std::shared_ptr<Go::ParamSurface> s(new Go::SplineSurface(8, 8, 4, 4, knots, knots, c, 3));
@@ -31,6 +34,7 @@ EXPORT Found* cross(const double* knots, const double* a, const double* b, doubl
         work.getResult(points, curves);
         for (auto& c : curves) f->curves.push_back(c->getCurve());
     } catch (...) { f->status = -1; }
+    std::cout.rdbuf(screen);
     return f;
 }
 EXPORT int status(const Found* f) { return f->status; }

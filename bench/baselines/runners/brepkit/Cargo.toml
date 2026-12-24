@@ -8,6 +8,7 @@ publish = false
 
 [dependencies]
 kernel-bench = { path = "../../../../crates/kernel-bench" }
+brepkit-check = { git = "https://github.com/andymai/brepkit", rev = "73430e18499116f8d37a69c6c7d6b704e551fb07" }
 brepkit-io = { git = "https://github.com/andymai/brepkit", rev = "73430e18499116f8d37a69c6c7d6b704e551fb07" }
 brepkit-math = { git = "https://github.com/andymai/brepkit", rev = "73430e18499116f8d37a69c6c7d6b704e551fb07" }
 brepkit-operations = { git = "https://github.com/andymai/brepkit", rev = "73430e18499116f8d37a69c6c7d6b704e551fb07" }

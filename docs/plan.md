@@ -13,8 +13,9 @@ The project goes from an empty repository to a solid modelling kernel that a CAD
 5. Fillets, chamfers, shells, offsets, draft and direct edits.
 6. A C interface, a Python package, a WebAssembly build and a command line.
 7. Benchmarks against every open source kernel that runs on the same machine.
+8. Drawings: the edges and outlines of a body from a direction, cut into visible and hidden parts.
 
-Not in this version: assemblies, sheet metal, drawings, sheet and wire bodies, and IGES.
+Not in this version: assemblies, sheet metal, dimensions on drawings, sheet and wire bodies, and IGES.
 
 ## How we will know it worked
 
@@ -61,13 +62,22 @@ The code has to agree with the theory it rests on. Eight areas of theory are rea
 | Comparison with the theory | read and written down, repairs in progress |
 | Placed copies | built in the kernel, to be added to C and Python |
 | A list of what an operation did to each face | built, to be connected to the operations |
+| Drawings with outlines and hidden lines | in progress |
+| From a sketch of loose curves to closed profiles, and offsets in the plane | in progress |
+| Reader for Parasolid's published file format | in progress, if its terms allow one |
+| Speed and size of the WebAssembly build, against other kernels in the browser | in progress |
+| Random solids that are harsh on purpose, and judges that share no code with the kernel | in progress |
+| A proof for the result of a boolean | in progress, as research |
+| Ten thousand real parts through the reader and the operations | in progress |
+| Fuzzing guided by coverage, and memory checkers | in progress |
+| Accuracy of each numerical function against high precision | in progress |
 | Limits on time | planned, after the parts above are merged |
 | Benchmark with 88 mechanical parts | built, in `bench/parts` |
 | Full benchmark on a quiet machine | a first run is done, the last run follows when all parts are merged |
 | Readme, guide, instructions for agents | in progress |
 | Checks, verification, security review, council, PR | not started |
 
-Parts in progress are built on branches of their own and merged into `kernel`. All of it ships as one PR.
+Parts in progress are built on branches of their own and merged into `kernel`. All of it ships as one PR. Drawings, sketches, Parasolid files and the WebAssembly work started last (decision 24). What of them is not ready when the rest is repaired and measured ships in a second PR.
 
 ## Theory and code
 
@@ -85,6 +95,33 @@ Notes 08 to 15 in [research](research) hold the theory: definitions, theorems wi
 | [Structures](research/15-theory-structures.md) | A cut that changes c of n faces can take c log n steps, and old versions cost only the paths that changed. | Several searches walked whole lists, so a drill in a plate with 196,614 faces took three times as long as in a small one. | repair in progress |
 
 What nobody has proved is marked as such in the notes. The largest gaps are a proof that the whole boolean is right within the tolerance, and one that a mesh of a body never passes through itself. There the random tests, the check and the audit have to do.
+
+## What the audits by other models found
+
+GPT 6.3 Astra asked whether the reasoning is sound, and Gemini Neon whether the structure, the tests and the claims hold (decision 12). Another Claude run turned each finding into a test and ran it. These are the ones that held.
+
+| Finding | State |
+|---|---|
+| A ball that lies up to 4e-4 mm off centre in the tube of a ring counts as filling the tube. | repair in progress |
+| A slender cone loses its whole cut with a ball. | repaired on a branch |
+| A ball of 1e-3 mm on one of 1e4 mm or more gives a wrong solid. | repaired on a branch |
+| The ends of a section curve of two nearly parallel cylinders lie 1e-4 mm off. | repaired on a branch |
+| A second attempt with a larger tolerance removes a sound lens elsewhere. This is a flaw of decision 5. | repair in progress |
+| A free-form patch that is flat only at the points looked at counts as a plane. | repaired on a branch |
+| A curve crosses a free-form plane twice and no crossing is found. | repaired on a branch |
+| A spline curve that is almost zero where it is sampled hides its crossings with a plane. | repair in progress |
+| The cone of normals of a long, nearly flat patch misses some normals. | repaired on a branch |
+| A polynomial loses a root that lies exactly where the search cuts the interval. | repaired |
+| A point on a ring far from a narrow belt of 1e-5 mm gets the wrong side. | repaired on a branch |
+| Nodes may be joined in chains that are longer than the tolerance. | to be checked |
+| The audit accepts an empty result for a thin plate, and two blocks that overlap by 0.01 mm. | repair in progress |
+| `check` misses an outline that crosses itself. | repair in progress |
+| For free-form faces, the audit and the inside test share a function, against decision 8. | repair in progress |
+| Two tests let panics or errors pass. | repair in progress |
+| A small file in the own format can ask for much memory, and the reader accepts numbers that make no sense. | repair in progress |
+| The STEP reader can take an edge for a vertex, with a warning. | repair in progress |
+| The number of points of a mesh is guessed far too low for a sheet that bends one way. | repair in progress |
+| An error names a face, but not the body it belongs to. | repair in progress |
 
 ## Decisions
 
@@ -111,3 +148,6 @@ Each entry gives the choice, what else was considered, and the reason.
 19. **Fingerprints prove that results are the same bits.** `heartwood-bench digest` prints a hash for 9,000 results: bodies in the own file format, masses, meshes, distances, sections and STEP files. Every system in the checks on GitHub has to print the same lines, with one thread and with all. The other way was a stored value in the repository, but every better algorithm would change it, and then nobody looks at why.
 20. **A copy in an assembly shares its body.** `Placed` is a body and the motion that puts it in its place. Its mass and its triangles are those of the shared body, moved, and it becomes a body of its own only when an operation needs its faces. OpenCASCADE does the same inside every shape, and it placed 1,000 copies 17 times faster than Heartwood did when each copy was made at once. The other way was to hide the motion inside `Body`. Then every access to a face would have to ask whether the body has been moved yet, and these accesses are what the kernel does most.
 21. **The pull request is open as a draft while the work goes on.** GitHub's machines then test every push on Linux, Windows and macOS. The other way was to open it at the end, and to learn only then what fails on a system that none of our computers has.
+22. **Drawings are in the first version.** The plan left them out at first. They read bodies and change nothing, so they can be built beside everything else, and a CAD program needs them for every view that it prints. In OpenCASCADE this function is slow and loses lines. The other way was to let each program draw outlines from triangles, which are not exact and change with the mesh.
+23. **Judges from outside come before the council.** The audit by another model found eleven wrong results that `check`, `audit` and all random tests had passed, because their solids had friendly sizes and because every judge trusted the same section curves. So four more searches run while the repairs go on: random solids with sizes and distances over many decades and judges that work from formulas, fuzzing that follows the coverage of the code, a comparison of each numerical function with arithmetic of 60 digits, and ten thousand parts that people drew. The other way was to let the council find such faults by reading, which finds a few of them and gives no measure of how many are left.
+24. **Four parts were added late, because nothing waits for them.** Every repair of the kernel already had its builder, and there was room for more builders on machines of their own. The four parts live in new files and only read what the kernel makes: drawings (decision 22), profiles from a sketch of loose curves, a reader for the file format that Siemens has published for Parasolid, and the speed of the WebAssembly build. The reader also gives a judge that no other test has: the same models written by Parasolid itself. Sheet bodies were the other candidate. They would change the rule that each edge has exactly two uses, and so every part of the kernel, which is wrong while all of it is under repair.

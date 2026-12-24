@@ -9,7 +9,7 @@ use crate::crease::{Trouble, slices};
 use crate::edges::{Settled, pinned, settle};
 use crate::error::{ErrorKind, StepError};
 use crate::geometry::{CurveIn, Geometry, SurfaceIn, cone_side};
-use crate::nurbs::{ROUNDING, corners, plane_of, tidy};
+use crate::nurbs::{ROUNDING, plane_of, tidy};
 use crate::part21::{Entity, Result};
 use crate::shells::{faces_outward, has_material};
 use crate::trail::params;
@@ -1024,7 +1024,7 @@ impl Solid<'_, '_, '_> {
         let (lo, hi) = c.domain();
         let turns = if t1 > hi { 2 } else { 1 };
         let mut cuts: Vec<(f64, Point)> = Vec::new();
-        for t in corners(c) {
+        for t in c.corners() {
             for k in 0..turns {
                 let t = t + k as f64 * (hi - lo);
                 let p = c.eval(t);

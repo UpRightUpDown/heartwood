@@ -14,10 +14,9 @@ const SIDES: u32 = 32;
 
 fn transform(f: &Frame) -> Transform {
     let mut t = Transform::translation(f.o[0], f.o[1], f.o[2]);
-    for (c, axis) in [f.x, f.y, f.z].into_iter().enumerate() {
-        for r in 0..3 {
-            t.matrix[(r, c)] = axis[r];
-        }
+    let m = &mut t.matrix;
+    for (c, axis) in [(&mut m.c0, f.x), (&mut m.c1, f.y), (&mut m.c2, f.z)] {
+        (c.x, c.y, c.z) = (axis[0], axis[1], axis[2]);
     }
     t
 }

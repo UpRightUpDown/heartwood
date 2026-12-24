@@ -4,7 +4,7 @@ use heartwood::boolean::subtract;
 use heartwood::math::vec::vec3;
 use heartwood::math::{Frame, Transform};
 use heartwood::primitives::{block, cylinder, sphere, torus};
-use heartwood::{Body, mass};
+use heartwood::Body;
 use heartwood_step::{Assembly, Child, Part, WriteOptions, read_assembly, write_assembly};
 use std::io::Write;
 use std::path::{Path, PathBuf};

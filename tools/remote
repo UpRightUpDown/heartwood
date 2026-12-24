@@ -15,6 +15,9 @@
 #               ubuntu-24.04-arm
 #   -t MINUTES  when to stop a command, 60 by default and at most 350
 #
+# Commands joined by ; all run, as in any shell, and the last one decides whether it
+# failed. A failure on the left of a | counts too.
+#
 # The script waits, prints the end of each output and leaves the whole of it in
 # target/remote. It fails when a command fails.
 set -euo pipefail
@@ -90,7 +93,7 @@ END
       - name: Command
         run: |
           echo "output of the command:"
-          bash -eo pipefail .remote/$number.sh
+          bash -o pipefail .remote/$number.sh
 END
   done
 } > "$logs/workflow.yml"

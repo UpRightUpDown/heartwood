@@ -15,9 +15,12 @@ use heartwood_step::{
 };
 use std::collections::BTreeMap;
 
+/// From where to where a reference goes in its line.
+type Reference = (usize, usize);
+
 /// The parts of a line such as `#7=LINE('',#5,#6);`: its number, its type and where its
 /// references are. The type of a complex instance is a bracket and the first of its types.
-fn parts(line: &str) -> Option<(&str, &str, Vec<(usize, usize)>)> {
+fn parts(line: &str) -> Option<(&str, &str, Vec<Reference>)> {
     let (id, rest) = line.strip_prefix('#')?.split_once('=')?;
     let from = line.len() - rest.len();
     let bracket = usize::from(rest.starts_with('('));
@@ -190,10 +193,8 @@ fn an_error_names_both_types_and_the_line() {
             tried += 1;
             let (at, (id, ..)) = last(other);
             let new = format!("{}#{id}{}", &lines[i][..from], &lines[i][to..]);
-            let w = refused(
-                &with(&lines, i, &new),
-                &format!("expected {wanted} but found {other}"),
-            );
+            let w =
+                refused(&with(&lines, i, &new), &format!("expected {wanted} but found {other}"));
             assert_eq!(w.line, at + 1, "{holder}: {w}");
         }
     }
@@ -206,7 +207,7 @@ fn an_error_names_both_types_and_the_line() {
 fn an_edge_is_not_a_vertex() {
     let t = text(&block(&Frame::WORLD, vec3(1.0, 2.0, 3.0)));
     let lines: Vec<&str> = t.lines().collect();
-    let edges: Vec<(usize, &str, Vec<(usize, usize)>)> = (0..lines.len())
+    let edges: Vec<(usize, &str, Vec<Reference>)> = (0..lines.len())
         .filter_map(|i| parts(lines[i]).filter(|p| p.1 == "EDGE_CURVE").map(|p| (i, p.0, p.2)))
         .collect();
     assert_eq!(edges.len(), 12);

@@ -10,7 +10,7 @@ use heartwood::{Body, Placed};
 use heartwood_step::{
     Assembly, Import, Warning, read, read_assembly, write, write_assembly,
 };
-use std::sync::Mutex;
+use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 fn text(b: &Body) -> String {
@@ -23,21 +23,28 @@ fn more(t: &str, lines: &str) -> String {
     t.replace("ENDSEC;\nEND-ISO", &format!("{lines}ENDSEC;\nEND-ISO"))
 }
 
-/// One test at a time, so that each sees its own memory.
-static ALONE: Mutex<()> = Mutex::new(());
+/// Lets one test at a time run, so that each sees its own memory. A test asks for this
+/// before it writes its file, because the files count as well.
+struct Alone {
+    _guard: MutexGuard<'static, ()>,
+}
+
+fn alone() -> Alone {
+    static ONE: Mutex<()> = Mutex::new(());
+    Alone { _guard: ONE.lock().unwrap_or_else(PoisonError::into_inner) }
+}
 
 /// Reads a file, which must take neither long nor more than `megabytes`.
-fn quick(t: &str, megabytes: usize) -> Import {
-    limited(t, megabytes, || read(t.as_bytes()).unwrap())
+fn quick(alone: &Alone, t: &str, megabytes: usize) -> Import {
+    limited(alone, t, megabytes, || read(t.as_bytes()).unwrap())
 }
 
 /// The same, with every solid once.
-fn quick_tree(t: &str, megabytes: usize) -> (Assembly, Vec<Warning>) {
-    limited(t, megabytes, || read_assembly(t.as_bytes(), &Default::default()).unwrap())
+fn quick_tree(alone: &Alone, t: &str, megabytes: usize) -> (Assembly, Vec<Warning>) {
+    limited(alone, t, megabytes, || read_assembly(t.as_bytes(), &Default::default()).unwrap())
 }
 
-fn limited<T>(t: &str, megabytes: usize, f: impl FnOnce() -> T) -> T {
-    let _alone = ALONE.lock();
+fn limited<T>(_: &Alone, t: &str, megabytes: usize, f: impl FnOnce() -> T) -> T {
     let clock = Instant::now();
     let (import, used) = memory::peak(f);
     let (took, used) = (clock.elapsed(), used >> 20);
@@ -50,6 +57,7 @@ fn limited<T>(t: &str, megabytes: usize, f: impl FnOnce() -> T) -> T {
 
 #[test]
 fn many_warnings_take_no_longer_than_the_file() {
+    let alone = alone();
     // A representation with a reference to nothing in every place.
     let t = text(&block_between(Vec3::ZERO, vec3(1.0, 1.0, 1.0)));
     let mut lines = String::new();
@@ -60,7 +68,7 @@ fn many_warnings_take_no_longer_than_the_file() {
     let context = t.split("ADVANCED_BREP_SHAPE_REPRESENTATION").nth(1).unwrap();
     let context = context.split(");").next().unwrap().rsplit(',').next().unwrap();
     lines += &format!("#90000=SHAPE_REPRESENTATION('',({}),{context});\n", all.join(","));
-    let import = quick(&more(&t, &lines), 100);
+    let import = quick(&alone, &more(&t, &lines), 100);
     assert_eq!(import.bodies.len(), 1);
     assert_eq!(import.warnings.len(), 1001);
     // Each names its own line.
@@ -74,13 +82,13 @@ fn many_warnings_take_no_longer_than_the_file() {
 
 #[test]
 fn slits_take_no_more_memory_than_their_edges() {
+    let alone = alone();
     // Lines from the middle of the top face of a block towards its rim. Each is
     // an edge that the face uses twice, one after the other around the middle.
     let n = 8000;
     let t = text(&block_between(vec3(-9.0, -9.0, 0.0), vec3(9.0, 9.0, 1.0)));
-    let mut lines = String::from(
-        "#5000=CARTESIAN_POINT('',(0.,0.,1.));\n#5001=VERTEX_POINT('',#5000);\n",
-    );
+    let mut lines =
+        String::from("#5000=CARTESIAN_POINT('',(0.,0.,1.));\n#5001=VERTEX_POINT('',#5000);\n");
     let mut uses = Vec::new();
     for i in 0..n {
         let k = 10_000 + 10 * i;
@@ -110,13 +118,11 @@ fn slits_take_no_more_memory_than_their_edges() {
     lines += &format!("#6000=EDGE_LOOP('',({}));\n", uses.join(","));
     lines += "#6001=FACE_BOUND('',#6000,.T.);\n";
     // The top is the face whose plane has the origin (.., .., 1.).
-    let face = t
-        .lines()
-        .find(|l| l.contains("ADVANCED_FACE") && is_top(&t, l))
-        .expect("a top face");
+    let face =
+        t.lines().find(|l| l.contains("ADVANCED_FACE") && is_top(&t, l)).expect("a top face");
     let with = face.replacen("),#", ",#6001),#", 1);
     let t = more(&t.replace(face, &with), &lines);
-    let import = quick(&t, 60);
+    let import = quick(&alone, &t, 60);
     assert!(import.warnings.is_empty(), "{:?}", import.warnings);
     assert_eq!(import.bodies[0].edge_count(), 12);
 }
@@ -186,7 +192,8 @@ fn zigzag(n: usize) -> String {
 
 #[test]
 fn a_long_polyline_takes_time_with_its_length() {
-    let import = quick(&zigzag(4000), 100);
+    let alone = alone();
+    let import = quick(&alone, &zigzag(4000), 100);
     assert!(import.warnings.is_empty(), "{:?}", import.warnings);
     assert_eq!(import.bodies[0].face_count(), 5 + 4000);
 }
@@ -227,9 +234,10 @@ fn disc(n: usize) -> String {
 
 #[test]
 fn many_places_of_a_solid_take_no_memory_until_somebody_asks() {
+    let alone = alone();
     // 18 levels that each show the one below twice.
     let t = shown(&disc(598), 18, |i| vec![if i == 0 { PART } else { i - 1 }; 2]);
-    let (a, warnings) = quick_tree(&t, 100);
+    let (a, warnings) = quick_tree(&alone, &t, 100);
     assert!(warnings.is_empty(), "{warnings:?}");
     assert_eq!((a.solids.len(), a.count(), a.placed().len()), (1, 1 << 18, 1 << 18));
 }
@@ -238,6 +246,7 @@ fn many_places_of_a_solid_take_no_memory_until_somebody_asks() {
 /// read from it are much larger than one plate and a thousand places.
 #[test]
 fn a_thousand_copies_take_little_more_than_one() {
+    let alone = alone();
     let mut plate = block_between(Vec3::ZERO, vec3(100.0, 100.0, 5.0));
     for i in 0..100 {
         let at = vec3(5.0 + 10.0 * (i % 10) as f64, 5.0 + 10.0 * (i / 10) as f64, 0.0);
@@ -254,7 +263,7 @@ fn a_thousand_copies_take_little_more_than_one() {
     let mut single = Vec::new();
     write(&[&one], &Default::default(), &mut single).unwrap();
     assert!(file.len() < single.len() + 1_300_000, "{} and {}", file.len(), single.len());
-    let import = quick(std::str::from_utf8(&file).unwrap(), 12);
+    let import = quick(&alone, std::str::from_utf8(&file).unwrap(), 12);
     let volume = one.mass().volume;
     for b in &import.bodies {
         assert!((b.mass().volume - volume).abs() < 1e-9 * volume);
@@ -265,49 +274,52 @@ fn a_thousand_copies_take_little_more_than_one() {
 
 #[test]
 fn places_beyond_all_reason_are_left_out() {
+    let alone = alone();
     let t = text(&block_between(Vec3::ZERO, vec3(1.0, 1.0, 1.0)));
     let level = |i: usize| vec![if i == 0 { PART } else { i - 1 }; 4];
-    let (a, warnings) = quick_tree(&shown(&t, 64, level), 30);
+    let (a, warnings) = quick_tree(&alone, &shown(&t, 64, level), 30);
     assert_eq!((a.count(), a.placed().len()), (u64::MAX, 1 << 18));
     assert_eq!(warnings.len(), 1);
     assert!(warnings[0].message.contains("only the first 262144 are used"), "{}", warnings[0]);
     // Nothing is in any of the levels, so there is nothing to place.
     let empty = |i: usize| if i == 0 { vec![] } else { vec![i - 1; 4] };
-    let (a, warnings) = quick_tree(&shown(&t, 64, empty), 30);
+    let (a, warnings) = quick_tree(&alone, &shown(&t, 64, empty), 30);
     assert_eq!((a.parts.len(), a.count(), warnings.len()), (1, 1, 0));
 }
 
 #[test]
 fn parts_in_circles_and_in_long_chains_come_to_an_end() {
+    let alone = alone();
     let t = text(&block_between(Vec3::ZERO, vec3(1.0, 1.0, 1.0)));
     let n = 30_000;
     let deep = "parts lie in each other more than 64 times; the parts under it are left where they were drawn";
-    let (a, warnings) = quick_tree(&shown(&t, n, |i| vec![i.wrapping_sub(1)]), 200);
+    let (a, warnings) = quick_tree(&alone, &shown(&t, n, |i| vec![i.wrapping_sub(1)]), 200);
     assert_eq!(a.placed().len(), 1);
     assert_eq!(warnings.len(), 1, "{:?}", &warnings[..2]);
     assert_eq!(warnings[0].message, deep);
     // The same with its ends joined.
     let ring = |i: usize| if i == 0 { vec![PART, n - 1] } else { vec![i - 1] };
-    let (a, warnings) = quick_tree(&shown(&t, n, ring), 200);
+    let (a, warnings) = quick_tree(&alone, &shown(&t, n, ring), 200);
     assert_eq!(a.placed().len(), 1);
     let circle = "a part lies in itself; this copy of the part is left out";
     let all: Vec<_> = warnings.iter().map(|w| w.message.as_str()).collect();
     assert_eq!(all, [circle]);
     // A circle of three, and a part that shows itself.
     let ring = |i: usize| if i == 0 { vec![PART, 2] } else { vec![i - 1] };
-    let (a, warnings) = quick_tree(&shown(&t, 3, ring), 10);
+    let (a, warnings) = quick_tree(&alone, &shown(&t, 3, ring), 10);
     assert_eq!((a.roots.len(), a.placed().len(), warnings.len()), (1, 1, 1), "{warnings:?}");
-    let (a, _) = quick_tree(&shown(&t, 1, |_| vec![PART, 0]), 10);
+    let (a, _) = quick_tree(&alone, &shown(&t, 1, |_| vec![PART, 0]), 10);
     assert_eq!((a.roots.len(), a.placed().len()), (1, 1));
 }
 
 #[test]
 fn solids_that_share_a_shell_are_not_read_without_end() {
+    let alone = alone();
     let t = disc(500);
     let shell = find(&t, "CLOSED_SHELL(");
     let line = |i| format!("#{}=MANIFOLD_SOLID_BREP('',#{shell});\n", 100_000 + i);
     let lines: String = (0..20_000).map(line).collect();
-    let (a, warnings) = quick_tree(&more(&t, &lines), 200);
+    let (a, warnings) = quick_tree(&alone, &more(&t, &lines), 200);
     assert!((2..200).contains(&a.solids.len()), "{}", a.solids.len());
     let last = &warnings.last().unwrap().message;
     let n = 20_001 - a.solids.len();
