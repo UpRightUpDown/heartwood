@@ -156,7 +156,7 @@ impl<'a> Web<'a> {
         w
     }
 
-    fn load_loops(&mut self, f: u32) {
+    pub fn load_loops(&mut self, f: u32) {
         for l in 0..self.faces[f as usize].old.loops.len() as u32 {
             self.load_loop(f, l);
         }

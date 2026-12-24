@@ -25,6 +25,8 @@ pub(super) struct Wound {
     pub faces: Vec<u32>,
     /// The same, for all that were looked at already.
     all: Vec<u32>,
+    /// Faces that stay although they had no width for a moment.
+    pub kept: Vec<u32>,
     /// Edges that have to be placed again.
     pub stale: Vec<u32>,
 }
@@ -117,6 +119,7 @@ impl Web<'_> {
     /// Takes out the face between two half edges and makes one edge of them.
     fn zip(&mut self, w: &mut Wound, h: u32, k: u32, lo: f64, s: f64) -> Result<()> {
         let f = self.left(h);
+        self.open_face(f);
         self.cut_ends(w, h / 2, lo);
         self.cut_ends(w, k / 2, lo);
         if let Some(g) = self.edges[(h / 2) as usize].seen.clone() {
@@ -235,6 +238,7 @@ impl Web<'_> {
                         self.contract(w, h / 2, lo);
                         again = true;
                     }
+                    [_, _] if w.kept.contains(&f) => {}
                     [h, k] if !more && h != k ^ 1 && (has_to || self.thin(h / 2, k / 2, s)) => {
                         self.zip(w, h, k, lo, s)?;
                         again = true;
@@ -368,6 +372,11 @@ impl Web<'_> {
                 .and_then(|forced| c.tidy(&mut w, lo, s, &forced))
                 .and_then(|_| c.settle_at(&mut w, s))
                 .and_then(|_| c.bounded(&w, s));
+            // A band that is more than a strip stays open.
+            let done = match set.iter().find(|&&f| c.faces[f as usize].live) {
+                Some(&f) if done.is_ok() => Err(self.unhealed(f)),
+                _ => done,
+            };
             match done {
                 Ok(()) => return Ok((c, w)),
                 Err(e @ DirectError::Ambiguous(_)) => why = e,

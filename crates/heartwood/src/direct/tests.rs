@@ -6,8 +6,10 @@ use crate::boolean::{subtract, union};
 use crate::math::vec::{vec2, vec3};
 use crate::primitives::*;
 use crate::topo::check;
-use crate::topo::Loc;
+use crate::geom::Curve;
+use crate::topo::{EdgeGeom, EdgeId, Fin, Loc, VertId};
 use std::f64::consts::PI;
+use std::sync::Arc;
 
 #[track_caller]
 fn sound(b: &Body) {
@@ -79,6 +81,148 @@ fn plate() -> Body {
 fn bracket() -> Body {
     let p = [(0.0, 0.0), (30.0, 0.0), (30.0, 8.0), (8.0, 8.0), (8.0, 20.0), (0.0, 20.0)];
     prism(&Frame::WORLD, &p.map(|p| vec2(p.0, p.1)), 10.0)
+}
+
+/// Adds a face bounded by one chain of edges, with its outside where `n` points.
+fn patch(b: &mut Body, s: Surface, n: Vec3, edges: &[EdgeId]) {
+    let mut rest = edges.to_vec();
+    let mut fins = vec![Fin { edge: rest.remove(0), fwd: true }];
+    while !rest.is_empty() {
+        let last = fins[fins.len() - 1];
+        let v = b.edge(last.edge).v[last.fwd as usize];
+        let i = rest.iter().position(|&e| b.edge(e).v.contains(&v)).expect("a closed chain");
+        let e = rest.remove(i);
+        fins.push(Fin { edge: e, fwd: b.edge(e).v[0] == v });
+    }
+    let mut around = Vec3::ZERO;
+    for f in &fins {
+        let g = &b.edge(f.edge).geom;
+        let (p, q) = if f.fwd { (g.start(), g.end()) } else { (g.end(), g.start()) };
+        around += p.cross(g.mid()) + g.mid().cross(q);
+    }
+    if around.dot(n) < 0.0 {
+        fins.reverse();
+        fins.iter_mut().for_each(|f| f.fwd ^= true);
+    }
+    let sense = s.normal(b.edge(fins[0].edge).geom.mid()).dot(n) > 0.0;
+    b.add_face(Face::new(s, sense, [fins]));
+}
+
+fn arc(b: &mut Body, o: Point, p: VertId, q: VertId) -> EdgeId {
+    let (x, y) = (b.vertex(p).p - o, b.vertex(q).p - o);
+    let f = Frame::from_zx(o, x.cross(y), x);
+    let g = EdgeGeom::new(Curve::circle(f, x.norm()), 0.0, x.angle(y));
+    b.add_edge(Arc::new(g), [p, q])
+}
+
+/// A box with every edge and corner rounded.
+fn pebble(size: [f64; 3], r: f64) -> Body {
+    let mut b = Body::new();
+    let ax = [Vec3::X, Vec3::Y, Vec3::Z];
+    let up = |c: usize, a: usize| if c >> a & 1 == 1 { 1.0 } else { -1.0 };
+    let centre = |c: usize| {
+        (0..3).fold(Vec3::ZERO, |p, a| {
+            p + ax[a] * if up(c, a) > 0.0 { size[a] - r } else { r }
+        })
+    };
+    let mut v = [[VertId::NONE; 3]; 8];
+    for c in 0..8 {
+        for a in 0..3 {
+            v[c][a] = b.add_vertex(centre(c) + ax[a] * (r * up(c, a)));
+        }
+    }
+    // Lines by corner, direction and side; arcs by corner and the axis that
+    // they go around.
+    let mut line = std::collections::HashMap::new();
+    let mut bow = [[EdgeId::NONE; 3]; 8];
+    for c in 0..8 {
+        for d in 0..3 {
+            let (x, y) = ((d + 1) % 3, (d + 2) % 3);
+            bow[c][d] = arc(&mut b, centre(c), v[c][x], v[c][y]);
+            if c >> d & 1 == 0 {
+                for a in [x, y] {
+                    line.insert((c, d, a), b.add_line(v[c][a], v[c | 1 << d][a]));
+                }
+            }
+        }
+    }
+    for c in 0..8 {
+        let n = ax[0] * up(c, 0) + ax[1] * up(c, 1) + ax[2] * up(c, 2);
+        let s = Surface::Sphere { f: Frame::WORLD.at(centre(c)), r };
+        patch(&mut b, s, n, &bow[c]);
+        for d in (0..3).filter(|d| c >> d & 1 == 0) {
+            let (x, y) = ((d + 1) % 3, (d + 2) % 3);
+            let n = ax[x] * up(c, x) + ax[y] * up(c, y);
+            let s = Surface::Cylinder { f: Frame::from_z(centre(c), ax[d]), r };
+            let far = bow[c | 1 << d][d];
+            patch(&mut b, s, n, &[bow[c][d], line[&(c, d, x)], far, line[&(c, d, y)]]);
+        }
+    }
+    for a in 0..3 {
+        for side in 0..2 {
+            let (x, y) = ((a + 1) % 3, (a + 2) % 3);
+            let c = side << a;
+            let n = ax[a] * up(c, a);
+            let s = Surface::Plane(Frame::from_z(centre(c) + n * r, n));
+            let e = [
+                line[&(c, x, a)],
+                line[&(c | 1 << x, y, a)],
+                line[&(c | 1 << y, x, a)],
+                line[&(c, y, a)],
+            ];
+            patch(&mut b, s, n, &e);
+        }
+    }
+    b
+}
+
+/// An upright prism over a polygon whose corners are rounded with their own
+/// radii, 0 for a sharp one. Corners may be concave.
+fn slab(pts: &[(f64, f64, f64)], h: f64) -> Body {
+    let n = pts.len();
+    let at = |i: usize| vec3(pts[i % n].0, pts[i % n].1, 0.0);
+    let mut b = Body::new();
+    let up = Vec3::Z * h;
+    let (mut lo, mut hi, mut walls) = (Vec::new(), Vec::new(), Vec::new());
+    // For every corner where its arc starts and ends, below and above.
+    let mut ends = Vec::new();
+    for i in 0..n {
+        let (p, r) = (at(i), pts[i].2);
+        let (u, w) = ((p - at(i + n - 1)).unit(), (at(i + 1) - p).unit());
+        if r == 0.0 {
+            let v = [b.add_vertex(p), b.add_vertex(p + up)];
+            ends.push((v, v, b.add_line(v[0], v[1]), None));
+            continue;
+        }
+        let turn = u.cross(w).z;
+        let back = r * (u.angle(w) * 0.5).tan();
+        let o = p - u * back + Vec3::Z.cross(u) * (r * turn.signum());
+        let (s, e) = (p - u * back, p + w * back);
+        let v = [b.add_vertex(s), b.add_vertex(s + up)];
+        let q = [b.add_vertex(e), b.add_vertex(e + up)];
+        let (x, y) = (b.add_line(v[0], v[1]), b.add_line(q[0], q[1]));
+        let (a, c) = (arc(&mut b, o, v[0], q[0]), arc(&mut b, o + up, v[1], q[1]));
+        lo.push(a);
+        hi.push(c);
+        let s = Surface::Cylinder { f: Frame::WORLD.at(o), r };
+        walls.push((s, (p - o) * turn.signum(), [x, a, y, c]));
+        ends.push((v, q, x, Some(y)));
+    }
+    for i in 0..n {
+        let (a, z) = (&ends[i], &ends[(i + 1) % n]);
+        let (x, y) = (b.add_line(a.1[0], z.0[0]), b.add_line(a.1[1], z.0[1]));
+        lo.push(x);
+        hi.push(y);
+        let out = (at(i + 1) - at(i)).cross(Vec3::Z);
+        let s = Surface::Plane(Frame::from_z(at(i), out));
+        walls.push((s, out, [a.3.unwrap_or(a.2), x, z.2, y]));
+    }
+    for (s, n, e) in walls {
+        patch(&mut b, s, n, &e);
+    }
+    patch(&mut b, Surface::Plane(Frame::WORLD.flipped()), -Vec3::Z, &lo);
+    patch(&mut b, Surface::Plane(Frame::WORLD.at(up)), Vec3::Z, &hi);
+    b
 }
 
 #[test]
@@ -204,9 +348,11 @@ fn faces_get_other_surfaces() {
     let r = replace_surfaces(&b, &[(top, ball(vec3(5.0, 5.0, 20.0), 12.0))]).unwrap();
     sound(&r);
     assert!(crate::mass::volume(&r) < 1000.0);
-    // The roof may not cut through the floor.
+    // A roof that runs into the floor makes a wedge, without the far wall.
     let f = Frame::from_z(vec3(5.0, 5.0, 3.0), vec3(1.0, 0.0, 1.0));
-    replace_surfaces(&b, &[(top, Surface::Plane(f))]).unwrap_err();
+    expect(&replace_surfaces(&b, &[(top, Surface::Plane(f))]).unwrap(), [5, 9, 6], 320.0);
+    let under = Surface::Plane(Frame::WORLD.at(vec3(0.0, 0.0, -1.0)));
+    replace_surfaces(&b, &[(top, under)]).unwrap_err();
 }
 
 #[test]
@@ -326,4 +472,138 @@ fn faces_that_shrink_away_are_taken_out() {
         let v = 60.0 + 0.5 * 10.0 * 10.0 / 1.5;
         expect(&c, [6, 12, 8], v * 20.0 * k * k * k);
     });
+}
+
+#[test]
+fn rounds_shrink_to_sharp_edges() {
+    let b = slab(&[(0.0, 0.0, 2.0), (30.0, 0.0, 3.0), (30.0, 20.0, 3.0), (0.0, 20.0, 0.0)], 12.0);
+    everywhere(&b, |b, k, _| {
+        let k3 = k * k * k;
+        let lost = |r: f64| (1.0 - PI / 4.0) * r * r;
+        for (d, n) in [
+            (1.0, [9, 21, 14]),
+            (-1.0, [9, 21, 14]),
+            (-2.0, [8, 18, 12]),
+            (-2.5, [8, 18, 12]),
+            (-3.0, [6, 12, 8]),
+            (-4.0, [6, 12, 8]),
+        ] {
+            let left = |r: f64| lost((r + d).max(0.0));
+            let a = (30.0 + 2.0 * d) * (20.0 + 2.0 * d) - left(2.0) - 2.0 * left(3.0);
+            expect(&offset_body(b, d * k).unwrap(), n, a * (12.0 + 2.0 * d) * k3);
+        }
+    });
+    let ball = |r: f64| 4.0 / 3.0 * PI * r * r * r;
+    everywhere(&pebble([20.0, 16.0, 12.0], 2.0), |b, k, _| {
+        for (d, n) in [
+            (1.5, [26, 48, 24]),
+            (-1.0, [26, 48, 24]),
+            (-2.0, [6, 12, 8]),
+            (-3.5, [6, 12, 8]),
+        ] {
+            let r = f64::max(2.0 + d, 0.0);
+            let [x, y, z] = [16.0, 12.0, 8.0].map(|a| a + 2.0 * (2.0 + d - r));
+            let v = x * y * z
+                + 2.0 * r * (x * y + y * z + z * x)
+                + PI * r * r * (x + y + z)
+                + ball(r);
+            expect(&offset_body(b, d * k).unwrap(), n, v * k * k * k);
+        }
+    });
+}
+
+#[test]
+fn holes_and_bosses_close_up() {
+    everywhere(&plate(), |b, k, _| {
+        let c = offset_body(b, 6.0 * k).unwrap();
+        let v = 52.0 * 42.0 * 22.0 + PI * 100.0 * 6.0;
+        expect(&c, [8, 14, 8], v * k * k * k);
+    });
+    let b = union(&boxed([0.0; 3], [40.0, 40.0, 30.0]), &rod(20.0, 20.0, 29.0, 4.0, 11.0));
+    everywhere(&b.unwrap(), |b, k, _| {
+        let c = offset_body(b, -5.0 * k).unwrap();
+        expect(&c, [6, 12, 8], 30.0 * 30.0 * 20.0 * k * k * k);
+    });
+}
+
+#[test]
+fn ribs_and_flanges_close_up() {
+    let k3 = |k: f64| k * k * k;
+    // A rib on a block, away from its sides, and one that runs up to them.
+    let base = boxed([0.0; 3], [40.0, 30.0, 20.0]);
+    for (x, w) in [(5.0, 30.0), (0.0, 40.0)] {
+        let b = union(&base, &boxed([x, 10.0, 19.0], [w, 3.0, 9.0])).unwrap();
+        everywhere(&b, |b, k, _| {
+            let c = offset_body(b, -2.0 * k).unwrap();
+            expect(&c, [6, 12, 8], 36.0 * 26.0 * 16.0 * k3(k));
+            let c = offset_body(b, -1.0 * k).unwrap();
+            let rib = (w - 2.0) * 1.0 * 8.0;
+            sound(&c);
+            let v = crate::mass::volume(&c);
+            assert!((v - (38.0 * 28.0 * 18.0 + rib) * k3(k)).abs() < 1e-7 * v, "{v}");
+        });
+    }
+    // The thin arm of an L is gone, the thick one stays.
+    let p = [(0.0, 0.0), (30.0, 0.0), (30.0, 3.0), (12.0, 3.0), (12.0, 20.0), (0.0, 20.0)];
+    let b = prism(&Frame::WORLD, &p.map(|p| vec2(p.0, p.1)), 10.0);
+    everywhere(&b, |b, k, _| {
+        let c = offset_body(b, -2.0 * k).unwrap();
+        expect(&c, [6, 12, 8], 8.0 * 16.0 * 6.0 * k3(k));
+    });
+    // Slots and grooves close when the part grows.
+    let slot = subtract(&base, &boxed([-1.0, 10.0, 12.0], [50.0, 3.0, 9.0])).unwrap();
+    let groove = subtract(&base, &boxed([5.0, 10.0, 12.0], [30.0, 3.0, 9.0])).unwrap();
+    for b in [slot, groove] {
+        everywhere(&b, |b, k, _| {
+            let c = offset_body(b, 2.0 * k).unwrap();
+            expect(&c, [6, 12, 8], 44.0 * 34.0 * 24.0 * k3(k));
+        });
+    }
+}
+
+#[test]
+fn steps_and_bosses_can_be_pushed_through() {
+    let base = boxed([0.0; 3], [40.0, 30.0, 20.0]);
+    let round = union(&base, &rod(20.0, 15.0, 19.0, 5.0, 4.0)).unwrap();
+    let square = union(&base, &boxed([10.0, 10.0, 19.0], [8.0, 9.0, 4.0])).unwrap();
+    let step = union(&base, &boxed([0.0, 0.0, 19.0], [15.0, 30.0, 4.0])).unwrap();
+    for (b, p, a, n, flat) in [
+        (round, vec3(20.0, 15.0, 23.0), PI * 25.0, [8, 14, 8], [6, 12, 8]),
+        (square, vec3(12.0, 12.0, 23.0), 72.0, [11, 24, 16], [6, 12, 8]),
+        (step, vec3(3.0, 9.0, 23.0), 450.0, [8, 18, 12], [6, 12, 8]),
+    ] {
+        everywhere(&b, |b, k, t| {
+            let top = face_at(b, t.point(p));
+            let k3 = k * k * k;
+            let c = offset_faces(b, &[(top, 2.0 * k)]).unwrap();
+            expect(&c, n, (24000.0 + 5.0 * a) * k3);
+            let c = offset_faces(b, &[(top, -3.0 * k)]).unwrap();
+            expect(&c, flat, 24000.0 * k3);
+            let c = offset_faces(b, &[(top, -7.0 * k)]).unwrap();
+            expect(&c, n, (24000.0 - 4.0 * a) * k3);
+            // Beyond the bottom there is nothing left under the step.
+            if a == 450.0 {
+                let c = offset_faces(b, &[(top, -25.0 * k)]).unwrap();
+                expect(&c, flat, 15000.0 * k3);
+            }
+        });
+    }
+}
+
+#[test]
+fn steep_drafts_close_the_top() {
+    for (x, y) in [(20.0, 20.0), (20.0, 14.0)] {
+        everywhere(&boxed([0.0; 3], [x, y, 30.0]), |b, k, t| {
+            let at = |x, y, z| face_at(b, t.point(vec3(x, y, z)));
+            let sides = [at(0.0, 9.0, 4.0), at(x, 9.0, 4.0), at(9.0, 0.0, 4.0), at(9.0, y, 4.0)];
+            let up = t.dir(Vec3::Z);
+            let base = Frame::from_z(t.point(Vec3::ZERO), up);
+            // At 45 degrees the walls meet over the middle of the short side.
+            let c = draft(b, &sides, &base, up, PI / 4.0).unwrap();
+            let h = 0.5 * y;
+            let v = y * y * y / 6.0 + (x - y) * y * h / 2.0;
+            let n = if x == y { [5, 8, 5] } else { [5, 9, 6] };
+            expect(&c, n, v * k * k * k);
+        });
+    }
 }

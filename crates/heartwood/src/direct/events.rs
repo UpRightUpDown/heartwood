@@ -48,7 +48,7 @@ impl Web<'_> {
             let last = times.iter().map(|t| t.1).filter(|&t| t <= first + slack).fold(first, f64::max);
             let next = times.iter().map(|t| t.1).filter(|&t| t > last).fold(1.0, f64::min);
             let lo = times.iter().map(|t| t.0).fold(1.0, f64::min).max(now);
-            let s = if last >= 1.0 - 1e-7 { 1.0 } else { last + (0.01 * (1.0 - last)).min(0.5 * (next - last)) };
+            let s = if last >= 1.0 - slack { 1.0 } else { last + (0.01 * (1.0 - last)).min(0.5 * (next - last)) };
             let mut now_edges = Vec::new();
             let mut now_faces = Vec::new();
             for (i, t) in times.iter().enumerate() {
@@ -85,7 +85,13 @@ impl Web<'_> {
     }
 
     /// Faces between two rings that have passed each other at the end.
-    fn folded(&self) -> Vec<(u32, u32, u32)> {
+    fn folded(&mut self) -> Vec<(u32, u32, u32)> {
+        for f in 0..self.faces.len() as u32 {
+            let p = &self.faces[f as usize];
+            if p.live && p.old.loops.len() == 2 && p.old.loops.iter().all(|l| l.len() == 1) {
+                self.load_loops(f);
+            }
+        }
         let mut rings = vec![(0, [NONE; 2]); self.faces.len()];
         for h in 0..self.half.len() as u32 {
             if self.is_live(h) {
@@ -132,7 +138,8 @@ impl Web<'_> {
         match &*surf {
             Surface::Cylinder { .. } | Surface::Cone { .. } => {
                 if let (Some(a), Some(b)) = (level(&g, h), level(&q, k)) {
-                    return a.1 == b.1 || (a.0 < b.0) != a.1;
+                    let gap = if a.1 { b.0 - a.0 } else { a.0 - b.0 };
+                    return a.1 == b.1 || gap < SHORT;
                 }
             }
             Surface::Plane(p) => {
@@ -144,7 +151,7 @@ impl Web<'_> {
                     };
                     let (x, y) = (ccw(a, h), ccw(b, k));
                     let gap = if x { r - q } else { q - r };
-                    return x == y || a.o.dist(b.o) >= gap;
+                    return x == y || a.o.dist(b.o) > gap - SHORT;
                 }
             }
             Surface::Torus { .. } => return false,
@@ -162,6 +169,7 @@ impl Web<'_> {
         s: f64,
     ) -> Result<()> {
         let mut w = Wound::default();
+        w.faces.extend(folded);
         let mut faces: Vec<u32> = folded.to_vec();
         for &(e, _) in bad {
             faces.extend([self.left(2 * e), self.left(2 * e + 1)]);
@@ -199,6 +207,7 @@ impl Web<'_> {
                 && let [Some(a), Some(b)] = [h, k].map(|h| self.edges[(h / 2) as usize].seen.clone())
                 && super::heal::close_by(&a, &b)
             {
+                self.open_face(*f);
                 let (g, q) = (self.left(h ^ 1), self.left(k ^ 1));
                 let same = |s: f64, tol: f64| self.stacked(g, q, &a.bbox, s, tol) == Some(true);
                 if g != q && self.surf(*f, s).is_some() && same(lo, NEAR) && !same(s, crate::TOL) {
@@ -276,6 +285,7 @@ impl Web<'_> {
         }
         for (f, hs) in self.sides(risers) {
             self.faces[f as usize].sense ^= true;
+            w.kept.push(f);
             for h in hs {
                 let e = h / 2;
                 let link = &mut self.edges[e as usize];
