@@ -235,7 +235,15 @@ fn run(seed: u64) -> Ran {
             if std::env::var("BLEND_WHY").is_ok() {
                 // Whether it is the size or the shape that does not work.
                 let small = match blend(0.02) {
-                    Ok(_) => "size".to_string(),
+                    Ok(_) => {
+                        // The largest size that works, against the room there is.
+                        let (mut lo, mut hi) = (0.02, size);
+                        while hi / lo > 1.05 {
+                            let m = (lo * hi).sqrt();
+                            if blend(m).is_ok() { lo = m } else { hi = m }
+                        }
+                        format!("size {:.2} of {:.2}", lo / room(&b, &edges), size)
+                    }
                     Err(e) => format!("shape: {}", why(&b, &edges, &e)),
                 };
                 eprintln!("why {kind} {} | {small}", why(&b, &edges, &e));
@@ -315,6 +323,28 @@ fn run(seed: u64) -> Ran {
         }
     }
     Ran::Good
+}
+
+/// The smallest distance between a blended edge and an edge that does not touch
+/// it, or the length of an edge that does.
+fn room(b: &Body, edges: &[EdgeId]) -> f64 {
+    let at = |e: EdgeId| {
+        let g = &b.edge(e).geom;
+        (0..=24).map(move |k| g.curve.eval(g.t0 + (g.t1 - g.t0) * k as f64 / 24.0))
+    };
+    let mut best = f64::INFINITY;
+    for &e in edges {
+        for (id, x) in b.edges() {
+            let touch = id == e || x.v.iter().any(|v| v.is_some() && b.edge(e).v.contains(v));
+            let d = if touch {
+                at(id).zip(at(id).skip(1)).map(|(p, q)| p.dist(q)).sum()
+            } else {
+                at(e).map(|p| x.geom.nearest(p).1).fold(f64::INFINITY, f64::min)
+            };
+            best = best.min(d);
+        }
+    }
+    best
 }
 
 /// Prints the edges at the place of a refusal, seen from there.
