@@ -621,15 +621,25 @@ fn push_split(
 
 /// Gives segment `j` the end of segment `i` as its start, when they differ by
 /// rounding only. They differ by more where a loop passes through an apex.
+/// Makes piece `j` start where piece `i` ends, to the last bit. A piece at
+/// constant `a` stays that way, so then the pieces after it move as well.
+/// Otherwise a column in the gap would meet the loop an odd number of times.
 fn join(c: Coords, segs: &mut [Seg], i: usize, j: usize) {
     let (end, start) = (segs[i].a1, segs[j].a0);
-    let gap = c.a_way(end, start);
-    if gap.abs() < 1e-3 * (1.0 + 1e-6 * start.abs()) {
-        // A piece at constant `a` stays at constant `a`.
-        if segs[j].a0 == segs[j].a1 {
-            segs[j].a1 = end;
+    if c.a_way(end, start).abs() >= 1e-3 * (1.0 + 1e-6 * start.abs()) {
+        return;
+    }
+    let n = segs.len();
+    for k in (j..j + n).map(|k| k % n) {
+        if segs[k].a0 != start {
+            break;
         }
-        segs[j].a0 = end;
+        let level = segs[k].a1 == start;
+        segs[k].a0 = end;
+        if !level {
+            break;
+        }
+        segs[k].a1 = end;
     }
 }
 
@@ -880,7 +890,13 @@ impl Chart {
                     }
                 },
             );
-            return self.first_above(&hits, b, false).unwrap_or(false);
+            // What lies behind the closest boundary was not looked up. It
+            // counts when the line only touches the closest one.
+            match self.first_above(&hits, b, false) {
+                Some((d, inside)) if d <= limit.get() => return inside,
+                None if hits.iter().all(|h| h.b < b) => return false,
+                _ => return self.side_on(a, b, false).unwrap_or(false),
+            }
         }
         if let Some(ans) = self.side_on(a, b, false) {
             return ans;
@@ -893,24 +909,27 @@ impl Chart {
 
     /// Decides from the first boundary above `b` in column `a`.
     fn side_on(&self, a: f64, b: f64, swap: bool) -> Option<bool> {
-        self.first_above(&self.column(a, swap), b, swap)
+        self.first_above(&self.column(a, swap), b, swap).map(|x| x.1)
     }
 
-    fn first_above(&self, hits: &[Hit], b: f64, swap: bool) -> Option<bool> {
+    /// How far above `b` the first boundary is, and whether the face lies
+    /// below it.
+    fn first_above(&self, hits: &[Hit], b: f64, swap: bool) -> Option<(f64, bool)> {
         let up = |h: &Hit| {
             let d = h.b - b;
             if self.coords(swap).b_periodic() { d - (d / TAU).floor() * TAU } else { d }
         };
         let mut hits: SmallVec<[(f64, bool); 16]> =
             hits.iter().map(|h| (up(h), h.up)).filter(|h| h.0 >= 0.0).collect();
-        // Where the column grazes a boundary it meets it twice at one height,
-        // in either order. Such a pair leaves the side as it was.
+        // Where the column grazes a boundary it meets it twice at almost one
+        // height. Rounding moves these places by its square root, so they come
+        // in either order. Any such pair leaves the side as it was.
         while let Some(i) = (0..hits.len()).min_by(|&i, &j| hits[i].0.total_cmp(&hits[j].0)) {
             let first = hits.swap_remove(i);
-            let pad = 1e-13 * (1.0 + b.abs());
+            let pad = 1e-6 * (1.0 + b.abs());
             match hits.iter().position(|h| h.1 != first.1 && h.0 - first.0 <= pad) {
                 Some(j) => hits.swap_remove(j),
-                None => return Some(!self.inside_above(first.1, swap)),
+                None => return Some((first.0, !self.inside_above(first.1, swap))),
             };
         }
         None
@@ -1023,7 +1042,7 @@ impl Chart {
             return Some(self.surface.eval(uv));
         }
         let mut best: Option<(f64, Point)> = None;
-        let mut try_column = |a: f64, swap: bool| {
+        let try_column = |a: f64, swap: bool, best: &mut Option<(f64, Point)>| {
             let hits = self.sorted_column(a, swap);
             let n = hits.len();
             for i in 0..n {
@@ -1043,7 +1062,7 @@ impl Chart {
                 let p = if swap { eval(m, a) } else { eval(a, m) };
                 let w = hi - hits[i].b;
                 if best.is_none_or(|b| w > b.0) {
-                    best = Some((w, p));
+                    *best = Some((w, p));
                 }
             }
             // The cap under the lowest boundary of a sphere or cone.
@@ -1054,11 +1073,17 @@ impl Chart {
                 let Some(lo) = self.bottom() else { return };
                 let w = h.b - lo;
                 if best.is_none_or(|b| w > b.0) {
-                    best = Some((w, eval(a, lo + 0.4871 * w)));
+                    *best = Some((w, eval(a, lo + 0.4871 * w)));
                 }
             }
         };
-        for l in &self.loops {
+        // Every column meets all loops, so a few loops are enough for a face
+        // with many.
+        for (i, l) in self.loops.iter().enumerate() {
+            if i >= 8 && best.is_some() {
+                break;
+            }
+            let mut try_column = |a, swap| try_column(a, swap, &mut best);
             let step = (l.segs.len() / 6).max(1);
             for s in l.segs.iter().step_by(step) {
                 try_column(s.a0 + 0.4871 * s.da, false);
