@@ -107,9 +107,24 @@ impl Lines {
         if !(b - a > tiny && (b - a).is_finite()) {
             return Err(NurbsError::EmptyDomain);
         }
+        // Parameters are rounded to about 2^-53 of their size. A move across fewer
+        // than 2^9 such steps cannot be told from a jump.
+        const FEW: f64 = 1.0 / (1u64 << 44) as f64;
+        // At an end such a piece has no length. It is cut off, as it is when the
+        // knots are equal.
+        for k in &mut knots[degree + 1..n] {
+            if *k - a <= FEW * (b - a) {
+                *k = a;
+            } else if b - *k <= FEW * (b - a) {
+                *k = b;
+            }
+        }
+        // Between `degree + 1` knots the shape goes from one control point to the
+        // next, however close together they are.
+        let jump = FEW * a.abs().max(b.abs());
         if let Some(w) = knots
             .windows(degree + 1)
-            .find(|w| w[0] == w[degree] && w[0] > a && w[0] < b)
+            .find(|w| w[degree] - w[0] <= jump && w[degree] > a && w[0] < b)
         {
             return Err(NurbsError::Discontinuous { knot: w[0] });
         }

@@ -1103,6 +1103,34 @@ fn a_surface_does_not_fold_beyond_its_border() {
 }
 
 #[test]
+fn knots_that_differ_by_rounding_can_hide_a_jump() {
+    let curve = |inner: [f64; 4], end: f64| {
+        let knots = [vec![0.0; 4], inner.to_vec(), vec![end; 4]].concat();
+        let points = (0..8).map(|i| Vec3::new(i as f64, (i % 3) as f64, 0.0)).collect();
+        NurbsCurve::new(3, knots, points, None)
+    };
+    for size in [1.0, 1e3] {
+        for gap in [0.0, 3e-16, 1e-15, 1e-14] {
+            let knots = [0.0, 0.3, 0.6, 1.0].map(|x| (1.0 + x * gap) * size);
+            let got = curve(knots, 2.0 * size).err();
+            assert!(matches!(got, Some(NurbsError::Discontinuous { .. })), "{gap:e}: {got:?}");
+        }
+        for gap in [1e-12, 1e-9] {
+            let knots = [0.0, 0.3, 0.6, 1.0].map(|x| (1.0 + x * gap) * size);
+            let c = curve(knots, 2.0 * size).unwrap();
+            for t in [0.5, 1.0 + 0.5 * gap, 1.5] {
+                assert!(c.eval(t * size).dist(reference_eval(&c, t * size)) < 1e-13);
+            }
+        }
+    }
+    // Next to an end such knots are the end, as equal ones are.
+    let near = curve([2e-17, 0.5, 1.0, 1.5], 2.0).unwrap();
+    let same = curve([0.0, 0.5, 1.0, 1.5], 2.0).unwrap();
+    assert!(near.eval(0.0).dist(same.eval(0.0)) < 1e-15);
+    assert!(near.eval(1e-15).dist(near.eval(0.0)) < 1e-12);
+}
+
+#[test]
 fn the_cone_of_an_almost_flat_patch_holds_its_normals() {
     for (z, away) in [(1e-9, 0.0), (1.4e-8, 0.0), (3e-8, 1e3), (1e-7, 1e6)] {
         let at = |x: f64, y: f64, z: f64| Vec3::new(x + away, y - away, z + away);
