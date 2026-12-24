@@ -12,9 +12,10 @@
 //! these are few, however large the body is.
 //!
 //! ```
-//! use heartwood::{Body, boolean, math::Frame, primitives, save};
-//! let plate = primitives::block(&Frame::WORLD, (40.0, 30.0, 5.0).into());
-//! let hole = primitives::cylinder(&Frame::WORLD.at((10.0, 10.0, 0.0).into()), 3.0, 5.0);
+//! use heartwood::math::{Frame, vec::vec3};
+//! use heartwood::{boolean, primitives, save};
+//! let plate = primitives::block(&Frame::WORLD, vec3(40.0, 30.0, 5.0));
+//! let hole = primitives::cylinder(&Frame::WORLD.at(vec3(10.0, 10.0, 0.0)), 3.0, 5.0);
 //! let drilled = boolean::subtract(&plate, &hole).unwrap();
 //!
 //! let mut writer = save::Writer::new();
@@ -64,7 +65,8 @@ pub enum SaveError {
     /// A newer version of the kernel wrote it.
     Newer(u16),
     /// The part that starts at this byte does not make sense, although its check
-    /// value is right.
+    /// value is right. Numbers that no shape can have count as well, such as an arc
+    /// of more than a turn.
     Part(usize),
     /// The body refers to something that it does not have.
     Body(usize),
@@ -95,6 +97,10 @@ mod kind {
     pub const VERTICES: u8 = 9;
     pub const BODY: u8 = 10;
 }
+
+/// How far numbers that belong together may be from each other, such as the sine and
+/// cosine of an angle. Far more than rounding adds up to in a long history.
+const SLACK: f64 = 1e-6;
 
 /// Numbers that are known from the start, because they are everywhere.
 const KNOWN: [f64; 4] = [0.0, 1.0, -1.0, -0.0];
@@ -717,7 +723,17 @@ impl Reader<'_> {
         self.nums().map(|[x, y, z]| vec3(x, y, z))
     }
     fn frame(&mut self) -> Option<Frame> {
-        Some(Frame { o: self.vec()?, x: self.vec()?, y: self.vec()?, z: self.vec()? })
+        let f = Frame { o: self.vec()?, x: self.vec()?, y: self.vec()?, z: self.vec()? };
+        let square = |a: Vec3, b: Vec3, want: f64| (a.dot(b) - want).abs() < SLACK;
+        let sound = [f.x, f.y, f.z].iter().all(|a| square(*a, *a, 1.0))
+            && square(f.x, f.y, 0.0)
+            && square(f.y, f.z, 0.0)
+            && square(f.z, f.x, 0.0);
+        sound.then_some(f)
+    }
+    /// A length that has to be larger than zero.
+    fn size(&mut self) -> Option<f64> {
+        self.num().filter(|&x| x > 0.0)
     }
     fn list<T>(&mut self, n: usize, mut one: impl FnMut(&mut Self) -> Option<T>) -> Option<Vec<T>> {
         (n <= self.left.len()).then_some(())?;
@@ -832,10 +848,14 @@ impl Reader<'_> {
         let f = self.frame()?;
         Some(match code {
             0 => Surface::Plane(f),
-            1 => Surface::Cylinder { f, r: self.num()? },
-            2 => Surface::Cone { f, r: self.num()?, sin: self.num()?, cos: self.num()? },
-            3 => Surface::Sphere { f, r: self.num()? },
-            4 => Surface::Torus { f, major: self.num()?, minor: self.num()? },
+            1 => Surface::Cylinder { f, r: self.size()? },
+            2 => {
+                let [r, sin, cos] = self.nums()?;
+                ((sin * sin + cos * cos - 1.0).abs() < SLACK).then_some(())?;
+                Surface::Cone { f, r, sin, cos }
+            }
+            3 => Surface::Sphere { f, r: self.size()? },
+            4 => Surface::Torus { f, major: self.size()?, minor: self.size()? },
             _ => return None,
         })
     }
@@ -860,10 +880,10 @@ impl Reader<'_> {
         let code = self.byte()?;
         let curve = match code {
             0 => Curve::Line { o: self.vec()?, d: self.vec()? },
-            1 => Curve::Circle { f: self.frame()?, r: self.num()? },
-            2 => Curve::Ellipse { f: self.frame()?, a: self.num()?, b: self.num()? },
-            3 => Curve::Parabola { f: self.frame()?, focal: self.num()? },
-            4 => Curve::Hyperbola { f: self.frame()?, a: self.num()?, b: self.num()? },
+            1 => Curve::Circle { f: self.frame()?, r: self.size()? },
+            2 => Curve::Ellipse { f: self.frame()?, a: self.size()?, b: self.size()? },
+            3 => Curve::Parabola { f: self.frame()?, focal: self.size()? },
+            4 => Curve::Hyperbola { f: self.frame()?, a: self.size()?, b: self.size()? },
             5 | 6 => {
                 let i = usize::try_from(self.whole()?).ok()?;
                 if code == 5 {
@@ -874,7 +894,18 @@ impl Reader<'_> {
             }
             _ => return None,
         };
-        (t0 < t1).then(|| EdgeGeom::new(curve, t0, t1))
+        // The kernel cuts a curve into pieces of a certain size, so a wrong length could
+        // make it ask for any amount of memory.
+        let longest = match &curve {
+            Curve::Circle { .. } | Curve::Ellipse { .. } => std::f64::consts::TAU,
+            Curve::Section(c) => c.nodes[c.nodes.len() - 1].t,
+            Curve::Nurbs(c) => {
+                let (a, b) = c.domain();
+                b - a
+            }
+            _ => f64::INFINITY,
+        };
+        (t0 < t1 && t1 - t0 <= longest * (1.0 + SLACK)).then(|| EdgeGeom::new(curve, t0, t1))
     }
     fn fin(&mut self) -> Option<Fin> {
         let (edge, fwd) = self.refer(kind::EDGES)?;

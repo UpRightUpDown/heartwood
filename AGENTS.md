@@ -27,6 +27,7 @@ cargo fmt --all
 cargo test --workspace                                    # everything, also C and Python
 cargo run --release -p heartwood-bench -- C1 C4/N8        # the time of some cases
 cargo run --release -p heartwood-bench -- fuzz            # random booleans, checked and audited
+cargo run --release -p heartwood-bench -- digest          # a hash of 9,000 results, to see if a change alters bits
 ```
 
 ## Rules of the kernel

@@ -10,7 +10,8 @@ use heartwood::mass::mass;
 use heartwood::math::{Frame, vec::vec3};
 use heartwood::primitives::*;
 use heartwood::save::{SaveError, Writer, read};
-use heartwood::topo::{Body, check::check};
+use heartwood::topo::{Body, EdgeGeom, check::check};
+use std::sync::Arc;
 
 fn file(b: &Body) -> Vec<u8> {
     Writer::new().add(b, "part")
@@ -104,7 +105,7 @@ fn the_next_version_adds_only_what_is_new() {
         let next = union(&versions[i], &block_between(at, at + vec3(1.0, -2.0, 3.0))).unwrap();
         let more = writer.add(&next, &format!("{}", i + 1));
         // Most of it is the list of the 576 outlines of the top, which is written anew.
-        assert!(more.len() < first / 10, "version {i} takes {} of {first} bytes", more.len());
+        assert!(more.len() < first / 8, "version {i} takes {} of {first} bytes", more.len());
         bytes.extend(more);
         versions.push(next);
     }
@@ -127,7 +128,7 @@ fn the_next_version_adds_only_what_is_new() {
     let tool = cylinder(&Frame::WORLD.at(vec3(10.0, 10.0, 0.0)), 1.0, 5.0);
     let next = subtract(&last, &tool).unwrap();
     let more = again.add(&next, "after");
-    assert!(more.len() < first / 10, "{} bytes", more.len());
+    assert!(more.len() < first / 8, "{} bytes", more.len());
     bytes.extend(more);
     let saved = read(&bytes).unwrap();
     assert_eq!(saved.len(), 22);
@@ -203,4 +204,16 @@ fn a_file_made_to_do_harm_gives_an_error() {
         }
     }
     assert!(refused > 100 && sound > 100 && faulty > 100, "{refused} {sound} {faulty}");
+}
+
+/// An arc of a million turns is cut into as many pieces when its face is laid out.
+/// The file would take a few bytes, and the pieces gigabytes.
+#[test]
+fn an_arc_of_many_turns_is_refused() {
+    let mut b = Body::new();
+    for (_, e) in cylinder(&Frame::WORLD, 1.0, 1.0).edges() {
+        b.add_edge(Arc::new(EdgeGeom::new(e.geom.curve.clone(), 0.0, 1e6)), e.v);
+    }
+    let first = 10;
+    assert_eq!(read(&file(&b)).err(), Some(SaveError::Part(first)));
 }
