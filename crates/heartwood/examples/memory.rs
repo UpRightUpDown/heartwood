@@ -4,6 +4,10 @@
 //!
 //! The numbers are the bytes that the kernel asks for. The system adds a few
 //! bytes to each block, so the number of blocks is printed too.
+//!
+//! With `-- hold 2 12` it makes the plate twice and then up to 12 times, and
+//! waits for a line of input each time, so that another program can look at the
+//! memory of the process. `bench/baselines/memory.py` does that.
 
 mod common;
 
@@ -65,7 +69,23 @@ fn cut_plate(n: usize) -> Body {
     subtract_all(&block(&Frame::WORLD, vec3(w, w, 5.0)), &tools).unwrap()
 }
 
+/// Makes plates until there are as many as each count says, and waits.
+fn hold(counts: impl Iterator<Item = usize>) {
+    let mut all = Vec::new();
+    for n in counts {
+        while all.len() < n {
+            all.push(cut_plate(32));
+        }
+        println!("{n} plates, {} faces each", all[0].face_count());
+        std::io::stdin().read_line(&mut String::new()).unwrap();
+    }
+}
+
 fn main() {
+    let mut words = std::env::args().skip(1);
+    if words.next().as_deref() == Some("hold") {
+        return hold(words.map(|w| w.parse().expect("a number of plates")));
+    }
     // Fill the tables and pools that are made once.
     let b = cut_plate(12);
     rays_many(&b, &[(Vec3::ZERO, Vec3::X)]);

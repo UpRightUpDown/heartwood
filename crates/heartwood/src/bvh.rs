@@ -183,7 +183,7 @@ impl Bvh {
     }
 }
 
-/// A static tree over boxes with four boxes to a node, which are tested at once.
+/// A static tree over boxes with eight boxes to a node, which are tested at once.
 ///
 /// The boxes are in single precision, measured from a point in the middle and
 /// rounded outwards. So a search finds every box that it should and now and then
@@ -191,14 +191,14 @@ impl Bvh {
 #[derive(Debug, Default)]
 pub(crate) struct Tree {
     o: Vec3,
-    quads: Vec<Quad>,
+    shelves: Vec<Shelf>,
     len: u32,
 }
 
 #[derive(Clone, Copy, Debug)]
 #[repr(C, align(16))]
-struct Quad {
-    /// Low x, y, z and high x, y, z of the four boxes.
+struct Shelf {
+    /// Low x, y, z and high x, y, z of the eight boxes.
     b: [[f32; WIDE]; 6],
     /// A node, an item with the bit [`ITEM`] set, or [`FREE`].
     at: [u32; WIDE],
@@ -273,15 +273,15 @@ impl Tree {
             })
             .collect();
         let mut t =
-            Tree { o, quads: Vec::with_capacity(items.len() / 4 + 1), len: items.len() as u32 };
+            Tree { o, shelves: Vec::with_capacity(items.len() / 4 + 1), len: items.len() as u32 };
         t.build(&mut list);
-        t.quads.shrink_to_fit();
+        t.shelves.shrink_to_fit();
         t
     }
 
     fn build(&mut self, items: &mut [Entry]) -> u32 {
-        let me = self.quads.len();
-        self.quads.push(Quad { b: [[NOWHERE; WIDE]; 6], at: [FREE; WIDE] });
+        let me = self.shelves.len();
+        self.shelves.push(Shelf { b: [[NOWHERE; WIDE]; 6], at: [FREE; WIDE] });
         let mut ends: SmallVec<[usize; WIDE + 1]> = SmallVec::from_slice(&[0]);
         if items.len() > WIDE {
             // Faces about as large as the whole would spoil any group.
@@ -325,7 +325,7 @@ impl Tree {
                 [one] => one.id | ITEM,
                 _ => self.build(part),
             };
-            let q = &mut self.quads[me];
+            let q = &mut self.shelves[me];
             q.at[k - 1] = at;
             for ax in 0..3 {
                 q.b[ax][k - 1] = lo[ax];
@@ -342,14 +342,14 @@ impl Tree {
     /// Visits the items in boxes that pass the test. The test gives one bit for
     /// each box of a node.
     #[inline]
-    fn visit(&self, test: impl Fn(&Quad) -> u32, mut f: impl FnMut(u32)) {
-        if self.quads.is_empty() {
+    fn visit(&self, test: impl Fn(&Shelf) -> u32, mut f: impl FnMut(u32)) {
+        if self.shelves.is_empty() {
             return;
         }
         let mut stack: SmallVec<[u32; 64]> = SmallVec::new();
         let mut i = 0;
         loop {
-            let q = &self.quads[i as usize];
+            let q = &self.shelves[i as usize];
             let mut m = test(q);
             while m != 0 {
                 let at = q.at[m.trailing_zeros() as usize];
@@ -371,17 +371,17 @@ impl Tree {
     #[inline]
     fn visit_nearest(
         &self,
-        keys: impl Fn(&Quad) -> [f32; WIDE],
+        keys: impl Fn(&Shelf) -> [f32; WIDE],
         limit: &Cell<f64>,
         mut f: impl FnMut(u32),
     ) {
-        if self.quads.is_empty() {
+        if self.shelves.is_empty() {
             return;
         }
         // Nodes on the way down, with the keys of the boxes still to visit. Most
         // of these are never looked at again, so they are not sorted.
         let mut stack: SmallVec<[(u32, [f32; WIDE]); 16]> = SmallVec::new();
-        stack.push((0, keys(&self.quads[0])));
+        stack.push((0, keys(&self.shelves[0])));
         while let Some((node, left)) = stack.last_mut() {
             let (mut least, mut k) = (f32::INFINITY, 0);
             for (i, &x) in left.iter().enumerate() {
@@ -394,9 +394,9 @@ impl Tree {
                 continue;
             }
             left[k] = f32::INFINITY;
-            let at = self.quads[*node as usize].at[k];
+            let at = self.shelves[*node as usize].at[k];
             if at & ITEM == 0 {
-                stack.push((at, keys(&self.quads[at as usize])));
+                stack.push((at, keys(&self.shelves[at as usize])));
             } else if at != FREE {
                 f(at & !ITEM);
             }
@@ -408,7 +408,7 @@ impl Tree {
     /// Visits every item with the numbers of the rays that meet its box. All
     /// rays go down the tree together, so each node is looked at once.
     fn visit_many(&self, rays: &[NearRay], which: &[u32], mut f: impl FnMut(u32, &[u32])) {
-        if !self.quads.is_empty() && !which.is_empty() {
+        if !self.shelves.is_empty() && !which.is_empty() {
             let (mut list, mut hits) = (which.to_vec(), Vec::with_capacity(4 * which.len()));
             self.down(0, rays, (0, which.len()), &mut list, &mut hits, &mut f);
         }
@@ -425,7 +425,7 @@ impl Tree {
         hits: &mut Vec<u32>,
         f: &mut impl FnMut(u32, &[u32]),
     ) {
-        let q = &self.quads[node as usize];
+        let q = &self.shelves[node as usize];
         hits.truncate(from);
         hits.extend(list[from..to].iter().map(|&i| rays[i as usize].test(q)));
         for k in 0..WIDE {
@@ -525,7 +525,7 @@ fn cut(items: &mut [Entry]) -> usize {
     m
 }
 
-/// A ray against the four boxes of a node.
+/// A ray against the eight boxes of a node.
 #[derive(Clone, Copy)]
 struct NearRay {
     /// Origin moved by the padding, against the low and the high sides.
@@ -548,21 +548,21 @@ impl NearRay {
 
     /// The boxes that the ray meets.
     #[inline(always)]
-    fn test(&self, q: &Quad) -> u32 {
+    fn test(&self, q: &Shelf) -> u32 {
         let (t0, t1) = self.span(q);
         t0.le(t1)
     }
 
     /// Where the ray gets into each box. Huge for one that it misses.
     #[inline(always)]
-    fn keys(&self, q: &Quad) -> [f32; WIDE] {
+    fn keys(&self, q: &Shelf) -> [f32; WIDE] {
         let (t0, t1) = self.span(q);
         t0.max(t0.sub(t1).mul(F8::splat(1e38))).array()
     }
 
     /// Where the ray gets into each box and out of it.
     #[inline(always)]
-    fn span(&self, q: &Quad) -> (F8, F8) {
+    fn span(&self, q: &Shelf) -> (F8, F8) {
         let along = |i: usize| {
             let inv = F8::splat(self.inv[i]);
             let a = F8::new(&q.b[i]).sub(F8::splat(self.up[i])).mul(inv);
@@ -577,7 +577,7 @@ impl NearRay {
     }
 }
 
-/// A box against the four boxes of a node.
+/// A box against the eight boxes of a node.
 struct Overlap {
     lo: [F8; 3],
     hi: [F8; 3],
@@ -592,14 +592,14 @@ impl Overlap {
         }
     }
     #[inline(always)]
-    fn test(&self, q: &Quad) -> u32 {
+    fn test(&self, q: &Shelf) -> u32 {
         let along =
             |i: usize| F8::new(&q.b[i]).le(self.hi[i]) & self.lo[i].le(F8::new(&q.b[i + 3]));
         along(0) & along(1) & along(2)
     }
 }
 
-/// A point against the four boxes of a node.
+/// A point against the eight boxes of a node.
 struct NearPoint([(F8, F8); 3]);
 
 impl NearPoint {
@@ -609,7 +609,7 @@ impl NearPoint {
     }
     /// Squared distances, rounded down.
     #[inline(always)]
-    fn test(&self, q: &Quad) -> F8 {
+    fn test(&self, q: &Shelf) -> F8 {
         let zero = F8::splat(0.0);
         let along = |ax: usize| {
             let (up, down) = self.0[ax];
@@ -816,11 +816,15 @@ impl Index {
         self.gather(body);
         for t in self.trees() {
             let near = NearRay::new(t, r);
-            t.visit_nearest(|q| near.keys(q), limit, |i| {
-                if self.current(body, i) {
-                    f(FaceId(i))
-                }
-            });
+            t.visit_nearest(
+                |q| near.keys(q),
+                limit,
+                |i| {
+                    if self.current(body, i) {
+                        f(FaceId(i))
+                    }
+                },
+            );
         }
         self.loose(body, |id| {
             let k = r.enter(&body.face_bbox(id));
@@ -912,7 +916,7 @@ mod tests {
                 all.push((NearRay::new(&t, &ray), got));
 
                 let near = NearPoint::new(&t, o);
-                let test = |q: &Quad| near.test(q).array();
+                let test = |q: &Shelf| near.test(q).array();
                 let limit = Cell::new(f64::INFINITY);
                 let mut best = f64::INFINITY;
                 t.visit_nearest(test, &limit, |i| {
@@ -975,13 +979,13 @@ mod tests {
             ("ball 1000", ball(1000, 0.0), ball(1000, 1.0)),
             ("ball 10000", ball(10000, 0.0), ball(10000, 1.0)),
         ];
-        println!("{:<14}{:>24}{:>24}", "us, fastest", "two boxes, f64", "four boxes, f32");
+        println!("{:<14}{:>24}{:>24}", "us, fastest", "two boxes, f64", "eight boxes, f32");
         for (name, a, b) in &cases {
             let show = |what: &str, x: (f64, usize), y: (f64, usize)| {
                 println!("{name:<12}{what:<14}{:>12.2} {:>8}{:>12.2} {:>8}", x.0, x.1, y.0, y.1);
             };
             let old = best(&mut || Bvh::new(a.clone()).nodes.len());
-            let new = best(&mut || Tree::new(a).quads.len());
+            let new = best(&mut || Tree::new(a).shelves.len());
             show("build", old, new);
             let (old, new) = (Bvh::new(a.clone()), Tree::new(a));
             let x = best(&mut || {

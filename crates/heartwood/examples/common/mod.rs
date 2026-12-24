@@ -3,10 +3,10 @@
 
 use heartwood::Body;
 use heartwood::audit::Rng;
+use heartwood::boolean::subtract;
 use heartwood::geom::{Curve, Surface};
 use heartwood::math::vec::vec3;
 use heartwood::math::{Aabb, Frame, Point, Vec3, sin_cos};
-use heartwood::boolean::subtract;
 use heartwood::primitives::{block, cylinder};
 use heartwood::topo::{EdgeGeom, EdgeId, Face, FaceId, Fin, VertId};
 use std::f64::consts::{FRAC_PI_2, PI, TAU};

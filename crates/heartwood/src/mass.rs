@@ -1634,7 +1634,8 @@ mod tests {
             check(&c, "back again");
             assert_eq!(mass(&c), mass(&b));
             let at = b.bbox().center() - Vec3::Z * 50.0;
-            if let Ok(d) = crate::boolean::subtract(&b, &cylinder(&Frame::WORLD.at(at), 0.1, 99.0)) {
+            if let Ok(d) = crate::boolean::subtract(&b, &cylinder(&Frame::WORLD.at(at), 0.1, 99.0))
+            {
                 check(&d, "drilled");
             }
         }
