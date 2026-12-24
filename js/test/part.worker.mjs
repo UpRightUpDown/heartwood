@@ -1,7 +1,7 @@
 // The worker of `worker.test.mjs`.
 import { parentPort } from "node:worker_threads";
-import { load } from "../src/index.js";
 import { serve } from "../src/worker.js";
+import { start } from "./module.mjs";
 
 let kept = null;
 const functions = {
@@ -13,10 +13,10 @@ const functions = {
   live: (kernel) => kernel.liveObjects,
   keep(kernel, size) {
     kept?.free();
-    kept = kernel.block(size, size, size);
-    return { kept };
+    kept = kernel.keep(kernel.block(size, size, size));
   },
   volume: () => kept.volume,
+  body: (kernel) => kernel.sphere(1),
   wrong: (kernel) => kernel.sphere(-1),
   broken() {
     throw new RangeError("not this");
@@ -27,4 +27,4 @@ const functions = {
     return number;
   },
 };
-serve(load(), functions, parentPort);
+serve(start(), functions, parentPort);

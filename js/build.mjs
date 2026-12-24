@@ -13,6 +13,8 @@ import { optimise } from "./optimise.mjs";
 const here = (path) => fileURLToPath(new URL(path, import.meta.url));
 const out = here("dist/heartwood.wasm");
 
+// The package carries the licences, which npm looks for in its own folder.
+for (const name of ["LICENSE-APACHE", "LICENSE-MIT"]) copyFileSync(here(`../${name}`), here(name));
 if (process.argv.includes("--check")) {
   if (!existsSync(out)) throw new Error("run `npm run build` first");
   process.exit();

@@ -67,7 +67,8 @@ and `synchronization.lib` as well on Windows, and `-lpthread -ldl` on Linux.
 
 Run `cargo build --profile web --target wasm32-unknown-unknown --no-default-features
 -p heartwood-capi`. The module imports nothing, so a page can load it without any
-tools. [`examples/web`](../../examples/web) shows how.
+tools. [`js`](../../js) has a package for JavaScript on top of it, and
+[`examples/web`](../../examples/web) a page.
 
 ## What the library checks
 

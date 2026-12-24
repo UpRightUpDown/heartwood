@@ -9,8 +9,8 @@ export interface Port {
 
 /**
  * Answers calls in a worker. Each function gets the kernel and what the page passed. Objects
- * of the kernel that it makes and does not return are freed, and typed arrays in its answer
- * move to the page without a copy. In Node, pass `parentPort` as `port`.
+ * of the kernel that it makes are freed when it is done, unless it calls `kernel.keep` for
+ * them. Typed arrays in its answer move to the page without a copy. In Node, pass `parentPort` as `port`.
  */
 export function serve(kernel: Kernel | Promise<Kernel>, functions: Functions, port?: Port): void;
 

@@ -371,6 +371,12 @@ export class Kernel {
     }
   }
 
+  /** Takes an object out of the `tidy` that is running, so that it stays. Gives it back. */
+  keep(thing) {
+    this.#scope?.delete(thing);
+    return thing;
+  }
+
   /** The version of the kernel, such as "0.1.0". */
   get version() {
     return this.#text(this.#c.hw_version());

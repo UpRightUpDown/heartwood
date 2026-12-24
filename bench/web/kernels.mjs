@@ -14,50 +14,39 @@ const DEGREES = 180 / Math.PI;
 /** Segments to a circle for kernels that only know triangles, as in `bench/baselines`. */
 const SEGMENTS = 128;
 
-const heartwoodFiles = {
-  wasm: process.env.HEARTWOOD_WASM ?? here("../../target/wasm32-unknown-unknown/web/heartwood_capi.wasm"),
-  js: here("../../examples/web/heartwood.js"),
-};
+/** The module of the package. `HEARTWOOD_WASM` names another one, to compare two builds. */
+const HEARTWOOD = process.env.HEARTWOOD_WASM ?? here("../../js/dist/heartwood.wasm");
 
 export const KERNELS = {
   heartwood: {
     title: "Heartwood",
     exact: true,
-    files: [heartwoodFiles.wasm, heartwoodFiles.js],
+    files: [HEARTWOOD, ...["index.js", "heartwood.js", "layout.js"].map((f) => here(`../../js/src/${f}`))],
     async start() {
-      const { Body, room, start } = await import(heartwoodFiles.js);
-      const k = await start(readFileSync(heartwoodFiles.wasm));
+      const { load } = await import("../../js/src/index.js");
+      const k = await load(readFileSync(HEARTWOOD));
+      const primitive = {
+        block: (s, at) => k.block(...s.size, at),
+        cylinder: (s, at) => k.cylinder(s.r, s.h, at),
+        cone: (s, at) => k.cone(s.r0, s.r1, s.h, at),
+        sphere: (s, at) => k.sphere(s.r, at),
+        torus: (s, at) => k.torus(s.major, s.minor, at),
+      };
       return {
-        kinds: ["block", "cylinder", "cone", "sphere", "torus"],
+        kinds: Object.keys(primitive),
         make(s) {
           const f = frame(s);
-          const at = { origin: f.at, z: f.z, x: f.x };
-          switch (s.kind) {
-            case "block": return k.block(...s.size, at);
-            case "cylinder": return k.cylinder(s.r, s.h, at);
-            case "sphere": return k.sphere(s.r, at);
-            case "cone": return k.make(Body, "hw_cone", Float64Array.of(...f.at, ...f.z, ...f.x), s.r0, s.r1, s.h);
-            case "torus": return k.make(Body, "hw_torus", Float64Array.of(...f.at, ...f.z, ...f.x), s.major, s.minor);
-          }
+          return primitive[s.kind](s, { origin: f.at, z: f.z, x: f.x });
         },
         union: (a, b) => a.union(b),
         common: (a, b) => a.intersect(b),
         cut: (a, b) => a.subtract(b),
         cutAll: (a, tools) => a.subtract(...tools),
-        unionAll: (all) => k.make(Body, "hw_union_all", Uint32Array.from(all, (b) => b.id), all.length),
-        volume: (a) => a.mass.volume,
-        mesh(a, chord, angle) {
-          const { positions, indices } = a.drawing(chord, angle);
-          return { positions, indices };
-        },
+        unionAll: (all) => k.union(all),
+        volume: (a) => a.volume,
+        mesh: (a, chord, angle) => a.mesh({ chord, angle }),
         save: (a) => a.toSTEP(),
-        load(bytes) {
-          const read = room(4);
-          k.call("hw_import_read", bytes, bytes.length, read);
-          const body = k.make(Body, "hw_import_body", read.number(), 0);
-          k.call("hw_free", read.number());
-          return body;
-        },
+        load: (bytes) => k.read(bytes).parts[0].body,
         free: (a) => a.free(),
       };
     },

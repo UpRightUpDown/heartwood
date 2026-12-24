@@ -1,8 +1,9 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { Body, HeartwoodError, Kernel, load, out, types } from "../src/index.js";
+import { Body, HeartwoodError, Kernel, out, types } from "../src/index.js";
+import { start } from "./module.mjs";
 
-const kernel = await load();
+const kernel = await start();
 const { PI } = Math;
 const near = (a, b, by = 1e-9) =>
   assert.ok(Math.abs(a - b) <= by * Math.max(1, Math.abs(b)), `${a} is not ${b}`);
@@ -241,7 +242,7 @@ test("objects are freed by hand, by `using`, and with a scope", () => {
 });
 
 test("lost objects are freed by the garbage collector", { skip: !globalThis.gc }, async () => {
-  const other = await load();
+  const other = await start();
   (() => {
     for (let i = 0; i < 100; i++) other.block(1, 1, 1);
   })();
@@ -253,7 +254,7 @@ test("lost objects are freed by the garbage collector", { skip: !globalThis.gc }
 });
 
 test("kernels do not share objects", async () => {
-  const other = await load();
+  const other = await start();
   assert.throws(() => kernel.block(1, 1, 1).union(other.block(1, 1, 1)), refused("argument", /another/));
 });
 

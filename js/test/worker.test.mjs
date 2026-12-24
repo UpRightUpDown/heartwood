@@ -13,11 +13,18 @@ test("a worker makes a part and hands over its triangles", async () => {
   assert.equal(await remote.live(), 0);
 });
 
+test("a worker keeps what it is told to keep", async () => {
+  for (const size of [2, 3]) await remote.keep(size);
+  assert.equal(await remote.volume(), 27);
+  await assert.rejects(remote.body(), /cannot leave its worker/);
+  assert.equal(await remote.live(), 1);
+});
+
 test("errors keep their kind", async () => {
   await assert.rejects(remote.wrong(), { name: "HeartwoodError", kind: "argument", message: /radius/ });
   await assert.rejects(remote.broken(), { name: "Error", message: "not this" });
   await assert.rejects(remote.nothing(), { message: /has no "nothing"/ });
-  assert.equal(await remote.live(), 0);
+  assert.equal(await remote.live(), 1);
 });
 
 test("while one call runs, only the newest of the others waits", async () => {

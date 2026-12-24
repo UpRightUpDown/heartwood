@@ -428,6 +428,8 @@ export class Kernel {
    * one object, or a list or a plain object that holds some.
    */
   tidy<T>(work: (kernel: Kernel) => T): T;
+  /** Takes an object out of the `tidy` that is running, so that it stays. Gives it back. */
+  keep<T extends Thing>(thing: T): T;
 
   /**
    * Calls any function of `heartwood.h`, and throws when its status is an error. An argument

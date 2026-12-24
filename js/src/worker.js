@@ -9,7 +9,7 @@
 //   const remote = connect(new Worker(new URL("part.worker.js", import.meta.url), { type: "module" }));
 //   const mesh = await remote.plate({ width: 80 });
 
-import { HeartwoodError } from "./heartwood.js";
+import { HeartwoodError, Thing } from "./heartwood.js";
 
 // Workers of a page have `addEventListener`, and those of Node have `on`.
 const listen = (port, name, hear) =>
@@ -19,6 +19,7 @@ const listen = (port, name, hear) =>
 
 /** The memory of typed arrays in an answer, which moves to the page without a copy. */
 function buffers(value, found = new Set()) {
+  if (value instanceof Thing) throw new TypeError("a body cannot leave its worker");
   if (ArrayBuffer.isView(value)) {
     if (value.buffer instanceof ArrayBuffer) found.add(value.buffer);
   } else if (value && typeof value === "object") {
@@ -29,8 +30,8 @@ function buffers(value, found = new Set()) {
 
 /**
  * Answers calls in a worker. `kernel` may be a promise. Each function gets the kernel and
- * what the page passed. Objects of the kernel that a function makes and does not keep are
- * freed when it returns, as with `kernel.tidy`. In Node, pass `parentPort` as `port`.
+ * what the page passed. Objects of the kernel that a function makes are freed when it is
+ * done, unless it calls `kernel.keep` for them. In Node, pass `parentPort` as `port`.
  */
 export function serve(kernel, functions, port = globalThis) {
   const ready = Promise.resolve(kernel);
@@ -40,8 +41,11 @@ export function serve(kernel, functions, port = globalThis) {
     try {
       const k = await ready;
       if (!Object.hasOwn(functions, name)) throw new TypeError(`the worker has no "${name}"`);
-      const result = k.tidy(() => functions[name](k, ...values));
-      port.postMessage({ call, result }, [...buffers(result)]);
+      const [result, moved] = k.tidy(() => {
+        const made = functions[name](k, ...values);
+        return [made, [...buffers(made)]];
+      });
+      port.postMessage({ call, result }, moved);
     } catch (error) {
       const { message, kind, stack } = error;
       port.postMessage({ call, error: { message: message ?? String(error), kind, stack } });
