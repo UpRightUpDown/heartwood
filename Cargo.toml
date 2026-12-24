@@ -37,7 +37,8 @@ debug = "line-tables-only"
 [profile.quick]
 inherits = "release"
 debug = false
-lto = false
+opt-level = 2
+lto = "off"
 codegen-units = 64
 incremental = true
 

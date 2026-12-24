@@ -412,8 +412,18 @@ impl<'a, S: Shape, const N: usize, const M: usize> Tracer<'a, S, N, M> {
                         if let Some(at) = self.critical(&c).or_else(|| near().then_some(mid)) {
                             self.add_zone(at)?;
                         }
+                        // Two branches can run side by side for a long way. Cells
+                        // that are cut across them stay long.
+                        let bend = |k: usize| {
+                            let twice = self.slope(&self.slope(&c.net, k, c.size[k]), k, c.size[k]);
+                            twice.as_flattened().iter().fold(0.0f64, |m, x| m.max(x.abs()))
+                        };
+                        if bend(0) >= bend(1) { 0 } else { 1 }
+                    } else if ru >= rv {
+                        0
+                    } else {
+                        1
                     }
-                    if ru >= rv { 0 } else { 1 }
                 }
             };
             if c.size[axis] <= 2 {
@@ -603,6 +613,9 @@ impl<'a, S: Shape, const N: usize, const M: usize> Tracer<'a, S, N, M> {
                 && self.border(&z)?.len() == n
             {
                 z.joint = n > 0;
+                if let (2, Some(v)) = (n, z.valley) {
+                    self.to_tip(&mut z, &v);
+                }
                 found = Some(z);
                 break;
             }
@@ -808,6 +821,29 @@ impl<'a, S: Shape, const N: usize, const M: usize> Tracer<'a, S, N, M> {
             sum += if below { 2 } else { 0 };
         }
         Some(sum)
+    }
+
+    /// Two branches in a valley meet where its bottom reaches zero. That is the
+    /// contact of a cusp, but if the surfaces miss each other a little there, it can
+    /// be a long way from it.
+    fn to_tip(&self, z: &mut Zone, v: &Valley) {
+        if self.shape.gap(z.p).abs() <= 1e-3 * self.tol {
+            return;
+        }
+        let (lo, hi) = self.part(z, [0.0; 2], v.g);
+        let bottom = |t: f64| self.bottom(z, v, t).1;
+        let (lo, hi) = (0.99 * lo, 0.99 * hi);
+        let (a, b) = (bottom(lo), bottom(hi));
+        if (a < 0.0) == (b < 0.0) {
+            return;
+        }
+        let t = find_root(bottom, lo, a, hi, b);
+        let at = place(z, v, t, self.bottom(z, v, t).0);
+        let at = [0, 1].map(|k| {
+            let end = self.axes[k].end() as f64;
+            if self.axes[k].periodic { at[k].rem_euclid(end) } else { at[k] }
+        });
+        (z.at, z.p) = (at, self.point(at));
     }
 
     /// A place seen from a contact: how far it is along the valley and across it.

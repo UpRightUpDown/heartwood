@@ -10,7 +10,7 @@ use crate::math::poly::{Params, bernstein, nodes, quadratic, zeros};
 use crate::math::vec::{Vec2, vec2, vec3};
 use crate::math::{Aabb, Frame, Point, Vec3, asin, atan2, sin_cos, sq, wrap_angle};
 use smallvec::{SmallVec, smallvec};
-use std::f64::consts::{PI, TAU};
+use std::f64::consts::{FRAC_1_SQRT_2, FRAC_PI_2, FRAC_PI_4, PI, TAU};
 use std::sync::Arc;
 
 /// A piece of the intersection of two surfaces. The surfaces pass through each
@@ -218,7 +218,7 @@ pub(super) fn plane_cylinder(f: &Frame, cyl: &Surface, out: &mut Out) {
     // Axis point nearest the region.
     let q = g.o + g.z * (out.region.center() - g.o).dot(g.z);
     if parallel(c.abs(), out) {
-        let n = f.z.reject(g.z).unit();
+        let n = across(f.z, g.z);
         let h = (f.o - q).dot(n);
         if h.abs() >= r - out.tol {
             return;
@@ -255,7 +255,7 @@ fn stretched_conic(plane: &Frame, s: &Surface, out: &mut Out) {
     // out, on both sides of the axis.
     let n = plane.z.reject(g.z);
     let (h0, k) = ((plane.o - q).dot(plane.z) / n.norm(), -plane.z.dot(g.z) / n.norm());
-    let n = n.unit();
+    let n = across(n, g.z);
     let side = g.z.cross(n);
     let (mut tip0, mut tip1) = (f64::NEG_INFINITY, f64::INFINITY);
     for (room, slope) in [(r - h0, tan - k), (r + h0, tan + k)] {
@@ -301,13 +301,19 @@ fn stretched_conic(plane: &Frame, s: &Surface, out: &mut Out) {
     }
 }
 
+/// The direction of the part of `v` perpendicular to `z`. A second step takes
+/// away the rounding of the first, which is large beside a part that is small.
+fn across(v: Vec3, z: Vec3) -> Vec3 {
+    v.reject(z).unit().reject(z).unit()
+}
+
 pub(super) fn plane_cone(f: &Frame, cone: &Surface, out: &mut Out) {
     let Surface::Cone { f: g, r, sin, cos } = cone else { unreachable!() };
     let apex = cone.apex().unwrap();
     let c = f.z.dot(g.z);
     let e = f.z.reject(g.z);
     let s = e.norm();
-    let e = e.unit();
+    let e = across(e, g.z);
     // The two rulings in the plane of symmetry are the ones that come closest to
     // the plane and go farthest beyond it. A cone that stays on one side only
     // touches.
@@ -1114,6 +1120,7 @@ impl Shape for OnTorus<'_> {
     /// Not on the mirror image of a cone or the other sheet of a torus.
     fn real(&self, p: Point) -> bool {
         self.t.dist(p).abs().max(self.b.dist(p).abs()) <= 1e-6 * (1.0 + p.norm())
+            && self.b.apex().is_none_or(|x| (p - x).dot(self.b.frame().z) >= -self.tol)
     }
 }
 
@@ -1123,40 +1130,46 @@ fn torus_general(t: &Surface, b: &Surface, out: &mut Out) {
     if let Some(u) = touching_circle(t, b, out) {
         return beside_circle(t, b, u, out);
     }
-    // An apex that is off the torus by little more than the tolerance is neither on
-    // it nor clear of it. The next larger tolerance is for that.
-    let off = b.apex().map_or(0.0, |x| t.dist(x).abs());
-    if off > out.tol && off <= 10.0 * out.tol {
-        out.lost = true;
-        return;
-    }
-    let shape = OnTorus::new(t, b, out);
-    for turn in [0.1371, 0.4219, 0.6173] {
-        let axes = shape.axes(turn);
-        let nets = trig_nets(&axes, |uv| b.implicit(t.eval(uv)));
-        let Some(got) = shape.trace(axes, nets, None) else { continue };
-        let mut curves = Vec::new();
-        for l in got.lines {
-            let points = l.points.iter().map(|&p| land(t, b, p)).collect();
-            let mut c = Traced::new(points, l.closed);
-            if let Some(x) = shape.tip() {
-                shape.into_apex(&mut c, x);
-            }
-            curves.push(c);
+    // Whether a contact is a touch is asked of the tolerance. Where the surfaces run
+    // beside each other almost touching, as two bends of a pipe do that do not
+    // quite fit, only a finer one can tell.
+    for tol in [1.0, 1e-2, 1e-4].map(|k| k * out.tol) {
+        // An apex that is off the torus by little more than the tolerance is neither
+        // on it nor clear of it.
+        let off = b.apex().map_or(0.0, |x| t.dist(x).abs());
+        if off > tol && off <= 10.0 * tol {
+            continue;
         }
-        let mut crossings = got.crossings;
-        crossings.retain(|p| shape.real(*p));
-        return out.traced(t, b, Branches { curves, crossings, lost: false });
+        let shape = OnTorus { tol, ..OnTorus::new(t, b, out) };
+        for turn in [0.1371, 0.4219, 0.6173] {
+            let axes = shape.axes(turn);
+            let nets = trig_nets(&axes, |uv| b.implicit(t.eval(uv)));
+            let Some(got) = shape.trace(axes, nets, None) else { continue };
+            let mut curves = Vec::new();
+            for l in got.lines {
+                let points = l.points.iter().map(|&p| land(t, b, p)).collect();
+                let mut c = Traced::new(points, l.closed);
+                if let Some(x) = shape.tip() {
+                    shape.into_apex(&mut c, x);
+                }
+                curves.push(c);
+            }
+            let mut crossings = got.crossings;
+            crossings.retain(|p| shape.real(*p));
+            return out.traced(t, b, Branches { curves, crossings, lost: false });
+        }
     }
     out.lost = true;
 }
 
 /// The angle `u` at which `b` touches the torus along a whole circle of the
-/// tube, as at the joint of two bends of a pipe.
+/// tube, as at the joint of two bends of a pipe. It may be off that by so little
+/// that nowhere on the torus half the tolerance is reached.
 fn touching_circle(t: &Surface, b: &Surface, out: &Out) -> Option<f64> {
     let Surface::Torus { f, major, minor } = t else { unreachable!() };
-    let eps = 0.1 * out.tol;
-    let reach = 2.0 * (major + minor) + out.region.diagonal();
+    let eps = 0.25 * out.tol;
+    // The correction for a slope is half of what the slope adds up to.
+    let reach = 0.5 * (major + minor);
     // A point of the centre circle, if the tube of `b` runs through it in the
     // direction of that circle.
     let through = |p: Point, d: Vec3| {
@@ -1176,11 +1189,12 @@ fn touching_circle(t: &Surface, b: &Surface, out: &Out) -> Option<f64> {
             if (r - minor).abs() > eps {
                 return None;
             }
-            // Towards the common point, seen from the centre of `b`.
-            let x = f.z.cross(g.z);
-            let e = if x.norm() > 1e-9 { x.cross(g.z) } else { (f.o - g.o).reject(g.z) };
-            let e = e.try_unit()?;
-            [e, -e].into_iter().find_map(|e| through(g.o + e * *other, g.z.cross(e)))
+            // Towards the common point, seen from the centre of `b`. For parallel axes it
+            // is on the line between the centres.
+            let ways = [f.z.cross(g.z).cross(g.z), f.o - g.o];
+            ways.into_iter().filter_map(|e| Some(e.try_unit()?.reject(g.z).unit())).find_map(|e| {
+                [e, -e].into_iter().find_map(|e| through(g.o + e * *other, g.z.cross(e)))
+            })
         }
         _ => None,
     }
@@ -1191,6 +1205,15 @@ fn touching_circle(t: &Surface, b: &Surface, out: &Out) -> Option<f64> {
 /// curves in which the surfaces pass through each other.
 fn beside_circle(t: &Surface, b: &Surface, u: f64, out: &mut Out) {
     let shape = OnTorus::new(t, b, out);
+    let f = |u: f64, v: f64| b.implicit(t.eval(vec2(u, v)));
+    // The value and the slope across the circle, which are zero for surfaces that
+    // touch there exactly. Without them the equation has the factor. The slope of a
+    // polynomial of degree two comes from two differences.
+    let rest = |v: f64| {
+        let half = |h: f64| 0.5 * (f(u + h, v) - f(u - h, v));
+        let (far, near) = (half(FRAC_PI_2), half(FRAC_PI_4));
+        (f(u, v), far + 2.0 * (near - FRAC_1_SQRT_2 * far))
+    };
     for turn in [0.1371, 0.4219, 0.6173] {
         let mut axes = shape.axes(turn);
         // The circle has to be on a line of the grid, if it is in there.
@@ -1205,7 +1228,11 @@ fn beside_circle(t: &Surface, b: &Surface, u: f64, out: &mut Out) {
                 (a.lo, a.count, pinned) = (u - a.step, 2, Some(1));
             }
         }
-        let nets = trig_nets(&axes, |uv| b.implicit(t.eval(uv)));
+        let nets = trig_nets(&axes, |x| {
+            let (value, slope) = rest(x.y);
+            // No smaller polynomial of degree two has this slope at `u`.
+            f(x.x, x.y) - value - 0.5 * slope * sin_cos(2.0 * (x.x - u)).0
+        });
         let nets = nets.iter().enumerate().map(|(k, n)| {
             let from = 0.5 * (axes[0].lo - u + axes[0].step * (k as u32 / axes[1].count) as f64);
             without_square(n, sin_cos(from).0, sin_cos(from + 0.5 * axes[0].step).0)
