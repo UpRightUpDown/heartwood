@@ -10,7 +10,9 @@ mod common;
 
 use heartwood::Body;
 use heartwood::mass::mass;
-use heartwood::query::{Side, closest_point, contains, contains_many, first_hit, ray};
+use heartwood::query::{
+    Closest, Side, closest_many, closest_point, contains, contains_many, first_hit, ray, rays_many,
+};
 use heartwood::topo::check;
 use std::hint::black_box;
 
@@ -24,12 +26,9 @@ fn main() {
     let one = rayon::ThreadPoolBuilder::new().num_threads(1).build().unwrap();
     let pick: Vec<String> = std::env::args().skip(1).collect();
     println!("{:<10}{:<28}{:>10}{:>10}", "body", "work", "median", "fastest");
-    let bodies: [(&str, fn() -> Body); 3] = [
-        ("plate10", || common::plate(10)),
-        ("plate32", || common::plate(32)),
-        ("bracket2", common::bracket),
-    ];
-    for (name, make) in bodies {
+    type Make = fn() -> Body;
+    let plates = [("plate10", (|| common::plate(10)) as Make), ("plate32", || common::plate(32))];
+    for (name, make) in plates.into_iter().chain([("bracket2", common::bracket as Make)]) {
         if !pick.is_empty() && !pick.iter().any(|p| name.contains(p.as_str())) {
             continue;
         }
@@ -56,14 +55,23 @@ fn main() {
 
         let t = common::time(|| n = all().map(|(p, d)| ray(&b, *p, *d).len()).sum());
         line(name, "ray, one by one", "us", per, t, format!("{n} hits"));
+        let rays: Vec<_> = points.iter().copied().zip(dirs.iter().copied()).collect();
+        let t = common::time(|| n = one.install(|| rays_many(&b, &rays).all().len()));
+        line(name, "rays, one thread", "us", per, t, format!("{n} hits"));
+        let t = common::time(|| n = rays_many(&b, &rays).all().len());
+        line(name, "rays, all threads", "us", per, t, format!("{n} hits"));
         let t = common::time(|| n = all().filter(|q| first_hit(&b, *q.0, *q.1).is_some()).count());
         line(name, "first hit, one by one", "us", per, t, format!("{n} hits"));
-        let few = &points[..COUNT / 10];
+        let few = &points;
         let mut sum = 0.0;
         let t = common::time(|| {
             sum = few.iter().filter_map(|p| closest_point(&b, *p)).map(|c| c.dist).sum()
         });
-        line(name, "closest, one by one", "us", 10.0 * per, t, format!("mean {:.6}", sum * 1e-4));
+        line(name, "closest, one by one", "us", per, t, format!("mean {:.6}", sum * 1e-5));
+
+        let total = |all: Vec<Option<Closest>>| all.iter().flatten().map(|c| c.dist).sum::<f64>();
+        let t = common::time(|| sum = one.install(|| total(closest_many(&b, &points))));
+        line(name, "closest, many, one thread", "us", per, t, format!("mean {:.6}", sum * 1e-5));
 
         let m = mass(&b);
         let t = common::time(|| _ = black_box(mass(black_box(&b))));

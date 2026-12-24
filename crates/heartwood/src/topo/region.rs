@@ -1,8 +1,8 @@
 //! Quick point location in a face.
 //!
 //! A [`Chart`](super::Chart) can locate a point in any face, but it works with
-//! angles and goes through whole loops. Two kinds of face make up most of most
-//! bodies and need neither:
+//! angles and goes through whole loops. Three kinds of face make up most of
+//! most bodies and need neither:
 //!
 //! - Faces between circles about one axis, such as the wall of a hole. The
 //!   height along the axis decides.
@@ -11,15 +11,21 @@
 //!   inner side of an odd number of chords and pieces, so every test is a sign
 //!   and there are no angles. Faces with many edges get a grid whose squares
 //!   know the few edges that run through them.
+//! - Pieces of cylinders and cones between two rulings and two flat cuts, and
+//!   pieces of a torus between two circles of each kind, which are what rounding
+//!   an edge leaves. All four edges lie in planes, or in the case of a torus in
+//!   surfaces that are as simple, and the piece is on one side of each.
 //!
 //! All other faces are left to the chart. The answers are the same: a point
 //! within the tolerance of an edge is on it, and the rest is in or out.
 
-use super::body::{Body, EdgeGeom, Face, VertId};
+use super::body::{Body, EdgeGeom, EdgeId, Face, VertId};
+use crate::bvh::Tree;
 use crate::geom::{Curve, Surface};
 use crate::math::vec::vec2;
 use crate::math::{Frame, Point, Vec2, Vec3};
 use smallvec::SmallVec;
+use std::cell::Cell;
 use std::f64::consts::TAU;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, OnceLock};
@@ -33,38 +39,98 @@ pub(crate) enum Spot {
     On,
 }
 
+/// What a face keeps to answer questions about points.
 #[derive(Debug)]
-pub(crate) enum Region {
-    /// The face covers its surface.
-    Whole,
-    Band(Band),
-    Flat(Flat),
-    /// Too intricate for this module.
-    Other,
+pub(crate) struct Places {
+    region: Region,
+    fins: u32,
+    /// Searches for edges without a tree.
+    asked: AtomicU32,
+    edges: OnceLock<Box<Tree>>,
 }
 
-impl Region {
-    pub fn new(body: &Body, face: &Face) -> Region {
-        let made = match &face.surface {
-            Surface::Sphere { .. } | Surface::Torus { .. } if face.loops.is_empty() => {
-                Some(Region::Whole)
-            }
-            Surface::Plane(f) => Flat::new(body, face, f).map(Region::Flat),
-            Surface::Cylinder { f, .. } | Surface::Cone { f, .. } => {
-                Band::new(body, face, f).map(Region::Band)
-            }
-            _ => None,
-        };
-        made.unwrap_or(Region::Other)
+impl Places {
+    pub fn new(body: &Body, face: &Face) -> Places {
+        Places {
+            region: Region::new(body, face),
+            fins: face.loops.iter().map(|l| l.len()).sum::<usize>() as u32,
+            asked: AtomicU32::new(0),
+            edges: OnceLock::new(),
+        }
     }
 
     /// Locates a point of the surface, or gives `None` when the chart has to.
     #[inline]
     pub fn locate(&self, p: Point, tol: f64) -> Option<Spot> {
+        self.region.locate(p, tol)
+    }
+
+    /// Calls `f` for the edges of the face whose box may be closer to `p` than
+    /// the square root of `limit`, which `f` may lower.
+    pub fn edges_near(
+        &self,
+        body: &Body,
+        face: &Face,
+        p: Point,
+        limit: &Cell<f64>,
+        mut f: impl FnMut(EdgeId),
+    ) {
+        if self.fins > 8 {
+            let tree = self.edges.get().or_else(|| {
+                let pays = self.asked.fetch_add(1, Ordering::Relaxed) >= 24;
+                pays.then(|| self.edges.get_or_init(|| Box::new(edge_tree(body, face))))
+            });
+            if let Some(t) = tree {
+                return t.near(p, limit, |e| f(EdgeId(e)));
+            }
+        }
+        for fin in face.fins() {
+            if body.edge(fin.edge).geom.bbox.dist2(p) <= limit.get() {
+                f(fin.edge);
+            }
+        }
+    }
+}
+
+fn edge_tree(body: &Body, face: &Face) -> Tree {
+    let boxes = face.fins().map(|x| (body.edge(x.edge).geom.bbox, x.edge.0));
+    Tree::new(&boxes.collect::<Vec<_>>())
+}
+
+#[derive(Debug)]
+enum Region {
+    /// The face covers its surface.
+    Whole,
+    Band(Band),
+    Flat(Flat),
+    Patch(Patch),
+    /// Too intricate for this module.
+    Other,
+}
+
+impl Region {
+    fn new(body: &Body, face: &Face) -> Region {
+        let made = match &face.surface {
+            Surface::Sphere { .. } | Surface::Torus { .. } if face.loops.is_empty() => {
+                Some(Region::Whole)
+            }
+            Surface::Plane(f) => Flat::new(body, face, f).map(Region::Flat),
+            Surface::Cylinder { f, .. } | Surface::Cone { f, .. } => Band::new(body, face, f)
+                .map(Region::Band)
+                .or_else(|| Patch::new(body, face).map(Region::Patch)),
+            Surface::Torus { .. } => Patch::new(body, face).map(Region::Patch),
+            _ => None,
+        };
+        made.unwrap_or(Region::Other)
+    }
+
+    #[inline]
+    fn locate(&self, p: Point, tol: f64) -> Option<Spot> {
         match self {
             Region::Whole => Some(Spot::In),
             Region::Band(b) => Some(b.locate(p, tol)),
             Region::Flat(f) => f.locate(p, tol),
+            Region::Patch(f) => f.locate(p, tol),
             Region::Other => None,
         }
     }
@@ -73,7 +139,7 @@ impl Region {
 /// The part of a cylinder or cone between two circles about its axis, or
 /// between a circle and the apex.
 #[derive(Debug)]
-pub(crate) struct Band {
+struct Band {
     o: Point,
     z: Vec3,
     /// Height and radius of the two ends. An apex has radius zero.
@@ -131,6 +197,143 @@ impl Band {
     }
 }
 
+/// A piece of a cylinder, cone or torus with four edges.
+#[derive(Debug)]
+enum Patch {
+    /// The side of each plane where `n.p > c`: the plane through both rulings,
+    /// and those of the two cuts.
+    Cuts([(Vec3, f64); 3]),
+    /// Part of a torus.
+    Ring {
+        o: Point,
+        z: Vec3,
+        /// Direction from the axis to the middle of the piece, and the cosine of
+        /// the angle from there to its two ends.
+        mid: Vec3,
+        cos: f64,
+        /// The line through both ends of the arc of the tube, in the plane of
+        /// the distance from the axis and the height: `a rho + b z > c`.
+        chord: (f64, f64, f64),
+    },
+}
+
+impl Patch {
+    fn new(body: &Body, face: &Face) -> Option<Patch> {
+        let [l] = &face.loops[..] else { return None };
+        let frame = face.surface.frame();
+        let [a, b, c, d] = l[..] else { return None };
+        let g = |x: &super::body::Fin| &*body.edge(x.edge).geom;
+        let torus = matches!(face.surface, Surface::Torus { .. });
+        // Whether an edge goes along the surface and not around it.
+        let along = |g: &EdgeGeom| match &g.curve {
+            Curve::Line { .. } => !torus,
+            Curve::Circle { f, .. } => torus && f.z.dot(frame.z).abs() < 0.5,
+            _ => false,
+        };
+        let (sides, cuts) = match along(g(&a)) {
+            true => ([a, c], [b, d]),
+            false => ([b, d], [a, c]),
+        };
+        let (sides, cuts) = (sides.map(|x| (g(&x), x)), cuts.map(|x| (g(&x), x)));
+        if !sides.iter().all(|s| along(s.0)) || cuts.iter().any(|s| along(s.0)) {
+            return None;
+        }
+        let (s, t) = (sides[0].0, sides[1].0);
+        let (m, n) = (cuts[0].0.mid(), cuts[1].0.mid());
+        // The plane with the given normal through `o`, facing two points.
+        let facing = |o: Point, z: Vec3, p: Point, q: Point| {
+            let (x, y) = (z.dot(p - o), z.dot(q - o));
+            let z = if x > 0.0 { z } else { -z };
+            (x * y > 0.0).then_some((z, z.dot(o)))
+        };
+        let patch = if let Surface::Torus { f, .. } = &face.surface {
+            let out = |g: &EdgeGeom| match &g.curve {
+                Curve::Circle { f: h, .. } => (h.o - f.o).reject(f.z).try_unit(),
+                _ => None,
+            };
+            let (x, y) = (out(s)?, out(t)?);
+            // Square to the difference, on the side of the other two edges.
+            let mid = f.z.cross((y - x).try_unit()?);
+            let mid = if mid.dot(m - f.o) > 0.0 { mid } else { -mid };
+            // The place of the other two circles in the plane of the tube.
+            let place = |g: &EdgeGeom| match &g.curve {
+                Curve::Circle { f: h, r } if h.z.cross(f.z).norm() < 1e-9 => {
+                    Some(vec2(*r, (h.o - f.o).dot(f.z)))
+                }
+                _ => None,
+            };
+            let (p, q) = (place(cuts[0].0)?, place(cuts[1].0)?);
+            let len = (q - p).norm();
+            if len == 0.0 {
+                return None;
+            }
+            let w = s.mid() - f.o;
+            let h = w.dot(f.z);
+            let w = vec2((w - f.z * h).norm(), h);
+            let k = vec2(p.y - q.y, q.x - p.x) * (1.0 / len);
+            let k = if k.dot(w - p) > 0.0 { k } else { k * -1.0 };
+            Patch::Ring { o: f.o, z: f.z, mid, cos: mid.dot(x), chord: (k.x, k.y, k.dot(p)) }
+        } else {
+            // Rulings of a cone meet in the apex, those of a cylinder nowhere.
+            let across = match face.surface.apex() {
+                Some(apex) => (s.mid() - apex).cross(t.mid() - apex),
+                None => (t.mid() - s.mid()).cross(frame.z),
+            };
+            let sides = facing(s.mid(), across.try_unit()?, m, n)?;
+            let cut = |g: &EdgeGeom, other: Point| match &g.curve {
+                Curve::Circle { f, .. } | Curve::Ellipse { f, .. }
+                    if f.z.dot(frame.z).abs() > 1e-3 =>
+                {
+                    let c = facing(f.o, f.z, s.mid(), t.mid())?;
+                    (c.0.dot(other) > c.1).then_some(c)
+                }
+                _ => None,
+            };
+            Patch::Cuts([sides, cut(cuts[0].0, n)?, cut(cuts[1].0, m)?])
+        };
+        // The face must be on the inner side of all edges, and not be what is
+        // left around the piece.
+        let size = s.bbox.union(t.bbox).diagonal();
+        let good = sides.iter().chain(&cuts).all(|(g, fin)| {
+            let (p, d) = g.curve.d1(g.mid_param());
+            let d = if fin.fwd { d } else { -d };
+            let step = body.into_face(face, d, p).unit() * (1e-3 * size);
+            let q = face.surface.closest(p + step);
+            patch.depth(p).abs() < 1e-9 * (1.0 + size) && patch.depth(q) > 1e-5 * size
+        });
+        good.then_some(patch)
+    }
+
+    /// Positive inside. The distance to any edge is not smaller than this, bar
+    /// rounding.
+    #[inline]
+    fn depth(&self, p: Point) -> f64 {
+        match self {
+            Patch::Cuts([a, b, c]) => {
+                let d = |x: &(Vec3, f64)| p.dot(x.0) - x.1;
+                d(a).min(d(b)).min(d(c))
+            }
+            Patch::Ring { o, z, mid, cos, chord } => {
+                let w = p - *o;
+                let h = w.dot(*z);
+                let rho = (w - *z * h).norm();
+                (w.dot(*mid) - cos * rho).min(chord.0 * rho + chord.1 * h - chord.2)
+            }
+        }
+    }
+
+    #[inline]
+    fn locate(&self, p: Point, tol: f64) -> Option<Spot> {
+        let d = self.depth(p);
+        // The chart says whether a point close to one of the planes is close to
+        // the edge too.
+        match d.abs() > 1.01 * tol + 1e-14 * p.norm() {
+            true => Some(if d > 0.0 { Spot::In } else { Spot::Out }),
+            false => None,
+        }
+    }
+}
+
 /// Whether an edge closes on itself after one turn.
 fn is_whole(v: [VertId; 2], g: &EdgeGeom) -> bool {
     v[0] == v[1] && (g.t1 - g.t0 - TAU).abs() < 1e-9
@@ -138,7 +341,7 @@ fn is_whole(v: [VertId; 2], g: &EdgeGeom) -> bool {
 
 /// A flat face in the coordinates of its plane.
 #[derive(Debug)]
-pub(crate) struct Flat {
+struct Flat {
     o: Point,
     x: Vec3,
     y: Vec3,
@@ -160,8 +363,14 @@ struct Side {
 #[derive(Debug)]
 enum Round {
     /// The chord itself.
-    Line { len: f64 },
-    Circle { c: Vec2, r: f64, part: Part },
+    Line {
+        len: f64,
+    },
+    Circle {
+        c: Vec2,
+        r: f64,
+        part: Part,
+    },
     Ellipse(Box<Ellipse>),
 }
 
@@ -233,12 +442,19 @@ impl Side {
                 (k >= 0.0 && k <= len * len) || near_end()
             }
             Round::Circle { c, r, part } => {
-                let d2 = (p - *c).dot(p - *c);
+                let w = p - *c;
+                let d2 = w.dot(w);
                 if (d2 - r * r).abs() > 1.01 * tol * (2.0 * r + tol) {
                     return false;
                 }
-                let on_arc = *part == Part::Whole || (*part == Part::Left) == (left > 0.0);
-                (on_arc && (d2.sqrt() - r).abs() <= tol) || (*part != Part::Whole && near_end())
+                let rho = d2.sqrt();
+                if *part == Part::Whole {
+                    return (rho - r).abs() <= tol;
+                }
+                // Next to an end `p` can be on another side of the chord than the
+                // closest point of the circle.
+                let on_arc = (*part == Part::Left) == (self.left(*c + w * (r / rho)) > 0.0);
+                (on_arc && (rho - r).abs() <= tol) || near_end()
             }
             Round::Ellipse(e) => {
                 (e.norm2(p).sqrt() - 1.0).abs() * e.least <= tol
@@ -325,7 +541,14 @@ impl Flat {
             if !whole && (e.v[0].is_none() || e.v[0] == e.v[1]) {
                 return None;
             }
-            let end = |v: VertId| if whole { Vec2::default() } else { flat(body.vertex(v).p - f.o) };
+            // The chords run from vertex to vertex. The edge itself may end a
+            // little off, and that must not be enough to matter.
+            let off = |v: VertId, p: Point| body.vertex(v).p.dist(p) > 5e-10;
+            if !whole && (off(e.v[0], g.start()) || off(e.v[1], g.end())) {
+                return None;
+            }
+            let end =
+                |v: VertId| if whole { Vec2::default() } else { flat(body.vertex(v).p - f.o) };
             let (a, b) = (end(e.v[0]), end(e.v[1]));
             // The curve runs around its own z axis to the left.
             let part = |h: &Frame| match h.z.dot(f.z) > 0.0 {
@@ -582,5 +805,102 @@ impl Grid {
             inside ^= s.in_piece(p, l > 0.0) != s.in_piece(q, m > 0.0);
         }
         Some(if inside { Spot::In } else { Spot::Out })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::audit::Rng;
+    use crate::math::vec::vec3;
+    use crate::query::tests::{plate, random_bodies};
+    use crate::topo::Loc;
+
+    /// Rounded pieces as they come from rounding an edge.
+    fn pieces() -> Vec<Body> {
+        use crate::boolean::{intersect, subtract};
+        use crate::primitives::*;
+        let f = Frame::from_zx(vec3(0.3, 0.1, -0.2), vec3(0.2, -0.3, 1.0), vec3(1.0, 0.4, 0.0));
+        let tilt = Frame::from_zx(f.o + f.z * 2.5, f.z + f.x * 0.4 - f.y * 0.2, f.x);
+        let slab = |f: &Frame, a: f64, b: f64, size: f64| {
+            block(&f.at(f.o + f.z * a - (f.x + f.y) * size), vec3(2.0 * size, 2.0 * size, b - a))
+        };
+        // The far side of a plane along the axis, turned about it.
+        let half = |turn: f64, off: f64| {
+            let (s, c) = crate::math::sin_cos(turn);
+            let (x, y) = (f.x * c + f.y * s, f.y * c - f.x * s);
+            let g = Frame { o: f.o + y * off - x * 20.0 - f.z * 20.0, x, y, z: f.z };
+            block(&g, vec3(40.0, 40.0, 40.0))
+        };
+        let mut out = Vec::new();
+        for round in [cylinder(&f, 1.5, 4.0), cone(&f, 2.5, 0.8, 4.0), torus(&f, 3.0, 0.9)] {
+            for (a, b, big) in
+                [(0.3, 1.2, false), (0.3, 1.2, true), (-0.6, -0.2, false), (1.1, 4.0, true)]
+            {
+                let (x, y) = (half(a, 0.0), half(b, 0.0));
+                let part = if big { subtract(&round, &x) } else { intersect(&round, &x) };
+                let Ok(part) = part.and_then(|p| subtract(&p, &y)) else { continue };
+                out.extend(subtract(&part, &slab(&tilt, 0.0, 9.0, 20.0)));
+                // Level cuts through a torus leave circles about its axis.
+                out.extend(intersect(&part, &slab(&f, 0.2, 0.7, 20.0)));
+                out.push(part);
+            }
+        }
+        out.retain(|b| !b.is_empty());
+        out
+    }
+
+    #[test]
+    fn regions_and_charts_agree() {
+        let mut r = Rng::new(41);
+        let mut kinds = [0; 5];
+        let mut spots = [0; 3];
+        let bodies = random_bodies(6, 25);
+        for b in bodies.iter().chain(&pieces()).chain([&plate(6)]) {
+            for (id, f) in b.faces() {
+                let kind = match &b.places(f).region {
+                    Region::Whole => 0,
+                    Region::Band(_) => 1,
+                    Region::Flat(_) => 2,
+                    Region::Patch(_) => 3,
+                    Region::Other => 4,
+                };
+                kinds[kind] += 1;
+                let bb = b.face_bbox(id).grow(0.05 * b.face_bbox(id).diagonal());
+                let s = bb.size();
+                let mut points: Vec<Point> = (0..60)
+                    .map(|_| bb.min + vec3(s.x * r.unit(), s.y * r.unit(), s.z * r.unit()))
+                    .collect();
+                for fin in f.fins().take(60) {
+                    let g = &b.edge(fin.edge).geom;
+                    for k in 0..12 {
+                        let t = if k < 3 { g.t0 } else { g.t0 + (g.t1 - g.t0) * r.unit() };
+                        let v = vec3(r.unit() - 0.5, r.unit() - 0.5, r.unit() - 0.5);
+                        let away = [0.0, 3e-9, 2e-7, 1e-6, 1e-4, 0.03][k % 6];
+                        points.push(g.curve.eval(t) + v * away);
+                    }
+                }
+                for p in points {
+                    let p = f.surface.closest(p);
+                    for tol in [1e-9, 1e-7, 1e-5] {
+                        let want = match b.chart(id).locate(p, tol) {
+                            Loc::In => Spot::In,
+                            Loc::Out => Spot::Out,
+                            Loc::On { .. } => Spot::On,
+                        };
+                        let got = b.locate(id, p, tol);
+                        // The ends of edges are off their vertex by a little.
+                        if got != want {
+                            let edges = f.fins().map(|x| b.edge(x.edge).geom.nearest(p).1);
+                            let d = edges.fold(f64::INFINITY, f64::min);
+                            assert!((d - tol).abs() < 1e-9, "{p:?} {tol} {d} {got:?} {want:?}");
+                        }
+                        spots[want as usize] += 1;
+                    }
+                }
+            }
+        }
+        assert!(kinds[0] > 0 && kinds[1..].iter().all(|&n| n >= 20), "{kinds:?}");
+        assert!(spots.iter().all(|&n| n > 10_000), "{spots:?}");
     }
 }

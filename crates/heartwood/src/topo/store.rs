@@ -29,9 +29,12 @@ impl<T, C> Chunk<T, C> {
     }
 }
 
+/// A chunk, or nothing where all entries are gone.
+type Place<T, C> = Option<Arc<Chunk<T, C>>>;
+
 #[derive(Debug)]
 pub struct Store<T, W = (), C = ()> {
-    chunks: Arc<Vec<Option<Arc<Chunk<T, C>>>>>,
+    chunks: Arc<Vec<Place<T, C>>>,
     /// Slots handed out so far.
     next: u32,
     live: u32,

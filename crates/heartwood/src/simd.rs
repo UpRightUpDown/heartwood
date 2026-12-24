@@ -236,6 +236,52 @@ pub(crate) use imp::F4;
 )))]
 pub(crate) use plain::F4;
 
+/// Eight numbers at a time.
+#[derive(Clone, Copy)]
+pub struct F8(F4, F4);
+
+impl F8 {
+    #[inline(always)]
+    pub fn new(v: &[f32; 8]) -> F8 {
+        let (a, b) = v.split_at(4);
+        F8(F4::new(a.try_into().unwrap()), F4::new(b.try_into().unwrap()))
+    }
+    #[inline(always)]
+    pub fn splat(v: f32) -> F8 {
+        F8(F4::splat(v), F4::splat(v))
+    }
+    #[inline(always)]
+    pub fn add(self, o: F8) -> F8 {
+        F8(self.0.add(o.0), self.1.add(o.1))
+    }
+    #[inline(always)]
+    pub fn sub(self, o: F8) -> F8 {
+        F8(self.0.sub(o.0), self.1.sub(o.1))
+    }
+    #[inline(always)]
+    pub fn mul(self, o: F8) -> F8 {
+        F8(self.0.mul(o.0), self.1.mul(o.1))
+    }
+    #[inline(always)]
+    pub fn min(self, o: F8) -> F8 {
+        F8(self.0.min(o.0), self.1.min(o.1))
+    }
+    #[inline(always)]
+    pub fn max(self, o: F8) -> F8 {
+        F8(self.0.max(o.0), self.1.max(o.1))
+    }
+    /// Bit `i` is set where lane `i` is at most that of `o`.
+    #[inline(always)]
+    pub fn le(self, o: F8) -> u32 {
+        self.0.le(o.0) | self.1.le(o.1) << 4
+    }
+    #[inline(always)]
+    pub fn array(self) -> [f32; 8] {
+        let ([a, b, c, d], [e, f, g, h]) = (self.0.array(), self.1.array());
+        [a, b, c, d, e, f, g, h]
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use crate::audit::Rng;

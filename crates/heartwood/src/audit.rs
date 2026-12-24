@@ -273,7 +273,11 @@ fn covers(b: &Body, f: &Face, x: Point) -> bool {
         let d = gap(q);
         let step = match last {
             Some((j, p)) if j == i => {
-                if unrolls { (flat(p) - flat(q)).norm() } else { p.dist(q) }
+                if unrolls {
+                    (flat(p) - flat(q)).norm()
+                } else {
+                    p.dist(q)
+                }
             }
             _ => 0.0,
         };
@@ -591,9 +595,13 @@ mod tests {
         let bite = block(&Frame::WORLD.at(vec3(0.3, -0.7, 1.0)), vec3(2.0, 1.5, 2.0));
         let b = crate::boolean::subtract(&rod, &bite).unwrap();
         for away in [1e-13, 1e-10, 1e-7, 1e-4, 1e-2] {
-            for (angle, z, want) in
-                [(0.1, 2.2, 0.0), (0.1, 1.1, 0.0), (0.1, 0.5, 1.0), (2.0, 2.0, 1.0), (1.2, 3.3, 1.0)]
-            {
+            for (angle, z, want) in [
+                (0.1, 2.2, 0.0),
+                (0.1, 1.1, 0.0),
+                (0.1, 0.5, 1.0),
+                (2.0, 2.0, 1.0),
+                (1.2, 3.3, 1.0),
+            ] {
                 let (s, c) = sin_cos(angle);
                 let p = vec3(c, s, 0.0) * (1.0 - away) + Vec3::Z * z;
                 assert!((winding(&b, p) - want).abs() < 1e-6, "{} {away} {p:?}", winding(&b, p));

@@ -177,9 +177,8 @@ pub fn queries(b: &Body, count: usize) -> (Vec<Point>, Vec<Vec3>) {
     let bb = Aabb { min: lo - pad, max: hi + pad };
     let s = bb.size();
     let mut r = Rng::new(16);
-    let points = (0..count)
-        .map(|_| bb.min + vec3(s.x * r.unit(), s.y * r.unit(), s.z * r.unit()))
-        .collect();
+    let points =
+        (0..count).map(|_| bb.min + vec3(s.x * r.unit(), s.y * r.unit(), s.z * r.unit())).collect();
     let dirs = (0..count)
         .map(|_| {
             let z = 2.0 * r.unit() - 1.0;

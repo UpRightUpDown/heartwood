@@ -2,7 +2,7 @@
 //! body that is made for speed and for bodies that change.
 
 use crate::math::{Aabb, Vec3, vec::vec3};
-use crate::simd::F4;
+use crate::simd::{F4, F8};
 use crate::topo::{Body, FaceId};
 use smallvec::SmallVec;
 use std::cell::Cell;
@@ -28,6 +28,14 @@ impl Ray {
     /// Where the ray gets into the padded box, infinite when it misses.
     #[inline]
     pub fn enter(&self, b: &Aabb) -> f64 {
+        let (t0, t1) = self.span(b);
+        if t0 <= t1 { t0 } else { f64::INFINITY }
+    }
+
+    /// Where the ray gets into the padded box and out of it. The first is larger
+    /// when it misses.
+    #[inline]
+    pub fn span(&self, b: &Aabb) -> (f64, f64) {
         let (mut t0, mut t1) = (-self.pad, f64::INFINITY);
         let mut clip = |lo: f64, hi: f64, o: f64, inv: f64| {
             let (a, b) = ((lo - self.pad - o) * inv, (hi + self.pad - o) * inv);
@@ -37,7 +45,7 @@ impl Ray {
         clip(b.min.x, b.max.x, self.o.x, self.inv.x);
         clip(b.min.y, b.max.y, self.o.y, self.inv.y);
         clip(b.min.z, b.max.z, self.o.z, self.inv.z);
-        if t0 <= t1 { t0 } else { f64::INFINITY }
+        (t0, t1)
     }
 }
 
@@ -81,7 +89,13 @@ impl Bvh {
             c.add(i.0.center());
         }
         let s = c.size();
-        let ax = if s.x >= s.y && s.x >= s.z { 0 } else if s.y >= s.z { 1 } else { 2 };
+        let ax = if s.x >= s.y && s.x >= s.z {
+            0
+        } else if s.y >= s.z {
+            1
+        } else {
+            2
+        };
         let m = items.len() / 2;
         let key = |i: &(Aabb, u32)| i.0.min[ax] + i.0.max[ax];
         items.select_nth_unstable_by(m, |a, b| key(a).total_cmp(&key(b)).then(a.1.cmp(&b.1)));
@@ -185,11 +199,14 @@ pub(crate) struct Tree {
 #[repr(C, align(16))]
 struct Quad {
     /// Low x, y, z and high x, y, z of the four boxes.
-    b: [[f32; 4]; 6],
+    b: [[f32; WIDE]; 6],
     /// A node, an item with the bit [`ITEM`] set, or [`FREE`].
-    at: [u32; 4],
+    at: [u32; WIDE],
 }
 
+/// Boxes in a node. Eight need fewer steps than four, and the processor does two
+/// groups of four nearly as quickly as one.
+const WIDE: usize = 8;
 const ITEM: u32 = 1 << 31;
 const FREE: u32 = u32::MAX;
 
@@ -219,6 +236,9 @@ struct Entry {
 impl Entry {
     fn key(&self, ax: usize) -> f32 {
         self.lo[ax] + self.hi[ax]
+    }
+    fn area(&self) -> f32 {
+        area((F4::new(&self.lo), F4::new(&self.hi)))
     }
 }
 
@@ -252,7 +272,8 @@ impl Tree {
                 }
             })
             .collect();
-        let mut t = Tree { o, quads: Vec::with_capacity(items.len() / 2 + 1), len: items.len() as u32 };
+        let mut t =
+            Tree { o, quads: Vec::with_capacity(items.len() / 4 + 1), len: items.len() as u32 };
         t.build(&mut list);
         t.quads.shrink_to_fit();
         t
@@ -260,17 +281,41 @@ impl Tree {
 
     fn build(&mut self, items: &mut [Entry]) -> u32 {
         let me = self.quads.len();
-        self.quads.push(Quad { b: [[NOWHERE; 4]; 6], at: [FREE; 4] });
-        // Cut the largest group in two until there are four.
-        let mut ends: SmallVec<[usize; 5]> = SmallVec::from_slice(&[0, items.len()]);
-        while ends.len() < 5 {
-            let most = (1..ends.len()).max_by_key(|&k| (ends[k] - ends[k - 1], ends.len() - k));
-            let k = most.unwrap();
-            let (from, to) = (ends[k - 1], ends[k]);
-            if to - from < 2 {
-                break;
+        self.quads.push(Quad { b: [[NOWHERE; WIDE]; 6], at: [FREE; WIDE] });
+        let mut ends: SmallVec<[usize; WIDE + 1]> = SmallVec::from_slice(&[0]);
+        if items.len() > WIDE {
+            // Faces about as large as the whole would spoil any group.
+            let most = 0.25 * area(around(items));
+            for i in 0..items.len() {
+                let big = items[i].area() > most;
+                if big && ends.len() <= WIDE / 2 {
+                    items.swap(i, ends.len() - 1);
+                    ends.push(ends.len());
+                }
             }
-            ends.insert(k, from + cut(&mut items[from..to]));
+            ends.push(items.len());
+            // Cut the largest group in two while it is more than one node holds.
+            while ends.len() <= WIDE {
+                let size = |k: usize| ends[k] - ends[k - 1];
+                let k = (1..ends.len()).rev().max_by_key(|&k| size(k)).unwrap();
+                if size(k) <= WIDE {
+                    break;
+                }
+                let (from, to) = (ends[k - 1], ends[k]);
+                ends.insert(k, from + cut(&mut items[from..to]));
+            }
+            // A group whose items fit into the free places saves a node.
+            loop {
+                let free = WIDE + 1 - ends.len();
+                let size = |k: usize| ends[k] - ends[k - 1];
+                let fits = |&k: &usize| size(k) > 1 && size(k) <= free + 1;
+                let Some(k) = (1..ends.len()).rev().filter(fits).max_by_key(|&k| size(k)) else {
+                    break;
+                };
+                (ends[k - 1] + 1..ends[k]).rev().for_each(|e| ends.insert(k, e));
+            }
+        } else {
+            ends.extend(1..=items.len());
         }
         for k in 1..ends.len() {
             let part = &mut items[ends[k - 1]..ends[k]];
@@ -326,7 +371,7 @@ impl Tree {
     #[inline]
     fn visit_nearest(
         &self,
-        test: impl Fn(&Quad) -> (u32, [f32; 4]),
+        test: impl Fn(&Quad) -> (u32, [f32; WIDE]),
         limit: &Cell<f64>,
         mut f: impl FnMut(u32),
     ) {
@@ -360,6 +405,67 @@ impl Tree {
                 }
             }
         }
+    }
+}
+
+impl Tree {
+    /// Visits every item with the numbers of the rays that meet its box. All
+    /// rays go down the tree together, so each node is looked at once.
+    fn visit_many(&self, rays: &[NearRay], which: &[u32], mut f: impl FnMut(u32, &[u32])) {
+        if !self.quads.is_empty() && !which.is_empty() {
+            let (mut list, mut hits) = (which.to_vec(), Vec::with_capacity(4 * which.len()));
+            self.down(0, rays, (0, which.len()), &mut list, &mut hits, &mut f);
+        }
+    }
+
+    /// Takes the rays in the given part of `list` through a node. `hits` holds
+    /// the boxes that each of them meets.
+    fn down(
+        &self,
+        node: u32,
+        rays: &[NearRay],
+        (from, to): (usize, usize),
+        list: &mut Vec<u32>,
+        hits: &mut Vec<u32>,
+        f: &mut impl FnMut(u32, &[u32]),
+    ) {
+        let q = &self.quads[node as usize];
+        hits.truncate(from);
+        hits.extend(list[from..to].iter().map(|&i| rays[i as usize].test(q).0));
+        for k in 0..WIDE {
+            if q.at[k] == FREE {
+                continue;
+            }
+            list.resize(2 * to - from, 0);
+            let (mine, next) = list.split_at_mut(to);
+            let mut n = 0;
+            for (&i, &m) in mine[from..].iter().zip(&hits[from..to]) {
+                // No branch, as there is no telling which way it would go.
+                next[n] = i;
+                n += (m >> k & 1) as usize;
+            }
+            if n == 0 {
+                continue;
+            }
+            if q.at[k] & ITEM != 0 {
+                f(q.at[k] & !ITEM, &next[..n]);
+            } else {
+                self.down(q.at[k], rays, (to, to + n), list, hits, f);
+            }
+        }
+    }
+
+    /// Visits items whose box may be closer to `p` than the square root of
+    /// `limit`, the closest first as far as the tree allows. `f` may lower the
+    /// limit.
+    pub fn near(&self, p: Vec3, limit: &Cell<f64>, f: impl FnMut(u32)) {
+        let near = NearPoint::new(self, p);
+        let test = |q: &Quad| {
+            let d = near.test(q);
+            let far = limit.get().min(f32::MAX as f64);
+            (d.le(F8::splat(above(far))), d.array())
+        };
+        self.visit_nearest(test, limit, f);
     }
 }
 
@@ -429,96 +535,84 @@ fn cut(items: &mut [Entry]) -> usize {
 }
 
 /// A ray against the four boxes of a node.
+#[derive(Clone, Copy)]
 struct NearRay {
-    /// Rows of [`Quad::b`] with the near and the far side along each axis.
-    side: [(usize, usize); 3],
-    /// Origin moved by the padding, against the near and the far side.
-    o: [(F4, F4); 3],
-    inv: [F4; 3],
-    start: F4,
-    /// Factors that cover the rounding of what comes before.
-    less: F4,
-    more: F4,
+    /// Origin moved by the padding, against the low and the high sides.
+    up: [f32; 3],
+    down: [f32; 3],
+    inv: [f32; 3],
+    start: f32,
 }
 
 impl NearRay {
     fn new(t: &Tree, r: &Ray) -> NearRay {
         let o = r.o - t.o;
-        let mut n = NearRay {
-            side: [(0, 0); 3],
-            o: [(F4::splat(0.0), F4::splat(0.0)); 3],
-            inv: [F4::splat(0.0); 3],
-            start: F4::splat(-above(r.pad)),
-            less: F4::splat(1.0 - 1e-6),
-            more: F4::splat(1.0 + 1e-6),
-        };
-        for ax in 0..3 {
-            let inv = r.inv[ax].clamp(-1e30, 1e30) as f32;
-            n.inv[ax] = F4::splat(inv);
-            let (up, down) = (F4::splat(above(o[ax] + r.pad)), F4::splat(below(o[ax] - r.pad)));
-            (n.side[ax], n.o[ax]) =
-                if inv > 0.0 { ((ax, ax + 3), (up, down)) } else { ((ax + 3, ax), (down, up)) };
+        NearRay {
+            up: [0, 1, 2].map(|i| above(o[i] + r.pad)),
+            down: [0, 1, 2].map(|i| below(o[i] - r.pad)),
+            inv: [0, 1, 2].map(|i| r.inv[i].clamp(-1e30, 1e30) as f32),
+            start: -above(r.pad),
         }
-        n
     }
 
     /// The boxes that the ray meets, and where it gets into each.
     #[inline(always)]
-    fn test(&self, q: &Quad) -> (u32, F4) {
-        let along = |ax: usize| {
-            let ((near, far), (a, b)) = (self.side[ax], self.o[ax]);
-            let at = |row: usize, o: F4| F4::new(&q.b[row]).sub(o).mul(self.inv[ax]);
-            (at(near, a), at(far, b))
+    fn test(&self, q: &Quad) -> (u32, F8) {
+        let along = |i: usize| {
+            let inv = F8::splat(self.inv[i]);
+            let a = F8::new(&q.b[i]).sub(F8::splat(self.up[i])).mul(inv);
+            let b = F8::new(&q.b[i + 3]).sub(F8::splat(self.down[i])).mul(inv);
+            (a.min(b), a.max(b))
         };
         let ((x0, x1), (y0, y1), (z0, z1)) = (along(0), along(1), along(2));
-        let t0 = x0.max(y0).max(z0).mul(self.less).max(self.start);
-        let t1 = x1.min(y1).min(z1).mul(self.more);
+        // The factors cover the rounding of what comes before.
+        let t0 = x0.max(y0).max(z0).mul(F8::splat(1.0 - 1e-6)).max(F8::splat(self.start));
+        let t1 = x1.min(y1).min(z1).mul(F8::splat(1.0 + 1e-6));
         (t0.le(t1), t0)
     }
 }
 
 /// A box against the four boxes of a node.
 struct Overlap {
-    lo: [F4; 3],
-    hi: [F4; 3],
+    lo: [F8; 3],
+    hi: [F8; 3],
 }
 
 impl Overlap {
     fn new(t: &Tree, b: &Aabb) -> Overlap {
         let (lo, hi) = (b.min - t.o, b.max - t.o);
         Overlap {
-            lo: [0, 1, 2].map(|i| F4::splat(below(lo[i]))),
-            hi: [0, 1, 2].map(|i| F4::splat(above(hi[i]))),
+            lo: [0, 1, 2].map(|i| F8::splat(below(lo[i]))),
+            hi: [0, 1, 2].map(|i| F8::splat(above(hi[i]))),
         }
     }
     #[inline(always)]
     fn test(&self, q: &Quad) -> u32 {
-        let along = |i: usize| {
-            F4::new(&q.b[i]).le(self.hi[i]) & self.lo[i].le(F4::new(&q.b[i + 3]))
-        };
+        let along =
+            |i: usize| F8::new(&q.b[i]).le(self.hi[i]) & self.lo[i].le(F8::new(&q.b[i + 3]));
         along(0) & along(1) & along(2)
     }
 }
 
 /// A point against the four boxes of a node.
-struct NearPoint([(F4, F4); 3]);
+struct NearPoint([(F8, F8); 3]);
 
 impl NearPoint {
     fn new(t: &Tree, p: Vec3) -> NearPoint {
         let q = p - t.o;
-        NearPoint([0, 1, 2].map(|ax| (F4::splat(above(q[ax])), F4::splat(below(q[ax])))))
+        NearPoint([0, 1, 2].map(|ax| (F8::splat(above(q[ax])), F8::splat(below(q[ax])))))
     }
     /// Squared distances, rounded down.
     #[inline(always)]
-    fn test(&self, q: &Quad) -> F4 {
-        let zero = F4::splat(0.0);
+    fn test(&self, q: &Quad) -> F8 {
+        let zero = F8::splat(0.0);
         let along = |ax: usize| {
             let (up, down) = self.0[ax];
-            let (lo, hi) = (F4::new(&q.b[ax]), F4::new(&q.b[ax + 3]));
+            let (lo, hi) = (F8::new(&q.b[ax]), F8::new(&q.b[ax + 3]));
             let d = lo.sub(up).max(down.sub(hi)).max(zero);
             d.mul(d)
         };
-        along(0).add(along(1)).add(along(2)).mul(F4::splat(1.0 - 1e-6))
+        along(0).add(along(1)).add(along(2)).mul(F8::splat(1.0 - 1e-6))
     }
 }
 
@@ -636,11 +730,14 @@ impl Index {
         self.gather(body);
         for t in self.trees() {
             let over = Overlap::new(t, b);
-            t.visit(|q| over.test(q), |i| {
-                if self.current(body, i) && body.face_bbox(FaceId(i)).overlaps(b) {
-                    f(FaceId(i))
-                }
-            });
+            t.visit(
+                |q| over.test(q),
+                |i| {
+                    if self.current(body, i) && body.face_bbox(FaceId(i)).overlaps(b) {
+                        f(FaceId(i))
+                    }
+                },
+            );
         }
         self.loose(body, |id| {
             if body.face_bbox(id).overlaps(b) {
@@ -655,15 +752,48 @@ impl Index {
         self.gather(body);
         for t in self.trees() {
             let near = NearRay::new(t, r);
-            t.visit(|q| near.test(q).0, |i| {
-                if self.current(body, i) {
-                    f(FaceId(i))
-                }
-            });
+            t.visit(
+                |q| near.test(q).0,
+                |i| {
+                    if self.current(body, i) {
+                        f(FaceId(i))
+                    }
+                },
+            );
         }
         self.loose(body, |id| {
             if r.enter(&body.face_bbox(id)) < f64::INFINITY {
                 f(id)
+            }
+        });
+    }
+
+    /// [`Index::along`] for the rays with the numbers in `which`. Calls `f` once
+    /// for every face that some of them may meet, with their numbers.
+    pub(crate) fn along_many(
+        &self,
+        body: &Body,
+        rays: &[Ray],
+        which: &[u32],
+        mut f: impl FnMut(FaceId, &[u32]),
+    ) {
+        self.gather(body);
+        for t in self.trees() {
+            let near: Vec<NearRay> = rays.iter().map(|r| NearRay::new(t, r)).collect();
+            t.visit_many(&near, which, |i, some| {
+                if self.current(body, i) {
+                    f(FaceId(i), some)
+                }
+            });
+        }
+        let mut some = Vec::new();
+        self.loose(body, |id| {
+            let bb = body.face_bbox(id);
+            let meets = |i: &u32| rays[*i as usize].enter(&bb) < f64::INFINITY;
+            some.clear();
+            some.extend(which.iter().copied().filter(meets));
+            if !some.is_empty() {
+                f(id, &some)
             }
         });
     }
@@ -702,22 +832,10 @@ impl Index {
     /// Calls `f` once for every face whose box may be closer to `p` than the
     /// square root of `limit`, the closest first as far as the trees allow. `f`
     /// may lower the limit.
-    pub(crate) fn near(
-        &self,
-        body: &Body,
-        p: Vec3,
-        limit: &Cell<f64>,
-        mut f: impl FnMut(FaceId),
-    ) {
+    pub(crate) fn near(&self, body: &Body, p: Vec3, limit: &Cell<f64>, mut f: impl FnMut(FaceId)) {
         self.gather(body);
         for t in self.trees() {
-            let near = NearPoint::new(t, p);
-            let test = |q: &Quad| {
-                let d = near.test(q);
-                let far = limit.get().min(f32::MAX as f64);
-                (d.le(F4::splat(above(far))), d.array())
-            };
-            t.visit_nearest(test, limit, |i| {
+            t.near(p, limit, |i| {
                 if self.current(body, i) {
                     f(FaceId(i))
                 }
@@ -768,6 +886,7 @@ mod tests {
             let list = boxes(n, &mut r);
             let t = Tree::new(&list);
             assert_eq!(t.len(), n);
+            let mut all = Vec::new();
             for k in 0..300 {
                 let o = vec3(300.0, -200.0, 1000.0) + vec3(r.unit(), r.unit(), r.unit()) * 60.0;
                 let mut d = vec3(r.unit() - 0.5, r.unit() - 0.5, r.unit() - 0.5);
@@ -789,9 +908,10 @@ mod tests {
                 let loose = Ray::new(o, d.unit(), 1e-3);
                 let more = list.iter().filter(|(b, _)| loose.enter(b) < f64::INFINITY).count();
                 assert!(got.len() <= more);
+                all.push((NearRay::new(&t, &ray), got));
 
                 let near = NearPoint::new(&t, o);
-                let test = |q: &Quad| (15, near.test(q).array());
+                let test = |q: &Quad| (255, near.test(q).array());
                 let limit = Cell::new(f64::INFINITY);
                 let mut best = f64::INFINITY;
                 t.visit_nearest(test, &limit, |i| {
@@ -801,6 +921,16 @@ mod tests {
                 });
                 let want = list.iter().map(|(b, _)| b.dist2(o)).fold(f64::INFINITY, f64::min);
                 assert_eq!(best, want);
+            }
+            // All rays but a few at once.
+            let near: Vec<NearRay> = all.iter().map(|a| a.0).collect();
+            let which: Vec<u32> = (0..near.len() as u32).filter(|i| i % 7 != 3).collect();
+            let mut got = vec![BTreeSet::new(); near.len()];
+            t.visit_many(&near, &which, |i, some| {
+                some.iter().for_each(|&k| assert!(got[k as usize].insert(i)));
+            });
+            for (k, got) in got.iter().enumerate() {
+                assert!(if k % 7 == 3 { got.is_empty() } else { *got == all[k].1 });
             }
         }
     }

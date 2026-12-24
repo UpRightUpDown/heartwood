@@ -1,5 +1,5 @@
 use super::chart::{Chart, Loc, LoopChart, work_surface};
-use super::region::{Region, Spot};
+use super::region::{Places, Spot};
 use super::store::Store;
 use crate::cells::Cells;
 use crate::geom::{Curve, Surface};
@@ -79,7 +79,7 @@ pub struct Face {
     pub tag: u64,
     chart: OnceLock<Arc<Chart>>,
     bbox: OnceLock<Aabb>,
-    region: OnceLock<Box<Region>>,
+    places: OnceLock<Box<Places>>,
 }
 
 impl Clone for Face {
@@ -91,17 +91,13 @@ impl Clone for Face {
             tag: self.tag,
             chart: self.chart.clone(),
             bbox: self.bbox.clone(),
-            region: OnceLock::new(),
+            places: OnceLock::new(),
         }
     }
 }
 
 impl Face {
-    pub fn new(
-        surface: Surface,
-        sense: bool,
-        loops: impl IntoIterator<Item = Vec<Fin>>,
-    ) -> Face {
+    pub fn new(surface: Surface, sense: bool, loops: impl IntoIterator<Item = Vec<Fin>>) -> Face {
         Face::with_loops(surface, sense, loops.into_iter().map(Loop::from))
     }
     /// A face from loops that may be shared with another face.
@@ -117,7 +113,7 @@ impl Face {
             tag: 0,
             chart: OnceLock::new(),
             bbox: OnceLock::new(),
-            region: OnceLock::new(),
+            places: OnceLock::new(),
         }
     }
     pub fn with_tag(mut self, tag: u64) -> Face {
@@ -357,10 +353,8 @@ impl Body {
     pub fn chart(&self, f: FaceId) -> &Arc<Chart> {
         let face = self.face(f);
         face.chart.get_or_init(|| {
-            let surface = work_surface(
-                &face.surface,
-                face.fins().map(|fin| &*self.edge(fin.edge).geom),
-            );
+            let surface =
+                work_surface(&face.surface, face.fins().map(|fin| &*self.edge(fin.edge).geom));
             let loops =
                 face.loops.iter().map(|l| self.loop_chart(&surface, face.sense, l)).collect();
             Arc::new(Chart::from_loops(surface, face.sense, loops))
@@ -424,16 +418,21 @@ impl Body {
         Some(notes.cells.get_or_init(|| Arc::new(Cells::new(self))))
     }
 
+    #[inline]
+    pub(crate) fn places<'a>(&self, face: &'a Face) -> &'a Places {
+        face.places.get_or_init(|| Box::new(Places::new(self, face)))
+    }
+
     /// Locates a point of the surface of a face. The same answer as from the
     /// chart of the face, and quicker for the common kinds of face.
     #[inline]
     pub(crate) fn locate(&self, f: FaceId, p: Point, tol: f64) -> Spot {
-        let face = self.face(f);
-        let region = face.region.get_or_init(|| Box::new(Region::new(self, face)));
-        region.locate(p, tol).unwrap_or_else(|| match self.chart(f).locate(p, tol) {
-            Loc::In => Spot::In,
-            Loc::Out => Spot::Out,
-            Loc::On { .. } => Spot::On,
+        self.places(self.face(f)).locate(p, tol).unwrap_or_else(|| {
+            match self.chart(f).locate(p, tol) {
+                Loc::In => Spot::In,
+                Loc::Out => Spot::Out,
+                Loc::On { .. } => Spot::On,
+            }
         })
     }
 

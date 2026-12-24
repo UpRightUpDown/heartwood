@@ -253,7 +253,8 @@ impl Cells {
                     }
                     m
                 };
-                let mut parts = [list, &mut [], &mut [], &mut [], &mut [], &mut [], &mut [], &mut []];
+                let mut parts =
+                    [list, &mut [], &mut [], &mut [], &mut [], &mut [], &mut [], &mut []];
                 for ax in 0..3 {
                     for k in 0..1 << ax {
                         let list = std::mem::take(&mut parts[k]);
@@ -325,9 +326,10 @@ impl Cell {
             }
         }
         for k in 0..n {
-            let known = tests.iter().enumerate().find(|(j, t)| {
-                !close[k] && t.signs == signs[k] && clear[k] >> j & 1 == 1
-            });
+            let known = tests
+                .iter()
+                .enumerate()
+                .find(|(j, t)| !close[k] && t.signs == signs[k] && clear[k] >> j & 1 == 1);
             let side = match known {
                 Some((_, t)) => Some(if t.inside { Side::In } else { Side::Out }),
                 None => self.side(body, tests, row[k].p, tol),
@@ -350,8 +352,10 @@ impl Cell {
             let reach = if s.is_plane() { half.dot(n.abs()) } else { half.norm() };
             d.abs() <= reach + 2.0 * room && body.face_bbox(id).overlaps(&bb)
         };
-        let faces: SmallVec<[_; 3]> =
-            faces.filter(|(id, f)| enters(*id, &f.surface)).map(|(id, f)| (id, f.clone())).collect();
+        let faces: SmallVec<[_; 3]> = faces
+            .filter(|(id, f)| enters(*id, &f.surface))
+            .map(|(id, f)| (id, f.clone()))
+            .collect();
         let mut cell = Cell { mid, half, faces, kind: Kind::Hard };
         if cell.faces.len() > MANY && depth < DEPTH {
             cell.kind = Kind::Split(Default::default());
