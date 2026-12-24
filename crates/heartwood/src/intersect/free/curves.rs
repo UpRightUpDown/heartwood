@@ -291,11 +291,11 @@ impl Tracer<'_> {
             }
             (Against::Patches(b), 0 | 1) => {
                 let t = self.a.thread(c.a.patch, k, x[k]);
-                roots::on_patch(&t, b, c.b.patch, shift, self.noise)
+                roots::on_patch(&t, b, c.b.patch, shift, self.noise, [(0.0, 1.0); 3])
             }
             (Against::Patches(b), _) => {
                 let t = b.thread(c.b.patch, k, x[axis]);
-                roots::on_patch(&t, &self.a, c.a.patch, -shift, self.noise)
+                roots::on_patch(&t, &self.a, c.a.patch, -shift, self.noise, [(0.0, 1.0); 3])
             }
         }?;
         let mut best: Option<(f64, [f64; 4])> = None;

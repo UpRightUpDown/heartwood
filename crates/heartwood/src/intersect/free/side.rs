@@ -1,15 +1,20 @@
 //! A NURBS surface prepared for finding where another surface meets it.
 //!
 //! Every patch keeps its control points relative to a nearby origin, and
-//! bounds on its second derivatives. With those bounds a single evaluation in
-//! the middle of a cell says how far the rest of the cell can lie from the
-//! tangent plane there and how far its normals can turn. So cells cost no
-//! memory and no control points of their own.
+//! bounds on its second and third derivatives. With those bounds a single
+//! evaluation in the middle of a cell says how far the rest of the cell can lie
+//! from the tangent plane there and how far its normals can turn. So cells cost
+//! no memory and no control points of their own.
+//!
+//! The bounds depend on the direction. A surface bends mostly along its normal,
+//! and cells that lie side by side can only be told apart when that does not
+//! blur where they end.
 
 use crate::geom::nurbs::basis::{self, bernstein, weigh};
 use crate::geom::nurbs::{Hom, MAX_DEGREE, NurbsSurface, SurfaceD2};
 use crate::math::{Point, Vec3};
 use smallvec::SmallVec;
+use std::cell::OnceCell;
 
 /// Bounds on the second derivatives `uu`, `uv` and `vv` over a patch, with
 /// positions in the patch from 0 to 1 as parameters.
@@ -20,6 +25,17 @@ struct Bend {
     /// Their parts along the normal in the middle of the patch. This is what
     /// makes a surface curved. The rest only moves points around within it.
     up: [f64; 3],
+}
+
+/// Bounds on the third derivatives `uuu`, `uuv`, `uvv` and `vvv` over a patch.
+///
+/// Those of most surfaces have nearly the same direction everywhere. Over a
+/// plane grid, for example, only the height bends. So each bound has two parts:
+/// one along that direction and one across it.
+#[derive(Clone, Debug)]
+struct Third {
+    grain: Vec3,
+    size: [[f64; 2]; 4],
 }
 
 /// An edge drawn together to a point, as at the pole of a sphere.
@@ -50,6 +66,8 @@ pub struct Patch {
     /// The normal in the middle.
     up: Vec3,
     bend: Bend,
+    /// Found when first needed.
+    third: OnceCell<Third>,
     poles: SmallVec<[Pole; 1]>,
     /// Lengths of the first derivatives in the middle.
     pub size: [f64; 2],
@@ -97,9 +115,20 @@ pub struct Cell {
     pub turn_n: [f64; 2],
     /// Unit normal in the middle.
     pub n: Vec3,
+    /// Vectors in the tangent plane that give the parts of a step along `way`.
+    pub dual: [Vec3; 2],
     /// Bound on the tangent of the angle between `n` and the other normals of
     /// the cell. Infinite when nothing is known.
     pub tilt: f64,
+    /// Second derivatives `uu`, `uv` and `vv` in the middle times the half
+    /// sides. `None` at a pole.
+    pub bent: Option<[Vec3; 3]>,
+    /// With those, a cubic error is left: in the point, and in the first
+    /// derivatives times the half sides. Each has a part along `grain` and one
+    /// across it.
+    grain: Vec3,
+    rest: [f64; 2],
+    rest_d: [[f64; 2]; 2],
 }
 
 impl Cell {
@@ -118,11 +147,56 @@ impl Cell {
     pub fn radius(&self) -> f64 {
         self.d[0].norm() + self.d[1].norm() + self.off
     }
-    /// Distance from the parallelogram along the unit vector `d`.
+    /// How much the product of the vector `w` with the normal can change
+    /// within the cell, for a normal scaled to length one along `n`.
+    #[inline(always)]
+    pub fn lean(&self, w: Vec3) -> f64 {
+        // Normals stay perpendicular to both derivatives, so they lean along
+        // each of them by no more than that one leaves the plane.
+        let part =
+            |k: usize| w.dot(self.dual[k]).abs() * (self.turn_n[k] + self.tilt * self.turn[k]);
+        part(0) + part(1)
+    }
+    /// Distance from the parallelogram along the vector `d`, times its length.
     #[inline(always)]
     pub fn off_along(&self, d: Vec3) -> f64 {
-        let c = self.n.dot(d);
-        c.abs() * self.off_n + (1.0 - c * c).max(0.0).sqrt() * self.off
+        let up = self.n.dot(d).abs();
+        let len = d.norm();
+        let flat = (len * len - up * up).max(0.0).sqrt();
+        let rough = up * self.off_n + flat * self.off;
+        match &self.bent {
+            Some([uu, uv, vv]) => {
+                let own = 0.5 * (uu.dot(d).abs() + vv.dot(d).abs()) + uv.dot(d).abs();
+                rough.min(own + self.part(self.rest, d))
+            }
+            None => rough,
+        }
+    }
+    /// A bound with a part along `grain` and one across, along the vector `d`.
+    #[inline(always)]
+    fn part(&self, [along, across]: [f64; 2], d: Vec3) -> f64 {
+        let c = self.grain.dot(d);
+        along * c.abs() + across * (d.norm2() - c * c).max(0.0).sqrt()
+    }
+    /// The cubic error of the point along `d`.
+    pub fn rest_along(&self, d: Vec3) -> f64 {
+        self.part(self.rest, d)
+    }
+    /// The cubic error of a derivative along `d`.
+    pub fn rest_d_along(&self, k: usize, d: Vec3) -> f64 {
+        self.part(self.rest_d[k], d)
+    }
+    /// Distance from the parallelogram along each axis.
+    #[inline(always)]
+    pub fn off_axes(&self) -> Vec3 {
+        match &self.bent {
+            Some([uu, uv, vv]) => {
+                let rest = [Vec3::X, Vec3::Y, Vec3::Z].map(|d| self.part(self.rest, d));
+                let own = (uu.abs() + vv.abs()) * 0.5 + uv.abs();
+                (own + Vec3::new(rest[0], rest[1], rest[2])).min(Vec3::splat(self.off))
+            }
+            None => Vec3::splat(self.off),
+        }
     }
 }
 
@@ -198,6 +272,24 @@ fn first(net: &[Hom], degree: [usize; 2], rational: bool, x: f64, y: f64) -> (Po
     (p, (xyz(&hu) - p * hu[3]) * w, (xyz(&hv) - p * hv[3]) * w)
 }
 
+/// The same with the second derivatives `uu`, `uv` and `vv`.
+#[inline(never)]
+fn second(net: &[Hom], degree: [usize; 2], rational: bool, x: f64, y: f64) -> [Vec3; 6] {
+    let all = basis::surface::<3, 6>(degree[0], degree[1], net, x, y);
+    if !rational {
+        return all.each_ref().map(xyz);
+    }
+    let [h, hu, hv, huu, huv, hvv] = all;
+    let w = 1.0 / h[3];
+    let p = xyz(&h) * w;
+    let du = (xyz(&hu) - p * hu[3]) * w;
+    let dv = (xyz(&hv) - p * hv[3]) * w;
+    let duu = (xyz(&huu) - du * (2.0 * hu[3]) - p * huu[3]) * w;
+    let duv = (xyz(&huv) - du * hv[3] - dv * hu[3] - p * huv[3]) * w;
+    let dvv = (xyz(&hvv) - dv * (2.0 * hv[3]) - p * hvv[3]) * w;
+    [p, du, dv, duu, duv, dvv]
+}
+
 /// Bounds on the second derivatives of a net with the `u` index fastest.
 fn bends(net: &[Hom], degree: [usize; 2], rational: bool, up: Vec3) -> Bend {
     let mut out = Bend::default();
@@ -211,52 +303,89 @@ fn bends(net: &[Hom], degree: [usize; 2], rational: bool, up: Vec3) -> Bend {
 
 /// Calls `f` with vectors whose convex hull holds the second derivatives `uu`
 /// (0), `uv` (1) and `vv` (2) all over the patch.
-fn second_derivatives(
-    net: &[Hom],
-    [p, q]: [usize; 2],
-    rational: bool,
-    mut f: impl FnMut(usize, Vec3),
-) {
-    let m = p + 1;
-    let (fp, fq) = (p as f64, q as f64);
-    if !rational {
-        let at = |k: usize| xyz(&net[k]);
-        for k in 0..net.len() {
-            let (i, j) = (k % m, k / m);
-            if i + 2 <= p {
-                f(0, ((at(k + 2) - at(k + 1)) - (at(k + 1) - at(k))) * (fp * (fp - 1.0)));
-            }
-            if i < p && j < q {
-                f(1, ((at(k + m + 1) - at(k + m)) - (at(k + 1) - at(k))) * (fp * fq));
-            }
-            if j + 2 <= q {
-                let d = (at(k + 2 * m) - at(k + m)) - (at(k + m) - at(k));
-                f(2, d * (fq * (fq - 1.0)));
-            }
-        }
-        return;
+fn second_derivatives(net: &[Hom], degree: [usize; 2], rational: bool, f: impl FnMut(usize, Vec3)) {
+    if rational { quotients(net, degree, 2, f) } else { differences(net, degree, 2, f) }
+}
+
+fn third_derivatives(net: &[Hom], degree: [usize; 2], rational: bool) -> Third {
+    let mut all: SmallVec<[(usize, Vec3); 32]> = SmallVec::new();
+    let f = |k: usize, d: Vec3| all.push((k, d));
+    if rational {
+        quotients(net, degree, 3, f)
+    } else {
+        differences(net, degree, 3, f)
     }
-    // With H = (X, w) the point is X / w. Its derivative is A / w^2 with
-    // A = Xu w - X wu, and the second one is (Au w - 2 A wu) / w^3. All of these
-    // are polynomials, so the coefficients of the last one and those of w^3
-    // give a bound without any loss from adding up parts.
-    let h = Scaled::new([p, q], net);
-    let w = h.map(|h| h[3]);
-    let cube = w.times(&w).times(&w);
-    let x = h.map(xyz);
-    for axis in 0..2 {
-        if h.degree[axis] == 0 {
+    let longest = all.iter().fold(Vec3::ZERO, |a, d| if d.1.norm2() > a.norm2() { d.1 } else { a });
+    let grain = longest.try_unit().unwrap_or(Vec3::Z);
+    let mut size = [[0.0f64; 2]; 4];
+    for (k, d) in all {
+        let along = d.dot(grain);
+        size[k][0] = size[k][0].max(along.abs());
+        size[k][1] = size[k][1].max((d - grain * along).norm());
+    }
+    Third { grain, size }
+}
+
+/// The control points of all derivatives of the given order. Each is passed on
+/// with the number of times that it is taken along `v`.
+fn differences(net: &[Hom], degree: [usize; 2], order: usize, mut f: impl FnMut(usize, Vec3)) {
+    let own: SmallVec<[Vec3; 16]> = net.iter().map(xyz).collect();
+    for along_v in 0..=order {
+        let times = [order - along_v, along_v];
+        if times[0] > degree[0] || times[1] > degree[1] {
             continue;
         }
-        let dw = w.derivative(axis);
-        let first = w.times(&x.derivative(axis)).minus(&dw.times(&x), 1.0);
-        for other in axis..2 {
-            if h.degree[other] == 0 {
-                continue;
+        let mut c = own.clone();
+        let [mut m, mut n] = [degree[0] + 1, degree[1] + 1];
+        for _ in 0..times[0] {
+            let k = (m - 1) as f64;
+            for j in 0..n {
+                for i in 0..m - 1 {
+                    c[j * (m - 1) + i] = (c[j * m + i + 1] - c[j * m + i]) * k;
+                }
             }
-            let bend = w.times(&first.derivative(other));
-            let n = bend.minus(&w.derivative(other).times(&first), 2.0).raise(cube.degree);
-            n.c.iter().zip(&cube.c).for_each(|(n, w)| f(axis + other, *n / *w));
+            m -= 1;
+        }
+        for _ in 0..times[1] {
+            let k = (n - 1) as f64;
+            for i in 0..(n - 1) * m {
+                c[i] = (c[i + m] - c[i]) * k;
+            }
+            n -= 1;
+        }
+        c[..m * n].iter().for_each(|d| f(along_v, *d));
+    }
+}
+
+/// The same for a rational net.
+///
+/// With H = (X, w) the point is X / w. Its derivative is A / w^2 with
+/// A = Xu w - X wu, the second one is B / w^3 with B = Au w - 2 A wu, and so on.
+/// All of these are polynomials, so the coefficients of the last one and those
+/// of the power of w give a bound without any loss from adding up parts.
+fn quotients(net: &[Hom], degree: [usize; 2], order: usize, mut f: impl FnMut(usize, Vec3)) {
+    let h = Scaled::new(degree, net);
+    let w = h.map(|h| h[3]);
+    let mut power = w.times(&w);
+    for _ in 1..order {
+        power = power.times(&w);
+    }
+    let dw = [0, 1].map(|k: usize| (degree[k] > 0).then(|| w.derivative(k)));
+    let next = |x: &Scaled<Vec3>, axis: usize, k: f64| {
+        let dw = dw[axis].as_ref()?;
+        // The derivative of a constant is left out, not zero.
+        (x.degree[axis] > 0).then(|| w.times(&x.derivative(axis)).minus(&dw.times(x), k))
+    };
+    let x = h.map(xyz);
+    for along_v in 0..=order {
+        let mut d = Some(x.map(|x| *x));
+        for k in 0..order {
+            let axis = usize::from(k >= order - along_v);
+            d = d.and_then(|d| next(&d, axis, (k + 1) as f64));
+        }
+        if let Some(d) = d {
+            let d = d.raise(power.degree);
+            d.c.iter().zip(&power.c).for_each(|(d, w)| f(along_v, *d / *w));
         }
     }
 }
@@ -514,6 +643,7 @@ impl<'a> Side<'a> {
             range: [self.range(0, i), self.range(1, j)],
             degree,
             bend: bends(&net, degree, rational, up),
+            third: OnceCell::new(),
             net,
             rational,
             up,
@@ -650,41 +780,65 @@ impl<'a> Side<'a> {
     /// Everything about a cell from one evaluation in its middle.
     pub fn cell(&self, patch: u32, mid: [f64; 2], half: [f64; 2]) -> Cell {
         let k = &self.patches[patch as usize];
-        let (p, du, dv) = first(&k.net, k.degree, k.rational, mid[0], mid[1]);
+        let [p, du, dv, bent @ ..] = second(&k.net, k.degree, k.rational, mid[0], mid[1]);
         let d = [du * half[0], dv * half[1]];
         let mut way = d;
         let [h0, h1] = half;
-        let off = |b: &[f64; 3]| 0.5 * (b[0] * h0 * h0 + b[2] * h1 * h1) + b[1] * h0 * h1;
         let turn = |b: &[f64; 3], axis: usize| {
             if axis == 0 { h0 * (b[0] * h0 + b[1] * h1) } else { h1 * (b[1] * h0 + b[2] * h1) }
         };
-        let all = k.fade(k.bend.all, |b| &b.all, mid, half);
-        let up = k.fade(k.bend.up, |b| &b.up, mid, half);
-        let mut turns = [[turn(&all, 0), turn(&all, 1)], [turn(&up, 0), turn(&up, 1)]];
-        for e in &k.poles {
-            // With poles at both ends the nearer one counts.
-            if k.poles.iter().any(|o| o.axis == e.axis && o.far != e.far)
-                && e.far != (mid[1 - e.axis] > 0.5)
-            {
-                continue;
-            }
+        // Away from a pole the derivatives change little within a cell, so only
+        // cells close to one need its other patch.
+        let poles: SmallVec<[&Pole; 2]> = (k.poles.iter())
+            .filter(|e| {
+                let c = 1 - e.axis;
+                let from = if e.far { 1.0 - mid[c] } else { mid[c] };
+                // With poles at both ends the nearer one counts.
+                let both = k.poles.iter().any(|o| o.axis == e.axis && o.far != e.far);
+                from < 3.0 * half[c] && (!both || e.far == (mid[c] > 0.5))
+            })
+            .collect();
+        for e in &poles {
             let (_, ru, rv) = first(&e.net, k.degree, k.rational, mid[0], mid[1]);
             way[e.axis] = if e.axis == 0 { ru * h0 } else { rv * h1 };
-            turns[0][e.axis] = turn(&e.bend.all, e.axis);
-            turns[1][e.axis] = turn(&e.bend.up, e.axis);
         }
         let len = [way[0].norm(), way[1].norm()];
         let cross = way[0].cross(way[1]);
         let area = cross.norm();
         let n = if area > 1e-300 { cross / area } else { Vec3::ZERO };
-        // A vector with a part `x` along the middle normal and at most `y` in
-        // all has at most this along `n`.
+        let dual = [way[1].cross(n) / area, n.cross(way[0]) / area];
+        // Bounds on the second derivatives, in all and along the normal here.
+        // One comes from the whole patch. A vector with a part `x` along the
+        // middle normal and at most `y` in all has at most this along `n`.
         let c = n.dot(k.up).abs().min(1.0);
         let s = (1.0 - c * c).sqrt();
         let along = |up: f64, all: f64| (c * up + s * all).min(all);
-        let turn = turns[0];
-        let turn_n = [along(turns[1][0], turn[0]), along(turns[1][1], turn[1])];
-        let off_all = off(&all);
+        let mut all = k.fade(k.bend.all, |b| &b.all, mid, half);
+        let up = k.fade(k.bend.up, |b| &b.up, mid, half);
+        let mut up: [f64; 3] = std::array::from_fn(|i| along(up[i], all[i]));
+        // The other one adds how much they change to what they are here.
+        let third = k.third.get_or_init(|| third_derivatives(&k.net, k.degree, k.rational));
+        let grain = third.grain;
+        let scale = [h0 * h0 * h0, h0 * h0 * h1, h0 * h1 * h1, h1 * h1 * h1];
+        // The third derivatives times the half sides, added up with weights.
+        let sum = |w: [f64; 4]| {
+            [0, 1].map(|p: usize| (0..4).map(|i| w[i] * scale[i] * third.size[i][p]).sum::<f64>())
+        };
+        let lift = n.dot(grain).abs();
+        let slant = (1.0 - lift * lift).max(0.0).sqrt();
+        for i in 0..3 {
+            let [x, y] = [0, 1].map(|p: usize| third.size[i][p] * h0 + third.size[i + 1][p] * h1);
+            all[i] = all[i].min(bent[i].norm() + (x * x + y * y).sqrt());
+            up[i] = up[i].min(bent[i].dot(n).abs() + lift * x + slant * y);
+        }
+        let mut turns = [[turn(&all, 0), turn(&all, 1)], [turn(&up, 0), turn(&up, 1)]];
+        for e in &poles {
+            let (all, up) = (turn(&e.bend.all, e.axis), turn(&e.bend.up, e.axis));
+            turns[0][e.axis] = all;
+            turns[1][e.axis] = along(up, all);
+        }
+        let [turn, turn_n] = turns;
+        let off = |b: &[f64; 3]| 0.5 * (b[0] * h0 * h0 + b[2] * h1 * h1) + b[1] * h0 * h1;
         // The normal must stay perpendicular to both derivatives. Theirs tilt
         // out of the plane by `turn_n` and move by `turn` within it.
         let room = area - turn[0] * len[1] - turn[1] * len[0] - turn[0] * turn[1];
@@ -699,14 +853,21 @@ impl<'a> Side<'a> {
             half,
             p,
             d,
-            off: off_all,
-            off_n: along(off(&up), off_all),
+            off: off(&all),
+            off_n: off(&up),
             way,
             len,
             turn,
             turn_n,
             n,
+            dual,
             tilt,
+            bent: poles
+                .is_empty()
+                .then(|| [bent[0] * (h0 * h0), bent[1] * (h0 * h1), bent[2] * (h1 * h1)]),
+            grain,
+            rest: sum([1.0 / 6.0, 0.5, 0.5, 1.0 / 6.0]),
+            rest_d: [sum([0.5, 1.0, 0.5, 0.0]), sum([0.0, 0.5, 1.0, 0.5])],
         }
     }
 
@@ -769,16 +930,8 @@ impl<'a> Side<'a> {
         let [(i, x), (j, y)] = at;
         let id = self.patch(i, j);
         let k = &self.patches[id as usize];
-        let [h, hu, hv, huu, huv, hvv] =
-            basis::surface::<3, 6>(k.degree[0], k.degree[1], &k.net, x, y);
+        let [p, du, dv, duu, duv, dvv] = second(&k.net, k.degree, k.rational, x, y);
         let scale = [0, 1].map(|a: usize| 1.0 / (k.range[a].1 - k.range[a].0));
-        let w = 1.0 / h[3];
-        let p = xyz(&h) * w;
-        let du = (xyz(&hu) - p * hu[3]) * w;
-        let dv = (xyz(&hv) - p * hv[3]) * w;
-        let duu = (xyz(&huu) - du * (2.0 * hu[3]) - p * huu[3]) * w;
-        let duv = (xyz(&huv) - du * hv[3] - dv * hu[3] - p * huv[3]) * w;
-        let dvv = (xyz(&hvv) - dv * (2.0 * hv[3]) - p * hvv[3]) * w;
         let d = SurfaceD2 {
             p,
             du: du * scale[0],
@@ -854,6 +1007,11 @@ mod tests {
                                 let n = n.unit();
                                 let cos = n.dot(c.n);
                                 assert!(n.cross(c.n).norm() <= c.tilt * cos + 1e-9, "{c:?}");
+                                let change = n / cos - c.n;
+                                for w in [c.way[0], c.way[1], Vec3::X, Vec3::Y, Vec3::Z] {
+                                    let w = w.reject(c.n);
+                                    assert!(change.dot(w).abs() <= c.lean(w) + 1e-9, "{c:?}");
+                                }
                             }
                         }
                     }
