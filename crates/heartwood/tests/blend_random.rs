@@ -224,10 +224,16 @@ fn run(seed: u64) -> Ran {
     };
     let clock = Instant::now();
     let got = blend(size);
+    let took = clock.elapsed();
     if trace {
-        eprintln!("took {:?}", clock.elapsed());
+        eprintln!("took {took:?}");
     }
     let what = || format!("seed {seed}, {} edges, size {size}, flat {flat}", edges.len());
+    // A blend takes less than a millisecond. The limit leaves room for a debug
+    // build on a busy machine.
+    if took > Duration::from_millis(500) {
+        panic!("{}: took {took:?}", what());
+    }
     if trace {
         eprintln!("{:?}", got.as_ref().map(|c| (c.face_count(), c.edge_count())));
     }
@@ -515,11 +521,11 @@ fn watch_panics() {
 }
 
 /// Seeds that once gave a wrong body. A plain run does them as well.
-const ONCE_WRONG: [u64; 36] = [
+const ONCE_WRONG: [u64; 37] = [
     1810, 7378, 8887, 11750, 12470, 14932, 24531, 25180, 35290, 36467, 1210075, 1400528, 1402188,
     1403091, 1403447, 1404855, 1419272, 1435077, 1435885, 1441786, 1469878, 1471878, 1471909,
     1492374, 1493241, 1502866, 1599032, 1648830, 1684553, 1687838, 1840540, 1861220, 1884882,
-    1885876, 1914850, 1950894,
+    1885876, 1914850, 1950894, 2119569,
 ];
 
 #[test]
@@ -530,7 +536,7 @@ fn random_blends_are_sound_or_refused() {
     let old: &[u64] = if std::env::var("BLEND_FROM").is_ok() { &[] } else { &ONCE_WRONG };
     let threads = std::thread::available_parallelism().map_or(1, |n| n.get() / 2).max(1) as u64;
     type Kinds = BTreeMap<String, (usize, Vec<u64>)>;
-    // A case that takes long is as bad as a wrong one, so say which it is.
+    // A case that never ends is as bad as a wrong one, so say which it is.
     let at: Vec<AtomicU64> = (0..threads).map(|_| AtomicU64::new(u64::MAX)).collect();
     let done = AtomicBool::new(false);
     let work = |k: u64| {
@@ -572,7 +578,7 @@ fn random_blends_are_sound_or_refused() {
                 let seed = a.load(Ordering::Relaxed);
                 if seed != l.0 {
                     *l = (seed, Instant::now());
-                } else if seed != u64::MAX && l.1.elapsed() > Duration::from_secs(5) {
+                } else if seed != u64::MAX && l.1.elapsed() > Duration::from_secs(30) {
                     eprintln!("seed {seed} does not finish");
                     std::process::exit(3);
                 }

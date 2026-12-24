@@ -388,13 +388,24 @@ impl Job<'_> {
         // This only decides between several curves, because a face can also have
         // grown where a wall was taken out. Where it does not help either, the
         // strip ends at the first one that it comes to.
-        let ways = ends.map(|e| e.and_then(|(u, t)| self.side_way(s, id, u, t)));
+        let ways = ends.map(|e| {
+            let (u, t) = e?;
+            Some((self.side_way(s, id, u, t), self.way_back(u, t)))
+        });
+        let fits = |way: &Option<(Option<Vec3>, Vec3)>, d: Vec3| {
+            let Some((side, back)) = way else { return true };
+            let x = side.map_or(0.0, |w| w.dot(d));
+            // A round leaves its contact curve along the face beside it. So it
+            // starts out along the edge, towards the corner.
+            let y = back.dot(d);
+            if x.abs() <= 1e-4 && y.abs() > 0.99 { y > 0.0 } else { x > -FLAT }
+        };
         let mid = 0.5 * (s.geom.t0 + s.geom.t1);
         let away = if s.station(v, mid) < mid { -1.0 } else { 1.0 };
         choose(&s.surface, &self.body.face(id).surface, [p, q], v, |c, t0, t1, fwd| {
             let (d0, d1) = (c.tangent(t0), -c.tangent(t1));
             let out = if fwd { [d0, d1] } else { [d1, d0] };
-            let good = ways.iter().zip(out).all(|(w, d)| w.is_none_or(|w| w.dot(d) > -FLAT));
+            let good = ways.iter().zip(out).all(|(w, d)| fits(w, d));
             let m = c.eval(0.5 * (t0 + t1));
             s.shows(m, 1e-6).then(|| (good, away * s.station(m, mid) * s.speed()))
         })
@@ -419,6 +430,15 @@ impl Job<'_> {
             return None;
         }
         Some(if (rise < 0.0) == s.convex { inside } else { -inside })
+    }
+
+    /// The direction along an edge from the parameter `t` back to the vertex of
+    /// its spoke.
+    fn way_back(&self, u: Spoke, t: f64) -> Vec3 {
+        let g = &self.body.edge(u.edge).geom;
+        let v = if u.end == 0 { g.t0 } else { g.t1 };
+        let d = g.curve.tangent(t);
+        if v < t { -d } else { d }
     }
 
     /// Ends one strip on the faces across its vertex. The strip is spoke 0.
