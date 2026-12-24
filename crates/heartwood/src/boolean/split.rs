@@ -212,10 +212,10 @@ fn split_face(ar: &Arrangement, f: usize) -> Result<SmallVec<[Frag; 1]>, Boolean
     let near_hole = |bb: &Aabb| match &holes {
         Some(t) => {
             let any = Cell::new(false);
-            t.visit(|b| !any.get() && b.grow(ar.tol).overlaps(bb), |_| any.set(true));
+            t.visit(|b| !any.get() && b.grow(ar.slack).overlaps(bb), |_| any.set(true));
             any.get()
         }
-        None => boxes.iter().any(|b| b.0.grow(ar.tol).overlaps(bb)),
+        None => boxes.iter().any(|b| b.0.grow(ar.slack).overlaps(bb)),
     };
     let mut frags: SmallVec<[Frag; 1]> =
         names.iter().map(|_| Frag { side: af.side, id: af.id, ..Default::default() }).collect();

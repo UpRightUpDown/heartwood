@@ -142,6 +142,9 @@ impl Piece {
 pub struct Arrangement<'a> {
     pub bodies: [&'a Body; 2],
     pub tol: f64,
+    /// How far boxes have to reach. An edge may be some tolerances off its faces,
+    /// and boxes are made of edges, so with `tol` alone they can miss a contact.
+    pub slack: f64,
     pub faces: Vec<AFace<'a>>,
     pub face_ix: [IdMap<u32, u32>; 2],
     pub edges: Vec<AEdge<'a>>,
@@ -185,6 +188,7 @@ pub fn arrange<'a>(a: &'a Body, b: &'a Body, tol: f64) -> Result<Arrangement<'a>
     let mut ar = Arrangement {
         bodies: [a, b],
         tol,
+        slack: tol + 8.0 * crate::TOL,
         faces: Vec::new(),
         face_ix: Default::default(),
         edges: Vec::new(),
@@ -199,7 +203,7 @@ pub fn arrange<'a>(a: &'a Body, b: &'a Body, tol: f64) -> Result<Arrangement<'a>
     let pairs = ar.face_pairs();
     let met: Vec<SurfacePair> = map(&pairs, 100, |&(x, y)| {
         let (f, g) = (&ar.faces[x as usize], &ar.faces[y as usize]);
-        let region = f.bbox.grow(tol).intersection(g.bbox.grow(tol));
+        let region = f.bbox.grow(ar.slack).intersection(g.bbox.grow(ar.slack));
         intersect_surfaces(&f.face.surface, &g.face.surface, &region, tol)
     });
     for (&(x, y), m) in pairs.iter().zip(&met) {
@@ -281,7 +285,7 @@ impl<'a> Arrangement<'a> {
     /// Pairs of faces that may touch, as indices into `faces`.
     fn face_pairs(&mut self) -> Vec<(u32, u32)> {
         let [a, b] = self.bodies;
-        let tol = self.tol;
+        let tol = self.slack;
         let abox = a.bbox();
         let theirs: Vec<(FaceId, &Face)> = b
             .faces()
@@ -306,7 +310,7 @@ impl<'a> Arrangement<'a> {
 
     /// Crossings of edges with faces of the other body.
     fn edge_events(&mut self, pairs: &[(u32, u32)], met: &[SurfacePair]) -> Vec<Event> {
-        let tol = self.tol;
+        let tol = self.slack;
         // Which edge has to be tested against which face, each once.
         let mut asks = vec![0; self.faces.len()];
         for &(x, y) in pairs {
@@ -452,7 +456,7 @@ impl<'a> Arrangement<'a> {
         let face = &self.faces[g as usize];
         let body = self.bodies[face.side as usize];
         let mut near: SmallVec<[(u32, u32); 16]> = SmallVec::new();
-        face.chart.fins_near(&geom.bbox.grow(tol), asks, |lp, fin, _| near.push((lp, fin)));
+        face.chart.fins_near(&geom.bbox.grow(self.slack), asks, |lp, fin, _| near.push((lp, fin)));
         // The order does not depend on whether the face has a tree.
         near.sort_unstable();
         for (lp, fin) in near {
@@ -917,7 +921,7 @@ impl<'a> Arrangement<'a> {
     /// Faces of a body whose box is at a point.
     fn around(&self, side: usize, p: Point, mut visit: impl FnMut(u32)) {
         let body = self.bodies[side];
-        body.index.overlapping(body, &Aabb { min: p, max: p }.grow(self.tol), |f| {
+        body.index.overlapping(body, &Aabb { min: p, max: p }.grow(self.slack), |f| {
             if let Some(&f) = self.face_ix[side].get(&f.0) {
                 visit(f);
             }
@@ -1029,8 +1033,8 @@ impl<'a> Arrangement<'a> {
         ts.sort_unstable_by(|a, b| a.0.total_cmp(&b.0));
         let inside = |t: f64| {
             let m = c.curve.eval(t);
-            f.bbox.grow(self.tol).contains(m)
-                && g.bbox.grow(self.tol).contains(m)
+            f.bbox.grow(self.slack).contains(m)
+                && g.bbox.grow(self.slack).contains(m)
                 && f.chart.locate(m, self.tol) == Loc::In
                 && g.chart.locate(m, self.tol) == Loc::In
         };

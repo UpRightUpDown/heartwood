@@ -875,7 +875,10 @@ impl Chart {
             return Some(true);
         }
         let c = self.coords(false);
-        if c.s.is_plane() && !self.bbox.grow(1e-9).contains(p) {
+        // The box is made of the edges, which may lie off the surface, and so may
+        // the point. Only what is far away is settled here.
+        let room = 1e-4 + 1e-2 * self.bbox.diagonal();
+        if c.s.is_plane() && !self.bbox.grow(room).contains(p) {
             return Some(false);
         }
         let (a, b) = c.at(p);
@@ -883,6 +886,8 @@ impl Chart {
             return self.side_on_ring(a, b);
         }
         if let Some((tree, refs)) = self.index.tree.get().filter(|_| !self.closed_columns()) {
+            // The ray runs in the surface, however far the point is off it.
+            let p = c.s.eval(vec2(a, b));
             let pad = 1e-6 + 1e-9 * p.norm();
             let up = Ray::new(p, c.s.normal(p).cross(c.a_dir(p)), pad);
             let mut hits: SmallVec<[Hit; 16]> = SmallVec::new();
@@ -995,8 +1000,8 @@ impl Chart {
             segs.filter(|s| s.da.abs() > CLEAR).find_map(|s| {
                 let hits = self.column(s.a0 + 0.4871 * s.da, swap);
                 let far = |x: f64, y: f64| angle_diff(x, y).abs() > CLEAR;
-                let mut each = hits.iter().enumerate();
-                let clear = each.all(|(i, h)| far(h.b, y) && hits[..i].iter().all(|g| far(h.b, g.b)));
+                let alone = |i: usize| hits[..i].iter().all(|g| far(hits[i].b, g.b));
+                let clear = (0..hits.len()).all(|i| far(hits[i].b, y) && alone(i));
                 if clear { self.first_above(&hits, y, swap) } else { None }
             })
         })
@@ -1307,8 +1312,8 @@ impl Chart {
                 // The first one goes to the place and the second one comes back.
                 for (b, up) in strands.into_iter().zip([before, !before]) {
                     let off = |k: usize| angle_diff(hits[k].b, b).abs();
-                    let own = |k: &usize| hits[*k].lp == t.lp && hits[*k].up == up && at[*k].is_none();
-                    let own = (0..hits.len()).filter(own);
+                    let own = (0..hits.len()).filter(|&k| hits[k].lp == t.lp && hits[k].up == up);
+                    let own = own.filter(|&k| at[k].is_none());
                     if let Some(k) = own.min_by(|&j, &k| off(j).total_cmp(&off(k))) {
                         at[k] = Some(b);
                     }

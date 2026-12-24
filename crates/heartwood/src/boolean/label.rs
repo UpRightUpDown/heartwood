@@ -56,7 +56,7 @@ pub fn label(ar: &Arrangement, fr: &mut Frags, op: Op) -> Result<Keep, BooleanEr
     };
 
     // A fragment that reaches out of the box of the other body is outside.
-    let boxes = [ar.bodies[1].bbox().grow(ar.tol), ar.bodies[0].bbox().grow(ar.tol)];
+    let boxes = [1, 0].map(|s: usize| ar.bodies[s].bbox().grow(ar.slack));
     let far = map(&fr.frags, 50, |f| reaches_out(ar, f, &boxes[f.side as usize]));
     for k in (0..n).filter(|&k| far[k]) {
         note(k as u32, State::Out, &fr.frags)?;
@@ -198,7 +198,7 @@ fn add_far_faces(ar: &Arrangement, fr: &mut Frags) {
     }
     for s in 0..2 {
         let body = ar.bodies[s];
-        let bb = ar.bodies[1 - s].bbox().grow(ar.tol);
+        let bb = ar.bodies[1 - s].bbox().grow(ar.slack);
         let mut list: Vec<FaceId> = Vec::new();
         body.index.overlapping(body, &bb, |f| {
             if !ar.face_ix[s].contains_key(&f.0) {

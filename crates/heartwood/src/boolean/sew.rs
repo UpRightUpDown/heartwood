@@ -608,7 +608,8 @@ impl Sew<'_> {
         // but they still match like brackets. Without such a face they have to
         // alternate.
         let of = self.fr.of_fin.get(p);
-        let past = of.is_some_and(|of| (0..of.len()).any(|i| of[i] == NONE && piece.fins[i].inner));
+        let goes_past = |of: &[u32]| (0..of.len()).any(|i| of[i] == NONE && piece.fins[i].inner);
+        let past = of.is_some_and(|of| goes_past(of));
         let starts = |i: usize| list[order[i % n]].1;
         let mut out: SmallVec<[(usize, usize); 2]> = SmallVec::new();
         if !past && (0..n).any(|i| starts(i) == starts(i + 1)) {
