@@ -145,17 +145,39 @@ impl Curve {
                 self.newton_project(p, asinh(q.dot(f.y) / b))
             }
             Curve::Section(s) => {
-                let mut best = (f64::INFINITY, 0.0);
-                for w in s.nodes.windows(2) {
+                type Two = [super::section::Node];
+                let near = |w: &Two| {
                     let e = w[1].p - w[0].p;
                     let k = ((p - w[0].p).dot(e) / e.norm2().max(1e-300)).clamp(0.0, 1.0);
-                    let d = (w[0].p + e * k).dist2(p);
+                    ((w[0].p + e * k).dist(p), w[0].t + k * (w[1].t - w[0].t))
+                };
+                // How far the arc can be from its chord. The cubic stays between its
+                // control points.
+                let bulge = |w: &Two| {
+                    let (e, h) = (w[1].p - w[0].p, (w[1].t - w[0].t) / 3.0);
+                    let off = w[0].d.cross(e).norm2().max(w[1].d.cross(e).norm2());
+                    h * (off / e.norm2().max(1e-300)).sqrt()
+                };
+                let all: SmallVec<[(f64, f64); 64]> = s.nodes.windows(2).map(near).collect();
+                let nearest = all.iter().fold(f64::INFINITY, |x, c| x.min(c.0));
+                let first = all.iter().position(|c| c.0 == nearest).unwrap_or(0);
+                let reach = nearest + bulge(&s.nodes[first..]);
+                let (t0, t1) = s.domain();
+                let mut best = (f64::INFINITY, lo);
+                for (i, &(d, t)) in all.iter().enumerate() {
+                    // Two chords that are closest where they meet give the same start.
+                    let again = i > 0 && all[i - 1].1 == t;
+                    if again || d > reach + bulge(&s.nodes[i..]) {
+                        continue;
+                    }
+                    let t = self.newton_project(p, t);
+                    let t = if s.closed { poly_wrap(t, lo, t1) } else { t.clamp(t0, t1) };
+                    let d = self.eval(t).dist2(p);
                     if d < best.0 {
-                        best = (d, w[0].t + k * (w[1].t - w[0].t));
+                        best = (d, t);
                     }
                 }
-                let t = self.newton_project(p, best.1);
-                if s.closed { poly_wrap(t, lo, s.domain().1) } else { t.clamp(s.domain().0, s.domain().1) }
+                best.1
             }
             Curve::Nurbs(s) => {
                 let (a, b) = s.domain();
@@ -170,9 +192,13 @@ impl Curve {
             let (c, d) = self.d1(t);
             let r = c - p;
             // Gauss-Newton with the curvature term when it helps convergence.
-            let mut den = d.norm2();
-            let full = den + r.dot(self.d2(t));
-            if full > 0.25 * den {
+            let (mut den, bend) = (d.norm2(), self.d2(t));
+            let full = den + r.dot(bend);
+            // Near the centre of the bend it helps a lot, once the step is so short that
+            // the curve hardly turns.
+            let step = r.dot(d) / full;
+            let short = step * step * bend.norm2() < 0.04 * den;
+            if full > 0.25 * den || full > 0.0 && short {
                 den = full;
             }
             let step = r.dot(d) / den.max(1e-300);
@@ -496,6 +522,7 @@ fn ellipse_angle(x: f64, y: f64, a: f64, b: f64) -> f64 {
 mod tests {
     use super::*;
     use crate::geom::Surface;
+    use crate::intersect::{SurfacePair, intersect_surfaces};
     use crate::math::poly::zeros;
     use crate::math::vec::vec3;
 
@@ -516,6 +543,30 @@ mod tests {
                     .map(|i| c.eval(-10.0 + i as f64 * 1e-3).dist(q))
                     .fold(f64::INFINITY, f64::min);
                 assert!(d <= best + 1e-9, "{c:?} {q:?}: {d} vs {best}");
+            }
+        }
+    }
+
+    /// Where two equal cylinders nearly meet, two parts of their common curve run past
+    /// each other. The chord of one can be closer while the arc of the other is.
+    #[test]
+    fn projection_picks_the_right_one_of_two_close_arcs() {
+        let a = Surface::Cylinder { f: Frame::WORLD, r: 1.0 };
+        let b = Surface::Cylinder { f: Frame::from_z(vec3(0.0, 0.3, 0.0), Vec3::X), r: 1.0 };
+        let region = Aabb { min: Vec3::splat(-5.0), max: Vec3::splat(5.0) };
+        let SurfacePair::Meets { curves, .. } = intersect_surfaces(&a, &b, &region, 1e-7) else {
+            panic!()
+        };
+        let mut r = crate::audit::Rng::new(7);
+        for c in &curves {
+            let n = 4000;
+            let on: Vec<Point> =
+                (0..n).map(|i| c.curve.eval(c.t0 + (c.t1 - c.t0) * i as f64 / n as f64)).collect();
+            for _ in 0..400 {
+                let q = vec3(3.0 * r.unit() - 1.5, 2.0 * r.unit() - 1.0, 2.0 * r.unit() - 1.0);
+                let best = on.iter().fold(f64::INFINITY, |x, p| x.min(p.dist(q)));
+                let d = c.curve.eval(c.curve.project(q, c.t0)).dist(q);
+                assert!(d <= best + 1e-9, "{q:?}: {d} and not {best}");
             }
         }
     }
