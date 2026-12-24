@@ -4,7 +4,7 @@ use super::Samples;
 use super::bend::Shape;
 use super::cut::{Corner, Loop, area2, cut, unroll, winding};
 use super::free::mesh_free;
-use super::refine::{Net, Skin};
+use super::refine::{Net, Skin, peak};
 use super::triangulate::{Sweep, Tangled, orient2d};
 use crate::geom::curve::arc_step;
 use crate::geom::{Curve, Surface};
@@ -36,6 +36,24 @@ pub struct Part {
     pub tri_normals: Vec<[u32; 3]>,
     pub faces: Vec<FaceId>,
     pub bad: Vec<FaceId>,
+}
+
+impl Part {
+    /// How much there is of everything, to go back to with [`Self::truncate`].
+    fn mark(&self) -> [usize; 4] {
+        [
+            self.points.len(),
+            self.normals.len(),
+            self.tris.len(),
+            self.tri_normals.len(),
+        ]
+    }
+    fn truncate(&mut self, mark: [usize; 4]) {
+        self.points.truncate(mark[0]);
+        self.normals.truncate(mark[1]);
+        self.tris.truncate(mark[2]);
+        self.tri_normals.truncate(mark[3]);
+    }
 }
 
 /// Memory that is reused from face to face, and from one call to the next.
@@ -87,18 +105,25 @@ pub fn vec(p: [f64; 3]) -> Point {
 /// Appends the triangles of a face. A face that cannot be laid out properly
 /// still gets triangles that join its neighbours, and is noted in `part.bad`.
 pub fn mesh_face(sh: &Shared, id: FaceId, face: &Face, part: &mut Part, w: &mut Work) {
-    let mark = (
-        part.points.len(),
-        part.normals.len(),
-        part.tris.len(),
-        part.tri_normals.len(),
-    );
+    let mark = part.mark();
     let mut upright = true;
     let done = match &face.surface {
         Surface::Plane(f) => plane(sh, face, f, part, w),
         Surface::Nurbs(s) => match sh.shapes[id.0 as usize] {
             Shape::Flat => plane(sh, face, s.frame(), part, w),
-            shape => mesh_free(sh, face, s, shape, part, w).map(|ok| upright = ok),
+            shape => {
+                // Where a triangle comes out turned over, points inside the
+                // face that are closer together almost always help.
+                let mut done = Err(Tangled);
+                for closer in [1.0, 0.4, 0.16] {
+                    part.truncate(mark);
+                    done = mesh_free(sh, face, s, shape, closer, part, w);
+                    if done == Ok(true) {
+                        break;
+                    }
+                }
+                done.map(|ok| upright = ok)
+            }
         },
         s => match walls(sh, face, s, part) {
             Some(()) => Ok(()),
@@ -109,10 +134,7 @@ pub fn mesh_face(sh: &Shared, id: FaceId, face: &Face, part: &mut Part, w: &mut 
         part.bad.push(id);
     }
     if done.is_err() {
-        part.points.truncate(mark.0);
-        part.normals.truncate(mark.1);
-        part.tris.truncate(mark.2);
-        part.tri_normals.truncate(mark.3);
+        part.truncate(mark);
         fans(sh, face, part, w);
         part.bad.push(id);
     }
@@ -870,11 +892,13 @@ struct FaceSkin<'a, 'b> {
 }
 
 impl Skin for FaceSkin<'_, '_> {
-    fn gap(&self, c: &[u32]) -> f64 {
-        let sum = c.iter().fold(Vec3::ZERO, |a, &i| {
-            a + self.sheet.pos(self.corners[i as usize].id)
-        });
-        self.sheet.s.dist(sum / c.len() as f64)
+    fn gap(&self, a: u32, b: u32) -> f64 {
+        let p = |i: u32| self.sheet.pos(self.corners[i as usize].id);
+        self.sheet.s.dist((p(a) + p(b)) / 2.0)
+    }
+    fn inside(&self, t: [u32; 3], g: [f64; 3]) -> f64 {
+        let [a, b, c] = t.map(|i| self.sheet.pos(self.corners[i as usize].id));
+        peak(g).max(self.sheet.s.dist((a + b + c) / 3.0).abs())
     }
     fn made(&mut self, q: Vec2) {
         let c = self.sheet.make(vec2(q.x * self.step.x, q.y * self.step.y));

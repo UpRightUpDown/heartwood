@@ -10,6 +10,7 @@ mod cut;
 pub mod export;
 mod face;
 mod free;
+mod over;
 mod refine;
 mod rows;
 mod steps;
@@ -162,7 +163,7 @@ fn attempt(body: &Body, opt: &MeshOptions, finer: &[u8], parallel: bool, out: &m
     };
     let parts: Vec<Part> = 'parts: {
         #[cfg(feature = "parallel")]
-        if parallel && total + inner_total(body, opt.chord, angle) > SPLIT {
+        if parallel && total + inner_total(body, &shapes, opt.chord, angle) > SPLIT {
             use rayon::prelude::*;
             let weight = |f: &FaceId| {
                 let face = body.face(*f);
@@ -170,7 +171,8 @@ fn attempt(body: &Body, opt: &MeshOptions, finer: &[u8], parallel: bool, out: &m
                     .fins()
                     .map(|x| edges[x.edge.0 as usize].n as usize + 1)
                     .sum();
-                rim + 2 * face.loops.len() + inner_points(&face.surface, opt.chord, angle, rim)
+                let shape = shapes.get(f.0 as usize);
+                rim + 2 * face.loops.len() + inner_points(face, shape, opt.chord, angle, rim)
             };
             let weights: Vec<usize> = faces.iter().map(weight).collect();
             let mut runs = Vec::new();
@@ -297,9 +299,15 @@ fn doubly_curved(face: &Face, shape: Option<&Shape>) -> bool {
 
 /// Roughly how many points the inside of a face needs.
 #[cfg(feature = "parallel")]
-fn inner_points(s: &Surface, chord: f64, angle: f64, rim: usize) -> usize {
+fn inner_points(face: &Face, shape: Option<&Shape>, chord: f64, angle: f64, rim: usize) -> usize {
     let arc = |r: f64| crate::geom::curve::arc_step(r, 0.5 * chord, angle);
-    let full = match s {
+    let full = match &face.surface {
+        // The boundary says little here, since a patch with straight edges can
+        // be as bumpy as any. A point takes several times as long as on other
+        // surfaces, which counts too.
+        Surface::Nurbs(s) if shape == Some(&Shape::Curved) => {
+            return (bend::bulk(s) / chord) as usize;
+        }
         Surface::Sphere { r, .. } => 13.0 / crate::math::sq(arc(*r)),
         Surface::Torus { major, minor, .. } => 40.0 / (arc(major + minor) * arc(*minor)),
         _ => return 0,
@@ -313,11 +321,12 @@ fn inner_points(s: &Surface, chord: f64, angle: f64, rim: usize) -> usize {
 
 /// Points inside all faces, or enough of them to make splitting worthwhile.
 #[cfg(feature = "parallel")]
-fn inner_total(body: &Body, chord: f64, angle: f64) -> usize {
+fn inner_total(body: &Body, shapes: &[Shape], chord: f64, angle: f64) -> usize {
     let mut sum = 0;
-    for (_, f) in body.faces() {
+    for (id, f) in body.faces() {
         sum += inner_points(
-            &f.surface,
+            f,
+            shapes.get(id.0 as usize),
             chord,
             angle,
             if f.loops.is_empty() { 0 } else { 200 },
@@ -421,16 +430,21 @@ fn sample_edges(
                 body.get_face(u.face)
                     .is_some_and(|f| doubly_curved(f, shapes.get(u.face.0 as usize)))
             });
-            let fine = finer
-                .get(id.0 as usize)
-                .map_or(1.0, |&k| 0.125f64.powi(k as i32));
+            let level = finer.get(id.0 as usize).map_or(0, |&k| k as i32);
+            let fine = 0.125f64.powi(level);
             let chord = if round { 0.5 * chord } else { chord } * fine;
             let angle = angle * fine.sqrt();
+            // A face may twist along an edge that is straight.
+            let least = if level > 0 && round {
+                3f64.powi(level) / (g.t1 - g.t0)
+            } else {
+                0.0
+            };
             // A ring keeps its first point, other edges end in vertices.
             let ring = e.is_ring() as usize;
             let from = pos.len();
             match &g.curve {
-                Curve::Line { .. } if ring == 0 => {}
+                Curve::Line { .. } if ring == 0 && least == 0.0 => {}
                 Curve::Circle { f, r } => {
                     let step = crate::geom::curve::arc_step(*r, chord, angle);
                     let n = ((g.t1 - g.t0) / step - 1e-9).ceil().max(1.0) as usize;
@@ -442,7 +456,11 @@ fn sample_edges(
                     }));
                 }
                 curve => {
-                    let reach = Reach { chord, angle };
+                    let reach = Reach {
+                        chord,
+                        angle,
+                        least,
+                    };
                     let add = |p: Vec3| pos.push([p.x, p.y, p.z]);
                     steps.walk(curve, [g.t0, g.t1], reach, ring == 1, add);
                 }

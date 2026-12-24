@@ -8,10 +8,11 @@
 use super::bend::{Bend, Bends, Map, Shape};
 use super::cut::{Corner, Loop, area2, cut, unroll, winding};
 use super::face::{Part, Shared, Work, around, arr, arr32, heights, level, steady, vec};
-use super::refine::{Net, Skin};
-use super::rows::{Levels, Limits, NONE, Plan, Rows, Spot, arch, outward, tilted};
+use super::over::{Look, Spot, outward, tilted};
+use super::refine::{Net, Skin, TWIST, largest, peak};
+use super::rows::{Levels, Limits, NONE, Plan, Rows};
 use super::triangulate::{Sweep, Tangled, orient2d};
-use crate::geom::free::Free;
+use crate::geom::free::{Free, Pole};
 use crate::geom::nurbs::NurbsSurface;
 use crate::math::vec::vec2;
 use crate::math::{Point, Vec2, Vec3, angle_diff, sq};
@@ -43,14 +44,20 @@ struct Sheet<'a, 'b> {
     /// output.
     normals: Vec<Vec3>,
     base: usize,
+    /// Squared size of the surface, about.
+    size2: f64,
+    /// Places all over the surface with their parameters, made when needed.
+    grid: Vec<(Point, Vec2)>,
 }
 
-/// Returns whether all triangles face the right way.
+/// Triangulates a face. Returns whether all triangles face the right way. The
+/// rows of points inside follow the surface to `closer` times the chord height.
 pub fn mesh_free(
     sh: &Shared,
     face: &Face,
     s: &Free,
     shape: Shape,
+    closer: f64,
     part: &mut Part,
     w: &mut Work,
 ) -> Result<bool, Tangled> {
@@ -69,6 +76,8 @@ pub fn mesh_free(
         closed: [srf.closed_u(), srf.closed_v()],
         normals: Vec::new(),
         base,
+        size2: size2(srf),
+        grid: Vec::new(),
     };
     let mut feet = Vec::with_capacity(w.ids.len());
     for l in w.loops() {
@@ -92,11 +101,33 @@ pub fn mesh_free(
         }
     }
     let lim = sheet.limits(shape);
-    let left = sheet.fill(&bends, &lim, loops)?;
+    let rows = Limits {
+        height: lim.height * closer,
+        reach2: lim.reach2 * closer,
+        ..lim
+    };
+    let left = sheet.fill(&bends, &rows, loops)?;
     if left.is_empty() {
         return Ok(true);
     }
     sheet.rest(&bends, &lim, left, &mut w.sweep)
+}
+
+fn size2(srf: &NurbsSurface) -> f64 {
+    let ((u0, u1), (v0, v1)) = srf.domain();
+    let (a, b) = (srf.eval(u0, v0), srf.eval(u1, v1));
+    let m = srf.eval(0.5 * (u0 + u1), 0.5 * (v0 + v1));
+    a.dist2(m).max(b.dist2(m)).max(1e-300)
+}
+
+/// Places in the middle of even parts of each patch.
+fn spread(breaks: &[f64], degree: usize) -> Vec<f64> {
+    let n = (degree + 1).min((64 / (breaks.len() - 1)).max(1));
+    let part = |w: &[f64], k: usize| w[0] + (w[1] - w[0]) * (k as f64 + 0.5) / n as f64;
+    breaks
+        .windows(2)
+        .flat_map(|w| (0..n).map(move |k| part(w, k)))
+        .collect()
 }
 
 impl<'a> Sheet<'a, '_> {
@@ -167,7 +198,7 @@ impl<'a> Sheet<'a, '_> {
     }
 
     /// Finds the parameters and normals of the points of a loop.
-    fn feet(&self, ids: &[u32], out: &mut Vec<Foot>) {
+    fn feet(&mut self, ids: &[u32], out: &mut Vec<Foot>) {
         let from = out.len();
         let n = ids.len();
         out.extend(ids.iter().map(|&i| {
@@ -202,11 +233,7 @@ impl<'a> Sheet<'a, '_> {
                 };
                 self.foot(p, uv + way * k).or_else(|| self.foot(p, uv))
             });
-            let (uv, normal) = found.unwrap_or_else(|| {
-                let uv = self.s.foot(p, None);
-                self.foot(p, uv)
-                    .unwrap_or_else(|| (uv, self.srf.normal(uv.x, uv.y)))
-            });
+            let (uv, normal) = found.unwrap_or_else(|| self.find(p));
             out[i].uv = uv;
             out[i].normal = normal * self.map.flip;
             last = Some(match last {
@@ -228,7 +255,7 @@ impl<'a> Sheet<'a, '_> {
     /// The parameters of a point on the surface and the natural normal there,
     /// found from parameters close by. `None` when that leads somewhere else.
     fn foot(&self, p: Point, start: Vec2) -> Option<(Vec2, Vec3)> {
-        let size2 = self.srf_size2();
+        let size2 = self.size2;
         let mut uv = self.srf.confine(start);
         let mut last = f64::INFINITY;
         for _ in 0..12 {
@@ -257,11 +284,37 @@ impl<'a> Sheet<'a, '_> {
         None
     }
 
-    fn srf_size2(&self) -> f64 {
-        let ((u0, u1), (v0, v1)) = self.srf.domain();
-        let (a, b) = (self.srf.eval(u0, v0), self.srf.eval(u1, v1));
-        let m = self.srf.eval(0.5 * (u0 + u1), 0.5 * (v0 + v1));
-        a.dist2(m).max(b.dist2(m))
+    /// The parameters of a point on the surface with nothing to start from.
+    fn find(&mut self, p: Point) -> (Vec2, Vec3) {
+        if self.grid.is_empty() {
+            let (bu, bv) = self.srf.breaks();
+            let (pu, pv) = self.srf.degrees();
+            let (us, vs) = (spread(bu, pu), spread(bv, pv));
+            let mut out = vec![Vec3::ZERO; us.len() * vs.len()];
+            self.srf.eval_grid(&us, &vs, &mut out);
+            let at = |k: usize| vec2(us[k % us.len()], vs[k / us.len()]);
+            self.grid = out.iter().enumerate().map(|(k, &p)| (p, at(k))).collect();
+        }
+        // The surface may come close to the point more than once.
+        let mut near = [(f64::INFINITY, vec2(0.0, 0.0)); 6];
+        for &(q, uv) in &self.grid {
+            let d = q.dist2(p);
+            if d < near[5].0 {
+                let at = near.partition_point(|n| n.0 <= d);
+                near[at..].rotate_right(1);
+                near[at] = (d, uv);
+            }
+        }
+        for (d, uv) in near {
+            if d.is_finite()
+                && let Some(found) = self.foot(p, uv)
+            {
+                return found;
+            }
+        }
+        let uv = self.s.foot(p, None);
+        self.foot(p, uv)
+            .unwrap_or_else(|| (uv, self.srf.normal(uv.x, uv.y)))
     }
 
     /// Decides whether rows run along `u` or along `v`, and measures how the
@@ -309,7 +362,7 @@ impl<'a> Sheet<'a, '_> {
         if !((cu || hi.x > lo.x) && (cv || hi.y > lo.y)) {
             return Err(Tangled);
         }
-        let size2 = self.srf_size2().max(1e-300);
+        let size2 = self.size2;
         let floor = 8.0 * self.sh.chord * 4e-4 / (4.0 * size2);
         let bends = |map: Map| {
             let (a, b) = (map.q(lo), map.q(hi));
@@ -345,7 +398,8 @@ impl<'a> Sheet<'a, '_> {
             false
         } else {
             let lim = self.limits(shape);
-            let (a, b) = (bends(self.map), bends(turned));
+            let a = bends(self.map);
+            let b = a.turned();
             let turn = Levels::new(&b, &lim, cu).points < 0.9 * Levels::new(&a, &lim, cv).points;
             if turn {
                 self.map = turned;
@@ -550,10 +604,14 @@ impl<'a> Sheet<'a, '_> {
             }
         }
 
+        let swapped = self.map.turn.then(|| self.srf.swapped());
         let plan = Plan {
-            srf: self.srf,
-            map: self.map,
-            bends,
+            look: Look {
+                srf: self.srf,
+                map: self.map,
+                bends,
+            },
+            along: swapped.as_ref().unwrap_or(self.srf),
             lim: *lim,
             closed: self.closed,
             round,
@@ -588,7 +646,7 @@ impl<'a> Sheet<'a, '_> {
                 ends[k] = true;
             }
         }
-        let outline = rows.outline(ends);
+        let outline = rows.outline(&plan, ends);
         self.part.tris.reserve(rows.tris.len());
         self.part.tri_normals.reserve(rows.tris.len());
         for t in &rows.tris {
@@ -684,13 +742,8 @@ impl<'a> Sheet<'a, '_> {
             });
         }
         let mut upright = true;
-        let dbg = std::env::var("DBG").is_ok(); // DBGLINE
-        if dbg { eprintln!("tris {} regions {}", self.part.tris.len(), regions.len()); } // DBGLINE
         for r in regions {
-            let before = self.part.tris.len(); // DBGLINE
-            let x = self.region(bends, lim, &r, sweep); // DBGLINE
-            if dbg && (!matches!(x, Ok(true)) || self.part.tris.len() - before > 500) { eprintln!("region {:?} loops, {:?}, {} tris; {:?}", r.iter().map(|l| (l.len(), area2(l))).collect::<Vec<_>>(), x.as_ref().ok(), self.part.tris.len() - before, r[0].iter().take(12).map(|c| c.q).collect::<Vec<_>>()); } // DBGLINE
-            upright &= x?;
+            upright &= self.region(bends, lim, &r, sweep)?;
         }
         Ok(upright)
     }
@@ -744,8 +797,12 @@ impl<'a> Sheet<'a, '_> {
         sweep.triangulate(&mut tris)?;
         let places = corners.iter().map(|c| self.place(c, bends)).collect();
         let mut skin = FreeSkin {
+            look: Look {
+                srf: self.srf,
+                map: self.map,
+                bends,
+            },
             sheet: self,
-            bends,
             corners,
             places,
             limit: lim.height,
@@ -759,7 +816,14 @@ impl<'a> Sheet<'a, '_> {
         let FreeSkin {
             corners, places, ..
         } = skin;
-        let mut upright = true;
+        // Edges along which the surface twists too far need more points.
+        let mut upright = loops.iter().all(|l| {
+            let ends = (0..l.len()).map(|i| [&l[i], &l[(i + 1) % l.len()]]);
+            ends.into_iter().all(|[a, b]| {
+                let (n, m) = (self.spot(a).n, self.spot(b).n);
+                n.dist(m) <= TWIST || self.pole_at(a.q).is_some() || self.pole_at(b.q).is_some()
+            })
+        });
         for t in &tris {
             let c = t.map(|i| &places[i as usize].spot);
             let n = (c[1].p - c[0].p).cross(c[2].p - c[0].p);
@@ -771,34 +835,23 @@ impl<'a> Sheet<'a, '_> {
         Ok(upright)
     }
 
-    fn place(&self, c: &Corner, bends: &Bends) -> Place {
-        let uv = self.map.uv(c.q);
-        let pole = self.s.poles().iter().find(|p| {
-            let x = if p.sideways { uv.x } else { uv.y };
-            x == p.at
-        });
-        Place {
-            spot: self.spot(c),
-            bend: bends.at(c.q),
-            pole: pole.map(|p| p.sideways == self.map.turn),
-        }
+    /// The pole that is at these parameters.
+    fn pole_at(&self, q: Vec2) -> Option<&Pole> {
+        let uv = self.map.uv(q);
+        self.s
+            .poles()
+            .iter()
+            .find(|p| if p.sideways { uv.x } else { uv.y } == p.at)
     }
 
-    /// Distance from the surface of a point that is about at the parameters
-    /// `q`.
-    fn gap(&self, p: Point, q: Vec2) -> f64 {
-        let (s, du, dv) = self.look(q);
-        let w = p - s;
-        let (e, f, g) = (du.norm2(), du.dot(dv), dv.norm2());
-        let det = e * g - f * f;
-        if !(det > 1e-12 * e * g) {
-            return w.norm();
+    fn place(&self, c: &Corner, bends: &Bends) -> Place {
+        let (bend, cell) = bends.at(c.q);
+        Place {
+            spot: self.spot(c),
+            bend,
+            cell,
+            pole: self.pole_at(c.q).map(|p| p.sideways == self.map.turn),
         }
-        let (a, b) = (w.dot(du), w.dot(dv));
-        let step = vec2((a * g - b * f) / det, (b * e - a * f) / det);
-        let uv = self.map.uv(q) + step;
-        let (s, du, dv) = self.srf.d1(uv.x, uv.y);
-        (p - s).dot(du.cross(dv).unit())
     }
 }
 
@@ -845,7 +898,13 @@ fn regions(loops: Vec<Loop>, closed: [bool; 2]) -> (Vec<Vec<Loop>>, Vec<Loop>) {
                 continue;
             }
             let q = h[0].q;
-            let first = |k: bool, x: f64, lo: f64| if k { ((lo - x) / TAU).ceil() * TAU } else { 0.0 };
+            let first = |k: bool, x: f64, lo: f64| {
+                if k {
+                    ((lo - x) / TAU).ceil() * TAU
+                } else {
+                    0.0
+                }
+            };
             let from = vec2(first(closed[0], q.x, o.lo.x), first(closed[1], q.y, o.lo.y));
             for k in 0..4 {
                 let turn = from + vec2((k % 2) as f64, (k / 2) as f64) * TAU;
@@ -888,6 +947,7 @@ fn surrounds(l: &[Corner], p: Vec2) -> bool {
 struct Place {
     spot: Spot,
     bend: Bend,
+    cell: [u16; 2],
     /// Set at a pole, where the parameter along the row says nothing. True when
     /// that is `x`, false when it is `y`.
     pole: Option<bool>,
@@ -895,7 +955,7 @@ struct Place {
 
 struct FreeSkin<'a, 'b, 'c> {
     sheet: &'c mut Sheet<'a, 'b>,
-    bends: &'c Bends,
+    look: Look<'c>,
     corners: Vec<Corner>,
     places: Vec<Place>,
     limit: f64,
@@ -914,24 +974,14 @@ impl FreeSkin<'_, '_, '_> {
         }
     }
 
-    /// Number of points at which the height over an edge has to be looked up,
-    /// because the normals at its ends do not tell all about it.
-    fn unsure(&self, a: u32, b: u32) -> usize {
-        if self.straight {
-            return 0;
-        }
+    /// The cells that hold two corners, as seen from each other.
+    fn cells(&self, a: u32, b: u32) -> [[u16; 2]; 2] {
         let q = |i: u32| self.corners[i as usize].q;
-        let (p, q) = (self.seen(a, q(b)), self.seen(b, q(a)));
-        let d = q - p;
-        let ends = [a, b].map(|v| self.places[v as usize].bend.length2(d));
-        let mid = self.bends.at((p + q) * 0.5).length2(d);
-        let most = ends[0].max(ends[1]).max(mid) / 8.0;
-        let cells = self.bends.crossed(p, q);
-        if most > 1.5 * self.limit || cells > 4 {
-            cells.clamp(1, 8)
-        } else {
-            0
-        }
+        let cell = |i: u32, from: u32| match self.places[i as usize].pole {
+            None => self.places[i as usize].cell,
+            Some(_) => self.look.bends.cell_of(self.seen(i, q(from))),
+        };
+        [cell(a, b), cell(b, a)]
     }
 
     /// Height over the edge between two corners.
@@ -947,63 +997,93 @@ impl FreeSkin<'_, '_, '_> {
             (Some(_), _) => s.n = self.sheet.normal(p),
             _ => t.n = self.sheet.normal(q),
         }
-        let g = arch(&s, &t);
-        if g.most > self.limit {
-            return g.most;
-        }
-        let n = self.unsure(a, b);
-        let mut worst = g.mid;
-        for k in 1..=n {
-            let k = k as f64 / (n + 1) as f64;
-            let g = self.sheet.gap(s.p.lerp(t.p, k), p.lerp(q, k));
-            if g.abs() > worst.abs() {
-                worst = g;
-            }
-        }
-        worst
+        let [c, d] = self.cells(a, b);
+        let n = self.look.unsure(c, d);
+        let doubt = if n > 0 {
+            0.0
+        } else {
+            self.look.doubt(c, d, q - p).0
+        };
+        let g = self.look.over((&s, p), (&t, q), n, doubt, self.limit);
+        if g.most > self.limit { g.most } else { g.mid }
     }
 }
 
 impl Skin for FreeSkin<'_, '_, '_> {
-    fn gap(&self, c: &[u32]) -> f64 {
-        if let [a, b] = *c {
-            return self.over(a, b);
+    fn gap(&self, a: u32, b: u32) -> f64 {
+        self.over(a, b)
+    }
+
+    fn inside(&self, c: [u32; 3], g: [f64; 3]) -> f64 {
+        let top = peak(g).max(largest(g));
+        if self.straight {
+            return top;
         }
         // The heights over the edges give the height inside, unless one of them
-        // is too long for that.
-        if (0..3).all(|k| self.unsure(c[k], c[(k + 1) % 3]) == 0) {
-            return 0.0;
+        // is too long for that or the curvature varies.
+        let mut doubt = 0f64;
+        for k in 0..3 {
+            let (a, b) = (c[k], c[(k + 1) % 3]);
+            let cells = self.cells(a, b);
+            if self.look.unsure(cells[0], cells[1]) > 0 {
+                doubt = f64::INFINITY;
+                break;
+            }
+            let q = |i: u32| self.corners[i as usize].q;
+            let d = self.seen(b, q(a)) - self.seen(a, q(b));
+            doubt = doubt.max(self.look.doubt(cells[0], cells[1], d).1);
+        }
+        if top + doubt <= self.limit {
+            return top;
         }
         let q = |k: usize| self.corners[c[k] as usize].q;
-        let p = |k: usize| self.places[c[k] as usize].spot.p;
-        let mut worst = 0.0;
-        for w in [[1.0, 1.0, 1.0], [4.0, 1.0, 1.0], [1.0, 4.0, 1.0], [1.0, 1.0, 4.0]] {
-            let at = p(0) * w[0] + p(1) * w[1] + p(2) * w[2];
+        let at = |w: [f64; 3]| {
             let mut to = vec2(0.0, 0.0);
             for k in 0..3 {
                 let (i, j) = ((k + 1) % 3, (k + 2) % 3);
                 let others = (q(i) * w[i] + q(j) * w[j]) / (w[i] + w[j]);
                 to += self.seen(c[k], others) * w[k];
             }
-            let k = 1.0 / (w[0] + w[1] + w[2]);
-            let g = self.sheet.gap(at * k, to * k);
-            if g.abs() > f64::abs(worst) {
-                worst = g;
-            }
-        }
-        worst
+            to
+        };
+        let p = [0, 1, 2].map(|k| self.places[c[k] as usize].spot.p);
+        self.look.inside(p, at, doubt, self.limit).max(top)
     }
 
     fn tilted(&self, t: [u32; 3]) -> bool {
+        if self.straight {
+            return false;
+        }
         let c = t.map(|i| &self.places[i as usize]);
+        if c.iter().all(|c| c.pole.is_none()) {
+            return tilted(c.map(|c| &c.spot));
+        }
+        if c[0].spot.p == c[1].spot.p || c[1].spot.p == c[2].spot.p || c[2].spot.p == c[0].spot.p {
+            return false;
+        }
         // The normal at a pole depends on where one comes from.
-        let pole = c.iter().any(|c| c.pole.is_some());
-        !self.straight && !pole && tilted(c.map(|c| &c.spot))
+        let q = |k: usize| self.corners[t[k % 3] as usize].q;
+        let c = [0, 1, 2].map(|k| Spot {
+            p: c[k].spot.p,
+            n: match c[k].pole {
+                None => c[k].spot.n,
+                Some(_) => {
+                    let from = (q(k + 1) + q(k + 2)) * 0.5;
+                    self.sheet.normal(self.seen(t[k], from))
+                }
+            },
+        });
+        tilted([&c[0], &c[1], &c[2]])
+    }
+
+    fn turn(&self, a: u32, b: u32) -> f64 {
+        let n = |i: u32| self.places[i as usize].spot.n;
+        n(a).dist(n(b))
     }
 
     fn made(&mut self, q: Vec2) {
         let c = self.sheet.make(q);
-        self.places.push(self.sheet.place(&c, self.bends));
+        self.places.push(self.sheet.place(&c, self.look.bends));
         self.corners.push(c);
     }
 

@@ -274,9 +274,10 @@ pub fn surface(rng: &mut Rng, kind: Kind, rough: f64, uneven: f64) -> NurbsSurfa
         let pole = matches!(kind, Kind::Ball | Kind::Cap) && j == 0
             || kind == Kind::Ball && j + 1 == mv;
         if pole {
+            let z = if j == 0 { -4.0 } else { 4.0 };
             for i in 0..mu {
                 let k = i + j * mu;
-                net[k] = vec3(0.0, 0.0, net[k].z);
+                net[k] = vec3(0.0, 0.0, z);
                 weights[k] = 1.0;
             }
         }
@@ -316,6 +317,8 @@ pub fn sound(s: &NurbsSurface) -> bool {
 /// A polygon around a place, as a part of the domain, anticlockwise.
 fn star(rng: &mut Rng, s: &NurbsSurface, at: Vec2, r: f64) -> Vec<Vec2> {
     let n = 3 + (rng.unit() * 7.0) as usize;
+    // No side of a large one may be longer than half a turn.
+    let n = if r > 0.25 { n.max(5) } else { n };
     let from = rng.unit();
     (0..n)
         .map(|i| {

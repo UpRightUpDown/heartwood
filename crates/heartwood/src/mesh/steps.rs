@@ -51,6 +51,8 @@ pub struct Steps {
 pub struct Reach {
     pub chord: f64,
     pub angle: f64,
+    /// Least number of steps per unit of the parameter.
+    pub least: f64,
 }
 
 impl Reach {
@@ -67,9 +69,9 @@ impl Reach {
         // A little less than allowed, since the curvature changes on the way.
         let by_chord = (bend / (8.0 * 0.99 * self.chord)).sqrt();
         if by_turn.is_finite() {
-            by_chord.max(by_turn)
+            by_chord.max(by_turn).max(self.least)
         } else {
-            by_chord
+            by_chord.max(self.least)
         }
     }
 
@@ -212,7 +214,11 @@ impl Steps {
                         self.corners.push(parts.len());
                     }
                     for k in 0..per {
-                        let to = if k + 1 == per { before(w[1], w[0]) } else { at(k + 1) };
+                        let to = if k + 1 == per {
+                            before(w[1], w[0])
+                        } else {
+                            at(k + 1)
+                        };
                         let next = look(to);
                         add(parts, &f, [at(k), at(k + 1)], [last.1, next.1], 0);
                         last = next;
@@ -242,8 +248,14 @@ fn add(parts: &mut Vec<Part>, f: &impl Fn(f64) -> f64, t: [f64; 2], d: [f64; 2],
     let (m, w) = (0.5 * (t[0] + t[1]), t[1] - t[0]);
     let (now, even) = (f(m), 0.5 * (d[0] + d[1]));
     if depth >= 8 || (now - even).abs() * w <= 0.004 * (now * w).max(0.5) {
-        parts.push(Part { t: [t[0], m], d: [d[0], now] });
-        parts.push(Part { t: [m, t[1]], d: [now, d[1]] });
+        parts.push(Part {
+            t: [t[0], m],
+            d: [d[0], now],
+        });
+        parts.push(Part {
+            t: [m, t[1]],
+            d: [now, d[1]],
+        });
     } else {
         add(parts, f, [t[0], m], [d[0], now], depth + 1);
         add(parts, f, [m, t[1]], [now, d[1]], depth + 1);

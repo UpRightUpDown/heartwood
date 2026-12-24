@@ -46,6 +46,10 @@ fn two_product(a: f64, b: f64) -> (f64, f64) {
 /// The determinant as an exact sum of twelve numbers.
 #[cold]
 fn orient2d_exact(a: Vec2, b: Vec2, c: Vec2) -> f64 {
+    // Points on a line along an axis are common and need no work.
+    if (a.x == b.x && b.x == c.x) || (a.y == b.y && b.y == c.y) {
+        return 0.0;
+    }
     let terms = [
         (a.x, b.y),
         (-a.x, c.y),
