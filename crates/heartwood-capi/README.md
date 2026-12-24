@@ -33,6 +33,10 @@ quarter of a cylinder away.
 [`examples/plate.c`](examples/plate.c) draws a profile, extrudes it, and saves the
 body as STEP and STL.
 
+The header has a part for each of these: primitives, booleans, transforms, drawings and
+sweeps, mass and questions about points and rays, distances and clashes, topology, meshes,
+sections, STEP files, and Heartwood's own files with many versions of a model.
+
 ## Build the library
 
 Run `cargo build --release -p heartwood-capi`. Cargo writes these files to

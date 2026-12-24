@@ -1,6 +1,7 @@
 //! Takes a command line apart.
 
 use crate::Failure;
+use heartwood::math::{Vec3, vec::vec3};
 
 /// An option of a command.
 pub struct Opt {
@@ -66,6 +67,27 @@ impl Arguments {
 
     pub fn text(&self, name: &str) -> Option<&str> {
         self.found.iter().find(|f| f.0 == name).map(|f| &f.1[..])
+    }
+
+    /// A version of a file, counted from 1, as its place from 0.
+    pub fn version(&self) -> Result<Option<usize>, Failure> {
+        let Some(text) = self.text("--version") else { return Ok(None) };
+        match text.parse::<usize>() {
+            Ok(n) if n > 0 => Ok(Some(n - 1)),
+            _ => Err(Failure::usage(format!("--version must be 1 or more, not {text:?}"))),
+        }
+    }
+
+    /// Three numbers with commas between them, if the option is there.
+    pub fn vector(&self, name: &str) -> Result<Option<Vec3>, Failure> {
+        let Some(text) = self.text(name) else { return Ok(None) };
+        let list: Vec<f64> = text.split(',').filter_map(|x| x.trim().parse().ok()).collect();
+        match list[..] {
+            [x, y, z] if text.split(',').count() == 3 && (x + y + z).is_finite() => {
+                Ok(Some(vec3(x, y, z)))
+            }
+            _ => Err(Failure::usage(format!("{name} must be like 0,0,2.5, not {text:?}"))),
+        }
     }
 
     /// A number larger than 0, if the option is there.

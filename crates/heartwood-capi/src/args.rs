@@ -6,11 +6,12 @@
 //! be neither null nor misaligned.
 
 use crate::fail::{Answer, Fail, bad};
-use crate::object::Object;
+use crate::object::{HwBody, HwReport, Object};
 use crate::types::*;
 use heartwood::TOL;
 use heartwood::math::vec::vec3;
 use heartwood::math::{Frame, Vec3};
+use heartwood::report::Made;
 use heartwood_io::Number;
 use std::ffi::{CStr, c_char};
 use std::ptr;
@@ -324,6 +325,41 @@ pub fn make<T: Object>(
     crate::fail::call(|| {
         out.clear()?;
         out.put(work()?)
+    })
+}
+
+/// The same for an operation that says what it did to faces, edges and vertices. A
+/// caller who does not want to know passes no place for the report.
+pub fn make_reported(
+    out: OutHandle<HwBody>,
+    report: OutHandle<HwReport>,
+    work: impl FnOnce() -> Answer<Made>,
+) -> crate::types::HwStatus {
+    crate::fail::call(|| {
+        let ready = out.clear();
+        report.clear_if_any()?;
+        ready?;
+        let made = work()?;
+        if !report.is_null() {
+            report.put(made.report)?;
+        }
+        out.put(made.body)
+    })
+}
+
+/// For an operation whose kernel function returns a bare body so far. When it returns
+/// a [`Made`], call [`make_reported`] instead.
+pub fn make_unreported(
+    out: OutHandle<HwBody>,
+    report: OutHandle<HwReport>,
+    work: impl FnOnce() -> Answer<heartwood::Body>,
+) -> crate::types::HwStatus {
+    make_reported(out, report, || {
+        if !report.is_null() {
+            return bad("this operation gives no report yet; pass NULL for it");
+        }
+        let body = work()?;
+        Ok(Made { report: heartwood::report::Report::same(&body), body })
     })
 }
 
