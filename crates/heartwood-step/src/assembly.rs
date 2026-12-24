@@ -4,6 +4,7 @@ use crate::error::{ErrorKind, StepError, Warning};
 use crate::geometry::Geometry;
 use crate::part21::{Entity, File, Result, decode_string};
 use crate::solid::{self, Slots};
+use crate::verify::verify;
 use heartwood::Body;
 use heartwood::math::{Frame, Transform};
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -636,7 +637,7 @@ impl<'f, 'a> Reader<'f, 'a> {
             self.warn(n);
         }
         if self.opts.check
-            && let Err(m) = solid::verify(&made.body, made.off)
+            && let Err(m) = verify(&made.body, made.off)
         {
             self.warn(self.file.error(e, ErrorKind::Topology, m));
         }

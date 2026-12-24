@@ -26,11 +26,13 @@ mod geometry;
 mod number;
 pub mod nurbs;
 pub mod part21;
+mod ray;
 mod seams;
 mod shells;
 mod solid;
 mod sweep;
 mod trail;
+mod verify;
 mod write;
 
 pub use assembly::{Import, ReadOptions, read, read_with};

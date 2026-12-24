@@ -1,11 +1,11 @@
 //! Which shells bound a solid from outside and which are hollows inside it.
 
+use crate::ray::{self, Hit};
 use heartwood::Body;
 use heartwood::geom::Curve;
-use heartwood::geom::nurbs::BezierPatch;
 use heartwood::intersect::curve_surface;
 use heartwood::math::{Aabb, Point, Vec3};
-use heartwood::topo::{Face, FaceId, Loc};
+use heartwood::topo::{FaceId, Loc};
 
 /// One connected piece of a body.
 pub struct Lump {
@@ -21,6 +21,15 @@ struct Shell<'a> {
     size: f64,
 }
 
+/// A place where a line passes through the surface of a face. It may be outside
+/// the face itself.
+struct Pass {
+    f: FaceId,
+    hit: Hit,
+    /// The line only touches the surface there.
+    grazes: bool,
+}
+
 impl<'a> Shell<'a> {
     fn new(b: &'a Body, faces: &'a [FaceId]) -> Shell<'a> {
         // The kernel has tighter boxes for free-form faces, but works out more
@@ -33,10 +42,7 @@ impl<'a> Shell<'a> {
             None => b.face_bbox(f),
         };
         let boxes: Vec<Aabb> = faces.iter().map(around).collect();
-        let size = boxes
-            .iter()
-            .fold(Aabb::EMPTY, |a, x| a.union(*x))
-            .diagonal();
+        let size = around_all(&boxes).diagonal();
         Shell {
             b,
             faces,
@@ -46,131 +52,119 @@ impl<'a> Shell<'a> {
     }
 
     fn bbox(&self) -> Aabb {
-        self.boxes.iter().fold(Aabb::EMPTY, |a, x| a.union(*x))
+        around_all(&self.boxes)
     }
 
-    /// The faces that a ray from `o` along `d` may meet.
-    fn ahead(&self, o: Point, d: Vec3) -> impl Iterator<Item = FaceId> {
-        let (near, far) = self.range();
-        let passes = move |x: &Aabb| x.grow(1e-6 * self.size).clip_line(o, d, near, far).is_some();
-        let all = self.faces.iter().zip(&self.boxes);
-        all.filter(move |&(&f, x)| {
-            passes(x)
-                && self.b.face(f).surface.free().is_none_or(|s| {
-                    // The box of a long and bent face is mostly empty, and a
-                    // face may end where the ray starts.
-                    let before = |h: &[f64; 4]| {
-                        let p = Vec3::new(h[0], h[1], h[2]) / h[3];
-                        (p - o).dot(d) > near
-                    };
-                    let meets = |x: BezierPatch| passes(&x.bbox) && x.points.iter().any(before);
-                    let (u, v) = s.border();
-                    let part = s.surface().trimmed(u, v);
-                    part.is_err() || part.is_ok_and(|s| s.patches().any(meets))
-                })
-        })
-        .map(|(f, _)| *f)
-    }
-
-    fn range(&self) -> (f64, f64) {
-        (1e-6 * self.size, 4.0 * self.size)
-    }
-
-    fn is_free(&self, f: FaceId) -> bool {
-        self.b.face(f).surface.free().is_some()
-    }
-
-    /// Counts how often the ray from `o` along `d` passes through the faces.
-    /// `None` when it touches an edge or grazes a face, so nothing can be said.
-    fn crossings(&self, o: Point, d: Vec3) -> Option<usize> {
-        let (near, far) = self.range();
-        let ray = Curve::Line { o, d };
-        let mut n = 0;
-        for id in self.ahead(o, d) {
-            let s = &self.b.face(id).surface;
-            for z in curve_surface(&ray, near, far, s, 1e-9 * self.size).points() {
-                match self.b.chart(id).locate(ray.eval(z.t), 1e-7 * self.size) {
-                    Loc::Out => {}
-                    Loc::In if z.crosses() => n += 1,
-                    _ => return None,
-                }
+    /// Where the line from `o` along `d` passes through the surfaces of faces.
+    /// `None` when that is not clear.
+    fn passes(&self, o: Point, d: Vec3, (near, far): (f64, f64)) -> Option<Vec<Pass>> {
+        let line = Curve::Line { o, d };
+        let slack = 1e-6 * self.size;
+        let mut out = Vec::new();
+        for (&f, x) in self.faces.iter().zip(&self.boxes) {
+            if x.grow(slack).clip_line(o, d, near, far).is_none() {
+                continue;
+            }
+            let s = &self.b.face(f).surface;
+            if let Some(s) = s.free() {
+                let hits = ray::crossings(s.surface(), o, d, (near, far))?;
+                out.extend(hits.into_iter().map(|hit| Pass {
+                    f,
+                    hit,
+                    grazes: false,
+                }));
+                continue;
+            }
+            for z in curve_surface(&line, near, far, s, 1e-9 * self.size).points() {
+                let p = line.eval(z.t);
+                let hit = Hit {
+                    p,
+                    n: s.normal(p),
+                    t: z.t,
+                };
+                let grazes = !z.crosses();
+                out.push(Pass { f, hit, grazes });
             }
         }
-        Some(n)
+        Some(out)
+    }
+
+    /// Whether a place is inside the face. `None` on its boundary.
+    fn within(&self, x: &Pass) -> Option<bool> {
+        match self.b.chart(x.f).locate(x.hit.p, 1e-7 * self.size) {
+            Loc::Out => Some(false),
+            Loc::In if !x.grazes => Some(true),
+            _ => None,
+        }
     }
 
     /// Whether a ray from `p` passes through the shell an odd number of times.
     fn odd(&self, p: Point, n: Vec3) -> Option<bool> {
-        directions(n).find_map(|d| self.crossings(p, d).map(|k| k % 2 == 1))
+        let range = (1e-6 * self.size, 4.0 * self.size);
+        directions(n).find_map(|d| {
+            let mut odd = false;
+            for x in self.passes(p, d, range)? {
+                odd ^= self.within(&x)?;
+            }
+            Some(odd)
+        })
     }
 
     /// A point inside some face of the shell, with the outward normal there.
     /// Prefers a simple surface with a short boundary, where the search is
     /// quick.
     fn probe(&self) -> Option<(Point, Vec3)> {
-        let id = *self.faces.iter().min_by_key(|&&f| self.effort(f))?;
-        self.inside(id)
+        let id = *self.faces.iter().min_by_key(|&&f| {
+            let f = self.b.face(f);
+            (f.surface.free().is_some(), f.loops.len(), f.fins().count())
+        })?;
+        let p = self.b.chart(id).interior_point()?;
+        Some((p, self.b.face(id).normal(p)))
     }
 
-    fn effort(&self, f: FaceId) -> (bool, usize, usize) {
-        let face = self.b.face(f);
-        (self.is_free(f), face.loops.len(), face.fins().count())
-    }
-
-    fn inside(&self, f: FaceId) -> Option<(Point, Vec3)> {
-        let p = self.b.chart(f).interior_point()?;
-        Some((p, self.b.face(f).normal(p)))
-    }
-
-    /// Whether the normals point to the unbounded side.
+    /// Whether the normals point to the unbounded side: they do where a line
+    /// leaves the shell for good.
     fn outward(&self) -> Option<bool> {
         (self.size.is_finite() && self.size > 0.0).then_some(())?;
-        if let &[f] = self.faces
-            && let Some(x) = whole(self.b.face(f))
-        {
-            return Some(x);
-        }
-        // A ray that starts on a free-form face or meets one takes far longer
-        // than one that passes flat and round faces only. Nearly always there
-        // is one of these.
-        let mut simple: Vec<FaceId> = self.faces.to_vec();
-        simple.retain(|&f| !self.is_free(f));
-        if !simple.is_empty() && simple.len() < self.faces.len() {
-            simple.sort_by_key(|&f| self.effort(f));
-            for (p, n) in simple.into_iter().take(6).filter_map(|f| self.inside(f)) {
-                let clear = |d: &Vec3| !self.ahead(p, *d).any(|f| self.is_free(f));
-                let mut rays = directions(n).filter(clear).take(2);
-                if let Some(k) = rays.find_map(|d| self.crossings(p, d)) {
-                    return Some(k % 2 == 0);
+        // Lines close to places on the shell, all in different directions.
+        let mut d = Vec3::new(0.267, 0.535, 0.802);
+        for k in 0..12 {
+            let f = self.b.face(self.faces[7 * k % self.faces.len()]);
+            let on = match f.fins().next() {
+                Some(x) => self.b.edge(x.edge).geom.mid(),
+                None => {
+                    let g = f.surface.frame();
+                    f.surface.closest(g.o + g.x * self.size)
                 }
+            };
+            let aside = d.any_perp() * (0.004 * self.size * (k + 1) as f64);
+            let o = on + aside - d * (2.0 * self.size);
+            if let Some(x) = self.last(o, d) {
+                return Some(x);
             }
+            d = Vec3::new(d.y - 0.31 * d.z, d.z + 0.17 * d.x, d.x + 0.43 * d.y).unit();
         }
         let (p, n) = self.probe()?;
         self.odd(p, n).map(|k| !k)
     }
-}
 
-/// Whether the normals of a single closed free-form face point outward. `None`
-/// for other faces, and when the answer is not clear.
-fn whole(f: &Face) -> Option<bool> {
-    let s = f.surface.free().filter(|_| f.loops.is_empty())?.surface();
-    // The volume, roughly: normals along the way from a point add to it.
-    let (bu, bv) = s.breaks();
-    let about = s.patches().fold(Aabb::EMPTY, |a, x| a.union(x.bbox)).center();
-    let (mut sum, mut all) = (0.0, 0.0);
-    for v in bv.windows(2) {
-        for u in bu.windows(2) {
-            let area = (u[1] - u[0]) * (v[1] - v[0]);
-            for (i, j) in (0..4).flat_map(|i| (0..4).map(move |j| (i, j))) {
-                let at = |w: &[f64], k: i32| w[0] + (w[1] - w[0]) * (k as f64 + 0.5) / 4.0;
-                let (p, du, dv) = s.d1(at(u, i), at(v, j));
-                let part = (p - about).dot(du.cross(dv)) * area;
-                sum += part;
-                all += part.abs();
+    /// Whether the normal points outward where a line passes through the shell
+    /// for the last time.
+    fn last(&self, o: Point, d: Vec3) -> Option<bool> {
+        let mut all = self.passes(o, d, (0.0, 4.0 * self.size))?;
+        all.sort_by(|a, b| b.hit.t.total_cmp(&a.hit.t));
+        for x in &all {
+            if self.within(x)? {
+                let rise = x.hit.n.dot(d);
+                return (rise.abs() > 0.01).then_some((rise > 0.0) == self.b.face(x.f).sense);
             }
         }
+        None
     }
-    (sum.abs() > 0.1 * all).then_some((sum > 0.0) == f.sense)
+}
+
+fn around_all(boxes: &[Aabb]) -> Aabb {
+    boxes.iter().fold(Aabb::EMPTY, |a, x| a.union(*x))
 }
 
 /// Directions close to the normal `n`, best first.
@@ -254,7 +248,7 @@ mod tests {
     use heartwood::math::Frame;
     use heartwood::math::vec::vec3;
     use heartwood::primitives::*;
-    use heartwood::topo::Fin;
+    use heartwood::topo::{Face, Fin};
 
     /// The same body with its inside and outside exchanged.
     pub fn inside_out(b: &Body) -> Body {

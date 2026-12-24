@@ -17,7 +17,7 @@ use heartwood::Body;
 use heartwood::geom::nurbs::{NurbsCurve, NurbsError};
 use heartwood::geom::{Curve, Surface};
 use heartwood::math::{Aabb, Point, Vec3, atan2};
-use heartwood::topo::{EdgeGeom, EdgeId, Face, FaceId, Fin, VertId, check};
+use heartwood::topo::{EdgeGeom, EdgeId, Face, FaceId, Fin, VertId};
 use std::collections::HashMap;
 use std::f64::consts::TAU;
 use std::sync::Arc;
@@ -1124,9 +1124,4 @@ impl Solid<'_, '_, '_> {
         }
         b
     }
-}
-
-/// Runs the checker of the kernel.
-pub fn verify(b: &Body, off: f64) -> std::result::Result<(), String> {
-    check(b, CHECK_TOL.max(off)).map_err(|e| format!("the solid does not pass the check: {e}"))
 }
