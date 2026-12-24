@@ -96,7 +96,7 @@ fn the_ball_stays_when_the_end_of_a_pocket_goes() {
     // then `close_faces` in heal.rs takes the ball for a face without width.
     // The volume is the one that OpenCASCADE gives as well.
     let b = pocketed();
-    right(delete_faces(&b, &[flat(&b)]), 4153.363_09);
+    right(delete_faces(&b, &[flat(&b)]), 4153.36309);
 }
 
 #[test]
