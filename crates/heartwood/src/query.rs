@@ -8,10 +8,11 @@
 
 use crate::TOL;
 use crate::bvh::Ray;
+use crate::cells::{on_face, rounding};
 use crate::geom::{Curve, Surface};
 use crate::intersect::{curve_surface, surfaces::line_quadric};
 use crate::math::{Aabb, Point, Vec3, sin_cos, vec::vec3};
-use crate::topo::{Body, EdgeGeom, EdgeId, FaceId, Loc, VertId};
+use crate::topo::{Body, EdgeGeom, EdgeId, FaceId, Spot, VertId};
 use smallvec::SmallVec;
 use std::cell::Cell;
 
@@ -52,7 +53,7 @@ pub struct Closest {
 }
 
 /// A ray that crosses a surface at a smaller sine than this is tangent to it.
-const GRAZE: f64 = 1e-6;
+pub(crate) const GRAZE: f64 = 1e-6;
 
 /// A hit on one face.
 #[derive(Clone, Copy, Debug)]
@@ -67,46 +68,85 @@ struct Raw {
 }
 
 /// Finds where a ray meets one face, at `from` or later.
+#[inline]
 fn meet(body: &Body, id: FaceId, ray: &Ray, from: f64, mut emit: impl FnMut(Raw)) {
     let face = body.face(id);
-    let bb = body.face_bbox(id).grow(TOL);
-    let mut hit = |t: f64, touch: bool| {
+    let bb = body.face_bbox(id);
+    let near = bb.grow(TOL);
+    let sense = if face.sense { 1.0 } else { -1.0 };
+    // `k` is the cosine between the ray and the natural normal of the surface.
+    let mut hit = |t: f64, k: f64, touch: bool| {
         let p = ray.o + ray.d * t;
-        if t < from || !bb.contains(p) {
+        if t < from || !near.contains(p) {
             return;
         }
-        let k = ray.d.dot(face.normal(p));
-        let clean = match body.chart(id).locate(p, TOL) {
-            Loc::Out => return,
-            Loc::In => !touch && k.abs() > GRAZE,
-            Loc::On { .. } => false,
+        let clean = match body.locate(id, p, TOL) {
+            Spot::Out => return,
+            Spot::In => !touch && k.abs() > GRAZE,
+            Spot::On => false,
         };
-        emit(Raw { t, p, face: id, k, clean });
+        emit(Raw { t, p, face: id, k: k * sense, clean });
     };
+    let normal = |t: f64| ray.d.dot(face.surface.normal(ray.o + ray.d * t));
     match &face.surface {
-        s @ Surface::Torus { f, major, minor } => {
-            // Only the stretch near the torus matters.
-            let (m, r) = ((f.o - ray.o).dot(ray.d), 1.01 * (major.abs() + minor));
-            let near2 = (ray.o + ray.d * m).dist2(f.o);
-            if near2 < r * r {
-                let line = Curve::Line { o: ray.o + ray.d * m, d: ray.d };
-                let h = (r * r - near2).sqrt();
-                for z in curve_surface(&line, -h, h, s, 1e-10).points() {
-                    hit(m + z.t, !z.crosses());
-                }
+        Surface::Plane(f) => {
+            let k = ray.d.dot(f.z);
+            if k != 0.0 {
+                hit((f.o - ray.o).dot(f.z) / k, k, false);
             }
         }
-        s @ Surface::Nurbs(free) => {
-            if let Some((a, b)) = free.bbox().grow(TOL).clip_line(ray.o, ray.d, from, f64::INFINITY) {
+        Surface::Cylinder { f, r } => {
+            // Square to the axis this is a line and a circle. The hits are the
+            // same way before and after the point that is closest to the axis.
+            let (w, z) = (ray.o - f.o, f.z);
+            let (w, d) = (w - z * w.dot(z), ray.d - z * ray.d.dot(z));
+            let a = d.norm2();
+            let mid = -w.dot(d) / a;
+            let h2 = (r * r - (w + d * mid).norm2()) * a;
+            // Also false along the axis, where `mid` is not a number.
+            if h2 >= 0.0 {
+                let h = h2.sqrt();
+                hit(mid - h / a, -h / r, false);
+                hit(mid + h / a, h / r, false);
+            }
+        }
+        Surface::Sphere { f, r } => {
+            let w = ray.o - f.o;
+            let mid = -w.dot(ray.d);
+            let h2 = r * r - (w + ray.d * mid).norm2();
+            if h2 >= 0.0 {
+                let h = h2.sqrt();
+                hit(mid - h, -h / r, false);
+                hit(mid + h, h / r, false);
+            }
+        }
+        s @ Surface::Nurbs(_) => {
+            let (t0, t1) = ray.span(&near);
+            let (t0, t1) = (t0.max(from), t1);
+            if t0 <= t1 {
                 let line = Curve::Line { o: ray.o, d: ray.d };
-                for z in curve_surface(&line, a, b, s, 1e-10).points() {
-                    hit(z.t, !z.crosses());
+                for z in curve_surface(&line, t0, t1, s, 1e-10).points() {
+                    hit(z.t, normal(z.t), !z.crosses());
                 }
             }
         }
-        s => {
+        s @ Surface::Cone { .. } => {
             for t in line_quadric(ray.o, ray.d, s) {
-                hit(t, false);
+                hit(t, normal(t), false);
+            }
+        }
+        s @ Surface::Torus { major, minor, .. } => {
+            // Only the stretch in the box matters. The distance to the surface
+            // changes no faster than the way along the ray, which rules out most
+            // rays without solving for anything.
+            let more = 1e-3 * (major + minor);
+            let (t0, t1) = ray.span(&bb);
+            let (mid, h) = (0.5 * (t0 + t1), 0.5 * (t1 - t0) + more);
+            let line = Curve::Line { o: ray.o + ray.d * mid, d: ray.d };
+            if t0 <= t1 && s.dist(ray.o + ray.d * mid).abs() <= h {
+                for z in curve_surface(&line, -h, h, s, 1e-10).points() {
+                    hit(mid + z.t, normal(mid + z.t), !z.crosses());
+                }
             }
         }
     }
@@ -116,25 +156,120 @@ fn meet(body: &Body, id: FaceId, ray: &Ray, from: f64, mut emit: impl FnMut(Raw)
 /// body, in order. `d` can have any length. A face that `o` lies on counts as
 /// hit at `t = 0`. Places where the ray only touches the body are left out.
 pub fn ray(body: &Body, o: Point, d: Vec3) -> Vec<RayHit> {
-    let len = d.norm();
     let Some(unit) = d.try_unit() else { return Vec::new() };
     let r = Ray::new(o, unit, TOL);
     let mut raw: SmallVec<[Raw; 16]> = SmallVec::new();
-    body.index.visit(
-        body,
-        |b| r.enter(b) < f64::INFINITY,
-        |id| meet(body, id, &r, -TOL, |h| raw.push(h)),
-    );
-    raw.sort_unstable_by(|a, b| a.t.total_cmp(&b.t).then(a.face.cmp(&b.face)));
-    let out = |h: &Raw, enters: bool| {
+    body.index.along(body, &r, |id| meet(body, id, &r, -TOL, |h| raw.push(h)));
+    let mut hits = Vec::with_capacity(raw.len());
+    settle(body, &r, d.norm(), &mut raw, |h| hits.push(h));
+    hits
+}
+
+/// The hits of many rays.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct RayHits {
+    hits: Vec<RayHit>,
+    /// Where the hits of each ray end.
+    ends: Vec<usize>,
+}
+
+impl RayHits {
+    /// Number of rays.
+    pub fn len(&self) -> usize {
+        self.ends.len()
+    }
+    pub fn is_empty(&self) -> bool {
+        self.ends.is_empty()
+    }
+    /// The hits of ray `i`, in order.
+    pub fn get(&self, i: usize) -> &[RayHit] {
+        let from = if i == 0 { 0 } else { self.ends[i - 1] };
+        &self.hits[from..self.ends[i]]
+    }
+    /// The hits of each ray.
+    pub fn iter(&self) -> impl Iterator<Item = &[RayHit]> + '_ {
+        (0..self.len()).map(|i| self.get(i))
+    }
+    /// The hits of all rays in one list.
+    pub fn all(&self) -> &[RayHit] {
+        &self.hits
+    }
+}
+
+/// [`ray`] for many pairs of origin and direction. The answers are the same. The
+/// rays share the way down the box tree, and large batches use all threads.
+pub fn rays_many(body: &Body, rays: &[(Point, Vec3)]) -> RayHits {
+    let mut blocks = in_blocks(rays, 1 << 9, |rays| {
+        let mut out = RayHits::default();
+        out.ends.reserve(rays.len());
+        let units: Vec<Option<Vec3>> = rays.iter().map(|r| r.1.try_unit()).collect();
+        let good = |i: &u32| units[*i as usize].is_some();
+        let which: Vec<u32> = (0..rays.len() as u32).filter(good).collect();
+        let lines: Vec<Ray> = rays
+            .iter()
+            .zip(&units)
+            .map(|(r, u)| Ray::new(r.0, u.unwrap_or(Vec3::Z), TOL))
+            .collect();
+        // The hits come face by face, and are then sorted by ray.
+        let mut found: Vec<(u32, Raw)> = Vec::with_capacity(2 * rays.len());
+        body.index.along_many(body, &lines, &which, |id, some| {
+            for &i in some {
+                meet(body, id, &lines[i as usize], -TOL, |h| found.push((i, h)));
+            }
+        });
+        let mut ends = vec![0u32; rays.len() + 1];
+        found.iter().for_each(|f| ends[f.0 as usize + 1] += 1);
+        for i in 0..rays.len() {
+            ends[i + 1] += ends[i];
+        }
+        let mut raw = match found.first() {
+            Some(f) => vec![f.1; found.len()],
+            None => Vec::new(),
+        };
+        for (i, h) in found {
+            let at = &mut ends[i as usize];
+            raw[*at as usize] = h;
+            *at += 1;
+        }
+        // Each end has moved to that of its own ray.
+        out.hits.reserve(raw.len());
+        let mut from = 0;
+        for (i, line) in lines.iter().enumerate() {
+            let to = ends[i] as usize;
+            settle(body, line, rays[i].1.norm(), &mut raw[from..to], |h| out.hits.push(h));
+            out.ends.push(out.hits.len());
+            from = to;
+        }
+        out
+    });
+    if blocks.len() == 1 {
+        return blocks.pop().unwrap();
+    }
+    let mut out = RayHits::default();
+    out.ends.reserve(rays.len());
+    out.hits.reserve(blocks.iter().map(|b| b.hits.len()).sum());
+    for b in blocks {
+        let before = out.hits.len();
+        out.hits.extend(b.hits);
+        out.ends.extend(b.ends.iter().map(|e| before + e));
+    }
+    out
+}
+
+/// Turns the places where a ray meets the faces, in any order, into the places
+/// where it goes in or out.
+fn settle(body: &Body, r: &Ray, len: f64, raw: &mut [Raw], mut emit: impl FnMut(RayHit)) {
+    if raw.len() > 1 {
+        raw.sort_unstable_by(|a, b| a.t.total_cmp(&b.t).then(a.face.cmp(&b.face)));
+    }
+    let mut out = |h: &Raw, enters: bool| {
         let t = h.t.max(0.0);
-        RayHit { t: t / len, face: h.face, p: h.p, enters }
+        emit(RayHit { t: t / len, face: h.face, p: h.p, enters })
     };
     if raw.iter().all(|h| h.clean) {
-        return raw.iter().map(|h| out(h, h.k < 0.0)).collect();
+        return raw.iter().for_each(|h| out(h, h.k < 0.0));
     }
-    let mut hits = Vec::with_capacity(raw.len());
-    let inside = |t: f64| contains(body, o + unit * t, TOL) == Side::In;
+    let inside = |t: f64| contains(body, r.o + r.d * t, TOL) == Side::In;
     let mut i = 0;
     while i < raw.len() {
         // Hits closer together than the tolerance are one event.
@@ -144,27 +279,31 @@ pub fn ray(body: &Body, o: Point, d: Vec3) -> Vec<RayHit> {
         }
         let event = &raw[i..j];
         if event.iter().all(|h| h.clean) {
-            hits.extend(event.iter().map(|h| out(h, h.k < 0.0)));
+            event.iter().for_each(|h| out(h, h.k < 0.0));
         } else {
+            // A clean hit next to the event knows the side. Otherwise a point in
+            // between has to tell.
             let first = event[0].t;
-            let before = if i > 0 {
-                inside(0.5 * (raw[i - 1].t + first))
-            } else if first > 100.0 * TOL {
-                inside(0.5 * first)
-            } else {
-                inside(-100.0 * TOL)
+            let before = match i.checked_sub(1).map(|i| &raw[i]) {
+                Some(h) if h.clean => h.k < 0.0,
+                Some(h) => inside(0.5 * (h.t + first)),
+                None if first > 100.0 * TOL => inside(0.5 * first),
+                None => inside(-100.0 * TOL),
             };
-            let after = j < raw.len() && inside(0.5 * (raw[j].t + raw[j - 1].t));
+            let after = match raw.get(j) {
+                Some(h) if h.clean => h.k > 0.0,
+                Some(h) => inside(0.5 * (raw[j - 1].t + h.t)),
+                None => false,
+            };
             if before != after {
                 // The face that is crossed most squarely in that direction.
                 let way = |h: &Raw| if after { -h.k } else { h.k };
                 let h = event.iter().max_by(|a, b| way(a).total_cmp(&way(b))).unwrap();
-                hits.push(out(h, after));
+                out(h, after);
             }
         }
         i = j;
     }
-    hits
 }
 
 /// The first hit of [`ray`], without looking for the others.
@@ -176,22 +315,17 @@ pub fn first_hit(body: &Body, o: Point, d: Vec3) -> Option<RayHit> {
     // First hit that needs a closer look.
     let mut doubt = f64::INFINITY;
     let event = 20.0 * TOL;
-    body.index.visit_nearest(
-        body,
-        |b| r.enter(b),
-        &limit,
-        |id| {
-            meet(body, id, &r, -TOL, |h| {
-                if !h.clean {
-                    doubt = doubt.min(h.t);
-                }
-                if best.is_none_or(|b| (h.t, h.face) < (b.t, b.face)) {
-                    limit.set(h.t + event);
-                    best = Some(h);
-                }
-            })
-        },
-    );
+    body.index.first_along(body, &r, &limit, |id| {
+        meet(body, id, &r, -TOL, |h| {
+            if !h.clean {
+                doubt = doubt.min(h.t);
+            }
+            if best.is_none_or(|b| (h.t, h.face) < (b.t, b.face)) {
+                limit.set(h.t + event);
+                best = Some(h);
+            }
+        })
+    });
     let h = best?;
     if doubt > h.t + event {
         return Some(RayHit { t: h.t.max(0.0) / len, face: h.face, p: h.p, enters: h.k < 0.0 });
@@ -200,10 +334,70 @@ pub fn first_hit(body: &Body, o: Point, d: Vec3) -> Option<RayHit> {
 }
 
 /// Whether a point is inside the body, outside, or within `tol` of a face.
+///
+/// The first few points are answered with a ray each. After that the body keeps
+/// a set of cells that makes the answer several times quicker.
 pub fn contains(body: &Body, p: Point, tol: f64) -> Side {
-    body.index.gather(body);
+    let Some(cells) = body.cells(1) else { return by_ray(body, p, tol) };
+    let tol = if tol >= cells.least { tol } else { tol.max(rounding(p.norm(), &cells.bb)) };
+    if !cells.bb.grow(tol).contains(p) {
+        return Side::Out;
+    }
+    cells.side(body, p, tol).unwrap_or_else(|| by_ray(body, p, tol))
+}
+
+/// [`contains`] for many points. The answers are the same. The points share the
+/// work of preparing the body and of loading its faces, and large batches use
+/// all threads.
+pub fn contains_many(body: &Body, points: &[Point], tol: f64) -> Vec<Side> {
+    let cells = body.cells(points.len()).filter(|c| tol >= c.least);
+    let mut out = vec![Side::Out; points.len()];
+    fill(points, &mut out, 1 << 14, |points, out| {
+        let Some(cells) = cells else {
+            points.iter().zip(out).for_each(|(p, out)| *out = contains(body, *p, tol));
+            return;
+        };
+        let near = cells.bb.grow(tol);
+        let inside = points.iter().copied().enumerate().filter(|(_, p)| near.contains(*p));
+        cells.sides(body, inside, tol, |i, side| {
+            out[i] = side.unwrap_or_else(|| by_ray(body, points[i], tol));
+        });
+    });
+    out
+}
+
+/// Cuts a batch into blocks of fixed size, and works on them on all threads when
+/// there are several. The results come in the order of the blocks. As no answer
+/// depends on another one, the number of threads makes no difference.
+fn in_blocks<Q: Sync, R: Send>(all: &[Q], size: usize, work: impl Fn(&[Q]) -> R + Sync) -> Vec<R> {
+    #[cfg(feature = "parallel")]
+    if all.len() >= 2 * size {
+        use rayon::prelude::*;
+        return all.par_chunks(size).map(&work).collect();
+    }
+    all.chunks(size).map(work).collect()
+}
+
+/// The same for batches with one answer for each question.
+fn fill<Q: Sync, A: Send>(
+    all: &[Q],
+    out: &mut [A],
+    size: usize,
+    work: impl Fn(&[Q], &mut [A]) + Sync,
+) {
+    #[cfg(feature = "parallel")]
+    if all.len() >= 2 * size {
+        use rayon::prelude::*;
+        let blocks = all.par_chunks(size).zip(out.par_chunks_mut(size));
+        return blocks.for_each(|(q, a)| work(q, a));
+    }
+    all.chunks(size).zip(out.chunks_mut(size)).for_each(|(q, a)| work(q, a));
+}
+
+/// [`contains`] with a ray through the whole body.
+pub(crate) fn by_ray(body: &Body, p: Point, tol: f64) -> Side {
     let bb = body.bbox();
-    let tol = tol.max(64.0 * f64::EPSILON * (p.norm() + bb.diagonal()));
+    let tol = tol.max(rounding(p.norm(), &bb));
     if !bb.grow(tol).contains(p) {
         return Side::Out;
     }
@@ -213,27 +407,20 @@ pub fn contains(body: &Body, p: Point, tol: f64) -> Side {
         // Times the boundary wraps around the point.
         let mut wraps = 0;
         let mut clean = true;
-        body.index.visit(
-            body,
-            |b| r.enter(b) < f64::INFINITY,
-            |id| {
-                if attempt == 0 && id < on {
-                    let s = &body.face(id).surface;
-                    if s.dist(p).abs() <= tol
-                        && body.face_bbox(id).grow(tol).contains(p)
-                        && body.chart(id).locate(s.closest(p), tol) != Loc::Out
-                    {
-                        on = id;
-                    }
+        body.index.along(body, &r, |id| {
+            if attempt == 0 && id < on {
+                let f = body.face(id);
+                if f.surface.dist(p).abs() <= tol && on_face(body, id, f, p, tol) {
+                    on = id;
                 }
-                if clean && on.is_none() {
-                    meet(body, id, &r, 0.0, |h| {
-                        clean &= h.clean;
-                        wraps += if h.k > 0.0 { 1 } else { -1 };
-                    });
-                }
-            },
-        );
+            }
+            if clean && on.is_none() {
+                meet(body, id, &r, 0.0, |h| {
+                    clean &= h.clean;
+                    wraps += if h.k > 0.0 { 1 } else { -1 };
+                });
+            }
+        });
         if on.is_some() {
             return Side::On(on);
         }
@@ -271,53 +458,116 @@ fn direction(bb: &Aabb, p: Point, attempt: u32) -> Vec3 {
     vec3(q * c, q * s, z)
 }
 
-/// The point of the boundary closest to `p`, or `None` for an empty body.
+/// The point of the boundary closest to `p`, or `None` for an empty body. When
+/// several places are equally close, a face comes before an edge, an edge before
+/// a vertex, and a lower number before a higher one.
 pub fn closest_point(body: &Body, p: Point) -> Option<Closest> {
-    let mut best = Closest { p, on: Entity::Face(FaceId::NONE), dist: f64::INFINITY };
-    let limit = Cell::new(f64::INFINITY);
-    let near = |b: &Aabb| b.dist2(p);
+    closest_within(body, p, f64::INFINITY)
+}
+
+/// [`closest_point`] for many points. The answers are the same. Each point helps
+/// the next one in its neighbourhood, and large batches use all threads.
+pub fn closest_many(body: &Body, points: &[Point]) -> Vec<Option<Closest>> {
+    let bb = points.iter().fold(Aabb::EMPTY, |mut b, p| {
+        b.add(*p);
+        b
+    });
+    let k = 1023.0 / bb.size().max_elem().max(1e-300);
+    let place = |p: &Point| {
+        let q = (*p - bb.min) * k;
+        spread(q.x as u32) | spread(q.y as u32) << 1 | spread(q.z as u32) << 2
+    };
+    let mut out = vec![None; points.len()];
+    fill(points, &mut out, 1 << 12, |points, out| {
+        // In this order each point is close to the one before, which tells how far
+        // to look at most.
+        let mut order: Vec<(u32, u32)> =
+            points.iter().enumerate().map(|(i, p)| (place(p), i as u32)).collect();
+        order.sort_unstable();
+        let mut last = (Vec3::ZERO, f64::INFINITY);
+        for (_, i) in order {
+            let p = points[i as usize];
+            let c = closest_within(body, p, last.1 + last.0.dist(p) + 4.0 * TOL);
+            last = (p, c.map_or(f64::INFINITY, |c| c.dist));
+            out[i as usize] = c;
+        }
+    });
+    out
+}
+
+/// Puts two zero bits between the lowest ten bits of a number, so that three of
+/// them can be woven into one.
+fn spread(x: u32) -> u32 {
+    let x = (x | x << 16) & 0x030000FF;
+    let x = (x | x << 8) & 0x0300F00F;
+    let x = (x | x << 4) & 0x030C30C3;
+    (x | x << 2) & 0x09249249
+}
+
+/// [`closest_point`], for a caller who knows that it is not farther away than
+/// `most`.
+fn closest_within(body: &Body, p: Point, most: f64) -> Option<Closest> {
+    // A little more than the best distance so far, squared. A point may be past
+    // the end of its face by the tolerance. With this slack no such place is left
+    // out, so the order in which the faces are looked at makes no difference.
+    let reach = |d: f64| (d + 2.0 * TOL) * (d + 2.0 * TOL);
+    let limit = Cell::new(reach(most));
+    let mut best: Option<Closest> = None;
     let mut take = |c: Closest| {
-        if c.dist < best.dist {
-            limit.set(c.dist * c.dist);
-            best = c;
+        let rank = |c: &Closest| match c.on {
+            Entity::Face(f) => (0, f.0),
+            Entity::Edge(e) => (1, e.0),
+            Entity::Vertex(v) => (2, v.0),
+        };
+        // Two faces can name the same edge with points that differ in rounding.
+        let place = |c: &Closest| [c.p.x, c.p.y, c.p.z];
+        let better = |b: &Closest| {
+            c.dist < b.dist || (c.dist == b.dist && (rank(&c), place(&c)) < (rank(b), place(b)))
+        };
+        if best.as_ref().is_none_or(better) {
+            limit.set(limit.get().min(reach(c.dist)));
+            best = Some(c);
         }
     };
-    body.index.visit_nearest(body, near, &limit, |id| {
+    body.index.near(body, p, &limit, |id| {
         let face = body.face(id);
-        let far = |d: f64| d * d > limit.get();
-        if far(face.surface.dist(p)) {
+        let (d, n) = face.surface.near(p);
+        if d * d > limit.get() {
             return;
         }
-        let mut q = face.surface.closest(p);
+        let mut q = p - n * d;
         if let (Some(apex), Surface::Cone { f, .. }) = (face.surface.apex(), &face.surface)
             && (q - apex).dot(f.z) < 0.0
         {
             q = apex;
         }
-        if body.chart(id).contains(q) {
-            take(Closest { p: q, on: Entity::Face(id), dist: q.dist(p) });
-            return;
+        let places = body.places(face);
+        match body.locate(id, q, TOL) {
+            Spot::In => return take(Closest { p: q, on: Entity::Face(id), dist: q.dist(p) }),
+            Spot::On => {
+                let near = Cell::new(4.0 * TOL * TOL);
+                let mut edge = (f64::INFINITY, EdgeId::NONE);
+                places.edges_near(body, face, q, &near, |e| {
+                    edge = min(edge, (nearest_on(body, e, q).dist, e));
+                });
+                if edge.1.is_some() {
+                    return take(Closest { p: q, on: on_edge(body, edge.1, q), dist: q.dist(p) });
+                }
+            }
+            Spot::Out => {}
         }
         // The closest point of the face is on its boundary.
-        for fin in face.fins() {
-            let e = body.edge(fin.edge);
-            if e.geom.bbox.dist2(p) <= limit.get() {
-                let (t, d) = nearest_on(&e.geom, p);
-                let q = e.geom.curve.eval(t);
-                take(Closest { p: q, on: on_edge(body, fin.edge, q), dist: d });
-            }
-        }
+        places.edges_near(body, face, p, &limit, |e| take(nearest_on(body, e, p)));
     });
-    if best.dist == f64::INFINITY {
-        return None;
-    }
-    if let Entity::Face(id) = best.on
-        && let Loc::On { lp, fin, .. } = body.chart(id).locate(best.p, TOL)
-    {
-        let e = body.face(id).loops[lp as usize][fin as usize].edge;
+    let mut best = best?;
+    if let Entity::Edge(e) = best.on {
         best.on = on_edge(body, e, best.p);
     }
     Some(best)
+}
+
+fn min(a: (f64, EdgeId), b: (f64, EdgeId)) -> (f64, EdgeId) {
+    if b.0 < a.0 || (b.0 == a.0 && b.1 < a.1) { b } else { a }
 }
 
 /// The edge, or the vertex at its end when `q` is there.
@@ -327,14 +577,54 @@ fn on_edge(body: &Body, e: EdgeId, q: Point) -> Entity {
     edge.v.iter().find(|v| at(v)).map_or(Entity::Edge(e), |v| Entity::Vertex(*v))
 }
 
-/// Closest point of an edge: its parameter and distance.
-fn nearest_on(g: &EdgeGeom, p: Point) -> (f64, f64) {
-    let c = &g.curve;
-    if matches!(c, Curve::Line { .. } | Curve::Circle { .. }) {
-        return g.nearest(p);
+/// The point of an edge closest to `p`. It names a vertex when that is an end of
+/// the edge.
+fn nearest_on(body: &Body, id: EdgeId, p: Point) -> Closest {
+    let e = body.edge(id);
+    let g = &e.geom;
+    let inner = |q: Point| Closest { p: q, on: Entity::Edge(id), dist: q.dist(p) };
+    let end = |i: usize| {
+        let q = g.curve.eval([g.t0, g.t1][i]);
+        Closest { p: q, on: Entity::Vertex(e.v[i]), dist: q.dist(p) }
+    };
+    match &g.curve {
+        Curve::Line { o, d } => match (p - *o).dot(*d) {
+            t if t <= g.t0 => end(0),
+            t if t >= g.t1 => end(1),
+            t => inner(*o + *d * t),
+        },
+        Curve::Circle { f, r } => {
+            let w = (p - f.o).reject(f.z);
+            let rho = w.norm();
+            // On the axis all points are equally close.
+            let q = f.o + if rho > 1e-300 { w * (r / rho) } else { f.x * *r };
+            if e.is_ring() || e.v[0] == e.v[1] {
+                return inner(q);
+            }
+            // The arc runs around its axis to the left, so it is to the right of
+            // its chord.
+            let (a, b) = (body.vertex(e.v[0]).p, body.vertex(e.v[1]).p);
+            if (b - a).cross(q - a).dot(f.z) < 0.0 {
+                return inner(q);
+            }
+            end((b.dist2(p) < a.dist2(p)) as usize)
+        }
+        _ => {
+            let t = nearest_param(g, p);
+            match e.is_ring() {
+                false if t == g.t0 => end(0),
+                false if t == g.t1 => end(1),
+                _ => inner(g.curve.eval(t)),
+            }
+        }
     }
-    // Other curves can have several places where the distance is smallest
-    // nearby, and the overall closest one may lie beyond the ends of the edge.
+}
+
+/// Parameter of the point of an edge closest to `p`, for curves that can have
+/// several places where the distance is smallest nearby. The closest one of the
+/// whole curve may lie beyond the ends of the edge.
+fn nearest_param(g: &EdgeGeom, p: Point) -> f64 {
+    let c = &g.curve;
     let d2 = |q: Point| q.dist2(p);
     let far = p.dist2(g.start()).max(p.dist2(g.end())) + g.bbox.size().norm2();
     let turning = c.turning_params(d2, 2, g.t0, g.t1, 1e-14 * far);
@@ -355,11 +645,7 @@ fn nearest_on(g: &EdgeGeom, p: Point) -> (f64, f64) {
         }
         t = (t - r.dot(d) / bend).clamp(g.t0, g.t1);
     }
-    let d = d2(c.eval(t));
-    if d < best.1 {
-        best = (t, d);
-    }
-    (best.0, best.1.sqrt())
+    if d2(c.eval(t)) < best.1 { t } else { best.0 }
 }
 
 #[cfg(test)]
@@ -368,7 +654,7 @@ pub(crate) mod tests {
     use crate::audit::Rng;
     use crate::math::{Frame, Transform};
     use crate::primitives::*;
-    use crate::topo::{Edge, Face, Fin};
+    use crate::topo::{Edge, Face, Fin, Loc};
     use std::f64::consts::{PI, TAU};
     use std::sync::Arc;
 
@@ -466,6 +752,122 @@ pub(crate) mod tests {
     fn random_in(r: &mut Rng, b: &Aabb) -> Point {
         let s = b.size();
         b.min + vec3(s.x * r.unit(), s.y * r.unit(), s.z * r.unit())
+    }
+
+    /// Parts made by a few random booleans on simple shapes, with faces of all
+    /// kinds that meet at all angles.
+    pub(crate) fn random_bodies(seed: u64, count: usize) -> Vec<Body> {
+        use crate::boolean::{Op, boolean};
+        let mut r = Rng::new(seed);
+        let mut out = Vec::new();
+        while out.len() < count {
+            let mut shape = |near: f64| {
+                let mut v = || vec3(r.unit() - 0.5, r.unit() - 0.5, r.unit() - 0.5);
+                let (o, z, x) = (v() * near, v(), v());
+                let f = Frame::from_zx(o, z, x);
+                let mut k = || 0.6 + 1.4 * r.unit();
+                let (a, b, c) = (k(), k(), k());
+                match (k() * 1e3) as u32 % 6 {
+                    0 | 1 => block(&f.at(o - (f.x * a + f.y * b + f.z * c)), vec3(a, b, c) * 2.0),
+                    2 => cylinder(&f.at(o - f.z * b), a, 2.0 * b),
+                    3 => cone(&f.at(o - f.z * b), a, 0.4 * c, 2.0 * b),
+                    4 => sphere(&f, a),
+                    _ => torus(&f, 1.2 + 0.4 * a, 0.3 * b),
+                }
+            };
+            let mut body = shape(0.5);
+            for i in 0..3 {
+                let op = [Op::Subtract, Op::Union, Op::Subtract][i];
+                if let Ok(next) = boolean(&body, &shape(3.0), op)
+                    && !next.is_empty()
+                {
+                    body = next;
+                }
+            }
+            out.push(body);
+        }
+        out
+    }
+
+    /// Points all over a body, and close to its faces, edges and corners at
+    /// about the given distances.
+    pub(crate) fn telling_points(r: &mut Rng, b: &Body, each: usize, away: &[f64]) -> Vec<Point> {
+        let bb = b.bbox().grow(0.05 * b.bbox().diagonal());
+        let mut out: Vec<Point> = (0..8 * each).map(|_| random_in(r, &bb)).collect();
+        let mut near = |r: &mut Rng, p: Point| {
+            for &d in away {
+                let v = vec3(r.unit() - 0.5, r.unit() - 0.5, r.unit() - 0.5).unit();
+                out.push(p + v * (d * (0.5 + r.unit())));
+            }
+        };
+        for (_, v) in b.vertices() {
+            near(r, v.p);
+        }
+        for (_, e) in b.edges() {
+            for _ in 0..each {
+                let g = &e.geom;
+                let t = g.t0 + (g.t1 - g.t0) * r.unit();
+                near(r, g.curve.eval(t));
+            }
+        }
+        for (id, f) in b.faces() {
+            for _ in 0..4 * each {
+                let p = f.surface.closest(random_in(r, &b.face_bbox(id)));
+                near(r, p);
+            }
+        }
+        out
+    }
+
+    /// Everything that finds the side of a point gives the same answer, and the
+    /// right one.
+    #[test]
+    fn cells_rays_and_batches_agree_on_random_bodies() {
+        let mut r = Rng::new(77);
+        let mut seen = [0; 3];
+        for b in random_bodies(5, 16).iter().chain([&plate(5)]) {
+            let away = [0.0, 1e-8, 1e-5, 1e-3, 0.05];
+            let points = telling_points(&mut r, b, 6, &away);
+            for tol in [1e-9, 1e-7, 1e-4] {
+                let batch = contains_many(b, &points, tol);
+                for (p, &got) in points.iter().zip(&batch) {
+                    assert_eq!(got, by_ray(b, *p, tol), "{p:?} at {tol}");
+                    assert_eq!(got, contains(b, *p, tol), "{p:?} at {tol}");
+                    seen[matches!(got, Side::In) as usize
+                        + 2 * matches!(got, Side::On(_)) as usize] += 1;
+                }
+                // A solid angle knows nothing of rays, cells or faces. It feels
+                // the tiny gaps along an edge when it is as close as they are
+                // wide.
+                for (p, got) in points.iter().zip(&batch).step_by(331) {
+                    let d = closest_point(b, *p).unwrap().dist;
+                    if let Side::On(_) = got {
+                        // Near the end of a face both ways of being off add up.
+                        assert!(d <= 1.5 * tol, "{p:?}: {d} at {tol}");
+                    } else if d > 1e-6 {
+                        let w = crate::audit::winding(b, *p);
+                        let want = if *got == Side::In { 1.0 } else { 0.0 };
+                        assert!((w - want).abs() < 1e-3, "{p:?}: {w}, {got:?}");
+                    }
+                }
+            }
+        }
+        assert!(seen.iter().all(|&n| n > 3_000), "{seen:?}");
+    }
+
+    #[test]
+    fn a_first_look_and_a_warm_body_give_the_same_side() {
+        let mut r = Rng::new(12);
+        for b in random_bodies(9, 6) {
+            // A copy without any cache. It has its faces in the same order.
+            let copy = || b.transformed(&Transform::IDENTITY);
+            let warm = copy();
+            let points = telling_points(&mut r, &b, 1, &[1e-8, 0.01]);
+            let sides = contains_many(&warm, &points, 1e-7);
+            for (p, side) in points.iter().zip(sides).step_by(17) {
+                assert_eq!(contains(&copy(), *p, 1e-7), side);
+            }
+        }
     }
 
     #[test]
@@ -604,7 +1006,8 @@ pub(crate) mod tests {
         let c = Curve::Ellipse { f: Frame::WORLD, a: 3.0, b: 1.0 };
         let g = EdgeGeom::new(c, PI + 0.3, TAU - 0.4);
         let p = vec3(0.1, 0.05, 0.0);
-        let (t, d) = nearest_on(&g, p);
+        let t = nearest_param(&g, p);
+        let d = g.curve.eval(t).dist(p);
         let brute = (0..=100_000)
             .map(|i| g.curve.eval(g.t0 + (g.t1 - g.t0) * i as f64 / 1e5).dist(p))
             .fold(f64::INFINITY, f64::min);
@@ -705,6 +1108,124 @@ pub(crate) mod tests {
             time("closest point", &|| {
                 pts.iter().take(1000).filter_map(|p| closest_point(&b, *p)).count()
             });
+        }
+    }
+
+    /// Rays from points near the body, some of them right at an edge or corner.
+    fn telling_rays(r: &mut Rng, b: &Body) -> Vec<(Point, Vec3)> {
+        let from = telling_points(r, b, 2, &[0.0, 1e-7, 0.3]);
+        let to = telling_points(r, b, 1, &[0.0, 1e-7]);
+        let mut rays: Vec<(Point, Vec3)> = Vec::new();
+        for (i, &o) in from.iter().enumerate() {
+            let p = to[(r.unit() * to.len() as f64) as usize];
+            rays.push((o, if i % 50 == 7 { Vec3::ZERO } else { p - o }));
+        }
+        rays
+    }
+
+    #[test]
+    fn batches_of_rays_agree_with_single_rays() {
+        let mut r = Rng::new(31);
+        let (mut hits, mut odd, mut all) = (0, 0, 0);
+        for b in random_bodies(21, 12).iter().chain([&plate(5), &Body::new()]) {
+            let rays = telling_rays(&mut r, b);
+            let batch = rays_many(b, &rays);
+            assert_eq!(batch.len(), rays.len());
+            for (&(o, d), got) in rays.iter().zip(batch.iter()) {
+                assert_eq!(got, ray(b, o, d), "{o:?} {d:?}");
+                assert_eq!(got.first().copied(), first_hit(b, o, d), "{o:?} {d:?}");
+                // In and out take turns.
+                let turns = got.windows(2).all(|w| w[0].enters != w[1].enters && w[0].t <= w[1].t);
+                odd += !(turns && got.last().is_none_or(|h| !h.enters)) as usize;
+                all += 1;
+                hits += got.len();
+            }
+            assert_eq!(batch.all().len(), batch.iter().map(<[_]>::len).sum::<usize>());
+        }
+        assert!(hits > 5_000, "{hits}");
+        // Where three faces meet there can be a gap wider than the tolerance, and
+        // these rays are aimed at such places.
+        assert!(1000 * odd <= all, "{odd} of {all}");
+        assert!(rays_many(&plate(1), &[]).is_empty());
+    }
+
+    #[test]
+    fn closest_points_are_closest_and_batches_agree() {
+        let mut r = Rng::new(32);
+        for b in random_bodies(22, 12).iter().chain([&plate(5)]) {
+            let points = telling_points(&mut r, b, 2, &[1e-8, 0.02, 0.5]);
+            // Points of the boundary to compare with.
+            let mut others: Vec<Point> = Vec::new();
+            for (id, f) in b.faces() {
+                for _ in 0..20 {
+                    let p = f.surface.closest(random_in(&mut r, &b.face_bbox(id)));
+                    if b.chart(id).contains(p) {
+                        others.push(p);
+                    }
+                }
+            }
+            for (_, e) in b.edges() {
+                others.extend([e.geom.start(), e.geom.mid(), e.geom.end()]);
+            }
+            let all = closest_many(b, &points);
+            for (i, (p, c)) in points.iter().zip(all).enumerate() {
+                assert_eq!(c, closest_point(b, *p), "{p:?}");
+                let c = c.unwrap();
+                assert!((c.p.dist(*p) - c.dist).abs() < 1e-12);
+                let least = others.iter().map(|q| q.dist(*p)).fold(f64::INFINITY, f64::min);
+                assert!(c.dist <= least + 1e-7, "{p:?} {c:?} {least}");
+                if i % 7 == 0 {
+                    assert!(matches!(contains(b, c.p, 1e-6), Side::On(_)), "{p:?} {c:?}");
+                }
+            }
+        }
+        assert_eq!(closest_many(&Body::new(), &[Vec3::ZERO]), [None]);
+    }
+
+    #[test]
+    fn the_number_of_threads_makes_no_difference() {
+        let b = &random_bodies(23, 1)[0];
+        let (points, dirs): (Vec<_>, Vec<_>) = {
+            let mut r = Rng::new(33);
+            let bb = b.bbox().grow(0.5);
+            (0..40_000).map(|_| (random_in(&mut r, &bb), random_in(&mut r, &bb))).unzip()
+        };
+        let rays: Vec<_> = points.iter().copied().zip(dirs).collect();
+        let run = |threads: usize| {
+            let pool = rayon::ThreadPoolBuilder::new().num_threads(threads).build().unwrap();
+            // A body that nobody has asked about.
+            let b = b.transformed(&Transform::IDENTITY);
+            pool.install(|| {
+                (contains_many(&b, &points, 1e-7), rays_many(&b, &rays), closest_many(&b, &points))
+            })
+        };
+        let one = run(1);
+        for threads in [2, 5] {
+            assert!(run(threads) == one);
+        }
+    }
+
+    /// A body that was changed gives the same answers as one that was made that
+    /// way.
+    #[test]
+    fn answers_do_not_depend_on_history() {
+        let mut r = Rng::new(34);
+        for b in random_bodies(24, 6) {
+            let mut c = b.clone();
+            // Far away and gone again, with questions in between.
+            let far = block(&Frame::WORLD.at(Vec3::splat(50.0)), Vec3::splat(9.0));
+            let old: Vec<FaceId> = c.faces().map(|f| f.0).collect();
+            c.append(&far);
+            assert_eq!(contains_many(&c, &[Vec3::splat(55.0); 100], 1e-7)[99], Side::In);
+            assert!(closest_point(&c, Vec3::splat(60.0)).is_some());
+            let new: Vec<FaceId> = c.faces().map(|f| f.0).filter(|f| !old.contains(f)).collect();
+            new.iter().for_each(|f| _ = c.remove_face(*f));
+            assert_eq!(c.bbox(), b.bbox());
+            let points = telling_points(&mut r, &b, 1, &[1e-8, 0.1]);
+            let rays = telling_rays(&mut r, &b);
+            assert_eq!(contains_many(&b, &points, 1e-7), contains_many(&c, &points, 1e-7));
+            assert_eq!(closest_many(&b, &points), closest_many(&c, &points));
+            assert_eq!(rays_many(&b, &rays), rays_many(&c, &rays));
         }
     }
 }

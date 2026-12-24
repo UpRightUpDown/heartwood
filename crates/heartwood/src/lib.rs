@@ -3,6 +3,7 @@
 pub mod audit;
 pub mod boolean;
 mod bvh;
+mod cells;
 pub mod convert;
 pub mod geom;
 pub mod intersect;
@@ -12,6 +13,7 @@ pub mod mesh;
 mod par;
 pub mod primitives;
 pub mod query;
+mod simd;
 pub mod sweep;
 pub mod topo;
 
