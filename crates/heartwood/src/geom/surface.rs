@@ -295,6 +295,19 @@ impl Surface {
         }
     }
 
+    /// Whether the surface has an inside, so that a face can cover all of it.
+    pub fn is_closed(&self) -> bool {
+        match self {
+            Surface::Sphere { .. } | Surface::Torus { .. } => true,
+            Surface::Nurbs(s) => {
+                let (a, b) = s.ends();
+                s.surface().closed_u() && (s.surface().closed_v() || (a.is_some() && b.is_some()))
+            }
+            _ => false,
+        }
+    }
+
+    /// The tip of a cone.
     pub fn apex(&self) -> Option<Point> {
         match self {
             Surface::Cone { f, r, sin, cos } => Some(f.o - f.z * (r * cos / sin)),

@@ -238,6 +238,34 @@ impl Free {
         mean.abs() + (mean * mean - gauss).max(0.0).sqrt()
     }
 
+    /// A box around the whole surface.
+    pub fn bbox(&self) -> Aabb {
+        self.cells()[0].bbox
+    }
+
+    /// A box around the part with parameters in the given ranges, which may
+    /// reach beyond the domain.
+    pub fn bbox_of(&self, u: (f64, f64), v: (f64, f64)) -> Aabb {
+        let cells = self.cells();
+        let (mut out, mut todo) = (Aabb::EMPTY, vec![0u32]);
+        while let Some(k) = todo.pop() {
+            let c = &cells[k as usize];
+            let clip = |a: (f64, f64), b: (f64, f64)| (a.0.max(b.0), a.1.min(b.1));
+            let (x, y) = (clip(c.u, u), clip(c.v, v));
+            if x.0 > x.1 || y.0 > y.1 {
+                continue;
+            }
+            if x == c.u && y == c.v {
+                out = out.union(c.bbox);
+            } else if c.parts > 0 {
+                todo.extend([c.parts, c.parts + 1]);
+            } else {
+                out = out.union(self.s.bbox(x, y));
+            }
+        }
+        out
+    }
+
     /// Whether all normals are on the side of `d`.
     pub fn faces_one_way(&self, d: Vec3) -> bool {
         let cells = self.cells();
@@ -361,14 +389,18 @@ impl Free {
                 if c.spread <= FLAT || depth >= 9 {
                     return None;
                 }
-                // Halve the side along which the normals turn more.
+                // Halve the side along which the tangents turn more, since the
+                // cone of the normals comes from those.
                 let turn = |along_v: bool| {
                     let at = |k: f64| {
                         let mix = |r: (f64, f64), k: f64| r.0 + (r.1 - r.0) * k;
                         let (u, v) = if along_v { (0.5, k) } else { (k, 0.5) };
-                        self.s.normal(mix(c.u, u), mix(c.v, v))
+                        let (_, du, dv) = self.s.d1(mix(c.u, u), mix(c.v, v));
+                        (du.unit(), dv.unit())
                     };
-                    at(0.02).dist(at(0.5)) + at(0.5).dist(at(0.98))
+                    let (a, m, b) = (at(0.02), at(0.5), at(0.98));
+                    let way = |f: fn(&(Vec3, Vec3)) -> Vec3| f(&a).dist(f(&m)) + f(&m).dist(f(&b));
+                    way(|x| x.0).max(way(|x| x.1))
                 };
                 let half = |r: (f64, f64)| {
                     let m = 0.5 * (r.0 + r.1);

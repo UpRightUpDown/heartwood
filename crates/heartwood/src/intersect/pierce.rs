@@ -1,11 +1,14 @@
 //! A curve against a free-form surface.
 //!
 //! The tree of the surface and boxes around pieces of the curve show where the
-//! two can come close. Such places are grouped by sheets, so that a curve that
-//! passes through two walls of one surface is followed for each wall apart.
-//! Within a group the distance is a smooth function along the curve. The cones
-//! of the normals and tangents prove it monotone nearly everywhere, and only
-//! what is left has to be searched for turning points.
+//! two can come close. Nearly everywhere the cones of the normals and tangents
+//! prove that a piece meets a cell at an angle, so once at most, and Newton's
+//! method finds that place.
+//!
+//! What is left are pieces that run along the surface. They are grouped by
+//! sheets, so that a curve next to two walls of one surface is followed for each
+//! wall apart. Within a group the distance is a smooth function along the curve,
+//! and its turning points tell crossings, touches and coincidence apart.
 
 use crate::geom::free::{Cell, Free};
 use crate::geom::Curve;
@@ -64,8 +67,33 @@ impl Piece {
 pub(super) fn curve_free(c: &Curve, t0: f64, t1: f64, free: &Free, tol: f64) -> Zeros {
     let cells = free.cells();
     let mut near = close_pieces(c, t0, t1, cells, tol);
+    // Every place with the parameters on the surface, to tell when two pieces
+    // found the same one.
+    let mut found: SmallVec<[(Zero, Vec2); 8]> = SmallVec::new();
+    for n in near.iter_mut().filter(|n| n.steady) {
+        match crossing(c, n, (t0, t1), &cells[n.cell as usize], free, tol) {
+            Meet::At(t, uv, slope) => {
+                // At an end of the range it counts when the end is on the
+                // surface within tolerance.
+                let side = if slope > 0.0 { 1 } else { -1 };
+                let pad = tol / slope.abs();
+                let z = if t <= t0 + pad {
+                    Zero { t: t0, before: 0, after: side }
+                } else if t >= t1 - pad {
+                    Zero { t: t1, before: -side, after: 0 }
+                } else {
+                    Zero { t, before: -side, after: side }
+                };
+                if t >= t0 - pad && t <= t1 + pad {
+                    found.push((z, uv));
+                }
+            }
+            Meet::Not => {}
+            Meet::Unclear => n.steady = false,
+        }
+    }
+    near.retain(|n| !n.steady);
     group(&mut near, free);
-    let mut out: SmallVec<[Zero; 4]> = SmallVec::new();
     let groups = near.iter().map(|n| n.group + 1).max().unwrap_or(0);
     for g in 0..groups {
         let mine: SmallVec<[&Near; 16]> = near.iter().filter(|n| n.group == g).collect();
@@ -74,12 +102,87 @@ pub(super) fn curve_free(c: &Curve, t0: f64, t1: f64, free: &Free, tol: f64) -> 
         match follow(c, (a, b), (t0, t1), free, cells, &mine, tol) {
             Zeros::Everywhere if a <= t0 && b >= t1 => return Zeros::Everywhere,
             // Runs along the surface and leaves it over the border.
-            Zeros::Everywhere => out.push(Zero { t: 0.5 * (a + b), before: 0, after: 0 }),
-            Zeros::At(z) => out.extend(z),
+            Zeros::Everywhere => {
+                let t = 0.5 * (a + b);
+                found.push((Zero { t, before: 0, after: 0 }, free.foot(c.eval(t), None)));
+            }
+            Zeros::At(z) => found.extend(z.into_iter().map(|z| (z, free.foot(c.eval(z.t), None)))),
         }
     }
-    out.sort_by(|x, y| x.t.total_cmp(&y.t));
+    found.sort_by(|x, y| x.0.t.total_cmp(&y.0.t));
+    let mut out: SmallVec<[Zero; 4]> = SmallVec::new();
+    for (i, &(z, uv)) in found.iter().enumerate() {
+        // Neighbouring cells find a place on their common border twice.
+        let p = c.eval(z.t);
+        let known = found[..i].iter().rev().take(8).any(|(y, at)| {
+            c.eval(y.t).dist2(p) < 1e-2 * tol * tol && free.eval(*at).dist2(free.eval(uv)) < tol * tol
+        });
+        if !known {
+            out.push(z);
+        }
+    }
     Zeros::At(out)
+}
+
+/// What Newton's method says about a piece and a cell that it meets at an angle.
+enum Meet {
+    /// The parameter, the place on the surface, and how fast the curve rises
+    /// over the surface there.
+    At(f64, Vec2, f64),
+    Not,
+    Unclear,
+}
+
+/// Solves `surface(u, v) = curve(t)`, starting in the middle of both.
+fn crossing(c: &Curve, n: &Near, range: (f64, f64), cell: &Cell, free: &Free, tol: f64) -> Meet {
+    let s = free.surface();
+    let (hu, hv, ht) = (cell.u.1 - cell.u.0, cell.v.1 - cell.v.0, n.t1 - n.t0);
+    let mut t = 0.5 * (n.t0 + n.t1);
+    let mut at = vec2(0.5 * (cell.u.0 + cell.u.1), 0.5 * (cell.v.0 + cell.v.1));
+    let holds = |r: (f64, f64), x: f64, pad: f64| x >= r.0 - pad && x <= r.1 + pad;
+    let mut held = 0;
+    for _ in 0..16 {
+        let (p, d) = c.d1(t);
+        let (q, du, dv) = s.d1(at.x, at.y);
+        let normal = du.cross(dv);
+        let (w, det) = (p - q, d.dot(normal));
+        if det == 0.0 {
+            return Meet::Unclear;
+        }
+        // The curve meets the tangent plane after a step of `st`.
+        let st = -w.dot(normal) / det;
+        let r = w + d * st;
+        let l2 = normal.norm2();
+        let (su, sv) = (r.cross(dv).dot(normal) / l2, du.cross(r).dot(normal) / l2);
+        if !(st.is_finite() && su.is_finite() && sv.is_finite()) {
+            return Meet::Unclear;
+        }
+        let to = vec2(at.x + su, at.y + sv);
+        let next = vec2(
+            to.x.clamp(cell.u.0 - 0.5 * hu, cell.u.1 + 0.5 * hu),
+            to.y.clamp(cell.v.0 - 0.5 * hv, cell.v.1 + 0.5 * hv),
+        );
+        // A place outside the cell twice in a row is not going to come back.
+        held = if next == to { 0 } else { held + 1 };
+        if held > 2 {
+            return Meet::Not;
+        }
+        let small = su.abs() <= 1e-9 * hu && sv.abs() <= 1e-9 * hv && st.abs() <= 1e-9 * ht;
+        t = (t + st).clamp(n.t0 - 0.5 * ht, n.t1 + 0.5 * ht);
+        at = next;
+        if small {
+            let slope = det / l2.sqrt();
+            // An end of the curve may lie a little off the surface.
+            let end = n.t0 == range.0 && t < n.t0 || n.t1 == range.1 && t > n.t1;
+            let slack = if end { tol / slope.abs() } else { 0.0 };
+            let reach = slack * d.norm();
+            let inside = holds(cell.u, at.x, 1e-7 * hu + 2.0 * reach / du.norm())
+                && holds(cell.v, at.y, 1e-7 * hv + 2.0 * reach / dv.norm())
+                && holds((n.t0, n.t1), t, 1e-7 * ht + slack);
+            return if inside { Meet::At(t, s.confine(at), slope) } else { Meet::Not };
+        }
+    }
+    Meet::Unclear
 }
 
 /// The zeros along one sheet, between `at.0` and `at.1`.
@@ -129,8 +232,7 @@ fn follow(
         }
     }
     let mut turning = Params::new();
-    let mut rest: SmallVec<[(f64, f64); 8]> =
-        near.iter().filter(|n| !n.steady).map(|n| (n.t0, n.t1)).collect();
+    let mut rest: SmallVec<[(f64, f64); 8]> = near.iter().map(|n| (n.t0, n.t1)).collect();
     rest.sort_unstable_by(|x, y| x.0.total_cmp(&y.0));
     let mut done = f64::NEG_INFINITY;
     for (x, y) in rest {
@@ -146,8 +248,19 @@ fn follow(
         Zeros::Everywhere => Zeros::Everywhere,
         Zeros::At(mut z) => {
             // Next to the border the distance can jump from one side to the
-            // other. That is no zero.
-            z.retain(|z| g(z.t).abs() <= 4.0 * tol);
+            // other. That is no zero. And where the search slid over to another
+            // part of the surface, that part has a group of its own.
+            let ((u0, u1), (v0, v1)) = free.surface().domain();
+            let (pu, pv, pt) = (1e-6 * (u1 - u0), 1e-6 * (v1 - v0), 1e-6 * (range.1 - range.0));
+            z.retain(|z| {
+                let uv = foot(z.t);
+                g(z.t).abs() <= 4.0 * tol
+                    && near.iter().any(|n| {
+                        let c = &cells[n.cell as usize];
+                        let holds = |r: (f64, f64), x: f64, pad: f64| x >= r.0 - pad && x <= r.1 + pad;
+                        holds((n.t0, n.t1), z.t, pt) && holds(c.u, uv.x, pu) && holds(c.v, uv.y, pv)
+                    })
+            });
             for z in &mut z {
                 // The stretch ends where the curve is far from the surface.
                 if z.before == 0 && z.t > range.0 {

@@ -428,6 +428,9 @@ fn build(c: Coords, sense: bool, fins: &[(Arc<EdgeGeom>, bool)]) -> Segs {
             if pole(p) {
                 let k = if t - g.t0 < g.t1 - t { 1e-4 } else { -1e-4 };
                 a = c.at(g.curve.eval(t + k * (g.t1 - g.t0))).0;
+                if let Some(s) = c.s.free().filter(|_| !c.swap) {
+                    a = into_pole(s, g.curve.d1(t).1 * k.signum(), a, b);
+                }
             }
             last.set(Some((a, b)));
             (a, b)
@@ -461,6 +464,28 @@ fn build(c: Coords, sense: bool, fins: &[(Arc<EdgeGeom>, bool)]) -> Segs {
         turn_at_apex(c, !sense, x, fins, &mut segs);
     }
     segs
+}
+
+/// The column along which a curve with the direction `d` leaves a pole at the
+/// height `b`, which is about `a`.
+fn into_pole(s: &Free, d: Vec3, a: f64, b: f64) -> f64 {
+    let up = s.surface().normal(a, b);
+    // Zero where the column runs along `d`.
+    let off = |a: f64| s.surface().d1(a, b).2.unit().dot(up.cross(d.unit()));
+    let (mut x, mut fx) = (a, off(a));
+    let mut y = a + 1e-3;
+    for _ in 0..8 {
+        let fy = off(y);
+        if fy == fx || (y - x).abs() < 1e-15 {
+            break;
+        }
+        let z = y - fy * (y - x) / (fy - fx);
+        if !z.is_finite() || (z - a).abs() > 0.1 {
+            return a;
+        }
+        (x, fx, y) = (y, fy, z);
+    }
+    y
 }
 
 /// Where all columns of a surface run into one point: at the low end and at the
@@ -877,6 +902,56 @@ impl Chart {
             }
         }
         best.is_some_and(|(_, climb)| (climb > 0.0) == self.sense)
+    }
+
+    /// Where the boundary turns at a pole at the height `b`: start and way.
+    pub(crate) fn turns_at(&self, b: f64) -> impl Iterator<Item = (f64, f64)> + '_ {
+        let all = self.loops.iter().flat_map(|l| &l.segs);
+        all.filter(move |s| s.fin == TURN && s.b0 == b).map(|s| (s.a0, s.da))
+    }
+
+    /// Ranges of the parameters that hold the face, for a free-form surface.
+    /// They may be a little too wide.
+    pub(crate) fn ranges(&self, s: &Free) -> ((f64, f64), (f64, f64)) {
+        let (whole_u, whole_v) = s.surface().domain();
+        let (mut u, mut v) = ((f64::INFINITY, f64::NEG_INFINITY), (f64::INFINITY, f64::NEG_INFINITY));
+        let add = |r: &mut (f64, f64), x: f64| *r = (r.0.min(x), r.1.max(x));
+        let c = self.coords(false);
+        for l in &self.loops {
+            for g in &l.segs {
+                add(&mut u, g.a0);
+                add(&mut u, g.a1);
+                add(&mut v, g.b0);
+                add(&mut v, g.b1);
+                if g.fin != TURN && g.b0 != g.b1 {
+                    // How far the boundary bulges beyond its ends.
+                    let k = 0.5 * (g.t0 + g.t1);
+                    let mid = 0.5 * (g.b0 + g.b1);
+                    let b = c.on_curve(&l.fins[g.fin as usize].0.curve, k, Some((g.a0, mid))).1;
+                    let bulge = 2.0 * (b - mid);
+                    add(&mut v, mid + bulge);
+                }
+            }
+        }
+        // A face that goes round a pole reaches it, and where a direction is
+        // closed the ends say little.
+        if s.surface().closed_u() || self.loops.is_empty() {
+            u = whole_u;
+            if self.top().is_some() && self.top_inside() {
+                v.1 = whole_v.1;
+            }
+            if let Some(low) = self.bottom() {
+                let a = 0.5 * (whole_u.0 + whole_u.1);
+                let hits = self.sorted_column(a, false);
+                if hits.first().map_or_else(|| self.side_on(a, low, false).unwrap_or(v.1 == whole_v.1), |h| !self.inside_above(h.up, false)) {
+                    v.0 = low;
+                }
+            }
+        }
+        if s.surface().closed_v() || self.loops.is_empty() {
+            v = whole_v;
+        }
+        (u, v)
     }
 
     /// A point well inside the face, for classifying it as a whole.

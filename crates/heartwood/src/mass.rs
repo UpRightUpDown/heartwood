@@ -1398,7 +1398,7 @@ struct OnFree<'a> {
 /// Number of sample points in `v` that give the exact integral on one patch of
 /// a polynomial surface, and nearly so on a rational one.
 fn points_across(s: &NurbsSurface, degree: usize) -> usize {
-    let n = (5 * degree).div_ceil(2);
+    let n = (5 * degree).div_ceil(2).max(4);
     if s.is_rational() { n.max(12) } else { n }.min(63)
 }
 
@@ -1443,18 +1443,22 @@ fn column(s: &NurbsSurface, about: Point, u: f64, a: f64, b: f64) -> Sum {
     out
 }
 
-/// The integrals over all of `v`, and over `u` from `a` to `b`.
-fn sheet(s: &NurbsSurface, about: Point, a: f64, b: f64) -> Sum {
+/// The integrals over `u` from `a` to `b`, which may run over the seam, and over
+/// the range `v`.
+fn sheet(s: &NurbsSurface, about: Point, a: f64, b: f64, v: (f64, f64)) -> Sum {
     let mut out = [0.0; 12];
     let (lo, hi, sign) = if a < b { (a, b, 1.0) } else { (b, a, -1.0) };
-    let (breaks, (v0, v1)) = (s.breaks().0, s.domain().1);
+    let breaks = s.breaks().0;
     let rule = Rule::with(points_across(s, s.degrees().0));
-    for w in breaks.windows(2) {
-        let (x, y) = (w[0].max(lo), w[1].min(hi));
-        if y > x {
-            for i in 0..rule.x.len() {
-                let u = 0.5 * (x + y) + 0.5 * (y - x) * rule.x[i];
-                add(&mut out, sign * 0.5 * (y - x) * rule.w[i], &column(s, about, u, v0, v1));
+    for turn in if s.closed_u() { -1..2 } else { 0..1 } {
+        let turn = turn as f64 * TAU;
+        for w in breaks.windows(2) {
+            let (x, y) = ((w[0] + turn).max(lo), (w[1] + turn).min(hi));
+            if y > x {
+                for i in 0..rule.x.len() {
+                    let u = 0.5 * (x + y) + 0.5 * (y - x) * rule.x[i];
+                    add(&mut out, sign * 0.5 * (y - x) * rule.w[i], &column(s, about, u, v.0, v.1));
+                }
             }
         }
     }
@@ -1514,7 +1518,7 @@ fn free_face(b: &Body, f: &Face, s: &Free, about: Point, size: f64, err: &mut f6
     let surface = s.surface();
     let ((u0, u1), (v0, v1)) = surface.domain();
     let (closed, twice) = (surface.closed_u(), surface.closed_u() && surface.closed_v());
-    let from = s.ends().0.filter(|_| closed).unwrap_or(0.5 * (v0 + v1));
+    let from = s.ends().0.unwrap_or(0.5 * (v0 + v1));
     let mut out = [0.0; 12];
     let scale = scales(size, 0.0);
     // On a surface that closes both ways the loops are strung together into one
@@ -1536,17 +1540,24 @@ fn free_face(b: &Body, f: &Face, s: &Free, about: Point, size: f64, err: &mut f6
         }
         if twice && let Some(at) = at {
             if let Some(u) = last {
-                add(&mut out, -turns, &sheet(surface, about, u, start.x));
+                add(&mut out, -turns, &sheet(surface, about, u, start.x, (v0, v1)));
             }
             turns += ((at.y - start.y) / TAU).round();
             last = Some(start.x);
         }
     }
     let sense = if f.sense { 1.0 } else { -1.0 };
+    let mut round = closed && s.ends().1.is_some();
+    if let Some(top) = s.ends().1 {
+        // Where the boundary turns in the pole, that turn belongs to it too.
+        for (a, way) in b.chart_of(f).turns_at(top) {
+            add(&mut out, -1.0, &sheet(surface, about, a, a + way, (from, top)));
+            round = false;
+        }
+    }
     let (area, bare) = (out[0] * sense, f.loops.is_empty());
-    let round = closed && s.ends().1.is_some();
     if (round || twice) && (bare || area < 0.0 || twice) {
-        let whole = sheet(surface, about, u0, u1);
+        let whole = sheet(surface, about, u0, u1, (v0, v1));
         // Without the top pole the area comes out positive, with it negative.
         let n = if bare { 1.0 } else { -((area + 1e-12 * whole[0]) / whole[0]).floor() };
         add(&mut out, sense * n, &whole);

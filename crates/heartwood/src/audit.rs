@@ -237,6 +237,9 @@ fn clearest(b: &Body, f: &Face, ways: impl Iterator<Item = (Vec3, Point)>) -> (V
 /// "Shortest" is measured along great circles on a sphere, and in the unrolled
 /// parameter plane on a torus.
 fn covers(b: &Body, f: &Face, x: Point) -> bool {
+    if f.loops.is_empty() {
+        return true;
+    }
     let s = &f.surface;
     let at = s.invert(x);
     // Whether to measure in the parameter plane.
