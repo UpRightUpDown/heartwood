@@ -46,7 +46,7 @@ pub enum Shown {
     /// The same surface with its zero angle at the seam.
     Turned(Surface),
     /// The part of a free-form surface that the face needs, from seam to seam.
-    Patch(NurbsSurface),
+    Patch(Box<NurbsSurface>),
 }
 
 /// What export changes about one face.
@@ -589,7 +589,7 @@ impl Plan {
             s.trimmed(range[0], range[1]).map_err(|_| ())?
         };
         Ok(FaceCut {
-            surface: Shown::Patch(patch),
+            surface: Shown::Patch(Box::new(patch)),
             cuts,
         })
     }
@@ -759,9 +759,7 @@ impl Plan {
                     return None;
                 }
             }
-            let Some(first) = all.iter().position(|x| x.0.abs() >= ZERO) else {
-                return None;
-            };
+            let first = all.iter().position(|x| x.0.abs() >= ZERO)?;
             all.rotate_left(first);
             all.push(all[0]);
             let mut last = 0;
