@@ -8,7 +8,7 @@
 use super::bend::{Bend, Bends, Map, Shape};
 use super::cut::{Corner, Loop, area2, cut, unroll, winding};
 use super::face::{Part, Shared, Work, around, arr, arr32, heights, level, steady, vec};
-use super::over::{Look, Spot, Stop, outward, tilted};
+use super::over::{Look, Spot, Stop, tilted};
 use super::refine::{Net, Skin, TWIST, largest};
 use super::rows::{Levels, Limits, NONE, Plan, Pt, Rows};
 use super::triangulate::{Sweep, Tangled, orient2d};
@@ -24,6 +24,8 @@ use std::f64::consts::TAU;
 struct Foot {
     uv: Vec2,
     normal: Vec3,
+    /// The derivatives of the surface by its parameters.
+    slopes: [Vec3; 2],
     /// The point is a pole, whose number this is.
     pole: Option<u32>,
 }
@@ -36,9 +38,9 @@ struct Sheet<'a, 'b> {
     srf: &'a NurbsSurface,
     map: Map,
     closed: [bool; 2],
-    /// The normals of this face in full precision, and where they start in the
-    /// output.
-    normals: Vec<Vec3>,
+    /// The normals of this face in full precision with the derivatives by `x`
+    /// and `y`, and where they start in the output.
+    normals: Vec<[Vec3; 3]>,
     base: usize,
     /// Squared size of the surface, about.
     size2: f64,
@@ -155,9 +157,9 @@ impl<'a> Sheet<'a, '_> {
             self.part.points[id as usize - n]
         })
     }
-    fn add_normal(&mut self, n: Vec3) -> u32 {
+    fn add_normal(&mut self, n: Vec3, slopes: (Vec3, Vec3)) -> u32 {
         self.part.normals.push(arr32(n));
-        self.normals.push(n);
+        self.normals.push([n, slopes.0, slopes.1]);
         self.part.normals.len() as u32 - 1
     }
     fn add_point(&mut self, p: Point) -> u32 {
@@ -165,25 +167,32 @@ impl<'a> Sheet<'a, '_> {
         (self.sh.pos.len() + self.part.points.len()) as u32 - 1
     }
     fn spot(&self, c: &Corner) -> Spot {
+        let [n, dx, dy] = self.normals[c.normal as usize - self.base];
         Spot {
             p: self.pos(c.id),
-            n: self.normals[c.normal as usize - self.base],
+            n,
+            dx,
+            dy,
         }
     }
-    fn look(&self, q: Vec2) -> (Point, Vec3, Vec3) {
+    /// The surface at the parameters `q`.
+    fn look(&self, q: Vec2) -> Spot {
         let uv = self.map.uv(q);
-        self.srf.d1(uv.x, uv.y)
+        Spot::new(self.srf, self.map, q, self.srf.d1(uv.x, uv.y))
     }
-    fn normal(&self, q: Vec2) -> Vec3 {
+    /// The same at a pole.
+    fn end(&self, q: Vec2) -> Spot {
         let uv = self.map.uv(q);
-        self.srf.normal(uv.x, uv.y) * self.map.flip
+        Spot {
+            n: self.srf.normal(uv.x, uv.y) * self.map.flip,
+            ..self.look(q)
+        }
     }
     fn make(&mut self, q: Vec2) -> Corner {
-        let (p, du, dv) = self.look(q);
-        let n = outward(self.srf, self.map, q, du, dv);
+        let s = self.look(q);
         Corner {
-            id: self.add_point(p),
-            normal: self.add_normal(n),
+            id: self.add_point(s.p),
+            normal: self.add_normal(s.n, (s.dx, s.dy)),
             q,
         }
     }
@@ -207,6 +216,7 @@ impl<'a> Sheet<'a, '_> {
             Foot {
                 uv: vec2(0.0, 0.0),
                 normal: Vec3::ZERO,
+                slopes: [Vec3::ZERO; 2],
                 pole: pole.map(|x| x as u32),
             }
         }));
@@ -235,6 +245,8 @@ impl<'a> Sheet<'a, '_> {
             let (uv, normal) = found.unwrap_or_else(|| self.find(p));
             out[i].uv = uv;
             out[i].normal = normal * self.map.flip;
+            let (_, du, dv) = self.srf.d1(uv.x, uv.y);
+            out[i].slopes = [du, dv];
             last = Some(match last {
                 Some((q, old, ..)) => (p, uv, self.way(uv, old), p.dist(q)),
                 None => (p, uv, vec2(0.0, 0.0), 0.0),
@@ -367,7 +379,7 @@ impl<'a> Sheet<'a, '_> {
             let (a, b) = (map.q(lo), map.q(hi));
             let x = [a.x.min(b.x), a.x.max(b.x)];
             let y = [a.y.min(b.y), a.y.max(b.y)];
-            Bends::new(self.s, map, x, y, floor, self.sh.chord)
+            Bends::new(self.s, map, x, y, floor)
         };
         let turned = Map {
             turn: true,
@@ -421,9 +433,10 @@ impl<'a> Sheet<'a, '_> {
         let mut out = Vec::with_capacity(n + 8);
         for i in 0..n {
             let Some(k) = feet[i].pole else {
+                let [du, dv] = feet[i].slopes;
                 out.push(Corner {
                     id: ids[i],
-                    normal: self.add_normal(feet[i].normal),
+                    normal: self.add_normal(feet[i].normal, self.map.slopes(du, dv)),
                     q: self.map.q(feet[i].uv),
                 });
                 continue;
@@ -464,10 +477,10 @@ impl<'a> Sheet<'a, '_> {
                 }
                 let x = from + way * j as f64 / steps as f64;
                 let q = if level { vec2(x, at.y) } else { vec2(at.x, x) };
-                let n = self.normal(q);
+                let s = self.end(q);
                 out.push(Corner {
                     id: ids[i],
-                    normal: self.add_normal(n),
+                    normal: self.add_normal(s.n, (s.dx, s.dy)),
                     q,
                 });
             }
@@ -702,7 +715,7 @@ impl<'a> Sheet<'a, '_> {
         debug_assert_eq!(p.corner, NONE);
         let c = Corner {
             id: self.add_point(p.spot.p),
-            normal: self.add_normal(p.spot.n),
+            normal: self.add_normal(p.spot.n, (p.spot.dx, p.spot.dy)),
             q: p.q,
         };
         known[v as usize] = Some(c);
@@ -716,16 +729,12 @@ impl<'a> Sheet<'a, '_> {
             return 0.0;
         }
         let (look, limit) = (&plan.look, plan.lim.height);
-        let uv = self.map.uv(vec2(row[0].q.x, y));
-        let p = self.srf.eval(uv.x, uv.y);
+        let p = self.look(vec2(row[0].q.x, y)).p;
         // The pole as seen from another place.
         let pole = |x: f64| {
             let q = vec2(x, y);
             Stop {
-                spot: Spot {
-                    p,
-                    n: self.normal(q),
-                },
+                spot: Spot { p, ..self.end(q) },
                 q,
                 cell: look.bends.cell_of(q),
             }
@@ -735,15 +744,8 @@ impl<'a> Sheet<'a, '_> {
             let (a, b) = (&row[i], &row[(i + 1) % row.len()]);
             let to = a.q.x + around(b.q.x - a.q.x);
             let (s, t) = (a.stop(a.q), b.stop(vec2(to, b.q.y)));
-            let side = look.over(&s, &pole(a.q.x), limit);
-            most = most.max(side.most);
-            if plan.lim.straight {
-                continue;
-            }
             let end = pole(0.5 * (a.q.x + to));
-            let over = |s: &Stop, t: &Stop| look.over(s, t, limit).mid;
-            let mids = [over(&s, &t), over(&t, &end), over(&end, &s)];
-            most = most.max(look.inside([&s, &t, &end], mids, limit));
+            most = most.max(look.inside([&s, &t, &end], limit));
         }
         most
     }
@@ -758,17 +760,15 @@ impl<'a> Sheet<'a, '_> {
         y: f64,
         above: bool,
     ) {
-        let normal = |s: &Self, x: f64| s.normal(vec2(x, y));
         let x0 = rows.pts[range.start].q.x;
-        let first = normal(self, x0);
-        let smooth = [1.0, 2.6, 4.4].map(|x| normal(self, x0 + x).dist(first) < 1e-6);
-        let uv = self.map.uv(vec2(x0, y));
+        let first = self.end(vec2(x0, y));
+        let normal = |s: &Self, x: f64| s.end(vec2(x, y)).n;
+        let smooth = [1.0, 2.6, 4.4].map(|x| normal(self, x0 + x).dist(first.n) < 1e-6);
         let mut end = Corner {
-            id: 0,
-            normal: self.add_normal(first),
+            id: self.add_point(first.p),
+            normal: self.add_normal(first.n, (first.dx, first.dy)),
             q: vec2(x0, y),
         };
-        end.id = self.add_point(self.srf.eval(uv.x, uv.y));
         for i in range.clone() {
             let j = if i + 1 < range.end {
                 i + 1
@@ -780,7 +780,7 @@ impl<'a> Sheet<'a, '_> {
             if smooth != [true; 3] {
                 // The normal in the middle of the triangle.
                 let n = normal(self, a.q.x + 0.5 * angle_diff(b.q.x, a.q.x));
-                end.normal = self.add_normal(n);
+                end.normal = self.add_normal(n, (first.dx, first.dy));
             }
             self.emit(if above {
                 [&a, &b, &end]
@@ -1046,7 +1046,10 @@ impl FreeSkin<'_, '_, '_> {
         let mut spot = place.spot;
         let mut cell = place.cell;
         if place.pole.is_some() {
-            spot.n = self.sheet.normal(q);
+            spot = Spot {
+                p: spot.p,
+                ..self.sheet.end(q)
+            };
             cell = self.look.bends.cell_of(q);
         }
         Stop { spot, q, cell }
@@ -1062,7 +1065,7 @@ impl Skin for FreeSkin<'_, '_, '_> {
         }
         let q = |i: u32| self.corners[i as usize].q;
         let (s, t) = (self.stop(a, q(b)), self.stop(b, q(a)));
-        let g = self.look.over(&s, &t, self.limit);
+        let g = self.look.over(&s, &t);
         // The height in the middle says more about the triangles beside it, but
         // it is only right as long as the edge is within the limit.
         if g.most > self.limit || self.straight {
@@ -1073,12 +1076,12 @@ impl Skin for FreeSkin<'_, '_, '_> {
     }
 
     fn inside(&self, c: [u32; 3], g: [f64; 3]) -> f64 {
-        if self.straight || largest(g) > self.limit {
+        if largest(g) > self.limit {
             return largest(g);
         }
         let q = |k: usize| self.corners[c[k] as usize].q;
         let s = [0, 1, 2].map(|k| self.stop(c[k], (q((k + 1) % 3) + q((k + 2) % 3)) * 0.5));
-        self.look.inside([&s[0], &s[1], &s[2]], g, self.limit)
+        self.look.inside([&s[0], &s[1], &s[2]], self.limit)
     }
 
     fn tilted(&self, t: [u32; 3]) -> bool {
@@ -1094,15 +1097,15 @@ impl Skin for FreeSkin<'_, '_, '_> {
         }
         // The normal at a pole depends on where one comes from.
         let q = |k: usize| self.corners[t[k % 3] as usize].q;
-        let c = [0, 1, 2].map(|k| Spot {
-            p: c[k].spot.p,
-            n: match c[k].pole {
-                None => c[k].spot.n,
-                Some(_) => {
-                    let from = (q(k + 1) + q(k + 2)) * 0.5;
-                    self.sheet.normal(self.seen(t[k], from))
+        let c = [0, 1, 2].map(|k| match c[k].pole {
+            None => c[k].spot,
+            Some(_) => {
+                let from = (q(k + 1) + q(k + 2)) * 0.5;
+                Spot {
+                    p: c[k].spot.p,
+                    ..self.sheet.end(self.seen(t[k], from))
                 }
-            },
+            }
         });
         tilted([&c[0], &c[1], &c[2]])
     }

@@ -33,6 +33,15 @@ impl Map {
             vec2(self.flip * q.x, q.y)
         }
     }
+    /// The derivatives by `x` and `y` for the ones by `u` and `v`.
+    #[inline]
+    pub fn slopes(&self, du: Vec3, dv: Vec3) -> (Vec3, Vec3) {
+        if self.turn {
+            (dv, du * -self.flip)
+        } else {
+            (du * self.flip, dv)
+        }
+    }
     #[inline]
     pub fn q(&self, uv: Vec2) -> Vec2 {
         if self.turn {
@@ -171,15 +180,13 @@ pub struct Bends {
 impl Bends {
     /// Measures the surface over a range of parameters. Closed directions are
     /// covered all round. `floor` is a curvature that is added everywhere, so
-    /// that lengths have a meaning where the surface is flat. The mesh is to
-    /// follow the surface to `chord`.
+    /// that lengths have a meaning where the surface is flat.
     pub fn new(
         s: &Free,
         map: Map,
         x: [f64; 2],
         y: [f64; 2],
         floor: f64,
-        chord: f64,
     ) -> Bends {
         let srf = s.surface();
         let (bu, bv) = srf.breaks();
@@ -194,12 +201,13 @@ impl Bends {
         } else {
             (u(x), v(y), [cu, cv])
         };
-        // Where the curvature jumps it is measured on both sides, a tiny bit
-        // apart.
+        // Where the second derivatives jump they are measured on both sides, a
+        // tiny bit apart.
         let look = |q: Vec2| {
             let uv = map.uv(q);
             (!at_pole(s, uv)).then(|| bend(&s.d2(uv), map, floor))?
         };
+        let jet = |q: Vec2| srf.d2(map.uv(q).x, map.uv(q).y);
         let (rough_u, rough_v) = (joints(srf.knots().0, bu, pu), joints(srf.knots().1, bv, pv));
         let (rough_x, rough_y) = if map.turn {
             (rough_v, rough_u)
@@ -210,10 +218,10 @@ impl Bends {
         let sign_y = if map.turn { sign } else { 1.0 };
         let old = xs.clone();
         split(&mut xs, &rough_x, sign_x, closed[0], &|x, k| {
-            look(vec2(x, ys[0] + (ys[ys.len() - 1] - ys[0]) * k))
+            jet(vec2(x, ys[0] + (ys[ys.len() - 1] - ys[0]) * k))
         });
         split(&mut ys, &rough_y, sign_y, closed[1], &|y, k| {
-            look(vec2(old[0] + (old[old.len() - 1] - old[0]) * k, y))
+            jet(vec2(old[0] + (old[old.len() - 1] - old[0]) * k, y))
         });
         let mut grid = Grid::new(srf, map, &xs, &ys);
         for _ in 0..3 {
@@ -257,17 +265,21 @@ impl Bends {
             })
         };
         let sites: Vec<Option<Site>> = (0..at.len()).map(site).collect();
+        let poles: Vec<(bool, f64)> = s
+            .poles()
+            .iter()
+            .map(|p| {
+                let (level, at) = (p.sideways == map.turn, map.q(vec2(p.at, p.at)));
+                (level, if level { at.y } else { at.x })
+            })
+            .collect();
         let sure = Table::new(&Source {
             srf,
             map,
             lines: [&xs, &ys],
             closed,
             jet: &|i, j| grid.jet(i, j),
-            form: &|i, j| {
-                let b: &Bend = &at[j * xs.len() + i];
-                [b.xx, b.yy]
-            },
-            chord,
+            poles: &poles,
         });
         let mut out = Bends {
             sure,
@@ -395,6 +407,21 @@ impl Bends {
         (low.mix(&high, b), self.sure.cell(i, j))
     }
 
+    /// Whether steps of this size may go more than half the way round.
+    #[inline]
+    pub fn wraps(&self, x: f64, y: f64) -> bool {
+        (self.closed[0] && x > 3.0) || (self.closed[1] && y > 3.0)
+    }
+
+    /// The closest place that the table covers.
+    pub fn hold(&self, q: Vec2) -> Vec2 {
+        let one = |v: &[f64], closed: bool, x: f64| if closed { x } else { x.clamp(v[0], v[v.len() - 1]) };
+        vec2(
+            one(&self.xs, self.closed[0], q.x),
+            one(&self.ys, self.closed[1], q.y),
+        )
+    }
+
     /// The cell of the table of bounds that holds a place.
     pub fn cell_of(&self, q: Vec2) -> [u16; 2] {
         self.sure.cell(
@@ -446,7 +473,7 @@ fn joints(knots: &[f64], breaks: &[f64], degree: usize) -> Vec<f64> {
     out
 }
 
-/// Doubles the places in `v` where the values on both sides differ. A closed
+/// Doubles the places in `v` where the derivatives on both sides differ. A closed
 /// direction has another such place at its ends, where a cell between the last
 /// value and the first is not needed.
 fn split(
@@ -454,7 +481,7 @@ fn split(
     joints: &[f64],
     sign: f64,
     closed: bool,
-    look: &impl Fn(f64, f64) -> Option<Bend>,
+    jet: &impl Fn(f64, f64) -> SurfaceD2,
 ) {
     let tiny = 1e-9 * (v[v.len() - 1] - v[0]);
     for (i, &j) in joints.iter().enumerate() {
@@ -468,15 +495,12 @@ fn split(
         } else {
             (x - tiny, x + tiny)
         };
-        let differ = [0.21, 0.52, 0.83]
-            .iter()
-            .any(|&k| match (look(a, k), look(b, k)) {
-                (Some(a), Some(b)) => {
-                    let off = |x: f64, y: f64| (x - y).abs() > 0.02 * (x.abs() + y.abs());
-                    off(a.xx, b.xx) || off(a.yy, b.yy)
-                }
-                _ => false,
-            });
+        let differ = [0.21, 0.52, 0.83].iter().any(|&k| {
+            let (a, b) = (jet(a, k), jet(b, k));
+            // The places are a tiny bit apart, and so are the values.
+            let off = |x: Vec3, y: Vec3| x.dist(y) > 1e-6 * (x.norm() + y.norm());
+            off(a.duu, b.duu) || off(a.duv, b.duv) || off(a.dvv, b.dvv)
+        });
         if differ {
             if seam {
                 let n = v.len();

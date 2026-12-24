@@ -11,7 +11,7 @@
 use super::bend::{Bend, Bends};
 use super::cut::{Corner, Loop};
 use super::face::around;
-use super::over::{Arch, Look, Spot, Stop, outward, tilted};
+use super::over::{Arch, Look, Spot, Stop, arch, tilted};
 use super::triangulate::orient2d;
 use crate::geom::nurbs::NurbsSurface;
 use crate::math::vec::vec2;
@@ -319,14 +319,6 @@ pub struct Plan<'a> {
     pub base: f64,
 }
 
-impl Plan<'_> {
-    /// Heights over the edge between two places. Where a face is straight one
-    /// way the edges along that way have none, whatever the parameters do.
-    fn over(&self, a: &Stop, b: &Stop) -> Arch {
-        self.look.over(a, b, self.lim.height)
-    }
-}
-
 #[derive(Default)]
 pub struct Rows {
     rows: Vec<Row>,
@@ -426,7 +418,7 @@ impl Rows {
                 work.row(plan, y, &xs, &mut s.pts);
             }
             s.rows[r].to = s.pts.len();
-            s.arches(plan, r);
+            s.arches(r);
             // Steps that turn out too long get more points. Two rounds are
             // enough for nearly all of them, and the rest is left to others.
             for _ in 0..2 {
@@ -437,7 +429,7 @@ impl Rows {
                 s.pts.truncate(from);
                 work.row(plan, y, &xs, &mut s.pts);
                 s.rows[r].to = s.pts.len();
-                s.arches(plan, r);
+                s.arches(r);
             }
         }
 
@@ -489,17 +481,11 @@ impl Rows {
     }
 
     /// Works out the heights over the steps of a row.
-    fn arches(&mut self, plan: &Plan, r: usize) {
+    fn arches(&mut self, r: usize) {
         let row = self.rows[r];
         for i in row.from..row.to {
-            let (j, turn) = if i + 1 < row.to {
-                (i + 1, 0.0)
-            } else {
-                (row.from, TAU)
-            };
-            let (a, b) = (&self.pts[i], &self.pts[j]);
-            let to = b.q + vec2(turn, 0.0);
-            self.pts[i].arch = plan.over(&a.stop(a.q), &b.stop(to));
+            let j = if i + 1 < row.to { i + 1 } else { row.from };
+            self.pts[i].arch = arch(&self.pts[i].spot, &self.pts[j].spot);
         }
     }
 
@@ -868,7 +854,7 @@ impl Rows {
         };
         let low = |i: usize| pt(a[i].0).stop(vec2(a[i].1, pt(a[i].0).q.y));
         let high = |k: usize| pt(b[k].0).stop(vec2(b[k].1, pt(b[k].0).q.y + up));
-        let across = |i: usize, k: usize| plan.over(&low(i), &high(k));
+        let across = |i: usize, k: usize| arch(&pt(a[i].0).spot, &pt(b[k].0).spot);
         let mut side = across(0, 0);
         // The price of joining two points: the height over the edge, and a
         // little for running at a slant.
@@ -915,34 +901,21 @@ impl Rows {
                 };
                 (a[i].1 - b[k].1).abs() > 2.5 * step(a, i).max(step(b, k))
             };
-            // The height inside. Where the face is straight one way the line in
-            // that direction through any place inside keeps its height until it
-            // meets an edge.
+            // The edges alone may show that this is too high, which is quick to
+            // see.
             let edges = side.most.max(along.most).max(next.most);
             let inside = || {
-                if plan.lim.straight {
-                    return edges;
-                }
                 let c = if up_row {
                     [low(i), high(k + 1), high(k)]
                 } else {
                     [low(i), low(i + 1), high(k)]
                 };
-                let mids = if up_row {
-                    [next.mid, along.mid, side.mid]
-                } else {
-                    [along.mid, next.mid, side.mid]
-                };
-                plan.look.inside([&c[0], &c[1], &c[2]], mids, limit).max(edges)
+                plan.look.inside([&c[0], &c[1], &c[2]], limit)
             };
             let mut inner = f64::INFINITY;
             let keep = edges <= limit
                 && flat
                 && (!far || plan.lim.straight)
-                && {
-                    inner = inside();
-                    inner <= limit
-                }
                 && !(uneven && {
                     // Points of a boundary may be higher or lower than others.
                     let x = if up_row {
@@ -956,7 +929,11 @@ impl Rows {
                         q(j) + vec2(0.0, if high { up } else { 0.0 })
                     });
                     orient2d(q[0], q[1], q[2]) <= 0.0
-                });
+                })
+                && {
+                    inner = inside();
+                    inner <= limit
+                };
             self.tris.push(Tri {
                 v,
                 up: up_row,
@@ -1198,14 +1175,11 @@ impl Eval {
         plan.along.d1_grid(&self.t, &[level], &mut self.out);
         pts.extend(xs.iter().zip(&self.out).map(|(&x, &(p, a, b))| {
             let q = vec2(x, y);
-            let (du, dv) = if map.turn { (b, a) } else { (a, b) };
+            let jet = if map.turn { (p, b, a) } else { (p, a, b) };
             let cell = plan.look.bends.cell_of(q);
             Pt {
                 q,
-                spot: Spot {
-                    p,
-                    n: outward(srf, map, q, du, dv),
-                },
+                spot: Spot::new(srf, map, q, jet),
                 arch: Arch::default(),
                 cell,
                 corner: NONE,
