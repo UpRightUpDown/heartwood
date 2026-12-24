@@ -36,6 +36,28 @@ pub struct SectionCurve {
     touch: [bool; 2],
 }
 
+/// Whether a point is the tip of a cone, which has no normal there.
+fn is_tip(s: &Surface, p: Point) -> bool {
+    s.apex().is_some_and(|x| x.dist2(p) < crate::TOL * crate::TOL)
+}
+
+/// The direction of a curve at its first or last point `p`, when that is the tip of
+/// a cone. The curve runs along a line of the cone there that is in the tangent plane
+/// of the other surface. There are two of them, and `chord` tells which one it is.
+fn leave_tip(a: &Surface, b: &Surface, p: Point, chord: Vec3, last: bool) -> Option<Vec3> {
+    let (cone, other) = [(a, b), (b, a)].into_iter().find(|s| is_tip(s.0, p))?;
+    // From the tip into the curve.
+    let way = if last { -1.0 } else { 1.0 };
+    let (n, mut d) = (other.normal(p), chord.unit() * way);
+    // From a line at a small angle to the right one this leads to one at the
+    // square of that angle.
+    for _ in 0..4 {
+        let x = cone.normal(p + d).cross(n).try_unit()?;
+        d = if x.dot(d) < 0.0 { -x } else { x };
+    }
+    Some(d * way)
+}
+
 impl SectionCurve {
     /// Builds the curve through `points`, which must lie on both surfaces and
     /// be close enough together that the tangent turns by well under a right
@@ -115,6 +137,8 @@ impl SectionCurve {
             } else {
                 a.normal(p).cross(b.normal(p))
             };
+            let end = i == 0 || i + 1 == n;
+            let x = if end { leave_tip(&a, &b, p, chord, i > 0).unwrap_or(x) } else { x };
             let d = if x.norm() > 1e-6 {
                 if x.dot(chord) < 0.0 { -x.unit() } else { x.unit() }
             } else {
@@ -137,7 +161,7 @@ impl SectionCurve {
         let (i, j) = if last { (n - 1, n - 2) } else { (0, 1) };
         let p = self.nodes[i].p;
         let (na, nb) = self.normals(i);
-        if na.cross(nb).norm() > 1e-6 {
+        if na.cross(nb).norm() > 1e-6 || is_tip(&self.a, p) || is_tip(&self.b, p) {
             return false;
         }
         // The height of one surface over the other is a quadratic form in the
@@ -246,6 +270,8 @@ impl SectionCurve {
         let p = self.nodes[k].p;
         let normal = |s: &Surface, j: usize| match s.free() {
             Some(f) if !self.feet.is_empty() => f.near_at(p, self.feet[k][j]).1,
+            // Beside the line along which the curve leaves the tip or runs into it.
+            _ if is_tip(s, p) => s.normal(p + self.nodes[k].d * if k == 0 { 1.0 } else { -1.0 }),
             _ => s.normal(p),
         };
         (normal(&self.a, 0), normal(&self.b, 1))

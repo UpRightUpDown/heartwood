@@ -942,10 +942,12 @@ impl Chart {
             if self.loops.iter().flat_map(|l| &l.segs).any(|s| s.fin == TURN && Some(s.b0) == top) {
                 return false;
             }
-            for s in self.loops.iter().flat_map(|l| &l.segs) {
-                if s.da.abs() < 1e-7 {
-                    continue;
-                }
+            // Any piece of the boundary will do, unless it is so narrow that the
+            // column may miss it. When all are, the widest is the best there is.
+            let segs = || self.loops.iter().flat_map(|l| &l.segs);
+            let wide = |s: &&Seg| s.da.abs() >= 1e-7;
+            let widest = segs().max_by(|x, y| x.da.abs().total_cmp(&y.da.abs()));
+            for s in segs().filter(wide).chain(widest.filter(|s| !wide(s))) {
                 let hits = self.column(s.a0 + 0.4871 * s.da, false);
                 if let Some(h) = hits.iter().max_by(|x, y| x.b.total_cmp(&y.b)) {
                     return self.inside_above(h.up, false);
