@@ -6,7 +6,7 @@
 //! The volumes come from formulas. Where a refusal would do as well, the test
 //! says so.
 
-use heartwood::audit::audit_body;
+use heartwood::audit::{Rng, audit_body};
 use heartwood::boolean::{intersect, subtract, union};
 use heartwood::direct::*;
 use heartwood::geom::Surface;
@@ -240,6 +240,23 @@ fn a_thick_outer_shell_fills_a_narrow_hole() {
 }
 
 #[test]
+#[ignore = "refused as `Unhealed`, although the faces around the gap close it in one way"]
+fn a_side_with_five_edges_goes() {
+    // `Knitting::crosses` in heal.rs throws the only way to split the corner
+    // away, because two sides would meet within 30 times the length of the new
+    // edge. Without it the result is right, and so are all other deletions of
+    // one face of a convex body, of which it refuses more than a quarter.
+    let mut b = boxed([0.0; 3], [10.0; 3]);
+    for (p, n) in [((1.0, 1.0, 1.0), (-1.0, -1.0, -1.0)), ((0.0, 1.0, 2.0), (0.0, -1.0, -2.0))] {
+        let f = Frame::from_z(vec3(p.0, p.1, p.2), vec3(n.0, n.1, n.2).unit());
+        let f = f.at(f.to_world(vec3(-50.0, -50.0, 0.0)));
+        b = subtract(&b, &block(&f, vec3(100.0, 100.0, 100.0))).unwrap();
+    }
+    let side = face_at(&b, 5.0, 0.0, 9.0);
+    right(delete_faces(&b, &[side]), 4244.0 / 3.0);
+}
+
+#[test]
 #[ignore = "refused far from the origin, because the way of a turn leads around the origin"]
 fn a_face_turns_the_same_way_everywhere() {
     // `Motion::at` in change.rs. The repair of the turning line of drafts has to
@@ -334,4 +351,212 @@ fn small_steps_beside_an_event_stay() {
         assert_eq!(c.face_count(), 8);
         right(Ok(c), 4.0 * (50.0 + 3.0 * (10.0 - s)));
     }
+}
+
+// Random tests. `REVIEW_SEEDS=5000` runs more of them.
+
+struct Dice(Rng);
+
+impl Dice {
+    fn new(seed: u64) -> Dice {
+        Dice(Rng::new(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ 0x5EED_1234))
+    }
+    fn between(&mut self, a: f64, b: f64) -> f64 {
+        a + (b - a) * self.0.unit()
+    }
+    /// A length with an even chance for every decade from `10^a` to `10^b`.
+    fn decades(&mut self, a: f64, b: f64) -> f64 {
+        libm::pow(10.0, self.between(a, b))
+    }
+    fn below(&mut self, n: usize) -> usize {
+        (self.0.next_u64() % n as u64) as usize
+    }
+    fn direction(&mut self) -> Vec3 {
+        loop {
+            let mut side = || self.between(-1.0, 1.0);
+            let v = vec3(side(), side(), side());
+            if v.norm() > 0.1 && v.norm() < 1.0 {
+                return v.unit();
+            }
+        }
+    }
+    /// Where a body can be: as built, turned, turned and far away, or mirrored.
+    fn place(&mut self) -> (Transform, f64) {
+        let turn = Transform::rotate(Vec3::ZERO, self.direction(), self.between(0.0, 6.0));
+        match self.below(4) {
+            0 => (Transform::IDENTITY, 0.0),
+            1 => (turn, 0.0),
+            2 => {
+                let v = self.direction() * self.decades(1.0, 6.0);
+                (Transform::translate(v).after(&turn), v.norm())
+            }
+            _ => (Transform::mirror(self.direction(), self.direction()).after(&turn), 0.0),
+        }
+    }
+}
+
+fn seeds(or: u64) -> std::ops::Range<u64> {
+    0..std::env::var("REVIEW_SEEDS").ok().and_then(|s| s.parse().ok()).unwrap_or(or)
+}
+
+/// All points `p` with `n . p <= d`.
+#[derive(Clone, Copy, Debug)]
+struct Half {
+    n: Vec3,
+    d: f64,
+}
+
+/// Volume of what half spaces have in common, from the corners that three
+/// planes make. It shares no code with the kernel. `None` when it has no end.
+fn common_volume(all: &[Half], size: f64) -> Option<f64> {
+    let mut corners: Vec<Vec<Vec3>> = vec![Vec::new(); all.len()];
+    for i in 0..all.len() {
+        for j in i + 1..all.len() {
+            for k in j + 1..all.len() {
+                let [a, b, c] = [i, j, k].map(|i| all[i]);
+                let det = a.n.dot(b.n.cross(c.n));
+                if det.abs() < 1e-9 {
+                    continue;
+                }
+                let p = (b.n.cross(c.n) * a.d + c.n.cross(a.n) * b.d + a.n.cross(b.n) * c.d) / det;
+                if all.iter().all(|h| h.n.dot(p) <= h.d + 1e-11 * size / det.abs()) {
+                    [i, j, k].into_iter().for_each(|i| corners[i].push(p));
+                }
+            }
+        }
+    }
+    let (mut volume, mut sum, mut total) = (0.0, Vec3::ZERO, 0.0);
+    for (h, p) in all.iter().zip(&corners).filter(|x| x.1.len() > 2) {
+        let middle = p.iter().fold(Vec3::ZERO, |a, &b| a + b) / p.len() as f64;
+        let f = Frame::from_z(middle, h.n);
+        let mut flat: Vec<Vec3> = p.iter().map(|&p| f.to_local(p)).collect();
+        flat.sort_by(|a, b| libm::atan2(a.y, a.x).total_cmp(&libm::atan2(b.y, b.x)));
+        let next = flat.iter().cycle().skip(1);
+        let area: f64 = flat.iter().zip(next).map(|(a, b)| 0.5 * (a.x * b.y - a.y * b.x)).sum();
+        volume += area * h.d / 3.0;
+        sum += h.n * area;
+        total += area;
+    }
+    // The faces of a body without holes cancel out.
+    (sum.norm() <= 1e-7 * total).then_some(volume)
+}
+
+/// Convex bodies of all sizes. Whatever faces an edit leaves, the result is what
+/// their half spaces have in common.
+#[test]
+fn convex_bodies_are_what_their_faces_have_in_common() {
+    let mut done = 0;
+    for seed in seeds(150) {
+        let mut r = Dice::new(seed);
+        let k = r.decades(-1.0, 3.0);
+        let s = [0; 3].map(|_| k * r.between(0.3, 1.0));
+        let mut b = boxed(s.map(|x| -x), s.map(|x| 2.0 * x));
+        for _ in 0..2 + r.below(6) {
+            let n = r.direction();
+            let reach = n.x.abs() * s[0] + n.y.abs() * s[1] + n.z.abs() * s[2];
+            let f = Frame::from_z(n * (reach * r.between(0.55, 0.98)), n);
+            let f = f.at(f.to_world(vec3(-10.0 * k, -10.0 * k, 0.0)));
+            b = subtract(&b, &block(&f, Vec3::splat(20.0 * k))).unwrap();
+        }
+        let (place, far) = r.place();
+        let (b, middle) = (b.transformed(&place), place.point(Vec3::ZERO));
+        let ids: Vec<FaceId> = b.faces().map(|f| f.0).collect();
+        let half = |f: FaceId| {
+            let face = b.face(f);
+            let o = face.surface.frame().o;
+            let n = face.normal(o);
+            Half { n, d: n.dot(o - middle) }
+        };
+        for round in 0..4 {
+            let each: Vec<(FaceId, f64)> = match round {
+                0 | 1 => {
+                    let d = r.between(-0.3, 0.4) * k;
+                    ids.iter().map(|&f| (f, d)).collect()
+                }
+                _ => ids.iter().map(|&f| (f, r.between(-0.3, 0.3) * k)).collect(),
+            };
+            let Ok(c) = offset_faces(&b, &each) else { continue };
+            let left: Vec<Half> = each
+                .iter()
+                .filter(|x| c.get_face(x.0).is_some())
+                .map(|&(f, d)| Half { d: half(f).d + d, ..half(f) })
+                .collect();
+            let want = common_volume(&left, k).expect("a bounded result");
+            let room = 1e-6 * want + (4e-6 + 4e-14 * far) * k * k;
+            let v = volume(&c);
+            assert!((v - want).abs() < room, "seed {seed}: volume {v}, expected {want}");
+            check(&c, 1e-6).unwrap();
+            done += 1;
+        }
+    }
+    assert!(done > 300, "only {done} edits were carried out");
+}
+
+/// Balls, rods, cones and blocks, put together at random. An inward offset
+/// makes a body smaller, nothing has a negative volume, and moving the input
+/// moves the output.
+#[test]
+#[ignore = "about one part in forty panics or comes back wrong"]
+fn round_bodies_keep_to_the_laws() {
+    let mut wrong = Vec::new();
+    for seed in seeds(400) {
+        let part = || {
+            let mut r = Dice::new(seed);
+            let mut b = match r.below(3) {
+                0 => ball(0.0, 0.0, 0.0, 10.0),
+                1 => rod(0.0, 0.0, -8.0, 10.0, 16.0),
+                _ => boxed([-10.0; 3], [20.0; 3]),
+            };
+            for _ in 0..1 + r.below(2) {
+                let o = vec3(r.between(-9.0, 9.0), r.between(-9.0, 9.0), r.between(-9.0, 9.0));
+                let f = Frame::from_z(o, [Vec3::X, Vec3::Y, Vec3::Z][r.below(3)]);
+                let (s, h) = (r.decades(-0.5, 0.9), r.between(0.5, 3.0));
+                let t = match r.below(3) {
+                    0 => cylinder(&f, s, s * h),
+                    1 => cone(&f, s, s * r.between(0.3, 1.5), s * h),
+                    _ => sphere(&f, s),
+                };
+                let made = match r.below(3) {
+                    0 => union(&b, &t),
+                    1 => subtract(&b, &t),
+                    _ => intersect(&b, &t),
+                };
+                match made {
+                    Ok(c) if !c.is_empty() && check(&c, 1e-6).is_ok() => b = c,
+                    _ => {}
+                }
+            }
+            (b, r)
+        };
+        let (b, mut r) = part();
+        // Turned, but close by: far away is a matter of rounding as well.
+        let t = Transform::rotate(Vec3::ZERO, r.direction(), r.between(0.0, 6.0));
+        let (v, moved) = (volume(&b), b.transformed(&t));
+        let nth = r.below(b.face_count());
+        let d = -r.between(0.0, 3.0);
+        let run = |b: &Body| {
+            let f = b.faces().nth(nth).unwrap().0;
+            [offset_body(b, d), delete_faces(b, &[f])].map(|x| x.ok().map(|c| volume(&c)))
+        };
+        let both = std::panic::catch_unwind(|| (run(&b), run(&moved)));
+        let why = match both {
+            Err(_) => "panics".to_string(),
+            Ok(([a, p], [c, q])) => {
+                let small = [a, c].into_iter().flatten().any(|x| x > v * (1.0 + 1e-9));
+                let sign = [a, c, p, q].into_iter().flatten().any(|x| x <= 0.0);
+                let same = [(a, c), (p, q)].into_iter().all(|x| match x {
+                    (Some(x), Some(y)) => (x - y).abs() < 1e-6 * (v + x.abs()),
+                    _ => true,
+                });
+                if !small && !sign && same {
+                    continue;
+                }
+                format!(
+                    "volume {v}, offset by {d}: {a:?} and {c:?}, face {nth} gone: {p:?} and {q:?}"
+                )
+            }
+        };
+        wrong.push(format!("seed {seed}: {why}"));
+    }
+    assert!(wrong.is_empty(), "{} parts are wrong:\n{}", wrong.len(), wrong.join("\n"));
 }
