@@ -8,6 +8,10 @@
 //! two cells, and the points on the sides, sorted by the parameter, belong
 //! together two by two. All other pairs are split.
 //!
+//! Before a cell is evaluated it is shrunk to the part that the other one can
+//! reach. This keeps the number of pairs low: most cells of two surfaces that
+//! lie near each other do not lie opposite each other.
+//!
 //! Against an analytic surface the pair is one cell and the whole other
 //! surface.
 //!
@@ -19,7 +23,8 @@
 //! the parts still not fit together, everything is repeated with another
 //! direction.
 
-use super::other::{Against, Smooth};
+use super::contact::Touch;
+use super::other::{Against, Near, Smooth};
 use super::roots::{self, Roots};
 use super::side::{Cell, Side};
 use crate::math::{Aabb, Point, Vec3};
@@ -30,7 +35,11 @@ use std::hash::{BuildHasherDefault, Hasher};
 /// Pairs looked at before giving up.
 const BUDGET: u32 = 400_000;
 /// Cells are not split below this part of a patch.
-const FINEST: f64 = 1.0 / (1u64 << 46) as f64;
+const FINEST: f64 = 1e-12;
+
+/// Pairs whose normals turn by less than this and that are still not settled
+/// are close to touching.
+const CLOSE: f64 = 0.1;
 
 /// Marks the end of an arc at a crossing instead of a knot.
 pub const ZONE: u32 = 1 << 31;
@@ -58,11 +67,18 @@ impl From<roots::Lost> for Fail {
 pub struct Pair {
     pub a: Cell,
     pub b: Cell,
+    /// The part of both patches that the pair stands for: `u` and `v` of the
+    /// first, then of the second. The cells only cover what can matter of it.
+    /// Its sides are the places where patches were split.
+    pub part: [(f64, f64); 4],
     /// The parameter over which the intersection is known to be a graph: `u`
     /// and `v` of the first surface, then of the second.
     pub axis: Option<u8>,
     /// Bound on how much the direction of the intersection changes, in radian.
     pub turn: f64,
+    /// The surfaces come within tolerance here, but not in a way that one point
+    /// can stand for. So only rounding error counts from here on.
+    exact: bool,
 }
 
 /// A place where the surfaces touch, with a box around it that is left out of
@@ -153,6 +169,33 @@ impl Hasher for Mixer {
     }
 }
 
+impl Pair {
+    fn cell(&self, side: usize) -> &Cell {
+        if side == 0 { &self.a } else { &self.b }
+    }
+    /// What the cells cover.
+    fn ranges(&self) -> [(f64, f64); 4] {
+        std::array::from_fn(|k| {
+            let c = self.cell(k / 2);
+            (c.lo(k % 2), c.hi(k % 2))
+        })
+    }
+}
+
+/// Where to split a range: at the roundest binary fraction near its middle, so
+/// that neighbours are split at the same places.
+fn round_middle(lo: f64, hi: f64) -> f64 {
+    let (a, b) = (lo + 0.25 * (hi - lo), hi - 0.25 * (hi - lo));
+    let mut step = 1.0;
+    loop {
+        let x = (b / step).floor() * step;
+        if x >= a {
+            return x;
+        }
+        step *= 0.5;
+    }
+}
+
 enum Verdict {
     Empty,
     Settled(u8, f64),
@@ -220,7 +263,7 @@ impl<'a> Tracer<'a> {
                 Against::Smooth(_) => Cell::default(),
                 Against::Patches(b) => b.cell(j, [0.5; 2], [0.5; 2]),
             };
-            stack.push(Pair { a, b, axis: None, turn: 0.0 });
+            stack.push(Pair { a, b, part: [(0.0, 1.0); 4], axis: None, turn: 0.0, exact: false });
             self.explore(&mut stack)?;
         }
         // Zones may have turned up after pairs around them were settled.
@@ -245,9 +288,8 @@ impl<'a> Tracer<'a> {
                 return Err(Fail::Hard);
             }
             if let Some(cut) = self.beside_zone(&c) {
-                match cut {
-                    None => {}
-                    Some((side, axis)) => self.split(&c, side, axis, stack)?,
+                if let Some((side, axis, at)) = cut {
+                    self.split(&c, side, axis, at, stack)?;
                 }
                 continue;
             }
@@ -262,17 +304,35 @@ impl<'a> Tracer<'a> {
                 }
                 Verdict::Open(_) if c.axis.is_some() => self.leaves.push(c),
                 Verdict::Open(flat) => {
-                    if flat && self.touch(&c)? {
-                        // A new zone may hold this pair or cut it.
+                    if flat && !c.exact {
+                        match self.touch(&c)? {
+                            Touch::No => {}
+                            // A new zone may hold this pair or cut it.
+                            Touch::Zone => {
+                                stack.push(c);
+                                continue;
+                            }
+                            Touch::Unclear => c.exact = true,
+                        }
+                    }
+                    // The bounds of these cells may shrink them further.
+                    let old = c.ranges();
+                    let Some(new) = self.squeeze(&c, old) else { continue };
+                    if self.shrink(&mut c, new, [0.5; 2]) {
                         stack.push(c);
                         continue;
                     }
                     let (side, axis) = self.choose(&c);
-                    self.split(&c, side, axis, stack)?;
+                    self.split(&c, side, axis, None, stack)?;
                 }
             }
         }
         Ok(())
+    }
+
+    /// Cells closer than this stay, so that touching is noticed.
+    fn margin(&self, c: &Pair) -> f64 {
+        if c.exact { self.noise } else { self.tol }
     }
 
     /// What a pair can hold, from the bounds on its cells.
@@ -286,23 +346,20 @@ impl<'a> Tracer<'a> {
             return Verdict::Empty;
         }
         match &self.b {
-            Against::Smooth(b) => self.judge_smooth(a, b),
-            Against::Patches(_) => self.judge_patches(a, &c.b),
+            Against::Smooth(b) => self.judge_smooth(a, b, self.margin(c)),
+            Against::Patches(_) => self.judge_patches(a, &c.b, self.margin(c)),
         }
     }
 
-    fn judge_smooth(&self, a: &Cell, b: &Smooth) -> Verdict {
+    fn judge_smooth(&self, a: &Cell, b: &Smooth, margin: f64) -> Verdict {
         let near = b.around(a.p + self.shift, a.radius());
-        if near.dist.abs() > near.reach + self.tol {
+        if near.dist.abs() > near.reach + margin {
             return Verdict::Empty;
         }
-        if near.bend.is_infinite() {
-            return Verdict::Open(false);
-        }
+        let Some(e) = self.error(a, b, &near) else { return Verdict::Open(false) };
         let across = b.across(near.n, a.d[0]) + b.across(near.n, a.d[1]) + a.off;
-        let e = a.off_along(near.n) + 0.5 * near.bend * across * across + self.noise;
         let slopes = [near.n.dot(a.d[0]), near.n.dot(a.d[1])];
-        if near.dist.abs() > slopes[0].abs() + slopes[1].abs() + e + self.tol {
+        if near.dist.abs() > slopes[0].abs() + slopes[1].abs() + e + margin {
             return Verdict::Empty;
         }
         let tilt = near.bend * across;
@@ -320,13 +377,22 @@ impl<'a> Tracer<'a> {
         if best.0 > 0.0 {
             return Verdict::Settled(best.1, (a.tilt + tilt) / s.max(1e-300));
         }
-        Verdict::Open(a.tilt + tilt < 0.6)
+        Verdict::Open(a.tilt + tilt < CLOSE)
     }
 
-    fn judge_patches(&self, a: &Cell, b: &Cell) -> Verdict {
+    /// How far the distance can be from a linear function over a cell. `None`
+    /// when nothing is known.
+    fn error(&self, a: &Cell, b: &Smooth, near: &Near) -> Option<f64> {
+        if near.bend.is_infinite() {
+            return None;
+        }
+        let across = b.across(near.n, a.d[0]) + b.across(near.n, a.d[1]) + a.off;
+        Some(a.off_along(near.n) + 0.5 * near.bend * across * across + self.noise)
+    }
+
+    fn judge_patches(&self, a: &Cell, b: &Cell, margin: f64) -> Verdict {
         let r = a.p - b.p + self.shift;
-        // Cells closer than the tolerance stay, so that touching is noticed.
-        let off = a.off + b.off + self.tol;
+        let off = a.off + b.off + margin;
         let reach = a.d[0].abs() + a.d[1].abs() + b.d[0].abs() + b.d[1].abs();
         let r_abs = r.abs();
         if r_abs.x > reach.x + off || r_abs.y > reach.y + off || r_abs.z > reach.z + off {
@@ -339,7 +405,7 @@ impl<'a> Tracer<'a> {
                 + d.dot(a.d[1]).abs()
                 + d.dot(b.d[0]).abs()
                 + d.dot(b.d[1]).abs();
-            l > reach + a.off_along(d) + b.off_along(d) + self.tol
+            l > reach + a.off_along(d) + b.off_along(d) + margin
         };
         if gap(a.n, a.n.dot(r).abs()) || gap(b.n, b.n.dot(r).abs()) {
             return Verdict::Empty;
@@ -367,7 +433,7 @@ impl<'a> Tracer<'a> {
         if best.0 > 0.0 {
             return Verdict::Settled(best.1, (a.tilt + b.tilt) / s.max(1e-300));
         }
-        Verdict::Open(a.tilt + b.tilt < 0.6)
+        Verdict::Open(a.tilt + b.tilt < CLOSE)
     }
 
     /// Which cell to split and in which direction.
@@ -396,19 +462,156 @@ impl<'a> Tracer<'a> {
         }
     }
 
-    fn split(&self, c: &Pair, side: usize, axis: usize, stack: &mut Vec<Pair>) -> Result<(), Fail> {
-        let cell = if side == 0 { &c.a } else { &c.b };
-        if cell.half[axis] < FINEST {
+    /// Splits a cell, at a given place or near its middle.
+    fn split(
+        &self,
+        c: &Pair,
+        side: usize,
+        axis: usize,
+        at: Option<f64>,
+        stack: &mut Vec<Pair>,
+    ) -> Result<(), Fail> {
+        let k = 2 * side + axis;
+        let ranges = c.ranges();
+        let (lo, hi) = ranges[k];
+        if hi - lo < FINEST {
             return Err(Fail::Hard);
         }
-        match (side, &self.b) {
-            (0, _) => stack.extend(self.a.halves(cell, axis).map(|a| Pair { a, ..*c })),
-            (_, Against::Patches(b)) => {
-                stack.extend(b.halves(cell, axis).map(|b| Pair { b, ..*c }))
+        let cut = at.unwrap_or_else(|| round_middle(lo, hi));
+        for first in [true, false] {
+            let mut part = c.part;
+            let mut new = ranges;
+            if first {
+                (new[k].1, part[k].1) = (cut, cut);
+            } else {
+                (new[k].0, part[k].0) = (cut, cut);
             }
-            _ => {}
+            if let Some(new) = self.squeeze(c, new) {
+                let mut half = Pair { part, ..*c };
+                // The cell that is split always changes.
+                let mut share = [0.8; 2];
+                share[side] = 1.0;
+                self.shrink(&mut half, new, share);
+                stack.push(half);
+            }
         }
         Ok(())
+    }
+
+    /// Evaluates the cells of a pair again for smaller ranges, each one when
+    /// that leaves no more than its given share. Returns whether any did.
+    fn shrink(&self, c: &mut Pair, new: [(f64, f64); 4], share: [f64; 2]) -> bool {
+        let old = c.ranges();
+        let mut any = false;
+        for side in 0..2 {
+            let s = match (side, &self.b) {
+                (0, _) => &self.a,
+                (_, Against::Patches(b)) => b,
+                _ => continue,
+            };
+            let k = 2 * side;
+            let width = |r: (f64, f64)| r.1 - r.0;
+            let was = width(old[k]) * width(old[k + 1]);
+            if width(new[k]) * width(new[k + 1]) > share[side] * was {
+                continue;
+            }
+            let mid = [0, 1].map(|i| 0.5 * (new[k + i].0 + new[k + i].1));
+            let half = [0, 1].map(|i| 0.5 * width(new[k + i]));
+            let cell = s.cell(c.cell(side).patch, mid, half);
+            if side == 0 {
+                c.a = cell
+            } else {
+                c.b = cell
+            }
+            any = true;
+        }
+        any
+    }
+
+    /// Limits ranges of a pair to where its cells can come within tolerance of
+    /// each other. `None` when they cannot.
+    fn squeeze(&self, c: &Pair, ranges: [(f64, f64); 4]) -> Option<[(f64, f64); 4]> {
+        let margin = self.margin(c);
+        // Middles and half widths as parts of the cells.
+        let mut x: [(f64, f64); 4] = std::array::from_fn(|k| {
+            let own = c.cell(k / 2);
+            let (lo, hi) = ranges[k];
+            let half = own.half[k % 2].max(1e-300);
+            ((0.5 * (lo + hi) - own.mid[k % 2]) / half, 0.5 * (hi - lo) / half)
+        });
+        let limit = |x: &mut (f64, f64), mid: f64, reach: f64| {
+            let (lo, hi) = ((x.0 - x.1).max(mid - reach), (x.0 + x.1).min(mid + reach));
+            // Not a number stands for no limit.
+            if lo > hi {
+                return false;
+            }
+            if hi - lo < 2.0 * x.1 {
+                *x = (0.5 * (lo + hi), 0.5 * (hi - lo));
+            }
+            true
+        };
+        let count = match &self.b {
+            Against::Smooth(b) => {
+                let near = b.around(c.a.p + self.shift, c.a.radius());
+                let Some(e) = self.error(&c.a, b, &near) else { return Some(ranges) };
+                let slope = [near.n.dot(c.a.d[0]), near.n.dot(c.a.d[1])];
+                for k in 0..2 {
+                    let (m, w) = x[1 - k];
+                    let mid = -(near.dist + slope[1 - k] * m) / slope[k];
+                    let reach = (slope[1 - k].abs() * w + e + margin) / slope[k].abs();
+                    if !limit(&mut x[k], mid, reach) {
+                        return None;
+                    }
+                }
+                2
+            }
+            Against::Patches(_) => {
+                let r = c.a.p - c.b.p + self.shift;
+                let off = c.a.off + c.b.off + margin;
+                for side in [1, 0] {
+                    let (own, other) = (c.cell(side), c.cell(1 - side));
+                    // From the middle of this cell to the other surface.
+                    let r = if side == 1 { r } else { -r };
+                    let (m, w) = (x[2 - 2 * side], x[3 - 2 * side]);
+                    let p = r + other.d[0] * m.0 + other.d[1] * w.0;
+                    for k in 0..2 {
+                        // Along this vector only `d[k]` counts.
+                        let along = own.d[1 - k].cross(own.n);
+                        let inv = 1.0 / along.dot(own.d[k]);
+                        let reach = along.dot(other.d[0]).abs() * m.1
+                            + along.dot(other.d[1]).abs() * w.1
+                            + along.norm() * off;
+                        if !limit(&mut x[2 * side + k], along.dot(p) * inv, reach * inv.abs()) {
+                            return None;
+                        }
+                    }
+                    // Along the other normal only this cell counts.
+                    let n = other.n;
+                    let e = own.off_along(n) + other.off_n + margin;
+                    let slope = [n.dot(own.d[0]), n.dot(own.d[1])];
+                    let h = n.dot(r);
+                    for k in 0..2 {
+                        let (m, w) = x[2 * side + 1 - k];
+                        let mid = (h - slope[1 - k] * m) / slope[k];
+                        let reach = (slope[1 - k].abs() * w + e) / slope[k].abs();
+                        if !limit(&mut x[2 * side + k], mid, reach) {
+                            return None;
+                        }
+                    }
+                }
+                4
+            }
+        };
+        let mut out = ranges;
+        for k in 0..count {
+            let own = c.cell(k / 2);
+            let (mid, half) = (own.mid[k % 2], own.half[k % 2]);
+            // Room for rounding error.
+            let room = 1e-9 * x[k].1 * half + 1e-13;
+            out[k].0 = out[k].0.max(mid + (x[k].0 - x[k].1) * half - room);
+            out[k].1 = out[k].1.min(mid + (x[k].0 + x[k].1) * half + room);
+        }
+        Some(out)
     }
 
     /// Corner of a cell on the first surface, counted in patches.
@@ -429,9 +632,9 @@ impl<'a> Tracer<'a> {
             let size = 2.0 * c.a.half[k];
             let (d, e) = (self.ahead(k, z.lo[k], lo), self.ahead(k, lo, z.lo[k]));
             if self.a.closed[k] {
-                d < z.size[k] || e < size
+                d < z.size[k] - FINEST || e < size - FINEST
             } else {
-                lo < z.lo[k] + z.size[k] && z.lo[k] < lo + size
+                lo < z.lo[k] + z.size[k] - FINEST && z.lo[k] < lo + size - FINEST
             }
         }) && self.meets_other(z, c)
     }
@@ -446,22 +649,29 @@ impl<'a> Tracer<'a> {
     }
 
     /// How a zone affects a pair: `None` when it does not, `Some(None)` when
-    /// the pair lies in the zone, or else the cell to split and the direction.
-    fn beside_zone(&self, c: &Pair) -> Option<Option<(usize, usize)>> {
+    /// the pair lies in the zone, or else the cell to split, the direction, and
+    /// where.
+    fn beside_zone(&self, c: &Pair) -> Option<Option<(usize, usize, Option<f64>)>> {
         for z in &self.zones {
             if !self.meets(z, c) {
                 continue;
             }
+            let at = self.a.patches[c.a.patch as usize].at;
             for k in 0..2 {
-                let d = self.ahead(k, z.lo[k], self.corner(&c.a, k));
-                if d < 0.0 || d + 2.0 * c.a.half[k] > z.size[k] {
-                    return Some(Some((0, k)));
+                for edge in [z.lo[k], z.lo[k] + z.size[k]] {
+                    let mut x = edge - at[k] as f64;
+                    if self.a.closed[k] {
+                        x = x.rem_euclid(self.a.spans[k] as f64);
+                    }
+                    if x > c.a.lo(k) + FINEST && x < c.a.hi(k) - FINEST {
+                        return Some(Some((0, k, Some(x))));
+                    }
                 }
             }
             if let Against::Patches(_) = &self.b {
                 for k in 0..2 {
                     if 2.0 * c.b.half[k] > (z.other[k].1 - z.other[k].0).max(4.0 * FINEST) {
-                        return Some(Some((1, k)));
+                        return Some(Some((1, k, None)));
                     }
                 }
             }
@@ -561,6 +771,12 @@ impl<'a> Tracer<'a> {
             for axis in 0..2 {
                 let cross = 1 - axis;
                 for s in [-1.0, 1.0] {
+                    let (lo, hi) = c.part[2 * side + axis];
+                    let local = if s < 0.0 { lo } else { hi };
+                    if (own.mid[axis] + s * own.half[axis] - local).abs() > 1e-11 {
+                        // The intersection does not get there.
+                        continue;
+                    }
                     // The bounds often show that nothing meets this side.
                     let p = own.p + own.d[axis] * s + shift;
                     let far = |d: Vec3, l: f64| {
@@ -590,12 +806,11 @@ impl<'a> Tracer<'a> {
                             }
                         }
                     }
-                    let local = own.mid[axis] + s * own.half[axis];
                     let x = at[axis] as f64 + local;
                     for id in self.line(side, axis, x, at[cross], other.patch)? {
                         let k = &self.knots[id as usize];
                         let meets = |i: usize, x: f64, e: f64| {
-                            let (lo, hi) = (other.lo(i), other.hi(i));
+                            let (lo, hi) = c.part[2 - 2 * side + i];
                             sides == 1
                                 || if e > 0.0 {
                                     x + e >= lo && x - e <= hi
@@ -603,7 +818,7 @@ impl<'a> Tracer<'a> {
                                     within(x, lo, hi)
                                 }
                         };
-                        if !k.is_in((own.lo(cross), own.hi(cross)), meets)? {
+                        if !k.is_in(c.part[2 * side + cross], meets)? {
                             continue;
                         }
                         let mut x = [0.0; 4];
@@ -631,8 +846,8 @@ impl<'a> Tracer<'a> {
                 return Err(Fail::Again);
             }
             ends.sort_unstable_by(|p, q| p.x[axis].total_cmp(&q.x[axis]).then(p.knot.cmp(&q.knot)));
-            for w in ends.chunks_exact(2) {
-                self.link(Arc { leaf: i as u32, ends: [w[0], w[1]] });
+            for w in ends.as_chunks::<2>().0 {
+                self.link(Arc { leaf: i as u32, ends: *w });
             }
         }
         for z in 0..self.zones.len() {
@@ -687,8 +902,12 @@ impl<'a> Tracer<'a> {
         let mut out = SmallVec::new();
         for axis in 0..2 {
             let cross = 1 - axis;
+            let n = self.a.spans[axis] as f64;
+            if self.a.closed[axis] && z.size[axis] == n {
+                // The zone goes all the way round, as it does at a pole.
+                continue;
+            }
             for side in [0.0, z.size[axis]] {
-                let n = self.a.spans[axis] as f64;
                 let mut x = z.lo[axis] + side;
                 if self.a.closed[axis] && x >= n {
                     x -= n;
