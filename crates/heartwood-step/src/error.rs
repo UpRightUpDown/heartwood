@@ -85,6 +85,7 @@ impl std::error::Error for StepError {}
 /// be read.
 #[derive(Clone, PartialEq, Debug)]
 pub struct Warning {
+    pub kind: ErrorKind,
     /// Line in the file, counted from 1.
     pub line: usize,
     pub instance: Option<u64>,
@@ -104,6 +105,7 @@ impl fmt::Display for Warning {
 impl From<StepError> for Warning {
     fn from(e: StepError) -> Warning {
         Warning {
+            kind: e.0.kind,
             line: e.0.line,
             instance: e.0.entity,
             message: e.0.message,

@@ -47,8 +47,8 @@ from ._values import (
 
 _SIDES = ("outside", "inside", "boundary")
 _KINDS = ("nothing", "face", "edge", "vertex")
-_SURFACES = ("plane", "cylinder", "cone", "sphere", "torus")
-_CURVES = ("line", "circle", "ellipse", "parabola", "hyperbola", "intersection")
+_SURFACES = ("plane", "cylinder", "cone", "sphere", "torus", "nurbs")
+_CURVES = ("line", "circle", "ellipse", "parabola", "hyperbola", "intersection", "nurbs")
 _OPERATIONS = {"union": 0, "subtract": 1, "intersect": 2}
 
 
@@ -383,12 +383,14 @@ class Face(_Part):
 
     @property
     def kind(self):
-        """"plane", "cylinder", "cone", "sphere" or "torus"."""
+        """"plane", "cylinder", "cone", "sphere", "torus" or "nurbs"."""
         return _SURFACES[self._read().surface.kind]
 
     @property
     def surface(self):
         s, kind = self._read().surface, self.kind
+        if kind == "nurbs":
+            return Surface(kind)
         return Surface(
             kind,
             frame_of(s.frame),
@@ -481,14 +483,14 @@ class Edge(_Part):
 
     @property
     def kind(self):
-        """"line", "circle", "ellipse", "parabola", "hyperbola" or
-        "intersection"."""
+        """"line", "circle", "ellipse", "parabola", "hyperbola",
+        "intersection" or "nurbs"."""
         return _CURVES[self._read().curve.kind]
 
     @property
     def curve(self):
         c, kind = self._read().curve, self.kind
-        if kind == "intersection":
+        if kind in ("intersection", "nurbs"):
             return Curve(kind)
         two = kind in ("ellipse", "hyperbola")
         return Curve(

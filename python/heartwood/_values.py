@@ -166,9 +166,10 @@ class Surface(NamedTuple):
     kinds. The origin is the centre of a sphere or torus.
     """
 
-    #: "plane", "cylinder", "cone", "sphere" or "torus".
+    #: "plane", "cylinder", "cone", "sphere", "torus", or "nurbs" for a free-form
+    #: surface, which has no numbers.
     kind: str
-    frame: Frame
+    frame: Frame | None = None
     #: Of a cylinder or sphere, of a cone at the origin of its frame, or of the
     #: circle in the middle of a torus.
     radius: float | None = None
@@ -185,8 +186,8 @@ class Curve(NamedTuple):
     square to the plane of the curve, and x is the main axis.
     """
 
-    #: "line", "circle", "ellipse", "parabola", "hyperbola", or "intersection" for
-    #: a curve in which two surfaces meet and that has no numbers.
+    #: "line", "circle", "ellipse", "parabola", "hyperbola", or without numbers
+    #: "intersection" for a curve in which two surfaces meet, and "nurbs".
     kind: str
     frame: Frame | None = None
     #: Of a circle, or the half axis along x.

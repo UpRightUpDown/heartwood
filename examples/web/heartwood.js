@@ -78,7 +78,7 @@ function frame(at) {
   return Float64Array.of(...origin, ...z, ...x);
 }
 
-const SURFACES = ["plane", "cylinder", "cone", "sphere", "torus"];
+const SURFACES = ["plane", "cylinder", "cone", "sphere", "torus", "nurbs"];
 
 export class Kernel {
   #c;

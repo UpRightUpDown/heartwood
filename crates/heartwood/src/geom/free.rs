@@ -66,6 +66,7 @@ pub struct Free {
     /// Stands on the middle of the surface, `z` along the normal.
     frame: Frame,
     poles: SmallVec<[Pole; 2]>,
+    border: ((f64, f64), (f64, f64)),
     tree: OnceLock<Vec<Cell>>,
 }
 
@@ -126,6 +127,7 @@ impl Free {
         let range = |closed: bool, l: f64| if closed { (0.0, TAU) } else { (0.0, l) };
         s = s.with_domain(range(s.closed_u(), lu), range(s.closed_v(), lv));
         let ends = poles(&s, size);
+        let border = s.domain();
         let s = with_margin(s, &ends);
         let ((u0, u1), (v0, v1)) = s.domain();
         let (u, v) = (0.5 * (u0 + u1), 0.5 * (v0 + v1));
@@ -134,7 +136,7 @@ impl Free {
         if !frame.z.is_finite() || frame.z.norm2() < 0.5 {
             return Err(FreeError::Folded);
         }
-        Ok(Free { s, frame, poles: ends, tree: OnceLock::new() })
+        Ok(Free { s, frame, poles: ends, border, tree: OnceLock::new() })
     }
 
     pub fn surface(&self) -> &NurbsSurface {
@@ -145,6 +147,11 @@ impl Free {
     }
     pub fn poles(&self) -> &[Pole] {
         &self.poles
+    }
+    /// The ranges of `u` and `v` that the surface had before it was made to reach
+    /// beyond its border.
+    pub fn border(&self) -> ((f64, f64), (f64, f64)) {
+        self.border
     }
     /// The heights in `v` at which the surface closes in a point.
     pub fn ends(&self) -> (Option<f64>, Option<f64>) {
@@ -176,11 +183,17 @@ impl Free {
             }
             let uv = self.s.project(p, Some(h));
             if self.eval(uv).dist2(p) < 1e-12 {
-                return self.settle(p, uv).unwrap_or(uv);
+                return self.settle(p, uv).unwrap_or_else(|| self.in_pole(p, uv, h));
             }
         }
         let uv = self.s.project(p, None);
-        self.settle(p, uv).or_else(|| self.beside_pole(p)).unwrap_or(uv)
+        self.settle(p, uv).or_else(|| self.beside_pole(p)).unwrap_or_else(|| self.in_pole(p, uv, uv))
+    }
+    /// A point in a pole gets the very height of the pole, and the column of
+    /// `hint`, since all columns meet there.
+    fn in_pole(&self, p: Point, uv: Vec2, hint: Vec2) -> Vec2 {
+        let here = |x: &&Pole| !x.sideways && x.p.dist2(p) < 1e-14;
+        self.poles.iter().find(here).map_or(uv, |x| vec2(hint.x, x.at))
     }
 
     /// Parameters of a point on the surface close to a pole. The pole itself is
@@ -391,6 +404,7 @@ impl Free {
         Free {
             frame: Frame::from_zx(t.point(self.frame.o), z, t.dir(self.frame.x)),
             poles: self.poles.iter().map(|p| Pole { p: t.point(p.p), ..*p }).collect(),
+            border: self.border,
             s,
             tree: OnceLock::new(),
         }

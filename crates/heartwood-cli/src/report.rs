@@ -23,6 +23,7 @@ pub fn kind(s: &Surface) -> &'static str {
         Surface::Cone { .. } => "cone",
         Surface::Sphere { .. } => "sphere",
         Surface::Torus { .. } => "torus",
+        Surface::Nurbs(_) => "nurbs",
     }
 }
 

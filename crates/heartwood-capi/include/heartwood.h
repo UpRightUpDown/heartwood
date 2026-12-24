@@ -372,6 +372,8 @@ HW_API HwStatus hw_shells(const HwBody *body, uint32_t *shells, size_t capacity,
 #define HW_CONE 2
 #define HW_SPHERE 3
 #define HW_TORUS 4
+/* A free-form surface. It has no numbers, and its frame says nothing. */
+#define HW_NURBS_SURFACE 5
 /* Numbers that a kind does not have are 0. */
 typedef struct HwSurface {
     int32_t kind;
@@ -425,6 +427,8 @@ HW_API HwStatus hw_face_edges(const HwBody *body, uint32_t face, HwFin *out, siz
 #define HW_HYPERBOLA 4
 /* The curve in which two surfaces meet. It has no numbers. */
 #define HW_INTERSECTION 5
+/* A free-form curve. It has no numbers. */
+#define HW_NURBS_CURVE 6
 /* Numbers that a kind does not have are 0. */
 typedef struct HwCurve {
     int32_t kind;

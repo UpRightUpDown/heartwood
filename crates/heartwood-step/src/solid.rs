@@ -2,25 +2,29 @@
 //!
 //! Faces are read with their edges first. Then everything goes that other
 //! systems need and Heartwood does not: seams, edges of no length and vertices
-//! that serve a single closed edge.
+//! that serve a single closed edge. Faces on surfaces with creases are cut into
+//! smooth ones, and every edge is made to lie on both of its faces.
 
+use crate::crease::{Trouble, simplest};
+use crate::edges::{Settled, pinned, settle};
 use crate::error::{ErrorKind, StepError};
-use crate::geometry::{CurveIn, Geometry, cone_side};
-use crate::nurbs::BsplineCurve;
+use crate::geometry::{CurveIn, Geometry, SurfaceIn, cone_side};
+use crate::nurbs::{ROUNDING, corners, plane_of, tidy};
 use crate::part21::{Entity, Result};
 use crate::shells::faces_outward;
+use crate::trail::params;
 use heartwood::Body;
-use heartwood::geom::section::slide;
-use heartwood::geom::{Curve, SectionCurve, Surface};
+use heartwood::geom::nurbs::{NurbsCurve, NurbsError};
+use heartwood::geom::{Curve, Surface};
 use heartwood::math::{Aabb, Point, Vec3, atan2};
-use heartwood::topo::{EdgeGeom, EdgeId, Face, Fin, VertId, check};
+use heartwood::topo::{EdgeGeom, EdgeId, Face, FaceId, Fin, VertId};
 use std::collections::HashMap;
 use std::f64::consts::TAU;
 use std::sync::Arc;
 
-/// Vertices may be this far (in millimetres) from their curves before the
-/// checker hears about it.
-const MAX_GAP: f64 = 1e-2;
+/// Edges and vertices of a file may be this far (in millimetres) from where
+/// they should be. Beyond that they do not belong together.
+pub const MAX_GAP: f64 = 1e-2;
 /// Gaps between edges and faces that count as rounding of the file.
 pub const CHECK_TOL: f64 = 1e-6;
 
@@ -47,83 +51,115 @@ impl Slots {
     }
 }
 
-#[derive(Clone, Copy)]
-struct Use {
-    edge: u32,
+#[derive(Clone, Copy, Debug)]
+pub struct Use {
+    pub edge: u32,
     /// The loop runs along the curve.
-    fwd: bool,
+    pub fwd: bool,
+}
+
+/// A face as the file has it.
+struct RawFace {
+    id: u64,
+    surface: SurfaceIn,
+    /// The outward normal is that of the surface in the file.
+    keep: bool,
+    loops: Vec<Vec<Use>>,
+    hollow: bool,
 }
 
 struct FaceIn {
     surface: Surface,
     sense: bool,
     loops: Vec<Vec<Use>>,
+    /// Belongs to a shell around a hollow.
+    hollow: bool,
 }
 
 #[derive(Clone)]
-enum Shape {
+pub enum Shape {
+    /// A B-spline may still have corners before the faces are made.
     Exact(Curve),
-    Spline(Arc<BsplineCurve>),
     /// No length, or taken away.
     Gone,
 }
 
 #[derive(Clone)]
-struct EdgeIn {
-    id: u64,
-    shape: Shape,
-    t0: f64,
-    t1: f64,
+pub struct EdgeIn {
+    pub id: u64,
+    pub shape: Shape,
+    pub t0: f64,
+    pub t1: f64,
     /// Vertices in the direction of the curve. `NONE` twice for a ring.
-    v: [u32; 2],
+    pub v: [u32; 2],
 }
 
-struct VertexIn {
-    p: Point,
+/// Which edges are closed and have a vertex that nothing else needs.
+type Lone = Vec<bool>;
+
+pub struct VertexIn {
+    pub p: Point,
     /// Largest distance to the end of a curve.
     gap: f64,
     /// A seam ended here.
     seam: bool,
 }
 
-const NONE: u32 = u32::MAX;
+pub const NONE: u32 = u32::MAX;
 
 pub struct Solid<'g, 'f, 'a> {
     geo: &'g Geometry<'f, 'a>,
     slots: &'g mut Slots,
-    vertices: Vec<VertexIn>,
-    edges: Vec<EdgeIn>,
+    pub vertices: Vec<VertexIn>,
+    pub edges: Vec<EdgeIn>,
+    raw: Vec<RawFace>,
     faces: Vec<FaceIn>,
     /// Edges of poly loops, by their end points.
     straight: HashMap<(u32, u32), u32>,
+    /// What edges have been split into, in the direction of their curves.
+    parts: HashMap<u32, Vec<u32>>,
+    notes: Vec<StepError>,
+    off: f64,
+}
+
+/// What became of a solid.
+pub struct Made {
+    pub body: Body,
     pub notes: Vec<StepError>,
+    /// The largest distance of an edge from one of its faces.
+    pub off: f64,
 }
 
 /// Reads a solid or a shell based surface model.
-pub fn read(geo: &Geometry, slots: &mut Slots, e: Entity) -> Result<(Body, Vec<StepError>)> {
+pub fn read(geo: &Geometry, slots: &mut Slots, e: Entity) -> Result<Made> {
     slots.solid += 1;
     let mut s = Solid {
         geo,
         slots,
         vertices: Vec::with_capacity(64),
         edges: Vec::with_capacity(64),
+        raw: Vec::new(),
         faces: Vec::new(),
         straight: HashMap::new(),
+        parts: HashMap::new(),
         notes: Vec::new(),
+        off: 0.0,
     };
     let (name, mut c) = geo.file.record(e)?;
     c.skip()?;
-    let mut outer = 0;
+    let mut closed = false;
     match name {
         b"MANIFOLD_SOLID_BREP" | b"FACETED_BREP" | b"BREP_WITH_VOIDS" => {
+            closed = true;
             s.shell(c.reference()?, false)?;
-            outer = s.faces.len();
+            let outer = s.raw.len();
             if name == b"BREP_WITH_VOIDS" {
                 c.open()?;
                 while c.more() {
                     s.shell(c.reference()?, false)?;
                 }
             }
+            s.raw[outer..].iter_mut().for_each(|f| f.hollow = true);
         }
         _ => {
             c.open()?;
@@ -132,8 +168,12 @@ pub fn read(geo: &Geometry, slots: &mut Slots, e: Entity) -> Result<(Body, Vec<S
             }
         }
     }
-    let body = s.finish(e, outer)?;
-    Ok((body, s.notes))
+    let body = s.finish(e, closed)?;
+    Ok(Made {
+        body,
+        notes: s.notes,
+        off: s.off,
+    })
 }
 
 impl Solid<'_, '_, '_> {
@@ -192,12 +232,14 @@ impl Solid<'_, '_, '_> {
             }
         }
         c.close()?;
-        let s = self.geo.surface(c.reference()?)?;
-        let sense = (c.boolean()? == s.same) != turned;
-        self.faces.push(FaceIn {
-            surface: s.surface,
-            sense,
+        let surface = self.geo.surface(c.reference()?)?;
+        let keep = c.boolean()? != turned;
+        self.raw.push(RawFace {
+            id,
+            surface,
+            keep,
             loops,
+            hollow: false,
         });
         Ok(())
     }
@@ -352,8 +394,8 @@ impl Solid<'_, '_, '_> {
         let (_, mut c) = self.geo.file.record(e)?;
         c.skip()?;
         let (a, b) = (self.vertex(c.reference()?)?, self.vertex(c.reference()?)?);
-        let curve = self.geo.curve(c.reference()?)?;
-        let along = c.boolean()?;
+        let CurveIn { curve, same } = self.geo.curve(c.reference()?)?;
+        let along = c.boolean()? == same;
         let (p, q) = (self.vertices[a as usize].p, self.vertices[b as usize].p);
         let gone = EdgeIn {
             id: e.id,
@@ -362,70 +404,44 @@ impl Solid<'_, '_, '_> {
             t1: 0.0,
             v: [a, b],
         };
-        let (shape, t0, t1, same) = match curve {
-            CurveIn::Exact { curve, same } => {
-                let along = along == same;
-                if curve.period().is_some() {
-                    let (p, q) = if along { (p, q) } else { (q, p) };
-                    let t0 = curve.project(p, 0.0);
-                    let mut t1 = if a == b { t0 } else { curve.project(q, t0) };
-                    if t1 - t0 < 1e-12 {
-                        t1 = t0 + TAU;
-                    }
-                    (Shape::Exact(curve), t0, t1, along)
-                } else {
-                    // The order of the vertices settles the direction. Files
-                    // that contradict themselves mean what the vertices say.
-                    let (t, u) = (curve.project(p, 0.0), curve.project(q, 0.0));
-                    if a == b {
-                        return Ok((gone, true));
-                    }
-                    let (t0, t1) = (t.min(u), t.max(u));
-                    if !(t1 - t0).is_finite() || curve.eval(t0).dist(curve.eval(t1)) < 1e-9 {
-                        return Err(self.error(e, ErrorKind::Value, "this edge has no length"));
-                    }
-                    let (curve, t0, t1) = match curve {
-                        Curve::Line { o, d } => (Curve::Line { o: o + d * t0, d }, 0.0, t1 - t0),
-                        c => (c, t0, t1),
-                    };
-                    (Shape::Exact(curve), t0, t1, t < u)
-                }
+        let (curve, t0, t1, same) = if let Curve::Nurbs(c) = &curve {
+            let (p, q) = if along { (p, q) } else { (q, p) };
+            let (lo, hi) = c.domain();
+            if a == b && c.bbox(lo, hi).diagonal() < 1e-7 {
+                return Ok((gone, true));
             }
-            CurveIn::Spline { curve, same } => {
-                let along = along == same;
-                let (p, q) = if along { (p, q) } else { (q, p) };
-                let size = curve
-                    .points
-                    .iter()
-                    .map(|x| x.dist(curve.points[0]))
-                    .fold(0.0, f64::max);
-                if size < 1e-7 && a == b {
-                    return Ok((gone, true));
-                }
-                let (lo, hi) = curve.domain();
-                let (mut t0, mut t1) = (nearest(&curve, p), nearest(&curve, q));
-                if curve.eval(lo).dist(curve.eval(hi)) < 1e-6 {
-                    // Closed: an end of the edge may be either end of the curve.
-                    if t0 > hi - 1e-9 * (hi - lo) {
-                        t0 = lo;
-                    }
-                    if t1 <= t0 {
-                        t1 = hi;
-                    }
-                }
-                if t1 <= t0 {
-                    let m = "this edge runs against its curve or has no length";
-                    return Err(self.error(e, ErrorKind::Value, m));
-                }
-                (Shape::Spline(Arc::new(curve)), t0, t1, along)
+            let (t0, t1) = self.stretch(e, c, p, q)?;
+            (curve, t0, t1, along)
+        } else if curve.period().is_some() {
+            let (p, q) = if along { (p, q) } else { (q, p) };
+            let t0 = curve.project(p, 0.0);
+            let mut t1 = if a == b { t0 } else { curve.project(q, t0) };
+            if t1 - t0 < 1e-12 {
+                t1 = t0 + TAU;
             }
+            (curve, t0, t1, along)
+        } else {
+            // The order of the vertices settles the direction. Files that
+            // contradict themselves mean what the vertices say.
+            let (t, u) = (curve.project(p, 0.0), curve.project(q, 0.0));
+            if a == b {
+                return Ok((gone, true));
+            }
+            let (t0, t1) = (t.min(u), t.max(u));
+            if !(t1 - t0).is_finite() || curve.eval(t0).dist(curve.eval(t1)) < 1e-9 {
+                return Err(self.error(e, ErrorKind::Value, "this edge has no length"));
+            }
+            let (curve, t0, t1) = match curve {
+                Curve::Line { o, d } => (Curve::Line { o: o + d * t0, d }, 0.0, t1 - t0),
+                c => (c, t0, t1),
+            };
+            (curve, t0, t1, t < u)
         };
         let v = if same { [a, b] } else { [b, a] };
-        let ends = match &shape {
-            Shape::Exact(c) if a == b => [c.eval(t0); 2],
-            Shape::Exact(c) => [c.eval(t0), c.eval(t1)],
-            Shape::Spline(c) => [c.eval(t0), c.eval(t1)],
-            Shape::Gone => [p, q],
+        let ends = if a == b && curve.period().is_some() {
+            [curve.eval(t0); 2]
+        } else {
+            [curve.eval(t0), curve.eval(t1)]
         };
         for (v, p) in v.into_iter().zip(ends) {
             let v = &mut self.vertices[v as usize];
@@ -434,7 +450,7 @@ impl Solid<'_, '_, '_> {
         Ok((
             EdgeIn {
                 id: e.id,
-                shape,
+                shape: Shape::Exact(curve),
                 t0,
                 t1,
                 v,
@@ -443,24 +459,145 @@ impl Solid<'_, '_, '_> {
         ))
     }
 
-    fn finish(&mut self, e: Entity, outer: usize) -> Result<Body> {
-        for i in 0..self.faces.len() {
-            self.remove_seams(i);
+    /// The part of a B-spline between two vertices.
+    fn stretch(&self, e: Entity, c: &NurbsCurve, p: Point, q: Point) -> Result<(f64, f64)> {
+        let (lo, hi) = c.domain();
+        let (a, b) = (c.eval(lo), c.eval(hi));
+        // Edges nearly always use the whole curve.
+        if a.dist(p) < 1e-7 && b.dist(q) < 1e-7 {
+            return Ok((lo, hi));
         }
+        let near = |p: Point| match (a.dist(p) < 1e-7, b.dist(p) < 1e-7) {
+            (true, _) => lo,
+            (_, true) => hi,
+            _ => c.project(p, None, (lo, hi)),
+        };
+        let (mut t0, mut t1) = (near(p), near(q));
+        if a.dist(b) < 1e-6 {
+            // Closed: an end of the edge may be either end of the curve.
+            if t0 > hi - 1e-9 * (hi - lo) {
+                t0 = lo;
+            }
+            if t1 <= t0 + 1e-9 * (hi - lo) {
+                t1 = if t0 == lo || t1 <= lo + 1e-9 * (hi - lo) {
+                    hi
+                } else if c.is_closed() {
+                    t1 + (hi - lo)
+                } else {
+                    let m = "this edge runs over the ends of a curve that has a corner there";
+                    return Err(self.error(e, ErrorKind::Unsupported, m));
+                };
+            }
+        }
+        if t1 <= t0 {
+            let m = "this edge runs against its curve or has no length";
+            return Err(self.error(e, ErrorKind::Value, m));
+        }
+        Ok((t0, t1))
+    }
+
+    pub fn add_vertex(&mut self, p: Point) -> u32 {
+        self.vertices.push(VertexIn {
+            p,
+            gap: 0.0,
+            seam: false,
+        });
+        self.vertices.len() as u32 - 1
+    }
+
+    pub fn add_edge(&mut self, e: EdgeIn) -> u32 {
+        self.edges.push(e);
+        self.edges.len() as u32 - 1
+    }
+
+    /// Splits an edge at vertices, given with their parameters in rising order.
+    /// Returns the parts in the direction of the curve. Loops go on naming the
+    /// old edge until [`Solid::expand`] puts the parts there.
+    pub fn split_edge(&mut self, edge: u32, cuts: &[(f64, u32)]) -> Vec<u32> {
+        let e = self.edges[edge as usize].clone();
+        let Shape::Exact(curve) = &e.shape else {
+            return vec![edge];
+        };
+        let mut stops = cuts.to_vec();
+        if e.v[0] != NONE {
+            stops.insert(0, (e.t0, e.v[0]));
+            stops.push((e.t1, e.v[1]));
+        } else if let Some(&(t, v)) = cuts.first() {
+            stops.push((t + (e.t1 - e.t0), v));
+        }
+        let mut out = Vec::with_capacity(stops.len());
+        for w in stops.windows(2) {
+            let ((t0, a), (t1, b)) = (w[0], w[1]);
+            let (curve, t0, t1) = match curve {
+                Curve::Nurbs(c) => match c.trimmed(t0, t1) {
+                    Ok(c) => simplest(c),
+                    Err(_) => (curve.clone(), t0, t1),
+                },
+                c => (c.clone(), t0, t1),
+            };
+            out.push(self.add_edge(EdgeIn {
+                id: e.id,
+                shape: Shape::Exact(curve),
+                t0,
+                t1,
+                v: [a, b],
+            }));
+        }
+        self.parts.insert(edge, out.clone());
+        out
+    }
+
+    /// Puts the parts of edges that have been split into loops.
+    pub fn expand(&self, loops: &mut [Vec<Use>]) {
+        if self.parts.is_empty() {
+            return;
+        }
+        for l in loops {
+            while l.iter().any(|u| self.parts.contains_key(&u.edge)) {
+                let old = std::mem::take(l);
+                for u in old {
+                    let Some(parts) = self.parts.get(&u.edge) else {
+                        l.push(u);
+                        continue;
+                    };
+                    let at = l.len();
+                    l.extend(parts.iter().map(|&edge| Use { edge, fwd: u.fwd }));
+                    if !u.fwd {
+                        l[at..].reverse();
+                    }
+                }
+            }
+        }
+    }
+
+    fn finish(&mut self, e: Entity, closed: bool) -> Result<Body> {
+        for i in 0..self.edges.len() as u32 {
+            self.split_corners(i);
+        }
+        for f in std::mem::take(&mut self.raw) {
+            let id = f.id;
+            self.settle_face(f).map_err(|x| x.entity(id))?;
+        }
+        let mut faces = std::mem::take(&mut self.faces);
+        faces.iter_mut().for_each(|f| self.expand(&mut f.loops));
+        self.faces = faces;
         self.pair_uses(e)?;
-        self.join_and_free();
-        self.exact_sections()?;
+        let lone = self.join_and_free();
+        self.settle_edges(&lone)?;
         self.cones();
-        let mut body = self.body();
+        let mut body = self.body(&self.faces);
         // An open list of faces or a shell that is inside out would mislead
         // everything that comes later.
         if self.faces.is_empty() {
             return Err(self.error(e, ErrorKind::Topology, "this solid has no faces"));
         }
         let mut turned = false;
-        for shell in body.shells() {
-            let hollow = outer > 0 && shell[0].0 as usize >= outer;
-            if outer > 0 && faces_outward(&body, &shell) == Some(hollow) {
+        if closed {
+            for shell in body.shells() {
+                let hollow = self.faces[shell[0].0 as usize].hollow;
+                if faces_outward(&body, &shell) != Some(hollow) {
+                    continue;
+                }
                 turned = true;
                 for f in shell {
                     let f = &mut self.faces[f.0 as usize];
@@ -475,18 +612,136 @@ impl Solid<'_, '_, '_> {
         if turned {
             let m = "a shell was inside out and has been turned over";
             self.notes.push(self.error(e, ErrorKind::Topology, m));
-            body = self.body();
+            body = self.body(&self.faces);
         }
         Ok(body)
+    }
+
+    /// Gives an edge a vertex at each corner of its curve.
+    fn split_corners(&mut self, edge: u32) {
+        let e = &self.edges[edge as usize];
+        let Shape::Exact(Curve::Nurbs(c)) = &e.shape else {
+            return;
+        };
+        let (t0, t1) = (e.t0, e.t1);
+        let (lo, hi) = c.domain();
+        let turns = if t1 > hi { 2 } else { 1 };
+        let mut cuts: Vec<(f64, Point)> = Vec::new();
+        for t in corners(c) {
+            for k in 0..turns {
+                let t = t + k as f64 * (hi - lo);
+                let p = c.eval(t);
+                let clear = c.eval(t0).dist(p).min(c.eval(t1).dist(p)) > 1e-7;
+                if t > t0 && t < t1 && clear {
+                    cuts.push((t, p));
+                }
+            }
+        }
+        if cuts.is_empty() {
+            return;
+        }
+        cuts.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let cuts: Vec<(f64, u32)> = cuts
+            .into_iter()
+            .map(|(t, p)| (t, self.add_vertex(p)))
+            .collect();
+        self.split_edge(edge, &cuts);
+    }
+
+    /// Makes the surface of a face, and several faces where it has creases.
+    fn settle_face(&mut self, mut f: RawFace) -> Result<()> {
+        self.expand(&mut f.loops);
+        let seam = self.remove_seams(&mut f.loops);
+        let at = self.geo.get(f.id)?;
+        let patch = match f.surface {
+            SurfaceIn::Exact { surface, same } => {
+                self.faces.push(FaceIn {
+                    surface,
+                    sense: f.keep == same,
+                    loops: f.loops,
+                    hollow: f.hollow,
+                });
+                return Ok(());
+            }
+            SurfaceIn::Patch(s) => s,
+            SurfaceIn::Swept(s) => {
+                let points = self.points(&f.loops);
+                s.patch(&points).map_err(|m| match m {
+                    NurbsError::EmptyDomain => {
+                        let m = "nothing says where this swept surface ends";
+                        self.error(at, ErrorKind::Value, m)
+                    }
+                    m => self.error(at, ErrorKind::Value, m.to_string()),
+                })?
+            }
+        };
+        let faces = if let Some(p) = plane_of(&patch) {
+            vec![(p, f.loops)]
+        } else {
+            // With a seam between them the ends have to meet, even if the file
+            // is not very exact.
+            let gap = if seam { 0.1 * MAX_GAP } else { ROUNDING };
+            let made = self.smooth_faces(tidy(patch, gap), f.keep, f.loops, f.id);
+            made.map_err(|m| match m {
+                Trouble::Surface(m) => self.error(at, ErrorKind::Value, m.to_string()),
+                Trouble::Off(edge, d) => self.too_far(edge, d),
+                Trouble::Boundary => {
+                    let m = "the boundary of this face does not close on its surface";
+                    self.error(at, ErrorKind::Topology, m)
+                }
+            })?
+        };
+        self.faces
+            .extend(faces.into_iter().map(|(surface, loops)| FaceIn {
+                surface,
+                sense: f.keep,
+                loops,
+                hollow: f.hollow,
+            }));
+        Ok(())
+    }
+
+    fn too_far(&self, edge: u32, d: f64) -> StepError {
+        let id = self.edges[edge as usize].id;
+        let m = format!("this edge lies {d:.3} mm away from the surface of its face");
+        match self.geo.get(id) {
+            Ok(e) => self.error(e, ErrorKind::Topology, m).entity(id),
+            Err(e) => e,
+        }
+    }
+
+    /// Points all along the edges of some loops.
+    fn points(&self, loops: &[Vec<Use>]) -> Vec<Point> {
+        let (mut out, mut ts) = (Vec::new(), Vec::new());
+        for u in loops.iter().flatten() {
+            let e = &self.edges[u.edge as usize];
+            if let Shape::Exact(c) = &e.shape {
+                ts.clear();
+                params(c, e.t0, e.t1, &mut ts);
+                out.extend(ts.iter().map(|&t| c.eval(t)));
+            }
+        }
+        out
+    }
+
+    /// For each loop the number of the region of the surface that it bounds.
+    pub fn regions(&self, s: &Surface, sense: bool, loops: &[Vec<Use>]) -> Option<Vec<u32>> {
+        let f = FaceIn {
+            surface: s.clone(),
+            sense,
+            loops: loops.to_vec(),
+            hollow: false,
+        };
+        let b = self.body(&[f]);
+        Some(b.chart(FaceId(0)).regions()?.to_vec())
     }
 
     /// Takes away edges that a face uses twice, once in each direction. The
     /// loops on both sides of such an edge become one, or one loop falls into
     /// two.
-    fn remove_seams(&mut self, face: usize) {
-        let loops = &mut self.faces[face].loops;
+    fn remove_seams(&mut self, loops: &mut Vec<Vec<Use>>) -> bool {
         if loops.len() == 1 && loops[0].len() < 2 {
-            return;
+            return false;
         }
         // Pairs of uses, found by sorting.
         let mut all: Vec<(u32, bool)> = loops.iter().flatten().map(|u| (u.edge, u.fwd)).collect();
@@ -496,6 +751,7 @@ impl Solid<'_, '_, '_> {
             .filter(|w| w[0].0 == w[1].0 && w[0].1 != w[1].1)
             .map(|w| w[0].0)
             .collect();
+        let any = !seams.is_empty();
         for edge in seams {
             let find = |loops: &[Vec<Use>], fwd: bool| {
                 loops.iter().enumerate().find_map(|(i, l)| {
@@ -531,7 +787,8 @@ impl Solid<'_, '_, '_> {
                 self.vertices[v as usize].seam = true;
             }
         }
-        self.faces[face].loops.retain(|l| !l.is_empty());
+        loops.retain(|l| !l.is_empty());
+        any
     }
 
     /// Checks that each edge has two faces. Where more faces meet, the edge is
@@ -563,14 +820,8 @@ impl Solid<'_, '_, '_> {
     fn split_uses(&mut self, edge: u32) {
         let e = self.edges[edge as usize].clone();
         let t = e.t0 + 0.4831 * (e.t1 - e.t0);
-        let (p, d) = match &e.shape {
-            Shape::Exact(c) => c.d1(t),
-            Shape::Spline(c) => {
-                let h = 1e-4 * (e.t1 - e.t0);
-                (c.eval(t), c.eval(t + h) - c.eval(t - h))
-            }
-            Shape::Gone => return,
-        };
+        let Shape::Exact(c) = &e.shape else { return };
+        let (p, d) = c.d1(t);
         let d = d.unit();
         let x = d.any_perp();
         let y = d.cross(x);
@@ -608,7 +859,7 @@ impl Solid<'_, '_, '_> {
 
     /// Joins two edges on the same curve at a vertex that only a seam needed,
     /// and turns closed edges with a vertex of their own into rings.
-    fn join_and_free(&mut self) {
+    fn join_and_free(&mut self) -> Lone {
         let mut ends: Vec<[u32; 2]> = vec![[NONE; 2]; self.vertices.len()];
         let mut count = vec![0u32; self.vertices.len()];
         let mut used = vec![false; self.edges.len()];
@@ -616,7 +867,7 @@ impl Solid<'_, '_, '_> {
             used[u.edge as usize] = true;
         }
         for (i, e) in self.edges.iter().enumerate().filter(|(i, _)| used[*i]) {
-            for v in e.v {
+            for v in e.v.into_iter().filter(|&v| v != NONE) {
                 let n = &mut count[v as usize];
                 if *n < 2 {
                     ends[v as usize][*n as usize] = i as u32;
@@ -647,17 +898,25 @@ impl Solid<'_, '_, '_> {
                 l.retain(|u| !dropped[u.edge as usize]);
             }
         }
+        let mut lone = vec![false; self.edges.len()];
         for (i, e) in self.edges.iter_mut().enumerate() {
             let v = e.v[0];
-            if used[i] && !dropped[i] && v == e.v[1] && count[v as usize] == 2 {
-                e.v = [NONE; 2];
-                if let Shape::Exact(c) = &e.shape
-                    && let Some(period) = c.period()
-                {
-                    (e.t0, e.t1) = (0.0, period);
+            let closed = v != NONE && v == e.v[1];
+            if used[i] && !dropped[i] && closed && count[v as usize] == 2 {
+                let Shape::Exact(c) = &e.shape else { continue };
+                lone[i] = true;
+                if let Some(period) = c.period() {
+                    let start = if matches!(c, Curve::Nurbs(_)) {
+                        c.domain().0
+                    } else {
+                        0.0
+                    };
+                    (e.t0, e.t1) = (start, start + period);
+                    e.v = [NONE; 2];
                 }
             }
         }
+        lone
     }
 
     /// Lengthens edge `a` over edge `b` across vertex `v`, if both lie on one
@@ -698,14 +957,12 @@ impl Solid<'_, '_, '_> {
         true
     }
 
-    /// Replaces B-splines by the exact curve in which the two faces of the edge
-    /// meet, or by a NURBS curve where the faces only touch.
-    fn exact_sections(&mut self) -> Result<()> {
-        if !self
-            .edges
-            .iter()
-            .any(|e| matches!(e.shape, Shape::Spline(_)))
-        {
+    /// Makes every edge on a free-form surface and every edge with a B-spline
+    /// lie on both of its faces.
+    fn settle_edges(&mut self, lone: &Lone) -> Result<()> {
+        let free = |s: &Surface| s.free().is_some();
+        let spline = |e: &EdgeIn| matches!(e.shape, Shape::Exact(Curve::Nurbs(_)));
+        if !self.faces.iter().any(|f| free(&f.surface)) && !self.edges.iter().any(spline) {
             return Ok(());
         }
         let mut faces = vec![[NONE; 2]; self.edges.len()];
@@ -714,42 +971,75 @@ impl Solid<'_, '_, '_> {
                 faces[u.edge as usize][u.fwd as usize] = i as u32;
             }
         }
-        for i in 0..self.edges.len() {
-            let e = &self.edges[i];
-            let Shape::Spline(s) = &e.shape else { continue };
-            let [f, g] = faces[i];
-            if f == NONE || g == NONE {
+        let tips = self.vertices_in_poles();
+        for (i, f) in faces.into_iter().enumerate() {
+            if f.contains(&NONE) {
                 continue;
             }
-            let (a, b) = (
-                &self.faces[f as usize].surface,
-                &self.faces[g as usize].surface,
-            );
-            let ends =
-                e.v.map(|v| (v != NONE).then(|| self.vertices[v as usize].p));
-            let (curve, t0, t1) = match section(s, e.t0, e.t1, a, b, ends) {
-                Some(c) => {
-                    let (t0, t1) = c.domain();
-                    (c, t0, t1)
-                }
-                None => match s.to_curve() {
-                    Ok(c) => (c, e.t0, e.t1),
-                    Err(m) => {
-                        let at = self.geo.get(e.id)?;
-                        return Err(self.error(at, ErrorKind::Unsupported, m));
-                    }
-                },
+            let sides = f.map(|f| &self.faces[f as usize].surface);
+            let e = &self.edges[i];
+            let Shape::Exact(c) = &e.shape else { continue };
+            if !spline(e) && !sides.iter().any(|s| free(s)) {
+                continue;
+            }
+            let mut v = e.v;
+            // The ends of a spline may meet at an angle although the curve that
+            // it stands for is smooth there.
+            let open = lone[i] && v[0] != NONE;
+            let ring = open.then(|| settle(c, e.t0, e.t1, sides, [None; 2]));
+            let ring = ring
+                .and_then(|x| x.ok())
+                .filter(|x| x.curve.period().is_some());
+            let got = if let Some(x) = ring {
+                v = [NONE; 2];
+                Ok(x)
+            } else {
+                let ends = v.map(|v| (v != NONE).then(|| self.vertices[v as usize].p));
+                settle(c, e.t0, e.t1, sides, ends)
             };
-            for (v, p) in e.v.into_iter().zip([curve.eval(t0), curve.eval(t1)]) {
-                if v != NONE {
-                    let v = &mut self.vertices[v as usize];
-                    v.gap = v.gap.max(v.p.dist(p));
+            let mut new = got.map_err(|d| self.too_far(i as u32, d))?;
+            if v[0] != NONE && v.iter().any(|&v| tips[v as usize]) {
+                let ends = v.map(|v| tips[v as usize].then(|| self.vertices[v as usize].p));
+                if let Some(x) = pinned(&new.curve, new.t0, new.t1, ends) {
+                    new = Settled {
+                        off: x.off.max(new.off),
+                        ..x
+                    };
                 }
             }
+            for (v, t) in v.into_iter().zip([new.t0, new.t1]) {
+                if v != NONE {
+                    let v = &mut self.vertices[v as usize];
+                    v.gap = v.gap.max(v.p.dist(new.curve.eval(t))).max(new.off);
+                }
+            }
+            self.off = self.off.max(new.off);
             let e = &mut self.edges[i];
-            (e.shape, e.t0, e.t1) = (Shape::Exact(curve), t0, t1);
+            (e.shape, e.t0, e.t1, e.v) = (Shape::Exact(new.curve), new.t0, new.t1, v);
         }
         Ok(())
+    }
+
+    /// Moves the vertices that lie in a pole of a free-form face to the very
+    /// pole, and says which ones do.
+    fn vertices_in_poles(&mut self) -> Vec<bool> {
+        let mut tips = vec![false; self.vertices.len()];
+        for f in &self.faces {
+            for pole in f.surface.free().map_or(&[][..], |s| s.poles()) {
+                for u in f.loops.iter().flatten() {
+                    let v = self.edges[u.edge as usize].v;
+                    for v in v.into_iter().filter(|&v| v != NONE) {
+                        let at = &mut self.vertices[v as usize];
+                        if !tips[v as usize] && at.p.dist(pole.p) < ROUNDING {
+                            at.gap = at.gap.max(at.p.dist(pole.p));
+                            at.p = pole.p;
+                            tips[v as usize] = true;
+                        }
+                    }
+                }
+            }
+        }
+        tips
     }
 
     /// Puts each cone on the side of its tip where its boundary lies.
@@ -775,11 +1065,11 @@ impl Solid<'_, '_, '_> {
         }
     }
 
-    fn body(&self) -> Body {
+    fn body(&self, faces: &[FaceIn]) -> Body {
         let mut b = Body::new();
         let mut verts = vec![VertId::NONE; self.vertices.len()];
         let mut edges = vec![EdgeId::NONE; self.edges.len()];
-        for f in &self.faces {
+        for f in faces {
             let mut loops = Vec::with_capacity(f.loops.len());
             for l in &f.loops {
                 let mut fins = Vec::with_capacity(l.len());
@@ -834,123 +1124,4 @@ impl Solid<'_, '_, '_> {
         }
         b
     }
-}
-
-/// Parameter of the point of a B-spline closest to `p`.
-fn nearest(c: &BsplineCurve, p: Point) -> f64 {
-    let (lo, hi) = c.domain();
-    // Edges nearly always use the whole curve.
-    for t in [lo, hi] {
-        if c.eval(t).dist(p) < 1e-7 {
-            return t;
-        }
-    }
-    let breaks = c.breaks();
-    let m = 4 * c.degree;
-    let mut best = (f64::INFINITY, lo, lo, hi);
-    for w in breaks.windows(2) {
-        let h = (w[1] - w[0]) / m as f64;
-        for i in 0..=m {
-            let t = w[0] + h * i as f64;
-            let d = c.eval(t).dist2(p);
-            if d < best.0 {
-                best = (d, t, (t - h).max(lo), (t + h).min(hi));
-            }
-        }
-    }
-    // Golden section search around the best sample.
-    let (mut a, mut b) = (best.2, best.3);
-    let g = 0.381966011250105;
-    for _ in 0..60 {
-        let (x, y) = (a + g * (b - a), b - g * (b - a));
-        if c.eval(x).dist2(p) < c.eval(y).dist2(p) {
-            b = y
-        } else {
-            a = x
-        }
-    }
-    0.5 * (a + b)
-}
-
-/// The curve in which `a` and `b` meet along a B-spline. `None` when the
-/// surfaces touch there instead of crossing, or are further away from the
-/// B-spline than an approximation could be.
-fn section(
-    s: &BsplineCurve,
-    t0: f64,
-    t1: f64,
-    a: &Surface,
-    b: &Surface,
-    ends: [Option<Point>; 2],
-) -> Option<Curve> {
-    let closed = ends[0].is_none();
-    // Close enough together for the direction to turn a little between points.
-    let mut ts = vec![t0];
-    ts.extend(s.breaks().into_iter().filter(|&t| t > t0 && t < t1));
-    ts.push(t1);
-    let mut fine = Vec::new();
-    for w in ts.windows(2) {
-        for i in 0..4 {
-            fine.push(w[0] + (w[1] - w[0]) * i as f64 / 4.0);
-        }
-    }
-    fine.push(t1);
-    let at: Vec<Point> = fine.iter().map(|&t| s.eval(t)).collect();
-    let mut points: Vec<Point> = Vec::new();
-    let total: f64 = at.windows(2).map(|w| w[0].dist(w[1])).sum();
-    let last = at.len() - 1;
-    let mut last_dir = Vec3::ZERO;
-    let mut turn = 0.0;
-    for i in 0..=last {
-        let dir = (at[(i + 1).min(last)] - at[i.max(1) - 1]).unit();
-        if i > 0 {
-            turn += dir.angle(last_dir);
-        }
-        last_dir = dir;
-        // Leave out points that add nothing to the shape.
-        let step = points.last().map_or(total, |p| p.dist(at[i]));
-        if i > 0 && i < last && turn < 0.2 && step < total / 8.0 {
-            continue;
-        }
-        if i == last && step < 1e-3 * total && points.len() > 1 {
-            points.pop();
-        }
-        turn = 0.0;
-        let mut h = at[i];
-        if (i == 0 || i == last)
-            && let Some(v) = ends[(i > 0) as usize]
-        {
-            h = v;
-        }
-        if closed && i == last {
-            points.push(points[0]);
-            break;
-        }
-        let (p, na, nb) = slide(a, b, h, dir);
-        let off = a.dist(p).abs().max(b.dist(p).abs());
-        if na.cross(nb).norm() < 1e-3 || off > 1e-9 || p.dist(at[i]) > 1e-2 {
-            return None;
-        }
-        points.push(p);
-    }
-    if points.len() < if closed { 4 } else { 2 } {
-        return None;
-    }
-    let c = SectionCurve::new(a.clone(), b.clone(), &points, closed);
-    // The exact curve has to stay with the B-spline between the nodes too.
-    let len = c.domain().1;
-    let c = Curve::Section(Arc::new(c));
-    for i in 0..24 {
-        let p = c.eval(len * (i as f64 + 0.5) / 24.0);
-        let d = s.eval(nearest(s, p)).dist(p);
-        if d.is_nan() || d > 1e-2 {
-            return None;
-        }
-    }
-    Some(c)
-}
-
-/// Runs the checker of the kernel.
-pub fn verify(b: &Body) -> std::result::Result<(), String> {
-    check(b, CHECK_TOL).map_err(|e| format!("the solid does not pass the check: {e}"))
 }

@@ -103,6 +103,7 @@ fn surface(s: &Surface) -> HwSurface {
         Surface::Cone { r, sin, cos, .. } => (HW_CONE, *r, 0.0, heartwood::math::atan2(*sin, *cos)),
         Surface::Sphere { r, .. } => (HW_SPHERE, *r, 0.0, 0.0),
         Surface::Torus { major, minor, .. } => (HW_TORUS, *major, *minor, 0.0),
+        Surface::Nurbs(_) => (HW_NURBS_SURFACE, 0.0, 0.0, 0.0),
     };
     HwSurface { kind, frame: s.frame().into(), radius, minor_radius, half_angle }
 }
@@ -213,6 +214,7 @@ fn curve(c: &Curve) -> HwCurve {
             (out.radius, out.minor_radius) = (*a, *b);
         }
         Curve::Section(_) => {}
+        Curve::Nurbs(_) => out.kind = HW_NURBS_CURVE,
     }
     out
 }
