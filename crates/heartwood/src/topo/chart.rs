@@ -1219,6 +1219,19 @@ impl Chart {
             let db = angle_diff(s.b1, s.b0);
             db / (db.abs() + s.da.abs()).max(1e-300)
         };
+        // How far `r` is above `s` in a column that meets both, close to where `s` ends
+        // and `r` turns back. The slopes of whole pieces do not tell when the pieces are
+        // curved and one is longer than the other.
+        let above = |l: &LoopChart, s: &Seg, r: &Seg| {
+            let way = 0.4871 * s.da.abs().min(r.da.abs());
+            let height = |x: &Seg| {
+                let mut hits = SmallVec::new();
+                let a = s.a1 - way.copysign(s.da);
+                l.column_in(self.coords(false), a, 0, std::slice::from_ref(x), &mut hits);
+                hits.first().map(|h: &Hit| h.b)
+            };
+            Some(angle_diff(height(r)?, height(s)?)).filter(|d| *d != 0.0)
+        };
         for (lp, l) in self.loops.iter().enumerate() {
             let (lp, n) = (lp as u32, l.segs.len());
             let runs = |i: usize| l.segs[i % n].da.abs() > NARROW;
@@ -1239,6 +1252,9 @@ impl Chart {
                 let (s, r) = (&l.segs[i % n], &l.segs[j % n]);
                 if (s.da > 0.0) != (r.da > 0.0) {
                     turn += climb(r);
+                    if j == i + 1 {
+                        turn = above(l, s, r).unwrap_or(turn);
+                    }
                     let right = s.da > 0.0;
                     // Climbing, the face is on the side of smaller `u`.
                     let beyond = ((turn > 0.0) != self.sense) == right;
