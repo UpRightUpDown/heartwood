@@ -123,7 +123,7 @@ impl Job<'_> {
                     let l = (j + 1) % n;
                     let first =
                         if strip(i).convex == is_convex(self.body, star.spokes[l]) { i } else { j };
-                    return Ok(Plan::Bend(first));
+                    return Ok(self.through(star, &[first, i + j - first], round));
                 }
                 if !alike || n == 2 {
                     return refuse;
@@ -160,11 +160,8 @@ impl Job<'_> {
                 let (j, k) = ((i + 1) % 3, (i + 2) % 3);
                 let odd = strip(j).convex == strip(k).convex && strip(i).convex != strip(j).convex;
                 let pair = self.bend_size(star, i);
-                if odd && pair.is_some() {
-                    return Ok(Plan::Bend(i));
-                }
-                if odd && !round {
-                    return Ok(Plan::Across(i));
+                if odd && (pair.is_some() || !round) {
+                    return Ok(self.through(star, &[i, j, k], round));
                 }
                 if alike && round && pair.is_some() {
                     // Two equal ones and a different one.
@@ -185,6 +182,18 @@ impl Job<'_> {
         if alike && !round { later(largest()) } else { refuse }
     }
 
+    /// The strip that goes first at a mixed corner, out of a list with the best
+    /// one in front. Chamfers that find no matching piece around the first one
+    /// can still end on it.
+    fn through(&self, star: &Star, list: &[usize], round: bool) -> Plan {
+        let i = list[0];
+        if round || self.bend(&star.turned(i)).is_ok() {
+            return Plan::Bend(i);
+        }
+        let i = list.iter().find(|&&i| self.across(&star.turned(i)).is_some());
+        i.map_or(Plan::Bend(list[0]), |&i| Plan::Across(i))
+    }
+
     /// Ends all strips at a vertex.
     pub fn solve(&mut self, star: &Star) -> Result<(), BlendError> {
         match self.plan(star)? {
@@ -193,7 +202,12 @@ impl Job<'_> {
             Plan::Mitre(i, j) => self.mitre(star, i, j).ok_or_else(|| self.corner(star, i)),
             Plan::Ball(_) => self.ball(star).ok_or_else(|| self.corner(star, 0)),
             Plan::Point(_) => self.point(star).ok_or_else(|| self.corner(star, 0)),
-            Plan::Bend(i) => self.bend(&star.turned(i)),
+            Plan::Bend(i) => {
+                let star = star.turned(i);
+                let ends = self.bend(&star)?;
+                self.end_bend(&star, ends);
+                Ok(())
+            }
             Plan::Across(i) => {
                 let star = star.turned(i);
                 let ends = self.across(&star).ok_or_else(|| self.corner(&star, 0))?;

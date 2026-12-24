@@ -48,6 +48,15 @@ struct Arch {
     bottom: usize,
 }
 
+/// A corner where one strip runs through and the others go around it.
+pub struct Bend {
+    arch: Arch,
+    feet: [Foot; 2],
+    /// The edges around the new strip: on the shared face, on the first strip,
+    /// and the two ends.
+    rim: [Piece; 4],
+}
+
 impl Arch {
     fn curve(&self, side: usize) -> Option<&Curve> {
         self.strip.sides[side].curve.as_ref()
@@ -90,7 +99,7 @@ fn after(s: Spoke) -> usize {
 }
 
 impl Job<'_> {
-    fn is_blended(&self, s: Spoke) -> bool {
+    pub fn is_blended(&self, s: Spoke) -> bool {
         self.strip_of.contains_key(&s.edge.0)
     }
 
@@ -108,23 +117,25 @@ impl Job<'_> {
         }
     }
 
-    /// Spoke 0 goes first.
-    pub fn bend(&mut self, star: &Star) -> Result<(), BlendError> {
-        let refuse = self.corner(star, 0);
-        let [_, j, k] = star.spokes[..] else { return Err(refuse) };
+    /// Works out the corner where spoke 0 goes first.
+    pub fn bend(&self, star: &Star) -> Result<Bend, BlendError> {
         let arch = self.arch(star)?;
-        let feet = self.foot(star, &arch, 1).zip(self.foot(star, &arch, 2));
-        let (a, b) = feet.ok_or(refuse.clone())?;
-        let made = || {
-            Some((
-                arch.piece(arch.bottom, a.own[0], b.own[0])?,
-                arch.piece(arch.top, a.own[1], b.own[1])?,
-                // Seen from the vertex, from the side after the edge.
-                self.tip(star, &arch, 1, a.low, a.high)?,
-                self.tip(star, &arch, 2, b.high, b.low)?,
-            ))
+        let parts = || {
+            let (a, b) = (self.foot(star, &arch, 1)?, self.foot(star, &arch, 2)?);
+            let low = arch.piece(arch.bottom, a.own[0], b.own[0])?;
+            let high = arch.piece(arch.top, a.own[1], b.own[1])?;
+            // Seen from the vertex, from the side after the edge.
+            let ga = self.tip(star, &arch, 1, a.low, a.high)?;
+            let gb = self.tip(star, &arch, 2, b.high, b.low)?;
+            Some(([a, b], [low, high, ga, gb]))
         };
-        let (low, high, ga, gb) = made().ok_or(refuse)?;
+        let (feet, rim) = parts().ok_or_else(|| self.corner(star, 0))?;
+        Ok(Bend { arch, feet, rim })
+    }
+
+    pub fn end_bend(&mut self, star: &Star, bend: Bend) {
+        let Bend { arch, feet: [a, b], rim: [low, high, ga, gb] } = bend;
+        let [_, j, k] = star.spokes[..] else { unreachable!("three edges") };
         let [la, ha, lb, hb] = [a.low, a.high, b.low, b.high].map(|p| self.add_vert(p));
         let low = self.add_piece(low, [la, lb]);
         let high = self.add_piece(high, [ha, hb]);
@@ -147,7 +158,6 @@ impl Job<'_> {
         let rim = vec![low, turn(gb), turn(high), turn(ga)];
         self.add_patch(Skin::Bend(Box::new(arch.strip)), rim);
         self.gone.extend(star);
-        Ok(())
     }
 
     /// Runs the first strip out on the shared face and blends the edge there.
