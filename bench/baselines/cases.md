@@ -169,3 +169,26 @@ A pair fails if any of these holds:
 - vol(A∩B) is off the reference by more than 5e-3 of the smaller solid, or 1e-2 for a mesh kernel.
 
 The last rule matters because a kernel that misses an intersection altogether passes the two identities: it returns both solids as the union and nothing as the intersection. The reference uses no solid kernel. `gen_pairs.py` lays an 800 x 800 grid of lines over one solid and adds up the exact interval each line spends inside both. For two tori it samples along the lines.
+
+## C19 Lofts
+
+| Case | Operation | Exact volume |
+|---|---|---|
+| C19/ruled | Solid with straight walls between two regular hexagons square to z: corners at radius 10 at z 0, the first at angle 0, and corners at radius 6 at z 15, the first at angle 0.35 | 15/6·(A(0) + 4A(½) + A(1)), with A(t) the area of the polygon whose corners are that far between the two = 2498.860 |
+| C19/smooth | Smooth solid through five circles about z with radii 10, 14, 8, 12, 10 at z 0, 10, 20, 30, 40 | depends on how the kernel runs through the sections |
+
+## C20 Sweeps along a curve
+
+The path is a cubic B-spline with the poles (-12,1,0), (-8,3,-1), (-3,-4,1), (1,2,4), (5,5,1), (9,0,-2), (12,3,0) and the knots 0, 1, 2, 3, 4, of multiplicity 4 at both ends. The section does not turn about the path (a rotation-minimising frame). Both profiles have their centroid on the path, so the volume is their area times its length.
+
+| Case | Profile | Exact volume |
+|---|---|---|
+| C20/round | Circle of radius 1 | π·L |
+| C20/bar | Rectangle 2 x 1.4, whose long side starts square to z | 2.8·L |
+
+## C21 Springs and threads
+
+| Case | Operation | Exact volume |
+|---|---|---|
+| C21/spring | Circle of radius 1 square to a helix about z of radius 10 and pitch 4, for 5 turns | 5π·√((20π)² + 4²) = 988.96 |
+| C21/thread | Trapezoid (9,-0.8), (10,-0.3), (10,0.3), (9,0.8), given as (x, z), about z with pitch 2, for 10 turns | 20π·(0.6·9.5 + 0.5·(9 + ⅓)) = 651.36 |

@@ -290,8 +290,96 @@ def C17():
     run("C17/import", "serial", lambda: None, read, plate_volume(32))
     os.remove(f)
 
+# ---- sweeps: see cases.md for the shapes --------------------------------------------------------
+def wire(es):
+    from OCP.BRepBuilderAPI import BRepBuilderAPI_MakeWire
+    w = BRepBuilderAPI_MakeWire()
+    for e in es: w.Add(e)
+    return w.Wire()
+def polygon(points):
+    w = BRepBuilderAPI_MakePolygon()
+    for q in points: w.Add(gp_Pnt(*q))
+    w.Close(); return w.Wire()
+def ring(center, normal, r):
+    from OCP.BRepBuilderAPI import BRepBuilderAPI_MakeEdge
+    from OCP.gp import gp_Circ
+    return wire([BRepBuilderAPI_MakeEdge(gp_Circ(gp_Ax2(gp_Pnt(*center), gp_Dir(*normal)), r)).Edge()])
+def through(sections, ruled):
+    from OCP.BRepOffsetAPI import BRepOffsetAPI_ThruSections
+    t = BRepOffsetAPI_ThruSections(True, ruled, 1e-6)
+    for w in sections: t.AddWire(w)
+    t.Build()
+    if not t.IsDone(): raise RuntimeError("loft not done")
+    return t.Shape()
+def shell(spine, profile, mode):
+    from OCP.BRepOffsetAPI import BRepOffsetAPI_MakePipeShell
+    b = BRepOffsetAPI_MakePipeShell(spine); mode(b); b.SetTolerance(1e-7, 1e-7, 1e-3); b.Add(profile)
+    b.Build()
+    if not b.IsDone(): raise RuntimeError("sweep not done")
+    b.MakeSolid(); return b.Shape()
+
+def C19():
+    def hexagons():
+        ring = lambda z, r, a: [(r * math.cos(a + k * PI / 3), r * math.sin(a + k * PI / 3), z) for k in range(6)]
+        return ring(0, 10, 0), ring(15, 6, 0.35)
+    p, q = hexagons()
+    def slab(t):
+        c = [((1 - t) * a[0] + t * b[0], (1 - t) * a[1] + t * b[1]) for a, b in zip(p, q)]
+        return 0.5 * sum(a[0] * b[1] - a[1] * b[0] for a, b in zip(c, c[1:] + c[:1]))
+    exact = 15 / 6 * (slab(0) + 4 * slab(0.5) + slab(1))
+    run("C19/ruled", "serial", lambda: [polygon(p), polygon(q)], lambda x: through(x, True), exact)
+    circles = lambda: [ring((0, 0, 10 * i), (0, 0, 1), r) for i, r in enumerate((10, 14, 8, 12, 10))]
+    run("C19/smooth", "serial", circles, lambda x: through(x, False))
+
+POLES = [(-12, 1, 0), (-8, 3, -1), (-3, -4, 1), (1, 2, 4), (5, 5, 1), (9, 0, -2), (12, 3, 0)]
+def spline_spine():
+    from OCP.BRepBuilderAPI import BRepBuilderAPI_MakeEdge
+    from OCP.Geom import Geom_BSplineCurve
+    from OCP.GCPnts import GCPnts_AbscissaPoint
+    from OCP.GeomAdaptor import GeomAdaptor_Curve
+    poles = col.Array1_gp_Pnt(1, 7)
+    for i, q in enumerate(POLES): poles.SetValue(i + 1, gp_Pnt(*q))
+    knots, mults = col.Array1_double(1, 5), col.Array1_int(1, 5)
+    for i, m in enumerate((4, 1, 1, 1, 4)): knots.SetValue(i + 1, float(i)); mults.SetValue(i + 1, m)
+    c = Geom_BSplineCurve(poles, knots, mults, 3)
+    return wire([BRepBuilderAPI_MakeEdge(c).Edge()]), GCPnts_AbscissaPoint.Length_s(GeomAdaptor_Curve(c), 1e-10)
+def C20():
+    # The path leaves along the first two poles. The bar has a side along z x t.
+    o, t = POLES[0], [b - a for a, b in zip(*POLES[:2])]
+    n = math.sqrt(sum(x * x for x in t)); t = [x / n for x in t]
+    m = math.hypot(t[0], t[1]); x = (-t[1] / m, t[0] / m, 0)
+    y = (t[1] * x[2] - t[2] * x[1], t[2] * x[0] - t[0] * x[2], t[0] * x[1] - t[1] * x[0])
+    at = lambda u, v: tuple(o[i] + u * x[i] + v * y[i] for i in range(3))
+    bar = lambda: polygon([at(-1, -0.7), at(1, -0.7), at(1, 0.7), at(-1, 0.7)])
+    long = spline_spine()[1]
+    # The corrected Frenet frame is the one that turns least.
+    least = lambda b: b.SetMode(False)
+    run("C20/round", "serial", lambda: (spline_spine()[0], ring(o, t, 1)), lambda x: shell(*x, least), PI * long)
+    run("C20/bar", "serial", lambda: (spline_spine()[0], bar()), lambda x: shell(*x, least), 2.8 * long)
+
+def helix(r, pitch, turns):
+    from OCP.BRepBuilderAPI import BRepBuilderAPI_MakeEdge
+    from OCP.BRepLib import BRepLib
+    from OCP.Geom import Geom_CylindricalSurface
+    from OCP.Geom2d import Geom2d_Line
+    from OCP.gp import gp_Ax3, gp_Dir2d, gp_Pnt2d
+    s = Geom_CylindricalSurface(gp_Ax3(gp_Pnt(0, 0, 0), gp_Dir(0, 0, 1), gp_Dir(1, 0, 0)), r)
+    l = Geom2d_Line(gp_Pnt2d(0, 0), gp_Dir2d(2 * PI, pitch))
+    e = BRepBuilderAPI_MakeEdge(l, s, 0., turns * math.hypot(2 * PI, pitch)).Edge()
+    w = wire([e]); BRepLib.BuildCurves3d_s(w); return w
+def C21():
+    long = math.hypot(2 * PI * 10, 4)
+    frenet = lambda b: b.SetMode(True)
+    upright = lambda b: b.SetMode(gp_Dir(0, 0, 1))
+    spring = lambda: (helix(10, 4, 5), ring((10, 0, 0), (0, 2 * PI * 10, 4), 1))
+    run("C21/spring", "serial", spring, lambda x: shell(*x, frenet), PI * 5 * long)
+    ridge = lambda: polygon([(9, 0, -0.8), (10, 0, -0.3), (10, 0, 0.3), (9, 0, 0.8)])
+    # Area times the way of the centroid.
+    exact = 2 * PI * 10 * (0.6 * 9.5 + 0.5 * (9 + 1 / 3))
+    run("C21/thread", "serial", lambda: (helix(10, 2, 10), ridge()), lambda x: shell(*x, upright), exact)
+
 ALL = dict(C1=C1, C2=C2, C3=C3, C4a=C4_multi, C4b=C4_seq, C5=C5, C6=C6, C7=C7, C8=C8, C9=C9,  C10=C10, C11=C11, C12=C12,
-           C13=C13, C14=C14, C15=C15, C16=C16, C16pp=C16pp, C16pb=C16pb, C16rp=C16rp, C16rb=C16rb, C17=C17, C9L3m=C9L3m, C9L3s=C9L3s, C4c=C4_seq32)
+           C13=C13, C14=C14, C15=C15, C16=C16, C16pp=C16pp, C16pb=C16pb, C16rp=C16rp, C16rb=C16rb, C17=C17, C9L3m=C9L3m, C9L3s=C9L3s, C4c=C4_seq32, C19=C19, C20=C20, C21=C21)
 def fuzz_solid(s):
     d = s["dims"]
     m = {"box": lambda: BRepPrimAPI_MakeBox(*map(float, d)), "cylinder": lambda: BRepPrimAPI_MakeCylinder(*map(float, d)),

@@ -1,7 +1,6 @@
 //! Timing and results.
 
 use crate::mem::{Memory, count};
-use heartwood::boolean::BooleanError;
 use heartwood::mass::volume;
 use heartwood::topo::{Body, check};
 use serde_json::{Value, json};
@@ -81,12 +80,12 @@ impl Report {
             || self.filter.iter().any(|f| case == f || case.starts_with(&format!("{f}/")))
     }
 
-    pub fn body<I>(
+    pub fn body<I, E: std::fmt::Display>(
         &mut self,
         case: &str,
         exact: Option<f64>,
         setup: impl FnMut() -> I,
-        op: impl FnMut(I) -> Result<Body, BooleanError>,
+        op: impl FnMut(I) -> Result<Body, E>,
     ) -> Option<Body> {
         if !self.wants(case) {
             return None;

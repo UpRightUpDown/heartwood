@@ -16,6 +16,7 @@ mod mem;
 #[cfg(feature = "profile")]
 mod prof;
 mod report;
+mod sweeps;
 mod work;
 
 fn main() {
@@ -26,5 +27,6 @@ fn main() {
     let mut report = report::Report::new(&args);
     cases::run(&mut report);
     work::run(&mut report);
+    sweeps::run(&mut report);
     report.save();
 }
