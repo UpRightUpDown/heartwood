@@ -72,6 +72,9 @@ pub(crate) fn bernstein<const C: usize, const O: usize>(
 ) -> [[f64; C]; O] {
     assert!(p < C && O >= 1 && O <= 3);
     let Place { from_start: x, from_end: s } = at.into();
+    if C > 7 && p >= 7 {
+        return products(p, x, s);
+    }
     let mut out = [[0.0; C]; O];
     let mut b = [0.0; C];
     b[0] = 1.0;
@@ -102,6 +105,46 @@ pub(crate) fn bernstein<const C: usize, const O: usize>(
         b[r] = carry;
     }
     out[0] = b;
+    out
+}
+
+/// The same as products of the powers of both distances and the binomial numbers.
+/// All factors are positive, so this is as exact as the triangle above. From
+/// degree 7 on it takes less time, since it grows with the degree and not with
+/// its square.
+#[inline(always)]
+fn products<const C: usize, const O: usize>(p: usize, x: f64, s: f64) -> [[f64; C]; O] {
+    let (mut a, mut b) = ([1.0; C], [1.0; C]);
+    for i in 1..=p {
+        a[i] = a[i - 1] * x;
+        b[i] = b[i - 1] * s;
+    }
+    let fill = |n: usize, out: &mut [f64]| {
+        let (out, k, a) = (&mut out[..=n], &BINOMIAL[n][..=n], &a[..=n]);
+        for i in 0..=n {
+            out[i] = k[i] * a[i] * b[n - i];
+        }
+    };
+    let mut out = [[0.0; C]; O];
+    fill(p, &mut out[0]);
+    // Derivatives are differences of the polynomials one and two degrees lower,
+    // which are zero on both sides of their range.
+    if O >= 2 {
+        let mut low = [0.0; CAP + 1];
+        fill(p - 1, &mut low[1..]);
+        let k = p as f64;
+        for i in 0..=p {
+            out[1][i] = k * (low[i] - low[i + 1]);
+        }
+    }
+    if O >= 3 {
+        let mut low = [0.0; CAP + 2];
+        fill(p - 2, &mut low[2..]);
+        let k = (p * (p - 1)) as f64;
+        for i in 0..=p {
+            out[2][i] = k * ((low[i] - low[i + 1]) + (low[i + 2] - low[i + 1]));
+        }
+    }
     out
 }
 
