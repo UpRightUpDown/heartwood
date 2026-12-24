@@ -265,7 +265,9 @@ impl Rule {
 
 /// Adds the integral of `f` from `a` to `b` to `out` and an error estimate to
 /// `err`. Both the estimate and `tol` are in units where output `i` is
-/// multiplied by `scale[i]`; an output with scale zero is not watched.
+/// multiplied by `scale[i]`; an output with scale zero is not watched. `before`
+/// holds the highest coefficients of the piece this one was split from, and
+/// zeros at the start.
 pub(crate) fn integrate<const N: usize>(
     f: &mut impl Integrand<N>,
     a: f64,
@@ -274,6 +276,7 @@ pub(crate) fn integrate<const N: usize>(
     scale: &[f64; N],
     tol: f64,
     depth: u32,
+    before: &[f64; N],
     out: &mut [f64; N],
     err: &mut f64,
 ) {
@@ -298,6 +301,7 @@ pub(crate) fn integrate<const N: usize>(
     // The coefficients of a smooth function fall geometrically. Two coefficients
     // are looked at together, since odd or even ones may vanish.
     let mut e = 0.0f64;
+    let mut top = [0.0; N];
     for j in 0..N {
         let s = scale[j] * h.abs();
         let hi = tail[0][j].abs().max(tail[1][j].abs()) * s;
@@ -308,15 +312,23 @@ pub(crate) fn integrate<const N: usize>(
             // only part of the way there keeps the estimate on the safe side.
             let steps = rule.x.len() / 2 - 2;
             let ej = hi * (0..steps).fold(1.0, |x, _| x * fall);
-            // Coefficients at rounding level say nothing about smoothness.
-            split |= ej > tol && hi > 1e-13 * heft[j] * s;
+            // Coefficients at rounding level say nothing about smoothness. The
+            // derivative of an intersection curve has more noise than that where
+            // its surfaces are almost tangent. Halving a piece makes the
+            // coefficients of a smooth function much smaller and leaves noise
+            // as it is, so small ones that do not shrink are noise.
+            top[j] = hi / s;
+            let noise = depth > 1 && top[j] <= 1e-5 * heft[j] && top[j] >= 0.25 * before[j];
+            split |= ej > tol && hi > 1e-13 * heft[j] * s && !noise;
             e = e.max(ej);
         }
     }
     if split && depth < 40 {
         f.rewind(mark);
-        integrate(f, a, m, rule, scale, tol, depth + 1, out, err);
-        integrate(f, m, b, rule, scale, tol, depth + 1, out, err);
+        // One piece may have small coefficients by chance.
+        let top: [f64; N] = std::array::from_fn(|j| top[j].max(0.25 * before[j]));
+        integrate(f, a, m, rule, scale, tol, depth + 1, &top, out, err);
+        integrate(f, m, b, rule, scale, tol, depth + 1, &top, out, err);
         return;
     }
     for j in 0..N {
@@ -379,7 +391,7 @@ pub(crate) fn integrate_edge<const N: usize>(
         cuts.reverse();
     }
     for w in cuts.windows(2) {
-        integrate(f, w[0], w[1], rule, scale, tol, 0, out, err);
+        integrate(f, w[0], w[1], rule, scale, tol, 0, &[0.0; N], out, err);
     }
 }
 
@@ -1255,6 +1267,52 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// A smooth function with noise on top, and one with a corner in its
+    /// derivative, both counting how often they are asked.
+    struct Rough(f64, usize);
+    impl Integrand<1> for Rough {
+        fn at(&mut self, t: f64) -> [f64; 1] {
+            self.1 += 1;
+            let noise = (t.to_bits().wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 11) as f64;
+            [sin_cos(t).0 + self.0 * (noise / (1u64 << 53) as f64 - 0.5)]
+        }
+    }
+    struct Root(usize);
+    impl Integrand<1> for Root {
+        fn at(&mut self, t: f64) -> [f64; 1] {
+            self.0 += 1;
+            [t.max(0.0).sqrt()]
+        }
+    }
+
+    #[test]
+    fn noise_is_not_split_without_end() {
+        for size in [0.0, 1e-13, 1e-12, 1e-11, 1e-10] {
+            let (mut out, mut err) = ([0.0], 0.0);
+            let mut f = Rough(size, 0);
+            integrate(
+                &mut f,
+                0.0,
+                1.5,
+                Rule::short(),
+                &[1.0],
+                1e-16,
+                0,
+                &[0.0],
+                &mut out,
+                &mut err,
+            );
+            let want = 1.0 - sin_cos(1.5).1;
+            assert!((out[0] - want).abs() <= size + 1e-15, "{size:e}: {:e}", out[0] - want);
+            assert!(f.1 < 1000, "{size:e}: {} points", f.1);
+        }
+        // A root is no noise. It has to be followed to its start.
+        let (mut out, mut err) = ([0.0], 0.0);
+        let mut f = Root(0);
+        integrate(&mut f, 0.0, 1.0, Rule::long(), &[1.0], 1e-15, 0, &[0.0], &mut out, &mut err);
+        assert!((out[0] - 2.0 / 3.0).abs() < 1e-14, "{:e}", out[0] - 2.0 / 3.0);
     }
 
     #[test]
