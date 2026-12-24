@@ -1,0 +1,14 @@
+{
+"kernel": "truck",
+"title": "truck (32d7780)",
+"machine": "Windows 11, 12 threads",
+"time": [
+{"case": "C1", "error": "panic: called `Option::unwrap()` on a `None` value", "other_cores": 9.1, "mode": "1 tolerance=0.05", "quick": true},
+{"case": "C2", "counts": [12, 30, 20], "cpu_ms": [0.4144267194458189, 0.43896110836219693], "issue": null, "n": 133, "off": 0.0, "tolerance": 1e-09, "volume": 1875.0, "wall_ms": [0.4194, 0.4455], "other_cores": 8.5, "mode": "1 tolerance=0.05", "quick": true},
+{"case": "C3", "error": "the boolean gave nothing", "other_cores": 12, "mode": "1 tolerance=0.05", "quick": true}
+],
+"memory": [
+
+],
+"fuzz": null
+}
