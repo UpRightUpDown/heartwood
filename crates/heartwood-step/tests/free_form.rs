@@ -81,13 +81,7 @@ fn there_and_back(name: &str, a: &Body) -> Body {
 #[test]
 fn nurbs_bodies_come_back_with_the_same_volume_and_area() {
     for (name, b) in nurbs_parts() {
-        // `mass` still adds up rounding along an edge that runs down a column
-        // into a pole, and may take minutes for a wrong answer.
-        if name == "notched sphere" {
-            back(name, &b);
-        } else {
-            there_and_back(name, &b);
-        }
+        there_and_back(name, &b);
     }
 }
 
