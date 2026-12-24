@@ -27,7 +27,6 @@ import pyclipr
 
 DISTANCES = {"ring-1000": [1, 5, -1, -5], "ring-10000": [1, -1, -5], "plate-400-holes": [0.5, -0.5, -1.45],
              "gear-120": [0.3, 2, -0.3, -2], "40-splines": [1, -1]}
-LIMIT = float(os.environ.get("LIMIT", 20))  # seconds for one case of one kernel
 
 
 def read(path):
@@ -142,6 +141,21 @@ def clip_offset(wires, d, join):
     return ms, len(out), sum(area(np.asarray(p)) for p in out)
 
 
+def apart(name, run):
+    """Runs one case in a process of its own, because some of them end in a crash."""
+    sys.stdout.flush()
+    child = os.fork()
+    if child == 0:
+        try:
+            ms, n, area = run()
+            print(f"{name}\t{ms:.3f}\t{n}\t{area:.9f}", flush=True)
+        except Exception as e:
+            print(f"{name}\tfailed: {type(e).__name__} {str(e)[:80]}", flush=True)
+        os._exit(0)
+    status = os.waitpid(child, 0)[1]
+    if os.WIFSIGNALED(status): print(f"{name}\tcrashed with signal {os.WTERMSIG(status)}", flush=True)
+
+
 def main():
     folder, names = sys.argv[1], sys.argv[2:]
     wanted = lambda n: not names or any(x in n for x in names)
@@ -150,20 +164,14 @@ def main():
         if not wanted(name): continue
         wires = read(os.path.join(folder, f))
         if kind == ".sketch":
-            ms, n, area = occ_regions(wires[0])
-            print(f"{name}\tocct\t{ms:.3f}\t{n}\t{area:.9f}", flush=True)
+            apart(f"{name}\tocct", lambda: occ_regions(wires[0]))
         elif kind == ".profile":
             for d in DISTANCES[name]:
                 for corner, how, join in (("round", GeomAbs_Arc, pyclipr.JoinType.Round),
                                           ("sharp", GeomAbs_Intersection, pyclipr.JoinType.Miter)):
-                    try:
-                        ms, n, area = occ_offset(wires, d, how)
-                        print(f"{name}\t{d}\t{corner}\tocct\t{ms:.3f}\t{n}\t{area:.9f}", flush=True)
-                    except Exception as e:
-                        print(f"{name}\t{d}\t{corner}\tocct\tfailed: {type(e).__name__} {str(e)[:80]}", flush=True)
+                    apart(f"{name}\t{d}\t{corner}\tocct", lambda: occ_offset(wires, d, how))
                     if all(c[0] == "L" for w in wires for c in w):
-                        ms, n, area = clip_offset(wires, d, join)
-                        print(f"{name}\t{d}\t{corner}\tclipper2\t{ms:.3f}\t{n}\t{area:.9f}", flush=True)
+                        apart(f"{name}\t{d}\t{corner}\tclipper2", lambda: clip_offset(wires, d, join))
 
 
 main()
