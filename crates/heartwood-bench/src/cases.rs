@@ -64,7 +64,8 @@ fn menger(level: u32) -> Vec<Body> {
     out
 }
 
-/// Gauss-Legendre in `t` with `x = mid - half cos t`, for square root ends.
+/// The midpoint rule in `t` with `x = mid - half cos t`, for functions that end
+/// like a square root.
 fn quad(f: impl Fn(f64) -> f64, a: f64, b: f64) -> f64 {
     let n = 400;
     let h = PI / n as f64;
@@ -78,6 +79,14 @@ fn quad(f: impl Fn(f64) -> f64, a: f64, b: f64) -> f64 {
         * h
         * 0.5
         * (b - a)
+}
+
+/// Simpson's rule, for functions that are smooth up to both ends.
+fn smooth_quad(f: impl Fn(f64) -> f64, a: f64, b: f64) -> f64 {
+    let n = 400;
+    let h = (b - a) / n as f64;
+    let weight = |i| if i == 0 || i == n { 1.0 } else { 2.0 + 2.0 * (i % 2) as f64 };
+    (0..=n).map(|i| weight(i) * f(a + i as f64 * h)).sum::<f64>() * h / 3.0
 }
 
 pub fn run(r: &mut Report) {
@@ -163,7 +172,7 @@ pub fn run(r: &mut Report) {
     let i3 = quad(
         |x| {
             let w = (4.0 - (x - 10.0) * (x - 10.0)).max(0.0).sqrt();
-            quad(
+            smooth_quad(
                 |y| {
                     let d = (x * x + y * y).sqrt() - 10.0;
                     2.0 * (9.0 - d * d).sqrt()

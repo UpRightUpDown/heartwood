@@ -113,11 +113,23 @@ pub fn zeros(g: impl Fn(f64) -> f64, t0: f64, t1: f64, turning: &Params, tol: f6
 /// Root of `g` between `a` and `b`, where it has opposite signs. Uses the
 /// Illinois variant of false position with a bisection safeguard.
 pub fn find_root(g: impl Fn(f64) -> f64, a: f64, fa: f64, b: f64, fb: f64) -> f64 {
+    find_root_to(g, a, fa, b, fb, 0.0)
+}
+
+/// Like [`find_root`], but `tol` away from the root is close enough.
+pub fn find_root_to(
+    g: impl Fn(f64) -> f64,
+    a: f64,
+    fa: f64,
+    b: f64,
+    fb: f64,
+    tol: f64,
+) -> f64 {
     let (mut a, mut fa, mut b, mut fb) = (a, fa, b, fb);
     let mut side = 0i8;
     for it in 0..80 {
         let w = b - a;
-        if w.abs() <= 4.0 * f64::EPSILON * (a.abs() + b.abs()) + 1e-300 {
+        if w.abs() <= 4.0 * f64::EPSILON * (a.abs() + b.abs()) + tol + 1e-300 {
             break;
         }
         let mut m = if it % 4 == 3 { a + 0.5 * w } else { b - fb * w / (fb - fa) };
@@ -129,7 +141,7 @@ pub fn find_root(g: impl Fn(f64) -> f64, a: f64, fa: f64, b: f64, fb: f64) -> f6
             return m;
         }
         if (fm > 0.0) == (fb > 0.0) {
-            if (m - b).abs() <= 2.0 * f64::EPSILON * m.abs() {
+            if (m - b).abs() <= 2.0 * f64::EPSILON * m.abs() + tol {
                 return m;
             }
             b = m;
@@ -139,7 +151,7 @@ pub fn find_root(g: impl Fn(f64) -> f64, a: f64, fa: f64, b: f64, fb: f64) -> f6
             }
             side = 1;
         } else {
-            if (m - a).abs() <= 2.0 * f64::EPSILON * m.abs() {
+            if (m - a).abs() <= 2.0 * f64::EPSILON * m.abs() + tol {
                 return m;
             }
             a = m;
@@ -151,6 +163,49 @@ pub fn find_root(g: impl Fn(f64) -> f64, a: f64, fa: f64, b: f64, fb: f64) -> f6
         }
     }
     if fa.abs() < fb.abs() { a } else { b }
+}
+
+/// Like [`find_root`], for a `g` that takes long to work out and is nearly the
+/// same as `rough`, which does not. Asks for `g` two or three times instead of
+/// a dozen.
+pub fn find_root_near(
+    rough: impl Fn(f64) -> f64,
+    g: impl Fn(f64) -> f64,
+    a: f64,
+    fa: f64,
+    b: f64,
+    fb: f64,
+) -> f64 {
+    let (ra, rb) = (rough(a), rough(b));
+    if (ra > 0.0) == (rb > 0.0) {
+        return find_root(g, a, fa, b, fb);
+    }
+    let (lo, hi) = (a.min(b), a.max(b));
+    let small = 4.0 * f64::EPSILON * (a.abs() + b.abs());
+    let mut x = find_root_to(&rough, a, ra, b, rb, 1e-7 * (hi - lo));
+    let h = 1e-3 * (hi - lo);
+    let (l, r) = ((x - h).max(lo), (x + h).min(hi));
+    let mut slope = (rough(r) - rough(l)) / (r - l);
+    let mut fx = g(x);
+    for _ in 0..6 {
+        let step = -fx / slope;
+        let y = (x + step).clamp(lo, hi);
+        if step.abs() <= small {
+            return y;
+        }
+        let fy = g(y);
+        // Every step has to bring the root much closer.
+        if !(fy.abs() < 0.1 * fx.abs()) {
+            if step.abs() <= 1e-10 * (hi - lo) {
+                // Only rounding is left.
+                return if fy.abs() < fx.abs() { y } else { x };
+            }
+            break;
+        }
+        slope = (fy - fx) / (y - x);
+        (x, fx) = (y, fy);
+    }
+    find_root(g, a, fa, b, fb)
 }
 
 /// Interpolation nodes on `[0, 1]` for a polynomial of degree `n`.

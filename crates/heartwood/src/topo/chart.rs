@@ -9,8 +9,8 @@
 use super::body::EdgeGeom;
 use crate::bvh::{Bvh, Ray};
 use crate::geom::{Curve, Free, Surface};
-use crate::math::poly::find_root;
-use crate::math::{Aabb, Frame, Point, Vec3, angle_diff, vec::vec2};
+use crate::math::poly::{find_root, find_root_near};
+use crate::math::{Aabb, Frame, Point, Vec2, Vec3, angle_diff, vec::vec2};
 use smallvec::SmallVec;
 use std::cell::Cell;
 use std::f64::consts::{PI, TAU};
@@ -142,12 +142,22 @@ impl Coords<'_> {
     /// The coordinates at a parameter of a curve on the surface, with those of
     /// a place nearby if known.
     fn on_curve(&self, c: &Curve, t: f64, last: Option<(f64, f64)>) -> (f64, f64) {
+        let ab = |q: Vec2| if self.swap { (q.y, q.x) } else { (q.x, q.y) };
         let known = match (c, self.s.free()) {
-            (Curve::Section(c), Some(s)) => c.foot_on(s, t),
+            (Curve::Section(c), Some(s)) => {
+                if let Some((_, _, uv)) = c.on_free(s, t) {
+                    return ab(uv);
+                }
+                c.foot_near(s, t)
+            }
             _ => None,
         };
-        let known = known.map(|q| if self.swap { (q.y, q.x) } else { (q.x, q.y) });
-        self.at_from(c.eval(t), known.or(last))
+        self.at_from(c.eval(t), known.map(ab).or(last))
+    }
+    /// About the same, in next to no time. For curves that know it only.
+    fn near_curve(&self, c: &Curve, t: f64) -> Option<(f64, f64)> {
+        let (Curve::Section(c), Some(s)) = (c, self.s.free()) else { return None };
+        c.foot_near(s, t).map(|q| if self.swap { (q.y, q.x) } else { (q.x, q.y) })
     }
     fn a_periodic(&self) -> bool {
         match self.s {
@@ -264,6 +274,12 @@ impl LoopChart {
                 out.push(Hit { b, lp, up: y > x, edge });
                 continue;
             }
+            if let Curve::Section(s) = &geom.curve
+                && let Some((_, p)) = s.cross(t0, t1, |p| c.off(p, a0))
+            {
+                out.push(Hit { b: c.at(p).1, lp, up: y > x, edge });
+                continue;
+            }
             let t = match &geom.curve {
                 Curve::Line { o, d } if c.s.is_plane() => {
                     let fx = c.s.frame().x;
@@ -323,6 +339,9 @@ fn on_free(c: Coords, curve: &Curve, (t0, t1): (f64, f64), s: &Seg, a0: f64) -> 
         t0
     } else if f1 == 0.0 {
         t1
+    } else if c.near_curve(curve, t0).is_some() {
+        let rough = |t: f64| c.a_way(c.near_curve(curve, t).map_or(a0, |x| x.0), a0);
+        find_root_near(rough, f, t0, f0, t1, f1)
     } else {
         find_root(f, t0, f0, t1, f1)
     };
@@ -415,7 +434,16 @@ fn build(c: Coords, sense: bool, fins: &[(Arc<EdgeGeom>, bool)]) -> Segs {
                 for w in cuts.windows(2) {
                     let r1 = rises(w[1]);
                     if r0 * r1 < 0.0 {
-                        ts.push(find_root(rises, w[0], r0, w[1], r1));
+                        ts.push(match &g.curve {
+                            Curve::Section(s) if c.s.free().is_none() => {
+                                let rough = |t: f64| {
+                                    let (p, d) = s.rough(t);
+                                    d.dot(c.a_dir(p))
+                                };
+                                find_root_near(rough, rises, w[0], r0, w[1], r1)
+                            }
+                            _ => find_root(rises, w[0], r0, w[1], r1),
+                        });
                     }
                     if w[1] < g.t1 {
                         ts.push(w[1]);

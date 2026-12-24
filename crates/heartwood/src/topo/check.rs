@@ -105,7 +105,7 @@ fn check_face(b: &Body, id: FaceId, f: &Face, tol: f64) -> Result<(), CheckError
             let mut at = None;
             let mut dist = |t: f64, p: Point| match &f.surface {
                 Surface::Nurbs(s) => {
-                    let known = if let Curve::Section(c) = &g.curve { c.foot_on(s, t) } else { None };
+                    let known = if let Curve::Section(c) = &g.curve { c.foot_near(s, t) } else { None };
                     let near = known.or(at).map(|h| s.foot(p, Some(h))).filter(|uv| s.eval(*uv).dist(p) <= 4.0 * tol);
                     let uv = near.unwrap_or_else(|| s.foot(p, None));
                     at = Some(uv);

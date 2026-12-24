@@ -1538,12 +1538,20 @@ fn sheet(s: &NurbsSurface, about: Point, a: f64, b: f64, v: (f64, f64)) -> Sum {
 }
 
 impl OnFree<'_> {
-    fn place(&mut self, t: f64, p: Point) -> Vec2 {
-        let hint = match self.c {
-            Curve::Section(c) => c.foot_on(self.s, t),
+    /// The point, the direction, and the place on the surface.
+    fn place(&mut self, t: f64) -> (Point, Vec3, Vec2) {
+        let known = match self.c {
+            Curve::Section(c) => c.on_free(self.s, t),
             _ => None,
         };
-        let uv = self.s.foot_of(p, Some(hint.unwrap_or(self.at)));
+        let (p, d, uv) = known.unwrap_or_else(|| {
+            let hint = match self.c {
+                Curve::Section(c) => c.foot_near(self.s, t),
+                _ => None,
+            };
+            let (p, d) = self.c.d1(t);
+            (p, d, self.s.foot_of(p, Some(hint.unwrap_or(self.at))))
+        });
         let v = if self.s.surface().closed_v() {
             let step = angle_diff(uv.y, self.at.y);
             self.torn |= step.abs() > 1.5;
@@ -1552,14 +1560,13 @@ impl OnFree<'_> {
             uv.y
         };
         self.at = vec2(uv.x, v);
-        self.at
+        (p, d, self.at)
     }
 }
 
 impl Integrand<12> for OnFree<'_> {
     fn at(&mut self, t: f64) -> Sum {
-        let (p, d) = self.c.d1(t);
-        let at = self.place(t, p);
+        let (p, d, at) = self.place(t);
         let s = self.s.surface();
         let (_, du, dv) = s.d1(at.x, at.y);
         let (e, f, g) = (du.norm2(), du.dot(dv), dv.norm2());
@@ -1585,7 +1592,7 @@ impl Integrand<12> for OnFree<'_> {
         self.at = vec2(m[0], m[1]);
     }
     fn done(&mut self, t: f64) -> bool {
-        self.place(t, self.c.eval(t));
+        self.place(t);
         !self.torn
     }
 }

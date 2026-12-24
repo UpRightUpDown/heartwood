@@ -84,10 +84,10 @@ The C11 block, hollowed inwards with a wall of 2 and the face z = 20 open. The v
 
 A slab is a bicubic B-spline surface swept by (0,0,-20). Both parameters have the knots 0, 8, 16, 24, 32, 40 with multiplicities 4, 1, 1, 1, 1, 4. Control point (i, j) has x and y at the Greville abscissas i and j, which are 0, 8/3, 8, 16, 24, 32, 112/3 and 40, so x = u and y = v exactly. Its height is 10 + 6(r - 0.5), where r is the next `f64` from splitmix64 with seed 1, taken row by row with j fastest. The slab has volume 32000 whatever the heights are.
 
-- **C13/slab-box**: slab 1 minus box (10,10,5) (30,30,40). The volume is 32000 - 2051.471026.
-- **C13/slab-slab** and **C13/slab+slab**: slab 1 minus, and plus, slab 2. Slab 2 uses seed 2 and is moved by (15,12,22). The overlap is 72.623190.
+- **C13/slab-box**: slab 1 minus box (10,10,5) (30,30,40). The volume is 32000 - 2051.4710275.
+- **C13/slab-slab** and **C13/slab+slab**: slab 1 minus, and plus, slab 2. Slab 2 uses seed 2 and is moved by (15,12,22). The overlap is 72.6232471.
 
-Both overlaps come from the midpoint rule on 2000 x 2000 points.
+Both overlaps come from `c13_volumes.py`. The heights are cubic along every line of the grid, so it integrates them exactly between the places where the slabs cross. The volumes that OCCT reports differ from these by 0.0008, 0.0026 and 0.025 in the order above.
 
 ## C14 Nearly flush faces
 
