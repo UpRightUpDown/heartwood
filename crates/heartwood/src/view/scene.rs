@@ -119,12 +119,6 @@ fn add(scene: &mut Scene, k: u32, part: &Part, size: f64) -> Result<(), DrawErro
                 flips[e].as_ref().map_or(&none, |x| &x[!fwd as usize])
             })
         });
-        if std::env::var("TRACE").is_ok() {
-            for (f, r) in curved.iter().zip(&found) {
-                for fin in body.face(*f).fins() { eprintln!("face {f:?} edge {:?} {} flips {:?}", fin.edge, fin.fwd, flips[fin.edge.0 as usize].as_ref().map(|x| x[!fin.fwd as usize].clone())); }
-                for p in r.iter().flatten() { eprintln!("  piece {:.5}..{:.5} from {:?} to {:?} cusps {:?}", p.t0, p.t1, p.path.eval(p.t0), p.path.eval(p.t1), p.cusps); }
-            }
-        }
         let mut lost = false;
         for (f, r) in curved.iter().zip(&found) {
             if r.is_err() {

@@ -220,13 +220,6 @@ impl Look {
             at.push(e.t1);
         }
         let out = Flips { start, at };
-        if std::env::var("TRACE").is_ok() {
-            for k in 0..4000 {
-                let t = e.t0 + (e.t1 - e.t0) * (k as f64 + 0.5) / 4000.0;
-                let h = self.height(s, e.curve.eval(t), &mut None);
-                if (h > 0.0) != out.front(t) && h.abs() > 1e-9 { eprintln!("FLIP {id:?} t {t} of {}..{} h {h:e} flips {out:?}", e.t0, e.t1); break; }
-            }
-        }
         out
     }
 

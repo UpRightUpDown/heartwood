@@ -193,3 +193,32 @@ pub fn files(names: &[String], asks: usize, folder: Option<&str>) -> bool {
     }
     finish(out.into_iter())
 }
+
+/// Prints how long a drawing of each file takes from two sides: the first one of a body
+/// that was just read, and the fastest of the next ones.
+pub fn times(names: &[String]) -> bool {
+    for name in names {
+        let bytes = std::fs::read(name).expect("a file to read");
+        for (side, view) in [("top", View::TOP), ("iso", View::ISO)] {
+            let file = heartwood_step::read(&bytes).expect("a STEP file");
+            let b: Vec<Placed> = file.bodies.into_iter().map(Placed::from).collect();
+            let mut all = Vec::new();
+            let mut lines = (0, 0);
+            while all.len() < 3 || all.len() < 30 && all.iter().sum::<f64>() < 1.0 {
+                let start = Instant::now();
+                match draw(&b, &view, &Options::default()) {
+                    Ok(d) => {
+                        let seen = d.lines.iter().filter(|l| l.visible).count();
+                        lines = (seen, d.lines.len() - seen);
+                    }
+                    Err(e) => println!("{name} {side}: {e}"),
+                }
+                all.push(start.elapsed().as_secs_f64() * 1e3);
+            }
+            let best = all[1..].iter().copied().fold(f64::INFINITY, f64::min);
+            let short = name.rsplit('/').next().unwrap_or(name);
+            println!("{short} {side} first {:.3} best {best:.3} visible {} hidden {}", all[0], lines.0, lines.1);
+        }
+    }
+    true
+}

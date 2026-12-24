@@ -108,7 +108,13 @@ impl Net {
         let bounds = |deg: usize, it: &mut dyn Iterator<Item = f64>| {
             let (lo, hi) =
                 it.fold((f64::INFINITY, f64::NEG_INFINITY), |r, x| (r.0.min(x), r.1.max(x)));
-            let least = if lo > noise { lo } else if hi < -noise { -hi } else { 0.0 };
+            let least = if lo > noise {
+                lo
+            } else if hi < -noise {
+                -hi
+            } else {
+                0.0
+            };
             (least * deg as f64, lo.abs().max(hi.abs()) * deg as f64)
         };
         let mut u = (0..=m).flat_map(|j| (0..n).map(move |i| (i, j)));

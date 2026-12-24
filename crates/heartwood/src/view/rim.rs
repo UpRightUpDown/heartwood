@@ -418,9 +418,6 @@ pub(super) fn rims<'a>(
         let turned = !front_on_left(s, look, w);
         on.iter_mut().for_each(|e| e.1 ^= turned);
         on.sort_by(|a, b| a.0.total_cmp(&b.0));
-        if std::env::var("TRACE").is_ok() {
-            eprintln!("outline of {id:?} closed {} tips {:?} turned {turned} parts {}: {:?}", w.closed, w.tips, w.parts.len(), on.iter().map(|e| (e.0, if e.1 { "leaves" } else { "enters" }, w.parts[(e.0 as usize).min(w.parts.len()-1)].0.nearest(e.2, w.parts[(e.0 as usize).min(w.parts.len()-1)].1, w.parts[(e.0 as usize).min(w.parts.len()-1)].2).1, e.2)).collect::<Vec<_>>());
-        }
         settle(&mut on, w.closed);
         let n = w.parts.len() as f64;
         if on.is_empty() {
@@ -472,9 +469,8 @@ pub(super) fn rims<'a>(
 /// out of the face and in again. An outline that only touches an edge has such pairs, and
 /// rounding decides which of the two comes first.
 fn settle(on: &mut Vec<(f64, bool, Point)>, closed: bool) {
-    let close = |a: &(f64, bool, Point), b: &(f64, bool, Point)| {
-        a.1 != b.1 && a.2.dist(b.2) <= 3.0 * TOL
-    };
+    let close =
+        |a: &(f64, bool, Point), b: &(f64, bool, Point)| a.1 != b.1 && a.2.dist(b.2) <= 3.0 * TOL;
     let mut i = 0;
     while i + 1 < on.len() {
         if close(&on[i], &on[i + 1]) {
@@ -612,7 +608,12 @@ fn whole(s: &Surface, look: &Look, body: &Body, id: FaceId) -> Result<Vec<Whole>
                     .map(|start| {
                         let (major, minor) = (*major, *minor);
                         let ring = Side { f: g, major, minor, start, inner: start * b > 0.0 };
-                        Whole { parts: ring.parts(), closed: true, tips: [false; 2], ring: Some(ring) }
+                        Whole {
+                            parts: ring.parts(),
+                            closed: true,
+                            tips: [false; 2],
+                            ring: Some(ring),
+                        }
                     })
                     .into());
             }

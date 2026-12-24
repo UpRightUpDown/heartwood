@@ -41,6 +41,9 @@ pub(super) enum Form {
         /// A cubic that is close to the picture of it, and how far off it is at most.
         cubic: [Vec2; 4],
         off: f64,
+        /// Its direction, if the picture of it is straight. This is common, because a view
+        /// along an axis sees many planes from the side.
+        line: Option<Vec2>,
     },
 }
 
@@ -160,6 +163,14 @@ fn conic(
     }
 }
 
+/// Whether a curve turns so little between two directions that its picture has no cusp in
+/// between. Far from the direction of view more turning does no harm.
+fn little(u: Vec3, v: Vec3, turn: f64) -> bool {
+    let calm = |d: Vec3| flat(d).norm() > 0.5 * d.norm();
+    let a = u.angle(v);
+    a < turn || a < 0.7 && calm(u) && calm(v)
+}
+
 fn free(path: &Path, eye: &Eye, t0: f64, t1: f64, out: &mut Vec<(f64, f64, Form, bool)>) {
     // The path may have many more cuts than it needs. Take stretches together that turn
     // little as a whole.
@@ -179,7 +190,7 @@ fn free(path: &Path, eye: &Eye, t0: f64, t1: f64, out: &mut Vec<(f64, f64, Form,
             && let (Some((a, u)), Some((b, v))) = (dirs[i], dirs[j + 1])
             && dirs[j].is_some_and(|(c, _)| angle(a, c).abs() < 0.15)
             && angle(a, b).abs() < 0.15
-            && u.angle(v) < 0.15
+            && little(u, v, 0.15)
         {
             j += 1;
         }
@@ -199,7 +210,7 @@ fn free(path: &Path, eye: &Eye, t0: f64, t1: f64, out: &mut Vec<(f64, f64, Form,
             .iter()
             .filter_map(|(_, d)| unit(flat(*d)).filter(|_| flat(*d).norm() > 1e-9 * d.norm()))
             .collect();
-        let turns = look.iter().any(|(_, d)| d.angle(look[2].1) > 0.3);
+        let turns = look.iter().any(|(_, d)| !little(*d, look[2].1, 0.3));
         let bad = turns || ways.len() < 5 || ways.iter().any(|w| angle(ways[2], *w).abs() > 0.3);
         let (p, q) = (eye.to(path.eval(a)), eye.to(path.eval(b)));
         let long = p.dist(q);
@@ -265,6 +276,7 @@ fn free(path: &Path, eye: &Eye, t0: f64, t1: f64, out: &mut Vec<(f64, f64, Form,
                 (bezier(&cubic, x).0 - flat(*m)).norm()
             })
             .fold(0.0, f64::max);
+        let line = (thick <= 1e-3 * TOL).then_some(along);
         let off = 2.0 * off + 1e-4 * thick + 1e-3 * TOL;
         let form = Form::Free {
             path: path.clone(),
@@ -275,6 +287,7 @@ fn free(path: &Path, eye: &Eye, t0: f64, t1: f64, out: &mut Vec<(f64, f64, Form,
             thick,
             cubic,
             off,
+            line,
         };
         // Pieces that follow each other without a gap go on.
         if let Some(l) = out.last_mut()
@@ -480,12 +493,9 @@ impl Arc {
                 };
                 (side * dir.cross(w), t)
             }
-            Form::Round { c, inv, ccw, .. } => {
+            Form::Round { c, inv, .. } => {
                 let w = q - flat(*c);
-                let (x, y) = (inv[0].dot(w), inv[1].dot(w));
-                let g = inv[0] * x + inv[1] * y;
-                let f = 0.5 * (x * x + y * y - 1.0) / g.norm().max(1e-300);
-                (if *ccw { -f } else { f }, self.wrap(atan2(y, x)))
+                (self.off(q), self.wrap(atan2(inv[1].dot(w), inv[0].dot(w))))
             }
             Form::Free { ends, dirs, cubic, .. } => {
                 let w = q - ends[0];
@@ -534,11 +544,31 @@ impl Arc {
         }
     }
 
+    /// The same distance without the parameter, which takes less time where the picture is
+    /// straight.
+    fn off(&self, q: Vec2) -> f64 {
+        match &self.form {
+            Form::Free { ends, line: Some(d), .. } => d.cross(q - ends[0]),
+            Form::Round { c, inv, ccw, .. } => {
+                let w = q - flat(*c);
+                let (x, y) = (inv[0].dot(w), inv[1].dot(w));
+                let g = inv[0] * x + inv[1] * y;
+                let f = 0.5 * (x * x + y * y - 1.0) / g.norm().max(1e-300);
+                if *ccw { -f } else { f }
+            }
+            Form::Flat { c, dir, back, .. } => {
+                let side = dir.cross(q - flat(*c));
+                if *back { -side } else { side }
+            }
+            _ => self.near(q).0,
+        }
+    }
+
     /// About the same as [`near`](Self::near), without the parameter, and how far off it can
     /// be.
     fn about(&self, q: Vec2) -> (f64, f64) {
         let Form::Free { ends, dirs, cubic, off, .. } = &self.form else {
-            return (self.near(q).0, 0.0);
+            return (self.off(q), 0.0);
         };
         let w = q - ends[0];
         if w.dot(dirs[0]) <= 0.0 {
@@ -728,7 +758,12 @@ fn straight(arcs: &[Arc], i: u32, j: u32, hides: bool, out: &mut Found) {
         {
             touched = true;
             if by.hides() {
-                out.events.push(Event { arc: id, t, what: Meet::Stop, by: if id == i { j } else { i } });
+                out.events.push(Event {
+                    arc: id,
+                    t,
+                    what: Meet::Stop,
+                    by: if id == i { j } else { i },
+                });
             }
         }
     };
@@ -846,10 +881,22 @@ fn general(arcs: &[Arc], i: u32, j: u32, hides: bool, out: &mut Found) {
             }
         }
     }
-    let g = |t: f64| b.near(flat(a.at(t))).0;
+    let g = |t: f64| b.off(flat(a.at(t)));
     let mut turning = Params::new();
     if !steady {
-        turns(a, b, &g, &mut turning);
+        // Two pieces that turn little and agree in several places run together. This is
+        // common, and following their distance would take long.
+        cuts.sort_unstable_by(f64::total_cmp);
+        cuts.push(a.t1);
+        let free = matches!(a.form, Form::Free { .. });
+        for w in cuts.windows(2) {
+            let same = |x: f64| g(w[0] + (w[1] - w[0]) * x).abs() <= 0.5 * TOL;
+            if w[1] <= w[0] || free && [0.5, 0.17, 0.83, 0.31, 0.69].into_iter().all(same) {
+                continue;
+            }
+            turns(a, b, (w[0], w[1]), &g, &mut turning);
+        }
+        cuts.pop();
     }
     cuts.extend(turning.iter().copied().filter(|t| *t > a.t0 && *t < a.t1));
     cuts.push(a.t1);
@@ -903,7 +950,7 @@ fn general(arcs: &[Arc], i: u32, j: u32, hides: bool, out: &mut Found) {
 }
 
 /// Places between which the distance of `a` from `b` only rises or only falls.
-fn turns(a: &Arc, b: &Arc, g: &impl Fn(f64) -> f64, out: &mut Params) {
+fn turns(a: &Arc, b: &Arc, (t0, t1): (f64, f64), g: &impl Fn(f64) -> f64, out: &mut Params) {
     if let Form::Round { c, u, v, .. } = &a.form {
         // Distances of a circle from a line are a cos t + b sin t + c. Its square distance
         // from the centre of a circle in a parallel plane is, too.
@@ -919,7 +966,7 @@ fn turns(a: &Arc, b: &Arc, g: &impl Fn(f64) -> f64, out: &mut Params) {
                 let o = turn(flat(*c) - m);
                 if o.norm() < 1e-9 {
                     // The same centre: they fall together or do not meet.
-                    return out.push(a.t0 + 0.4831 * (a.t1 - a.t0));
+                    return out.push(t0 + 0.4831 * (t1 - t0));
                 }
             } else {
                 degree = 2;
@@ -932,16 +979,16 @@ fn turns(a: &Arc, b: &Arc, g: &impl Fn(f64) -> f64, out: &mut Params) {
         if degree == 1 {
             let [p, q, r] = [0.0, 0.5 * PI, PI].map(&value);
             let k = 0.5 * (p + r);
-            let mut t = wrap_angle(atan2(q - k, p - k), a.t0);
-            if t - PI > a.t0 {
+            let mut t = wrap_angle(atan2(q - k, p - k), t0);
+            if t - PI > t0 {
                 t -= PI;
             }
-            while t < a.t1 {
+            while t < t1 {
                 out.push(t);
                 t += PI;
             }
         } else {
-            trig_turning_params(value, 2, a.t0, a.t1, 1e-15, out);
+            trig_turning_params(value, 2, t0, t1, 1e-15, out);
         }
         return;
     }
@@ -955,11 +1002,11 @@ fn turns(a: &Arc, b: &Arc, g: &impl Fn(f64) -> f64, out: &mut Params) {
         _ => off,
     };
     let mut quick = Params::new();
-    turns_near(&rough, a.t0, a.t1, 1e-6 * size, 0, &mut quick);
+    turns_near(&rough, t0, t1, 1e-6 * size, 0, &mut quick);
     if quick.iter().all(|t| rough(*t).abs() > 4.0 * off + 1e-5 * size + 10.0 * TOL) {
         return out.extend(quick);
     }
-    turns_near(g, a.t0, a.t1, 0.01 * TOL, 0, out);
+    turns_near(g, t0, t1, 0.01 * TOL, 0, out);
 }
 
 /// Turning points of a distance, like [`turning_points_of`], but only where it comes near
@@ -1009,11 +1056,15 @@ fn lap(arcs: &[Arc], i: u32, j: u32, t0: f64, t1: f64, out: &mut Found) {
     let mut cuts: SmallVec<[f64; 8]> = SmallVec::new();
     cuts.push(t0);
     let both = matches!((&a.form, &b.form), (Form::Line { .. }, Form::Line { .. }));
-    let look: [f64; 5] = [0.0, 0.25, 0.5, 0.75, 1.0].map(|x| gap(t0 + (t1 - t0) * x));
-    let (lo, hi) =
-        look.iter().fold((f64::INFINITY, f64::NEG_INFINITY), |r, x| (r.0.min(*x), r.1.max(*x)));
     let small = 10.0 * TOL;
-    if hi.max(-lo) > small && (lo.abs().min(hi.abs()) < 0.5 * (hi - lo) || lo * hi < 0.0) {
+    // Lines that meet at a corner have the same height at one end. That is no reason to
+    // follow the heights, if one line is above the other from there on.
+    let look = [0.5, 0.25, 0.75, 0.03, 0.97, 0.0, 1.0].map(|x| gap(t0 + (t1 - t0) * x));
+    let side = look[0].signum();
+    let steady =
+        look[..3].iter().all(|h| h * side > small) && look[3..].iter().all(|h| h * side >= -small);
+    let level = look.iter().all(|h| h.abs() <= small);
+    if !steady && !level {
         let mut turning = Params::new();
         if !both {
             turning_points_of(&gap, t0, t1, TOL, &mut turning);

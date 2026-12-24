@@ -9,6 +9,7 @@
 //! cargo run --release -p heartwood-bench digest     fingerprints of the results
 //! cargo run --release -p heartwood-bench draw 0 3500 60    drawings of random bodies
 //! cargo run --release -p heartwood-bench draw a.step       drawings of bodies in files
+//! cargo run --release -p heartwood-bench draw times a.step how long they take
 //! ```
 //!
 //! The table and `fuzz` end with a failing exit code when an answer is wrong. For the
@@ -41,6 +42,7 @@ fn main() -> ExitCode {
             let number = |i: usize| args.get(i).and_then(|a| a.parse::<usize>().ok());
             let folder = std::env::var("DRAWINGS").ok();
             match (number(1), number(2)) {
+                _ if args.get(1).is_some_and(|a| a == "times") => drawings::times(&args[2..]),
                 (Some(from), Some(to)) => {
                     drawings::run(from, to, number(3).unwrap_or(60), folder.as_deref())
                 }

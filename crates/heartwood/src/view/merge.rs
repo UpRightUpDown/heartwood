@@ -56,10 +56,6 @@ pub(super) fn drawn(
     if !wanted(me, true) {
         return out;
     }
-    if std::env::var("LAPS").is_ok() {
-        eprintln!("arc {i} {me:?} {:?} {}..{} seen {mine:?}", scene.sources[arc.source as usize].from, arc.t0, arc.t1);
-        for l in laps { eprintln!("   {l:?} {:?} seen {:?}", scene.sources[scene.arcs[l.other as usize].source as usize].from, seen[l.other as usize]); }
-    }
     if laps.is_empty() {
         mine.iter().filter(|s| wanted(me, s.visible)).for_each(|s| add(s.t0, s.t1, s.visible));
         return out;

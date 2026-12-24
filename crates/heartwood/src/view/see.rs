@@ -111,7 +111,14 @@ impl Sky {
     /// Counts the sheets of the front above a point, without those that begin at one of the
     /// lines `here`. A sheet belongs to a line if it comes within `reach` and a few
     /// tolerances of it. `None` when the point is under the border of another sheet.
-    fn count_at(&self, scene: &Scene, q: Vec3, here: &[(&Arc, f64)], reach: f64, strict: bool) -> Option<i32> {
+    fn count_at(
+        &self,
+        scene: &Scene,
+        q: Vec3,
+        here: &[(&Arc, f64)],
+        reach: f64,
+        strict: bool,
+    ) -> Option<i32> {
         let mut both = 0;
         let mut clear = true;
         let over = |b: &Aabb| {
@@ -146,7 +153,8 @@ impl Sky {
                     return;
                 }
                 if strict && off <= 10.0 * TOL {
-                    let far = here.iter().all(|(a, _)| !a.faces.contains(&n)) || z - q.z > 100.0 * TOL;
+                    let far =
+                        here.iter().all(|(a, _)| !a.faces.contains(&n)) || z - q.z > 100.0 * TOL;
                     clear &= !far;
                 }
                 // It begins at one of the lines that run here, and is counted there.
@@ -196,8 +204,9 @@ impl Sky {
             if !left.is_finite() {
                 return None;
             }
-            let side =
-                |s: f64| self.count_at(scene, q + left * (s * BESIDE), &[(arc, q.z)], 3.0 * BESIDE, false);
+            let side = |s: f64| {
+                self.count_at(scene, q + left * (s * BESIDE), &[(arc, q.z)], 3.0 * BESIDE, false)
+            };
             Some([side(1.0)?, side(-1.0)?])
         })
     }
@@ -285,40 +294,6 @@ pub(super) fn stretches<'a>(
     for i in arcs {
         let arc = &scene.arcs[i as usize];
         let nodes = nodes(arc, events(i), laps(i));
-        if std::env::var("TRACE").is_ok() {
-            let mut before: Option<Count> = None;
-            for w in nodes.windows(2) {
-                let now = sky.count_in(scene, i, laps(i), w[0].t, w[1].t, 0, true);
-                if let (Some(x), Some(y)) = (before, now)
-                    && !w[0].stop
-                    && [x[0] + w[0].step, x[1] + w[0].step] != y
-                {
-                    let name = |a: u32| { let a = &scene.arcs[a as usize]; format!("{:?} front {:?} faces {:?} {}..{} {}", scene.sources[a.source as usize].from, a.front, a.faces, a.t0, a.t1, format!("{:?}", a.form).chars().take(5).collect::<String>()) };
-                    eprintln!("arc {i} {} at t {} {:?}: {x:?} step {} but {y:?} at {:?}", name(i), w[0].t, arc.at(w[0].t), w[0].step, arc.at(0.5 * (w[0].t + w[1].t)));
-                    for e in events(i).iter().filter(|e| (e.t - w[0].t).abs() < 1e-2) { eprintln!("     {e:?} by {} {:?}", name(e.by), scene.arcs[e.by as usize].at(scene.arcs[e.by as usize].near(super::flat(arc.at(e.t))).1)); }
-                }
-                before = now;
-                let all: Vec<(f64, Count)> = AT.iter().filter_map(|x| { let t = w[0].t + (w[1].t - w[0].t) * x; Some((t, sky.count(scene, i, laps(i), t, true)?)) }).collect();
-                if all.iter().any(|x| x.1 != all[0].1) {
-                    eprintln!("INSIDE arc {i} {:?} front {:?} {}..{} of {}..{}", scene.sources[arc.source as usize].from, arc.front, w[0].t, w[1].t, arc.t0, arc.t1);
-                    all.iter().for_each(|x| eprintln!("     {x:?} {:?}", arc.at(x.0)));
-                    let poly = |a: &Arc| -> Vec<Vec3> { (0..=1000).map(|k| a.at(a.t0 + (a.t1 - a.t0) * k as f64 / 1000.0)).collect() };
-                    let mine = poly(arc);
-                    for (j, b) in scene.arcs.iter().enumerate() {
-                        if j as u32 == i || b.bbox.min.x > arc.bbox.max.x || b.bbox.max.x < arc.bbox.min.x || b.bbox.min.y > arc.bbox.max.y || b.bbox.max.y < arc.bbox.min.y { continue; }
-                        let theirs = poly(b);
-                        for u in mine.windows(2) { for v in theirs.windows(2) {
-                            let c = |a: Vec3, b: Vec3, c: Vec3| (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x);
-                            if c(u[0], u[1], v[0]) * c(u[0], u[1], v[1]) < 0.0 && c(v[0], v[1], u[0]) * c(v[0], v[1], u[1]) < 0.0 {
-                                let mut f = super::arc::Found::default();
-                                super::arc::meet(&scene.arcs, i.min(j as u32), i.max(j as u32), &mut f);
-                                eprintln!("   CROSS {j} {:?} front {:?} {}..{} {} at {:?} them {:?} meet {:?} laps {:?}", scene.sources[b.source as usize].from, b.front, b.t0, b.t1, format!("{:?}", b.form).chars().take(5).collect::<String>(), u[0], v[0], f.events, f.laps);
-                            }
-                        } }
-                    }
-                }
-            }
-        }
         for (k, w) in nodes.windows(2).enumerate() {
             let (a, b) = (w[0], w[1]);
             if a.stop {
@@ -386,10 +361,6 @@ fn settle<'a>(
         if let Some((k, c)) = check
             && c != there(k)
         {
-            if std::env::var("DBG").is_ok() {
-                let r = &chain[k];
-                eprintln!("arc {} {:?} at {at} {base:?} but at {k} of {n} {c:?} not {:?} {:?}", r.arc, scene.sources[scene.arcs[r.arc as usize].source as usize].from, there(k), scene.arcs[r.arc as usize].at(0.5 * (r.t0 + r.t1)));
-            }
             return Err(lost(scene, &chain[k]));
         }
     }
