@@ -182,7 +182,7 @@ fn copies_of_one_body_keep_their_names() {
 
 // ------------------------------------------------- solids that are wrong in silence
 
-/// In the public file `TO-253AA.stp` 20 of 87 faces are like this.
+/// In the public file `TO-253AA.stp` 18 of 87 faces are like this.
 #[test]
 #[ignore = "a face with its normal against its loops comes back inside out, without a warning"]
 fn a_normal_that_contradicts_the_loops_is_noticed() {
@@ -476,8 +476,8 @@ fn random_bodies_of_every_size_come_back() {
 
 // ----------------------------------------------------------------------- words
 
-/// Part 21 allows the short names of ISO 10303, such as MNSLBR and ADVFC. Zemax and
-/// others write them, and the reader says that the file holds no solids.
+/// Part 21 allows the short names of ISO 10303, such as MNSLBR and ADVFC. Two of the
+/// 332 public files have them, and the reader says that they hold no solids.
 #[test]
 #[ignore = "files with the short names of ISO 10303 are said to hold no solids"]
 fn short_names_are_understood_or_named() {

@@ -221,6 +221,33 @@ fn two_results_in_one_place_are_refused() {
     assert_eq!(hw_live_objects(), before);
 }
 
+/// The header calls it the smallest box around a body. Here x goes to 9.5, and the box
+/// to 13, which is the outside of the whole ring.
+#[test]
+#[ignore = "hw_bounds is up to a third too wide for a part of a torus"]
+fn the_box_around_a_part_of_a_ring_is_tight() {
+    let _one = alone();
+    let at = |x, y, z| HwVec3 { x, y, z };
+    let frame = |x, y, z| HwFrame { origin: at(x, y, z), z: at(0., 0., 1.), x: at(1., 0., 0.) };
+    let (low, corner) = (frame(0.0, 0.0, -5.0), frame(-20.0, -20.0, -20.0));
+    let cut = |a, b| made(|out| hw_intersect(a, b, out)).unwrap();
+    let ring = made(|out| hw_torus(world(), 11.0, 2.0, out)).unwrap();
+    // SAFETY: the frames live until the calls are over.
+    let (rod, half) = unsafe {
+        (
+            made(|out| hw_cylinder(In::new(&low), 9.5, 10.0, out)).unwrap(),
+            made(|out| hw_block(In::new(&corner), 40.0, 20.0, 40.0, out)).unwrap(),
+        )
+    };
+    let inner = cut(ring, rod);
+    let part = cut(inner, half);
+    let around = got(|out| hw_bounds(part, out));
+    for b in [ring, rod, half, inner, part] {
+        free(b);
+    }
+    assert!(around.max.x < 9.5 + 1e-6, "{}", around.max.x);
+}
+
 /// Null pointers, sizes that cannot be, handles of another kind and numbers that are no
 /// handles.
 #[test]
