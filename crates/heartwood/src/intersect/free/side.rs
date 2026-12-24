@@ -10,6 +10,7 @@
 //! and cells that lie side by side can only be told apart when that does not
 //! blur where they end.
 
+use super::Border;
 use crate::geom::nurbs::basis::{self, bernstein, weigh};
 use crate::geom::nurbs::{Hom, MAX_DEGREE, NurbsSurface, SurfaceD2};
 use crate::math::{Point, Vec3};
@@ -240,6 +241,11 @@ pub struct Side<'a> {
     /// How far the domain is stretched, as a parameter, at the start and the
     /// end of `u` and of `v`.
     stretch: [[f64; 2]; 2],
+    /// Where the surface really ends, in its parameters. It may have been made
+    /// to reach further.
+    border: Border,
+    /// How far the search goes, counted in patches: a little past the border.
+    pub limit: [(f64, f64); 2],
     /// Where each patch is in `patches`.
     index: Vec<u32>,
     pub patches: Vec<Patch>,
@@ -503,7 +509,13 @@ fn reach_out(net: &mut [Hom], degree: [usize; 2], axis: usize, end: bool, t: f64
 impl<'a> Side<'a> {
     /// Open edges are moved outwards by about `margin`, so that surfaces that
     /// meet exactly along their edges cross.
-    pub fn new(s: &'a NurbsSurface, origin: Point, margin: f64, tiny: f64) -> Self {
+    pub fn new(
+        s: &'a NurbsSurface,
+        origin: Point,
+        (border, beyond): (Border, f64),
+        margin: f64,
+        tiny: f64,
+    ) -> Self {
         let (u, v) = s.breaks();
         let spans = [u.len() - 1, v.len() - 1];
         let mut side = Side {
@@ -513,6 +525,8 @@ impl<'a> Side<'a> {
             spans,
             closed: [s.closed_u(), s.closed_v()],
             stretch: [[0.0; 2]; 2],
+            border,
+            limit: spans.map(|n| (0.0, n as f64)),
             index: vec![u32::MAX; spans[0] * spans[1]],
             patches: Vec::new(),
         };
@@ -523,6 +537,17 @@ impl<'a> Side<'a> {
             for end in [false, true] {
                 side.stretch[axis][end as usize] = side.room(axis, end, margin);
             }
+            let (lo, hi) = side.domain(axis);
+            let (a, b) = side.ends(axis);
+            let at = |t: f64| side.place(axis, t).map(|(i, x)| i as f64 + x);
+            let mut limit = side.limit[axis];
+            if a - beyond > lo {
+                limit.0 = at(a - beyond).unwrap_or(limit.0);
+            }
+            if b + beyond < hi {
+                limit.1 = at(b + beyond).unwrap_or(limit.1);
+            }
+            side.limit[axis] = limit;
         }
         side
     }
@@ -594,10 +619,30 @@ impl<'a> Side<'a> {
         Some((i, ((t - a) / (b - a)).clamp(0.0, 1.0)))
     }
 
-    /// Whether the number of the position `x` along `axis` is a border of the
-    /// domain.
+    /// Whether the search ends at the position `x` along `axis`, counted in
+    /// patches.
     pub fn is_border(&self, axis: usize, x: f64) -> bool {
-        !self.closed[axis] && (x == 0.0 || x == self.spans[axis] as f64)
+        !self.closed[axis] && (x == self.limit[axis].0 || x == self.limit[axis].1)
+    }
+
+    /// Whether the search goes as far as the position `x`.
+    pub fn is_within(&self, axis: usize, x: f64) -> bool {
+        self.closed[axis] || (x >= self.limit[axis].0 && x <= self.limit[axis].1)
+    }
+
+    /// The part of a patch that the search covers, if any.
+    pub fn part(&self, patch: u32) -> Option<[(f64, f64); 2]> {
+        let at = self.patches[patch as usize].at;
+        let part = [0, 1].map(|k: usize| {
+            let (from, i) = (self.limit[k], at[k] as f64);
+            ((from.0 - i).max(0.0), (from.1 - i).min(1.0))
+        });
+        part.iter().all(|r| r.0 < r.1).then_some(part)
+    }
+
+    /// Where the surface really ends along an axis, in its parameters.
+    pub fn ends(&self, axis: usize) -> (f64, f64) {
+        if axis == 0 { self.border.0 } else { self.border.1 }
     }
 
     /// Prepares patch `(i, j)` and returns its number.
@@ -904,14 +949,14 @@ impl<'a> Side<'a> {
     }
 
     /// Point and derivatives at parameters of the surface itself, relative to
-    /// the origin, and how far outside the domain the point lies.
+    /// the origin, and how far beyond the border the point lies.
     ///
     /// A little way outside, the patch at the border goes on.
     pub fn d2(&mut self, u: f64, v: f64) -> Option<(SurfaceD2, f64)> {
         let mut at = [(0, 0.0); 2];
         let mut past = [0.0; 2];
         for (k, t) in [u, v].into_iter().enumerate() {
-            let (lo, hi) = self.domain(k);
+            let (lo, _) = self.domain(k);
             at[k] = match self.place(k, t) {
                 Some(x) => x,
                 None if t.is_finite() => {
@@ -925,7 +970,8 @@ impl<'a> Side<'a> {
                 }
                 None => return None,
             };
-            past[k] = if self.closed[k] { 0.0 } else { (lo - t).max(t - hi).max(0.0) };
+            let (from, to) = self.ends(k);
+            past[k] = if self.closed[k] { 0.0 } else { (from - t).max(t - to).max(0.0) };
         }
         let [(i, x), (j, y)] = at;
         let id = self.patch(i, j);
@@ -978,7 +1024,7 @@ mod tests {
     #[test]
     fn cells_bound_what_they_say_they_bound() {
         for s in samples() {
-            let mut side = Side::new(&s, Vec3::new(1.0, 1.0, 1.0), 1e-9, 1e-13);
+            let mut side = Side::new(&s, Vec3::new(1.0, 1.0, 1.0), (s.domain(), 0.0), 1e-9, 1e-13);
             for (i, j) in [(0, 0), (1, 1), (0, 1)] {
                 if i >= side.spans[0] || j >= side.spans[1] {
                     continue;
@@ -1023,7 +1069,7 @@ mod tests {
     #[test]
     fn stretched_edges_keep_the_surface() {
         for s in samples() {
-            let mut side = Side::new(&s, Vec3::ZERO, 1e-6, 1e-13);
+            let mut side = Side::new(&s, Vec3::ZERO, (s.domain(), 0.0), 1e-6, 1e-13);
             let ((u0, u1), (v0, v1)) = s.domain();
             for k in 0..50 {
                 let k = k as f64;

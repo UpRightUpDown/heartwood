@@ -14,9 +14,6 @@
 //! like any others. All work is counted, and when it goes beyond a limit the
 //! answer is an error and not an incomplete result.
 
-// Negated comparisons also catch results that are not a number.
-#![allow(clippy::neg_cmp_op_on_partial_ord)]
-
 mod cells;
 mod contact;
 mod curves;
@@ -74,13 +71,15 @@ pub struct FreeCrossing {
 pub struct FreeTrace {
     pub lines: Vec<FreeLine>,
     pub crossings: SmallVec<[FreeCrossing; 2]>,
+    /// A point where the surfaces run side by side within tolerance, and where
+    /// neither has come to its end. They may touch along a curve there, or be
+    /// the same over an area.
+    pub beside: Option<Point>,
 }
 
 /// Why there is no result.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum FreeError {
-    /// The surfaces touch along a curve, within tolerance, near this point.
-    TouchAlongCurve(Point),
     /// The surfaces coincide over an area, within tolerance, near this point.
     Overlap(Point),
     /// The branches could not be told apart within a fixed amount of work.
@@ -91,9 +90,6 @@ impl fmt::Display for FreeError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let at = |p: &Point| format!("({}, {}, {})", p.x, p.y, p.z);
         match self {
-            Self::TouchAlongCurve(p) => {
-                write!(f, "the surfaces touch along a curve near {}", at(p))
-            }
             Self::Overlap(p) => write!(f, "the surfaces coincide around {}", at(p)),
             Self::Unresolved => write!(f, "the intersection is too intricate to resolve"),
         }
@@ -101,6 +97,13 @@ impl fmt::Display for FreeError {
 }
 
 impl std::error::Error for FreeError {}
+
+/// Where a surface ends: ranges of `u` and `v`.
+type Border = ((f64, f64), (f64, f64));
+
+/// How far past the borders the search goes, as a multiple of the tolerance, so
+/// that lines that cross a border do reach it.
+const BEYOND: f64 = 100.0;
 
 /// Directions of the small shift that takes the model out of any special
 /// position, and its size compared to the first one.
@@ -116,13 +119,29 @@ const SHIFTS: [(Vec3, f64); 6] = [
 /// Intersects a NURBS surface with another surface.
 ///
 /// Everything inside `region` is found. Lines may run on a little outside it.
-/// Isolated points where the surfaces only touch are left out.
+/// Points and curves where the surfaces only touch are left out. One known limit
+/// is a pole that lies on a curve of contact, where the work may run out.
 pub fn trace(a: &NurbsSurface, b: Other, region: &Aabb, tol: f64) -> Result<FreeTrace, FreeError> {
     // A free-form surface in the shared surface type is treated as what it is.
-    let b = match b {
-        Other::Analytic(s) => s.free().map_or(b, |f| Other::Nurbs(f.surface())),
-        Other::Nurbs(_) => b,
+    let (b, end) = match b {
+        Other::Analytic(s) => match s.free() {
+            Some(f) => (Other::Nurbs(f.surface()), f.border()),
+            None => (b, Default::default()),
+        },
+        Other::Nurbs(s) => (b, s.domain()),
     };
+    trace_within(a, b, [a.domain(), end], region, tol)
+}
+
+/// The same for surfaces that were made to reach beyond their borders. There
+/// they may touch in any way, as only what lies within the borders matters.
+pub(super) fn trace_within(
+    a: &NurbsSurface,
+    b: Other,
+    borders: [Border; 2],
+    region: &Aabb,
+    tol: f64,
+) -> Result<FreeTrace, FreeError> {
     let mut near = region.grow(tol).intersection(a.bounds().grow(tol));
     if let Other::Nurbs(b) = b {
         near = near.intersection(b.bounds().grow(tol));
@@ -183,11 +202,12 @@ pub fn trace(a: &NurbsSurface, b: Other, region: &Aabb, tol: f64) -> Result<Free
         }
     }
 
-    let mut side = Side::new(a, origin, margin, tiny);
+    let [own, theirs] = borders.map(|b| (b, BEYOND * tol));
+    let mut side = Side::new(a, origin, own, margin, tiny);
     let spans = side.spans[0];
     let mut other = match (smooth, b) {
         (Some(s), _) => Against::Smooth(s),
-        (_, Other::Nurbs(b)) => Against::Patches(Side::new(b, origin, margin, tiny)),
+        (_, Other::Nurbs(b)) => Against::Patches(Side::new(b, origin, theirs, margin, tiny)),
         _ => return Err(FreeError::Unresolved),
     };
     for p in &mut pairs {
@@ -203,8 +223,7 @@ pub fn trace(a: &NurbsSurface, b: Other, region: &Aabb, tol: f64) -> Result<Free
         let got =
             t.run(&pairs, way * (step * size)).and_then(|()| t.curves(100.0 * step + 1e-9 * far));
         match got {
-            Ok(out) => return Ok(out),
-            Err(Fail::Along(p)) => return Err(FreeError::TouchAlongCurve(p + origin)),
+            Ok(out) => return Ok(FreeTrace { beside: t.beside(), ..out }),
             Err(Fail::Area(p)) => return Err(FreeError::Overlap(p + origin)),
             Err(Fail::Hard) => return Err(FreeError::Unresolved),
             Err(Fail::Again) => {

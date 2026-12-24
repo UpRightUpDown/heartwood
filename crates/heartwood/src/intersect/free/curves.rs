@@ -86,10 +86,30 @@ impl Tracer<'_> {
                     0
                 };
                 let (arcs, closed) = self.walk(i, start, &mut done);
+                let before = out.lines.len();
                 self.draw(&arcs, closed, tiny, &mut out.lines)?;
+                // Between places of contact, lines can be left that shrink to a
+                // point on the unmoved surfaces.
+                let long = |l: &FreeLine| l.points.windows(2).map(|w| w[0].dist(w[1])).sum::<f64>();
+                if !closed
+                    && self.fades(&arcs)
+                    && out.lines[before..].iter().map(long).sum::<f64>() <= 10.0 * self.tol
+                {
+                    out.lines.truncate(before);
+                }
             }
         }
         Ok(out)
+    }
+
+    /// Whether both ends of a chain of arcs are at places of contact.
+    fn fades(&self, arcs: &[(usize, usize)]) -> bool {
+        let at = |i: usize, e: usize| {
+            let knot = self.arcs[i].ends[e].knot;
+            knot & ZONE == 0 && !self.knots[knot as usize].border
+        };
+        let (Some(&(i, e)), Some(&(j, f))) = (arcs.first(), arcs.last()) else { return false };
+        !self.grazing.is_empty() && at(i, e) && at(j, 1 - f)
     }
 
     /// Follows arcs from end `from` of arc `i`. Each comes with the end at
