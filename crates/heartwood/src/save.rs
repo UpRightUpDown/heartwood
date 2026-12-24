@@ -76,8 +76,12 @@ impl fmt::Display for SaveError {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
         match self {
             SaveError::NotHeartwood => write!(f, "this is not a file of Heartwood"),
-            SaveError::Newer(v) => write!(f, "a newer version of Heartwood wrote this file (format {v})"),
-            SaveError::Part(at) => write!(f, "the part of the file that starts at byte {at} is damaged"),
+            SaveError::Newer(v) => {
+                write!(f, "a newer version of Heartwood wrote this file (format {v})")
+            }
+            SaveError::Part(at) => {
+                write!(f, "the part of the file that starts at byte {at} is damaged")
+            }
             SaveError::Body(i) => write!(f, "body {i} of the file is damaged"),
         }
     }
@@ -152,7 +156,10 @@ impl Writer {
     }
 
     /// The same for a version with any number of bodies.
-    pub fn add_all<'a>(&mut self, bodies: impl IntoIterator<Item = (&'a Body, &'a str)>) -> Vec<u8> {
+    pub fn add_all<'a>(
+        &mut self,
+        bodies: impl IntoIterator<Item = (&'a Body, &'a str)>,
+    ) -> Vec<u8> {
         let mut file = Vec::new();
         if !std::mem::replace(&mut self.started, true) {
             file.extend(MAGIC);
@@ -231,8 +238,10 @@ impl Writer {
             let n = s.surface();
             let ((p, q), (ku, kv)) = (n.degrees(), n.knots());
             let points = n.control_points();
-            let again = NurbsSurface::from_homogeneous(p, q, ku.to_vec(), kv.to_vec(), points.to_vec());
-            let exact = again.is_ok_and(|a| same(a.control_points(), points) && same(a.beziers(), n.beziers()));
+            let again =
+                NurbsSurface::from_homogeneous(p, q, ku.to_vec(), kv.to_vec(), points.to_vec());
+            let exact = again
+                .is_ok_and(|a| same(a.control_points(), points) && same(a.beziers(), n.beziers()));
             w.out.push(n.is_rational() as u8 | (!exact as u8) << 1);
             [p, q, ku.len(), kv.len()].into_iter().for_each(|n| w.whole(n as u64));
             w.nums(ku.iter().chain(kv).copied());
@@ -324,7 +333,8 @@ impl Writer {
             w.record(kind::NURBS);
             let (points, knots) = (c.control_points(), c.knots());
             let again = NurbsCurve::from_homogeneous(c.degree(), knots.to_vec(), points.to_vec());
-            let exact = again.is_ok_and(|a| same(a.control_points(), points) && same(a.beziers(), c.beziers()));
+            let exact = again
+                .is_ok_and(|a| same(a.control_points(), points) && same(a.beziers(), c.beziers()));
             w.out.push(c.is_rational() as u8 | (!exact as u8) << 1);
             w.whole(c.degree() as u64);
             w.whole(knots.len() as u64);
@@ -454,7 +464,12 @@ impl Writer {
                 e.uses.iter().map(uses).for_each(|(f, fwd)| w.refer(kind::FACES, f, fwd));
             },
         );
-        let faces = self.table(kind::FACES, &b.faces, |w, f| w.face(f), |w, _, i| w.refer(kind::FACE, i, false));
+        let faces = self.table(
+            kind::FACES,
+            &b.faces,
+            |w, f| w.face(f),
+            |w, _, i| w.refer(kind::FACE, i, false),
+        );
         self.record(kind::BODY);
         self.whole(name.len() as u64);
         self.out.extend(name.as_bytes());
@@ -465,7 +480,8 @@ impl Writer {
 }
 
 fn same(a: &[Hom], b: &[Hom]) -> bool {
-    a.len() == b.len() && a.iter().flatten().zip(b.iter().flatten()).all(|(x, y)| x.to_bits() == y.to_bits())
+    a.len() == b.len()
+        && a.iter().flatten().zip(b.iter().flatten()).all(|(x, y)| x.to_bits() == y.to_bits())
 }
 
 /// What a record referred to last, for each kind. Zero at its start.
@@ -815,7 +831,8 @@ impl Reader<'_> {
                     self.t.edge_chunks.push(c);
                 }
                 kind::VERTICES => {
-                    let c = self.chunk(|r| Some(Vertex { p: r.vec()?, tol: r.num()?, ends: r.index()? }))?;
+                    let c = self
+                        .chunk(|r| Some(Vertex { p: r.vec()?, tol: r.num()?, ends: r.index()? }))?;
                     self.t.vert_chunks.push(c);
                 }
                 kind::BODY => {
@@ -890,7 +907,9 @@ impl Reader<'_> {
         let (a, b) = (self.surface()?, self.surface()?);
         let flags = self.byte().filter(|f| f >> 3 == 0)?;
         let n = self.count().filter(|&n| n >= 2)?;
-        let nodes = self.list(n, |r| Some(crate::geom::section::Node { t: r.num()?, p: r.vec()?, d: r.vec()? }))?;
+        let nodes = self.list(n, |r| {
+            Some(crate::geom::section::Node { t: r.num()?, p: r.vec()?, d: r.vec()? })
+        })?;
         if nodes[0].t != 0.0 || !nodes.windows(2).all(|w| w[0].t < w[1].t) {
             return None;
         }
@@ -970,7 +989,10 @@ impl Reader<'_> {
         })?;
         Some(Edge { geom, v, uses: uses.into() })
     }
-    fn chunk<T, C: Default>(&mut self, mut one: impl FnMut(&mut Self) -> Option<T>) -> Option<Arc<Chunk<T, C>>> {
+    fn chunk<T, C: Default>(
+        &mut self,
+        mut one: impl FnMut(&mut Self) -> Option<T>,
+    ) -> Option<Arc<Chunk<T, C>>> {
         let slots = u32::from_le_bytes(self.bytes(4)?.try_into().ok()?);
         if slots == 0 {
             return None;
