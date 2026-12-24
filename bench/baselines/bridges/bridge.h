@@ -41,7 +41,8 @@ EXPORT void* solid(const double* p, int points, const uint32_t* t, int count) {
 EXPORT void* combine(int op, const Solid* const* all, int count) {
     return guarded([&]() -> void* { return make_boolean(Op(op), {all, all + count}).release(); });
 }
-EXPORT void* read(const Solid* s) { return guarded([&]() -> void* { return new Triangles(triangles(*s)); }); }
+// Not called `read`, which is a function of the system on Linux.
+EXPORT void* triangles_of(const Solid* s) { return guarded([&]() -> void* { return new Triangles(triangles(*s)); }); }
 EXPORT int points(const Triangles* t, double* out) {
     if (out) std::copy(t->points.begin(), t->points.end(), out);
     return int(t->points.size() / 3);

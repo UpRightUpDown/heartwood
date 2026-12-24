@@ -10,11 +10,13 @@ set(SOURCES "" CACHE PATH "folder with cgal, boost, geogram, cherchi and gotools
 
 foreach(name nef corefine)
     add_library(${name} SHARED EXCLUDE_FROM_ALL cgal.cpp)
-    target_include_directories(${name} PRIVATE ${SOURCES}/cgal/CGAL-6.2.1/include ${SOURCES}/boost ${SOURCES}/cgal/auxiliary/gmp/include)
+    target_include_directories(${name} PRIVATE ${SOURCES}/cgal/CGAL-6.2.1/include ${SOURCES}/boost)
     target_compile_definitions(${name} PRIVATE CGAL_USE_GMP CGAL_USE_MPFR)
     if(MSVC)
         # As CGAL's own configuration does.
         target_compile_options(${name} PRIVATE /fp:strict /fp:except- /bigobj /wd4146 /EHsc)
+        # These headers are for Windows. Elsewhere the ones of the system are the right ones.
+        target_include_directories(${name} PRIVATE ${SOURCES}/cgal/auxiliary/gmp/include)
         target_link_libraries(${name} PRIVATE ${SOURCES}/cgal/auxiliary/gmp/lib/gmp.lib ${SOURCES}/cgal/auxiliary/gmp/lib/mpfr.lib)
     else()
         target_compile_options(${name} PRIVATE -frounding-math)
