@@ -14,6 +14,9 @@ pub enum ErrorKind {
     Unsupported,
     /// The faces do not form a closed solid.
     Topology,
+    /// The solid is fine, but an edge lies farther from its faces than the
+    /// checker of the kernel allows unless it is told so.
+    Accuracy,
 }
 
 #[derive(Debug)]
@@ -45,13 +48,33 @@ impl StepError {
         self.0.entity.get_or_insert(id);
         self
     }
+    /// Adds what follows from the problem.
+    pub(crate) fn and(mut self, more: &str) -> StepError {
+        self.0.message = format!("{}; {more}", self.0.message);
+        self
+    }
+    /// Gives a place to an error that has none.
+    pub(crate) fn place(&mut self, at: impl FnOnce(u64) -> Option<usize>) {
+        if self.0.at == 0 {
+            self.0.at = self.0.entity.and_then(at).unwrap_or(0);
+        }
+    }
     /// Turns the byte offset into a line number.
     pub(crate) fn locate(mut self, text: &[u8]) -> StepError {
-        if self.0.line == 0 {
-            let end = self.0.at.min(text.len());
-            self.0.line = 1 + text[..end].iter().filter(|&&b| b == b'\n').count();
-        }
+        StepError::locate_all(std::slice::from_mut(&mut self), text);
         self
+    }
+    /// The same for many errors, with one walk over the text.
+    pub(crate) fn locate_all(errors: &mut [StepError], text: &[u8]) {
+        let mut errors: Vec<&mut Inner> = errors.iter_mut().map(|e| &mut *e.0).collect();
+        errors.sort_by_key(|e| e.at);
+        let (mut from, mut line) = (0, 1);
+        for e in errors {
+            let to = e.at.min(text.len());
+            line += text[from..to].iter().filter(|&&b| b == b'\n').count();
+            from = to;
+            e.line = line;
+        }
     }
     pub fn kind(&self) -> ErrorKind {
         self.0.kind
@@ -86,7 +109,7 @@ impl std::error::Error for StepError {}
 #[derive(Clone, PartialEq, Debug)]
 pub struct Warning {
     pub kind: ErrorKind,
-    /// Line in the file, counted from 1.
+    /// Line in the file, counted from 1, or 0 for the file as a whole.
     pub line: usize,
     pub instance: Option<u64>,
     pub message: String,
@@ -94,7 +117,9 @@ pub struct Warning {
 
 impl fmt::Display for Warning {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
-        write!(f, "line {}: ", self.line)?;
+        if self.line > 0 {
+            write!(f, "line {}: ", self.line)?;
+        }
         if let Some(id) = self.instance {
             write!(f, "#{id}: ")?;
         }

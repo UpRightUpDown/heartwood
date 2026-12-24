@@ -1,21 +1,27 @@
 /* Heartwood, a boundary representation solid modelling kernel: C interface.
  *
  * Objects
- *   Bodies, profiles, paths, meshes, imports and byte buffers live inside the
- *   library. A pointer to one is a name for it, not an address: do not read
- *   through it. Release every object with hw_free. A name is never given out
- *   twice while a program runs (on 32 bit systems, not before two thousand
- *   million others), so using an object after hw_free, freeing it twice, or
- *   passing an object of another kind gives HW_ERROR_HANDLE.
+ *   Bodies, profiles, meshes, files and the like live inside the library. A
+ *   pointer to one is a name for it, not an address: do not read through it.
+ *   Release every object with hw_free. A name is never given out twice while a
+ *   program runs (on 32 bit systems, not before two thousand million others), so
+ *   using an object after hw_free, freeing it twice, or passing an object of
+ *   another kind gives HW_ERROR_HANDLE.
  *
- *   Objects never change once made. Every operation leaves its inputs alone and
- *   makes a new body, which shares memory with the old one. All functions may be
- *   called from several threads at once, also with the same objects.
+ *   Objects never change once made, except that hw_versions_append adds to a
+ *   HwVersions. Every operation leaves its inputs alone and makes a new body, which
+ *   shares memory with the old one. All functions may be called from several
+ *   threads at once, also with the same objects.
  *
  * Results
  *   Functions return HW_OK or the reason why they did nothing. hw_last_error
  *   then has a sentence about it. A function that makes an object sets *out to
  *   NULL when it fails.
+ *
+ * Reports
+ *   An operation that makes a body from others takes a place for a HwReport after
+ *   the one for the body, or NULL. The report says which faces, edges and vertices
+ *   of the inputs went on as which of the result.
  *
  * Lists
  *   Functions that fill an array take its `capacity` and set *count to the full
@@ -64,7 +70,7 @@ extern "C" {
 #endif
 
 /* Grows whenever a function or structure changes in a way that breaks callers. */
-#define HW_ABI_VERSION 1
+#define HW_ABI_VERSION 3
 
 #define HW_TOLERANCE 1e-7
 #define HW_REACH 1e7
@@ -77,6 +83,10 @@ typedef struct HwPath HwPath;
 typedef struct HwMesh HwMesh;
 typedef struct HwImport HwImport;
 typedef struct HwBytes HwBytes;
+typedef struct HwVersions HwVersions;
+typedef struct HwGroup HwGroup;
+typedef struct HwSection HwSection;
+typedef struct HwReport HwReport;
 
 /* ------------------------------------------------------------------ results */
 
@@ -106,12 +116,17 @@ typedef int32_t HwStatus;
 #define HW_ERROR_ROOM 11
 /* A mistake inside the library. Please report it with the text. */
 #define HW_ERROR_INTERNAL 12
+/* A file of Heartwood is damaged, or a newer version wrote it. */
+#define HW_ERROR_DAMAGED 13
+/* A distance, a clash, a section or a split could not be worked out. */
+#define HW_ERROR_RELATE 14
 
 /* HW_ABI_VERSION of the library, to compare with that of the header. */
 HW_API uint32_t hw_abi_version(void);
 /* Version of the library, such as "0.1.0". */
 HW_API const char *hw_version(void);
-/* A sentence about the last call on this thread that failed. Never NULL. */
+/* A sentence about the last call on this thread that failed. Never NULL. Take it
+ * before the next call, because freeing something can fail too. */
 HW_API const char *hw_last_error(void);
 /* Releases an object of any kind. NULL is fine. */
 HW_API HwStatus hw_free(const void *object);
@@ -168,11 +183,14 @@ HW_API HwStatus hw_prism(const HwFrame *frame, const HwVec2 *corners, size_t cou
  * Faces that a cut does not touch keep their numbers in hw_subtract and
  * hw_subtract_all. In a union this holds for the body with more faces, or the
  * first one when both have the same number. An intersection numbers all its faces
- * anew. To follow faces through any operation, use hw_tag_faces. */
+ * anew. To follow faces through any operation, ask for a report or use
+ * hw_tag_faces. */
 #define HW_UNION 0
 #define HW_SUBTRACT 1
 #define HW_INTERSECT 2
-HW_API HwStatus hw_boolean(const HwBody *a, const HwBody *b, int32_t operation, HwBody **out);
+HW_API HwStatus hw_boolean(const HwBody *a, const HwBody *b, int32_t operation, HwBody **out,
+                           HwReport **report);
+/* The three operations without a report. */
 HW_API HwStatus hw_union(const HwBody *a, const HwBody *b, HwBody **out);
 /* `a` without `b`. */
 HW_API HwStatus hw_subtract(const HwBody *a, const HwBody *b, HwBody **out);
@@ -180,7 +198,10 @@ HW_API HwStatus hw_intersect(const HwBody *a, const HwBody *b, HwBody **out);
 /* Cuts many tools from a body. Tools that are clear of each other are cut
  * together, which is much faster than one by one. */
 HW_API HwStatus hw_subtract_all(const HwBody *body, const HwBody *const *tools, size_t count,
-                                HwBody **out);
+                                HwBody **out, HwReport **report);
+/* Unites many bodies, neighbours first, which is much faster than one by one. */
+HW_API HwStatus hw_union_all(const HwBody *const *bodies, size_t count, HwBody **out,
+                             HwReport **report);
 
 /* --------------------------------------------------------------- transforms */
 
@@ -194,7 +215,8 @@ HW_API HwStatus hw_mirror(const HwBody *body, const HwAxis *plane, HwBody **out)
 /* Moves the body so that the world frame lands on `frame`. */
 HW_API HwStatus hw_place(const HwBody *body, const HwFrame *frame, HwBody **out);
 /* Any mix of the above. The matrix must scale all directions alike and must not
- * shear. */
+ * shear. Seven digits are enough: its axes may be off by a millionth, and are made
+ * square and of one length again. */
 HW_API HwStatus hw_transform(const HwBody *body, const HwTransform *transform, HwBody **out);
 
 /* ------------------------------------------------------------------- sweeps */
@@ -345,6 +367,60 @@ HW_API HwStatus hw_audit(const HwBody *body);
 HW_API HwStatus hw_audit_boolean(const HwBody *a, const HwBody *b, const HwBody *result,
                                  int32_t operation, size_t samples, uint64_t seed);
 
+/* --------------------------------------------------------- distance and clash */
+
+#define HW_APART 0
+/* Closer than HW_TOLERANCE, but without any space in common. */
+#define HW_TOUCH 1
+/* Some space is in both. This holds for a body inside another one as well. */
+#define HW_OVERLAP 2
+/* Only in hw_group_clashes: there is no answer for this pair, which is rare. */
+#define HW_UNCLEAR 3
+
+typedef struct HwDistance {
+    /* The least distance, or 0 when the bodies touch or overlap. */
+    double distance;
+    /* HW_APART, HW_TOUCH or HW_OVERLAP. */
+    int32_t clash;
+    /* A point of each body at this distance from the other. */
+    HwVec3 points[2];
+    /* What each point is on, as in HwClosest: HW_FACE, HW_EDGE or HW_VERTEX and its
+     * number. HW_NOTHING for a point inside of an overlapping body. */
+    int32_t kinds[2];
+    uint32_t ids[2];
+} HwDistance;
+HW_API HwStatus hw_distance(const HwBody *a, const HwBody *b, HwDistance *out);
+/* Sets *out to 1 when the bodies are less than `clearance` apart, and to 0 otherwise.
+ * It stops as soon as this is known, so it is quicker than hw_distance. */
+HW_API HwStatus hw_closer_than(const HwBody *a, const HwBody *b, double clearance,
+                               int32_t *out);
+/* Sets *out to HW_APART, HW_TOUCH or HW_OVERLAP. */
+HW_API HwStatus hw_clash(const HwBody *a, const HwBody *b, int32_t *out);
+
+/* Many bodies that are asked about together, such as the parts of a machine. A
+ * question looks only at the few that matter to it. Bodies without faces are left
+ * out of all answers. */
+HW_API HwStatus hw_group(const HwBody *const *bodies, size_t count, HwGroup **out);
+typedef struct HwPair {
+    /* Two bodies by their places in the group. `a` is the lower one. */
+    size_t a, b;
+    HwDistance distance;
+} HwPair;
+/* All pairs of bodies that touch, overlap or are less than `clearance` apart. The
+ * group remembers the last answer, so asking first for the number and then for the
+ * pairs costs no more than asking once. */
+HW_API HwStatus hw_group_clashes(const HwGroup *group, double clearance, HwPair *out,
+                                 size_t capacity, size_t *count);
+/* The body of the group that is closest to another body, which need not be in the
+ * group. The first point in *out is on the body of the group. */
+HW_API HwStatus hw_group_nearest(const HwGroup *group, const HwBody *body, size_t *index,
+                                 HwDistance *out);
+/* The body of the group that is closest to a point. The distance is 0 for a point
+ * inside of a body. Both functions give HW_ERROR_NOT_FOUND for a group without
+ * faces. */
+HW_API HwStatus hw_group_closest(const HwGroup *group, const HwVec3 *point, size_t *index,
+                                 HwClosest *out);
+
 /* ----------------------------------------------------------------- topology */
 
 /* Faces, edges and vertices have numbers, which can have gaps. The notes at the
@@ -361,7 +437,6 @@ typedef struct HwVertex {
     double tolerance;
 } HwVertex;
 HW_API HwStatus hw_vertices(const HwBody *body, HwVertex *out, size_t capacity, size_t *count);
-/* One vertex. This searches for it, so use hw_vertices to get many. */
 HW_API HwStatus hw_vertex(const HwBody *body, uint32_t id, HwVertex *out);
 /* The number of the connected shell, from 0, that each face belongs to, in the
  * order of hw_faces. */
@@ -407,6 +482,17 @@ HW_API HwStatus hw_face_point(const HwBody *body, uint32_t face, HwVec3 *point, 
 /* The outward unit normal of the face's surface at the place closest to a point. */
 HW_API HwStatus hw_face_normal(const HwBody *body, uint32_t face, const HwVec3 *point,
                                HwVec3 *normal);
+
+/* The face that somebody means who points at it.
+ *
+ * With a `point` it is the face closest to it. With a direction `facing` as well,
+ * only faces count whose outward normal at their closest place is less than 45
+ * degrees away from it. With a direction alone it is the face that reaches
+ * farthest that way. When two are equally close, such as at a common edge, the one
+ * that points more along `facing` counts, and then the one with the lower number.
+ * HW_ERROR_NOT_FOUND when no face points that way. */
+HW_API HwStatus hw_find_face(const HwBody *body, const HwVec3 *point, const HwVec3 *facing,
+                             uint32_t *face);
 
 typedef struct HwFin {
     uint32_t edge;
@@ -459,6 +545,52 @@ HW_API HwStatus hw_edge(const HwBody *body, uint32_t edge, HwEdge *out);
  * tangent there. `tangent` may be NULL. */
 HW_API HwStatus hw_edge_point(const HwBody *body, uint32_t edge, double fraction, HwVec3 *point,
                               HwVec3 *tangent);
+
+HW_API HwStatus hw_edge_length(const HwBody *body, uint32_t edge, double *out);
+/* The edge closest to a point. With a direction `along`, only edges count that run
+ * less than 45 degrees away from it at their closest place, either way around.
+ * `along` may be NULL. The rest is as in hw_find_face. */
+HW_API HwStatus hw_find_edge(const HwBody *body, const HwVec3 *point, const HwVec3 *along,
+                             uint32_t *edge);
+
+/* ------------------------------------------------------------------- reports */
+
+/* What an operation did to its inputs. The functions take HW_FACE, HW_EDGE or
+ * HW_VERTEX as `kind`. An input is named by its place among the arguments, from 0:
+ * the tools of hw_subtract_all come after the body, as 1, 2 and so on. */
+
+/* The report of a step that keeps all numbers, such as a move, a mirror, a scale or
+ * hw_tag_faces. Use it to start a chain of reports with hw_report_then. */
+HW_API HwStatus hw_report_same(const HwBody *body, HwReport **out);
+/* What became of a face, edge or vertex of an input: nothing when it is gone, and
+ * several numbers when it was split. */
+HW_API HwStatus hw_report_after(const HwReport *report, int32_t kind, size_t input, uint32_t id,
+                                uint32_t *ids, size_t capacity, size_t *count);
+typedef struct HwOrigin { uint32_t input, id; } HwOrigin;
+/* What a face, edge or vertex of the result was before: nothing when it is new, and
+ * several when they were joined. */
+HW_API HwStatus hw_report_before(const HwReport *report, int32_t kind, uint32_t id,
+                                 HwOrigin *out, size_t capacity, size_t *count);
+/* Faces of the result that were a face of an input and have another border or
+ * another surface now. New faces are not among them. */
+HW_API HwStatus hw_report_changed(const HwReport *report, uint32_t *faces, size_t capacity,
+                                  size_t *count);
+/* The whole report at once: `count` things of an input with numbers from `before` on
+ * went on as things of the result with numbers from `after` on. Some of the numbers
+ * may belong to nothing. */
+typedef struct HwRun { uint32_t input, before, after, count; } HwRun;
+HW_API HwStatus hw_report_runs(const HwReport *report, int32_t kind, HwRun *out,
+                               size_t capacity, size_t *count);
+/* The tolerance that the operation worked with. It is larger than usual when the
+ * usual one did not give a sound result. */
+HW_API HwStatus hw_report_tolerance(const HwReport *report, double *out);
+/* Two steps as one, where the result of the first was input `input` of the second.
+ * The inputs are then those of the first step, followed by the other inputs of the
+ * second. */
+HW_API HwStatus hw_report_then(const HwReport *first, const HwReport *second, size_t input,
+                               HwReport **out);
+
+/* ---------------------------------------------------------------------- tags */
 
 /* Writes a number of your own on faces. Faces that are cut from them later inherit
  * it, so it tells where a face came from. NULL stands for all faces. Numbers of
@@ -533,9 +665,48 @@ typedef struct HwMeshMeasure {
 } HwMeshMeasure;
 HW_API HwStatus hw_mesh_measure(const HwMesh *mesh, HwMeshMeasure *out);
 
+/* --------------------------------------------------------- sections and splits */
+
+/* What a plane cuts out of a body: closed outlines in the plane. The section lies
+ * right below the plane, on the side against the normal. So a plane in the top of a
+ * block gives the top, and one in the bottom gives nothing. */
+HW_API HwStatus hw_section(const HwBody *body, const HwAxis *plane, HwSection **out);
+HW_API HwStatus hw_section_area(const HwSection *section, double *out);
+/* A frame in the plane, with z along the normal. */
+HW_API HwStatus hw_section_frame(const HwSection *section, HwFrame *out);
+typedef struct HwSectionCurve {
+    /* A line runs along z of its frame, and other curves run right-handed around it,
+     * from `start` to `end`. */
+    HwCurve curve;
+    HwVec3 start, end;
+    /* The face that the plane cuts here. */
+    uint32_t face;
+    /* The number of the outline, from 0. The curves of an outline follow each other,
+     * with the body on their left when seen against the normal. */
+    uint32_t outline;
+    /* 1 for the outline of a hole. It comes after the outline around it. */
+    int32_t hole;
+} HwSectionCurve;
+HW_API HwStatus hw_section_curves(const HwSection *section, HwSectionCurve *out,
+                                  size_t capacity, size_t *count);
+/* A chain of points along curve `index`, for drawing it, ends included. */
+HW_API HwStatus hw_section_line(const HwSection *section, size_t index,
+                                const HwMeshOptions *options, HwVec3 *points, size_t capacity,
+                                size_t *count);
+/* The section as a profile. Refused when it has a curve that a profile cannot have,
+ * which is any but lines, circles and ellipses. */
+HW_API HwStatus hw_section_profile(const HwSection *section, HwProfile **out);
+
+/* Cuts a body in two. `below` is the part against the normal of the plane, and
+ * `above` the part on its side. Either can be empty or have several lumps. */
+HW_API HwStatus hw_split(const HwBody *body, const HwAxis *plane, HwBody **below,
+                         HwBody **above);
+
 /* -------------------------------------------------------------------- files */
 
-/* Paths and other strings are UTF-8. */
+/* Paths and other strings are UTF-8. A function that writes a file makes a new one
+ * in the same folder and then renames it, so an old file stays as it was when
+ * something goes wrong. */
 
 #define HW_FORMAT_STL 0
 #define HW_FORMAT_STL_TEXT 1
@@ -551,9 +722,15 @@ HW_API HwStatus hw_mesh_save(const HwMesh *const *meshes, size_t count, int32_t 
 
 #define HW_AP214 0
 #define HW_AP242 1
+/* The unit of length in the file. The numbers of bodies are millimetres. */
+#define HW_MILLIMETRES 0
+#define HW_CENTIMETRES 1
+#define HW_METRES 2
+#define HW_INCHES 3
 /* NULL options stand for all defaults. */
 typedef struct HwStepOptions {
-    /* Name of the product, or NULL for "Part". */
+    /* Name of the product, or of the assembly when there are `names`. NULL stands
+     * for "Part". */
     const char *name;
     /* Time for the file header, such as "2026-01-31T12:00:00", or NULL for now. In
      * WebAssembly, which has no clock, NULL gives 1970. */
@@ -563,6 +740,11 @@ typedef struct HwStepOptions {
     double tolerance;
     /* HW_AP214 or HW_AP242. */
     int32_t schema;
+    /* HW_MILLIMETRES, HW_CENTIMETRES, HW_METRES or HW_INCHES. */
+    int32_t unit;
+    /* NULL, or a name for every body. Each body then becomes a part of its own, and
+     * several of them an assembly. Without names all bodies are one part. */
+    const char *const *names;
 } HwStepOptions;
 /* The contents of a STEP file with some bodies. `notes` may be NULL. Otherwise it
  * becomes NULL when all is well, or a text with a line for each face that other
@@ -576,18 +758,58 @@ HW_API HwStatus hw_step_save(const HwBody *const *bodies, size_t count,
  * a string. */
 HW_API HwStatus hw_bytes_view(const HwBytes *bytes, const uint8_t **data, size_t *size);
 
-/* Reads all solids of a STEP file. A solid that cannot be read becomes a warning,
- * and the others are still there. */
-HW_API HwStatus hw_step_read(const uint8_t *data, size_t size, HwImport **out);
-HW_API HwStatus hw_step_load(const char *path, HwImport **out);
+/* Reads all solids of a STEP file, or the bodies of the last version in a file of
+ * Heartwood. The first bytes tell which it is. A solid that cannot be read becomes a
+ * warning, and the others are still there. The import holds a solid once, however
+ * often the parts of the file place it. */
+HW_API HwStatus hw_import_read(const uint8_t *data, size_t size, HwImport **out);
+HW_API HwStatus hw_import_load(const char *path, HwImport **out);
+/* `bodies` counts every place of every solid. */
 HW_API HwStatus hw_import_counts(const HwImport *import, size_t *bodies, size_t *warnings);
-/* A body of an import, to be freed on its own, and its name, which belongs to the
- * import. `name` may be NULL. */
+/* A solid in one of its places, to be freed on its own, and its name, which belongs
+ * to the import. `out` and `name` may be NULL. The body is made by this call, so
+ * take the bodies one after the other when there is not enough memory for all. */
 HW_API HwStatus hw_import_body(const HwImport *import, size_t index, HwBody **out,
                                const char **name);
+/* How far an edge of this body is from its faces at most. It is close to 0 for most
+ * files. Use the larger one of 1e-6 and this number in hw_check. */
+HW_API HwStatus hw_import_tolerance(const HwImport *import, size_t index, double *out);
 /* A sentence about something that was left out or looks wrong. It belongs to the
  * import. */
 HW_API HwStatus hw_import_warning(const HwImport *import, size_t index, const char **text);
+/* A STEP file with everything that the import holds: the parts, their names and
+ * their places, and every solid once. `names` in the options must be NULL. The rest
+ * is as in hw_step_bytes and hw_step_save. */
+HW_API HwStatus hw_import_bytes(const HwImport *import, const HwStepOptions *options,
+                                HwBytes **out, HwBytes **notes);
+HW_API HwStatus hw_import_save(const HwImport *import, const HwStepOptions *options,
+                               const char *path, HwBytes **notes);
+
+/* A file in Heartwood's own format, which brings back every bit of a body, with the
+ * numbers and tags of its faces. The usual ending is .hw. `names` is NULL or has a
+ * name for every body. */
+HW_API HwStatus hw_native_bytes(const HwBody *const *bodies, size_t count,
+                                const char *const *names, HwBytes **out);
+HW_API HwStatus hw_native_save(const HwBody *const *bodies, size_t count,
+                               const char *const *names, const char *path);
+
+/* A file of Heartwood that holds many versions of a model, such as the steps of its
+ * history. Each version has any number of bodies. What versions have in common is in
+ * the file once, so a version takes little room after a small change.
+ *
+ * Opens a file. Where there is none, a new one starts, and it appears on the disk
+ * with its first version. */
+HW_API HwStatus hw_versions_open(const char *path, HwVersions **out);
+HW_API HwStatus hw_versions_count(const HwVersions *versions, size_t *count);
+/* The bodies of one version, counted from 0. A warning says when the end of the file
+ * is damaged. */
+HW_API HwStatus hw_versions_get(const HwVersions *versions, size_t index, HwImport **out);
+/* Adds a version at the end of the file, over what is damaged there. When it fails,
+ * the file is as it was. Take the last version from this object and change that:
+ * bodies that did not come from it are written as if all of them were new. Fails when
+ * somebody else has changed the file in the meantime. */
+HW_API HwStatus hw_versions_append(const HwVersions *versions, const HwBody *const *bodies,
+                                   size_t count, const char *const *names);
 
 /* ------------------------------------------------- steps of drawings and paths */
 

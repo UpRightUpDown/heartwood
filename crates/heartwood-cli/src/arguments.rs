@@ -1,6 +1,7 @@
 //! Takes a command line apart.
 
 use crate::Failure;
+use heartwood::math::{Vec3, vec::vec3};
 
 /// An option of a command.
 pub struct Opt {
@@ -68,11 +69,32 @@ impl Arguments {
         self.found.iter().find(|f| f.0 == name).map(|f| &f.1[..])
     }
 
-    /// A number larger than 0.
-    pub fn number(&self, name: &str, default: f64) -> Result<f64, Failure> {
-        let Some(text) = self.text(name) else { return Ok(default) };
+    /// A version of a file, counted from 1, as its place from 0.
+    pub fn version(&self) -> Result<Option<usize>, Failure> {
+        let Some(text) = self.text("--version") else { return Ok(None) };
+        match text.parse::<usize>() {
+            Ok(n) if n > 0 => Ok(Some(n - 1)),
+            _ => Err(Failure::usage(format!("--version must be 1 or more, not {text:?}"))),
+        }
+    }
+
+    /// Three numbers with commas between them, if the option is there.
+    pub fn vector(&self, name: &str) -> Result<Option<Vec3>, Failure> {
+        let Some(text) = self.text(name) else { return Ok(None) };
+        let list: Vec<f64> = text.split(',').filter_map(|x| x.trim().parse().ok()).collect();
+        match list[..] {
+            [x, y, z] if text.split(',').count() == 3 && (x + y + z).is_finite() => {
+                Ok(Some(vec3(x, y, z)))
+            }
+            _ => Err(Failure::usage(format!("{name} must be like 0,0,2.5, not {text:?}"))),
+        }
+    }
+
+    /// A number larger than 0, if the option is there.
+    pub fn number(&self, name: &str) -> Result<Option<f64>, Failure> {
+        let Some(text) = self.text(name) else { return Ok(None) };
         match text.parse() {
-            Ok(x) if x > 0.0 && f64::is_finite(x) => Ok(x),
+            Ok(x) if x > 0.0 && f64::is_finite(x) => Ok(Some(x)),
             _ => Err(Failure::usage(format!("{name} must be a number above 0, not {text:?}"))),
         }
     }

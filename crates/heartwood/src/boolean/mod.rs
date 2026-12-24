@@ -22,6 +22,7 @@
 mod arrange;
 mod inside;
 mod label;
+pub(crate) mod plane;
 mod sew;
 mod split;
 
@@ -104,22 +105,32 @@ pub fn boolean(a: &Body, b: &Body, op: Op) -> Result<Body, BooleanError> {
     if !near(a) || !near(b) {
         return Err(BooleanError::TooFar);
     }
-    let first = match attempt(a, b, op, crate::TOL) {
-        Ok(body) => return Ok(body),
+    retry(|tol| attempt(a, b, op, tol), |body| sound(body) || !(sound(a) && sound(b)))
+}
+
+/// Whether a body passes the check at the usual tolerance.
+fn sound(b: &Body) -> bool {
+    check(b, crate::TOL).is_ok()
+}
+
+/// Makes a few attempts at different tolerances. Except for the first, a result has
+/// to pass the test `good`.
+fn retry<T>(
+    attempt: impl Fn(f64) -> Result<T, BooleanError>,
+    good: impl Fn(&T) -> bool,
+) -> Result<T, BooleanError> {
+    let first = match attempt(crate::TOL) {
+        Ok(x) => return Ok(x),
         Err(e) => e,
     };
     // The laws rarely fail. When they do, two features usually differ by about
     // one tolerance, and another tolerance puts them clearly on one side. The
     // small one comes first, as the others can lose a thin feature.
-    //
-    // Such a result has to pass the check at the usual tolerance, unless the
-    // operands do not.
-    let sound = |x: &Body| check(x, crate::TOL).is_ok();
     for tol in [0.1, 10.0, 100.0] {
-        if let Ok(body) = attempt(a, b, op, crate::TOL * tol)
-            && (sound(&body) || !(sound(a) && sound(b)))
+        if let Ok(x) = attempt(crate::TOL * tol)
+            && good(&x)
         {
-            return Ok(body);
+            return Ok(x);
         }
     }
     Err(first)
@@ -149,7 +160,8 @@ pub fn attempt(a: &Body, b: &Body, op: Op, tol: f64) -> Result<Body, BooleanErro
     let (a, b) = if swap { (b, a) } else { (a, b) };
     let arr = arrange::arrange(a, b, tol)?;
     let mut frags = split::split(&arr)?;
-    let keep = label::label(&arr, &mut frags, op)?;
+    let states = label::states(&arr, &mut frags)?;
+    let keep = label::keeps(&frags, &states, op);
     sew::sew(arr, frags, keep, op)
 }
 

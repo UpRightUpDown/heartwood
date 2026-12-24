@@ -84,6 +84,27 @@ impl Work {
         }
     }
 
+    /// Leaves out loops that are one step there and back. The part they enclose
+    /// is thinner than the chord height, and such a hole is closed by the faces
+    /// beyond it. Returns how many there were.
+    pub fn drop_flat(&mut self) -> usize {
+        let (mut from, mut at, mut left) = (0, 0, 0);
+        for i in 0..self.ends.len() {
+            let to = self.ends[i];
+            if to - from > 2 {
+                self.ids.copy_within(from..to, at);
+                at += to - from;
+                self.ends[left] = at;
+                left += 1;
+            }
+            from = to;
+        }
+        self.ids.truncate(at);
+        let dropped = self.ends.len() - left;
+        self.ends.truncate(left);
+        dropped
+    }
+
     pub fn loops(&self) -> impl Iterator<Item = &[u32]> {
         let mut from = 0;
         self.ends
@@ -579,6 +600,17 @@ fn curved(
     w: &mut Work,
 ) -> Result<bool, Tangled> {
     w.collect(sh, face);
+    let dropped = w.drop_flat();
+    if w.ids.is_empty() {
+        match s {
+            // Such a surface has no end, so nearly nothing is left of the face.
+            Surface::Cylinder { .. } | Surface::Cone { .. } => return Ok(true),
+            // The face may be nearly nothing or nearly everything, which only
+            // more points can tell.
+            _ if dropped == 1 => return Err(Tangled),
+            _ => {}
+        }
+    }
     let s = match s {
         Surface::Sphere { f, r } if !w.ids.is_empty() => Surface::Sphere {
             f: sphere_axis(sh, face, f, *r, w),
@@ -913,6 +945,11 @@ impl Skin for FaceSkin<'_, '_> {
 
 /// Meshes the surroundings of a pole or apex inside the face and puts a loop
 /// in its place.
+///
+/// Around the axis of a cone or sphere the loops of a region without its ends
+/// wind zero times in total. A small circle around each end inside the face is
+/// missing from that sum, so the sum tells which ends are. It is a whole number
+/// that no thin or crossing hole can change.
 fn close_ends(sheet: &mut Sheet, loops: &mut Vec<Loop>) -> Result<(), Tangled> {
     let (ends, dy): (&[(f64, bool)], f64) = match &sheet.s {
         Surface::Sphere { .. } => (&[(HALF_PI, true), (-HALF_PI, false)], sheet.steps(0.0).1),
@@ -920,19 +957,23 @@ fn close_ends(sheet: &mut Sheet, loops: &mut Vec<Loop>) -> Result<(), Tangled> {
         _ => return Ok(()),
     };
     let mut made = Vec::new();
+    let around: i32 = loops.iter().map(|l| winding(l, 0)).sum();
     for &(end, above) in ends {
         let height = |l: &Loop| if above { -heights(l).1 } else { heights(l).0 };
         let l = loops
             .iter()
             .min_by(|a, b| height(a).total_cmp(&height(b)))
             .ok_or(Tangled)?;
-        let inside = match winding(l, 0) {
-            0 => {
+        let inside = match (winding(l, 0), around) {
+            // Both poles of a sphere are inside, or none. The loop next to one
+            // of them has it on its right if it is a hole.
+            (0, 0) if ends.len() == 2 => {
                 let mut l = l.clone();
                 unroll(&mut l, true, false);
                 area2(&l) < 0.0
             }
-            w => (w > 0) == above,
+            (w, 0) => ends.len() == 2 && (w > 0) == above,
+            (_, w) => ends.len() == 1 || (w > 0) == above,
         };
         let near = if above { heights(l).1 } else { heights(l).0 };
         if !inside {

@@ -11,10 +11,12 @@ Heartwood is a kernel for solid models with exact boundaries. Read [how it works
 | `crates/heartwood-io` | Picks a file format, writes meshes. Used by the C interface and the command line. |
 | `crates/heartwood-capi` | The C interface, which is also the WebAssembly module. |
 | `crates/heartwood-cli` | The program `heartwood`. |
-| `crates/heartwood-bench` | Benchmark cases and random tests. |
+| `crates/heartwood-bench` | Runs the benchmark cases and the random tests on Heartwood. |
+| `crates/kernel-bench` | Measures any kernel on the cases of `bench/baselines/cases.json`. |
 | `python` | The Python package, on top of the C interface. |
 | `examples/web` | A page that cuts holes in the browser. |
-| `bench` | The same cases for other kernels, and 88 mechanical parts. |
+| `bench` | The cases, the runners of 20 other kernels, a test suite by others, and 88 mechanical parts. |
+| `tools` | `remote`, which runs commands on GitHub's machines. |
 | `docs/research` | What papers and other kernels do, with sources. |
 
 ## Commands
@@ -27,6 +29,30 @@ cargo fmt --all
 cargo test --workspace                                    # everything, also C and Python
 cargo run --release -p heartwood-bench -- C1 C4/N8        # the time of some cases
 cargo run --release -p heartwood-bench -- fuzz            # random booleans, checked and audited
+cargo run --release -p heartwood-bench -- digest          # a hash of 9,000 results, to see if a change alters bits
+```
+
+### Run long commands on GitHub's machines
+
+`tools/remote` runs commands on GitHub's machines, with the files as they are in your worktree. You need no commit for it. Each command gets 4 cores of its own and all of them run at once, for free. The whole test suite takes about 3 minutes there. On a computer where several agents build, it has taken more than half an hour.
+
+```sh
+tools/remote "cargo test --locked --profile quick --workspace --no-fail-fast" \
+             "cargo clippy --locked --workspace --all-targets -- -D warnings"
+tools/remote -o windows-latest "cargo test --locked --profile quick -p heartwood-capi"
+```
+
+- Send every test suite, clippy run, random test and long search there. Run `cargo check` and single small tests on your own computer.
+- Give each part a command of its own when the parts do not depend on each other. GitHub runs 20 commands at once for all agents together.
+- Start it in the background and go on with work that needs no build.
+- Measure times for the benchmark on a quiet computer, never there. The machines differ from run to run.
+- Everyone can read the files and the output, so send nothing secret.
+
+If your branch does not have the script yet, use the one of another branch:
+
+```sh
+git fetch origin && git show origin/remote-runs:tools/remote > target/remote.sh
+bash target/remote.sh "cargo test --profile quick -p heartwood --lib"
 ```
 
 ## Rules of the kernel
@@ -48,9 +74,9 @@ cargo run --release -p heartwood-bench -- fuzz            # random booleans, che
 ## Adding a function
 
 1. Write it in `crates/heartwood`, with a comment that says what it returns and when it refuses.
-2. Add it to the C interface. `crates/heartwood-capi/src/lib.rs` lists the four places, and tests compare them.
+2. Add it to the C interface. `crates/heartwood-capi/src/lib.rs` shows the steps with an example, and tests name each line that is missing.
 3. Add it to the Python package, and to the command line if it makes sense in a shell.
-4. Add a case to the benchmark, with the exact answer, and to `bench/baselines` if another kernel can do it.
+4. Add a case with the exact answer to `bench/baselines/make_cases.py`, and the function to `crates/heartwood-bench/src/kernel.rs` and to the other runners that have it.
 
 ## Rules of the project
 

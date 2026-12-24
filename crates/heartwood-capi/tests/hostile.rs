@@ -11,7 +11,9 @@ use heartwood::audit::Rng;
 use heartwood_capi::args::*;
 use heartwood_capi::object::*;
 use heartwood_capi::types::*;
-use heartwood_capi::{body::*, file::*, measure::*, mesh::*, sweep::*, topology::*};
+use heartwood_capi::{
+    body::*, file::*, measure::*, mesh::*, relate::*, report::*, sweep::*, topology::*,
+};
 use heartwood_capi::{hw_free, hw_last_error, hw_live_objects};
 use std::collections::BTreeMap;
 use std::ffi::{CStr, CString};
@@ -164,8 +166,15 @@ value! {
         name: Argument::make(h),
         time: Argument::make(h),
         tolerance: h.number(),
-        schema: h.below(4) as i32 - 1,
+        schema: if h.wrong() { h.below(9) as i32 - 3 } else { h.below(2) as i32 },
+        unit: if h.wrong() { h.below(9) as i32 - 3 } else { h.below(4) as i32 },
+        names: match h.below(2) {
+            // SAFETY: null.
+            0 => unsafe { List::new(std::ptr::null()) },
+            _ => Argument::make(h),
+        },
     };
+    Text: |h| Argument::make(h);
 }
 impl<T: Object> Value for Handle<T> {
     fn value(h: &mut Hostility) -> Self {
@@ -260,7 +269,7 @@ impl<T: Object> Argument for Handle<T> {
             let i = h.below(n.max(1));
             if n == 0 { 0 } else { h.live[T::NAME][i] }
         };
-        if h.show && T::NAME == "body" {
+        if h.show && T::NAME == HwBody::NAME {
             let body = Handle::<HwBody>::from_number(number).get("it");
             eprintln!("{:#?}", body.map(|b| (b.bbox(), b)));
         }
@@ -309,7 +318,7 @@ macro_rules! functions {
     };
     (@one ($($a:tt)+) $f:ident) => {
         (stringify!($f), Box::new(|h: &mut Hostility| {
-            ($f as extern "C" fn($($a),+) -> HwStatus).call(h)
+            Call::call(&($f as extern "C" fn($($a),+) -> HwStatus), h)
         }))
     };
 }
@@ -319,24 +328,32 @@ fn functions() -> Vec<Entry> {
             hw_empty hw_audit;
         (_ _):
             hw_copy hw_profile_area hw_path_start_frame hw_path_length hw_mass hw_bounds
-            hw_check hw_counts hw_mesh_view hw_mesh_drawing hw_mesh_measure hw_step_load;
+            hw_check hw_counts hw_mesh_view hw_mesh_drawing hw_mesh_measure hw_import_load
+            hw_section_area hw_section_frame hw_section_profile hw_report_same
+            hw_report_tolerance hw_versions_open hw_versions_count;
         (_ _ _):
             hw_sphere hw_union hw_subtract hw_intersect hw_mirror hw_place hw_transform
             hw_profile_place hw_extrude hw_pipe hw_vertex hw_face hw_face_area hw_edge
-            hw_mesh hw_bytes_view hw_step_read hw_import_counts hw_import_warning;
+            hw_mesh hw_bytes_view hw_import_read hw_import_counts hw_import_warning
+            hw_import_tolerance hw_edge_length hw_distance hw_clash hw_group hw_section
+            hw_versions_get;
         (_ _ _ _):
-            hw_cylinder hw_torus hw_boolean hw_subtract_all hw_rotate hw_scale hw_profile
+            hw_cylinder hw_torus hw_union_all hw_rotate hw_scale hw_profile
             hw_path hw_path_rounded hw_extrude_between hw_extrude_drafted hw_revolve
             hw_closest hw_first_hits hw_faces hw_edges hw_vertices hw_shells hw_face_point
             hw_face_normal hw_mesh_face hw_mesh_range hw_mesh_bytes hw_mesh_save
-            hw_import_body;
+            hw_import_body hw_import_bytes hw_import_save hw_find_face hw_find_edge
+            hw_closer_than hw_group_nearest hw_group_closest hw_section_curves hw_split
+            hw_report_changed hw_report_then hw_native_bytes hw_native_save
+            hw_versions_append;
         (_ _ _ _ _):
             hw_block hw_cone hw_prism hw_translate hw_locate hw_face_edges hw_edge_point
-            hw_tag_faces hw_step_bytes hw_step_save;
+            hw_tag_faces hw_step_bytes hw_step_save hw_boolean hw_subtract_all
+            hw_group_clashes hw_report_runs;
         (_ _ _ _ _ _):
-            hw_audit_boolean hw_edge_line;
+            hw_audit_boolean hw_edge_line hw_section_line hw_report_before;
         (_ _ _ _ _ _ _):
-            hw_ray_hits;
+            hw_ray_hits hw_report_after;
     }
 }
 
@@ -375,7 +392,16 @@ fn stock(h: &mut Hostility) {
         let list = unsafe { List::new(points.as_ptr()) };
         add::<HwPath>(h, |o| hw_path_rounded(list, 3, radius, o));
     }
-    let body = Handle::<HwBody>::from_number(h.live["body"][0]);
+    let body = Handle::<HwBody>::from_number(h.live[HwBody::NAME][0]);
+    add::<HwReport>(h, |o| hw_report_same(body, o));
+    let _ = std::fs::remove_file("stock.hw");
+    // SAFETY: a text, one body and a null pointer.
+    let (path, one, no_names) =
+        unsafe { (Text::new(c"stock.hw".as_ptr()), List::new(&body), List::new(std::ptr::null())) };
+    add::<HwVersions>(h, |o| hw_versions_open(path, o));
+    let file = Handle::from_number(h.live[HwVersions::NAME][0]);
+    assert_eq!(hw_versions_append(file, one, 1, no_names), HW_OK);
+    add::<HwGroup>(h, |o| hw_group(one, 1, o));
     // SAFETY: a null pointer.
     add::<HwMesh>(h, |o| hw_mesh(body, unsafe { In::new(std::ptr::null()) }, o));
     // SAFETY: one body and null pointers.
@@ -385,15 +411,15 @@ fn stock(h: &mut Hostility) {
     };
     add::<HwBytes>(h, |o| hw_step_bytes(list, 1, options, o, notes));
     let (mut data, mut size) = (std::ptr::null(), 0);
-    let bytes = Handle::<HwBytes>::from_number(h.live["byte buffer"][0]);
+    let bytes = Handle::<HwBytes>::from_number(h.live[HwBytes::NAME][0]);
     // SAFETY: places on the stack, and then the bytes of a live buffer.
     unsafe {
         assert_eq!(hw_bytes_view(bytes, Out::new(&mut data), Out::new(&mut size)), HW_OK);
-        add::<HwImport>(h, |o| hw_step_read(List::new(data), size, o));
+        add::<HwImport>(h, |o| hw_import_read(List::new(data), size, o));
         let broken = "ISO-10303-21;HEADER;ENDSEC;DATA;#1=MANIFOLD_SOLID_BREP('x',#2);ENDSEC;\
                       END-ISO-10303-21;";
         let list = List::new(broken.as_ptr());
-        add::<HwImport>(h, |o| hw_step_read(list, broken.len(), o));
+        add::<HwImport>(h, |o| hw_import_read(list, broken.len(), o));
     }
 }
 
@@ -466,7 +492,7 @@ fn run(seed: u64, calls: usize) -> BTreeMap<String, (u64, usize)> {
             slowest = (time, *name, i);
         }
         *statuses.entry(name).or_default().entry(status).or_default() += 1;
-        assert!((HW_OK..=HW_ERROR_INTERNAL).contains(&status), "{name} gave {status}");
+        assert!((HW_OK..=HW_ERROR_RELATE).contains(&status), "{name} gave {status}");
         if status != HW_OK {
             assert!(!last_error().is_empty());
         }
@@ -479,7 +505,15 @@ fn run(seed: u64, calls: usize) -> BTreeMap<String, (u64, usize)> {
             if status != HW_OK {
                 assert!(n == 0 || h.bad_slot, "{name} failed but left {n:#x}");
             } else if n != 0 {
-                let keep = kind != "body" || face_count(n) < 60;
+                // Large ones would take most of the time.
+                let keep = match kind {
+                    HwBody::NAME => face_count(n) < 60,
+                    HwMesh::NAME => {
+                        let m = Handle::<HwMesh>::from_number(n).get("it").unwrap();
+                        m.mesh.triangles.len() < 100_000
+                    }
+                    _ => true,
+                };
                 if keep {
                     h.live.entry(kind).or_default().push(n)
                 } else {
@@ -499,7 +533,7 @@ fn run(seed: u64, calls: usize) -> BTreeMap<String, (u64, usize)> {
         let tries: usize = s.values().sum();
         assert!(calls < 20_000 || tries > 50 && s.len() > 1, "{name}: {s:?}");
         // Random bytes are never a STEP file. `stock` has read real ones.
-        let works = s.contains_key(&HW_OK) || *name == "hw_step_read";
+        let works = s.contains_key(&HW_OK) || *name == "hw_import_read";
         assert!(calls < 20_000 || works, "{name}: {s:?}");
     }
     found
@@ -529,7 +563,12 @@ fn every_function_is_called() {
     let header = include_str!("../include/heartwood.h");
     let known: Vec<&str> = functions().iter().map(|f| f.0).collect();
     for s in header.split("HW_API HwStatus ").skip(1) {
-        let name = s.split_once('(').unwrap().0;
-        assert!(name == "hw_free" || known.contains(&name), "{name} is missing in this file");
+        let (name, arguments) = s.split_once('(').unwrap();
+        let count = arguments.split_once(')').unwrap().0.split(',').count();
+        let line = vec!["_"; count].join(" ");
+        assert!(
+            name == "hw_free" || known.contains(&name),
+            "add {name} to `functions` in this file, in the line of ({line})"
+        );
     }
 }

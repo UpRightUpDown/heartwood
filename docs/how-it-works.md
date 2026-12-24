@@ -16,6 +16,8 @@ Four things differ from most kernels.
 
 **Versions share memory.** The tables are cut into chunks. Copying a body copies three pointers. A change copies the chunk it touches and no other. So a program can keep hundreds of versions for undo, and a small cut in a large body takes a small time. Faces keep their numbers from one version to the next unless they change.
 
+The [file format of Heartwood](../crates/heartwood/src/save.rs) keeps this sharing. A file can hold every version of a body, and saving after a small change adds a few hundred bytes to it.
+
 ## Geometry as signed distance
 
 Planes, cylinders, cones, spheres and tori all know the signed distance from a point to themselves. Nearly everything in the kernel is built on that one function:

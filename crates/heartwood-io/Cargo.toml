@@ -9,10 +9,11 @@ rust-version.workspace = true
 
 [features]
 default = ["parallel"]
-parallel = ["heartwood/parallel"]
+parallel = ["heartwood/parallel", "heartwood-step/parallel"]
 
 [dependencies]
 heartwood = { path = "../heartwood", default-features = false }
+heartwood-step = { path = "../heartwood-step", default-features = false }
 
 [lints]
 workspace = true

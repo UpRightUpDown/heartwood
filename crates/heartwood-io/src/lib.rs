@@ -1,20 +1,34 @@
 //! What the command line and the C interface have in common: file formats by
-//! name, meshes with a limit on their size, and several meshes in one file.
+//! name, reading a file whatever its format is, files that hold many versions,
+//! meshes with a limit on their size, several meshes in one file, and saving
+//! without harm to an old file.
 
 #![forbid(unsafe_code)]
 
+mod read;
+mod save;
+
+pub use read::{Contents, ReadError, Versions, is_native, native, read, version};
+pub use save::{load, save};
+
 use heartwood::geom::curve::arc_step;
-use heartwood::geom::{Curve, Surface};
+use heartwood::geom::{Curve, Free, Surface};
+use heartwood::math::Aabb;
+use heartwood::math::vec::vec2;
 use heartwood::mesh::{Mesh, MeshOptions, export};
 use heartwood::topo::{Body, EdgeGeom, FaceId};
+use heartwood_step::{Assembly, Placed};
+use std::borrow::Borrow;
 use std::collections::HashMap;
 use std::fmt;
 use std::io::{self, Write};
 use std::path::Path;
 
-/// The file formats that Heartwood writes. It reads STEP only.
+/// The file formats that Heartwood writes. It reads the first two.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Format {
+    /// Its own, which keeps every bit of a body.
+    Heartwood,
     Step,
     /// Binary STL.
     Stl,
@@ -27,10 +41,16 @@ pub enum Format {
 }
 
 impl Format {
+    /// Whether a file of this format holds triangles instead of exact bodies.
+    pub fn is_mesh(self) -> bool {
+        !matches!(self, Format::Heartwood | Format::Step)
+    }
+
     /// The format that belongs to the ending of a file name.
     pub fn from_path(path: &Path) -> Option<Format> {
         let ending = path.extension()?.to_str()?.to_ascii_lowercase();
         Some(match &ending[..] {
+            "hw" => Format::Heartwood,
             "step" | "stp" | "p21" => Format::Step,
             "stl" => Format::Stl,
             "obj" => Format::Obj,
@@ -38,6 +58,21 @@ impl Format {
             "glb" => Format::Glb,
             _ => return None,
         })
+    }
+}
+
+/// A number for a message. Very large and very small ones get an exponent
+/// instead of hundreds of digits.
+pub struct Number(pub f64);
+
+impl fmt::Display for Number {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        let x = self.0;
+        if x == 0.0 || !x.is_finite() || (1e-4..1e9).contains(&x.abs()) {
+            write!(f, "{x}")
+        } else {
+            write!(f, "{x:e}")
+        }
     }
 }
 
@@ -54,6 +89,22 @@ pub fn reach_warning(body: &Body) -> Option<String> {
         "a body reaches {far:.1e} mm from the origin. Beyond {REACH:e} mm results can be wrong"
     );
     (far > REACH && !body.is_empty()).then_some(text)
+}
+
+/// The same for each solid of an assembly that is too far out in one of its places.
+pub fn far_solids(a: &Assembly, placed: &[Placed]) -> Vec<String> {
+    let boxes: Vec<_> = a.solids.iter().map(|s| s.body.bbox()).collect();
+    let mut far = vec![(REACH, None); boxes.len()];
+    for p in placed.iter().filter(|p| !boxes[p.solid].is_empty()) {
+        // A turned box can be larger than the box of the turned solid, so only
+        // the solid itself tells.
+        let ends = boxes[p.solid].corners().map(|c| p.motion.point(c));
+        let most = ends.iter().flat_map(|c| [c.x, c.y, c.z]).fold(0.0, |m: f64, x| m.max(x.abs()));
+        if most > far[p.solid].0 {
+            far[p.solid] = (most, Some(p));
+        }
+    }
+    far.into_iter().filter_map(|(_, p)| reach_warning(&a.body(p?))).collect()
 }
 
 /// The largest number of points that [`mesh`] agrees to make. Tolerances that
@@ -98,6 +149,22 @@ impl std::error::Error for MeshError {}
 pub fn mesh(body: &Body, opt: &MeshOptions) -> Result<Mesh, MeshError> {
     check(body, opt)?;
     Ok(heartwood::mesh::mesh(body, opt))
+}
+
+/// Triangulates several bodies, which together get no more points than one alone.
+pub fn mesh_all(
+    bodies: impl Iterator<Item = Body> + Clone,
+    opt: &MeshOptions,
+) -> Result<Vec<Mesh>, MeshError> {
+    let mut total = 0.0;
+    for b in bodies.clone() {
+        check(&b, opt)?;
+        total += points(&b, opt);
+    }
+    if total > MOST_POINTS {
+        return Err(MeshError::TooLarge(total));
+    }
+    Ok(bodies.map(|b| heartwood::mesh::mesh(&b, opt)).collect())
 }
 
 /// Whether [`mesh`] would accept these options.
@@ -154,8 +221,10 @@ pub fn points(body: &Body, opt: &MeshOptions) -> f64 {
         body.edges().map(|(id, e)| (id, edge_points(&e.geom, opt))).collect();
     // The mesher leaves half of the chord for the second direction.
     let step = |r: f64| arc_step(r, 0.5 * opt.chord, opt.angle);
-    let inner = |(_, f): (FaceId, &heartwood::topo::Face)| {
+    let inner = |(id, f): (FaceId, &heartwood::topo::Face)| {
         let full = match &f.surface {
+            // The rim says little about a patch, which can be as bumpy as any.
+            Surface::Nurbs(s) => return free_points(s, &body.face_bbox(id), opt),
             Surface::Sphere { r, .. } => 13.0 / (step(*r) * step(*r)),
             Surface::Torus { major, minor, .. } => 40.0 / (step(major + minor) * step(*minor)),
             _ => return 0.0,
@@ -167,6 +236,39 @@ pub fn points(body: &Body, opt: &MeshOptions) -> f64 {
         full.min(rim * rim / 8.0)
     };
     edges.values().sum::<f64>() + body.faces().map(inner).sum::<f64>()
+}
+
+/// About how many points the inside of a free-form face needs. Triangles have
+/// to be smaller the more a surface bends in both directions, so this adds up
+/// the Gaussian curvature of its pieces, but only near the face.
+fn free_points(s: &Free, face: &Aabb, opt: &MeshOptions) -> f64 {
+    const MOST: usize = 1024;
+    let near = face.grow(0.01 * face.diagonal());
+    let (us, vs) = s.surface().breaks();
+    let (nu, nv) = (us.len() - 1, vs.len() - 1);
+    // A few pieces speak for the others when there are very many.
+    let every = (nu * nv).div_ceil(MOST);
+    let mut sum = 0.0;
+    for i in (0..nu * nv).step_by(every) {
+        let (u, v) = (&us[i % nu..], &vs[i / nu..]);
+        let (du, dv) = (u[1] - u[0], v[1] - v[0]);
+        for (a, b) in [(0.21, 0.21), (0.79, 0.21), (0.21, 0.79), (0.79, 0.79)] {
+            let d = s.d2(vec2(u[0] + du * a, v[0] + dv * b));
+            if !near.contains(d.p) {
+                continue;
+            }
+            let across = d.du.cross(d.dv);
+            let n = across.unit();
+            let bend = (d.duu.dot(n) * d.dvv.dot(n) - d.duv.dot(n).powi(2)).abs();
+            // Measured: these are 1 to 2 times the real number.
+            let by_chord = bend.sqrt() / (3.0 * opt.chord);
+            let by_angle = 1.5 * bend / across.norm() / (opt.angle * opt.angle);
+            let most = by_chord.max(by_angle);
+            // There is no normal at a pole.
+            sum += if most.is_finite() { 0.25 * most * du * dv } else { 0.0 };
+        }
+    }
+    sum * every as f64
 }
 
 /// About how many points an edge needs to stay within the tolerances.
@@ -194,10 +296,10 @@ pub fn edge_points(g: &EdgeGeom, opt: &MeshOptions) -> f64 {
 
 /// Several meshes as one. The faces get new numbers where two meshes would use
 /// the same one.
-pub fn join(meshes: &[Mesh]) -> Mesh {
+pub fn join<M: Borrow<Mesh>>(meshes: &[M]) -> Mesh {
     let mut out = Mesh::default();
     let mut next_face = 0;
-    for m in meshes {
+    for m in meshes.iter().map(M::borrow) {
         let (p, n, f) = (out.positions.len() as u32, out.normals.len() as u32, next_face);
         out.positions.extend_from_slice(&m.positions);
         out.normals.extend_from_slice(&m.normals);
@@ -210,12 +312,28 @@ pub fn join(meshes: &[Mesh]) -> Mesh {
     out
 }
 
+/// Whether meshes are small enough for one file. Together they may have as many
+/// points as one that [`mesh`] makes.
+pub fn check_file<M: Borrow<Mesh>>(meshes: &[M]) -> Result<(), MeshError> {
+    let points: f64 = meshes.iter().map(|m| m.borrow().positions.len() as f64).sum();
+    if meshes.len() < 2 || points <= MOST_POINTS {
+        Ok(())
+    } else {
+        Err(MeshError::TooLarge(points))
+    }
+}
+
 /// Writes meshes to one file. In glTF each stays an object of its own, in the
 /// other formats they are joined.
-pub fn write_meshes(format: Format, meshes: &[Mesh], out: &mut impl Write) -> io::Result<()> {
+pub fn write_meshes<M: Borrow<Mesh>>(
+    format: Format,
+    meshes: &[M],
+    out: &mut impl Write,
+) -> io::Result<()> {
+    check_file(meshes).map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e))?;
     let joined;
     let one = match meshes {
-        [one] => one,
+        [one] => one.borrow(),
         _ if format == Format::Glb => return export::glb(meshes, out),
         _ => {
             joined = join(meshes);
@@ -223,8 +341,8 @@ pub fn write_meshes(format: Format, meshes: &[Mesh], out: &mut impl Write) -> io
         }
     };
     match format {
-        Format::Step => {
-            Err(io::Error::new(io::ErrorKind::InvalidInput, "STEP files hold bodies, not meshes"))
+        Format::Heartwood | Format::Step => {
+            Err(io::Error::new(io::ErrorKind::InvalidInput, "this format holds bodies, not meshes"))
         }
         Format::Stl => export::stl(one, out),
         Format::StlText => export::stl_ascii(one, out),
@@ -309,6 +427,10 @@ mod tests {
         assert_eq!(size(Format::Stl, &pair), 84 + 50 * both.triangles.len());
         assert!(size(Format::Glb, &pair) > size(Format::Glb, &pair[..1]));
         assert!(write_meshes(Format::Step, &pair, &mut Vec::new()).is_err());
+        // The same mesh again and again would make a file of many gigabytes.
+        let ball = mesh(&sphere(&Frame::WORLD, 9.0), &MeshOptions { chord: 1e-3, ..opt }).unwrap();
+        let many = vec![&ball; 1 + MOST_POINTS as usize / ball.positions.len()];
+        assert!(write_meshes(Format::Glb, &many, &mut Vec::new()).is_err());
     }
 
     #[test]
@@ -322,9 +444,16 @@ mod tests {
     }
 
     #[test]
+    fn numbers_in_messages_are_short() {
+        let shown = [1e300, -1e300, 5e-324, 0.0, 2.5, f64::NAN].map(|x| Number(x).to_string());
+        assert_eq!(shown, ["1e300", "-1e300", "5e-324", "0", "2.5", "NaN"]);
+    }
+
+    #[test]
     fn formats_follow_the_ending() {
         let of = |s: &str| Format::from_path(s.as_ref());
         assert_eq!(of("a/b.STP"), Some(Format::Step));
+        assert_eq!(of("a/b.hw"), Some(Format::Heartwood));
         assert_eq!(of("part.v2.glb"), Some(Format::Glb));
         assert_eq!((of("part"), of("part.x"), of(".stl")), (None, None, None));
     }

@@ -3,12 +3,13 @@
 
 use crate::error::ErrorKind;
 use crate::nurbs::{BsplineCurve, BsplineSurface, line_or_circle, plane_of, tidy_curve};
-use crate::part21::{Entity, File, Result};
+use crate::part21::{Cursor, Entity, File, Result, Value};
 use crate::sweep::Sweep;
 use heartwood::geom::nurbs::{NurbsCurve, NurbsError, NurbsSurface};
 use heartwood::geom::{Curve, Surface};
-use heartwood::math::{Frame, HALF_PI, Point, Vec3};
-use std::cell::Cell;
+use heartwood::math::{Frame, HALF_PI, Point, Transform, Vec3};
+use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
 use std::sync::Arc;
 
 /// Coordinates beyond this (in millimetres) are taken for garbage.
@@ -27,7 +28,11 @@ pub struct Geometry<'f, 'a> {
     pub length: f64,
     /// Radians in one unit of angle.
     pub angle: f64,
+    /// Bytes of the file that may still be read, for all solids together.
+    budget: &'f Cell<usize>,
     recent: Directions,
+    /// The free-form surfaces read so far. Many faces can lie on one of them.
+    patches: RefCell<HashMap<u64, Arc<NurbsSurface>>>,
 }
 
 /// A curve of the file. `same` is false when the kernel curve runs the other
@@ -44,25 +49,36 @@ pub enum SurfaceIn {
     Exact { surface: Surface, same: bool },
     /// A free-form surface as it is in the file, with the same natural normal.
     /// It may have creases and gaps.
-    Patch(NurbsSurface),
+    Patch(Arc<NurbsSurface>),
     /// The same, but how far it has to reach depends on the face.
     Swept(Sweep),
 }
 
 impl<'f, 'a> Geometry<'f, 'a> {
-    pub fn new(file: &'f File<'a>, length: f64, angle: f64) -> Self {
+    pub fn new(file: &'f File<'a>, length: f64, angle: f64, budget: &'f Cell<usize>) -> Self {
         let recent = std::array::from_fn(|_| Cell::new((u64::MAX, Vec3::ZERO)));
         Geometry {
             file,
             length,
             angle,
+            budget,
             recent,
+            patches: RefCell::default(),
         }
     }
     pub fn get(&self, id: u64) -> Result<Entity> {
-        self.file.get(id).ok_or_else(|| {
-            crate::StepError::new(ErrorKind::Missing, 0, format!("#{id} does not exist"))
-        })
+        let Some(i) = self.file.position(id) else {
+            let m = format!("#{id} does not exist");
+            return Err(crate::StepError::new(ErrorKind::Missing, 0, m));
+        };
+        let (e, next) = (self.file.entities()[i], self.file.entities().get(i + 1));
+        let end = next.map_or(self.file.text().len(), |x| x.at);
+        self.budget.set(self.budget.get().saturating_sub(end - e.at));
+        if self.budget.get() == 0 {
+            let m = "the solids of this file use the same shapes again and again";
+            return Err(self.file.error(e, ErrorKind::Unsupported, m));
+        }
+        Ok(e)
     }
     fn wrong(&self, e: Entity, want: &str) -> crate::StepError {
         let name = match self.file.record(e) {
@@ -176,6 +192,62 @@ impl<'f, 'a> Geometry<'f, 'a> {
             None => Vec3::X,
         };
         Ok(Frame::from_zx(o, z, x))
+    }
+
+    /// The motion and scale of a `CARTESIAN_TRANSFORMATION_OPERATOR_3D`, or
+    /// `None` for an instance of another kind.
+    pub fn operator(&self, id: u64) -> Result<Option<Transform>> {
+        let e = self.get(id)?;
+        let (name, mut c) = self.file.record(e)?;
+        if name != b"CARTESIAN_TRANSFORMATION_OPERATOR_3D" {
+            return Ok(None);
+        }
+        // The names in front of the last five parameters are one or three.
+        let (mut rest, mut count) = (c, 0);
+        while rest.more() {
+            rest.skip()?;
+            count += 1;
+        }
+        for _ in 5..count {
+            c.skip()?;
+        }
+        let axis = |c: &mut Cursor| {
+            let d = c.optional_reference()?;
+            d.map(|d| self.direction(d)).transpose()
+        };
+        let (x, y) = (axis(&mut c)?, axis(&mut c)?);
+        let t = self.point(c.reference()?)?;
+        let mut rest = c;
+        let scale = if let Value::Omitted = rest.value()? {
+            c = rest;
+            1.0
+        } else {
+            c.real()?
+        };
+        if !(1e-6..1e6).contains(&scale.abs()) {
+            let m = "the scale of this placement makes no sense";
+            return Err(self.file.error(e, ErrorKind::Value, m));
+        }
+        let z = axis(&mut c)?;
+        // The standard takes z for a third axis that is left out. The first two
+        // may contradict that, and then they count.
+        let z = match (x, y, z) {
+            (_, _, Some(z)) => z,
+            (Some(x), Some(y), None) if x.z.abs().max(y.z.abs()) > 1e-9 => {
+                x.cross(y).try_unit().unwrap_or(Vec3::Z)
+            }
+            _ => Vec3::Z,
+        };
+        let f = Frame::from_zx(t, z, x.unwrap_or(Vec3::X));
+        let mirrored = y.is_some_and(|y| y.dot(f.y) < 0.0);
+        let y = if mirrored { -f.y } else { f.y };
+        // The standard wants a scale above zero, but OpenCASCADE writes -1 for a
+        // mirror image.
+        Ok(Some(Transform {
+            cols: [f.x, y, f.z].map(|a| a * scale.signum()),
+            t,
+            scale: scale.abs(),
+        }))
     }
 
     pub fn curve(&self, id: u64) -> Result<CurveIn> {
@@ -296,14 +368,10 @@ impl<'f, 'a> Geometry<'f, 'a> {
         match name {
             b"VECTOR" => {
                 c.skip()?;
+                // The length says nothing about a line, and may be zero for an edge
+                // without length.
                 let d = self.direction(c.reference()?)?;
-                let n = c.real()?;
-                if n == 0.0 {
-                    return Err(self
-                        .file
-                        .error(e, ErrorKind::Value, "this vector has no length"));
-                }
-                Ok(if n < 0.0 { -d } else { d })
+                Ok(if c.real()? < 0.0 { -d } else { d })
             }
             b"DIRECTION" => self.direction(id),
             _ => Err(self.wrong(e, "VECTOR")),
@@ -320,6 +388,9 @@ impl<'f, 'a> Geometry<'f, 'a> {
             return Err(self
                 .file
                 .error(e, ErrorKind::Value, "this surface refers to itself"));
+        }
+        if let Some(s) = self.patches.borrow().get(&id) {
+            return Ok(SurfaceIn::Patch(s.clone()));
         }
         let (name, mut c) = self.file.record(e)?;
         let natural = |surface| {
@@ -365,7 +436,9 @@ impl<'f, 'a> Geometry<'f, 'a> {
                 c.skip()?;
                 let f = self.placement(c.reference()?)?;
                 let (major, minor) = (self.size(e, c.real()?)?, self.size(e, c.real()?)?);
-                if major <= minor {
+                // The tube may just reach the axis. In inches both numbers are rounded.
+                let minor = if (minor - major).abs() < 1e-9 * major { major } else { minor };
+                if major < minor {
                     return Err(self.unsupported(e, "a torus that meets itself is not supported"));
                 }
                 natural(Surface::Torus { f, major, minor })
@@ -448,7 +521,11 @@ impl<'f, 'a> Geometry<'f, 'a> {
                     let s = s.to_nurbs().map_err(|m| self.refused(e, m))?;
                     match plane_of(&s) {
                         Some(surface) => natural(surface),
-                        None => Ok(SurfaceIn::Patch(s)),
+                        None => {
+                            let s = Arc::new(s);
+                            self.patches.borrow_mut().insert(id, s.clone());
+                            Ok(SurfaceIn::Patch(s))
+                        }
                     }
                 }
                 None => Err(self.wrong(e, "a surface")),

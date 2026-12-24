@@ -4,6 +4,7 @@ use crate::args::Handle;
 use crate::fail::{Answer, Fail, bad, call};
 use crate::types::*;
 use heartwood::Body;
+use heartwood::report::Report;
 use heartwood::sweep::{Path, Profile};
 use std::any::Any;
 use std::collections::HashMap;
@@ -18,7 +19,15 @@ pub trait Object: 'static {
 }
 
 macro_rules! objects {
-    ($($c:ident => $real:ty, $name:literal;)+) => {$(
+    ($($c:ident => $real:ty, $name:literal;)+) => {
+        /// What an object is, as a sentence names it.
+        fn name(object: &dyn Any) -> &'static str {
+            $(if object.is::<$real>() {
+                return $name;
+            })+
+            "an object"
+        }
+    $(
         /// Never made. C sees pointers to it.
         #[repr(C)]
         pub struct $c([u8; 0]);
@@ -29,12 +38,16 @@ macro_rules! objects {
     )+};
 }
 objects! {
-    HwBody => Body, "body";
-    HwProfile => Profile, "profile";
-    HwPath => Path, "path";
-    HwMesh => crate::mesh::MeshObject, "mesh";
-    HwImport => crate::file::ImportObject, "import";
-    HwBytes => crate::file::BytesObject, "byte buffer";
+    HwBody => Body, "a body";
+    HwProfile => Profile, "a profile";
+    HwPath => Path, "a path";
+    HwMesh => crate::mesh::MeshObject, "a mesh";
+    HwImport => crate::file::ImportObject, "an import";
+    HwBytes => crate::file::BytesObject, "a byte buffer";
+    HwVersions => crate::file::VersionsObject, "a file with versions";
+    HwGroup => crate::relate::GroupObject, "a group";
+    HwSection => crate::relate::SectionObject, "a section";
+    HwReport => Report, "a report";
 }
 
 /// The numbers are spread out already.
@@ -88,11 +101,13 @@ pub fn find<T: Object>(number: usize, what: &str) -> Answer<Arc<T::Real>> {
     let table = table(number).read().unwrap_or_else(PoisonError::into_inner);
     let entry = table.as_ref().and_then(|t| t.get(&number)).cloned();
     drop(table);
-    entry.and_then(|e| e.downcast().ok()).ok_or_else(|| {
-        Fail::new(
-            HW_ERROR_HANDLE,
-            format_args!("{what} is not a live {}; it may have been freed", T::NAME),
-        )
+    let Some(entry) = entry else {
+        let text = format_args!("{what} is not a live object; it may have been freed");
+        return Err(Fail::new(HW_ERROR_HANDLE, text));
+    };
+    entry.downcast().map_err(|e| {
+        let text = format_args!("{what} is {}, but {} is needed", name(&*e), T::NAME);
+        Fail::new(HW_ERROR_HANDLE, text)
     })
 }
 

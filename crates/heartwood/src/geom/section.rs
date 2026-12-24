@@ -27,13 +27,13 @@ pub struct SectionCurve {
     pub b: Surface,
     pub nodes: Vec<Node>,
     /// Where the nodes are on free-form surfaces. Empty when neither is one.
-    feet: Vec<[Vec2; 2]>,
+    pub(crate) feet: Vec<[Vec2; 2]>,
     /// The last node repeats the first.
     pub closed: bool,
     /// The surfaces touch at the first and at the last node. The normals say
     /// little about the curve there, so the cubic next to such a node is kept
     /// so short that it is exact by itself.
-    touch: [bool; 2],
+    pub(crate) touch: [bool; 2],
 }
 
 impl SectionCurve {

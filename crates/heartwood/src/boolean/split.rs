@@ -18,7 +18,7 @@ pub type Halves = SmallVec<[(u32, bool); 16]>;
 pub type Chain = SmallVec<[(u32, bool); 4]>;
 
 /// A connected part of a face that lies on one side of the other body.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct Frag {
     pub side: u8,
     pub id: FaceId,
@@ -32,6 +32,7 @@ pub struct Frag {
     pub old: Vec<u32>,
 }
 
+#[derive(Clone)]
 pub struct Frags {
     pub frags: Vec<Frag>,
     /// Fragment of each fin of each piece. `NONE` where the piece ends inside
