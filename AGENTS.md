@@ -11,10 +11,11 @@ Heartwood is a kernel for solid models with exact boundaries. Read [how it works
 | `crates/heartwood-io` | Picks a file format, writes meshes. Used by the C interface and the command line. |
 | `crates/heartwood-capi` | The C interface, which is also the WebAssembly module. |
 | `crates/heartwood-cli` | The program `heartwood`. |
-| `crates/heartwood-bench` | Benchmark cases and random tests. |
+| `crates/heartwood-bench` | Runs the benchmark cases and the random tests on Heartwood. |
+| `crates/kernel-bench` | Measures any kernel on the cases of `bench/baselines/cases.json`. |
 | `python` | The Python package, on top of the C interface. |
 | `examples/web` | A page that cuts holes in the browser. |
-| `bench` | The same cases for other kernels, and 88 mechanical parts. |
+| `bench` | The cases, the runners of 20 other kernels, a test suite by others, and 88 mechanical parts. |
 | `docs/research` | What papers and other kernels do, with sources. |
 
 ## Commands
@@ -51,7 +52,7 @@ cargo run --release -p heartwood-bench -- digest          # a hash of 9,000 resu
 1. Write it in `crates/heartwood`, with a comment that says what it returns and when it refuses.
 2. Add it to the C interface. `crates/heartwood-capi/src/lib.rs` shows the steps with an example, and tests name each line that is missing.
 3. Add it to the Python package, and to the command line if it makes sense in a shell.
-4. Add a case to the benchmark, with the exact answer, and to `bench/baselines` if another kernel can do it.
+4. Add a case with the exact answer to `bench/baselines/make_cases.py`, and the function to `crates/heartwood-bench/src/kernel.rs` and to the other runners that have it.
 
 ## Rules of the project
 
