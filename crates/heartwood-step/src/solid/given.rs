@@ -6,17 +6,45 @@
 
 use super::{Made, NONE, RawFace, Shape, Slots, Solid, Use, attempts};
 use crate::error::{ErrorKind, StepError};
-use crate::geometry::Geometry;
+use crate::geometry::{Geometry, extrusion, revolution};
 use crate::part21::{File, Result};
 use heartwood::Body;
 use heartwood::geom::Curve;
-use heartwood::math::Point;
+use heartwood::math::{Frame, Point, Vec3};
 use std::cell::Cell;
 
 pub use super::{CHECK_TOL, MAX_GAP};
 pub use crate::geometry::SurfaceIn;
 pub use crate::sweep::Sweep;
 pub use crate::verify::verify;
+
+/// The surface that a curve sweeps along a direction, with the normal that is the
+/// curve's direction times `d`. A plane or cylinder comes out as such.
+pub fn extruded(profile: Curve, d: Vec3) -> std::result::Result<SurfaceIn, &'static str> {
+    let d = d.try_unit().ok_or("the direction of the sweep has no length")?;
+    if let Some(s) = extrusion(&profile, d) {
+        return Ok(s);
+    }
+    if profile.plane().is_some_and(|(_, n)| n.dot(d).abs() < 1e-9) {
+        return Err("a flat curve swept within its own plane is no surface");
+    }
+    if matches!(profile, Curve::Line { .. }) {
+        return Err("a line swept along itself is no surface");
+    }
+    Ok(SurfaceIn::Swept(Sweep::Along { profile, d }))
+}
+
+/// The surface that a curve sweeps about the z axis of a frame, with the normal
+/// that is the direction of the motion times that of the curve.
+pub fn revolved(profile: Curve, axis: Frame) -> std::result::Result<SurfaceIn, &'static str> {
+    if let Some(s) = revolution(&profile, &axis) {
+        return Ok(s);
+    }
+    if matches!(&profile, Curve::Line { d, .. } if d.cross(axis.z).norm() < 1e-9) {
+        return Err("a line turned about itself is no surface");
+    }
+    Ok(SurfaceIn::Swept(Sweep::About { profile, axis }))
+}
 
 /// An edge from one corner to another. A closed edge has one corner twice, also
 /// if nothing else needs that corner.
@@ -139,7 +167,7 @@ mod tests {
     use super::*;
     use heartwood::geom::Surface;
     use heartwood::mass::volume;
-    use heartwood::math::{Frame, vec::vec3};
+    use heartwood::math::vec::vec3;
 
     /// A cylinder as files have it: with a seam and a corner on it.
     fn cylinder(f: &Frame, r: f64, h: f64) -> Given {
