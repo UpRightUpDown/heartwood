@@ -15,7 +15,7 @@ const CAP: usize = MAX_DEGREE + 1;
 /// so the results are the same bits. Fused multiply-add would change them and
 /// is not enabled. Everything `f` calls must be marked `inline(always)`.
 #[inline(always)]
-pub(super) fn wide<R>(f: impl FnOnce() -> R) -> R {
+pub(crate) fn wide<R>(f: impl FnOnce() -> R) -> R {
     #[cfg(target_arch = "x86_64")]
     {
         #[target_feature(enable = "avx")]
@@ -41,7 +41,7 @@ fn add(acc: &mut Hom, c: &Hom, b: f64) {
 /// The Bernstein polynomials of degree `p` at `x`, then their first and second
 /// derivatives when `O` asks for them.
 #[inline(always)]
-pub(super) fn bernstein<const C: usize, const O: usize>(p: usize, x: f64) -> [[f64; C]; O] {
+pub(crate) fn bernstein<const C: usize, const O: usize>(p: usize, x: f64) -> [[f64; C]; O] {
     assert!(p < C && O >= 1 && O <= 3);
     let s = 1.0 - x;
     let mut out = [[0.0; C]; O];
@@ -92,7 +92,7 @@ fn curve_body<const C: usize, const O: usize>(p: usize, net: &[Hom], x: f64) -> 
 
 /// Homogeneous point of a Bezier curve at `x`, followed by `O - 1` derivatives.
 #[inline]
-pub(super) fn curve<const O: usize>(p: usize, net: &[Hom], x: f64) -> [Hom; O] {
+pub(crate) fn curve<const O: usize>(p: usize, net: &[Hom], x: f64) -> [Hom; O] {
     wide(
         #[inline(always)]
         || match p {
@@ -142,7 +142,7 @@ fn surface_body<const C: usize, const O: usize, const K: usize>(
 /// `S, Su, Sv, Suu, Suv, Svv`. `K` is 1, 3 or 6 for `O` = 1, 2 or 3. In `net`
 /// the `u` index runs fastest.
 #[inline]
-pub(super) fn surface<const O: usize, const K: usize>(
+pub(crate) fn surface<const O: usize, const K: usize>(
     p: usize,
     q: usize,
     net: &[Hom],
@@ -166,7 +166,7 @@ pub(super) fn surface<const O: usize, const K: usize>(
 
 /// `sum b[i] * net[i * stride]`.
 #[inline(always)]
-pub(super) fn weigh(net: &[Hom], stride: usize, b: &[f64]) -> Hom {
+pub(crate) fn weigh(net: &[Hom], stride: usize, b: &[f64]) -> Hom {
     let mut out = [0.0; 4];
     for (i, &b) in b.iter().enumerate() {
         add(&mut out, &net[i * stride], b);

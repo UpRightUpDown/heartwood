@@ -27,6 +27,7 @@ mod split;
 
 use crate::bvh::Index;
 use crate::math::Aabb;
+use crate::par::join;
 use crate::topo::{Body, FaceId};
 use std::fmt;
 
@@ -67,6 +68,8 @@ pub enum BooleanError {
     Undecided,
     /// The kept fragments do not close up along an edge.
     Open,
+    /// A body reaches farther than [`REACH`](crate::REACH) from the origin.
+    TooFar,
 }
 
 impl fmt::Display for BooleanError {
@@ -84,6 +87,9 @@ impl fmt::Display for BooleanError {
             BooleanError::Surfaces => write!(f, "could not work out where two surfaces meet"),
             BooleanError::Undecided => write!(f, "could not tell inside from outside for a part"),
             BooleanError::Open => write!(f, "the result does not close along an edge"),
+            BooleanError::TooFar => {
+                write!(f, "a body reaches farther than {:e} from the origin", crate::REACH)
+            }
         }
     }
 }
@@ -93,6 +99,10 @@ impl std::error::Error for BooleanError {}
 ///
 /// A result can have several separate lumps, or none.
 pub fn boolean(a: &Body, b: &Body, op: Op) -> Result<Body, BooleanError> {
+    let near = |x: &Body| x.is_empty() || x.bbox().max_abs() <= crate::REACH;
+    if !near(a) || !near(b) {
+        return Err(BooleanError::TooFar);
+    }
     let mut first = None;
     // The laws rarely fail. When they do, two features usually differ by about
     // one tolerance, and another tolerance puts them clearly on one side.
@@ -154,8 +164,42 @@ pub fn subtract_all(a: &Body, tools: &[Body]) -> Result<Body, BooleanError> {
     Ok(out)
 }
 
+/// Unites many bodies.
+///
+/// Neighbours are united first, so most steps only touch small bodies, and
+/// steps that do not wait for each other run side by side. The result does not
+/// depend on the number of threads.
+pub fn union_all(bodies: &[Body]) -> Result<Body, BooleanError> {
+    fn go(list: &mut [(Aabb, &Body)]) -> Result<Body, BooleanError> {
+        match list {
+            [] => return Ok(Body::new()),
+            [(_, one)] => return Ok((*one).clone()),
+            _ => {}
+        }
+        // Cut across the longest side.
+        let all = list.iter().fold(Aabb::EMPTY, |b, x| b.union(x.0));
+        let size = all.size();
+        let axis = (0..3).fold(0, |i, k| if size[k] > size[i] { k } else { i });
+        let mid = list.len() / 2;
+        list.select_nth_unstable_by(mid, |x, y| {
+            let at = |b: &Aabb| b.center()[axis];
+            at(&x.0).total_cmp(&at(&y.0))
+        });
+        let (l, r) = list.split_at_mut(mid);
+        let (l, r) = join(50_000 * mid, || go(l), || go(r));
+        union(&l?, &r?)
+    }
+    // Empty bodies have no place.
+    let some = bodies.iter().filter(|b| !b.is_empty());
+    let mut list: Vec<(Aabb, &Body)> = some.map(|b| (b.bbox(), b)).collect();
+    if !list.iter().all(|b| b.0.max_abs() <= crate::REACH) {
+        return Err(BooleanError::TooFar);
+    }
+    go(&mut list)
+}
+
 /// Takes bodies whose boxes do not touch each other.
-fn clear_batch<'a>(list: Vec<(Aabb, &'a Body)>) -> (Vec<&'a Body>, Vec<(Aabb, &'a Body)>) {
+fn clear_batch(list: Vec<(Aabb, &Body)>) -> (Vec<&Body>, Vec<(Aabb, &Body)>) {
     let mut taken: Vec<(Aabb, &Body)> = Vec::new();
     let mut rest = Vec::new();
     for x in list {

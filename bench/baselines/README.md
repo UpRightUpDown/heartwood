@@ -13,6 +13,7 @@ These scripts measure how fast and how correct other solid modelling kernels are
 | `manifold_bench.py` | Runs the cases on Manifold, with 128 segments to a circle |
 | `solidcore/` | Rust program that runs the cases on SolidCore |
 | `run_solidcore.py` | Calls that program one case at a time, with a limit of 120 s each |
+| `memory.py` | Compares the memory of a finished body in OCCT and in Heartwood |
 | `table.py` | Prints the tables for the report from `results/` |
 | `gen_pairs.py` | Writes `pairs.json`: the 500 C18 pairs and a reference overlap for each |
 | `fuzz.py` | Runs C18 on one kernel and judges the results |
@@ -43,6 +44,15 @@ python fuzz.py manifold
 ```
 
 The section names for `occt.py` are the keys of `ALL` at the end of the file. Running a case again replaces its row.
+
+## Compare memory
+
+```sh
+cargo build --release -p heartwood --example memory
+python memory.py ../../target/release/examples/memory.exe
+```
+
+Each kernel cuts the 32 x 32 holes of C4 out of a block, twice and then ten more times, and keeps every result. The script prints how much the private memory of the process grew for each of the ten. It takes half a minute. Two runs on 24 December 2026 gave 2.93 and 3.00 MB for Heartwood, and 7.67 and 8.88 MB for OCCT. That is what the process holds, with the gaps in the heap. `cargo run --release -p heartwood --example memory` counts the bytes that Heartwood asks for itself, which is 2.0 MB for this plate.
 
 ## Run SolidCore
 

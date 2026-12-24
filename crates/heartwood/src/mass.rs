@@ -18,6 +18,12 @@
 //! are periodic. A sphere face that holds the pole opposite to the start of the
 //! `v` integral shows up as a negative area, and the area of a torus face is
 //! known up to whole tori, so both are recognised without locating any point.
+//!
+//! What was worked out is kept with the face, with each chunk of the table of
+//! faces and with the body. Versions of a body share faces and chunks, so after
+//! an edit only the faces that are new have to be integrated. The sums run over
+//! the chunks in the order of their handles, whatever was kept before. So the
+//! result depends on the body alone, down to the last bit.
 
 use crate::geom::nurbs::NurbsSurface;
 use crate::geom::{Curve, Free, Surface};
@@ -28,7 +34,7 @@ use crate::topo::chart::work_surface;
 use crate::topo::{Body, EdgeGeom, Face, FaceId};
 use smallvec::SmallVec;
 use std::f64::consts::{PI, TAU};
-use std::sync::OnceLock;
+use std::sync::{Mutex, OnceLock, PoisonError};
 
 /// Mass properties of a body with density 1.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -44,8 +50,8 @@ pub struct Mass {
 
 /// What one face adds to the mass properties of its body. Parts with the same
 /// reference point can be added up in any order with [`Mass::from_parts`]. A
-/// part depends on the face and `about` only, so it stays valid for as long as
-/// the face is unchanged and [`reference_point`] of the body stays the same.
+/// part stays valid for as long as the face is unchanged and
+/// [`reference_point`] of the body stays the same.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct MassPart {
     /// Reference point.
@@ -77,27 +83,81 @@ impl std::ops::AddAssign for MassPart {
 
 /// Mass properties of a body.
 pub fn mass(b: &Body) -> Mass {
-    let (about, size) = reference(b);
-    // The parts are added up in groups of fixed size, so the result does not
-    // depend on the number of threads.
-    let faces: Vec<&Face> = b.faces().map(|f| f.1).collect();
-    let group = |g: &[&Face]| {
-        let mut sum = MassPart { about, ..MassPart::default() };
-        g.iter().for_each(|f| sum += part(b, f, about, size));
-        sum
-    };
-    #[cfg(feature = "parallel")]
-    if faces.len() > 2048 {
-        // Fewer faces take less time than it takes to wake the threads.
-        use rayon::prelude::*;
-        let sums: Vec<MassPart> = faces.par_chunks(GROUP).map(group).collect();
-        return Mass::from_parts(sums);
-    }
-    Mass::from_parts(faces.chunks(GROUP).map(group))
+    *b.faces.notes.mass.get_or_init(|| {
+        let key = Key::new(b);
+        let chunks: Vec<_> = b.faces.chunks().map(|c| c.1).collect();
+        let mut sums: Vec<_> = chunks.iter().map(|c| c.notes.mass.get(&key)).collect();
+        let sum = |i: &usize| {
+            let mut sum = MassPart { about: key.about, ..MassPart::default() };
+            chunks[*i].iter().for_each(|(_, f)| sum += kept_part(b, f, &key));
+            chunks[*i].notes.mass.set(&key, sum);
+            sum
+        };
+        let missing: Vec<usize> = (0..sums.len()).filter(|&i| sums[i].is_none()).collect();
+        let found = sum_all(&missing, sum);
+        missing.iter().zip(found).for_each(|(&i, s)| sums[i] = Some(s));
+        Mass::from_parts(sums.into_iter().flatten())
+    })
 }
 
-/// Faces that are summed up as one unit of work.
-const GROUP: usize = 64;
+fn sum_all(missing: &[usize], sum: impl Fn(&usize) -> MassPart + Sync) -> Vec<MassPart> {
+    #[cfg(feature = "parallel")]
+    if missing.len() > 64 {
+        // Less takes less time than it takes to wake the threads.
+        use rayon::prelude::*;
+        return missing.par_iter().map(&sum).collect();
+    }
+    missing.iter().map(sum).collect()
+}
+
+/// What the parts depend on besides the face.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Key {
+    about: Point,
+    /// At least the size of the body. A power of two, so that most edits leave
+    /// it as it is.
+    size: f64,
+}
+
+/// The part of a face, or the sum for a chunk of faces, for the reference point
+/// it was last needed for. A face can belong to several bodies, and these can
+/// have different ones.
+#[derive(Debug, Default)]
+pub(crate) struct Kept(Mutex<Option<Box<(f64, MassPart)>>>);
+
+impl Kept {
+    fn get(&self, key: &Key) -> Option<MassPart> {
+        let kept = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let (size, part) = kept.as_deref()?;
+        (*size == key.size && part.about == key.about).then_some(*part)
+    }
+    fn set(&self, key: &Key, part: MassPart) {
+        *self.0.lock().unwrap_or_else(PoisonError::into_inner) = Some(Box::new((key.size, part)));
+    }
+}
+
+/// The part of a face, from memory if that is quicker than working it out.
+fn kept_part(b: &Body, f: &Face, key: &Key) -> MassPart {
+    let conic = |fin: crate::topo::Fin| {
+        matches!(b.edge(fin.edge).geom.curve, Curve::Line { .. } | Curve::Circle { .. })
+    };
+    match &f.surface {
+        Surface::Cylinder { f: fr, r } => {
+            if let Some(p) = bore(b, f, fr, *r, key.about, key.size) {
+                return p;
+            }
+        }
+        Surface::Plane(_) if f.fins().nth(8).is_none() && f.fins().all(conic) => {
+            return part(b, f, key);
+        }
+        _ => {}
+    }
+    f.mass.get(key).unwrap_or_else(|| {
+        let p = part(b, f, key);
+        f.mass.set(key, p);
+        p
+    })
+}
 
 /// Volume of a body.
 pub fn volume(b: &Body) -> f64 {
@@ -106,26 +166,28 @@ pub fn volume(b: &Body) -> f64 {
 
 /// What a face adds to [`mass`], measured from [`reference_point`].
 pub fn face_mass(b: &Body, f: FaceId) -> MassPart {
-    let (about, size) = reference(b);
-    part(b, b.face(f), about, size)
+    kept_part(b, b.face(f), &Key::new(b))
 }
 
 /// The point that [`face_mass`] measures from. It lies near the middle of the
 /// body on a coarse grid, so most edits leave it where it is.
 pub fn reference_point(b: &Body) -> Point {
-    reference(b).0
+    Key::new(b).about
 }
 
-fn reference(b: &Body) -> (Point, f64) {
-    let bb = b.bbox();
-    let size = bb.diagonal();
-    if !(size > 0.0 && size.is_finite()) {
-        return (Point::ZERO, 1.0);
+impl Key {
+    fn new(b: &Body) -> Key {
+        let bb = b.bbox();
+        let size = bb.diagonal();
+        if !(size > 0.0 && size.is_finite()) {
+            return Key { about: Point::ZERO, size: 1.0 };
+        }
+        let size = libm::ldexp(1.0, libm::ilogb(size) + 1);
+        let grid = 0.125 * size;
+        let c = bb.center();
+        let snap = |x: f64| (x / grid).round() * grid;
+        Key { about: vec3(snap(c.x), snap(c.y), snap(c.z)), size }
     }
-    let grid = libm::ldexp(1.0, libm::ilogb(size) - 2);
-    let c = bb.center();
-    let snap = |x: f64| (x / grid).round() * grid;
-    (vec3(snap(c.x), snap(c.y), snap(c.z)), size)
 }
 
 impl Mass {
@@ -153,12 +215,8 @@ impl Mass {
 /// yy, yz, zz, and last one number whose meaning depends on the surface.
 type Sum = [f64; 12];
 
-fn part(b: &Body, f: &Face, about: Point, size: f64) -> MassPart {
-    if let Surface::Cylinder { f: fr, r } = &f.surface
-        && let Some(p) = bore(b, f, fr, *r, about, size)
-    {
-        return p;
-    }
+fn part(b: &Body, f: &Face, key: &Key) -> MassPart {
+    let Key { about, size } = *key;
     let mut err = 0.0;
     let far = far_face(b, f, about, size, &mut err);
     let (frame, sum) = match &f.surface {
@@ -201,8 +259,8 @@ fn part(b: &Body, f: &Face, about: Point, size: f64) -> MassPart {
 // ------------------------------------------------- faces with a far away axis
 
 /// A round surface counts as gently curved when its radius is this many times
-/// the size of the body.
-const FAR: f64 = 8.0;
+/// the size in the [`Key`], which is up to twice the size of the body.
+const FAR: f64 = 4.0;
 
 /// An edge of a gently curved face. The closed forms measure from the axis, so
 /// rounding would grow with the cube of the radius. Here the inner integral is
@@ -451,7 +509,7 @@ pub(crate) fn integrate<const N: usize>(
     err: &mut f64,
 ) {
     let p = sample(f, a, b, rule, scale, tol);
-    refine(f, &p, rule, scale, tol, 0, out, err);
+    refine(f, &p, rule, scale, tol, (0, false), out, err);
 }
 
 fn sample<const N: usize>(
@@ -505,14 +563,15 @@ fn sample<const N: usize>(
     Piece { a, b, sum, err: e, share, split, marks: [start, f.mark()] }
 }
 
-/// Splits a piece until its error is low enough. Leaves `f` at its end.
+/// Splits a piece until its error is low enough. Leaves `f` at its end. `stuck`
+/// says that the last split did not help much.
 fn refine<const N: usize>(
     f: &mut impl Integrand<N>,
     p: &Piece<N>,
     rule: &Rule,
     scale: &[f64; N],
     tol: f64,
-    depth: u32,
+    (depth, stuck): (u32, bool),
     out: &mut [f64; N],
     err: &mut f64,
 ) {
@@ -529,16 +588,18 @@ fn refine<const N: usize>(
     f.rewind(p.marks[0]);
     let l = sample(f, p.a, m, rule, scale, tol);
     let r = sample(f, m, p.b, rule, scale, tol);
-    // The error of a smooth function falls steeply once it is small. Noise does
-    // not, and more pieces would not help against it. The points of a curve in
+    // The error of a smooth function falls steeply once it is small, but it can
+    // look too small by chance, so once is not enough to tell. Noise does not
+    // fall, and more pieces would not help against it. The points of a curve in
     // which two surfaces nearly touch are that noisy.
-    if p.share < 1e-4 && l.err + r.err > 0.25 * p.err {
+    let steady = p.share < 1e-4 && l.err + r.err > 0.25 * p.err;
+    if steady && stuck || depth > 12 && l.err + r.err >= p.err {
         take(&l);
         take(&r);
         return;
     }
-    refine(f, &l, rule, scale, tol, depth + 1, out, err);
-    refine(f, &r, rule, scale, tol, depth + 1, out, err);
+    refine(f, &l, rule, scale, tol, (depth + 1, steady), out, err);
+    refine(f, &r, rule, scale, tol, (depth + 1, steady), out, err);
 }
 
 /// Integrates over a whole edge in the direction of the fin. `peak` is a
@@ -1196,9 +1257,18 @@ fn along<P: Profile>(
         if turned.is_none() {
             return;
         }
-        // Step off the ends, where an edge may run into the apex.
-        let d = 1e-9 * (g.t1 - g.t0);
-        let (p, q) = (direction(&a, g.t0 + d), direction(&a, g.t1 - d));
+        // An edge that runs into the apex does so along its tangent.
+        let end = |t: f64, way: f64| {
+            let (p, d) = a.c.d1(t);
+            let q = a.local(p);
+            if q.x * q.x + q.y * q.y > 1e-16 * size * size {
+                return direction(&a, t);
+            }
+            let d = a.f.dir_to_local(d) * way;
+            let rho = (d.x * d.x + d.y * d.y).sqrt();
+            (d.x / rho, d.y / rho)
+        };
+        let (p, q) = (end(g.t0, 1.0), end(g.t1, -1.0));
         let (p, q) = if fwd { (p, q) } else { (q, p) };
         arc(p, q, s[11] - before)
     };
@@ -1496,7 +1566,11 @@ impl Integrand<12> for OnFree<'_> {
             return [0.0; 12];
         }
         let speed = (d.dot(du) * g - d.dot(dv) * f) / det;
-        if speed.abs() * e.sqrt() <= 1e-15 * d.norm() {
+        // The place is known up to rounding. Next to a pole that turns the
+        // directions of the parameters, so there the speed of a curve that
+        // runs into the pole is all noise.
+        let turn = 4e-16 * (1.0 + p.abs().max_elem()) / e.sqrt();
+        if speed.abs() * e.sqrt() <= (1e-15 + 8.0 * turn) * d.norm() {
             return [0.0; 12];
         }
         column(s, self.about, at.x, self.from, at.y).map(|x| -x * speed)
@@ -1940,6 +2014,45 @@ mod tests {
         }
         near(volume(&b), 1000.0 + 4.0 / 3.0 * PI, 1e-10, "two lumps");
         assert_eq!(volume(&Body::new()), 0.0);
+    }
+
+    /// Whatever was worked out before for this body, for its older versions or
+    /// for other bodies with the same faces, the result has the same bits.
+    #[test]
+    fn mass_does_not_depend_on_history() {
+        // The same faces under the same handles, with nothing kept.
+        let fresh = |b: &Body| {
+            let mut out = b.clone();
+            let faces: Vec<_> = b.faces().map(|(id, f)| (id, f.clone())).collect();
+            faces.into_iter().for_each(|(id, f)| out.swap_face(id, Arc::new(f)));
+            out
+        };
+        let check = |b: &Body, note: &str| {
+            assert_eq!(mass(b), mass(&fresh(b)), "{note}");
+            let parts: Vec<_> = b.faces().map(|(id, _)| (face_mass(b, id), id)).collect();
+            let f = fresh(b);
+            parts.iter().for_each(|(p, id)| assert_eq!(*p, face_mass(&f, *id), "{note}"));
+        };
+        let mut bodies = crate::query::tests::random_bodies(51, 8);
+        bodies.push(crate::query::tests::plate(9));
+        for b in bodies {
+            check(&b, "first");
+            // Far away, so that the reference point moves for all faces.
+            let mut c = b.clone();
+            c.append(&block(&Frame::WORLD.at(Vec3::splat(300.0)), Vec3::splat(90.0)));
+            check(&c, "grown");
+            assert!(reference_point(&b) != reference_point(&c));
+            check(&b, "after another body used the faces");
+            let new: Vec<_> = c.faces().map(|f| f.0).filter(|f| b.get_face(*f).is_none()).collect();
+            new.iter().for_each(|f| _ = c.remove_face(*f));
+            check(&c, "back again");
+            assert_eq!(mass(&c), mass(&b));
+            let at = b.bbox().center() - Vec3::Z * 50.0;
+            if let Ok(d) = crate::boolean::subtract(&b, &cylinder(&Frame::WORLD.at(at), 0.1, 99.0))
+            {
+                check(&d, "drilled");
+            }
+        }
     }
 
     #[test]

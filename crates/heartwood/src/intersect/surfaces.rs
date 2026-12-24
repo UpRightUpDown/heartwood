@@ -3,7 +3,8 @@
 use super::branches::{self, Branches, Sweep, Traced};
 use super::net::{Axis, Net, Shape, Tracer};
 use crate::geom::curve::trig_turning_params;
-use crate::geom::{Curve, SectionCurve, Surface};
+use super::free::{Other, trace};
+use crate::geom::{Curve, Free, SectionCurve, Surface};
 use crate::math::poly::{Params, bernstein, nodes, quadratic, zeros};
 use crate::math::vec::{Vec2, vec2, vec3};
 use crate::math::{Aabb, Frame, Point, Vec3, atan2, sin_cos, sq};
@@ -21,6 +22,8 @@ pub struct SectionPiece {
     pub closed: bool,
 }
 
+// Made and taken apart once for each pair of surfaces, so its size is no matter.
+#[allow(clippy::large_enum_variant)]
 #[derive(Clone, Debug)]
 pub enum SurfacePair {
     /// The same surface within tolerance, with the same (`true`) or opposite
@@ -45,7 +48,8 @@ pub fn intersect_surfaces(a: &Surface, b: &Surface, region: &Aabb, tol: f64) -> 
     if !coaxial(a, b, &mut out) {
         use Surface::*;
         match (a, b) {
-            (Nurbs(_), _) | (_, Nurbs(_)) => out.lost = true,
+            (Nurbs(s), _) => free_form(s, a, b, false, &mut out),
+            (_, Nurbs(s)) => free_form(s, b, a, true, &mut out),
             (Plane(f), Plane(g)) => plane_plane(f, g, &mut out),
             (Plane(f), Cylinder { .. }) => plane_cylinder(f, b, &mut out),
             (Cylinder { .. }, Plane(f)) => plane_cylinder(f, a, &mut out),
@@ -132,6 +136,31 @@ impl Out {
     }
 }
 
+/// A free-form surface, which is `a`, against any other.
+fn free_form(s: &Free, a: &Surface, b: &Surface, swapped: bool, out: &mut Out) {
+    let other = b.free().map_or(Other::Analytic(b), |s| Other::Nurbs(s.surface()));
+    let Ok(t) = trace(s.surface(), other, &out.region, out.tol) else {
+        out.lost = true;
+        return;
+    };
+    for l in t.lines {
+        let c = if swapped {
+            let mut l = l;
+            l.uv.swap(0, 1);
+            SectionCurve::traced(b.clone(), a.clone(), &l)
+        } else {
+            SectionCurve::traced(a.clone(), b.clone(), &l)
+        };
+        let (t0, t1) = c.domain();
+        if t1 - t0 <= out.tol {
+            continue;
+        }
+        let closed = c.closed;
+        out.curves.push(SectionPiece { curve: Curve::Section(Arc::new(c)), t0, t1, closed });
+    }
+    out.singular.extend(t.crossings.iter().map(|c| c.p));
+}
+
 fn plane_plane(f: &Frame, g: &Frame, out: &mut Out) {
     let d = f.z.cross(g.z);
     let n2 = d.norm2();
@@ -165,10 +194,58 @@ fn plane_cylinder(f: &Frame, cyl: &Surface, out: &mut Out) {
         out.line(q + n * h - w, g.z);
         return;
     }
+    if c.abs() < 0.02 {
+        return stretched_ellipse(f, g, *r, c, q, cyl, out);
+    }
     let o = q + g.z * ((f.o - q).dot(f.z) / c);
     let minor = g.z.cross(f.z).unit();
     let major = minor.cross(f.z);
     out.closed(Curve::Ellipse { f: Frame { o, x: major, y: f.z.cross(major), z: f.z }, a: r / c.abs(), b: *r });
+}
+
+/// A plane almost parallel to the axis cuts a cylinder in an ellipse so long
+/// that its angle says nothing about places within the region. Only the two
+/// sides of it that run through the region are made, or one curve around its
+/// tip. `q` is the point of the axis next to the region.
+fn stretched_ellipse(f: &Frame, g: &Frame, r: f64, c: f64, q: Point, cyl: &Surface, out: &mut Out) {
+    let reach = 0.6 * out.region.diagonal() + 10.0 * out.tol;
+    // The plane passes the axis at the distance `h0 + k v`, `v` along the axis.
+    let n = f.z.reject(g.z);
+    let (h0, k) = ((f.o - q).dot(f.z) / n.norm(), -c / n.norm());
+    let n = n.unit();
+    let side = g.z.cross(n);
+    // Where the plane is as far from the axis as the wall: the tips.
+    let (a, b) = ((-r - h0) / k, (r - h0) / k);
+    let (tip0, tip1) = (a.min(b), a.max(b));
+    let (v0, v1) = (tip0.max(-reach), tip1.min(reach));
+    if v0 >= v1 {
+        return;
+    }
+    // An angle that is even between the ends. A curve that turns at a tip goes
+    // there and back.
+    let at = |v: f64, s: f64| {
+        let h = (h0 + k * v).clamp(-r, r);
+        Some(q + g.z * v + n * h + side * (((r - h) * (r + h)).max(0.0).sqrt() * s))
+    };
+    let round = |x: f64| 0.5 * (1.0 - sin_cos(x * PI).1);
+    let len = v1 - v0;
+    let plane = Surface::Plane(*f);
+    let mut run = |f: &dyn Fn(f64) -> Option<Point>, x0: f64, x1: f64, closed: bool| {
+        let mut br = Branches { curves: Vec::new(), crossings: SmallVec::new() };
+        branches::sample(&f, x0, x1, closed, &out.region, &mut br);
+        out.traced(cyl, &plane, br);
+    };
+    let sign = |x: f64| if x > 0.0 { 1.0 } else { -1.0 };
+    match (v0 == tip0, v1 == tip1) {
+        (false, false) => {
+            for s in [1.0, -1.0] {
+                run(&|x| at(v0 + len * x, s), 0.0, 1.0, false);
+            }
+        }
+        (true, false) => run(&|x| at(v0 + len * x * x, sign(x)), -1.0, 1.0, false),
+        (false, true) => run(&|x| at(v1 - len * x * x, sign(x)), -1.0, 1.0, false),
+        (true, true) => run(&|x| at(v0 + len * round(x), sign(1.0 - x)), 0.0, 2.0, true),
+    }
 }
 
 fn plane_cone(f: &Frame, cone: &Surface, plane: &Surface, out: &mut Out) {
@@ -728,11 +805,6 @@ impl<'a> OnTorus<'a> {
         OnTorus { t, twin, b, region: &out.region, tol: out.tol }
     }
 
-    /// Whether a point where the equations hold is on both surfaces, not on
-    /// the mirror image of a cone or the other sheet of a torus.
-    fn real(&self, p: Point) -> bool {
-        self.t.dist(p).abs().max(self.b.dist(p).abs()) <= 1e-6 * (1.0 + p.norm())
-    }
 }
 
 impl Shape for OnTorus<'_> {
@@ -758,7 +830,7 @@ impl Shape for OnTorus<'_> {
         let Surface::Torus { major, minor, .. } = self.t else { unreachable!() };
         // The widest circle in the range; `v` runs from -π. Past the axis of a
         // torus that crosses itself the circles grow again.
-        let near = (c.y.abs() - h.y).max(0.0).min(PI);
+        let near = (c.y.abs() - h.y).clamp(0.0, PI);
         let far = (c.y.abs() + h.y).min(PI);
         let rho = |v: f64| (major + minor * sin_cos(v).1).abs();
         (rho(near).max(rho(far)), *minor)
@@ -770,6 +842,10 @@ impl Shape for OnTorus<'_> {
         let r = r + self.tol;
         self.region.dist2(p) <= r * r
             && self.b.apex().is_none_or(|x| (p - x).dot(self.b.frame().z) >= -r)
+    }
+    /// Not on the mirror image of a cone or the other sheet of a torus.
+    fn real(&self, p: Point) -> bool {
+        self.t.dist(p).abs().max(self.b.dist(p).abs()) <= 1e-6 * (1.0 + p.norm())
     }
 }
 
@@ -787,9 +863,6 @@ fn torus_general(t: &Surface, b: &Surface, out: &mut Out) {
         let Some(got) = Tracer::<_, 5, 5>::new(&shape, axes, nets, out.tol).run() else { continue };
         let mut curves = Vec::new();
         for l in got.lines {
-            if !shape.real(l.points[l.points.len() / 2]) {
-                continue;
-            }
             let points = l.points.iter().map(|&p| land(t, b, p)).collect();
             curves.push(Traced { points, closed: l.closed });
         }

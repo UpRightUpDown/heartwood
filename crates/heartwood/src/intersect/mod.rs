@@ -1,6 +1,7 @@
 //! Where curves and surfaces meet.
 
 mod branches;
+pub mod free;
 mod net;
 mod pierce;
 pub mod surfaces;

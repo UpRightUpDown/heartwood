@@ -11,7 +11,7 @@
 //! Only plain additions, multiplications, divisions and square roots are used,
 //! never fused multiply-add, so results are the same bits on every platform.
 
-mod basis;
+pub(crate) mod basis;
 mod build;
 mod curve;
 mod fit;

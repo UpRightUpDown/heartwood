@@ -302,11 +302,11 @@ impl NurbsSurface {
     pub fn closed_u(&self) -> bool {
         self.u.closed
     }
-    /// The same as [`closed_u`](Self::closed_u) for `v`.
     /// The same place with parameters inside the domain.
     pub(crate) fn confine(&self, uv: Vec2) -> Vec2 {
         Vec2::new(self.u.confine(uv.x), self.v.confine(uv.y))
     }
+    /// The same as [`closed_u`](Self::closed_u) for `v`.
     pub fn closed_v(&self) -> bool {
         self.v.closed
     }
@@ -879,19 +879,32 @@ impl NurbsSurface {
 
     /// The polynomial or rational patches between knots, `u` running fastest.
     pub fn patches(&self) -> impl ExactSizeIterator<Item = BezierPatch<'_>> {
+        let mu = self.u.spans();
+        (0..self.boxes.len()).map(move |k| self.patch(k % mu, k / mu))
+    }
+
+    /// The patch with index `i` in `u` and `j` in `v`.
+    pub fn patch(&self, i: usize, j: usize) -> BezierPatch<'_> {
         let degree = self.degrees();
         let size = (degree.0 + 1) * (degree.1 + 1);
-        let mu = self.u.spans();
-        (0..self.boxes.len()).map(move |k| {
-            let (i, j) = (k % mu, k / mu);
-            BezierPatch {
-                u: (self.u.breaks[i], self.u.breaks[i + 1]),
-                v: (self.v.breaks[j], self.v.breaks[j + 1]),
-                degree,
-                points: &self.beziers[k * size..][..size],
-                bbox: self.boxes[k],
-            }
-        })
+        let k = i + j * self.u.spans();
+        BezierPatch {
+            u: (self.u.breaks[i], self.u.breaks[i + 1]),
+            v: (self.v.breaks[j], self.v.breaks[j + 1]),
+            degree,
+            points: &self.beziers[k * size..][..size],
+            bbox: self.boxes[k],
+        }
+    }
+
+    /// A box around the whole surface.
+    pub fn bounds(&self) -> Aabb {
+        self.bounds
+    }
+
+    /// The boxes of the patches, in the order of [`patches`](Self::patches).
+    pub(crate) fn boxes(&self) -> &[Aabb] {
+        &self.boxes
     }
 }
 

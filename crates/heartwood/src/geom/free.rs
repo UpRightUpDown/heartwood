@@ -178,19 +178,69 @@ impl Free {
     /// distance of it. `hint` is a guess.
     pub fn foot_of(&self, p: Point, hint: Option<Vec2>) -> Vec2 {
         if let Some(h) = hint {
+            if let Some(uv) = self.settle(p, h) {
+                return uv;
+            }
             let uv = self.s.project(p, Some(h));
             if self.eval(uv).dist2(p) < 1e-12 {
-                return self.in_pole(p, uv, h);
+                return self.settle(p, uv).unwrap_or_else(|| self.in_pole(p, uv, h));
             }
         }
         let uv = self.s.project(p, None);
-        self.in_pole(p, uv, uv)
+        self.settle(p, uv).or_else(|| self.beside_pole(p)).unwrap_or_else(|| self.in_pole(p, uv, uv))
     }
     /// A point in a pole gets the very height of the pole, and the column of
     /// `hint`, since all columns meet there.
     fn in_pole(&self, p: Point, uv: Vec2, hint: Vec2) -> Vec2 {
         let here = |x: &&Pole| !x.sideways && x.p.dist2(p) < 1e-14;
         self.poles.iter().find(here).map_or(uv, |x| vec2(hint.x, x.at))
+    }
+
+    /// Parameters of a point on the surface close to a pole. The pole itself is
+    /// about as close as the right place, and there `u` can be anything.
+    fn beside_pole(&self, p: Point) -> Option<Vec2> {
+        let far = |x: &&Pole| x.p.dist2(p);
+        let pole = self.poles.iter().filter(|x| !x.sideways).min_by(|a, b| far(a).total_cmp(&far(b)))?;
+        let ((u0, u1), (v0, v1)) = self.s.domain();
+        let r = pole.p.dist(p);
+        let at = |k: i32| {
+            let u = u0 + (u1 - u0) * (k as f64 + 0.5) / 12.0;
+            let step = (r / self.s.d1(u, pole.at).2.norm().max(1e-300)).min(0.1 * (v1 - v0));
+            vec2(u, if pole.at == v0 { v0 + step } else { v1 - step })
+        };
+        let off = |a: &Vec2| self.eval(*a).dist2(p);
+        let start = (0..12).map(at).min_by(|a, b| off(a).total_cmp(&off(b)))?;
+        self.settle(p, start)
+    }
+
+    /// Newton's method for the parameters of a point on the surface, until
+    /// they get no better. Next to a pole a small distance says little about
+    /// them, so a search that stops at a distance would leave them wrong.
+    fn settle(&self, p: Point, hint: Vec2) -> Option<Vec2> {
+        let small = 1e-15 * (1.0 + p.abs().max_elem());
+        let (mut uv, mut last) = (hint, f64::INFINITY);
+        for _ in 0..10 {
+            let (q, du, dv) = self.s.d1(uv.x, uv.y);
+            let w = p - q;
+            let (e, f, g) = (du.norm2(), du.dot(dv), dv.norm2());
+            let det = e * g - f * f;
+            if det <= 1e-12 * e * g {
+                return None;
+            }
+            let (a, b) = (w.dot(du), w.dot(dv));
+            let (x, y) = ((a * g - b * f) / det, (b * e - a * f) / det);
+            let step = (du * x + dv * y).norm();
+            if step >= 0.5 * last {
+                // Only rounding is left, or this leads nowhere.
+                return (step < 1e3 * small && w.norm2() < 1e-12).then_some(uv);
+            }
+            uv = self.s.confine(vec2(uv.x + x, uv.y + y));
+            if step <= small {
+                return (w.norm2() < 1e-12).then_some(uv);
+            }
+            last = step;
+        }
+        None
     }
     /// Distance from the surface, positive on the side of the normal, and the
     /// normal, both at `uv`, the parameters of the closest point.
@@ -315,18 +365,37 @@ impl Free {
             for i in 0..9 {
                 let (x, y) = (0.07 + 0.43 * (i % 3) as f64, 0.05 + 0.45 * (i / 3) as f64);
                 let uv = vec2(c.u.0 + (c.u.1 - c.u.0) * x, c.v.0 + (c.v.1 - c.v.0) * y);
-                let p = self.eval(uv);
-                if !region.contains(p) {
+                if !region.contains(self.eval(uv)) {
                     continue;
                 }
-                let (d, n) = o.near(p);
-                if d.abs() > tol {
-                    return None;
-                }
-                same = same.or(Some(n.dot(self.s.normal(uv.x, uv.y)) > 0.0));
+                let agrees = self.agrees_at(c, uv, o, region.diagonal(), tol)?;
+                same = same.or(Some(agrees));
+                // One smooth piece lies on the other surface as a whole.
+                break;
             }
         }
         same
+    }
+
+    /// Whether the surface runs along another one around `uv` in the cell `c`,
+    /// and if so whether the normals agree. The box of a flat face holds only
+    /// points of its plane, so this has to look past the points in the box.
+    fn agrees_at(&self, c: &Cell, uv: Vec2, o: &Surface, size: f64, tol: f64) -> Option<bool> {
+        let (p, du, dv) = self.s.d1(uv.x, uv.y);
+        let (d, n) = o.near(p);
+        if d.abs() > tol {
+            return None;
+        }
+        let step = |d: Vec3, (a, b): (f64, f64)| (0.3 * size / d.norm().max(1e-300)).min(0.5 * (b - a));
+        let (hu, hv) = (step(du, c.u), step(dv, c.v));
+        for (x, y) in [(-1.0, -0.9), (0.9, 1.0), (-0.9, 1.0), (1.0, -0.9), (0.45, 0.1)] {
+            let u = (uv.x + x * hu).clamp(c.u.0, c.u.1);
+            let v = (uv.y + y * hv).clamp(c.v.0, c.v.1);
+            if o.dist(self.eval(vec2(u, v))).abs() > tol {
+                return None;
+            }
+        }
+        Some(n.dot(du.cross(dv)) > 0.0)
     }
 
     pub fn transformed(&self, t: &Transform) -> Free {
