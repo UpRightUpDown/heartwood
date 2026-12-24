@@ -38,9 +38,8 @@ impl Web<'_> {
             let mut times = Vec::with_capacity(bad.len() + folded.len());
             for &(e, _) in &bad {
                 let old = self.edges[e as usize].fail;
-                let t = old.unwrap_or_else(|| self.last_good(now, |w, s| {
-                    w.whole_edge_at(e, s).is_ok()
-                }));
+                let t = old
+                    .unwrap_or_else(|| self.last_good(now, |w, s| w.whole_edge_at(e, s).is_ok()));
                 self.edges[e as usize].fail = Some(t);
                 times.push(t);
             }
@@ -52,10 +51,15 @@ impl Web<'_> {
             // places, because they are given up a little before the end.
             let reach = self.faces.iter().map(|f| f.change.reach(1.0)).fold(0.0, f64::max);
             let slack = (4.0 * SHORT / reach.max(1e-3)).max(1e-9);
-            let last = times.iter().map(|t| t.1).filter(|&t| t <= first + slack).fold(first, f64::max);
+            let last =
+                times.iter().map(|t| t.1).filter(|&t| t <= first + slack).fold(first, f64::max);
             let next = times.iter().map(|t| t.1).filter(|&t| t > last).fold(1.0, f64::min);
             let lo = times.iter().map(|t| t.0).fold(1.0, f64::min).max(now);
-            let s = if last >= 1.0 - slack { 1.0 } else { last + (0.01 * (1.0 - last)).min(0.5 * (next - last)) };
+            let s = if last >= 1.0 - slack {
+                1.0
+            } else {
+                last + (0.01 * (1.0 - last)).min(0.5 * (next - last))
+            };
             let mut now_edges = Vec::new();
             let mut now_faces = Vec::new();
             for (i, t) in times.iter().enumerate() {
@@ -134,8 +138,7 @@ impl Web<'_> {
         // Height of the ring on the axis, and whether the face is above it.
         let level = |g: &EdgeGeom, h: u32| match &g.curve {
             Curve::Circle { f, .. }
-                if f.z.cross(fr.z).norm2() < 1e-20
-                    && (f.o - fr.o).reject(fr.z).norm2() < 1e-14 =>
+                if f.z.cross(fr.z).norm2() < 1e-20 && (f.o - fr.o).reject(fr.z).norm2() < 1e-14 =>
             {
                 let up = (f.z.dot(fr.z) > 0.0) == (h & 1 == 1);
                 Some(((f.o - fr.o).dot(fr.z), up == sense))
@@ -168,13 +171,7 @@ impl Web<'_> {
     }
 
     /// Deals with everything that disappears between `lo` and `s`.
-    fn event(
-        &mut self,
-        bad: &[(u32, Flaw)],
-        folded: &[u32],
-        lo: f64,
-        s: f64,
-    ) -> Result<()> {
+    fn event(&mut self, bad: &[(u32, Flaw)], folded: &[u32], lo: f64, s: f64) -> Result<()> {
         let before = self.count();
         let mut w = Wound::default();
         w.faces.extend(folded);
@@ -212,7 +209,8 @@ impl Web<'_> {
             }
             if let [h, k] = long[..]
                 && h != k ^ 1
-                && let [Some(a), Some(b)] = [h, k].map(|h| self.edges[(h / 2) as usize].seen.clone())
+                && let [Some(a), Some(b)] =
+                    [h, k].map(|h| self.edges[(h / 2) as usize].seen.clone())
                 && super::heal::close_by(&a, &b)
             {
                 self.open_face(*f);
@@ -342,11 +340,8 @@ impl Web<'_> {
             let ends = self.edges[e as usize].v;
             let [Some(p), Some(q)] = ends.map(|v| self.vertex_at(v, s)) else { continue };
             if p.dist(q) > SHORT {
-                self.edges[e as usize].base = Arc::new(EdgeGeom::new(
-                    Curve::line(p, q),
-                    0.0,
-                    p.dist(q),
-                ));
+                self.edges[e as usize].base =
+                    Arc::new(EdgeGeom::new(Curve::line(p, q), 0.0, p.dist(q)));
             }
         }
         kept

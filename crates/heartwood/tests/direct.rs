@@ -214,9 +214,8 @@ fn random_point(r: &mut Dice, b: &Aabb) -> Point {
 }
 
 /// Checks an offset of the whole body by the distance of points from it.
-/// `sharp` is how much farther than `d` a sharp corner may reach.
 fn offset_is_right(a: &Body, b: &Body, d: f64, r: &mut Dice, what: &str) {
-    let room = a.bbox().grow(2.5 * d.abs());
+    let room = a.bbox().grow(4.5 * d.abs());
     for _ in 0..60 {
         let p = random_point(r, &room);
         let in_a = match contains(a, p, 1e-6) {
@@ -237,7 +236,9 @@ fn offset_is_right(a: &Body, b: &Body, d: f64, r: &mut Dice, what: &str) {
             assert!(in_a || !in_b, "{what}: too much at {p:?}");
             assert!(!in_a || far > -d - slack || !in_b, "{what}: thin at {p:?}, {far} away");
         }
-        if in_a == (d < 0.0) && far > 2.0 * d.abs() {
+        // Faces are carried on to where they meet, so along an acute edge the
+        // new body reaches farther than the offset.
+        if in_a == (d < 0.0) && far > 4.0 * d.abs() {
             let ok = in_b == in_a;
             assert!(ok, "{what}: {p:?} is {far} away and changed sides");
         }
@@ -289,12 +290,20 @@ fn try_seed(seed: u64, tally: &mut Tally) {
         -r.length(0.5, 5.0),
     ] {
         let what = format!("seed {seed}, offset {d}");
-        let c = tally.run(match d.abs() {
-            0.0..0.004 => "tiny offset",
-            0.004..0.45 => "small offset",
-            _ => "offset",
-        }, seed, || offset_body(b, d));
+        let c = tally.run(
+            match d.abs() {
+                0.0..0.004 => "tiny offset",
+                0.004..0.45 => "small offset",
+                _ => "offset",
+            },
+            seed,
+            || offset_body(b, d),
+        );
         let Ok(c) = c else { continue };
+        if std::env::var_os("DIRECT_SHOW").is_some() {
+            println!("SHOW {what}");
+            show(&c);
+        }
         sound(&c, &what);
         offset_is_right(b, &c, d, &mut r, &what);
         if counts(&c) == counts(b) {
@@ -329,7 +338,10 @@ fn try_seed(seed: u64, tally: &mut Tally) {
         open.sort_unstable();
         open.dedup();
         let what = format!("seed {seed}, shell {t} open {open:?}");
-        let c = tally.run(if open.is_empty() { "closed shell" } else { "open shell" }, seed, || shell(b, t, &open));
+        let c =
+            tally.run(if open.is_empty() { "closed shell" } else { "open shell" }, seed, || {
+                shell(b, t, &open)
+            });
         if let Ok(c) = c {
             sound(&c, &what);
             if t > 0.0 {
@@ -383,7 +395,9 @@ fn try_seed(seed: u64, tally: &mut Tally) {
     // The last feature, and any face.
     if !part.feature.is_empty() {
         let what = format!("seed {seed}, delete {:?}", part.feature);
-        let c = tally.run(if part.clean { "delete feature" } else { "delete mixed" }, seed, || delete_faces(b, &part.feature));
+        let c = tally.run(if part.clean { "delete feature" } else { "delete mixed" }, seed, || {
+            delete_faces(b, &part.feature)
+        });
         if let Ok(c) = c {
             sound(&c, &what);
             if part.clean {
@@ -455,9 +469,8 @@ fn first_axis(b: &Body, up: Vec3) -> Vec3 {
 
 #[test]
 fn direct_edits_of_random_parts() {
-    let get = |name: &str, or: u64| {
-        std::env::var(name).ok().and_then(|s| s.parse().ok()).unwrap_or(or)
-    };
+    let get =
+        |name: &str, or: u64| std::env::var(name).ok().and_then(|s| s.parse().ok()).unwrap_or(or);
     let (first, n) = (get("DIRECT_FIRST", 0), get("DIRECT_SEEDS", 150));
     let next = AtomicU64::new(first);
     let work = || {

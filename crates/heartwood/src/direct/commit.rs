@@ -75,7 +75,8 @@ impl Web<'_> {
                 continue;
             }
             let h = 2 * e as u32;
-            let v = link.v.map(|v| if v == NONE { VertId::NONE } else { self.verts[v as usize].id });
+            let v =
+                link.v.map(|v| if v == NONE { VertId::NONE } else { self.verts[v as usize].id });
             let geom = link.geom.clone().unwrap_or_else(|| link.base.clone());
             let side = |h: u32, old: Option<FaceId>| match self.half[h as usize].face {
                 NONE => old.expect("a new edge has two faces"),
@@ -89,8 +90,7 @@ impl Web<'_> {
             ];
             let Some(old) = old else {
                 *fresh = true;
-                self.edges[e].id =
-                    crate::topo::EdgeId(out.edges.push(Edge { geom, v, uses }));
+                self.edges[e].id = crate::topo::EdgeId(out.edges.push(Edge { geom, v, uses }));
                 continue;
             };
             let same_uses = uses.iter().all(|u| old.uses.contains(u));
@@ -182,8 +182,7 @@ impl Web<'_> {
             let mut loops = std::mem::take(&mut kept[f]);
             let first = loops.len() as u32;
             for c in chains {
-                let fin =
-                    |h: u32| Fin { edge: self.edges[(h / 2) as usize].id, fwd: h & 1 == 1 };
+                let fin = |h: u32| Fin { edge: self.edges[(h / 2) as usize].id, fwd: h & 1 == 1 };
                 loops.push(Loop::from(c.into_iter().map(fin).collect::<Vec<_>>()));
             }
             let fresh = (first..loops.len() as u32).collect();

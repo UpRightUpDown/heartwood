@@ -263,8 +263,7 @@ impl Join<'_> {
             groups[0] = loops;
         }
         for (i, g) in groups.into_iter().enumerate() {
-            let face =
-                Face::with_loops(old.surface.clone(), old.sense, g).with_tag(old.tag);
+            let face = Face::with_loops(old.surface.clone(), old.sense, g).with_tag(old.tag);
             let to = if i == 0 {
                 for x in face.fins() {
                     self.out.add_use(x, id);

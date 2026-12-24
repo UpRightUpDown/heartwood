@@ -21,9 +21,17 @@ pub(super) enum Change {
     /// Taper of a face that goes round the pull direction: a cone about `f`
     /// that keeps its radius at the origin of `f`. The angles are half angles,
     /// positive when it opens along `f.z`.
-    Taper { f: Frame, r: f64, from: f64, to: f64 },
+    Taper {
+        f: Frame,
+        r: f64,
+        from: f64,
+        to: f64,
+    },
     /// Any other surface. `near` is a point of the old face.
-    Become { to: Surface, near: Point },
+    Become {
+        to: Surface,
+        near: Point,
+    },
 }
 
 /// A rigid motion that can be stopped on the way.
@@ -77,15 +85,6 @@ impl Change {
         matches!(self, Change::Still)
     }
 
-    /// Whether planes move at constant speed, without turning.
-    pub fn is_linear(&self) -> bool {
-        match self {
-            Change::Still | Change::Offset(_) => true,
-            Change::Move(m) => m.angle == 0.0,
-            _ => false,
-        }
-    }
-
     /// Two faces that change alike keep everything between them as it is.
     pub fn same_motion(&self, o: &Change) -> Option<&Motion> {
         match (self, o) {
@@ -103,18 +102,6 @@ impl Change {
             Change::Taper { f, r, from, to } => Some(round_wall(f, *r, from + (to - from) * s)),
             Change::Become { to, near } => between(&face.surface, to, *near, s),
         }
-    }
-
-    /// Where the surface shrinks to nothing, if it does.
-    pub fn end(&self, face: &Face) -> Option<f64> {
-        let Change::Offset(d) = self else { return None };
-        let r = match &face.surface {
-            Surface::Cylinder { r, .. } | Surface::Sphere { r, .. } => *r,
-            Surface::Torus { minor, .. } => *minor,
-            _ => return None,
-        };
-        let d = if face.sense { *d } else { -*d };
-        (r + d <= THIN).then(|| (-r / d).clamp(0.0, 1.0))
     }
 
     /// Roughly how far points of the face can move.
@@ -174,9 +161,7 @@ fn between(a: &Surface, b: &Surface, c: Point, s: f64) -> Option<Surface> {
         let z1 = if f.z.dot(g.z) < 0.0 { -g.z } else { g.z };
         let turn = f.z.cross(z1);
         let r = match turn.try_unit() {
-            Some(k) if turn.norm() > 1e-14 => {
-                Transform::rotate(Vec3::ZERO, k, f.z.angle(z1) * s)
-            }
+            Some(k) if turn.norm() > 1e-14 => Transform::rotate(Vec3::ZERO, k, f.z.angle(z1) * s),
             _ => Transform::IDENTITY,
         };
         let foot = |f: &Frame| if on_axis { f.o + f.z * (c - f.o).dot(f.z) } else { f.o };
@@ -194,14 +179,13 @@ fn between(a: &Surface, b: &Surface, c: Point, s: f64) -> Option<Surface> {
         (Surface::Sphere { f, r }, Surface::Sphere { f: g, r: q }) => {
             Surface::Sphere { f: f.at(f.o.lerp(g.o, s)), r: mix(*r, *q) }
         }
-        (
-            Surface::Torus { f, major, minor },
-            Surface::Torus { f: g, major: m2, minor: n2 },
-        ) => Surface::Torus {
-            f: frame(f, g, false),
-            major: mix(*major, *m2),
-            minor: mix(*minor, *n2),
-        },
+        (Surface::Torus { f, major, minor }, Surface::Torus { f: g, major: m2, minor: n2 }) => {
+            Surface::Torus {
+                f: frame(f, g, false),
+                major: mix(*major, *m2),
+                minor: mix(*minor, *n2),
+            }
+        }
         (Surface::Cone { f, r, sin, cos }, Surface::Cone { f: g, r: q, sin: s2, cos: c2 })
             if f.z.dot(g.z) > 0.0 =>
         {

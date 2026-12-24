@@ -3,10 +3,10 @@
 use super::*;
 use crate::audit::audit_body;
 use crate::boolean::{subtract, union};
+use crate::geom::Curve;
 use crate::math::vec::{vec2, vec3};
 use crate::primitives::*;
 use crate::topo::check;
-use crate::geom::Curve;
 use crate::topo::{EdgeGeom, EdgeId, Fin, Loc, VertId};
 use std::f64::consts::PI;
 use std::sync::Arc;
@@ -31,8 +31,11 @@ fn expect(b: &Body, n: [usize; 3], volume: f64) {
 
 /// Turned and moved, so that nothing lines up with the axes.
 fn askew() -> Transform {
-    Transform::translate(vec3(31.7, -12.9, 4.3))
-        .after(&Transform::rotate(Vec3::ZERO, vec3(0.3, -0.7, 0.55).unit(), 1.234))
+    Transform::translate(vec3(31.7, -12.9, 4.3)).after(&Transform::rotate(
+        Vec3::ZERO,
+        vec3(0.3, -0.7, 0.55).unit(),
+        1.234,
+    ))
 }
 
 /// Runs a test on a body as it is, turned, scaled and mirrored. Lengths given
@@ -42,12 +45,9 @@ fn everywhere(b: &Body, f: impl Fn(&Body, f64, &Transform)) {
     let small = Transform::scale(Vec3::ZERO, 0.04);
     let mirror = Transform::mirror(vec3(0.4, 0.1, 0.0), vec3(1.0, 2.0, -0.5).unit());
     f(b, 1.0, &Transform::IDENTITY);
-    for (t, k) in [
-        (askew(), 1.0),
-        (askew().after(&big), 25.0),
-        (small.after(&askew()), 0.04),
-        (mirror, 1.0),
-    ] {
+    for (t, k) in
+        [(askew(), 1.0), (askew().after(&big), 25.0), (small.after(&askew()), 0.04), (mirror, 1.0)]
+    {
         f(&b.transformed(&t), k, &t);
     }
 }
@@ -63,9 +63,7 @@ fn rod(x: f64, y: f64, z: f64, r: f64, h: f64) -> Body {
 #[track_caller]
 fn face_at(b: &Body, p: Point) -> FaceId {
     b.faces()
-        .find(|(id, f)| {
-            f.surface.dist(p).abs() < 1e-6 && b.chart(*id).locate(p, 1e-6) != Loc::Out
-        })
+        .find(|(id, f)| f.surface.dist(p).abs() < 1e-6 && b.chart(*id).locate(p, 1e-6) != Loc::Out)
         .expect("a face at the point")
         .0
 }
@@ -121,9 +119,7 @@ fn pebble(size: [f64; 3], r: f64) -> Body {
     let ax = [Vec3::X, Vec3::Y, Vec3::Z];
     let up = |c: usize, a: usize| if c >> a & 1 == 1 { 1.0 } else { -1.0 };
     let centre = |c: usize| {
-        (0..3).fold(Vec3::ZERO, |p, a| {
-            p + ax[a] * if up(c, a) > 0.0 { size[a] - r } else { r }
-        })
+        (0..3).fold(Vec3::ZERO, |p, a| p + ax[a] * if up(c, a) > 0.0 { size[a] - r } else { r })
     };
     let mut v = [[VertId::NONE; 3]; 8];
     for c in 0..8 {
@@ -495,18 +491,13 @@ fn rounds_shrink_to_sharp_edges() {
     });
     let ball = |r: f64| 4.0 / 3.0 * PI * r * r * r;
     everywhere(&pebble([20.0, 16.0, 12.0], 2.0), |b, k, _| {
-        for (d, n) in [
-            (1.5, [26, 48, 24]),
-            (-1.0, [26, 48, 24]),
-            (-2.0, [6, 12, 8]),
-            (-3.5, [6, 12, 8]),
-        ] {
+        for (d, n) in
+            [(1.5, [26, 48, 24]), (-1.0, [26, 48, 24]), (-2.0, [6, 12, 8]), (-3.5, [6, 12, 8])]
+        {
             let r = f64::max(2.0 + d, 0.0);
             let [x, y, z] = [16.0, 12.0, 8.0].map(|a| a + 2.0 * (2.0 + d - r));
-            let v = x * y * z
-                + 2.0 * r * (x * y + y * z + z * x)
-                + PI * r * r * (x + y + z)
-                + ball(r);
+            let v =
+                x * y * z + 2.0 * r * (x * y + y * z + z * x) + PI * r * r * (x + y + z) + ball(r);
             expect(&offset_body(b, d * k).unwrap(), n, v * k * k * k);
         }
     });

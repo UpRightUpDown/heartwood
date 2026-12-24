@@ -136,11 +136,7 @@ pub(super) fn three_planes(f: [&Frame; 3], o: Point) -> Option<Point> {
 
 /// The common point of surfaces that is reached from `p`. `touch[i]` is set
 /// when surface `i` touches the one before it along a curve in this direction.
-pub(super) fn common_point(
-    around: &[&Surface],
-    touch: &[Option<Vec3>],
-    p: Point,
-) -> Option<Point> {
+pub(super) fn common_point(around: &[&Surface], touch: &[Option<Vec3>], p: Point) -> Option<Point> {
     common_point_within(around, touch, p, FIT)
 }
 
@@ -185,9 +181,8 @@ impl Web<'_> {
         for e in 0..self.edges.len() as u32 {
             let link = &self.edges[e as usize];
             if link.dirty && link.sign == UNSEEN {
-                self.edges[e as usize].sign = self.sign_of(e, &link.base, |w, f, p| {
-                    w.faces[f as usize].old.normal(p)
-                });
+                self.edges[e as usize].sign =
+                    self.sign_of(e, &link.base, |w, f, p| w.faces[f as usize].old.normal(p));
             }
         }
         for v in 0..self.verts.len() as u32 {
@@ -201,12 +196,7 @@ impl Web<'_> {
     }
 
     /// How the two faces of an edge meet, given its geometry and their normals.
-    pub fn sign_of(
-        &self,
-        e: u32,
-        g: &EdgeGeom,
-        normal: impl Fn(&Self, u32, Point) -> Vec3,
-    ) -> i8 {
+    pub fn sign_of(&self, e: u32, g: &EdgeGeom, normal: impl Fn(&Self, u32, Point) -> Vec3) -> i8 {
         let (l, r) = (self.left(2 * e + 1), self.left(2 * e));
         let mut sign = 0;
         for w in [0.4831, 0.2113] {
@@ -240,9 +230,9 @@ impl Web<'_> {
         let first = &self.faces[self.left(star[0]) as usize].change;
         if let Some(m) = first.same_motion(first)
             && k.id.is_some()
-            && star.iter().all(|&h| {
-                self.faces[self.left(h) as usize].change.same_motion(first).is_some()
-            })
+            && star
+                .iter()
+                .all(|&h| self.faces[self.left(h) as usize].change.same_motion(first).is_some())
         {
             return Some(m.at(s).point(k.from));
         }
@@ -366,48 +356,52 @@ impl Web<'_> {
             let c = Curve::Line { o: ends[0], d: d / len };
             return Ok(EdgeGeom::new(c, 0.0, len));
         }
-        let (g, part) = self.meeting(e, &a, &b, ends)?;
+        let g = self.meeting(e, &a, &b, ends)?;
         // An arc that shrinks past nothing comes out as almost a whole turn.
-        if !ring && part > 0.5 {
-            let old = self.part_at(e, link.born).unwrap_or(part);
-            if part - old > 0.5 && !self.grows(e, link.born, old, s, part, 0) {
-                return Err(Flaw::Short);
+        if !ring && let Some(w) = g.curve.period() {
+            let turn = EdgeGeom::new(g.curve.clone(), g.t0, g.t0 + w).length_hint();
+            let len = g.length_hint();
+            if len > 0.5 * turn {
+                let old = self.length_at(e, link.born).unwrap_or(len);
+                if len - old > 0.5 * turn && !self.grows(e, link.born, old, s, len, 0.4 * turn, 0) {
+                    return Err(Flaw::Short);
+                }
             }
         }
         Ok(g)
     }
 
-    /// Whether an arc grows steadily from part `x` of a turn to part `y`.
-    fn grows(&self, e: u32, s0: f64, x: f64, s1: f64, y: f64, depth: u32) -> bool {
-        if y - x <= 0.4 {
+    /// Whether an arc grows steadily from length `x` to length `y`, in steps of
+    /// no more than `step`.
+    fn grows(&self, e: u32, s0: f64, x: f64, s1: f64, y: f64, step: f64, depth: u32) -> bool {
+        if y - x <= step {
             return true;
         }
         if depth > 6 {
             return false;
         }
         let m = 0.5 * (s0 + s1);
-        let Some(z) = self.part_at(e, m) else { return false };
-        self.grows(e, s0, x, m, z, depth + 1) && self.grows(e, m, z, s1, y, depth + 1)
+        let Some(z) = self.length_at(e, m) else { return false };
+        self.grows(e, s0, x, m, z, step, depth + 1) && self.grows(e, m, z, s1, y, step, depth + 1)
     }
 
-    /// The part of a whole turn that an edge covers at `s`.
-    fn part_at(&self, e: u32, s: f64) -> Option<f64> {
+    /// The length of an edge at `s`, as the surfaces and corners give it.
+    fn length_at(&self, e: u32, s: f64) -> Option<f64> {
         let (a, b) = (self.surf(self.left(2 * e + 1), s)?, self.surf(self.left(2 * e), s)?);
         let [Some(p), Some(q)] = self.edges[e as usize].v.map(|v| self.vertex_at(v, s)) else {
             return None;
         };
-        Some(self.meeting(e, &a, &b, [p, q]).ok()?.1)
+        Some(self.meeting(e, &a, &b, [p, q]).ok()?.length_hint())
     }
 
-    /// The piece of the intersection of two surfaces that an edge runs along,
-    /// and the part of the whole curve that it covers.
+    /// The piece of the intersection of two surfaces that an edge runs along.
     fn meeting(
         &self,
         e: u32,
         a: &Surface,
         b: &Surface,
         ends: [Point; 2],
-    ) -> Result<(EdgeGeom, f64), Flaw> {
+    ) -> Result<EdgeGeom, Flaw> {
         let link = &self.edges[e as usize];
         let ring = link.v[0] == NONE;
         let base = &link.base;
@@ -432,7 +426,7 @@ impl Web<'_> {
         };
         let off = |c: &Curve, p: Point, lo: f64| c.eval(c.project(p, lo)).dist(p);
         // The best piece so far, with its distance from the middle.
-        let mut best: Option<(f64, EdgeGeom, f64)> = None;
+        let mut best: Option<(f64, EdgeGeom)> = None;
         let mut short = false;
         for piece in &curves {
             let c = &piece.curve;
@@ -452,7 +446,7 @@ impl Web<'_> {
                 } else {
                     reversed(c, piece.t0, piece.t1)
                 };
-                best = Some((gap, like(c, t0, t1, base), 1.0));
+                best = Some((gap, like(c, t0, t1, base)));
                 continue;
             }
             if off(c, ends[0], piece.t0).max(off(c, ends[1], piece.t0)) > 10.0 * TOL {
@@ -489,13 +483,12 @@ impl Web<'_> {
                 }
                 let gap = mid.map_or(0.0, |x| g.nearest(x).1);
                 if best.as_ref().is_none_or(|b| gap < b.0) {
-                    let part = turns(&g);
-                    best = Some((gap, like(g.curve, t0, t1, base), part));
+                    best = Some((gap, like(g.curve, t0, t1, base)));
                 }
             }
         }
         match best {
-            Some((_, g, part)) => Ok((g, part)),
+            Some((_, g)) => Ok(g),
             None if short || ring => Err(Flaw::Short),
             None => Err(Flaw::Apart),
         }
@@ -587,21 +580,6 @@ impl Web<'_> {
                 Err(f) => bad.push((e, f)),
             }
         }
-        if std::env::var_os("DBG").is_some() {
-            for v in 0..self.verts.len() as u32 {
-                let k = &self.verts[v as usize];
-                if k.live && k.p.is_none() {
-                    let f: Vec<u32> = self.star(v).iter().map(|&h| self.faces[self.left(h) as usize].id.0).collect();
-                    let sg: Vec<i8> = self.star(v).iter().map(|&h| self.edges[(h/2) as usize].sign).collect();
-                    eprintln!("DBG corner {v} {:?} faces {f:?} signs {sg:?} from {:?} turn {}", k.id, k.from, k.turn);
-                }
-            }
-            for &(e, f) in &bad {
-                let [a, b] = [2 * e + 1, 2 * e].map(|h| self.faces[self.left(h) as usize].id.0);
-                let l = &self.edges[e as usize];
-                eprintln!("DBG edge {e} {:?} faces {a} {b} sign {} {f:?} v {:?} {:?}", l.id, l.sign, l.v, l.v.map(|v| if v == NONE { None } else { self.verts[v as usize].p }));
-            }
-        }
         bad
     }
 
@@ -641,11 +619,6 @@ impl Web<'_> {
 pub(super) fn turn(n: [Vec3; 3]) -> i8 {
     let d = n[0].dot(n[1].cross(n[2]));
     if d.abs() < 1e-6 { 0 } else { d.signum() as i8 }
-}
-
-/// Part of a whole turn that an edge covers. Zero on curves that do not close.
-fn turns(g: &EdgeGeom) -> f64 {
-    g.curve.period().map_or(0.0, |w| (g.t1 - g.t0) / w)
 }
 
 /// Cuts a curve between two points that lie near `t0` and `t1`. `Ok(None)` when

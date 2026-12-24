@@ -188,7 +188,6 @@ fn loops_fit(b: &Body, t: &Touched) -> bool {
         return super::web::Web::closes(&f.surface);
     }
     if crosses_itself(b, f, t) {
-        if std::env::var_os("DBG").is_some() { eprintln!("DBG crosses itself {:?}", t.id); }
         return false;
     }
     if f.surface.is_plane() && f.loops.len() > MANY {
@@ -203,17 +202,18 @@ fn loops_fit(b: &Body, t: &Touched) -> bool {
 
 /// Whether loops bound one region of a surface that does not reach out to
 /// infinity. They must not cross each other.
-pub(super) fn one_region(
-    s: &Surface,
-    sense: bool,
-    loops: &[Vec<(Arc<EdgeGeom>, bool)>],
-) -> bool {
+pub(super) fn one_region(s: &Surface, sense: bool, loops: &[Vec<(Arc<EdgeGeom>, bool)>]) -> bool {
     let s = work_surface(s, loops.iter().flatten().map(|x| &*x.0));
     let charts = loops.iter().map(|l| Arc::new(LoopChart::new(&s, sense, l.iter().cloned())));
     let chart = Chart::from_loops(s.clone(), sense, charts.collect());
-    in_one_region(&chart, sense, |_| true, |i, out| {
-        out.extend(loops[i].iter().map(|x| (&*x.0, x.1)));
-    })
+    in_one_region(
+        &chart,
+        sense,
+        |_| true,
+        |i, out| {
+            out.extend(loops[i].iter().map(|x| (&*x.0, x.1)));
+        },
+    )
 }
 
 type Fins<'a> = SmallVec<[(&'a EdgeGeom, bool); 8]>;
@@ -280,9 +280,7 @@ fn winding(s: &Surface, l: &Fins) -> i32 {
     let mut sum = 0.0;
     for (g, fwd) in l {
         const N: usize = 16;
-        let at = |k: usize| {
-            s.invert(g.curve.eval(g.t0 + (g.t1 - g.t0) * k as f64 / N as f64)).x
-        };
+        let at = |k: usize| s.invert(g.curve.eval(g.t0 + (g.t1 - g.t0) * k as f64 / N as f64)).x;
         let mut a = at(0);
         let mut turn = 0.0;
         for k in 1..=N {
@@ -325,7 +323,6 @@ fn crosses_itself(b: &Body, f: &Face, t: &Touched) -> bool {
         let bb = g.bbox.grow(TOL);
         for &(h, k, other) in list[i + 1..].iter().take_while(|x| key(x.0) <= bb.max.x) {
             if (new || other) && e != k && bb.overlaps(&h.bbox) && edges_cross(b, f, e, k) {
-                if std::env::var_os("DBG").is_some() { eprintln!("DBG cross {e:?} {k:?}"); }
                 return true;
             }
         }
@@ -530,9 +527,6 @@ fn clash(b: &Body, f: &Look, g: &Look) -> bool {
                 continue;
             }
             if f.holds(b, p) && g.holds(b, p) {
-                if std::env::var("DBG").is_ok() {
-                    for l in [f, g] { eprintln!("DBG  {:?} {:?}", l.id, l.face.surface); for x in l.face.fins() { let g = &b.edge(x.edge).geom; eprintln!("DBG    {:?} fwd {} {:?}..{:?} mid {:?}", x.edge, x.fwd, g.start(), g.end(), g.mid()); } }
-                    eprintln!("DBG clash {:?} {:?} at {p:?} covered {covered:?} {x:?} of {} {} stops {stops:?} {curve:?}", f.id, g.id, c.t0, c.t1); }
                 return true;
             }
         }
@@ -629,12 +623,7 @@ fn one_side(b: &Body, f: &Look, s: &Surface) -> bool {
 
 /// Makes sure that no shell near the edit changed sides, and that a shell that
 /// moved as a whole did not either.
-fn shells_stay(
-    old: &Body,
-    b: &Body,
-    touched: &[&Touched],
-    close: &[FaceId],
-) -> Result<(), Fault> {
+fn shells_stay(old: &Body, b: &Body, touched: &[&Touched], close: &[FaceId]) -> Result<(), Fault> {
     let is_touched = |f: FaceId| touched.binary_search_by_key(&f, |t| t.id).is_ok();
     let around = |b: &Body, f: FaceId, out: &mut Vec<FaceId>| {
         for fin in b.face(f).fins() {
@@ -664,7 +653,9 @@ fn shells_stay(
             for &f in &next {
                 // A shell with touched and untouched faces would have run into
                 // something. So would one that sticks out of the edit.
-                let stays = if whole { !is_touched(f) } else {
+                let stays = if whole {
+                    !is_touched(f)
+                } else {
                     is_touched(f) || !region.overlaps(&b.face_bbox(f))
                 };
                 if stays || rooted.contains(&f) {

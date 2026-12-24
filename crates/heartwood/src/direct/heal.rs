@@ -278,9 +278,7 @@ impl Web<'_> {
         let mut loose = std::mem::take(&mut w.loose);
         loose.retain(|x| self.is_live(x.0));
         loose.sort_by_key(|x| x.0);
-        let place = |h: u32| {
-            loose.binary_search_by_key(&h, |x| x.0).ok().map(|i| loose[i].1)
-        };
+        let place = |h: u32| loose.binary_search_by_key(&h, |x| x.0).ok().map(|i| loose[i].1);
         let mut done = vec![false; self.half.len()];
         let mut out = Vec::new();
         for &(h, _) in &loose {
@@ -401,7 +399,8 @@ impl Web<'_> {
             let i = set.iter().position(|&g| g == f).unwrap();
             for h in hs {
                 // Edges and corners are told apart by the lowest bit.
-                let keys = [Some(h / 2 * 2 + 1), Some(self.end(h)).filter(|&v| v != NONE).map(|v| 2 * v)];
+                let keys =
+                    [Some(h / 2 * 2 + 1), Some(self.end(h)).filter(|&v| v != NONE).map(|v| 2 * v)];
                 for key in keys.into_iter().flatten() {
                     let j = *at.entry(key).or_insert(i as u32) as usize;
                     let (a, b) = (find(&mut up, i), find(&mut up, j));
@@ -537,9 +536,7 @@ impl Web<'_> {
     }
 
     fn turn_near(&self, v: u32, p: Point, s: f64) -> i8 {
-        self.turn_at(v, |w, f| {
-            w.surf(f, s).map_or(Vec3::ZERO, |surf| w.normal(f, &surf, p))
-        })
+        self.turn_at(v, |w, f| w.surf(f, s).map_or(Vec3::ZERO, |surf| w.normal(f, &surf, p)))
     }
 
     /// Makes one edge of two that leave a corner where nothing else ends.
@@ -709,15 +706,7 @@ impl Web<'_> {
     }
 
     /// Carries out a split of a corner.
-    fn stitch(
-        &mut self,
-        w: &mut Wound,
-        v: u32,
-        star: &Star,
-        faces: &[u32],
-        split: &Split,
-        s: f64,
-    ) {
+    fn stitch(&mut self, w: &mut Wound, v: u32, star: &Star, faces: &[u32], split: &Split, s: f64) {
         let n = faces.len() as u8;
         self.verts[v as usize].live = false;
         let first = self.edges.len() as u32;
