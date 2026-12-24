@@ -425,6 +425,60 @@ fn random_mitred_pipes_against_distances() {
     assert!(fine >= 300 && met >= 10, "{fine} made, {met} met themselves");
 }
 
+/// Two arcs of one radius about different centres are two walls and not one.
+#[test]
+fn a_pipe_with_the_section_of_a_lens() {
+    let mut path = Path::start(Vec3::ZERO);
+    path.line_to(Vec3::Z * 7.0);
+    let mut d = Profile::on(W);
+    // Radius 5, with the centres 6 apart.
+    d.move_to((-4.0, 0.0)).arc_through((0.0, -2.0), (4.0, 0.0));
+    d.arc_through((0.0, 2.0), (-4.0, 0.0)).close();
+    let b = pipe(&d.build().unwrap(), &path).unwrap();
+    assert_eq!(b.face_count(), 4);
+    let half = libm::acos(0.6);
+    sound(&b, 7.0 * (50.0 * half - 24.0), 1e-12, "lens");
+}
+
+/// Two bends with one centre and one radius that meet at an angle have different
+/// axes. They are no single bend, and only lines can meet at an angle.
+#[test]
+fn two_bends_about_different_axes() {
+    let mut path = Path::start(Vec3::X * 10.0);
+    path.arc_through(vec3(6.0, 8.0, 0.0), Vec3::Y * 10.0);
+    path.arc_through(vec3(0.0, 8.0, 6.0), Vec3::Z * 10.0);
+    let e = pipe(&circle(path.start_frame(), 1.0), &path).err();
+    assert_eq!(e, Some(SweepError::Path(PathError::Kink(1))));
+}
+
+/// A tube gets thinner, turns round and comes up through its own first cap, where it
+/// ends inside. Its walls do not meet, only a wall and the cap do.
+#[test]
+fn tubes_that_come_back_through_their_first_cap() {
+    let mut rng = Rng::new(306);
+    for i in 0..40 {
+        let mut r = |a: f64, b: f64| a + (b - a) * rng.unit();
+        let (x, y) = (r(-2.5, 2.5), r(-2.5, 2.5));
+        let mut path = Path::start(Vec3::ZERO);
+        // The first piece goes straight up, so the cap is flat.
+        path.line_to(Vec3::Z * 20.0).spline_to(&[
+            vec3(15.0, 0.0, 40.0),
+            vec3(30.0, 0.0, 10.0),
+            vec3(15.0, 0.5 * y, -25.0),
+            vec3(x, y, -10.0),
+        ]);
+        let (from, end) = (path.end(), vec3(x, y, r(2.0, 6.0)));
+        let below = path.clone();
+        path.spline_to(&[vec3(x, y, -5.0), end]);
+        let p = circle(W, 5.0);
+        let o = PipeOptions { scale: 0.05, ..Default::default() };
+        assert!(from.z < -5.0 && pipe_with(&p, &below, &o).is_ok(), "tube {i}: stops below");
+        let e = pipe_with(&p, &path, &o).err();
+        let met = matches!(e, Some(SweepError::Path(PathError::Contact(..))));
+        assert!(met, "tube {i}: {e:?}");
+    }
+}
+
 /// The last section of a pipe along a spline, against a frame that is followed
 /// with 20,000 double reflections.
 #[test]
