@@ -9,21 +9,23 @@
 
 use super::SketchError;
 use super::arrange::{Edge, Pieces, rect};
-use super::curve::{backing, bend, heading};
+use super::curve::{backing, closest, heading, part};
 use super::nodes::{find, unite};
 use super::tree::{Rect, Tree};
 use crate::TOL;
-use crate::math::{Vec2, asin, sin_cos};
+use crate::math::{Vec2, sin_cos};
 use crate::sweep::contact::cross;
-use crate::sweep::profile::{Segment, Shape, dist, perp};
+use crate::sweep::profile::{Segment, Shape, dist};
 use crate::sweep::spline;
 use std::sync::OnceLock;
 
 pub(super) const NONE: u32 = u32::MAX;
 
 /// Pieces that leave a node at angles that differ by less than this are ordered by
-/// where they are farther out.
-const CLOSE: f64 = 1e-3;
+/// where they are farther out. A touch is known to about sqrt(8 r TOL) along a curve
+/// of radius r, and there it has a slope of sqrt(8 TOL / r). That is below this for
+/// every radius above a ten thousandth.
+const CLOSE: f64 = 0.1;
 
 /// A piece as seen in one direction: twice its number, plus one for the direction
 /// from its second end to its first.
@@ -100,7 +102,19 @@ impl Map {
             tree: OnceLock::new(),
         };
         map.turn_around()?;
+        #[cfg(test)]
+        if std::env::var("SKETCH_TRACE").is_ok() {
+            for v in 0..n {
+                println!("node {v} {:?}: {:?}", map.at[v], &map.out[map.first[v] as usize..map.first[v + 1] as usize]);
+            }
+            for (e, x) in map.edges.iter().enumerate() {
+                println!("edge {e} {:?} curve {} {:?} {:?}", x.ends, x.from[0].curve, heading(&x.seg), backing(&x.seg));
+            }
+        }
         let mut of = map.trace();
+        // Before anything is taken away: with a wrong order around a node, a piece
+        // that is part of a ring can have one loop on both sides.
+        map.count()?;
         // Both sides of a piece are in one loop exactly when taking it away parts
         // the pieces around it, so it bounds nothing. Taking all of these away at
         // once leaves the loops of the others.
@@ -206,35 +220,63 @@ impl Map {
         }
     }
 
-    /// Whether the half `b` leaves the node to the left of `a`. Both start out in
-    /// nearly the same direction, and they do not meet again before they end. So
-    /// their order is the same wherever a small circle around the node cuts them.
+    /// Whether the half `b` leaves the node to the left of `a`.
+    ///
+    /// Both start out in nearly the same direction, and at first they are together
+    /// within the tolerance, where the sign of the gap means nothing. There is no
+    /// other contact before the shorter one ends. So the first place where they are
+    /// apart decides, walking outwards.
     fn left_of(&self, v: usize, a: Half, b: Half) -> Option<bool> {
-        let o = self.at[v];
-        let seg = |h: Half| {
-            let s = &self.edges[h as usize / 2].seg;
-            if h & 1 == 0 { s.clone() } else { s.reversed() }
+        let (s, t) = (&self.edges[a as usize / 2].seg, &self.edges[b as usize / 2].seg);
+        if s.is_line() && t.is_line() {
+            let way = |s: &Segment, h: Half| if h & 1 == 0 { s.b - s.a } else { s.a - s.b };
+            let (d, e) = (way(s, a), way(t, b));
+            let gap = d.cross(e) / d.norm().max(e.norm());
+            // The end of the shorter one is off the other one by this much.
+            return (gap.abs() > 1e-3 * TOL).then_some(gap > 0.0);
+        }
+        if a / 2 == b / 2 {
+            // Both ends of a loop. It comes back on the side where its inside is.
+            return Some((bulge(s) > 0.0) == (a & 1 == 0));
+        }
+        // Of a loop only the half that starts here.
+        let seg = |s: &Segment, h: Half| {
+            let s = if h & 1 == 0 { s.clone() } else { s.reversed() };
+            if s.is_ring() { part(&s, (0.0, 0.5), s.a, s.point_at(0.5))?.pop() } else { Some(s) }
         };
-        let (p, q) = (seg(a), seg(b));
-        let reach = |s: &Segment| {
-            let far = if dist(s.a, s.b) > TOL { dist(s.a, s.b) } else { s.length() / 3.0 };
-            far.min(0.5 / bend(s).max(1e-300))
-        };
-        let far = reach(&p).min(reach(&q));
+        let (p, q) = (seg(s, a)?, seg(t, b)?);
+        let swap = p.length() > q.length();
+        let (p, q) = if swap { (q, p) } else { (p, q) };
         let mut best = 0.0f64;
-        for k in [0.5, 0.95, 0.75, 0.3, 0.15, 0.05] {
-            let r = k * far;
-            let (x, y) = (at_distance(&p, r)? - o, at_distance(&q, r)? - o);
-            let gap = x.cross(y) / r;
+        let mut look = |k: f64| {
+            let x = p.point_at(k);
+            let (u, y) = closest(&q, x);
+            // Beside an end of the other one there is no left and right.
+            if u <= 0.0 || u >= 1.0 {
+                return false;
+            }
+            let ahead = q.point_at((u + 1e-4).min(1.0)) - q.point_at((u - 1e-4).max(0.0));
+            let gap = dist(x, y).copysign(ahead.cross(x - y));
             if gap.abs() > best.abs() {
                 best = gap;
             }
-            if best.abs() > 0.1 * TOL {
-                break;
-            }
+            gap.abs() > TOL
+        };
+        let mut k = 2.0 * TOL / p.length();
+        while k < 0.5 && !look(k) {
+            k *= 2.0;
+        }
+        if k >= 0.5 {
+            let _ = look(0.5) || look(0.7) || look(0.9);
+        }
+        #[cfg(test)]
+        if std::env::var("SKETCH_TRACE").is_ok() {
+            println!("order {v} {a} {b}: swap {swap} best {best:e} k {k}");
         }
         // Rounding decides below this.
-        (best.abs() > 4.0 * f64::EPSILON * (o.x.abs() + o.y.abs() + far)).then_some(best > 0.0)
+        let o = self.at[v];
+        let left = (best > 0.0) == swap;
+        (best.abs() > 1e-3 * TOL + 4.0 * f64::EPSILON * (o.x.abs() + o.y.abs())).then_some(left)
     }
 
     /// Leaves out the loose pieces around every node.
@@ -297,6 +339,33 @@ impl Map {
             self.loops.push((h, area));
         }
         of
+    }
+
+    /// Checks V - E + L = 2 for each connected group.
+    fn count(&self) -> Result<(), SketchError> {
+        let n = self.at.len();
+        let mut up: Vec<u32> = (0..n as u32).collect();
+        for x in &self.edges {
+            unite(&mut up, x.ends[0], x.ends[1]);
+        }
+        let mut count = vec![0i64; n];
+        for v in 0..n {
+            count[find(&mut up, v as u32) as usize] += (self.first[v + 1] > self.first[v]) as i64;
+        }
+        for x in &self.edges {
+            count[find(&mut up, x.ends[0]) as usize] -= 1;
+        }
+        for &(h, _) in &self.loops {
+            count[find(&mut up, self.origin(h)) as usize] += 1;
+        }
+        for &(h, _) in &self.loops {
+            let v = self.origin(h);
+            if count[find(&mut up, v) as usize] != 2 {
+                let curve = self.edges[h as usize / 2].from[0].curve;
+                return Err(SketchError::Tangled(curve, self.at[v as usize]));
+            }
+        }
+        Ok(())
     }
 
     /// Checks the loops of each connected group, and finds the face around it.
@@ -501,7 +570,7 @@ impl Map {
         self.tree().visit(
             |r| r.overlaps(&near),
             |e| {
-                let q = super::curve::closest(&self.edges[e].seg, p).1;
+                let q = closest(&self.edges[e].seg, p).1;
                 if !self.loose[e] && dist(p, q) <= TOL && on.is_none_or(|o| e < o as usize) {
                     on = Some(e as u32);
                 }
@@ -577,46 +646,5 @@ impl Map {
             }
         }
         Ok(said.into_iter().map(|s| s.unwrap_or(false)).collect())
-    }
-}
-
-/// The first point of a segment at the distance `r` from its start.
-fn at_distance(s: &Segment, r: f64) -> Option<Vec2> {
-    match s.shape {
-        Shape::Line => {
-            let l = dist(s.a, s.b);
-            Some(s.a + (s.b - s.a) * (r / l))
-        }
-        Shape::Arc { c, r: radius, sweep } => {
-            let turn = 2.0 * asin(0.5 * r / radius) * sweep.signum();
-            let (sn, cs) = sin_cos(turn);
-            let d = s.a - c;
-            Some(c + d * cs + perp(d) * sn)
-        }
-        _ => {
-            // The distance grows with the share as far as this looks.
-            let (mut lo, mut hi) = (0.0, 1.0f64);
-            let step = r / s.length();
-            let mut k = step.min(1.0);
-            while dist(s.point_at(k), s.a) < r {
-                lo = k;
-                k = 2.0 * k;
-                if k >= 1.0 {
-                    k = 1.0;
-                    if lo == 1.0 {
-                        return None;
-                    }
-                }
-            }
-            hi = hi.min(k);
-            for _ in 0..60 {
-                let m = 0.5 * (lo + hi);
-                if m <= lo || m >= hi {
-                    break;
-                }
-                if dist(s.point_at(m), s.a) < r { lo = m } else { hi = m }
-            }
-            Some(s.point_at(hi))
-        }
     }
 }

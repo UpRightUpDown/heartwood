@@ -332,7 +332,7 @@ fn euler(r: &Regions) {
 
 fn random(rng: &mut Rng, n: usize, m: &Move, kinds: u64) -> Vec<Box<dyn Fn(&mut Sketch)>> {
     let mut out: Vec<Box<dyn Fn(&mut Sketch)>> = Vec::new();
-    let mut p = |rng: &mut Rng| (rng.unit() * 10.0, rng.unit() * 10.0);
+    let p = |rng: &mut Rng| (rng.unit() * 10.0, rng.unit() * 10.0);
     for _ in 0..n {
         let (a, b, c, d) = (p(rng), p(rng), p(rng), p(rng));
         let (r, t, u) = (0.2 + 3.0 * rng.unit(), rng.unit() * TAU, 0.2 + 2.0 * rng.unit());
@@ -417,4 +417,156 @@ fn random_regions_make_good_solids() {
             audit_body(&body).unwrap();
         }
     }
+}
+
+/// Curves with ends, centres and radii on a coarse grid, so that nearly every
+/// sketch has overlaps, touches and many curves through one point. Each number is
+/// moved by up to `blur`.
+fn on_a_grid(rng: &mut Rng, n: usize, m: &Move, blur: f64, kinds: u64) -> Sketch {
+    let mut s = Sketch::on(W);
+    let near = |rng: &mut Rng, size: u64| {
+        (rng.next_u64() % size) as f64 + blur * (2.0 * rng.unit() - 1.0)
+    };
+    while s.len() < n {
+        let mut p = || {
+            let (x, y) = (near(rng, 7), near(rng, 7));
+            m.at(x, y)
+        };
+        let (a, b, c, d) = (p(), p(), p(), p());
+        let r = 1.0 + near(rng, 3);
+        let q = 1.0 + near(rng, 3);
+        let kind = rng.next_u64() % kinds;
+        let same = |p: Vec2, q: Vec2| (p - q).norm() < 0.5;
+        if same(a, b) || same(b, c) || same(a, c) || same(c, d) {
+            continue;
+        }
+        match kind {
+            0 | 1 => s.line(a, b),
+            2 => s.circle(a, r),
+            3 => {
+                let area = (b - a).cross(c - a);
+                if area.abs() < 0.5 {
+                    continue;
+                }
+                s.arc_through(a, b, c)
+            }
+            4 => s.ellipse(a, (r, q), m.angle()),
+            5 => s.bezier(&[a, b, c]),
+            _ => s.bezier(&[a, b, c, d]),
+        };
+        if matches!(s.error, Some(SketchError::Curve(_, Fault::Cusp))) {
+            // Some control points on the grid give a cusp.
+            s.error = None;
+            s.curves -= 1;
+        }
+    }
+    s
+}
+
+/// What is wrong with the regions of a sketch, as one word and the whole story.
+fn fault_of(s: &Sketch) -> Option<(String, String)> {
+    let r = match s.regions() {
+        // Four points on the grid can give a cusp on the way.
+        Err(SketchError::Curve(_, Fault::Cusp)) => return None,
+        Err(e) => {
+            let name = format!("{e:?}");
+            return Some((name.split('(').next().unwrap().into(), e.to_string()));
+        }
+        Ok(r) => r,
+    };
+    euler(&r);
+    for i in 0..r.len() {
+        match r.profile(i) {
+            Err(e) => return Some(("Profile".into(), format!("region {i}: {e}"))),
+            Ok(p) if (p.area() - r.area(i)).abs() > 1e-6 => {
+                return Some(("Area".into(), format!("region {i}: {} {}", p.area(), r.area(i))));
+            }
+            Ok(_) => {}
+        }
+    }
+    None
+}
+
+/// Takes away curves as long as the fault stays.
+fn reduced(s: &Sketch, fault: &str) -> Sketch {
+    let mut s = s.clone();
+    let mut k = 0;
+    while k < s.segs.len() {
+        let mut t = s.clone();
+        t.segs.remove(k);
+        if fault_of(&t).is_some_and(|f| f.0 == fault) { s = t } else { k += 1 }
+    }
+    s
+}
+
+#[test]
+fn sketches_on_a_grid_survive_overlaps_and_touches() {
+    let number = |name: &str, or: u64| std::env::var(name).map_or(or, |x| x.parse().unwrap());
+    let count = number("SKETCH_ROUNDS", 400) as usize;
+    let tell = number("SKETCH_TELL", 0) as usize;
+    let mut rng = Rng::new(number("SKETCH_SEED", 22));
+    let mut refused = std::collections::BTreeMap::<String, usize>::new();
+    for round in 0..count {
+        let kinds = [2, 4, 5, 7][round % 4];
+        let blur = [0.0, 1e-12, 1e-9, 1e-8, 5e-8, 1e-7, 1e-6, 1e-4][round / 4 % 8];
+        let m = moves()[round / 32 % 4];
+        let n = 4 + (rng.next_u64() % 12) as usize;
+        let s = on_a_grid(&mut rng, n, &m, blur, kinds);
+        let Some((name, story)) = fault_of(&s) else { continue };
+        let seen = refused.entry(format!("{name} {blur:e} {kinds}")).or_default();
+        *seen += 1;
+        if *seen <= tell {
+            let small = reduced(&s, &name);
+            println!("{round} {name} kinds {kinds} blur {blur:e}: {story}");
+            println!("    now: {:?}", fault_of(&small).map(|f| f.1));
+            for x in &small.segs {
+                match &x.shape {
+                    crate::sweep::Shape::Spline(c) => {
+                        println!("    {:?}", c.control_points().iter().map(|h| (h[0], h[1])).collect::<Vec<_>>())
+                    }
+                    shape => println!("    {:?} {:?} {shape:?}", (x.a.x, x.a.y), (x.b.x, x.b.y)),
+                }
+            }
+        }
+    }
+    println!("{refused:#?}");
+    assert!(refused.values().sum::<usize>() * 100 <= count, "{refused:#?}");
+}
+
+#[test]
+fn trace_one() {
+    let mut s = Sketch::on(W);
+    match std::env::var("CASE").as_deref() {
+        Ok("0") => {
+            s.line((-3000.0, 5001.0), (-3004.0, 5001.0));
+            s.bezier(&[(-3004.0, 5005.0), (-3001.0, 5001.0), (-3000.0, 5000.0), (-3002.0, 5002.0)]);
+            s.line((-3002.0, 5004.0), (-3002.0, 5001.0));
+        }
+        Ok("1") => {
+            s.arc_around((-3004.000000008158, 5000.999999997849), (-3001.9999995226394, 5000.999999997849), (-3001.9999995226394, 5000.999999997849), Turn::Left);
+            s.ellipse((-3003.9999994450964, 5001.000000703316), (2.0000006095724796, 1.9999991338619374), PI / 2.0);
+        }
+        Ok("2") => {
+            s.line((10.340335702812432, -9.43437589724436), (9.847876155779867, -7.253210077700568));
+            s.bezier(&[(6.709713305380945, -11.629502305989888), (13.000000084343881, -6.999999993782241), (10.340335713411639, -9.434375748213554)]);
+            s.line((12.521501407119471, -8.941916289317248), (9.608626889689573, -8.22416839752577));
+        }
+        Ok("3") => {
+            s.ellipse((6.709645247324156, -11.629406508781312), (0.9999502768288878, 1.0000881339088874), crate::math::atan2(0.23924932921398243, -0.9709581651495905));
+            s.arc_around((8.763002779584289, -9.186127207433405), (10.087093082990659, -6.282150285445031), (10.832798073661515, -11.615580754145427), Turn::Left);
+            s.circle((6.709596370279482, -11.629560894622063), 1.0000546963133452);
+        }
+        Ok("4") => {
+            s.ellipse((5.000000001623247, 1.9999999800570374), (1.9999999884913298, 1.9999999362646732), 0.0);
+            s.circle((4.99999991964979, 3.0000000080604408), 3.0000000170118817);
+            s.circle((3.9999999656018557, -8.323407711739852e-8), 1.0000000331035763);
+        }
+        Ok("5") => {
+            s.circle((-3001.999999951029, 5002.000000035637), 0.9999999848560037);
+            s.circle((-3004.000000018793, 5000.999999931913), 1.9999999893657332);
+            s.line((-3001.9999999325064, 5000.999999957142), (-2999.9999999876027, 5001.999999959175));
+        }
+        _ => {}
+    }
+    println!("{:?}", fault_of(&s));
 }

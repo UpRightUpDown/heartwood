@@ -183,6 +183,11 @@ fn arc(a: Vec2, b: Vec2, c: Vec2, r: f64, sweep: f64, id: SegmentId) -> Option<C
         let c = a - d * (r / d.norm());
         return Some(make(c, dist(a, c), TAU * way));
     }
+    if sweep.abs() < 1.0 && sq(sweep) * r <= 8.0 * EXACT {
+        // As straight as rounding can tell. The ends of so short a piece may have
+        // moved to a place where no arc of this size joins them.
+        return Some(smallvec![Segment::line(a, b, id)]);
+    }
     let (m, d) = (a.lerp(b, 0.5), b - a);
     let l = d.norm();
     let u = d / l;
@@ -276,20 +281,4 @@ fn away<'a>(points: impl Iterator<Item = &'a [f64; 4]>) -> Vec2 {
         }
     }
     last
-}
-
-/// Largest curvature of a segment, rounded up.
-pub(super) fn bend(s: &Segment) -> f64 {
-    match s.shape {
-        Shape::Line => 0.0,
-        Shape::Arc { r, .. } => 1.0 / r,
-        Shape::Ellipse { a, b, .. } => a.max(b) / sq(a.min(b)),
-        Shape::Spline(_) => {
-            // Only used to choose a place to look at, so a guess will do.
-            let turn = heading(s);
-            let back = backing(s);
-            let l = dist(s.a, s.b).max(EXACT);
-            4.0 * atan2(turn.cross(-back), turn.dot(-back)).abs() / l
-        }
-    }
 }

@@ -10,6 +10,8 @@
 //!   if an end of one curve is known to lie on the other here, that is the only one.
 //! - Both start at a common end and leave to opposite sides. That end is the only
 //!   contact.
+//! - Both run along one direction, and the differences of their control points show
+//!   that they are apart, or together, all the way.
 //! - Both are straight to a small part of the tolerance. For two straight pieces the
 //!   stretch in which they are together has a formula.
 //!
@@ -21,8 +23,9 @@ use super::meet::{Hit, NO_END, Touch};
 use super::{Fault, SketchError};
 use crate::TOL;
 use crate::math::vec::vec2;
-use crate::math::{Vec2, atan2, sin_cos};
-use crate::sweep::profile::{Segment, Shape, dist, norm2};
+use crate::math::poly::find_root;
+use crate::math::{Vec2, atan2, powf, powi, sin_cos};
+use crate::sweep::profile::{Segment, Shape, dist, norm2, perp};
 use crate::sweep::spline::{self, Fan, Net, halves, place};
 use smallvec::{SmallVec, smallvec};
 use std::f64::consts::PI;
@@ -35,6 +38,11 @@ const STRAIGHT: f64 = 0.05 * TOL;
 
 /// Pieces of this size are not cut any further.
 const SMALL: f64 = 0.01 * TOL;
+
+/// Two curves that are together for longer than this without an end share a piece,
+/// and shorter ones a point. Circles with a radius of 1 m that touch are together for
+/// about 0.03 mm.
+const LONG: f64 = 0.1;
 
 /// Pairs of pieces that may be looked at for two curves. A crossing takes about ten
 /// and a touch a few hundred. Only curves that run side by side take more.
@@ -322,6 +330,22 @@ pub(super) fn meet(
         let (u, v) = (sp.to_share(x.best[0]), sq.to_share(x.best[1]));
         let ends = x.t.map(|t| p.point_at(sp.to_share(t.clamp(0.0, 1.0))));
         let wide = 0.5 * dist(ends[0], ends[1]);
+        if wide > 0.5 * LONG {
+            // They run together for a while. Each end of the stretch gets a node, and
+            // what is between becomes one piece.
+            let same = {
+                let q = |k: usize| q.point_at(sq.to_share(x.s[k].clamp(0.0, 1.0)));
+                dist(ends[0], q(0)) <= dist(ends[0], q(1))
+            };
+            for k in 0..2 {
+                let u = sp.to_share(x.t[k].clamp(0.0, 1.0));
+                let v = sq.to_share(x.s[if same { k } else { 1 - k }].clamp(0.0, 1.0));
+                let (a, b) = (p.point_at(u), q.point_at(v));
+                let off = 0.5 * dist(a, b);
+                out.push(Hit { i, j, u, v, at: a.lerp(b, 0.5), wide: TOL, off, end: NO_END });
+            }
+            continue;
+        }
         out.push(Hit { i, j, u, v, at: x.at, wide, off: 0.5 * x.gap, end: NO_END });
     }
     Ok(())
@@ -349,6 +373,9 @@ pub(super) fn alone(
     let mut single: Vec<Bit> = Vec::new();
     for (k, x) in all.iter().enumerate() {
         single.push(x.clone());
+        if all.get(k + 1).is_some_and(|y| turns_back(x, y)) {
+            return Err(SketchError::Curve(s.id.wire, Fault::Cusp));
+        }
         for y in &all[k + 1..] {
             if gap(x, y) <= TOL {
                 todo.push((x.clone(), y.clone()));
@@ -363,6 +390,9 @@ pub(super) fn alone(
             return Err(SketchError::Curve(s.id.wire, Fault::Cusp));
         }
         let [l, r] = x.split();
+        if turns_back(&l, &r) {
+            return Err(SketchError::Curve(s.id.wire, Fault::Cusp));
+        }
         todo.push((l.clone(), r.clone()));
         single.extend([l, r]);
     }
@@ -386,6 +416,12 @@ pub(super) fn alone(
         let start = x.t[0] <= pad;
         let end = x.s[1] >= 1.0 - pad;
         if x.t[1] + pad >= x.s[0] || start && end {
+            // The two sides of a hairpin that is narrower than the tolerance.
+            let ends = [x.t[0], x.s[1]].map(|t| s.point_at(t.clamp(0.0, 1.0)));
+            let middle = s.point_at(if start && end { 0.0 } else { x.s[0].clamp(0.0, 1.0) });
+            if !(start && end) && ends.iter().all(|&e| dist(e, middle) > 100.0 * TOL) {
+                return Err(SketchError::Curve(s.id.wire, Fault::Cusp));
+            }
             continue;
         }
         let (mut hit, wide) = {
@@ -409,6 +445,14 @@ pub(super) fn alone(
     Ok(())
 }
 
+/// Whether the second piece goes back the way that the first one came.
+fn turns_back(x: &Bit, y: &Bit) -> bool {
+    let n = x.net.len();
+    let d = place(&x.net[n - 1]) - place(&x.net[n - 2]);
+    let e = place(&y.net[1]) - place(&y.net[0]);
+    d.dot(e) <= 0.0
+}
+
 /// Decides about two pieces, or cuts one of them.
 fn look(x: Bit, y: Bit, known: &[Known], todo: &mut Vec<(Bit, Bit)>, found: &mut Vec<Stretch>) {
     if gap(&x, &y) > TOL {
@@ -425,7 +469,17 @@ fn look(x: Bit, y: Bit, known: &[Known], todo: &mut Vec<(Bit, Bit)>, found: &mut
     let (lo, hi) = (y.fan.lo - x.fan.hi, y.fan.hi - x.fan.lo);
     let lo_turned = lo - (lo / PI).floor() * PI;
     if lo_turned > 1e-9 && lo_turned + (hi - lo) < PI - 1e-9 {
-        if here().next().is_some() {
+        if let Some(k) = here().next() {
+            // Around that end they are together, perhaps up to the next piece.
+            let sine = sin_cos(lo_turned.min(PI - lo_turned - (hi - lo))).0;
+            let r = 2.0 * TOL / sine;
+            let part = |x: &Bit, t: f64| {
+                let r = r / x.size().max(TOL) * (x.t1 - x.t0);
+                [(t - r).max(x.t0), (t + r).min(x.t1)]
+            };
+            let at = p[0];
+            let (t, s) = (part(&x, k.t), part(&y, k.s));
+            found.push(Stretch { t, s, best: [k.t, k.s], at, gap: 0.0, crosses: true });
             return;
         }
         if let Some((a, b, at)) = crossing(&x, &y) {
@@ -456,10 +510,18 @@ fn look(x: Bit, y: Bit, known: &[Known], todo: &mut Vec<(Bit, Bit)>, found: &mut
         {
             return;
         }
-        if x.off.max(y.off) <= STRAIGHT {
-            found.extend(side_by_side(&x, &y));
+    }
+    if x.off.max(y.off) <= STRAIGHT {
+        found.extend(side_by_side(&x, &y));
+        return;
+    }
+    match along(&x, &y) {
+        Along::Apart => return,
+        Along::Together(s) => {
+            found.push(s);
             return;
         }
+        Along::Unknown => {}
     }
     let (m, n) = (x.size(), y.size());
     if m.max(n) <= SMALL {
@@ -481,6 +543,121 @@ fn look(x: Bit, y: Bit, known: &[Known], todo: &mut Vec<(Bit, Bit)>, found: &mut
     } else {
         y.split().into_iter().for_each(|y| todo.push((x.clone(), y)));
     }
+}
+
+enum Along {
+    Apart,
+    Together(Stretch),
+    Unknown,
+}
+
+/// Compares two pieces that run along one direction `e`, as graphs over it.
+///
+/// Both are cut to the range that they share. With as many control points each and
+/// the same weights, the difference of the heights is a mean of the differences of
+/// the control points. A shift along `e` between two points that belong together
+/// adds the shift times the slope, and different weights add their difference times
+/// the size.
+fn along(x: &Bit, y: &Bit) -> Along {
+    let [a, b] = x.ends();
+    let l = dist(a, b);
+    let (fx, fy) = (x.fan, y.fan);
+    if l == 0.0 || fx.width() > 0.5 {
+        return Along::Unknown;
+    }
+    let e = (b - a) / l;
+    // The other one may run backwards.
+    let [c, d] = y.ends();
+    let back = (d - c).dot(e) < 0.0;
+    let fy = if back { fy.turned(PI) } else { fy };
+    let both = fx.with(&fy);
+    if both.width() > 0.6 {
+        return Along::Unknown;
+    }
+    let slope = {
+        let own = atan2(e.y, e.x);
+        let f = both.near(&Fan { lo: own, hi: own });
+        (f.hi - own).max(own - f.lo)
+    };
+    let (sn, cs) = sin_cos(slope);
+    let (c, d) = if back { (d, c) } else { (c, d) };
+    let (lo, hi) = ((c - a).dot(e).max(0.0), (d - a).dot(e).min(l));
+    if lo > hi + TOL {
+        return Along::Apart;
+    }
+    if hi - lo < 0.05 * l.min((d - c).dot(e)) {
+        return Along::Unknown;
+    }
+    // The fraction at which a piece reaches the height `h` along `e`.
+    let reach = |net: &Net, h: f64| {
+        let at = |k: f64| jet(net, k);
+        let [p, q] = [at(0.0)[0], at(1.0)[0]].map(|p| (p - a).dot(e) - h);
+        // Within rounding of an end, that end.
+        for (v, k) in [(p, 0.0), (q, 1.0)] {
+            if v.abs() <= 1e-3 * STRAIGHT {
+                return k;
+            }
+        }
+        if p * q > 0.0 {
+            return if p.abs() < q.abs() { 0.0 } else { 1.0 };
+        }
+        find_root(|k| (at(k)[0] - a).dot(e) - h, 0.0, p, 1.0, q)
+    };
+    let part = |z: &Bit| {
+        let (k0, k1) = (reach(&z.net, lo), reach(&z.net, hi));
+        (k0 != k1).then(|| z.clip(z.at(k0.min(k1)), z.at(k0.max(k1))))
+    };
+    let (Some(p), Some(q)) = (part(x), part(y)) else { return Along::Unknown };
+    let (mut f, mut g) = (p.net.clone(), q.net.clone());
+    if back {
+        g.reverse();
+    }
+    while f.len() < g.len() {
+        f = raised(&f);
+    }
+    while g.len() < f.len() {
+        g = raised(&g);
+    }
+    let (wf, wg) = (even_weights(&f), even_weights(&g));
+    let n = perp(e);
+    let (mut low, mut high, mut shift, mut heavy) = (f64::INFINITY, f64::NEG_INFINITY, 0.0, 0.0);
+    for i in 0..f.len() {
+        let d = place(&f[i]) - place(&g[i]);
+        let h = d.dot(n);
+        (low, high) = (h.min(low), h.max(high));
+        shift = d.dot(e).abs().max(shift);
+        heavy = (wf[i] / wg[i] - 1.0).abs().max(heavy);
+    }
+    let slack = shift * sn / cs + 2.0 * heavy * p.size().max(q.size());
+    if (low - slack).max(-high - slack) * cs > TOL {
+        return Along::Apart;
+    }
+    if (high + slack).max(slack - low) > TOL {
+        return Along::Unknown;
+    }
+    let (u, v) = (jet(&p.net, 0.5)[0], jet(&q.net, 0.5)[0]);
+    let (k, w) = on_chord(u, q.ends()[0], q.ends()[1]);
+    let near = if q.off <= TOL { w } else { v };
+    Along::Together(Stretch {
+        t: [p.t0, p.t1],
+        s: [q.t0, q.t1],
+        best: [p.at(0.5), q.at(if q.off <= TOL { k } else { 0.5 })],
+        at: u.lerp(near, 0.5),
+        gap: high.max(-low),
+        crosses: false,
+    })
+}
+
+/// The weights of a piece after a change of its parameter that makes the first and
+/// the last one equal to 1. The curve stays what it is.
+fn even_weights(net: &Net) -> SmallVec<[f64; 6]> {
+    let n = net.len() - 1;
+    let (a, b) = (net[0][2], net[n][2]);
+    if a == b {
+        return net.iter().map(|h| h[2] / a).collect();
+    }
+    let k = powf(a / b, 1.0 / n as f64);
+    net.iter().enumerate().map(|(i, h)| h[2] / a * powi(k, i as u32)).collect()
 }
 
 /// The crossing of two pieces that cross at most once, as fractions of them.

@@ -105,6 +105,16 @@ fn round(
 ) -> Result<(Pieces, bool), SketchError> {
     let curve = |i: u32| from[i as usize][0].curve;
     let hits = contacts(segs)?;
+    #[cfg(test)]
+    if std::env::var("SKETCH_TRACE").is_ok() {
+        println!("round with {} segments", segs.len());
+        for s in segs {
+            println!("  {:?} {:?} {:?}", s.id, s.a, s.b);
+        }
+        for h in &hits {
+            println!("  {h:?}");
+        }
+    }
     // The ends come first, two for each segment, and then the contacts.
     let mut points: Vec<Vec2> = Vec::with_capacity(2 * segs.len() + hits.len());
     points.extend(segs.iter().flat_map(|s| [s.a, s.b]));
@@ -113,7 +123,19 @@ fn round(
     // Every end that lies on a curve is that end, whatever its number.
     let inner: Vec<u32> = hits.iter().filter(|h| h.end == NO_END).map(|h| h.i).collect();
     let name = |p: u32| curve(if p < ends { p / 2 } else { inner[(p - ends) as usize] });
-    let nodes = nodes::group(&points, name)?;
+    let mut pairs: Vec<(u32, u32)> = Vec::new();
+    for h in hits.iter().filter(|h| h.end != NO_END) {
+        // Next to an end of the other curve it is that end. Otherwise three points
+        // that are a little farther apart than the tolerance could send each piece
+        // between two of them around the third, again and again.
+        let s = &segs[h.j as usize];
+        let side = (dist(h.at, s.b) < dist(h.at, s.a)) as u32;
+        let d = dist(h.at, if side == 0 { s.a } else { s.b });
+        if d <= 1.5 * TOL || d <= 4.0 * TOL && s.length() <= 4.0 * TOL {
+            pairs.push((2 * h.i + h.end as u32, 2 * h.j + side));
+        }
+    }
+    let nodes = nodes::group(&points, &pairs, name)?;
     let mut again = false;
 
     // Where each segment is cut, sorted by segment.
@@ -168,7 +190,15 @@ fn round(
             let ends = [last.node, stop.node];
             let near = 2.0 * (last.wide + stop.wide) + 100.0 * TOL;
             again |= last.wide + stop.wide > 0.0 && (stop.u - last.u) * long <= near;
-            if ends[0] == ends[1] && s.is_line() {
+            // A line does not come back, and an arc only after a whole turn.
+            let back = match s.shape {
+                Shape::Line => false,
+                Shape::Arc { sweep, .. } | Shape::Ellipse { sweep, .. } => {
+                    (stop.u - last.u) * sweep.abs() > 1.0
+                }
+                Shape::Spline(_) => true,
+            };
+            if ends[0] == ends[1] && !back {
                 last = stop;
                 continue;
             }

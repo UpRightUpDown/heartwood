@@ -4,6 +4,7 @@ use super::SketchError;
 use super::curve::{noise, part};
 use super::map::{Half, Map, NONE};
 use super::nodes::{find, unite};
+use crate::TOL;
 use crate::math::{Frame, Vec2};
 use crate::sweep::profile::{
     Profile, Segment, SegmentId, Wire, dist, join_up, open_corner, signed_area,
@@ -93,7 +94,13 @@ pub(super) fn outline(
         last = lump;
         let first = segs.len();
         join_up(&own, &mut segs);
-        own.clear();
+        // Joining two arcs moves their centre along the chord of both, and by a lot
+        // if that is very short. Such arcs stay two.
+        let size: f64 = own.iter().map(|s| s.length()).sum();
+        if (signed_area(&segs[first..]) - signed_area(&own)).abs() > 0.1 * TOL * size {
+            segs.truncate(first);
+            segs.append(&mut own);
+        }
         open_corner(&mut segs, first);
         out.push(Wire { first: first as u32, len: (segs.len() - first) as u32, hole });
     }

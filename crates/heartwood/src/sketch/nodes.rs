@@ -61,8 +61,13 @@ pub(super) fn unite(up: &mut [u32], a: u32, b: u32) {
     up[a.max(b) as usize] = a.min(b);
 }
 
-/// Groups the points. `name` tells which curve a point belongs to.
-pub(super) fn group(points: &[Vec2], name: impl Fn(u32) -> u32) -> Result<Nodes, SketchError> {
+/// Groups the points. `pairs` are one point each, whatever their distance. `name`
+/// tells which curve a point belongs to.
+pub(super) fn group(
+    points: &[Vec2],
+    pairs: &[(u32, u32)],
+    name: impl Fn(u32) -> u32,
+) -> Result<Nodes, SketchError> {
     let n = points.len();
     let mask = (2 * n + 1).next_power_of_two() - 1;
     let mut table = Table { slots: vec![(0, 0, NONE); mask + 1], mask };
@@ -72,6 +77,10 @@ pub(super) fn group(points: &[Vec2], name: impl Fn(u32) -> u32) -> Result<Nodes,
     let mut before = vec![NONE; n];
     // Points that were joined with one at another place.
     let mut moved: Vec<u32> = Vec::new();
+    for &(i, j) in pairs {
+        unite(&mut up, i, j);
+        moved.extend([i, j]);
+    }
     for (i, &p) in points.iter().enumerate() {
         let i = i as u32;
         let (x, y) = (p.x / CELL, p.y / CELL);
