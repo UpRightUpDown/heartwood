@@ -16,7 +16,13 @@ use heartwood_capi::types::*;
 use heartwood_capi::{body::*, file::*, measure::*, mesh::*, topology::*};
 use std::ffi::CStr;
 use std::mem::MaybeUninit;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+
+/// Lets one test at a time run, because the memory of all of them is counted together.
+fn alone() -> MutexGuard<'static, ()> {
+    static ONE: Mutex<()> = Mutex::new(());
+    ONE.lock().unwrap_or_else(PoisonError::into_inner)
+}
 
 fn made<T: Object>(make: impl FnOnce(OutHandle<T>) -> HwStatus) -> Result<Handle<T>, String> {
     let mut slot = Handle::<T>::NULL;
@@ -64,13 +70,14 @@ fn plate() -> Body {
 
 #[test]
 fn a_thousand_moves_take_hardly_any_memory() {
+    let _alone = alone();
     let one = object(&plate());
     let (copies, bytes) = memory::peak(|| -> Vec<_> {
         (0..1000).map(|i| made(|out| hw_translate(one, i as f64, 0.0, 0.0, out)).unwrap()).collect()
     });
     // A copy of the plate itself takes about 16,000. A move takes its place and its
     // number, and the table of numbers doubles when it is full.
-    assert!(bytes < 1000 * 800, "{bytes}");
+    assert!(bytes < 1000 * 400, "{bytes}");
     let (sum, bytes) = memory::peak(|| {
         copies.iter().map(|&c| got::<HwMass>(|out| hw_mass(c, out)).volume).sum::<f64>()
     });
@@ -82,6 +89,7 @@ fn a_thousand_moves_take_hardly_any_memory() {
 /// Turned, mirrored and scaled copies answer as bodies do that were really moved.
 #[test]
 fn a_copy_answers_as_its_own_body() {
+    let _alone = alone();
     let b = plate();
     let one = object(&b);
     let mut rng = Rng::new(9);
@@ -126,6 +134,7 @@ fn a_copy_answers_as_its_own_body() {
 /// A place out of reach is refused by the move itself, and a place near the edge is not.
 #[test]
 fn a_move_is_refused_when_it_leaves_the_reach() {
+    let _alone = alone();
     let one = object(&block(&Frame::WORLD, vec3(10.0, 10.0, 10.0)));
     let far = |x: f64| made(|out| hw_translate(one, x, 0.0, 0.0, out));
     assert!(far(9.99e6).is_ok());
@@ -149,6 +158,7 @@ fn a_move_is_refused_when_it_leaves_the_reach() {
 /// STEP files and tags keep what copies share.
 #[test]
 fn copies_stay_copies_in_a_file_and_after_a_tag() {
+    let _alone = alone();
     let one = object(&plate());
     let tagged = {
         // SAFETY: null stands for all faces.
