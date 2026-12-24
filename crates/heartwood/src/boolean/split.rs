@@ -130,7 +130,7 @@ fn split_face(ar: &Arrangement, f: usize) -> Result<Vec<Frag>, BooleanError> {
         .iter()
         .map(|c| {
             let fins = c.iter().map(|&(p, fwd)| (ar.pieces[p as usize].geom.clone(), fwd));
-            Arc::new(LoopChart::new(&surface, fins))
+            Arc::new(LoopChart::new(&surface, face.sense, fins))
         })
         .collect();
 

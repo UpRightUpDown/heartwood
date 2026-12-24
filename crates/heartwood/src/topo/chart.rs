@@ -41,6 +41,9 @@ struct Seg {
     fin: u32,
 }
 
+/// Stands for the edge of a segment that lies in the apex of a cone.
+const TURN: u32 = u32::MAX;
+
 /// One loop in surface parameters.
 #[derive(Debug)]
 pub struct LoopChart {
@@ -115,15 +118,18 @@ impl Coords<'_> {
 }
 
 impl LoopChart {
+    /// `sense` is that of the face: whether its outward normal is the natural
+    /// normal of the surface.
     pub fn new(
         surface: &Surface,
+        sense: bool,
         fins: impl IntoIterator<Item = (Arc<EdgeGeom>, bool)>,
     ) -> LoopChart {
         let fins: Vec<_> = fins.into_iter().collect();
         let bbox = fins.iter().fold(Aabb::EMPTY, |b, f| b.union(f.0.bbox));
-        let segs = build(Coords { s: surface, swap: false }, &fins);
+        let segs = build(Coords { s: surface, swap: false }, sense, &fins);
         let swapped = if matches!(surface, Surface::Torus { .. }) {
-            build(Coords { s: surface, swap: true }, &fins)
+            build(Coords { s: surface, swap: true }, sense, &fins)
         } else {
             Vec::new()
         };
@@ -149,17 +155,27 @@ impl LoopChart {
             if c.a_periodic() && (x - y).abs() > PI {
                 continue;
             }
+            if s.fin == TURN {
+                out.push(Hit { b: s.b0, lp, up: y > x });
+                continue;
+            }
             let geom = &self.fins[s.fin as usize].0;
+            // Work along the curve whatever way the loop runs, so that two loops
+            // on both sides of one edge get the very same number.
+            let (t0, t1) = if s.t0 < s.t1 { (s.t0, s.t1) } else { (s.t1, s.t0) };
             let t = match &geom.curve {
-                Curve::Line { .. } if c.s.is_plane() => s.t0 + (s.t1 - s.t0) * (x / (x - y)),
+                Curve::Line { o, d } if c.s.is_plane() => {
+                    let fx = c.s.frame().x;
+                    (-c.off(*o, a0) / d.dot(fx)).clamp(t0, t1)
+                }
                 curve => {
                     let f = |t: f64| c.off(curve.eval(t), a0);
-                    let (f0, f1) = (f(s.t0), f(s.t1));
+                    let (f0, f1) = (f(t0), f(t1));
                     if f0 == 0.0 || (f0 > 0.0) == (f1 > 0.0) {
                         // Rounding at an end: the column passes through it.
-                        if x.abs() < y.abs() { s.t0 } else { s.t1 }
+                        if f0.abs() < f1.abs() { t0 } else { t1 }
                     } else {
-                        find_root(f, s.t0, f0, s.t1, f1)
+                        find_root(f, t0, f0, t1, f1)
                     }
                 }
             };
@@ -187,7 +203,7 @@ impl LoopChart {
 }
 
 /// Cuts the fins of a loop into pieces that are monotone in `a`.
-fn build(c: Coords, fins: &[(Arc<EdgeGeom>, bool)]) -> Vec<Seg> {
+fn build(c: Coords, sense: bool, fins: &[(Arc<EdgeGeom>, bool)]) -> Vec<Seg> {
     let mut segs: Vec<Seg> = Vec::with_capacity(fins.len() + 2);
     let apex = c.s.apex();
     for (i, (g, fwd)) in fins.iter().enumerate() {
@@ -264,7 +280,8 @@ fn build(c: Coords, fins: &[(Arc<EdgeGeom>, bool)]) -> Vec<Seg> {
             let (mut a, b) = c.at(p);
             // The angle at an apex is that of the ruling that runs into it.
             if apex.is_some_and(|x| x.dist2(p) < 1e-14) {
-                a = c.at(g.curve.eval(0.5 * (g.t0 + g.t1))).0;
+                let k = if t - g.t0 < g.t1 - t { 1e-4 } else { -1e-4 };
+                a = c.at(g.curve.eval(t + k * (g.t1 - g.t0))).0;
             }
             (a, b)
         };
@@ -286,7 +303,55 @@ fn build(c: Coords, fins: &[(Arc<EdgeGeom>, bool)]) -> Vec<Seg> {
         let l = segs.len() - 1;
         join(c, &mut segs, l, 0);
     }
+    if let Some(x) = apex {
+        turn_at_apex(c, sense, x, fins, &mut segs);
+    }
     segs
+}
+
+/// A loop that passes through the apex of a cone turns there from one ruling
+/// to another. The turn becomes a stretch of boundary at the height of the
+/// apex, with the face above it.
+fn turn_at_apex(
+    c: Coords,
+    sense: bool,
+    apex: Point,
+    fins: &[(Arc<EdgeGeom>, bool)],
+    segs: &mut Vec<Seg>,
+) {
+    let n = segs.len();
+    let mut i = 0;
+    while i < segs.len() {
+        let j = (i + 1) % segs.len();
+        let (s, r) = (segs[i], segs[j]);
+        let p = if s.fin == TURN { None } else { Some(fins[s.fin as usize].0.curve.eval(s.t1)) };
+        if n > 1 && r.fin != TURN && p.is_some_and(|p| p.dist2(apex) < 1e-14) && s.a1 != r.a0 {
+            let way = if sense { 1.0 } else { -1.0 };
+            let d = (r.a0 - s.a1) * way;
+            let d = d - (d / TAU).floor() * TAU;
+            let m = (d / 1.6).ceil().max(1.0) as usize;
+            let at = |k: usize| match k {
+                0 => s.a1,
+                k if k == m => r.a0,
+                k => angle_diff(s.a1 + way * d * k as f64 / m as f64, 0.0),
+            };
+            for k in 0..m {
+                let seg = Seg {
+                    a0: at(k),
+                    a1: at(k + 1),
+                    da: way * d / m as f64,
+                    b0: s.b1,
+                    b1: s.b1,
+                    t0: 0.0,
+                    t1: 0.0,
+                    fin: TURN,
+                };
+                segs.insert(i + 1 + k, seg);
+            }
+            i += m;
+        }
+        i += 1;
+    }
 }
 
 fn push_split(
@@ -349,6 +414,17 @@ impl Chart {
             l.column(self.coords(swap), a0, i as u32, &mut out);
         }
         out
+    }
+
+    /// The hits of a column from low to high. Where two loops run along one
+    /// edge, the one with the face below it comes first.
+    fn sorted_column(&self, a0: f64, swap: bool) -> SmallVec<[Hit; 16]> {
+        let mut hits = self.column(a0, swap);
+        hits.sort_unstable_by(|x, y| {
+            let above = |h: &Hit| self.inside_above(h.up, swap);
+            x.b.total_cmp(&y.b).then(above(x).cmp(&above(y)))
+        });
+        hits
     }
 
     pub fn contains(&self, p: Point) -> bool {
@@ -447,8 +523,7 @@ impl Chart {
         }
         let mut best: Option<(f64, Point)> = None;
         let mut try_column = |a: f64, swap: bool| {
-            let mut hits = self.column(a, swap);
-            hits.sort_unstable_by(|x, y| x.b.total_cmp(&y.b));
+            let hits = self.sorted_column(a, swap);
             let n = hits.len();
             for i in 0..n {
                 if !self.inside_above(hits[i].up, swap) {
@@ -528,8 +603,7 @@ impl Chart {
                 for swap in [false, true] {
                     let segs = l.segs(swap);
                     for s in segs.iter().step_by((segs.len() / 5).max(1)) {
-                        let mut hits = self.column(s.a0 + 0.4871 * s.da, swap);
-                        hits.sort_unstable_by(|x, y| x.b.total_cmp(&y.b));
+                        let hits = self.sorted_column(s.a0 + 0.4871 * s.da, swap);
                         let m = hits.len();
                         for k in 0..m {
                             if hits[k].lp == i as u32 {
@@ -543,9 +617,11 @@ impl Chart {
             }
         } else {
             for (i, l) in self.loops.iter().enumerate() {
-                let Some(a) = self.lowest(l) else { continue };
-                let mut hits = self.column(a, false);
-                hits.sort_unstable_by(|x, y| x.b.total_cmp(&y.b));
+                // Any column that crosses the loop will do. The middle of its
+                // widest segment is the furthest from doubtful cases.
+                let widest = l.segs.iter().max_by(|x, y| x.da.abs().total_cmp(&y.da.abs()));
+                let Some(a) = widest.map(|s| s.a0 + 0.4871 * s.da) else { continue };
+                let hits = self.sorted_column(a, false);
                 let Some(k) = hits.iter().position(|h| h.lp == i as u32) else { continue };
                 if self.inside_above(hits[k].up, false) {
                     continue;
@@ -560,32 +636,7 @@ impl Chart {
     /// The loop directly below a point in its column.
     pub fn loop_below(&self, p: Point) -> Option<u32> {
         let (a, b) = self.coords(false).at(p);
-        self.column(a, false)
-            .iter()
-            .filter(|h| h.b < b)
-            .max_by(|x, y| x.b.total_cmp(&y.b))
-            .map(|h| h.lp)
-    }
-
-    /// Column through (nearly) the lowest point of a loop.
-    fn lowest(&self, l: &LoopChart) -> Option<f64> {
-        let c = self.coords(false);
-        let mut best: Option<(f64, f64)> = None;
-        for s in &l.segs {
-            if s.da == 0.0 {
-                continue;
-            }
-            let g = &l.fins[s.fin as usize].0;
-            let straight = matches!(g.curve, Curve::Line { .. }) && c.s.is_plane();
-            let ks: &[f64] = if straight { &[1e-6, 1.0 - 1e-6] } else { &[1e-6, 0.17, 0.34, 0.5, 0.66, 0.83, 1.0 - 1e-6] };
-            for k in ks {
-                let (a, b) = c.at(g.curve.eval(s.t0 + k * (s.t1 - s.t0)));
-                if best.is_none_or(|x| b < x.0) {
-                    best = Some((b, a));
-                }
-            }
-        }
-        best.map(|b| b.1)
+        self.sorted_column(a, false).iter().rfind(|h| h.b < b).map(|h| h.lp)
     }
 }
 

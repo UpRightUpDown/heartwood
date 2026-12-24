@@ -334,15 +334,17 @@ impl Body {
                 &face.surface,
                 face.fins().map(|fin| &*self.edge(fin.edge).geom),
             );
-            let loops = face.loops.iter().map(|l| self.loop_chart(&surface, l)).collect();
+            let loops =
+                face.loops.iter().map(|l| self.loop_chart(&surface, face.sense, l)).collect();
             Arc::new(Chart::from_loops(surface, face.sense, loops))
         })
     }
 
-    fn loop_chart(&self, surface: &Surface, l: &Loop) -> Arc<LoopChart> {
+    fn loop_chart(&self, surface: &Surface, sense: bool, l: &Loop) -> Arc<LoopChart> {
         let make = || {
             Arc::new(LoopChart::new(
                 surface,
+                sense,
                 l.iter().map(|fin| (self.edge(fin.edge).geom.clone(), fin.fwd)),
             ))
         };

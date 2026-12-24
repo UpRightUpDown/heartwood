@@ -11,7 +11,7 @@ use super::inside::point_in_body;
 use super::split::{Frag, Frags};
 use super::{BooleanError, Op};
 use crate::math::{Aabb, Vec3};
-use crate::topo::{Chart, FaceId, Loc};
+use crate::topo::{Chart, EdgeGeom, FaceId, Loc};
 use smallvec::SmallVec;
 use std::f64::consts::TAU;
 
@@ -50,9 +50,7 @@ pub fn label(ar: &Arrangement, fr: &mut Frags, op: Op) -> Result<Keep, BooleanEr
     let boxes = [ar.bodies[1].bbox().grow(ar.tol), ar.bodies[0].bbox().grow(ar.tol)];
     let mut far = vec![false; n];
     for (k, f) in fr.frags.iter().enumerate() {
-        let bb = frag_box(ar, f);
-        let o = &boxes[f.side as usize];
-        if !(o.contains(bb.min) && o.contains(bb.max)) {
+        if reaches_out(ar, f, &boxes[f.side as usize]) {
             far[k] = true;
             note(k as u32, State::Out, &fr.frags)?;
         }
@@ -216,6 +214,26 @@ fn frag_box(ar: &Arrangement, f: &Frag) -> Aabb {
     let chart = body.chart(f.id);
     let new = f.charts.iter().fold(Aabb::EMPTY, |b, c| b.union(c.bbox));
     f.old.iter().fold(new, |b, &i| b.union(chart.loops[i as usize].bbox))
+}
+
+/// Whether some boundary point of the fragment is outside a box.
+fn reaches_out(ar: &Arrangement, f: &Frag, o: &Aabb) -> bool {
+    let bb = frag_box(ar, f);
+    if o.contains(bb.min) && o.contains(bb.max) {
+        return false;
+    }
+    // Boxes of curves are not tight, so make sure with real points.
+    let out = |g: &EdgeGeom| {
+        [0.0, 0.31, 0.64].iter().any(|k| !o.contains(g.curve.eval(g.t0 + k * (g.t1 - g.t0))))
+    };
+    let body = ar.bodies[f.side as usize];
+    let face = body.face(f.id);
+    let old = |i: usize| face.loops[i].iter().any(|x| out(&body.edge(x.edge).geom));
+    if f.whole {
+        return (0..face.loops.len()).any(old);
+    }
+    f.loops.iter().flatten().any(|h| out(&ar.pieces[h.0 as usize].geom))
+        || f.old.iter().any(|&i| old(i as usize))
 }
 
 /// Classifies a fragment that has no contact with the other body by one of its
