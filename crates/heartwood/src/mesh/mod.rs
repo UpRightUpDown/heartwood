@@ -5,15 +5,19 @@
 //! the parameters of their surface with exact predicates. The result does not
 //! depend on the number of threads.
 
+mod bend;
 mod cut;
 pub mod export;
 mod face;
+mod free;
 mod refine;
+mod rows;
 pub mod triangulate;
 
 use crate::geom::{Curve, Surface};
 use crate::math::{Vec3, sin_cos};
-use crate::topo::{Body, EdgeId, FaceId};
+use crate::topo::{Body, EdgeId, Face, FaceId};
+use bend::{Shape, shape};
 use face::{Part, Shared, Work, mesh_face};
 use std::f64::consts::FRAC_PI_2;
 
@@ -129,14 +133,16 @@ fn run(body: &Body, opt: &MeshOptions, parallel: bool, out: &mut Mesh) {
 fn attempt(body: &Body, opt: &MeshOptions, finer: &[u8], parallel: bool, out: &mut Mesh) {
     let angle = opt.angle.min(FRAC_PI_2);
     let mut pos = std::mem::take(&mut out.positions);
-    let edges = sample_edges(body, opt.chord, angle, finer, parallel, &mut pos);
     let faces: Vec<FaceId> = body.faces().map(|(id, _)| id).collect();
+    let shapes = shapes(body, &faces, parallel);
+    let edges = sample_edges(body, &shapes, opt.chord, angle, finer, parallel, &mut pos);
     // Every point of an edge is on the rim of two faces.
     let total = 2 * (pos.len() + faces.len());
     let sh = Shared {
         body,
         edges: &edges,
         pos: &pos,
+        shapes: &shapes,
         chord: opt.chord,
         angle,
     };
@@ -257,8 +263,34 @@ fn join(out: &mut Mesh, pos: &mut Vec<[f64; 3]>, parts: &[Part]) {
     jobs.into_iter().for_each(copy);
 }
 
-fn doubly_curved(s: &Surface) -> bool {
-    matches!(s, Surface::Sphere { .. } | Surface::Torus { .. })
+/// The kinds of the free-form faces by face number, or nothing when there are
+/// no such faces.
+fn shapes(body: &Body, faces: &[FaceId], parallel: bool) -> Vec<Shape> {
+    let free = |f: &FaceId| body.face(*f).surface.free();
+    if faces.iter().all(|f| free(f).is_none()) {
+        return Vec::new();
+    }
+    let mut out = vec![Shape::Flat; body.faces.capacity()];
+    let look = |f: &FaceId| (f.0 as usize, free(f).map_or(Shape::Flat, shape));
+    #[cfg(feature = "parallel")]
+    if parallel && faces.len() > 64 {
+        use rayon::prelude::*;
+        let all: Vec<_> = faces.par_iter().map(look).collect();
+        all.into_iter().for_each(|(i, s)| out[i] = s);
+        return out;
+    }
+    let _ = parallel;
+    faces.iter().map(look).for_each(|(i, s)| out[i] = s);
+    out
+}
+
+/// Whether a face bends both ways, so that it needs points inside.
+fn doubly_curved(face: &Face, shape: Option<&Shape>) -> bool {
+    match &face.surface {
+        Surface::Sphere { .. } | Surface::Torus { .. } => true,
+        Surface::Nurbs(_) => shape == Some(&Shape::Curved),
+        _ => false,
+    }
 }
 
 /// Roughly how many points the inside of a face needs.
@@ -332,6 +364,7 @@ impl Turns {
 #[cfg_attr(not(feature = "parallel"), allow(unused_labels))]
 fn sample_edges(
     body: &Body,
+    shapes: &[Shape],
     chord: f64,
     angle: f64,
     finer: &[u8],
@@ -384,7 +417,7 @@ fn sample_edges(
             // face bends both ways.
             let round = e.uses.iter().any(|u| {
                 body.get_face(u.face)
-                    .is_some_and(|f| doubly_curved(&f.surface))
+                    .is_some_and(|f| doubly_curved(f, shapes.get(u.face.0 as usize)))
             });
             let fine = finer
                 .get(id.0 as usize)

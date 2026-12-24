@@ -12,6 +12,10 @@ pub trait Skin {
     fn gap(&self, corners: &[u32]) -> f64;
     /// Takes note of a new corner.
     fn made(&mut self, q: Vec2);
+    /// How lengths are measured between four corners, whose mean `y` is given:
+    /// the numbers `[a, b, c]` turn `(x, y)` into `(a x + b y, c y)`, after
+    /// which the surface bends evenly in all directions.
+    fn measure(&self, around: [u32; 4], y: f64) -> [f64; 3];
 }
 
 /// Triangles with their neighbours. Edge `3 t + k` runs from corner `k` of
@@ -73,18 +77,16 @@ impl<'a> Net<'a> {
     }
 
     /// Turns edges until no point lies inside the circle through a
-    /// neighbouring triangle. Circles are measured after stretching `x` by
-    /// `stretch(y)`, so they become the ellipses along which the surface bends
-    /// evenly.
-    pub fn flip_all(&mut self, stretch: &impl Fn(f64) -> f64) {
+    /// neighbouring triangle, with lengths as the surface measures them.
+    pub fn flip_all(&mut self, skin: &impl Skin) {
         self.todo = (0..self.adj.len() as u32)
             .filter(|&h| h < self.adj[h as usize])
             .collect();
-        self.flip(stretch);
+        self.flip(skin);
     }
 
-    fn flip(&mut self, stretch: &impl Fn(f64) -> f64) {
-        // The stretch varies, so a limit stands in for the usual proof that
+    fn flip(&mut self, skin: &impl Skin) {
+        // The measure varies, so a limit stands in for the usual proof that
         // this ends.
         let mut left = 30 * self.adj.len() + 100;
         while let Some(h) = self.todo.pop() {
@@ -98,10 +100,11 @@ impl<'a> Net<'a> {
                 self.at(prev(h)),
                 self.at(prev(o)),
             );
-            let s = stretch(0.25 * (self.p(a).y + self.p(b).y + self.p(c).y + self.p(d).y));
+            let y = 0.25 * (self.p(a).y + self.p(b).y + self.p(c).y + self.p(d).y);
+            let m = skin.measure([a, b, c, d], y);
             let rel = |v: u32| {
                 let e = self.p(v) - self.p(d);
-                vec2(e.x * s, e.y)
+                vec2(e.x * m[0] + e.y * m[1], e.y * m[2])
             };
             if !in_circle(rel(a), rel(b), rel(c)) || !self.left(a, d, c) || !self.left(d, b, c) {
                 continue;
@@ -191,12 +194,7 @@ impl<'a> Net<'a> {
 
     /// Adds points until the gap is at most `limit` for every inner edge and
     /// triangle. Returns false when it had to give up.
-    pub fn refine(
-        &mut self,
-        limit: f64,
-        stretch: &impl Fn(f64) -> f64,
-        skin: &mut impl Skin,
-    ) -> bool {
+    pub fn refine(&mut self, limit: f64, skin: &mut impl Skin) -> bool {
         let mut budget = 40 * self.tris.len() + 4000;
         for _ in 0..40 {
             let mut clean = true;
@@ -226,7 +224,7 @@ impl<'a> Net<'a> {
                     budget -= 1;
                     clean = false;
                     skin.made(self.q[self.q.len() - 1]);
-                    self.flip(stretch);
+                    self.flip(skin);
                 }
                 t += 1;
             }
@@ -241,7 +239,7 @@ impl<'a> Net<'a> {
 /// Largest size inside a triangle of a quadratic function that is zero at the
 /// corners and has the values `g` in the middle of the edges. Zero when the
 /// largest value lies on an edge.
-fn peak(g: [f64; 3]) -> f64 {
+pub fn peak(g: [f64; 3]) -> f64 {
     let [a, b, c] = g;
     let den = 2.0 * (a * b + b * c + c * a) - (a * a + b * b + c * c);
     let inside = [a * (b + c - a), b * (c + a - b), c * (a + b - c)];
