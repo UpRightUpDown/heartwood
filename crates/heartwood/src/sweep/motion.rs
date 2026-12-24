@@ -7,17 +7,19 @@
 //!
 //! * Along a curve `A` and `B` stay square to the path. Their sizes, the angles
 //!   between them and the path, and the speed at which they turn about it are
-//!   polynomials themselves, so their coefficients bound how far off they are.
+//!   polynomials themselves, so their coefficients bound how far off they are. This
+//!   holds for each piece by itself. The next piece goes on from where the last one
+//!   ended.
 //! * Along a helix all three turn about an axis, and the remainder of the
 //!   interpolation of a sine is known.
 
-use super::bern::{self, Poly, Way, mul, plus, size};
+use super::bern::{Poly, Way, mul, plus, size};
 use super::carrier::point;
 use super::profile::Segment;
+use super::rate;
 use crate::geom::nurbs::Hom;
 use crate::mass::Rule;
-use crate::math::vec::vec2;
-use crate::math::{Frame, Point, Vec2, Vec3, hypot, powf, sin_cos};
+use crate::math::{Frame, Point, Vec2, Vec3, powf, sin_cos};
 use smallvec::{SmallVec, smallvec};
 use std::sync::OnceLock;
 
@@ -133,27 +135,10 @@ impl Stretch {
     /// all the way. Then no two sections close to each other meet. The weights
     /// must be one.
     pub fn forwards(&self, segs: &[Segment], reach: f64) -> bool {
-        // The speed of a point across the plane is linear in `x` and `y`.
         let n = self.a.cross(&self.b);
         let speed = |v: &Way| v.slope(1.0).dot(&n);
-        let mut todo: Vec<([Poly; 3], u32)> =
-            vec![([speed(&self.o), speed(&self.a), speed(&self.b)], 0)];
-        while let Some((q, depth)) = todo.pop() {
-            let mid = q.each_ref().map(|q| 0.5 * (q[0] + q[q.len() - 1]));
-            let off = |i: usize| q[i].iter().map(|c| (c - mid[i]).abs()).fold(0.0, f64::max);
-            let least = mid[0] - support(segs, vec2(-mid[1], -mid[2]));
-            if least > off(0) + reach * hypot(off(1), off(2)) + 1e-7 * mid[0].abs() {
-                continue;
-            }
-            if depth == 40 || !(least > -off(0) - reach * hypot(off(1), off(2))) {
-                return false;
-            }
-            let [o, a, b] = q.each_ref().map(|q| bern::halves(q));
-            for i in 0..2 {
-                todo.push(([o[i].clone(), a[i].clone(), b[i].clone()], depth + 1));
-            }
-        }
-        true
+        let speeds = [speed(&self.o), speed(&self.a), speed(&self.b)];
+        rate::all_positive(speeds, |d| support(segs, d), reach)
     }
 }
 
@@ -402,7 +387,7 @@ fn split(net: &[Hom], x: f64) -> [Vec<Hom>; 2] {
     [left, right]
 }
 
-fn path_of(net: &[Hom]) -> Way {
+pub(super) fn path_of(net: &[Hom]) -> Way {
     Way(net.iter().map(|h| Vec3::new(h[0], h[1], h[2])).collect())
 }
 
@@ -647,17 +632,7 @@ fn level(from: &Progress, up: Vec3) -> (f64, f64) {
 
 /// Whether a piece of a curve goes forwards along `d` all the way.
 pub(super) fn leads(net: &[Hom], d: Vec3) -> bool {
-    let mut todo: Vec<(Poly, u32)> = vec![(velocity(net).0.iter().map(|v| v.dot(d)).collect(), 0)];
-    while let Some((q, depth)) = todo.pop() {
-        if q.iter().all(|&x| x > 1e-9 * size(&q)) {
-            continue;
-        }
-        if depth == 40 || !(q[0] > 0.0 && q[q.len() - 1] > 0.0) {
-            return false;
-        }
-        todo.extend(bern::halves(&q).map(|h| (h, depth + 1)));
-    }
-    true
+    rate::positive(velocity(net).0.iter().map(|v| v.dot(d)).collect())
 }
 
 /// The place of a frame, with the profile grown by `size`.

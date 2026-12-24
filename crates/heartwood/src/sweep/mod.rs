@@ -13,8 +13,9 @@
 //!
 //! No rational surface follows a section along a free-form curve or a helix. The
 //! module `motion` replaces that motion by one of degree seven, in as many pieces as
-//! it takes to stay within a tolerance. The bound holds for every point of the walls
-//! and not only for samples. The default is a hundredth of [`TOL`](crate::TOL).
+//! it takes to stay within a tolerance. For each piece the bound holds at every point
+//! of its walls and not only at samples. The default is a hundredth of
+//! [`TOL`](crate::TOL). What it covers is said at [`PipeOptions::tolerance`].
 //!
 //! A [`Loft`] passes exactly through its sections, and its walls are lines or cubic
 //! splines from one to the next.
@@ -46,6 +47,7 @@ mod patch;
 mod path;
 mod pipe;
 mod profile;
+pub(crate) mod rate;
 mod revolve;
 mod section;
 mod spline;
