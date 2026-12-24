@@ -461,6 +461,11 @@ impl Rng {
     pub fn vec(&mut self, s: f64) -> Vec3 {
         vec3(self.unit() - 0.5, self.unit() - 0.5, self.unit() - 0.5) * (2.0 * s)
     }
+    /// A turn about any axis and a shift.
+    pub fn turn(&mut self) -> Transform {
+        let t = Transform::rotate(Vec3::ZERO, self.vec(1.0), self.unit() * TAU);
+        Transform::translate(self.vec(100.0)).after(&t)
+    }
     pub fn pose(&mut self) -> Transform {
         let t = Transform::rotate(Vec3::ZERO, self.vec(1.0), self.unit() * TAU);
         let t = Transform::translate(self.vec(100.0)).after(&t);

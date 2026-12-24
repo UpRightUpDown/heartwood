@@ -308,8 +308,8 @@ impl<T: Object> OutHandle<T> {
     pub fn clear_if_any(self) -> Answer {
         if self.is_null() { Ok(()) } else { self.clear() }
     }
-    pub fn put(self, value: T::Real) -> Answer {
-        self.put_shared(Arc::new(value))
+    pub fn put(self, value: impl Into<T::Real>) -> Answer {
+        self.put_shared(Arc::new(value.into()))
     }
     pub fn put_shared(self, value: Arc<T::Real>) -> Answer {
         self.0.ready("the place for the result")?;
@@ -318,9 +318,9 @@ impl<T: Object> OutHandle<T> {
 }
 
 /// The pattern of most functions: `work` makes one object from the arguments.
-pub fn make<T: Object>(
+pub fn make<T: Object, V: Into<T::Real>>(
     out: OutHandle<T>,
-    work: impl FnOnce() -> Answer<T::Real>,
+    work: impl FnOnce() -> Answer<V>,
 ) -> crate::types::HwStatus {
     crate::fail::call(|| {
         out.clear()?;

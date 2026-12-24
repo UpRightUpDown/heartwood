@@ -3,11 +3,13 @@
 mod common;
 
 use common::*;
-use heartwood::Body;
+use heartwood::{Body, Placed};
 use heartwood::mass::{mass, volume};
 use heartwood::math::vec::{vec2, vec3};
 use heartwood::math::{Frame, Transform, Vec3};
 use heartwood::primitives::*;
+use std::collections::HashSet;
+use std::sync::Arc;
 use heartwood_step::{
     Assembly, Child, ErrorKind, Import, Part, ReadOptions, Solid, Unit, WriteOptions, read, read_assembly,
     write, write_assembly,
@@ -110,6 +112,52 @@ fn a_placement_that_cannot_be_read_says_what_became_of_the_part() {
     }
 }
 
+/// Copies of one body are written and read as that: the solid is there once, and all
+/// places share it. A mirror image or another size has a solid of its own.
+#[test]
+fn copies_share_their_solid_in_the_file_and_after_it() {
+    let mut rng = Rng(3);
+    let plate = Placed::from(plate(3));
+    let pin = Placed::from(cylinder(&Frame::WORLD, 2.0, 9.0));
+    let mirror = Transform::mirror(vec3(1.0, 2.0, 3.0), vec3(1.0, 0.3, 0.2));
+    let mut copies = vec![("Plate", plate.clone()), ("Pin", pin.moved(&rng.turn()))];
+    for i in 0..60 {
+        let mut t = rng.turn();
+        if i % 3 == 1 {
+            t = t.after(&mirror);
+        }
+        if i % 5 == 2 {
+            t = t.after(&Transform::scale(Vec3::ZERO, 1.7));
+        }
+        copies.push(("Plate", plate.moved(&t)));
+    }
+    let list = || copies.iter().map(|(name, p)| (*name, p));
+    let a = Assembly::of_copies("Rack", list());
+    assert_eq!((a.solids.len(), a.parts.len(), a.count()), (2, 3, 62));
+    let t = write_tree(&a, Unit::Inch);
+    // The plate as it is, mirrored, larger, and both.
+    assert_eq!(t.matches("=MANIFOLD_SOLID_BREP(").count(), 5);
+    let import = get(&t);
+    assert!(import.warnings.is_empty(), "{:?}", import.warnings);
+    assert_eq!(import.bodies.len(), copies.len());
+    for (got, (name, want)) in import.bodies.iter().zip(&copies) {
+        let (m, n) = (got.mass(), want.mass());
+        assert!((m.volume - n.volume).abs() < 1e-9 * n.volume, "{name}");
+        assert!(m.centroid.dist(n.centroid) < 1e-7, "{name}: {:?} {:?}", m.centroid, n.centroid);
+        assert!(got.bbox().min.dist(want.bbox().min) < 1e-6, "{name}");
+    }
+    assert_eq!(import.names.iter().filter(|n| *n == "Plate").count(), 61);
+    let solids: HashSet<_> = import.bodies.iter().map(|b| Arc::as_ptr(b.original())).collect();
+    assert_eq!(solids.len(), 5);
+
+    // Bodies that nobody shares stay parts where they are, as before.
+    let alone = [("A", plate.moved(&mirror)), ("B", pin.clone())];
+    let a = Assembly::of_copies("Two", alone.iter().map(|(n, p)| (*n, p)));
+    assert!(a.placed().iter().all(|p| p.motion == Transform::IDENTITY));
+    let one = Assembly::of_copies("One", [("", &pin.moved(&mirror))]);
+    assert_eq!((one.parts.len(), &one.parts[0].name[..]), (1, "One"));
+}
+
 #[test]
 fn a_part_that_the_file_does_not_have_is_named() {
     let b = block_between(Vec3::ZERO, vec3(1.0, 2.0, 3.0));
@@ -186,7 +234,7 @@ fn read_tree(t: &str) -> Assembly {
 }
 
 fn solid(name: &str, body: Body) -> Solid {
-    Solid { body, name: name.into(), tolerance: 0.0 }
+    Solid { body: body.into(), name: name.into(), tolerance: 0.0 }
 }
 
 fn child(part: usize, name: &str, motion: Transform) -> Child {

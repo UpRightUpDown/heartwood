@@ -79,7 +79,7 @@ impl Default for WriteOptions {
 /// a face is written without a seam, which other systems may reject.
 pub fn write(bodies: &[&Body], opts: &WriteOptions, out: impl Write) -> io::Result<Vec<String>> {
     let solid = |b: &&Body| Solid {
-        body: (*b).clone(),
+        body: Arc::new((*b).clone()),
         name: String::new(),
         tolerance: 0.0,
     };

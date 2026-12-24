@@ -170,6 +170,32 @@ class Names(unittest.TestCase):
         del file
         self.assertAlmostEqual(bodies[2].centroid.x, 6)
 
+    def test_a_thousand_copies(self):
+        plate = hw.block(40, 40, 5)
+        places = [(5 + 10 * x, 5 + 10 * y, 0) for x in range(4) for y in range(4)]
+        holes = [hw.cylinder(1.5, 5, at=place) for place in places]
+        plate = plate.subtract(holes).named("Plate")
+        one = len(plate.to_bytes("step"))
+        mirrored = plate.mirror((1, 2, 3)).scale(2)
+        rack = [plate.rotate(0.01 * i, (1, 2, 3)).translate(0, 0, 9 * i) for i in range(1000)]
+        self.assertEqual([f.id for f in rack[7].faces], [f.id for f in plate.faces])
+        self.assertAlmostEqual(sum(p.volume for p in rack), 1000 * plate.volume, 4)
+        data = hw.to_bytes([*rack, mirrored], "step", name="Rack")
+        self.assertLess(len(data), one + 1000 * 700)
+        file = hw.from_bytes(data)
+        self.assertEqual((len(file.bodies), set(file.names)), (1001, {"Plate"}))
+        self.assertAlmostEqual(file.bodies[1000].volume, 8 * plate.volume, 5)
+        for i in (0, 500, 999):
+            a, b = file.bodies[i], rack[i]
+            self.assertLess((a.centroid - b.centroid).length, 1e-6)
+            self.assertLess((a.bounds.max - b.bounds.max).length, 1e-6)
+            self.assertAlmostEqual((a - b).volume, 0, 5)
+        # Without names they are an assembly too, because one part has a solid once.
+        plain = [plate.named("").translate(50 * i, 0, 0) for i in range(100)]
+        self.assertLess(len(hw.to_bytes(plain, "step")), one + 100 * 700)
+        self.assertEqual(hw.Group(plain).clashes(), [])
+        self.assertEqual(len(hw.Group(plain).clashes(11)), 99)
+
     def test_a_solid_that_is_less_exact_says_so(self):
         data = Path(__file__).parents[2] / "crates/heartwood-step/tests/data/loose.step"
         words = "away from its faces, so check it with that tolerance"

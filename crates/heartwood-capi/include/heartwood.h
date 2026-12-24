@@ -205,6 +205,11 @@ HW_API HwStatus hw_union_all(const HwBody *const *bodies, size_t count, HwBody *
 
 /* --------------------------------------------------------------- transforms */
 
+/* A moved body is a copy that shares everything but its place with the old one. So a
+ * move takes no longer for a large body than for a small one, and a thousand copies
+ * take little memory. Faces, edges and vertices keep their numbers. The mass, the
+ * triangles and a STEP file come from the shared body as well. Other functions, such as
+ * booleans, move its faces when the first of them needs that. */
 HW_API HwStatus hw_translate(const HwBody *body, double x, double y, double z, HwBody **out);
 /* Turns by `angle`, right-handed about the axis. */
 HW_API HwStatus hw_rotate(const HwBody *body, const HwAxis *axis, double angle, HwBody **out);

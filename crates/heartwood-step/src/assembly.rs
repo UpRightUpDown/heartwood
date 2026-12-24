@@ -4,19 +4,20 @@ use crate::error::{ErrorKind, StepError, Warning};
 use crate::geometry::Geometry;
 use crate::part21::{Entity, File, Result, decode_string};
 use crate::solid::{self, Slots};
-use crate::tree::{Assembly, Child, MAX_DEPTH, MAX_FACES, MAX_PLACED, Part, Solid};
+use crate::tree::{Assembly, Child, MAX_DEPTH, MAX_PLACED, Part, Solid};
 use crate::verify::verify;
-use heartwood::Body;
+use heartwood::Placed;
 use heartwood::math::{Frame, Transform};
 use std::cell::Cell;
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::sync::Arc;
 
 /// The solids of a file, each in every place that the assembly gives it.
 #[derive(Debug, Default)]
 pub struct Import {
     /// One body for each solid in each place. Lengths are millimetres. A solid
-    /// with hollows is one body.
-    pub bodies: Vec<Body>,
+    /// with hollows is one body. The places of a solid share it.
+    pub bodies: Vec<Placed>,
     /// For each body the name of its solid, or else of its product.
     pub names: Vec<String>,
     /// For each body the largest distance between an edge and one of its faces,
@@ -50,29 +51,32 @@ const MAX_WARNINGS: usize = 1000;
 /// Fails only when the text is not a STEP file or breaks its syntax. A solid
 /// that cannot be read becomes a warning, and the others are still returned.
 ///
-/// Every place of a solid takes memory of its own. [`read_assembly`] keeps each
-/// solid once.
+/// Every place of a solid is a copy that shares the solid. [`read_assembly`] gives
+/// the parts of the file with their names as well.
 pub fn read(text: &[u8]) -> std::result::Result<Import, StepError> {
     read_with(text, &ReadOptions::default())
 }
 
 pub fn read_with(text: &[u8], opts: &ReadOptions) -> std::result::Result<Import, StepError> {
     let (assembly, warnings) = read_assembly(text, opts)?;
-    Ok(spread(&assembly, warnings, MAX_FACES))
+    Ok(spread(&assembly, warnings, MAX_LETTERS))
 }
+
+/// The names of all copies together are not longer than this.
+const MAX_LETTERS: usize = 1 << 28;
 
 fn spread(assembly: &Assembly, warnings: Vec<Warning>, most: usize) -> Import {
     let mut out = Import {
         warnings,
         ..Default::default()
     };
-    let mut faces = 0;
+    let mut letters = 0;
     for p in assembly.placed() {
-        // A long name takes memory in every place as well.
+        // The copies share their solid, but each has its name.
         let name = assembly.name(&p);
-        faces += assembly.solids[p.solid].body.face_count() + (name.len() >> 8);
-        if faces > most {
-            let m = format!("the placed solids have more than {most} faces; the rest was left out");
+        letters += name.len();
+        if letters > most {
+            let m = "the names of the placed solids are too long; the rest was left out";
             out.warnings.push(general(m));
             break;
         }
@@ -902,7 +906,7 @@ impl<'f, 'a> Reader<'f, 'a> {
             .and_then(|(_, mut c)| c.string())
             .unwrap_or(b"");
         Some(Solid {
-            body: made.body,
+            body: Arc::new(made.body),
             name: decode_string(name),
             tolerance: made.off,
         })
@@ -923,7 +927,7 @@ mod tests {
     use heartwood::primitives::sphere;
 
     #[test]
-    fn placed_solids_stop_at_the_largest_number_of_faces() {
+    fn placed_solids_share_their_body_and_stop_at_too_many_names() {
         let ball = sphere(&Frame::WORLD, 1.0);
         let mut a = Assembly::of("", [("Ball", &ball)]);
         for part in 0..5 {
@@ -939,11 +943,12 @@ mod tests {
         }
         a.roots = vec![5];
         assert_eq!(a.count(), 32);
-        let all = spread(&a, Vec::new(), 32);
+        let all = spread(&a, Vec::new(), 128);
         assert_eq!((all.bodies.len(), all.warnings.len()), (32, 0));
-        let some = spread(&a, Vec::new(), 20);
+        assert!(all.bodies.iter().all(|b| Arc::ptr_eq(b.original(), &a.solids[0].body)));
+        let some = spread(&a, Vec::new(), 80);
         assert_eq!((some.bodies.len(), some.names.len()), (20, 20));
-        let m = "the placed solids have more than 20 faces; the rest was left out";
+        let m = "the names of the placed solids are too long; the rest was left out";
         assert_eq!(some.warnings[0].message, m);
     }
 }

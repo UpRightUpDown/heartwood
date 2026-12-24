@@ -11,18 +11,21 @@ mod save;
 pub use read::{Contents, ReadError, Versions, is_native, native, read, version};
 pub use save::{load, save};
 
+use heartwood::Placed;
 use heartwood::geom::curve::arc_step;
 use heartwood::geom::{Curve, Free, Surface};
 use heartwood::math::Aabb;
 use heartwood::math::vec::vec2;
 use heartwood::mesh::{Mesh, MeshOptions, export};
 use heartwood::topo::{Body, EdgeGeom, FaceId};
-use heartwood_step::{Assembly, Placed};
+use heartwood_step::{Assembly, Place};
 use std::borrow::Borrow;
 use std::collections::HashMap;
+use std::collections::hash_map::Entry;
 use std::fmt;
 use std::io::{self, Write};
 use std::path::Path;
+use std::sync::Arc;
 
 /// The file formats that Heartwood writes. It reads the first two.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -92,7 +95,7 @@ pub fn reach_warning(body: &Body) -> Option<String> {
 }
 
 /// The same for each solid of an assembly that is too far out in one of its places.
-pub fn far_solids(a: &Assembly, placed: &[Placed]) -> Vec<String> {
+pub fn far_solids(a: &Assembly, placed: &[Place]) -> Vec<String> {
     let boxes: Vec<_> = a.solids.iter().map(|s| s.body.bbox()).collect();
     let mut far = vec![(REACH, None); boxes.len()];
     for p in placed.iter().filter(|p| !boxes[p.solid].is_empty()) {
@@ -151,20 +154,49 @@ pub fn mesh(body: &Body, opt: &MeshOptions) -> Result<Mesh, MeshError> {
     Ok(heartwood::mesh::mesh(body, opt))
 }
 
-/// Triangulates several bodies, which together get no more points than one alone.
-pub fn mesh_all(
-    bodies: impl Iterator<Item = Body> + Clone,
-    opt: &MeshOptions,
-) -> Result<Vec<Mesh>, MeshError> {
+/// The same for a copy. It has the triangles of the body that it shares.
+pub fn mesh_copy(copy: &Placed, opt: &MeshOptions) -> Result<Mesh, MeshError> {
+    check_copy(copy, opt)?;
+    Ok(copy.mesh(opt))
+}
+
+fn check_copy(copy: &Placed, opt: &MeshOptions) -> Result<(), MeshError> {
+    let k = copy.at().scale;
+    let own = MeshOptions { chord: opt.chord / k, ..*opt };
+    check(copy.original(), &own).map_err(|e| match e {
+        MeshError::TooFine { chord, angle } => MeshError::TooFine { chord: chord * k, angle },
+        e => e,
+    })
+}
+
+/// Triangulates several copies, which together get no more points than one body alone.
+/// Those that share a body and have the same size are triangulated once.
+pub fn mesh_all(copies: &[Placed], opt: &MeshOptions) -> Result<Vec<Mesh>, MeshError> {
+    let key = |c: &Placed| (Arc::as_ptr(c.original()) as usize, c.at().scale.to_bits());
+    let mut sizes: HashMap<(usize, u64), f64> = HashMap::new();
     let mut total = 0.0;
-    for b in bodies.clone() {
-        check(&b, opt)?;
-        total += points(&b, opt);
+    for c in copies {
+        total += match sizes.entry(key(c)) {
+            Entry::Occupied(e) => *e.get(),
+            Entry::Vacant(e) => {
+                check_copy(c, opt)?;
+                let own = MeshOptions { chord: opt.chord / c.at().scale, ..*opt };
+                *e.insert(points(c.original(), &own))
+            }
+        };
     }
     if total > MOST_POINTS {
         return Err(MeshError::TooLarge(total));
     }
-    Ok(bodies.map(|b| heartwood::mesh::mesh(&b, opt)).collect())
+    let mut made: HashMap<(usize, u64), Mesh> = HashMap::new();
+    let one = |c: &Placed| {
+        let shared = made.entry(key(c)).or_insert_with(|| {
+            let own = MeshOptions { chord: opt.chord / c.at().scale, ..*opt };
+            heartwood::mesh::mesh(c.original(), &own)
+        });
+        shared.transformed(c.at())
+    };
+    Ok(copies.iter().map(one).collect())
 }
 
 /// Whether [`mesh`] would accept these options.

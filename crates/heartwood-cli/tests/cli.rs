@@ -104,7 +104,7 @@ impl Place {
 
     fn volumes(&self, file: &str) -> Vec<f64> {
         let data = std::fs::read(self.0.join(file)).unwrap();
-        heartwood_step::read(&data).unwrap().bodies.iter().map(mass::volume).collect()
+        heartwood_step::read(&data).unwrap().bodies.iter().map(|b| b.mass().volume).collect()
     }
 
     fn exists(&self, file: &str) -> bool {
@@ -317,7 +317,8 @@ fn convert_keeps_an_assembly() {
     let mut a = p.read("plate.step");
     for i in 0..12 {
         let at = Frame::WORLD.at(vec3(5.0 + 6.0 * i as f64, 5.0, 0.0));
-        a.solids[0].body = subtract(&a.solids[0].body, &cylinder(&at, 2.0, 6.0)).unwrap();
+        let drilled = subtract(&a.solids[0].body, &cylinder(&at, 2.0, 6.0)).unwrap();
+        a.solids[0].body = drilled.into();
     }
     for part in 0..18 {
         let child = Child { part, name: String::new(), motion: Transform::IDENTITY };
@@ -329,6 +330,8 @@ fn convert_keeps_an_assembly() {
     let r = p.run("info many.step");
     assert!(r.code == 0 && r.text.contains("places    262144"), "{}{}", r.text, r.err);
     let r = p.run("convert many.step many.stl");
+    assert!(r.code == 2 && r.err.contains("million points"), "{}", r.err);
+    let r = p.run("convert many.step many.hw");
     assert!(r.code == 2 && r.err.contains("have 4980736 faces together"), "{}", r.err);
 }
 

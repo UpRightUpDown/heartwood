@@ -13,9 +13,9 @@ use heartwood::boolean::{intersect, subtract_all, union_all};
 use heartwood::math::Vec3;
 use heartwood::mesh::MeshOptions;
 use heartwood::relate::{self, Clash, Distance, Group};
-use heartwood::{Body, audit, save, topo};
+use heartwood::{Body, Placed, audit, save, topo};
 use heartwood_io::{Contents, Format};
-use heartwood_step::{Assembly, MAX_FACES, Placed, Schema, Unit, WriteOptions};
+use heartwood_step::{Assembly, MAX_FACES, Place, Schema, Unit, WriteOptions};
 use report::{Amount, CHECK, Report, count, quoted, relation, section, short, within};
 use std::collections::HashMap;
 use std::fmt::Write as _;
@@ -291,7 +291,7 @@ fn print(text: &str) -> Outcome {
 struct Input {
     file: String,
     assembly: Assembly,
-    placed: Vec<Placed>,
+    placed: Vec<Place>,
     warnings: Vec<String>,
     /// Whether the file is all there and nothing about it was a guess.
     well: bool,
@@ -348,13 +348,13 @@ impl Input {
     }
 
     /// Each solid in its first place, with the number of its places.
-    fn solids(&self) -> Vec<(Placed, usize)> {
-        let mut out: Vec<(Placed, usize)> = Vec::new();
+    fn solids(&self) -> Vec<(Place, usize)> {
+        let mut out: Vec<(Place, usize)> = Vec::new();
         let mut at = vec![None; self.assembly.solids.len()];
         for p in &self.placed {
             match at[p.solid] {
                 Some(i) => {
-                    let first: &mut (Placed, usize) = &mut out[i];
+                    let first: &mut (Place, usize) = &mut out[i];
                     first.1 += 1;
                 }
                 None => {
@@ -367,7 +367,7 @@ impl Input {
     }
 
     /// Something to call the solid with number `i` of `n`.
-    fn title(&self, p: &Placed, i: usize, n: usize) -> String {
+    fn title(&self, p: &Place, i: usize, n: usize) -> String {
         match (self.assembly.name(p), n) {
             ("", 1) => "solid".into(),
             ("", _) => format!("solid {}", i + 1),
@@ -377,22 +377,27 @@ impl Input {
     }
 
     /// The tolerance that a solid is checked with, unless the user says another.
-    fn tolerance(&self, p: &Placed) -> f64 {
+    fn tolerance(&self, p: &Place) -> f64 {
         self.assembly.tolerance(p).max(CHECK)
     }
 }
 
-/// Every solid in every place, one after the other.
-fn bodies(a: &Assembly) -> Result<impl Iterator<Item = Body> + Clone + '_, Failure> {
-    let placed = a.placed();
-    let faces: usize = placed.iter().map(|p| a.solids[p.solid].body.face_count()).sum();
+/// Every solid in every place, as copies that share the solids.
+fn copies(a: &Assembly) -> Vec<Placed> {
+    a.placed().iter().map(|p| a.body(p)).collect()
+}
+
+/// The same with their faces where they stand.
+fn bodies(a: &Assembly) -> Result<Vec<Body>, Failure> {
+    let copies = copies(a);
+    let faces: usize = copies.iter().map(|c| c.original().face_count()).sum();
     if faces > MAX_FACES {
         return Err(Failure::new(format!(
             "the placed solids have {faces} faces together, and {MAX_FACES} are the most that \
              can be here at once"
         )));
     }
-    Ok(placed.into_iter().map(|p| a.body(&p)))
+    Ok(copies.iter().map(|c| c.body().clone()).collect())
 }
 
 /// Where and how to write a result, taken from the options before any work.
@@ -457,7 +462,7 @@ impl Output {
         let what = if !self.format.is_mesh() {
             count(placed.iter().map(|p| a.solids[p.solid].body.face_count()).sum(), "face")
         } else {
-            meshes = heartwood_io::mesh_all(bodies(&a)?, &self.mesh).map_err(|e| about(&e))?;
+            meshes = heartwood_io::mesh_all(&copies(&a), &self.mesh).map_err(|e| about(&e))?;
             for m in meshes.iter().filter(|m| !m.bad_faces.is_empty()) {
                 let n = count(m.bad_faces.len(), "face");
                 notes.push(format!("triangles may overlap in {n}"));
@@ -467,7 +472,7 @@ impl Output {
         let mut native = Vec::new();
         if self.format == Format::Heartwood {
             // The places are gone, and every copy of a part is a body of its own.
-            let all: Vec<Body> = bodies(&a)?.collect();
+            let all = bodies(&a)?;
             native = heartwood_io::native(all.iter().zip(placed.iter().map(|p| a.name(p))));
         }
         let mut step = self.step.clone();
@@ -525,7 +530,7 @@ fn info(args: &Arguments) -> Outcome {
         let input = Input::read(file, version)?;
         well &= input.well;
         let solids = input.solids();
-        let report = |(p, places): &(Placed, usize)| {
+        let report = |(p, places): &(Place, usize)| {
             let (a, tolerance) = (&input.assembly, tolerance.unwrap_or(input.tolerance(p)));
             Report::new(a.name(p), &a.body(p), *places, tolerance, density)
         };
@@ -644,7 +649,7 @@ fn versions(args: &Arguments) -> Outcome {
 }
 
 /// The solids of some files in all their places, and what to call each of them.
-fn gather(files: &[String], well: &mut bool) -> Result<(Vec<Body>, Vec<String>), Failure> {
+fn gather(files: &[String], well: &mut bool) -> Result<(Vec<Placed>, Vec<String>), Failure> {
     let (mut all, mut names) = (Vec::new(), Vec::new());
     for file in files {
         let input = Input::read_some(file, None)?;
@@ -652,7 +657,7 @@ fn gather(files: &[String], well: &mut bool) -> Result<(Vec<Body>, Vec<String>),
         let n = input.placed.len();
         let title = |(i, p)| format!("{file}: {}", input.title(p, i, n));
         names.extend(input.placed.iter().enumerate().map(title));
-        all.extend(bodies(&input.assembly)?);
+        all.extend(copies(&input.assembly));
     }
     Ok((all, names))
 }
@@ -668,7 +673,7 @@ fn distance(args: &Arguments) -> Outcome {
     let mut well = true;
     let (first, first_names) = gather(std::slice::from_ref(a), &mut well)?;
     let (second, second_names) = gather(std::slice::from_ref(b), &mut well)?;
-    let group = Group::new(first).map_err(refused)?;
+    let group = Group::of_copies(first).map_err(refused)?;
     // Of several with no distance, one that overlaps says more than one that touches.
     let rank = |d: &Distance| (d.dist, d.clash != Clash::Overlap);
     let mut best: Option<(usize, usize, Distance)> = None;
@@ -691,7 +696,7 @@ fn clash(args: &Arguments) -> Outcome {
     let (all, names) = gather(some_files(args)?, &mut well)?;
     let n = all.len();
     let found =
-        Group::new(all).and_then(|g| g.clashes(clearance.unwrap_or(0.0))).map_err(refused)?;
+        Group::of_copies(all).and_then(|g| g.clashes(clearance.unwrap_or(0.0))).map_err(refused)?;
     let mut text = String::new();
     let mut kinds = [0; 3];
     for c in &found.pairs {
@@ -724,7 +729,7 @@ fn cut(args: &Arguments) -> Outcome {
     let [file] = &args.files[..] else { return Err(Failure::usage("section needs one file")) };
     let (at, normal) = (args.vector("--at")?, args.vector("--normal")?.unwrap_or(Vec3::Z));
     let input = Input::read_some(file, args.version()?)?;
-    let all: Vec<Body> = bodies(&input.assembly)?.collect();
+    let all = bodies(&input.assembly)?;
     let whole = all.iter().fold(heartwood::math::Aabb::EMPTY, |b, x| b.union(x.bbox()));
     let at = at.unwrap_or(whole.center());
     let sections = all.iter().map(|b| relate::section(b, at, normal));
@@ -769,7 +774,7 @@ fn boolean(args: &Arguments) -> Outcome {
         let input = Input::read_some(file, None)?;
         well &= input.well;
         tolerance = input.placed.iter().map(|p| input.tolerance(p)).fold(tolerance, f64::max);
-        let bodies = bodies(&input.assembly)?.collect();
+        let bodies = bodies(&input.assembly)?;
         Ok((input, bodies))
     };
     let (input, first) = read(first)?;

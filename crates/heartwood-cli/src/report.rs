@@ -3,7 +3,7 @@
 use heartwood::geom::{Curve, Surface};
 use heartwood::math::Vec3;
 use heartwood::relate::{Clash, Distance, Section};
-use heartwood::{Body, mass, topo};
+use heartwood::{Placed, mass, topo};
 use std::fmt::Write;
 
 /// How much there is of something.
@@ -139,14 +139,14 @@ pub const CHECK: f64 = 1e-6;
 impl Report {
     pub fn new(
         name: &str,
-        body: &Body,
+        body: &Placed,
         places: usize,
         tolerance: f64,
         density: Option<f64>,
     ) -> Report {
         let mut surfaces: Vec<(Kind, usize)> = Vec::new();
         body.faces().for_each(|(_, f)| tally(&mut surfaces, kind(&f.surface)));
-        let (b, mass) = (body.bbox(), mass::mass(body));
+        let (b, mass) = (body.bbox(), body.mass());
         Report {
             name: name.to_owned(),
             places,

@@ -66,5 +66,5 @@ mod write;
 
 pub use assembly::{Import, ReadOptions, read, read_assembly, read_with};
 pub use error::{ErrorKind, StepError, Warning};
-pub use tree::{Assembly, Child, MAX_FACES, Part, Placed, Solid};
+pub use tree::{Assembly, Child, MAX_FACES, Part, Place, Solid};
 pub use write::{Schema, Unit, WriteOptions, write, write_assembly};

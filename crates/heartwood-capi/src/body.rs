@@ -4,12 +4,13 @@ use crate::args::*;
 use crate::fail::{Answer, bad, call};
 use crate::object::{HwBody, HwReport};
 use crate::types::*;
-use heartwood::Body;
+use heartwood::TOL;
 use heartwood::boolean::{self, Op};
 use heartwood::math::vec::vec3;
-use heartwood::math::{Transform, Vec3};
+use heartwood::math::{Aabb, Transform, Vec3};
 use heartwood::primitives;
 use heartwood::sweep::{Profile, extrude_between};
+use heartwood::{Body, Placed};
 
 #[unsafe(no_mangle)]
 pub extern "C" fn hw_empty(out: OutHandle<HwBody>) -> HwStatus {
@@ -207,22 +208,37 @@ pub extern "C" fn hw_union_all(
     })
 }
 
-/// Copies of several bodies, which share their memory.
-pub fn bodies(list: &[Handle<HwBody>], what: &str) -> Answer<Vec<Body>> {
+/// Several bodies, each as a copy that shares what it is a copy of.
+pub fn copies(list: &[Handle<HwBody>], what: &str) -> Answer<Vec<Placed>> {
     let get = |(i, b): (usize, &Handle<HwBody>)| Ok((*b.get(&format!("{what} {i}"))?).clone());
     list.iter().enumerate().map(get).collect()
 }
 
-/// Moves a body, unless that takes it out of reach.
+/// The same with their faces where they stand, for the operations that need those.
+pub fn bodies(list: &[Handle<HwBody>], what: &str) -> Answer<Vec<Body>> {
+    let get = |(i, b): (usize, &Handle<HwBody>)| Ok(b.get(&format!("{what} {i}"))?.body().clone());
+    list.iter().enumerate().map(get).collect()
+}
+
+/// Whether a copy is sure to lie within reach and to have a size. Its faces need not be
+/// moved to find out.
+fn is_near(copy: &Placed) -> bool {
+    let around = copy.around();
+    // Two points of the body are at least as far apart as its box is long.
+    let least = copy.original().bbox().size().max_elem() * copy.at().scale;
+    around.max_abs().max(around.diagonal()) <= REACH && least > 10.0 * TOL
+}
+
+/// Moves a body, unless that takes it out of reach. The result is a copy that shares the
+/// body.
 fn moved(
     body: Handle<HwBody>,
     out: OutHandle<HwBody>,
     motion: impl FnOnce() -> Answer<Transform>,
 ) -> HwStatus {
     make(out, || {
-        let body = body.get("the body")?;
-        let new = body.transformed(&motion()?);
-        let b = new.bbox();
+        let new = body.get("the body")?.moved(&motion()?);
+        let b = if new.original().is_empty() || is_near(&new) { Aabb::EMPTY } else { new.bbox() };
         if !b.is_empty() {
             for p in [b.min, b.max] {
                 point(p.into(), "a coordinate of the moved body")?;

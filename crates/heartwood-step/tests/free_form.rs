@@ -59,7 +59,7 @@ fn back(name: &str, a: &Body) -> Body {
     assert_eq!(count(a), count(&b), "{name}");
     // The reader leaves out what the checker of the kernel would measure again.
     check(&b, 1e-6).unwrap_or_else(|e| panic!("{name}: {e}"));
-    b
+    b.body().clone()
 }
 
 /// The same, and compares the solids too.

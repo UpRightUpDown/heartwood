@@ -57,7 +57,7 @@ fn solids_have_the_faces_and_the_size_that_opencascade_measures() {
         let import = load(w[0]);
         let solids: usize = w[1].parse().unwrap();
         assert_eq!(import.bodies.len(), solids.max(1), "{line}");
-        let faces: usize = import.bodies.iter().map(Body::face_count).sum();
+        let faces: usize = import.bodies.iter().map(|b| b.face_count()).sum();
         assert_eq!(faces, w[2].parse::<usize>().unwrap(), "{line}");
         let n: Vec<f64> = w[4..].iter().map(|x| x.parse().unwrap()).collect();
         let bb = import
@@ -79,7 +79,7 @@ fn data_text(name: &str) -> Vec<u8> {
 #[test]
 fn seams_and_poles_are_gone() {
     for file in ["primitives", "primitives_pcurves"] {
-        let got: Vec<_> = load(file).bodies.iter().map(counts).collect();
+        let got: Vec<_> = load(file).bodies.iter().map(|b| counts(b)).collect();
         // Cylinder, frustum, cone up, cone down, sphere, torus.
         let want = [
             [3, 2, 0, 2],
@@ -128,7 +128,7 @@ fn an_imported_file_can_be_written_and_read_again() {
         "assembly",
     ] {
         let first = load(name);
-        let bodies: Vec<&Body> = first.bodies.iter().collect();
+        let bodies: Vec<&Body> = first.bodies.iter().map(|b| &**b).collect();
         let mut file = Vec::new();
         assert!(
             write(&bodies, &WriteOptions::default(), &mut file)
@@ -147,7 +147,7 @@ fn an_imported_file_can_be_written_and_read_again() {
 fn an_assembly_places_every_copy() {
     let import = load("assembly");
     assert_eq!(import.bodies.len(), 3);
-    let boxes: Vec<Aabb> = import.bodies.iter().map(tight_box).collect();
+    let boxes: Vec<Aabb> = import.bodies.iter().map(|b| tight_box(b)).collect();
     let at = |lo, hi| {
         boxes
             .iter()
@@ -169,7 +169,7 @@ fn one(text: &str) -> Body {
     let mut import = read(text.as_bytes()).unwrap();
     assert!(import.warnings.is_empty(), "{:?}", import.warnings);
     assert_eq!(import.bodies.len(), 1);
-    import.bodies.remove(0)
+    import.bodies.remove(0).body().clone()
 }
 
 const MM: &str = "(LENGTH_UNIT()NAMED_UNIT(*)SI_UNIT(.MILLI.,.METRE.))";
@@ -665,7 +665,7 @@ fn faces_that_run_against_others_never_give_a_wrong_solid() {
 #[test]
 fn mirrored_parts_of_opencascade_have_a_positive_volume() {
     let import = read(&data("mirrored")).unwrap();
-    let got: Vec<f64> = import.bodies.iter().map(heartwood::mass::volume).collect();
+    let got: Vec<f64> = import.bodies.iter().map(|b| b.mass().volume).collect();
     // As OpenCASCADE measures them before it writes them, up to the sign.
     let want = [22.42920367, 23.93132741, 22.42920367, 33.51032164, 21.99114858, 966.48967836];
     assert_eq!(got.len(), want.len(), "{:?}", import.warnings);
