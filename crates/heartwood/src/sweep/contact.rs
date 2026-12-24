@@ -209,6 +209,17 @@ fn on_ellipse(p: &Segment, q: &Segment, emit: &mut dyn FnMut(Vec2, Vec2)) {
     }
 }
 
+/// Distance of a point from a profile, negative inside.
+pub(super) fn distance(segs: &[Segment], wires: &[Wire], p: Vec2) -> f64 {
+    let mut d = f64::INFINITY;
+    let mut inside = false;
+    for s in wires.iter().flat_map(|w| &segs[w.range()]) {
+        d = d.min(dist(closest(s, p), p));
+        cross(s, p, |_, _| inside = !inside);
+    }
+    if inside { -d } else { d }
+}
+
 /// Where a horizontal line meets a segment.
 #[derive(Clone, Copy)]
 struct Hit {

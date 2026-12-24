@@ -446,3 +446,409 @@ fn drafts_that_use_up_a_wall_are_refused() {
     assert_eq!(extrude_drafted(&p, 1.0, FRAC_PI_2).unwrap_err(), SweepError::BadDraft);
     assert_eq!(extrude_drafted(&p, 0.0, 0.1).unwrap_err(), SweepError::Flat);
 }
+
+// ----------------------------------------------------------------- revolutions
+
+/// Checks turns of a profile drawn in the x-z half plane of `f` by several
+/// angles, around its z axis. `whole` holds the counts for a full turn, `part`
+/// for a part of one and `half` for half a turn, `v` and `a` the volume and the
+/// area of the walls of a full turn.
+#[track_caller]
+fn turns(draw: &dyn Fn(&mut Draw), whole: [usize; 3], part: [usize; 3], half: [usize; 3], v: f64, a: f64) {
+    for f in [W, tilted()] {
+        // Two ways of placing the drawing: x outwards and y along the axis, or
+        // mirrored on the far side of the axis.
+        let near_side = Frame { o: f.o, x: f.x, y: f.z, z: -f.y };
+        let far_side = Frame { o: f.o, x: -f.x, y: f.z, z: f.y };
+        for g in [near_side, far_side] {
+            let mut d = Profile::on(g);
+            draw(&mut d);
+            let p = d.build().unwrap();
+            for sign in [1.0, -1.0] {
+                let b = revolve(&p, f.o + f.z * 7.0, f.z * 3.0, TAU * sign).unwrap();
+                sound(&b, whole);
+                let m = mass::mass(&b);
+                near(m.volume, v, "volume");
+                near(m.area, a, "area");
+                for angle in [0.3, 1.7, PI, 4.0, 6.0] {
+                    let b = revolve(&p, f.o, f.z, angle * sign).unwrap();
+                    sound(&b, if angle == PI { half } else { part });
+                    let m = mass::mass(&b);
+                    near(m.volume, v * angle / TAU, "volume of a part");
+                    near(m.area, a * angle / TAU + 2.0 * p.area(), "area of a part");
+                    // The body starts at the profile and turns the right way.
+                    let mid = Transform::rotate(f.o, f.z, 0.5 * angle * sign);
+                    let c = m.centroid - f.o;
+                    let want = mid.dir(g.x) * c.reject(f.z).norm();
+                    assert!((c.reject(f.z) - want).norm() < 1e-9 * (1.0 + c.norm()));
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn balls_cones_and_cylinders() {
+    // A half disc with its edge on the axis.
+    let ball = |d: &mut Draw| {
+        d.move_to((0.0, -3.0)).arc_to((0.0, 0.0), (0.0, 3.0), Turn::Left).close();
+    };
+    turns(&ball, [1, 0, 0], [3, 3, 2], [2, 1, 0], 36.0 * PI, 36.0 * PI);
+    let cone = |d: &mut Draw| drop(d.polygon(&[(0.0, 0.0), (3.0, 0.0), (0.0, 4.0)]));
+    turns(&cone, [2, 1, 0], [4, 6, 4], [3, 4, 3], 12.0 * PI, 24.0 * PI);
+    let cylinder = |d: &mut Draw| drop(d.rectangle((0.0, 1.0), (2.0, 6.0)));
+    turns(&cylinder, [3, 2, 0], [5, 9, 6], [4, 6, 4], 20.0 * PI, 28.0 * PI);
+    // A round nose on a cylinder: the join is smooth and keeps its edge.
+    let nose = |d: &mut Draw| {
+        d.move_to((0.0, 0.0)).line_to((2.0, 0.0)).line_to((2.0, 5.0));
+        d.arc_to((0.0, 5.0), (0.0, 7.0), Turn::Left).close();
+    };
+    turns(&nose, [3, 2, 0], [5, 9, 6], [4, 6, 4], 20.0 * PI + 16.0 / 3.0 * PI, 32.0 * PI);
+}
+
+#[test]
+fn bodies_that_touch_the_axis_at_points_or_twice() {
+    // Two cones with a common axis, base to base.
+    let spindle = |d: &mut Draw| drop(d.polygon(&[(0.0, -4.0), (3.0, 0.0), (0.0, 4.0)]));
+    turns(&spindle, [2, 1, 0], [4, 6, 4], [3, 5, 4], 24.0 * PI, 30.0 * PI);
+    // Pinched in the middle: a cylinder less two cones that meet at a point.
+    let pinched = |d: &mut Draw| drop(d.polygon(&[(0.0, 0.0), (3.0, -4.0), (3.0, 4.0)]));
+    turns(&pinched, [3, 2, 0], [5, 8, 5], [5, 8, 5], 48.0 * PI, 48.0 * PI + 30.0 * PI);
+    // A box with a cylindrical void: the profile meets the axis twice.
+    let void = |d: &mut Draw| {
+        d.polygon(&[(0.0, 0.0), (4.0, 0.0), (4.0, 6.0), (0.0, 6.0), (0.0, 5.0), (3.0, 5.0), (3.0, 1.0), (0.0, 1.0)]);
+    };
+    let (v, a) = ((96.0 - 36.0) * PI, (32.0 + 48.0 + 18.0 + 24.0) * PI);
+    turns(&void, [6, 4, 0], [8, 18, 12], [7, 12, 8], v, a);
+    // A ball with a round void, and a lump apart from the axis.
+    let shell = |d: &mut Draw| {
+        d.move_to((0.0, -3.0)).arc_to((0.0, 0.0), (0.0, 3.0), Turn::Left).line_to((0.0, 2.0));
+        d.arc_to((0.0, 0.0), (0.0, -2.0), Turn::Right).close();
+        d.rectangle((5.0, 0.0), (6.0, 1.0));
+    };
+    let (v, a) = (36.0 * PI - 32.0 / 3.0 * PI + 11.0 * PI, (36.0 + 16.0 + 22.0 + 22.0) * PI);
+    turns(&shell, [6, 4, 0], [10, 18, 12], [9, 14, 8], v, a);
+}
+
+#[test]
+fn rings_and_tori() {
+    let torus = |d: &mut Draw| drop(d.circle((5.0, 1.0), 2.0));
+    turns(&torus, [1, 0, 0], [3, 2, 0], [3, 2, 0], 40.0 * PI * PI, 40.0 * PI * PI);
+    let tube = |d: &mut Draw| drop(d.rectangle((2.0, 0.0), (3.0, 4.0)));
+    turns(&tube, [4, 4, 0], [6, 12, 8], [6, 12, 8], 20.0 * PI, 50.0 * PI);
+    // A cylinder with a ring-shaped void.
+    let void = |d: &mut Draw| drop(d.rectangle((0.0, 0.0), (6.0, 6.0)).circle((3.0, 3.0), 1.0));
+    let (v, a) = (216.0 * PI - 6.0 * PI * PI, 144.0 * PI + 12.0 * PI * PI);
+    turns(&void, [4, 2, 0], [6, 11, 6], [5, 8, 4], v, a);
+    // Fillets of both kinds and slopes: a turned part with a bore.
+    let part = |d: &mut Draw| {
+        d.move_to((2.0, 0.0)).line_to((8.0, 0.0)).line_to((8.0, 1.0)).tangent_arc_to((7.0, 2.0));
+        d.line_to((5.0, 2.0)).arc_to((5.0, 3.0), (4.0, 3.0), Turn::Right).line_to((4.0, 8.0));
+        d.line_to((3.0, 9.0)).line_to((2.0, 9.0)).close();
+    };
+    let mut d = Profile::on(W);
+    part(&mut d);
+    let p = d.build().unwrap();
+    let (v, a) = pappus(&p);
+    turns(&part, [9, 9, 0], [11, 27, 18], [11, 27, 18], v, a);
+}
+
+/// Volume and area of a full turn about `x = 0`, from Green's theorem.
+fn pappus(p: &Profile) -> (f64, f64) {
+    let (mut v, mut a) = (0.0, 0.0);
+    for s in p.wires().flat_map(|w| w.0) {
+        match s.shape {
+            Shape::Line => {
+                let (x, y) = (s.a.x, s.b.x);
+                v += (s.b.y - s.a.y) * (x * x + x * y + y * y) / 3.0;
+                a += (x + y) * (s.b - s.a).norm();
+            }
+            Shape::Arc { c, r, sweep } => {
+                let t0 = crate::math::atan2(s.a.y - c.y, s.a.x - c.x);
+                // The integrals of x^2 dy and 2 x ds.
+                let big = |t: f64| {
+                    let (sn, cs) = sin_cos(t);
+                    let v = c.x * c.x * sn + c.x * r * (t + sn * cs) + r * r * (sn - sn * sn * sn / 3.0);
+                    (v * r, 2.0 * r * (c.x * t + r * sn) * sweep.signum())
+                };
+                let (e, f) = (big(t0 + sweep), big(t0));
+                v += e.0 - f.0;
+                a += e.1 - f.1;
+            }
+            Shape::Ellipse { .. } => unreachable!(),
+        }
+    }
+    (v * PI, a * PI)
+}
+
+#[test]
+fn turns_that_cannot_be_made() {
+    let id = |segment| SegmentId { wire: 0, segment };
+    let p = |c: &[(f64, f64)]| Profile::on(W).polygon(c).build().unwrap();
+    let turn = |p: &Profile, a: f64| revolve(p, Vec3::ZERO, Vec3::Y, a);
+    let across = p(&[(-1.0, 0.0), (2.0, 0.0), (2.0, 1.0), (-1.0, 1.0)]);
+    assert_eq!(turn(&across, 1.0).unwrap_err(), SweepError::CrossesAxis(id(0)));
+    let ok = p(&[(1.0, 0.0), (2.0, 0.0), (2.0, 1.0)]);
+    for a in [0.0, 7.0, -7.0, f64::NAN] {
+        assert_eq!(turn(&ok, a).unwrap_err(), SweepError::BadAngle);
+    }
+    for (o, d) in [(Vec3::ZERO, Vec3::Z), (Vec3::Z, Vec3::Y), (Vec3::ZERO, Vec3::ZERO)] {
+        assert_eq!(revolve(&ok, o, d, 1.0).unwrap_err(), SweepError::BadAxis);
+    }
+    assert!(matches!(turn(&ok, 1e-9), Err(SweepError::TooThin(_))));
+    assert!(matches!(turn(&ok, TAU - 2e-8), Err(SweepError::TooThin(_))));
+    sound(&turn(&ok, TAU - 1e-14).unwrap(), [3, 3, 0]);
+    let e = Profile::on(W).ellipse((9.0, 0.0), (2.0, 1.0), 0.0).build().unwrap();
+    let no = SweepError::Unsupported(Unsupported::EllipseTurned, id(0));
+    assert_eq!(turn(&e, 1.0).unwrap_err(), no);
+}
+
+#[test]
+fn barrels_and_apples() {
+    // Arcs whose circles reach across the axis, though the arcs do not.
+    let barrel = |d: &mut Draw| {
+        d.move_to((0.0, -6.0)).line_to((2.0, -6.0)).arc_to((-6.0, 0.0), (2.0, 6.0), Turn::Left);
+        d.line_to((0.0, 6.0)).close();
+    };
+    let apple = |d: &mut Draw| {
+        d.move_to((0.0, -2.0)).line_to((3.0, -2.0)).arc_to((1.0, 0.0), (1.0, 8f64.sqrt()), Turn::Left);
+        d.line_to((0.0, 8f64.sqrt())).close();
+    };
+    let measure = |draw: &dyn Fn(&mut Draw)| {
+        let mut d = Profile::on(W);
+        draw(&mut d);
+        pappus(&d.build().unwrap())
+    };
+    let (v, a) = measure(&barrel);
+    turns(&barrel, [3, 2, 0], [5, 9, 6], [4, 6, 4], v, a);
+    let (v, a) = measure(&apple);
+    turns(&apple, [3, 2, 0], [5, 9, 6], [4, 6, 4], v, a);
+}
+
+// ----------------------------------------------------------------------- pipes
+
+/// A round profile, solid or hollow, at the start of a path.
+fn round(path: &Path, r: f64, bore: f64) -> Profile {
+    let mut d = Profile::on(path.start_frame());
+    d.circle((0.0, 0.0), r);
+    if bore > 0.0 {
+        d.circle((0.0, 0.0), bore);
+    }
+    d.build().unwrap()
+}
+
+/// A rectangle around the start of a path, with sides along and square to `up`.
+fn bar(path: &Path, up: Vec3, w: f64, h: f64) -> Profile {
+    let f = path.start_frame();
+    let f = Frame::from_zx(f.o, f.z, up.cross(f.z));
+    Profile::on(f).rectangle((-0.5 * w, -0.5 * h), (0.5 * w, 0.5 * h)).build().unwrap()
+}
+
+#[test]
+fn a_round_pipe_with_bends() {
+    let mut path = Path::start(vec3(0.0, 0.0, 0.0));
+    path.line_to(vec3(10.0, 0.0, 0.0)).tangent_arc_to(vec3(15.0, 5.0, 0.0));
+    path.line_to(vec3(15.0, 12.0, 0.0)).tangent_arc_to(vec3(15.0, 15.0, 3.0));
+    path.tangent_arc_to(vec3(15.0, 18.0, 6.0));
+    let l = 10.0 + 2.5 * PI + 7.0 + 1.5 * PI + 1.5 * PI;
+    near(path.length(), l, "length");
+    let b = pipe(&round(&path, 1.0, 0.0), &path).unwrap();
+    sound(&b, [7, 6, 0]);
+    let m = mass::mass(&b);
+    near(m.volume, PI * l, "volume");
+    near(m.area, TAU * l + TAU, "area");
+    let b = pipe(&round(&path, 1.0, 0.5), &path).unwrap();
+    sound(&b, [12, 12, 0]);
+    near(mass::volume(&b), 0.75 * PI * l, "volume");
+    // The same from rounding a polyline.
+    let points = [Vec3::ZERO, vec3(15.0, 0.0, 0.0), vec3(15.0, 12.0, 0.0), vec3(15.0, 12.0, 9.0)];
+    let path = Path::rounded(&points, 3.0);
+    let b = pipe(&round(&path, 1.0, 0.0), &path).unwrap();
+    sound(&b, [7, 6, 0]);
+    near(mass::volume(&b), PI * (12.0 + 6.0 + 6.0 + 3.0 * PI), "volume");
+}
+
+#[test]
+fn bars_along_flat_paths_keep_flat_sides() {
+    let mut path = Path::start(vec3(0.0, 0.0, 0.0));
+    path.line_to(vec3(10.0, 0.0, 0.0)).tangent_arc_to(vec3(15.0, 5.0, 0.0));
+    path.line_to(vec3(15.0, 12.0, 0.0));
+    let l = 17.0 + 2.5 * PI;
+    let b = pipe(&bar(&path, Vec3::Z, 2.0, 1.0), &path).unwrap();
+    sound(&b, [10, 24, 16]);
+    let m = mass::mass(&b);
+    near(m.volume, 2.0 * l, "volume");
+    near(m.area, 6.0 * l + 4.0, "area");
+    // On edge, no side stays flat.
+    let b = pipe(&bar(&path, vec3(0.0, 1.0, 1.0), 2.0, 2.0), &path).unwrap();
+    sound(&b, [14, 28, 16]);
+    near(mass::volume(&b), 4.0 * l, "volume");
+    // A profile off the path: the centroid goes around the bend further out.
+    let f = Frame { o: Vec3::ZERO, x: Vec3::Y, y: Vec3::Z, z: Vec3::X };
+    let p = Profile::on(f).rectangle((-3.0, 0.0), (-1.0, 2.0)).build().unwrap();
+    let b = pipe(&p, &path).unwrap();
+    sound(&b, [10, 24, 16]);
+    near(mass::volume(&b), 4.0 * (17.0 + 7.0 * FRAC_PI_2), "volume");
+    // Drawn from the back, the profile gives the same body.
+    let q = Profile::on(f.flipped()).rectangle((-3.0, 0.0), (-1.0, -2.0)).build().unwrap();
+    let c = pipe(&q, &path).unwrap();
+    sound(&c, [10, 24, 16]);
+    let (m, n) = (mass::mass(&b), mass::mass(&c));
+    near(m.volume, n.volume, "volume");
+    assert!(m.centroid.dist(n.centroid) < 1e-12);
+}
+
+#[test]
+fn mitred_corners() {
+    let points = [Vec3::ZERO, vec3(10.0, 0.0, 0.0), vec3(10.0, 10.0, 0.0), vec3(14.0, 13.0, 12.0)];
+    let path = Path::rounded(&points, 0.0);
+    let b = pipe(&round(&path, 1.0, 0.0), &path).unwrap();
+    sound(&b, [5, 4, 0]);
+    let m = mass::mass(&b);
+    near(m.volume, 33.0 * PI, "volume");
+    near(m.area, 66.0 * PI + TAU, "area");
+    // A profile of lines and arcs.
+    let mut d = Profile::on(path.start_frame());
+    d.slot((-1.0, 0.0), (1.0, 0.0), 0.5).circle((0.0, 0.0), 0.25);
+    let p = d.build().unwrap();
+    let b = pipe(&p, &path).unwrap();
+    // The flat sides of the slot go around the first corner in their planes.
+    sound(&b, [5 * 3 + 2 - 2, 3 * 4 + 5 * 4 - 2, 16]);
+    near(mass::volume(&b), 33.0 * p.area(), "volume");
+    // Flat sides stay whole around the corner.
+    let path = Path::rounded(&points[..3], 0.0);
+    let b = pipe(&bar(&path, Vec3::Z, 2.0, 1.0), &path).unwrap();
+    sound(&b, [8, 18, 12]);
+    near(mass::volume(&b), 40.0, "volume");
+}
+
+#[test]
+fn closed_paths() {
+    // A picture frame.
+    let c = [Vec3::ZERO, vec3(10.0, 0.0, 0.0), vec3(10.0, 6.0, 0.0), vec3(0.0, 6.0, 0.0)];
+    let mut path = Path::rounded(&c, 0.0);
+    path.close();
+    let b = pipe(&bar(&path, Vec3::Z, 2.0, 1.0), &path).unwrap();
+    sound(&b, [10, 24, 16]);
+    near(mass::volume(&b), 64.0, "volume");
+    sound(&pipe(&round(&path, 1.0, 0.5), &path).unwrap(), [8, 8, 0]);
+    // A race track.
+    let mut path = Path::start(Vec3::ZERO);
+    path.line_to(vec3(10.0, 0.0, 0.0)).tangent_arc_to(vec3(10.0, 8.0, 0.0));
+    path.line_to(vec3(0.0, 8.0, 0.0)).tangent_arc_to(Vec3::ZERO).close();
+    let l = 20.0 + 8.0 * PI;
+    let b = pipe(&round(&path, 1.0, 0.0), &path).unwrap();
+    sound(&b, [4, 4, 0]);
+    near(mass::volume(&b), PI * l, "volume");
+    let b = pipe(&bar(&path, Vec3::Z, 2.0, 1.0), &path).unwrap();
+    sound(&b, [10, 24, 16]);
+    near(mass::volume(&b), 2.0 * l, "volume");
+    // Whole circles in one and in two pieces.
+    let mut path = Path::start(vec3(5.0, 0.0, 0.0));
+    path.arc_through(vec3(0.0, 5.0, 0.0), vec3(-5.0, 0.0, 0.0));
+    path.tangent_arc_to(vec3(5.0, 0.0, 0.0)).close();
+    let b = pipe(&round(&path, 1.0, 0.0), &path).unwrap();
+    sound(&b, [1, 0, 0]);
+    near(mass::volume(&b), 10.0 * PI * PI, "volume");
+    sound(&pipe(&bar(&path, Vec3::Z, 2.0, 1.0), &path).unwrap(), [4, 4, 0]);
+    // Around the edges of a box and back, a frame comes back turned.
+    let c = [Vec3::ZERO, vec3(9.0, 0.0, 0.0), vec3(9.0, 7.0, 0.0), vec3(0.0, 9.0, 6.0)];
+    let mut path = Path::rounded(&c, 0.0);
+    path.close();
+    let b = pipe(&round(&path, 1.0, 0.0), &path).unwrap();
+    sound(&b, [4, 4, 0]);
+    near(mass::volume(&b), PI * path.length(), "volume");
+    let bad = pipe(&bar(&path, Vec3::Z, 1.0, 1.0), &path);
+    assert_eq!(bad.err(), Some(SweepError::Path(PathError::Twisted)));
+}
+
+#[test]
+fn paths_that_cannot_be_followed() {
+    use PathError::*;
+    let err = |r: Result<Body, SweepError>| match r.err() {
+        Some(SweepError::Path(e)) => e,
+        e => panic!("{e:?}"),
+    };
+    let go = |path: &Path, r: f64| pipe(&round(path, r, 0.0), path);
+    let x = |x: f64, y: f64| vec3(x, y, 0.0);
+    let path = |make: &dyn Fn(&mut Path)| {
+        let mut p = Path::start(Vec3::ZERO);
+        make(&mut p);
+        p
+    };
+    assert_eq!(err(go(&path(&|_| {}), 1.0)), Empty);
+    assert_eq!(err(go(&path(&|p| drop(p.line_to(Vec3::ZERO))), 1.0)), BadPiece(0));
+    assert_eq!(err(go(&path(&|p| drop(p.tangent_arc_to(Vec3::X))), 1.0)), BadArc(0));
+    let bend = path(&|p| drop(p.line_to(x(5.0, 0.0)).tangent_arc_to(x(7.0, 2.0))));
+    assert_eq!(err(go(&bend, 2.0)), TooTight(1));
+    sound(&go(&bend, 1.9).unwrap(), [4, 3, 0]);
+    let kink = path(&|p| drop(p.line_to(x(5.0, 0.0)).arc_through(x(6.0, 2.0), x(5.0, 4.0))));
+    assert_eq!(err(go(&kink, 0.1)), Kink(1));
+    let back = path(&|p| drop(p.line_to(x(5.0, 0.0)).line_to(x(1.0, 0.0))));
+    assert_eq!(err(go(&back, 0.1)), TurnsBack(1));
+    let short = path(&|p| drop(p.line_to(x(5.0, 0.0)).line_to(x(5.0, 1.0)).line_to(x(0.0, 1.0))));
+    assert_eq!(err(go(&short, 0.6)), TooShort(1));
+    sound(&go(&short, 0.4).unwrap(), [5, 4, 0]);
+    let step = path(&|p| drop(p.line_to(x(5.0, 0.0)).line_to(x(5.0, 1.0)).line_to(x(9.0, 1.0))));
+    sound(&go(&step, 0.6).unwrap(), [5, 4, 0]);
+    // Its cuts are parallel, so that any width fits.
+    sound(&go(&step, 1.1).unwrap(), [5, 4, 0]);
+    let p = round(&bend, 1.0, 0.0);
+    assert_eq!(err(pipe(&p, Path::start(Vec3::X).line_to(x(5.0, 0.0)))), NotSquare);
+    assert_eq!(err(pipe(&p, Path::start(Vec3::ZERO).line_to(x(5.0, 1.0)))), NotSquare);
+    let room = Path::rounded(&[Vec3::ZERO, x(5.0, 0.0), x(5.0, 5.0), x(0.0, 5.0)], 3.0);
+    assert_eq!(err(go(&room, 1.0)), NoRoom(2));
+    let closed = path(&|p| {
+        p.line_to(x(5.0, 0.0)).line_to(x(5.0, 5.0)).close().line_to(x(1.0, 1.0));
+    });
+    assert_eq!(err(go(&closed, 1.0)), Closed);
+}
+
+#[test]
+fn pipes_do_not_run_into_themselves() {
+    // A loop that crosses its own start at a height `h`.
+    let go = |h: f64, r: f64| {
+        let points = [
+            vec3(-9.0, 0.0, 0.0),
+            vec3(10.0, 0.0, 0.0),
+            vec3(10.0, 10.0, 0.0),
+            vec3(0.0, 10.0, h),
+            vec3(0.0, -9.0, h),
+        ];
+        let path = Path::rounded(&points, 3.0);
+        let b = pipe(&round(&path, r, 0.0), &path);
+        let square = pipe(&bar(&path, Vec3::Z, 2.0 * r, 2.0 * r), &path);
+        (b, square)
+    };
+    let hit = |r: Result<Body, SweepError>| {
+        let e = r.err();
+        assert!(matches!(e, Some(SweepError::Path(PathError::Contact(..)))), "{e:?}");
+    };
+    let (b, _) = go(2.1, 1.0);
+    sound(&b.unwrap(), [9, 8, 0]);
+    hit(go(1.9, 1.0).0);
+    hit(go(1.9, 1.0).1);
+    hit(go(0.0, 1.0).0);
+    // Close, but apart: only a look at the solids tells.
+    let (b, square) = go(2.6, 1.0);
+    sound(&b.unwrap(), [9, 8, 0]);
+    let b = square.unwrap();
+    sound(&b, [b.face_count(), b.edge_count(), b.vertex_count()]);
+    // Short pieces and small angles are no reason to refuse.
+    let mut path = Path::start(Vec3::ZERO);
+    path.line_to(vec3(5.0, 0.0, 0.0));
+    for i in 1..8 {
+        let (s, c) = sin_cos(0.1 * i as f64);
+        path.line_to(path.end() + vec3(c, s, 0.0) * 0.3);
+    }
+    let b = pipe(&round(&path, 1.0, 0.0), &path).unwrap();
+    sound(&b, [10, 9, 0]);
+    // An arc that comes around to the line it started from.
+    for (turn, ok) in [(5.0, true), (6.1, false)] {
+        let mut path = Path::start(vec3(-9.0, 0.0, 0.0));
+        let at = |t: f64| vec3(4.0 * sin_cos(t).0, 4.0 - 4.0 * sin_cos(t).1, 0.0);
+        path.line_to(Vec3::ZERO).arc_through(at(1.0), at(turn));
+        let b = pipe(&round(&path, 1.0, 0.0), &path);
+        if ok { sound(&b.unwrap(), [4, 3, 0]) } else { hit(b) }
+    }
+}

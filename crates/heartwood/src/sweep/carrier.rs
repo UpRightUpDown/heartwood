@@ -78,7 +78,7 @@ pub(super) fn revolved(s: &Segment, f: &Frame) -> Result<Wall, Unsupported> {
         Shape::Arc { c, r, sweep } => {
             if c.x.abs() <= EXACT {
                 Ok((Surface::Sphere { f: at(c.y), r }, sweep > 0.0))
-            } else if c.x > r + crate::TOL {
+            } else if c.x > r + crate::TOL || (s.a.x > 0.0 && s.b.x > 0.0 && !s.is_ring()) {
                 Ok((Surface::Torus { f: at(c.y), major: c.x, minor: r }, sweep > 0.0))
             } else {
                 Err(Unsupported::SpindleTorus)

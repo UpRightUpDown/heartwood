@@ -3,11 +3,11 @@
 use super::path::{Path, PathError, Piece};
 use super::profile::{EXACT, Profile, Segment, Wire, perp, reverse};
 use super::section::{Cut, Rim, arc, corners, fin, line};
-use super::{SweepError, carrier, revolve};
+use super::{SweepError, carrier, contact, revolve};
 use crate::TOL;
 use crate::geom::Surface;
 use crate::math::vec::vec2;
-use crate::math::{Frame, Point, Vec2, Vec3};
+use crate::math::{Frame, Point, Transform, Vec2, Vec3};
 use crate::topo::{Body, EdgeGeom, EdgeId, Face, Fin};
 use std::f64::consts::PI;
 use std::sync::Arc;
@@ -21,7 +21,8 @@ use std::sync::Arc;
 /// ring without ends.
 ///
 /// The sweep is refused when the profile reaches across the axis of a bend, or
-/// when the sweep would run into itself further along.
+/// when the sweep would run into itself further along. Coming closer than about
+/// a five thousandth of the size of the profile counts as well.
 pub fn pipe(p: &Profile, path: &Path) -> Result<Body, SweepError> {
     let (pieces, closed) = path.pieces()?;
     let (names, pieces): (Vec<u32>, Vec<Piece>) = pieces.into_iter().map(|(p, i)| (i, p)).unzip();
@@ -49,10 +50,11 @@ pub fn pipe(p: &Profile, path: &Path) -> Result<Body, SweepError> {
         let (turned, axis) = run.about_axis(&segs, 0);
         return revolve::full(&turned, &p.wires, &axis);
     }
-    if let Some((i, j)) = run.runs_into_itself(&segs, &p.wires, reach)? {
-        return Err(PathError::Contact(names[i], names[j]).into());
+    let b = run.assemble(&segs, &p.wires)?;
+    match run.runs_into_itself(&segs, &p.wires, reach) {
+        Some((i, j)) => Err(PathError::Contact(names[i], names[j]).into()),
+        None => Ok(b),
     }
-    run.assemble(&segs, &p.wires)
 }
 
 /// Puts the number of a piece as it was drawn into an error.
@@ -165,7 +167,7 @@ impl Run {
                 if support(segs, vec2(toward.x, toward.y)) >= p.a.dist(b.c) - TOL {
                     return Err(PathError::TooTight(i as u32));
                 }
-                x = crate::math::Transform::rotate(Point::ZERO, b.axis, b.angle).dir(f.x);
+                x = Transform::rotate(Point::ZERO, b.axis, b.angle).dir(f.x);
             } else {
                 x = f.x;
             }
@@ -312,90 +314,147 @@ impl Run {
         }
     }
 
-    // ------------------------------------------------------ self-intersection
-
-    /// Two pieces whose sweeps overlap, if there are any.
+    /// Two pieces whose sweeps overlap or almost touch, if there are any.
     ///
     /// Neighbours cannot overlap where they turn by half a turn at most, since
     /// the section between them separates them. All others must stay clear of
-    /// each other. Simple bounds show that for most pairs, and the rest are
-    /// intersected as solids.
+    /// each other. Simple bounds show that for most pairs, and for the rest the
+    /// surface of each is searched for points in the other.
     fn runs_into_itself(
         &self,
         segs: &[Segment],
         wires: &[Wire],
         reach: f64,
-    ) -> Result<Option<(usize, usize)>, SweepError> {
-        struct Part {
-            of: usize,
-            /// With the overhang of a slanted end.
-            piece: Piece,
-            /// Planes through both ends that hold the part between them.
-            start: (Point, Vec3),
-            end: (Point, Vec3),
-        }
-        let m = self.pieces.len();
-        let mut parts: Vec<Part> = Vec::with_capacity(m + 2);
+    ) -> Option<(usize, usize)> {
+        let mut parts: Vec<Part> = Vec::with_capacity(self.pieces.len() + 2);
         for (i, p) in self.pieces.iter().enumerate() {
             let (c0, c1) = (&self.cuts[i], &self.cuts[self.cut_after(i)]);
-            let start = (p.a, c0.plane().z);
-            let end = (p.b, c1.plane().z);
+            let (start, end) = ((p.a, c0.plane().z), (p.b, c1.plane().z));
+            let f = self.frames[i];
             match &p.bend {
                 Some(b) if b.angle > PI => {
                     let (l, r) = (p.part(0.0, 0.5), p.part(0.5, 1.0));
                     let mid = (l.b, l.directions().1);
-                    parts.push(Part { of: i, piece: l, start, end: mid });
-                    parts.push(Part { of: i, piece: r, start: mid, end });
+                    let turn = Transform::rotate(b.c, b.axis, 0.5 * b.angle);
+                    let g = Frame { o: r.a, x: turn.dir(f.x), y: turn.dir(f.y), z: mid.1 };
+                    parts.push(Part { of: i, piece: l, f, start, end: mid });
+                    parts.push(Part { of: i, piece: r, f: g, start: mid, end });
                 }
-                Some(_) => parts.push(Part { of: i, piece: *p, start, end }),
+                Some(_) => parts.push(Part { of: i, piece: *p, f, start, end }),
                 None => {
+                    // Slanted ends reach further than the path.
                     let t = p.directions().0;
                     let piece = Piece {
                         a: p.a - t * (c0.g.norm() * reach),
                         b: p.b + t * (c1.g.norm() * reach),
                         bend: None,
                     };
-                    parts.push(Part { of: i, piece, start, end });
+                    parts.push(Part { of: i, piece, f, start, end });
                 }
             }
         }
         let n = parts.len();
-        let mut doubtful: Option<(usize, usize)> = None;
         for i in 0..n {
             for j in i + 2..n {
                 if self.closed && i == 0 && j == n - 1 {
                     continue;
                 }
                 let (p, q) = (&parts[i], &parts[j]);
-                if apart(&p.piece, &q.piece, 2.0 * reach + TOL)
+                let clear = apart(&p.piece, &q.piece, 2.0 * reach + TOL)
                     || beyond(&q.piece, p.end, 1.0, reach)
                     || beyond(&p.piece, q.start, -1.0, reach)
-                {
-                    continue;
-                }
-                let pair = (p.of, q.of);
-                if doubtful == Some(pair) {
-                    continue;
-                }
-                doubtful = Some(pair);
-                let one = |i: usize| self.only(i).assemble(segs, wires);
-                let both = crate::boolean::intersect(&one(pair.0)?, &one(pair.1)?);
-                if !both.is_ok_and(|b| b.is_empty()) {
-                    return Ok(Some(pair));
+                    || !(p.enters(q, segs, wires, reach) || q.enters(p, segs, wires, reach));
+                if !clear {
+                    return Some((p.of, q.of));
                 }
             }
         }
-        Ok(None)
+        None
+    }
+}
+
+/// A piece of a sweep that turns by half a turn at most.
+struct Part {
+    of: usize,
+    /// The path, with the overhang of slanted ends.
+    piece: Piece,
+    /// The moving frame at the start of the piece.
+    f: Frame,
+    /// Planes through both ends that hold the sweep between them.
+    start: (Point, Vec3),
+    end: (Point, Vec3),
+}
+
+impl Part {
+    /// How far a point is outside the planes at the ends, negative between them.
+    fn past_ends(&self, p: Point) -> f64 {
+        (self.start.0 - p).dot(self.start.1).max((p - self.end.0).dot(self.end.1))
     }
 
-    /// One piece by itself.
-    fn only(&self, i: usize) -> Run {
-        Run {
-            pieces: vec![self.pieces[i]],
-            frames: vec![self.frames[i]],
-            cuts: vec![self.cuts[i], self.cuts[self.cut_after(i)]],
-            closed: false,
+    /// The point of the profile that comes past `p`.
+    fn flat(&self, p: Point) -> Vec2 {
+        let w = match &self.piece.bend {
+            None => p - self.f.o,
+            Some(b) => {
+                let (out, w) = (self.piece.a - b.c, p - b.c);
+                let h = b.axis * w.dot(b.axis);
+                out * ((w - h).norm() / out.norm() - 1.0) + h
+            }
+        };
+        vec2(w.dot(self.f.x), w.dot(self.f.y))
+    }
+
+    /// Whether the wall of this part gets into another one, or so close to it
+    /// that it is hard to tell.
+    ///
+    /// The distance from the other part changes no faster than the point it is
+    /// measured from. So a patch of the wall is clear when its middle is farther
+    /// away than the patch is large, and is cut in half otherwise.
+    fn enters(&self, other: &Part, segs: &[Segment], wires: &[Wire], reach: f64) -> bool {
+        let finest = 2e-4 * reach;
+        let long = match &self.piece.bend {
+            None => self.piece.length(),
+            Some(b) => (self.piece.a.dist(b.c) + reach) * b.angle,
+        };
+        let mut todo: Vec<(usize, [f64; 2], [f64; 2])> =
+            (0..segs.len()).map(|k| (k, [0.0, 1.0], [0.0, 1.0])).collect();
+        while let Some((k, u, v)) = todo.pop() {
+            let mid = |r: [f64; 2]| 0.5 * (r[0] + r[1]);
+            let q = segs[k].point_at(mid(u));
+            let at = self.f.x * q.x + self.f.y * q.y;
+            let p = match &self.piece.bend {
+                None => self.piece.part(0.0, mid(v)).b + at,
+                Some(b) => {
+                    let turn = Transform::rotate(b.c, b.axis, b.angle * mid(v));
+                    turn.point(self.piece.a + at)
+                }
+            };
+            let wide = 0.5 * (u[1] - u[0]) * segs[k].length();
+            let deep = 0.5 * (v[1] - v[0]) * long;
+            let size = wide + deep;
+            let ends = self.past_ends(p).max(other.past_ends(p));
+            if ends > size {
+                continue;
+            }
+            let x = other.flat(p);
+            if x.norm() - reach > size {
+                continue;
+            }
+            let off = ends.max(contact::distance(segs, wires, x));
+            if off > size + TOL {
+                continue;
+            }
+            if off <= 0.0 || size <= finest {
+                return true;
+            }
+            let halves = |r: [f64; 2]| [[r[0], mid(r)], [mid(r), r[1]]];
+            if wide >= deep {
+                todo.extend(halves(u).map(|u| (k, u, v)));
+            } else {
+                todo.extend(halves(v).map(|v| (k, u, v)));
+            }
         }
+        false
     }
 }
 

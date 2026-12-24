@@ -287,6 +287,23 @@ impl Segment {
         }
     }
 
+    /// The point after a fraction `k` of the segment. The fraction is one of the
+    /// angle for an ellipse.
+    pub(super) fn point_at(&self, k: f64) -> Vec2 {
+        match self.shape {
+            Shape::Line => self.a.lerp(self.b, k),
+            Shape::Arc { c, sweep, .. } => {
+                let (sn, cs) = sin_cos(sweep * k);
+                let d = self.a - c;
+                c + d * cs + perp(d) * sn
+            }
+            Shape::Ellipse { c, u, a, b, from, sweep } => {
+                let (sn, cs) = sin_cos(from + sweep * k);
+                c + u * (a * cs) + perp(u) * (b * sn)
+            }
+        }
+    }
+
     pub(super) fn reversed(&self) -> Segment {
         let shape = match self.shape {
             Shape::Line => Shape::Line,
