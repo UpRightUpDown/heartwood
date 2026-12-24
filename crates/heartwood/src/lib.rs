@@ -7,6 +7,7 @@ pub mod intersect;
 pub mod mass;
 pub mod math;
 pub mod primitives;
+pub mod query;
 pub mod topo;
 
 pub use topo::Body;
