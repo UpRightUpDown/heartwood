@@ -451,7 +451,7 @@ pub(crate) fn integrate<const N: usize>(
     err: &mut f64,
 ) {
     let p = sample(f, a, b, rule, scale, tol);
-    refine(f, &p, rule, scale, tol, 0, out, err);
+    refine(f, &p, rule, scale, tol, (0, false), out, err);
 }
 
 fn sample<const N: usize>(
@@ -505,14 +505,15 @@ fn sample<const N: usize>(
     Piece { a, b, sum, err: e, share, split, marks: [start, f.mark()] }
 }
 
-/// Splits a piece until its error is low enough. Leaves `f` at its end.
+/// Splits a piece until its error is low enough. Leaves `f` at its end. `stuck`
+/// says that the last split did not help much.
 fn refine<const N: usize>(
     f: &mut impl Integrand<N>,
     p: &Piece<N>,
     rule: &Rule,
     scale: &[f64; N],
     tol: f64,
-    depth: u32,
+    (depth, stuck): (u32, bool),
     out: &mut [f64; N],
     err: &mut f64,
 ) {
@@ -529,16 +530,18 @@ fn refine<const N: usize>(
     f.rewind(p.marks[0]);
     let l = sample(f, p.a, m, rule, scale, tol);
     let r = sample(f, m, p.b, rule, scale, tol);
-    // The error of a smooth function falls steeply once it is small. Noise does
-    // not, and more pieces would not help against it. The points of a curve in
+    // The error of a smooth function falls steeply once it is small, but it can
+    // look too small by chance, so once is not enough to tell. Noise does not
+    // fall, and more pieces would not help against it. The points of a curve in
     // which two surfaces nearly touch are that noisy.
-    if p.share < 1e-4 && l.err + r.err > 0.25 * p.err {
+    let steady = p.share < 1e-4 && l.err + r.err > 0.25 * p.err;
+    if steady && stuck || depth > 12 && l.err + r.err >= p.err {
         take(&l);
         take(&r);
         return;
     }
-    refine(f, &l, rule, scale, tol, depth + 1, out, err);
-    refine(f, &r, rule, scale, tol, depth + 1, out, err);
+    refine(f, &l, rule, scale, tol, (depth + 1, steady), out, err);
+    refine(f, &r, rule, scale, tol, (depth + 1, steady), out, err);
 }
 
 /// Integrates over a whole edge in the direction of the fin. `peak` is a
@@ -1196,9 +1199,18 @@ fn along<P: Profile>(
         if turned.is_none() {
             return;
         }
-        // Step off the ends, where an edge may run into the apex.
-        let d = 1e-9 * (g.t1 - g.t0);
-        let (p, q) = (direction(&a, g.t0 + d), direction(&a, g.t1 - d));
+        // An edge that runs into the apex does so along its tangent.
+        let end = |t: f64, way: f64| {
+            let (p, d) = a.c.d1(t);
+            let q = a.local(p);
+            if q.x * q.x + q.y * q.y > 1e-16 * size * size {
+                return direction(&a, t);
+            }
+            let d = a.f.dir_to_local(d) * way;
+            let rho = (d.x * d.x + d.y * d.y).sqrt();
+            (d.x / rho, d.y / rho)
+        };
+        let (p, q) = (end(g.t0, 1.0), end(g.t1, -1.0));
         let (p, q) = if fwd { (p, q) } else { (q, p) };
         arc(p, q, s[11] - before)
     };
@@ -1496,7 +1508,11 @@ impl Integrand<12> for OnFree<'_> {
             return [0.0; 12];
         }
         let speed = (d.dot(du) * g - d.dot(dv) * f) / det;
-        if speed.abs() * e.sqrt() <= 1e-15 * d.norm() {
+        // The place is known up to rounding. Next to a pole that turns the
+        // directions of the parameters, so there the speed of a curve that
+        // runs into the pole is all noise.
+        let turn = 4e-16 * (1.0 + p.abs().max_elem()) / e.sqrt();
+        if speed.abs() * e.sqrt() <= (1e-15 + 8.0 * turn) * d.norm() {
             return [0.0; 12];
         }
         column(s, self.about, at.x, self.from, at.y).map(|x| -x * speed)

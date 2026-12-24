@@ -9,6 +9,7 @@
 use super::Surface;
 use crate::math::poly::find_root;
 use super::free::between;
+use crate::intersect::free::FreeLine;
 use crate::math::{Aabb, Point, Transform, Vec2, Vec3, sin_cos, vec::vec2};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -40,6 +41,28 @@ impl SectionCurve {
     /// be close enough together that the tangent turns by well under a right
     /// angle between neighbours. A closed curve repeats its first point.
     pub fn new(a: Surface, b: Surface, points: &[Point], closed: bool) -> SectionCurve {
+        SectionCurve::build(a, b, points, closed, |_| None)
+    }
+
+    /// The same for a branch that was traced on free-form surfaces.
+    pub fn traced(a: Surface, b: Surface, l: &FreeLine) -> SectionCurve {
+        let inside = |s: &Surface, uv: &[Vec2], i: usize| {
+            s.free().map_or(vec2(0.0, 0.0), |s| s.surface().confine(uv[i]))
+        };
+        let feet: Vec<_> = (0..l.points.len())
+            .map(|i| [inside(&a, &l.uv[0], i), inside(&b, &l.uv[1], i)])
+            .collect();
+        SectionCurve::build(a, b, &l.points, l.closed, |i| Some(feet[i]))
+    }
+
+    /// `known` tells where a point is on free-form surfaces.
+    fn build(
+        a: Surface,
+        b: Surface,
+        points: &[Point],
+        closed: bool,
+        known: impl Fn(usize) -> Option<[Vec2; 2]>,
+    ) -> SectionCurve {
         let n = points.len();
         assert!(n >= 2, "an intersection curve needs two points");
         let mut nodes = Vec::with_capacity(n);
@@ -70,7 +93,7 @@ impl SectionCurve {
             let chord = next - prev;
             let x = if free {
                 let last = feet.last().copied();
-                let f = [foot(&a, points[i], last.map(|l: [Vec2; 2]| l[0])), foot(&b, points[i], last.map(|l| l[1]))];
+                let f = known(i).unwrap_or_else(|| [foot(&a, points[i], last.map(|l: [Vec2; 2]| l[0])), foot(&b, points[i], last.map(|l| l[1]))]);
                 feet.push(f);
                 let n = |s: &Surface, uv: Vec2| s.near_from(points[i], &mut Some(uv)).1;
                 n(&a, f[0]).cross(n(&b, f[1]))
@@ -260,17 +283,30 @@ impl SectionCurve {
         let len = self.domain().1;
         let mut cover = |a: f64, b: f64| {
             let (i, j) = (self.locate(a), self.locate(b));
+            // A place between two nodes counts as a node of its own.
+            let at = |t: f64, n: &Node| {
+                if t == n.t {
+                    return (n.t, n.p, n.d);
+                }
+                let (p, d) = self.d1(t);
+                (t, p, d)
+            };
+            let mut p = at(a, &self.nodes[i]);
             for k in i..=j {
-                let (p, q) = (&self.nodes[k], &self.nodes[k + 1]);
-                let h = (q.t - p.t) / 3.0;
+                let n = &self.nodes[k + 1];
+                let q = if k < j { (n.t, n.p, n.d) } else { at(b, n) };
+                let h = (q.0 - p.0) / 3.0;
                 // Hull of the cubic, padded for its distance from the curve.
-                let s = Aabb::from_points([p.p, q.p, p.p + p.d * h, q.p - q.d * h]);
+                let s = Aabb::from_points([p.1, q.1, p.1 + p.2 * h, q.1 - q.2 * h]);
                 bb = bb.union(s.grow(0.02 * h));
+                p = (n.t, n.p, n.d);
             }
         };
+        let turn = if self.closed { (t0 / len).floor() * len } else { 0.0 };
+        let (t0, t1) = (t0 - turn, t1 - turn);
         if self.closed && t1 > len {
-            cover(self.wrap(t0), len);
-            cover(0.0, self.wrap(t1));
+            cover(t0, len);
+            cover(0.0, (t1 - len).min(len));
         } else {
             cover(t0, t1);
         }

@@ -166,7 +166,7 @@ fn split_face(ar: &Arrangement, f: usize) -> Result<SmallVec<[Frag; 1]>, Boolean
         .collect();
 
     // Sort the loops into connected regions.
-    let torus = matches!(surface, Surface::Torus { .. });
+    let torus = surface.periods().1.is_some();
     let mut parts = charts.clone();
     if torus {
         parts.extend(
