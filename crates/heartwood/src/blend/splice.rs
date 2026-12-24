@@ -104,7 +104,7 @@ pub struct Job<'a> {
     pub trims: IdMap<[Option<(f64, VertId)>; 2]>,
     /// Edges to put into a loop of a face right after a fin that arrives at a
     /// vertex, given by the edge and its end.
-    inserts: Vec<(FaceId, Spoke, Fin)>,
+    pub inserts: Vec<(FaceId, Spoke, Fin)>,
     pub verts: Vec<Vertex>,
     pub edges: Vec<Edge>,
     /// Faces that change, then one face for each strip, then the patches.

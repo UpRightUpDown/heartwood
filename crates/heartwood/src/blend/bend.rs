@@ -171,9 +171,9 @@ impl Job<'_> {
         let v = self.body.vertex(star.vert).p;
         let hits = self.hit(i, after(i), j, true).zip(self.hit(i, 1 - after(i), k, true));
         let (a, b) = hits.ok_or(refuse.clone())?;
-        let shows = |x: Point| first.shows(x, 1e-6);
-        let edge =
-            between(&first.surface, &floor.surface, a.p, b.p, v, shows).ok_or(refuse.clone())?;
+        let ends = [Some((j, a.s)), Some((k, b.s))];
+        let edge = self.across_face(first, star.faces[1], [a.p, b.p], ends, v);
+        let edge = edge.ok_or(refuse.clone())?;
         let skin = Face::new(first.surface.clone(), first.sense, []);
         let (own, other) = ((FaceId::NONE, &skin), (star.faces[1], floor));
         let faces = if edge.fwd { [own, other] } else { [other, own] };

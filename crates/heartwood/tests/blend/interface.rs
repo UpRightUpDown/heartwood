@@ -325,3 +325,69 @@ fn a_notch_that_goes_on_as_a_tunnel() {
         assert!(matches!(round(&b, &e, r), Err(BlendError::TooLarge { .. })), "{r}");
     }
 }
+
+/// A strip that ends in a groove across the end of its edge, or beyond it. The
+/// groove is one deep and goes from `x = 1` to `x = 3`. Its walls do not reach
+/// the corner. A half round groove meets a round in a loop, with one half of it
+/// outside the body, and both halves can be equally far from the corner.
+#[test]
+fn a_groove_across_the_end() {
+    let turns = [
+        Transform::IDENTITY,
+        Transform::rotate(vec3(1.0, 2.0, 3.0), vec3(1.0, 0.4, -0.7).unit(), 1.1),
+        Transform::rotate(vec3(1.0, 2.0, 3.0), vec3(1.0, -0.4, 0.7).unit(), 2.1),
+    ];
+    let post = block(&Frame::WORLD, vec3(8.0, 18.0, 19.0));
+    // Simpson's rule.
+    let sum = |a: f64, b: f64, f: &dyn Fn(f64) -> f64| {
+        let n = 2000;
+        let h = (b - a) / n as f64;
+        let w = |k| if k == 0 || k == n { 1.0 } else { 2.0 + 2.0 * (k % 2) as f64 };
+        (0..=n).map(|k| w(k) * f(a + h * k as f64)).sum::<f64>() * h / 3.0
+    };
+    for (top, square) in [(true, true), (true, false), (false, true), (false, false)] {
+        let z = if top { 19.0 } else { 0.0 };
+        let tool = if square {
+            block(&Frame { o: vec3(1.0, -1.0, z - 1.0), ..Frame::WORLD }, vec3(2.0, 21.0, 2.0))
+        } else {
+            cylinder(&Frame::from_z(vec3(2.0, -1.0, z), Vec3::Y), 1.0, 21.0)
+        };
+        for r in [0.7, 1.5, 2.0, 2.9, 3.0, 3.5] {
+            // The strip takes the part of the groove up to `x = r` with it. At
+            // `x = 2 - cos a` the half round groove is `sin a` deep.
+            let end: f64 = f64::max(1.0, f64::min(r, 3.0));
+            let groove = |taken: &dyn Fn(f64) -> f64| {
+                if square {
+                    sum(1.0, end, taken)
+                } else {
+                    let last = heartwood::math::acos(2.0 - end);
+                    sum(0.0, last, &|a| {
+                        let (s, c) = heartwood::math::sin_cos(a);
+                        taken(2.0 - c) * s * s
+                    })
+                }
+            };
+            let arc = 19.0 * r * r * (1.0 - PI / 4.0)
+                - groove(&|x| r - (r * r - (r - x) * (r - x)).sqrt());
+            let flat = 19.0 * r * r / 2.0 - groove(&|x| r - x);
+            for t in &turns {
+                let b = subtract(&post.transformed(t), &tool.transformed(t)).unwrap();
+                let back = t.inverse();
+                let e = edges_where(&b, |p| {
+                    let p = back.point(p);
+                    p.x.abs() < 1e-9 && p.y.abs() < 1e-9
+                });
+                for (c, gone) in [(round(&b, &e, r), arc), (cut(&b, &e, Chamfer::Equal(r)), flat)] {
+                    // The half round groove meets the end of this strip in a cusp.
+                    if !square && r == 3.0 && c.is_err() {
+                        continue;
+                    }
+                    let c = c.unwrap_or_else(|e| panic!("{top} {square} {r}: {e:?}"));
+                    sound(&c);
+                    let lost = mass(&b).volume - mass(&c).volume;
+                    assert!((lost - gone).abs() < 1e-8, "{top} {square} {r}: {lost}, not {gone}");
+                }
+            }
+        }
+    }
+}

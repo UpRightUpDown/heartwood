@@ -364,6 +364,51 @@ impl Job<'_> {
         best
     }
 
+    /// The curve in which a strip meets the face `id`, from `p` to `q`, for a
+    /// corner at `v`. The ends lie on edges of the face, at the given places on
+    /// them, or are `None` where they do not.
+    pub fn across_face(
+        &self,
+        s: &Strip,
+        id: FaceId,
+        [p, q]: [Point; 2],
+        ends: [Option<(Spoke, f64)>; 2],
+        v: Point,
+    ) -> Option<Piece> {
+        // A groove meets a strip in a loop, and both halves of it can be equally
+        // far from the corner. Only one of them leaves the edges the right way.
+        // This only decides between several curves, because a face can also have
+        // grown where a wall was taken out.
+        let ways = ends.map(|e| e.and_then(|(u, t)| self.side_way(s, id, u, t)));
+        choose(&s.surface, &self.body.face(id).surface, [p, q], v, |c, t0, t1, fwd| {
+            let (d0, d1) = (c.tangent(t0), -c.tangent(t1));
+            let out = if fwd { [d0, d1] } else { [d1, d0] };
+            let good = ways.iter().zip(out).all(|(w, d)| w.is_none_or(|w| w.dot(d) > -FLAT));
+            s.shows(c.eval(0.5 * (t0 + t1)), 1e-6).then_some(good)
+        })
+    }
+
+    /// The direction in which the end of a strip on the face `id` leaves the
+    /// edge `u`. A strip at an outer edge takes away a part of the faces behind
+    /// other outer edges, and makes the faces behind inner edges larger. At an
+    /// inner edge it is the other way round. `None` where that is not clear.
+    fn side_way(&self, s: &Strip, id: FaceId, u: Spoke, t: f64) -> Option<Vec3> {
+        let edge = self.body.edge(u.edge);
+        let g = &edge.geom;
+        let mut uses = edge.uses.iter().filter(|x| x.face == id);
+        let (Some(fin), None) = (uses.next(), uses.next()) else { return None };
+        let slack = TOL / g.curve.d1(t).1.norm();
+        if t < g.t0 - slack || t > g.t1 + slack {
+            return None;
+        }
+        let inside = into(self.body.face(id), edge, fin.fwd, t);
+        let rise = inside.dot(self.body.face(edge.mate(fin.fwd).face).normal(g.curve.eval(t)));
+        if rise.abs() <= FLAT {
+            return None;
+        }
+        Some(if (rise < 0.0) == s.convex { inside } else { -inside })
+    }
+
     /// Ends one strip on the faces across its vertex. The strip is spoke 0.
     fn runout(&mut self, mut star: Star) -> Result<(), BlendError> {
         let sp = star.spokes[0];
@@ -432,13 +477,12 @@ impl Job<'_> {
         for j in 0..m - 1 {
             // Between spokes j + 1 and j + 2.
             let id = star.faces[j + 1];
-            let face = self.body.face(id);
             let (p, q) = (hits[j].p, hits[j + 1].p);
             if p.dist(q) <= TOL {
                 return Err(refuse);
             }
-            let piece = between(&s.surface, &face.surface, p, q, v, |x| s.shows(x, 1e-6))
-                .ok_or(refuse.clone())?;
+            let ends = [j, j + 1].map(|k| Some((star.spokes[k + 1], hits[k].s)));
+            let piece = self.across_face(&s, id, [p, q], ends, v).ok_or(refuse.clone())?;
             let fin = self.add_piece(piece, [verts[j], verts[j + 1]]);
             chain.push(fin);
             self.insert(id, star.spokes[j + 2], fin);
@@ -569,10 +613,9 @@ impl Job<'_> {
             .map(|t| (t, line.eval(t)))
             .filter(|x| long.shows(x.1, 1e-6))
             .min_by(|x, y| (x.0 - near.t).abs().total_cmp(&(y.0 - near.t).abs()))?;
-        let wall = self.body.face(short.sides[side].face);
-        let shows = |x: Point| long.shows(x, 1e-6);
         let cut = mitre(m)?;
-        let out = between(&long.surface, &wall.surface, m, far.p, near.p, shows)?;
+        let ends = [None, Some((u, far.s))];
+        let out = self.across_face(long, short.sides[side].face, [m, far.p], ends, near.p)?;
         let verts = [p, m, far.p].map(|x| self.add_vert(x));
         let cut = self.add_piece(cut, [verts[0], verts[1]]);
         let out = self.add_piece(out, [verts[1], verts[2]]);
@@ -797,8 +840,9 @@ pub fn cutter(face: &Face, c: &Curve) -> Surface {
     }
 }
 
-/// An intersection curve has some dozens of nodes, and rarely a few hundred.
-const MOST_NODES: usize = 5000;
+/// An intersection curve has some dozens of nodes. One that ends where its
+/// surfaces touch can have a few thousand, most of them at that end.
+const MOST_NODES: usize = 20_000;
 
 /// The part from `p` to `q` of the curve in which two surfaces meet. `near` is
 /// a point close to the wanted part, and `ok` tells good points from bad.
@@ -810,6 +854,19 @@ pub fn between(
     near: Point,
     ok: impl Fn(Point) -> bool,
 ) -> Option<Piece> {
+    choose(a, b, [p, q], near, |c, t0, t1, _| ok(c.eval(0.5 * (t0 + t1))).then_some(true))
+}
+
+/// The same with a choice by the curve, its range, and whether it runs from `p`
+/// to `q`. `rate` says `None` for a bad curve and `false` for a doubtful one,
+/// which is only taken when there is no better one.
+fn choose(
+    a: &Surface,
+    b: &Surface,
+    [p, q]: [Point; 2],
+    near: Point,
+    rate: impl Fn(&Curve, f64, f64, bool) -> Option<bool>,
+) -> Option<Piece> {
     if a.is_plane() && b.is_plane() {
         return Some(Piece { geom: EdgeGeom::new(Curve::line(p, q), 0.0, p.dist(q)), fwd: true });
     }
@@ -818,10 +875,10 @@ pub fn between(
     let SurfacePair::Meets { curves, .. } = intersect_surfaces(a, b, &region, TOL) else {
         return None;
     };
-    let mut best: Option<(f64, Piece)> = None;
+    let mut best: Option<(bool, f64, Piece)> = None;
     for c in curves {
-        // Some tori that cross their own axis give curves with a hundred
-        // thousand nodes, and every later step on those takes seconds.
+        // Some tori that cross their own axis give curves with 60,000 nodes and
+        // more, and every later step on those takes seconds.
         if matches!(&c.curve, Curve::Section(s) if s.nodes.len() > MOST_NODES) {
             continue;
         }
@@ -844,10 +901,14 @@ pub fn between(
             }
         }
         for (t0, t1, fwd) in spans {
-            let m = c.curve.eval(0.5 * (t0 + t1));
-            if ok(m) && t1 > t0 && best.as_ref().is_none_or(|b| m.dist(near) < b.0) {
+            if t1 <= t0 {
+                continue;
+            }
+            let Some(good) = rate(&c.curve, t0, t1, fwd) else { continue };
+            let far = c.curve.eval(0.5 * (t0 + t1)).dist(near);
+            if best.as_ref().is_none_or(|b| (!good, far) < (!b.0, b.1)) {
                 let geom = EdgeGeom::new(c.curve.clone(), t0, t1);
-                best = Some((m.dist(near), Piece { geom, fwd }));
+                best = Some((good, far, Piece { geom, fwd }));
             }
         }
     }
@@ -857,5 +918,5 @@ pub fn between(
         Curve::Section(s) => s.is_loose_at(g.t0) || s.is_loose_at(g.t1),
         _ => false,
     };
-    best.map(|b| b.1).filter(|p| !is_loose(&p.geom))
+    best.map(|b| b.2).filter(|p| !is_loose(&p.geom))
 }

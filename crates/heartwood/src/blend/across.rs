@@ -43,10 +43,10 @@ impl Job<'_> {
     pub fn across(&self, star: &Star) -> Option<Across> {
         let [i, j, k] = star.spokes[..] else { return None };
         let v = self.body.vertex(star.vert).p;
-        let floor = self.body.face(star.faces[1]);
         let first = self.strip_at(i);
         let (a, b) = (self.hit(i, after(i.end), j, true)?, self.hit(i, 1 - after(i.end), k, true)?);
-        let base = between(&first.surface, &floor.surface, a.p, b.p, v, |x| first.shows(x, 1e-6))?;
+        let ends = [Some((j, a.s)), Some((k, b.s))];
+        let base = self.across_face(first, star.faces[1], [a.p, b.p], ends, v)?;
         let side = |sp: Spoke, side: usize, h: Hit| {
             if !self.is_blended(sp) {
                 return Some(Foot { t: h.t, wall: h.s, floor: h.s, p: h.p, m: h.p, cut: None });

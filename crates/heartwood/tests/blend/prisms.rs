@@ -490,3 +490,12 @@ fn random_prisms() {
     println!("{good} good");
     assert!(bad.is_empty(), "refused: {bad:?}");
 }
+
+/// Two rounds of slightly different radius that meet at a corner end on a curve
+/// with more than 5000 nodes. That is no reason to refuse them.
+#[test]
+fn a_mitre_with_thousands_of_nodes() {
+    for seed in [3011029, 3066591, 3068187] {
+        random_case(&mut Rng::new(seed)).unwrap().check();
+    }
+}
