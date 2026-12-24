@@ -200,6 +200,9 @@ impl EdgeGeom {
     }
     /// How far the curve is from a surface, along its whole length.
     pub fn off(&self, s: &Surface) -> f64 {
+        if let (Curve::Line { .. }, Surface::Plane(_)) = (&self.curve, s) {
+            return s.dist(self.start()).abs().max(s.dist(self.end()).abs());
+        }
         const N: usize = 16;
         let mut feet = None;
         let mut at = |k: f64| {

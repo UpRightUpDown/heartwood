@@ -18,8 +18,10 @@ pub struct Import {
     /// For each body the name of its solid, or else of its product.
     pub names: Vec<String>,
     /// For each body the largest distance between an edge and one of its faces,
-    /// in millimetres. It is zero up to rounding unless a file is not exact
-    /// where two free-form faces touch.
+    /// in millimetres. It is about as large as the last digit in the file. Each
+    /// edge states its own distance, see [`EdgeGeom::gap`].
+    ///
+    /// [`EdgeGeom::gap`]: heartwood::topo::EdgeGeom::gap
     pub tolerances: Vec<f64>,
     /// Everything that was left out or looks wrong.
     pub warnings: Vec<Warning>,
@@ -637,7 +639,7 @@ impl<'f, 'a> Reader<'f, 'a> {
             self.warn(n);
         }
         if self.opts.check
-            && let Err(m) = verify(&made.body, made.off)
+            && let Err(m) = verify(&made.body)
         {
             self.warn(self.file.error(e, ErrorKind::Topology, m));
         }
