@@ -2190,9 +2190,9 @@
   "case": "C19/boxes",
   "kernel": "occt",
   "mode": "serial",
-  "ms_median": 3.8412499707192183,
-  "ms_min": 3.362799994647503,
-  "n": 200,
+  "ms_median": 7.914750021882355,
+  "ms_min": 3.4003000473603606,
+  "n": 66,
   "volume": null,
   "area": null,
   "faces": null,
@@ -2201,15 +2201,15 @@
   "valid": null,
   "error": null,
   "distance": 6.347818464025096,
-  "other_cores": 10.5
+  "other_cores": 8.1
  },
  {
   "case": "C19/rods",
   "kernel": "occt",
   "mode": "serial",
-  "ms_median": 17.42435002233833,
-  "ms_min": 12.682000058703125,
-  "n": 82,
+  "ms_median": 32.01204998185858,
+  "ms_min": 13.283199979923666,
+  "n": 32,
   "volume": null,
   "area": null,
   "faces": null,
@@ -2218,15 +2218,15 @@
   "valid": null,
   "error": null,
   "distance": 3.82522608121828,
-  "other_cores": 10.4
+  "other_cores": 8.0
  },
  {
   "case": "C19/rings",
   "kernel": "occt",
   "mode": "serial",
-  "ms_median": 41.68675001710653,
-  "ms_min": 26.17239998653531,
-  "n": 36,
+  "ms_median": 127.16170004568994,
+  "ms_min": 26.35599998757243,
+  "n": 13,
   "volume": null,
   "area": null,
   "faces": null,
@@ -2235,15 +2235,15 @@
   "valid": null,
   "error": null,
   "distance": 1.2463281900913141,
-  "other_cores": 11.3
+  "other_cores": 8.1
  },
  {
   "case": "C19/cone-ring",
   "kernel": "occt",
   "mode": "serial",
-  "ms_median": 18.434899975545704,
-  "ms_min": 14.507399988360703,
-  "n": 77,
+  "ms_median": 61.55129999388009,
+  "ms_min": 19.497199915349483,
+  "n": 23,
   "volume": null,
   "area": null,
   "faces": null,
@@ -2252,15 +2252,15 @@
   "valid": null,
   "error": null,
   "distance": 2.999335180517265,
-  "other_cores": 11.1
+  "other_cores": 8.9
  },
  {
   "case": "C19/plate10-pin",
   "kernel": "occt",
   "mode": "serial",
-  "ms_median": 37.62119996827096,
-  "ms_min": 21.71140001155436,
-  "n": 41,
+  "ms_median": 81.23000001069158,
+  "ms_min": 18.943200004287064,
+  "n": 19,
   "volume": null,
   "area": null,
   "faces": null,
@@ -2269,14 +2269,14 @@
   "valid": null,
   "error": null,
   "distance": 0.49999999999999334,
-  "other_cores": 11.0
+  "other_cores": 8.0
  },
  {
   "case": "C19/plate10-plate10",
   "kernel": "occt",
   "mode": "serial",
-  "ms_median": 2618.260500021279,
-  "ms_min": 2452.1202000323683,
+  "ms_median": 5874.539199983701,
+  "ms_min": 5495.4867999767885,
   "n": 3,
   "volume": null,
   "area": null,
@@ -2286,15 +2286,15 @@
   "valid": null,
   "error": null,
   "distance": 2.0,
-  "other_cores": 11.2
+  "other_cores": 8.0
  },
  {
   "case": "C19/slab-ball",
   "kernel": "occt",
   "mode": "serial",
-  "ms_median": 7.1642500115558505,
-  "ms_min": 6.144599989056587,
-  "n": 162,
+  "ms_median": 6.617899984121323,
+  "ms_min": 5.162500077858567,
+  "n": 122,
   "volume": null,
   "area": null,
   "faces": null,
@@ -2303,15 +2303,15 @@
   "valid": null,
   "error": null,
   "distance": 6.378008332838751,
-  "other_cores": 11.0
+  "other_cores": 7.9
  },
  {
   "case": "C19/slab-ring",
   "kernel": "occt",
   "mode": "serial",
-  "ms_median": 8.631200063973665,
-  "ms_min": 7.026400067843497,
-  "n": 114,
+  "ms_median": 7.2339000180363655,
+  "ms_min": 5.97400008700788,
+  "n": 141,
   "volume": null,
   "area": null,
   "faces": null,
@@ -2320,14 +2320,14 @@
   "valid": null,
   "error": null,
   "distance": 4.871404013268022,
-  "other_cores": 10.6
+  "other_cores": 7.8
  },
  {
   "case": "C19/slab-slab",
   "kernel": "occt",
   "mode": "serial",
-  "ms_median": 178.49980003666133,
-  "ms_min": 159.01280008256435,
+  "ms_median": 153.91990006901324,
+  "ms_min": 121.43489997833967,
   "n": 9,
   "volume": null,
   "area": null,
@@ -2337,14 +2337,14 @@
   "valid": null,
   "error": null,
   "distance": 2.8108210097576496,
-  "other_cores": 11.2
+  "other_cores": 8.0
  },
  {
   "case": "C19/random",
   "kernel": "occt",
   "mode": "serial",
-  "ms_median": 3813.878700020723,
-  "ms_min": 3813.878700020723,
+  "ms_median": 12229.68290001154,
+  "ms_min": 12229.68290001154,
   "n": 1,
   "volume": null,
   "area": null,
@@ -2605,14 +2605,14 @@
    "496": 7.107942625354071,
    "498": 3.117345734504214
   },
-  "other_cores": 10.3
+  "other_cores": 8.2
  },
  {
   "case": "C20/assembly1000",
   "kernel": "occt",
   "mode": "serial",
-  "ms_median": 2137.9677000222728,
-  "ms_min": 2137.9677000222728,
+  "ms_median": 4665.193300112151,
+  "ms_min": 4665.193300112151,
   "n": 1,
   "volume": null,
   "area": null,
@@ -2624,15 +2624,15 @@
   "parts": 1000,
   "tested": 864,
   "close": 864,
-  "other_cores": 11.5
+  "other_cores": 8.0
  },
  {
   "case": "C21/block-hole",
   "kernel": "occt",
   "mode": "serial",
-  "ms_median": 3.4941500052809715,
-  "ms_min": 2.9839000198990107,
-  "n": 200,
+  "ms_median": 4.6168999979272485,
+  "ms_min": 1.916100038215518,
+  "n": 129,
   "volume": null,
   "area": null,
   "faces": null,
@@ -2640,15 +2640,15 @@
   "vertices": null,
   "valid": null,
   "error": null,
-  "other_cores": 10.5
+  "other_cores": 8.1
  },
  {
   "case": "C21/torus",
   "kernel": "occt",
   "mode": "serial",
-  "ms_median": 93.72219996294007,
-  "ms_min": 78.39549996424466,
-  "n": 16,
+  "ms_median": 168.60089998226613,
+  "ms_min": 121.33479991462082,
+  "n": 9,
   "volume": null,
   "area": null,
   "faces": null,
@@ -2656,15 +2656,15 @@
   "vertices": null,
   "valid": null,
   "error": null,
-  "other_cores": 10.8
+  "other_cores": 7.8
  },
  {
   "case": "C21/plate32",
   "kernel": "occt",
   "mode": "serial",
-  "ms_median": 2231.7764000035822,
-  "ms_min": 1730.6679000612348,
-  "n": 5,
+  "ms_median": 2580.7156999362633,
+  "ms_min": 2558.480600011535,
+  "n": 3,
   "volume": null,
   "area": null,
   "faces": null,
@@ -2672,14 +2672,14 @@
   "vertices": null,
   "valid": null,
   "error": null,
-  "other_cores": 11.5
+  "other_cores": 8.1
  },
  {
   "case": "C21/plate32-across",
   "kernel": "occt",
   "mode": "serial",
-  "ms_median": 494.20389998704195,
-  "ms_min": 410.3358000284061,
+  "ms_median": 1234.781099949032,
+  "ms_min": 851.943299989216,
   "n": 5,
   "volume": null,
   "area": null,
@@ -2688,15 +2688,15 @@
   "vertices": null,
   "valid": null,
   "error": null,
-  "other_cores": 11.9
+  "other_cores": 8.1
  },
  {
   "case": "C21/menger2",
   "kernel": "occt",
   "mode": "serial",
-  "ms_median": 114.05149998608977,
-  "ms_min": 97.89249999448657,
-  "n": 12,
+  "ms_median": 199.93174995761365,
+  "ms_min": 152.3332999786362,
+  "n": 8,
   "volume": null,
   "area": null,
   "faces": null,
@@ -2704,15 +2704,15 @@
   "vertices": null,
   "valid": null,
   "error": null,
-  "other_cores": 11.2
+  "other_cores": 7.9
  },
  {
   "case": "C21/slab",
   "kernel": "occt",
   "mode": "serial",
-  "ms_median": 246.99279997730628,
-  "ms_min": 212.8806000109762,
-  "n": 6,
+  "ms_median": 347.0128000481054,
+  "ms_min": 264.83290002215654,
+  "n": 5,
   "volume": null,
   "area": null,
   "faces": null,
@@ -2720,15 +2720,15 @@
   "vertices": null,
   "valid": null,
   "error": null,
-  "other_cores": 11.4
+  "other_cores": 7.8
  },
  {
   "case": "C22/block-hole",
   "kernel": "occt",
   "mode": "serial",
-  "ms_median": 10.892000049352646,
-  "ms_min": 9.048799984157085,
-  "n": 109,
+  "ms_median": 17.20470003783703,
+  "ms_min": 7.0328000001609325,
+  "n": 75,
   "volume": 113716.81469282044,
   "area": 30456.716967646942,
   "faces": 13,
@@ -2739,15 +2739,15 @@
   "solids": 2,
   "exact_volume": 113716.81469282044,
   "rel_volume_error": 0.0,
-  "other_cores": 11.2
+  "other_cores": 8.1
  },
  {
   "case": "C22/torus",
   "kernel": "occt",
   "mode": "serial",
-  "ms_median": 89.25019996240735,
-  "ms_min": 79.39069997519255,
-  "n": 17,
+  "ms_median": 159.61960004642606,
+  "ms_min": 97.3268001107499,
+  "n": 11,
   "volume": 1776.5287922400005,
   "area": 1598.1854738268216,
   "faces": 6,
@@ -2758,15 +2758,15 @@
   "solids": 2,
   "exact_volume": 1776.5287921960837,
   "rel_volume_error": 2.472044791090866e-11,
-  "other_cores": 10.4
+  "other_cores": 7.9
  },
  {
   "case": "C22/plate32",
   "kernel": "occt",
   "mode": "serial",
-  "ms_median": 2633.0167000414804,
-  "ms_min": 2307.8306999523193,
-  "n": 5,
+  "ms_median": 4089.109000051394,
+  "ms_min": 3456.27860003151,
+  "n": 3,
   "volume": 367235.4105225925,
   "area": 396698.054736346,
   "faces": 2059,
@@ -2777,14 +2777,14 @@
   "solids": 2,
   "exact_volume": 367235.4105225627,
   "rel_volume_error": 8.104628079763643e-14,
-  "other_cores": 11.3
+  "other_cores": 8.1
  },
  {
   "case": "C22/plate32-across",
   "kernel": "occt",
   "mode": "serial",
-  "ms_median": 1248.8699000095949,
-  "ms_min": 689.786700066179,
+  "ms_median": 4717.882499913685,
+  "ms_min": 3268.805700005032,
   "n": 5,
   "volume": 367235.4105225894,
   "area": 252197.3742348436,
@@ -2796,14 +2796,14 @@
   "solids": 2,
   "exact_volume": 367235.4105225627,
   "rel_volume_error": 7.283063041541027e-14,
-  "other_cores": 10.6
+  "other_cores": 8.2
  },
  {
   "case": "C22/menger2",
   "kernel": "occt",
   "mode": "serial",
-  "ms_median": 344.10909994039685,
-  "ms_min": 184.89240005146712,
+  "ms_median": 605.1428000209853,
+  "ms_min": 365.93210010323673,
   "n": 5,
   "volume": 10800.0,
   "area": 10696.51698101117,
@@ -2815,15 +2815,15 @@
   "solids": 2,
   "exact_volume": 10800.0,
   "rel_volume_error": 0.0,
-  "other_cores": 11.9
+  "other_cores": 8.0
  },
  {
   "case": "C22/slab",
   "kernel": "occt",
   "mode": "serial",
-  "ms_median": 87.57820003665984,
-  "ms_min": 76.78760006092489,
-  "n": 17,
+  "ms_median": 170.65650003496557,
+  "ms_min": 89.45610001683235,
+  "n": 9,
   "volume": 31999.99952002233,
   "area": 8187.5760931024915,
   "faces": 11,
@@ -2834,6 +2834,6 @@
   "solids": 2,
   "exact_volume": 31999.999999999993,
   "rel_volume_error": 1.4999301911622354e-08,
-  "other_cores": 11.3
+  "other_cores": 8.0
  }
 ]
