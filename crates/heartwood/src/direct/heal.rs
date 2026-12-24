@@ -872,10 +872,13 @@ impl Knitting<'_, '_> {
     }
 
     /// Whether the signs of the three edges of a corner go with its normals.
+    /// The normals of three convex edges turn counter-clockwise, and so do
+    /// those of three concave ones. With edges of both kinds they turn the
+    /// other way, or two of the faces would go through each other.
     fn fits(&self, f: [usize; 3], p: Point, signs: [i8; 3]) -> bool {
         let t = super::solve::turn(f.map(|i| self.normal(i, p)));
-        let want = signs[0] * signs[1] * signs[2];
-        t == 0 || want == 0 || signs.contains(&CUSP) || t == want
+        let same = signs[0] == signs[1] && signs[1] == signs[2];
+        t == 0 || signs.contains(&0) || signs.contains(&CUSP) || (t > 0) == same
     }
 
     /// Whether a loose edge can start at `p`. Its face on the left is `l`, on

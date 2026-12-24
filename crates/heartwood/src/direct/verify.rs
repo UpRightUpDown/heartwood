@@ -45,6 +45,9 @@ pub(super) enum Fault {
 /// Faces with more loops than this are only looked at where they changed.
 const MANY: usize = 12;
 
+/// How far from the edges of a face a point has to be to count as inside.
+const CLEAR: f64 = 6.0 * TOL;
+
 struct Look<'a> {
     id: FaceId,
     face: &'a Face,
@@ -64,6 +67,11 @@ impl<'a> Look<'a> {
         if !self.bbox.grow(TOL).contains(p) {
             return false;
         }
+        // Many of the points asked about lie on the extension of an edge, where
+        // a chart can count that edge wrongly. A point right beside it has the
+        // same answer and lines up with nothing.
+        let n = self.face.surface.normal(p);
+        let p = p + n.cross(Vec3::new(0.3713, -0.5417, 0.7541)) * (2.0 * TOL);
         let few = self.few.get_or_init(|| {
             let t = self.touched.filter(|t| {
                 self.face.surface.is_plane()
@@ -80,11 +88,11 @@ impl<'a> Look<'a> {
             (!outer.is_empty()).then(|| Chart::from_loops(s, self.face.sense, outer))
         });
         if let Some(c) = few
-            && c.locate(p, 4.0 * TOL) != Loc::In
+            && c.locate(p, CLEAR) != Loc::In
         {
             return false;
         }
-        b.chart(self.id).locate(p, 4.0 * TOL) == Loc::In
+        b.chart(self.id).locate(p, CLEAR) == Loc::In
     }
 
     /// Edges whose box meets `region`.
@@ -522,6 +530,9 @@ fn clash(b: &Body, f: &Look, g: &Look) -> bool {
                 continue;
             }
             if f.holds(b, p) && g.holds(b, p) {
+                if std::env::var("DBG").is_ok() {
+                    for l in [f, g] { eprintln!("DBG  {:?} {:?}", l.id, l.face.surface); for x in l.face.fins() { let g = &b.edge(x.edge).geom; eprintln!("DBG    {:?} fwd {} {:?}..{:?} mid {:?}", x.edge, x.fwd, g.start(), g.end(), g.mid()); } }
+                    eprintln!("DBG clash {:?} {:?} at {p:?} covered {covered:?} {x:?} of {} {} stops {stops:?} {curve:?}", f.id, g.id, c.t0, c.t1); }
                 return true;
             }
         }

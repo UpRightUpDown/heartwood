@@ -175,6 +175,7 @@ impl Web<'_> {
         lo: f64,
         s: f64,
     ) -> Result<()> {
+        let before = self.count();
         let mut w = Wound::default();
         w.faces.extend(folded);
         let mut faces: Vec<u32> = folded.to_vec();
@@ -252,7 +253,7 @@ impl Web<'_> {
             }
         }
         self.tidy(&mut w, lo, s, &[])?;
-        if w.stale.is_empty() {
+        if w.stale.is_empty() && self.count() == before {
             // Nothing came loose, so nothing will be better the next time.
             return Err(match bad.first() {
                 Some(&(e, flaw)) => self.refusal(e, flaw),
@@ -261,6 +262,15 @@ impl Web<'_> {
         }
         // Corners that nobody took apart are where they were.
         self.settle_at(&mut w, s)
+    }
+
+    /// The number of faces, edges and corners.
+    fn count(&self) -> [usize; 3] {
+        [
+            self.faces.iter().filter(|f| f.live).count(),
+            self.edges.iter().filter(|e| e.live).count(),
+            self.verts.iter().filter(|v| v.live).count(),
+        ]
     }
 
     /// Whether a face whose boundary shrinks to a point is the inside of it,

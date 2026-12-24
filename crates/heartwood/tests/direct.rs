@@ -249,8 +249,18 @@ fn same_body(a: &Body, b: &Body, what: &str) {
     let (v, w) = (mass::volume(a), mass::volume(b));
     assert!((v - w).abs() < 1e-6 * (1.0 + v.abs()), "{what}: volume {v} became {w}");
     for (id, v) in a.vertices() {
-        let w = b.vertices().map(|w| w.1.p.dist(v.p)).fold(f64::INFINITY, f64::min);
-        assert!(w < 1e-5, "{what}: corner {id:?} is off by {w}");
+        let near = b.vertices().map(|w| w.1.p).min_by(|x, y| x.dist2(v.p).total_cmp(&y.dist2(v.p)));
+        let Some(p) = near else { continue };
+        // Where two surfaces touch, a corner can slide a long way along them
+        // without leaving either, so it is measured against the surfaces.
+        let off = a
+            .edges()
+            .filter(|e| e.1.v.contains(&id))
+            .flat_map(|e| e.1.uses.iter().map(|u| u.face).collect::<Vec<_>>())
+            .map(|f| a.face(f).surface.dist(p).abs())
+            .fold(0.0, f64::max);
+        let w = p.dist(v.p);
+        assert!(off < 1e-6 && w < 1e-3, "{what}: corner {id:?} is off by {w}");
     }
 }
 
