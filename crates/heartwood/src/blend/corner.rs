@@ -6,7 +6,7 @@
 //! curve meets the edge that stays. These points come first, each from an exact
 //! intersection, and the new edges are drawn between them.
 
-use super::guard::crosses;
+use super::guard::{crosses, is_on};
 use super::splice::{Job, Skin};
 use super::star::{Spoke, Star, continues, is_convex, leaves};
 use super::strip::{FLAT, Strip, offset};
@@ -15,7 +15,7 @@ use crate::TOL;
 use crate::geom::{Curve, Surface};
 use crate::intersect::{SurfacePair, curve_surface, intersect_surfaces};
 use crate::math::{Aabb, Frame, Point, Vec3, unwrap_near};
-use crate::topo::{Edge, EdgeGeom, EdgeId, Face, FaceId, Fin, Loc, VertId};
+use crate::topo::{Edge, EdgeGeom, EdgeId, Face, FaceId, Fin, VertId};
 use smallvec::{SmallVec, smallvec};
 use std::f64::consts::TAU;
 
@@ -523,11 +523,7 @@ impl Job<'_> {
     fn pokes_out(&self, s: &Strip, star: &Star) -> bool {
         let edge = |&e: &EdgeId| self.comes_through(s, e);
         let face = |&f: &FaceId| {
-            let on = |p: Point| {
-                s.shows(p, TOL)
-                    && self.body.face_bbox(f).grow(TOL).contains(p)
-                    && self.body.chart(f).locate(p, TOL) != Loc::Out
-            };
+            let on = |p: Point| s.shows(p, TOL) && is_on(self.body, f, p);
             let region = self.body.face_bbox(f).grow(TOL);
             crosses(&s.surface, &self.body.face(f).surface, &region, on)
         };
@@ -970,7 +966,9 @@ fn choose(
             let is_better = |b: &(bool, f64, f64, Piece)| {
                 if good != b.0 {
                     good
-                } else if (far - b.1).abs() > 1e-6 * far {
+                    // The middle of the range is only roughly the middle of the
+                    // curve, so mirror images are not equal to the last digit.
+                } else if (far - b.1).abs() > 1e-3 * far {
                     far < b.1
                 } else {
                     order < b.2

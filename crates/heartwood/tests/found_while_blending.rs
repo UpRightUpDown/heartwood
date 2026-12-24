@@ -8,7 +8,7 @@ use heartwood::intersect::{SurfacePair, curve_surface, intersect_surfaces};
 use heartwood::math::vec::{vec2, vec3};
 use heartwood::math::{Aabb, Frame, Vec3};
 use heartwood::primitives::{block, cylinder, prism};
-use heartwood::topo::check;
+use heartwood::topo::{Loc, check};
 use std::time::{Duration, Instant};
 
 fn curves(a: &Surface, b: &Surface) -> usize {
@@ -122,4 +122,20 @@ fn a_section_curve_and_a_thin_torus() {
         curve_surface(&g.curve, g.t0, g.t1, &t, 1e-7);
         assert!(clock.elapsed() < Duration::from_millis(1), "{:?} at {minor}", clock.elapsed());
     }
+}
+
+#[test]
+#[ignore = "topo::chart: a point outside of a face counts as inside"]
+fn a_point_in_line_with_a_straight_edge() {
+    // A round pocket that cuts the side `x = 0`. Its floor ends there in a
+    // straight edge, and the arc ends 1e-16 off that line. A point further along
+    // the line is outside of the floor.
+    let (x, r) = (0.38f64, 1.0f64);
+    let side = block(&Frame::WORLD, vec3(12.0, 13.0, 6.0));
+    let pocket = cylinder(&Frame::WORLD.at(vec3(x, 6.0, 3.0)), r, 4.0);
+    let b = subtract(&side, &pocket).unwrap();
+    let is_floor = |s: &Surface| matches!(s, Surface::Plane(f) if (f.o.z - 3.0).abs() < 1e-9);
+    let floor = b.faces().find(|(_, f)| is_floor(&f.surface)).unwrap().0;
+    let end = 6.0 + (r * r - x * x).sqrt();
+    assert_eq!(b.chart(floor).locate(vec3(0.0, end + 0.05, 3.0), 1e-7), Loc::Out);
 }

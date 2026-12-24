@@ -432,3 +432,58 @@ fn a_boss_over_the_end_of_an_edge() {
         }
     }
 }
+
+/// The strip around a large hole reaches the far side of a small one that cuts
+/// it. There it is only a point wide, and its face touches itself.
+#[test]
+fn a_round_that_just_spans_the_next_hole() {
+    let hole = |y: f64, r: f64| cylinder(&Frame::WORLD.at(vec3(15.0, y, -1.0)), r, 16.0);
+    let b = subtract(&block(&Frame::WORLD, vec3(22.0, 19.0, 7.0)), &hole(13.0, 2.0)).unwrap();
+    let b = subtract(&b, &hole(11.0, 1.0)).unwrap();
+    let rim = |p: Point| {
+        (p.z - 7.0).abs() < 1e-9
+            && p.y > 12.0
+            && ((p.x - 15.0).hypot(p.y - 13.0) - 2.0).abs() < 1e-9
+    };
+    let c = round(&b, &edges_where(&b, rim), 1.0).unwrap();
+    sound(&c);
+    // The part at a distance from the axis of the large hole, without the part
+    // that lies in the small one.
+    let gone = sum(0.0, 0.5 * PI, &|a| {
+        let (s, k) = heartwood::math::sin_cos(a);
+        let rho = 3.0 - k;
+        let free = PI - heartwood::math::acos(((rho * rho + 3.0) / (4.0 * rho)).min(1.0));
+        (1.0 - s) * rho * 2.0 * free * s
+    });
+    let lost = mass(&b).volume - mass(&c).volume;
+    assert!((lost - gone).abs() < 1e-8, "{lost}, not {gone}");
+    for i in 0..9 {
+        for j in 0..9 {
+            let p = vec3(14.6 + 0.1 * i as f64, 10.4 + 0.1 * j as f64, 5.7);
+            assert!(heartwood::audit::winding(&c, p).abs() < 1e-6, "{p:?}");
+        }
+    }
+}
+
+/// Half a tunnel along the end of a block touches its bottom. The strip across
+/// the tunnel meets it in two mirrored curves, and with a radius of 4 both begin
+/// and end in the same points.
+#[test]
+fn a_strip_as_high_as_half_a_tunnel() {
+    let way = Frame::from_zx(vec3(18.0, -1.0, 2.0), vec3(0.0, 1.0, 0.0), vec3(1.0, 0.0, 0.0));
+    let b = subtract(&block(&Frame::WORLD, vec3(18.0, 14.0, 6.0)), &cylinder(&way, 2.0, 16.0));
+    let b = b.unwrap();
+    for r in [3.9, 4.0, 4.1] {
+        let c = round(&b, &[at(&b, None, Some(14.0), Some(0.0))], r).unwrap();
+        sound(&c);
+        let gap = |z: f64| r - (z * (2.0 * r - z)).sqrt();
+        let top = heartwood::math::acos((1.0 - 0.5 * r).max(-1.0));
+        let beside = sum(0.0, top, &|a| {
+            let (s, k) = heartwood::math::sin_cos(a);
+            2.0 * s * gap(2.0 - 2.0 * k) * (18.0 - 2.0 * s)
+        });
+        let above = if r > 4.0 { 18.0 * sum(4.0, r, &gap) } else { 0.0 };
+        let lost = mass(&b).volume - mass(&c).volume;
+        assert!((lost - beside - above).abs() < 1e-7, "{r}: {lost}, not {}", beside + above);
+    }
+}

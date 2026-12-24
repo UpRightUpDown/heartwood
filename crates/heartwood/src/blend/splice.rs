@@ -374,6 +374,12 @@ impl<'a> Job<'a> {
         &self.drafts[self.drafts.len() - self.skins.len() + i]
     }
 
+    /// A face of the body after the pass, if it changes.
+    pub fn changed(&self, f: FaceId) -> Option<&Draft> {
+        let i = self.drafts.binary_search_by_key(&f, |d| d.face).ok()?;
+        Some(&self.drafts[i])
+    }
+
     pub fn patch_face(&self, i: usize) -> &Draft {
         self.strip_face(self.strips.len() + i)
     }

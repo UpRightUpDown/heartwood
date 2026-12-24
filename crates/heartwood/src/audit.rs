@@ -15,7 +15,7 @@ use crate::geom::{Curve, Surface};
 use crate::mass::{Integrand, face_mass, integrate_edge};
 use crate::math::{Aabb, Point, Vec2, Vec3, angle_diff, atan2, vec::vec2, vec::vec3};
 use crate::topo::{Body, EdgeGeom, Face, FaceId};
-use std::f64::consts::PI;
+use std::f64::consts::{PI, TAU};
 use std::fmt;
 
 /// Splitmix64, a small random number generator with a fixed sequence.
@@ -267,34 +267,27 @@ fn covers(b: &Body, f: &Face, x: Point) -> bool {
         let to = flat(q);
         (vec3(-d.y * turn, d.x * turn, 0.0).unit(), vec3(-to.x, -to.y, 0.0))
     };
-    // Every edge with a sample about as close as the closest one can hold the
-    // nearest point, above all the two edges at a corner.
-    let mut close: Vec<(f64, usize, f64)> = Vec::new();
-    let mut reach = f64::INFINITY;
-    let mut last: Option<(usize, Point)> = None;
-    for (i, t, q) in samples(b, f) {
-        let d = gap(q);
-        let step = match last {
-            Some((j, p)) if j == i => {
-                if torus { (flat(p) - flat(q)).norm() } else { p.dist(q) }
-            }
-            _ => 0.0,
+    // Every edge that comes about as close as the closest sample can hold the
+    // nearest point, above all the two edges at a corner. One edge can come
+    // close in several places, or with both of its ends.
+    let near: Vec<(usize, f64, f64, Point)> =
+        samples(b, f).map(|(i, t, q)| (i, t, gap(q), q)).collect();
+    let least = near.iter().map(|s| s.2).fold(f64::INFINITY, f64::min);
+    let is_low = |k: usize| {
+        let (i, _, d, q) = near[k];
+        let beside = |k: usize| near.get(k).filter(|o| o.0 == i);
+        let (prev, next) = (k.checked_sub(1).and_then(beside), beside(k + 1));
+        let step = |o: &(usize, f64, f64, Point)| {
+            if torus { (flat(o.3) - flat(q)).norm() } else { o.3.dist(q) }
         };
-        last = Some((i, q));
-        reach = reach.min(d + step);
-        match close.last_mut() {
-            Some(c) if c.1 == i => {
-                if d < c.0 {
-                    *c = (d, i, t);
-                }
-            }
-            _ => close.push((d, i, t)),
-        }
-    }
-    let (_, i, t) = close
-        .into_iter()
-        .filter(|c| c.0 <= reach)
-        .map(|(_, i, t)| {
+        prev.is_none_or(|o| d < o.2)
+            && next.is_none_or(|o| d <= o.2)
+            && d - prev.map_or(0.0, step).max(next.map_or(0.0, step)) <= least
+    };
+    let (_, i, t) = (0..near.len())
+        .filter(|&k| is_low(k))
+        .map(|k| {
+            let (i, t, ..) = near[k];
             let t = nearest(i, t);
             (gap(b.edge(fins[i].edge).geom.curve.eval(t)), i, t)
         })
@@ -307,32 +300,36 @@ fn covers(b: &Body, f: &Face, x: Point) -> bool {
     if e.is_ring() || (t - g.t0 > end && g.t1 - t > end) {
         return into.dot(to) > 0.0;
     }
-    // At a corner, the sum of both edges' directions gives the right side.
+    // At a corner the first edge that comes counterclockwise from the point
+    // decides. Edges can leave in the same direction, and more than two meet
+    // where the face touches itself, so their order is taken a little way along
+    // them.
     let v = e.v[(t - g.t0 > end) as usize];
-    let mut sum = Vec3::ZERO;
     let mut ends: Vec<(usize, f64, f64)> = Vec::new();
     for (j, fin) in fins.iter().enumerate() {
         let e = b.edge(fin.edge);
         for (k, t, way) in [(0, e.geom.t0, 1.0), (1, e.geom.t1, -1.0)] {
             if e.v[k] == v {
-                sum += side(j, t).0;
                 ends.push((j, t, way));
             }
         }
     }
-    // They cancel where both edges leave in the same direction. Then a point
-    // that is closest to the tip is outside if the face lies between the edges,
-    // which shows a little way along them.
-    if let (true, [p, q]) = (sum.norm() < 1e-3, &ends[..]) {
-        let len = |j: usize| b.edge(fins[j].edge).geom.length_hint();
-        let step = 0.01 * len(p.0).min(len(q.0));
-        let along = |&(j, t, way): &(usize, f64, f64)| {
-            side(j, t + way * step / b.edge(fins[j].edge).geom.curve.d1(t).1.norm())
-        };
-        let ((into, at_p), (_, at_q)) = (along(p), along(q));
-        return into.dot(at_p - at_q) < 0.0;
-    }
-    sum.dot(to) > 0.0
+    let geom = |j: usize| &b.edge(fins[j].edge).geom;
+    let step = ends.iter().map(|e| 0.01 * geom(e.0).length_hint()).fold(f64::INFINITY, f64::min);
+    let axis = if torus { vec3(0.0, 0.0, 1.0) } else { s.normal(b.vertex(v).p) };
+    let ahead = to.reject(axis).unit();
+    let left = axis.cross(ahead);
+    let next = ends.into_iter().map(|(j, t, way)| {
+        let g = geom(j);
+        let t = t + way * (step / g.curve.d1(t).1.norm()).min(0.01 * (g.t1 - g.t0));
+        let (into, from) = side(j, t);
+        let mut d = to - from;
+        if torus {
+            d = vec3(angle_diff(d.x, 0.0), angle_diff(d.y, 0.0), 0.0);
+        }
+        (atan2(d.dot(left), d.dot(ahead)).rem_euclid(TAU), d.cross(into).dot(axis) < 0.0)
+    });
+    next.min_by(|p, q| p.0.total_cmp(&q.0)).is_some_and(|n| n.1)
 }
 
 /// Integral of the outward normal over the boundary, which is zero for a
@@ -469,20 +466,26 @@ pub fn audit_boolean(
 /// Whether the loops of a face on a cylinder or a torus go around it as often in
 /// one direction as in the other, so that the face ends on all sides. The edges
 /// alone do not show it: they can match all around while a rim is missing.
-fn is_bounded(body: &Body, f: &Face) -> bool {
-    let (around, along) = match f.surface {
+/// Between two of the `steps` along an edge there must be less than half a turn.
+pub(crate) fn is_bounded<'a>(
+    surface: &Surface,
+    fins: impl Iterator<Item = (&'a EdgeGeom, bool)>,
+    steps: usize,
+) -> bool {
+    let (around, along) = match *surface {
         Surface::Cylinder { .. } => (true, false),
         // A torus that reaches its axis can end there in a point.
         Surface::Torus { major, minor, .. } => (major > minor, true),
         _ => return true,
     };
     let mut turn = [0.0; 2];
-    for fin in f.fins() {
-        let g = &body.edge(fin.edge).geom;
-        let at = |k: usize| f.surface.invert(g.curve.eval(g.t0 + (g.t1 - g.t0) * k as f64 / 64.0));
-        let sign = if fin.fwd { 1.0 } else { -1.0 };
+    for (g, fwd) in fins {
+        let at = |k: usize| {
+            surface.invert(g.curve.eval(g.t0 + (g.t1 - g.t0) * k as f64 / steps as f64))
+        };
+        let sign = if fwd { 1.0 } else { -1.0 };
         let mut last = at(0);
-        for q in (1..=64).map(at) {
+        for q in (1..=steps).map(at) {
             turn[0] += sign * angle_diff(q.x, last.x);
             turn[1] += sign * angle_diff(q.y, last.y);
             last = q;
@@ -504,7 +507,8 @@ pub fn audit_body(body: &Body) -> Result<(), AuditFailure> {
     let mut area = 0.0;
     let mut parts = vec![0.0; body.faces().map(|f| f.0.0 as usize + 1).max().unwrap_or(0)];
     for (id, f) in body.faces() {
-        if !is_bounded(body, f) {
+        let fins = f.fins().map(|x| (&*body.edge(x.edge).geom, x.fwd));
+        if !is_bounded(&f.surface, fins, 64) {
             return Err(AuditFailure::EndlessFace(id));
         }
         let m = face_mass(body, id);
@@ -563,7 +567,6 @@ mod tests {
     use crate::math::{Frame, Transform, sin_cos};
     use crate::primitives::*;
     use crate::topo::{EdgeId, Fin, VertId};
-    use std::f64::consts::TAU;
     use std::sync::Arc;
 
     fn fin(edge: EdgeId, fwd: bool) -> Fin {

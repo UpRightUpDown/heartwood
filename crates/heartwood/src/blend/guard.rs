@@ -17,6 +17,7 @@ use super::star::{Spoke, Star};
 use super::strip::Strip;
 use super::{BlendError, IdMap};
 use crate::TOL;
+use crate::audit::is_bounded;
 use crate::bvh::Bvh;
 use crate::geom::{Curve, Surface};
 use crate::intersect::{SurfacePair, curve_surface, intersect_surfaces};
@@ -133,7 +134,7 @@ impl Zone<'_> {
     fn has(&self, q: Point) -> bool {
         // The quick test lets the strip end square to its edge. An end that runs
         // through a groove leaves out a part of that.
-        self.shows(q) && self.chart.get_or_init(|| self.lay_out()).locate(q, TOL) != Loc::Out
+        self.shows(q) && is_within(self.chart.get_or_init(|| self.lay_out()), q)
     }
 
     fn lay_out(&self) -> Chart {
@@ -184,6 +185,21 @@ impl Zone<'_> {
             }
         }
     }
+}
+
+/// Whether a point lies on a face or its boundary. A chart counts boundaries
+/// along one line through the point, and can miscount when a straight edge lies
+/// in that line. So two more points close by have a say.
+fn is_within(chart: &Chart, p: Point) -> bool {
+    let first = chart.locate(p, TOL);
+    if matches!(first, Loc::On { .. }) {
+        return true;
+    }
+    let n = chart.surface().normal(p);
+    let u = n.any_perp();
+    let d = (u + n.cross(u) * 0.6180339887).unit() * (0.4 * TOL);
+    let more = [p + d, p - d].map(|q| chart.locate(q, 0.0) != Loc::Out);
+    [first != Loc::Out, more[0], more[1]].iter().filter(|x| **x).count() >= 2
 }
 
 /// The layout of a part of the boundary of a face.
@@ -241,6 +257,9 @@ pub fn check(job: &Job) -> Result<(), BlendError> {
     for (k, z) in zones.iter().enumerate() {
         if is_tangled(job, z, &across) {
             return Err(job.narrow(z.edge));
+        }
+        if let Some(face) = endless_face(job, z, &across) {
+            return Err(BlendError::Blocked { edge: z.edge, face });
         }
         let mut found: SmallVec<[FaceId; 16]> = SmallVec::new();
         job.whole.index.visit(job.whole, |b| z.slab.overlaps(b), |f| found.push(f));
@@ -505,7 +524,7 @@ fn edges_clash(job: &Job, z: &Zone, f: FaceId, found: &[FaceId]) -> bool {
             };
             (lay(old.len(), &mut old.iter()), lay(new.clone().count(), &mut new.clone()))
         });
-        let is_in = |c: &Option<Chart>| c.as_ref().is_some_and(|c| c.locate(p, TOL) != Loc::Out);
+        let is_in = |c: &Option<Chart>| c.as_ref().is_some_and(|c| is_within(c, p));
         new.is_some() && is_in(old) && !is_in(new)
     };
     any_edge(job.body, f, found, |id, e| {
@@ -604,9 +623,22 @@ fn is_tangled(job: &Job, z: &Zone, across: &[(EdgeId, FaceId)]) -> bool {
     })
 }
 
+/// A round face at the end of a strip that no longer ends on all sides. A strip
+/// can touch a tunnel on its far side. Then the part of the end curve that is
+/// missing leads around the tunnel the wrong way.
+fn endless_face(job: &Job, z: &Zone, across: &[(EdgeId, FaceId)]) -> Option<FaceId> {
+    z.rim.iter().find_map(|(e, _)| {
+        let k = across.partition_point(|a| a.0 < *e);
+        let f = across.get(k).filter(|a| a.0 == *e)?.1;
+        let fins = job.changed(f)?.loops.iter().flat_map(|l| l.fins());
+        let fins = fins.map(|x| (&**job.geom(x.edge), x.fwd));
+        (!is_bounded(&job.body.face(f).surface, fins, 16)).then_some(f)
+    })
+}
+
 /// Whether a point close to the surface of a face lies on the face.
-fn is_on(body: &Body, f: FaceId, p: Point) -> bool {
-    body.face_bbox(f).grow(TOL).contains(p) && body.chart(f).locate(p, TOL) != Loc::Out
+pub fn is_on(body: &Body, f: FaceId, p: Point) -> bool {
+    body.face_bbox(f).grow(TOL).contains(p) && is_within(body.chart(f), p)
 }
 
 fn face_clashes(body: &Body, z: &Zone, f: FaceId, found: &[FaceId]) -> bool {
