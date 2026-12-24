@@ -489,7 +489,10 @@ impl Body {
     }
     /// The ball of a vertex holds the ends of the tubes of its edges.
     fn nest(&mut self, v: [VertId; 2], gap: f64) {
-        for v in v.into_iter().filter(|v| gap > 0.0 && v.is_some()) {
+        if gap == 0.0 {
+            return;
+        }
+        for v in v.into_iter().filter(|v| v.is_some()) {
             if self.vertex(v).tol < gap {
                 self.widen_vertex(v, gap);
             }

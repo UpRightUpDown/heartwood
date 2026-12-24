@@ -381,8 +381,11 @@ impl<'a> Arrangement<'a> {
             }
             dup
         });
-        self.find_loose(pairs, met);
-        let loose = self.loose_vertices(&tests);
+        let mut loose = Vec::new();
+        if self.loose {
+            self.find_loose(pairs, met);
+            loose = self.loose_vertices(&tests);
+        }
 
         let (tests, on): (Vec<_>, Vec<_>) = tests.into_iter().partition(|t| !t.2);
         let lies = Mutex::new(on.into_iter().map(|t| (t.0, t.1)).collect::<Vec<_>>());
@@ -413,11 +416,9 @@ impl<'a> Arrangement<'a> {
 
     /// The loose vertices at the ends of the edges, each with the faces that its
     /// edges are tested against.
+    #[cold]
     fn loose_vertices(&self, tests: &[(u32, u32, bool)]) -> Vec<(u8, VertId, u32)> {
         let mut out = Vec::new();
-        if !self.loose {
-            return out;
-        }
         for &(e, g, _) in tests {
             let ed = &self.edges[e as usize];
             let balls = &self.balls[ed.side as usize];
@@ -643,11 +644,9 @@ impl<'a> Arrangement<'a> {
         // Pick the position of each node: a vertex if there is one, the best
         // conditioned event otherwise.
         let mut best: Vec<u32> = vec![NONE; n];
-        let mut alone = vec![true; n];
         let rank = |e: &Event| (e.vert.map_or(2, |v| v.0), e.tol);
         for i in 0..n as u32 {
             let r = find(&mut up, i) as usize;
-            alone[r] = best[r] == NONE;
             if best[r] == NONE
                 || rank(&events[i as usize]).partial_cmp(&rank(&events[best[r] as usize]))
                     == Some(std::cmp::Ordering::Less)
@@ -658,7 +657,8 @@ impl<'a> Arrangement<'a> {
         let mut number: Vec<u32> = vec![NONE; n];
         for i in 0..n as u32 {
             let r = find(&mut up, i) as usize;
-            if number[r] == NONE {
+            let first = number[r] == NONE;
+            if first {
                 number[r] = self.nodes.len() as u32;
                 self.nodes.push(Node {
                     p: events[best[r] as usize].p,
@@ -672,8 +672,10 @@ impl<'a> Arrangement<'a> {
             let k = number[r];
             let ev = &events[i as usize];
             let node = &mut self.nodes[k as usize];
-            if let (Some(inside), true) = (ev.inside, alone[r]) {
-                (node.pierce, node.sides) = (ev.edges[0].0, inside);
+            // Only where nothing else happens.
+            match ev.inside {
+                Some(inside) if first => (node.pierce, node.sides) = (ev.edges[0].0, inside),
+                _ => node.pierce = NONE,
             }
             node.tol = node.tol.max(node.p.dist(ev.p) + self.tol.max(ev.room));
             if let Some((s, v)) = ev.vert {
@@ -823,7 +825,8 @@ impl<'a> Arrangement<'a> {
             let g = if whole {
                 geom.clone()
             } else {
-                Arc::new(EdgeGeom::new(geom.curve.clone(), t0, t1).with_gap(geom.gap))
+                let g = EdgeGeom::new(geom.curve.clone(), t0, t1);
+                Arc::new(if geom.gap > 0.0 { g.with_gap(geom.gap) } else { g })
             };
             if n0 == n1
                 && n0 != NONE

@@ -663,11 +663,13 @@ impl Sew<'_> {
         // The input edge that the piece is part of, and what it said of itself.
         let src = self.ar.pieces[p].src;
         let from = src.into_iter().find(|e| e.is_some()).unwrap_or(EdgeId::NONE);
-        let gap = |s: usize| match src[s].is_some() {
-            true => self.ar.bodies[s].edge(src[s]).geom.gap,
-            false => 0.0,
+        let grows = geom.gap > 0.0 && {
+            let gap = |s: usize| match src[s].is_some() {
+                true => self.ar.bodies[s].edge(src[s]).geom.gap,
+                false => 0.0,
+            };
+            geom.gap > gap(0).max(gap(1))
         };
-        let before = gap(0).max(gap(1));
         for (v, q) in [(v[0], geom.start()), (v[1], geom.end())] {
             if v.is_some() {
                 let old = *self.body.vertex(v);
@@ -690,7 +692,7 @@ impl Sew<'_> {
                 self.left.extend(old);
                 self.body.set_ends(known, v);
             }
-            if geom.gap > before {
+            if grows {
                 self.grown.push((Entity::Edge(known), from));
             }
             if geom.gap > self.body.edge(known).geom.gap {
@@ -698,7 +700,6 @@ impl Sew<'_> {
             }
             return Ok(known);
         }
-        let grows = geom.gap > before;
         let e = self.body.add_edge(geom, v);
         if grows {
             self.grown.push((Entity::Edge(e), from));

@@ -14,7 +14,8 @@
 //! each face. So all faces around a contact find the same contact.
 //!
 //! Exact bodies take none of this. Their edges have no gap, and the shorter ways
-//! in `arrange` do.
+//! in `arrange` do. The functions here are marked as cold, so that they stay out
+//! of the way of those.
 
 use super::arrange::{AEdge, AFace, Arrangement, Event, Node};
 use crate::geom::Surface;
@@ -57,10 +58,8 @@ impl Arrangement<'_> {
 
     /// Finds the vertices that reach farther than an exact one, and the faces
     /// that have such a vertex or a loose edge.
+    #[cold]
     pub fn find_loose(&mut self, pairs: &[(u32, u32)], met: &[SurfacePair]) {
-        if !self.loose {
-            return;
-        }
         // Edges of flush faces get the width in which those count as one.
         for (&(x, y), _) in pairs.iter().zip(met).filter(|m| matches!(m.1, SurfacePair::Coincident(_))) {
             let region = self.overlap(x, y);
@@ -112,6 +111,7 @@ impl Arrangement<'_> {
 
     /// Whether an edge runs so close to `s` between its end `k` and `t` that the
     /// vertex at that end stands for all of it.
+    #[cold]
     pub fn held_by_end(&self, e: u32, k: usize, t: f64, s: &Surface) -> bool {
         let ed = &self.edges[e as usize];
         let (side, g) = (ed.side as usize, &ed.edge.geom);
@@ -135,6 +135,7 @@ impl Arrangement<'_> {
     }
 
     /// Events where a loose vertex touches a face or its boundary.
+    #[cold]
     pub fn vertex_face(&self, side: usize, v: VertId, g: u32, out: &mut Vec<Event>) {
         let (p, r) = (self.bodies[side].vertex(v).p, self.ball(side, v));
         let face = &self.faces[g as usize];
@@ -175,6 +176,7 @@ impl Arrangement<'_> {
     /// Events where edge `e` touches the boundary of face `g`, near the place `t`
     /// at which it goes through the surface with the sine `sin`. Returns whether
     /// there are any.
+    #[cold]
     pub fn edge_rim(&self, e: u32, t: f64, g: u32, sin: f64, out: &mut Vec<Event>) -> bool {
         let sin = sin.max(1e-3);
         let p = self.edges[e as usize].edge.geom.curve.eval(t);
@@ -190,6 +192,7 @@ impl Arrangement<'_> {
 
     /// The event where two edges touch near the place `t` on the first, if they
     /// do. Vertices come first, so that every edge that ends there finds the same.
+    #[cold]
     pub fn edge_edge(&self, e: u32, t: f64, k: u32, sin: f64) -> Option<Event> {
         let (ed, eg) = (&self.edges[e as usize], &self.edges[k as usize]);
         let (a, b) = (&ed.edge.geom, &eg.edge.geom);
@@ -251,6 +254,7 @@ impl Arrangement<'_> {
     /// have to do with, and if so, whether their surfaces have the same normals.
     /// Along a loose edge both faces are bounded by the same line although they are
     /// a little apart, so what is between them has no thickness.
+    #[cold]
     pub fn flush(&self, x: u32, y: u32) -> Option<bool> {
         let (f, g) = (&self.faces[x as usize], &self.faces[y as usize]);
         let region = self.overlap(x, y);
@@ -268,6 +272,7 @@ impl Arrangement<'_> {
 
     /// The gaps of two faces along the loose edges of each that come up to the
     /// other one.
+    #[cold]
     fn shared_gap(&self, x: u32, y: u32) -> f64 {
         let region = self.overlap(x, y);
         let edges = |f: &AFace| -> SmallVec<[&EdgeGeom; 8]> {
@@ -297,6 +302,7 @@ impl Arrangement<'_> {
     /// distance divided by the mean slope. At a shallow angle this is many times
     /// the gap, and where the surfaces touch at `p` it is twice what the slope at
     /// `q` alone would give.
+    #[cold]
     pub fn stray(&self, s: &Surface, o: &Surface, p: Point, q: Point) -> f64 {
         let slope = |p: Point| s.normal(p).cross(o.normal(p)).norm();
         let off = s.dist(p).abs() + o.dist(p).abs();
@@ -306,6 +312,7 @@ impl Arrangement<'_> {
     /// Whether a curve in which two surfaces meet, and which starts and ends at
     /// one node, never gets away from it: a circle of a hundredth of a millimetre
     /// where a plane goes a hair's breadth into a ball instead of touching it.
+    #[cold]
     pub fn one_touch(
         &self,
         s: &Surface,
@@ -322,6 +329,7 @@ impl Arrangement<'_> {
 
 /// Whether every edge of `f` lies on the surface of `g`, as far as it says how
 /// close it is to its own faces.
+#[cold]
 pub fn lies(b: &Body, f: &AFace, g: &AFace, tol: f64) -> bool {
     let near = |e: &EdgeGeom| e.off(&g.face.surface) <= tol + e.gap;
     f.face.fins().all(|fin| near(&b.edge(fin.edge).geom))
@@ -336,6 +344,7 @@ pub fn widened(g: &EdgeGeom, miss: f64) -> Option<Arc<EdgeGeom>> {
 
 /// Whether an edge or a vertex of a body reaches another edge or vertex without
 /// sharing a corner with it. Then it is not clear any more what meets what.
+#[cold]
 pub fn crowded(b: &Body, x: Entity) -> bool {
     let (bb, ends, own) = match x {
         Entity::Edge(e) => (b.edge(e).geom.bbox, b.edge(e).v, Some(b.edge(e))),
@@ -373,6 +382,7 @@ pub fn crowded(b: &Body, x: Entity) -> bool {
 }
 
 /// Whether two edges come closer to each other than `sum`.
+#[cold]
 fn within(a: &EdgeGeom, b: &EdgeGeom, sum: f64) -> bool {
     let mut left = vec![(a.t0, a.t1)];
     while let Some((lo, hi)) = left.pop() {

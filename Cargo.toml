@@ -31,11 +31,14 @@ opt-level = 1
 opt-level = 2
 debug = "line-tables-only"
 
-# For quick rebuilds while working on the code.
+# For quick rebuilds while working on the code. `lto = false` still optimises across the
+# parts of a crate, and then an edit of one function compiles most of the kernel again:
+# 40 to 48 seconds on four cores, where "off" takes 3. The tests run a sixth slower.
 [profile.quick]
 inherits = "release"
+opt-level = 2
 debug = false
-lto = false
+lto = "off"
 codegen-units = 64
 incremental = true
 
