@@ -16,6 +16,7 @@ Heartwood is a kernel for solid models with exact boundaries. Read [how it works
 | `python` | The Python package, on top of the C interface. |
 | `examples/web` | A page that cuts holes in the browser. |
 | `bench` | The cases, the runners of 20 other kernels, a test suite by others, and 88 mechanical parts. |
+| `tools` | `remote`, which runs commands on GitHub's machines. |
 | `docs/research` | What papers and other kernels do, with sources. |
 
 ## Commands
@@ -29,6 +30,29 @@ cargo test --workspace                                    # everything, also C a
 cargo run --release -p heartwood-bench -- C1 C4/N8        # the time of some cases
 cargo run --release -p heartwood-bench -- fuzz            # random booleans, checked and audited
 cargo run --release -p heartwood-bench -- digest          # a hash of 9,000 results, to see if a change alters bits
+```
+
+### Run long commands on GitHub's machines
+
+`tools/remote` runs commands on GitHub's machines, with the files as they are in your worktree. You need no commit for it. Each command gets 4 cores of its own and all of them run at once, for free. The whole test suite takes about 3 minutes there. On a computer where several agents build, it has taken more than half an hour.
+
+```sh
+tools/remote "cargo test --locked --profile quick --workspace --no-fail-fast" \
+             "cargo clippy --locked --workspace --all-targets -- -D warnings"
+tools/remote -o windows-latest "cargo test --locked --profile quick -p heartwood-capi"
+```
+
+- Send every test suite, clippy run, random test and long search there. Run `cargo check` and single small tests on your own computer.
+- Give each part a command of its own when the parts do not depend on each other. GitHub runs 20 commands at once for all agents together.
+- Start it in the background and go on with work that needs no build.
+- Measure times for the benchmark on a quiet computer, never there. The machines differ from run to run.
+- Everyone can read the files and the output, so send nothing secret.
+
+If your branch does not have the script yet, use the one of another branch:
+
+```sh
+git fetch origin && git show origin/remote-runs:tools/remote > target/remote.sh
+bash target/remote.sh "cargo test --profile quick -p heartwood --lib"
 ```
 
 ## Rules of the kernel
