@@ -26,7 +26,7 @@ MEASURES = {
 def fault(r, k):
     """Why a row does not count, or None."""
     if r.get("unsupported"): return "-"
-    if r.get("error"): return "too slow" if "no answer within" in r["error"] else "failed"
+    if r.get("error"): return "over " + r["error"].split("within ")[1] if "no answer within" in r["error"] else "failed"
     if r.get("count_right") is not None and not r["case"].startswith("C24") and abs(r["count"] - r["count_right"]) > 1e-4 * r["count_right"]: return "wrong"
     # A mesh kernel is off by its number of sides, and the table shows by how much. Some kernels
     # measure their own exact results with a mesh.
@@ -40,7 +40,10 @@ def best(rows, k, part, fits, value):
         why = fault(r, k)
         if not fits(r["mode"]): continue
         old = out.get(r["case"])
-        if why: out.setdefault(r["case"], (None, why, r))
+        if why:
+            # A kernel that is too slow is worth more words than one that fails, and that more than a missing function.
+            if old is None or old[0] is None and (why.startswith("over"), why != "-") > (old[1].startswith("over"), old[1] != "-"):
+                out[r["case"]] = (None, why, r)
         elif old is None or old[0] is None or value(r) < old[0]: out[r["case"]] = (value(r), None, r)
     return out
 
