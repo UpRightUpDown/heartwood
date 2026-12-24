@@ -100,3 +100,49 @@ fn line(c: &Case) -> Option<bool> {
     println!("{:>7}{:>7}{off:>8}  {}", count(0), count(1), notes.join(", "));
     Some(fine)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use kernel_bench::case::{guard, off};
+    use kernel_bench::{Error, Out, Res};
+
+    /// Cases that the kernel still gets wrong. Take a name out when it is right.
+    const KNOWN: [&str; 1] = ["C26/grid7x4x4"];
+
+    /// What is wrong with the answer to a case.
+    fn fault(c: &Case) -> Option<String> {
+        let k = &mut Heartwood;
+        let out = guard(|| -> Res<_> {
+            let on = c.prepare(k)?;
+            c.perform(k, &on)
+        });
+        c.tidy();
+        let volume = |b| heartwood::mass::volume(b);
+        let v = match out {
+            Err(Error::Unsupported) => return None,
+            Err(Error::Refused(e)) => return Some(e),
+            Ok((_, out)) => match out {
+                Out::Solid(b) => volume(&b),
+                Out::Solids(all) => all.iter().map(volume).sum(),
+                Out::Mesh(m) => m.volume(),
+                Out::Volume(v) => v,
+                _ => return None,
+            },
+        };
+        off(c, v).filter(|o| !(*o <= c.tolerance)).map(|o| format!("off by {o:.1e}"))
+    }
+
+    #[test]
+    fn the_smaller_cases_are_right() {
+        let cases = Cases::load(&folder());
+        let wrong: Vec<_> = cases
+            .list
+            .iter()
+            .filter(|c| !c.large)
+            .filter_map(|c| Some((&c.name, fault(c)?)))
+            .collect();
+        let names: Vec<_> = wrong.iter().map(|w| w.0.as_str()).collect();
+        assert_eq!(names, KNOWN, "{wrong:#?}");
+    }
+}

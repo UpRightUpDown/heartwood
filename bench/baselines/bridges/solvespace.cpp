@@ -52,7 +52,7 @@ static void* build(std::vector<SBezier>& curves, const Vector& o, const Vector& 
     loops.Clear();
     polygon.Clear();
     list.Clear();
-    FreeAllTemporary();
+    Platform::FreeAllTemporary();
     return s.release();
 }
 template <class F> static void* guarded(F f) {
@@ -96,7 +96,7 @@ EXPORT void* combine(int op, Solid* const* all, int count) {
         if (op == 0) s->shell.MakeFromUnionOf(&all[0]->shell, &all[1]->shell);
         else if (op == 1) s->shell.MakeFromIntersectionOf(&all[0]->shell, &all[1]->shell);
         else s->shell.MakeFromDifferenceOf(&all[0]->shell, &all[1]->shell);
-        FreeAllTemporary();
+        Platform::FreeAllTemporary();
         if (s->shell.booleanFailed) throw std::runtime_error("SolveSpace says that the boolean failed");
         return s.release();
     });
@@ -111,7 +111,7 @@ EXPORT int measure(Solid* s, double* volume, int* counts) {
     counts[1] = s->shell.curve.n;
     int n = m.l.n;
     m.Clear();
-    FreeAllTemporary();
+    Platform::FreeAllTemporary();
     return n;
 }
 EXPORT void drop_solid(Solid* s) { delete s; }

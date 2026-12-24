@@ -201,3 +201,23 @@ pub trait Kernel {
     /// solids in a store of its own empties it here.
     fn reset(&mut self) {}
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_mesh_knows_its_volume() {
+        // A corner of a cube of 3, away from the origin.
+        let p = |x: f64, y: f64, z: f64| [x + 5.0, y - 7.0, z + 2.0];
+        let points = vec![p(0.0, 0.0, 0.0), p(3.0, 0.0, 0.0), p(0.0, 3.0, 0.0), p(0.0, 0.0, 3.0)];
+        let m = Mesh { points, triangles: vec![[0, 2, 1], [0, 1, 3], [1, 2, 3], [0, 3, 2]] };
+        assert!((m.volume() - 4.5).abs() < 1e-12);
+    }
+
+    #[test]
+    fn control_points_stand_where_x_is_the_parameter() {
+        let at: Vec<f64> = (0..8).map(station).collect();
+        assert_eq!(at, [0.0, 8.0 / 3.0, 8.0, 16.0, 24.0, 32.0, 112.0 / 3.0, 40.0]);
+    }
+}

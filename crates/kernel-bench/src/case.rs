@@ -54,6 +54,8 @@ pub struct Case {
     pub also: Vec<f64>,
     /// How many points are inside or how many hits there are.
     pub count: Option<u64>,
+    /// Whether it also runs on two and four threads.
+    pub large: bool,
     make: Vec<Rc<Vec<Shape>>>,
     before: Vec<Step>,
     timed: Vec<Step>,
@@ -181,6 +183,7 @@ impl Cases {
                 .iter()
                 .find_map(|k| c.get(k))
                 .and_then(Value::as_u64),
+            large: c["large"].as_bool().unwrap_or(false),
             make: list(&c["make"], |g| groups[g.as_str().unwrap()].clone()),
             before: list(&c["before"], |s| step(s, folder)),
             timed: list(&c["timed"], |s| step(s, folder)),
@@ -345,4 +348,34 @@ pub fn guard<T>(f: impl FnOnce() -> Res<T>) -> Res<T> {
             .or_else(|| e.downcast_ref::<&str>().map(|s| s.to_string()));
         Err(Error::Refused(format!("panic: {}", said.unwrap_or_default())))
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_case_has_a_name_of_its_own_and_known_steps() {
+        let cases = Cases::load(&crate::folder()).list;
+        let mut names: Vec<_> = cases.iter().map(|c| c.name.as_str()).collect();
+        names.sort_unstable();
+        let all = names.len();
+        names.dedup();
+        assert_eq!(names.len(), all);
+        for c in &cases {
+            assert!(
+                !c.before.iter().chain(&c.timed).any(|s| matches!(s, Step::Unknown)),
+                "{}",
+                c.name
+            );
+            assert!(!c.timed.is_empty(), "{}", c.name);
+        }
+    }
+
+    #[test]
+    fn a_name_selects_itself_and_its_section() {
+        let cases = Cases::load(&crate::folder()).list;
+        let count = |name: &str| cases.iter().filter(|c| c.is(name)).count();
+        assert_eq!((count("C1"), count("C4"), count("C4/N10"), count("C4/N1")), (1, 6, 2, 0));
+    }
 }
