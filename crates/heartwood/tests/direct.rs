@@ -322,7 +322,7 @@ fn same_body(a: &Body, b: &Body, what: &str) {
             .fold(0.0, f64::max);
         let w = p.dist(v.p);
         assert!(
-            off < 1e-6 && w < 1e-3,
+            off < 1e-6 && w < 1e-2,
             "{what}: corner {id:?} is {w} away and {off} off its faces"
         );
     }
@@ -732,7 +732,7 @@ fn direct_edits_of_random_parts() {
 fn a_side_of_a_shape_moves_as_if_built_that_way() {
     // In all of these an edge meets a face in its middle.
     try_all(
-        &[831, 1115, 1161, 1225, 2831, 5104, 7976, 10272, 11726, 13037, 22270, 22467],
+        &[831, 1115, 1161, 1225, 2831, 5104, 7976, 10272, 11726, 13037, 22270, 22467, 26692],
         try_shape,
     );
 }

@@ -992,3 +992,25 @@ fn a_block_moves_away_from_the_one_it_touches() {
         expect(&shorter, [12, 24, 16], (800.0 + 216.0) * k.powi(3));
     });
 }
+
+/// A disc shrinks until its rim meets the outline of a hump on its top.
+#[test]
+fn a_rim_does_not_cross_a_hump() {
+    let part = |r: f64, y: f64| {
+        let hump = cylinder(&Frame::from_z(vec3(-11.96, y, 14.6), Vec3::X), 4.9, 17.0);
+        union(&cylinder(&Frame::WORLD, r, 19.0), &hump).unwrap()
+    };
+    for y in [-2.531, -2.0, 0.0, 1.3] {
+        everywhere(&part(15.0, y), |b, k, t| {
+            let side = face_at(b, t.point(vec3(0.0, 15.0, 9.0)));
+            let c = offset_faces(b, &[(side, -0.7 * k)]).unwrap();
+            expect(&c, counts(b), crate::mass::volume(&part(14.3, y)) * k.powi(3));
+            for d in [3.2, 4.0, 5.886, 7.0] {
+                assert_eq!(
+                    offset_faces(b, &[(side, -d * k)]).err(),
+                    Some(DirectError::Torn(FaceId(2)))
+                );
+            }
+        });
+    }
+}
