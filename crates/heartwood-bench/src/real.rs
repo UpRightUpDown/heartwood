@@ -104,8 +104,18 @@ fn point(p: Vec3) -> Value {
     json!([p.x, p.y, p.z])
 }
 
+/// How the results of a solid are judged.
+#[derive(Clone, Copy)]
+struct Rules {
+    /// The gap that the checker accepts.
+    tol: f64,
+    /// Whether results are audited. Only when the audit of the solid itself was quick, as
+    /// there is no way to stop it.
+    audit: bool,
+}
+
 /// Measures a body that an operation made, and lets both judges of the kernel look at it.
-fn facts(b: &Body, tol: f64) -> Value {
+fn facts(b: &Body, Rules { tol, audit }: Rules) -> Value {
     let m = mass::mass(b);
     let mut out = Map::new();
     out.insert("volume".into(), json!(m.volume));
@@ -114,10 +124,8 @@ fn facts(b: &Body, tol: f64) -> Value {
     if let Err(e) = topo::check(b, tol) {
         out.insert("check".into(), e.to_string().into());
     }
-    // The audit looks at every face from two points beside every face.
-    if b.face_count() <= 1000
-        && let Err(e) = audit::audit_body(b)
-    {
+    out.insert("audited".into(), json!(audit));
+    if audit && let Err(e) = audit::audit_body(b) {
         out.insert("audit".into(), e.to_string().into());
     }
     Value::Object(out)
@@ -210,8 +218,8 @@ fn kinds(b: &Body) -> Value {
     json!(n)
 }
 
-/// The steps that every solid goes through.
-fn measure(plan: &Plan, i: usize, b: &Body, off: f64, tol: f64) {
+/// The steps that every solid goes through. Returns whether the audit was quick.
+fn measure(plan: &Plan, i: usize, b: &Body, off: f64, tol: f64) -> bool {
     let bb = b.bbox();
     say(json!({
         "solid": i, "faces": b.face_count(), "edges": b.edge_count(), "kinds": kinds(b),
@@ -236,11 +244,13 @@ fn measure(plan: &Plan, i: usize, b: &Body, off: f64, tol: f64) {
             l.insert("error".into(), json!(m.error));
         },
     );
+    let clock = Instant::now();
     plan.step(&key("audit"), || audit::audit_body(b).map_err(|e| words(&e)), |_, _| ());
+    plan.wants(&key("audit")) && clock.elapsed().as_secs_f64() < 1.5
 }
 
 /// The steps for a few solids of each file.
-fn work(plan: &Plan, i: usize, b: &Body, tol: f64) {
+fn work(plan: &Plan, i: usize, b: &Body, rules: Rules) {
     let key = |s: &str| format!("{i}/{s}");
     let bb: Aabb = b.bbox();
     let (size, mid, diagonal) = (bb.size(), bb.center(), bb.diagonal());
@@ -278,7 +288,7 @@ fn work(plan: &Plan, i: usize, b: &Body, tol: f64) {
         |(bytes, back), l| {
             l.insert("bytes".into(), json!(bytes.len()));
             l.insert("same".into(), json!(save::Writer::new().add(back, "") == *bytes));
-            l.insert("of".into(), facts(back, tol));
+            l.insert("of".into(), facts(back, rules));
         },
     );
 
@@ -299,7 +309,10 @@ fn work(plan: &Plan, i: usize, b: &Body, tol: f64) {
             l.insert("warnings".into(), json!(texts));
             if let Some(s) = back.solids.first() {
                 l.insert("off".into(), json!(s.tolerance));
-                l.insert("of".into(), facts(&s.body, s.tolerance.max(tol)));
+                l.insert(
+                    "of".into(),
+                    facts(&s.body, Rules { tol: s.tolerance.max(rules.tol), ..rules }),
+                );
             }
         },
     );
@@ -309,7 +322,7 @@ fn work(plan: &Plan, i: usize, b: &Body, tol: f64) {
         &key("turn"),
         || Ok(b.transformed(&turn)),
         |t, l| {
-            l.insert("of".into(), facts(t, tol));
+            l.insert("of".into(), facts(t, rules));
         },
     );
 
@@ -349,7 +362,7 @@ fn work(plan: &Plan, i: usize, b: &Body, tol: f64) {
             Ok([one, text(subtract(b, &tool), "subtract")?])
         },
         |h, l| {
-            l.insert("of".into(), json!([facts(&h[0], tol), facts(&h[1], tol)]));
+            l.insert("of".into(), json!([facts(&h[0], rules), facts(&h[1], rules)]));
         },
     );
     if let Some([one, two]) = halves {
@@ -357,7 +370,7 @@ fn work(plan: &Plan, i: usize, b: &Body, tol: f64) {
             &key("join"),
             || text(union(&one, &two), "union"),
             |u, l| {
-                l.insert("of".into(), facts(u, tol));
+                l.insert("of".into(), facts(u, rules));
             },
         );
     }
@@ -382,7 +395,7 @@ fn work(plan: &Plan, i: usize, b: &Body, tol: f64) {
                 Ok([rest, text(intersect(b, tool), "intersect")?])
             },
             |h, l| {
-                l.insert("of".into(), json!([facts(&h[0], tol), facts(&h[1], tol)]));
+                l.insert("of".into(), json!([facts(&h[0], rules), facts(&h[1], rules)]));
             },
         );
     }
@@ -432,9 +445,9 @@ pub fn run(args: &[String]) {
             solids.push((assembly.body(&p), off, off.max(1e-6)));
         }
     }
-    for (i, (b, off, tol)) in solids.iter().enumerate() {
-        measure(&plan, i, b, *off, *tol);
-    }
+    let each = solids.iter().enumerate();
+    let quick: Vec<bool> =
+        each.map(|(i, (b, off, tol))| measure(&plan, i, b, *off, *tol)).collect();
     let mut order: Vec<usize> = (0..solids.len()).collect();
     order.sort_by_key(|&i| (std::cmp::Reverse(solids[i].0.face_count()), i));
     let picked: Vec<usize> =
@@ -445,7 +458,7 @@ pub fn run(args: &[String]) {
     for &i in order.iter().take(most) {
         let (b, _, tol) = &solids[i];
         if !b.is_empty() {
-            work(&plan, i, b, *tol);
+            work(&plan, i, b, Rules { tol: *tol, audit: quick[i] });
         }
     }
     say(json!({ "end": true }));
