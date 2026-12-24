@@ -119,6 +119,7 @@ version = "0.1.0"
 dependencies = [
  "heartwood",
  "heartwood-step",
+ "heartwood-xt",
 ]
 
 [[package]]

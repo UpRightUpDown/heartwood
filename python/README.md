@@ -224,7 +224,8 @@ It prints `187.43 mm2`.
 
 ## Files
 
-`load` reads STEP files and files of Heartwood. `save` writes both, and STL, OBJ, PLY and
+`load` reads STEP files, Parasolid files (`.x_t`, `.x_b`) and files of Heartwood. `save`
+writes the first and the last of these, and STL, OBJ, PLY and
 GLB, by the ending of the name.
 
 ```python
