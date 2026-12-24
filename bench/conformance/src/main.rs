@@ -270,7 +270,7 @@ impl Kernel for Heartwood {
         let got = heartwood_step::read_with(text.as_bytes(), &ReadOptions::default())
             .map_err(|e| Refusal::invalid(e.to_string()))?;
         // The reader gives what it can read and warns of the rest. The rest is mostly loose curves
-        // and notes. An assembly that lacks a part is refused, as its caller would do.
+        // and open surfaces. An assembly that lacks a part is refused, as its caller would do.
         if let Some(w) = got.warnings.iter().find(|w| w.kind == ErrorKind::Missing) {
             return Err(Refusal::failed(w.message.clone()));
         }
