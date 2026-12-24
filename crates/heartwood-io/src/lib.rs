@@ -4,7 +4,9 @@
 #![forbid(unsafe_code)]
 
 use heartwood::geom::curve::arc_step;
-use heartwood::geom::{Curve, Surface};
+use heartwood::geom::{Curve, Free, Surface};
+use heartwood::math::vec::vec2;
+use heartwood::math::Aabb;
 use heartwood::mesh::{Mesh, MeshOptions, export};
 use heartwood::topo::{Body, EdgeGeom, FaceId};
 use std::collections::HashMap;
@@ -154,8 +156,10 @@ pub fn points(body: &Body, opt: &MeshOptions) -> f64 {
         body.edges().map(|(id, e)| (id, edge_points(&e.geom, opt))).collect();
     // The mesher leaves half of the chord for the second direction.
     let step = |r: f64| arc_step(r, 0.5 * opt.chord, opt.angle);
-    let inner = |(_, f): (FaceId, &heartwood::topo::Face)| {
+    let inner = |(id, f): (FaceId, &heartwood::topo::Face)| {
         let full = match &f.surface {
+            // The rim says little about a patch, which can be as bumpy as any.
+            Surface::Nurbs(s) => return free_points(s, &body.face_bbox(id), opt),
             Surface::Sphere { r, .. } => 13.0 / (step(*r) * step(*r)),
             Surface::Torus { major, minor, .. } => 40.0 / (step(major + minor) * step(*minor)),
             _ => return 0.0,
@@ -167,6 +171,39 @@ pub fn points(body: &Body, opt: &MeshOptions) -> f64 {
         full.min(rim * rim / 8.0)
     };
     edges.values().sum::<f64>() + body.faces().map(inner).sum::<f64>()
+}
+
+/// About how many points the inside of a free-form face needs. Triangles have
+/// to be smaller the more a surface bends in both directions, so this adds up
+/// the Gaussian curvature of its pieces, but only near the face.
+fn free_points(s: &Free, face: &Aabb, opt: &MeshOptions) -> f64 {
+    const MOST: usize = 1024;
+    let near = face.grow(0.01 * face.diagonal());
+    let (us, vs) = s.surface().breaks();
+    let (nu, nv) = (us.len() - 1, vs.len() - 1);
+    // A few pieces speak for the others when there are very many.
+    let every = (nu * nv).div_ceil(MOST);
+    let mut sum = 0.0;
+    for i in (0..nu * nv).step_by(every) {
+        let (u, v) = (&us[i % nu..], &vs[i / nu..]);
+        let (du, dv) = (u[1] - u[0], v[1] - v[0]);
+        for (a, b) in [(0.21, 0.21), (0.79, 0.21), (0.21, 0.79), (0.79, 0.79)] {
+            let d = s.d2(vec2(u[0] + du * a, v[0] + dv * b));
+            if !near.contains(d.p) {
+                continue;
+            }
+            let across = d.du.cross(d.dv);
+            let n = across.unit();
+            let bend = (d.duu.dot(n) * d.dvv.dot(n) - d.duv.dot(n).powi(2)).abs();
+            // Measured: these are 1 to 2 times the real number.
+            let by_chord = bend.sqrt() / (3.0 * opt.chord);
+            let by_angle = 1.5 * bend / across.norm() / (opt.angle * opt.angle);
+            let most = by_chord.max(by_angle);
+            // There is no normal at a pole.
+            sum += if most.is_finite() { 0.25 * most * du * dv } else { 0.0 };
+        }
+    }
+    sum * every as f64
 }
 
 /// About how many points an edge needs to stay within the tolerances.
