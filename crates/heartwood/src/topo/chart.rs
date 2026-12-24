@@ -8,8 +8,8 @@
 
 use super::body::EdgeGeom;
 use crate::bvh::{Bvh, Ray};
-use crate::geom::{Curve, Free, Surface};
-use crate::math::poly::{find_root, find_root_near};
+use crate::geom::{Curve, Free, SectionCurve, Surface};
+use crate::math::poly::{find_root, find_root_near, nodes, roots_from_values};
 use crate::math::{Aabb, Frame, Point, Vec2, Vec3, angle_diff, vec::vec2};
 use smallvec::SmallVec;
 use std::cell::Cell;
@@ -429,6 +429,11 @@ fn build(c: Coords, sense: bool, fins: &[(Arc<EdgeGeom>, bool)]) -> Segs {
                     }
                     cuts.push(g.t1);
                 }
+                if let Curve::Section(s) = &g.curve
+                    && c.s.free().is_none()
+                {
+                    turns_apart(c, s, &mut cuts);
+                }
                 ts.clear();
                 ts.push(g.t0);
                 let mut r0 = rises(cuts[0]);
@@ -502,6 +507,35 @@ fn build(c: Coords, sense: bool, fins: &[(Arc<EdgeGeom>, bool)]) -> Segs {
         }
     }
     segs
+}
+
+/// Puts a cut between any two turning points that lie between the same two cuts, where
+/// the signs at the cuts would not show them. Between two nodes a section curve is
+/// nearly a cubic, and the turning points of a cubic are the roots of a polynomial:
+/// `(p - o) x p' . z` has degree 5 for the angle around an axis.
+fn turns_apart(c: Coords, s: &SectionCurve, cuts: &mut SmallVec<[f64; 32]>) {
+    if c.swap {
+        return;
+    }
+    let f = c.s.frame();
+    let old = std::mem::take(cuts);
+    for w in old.windows(2) {
+        cuts.push(w[0]);
+        let vals: SmallVec<[f64; 6]> = nodes(5)
+            .iter()
+            .map(|x| {
+                let (p, d) = s.rough(w[0] + (w[1] - w[0]) * x);
+                if c.s.is_plane() { d.dot(f.x) } else { f.z.cross(p - f.o).dot(d) }
+            })
+            .collect();
+        let mut roots: SmallVec<[f64; 5]> = SmallVec::new();
+        roots_from_values(&vals, 0.0, |x| roots.push(x));
+        roots.sort_unstable_by(f64::total_cmp);
+        for r in roots.windows(2) {
+            cuts.push(w[0] + (w[1] - w[0]) * 0.5 * (r[0] + r[1]));
+        }
+    }
+    cuts.extend(old.last().copied());
 }
 
 /// The column along which a curve with the direction `d` leaves a pole at the
