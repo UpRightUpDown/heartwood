@@ -74,7 +74,9 @@ impl<K: Kernel> bench::Kernel for Glue<'_, K> {
         use bench::Shape as S;
         let (name, p) = match shape {
             S::Block { at, size } => ("box", Primitive::Box { frame: frame(at), size: *size }),
-            S::Cylinder { at, r, h } => ("cylinder", Primitive::Cylinder { frame: frame(at), radius: *r, height: *h }),
+            S::Cylinder { at, r, h } => {
+                ("cylinder", Primitive::Cylinder { frame: frame(at), radius: *r, height: *h })
+            }
             S::Cone { at, r0, r1, h } => {
                 ("cone", Primitive::Cone { frame: frame(at), bottom: *r0, top: *r1, height: *h })
             }
@@ -83,14 +85,24 @@ impl<K: Kernel> bench::Kernel for Glue<'_, K> {
                 ("torus", Primitive::Torus { frame: frame(at), major: *major, minor: *minor })
             }
             S::Prism { at, outline, h } => {
-                let side = |i: usize| Seg::Line { a: outline[i], b: outline[(i + 1) % outline.len()] };
+                let side =
+                    |i: usize| Seg::Line { a: outline[i], b: outline[(i + 1) % outline.len()] };
                 let profile = Profile { loops: vec![(0..outline.len()).map(side).collect()] };
                 ("extrude", Primitive::Extrude { frame: frame(at), profile, height: *h })
             }
             S::Field { at, heights } => {
                 let knots: Vec<f64> = bench::KNOTS.iter().map(|k| k / 40.0).collect();
                 let (frame, size) = (frame(at), [40.0, 40.0]);
-                ("slab", Primitive::Slab { frame, size, knots_u: knots.clone(), knots_v: knots, heights: heights.clone() })
+                (
+                    "slab",
+                    Primitive::Slab {
+                        frame,
+                        size,
+                        knots_u: knots.clone(),
+                        knots_v: knots,
+                        heights: heights.clone(),
+                    },
+                )
             }
             S::Slab { .. } => return Err(bench::Error::Unsupported),
         };
@@ -146,12 +158,16 @@ impl<K: Kernel> bench::Kernel for Glue<'_, K> {
     fn clashes(&mut self, all: &[&K::Solid], d: f64) -> bench::Res<usize> {
         self.offers("distance")?;
         self.offers("bounding_box")?;
-        let boxes = bench::aside(|| all.iter().map(|s| self.kernel.bounding_box(s)).collect::<Result<Vec<_>, _>>());
+        let boxes = bench::aside(|| {
+            all.iter().map(|s| self.kernel.bounding_box(s)).collect::<Result<Vec<_>, _>>()
+        });
         let boxes = boxes.map_err(refused)?;
         let mut n = 0;
         for i in 0..all.len() {
             for j in i + 1..all.len() {
-                let near = |k: usize| boxes[i][0][k] <= boxes[j][1][k] + d && boxes[j][0][k] <= boxes[i][1][k] + d;
+                let near = |k: usize| {
+                    boxes[i][0][k] <= boxes[j][1][k] + d && boxes[j][0][k] <= boxes[i][1][k] + d
+                };
                 if (0..3).all(near) && self.kernel.distance(all[i], all[j]).map_err(refused)? < d {
                     n += 1;
                 }
@@ -166,10 +182,12 @@ impl<K: Kernel> bench::Kernel for Glue<'_, K> {
         call!(self.split(a, o, unit(n))).map(|(p, q)| [p, q])
     }
     fn mesh(&mut self, a: &K::Solid, chord: f64, _: f64) -> bench::Res<bench::Mesh> {
-        call!(self.mesh(a, chord)).map(|m| bench::Mesh { points: m.positions, triangles: m.triangles })
+        call!(self.mesh(a, chord))
+            .map(|m| bench::Mesh { points: m.positions, triangles: m.triangles })
     }
     fn inside(&mut self, a: &K::Solid, points: &[bench::Vec3]) -> bench::Res<usize> {
-        call!(self.classify(a, points)).map(|sides| sides.iter().filter(|s| **s == Side::In).count())
+        call!(self.classify(a, points))
+            .map(|sides| sides.iter().filter(|s| **s == Side::In).count())
     }
     fn hits(&mut self, a: &K::Solid, rays: &[(bench::Vec3, bench::Vec3)]) -> bench::Res<usize> {
         self.offers("raycast")?;

@@ -18,7 +18,12 @@ struct Truck {
 
 fn matrix(f: &Frame) -> Matrix4 {
     let v = |a: Vec3| Vector3::new(a[0], a[1], a[2]);
-    Matrix4::from_cols(v(f.x).extend(0.0), v(f.y).extend(0.0), v(f.z).extend(0.0), v(f.o).extend(1.0))
+    Matrix4::from_cols(
+        v(f.x).extend(0.0),
+        v(f.y).extend(0.0),
+        v(f.z).extend(0.0),
+        v(f.o).extend(1.0),
+    )
 }
 fn refused(text: &str) -> Error {
     Error::Refused(text.into())
@@ -52,7 +57,11 @@ impl Truck {
         if inside_out {
             b.not();
         }
-        let out = if or { truck_shapeops::or(a, &b, self.tolerance) } else { truck_shapeops::and(a, &b, self.tolerance) };
+        let out = if or {
+            truck_shapeops::or(a, &b, self.tolerance)
+        } else {
+            truck_shapeops::and(a, &b, self.tolerance)
+        };
         out.ok_or(refused("the boolean gave nothing"))
     }
 }
@@ -64,7 +73,8 @@ impl Kernel for Truck {
         let o = Point3::origin();
         let (at, s) = match shape {
             Shape::Block { at, size: [x, y, z] } => {
-                let p = [[0.0, 0.0], [*x, 0.0], [*x, *y], [0.0, *y]].map(|p| Point3::new(p[0], p[1], 0.0));
+                let p = [[0.0, 0.0], [*x, 0.0], [*x, *y], [0.0, *y]]
+                    .map(|p| Point3::new(p[0], p[1], 0.0));
                 (at, raise(polygon(&p), *z)?)
             }
             Shape::Prism { at, outline, h } => {
@@ -72,22 +82,33 @@ impl Kernel for Truck {
                 (at, raise(polygon(&p), *h)?)
             }
             Shape::Cylinder { at, r, h } => {
-                let w: Wire = builder::rsweep(&builder::vertex(Point3::new(*r, 0.0, 0.0)), o, Z, ROUND, 4);
+                let w: Wire =
+                    builder::rsweep(&builder::vertex(Point3::new(*r, 0.0, 0.0)), o, Z, ROUND, 4);
                 (at, raise(w, *h)?)
             }
             Shape::Cone { at, r0, r1, h } => {
-                let v = builder::vertices([[0.0, 0.0], [*r0, 0.0], [*r1, *h], [0.0, *h]].map(|p| Point3::new(p[0], 0.0, p[1])));
+                let v = builder::vertices(
+                    [[0.0, 0.0], [*r0, 0.0], [*r1, *h], [0.0, *h]]
+                        .map(|p| Point3::new(p[0], 0.0, p[1])),
+                );
                 let w: Wire = v.windows(2).map(|v| builder::line(&v[0], &v[1])).collect();
                 (at, Solid::try_new(vec![builder::cone(&w, Z, ROUND, 4)])?)
             }
             Shape::Sphere { at, r } => {
                 let v = builder::vertices([-1.0, 1.0].map(|z| Point3::new(0.0, 0.0, z * r)));
-                let w: Wire = vec![builder::circle_arc(&v[0], &v[1], Point3::new(*r, 0.0, 0.0))].into();
+                let w: Wire =
+                    vec![builder::circle_arc(&v[0], &v[1], Point3::new(*r, 0.0, 0.0))].into();
                 (at, Solid::try_new(vec![builder::cone(&w, Z, ROUND, 4)])?)
             }
             Shape::Torus { at, major, minor } => {
                 let v = builder::vertex(Point3::new(major + minor, 0.0, 0.0));
-                let w: Wire = builder::rsweep(&v, Point3::new(*major, 0.0, 0.0), -Vector3::unit_y(), ROUND, 4);
+                let w: Wire = builder::rsweep(
+                    &v,
+                    Point3::new(*major, 0.0, 0.0),
+                    -Vector3::unit_y(),
+                    ROUND,
+                    4,
+                );
                 let s: Shell = builder::rsweep(&w, o, Z, ROUND, 4);
                 (at, Solid::try_new(vec![s])?)
             }
@@ -116,7 +137,9 @@ impl Kernel for Truck {
         Ok(a.iter().map(|s| volume(s, 1e-3)).sum())
     }
     fn check(&mut self, a: &Vec<Solid>) -> Res<Option<String>> {
-        Ok(a.iter().any(|s| !s.is_geometric_consistent()).then(|| "is_geometric_consistent says no".into()))
+        Ok(a.iter()
+            .any(|s| !s.is_geometric_consistent())
+            .then(|| "is_geometric_consistent says no".into()))
     }
     fn counts(&mut self, a: &Vec<Solid>) -> Option<[usize; 3]> {
         let shells = || a.iter().flat_map(|s| s.boundaries());
@@ -130,19 +153,23 @@ impl Kernel for Truck {
             let m = s.triangulation(chord).to_polygon();
             let first = out.points.len() as u32;
             out.points.extend(m.positions().iter().map(|p| [p.x, p.y, p.z]));
-            out.triangles.extend(m.faces().triangle_iter().map(|t| t.map(|v| first + v.pos as u32)));
+            out.triangles
+                .extend(m.faces().triangle_iter().map(|t| t.map(|v| first + v.pos as u32)));
         }
         Ok(out)
     }
     fn write_step(&mut self, a: &Vec<Solid>) -> Res<Vec<u8>> {
         let s = one(a)?.compress();
         let design = out::StepDesign::from_model(out::StepModel::from(&s));
-        Ok(out::StepDisplay::new(out::StepHeaderDescriptor::default(), design).to_string().into_bytes())
+        Ok(out::StepDisplay::new(out::StepHeaderDescriptor::default(), design)
+            .to_string()
+            .into_bytes())
     }
 }
 
 fn main() {
-    let tolerance = std::env::var("BENCH_TOLERANCE").ok().and_then(|t| t.parse().ok()).unwrap_or(0.05);
+    let tolerance =
+        std::env::var("BENCH_TOLERANCE").ok().and_then(|t| t.parse().ok()).unwrap_or(0.05);
     let args: Vec<String> = std::env::args().skip(1).collect();
     kernel_bench::run(&mut Truck { tolerance }, &args);
 }

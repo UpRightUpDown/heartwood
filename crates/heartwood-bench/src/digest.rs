@@ -85,7 +85,12 @@ pub fn run(each: bool) {
         let c = cases.list.iter().find(|c| c.name == name).expect("name of a case");
         let k = &mut Heartwood;
         let made = c.prepare(k).and_then(|on| c.perform(k, &on));
-        d.body(name, made.and_then(|(_, out)| if let Out::Solid(b) = out { Ok(b) } else { Err(Error::Unsupported) }));
+        d.body(
+            name,
+            made.and_then(
+                |(_, out)| if let Out::Solid(b) = out { Ok(b) } else { Err(Error::Unsupported) },
+            ),
+        );
     }
     for (kind, (n, all)) in d.kinds {
         println!("{kind:<12}{n:>6}  {all:016x}");

@@ -14,18 +14,48 @@ pub struct Frame {
 /// A solid that the cases start from. Lengths run along the axes of `at`.
 #[derive(Clone, Debug)]
 pub enum Shape {
-    Block { at: Frame, size: Vec3 },
+    Block {
+        at: Frame,
+        size: Vec3,
+    },
     /// Its floor is centred on the frame, as is that of a cone.
-    Cylinder { at: Frame, r: f64, h: f64 },
-    Cone { at: Frame, r0: f64, r1: f64, h: f64 },
-    Sphere { at: Frame, r: f64 },
-    Torus { at: Frame, major: f64, minor: f64 },
+    Cylinder {
+        at: Frame,
+        r: f64,
+        h: f64,
+    },
+    Cone {
+        at: Frame,
+        r0: f64,
+        r1: f64,
+        h: f64,
+    },
+    Sphere {
+        at: Frame,
+        r: f64,
+    },
+    Torus {
+        at: Frame,
+        major: f64,
+        minor: f64,
+    },
     /// A polygon in x and y, extruded along z.
-    Prism { at: Frame, outline: Vec<[f64; 2]>, h: f64 },
+    Prism {
+        at: Frame,
+        outline: Vec<[f64; 2]>,
+        h: f64,
+    },
     /// The bicubic surface of C13, moved down by `depth`.
-    Slab { at: Frame, heights: Vec<Vec<f64>>, depth: f64 },
+    Slab {
+        at: Frame,
+        heights: Vec<Vec<f64>>,
+        depth: f64,
+    },
     /// What lies between that surface and the plane z = 0.
-    Field { at: Frame, heights: Vec<Vec<f64>> },
+    Field {
+        at: Frame,
+        heights: Vec<Vec<f64>>,
+    },
 }
 
 /// A bare free-form surface: that of a field, which has no thickness.
@@ -67,7 +97,9 @@ impl Mesh {
     pub fn volume(&self) -> f64 {
         let six = |t: &[u32; 3]| {
             let [a, b, c] = t.map(|i| self.points[i as usize]);
-            a[0] * (b[1] * c[2] - b[2] * c[1]) + a[1] * (b[2] * c[0] - b[0] * c[2]) + a[2] * (b[0] * c[1] - b[1] * c[0])
+            a[0] * (b[1] * c[2] - b[2] * c[1])
+                + a[1] * (b[2] * c[0] - b[0] * c[2])
+                + a[2] * (b[0] * c[1] - b[1] * c[0])
         };
         self.triangles.iter().map(six).sum::<f64>() / 6.0
     }

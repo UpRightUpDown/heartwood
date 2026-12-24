@@ -136,7 +136,9 @@ fn describe<K: Kernel>(k: &mut K, c: &Case, out: &Out<K::Solid>) -> Res<Value> {
 fn failure(name: &str, e: Error) -> Value {
     match e {
         Error::Unsupported => json!({"case": name, "unsupported": true}),
-        Error::Refused(e) => json!({"case": name, "error": e.chars().take(300).collect::<String>()}),
+        Error::Refused(e) => {
+            json!({"case": name, "error": e.chars().take(300).collect::<String>()})
+        }
     }
 }
 

@@ -20,7 +20,9 @@ impl Random {
 /// direction of a ray.
 pub fn questions(seed: u64, n: usize, lo: Vec3, hi: Vec3) -> Vec<(Vec3, Vec3)> {
     let mut r = Random(seed);
-    let mut point = || std::array::from_fn(|i| lo[i] - 0.05 * (hi[i] - lo[i]) + r.next() * (1.1 * (hi[i] - lo[i])));
+    let mut point = || {
+        std::array::from_fn(|i| lo[i] - 0.05 * (hi[i] - lo[i]) + r.next() * (1.1 * (hi[i] - lo[i])))
+    };
     let points: Vec<Vec3> = (0..n).map(|_| point()).collect();
     let mut way = || {
         let (z, a) = (2.0 * r.next() - 1.0, TAU * r.next());

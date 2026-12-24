@@ -23,14 +23,19 @@ pub fn slab(p: &Primitive) -> Result<Body, Refusal> {
     let greville = |k: &[f64], i: usize| (k[i + 1] + k[i + 2] + k[i + 3]) / 3.0;
     let (nu, nv) = (knots_u.len() - 4, knots_v.len() - 4);
     let control = |i: usize, j: usize| {
-        f.to_world(vec3(greville(knots_u, i) * size[0], greville(knots_v, j) * size[1], heights[i][j]))
+        f.to_world(vec3(
+            greville(knots_u, i) * size[0],
+            greville(knots_v, j) * size[1],
+            heights[i][j],
+        ))
     };
     // Control points run along the first parameter.
     let points = (0..nu * nv).map(|k| control(k % nu, k / nu)).collect();
     let s = NurbsSurface::new(3, 3, knots_u.clone(), knots_v.clone(), points, None)
         .map_err(|e| Refusal::invalid(format!("{e:?}")))?;
     let top = heights.iter().flatten().fold(0.0f64, |a, b| a.max(*b));
-    let deep = extrude_surface(&s, f.z * (-2.0 * top)).map_err(|e| Refusal::failed(e.to_string()))?;
+    let deep =
+        extrude_surface(&s, f.z * (-2.0 * top)).map_err(|e| Refusal::failed(e.to_string()))?;
     let room = block(&f, vec3(size[0], size[1], 2.0 * top));
     intersect(&deep, &room).map_err(refused)
 }
@@ -38,7 +43,8 @@ pub fn slab(p: &Primitive) -> Result<Body, Refusal> {
 pub fn closest(s: &Body, at: &[Point]) -> Vec<model::Vec3> {
     let inside = contains_many(s, at, 1e-7);
     let near = closest_many(s, at);
-    let pick = |((p, side), c): ((&Point, Side), Option<heartwood::query::Closest>)| match (side, c) {
+    let pick = |((p, side), c): ((&Point, Side), Option<heartwood::query::Closest>)| match (side, c)
+    {
         (Side::Out, Some(c)) => array(c.p),
         _ => array(*p),
     };

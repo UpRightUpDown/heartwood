@@ -4,9 +4,9 @@
 
 use heartwood::audit::{audit_body, audit_boolean};
 use heartwood::boolean::{Op, boolean};
+use heartwood::mass::volume;
 use heartwood::math::{Frame, Vec3, vec::vec3};
 use heartwood::primitives as prim;
-use heartwood::mass::volume;
 use heartwood::topo::{Body, check};
 use kernel_bench::folder;
 use serde_json::Value;
@@ -40,8 +40,10 @@ fn dump(b: &Body) {
         let kind = s.split(&[' ', '(', '{'][..]).next().unwrap();
         println!("face {} {kind} sense {} loops:", id.0, f.sense);
         for l in &f.loops {
-            let v: Vec<String> =
-                l.iter().map(|x| format!("{}{}", if x.fwd { "+" } else { "-" }, x.edge.0)).collect();
+            let v: Vec<String> = l
+                .iter()
+                .map(|x| format!("{}{}", if x.fwd { "+" } else { "-" }, x.edge.0))
+                .collect();
             println!("    {}", v.join(" "));
         }
     }
@@ -52,7 +54,12 @@ fn dump(b: &Body) {
         let f = |p: Vec3| format!("({:.4} {:.4} {:.4})", p.x, p.y, p.z);
         println!(
             "edge {} {kind} v {:?} uses {:?} {} {} {}",
-            id.0, e.v.map(|v| v.0 as i32), e.uses.iter().map(|u| (u.face.0, u.fwd)).collect::<Vec<_>>(), f(p), f(m), f(q)
+            id.0,
+            e.v.map(|v| v.0 as i32),
+            e.uses.iter().map(|u| (u.face.0, u.fwd)).collect::<Vec<_>>(),
+            f(p),
+            f(m),
+            f(q)
         );
     }
 }
@@ -88,7 +95,12 @@ fn pair(p: &Value, loud: bool) -> Vec<String> {
         }
         vols[k] = volume(&out);
         if loud {
-            println!("{op:?}: {} faces, {} edges, volume {}", out.face_count(), out.edge_count(), vols[k]);
+            println!(
+                "{op:?}: {} faces, {} edges, volume {}",
+                out.face_count(),
+                out.edge_count(),
+                vols[k]
+            );
         }
     }
     let scale = va + vb;

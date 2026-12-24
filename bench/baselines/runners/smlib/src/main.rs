@@ -21,7 +21,9 @@ fn boolean(all: &[&Brep], op: BooleanOp) -> Res<Brep> {
     if all.len() > 2 {
         return smlib::merge_breps(all, op).map_err(|(e, _)| e.into());
     }
-    let (Some(b), Some(a)) = (all.pop(), all.pop()) else { return Err(Error::Refused("two solids are needed".into())) };
+    let (Some(b), Some(a)) = (all.pop(), all.pop()) else {
+        return Err(Error::Refused("two solids are needed".into()));
+    };
     Ok(smlib::boolean(a, b, op)?)
 }
 /// The edges and one face beside each, for points on them.
@@ -29,7 +31,9 @@ fn edges(b: &Brep, points: &[Vec3]) -> (Vec<EdgeHandle>, Vec<FaceHandle>) {
     aside(|| {
         let all = b.edges();
         let far = |e: &smlib::Edge, p: Vec3| e.closest_point(p).map_or(f64::MAX, |c| c.2);
-        let near = |p: &Vec3| all.iter().min_by(|a, b| far(a, *p).total_cmp(&far(b, *p))).expect("a solid has edges");
+        let near = |p: &Vec3| {
+            all.iter().min_by(|a, b| far(a, *p).total_cmp(&far(b, *p))).expect("a solid has edges")
+        };
         points.iter().map(near).map(|e| (e.handle(), e.faces()[0].handle())).unzip()
     })
 }
@@ -46,9 +50,18 @@ impl Kernel for Smlib {
             Shape::Sphere { at, r } => (at, smlib::create_sphere(o, *r)?),
             Shape::Torus { at, major, minor } => (at, smlib::create_torus(o, *major, *minor)?),
             Shape::Prism { at, outline, h } => {
-                let p = |i: usize| [outline[i % outline.len()][0], outline[i % outline.len()][1], 0.0];
+                let p =
+                    |i: usize| [outline[i % outline.len()][0], outline[i % outline.len()][1], 0.0];
                 let sides = (0..outline.len()).map(|i| smlib::create_line_segment(p(i), p(i + 1)));
-                (at, smlib::linear_sweep(&sides.collect::<Result<Vec<_>, _>>()?, [0.0, 0.0, 1.0], *h, true)?)
+                (
+                    at,
+                    smlib::linear_sweep(
+                        &sides.collect::<Result<Vec<_>, _>>()?,
+                        [0.0, 0.0, 1.0],
+                        *h,
+                        true,
+                    )?,
+                )
             }
             _ => return Err(Error::Unsupported),
         };
@@ -88,7 +101,11 @@ impl Kernel for Smlib {
         let faces: Vec<FaceHandle> = aside(|| {
             let all = a.faces();
             let far = |f: &smlib::Face, p: Vec3| f.closest_point(p).map_or(f64::MAX, |c| c.1);
-            let near = |p: &Vec3| all.iter().min_by(|a, b| far(a, *p).total_cmp(&far(b, *p))).expect("a solid has faces");
+            let near = |p: &Vec3| {
+                all.iter()
+                    .min_by(|a, b| far(a, *p).total_cmp(&far(b, *p)))
+                    .expect("a solid has faces")
+            };
             open.iter().map(|p| near(p).handle()).collect()
         });
         Ok(a.shell(-t, true, true, true, &faces)?)
@@ -107,11 +124,20 @@ impl Kernel for Smlib {
     }
     fn mesh(&mut self, a: &Brep, chord: f64, angle: f64) -> Res<Mesh> {
         let angle = angle.to_degrees();
-        let m = a.tessellate(&Tessellation { chord, curve_angle_deg: angle, surface_angle_deg: angle, ..Tessellation::default() })?;
+        let m = a.tessellate(&Tessellation {
+            chord,
+            curve_angle_deg: angle,
+            surface_angle_deg: angle,
+            ..Tessellation::default()
+        })?;
         // The stream has the corners of each face, ended by a negative number.
-        let points = m.points().chunks_exact(3).map(|p| [p[0] as f64, p[1] as f64, p[2] as f64]).collect();
+        let points =
+            m.points().chunks_exact(3).map(|p| [p[0] as f64, p[1] as f64, p[2] as f64]).collect();
         let faces = m.stream().split(|i| *i < 0).filter(|f| f.len() == 3);
-        Ok(Mesh { points, triangles: faces.map(|f| [f[0] as u32, f[1] as u32, f[2] as u32]).collect() })
+        Ok(Mesh {
+            points,
+            triangles: faces.map(|f| [f[0] as u32, f[1] as u32, f[2] as u32]).collect(),
+        })
     }
 }
 

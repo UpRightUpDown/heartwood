@@ -4,7 +4,9 @@
 //! Such a result is reported as an issue.
 
 use kernel_bench::{Error, Frame, Kernel, Mesh, Res, Shape, Vec3, aside};
-use remus::{BooleanOutcome, BooleanQuality, Mat4, Model, OperationsError, Point3, SolidId, Topology};
+use remus::{
+    BooleanOutcome, BooleanQuality, Mat4, Model, OperationsError, Point3, SolidId, Topology,
+};
 use remus_operations::boolean::{BooleanOptions, compound_cut};
 use remus_operations::classify::{PointClassification, classify_points};
 use remus_operations::copy::copy_and_transform_solid;
@@ -50,8 +52,15 @@ impl Remus {
         aside(|| {
             let all = self.model.solid_edges(a.id)?;
             Ok(self.with(|t| {
-                let far = |e: remus::EdgeId, p: &Vec3| point_to_edge(t, point(p), e).map_or(f64::MAX, |d| d.distance);
-                let near = |p| all.iter().copied().min_by(|a, b| far(*a, p).total_cmp(&far(*b, p))).expect("a solid has edges");
+                let far = |e: remus::EdgeId, p: &Vec3| {
+                    point_to_edge(t, point(p), e).map_or(f64::MAX, |d| d.distance)
+                };
+                let near = |p| {
+                    all.iter()
+                        .copied()
+                        .min_by(|a, b| far(*a, p).total_cmp(&far(*b, p)))
+                        .expect("a solid has edges")
+                };
                 at.iter().map(near).collect()
             }))
         })
@@ -112,8 +121,14 @@ impl Kernel for Remus {
         let id = self.with(|t| {
             let faces = aside(|| -> Result<Vec<_>, OperationsError> {
                 let all = solid_faces(t, a.id)?;
-                let far = |f, p: &Vec3| point_to_face(t, point(p), f).map_or(f64::MAX, |d| d.distance);
-                let near = |p| all.iter().copied().min_by(|a, b| far(*a, p).total_cmp(&far(*b, p))).expect("a solid has faces");
+                let far =
+                    |f, p: &Vec3| point_to_face(t, point(p), f).map_or(f64::MAX, |d| d.distance);
+                let near = |p| {
+                    all.iter()
+                        .copied()
+                        .min_by(|a, b| far(*a, p).total_cmp(&far(*b, p)))
+                        .expect("a solid has faces")
+                };
                 Ok(open.iter().map(near).collect())
             })?;
             shell(t, a.id, thick, &faces)
@@ -137,7 +152,10 @@ impl Kernel for Remus {
     fn mesh(&mut self, a: &Solid, chord: f64, angle: f64) -> Res<Mesh> {
         let m = self.model.tessellate_with_tolerance(a.id, chord, angle)?;
         let points = m.positions.iter().map(|p| [p.x(), p.y(), p.z()]).collect();
-        Ok(Mesh { points, triangles: m.indices.chunks_exact(3).map(|t| [t[0], t[1], t[2]]).collect() })
+        Ok(Mesh {
+            points,
+            triangles: m.indices.chunks_exact(3).map(|t| [t[0], t[1], t[2]]).collect(),
+        })
     }
     fn inside(&mut self, a: &Solid, points: &[Vec3]) -> Res<usize> {
         let p: Vec<Point3> = points.iter().map(point).collect();

@@ -49,7 +49,8 @@ impl Kernel for Keel {
             }
             Shape::Prism { at, outline, h } => {
                 let f = frame(at);
-                let p: Vec<V> = outline.iter().map(|p| f.origin + f.x * p[0] + f.y * p[1]).collect();
+                let p: Vec<V> =
+                    outline.iter().map(|p| f.origin + f.x * p[0] + f.y * p[1]).collect();
                 b.prism(&p, f.z * *h)
             }
             Shape::Cylinder { at, r, h } => b.cylinder(frame(at), *r, *h),
@@ -84,7 +85,10 @@ impl Kernel for Keel {
     fn inside(&mut self, a: &Solid, points: &[Vec3]) -> Res<usize> {
         let mut n = 0;
         for p in points {
-            n += usize::from(matches!(a.body.classify_point(v(p)).map_err(refused)?, Containment::In(_)));
+            n += usize::from(matches!(
+                a.body.classify_point(v(p)).map_err(refused)?,
+                Containment::In(_)
+            ));
         }
         Ok(n)
     }
@@ -92,7 +96,8 @@ impl Kernel for Keel {
         Ok(keel_topo::step_export::to_step_string(&a.body).map_err(refused)?.into_bytes())
     }
     fn read_step(&mut self, text: &[u8]) -> Res<Solid> {
-        let body = keel_topo::step_import::from_step_string(std::str::from_utf8(text)?, TOLERANCE).map_err(refused)?;
+        let body = keel_topo::step_import::from_step_string(std::str::from_utf8(text)?, TOLERANCE)
+            .map_err(refused)?;
         Ok(Solid { body, fault: None })
     }
 }

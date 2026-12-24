@@ -31,7 +31,9 @@ fn profile(on: Frame, d: &Drawing) -> Result<Profile, Refusal> {
     let mut draw = Profile::on(on);
     let at = |p: [f64; 2]| vec2(p[0], p[1]);
     for segs in &d.loops {
-        let Some(first) = segs.first() else { return Err(Refusal::invalid("a loop without segments")) };
+        let Some(first) = segs.first() else {
+            return Err(Refusal::invalid("a loop without segments"));
+        };
         draw.move_to(at(first.eval(0.0).0));
         for s in segs {
             match s {
@@ -44,7 +46,11 @@ fn profile(on: Frame, d: &Drawing) -> Result<Profile, Refusal> {
                     let end = if sweep.abs() >= TAU { on(*start) } else { on(start + sweep) };
                     draw.arc_to(c, end, turn)
                 }
-                _ => return Err(Refusal::unsupported("Heartwood draws profiles with lines and arcs only")),
+                _ => {
+                    return Err(Refusal::unsupported(
+                        "Heartwood draws profiles with lines and arcs only",
+                    ));
+                }
             };
         }
         draw.close();

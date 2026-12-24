@@ -10,7 +10,12 @@ fn shape(v: &Value) -> Shape {
     let d = |i: usize| v["dims"][i].as_f64().unwrap();
     let turn = |r: usize, c: usize| v["rot"][r][c].as_f64().unwrap();
     let axis = |c: usize| [turn(0, c), turn(1, c), turn(2, c)];
-    let at = Frame { o: std::array::from_fn(|i| v["t"][i].as_f64().unwrap()), x: axis(0), y: axis(1), z: axis(2) };
+    let at = Frame {
+        o: std::array::from_fn(|i| v["t"][i].as_f64().unwrap()),
+        x: axis(0),
+        y: axis(1),
+        z: axis(2),
+    };
     match v["kind"].as_str().unwrap() {
         "box" => Shape::Block { at, size: [d(0), d(1), d(2)] },
         "cylinder" => Shape::Cylinder { at, r: d(0), h: d(1) },

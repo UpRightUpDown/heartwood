@@ -94,5 +94,7 @@ pub fn test() -> String {
         })
     };
     let [a, b, c] = [(1, 1), (1, 50), (3, 50)].map(|(n, ms)| seen(n, ms));
-    format!(r#"{{"one_thread_1_ms": {a:.3}, "one_thread_50_ms": {b:.3}, "three_threads_50_ms": {c:.3}}}"#)
+    format!(
+        r#"{{"one_thread_1_ms": {a:.3}, "one_thread_50_ms": {b:.3}, "three_threads_50_ms": {c:.3}}}"#
+    )
 }

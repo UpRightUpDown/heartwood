@@ -112,7 +112,8 @@ impl Kernel for Heartwood {
         Ok(contains_many(a, &p, 1e-7).iter().filter(|s| **s == Side::In).count())
     }
     fn hits(&mut self, a: &Body, rays: &[(Vec3, Vec3)]) -> Res<usize> {
-        let r: Vec<(Point, math::Vec3)> = rays.iter().map(|(o, d)| (point(*o), point(*d))).collect();
+        let r: Vec<(Point, math::Vec3)> =
+            rays.iter().map(|(o, d)| (point(*o), point(*d))).collect();
         Ok(rays_many(a, &r).all().len())
     }
     fn distance(&mut self, a: &Body, b: &Body) -> Res<f64> {
@@ -121,7 +122,11 @@ impl Kernel for Heartwood {
     fn clashes(&mut self, all: &[&Body], d: f64) -> Res<usize> {
         let all = slice(all);
         let found = Group::new(&all)?.clashes(d)?;
-        if found.unclear.is_empty() { Ok(found.pairs.len()) } else { Err(Error::Refused("some pairs are unclear".into())) }
+        if found.unclear.is_empty() {
+            Ok(found.pairs.len())
+        } else {
+            Err(Error::Refused("some pairs are unclear".into()))
+        }
     }
     fn section(&mut self, a: &Body, o: Vec3, n: Vec3) -> Res<f64> {
         let s = section(a, point(o), point(n))?;
@@ -136,7 +141,11 @@ impl Kernel for Heartwood {
         let t = surface(&frame(&b.at), &b.heights)?;
         let all = Aabb { min: vec3(-1e3, -1e3, -1e3), max: vec3(1e3, 1e3, 1e3) };
         let found = trace(&s, Other::Nurbs(&t), &all, heartwood::TOL)?;
-        Ok(found.lines.into_iter().map(|l| l.points.iter().map(|p| [p.x, p.y, p.z]).collect()).collect())
+        Ok(found
+            .lines
+            .into_iter()
+            .map(|l| l.points.iter().map(|p| [p.x, p.y, p.z]).collect())
+            .collect())
     }
     fn write_step(&mut self, a: &Body) -> Res<Vec<u8>> {
         let mut out = Vec::new();
@@ -147,7 +156,10 @@ impl Kernel for Heartwood {
         let mut found = heartwood_step::read_with(text, &ReadOptions::default())?;
         match (found.bodies.pop(), found.bodies.len()) {
             (Some(b), 0) => Ok(b),
-            (_, n) => Err(Error::Refused(format!("not one solid but {n} more; {:?}", found.warnings.first()))),
+            (_, n) => Err(Error::Refused(format!(
+                "not one solid but {n} more; {:?}",
+                found.warnings.first()
+            ))),
         }
     }
 }

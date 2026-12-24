@@ -23,17 +23,19 @@ pub mod memory;
 pub mod random;
 
 pub use case::{Case, Cases, Out};
-pub use measure::aside;
 pub use kernel::{Error, Frame, KNOTS, Kernel, Mesh, Res, Shape, Sheet, Vec3, station};
 pub use measure::Times;
+pub use measure::aside;
 
 use serde_json::json;
 use std::path::PathBuf;
 
 /// The folder with the cases: `BENCH_DIR`, or the one in this repository.
 pub fn folder() -> PathBuf {
-    std::env::var_os("BENCH_DIR")
-        .map_or_else(|| PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../bench/baselines"), PathBuf::from)
+    std::env::var_os("BENCH_DIR").map_or_else(
+        || PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../bench/baselines"),
+        PathBuf::from,
+    )
 }
 
 /// Answers the command in `args`. Panics of the kernel become rows with an error.
@@ -44,7 +46,9 @@ pub fn run<K: Kernel>(k: &mut K, args: &[String]) {
     match words[..] {
         ["time", ..] => {
             let cases = Cases::load(&folder());
-            for c in cases.list.iter().filter(|c| words.len() == 1 || words[1..].iter().any(|w| c.is(w))) {
+            for c in
+                cases.list.iter().filter(|c| words.len() == 1 || words[1..].iter().any(|w| c.is(w)))
+            {
                 println!("{}", json!({"start": c.name}));
                 println!("{}", measure::time(k, c));
             }

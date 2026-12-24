@@ -93,7 +93,10 @@ pub fn refused(e: BooleanError) -> Refusal {
 }
 fn unrelated(e: RelateError) -> Refusal {
     match e {
-        RelateError::Empty | RelateError::TooFar | RelateError::BadNumber | RelateError::NoNormal => Refusal::invalid(e.to_string()),
+        RelateError::Empty
+        | RelateError::TooFar
+        | RelateError::BadNumber
+        | RelateError::NoNormal => Refusal::invalid(e.to_string()),
         _ => Refusal::failed(e.to_string()),
     }
 }
@@ -118,7 +121,9 @@ fn similarity(m: &[[f64; 4]; 3]) -> Result<Transform, Refusal> {
     });
     // The bound is the one that the suite's definition of `transform` gives.
     if !(scale > 0.0 && off.sum::<f64>().sqrt() <= 1e-8 * scale * scale) {
-        return Err(Refusal::unsupported("Heartwood moves, turns, mirrors and scales, but does not stretch"));
+        return Err(Refusal::unsupported(
+            "Heartwood moves, turns, mirrors and scales, but does not stretch",
+        ));
     }
     Ok(Transform { cols: c.map(|c| c / scale), t: col(3), scale })
 }
@@ -140,7 +145,8 @@ impl Kernel for Heartwood {
         TOLERANCE
     }
     fn configuration(&self) -> String {
-        let probe = if self.probe { "; PROBE: some functions are put together by the adapter" } else { "" };
+        let probe =
+            if self.probe { "; PROBE: some functions are put together by the adapter" } else { "" };
         format!("STEP writer tolerance 1e-7 (default 1e-6){probe}")
     }
 
@@ -198,7 +204,11 @@ impl Kernel for Heartwood {
     /// The kernel gives the normal of one face. A point names the face through
     /// the kernel's own search for the closest point, and a point on an edge
     /// names several, which the suite does not let an adapter choose from.
-    fn normal(&mut self, s: &Body, at: &[model::Vec3]) -> Result<Vec<Option<model::Vec3>>, Refusal> {
+    fn normal(
+        &mut self,
+        s: &Body,
+        at: &[model::Vec3],
+    ) -> Result<Vec<Option<model::Vec3>>, Refusal> {
         let at = points(at);
         let near = query::closest_many(s, &at);
         at.iter()
@@ -206,7 +216,9 @@ impl Kernel for Heartwood {
             .map(|(p, c)| match c {
                 Some(c) if c.dist <= NAMES => match c.on {
                     Entity::Face(f) => Ok(Some(array(s.face(f).normal(*p)))),
-                    _ => Err(Refusal::unsupported("a point on an edge or a corner, where several faces meet")),
+                    _ => Err(Refusal::unsupported(
+                        "a point on an edge or a corner, where several faces meet",
+                    )),
                 },
                 _ => Ok(None),
             })
@@ -222,10 +234,18 @@ impl Kernel for Heartwood {
         let long = point(d).norm();
         Ok(query::ray(s, point(o), point(d)).iter().map(|h| h.t * long).collect())
     }
-    fn raycasts(&mut self, s: &Body, rays: &[(model::Vec3, model::Vec3)]) -> Result<Vec<Vec<f64>>, Refusal> {
+    fn raycasts(
+        &mut self,
+        s: &Body,
+        rays: &[(model::Vec3, model::Vec3)],
+    ) -> Result<Vec<Vec<f64>>, Refusal> {
         let list: Vec<(Point, Vec3)> = rays.iter().map(|(o, d)| (point(*o), point(*d))).collect();
         let hits = query::rays_many(s, &list);
-        Ok(hits.iter().zip(&list).map(|(h, (_, d))| h.iter().map(|h| h.t * d.norm()).collect()).collect())
+        Ok(hits
+            .iter()
+            .zip(&list)
+            .map(|(h, (_, d))| h.iter().map(|h| h.t * d.norm()).collect())
+            .collect())
     }
 
     fn mesh(&mut self, s: &Body, tolerance: f64) -> Result<Mesh, Refusal> {
@@ -251,7 +271,8 @@ impl Kernel for Heartwood {
             .map_err(|e| Refusal::invalid(e.to_string()))?;
         let mut bodies = got.bodies.into_iter();
         let Some(mut all) = bodies.next() else {
-            let why = got.warnings.first().map_or("the file has no solid".into(), |w| w.message.clone());
+            let why =
+                got.warnings.first().map_or("the file has no solid".into(), |w| w.message.clone());
             return Err(Refusal::failed(why));
         };
         // Several solids of a file make one set.
@@ -260,7 +281,11 @@ impl Kernel for Heartwood {
     }
 
     fn closest(&mut self, s: &Body, at: &[model::Vec3]) -> Result<Vec<model::Vec3>, Refusal> {
-        if self.probe { Ok(probe::closest(s, &points(at))) } else { Err(Refusal::unsupported("closest")) }
+        if self.probe {
+            Ok(probe::closest(s, &points(at)))
+        } else {
+            Err(Refusal::unsupported("closest"))
+        }
     }
     fn distance(&mut self, a: &Body, b: &Body) -> Result<f64, Refusal> {
         relate::distance(a, b).map(|d| d.dist).map_err(unrelated)
@@ -275,6 +300,7 @@ impl Kernel for Heartwood {
 
 fn main() -> std::io::Result<()> {
     let probe = std::env::var("HEARTWOOD_PROBE").is_ok_and(|v| v == "1");
-    let gap = std::env::var("HEARTWOOD_PROBE_CHECK").ok().filter(|_| probe).and_then(|v| v.parse().ok());
+    let gap =
+        std::env::var("HEARTWOOD_PROBE_CHECK").ok().filter(|_| probe).and_then(|v| v.parse().ok());
     brep_protocol::serve(&mut Heartwood { probe, gap: gap.unwrap_or(TOLERANCE) })
 }

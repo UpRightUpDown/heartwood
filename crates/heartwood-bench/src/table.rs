@@ -8,7 +8,16 @@ use kernel_bench::{Case, Cases, folder};
 pub fn run(only: &[String]) -> bool {
     println!(
         "{:<26}{:>11}{:>11}{:>11}{:>11}{:>9}{:>10}{:>7}{:>7}{:>8}  notes",
-        "case", "least ms", "median ms", "cpu least", "cpu median", "allocs", "peak kB", "faces", "edges", "off"
+        "case",
+        "least ms",
+        "median ms",
+        "cpu least",
+        "cpu median",
+        "allocs",
+        "peak kB",
+        "faces",
+        "edges",
+        "off"
     );
     let cases = Cases::load(&folder());
     let (mut wrong, mut missing) = (Vec::new(), Vec::new());
@@ -32,7 +41,11 @@ pub fn run(only: &[String]) -> bool {
 fn line(c: &Case) -> Option<bool> {
     let k = &mut Heartwood;
     c.prepare(k).ok()?;
-    crate::prof::run(&c.name, || c.prepare(&mut Heartwood).ok().unwrap(), |on| c.perform(&mut Heartwood, &on).ok());
+    crate::prof::run(
+        &c.name,
+        || c.prepare(&mut Heartwood).ok().unwrap(),
+        |on| c.perform(&mut Heartwood, &on).ok(),
+    );
     Some(true)
 }
 
@@ -48,12 +61,20 @@ fn line(c: &Case) -> Option<bool> {
         return Some(false);
     }
     let ms = |clock: &str, i: usize| row[clock][i].as_f64().unwrap();
-    let memory = c.prepare(&mut Heartwood).ok().map(|on| crate::mem::count(|| c.perform(&mut Heartwood, &on)).0);
+    let memory = c
+        .prepare(&mut Heartwood)
+        .ok()
+        .map(|on| crate::mem::count(|| c.perform(&mut Heartwood, &on)).0);
     c.tidy();
     let memory = memory.expect("the case has just run");
     print!(
         "{:>11.4}{:>11.4}{:>11.4}{:>11.4}{:>9}{:>10.1}",
-        ms("wall_ms", 0), ms("wall_ms", 1), ms("cpu_ms", 0), ms("cpu_ms", 1), memory.count, memory.peak as f64 / 1e3
+        ms("wall_ms", 0),
+        ms("wall_ms", 1),
+        ms("cpu_ms", 0),
+        ms("cpu_ms", 1),
+        memory.count,
+        memory.peak as f64 / 1e3
     );
     let count = |i: usize| row["counts"][i].as_u64().map_or("-".into(), |n| n.to_string());
     let off = row["off"].as_f64();

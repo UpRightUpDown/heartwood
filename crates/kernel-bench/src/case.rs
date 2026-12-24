@@ -105,7 +105,11 @@ fn shape(v: &Value) -> Shape {
         "cone" => Shape::Cone { at, r0: n("r0"), r1: n("r1"), h: n("h") },
         "sphere" => Shape::Sphere { at, r: n("r") },
         "torus" => Shape::Torus { at, major: n("major"), minor: n("minor") },
-        "prism" => Shape::Prism { at, outline: list(&v["outline"], |p| [num(&p[0]), num(&p[1])]), h: n("h") },
+        "prism" => Shape::Prism {
+            at,
+            outline: list(&v["outline"], |p| [num(&p[0]), num(&p[1])]),
+            h: n("h"),
+        },
         "slab" => Shape::Slab { at, heights: heights(), depth: n("depth") },
         "field" => Shape::Field { at, heights: heights() },
         k => panic!("unknown kind of solid: {k}"),
@@ -123,8 +127,11 @@ fn op(v: &Value) -> Option<Op> {
 
 fn step(v: &Value, folder: &Path) -> Step {
     let range = |v: &Value| index(&v[0])..index(&v[1]);
-    let asked = |v: &Value| questions(v["seed"].as_u64().unwrap(), index(&v["n"]), vec3(&v["lo"]), vec3(&v["hi"]));
-    let sheet = |v: &Value| Sheet { at: frame(v), heights: list(&v["heights"], |row| list(row, num)) };
+    let asked = |v: &Value| {
+        questions(v["seed"].as_u64().unwrap(), index(&v["n"]), vec3(&v["lo"]), vec3(&v["hi"]))
+    };
+    let sheet =
+        |v: &Value| Sheet { at: frame(v), heights: list(&v["heights"], |row| list(row, num)) };
     match v[0].as_str().expect("name of a step") {
         "distance" => Step::Distance(index(&v[1]), index(&v[2])),
         "distance_all" => Step::DistanceAll(range(&v[1]), range(&v[2])),
@@ -132,7 +139,10 @@ fn step(v: &Value, folder: &Path) -> Step {
         "section" => Step::Section(index(&v[1]), vec3(&v[2]), vec3(&v[3])),
         "split" => Step::Split(index(&v[1]), vec3(&v[2]), vec3(&v[3])),
         "cross" => Step::Cross(sheet(&v[1]), sheet(&v[2])),
-        "chain" => Step::Chain(index(&v[1]), list(&v[2], |s| (op(&s[0]).expect("a boolean"), index(&s[1])))),
+        "chain" => Step::Chain(
+            index(&v[1]),
+            list(&v[2], |s| (op(&s[0]).expect("a boolean"), index(&s[1]))),
+        ),
         "union_all" => Step::UnionAll(range(&v[1])),
         "cut_all" => Step::CutAll(index(&v[1]), range(&v[2])),
         "fillet" => Step::Fillet(index(&v[1]), list(&v[2], vec3), num(&v[3])),
@@ -153,16 +163,24 @@ fn step(v: &Value, folder: &Path) -> Step {
 impl Cases {
     pub fn load(folder: &Path) -> Cases {
         let path = folder.join("cases.json");
-        let text = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+        let text =
+            std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
         let v: Value = serde_json::from_str(&text).expect("cases.json");
-        let groups: HashMap<&str, Rc<Vec<Shape>>> =
-            v["groups"].as_object().unwrap().iter().map(|(k, g)| (k.as_str(), Rc::new(list(g, shape)))).collect();
+        let groups: HashMap<&str, Rc<Vec<Shape>>> = v["groups"]
+            .as_object()
+            .unwrap()
+            .iter()
+            .map(|(k, g)| (k.as_str(), Rc::new(list(g, shape))))
+            .collect();
         let case = |c: &Value| Case {
             name: c["name"].as_str().unwrap().into(),
             volume: c["volume"].as_f64(),
             tolerance: num(&c["tol"]),
             also: c.get("also").map_or(Vec::new(), |a| list(a, num)),
-            count: ["inside", "hits", "curves", "close"].iter().find_map(|k| c.get(k)).and_then(Value::as_u64),
+            count: ["inside", "hits", "curves", "close"]
+                .iter()
+                .find_map(|k| c.get(k))
+                .and_then(Value::as_u64),
             make: list(&c["make"], |g| groups[g.as_str().unwrap()].clone()),
             before: list(&c["before"], |s| step(s, folder)),
             timed: list(&c["timed"], |s| step(s, folder)),
@@ -219,9 +237,18 @@ fn go<K: Kernel>(k: &mut K, s: &Step, on: &Shelf<K::Solid>) -> Res<Out<K::Solid>
             let text = std::fs::read(file.as_ref().unwrap_or(&scratch()))?;
             k.read_step(&text)?
         }
-        Step::PlaceAll(a, to) => return to.iter().map(|f| k.place(on.at(*a), f)).collect::<Res<_>>().map(Out::Solids),
+        Step::PlaceAll(a, to) => {
+            return to.iter().map(|f| k.place(on.at(*a), f)).collect::<Res<_>>().map(Out::Solids);
+        }
         Step::Volume(a) => return k.volume(on.at(*a)).map(Out::Volume),
-        Step::VolumeAll(all) => return on.many(all).into_iter().map(|a| k.volume(a)).sum::<Res<f64>>().map(Out::Volume),
+        Step::VolumeAll(all) => {
+            return on
+                .many(all)
+                .into_iter()
+                .map(|a| k.volume(a))
+                .sum::<Res<f64>>()
+                .map(Out::Volume);
+        }
         Step::Mesh(a, chord, angle) => return k.mesh(on.at(*a), *chord, *angle).map(Out::Mesh),
         Step::Points(a, p) => return k.inside(on.at(*a), p).map(Out::Count),
         Step::Rays(a, r) => return k.hits(on.at(*a), r).map(Out::Count),
@@ -232,7 +259,9 @@ fn go<K: Kernel>(k: &mut K, s: &Step, on: &Shelf<K::Solid>) -> Res<Out<K::Solid>
         }
         Step::Clashes(all, d) => return k.clashes(&on.many(all), *d).map(Out::Count),
         Step::Section(a, o, n) => return k.section(on.at(*a), *o, *n).map(Out::Volume),
-        Step::Split(a, o, n) => return k.split(on.at(*a), *o, *n).map(|two| Out::Solids(two.into())),
+        Step::Split(a, o, n) => {
+            return k.split(on.at(*a), *o, *n).map(|two| Out::Solids(two.into()));
+        }
         Step::Unknown => return Err(Error::Unsupported),
         Step::Cross(a, b) => return k.cross(a, b).map(Out::Curves),
         Step::Save(a) => {
@@ -243,7 +272,11 @@ fn go<K: Kernel>(k: &mut K, s: &Step, on: &Shelf<K::Solid>) -> Res<Out<K::Solid>
     }))
 }
 
-fn steps<K: Kernel>(k: &mut K, steps: &[Step], old: &[K::Solid]) -> Res<(Vec<K::Solid>, Out<K::Solid>)> {
+fn steps<K: Kernel>(
+    k: &mut K,
+    steps: &[Step],
+    old: &[K::Solid],
+) -> Res<(Vec<K::Solid>, Out<K::Solid>)> {
     let mut on = Shelf { old, new: Vec::new() };
     let (last, first) = steps.split_last().expect("a case has steps");
     for s in first {
@@ -283,7 +316,11 @@ impl Case {
 
     /// The part that is timed. Solids between the first and the last step come
     /// along, so that freeing them does not count.
-    pub fn perform<K: Kernel>(&self, k: &mut K, on: &[K::Solid]) -> Res<(Vec<K::Solid>, Out<K::Solid>)> {
+    pub fn perform<K: Kernel>(
+        &self,
+        k: &mut K,
+        on: &[K::Solid],
+    ) -> Res<(Vec<K::Solid>, Out<K::Solid>)> {
         steps(k, &self.timed, on)
     }
 
@@ -302,7 +339,10 @@ pub fn off(case: &Case, v: f64) -> Option<f64> {
 /// Turns a panic of the kernel into an error.
 pub fn guard<T>(f: impl FnOnce() -> Res<T>) -> Res<T> {
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)).unwrap_or_else(|e| {
-        let said = e.downcast_ref::<String>().cloned().or_else(|| e.downcast_ref::<&str>().map(|s| s.to_string()));
+        let said = e
+            .downcast_ref::<String>()
+            .cloned()
+            .or_else(|| e.downcast_ref::<&str>().map(|s| s.to_string()));
         Err(Error::Refused(format!("panic: {}", said.unwrap_or_default())))
     })
 }

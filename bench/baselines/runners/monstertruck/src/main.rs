@@ -17,7 +17,12 @@ struct Monstertruck {
 
 fn matrix(f: &Frame) -> Matrix4 {
     let v = |a: Vec3| Vector3::new(a[0], a[1], a[2]);
-    Matrix4::from_cols(v(f.x).extend(0.0), v(f.y).extend(0.0), v(f.z).extend(0.0), v(f.o).extend(1.0))
+    Matrix4::from_cols(
+        v(f.x).extend(0.0),
+        v(f.y).extend(0.0),
+        v(f.z).extend(0.0),
+        v(f.o).extend(1.0),
+    )
 }
 const Z: Vector3 = Vector3::new(0.0, 0.0, 1.0);
 
@@ -40,7 +45,8 @@ impl Kernel for Monstertruck {
         let o = Point3::origin();
         let (at, s) = match shape {
             Shape::Block { at, size: [x, y, z] } => {
-                let p = [[0.0, 0.0], [*x, 0.0], [*x, *y], [0.0, *y]].map(|p| Point3::new(p[0], p[1], 0.0));
+                let p = [[0.0, 0.0], [*x, 0.0], [*x, *y], [0.0, *y]]
+                    .map(|p| Point3::new(p[0], p[1], 0.0));
                 (at, raise(polygon(&p), *z)?)
             }
             Shape::Prism { at, outline, h } => {
@@ -48,22 +54,33 @@ impl Kernel for Monstertruck {
                 (at, raise(polygon(&p), *h)?)
             }
             Shape::Cylinder { at, r, h } => {
-                let w: Wire = builder::revolve(&builder::vertex(Point3::new(*r, 0.0, 0.0)), o, Z, Closed, 4);
+                let w: Wire =
+                    builder::revolve(&builder::vertex(Point3::new(*r, 0.0, 0.0)), o, Z, Closed, 4);
                 (at, raise(w, *h)?)
             }
             Shape::Cone { at, r0, r1, h } => {
-                let v = builder::vertices([[0.0, 0.0], [*r0, 0.0], [*r1, *h], [0.0, *h]].map(|p| Point3::new(p[0], 0.0, p[1])));
+                let v = builder::vertices(
+                    [[0.0, 0.0], [*r0, 0.0], [*r1, *h], [0.0, *h]]
+                        .map(|p| Point3::new(p[0], 0.0, p[1])),
+                );
                 let w: Wire = v.windows(2).map(|v| builder::line(&v[0], &v[1])).collect();
                 (at, Solid::try_new(vec![builder::cone(&w, Z, Closed, 4)])?)
             }
             Shape::Sphere { at, r } => {
                 let v = builder::vertices([-1.0, 1.0].map(|z| Point3::new(0.0, 0.0, z * r)));
-                let w: Wire = vec![builder::circle_arc(&v[0], &v[1], Point3::new(*r, 0.0, 0.0))].into();
+                let w: Wire =
+                    vec![builder::circle_arc(&v[0], &v[1], Point3::new(*r, 0.0, 0.0))].into();
                 (at, Solid::try_new(vec![builder::cone(&w, Z, Closed, 4)])?)
             }
             Shape::Torus { at, major, minor } => {
                 let v = builder::vertex(Point3::new(major + minor, 0.0, 0.0));
-                let w: Wire = builder::revolve(&v, Point3::new(*major, 0.0, 0.0), -Vector3::unit_y(), Closed, 4);
+                let w: Wire = builder::revolve(
+                    &v,
+                    Point3::new(*major, 0.0, 0.0),
+                    -Vector3::unit_y(),
+                    Closed,
+                    4,
+                );
                 let s: Shell = builder::revolve(&w, o, Z, Closed, 4);
                 (at, Solid::try_new(vec![s])?)
             }
@@ -103,12 +120,16 @@ impl Kernel for Monstertruck {
     fn mesh(&mut self, a: &Solid, chord: f64, _: f64) -> Res<Mesh> {
         let m = a.triangulation(chord).to_polygon();
         let points = m.positions().iter().map(|p| [p.x, p.y, p.z]).collect();
-        Ok(Mesh { points, triangles: m.faces().triangle_iter().map(|t| t.map(|v| v.pos as u32)).collect() })
+        Ok(Mesh {
+            points,
+            triangles: m.faces().triangle_iter().map(|t| t.map(|v| v.pos as u32)).collect(),
+        })
     }
 }
 
 fn main() {
-    let tolerance = std::env::var("BENCH_TOLERANCE").ok().and_then(|t| t.parse().ok()).unwrap_or(0.05);
+    let tolerance =
+        std::env::var("BENCH_TOLERANCE").ok().and_then(|t| t.parse().ok()).unwrap_or(0.05);
     let args: Vec<String> = std::env::args().skip(1).collect();
     kernel_bench::run(&mut Monstertruck { tolerance }, &args);
 }
