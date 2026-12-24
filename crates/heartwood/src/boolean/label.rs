@@ -261,7 +261,7 @@ fn by_point(ar: &Arrangement, f: &Frag) -> Option<State> {
         chart.interior_point()?
     } else {
         let surface = ar.faces[ar.face_ix[s][&f.id.0] as usize].chart.surface().clone();
-        let fits = f.charts.iter().all(|c| c.fits(&surface));
+        let fits = f.charts.iter().all(|c| c.fits(surface.frame()));
         let mut loops = f.charts.clone();
         loops.extend(f.old.iter().map(|&i| chart.loops[i as usize].clone()));
         if !fits {

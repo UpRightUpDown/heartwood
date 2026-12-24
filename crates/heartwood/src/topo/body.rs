@@ -4,7 +4,7 @@ use super::store::Store;
 use crate::cells::Cells;
 use crate::geom::{Curve, Mover, Surface};
 use crate::mass::{Kept, Mass};
-use crate::math::{Aabb, Point, Transform, Vec3};
+use crate::math::{Aabb, Frame, Point, Transform, Vec3};
 use smallvec::SmallVec;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, OnceLock};
@@ -114,6 +114,14 @@ impl Loop {
         chart: Option<Arc<LoopChart>>,
     ) -> Loop {
         Loop::new(v.into_iter().collect(), chart)
+    }
+    /// The layout, if somebody has worked it out.
+    fn known_chart(&self) -> Option<&Arc<LoopChart>> {
+        match &self.0 {
+            Fins::Laid(_, chart) => Some(chart),
+            Fins::One(_, cell) => cell.get(),
+            Fins::Many(d) => d.chart.get(),
+        }
     }
     /// Where the memory is that versions of this loop share.
     pub(crate) fn address(&self) -> Option<*const ()> {
@@ -326,7 +334,7 @@ pub(crate) struct Notes {
     cells: OnceLock<Arc<Cells>>,
     /// Points that were asked about without cells.
     asked: AtomicU32,
-    pub(crate) mass: OnceLock<Mass>,
+    pub(crate) mass: OnceLock<Box<Mass>>,
 }
 
 impl Clone for Notes {
@@ -506,16 +514,25 @@ impl Body {
         face.chart.get_or_init(|| {
             let surface =
                 work_surface(&face.surface, face.fins().map(|fin| &*self.edge(fin.edge).geom));
-            let loops =
-                face.loops.iter().map(|l| self.loop_chart(&surface, face.sense, l)).collect();
+            let known = face.loops.iter().find_map(Loop::known_chart);
+            let frame = LoopChart::shared_frame(&surface, known);
+            let loops = face.loops.iter();
+            let loops = loops.map(|l| self.loop_chart(&surface, &frame, face.sense, l)).collect();
             Arc::new(Chart::from_loops(surface, face.sense, loops))
         })
     }
 
-    fn loop_chart(&self, surface: &Surface, sense: bool, l: &Loop) -> Arc<LoopChart> {
+    fn loop_chart(
+        &self,
+        surface: &Surface,
+        frame: &Arc<Frame>,
+        sense: bool,
+        l: &Loop,
+    ) -> Arc<LoopChart> {
         let make = || {
             Arc::new(LoopChart::new(
                 surface,
+                frame,
                 sense,
                 l.iter().map(|fin| (self.edge(fin.edge).geom.clone(), fin.fwd)),
             ))
@@ -526,7 +543,7 @@ impl Body {
             Fins::Many(d) => d.chart.get_or_init(make),
         };
         // The layout of a sphere depends on the axis chosen for the face.
-        if c.fits(surface) { c.clone() } else { make() }
+        if c.fits(frame) { c.clone() } else { make() }
     }
 
     pub fn face_bbox(&self, f: FaceId) -> Aabb {

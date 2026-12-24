@@ -163,11 +163,12 @@ fn split_face(ar: &Arrangement, f: usize) -> Result<SmallVec<[Frag; 1]>, Boolean
         let new = halves[bounds.min(halves.len())..].iter().map(|h| &*ar.pieces[h.0 as usize].geom);
         surface = work_surface(&face.surface, old.chain(new));
     }
+    let frame = LoopChart::shared_frame(&surface, &af.chart.loops);
     let charts: LoopCharts = chains
         .iter()
         .map(|c| {
             let fins = c.iter().map(|&(p, fwd)| (ar.pieces[p as usize].geom.clone(), fwd));
-            Arc::new(LoopChart::new(&surface, face.sense, fins))
+            Arc::new(LoopChart::new(&surface, &frame, face.sense, fins))
         })
         .collect();
 

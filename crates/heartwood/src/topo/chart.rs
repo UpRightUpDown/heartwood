@@ -65,10 +65,11 @@ pub struct LoopChart {
     pub bbox: Aabb,
     /// Same loop with the roles of `u` and `v` exchanged, for a surface that
     /// closes in both directions.
-    swapped: Vec<Seg>,
+    swapped: Box<[Seg]>,
     /// Only columns from the first number up to the second can meet the loop.
     reach: (f64, f64),
-    frame: Frame,
+    /// That of the surface. The loops of a face share it.
+    frame: Arc<Frame>,
 }
 
 /// A place where a column meets the boundary.
@@ -223,8 +224,9 @@ impl Coords<'_> {
 impl LoopChart {
     /// `sense` is that of the face: whether its outward normal is the natural
     /// normal of the surface.
-    pub fn new(
+    pub(crate) fn new(
         surface: &Surface,
+        frame: &Arc<Frame>,
         sense: bool,
         fins: impl IntoIterator<Item = (Arc<EdgeGeom>, bool)>,
     ) -> LoopChart {
@@ -232,9 +234,9 @@ impl LoopChart {
         let bbox = fins.iter().fold(Aabb::EMPTY, |b, f| b.union(f.0.bbox));
         let segs = build(Coords { s: surface, swap: false }, sense, &fins);
         let swapped = if (Coords { s: surface, swap: false }).b_periodic() {
-            build(Coords { s: surface, swap: true }, sense, &fins).into_vec()
+            build(Coords { s: surface, swap: true }, sense, &fins).into_boxed_slice()
         } else {
-            Vec::new()
+            Box::default()
         };
         // Where columns run in a circle, there is no first one.
         let reach = match surface.is_plane() {
@@ -243,7 +245,7 @@ impl LoopChart {
             }),
             false => (f64::NEG_INFINITY, f64::INFINITY),
         };
-        LoopChart { fins, segs, bbox, swapped, reach, frame: *surface.frame() }
+        LoopChart { fins, segs, bbox, swapped, reach, frame: frame.clone() }
     }
 
     fn segs(&self, swap: bool) -> &[Seg] {
@@ -1471,8 +1473,17 @@ impl LoopChart {
         Some(self.fins[s.fin as usize].0.curve.eval(s.t0 + 0.4871 * (s.t1 - s.t0)))
     }
 
-    /// Whether this layout can be reused on a chart of `surface`.
-    pub fn fits(&self, surface: &Surface) -> bool {
-        self.frame == *surface.frame()
+    /// Whether this layout can be reused on a chart of a surface with this frame.
+    pub fn fits(&self, frame: &Frame) -> bool {
+        std::ptr::eq(&*self.frame, frame) || *self.frame == *frame
+    }
+
+    /// The frame of a surface, from one of these layouts if it has the same.
+    pub(crate) fn shared_frame<'a>(
+        surface: &Surface,
+        known: impl IntoIterator<Item = &'a Arc<LoopChart>>,
+    ) -> Arc<Frame> {
+        let same = known.into_iter().next().filter(|l| l.fits(surface.frame()));
+        same.map_or_else(|| Arc::new(*surface.frame()), |l| l.frame.clone())
     }
 }

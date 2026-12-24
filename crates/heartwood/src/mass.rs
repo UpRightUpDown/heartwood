@@ -83,7 +83,7 @@ impl std::ops::AddAssign for MassPart {
 
 /// Mass properties of a body.
 pub fn mass(b: &Body) -> Mass {
-    *b.faces.notes.mass.get_or_init(|| {
+    **b.faces.notes.mass.get_or_init(|| {
         let key = Key::new(b);
         let chunks: Vec<_> = b.faces.chunks().map(|c| c.1).collect();
         let mut sums: Vec<_> = chunks.iter().map(|c| c.notes.mass.get(&key)).collect();
@@ -96,7 +96,7 @@ pub fn mass(b: &Body) -> Mass {
         let missing: Vec<usize> = (0..sums.len()).filter(|&i| sums[i].is_none()).collect();
         let found = sum_all(&missing, sum);
         missing.iter().zip(found).for_each(|(&i, s)| sums[i] = Some(s));
-        Mass::from_parts(sums.into_iter().flatten())
+        Box::new(Mass::from_parts(sums.into_iter().flatten()))
     })
 }
 
