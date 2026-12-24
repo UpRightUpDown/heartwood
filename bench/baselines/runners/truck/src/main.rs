@@ -1,7 +1,7 @@
 //! truck as one of the measured kernels.
 //!
 //! Its booleans need a tolerance, which also sets how finely it follows a
-//! curve. `BENCH_TOLERANCE` changes it. truck has no exact volume, so volumes
+//! curve. `BENCH_OPTIONS=tolerance=0.01` changes it. truck has no exact volume, so volumes
 //! come from a mesh and are only good to about 1e-4. It gives a list of solids
 //! for each result, and a further boolean takes only one.
 
@@ -170,8 +170,8 @@ impl Kernel for Truck {
 }
 
 fn main() {
-    let tolerance =
-        std::env::var("BENCH_TOLERANCE").ok().and_then(|t| t.parse().ok()).unwrap_or(0.05);
+    let options = std::env::var("BENCH_OPTIONS").unwrap_or_default();
+    let tolerance = options.strip_prefix("tolerance=").and_then(|t| t.parse().ok()).unwrap_or(0.05);
     let args: Vec<String> = std::env::args().skip(1).collect();
     kernel_bench::run(&mut Truck { tolerance }, &args);
 }

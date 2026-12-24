@@ -1,7 +1,7 @@
 //! monstertruck, which grew out of truck, as one of the measured kernels.
 //!
 //! Its booleans need a tolerance, which also sets how finely they follow a
-//! curve. `BENCH_TOLERANCE` changes it. It has no exact volume, so volumes come
+//! curve. `BENCH_OPTIONS=tolerance=0.01` changes it. It has no exact volume, so volumes come
 //! from a mesh and are only good to about 1e-4.
 
 use kernel_bench::{Error, Frame, Kernel, Mesh, Res, Shape, Vec3};
@@ -131,8 +131,8 @@ impl Kernel for Monstertruck {
 }
 
 fn main() {
-    let tolerance =
-        std::env::var("BENCH_TOLERANCE").ok().and_then(|t| t.parse().ok()).unwrap_or(0.05);
+    let options = std::env::var("BENCH_OPTIONS").unwrap_or_default();
+    let tolerance = options.strip_prefix("tolerance=").and_then(|t| t.parse().ok()).unwrap_or(0.05);
     let args: Vec<String> = std::env::args().skip(1).collect();
     kernel_bench::run(&mut Monstertruck { tolerance }, &args);
 }

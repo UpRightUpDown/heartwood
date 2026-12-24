@@ -2,7 +2,7 @@
 
 BENCH_KERNEL is `sisl` or `gotools`, and BENCH_BRIDGES is the folder with the libraries that bridges/CMakeLists.txt builds.
 """
-import ctypes, os, sys
+import ctypes, os, sys, tempfile
 import numpy as np
 from common import FLAT, GREVILLE
 from pybench import Kernel, aside, run
@@ -34,4 +34,10 @@ class Splines(Kernel):
             return out
         return aside(read)
 
-if __name__ == "__main__": run(Splines(os.environ["BENCH_KERNEL"]), sys.argv[1:])
+if __name__ == "__main__":
+    kernel = Splines(os.environ["BENCH_KERNEL"])
+    # GoTools leaves files with notes in the folder where it runs.
+    with tempfile.TemporaryDirectory() as folder:
+        os.chdir(folder)
+        run(kernel, sys.argv[1:])
+        os.chdir(os.path.dirname(folder))
