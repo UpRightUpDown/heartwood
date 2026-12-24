@@ -15,6 +15,7 @@ mod over;
 mod refine;
 mod rows;
 mod steps;
+mod sure;
 pub mod triangulate;
 
 use crate::geom::{Curve, Surface};

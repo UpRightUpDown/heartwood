@@ -7,6 +7,7 @@
 //! `r^2 / 2` away from the surface. So the form is the right measure of length
 //! for meshing: it does not care how fast or how skewed the parameters run.
 
+use super::sure::{Source, Table};
 use crate::geom::free::Free;
 use crate::geom::nurbs::{NurbsSurface, SurfaceD2};
 use crate::math::vec::vec2;
@@ -154,39 +155,7 @@ struct Site {
     n: Vec3,
     dx: f64,
     dy: f64,
-    /// Curvatures along both parameters, and the twist between them.
-    k: [f64; 3],
 }
-
-/// How much the surface varies over a cell of the table.
-#[derive(Clone, Copy, Default)]
-struct Vary {
-    /// Range of the heights over a unit step: along `x`, for the mixed part,
-    /// and along `y`.
-    k: [f64; 3],
-    /// A straight step leaves the line of the parameters sideways, and the
-    /// surface may bend much more in that direction. That adds these heights
-    /// for a unit step in `x` and in `y`, rising with its fourth power.
-    aside: [f64; 2],
-    /// One over the size of the cell.
-    per: [f64; 2],
-}
-
-impl Vary {
-    fn turned(&self) -> Vary {
-        let ([a, b, c], [d, e], [f, g]) = (self.k, self.aside, self.per);
-        Vary {
-            k: [c, b, a],
-            aside: [e, d],
-            per: [g, f],
-        }
-    }
-}
-
-/// Parts of the range of the heights in a cell by which the height in the middle
-/// of a step, or inside a triangle, may be off when it is as long as the cell.
-const OVER: f64 = 0.5;
-const INSIDE: f64 = 0.3;
 
 /// Values at the crossings of lines of constant `x` and constant `y`, linear in
 /// between.
@@ -194,17 +163,24 @@ pub struct Bends {
     pub xs: Vec<f64>,
     pub ys: Vec<f64>,
     at: Vec<Bend>,
-    vary: Vec<Vary>,
-    /// The surface bends the same way everywhere, like a sphere.
-    pub even: bool,
-    closed: [bool; 2],
+    /// What is certain in between.
+    pub sure: Table,
+    pub closed: [bool; 2],
 }
 
 impl Bends {
     /// Measures the surface over a range of parameters. Closed directions are
     /// covered all round. `floor` is a curvature that is added everywhere, so
-    /// that lengths have a meaning where the surface is flat.
-    pub fn new(s: &Free, map: Map, x: [f64; 2], y: [f64; 2], floor: f64) -> Bends {
+    /// that lengths have a meaning where the surface is flat. The mesh is to
+    /// follow the surface to `chord`.
+    pub fn new(
+        s: &Free,
+        map: Map,
+        x: [f64; 2],
+        y: [f64; 2],
+        floor: f64,
+        chord: f64,
+    ) -> Bends {
         let srf = s.surface();
         let (bu, bv) = srf.breaks();
         let (pu, pv) = srf.degrees();
@@ -273,33 +249,34 @@ impl Bends {
             let d = grid.jet(i, j);
             let n = d.du.cross(d.dv);
             let (dx, dy) = grid.speeds(i, j);
-            (!pole(i, j) && n.norm2() > 0.0).then(|| {
-                let n = n.unit();
-                let (e, g) = (d.du.norm2(), d.dv.norm2());
-                Site {
-                    p: d.p,
-                    n,
-                    dx,
-                    dy,
-                    k: [
-                        d.duu.dot(n) / e,
-                        d.duv.dot(n) / (e * g).sqrt(),
-                        d.dvv.dot(n) / g,
-                    ],
-                }
+            (!pole(i, j) && n.norm2() > 0.0).then(|| Site {
+                p: d.p,
+                n: n.unit(),
+                dx,
+                dy,
             })
         };
         let sites: Vec<Option<Site>> = (0..at.len()).map(site).collect();
+        let sure = Table::new(&Source {
+            srf,
+            map,
+            lines: [&xs, &ys],
+            closed,
+            jet: &|i, j| grid.jet(i, j),
+            form: &|i, j| {
+                let b: &Bend = &at[j * xs.len() + i];
+                [b.xx, b.yy]
+            },
+            chord,
+        });
         let mut out = Bends {
+            sure,
             xs,
             ys,
             at,
-            vary: Vec::new(),
-            even: false,
             closed,
         };
         out.calm(&sites);
-        out.vary(&sites);
         out
     }
 
@@ -356,75 +333,6 @@ impl Bends {
         }
     }
 
-    /// Notes how much the curvature varies over each cell.
-    fn vary(&mut self, sites: &[Option<Site>]) {
-        let nx = self.xs.len();
-        self.even = (0..3).all(|c| {
-            let k = sites.iter().flatten().map(|s| s.k[c]);
-            let (lo, hi) = k.fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), k| {
-                (lo.min(k), hi.max(k))
-            });
-            let size = sites
-                .iter()
-                .flatten()
-                .map(|s| s.k[0].abs().max(s.k[2].abs()));
-            hi - lo <= 1e-6 * size.fold(0.0, f64::max)
-        });
-        let cells = (0..self.ys.len() - 1).flat_map(|j| (0..nx - 1).map(move |i| (i, j)));
-        self.vary = cells
-            .map(|(i, j)| {
-                let k = j * nx + i;
-                let corners = [k, k + 1, k + nx, k + nx + 1];
-                let (mut lo, mut hi) = ([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]);
-                let (mut dx, mut dy) = (0f64, 0f64);
-                for s in corners.iter().filter_map(|&k| sites[k].as_ref()) {
-                    (dx, dy) = (dx.max(s.dx), dy.max(s.dy));
-                    for c in 0..3 {
-                        lo[c] = lo[c].min(s.k[c]);
-                        hi[c] = hi[c].max(s.k[c]);
-                    }
-                }
-                if dx == 0.0 {
-                    return Vary::default();
-                }
-                let off = |c: usize| hi[c] - lo[c];
-                let most = lo.iter().chain(&hi).fold(0.0, |a, b| b.abs().max(a));
-                let even = (0..3).all(|c| off(c) <= 0.05 * most);
-                let top = |f: fn(&Bend) -> f64| {
-                    corners.iter().map(|&k| f(&self.at[k])).fold(0.0, f64::max)
-                };
-                let aside =
-                    |bend: f64, side: f64| if even { 0.0 } else { bend * side * side / 64.0 };
-                Vary {
-                    k: [off(0) * dx * dx, 2.0 * off(1) * dx * dy, off(2) * dy * dy]
-                        .map(|k| k / 8.0),
-                    aside: [
-                        aside(top(|b| b.yy), top(|b| b.side_x)),
-                        aside(top(|b| b.xx), top(|b| b.side_y)),
-                    ],
-                    per: [
-                        1.0 / (self.xs[i + 1] - self.xs[i]),
-                        1.0 / (self.ys[j + 1] - self.ys[j]),
-                    ],
-                }
-            })
-            .collect();
-    }
-
-    /// How far the surface may be higher over a step `d` in a cell, and inside
-    /// a triangle with such a side, than the normals at the ends say. They tell
-    /// all as long as the curvature changes evenly along the step.
-    #[inline]
-    pub fn doubt(&self, [i, j]: [u16; 2], d: Vec2) -> (f64, f64) {
-        let v = &self.vary[j as usize * (self.xs.len() - 1) + i as usize];
-        let (x, y) = (d.x.abs(), d.y.abs());
-        let (x2, y2) = (x * x, y * y);
-        let part = (x * v.per[0]).max(y * v.per[1]).min(1.0);
-        let k = (v.k[0] * x2 + v.k[1] * x * y + v.k[2] * y2) * part;
-        let aside = v.aside[0] * x2 * x2 + v.aside[1] * y2 * y2;
-        (OVER * k * part + aside, INSIDE * k)
-    }
-
     /// The same table for rows that run the other way, with `turn` set.
     pub fn turned(&self) -> Bends {
         let (nx, ny) = (self.xs.len(), self.ys.len());
@@ -444,17 +352,11 @@ impl Bends {
                 }
             }));
         }
-        let cells = (0..nx - 1)
-            .rev()
-            .flat_map(|i| (0..ny - 1).map(move |j| (i, j)));
         Bends {
             xs: self.ys.clone(),
             ys: self.xs.iter().rev().map(|x| -x).collect(),
             at,
-            even: self.even,
-            vary: cells
-                .map(|(i, j)| self.vary[j * (nx - 1) + i].turned())
-                .collect(),
+            sure: self.sure.turned(),
             closed: [self.closed[1], self.closed[0]],
         }
     }
@@ -483,35 +385,22 @@ impl Bends {
         }
     }
 
-    /// How the surface bends at a place, and the cell that holds it.
+    /// How the surface bends at a place, and the cell of the table of bounds
+    /// that holds it.
     pub fn at(&self, q: Vec2) -> (Bend, [u16; 2]) {
         let (i, a) = Self::cell(&self.xs, self.closed[0], q.x);
         let (j, b) = Self::cell(&self.ys, self.closed[1], q.y);
         let low = self.node(i, j).mix(self.node(i + 1, j), a);
         let high = self.node(i, j + 1).mix(self.node(i + 1, j + 1), a);
-        (low.mix(&high, b), [i as u16, j as u16])
+        (low.mix(&high, b), self.sure.cell(i, j))
     }
 
-    /// The cell that holds a place.
+    /// The cell of the table of bounds that holds a place.
     pub fn cell_of(&self, q: Vec2) -> [u16; 2] {
-        [
-            Self::cell(&self.xs, self.closed[0], q.x).0 as u16,
-            Self::cell(&self.ys, self.closed[1], q.y).0 as u16,
-        ]
-    }
-
-    /// How many cells lie from one to another.
-    #[inline]
-    pub fn apart(&self, a: [u16; 2], b: [u16; 2]) -> usize {
-        if a == b {
-            return 0;
-        }
-        let n = [self.xs.len() - 1, self.ys.len() - 1];
-        let one = |k: usize| {
-            let d = a[k].abs_diff(b[k]) as usize;
-            if self.closed[k] { d.min(n[k] - d) } else { d }
-        };
-        one(0).max(one(1))
+        self.sure.cell(
+            Self::cell(&self.xs, self.closed[0], q.x).0,
+            Self::cell(&self.ys, self.closed[1], q.y).0,
+        )
     }
 }
 

@@ -8,8 +8,8 @@
 use super::bend::{Bend, Bends, Map, Shape};
 use super::cut::{Corner, Loop, area2, cut, unroll, winding};
 use super::face::{Part, Shared, Work, around, arr, arr32, heights, level, steady, vec};
-use super::over::{Look, Spot, outward, tilted};
-use super::refine::{Net, Skin, TWIST, largest, peak};
+use super::over::{Look, Spot, Stop, outward, tilted};
+use super::refine::{Net, Skin, TWIST, largest};
 use super::rows::{Levels, Limits, NONE, Plan, Pt, Rows};
 use super::triangulate::{Sweep, Tangled, orient2d};
 use crate::geom::free::{Free, Pole};
@@ -18,10 +18,6 @@ use crate::math::vec::vec2;
 use crate::math::{Point, Vec2, Vec3, angle_diff, sq};
 use crate::topo::Face;
 use std::f64::consts::TAU;
-
-/// Part of the chord height that points inside a face may use up. Heights come
-/// from estimates that are off by a little.
-const ROOM: f64 = 0.97;
 
 /// Where a boundary point lies on the surface.
 #[derive(Clone, Copy)]
@@ -143,13 +139,8 @@ impl<'a> Sheet<'a, '_> {
         let straight = shape == Shape::Straight;
         let chord = self.sh.chord;
         Limits {
-            // Edges of a face that is straight one way already use up the whole
-            // chord height.
-            height: if straight {
-                chord * (1.0 + 1e-6) + 1e-12
-            } else {
-                chord * ROOM
-            },
+            // Points are off by rounding in any case.
+            height: chord + 1e-15 * self.size2.sqrt(),
             reach2: 8.0 * chord * 0.96,
             angle: self.sh.angle,
             straight,
@@ -376,7 +367,7 @@ impl<'a> Sheet<'a, '_> {
             let (a, b) = (map.q(lo), map.q(hi));
             let x = [a.x.min(b.x), a.x.max(b.x)];
             let y = [a.y.min(b.y), a.y.max(b.y)];
-            Bends::new(self.s, map, x, y, floor)
+            Bends::new(self.s, map, x, y, floor, self.sh.chord)
         };
         let turned = Map {
             turn: true,
@@ -635,14 +626,21 @@ impl<'a> Sheet<'a, '_> {
         let mut rows = Rows::new(&plan, &ys, pair(0), pair(1), &others, inside);
         // The row next to a pole has to be closer when the triangles between
         // them do not follow the surface.
-        for _ in 0..3 {
+        let mut tips = [0.0; 2];
+        for _ in 0..4 {
             let mut more = false;
+            tips = [0.0; 2];
             for k in 0..2 {
-                if let (Some(y), Some(range)) = (poles[k], rows.end(k == 1))
-                    && let Some(near) = self.blunt(&plan, &rows.pts[range], y)
-                {
-                    ys.insert(if k == 0 { 0 } else { ys.len() }, near);
-                    more = true;
+                if let (Some(y), Some(range)) = (poles[k], rows.end(k == 1)) {
+                    let row = &rows.pts[range];
+                    tips[k] = self.blunt(&plan, row, y);
+                    // The point of the row that is closest to the pole.
+                    let to = row.iter().map(|p| p.q.y - y);
+                    let near = to.fold(f64::INFINITY, |a, b| if b.abs() < a.abs() { b } else { a });
+                    if tips[k] > lim.height && near.is_finite() && near != 0.0 {
+                        ys.insert(if k == 0 { 0 } else { ys.len() }, y + 0.5 * near);
+                        more = true;
+                    }
                 }
             }
             if !more {
@@ -675,12 +673,15 @@ impl<'a> Sheet<'a, '_> {
         let outline = rows.outline(&plan, ends);
         self.part.tris.reserve(rows.tris.len());
         self.part.tri_normals.reserve(rows.tris.len());
+        let mut high = tips[0].max(tips[1]);
         for t in &rows.tris {
             if t.keep {
+                high = high.max(t.high);
                 let c = t.v.map(|v| self.known(&rows, &mut known, v));
                 self.emit([&c[0], &c[1], &c[2]]);
             }
         }
+        self.part.high = self.part.high.max(high);
         let mut left = others;
         for l in outline {
             left.push(
@@ -708,28 +709,43 @@ impl<'a> Sheet<'a, '_> {
         c
     }
 
-    /// Checks the triangles between a row that goes all the way round and the
-    /// pole at the height `y`. Returns where another row is needed if one of
-    /// them is too far from the surface.
-    fn blunt(&self, plan: &Plan, row: &[Pt], y: f64) -> Option<f64> {
-        if plan.lim.straight || row.is_empty() {
-            return None;
+    /// The height over the triangles between a row that goes all the way round and
+    /// the pole at the height `y`.
+    fn blunt(&self, plan: &Plan, row: &[Pt], y: f64) -> f64 {
+        if row.is_empty() {
+            return 0.0;
         }
-        let look = &plan.look;
+        let (look, limit) = (&plan.look, plan.lim.height);
         let uv = self.map.uv(vec2(row[0].q.x, y));
-        let pole = self.srf.eval(uv.x, uv.y);
-        let high = |p: Point, q: Vec2| look.gap(p, q).abs() > plan.lim.height;
-        let any = (0..row.len()).any(|i| {
+        let p = self.srf.eval(uv.x, uv.y);
+        // The pole as seen from another place.
+        let pole = |x: f64| {
+            let q = vec2(x, y);
+            Stop {
+                spot: Spot {
+                    p,
+                    n: self.normal(q),
+                },
+                q,
+                cell: look.bends.cell_of(q),
+            }
+        };
+        let mut most = 0f64;
+        for i in 0..row.len() {
             let (a, b) = (&row[i], &row[(i + 1) % row.len()]);
-            let x = a.q.x + 0.5 * around(b.q.x - a.q.x);
-            let mid = vec2(x, (a.q.y + b.q.y + y) / 3.0);
-            high((a.spot.p + b.spot.p + pole) / 3.0, mid)
-                || high(a.spot.p.lerp(pole, 0.5), vec2(a.q.x, 0.5 * (a.q.y + y)))
-        });
-        // The point of the row that is closest to the pole.
-        let to = row.iter().map(|p| p.q.y - y);
-        let near = to.fold(f64::INFINITY, |a, b| if b.abs() < a.abs() { b } else { a });
-        (any && near != 0.0).then_some(y + 0.5 * near)
+            let to = a.q.x + around(b.q.x - a.q.x);
+            let (s, t) = (a.stop(a.q), b.stop(vec2(to, b.q.y)));
+            let side = look.over(&s, &pole(a.q.x), limit);
+            most = most.max(side.most);
+            if plan.lim.straight {
+                continue;
+            }
+            let end = pole(0.5 * (a.q.x + to));
+            let over = |s: &Stop, t: &Stop| look.over(s, t, limit).mid;
+            let mids = [over(&s, &t), over(&t, &end), over(&end, &s)];
+            most = most.max(look.inside([&s, &t, &end], mids, limit));
+        }
+        most
     }
 
     /// Triangles between a row that goes all the way round and the pole beyond
@@ -860,12 +876,11 @@ impl<'a> Sheet<'a, '_> {
         };
         let mut net = Net::new(&mut q, &mut tris);
         net.flip_all(&skin);
-        if net.refine(lim.height, &mut skin).is_none() {
-            return Err(Tangled);
-        }
+        let high = net.refine(lim.height, &mut skin).ok_or(Tangled)?;
         let FreeSkin {
             corners, places, ..
         } = skin;
+        self.part.high = self.part.high.max(high);
         // Edges along which the surface twists too far need more points.
         let mut upright = loops.iter().all(|l| {
             let ends = (0..l.len()).map(|i| [&l[i], &l[(i + 1) % l.len()]]);
@@ -1024,80 +1039,46 @@ impl FreeSkin<'_, '_, '_> {
         }
     }
 
-    /// The cells that hold two corners, as seen from each other.
-    fn cells(&self, a: u32, b: u32) -> [[u16; 2]; 2] {
-        let q = |i: u32| self.corners[i as usize].q;
-        let cell = |i: u32, from: u32| match self.places[i as usize].pole {
-            None => self.places[i as usize].cell,
-            Some(_) => self.look.bends.cell_of(self.seen(i, q(from))),
-        };
-        [cell(a, b), cell(b, a)]
-    }
-
-    /// Height over the edge between two corners.
-    fn over(&self, a: u32, b: u32) -> f64 {
-        let (x, y) = (&self.places[a as usize], &self.places[b as usize]);
-        let (mut s, mut t) = (x.spot, y.spot);
-        let q = |i: u32| self.corners[i as usize].q;
-        let (p, q) = (self.seen(a, q(b)), self.seen(b, q(a)));
-        match (x.pole, y.pole) {
-            (None, None) => {}
-            (Some(_), Some(_)) if s.p == t.p => return 0.0,
-            _ if self.straight => return 0.0,
-            (Some(_), _) => s.n = self.sheet.normal(p),
-            _ => t.n = self.sheet.normal(q),
+    /// A corner as seen from a place with the parameters `from`.
+    fn stop(&self, a: u32, from: Vec2) -> Stop {
+        let place = &self.places[a as usize];
+        let q = self.seen(a, from);
+        let mut spot = place.spot;
+        let mut cell = place.cell;
+        if place.pole.is_some() {
+            spot.n = self.sheet.normal(q);
+            cell = self.look.bends.cell_of(q);
         }
-        let [c, d] = self.cells(a, b);
-        let n = self.look.unsure(c, d);
-        let doubt = if n > 0 {
-            0.0
-        } else {
-            self.look.doubt(c, d, q - p).0
-        };
-        let g = self.look.over((&s, p), (&t, q), n, doubt, self.limit);
-        if g.most > self.limit { g.most } else { g.mid }
+        Stop { spot, q, cell }
     }
 }
 
 impl Skin for FreeSkin<'_, '_, '_> {
     fn gap(&self, a: u32, b: u32) -> f64 {
-        self.over(a, b)
+        let (x, y) = (&self.places[a as usize], &self.places[b as usize]);
+        let pole = [x, y].map(|x| x.pole.is_some());
+        if pole != [false; 2] && self.straight || pole == [true; 2] && x.spot.p == y.spot.p {
+            return 0.0;
+        }
+        let q = |i: u32| self.corners[i as usize].q;
+        let (s, t) = (self.stop(a, q(b)), self.stop(b, q(a)));
+        let g = self.look.over(&s, &t, self.limit);
+        // The height in the middle says more about the triangles beside it, but
+        // it is only right as long as the edge is within the limit.
+        if g.most > self.limit || self.straight {
+            g.most.copysign(g.mid)
+        } else {
+            g.mid
+        }
     }
 
     fn inside(&self, c: [u32; 3], g: [f64; 3]) -> f64 {
-        let top = peak(g).max(largest(g));
-        if self.straight {
-            return top;
-        }
-        // The heights over the edges give the height inside, unless one of them
-        // is too long for that or the curvature varies.
-        let mut doubt = 0f64;
-        for k in 0..3 {
-            let (a, b) = (c[k], c[(k + 1) % 3]);
-            let cells = self.cells(a, b);
-            if self.look.unsure(cells[0], cells[1]) > 0 {
-                doubt = f64::INFINITY;
-                break;
-            }
-            let q = |i: u32| self.corners[i as usize].q;
-            let d = self.seen(b, q(a)) - self.seen(a, q(b));
-            doubt = doubt.max(self.look.doubt(cells[0], cells[1], d).1);
-        }
-        if top + doubt <= self.limit {
-            return top;
+        if self.straight || largest(g) > self.limit {
+            return largest(g);
         }
         let q = |k: usize| self.corners[c[k] as usize].q;
-        let at = |w: [f64; 3]| {
-            let mut to = vec2(0.0, 0.0);
-            for k in 0..3 {
-                let (i, j) = ((k + 1) % 3, (k + 2) % 3);
-                let others = (q(i) * w[i] + q(j) * w[j]) / (w[i] + w[j]);
-                to += self.seen(c[k], others) * w[k];
-            }
-            to
-        };
-        let p = [0, 1, 2].map(|k| self.places[c[k] as usize].spot.p);
-        self.look.inside(p, at, doubt, self.limit).max(top)
+        let s = [0, 1, 2].map(|k| self.stop(c[k], (q((k + 1) % 3) + q((k + 2) % 3)) * 0.5));
+        self.look.inside([&s[0], &s[1], &s[2]], g, self.limit)
     }
 
     fn tilted(&self, t: [u32; 3]) -> bool {

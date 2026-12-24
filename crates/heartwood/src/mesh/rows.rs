@@ -11,8 +11,7 @@
 use super::bend::{Bend, Bends};
 use super::cut::{Corner, Loop};
 use super::face::around;
-use super::over::{Arch, Look, Spot, outward, tilted};
-use super::refine::{largest, peak};
+use super::over::{Arch, Look, Spot, Stop, outward, tilted};
 use super::triangulate::orient2d;
 use crate::geom::nurbs::NurbsSurface;
 use crate::math::vec::vec2;
@@ -242,6 +241,18 @@ pub struct Pt {
     banned: bool,
 }
 
+impl Pt {
+    /// The point as the end of an edge, seen from where it has the parameters
+    /// `q`.
+    pub fn stop(&self, q: Vec2) -> Stop {
+        Stop {
+            spot: self.spot,
+            q,
+            cell: self.cell,
+        }
+    }
+}
+
 const ABOVE: u8 = 1;
 const BELOW: u8 = 2;
 
@@ -273,6 +284,8 @@ pub struct Tri {
     pub keep: bool,
     /// It looks about the same way as the surface.
     flat: bool,
+    /// Bound of the distance to the surface, if it is kept.
+    pub high: f64,
 }
 
 /// Triangles that follow each other from left to right.
@@ -307,25 +320,10 @@ pub struct Plan<'a> {
 }
 
 impl Plan<'_> {
-    fn unsure(&self, a: &Pt, b: &Pt) -> usize {
-        if self.lim.straight {
-            return 0;
-        }
-        self.look.unsure(a.cell, b.cell)
-    }
-
-    /// Heights over the edge between two points at the parameters `q` and `r`,
-    /// and whether the edge is too long to tell them from its ends.
-    fn over(&self, (a, q): (&Pt, Vec2), (b, r): (&Pt, Vec2)) -> (Arch, bool) {
-        let n = self.unsure(a, b);
-        let doubt = if self.lim.straight || n > 0 {
-            0.0
-        } else {
-            self.look.doubt(a.cell, b.cell, r - q).0
-        };
-        let limit = self.lim.height;
-        let out = self.look.over((&a.spot, q), (&b.spot, r), n, doubt, limit);
-        (out, n > 0)
+    /// Heights over the edge between two places. Where a face is straight one
+    /// way the edges along that way have none, whatever the parameters do.
+    fn over(&self, a: &Stop, b: &Stop) -> Arch {
+        self.look.over(a, b, self.lim.height)
     }
 }
 
@@ -501,7 +499,7 @@ impl Rows {
             };
             let (a, b) = (&self.pts[i], &self.pts[j]);
             let to = b.q + vec2(turn, 0.0);
-            self.pts[i].arch = plan.over((a, a.q), (b, to)).0;
+            self.pts[i].arch = plan.over(&a.stop(a.q), &b.stop(to));
         }
     }
 
@@ -856,7 +854,6 @@ impl Rows {
         let pts = &self.pts;
         let pt = |v: u32| &pts[v as usize];
         let (mut i, mut k) = (0, 0);
-        let look = &plan.look;
         // The upper row may be a turn above the lower one.
         let up = if plan.closed[1] {
             let (low, high) = (pt(a[0].0).q.y, pt(b[0].0).q.y);
@@ -869,9 +866,9 @@ impl Rows {
         } else {
             up
         };
-        let low = |i: usize| (pt(a[i].0), vec2(a[i].1, pt(a[i].0).q.y));
-        let high = |k: usize| (pt(b[k].0), vec2(b[k].1, pt(b[k].0).q.y + up));
-        let across = |i: usize, k: usize| plan.over(low(i), high(k));
+        let low = |i: usize| pt(a[i].0).stop(vec2(a[i].1, pt(a[i].0).q.y));
+        let high = |k: usize| pt(b[k].0).stop(vec2(b[k].1, pt(b[k].0).q.y + up));
+        let across = |i: usize, k: usize| plan.over(&low(i), &high(k));
         let mut side = across(0, 0);
         // The price of joining two points: the height over the edge, and a
         // little for running at a slant.
@@ -879,7 +876,7 @@ impl Rows {
             let g = across(i, k);
             let slant = (a[i].1 - b[k].1) / step;
             let far = (slant.abs() - 2.0).max(0.0);
-            (g, g.0.most + limit * (0.03 * slant * slant + 100.0 * far))
+            (g, g.most + limit * (0.03 * slant * slant + 100.0 * far))
         };
         while i + 1 < a.len() || k + 1 < b.len() {
             // The triangle with its edge along the lower or the upper row, and
@@ -918,34 +915,34 @@ impl Rows {
                 };
                 (a[i].1 - b[k].1).abs() > 2.5 * step(a, i).max(step(b, k))
             };
-            // The height in the middle has to be looked up if the edges do not
-            // tell enough about it.
+            // The height inside. Where the face is straight one way the line in
+            // that direction through any place inside keeps its height until it
+            // meets an edge.
+            let edges = side.most.max(along.most).max(next.most);
             let inside = || {
+                if plan.lim.straight {
+                    return edges;
+                }
                 let c = if up_row {
                     [low(i), high(k + 1), high(k)]
                 } else {
                     [low(i), low(i + 1), high(k)]
                 };
-                let mut doubt = f64::INFINITY;
-                if !(side.1 || next.1) {
-                    let g = [side.0.mid, along.mid, next.0.mid];
-                    let top = peak(g).max(largest(g));
-                    let one = |i: usize, j: usize| {
-                        let (a, b) = (&c[i], &c[j]);
-                        look.doubt(a.0.cell, b.0.cell, b.1 - a.1).1
-                    };
-                    doubt = one(0, 1).max(one(1, 2)).max(one(2, 0));
-                    if top > limit || top + doubt <= limit {
-                        return top;
-                    }
-                }
-                let at = |w: [f64; 3]| c[0].1 * w[0] + c[1].1 * w[1] + c[2].1 * w[2];
-                look.inside(c.map(|c| c.0.spot.p), at, doubt, limit)
+                let mids = if up_row {
+                    [next.mid, along.mid, side.mid]
+                } else {
+                    [along.mid, next.mid, side.mid]
+                };
+                plan.look.inside([&c[0], &c[1], &c[2]], mids, limit).max(edges)
             };
-            let keep = side.0.most.max(along.most).max(next.0.most) <= limit
+            let mut inner = f64::INFINITY;
+            let keep = edges <= limit
                 && flat
                 && (!far || plan.lim.straight)
-                && (plan.lim.straight || inside() <= limit)
+                && {
+                    inner = inside();
+                    inner <= limit
+                }
                 && !(uneven && {
                     // Points of a boundary may be higher or lower than others.
                     let x = if up_row {
@@ -965,6 +962,7 @@ impl Rows {
                 up: up_row,
                 keep,
                 flat,
+                high: inner,
             });
             side = next;
             if up_row { k += 1 } else { i += 1 }
