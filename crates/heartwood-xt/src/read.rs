@@ -2,6 +2,7 @@
 
 use crate::attributes::{colour, name};
 use crate::body;
+use crate::curve::RESOLUTION;
 use crate::error::{ErrorKind, Place, Result, Warning, XtError};
 use crate::file::{File, Node};
 use crate::surface::Geometry;
@@ -21,7 +22,8 @@ const MAX_WARNINGS: usize = 1000;
 
 #[derive(Clone, Copy, Debug)]
 pub struct ReadOptions {
-    /// Run the kernel's checker on every solid and report what it finds.
+    /// Run the kernel's checker on every solid and leave out those that do not
+    /// pass.
     pub check: bool,
 }
 
@@ -245,15 +247,24 @@ impl<'f> Reader<'f> {
         for e in made.notes {
             self.warn(e);
         }
+        let mut off = made.off;
         if self.opts.check
-            && let Err(m) = verify(&made.body, made.off)
+            && let Err(m) = verify(&made.body, off)
         {
-            self.warn(n.error(ErrorKind::Topology, m));
-        } else if made.off > CHECK_TOL {
+            // Parasolid takes things that are this close for one, so a file can be
+            // no more exact than that.
+            off = off.max(2.0 * RESOLUTION);
+            if verify(&made.body, off).is_err() {
+                let m = format!("the body {} was left out: {m}", n.index());
+                self.warn(n.error(ErrorKind::Topology, m));
+                return None;
+            }
+        }
+        if off > CHECK_TOL {
             // The factor makes up for the rounding of the number.
             let m = format!(
                 "an edge of this solid is up to {:.1e} mm away from its faces, so check it with that tolerance",
-                1.05 * made.off
+                1.05 * off
             );
             self.warn(n.error(ErrorKind::Accuracy, m));
         }
@@ -261,11 +272,7 @@ impl<'f> Reader<'f> {
         self.out
             .colours
             .push(Colours { body: colour(n), faces: made.from.iter().map(face).collect() });
-        self.out.assembly.solids.push(Solid {
-            body: made.body,
-            name: name.into(),
-            tolerance: made.off,
-        });
+        self.out.assembly.solids.push(Solid { body: made.body, name: name.into(), tolerance: off });
         Some(self.out.assembly.solids.len() - 1)
     }
 }

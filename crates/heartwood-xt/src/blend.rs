@@ -64,6 +64,14 @@ impl<'f> Geometry<'f> {
 }
 
 impl Blend {
+    /// The cylinder or ring that it is.
+    pub fn surface(&self) -> Option<&Surface> {
+        match &self.spine {
+            Spine::Exact(s) => Some(s),
+            Spine::Section(_) => None,
+        }
+    }
+
     pub fn fitted(&self, _points: &[Point]) -> std::result::Result<Fitted, String> {
         match &self.spine {
             Spine::Exact(s) => Ok(Fitted {

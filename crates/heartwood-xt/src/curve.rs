@@ -4,11 +4,19 @@ use crate::error::{ErrorKind, Result};
 use crate::file::Node;
 use crate::surface::{Geometry, Shape, unit};
 use heartwood::geom::nurbs::NurbsCurve;
+use heartwood::geom::section::slide;
 use heartwood::geom::{Curve, SectionCurve, Surface};
 use heartwood::math::vec::{vec2, vec3};
-use heartwood::math::{Frame, Point, Vec3, sin_cos};
+use heartwood::math::{Point, Vec3};
 use heartwood_step::nurbs::{BsplineCurve, line_or_circle, tidy_curve};
 use std::sync::Arc;
+
+/// Parasolid takes points closer than this for the same, in millimetres.
+pub const RESOLUTION: f64 = 1e-5;
+
+/// How far a spline may be from the curve that it stands for until the exact one
+/// takes its place. The search for that one allows ten times as much.
+const STRAY: f64 = 1e-3;
 
 /// Curves may refer to each other this many times, one through the other.
 pub const MAX_DEPTH: u32 = 12;
@@ -25,13 +33,14 @@ struct Spline {
 }
 
 /// Knots with each repeated as often as its multiplicity says.
-pub fn knots(n: Node, mults: &str, values: &str, count: usize) -> Result<Vec<f64>> {
+pub fn knots(n: Node, number: &str, mults: &str, values: &str, count: usize) -> Result<Vec<f64>> {
     let (m, k) = (n.need(mults)?, n.need(values)?);
-    let (m, k) = (m.list("mult"), k.list("knots"));
     let wrong = || n.error(ErrorKind::Value, "its knots do not fit its control points");
-    if m.len() != k.len() {
+    // Some programs leave room behind the knots.
+    let many = n.int(number).max(0) as usize;
+    let (Some(m), Some(k)) = (m.list("mult").get(..many), k.list("knots").get(..many)) else {
         return Err(wrong());
-    }
+    };
     let mut out = Vec::with_capacity(count);
     for (&m, &k) in m.iter().zip(k) {
         if !(m >= 1.0 && m as usize <= count - out.len()) || k.is_nan() {
@@ -63,7 +72,7 @@ fn spline(n: Node) -> Result<Spline> {
         dim,
         rational: c.logical("rational"),
         values: values.to_vec(),
-        knots: knots(c, "knot_mult", "knots", count + degree + 1)?,
+        knots: knots(c, "n_knots", "knot_mult", "knots", count + degree + 1)?,
     })
 }
 
@@ -181,19 +190,40 @@ fn chart(n: Node) -> Result<(Vec<Point>, bool)> {
     if points.iter().any(|p| !p.is_finite()) {
         return Err(n.error(ErrorKind::Value, "a point on this curve is missing"));
     }
-    points.dedup_by(|a, b| a.dist(*b) < 1e-7);
+    points.dedup_by(|a, b| a.dist(*b) < 2.0 * RESOLUTION);
     if points.len() < 2 {
         return Err(n.error(ErrorKind::Value, "this curve has fewer than two points"));
     }
     let ring = start.0 == b'H' && end.0 == b'H';
     let (a, b) = (points[0], points[points.len() - 1]);
-    if ring && a.dist(b) >= 1e-7 {
+    if ring && a.dist(b) >= 2.0 * RESOLUTION {
         points.push(a);
     }
     if ring && points.len() < 4 {
         return Err(n.error(ErrorKind::Value, "this closed curve has too few points"));
     }
     Ok((points, ring))
+}
+
+/// The joints of a spline and the points of two surfaces halfway between them, with
+/// the largest distance that these had from the spline. Nothing if the surfaces do
+/// not cross there, or somewhere else.
+fn halfway(c: &NurbsCurve, a: &Surface, b: &Surface) -> Option<(Vec<Point>, f64)> {
+    let mut out = vec![c.eval(c.domain().0)];
+    let mut off = 0.0f64;
+    let mut feet = None;
+    for w in c.breaks().windows(2) {
+        let (p, d) = c.d1(0.5 * (w[0] + w[1]));
+        let (q, na, nb) = slide(a, b, p, d.try_unit()?, &mut feet);
+        let step = w[1] - w[0];
+        let on = a.dist(q).abs().max(b.dist(q).abs()) < 1e-6;
+        if !on || na.cross(nb).norm() < 1e-3 || !(q.dist(p) < 0.1 * step) {
+            return None;
+        }
+        off = off.max(q.dist(p));
+        out.extend([q, c.eval(w[1])]);
+    }
+    Some((out, off))
 }
 
 /// Where both surfaces are known, their normals tell the direction of the curve
@@ -248,26 +278,41 @@ impl<'f> Geometry<'f> {
         }
     }
 
-    /// A spline through the points that the file has on an intersection curve. It
-    /// tells which of the curves between two surfaces is meant, and the exact one
-    /// takes its place later.
+    /// A spline along an intersection curve. It tells which of the curves between
+    /// two surfaces is meant, and the exact one takes its place later.
     fn intersection(&self, n: Node<'f>, depth: u32) -> Result<NurbsCurve> {
         let (points, ring) = chart(n)?;
         self.spend(n, 3 * points.len())?;
         let bad = || n.error(ErrorKind::Value, "the points on this curve do not form a curve");
         let mut along = directions(&points, ring).ok_or_else(bad)?;
-        if let Some([a, b]) = self.sides(n, depth) {
-            sharpen(&points, &mut along, &a, &b);
+        let sides = self.sides(n, depth);
+        if let Some([a, b]) = &sides {
+            sharpen(&points, &mut along, a, b);
         }
-        through(&points, &along, ring).ok_or_else(bad)
+        let first = through(&points, &along, ring).ok_or_else(bad)?;
+        let Some([a, b]) = sides else { return Ok(first) };
+        // The points in the file can be so far apart that a spline through them
+        // strays between them. The surfaces tell where the curve is there.
+        let mut best = first;
+        for _ in 0..4 {
+            let Some((points, off)) = halfway(&best, &a, &b) else { break };
+            if off < STRAY {
+                break;
+            }
+            self.spend(n, 8 * points.len())?;
+            let Some(mut along) = directions(&points, ring) else { break };
+            sharpen(&points, &mut along, &a, &b);
+            match through(&points, &along, ring) {
+                Some(c) => best = c,
+                None => break,
+            }
+        }
+        Ok(best)
     }
 
     /// The two surfaces of an intersection curve, if the kernel has both.
     fn sides(&self, n: Node<'f>, depth: u32) -> Option<[Surface; 2]> {
-        let side = |i: usize| match &*self.surface(n.need_at("surface", i).ok()?, depth + 1).ok()? {
-            Shape::Exact { surface, .. } => Some(surface.clone()),
-            _ => None,
-        };
+        let side = |i: usize| self.kernel_surface(n.need_at("surface", i).ok()?, depth + 1);
         Some([side(0)?, side(1)?])
     }
 
@@ -330,15 +375,10 @@ impl<'f> Geometry<'f> {
     }
 }
 
-/// A point of a frame at an angle and a distance from its axis.
-pub fn around(f: &Frame, angle: f64, r: f64) -> Point {
-    let (s, c) = sin_cos(angle);
-    f.o + (f.x * c + f.y * s) * r
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use heartwood::math::Frame;
 
     #[test]
     fn a_curve_through_points_follows_a_circle() {

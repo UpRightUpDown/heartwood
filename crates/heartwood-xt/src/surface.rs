@@ -26,6 +26,8 @@ pub struct Geometry<'f> {
     pub file: &'f File<'f>,
     budget: Cell<usize>,
     surfaces: RefCell<HashMap<u32, Arc<Shape>>>,
+    /// The same as surfaces of the kernel, where it has them.
+    ready: RefCell<HashMap<u32, Option<Surface>>>,
 }
 
 /// A surface as the file describes it.
@@ -45,6 +47,13 @@ pub enum Shape {
     Spun {
         profile: Curve,
         axis: Frame,
+    },
+    /// A torus whose tube reaches over the axis. The file has the outer part of it,
+    /// like an apple, or with a negative radius the inner one, like a lemon.
+    Folded {
+        f: Frame,
+        major: f64,
+        minor: f64,
     },
     /// A distance along the normals of another surface.
     Offset {
@@ -108,6 +117,10 @@ impl Shape {
                 let (s, c) = sin_cos(p.y);
                 Some(foot + (q - foot) * c + axis.z.cross(q - foot) * s)
             }
+            Shape::Folded { f, major, minor } => {
+                let ((su, cu), (sv, cv)) = (sin_cos(p.x), sin_cos(p.y));
+                Some(f.o + (f.x * cu + f.y * su) * (major + minor * cv) + f.z * (minor * sv))
+            }
             Shape::Offset { .. } | Shape::Blend(_) => None,
         }
     }
@@ -130,6 +143,13 @@ impl Shape {
             Shape::Swept { profile, d } => done(extruded(profile.clone(), *d)?, true),
             // The normal of the file is that of the profile times the motion.
             Shape::Spun { profile, axis } => done(revolved(profile.clone(), *axis)?, false),
+            Shape::Folded { f, major, minor } => {
+                // What the circle of the tube sweeps. The part that the points lie on
+                // is kept.
+                let o = f.o + f.x * *major;
+                let upright = Frame { o, x: f.x, y: f.z, z: f.x.cross(f.z) };
+                done(revolved(Curve::Circle { f: upright, r: *minor }, *f)?, true)
+            }
             Shape::Offset { base, d } => offset(base, *d, points),
             Shape::Blend(b) => b.fitted(points),
         }
@@ -178,7 +198,7 @@ fn offset(base: &Shape, d: f64, points: &[Point]) -> std::result::Result<Fitted,
 impl<'f> Geometry<'f> {
     pub fn new(file: &'f File<'f>) -> Geometry<'f> {
         let budget = Cell::new(file.size().saturating_mul(64).saturating_add(1 << 22));
-        Geometry { file, budget, surfaces: RefCell::default() }
+        Geometry { file, budget, surfaces: RefCell::default(), ready: RefCell::default() }
     }
 
     /// Counts work, and refuses when a file asks for far more than its size
@@ -236,6 +256,22 @@ impl<'f> Geometry<'f> {
         Ok(s)
     }
 
+    /// A surface as the kernel has it, if it needs no face to know where the surface
+    /// ends.
+    pub fn kernel_surface(&self, n: Node<'f>, depth: u32) -> Option<Surface> {
+        if let Some(s) = self.ready.borrow().get(&n.index()) {
+            return s.clone();
+        }
+        let s = match &*self.surface(n, depth).ok()? {
+            Shape::Exact { surface, .. } => Some(surface.clone()),
+            Shape::Patch(s) => plane_of(s).or_else(|| Surface::nurbs(s).ok()),
+            Shape::Blend(b) => b.surface().cloned(),
+            _ => None,
+        };
+        self.ready.borrow_mut().insert(n.index(), s.clone());
+        s
+    }
+
     fn read_surface(&self, n: Node<'f>, depth: u32) -> Result<Shape> {
         let exact = |surface| Ok(Shape::Exact { surface, turned: false });
         let unsupported = |m: &str| Err(n.error(ErrorKind::Unsupported, m));
@@ -271,8 +307,11 @@ impl<'f> Geometry<'f> {
                 let minor = self.size(n, "minor_radius")?;
                 // The tube may just reach the axis, up to rounding.
                 let minor = if (minor - major).abs() < 1e-9 * major { major } else { minor };
-                if !(major >= minor && major < HUGE) {
-                    return unsupported("a torus that meets itself is not supported");
+                if !(major.abs() < HUGE) {
+                    return Err(n.error(ErrorKind::Value, "impossible size of a torus"));
+                }
+                if major < minor {
+                    return Ok(Shape::Folded { f, major, minor });
                 }
                 exact(Surface::Torus { f, major, minor })
             }
@@ -343,8 +382,8 @@ impl<'f> Geometry<'f> {
             v_count,
             points,
             weights,
-            u_knots: knots(s, "u_knot_mult", "u_knots", u_count + u_degree + 1)?,
-            v_knots: knots(s, "v_knot_mult", "v_knots", v_count + v_degree + 1)?,
+            u_knots: knots(s, "n_u_knots", "u_knot_mult", "u_knots", u_count + u_degree + 1)?,
+            v_knots: knots(s, "n_v_knots", "v_knot_mult", "v_knots", v_count + v_degree + 1)?,
         };
         patch.to_nurbs().map_err(|m| s.error(ErrorKind::Value, m.to_string()))
     }
