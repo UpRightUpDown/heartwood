@@ -6,7 +6,7 @@
 //! and where a cut ends on an old edge, that edge gets a vertex that its other
 //! face sees as well.
 
-use crate::nurbs::{corners, creases, ends_meet, line_or_circle, plane_of};
+use crate::nurbs::{ends_meet, line_or_circle, plane_of};
 use crate::solid::{EdgeIn, MAX_GAP, NONE, Shape, Solid, Use};
 use crate::trail::{Outline, Run, Sheet, Track, get, set};
 use heartwood::geom::nurbs::{NurbsCurve, NurbsError, NurbsSurface};
@@ -587,7 +587,7 @@ impl Solid<'_, '_, '_> {
         let (y0, y1) = c.domain();
         // Creases in the other direction are corners of the curve.
         let mut stops: Vec<(f64, u32)> = Vec::new();
-        for y in corners(&c) {
+        for y in c.corners() {
             stops.push((y, self.add_vertex(c.eval(y))));
         }
         if v[0] != NONE {
@@ -733,7 +733,7 @@ fn chain(lines: &Lines, pieces: Vec<Piece>) -> Option<Loops> {
 /// Where to cut a direction so that every part is smooth, and no part goes all
 /// the way round.
 fn lines(s: &NurbsSurface, along_v: bool) -> Vec<f64> {
-    let mut out = creases(s, along_v);
+    let mut out: Vec<f64> = s.creases(along_v).collect();
     let (r, closed) = if along_v {
         (s.domain().1, s.closed_v())
     } else {

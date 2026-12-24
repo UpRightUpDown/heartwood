@@ -29,7 +29,7 @@ use heartwood::mesh::{MeshOptions, mesh};
 use heartwood::query::{self, Entity};
 use heartwood::relate::{self, RelateError};
 use heartwood::topo::{Body, check};
-use heartwood_step::{ReadOptions, WriteOptions};
+use heartwood_step::{ErrorKind, ReadOptions, WriteOptions};
 
 /// The tolerance that the suite asks every kernel for, which is also the one
 /// that Heartwood always works with.
@@ -269,6 +269,11 @@ impl Kernel for Heartwood {
     fn read_step(&mut self, text: &str) -> Result<Body, Refusal> {
         let got = heartwood_step::read_with(text.as_bytes(), &ReadOptions::default())
             .map_err(|e| Refusal::invalid(e.to_string()))?;
+        // The reader gives what it can read and warns of the rest. The rest is mostly loose curves
+        // and open surfaces. An assembly that lacks a part is refused, as its caller would do.
+        if let Some(w) = got.warnings.iter().find(|w| w.kind == ErrorKind::Missing) {
+            return Err(Refusal::failed(w.message.clone()));
+        }
         let mut bodies = got.bodies.into_iter();
         let Some(mut all) = bodies.next() else {
             let why =

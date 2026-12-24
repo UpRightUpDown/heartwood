@@ -128,6 +128,13 @@ class Occt(Kernel):
 
     def volume(self, a, *eps):
         p = GProp_GProps(); BRepGProp.VolumeProperties_s(a, p, *eps); return p.Mass()
+    def volume_all(self, all):
+        # Copies share one shape, and a move does not change its volume. So one measure does for a row of them.
+        total, last = 0.0, None
+        for a in all:
+            if last is None or not a.IsPartner(last): last, v = a, self.volume(a)
+            total += v
+        return total
     def exact_volume(self, a): return self.volume(a, 1e-10)
     def check(self, a): return None if BRepCheck_Analyzer(a).IsValid() else "BRepCheck_Analyzer finds it invalid"
     def counts(self, a): return [len(subs(a, k)) for k in (TA.TopAbs_FACE, TA.TopAbs_EDGE, TA.TopAbs_VERTEX)]
