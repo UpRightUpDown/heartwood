@@ -62,7 +62,7 @@ impl Rng {
 }
 
 fn everything() -> Aabb {
-    Aabb { min: Vec3::splat(-1e6), max: Vec3::splat(1e6) }
+    Aabb { min: Vec3::splat(-1e9), max: Vec3::splat(1e9) }
 }
 
 /// Checks everything that must hold for any result.
