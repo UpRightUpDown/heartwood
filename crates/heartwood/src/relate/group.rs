@@ -8,6 +8,7 @@ use crate::math::{Aabb, Point, sq};
 use crate::par::gather;
 use crate::query::{Entity, Side, closest_point, contains};
 use crate::topo::Body;
+use std::borrow::Cow;
 use std::cell::Cell;
 
 /// Solids that are asked about together, like the parts of a machine.
@@ -15,7 +16,7 @@ use std::cell::Cell;
 /// Their boxes are put into a tree once. After that a question looks only at the few
 /// solids that can matter to it.
 pub struct Group<'a> {
-    bodies: &'a [Body],
+    bodies: Cow<'a, [Body]>,
     boxes: Vec<Aabb>,
     tree: Tree,
 }
@@ -51,8 +52,10 @@ pub struct Nearest {
 }
 
 impl<'a> Group<'a> {
-    /// Bodies without faces are left out of all answers.
-    pub fn new(bodies: &'a [Body]) -> Result<Group<'a>, RelateError> {
+    /// Bodies without faces are left out of all answers. The group borrows a slice,
+    /// or keeps a vector.
+    pub fn new(bodies: impl Into<Cow<'a, [Body]>>) -> Result<Group<'a>, RelateError> {
+        let bodies = bodies.into();
         let mut items = Vec::with_capacity(bodies.len());
         for (i, b) in bodies.iter().enumerate().filter(|b| !b.1.is_empty()) {
             check(b)?;
@@ -60,6 +63,10 @@ impl<'a> Group<'a> {
         }
         let boxes = bodies.iter().map(|b| b.bbox()).collect();
         Ok(Group { bodies, boxes, tree: Tree::new(&items) })
+    }
+
+    pub fn bodies(&self) -> &[Body] {
+        &self.bodies
     }
 
     /// All pairs of solids that touch, overlap, or are less than `clearance` apart,
