@@ -134,7 +134,7 @@ fn a_reference_to_the_wrong_type_is_never_silent() {
             let old = type_of[&line[from + 1..to]];
             for (kind, id) in kinds.iter().filter(|(kind, _)| **kind != old) {
                 let count = often.entry((name, n.min(4), kind)).or_default();
-                if *count > 2 || rng.next() % 4 > 0 || fits(name, old, kind) {
+                if *count > 2 || !rng.next().is_multiple_of(4) || fits(name, old, kind) {
                     continue;
                 }
                 *count += 1;
