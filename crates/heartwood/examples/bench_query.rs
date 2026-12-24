@@ -74,9 +74,12 @@ fn main() {
         line(name, "closest, many, one thread", "us", per, t, format!("mean {:.6}", sum * 1e-5));
 
         let m = mass(&b);
-        let t = common::time(|| _ = black_box(mass(black_box(&b))));
-        line(name, "mass, same body", "us", 1.0, t, format!("volume {:.6}", m.volume));
+        let t = common::time(|| (0..100).for_each(|_| _ = black_box(mass(black_box(&b)))));
+        line(name, "mass, same body", "us", 0.01, t, format!("volume {:.6}", m.volume));
         let t = common::time_with(make, |b| _ = black_box(mass(&b)));
         line(name, "mass, body seen first", "us", 1.0, t, format!("area {:.6}", m.area));
+        let m = mass(&common::drilled(&b));
+        let t = common::time_with(|| common::drilled(&b), |b| _ = black_box(mass(&b)));
+        line(name, "mass, after drilling a hole", "us", 1.0, t, format!("volume {:.6}", m.volume));
     }
 }

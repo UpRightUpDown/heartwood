@@ -3,6 +3,7 @@ use super::region::{Places, Spot};
 use super::store::Store;
 use crate::cells::Cells;
 use crate::geom::{Curve, Surface};
+use crate::mass::{Kept, Mass};
 use crate::math::{Aabb, Point, Transform, Vec3};
 use smallvec::SmallVec;
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -80,6 +81,7 @@ pub struct Face {
     chart: OnceLock<Arc<Chart>>,
     bbox: OnceLock<Aabb>,
     places: OnceLock<Box<Places>>,
+    pub(crate) mass: Kept,
 }
 
 impl Clone for Face {
@@ -92,6 +94,7 @@ impl Clone for Face {
             chart: self.chart.clone(),
             bbox: self.bbox.clone(),
             places: OnceLock::new(),
+            mass: Kept::default(),
         }
     }
 }
@@ -114,6 +117,7 @@ impl Face {
             chart: OnceLock::new(),
             bbox: OnceLock::new(),
             places: OnceLock::new(),
+            mass: Kept::default(),
         }
     }
     pub fn with_tag(mut self, tag: u64) -> Face {
@@ -221,18 +225,32 @@ pub(crate) struct Notes {
     cells: OnceLock<Arc<Cells>>,
     /// Points that were asked about without cells.
     asked: AtomicU32,
+    pub(crate) mass: OnceLock<Mass>,
 }
 
 impl Clone for Notes {
     fn clone(&self) -> Notes {
-        Notes { bbox: self.bbox.clone(), cells: self.cells.clone(), asked: AtomicU32::new(0) }
+        Notes {
+            bbox: self.bbox.clone(),
+            cells: self.cells.clone(),
+            asked: AtomicU32::new(0),
+            mass: self.mass.clone(),
+        }
     }
 }
 
 /// What each chunk of the table of faces keeps.
-#[derive(Clone, Debug, Default)]
+#[derive(Debug, Default)]
 pub(crate) struct ChunkNotes {
     bbox: OnceLock<Aabb>,
+    pub(crate) mass: Kept,
+}
+
+impl Clone for ChunkNotes {
+    /// Empty, as a chunk is only copied when it is about to change.
+    fn clone(&self) -> ChunkNotes {
+        ChunkNotes::default()
+    }
 }
 
 /// A solid. Cloning is cheap, and versions share everything they have in

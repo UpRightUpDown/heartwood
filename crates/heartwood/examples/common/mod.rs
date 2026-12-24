@@ -6,7 +6,8 @@ use heartwood::audit::Rng;
 use heartwood::geom::{Curve, Surface};
 use heartwood::math::vec::vec3;
 use heartwood::math::{Aabb, Frame, Point, Vec3, sin_cos};
-use heartwood::primitives::block;
+use heartwood::boolean::subtract;
+use heartwood::primitives::{block, cylinder};
 use heartwood::topo::{EdgeGeom, EdgeId, Face, FaceId, Fin, VertId};
 use std::f64::consts::{FRAC_PI_2, PI, TAU};
 use std::sync::Arc;
@@ -168,6 +169,13 @@ pub fn bracket() -> Body {
     b.add_face(Face::new(end(0.0, -Vec3::Y), true, [small]));
     b.add_face(Face::new(end(30.0, Vec3::Y), true, [large]));
     b
+}
+
+/// The body with a small hole drilled along z.
+pub fn drilled(b: &Body) -> Body {
+    // Between four holes of the plates, and through the foot of the bracket.
+    let at = if b.face_count() < 100 { vec3(25.0, 15.0, -1.0) } else { vec3(10.0, 10.0, -1.0) };
+    subtract(b, &cylinder(&Frame::WORLD.at(at), 1.0, 10.0)).unwrap()
 }
 
 /// The points and directions of case C16.

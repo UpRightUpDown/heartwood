@@ -367,42 +367,38 @@ impl Tree {
 
     /// Visits items in the order of the keys of their boxes, as far as the tree
     /// allows, and leaves out those with a key above `limit`. `f` may lower the
-    /// limit.
+    /// limit. Boxes with an infinite key are left out if there is a limit.
     #[inline]
     fn visit_nearest(
         &self,
-        test: impl Fn(&Quad) -> (u32, [f32; WIDE]),
+        keys: impl Fn(&Quad) -> [f32; WIDE],
         limit: &Cell<f64>,
         mut f: impl FnMut(u32),
     ) {
         if self.quads.is_empty() {
             return;
         }
-        let mut stack: SmallVec<[(f32, u32); 64]> = SmallVec::new();
-        stack.push((f32::NEG_INFINITY, 0));
-        while let Some((k, at)) = stack.pop() {
-            if k as f64 > limit.get() {
+        // Nodes on the way down, with the keys of the boxes still to visit. Most
+        // of these are never looked at again, so they are not sorted.
+        let mut stack: SmallVec<[(u32, [f32; WIDE]); 16]> = SmallVec::new();
+        stack.push((0, keys(&self.quads[0])));
+        while let Some((node, left)) = stack.last_mut() {
+            let (mut least, mut k) = (f32::INFINITY, 0);
+            for (i, &x) in left.iter().enumerate() {
+                if x < least {
+                    (least, k) = (x, i);
+                }
+            }
+            if least == f32::INFINITY || least as f64 > limit.get() {
+                stack.pop();
                 continue;
             }
-            if at & ITEM != 0 {
-                if at != FREE {
-                    f(at & !ITEM);
-                }
-                continue;
-            }
-            let q = &self.quads[at as usize];
-            let (mut m, keys) = test(q);
-            let first = stack.len();
-            while m != 0 {
-                let i = m.trailing_zeros() as usize;
-                m &= m - 1;
-                // Farthest first, so that the closest is on top.
-                let mut k = stack.len();
-                stack.push((keys[i], q.at[i]));
-                while k > first && stack[k - 1].0 < keys[i] {
-                    stack.swap(k - 1, k);
-                    k -= 1;
-                }
+            left[k] = f32::INFINITY;
+            let at = self.quads[*node as usize].at[k];
+            if at & ITEM == 0 {
+                stack.push((at, keys(&self.quads[at as usize])));
+            } else if at != FREE {
+                f(at & !ITEM);
             }
         }
     }
@@ -431,7 +427,7 @@ impl Tree {
     ) {
         let q = &self.quads[node as usize];
         hits.truncate(from);
-        hits.extend(list[from..to].iter().map(|&i| rays[i as usize].test(q).0));
+        hits.extend(list[from..to].iter().map(|&i| rays[i as usize].test(q)));
         for k in 0..WIDE {
             if q.at[k] == FREE {
                 continue;
@@ -460,12 +456,7 @@ impl Tree {
     /// limit.
     pub fn near(&self, p: Vec3, limit: &Cell<f64>, f: impl FnMut(u32)) {
         let near = NearPoint::new(self, p);
-        let test = |q: &Quad| {
-            let d = near.test(q);
-            let far = limit.get().min(f32::MAX as f64);
-            (d.le(F8::splat(above(far))), d.array())
-        };
-        self.visit_nearest(test, limit, f);
+        self.visit_nearest(|q| near.test(q).array(), limit, f);
     }
 }
 
@@ -555,9 +546,23 @@ impl NearRay {
         }
     }
 
-    /// The boxes that the ray meets, and where it gets into each.
+    /// The boxes that the ray meets.
     #[inline(always)]
-    fn test(&self, q: &Quad) -> (u32, F8) {
+    fn test(&self, q: &Quad) -> u32 {
+        let (t0, t1) = self.span(q);
+        t0.le(t1)
+    }
+
+    /// Where the ray gets into each box. Huge for one that it misses.
+    #[inline(always)]
+    fn keys(&self, q: &Quad) -> [f32; WIDE] {
+        let (t0, t1) = self.span(q);
+        t0.max(t0.sub(t1).mul(F8::splat(1e38))).array()
+    }
+
+    /// Where the ray gets into each box and out of it.
+    #[inline(always)]
+    fn span(&self, q: &Quad) -> (F8, F8) {
         let along = |i: usize| {
             let inv = F8::splat(self.inv[i]);
             let a = F8::new(&q.b[i]).sub(F8::splat(self.up[i])).mul(inv);
@@ -568,7 +573,7 @@ impl NearRay {
         // The factors cover the rounding of what comes before.
         let t0 = x0.max(y0).max(z0).mul(F8::splat(1.0 - 1e-6)).max(F8::splat(self.start));
         let t1 = x1.min(y1).min(z1).mul(F8::splat(1.0 + 1e-6));
-        (t0.le(t1), t0)
+        (t0, t1)
     }
 }
 
@@ -753,7 +758,7 @@ impl Index {
         for t in self.trees() {
             let near = NearRay::new(t, r);
             t.visit(
-                |q| near.test(q).0,
+                |q| near.test(q),
                 |i| {
                     if self.current(body, i) {
                         f(FaceId(i))
@@ -811,11 +816,7 @@ impl Index {
         self.gather(body);
         for t in self.trees() {
             let near = NearRay::new(t, r);
-            let test = |q: &Quad| {
-                let (m, k) = near.test(q);
-                (m, k.array())
-            };
-            t.visit_nearest(test, limit, |i| {
+            t.visit_nearest(|q| near.keys(q), limit, |i| {
                 if self.current(body, i) {
                     f(FaceId(i))
                 }
@@ -875,7 +876,7 @@ mod tests {
 
     fn rays(t: &Tree, r: &Ray) -> BTreeSet<u32> {
         let (near, mut got) = (NearRay::new(t, r), BTreeSet::new());
-        t.visit(|q| near.test(q).0, |i| assert!(got.insert(i)));
+        t.visit(|q| near.test(q), |i| assert!(got.insert(i)));
         got
     }
 
@@ -911,7 +912,7 @@ mod tests {
                 all.push((NearRay::new(&t, &ray), got));
 
                 let near = NearPoint::new(&t, o);
-                let test = |q: &Quad| (255, near.test(q).array());
+                let test = |q: &Quad| near.test(q).array();
                 let limit = Cell::new(f64::INFINITY);
                 let mut best = f64::INFINITY;
                 t.visit_nearest(test, &limit, |i| {
@@ -1021,7 +1022,7 @@ mod tests {
                 let mut n = 0;
                 for r in &rays {
                     let near = NearRay::new(&new, r);
-                    new.visit(|x| near.test(x).0, |_| n += 1);
+                    new.visit(|x| near.test(x), |_| n += 1);
                 }
                 n
             });
