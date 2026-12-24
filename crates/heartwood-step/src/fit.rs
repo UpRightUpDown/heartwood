@@ -30,7 +30,10 @@ pub fn fit(curve: &Curve, t0: f64, t1: f64, tol: f64) -> Cubic {
     }
     cuts.push(t1);
     let (p, d) = curve.d1(t0);
-    let mut out = Cubic { points: vec![p, p], knots: vec![t0] };
+    let mut out = Cubic {
+        points: vec![p, p],
+        knots: vec![t0],
+    };
     let mut a = (t0, p, d);
     for &t in &cuts[1..] {
         let (p, d) = curve.d1(t);
@@ -48,10 +51,8 @@ fn span(curve: &Curve, a: End, b: End, tol: f64, depth: u32, out: &mut Cubic) {
     let (q0, q1) = (a.1 + a.2 * h, b.1 - b.2 * h);
     let close = [0.25, 0.5, 0.75].iter().all(|&s| {
         let r = 1.0 - s;
-        let p = a.1 * (r * r * r)
-            + q0 * (3.0 * r * r * s)
-            + q1 * (3.0 * r * s * s)
-            + b.1 * (s * s * s);
+        let p =
+            a.1 * (r * r * r) + q0 * (3.0 * r * r * s) + q1 * (3.0 * r * s * s) + b.1 * (s * s * s);
         p.dist(curve.eval(a.0 + (b.0 - a.0) * s)) <= 0.5 * tol
     });
     if close || depth >= 10 {
@@ -78,7 +79,11 @@ mod tests {
 
     #[test]
     fn a_fitted_curve_stays_close() {
-        let c = Curve::Ellipse { f: Frame::WORLD, a: 5.0, b: 2.0 };
+        let c = Curve::Ellipse {
+            f: Frame::WORLD,
+            a: 5.0,
+            b: 2.0,
+        };
         let s = fit(&c, 0.3, 5.0, 1e-6);
         let n = s.knots.len();
         let mut knots = Vec::new();
@@ -86,7 +91,12 @@ mod tests {
             knots.resize(knots.len() + if i == 0 || i == n - 1 { 4 } else { 2 }, k);
         }
         assert_eq!(knots.len(), s.points.len() + 4);
-        let b = BsplineCurve { degree: 3, points: s.points, weights: None, knots };
+        let b = BsplineCurve {
+            degree: 3,
+            points: s.points,
+            weights: None,
+            knots,
+        };
         for i in 0..=1000 {
             let t = 0.3 + 4.7 * i as f64 / 1000.0;
             assert!(b.eval(t).dist(c.eval(t)) < 1e-6);

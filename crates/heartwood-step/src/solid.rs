@@ -12,7 +12,7 @@ use crate::shells::faces_outward;
 use heartwood::Body;
 use heartwood::geom::section::slide;
 use heartwood::geom::{Curve, SectionCurve, Surface};
-use heartwood::math::{Point, Vec3, atan2};
+use heartwood::math::{Aabb, Point, Vec3, atan2};
 use heartwood::topo::{EdgeGeom, EdgeId, Face, Fin, VertId, check};
 use std::collections::HashMap;
 use std::f64::consts::TAU;
@@ -33,7 +33,10 @@ pub struct Slots {
 
 impl Slots {
     pub fn new(count: usize) -> Slots {
-        Slots { list: vec![(0, 0); count], solid: 0 }
+        Slots {
+            list: vec![(0, 0); count],
+            solid: 0,
+        }
     }
     fn get(&self, i: usize) -> Option<u32> {
         let (solid, n) = self.list[i];
@@ -102,8 +105,8 @@ pub fn read(geo: &Geometry, slots: &mut Slots, e: Entity) -> Result<(Body, Vec<S
     let mut s = Solid {
         geo,
         slots,
-        vertices: Vec::new(),
-        edges: Vec::new(),
+        vertices: Vec::with_capacity(64),
+        edges: Vec::with_capacity(64),
         faces: Vec::new(),
         straight: HashMap::new(),
         notes: Vec::new(),
@@ -191,7 +194,11 @@ impl Solid<'_, '_, '_> {
         c.close()?;
         let s = self.geo.surface(c.reference()?)?;
         let sense = (c.boolean()? == s.same) != turned;
-        self.faces.push(FaceIn { surface: s.surface, sense, loops });
+        self.faces.push(FaceIn {
+            surface: s.surface,
+            sense,
+            loops,
+        });
         Ok(())
     }
 
@@ -265,7 +272,11 @@ impl Solid<'_, '_, '_> {
             _ => self.geo.point(id)?,
         };
         let n = self.vertices.len() as u32;
-        self.vertices.push(VertexIn { p, gap: 0.0, seam: false });
+        self.vertices.push(VertexIn {
+            p,
+            gap: 0.0,
+            seam: false,
+        });
         self.slots.set(i.unwrap_or(0), n);
         Ok(n)
     }
@@ -273,17 +284,32 @@ impl Solid<'_, '_, '_> {
     fn straight_edge(&mut self, l: Entity, a: u32, b: u32) -> Result<Use> {
         let key = (a.min(b), a.max(b));
         if let Some(&edge) = self.straight.get(&key) {
-            return Ok(Use { edge, fwd: a == key.0 });
+            return Ok(Use {
+                edge,
+                fwd: a == key.0,
+            });
         }
-        let (p, q) = (self.vertices[key.0 as usize].p, self.vertices[key.1 as usize].p);
+        let (p, q) = (
+            self.vertices[key.0 as usize].p,
+            self.vertices[key.1 as usize].p,
+        );
         if p.dist(q) < 1e-9 {
             return Err(self.error(l, ErrorKind::Value, "two corners lie in the same place"));
         }
         let edge = self.edges.len() as u32;
         let shape = Shape::Exact(Curve::line(p, q));
-        self.edges.push(EdgeIn { id: l.id, shape, t0: 0.0, t1: p.dist(q), v: [key.0, key.1] });
+        self.edges.push(EdgeIn {
+            id: l.id,
+            shape,
+            t0: 0.0,
+            t1: p.dist(q),
+            v: [key.0, key.1],
+        });
         self.straight.insert(key, edge);
-        Ok(Use { edge, fwd: a == key.0 })
+        Ok(Use {
+            edge,
+            fwd: a == key.0,
+        })
     }
 
     /// The edge under an `ORIENTED_EDGE`, and whether it is used along its
@@ -329,15 +355,21 @@ impl Solid<'_, '_, '_> {
         let curve = self.geo.curve(c.reference()?)?;
         let along = c.boolean()?;
         let (p, q) = (self.vertices[a as usize].p, self.vertices[b as usize].p);
-        let gone = EdgeIn { id: e.id, shape: Shape::Gone, t0: 0.0, t1: 0.0, v: [a, b] };
+        let gone = EdgeIn {
+            id: e.id,
+            shape: Shape::Gone,
+            t0: 0.0,
+            t1: 0.0,
+            v: [a, b],
+        };
         let (shape, t0, t1, same) = match curve {
             CurveIn::Exact { curve, same } => {
                 let along = along == same;
                 if curve.period().is_some() {
                     let (p, q) = if along { (p, q) } else { (q, p) };
                     let t0 = curve.project(p, 0.0);
-                    let mut t1 = curve.project(q, t0);
-                    if a == b || t1 - t0 < 1e-12 {
+                    let mut t1 = if a == b { t0 } else { curve.project(q, t0) };
+                    if t1 - t0 < 1e-12 {
                         t1 = t0 + TAU;
                     }
                     (Shape::Exact(curve), t0, t1, along)
@@ -362,7 +394,11 @@ impl Solid<'_, '_, '_> {
             CurveIn::Spline { curve, same } => {
                 let along = along == same;
                 let (p, q) = if along { (p, q) } else { (q, p) };
-                let size = curve.points.iter().map(|x| x.dist(curve.points[0])).fold(0.0, f64::max);
+                let size = curve
+                    .points
+                    .iter()
+                    .map(|x| x.dist(curve.points[0]))
+                    .fold(0.0, f64::max);
                 if size < 1e-7 && a == b {
                     return Ok((gone, true));
                 }
@@ -386,6 +422,7 @@ impl Solid<'_, '_, '_> {
         };
         let v = if same { [a, b] } else { [b, a] };
         let ends = match &shape {
+            Shape::Exact(c) if a == b => [c.eval(t0); 2],
             Shape::Exact(c) => [c.eval(t0), c.eval(t1)],
             Shape::Spline(c) => [c.eval(t0), c.eval(t1)],
             Shape::Gone => [p, q],
@@ -394,7 +431,16 @@ impl Solid<'_, '_, '_> {
             let v = &mut self.vertices[v as usize];
             v.gap = v.gap.max(v.p.dist(p));
         }
-        Ok((EdgeIn { id: e.id, shape, t0, t1, v }, same))
+        Ok((
+            EdgeIn {
+                id: e.id,
+                shape,
+                t0,
+                t1,
+                v,
+            },
+            same,
+        ))
     }
 
     fn finish(&mut self, e: Entity, outer: usize) -> Result<Body> {
@@ -443,8 +489,7 @@ impl Solid<'_, '_, '_> {
             return;
         }
         // Pairs of uses, found by sorting.
-        let mut all: Vec<(u32, bool)> =
-            loops.iter().flatten().map(|u| (u.edge, u.fwd)).collect();
+        let mut all: Vec<(u32, bool)> = loops.iter().flatten().map(|u| (u.edge, u.fwd)).collect();
         all.sort_unstable();
         let seams: Vec<u32> = all
             .windows(2)
@@ -454,7 +499,9 @@ impl Solid<'_, '_, '_> {
         for edge in seams {
             let find = |loops: &[Vec<Use>], fwd: bool| {
                 loops.iter().enumerate().find_map(|(i, l)| {
-                    l.iter().position(|u| u.edge == edge && u.fwd == fwd).map(|k| (i, k))
+                    l.iter()
+                        .position(|u| u.edge == edge && u.fwd == fwd)
+                        .map(|k| (i, k))
                 })
             };
             let (Some((i, k)), Some((j, m))) = (find(loops, true), find(loops, false)) else {
@@ -501,7 +548,9 @@ impl Solid<'_, '_, '_> {
         }
         if let Some(i) = uses.iter().position(|u| u[0] != u[1]) {
             let m = "the faces at this edge do not agree about which side is outside";
-            return Err(self.error(e, ErrorKind::Topology, m).entity(self.edges[i].id));
+            return Err(self
+                .error(e, ErrorKind::Topology, m)
+                .entity(self.edges[i].id));
         }
         for i in 0..uses.len() {
             if uses[i][0] > 1 {
@@ -615,7 +664,9 @@ impl Solid<'_, '_, '_> {
     /// curve.
     fn join(&mut self, v: u32, a: u32, b: u32) -> bool {
         let (ea, eb) = (&self.edges[a as usize], &self.edges[b as usize]);
-        let (Shape::Exact(ca), Shape::Exact(cb)) = (&ea.shape, &eb.shape) else { return false };
+        let (Shape::Exact(ca), Shape::Exact(cb)) = (&ea.shape, &eb.shape) else {
+            return false;
+        };
         let near = |p: Point, q: Point| p.dist(q) < 1e-7;
         let axes = |x: Vec3, y: Vec3| x.cross(y).norm() < 1e-9;
         let same = match (ca, cb) {
@@ -650,7 +701,11 @@ impl Solid<'_, '_, '_> {
     /// Replaces B-splines by the exact curve in which the two faces of the edge
     /// meet, or by a NURBS curve where the faces only touch.
     fn exact_sections(&mut self) -> Result<()> {
-        if !self.edges.iter().any(|e| matches!(e.shape, Shape::Spline(_))) {
+        if !self
+            .edges
+            .iter()
+            .any(|e| matches!(e.shape, Shape::Spline(_)))
+        {
             return Ok(());
         }
         let mut faces = vec![[NONE; 2]; self.edges.len()];
@@ -666,8 +721,12 @@ impl Solid<'_, '_, '_> {
             if f == NONE || g == NONE {
                 continue;
             }
-            let (a, b) = (&self.faces[f as usize].surface, &self.faces[g as usize].surface);
-            let ends = e.v.map(|v| (v != NONE).then(|| self.vertices[v as usize].p));
+            let (a, b) = (
+                &self.faces[f as usize].surface,
+                &self.faces[g as usize].surface,
+            );
+            let ends =
+                e.v.map(|v| (v != NONE).then(|| self.vertices[v as usize].p));
             let (curve, t0, t1) = match section(s, e.t0, e.t1, a, b, ends) {
                 Some(c) => {
                     let (t0, t1) = c.domain();
@@ -696,7 +755,9 @@ impl Solid<'_, '_, '_> {
     /// Puts each cone on the side of its tip where its boundary lies.
     fn cones(&mut self) {
         for f in &mut self.faces {
-            let Some(apex) = f.surface.apex() else { continue };
+            let Some(apex) = f.surface.apex() else {
+                continue;
+            };
             let mut far = (0.0, apex);
             for u in f.loops.iter().flatten() {
                 let e = &self.edges[u.edge as usize];
@@ -726,7 +787,9 @@ impl Solid<'_, '_, '_> {
                     let slot = &mut edges[u.edge as usize];
                     if slot.is_none() {
                         let e = &self.edges[u.edge as usize];
-                        let Shape::Exact(curve) = &e.shape else { continue };
+                        let Shape::Exact(curve) = &e.shape else {
+                            continue;
+                        };
                         let v = e.v.map(|v| {
                             if v == NONE {
                                 return VertId::NONE;
@@ -739,10 +802,31 @@ impl Solid<'_, '_, '_> {
                             }
                             *slot
                         });
-                        let g = EdgeGeom::new(curve.clone(), e.t0, e.t1);
+                        let g = match curve {
+                            // The box of a whole circle needs no angles.
+                            Curve::Circle { f, r } if e.v[0] == NONE => {
+                                let reach = |x: f64, y: f64| r * (x * x + y * y).sqrt();
+                                let h = Vec3::new(
+                                    reach(f.x.x, f.y.x),
+                                    reach(f.x.y, f.y.y),
+                                    reach(f.x.z, f.y.z),
+                                );
+                                let bbox = Aabb::from_points([f.o - h, f.o + h]);
+                                EdgeGeom {
+                                    curve: curve.clone(),
+                                    t0: e.t0,
+                                    t1: e.t1,
+                                    bbox,
+                                }
+                            }
+                            _ => EdgeGeom::new(curve.clone(), e.t0, e.t1),
+                        };
                         *slot = b.add_edge(Arc::new(g), v);
                     }
-                    fins.push(Fin { edge: *slot, fwd: u.fwd });
+                    fins.push(Fin {
+                        edge: *slot,
+                        fwd: u.fwd,
+                    });
                 }
                 loops.push(fins);
             }
@@ -779,7 +863,11 @@ fn nearest(c: &BsplineCurve, p: Point) -> f64 {
     let g = 0.381966011250105;
     for _ in 0..60 {
         let (x, y) = (a + g * (b - a), b - g * (b - a));
-        if c.eval(x).dist2(p) < c.eval(y).dist2(p) { b = y } else { a = x }
+        if c.eval(x).dist2(p) < c.eval(y).dist2(p) {
+            b = y
+        } else {
+            a = x
+        }
     }
     0.5 * (a + b)
 }
@@ -829,10 +917,10 @@ fn section(
         }
         turn = 0.0;
         let mut h = at[i];
-        if i == 0 || i == last {
-            if let Some(v) = ends[(i > 0) as usize] {
-                h = v;
-            }
+        if (i == 0 || i == last)
+            && let Some(v) = ends[(i > 0) as usize]
+        {
+            h = v;
         }
         if closed && i == last {
             points.push(points[0]);

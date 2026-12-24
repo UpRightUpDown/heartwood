@@ -86,7 +86,9 @@ impl<'a> File<'a> {
                         let at = c.pos;
                         let name = c.word();
                         if name.is_empty() {
-                            return Err(c.error("expected an entry of the HEADER section or ENDSEC"));
+                            return Err(
+                                c.error("expected an entry of the HEADER section or ENDSEC")
+                            );
                         }
                         c.skip_record()?;
                         if name == b"ENDSEC" {
@@ -178,8 +180,12 @@ impl<'a> File<'a> {
             }
             self.index = Index::Dense(table);
         } else {
-            let mut table: Vec<(u64, u32)> =
-                self.entities.iter().enumerate().map(|(i, e)| (e.id, i as u32)).collect();
+            let mut table: Vec<(u64, u32)> = self
+                .entities
+                .iter()
+                .enumerate()
+                .map(|(i, e)| (e.id, i as u32))
+                .collect();
             table.sort_unstable();
             table.dedup_by(|b, a| {
                 let same = a.0 == b.0;
@@ -226,7 +232,10 @@ impl<'a> File<'a> {
     /// empty, and the cursor then stands on its first part.
     #[inline]
     pub fn record(&self, e: Entity) -> Result<(&'a [u8], Cursor<'a>)> {
-        let mut c = Cursor { text: self.text, pos: e.at };
+        let mut c = Cursor {
+            text: self.text,
+            pos: e.at,
+        };
         let name = c.word();
         c.open().map_err(|x| x.entity(e.id))?;
         Ok((name, c))
@@ -371,7 +380,11 @@ impl<'a> Cursor<'a> {
             };
             self.pos += 1;
         }
-        if self.pos == from { Err(self.expected("an instance number")) } else { Ok(n) }
+        if self.pos == from {
+            Err(self.expected("an instance number"))
+        } else {
+            Ok(n)
+        }
     }
 
     /// Steps over a string or binary that starts here, up to its closing quote.
@@ -639,7 +652,10 @@ impl<'a> Cursor<'a> {
             }
             b'(' => {
                 self.skip()?;
-                Value::List(Cursor { pos: start.pos + 1, ..start })
+                Value::List(Cursor {
+                    pos: start.pos + 1,
+                    ..start
+                })
             }
             b if is_word(b) && !b.is_ascii_digit() => {
                 self.skip()?;
@@ -652,7 +668,11 @@ impl<'a> Cursor<'a> {
                 let v = self.real()?;
                 let digits = &self.text[start.pos..self.pos];
                 let whole = !digits.iter().any(|b| matches!(b, b'.' | b'E' | b'e'));
-                if whole && v.abs() < 9e15 { Value::Integer(v as i64) } else { Value::Real(v) }
+                if whole && v.abs() < 9e15 {
+                    Value::Integer(v as i64)
+                } else {
+                    Value::Real(v)
+                }
             }
         })
     }
@@ -686,13 +706,20 @@ pub fn decode_string(raw: &[u8]) -> String {
         } else if rest.starts_with(b"\\X2\\") || rest.starts_with(b"\\X4\\") {
             let n = if rest[2] == b'2' { 4 } else { 8 };
             let body = &rest[4..];
-            let end = body.windows(4).position(|w| w == b"\\X0\\").unwrap_or(body.len());
+            let end = body
+                .windows(4)
+                .position(|w| w == b"\\X0\\")
+                .unwrap_or(body.len());
             let units: Vec<u32> = body[..end].chunks(n).filter_map(hex).collect();
             if n == 4 {
                 let units = units.iter().map(|&u| u as u16);
                 out.extend(char::decode_utf16(units).map(|c| c.unwrap_or('\u{fffd}')));
             } else {
-                out.extend(units.iter().map(|&u| char::from_u32(u).unwrap_or('\u{fffd}')));
+                out.extend(
+                    units
+                        .iter()
+                        .map(|&u| char::from_u32(u).unwrap_or('\u{fffd}')),
+                );
             }
             i += (4 + end + 4).min(rest.len());
         } else if rest[0] < 0x80 {
@@ -743,23 +770,32 @@ mod tests {
         let f = File::parse(t.as_bytes()).unwrap();
         let (name, mut c) = f.record(f.get(1).unwrap()).unwrap();
         assert_eq!(name, b"THING");
-        let Value::String(s) = c.value().unwrap() else { panic!() };
+        let Value::String(s) = c.value().unwrap() else {
+            panic!()
+        };
         assert_eq!(decode_string(s), "it's; #2=(");
         assert!(matches!(c.value().unwrap(), Value::Omitted));
         assert!(matches!(c.value().unwrap(), Value::Derived));
         assert!(matches!(c.value().unwrap(), Value::Enum(b"TRUE")));
         assert!(matches!(c.value().unwrap(), Value::Integer(12)));
         assert!(matches!(c.value().unwrap(), Value::Real(-15.0)));
-        let Value::List(mut l) = c.value().unwrap() else { panic!() };
+        let Value::List(mut l) = c.value().unwrap() else {
+            panic!()
+        };
         assert_eq!(l.integer().unwrap(), 1);
         l.open().unwrap();
-        assert_eq!((l.integer().unwrap(), l.integer().unwrap(), l.more()), (2, 3, false));
+        assert_eq!(
+            (l.integer().unwrap(), l.integer().unwrap(), l.more()),
+            (2, 3, false)
+        );
         l.close().unwrap();
         assert!(!l.more());
         assert!(matches!(c.value().unwrap(), Value::Reference(u64::MAX)));
         let mut d = c;
         assert_eq!(d.real().unwrap(), 2.5);
-        let Value::Typed(b"LENGTH_MEASURE", mut m) = c.value().unwrap() else { panic!() };
+        let Value::Typed(b"LENGTH_MEASURE", mut m) = c.value().unwrap() else {
+            panic!()
+        };
         assert_eq!(m.real().unwrap(), 2.5);
         assert!(matches!(c.value().unwrap(), Value::Binary(b"0FF")));
         assert!(!c.more());
@@ -767,10 +803,19 @@ mod tests {
 
     #[test]
     fn complex_instances_and_sparse_ids() {
-        let t = wrap("#900000000000=(LENGTH_UNIT()NAMED_UNIT(*)SI_UNIT(.MILLI.,.METRE.));\n#5=A();#5=B();");
+        let t = wrap(
+            "#900000000000=(LENGTH_UNIT()NAMED_UNIT(*)SI_UNIT(.MILLI.,.METRE.));\n#5=A();#5=B();",
+        );
         let f = File::parse(t.as_bytes()).unwrap();
         let e = f.get(900000000000).unwrap();
-        assert_eq!(f.part(e, b"SI_UNIT").unwrap().unwrap().enumeration().unwrap(), b"MILLI");
+        assert_eq!(
+            f.part(e, b"SI_UNIT")
+                .unwrap()
+                .unwrap()
+                .enumeration()
+                .unwrap(),
+            b"MILLI"
+        );
         assert!(f.part(e, b"SI").unwrap().is_none());
         assert_eq!(f.record(f.get(5).unwrap()).unwrap().0, b"A");
         assert_eq!(f.duplicates.len(), 1);
@@ -790,7 +835,10 @@ mod tests {
 
     #[test]
     fn strings_with_escapes() {
-        assert_eq!(decode_string(b"\\X2\\00E900DF\\X0\\ \\S\\d \\X\\E9 a\\\\b"), "éß ä é a\\b");
+        assert_eq!(
+            decode_string(b"\\X2\\00E900DF\\X0\\ \\S\\d \\X\\E9 a\\\\b"),
+            "éß ä é a\\b"
+        );
         for s in ["Größe 5'' \\ 漢字 🦀", "", "\n\t"] {
             let mut b = Vec::new();
             encode_string(&mut b, s);

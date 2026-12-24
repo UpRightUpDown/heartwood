@@ -58,7 +58,10 @@ pub fn read_with(text: &[u8], opts: &ReadOptions) -> std::result::Result<Import,
     };
     if !file.duplicates.is_empty() {
         let e = file.entities()[file.duplicates[0] as usize];
-        let m = format!("{} instance numbers appear twice; the first one counts", file.duplicates.len());
+        let m = format!(
+            "{} instance numbers appear twice; the first one counts",
+            file.duplicates.len()
+        );
         r.warn(file.error(e, ErrorKind::Value, m));
     }
     r.run();
@@ -72,7 +75,10 @@ struct Units {
     angle: f64,
 }
 
-const MILLIMETRES: Units = Units { length: 1.0, angle: 1.0 };
+const MILLIMETRES: Units = Units {
+    length: 1.0,
+    angle: 1.0,
+};
 
 /// A `SHAPE_REPRESENTATION` of any kind.
 struct Shape {
@@ -102,7 +108,10 @@ struct Reader<'f, 'a> {
 fn is_solid(name: &[u8]) -> bool {
     matches!(
         name,
-        b"MANIFOLD_SOLID_BREP" | b"BREP_WITH_VOIDS" | b"FACETED_BREP" | b"SHELL_BASED_SURFACE_MODEL"
+        b"MANIFOLD_SOLID_BREP"
+            | b"BREP_WITH_VOIDS"
+            | b"FACETED_BREP"
+            | b"SHELL_BASED_SURFACE_MODEL"
     )
 }
 
@@ -121,9 +130,9 @@ impl<'f, 'a> Reader<'f, 'a> {
     }
 
     fn get(&self, id: u64) -> Result<Entity> {
-        self.file.get(id).ok_or_else(|| {
-            StepError::new(ErrorKind::Missing, 0, format!("#{id} does not exist"))
-        })
+        self.file
+            .get(id)
+            .ok_or_else(|| StepError::new(ErrorKind::Missing, 0, format!("#{id} does not exist")))
     }
 
     fn run(&mut self) {
@@ -132,7 +141,9 @@ impl<'f, 'a> Reader<'f, 'a> {
         let mut by_id: HashMap<u64, usize> = HashMap::new();
         let (mut relations, mut definitions, mut uses) = (Vec::new(), Vec::new(), Vec::new());
         for &e in self.file.entities() {
-            let Ok((name, _)) = self.file.record(e) else { continue };
+            let Ok((name, _)) = self.file.record(e) else {
+                continue;
+            };
             match name {
                 n if is_solid(n) => solids.push(e),
                 b"SHAPE_REPRESENTATION_RELATIONSHIP" | b"REPRESENTATION_RELATIONSHIP" => {
@@ -234,7 +245,15 @@ impl<'f, 'a> Reader<'f, 'a> {
         }
         let mut seen = HashSet::new();
         let visits = MAX_PARTS;
-        let mut tree = Tree { parts, children, names, shapes, seen: &mut seen, path: Vec::new(), visits };
+        let mut tree = Tree {
+            parts,
+            children,
+            names,
+            shapes,
+            seen: &mut seen,
+            path: Vec::new(),
+            visits,
+        };
         for i in 0..n {
             if !tree.parts[i].is_empty() && !is_child[i] {
                 self.place(&mut tree, i, &Transform::IDENTITY);
@@ -275,7 +294,9 @@ impl<'f, 'a> Reader<'f, 'a> {
             }
         }
         c.close()?;
-        let Ok(context) = c.reference() else { return Ok(None) };
+        let Ok(context) = c.reference() else {
+            return Ok(None);
+        };
         let units = match self.units.get(&context) {
             Some(u) => *u,
             None => {
@@ -349,17 +370,23 @@ impl<'f, 'a> Reader<'f, 'a> {
             let m = self.get(c.reference()?)?;
             let (name, mut c) = self.file.record(m)?;
             if name.is_empty() || !name.ends_with(b"MEASURE_WITH_UNIT") {
-                return Err(self.file.error(m, ErrorKind::Type, "expected a measure with a unit"));
+                return Err(self
+                    .file
+                    .error(m, ErrorKind::Type, "expected a measure with a unit"));
             }
             let v = c.real()?;
             let v = v * self.unit(self.get(c.reference()?)?, depth + 1)?;
-            return if v > 1e-15 && v < 1e15 { Ok(v) } else { Err(bad("impossible size of a unit")) };
+            return if v > 1e-15 && v < 1e15 {
+                Ok(v)
+            } else {
+                Err(bad("impossible size of a unit"))
+            };
         }
         Err(bad("this unit is neither an SI unit nor based on one"))
     }
 
     fn geometry(&self, units: Units) -> Geometry<'f, 'a> {
-        Geometry { file: self.file, length: units.length, angle: units.angle }
+        Geometry::new(self.file, units.length, units.angle)
     }
 
     /// The two representations of a relationship, and the instance that holds
@@ -382,7 +409,10 @@ impl<'f, 'a> Reader<'f, 'a> {
         else {
             return Ok(None);
         };
-        let motion = match self.file.part(e, b"REPRESENTATION_RELATIONSHIP_WITH_TRANSFORMATION")? {
+        let motion = match self
+            .file
+            .part(e, b"REPRESENTATION_RELATIONSHIP_WITH_TRANSFORMATION")?
+        {
             Some(mut t) => Some(self.get(t.reference()?)?),
             None => None,
         };
@@ -413,9 +443,17 @@ impl<'f, 'a> Reader<'f, 'a> {
         let a = self.geometry(shapes[one].units).placement(a)?;
         let b = self.geometry(shapes[two].units).placement(b)?;
         Ok(if turned {
-            Link { parent: one, child: two, motion: between(&b, &a) }
+            Link {
+                parent: one,
+                child: two,
+                motion: between(&b, &a),
+            }
         } else {
-            Link { parent: two, child: one, motion: between(&a, &b) }
+            Link {
+                parent: two,
+                child: one,
+                motion: between(&a, &b),
+            }
         })
     }
 
@@ -452,7 +490,9 @@ impl<'f, 'a> Reader<'f, 'a> {
         by_id: &HashMap<u64, usize>,
         shapes: &[Shape],
     ) -> Result<Option<Link>> {
-        let Some(e) = self.file.get(id) else { return Ok(None) };
+        let Some(e) = self.file.get(id) else {
+            return Ok(None);
+        };
         let (name, mut c) = self.file.record(e)?;
         if name != b"MAPPED_ITEM" {
             return Ok(None);
@@ -461,15 +501,25 @@ impl<'f, 'a> Reader<'f, 'a> {
         let (map, target) = (self.get(c.reference()?)?, c.reference()?);
         let (name, mut c) = self.file.record(map)?;
         if name != b"REPRESENTATION_MAP" {
-            return Err(self.file.error(map, ErrorKind::Type, "expected a REPRESENTATION_MAP"));
+            return Err(self
+                .file
+                .error(map, ErrorKind::Type, "expected a REPRESENTATION_MAP"));
         }
         let (origin, shape) = (c.reference()?, c.reference()?);
         let Some(&child) = by_id.get(&shape) else {
-            return Err(self.file.error(map, ErrorKind::Missing, "the mapped shape does not exist"));
+            return Err(self.file.error(
+                map,
+                ErrorKind::Missing,
+                "the mapped shape does not exist",
+            ));
         };
         let a = self.geometry(shapes[child].units).placement(origin)?;
         let b = self.geometry(shapes[parent].units).placement(target)?;
-        Ok(Some(Link { parent, child, motion: between(&a, &b) }))
+        Ok(Some(Link {
+            parent,
+            child,
+            motion: between(&a, &b),
+        }))
     }
 
     /// Representation and product name behind a
@@ -490,7 +540,9 @@ impl<'f, 'a> Reader<'f, 'a> {
             c.skip()?;
             id = c.reference()?;
         }
-        Err(self.file.error(e, ErrorKind::Type, "no product behind this shape"))
+        Err(self
+            .file
+            .error(e, ErrorKind::Type, "no product behind this shape"))
     }
 
     /// Adds the solids of a part and of all parts in it.
@@ -509,7 +561,9 @@ impl<'f, 'a> Reader<'f, 'a> {
                     self.warn(StepError::new(ErrorKind::Missing, 0, m));
                     continue;
                 };
-                let Ok((kind, _)) = self.file.record(e) else { continue };
+                let Ok((kind, _)) = self.file.record(e) else {
+                    continue;
+                };
                 if is_solid(kind) {
                     tree.seen.insert(id);
                     self.add(e, units, motion, &name);
@@ -530,15 +584,28 @@ impl<'f, 'a> Reader<'f, 'a> {
     }
 
     fn add(&mut self, e: Entity, units: Units, motion: &Transform, product: &str) {
-        let key = (e.id, units.length.to_bits() ^ units.angle.to_bits().rotate_left(1));
+        let key = (
+            e.id,
+            units.length.to_bits() ^ units.angle.to_bits().rotate_left(1),
+        );
         if !self.solids.contains_key(&key) {
             let got = self.solid(e, units);
             self.solids.insert(key, got);
         }
-        let Some(Some((body, name))) = self.solids.get(&key) else { return };
+        let Some(Some((body, name))) = self.solids.get(&key) else {
+            return;
+        };
         let still = *motion == Transform::IDENTITY;
-        self.out.bodies.push(if still { body.clone() } else { body.transformed(motion) });
-        self.out.names.push(if name.is_empty() { product.into() } else { name.clone() });
+        self.out.bodies.push(if still {
+            body.clone()
+        } else {
+            body.transformed(motion)
+        });
+        self.out.names.push(if name.is_empty() {
+            product.into()
+        } else {
+            name.clone()
+        });
     }
 
     fn solid(&mut self, e: Entity, units: Units) -> Option<(Body, String)> {
@@ -561,7 +628,11 @@ impl<'f, 'a> Reader<'f, 'a> {
         {
             self.warn(self.file.error(e, ErrorKind::Topology, m));
         }
-        let name = self.file.record(e).and_then(|(_, mut c)| c.string()).unwrap_or(b"");
+        let name = self
+            .file
+            .record(e)
+            .and_then(|(_, mut c)| c.string())
+            .unwrap_or(b"");
         Some((body, decode_string(name)))
     }
 }

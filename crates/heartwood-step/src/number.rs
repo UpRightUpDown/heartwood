@@ -67,7 +67,11 @@ pub fn parse_real(text: &[u8], pos: usize) -> Option<(f64, usize)> {
     // rounded operation, which gives the closest number.
     let v = if digits <= 19 && m <= 1 << 53 && (-22..=22).contains(&exp) {
         let v = m as f64;
-        let v = if exp < 0 { v / POW10[-exp as usize] } else { v * POW10[exp as usize] };
+        let v = if exp < 0 {
+            v / POW10[-exp as usize]
+        } else {
+            v * POW10[exp as usize]
+        };
         if neg { -v } else { v }
     } else {
         std::str::from_utf8(&text[pos..i]).ok()?.parse().ok()?
@@ -138,11 +142,33 @@ mod tests {
 
     #[test]
     fn reals_survive_the_round_trip() {
-        let mut xs = vec![0.0, 1.0, -1.0, 0.1, 25.4, 1e-7, 1e300, -1e-300, 5e-324, 1e15, 1e22, 1.0 / 3.0];
-        xs.extend([f64::MAX, f64::MIN_POSITIVE, 123456789.123456, 8999999999.999999, 0.000001, 1.5e-6]);
+        let mut xs = vec![
+            0.0,
+            1.0,
+            -1.0,
+            0.1,
+            25.4,
+            1e-7,
+            1e300,
+            -1e-300,
+            5e-324,
+            1e15,
+            1e22,
+            1.0 / 3.0,
+        ];
+        xs.extend([
+            f64::MAX,
+            f64::MIN_POSITIVE,
+            123456789.123456,
+            8999999999.999999,
+            0.000001,
+            1.5e-6,
+        ]);
         let mut s = 0x9e3779b97f4a7c15u64;
         for _ in 0..20000 {
-            s = s.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            s = s
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
             let x = f64::from_bits(s);
             if x.is_finite() {
                 xs.push(x);
@@ -165,7 +191,10 @@ mod tests {
         assert_eq!(p("1.E-05,"), Some((1e-5, 6)));
         assert_eq!(p("+3"), Some((3.0, 2)));
         assert_eq!(p("-.5)"), Some((-0.5, 3)));
-        assert_eq!(p("12345678901234567890123.4"), Some((12345678901234567890123.4, 25)));
+        assert_eq!(
+            p("12345678901234567890123.4"),
+            Some((12345678901234567890123.4, 25))
+        );
         assert_eq!(p("1.E"), Some((1.0, 2)));
         assert_eq!(p("1.E999"), None);
         assert_eq!(p("."), None);

@@ -53,10 +53,11 @@ impl Default for WriteOptions {
 /// a face is written without a seam, which other systems may reject.
 pub fn write(bodies: &[&Body], opts: &WriteOptions, out: impl Write) -> io::Result<Vec<String>> {
     let mut w = Out {
-        buf: Vec::with_capacity(1 << 16),
+        buf: Vec::with_capacity(CHUNK + CHUNK / 4),
         out,
         next: 1,
         directions: HashMap::default(),
+        last: ((Vec3::ZERO, Vec3::ZERO), (0, 0)),
         tolerance: opts.tolerance.max(1e-9),
         fitted: false,
         finite: true,
@@ -94,12 +95,16 @@ impl Hasher for BitHash {
 
 type Id = u64;
 
+const CHUNK: usize = 1 << 16;
+
 struct Out<W> {
     buf: Vec<u8>,
     out: W,
     next: Id,
     /// Directions are few and used often, so each is written once.
     directions: HashMap<(u64, u64, u64), Id, BuildHasherDefault<BitHash>>,
+    /// The axes of the last placement and their instances.
+    last: ((Vec3, Vec3), (Id, Id)),
     tolerance: f64,
     /// Whether any curve had to be approximated.
     fitted: bool,
@@ -131,6 +136,15 @@ impl<W: Write> Out<W> {
         self.out.write_all(&self.buf)?;
         self.buf.clear();
         Ok(())
+    }
+
+    /// Hands the text on once there is a good amount of it.
+    fn flush_full(&mut self) -> io::Result<()> {
+        if self.buf.len() < CHUNK {
+            Ok(())
+        } else {
+            self.flush()
+        }
     }
 
     /// Starts an instance. [`Out::end`] closes it.
@@ -203,7 +217,15 @@ impl<W: Write> Out<W> {
         id
     }
     fn placement(&mut self, f: &Frame) -> Id {
-        let (o, z, x) = (self.point(f.o), self.direction(f.z), self.direction(f.x));
+        let o = self.point(f.o);
+        // Neighbours in a file mostly point the same way.
+        let (z, x) = if (f.z, f.x) == self.last.0 {
+            self.last.1
+        } else {
+            let ids = (self.direction(f.z), self.direction(f.x));
+            self.last = ((f.z, f.x), ids);
+            ids
+        };
         let id = self.start("AXIS2_PLACEMENT_3D('',");
         self.id(o);
         self.raw(",");
@@ -300,23 +322,27 @@ impl<W: Write> Out<W> {
             messages.push(format!("body {number}: found no seam for face {}", f.0));
         }
         // Vertices: the point and the instance that stands for it.
-        let count = b.vertices().map(|(id, _)| id.0 as usize + 1).max().unwrap_or(0);
+        let count = b
+            .vertices()
+            .map(|(id, _)| id.0 as usize + 1)
+            .max()
+            .unwrap_or(0);
         let mut old = vec![(Vec3::ZERO, 0, 0); count];
         for (id, v) in b.vertices() {
             old[id.0 as usize] = self.vertex(v.p);
         }
-        let extra: Vec<_> = plan.extra.iter().map(|p| self.vertex(*p)).collect();
+        let extra: Vec<_> = plan.extra.iter().map(|x| self.vertex(x.p)).collect();
         let at = |c: Corner| match c {
             Corner::Old(i) => old[i as usize],
             Corner::Extra(i) => extra[i as usize],
         };
         // Edges, cut where the plan says so.
         let mut pieces: Vec<Piece> = Vec::with_capacity(b.edge_count());
-        let mut range = vec![(0u32, 0u32); plan.splits.len()];
+        let mut range = vec![(0u32, 0u32); plan.edge_slots()];
         let mut stops: Vec<(f64, Corner)> = Vec::new();
         for (id, e) in b.edges() {
             let first = pieces.len() as u32;
-            edge_stops(e, &plan.splits[id.0 as usize], &mut stops);
+            edge_stops(e, plan.on_edge(id), &mut stops);
             let mut shared = None;
             for w in stops.windows(2) {
                 let ((t0, from), (t1, to)) = (w[0], w[1]);
@@ -332,18 +358,15 @@ impl<W: Write> Out<W> {
                 pieces.push(Piece { id, from, to });
             }
             range[id.0 as usize] = (first, pieces.len() as u32);
+            self.flush_full()?;
         }
-        let mut done = 0;
         for lump in lumps(b) {
             let mut shells = Vec::with_capacity(1 + lump.voids.len());
             for (i, faces) in std::iter::once(&lump.outer).chain(&lump.voids).enumerate() {
                 let mut ids = Vec::with_capacity(faces.len());
                 for &f in faces {
                     ids.push(self.face(b, f, &plan, &pieces, &range, &at, i > 0));
-                    done += 1;
-                    if done % 1024 == 0 {
-                        self.flush()?;
-                    }
+                    self.flush_full()?;
                 }
                 let id = self.start("CLOSED_SHELL('',");
                 self.ids(&ids);
@@ -416,10 +439,18 @@ impl<W: Write> Out<W> {
                 let (i, j) = range[x.edge.0 as usize];
                 let own = pieces[i as usize..j as usize].iter();
                 if x.fwd {
-                    uses.extend(own.map(|p| Use { edge: p.id, fwd: true, from: p.from }));
+                    uses.extend(own.map(|p| Use {
+                        edge: p.id,
+                        fwd: true,
+                        from: p.from,
+                    }));
                 } else {
                     let back = own.rev();
-                    uses.extend(back.map(|p| Use { edge: p.id, fwd: false, from: p.to }));
+                    uses.extend(back.map(|p| Use {
+                        edge: p.id,
+                        fwd: false,
+                        from: p.to,
+                    }));
                 }
             }
             loops.push(uses);
@@ -436,7 +467,8 @@ impl<W: Write> Out<W> {
             // The loop around all others comes first.
             let size = |l: &heartwood::topo::Loop| {
                 let bb = l.iter().map(|x| b.edge(x.edge).geom.bbox);
-                bb.fold(heartwood::math::Aabb::EMPTY, |a, c| a.union(c)).diagonal()
+                bb.fold(heartwood::math::Aabb::EMPTY, |a, c| a.union(c))
+                    .diagonal()
             };
             let sizes: Vec<f64> = f.loops.iter().map(size).collect();
             let outer = (0..sizes.len()).max_by(|&i, &j| sizes[i].total_cmp(&sizes[j]));
@@ -456,7 +488,11 @@ impl<W: Write> Out<W> {
             let l = self.start("EDGE_LOOP('',");
             self.ids(&uses);
             self.end();
-            let id = self.start(if i == 0 { "FACE_OUTER_BOUND('',"} else { "FACE_BOUND('',"});
+            let id = self.start(if i == 0 {
+                "FACE_OUTER_BOUND('',"
+            } else {
+                "FACE_BOUND('',"
+            });
             self.id(l);
             // Turning a face over turns its loops over as well.
             self.raw(if turn { ",.F." } else { ",.T." });
@@ -492,9 +528,11 @@ impl<W: Write> Out<W> {
     /// The product structure around the solids, and the units.
     fn product(&mut self, opts: &WriteOptions, items: &[Id]) {
         let (about, status, year) = match opts.schema {
-            Schema::Ap214 => {
-                ("core data for automotive mechanical design processes", "automotive_design", 2000)
-            }
+            Schema::Ap214 => (
+                "core data for automotive mechanical design processes",
+                "automotive_design",
+                2000,
+            ),
             Schema::Ap242 => (
                 "managed model based 3d engineering",
                 "ap242_managed_model_based_3d_engineering",
@@ -506,7 +544,11 @@ impl<W: Write> Out<W> {
         let name = String::from_utf8_lossy(&name).into_owned();
         // Units first, then what uses them.
         let n = self.next;
-        let accuracy = if self.fitted { self.tolerance.max(1e-7) } else { 1e-7 };
+        let accuracy = if self.fitted {
+            self.tolerance.max(1e-7)
+        } else {
+            1e-7
+        };
         let mut acc = Vec::new();
         write_real(&mut acc, accuracy);
         let acc = String::from_utf8_lossy(&acc).into_owned();
@@ -519,15 +561,23 @@ impl<W: Write> Out<W> {
             ),
             format!(
                 "(GEOMETRIC_REPRESENTATION_CONTEXT(3)GLOBAL_UNCERTAINTY_ASSIGNED_CONTEXT((#{}))GLOBAL_UNIT_ASSIGNED_CONTEXT((#{n},#{},#{}))REPRESENTATION_CONTEXT('Context #1','3D Context with UNIT and UNCERTAINTY'))",
-                n + 3, n + 1, n + 2
+                n + 3,
+                n + 1,
+                n + 2
             ),
             format!("APPLICATION_CONTEXT('{about}')"),
-            format!("APPLICATION_PROTOCOL_DEFINITION('international standard','{status}',{year},#{})", n + 5),
+            format!(
+                "APPLICATION_PROTOCOL_DEFINITION('international standard','{status}',{year},#{})",
+                n + 5
+            ),
             format!("PRODUCT_CONTEXT('',#{},'mechanical')", n + 5),
             format!("PRODUCT({name},{name},'',(#{}))", n + 7),
             format!("PRODUCT_RELATED_PRODUCT_CATEGORY('part',$,(#{}))", n + 8),
             format!("PRODUCT_DEFINITION_FORMATION('','',#{})", n + 8),
-            format!("PRODUCT_DEFINITION_CONTEXT('part definition',#{},'design')", n + 5),
+            format!(
+                "PRODUCT_DEFINITION_CONTEXT('part definition',#{},'design')",
+                n + 5
+            ),
             format!("PRODUCT_DEFINITION('design','',#{},#{})", n + 10, n + 11),
             format!("PRODUCT_DEFINITION_SHAPE('','',#{})", n + 12),
         ];
@@ -550,10 +600,10 @@ impl<W: Write> Out<W> {
 
 /// Parameters and vertices along an edge, cuts included. For a ring the last
 /// one repeats the first after a full turn.
-fn edge_stops(e: &Edge, splits: &[(f64, u32)], out: &mut Vec<(f64, Corner)>) {
+fn edge_stops(e: &Edge, splits: impl Iterator<Item = (f64, u32)>, out: &mut Vec<(f64, Corner)>) {
     out.clear();
     let g = &e.geom;
-    let inner = splits.iter().map(|s| (s.0, Corner::Extra(s.1)));
+    let inner = splits.map(|s| (s.0, Corner::Extra(s.1)));
     if e.is_ring() {
         out.extend(inner);
         if let Some(&(t, c)) = out.first() {
@@ -570,15 +620,33 @@ fn edge_stops(e: &Edge, splits: &[(f64, u32)], out: &mut Vec<(f64, Corner)>) {
 /// and backwards behind the second.
 fn open_up(loops: &mut Vec<Vec<Use>>, seams: &[(Id, &Cut)], sense: bool) {
     let both = |(edge, c): &(Id, &Cut)| {
-        let fwd = Use { edge: *edge, fwd: true, from: c.a };
-        (fwd, Use { edge: *edge, fwd: false, from: c.b })
+        let fwd = Use {
+            edge: *edge,
+            fwd: true,
+            from: c.a,
+        };
+        (
+            fwd,
+            Use {
+                edge: *edge,
+                fwd: false,
+                from: c.b,
+            },
+        )
     };
     if let [first, second] = seams
         && first.1.a == first.1.b
     {
         // The whole torus: round the axis, round the tube, and both back.
         let ((u, u2), (v, v2)) = (both(first), both(second));
-        loops.insert(0, if sense { vec![u, v, u2, v2] } else { vec![v, u, v2, u2] });
+        loops.insert(
+            0,
+            if sense {
+                vec![u, v, u2, v2]
+            } else {
+                vec![v, u, v2, u2]
+            },
+        );
         return;
     }
     let mut merged: Vec<Use> = Vec::new();
@@ -605,7 +673,10 @@ fn open_up(loops: &mut Vec<Vec<Use>>, seams: &[(Id, &Cut)], sense: bool) {
             one.rotate_left(k);
             (a, b) = (take(s.1.a), one);
         } else {
-            debug_assert!(one.is_empty(), "the seams of a face do not follow each other");
+            debug_assert!(
+                one.is_empty(),
+                "the seams of a face do not follow each other"
+            );
             (a, b) = (take(s.1.a), take(s.1.b));
         }
         let (fwd, back) = both(s);
@@ -632,5 +703,10 @@ fn now() -> String {
     let d = doy - (153 * mp + 2) / 5 + 1;
     let m = if mp < 10 { mp + 3 } else { mp - 9 };
     let y = yoe + era * 400 + (m <= 2) as i64;
-    format!("{y:04}-{m:02}-{d:02}T{:02}:{:02}:{:02}", s / 3600, s / 60 % 60, s % 60)
+    format!(
+        "{y:04}-{m:02}-{d:02}T{:02}:{:02}:{:02}",
+        s / 3600,
+        s / 60 % 60,
+        s % 60
+    )
 }

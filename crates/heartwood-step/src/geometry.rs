@@ -5,21 +5,26 @@ use crate::error::ErrorKind;
 use crate::nurbs::{BsplineCurve, BsplineSurface};
 use crate::part21::{Entity, File, Result};
 use heartwood::geom::{Curve, Surface};
-use heartwood::math::{Frame, Point, Vec3};
+use heartwood::math::{Frame, HALF_PI, Point, Vec3};
+use std::cell::Cell;
 
 /// Coordinates beyond this (in millimetres) are taken for garbage.
 const HUGE: f64 = 1e12;
 /// How far instances may refer to each other through wrappers.
 const MAX_DEPTH: u32 = 16;
 
+/// The last directions read, by instance number. Most placements of a file
+/// share a handful of them.
+type Directions = [Cell<(u64, Vec3)>; 16];
+
 /// Reads geometry in the units of one representation.
-#[derive(Clone, Copy)]
 pub struct Geometry<'f, 'a> {
     pub file: &'f File<'a>,
     /// Millimetres in one unit of length.
     pub length: f64,
     /// Radians in one unit of angle.
     pub angle: f64,
+    recent: Directions,
 }
 
 /// A curve of the file. `same` is false when the kernel curve runs the other
@@ -37,6 +42,15 @@ pub struct SurfaceIn {
 }
 
 impl<'f, 'a> Geometry<'f, 'a> {
+    pub fn new(file: &'f File<'a>, length: f64, angle: f64) -> Self {
+        let recent = std::array::from_fn(|_| Cell::new((u64::MAX, Vec3::ZERO)));
+        Geometry {
+            file,
+            length,
+            angle,
+            recent,
+        }
+    }
     pub fn get(&self, id: u64) -> Result<Entity> {
         self.file.get(id).ok_or_else(|| {
             crate::StepError::new(ErrorKind::Missing, 0, format!("#{id} does not exist"))
@@ -47,14 +61,22 @@ impl<'f, 'a> Geometry<'f, 'a> {
             Ok((n, _)) if !n.is_empty() => String::from_utf8_lossy(n).into_owned(),
             _ => "a complex instance".into(),
         };
-        self.file.error(e, ErrorKind::Type, format!("expected {want} but found {name}"))
+        self.file.error(
+            e,
+            ErrorKind::Type,
+            format!("expected {want} but found {name}"),
+        )
     }
     fn size(&self, e: Entity, v: f64) -> Result<f64> {
         let v = v * self.length;
         if v > 1e-9 && v < HUGE {
             Ok(v)
         } else {
-            Err(self.file.error(e, ErrorKind::Value, format!("a size of {v} mm is out of range")))
+            Err(self.file.error(
+                e,
+                ErrorKind::Value,
+                format!("a size of {v} mm is out of range"),
+            ))
         }
     }
 
@@ -77,11 +99,24 @@ impl<'f, 'a> Geometry<'f, 'a> {
         if p.abs().max_elem() < HUGE {
             Ok(p)
         } else {
-            Err(self.file.error(e, ErrorKind::Value, "this point is too far away"))
+            Err(self
+                .file
+                .error(e, ErrorKind::Value, "this point is too far away"))
         }
     }
 
     pub fn direction(&self, id: u64) -> Result<Vec3> {
+        let slot = &self.recent[(id % 16) as usize];
+        let (known, d) = slot.get();
+        if known == id && id != u64::MAX {
+            return Ok(d);
+        }
+        let d = self.read_direction(id)?;
+        slot.set((id, d));
+        Ok(d)
+    }
+
+    fn read_direction(&self, id: u64) -> Result<Vec3> {
         let e = self.get(id)?;
         let (name, mut c) = self.file.record(e)?;
         if name != b"DIRECTION" {
@@ -102,8 +137,10 @@ impl<'f, 'a> Geometry<'f, 'a> {
         if (n - 1.0).abs() < 1e-15 {
             return Ok(d);
         }
-        d.try_unit()
-            .ok_or_else(|| self.file.error(e, ErrorKind::Value, "this direction has no length"))
+        d.try_unit().ok_or_else(|| {
+            self.file
+                .error(e, ErrorKind::Value, "this direction has no length")
+        })
     }
 
     /// `AXIS2_PLACEMENT_3D`, or `AXIS1_PLACEMENT` with any x axis.
@@ -121,7 +158,11 @@ impl<'f, 'a> Geometry<'f, 'a> {
             Some(z) => self.direction(z)?,
             None => Vec3::Z,
         };
-        let x = if full && c.more() { c.optional_reference()? } else { None };
+        let x = if full && c.more() {
+            c.optional_reference()?
+        } else {
+            None
+        };
         let x = match x {
             Some(x) => self.direction(x)?,
             None => Vec3::X,
@@ -136,7 +177,9 @@ impl<'f, 'a> Geometry<'f, 'a> {
     fn curve_at(&self, id: u64, depth: u32) -> Result<CurveIn> {
         let e = self.get(id)?;
         if depth > MAX_DEPTH {
-            return Err(self.file.error(e, ErrorKind::Value, "this curve refers to itself"));
+            return Err(self
+                .file
+                .error(e, ErrorKind::Value, "this curve refers to itself"));
         }
         let (name, mut c) = self.file.record(e)?;
         let exact = |curve| Ok(CurveIn::Exact { curve, same: true });
@@ -144,12 +187,18 @@ impl<'f, 'a> Geometry<'f, 'a> {
             b"LINE" => {
                 c.skip()?;
                 let o = self.point(c.reference()?)?;
-                exact(Curve::Line { o, d: self.vector(c.reference()?)? })
+                exact(Curve::Line {
+                    o,
+                    d: self.vector(c.reference()?)?,
+                })
             }
             b"CIRCLE" => {
                 c.skip()?;
                 let f = self.placement(c.reference()?)?;
-                exact(Curve::Circle { f, r: self.size(e, c.real()?)? })
+                exact(Curve::Circle {
+                    f,
+                    r: self.size(e, c.real()?)?,
+                })
             }
             b"ELLIPSE" | b"HYPERBOLA" => {
                 c.skip()?;
@@ -164,7 +213,10 @@ impl<'f, 'a> Geometry<'f, 'a> {
             b"PARABOLA" => {
                 c.skip()?;
                 let f = self.placement(c.reference()?)?;
-                exact(Curve::Parabola { f, focal: self.size(e, c.real()?)? })
+                exact(Curve::Parabola {
+                    f,
+                    focal: self.size(e, c.real()?)?,
+                })
             }
             b"SURFACE_CURVE" | b"SEAM_CURVE" | b"INTERSECTION_CURVE" => {
                 c.skip()?;
@@ -177,7 +229,9 @@ impl<'f, 'a> Geometry<'f, 'a> {
                 c.skip()?;
                 if !c.boolean()? {
                     match &mut base {
-                        CurveIn::Exact { same, .. } | CurveIn::Spline { same, .. } => *same = !*same,
+                        CurveIn::Exact { same, .. } | CurveIn::Spline { same, .. } => {
+                            *same = !*same
+                        }
                     }
                 }
                 Ok(base)
@@ -203,7 +257,10 @@ impl<'f, 'a> Geometry<'f, 'a> {
             _ => match BsplineCurve::read(self.file, e, &mut |id| self.point(id))? {
                 Some(s) => Ok(match s.as_line_or_circle() {
                     Some(curve) => CurveIn::Exact { curve, same: true },
-                    None => CurveIn::Spline { curve: s, same: true },
+                    None => CurveIn::Spline {
+                        curve: s,
+                        same: true,
+                    },
                 }),
                 None => Err(self.wrong(e, "a curve")),
             },
@@ -223,7 +280,9 @@ impl<'f, 'a> Geometry<'f, 'a> {
                 let d = self.direction(c.reference()?)?;
                 let n = c.real()?;
                 if n == 0.0 {
-                    return Err(self.file.error(e, ErrorKind::Value, "this vector has no length"));
+                    return Err(self
+                        .file
+                        .error(e, ErrorKind::Value, "this vector has no length"));
                 }
                 Ok(if n < 0.0 { -d } else { d })
             }
@@ -239,10 +298,17 @@ impl<'f, 'a> Geometry<'f, 'a> {
     fn surface_at(&self, id: u64, depth: u32) -> Result<SurfaceIn> {
         let e = self.get(id)?;
         if depth > MAX_DEPTH {
-            return Err(self.file.error(e, ErrorKind::Value, "this surface refers to itself"));
+            return Err(self
+                .file
+                .error(e, ErrorKind::Value, "this surface refers to itself"));
         }
         let (name, mut c) = self.file.record(e)?;
-        let natural = |surface| Ok(SurfaceIn { surface, same: true });
+        let natural = |surface| {
+            Ok(SurfaceIn {
+                surface,
+                same: true,
+            })
+        };
         match name {
             b"PLANE" => {
                 c.skip()?;
@@ -251,20 +317,28 @@ impl<'f, 'a> Geometry<'f, 'a> {
             b"CYLINDRICAL_SURFACE" => {
                 c.skip()?;
                 let f = self.placement(c.reference()?)?;
-                natural(Surface::Cylinder { f, r: self.size(e, c.real()?)? })
+                natural(Surface::Cylinder {
+                    f,
+                    r: self.size(e, c.real()?)?,
+                })
             }
             b"SPHERICAL_SURFACE" => {
                 c.skip()?;
                 let f = self.placement(c.reference()?)?;
-                natural(Surface::Sphere { f, r: self.size(e, c.real()?)? })
+                natural(Surface::Sphere {
+                    f,
+                    r: self.size(e, c.real()?)?,
+                })
             }
             b"CONICAL_SURFACE" => {
                 c.skip()?;
                 let f = self.placement(c.reference()?)?;
                 let r = c.real()? * self.length;
                 let a = c.real()? * self.angle;
-                if !(0.0..HUGE).contains(&r) || a.abs() < 1e-9 || a.abs() > 1.5707 {
-                    return Err(self.file.error(e, ErrorKind::Value, "impossible size of a cone"));
+                if !(0.0..HUGE).contains(&r) || a.abs() < 1e-9 || a.abs() > HALF_PI - 1e-6 {
+                    return Err(self
+                        .file
+                        .error(e, ErrorKind::Value, "impossible size of a cone"));
                 }
                 natural(Surface::cone(f, r, a))
             }
@@ -290,7 +364,10 @@ impl<'f, 'a> Geometry<'f, 'a> {
                 let profile = self.exact_curve(c.reference()?, depth)?;
                 let axis = self.placement(c.reference()?)?;
                 revolution(&profile, &axis).ok_or_else(|| {
-                    self.unsupported(e, "this profile does not turn into a plane, quadric or torus")
+                    self.unsupported(
+                        e,
+                        "this profile does not turn into a plane, quadric or torus",
+                    )
                 })
             }
             b"RECTANGULAR_TRIMMED_SURFACE" | b"CURVE_BOUNDED_SURFACE" => {
@@ -306,12 +383,17 @@ impl<'f, 'a> Geometry<'f, 'a> {
                     Surface::Plane(f) => Surface::Plane(f.at(f.o + f.z * d)),
                     Surface::Cylinder { f, r } => Surface::Cylinder { f, r: r + d },
                     Surface::Sphere { f, r } => Surface::Sphere { f, r: r + d },
-                    Surface::Cone { f, r, sin, cos } => {
-                        Surface::Cone { f: f.at(f.o - f.z * (d * sin)), r: r + d * cos, sin, cos }
-                    }
-                    Surface::Torus { f, major, minor } => {
-                        Surface::Torus { f, major, minor: minor + d }
-                    }
+                    Surface::Cone { f, r, sin, cos } => Surface::Cone {
+                        f: f.at(f.o - f.z * (d * sin)),
+                        r: r + d * cos,
+                        sin,
+                        cos,
+                    },
+                    Surface::Torus { f, major, minor } => Surface::Torus {
+                        f,
+                        major,
+                        minor: minor + d,
+                    },
                 };
                 let ok = match &surface {
                     Surface::Cylinder { r, .. } | Surface::Sphere { r, .. } => *r > 1e-9,
@@ -321,7 +403,10 @@ impl<'f, 'a> Geometry<'f, 'a> {
                 if !ok || d.abs() > HUGE {
                     return Err(self.unsupported(e, "this offset turns the surface inside out"));
                 }
-                Ok(SurfaceIn { surface, same: base.same })
+                Ok(SurfaceIn {
+                    surface,
+                    same: base.same,
+                })
             }
             _ => match BsplineSurface::read(self.file, e, &mut |id| self.point(id))? {
                 Some(s) => match s.as_plane() {
@@ -343,7 +428,11 @@ impl<'f, 'a> Geometry<'f, 'a> {
             CurveIn::Exact { curve, same: false } => Ok(match curve {
                 Curve::Line { o, d } => Curve::Line { o, d: -d },
                 Curve::Circle { f, r } => Curve::Circle { f: f.flipped(), r },
-                Curve::Ellipse { f, a, b } => Curve::Ellipse { f: f.flipped(), a, b },
+                Curve::Ellipse { f, a, b } => Curve::Ellipse {
+                    f: f.flipped(),
+                    a,
+                    b,
+                },
                 c => c,
             }),
             CurveIn::Spline { .. } => {
@@ -384,11 +473,21 @@ fn revolution(profile: &Curve, axis: &Frame) -> Option<SurfaceIn> {
                 if r < 1e-9 {
                     return None;
                 }
-                (Surface::Cylinder { f: Frame::from_zx(foot(*p), z, away), r }, 0.0)
+                (
+                    Surface::Cylinder {
+                        f: Frame::from_zx(foot(*p), z, away),
+                        r,
+                    },
+                    0.0,
+                )
             } else if along.abs() < 1e-9 {
                 // On the side of the axis the file starts from. The other side
                 // has the opposite normal.
-                let t = if z.cross(away).cross(*d).norm() > 1e-9 { 0.0 } else { 1.0 };
+                let t = if z.cross(away).cross(*d).norm() > 1e-9 {
+                    0.0
+                } else {
+                    1.0
+                };
                 (Surface::Plane(Frame::from_zx(foot(*p), z, *d)), t)
             } else {
                 let square = d.cross(z).unit();
@@ -402,7 +501,10 @@ fn revolution(profile: &Curve, axis: &Frame) -> Option<SurfaceIn> {
                 let out = d.dot(away.unit());
                 let up = if out * along > 0.0 { z } else { -z };
                 let half = heartwood::math::atan2(out.abs(), along.abs());
-                (Surface::cone(Frame::from_zx(foot(q), up, away), away.norm(), half), t)
+                (
+                    Surface::cone(Frame::from_zx(foot(q), up, away), away.norm(), half),
+                    t,
+                )
             }
         }
         Curve::Circle { f, r } => {
@@ -415,9 +517,22 @@ fn revolution(profile: &Curve, axis: &Frame) -> Option<SurfaceIn> {
             // The half of the circle around its x axis counts for a sphere.
             let t = if f.x.cross(z).norm() > 0.1 { 0.0 } else { 0.7 };
             if major <= reach {
-                (Surface::Sphere { f: Frame::from_zx(c, z, f.x), r: *r }, t)
+                (
+                    Surface::Sphere {
+                        f: Frame::from_zx(c, z, f.x),
+                        r: *r,
+                    },
+                    t,
+                )
             } else if major > *r {
-                (Surface::Torus { f: Frame::from_zx(c, z, f.o - c), major, minor: *r }, t)
+                (
+                    Surface::Torus {
+                        f: Frame::from_zx(c, z, f.o - c),
+                        major,
+                        minor: *r,
+                    },
+                    t,
+                )
             } else {
                 return None;
             }
@@ -426,13 +541,18 @@ fn revolution(profile: &Curve, axis: &Frame) -> Option<SurfaceIn> {
     };
     let (p, d) = profile.d1(t);
     let natural = z.cross(p - o).cross(d);
-    Some(SurfaceIn { same: natural.dot(surface.normal(p)) > 0.0, surface })
+    Some(SurfaceIn {
+        same: natural.dot(surface.normal(p)) > 0.0,
+        surface,
+    })
 }
 
 /// A cone in a file reaches over its tip onto a second, mirrored cone. The
 /// kernel keeps one of the two: the one that `p` lies on.
 pub fn cone_side(s: Surface, p: Point) -> Surface {
-    let Surface::Cone { f, r, sin, cos } = &s else { return s };
+    let Surface::Cone { f, r, sin, cos } = &s else {
+        return s;
+    };
     let Some(apex) = s.apex() else { return s };
     let h = (p - apex).dot(f.z);
     if h >= 0.0 {
@@ -440,7 +560,12 @@ pub fn cone_side(s: Surface, p: Point) -> Surface {
     }
     // Same size of circle at the same distance on the other side of the tip.
     let o = apex + (apex - f.o);
-    Surface::Cone { f: f.flipped().at(o), r: *r, sin: *sin, cos: *cos }
+    Surface::Cone {
+        f: f.flipped().at(o),
+        r: *r,
+        sin: *sin,
+        cos: *cos,
+    }
 }
 
 #[cfg(test)]
@@ -452,26 +577,41 @@ mod tests {
     fn swept_surfaces_become_analytic_with_the_right_normal() {
         let axis = Frame::from_z(vec3(1.0, 2.0, 3.0), vec3(0.2, 0.3, 1.0));
         let at = |x: f64, z: f64| axis.to_world(vec3(x, 0.0, z));
-        let up = Frame { o: at(5.0, 1.0), x: axis.x, y: axis.z, z: axis.x.cross(axis.z) };
+        let up = Frame {
+            o: at(5.0, 1.0),
+            x: axis.x,
+            y: axis.z,
+            z: axis.x.cross(axis.z),
+        };
         let profiles = [
             Curve::line(at(4.0, 0.0), at(4.0, 3.0)),
             Curve::line(at(1.0, 0.0), at(4.0, 0.0)),
             Curve::line(at(4.0, 0.0), at(2.0, 3.0)),
             Curve::line(at(0.0, 0.0), at(2.0, -3.0)),
             Curve::Circle { f: up, r: 2.0 },
-            Curve::Circle { f: up.at(at(0.0, 1.0)), r: 2.0 },
+            Curve::Circle {
+                f: up.at(at(0.0, 1.0)),
+                r: 2.0,
+            },
         ];
         for c in &profiles {
             for flip in [false, true] {
                 let c = match c {
                     Curve::Line { o, d } if flip => Curve::Line { o: *o, d: -*d },
-                    Curve::Circle { f, r } if flip => Curve::Circle { f: f.flipped(), r: *r },
+                    Curve::Circle { f, r } if flip => Curve::Circle {
+                        f: f.flipped(),
+                        r: *r,
+                    },
                     c => c.clone(),
                 };
                 let s = revolution(&c, &axis).unwrap();
                 for k in 1..8 {
                     let t = if matches!(c, Curve::Line { .. }) {
-                        if flip && c.eval(1.0).dist(at(0.0, 0.0)) < 2.0 { -0.3 * k as f64 } else { 0.3 * k as f64 }
+                        if flip && c.eval(1.0).dist(at(0.0, 0.0)) < 2.0 {
+                            -0.3 * k as f64
+                        } else {
+                            0.3 * k as f64
+                        }
                     } else {
                         -1.4 + 0.33 * k as f64
                     };
@@ -490,7 +630,11 @@ mod tests {
 
     #[test]
     fn the_other_side_of_a_cone() {
-        let s = Surface::cone(Frame::from_z(vec3(1.0, 0.0, 0.0), vec3(0.1, 1.0, 2.0)), 2.0, 0.5);
+        let s = Surface::cone(
+            Frame::from_z(vec3(1.0, 0.0, 0.0), vec3(0.1, 1.0, 2.0)),
+            2.0,
+            0.5,
+        );
         let apex = s.apex().unwrap();
         let p = s.eval(heartwood::math::vec::vec2(0.7, 3.0));
         let q = apex + (apex - p);
