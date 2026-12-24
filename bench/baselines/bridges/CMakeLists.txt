@@ -1,10 +1,12 @@
 # Builds the bridges to the kernels in C and C++. SOURCES is the folder with the unpacked downloads
-# that README.md names. One target for each kernel: nef, corefine, geogram_bridge, cherchi, sisl_bridge.
+# that README.md names. One target for each kernel: nef, corefine, geogram_bridge, cherchi, sisl_bridge, gotools_bridge.
 cmake_minimum_required(VERSION 3.21)
-project(mesh_bridges C CXX)
+# Some of the projects below ask for a version of CMake that the current one no longer imitates.
+set(CMAKE_POLICY_VERSION_MINIMUM 3.5)
+project(kernel_bridges C CXX)
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
-set(SOURCES "" CACHE PATH "folder with cgal, boost, geogram, cherchi and sisl")
+set(SOURCES "" CACHE PATH "folder with cgal, boost, geogram, cherchi and gotools")
 
 foreach(name nef corefine)
     add_library(${name} SHARED EXCLUDE_FROM_ALL cgal.cpp)
@@ -53,7 +55,23 @@ else()
     target_compile_options(cherchi PRIVATE -frounding-math -mavx2)
 endif()
 
-add_subdirectory(${SOURCES}/sisl sisl EXCLUDE_FROM_ALL)
+# GoTools brings the same version of SISL that sisl.c uses.
+set(GoTools_COPY_DATA OFF CACHE BOOL "" FORCE)
+set(GoTools_COMPILE_APPS OFF CACHE BOOL "" FORCE)
+set(GoTools_COMPILE_TESTS OFF CACHE BOOL "" FORCE)
+foreach(part parametrization trivariate topology compositemodel trivariatemodel qualitymodule isogeometric_model lrsplines2D lrsplines3D viewlib)
+    set(GoTools_COMPILE_MODULE_${part} OFF CACHE BOOL "" FORCE)
+endforeach()
+add_subdirectory(${SOURCES}/gotools gotools EXCLUDE_FROM_ALL)
+set(PARTS ${SOURCES}/gotools)
 add_library(sisl_bridge SHARED EXCLUDE_FROM_ALL sisl.c)
-target_include_directories(sisl_bridge PRIVATE ${SOURCES}/sisl/include)
+target_include_directories(sisl_bridge PRIVATE ${PARTS}/sisl/include)
 target_link_libraries(sisl_bridge PRIVATE sisl)
+add_library(gotools_bridge SHARED EXCLUDE_FROM_ALL gotools.cpp)
+target_include_directories(gotools_bridge PRIVATE ${PARTS}/sisl/include ${PARTS}/newmat/include ${PARTS}/ttl/include ${PARTS}/gotools-core/include
+    ${PARTS}/igeslib/include ${PARTS}/implicitization/include ${PARTS}/intersections/include)
+target_link_libraries(gotools_bridge PRIVATE GoIntersections GoImplicitization GoIgeslib GoToolsCore sisl newmat)
+if(MSVC)
+    target_compile_definitions(gotools_bridge PRIVATE NOMINMAX _USE_MATH_DEFINES)
+    target_compile_options(gotools_bridge PRIVATE /utf-8 /EHsc)
+endif()

@@ -7,7 +7,7 @@ replaced by the one in protocol/, which can also run our cases. A kernel with a 
 program in runners/. All kernels are built with the same settings as Heartwood, unless kernels.json
 has a reason for others.
 
-The mesh kernels and SISL, which are in C and C++, come together under the name `bridges`. They need CMake and a C++ compiler, and
+The kernels in C and C++ come together under the name `bridges`. They need CMake and a C++ compiler, and
 a Python environment of their own, which this script makes.
 
 This runs the build scripts of the downloaded code. We read those of the listed commits.
@@ -25,9 +25,13 @@ ARCHIVES = [      # where from, its SHA-256, the folder it goes to, how many lea
     ("boostorg/boost/releases/download/boost-1.93.0/boost-1.93.0-b2-nodocs.tar.gz", "cf649f7bb8113fcafbe5741727e70b39101c231247d20155a180de6c8f4ddb1d", "boost", 1, "boost-1.93.0/boost/"),
 ]
 REPOSITORIES = [
-    ("BrunoLevy/geogram", "4a80bf36d5c0662931c95c69b787868d5c419138", "geogram"),
-    ("gcherchi/InteractiveAndRobustMeshBooleans", "7bd6c2697695f555f9a15d7e154e084d841316f0", "cherchi"),
-    ("SINTEF-Geometry/SISL", "3eab298aa2eb42da61378ce99e1b36764a9bc942", "sisl"),
+    # The last word lists the submodules that are needed.
+    ("BrunoLevy/geogram", "4a80bf36d5c0662931c95c69b787868d5c419138", "geogram",
+     [f"src/lib/geogram/third_party/{p}" for p in ("OpenNL", "amgcl", "libMeshb", "rply")]),
+    ("gcherchi/InteractiveAndRobustMeshBooleans", "7bd6c2697695f555f9a15d7e154e084d841316f0", "cherchi", []),
+    ("SINTEF-Geometry/GoTools", "084589a911191e414be11302ac3aa5bb968d6732", "gotools", ["sisl", "ttl"]),
+    ("solvespace/solvespace", "1afc496f30933c004e023fff542ec4d10f5d3d48", "solvespace",
+     [f"extlib/{p}" for p in ("mimalloc", "eigen", "zlib", "libpng", "freetype", "libdxfrw", "pixman", "cairo")]),
 ]
 
 def fetch(url, commit, folder, only=()):
@@ -90,16 +94,21 @@ def bridges(top):
     if not os.path.exists(python): venv.create(env, with_pip=True)
     subprocess.run([python, "-m", "pip", "install", "-q", "--only-binary", ":all:", "libigl==2.6.3", "numpy", "psutil"], check=True)
     for url, digest, folder, drop, part in ARCHIVES: unpack(url, digest, os.path.join(sources, folder), drop, part)
-    for url, commit, folder in REPOSITORIES:
+    for url, commit, folder, parts in REPOSITORIES:
         fetch(GITHUB + url, commit, os.path.join(sources, folder))
-        subprocess.run(["git", "-C", os.path.join(sources, folder), "submodule", "update", "-q", "--init", "--depth", "1"], check=True)
-    subprocess.run(["cmake", "-S", os.path.join(HERE, "bridges"), "-B", out, "-DSOURCES=" + sources.replace("\\", "/"), "-DCMAKE_BUILD_TYPE=Release"], check=True)
+        if parts: subprocess.run(["git", "-C", os.path.join(sources, folder), "submodule", "update", "-q", "--init", "--depth", "1", "--", *parts], check=True)
+    slashes = lambda p: p.replace("\\", "/")
+    subprocess.run(["cmake", "-S", os.path.join(HERE, "bridges"), "-B", out, "-DSOURCES=" + slashes(sources), "-DCMAKE_BUILD_TYPE=Release"], check=True)
+    # SolveSpace wants to be the top project, so it gets our bridge as an addition.
+    apart = os.path.join(top, "solvespace-build")
+    subprocess.run(["cmake", "-S", os.path.join(sources, "solvespace"), "-B", apart, "-DCMAKE_BUILD_TYPE=Release", "-DENABLE_GUI=OFF", "-DENABLE_CLI=ON", "-DENABLE_TESTS=OFF",
+                    "-DCMAKE_POSITION_INDEPENDENT_CODE=ON", "-DCMAKE_PROJECT_solvespace_INCLUDE=" + slashes(os.path.join(HERE, "bridges", "solvespace.cmake"))], check=True)
     ready = os.path.join(top, "bridges")
     os.makedirs(ready, exist_ok=True)
-    for target in ("corefine", "nef", "geogram_bridge", "cherchi", "sisl_bridge"):
-        try: subprocess.run(["cmake", "--build", out, "--config", "Release", "--target", target, "-j", os.environ.get("BUILD_JOBS", "3")], check=True)
+    for target in ("corefine", "nef", "geogram_bridge", "cherchi", "sisl_bridge", "gotools_bridge", "solvespace_bridge"):
+        try: subprocess.run(["cmake", "--build", apart if target == "solvespace_bridge" else out, "--config", "Release", "--target", target, "-j", os.environ.get("BUILD_JOBS", "3")], check=True)
         except subprocess.CalledProcessError as e: print(f"{target}: NOT built: {e}", flush=True)
-    for place in (out, os.path.join(sources, "cgal", "auxiliary", "gmp", "bin")):
+    for place in (out, apart, os.path.join(sources, "cgal", "auxiliary", "gmp", "bin")):
         for folder, _, files in os.walk(place):
             for f in files:
                 if f.endswith((".dll", ".so")) and "debug" not in folder.lower(): shutil.copy(os.path.join(folder, f), ready)

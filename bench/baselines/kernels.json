@@ -113,6 +113,12 @@
     }],
     "threads": true
   },
+  "keel": {
+    "title": "keel 0.1 (f8b68bb)",
+    "licence": "GPL-3.0-or-later",
+    "runner": "keel",
+    "threads": false
+  },
   "vcad": {
     "title": "vcad-kernel 0.10.0",
     "licence": "MIT",
@@ -178,6 +184,21 @@
     "title": "SISL 4.7 (3eab298)",
     "licence": "AGPL-3.0",
     "program": ["{rivals}/python/{scripts}/python{exe}", "{here}/splines.py"],
+    "settings": {"BENCH_KERNEL": "sisl", "BENCH_BRIDGES": "{rivals}/bridges"},
+    "threads": false
+  },
+  "gotools": {
+    "title": "GoTools 5.0 (084589a)",
+    "licence": "AGPL-3.0",
+    "program": ["{rivals}/python/{scripts}/python{exe}", "{here}/splines.py"],
+    "settings": {"BENCH_KERNEL": "gotools", "BENCH_BRIDGES": "{rivals}/bridges"},
+    "threads": false
+  },
+  "solvespace": {
+    "title": "SolveSpace (1afc496)",
+    "licence": "GPL-3.0-or-later",
+    "measures_to": 0.01,
+    "program": ["{rivals}/python/{scripts}/python{exe}", "{here}/solvespace.py"],
     "settings": {"BENCH_BRIDGES": "{rivals}/bridges"},
     "threads": false
   }

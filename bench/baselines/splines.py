@@ -1,16 +1,16 @@
-"""SISL, SINTEF's library for splines, on the bare surfaces of C24. Usage: see pybench.py.
+"""SISL and GoTools, SINTEF's libraries for splines, on the bare surfaces of C24. Usage: see pybench.py.
 
-BENCH_BRIDGES is the folder with the library that bridges/CMakeLists.txt builds.
+BENCH_KERNEL is `sisl` or `gotools`, and BENCH_BRIDGES is the folder with the libraries that bridges/CMakeLists.txt builds.
 """
 import ctypes, os, sys
 import numpy as np
 from common import FLAT, GREVILLE
 from pybench import Kernel, aside, run
 
-class Sisl(Kernel):
-    def __init__(self):
+class Splines(Kernel):
+    def __init__(self, name):
         folder = os.path.abspath(os.environ.get("BENCH_BRIDGES", "."))
-        lib = self.lib = ctypes.CDLL(os.path.join(folder, {"nt": "sisl_bridge.dll", "posix": "libsisl_bridge.so"}[os.name]))
+        lib = self.lib = ctypes.CDLL(os.path.join(folder, {"nt": f"{name}_bridge.dll", "posix": f"lib{name}_bridge.so"}[os.name]))
         lib.cross.restype = ctypes.c_void_p
         lib.cross.argtypes = [ctypes.c_void_p] * 3 + [ctypes.c_double]
         lib.sample.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_int, ctypes.c_void_p]
@@ -34,4 +34,4 @@ class Sisl(Kernel):
             return out
         return aside(read)
 
-if __name__ == "__main__": run(Sisl(), sys.argv[1:])
+if __name__ == "__main__": run(Splines(os.environ["BENCH_KERNEL"]), sys.argv[1:])

@@ -55,7 +55,7 @@ A part of it runs with, for example, `python run_all.py --kernels heartwood,occt
 | `common.py` | The random numbers, the pairs and the reference integrals |
 | `pybench.py` | Measures a kernel that has a Python interface |
 | `occt.py`, `manifold_bench.py`, `mesh_kernels.py` | OpenCASCADE, Manifold, and the other mesh kernels |
-| `splines.py` | SISL, which has no solids and only joins the spline case C24 |
+| `splines.py`, `solvespace.py` | SISL and GoTools, which have no solids and only join the spline case C24, and SolveSpace |
 | `bridges/` | The bridges from Python to the kernels in C and C++ |
 | `protocol/` | Lets the adapters of the brep-conformance suite run our cases |
 | `runners/` | Programs for the Rust kernels that have no such adapter |
