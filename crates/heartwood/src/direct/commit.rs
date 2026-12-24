@@ -6,7 +6,7 @@ use super::web::{NONE, Web};
 use crate::TOL;
 use crate::bvh::Index;
 use crate::math::Aabb;
-use crate::topo::{Body, Edge, EdgeUse, Face, FaceId, Fin, Loop, VertId, Vertex};
+use crate::topo::{Body, EdgeUse, Face, FaceId, Fin, Loop, VertId};
 use smallvec::{SmallVec, smallvec};
 use std::sync::Arc;
 
@@ -65,11 +65,12 @@ impl Web<'_> {
             let p = k.p.expect("a solved web");
             let tol = if off > FIT { off } else { 0.0 };
             if k.id.is_none() {
-                k.id = VertId(out.verts.push(Vertex { p, tol }));
+                k.id = out.add_vertex_tol(p, tol);
             } else if let Some(v) = out.verts.get(k.id.0)
                 && (v.p != p || v.tol < tol)
             {
-                *out.verts.get_mut(k.id.0).unwrap() = Vertex { p, tol };
+                let v = out.verts.get_mut(k.id.0).unwrap();
+                (v.p, v.tol) = (p, tol);
             }
         }
         shared
@@ -133,7 +134,7 @@ impl Web<'_> {
             if !link.live {
                 *fresh = true;
                 if link.id.is_some() {
-                    out.edges.remove(link.id.0);
+                    out.remove_edge(link.id);
                 }
                 continue;
             }
@@ -158,13 +159,17 @@ impl Web<'_> {
             ];
             let Some(old) = old else {
                 *fresh = true;
-                self.edges[e].id = crate::topo::EdgeId(out.edges.push(Edge { geom, v, uses }));
+                let id = out.add_edge(geom, v);
+                out.edges.get_mut(id.0).unwrap().uses = uses;
+                self.edges[e].id = id;
                 continue;
             };
             let same_uses = uses.iter().all(|u| old.uses.contains(u));
             *fresh = !Arc::ptr_eq(&geom, &old.geom);
             if *fresh || v != old.v || !same_uses {
-                *out.edges.get_mut(link.id.0).unwrap() = Edge { geom, v, uses };
+                let edge = out.edges.get_mut(link.id.0).unwrap();
+                (edge.geom, edge.uses) = (geom, uses);
+                edge.v = v;
             }
         }
         new
