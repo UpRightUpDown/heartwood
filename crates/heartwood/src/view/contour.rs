@@ -102,6 +102,22 @@ impl Net {
             sign(v.map(|(i, j)| self.at(i, j + 1) - self.at(i, j)), noise),
         ]
     }
+    /// Bounds on the size of the two derivatives, the least one zero where the sign changes.
+    fn steep(&self, noise: f64) -> [(f64, f64); 2] {
+        let (n, m) = (self.n, self.m);
+        let bounds = |deg: usize, it: &mut dyn Iterator<Item = f64>| {
+            let (lo, hi) =
+                it.fold((f64::INFINITY, f64::NEG_INFINITY), |r, x| (r.0.min(x), r.1.max(x)));
+            let least = if lo > noise { lo } else if hi < -noise { -hi } else { 0.0 };
+            (least * deg as f64, lo.abs().max(hi.abs()) * deg as f64)
+        };
+        let mut u = (0..=m).flat_map(|j| (0..n).map(move |i| (i, j)));
+        let mut v = (0..m).flat_map(|j| (0..=n).map(move |i| (i, j)));
+        [
+            bounds(n, &mut u.by_ref().map(|(i, j)| self.at(i + 1, j) - self.at(i, j))),
+            bounds(m, &mut v.by_ref().map(|(i, j)| self.at(i, j + 1) - self.at(i, j))),
+        ]
+    }
     /// The halves of the net along one parameter.
     fn halves(&self, axis: usize) -> (Net, Net) {
         let (mut a, mut b) = (self.clone(), self.clone());
@@ -427,22 +443,7 @@ pub(super) fn trace(f: &Arc<Free>, w: Vec3, region: &Aabb) -> Option<Vec<FreeRim
         let Some(net) = search.nets[k].clone() else { continue };
         let noise = 1e-15 * (net.n + net.m) as f64 * net.top();
         let patch = [k % counts[0], k / counts[0]];
-        // How long the patch is along both parameters, to split the longer side.
         let p = s.patch(patch[0], patch[1]);
-        let (nu, points) = (p.degree.0 + 1, p.points);
-        let at = |i: usize| {
-            let h = points[i];
-            Vec3::new(h[0], h[1], h[2]) / h[3]
-        };
-        let long = |ids: &mut dyn Iterator<Item = (usize, usize)>| {
-            ids.map(|(a, b)| at(a).dist(at(b))).sum::<f64>().max(1e-300)
-        };
-        let all = points.len();
-        let units = [
-            long(&mut (0..all).filter(|i| (i + 1) % nu != 0).map(|i| (i, i + 1)))
-                / (all / nu) as f64,
-            long(&mut (0..all - nu).map(|i| (i, i + nu))) / nu as f64,
-        ];
         let mut stack = vec![Cell { patch, lo: [0.0; 2], size: [1.0; 2], net }];
         let limit = steps + SHARE;
         while let Some(c) = stack.pop() {
@@ -453,27 +454,38 @@ pub(super) fn trace(f: &Arc<Free>, w: Vec3, region: &Aabb) -> Option<Vec<FreeRim
             if c.net.sign(noise) != 0 {
                 continue;
             }
+            let per = {
+                // Next to a place where the surface closes in a point, lengths differ much
+                // from cell to cell.
+                let at = |k: usize, r: (f64, f64)| {
+                    (r.0 + (r.1 - r.0) * (c.lo[k] + 0.5 * c.size[k]), (r.1 - r.0) * c.size[k])
+                };
+                let ((u, wu), (v, wv)) = (at(0, p.u), at(1, p.v));
+                let (_, du, dv) = s.d1(u, v);
+                [(du.norm() * wu).max(1e-300), (dv.norm() * wv).max(1e-300)]
+            };
             let [su, sv] = c.net.slopes(noise);
             if su != 0 || sv != 0 {
-                // A graph over the parameter whose own slope is the smaller one.
-                let steep = |axis: usize| {
-                    let (n, m) = (c.net.n, c.net.m);
-                    let d = if axis == 0 {
-                        c.net.at(n, m / 2) - c.net.at(0, m / 2)
-                    } else {
-                        c.net.at(n / 2, m) - c.net.at(n / 2, 0)
-                    };
-                    d.abs() / (units[axis] * c.size[axis])
+                // The least and the largest slope along both parameters, for steps of equal
+                // length on the surface.
+                let slope = c.net.steep(noise);
+                // A graph over one parameter is solved for the other one. That is only
+                // accurate where the slope along the other one is not much smaller.
+                let room = |axis: usize| {
+                    let o = 1 - axis;
+                    if [su, sv][o] == 0 {
+                        return 0.0;
+                    }
+                    (slope[o].0 / per[o]) / (slope[axis].1 / per[axis]).max(1e-300)
                 };
-                let axis = match (su != 0, sv != 0) {
-                    (true, true) => (steep(0) > steep(1)) as usize,
-                    (_, true) => 0,
-                    _ => 1,
-                };
-                search.graph(&c, axis, [su, sv][1 - axis] > 0)?;
-                continue;
+                let axis = (room(1) > room(0)) as usize;
+                let small = per[0].max(per[1]) < 100.0 * TOL;
+                if room(axis) > 0.1 || small && room(axis) > 0.0 {
+                    search.graph(&c, axis, [su, sv][1 - axis] > 0)?;
+                    continue;
+                }
             }
-            let axis = (c.size[0] * units[0] < c.size[1] * units[1]) as usize;
+            let axis = (per[0] < per[1]) as usize;
             if c.size[axis] < FINEST {
                 return None;
             }
