@@ -247,14 +247,14 @@ impl Job<'_> {
         // Where the corner of the face is wider than half a turn, the strip
         // ends inside the face, on the edge drawn on beyond the vertex.
         // This needs a corner to look at: next to a wall that was taken out, the
-        // edge can start somewhere else.
+        // two edges can start at different places.
         let wide = direct && {
             let t = if sp.end == 0 { s.geom.t0 } else { s.geom.t1 };
             let far = s.step(t).filter(|_| s.has_step_at(side));
-            let v = far.unwrap_or(self.body.vertex(s.v[sp.end]).p);
+            let v = far.unwrap_or(s.geom.curve.eval(t));
             let x = if u.end == 0 { edge.geom.t0 } else { edge.geom.t1 };
             edge.geom.curve.eval(x).dist(v) <= TOL
-                && leaves(self.body.edge(sp.edge), sp.end).dot(into(x, v)) < 0.0
+                && leaves(self.body.edge(sp.edge), sp.end).dot(into(x, v)) < -FLAT
         };
         let sign = if wide { 1.0 } else { -1.0 };
         let (t0, t1) = (s.geom.t0, s.geom.t1);

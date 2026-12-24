@@ -304,24 +304,33 @@ impl Strip {
                 // Along each profile, away from the edge and into the face.
                 let w1 = perp(n1) * perp(n1).dot(n2).signum() * side;
                 let w2 = perp(n2) * perp(n2).dot(n1).signum() * side;
-                let at = match c {
-                    Chamfer::Equal(d) => [pa.walk(q, w1, d), pb.walk(q, w2, d)],
-                    Chamfer::Setbacks(d, e) => [pa.walk(q, w1, d), pb.walk(q, w2, e)],
-                    Chamfer::Angle(d, angle) => {
-                        let c1 = pa.walk(q, w1, d);
-                        let (s, k) = sin_cos(angle);
-                        // From the contact back towards the edge, turned
-                        // towards the other face.
-                        let n = pa.normal(c1) * side;
-                        let back = perp(n) * perp(n).dot(q - c1).signum();
-                        let ray = back * k + n * s;
-                        let c2 = pb.meet(c1, ray, q).ok_or(too_large(None))?;
-                        [c1, c2]
-                    }
+                let cut = |c: Chamfer| {
+                    let at = match c {
+                        Chamfer::Equal(d) => [pa.walk(q, w1, d), pb.walk(q, w2, d)],
+                        Chamfer::Setbacks(d, e) => [pa.walk(q, w1, d), pb.walk(q, w2, e)],
+                        Chamfer::Angle(d, angle) => {
+                            let c1 = pa.walk(q, w1, d);
+                            let (s, k) = sin_cos(angle);
+                            // From the contact back towards the edge, turned
+                            // towards the other face.
+                            let n = pa.normal(c1) * side;
+                            let back = perp(n) * perp(n).dot(q - c1).signum();
+                            [c1, pb.meet(c1, back * k + n * s, q)?]
+                        }
+                    };
+                    // The far side of a round face would come before the
+                    // contact if the way to it led through the face.
+                    let way = at[1] - at[0];
+                    let clear = pa.normal(at[0]).dot(way) * side > 0.0
+                        && pb.normal(at[1]).dot(way) * side < 0.0;
+                    let round = matches!(path, Path::Circle { .. });
+                    (clear && !(round && at.iter().any(|c| c.x < -TOL))).then_some(at)
                 };
-                if matches!(path, Path::Circle { .. }) && at.iter().any(|c| c.x < -TOL) {
-                    return Err(too_large(None));
-                }
+                let limit = || match c {
+                    Chamfer::Equal(d) => largest(d, |d| cut(Chamfer::Equal(d)).is_some()),
+                    _ => None,
+                };
+                let at = cut(c).ok_or_else(|| too_large(limit()))?;
                 (at, None)
             }
         };

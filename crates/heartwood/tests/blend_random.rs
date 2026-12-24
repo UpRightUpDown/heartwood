@@ -7,6 +7,7 @@
 use heartwood::audit::{Rng, audit_body, winding};
 use heartwood::blend::{BlendError, Chamfer, chamfer, edge_faces, fillet, smooth_chain};
 use heartwood::boolean::{subtract, union};
+use heartwood::mass::volume;
 use heartwood::math::vec::{vec2, vec3};
 use heartwood::math::{Frame, Transform, Vec2, Vec3, sin_cos};
 use heartwood::primitives::*;
@@ -310,19 +311,64 @@ fn run(seed: u64) -> Ran {
     if let Err(e) = audit_body(&c) {
         panic!("{}: {e}", what());
     }
+    // Blends of outer edges only take away, and blends of inner edges only add.
+    let convex: Vec<bool> = edges.iter().map(|&e| is_convex(&b, e)).collect();
+    let (no_less, no_more) = (!convex.contains(&true), !convex.contains(&false));
+    if no_more && volume(&c) > volume(&b) || no_less && volume(&c) < volume(&b) {
+        panic!("{}: volume from {} to {}", what(), volume(&b), volume(&c));
+    }
+    let (old, new) = (b.bbox(), c.bbox());
+    if no_more {
+        let room = old.grow(1e-6);
+        for (id, e) in c.edges() {
+            let g = &e.geom;
+            for k in 0..=8 {
+                let p = g.curve.eval(g.t0 + (g.t1 - g.t0) * k as f64 / 8.0);
+                if !room.contains(p) {
+                    panic!("{}: edge {} leaves the old body at {p:?}", what(), id.0);
+                }
+            }
+        }
+    }
     // Far from the edges nothing may change.
-    let bb = b.bbox();
+    let bb = old.union(new);
     let s = bb.size();
     // An angle against a curved face can lead to a long way on the other one.
     let reach = if angle { 20.0 } else { 4.0 } * size;
-    for _ in 0..60 {
-        let p = bb.min + vec3(s.x * d.r.unit(), s.y * d.r.unit(), s.z * d.r.unit());
-        let near = edges.iter().any(|&e| b.edge(e).geom.nearest(p).1 < reach);
-        if !near && (winding(&b, p) - winding(&c, p)).abs() > 1e-3 {
+    let mut any = || vec3(2.0 * d.r.unit() - 1.0, 2.0 * d.r.unit() - 1.0, 2.0 * d.r.unit() - 1.0);
+    for k in 0..90 {
+        let v = any();
+        let p = if k % 3 == 0 {
+            // Close to one of the edges, most often where the strip ends.
+            let g = &b.edge(edges[k % edges.len()]).geom;
+            let u = [0.0, 0.02, 0.5, 0.98, 1.0][k / 3 % 5];
+            g.curve.eval(g.t0 + (g.t1 - g.t0) * u) + v * (1.5 * size)
+        } else {
+            bb.center() + vec3(s.x * v.x, s.y * v.y, s.z * v.z) * 0.5
+        };
+        let (x, y) = (winding(&b, p), winding(&c, p));
+        if y.abs().min((y - 1.0).abs()) > 1e-3 {
+            panic!("{}: winds {y} times around {p:?}, {x} before", what());
+        }
+        if (x - y).abs() <= 1e-3 {
+            continue;
+        }
+        if !edges.iter().any(|&e| b.edge(e).geom.nearest(p).1 < reach) {
             panic!("{}: changed far away at {p:?}", what());
+        }
+        if y > x && no_more || y < x && no_less {
+            panic!("{}: from {x:.3} to {y:.3} at {p:?}", what());
         }
     }
     Ran::Good
+}
+
+/// Whether the body is on the inner side of the angle between the faces.
+fn is_convex(b: &Body, e: EdgeId) -> bool {
+    let [f, g] = edge_faces(b, e).unwrap();
+    let geom = &b.edge(e).geom;
+    let (p, d) = geom.curve.d1(geom.mid_param());
+    b.face(f).normal(p).cross(d).dot(b.face(g).normal(p)) < 0.0
 }
 
 /// The smallest distance between a blended edge and an edge that does not touch

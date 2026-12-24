@@ -79,7 +79,7 @@ impl SectionCurve {
     /// did.
     fn refine_end(&mut self, last: bool) -> bool {
         let n = self.nodes.len();
-        let (i, j) = if last { (n - 1, n - 2) } else { (0, 1) };
+        let i = if last { n - 1 } else { 0 };
         let p = self.nodes[i].p;
         let (na, nb) = (self.a.normal(p), self.b.normal(p));
         if na.cross(nb).norm() > 1e-6 {
@@ -93,7 +93,15 @@ impl SectionCurve {
         let gap = |t: Vec3| self.a.normal_curvature(p, t) - side * self.b.normal_curvature(p, t);
         let (qe, qf) = (gap(e), gap(f));
         let qm = gap((e + f).unit()) - 0.5 * (qe + qf);
-        let bend = self.a.max_curvature(p).max(self.b.max_curvature(p));
+        // How fast the surfaces bend at this place. The bound for a whole torus
+        // is of no use where its inside is narrow.
+        let near = |s: &Surface| match s {
+            Surface::Torus { f, minor, .. } => {
+                (1.0 / minor).max(1.0 / (p - f.o).reject(f.z).norm().max(1e-12))
+            }
+            _ => s.max_curvature(p),
+        };
+        let bend = near(&self.a).max(near(&self.b));
         let root = (qm * qm - qe * qf).max(0.0).sqrt();
         let turn = -qe / if qm < 0.0 { qm - root } else { qm + root };
         let reach = 2e-3 / bend * (root / bend).min(1.0);
@@ -101,9 +109,18 @@ impl SectionCurve {
             return false;
         }
         self.nodes[i].d = (e + f * turn).unit();
-        let len = (self.nodes[j].t - self.nodes[i].t).abs();
-        if len > 2.0 * reach {
-            let t = if last { self.nodes[i].t - reach } else { reach };
+        // Tracing towards such a point can leave many nodes in a small space.
+        let end = self.nodes[i];
+        let mut left = n;
+        self.nodes.retain(|m| {
+            let keep = m.t == end.t || (m.t - end.t).abs() > reach || left <= 2;
+            left -= !keep as usize;
+            keep
+        });
+        let n = self.nodes.len();
+        let j = if last { n - 2 } else { 1 };
+        if (self.nodes[j].t - end.t).abs() > 2.0 * reach {
+            let t = if last { end.t - reach } else { reach };
             let (h, dh, _) = self.guess(t);
             let (q, na, nb) = slide(&self.a, &self.b, h, dh);
             let x = na.cross(nb).unit();
