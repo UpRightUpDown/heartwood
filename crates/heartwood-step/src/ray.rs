@@ -29,8 +29,8 @@ pub struct Hit {
     pub t: f64,
 }
 
-/// The places where the line through `o` along `d` crosses a surface between
-/// the distances `near` and `far`. `None` when it touches the surface, or nearly
+/// The places where the line through `o` along the unit vector `d` crosses a
+/// surface between the distances `near` and `far`. `None` when it touches the surface, or nearly
 /// so.
 pub fn crossings(s: &NurbsSurface, o: Point, d: Vec3, (near, far): (f64, f64)) -> Option<Vec<Hit>> {
     let x = d.any_perp();

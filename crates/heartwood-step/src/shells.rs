@@ -55,9 +55,10 @@ impl<'a> Shell<'a> {
         around_all(&self.boxes)
     }
 
-    /// Where the line from `o` along `d` passes through the surfaces of faces.
-    /// `None` when that is not clear.
+    /// Where the line from `o` along the unit vector `d` passes through the
+    /// surfaces of faces. `None` when that is not clear.
     fn passes(&self, o: Point, d: Vec3, (near, far): (f64, f64)) -> Option<Vec<Pass>> {
+        debug_assert!((d.norm2() - 1.0).abs() < 1e-12);
         let line = Curve::Line { o, d };
         let slack = 1e-6 * self.size;
         let mut out = Vec::new();
@@ -127,7 +128,7 @@ impl<'a> Shell<'a> {
     fn outward(&self) -> Option<bool> {
         (self.size.is_finite() && self.size > 0.0).then_some(())?;
         // Lines close to places on the shell, all in different directions.
-        let mut d = Vec3::new(0.267, 0.535, 0.802);
+        let mut d = Vec3::new(0.267, 0.535, 0.802).unit();
         for k in 0..12 {
             let f = self.b.face(self.faces[7 * k % self.faces.len()]);
             let on = match f.fins().next() {

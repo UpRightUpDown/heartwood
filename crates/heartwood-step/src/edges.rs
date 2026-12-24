@@ -53,8 +53,9 @@ impl Follow<'_> {
     }
 }
 
-/// How far a curve is from two surfaces.
-fn distance(c: &Curve, t0: f64, t1: f64, faces: [&Surface; 2]) -> f64 {
+/// How far a curve is from two surfaces. The search ends early at a place that
+/// is further off than `enough`.
+fn distance(c: &Curve, t0: f64, t1: f64, faces: [&Surface; 2], enough: f64) -> f64 {
     let mut ts = Vec::new();
     params(c, t0, t1, &mut ts);
     let mut follow = faces.map(|s| Follow { s, uv: None });
@@ -64,7 +65,10 @@ fn distance(c: &Curve, t0: f64, t1: f64, faces: [&Surface; 2]) -> f64 {
         for f in &mut follow {
             let d = f.off(p);
             // A distance that is not a number must not look like none.
-            off = if d <= off { off } else { d };
+            if d.is_nan() || d > enough {
+                return d;
+            }
+            off = off.max(d);
         }
     }
     off
@@ -100,23 +104,27 @@ pub fn settle(
         if let Some(c) = section(c, t0, t1, a, b, ends) {
             return Ok(exact(c));
         }
-        let off = distance(c, t0, t1, faces);
+        let off = distance(c, t0, t1, faces, f64::INFINITY);
         return if off <= MAX_GAP {
             Ok(keep(off))
         } else {
             Err(off)
         };
     }
-    let off = distance(c, t0, t1, faces);
+    let off = distance(c, t0, t1, faces, EXACT);
     if off <= EXACT {
         return Ok(keep(off));
     }
-    if off > MAX_GAP || off.is_nan() {
-        return Err(off);
+    if off <= MAX_GAP
+        && let Some(c) = section(c, t0, t1, a, b, ends)
+    {
+        return Ok(exact(c));
     }
-    match section(c, t0, t1, a, b, ends) {
-        Some(c) => Ok(exact(c)),
-        None => Ok(keep(off)),
+    let off = distance(c, t0, t1, faces, f64::INFINITY);
+    if off <= MAX_GAP {
+        Ok(keep(off))
+    } else {
+        Err(off)
     }
 }
 

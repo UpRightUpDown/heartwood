@@ -7,6 +7,30 @@
 //! want a closed face to be cut open along a seam and want a vertex on every
 //! edge. The writer adds both, and the reader takes them away again.
 //!
+//! # Free-form faces
+//!
+//! B-spline surfaces and curves are written with their own control points,
+//! knots and weights. The kernel lets a surface reach a little beyond its
+//! border; the writer cuts that off where the face does not need it. An edge
+//! where two surfaces cross has no formula, so it becomes a B-spline that is
+//! within [`WriteOptions::tolerance`] of the exact curve.
+//!
+//! The reader takes all forms of B-splines, and surfaces that come from moving
+//! or turning a curve. A B-spline that is a plane, a line or a circle becomes
+//! one. What the kernel cannot hold in one piece is split: a face along the
+//! creases of its surface, an edge at the corners of its curve.
+//!
+//! An edge in a file is only close to its faces. Where the two surfaces cross
+//! at an angle, the reader works out the exact curve. Where they touch, it
+//! keeps the curve of the file, and [`Import::tolerances`] says how far off it
+//! is. A solid with an edge that is further off than a hundredth of a
+//! millimetre is left out, with a warning that says why.
+//!
+//! Not supported are offsets of free-form surfaces, and splines with control
+//! points more than 100 km away from the origin.
+//!
+//! # Example
+//!
 //! ```
 //! use heartwood::{math::Frame, primitives};
 //! let body = primitives::cylinder(&Frame::WORLD, 5.0, 20.0);

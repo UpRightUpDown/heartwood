@@ -657,15 +657,17 @@ fn chain(lines: &Lines, pieces: Vec<Piece>) -> Option<Loops> {
         let mut l = vec![pieces[first].u];
         let mut now = first;
         if pieces[first].from == NONE {
+            // A closed edge is a loop of its own.
             open.pop();
-        }
-        while pieces[first].from != NONE {
-            now = lines.next(&pieces[now], &pieces, &open)?;
-            open.retain(|&i| i != now);
-            if now == first {
-                break;
+        } else {
+            loop {
+                now = lines.next(&pieces[now], &pieces, &open)?;
+                open.retain(|&i| i != now);
+                if now == first {
+                    break;
+                }
+                l.push(pieces[now].u);
             }
-            l.push(pieces[now].u);
         }
         out.push(l);
     }

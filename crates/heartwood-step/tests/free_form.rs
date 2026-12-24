@@ -81,13 +81,7 @@ fn there_and_back(name: &str, a: &Body) -> Body {
 #[test]
 fn nurbs_bodies_come_back_with_the_same_volume_and_area() {
     for (name, b) in nurbs_parts() {
-        // `mass` still adds up rounding along an edge that runs down a column
-        // into a pole, and may take minutes for a wrong answer.
-        if name == "notched sphere" {
-            back(name, &b);
-        } else {
-            there_and_back(name, &b);
-        }
+        there_and_back(name, &b);
     }
 }
 
@@ -114,7 +108,7 @@ fn a_quilt_of_patches_comes_back() {
 fn moved_and_mirrored_bodies_come_back() {
     let mut rng = Rng(3);
     for (name, b) in nurbs_parts() {
-        for _ in 0..3 {
+        for _ in 0..40 {
             back(name, &b.transformed(&rng.pose()));
         }
     }
@@ -386,4 +380,19 @@ fn shapes_out_of_reach_of_the_accuracy_are_refused() {
     let w = &import.warnings[0];
     assert_eq!(w.kind, ErrorKind::Value);
     assert!(w.message.contains("too far away"), "{}", w.message);
+}
+
+#[test]
+fn offsets_of_free_form_surfaces_are_refused() {
+    let text = String::from_utf8(save("slab", &slab(1, Vec3::ZERO))).unwrap();
+    let at = text.find("=B_SPLINE_SURFACE_WITH_KNOTS(").unwrap();
+    let from = text[..at].rfind('#').unwrap();
+    let id = &text[from..at];
+    let file = format!("{}#99999{}", &text[..from], &text[at..]);
+    let offset = format!("{id}=OFFSET_SURFACE('',#99999,0.5,.F.);\n");
+    let import = read(&add(file.into_bytes(), &offset)).unwrap();
+    assert!(import.bodies.is_empty());
+    let w = &import.warnings[0];
+    assert_eq!(w.kind, ErrorKind::Unsupported);
+    assert!(w.message.contains("free-form"), "{}", w.message);
 }
