@@ -146,7 +146,13 @@ impl Look {
                 let e = q.reject(f.z).unit();
                 self.out * (q.dot(self.w) - major * e.dot(self.w)) - self.eps * minor
             }
-            Surface::Nurbs(_) => self.out * s.near_from(p, foot).1.dot(self.w) - self.eps,
+            Surface::Nurbs(f) => {
+                // The point is on the surface. The closest place near the last one can be on
+                // another part of it.
+                let uv = f.foot_of(p, *foot);
+                *foot = Some(uv);
+                self.out * f.near_at(p, uv).1.dot(self.w) - self.eps
+            }
         }
     }
 

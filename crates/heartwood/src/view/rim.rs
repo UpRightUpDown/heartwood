@@ -418,6 +418,9 @@ pub(super) fn rims<'a>(
         let turned = !front_on_left(s, look, w);
         on.iter_mut().for_each(|e| e.1 ^= turned);
         on.sort_by(|a, b| a.0.total_cmp(&b.0));
+        if std::env::var("TRACE").is_ok() {
+            eprintln!("outline of {id:?} closed {} tips {:?} turned {turned} parts {}: {:?}", w.closed, w.tips, w.parts.len(), on.iter().map(|e| (e.0, if e.1 { "leaves" } else { "enters" }, w.parts[(e.0 as usize).min(w.parts.len()-1)].0.nearest(e.2, w.parts[(e.0 as usize).min(w.parts.len()-1)].1, w.parts[(e.0 as usize).min(w.parts.len()-1)].2).1, e.2)).collect::<Vec<_>>());
+        }
         settle(&mut on, w.closed);
         let n = w.parts.len() as f64;
         if on.is_empty() {
