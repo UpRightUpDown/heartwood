@@ -607,7 +607,9 @@ pub fn audit_body(body: &Body) -> Result<(), AuditFailure> {
     let mut parts = vec![0.0; body.faces().map(|f| f.0.0 as usize + 1).max().unwrap_or(0)];
     let ids: Vec<FaceId> = body.faces().map(|f| f.0).collect();
     for (id, m) in ids.iter().copied().zip(map(&ids, 10_000, |&id| face_mass(body, id))) {
-        if m.area <= 0.0 {
+        // A face thinner than the tolerance can have any area next to zero.
+        let rim: f64 = body.face(id).fins().map(|x| body.edge(x.edge).geom.length_hint()).sum();
+        if m.area < -TOL * rim {
             return Err(AuditFailure::InsideOutFace(id, m.area));
         }
         area += m.area;

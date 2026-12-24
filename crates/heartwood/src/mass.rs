@@ -776,6 +776,9 @@ impl Integrand<12> for FlatCurve<'_> {
 
 fn plane_face(b: &Body, f: &Face, fr: &Frame, about: Point, size: f64, err: &mut f64) -> Sum {
     let h = (fr.o - about).dot(fr.z);
+    // Measured from a point of its own. Seen from afar, a tiny face is the difference
+    // of large numbers.
+    let near = f.fins().next().map_or(about, |x| b.edge(x.edge).geom.start());
     let flat = |v: Vec3| vec2(v.dot(fr.x), v.dot(fr.y));
     let mut s: Flat = [0.0; 6];
     for fin in f.fins() {
@@ -783,11 +786,11 @@ fn plane_face(b: &Body, f: &Face, fr: &Frame, about: Point, size: f64, err: &mut
         let sign = if fin.fwd { 1.0 } else { -1.0 };
         // Closes the sweep from the centre `m` to one from the origin.
         let fan = |s: &mut Flat, m: Vec2| {
-            triangle(s, flat(g.start() - about), m, sign);
-            triangle(s, m, flat(g.end() - about), sign);
+            triangle(s, flat(g.start() - near), m, sign);
+            triangle(s, m, flat(g.end() - near), sign);
         };
         let conic = |s: &mut Flat, f: &Frame, a: f64, b: f64| {
-            let (m, x, y) = (flat(f.o - about), flat(f.x) * a, flat(f.y) * b);
+            let (m, x, y) = (flat(f.o - near), flat(f.x) * a, flat(f.y) * b);
             if full_turn(g) {
                 let k = 0.25 * PI * x.cross(y) * sign;
                 let ds = 4.0 * k;
@@ -812,24 +815,24 @@ fn plane_face(b: &Body, f: &Face, fr: &Frame, about: Point, size: f64, err: &mut
         // conic nothing would be left, so that one is integrated in steps, as well
         // as its points are known.
         let reach = match &g.curve {
-            Curve::Circle { f, r } => r.max(f.o.dist(about)),
+            Curve::Circle { f, r } => r.max(f.o.dist(near)),
             Curve::Ellipse { f, a, b } | Curve::Hyperbola { f, a, b } => {
-                a.max(*b).max(f.o.dist(about))
+                a.max(*b).max(f.o.dist(near))
             }
-            Curve::Parabola { f, focal } => focal.max(f.o.dist(about)),
+            Curve::Parabola { f, focal } => focal.max(f.o.dist(near)),
             _ => 0.0,
         };
         let far = reach > FAR * size && !full_turn(g);
         match &g.curve {
             Curve::Line { o, d } => {
-                let (o, d) = (flat(*o - about), flat(*d));
+                let (o, d) = (flat(*o - near), flat(*d));
                 triangle(&mut s, o + d * g.t0, o + d * g.t1, sign);
             }
             c if far || matches!(c, Curve::Section(_) | Curve::Nurbs(_)) => {
                 let mut out = [0.0; 12];
                 let sc = scales(size, 0.0);
                 let sc = [sc[0], sc[1], sc[1], sc[2], sc[2], sc[2], 0.0, 0.0, 0.0, 0.0, 0.0, 0.0];
-                let mut fc = FlatCurve { c, f: fr, o: about };
+                let mut fc = FlatCurve { c, f: fr, o: near };
                 let aim = (TARGET.max(f64::EPSILON * reach / size), size);
                 integrate_edge(&mut fc, g, fin.fwd, None, &sc, aim, &mut out, err);
                 for i in 0..6 {
@@ -837,7 +840,7 @@ fn plane_face(b: &Body, f: &Face, fr: &Frame, about: Point, size: f64, err: &mut
                 }
             }
             Curve::Circle { f, r } if full_turn(g) && f.z.dot(fr.z).abs() > 1.0 - 1e-15 => {
-                let m = flat(f.o - about);
+                let m = flat(f.o - near);
                 let a = PI * r * r * sign * f.z.dot(fr.z);
                 let q = 0.25 * r * r;
                 s[0] += a;
@@ -850,7 +853,7 @@ fn plane_face(b: &Body, f: &Face, fr: &Frame, about: Point, size: f64, err: &mut
             Curve::Circle { f, r } => conic(&mut s, f, *r, *r),
             Curve::Ellipse { f, a, b } => conic(&mut s, f, *a, *b),
             Curve::Hyperbola { f, a, b } => {
-                let (m, x, y) = (flat(f.o - about), flat(f.x) * *a, flat(f.y) * *b);
+                let (m, x, y) = (flat(f.o - near), flat(f.x) * *a, flat(f.y) * *b);
                 let (s0, c0, s1, c1) = (sinh(g.t0), cosh(g.t0), sinh(g.t1), cosh(g.t1));
                 let half = 0.5 * (g.t1 - g.t0);
                 let sc = 0.5 * (s1 * c1 - s0 * c0);
@@ -861,7 +864,7 @@ fn plane_face(b: &Body, f: &Face, fr: &Frame, about: Point, size: f64, err: &mut
             }
             Curve::Parabola { f, focal } => {
                 // m + y t + x t^2, swept at the rate t^2 (y cross x).
-                let (m, x, y) = (flat(f.o - about), flat(f.x) * (0.25 / focal), flat(f.y));
+                let (m, x, y) = (flat(f.o - near), flat(f.x) * (0.25 / focal), flat(f.y));
                 let p = |n: i32| {
                     let pow = |t: f64| (0..n).fold(1.0, |a, _| a * t);
                     (pow(g.t1) - pow(g.t0)) / n as f64
@@ -872,7 +875,10 @@ fn plane_face(b: &Body, f: &Face, fr: &Frame, about: Point, size: f64, err: &mut
             Curve::Section(_) | Curve::Nurbs(_) => unreachable!(),
         }
     }
-    let [a, x, y, xx, xy, yy] = s;
+    let ([a, x, y, xx, xy, yy], to) = (s, flat(near - about));
+    let (xx, xy) = (xx + (2.0 * x + a * to.x) * to.x, xy + x * to.y + (y + a * to.y) * to.x);
+    let yy = yy + (2.0 * y + a * to.y) * to.y;
+    let (x, y) = (x + a * to.x, y + a * to.y);
     [
         a,
         h * a,
