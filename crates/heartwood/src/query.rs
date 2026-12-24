@@ -1132,6 +1132,37 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_point_in_line_with_square_holes_is_found_in_any_position() {
+        // Sides of the holes run along the columns of the face, some of them
+        // to the last bit and some all but.
+        use crate::boolean::subtract;
+        use crate::primitives::block;
+        let holes = [(3.0, 3.0), (9.0, 3.0), (9.0, 0.0)];
+        let mut r = Rng::new(7);
+        for _ in 0..100 {
+            let mut d = || vec3(r.unit() - 0.5, r.unit() - 0.5, r.unit() - 0.5);
+            let w = Frame::from_zx(d() * 200.0, d(), d());
+            let at = |x: f64, y: f64, z: f64| w.o + w.x * x + w.y * y + w.z * z;
+            let mut b = block(&w.at(at(-1.0, -1.0, 0.0)), vec3(12.0, 6.0, 2.0));
+            for (x, y) in holes {
+                let pin = block(&w.at(at(x, y, -1.0)), vec3(1.0, 1.0, 4.0));
+                b = subtract(&b, &pin).unwrap();
+            }
+            let low = |f: &crate::topo::Face| {
+                f.surface.is_plane() && f.surface.dist(w.o).abs() < 1e-9 && f.loops.len() == 4
+            };
+            let (id, _) = b.faces().find(|f| low(f.1)).unwrap();
+            for i in 0..11 * 5 {
+                let (x, y) = ((i % 11) as f64, (i / 11) as f64);
+                let on = |h: &(f64, f64)| (0.0..=1.0).contains(&(x - h.0)) && (0.0..=1.0).contains(&(y - h.1));
+                let loc = b.chart(id).locate(at(x, y, 0.0), 1e-7);
+                assert_eq!(holes.iter().any(on), matches!(loc, Loc::On { .. }), "{x} {y} {loc:?}");
+                assert_ne!(loc, Loc::Out, "{x} {y}");
+            }
+        }
+    }
+
+    #[test]
     fn answers_follow_edits() {
         // Balls come and go, with questions in between that build the index.
         let at = |i: usize| vec3(3.0 * (i % 7) as f64, 3.0 * (i / 7) as f64, 0.0);

@@ -1,6 +1,7 @@
 //! Surfaces. Analytic surfaces carry a true signed distance, which is what the
 //! intersection and boolean code works with.
 
+use super::Mover;
 use super::free::Free;
 use super::nurbs::NurbsSurface;
 use crate::math::{Aabb, Frame, Point, Transform, Vec2, Vec3, asin, atan2, sin_cos, sq, wrap_angle};
@@ -359,6 +360,13 @@ impl Surface {
     /// The surface after a transform, and whether its natural normal now
     /// points the other way. Analytic normals always follow the geometry.
     pub fn transformed(&self, t: &Transform) -> (Surface, bool) {
+        self.moved(&mut Mover::new(t))
+    }
+
+    /// The same, sharing free-form surfaces with everything else that goes
+    /// through this mover.
+    pub(crate) fn moved(&self, m: &mut Mover) -> (Surface, bool) {
+        let t = m.t;
         let fr = |f: &Frame| {
             let (x, z) = (t.dir(f.x), t.dir(f.z));
             Frame { o: t.point(f.o), x, y: z.cross(x), z }
@@ -375,7 +383,8 @@ impl Surface {
                 Surface::Torus { f: fr(f), major: major * s, minor: minor * s }
             }
             Surface::Nurbs(s) => {
-                return (Surface::Nurbs(Arc::new(s.transformed(t))), t.is_mirror());
+                let new = m.free.find(s).unwrap_or_else(|| m.free.keep(s, s.transformed(t)));
+                return (Surface::Nurbs(new), t.is_mirror());
             }
         };
         (out, false)

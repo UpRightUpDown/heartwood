@@ -6,7 +6,7 @@
 //! a smooth, deterministic parametrisation of the true intersection, so there
 //! is no approximation error for later operations to build on.
 
-use super::Surface;
+use super::{Mover, Surface};
 use crate::math::poly::{find_root, find_root_to};
 use super::free::between;
 use crate::intersect::free::FreeLine;
@@ -397,9 +397,16 @@ impl SectionCurve {
     }
 
     pub fn transformed(&self, tr: &Transform) -> SectionCurve {
+        self.moved(&mut Mover::new(tr))
+    }
+
+    /// The same, sharing free-form surfaces with everything else that goes
+    /// through this mover.
+    pub(crate) fn moved(&self, m: &mut Mover) -> SectionCurve {
+        let (a, b, tr) = (self.a.moved(m).0, self.b.moved(m).0, m.t);
         SectionCurve {
-            a: self.a.transformed(tr).0,
-            b: self.b.transformed(tr).0,
+            a,
+            b,
             nodes: self
                 .nodes
                 .iter()
