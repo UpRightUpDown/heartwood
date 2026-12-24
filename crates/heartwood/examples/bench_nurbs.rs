@@ -13,7 +13,7 @@ fn time(name: &str, calls: usize, mut run: impl FnMut()) {
     let mut best = f64::INFINITY;
     let start = Instant::now();
     let mut runs = 0;
-    while runs < 15 || start.elapsed().as_millis() < 500 {
+    while runs < 15 || start.elapsed().as_millis() < 200 {
         let start = Instant::now();
         run();
         best = best.min(start.elapsed().as_nanos() as f64 / calls as f64);

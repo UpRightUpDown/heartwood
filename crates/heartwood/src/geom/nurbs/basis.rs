@@ -3,6 +3,7 @@
 //! Each kernel is written once with the degree as an argument, and called with
 //! constant degrees for the common cases so that the compiler unrolls it.
 
+use super::knots::mix;
 use super::{Hom, MAX_DEGREE};
 
 const CAP: usize = MAX_DEGREE + 1;
@@ -189,14 +190,22 @@ pub(super) static BINOMIAL: [[f64; 2 * CAP]; 2 * CAP] = {
     t
 };
 
-/// Halves a line of Bezier control points that starts at `at` and advances by
-/// `stride`. `net` keeps the second half and `first` receives the first half.
-pub(super) fn halve(net: &mut [Hom], first: &mut [Hom], at: usize, stride: usize, degree: usize) {
+/// Splits a line of Bezier control points at the position `x`. The line starts
+/// at `at` and advances by `stride`. `net` keeps the second part and `first`
+/// receives the first part.
+pub(super) fn split(
+    net: &mut [Hom],
+    first: &mut [Hom],
+    at: usize,
+    stride: usize,
+    degree: usize,
+    x: f64,
+) {
     for k in 0..=degree {
         first[at + k * stride] = net[at];
         for i in 0..degree - k {
-            let (a, b) = (net[at + i * stride], net[at + (i + 1) * stride]);
-            net[at + i * stride] = std::array::from_fn(|l| 0.5 * (a[l] + b[l]));
+            let i = at + i * stride;
+            net[i] = mix(&net[i], &net[i + stride], x);
         }
     }
 }
@@ -204,12 +213,10 @@ pub(super) fn halve(net: &mut [Hom], first: &mut [Hom], at: usize, stride: usize
 /// Control points of the part of a Bezier line between `x0` and `x1`, written
 /// back in place.
 pub(super) fn clip(net: &mut [Hom], at: usize, stride: usize, degree: usize, x0: f64, x1: f64) {
-    let mix =
-        |a: Hom, b: Hom, t: f64| -> Hom { std::array::from_fn(|l| a[l] * (1.0 - t) + b[l] * t) };
     if x1 < 1.0 {
         for k in 1..=degree {
             for i in (k..=degree).rev() {
-                net[at + i * stride] = mix(net[at + (i - 1) * stride], net[at + i * stride], x1);
+                net[at + i * stride] = mix(&net[at + (i - 1) * stride], &net[at + i * stride], x1);
             }
         }
     }
@@ -217,7 +224,7 @@ pub(super) fn clip(net: &mut [Hom], at: usize, stride: usize, degree: usize, x0:
         let x = x0 / x1.min(1.0);
         for k in 1..=degree {
             for i in 0..=degree - k {
-                net[at + i * stride] = mix(net[at + i * stride], net[at + (i + 1) * stride], x);
+                net[at + i * stride] = mix(&net[at + i * stride], &net[at + (i + 1) * stride], x);
             }
         }
     }

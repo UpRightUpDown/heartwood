@@ -12,7 +12,7 @@
 //! 2. `F` curves upwards and its slope at the point found is zero. This settles
 //!    the piece that holds the answer.
 //!
-//! A piece that passes neither test is halved. Curves are pieces of degree zero
+//! A piece that passes neither test is cut in two. Curves are pieces of degree zero
 //! in `v`.
 
 use super::Hom;
@@ -148,7 +148,7 @@ impl<'a> Search<'a> {
             }
             match self.settle(piece, at, slack) {
                 None => self.nets.truncate(at),
-                Some((split_v, near)) => self.halve(piece, at, split_v, near),
+                Some((split_v, near)) => self.split(piece, at, split_v, near),
             }
         }
     }
@@ -309,20 +309,8 @@ impl<'a> Search<'a> {
         if bend.drop(0.0, 0.0) > floor {
             return false;
         }
-        let place = |t: f64, (a, b): (f64, f64), period: f64| {
-            if b <= a {
-                return 0.0;
-            }
-            let gap = |t: f64| (a - t).max(t - b).max(0.0);
-            let t = [t - period, t + period]
-                .into_iter()
-                .fold(t, |x, y| if gap(y) < gap(x) { y } else { x });
-            ((t - a) / (b - a)).clamp(0.0, 1.0)
-        };
-        let (x, y) = (
-            place(foot.u, piece.u, self.period.0),
-            place(foot.v, piece.v, self.period.1),
-        );
+        let x = place(foot.u, piece.u, self.period.0);
+        let y = place(foot.v, piece.v, self.period.1);
         let (f, gu, gv) = self.value(at, (x, y));
         // At an edge of the piece a slope that rises inwards does no harm.
         let inward = |g: f64, x: f64| {
@@ -335,16 +323,23 @@ impl<'a> Search<'a> {
         f - bend.drop(inward(gu, x), inward(gv, y)) >= -floor
     }
 
-    /// Replaces the last piece by its two halves, the more promising one last.
-    fn halve(&mut self, piece: Piece, at: usize, split_v: bool, near: (f64, f64)) {
+    /// Replaces the last piece by two parts, the more promising one last.
+    ///
+    /// Cutting through the best point found makes `F` start from zero with no
+    /// slope in both parts, so that its coefficients are more often positive.
+    /// Without such a point the cut is in the middle.
+    fn split(&mut self, piece: Piece, at: usize, split_v: bool, near: (f64, f64)) {
         let (p, q) = self.degree;
-        let middle = |(a, b): (f64, f64)| {
-            let m = 0.5 * (a + b);
-            (m > a && m < b).then_some(m)
+        let cut = |(a, b): (f64, f64), foot: f64, period: f64| {
+            let x = place(foot, (a, b), period);
+            let x = if (0.05..=0.95).contains(&x) { x } else { 0.5 };
+            let t = a * (1.0 - x) + b * x;
+            (t > a && t < b).then_some((x, t))
         };
-        let (mu, mv) = (middle(piece.u), middle(piece.v));
-        let split_v = (split_v && mv.is_some()) || mu.is_none();
-        let Some(mid) = (if split_v { mv } else { mu }) else {
+        let cut_u = cut(piece.u, self.best.u, self.period.0);
+        let cut_v = cut(piece.v, self.best.v, self.period.1);
+        let split_v = (split_v && cut_v.is_some()) || cut_u.is_none();
+        let Some((x, t)) = (if split_v { cut_v } else { cut_u }) else {
             // Too small to divide: the parameters have no more digits.
             self.nets.truncate(at);
             return;
@@ -353,24 +348,36 @@ impl<'a> Search<'a> {
         self.nets.extend_from_within(at..);
         let (net, first) = self.nets[at..].split_at_mut(size);
         let (mut low, mut high) = (piece, piece);
-        let x = if split_v {
+        let near = if split_v {
             for i in 0..=p {
-                basis::halve(net, first, i, p + 1, q);
+                basis::split(net, first, i, p + 1, q, x);
             }
-            (low.v.1, high.v.0) = (mid, mid);
+            (low.v.1, high.v.0) = (t, t);
             near.1
         } else {
             for j in 0..=q {
-                basis::halve(net, first, j * (p + 1), 1, p);
+                basis::split(net, first, j * (p + 1), 1, p, x);
             }
-            (low.u.1, high.u.0) = (mid, mid);
+            (low.u.1, high.u.0) = (t, t);
             near.0
         };
-        if x > 0.5 {
+        if near > x {
             net.swap_with_slice(first);
             self.stack.extend([low, high]);
         } else {
             self.stack.extend([high, low]);
         }
     }
+}
+
+/// The position from 0 to 1 in the range `(a, b)` that is nearest to `t`, or to
+/// `t` moved by one period.
+fn place(t: f64, (a, b): (f64, f64), period: f64) -> f64 {
+    if b <= a {
+        return 0.0;
+    }
+    let gap = |t: f64| (a - t).max(t - b).max(0.0);
+    let nearer = |x: f64, y: f64| if gap(y) < gap(x) { y } else { x };
+    let t = nearer(nearer(t, t - period), t + period);
+    ((t - a) / (b - a)).clamp(0.0, 1.0)
 }
