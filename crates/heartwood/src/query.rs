@@ -1,0 +1,707 @@
+//! Rays, point classification and closest points.
+//!
+//! A ray against a face is solved exactly on the surface and then located in
+//! the face. A hit on an edge, or one where the ray barely crosses the surface,
+//! is never taken at face value: [`contains`] tries another direction, and
+//! [`ray`] works out from points before and after such a hit whether the ray
+//! really goes in or out there.
+
+use crate::TOL;
+use crate::geom::{Curve, Surface};
+use crate::intersect::{curve_surface, surfaces::line_quadric};
+use crate::math::{Aabb, Point, Vec3, sin_cos, vec::vec3};
+use crate::topo::{Body, EdgeGeom, EdgeId, FaceId, Loc, VertId};
+use smallvec::SmallVec;
+use std::cell::Cell;
+
+/// A place where a ray goes into or out of a body.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct RayHit {
+    /// The hit is at `o + d t`.
+    pub t: f64,
+    pub face: FaceId,
+    pub p: Point,
+    /// True when the ray goes from outside to inside here.
+    pub enters: bool,
+}
+
+/// Where a point lies relative to a body.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Side {
+    In,
+    Out,
+    /// On the boundary. On an edge or vertex, the face with the lowest number.
+    On(FaceId),
+}
+
+/// A face, edge or vertex.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Entity {
+    Face(FaceId),
+    Edge(EdgeId),
+    Vertex(VertId),
+}
+
+/// The point of a body's boundary closest to a given point.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Closest {
+    pub p: Point,
+    pub on: Entity,
+    pub dist: f64,
+}
+
+/// A ray that crosses a surface at a smaller sine than this is tangent to it.
+const GRAZE: f64 = 1e-6;
+
+/// A half line with a unit direction, prepared for box tests.
+struct Ray {
+    o: Point,
+    d: Vec3,
+    inv: Vec3,
+    pad: f64,
+}
+
+impl Ray {
+    fn new(o: Point, d: Vec3, pad: f64) -> Ray {
+        // Large but finite, so that no product below is undefined.
+        let inv = |x: f64| if x.abs() < 1e-200 { 1e200 } else { 1.0 / x };
+        Ray { o, d, inv: vec3(inv(d.x), inv(d.y), inv(d.z)), pad }
+    }
+
+    /// Where the ray gets into the padded box, infinite when it misses it.
+    #[inline]
+    fn enter(&self, b: &Aabb) -> f64 {
+        let (mut t0, mut t1) = (-self.pad, f64::INFINITY);
+        let mut clip = |lo: f64, hi: f64, o: f64, inv: f64| {
+            let (a, b) = ((lo - self.pad - o) * inv, (hi + self.pad - o) * inv);
+            t0 = t0.max(a.min(b));
+            t1 = t1.min(a.max(b));
+        };
+        clip(b.min.x, b.max.x, self.o.x, self.inv.x);
+        clip(b.min.y, b.max.y, self.o.y, self.inv.y);
+        clip(b.min.z, b.max.z, self.o.z, self.inv.z);
+        if t0 <= t1 { t0 } else { f64::INFINITY }
+    }
+}
+
+/// A hit on one face.
+#[derive(Clone, Copy, Debug)]
+struct Raw {
+    t: f64,
+    p: Point,
+    face: FaceId,
+    /// Cosine between the ray and the outward normal.
+    k: f64,
+    /// Inside the face and not tangent.
+    clean: bool,
+}
+
+/// Finds where a ray meets one face, at `from` or later.
+fn meet(body: &Body, id: FaceId, ray: &Ray, from: f64, mut emit: impl FnMut(Raw)) {
+    let face = body.face(id);
+    let bb = body.face_bbox(id).grow(TOL);
+    let mut hit = |t: f64, touch: bool| {
+        let p = ray.o + ray.d * t;
+        if t < from || !bb.contains(p) {
+            return;
+        }
+        let k = ray.d.dot(face.normal(p));
+        let clean = match body.chart(id).locate(p, TOL) {
+            Loc::Out => return,
+            Loc::In => !touch && k.abs() > GRAZE,
+            Loc::On { .. } => false,
+        };
+        emit(Raw { t, p, face: id, k, clean });
+    };
+    match &face.surface {
+        s @ Surface::Torus { f, major, minor } => {
+            // Only the stretch near the torus matters.
+            let (m, r) = ((f.o - ray.o).dot(ray.d), 1.01 * (major + minor));
+            let near2 = (ray.o + ray.d * m).dist2(f.o);
+            if near2 < r * r {
+                let line = Curve::Line { o: ray.o + ray.d * m, d: ray.d };
+                let h = (r * r - near2).sqrt();
+                for z in curve_surface(&line, -h, h, s, 1e-10).points() {
+                    hit(m + z.t, !z.crosses());
+                }
+            }
+        }
+        s => {
+            for t in line_quadric(ray.o, ray.d, s) {
+                hit(t, false);
+            }
+        }
+    }
+}
+
+/// Every place where the half line from `o` along `d` goes into or out of the
+/// body, in order. `d` can have any length. A face that `o` lies on counts as
+/// hit at `t = 0`. Places where the ray only touches the body are left out.
+pub fn ray(body: &Body, o: Point, d: Vec3) -> Vec<RayHit> {
+    let len = d.norm();
+    let Some(unit) = d.try_unit() else { return Vec::new() };
+    let r = Ray::new(o, unit, TOL);
+    let mut raw: SmallVec<[Raw; 16]> = SmallVec::new();
+    body.index.visit(
+        body,
+        |b| r.enter(b) < f64::INFINITY,
+        |id| meet(body, id, &r, -TOL, |h| raw.push(h)),
+    );
+    raw.sort_unstable_by(|a, b| a.t.total_cmp(&b.t).then(a.face.cmp(&b.face)));
+    let out = |h: &Raw, enters: bool| {
+        let t = h.t.max(0.0);
+        RayHit { t: t / len, face: h.face, p: h.p, enters }
+    };
+    if raw.iter().all(|h| h.clean) {
+        return raw.iter().map(|h| out(h, h.k < 0.0)).collect();
+    }
+    let mut hits = Vec::with_capacity(raw.len());
+    let inside = |t: f64| contains(body, o + unit * t, TOL) == Side::In;
+    let mut i = 0;
+    while i < raw.len() {
+        // Hits closer together than the tolerance are one event.
+        let mut j = i + 1;
+        while j < raw.len() && raw[j].t - raw[j - 1].t <= 4.0 * TOL {
+            j += 1;
+        }
+        let event = &raw[i..j];
+        if event.iter().all(|h| h.clean) {
+            hits.extend(event.iter().map(|h| out(h, h.k < 0.0)));
+        } else {
+            let first = event[0].t;
+            let before = if i > 0 {
+                inside(0.5 * (raw[i - 1].t + first))
+            } else if first > 100.0 * TOL {
+                inside(0.5 * first)
+            } else {
+                inside(-100.0 * TOL)
+            };
+            let after = j < raw.len() && inside(0.5 * (raw[j].t + raw[j - 1].t));
+            if before != after {
+                // The face that is crossed most squarely in that direction.
+                let way = |h: &Raw| if after { -h.k } else { h.k };
+                let h = event.iter().max_by(|a, b| way(a).total_cmp(&way(b))).unwrap();
+                hits.push(out(h, after));
+            }
+        }
+        i = j;
+    }
+    hits
+}
+
+/// The first hit of [`ray`], without looking for the others.
+pub fn first_hit(body: &Body, o: Point, d: Vec3) -> Option<RayHit> {
+    let len = d.norm();
+    let r = Ray::new(o, d.try_unit()?, TOL);
+    let limit = Cell::new(f64::INFINITY);
+    let mut best: Option<Raw> = None;
+    // First hit that needs a closer look.
+    let mut doubt = f64::INFINITY;
+    let event = 20.0 * TOL;
+    body.index.visit_nearest(
+        body,
+        |b| r.enter(b),
+        &limit,
+        |id| {
+            meet(body, id, &r, -TOL, |h| {
+                if !h.clean {
+                    doubt = doubt.min(h.t);
+                }
+                if best.is_none_or(|b| (h.t, h.face) < (b.t, b.face)) {
+                    limit.set(h.t + event);
+                    best = Some(h);
+                }
+            })
+        },
+    );
+    let h = best?;
+    if doubt > h.t + event {
+        return Some(RayHit { t: h.t.max(0.0) / len, face: h.face, p: h.p, enters: h.k < 0.0 });
+    }
+    ray(body, o, d).first().copied()
+}
+
+/// Whether a point is inside the body, outside, or within `tol` of a face.
+pub fn contains(body: &Body, p: Point, tol: f64) -> Side {
+    body.index.gather(body);
+    let bb = body.bbox();
+    let tol = tol.max(64.0 * f64::EPSILON * (p.norm() + bb.diagonal()));
+    if !bb.grow(tol).contains(p) {
+        return Side::Out;
+    }
+    let mut on = FaceId::NONE;
+    for attempt in 0..24 {
+        let r = Ray::new(p, direction(&bb, p, attempt), tol);
+        // Times the boundary wraps around the point.
+        let mut wraps = 0;
+        let mut clean = true;
+        body.index.visit(
+            body,
+            |b| r.enter(b) < f64::INFINITY,
+            |id| {
+                if attempt == 0 && id < on {
+                    let s = &body.face(id).surface;
+                    if s.dist(p).abs() <= tol
+                        && body.face_bbox(id).grow(tol).contains(p)
+                        && body.chart(id).locate(s.closest(p), tol) != Loc::Out
+                    {
+                        on = id;
+                    }
+                }
+                if clean && on.is_none() {
+                    meet(body, id, &r, 0.0, |h| {
+                        clean &= h.clean;
+                        wraps += if h.k > 0.0 { 1 } else { -1 };
+                    });
+                }
+            },
+        );
+        if on.is_some() {
+            return Side::On(on);
+        }
+        if clean {
+            return if wraps > 0 { Side::In } else { Side::Out };
+        }
+    }
+    // Every direction ran into an edge: ask the solid angle instead.
+    if crate::audit::winding(body, p) > 0.5 { Side::In } else { Side::Out }
+}
+
+/// Directions to try. The first one leaves the box of the body by the shortest
+/// way, a little tilted so that it does not run along the faces of parts that
+/// are lined up with the axes.
+fn direction(bb: &Aabb, p: Point, attempt: u32) -> Vec3 {
+    if attempt == 0 {
+        let (a, b) = (p - bb.min, bb.max - p);
+        let mut best = (f64::INFINITY, 0, 1.0);
+        for i in 0..3 {
+            for (d, s) in [(b[i], 1.0), (a[i], -1.0)] {
+                if d < best.0 {
+                    best = (d, i, s);
+                }
+            }
+        }
+        let (e, f) = (0.0137, 0.0093);
+        let d = [vec3(best.2, e, f), vec3(f, best.2, e), vec3(e, f, best.2)][best.1];
+        return d.unit();
+    }
+    // Points spread evenly over the unit sphere.
+    let k = attempt as f64;
+    let z = 1.0 - 2.0 * (k * 0.754_877_666_246_69).fract();
+    let (s, c) = sin_cos(std::f64::consts::TAU * (k * 0.569_840_290_998_05).fract());
+    let q = (1.0 - z * z).sqrt();
+    vec3(q * c, q * s, z)
+}
+
+/// The point of the boundary closest to `p`, or `None` for an empty body.
+pub fn closest_point(body: &Body, p: Point) -> Option<Closest> {
+    let mut best = Closest { p, on: Entity::Face(FaceId::NONE), dist: f64::INFINITY };
+    let limit = Cell::new(f64::INFINITY);
+    let near = |b: &Aabb| b.dist2(p);
+    let mut take = |c: Closest| {
+        if c.dist < best.dist {
+            limit.set(c.dist * c.dist);
+            best = c;
+        }
+    };
+    body.index.visit_nearest(body, near, &limit, |id| {
+        let face = body.face(id);
+        let far = |d: f64| d * d > limit.get();
+        if far(face.surface.dist(p)) {
+            return;
+        }
+        let mut q = face.surface.closest(p);
+        if let (Some(apex), Surface::Cone { f, .. }) = (face.surface.apex(), &face.surface)
+            && (q - apex).dot(f.z) < 0.0
+        {
+            q = apex;
+        }
+        if body.chart(id).contains(q) {
+            take(Closest { p: q, on: Entity::Face(id), dist: q.dist(p) });
+            return;
+        }
+        // The closest point of the face is on its boundary.
+        for fin in face.fins() {
+            let e = body.edge(fin.edge);
+            if e.geom.bbox.dist2(p) <= limit.get() {
+                let (t, d) = nearest_on(&e.geom, p);
+                let q = e.geom.curve.eval(t);
+                take(Closest { p: q, on: on_edge(body, fin.edge, q), dist: d });
+            }
+        }
+    });
+    if best.dist == f64::INFINITY {
+        return None;
+    }
+    if let Entity::Face(id) = best.on
+        && let Loc::On { lp, fin, .. } = body.chart(id).locate(best.p, TOL)
+    {
+        let e = body.face(id).loops[lp as usize][fin as usize].edge;
+        best.on = on_edge(body, e, best.p);
+    }
+    Some(best)
+}
+
+/// The edge, or the vertex at its end when `q` is there.
+fn on_edge(body: &Body, e: EdgeId, q: Point) -> Entity {
+    let edge = body.edge(e);
+    let at = |v: &VertId| v.is_some() && body.vertex(*v).p.dist(q) <= TOL + body.vertex(*v).tol;
+    edge.v.iter().find(|v| at(v)).map_or(Entity::Edge(e), |v| Entity::Vertex(*v))
+}
+
+/// Closest point of an edge: its parameter and distance.
+fn nearest_on(g: &EdgeGeom, p: Point) -> (f64, f64) {
+    let c = &g.curve;
+    if matches!(c, Curve::Line { .. } | Curve::Circle { .. }) {
+        return g.nearest(p);
+    }
+    // Other curves can have several places where the distance is smallest
+    // nearby, and the overall closest one may lie beyond the ends of the edge.
+    let d2 = |q: Point| q.dist2(p);
+    let far = p.dist2(g.start()).max(p.dist2(g.end())) + g.bbox.size().norm2();
+    let turning = c.turning_params(d2, 2, g.t0, g.t1, 1e-14 * far);
+    let mut best = (g.t0, d2(g.start()));
+    for t in turning.into_iter().chain([g.t1]) {
+        let d = d2(c.eval(t));
+        if d < best.1 {
+            best = (t, d);
+        }
+    }
+    let mut t = best.0;
+    for _ in 0..3 {
+        let (q, d) = c.d1(t);
+        let r = q - p;
+        let bend = d.norm2() + r.dot(c.d2(t));
+        if bend <= 0.0 {
+            break;
+        }
+        t = (t - r.dot(d) / bend).clamp(g.t0, g.t1);
+    }
+    let d = d2(c.eval(t));
+    if d < best.1 {
+        best = (t, d);
+    }
+    (best.0, best.1.sqrt())
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use super::*;
+    use crate::audit::Rng;
+    use crate::math::{Frame, Transform};
+    use crate::primitives::*;
+    use crate::topo::{Edge, Face, Fin};
+    use std::f64::consts::{PI, TAU};
+    use std::sync::Arc;
+
+    /// Box (0,0,0) (10n,10n,5) with n x n round holes of radius 3, one in the
+    /// middle of each 10 x 10 cell.
+    pub(crate) fn plate(n: usize) -> Body {
+        let w = 10.0 * n as f64;
+        let mut b = block(&Frame::WORLD, vec3(w, w, 5.0));
+        let (lo, hi) = (FaceId(0), FaceId(1));
+        let mut caps = [lo, hi].map(|f| {
+            let f = b.remove_face(f).unwrap();
+            (f.surface.clone(), f.loops.iter().map(|l| l.to_vec()).collect::<Vec<_>>())
+        });
+        for i in 0..n {
+            for j in 0..n {
+                let c = vec3(10.0 * i as f64 + 5.0, 10.0 * j as f64 + 5.0, 0.0);
+                let f = Frame::WORLD.at(c);
+                let e = [0.0, 5.0].map(|z| {
+                    let g = EdgeGeom::new(Curve::circle(f.at(c + Vec3::Z * z), 3.0), 0.0, TAU);
+                    b.add_edge(Arc::new(g), [VertId::NONE; 2])
+                });
+                caps[0].1.push(vec![Fin { edge: e[0], fwd: true }]);
+                caps[1].1.push(vec![Fin { edge: e[1], fwd: false }]);
+                b.add_face(Face::new(
+                    Surface::Cylinder { f, r: 3.0 },
+                    false,
+                    [vec![Fin { edge: e[0], fwd: false }], vec![Fin { edge: e[1], fwd: true }]],
+                ));
+            }
+        }
+        for (s, loops) in caps {
+            b.add_face(Face::new(s, true, loops));
+        }
+        b
+    }
+
+    fn tilted() -> Frame {
+        Frame::from_zx(vec3(3.0, -2.0, 5.0), vec3(0.3, -0.5, 0.8), vec3(1.0, 0.2, 0.0))
+    }
+
+    /// A body with the signed distance to it, negative inside.
+    type Known = (Body, Box<dyn Fn(Point) -> f64>);
+
+    fn known() -> Vec<Known> {
+        let f = tilted();
+        let local = move |p: Point| f.to_local(p);
+        let rho = |q: Vec3| (q.x * q.x + q.y * q.y).sqrt();
+        // Distance to a box or cylinder from the distances past each pair of sides.
+        let past = |d: [f64; 3]| {
+            let out = d.iter().map(|x| x.max(0.0) * x.max(0.0)).sum::<f64>().sqrt();
+            if out > 0.0 { out } else { d[0].max(d[1]).max(d[2]) }
+        };
+        vec![
+            (
+                block(&f, vec3(4.0, 5.0, 6.0)),
+                Box::new(move |p| {
+                    let q = local(p) - vec3(2.0, 2.5, 3.0);
+                    past([q.x.abs() - 2.0, q.y.abs() - 2.5, q.z.abs() - 3.0])
+                }),
+            ),
+            (
+                cylinder(&f, 2.0, 5.0),
+                Box::new(move |p| {
+                    let q = local(p);
+                    past([rho(q) - 2.0, (q.z - 2.5).abs() - 2.5, f64::NEG_INFINITY])
+                }),
+            ),
+            (sphere(&f, 3.0), Box::new(move |p| p.dist(f.o) - 3.0)),
+            (
+                torus(&f, 4.0, 1.5),
+                Box::new(move |p| {
+                    let q = local(p);
+                    ((rho(q) - 4.0).powi(2) + q.z * q.z).sqrt() - 1.5
+                }),
+            ),
+            (
+                cone(&f, 3.0, 0.0, 4.0),
+                Box::new(move |p| {
+                    // In the plane of the axis: a triangle (0,0) (3,0) (0,4).
+                    let q = local(p);
+                    let (x, y) = (rho(q), q.z);
+                    let seg = |ax: f64, ay: f64, bx: f64, by: f64| {
+                        let (dx, dy) = (bx - ax, by - ay);
+                        let k = ((x - ax) * dx + (y - ay) * dy) / (dx * dx + dy * dy);
+                        let k = k.clamp(0.0, 1.0);
+                        ((x - ax - k * dx).powi(2) + (y - ay - k * dy).powi(2)).sqrt()
+                    };
+                    let d = seg(0.0, 0.0, 3.0, 0.0).min(seg(3.0, 0.0, 0.0, 4.0));
+                    if y > 0.0 && 4.0 * x + 3.0 * y < 12.0 { -d } else { d }
+                }),
+            ),
+        ]
+    }
+
+    fn random_in(r: &mut Rng, b: &Aabb) -> Point {
+        let s = b.size();
+        b.min + vec3(s.x * r.unit(), s.y * r.unit(), s.z * r.unit())
+    }
+
+    #[test]
+    fn points_rays_and_distances_agree_with_known_shapes() {
+        let mut r = Rng::new(3);
+        for (body, dist) in known() {
+            let bb = body.bbox().grow(0.7);
+            for _ in 0..1500 {
+                let p = random_in(&mut r, &bb);
+                let d = dist(p);
+                let want = if d < 0.0 { Side::In } else { Side::Out };
+                assert_eq!(contains(&body, p, 1e-9), want, "{p:?} at {d}");
+                let c = closest_point(&body, p).unwrap();
+                assert!((c.dist - d.abs()).abs() < 1e-9, "{} vs {d} at {p:?}", c.dist);
+                assert!((c.p.dist(p) - c.dist).abs() < 1e-12);
+                assert!(matches!(contains(&body, c.p, 1e-7), Side::On(_)));
+
+                let dir = random_in(&mut r, &bb) - p;
+                let hits = ray(&body, p, dir);
+                assert_eq!(first_hit(&body, p, dir), hits.first().copied());
+                assert_eq!(hits.len() % 2 == 1, d < 0.0);
+                let mut inside = d < 0.0;
+                let mut last = 0.0;
+                for h in &hits {
+                    assert!((p + dir * h.t).dist(h.p) < 1e-12 * 20.0 && dist(h.p).abs() < 1e-9);
+                    assert_eq!(h.enters, !inside);
+                    let mid = p + dir * (0.5 * (last + h.t));
+                    assert_eq!(dist(mid) < 0.0, inside);
+                    inside = h.enters;
+                    last = h.t;
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_plate_with_holes() {
+        let b = plate(10);
+        crate::topo::check(&b, 1e-9).unwrap();
+        let mut r = Rng::new(16);
+        let bb = b.bbox().grow(1.0);
+        for _ in 0..20_000 {
+            let p = random_in(&mut r, &bb);
+            let c = |x: f64| (x / 10.0).floor() * 10.0 + 5.0;
+            let hole = ((p.x - c(p.x)).powi(2) + (p.y - c(p.y)).powi(2)).sqrt() < 3.0;
+            let want = b.bbox().contains(p) && !hole;
+            assert_eq!(contains(&b, p, 1e-9) == Side::In, want, "{p:?}");
+        }
+        // Along a row of holes: in and out at every wall.
+        let hits = ray(&b, vec3(-1.0, 5.0, 2.0), Vec3::X * 2.0);
+        assert_eq!(hits.len(), 22);
+        assert!((hits[1].t - 1.5).abs() < 1e-12 && !hits[1].enters);
+        assert!(hits.windows(2).all(|w| w[0].t < w[1].t && w[0].enters != w[1].enters));
+    }
+
+    #[test]
+    fn rays_through_edges_and_corners_are_worked_out() {
+        let b = block(&Frame::WORLD, vec3(1.0, 1.0, 1.0));
+        let go = |o: Vec3, d: Vec3| {
+            ray(&b, o, d).iter().map(|h| (h.t, h.enters)).collect::<Vec<_>>()
+        };
+        let near = |got: Vec<(f64, bool)>, want: &[(f64, bool)]| {
+            assert_eq!(got.len(), want.len(), "{got:?} {want:?}");
+            for (g, w) in got.iter().zip(want) {
+                assert!((g.0 - w.0).abs() < 1e-9 && g.1 == w.1, "{got:?} {want:?}");
+            }
+        };
+        let s = Vec3::splat;
+        // Corner to corner, then through two opposite edges.
+        near(go(s(-1.0), s(1.0)), &[(1.0, true), (2.0, false)]);
+        near(go(vec3(-1.0, -1.0, 0.5), vec3(1.0, 1.0, 0.0)), &[(1.0, true), (2.0, false)]);
+        // Touching an edge, a corner and a face from outside.
+        near(go(vec3(-1.0, 1.0, 0.5), vec3(1.0, 1.0, 0.0)), &[]);
+        near(go(vec3(0.0, 2.0, 0.5), vec3(1.0, -1.0, 0.0)), &[]);
+        near(go(vec3(-1.0, 0.5, 1.0), Vec3::X), &[]);
+        near(go(vec3(-1.0, 1.0, 1.0), Vec3::X), &[]);
+        // Out through an edge from inside, and from a face.
+        near(go(s(0.5), vec3(1.0, 1.0, 0.0)), &[(0.5, false)]);
+        near(go(vec3(0.5, 0.5, 0.0), Vec3::Z), &[(0.0, true), (1.0, false)]);
+        near(go(vec3(0.5, 0.5, 0.0), -Vec3::Z), &[(0.0, false)]);
+        // Through the top edge into the block.
+        near(go(vec3(-1.0, 0.5, 1.5), vec3(2.0, 0.0, -1.0)), &[(0.5, true), (1.0, false)]);
+        // Tangent to a cylinder wall, a sphere and a torus.
+        let c = cylinder(&Frame::WORLD, 1.0, 2.0);
+        assert!(ray(&c, vec3(-3.0, 1.0, 1.0), Vec3::X).is_empty());
+        assert!(ray(&sphere(&Frame::WORLD, 1.0), vec3(-3.0, 1.0, 0.0), Vec3::X).is_empty());
+        let t = torus(&Frame::WORLD, 3.0, 1.0);
+        assert!(ray(&t, vec3(-9.0, 0.0, 1.0), Vec3::X).is_empty());
+        // Tangent to the inner wall of the ring, but through the ring itself.
+        let h = ray(&t, vec3(-9.0, 2.0, 0.0), Vec3::X);
+        assert_eq!(h.len(), 2, "{h:?}");
+    }
+
+    #[test]
+    fn points_lined_up_with_edges_and_corners() {
+        // Every test direction that follows an axis or diagonal meets an edge.
+        let mut b = block(&Frame::WORLD, vec3(1.0, 1.0, 1.0));
+        b.append(&block(&Frame::WORLD.at(vec3(3.0, 0.0, 0.0)), vec3(1.0, 1.0, 1.0)));
+        for i in -2..=10 {
+            for j in -2..=4 {
+                for k in -2..=4 {
+                    let p = vec3(i as f64, j as f64, k as f64) * 0.5;
+                    let span = |x: f64, lo: f64| (x - lo).min(lo + 1.0 - x);
+                    let d = span(p.y, 0.0).min(span(p.z, 0.0));
+                    let d = d.min(span(p.x, 0.0).max(span(p.x, 3.0)));
+                    match contains(&b, p, 1e-9) {
+                        Side::In => assert!(d > 0.0, "{p:?}"),
+                        Side::Out => assert!(d < 0.0, "{p:?}"),
+                        Side::On(f) => {
+                            assert!(d == 0.0, "{p:?}");
+                            assert!(b.face(f).surface.dist(p).abs() < 1e-12);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn closest_points_name_the_face_edge_or_vertex() {
+        let b = block(&Frame::WORLD, vec3(1.0, 1.0, 1.0));
+        let c = closest_point(&b, vec3(0.5, 0.4, 3.0)).unwrap();
+        assert!(matches!(c.on, Entity::Face(f) if b.face(f).surface.normal(c.p).z.abs() == 1.0));
+        assert_eq!((c.p, c.dist), (vec3(0.5, 0.4, 1.0), 2.0));
+        let c = closest_point(&b, vec3(0.5, 2.0, 2.0)).unwrap();
+        assert!(matches!(c.on, Entity::Edge(_)) && c.p == vec3(0.5, 1.0, 1.0));
+        let c = closest_point(&b, vec3(-1.0, 2.0, 2.0)).unwrap();
+        let Entity::Vertex(v) = c.on else { panic!("{c:?}") };
+        assert_eq!(b.vertex(v).p, vec3(0.0, 1.0, 1.0));
+        assert!(closest_point(&Body::new(), Vec3::ZERO).is_none());
+    }
+
+    /// The nearest point of the whole ellipse is off the arc, and the nearest
+    /// point of the arc is not one of its ends.
+    #[test]
+    fn closest_point_of_an_ellipse_arc() {
+        let c = Curve::Ellipse { f: Frame::WORLD, a: 3.0, b: 1.0 };
+        let g = EdgeGeom::new(c, PI + 0.3, TAU - 0.4);
+        let p = vec3(0.1, 0.05, 0.0);
+        let (t, d) = nearest_on(&g, p);
+        let brute = (0..=100_000)
+            .map(|i| g.curve.eval(g.t0 + (g.t1 - g.t0) * i as f64 / 1e5).dist(p))
+            .fold(f64::INFINITY, f64::min);
+        assert!((d - brute).abs() < 1e-9, "{d} {brute}");
+        assert!(t > g.t0 && t < g.t1);
+    }
+
+    #[test]
+    fn many_edges_on_one_face_give_the_same_answers_as_few() {
+        // The top of the plate, asked often enough to use its fin tree, and
+        // asked once on a fresh copy each time.
+        let b = plate(4);
+        let top = b.faces().map(|f| f.0).max().unwrap();
+        let move_by = Transform::rotate(Vec3::ZERO, vec3(0.2, 0.3, 1.0), 0.6);
+        let m = b.transformed(&move_by);
+        let mut r = Rng::new(8);
+        for i in 0..2000 {
+            let p = vec3(42.0 * r.unit() - 1.0, 42.0 * r.unit() - 1.0, 5.0);
+            let hole = {
+                let c = |x: f64| (x / 10.0).floor() * 10.0 + 5.0;
+                ((p.x - c(p.x)).powi(2) + (p.y - c(p.y)).powi(2)).sqrt() - 3.0
+            };
+            let edge = p.x.min(p.y).min(40.0 - p.x).min(40.0 - p.y);
+            let want = if hole.min(edge) > 0.0 { Loc::In } else { Loc::Out };
+            assert_eq!(b.chart(top).locate(p, 1e-9), want, "{p:?}");
+            let q = move_by.point(p);
+            let mtop = m.faces().map(|f| f.0).max().unwrap();
+            assert_eq!(m.chart(mtop).locate(q, 1e-9), want, "{p:?}");
+            if i < 40 {
+                let fresh = plate(4);
+                assert_eq!(fresh.chart(top).locate(p, 1e-9), want);
+            }
+        }
+        // On the rim of a hole.
+        let p = vec3(15.0 + 3.0 * (0.4f64).cos(), 25.0 + 3.0 * (0.4f64).sin(), 5.0);
+        let Loc::On { lp, fin, .. } = b.chart(top).locate(p, 1e-9) else { panic!() };
+        let e: &Edge = b.edge(b.face(top).loops[lp as usize][fin as usize].edge);
+        assert!(e.geom.nearest(p).1 < 1e-12);
+    }
+
+    /// `cargo test --release -p heartwood query_speed -- --ignored --nocapture`
+    #[test]
+    #[ignore = "prints timings"]
+    fn query_speed() {
+        for n in [10, 32] {
+            let b = plate(n);
+            let (lo, hi) = (b.bbox().min, b.bbox().max);
+            let pad = (hi - lo) * 0.05;
+            let bb = Aabb { min: lo - pad, max: hi + pad };
+            let mut r = Rng::new(16);
+            let count = 100_000;
+            let pts: Vec<Point> = (0..count).map(|_| random_in(&mut r, &bb)).collect();
+            let dirs: Vec<Vec3> = (0..count)
+                .map(|_| {
+                    let z = 2.0 * r.unit() - 1.0;
+                    let (s, c) = sin_cos(TAU * r.unit());
+                    let q = (1.0 - z * z).sqrt();
+                    vec3(q * c, q * s, z)
+                })
+                .collect();
+            let time = |what: &str, f: &dyn Fn() -> usize| {
+                f();
+                let t = std::time::Instant::now();
+                let got = f();
+                let e = t.elapsed();
+                println!("{:5} holes, {what}: {e:?} for {count}, {got}", n * n);
+            };
+            let all = || pts.iter().zip(&dirs);
+            time("contains", &|| pts.iter().filter(|p| contains(&b, **p, 1e-7) == Side::In).count());
+            time("ray, all hits", &|| all().map(|(p, d)| ray(&b, *p, *d).len()).sum());
+            time("ray, first hit", &|| all().filter_map(|(p, d)| first_hit(&b, *p, *d)).count());
+            time("closest point", &|| {
+                pts.iter().take(1000).filter_map(|p| closest_point(&b, *p)).count()
+            });
+        }
+    }
+}
