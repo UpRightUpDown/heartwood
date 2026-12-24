@@ -120,19 +120,41 @@ fn meet(body: &Body, id: FaceId, ray: &Ray, from: f64, mut emit: impl FnMut(Raw)
                 hit(mid + h, h / r, false);
             }
         }
-        s @ Surface::Nurbs(_) => {
+        s @ Surface::Nurbs(free) => {
             let (t0, t1) = ray.span(&near);
             let (t0, t1) = (t0.max(from), t1);
             if t0 <= t1 {
+                // Within the tolerance of a pole the surface says little about
+                // the side, so the sides are asked for.
+                let mut skip: SmallVec<[f64; 2]> = SmallVec::new();
+                for pole in free.poles() {
+                    let by = (pole.p - ray.o).dot(ray.d);
+                    if (ray.o + ray.d * by).dist2(pole.p) < TOL * TOL {
+                        hit(by, normal(by), true);
+                        skip.push(by);
+                    }
+                }
                 let line = Curve::Line { o: ray.o, d: ray.d };
                 for z in curve_surface(&line, t0, t1, s, 1e-10).points() {
-                    hit(z.t, normal(z.t), !z.crosses());
+                    if skip.iter().all(|by| (z.t - by).abs() > 100.0 * TOL) {
+                        hit(z.t, normal(z.t), !z.crosses());
+                    }
                 }
             }
         }
         s @ Surface::Cone { .. } => {
+            // The surface has no normal at its tip, and next to it rounding decides
+            // how many places there are. All of them count as one that says nothing.
+            let tip = s.apex().unwrap();
+            let by = (tip - ray.o).dot(ray.d);
+            let touches = (ray.o + ray.d * by).dist2(tip) < TOL * TOL;
+            if touches {
+                hit(by, normal(by), true);
+            }
             for t in line_quadric(ray.o, ray.d, s) {
-                hit(t, normal(t), false);
+                if !(touches && (t - by).abs() < 100.0 * TOL) {
+                    hit(t, normal(t), false);
+                }
             }
         }
         s @ Surface::Torus { major, minor, .. } => {
@@ -269,7 +291,19 @@ fn settle(body: &Body, r: &Ray, len: f64, raw: &mut [Raw], mut emit: impl FnMut(
     if raw.iter().all(|h| h.clean) {
         return raw.iter().for_each(|h| out(h, h.k < 0.0));
     }
-    let inside = |t: f64| contains(body, r.o + r.d * t, TOL) == Side::In;
+    // A place within the tolerance of a face says nothing about the gap it lies in,
+    // so others in the gap are tried. `None` when the ray runs along a face.
+    let inside = |a: f64, b: f64| {
+        [0.5, 0.3, 0.7, 0.1, 0.9, 0.0].iter().find_map(|k| {
+            match contains(body, r.o + r.d * (a + (b - a) * k), TOL) {
+                Side::In => Some(true),
+                Side::Out => Some(false),
+                Side::On(_) => None,
+            }
+        })
+    };
+    // Whether the ray was inside where that was known last.
+    let mut now = false;
     let mut i = 0;
     while i < raw.len() {
         // Hits closer together than the tolerance are one event.
@@ -280,21 +314,23 @@ fn settle(body: &Body, r: &Ray, len: f64, raw: &mut [Raw], mut emit: impl FnMut(
         let event = &raw[i..j];
         if event.iter().all(|h| h.clean) {
             event.iter().for_each(|h| out(h, h.k < 0.0));
+            now = event[event.len() - 1].k < 0.0;
         } else {
             // A clean hit next to the event knows the side. Otherwise a point in
             // between has to tell.
             let first = event[0].t;
             let before = match i.checked_sub(1).map(|i| &raw[i]) {
                 Some(h) if h.clean => h.k < 0.0,
-                Some(h) => inside(0.5 * (h.t + first)),
-                None if first > 100.0 * TOL => inside(0.5 * first),
-                None => inside(-100.0 * TOL),
+                Some(h) => inside(h.t, first).unwrap_or(now),
+                None if first > 100.0 * TOL => inside(0.0, first).unwrap_or(now),
+                None => inside(-200.0 * TOL, 0.0).unwrap_or(now),
             };
             let after = match raw.get(j) {
                 Some(h) if h.clean => h.k > 0.0,
-                Some(h) => inside(0.5 * (raw[j - 1].t + h.t)),
+                Some(h) => inside(raw[j - 1].t, h.t).unwrap_or(before),
                 None => false,
             };
+            now = after;
             if before != after {
                 // The face that is crossed most squarely in that direction.
                 let way = |h: &Raw| if after { -h.k } else { h.k };
@@ -1279,6 +1315,66 @@ pub(crate) mod tests {
                 let c = closest_point(&b, p).unwrap();
                 assert!((c.dist - d).abs() < 1e-9 && (c.p.dist(p) - d).abs() < 1e-9, "{c:?} {d}");
                 assert!(matches!(contains(&b, c.p, 1e-7), Side::On(_)), "{c:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn rays_through_the_tip_of_a_cone_go_in_and_out_once() {
+        let mut r = Rng::new(5);
+        for _ in 0..200 {
+            let f = any_frame(&mut r);
+            let (r0, h) = (0.5 + 3.0 * r.unit(), 0.5 + 3.0 * r.unit());
+            let b = cone(&f, r0, 0.0, h);
+            let tip = f.o + f.z * h;
+            for _ in 0..10 {
+                let k = 0.1 + 0.8 * r.unit();
+                let side = f.x * (r.unit() - 0.5) + f.y * (r.unit() - 0.5);
+                let o = tip - f.z * (k * h) + side * (k * r0);
+                let d = (tip - o).unit();
+                let ways = |o, d| ray(&b, o, d).iter().map(|h| h.enters).collect::<Vec<_>>();
+                assert_eq!(ways(o, d), [false], "{o:?} {d:?}");
+                assert_eq!(ways(tip + d * 3.0, -d), [true, false], "{o:?} {d:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_ray_that_leaves_through_an_edge_it_grazes_is_seen_to_leave() {
+        let w = Frame::WORLD;
+        let b = crate::boolean::subtract(
+            &block(&w, vec3(10.0, 10.0, 5.0)),
+            &block(&w.at(vec3(5.0, -1.0, 2.0)), vec3(9.0, 12.0, 9.0)),
+        );
+        let b = b.unwrap();
+        let mut r = Rng::new(6);
+        for _ in 0..1000 {
+            // Along the step, less than the tolerance below or above it.
+            let o = vec3(4.0, 1.0 + 8.0 * r.unit(), 2.0 - 1.2e-7 * r.unit());
+            let d = vec3(1.0, 0.0, 4e-8 * (r.unit() - 0.5));
+            let hits = ray(&b, o, d);
+            assert_eq!(hits.len() % 2, 1, "{o:?} {d:?} {hits:?}");
+            assert!(!hits.last().unwrap().enters);
+        }
+    }
+
+    #[test]
+    fn rays_next_to_the_pole_of_a_free_form_body() {
+        let mut r = Rng::new(3);
+        let turned = Frame::from_zx(vec3(0.3, -0.2, 0.5), vec3(0.3, -0.5, 0.8), vec3(1.0, 0.2, 0.0));
+        for f in [Frame::WORLD, turned] {
+            for (b, z) in [(sphere(&f, 1.0), 1.0), (cone(&f, 1.0, 0.0, 2.0), 2.0)] {
+                let b = crate::convert::to_nurbs(&b).unwrap();
+                let tip = f.to_world(vec3(0.0, 0.0, z));
+                for i in 0..200 {
+                    let u = vec3(r.unit() - 0.5, r.unit() - 0.5, r.unit() - 0.5);
+                    let o = f.to_world(vec3(0.1, 0.05, 0.5)) + u * 0.3;
+                    let aim = tip + u * [0.0, 1e-9, 1e-7, 1e-4][i % 4];
+                    let ways = |o, d| ray(&b, o, d).iter().map(|h| h.enters).collect::<Vec<_>>();
+                    let d = (aim - o).unit();
+                    assert_eq!(ways(o, d), [false], "{o:?} {d:?}");
+                    assert_eq!(ways(aim + d * 2.0, -d), [true, false], "{o:?} {d:?}");
+                }
             }
         }
     }

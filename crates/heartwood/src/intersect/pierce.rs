@@ -87,8 +87,9 @@ pub(super) fn curve_free(c: &Curve, t0: f64, t1: f64, free: &Free, tol: f64) -> 
                     found.push((z, uv));
                 }
             }
-            Meet::Not => {}
-            Meet::Unclear => n.steady = false,
+            // Next to a pole Newton's method can end on the far side of it.
+            Meet::Not if !beside_pole(n.cell, free) => {}
+            Meet::Not | Meet::Unclear => n.steady = false,
         }
     }
     near.retain(|n| !n.steady);
@@ -121,6 +122,14 @@ pub(super) fn curve_free(c: &Curve, t0: f64, t1: f64, free: &Free, tol: f64) -> 
         }
     }
     Zeros::At(out)
+}
+
+/// Whether a cell reaches a pole of the surface.
+fn beside_pole(c: &Cell, free: &Free) -> bool {
+    free.poles().iter().any(|p| {
+        let r = if p.sideways { c.u } else { c.v };
+        r.0 == p.at || r.1 == p.at
+    })
 }
 
 /// What Newton's method says about a piece and a cell that it meets at an angle.
@@ -197,6 +206,7 @@ fn follow(
         vec2(0.5 * (c.u.0 + c.u.1), 0.5 * (c.v.0 + c.v.1))
     };
     let last = std::cell::Cell::new(None::<(f64, Vec2)>);
+    let round_pole = near.iter().any(|n| beside_pole(n.cell, free));
     let foot = |t: f64| {
         // Start from the foot found last, or from a cell next to this place.
         let gap = |n: &Near| (n.t0 - t).max(t - n.t1).max(0.0);
@@ -211,7 +221,14 @@ fn follow(
                 middle(best.unwrap().cell)
             }
         };
-        let uv = free.surface().project(c.eval(t), Some(from));
+        let p = c.eval(t);
+        let mut uv = free.surface().project(p, Some(from));
+        if let Some(from) = free.from_pole(p).filter(|_| round_pole) {
+            let other = free.surface().project(p, Some(from));
+            if free.eval(other).dist2(p) < free.eval(uv).dist2(p) {
+                uv = other;
+            }
+        }
         last.set(Some((t, uv)));
         uv
     };

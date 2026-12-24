@@ -207,21 +207,31 @@ impl Free {
         self.poles.iter().find(here).map_or(uv, |x| vec2(hint.x, x.at))
     }
 
-    /// Parameters of a point on the surface close to a pole. The pole itself is
-    /// about as close as the right place, and there `u` can be anything.
+    /// Parameters of a point on the surface close to a pole.
     fn beside_pole(&self, p: Point) -> Option<Vec2> {
+        self.settle(p, self.from_pole(p)?)
+    }
+
+    /// Where to start the search for the foot of a point next to the closest pole.
+    /// All columns meet there, so a search from another one can end in the pole,
+    /// which is about as close as the right place.
+    pub(crate) fn from_pole(&self, p: Point) -> Option<Vec2> {
         let far = |x: &&Pole| x.p.dist2(p);
-        let pole = self.poles.iter().filter(|x| !x.sideways).min_by(|a, b| far(a).total_cmp(&far(b)))?;
-        let ((u0, u1), (v0, v1)) = self.s.domain();
+        let pole = self.poles.iter().min_by(|a, b| far(a).total_cmp(&far(b)))?;
+        let (u, v) = self.s.domain();
+        let (across, along) = if pole.sideways { (v, u) } else { (u, v) };
         let r = pole.p.dist(p);
         let at = |k: i32| {
-            let u = u0 + (u1 - u0) * (k as f64 + 0.5) / 12.0;
-            let step = (r / self.s.d1(u, pole.at).2.norm().max(1e-300)).min(0.1 * (v1 - v0));
-            vec2(u, if pole.at == v0 { v0 + step } else { v1 - step })
+            let a = across.0 + (across.1 - across.0) * (k as f64 + 0.5) / 12.0;
+            let place = |b: f64| if pole.sideways { vec2(b, a) } else { vec2(a, b) };
+            let end = place(pole.at);
+            let (_, du, dv) = self.s.d1(end.x, end.y);
+            let speed = if pole.sideways { du } else { dv }.norm();
+            let step = (r / speed.max(1e-300)).min(0.1 * (along.1 - along.0));
+            place(if pole.at == along.0 { along.0 + step } else { along.1 - step })
         };
         let off = |a: &Vec2| self.eval(*a).dist2(p);
-        let start = (0..12).map(at).min_by(|a, b| off(a).total_cmp(&off(b)))?;
-        self.settle(p, start)
+        (0..12).map(at).min_by(|a, b| off(a).total_cmp(&off(b)))
     }
 
     /// Newton's method for the parameters of a point on the surface, until
@@ -257,13 +267,7 @@ impl Free {
     /// normal, both at `uv`, the parameters of the closest point.
     pub fn near_at(&self, p: Point, uv: Vec2) -> (f64, Vec3) {
         let (q, du, dv) = self.s.d1(uv.x, uv.y);
-        let n = du.cross(dv);
-        let l2 = n.norm2();
-        let n = if l2 > 1e-12 * du.norm2() * dv.norm2() && l2 > 0.0 {
-            n / l2.sqrt()
-        } else {
-            self.s.normal(uv.x, uv.y)
-        };
+        let n = self.s.normal_from(uv.x, uv.y, du, dv);
         let w = p - q;
         let d = w.dot(n);
         // Off the end of the surface the closest point is not straight below.

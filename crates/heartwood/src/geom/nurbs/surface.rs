@@ -524,6 +524,11 @@ impl NurbsSurface {
     /// into the patch.
     pub fn normal(&self, u: f64, v: f64) -> Vec3 {
         let (_, du, dv) = self.d1(u, v);
+        self.normal_from(u, v, du, dv)
+    }
+
+    /// [`NurbsSurface::normal`] where the first derivatives are known.
+    pub(crate) fn normal_from(&self, u: f64, v: f64, du: Vec3, dv: Vec3) -> Vec3 {
         let n = du.cross(dv);
         let (i, x, su) = self.u.locate(u);
         let (j, y, sv) = self.v.locate(v);
