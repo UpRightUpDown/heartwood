@@ -3,12 +3,13 @@
 use super::path::{Path, PathError, Piece};
 use super::profile::{EXACT, Profile, Segment, Wire, perp, reverse};
 use super::section::{Cut, Rim, arc, corners, fin, line};
-use super::{SweepError, carrier, contact, revolve};
+use super::{SweepError, carrier, contact, revolve, section};
 use crate::TOL;
 use crate::geom::Surface;
 use crate::math::vec::vec2;
 use crate::math::{Frame, Point, Transform, Vec2, Vec3};
-use crate::topo::{Body, EdgeGeom, EdgeId, Face, Fin};
+use crate::topo::{Body, EdgeGeom, EdgeId, Fin};
+use smallvec::SmallVec;
 use std::f64::consts::PI;
 use std::sync::Arc;
 
@@ -137,7 +138,8 @@ impl Run {
                         return Err(PathError::TurnsBack(after as u32));
                     }
                     let n = s + t;
-                    let slant = |f: &Frame, t: Vec3| vec2(f.x.dot(n), f.y.dot(n)) * (-1.0 / t.dot(n));
+                    let slant =
+                        |f: &Frame, t: Vec3| vec2(f.x.dot(n), f.y.dot(n)) * (-1.0 / t.dot(n));
                     if i > 0 {
                         let old = Frame::from_zx(p.a, s, x);
                         ends[j] = slant(&old, s);
@@ -286,9 +288,8 @@ impl Run {
         let down = |from: usize, to: usize| (from..to).rev().map(move |i| fin(post(i, k), false));
         let Some(first) = (0..m).find(|&i| rims[i].edges[k].is_some()) else {
             // One plane all the way around.
-            let (s, sense) = walls[k].clone();
             let loops: [Vec<Fin>; 2] = [up(0, m).collect(), down(0, m).collect()];
-            b.add_face(Face::new(s, sense, loops));
+            section::wall(b, walls[k].clone(), &[&loops[0], &loops[1]]);
             return;
         };
         let mut from = first;
@@ -298,17 +299,17 @@ impl Run {
             while end(to).is_none() {
                 to += 1;
             }
-            let (s, sense) = walls[(from % m) * n + k].clone();
+            let over = walls[(from % m) * n + k].clone();
             let (e0, e1) = (fin(end(from), true), fin(end(to), false));
             if posts[k].is_none() {
-                b.add_face(Face::new(s, sense, [vec![e0], vec![e1]]));
+                section::wall(b, over, &[&[e0], &[e1]]);
             } else {
-                let mut around = Vec::with_capacity(2 * (to - from) + 2);
+                let mut around: SmallVec<[Fin; 8]> = SmallVec::new();
                 around.push(e0);
                 around.extend(up(from, to));
                 around.push(e1);
                 around.extend(down(from, to));
-                b.add_face(Face::new(s, sense, [around]));
+                section::wall(b, over, &[&around]);
             }
             from = to;
         }

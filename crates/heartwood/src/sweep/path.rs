@@ -49,12 +49,17 @@ impl fmt::Display for PathError {
                 write!(f, "the path does not start in the profile's plane and square to it")
             }
             PathError::Kink(i) => {
-                write!(f, "piece {i} of the path meets the one before at an angle, and one is an arc")
+                write!(
+                    f,
+                    "piece {i} of the path meets the one before at an angle, and one is an arc"
+                )
             }
             PathError::TurnsBack(i) => write!(f, "the path turns back at the start of piece {i}"),
             PathError::TooTight(i) => write!(f, "piece {i} bends too tightly for the profile"),
             PathError::TooShort(i) => write!(f, "piece {i} is too short for the cuts at its ends"),
-            PathError::Contact(i, j) => write!(f, "the sweep runs into itself at pieces {i} and {j}"),
+            PathError::Contact(i, j) => {
+                write!(f, "the sweep runs into itself at pieces {i} and {j}")
+            }
             PathError::Twisted => write!(f, "the profile comes back turned around a closed path"),
         }
     }

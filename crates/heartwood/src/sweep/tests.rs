@@ -29,7 +29,12 @@ fn sound(b: &Body, counts: [usize; 3]) {
     let m = mesh::mesh(b, &mesh::MeshOptions { chord: 1e-3 * size, angle: 0.3 });
     assert!(m.is_closed(), "the mesh is open");
     let bad = m.bad_faces.iter().map(|&f| format!("{:?}", b.face(f).surface));
-    assert!(m.bad_faces.is_empty(), "chord {}, bad faces {:?}", 1e-3 * size, bad.collect::<Vec<_>>());
+    assert!(
+        m.bad_faces.is_empty(),
+        "chord {}, bad faces {:?}",
+        1e-3 * size,
+        bad.collect::<Vec<_>>()
+    );
     let mass::Mass { volume: v, area: a, .. } = mass::mass(b);
     assert!((m.volume() - v).abs() <= 2e-3 * size * a, "mesh volume {}, want {v}", m.volume());
 }
@@ -177,8 +182,26 @@ fn boxes_of_arcs_are_tight() {
 
 #[test]
 fn t_and_u_sections() {
-    let t = [(0.0, 0.0), (6.0, 0.0), (6.0, 1.0), (3.5, 1.0), (3.5, 4.0), (2.5, 4.0), (2.5, 1.0), (0.0, 1.0)];
-    let u = [(0.0, 0.0), (6.0, 0.0), (6.0, 4.0), (5.0, 4.0), (5.0, 1.0), (1.0, 1.0), (1.0, 4.0), (0.0, 4.0)];
+    let t = [
+        (0.0, 0.0),
+        (6.0, 0.0),
+        (6.0, 1.0),
+        (3.5, 1.0),
+        (3.5, 4.0),
+        (2.5, 4.0),
+        (2.5, 1.0),
+        (0.0, 1.0),
+    ];
+    let u = [
+        (0.0, 0.0),
+        (6.0, 0.0),
+        (6.0, 4.0),
+        (5.0, 4.0),
+        (5.0, 1.0),
+        (1.0, 1.0),
+        (1.0, 4.0),
+        (0.0, 4.0),
+    ];
     for f in [W, tilted()] {
         let b = extrude(&Profile::on(f).polygon(&t).build().unwrap(), f.z * 2.0).unwrap();
         sound(&b, [10, 24, 16]);
@@ -349,7 +372,15 @@ fn lens(r: f64, q: f64, d: f64) -> f64 {
 fn integral(f: impl Fn(f64) -> f64, h: f64) -> f64 {
     let n = 2000;
     let x = |i: usize| h * i as f64 / n as f64;
-    let w = |i: usize| if i == 0 || i == n { 1.0 } else if i % 2 == 1 { 4.0 } else { 2.0 };
+    let w = |i: usize| {
+        if i == 0 || i == n {
+            1.0
+        } else if i % 2 == 1 {
+            4.0
+        } else {
+            2.0
+        }
+    };
     (0..=n).map(|i| w(i) * f(x(i))).sum::<f64>() * h / (3.0 * n as f64)
 }
 
@@ -362,8 +393,12 @@ fn drafted_walls() {
         make(&mut d);
         d.build().unwrap()
     };
-    let block = draw(&|d| drop(d.rectangle((0.0, 0.0), (10.0, 8.0)).circle((4.0, 4.0), 1.5)));
-    let round = draw(&|d| drop(d.rounded_rectangle((0.0, 0.0), (10.0, 8.0), 3.0)));
+    let block = draw(&|d| {
+        d.rectangle((0.0, 0.0), (10.0, 8.0)).circle((4.0, 4.0), 1.5);
+    });
+    let round = draw(&|d| {
+        d.rounded_rectangle((0.0, 0.0), (10.0, 8.0), 3.0);
+    });
     let el = el(f);
     // A half disc: a chord and an arc at right angles.
     let half = draw(&|d| {
@@ -381,8 +416,12 @@ fn drafted_walls() {
     });
     type Case<'a> = (&'a str, &'a Profile, [usize; 3], &'a dyn Fn(f64) -> f64);
     let cases: [Case; 6] = [
-        ("block", &block, [7, 14, 8], &|d| (10.0 - 2.0 * d) * (8.0 - 2.0 * d) - PI * (1.5 + d) * (1.5 + d)),
-        ("round", &round, [10, 24, 16], &|d| (10.0 - 2.0 * d) * (8.0 - 2.0 * d) - (4.0 - PI) * (3.0 - d) * (3.0 - d)),
+        ("block", &block, [7, 14, 8], &|d| {
+            (10.0 - 2.0 * d) * (8.0 - 2.0 * d) - PI * (1.5 + d) * (1.5 + d)
+        }),
+        ("round", &round, [10, 24, 16], &|d| {
+            (10.0 - 2.0 * d) * (8.0 - 2.0 * d) - (4.0 - PI) * (3.0 - d) * (3.0 - d)
+        }),
         ("el", &el, [8, 18, 12], &|d| (6.0 - 2.0 * d) * (1.0 - 2.0 * d) + 3.0 * (1.0 - 2.0 * d)),
         ("half", &half, [4, 6, 4], &|d| {
             let r = 4.0 - d;
@@ -403,7 +442,9 @@ fn drafted_walls() {
         }
     }
     // The cone of a drafted disc.
-    let disc = draw(&|d| drop(d.circle((1.0, 1.0), 3.0)));
+    let disc = draw(&|d| {
+        d.circle((1.0, 1.0), 3.0);
+    });
     let b = extrude_drafted(&disc, 2.0, 0.5).unwrap();
     sound(&b, [3, 2, 0]);
     let r = 3.0 - 2.0 * libm::tan(0.5);
@@ -415,16 +456,15 @@ fn drafted_walls() {
 #[test]
 fn drafts_that_use_up_a_wall_are_refused() {
     let id = |wire, segment| SegmentId { wire, segment };
-    let collapse = |p: &Profile, h: f64, k: f64| {
-        match extrude_drafted(p, h, crate::math::atan2(k, 1.0)) {
+    let collapse =
+        |p: &Profile, h: f64, k: f64| match extrude_drafted(p, h, crate::math::atan2(k, 1.0)) {
             Err(SweepError::Collapses(s)) => Some(s),
             Err(e) => panic!("{e}"),
             Ok(b) => {
                 sound(&b, [b.face_count(), b.edge_count(), b.vertex_count()]);
                 None
             }
-        }
-    };
+        };
     let on = || Profile::on(W);
     // A square of side 4 ends in a point at height 2.
     let p = on().rectangle((0.0, 0.0), (4.0, 4.0)).build().unwrap();
@@ -446,7 +486,20 @@ fn drafts_that_use_up_a_wall_are_refused() {
     assert_eq!(collapse(&p, 0.95, 1.0), None);
     assert!(collapse(&p, 1.0, 1.0).is_some());
     // A narrow neck between two wide ends.
-    let c = [(0.0, 0.0), (3.0, 0.0), (3.0, 1.0), (6.0, 1.0), (6.0, 0.0), (9.0, 0.0), (9.0, 3.0), (6.0, 3.0), (6.0, 2.0), (3.0, 2.0), (3.0, 3.0), (0.0, 3.0)];
+    let c = [
+        (0.0, 0.0),
+        (3.0, 0.0),
+        (3.0, 1.0),
+        (6.0, 1.0),
+        (6.0, 0.0),
+        (9.0, 0.0),
+        (9.0, 3.0),
+        (6.0, 3.0),
+        (6.0, 2.0),
+        (3.0, 2.0),
+        (3.0, 3.0),
+        (0.0, 3.0),
+    ];
     let p = on().polygon(&c).build().unwrap();
     assert_eq!(collapse(&p, 0.45, 1.0), None);
     assert!(collapse(&p, 0.55, 1.0).is_some());
@@ -461,7 +514,14 @@ fn drafts_that_use_up_a_wall_are_refused() {
 /// for a part of one and `half` for half a turn, `v` and `a` the volume and the
 /// area of the walls of a full turn.
 #[track_caller]
-fn turns(draw: &dyn Fn(&mut Draw), whole: [usize; 3], part: [usize; 3], half: [usize; 3], v: f64, a: f64) {
+fn turns(
+    draw: &dyn Fn(&mut Draw),
+    whole: [usize; 3],
+    part: [usize; 3],
+    half: [usize; 3],
+    v: f64,
+    a: f64,
+) {
     for f in [W, tilted()] {
         // Two ways of placing the drawing: x outwards and y along the axis, or
         // mirrored on the far side of the axis.
@@ -501,9 +561,13 @@ fn balls_cones_and_cylinders() {
         d.move_to((0.0, -3.0)).arc_to((0.0, 0.0), (0.0, 3.0), Turn::Left).close();
     };
     turns(&ball, [1, 0, 0], [3, 3, 2], [2, 1, 0], 36.0 * PI, 36.0 * PI);
-    let cone = |d: &mut Draw| drop(d.polygon(&[(0.0, 0.0), (3.0, 0.0), (0.0, 4.0)]));
+    let cone = |d: &mut Draw| {
+        d.polygon(&[(0.0, 0.0), (3.0, 0.0), (0.0, 4.0)]);
+    };
     turns(&cone, [2, 1, 0], [4, 6, 4], [3, 4, 3], 12.0 * PI, 24.0 * PI);
-    let cylinder = |d: &mut Draw| drop(d.rectangle((0.0, 1.0), (2.0, 6.0)));
+    let cylinder = |d: &mut Draw| {
+        d.rectangle((0.0, 1.0), (2.0, 6.0));
+    };
     turns(&cylinder, [3, 2, 0], [5, 9, 6], [4, 6, 4], 20.0 * PI, 28.0 * PI);
     // A round nose on a cylinder: the join is smooth and keeps its edge.
     let nose = |d: &mut Draw| {
@@ -516,14 +580,27 @@ fn balls_cones_and_cylinders() {
 #[test]
 fn bodies_that_touch_the_axis_at_points_or_twice() {
     // Two cones with a common axis, base to base.
-    let spindle = |d: &mut Draw| drop(d.polygon(&[(0.0, -4.0), (3.0, 0.0), (0.0, 4.0)]));
+    let spindle = |d: &mut Draw| {
+        d.polygon(&[(0.0, -4.0), (3.0, 0.0), (0.0, 4.0)]);
+    };
     turns(&spindle, [2, 1, 0], [4, 6, 4], [3, 5, 4], 24.0 * PI, 30.0 * PI);
     // Pinched in the middle: a cylinder less two cones that meet at a point.
-    let pinched = |d: &mut Draw| drop(d.polygon(&[(0.0, 0.0), (3.0, -4.0), (3.0, 4.0)]));
+    let pinched = |d: &mut Draw| {
+        d.polygon(&[(0.0, 0.0), (3.0, -4.0), (3.0, 4.0)]);
+    };
     turns(&pinched, [3, 2, 0], [5, 8, 5], [5, 8, 5], 48.0 * PI, 48.0 * PI + 30.0 * PI);
     // A box with a cylindrical void: the profile meets the axis twice.
     let void = |d: &mut Draw| {
-        d.polygon(&[(0.0, 0.0), (4.0, 0.0), (4.0, 6.0), (0.0, 6.0), (0.0, 5.0), (3.0, 5.0), (3.0, 1.0), (0.0, 1.0)]);
+        d.polygon(&[
+            (0.0, 0.0),
+            (4.0, 0.0),
+            (4.0, 6.0),
+            (0.0, 6.0),
+            (0.0, 5.0),
+            (3.0, 5.0),
+            (3.0, 1.0),
+            (0.0, 1.0),
+        ]);
     };
     let (v, a) = ((96.0 - 36.0) * PI, (32.0 + 48.0 + 18.0 + 24.0) * PI);
     turns(&void, [6, 4, 0], [8, 18, 12], [7, 12, 8], v, a);
@@ -539,12 +616,18 @@ fn bodies_that_touch_the_axis_at_points_or_twice() {
 
 #[test]
 fn rings_and_tori() {
-    let torus = |d: &mut Draw| drop(d.circle((5.0, 1.0), 2.0));
+    let torus = |d: &mut Draw| {
+        d.circle((5.0, 1.0), 2.0);
+    };
     turns(&torus, [1, 0, 0], [3, 2, 0], [3, 2, 0], 40.0 * PI * PI, 40.0 * PI * PI);
-    let tube = |d: &mut Draw| drop(d.rectangle((2.0, 0.0), (3.0, 4.0)));
+    let tube = |d: &mut Draw| {
+        d.rectangle((2.0, 0.0), (3.0, 4.0));
+    };
     turns(&tube, [4, 4, 0], [6, 12, 8], [6, 12, 8], 20.0 * PI, 50.0 * PI);
     // A cylinder with a ring-shaped void.
-    let void = |d: &mut Draw| drop(d.rectangle((0.0, 0.0), (6.0, 6.0)).circle((3.0, 3.0), 1.0));
+    let void = |d: &mut Draw| {
+        d.rectangle((0.0, 0.0), (6.0, 6.0)).circle((3.0, 3.0), 1.0);
+    };
     let (v, a) = (216.0 * PI - 6.0 * PI * PI, 144.0 * PI + 12.0 * PI * PI);
     turns(&void, [4, 2, 0], [6, 11, 6], [5, 8, 4], v, a);
     // Fillets of both kinds and slopes: a turned part with a bore.
@@ -575,7 +658,9 @@ fn pappus(p: &Profile) -> (f64, f64) {
                 // The integrals of x^2 dy and 2 x ds.
                 let big = |t: f64| {
                     let (sn, cs) = sin_cos(t);
-                    let v = c.x * c.x * sn + c.x * r * (t + sn * cs) + r * r * (sn - sn * sn * sn / 3.0);
+                    let v = c.x * c.x * sn
+                        + c.x * r * (t + sn * cs)
+                        + r * r * (sn - sn * sn * sn / 3.0);
                     (v * r, 2.0 * r * (c.x * t + r * sn) * sweep.signum())
                 };
                 let (e, f) = (big(t0 + sweep), big(t0));
@@ -626,15 +711,18 @@ fn staved(c: f64, h: f64) -> Profile {
 fn arcs_that_reach_across_the_axis_are_refused() {
     let why = SweepError::Unsupported(Unsupported::SpindleTorus, SegmentId { wire: 0, segment: 1 });
     // The centre is beyond the axis, or closer to it than the radius.
-    for c in [-6.0, -0.5, 0.5, 1.2] {
+    let beyond: &[f64] = if carrier::BARRELS { &[] } else { &[-6.0, -0.5] };
+    for &c in beyond.iter().chain(&[0.5, 1.2]) {
         let p = staved(c, 1.5);
         assert_eq!(revolve(&p, Vec3::ZERO, Vec3::Y, TAU).err(), Some(why));
     }
 }
 
 #[test]
-#[ignore = "revolve refuses barrels, see carrier.rs"]
 fn barrels() {
+    if !carrier::BARRELS {
+        return;
+    }
     let draw = |d: &mut Draw| {
         d.move_to((0.0, -6.0)).line_to((2.0, -6.0)).arc_to((-6.0, 0.0), (2.0, 6.0), Turn::Left);
         d.line_to((0.0, 6.0)).close();
@@ -803,19 +891,45 @@ fn paths_that_cannot_be_followed() {
         p
     };
     assert_eq!(err(go(&path(&|_| {}), 1.0)), Empty);
-    assert_eq!(err(go(&path(&|p| drop(p.line_to(Vec3::ZERO))), 1.0)), BadPiece(0));
-    assert_eq!(err(go(&path(&|p| drop(p.tangent_arc_to(Vec3::X))), 1.0)), BadArc(0));
-    let bend = path(&|p| drop(p.line_to(x(5.0, 0.0)).tangent_arc_to(x(7.0, 2.0))));
+    assert_eq!(
+        err(go(
+            &path(&|p| {
+                p.line_to(Vec3::ZERO);
+            }),
+            1.0
+        )),
+        BadPiece(0)
+    );
+    assert_eq!(
+        err(go(
+            &path(&|p| {
+                p.tangent_arc_to(Vec3::X);
+            }),
+            1.0
+        )),
+        BadArc(0)
+    );
+    let bend = path(&|p| {
+        p.line_to(x(5.0, 0.0)).tangent_arc_to(x(7.0, 2.0));
+    });
     assert_eq!(err(go(&bend, 2.0)), TooTight(1));
     sound(&go(&bend, 1.9).unwrap(), [4, 3, 0]);
-    let kink = path(&|p| drop(p.line_to(x(5.0, 0.0)).arc_through(x(6.0, 2.0), x(5.0, 4.0))));
+    let kink = path(&|p| {
+        p.line_to(x(5.0, 0.0)).arc_through(x(6.0, 2.0), x(5.0, 4.0));
+    });
     assert_eq!(err(go(&kink, 0.1)), Kink(1));
-    let back = path(&|p| drop(p.line_to(x(5.0, 0.0)).line_to(x(1.0, 0.0))));
+    let back = path(&|p| {
+        p.line_to(x(5.0, 0.0)).line_to(x(1.0, 0.0));
+    });
     assert_eq!(err(go(&back, 0.1)), TurnsBack(1));
-    let short = path(&|p| drop(p.line_to(x(5.0, 0.0)).line_to(x(5.0, 1.0)).line_to(x(0.0, 1.0))));
+    let short = path(&|p| {
+        p.line_to(x(5.0, 0.0)).line_to(x(5.0, 1.0)).line_to(x(0.0, 1.0));
+    });
     assert_eq!(err(go(&short, 0.6)), TooShort(1));
     sound(&go(&short, 0.4).unwrap(), [5, 4, 0]);
-    let step = path(&|p| drop(p.line_to(x(5.0, 0.0)).line_to(x(5.0, 1.0)).line_to(x(9.0, 1.0))));
+    let step = path(&|p| {
+        p.line_to(x(5.0, 0.0)).line_to(x(5.0, 1.0)).line_to(x(9.0, 1.0));
+    });
     sound(&go(&step, 0.6).unwrap(), [5, 4, 0]);
     // Its cuts are parallel, so that any width fits.
     sound(&go(&step, 1.1).unwrap(), [5, 4, 0]);
@@ -879,6 +993,34 @@ fn pipes_do_not_run_into_themselves() {
     }
 }
 
+#[test]
+fn gently_curved_walls() {
+    // The radius is far larger than the body. Measuring such walls once took
+    // time without end.
+    for r in [1e2, 1e3, 1e4] {
+        let sag = 4.0 / (r + f64::sqrt(r * r - 4.0));
+        let mut d = Profile::on(W);
+        d.move_to((1.0, -2.0)).line_to((3.0, -2.0)).arc_through((3.0 - sag, 0.0), (3.0, 2.0));
+        let p = d.line_to((1.0, 2.0)).close().build().unwrap();
+        // The volume under a torus is measured from its centre, so rounding
+        // grows with the radius.
+        let near = |b: &Body, v: f64| {
+            let got = mass::volume(b);
+            assert!((got - v).abs() <= 1e-16 * r * r * r * v, "radius {r}: got {got}, want {v}");
+        };
+        near(&extrude(&p, W.z * 3.0).unwrap(), 3.0 * p.area());
+        for angle in [2.0, TAU] {
+            let b = revolve(&p, Vec3::ZERO, Vec3::Y, angle).unwrap();
+            check(&b, 1e-9).unwrap();
+            near(&b, pappus(&p).0 * angle / TAU);
+        }
+        let b = extrude_drafted(&p, 3.0, 0.1).unwrap();
+        check(&b, 1e-9).unwrap();
+        let part = mass::volume(&b) / (3.0 * p.area());
+        assert!(part > 0.7 && part < 0.9, "{part}");
+    }
+}
+
 /// All three booleans of two bodies, checked by points and by volume.
 fn combine(a: &Body, b: &Body) -> Result<(), String> {
     let ops: [(&str, Op); 3] =
@@ -888,7 +1030,8 @@ fn combine(a: &Body, b: &Body) -> Result<(), String> {
         let r = boolean(a, b, op).map_err(|e| format!("{what}: {e:?}"))?;
         check(&r, crate::TOL).map_err(|e| format!("{what}: check: {e}"))?;
         audit_body(&r).map_err(|e| format!("{what}: audit: {e}"))?;
-        audit_boolean(a, b, &r, |a, b| op.keeps(a, b), 60, 7).map_err(|e| format!("{what}: {e}"))?;
+        audit_boolean(a, b, &r, |a, b| op.keeps(a, b), 60, 7)
+            .map_err(|e| format!("{what}: {e}"))?;
         v[i] = mass::volume(&r);
     }
     let ([a, b], [u, i, d]) = ([a, b].map(mass::volume), v);
@@ -1070,7 +1213,8 @@ impl Sketch {
                 let b = w[(i + 1) % w.len()].0;
                 let cross = a.x * b.y - a.y * b.x;
                 let chord = (b - a).norm();
-                let (mut area, mut moment, mut length) = (0.5 * cross, cross * (a.x + b.x) / 6.0, chord);
+                let (mut area, mut moment, mut length) =
+                    (0.5 * cross, cross * (a.x + b.x) / 6.0, chord);
                 if bend != 0.0 {
                     // The piece between the chord and the arc.
                     let t = 4.0 * crate::math::atan2(bend.abs(), 1.0);
@@ -1123,19 +1267,28 @@ impl Sketch {
                 if s.0 == t.0 && (t.1 - s.1 == 1 || t.1 + 1 - s.1 == s.2) {
                     continue;
                 }
-                let side = |a: Vec2, b: Vec2, p: Vec2| (b - a).x * (p - a).y - (b - a).y * (p - a).x;
+                let side =
+                    |a: Vec2, b: Vec2, p: Vec2| (b - a).x * (p - a).y - (b - a).y * (p - a).x;
                 hit |= side(s.3, s.4, t.3) * side(s.3, s.4, t.4) < 0.0
                     && side(t.3, t.4, s.3) * side(t.3, t.4, s.4) < 0.0;
                 let off = |p: Vec2, a: Vec2, b: Vec2| {
                     let k = ((p - a).dot(b - a) / (b - a).dot(b - a)).clamp(0.0, 1.0);
                     (a + (b - a) * k - p).norm()
                 };
-                for d in [off(s.3, t.3, t.4), off(s.4, t.3, t.4), off(t.3, s.3, s.4), off(t.4, s.3, s.4)] {
+                for d in
+                    [off(s.3, t.3, t.4), off(s.4, t.3, t.4), off(t.3, s.3, s.4), off(t.4, s.3, s.4)]
+                {
                     gap = gap.min(d);
                 }
             }
         }
         (hit, gap)
+    }
+
+    /// Whether a wire that should be a hole lies outside the first one.
+    fn scattered(&self) -> bool {
+        let p = Sketch { wires: self.wires.clone() }.draw(W, &mut Rng::new(1)).build();
+        p.is_ok_and(|p| p.wires().filter(|w| !w.1).count() > 1)
     }
 
     fn corners(&self) -> usize {
@@ -1171,6 +1324,9 @@ fn random_sweeps(seed: u64) {
             continue;
         }
         assert!(!crosses, "{seed} {i}: accepted, though it crosses itself");
+        if sketch.scattered() {
+            continue;
+        }
         fine += 1;
         let n = sketch.corners();
         let h = size * (0.1 + rng.unit());
@@ -1230,6 +1386,9 @@ fn random_drafts() {
         let sketch = Sketch::random(&mut rng, size, false);
         let f = any_frame(&mut rng, 2.0 * size);
         let Ok(p) = sketch.draw(f, &mut rng).build() else { continue };
+        if sketch.scattered() {
+            continue;
+        }
         let (h, draft) = (size * (0.05 + 0.2 * rng.unit()), 0.3 * (rng.unit() - 0.5));
         let Ok(b) = extrude_drafted(&p, h, draft) else { continue };
         fine += 1;

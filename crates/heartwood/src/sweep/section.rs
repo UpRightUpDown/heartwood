@@ -1,15 +1,23 @@
 //! A profile placed in space, and the edges and caps that come from it.
 
+use super::carrier::Wall;
 use super::profile::{EXACT, Segment, Shape, Wire, perp};
 use crate::geom::{Curve, Surface};
 use crate::math::{Aabb, Frame, Point, Vec2, Vec3, atan2, sin_cos};
-use crate::topo::{Body, EdgeGeom, EdgeId, Face, Fin, VertId};
+use crate::topo::{Body, EdgeGeom, EdgeId, Face, Fin, Loop, VertId};
+use smallvec::SmallVec;
 use std::f64::consts::TAU;
 use std::sync::Arc;
 
 #[inline]
 pub(super) fn fin(edge: EdgeId, fwd: bool) -> Fin {
     Fin { edge, fwd }
+}
+
+/// Adds the face over a segment, with a slice of fins for each loop.
+#[inline]
+pub(super) fn wall(b: &mut Body, (surface, sense): Wall, loops: &[&[Fin]]) {
+    b.add_face(Face::with_loops(surface, sense, loops.iter().map(|&l| Loop::from(l))));
 }
 
 /// A plane cut through a sweep. The point `(x, y)` of the profile lands on
@@ -95,7 +103,7 @@ impl Cut {
             return line(p, q);
         }
         match self.curve(s) {
-            (Curve::Circle { f, r }, t0, t1) if t0 == 0.0 => arc(f, r, t1, p, q),
+            (Curve::Circle { f, r }, 0.0, t1) => arc(f, r, t1, p, q),
             (c, t0, t1) => EdgeGeom::new(c, t0, t1),
         }
     }
@@ -180,20 +188,21 @@ impl Rim {
     }
 
     /// The loop of a wire on this rim, along the wire or against it.
-    pub fn around(&self, w: &Wire, fwd: bool) -> Vec<Fin> {
+    pub fn around(&self, w: &Wire, fwd: bool) -> Loop {
         let edges = &self.edges[w.range()];
-        if fwd {
+        let fins: SmallVec<[Fin; 16]> = if fwd {
             edges.iter().map(|&e| fin(e, true)).collect()
         } else {
             edges.iter().rev().map(|&e| fin(e, false)).collect()
-        }
+        };
+        Loop::from(&fins[..])
     }
 
     /// Adds a flat face for each outer boundary with its holes.
     pub fn cap(&self, b: &mut Body, wires: &[Wire], plane: Frame, fwd: bool) {
         for region in regions(wires) {
             let loops = region.iter().map(|w| self.around(w, fwd));
-            b.add_face(Face::new(Surface::Plane(plane), true, loops));
+            b.add_face(Face::with_loops(Surface::Plane(plane), true, loops));
         }
     }
 }

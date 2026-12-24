@@ -273,8 +273,7 @@ impl Draw {
         radius: f64,
     ) -> &mut Self {
         let (a, b, r) = (a.into(), b.into(), radius);
-        let (lo, hi) =
-            (vec2(a.x.min(b.x), a.y.min(b.y)), vec2(a.x.max(b.x), a.y.max(b.y)));
+        let (lo, hi) = (vec2(a.x.min(b.x), a.y.min(b.y)), vec2(a.x.max(b.x), a.y.max(b.y)));
         let room = 0.5 * (hi.x - lo.x).min(hi.y - lo.y);
         if !(r > TOL && r <= room + EXACT) {
             return self.bad_radius();

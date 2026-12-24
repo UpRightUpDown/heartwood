@@ -274,9 +274,9 @@ fn nest(segs: &[Segment], wires: &[Wire], boxes: &[Aabb], tree: Option<&Bvh>) ->
             };
             match tree {
                 Some(t) => t.visit_nearest(near, &limit, |i| look(i as usize)),
-                None => (0..segs.len())
-                    .filter(|&i| near(&boxes[i]) < f64::INFINITY)
-                    .for_each(&mut look),
+                None => {
+                    (0..segs.len()).filter(|&i| near(&boxes[i]) < f64::INFINITY).for_each(&mut look)
+                }
             }
         };
         hits.clear();
@@ -293,8 +293,11 @@ fn nest(segs: &[Segment], wires: &[Wire], boxes: &[Aabb], tree: Option<&Bvh>) ->
         if let Some(h) = found {
             // The inside of a wire is to its left, so a boundary that runs
             // downwards has it on this side.
-            let (around, depth) =
-                if h.up { inside[h.wire as usize] } else { (Some(h.wire), inside[h.wire as usize].1 + 1) };
+            let (around, depth) = if h.up {
+                inside[h.wire as usize]
+            } else {
+                (Some(h.wire), inside[h.wire as usize].1 + 1)
+            };
             inside[w as usize] = (around, depth);
             hole_in[w as usize] = around.filter(|_| depth % 2 == 1);
         }

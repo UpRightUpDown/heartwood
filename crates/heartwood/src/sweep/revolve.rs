@@ -2,12 +2,13 @@
 
 use super::profile::{EXACT, Profile, Segment, Shape, Wire, perp};
 use super::section::{Cut, Rim, arc, fin, on_axis};
-use super::{SweepError, carrier};
+use super::{SweepError, carrier, section};
 use crate::TOL;
 use crate::geom::Surface;
 use crate::math::vec::vec2;
 use crate::math::{Frame, Point, Vec2, Vec3, sin_cos};
 use crate::topo::{Body, EdgeGeom, EdgeId, Face, Fin, VertId};
+use smallvec::SmallVec;
 use std::f64::consts::TAU;
 use std::sync::Arc;
 
@@ -104,10 +105,11 @@ pub(super) fn full(segs: &[Segment], wires: &[Wire], f: &Frame) -> Result<Body, 
     }
     for w in wires {
         for k in w.range().filter(|&k| !on_axis(&segs[k])) {
-            let (surface, sense) = wall(&segs[k], f)?;
-            let ends = [(rings[k], true), (rings[w.next(k)], false)];
-            let loops = ends.iter().filter(|e| e.0.is_some()).map(|e| vec![fin(e.0, e.1)]);
-            b.add_face(Face::new(surface, sense, loops));
+            let over = wall(&segs[k], f)?;
+            let (e0, e1) = (rings[k], rings[w.next(k)]);
+            let loops: [&[Fin]; 2] = [&[fin(e0, true)], &[fin(e1, false)]];
+            let (from, to) = (e0.is_none() as usize, 1 + e1.is_some() as usize);
+            section::wall(&mut b, over, loops.get(from..to).unwrap_or(&[]));
         }
     }
     Ok(b)
@@ -131,19 +133,18 @@ fn partial(segs: &[Segment], wires: &[Wire], f: &Frame, angle: f64) -> Result<Bo
     let ways = ways(&mut b, segs, f, angle, |k| [r0.verts[k], r1.verts[k]]);
     for w in wires {
         for k in w.range().filter(|&k| !on_axis(&segs[k])) {
-            let (surface, sense) = wall(&segs[k], f)?;
+            let over = wall(&segs[k], f)?;
             let (e0, e1) = (r0.edges[k], r1.edges[k]);
             if segs[k].is_ring() {
-                let loops = [vec![fin(e0, false)], vec![fin(e1, true)]];
-                b.add_face(Face::new(surface, sense, loops));
+                section::wall(&mut b, over, &[&[fin(e0, false)], &[fin(e1, true)]]);
                 continue;
             }
-            let mut around = Vec::with_capacity(4);
+            let mut around: SmallVec<[Fin; 4]> = SmallVec::new();
             around.push(fin(e0, false));
             around.extend(along(ways[k], true));
             around.push(fin(e1, true));
             around.extend(along(ways[w.next(k)], false));
-            b.add_face(Face::new(surface, sense, [around]));
+            section::wall(&mut b, over, &[&around]);
         }
     }
     r0.cap(&mut b, wires, *f, true);
@@ -279,13 +280,13 @@ fn half_turn(
             loops.push(w.range().rev().map(|k| fin(edges[1][k], false)).collect());
         }
         for k in w.range().filter(|&k| !on_axis(&segs[k])) {
-            let (surface, sense) = wall(&segs[k], f)?;
-            let mut around = Vec::with_capacity(4);
+            let over = wall(&segs[k], f)?;
+            let mut around: SmallVec<[Fin; 4]> = SmallVec::new();
             match through(k) {
                 None => {
                     if segs[k].is_ring() {
-                        let l = [vec![fin(edges[0][k], false)], vec![fin(edges[1][k], true)]];
-                        b.add_face(Face::new(surface, sense, l));
+                        let (e0, e1) = (fin(edges[0][k], false), fin(edges[1][k], true));
+                        section::wall(&mut b, over, &[&[e0], &[e1]]);
                         continue;
                     }
                     around.push(fin(edges[0][k], false));
@@ -298,12 +299,12 @@ fn half_turn(
                 }
             }
             around.extend(along(ways[w.next(k)], false));
-            b.add_face(Face::new(surface, sense, [around]));
+            section::wall(&mut b, over, &[&around]);
         }
     }
     // Lumps that do not touch each other each need a face of their own.
     let mut loops = loops.into_iter();
-    for region in super::section::regions(wires) {
+    for region in section::regions(wires) {
         let runs = |w: &Wire| w.range().filter(|&k| on_axis(&segs[k])).count();
         let touches = region.iter().any(|w| runs(w) > 0);
         let count: usize = region.iter().map(|w| if runs(w) > 0 { runs(w) } else { 2 }).sum();

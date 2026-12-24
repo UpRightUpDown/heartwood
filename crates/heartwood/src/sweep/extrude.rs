@@ -3,12 +3,12 @@
 use super::contact;
 use super::profile::{EXACT, Profile, Segment, Shape, dist, norm2, perp, signed_area};
 use super::section::{Cut, Rim, fin, line};
-use super::{SweepError, carrier};
+use super::{SweepError, carrier, section};
 use crate::TOL;
 use crate::geom::Surface;
 use crate::intersect::{SurfacePair, intersect_surfaces};
 use crate::math::{Aabb, Frame, Point, Vec2, Vec3, atan2, sin_cos, sq};
-use crate::topo::{Body, EdgeGeom, EdgeId, Face};
+use crate::topo::{Body, EdgeGeom, EdgeId};
 use std::f64::consts::{FRAC_PI_2, TAU};
 use std::sync::Arc;
 
@@ -70,9 +70,9 @@ fn solid(
         let (r, n) = (w.range(), w.len as usize);
         let place = |s: &Segment| wall(s).map_err(|e| SweepError::Unsupported(e, s.id));
         if segs[r.start].is_ring() {
-            let (s, sense) = place(&segs[r.start])?;
-            let loops = [vec![fin(r0.edges[r.start], true)], vec![fin(r1.edges[r.start], false)]];
-            b.add_face(Face::new(s, sense, loops));
+            let over = place(&segs[r.start])?;
+            let (e0, e1) = (fin(r0.edges[r.start], true), fin(r1.edges[r.start], false));
+            section::wall(&mut b, over, &[&[e0], &[e1]]);
             continue;
         }
         posts.clear();
@@ -86,15 +86,15 @@ fn solid(
         }
         for i in 0..n {
             let k = r.start + i;
-            let (s, sense) = place(&segs[k])?;
+            let over = place(&segs[k])?;
             let (here, next) = (posts[i], posts[if i + 1 == n { 0 } else { i + 1 }]);
-            let around = vec![
+            let around = [
                 fin(r0.edges[k], true),
                 fin(next.0, next.1),
                 fin(r1.edges[k], false),
                 fin(here.0, !here.1),
             ];
-            b.add_face(Face::new(s, sense, [around]));
+            section::wall(&mut b, over, &[&around]);
         }
     }
     r0.cap(&mut b, wires, lo.flipped(), false);
@@ -110,7 +110,7 @@ fn solid(
 /// cones. The draft is refused when a wall would shrink to nothing or run into
 /// another one before the full height.
 pub fn extrude_drafted(p: &Profile, height: f64, draft: f64) -> Result<Body, SweepError> {
-    if !(draft.abs() < FRAC_PI_2 - 1e-6) {
+    if draft.is_nan() || draft.abs() >= FRAC_PI_2 - 1e-6 {
         return Err(SweepError::BadDraft);
     }
     if !(height.is_finite() && height.abs() > TOL) {

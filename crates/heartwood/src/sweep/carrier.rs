@@ -13,8 +13,8 @@ use crate::math::{Frame, Vec3};
 /// Whether an arc whose centre lies beyond the axis may be turned, which gives
 /// the bulging side of a barrel. The solid is exact, a torus with a negative
 /// major radius, but rays and some intersections do not know such a torus yet.
-/// The tests for barrels are ignored as long as this is off.
-const BARRELS: bool = false;
+/// The test for barrels does nothing as long as this is off.
+pub(super) const BARRELS: bool = false;
 
 /// A surface, and whether its natural normal points out of the solid. The solid
 /// is to the left of the segment.

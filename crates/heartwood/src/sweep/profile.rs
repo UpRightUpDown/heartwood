@@ -72,10 +72,21 @@ impl std::error::Error for ProfileError {}
 pub enum Shape {
     Line,
     /// Around `c` by the angle `sweep`, counter-clockwise when it is positive.
-    Arc { c: Vec2, r: f64, sweep: f64 },
+    Arc {
+        c: Vec2,
+        r: f64,
+        sweep: f64,
+    },
     /// `c + a cos t u + b sin t v` with `v` square to `u`, for `t` from `from`
     /// to `from + sweep`.
-    Ellipse { c: Vec2, u: Vec2, a: f64, b: f64, from: f64, sweep: f64 },
+    Ellipse {
+        c: Vec2,
+        u: Vec2,
+        a: f64,
+        b: f64,
+        from: f64,
+        sweep: f64,
+    },
 }
 
 /// A piece of a wire from `a` to `b`. A whole circle or ellipse has `a == b`.
@@ -265,9 +276,7 @@ impl Segment {
         let round = match self.shape {
             Shape::Line => true,
             Shape::Arc { c, r, .. } => ok(c) && r.is_finite(),
-            Shape::Ellipse { c, u, a, b, .. } => {
-                ok(c) && ok(u) && a.is_finite() && b.is_finite()
-            }
+            Shape::Ellipse { c, u, a, b, .. } => ok(c) && ok(u) && a.is_finite() && b.is_finite(),
         };
         if !(ok(self.a) && ok(self.b) && round) {
             return Err(ProfileError::NotFinite(self.id));
@@ -443,9 +452,7 @@ pub(super) fn signed_area(wire: &[Segment]) -> f64 {
         // Between the chord and the arc.
         flat + match s.shape {
             Shape::Line => 0.0,
-            Shape::Arc { c, r, sweep } => {
-                0.5 * (r * r * sweep - (s.a - c).cross(s.b - c))
-            }
+            Shape::Arc { c, r, sweep } => 0.5 * (r * r * sweep - (s.a - c).cross(s.b - c)),
             Shape::Ellipse { a, b, sweep, .. } => 0.5 * a * b * (sweep - sin_cos(sweep).0),
         }
     };
