@@ -12,7 +12,7 @@
 //! use heartwood::sweep::extrude;
 //!
 //! let mut sketch = Sketch::on(Frame::WORLD);
-//! // Four lines that run over at the corners, and a circle across one of them.
+//! // Four lines that run over at the corners, and a circle that bites into a side.
 //! sketch.line((-1.0, 0.0), (11.0, 0.0));
 //! sketch.line((10.0, -1.0), (10.0, 6.0));
 //! sketch.line((11.0, 5.0), (-1.0, 5.0));
@@ -22,7 +22,7 @@
 //! assert_eq!(regions.len(), 3);
 //! let Place::Region(plate) = regions.at(vec2(1.0, 1.0)) else { panic!() };
 //! let body = extrude(&regions.profile(plate)?, Vec3::Z)?;
-//! assert_eq!(body.face_count(), 7);
+//! assert_eq!(body.face_count(), 8);
 //! # Ok::<(), Box<dyn std::error::Error>>(())
 //! ```
 //!

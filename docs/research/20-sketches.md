@@ -123,7 +123,7 @@ One thread, on a virtual machine with four cores, the least of several runs, in 
 | 200 random cubics | 19 | 352 (26 regions missing) | |
 | Ring of 1,000 lines, 1 out, round | 1.1 | 91 | 4.5 |
 | Ring of 10,000 lines, 1 out, round | 22 | 2,703 | 38 |
-| Ring of 10,000 lines, 5 in, round | 28 | 2,572 | 637 |
+| Ring of 10,000 lines, 5 in, round | 30 | 2,572 | 637 |
 | Plate with 400 holes, 0.5 out | 0.29 | crashes | |
 | Plate with 400 holes, 0.5 in | 0.28 | 2,243 | |
 | Gear with 120 teeth, 0.3 out | 0.54 | 28 | |
