@@ -276,8 +276,11 @@ pub fn draw(bodies: &[Placed], view: &View, opt: &Options) -> Result<Drawing, Dr
     }
     // Measured from the middle of the bodies, the numbers have more digits to spare.
     let picture = frame.at(around.center());
+    let t = std::time::Instant::now();
     let scene = scene::build(bodies, &picture, size)?;
+    let t1 = t.elapsed();
     let (events, laps) = meetings(&scene);
+    let t2 = t.elapsed();
     let events = ByArc::new(events, scene.arcs.len(), |e| e.arc);
     let laps = ByArc::new(laps, scene.arcs.len(), |l| l.arc);
 
@@ -290,6 +293,9 @@ pub fn draw(bodies: &[Placed], view: &View, opt: &Options) -> Result<Drawing, Dr
     let mut all = Vec::with_capacity(scene.arcs.len());
     for s in seen {
         all.extend(s?);
+    }
+    if std::env::var("TIME").is_ok() {
+        eprintln!("scene {t1:?} meet {:?} see {:?} arcs {} sources {}", t2 - t1, t.elapsed() - t2, scene.arcs.len(), scene.sources.len());
     }
     let origin = vec2(around.center().dot(frame.x), around.center().dot(frame.y));
     let lines = par::map(&ids, 2_000, |i| finish(&scene, opt, *i, &laps, &all, origin));

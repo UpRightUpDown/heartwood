@@ -199,19 +199,20 @@ fn free(path: &Path, eye: &Eye, t0: f64, t1: f64, out: &mut Vec<(f64, f64, Form,
             .iter()
             .filter_map(|(_, d)| unit(flat(*d)).filter(|_| flat(*d).norm() > 1e-9 * d.norm()))
             .collect();
-        let bad = ways.len() < 5
-            || ways.iter().any(|w| angle(ways[2], *w).abs() > 0.3)
-            || look.iter().any(|(_, d)| d.angle(look[2].1) > 0.3);
+        let turns = look.iter().any(|(_, d)| d.angle(look[2].1) > 0.3);
+        let bad = turns || ways.len() < 5 || ways.iter().any(|w| angle(ways[2], *w).abs() > 0.3);
         let (p, q) = (eye.to(path.eval(a)), eye.to(path.eval(b)));
         let long = p.dist(q);
-        if bad && long > 10.0 * TOL && b - a > 1e-12 * (1.0 + a.abs()) {
+        let wide = look.iter().map(|(m, _)| (flat(*m) - flat(p)).norm()).fold(0.0, f64::max);
+        let wide = wide.max((flat(q) - flat(p)).norm());
+        let point = wide <= 2.0 * TOL && !turns;
+        if !point && bad && long > 10.0 * TOL && b - a > 1e-12 * (1.0 + a.abs()) {
             let m = 0.5 * (a + b);
             stack.push((m, b));
             stack.push((a, m));
             continue;
         }
-        let wide = look.iter().map(|(m, _)| (flat(*m) - flat(p)).norm()).fold(0.0, f64::max);
-        if long <= 1e-15 * size(p) || wide.max((flat(q) - flat(p)).norm()) <= 2.0 * TOL {
+        if point || long <= 1e-15 * size(p) || wide <= 2.0 * TOL {
             // It is seen as a point. If it is a short one, the picture turns back here.
             if let Some(l) = out.last_mut()
                 && l.0 >= t0
