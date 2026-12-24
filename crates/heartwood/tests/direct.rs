@@ -16,7 +16,7 @@ use heartwood::math::vec::{vec2, vec3};
 use heartwood::math::{Aabb, Frame, Point, Transform, Vec3};
 use heartwood::primitives::*;
 use heartwood::query::{Side, closest_point, contains};
-use heartwood::topo::{Body, Face, FaceId, VertId, check};
+use heartwood::topo::{Body, Edge, Face, FaceId, VertId, check};
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Instant;
@@ -48,6 +48,9 @@ struct Part {
     feature: Vec<FaceId>,
     /// Whether the feature left the rest of the part alone.
     clean: bool,
+    /// Whether the feature took away all edges between some two faces. A slot
+    /// that a boss plugged can then end at another wall when the boss goes.
+    covers: bool,
 }
 
 fn base(r: &mut Dice) -> Body {
@@ -101,7 +104,7 @@ fn part(r: &mut Dice) -> Part {
     let mut body = base(r);
     let mut before = body.clone();
     let mut feature = Vec::new();
-    let mut clean = false;
+    let (mut clean, mut covers) = (false, false);
     for _ in 0..r.below(4) {
         let t = tool(r, &body.bbox());
         let made = if r.below(3) == 0 { union(&body, &t) } else { subtract(&body, &t) };
@@ -119,6 +122,15 @@ fn part(r: &mut Dice) -> Part {
             b.faces().filter(|(_, f)| same_carrier(&f.surface, &g.surface)).count()
         };
         clean = body.faces().all(|(_, g)| on(&b, g) == on(&body, g));
+        let sides = |b: &Body, e: &Edge| [0, 1].map(|i| b.face(e.uses[i].face).surface.clone());
+        covers = !body.edges().all(|(_, e)| {
+            let [f, g] = sides(&body, e);
+            b.edges().any(|(_, x)| {
+                let [p, q] = sides(&b, x);
+                same_carrier(&p, &f) && same_carrier(&q, &g)
+                    || same_carrier(&p, &g) && same_carrier(&q, &f)
+            })
+        });
         before = std::mem::replace(&mut body, b);
     }
     // Anywhere and at any size.
@@ -132,7 +144,7 @@ fn part(r: &mut Dice) -> Part {
         before = before.transformed(&t);
         feature.iter_mut().for_each(|f| *f = FaceId(ids.binary_search(f).unwrap() as u32));
     }
-    Part { before, body, feature, clean }
+    Part { before, body, feature, clean, covers }
 }
 
 fn same_carrier(a: &heartwood::geom::Surface, b: &heartwood::geom::Surface) -> bool {
@@ -418,6 +430,10 @@ fn try_seed(seed: u64, tally: &mut Tally) {
         let what = format!("seed {seed}, draft {angle} of {list:?}");
         let c = tally.run("draft", seed, || draft(b, &list, &base, up, angle));
         if let Ok(c) = c {
+            if std::env::var_os("DIRECT_SHOW").is_some() {
+                println!("SHOW {what}");
+                show(&c);
+            }
             sound(&c, &what);
             if counts(&c) == counts(b)
                 && let Ok(back) = draft(&c, &list, &base, up, 0.0)
@@ -443,7 +459,8 @@ fn try_seed(seed: u64, tally: &mut Tally) {
             sound(&c, &what);
             if part.clean {
                 let (v, w) = (mass::volume(&part.before), mass::volume(&c));
-                assert!((v - w).abs() < 1e-6 * (1.0 + v), "{what}: volume {w}, not {v}");
+                let same = (v - w).abs() < 1e-6 * (1.0 + v);
+                assert!(same || part.covers, "{what}: volume {w}, not {v}");
             }
         }
     }
