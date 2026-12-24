@@ -117,6 +117,27 @@ Triangles move to the page without a copy, and errors keep their kind. Bodies st
 
 [`examples/web`](../examples/web) is a whole page that works like this.
 
+## Several threads
+
+One thread is enough for most parts, and a cut in a large part does not get faster with more. Large unions and many rays do: joining 400 bricks took 65 ms with one thread and 26 ms with four. The option has a module of its own, which `npm run build:threads` builds after `rustup target add wasm32-wasip1-threads`:
+
+```js
+// part.worker.js
+import { loadThreads } from "heartwood-cad/threads";
+import { serve } from "heartwood-cad/worker";
+
+serve(loadThreads(4), { /* as above */ });
+```
+
+It asks for two things in a page. The kernel has to run in a worker, and the server has to send these headers with the page, or the browser does not share memory between threads:
+
+```http
+Cross-Origin-Opener-Policy: same-origin
+Cross-Origin-Embedder-Policy: require-corp
+```
+
+With them, the page can load files of other sites only if those allow it. `kernel.close()` ends the threads. The results are the same bits with any number of threads.
+
 ## Tests
 
 `npm test` runs them. They compare the package with the C header, and the types with the code.

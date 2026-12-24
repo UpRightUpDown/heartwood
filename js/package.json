@@ -22,14 +22,19 @@
       "types": "./src/worker.d.ts",
       "default": "./src/worker.js"
     },
+    "./threads": {
+      "types": "./src/threads.d.ts",
+      "default": "./src/threads.js"
+    },
     "./heartwood.wasm": "./dist/heartwood.wasm",
     "./package.json": "./package.json"
   },
-  "files": ["src", "dist/heartwood.wasm"],
+  "files": ["src", "dist/*.wasm"],
   "engines": { "node": ">=22.3" },
   "scripts": {
     "build": "node build.mjs",
-    "test": "node --test test/*.test.mjs",
+    "build:threads": "node build.mjs --threads",
+    "test": "node --expose-gc --test test/*.test.mjs",
     "prepack": "node build.mjs --check"
   },
   "devDependencies": {

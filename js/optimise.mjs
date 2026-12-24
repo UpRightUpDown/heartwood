@@ -13,8 +13,8 @@ const features = [
   "mutable-globals", "multivalue", "reference-types", "call-indirect-overlong",
 ].map((name) => `--enable-${name}`);
 
-export async function optimise(from, to) {
+export async function optimise(from, to, more = []) {
   if (!existsSync(program)) throw new Error("run `npm install` in the folder js first");
-  const args = ["--stack-size=50000", program, ...features, "-O3", from, "-o", to];
+  const args = ["--stack-size=50000", program, ...features, ...more, "-O3", from, "-o", to];
   await promisify(execFile)(process.execPath, args);
 }

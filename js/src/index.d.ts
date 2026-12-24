@@ -365,7 +365,9 @@ export class Group extends Thing {
 
 export class Kernel {
   /** From the exports of an instance of the module. `load` does this for you. */
-  constructor(exports: WebAssembly.Exports);
+  constructor(exports: WebAssembly.Exports, close?: () => void);
+  /** Ends the threads of a kernel that has some. It cannot be used after that. */
+  close(): void;
   /** The version of the kernel, such as "0.1.0". */
   readonly version: string;
   /** How many objects have not been freed, for finding leaks. */

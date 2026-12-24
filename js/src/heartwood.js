@@ -142,9 +142,11 @@ export class Kernel {
   /** What the parts of an argument need to find their own places. */
   #memory;
   #far = [];
+  #close;
 
-  constructor(exports) {
+  constructor(exports, close = () => {}) {
     this.#c = exports;
+    this.#close = close;
     this.#desk = this.#top = exports.hw_alloc(DESK) >>> 0;
     this.#registry = new FinalizationRegistry((id) => this.#dead ?? this.#c.hw_free(id));
     const kernel = this;
@@ -375,6 +377,12 @@ export class Kernel {
   keep(thing) {
     this.#scope?.delete(thing);
     return thing;
+  }
+
+  /** Ends the threads of a kernel that has some. It cannot be used after that. */
+  close() {
+    this.#dead ??= "this kernel was closed";
+    this.#close();
   }
 
   /** The version of the kernel, such as "0.1.0". */

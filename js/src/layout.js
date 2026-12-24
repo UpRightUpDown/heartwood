@@ -53,7 +53,11 @@ export const oneOf = (...names) => ({
 export const array = (type, count) => ({
   size: type.size * count,
   align: type.align,
-  read: (view, at) => Array.from({ length: count }, (_, i) => type.read(view, at + i * type.size)),
+  read(view, at) {
+    const values = [];
+    for (let i = 0; i < count; i++) values.push(type.read(view, at + i * type.size));
+    return values;
+  },
   write(memory, at, values) {
     for (let i = 0; i < count; i++) type.write(memory, at + i * type.size, values[i] ?? 0);
   },
@@ -76,8 +80,11 @@ export function struct(fields) {
     align,
     places,
     fields,
-    read: (view, at) =>
-      Object.fromEntries(all.map(([name, type, by]) => [name, type.read(view, at + by)])),
+    read(view, at) {
+      const value = {};
+      for (const [name, type, by] of all) value[name] = type.read(view, at + by);
+      return value;
+    },
     write(memory, at, value) {
       for (const [name, type, by] of all) type.write(memory, at + by, value[name] ?? 0);
     },

@@ -1,5 +1,6 @@
 // Compiled by `types.test.mjs`, never run. Each `@ts-expect-error` has to be an error.
 import { type Body, HeartwoodError, load, out, types } from "../src/index.js";
+import { loadThreads } from "../src/threads.js";
 import { connect, serve } from "../src/worker.js";
 
 const kernel = await load(new URL("https://example.com/heartwood.wasm"));
@@ -29,3 +30,4 @@ const volume: number = await remote.volume(3);
 const newest: number | undefined = await remote.latest.volume(volume);
 // @ts-expect-error the size is a number
 remote.volume(String(newest));
+(await loadThreads(2)).close();
