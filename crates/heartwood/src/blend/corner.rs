@@ -90,14 +90,8 @@ impl Job<'_> {
             let rest = ks.iter().filter(|&&i| i != first).map(|&i| edge(i)).collect();
             Ok(Plan::Later { first: edge(first), rest })
         };
-        // The one with the larger reach comes first, and the lower handle when
-        // they are equal.
-        let largest = || {
-            let better = |i: &usize, j: &usize| {
-                strip(*i).reach().total_cmp(&strip(*j).reach()).then(edge(*j).cmp(&edge(*i)))
-            };
-            *ks.iter().max_by(|i, j| better(i, j)).unwrap()
-        };
+        let by_size = self.by_size(star, &ks);
+        let largest = || by_size[0];
         if let [i] = ks[..] {
             for j in (0..n).filter(|&j| j != i) {
                 if continues(self.body, star.spokes[i], star.spokes[j]) {
@@ -184,23 +178,34 @@ impl Job<'_> {
         }
         if n == 3
             && !round
-            && let Some(i) = (0..3).find(|&i| self.across(&star.turned(i)).is_some())
+            && let Some(&i) = by_size.iter().find(|&&i| self.across(&star.turned(i)).is_some())
         {
             return Ok(Plan::Across(i));
         }
         if alike && !round { later(largest()) } else { refuse }
     }
 
-    /// The strip that goes first at a mixed corner, out of a list with the best
-    /// one in front. Chamfers that find no matching piece around the first one
-    /// can still end on it.
+    /// The one with the larger reach first, and the lower handle when they are
+    /// equal.
+    fn by_size(&self, star: &Star, ks: &[usize]) -> Few<usize> {
+        let mut ks: Few<usize> = ks.into();
+        let key = |i: usize| (self.strip_at(star.spokes[i]).reach(), star.spokes[i].edge);
+        ks.sort_by(|&i, &j| key(j).0.total_cmp(&key(i).0).then(key(i).1.cmp(&key(j).1)));
+        ks
+    }
+
+    /// The strip that goes first at a mixed corner, best `list[0]`. Chamfers
+    /// that find no matching piece around it can still end on it, or on the
+    /// largest of the others.
     fn through(&self, star: &Star, list: &[usize], round: bool) -> Plan {
         let i = list[0];
         if round || self.bend(&star.turned(i)).is_ok() {
             return Plan::Bend(i);
         }
-        let i = list.iter().find(|&&i| self.across(&star.turned(i)).is_some());
-        i.map_or(Plan::Bend(list[0]), |&i| Plan::Across(i))
+        let others = self.by_size(star, &list[1..]);
+        let through =
+            [i].into_iter().chain(others).find(|&i| self.across(&star.turned(i)).is_some());
+        through.map_or(Plan::Bend(i), Plan::Across)
     }
 
     /// Ends all strips at a vertex.
@@ -274,12 +279,14 @@ impl Job<'_> {
                 best = Some(Hit { t, s: x, p });
             }
         }
+        // Where a wall was taken out, the face beyond can grow back under it.
+        let back = if s.has_step_at(side) { 20.0 * s.past_step() } else { 0.0 };
         let g = &edge.geom;
         best.filter(|h| {
             let (gone, over) =
                 if u.end == 0 { (g.t1 - h.s, g.t0 - h.s) } else { (h.s - g.t0, h.s - g.t1) };
             let l = g.curve.d1(h.s).1.norm();
-            gone * l >= -TOL && (wide || over * l <= TOL)
+            gone * l >= -TOL && (wide || over * l <= back + TOL)
         })
     }
 
@@ -474,7 +481,11 @@ impl Job<'_> {
         // Where the shorter strip leaves the longer one.
         let line = short.sides[side].curve.as_ref()?;
         let t0 = if end == 0 { short.geom.t0 } else { short.geom.t1 };
-        let room = (near.t - t0).abs() + (long.reach() + TOL) / short.speed();
+        // At a shallow angle that is far from the vertex.
+        let mut room = (near.t - t0).abs() + 20.0 * long.reach() / short.speed();
+        if line.period().is_some() {
+            room = room.min(0.5 * TAU);
+        }
         let (tm, m) = pierce(line, near.t - room, near.t + room, &long.surface)
             .into_iter()
             .map(|t| (t, line.eval(t)))

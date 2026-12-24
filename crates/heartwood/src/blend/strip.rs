@@ -521,6 +521,11 @@ impl Strip {
         self.step.map(|s| self.path.point(s.corner, t))
     }
 
+    /// How far the contact on the face beyond that wall is from its far edge.
+    pub fn past_step(&self) -> f64 {
+        self.step.map_or(0.0, |s| (self.sides[s.side].at - s.corner).norm())
+    }
+
     /// Whether a point of the blend surface lies on the strip, between the two
     /// faces, as far as the section can tell.
     pub fn shows(&self, q: Point, slack: f64) -> bool {

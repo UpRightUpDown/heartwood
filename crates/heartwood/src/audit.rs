@@ -297,13 +297,27 @@ fn covers(b: &Body, f: &Face, x: Point) -> bool {
     // At a corner, the sum of both edges' directions gives the right side.
     let v = e.v[(t - g.t0 > end) as usize];
     let mut sum = Vec3::ZERO;
+    let mut ends: Vec<(usize, f64, f64)> = Vec::new();
     for (j, fin) in fins.iter().enumerate() {
         let e = b.edge(fin.edge);
-        for (k, t) in [(0, e.geom.t0), (1, e.geom.t1)] {
+        for (k, t, way) in [(0, e.geom.t0, 1.0), (1, e.geom.t1, -1.0)] {
             if e.v[k] == v {
                 sum += side(j, t).0;
+                ends.push((j, t, way));
             }
         }
+    }
+    // They cancel where both edges leave in the same direction. Then a point
+    // that is closest to the tip is outside if the face lies between the edges,
+    // which shows a little way along them.
+    if let (true, [p, q]) = (sum.norm() < 1e-3, &ends[..]) {
+        let len = |j: usize| b.edge(fins[j].edge).geom.length_hint();
+        let step = 0.01 * len(p.0).min(len(q.0));
+        let along = |&(j, t, way): &(usize, f64, f64)| {
+            side(j, t + way * step / b.edge(fins[j].edge).geom.curve.d1(t).1.norm())
+        };
+        let ((into, at_p), (_, at_q)) = (along(p), along(q));
+        return into.dot(at_p - at_q) < 0.0;
     }
     sum.dot(to) > 0.0
 }

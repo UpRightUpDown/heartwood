@@ -1,0 +1,177 @@
+//! What a caller can rely on: errors that name the edge, handles that stay, and
+//! a result that does not depend on the order of the edges.
+
+use super::*;
+use heartwood::topo::{FaceId, VertId};
+
+fn at(b: &Body, x: Option<f64>, y: Option<f64>, z: Option<f64>) -> EdgeId {
+    let near = |a: f64, b: Option<f64>| b.is_none_or(|b| (a - b).abs() < 1e-9);
+    let list = edges_where(b, |p| near(p.x, x) && near(p.y, y) && near(p.z, z));
+    assert_eq!(list.len(), 1);
+    list[0]
+}
+
+fn limit(r: Result<Body, BlendError>, edge: EdgeId) -> f64 {
+    match r {
+        Err(BlendError::TooLarge { edge: e, limit: Some(l) }) if e == edge => l,
+        r => panic!("expected a limit for {edge:?}, got {:?}", r.map(|_| ())),
+    }
+}
+
+#[test]
+fn bad_input() {
+    let b = test_block();
+    let e = all_edges(&b)[0];
+    let gone = EdgeId(999);
+    assert_eq!(fillet(&b, &[(gone, 1.0)]).err(), Some(BlendError::NoSuchEdge(gone)));
+    assert_eq!(fillet(&b, &[(e, 1.0), (e, 2.0)]).err(), Some(BlendError::Repeated(e)));
+    for r in [0.0, -1.0, f64::NAN, f64::INFINITY] {
+        assert_eq!(fillet(&b, &[(e, r)]).err(), Some(BlendError::BadSize(e)), "{r}");
+        for c in [Chamfer::Equal(r), Chamfer::Setbacks(1.0, r), Chamfer::Angle(1.0, r)] {
+            assert_eq!(chamfer(&b, &[(e, c)]).err(), Some(BlendError::BadSize(e)), "{c:?}");
+        }
+    }
+    // Nothing to do gives the body back.
+    expect(&fillet(&b, &[]).unwrap(), 24000.0, (6, 12, 8));
+}
+
+#[test]
+fn smooth_edges() {
+    let b = bracket_fillet1();
+    let e = edges_where(&b, |p| p.y > 0.1 && p.y < 29.9 && (p.x - 14.0).abs() < 1e-9)[0];
+    assert_eq!(round(&b, &[e], 1.0).err(), Some(BlendError::Smooth(e)));
+}
+
+#[test]
+fn a_blend_has_to_follow_a_smooth_chain() {
+    let b = bracket_fillet1();
+    let rim = edges_where(&b, |p| p.y.abs() < 1e-9);
+    let one = rim[0];
+    let chain = smooth_chain(&b, &[one]);
+    assert!(chain.len() > 1);
+    match round(&b, &[one], 1.0) {
+        Err(BlendError::Continues { edge, next }) => {
+            assert_eq!(edge, one);
+            assert!(chain.contains(&next));
+        }
+        r => panic!("{:?}", r.map(|_| ())),
+    }
+    sound(&round(&b, &chain, 1.0).unwrap());
+}
+
+#[test]
+fn edges_without_an_analytic_blend() {
+    // Two cylinders that cross.
+    let b = union(
+        &cylinder(&Frame::from_z(vec3(0.0, 0.0, -9.0), Vec3::Z), 4.0, 18.0),
+        &cylinder(&Frame::from_z(vec3(0.0, 0.0, 0.0), Vec3::X), 2.0, 12.0),
+    )
+    .unwrap();
+    let e = edges_where(&b, |p| p.x > 1.0 && p.x < 5.0 && p.z.abs() < 2.5)[0];
+    assert_eq!(round(&b, &[e], 0.5).err(), Some(BlendError::Unsupported(e)));
+    assert_eq!(cut(&b, &[e], Chamfer::Equal(0.5)).err(), Some(BlendError::Unsupported(e)));
+}
+
+#[test]
+fn limits() {
+    // The ball no longer touches the short leg.
+    let b = bracket();
+    let e = at(&b, Some(8.0), None, Some(8.0));
+    assert!(matches!(round(&b, &[e], 40.0), Err(BlendError::TooLarge { .. })));
+    // A ball that does not fit into a groove.
+    let groove = subtract(
+        &test_block(),
+        &cylinder(
+            &Frame::from_z(vec3(20.0, 15.0, 20.0), Vec3::Z).at(vec3(20.0, 15.0, 10.0)),
+            5.0,
+            20.0,
+        ),
+    )
+    .unwrap();
+    let floor = edges_where(&groove, |p| (p.z - 10.0).abs() < 1e-9)[0];
+    let l = limit(round(&groove, &[floor], 6.0), floor);
+    assert!((l - 5.0).abs() < 1e-6, "{l}");
+    sound(&round(&groove, &[floor], l * 0.999).unwrap());
+}
+
+#[test]
+fn the_order_of_the_edges_does_not_matter() {
+    let b = bracket();
+    let rim = edges_where(&b, |p| p.y.abs() < 1e-9);
+    let inner = at(&b, Some(8.0), None, Some(8.0));
+    let mut list: Vec<(EdgeId, f64)> = rim.iter().map(|&e| (e, 1.5)).collect();
+    list.push((inner, 4.0));
+    let want = fillet(&b, &list).unwrap();
+    sound(&want);
+    for k in 1..list.len() {
+        list.rotate_left(1);
+        if k % 2 == 1 {
+            list.swap(0, 3);
+        }
+        let got = fillet(&b, &list).unwrap();
+        assert!((mass(&got).volume - mass(&want).volume).abs() < 1e-9);
+        assert_eq!(got.face_count(), want.face_count());
+        assert_eq!(got.edge_count(), want.edge_count());
+    }
+}
+
+#[test]
+fn everything_else_keeps_its_handle_and_its_storage() {
+    let b = bracket();
+    let e = at(&b, Some(8.0), None, Some(8.0));
+    let c = round(&b, &[e], 3.0).unwrap();
+    let [f, g] = edge_faces(&b, e).unwrap();
+    let ends = b.edge(e).v;
+    let touched = |id: FaceId| {
+        id == f
+            || id == g
+            || b.face(id).fins().any(|x| b.edge(x.edge).v.iter().any(|v| ends.contains(v)))
+    };
+    let mut kept = 0;
+    for (id, face) in b.faces() {
+        // Every old face is there, with the same surface.
+        assert_eq!(c.face(id).surface, face.surface);
+        if !touched(id) {
+            assert!(std::ptr::eq(face, c.face(id)), "face {} was copied", id.0);
+            kept += 1;
+        }
+    }
+    assert!(kept >= 2);
+    for (id, edge) in b.edges().filter(|x| x.0 != e) {
+        let new = c.edge(id);
+        if edge.v.iter().all(|v| !ends.contains(v)) {
+            assert_eq!(new.v, edge.v);
+            assert!(std::ptr::eq(&*new.geom, &*edge.geom), "edge {} was copied", id.0);
+        }
+    }
+    let left: Vec<VertId> = c.vertices().map(|v| v.0).collect();
+    assert!(ends.iter().all(|v| !left.contains(v)));
+}
+
+#[test]
+fn a_contact_that_just_touches_the_next_rim() {
+    // Two pockets that overlap, near the side of a triangle. The contact circle
+    // of the larger one, with radius 9, touches the rim of the smaller one from
+    // outside, so two edges leave that point in the same direction.
+    let (r, h) = (11.0, 6.0);
+    let p: Vec<_> = (0..3)
+        .map(|k| {
+            let (s, c) = heartwood::math::sin_cos(0.65 + 2.0 * PI * k as f64 / 3.0);
+            vec2(r * c, r * s)
+        })
+        .collect();
+    let b = prism(&Frame::WORLD, &p, h);
+    let pocket = |x: f64, y: f64, r: f64| cylinder(&Frame::WORLD.at(vec3(x, y, 1.0)), r, h);
+    let b = subtract(&subtract(&b, &pocket(4.0, -10.0, 5.0)).unwrap(), &pocket(0.0, -7.0, 4.0))
+        .unwrap();
+    let e = edges_where(&b, |q| {
+        q.z == h && (vec3(q.x - 4.0, q.y + 10.0, 0.0).norm() - 5.0).abs() < 1e-9
+    });
+    assert_eq!(e.len(), 1);
+    let c = round(&b, &e, 4.0).unwrap();
+    sound(&c);
+    assert!(mass(&c).volume < mass(&b).volume);
+    // Outside, on the far side of the touching point.
+    let w = heartwood::audit::winding(&c, vec3(-7.38, -9.52, 2.63));
+    assert!(w.abs() < 1e-6, "winds {w} times");
+}

@@ -13,6 +13,7 @@ use crate::TOL;
 use crate::math::Point;
 use crate::topo::EdgeGeom;
 use smallvec::smallvec;
+use std::f64::consts::TAU;
 
 /// Where the strip that runs through meets a neighbour, or an edge that stays.
 struct Foot {
@@ -58,7 +59,11 @@ impl Job<'_> {
                 (t, w, p)
             };
             let line = s.sides[side].curve.as_ref()?;
-            let room = (s.reach() + first.reach()) / s.speed();
+            // At a shallow angle that is far from the vertex.
+            let mut room = 20.0 * (s.reach() + first.reach()) / s.speed();
+            if line.period().is_some() {
+                room = room.min(0.5 * TAU);
+            }
             let q = pierce(line, w - room, w + room, &first.surface)
                 .into_iter()
                 .min_by(|x, y| (x - w).abs().total_cmp(&(y - w).abs()))?;
