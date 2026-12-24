@@ -18,10 +18,10 @@ use crate::math::{Aabb, Point, Vec3, asin};
 use smallvec::SmallVec;
 
 /// A piece of the curve next to a cell of the surface.
-struct Near {
+struct Near<'a> {
     t0: f64,
     t1: f64,
-    cell: u32,
+    cell: &'a Cell,
     /// Whether the distance is known to rise or to fall all along the piece.
     steady: bool,
     group: u32,
@@ -65,13 +65,12 @@ impl Piece {
 
 /// See [`curve_surface`](super::curve_surface).
 pub(super) fn curve_free(c: &Curve, t0: f64, t1: f64, free: &Free, tol: f64) -> Zeros {
-    let cells = free.cells();
-    let mut near = close_pieces(c, t0, t1, cells, tol);
+    let mut near = close_pieces(c, t0, t1, free, tol);
     // Every place with the parameters on the surface, to tell when two pieces
     // found the same one.
     let mut found: SmallVec<[(Zero, Vec2); 8]> = SmallVec::new();
     for n in near.iter_mut().filter(|n| n.steady) {
-        match crossing(c, n, (t0, t1), &cells[n.cell as usize], free, tol) {
+        match crossing(c, n, (t0, t1), n.cell, free, tol) {
             Meet::At(t, uv, slope) => {
                 // At an end of the range it counts when the end is on the
                 // surface within tolerance.
@@ -99,7 +98,7 @@ pub(super) fn curve_free(c: &Curve, t0: f64, t1: f64, free: &Free, tol: f64) -> 
         let mine: SmallVec<[&Near; 16]> = near.iter().filter(|n| n.group == g).collect();
         let Some(a) = mine.iter().map(|n| n.t0).min_by(f64::total_cmp) else { continue };
         let b = mine.iter().map(|n| n.t1).max_by(f64::total_cmp).unwrap();
-        match follow(c, (a, b), (t0, t1), free, cells, &mine, tol) {
+        match follow(c, (a, b), (t0, t1), free, &mine, tol) {
             Zeros::Everywhere if a <= t0 && b >= t1 => return Zeros::Everywhere,
             // Runs along the surface and leaves it over the border.
             Zeros::Everywhere => {
@@ -191,12 +190,10 @@ fn follow(
     at: (f64, f64),
     range: (f64, f64),
     free: &Free,
-    cells: &[Cell],
     near: &[&Near],
     tol: f64,
 ) -> Zeros {
-    let middle = |k: u32| {
-        let c = &cells[k as usize];
+    let middle = |c: &Cell| {
         vec2(0.5 * (c.u.0 + c.u.1), 0.5 * (c.v.0 + c.v.1))
     };
     let last = std::cell::Cell::new(None::<(f64, Vec2)>);
@@ -208,7 +205,7 @@ fn follow(
             _ => {
                 let p = c.eval(t);
                 let best = near.iter().min_by(|a, b| {
-                    let d = |n: &Near| cells[n.cell as usize].bbox.dist2(p);
+                    let d = |n: &Near| n.cell.bbox.dist2(p);
                     gap(a).total_cmp(&gap(b)).then(d(a).total_cmp(&d(b)))
                 });
                 middle(best.unwrap().cell)
@@ -256,7 +253,7 @@ fn follow(
                 let uv = foot(z.t);
                 g(z.t).abs() <= 4.0 * tol
                     && near.iter().any(|n| {
-                        let c = &cells[n.cell as usize];
+                        let c = n.cell;
                         let holds = |r: (f64, f64), x: f64, pad: f64| x >= r.0 - pad && x <= r.1 + pad;
                         holds((n.t0, n.t1), z.t, pt) && holds(c.u, uv.x, pu) && holds(c.v, uv.y, pv)
                     })
@@ -277,12 +274,13 @@ fn follow(
 
 /// Pieces of the curve that come within `tol` of a cell, with a number for the
 /// sheet each belongs to.
-fn close_pieces(c: &Curve, t0: f64, t1: f64, cells: &[Cell], tol: f64) -> Vec<Near> {
+fn close_pieces<'a>(c: &Curve, t0: f64, t1: f64, free: &'a Free, tol: f64) -> Vec<Near<'a>> {
     let mut near: Vec<Near> = Vec::new();
-    let root = cells[0].bbox.grow(tol);
+    let whole = free.cells();
+    let root = whole.bbox.grow(tol);
     let mut cuts: SmallVec<[f64; 32]> = SmallVec::new();
     c.smooth_cuts(t0, t1, &mut cuts);
-    let mut todo: Vec<(Piece, u32)> = Vec::new();
+    let mut todo: Vec<(Piece, &Cell)> = Vec::new();
     for w in cuts.windows(2) {
         let (mut a, mut b) = (w[0], w[1]);
         if let Curve::Line { o, d } = c {
@@ -291,29 +289,28 @@ fn close_pieces(c: &Curve, t0: f64, t1: f64, cells: &[Cell], tol: f64) -> Vec<Ne
                 None => continue,
             }
         }
-        todo.push((Piece::new(c, a, b), 0));
+        todo.push((Piece::new(c, a, b), whole));
     }
     // Pieces shorter than this are left as they are.
     let short = 1e-6 * (t1 - t0);
-    while let Some((p, k)) = todo.pop() {
-        let cell = &cells[k as usize];
-        if !p.bbox.grow(tol).overlaps(&cell.bbox) || (cell.parts == 0 && p.clear_of(cell, tol)) {
+    while let Some((p, cell)) = todo.pop() {
+        if !p.bbox.grow(tol).overlaps(&cell.bbox) || p.clear_of(cell, tol) {
             continue;
         }
+        let halves = free.halves(cell);
         let bend = p.spread > 0.2 && p.t1 - p.t0 > short;
         let wide = p.t1 - p.t0 > short && p.bbox.diagonal() > 1.5 * cell.bbox.diagonal();
-        if wide || (bend && cell.parts == 0) {
+        if wide || (bend && halves.is_none()) {
             let m = 0.5 * (p.t0 + p.t1);
-            todo.push((Piece::new(c, p.t0, m), k));
-            todo.push((Piece::new(c, m, p.t1), k));
-        } else if cell.parts > 0 {
-            todo.push((p, cell.parts));
-            todo.push((p, cell.parts + 1));
+            todo.push((Piece::new(c, p.t0, m), cell));
+            todo.push((Piece::new(c, m, p.t1), cell));
+        } else if let Some(two) = halves {
+            todo.extend(two.iter().map(|c| (p, c)));
         } else {
             let steep = asin(p.axis.dot(cell.axis).abs().min(1.0));
             let steady = steep > cell.spread + p.spread + 1e-6;
             let group = near.len() as u32;
-            near.push(Near { t0: p.t0, t1: p.t1, cell: k, steady, group });
+            near.push(Near { t0: p.t0, t1: p.t1, cell, steady, group });
         }
     }
     near
@@ -322,8 +319,7 @@ fn close_pieces(c: &Curve, t0: f64, t1: f64, cells: &[Cell], tol: f64) -> Vec<Ne
 /// Gives pieces the same group number when they follow each other along the
 /// curve and their cells are neighbours on the surface.
 fn group(near: &mut [Near], free: &Free) {
-    let cells = free.cells();
-    let whole = &cells[0];
+    let whole = free.cells();
     let closed = (free.surface().closed_u(), free.surface().closed_v());
     let next = |a: (f64, f64), b: (f64, f64), all: (f64, f64), closed: bool| {
         a.0 <= b.1 && b.0 <= a.1
@@ -343,7 +339,7 @@ fn group(near: &mut [Near], free: &Free) {
     for i in 0..near.len() {
         open.retain(|&j| near[j].t1 >= near[i].t0);
         for &j in &open {
-            let (a, b) = (&cells[near[i].cell as usize], &cells[near[j].cell as usize]);
+            let (a, b) = (near[i].cell, near[j].cell);
             if next(a.u, b.u, whole.u, closed.0) && next(a.v, b.v, whole.v, closed.1) {
                 let (x, y) = (top(&mut up, i as u32), top(&mut up, j as u32));
                 up[x.max(y) as usize] = x.min(y);

@@ -57,6 +57,9 @@ impl Aabb {
             && self.min.z <= o.max.z
             && o.min.z <= self.max.z
     }
+    pub fn contains_box(&self, o: &Aabb) -> bool {
+        self.contains(o.min) && self.contains(o.max)
+    }
     #[inline]
     pub fn contains(&self, p: Vec3) -> bool {
         p.x >= self.min.x

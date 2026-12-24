@@ -208,6 +208,9 @@ pub fn arrange<'a>(a: &'a Body, b: &'a Body, tol: f64) -> Result<Arrangement<'a>
 /// A distance cannot change faster than the point moves, so a box whose centre
 /// is far from a surface compared with its size does not touch the surface.
 fn box_may_touch(s: &Surface, b: &Aabb, tol: f64) -> bool {
+    if let Some(s) = s.free() {
+        return s.may_reach(&b.grow(tol));
+    }
     s.dist(b.center()).abs() <= 0.5 * b.diagonal() + tol
 }
 

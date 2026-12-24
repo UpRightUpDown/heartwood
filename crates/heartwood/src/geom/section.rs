@@ -121,7 +121,7 @@ impl SectionCurve {
         let n = self.nodes.len();
         let (i, j) = if last { (n - 1, n - 2) } else { (0, 1) };
         let p = self.nodes[i].p;
-        let (na, nb) = (self.a.normal(p), self.b.normal(p));
+        let (na, nb) = self.normals(i);
         if na.cross(nb).norm() > 1e-6 {
             return false;
         }
@@ -221,6 +221,16 @@ impl SectionCurve {
         )
     }
 
+    /// The normals of the two surfaces at a node.
+    fn normals(&self, k: usize) -> (Vec3, Vec3) {
+        let p = self.nodes[k].p;
+        let normal = |s: &Surface, j: usize| match s.free() {
+            Some(f) if !self.feet.is_empty() => f.near_at(p, self.feet[k][j]).1,
+            _ => s.normal(p),
+        };
+        (normal(&self.a, 0), normal(&self.b, 1))
+    }
+
     /// How far rounding can move the points between the two nodes around `t`.
     /// It is more where the surfaces cross at a small angle.
     pub(crate) fn noise(&self, t: f64) -> f64 {
@@ -229,13 +239,8 @@ impl SectionCurve {
             return 0.0;
         }
         let at = |k: usize| {
-            let p = self.nodes[k].p;
-            let normal = |s: &Surface, j: usize| match s.free() {
-                Some(f) => f.near_at(p, self.feet[k][j]).1,
-                None => s.normal(p),
-            };
-            let angle = normal(&self.a, 0).cross(normal(&self.b, 1)).norm();
-            (rounding(p) / angle.max(1e-7)).min(crate::TOL)
+            let (na, nb) = self.normals(k);
+            (rounding(self.nodes[k].p) / na.cross(nb).norm().max(1e-7)).min(crate::TOL)
         };
         at(i).max(at(i + 1))
     }

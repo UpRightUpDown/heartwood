@@ -17,7 +17,7 @@
 use super::Surface;
 use super::nurbs::{BezierPatch, Hom, NurbsSurface, SurfaceD2};
 use crate::math::{Aabb, Frame, Point, Transform, Vec2, Vec3, vec::vec2};
-use smallvec::SmallVec;
+use smallvec::{SmallVec, smallvec};
 use std::f64::consts::TAU;
 use std::fmt;
 use std::sync::OnceLock;
@@ -67,11 +67,12 @@ pub struct Free {
     frame: Frame,
     poles: SmallVec<[Pole; 2]>,
     border: ((f64, f64), (f64, f64)),
-    tree: OnceLock<Vec<Cell>>,
+    tree: OnceLock<Box<Cell>>,
 }
 
-/// A piece of the surface in a tree of ever smaller pieces.
-#[derive(Clone, Copy, Debug)]
+/// A piece of the surface in a tree of ever smaller pieces. The tree grows where
+/// something looks at it.
+#[derive(Clone, Debug)]
 pub(crate) struct Cell {
     pub bbox: Aabb,
     /// All normals are within `spread` of `axis`.
@@ -79,11 +80,10 @@ pub(crate) struct Cell {
     pub spread: f64,
     pub u: (f64, f64),
     pub v: (f64, f64),
-    /// How far it reaches along `axis`. For pieces that are not split only.
+    /// How far it reaches along `axis`.
     pub slab: (f64, f64),
-    /// The first of its two parts, which lie next to each other. Zero for a
-    /// piece that is not split.
-    pub parts: u32,
+    part: Part,
+    halves: OnceLock<Option<Box<[Cell; 2]>>>,
 }
 
 impl PartialEq for Free {
@@ -304,45 +304,90 @@ impl Free {
 
     /// A box around the whole surface.
     pub fn bbox(&self) -> Aabb {
-        self.cells()[0].bbox
+        let d = self.s.domain();
+        self.bbox_of(d.0, d.1)
     }
 
     /// A box around the part with parameters in the given ranges, which may
     /// reach beyond the domain.
     pub fn bbox_of(&self, u: (f64, f64), v: (f64, f64)) -> Aabb {
-        let cells = self.cells();
-        let (mut out, mut todo) = (Aabb::EMPTY, vec![0u32]);
-        while let Some(k) = todo.pop() {
-            let c = &cells[k as usize];
-            let clip = |a: (f64, f64), b: (f64, f64)| (a.0.max(b.0), a.1.min(b.1));
+        let clip = |a: (f64, f64), b: (f64, f64)| (a.0.max(b.0), a.1.min(b.1));
+        // A box of points of the surface shows which cells can make the result
+        // larger. Only these are looked at more closely.
+        let (mut known, mut out) = (Aabb::EMPTY, Aabb::EMPTY);
+        let mut near: SmallVec<[&Cell; 32]> = SmallVec::new();
+        let mut todo: SmallVec<[&Cell; 32]> = smallvec![self.cells()];
+        while let Some(c) = todo.pop() {
             let (x, y) = (clip(c.u, u), clip(c.v, v));
             if x.0 > x.1 || y.0 > y.1 {
                 continue;
             }
-            if x == c.u && y == c.v {
+            if let Part::Block = c.part {
+                todo.extend(self.halves(c).into_iter().flatten());
+                continue;
+            }
+            for (u, v) in [(x.0, y.0), (x.1, y.0), (x.0, y.1), (x.1, y.1)] {
+                known.add(self.eval(vec2(u, v)));
+            }
+            near.push(c);
+        }
+        let slack = 1e-3 * known.diagonal();
+        while let Some(c) = near.pop() {
+            let (x, y) = (clip(c.u, u), clip(c.v, v));
+            if x.0 > x.1 || y.0 > y.1 {
+                continue;
+            }
+            let whole = x == c.u && y == c.v;
+            if whole && (known.grow(slack).contains_box(&c.bbox) || out.contains_box(&c.bbox)) {
                 out = out.union(c.bbox);
-            } else if c.parts > 0 {
-                todo.extend([c.parts, c.parts + 1]);
+            } else if let Some(two) = self.halves(c) {
+                for c in two {
+                    let (x, y) = (clip(c.u, u), clip(c.v, v));
+                    if x.0 <= x.1 && y.0 <= y.1 {
+                        let mid = vec2(0.5 * (x.0 + x.1), 0.5 * (y.0 + y.1));
+                        [vec2(x.0, y.0), vec2(x.1, y.1), mid].iter().for_each(|p| known.add(self.eval(*p)));
+                    }
+                }
+                near.extend(two);
             } else {
-                out = out.union(self.s.bbox(x, y));
+                out = out.union(if whole { c.bbox } else { self.s.bbox(x, y) });
             }
         }
         out
     }
 
+    /// Whether some of the surface may be in a box.
+    pub(crate) fn may_reach(&self, b: &Aabb) -> bool {
+        let mut todo: SmallVec<[&Cell; 32]> = smallvec![self.cells()];
+        while let Some(c) = todo.pop() {
+            if !c.bbox.overlaps(b) {
+                continue;
+            }
+            let (m, h) = (b.center().dot(c.axis), 0.5 * b.size().dot(c.axis.abs()));
+            if m - h > c.slab.1 || m + h < c.slab.0 {
+                continue;
+            }
+            match self.halves(c) {
+                // The box is no larger than the cell, so a closer look at the
+                // surface can still tell them apart.
+                Some(two) if c.bbox.diagonal() > b.diagonal() => todo.extend(two),
+                _ => return true,
+            }
+        }
+        false
+    }
+
     /// Whether all normals are on the side of `d`.
     pub fn faces_one_way(&self, d: Vec3) -> bool {
-        let cells = self.cells();
-        let mut todo = vec![0u32];
-        while let Some(k) = todo.pop() {
-            let c = &cells[k as usize];
+        let mut todo: SmallVec<[&Cell; 32]> = smallvec![self.cells()];
+        while let Some(c) = todo.pop() {
             if c.axis.angle(d) + c.spread < 0.5 * std::f64::consts::PI {
                 continue;
             }
-            if c.parts == 0 {
-                return false;
+            match self.halves(c) {
+                Some(two) => todo.extend(two),
+                None => return false,
             }
-            todo.extend([c.parts, c.parts + 1]);
         }
         true
     }
@@ -350,16 +395,15 @@ impl Free {
     /// Whether the part of the surface in `region` lies on another surface, and
     /// if so whether the normals agree.
     pub fn lies_on(&self, o: &Surface, region: &Aabb, tol: f64) -> Option<bool> {
-        let cells = self.cells();
         let region = region.grow(tol);
-        let (mut todo, mut same) = (vec![0u32], None);
-        while let Some(k) = todo.pop() {
-            let c = &cells[k as usize];
+        let mut todo: SmallVec<[&Cell; 32]> = smallvec![self.cells()];
+        let mut same = None;
+        while let Some(c) = todo.pop() {
             if !c.bbox.overlaps(&region) {
                 continue;
             }
-            if c.parts > 0 {
-                todo.extend([c.parts, c.parts + 1]);
+            if let Some(two) = self.halves(c) {
+                todo.extend(two);
                 continue;
             }
             for i in 0..9 {
@@ -410,105 +454,72 @@ impl Free {
         }
     }
 
-    /// The pieces of the surface as a tree. The first cell is the whole.
-    pub(crate) fn cells(&self) -> &[Cell] {
+    /// The whole surface as the root of the tree of its pieces.
+    pub(crate) fn cells(&self) -> &Cell {
         self.tree.get_or_init(|| {
             let (bu, bv) = self.s.breaks();
-            let mut out = Vec::new();
-            out.push(self.block((0, bu.len() - 1), (0, bv.len() - 1)));
-            let mut todo = vec![(0usize, Job::Block((0, bu.len() - 1), (0, bv.len() - 1)))];
-            while let Some((k, job)) = todo.pop() {
-                let Some(parts) = self.split(&out[k], job) else { continue };
-                out[k].parts = out.len() as u32;
-                for (cell, job) in parts {
-                    todo.push((out.len(), job));
-                    out.push(cell);
-                }
-                // Boxes and cones of blocks come from their parts at the end.
-            }
-            for k in (0..out.len()).rev() {
-                if out[k].parts > 0 {
-                    let (a, b) = (out[out[k].parts as usize], out[out[k].parts as usize + 1]);
-                    let c = &mut out[k];
-                    c.bbox = a.bbox.union(b.bbox);
-                    (c.axis, c.spread) = join((a.axis, a.spread), (b.axis, b.spread));
-                }
-            }
-            out
+            Box::new(self.block((0, bu.len() - 1), (0, bv.len() - 1)))
         })
     }
 
+    /// The two halves of a cell. `None` for one that is flat enough.
+    pub(crate) fn halves<'a>(&self, c: &'a Cell) -> Option<&'a [Cell; 2]> {
+        c.halves.get_or_init(|| self.split(c).map(Box::new)).as_deref()
+    }
+
+    /// A block of patches, down to its single patches.
     fn block(&self, i: (usize, usize), j: (usize, usize)) -> Cell {
         let (bu, bv) = self.s.breaks();
-        Cell {
-            bbox: Aabb::EMPTY,
-            axis: Vec3::Z,
-            spread: std::f64::consts::PI,
-            u: (bu[i.0], bu[i.1]),
-            v: (bv[j.0], bv[j.1]),
-            slab: (f64::NEG_INFINITY, f64::INFINITY),
-            parts: 0,
-        }
+        let (u, v) = ((bu[i.0], bu[i.1]), (bv[j.0], bv[j.1]));
+        let half = |r: (usize, usize)| {
+            let m = (r.0 + r.1) / 2;
+            [(r.0, m), (m, r.1)]
+        };
+        let two = match (i.1 - i.0 > 1, j.1 - j.0 > 1) {
+            (false, false) => return self.piece(i.0, j.0, (0.0, 1.0), (0.0, 1.0), 0),
+            // Halve the longer side.
+            (true, more) if !more || u.1 - u.0 >= v.1 - v.0 => half(i).map(|i| self.block(i, j)),
+            _ => half(j).map(|j| self.block(i, j)),
+        };
+        let [a, b] = &two;
+        let bbox = a.bbox.union(b.bbox);
+        let (axis, spread) = join((a.axis, a.spread), (b.axis, b.spread));
+        let slab = [a, b].map(|c| c.slab_along(axis));
+        let slab = (slab[0].0.min(slab[1].0), slab[0].1.max(slab[1].1));
+        Cell { bbox, axis, spread, u, v, slab, part: Part::Block, halves: Some(Box::new(two)).into() }
     }
 
-    fn split(&self, c: &Cell, job: Job) -> Option<[(Cell, Job); 2]> {
-        match job {
-            Job::Block(i, j) if i.1 - i.0 > 1 || j.1 - j.0 > 1 => {
-                // Halve the side with more length.
-                let wide = i.1 - i.0 > 1
-                    && (j.1 - j.0 == 1 || c.u.1 - c.u.0 >= c.v.1 - c.v.0);
-                let half = |r: (usize, usize)| {
-                    let m = (r.0 + r.1) / 2;
-                    [(r.0, m), (m, r.1)]
-                };
-                Some(if wide {
-                    half(i).map(|i| self.start(i, j))
-                } else {
-                    half(j).map(|j| self.start(i, j))
-                })
-            }
-            Job::Block(i, j) => self.split(c, Job::Part(i.0, j.0, (0.0, 1.0), (0.0, 1.0), 0)),
-            Job::Part(i, j, x, y, depth) => {
-                const FLAT: f64 = 0.2;
-                if c.spread <= FLAT || depth >= 9 {
-                    return None;
-                }
-                // Halve the side along which the tangents turn more, since the
-                // cone of the normals comes from those.
-                let turn = |along_v: bool| {
-                    let at = |k: f64| {
-                        let mix = |r: (f64, f64), k: f64| r.0 + (r.1 - r.0) * k;
-                        let (u, v) = if along_v { (0.5, k) } else { (k, 0.5) };
-                        let (_, du, dv) = self.s.d1(mix(c.u, u), mix(c.v, v));
-                        (du.unit(), dv.unit())
-                    };
-                    let (a, m, b) = (at(0.02), at(0.5), at(0.98));
-                    let way = |f: fn(&(Vec3, Vec3)) -> Vec3| f(&a).dist(f(&m)) + f(&m).dist(f(&b));
-                    way(|x| x.0).max(way(|x| x.1))
-                };
-                let half = |r: (f64, f64)| {
-                    let m = 0.5 * (r.0 + r.1);
-                    [(r.0, m), (m, r.1)]
-                };
-                let part = |x, y| (self.piece(i, j, x, y), Job::Part(i, j, x, y, depth + 1));
-                Some(if turn(false) >= turn(true) {
-                    half(x).map(|x| part(x, y))
-                } else {
-                    half(y).map(|y| part(x, y))
-                })
-            }
+    fn split(&self, c: &Cell) -> Option<[Cell; 2]> {
+        const FLAT: f64 = 0.2;
+        let Part::Patch(i, j, x, y, depth) = c.part else { return None };
+        if c.spread <= FLAT || depth >= 9 {
+            return None;
         }
+        // Halve the side along which the tangents turn more, since the cone of
+        // the normals comes from those.
+        let turn = |along_v: bool| {
+            let at = |k: f64| {
+                let mix = |r: (f64, f64), k: f64| r.0 + (r.1 - r.0) * k;
+                let (u, v) = if along_v { (0.5, k) } else { (k, 0.5) };
+                let (_, du, dv) = self.s.d1(mix(c.u, u), mix(c.v, v));
+                (du.unit(), dv.unit())
+            };
+            let (a, m, b) = (at(0.02), at(0.5), at(0.98));
+            let way = |f: fn(&(Vec3, Vec3)) -> Vec3| f(&a).dist(f(&m)) + f(&m).dist(f(&b));
+            way(|x| x.0).max(way(|x| x.1))
+        };
+        let half = |r: (f64, f64)| {
+            let m = 0.5 * (r.0 + r.1);
+            [(r.0, m), (m, r.1)]
+        };
+        Some(if turn(false) >= turn(true) {
+            half(x).map(|x| self.piece(i, j, x, y, depth + 1))
+        } else {
+            half(y).map(|y| self.piece(i, j, x, y, depth + 1))
+        })
     }
 
-    fn start(&self, i: (usize, usize), j: (usize, usize)) -> (Cell, Job) {
-        let job = Job::Block(i, j);
-        if i.1 - i.0 > 1 || j.1 - j.0 > 1 {
-            return (self.block(i, j), job);
-        }
-        (self.piece(i.0, j.0, (0.0, 1.0), (0.0, 1.0)), job)
-    }
-
-    fn piece(&self, i: usize, j: usize, x: (f64, f64), y: (f64, f64)) -> Cell {
+    fn piece(&self, i: usize, j: usize, x: (f64, f64), y: (f64, f64), depth: u32) -> Cell {
         let net: Vec<Hom> = self.s.part(i, j, x, y);
         let (bu, bv) = self.s.breaks();
         let at = |b: &[f64], i: usize, x: (f64, f64)| {
@@ -523,16 +534,25 @@ impl Free {
         let cone = BezierPatch { u, v, degree: self.s.degrees(), points: &net, bbox }.normal_cone();
         let high = net.iter().map(|h| self::at(h).dot(cone.axis));
         let slab = high.fold((f64::INFINITY, f64::NEG_INFINITY), |s, h| (s.0.min(h), s.1.max(h)));
-        Cell { bbox, axis: cone.axis, spread: cone.half_angle, u, v, slab, parts: 0 }
+        let part = Part::Patch(i, j, x, y, depth);
+        Cell { bbox, axis: cone.axis, spread: cone.half_angle, u, v, slab, part, halves: OnceLock::new() }
     }
 }
 
-/// What is left to do for a cell of the tree: a block of patches, or a part of
-/// one patch.
-#[derive(Clone, Copy)]
-enum Job {
-    Block((usize, usize), (usize, usize)),
-    Part(usize, usize, (f64, f64), (f64, f64), u32),
+impl Cell {
+    /// How far the box of the cell reaches along another direction.
+    fn slab_along(&self, axis: Vec3) -> (f64, f64) {
+        let (m, h) = (self.bbox.center().dot(axis), 0.5 * self.bbox.size().dot(axis.abs()));
+        (m - h, m + h)
+    }
+}
+
+/// What a cell is: a block of patches, or a part of one patch, as its numbers,
+/// its ranges within the patch and how often it was halved.
+#[derive(Clone, Copy, Debug)]
+enum Part {
+    Block,
+    Patch(usize, usize, (f64, f64), (f64, f64), u32),
 }
 
 fn at(h: &Hom) -> Point {

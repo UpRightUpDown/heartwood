@@ -167,10 +167,12 @@ impl Coords<'_> {
     fn a_way(&self, a1: f64, a0: f64) -> f64 {
         if self.a_periodic() { angle_diff(a1, a0) } else { a1 - a0 }
     }
-    /// How fast `a` grows along a curve on a free-form surface at a place with
-    /// about the coordinates `hint`. Zero where the curve keeps `a` constant.
-    fn rise(&self, s: &Free, c: &Curve, t: f64, hint: Option<(f64, f64)>) -> f64 {
-        let at = self.uv(self.on_curve(c, t, hint));
+    /// How fast `a` grows along a curve on a free-form surface. Zero where the
+    /// curve keeps `a` constant. `last` is a place on the curve nearby.
+    fn rise(&self, s: &Free, c: &Curve, t: f64, last: &Cell<Option<(f64, f64)>>) -> f64 {
+        let at = self.on_curve(c, t, last.get());
+        last.set(Some(at));
+        let at = self.uv(at);
         let d = c.d1(t).1;
         let (_, du, dv) = s.surface().d1(at.x, at.y);
         let (da, db) = if self.swap { (dv, du) } else { (du, dv) };
@@ -367,7 +369,7 @@ fn build(c: Coords, sense: bool, fins: &[(Arc<EdgeGeom>, bool)]) -> Segs {
         let last = Cell::new(None);
         let rises = |t: f64| {
             if let Some(s) = c.s.free() {
-                return c.rise(s, &g.curve, t, last.get());
+                return c.rise(s, &g.curve, t, &last);
             }
             let (p, d) = g.curve.d1(t);
             d.dot(c.a_dir(p))
@@ -409,6 +411,7 @@ fn build(c: Coords, sense: bool, fins: &[(Arc<EdgeGeom>, bool)]) -> Segs {
                 ts.clear();
                 ts.push(g.t0);
                 let mut r0 = rises(cuts[0]);
+                let start = last.get();
                 for w in cuts.windows(2) {
                     let r1 = rises(w[1]);
                     if r0 * r1 < 0.0 {
@@ -419,6 +422,7 @@ fn build(c: Coords, sense: bool, fins: &[(Arc<EdgeGeom>, bool)]) -> Segs {
                     }
                     r0 = r1;
                 }
+                last.set(start);
             }
         }
         ts.push(g.t1);
