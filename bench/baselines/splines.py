@@ -1,4 +1,4 @@
-"""SISL and GoTools, SINTEF's libraries for splines, on the bare surfaces of C24. Usage: see pybench.py.
+"""SISL and GoTools, SINTEF's libraries for splines, on the bare surfaces of C28. Usage: see pybench.py.
 
 BENCH_KERNEL is `sisl` or `gotools`, and BENCH_BRIDGES is the folder with the libraries that bridges/CMakeLists.txt builds.
 """

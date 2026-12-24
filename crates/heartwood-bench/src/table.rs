@@ -65,7 +65,7 @@ fn line(c: &Case) -> Option<bool> {
         notes.push(format!("INVALID: {i}"));
     }
     // Curves may come in more pieces than there are.
-    let pieces = c.is("C24");
+    let pieces = c.is("C28");
     if let Some(right) = c.count.filter(|n| !pieces && row["count"].as_u64() != Some(*n)) {
         notes.push(format!("WRONG count, should be {right}"));
     }

@@ -16,7 +16,7 @@
 
 use super::Surface;
 use super::nurbs::{BezierPatch, Hom, NurbsSurface, SurfaceD2};
-use crate::math::{Aabb, Frame, Point, Transform, Vec2, Vec3, vec::vec2};
+use crate::math::{Aabb, Frame, Point, Transform, Vec2, Vec3, powi, vec::vec2};
 use smallvec::{SmallVec, smallvec};
 use std::f64::consts::TAU;
 use std::fmt;
@@ -148,6 +148,16 @@ impl Free {
             return Err(FreeError::Folded);
         }
         Ok(Free { s, frame, poles: ends, border, tree: OnceLock::new() })
+    }
+
+    /// A surface that is in standard form already.
+    pub(crate) fn from_parts(
+        s: NurbsSurface,
+        frame: Frame,
+        poles: Vec<Pole>,
+        border: ((f64, f64), (f64, f64)),
+    ) -> Free {
+        Free { s, frame, poles: poles.into(), border, tree: OnceLock::new() }
     }
 
     pub fn surface(&self) -> &NurbsSurface {
@@ -531,7 +541,7 @@ impl Free {
             let mut moved = true;
             for axis in 0..2 {
                 let far = (0..14).find_map(|i| {
-                    let k = 0.5f64.powi(i);
+                    let k = powi(0.5, i);
                     let q = if axis == 0 {
                         vec2((uv.x + k * x * hu).clamp(part.0.0, part.0.1), at.y)
                     } else {

@@ -1,4 +1,4 @@
-"""Writes the STEP files of C23 with OpenCASCADE and rounds their coordinates. Usage: python make_steps.py
+"""Writes the STEP files of C27 with OpenCASCADE and rounds their coordinates. Usage: python make_steps.py
 
 Many programs write 5 or 6 decimals. Then faces, edges and corners no longer meet exactly. The files
 stay in the repository, so that every kernel reads the same ones.

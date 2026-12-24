@@ -6,12 +6,14 @@
 //! RAYON_NUM_THREADS=1 cargo run ...                 on one thread
 //! cargo run --release -p heartwood-bench fuzz       the 500 random pairs
 //! cargo run --release -p heartwood-bench fuzz 17    one pair, in detail
+//! cargo run --release -p heartwood-bench digest     fingerprints of the results
 //! ```
 //!
-//! Both end with a failing exit code when an answer is wrong. For the
+//! The table and `fuzz` end with a failing exit code when an answer is wrong. For the
 //! comparison with other kernels, `bench/baselines/run_all.py` calls the program
 //! with `rows` and the commands of the crate `kernel-bench`.
 
+mod digest;
 mod fuzz;
 mod kernel;
 mod mem;
@@ -26,6 +28,10 @@ fn main() -> ExitCode {
     let fine = match args.first().map(String::as_str) {
         Some("rows") => {
             kernel_bench::run(&mut kernel::Heartwood, &args[1..]);
+            true
+        }
+        Some("digest") => {
+            digest::run(args.get(1).is_some_and(|a| a == "each"));
             true
         }
         Some("fuzz") => fuzz::run(args.get(1).map(|a| a.parse().expect("number of a pair"))),

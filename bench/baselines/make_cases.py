@@ -152,15 +152,15 @@ def free_form():
     in_box, overlap = slab_overlaps(upside_down=True)
     whole = lambda seed: field_volume(heights(seed, 10))
     a, b = group("field1", [f1]), group("field2", [f2])
-    pair("C21/field-box", "cut", a, turned(tool, R, t), whole(1) - in_box)
-    pair("C21/field-field", "cut", a, b, whole(1) - overlap)
-    pair("C21/field+field", "union", a, b, whole(1) + whole(2) - overlap)
+    pair("C25/field-box", "cut", a, turned(tool, R, t), whole(1) - in_box)
+    pair("C25/field-field", "cut", a, b, whole(1) - overlap)
+    pair("C25/field+field", "union", a, b, whole(1) + whole(2) - overlap)
 
 def surfaces():
     """Only the curves in which two free-form surfaces meet, for libraries that have no solids."""
     sheet = lambda seed, at, **axes: solid("sheet", at, heights=heights(seed), **axes)
     a = sheet(1, (0, 0, 0))
-    for name, b, upside_down in (("C24/crossing", sheet(2, (15, 12, 2)), False), ("C24/roof", sheet(2, (15, 52, 21), z=(0, 0, -1)), True)):
+    for name, b, upside_down in (("C28/crossing", sheet(2, (15, 12, 2)), False), ("C28/roof", sheet(2, (15, 52, 21), z=(0, 0, -1)), True)):
         curves, length = crossing(upside_down)
         CASES.append(dict(name=name, make=[], before=[], timed=[["cross", a, b]], tol=1e-2, volume=length, curves=curves))
 
@@ -213,8 +213,8 @@ def use(round_, rounded, bracket, bracket_volume):
         for digits in (5, 6):
             f = f"steps/{part}-{digits}.step"
             # Rounding moves each face by about half of the last digit.
-            case(f"C23/read/{part}-{digits}", [], [("load", f)], v, tol=1e-5)
-            case(f"C23/cut/{part}-{digits}", [tool], [("cut", 1, 0)], v - took, [("load", f)], tol=1e-5)
+            case(f"C27/read/{part}-{digits}", [], [("load", f)], v, tol=1e-5)
+            case(f"C27/cut/{part}-{digits}", [tool], [("cut", 1, 0)], v - took, [("load", f)], tol=1e-5)
 
 def questions(ask):
     g = SplitMix64(ask["seed"])
@@ -252,6 +252,77 @@ def answers(name, ask):
             hits -= np.where(on, ((s <= a0) & (a > 0)).astype(int) + (e >= b).astype(int), 0)
     return int((slab & ~near).sum()), int(hits.sum())
 
+def about(s, o, axis, angle):
+    """A solid turned about an axis through `o`."""
+    R = rotation(axis, angle)
+    return turned(s, R, np.array(o, float) - R @ np.array(o, float))
+
+def relations():
+    """Distances, clashes, sections and splits."""
+    ring = lambda R, r, at=(0, 0, 0): solid("torus", at, major=R, minor=r)
+    slab = lambda seed, at=(0, 0, 0): solid("slab", at, heights=heights(seed), depth=20)
+    group("turned-plate10", [about(s, (50, 50, 0), Z, .3) for s in GROUPS["plate10"] + GROUPS["holes10"]])
+    for s in GROUPS["turned-plate10"]: s["at"][2] += 7
+    # There is no formula for the last five. OpenCASCADE and Heartwood agree on these numbers.
+    two = {
+        "boxes": (block((0, 0, 0), (10, 10, 10)), about(block((20, 3, 4), (30, 13, 14)), (25, 8, 9), (1, 2, 3), 1), 6.3478184640),
+        "rods": (rod((0, 0, 0), 2, 20), about(rod((9, 0, 0), 3, 20), (9, 0, 10), (1, .2, 0), .8), 3.8252260813),
+        "rings": (ring(10, 3), about(ring(8, 2, (3, 2, 9)), (3, 2, 9), (1, .3, 0), .4), 1.24632819),
+        "cone-ring": (solid("cone", r0=4, r1=1, h=9), about(ring(8, 2, (14, 2, 9)), (14, 2, 9), (1, .3, 0), 1.1), 2.99933518),
+        "slab-ball": (slab(1), ball((17, 21, 19), 3), 6.37800833),
+        "slab-ring": (slab(1), about(ring(8, 2, (20, 20, 20)), (20, 20, 20), (1, .3, 0), .4), 4.87140401),
+        "slab-slab": (slab(1), slab(2, (5, 3, 26)), 2.81082101),
+    }
+    def distance(name, make, before, a, b, d):
+        tol = 1e-8           # as far as the numbers above are written out
+        case(f"C19/{name}", make, [("distance", a, b)], d, before, tol=tol, large=name == "plate10-plate10")
+        # The same question again, for a kernel that remembers what it found out about a solid.
+        case(f"C19/{name}/again", make, [("distance", a, b)], d, [*before, ("distance", a, b)], tol=tol)
+    for name, (a, b, d) in two.items(): distance(name, [a, b], [], 0, 1, d)
+    drill = ("cut_all", 0, [1, 101])
+    distance("plate10-pin", ["plate10", "holes10", rod((45, 45, -5), 2.5, 20)], [drill], 102, 101, .5)
+    distance("plate10-plate10", ["plate10", "holes10", "turned-plate10"], [drill, ("cut_all", 101, [102, 202])], 202, 203, 2)
+    pairs = [p for p in json.load(open(os.path.join(HERE, "pairs.json"))) if not p["lattice"]]
+    group("random-a", [from_pair(p["a"]) for p in pairs])
+    group("random-b", [from_pair(p["b"], 12) for p in pairs])
+    case("C19/random", ["random-a", "random-b"], [("distance_all", [0, 250], [250, 500])], large=True)
+
+    plates, holes, pins = [], [], []
+    for i in range(10):
+        for j in range(10):
+            for k in range(10):
+                x, y, z, kind = 10 * i, 10 * j, 4 * k, (i + 2 * j + 3 * k) % 3
+                if kind == 0:
+                    plates.append(block((x, y, z), (x + 10, y + 10, z + 3))); holes.append(rod((x + 5, y + 5, z - 1), 2, 5))
+                else: pins.append(rod((x + 5, y + 5, z - 1), 2, 5) if kind == 1 else rod((x + 5, y + 5, z - 2), 1.9, 6))
+    n, p = len(plates), len(pins)
+    group("assembly", plates + holes + pins)
+    # The plates get their holes first, so the pins and the drilled plates stand in a row.
+    case("C20/assembly1000", ["assembly"], [("clashes", [2 * n, 3 * n + p], .2)], None,
+         [("cut", i, n + i) for i in range(n)], large=True, close=864)
+
+    drilled = lambda n: ([f"plate{n}", f"holes{n}"], [("cut_all", 0, [1, n * n + 1])], n * n + 1, plate_volume(n))
+    through = 100 * PI
+    solids = {
+        "block-hole": (["C1#0", "C1#1"], [("cut", 0, 1)], 2, 120000 - 2000 * PI, (50, 30, 10), (0, .1, 1), (6000 - through) * math.sqrt(1.01)),
+        "torus": (["ring"], [], 0, 180 * PI ** 2, (0, 0, 1), (.3, .2, 1), None),
+        "plate32": (*drilled(32), (0, 0, 2.5), Z, 320 ** 2 - 1024 * 9 * PI),
+        "plate32-across": (*drilled(32), (160, 160, 2.5), (1, .3, .2), None),
+        "menger2": (["sponge", "sponge2"], [("cut_all", 0, [1, len(GROUPS["sponge2"]) + 1])], len(GROUPS["sponge2"]) + 1, 10800, (13.5,) * 3, (1, 1, 1), None),
+        "slab": (["slab1"], [], 0, 32000, (20, 20, 0), (1, .3, .1), None),
+    }
+    for name, (make, before, last, v, o, n, area) in solids.items():
+        case(f"C21/{name}", make, [("section", last, o, n)], area, before, large="32" in name)
+        case(f"C22/{name}", make, [("split", last, o, n)], v, before, large="32" in name)
+
+def from_pair(s, along_x=0):
+    """A solid of pairs.json in the form of cases.json."""
+    names = dict(cylinder=("r", "h"), sphere=("r",), cone=("r0", "r1", "h"), torus=("major", "minor"))
+    size = dict(size=s["dims"]) if s["kind"] == "box" else dict(zip(names[s["kind"]], s["dims"]))
+    column = lambda j: [row[j] for row in s["rot"]]
+    t = s["t"]
+    return solid("block" if s["kind"] == "box" else s["kind"], (t[0] + along_x, *t[1:]), column(0), column(2), **size)
+
 def history():
     """A block with one feature after another: through holes, bosses, pockets and countersinks."""
     group("base", [block((0, 0, 0), (200, 100, 20))])
@@ -265,18 +336,18 @@ def history():
         v = 400000 + sum(f[2] for f in F)
         tools = group(f"features{n}", [f[1] for f in F])
         steps = [[op, k + 1] for k, (op, *_) in enumerate(F)]
-        case(f"C19/H{n}/build", ["base", tools], [("chain", 0, steps)], v, large=n == 200)
+        case(f"C23/H{n}/build", ["base", tools], [("chain", 0, steps)], v, large=n == 200)
         # The fifth feature becomes a wider hole. A kernel has no history of its own, so all that
         # follows runs again on the body from before the change.
         wide = feature(4, 3.5)
-        case(f"C19/H{n}/change", ["base", tools, wide[1]], [("chain", n + 2, [["cut", n + 1], *steps[5:]])],
+        case(f"C23/H{n}/change", ["base", tools, wide[1]], [("chain", n + 2, [["cut", n + 1], *steps[5:]])],
              v - F[4][2] + wide[2], [("chain", 0, steps[:4])], large=n == 200)
 
 def assembly():
     places = [dict(at=[60. * (k % 10), 60. * (k // 10 % 10), 20. * (k // 100)], **axes(k)) for k in range(1000)]
     make, drill, v = ["plate4", "holes4"], ("cut_all", 0, [1, 17]), 1000 * plate_volume(4)
-    case("C20/place", make, [("move_all", 17, places)], v, [drill], large=True)
-    case("C20/mass", make, [("volume_all", [18, 1018])], v, [drill, ("move_all", 17, places)], large=True)
+    case("C24/place", make, [("move_all", 17, places)], v, [drill], large=True)
+    case("C24/mass", make, [("volume_all", [18, 1018])], v, [drill, ("move_all", 17, places)], large=True)
 
 def axes(k):
     a = 0.1 * k
@@ -287,18 +358,18 @@ def stacks():
     for n in (3, 6, 10):
         g = group(f"grid{n}", [block((10 * i, 10 * j, 10 * k), (10 * i + 10, 10 * j + 10, 10 * k + 10))
                                for k in range(n) for j in range(n) for i in range(n)])
-        case(f"C22/grid{n}", g, [("union_all", [0, n ** 3])], 1000. * n ** 3, large=n == 10, touching="faces")
+        case(f"C26/grid{n}", g, [("union_all", [0, n ** 3])], 1000. * n ** 3, large=n == 10, touching="faces")
     # A brick wall. Every second row stands half a brick to the side, so faces overlap in part.
     for rows, cols in ((6, 6), (20, 20)):
         g = group(f"wall{rows}", [block((20 * i + 10 * (k % 2), 0, 8 * k), (20 * i + 10 * (k % 2) + 20, 10, 8 * k + 8))
                                   for k in range(rows) for i in range(cols)])
-        case(f"C22/wall{rows}", g, [("union_all", [0, rows * cols])], 1600. * rows * cols, large=rows == 20, touching="parts")
+        case(f"C26/wall{rows}", g, [("union_all", [0, rows * cols])], 1600. * rows * cols, large=rows == 20, touching="parts")
 
 
-# ---- the parts of C23, which make_steps.py writes with OpenCASCADE -------------------------------
+# ---- the parts of C27, which make_steps.py writes with OpenCASCADE -------------------------------
 PART_TURN, PART_MOVE = rotation((3, 1, 2), 0.7), (31.4159, -27.1828, 14.1421)
 def rounded_parts():
-    """For each part: the solid and what is cut from it, its volume, and the hole that C23/cut adds."""
+    """For each part: the solid and what is cut from it, its volume, and the hole that C27/cut adds."""
     move = lambda *solids: [turned(s, PART_TURN, PART_MOVE) for s in solids]
     corners = [(0, 0), (0, 40), (8, 40), (8, 8), (40, 8), (40, 0)]
     bracket = move(solid("prism", x=X, z=Y, outline=[[x, -z] for x, z in corners], h=30),
@@ -316,7 +387,7 @@ def field_over_disc(h, x, y, r):
     return float(sum(wi * si * PI / 8 * bspline_heights(h, x + si * np.cos(a), y + si * np.sin(a)).sum() for si, wi in zip(s, w)))
 
 if __name__ == "__main__":
-    simple(); tangent(); shapes = blends(); free_form(); surfaces(); flush(); use(*shapes); history(); assembly(); stacks()
+    simple(); tangent(); shapes = blends(); free_form(); surfaces(); flush(); use(*shapes); relations(); history(); assembly(); stacks()
     CASES.sort(key=lambda c: int(c["name"].split("/")[0][1:]))
     row = lambda x: json.dumps(x, separators=(",", ":"))
     groups = ",\n".join(f"{row(k)}:{row(v)}" for k, v in GROUPS.items())

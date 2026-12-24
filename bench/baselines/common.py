@@ -119,7 +119,7 @@ def bspline_heights(net, x, y):
     return np.einsum("ik,ij,jk->k", basis(x), np.array(net), basis(y))
 
 def crossing(upside_down=False, step=.04):
-    """How many curves the two surfaces of C24 have in common, and how long these are together."""
+    """How many curves the two surfaces of C28 have in common, and how long these are together."""
     import numpy as np
     n1, n2 = bspline_net(1), bspline_net(2)
     lo, hi = np.array([15., 12.]), np.array([40., 40.])
@@ -173,7 +173,7 @@ def crossing(upside_down=False, step=.04):
     return len(curves), float(length)
 
 def slab_overlaps(upside_down=False, parts=400):
-    """The volume of slab 1 of C13 in the box, and of slab 1 in slab 2. For C21, slab 2 hangs upside
+    """The volume of slab 1 of C13 in the box, and of slab 1 in slab 2. For C25, slab 2 hangs upside
     down over slab 1. The heights are cubic along x between the knots, so each line of the grid is
     cut where the slabs cross and integrated exactly. The sum over y leaves an error of about 1e-7 mm³."""
     import numpy as np

@@ -40,6 +40,10 @@ class Kernel:
     def inside(self, a, points): raise Unsupported
     def hits(self, a, rays): raise Unsupported
     def questions(self, rays): return rays               # points or rays in the kernel's own form
+    def distance(self, a, b): raise Unsupported
+    def clashes(self, all_, d): raise Unsupported        # how many pairs are less than d apart
+    def section(self, a, o, n): raise Unsupported        # the area of the cut, or None
+    def split(self, a, o, n): raise Unsupported          # the two parts
     def cross(self, a, b): raise Unsupported             # the curves of two surfaces, each as points
     def save(self, a, path): raise Unsupported
     def load(self, path): raise Unsupported
@@ -125,6 +129,10 @@ class Case:
         if op == "mesh": return k.mesh(at(s[1]), s[2], s[3])
         if op == "points": return k.inside(at(s[1]), s[2])
         if op == "rays": return k.hits(at(s[1]), s[2])
+        if op == "distance": return k.distance(at(s[1]), at(s[2]))
+        if op == "distance_all": return sum(map(k.distance, on[slice(*s[1])], on[slice(*s[2])]))
+        if op == "clashes": return k.clashes(on[slice(*s[1])], s[2])
+        if op in ("section", "split"): return getattr(k, op)(at(s[1]), s[2], s[3])
         if op == "cross": return Curves(k.cross(s[1], s[2]))
         if op == "save": return k.save(at(s[1]), SCRATCH)
         if op == "load": return k.load(os.path.join(HERE, s[1]) if len(s) > 1 else SCRATCH)
@@ -146,17 +154,18 @@ class Case:
     def describe(self, out):
         k, op, c = self.k, self.timed[-1][0], self.c
         def volume(v):
+            if v is None: return dict(volume=None, off=None)
             right = [r for r in (c.get("volume"), *c.get("also", ())) if r is not None]
             return dict(volume=v, off=min((abs(v / r - 1) for r in right), default=None))
         if op == "mesh":
             n, v = k.mesh_facts(out)
             return dict(volume(v), triangles=n)
-        if op in ("volume", "volume_all"): return volume(out)
-        if op in ("points", "rays"): return dict(count=out, count_right=c.get("inside", c.get("hits")))
+        if op in ("volume", "volume_all", "distance", "distance_all", "section"): return volume(out)
+        if op in ("points", "rays", "clashes"): return dict(count=out, count_right=c.get("inside", c.get("hits", c.get("close"))))
         if op == "cross":
             return dict(volume(sum(math.dist(p, q) for l in out.lines for p, q in zip(l, l[1:]))), count=len(out.lines), count_right=c.get("curves"))
         if op == "save": return dict(bytes=os.path.getsize(SCRATCH))
-        if op == "move_all": return volume(sum(map(k.exact_volume, out)))
+        if op in ("move_all", "split"): return volume(sum(map(k.exact_volume, out)))
         n = k.counts(out)
         return dict(volume(k.exact_volume(out)), issue=k.check(out), **({"counts": n} if n else {}))
 

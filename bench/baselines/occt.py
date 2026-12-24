@@ -9,8 +9,10 @@ from pybench import Kernel, aside, run
 from common import FLAT, GREVILLE, KNOTS
 from OCP import collections as col
 from OCP.BOPAlgo import BOPAlgo_GlueEnum
+from OCP.Bnd import Bnd_Box
 from OCP.BRep import BRep_Tool
-from OCP.BRepAlgoAPI import BRepAlgoAPI_Common, BRepAlgoAPI_Cut, BRepAlgoAPI_Fuse
+from OCP.BRepAlgoAPI import BRepAlgoAPI_Common, BRepAlgoAPI_Cut, BRepAlgoAPI_Fuse, BRepAlgoAPI_Section, BRepAlgoAPI_Splitter
+from OCP.BRepBndLib import BRepBndLib
 from OCP.BRepBuilderAPI import BRepBuilderAPI_MakeFace, BRepBuilderAPI_MakePolygon, BRepBuilderAPI_MakeVertex
 from OCP.BRepCheck import BRepCheck_Analyzer
 from OCP.BRepClass3d import BRepClass3d_SolidClassifier
@@ -31,7 +33,7 @@ from OCP.TopAbs import TopAbs_ShapeEnum as TA, TopAbs_State as TS
 from OCP.TopExp import TopExp
 from OCP.TopLoc import TopLoc_Location
 from OCP.TopoDS import TopoDS
-from OCP.gp import gp_Ax2, gp_Ax3, gp_Dir, gp_Lin, gp_Pnt, gp_Trsf, gp_Vec
+from OCP.gp import gp_Ax2, gp_Ax3, gp_Dir, gp_Lin, gp_Pln, gp_Pnt, gp_Trsf, gp_Vec
 
 OPTIONS = set(filter(None, os.environ.get("BENCH_OPTIONS", "").split(",")))
 PARALLEL = "parallel" in OPTIONS
@@ -71,6 +73,8 @@ def surface(s):
 def freeform(s): return BRepBuilderAPI_MakeFace(surface(s), 1e-7).Face()
 
 
+def plane(o, n): return gp_Pln(gp_Pnt(*map(float, o)), gp_Dir(*map(float, n)))
+
 class Occt(Kernel):
     def make(self, s):
         k, a, f = s["kind"], axes(s), lambda *names: [float(s[n]) for n in names]
@@ -91,7 +95,10 @@ class Occt(Kernel):
         return self.boolean(BRepAlgoAPI_Common, [deep], [BRepPrimAPI_MakeBox(a, 40., 40., 2 * top).Shape()])
 
     def boolean(self, kind, args, tools):
-        b = kind(); b.SetArguments(listed(args)); b.SetTools(listed(tools)); b.SetRunParallel(PARALLEL)
+        b = kind(); b.SetArguments(listed(args)); b.SetTools(listed(tools))
+        return self.finish(b)
+    def finish(self, b):
+        b.SetRunParallel(PARALLEL)
         if "nohistory" in OPTIONS: b.SetToFillHistory(False)
         if "noinvert" in OPTIONS: b.SetCheckInverted(False)
         if "boxes" in OPTIONS: b.SetUseOBB(True)
@@ -145,6 +152,28 @@ class Occt(Kernel):
         for r in rays:
             x.Perform(r, 0, 1e9); n += x.NbPnt()
         return n
+    def distance(self, a, b):
+        d = BRepExtrema_DistShapeShape(a, b)
+        if not d.IsDone(): raise RuntimeError("the distance did not finish")
+        return d.Value()
+    def clashes(self, all_, d):
+        """It has no call for this. Boxes find the pairs that can be close, which does not count."""
+        def near():
+            boxes = []
+            for s in all_:
+                b = Bnd_Box(); BRepBndLib.Add_s(s, b); lo, hi = b.CornerMin(), b.CornerMax()
+                boxes.append(((lo.X(), lo.Y(), lo.Z()), (hi.X(), hi.Y(), hi.Z())))
+            close = lambda p, q: all(p[0][k] <= q[1][k] + d and q[0][k] <= p[1][k] + d for k in range(3))
+            return [(i, j) for i in range(len(all_)) for j in range(i + 1, len(all_)) if close(boxes[i], boxes[j])]
+        return sum(self.distance(all_[i], all_[j]) < d for i, j in aside(near))
+    def section(self, a, o, n):
+        b = BRepAlgoAPI_Section(a, plane(o, n), False)
+        self.finish(b)
+        return None
+    def split(self, a, o, n):
+        f = BRepBuilderAPI_MakeFace(plane(o, n), -1000., 1000., -1000., 1000.).Face()
+        both = self.boolean(BRepAlgoAPI_Splitter, [a], [f])
+        return subs(both, TA.TopAbs_SOLID)
     def cross(self, a, b):
         i = GeomAPI_IntSS(surface(a), surface(b), 1e-7)
         if not i.IsDone(): raise RuntimeError("the intersection did not finish")

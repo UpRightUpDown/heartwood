@@ -13,7 +13,7 @@ use serde_json::Value;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-fn solid(v: &Value) -> Body {
+pub fn solid(v: &Value) -> Body {
     let d: Vec<f64> = v["dims"].as_array().unwrap().iter().map(|x| x.as_f64().unwrap()).collect();
     let row = |i: usize| -> Vec3 {
         let r = &v["rot"][i];
@@ -108,11 +108,16 @@ fn pair(p: &Value, loud: bool) -> Vec<String> {
     bad
 }
 
+/// The fixed pairs.
+pub fn pairs() -> Vec<Value> {
+    let text = std::fs::read_to_string(folder().join("pairs.json")).expect("pairs.json");
+    serde_json::from_str(&text).unwrap()
+}
+
 /// Runs all pairs, or one of them in detail. Says whether every answer was
 /// right. For the times see `rows fuzz`.
 pub fn run(one: Option<usize>) -> bool {
-    let text = std::fs::read_to_string(folder().join("pairs.json")).expect("pairs.json");
-    let pairs: Vec<Value> = serde_json::from_str(&text).unwrap();
+    let pairs = pairs();
     std::panic::set_hook(Box::new(|_| {}));
     let next = AtomicUsize::new(0);
     let done = Mutex::new(Vec::new());
@@ -160,8 +165,7 @@ mod tests {
     /// OCCT gives a wrong or invalid result for each of these.
     #[test]
     fn pairs_that_defeat_occt() {
-        let text = std::fs::read_to_string(super::folder().join("pairs.json")).unwrap();
-        let pairs: Vec<super::Value> = serde_json::from_str(&text).unwrap();
+        let pairs = super::pairs();
         for i in [109, 198, 308, 457] {
             assert_eq!(super::pair(&pairs[i], false), Vec::<String>::new(), "pair {i}");
         }

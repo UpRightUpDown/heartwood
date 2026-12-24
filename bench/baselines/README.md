@@ -33,8 +33,8 @@ A part of it runs with, for example, `python run_all.py --kernels heartwood,occt
 
 ## What to keep in mind
 
-- **Mesh kernels do another job.** Manifold, CGAL, geogram, libigl and the booleans of Cherchi et al. work on triangles. Here a circle has 128 sides, so a drilled plate has about 1.6e-4 more volume than the exact one. The table shows this error beside the time. Exact surfaces have no such error, and a mesh would need about 50,000 sides to a circle to come within 1e-9. On parts with flat faces only, such as C2, C9 and C22, both do the same job.
-- **The language between.** OpenCASCADE and Manifold are called from Python, which adds a few microseconds to each call. That matters for nothing but the 1000 moves of C20, where the frames are prepared before the clock starts.
+- **Mesh kernels do another job.** Manifold, CGAL, geogram, libigl and the booleans of Cherchi et al. work on triangles. Here a circle has 128 sides, so a drilled plate has about 1.6e-4 more volume than the exact one. The table shows this error beside the time. Exact surfaces have no such error, and a mesh would need about 50,000 sides to a circle to come within 1e-9. On parts with flat faces only, such as C2, C9 and C26, both do the same job.
+- **The language between.** OpenCASCADE and Manifold are called from Python, which adds a few microseconds to each call. That matters for nothing but the 1000 moves of C24, where the frames are prepared before the clock starts.
 - **One chord, no angle.** The suite's adapters take a chord for a mesh and no angle, so those kernels may make fewer or more triangles in C15. The rows have the number of triangles.
 - **Small amounts of memory.** A process grows in steps. Below 0.25 MB the table prints the number and compares nothing.
 - **Points name edges.** The suite's adapters find the edge for a fillet by a point, and that is part of their time. With 12 edges it is a small part.
@@ -55,7 +55,7 @@ A part of it runs with, for example, `python run_all.py --kernels heartwood,occt
 | `common.py` | The random numbers, the pairs and the reference integrals |
 | `pybench.py` | Measures a kernel that has a Python interface |
 | `occt.py`, `manifold_bench.py`, `mesh_kernels.py` | OpenCASCADE, Manifold, and the other mesh kernels |
-| `splines.py`, `solvespace.py` | SISL and GoTools, which have no solids and only join the spline case C24, and SolveSpace |
+| `splines.py`, `solvespace.py` | SISL and GoTools, which have no solids and only join the spline case C28, and SolveSpace |
 | `bridges/` | The bridges from Python to the kernels in C and C++ |
 | `protocol/` | Lets the adapters of the brep-conformance suite run our cases |
 | `runners/` | Programs for the Rust kernels that have no such adapter |

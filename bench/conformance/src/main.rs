@@ -27,6 +27,7 @@ use heartwood::mass::mass;
 use heartwood::math::{Point, Transform, Vec3, vec::vec3};
 use heartwood::mesh::{MeshOptions, mesh};
 use heartwood::query::{self, Entity};
+use heartwood::relate::{self, RelateError};
 use heartwood::topo::{Body, check};
 use heartwood_step::{ReadOptions, WriteOptions};
 
@@ -64,10 +65,13 @@ const SUPPORTED: &[&str] = &[
     "transform",
     "write_step",
     "read_step",
+    "distance",
+    "split",
+    "section_area",
 ];
 
 /// Offered only when looking for faults.
-const PROBED: &[&str] = &["slab", "closest", "split"];
+const PROBED: &[&str] = &["slab", "closest"];
 
 struct Heartwood {
     probe: bool,
@@ -84,6 +88,12 @@ pub fn array(p: Vec3) -> model::Vec3 {
 pub fn refused(e: BooleanError) -> Refusal {
     match e {
         BooleanError::TooFar => Refusal::invalid(e.to_string()),
+        _ => Refusal::failed(e.to_string()),
+    }
+}
+fn unrelated(e: RelateError) -> Refusal {
+    match e {
+        RelateError::Empty | RelateError::TooFar | RelateError::BadNumber | RelateError::NoNormal => Refusal::invalid(e.to_string()),
         _ => Refusal::failed(e.to_string()),
     }
 }
@@ -252,8 +262,14 @@ impl Kernel for Heartwood {
     fn closest(&mut self, s: &Body, at: &[model::Vec3]) -> Result<Vec<model::Vec3>, Refusal> {
         if self.probe { Ok(probe::closest(s, &points(at))) } else { Err(Refusal::unsupported("closest")) }
     }
+    fn distance(&mut self, a: &Body, b: &Body) -> Result<f64, Refusal> {
+        relate::distance(a, b).map(|d| d.dist).map_err(unrelated)
+    }
     fn split(&mut self, s: &Body, o: model::Vec3, n: model::Vec3) -> Result<(Body, Body), Refusal> {
-        if self.probe { probe::split(s, point(o), point(n)) } else { Err(Refusal::unsupported("split")) }
+        relate::split(s, point(o), point(n)).map(|p| (p.above, p.below)).map_err(unrelated)
+    }
+    fn section_area(&mut self, s: &Body, o: model::Vec3, n: model::Vec3) -> Result<f64, Refusal> {
+        relate::section(s, point(o), point(n)).map(|s| s.area()).map_err(unrelated)
     }
 }
 

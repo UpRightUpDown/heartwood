@@ -41,6 +41,11 @@ fn frame(f: &bench::Frame) -> model::Frame {
     model::Frame { origin: f.o, x: f.x, y: f.y, z: f.z }
 }
 
+fn unit(v: bench::Vec3) -> bench::Vec3 {
+    let l = v.iter().map(|x| x * x).sum::<f64>().sqrt();
+    v.map(|x| x / l)
+}
+
 fn refused(e: Refusal) -> bench::Error {
     match e.kind {
         Kind::Unsupported => bench::Error::Unsupported,
@@ -132,6 +137,33 @@ impl<K: Kernel> bench::Kernel for Glue<'_, K> {
     }
     fn check(&mut self, a: &K::Solid) -> bench::Res<Option<String>> {
         call!(self.check(a)).map(|found| found.into_iter().next())
+    }
+    fn distance(&mut self, a: &K::Solid, b: &K::Solid) -> bench::Res<f64> {
+        call!(self.distance(a, b))
+    }
+    /// The suite has no call for this. Boxes find the pairs that can be close,
+    /// which does not count, and each of those is one distance.
+    fn clashes(&mut self, all: &[&K::Solid], d: f64) -> bench::Res<usize> {
+        self.offers("distance")?;
+        self.offers("bounding_box")?;
+        let boxes = bench::aside(|| all.iter().map(|s| self.kernel.bounding_box(s)).collect::<Result<Vec<_>, _>>());
+        let boxes = boxes.map_err(refused)?;
+        let mut n = 0;
+        for i in 0..all.len() {
+            for j in i + 1..all.len() {
+                let near = |k: usize| boxes[i][0][k] <= boxes[j][1][k] + d && boxes[j][0][k] <= boxes[i][1][k] + d;
+                if (0..3).all(near) && self.kernel.distance(all[i], all[j]).map_err(refused)? < d {
+                    n += 1;
+                }
+            }
+        }
+        Ok(n)
+    }
+    fn section(&mut self, a: &K::Solid, o: bench::Vec3, n: bench::Vec3) -> bench::Res<f64> {
+        call!(self.section_area(a, o, unit(n)))
+    }
+    fn split(&mut self, a: &K::Solid, o: bench::Vec3, n: bench::Vec3) -> bench::Res<[K::Solid; 2]> {
+        call!(self.split(a, o, unit(n))).map(|(p, q)| [p, q])
     }
     fn mesh(&mut self, a: &K::Solid, chord: f64, _: f64) -> bench::Res<bench::Mesh> {
         call!(self.mesh(a, chord)).map(|m| bench::Mesh { points: m.positions, triangles: m.triangles })

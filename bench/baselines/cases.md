@@ -179,7 +179,55 @@ A pair is refused if an operation reports an error, crashes, or gives no answer 
 
 The last rule matters because a kernel that misses an intersection altogether passes the two identities: it returns both solids as the union and nothing as the intersection. The reference uses no solid kernel. `gen_pairs.py` lays an 800 x 800 grid of lines over one solid and adds up the exact interval each line spends inside both. For two tori it samples along the lines.
 
-## C19 A history of features
+## C19 Distances
+
+The least distance between two solids. A turn is written as a point on its axis, the direction of the axis and an angle in radians. It comes after a move.
+
+| Case | First solid | Second solid | Distance |
+|---|---|---|---:|
+| boxes | Box (0,0,0) (10,10,10) | Box (20,3,4) (30,13,14), turned about (25,8,9) (1,2,3) by 1 | 6.3478184640 |
+| rods | Cylinder (0,0,0) r 2 h 20 | Cylinder (9,0,0) r 3 h 20, turned about (9,0,10) (1,0.2,0) by 0.8 | 3.8252260813 |
+| rings | Torus R 10 r 3 | Torus R 8 r 2, moved to (3,2,9), turned about that point (1,0.3,0) by 0.4 | 1.24632819 |
+| cone-ring | Cone (0,0,0) r₁ 4 r₂ 1 h 9 | Torus R 8 r 2, moved to (14,2,9), turned about that point (1,0.3,0) by 1.1 | 2.99933518 |
+| slab-ball | C13 slab 1 | Sphere (17,21,19) r 3 | 6.37800833 |
+| slab-ring | C13 slab 1 | Torus R 8 r 2, moved to (20,20,20), turned about that point (1,0.3,0) by 0.4 | 4.87140401 |
+| slab-slab | C13 slab 1 | C13 slab 2, moved by (5,3,26) | 2.81082101 |
+| plate10-pin | C4/N10 plate | Cylinder (45,45,-5) r 2.5 h 20, in one of the holes | 0.5 |
+| plate10-plate10 | C4/N10 plate | The same, turned about (50,50,0) (0,0,1) by 0.3 and moved up by 7 | 2 |
+| random | The first solid of each generic pair of C18 | The second one, moved by (12,0,0) | |
+
+There is no formula for the five with a ring or a slab. OpenCASCADE and Heartwood agree on the numbers here. A distance is measured between two points that exist, so of two different answers the larger one is wrong.
+
+Each case also has a form that ends in `/again`: the same question about the same solids for the second time. A kernel may remember what it found out about them, and here that is allowed to help. C19/random is one time for all 250 pairs, and its number is the sum of the distances.
+
+## C20 Assembly
+
+1000 parts on a grid, 10 by 10 by 10. Part (i, j, k) stands at (10i, 10j, 4k), and (i + 2j + 3k) mod 3 says what it is:
+
+| Kind | Part |
+|---|---|
+| 0 | Box (0,0,0) (10,10,3) minus cylinder (5,5,-1) r 2 h 5 |
+| 1 | Cylinder (5,5,-1) r 2 h 5 |
+| 2 | Cylinder (5,5,-2) r 1.9 h 6 |
+
+Find all pairs that are less than 0.2 apart. There are 864. A kernel without a call for that tests the boxes of all pairs first, which is not timed.
+
+## C21 Sections and C22 splits
+
+C21 finds the curves in which a plane cuts a solid. C22 cuts the solid in two along the plane. The volumes of the parts have to add up.
+
+| Case | Solid | Point of the plane | Normal |
+|---|---|---|---|
+| block-hole | C1 | (50,30,10) | (0,0.1,1) |
+| torus | Torus R 10 r 3 | (0,0,1) | (0.3,0.2,1) |
+| plate32 | C4/N32 plate | (0,0,2.5) | (0,0,1) |
+| plate32-across | C4/N32 plate | (160,160,2.5) | (1,0.3,0.2) |
+| menger2 | C9/L2 | (13.5,13.5,13.5) | (1,1,1) |
+| slab | C13 slab 1 | (20,20,0) | (1,0.3,0.1) |
+
+The area of the cut is (6000 - 100π)√1.01 for block-hole and 102400 - 9216π for plate32.
+
+## C23 A history of features
 
 The base is the box (0,0,0) (200,100,20). Feature k stands at x = 10(k mod 20) + 5 and y = 10⌊k/20⌋ + 5. Its kind is k mod 4:
 
@@ -190,56 +238,56 @@ The base is the box (0,0,0) (200,100,20). Feature k stands at x = 10(k mod 20) +
 | 2 | Minus box (x-3,y-3,12) (x+3,y+3,21), a pocket | -288 |
 | 3 | Minus cone (x,y,14) r 1 at its base and 5 at the top, h 8, a countersink | -42π |
 
-- **C19/H*n*/build**: the first n features one after another, for n = 50, 100 and 200.
-- **C19/H*n*/change**: feature 4 gets the radius 3.5. No kernel here keeps a history, so a program has to run the changed feature and all that follow it again, on the body as it was after feature 3. That body is not part of the time.
+- **C23/H*n*/build**: the first n features one after another, for n = 50, 100 and 200.
+- **C23/H*n*/change**: feature 4 gets the radius 3.5. No kernel here keeps a history, so a program has to run the changed feature and all that follow it again, on the body as it was after feature 3. That body is not part of the time.
 
-## C20 An assembly
+## C24 An assembly
 
 The part is the C4/N4 plate with its 16 holes. Copy k of 1000 stands at x = 60(k mod 10), y = 60(⌊k/10⌋ mod 10), z = 20⌊k/100⌋ and is turned by 0.1k radians about z.
 
-- **C20/place**: make the 1000 placed copies.
-- **C20/mass**: add up the volumes of 1000 copies that nobody has asked for their volume before.
+- **C24/place**: make the 1000 placed copies.
+- **C24/mass**: add up the volumes of 1000 copies that nobody has asked for their volume before.
 
-## C21 Free-form parts that were moved
+## C25 Free-form parts that were moved
 
 A field is what lies between a flat floor and the free-form surface of C13 with the same seed, with all heights 10 higher. Field 1 stands on z = -10. Field 2 hangs upside down over it: its frame has the origin (15,52,31), the x axis (1,0,0) and the z axis (0,0,-1). Then everything is turned by √2 radians about the axis (1,2,3) and moved by (120,-80,45), so that no number is a round one.
 
-- **C21/field-box**: field 1 minus the box (10,10,5) (30,30,40), moved with it. The box takes 2051.4710275.
-- **C21/field-field** and **C21/field+field**: field 1 minus, and plus, field 2. The overlap is 14.5727786833.
+- **C25/field-box**: field 1 minus the box (10,10,5) (30,30,40), moved with it. The box takes 2051.4710275.
+- **C25/field-field** and **C25/field+field**: field 1 minus, and plus, field 2. The overlap is 14.5727786833.
 
-## C22 Stacks of boxes
+## C26 Stacks of boxes
 
 All boxes are united in one operation. They touch and never overlap, so a kernel that is told this may glue them.
 
-- **C22/grid*n***: n³ cubes of 10 that share whole faces, for n = 3, 6 and 10. The volume is 1000n³.
-- **C22/wall*n***: a wall of n rows of n bricks of 20 x 10 x 8, for n = 6 and 20. Every second row stands 10 further along x, so faces share only a part. The volume is 1600n².
+- **C26/grid*n***: n³ cubes of 10 that share whole faces, for n = 3, 6 and 10. The volume is 1000n³.
+- **C26/wall*n***: a wall of n rows of n bricks of 20 x 10 x 8, for n = 6 and 20. Every second row stands 10 further along x, so faces share only a part. The volume is 1600n².
 
-## C23 STEP files with rounded numbers
+## C27 STEP files with rounded numbers
 
 Many programs write 5 or 6 decimals, and then faces, edges and corners no longer meet exactly. `make_steps.py` made four files with OpenCASCADE and rounded the points in them. They are in `steps/`, so every kernel reads the same ones.
 
 - **bracket**: the L of C11 without fillets, with the holes (25,15,-1) r 4 h 10 along z and (-1,15,28) r 5 h 10 along x. The volume is 17280 - 328π.
-- **wavy**: a field as in C21 with seed 3, standing on z = 0, with the holes (12,12,-1) r 3 h 40 along z and (-1,25,6) r 3 h 42 along x.
+- **wavy**: a field as in C25 with seed 3, standing on z = 0, with the holes (12,12,-1) r 3 h 40 along z and (-1,25,6) r 3 h 42 along x.
 
 Both are turned by 0.7 radians about the axis (3,1,2) and moved by (31.4159,-27.1828,14.1421).
 
-- **C23/read/PART-DIGITS**: read the file.
-- **C23/cut/PART-DIGITS**: cut one more hole into the part that was read, at (33,8,-1) r 3 h 10 in the bracket and at (28,12,-1) r 3 h 40 in the wavy part, before the turn. Reading is not part of the time.
+- **C27/read/PART-DIGITS**: read the file.
+- **C27/cut/PART-DIGITS**: cut one more hole into the part that was read, at (33,8,-1) r 3 h 10 in the bracket and at (28,12,-1) r 3 h 40 in the wavy part, before the turn. Reading is not part of the time.
 
 The volume may be off by 1e-5, as rounding moves the faces.
 
-## C24 Two free-form surfaces
+## C28 Two free-form surfaces
 
 Libraries for splines have no solids, so here the work is only to find the curves in which two surfaces of C13 meet. It starts from the control points. The first surface has seed 1.
 
-- **C24/crossing**: the second has seed 2 and is moved by (15,12,2). These are the curves that C13/slab-slab needs.
-- **C24/roof**: the second has seed 2 and hangs upside down at (15,52,21), as in C21.
+- **C28/crossing**: the second has seed 2 and is moved by (15,12,2). These are the curves that C13/slab-slab needs.
+- **C28/roof**: the second has seed 2 and hangs upside down at (15,52,21), as in C25.
 
 The number to compare is the length of all curves together, measured along the points that a kernel returns. Its reference follows the zeros of the difference of the two heights in steps of 0.04, which is good to 1e-5. A kernel may cut a curve into pieces.
 
 ## How to read cases.json
 
-`groups` has lists of solids by name. A solid has a `kind`, its place `at` with the axes `x` and `z` where they are not those of the world, and its sizes. `prism` has an outline in x and y, `slab` is a slab of C13 and `field` one of C21, both with the heights of the control points, first index along x.
+`groups` has lists of solids by name. A solid has a `kind`, its place `at` with the axes `x` and `z` where they are not those of the world, and its sizes. `prism` has an outline in x and y, `slab` is a slab of C13 and `field` one of C25, both with the heights of the control points, first index along x.
 
 `cases` has the cases. `make` names the groups whose solids the case starts from. They get the numbers 0, 1, 2 and so on, and the result of each step gets the next number. The steps in `before` are not timed, those in `timed` are. A step is a name with its arguments:
 
@@ -253,7 +301,10 @@ The number to compare is the length of all curves together, measured along the p
 | `["volume", a]`, `["volume_all", [from, to]]` | Volumes |
 | `["mesh", a, chord, angle]` | Triangles |
 | `["points", a, {...}]`, `["rays", a, {...}]` | The questions of C16: the seed, how many, and the box |
+| `["distance", a, b]`, `["distance_all", [from, to], [from, to]]` | The least distance; the sum of it over pairs of solids |
+| `["clashes", [from, to], d]` | How many pairs are less than d apart |
+| `["section", a, point, normal]`, `["split", a, point, normal]` | The cut of a plane, and the two parts on both sides of it |
 | `["save", a]`, `["load"]`, `["load", file]` | STEP |
-| `["cross", surface, surface]` | The curves of C24. A `sheet` is a surface with the heights of its control points |
+| `["cross", surface, surface]` | The curves of C28. A `sheet` is a surface with the heights of its control points |
 
-`volume` is the right volume, `tol` says how far off the result may be as a fraction, `also` lists other volumes that are right, and `inside` and `hits` are the right counts. `large` marks the cases that also run on 2 and 4 threads. `touching` says that solids only touch, with whole `faces` or `parts` of them.
+`volume` is the right volume, `tol` says how far off the result may be as a fraction, `also` lists other volumes that are right, and `inside`, `hits`, `curves` and `close` are the right counts. `large` marks the cases that also run on 2 and 4 threads. `touching` says that solids only touch, with whole `faces` or `parts` of them.

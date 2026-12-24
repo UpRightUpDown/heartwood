@@ -22,13 +22,15 @@ mod system {
     pub fn rate() -> f64 {
         static RATE: std::sync::OnceLock<f64> = std::sync::OnceLock::new();
         *RATE.get_or_init(|| {
-            // The best of a few, since a pause of the thread makes it look slow.
+            // A pause of the thread makes the count look slow, so the best of many
+            // counts. They are short, as a busy machine leaves no long stretch
+            // without a pause.
             let once = |_| {
                 let (t, c) = (std::time::Instant::now(), now());
-                while t.elapsed().as_micros() < 3000 {}
+                while t.elapsed().as_micros() < 200 {}
                 (now() - c) as f64 / (t.elapsed().as_secs_f64() * 1e3)
             };
-            (0..20).map(once).fold(0.0, f64::max)
+            (0..300).map(once).fold(0.0, f64::max)
         })
     }
 }

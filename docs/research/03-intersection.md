@@ -55,7 +55,7 @@ Use `q = -(b + sign(b) sqrt(D))`, `s1 = q/a`, `s2 = e/q` for the roots, so that 
 | Sphere/cylinder, sphere/cone | Centre on the axis: 0, 1 or 2 circles | Quartic, one square root |
 | Sphere/torus | Centre on the axis: 0, 1 or 2 circles, from two circles in the half-plane. Sphere contains a minor circle: centre on the spine tangent line at distance t, radius sqrt(r² + t²). Tangent along it when t = 0 | Quartic, one square root |
 | Cylinder/cylinder | Parallel: 0, 1 or 2 lines. Axes meet and radii equal: 2 ellipses | Quartic, one square root |
-| Cylinder/cone, cone/cone | Coaxial: circles. Common inscribed sphere: 2 conics. Shared tangent ruling: that line plus a conic. Shared apex: up to 4 lines. Parallel axes with equal half-angles: 1 planar conic | Quartic, one square root |
+| Cylinder/cone, cone/cone | Coaxial: circles. Common inscribed sphere: 2 conics. Shared tangent ruling: that line plus a conic. Shared apex: up to 4 lines for double cones, 2 for the half cones that a solid has. Parallel axes with equal half-angles: 1 planar conic | Quartic, one square root |
 | Torus/cylinder, torus/cone | Coaxial: circles. Cylinder axis tangent to the spine with radius r: tangent along a minor circle | See below |
 | Torus/torus | Coaxial: circles. Otherwise circles only from the profile, cross-section or Villarceau families. [Kim and Kim](https://koreascience.or.kr/article/JAKO200011920959088.pdf) (abstract and figures; the text is Korean) test all 9 pairings with circle/circle and circle/line steps | Degree 8 in general |
 

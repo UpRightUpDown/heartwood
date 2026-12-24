@@ -31,6 +31,12 @@ enum Step {
     Mesh(usize, f64, f64),
     Points(usize, Vec<Vec3>),
     Rays(usize, Vec<(Vec3, Vec3)>),
+    Distance(usize, usize),
+    /// The sum of the distances between solids with the same place in two ranges.
+    DistanceAll(Range<usize>, Range<usize>),
+    Clashes(Range<usize>, f64),
+    Section(usize, Vec3, Vec3),
+    Split(usize, Vec3, Vec3),
     Cross(Sheet, Sheet),
     Save(usize),
     /// A file that belongs to the cases, or else the one that was saved.
@@ -62,6 +68,7 @@ pub enum Out<S> {
     Solid(S),
     Solids(Vec<S>),
     Mesh(Mesh),
+    /// A volume, a distance or an area.
     Volume(f64),
     Count(usize),
     Bytes(usize),
@@ -119,6 +126,11 @@ fn step(v: &Value, folder: &Path) -> Step {
     let asked = |v: &Value| questions(v["seed"].as_u64().unwrap(), index(&v["n"]), vec3(&v["lo"]), vec3(&v["hi"]));
     let sheet = |v: &Value| Sheet { at: frame(v), heights: list(&v["heights"], |row| list(row, num)) };
     match v[0].as_str().expect("name of a step") {
+        "distance" => Step::Distance(index(&v[1]), index(&v[2])),
+        "distance_all" => Step::DistanceAll(range(&v[1]), range(&v[2])),
+        "clashes" => Step::Clashes(range(&v[1]), num(&v[2])),
+        "section" => Step::Section(index(&v[1]), vec3(&v[2]), vec3(&v[3])),
+        "split" => Step::Split(index(&v[1]), vec3(&v[2]), vec3(&v[3])),
         "cross" => Step::Cross(sheet(&v[1]), sheet(&v[2])),
         "chain" => Step::Chain(index(&v[1]), list(&v[2], |s| (op(&s[0]).expect("a boolean"), index(&s[1])))),
         "union_all" => Step::UnionAll(range(&v[1])),
@@ -150,7 +162,7 @@ impl Cases {
             volume: c["volume"].as_f64(),
             tolerance: num(&c["tol"]),
             also: c.get("also").map_or(Vec::new(), |a| list(a, num)),
-            count: c.get("inside").or(c.get("hits")).or(c.get("curves")).and_then(Value::as_u64),
+            count: ["inside", "hits", "curves", "close"].iter().find_map(|k| c.get(k)).and_then(Value::as_u64),
             make: list(&c["make"], |g| groups[g.as_str().unwrap()].clone()),
             before: list(&c["before"], |s| step(s, folder)),
             timed: list(&c["timed"], |s| step(s, folder)),
@@ -213,6 +225,14 @@ fn go<K: Kernel>(k: &mut K, s: &Step, on: &Shelf<K::Solid>) -> Res<Out<K::Solid>
         Step::Mesh(a, chord, angle) => return k.mesh(on.at(*a), *chord, *angle).map(Out::Mesh),
         Step::Points(a, p) => return k.inside(on.at(*a), p).map(Out::Count),
         Step::Rays(a, r) => return k.hits(on.at(*a), r).map(Out::Count),
+        Step::Distance(a, b) => return k.distance(on.at(*a), on.at(*b)).map(Out::Volume),
+        Step::DistanceAll(a, b) => {
+            let each = a.clone().zip(b.clone()).map(|(a, b)| k.distance(on.at(a), on.at(b)));
+            return each.sum::<Res<f64>>().map(Out::Volume);
+        }
+        Step::Clashes(all, d) => return k.clashes(&on.many(all), *d).map(Out::Count),
+        Step::Section(a, o, n) => return k.section(on.at(*a), *o, *n).map(Out::Volume),
+        Step::Split(a, o, n) => return k.split(on.at(*a), *o, *n).map(|two| Out::Solids(two.into())),
         Step::Unknown => return Err(Error::Unsupported),
         Step::Cross(a, b) => return k.cross(a, b).map(Out::Curves),
         Step::Save(a) => {

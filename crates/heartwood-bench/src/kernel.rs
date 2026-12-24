@@ -10,6 +10,7 @@ use heartwood::math::{self, Aabb, Point, Transform, vec::vec2, vec::vec3};
 use heartwood::mesh::{MeshOptions, mesh};
 use heartwood::primitives as prim;
 use heartwood::query::{Side, contains_many, rays_many};
+use heartwood::relate::{Group, distance, section, split};
 use heartwood::sweep::{Profile, extrude, extrude_surface};
 use heartwood::topo::{Body, check};
 use heartwood_step::{ReadOptions, WriteOptions};
@@ -113,6 +114,22 @@ impl Kernel for Heartwood {
     fn hits(&mut self, a: &Body, rays: &[(Vec3, Vec3)]) -> Res<usize> {
         let r: Vec<(Point, math::Vec3)> = rays.iter().map(|(o, d)| (point(*o), point(*d))).collect();
         Ok(rays_many(a, &r).all().len())
+    }
+    fn distance(&mut self, a: &Body, b: &Body) -> Res<f64> {
+        Ok(distance(a, b)?.dist)
+    }
+    fn clashes(&mut self, all: &[&Body], d: f64) -> Res<usize> {
+        let all = slice(all);
+        let found = Group::new(&all)?.clashes(d)?;
+        if found.unclear.is_empty() { Ok(found.pairs.len()) } else { Err(Error::Refused("some pairs are unclear".into())) }
+    }
+    fn section(&mut self, a: &Body, o: Vec3, n: Vec3) -> Res<f64> {
+        let s = section(a, point(o), point(n))?;
+        Ok(aside(|| s.area()))
+    }
+    fn split(&mut self, a: &Body, o: Vec3, n: Vec3) -> Res<[Body; 2]> {
+        let two = split(a, point(o), point(n))?;
+        Ok([two.below, two.above])
     }
     fn cross(&mut self, a: &Sheet, b: &Sheet) -> Res<Vec<Vec<Vec3>>> {
         let s = surface(&frame(&a.at), &a.heights)?;

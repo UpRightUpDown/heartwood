@@ -5,9 +5,9 @@ use crate::shapes::frame;
 use crate::{array, refused};
 use brep_protocol::Refusal;
 use brep_protocol::model::{self, Primitive};
-use heartwood::boolean::{intersect, subtract};
+use heartwood::boolean::intersect;
 use heartwood::geom::nurbs::NurbsSurface;
-use heartwood::math::{Frame, Point, Vec3, vec::vec3};
+use heartwood::math::{Point, vec::vec3};
 use heartwood::primitives::block;
 use heartwood::query::{Side, closest_many, contains_many};
 use heartwood::sweep::extrude_surface;
@@ -43,16 +43,4 @@ pub fn closest(s: &Body, at: &[Point]) -> Vec<model::Vec3> {
         _ => array(*p),
     };
     at.iter().zip(inside).zip(near).map(pick).collect()
-}
-
-pub fn split(s: &Body, o: Point, n: Vec3) -> Result<(Body, Body), Refusal> {
-    if s.is_empty() {
-        return Ok((Body::new(), Body::new()));
-    }
-    let b = s.bbox();
-    let reach = 2.0 * (b.size().norm() + o.dist(b.center())) + 1.0;
-    let mut f = Frame::from_z(o, n.unit());
-    f.o = o - f.x * reach - f.y * reach;
-    let half = block(&f, vec3(2.0 * reach, 2.0 * reach, reach));
-    Ok((intersect(s, &half).map_err(refused)?, subtract(s, &half).map_err(refused)?))
 }

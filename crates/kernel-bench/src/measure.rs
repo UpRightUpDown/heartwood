@@ -98,7 +98,10 @@ fn optional<T>(r: Res<T>) -> Res<Option<T>> {
 
 /// What came out, and whether it is right.
 fn describe<K: Kernel>(k: &mut K, c: &Case, out: &Out<K::Solid>) -> Res<Value> {
-    let volume = |v: Option<f64>| json!({"volume": v, "off": v.and_then(|v| off(c, v))});
+    let volume = |v: Option<f64>| {
+        let v = v.filter(|v| !v.is_nan());
+        json!({"volume": v, "off": v.and_then(|v| off(c, v))})
+    };
     Ok(match out {
         Out::Solid(s) => {
             let mut row = volume(optional(k.volume(s))?);

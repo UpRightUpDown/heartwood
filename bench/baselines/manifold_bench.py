@@ -55,6 +55,10 @@ class Manifold(Kernel):
     def volume(self, a): return a.volume()
     def check(self, a): return None if a.status() == Error.NoError else str(a.status())
     def counts(self, a): return [a.num_tri(), a.num_edge(), a.num_vert()]
+    def distance(self, a, b): return a.min_gap(b, 1000.)
+    def split(self, a, o, n):
+        n = np.array(n, float) / np.linalg.norm(n)
+        return [done(s) for s in a.split_by_plane(tuple(n), float(n @ np.array(o, float)))]
     def questions(self, asked): return np.array(asked)
     def inside(self, a, points): return int(np.count_nonzero(a.winding_number(points)))
     def hits(self, a, rays):

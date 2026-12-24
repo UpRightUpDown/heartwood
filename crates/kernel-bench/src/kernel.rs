@@ -136,6 +136,23 @@ pub trait Kernel {
     fn hits(&mut self, a: &Self::Solid, rays: &[(Vec3, Vec3)]) -> Res<usize> {
         Err(Error::Unsupported)
     }
+    /// The least distance between two solids.
+    fn distance(&mut self, a: &Self::Solid, b: &Self::Solid) -> Res<f64> {
+        Err(Error::Unsupported)
+    }
+    /// How many pairs of solids are less than `d` apart.
+    fn clashes(&mut self, all: &[&Self::Solid], d: f64) -> Res<usize> {
+        Err(Error::Unsupported)
+    }
+    /// Cuts through the solid with the plane at `o` across `n`. Returns the area
+    /// of the cut, or not a number if the kernel only finds its outline.
+    fn section(&mut self, a: &Self::Solid, o: Vec3, n: Vec3) -> Res<f64> {
+        Err(Error::Unsupported)
+    }
+    /// The two parts of the solid on both sides of a plane.
+    fn split(&mut self, a: &Self::Solid, o: Vec3, n: Vec3) -> Res<[Self::Solid; 2]> {
+        Err(Error::Unsupported)
+    }
     /// The curves in which two surfaces meet, each as points along it. It starts
     /// from the control points.
     fn cross(&mut self, a: &Sheet, b: &Sheet) -> Res<Vec<Vec<Vec3>>> {
