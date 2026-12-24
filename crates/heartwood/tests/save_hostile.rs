@@ -9,6 +9,7 @@ use heartwood::primitives::{block, cylinder};
 use heartwood::save::{MAGIC, SaveError, Writer, read};
 use heartwood::topo::{Body, EdgeGeom, VertId};
 use std::alloc::{GlobalAlloc, Layout, System};
+use std::f64::consts::TAU;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 
@@ -116,11 +117,12 @@ fn a_curve_whose_guide_jumps_is_refused() {
 fn an_edge_beyond_the_ends_of_its_curve_is_refused() {
     let line = NurbsCurve::line(Vec3::ZERO, Vec3::X, 0.0, 1.0).unwrap();
     let mut body = Body::new();
-    let edge = EdgeGeom::new(Curve::Nurbs(Arc::new(line)), 0.25, 0.75);
-    body.add_edge(Arc::new(edge), [VertId::NONE; 2]);
+    let edge = Arc::new(EdgeGeom::new(Curve::Nurbs(Arc::new(line)), 0.25, 0.75));
+    let ends = [edge.start(), edge.end()].map(|p| body.add_vertex(p));
+    body.add_edge(edge, ends);
     let file = Writer::new().add(&body, "");
     assert!(read(&file).unwrap().body(0).is_ok());
-    for (from, to) in [(0.75, 1.125), (0.25, -0.125)] {
+    for (from, to) in [(0.75, 1.125), (0.75, 9.0)] {
         assert_eq!(read(&with(&file, from, to)).err(), Some(SaveError::Part(10)), "{to}");
     }
 }
@@ -135,4 +137,14 @@ fn a_surface_with_endless_parameters_is_refused() {
     for to in [1e300, 1e15] {
         assert_eq!(read(&with(&file, end, to)).err(), Some(SaveError::Part(10)), "{to}");
     }
+}
+
+#[test]
+fn a_ring_that_does_not_close_is_refused() {
+    let mut body = Body::new();
+    let edge = EdgeGeom::new(Curve::circle(Frame::WORLD, 1.0), 0.0, TAU);
+    body.add_edge(Arc::new(edge), [VertId::NONE; 2]);
+    let file = Writer::new().add(&body, "");
+    assert!(read(&file).unwrap().body(0).is_ok());
+    assert_eq!(read(&with(&file, TAU, 3.0)).err(), Some(SaveError::Part(10)));
 }

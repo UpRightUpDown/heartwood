@@ -1031,6 +1031,11 @@ impl Reader<'_> {
             })
         };
         let v = [vert()?, vert()?];
+        if v == [VertId::NONE; 2] {
+            // An edge without vertices is a ring, and `check` takes that for granted.
+            let (a, b) = (geom.start(), geom.end());
+            (a.dist(b) <= SLACK * (1.0 + a.norm())).then_some(())?;
+        }
         let n = self.count()?;
         let uses = self.list(n, |r| {
             let (face, fwd) = r.refer(kind::FACES)?;
