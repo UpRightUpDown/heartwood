@@ -312,6 +312,16 @@ impl Strip {
                 let w1 = perp(n1) * perp(n1).dot(n2).signum() * side;
                 let w2 = perp(n2) * perp(n2).dot(n1).signum() * side;
                 let cut = |c: Chamfer| {
+                    // Once around a hole a setback would come back to the edge
+                    // and start again.
+                    let (d, e) = match c {
+                        Chamfer::Equal(d) => (d, d),
+                        Chamfer::Setbacks(d, e) => (d, e),
+                        Chamfer::Angle(d, _) => (d, 0.0),
+                    };
+                    if d >= pa.length() || e >= pb.length() {
+                        return None;
+                    }
                     let at = match c {
                         Chamfer::Equal(d) => [pa.walk(q, w1, d), pb.walk(q, w2, d)],
                         Chamfer::Setbacks(d, e) => [pa.walk(q, w1, d), pb.walk(q, w2, e)],
@@ -322,7 +332,7 @@ impl Strip {
                             // towards the other face.
                             let n = pa.normal(c1) * side;
                             let back = perp(n) * perp(n).dot(q - c1).signum();
-                            [c1, pb.meet(c1, back * k + n * s, q)?]
+                            [c1, pb.crossing(c1, back * k + n * s, q, !convex)?]
                         }
                     };
                     // The far side of a round face would come before the
@@ -445,8 +455,11 @@ impl Strip {
                     .min_by(|a, b| angle(*a - m).total_cmp(&angle(*b - m)))?
             }
             None => {
+                // The chamfer of an outer edge leaves a thin plate through its
+                // underside, but it enters the floor beside a low step. For an
+                // inner edge it is the other way round.
                 let way = wall.at - top.at;
-                let v = cut.meet(top.at, unit(way), corner)?;
+                let v = cut.crossing(top.at, unit(way), corner, self.convex == opposite)?;
                 Some(v).filter(|v| (*v - top.at).norm() < way.norm())?
             }
         };
@@ -634,32 +647,33 @@ impl Profile {
         [Some(m + n * x + w), Some(m + n * x - w)]
     }
 
-    /// Where the ray from `o` along the unit vector `d` meets the profile
-    /// through `p`, on the stretch that starts at `p`.
-    fn meet(&self, o: Vec2, d: Vec2, p: Vec2) -> Option<Vec2> {
+    fn length(&self) -> f64 {
         match self {
+            Profile::Line { .. } => f64::INFINITY,
+            Profile::Circle { r, .. } => TAU * r,
+        }
+    }
+
+    /// Where the line from `o` along the unit vector `d` leaves the body through
+    /// the profile, or enters it, when `enters`. It does each at most once. A
+    /// nearest crossing could be the one behind a hole. `p` is any point of the
+    /// profile.
+    fn crossing(&self, o: Vec2, d: Vec2, p: Vec2, enters: bool) -> Option<Vec2> {
+        let side = if enters { -1.0 } else { 1.0 };
+        let t = match self {
             Profile::Line { n } => {
                 let k = n.dot(d);
-                let t = n.dot(p - o) / k;
-                (k.abs() > 1e-12 && t > 0.0 && t < 1e12).then(|| o + d * t)
+                (k * side > 1e-12).then(|| n.dot(p - o) / k)?
             }
-            Profile::Circle { c, r, .. } => {
+            Profile::Circle { c, r, out } => {
                 let w = o - *c;
                 let b = w.dot(d);
-                let h = b * b - (w.dot(w) - r * r);
-                if h <= 0.0 {
-                    return None;
-                }
-                // The root that starts at the edge for a ray through the edge.
-                let near = (p - o).dot(d);
-                let roots = [-b - h.sqrt(), -b + h.sqrt()];
-                let t = roots
-                    .into_iter()
-                    .filter(|t| *t > TOL)
-                    .min_by(|x, y| (x - near).abs().total_cmp(&(y - near).abs()))?;
-                Some(o + d * t)
+                // The square of half the chord.
+                let h = r * r - (w - d * b).dot(w);
+                (h > 0.0).then(|| side * out * h.sqrt() - b)?
             }
-        }
+        };
+        (t > TOL && t < 1e12).then(|| o + d * t)
     }
 }
 

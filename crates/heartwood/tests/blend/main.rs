@@ -123,6 +123,11 @@ fn faces_of_an_edge() {
 mod table;
 
 // ---------------------------------------------------------------------------
+// What holds for every blend: balls that still fit, order, volumes and sizes.
+
+mod theory;
+
+// ---------------------------------------------------------------------------
 // Blends that use up a face completely.
 
 mod used_up;
