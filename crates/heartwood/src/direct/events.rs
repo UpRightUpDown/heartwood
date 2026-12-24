@@ -19,6 +19,13 @@ use std::sync::Arc;
 /// An edit with more separate events than this, and one more for each face, is
 /// given up. Every hole of a plate can close at a time of its own.
 const ROUNDS: usize = 200;
+/// How far to go on after an event, as a part of what is left of the edit.
+const AHEAD: f64 = 0.01;
+
+/// Whether a place between two others is known as well as it has to be.
+fn is_narrow(t: &(f64, f64)) -> bool {
+    t.1 - t.0 < 1e-12
+}
 
 impl Web<'_> {
     /// Places everything at the end of the edit.
@@ -37,30 +44,33 @@ impl Web<'_> {
             if bad.is_empty() && folded.is_empty() {
                 return Ok(());
             }
-            let mut times = Vec::with_capacity(bad.len() + folded.len());
-            for &(e, _) in &bad {
-                let old = self.edges[e as usize].fail;
-                let t = old
-                    .unwrap_or_else(|| self.last_good(now, |w, s| w.whole_edge_at(e, s).is_ok()));
-                self.edges[e as usize].fail = Some(t);
-                times.push(t);
-            }
-            for &(f, h, k) in &folded {
-                times.push(self.last_good(now, |w, s| !w.is_folded(f, h, k, s)));
-            }
-            let first = times.iter().fold(1.0, |a: f64, t| a.min(t.1));
             // Edges that vanish together stop being sound at slightly different
             // places, because they are given up a little before the end.
             let reach = self.faces.iter().map(|f| f.change.reach(1.0)).fold(0.0, f64::max);
             let slack = (4.0 * SHORT / reach.max(1e-3)).max(1e-9);
+            let mut times: Vec<(f64, f64)> =
+                bad.iter().map(|b| self.edges[b.0 as usize].fail.unwrap_or((now, 1.0))).collect();
+            times.resize(bad.len() + folded.len(), (now, 1.0));
+            self.narrow(&mut times, slack, |w, i, s| match bad.get(i) {
+                Some(b) => w.whole_edge_at(b.0, s).is_ok(),
+                None => {
+                    let (f, h, k) = folded[i - bad.len()];
+                    !w.is_folded(f, h, k, s)
+                }
+            });
+            for (b, t) in bad.iter().zip(&times) {
+                self.edges[b.0 as usize].fail = Some(*t);
+            }
+            let first = times.iter().fold(1.0, |a: f64, t| a.min(t.1));
             let last =
                 times.iter().map(|t| t.1).filter(|&t| t <= first + slack).fold(first, f64::max);
-            let next = times.iter().map(|t| t.1).filter(|&t| t > last).fold(1.0, f64::min);
+            let later = times.iter().filter(|t| t.1 > last);
+            let next = later.map(|t| if is_narrow(t) { t.1 } else { t.0 }).fold(1.0, f64::min);
             let lo = times.iter().map(|t| t.0).fold(1.0, f64::min).max(now);
             let s = if last >= 1.0 - slack {
                 1.0
             } else {
-                last + (0.01 * (1.0 - last)).min(0.5 * (next - last))
+                last + (AHEAD * (1.0 - last)).min(0.5 * (next - last))
             };
             let mut now_edges = Vec::new();
             let mut now_faces = Vec::new();
@@ -79,22 +89,36 @@ impl Web<'_> {
         Err(DirectError::TooManySteps)
     }
 
-    /// The last place from `now` where something is sound and the first where
-    /// it is not, given that it is not at the end.
-    fn last_good(&self, now: f64, good: impl Fn(&Self, f64) -> bool) -> (f64, f64) {
-        let (mut a, mut b) = (now, 1.0);
-        for _ in 0..44 {
-            let m = 0.5 * (a + b);
-            if good(self, m) {
-                a = m;
-            } else {
-                b = m;
+    /// Closes in on the last place where each of several things is sound and the
+    /// first where it is not. Only the earliest have to be known well. For the
+    /// others it is enough that they come clearly later.
+    fn narrow(
+        &self,
+        times: &mut [(f64, f64)],
+        slack: f64,
+        good: impl Fn(&Self, usize, f64) -> bool,
+    ) {
+        let mut first = times.iter().fold(1.0, |a: f64, t| a.min(t.1));
+        loop {
+            let mut again = false;
+            for (i, t) in times.iter_mut().enumerate() {
+                let last = first + slack;
+                if is_narrow(t) || t.0 > last + 2.0 * AHEAD * (1.0 - last).max(0.0) {
+                    continue;
+                }
+                let m = 0.5 * (t.0 + t.1);
+                if good(self, i, m) {
+                    t.0 = m;
+                } else {
+                    t.1 = m;
+                    first = first.min(m);
+                }
+                again = true;
             }
-            if b - a < 1e-12 {
-                break;
+            if !again {
+                return;
             }
         }
-        (a, b)
     }
 
     /// Faces between two rings that have passed each other at the end.
