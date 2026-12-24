@@ -594,10 +594,8 @@ fn nearest_on(body: &Body, id: EdgeId, p: Point) -> Closest {
             t => inner(*o + *d * t),
         },
         Curve::Circle { f, r } => {
-            let w = (p - f.o).reject(f.z);
-            let rho = w.norm();
             // On the axis all points are equally close.
-            let q = f.o + if rho > 1e-300 { w * (r / rho) } else { f.x * *r };
+            let q = f.o + f.radial(p - f.o).1 * *r;
             if e.is_ring() || e.v[0] == e.v[1] {
                 return inner(q);
             }
@@ -1254,4 +1252,35 @@ pub(crate) mod tests {
             assert_eq!(rays_many(&b, &rays), rays_many(&c, &rays));
         }
     }
+
+    /// Frames at any place, turned any way.
+    fn any_frame(r: &mut Rng) -> Frame {
+        let mut v = || vec3(r.unit() - 0.5, r.unit() - 0.5, r.unit() - 0.5);
+        Frame::from_zx(v() * 10.0, v(), v())
+    }
+
+    #[test]
+    fn the_closest_point_from_a_place_on_the_axis_is_on_the_body() {
+        let mut r = Rng::new(9);
+        for _ in 0..200 {
+            let f = any_frame(&mut r);
+            let at = |z: f64| f.o + f.z * z;
+            let pipe = crate::boolean::subtract(
+                &cylinder(&f, 9.0, 30.0),
+                &cylinder(&f.at(at(-1.0)), 2.0, 40.0),
+            );
+            for (b, p, d) in [
+                (cylinder(&f, 2.0, 30.0), at(15.0), 2.0),
+                (cone(&f, 2.0, 1.0, 30.0), at(15.0), 1.5 * 30.0 / 901f64.sqrt()),
+                (torus(&f, 5.0, 1.0), at(0.0), 4.0),
+                // Above the end of a pipe an edge is closest.
+                (pipe.unwrap(), at(35.0), 29f64.sqrt()),
+            ] {
+                let c = closest_point(&b, p).unwrap();
+                assert!((c.dist - d).abs() < 1e-9 && (c.p.dist(p) - d).abs() < 1e-9, "{c:?} {d}");
+                assert!(matches!(contains(&b, c.p, 1e-7), Side::On(_)), "{c:?}");
+            }
+        }
+    }
+
 }

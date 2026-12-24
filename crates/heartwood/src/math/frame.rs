@@ -29,10 +29,15 @@ impl Frame {
     /// A frame at `o` with z axis `z` and x axis as close to `x` as possible.
     pub fn from_zx(o: Vec3, z: Vec3, x: Vec3) -> Frame {
         let z = z.unit();
-        match x.reject(z).try_unit() {
-            Some(x) => Frame { o, x, y: z.cross(x), z },
-            None => Self::from_z(o, z),
+        // Of an `x` along `z` only rounding is left, which points anywhere.
+        let left = x.reject(z);
+        if !(left.norm2() > 1e-16 * x.norm2()) {
+            return Self::from_z(o, z);
         }
+        // Once more, because what is left of an `x` close to `z` is not yet
+        // square to it.
+        let x = left.unit().reject(z).unit();
+        Frame { o, x, y: z.cross(x), z }
     }
     #[inline]
     pub fn to_local(&self, p: Vec3) -> Vec3 {
@@ -52,6 +57,15 @@ impl Frame {
     }
     pub fn at(&self, o: Vec3) -> Frame {
         Frame { o, ..*self }
+    }
+    /// Distance of a point from the z axis, given relative to the origin, and
+    /// the unit vector towards it. That is square to the axis also where only
+    /// rounding is left of the distance, and `x` on the axis itself.
+    #[inline]
+    pub fn radial(&self, d: Vec3) -> (f64, Vec3) {
+        let (a, b) = (d.dot(self.x), d.dot(self.y));
+        let rho = (a * a + b * b).sqrt();
+        (rho, if rho > 1e-150 { self.x * (a / rho) + self.y * (b / rho) } else { self.x })
     }
     /// The same origin and x axis with y and z reversed.
     pub fn flipped(&self) -> Frame {
@@ -137,5 +151,30 @@ impl Transform {
     #[inline]
     pub fn dir(&self, d: Vec3) -> Vec3 {
         self.cols[0] * d.x + self.cols[1] * d.y + self.cols[2] * d.z
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::audit::Rng;
+
+    #[test]
+    fn a_frame_is_square_however_close_its_two_directions_are() {
+        let mut r = Rng::new(7);
+        let mut any = || vec3(r.unit() - 0.5, r.unit() - 0.5, r.unit() - 0.5).unit();
+        for lean in [0.0, 1e-15, 1e-12, 1e-9, 1e-7, 1e-5, 1e-3, 1.0] {
+            for _ in 0..1000 {
+                let (z, side) = (any(), any());
+                let x = (z + side * lean).unit();
+                let f = Frame::from_zx(Vec3::ZERO, z, x);
+                let off = [f.x.dot(f.y), f.y.dot(f.z), f.z.dot(f.x)];
+                let long = [f.x, f.y, f.z].map(|a| a.norm() - 1.0);
+                assert!(off.iter().chain(&long).all(|e| e.abs() < 1e-15), "{lean}: {f:?}");
+                if lean > 1e-6 {
+                    assert!(f.x.dot(x) > 0.0 && f.y.dot(x).abs() < 1e-9 * lean.recip().max(1.0));
+                }
+            }
+        }
     }
 }

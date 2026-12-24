@@ -185,17 +185,13 @@ impl Surface {
         match self {
             Surface::Plane(f) => ((p - f.o).dot(f.z), f.z),
             Surface::Cylinder { f, r } => {
-                let q = (p - f.o).reject(f.z);
-                let rho = q.norm();
-                let e = if rho > 1e-300 { q / rho } else { f.x };
+                let (rho, e) = f.radial(p - f.o);
                 (rho - r, e)
             }
             Surface::Cone { f, r, sin, cos } => {
                 let d = p - f.o;
                 let z = d.dot(f.z);
-                let q = d - f.z * z;
-                let rho = q.norm();
-                let e = if rho > 1e-300 { q / rho } else { f.x };
+                let (rho, e) = f.radial(d);
                 ((rho - r) * cos - z * sin, e * *cos - f.z * *sin)
             }
             Surface::Sphere { f, r } => {
@@ -205,10 +201,7 @@ impl Surface {
             }
             Surface::Torus { f, major, minor } => {
                 let d = p - f.o;
-                let z = d.dot(f.z);
-                let q = d - f.z * z;
-                let rho = q.norm();
-                let e = if rho > 1e-300 { q / rho } else { f.x };
+                let (_, e) = f.radial(d);
                 let w = d - e * *major;
                 let n = w.norm();
                 (n - minor, if n > 1e-300 { w / n } else { e })
@@ -475,16 +468,13 @@ impl Surface {
             Surface::Cylinder { f, r } => -(1.0 - sq(t.dot(f.z))) / r,
             Surface::Sphere { r, .. } => -1.0 / r,
             Surface::Cone { f, cos, .. } => {
-                let q = (p - f.o).reject(f.z);
-                let rho = q.norm().max(1e-300);
-                let e = q / rho;
+                let (rho, e) = f.radial(p - f.o);
                 let around = f.z.cross(e);
-                -sq(t.dot(around)) * cos / rho
+                -sq(t.dot(around)) * cos / rho.max(1e-300)
             }
             Surface::Torus { f, major, minor } => {
-                let q = (p - f.o).reject(f.z);
-                let rho = q.norm().max(1e-300);
-                let e = q / rho;
+                let (rho, e) = f.radial(p - f.o);
+                let rho = rho.max(1e-300);
                 let around = f.z.cross(e);
                 let ta = t.dot(around);
                 let cv = (rho - major) / minor;
