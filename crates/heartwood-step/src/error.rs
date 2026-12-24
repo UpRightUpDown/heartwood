@@ -1,0 +1,102 @@
+use std::fmt;
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum ErrorKind {
+    /// The text breaks the rules of ISO 10303-21.
+    Syntax,
+    /// An instance is referred to but does not exist.
+    Missing,
+    /// An instance is of another type than its place asks for.
+    Type,
+    /// A number or list has a value that makes no sense.
+    Value,
+    /// The file is fine, but this reader cannot handle what it says.
+    Unsupported,
+    /// The faces do not form a closed solid.
+    Topology,
+}
+
+#[derive(Debug)]
+struct Inner {
+    kind: ErrorKind,
+    at: usize,
+    line: usize,
+    entity: Option<u64>,
+    message: String,
+}
+
+/// What is wrong in a file, and where.
+#[derive(Debug)]
+pub struct StepError(Box<Inner>);
+
+impl StepError {
+    #[cold]
+    pub(crate) fn new(kind: ErrorKind, at: usize, message: impl Into<String>) -> StepError {
+        StepError(Box::new(Inner { kind, at, line: 0, entity: None, message: message.into() }))
+    }
+    /// Names the instance the error belongs to, unless one is named already.
+    pub(crate) fn entity(mut self, id: u64) -> StepError {
+        self.0.entity.get_or_insert(id);
+        self
+    }
+    /// Turns the byte offset into a line number.
+    pub(crate) fn locate(mut self, text: &[u8]) -> StepError {
+        if self.0.line == 0 {
+            let end = self.0.at.min(text.len());
+            self.0.line = 1 + text[..end].iter().filter(|&&b| b == b'\n').count();
+        }
+        self
+    }
+    pub fn kind(&self) -> ErrorKind {
+        self.0.kind
+    }
+    /// Line in the file, counted from 1.
+    pub fn line(&self) -> usize {
+        self.0.line
+    }
+    /// Number of the instance in which the problem was found.
+    pub fn instance(&self) -> Option<u64> {
+        self.0.entity
+    }
+    pub fn message(&self) -> &str {
+        &self.0.message
+    }
+}
+
+impl fmt::Display for StepError {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        write!(f, "line {}: ", self.0.line)?;
+        if let Some(id) = self.0.entity {
+            write!(f, "#{id}: ")?;
+        }
+        f.write_str(&self.0.message)
+    }
+}
+
+impl std::error::Error for StepError {}
+
+/// Something in a file that was skipped or looks wrong, although the rest could
+/// be read.
+#[derive(Clone, PartialEq, Debug)]
+pub struct Warning {
+    /// Line in the file, counted from 1.
+    pub line: usize,
+    pub instance: Option<u64>,
+    pub message: String,
+}
+
+impl fmt::Display for Warning {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        write!(f, "line {}: ", self.line)?;
+        if let Some(id) = self.instance {
+            write!(f, "#{id}: ")?;
+        }
+        f.write_str(&self.message)
+    }
+}
+
+impl From<StepError> for Warning {
+    fn from(e: StepError) -> Warning {
+        Warning { line: e.0.line, instance: e.0.entity, message: e.0.message }
+    }
+}
