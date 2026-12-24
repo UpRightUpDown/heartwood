@@ -462,3 +462,49 @@ fn an_edge_with_four_faces_becomes_two_edges() {
         assert_eq!(block(0), block(1));
     }
 }
+
+#[test]
+fn loops_that_run_the_wrong_way_are_turned() {
+    // OpenCASCADE writes such files for a part in a mirrored place: the normals
+    // are right, and the loops run clockwise around them.
+    for (name, b, _) in all() {
+        let t = text(&b);
+        let mut turned = String::new();
+        for line in t.lines() {
+            let bound = line.contains("=FACE_BOUND(") || line.contains("=FACE_OUTER_BOUND(");
+            let line = match line.rsplit_once(".T.") {
+                Some((a, b)) if bound => format!("{a}.F.{b}"),
+                None if bound => line.replace(".F.", ".T."),
+                _ => line.into(),
+            };
+            turned += &(line + "\n");
+        }
+        let import = read(turned.as_bytes()).unwrap();
+        // The other side of a circle on a ball is a ball with another cap.
+        let round = |f: &Surface| matches!(f, Surface::Sphere { .. } | Surface::Torus { .. });
+        if b.faces().all(|f| round(&f.1.surface)) {
+            continue;
+        }
+        let w = &import.warnings;
+        assert!(!w.is_empty(), "{name}");
+        assert!(w.iter().all(|w| w.message.contains("the wrong way round")), "{name}: {w:?}");
+        let mut all = Body::new();
+        import.bodies.iter().for_each(|b| all.append(b));
+        same(&b, &all, 1e-7).unwrap_or_else(|e| panic!("{name}: {e}"));
+    }
+}
+
+#[test]
+fn mirrored_parts_of_opencascade_have_a_positive_volume() {
+    let import = read(&data("mirrored")).unwrap();
+    let got: Vec<f64> = import.bodies.iter().map(heartwood::mass::volume).collect();
+    // As OpenCASCADE measures them before it writes them, up to the sign.
+    let want = [22.42920367, 23.93132741, 22.42920367, 33.51032164, 21.99114858, 966.48967836];
+    assert_eq!(got.len(), want.len(), "{:?}", import.warnings);
+    for (got, want) in got.iter().zip(want) {
+        assert!((got - want).abs() < 1e-4 * want, "{got} {want}");
+    }
+    for b in &import.bodies {
+        heartwood::topo::check(b, 1e-6).unwrap();
+    }
+}
