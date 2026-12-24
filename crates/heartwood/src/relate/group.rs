@@ -6,8 +6,10 @@ use crate::TOL;
 use crate::bvh::Tree;
 use crate::math::{Aabb, Point, sq};
 use crate::par::gather;
+use crate::placed::Placed;
 use crate::query::{Entity, Side, closest_point, contains};
 use crate::topo::Body;
+use std::borrow::Cow;
 use std::cell::Cell;
 
 /// Solids that are asked about together, like the parts of a machine.
@@ -15,9 +17,14 @@ use std::cell::Cell;
 /// Their boxes are put into a tree once. After that a question looks only at the few
 /// solids that can matter to it.
 pub struct Group<'a> {
-    bodies: &'a [Body],
+    solids: Solids<'a>,
     boxes: Vec<Aabb>,
     tree: Tree,
+}
+
+enum Solids<'a> {
+    Bodies(Cow<'a, [Body]>),
+    Copies(Cow<'a, [Placed]>),
 }
 
 /// Two solids of a [`Group`] that clash or come close, `a` before `b`.
@@ -51,15 +58,41 @@ pub struct Nearest {
 }
 
 impl<'a> Group<'a> {
-    /// Bodies without faces are left out of all answers.
-    pub fn new(bodies: &'a [Body]) -> Result<Group<'a>, RelateError> {
+    /// Bodies without faces are left out of all answers. The group borrows a slice,
+    /// or keeps a vector.
+    pub fn new(bodies: impl Into<Cow<'a, [Body]>>) -> Result<Group<'a>, RelateError> {
+        let bodies = bodies.into();
         let mut items = Vec::with_capacity(bodies.len());
         for (i, b) in bodies.iter().enumerate().filter(|b| !b.1.is_empty()) {
             check(b)?;
             items.push((b.bbox(), i as u32));
         }
         let boxes = bodies.iter().map(|b| b.bbox()).collect();
-        Ok(Group { bodies, boxes, tree: Tree::new(&items) })
+        Ok(Group { solids: Solids::Bodies(bodies), boxes, tree: Tree::new(&items) })
+    }
+
+    /// The same for copies. Only those that come close to something get a body of their
+    /// own.
+    pub fn of_copies(copies: impl Into<Cow<'a, [Placed]>>) -> Result<Group<'a>, RelateError> {
+        let copies = copies.into();
+        let boxes: Vec<Aabb> = copies.iter().map(|c| c.around()).collect();
+        let mut items = Vec::with_capacity(copies.len());
+        for (i, b) in boxes.iter().enumerate().filter(|b| !b.1.is_empty()) {
+            // The box of the body itself can be smaller.
+            if !(b.max_abs() <= crate::REACH) {
+                check(copies[i].body())?;
+            }
+            items.push((*b, i as u32));
+        }
+        Ok(Group { solids: Solids::Copies(copies), boxes, tree: Tree::new(&items) })
+    }
+
+    /// The solid with this number, in the order in which they were given.
+    pub fn body(&self, i: usize) -> &Body {
+        match &self.solids {
+            Solids::Bodies(b) => &b[i],
+            Solids::Copies(c) => c[i].body(),
+        }
     }
 
     /// All pairs of solids that touch, overlap, or are less than `clearance` apart,
@@ -81,7 +114,7 @@ impl<'a> Group<'a> {
         pairs.sort_unstable();
         let found = gather(&pairs, 10_000, |&(i, j), out| {
             let (a, b) = (i as usize, j as usize);
-            match between(&self.bodies[a], &self.bodies[b], &Cell::new(most)) {
+            match between(self.body(a), self.body(b), &Cell::new(most)) {
                 Ok(Some(d)) if d.clash == Clash::Apart && d.dist >= clearance => {}
                 Ok(Some(distance)) => out.push(Ok(Close { a, b, distance })),
                 Ok(None) => {}
@@ -115,7 +148,7 @@ impl<'a> Group<'a> {
             if gap > most || most == 0.0 {
                 break;
             }
-            if let Some(d) = between(&self.bodies[i], b, &Cell::new(most))? {
+            if let Some(d) = between(self.body(i), b, &Cell::new(most))? {
                 best = Some((i, d));
             }
         }
@@ -131,10 +164,10 @@ impl<'a> Group<'a> {
         let limit = Cell::new(f64::INFINITY);
         let mut best: Option<Nearest> = None;
         self.tree.near(p, &limit, |i| {
-            let body = &self.bodies[i as usize];
             if self.boxes[i as usize].dist2(p) > limit.get() {
                 return;
             }
+            let body = self.body(i as usize);
             let new = if contains(body, p, 0.0) == Side::In {
                 Nearest { body: i as usize, dist: 0.0, p, on: None }
             } else {

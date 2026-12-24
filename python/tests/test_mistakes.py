@@ -56,8 +56,10 @@ class Mistakes(unittest.TestCase):
     def test_kinds(self):
         a = hw.block(1, 1, 1)
         self.fails(TypeError, "bodies", lambda: a.union(a.mesh()))
-        self.fails(TypeError, "is a mesh, but a body", lambda: a.intersect(a.mesh()))
-        self.fails(TypeError, "real number, not str", lambda: hw.sphere("wide"))
+        mesh = a.mesh()
+        self.fails(TypeError, "only bodies can be intersected, not Mesh", lambda: a.intersect(mesh))
+        # Python 3.10 says less here than later ones.
+        self.fails(TypeError, "real number, not str|wrong type", lambda: hw.sphere("wide"))
         self.fails(TypeError, "bodies", lambda: a.subtract(a, 3))
         self.fails(TypeError, "Profile", lambda: hw.extrude(a, 3))
         self.fails(TypeError, "Path", lambda: hw.pipe(hw.Profile().circle((0, 0), 1), a))
@@ -87,7 +89,12 @@ class Mistakes(unittest.TestCase):
         failed = worked = 0
         with tempfile.TemporaryDirectory() as place, warnings.catch_warnings():
             warnings.simplefilter("ignore")
-            for _ in range(20000):
+            model = hw.Versions(Path(place, "model.hw"))
+            model.append(a)
+            report = hw.Report.same(a)
+            owners += [model, hw.Group(a, a), a.section((0, 0, 1)), report, report.faces]
+            things += [report, hw.Group(a), model]
+            for _ in range(25000):
                 owner = random.choice(owners)
                 if owner in (hw.Profile, hw.Path):
                     owner = owner()
@@ -115,7 +122,7 @@ class Documents(unittest.TestCase):
     def test_readme(self):
         text = (ROOT / "README.md").read_text("utf8")
         blocks = re.findall(r"```python\n(.*?)```", text, re.S)
-        self.assertEqual(len(blocks), 7)
+        self.assertEqual(len(blocks), 10)
         with tempfile.TemporaryDirectory() as place:
             for code in blocks:
                 run = subprocess.run(
@@ -126,9 +133,12 @@ class Documents(unittest.TestCase):
                     text=True,
                 )
                 self.assertEqual((run.returncode, run.stderr), (0, ""))
-                if run.stdout:
-                    self.assertIn(f"It prints `{run.stdout.strip()}`", text)
-            files = {"part.step", "part.stl", "kit.step", "again.step"}
+                said = run.stdout.strip()
+                if "\n" in said:
+                    self.assertIn(f"It prints this:\n\n```text\n{said}\n```", text)
+                elif said:
+                    self.assertIn(f"It prints `{said}`", text)
+            files = {"part.step", "part.stl", "kit.step", "again.step", "bracket.hw"}
             self.assertEqual({p.name for p in Path(place).iterdir()}, files)
 
     def test_docstring(self):

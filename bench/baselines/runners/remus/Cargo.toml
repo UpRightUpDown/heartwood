@@ -1,0 +1,13 @@
+[package]
+name = "bench-remus"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[workspace]
+
+[dependencies]
+kernel-bench = { path = "../../../../crates/kernel-bench" }
+remus = { package = "remus-kernel", git = "https://github.com/esaueng/remus", rev = "8f5a27161fd0a95d845eceae8b9aefde046bb383" }
+remus-operations = { git = "https://github.com/esaueng/remus", rev = "8f5a27161fd0a95d845eceae8b9aefde046bb383" }
+remus-topology = { git = "https://github.com/esaueng/remus", rev = "8f5a27161fd0a95d845eceae8b9aefde046bb383" }

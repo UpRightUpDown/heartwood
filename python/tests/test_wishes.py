@@ -172,12 +172,14 @@ class Names(unittest.TestCase):
 
     def test_a_solid_that_is_less_exact_says_so(self):
         data = Path(__file__).parents[2] / "crates/heartwood-step/tests/data/loose.step"
-        file = hw.load(data)
+        words = "away from its faces, so check it with that tolerance"
+        with self.assertWarnsRegex(hw.HeartwoodWarning, words):
+            file = hw.load(data)
         [body], [off] = file.bodies, file.tolerances
         self.assertTrue(1e-6 < off < 3e-5)
         self.assertRaises(hw.InvalidBodyError, body.check)
         body.check(off)
-        self.assertRegex(file.warnings[0], "away from its faces, so check it with that tolerance")
+        self.assertRegex(file.warnings[0], words)
 
 
 class Failures(unittest.TestCase):

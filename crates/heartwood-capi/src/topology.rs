@@ -313,7 +313,7 @@ pub extern "C" fn hw_face_edges(
     })
 }
 
-fn curve(c: &Curve) -> HwCurve {
+pub fn curve(c: &Curve) -> HwCurve {
     let none = HwVec3 { x: 0.0, y: 0.0, z: 0.0 };
     let mut out = HwCurve {
         kind: HW_INTERSECTION,

@@ -4,7 +4,7 @@
 mod common;
 
 use common::{any_move, parts};
-use heartwood::Body;
+use heartwood::{Body, Placed};
 use heartwood::audit::Rng;
 use heartwood::boolean::{boolean, intersect, subtract, union};
 use heartwood::convert::to_nurbs;
@@ -431,6 +431,32 @@ fn bad_input_is_refused_in_words() {
     let bodies = [far];
     assert_eq!(Group::new(&bodies).err(), Some(RelateError::TooFar));
     assert_eq!(RelateError::Empty.to_string(), "a body has no faces");
+}
+
+#[test]
+fn a_group_of_copies_agrees_with_a_group_of_bodies() {
+    let mut r = Rng::new(55);
+    let kinds: Vec<Placed> = (0..5).map(|_| Placed::from(solid(&mut r, 0.0))).collect();
+    let copies: Vec<Placed> = (0..150)
+        .map(|i| {
+            let turn = Transform::rotate(Vec3::ZERO, vec3(r.unit(), r.unit(), 0.1), 6.0 * r.unit());
+            let to = vec3(r.unit(), r.unit(), r.unit()) * 30.0;
+            kinds[i % 5].moved(&Transform::translate(to).after(&turn))
+        })
+        .collect();
+    let bodies: Vec<Body> = copies.iter().map(|c| c.body().clone()).collect();
+    let (one, two) = (Group::of_copies(&copies).unwrap(), Group::new(&bodies).unwrap());
+    for clearance in [0.0, 0.8] {
+        assert_eq!(one.clashes(clearance), two.clashes(clearance));
+    }
+    for _ in 0..100 {
+        let p = vec3(r.unit(), r.unit(), r.unit()) * 40.0;
+        assert_eq!(one.nearest_to_point(p), two.nearest_to_point(p));
+    }
+    let other = solid(&mut r, 90.0);
+    assert_eq!(one.nearest(&other), two.nearest(&other));
+    let far = kinds[0].moved(&Transform::translate(vec3(1e9, 0.0, 0.0)));
+    assert_eq!(Group::of_copies(vec![far]).err(), Some(RelateError::TooFar));
 }
 
 /// A slab with a wavy top, 40 by 40, about 30 thick.
