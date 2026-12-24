@@ -487,7 +487,15 @@ fn run(seed: u64, calls: usize) -> BTreeMap<String, (u64, usize)> {
             if status != HW_OK {
                 assert!(n == 0 || h.bad_slot, "{name} failed but left {n:#x}");
             } else if n != 0 {
-                let keep = kind != HwBody::NAME || face_count(n) < 60;
+                // Large ones would take most of the time.
+                let keep = match kind {
+                    HwBody::NAME => face_count(n) < 60,
+                    HwMesh::NAME => {
+                        let m = Handle::<HwMesh>::from_number(n).get("it").unwrap();
+                        m.mesh.triangles.len() < 100_000
+                    }
+                    _ => true,
+                };
                 if keep {
                     h.live.entry(kind).or_default().push(n)
                 } else {

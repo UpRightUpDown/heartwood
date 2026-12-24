@@ -45,6 +45,21 @@ fn about(path: &str, e: io::Error) -> Fail {
 /// Writes a file, and returns notes about faces that other systems may reject.
 type Contents = Box<dyn Fn(&mut dyn Write) -> io::Result<Vec<String>>>;
 
+/// Bytes in memory. A file that is too large for it is an error. A plain vector would
+/// end the program.
+struct Memory(Vec<u8>);
+
+impl Write for Memory {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        self.0.try_reserve(bytes.len()).map_err(|_| io::ErrorKind::OutOfMemory)?;
+        self.0.extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
 fn put_notes(to: OutHandle<HwBytes>, notes: &[String]) -> Answer {
     if to.is_null() || notes.is_empty() {
         return Ok(());
@@ -62,9 +77,9 @@ fn in_memory(
         let ready = out.clear();
         notes.clear_if_any()?;
         ready?;
-        let mut data = Vec::new();
+        let mut data = Memory(Vec::new());
         put_notes(notes, &file()?(&mut data)?)?;
-        out.put(BytesObject::new(data))
+        out.put(BytesObject::new(data.0))
     })
 }
 

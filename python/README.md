@@ -39,7 +39,9 @@ degrees. On the command line, angles are degrees.
 
 `block`, `cylinder`, `cone`, `sphere`, `torus` and `prism` take a place `at`, which
 is a point or a `Frame`. `Frame.XY`, `Frame.XZ` and `Frame.YZ` are the planes at the
-origin, and `Frame.XZ.at((0, 5, 0))` is the same plane at another point.
+origin, and `Frame.XZ.at((0, 5, 0))` is the same plane at another point. A cylinder, a
+cone or an extrusion goes along the third axis of its frame: that is z for `Frame.XY`,
+x for `Frame.YZ`, and against y for `Frame.XZ`.
 
 A `Body` never changes. `a + b`, `a - b` and `a & b` give new bodies, as do
 `translate`, `rotate`, `scale`, `mirror`, `place` and `transform`. Python releases
@@ -64,8 +66,14 @@ When the kernel refuses something, you get an exception with its reason, such as
 ## Draw and sweep
 
 A `Profile` is a flat drawing on a frame. `move_to` starts a wire, `line_to` and the
-arcs go on from there, and `close` ends it. `circle`, `ellipse`, `rectangle`, `slot`
-and `polygon` add a whole wire. A wire inside another one is a hole.
+arcs go on from there, and `close` ends it. A wire inside another one is a hole. These
+add a whole wire:
+
+- `circle(center, radius)`
+- `ellipse(center, (radius_x, radius_y))`, which has an area but cannot be swept yet
+- `rectangle(corner, opposite, radius=0)`, where the radius rounds the corners
+- `slot(start, end, radius)`, where the ends are the centres of the two round ends
+- `polygon(points)`
 
 ```python
 import math
