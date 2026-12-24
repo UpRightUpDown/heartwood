@@ -243,3 +243,24 @@ fn parts_that_touch_in_a_vertex() {
     sound(&c);
     assert!(mass(&c).volume < mass(&b).volume);
 }
+
+/// A boss with a quarter cut away. The strip along one side of the cut ends on
+/// the other side drawn on through the boss, and has to fit into the boss there.
+#[test]
+fn a_strip_that_ends_inside_a_round_face() {
+    let b = block(&Frame::WORLD, vec3(20.0, 20.0, 10.0));
+    let boss = cylinder(&Frame::WORLD.at(vec3(10.0, 10.0, 9.0)), 3.0, 6.0);
+    let quarter = block(&Frame::WORLD.at(vec3(2.0, 2.0, 4.0)), vec3(7.0, 10.0, 20.0));
+    let b = subtract(&union(&b, &boss).unwrap(), &quarter).unwrap();
+    let e = edges_where(&b, |p| p.x == 9.0 && p.z == 15.0);
+    assert_eq!(e.len(), 1);
+    // The line y = 12 leaves the boss at x = 12.236.
+    for r in [1.0, 3.2] {
+        sound(&round(&b, &e, r).unwrap_or_else(|e| panic!("{r}: {e}")));
+        sound(&cut(&b, &e, Chamfer::Equal(r)).unwrap_or_else(|e| panic!("{r}: {e}")));
+    }
+    for r in [3.3, 3.9] {
+        assert!(matches!(round(&b, &e, r), Err(BlendError::TooLarge { .. })), "{r}");
+        assert!(matches!(cut(&b, &e, Chamfer::Equal(r)), Err(BlendError::TooLarge { .. })), "{r}");
+    }
+}

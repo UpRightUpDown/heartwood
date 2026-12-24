@@ -21,6 +21,8 @@ pub enum CheckError {
     StrayUse(EdgeId),
     /// No edge ends at this vertex.
     LooseVertex(VertId),
+    /// An edge ends at a vertex that the body does not have.
+    NoVertex(EdgeId),
 }
 
 impl fmt::Display for CheckError {
@@ -45,7 +47,7 @@ pub fn check(b: &Body, tol: f64) -> Result<(), CheckError> {
         }
         for (v, p) in [(e.v[0], e.geom.start()), (e.v[1], e.geom.end())] {
             if v.is_some() {
-                let v = b.vertex(v);
+                let Some(v) = b.verts.get(v.0) else { return Err(CheckError::NoVertex(id)) };
                 let d = v.p.dist(p);
                 if d > tol + v.tol {
                     return Err(CheckError::VertexOffEdge(id, d));

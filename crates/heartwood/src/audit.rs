@@ -250,8 +250,14 @@ fn covers(b: &Body, f: &Face, x: Point) -> bool {
         if !torus {
             return (f.normal(q).cross(d).unit(), x - q);
         }
+        // Not past the ends of an edge. A section curve that ends where its
+        // surfaces touch has no defined way on from there.
         let h = 1e-6 * (g.t1 - g.t0);
-        let (p, r) = (flat(g.curve.eval(t - h)), flat(g.curve.eval(t + h)));
+        let (mut lo, mut hi) = (t - h, t + h);
+        if !b.edge(fins[i].edge).is_ring() {
+            (lo, hi) = (lo.max(g.t0), hi.min(g.t1));
+        }
+        let (p, r) = (flat(g.curve.eval(lo)), flat(g.curve.eval(hi)));
         let d = vec2(angle_diff(r.x, p.x), angle_diff(r.y, p.y));
         let turn = if fins[i].fwd == f.sense { 1.0 } else { -1.0 };
         let to = flat(q);
@@ -754,6 +760,52 @@ mod tests {
             assert!((winding(&b, mid) - 1.0).abs() < 1e-10);
             let gap = end(0.5 * (turn + TAU)).o;
             assert!(winding(&b, gap).abs() < 1e-10);
+        }
+    }
+
+    /// A section curve that ends where its two surfaces touch says nothing
+    /// about the way on, which once turned a corner of this face inside out.
+    #[test]
+    fn a_torus_corner_where_two_surfaces_touch() {
+        // A wall of a pocket, rounded along all four edges by one radius.
+        let f = Frame::WORLD;
+        let b = block(&f.at(vec3(-3.0, -3.0, -12.0)), vec3(14.0, 14.0, 12.0));
+        let pocket = block(&f.at(vec3(0.0, 0.0, -9.0)), vec3(7.0, 8.0, 10.0));
+        let b = crate::boolean::subtract(&b, &pocket).unwrap();
+        // What the curve does beyond its end is up to rounding, which is why it
+        // takes some odd positions to see it.
+        for turn in [0, 10, 14, 16, 24, 26, 35] {
+            let k = turn as f64;
+            let axis = vec3(0.3, -0.2 + 0.05 * k, 0.4);
+            let m = Transform::rotate(vec3(1.0, 2.0, 3.0), axis, 0.7 * k);
+            let b = b.transformed(&m);
+            let back = m.inverse();
+            let on_wall = |g: &EdgeGeom| {
+                [g.start(), g.mid(), g.end()].iter().all(|&p| back.point(p).y.abs() < 1e-9)
+            };
+            let list: Vec<_> =
+                b.edges().filter(|(_, e)| on_wall(&e.geom)).map(|(e, _)| (e, 1.75)).collect();
+            assert_eq!(list.len(), 4);
+            let c = crate::blend::fillet(&b, &list).unwrap();
+            let mut seen = 0;
+            for (id, f) in c.faces() {
+                let Surface::Torus { major, minor, .. } = f.surface else { continue };
+                // The points of a grid that are covered make up the area.
+                let n = 24;
+                let step = TAU / n as f64;
+                let mut area = 0.0;
+                for k in 0..n * n {
+                    let uv = vec2((k / n) as f64 + 0.5, (k % n) as f64 + 0.5) * step;
+                    if covers(&c, f, f.surface.eval(uv)) {
+                        area += (major + minor * sin_cos(uv.y).1) * minor * step * step;
+                    }
+                }
+                let exact = face_mass(&c, id).area.abs();
+                assert!((area / exact - 1.0).abs() < 0.1, "turn {turn}: {area} for {exact}");
+                seen += 1;
+            }
+            assert_eq!(seen, 2);
+            audit_body(&c).unwrap();
         }
     }
 

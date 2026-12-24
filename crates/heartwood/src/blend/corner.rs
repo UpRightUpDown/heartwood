@@ -245,23 +245,7 @@ impl Job<'_> {
         let fin = edge.uses.iter().find(|x| x.face == s.sides[side].face)?;
         let other = self.body.face(edge.mate(fin.fwd).face);
         let away = if sp.end == 1 { 1.0 } else { -1.0 };
-        // Direction into the face, square to the edge.
-        let into = |x: f64, p: Point| {
-            let d = edge.geom.curve.d1(x).1;
-            face.normal(p).cross(if fin.fwd { d } else { -d }).unit()
-        };
-        // Where the corner of the face is wider than half a turn, the strip
-        // ends inside the face, on the edge drawn on beyond the vertex.
-        // This needs a corner to look at: next to a wall that was taken out, the
-        // two edges can start at different places.
-        let wide = direct && {
-            let t = if sp.end == 0 { s.geom.t0 } else { s.geom.t1 };
-            let far = s.step(t).filter(|_| s.has_step_at(side));
-            let v = far.unwrap_or(s.geom.curve.eval(t));
-            let x = if u.end == 0 { edge.geom.t0 } else { edge.geom.t1 };
-            edge.geom.curve.eval(x).dist(v) <= TOL
-                && leaves(self.body.edge(sp.edge), sp.end).dot(into(x, v)) < -FLAT
-        };
+        let wide = direct && self.is_wide(sp, side, u);
         let sign = if wide { 1.0 } else { -1.0 };
         let (t0, t1) = (s.geom.t0, s.geom.t1);
         let v = if sp.end == 0 { t0 } else { t1 };
@@ -276,7 +260,7 @@ impl Job<'_> {
             }
             let (p, d) = curve.d1(t);
             let Some(x) = param_on(edge, u.end, p) else { continue };
-            if d.dot(into(x, p)) * away * sign > 0.0 {
+            if d.dot(into(face, edge, fin.fwd, x)) * away * sign > 0.0 {
                 best = Some(Hit { t, s: x, p });
             }
         }
@@ -287,7 +271,62 @@ impl Job<'_> {
             let (gone, over) =
                 if u.end == 0 { (g.t1 - h.s, g.t0 - h.s) } else { (h.s - g.t0, h.s - g.t1) };
             let l = g.curve.d1(h.s).1.norm();
-            gone * l >= -TOL && (wide || over * l <= back + TOL)
+            gone * l >= -TOL
+                && if wide { self.is_free(face, u, h.s) } else { over * l <= back + TOL }
+        })
+    }
+
+    /// Whether a strip ends inside its face, on the edge `u` drawn on beyond the
+    /// vertex, because the corner of the face is wider than half a turn there.
+    fn is_wide(&self, sp: Spoke, side: usize, u: Spoke) -> bool {
+        let s = self.strip_at(sp);
+        let id = s.sides[side].face;
+        let edge = self.body.edge(u.edge);
+        let Some(fin) = edge.uses.iter().find(|x| x.face == id) else { return false };
+        let t = if sp.end == 0 { s.geom.t0 } else { s.geom.t1 };
+        let far = s.step(t).filter(|_| s.has_step_at(side));
+        let v = far.unwrap_or(s.geom.curve.eval(t));
+        let x = if u.end == 0 { edge.geom.t0 } else { edge.geom.t1 };
+        // This needs a corner to look at: next to a wall that was taken out, the
+        // two edges can start at different places.
+        let way = leaves(self.body.edge(sp.edge), sp.end);
+        edge.geom.curve.eval(x).dist(v) <= TOL
+            && way.dot(into(self.body.face(id), edge, fin.fwd, x)) < -FLAT
+    }
+
+    /// Whether an edge that is drawn on beyond its vertex, up to `to`, meets no
+    /// other edge of its loop. The guard looks after the other loops.
+    fn is_free(&self, face: &Face, u: Spoke, to: f64) -> bool {
+        let g = &self.body.edge(u.edge).geom;
+        let from = if u.end == 0 { g.t0 } else { g.t1 };
+        let new = EdgeGeom::new(g.curve.clone(), from.min(to), from.max(to));
+        let near = new.bbox.grow(TOL);
+        let speed = g.curve.d1(from).1.norm();
+        let on_way = |t: f64| {
+            let far = (t - from) * (to - from).signum() * speed;
+            far > 10.0 * TOL && far <= (to - from).abs() * speed + TOL
+        };
+        let Some(l) = face.loops.iter().find(|l| l.iter().any(|x| x.edge == u.edge)) else {
+            return false;
+        };
+        l.iter().filter(|x| x.edge != u.edge).all(|x| {
+            let e = self.body.edge(x.edge);
+            if !e.geom.bbox.overlaps(&near) {
+                return true;
+            }
+            let touches = |q: Point| {
+                let t = g.curve.project(q, 0.5 * (from + to));
+                on_way(t) && g.curve.eval(t).dist(q) <= TOL
+            };
+            let beyond = &self.body.face(e.mate(x.fwd).face).surface;
+            let crosses = |&t: &f64| {
+                on_way(t)
+                    && param_on(e, 0, g.curve.eval(t))
+                        .is_some_and(|x| x >= e.geom.t0 && x <= e.geom.t1)
+            };
+            !touches(e.geom.start())
+                && !touches(e.geom.end())
+                && !pierce(&g.curve, new.t0, new.t1, beyond).iter().any(crosses)
         })
     }
 
@@ -352,7 +391,9 @@ impl Job<'_> {
                 match hit {
                     Some(h) => hits.push(h),
                     None => {
-                        if self.strip_of.contains_key(&u.edge.0) {
+                        let side = if i == 1 { sa } else { sb };
+                        let wide = direct && (i == 1 || i == m) && self.is_wide(sp, side, u);
+                        if wide || self.strip_of.contains_key(&u.edge.0) {
                             return Err(narrow);
                         }
                         star.draw_in(&self.walker, i).ok_or(narrow.clone())?;
@@ -573,11 +614,8 @@ impl Job<'_> {
         let spine = first.spine()?;
         let g = &first.geom;
         let room = 20.0 * first.reach() / first.speed();
-        let room = if spine.period().is_some() {
-            room.min((TAU - (g.t1 - g.t0)).max(0.0))
-        } else {
-            room
-        };
+        let room =
+            if spine.period().is_some() { room.min((TAU - (g.t1 - g.t0)).max(0.0)) } else { room };
         let c = pierce(&spine, g.t0 - room, g.t1 + room, &third)
             .into_iter()
             .map(|t| spine.eval(t))
@@ -724,7 +762,13 @@ pub fn param_on(edge: &Edge, end: usize, p: Point) -> Option<f64> {
     (g.curve.eval(t).dist(p) <= TOL).then_some(t)
 }
 
-/// Parameters in a range where a contact curve passes through a surface.
+/// Direction from an edge into one of its faces, square to the edge.
+fn into(face: &Face, edge: &Edge, fwd: bool, t: f64) -> Vec3 {
+    let (p, d) = edge.geom.curve.d1(t);
+    face.normal(p).cross(if fwd { d } else { -d }).unit()
+}
+
+/// Parameters in a range where a curve passes through a surface.
 pub fn pierce(c: &Curve, t0: f64, t1: f64, s: &Surface) -> SmallVec<[f64; 4]> {
     if let (Curve::Line { o, d }, Surface::Plane(f)) = (c, s) {
         let k = d.dot(f.z);
