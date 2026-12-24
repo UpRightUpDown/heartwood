@@ -1,12 +1,12 @@
 //! What the command line and the C interface have in common: file formats by
 //! name, meshes with a limit on their size, several meshes in one file, and
-//! saving without harm to an old file.
+//! reading files and saving them without harm to an old one.
 
 #![forbid(unsafe_code)]
 
 mod save;
 
-pub use save::save;
+pub use save::{load, save};
 
 use heartwood::geom::curve::arc_step;
 use heartwood::geom::{Curve, Free, Surface};

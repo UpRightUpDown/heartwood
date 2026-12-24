@@ -1,9 +1,18 @@
-//! Saving a file in one go.
+//! Reading and saving a file in one go.
 
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, BufWriter, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
+
+fn folder() -> io::Error {
+    io::Error::new(io::ErrorKind::IsADirectory, "this is a folder")
+}
+
+/// Reads a whole file. The systems say different things when it is a folder.
+pub fn load(path: &Path) -> io::Result<Vec<u8>> {
+    fs::read(path).map_err(|e| if path.is_dir() { folder() } else { e })
+}
 
 /// Writes a file so that a failure leaves an old one as it was. The contents go
 /// to a new file in the same folder, which takes the name when it is complete.
@@ -13,9 +22,7 @@ pub fn save(path: &Path, write: impl FnOnce(&mut dyn Write) -> io::Result<()>) -
     let path = real.as_deref().unwrap_or(path);
     let old = fs::metadata(path).ok();
     match &old {
-        Some(m) if m.is_dir() => {
-            return Err(io::Error::new(io::ErrorKind::IsADirectory, "this is a folder"));
-        }
+        Some(m) if m.is_dir() => return Err(folder()),
         // A device or a pipe cannot be replaced.
         Some(m) if !m.is_file() => {
             let mut out = BufWriter::new(OpenOptions::new().write(true).open(path)?);
@@ -81,6 +88,8 @@ mod tests {
         assert_eq!((fs::read_to_string(&path).unwrap().as_str(), names()), ("second", 1));
         // A folder, a folder that does not exist, and a file that nobody may change.
         assert_eq!(save(&dir, |_| Ok(())).unwrap_err().to_string(), "this is a folder");
+        assert_eq!(load(&dir).unwrap_err().to_string(), "this is a folder");
+        assert_eq!(load(&path).unwrap(), b"second");
         save(&dir.join("no/part.stl"), |_| Ok(())).unwrap_err();
         let mut rights = fs::metadata(&path).unwrap().permissions();
         rights.set_readonly(true);
