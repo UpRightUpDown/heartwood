@@ -115,8 +115,21 @@ mod system {
         status("RssAnon:")
     }
 
+    /// Gives what was freed back to the system. It would hide what comes next.
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    fn trim() {
+        unsafe extern "C" {
+            fn malloc_trim(keep: usize) -> i32;
+        }
+        // SAFETY: it only looks at free memory.
+        unsafe { malloc_trim(0) };
+    }
+    #[cfg(not(all(target_os = "linux", target_env = "gnu")))]
+    fn trim() {}
+
     /// Linux forgets the peak when asked.
     pub fn watch() -> usize {
+        trim();
         std::fs::write("/proc/self/clear_refs", "5").ok();
         status("VmHWM:")
     }

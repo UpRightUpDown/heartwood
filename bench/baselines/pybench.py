@@ -94,6 +94,9 @@ def _linux():
     def status(name):
         return next((int(l.split()[1]) * 1024 for l in open("/proc/self/status") if l.startswith(name)), 0)
     def watch():
+        # What was freed before stays with the heap and would hide what comes next, so give it back.
+        try: ctypes.CDLL(None).malloc_trim(0)
+        except AttributeError: pass
         open("/proc/self/clear_refs", "w").write("5")
         return status("VmHWM:")
     try:
