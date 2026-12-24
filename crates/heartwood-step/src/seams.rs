@@ -17,6 +17,7 @@ use heartwood::intersect::curve_surface;
 use heartwood::math::poly::{Zeros, find_root};
 use heartwood::math::{Frame, Point, Vec2, Vec3, angle_diff, atan2, sin_cos, unwrap_near};
 use heartwood::topo::{EdgeGeom, EdgeId, Face, FaceId, chart::work_surface};
+use std::collections::HashMap;
 use std::f64::consts::{PI, TAU};
 use std::sync::Arc;
 
@@ -46,7 +47,7 @@ pub enum Shown {
     /// The same surface with its zero angle at the seam.
     Turned(Surface),
     /// The part of a free-form surface that the face needs, from seam to seam.
-    Patch(Box<NurbsSurface>),
+    Patch(Arc<NurbsSurface>),
 }
 
 /// What export changes about one face.
@@ -76,6 +77,9 @@ pub struct Plan {
     pub faces: Vec<Option<FaceCut>>,
     /// Faces for which no seam was found.
     pub failed: Vec<FaceId>,
+    /// Parts of free-form surfaces, by the address of the whole and the bits of
+    /// the ranges. Many faces can lie on one of them.
+    patches: HashMap<(*const Free, [u64; 4]), Arc<NurbsSurface>>,
 }
 
 /// A place where a cut can start or end.
@@ -126,6 +130,7 @@ impl Plan {
             extra: Vec::with_capacity(edges),
             faces: vec![None; faces],
             failed: Vec::new(),
+            patches: HashMap::new(),
         };
         for (id, f) in b.faces() {
             match plan.face(b, id, f) {
@@ -582,14 +587,23 @@ impl Plan {
                 range[d]
             }
         });
-        let whole = range == face.sheet.domain;
-        let patch = if whole {
-            s.clone()
-        } else {
-            s.trimmed(range[0], range[1]).map_err(|_| ())?
+        let bits = [range[0].0, range[0].1, range[1].0, range[1].1].map(f64::to_bits);
+        let key = (free as *const Free, bits);
+        let patch = match self.patches.get(&key) {
+            Some(p) => p.clone(),
+            None => {
+                let whole = range == face.sheet.domain;
+                let p = Arc::new(if whole {
+                    s.clone()
+                } else {
+                    s.trimmed(range[0], range[1]).map_err(|_| ())?
+                });
+                self.patches.insert(key, p.clone());
+                p
+            }
         };
         Ok(FaceCut {
-            surface: Shown::Patch(Box::new(patch)),
+            surface: Shown::Patch(patch),
             cuts,
         })
     }

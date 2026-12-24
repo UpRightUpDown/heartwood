@@ -598,7 +598,7 @@ pub(crate) fn on_edge(body: &Body, e: EdgeId, q: Point) -> Entity {
 
 /// The point of an edge closest to `p`. It names a vertex when that is an end of
 /// the edge.
-pub(crate) fn nearest_on(body: &Body, id: EdgeId, p: Point) -> Closest {
+pub fn nearest_on(body: &Body, id: EdgeId, p: Point) -> Closest {
     let e = body.edge(id);
     let g = &e.geom;
     let inner = |q: Point| Closest { p: q, on: Entity::Edge(id), dist: q.dist(p) };

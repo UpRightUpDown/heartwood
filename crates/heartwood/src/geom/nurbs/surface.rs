@@ -680,7 +680,7 @@ impl NurbsSurface {
                     let solve = |a: f64, b: f64, c: f64| {
                         let det = a * c - b * b;
                         (a > 0.0 && det > 1e-10 * a * c)
-                            .then(|| ((b * gv - c * gu) / det, (b * gu - a * gv) / det))
+                            .then_some(((b * gv - c * gu) / det, (b * gu - a * gv) / det))
                     };
                     solve(a, b, c).unwrap_or_else(|| {
                         exact = false;

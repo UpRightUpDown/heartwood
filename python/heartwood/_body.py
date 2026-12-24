@@ -1,10 +1,13 @@
 """Bodies, their faces, edges and vertices, and everything that can be done with
 them."""
 
+import math
+from collections.abc import Iterable
 from ctypes import byref, c_double, c_size_t, c_uint32, c_void_p
 
 from ._library import (
     NONE,
+    ArgumentError,
     HwAxis,
     HwBox,
     HwClosest,
@@ -22,8 +25,9 @@ from ._library import (
     InvalidBodyError,
     KindError,
     Object,
-    listed,
+    handles,
     library,
+    listed,
 )
 from ._mesh import edge_line, mesh, mesh_face
 from ._values import (
@@ -39,10 +43,13 @@ from ._values import (
     box_of,
     frame_of,
     number,
+    numbers,
     placement,
     rows,
     struct,
+    text,
     vec3,
+    whole,
 )
 
 _SIDES = ("outside", "inside", "boundary")
@@ -52,11 +59,26 @@ _CURVES = ("line", "circle", "ellipse", "parabola", "hyperbola", "intersection",
 _OPERATIONS = {"union": 0, "subtract": 1, "intersect": 2}
 
 
-def made(function, *arguments):
+def made(function, *arguments, name=""):
     """The body that a function makes."""
     out = c_void_p()
     function(*arguments, byref(out))
-    return Body(out.value)
+    return Body(out.value, name)
+
+
+def _bodies(things, done):
+    """Bodies that are given one by one, in lists, or both, as `handles` has them."""
+    out = []
+    for thing in things:
+        out += thing if isinstance(thing, Iterable) else [thing]
+    for body in out:
+        if not isinstance(body, Body):
+            raise KindError(f"only bodies can be {done}, not {type(body).__name__}")
+    return handles(out)
+
+
+def _maybe(v, what):
+    return None if v is None else byref(struct(v, what))
 
 
 def _hit(h):
@@ -68,18 +90,45 @@ class Body(Object):
     memory with the old one.
 
     `a + b` is the union, `a - b` cuts b from a, and `a & b` is what they have in
-    common.
+    common. The new body has the name of `a`, and so has the result of every method
+    of `a`.
     """
 
-    __slots__ = ("_mass",)
+    __slots__ = ("_mass", "_name")
 
-    def __init__(self, handle):
+    def __init__(self, handle, name=""):
         super().__init__(handle)
-        self._mass = None
+        self._mass, self._name = None, name
 
     def __repr__(self):
-        c = self._counts()
-        return f"<Body with {c.faces} faces, {c.edges} edges, {c.vertices} vertices>"
+        c, name = self._counts(), f" {self._name!r}" if self._name else ""
+        return f"<Body{name} with {c.faces} faces, {c.edges} edges, {c.vertices} vertices>"
+
+    @property
+    def name(self):
+        """The name that `named` or a STEP file gave, or an empty text."""
+        return self._name
+
+    def named(self, name):
+        """The same body with a name, which STEP files keep."""
+        text(name, "the name")
+        return made(library.hw_copy, self, name=name)
+
+    def _made(self, function, *arguments):
+        """The body that a function makes of this one. It keeps the name."""
+        return made(function, self, *arguments, name=self._name)
+
+    def _ids(self, parts, kind):
+        """An array with the numbers of some of the body's faces or edges, given as
+        such or as numbers, and how many there are."""
+        ids = []
+        for part in parts:
+            if isinstance(part, kind):
+                if part.body is not self:
+                    raise ArgumentError(f"{part!r} belongs to another body")
+                part = part.id
+            ids.append(whole(part, 32, f"the number of the {kind.__name__.lower()}"))
+        return (c_uint32 * len(ids))(*ids), len(ids)
 
     def __copy__(self):
         return self
@@ -92,7 +141,7 @@ class Body(Object):
     def __add__(self, other):
         if not isinstance(other, Body):
             return NotImplemented
-        return made(library.hw_union, self, other)
+        return self._made(library.hw_union, other)
 
     def __radd__(self, other):
         # `sum(bodies)` starts with 0.
@@ -101,74 +150,93 @@ class Body(Object):
     def __sub__(self, other):
         if not isinstance(other, Body):
             return NotImplemented
-        return made(library.hw_subtract, self, other)
+        return self._made(library.hw_subtract, other)
 
     def __and__(self, other):
         if not isinstance(other, Body):
             return NotImplemented
-        return made(library.hw_intersect, self, other)
+        return self._made(library.hw_intersect, other)
 
     __or__ = __add__
 
-    def union(self, other):
-        return made(library.hw_union, self, other)
+    def union(self, *others):
+        """Joins this body with others, given one by one or in a list."""
+        array, count = _bodies((self, *others), "united")
+        if count == 2:
+            return self._made(library.hw_union, array[1])
+        return made(library.hw_union_all, array, count, name=self._name)
 
     def intersect(self, other):
-        return made(library.hw_intersect, self, other)
+        return self._made(library.hw_intersect, other)
 
     def subtract(self, *tools):
-        """Cuts any number of bodies from this one. Tools that are clear of each
-        other are cut together, which is much faster than one by one."""
-        if any(not isinstance(t, Body) for t in tools):
-            raise KindError("only bodies can be cut from a body")
-        if len(tools) == 1:
-            return self - tools[0]
-        handles = (c_void_p * len(tools))(*(t._as_parameter_ for t in tools))
-        return made(library.hw_subtract_all, self, handles, len(tools))
+        """Cuts bodies from this one, given one by one or in a list. Tools that are
+        clear of each other are cut together, which is much faster than one by
+        one."""
+        return self._made(library.hw_subtract_all, *_bodies(tools, "cut from a body"))
 
     # Transforms
 
     def translate(self, x, y, z):
-        return made(library.hw_translate, self, x, y, z)
+        return self._made(library.hw_translate, x, y, z)
 
     def rotate(self, angle, direction=Z, about=ORIGIN):
         """Turns by an angle in radians, right-handed about the line through `about`
         in this direction."""
-        return made(library.hw_rotate, self, byref(axis(about, direction)), angle)
+        return self._made(library.hw_rotate, byref(axis(about, direction)), angle)
 
     def scale(self, factor, about=ORIGIN):
-        return made(library.hw_scale, self, byref(struct(about)), factor)
+        return self._made(library.hw_scale, byref(struct(about, "about")), factor)
 
     def mirror(self, normal, about=ORIGIN):
         """Mirrors in the plane through `about` with this normal."""
-        return made(library.hw_mirror, self, byref(axis(about, normal)))
+        return self._made(library.hw_mirror, byref(axis(about, normal, "normal")))
 
     def place(self, at):
         """Moves the body so that the world frame lands on a frame or point."""
-        return made(library.hw_place, self, placement(at))
+        return self._made(library.hw_place, placement(at))
 
     def transform(self, matrix):
         """Applies a matrix of three or four rows and four columns, with the shift
         in the last column. It must scale all directions alike and must not
         shear."""
-        a, b, c, *last = [tuple(row) for row in matrix]
-        if last not in ([], [(0, 0, 0, 1)]) or any(len(row) != 4 for row in (a, b, c)):
-            raise ValueError("the matrix must have rows of 4, and 0 0 0 1 as its fourth row")
+        matrix = [tuple(row) for row in matrix]
+        last = matrix[3:]
+        if len(matrix) < 3 or last not in ([], [(0, 0, 0, 1)]) or {*map(len, matrix)} != {4}:
+            raise ArgumentError("the matrix must have rows of 4, and 0 0 0 1 as its fourth row")
         m = HwTransform()
-        for i, row in enumerate((a, b, c)):
+        for i, row in enumerate(matrix[:3]):
             m.m[i][:] = row
-        return made(library.hw_transform, self, byref(m))
+        return self._made(library.hw_transform, byref(m))
+
+    def linear_pattern(self, count, step):
+        """A list with this body and copies of it, each moved by the vector `step`
+        from the one before."""
+        x, y, z = numbers(step, 3, "step")
+        count = whole(count, 32, "the count")
+        return [self.translate(i * x, i * y, i * z) if i else self for i in range(count)]
+
+    def round_pattern(self, count, direction=Z, about=ORIGIN, angle=None):
+        """A list with this body and copies of it, each turned by `angle` from the
+        one before, as in `rotate`. Without an angle they share a full turn."""
+        count = whole(count, 32, "the count")
+        if angle is None:
+            angle = math.tau / max(count, 1)
+        turned = (self.rotate(i * angle, direction, about) for i in range(1, count))
+        return [self, *turned][:count]
 
     # Measurements
 
     @property
     def mass(self):
-        """Volume, area, centroid and inertia with density 1."""
+        """Volume, area, centroid and inertia with density 1. For a material use
+        `body.mass.of_density(7850)`, in kilograms per cubic metre."""
         if self._mass is None:
             m = HwMass()
             library.hw_mass(self, byref(m))
             inertia = tuple(tuple(row) for row in m.inertia)
-            self._mass = Mass(m.volume, m.area, vec3(m.centroid), inertia, m.error)
+            centroid = vec3(m.centroid)
+            self._mass = Mass(m.volume, m.area, centroid, inertia, m.error, m.volume)
         return self._mass
 
     @property
@@ -199,7 +267,7 @@ class Body(Object):
     def locate_many(self, points, tolerance=1e-7):
         """`locate` for many points: a list, or a buffer of doubles with three
         columns such as a numpy array."""
-        points = rows(points, HwVec3, 3, "the points")
+        points = rows(points, HwVec3, 3, "points")
         out = (HwPlace * len(points))()
         library.hw_locate(self, points, len(points), tolerance, out)
         return [Place(_SIDES[p.side], number(p.face)) for p in out]
@@ -215,7 +283,7 @@ class Body(Object):
 
     def closest_many(self, points):
         """`closest` for many points, given as in `locate_many`."""
-        points = rows(points, HwVec3, 3, "the points")
+        points = rows(points, HwVec3, 3, "points")
         out = (HwClosest * len(points))()
         library.hw_closest(self, points, len(points), out)
         return [
@@ -230,7 +298,7 @@ class Body(Object):
     def raycast_many(self, rays):
         """The hits of each ray. Rays are pairs of an origin and a direction, or a
         buffer of doubles with six numbers in every row."""
-        rays = rows(rays, HwAxis, 6, "the rays")
+        rays = rows(rays, HwAxis, 6, "rays")
         starts = (c_size_t * (len(rays) + 1))()
         hits = listed(
             library.hw_ray_hits, HwHit, self, rays, len(rays), starts, room=4 * len(rays) + 8
@@ -239,7 +307,7 @@ class Body(Object):
 
     def first_hits(self, rays):
         """The first hit of each ray, or None. Faster than `raycast_many`."""
-        rays = rows(rays, HwAxis, 6, "the rays")
+        rays = rows(rays, HwAxis, 6, "rays")
         out = (HwHit * len(rays))()
         library.hw_first_hits(self, rays, len(rays), out)
         return [_hit(h) if h.face != NONE else None for h in out]
@@ -314,17 +382,38 @@ class Body(Object):
     def vertex(self, id):
         """The vertex with this number."""
         out = HwVertex()
-        library.hw_vertex(self, id, byref(out))
+        library.hw_vertex(self, whole(id, 32, "the number of the vertex"), byref(out))
         return Vertex(self, out)
+
+    def find_face(self, near=None, facing=None):
+        """The face that you would point at.
+
+        It is the face closest to the point `near`. With a direction `facing`, only
+        faces count whose outward normal there is less than 45 degrees away from
+        it. With a direction alone it is the face that reaches farthest that way,
+        so `find_face(facing=(0, 0, 1))` is the top. Raises `NotFoundError` when no
+        face points that way.
+        """
+        out = c_uint32()
+        near, facing = _maybe(near, "near"), _maybe(facing, "facing")
+        library.hw_find_face(self, near, facing, byref(out))
+        return Face(self, out.value)
+
+    def find_edge(self, near, along=None):
+        """The edge closest to a point. With a direction `along`, only edges count
+        that run less than 45 degrees away from it there, either way around."""
+        out = c_uint32()
+        near, along = byref(struct(near, "near")), _maybe(along, "along")
+        library.hw_find_edge(self, near, along, byref(out))
+        return Edge(self, out.value)
 
     def tag(self, number, faces=None):
         """A body whose faces, or some of them, have a number of your own. Faces
         that are cut from them later inherit it, so it tells where a face came
         from. `faces` holds faces or their numbers."""
-        if faces is None:
-            return made(library.hw_tag_faces, self, None, 0, number)
-        ids = [f.id if isinstance(f, Face) else f for f in faces]
-        return made(library.hw_tag_faces, self, (c_uint32 * len(ids))(*ids), len(ids), number)
+        number = whole(number, 64, "the tag")
+        ids = (None, 0) if faces is None else self._ids(faces, Face)
+        return self._made(library.hw_tag_faces, *ids, number)
 
     # Meshes and files
 
@@ -356,7 +445,8 @@ class _Part:
     __slots__ = ("_info", "body", "id")
 
     def __init__(self, body, id):
-        self.body, self.id, self._info = body, id, None
+        self.id = whole(id, 32, f"the number of the {type(self).__name__.lower()}")
+        self.body, self._info = body, None
 
     def __eq__(self, other):
         return type(self) is type(other) and self.body is other.body and self.id == other.id
@@ -438,7 +528,7 @@ class Face(_Part):
     def normal_at(self, point):
         """The outward unit normal of the surface at the place closest to a point."""
         out = HwVec3()
-        library.hw_face_normal(self.body, self.id, byref(struct(point)), byref(out))
+        library.hw_face_normal(self.body, self.id, byref(struct(point, "point")), byref(out))
         return vec3(out)
 
     @property
@@ -526,6 +616,12 @@ class Edge(_Part):
     def bounds(self):
         return box_of(self._read().bounds)
 
+    @property
+    def length(self):
+        out = c_double()
+        library.hw_edge_length(self.body, self.id, byref(out))
+        return out.value
+
     def point(self, fraction=0.5):
         """The point after a fraction from 0 to 1 of the edge's parameter."""
         out = HwVec3()
@@ -596,14 +692,21 @@ def torus(major_radius, minor_radius, at=None):
 def prism(corners, height, at=None):
     """A straight prism over a polygon in the x-y plane of the frame, drawn either
     way around."""
-    corners = [(x, y) for x, y in corners]
+    corners = [numbers(corner, 2, "corners") for corner in corners]
     array = (HwVec2 * len(corners))(*corners)
     return made(library.hw_prism, placement(at), array, len(corners), height)
+
+
+def union(*bodies):
+    """Joins any number of bodies, given one by one or in a list. Neighbours are
+    joined first, which is much faster than one by one."""
+    return made(library.hw_union_all, *_bodies(bodies, "united"))
 
 
 def audit_boolean(a, b, result, operation, samples=1000, seed=1):
     """Checks a result against its inputs at random points. `operation` is "union",
     "subtract" or "intersect". Raises `InvalidBodyError`."""
     if operation not in _OPERATIONS:
-        raise ValueError(f"the operation must be one of {', '.join(_OPERATIONS)}")
+        raise ArgumentError(f"the operation must be one of {', '.join(_OPERATIONS)}")
+    samples, seed = whole(samples, 32, "the number of samples"), whole(seed, 64, "the seed")
     library.hw_audit_boolean(a, b, result, _OPERATIONS[operation], samples, seed)

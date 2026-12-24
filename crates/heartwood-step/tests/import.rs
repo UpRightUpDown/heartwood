@@ -309,7 +309,9 @@ fn a_faceted_solid_made_of_poly_loops() {
     }
     t += "#50=CLOSED_SHELL('',(#14,#24,#34,#44));\n#51=FACETED_BREP('wedge',#50);\nENDSEC;\nEND-ISO-10303-21;\n";
     let import = read(t.as_bytes()).unwrap();
-    assert!(import.warnings.is_empty(), "{:?}", import.warnings);
+    // The file has no units.
+    assert_eq!(import.warnings.len(), 1, "{:?}", import.warnings);
+    assert!(import.warnings[0].message.contains("millimetres are assumed"));
     assert_eq!(counts(&import.bodies[0]), [4, 6, 4, 0]);
     assert_eq!(import.names, ["wedge"]);
 }
@@ -458,5 +460,51 @@ fn an_edge_with_four_faces_becomes_two_edges() {
         let mid = |i: usize| got.face_bbox(e.uses[i].face).center();
         let block = |i: usize| mid(i).x + mid(i).y > 2.0;
         assert_eq!(block(0), block(1));
+    }
+}
+
+#[test]
+fn loops_that_run_the_wrong_way_are_turned() {
+    // OpenCASCADE writes such files for a part in a mirrored place: the normals
+    // are right, and the loops run clockwise around them.
+    for (name, b, _) in all() {
+        let t = text(&b);
+        let mut turned = String::new();
+        for line in t.lines() {
+            let bound = line.contains("=FACE_BOUND(") || line.contains("=FACE_OUTER_BOUND(");
+            let line = match line.rsplit_once(".T.") {
+                Some((a, b)) if bound => format!("{a}.F.{b}"),
+                None if bound => line.replace(".F.", ".T."),
+                _ => line.into(),
+            };
+            turned += &(line + "\n");
+        }
+        let import = read(turned.as_bytes()).unwrap();
+        // The other side of a circle on a ball is a ball with another cap.
+        let round = |f: &Surface| matches!(f, Surface::Sphere { .. } | Surface::Torus { .. });
+        if b.faces().all(|f| round(&f.1.surface)) {
+            continue;
+        }
+        let w = &import.warnings;
+        assert!(!w.is_empty(), "{name}");
+        assert!(w.iter().all(|w| w.message.contains("the wrong way round")), "{name}: {w:?}");
+        let mut all = Body::new();
+        import.bodies.iter().for_each(|b| all.append(b));
+        same(&b, &all, 1e-7).unwrap_or_else(|e| panic!("{name}: {e}"));
+    }
+}
+
+#[test]
+fn mirrored_parts_of_opencascade_have_a_positive_volume() {
+    let import = read(&data("mirrored")).unwrap();
+    let got: Vec<f64> = import.bodies.iter().map(heartwood::mass::volume).collect();
+    // As OpenCASCADE measures them before it writes them, up to the sign.
+    let want = [22.42920367, 23.93132741, 22.42920367, 33.51032164, 21.99114858, 966.48967836];
+    assert_eq!(got.len(), want.len(), "{:?}", import.warnings);
+    for (got, want) in got.iter().zip(want) {
+        assert!((got - want).abs() < 1e-4 * want, "{got} {want}");
+    }
+    for b in &import.bodies {
+        heartwood::topo::check(b, 1e-6).unwrap();
     }
 }
