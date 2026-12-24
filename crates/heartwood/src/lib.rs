@@ -13,6 +13,7 @@ pub mod mass;
 pub mod math;
 pub mod mesh;
 mod par;
+pub mod placed;
 pub mod primitives;
 pub mod query;
 pub mod relate;
@@ -22,6 +23,7 @@ mod simd;
 pub mod sweep;
 pub mod topo;
 
+pub use placed::Placed;
 pub use topo::Body;
 
 /// Points closer than this are the same point. Lengths are in millimetres by
