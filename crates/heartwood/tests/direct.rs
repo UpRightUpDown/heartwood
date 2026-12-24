@@ -288,6 +288,22 @@ fn tight(b: &Body) -> [usize; 3] {
     [f, e - n, v - n]
 }
 
+/// Whether the same pairs of faces share edges in both bodies.
+fn same_neighbours(a: &Body, b: &Body) -> bool {
+    let pairs = |b: &Body| {
+        let pair = |e: &heartwood::topo::Edge| {
+            let mut f: Vec<FaceId> = e.uses.iter().map(|u| u.face).collect();
+            f.sort_unstable();
+            f
+        };
+        let mut all: Vec<_> = b.edges().map(|e| pair(e.1)).collect();
+        all.sort_unstable();
+        all.dedup();
+        all
+    };
+    pairs(a) == pairs(b)
+}
+
 fn same_body(a: &Body, b: &Body, what: &str) {
     assert_eq!(tight(a), tight(b), "{what}: counts");
     let (v, w) = (mass::volume(a), mass::volume(b));
@@ -361,7 +377,15 @@ fn try_seed(seed: u64, tally: &mut Tally) {
                     show(&back);
                 }
                 sound(&back, &what);
-                same_body(b, &back, &what);
+                if same_neighbours(b, &c) {
+                    same_body(b, &back, &what);
+                } else {
+                    // Out and back fills what is narrower than the offset, in
+                    // and back takes it away.
+                    let (v, w) = (mass::volume(b), mass::volume(&back));
+                    let more = (w - v) * d.signum();
+                    assert!(more > -1e-6 * (1.0 + v), "{what}: volume {v} became {w}");
+                }
             }
         }
     }
@@ -553,7 +577,7 @@ impl Shape {
             Shape::Block { p, size } => {
                 size[side % 3] += d;
                 if side >= 3 {
-                    *p = *p - axes[side % 3] * d;
+                    *p -= axes[side % 3] * d;
                 }
                 *size
             }
@@ -561,7 +585,7 @@ impl Shape {
                 let slope = (r[1] - r[0]) / *h;
                 match side % 3 {
                     0 => {
-                        *p = *p - axes[*axis] * d;
+                        *p -= axes[*axis] * d;
                         r[0] -= slope * d;
                         *h += d;
                     }
@@ -693,10 +717,10 @@ fn first_axis(b: &Body, up: Vec3) -> Vec3 {
 }
 
 /// Parts that once went wrong. They are tried every time.
-const HARD: [u64; 39] = [
+const HARD: [u64; 40] = [
     676, 995, 1023, 1043, 1161, 1576, 1966, 1977, 2402, 2647, 2718, 3066, 3276, 4293, 4625, 5060,
     6079, 6189, 7598, 8883, 9528, 9785, 11393, 20529, 22270, 24480, 27976, 28233, 29641, 30488,
-    45276, 56393, 56799, 63338, 64974, 65347, 69338, 69462, 76043,
+    45276, 56393, 56799, 63338, 64974, 65347, 69338, 69462, 76043, 77406,
 ];
 
 #[test]
@@ -706,7 +730,8 @@ fn direct_edits_of_random_parts() {
 
 #[test]
 fn a_side_of_a_shape_moves_as_if_built_that_way() {
-    try_all(&[], try_shape);
+    // In all of these an edge meets a face in its middle.
+    try_all(&[1115, 1161, 1225, 2831, 5104, 7976, 10272, 11726], try_shape);
 }
 
 fn try_all(hard: &[u64], one: fn(u64, &mut Tally)) {

@@ -168,12 +168,10 @@ impl Web<'_> {
         }
     }
 
-    /// Makes sure that no edge goes through the third face of its corners. With
-    /// three convex edges at a corner, each of them is on the inside of the
-    /// third face. One that was inside all along, and now goes out and back in
-    /// again, met that face in its middle on the way. This goes by unseen,
-    /// because only corners are followed, and what the face should have cut off
-    /// is still there.
+    /// Makes sure that no edge went through the third face of its corners. An
+    /// edge that was on one side of that face, and now has parts on both, met it
+    /// in its middle on the way. This goes by unseen, because only corners are
+    /// followed, and what the face should have cut off may still be there.
     fn stays_on_side(&self) -> Result<()> {
         // Whether an edge has parts on the inner and on the outer side.
         let sides = |g: &EdgeGeom, f: &Surface, sense: bool| {
@@ -187,7 +185,7 @@ impl Web<'_> {
             let Some(g) = link.geom.as_ref().filter(|_| link.live && link.v[0] != NONE) else {
                 continue;
             };
-            if link.fresh || link.sign.abs() != 1 {
+            if link.id.is_none() || link.sign.abs() != 1 {
                 continue;
             }
             let old = self.body.edge(link.id);
@@ -197,15 +195,6 @@ impl Web<'_> {
                     continue;
                 };
                 let [k, m] = [star[(i + 1) % 3], star[(i + 2) % 3]];
-                let same = [k, m].map(|k| self.edges[(k / 2) as usize].sign * link.sign);
-                // The side of the face where the edge must not be, which is the
-                // outer one for `true`. Where both other edges have the other
-                // sign, the edge comes out from under a part that ends there.
-                let wrong = match same {
-                    [1, 1] => link.sign == 1,
-                    [1, -1] | [-1, 1] => link.sign == -1,
-                    _ => continue,
-                };
                 let f = self.root(self.left(k));
                 let p = &self.faces[f as usize];
                 let Some(surf) = self.surf(f, 1.0) else { continue };
@@ -215,7 +204,16 @@ impl Web<'_> {
                     continue;
                 }
                 let was = sides(&old.geom, &p.old.surface, p.old.sense);
-                if !was[wrong as usize] {
+                let passed = match [k, m].map(|k| self.edges[(k / 2) as usize].sign * link.sign) {
+                    // Three convex edges meet inside of all three surfaces, and
+                    // three concave ones outside.
+                    [1, 1] => !was[(link.sign == 1) as usize],
+                    [1, -1] | [-1, 1] => was != [true, true],
+                    // The edge comes out from under a part that ends there, and
+                    // may well go around it.
+                    _ => false,
+                };
+                if passed {
                     let side = self.root(self.left(h));
                     return Err(DirectError::Collision(p.id, self.faces[side as usize].id));
                 }
