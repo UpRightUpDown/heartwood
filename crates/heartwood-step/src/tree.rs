@@ -79,22 +79,27 @@ impl Assembly {
                 children: Vec::new(),
             });
         }
-        let n = out.parts.len();
-        if n > 1 {
-            let child = |part| Child {
-                part,
-                name: out.parts[part].name.clone(),
-                motion: Transform::IDENTITY,
-            };
-            let children = (0..n).map(child).collect();
-            out.parts.push(Part {
-                name: name.into(),
-                solids: Vec::new(),
-                children,
-            });
+        out.roots = (0..out.parts.len()).collect();
+        if out.roots.len() > 1 {
+            out.gather(name);
         }
-        out.roots.extend(out.parts.len().checked_sub(1));
         out
+    }
+
+    /// Puts all roots into a new part, which is then the only root.
+    pub fn gather(&mut self, name: &str) {
+        let child = |&part: &usize| Child {
+            part,
+            name: self.parts[part].name.clone(),
+            motion: Transform::IDENTITY,
+        };
+        let children = self.roots.iter().map(child).collect();
+        self.roots = vec![self.parts.len()];
+        self.parts.push(Part {
+            name: name.into(),
+            solids: Vec::new(),
+            children,
+        });
     }
 
     /// The number of placed solids in each part.

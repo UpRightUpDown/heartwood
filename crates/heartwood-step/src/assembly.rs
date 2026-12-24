@@ -873,7 +873,7 @@ impl<'f, 'a> Reader<'f, 'a> {
                 "an edge of this solid is up to {:.1e} mm away from its faces, so check it with that tolerance",
                 1.05 * made.off
             );
-            self.warn(self.file.error(e, ErrorKind::Value, m));
+            self.warn(self.file.error(e, ErrorKind::Accuracy, m));
         }
         let name = self
             .file

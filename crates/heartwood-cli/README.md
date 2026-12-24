@@ -27,7 +27,12 @@ subtract: volume 22322.3895 mm3
 part.step: 1 solid, 8 faces
 $ heartwood convert part.step part.stl --chord 0.05
 part.stl: 1 solid, 228 triangles
+$ heartwood convert kit.step inches.step --unit in
+inches.step: 5 solids, 19 faces
 ```
+
+`kit.step` is an assembly of a plate and four pins. The new file has the same names, the
+same parts in each other and the same places, and holds the pin once.
 
 To install the program, run `cargo install --path crates/heartwood-cli`.
 
@@ -35,10 +40,18 @@ To install the program, run `cargo install --path crates/heartwood-cli`.
 
 | Command | What it does |
 |---|---|
-| `info FILE...` | Shows the size, volume, area, centroid, inertia and validity of every solid. With `--json` it prints a list with an entry for each file. |
+| `info FILE...` | Shows the size, volume, area, centroid, inertia and validity of every solid, and the sum of all. `--density 7850` adds the mass in kilograms for a material with that many kilograms per cubic metre. With `--json` it prints a list with an entry for each file. |
 | `check FILE...` | Checks every solid, and then audits it by solid angles. `--quick` leaves the audit out. |
-| `convert INPUT OUTPUT` | Writes a STEP, STL, OBJ, PLY or GLB file. |
-| `boolean OPERATION FILE FILE... -o OUTPUT` | Does `union`, `subtract` or `intersect`. |
+| `convert INPUT OUTPUT` | Writes a STEP, STL, OBJ, PLY or GLB file. `convert INPUT -o OUTPUT` means the same. |
+| `boolean OPERATION FILE FILE... -o OUTPUT` | Does `union`, `subtract` or `intersect`. What is left of a solid keeps its name. |
+
+Lengths are millimetres, whatever the unit of a STEP file is, and angles are degrees.
+`--unit` chooses the unit of a STEP file that is written.
+
+`info` and `check` look at a solid that an assembly places many times once, in its first
+place. In some files the edges lie a little beside their faces. The program then checks a
+solid with the tolerance that its edges need, and prints that tolerance. With
+`--tolerance` you choose it yourself.
 
 `heartwood help COMMAND` lists the options of a command. The ending of a file names its
 format, and `--format` overrides that. A `-` stands for standard input or output:
@@ -47,12 +60,15 @@ format, and `--format` overrides that. A `-` stands for standard input or output
 curl -s "$URL" | heartwood convert - - --format stl > part.stl
 ```
 
+A result is written to a new file, which takes the name of the old one when it is
+complete. When something goes wrong, the old file is as it was.
+
 ## Exit codes
 
 | Code | Meaning |
 |---|---|
 | 0 | All is well. |
-| 1 | A solid has a fault, or part of a file could not be read. `convert` and `boolean` still write the rest. |
+| 1 | A solid has a fault, part of a file could not be read, or something had to be guessed, such as the unit of a file that names none. `convert` and `boolean` still write the rest. |
 | 2 | The command could not do its work: a wrong option, a file that cannot be read or written, or an operation that the kernel refused. |
 | 3 | The kernel made a mistake. |
 

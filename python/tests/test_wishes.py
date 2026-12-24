@@ -170,6 +170,15 @@ class Names(unittest.TestCase):
         del file
         self.assertAlmostEqual(bodies[2].centroid.x, 6)
 
+    def test_a_solid_that_is_less_exact_says_so(self):
+        data = Path(__file__).parents[2] / "crates/heartwood-step/tests/data/loose.step"
+        file = hw.load(data)
+        [body], [off] = file.bodies, file.tolerances
+        self.assertTrue(1e-6 < off < 3e-5)
+        self.assertRaises(hw.InvalidBodyError, body.check)
+        body.check(off)
+        self.assertRegex(file.warnings[0], "away from its faces, so check it with that tolerance")
+
 
 class Failures(unittest.TestCase):
     def fails(self, kind, words, call):

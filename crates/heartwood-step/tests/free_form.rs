@@ -366,13 +366,17 @@ fn edges_that_are_a_little_off_are_worked_out_anew() {
 /// belongs, so it stays where the file has it.
 #[test]
 fn a_solid_that_is_less_exact_than_the_check_says_so() {
-    let file = save("quilt", &quilt(3));
+    let file = save("quilt", &quilt(2));
     let mut seen = 0;
     for number in 0..12 {
         let import = read(&with_curve_off(&file, number, 3e-5)).unwrap();
         let off = import.tolerances[0];
         assert_eq!(import.warnings.len(), (off > 1e-6) as usize, "{:?}", import.warnings);
         if off > 1e-6 {
+            if let (0, Ok(dir)) = (seen, std::env::var("HEARTWOOD_SAMPLES")) {
+                std::fs::write(format!("{dir}/loose.step"), with_curve_off(&file, number, 3e-5))
+                    .unwrap();
+            }
             seen += 1;
             assert!(off < 3e-5);
             check(&import.bodies[0], 1e-6).unwrap_err();

@@ -162,9 +162,8 @@ pub extern "C" fn hw_face_area(body: Handle<HwBody>, face: u32, out: Out<f64>) -
 /// Keeps the nearer one of two faces or edges. When they are equally near it is
 /// the one that points more the way that was asked for, and then the first one.
 fn nearer(best: &mut Option<(f64, u32)>, far: f64, id: u32, aim: impl Fn(u32) -> f64) {
-    let better = |&(d, other): &(f64, u32)| {
-        far < d - TOL || far <= d + TOL && aim(id) > aim(other) + 1e-9
-    };
+    let better =
+        |&(d, other): &(f64, u32)| far < d - TOL || far <= d + TOL && aim(id) > aim(other) + 1e-9;
     if best.as_ref().is_none_or(better) {
         *best = Some((far, id));
     }

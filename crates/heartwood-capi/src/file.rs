@@ -5,7 +5,7 @@ use crate::body::bodies;
 use crate::fail::{Answer, Fail, bad, c_string, call};
 use crate::object::{HwBody, HwBytes, HwImport, HwMesh};
 use crate::types::*;
-use heartwood_io::{Format, REACH};
+use heartwood_io::Format;
 use heartwood_step::{Assembly, Placed, Schema, Unit, WriteOptions};
 use std::ffi::{CString, c_char};
 use std::io::{self, Write};
@@ -41,7 +41,6 @@ fn about(path: &str, e: io::Error) -> Fail {
 
 /// Writes a file, and returns notes about faces that other systems may reject.
 type Contents = Box<dyn Fn(&mut dyn Write) -> io::Result<Vec<String>>>;
-
 
 fn put_notes(to: OutHandle<HwBytes>, notes: &[String]) -> Answer {
     if to.is_null() || notes.is_empty() {
@@ -249,26 +248,10 @@ fn import(data: &[u8]) -> Answer<ImportObject> {
     let (assembly, warnings) = heartwood_step::read_assembly(data, &Default::default())?;
     let placed = assembly.placed();
     let mut warnings: Vec<_> = warnings.iter().map(|w| c_string(&w.to_string())).collect();
-    warnings.extend(far_solids(&assembly, &placed).map(|text| c_string(&text)));
+    warnings.extend(heartwood_io::far_solids(&assembly, &placed).iter().map(|text| c_string(text)));
     let solids = assembly.solids.iter().map(|s| &s.name);
     let names = solids.chain(assembly.parts.iter().map(|p| &p.name)).map(|n| c_string(n));
     Ok(ImportObject { names: names.collect(), placed, warnings, assembly })
-}
-
-/// A sentence for each solid that is too far out in one of its places.
-fn far_solids(a: &Assembly, placed: &[Placed]) -> impl Iterator<Item = String> {
-    let boxes: Vec<_> = a.solids.iter().map(|s| s.body.bbox()).collect();
-    let mut far = vec![(REACH, None); boxes.len()];
-    for p in placed.iter().filter(|p| !boxes[p.solid].is_empty()) {
-        // A turned box can be larger than the box of the turned solid, so only
-        // the solid itself tells.
-        let ends = boxes[p.solid].corners().map(|c| p.motion.point(c));
-        let most = ends.iter().flat_map(|c| [c.x, c.y, c.z]).fold(0.0, |m: f64, x| m.max(x.abs()));
-        if most > far[p.solid].0 {
-            far[p.solid] = (most, Some(p));
-        }
-    }
-    far.into_iter().filter_map(|(_, p)| heartwood_io::reach_warning(&a.body(p?)))
 }
 
 impl ImportObject {

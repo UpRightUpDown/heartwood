@@ -14,6 +14,9 @@ pub enum ErrorKind {
     Unsupported,
     /// The faces do not form a closed solid.
     Topology,
+    /// The solid is fine, but an edge lies farther from its faces than the
+    /// checker of the kernel allows unless it is told so.
+    Accuracy,
 }
 
 #[derive(Debug)]

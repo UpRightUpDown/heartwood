@@ -70,6 +70,21 @@ jobs:
       - run: rustup toolchain install ${{ env.RUSTUP_TOOLCHAIN }} --profile minimal
       - run: cargo test --locked --workspace --no-fail-fast
 
+  rust:
+    name: Rust 1.95, the oldest supported
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      RUSTUP_TOOLCHAIN: "1.95"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: This is the release that Cargo.toml promises
+        run: grep -Fx "rust-version = \"$RUSTUP_TOOLCHAIN\"" Cargo.toml
+      - run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
+      - run: cargo check --locked --workspace --all-targets
+
   python:
     name: Python 3.10, the oldest supported
     runs-on: ubuntu-latest

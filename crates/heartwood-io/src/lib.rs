@@ -10,10 +10,11 @@ pub use save::{load, save};
 
 use heartwood::geom::curve::arc_step;
 use heartwood::geom::{Curve, Free, Surface};
-use heartwood::math::vec::vec2;
 use heartwood::math::Aabb;
+use heartwood::math::vec::vec2;
 use heartwood::mesh::{Mesh, MeshOptions, export};
 use heartwood::topo::{Body, EdgeGeom, FaceId};
+use heartwood_step::{Assembly, Placed};
 use std::collections::HashMap;
 use std::fmt;
 use std::io::{self, Write};
@@ -78,6 +79,22 @@ pub fn reach_warning(body: &Body) -> Option<String> {
     (far > REACH && !body.is_empty()).then_some(text)
 }
 
+/// The same for each solid of an assembly that is too far out in one of its places.
+pub fn far_solids(a: &Assembly, placed: &[Placed]) -> Vec<String> {
+    let boxes: Vec<_> = a.solids.iter().map(|s| s.body.bbox()).collect();
+    let mut far = vec![(REACH, None); boxes.len()];
+    for p in placed.iter().filter(|p| !boxes[p.solid].is_empty()) {
+        // A turned box can be larger than the box of the turned solid, so only
+        // the solid itself tells.
+        let ends = boxes[p.solid].corners().map(|c| p.motion.point(c));
+        let most = ends.iter().flat_map(|c| [c.x, c.y, c.z]).fold(0.0, |m: f64, x| m.max(x.abs()));
+        if most > far[p.solid].0 {
+            far[p.solid] = (most, Some(p));
+        }
+    }
+    far.into_iter().filter_map(|(_, p)| reach_warning(&a.body(p?))).collect()
+}
+
 /// The largest number of points that [`mesh`] agrees to make. Tolerances that
 /// are too small by a few zeros would otherwise use up all memory.
 pub const MOST_POINTS: f64 = if cfg!(target_pointer_width = "32") { 5e6 } else { 5e7 };
@@ -120,6 +137,22 @@ impl std::error::Error for MeshError {}
 pub fn mesh(body: &Body, opt: &MeshOptions) -> Result<Mesh, MeshError> {
     check(body, opt)?;
     Ok(heartwood::mesh::mesh(body, opt))
+}
+
+/// Triangulates several bodies, which together get no more points than one alone.
+pub fn mesh_all(
+    bodies: impl Iterator<Item = Body> + Clone,
+    opt: &MeshOptions,
+) -> Result<Vec<Mesh>, MeshError> {
+    let mut total = 0.0;
+    for b in bodies.clone() {
+        check(&b, opt)?;
+        total += points(&b, opt);
+    }
+    if total > MOST_POINTS {
+        return Err(MeshError::TooLarge(total));
+    }
+    Ok(bodies.map(|b| heartwood::mesh::mesh(&b, opt)).collect())
 }
 
 /// Whether [`mesh`] would accept these options.
