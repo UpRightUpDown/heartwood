@@ -983,17 +983,18 @@ impl Reader<'_> {
             _ => return None,
         };
         // The kernel cuts a curve into pieces of a certain size, so a wrong length could
-        // make it ask for any amount of memory.
-        let longest = match &curve {
-            Curve::Circle { .. } | Curve::Ellipse { .. } => std::f64::consts::TAU,
-            Curve::Section(c) => c.nodes[c.nodes.len() - 1].t,
-            Curve::Nurbs(c) => {
-                let (a, b) = c.domain();
-                b - a
-            }
-            _ => f64::INFINITY,
+        // make it ask for any amount of memory. A curve that is not closed has nothing
+        // beyond its ends.
+        let (from, to, closed) = match &curve {
+            Curve::Circle { .. } | Curve::Ellipse { .. } => (0.0, std::f64::consts::TAU, true),
+            Curve::Section(c) => (0.0, c.nodes[c.nodes.len() - 1].t, c.closed),
+            Curve::Nurbs(c) => (c.domain().0, c.domain().1, c.is_closed()),
+            _ => (f64::NEG_INFINITY, f64::INFINITY, false),
         };
-        (t0 < t1 && t1 - t0 <= longest * (1.0 + SLACK)).then(|| EdgeGeom::new(curve, t0, t1))
+        let slack = 1e-9_f64.min(SLACK * (to - from));
+        let within = closed || t0 >= from - slack && t1 <= to + slack;
+        let short = t1 - t0 <= (to - from) * (1.0 + SLACK);
+        (t0 < t1 && short && within).then(|| EdgeGeom::new(curve, t0, t1))
     }
     fn fin(&mut self) -> Option<Fin> {
         let (edge, fwd) = self.refer(kind::EDGES)?;

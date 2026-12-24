@@ -2,10 +2,13 @@
 
 use heartwood::boolean::union;
 use heartwood::geom::Curve;
+use heartwood::geom::nurbs::NurbsCurve;
 use heartwood::math::{Frame, Vec3, vec::vec3};
 use heartwood::primitives::cylinder;
 use heartwood::save::{MAGIC, SaveError, Writer, read};
+use heartwood::topo::{Body, EdgeGeom, VertId};
 use std::alloc::{GlobalAlloc, Layout, System};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 
 /// Counts the memory in use and the most there was.
@@ -105,5 +108,18 @@ fn a_curve_whose_guide_jumps_is_refused() {
     ] {
         let error = read(&with(&file, from, to)).err();
         assert_eq!(error, Some(SaveError::Part(10)), "{from} became {to}");
+    }
+}
+
+#[test]
+fn an_edge_beyond_the_ends_of_its_curve_is_refused() {
+    let line = NurbsCurve::line(Vec3::ZERO, Vec3::X, 0.0, 1.0).unwrap();
+    let mut body = Body::new();
+    let edge = EdgeGeom::new(Curve::Nurbs(Arc::new(line)), 0.25, 0.75);
+    body.add_edge(Arc::new(edge), [VertId::NONE; 2]);
+    let file = Writer::new().add(&body, "");
+    assert!(read(&file).unwrap().body(0).is_ok());
+    for (from, to) in [(0.75, 1.125), (0.25, -0.125)] {
+        assert_eq!(read(&with(&file, from, to)).err(), Some(SaveError::Part(10)), "{to}");
     }
 }
