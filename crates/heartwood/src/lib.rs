@@ -7,6 +7,7 @@ pub mod geom;
 pub mod intersect;
 pub mod mass;
 pub mod math;
+pub mod mesh;
 pub mod primitives;
 pub mod query;
 pub mod topo;
