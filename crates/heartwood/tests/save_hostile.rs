@@ -1,6 +1,10 @@
 //! Files of Heartwood that somebody made to do harm. They have the right check values.
 
-use heartwood::save::{MAGIC, read};
+use heartwood::boolean::union;
+use heartwood::geom::Curve;
+use heartwood::math::{Frame, Vec3, vec::vec3};
+use heartwood::primitives::cylinder;
+use heartwood::save::{MAGIC, SaveError, Writer, read};
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 
@@ -38,6 +42,14 @@ fn file(content: &[u8]) -> Vec<u8> {
     [&MAGIC[..], &[1, 0], &len, &check.to_le_bytes(), content].concat()
 }
 
+/// The same file with other bytes in place of the last `from`, which must be there.
+fn with(file: &[u8], from: f64, to: f64) -> Vec<u8> {
+    let mut content = file[26..].to_vec();
+    let at = content.windows(8).rposition(|w| w == from.to_le_bytes()).unwrap();
+    content[at..at + 8].copy_from_slice(&to.to_le_bytes());
+    self::file(&content)
+}
+
 /// A whole number the way the format writes it.
 fn whole(mut n: u64) -> Vec<u8> {
     let mut out = Vec::new();
@@ -71,4 +83,27 @@ fn a_file_cannot_ask_for_much_more_memory_than_its_size() {
     assert!(body.is_empty());
     let times = (MOST.load(Relaxed) - before) / bytes.len();
     assert!(times < 400, "{times} bytes of memory for each byte of the file");
+}
+
+#[test]
+fn a_curve_whose_guide_jumps_is_refused() {
+    let rod = cylinder(&Frame::from_zx(vec3(-3.0, 0.0, 0.0), Vec3::X, Vec3::Y), 0.7, 6.0);
+    let cross = union(&cylinder(&Frame::WORLD.at(vec3(0.0, 0.0, -2.0)), 1.0, 4.0), &rod).unwrap();
+    let file = Writer::new().add(&cross, "rods");
+    assert!(read(&file).unwrap().body(0).is_ok());
+    let curve = cross.edges().find_map(|(_, e)| match &e.geom.curve {
+        Curve::Section(c) => Some(c.clone()),
+        _ => None,
+    });
+    let node = curve.unwrap().nodes[5];
+    // A place off the surfaces, a direction that is too long, and one that goes back.
+    for (from, to) in [
+        (node.p.x, node.p.x + 1.0),
+        (node.t, node.t + 0.05),
+        (node.d.y, node.d.y * 1e6),
+        (node.d.z, -node.d.z),
+    ] {
+        let error = read(&with(&file, from, to)).err();
+        assert_eq!(error, Some(SaveError::Part(10)), "{from} became {to}");
+    }
 }

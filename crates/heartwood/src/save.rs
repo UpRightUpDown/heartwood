@@ -44,6 +44,7 @@
 //! small as a rule.
 
 use crate::geom::nurbs::{Hom, NurbsCurve, NurbsSurface};
+use crate::geom::section::Node;
 use crate::geom::{Curve, Free, SectionCurve, Surface};
 use crate::math::{Frame, Vec3, vec::vec2, vec::vec3};
 use crate::topo::store::{Chunk, Store};
@@ -925,10 +926,33 @@ impl Reader<'_> {
         let (a, b) = (self.surface()?, self.surface()?);
         let flags = self.byte().filter(|f| f >> 3 == 0)?;
         let n = self.count().filter(|&n| n >= 2)?;
-        let nodes = self.list(n, |r| {
-            Some(crate::geom::section::Node { t: r.num()?, p: r.vec()?, d: r.vec()? })
-        })?;
+        let nodes = self.list(n, |r| Some(Node { t: r.num()?, p: r.vec()?, d: r.vec()? }))?;
         if nodes[0].t != 0.0 || !nodes.windows(2).all(|w| w[0].t < w[1].t) {
+            return None;
+        }
+        // The guide of the curve. A mesh of a curve that jumps between its nodes takes
+        // minutes, and `check` looks at too few places to see it. How far a node may be off
+        // depends on how large its numbers are.
+        let most = |n: &Node| SLACK * (1.0 + n.p.norm());
+        let on = |n: &Node| {
+            let (na, nb) = match (a.free(), b.free()) {
+                (None, None) => (a.normal(n.p), b.normal(n.p)),
+                _ => return true,
+            };
+            // The curve runs along both surfaces. Where they touch, the normals say
+            // nothing about it.
+            let along =
+                na.cross(nb).norm() < 1e-4 || n.d.dot(na).abs().max(n.d.dot(nb).abs()) < 1e-4;
+            along && a.dist(n.p).abs().max(b.dist(n.p).abs()) <= most(n)
+        };
+        let next = |w: &[Node]| {
+            let (chord, step) = (w[1].p - w[0].p, w[1].t - w[0].t);
+            let most = most(&w[0]) + most(&w[1]);
+            (chord.norm() - step).abs() <= 0.01 * step + most
+                && w.iter().all(|n| n.d.dot(chord) > -most)
+        };
+        let unit = |n: &Node| (n.d.norm() - 1.0).abs() < SLACK;
+        if !nodes.iter().all(|n| unit(n) && on(n)) || !nodes.windows(2).all(next) {
             return None;
         }
         let free = a.free().is_some() || b.free().is_some();
