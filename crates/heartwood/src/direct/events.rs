@@ -42,7 +42,7 @@ impl Web<'_> {
             let bad = self.solve();
             let folded = if bad.is_empty() { self.folded() } else { Vec::new() };
             if bad.is_empty() && folded.is_empty() {
-                return Ok(());
+                return self.stays_on_side();
             }
             // Edges that vanish together stop being sound at slightly different
             // places, because they are given up a little before the end.
@@ -83,10 +83,57 @@ impl Web<'_> {
                     None => now_faces.push(folded[i - bad.len()].0),
                 }
             }
-            self.event(&now_edges, &now_faces, lo, s)?;
-            now = s;
+            now = self.event_near(&now_edges, &now_faces, lo, last, s)?;
         }
         Err(DirectError::TooManySteps)
+    }
+
+    /// Deals with everything that disappears between `lo` and `last`, and goes
+    /// on to `s`. Where two edges cross, the wrong way to go on can fit when the
+    /// right one does not, because it needs one more event before `s`. Then a
+    /// shorter step is tried. Returns the place that was reached.
+    fn event_near(
+        &mut self,
+        bad: &[(u32, Flaw)],
+        folded: &[u32],
+        lo: f64,
+        last: f64,
+        s: f64,
+    ) -> Result<f64> {
+        if !bad.iter().any(|b| self.crosses_over(b.0)) {
+            return self.event(bad, folded, lo, s).map(|_| s);
+        }
+        let old = self.clone();
+        let first = self.event(bad, folded, lo, s);
+        for part in [0.03, 0.001] {
+            let s = last + part * (s - last);
+            let mut c = old.clone();
+            if first.is_ok() {
+                break;
+            }
+            if c.event(bad, folded, lo, s).is_ok() {
+                *self = c;
+                return Ok(s);
+            }
+        }
+        first.map(|_| s)
+    }
+
+    /// Whether an edge without length is the place where two edges cross.
+    fn crosses_over(&mut self, e: u32) -> bool {
+        let link = &self.edges[e as usize];
+        if link.sign.abs() != 1 || link.v.contains(&NONE) {
+            return false;
+        }
+        let [a, b] = [2 * e, 2 * e + 1].map(|h| {
+            self.open_corner(h);
+            let star = self.star_from(h);
+            match star[..] {
+                [_, k, m] => [k, m].map(|k| self.edges[(k / 2) as usize].sign),
+                _ => [0, 0],
+            }
+        });
+        super::heal::is_saddle([a[0], a[1], b[0], b[1]])
     }
 
     /// Closes in on the last place where each of several things is sound and the
@@ -119,6 +166,62 @@ impl Web<'_> {
                 return;
             }
         }
+    }
+
+    /// Makes sure that no edge goes through the third face of its corners. With
+    /// three convex edges at a corner, each of them is on the inside of the
+    /// third face. One that was inside all along, and now goes out and back in
+    /// again, met that face in its middle on the way. This goes by unseen,
+    /// because only corners are followed, and what the face should have cut off
+    /// is still there.
+    fn stays_on_side(&self) -> Result<()> {
+        // Whether an edge has parts on the inner and on the outer side.
+        let sides = |g: &EdgeGeom, f: &Surface, sense: bool| {
+            let at = |i: u32| f.dist(g.curve.eval(g.t0 + (g.t1 - g.t0) * i as f64 / 32.0));
+            (1..32).map(at).filter(|d| d.abs() > SHORT).fold([false; 2], |mut s, d| {
+                s[((d > 0.0) == sense) as usize] = true;
+                s
+            })
+        };
+        for (e, link) in self.edges.iter().enumerate() {
+            let Some(g) = link.geom.as_ref().filter(|_| link.live && link.v[0] != NONE) else {
+                continue;
+            };
+            if link.fresh || link.sign.abs() != 1 {
+                continue;
+            }
+            let old = self.body.edge(link.id);
+            for (v, h) in link.v.into_iter().zip([2 * e as u32 + 1, 2 * e as u32]) {
+                let star = self.star(v);
+                let Some(i) = star.iter().position(|&x| x == h).filter(|_| star.len() == 3) else {
+                    continue;
+                };
+                let [k, m] = [star[(i + 1) % 3], star[(i + 2) % 3]];
+                let same = [k, m].map(|k| self.edges[(k / 2) as usize].sign * link.sign);
+                // The side of the face where the edge must not be, which is the
+                // outer one for `true`. Where both other edges have the other
+                // sign, the edge comes out from under a part that ends there.
+                let wrong = match same {
+                    [1, 1] => link.sign == 1,
+                    [1, -1] | [-1, 1] => link.sign == -1,
+                    _ => continue,
+                };
+                let f = self.root(self.left(k));
+                let p = &self.faces[f as usize];
+                let Some(surf) = self.surf(f, 1.0) else { continue };
+                if matches!((&g.curve, &*surf), (Curve::Line { .. }, Surface::Plane(_)))
+                    || sides(g, &surf, p.sense) != [true, true]
+                {
+                    continue;
+                }
+                let was = sides(&old.geom, &p.old.surface, p.old.sense);
+                if !was[wrong as usize] {
+                    let side = self.root(self.left(h));
+                    return Err(DirectError::Collision(p.id, self.faces[side as usize].id));
+                }
+            }
+        }
+        Ok(())
     }
 
     /// Faces between two rings that have passed each other at the end.
@@ -173,6 +276,8 @@ impl Web<'_> {
     fn event(&mut self, bad: &[(u32, Flaw)], folded: &[u32], lo: f64, s: f64) -> Result<()> {
         let before = self.count();
         let mut w = Wound::default();
+        // What was seen before an earlier event is out of date.
+        self.edges.iter_mut().for_each(|e| e.seen = None);
         w.faces.extend(folded);
         let mut faces: Vec<u32> = folded.to_vec();
         for &(e, _) in bad {

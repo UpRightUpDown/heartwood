@@ -218,7 +218,11 @@ impl<'a> Web<'a> {
     pub fn open_face(&mut self, f: u32) {
         self.load_loops(f);
         for h in 0..self.half.len() as u32 {
-            if self.is_live(h) && self.left(h) == f && !self.edges[(h / 2) as usize].dirty {
+            // An edge that was reached from its other end is known already, but
+            // its corner on this side may not be.
+            let known = self.edges[(h / 2) as usize].dirty
+                && (self.start(h) == NONE || self.half[h as usize].seen);
+            if self.is_live(h) && self.left(h) == f && !known {
                 self.wake(h / 2);
             }
         }

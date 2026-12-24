@@ -852,3 +852,143 @@ fn walls_thicker_than_a_round_get_sharp_corners() {
         expect(&c, [32, 60, 32], (v - 14.0 * 10.0 * 6.0) * k * k * k);
     });
 }
+
+/// A flat on a disc that moves in past a hole leaves the hole behind.
+#[test]
+fn a_flat_does_not_pass_a_hole() {
+    let disc = |x: f64| {
+        let round = subtract(&rod(0.0, 0.0, 0.0, 20.0, 10.0), &rod(10.0, 0.0, -1.0, 2.0, 12.0));
+        subtract(&round.unwrap(), &boxed([x, -25.0, -1.0], [30.0, 50.0, 12.0])).unwrap()
+    };
+    everywhere(&disc(18.0), |b, k, t| {
+        let flat = face_at(b, t.point(vec3(18.0, 0.0, 5.0)));
+        let near = offset_faces(b, &[(flat, -5.0 * k)]).unwrap();
+        expect(&near, counts(b), crate::mass::volume(&disc(13.0)) * k.powi(3));
+        for d in [6.5, 9.0, 12.0] {
+            offset_faces(b, &[(flat, -d * k)]).expect_err("the hole has no place");
+        }
+    });
+}
+
+/// A cavity stays where it is, so the part around it has to stay as well.
+#[test]
+fn a_cavity_does_not_stay_behind() {
+    let b = subtract(&bracket(), &sphere(&Frame::WORLD.at(vec3(24.0, 4.0, 5.0)), 2.0)).unwrap();
+    everywhere(&b, |b, k, t| {
+        let end = face_at(b, t.point(vec3(30.0, 4.0, 5.0)));
+        for d in [5.0, 7.0, 10.0, 16.0, 21.0, 24.0] {
+            offset_faces(b, &[(end, -d * k)]).expect_err("the cavity has no place");
+        }
+    });
+}
+
+/// The roof of a pocket cannot get thinner than nothing.
+#[test]
+fn a_roof_does_not_sink_through_its_pocket() {
+    let b = subtract(
+        &boxed([0.0; 3], [40.0, 30.0, 20.0]),
+        &boxed([10.0, -1.0, 14.0], [20.0, 16.0, 4.0]),
+    );
+    everywhere(&b.unwrap(), |b, k, t| {
+        let top = face_at(b, t.point(vec3(5.0, 5.0, 20.0)));
+        let low = offset_faces(b, &[(top, -1.5 * k)]).unwrap();
+        expect(&low, counts(b), (40.0 * 30.0 * 18.5 - 20.0 * 15.0 * 4.0) * k.powi(3));
+        offset_faces(b, &[(top, -3.0 * k)]).expect_err("the pocket would be open");
+    });
+}
+
+/// Both walls of a slot vanish when they meet, also when a pocket in one of
+/// them closed before.
+#[test]
+fn a_slot_with_a_pocket_in_its_wall_closes() {
+    let b = subtract_all(
+        &boxed([0.0; 3], [40.0, 30.0, 20.0]),
+        &[boxed([20.0, -1.0, -1.0], [6.0, 16.0, 22.0]), boxed([12.0, 4.0, 8.0], [9.0, 3.0, 20.0])],
+    );
+    everywhere(&b.unwrap(), |b, k, _| {
+        let full = |d: f64| (40.0 + 2.0 * d) * (30.0 + 2.0 * d) * (20.0 + 2.0 * d) * k.powi(3);
+        let slot = 2.0 * 15.0 * 24.0;
+        expect(&offset_body(b, 2.0 * k).unwrap(), [10, 24, 16], full(2.0) - slot * k.powi(3));
+        expect(&offset_body(b, 4.0 * k).unwrap(), [6, 12, 8], full(4.0));
+    });
+}
+
+/// A trough in the bottom of a block touches one side in a point, where the
+/// opening of a shell around the block has no width.
+#[test]
+fn a_shell_can_have_a_pinched_opening() {
+    let trough = cone(&Frame::from_z(vec3(10.0, 4.0, 0.0), Vec3::X), 4.0, 3.0, 15.0);
+    let b = subtract(&boxed([0.0; 3], [40.0, 20.0, 15.0]), &trough).unwrap();
+    // Half of a cone from one radius to another.
+    let half = |a: f64, b: f64, h: f64| PI / 6.0 * h * (a * a + a * b + b * b);
+    everywhere(&b, |b, k, t| {
+        let bottom = face_at(b, t.point(vec3(2.0, 2.0, 0.0)));
+        let s = shell(b, -k, &[bottom]).unwrap();
+        // The trough gets thinner by 1 all around, and shorter at both ends.
+        let r = |x: f64| 4.0 - (x - 10.0) / 15.0 - (1.0 + 1.0 / 225.0f64).sqrt();
+        let outer = 42.0 * 22.0 * 16.0 - half(r(11.0), r(24.0), 13.0);
+        let inner = 40.0 * 20.0 * 15.0 - half(4.0, 3.0, 15.0);
+        expect(&s, [17, 37, 24], (outer - inner) * k.powi(3));
+    });
+}
+
+/// The corner of a block passes the rim of the disc it stands on, on the way in
+/// and on the way out. A little later the block is off the disc altogether. It
+/// does not come back from there, because the way back starts in the middle of
+/// an edge, where no corner is.
+#[test]
+fn a_corner_passes_a_rim_and_comes_back() {
+    let part = |y: f64| {
+        let post = boxed([-5.0, -14.0, 1.0], [5.6, 14.0 + y, 12.0]);
+        union(&cone(&Frame::WORLD, 16.0, 8.5, 9.0), &post).unwrap()
+    };
+    everywhere(&part(-5.6), |b, k, t| {
+        let volume = |y: f64| crate::mass::volume(&part(y)) * k.powi(3);
+        let end = face_at(b, t.point(vec3(-2.0, -5.6, 11.0)));
+        for d in [2.885, 2.95, 3.9] {
+            let c = offset_faces(b, &[(end, -d * k)]).unwrap();
+            expect(&c, counts(&part(-5.6 - d)), volume(-5.6 - d));
+            match offset_faces(&c, &[(end, d * k)]) {
+                Ok(back) => expect(&back, counts(b), volume(-5.6)),
+                Err(e) => assert!(d > 2.9, "{d}: {e:?}"),
+            }
+        }
+    });
+}
+
+/// The bottom of a cone rises past the end of a groove that breaks out through
+/// the side. The sharp edge between the groove and the side dips below the new
+/// bottom in its middle, where no corner is.
+#[test]
+fn an_edge_does_not_stick_out_through_a_face() {
+    let part = |z: f64| {
+        let body = cone(&Frame::WORLD.at(vec3(0.0, 0.0, z)), 13.65 + 0.09 * z, 15.0, 15.0 - z);
+        subtract(&body, &cylinder(&Frame::from_z(vec3(-1.34, 11.7, 0.83), Vec3::X), 2.776, 14.0))
+            .unwrap()
+    };
+    everywhere(&part(0.0), |b, k, t| {
+        let bottom = face_at(b, t.point(Vec3::ZERO));
+        for z in [1.0, 2.0, 2.5, 3.155, 3.5] {
+            if let Ok(c) = offset_faces(b, &[(bottom, -z * k)]) {
+                expect(&c, counts(&part(z)), crate::mass::volume(&part(z)) * k.powi(3));
+            } else {
+                assert!(z > 2.5, "nothing happens before {z}");
+            }
+        }
+    });
+}
+
+/// Two blocks that touch in a corner share nothing else, so an edit of one
+/// leaves the other alone.
+#[test]
+fn a_block_moves_away_from_the_one_it_touches() {
+    let b = union(&boxed([0.0; 3], [10.0; 3]), &boxed([10.0; 3], [6.0; 3])).unwrap();
+    everywhere(&b, |b, k, t| {
+        let far = face_at(b, t.point(vec3(16.0, 12.0, 12.0)));
+        let near = face_at(b, t.point(vec3(10.0, 5.0, 5.0)));
+        let longer = offset_faces(b, &[(far, 2.0 * k)]).unwrap();
+        expect(&longer, counts(b), (1000.0 + 8.0 * 36.0) * k.powi(3));
+        let shorter = offset_faces(b, &[(near, -2.0 * k)]).unwrap();
+        expect(&shorter, [12, 24, 16], (800.0 + 216.0) * k.powi(3));
+    });
+}

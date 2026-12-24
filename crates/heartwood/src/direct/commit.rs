@@ -19,8 +19,8 @@ impl Web<'_> {
     pub fn commit(&mut self) -> (Body, Vec<Touched>) {
         self.body.index.gather(self.body);
         let mut out = self.body.clone();
-        self.put_vertices(&mut out);
-        let new = self.put_edges(&mut out);
+        let shared = self.put_vertices(&mut out);
+        let new = self.put_edges(&mut out, &shared);
         let touched = self.put_faces(&mut out, &new);
         // With many changes a new tree is cheaper than a list of exceptions.
         if touched.len() > 48 + out.face_count() / 16 {
@@ -34,7 +34,9 @@ impl Web<'_> {
         (out, touched)
     }
 
-    fn put_vertices(&mut self, out: &mut Body) {
+    /// Returns corners that stay where they are for other edges, and get a new
+    /// handle in the web.
+    fn put_vertices(&mut self, out: &mut Body) -> Vec<(u32, VertId)> {
         let mut off = vec![0.0f64; self.verts.len()];
         for link in self.edges.iter().filter(|l| l.live && l.v[0] != NONE) {
             if let Some(g) = &link.geom {
@@ -45,8 +47,10 @@ impl Web<'_> {
             }
         }
         let used = self.corners_in_use();
-        for (k, off) in self.verts.iter_mut().zip(off) {
+        let mut shared = Vec::new();
+        for (i, (k, off)) in self.verts.iter_mut().zip(off).enumerate() {
             if k.id.is_some() && used.contains(&k.id) {
+                shared.push((i as u32, k.id));
                 k.id = VertId::NONE;
             }
             if !k.live {
@@ -68,10 +72,19 @@ impl Web<'_> {
                 *out.verts.get_mut(k.id.0).unwrap() = Vertex { p, tol };
             }
         }
+        shared
     }
 
-    /// Corners that the edit moves or removes, and that edges outside the web
-    /// end in as well. That happens where two parts of a body touch in a point.
+    /// Whether a half edge leaves a corner of the old body that nobody went
+    /// around from there. It stays as it is, also when another part of the body
+    /// that touches this one in the same point moves away.
+    fn is_untouched(&self, h: u32) -> bool {
+        let link = &self.edges[(h / 2) as usize];
+        link.live && link.id.is_some() && !self.half[h as usize].seen
+    }
+
+    /// Corners that the edit moves or removes, and that other edges end in as
+    /// well. That happens where two parts of a body touch in a point.
     fn corners_in_use(&self) -> SmallVec<[VertId; 4]> {
         let mut out = SmallVec::new();
         let mut region = Aabb::EMPTY;
@@ -87,6 +100,12 @@ impl Web<'_> {
             return out;
         }
         ids.sort_unstable();
+        for h in (0..self.half.len() as u32).filter(|&h| self.is_untouched(h)) {
+            let v = self.start(h);
+            if v != NONE && ids.binary_search(&self.verts[v as usize].id).is_ok() {
+                out.push(self.verts[v as usize].id);
+            }
+        }
         let region = region.grow(TOL);
         self.body.index.overlapping(self.body, &region, |f| {
             let patch = self.find_face(f).map(|i| &self.faces[i as usize]);
@@ -107,7 +126,7 @@ impl Web<'_> {
     }
 
     /// Returns for every edge whether anything about it is new.
-    fn put_edges(&mut self, out: &mut Body) -> Vec<bool> {
+    fn put_edges(&mut self, out: &mut Body, shared: &[(u32, VertId)]) -> Vec<bool> {
         let mut new = vec![false; self.edges.len()];
         for (e, fresh) in new.iter_mut().enumerate() {
             let link = &self.edges[e];
@@ -119,14 +138,19 @@ impl Web<'_> {
                 continue;
             }
             let h = 2 * e as u32;
-            let v =
-                link.v.map(|v| if v == NONE { VertId::NONE } else { self.verts[v as usize].id });
+            let old = self.body.get_edge(link.id);
+            let v = [0, 1].map(|d| match link.v[d] {
+                NONE => VertId::NONE,
+                v => match shared.iter().find(|x| x.0 == v) {
+                    Some(x) if self.is_untouched(h + 1 - d as u32) => x.1,
+                    _ => self.verts[v as usize].id,
+                },
+            });
             let geom = link.geom.clone().unwrap_or_else(|| link.base.clone());
             let side = |h: u32, old: Option<FaceId>| match self.half[h as usize].face {
                 NONE => old.expect("a new edge has two faces"),
                 _ => self.faces[self.left(h) as usize].id,
             };
-            let old = self.body.get_edge(link.id);
             let was = |fwd: bool| old.map(|o| o.mate(!fwd).face);
             let uses: SmallVec<[EdgeUse; 2]> = smallvec![
                 EdgeUse { face: side(h + 1, was(true)), fwd: true },
@@ -153,7 +177,8 @@ impl Web<'_> {
         let mut remade = vec![false; n];
         let mut touched = vec![false; n];
         for (e, link) in self.edges.iter().enumerate().filter(|(e, _)| new[*e]) {
-            let mut b = if link.fresh { Aabb::EMPTY } else { link.base.bbox };
+            // An edge that was joined with others has lost its first geometry.
+            let mut b = self.body.get_edge(link.id).map_or(Aabb::EMPTY, |e| e.geom.bbox);
             if let Some(g) = link.geom.as_ref().filter(|_| link.live) {
                 b = b.union(g.bbox);
             }

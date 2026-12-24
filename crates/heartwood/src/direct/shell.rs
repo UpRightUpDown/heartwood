@@ -57,13 +57,18 @@ pub fn shell_with(
             return Err(DirectError::Opening(f));
         }
     }
-    if !opens_plainly(body, open, &is_open) {
-        // When two lumps of the result touch along an edge, it has four uses,
-        // which a body cannot hold.
-        let cut = subtract(&outer, &inner).ok().filter(|b| check(b, 1e-6).is_ok());
-        return cut.ok_or(DirectError::Opening(open[0]));
-    }
-    let (shell, touched) = Join { inner: &inner, open: &is_open, out: outer.clone() }.run()?;
+    let plain = opens_plainly(body, open, &is_open);
+    let join = || Join { inner: &inner, open: &is_open, out: outer.clone() }.run();
+    let (shell, touched) = match plain.then(join) {
+        Some(Ok(x)) => x,
+        Some(Err(e)) if !matches!(e, DirectError::Opening(_)) => return Err(e),
+        _ => {
+            // When two lumps of the result touch along an edge, it has four
+            // uses, which a body cannot hold.
+            let cut = subtract(&outer, &inner).ok().filter(|b| check(b, 1e-6).is_ok());
+            return cut.ok_or(DirectError::Opening(open[0]));
+        }
+    };
     // Both skins are sound by themselves, so what is left are the rims and
     // places where one skin runs into the other.
     let first = outer.faces.capacity() as u32;
@@ -171,7 +176,7 @@ impl Join<'_> {
         open.sort_unstable();
         let skin = touched.len();
         for id in open {
-            self.rim(id, turned(inner.face(id)), &cut, &mut touched);
+            self.rim(id, turned(inner.face(id)), &cut, &mut touched)?;
         }
         for id in cut.keys() {
             self.out.remove_edge(*id);
@@ -208,7 +213,7 @@ impl Join<'_> {
         inner: Vec<Vec<Fin>>,
         cut: &HashMap<EdgeId, Vec<EdgeId>>,
         touched: &mut Vec<(FaceId, Aabb)>,
-    ) {
+    ) -> Result<()> {
         let old = self.out.faces.get(id.0).expect("an open face").clone();
         let mut loops: Vec<Loop> = Vec::new();
         // Fins that have to be put in order again, by the corner they leave.
@@ -239,7 +244,11 @@ impl Join<'_> {
         }
         let mut leave: HashMap<VertId, Fin> = HashMap::with_capacity(parts.len());
         for x in &parts {
-            leave.insert(self.out.edge(x.edge).v[!x.fwd as usize], *x);
+            let v = self.out.edge(x.edge).v[!x.fwd as usize];
+            if leave.insert(v, *x).is_some() {
+                // Two parts of the outline touch in this corner.
+                return Err(DirectError::Opening(id));
+            }
         }
         for x in parts {
             let start = self.out.edge(x.edge).v[!x.fwd as usize];
@@ -258,7 +267,7 @@ impl Join<'_> {
         }
         if loops.is_empty() {
             self.out.faces.remove(id.0);
-            return;
+            return Ok(());
         }
         // The rim around a hole is a face of its own, and where neighbours are
         // open too, only separate strips may be left.
@@ -293,6 +302,7 @@ impl Join<'_> {
             };
             touched.push((to, self.out.face_bbox(to)));
         }
+        Ok(())
     }
 
     /// Corners of edges that were cut may not be used any more.

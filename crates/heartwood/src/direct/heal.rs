@@ -6,6 +6,7 @@
 //! at the gap are drawn together to one corner, in the order they have around
 //! it, and that corner is then split into proper ones.
 
+use super::change::Change;
 use super::solve::{CUSP, NEAR, SHORT};
 use super::web::{NONE, Star, UNSEEN, Web};
 use super::{DirectError, Result};
@@ -31,7 +32,7 @@ pub(super) struct Wound {
     pub kept: Vec<u32>,
     /// Edges that have to be placed again.
     pub stale: Vec<u32>,
-    /// The faces next to edges that shrank to nothing, and the signs of these.
+    /// The faces next to edges that shrank to nothing, and their signs.
     gone: Vec<([u32; 2], i8)>,
 }
 
@@ -243,9 +244,7 @@ impl Web<'_> {
                         again = true;
                     }
                     [_, _] if w.kept.contains(&f) => {}
-                    [h, k]
-                        if !more && h != k ^ 1 && (has_to || self.thin(w, h / 2, k / 2, lo, s)) =>
-                    {
+                    [h, k] if !more && h != k ^ 1 && (has_to || self.thin(w, h / 2, k / 2, lo)) => {
                         self.zip(w, h, k, lo, s)?;
                         again = true;
                     }
@@ -269,28 +268,51 @@ impl Web<'_> {
         }
     }
 
-    /// Whether a face between two edges has no width. The corners may have been
-    /// taken apart already, so this looks at the edges as they were.
-    fn thin(&self, w: &Wound, a: u32, b: u32, lo: f64, s: f64) -> bool {
-        let open = |v: u32| v != NONE && !self.verts[v as usize].live;
-        let look = |e: u32| {
-            let link = &self.edges[e as usize];
-            if link.seen.is_some() {
-                return link.seen.clone();
-            }
-            if !link.v.into_iter().any(open) {
-                return self.geom_at(e, s);
-            }
-            let ends = [0, 1].map(|i| {
-                let h = 2 * e + 1 - i as u32;
-                match link.v[i] {
-                    v if open(v) => w.loose.iter().rfind(|x| x.0 == h).map(|x| x.1),
-                    v => self.vertex_at(v, lo),
-                }
-            });
-            self.edge_at(e, lo, ends).ok().map(Arc::new)
-        };
+    /// Whether a face between two edges has no width.
+    fn thin(&self, w: &Wound, a: u32, b: u32, lo: f64) -> bool {
+        let look = |e: u32| self.look_back(w, e, lo);
         matches!((look(a), look(b)), (Some(g), Some(h)) if close_by(&g, &h))
+    }
+
+    /// An edge as it was at `lo`. Its corners may have been taken apart since.
+    fn look_back(&self, w: &Wound, e: u32, lo: f64) -> Option<Arc<EdgeGeom>> {
+        let open = |v: u32| v != NONE && !self.verts[v as usize].live;
+        let link = &self.edges[e as usize];
+        if link.seen.is_some() {
+            return link.seen.clone();
+        }
+        if !link.v.into_iter().any(open) {
+            return self.geom_at(e, lo);
+        }
+        let ends = [0, 1].map(|i| {
+            let h = 2 * e + 1 - i as u32;
+            match link.v[i] {
+                v if open(v) => w.loose.iter().rfind(|x| x.0 == h).map(|x| x.1),
+                v => self.vertex_at(v, lo),
+            }
+        });
+        self.edge_at(e, lo, ends).ok().map(Arc::new)
+    }
+
+    /// Whether two faces that lie on each other had the same outline.
+    fn same_outline(&self, w: &Wound, f: u32, g: u32, lo: f64) -> bool {
+        if self.has_more(f) || self.has_more(g) {
+            return false;
+        }
+        let [a, b] = [f, g].map(|f| -> Option<Vec<Arc<EdgeGeom>>> {
+            let sides = self.sides(&[f]);
+            sides.iter().flat_map(|x| &x.1).map(|&h| self.look_back(w, h / 2, lo)).collect()
+        });
+        let (Some(a), Some(b)) = (a, b) else { return false };
+        let within = |a: &[Arc<EdgeGeom>], b: &[Arc<EdgeGeom>]| {
+            a.iter().all(|g| {
+                [0.2, 0.4831, 0.9].iter().all(|x| {
+                    let p = g.curve.eval(g.t0 + x * (g.t1 - g.t0));
+                    b.iter().any(|h| h.nearest(p).1 < NEAR)
+                })
+            })
+        };
+        within(&a, &b) && within(&b, &a)
     }
 
     /// Gives every group of loose half edges a corner of its own.
@@ -343,7 +365,8 @@ impl Web<'_> {
     }
 
     /// Two faces back to back have nothing left between them. Takes away one of
-    /// them or both, whichever the faces around them can close.
+    /// them, or both when they cover each other, whichever the faces around them
+    /// can close.
     fn part_sheets(&mut self, w: &mut Wound, lo: f64, s: f64) -> Result<()> {
         let mut i = 0;
         while i < w.stale.len() {
@@ -369,6 +392,8 @@ impl Web<'_> {
             }
             let (web, more) = match one {
                 Some(c) => c,
+                // The roof of a pocket is only a part of the face above it.
+                None if !self.same_outline(w, f, g, lo) => return Err(self.unhealed(f)),
                 None => self.healed(&[f, g], lo, s)?,
             };
             *self = web;
@@ -722,25 +747,13 @@ impl Web<'_> {
             }
             new
         });
-        // Past the place where an edge shrank to nothing, its line goes on with
-        // the faces the other way round. That is right for two steps that slide
-        // past each other, whose sides are parallel and never meet. Where the
-        // other two faces can share an edge, it is a corner turned inside out.
-        let returns = |c: &Cut| {
-            let pair = [c.pair.0, c.pair.1].map(|i| faces[i as usize]);
-            w.gone.iter().any(|(old, sign)| {
-                let old = old.map(|f| self.root(f));
-                (old == pair || old == [pair[1], pair[0]]) && *sign == -c.sign
-            })
-        };
-        let (turned, plain): (Vec<&Split>, Vec<&Split>) = found
-            .iter()
-            .partition(|x| x.cuts.iter().any(|c| c.from.dist(c.to) > SHORT && returns(c)));
-        let mut good: Option<(Self, Wound)> = None;
-        for (i, split) in plain.iter().chain(&turned).copied().enumerate() {
-            if i == plain.len() && good.is_some() {
-                break;
-            }
+        found.retain(|x| !knot.crosses(x));
+        let signs: SmallVec<[i8; 8]> =
+            star.iter().map(|&h| self.edges[(h / 2) as usize].sign).collect();
+        let saddle = n == 4 && is_saddle([signs[0], signs[1], signs[2], signs[3]]);
+        let next = self.next_edge(w, &faces, |i| knot.normal(i, from));
+        let mut good: Vec<(Self, Wound, i8)> = Vec::new();
+        for split in found.iter().copied() {
             let mut c = self.clone();
             let mut cw = w.clone();
             let old = cw.stale.len();
@@ -749,15 +762,62 @@ impl Web<'_> {
             if found.len() > 1 && c.settle_at(&mut own, s).is_err() {
                 continue;
             }
-            if good.is_some() {
-                return Err(DirectError::Ambiguous(self.faces[faces[0] as usize].id));
-            }
-            good = Some((c, cw));
+            good.push((c, cw, split.cuts.first().map_or(0, |c| c.sign)));
         }
-        let (c, cw) = good.ok_or(lost)?;
+        if n == 4 && (good.len() > 1 || saddle) {
+            match next {
+                Next::Sign(sign) => good.retain(|x| x.2 == sign),
+                Next::Back if good.len() < 2 => {}
+                _ => return Err(DirectError::Ambiguous(self.faces[faces[0] as usize].id)),
+            }
+        }
+        if good.len() > 1 {
+            return Err(DirectError::Ambiguous(self.faces[faces[0] as usize].id));
+        }
+        let (c, cw, _) = good.pop().ok_or(lost)?;
         *self = c;
         *w = cw;
         Ok(())
+    }
+
+    /// What is known about the edge that divides a corner of four faces.
+    ///
+    /// The two ways to divide it differ by a small tetrahedron between the four
+    /// surfaces, and the body before the edit does not say whether that is a
+    /// part of it. When all faces are offset outwards it is not, because it lies
+    /// farther from the old body than they moved. The same goes for the space
+    /// around the body when all are offset inwards. In any other edit the
+    /// surfaces keep their roles: where two parts overlap, they still do, and
+    /// where two pockets overlap, they do as well. Then the new edge is convex
+    /// or concave like the one that vanished, and lies between the other two
+    /// faces. When those are the ends of two steps that slide past each other,
+    /// they do not meet, and the old edge comes back turned over.
+    fn next_edge(&self, w: &Wound, faces: &[u32], normal: impl Fn(usize) -> Vec3) -> Next {
+        let [a, b, c, d] = *faces else { return Next::Unclear };
+        let grows = |f: u32, by: f64| match self.faces[f as usize].change {
+            Change::Offset(d) => d * by > 0.0,
+            _ => false,
+        };
+        for sign in [-1, 1] {
+            if faces.iter().all(|&f| grows(f, -sign as f64)) {
+                return Next::Sign(sign);
+            }
+        }
+        for &(sides, sign) in w.gone.iter().rev().filter(|x| x.1.abs() == 1) {
+            let [f, g] = sides.map(|f| self.root(f));
+            let others = match [f, g] {
+                x if x == [a, c] || x == [c, a] => [1, 3],
+                x if x == [b, d] || x == [d, b] => [0, 2],
+                _ => continue,
+            };
+            let [n, m] = others.map(&normal);
+            return match n.dot(m) {
+                _ if n.cross(m).norm() < 1e-6 => Next::Back,
+                x if x < -0.9 => Next::Unclear,
+                _ => Next::Sign(sign),
+            };
+        }
+        Next::Unclear
     }
 
     /// Carries out a split of a corner.
@@ -803,6 +863,21 @@ impl Web<'_> {
             }
         }
     }
+}
+
+/// How the edge that divides a corner of four faces has to be.
+#[derive(Clone, Copy, Debug)]
+enum Next {
+    Sign(i8),
+    /// The edge that vanished is the only one there can be.
+    Back,
+    Unclear,
+}
+
+/// Whether convex and concave edges take turns around a corner of four faces.
+/// Only then both ways to divide the corner go with the faces around it.
+pub(super) fn is_saddle([a, b, c, d]: [i8; 4]) -> bool {
+    a == c && b == d && a == -b && a.abs() == 1
 }
 
 /// Whether two edges cover the same line.
@@ -931,6 +1006,44 @@ impl Knitting<'_, '_> {
             out.push((sign, Some(z)));
         }
         out
+    }
+
+    /// Whether two sides of a face run through each other on their way out of a
+    /// split corner. Every corner is sound by itself then, but the face between
+    /// them is turned over.
+    fn crosses(&self, split: &Split) -> bool {
+        let n = self.faces.len();
+        (0..n).any(|i| {
+            let has = |t: &[u8; 3], k: usize| t.contains(&(k as u8));
+            if split.cuts.iter().filter(|c| c.pair.0 == i as u8 || c.pair.1 == i as u8).count() != 1
+            {
+                return false;
+            }
+            // The side shared with the face before this one, and with the next.
+            let side = |k: usize, l: usize, r: usize| {
+                let p = split.tris.iter().find(|t| has(&t.0, l) && has(&t.0, r))?.1;
+                let h = self.star[k];
+                let way = match self.web.edges[(h / 2) as usize].sign {
+                    0 => self.web.leaving(h),
+                    CUSP => return None,
+                    sign => self.normal(l, p).cross(self.normal(r, p)) * sign as f64,
+                };
+                Some((p, way.try_unit()?))
+            };
+            let j = (i + 1) % n;
+            let (Some((p, a)), Some((q, b))) = (side(i, i, (i + n - 1) % n), side(j, j, i)) else {
+                return false;
+            };
+            let w = q - p;
+            let m = self.normal(i, p);
+            let across = m.dot(a.cross(b));
+            if across.abs() < 1e-6 || w.norm() <= SHORT {
+                return false;
+            }
+            // How far along the two sides it is to the place where they meet.
+            let far = [m.dot(w.cross(b)) / across, m.dot(w.cross(a)) / across];
+            far.iter().all(|x| (1e-3..30.0).contains(&(x / w.norm())))
+        })
     }
 
     /// Whether the signs of the three edges of a corner go with its normals.

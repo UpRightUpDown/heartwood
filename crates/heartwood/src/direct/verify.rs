@@ -20,6 +20,7 @@ use crate::topo::{
 };
 use smallvec::{SmallVec, smallvec};
 use std::cell::{Cell, OnceCell};
+use std::collections::{HashMap, VecDeque};
 use std::f64::consts::TAU;
 use std::ops::Range;
 use std::sync::Arc;
@@ -56,6 +57,18 @@ impl Touched {
                 && (self.remade
                     || self.moved.len() > 8
                     || self.moved.iter().any(|m| m.1.overlaps(b)))
+    }
+
+    /// Box of everything between the old place of the face and the new one.
+    fn swept(&self, old: Option<&Body>, b: &Body) -> Aabb {
+        let mut out = self.region;
+        if self.whole {
+            out = out.union(b.face_bbox(self.id));
+            if let Some(old) = old.filter(|old| old.get_face(self.id).is_some()) {
+                out = out.union(old.face_bbox(self.id));
+            }
+        }
+        out
     }
 
     fn has_moved(&self, e: EdgeId) -> bool {
@@ -225,7 +238,16 @@ pub(super) fn verify(
             })
         };
         if t.whole {
-            near(b.face_bbox(t.id));
+            // A shell that the face went past does not touch it now.
+            let now = b.face_bbox(t.id).grow(TOL);
+            b.index.overlapping(b, &t.swept(old, b).grow(TOL), |g| {
+                if g != t.id {
+                    if b.face_bbox(g).overlaps(&now) {
+                        pairs.push((t.id.min(g), t.id.max(g)));
+                    }
+                    close.push(g);
+                }
+            });
         } else if t.remade || t.moved.len() > 8 {
             near(t.region);
         } else {
@@ -883,11 +905,21 @@ fn shells_stay(old: &Body, b: &Body, touched: &[&Touched], close: &[FaceId]) -> 
             out.extend(b.edge(fin.edge).uses.iter().map(|u| u.face));
         }
     };
+    // A shell can be inside out when the part it was in has shrunk to nothing
+    // and it has not.
+    let is_right = |shell: &[FaceId]| {
+        let volume: f64 = shell.iter().map(|&f| face_mass(b, f).volume).sum();
+        let hollow = shell.len() < b.face_count() && is_within(b, shell) == Some(true);
+        (volume > 0.0) != hollow
+    };
+    if remade && let Some(part) = parts(b, touched).iter().find(|x| !is_right(x)) {
+        return Err(Fault::Shell(part[0]));
+    }
     // Faces known to belong to a shell that is only partly new.
     let mut rooted: std::collections::HashSet<FaceId> = Default::default();
     let mut region = Aabb::EMPTY;
     for t in touched {
-        region = region.union(t.region);
+        region = region.union(t.swept(Some(old), b));
     }
     let region = region.grow(TOL);
     let mut suspects: Vec<Vec<FaceId>> = Vec::new();
@@ -923,14 +955,8 @@ fn shells_stay(old: &Body, b: &Body, touched: &[&Touched], close: &[FaceId]) -> 
             i += 1;
         }
         let all = shell.len() == b.face_count();
-        if remade {
-            // Faces are gone. What is left of a shell can be inside out, when
-            // the part has shrunk to nothing and its hollows have not.
-            let volume: f64 = shell.iter().map(|&f| face_mass(b, f).volume).sum();
-            let hollow = !all && is_within(b, &shell) == Some(true);
-            if (volume > 0.0) == hollow {
-                return Err(if all { Fault::Nothing } else { Fault::Shell(start) });
-            }
+        if remade && !is_right(&shell) {
+            return Err(if all { Fault::Nothing } else { Fault::Shell(start) });
         }
         if all {
             return Ok(());
@@ -946,6 +972,81 @@ fn shells_stay(old: &Body, b: &Body, touched: &[&Touched], close: &[FaceId]) -> 
         }
     }
     Ok(())
+}
+
+/// The shells with touched faces, when there is more than one of them. The edit
+/// may have taken away what was between them.
+///
+/// The search goes out from all touched faces at the same time, one edge after
+/// the other, and stops when they are all connected. That is soon, because they
+/// are close to each other.
+fn parts(b: &Body, touched: &[&Touched]) -> Vec<Vec<FaceId>> {
+    struct Part {
+        faces: Vec<FaceId>,
+        /// Faces with neighbours to look at, and how far that has come.
+        open: VecDeque<(FaceId, usize, usize)>,
+    }
+    let mut parts: Vec<Part> = Vec::with_capacity(touched.len());
+    let mut of: HashMap<FaceId, usize> = HashMap::with_capacity(4 * touched.len());
+    for t in touched {
+        of.insert(t.id, parts.len());
+        parts.push(Part { faces: vec![t.id], open: [(t.id, 0, 0)].into() });
+    }
+    // The part that each part became a part of.
+    let mut into: Vec<usize> = (0..parts.len()).collect();
+    let root = |into: &[usize], mut i: usize| {
+        while into[i] != i {
+            i = into[i];
+        }
+        i
+    };
+    let mut done: Vec<usize> = Vec::new();
+    let mut active: Vec<usize> = (0..parts.len()).collect();
+    while active.len() > 1 || !done.is_empty() && !active.is_empty() {
+        for &i in &active {
+            if into[i] != i {
+                continue;
+            }
+            let Some(&(f, l, k)) = parts[i].open.front() else { continue };
+            let loops = &b.face(f).loops;
+            let Some(x) = loops.get(l).and_then(|l| l.get(k)) else {
+                parts[i].open.pop_front();
+                if l + 1 < loops.len() {
+                    parts[i].open.push_front((f, l + 1, 0));
+                }
+                continue;
+            };
+            parts[i].open[0].2 += 1;
+            let g = b.edge(x.edge).mate(x.fwd).face;
+            match of.get(&g).map(|&j| root(&into, j)) {
+                None => {
+                    of.insert(g, i);
+                    parts[i].faces.push(g);
+                    parts[i].open.push_back((g, 0, 0));
+                }
+                Some(j) if j != i => {
+                    let (to, from) =
+                        if parts[i].faces.len() < parts[j].faces.len() { (j, i) } else { (i, j) };
+                    into[from] = to;
+                    let Part { faces, open } = std::mem::replace(
+                        &mut parts[from],
+                        Part { faces: vec![], open: [].into() },
+                    );
+                    parts[to].faces.extend(faces);
+                    parts[to].open.extend(open);
+                }
+                _ => {}
+            }
+        }
+        active.retain(|&i| {
+            let whole = into[i] == i && parts[i].open.is_empty();
+            if whole {
+                done.push(i);
+            }
+            into[i] == i && !whole
+        });
+    }
+    done.into_iter().map(|i| std::mem::take(&mut parts[i].faces)).collect()
 }
 
 /// Whether the shell with these faces, some of which may be gone, lies within

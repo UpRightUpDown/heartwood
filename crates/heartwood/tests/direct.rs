@@ -505,6 +505,157 @@ fn try_seed(seed: u64, tally: &mut Tally) {
     }
 }
 
+/// One of the shapes a part is made of. `axis` counts x, y and z.
+#[derive(Clone, Debug)]
+enum Shape {
+    Block { p: Point, size: [f64; 3] },
+    Round { p: Point, axis: usize, r: [f64; 2], h: f64 },
+}
+
+impl Shape {
+    fn random(r: &mut Dice, within: Option<&Aabb>) -> Shape {
+        let Some(bb) = within else {
+            let size = [r.length(16.0, 40.0), r.length(16.0, 40.0), r.length(6.0, 24.0)];
+            if r.below(3) > 0 {
+                return Shape::Block { p: Vec3::ZERO, size };
+            }
+            let (a, b) = (r.length(8.0, 16.0), r.length(4.0, 16.0));
+            let r = if r.below(2) == 0 { [a, a] } else { [a, b] };
+            return Shape::Round { p: Vec3::ZERO, axis: 2, r, h: size[2] };
+        };
+        let s = bb.size();
+        let mut at = |a: f64, w: f64| a + w * r.in_range(-0.1, 0.9);
+        let p = vec3(at(bb.min.x, s.x), at(bb.min.y, s.y), at(bb.min.z, s.z));
+        if r.below(2) == 0 {
+            let size = [r.length(2.0, 12.0), r.length(2.0, 12.0), r.length(2.0, 30.0)];
+            return Shape::Block { p, size };
+        }
+        let (a, b) = (r.length(1.0, 6.0), r.length(1.0, 6.0));
+        let ends = if r.below(2) == 0 { [a, a] } else { [a, b] };
+        Shape::Round { p, axis: r.below(3), r: ends, h: r.length(4.0, 24.0) }
+    }
+
+    fn body(&self) -> Body {
+        match *self {
+            Shape::Block { p, size: [x, y, z] } => block_between(p, p + vec3(x, y, z)),
+            Shape::Round { p, axis, r: [a, b], h } => {
+                let f = Frame::from_z(p, [Vec3::X, Vec3::Y, Vec3::Z][axis]);
+                if a == b { cylinder(&f, a, h) } else { cone(&f, a, b, h) }
+            }
+        }
+    }
+
+    /// The shape with one of its sides moved outwards by `d`.
+    fn with_side_moved(&self, side: usize, d: f64) -> Option<Shape> {
+        let mut s = self.clone();
+        let axes = [Vec3::X, Vec3::Y, Vec3::Z];
+        let sizes = match &mut s {
+            Shape::Block { p, size } => {
+                size[side % 3] += d;
+                if side >= 3 {
+                    *p = *p - axes[side % 3] * d;
+                }
+                *size
+            }
+            Shape::Round { p, axis, r, h } => {
+                let slope = (r[1] - r[0]) / *h;
+                match side % 3 {
+                    0 => {
+                        *p = *p - axes[*axis] * d;
+                        r[0] -= slope * d;
+                        *h += d;
+                    }
+                    1 => {
+                        r[1] += slope * d;
+                        *h += d;
+                    }
+                    _ => r.iter_mut().for_each(|r| *r += d * (1.0 + slope * slope).sqrt()),
+                }
+                [r[0], r[1], *h]
+            }
+        };
+        sizes.iter().all(|&x| x > 0.1).then_some(s)
+    }
+}
+
+/// Puts shapes together, with cavities and loose pieces if that is what comes
+/// out. `None` when nothing is left or the result is not sound.
+fn assembled(shapes: &[(Shape, bool)]) -> Option<Body> {
+    let mut b = shapes[0].0.body();
+    for (s, adds) in &shapes[1..] {
+        b = if *adds { union(&b, &s.body()) } else { subtract(&b, &s.body()) }.ok()?;
+    }
+    (!b.is_empty() && check(&b, 1e-6).is_ok() && audit_body(&b).is_ok()).then_some(b)
+}
+
+/// Whether two bodies have as many faces on each surface.
+fn same_surfaces(a: &Body, b: &Body) -> bool {
+    let on = |b: &Body, g: &Face| {
+        b.faces().filter(|(_, f)| same_carrier(&f.surface, &g.surface)).count()
+    };
+    a.faces().all(|(_, g)| on(a, g) == on(b, g))
+}
+
+/// Moves one side of one of two shapes that a part is made of. Building the
+/// part from the other shape gives the same body, unless something comes to
+/// light that the faces of the part do not show. Then the two mostly differ in
+/// how many faces there are on some surface as well.
+fn try_shape(seed: u64, tally: &mut Tally) {
+    let mut r = Dice(Rng::new(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ 0x51DE));
+    // With more shapes, too much of them is hidden inside the others.
+    let first = Shape::random(&mut r, None);
+    let second = Shape::random(&mut r, Some(&first.body().bbox()));
+    let shapes = [(first, true), (second, r.below(2) == 0)];
+    let Some(b) = assembled(&shapes) else { return };
+    if std::env::var_os("DIRECT_SHOW").is_some() {
+        println!("SHOW {shapes:?}");
+        show(&b);
+    }
+    for _ in 0..8 {
+        let (i, side, d) = (r.below(shapes.len()), r.below(6), r.in_range(-6.0, 6.0));
+        let Some(moved) = shapes[i].0.with_side_moved(side, d) else { continue };
+        let surfaces = |s: &Shape| -> Vec<_> {
+            s.body().faces().map(|f| f.1.surface.clone()).collect::<Vec<_>>()
+        };
+        let (old, new) = (surfaces(&shapes[i].0), surfaces(&moved));
+        let Some(from) = old.iter().find(|x| !new.iter().any(|y| same_carrier(x, y))) else {
+            continue;
+        };
+        let faces: Vec<(FaceId, f64)> = b
+            .faces()
+            .filter(|f| same_carrier(&f.1.surface, from))
+            .map(|f| (f.0, if shapes[i].1 { d } else { -d }))
+            .collect();
+        let shared = shapes
+            .iter()
+            .enumerate()
+            .any(|(j, s)| j != i && surfaces(&s.0).iter().any(|x| same_carrier(x, from)));
+        if faces.is_empty() || shared {
+            continue;
+        }
+        let mut list = shapes.clone();
+        list[i].0 = moved;
+        let what = format!("seed {seed}, shape {i}, side {side} by {d}, faces {faces:?}");
+        let Ok(c) = tally.run("side of a shape", seed, || offset_faces(&b, &faces)) else {
+            continue;
+        };
+        if std::env::var_os("DIRECT_SHOW").is_some() {
+            println!("SHOW {what}");
+            show(&c);
+        }
+        sound(&c, &what);
+        let Some(want) = assembled(&list) else { continue };
+        let (v, w) = (mass::volume(&want), mass::volume(&c));
+        let same = (v - w).abs() < 1e-9 * (1.0 + v);
+        let alike = tight(&want) == tight(&c) && same_surfaces(&want, &c);
+        assert!(same || !alike, "{what}: volume {w}, not {v}");
+        *tally.done.entry(if same { "as built" } else { "not as built" }).or_default() += 1;
+        if !same && std::env::var_os("DIRECT_VERBOSE").is_some() {
+            println!("OTHER {what}: volume {w}, not {v}, {:?} {:?}", tight(&c), tight(&want));
+        }
+    }
+}
+
 /// Prints a body, for looking into a single seed.
 fn show(b: &Body) {
     use heartwood::geom::Surface;
@@ -542,18 +693,27 @@ fn first_axis(b: &Body, up: Vec3) -> Vec3 {
 }
 
 /// Parts that once went wrong. They are tried every time.
-const HARD: [u64; 31] = [
+const HARD: [u64; 39] = [
     676, 995, 1023, 1043, 1161, 1576, 1966, 1977, 2402, 2647, 2718, 3066, 3276, 4293, 4625, 5060,
     6079, 6189, 7598, 8883, 9528, 9785, 11393, 20529, 22270, 24480, 27976, 28233, 29641, 30488,
-    45276,
+    45276, 56393, 56799, 63338, 64974, 65347, 69338, 69462, 76043,
 ];
 
 #[test]
 fn direct_edits_of_random_parts() {
+    try_all(&HARD, try_seed);
+}
+
+#[test]
+fn a_side_of_a_shape_moves_as_if_built_that_way() {
+    try_all(&[], try_shape);
+}
+
+fn try_all(hard: &[u64], one: fn(u64, &mut Tally)) {
     let get =
         |name: &str, or: u64| std::env::var(name).ok().and_then(|s| s.parse().ok()).unwrap_or(or);
     let (first, n) = (get("DIRECT_FIRST", 0), get("DIRECT_SEEDS", 150));
-    let hard = if first == 0 { &HARD[..] } else { &[] };
+    let hard = if first == 0 { hard } else { &[] };
     let seeds: Vec<u64> =
         (first..first + n).chain(hard.iter().copied().filter(|&s| s >= n)).collect();
     let next = AtomicUsize::new(0);
@@ -563,7 +723,7 @@ fn direct_edits_of_random_parts() {
             let Some(&seed) = seeds.get(next.fetch_add(1, Ordering::Relaxed)) else {
                 return (tally, failed);
             };
-            let run = std::panic::AssertUnwindSafe(|| try_seed(seed, &mut tally));
+            let run = std::panic::AssertUnwindSafe(|| one(seed, &mut tally));
             if let Err(e) = std::panic::catch_unwind(run) {
                 let why = e.downcast_ref::<String>().cloned();
                 let why = why.or_else(|| e.downcast_ref::<&str>().map(|s| s.to_string()));
