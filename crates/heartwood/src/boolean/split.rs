@@ -249,7 +249,9 @@ fn split_face(ar: &Arrangement, f: usize) -> Result<SmallVec<[Frag; 1]>, Boolean
             groups[k - 1]
         } else {
             let near = !plane || near_hole(&af.chart.loops[i as usize].bbox);
-            let p = af.chart.loops[i as usize].clear_point().filter(|_| near);
+            // A plate can have thousands of loops far from the cut, so nothing is
+            // worked out for them.
+            let p = if near { af.chart.loops[i as usize].clear_point() } else { None };
             p.and_then(|p| chart.loop_below(p)).map_or(rest, |l| groups[l as usize])
         };
         frags[slot[g as usize] as usize].old.push(i);
