@@ -365,7 +365,15 @@ impl Job<'_> {
             }
             break;
         }
-        if self.pokes_out(&s, &star) {
+        // On the other side of a notch the edge can go on, as another edge that
+        // nobody asked to blend.
+        let goes_on = |&e: &EdgeId| {
+            let g = &self.body.edge(e).geom;
+            let c = &s.geom.curve;
+            let on = |p: Point| c.eval(c.project(p, s.geom.t0)).dist(p) <= TOL;
+            on(g.start()) && on(g.mid()) && on(g.end())
+        };
+        if star.gone_edges.iter().any(goes_on) || self.pokes_out(&s, &star) {
             return Err(narrow);
         }
         let m = hits.len();

@@ -191,6 +191,24 @@ fn a_notch_deeper_than_the_round() {
     sound(&round(&b, &e, 0.5).unwrap());
 }
 
+/// The same rim on both sides of a notch. A chamfer that is wider than the
+/// notch would run on along the other piece.
+#[test]
+fn an_edge_that_goes_on_behind_a_notch() {
+    let b = block(&Frame::WORLD, vec3(21.0, 28.0, 4.0));
+    let hole = cylinder(&Frame::WORLD.at(vec3(21.0, 7.0, -1.0)), 1.0, 6.0);
+    let b = subtract(&b, &hole).unwrap();
+    let rim = edges_where(&b, |p| p.x == 21.0 && p.z == 4.0);
+    assert_eq!(rim.len(), 2);
+    for d in [2.0, 4.0] {
+        let c = Chamfer::Equal(d);
+        assert!(matches!(cut(&b, &rim[..1], c), Err(BlendError::TooLarge { .. })));
+        assert!(matches!(round(&b, &rim[1..], d), Err(BlendError::TooLarge { .. })));
+    }
+    sound(&cut(&b, &rim[..1], Chamfer::Equal(0.8)).unwrap());
+    sound(&cut(&b, &rim, Chamfer::Equal(0.8)).unwrap());
+}
+
 /// A tunnel that touches an upright edge in one point. The parts of the body
 /// above and below that point share a vertex, and only one part changes.
 #[test]

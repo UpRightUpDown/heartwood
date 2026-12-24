@@ -312,6 +312,7 @@ fn run(seed: u64) -> Ran {
     match audit_body(&c) {
         // The boolean before it went wrong.
         Err(AuditFailure::Winding { p, .. }) if !is_whole(winding(&b, p)) => return Ran::Skipped,
+        Err(_) if audit_body(&b).is_err() => return Ran::Skipped,
         Err(e) => panic!("{}: {e}", what()),
         Ok(()) => {}
     }

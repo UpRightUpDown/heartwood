@@ -1,8 +1,8 @@
 //! Bugs in other modules that the random blends ran into. Each test fails for
 //! now. Remove `ignore` once the module is fixed.
 
-use heartwood::audit::winding;
-use heartwood::boolean::subtract;
+use heartwood::audit::{audit_body, winding};
+use heartwood::boolean::{subtract, union};
 use heartwood::geom::Surface;
 use heartwood::intersect::{SurfacePair, curve_surface, intersect_surfaces};
 use heartwood::math::vec::{vec2, vec3};
@@ -62,6 +62,19 @@ fn a_hole_across_another_one_that_touch_on_the_side() {
     // A point inside both holes.
     let w = winding(&b, vec3(6.2, 5.3, 7.4));
     assert!(w.abs() < 1e-6, "winds {w} times");
+}
+
+#[test]
+#[ignore = "boolean: leaves a face without an area"]
+fn a_cut_along_the_line_where_a_tunnel_touches_a_boss() {
+    // The tunnel touches the top of the plate and the top of the boss. The side
+    // of the last block runs through both lines.
+    let b = block(&Frame::WORLD, vec3(20.0, 14.0, 15.0));
+    let boss = cylinder(&Frame::WORLD.at(vec3(5.0, 9.0, 14.0)), 2.0, 3.0);
+    let tunnel = cylinder(&Frame::from_z(vec3(5.0, -1.0, 16.0), Vec3::Y), 1.0, 16.0);
+    let side = block(&Frame::WORLD.at(vec3(5.0, 7.0, 8.0)), vec3(9.0, 8.0, 10.0));
+    let b = subtract(&union(&b, &boss).unwrap(), &tunnel).unwrap();
+    audit_body(&subtract(&b, &side).unwrap()).unwrap();
 }
 
 #[test]
