@@ -4,7 +4,7 @@
 //! `BLEND_CASES=20000 cargo test --release --test blend_random -- --nocapture`
 //! runs more cases and lists why blends were refused.
 
-use heartwood::audit::{Rng, audit_body, winding};
+use heartwood::audit::{AuditFailure, Rng, audit_body, winding};
 use heartwood::blend::{BlendError, Chamfer, chamfer, edge_faces, fillet, smooth_chain};
 use heartwood::boolean::{subtract, union};
 use heartwood::mass::volume;
@@ -308,8 +308,12 @@ fn run(seed: u64) -> Ran {
     if let Err(e) = check(&c, 1e-7) {
         panic!("{}: {e}", what());
     }
-    if let Err(e) = audit_body(&c) {
-        panic!("{}: {e}", what());
+    let is_whole = |w: f64| w.abs().min((w - 1.0).abs()) <= 1e-3;
+    match audit_body(&c) {
+        // The boolean before it went wrong.
+        Err(AuditFailure::Winding { p, .. }) if !is_whole(winding(&b, p)) => return Ran::Skipped,
+        Err(e) => panic!("{}: {e}", what()),
+        Ok(()) => {}
     }
     // Blends of outer edges only take away, and blends of inner edges only add.
     let convex: Vec<bool> = edges.iter().map(|&e| is_convex(&b, e)).collect();
@@ -347,11 +351,10 @@ fn run(seed: u64) -> Ran {
             bb.center() + vec3(s.x * v.x, s.y * v.y, s.z * v.z) * 0.5
         };
         let (x, y) = (winding(&b, p), winding(&c, p));
-        if x.abs().min((x - 1.0).abs()) > 1e-3 {
-            // The boolean before it went wrong.
+        if !is_whole(x) {
             return Ran::Skipped;
         }
-        if y.abs().min((y - 1.0).abs()) > 1e-3 {
+        if !is_whole(y) {
             panic!("{}: winds {y} times around {p:?}", what());
         }
         if (x - y).abs() <= 1e-3 {
