@@ -10,12 +10,12 @@ use smallvec::SmallVec;
 /// and ends at its last one.
 #[derive(Clone, Debug)]
 pub struct NurbsCurve {
-    axis: Axis,
+    pub(super) axis: Axis,
     points: Vec<Hom>,
     /// `degree + 1` control points for each piece between knots.
-    beziers: Vec<Hom>,
+    pub(super) beziers: Vec<Hom>,
     boxes: Vec<Aabb>,
-    bounds: Aabb,
+    pub(super) bounds: Aabb,
     rational: bool,
 }
 
@@ -191,7 +191,7 @@ impl NurbsCurve {
     /// Homogeneous point and derivatives by the parameter.
     #[inline]
     fn jet<const O: usize>(&self, t: f64) -> [Hom; O] {
-        let (k, x, scale) = self.axis.locate(t);
+        let (k, x, scale) = self.axis.place(t, self.rational);
         let m = self.axis.degree + 1;
         let mut h = basis::curve::<O>(m - 1, &self.beziers[k * m..(k + 1) * m], x);
         let mut s = 1.0;
@@ -238,9 +238,11 @@ impl NurbsCurve {
     /// Parameter in `range` of the closest point to `p`.
     ///
     /// Without a hint the search is global. Every piece of the curve is either
-    /// searched or proved to be no closer than the answer, up to a relative
-    /// rounding error of about 1e-14 in the distance. With a hint only the
-    /// nearest minimum downhill from the hint is found.
+    /// searched or proved to be no closer than the answer. The proofs allow for
+    /// rounding, which is about 1e-14 of the distance to the farthest point of
+    /// the piece. Where a piece has very many points at almost the same distance,
+    /// the search ends with a larger margin. With a hint only the nearest minimum
+    /// downhill from the hint is found.
     ///
     /// On a closed curve the range may run past the end of the domain, by up to
     /// one period in all, and the answer lies in the range as given.
@@ -436,7 +438,7 @@ impl NurbsCurve {
     /// The range must lie in the domain.
     fn nets_in(&self, t0: f64, t1: f64, mut f: impl FnMut(usize, Option<&[Hom]>)) {
         let m = self.axis.degree + 1;
-        let (first, _, _) = self.axis.locate(t0);
+        let (first, _, _) = self.axis.place(t0, false);
         for k in first..self.axis.spans() {
             let Some((x0, x1)) = self.axis.overlap(k, t0, t1) else {
                 break;

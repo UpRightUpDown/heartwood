@@ -50,6 +50,11 @@ pub(super) struct Search<'a> {
     /// Periods in `u` and `v`, zero for open directions.
     period: (f64, f64),
     pub best: Foot,
+    /// What the proofs let pass: how far a squared distance may be below that of
+    /// `best`.
+    pub short: f64,
+    /// The same as `short` for the piece that was looked at last.
+    open: f64,
     /// Walks downhill from a parameter to a nearby minimum.
     refine: &'a dyn Fn(f64, f64) -> Foot,
     stack: Vec<Piece>,
@@ -66,6 +71,9 @@ struct Piece {
     u: (f64, f64),
     v: (f64, f64),
 }
+
+/// Rounding error in the squared distance, as a part of its terms.
+pub(super) const RELATIVE: f64 = 64.0 * f64::EPSILON;
 
 /// Bounds on the second derivatives of `F` over a piece, in positions from 0
 /// to 1: the smallest `Fuu` and `Fvv` and the largest `|Fuv|`.
@@ -131,6 +139,8 @@ impl<'a> Search<'a> {
             noise,
             period,
             best,
+            short: 0.0,
+            open: 0.0,
             refine,
             stack: Vec::with_capacity(16),
             nets: Vec::with_capacity(16 * size),
@@ -156,15 +166,17 @@ impl<'a> Search<'a> {
         let mut count = 0u32;
         while let Some(piece) = self.stack.pop() {
             let at = self.nets.len() - size;
-            // What a closer point may be closer by without being looked for
-            // starts at rounding error and doubles every 32 pieces. That
-            // guarantees an end when a piece is so close to a constant distance
-            // that rounding decides every comparison.
-            let slack = (1u64 << (count / 32).min(52)) as f64;
+            // The margin is that of rounding for the first 2048 pieces, which is
+            // more than a patch of degree 15 with a hundred equal minima needs.
+            // Then it doubles every 32 pieces and passes everything after 1472
+            // more. So the search ends even where rounding decides every
+            // comparison.
+            let slack = (1u64 << (count.saturating_sub(2048) / 32).min(52)) as f64;
             count += 1;
             if count > 4096 {
                 // Only reached when coordinates overflow to infinity.
                 self.stack.clear();
+                self.short = f64::INFINITY;
                 return;
             }
             match self.settle(piece, at, slack) {
@@ -179,7 +191,13 @@ impl<'a> Search<'a> {
     /// and where the closest point seems to be, when it cannot.
     fn settle(&mut self, piece: Piece, at: usize, slack: f64) -> Option<(bool, (f64, f64))> {
         let miss = 8.0 * self.noise * slack;
+        // The same in the squared distance.
+        let loss = |best: Foot| {
+            let d = best.d2.sqrt();
+            if d <= miss { best.d2 } else { miss * (2.0 * d - miss) }
+        };
         if self.beyond(at, self.best.d2.sqrt() - miss) {
+            self.short = self.short.max(loss(self.best));
             return None;
         }
         let lerp = |r: (f64, f64), x: f64| r.0 * (1.0 - x) + r.1 * x;
@@ -194,6 +212,7 @@ impl<'a> Search<'a> {
                 self.best = foot;
                 let d = foot.d2.sqrt();
                 if d <= miss || self.beyond(at, d - miss) {
+                    self.short = self.short.max(loss(foot));
                     return None;
                 }
             }
@@ -201,15 +220,15 @@ impl<'a> Search<'a> {
         self.square(at);
         let mut next = None;
         for attempt in 0..3 {
-            // The same as `miss` in the squared distance.
-            let d = self.best.d2.sqrt();
-            if d <= miss {
+            let loss = loss(self.best);
+            if self.best.d2.sqrt() <= miss {
+                self.short = self.short.max(loss);
                 return None;
             }
-            let loss = miss * (2.0 * d - miss);
             let Shape { bend, least, near, clear } = self.shape(loss);
             let floor = loss * least;
             if clear || self.covered(&piece, at, self.best, &bend, floor) {
+                self.short = self.short.max(loss);
                 return None;
             }
             next = Some((bend.split_v, near));
@@ -221,6 +240,7 @@ impl<'a> Search<'a> {
             if foot.d2 < self.best.d2 {
                 self.best = foot;
             } else if convex && self.covered(&piece, at, foot, &bend, floor) {
+                self.short = self.short.max(loss);
                 return None;
             } else {
                 break;
@@ -352,6 +372,9 @@ impl<'a> Search<'a> {
                 (low, low_at) = (nn / ww, i);
             }
         }
+        // The squared distance is a mean of the ratios, so none is below the
+        // smallest one.
+        self.open = best - low;
         Shape { bend: self.bend(m, n, error), least, near: position(low_at, m, n), clear }
     }
 
@@ -435,6 +458,7 @@ impl<'a> Search<'a> {
         let split_v = (split_v && cut_v.is_some()) || cut_u.is_none();
         let Some((x, t)) = (if split_v { cut_v } else { cut_u }) else {
             // Too small to divide: the parameters have no more digits.
+            self.short = self.short.max(self.open);
             self.nets.truncate(at);
             return;
         };
