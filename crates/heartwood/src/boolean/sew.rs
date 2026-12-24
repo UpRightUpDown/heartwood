@@ -260,6 +260,15 @@ impl Sew<'_> {
                 );
             }
             halves.retain(|h| !self.gone[h.0 as usize]);
+            // The surfaces are the same where the faces overlap. A small one, a little
+            // tilted, would be off at the far side of a large one, but not the other way
+            // round, so the largest face gives the surface.
+            let size = |k: u32| {
+                let f = &self.fr.frags[k as usize];
+                self.ar.bodies[f.side as usize].face_bbox(f.id).diagonal()
+            };
+            let r = list.iter().copied().fold(r, |r, k| if size(k) > 1.5 * size(r) { k } else { r });
+            out.rep = r;
             let f = &self.fr.frags[r as usize];
             let face = self.ar.bodies[f.side as usize].face(f.id);
             let sense = face.sense != self.keep[r as usize].unwrap();
