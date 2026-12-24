@@ -218,6 +218,8 @@ fn blend(body: &Body, mut todo: Vec<Item>) -> Result<Body, BlendError> {
             return Err(BlendError::BadSize(e));
         }
     }
+    // Made here so that the next call on the same body finds it.
+    body.index.gather(body);
     let mut out = body.clone();
     while !todo.is_empty() {
         let (next, rest) = splice::stage(&out, &todo)?;

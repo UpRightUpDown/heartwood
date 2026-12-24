@@ -16,12 +16,14 @@ use super::star::{Spoke, Star};
 use super::strip::Strip;
 use super::{BlendError, IdMap};
 use crate::TOL;
+use crate::bvh::Bvh;
 use crate::geom::{Curve, Surface};
 use crate::intersect::{SurfacePair, curve_surface, intersect_surfaces};
 use crate::math::poly::Zeros;
 use crate::math::{Aabb, Point, Vec3};
-use crate::topo::{Body, EdgeGeom, EdgeId, FaceId, Loc, VertId};
+use crate::topo::{Body, Edge, EdgeGeom, EdgeId, FaceId, Loc, VertId};
 use smallvec::{SmallVec, smallvec};
+use std::cell::OnceCell;
 use std::sync::Arc;
 
 /// Faces that share a vertex may touch in a point close to it. Where they are
@@ -49,6 +51,9 @@ enum Kind<'a> {
         s: &'a Strip,
         t0: f64,
         t1: f64,
+        /// The part of the edge that the strip and everything it changes is
+        /// close to. An end on a round face can bulge out past `t0` or `t1`.
+        tube: (f64, f64),
     },
     Ball {
         surface: &'a Surface,
@@ -120,7 +125,7 @@ impl Zone<'_> {
     /// Whether a point of the new surface lies on the new face.
     fn shows(&self, q: Point) -> bool {
         match &self.kind {
-            Kind::Strip { s, t0, t1 } => {
+            Kind::Strip { s, t0, t1, .. } => {
                 let t = s.station(q, 0.5 * (t0 + t1));
                 t >= t0 - TOL && t <= t1 + TOL && s.shows(q, TOL)
             }
@@ -134,7 +139,7 @@ impl Zone<'_> {
             return false;
         }
         match &self.kind {
-            Kind::Strip { s, t0, t1 } => {
+            Kind::Strip { s, t0, t1, .. } => {
                 let t = s.station(q, 0.5 * (t0 + t1));
                 t >= *t0 && t <= *t1 && s.covers(q, TOL)
             }
@@ -155,6 +160,8 @@ pub fn check(job: &Job) -> Result<(), BlendError> {
     let body = job.body;
     let zones = zones(job);
     let is_old = |e: EdgeId| job.made(e).is_none();
+    let star_at: IdMap<u32> =
+        job.stars.iter().enumerate().map(|(i, s)| (s.vert.0, i as u32)).collect();
     // Faces whose edges at the corners change. They are only looked at away
     // from those edges.
     let mut near: IdMap<SmallVec<[u32; 4]>> = IdMap::default();
@@ -168,41 +175,50 @@ pub fn check(job: &Job) -> Result<(), BlendError> {
         if let Kind::Strip { s, .. } = &z.kind {
             s.sides.iter().for_each(|x| add(x.face));
         }
-        for star in job.stars.iter().filter(|s| z.ends.contains(&s.vert)) {
-            star.faces.iter().for_each(|&f| add(f));
+        for star in z.ends.iter().filter_map(|v| star_at.get(&v.0)) {
+            job.stars[*star as usize].faces.iter().for_each(|&f| add(f));
         }
         // An edge that stays became a side of the new face.
         for (e, _) in z.rim.iter().filter(|x| is_old(x.0)) {
             for (end, v) in body.edge(*e).v.into_iter().enumerate() {
-                match Star::new(body, Spoke { edge: *e, end }).filter(|_| v.is_some()) {
+                match Star::new(&job.walker, Spoke { edge: *e, end }).filter(|_| v.is_some()) {
                     Some(star) => star.faces.iter().for_each(|&f| add(f)),
                     None => body.edge(*e).uses.iter().for_each(|u| add(u.face)),
                 }
             }
         }
     }
-    let changes = |e: EdgeId| {
-        job.strip_of.contains_key(&e.0)
-            || job.trims.contains_key(&e.0)
-            || job.gone.edges.contains_key(&e.0)
-    };
     let gone: IdMap<()> = job.drafts.iter().filter(|d| d.gone).map(|d| (d.face.0, ())).collect();
+    let boxes = || zones.iter().zip(0..).map(|(z, i)| (z.slab.bb, i)).collect();
+    let tree = (zones.len() > 64).then(|| Bvh::new(boxes()));
+    let mut others: Vec<u32> = Vec::with_capacity(zones.len().min(64));
     for (k, z) in zones.iter().enumerate() {
         let mut found: SmallVec<[FaceId; 16]> = SmallVec::new();
         job.whole.index.visit(job.whole, |b| z.slab.overlaps(b), |f| found.push(f));
         found.sort_unstable();
-        for f in found {
+        for &f in &found {
             let is_gone = job.gone.faces.contains_key(&f.0) || gone.contains_key(&f.0);
             if is_gone || body.get_face(f).is_none() {
                 continue;
             }
-            let own = near.get(&f.0).is_some_and(|l| l.contains(&(k as u32)));
-            if (own && edges_clash(body, z, f, changes)) || (!own && face_clashes(job.whole, z, f))
-            {
+            let own = near.get(&f.0).is_some_and(|l| l.binary_search(&(k as u32)).is_ok());
+            let bad = if own {
+                edges_clash(body, z, f, &found, |e| job.changes(e))
+            } else {
+                face_clashes(job.whole, z, f, &found)
+            };
+            if bad {
                 return Err(BlendError::Blocked { edge: z.edge, face: f });
             }
         }
-        for y in &zones[k + 1..] {
+        others.clear();
+        match &tree {
+            Some(t) => t.visit(|b| z.slab.overlaps(b), |i| others.push(i)),
+            None => others.extend(k as u32 + 1..zones.len() as u32),
+        }
+        others.retain(|i| *i > k as u32);
+        others.sort_unstable();
+        for y in others.iter().map(|&i| &zones[i as usize]) {
             let apart = z.ends.iter().all(|v| v.is_none() || !y.ends.contains(v));
             if apart
                 && z.slab.overlaps(&y.slab.bb)
@@ -296,8 +312,18 @@ fn strip_zone<'a>(
     face: FaceId,
     ends: [VertId; 2],
 ) -> Zone<'a> {
+    let (rim, tips) = rim(job, draft);
     // From the edge's own ends, so that the corners are covered as well.
-    let (e0, e1) = (t0.min(s.geom.t0), t1.max(s.geom.t1));
+    let (mut e0, mut e1) = (t0.min(s.geom.t0), t1.max(s.geom.t1));
+    if !s.is_ring() {
+        for (_, g) in rim.iter().filter(|x| !matches!(x.1.curve, Curve::Line { .. })) {
+            for k in 1..4 {
+                let p = g.curve.eval(g.t0 + (g.t1 - g.t0) * 0.25 * k as f64);
+                let t = s.station(p, 0.5 * (t0 + t1));
+                (e0, e1) = (e0.min(t), e1.max(t));
+            }
+        }
+    }
     let bb = s.bbox(e0, e1).grow(TOL);
     let slab = match &s.geom.curve {
         Curve::Line { d, .. } => {
@@ -311,8 +337,8 @@ fn strip_zone<'a>(
         }
         _ => Slab::new([Vec3::X, Vec3::Y, Vec3::Z], bb.corners().into_iter(), bb),
     };
-    let (rim, tips) = rim(job, draft);
-    Zone { kind: Kind::Strip { s, t0, t1 }, edge: s.edge, face, slab, rim, tips, ends }
+    let kind = Kind::Strip { s, t0, t1, tube: (e0, e1) };
+    Zone { kind, edge: s.edge, face, slab, rim, tips, ends }
 }
 
 /// Parameters where an edge meets a surface. For an edge that lies on the
@@ -330,10 +356,12 @@ fn edge_clashes(body: &Body, z: &Zone, g: &EdgeGeom, skip: &[Point]) -> bool {
     if !z.slab.overlaps(&g.bbox) {
         return false;
     }
-    if let Kind::Strip { s, .. } = &z.kind
-        && keeps_off(&g.curve, g.t0, g.t1, &s.surface, width(s))
-    {
-        return false;
+    if let Kind::Strip { s, .. } = &z.kind {
+        let far = width(s);
+        let room = |p: Point| (s.surface.dist(p).abs() - far).max(z.slab.bb.dist2(p).sqrt() - TOL);
+        if keeps_off(&g.curve, g.t0, g.t1, room) {
+            return false;
+        }
     }
     let far = |p: Point| skip.iter().all(|q| p.dist(*q) > SLACK);
     let bad = |p: Point| far(p) && z.covers(body, p);
@@ -345,35 +373,66 @@ fn edge_clashes(body: &Body, z: &Zone, g: &EdgeGeom, skip: &[Point]) -> bool {
     }
     // An edge can also come in through one end of the strip and leave through
     // the other one.
-    let Kind::Strip { s, t0, t1 } = &z.kind else { return false };
+    let Kind::Strip { s, t0, t1, .. } = &z.kind else { return false };
     [t0 + 10.0 * TOL, t1 - 10.0 * TOL].into_iter().any(|t| {
         let (o, n) = s.geom.curve.d1(t);
         touches(g, &Surface::plane(o, n.unit())).into_iter().any(|t| bad(g.curve.eval(t)))
     })
 }
 
+/// Whether some edge of a face passes a test that fails for every edge away
+/// from the zone. `found` has all faces close to it.
+fn any_edge(
+    body: &Body,
+    f: FaceId,
+    found: &[FaceId],
+    mut test: impl FnMut(EdgeId, &Edge) -> bool,
+) -> bool {
+    let face = body.face(f);
+    if face.loops.len() <= 16 && face.loops.iter().map(|l| l.len()).sum::<usize>() <= 64 {
+        return face.fins().any(|x| test(x.edge, body.edge(x.edge)));
+    }
+    // A plate can have thousands of holes. The box of a face holds its edges,
+    // so an edge close to the zone also belongs to another face that is close.
+    found.iter().filter(|&&g| g != f).filter_map(|&g| body.get_face(g)).any(|g| {
+        g.fins().any(|x| {
+            let e = body.edge(x.edge);
+            e.mate(x.fwd).face == f && test(x.edge, e)
+        })
+    })
+}
+
 /// The edges of a face at a corner of the strip that do not belong to that
 /// corner. An edge may start at a vertex of the new face.
-fn edges_clash(body: &Body, z: &Zone, f: FaceId, changes: impl Fn(EdgeId) -> bool) -> bool {
+fn edges_clash(
+    body: &Body,
+    z: &Zone,
+    f: FaceId,
+    found: &[FaceId],
+    changes: impl Fn(EdgeId) -> bool,
+) -> bool {
     let is_rim = |e: EdgeId| z.rim.iter().any(|x| x.0 == e);
-    body.face(f).fins().filter(|x| !changes(x.edge) && !is_rim(x.edge)).any(|x| {
-        let e = body.edge(x.edge);
+    any_edge(body, f, found, |id, e| {
+        if changes(id) || is_rim(id) || !z.slab.overlaps(&e.geom.bbox) {
+            return false;
+        }
         let mut skip: SmallVec<[Point; 2]> = SmallVec::new();
-        for (v, p) in e.v.into_iter().zip([e.geom.start(), e.geom.end()]) {
+        for (end, v) in e.v.into_iter().enumerate() {
             if v.is_some() && z.tips.iter().any(|t| t.0 == v) {
-                skip.push(p);
+                skip.push(if end == 0 { e.geom.start() } else { e.geom.end() });
             }
         }
         edge_clashes(body, z, &e.geom, &skip)
     })
 }
 
-fn face_clashes(body: &Body, z: &Zone, f: FaceId) -> bool {
+fn face_clashes(body: &Body, z: &Zone, f: FaceId, found: &[FaceId]) -> bool {
     let face = body.face(f);
-    if is_clear(z, &face.surface) {
+    let region = z.slab.bb.intersection(body.face_bbox(f)).grow(TOL);
+    if is_clear(z, &face.surface, &region) {
         return false;
     }
-    if face.fins().any(|x| edge_clashes(body, z, &body.edge(x.edge).geom, &[])) {
+    if any_edge(body, f, found, |_, e| edge_clashes(body, z, &e.geom, &[])) {
         return true;
     }
     let inside = |p: Point| {
@@ -387,7 +446,7 @@ fn face_clashes(body: &Body, z: &Zone, f: FaceId) -> bool {
     if face.loops.is_empty() && body.chart(f).interior_point().is_some_and(|p| z.covers(body, p)) {
         return true;
     }
-    crosses(z.surface(), &face.surface, &z.slab.bb, |p| z.shows(p) && inside(p))
+    crosses(z.surface(), &face.surface, &region, |p| z.shows(p) && inside(p))
 }
 
 /// Whether some curve in which two surfaces meet is `on` both faces, given that
@@ -423,20 +482,22 @@ fn crosses(a: &Surface, b: &Surface, region: &Aabb, on: impl Fn(Point) -> bool) 
     }
 }
 
-/// A quick test that a surface stays away from the zone.
-fn is_clear(z: &Zone, s: &Surface) -> bool {
+/// A quick test that a surface stays away from the zone inside a region.
+fn is_clear(z: &Zone, s: &Surface, region: &Aabb) -> bool {
     if let Surface::Plane(f) = s
         && z.slab.is_clear_of(f.o, f.z)
     {
         return true;
     }
-    let Kind::Strip { s: strip, t0, t1 } = &z.kind else {
+    let Kind::Strip { s: strip, tube, .. } = &z.kind else {
         let (c, h) = (z.slab.bb.center(), 0.5 * z.slab.bb.diagonal());
         return s.dist(c).abs() > h;
     };
     // The zone is a tube around the edge.
-    let g = &strip.geom;
-    keeps_off(&g.curve, t0.min(g.t0), t1.max(g.t1), s, width(strip))
+    let far = width(strip);
+    keeps_off(&strip.geom.curve, tube.0, tube.1, |p| {
+        s.dist(p).abs().max(region.dist2(p).sqrt()) - far
+    })
 }
 
 /// How far the points of a strip and the part it changes are from the edge at
@@ -445,10 +506,10 @@ fn width(s: &Strip) -> f64 {
     1.01 * s.reach() + TOL
 }
 
-/// Whether a curve stays more than `far` away from a surface, as far as a few
-/// places on it can tell. A distance changes by no more than the way along the
-/// curve, so each place clears a whole piece.
-fn keeps_off(c: &Curve, t0: f64, t1: f64, s: &Surface, far: f64) -> bool {
+/// Whether a curve stays away from something, as far as a few places on it can
+/// tell. `room` is how far a point can move in any direction without getting
+/// there, so each place clears a whole piece of the curve.
+fn keeps_off(c: &Curve, t0: f64, t1: f64, room: impl Fn(Point) -> f64) -> bool {
     let mut parts: SmallVec<[(f64, f64); 16]> = smallvec![(t0, t1)];
     for _ in 0..64 {
         let Some((a, b)) = parts.pop() else { return true };
@@ -458,7 +519,7 @@ fn keeps_off(c: &Curve, t0: f64, t1: f64, s: &Surface, far: f64) -> bool {
             Curve::Line { .. } | Curve::Circle { .. } => d.norm(),
             _ => 1.5 * d.norm().max(c.d1(a).1.norm()).max(c.d1(b).1.norm()),
         };
-        let room = s.dist(p).abs() - far;
+        let room = room(p);
         if room <= 0.0 {
             return false;
         }
@@ -478,18 +539,26 @@ fn zones_clash(body: &Body, a: &Zone, b: &Zone) -> bool {
     let shared: SmallVec<[Point; 2]> =
         a.tips.iter().filter(|x| b.tips.iter().any(|y| x.0 == y.0)).map(|x| x.1).collect();
     let far = |p: Point| shared.iter().all(|q| p.dist(*q) > SLACK);
+    let region = a.slab.bb.intersection(b.slab.bb).grow(TOL);
+    let clear = OnceCell::new();
+    let is_clear = || {
+        *clear
+            .get_or_init(|| is_clear(a, b.surface(), &region) || is_clear(b, a.surface(), &region))
+    };
     for (x, y) in [(a, b), (b, a)] {
         for (_, g) in x.rim.iter().filter(|x| y.slab.overlaps(&x.1.bbox)) {
-            let mut hits = touches(g, y.surface()).into_iter().map(|t| g.curve.eval(t));
             let inside = |p: Point| far(p) && y.covers(body, p);
-            if hits.any(|p| far(p) && y.shows(p)) || inside(g.start()) || inside(g.mid()) {
+            if inside(g.start()) || inside(g.mid()) {
+                return true;
+            }
+            let shows = |p: Point| far(p) && y.shows(p);
+            if !is_clear() && touches(g, y.surface()).into_iter().any(|t| shows(g.curve.eval(t))) {
                 return true;
             }
         }
     }
-    if is_clear(a, b.surface()) || is_clear(b, a.surface()) {
+    if is_clear() {
         return false;
     }
-    let region = a.slab.bb.intersection(b.slab.bb).grow(TOL);
     crosses(a.surface(), b.surface(), &region, |p| !far(p) || a.shows(p) && b.shows(p))
 }

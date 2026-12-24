@@ -3,8 +3,9 @@
 use super::IdMap;
 use super::strip::FLAT;
 use crate::math::Vec3;
-use crate::topo::{Body, Edge, EdgeId, FaceId, Fin, VertId};
+use crate::topo::{Body, Edge, EdgeId, FaceId, Fin, Loop, VertId};
 use smallvec::SmallVec;
+use std::cell::RefCell;
 
 /// An edge seen from a vertex at one of its ends: 0 for the start of its curve
 /// and 1 for the end.
@@ -34,8 +35,60 @@ pub struct Star {
     pub gone_faces: SmallVec<[FaceId; 2]>,
 }
 
+/// Walks along the loops of a body. The search for an edge in a face with many
+/// loops is slow, so such a face gets a table, but only once the searches have
+/// cost as much as making it.
+pub struct Walker<'a> {
+    body: &'a Body,
+    big: RefCell<IdMap<Search>>,
+}
+
+#[derive(Default)]
+struct Search {
+    /// Loops looked at so far.
+    cost: usize,
+    /// The fin before each fin, by [`Search::key`].
+    table: IdMap<Fin>,
+}
+
+impl Search {
+    fn key(f: Fin) -> u32 {
+        f.edge.0 << 1 | f.fwd as u32
+    }
+}
+
+impl<'a> Walker<'a> {
+    pub fn new(body: &'a Body) -> Walker<'a> {
+        Walker { body, big: RefCell::default() }
+    }
+
+    /// The fin before `fin` in its loop.
+    fn before(&self, face: FaceId, fin: Fin) -> Option<Fin> {
+        let loops = &self.body.face(face).loops;
+        let prev = |l: &Loop, i: usize| l[(i + l.len() - 1) % l.len()];
+        let look = |k: usize| {
+            let l = &loops[k];
+            l.iter().position(|x| *x == fin).map(|i| prev(l, i))
+        };
+        if loops.len() <= 8 {
+            return (0..loops.len()).find_map(look);
+        }
+        let mut big = self.big.borrow_mut();
+        let s = big.entry(face.0).or_default();
+        if s.cost > loops.len() {
+            if s.table.is_empty() {
+                let all = loops.iter().flat_map(|l| (0..l.len()).map(move |i| (l[i], prev(l, i))));
+                s.table = all.map(|(x, p)| (Search::key(x), p)).collect();
+            }
+            return s.table.get(&Search::key(fin)).copied();
+        }
+        (0..loops.len()).inspect(|_| s.cost += 1).find_map(look)
+    }
+}
+
 impl Star {
-    pub fn new(body: &Body, first: Spoke) -> Option<Star> {
+    pub fn new(walker: &Walker, first: Spoke) -> Option<Star> {
+        let body = walker.body;
         let vert = body.edge(first.edge).v[first.end];
         let mut star = Star { vert, gone_verts: SmallVec::from_slice(&[vert]), ..Star::default() };
         let mut at = first;
@@ -45,7 +98,7 @@ impl Star {
             let face = e.uses.iter().find(|u| u.fwd == fin.fwd)?.face;
             star.spokes.push(at);
             star.faces.push(face);
-            let prev = before(body, face, fin)?;
+            let prev = walker.before(face, fin)?;
             at = Spoke { edge: prev.edge, end: prev.fwd as usize };
             if at == first {
                 return Some(star);
@@ -70,9 +123,10 @@ impl Star {
 
     /// Shrinks the edge of spoke `i` to nothing, so that its far vertex joins
     /// this one. Spoke 0 has to stay.
-    pub fn draw_in(&mut self, body: &Body, i: usize) -> Option<()> {
+    pub fn draw_in(&mut self, walker: &Walker, i: usize) -> Option<()> {
         let s = self.spokes[i];
-        let far = Star::new(body, Spoke { edge: s.edge, end: 1 - s.end })?;
+        let body = walker.body;
+        let far = Star::new(walker, Spoke { edge: s.edge, end: 1 - s.end })?;
         if self.gone_verts.contains(&far.vert) || far.vert.is_none() {
             return None;
         }
@@ -104,16 +158,6 @@ impl Star {
         }
         Some(())
     }
-}
-
-/// The fin before `fin` in its loop.
-fn before(body: &Body, face: FaceId, fin: Fin) -> Option<Fin> {
-    for l in &body.face(face).loops {
-        if let Some(i) = l.iter().position(|x| *x == fin) {
-            return Some(l[(i + l.len() - 1) % l.len()]);
-        }
-    }
-    None
 }
 
 /// Unit direction in which an edge leaves its end.
@@ -161,6 +205,7 @@ fn is_sharp(body: &Body, s: Spoke) -> bool {
 /// outline of a plate with rounded corners. In the order in which they are
 /// found, without repeats.
 pub fn smooth_chain(body: &Body, edges: &[EdgeId]) -> Vec<EdgeId> {
+    let walker = Walker::new(body);
     let mut out: Vec<EdgeId> = Vec::new();
     let mut seen: IdMap<()> = IdMap::default();
     for &e in edges {
@@ -177,7 +222,7 @@ pub fn smooth_chain(body: &Body, edges: &[EdgeId]) -> Vec<EdgeId> {
         }
         for end in 0..2 {
             let me = Spoke { edge: e, end };
-            let Some(star) = Star::new(body, me) else { continue };
+            let Some(star) = Star::new(&walker, me) else { continue };
             if !is_sharp(body, me) {
                 continue;
             }

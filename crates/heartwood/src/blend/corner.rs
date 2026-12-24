@@ -354,7 +354,7 @@ impl Job<'_> {
                         if self.strip_of.contains_key(&u.edge.0) {
                             return Err(narrow);
                         }
-                        star.draw_in(self.body, i).ok_or(narrow.clone())?;
+                        star.draw_in(&self.walker, i).ok_or(narrow.clone())?;
                         if star.spokes[1..].iter().any(|x| x.edge == sp.edge) {
                             return Err(narrow);
                         }

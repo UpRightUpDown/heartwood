@@ -95,6 +95,9 @@ fn main() {
             })
             .collect();
         let plate = subtract_all(&plate, &tools).unwrap().transformed(&t);
+        // A moved body has no box tree yet. The first change makes one.
+        let far = at(&plate, |p| back.point(p).dist(vec3(320.0, 320.0, 2.5)) < 1.0);
+        let plate = fillet(&plate, &with(&far, 1.0)).unwrap();
         let list = with(&edge(&plate), 1.5);
         show(&format!("one edge, 1024 holes{kind}"), || fillet(&plate, &list).unwrap());
         let hole = at(&plate, |p| {
@@ -105,9 +108,44 @@ fn main() {
         show(&format!("one hole of 1024{kind}"), || fillet(&plate, &list).unwrap());
         let rims = at(&plate, |p| {
             let p = back.point(p);
-            p.z.abs() < 1e-9 && p.x > 0.1 && p.x < 319.9 && p.y > 0.1 && p.y < 319.9
+            p.z.abs() < 1e-9 && p.x > 0.1 && p.x < 318.5 && p.y > 0.1 && p.y < 318.5
         });
         let list = with(&rims, 1.0);
         show(&format!("1024 holes{kind}"), || fillet(&plate, &list).unwrap());
+
+        // All rims and all upright edges of many pockets, to see that the time
+        // for each edge stays the same.
+        for n in [8, 16, 32] {
+            let l = 10.0 * n as f64;
+            let plate = block_between(Vec3::ZERO, vec3(l, l, 5.0));
+            let tools: Vec<Body> = (0..n * n)
+                .map(|k| {
+                    let o = vec3((k / n) as f64 * 10.0 + 2.0, (k % n) as f64 * 10.0 + 2.0, 1.0);
+                    block_between(o, o + vec3(6.0, 6.0, 7.0))
+                })
+                .collect();
+            let plate = subtract_all(&plate, &tools).unwrap().transformed(&t);
+            let inner = |p: Point| p.x > 0.1 && p.x < l - 0.1 && p.y > 0.1 && p.y < l - 0.1;
+            let rims = at(&plate, |p| {
+                let p = back.point(p);
+                (p.z - 5.0).abs() < 1e-9 && inner(p)
+            });
+            let list = with(&rims, 1.0);
+            show(&format!("{} edges of pockets{kind}", rims.len()), || {
+                fillet(&plate, &list).unwrap()
+            });
+            let list = with(&rims, Chamfer::Equal(1.0));
+            show(&format!("{} chamfers of pockets{kind}", rims.len()), || {
+                chamfer(&plate, &list).unwrap()
+            });
+            let sides = at(&plate, |p| {
+                let p = back.point(p);
+                p.z > 1.0 + 1e-9 && p.z < 5.0 - 1e-9 && inner(p)
+            });
+            let list = with(&sides, 1.0);
+            show(&format!("{} upright edges{kind}", sides.len()), || {
+                fillet(&plate, &list).unwrap()
+            });
+        }
     }
 }

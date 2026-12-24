@@ -12,7 +12,7 @@
 //! one. The positions around it do not fit then, but the strips and the corners
 //! at their ends only use the parts that stay.
 
-use super::star::{Spoke, Star, is_convex};
+use super::star::{Spoke, Star, Walker, is_convex};
 use super::strip::Strip;
 use crate::math::Vec2;
 use crate::topo::{Body, EdgeId, Face, FaceId, Fin, Loop};
@@ -84,7 +84,7 @@ pub fn absorb(body: &mut Body, o: &Overrun) -> Option<()> {
             return None;
         }
         let end = body.edge(x.edge).v.iter().position(|&v| v == drop)?;
-        for s in Star::new(body, Spoke { edge: x.edge, end })?.spokes {
+        for s in Star::new(&Walker::new(body), Spoke { edge: x.edge, end })?.spokes {
             body.edges.get_mut(s.edge.0)?.v[s.end] = keep;
         }
         let other = body.edge(x.edge).mate(x.fwd).face;

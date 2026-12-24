@@ -2,7 +2,7 @@
 
 use super::collapse::Short;
 use super::corner::{Piece, Plan, turn};
-use super::star::{Spoke, Star};
+use super::star::{Spoke, Star, Walker};
 use super::strip::Strip;
 use super::{BlendError, Few, IdMap, Item, guard, overrun};
 use crate::TOL;
@@ -90,6 +90,7 @@ pub struct Job<'a> {
     pub body: &'a Body,
     /// The body with the walls that strips cover completely.
     pub whole: &'a Body,
+    pub walker: Walker<'a>,
     pub strips: Vec<Strip>,
     /// Number of the strip along an edge.
     pub strip_of: IdMap<u32>,
@@ -171,7 +172,8 @@ pub fn stage(body: &Body, todo: &[Item]) -> Result<(Body, Vec<Item>), BlendError
 }
 
 /// The strips for a list of edges, and the body without the walls that they
-/// cover completely. `all` has the edges of later passes as well.
+/// cover completely. `all` has the edges of later passes as well. Both lists
+/// are in order.
 fn prepare<'a>(
     body: &'a Body,
     now: &[Item],
@@ -182,7 +184,7 @@ fn prepare<'a>(
         strips.push(Strip::new(body, e, size)?);
     }
     let mut work = Cow::Borrowed(body);
-    let is_busy = |e: EdgeId| all.iter().any(|i| i.0 == e);
+    let is_busy = |e: EdgeId| all.binary_search_by_key(&e, |i| i.0).is_ok();
     for s in &mut strips {
         let Some(o) = overrun::find(body, s, is_busy) else { continue };
         let p = body.edge(o.far.edge).geom.start();
@@ -219,6 +221,7 @@ impl<'a> Job<'a> {
         let mut job = Job {
             body,
             whole,
+            walker: Walker::new(body),
             strips,
             strip_of: IdMap::default(),
             ends: vec![<[End; 2]>::default(); count],
@@ -251,7 +254,7 @@ impl<'a> Job<'a> {
                     continue;
                 }
                 let refuse = BlendError::Corner { edge, vertex: v[end] };
-                let star = Star::new(body, Spoke { edge, end }).ok_or(refuse.clone())?;
+                let star = Star::new(&job.walker, Spoke { edge, end }).ok_or(refuse.clone())?;
                 if v[0] == v[1] {
                     // A closed edge that starts and ends at a vertex with
                     // nothing else there is a ring all the same.
@@ -485,7 +488,7 @@ impl<'a> Job<'a> {
             });
         }
 
-        // Faces of the body with an edge that changes.
+        // Faces of the body with an edge that changes, once for each use.
         let mut touched: Vec<FaceId> = Vec::new();
         for s in &self.strips {
             touched.extend(s.sides.iter().map(|x| x.face));
@@ -493,14 +496,18 @@ impl<'a> Job<'a> {
         for &e in self.trims.keys().chain(self.gone.edges.keys()) {
             touched.extend(body.edge(EdgeId(e)).uses.iter().map(|u| u.face));
         }
-        touched.sort_unstable();
-        touched.dedup();
         touched.retain(|f| !self.gone.faces.contains_key(&f.0));
-        self.drafts.reserve(touched.len() + fresh.len());
-        for face in touched {
-            let mut loops = SmallVec::new();
-            for l in &body.face(face).loops {
-                match self.rebuild(face, l, &contact) {
+        touched.sort_unstable();
+        self.inserts.sort_by_key(|i| (i.0, i.1.edge, i.1.end));
+        for uses in touched.chunk_by(|a, b| a == b) {
+            let face = uses[0];
+            let old = &body.face(face).loops;
+            let mut loops = SmallVec::with_capacity(old.len());
+            // Most loops of a plate with many holes stay as they are. There is
+            // no need to look at the rest once all changes are found.
+            let mut left = uses.len();
+            for l in old {
+                match self.rebuild(face, l, &contact, &mut left) {
                     None => loops.push(Part::Kept(l.clone())),
                     Some(fins) if fins.is_empty() => {}
                     Some(fins) => loops.push(Part::New(fins)),
@@ -597,16 +604,30 @@ impl<'a> Job<'a> {
         out
     }
 
-    /// The new fins of a loop, or `None` when nothing in it changes.
-    fn rebuild(&self, f: FaceId, l: &Loop, contact: &[[EdgeId; 2]]) -> Option<Vec<Fin>> {
-        let changes = |e: EdgeId| {
-            self.strip_of.contains_key(&e.0)
-                || self.trims.contains_key(&e.0)
-                || self.gone.edges.contains_key(&e.0)
-        };
-        if !l.iter().any(|x| changes(x.edge)) {
+    /// Whether an edge of the body changes or goes.
+    pub fn changes(&self, e: EdgeId) -> bool {
+        self.strip_of.contains_key(&e.0)
+            || self.trims.contains_key(&e.0)
+            || self.gone.edges.contains_key(&e.0)
+    }
+
+    /// The new fins of a loop, or `None` when nothing in it changes. `left`
+    /// counts the uses of edges that change and are not found yet.
+    fn rebuild(
+        &self,
+        f: FaceId,
+        l: &Loop,
+        contact: &[[EdgeId; 2]],
+        left: &mut usize,
+    ) -> Option<Vec<Fin>> {
+        if *left == 0 {
             return None;
         }
+        let count = l.iter().filter(|x| self.changes(x.edge)).count();
+        if count == 0 {
+            return None;
+        }
+        *left = left.saturating_sub(count);
         let mut out = Vec::with_capacity(l.len() + 4);
         for &x in l.iter() {
             if let Some(&i) = self.strip_of.get(&x.edge.0) {
@@ -617,8 +638,10 @@ impl<'a> Job<'a> {
             } else if !self.gone.edges.contains_key(&x.edge.0) {
                 out.push(x);
             }
-            let arrives = Spoke { edge: x.edge, end: x.fwd as usize };
-            out.extend(self.inserts.iter().filter(|i| i.0 == f && i.1 == arrives).map(|i| i.2));
+            let key = (f, x.edge, x.fwd as usize);
+            let from = self.inserts.partition_point(|i| (i.0, i.1.edge, i.1.end) < key);
+            let more = self.inserts[from..].iter();
+            out.extend(more.take_while(|i| (i.0, i.1.edge, i.1.end) == key).map(|i| i.2));
         }
         Some(out)
     }
