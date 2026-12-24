@@ -30,10 +30,12 @@ def fault(r, k):
     """Why a row does not count, or None."""
     if r.get("unsupported"): return "-"
     if r.get("error"): return "over " + r["error"].split("within ")[1] if "no answer within" in r["error"] else "failed"
-    if r.get("count_right") is not None and not r["case"].startswith("C28") and abs(r["count"] - r["count_right"]) > 1e-4 * r["count_right"]: return "wrong"
+    if r.get("count_right") is not None and not r["case"].startswith("C28") and abs(r["count"] - r["count_right"]) > (2e-2 if "mesh" in k else 1e-4) * r["count_right"]: return "wrong"
     # A mesh kernel is off by its number of sides, and the table shows by how much. Some kernels
     # measure their own exact results with a mesh.
     if r.get("off") is not None and not r["off"] <= max(r.get("tolerance", 0), k.get("measures_to", WRONG), 2e-2 if "mesh" in k else 0): return "wrong"
+    # C17/import reads the file that C17/export writes, and measures the solid.
+    if r.get("off") is None and r.get("count_right") is None and "bytes" not in r and "peak_bytes" not in r: return "not checked"
     return None
 
 def best(rows, k, part, fits, value):
@@ -63,7 +65,15 @@ def load():
     data = {n: json.load(open(os.path.join(RESULTS, n + ".json"), encoding="utf-8"))
             for n in table if os.path.exists(os.path.join(RESULTS, n + ".json"))}
     if OURS not in data: sys.exit("no results of Heartwood yet: run run_all.py")
-    return table, data
+    # A case may have got its right answer after it was measured.
+    cases = {c["name"]: c for c in json.load(open(os.path.join(HERE, "cases.json")))["cases"]}
+    for d in data.values():
+        for r in d["time"]:
+            c = cases.get(r["case"], {})
+            right = [v for v in (c.get("volume"), *c.get("also", ())) if v is not None]
+            if r.get("volume") is not None and right: r["off"] = min(abs(r["volume"] / v - 1) for v in right)
+            if r.get("count") is not None: r["count_right"] = c.get("inside", c.get("hits", c.get("close", c.get("curves"))))
+    return table, data, list(cases)
 
 def measure(data, table, name):
     """What every kernel needs for every case."""
@@ -180,8 +190,7 @@ def main():
     a = ap.parse_args()
     if a.out: sys.stdout = open(a.out, "w", encoding="utf-8", newline="\n")
     else: sys.stdout.reconfigure(encoding="utf-8")
-    table, data = load()
-    order = [c["name"] for c in json.load(open(os.path.join(HERE, "cases.json")))["cases"]]
+    table, data, order = load()
     print("# Heartwood and the others\n")
     rows = [r for d in data.values() for r in d["time"]]
     if any(r.get("quick") for r in rows): print("**Some of these numbers come from quick runs on a busy machine. They only show where to look.**\n")

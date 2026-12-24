@@ -34,6 +34,7 @@ class Kernel:
     def volume(self, a): raise Unsupported
     def volume_all(self, all): return sum(map(self.volume, all))
     def exact_volume(self, a): return self.volume(a)     # to judge a result, never timed
+    def section_area(self, out): return out              # the same, for what `section` returns
     def check(self, a): return None                      # what is wrong, or None
     def counts(self, a): return None                     # faces, edges, vertices
     def mesh(self, a, chord, angle): raise Unsupported   # returns something for mesh_facts
@@ -181,7 +182,8 @@ class Case:
         if op == "mesh":
             n, v = k.mesh_facts(out)
             return dict(volume(v), triangles=n)
-        if op in ("volume", "volume_all", "distance", "distance_all", "section"): return volume(out)
+        if op == "section": return volume(k.section_area(out))
+        if op in ("volume", "volume_all", "distance", "distance_all"): return volume(out)
         if op in ("points", "rays", "clashes"): return dict(count=out, count_right=c.get("inside", c.get("hits", c.get("close"))))
         if op == "cross":
             return dict(volume(sum(math.dist(p, q) for l in out.lines for p, q in zip(l, l[1:]))), count=len(out.lines), count_right=c.get("curves"))
