@@ -5,11 +5,13 @@
 //! measured between. [`closer_than`] and [`clash`] answer the simpler questions and
 //! stop at the first proof. A [`Group`] does the same for many solids at once.
 //!
-//! The answers are certain. The least distance is found among all places where it
-//! can be, instead of by going downhill from a few. Pairs of planes, spheres,
-//! cylinders, cones, tori, lines and circles have formulas for these places. All
-//! other pairs are cut into pieces until each piece is either farther away than the
-//! best place so far or has a single least distance.
+//! The least distance is found among all places where it can be, instead of by going
+//! downhill from a few. Pairs of planes, spheres, cylinders, cones, tori, lines and
+//! circles have formulas or polynomials that give all these places. All other pairs
+//! are cut into pieces until each piece is either farther away than the best place so
+//! far or has a single least distance. Such a piece is judged by a polynomial that is
+//! compared with the shape at a few places. This is no proof in the strict sense, and
+//! distances from free-form shapes are good to about 1e-8.
 //!
 //! Solids that come closer than [`TOL`](crate::TOL) touch, and their distance is
 //! zero. They overlap when some of the space inside one lies inside the other, by
