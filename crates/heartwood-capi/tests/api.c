@@ -20,6 +20,10 @@ static void check(int ok, const char *what, int line) {
 #define CHECK(x) check((x) != 0, #x, __LINE__)
 #define OK(x) check((x) == HW_OK, #x, __LINE__)
 #define FAILS(x, status) check((x) == (status), #x " gives " #status, __LINE__)
+/* The call fails, and the error has this text in it. */
+#define SAYS(x, status, text)                                                          \
+    check((x) == (status) && strstr(hw_last_error(), (text)) != NULL, #x " says " text, \
+          __LINE__)
 #define NEAR(a, b, tol) near((a), (b), (tol), #a, __LINE__)
 
 static void near(double a, double b, double tol, const char *what, int line) {
@@ -99,7 +103,7 @@ static void primitives(void) {
 }
 
 static void booleans(void) {
-    HwBody *a, *b, *c, *tools[2];
+    HwBody *a, *b, *c, *tools[2], *list[3];
     int32_t op;
     double want[3] = {8 + 8 - 1, 8 - 1, 1};
     OK(hw_block(NULL, 2, 2, 2, &a));
@@ -136,6 +140,21 @@ static void booleans(void) {
     OK(hw_free(b));
     OK(hw_free(tools[0]));
     OK(hw_free(tools[1]));
+
+    /* Many at once. The third block stands apart. */
+    OK(hw_block(NULL, 2, 2, 2, &list[0]));
+    OK(hw_translate(list[0], 1, 1, 1, &list[1]));
+    OK(hw_translate(list[0], 9, 0, 0, &list[2]));
+    OK(hw_union_all((const HwBody *const *)list, 3, &c));
+    NEAR(volume(c), 15 + 8, 1e-12);
+    OK(hw_free(c));
+    OK(hw_union_all(NULL, 0, &c));
+    NEAR(volume(c), 0, 0);
+    OK(hw_free(list[1]));
+    SAYS(hw_union_all((const HwBody *const *)list, 3, &a), HW_ERROR_HANDLE, "body 1 is not a live");
+    OK(hw_free(c));
+    OK(hw_free(list[0]));
+    OK(hw_free(list[2]));
     OK(hw_free(NULL));
 }
 
@@ -148,6 +167,10 @@ static void transforms(void) {
     HwFrame f = {{5, 0, 0}, {1, 0, 0}, {0, 1, 0}};
     /* Mirrors in x, doubles, and shifts by 10 along y. */
     HwTransform t = {{{-2, 0, 0, 0}, {0, 2, 0, 10}, {0, 0, 2, 0}}};
+    double digits[3][4] = {{0.8660254, -0.5, 0, 0},
+                           {0.3213938, 0.5566704, -0.7660444, 0},
+                           {0.3830222, 0.6634139, 0.6427876, 0}};
+    HwMass m;
     OK(hw_block(NULL, 1, 2, 3, &a));
     OK(hw_rotate(a, &z, PI / 2, &b));
     OK(hw_bounds(b, &box));
@@ -175,7 +198,13 @@ static void transforms(void) {
     NEAR(box.max.y, 14, 1e-12);
     OK(hw_free(b));
     t.m[0][1] = 0.5;
-    FAILS(hw_transform(a, &t, &b), HW_ERROR_ARGUMENT);
+    SAYS(hw_transform(a, &t, &b), HW_ERROR_ARGUMENT, "at most 1e-6 is allowed");
+    /* Turned by 30 degrees and then by 50, with seven digits. The size stays. */
+    memcpy(t.m, digits, sizeof digits);
+    OK(hw_mass(a, &m));
+    OK(hw_transform(a, &t, &b));
+    NEAR(volume(b), m.volume, 1e-12 * m.volume);
+    OK(hw_free(b));
     OK(hw_free(a));
 }
 
@@ -272,6 +301,17 @@ static void sweeps(void) {
     OK(hw_free(path));
     OK(hw_free(q));
 
+    /* Degrees in place of radians. */
+    d[0] = hw_circle(5, 0, 1);
+    OK(hw_profile(NULL, d, 1, &p));
+    SAYS(hw_revolve(p, &y, 360, &b), HW_ERROR_SWEEP,
+         "the angle is 360 radians, but a full turn is 6.28");
+    SAYS(hw_extrude_drafted(p, 1, 5, &b), HW_ERROR_SWEEP, "the draft is 5 radians");
+    OK(hw_free(p));
+    d[0] = hw_rounded_rectangle(1, 1, 11, 6, 3);
+    SAYS(hw_profile(NULL, d, 1, &p), HW_ERROR_PROFILE,
+         "the radius is 3, but half of the shorter side is 2.5");
+
     /* Errors name the place. */
     d[0] = hw_move_to(0, 0);
     d[1] = hw_line_to(1, 0);
@@ -327,6 +367,7 @@ static void topology(void) {
     HwMeshOptions fine = {0.001, 0.2};
     double area, sum = 0;
     HwMass m;
+    HwMesh *mesh;
     OK(hw_block(NULL, 4, 4, 2, &block));
     OK(hw_cylinder(NULL, 1, 9, &drill));
     OK(hw_translate(drill, 2, 2, -1, &t));
@@ -383,6 +424,8 @@ static void topology(void) {
         if (e.curve.kind == HW_CIRCLE) {
             rings++;
             NEAR(e.curve.radius, 1, 1e-15);
+            OK(hw_edge_length(b, edges[i], &area));
+            NEAR(area, 2 * PI, 1e-13);
             CHECK(e.vertices[0] == HW_NONE && count > 30);
         } else {
             CHECK(e.curve.kind == HW_LINE && count == 2);
@@ -398,6 +441,37 @@ static void topology(void) {
     FAILS(hw_face(b, 999, &f), HW_ERROR_NOT_FOUND);
     FAILS(hw_edge(b, HW_NONE, &e), HW_ERROR_NOT_FOUND);
     FAILS(hw_vertex(b, 999, &one), HW_ERROR_NOT_FOUND);
+    /* The top is found from anywhere above it, the wall from inside the hole. */
+    p = vec(2, 2, 1);
+    q = vec(0.1, 0, 3);
+    OK(hw_find_face(b, NULL, &q, &faces[0]));
+    OK(hw_find_face(b, &p, &q, &faces[1]));
+    OK(hw_find_face(b, &p, NULL, &faces[2]));
+    CHECK(faces[0] == faces[1] && faces[0] != faces[2]);
+    OK(hw_face(b, faces[0], &f));
+    CHECK(f.surface.kind == HW_PLANE && f.bounds.min.z == 2);
+    OK(hw_face(b, faces[2], &f));
+    CHECK(f.surface.kind == HW_CYLINDER);
+    /* The three edges at a corner are told apart by their direction. */
+    p = vec(4, 4, 2);
+    q = vec(0, -1, 0.2);
+    OK(hw_find_edge(b, &p, &q, &edges[0]));
+    OK(hw_edge(b, edges[0], &e));
+    CHECK(e.curve.kind == HW_LINE && e.bounds.min.x == 4 && e.bounds.min.z == 2);
+    OK(hw_edge_length(b, edges[0], &area));
+    NEAR(area, 4, 1e-14);
+    p = vec(2, 2, 3);
+    OK(hw_find_edge(b, &p, NULL, &edges[0]));
+    OK(hw_edge(b, edges[0], &e));
+    CHECK(e.curve.kind == HW_CIRCLE && e.bounds.min.z == 2);
+    FAILS(hw_find_face(b, NULL, NULL, &faces[0]), HW_ERROR_ARGUMENT);
+    FAILS(hw_find_edge(b, NULL, &q, &edges[0]), HW_ERROR_ARGUMENT);
+    OK(hw_mesh(b, NULL, &mesh));
+    SAYS(hw_mass((const HwBody *)mesh, &m), HW_ERROR_HANDLE, "the body is a mesh, but a body is needed");
+    OK(hw_free(mesh));
+    SAYS(hw_check(b, -1), HW_ERROR_ARGUMENT, "the tolerance is -1, but must be zero or more");
+    SAYS(hw_translate(b, 1e300, 0, 0, &t), HW_ERROR_ARGUMENT, "the shift is 1e300, beyond");
+
     /* The four sides are not touched by the drill and keep their numbers. */
     for (i = 2; i < 6; i++) {
         OK(hw_face(b, (uint32_t)i, &f));
@@ -476,7 +550,9 @@ static void meshes(void) {
 
 static void files(void) {
     HwBody *list[2], *b;
-    HwStepOptions opt = {"Two parts", "2026-01-31T12:00:00", 0, HW_AP242};
+    const char *names[2] = {"Pin", "Plate"}, *name;
+    HwStepOptions opt = {"Two parts", "2026-01-31T12:00:00", 0, HW_AP242, HW_INCHES, NULL};
+    double tolerance;
     HwBytes *bytes, *notes;
     HwImport *import;
     const uint8_t *data;
@@ -505,6 +581,35 @@ static void files(void) {
     FAILS(hw_import_body(import, 2, &b, NULL), HW_ERROR_NOT_FOUND);
     FAILS(hw_import_warning(import, 0, &text), HW_ERROR_NOT_FOUND);
     OK(hw_free(import));
+    SAYS(hw_step_save((const HwBody *const *)list, 2, NULL, ".", NULL), HW_ERROR_FILE,
+         "this is a folder");
+
+    /* Names, and an import that is written again as it is. */
+    OK(hw_free(bytes));
+    opt.names = names;
+    OK(hw_step_bytes((const HwBody *const *)list, 2, &opt, &bytes, NULL));
+    OK(hw_bytes_view(bytes, &data, &size));
+    OK(hw_step_read(data, size, &import));
+    SAYS(hw_import_save(import, &opt, "again.step", NULL), HW_ERROR_ARGUMENT, "names of its own");
+    OK(hw_import_save(import, NULL, "again.step", &notes));
+    CHECK(notes == NULL);
+    OK(hw_free(import));
+    OK(hw_step_load("again.step", &import));
+    OK(hw_import_counts(import, &bodies, &warnings));
+    CHECK(bodies == 2 && warnings == 0);
+    for (size = 0; size < 2; size++) {
+        OK(hw_import_body(import, size, &b, &name));
+        CHECK(strcmp(name, names[size]) == 0);
+        OK(hw_import_tolerance(import, size, &tolerance));
+        CHECK(tolerance >= 0 && tolerance < 1e-9);
+        OK(hw_free(b));
+    }
+    NEAR(tolerance, 0, 1e-9);
+    FAILS(hw_import_tolerance(import, 2, &tolerance), HW_ERROR_NOT_FOUND);
+    OK(hw_free(bytes));
+    OK(hw_import_bytes(import, NULL, &bytes, NULL));
+    OK(hw_free(import));
+
     FAILS(hw_step_read((const uint8_t *)"solid", 5, &import), HW_ERROR_STEP);
     FAILS(hw_step_load("missing.step", &import), HW_ERROR_FILE);
     CHECK(strstr(hw_last_error(), "missing.step") != NULL);
