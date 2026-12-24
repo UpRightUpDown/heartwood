@@ -1,10 +1,11 @@
 //! Files of Heartwood that somebody made to do harm. They have the right check values.
 
 use heartwood::boolean::union;
+use heartwood::convert::to_nurbs;
 use heartwood::geom::Curve;
 use heartwood::geom::nurbs::NurbsCurve;
 use heartwood::math::{Frame, Vec3, vec::vec3};
-use heartwood::primitives::cylinder;
+use heartwood::primitives::{block, cylinder};
 use heartwood::save::{MAGIC, SaveError, Writer, read};
 use heartwood::topo::{Body, EdgeGeom, VertId};
 use std::alloc::{GlobalAlloc, Layout, System};
@@ -121,5 +122,17 @@ fn an_edge_beyond_the_ends_of_its_curve_is_refused() {
     assert!(read(&file).unwrap().body(0).is_ok());
     for (from, to) in [(0.75, 1.125), (0.25, -0.125)] {
         assert_eq!(read(&with(&file, from, to)).err(), Some(SaveError::Part(10)), "{to}");
+    }
+}
+
+#[test]
+fn a_surface_with_endless_parameters_is_refused() {
+    let free = to_nurbs(&block(&Frame::WORLD, vec3(4.0, 3.0, 2.0))).unwrap();
+    let file = Writer::new().add(&free, "");
+    assert!(read(&file).unwrap().body(0).is_ok());
+    let surface = free.faces().next().unwrap().1.surface.clone();
+    let end = surface.free().unwrap().surface().domain().0.1;
+    for to in [1e300, 1e15] {
+        assert_eq!(read(&with(&file, end, to)).err(), Some(SaveError::Part(10)), "{to}");
     }
 }

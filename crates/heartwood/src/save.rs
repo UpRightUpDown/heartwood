@@ -881,6 +881,12 @@ impl Reader<'_> {
             let b = self.homs(s.beziers().len(), rational)?;
             s = s.with_beziers(b);
         }
+        // The kernel gives a surface parameters that are lengths, or a turn where it closes.
+        // It walks along them, so a file could make it walk without end.
+        let ((u0, u1), (v0, v1)) = s.domain();
+        if [u0, u1, v0, v1].iter().any(|x| x.abs() > 1e3 * crate::REACH) {
+            return None;
+        }
         let frame = self.frame()?;
         let [u0, u1, v0, v1] = self.nums()?;
         let n = self.count().filter(|&n| n <= 4)?;
