@@ -145,7 +145,9 @@ impl<'f, 'a> Reader<'f, 'a> {
                         relations.push(e);
                     }
                 }
-                n if n.ends_with(b"REPRESENTATION") => match self.shape(e) {
+                // Others hold colours, drawings or curves in the parameters of a
+                // surface.
+                n if n.ends_with(b"SHAPE_REPRESENTATION") => match self.shape(e) {
                     Ok(Some(s)) => {
                         by_id.insert(e.id, shapes.len());
                         shapes.push(s);
