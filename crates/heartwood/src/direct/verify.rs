@@ -98,8 +98,14 @@ impl<'a> Look<'a> {
 
     /// Whether a point of the surface is inside the face, clear of its edges.
     fn holds(&self, b: &Body, p: Point) -> bool {
+        self.side(b, p) == Some(true)
+    }
+
+    /// Whether a point of the surface is inside the face or outside, and `None`
+    /// when it is too close to an edge to tell.
+    fn side(&self, b: &Body, p: Point) -> Option<bool> {
         if !self.bbox.grow(TOL).contains(p) {
-            return false;
+            return Some(false);
         }
         // Many of the points asked about lie on the extension of an edge, where
         // a chart can count that edge wrongly. A point right beside it has the
@@ -107,33 +113,40 @@ impl<'a> Look<'a> {
         let n = self.face.surface.normal(p);
         let p = p + n.cross(Vec3::new(0.3713, -0.5417, 0.7541)) * (2.0 * TOL);
         if self.face.surface.is_plane()
-            && let Some(inside) = self.holds_flat(b, n, p)
+            && let Ok(side) = self.side_flat(b, n, p)
         {
-            return inside;
+            return side;
         }
-        b.chart(self.id).locate(p, CLEAR) == Loc::In
+        match b.chart(self.id).locate(p, CLEAR) {
+            Loc::In => Some(true),
+            Loc::Out => Some(false),
+            Loc::On { .. } => None,
+        }
     }
 
-    /// The same for a flat face with sides that are easy to follow.
-    fn holds_flat(&self, b: &Body, n: Vec3, p: Point) -> Option<bool> {
+    /// The same for a flat face with edges that are easy to follow, an error for
+    /// others.
+    fn side_flat(&self, b: &Body, n: Vec3, p: Point) -> Result<Option<bool>, ()> {
         let mut sum = 0.0;
-        let mut ok = Some(true);
+        let mut on = false;
+        let mut hard = false;
         let spot = Aabb::from_points([p]).grow(CLEAR);
         self.loops_near(b, &spot, |l| {
-            if ok != Some(true) {
+            if on || hard {
                 return;
             }
             let hit = |g: &EdgeGeom| g.bbox.overlaps(&spot) && g.nearest(p).1 <= CLEAR;
-            if l.iter().any(|x| hit(&b.edge(x.edge).geom)) {
-                ok = Some(false);
-                return;
-            }
+            on = l.iter().any(|x| hit(&b.edge(x.edge).geom));
             match around(b, l, n, p) {
                 Some(w) => sum += w,
-                None => ok = None,
+                None => hard = !on,
             }
         });
-        Some(ok? && if self.face.sense { sum > 3.0 } else { sum < -3.0 })
+        if hard {
+            return Err(());
+        }
+        let sum = if self.face.sense { sum } else { -sum };
+        Ok((!on).then_some(sum > 3.0))
     }
 
     /// Loops whose box meets `region`, and perhaps some more.
@@ -755,16 +768,24 @@ fn pierces(b: &Body, f: &Look, g: &Look, shared: &[EdgeId], region: &Aabb) -> bo
 
 /// Whether faces on one surface cover each other, seen from points of `f`.
 fn overlap(b: &Body, f: &Look, g: &Look) -> bool {
-    let inner = b.chart(f.id).interior_point();
-    if inner.is_none_or(|p| g.holds(b, p)) {
+    let room = g.bbox.grow(TOL);
+    let mut hit = false;
+    let mut out = room.union(f.bbox) != room;
+    f.near(b, &room, |_, e| {
+        for p in [e.start(), e.mid()] {
+            if !hit {
+                let side = g.side(b, p);
+                hit = side == Some(true);
+                out |= side == Some(false);
+            }
+        }
+    });
+    if hit {
         return true;
     }
-    let region = f.bbox.grow(TOL).intersection(g.bbox.grow(TOL));
-    let mut hit = false;
-    f.near(b, &region, |_, e| {
-        hit = hit || g.holds(b, e.start()) || g.holds(b, e.mid());
-    });
-    hit
+    // With all of its edges on those of the other, it is either the same face
+    // or beside it.
+    !out && b.chart(f.id).interior_point().is_none_or(|p| g.holds(b, p))
 }
 
 /// Whether a flat face lies on one side of a plane.
