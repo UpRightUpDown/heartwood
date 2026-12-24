@@ -1068,6 +1068,41 @@ fn tight_bends_are_smooth_and_creases_are_found() {
 }
 
 #[test]
+fn a_surface_does_not_fold_beyond_its_border() {
+    // In three rows of control points the first step from the border is short.
+    let sheet = |spans: usize, row: usize, short: f64| {
+        let n = spans as f64;
+        let mut knots = vec![0.0; 3];
+        knots.extend((0..=spans).map(|i| i as f64));
+        knots.extend([n; 3]);
+        let rows = spans + 3;
+        let points = (0..rows).flat_map(|j| {
+            let mean = knots[j + 1..=j + 3].iter().sum::<f64>() / 3.0;
+            let first = if j.abs_diff(row) <= 1 { short } else { 1.0 };
+            let at = |(i, x): (usize, f64)| Vec3::new(x, mean, 0.002 * (i * i) as f64);
+            [0.0, first, 2.0, 3.0].into_iter().enumerate().map(at).collect::<Vec<_>>()
+        });
+        let points = points.collect();
+        let ends = [[0.0; 4], [3.0; 4]].concat();
+        NurbsSurface::new(3, 3, ends, knots.clone(), points, None).unwrap()
+    };
+    for row in 0..43 {
+        for short in [0.05, 0.02] {
+            let f = Free::new(&sheet(40, row, short)).unwrap();
+            let (((a, _), _), ((u0, u1), (v0, v1))) = (f.border(), f.surface().domain());
+            assert!(u0 < a, "row {row}: no margin");
+            for k in 0..=800 {
+                let v = v0 + (v1 - v0) * k as f64 / 800.0;
+                for u in [u0, u1] {
+                    let up = f.surface().normal(u, v).z;
+                    assert!(up > 0.0, "row {row}, first step {short}: folded at {v}");
+                }
+            }
+        }
+    }
+}
+
+#[test]
 fn the_cone_of_an_almost_flat_patch_holds_its_normals() {
     for (z, away) in [(1e-9, 0.0), (1.4e-8, 0.0), (3e-8, 1e3), (1e-7, 1e6)] {
         let at = |x: f64, y: f64, z: f64| Vec3::new(x + away, y - away, z + away);

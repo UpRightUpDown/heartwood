@@ -828,6 +828,10 @@ impl NurbsSurface {
 
     /// The same shape over another domain.
     pub fn with_domain(&self, u: (f64, f64), v: (f64, f64)) -> Self {
+        // The Bezier patches do not depend on the domain.
+        if let (Some(u), Some(v)) = (self.u.over(u), self.v.over(v)) {
+            return NurbsSurface { u, v, ..self.clone() };
+        }
         let mut rows = self.rows();
         rows.set_domain(u.0, u.1);
         let mut columns = self.columns();

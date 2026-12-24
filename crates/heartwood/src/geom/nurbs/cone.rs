@@ -2,7 +2,7 @@
 
 use super::basis::{self, BINOMIAL};
 use super::curve::reach;
-use super::{BezierPatch, project};
+use super::{BezierPatch, NurbsSurface, hull_box, project};
 use crate::math::{Vec3, asin};
 use smallvec::SmallVec;
 use std::f64::consts::{FRAC_PI_2, PI};
@@ -69,6 +69,15 @@ impl BezierPatch<'_> {
         }
         let half_angle = (asin(longest / sin) + 1e-12).min(FRAC_PI_2);
         NormalCone { axis: cross / sin, half_angle }
+    }
+}
+
+impl NurbsSurface {
+    /// A cone that holds the normals of patch `(i, j)` between the positions `x`
+    /// and `y`, which run from 0 to 1 over the patch.
+    pub(crate) fn cone_of(&self, i: usize, j: usize, x: (f64, f64), y: (f64, f64)) -> NormalCone {
+        let net = self.part(i, j, x, y);
+        BezierPatch { points: &net, bbox: hull_box(&net), ..self.patch(i, j) }.normal_cone()
     }
 }
 

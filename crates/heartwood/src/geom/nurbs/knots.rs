@@ -31,6 +31,21 @@ fn resolution(knots: &[f64]) -> f64 {
     8.0 * f64::EPSILON * end(knots.first()).max(end(knots.last()))
 }
 
+/// A knot of the domain `from` after the domain was mapped linearly onto `to`.
+/// The ends are exact.
+fn moved(x: f64, from: (f64, f64), to: (f64, f64)) -> f64 {
+    if from == to {
+        x
+    } else if x == from.0 {
+        to.0
+    } else if x == from.1 {
+        to.1
+    } else {
+        let k = (to.1 - to.0) / (from.1 - from.0);
+        (to.0 + (x - from.0) * k).clamp(to.0, to.1)
+    }
+}
+
 /// Swaps rows and columns of a net with `n` points per row.
 pub(super) fn transposed(pts: &[Hom], n: usize) -> Vec<Hom> {
     let m = pts.len() / n;
@@ -202,20 +217,8 @@ impl Lines {
 
     /// Maps the domain linearly onto `[a, b]`.
     pub fn set_domain(&mut self, a: f64, b: f64) {
-        let (a0, b0) = self.domain();
-        if (a0, b0) == (a, b) {
-            return;
-        }
-        let k = (b - a) / (b0 - a0);
-        for x in &mut self.knots {
-            *x = if *x == a0 {
-                a
-            } else if *x == b0 {
-                b
-            } else {
-                (a + (*x - a0) * k).clamp(a, b)
-            };
-        }
+        let from = self.domain();
+        self.knots.iter_mut().for_each(|x| *x = moved(*x, from, (a, b)));
     }
 
     /// The knot that `t` stands for when it differs from one only by rounding.
@@ -569,6 +572,14 @@ impl Axis {
             axis.first[c] = k as u32;
         }
         axis
+    }
+    /// The same pieces over another domain. `None` when some are so short that
+    /// their ends would become the same number.
+    pub fn over(&self, to: (f64, f64)) -> Option<Self> {
+        let map = |x: &[f64]| x.iter().map(|&x| moved(x, self.domain(), to)).collect::<Vec<_>>();
+        let (knots, breaks) = (map(&self.knots), map(&self.breaks));
+        let apart = breaks.windows(2).all(|w| w[0] < w[1]);
+        apart.then(|| Axis { closed: self.closed, ..Axis::new(self.degree, knots, breaks) })
     }
     #[inline(always)]
     fn cell(&self, t: f64) -> usize {

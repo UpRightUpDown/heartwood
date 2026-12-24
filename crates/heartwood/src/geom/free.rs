@@ -752,7 +752,6 @@ fn poles(s: &NurbsSurface, size: f64) -> SmallVec<[Pole; 2]> {
 
 /// Lets the surface reach beyond its border, except at poles.
 fn with_margin(s: NurbsSurface, poles: &[Pole]) -> NurbsSurface {
-    let ((u0, u1), (v0, v1)) = s.domain();
     let (bu, bv) = s.breaks();
     let ends = |b: &[f64], closed: bool, sideways: bool| {
         let n = b.len() - 1;
@@ -764,38 +763,70 @@ fn with_margin(s: NurbsSurface, poles: &[Pole]) -> NurbsSurface {
     };
     let (gu, gv) = (ends(bu, s.closed_u(), true), ends(bv, s.closed_v(), false));
     let mut grow = [gu[0], gu[1], gv[0], gv[1]];
-    // The surface must go on as before, not shrink to a point or fold back.
-    let fine = |t: &NurbsSurface, side: usize, by: f64| {
-        (0..9).all(|k| {
-            let k = (k as f64 + 0.5) / 9.0;
-            let (u, v) = (u0 + (u1 - u0) * k, v0 + (v1 - v0) * k);
-            let (a, b) = match side {
-                0 => ((u0, v), (u0 - by, v)),
-                1 => ((u1, v), (u1 + by, v)),
-                2 => ((u, v0), (u, v0 - by)),
-                _ => ((u, v1), (u, v1 + by)),
-            };
-            let area = |x: (f64, f64)| {
-                let (_, du, dv) = t.d1(x.0, x.1);
-                du.cross(dv)
-            };
-            let (m, n) = (area(a), area(b));
-            let ratio = m.dot(n) / m.norm2().max(1e-300);
-            m.norm2() == 0.0 || (ratio > 0.5 && ratio < 2.0)
-        })
-    };
-    for _ in 0..8 {
+    // After seven reductions the margin is about a millionth of the domain, which
+    // is of no use any more. A side that folds even then gets none.
+    for round in 0..=8 {
         if let Some(t) = s.extended((grow[0], grow[1]), (grow[2], grow[3])) {
-            let bad: Vec<usize> = (0..4).filter(|&i| grow[i] > 0.0 && !fine(&t, i, grow[i])).collect();
+            let bad: Vec<usize> = (0..4).filter(|&i| grow[i] > 0.0 && !goes_on(&t, i, grow[i])).collect();
             if bad.is_empty() {
                 return t;
             }
-            bad.into_iter().for_each(|i| grow[i] *= 0.25);
+            bad.into_iter().for_each(|i| grow[i] *= if round < 7 { 0.25 } else { 0.0 });
         } else {
             grow.iter_mut().for_each(|g| *g *= 0.25);
         }
     }
     s
+}
+
+/// Whether a surface goes on as before in the strip of the width `by` that was
+/// added at the start of `u`, the end of `u`, the start of `v` or the end of `v`.
+fn goes_on(t: &NurbsSurface, side: usize, by: f64) -> bool {
+    let (along_v, end) = (side >= 2, side % 2 == 1);
+    let (bu, bv) = t.breaks();
+    let (here, other) = if along_v { (bv, bu) } else { (bu, bv) };
+    let n = here.len() - 1;
+    // The strip is a part of the outer patches.
+    let (k, part, out, border) = if end {
+        (n - 1, (1.0 - by / (here[n] - here[n - 1]), 1.0), here[n], here[n] - by)
+    } else {
+        (0, (0.0, by / (here[1] - here[0])), here[0], here[0] + by)
+    };
+    let area = |x: f64, y: f64| {
+        let (_, du, dv) = if along_v { t.d1(y, x) } else { t.d1(x, y) };
+        du.cross(dv)
+    };
+    other.windows(2).enumerate().all(|(l, w)| {
+        // The patches should not become much larger or smaller there, since
+        // steps from the border would then go wrong. This is about quality, so
+        // one place for each patch is enough.
+        let y = 0.5 * (w[0] + w[1]);
+        let (m, n) = (area(border, y), area(out, y));
+        let ratio = m.dot(n) / m.norm2().max(1e-300);
+        if m.norm2() != 0.0 && !(ratio > 0.5 && ratio < 2.0) {
+            return false;
+        }
+        // That it does not fold needs a proof. All normals of a piece of the
+        // strip are in a cone of less than 90 degrees, and so on one side of
+        // the plane across its axis.
+        let mut todo: SmallVec<[(f64, f64, u32); 8]> = smallvec![(0.0, 1.0, 0)];
+        while let Some((a, b, depth)) = todo.pop() {
+            let cone = if along_v {
+                t.cone_of(l, k, (a, b), part)
+            } else {
+                t.cone_of(k, l, part, (a, b))
+            };
+            if cone.half_angle < 0.5 * std::f64::consts::PI {
+                continue;
+            }
+            if depth == 6 {
+                return false;
+            }
+            let m = 0.5 * (a + b);
+            todo.extend([(a, m, depth + 1), (m, b, depth + 1)]);
+        }
+        true
+    })
 }
 
 /// Parameters between two others, the short way round where a direction is

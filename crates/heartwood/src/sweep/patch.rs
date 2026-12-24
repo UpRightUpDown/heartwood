@@ -2,9 +2,9 @@
 
 use super::{SweepError, Unsupported};
 use crate::TOL;
-use crate::geom::nurbs::{BezierPatch, Hom, NurbsCurve, NurbsSurface};
+use crate::geom::nurbs::{Hom, NurbsCurve, NurbsSurface};
 use crate::geom::{Curve, Surface};
-use crate::math::{Aabb, Frame, Point, Transform, Vec3};
+use crate::math::{Frame, Point, Transform, Vec3};
 use crate::topo::{Body, EdgeGeom, EdgeId, Face, Fin, VertId};
 use std::collections::VecDeque;
 use std::f64::consts::FRAC_PI_2;
@@ -126,21 +126,16 @@ fn faces(s: &NurbsSurface, d: Vec3) -> Option<bool> {
         let Some((i, j, x, y)) = todo.pop_front() else {
             return Some(true);
         };
-        let net = s.part(i, j, x, y);
-        let bbox = Aabb::from_points(net.iter().map(place));
-        let at = |b: &[f64], i: usize, x: f64| b[i] + (b[i + 1] - b[i]) * x;
-        let (u, v) = ((at(bu, i, x.0), at(bu, i, x.1)), (at(bv, j, y.0), at(bv, j, y.1)));
-        let cone = BezierPatch { u, v, degree: s.degrees(), points: &net, bbox }.normal_cone();
+        let cone = s.cone_of(i, j, x, y);
         if cone.axis.angle(d) + cone.half_angle < FRAC_PI_2 {
             continue;
         }
         // One normal on the wrong side is proof too. Below this height rounding
         // decides about the side.
-        let wrong = |u: f64, v: f64| s.normal(u, v).dot(d) <= 1e-12;
+        let at = |b: &[f64], i: usize, x: f64| b[i] + (b[i + 1] - b[i]) * x;
+        let wrong = |x, y| s.normal(at(bu, i, x), at(bv, j, y)).dot(d) <= 1e-12;
         let (mx, my) = (0.5 * (x.0 + x.1), 0.5 * (y.0 + y.1));
-        if [u.0, u.1].iter().any(|&u| wrong(u, v.0) || wrong(u, v.1))
-            || wrong(at(bu, i, mx), at(bv, j, my))
-        {
+        if [(x.0, y.0), (x.1, y.0), (x.0, y.1), (x.1, y.1), (mx, my)].iter().any(|&(x, y)| wrong(x, y)) {
             return Some(false);
         }
         for x in [(x.0, mx), (mx, x.1)] {
