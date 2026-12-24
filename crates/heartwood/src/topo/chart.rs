@@ -957,27 +957,13 @@ impl Chart {
         })
     }
 
-    /// For a torus column that meets no boundary: walk to larger `u` until the
-    /// first boundary point and see on which side of it the face lies.
+    /// For a torus column that meets no boundary, and so lies in one region as a
+    /// whole. A row through the middle of a piece of boundary meets that piece, and
+    /// where the row crosses the column is a place that can be decided.
     fn side_by_gap(&self, a: f64) -> bool {
-        let mut best: Option<(f64, f64)> = None;
-        for l in &self.loops {
-            let n = l.segs.len();
-            for i in 0..n {
-                let (s, r) = (&l.segs[i], &l.segs[(i + n - 1) % n]);
-                let d = s.a0 - a;
-                let d = d - (d / TAU).floor() * TAU;
-                if best.is_none_or(|b| d < b.0) {
-                    // Direction of travel here: up when the loop climbs.
-                    let climb = |s: &Seg| {
-                        let db = angle_diff(s.b1, s.b0);
-                        db / (db.abs() + s.da.abs()).max(1e-300)
-                    };
-                    best = Some((d, climb(s) + climb(r)));
-                }
-            }
-        }
-        best.is_some_and(|(_, climb)| (climb > 0.0) == self.sense)
+        let rows = self.loops.iter().flat_map(|l| &l.swapped);
+        let steep = rows.max_by(|x, y| x.da.abs().total_cmp(&y.da.abs()));
+        steep.and_then(|s| self.side_on(s.a0 + 0.4871 * s.da, a, true)).unwrap_or(false)
     }
 
     /// Where the boundary turns at a pole at the height `b`: start and way.
