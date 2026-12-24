@@ -31,9 +31,9 @@ fn main() {
     search::PARTS.store(parts, std::sync::atomic::Ordering::Relaxed);
     // Panics are counted, not printed.
     std::panic::set_hook(Box::new(|_| {}));
-    let groups: [(&str, fn()); 23] =
+    let groups: [(&str, fn()); 24] =
         [("elementary", maths::elementary), ("vectors", maths::vectors), ("polynomials", maths::polynomials), ("surfaces", surfaces::run),
-         ("crossings", crossings::run), ("quadrics", crossings::quadrics), ("curves", crossings::curves), ("sections", sections::run), ("boxes", sections::boxes), ("splines", splines::run), ("solids", solids::run), ("masses", solids::masses), ("trees", meshes::trees), ("meshes", meshes::meshes), ("sheets", meshes::sheets), ("debug", debug::run), ("dsect", debug::sect), ("dspl", debug::spl), ("dcase", debug::cas), ("slit", study::slit), ("nearly", study::nearly), ("touching", study::touching), ("parallel", study::parallel)];
+         ("crossings", crossings::run), ("quadrics", crossings::quadrics), ("curves", crossings::curves), ("sections", sections::run), ("boxes", sections::boxes), ("splines", splines::run), ("solids", solids::run), ("masses", solids::masses), ("trees", meshes::trees), ("meshes", meshes::meshes), ("sheets", meshes::sheets), ("debug", debug::run), ("dsect", debug::sect), ("dspl", debug::spl), ("dcase", debug::cas), ("wrong", debug::wrong), ("slit", study::slit), ("nearly", study::nearly), ("touching", study::touching), ("parallel", study::parallel)];
     let name = a.first().map_or("", |s| s.as_str());
     match groups.iter().find(|g| g.0 == name) {
         Some(g) => g.1(),

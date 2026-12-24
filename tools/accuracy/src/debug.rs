@@ -80,3 +80,16 @@ pub fn run(){
  let f=|t:f64| s.dist(c.eval(t));
  { let (a,b)=(tp.first().copied().unwrap_or(t0),t1); let cnt=std::cell::RefCell::new(vec![]); let x=find_root(|t|{let y=f(t);cnt.borrow_mut().push((t,y));y},a,f(a),b,f(b)); println!("root {x} g {:e}",f(x)); for k in cnt.borrow().iter(){n+=1;println!("   {n} {} {:e}",k.0,k.1);} }
 }
+/// Points of a stored pair of bodies at which the inside tests disagree with the exact walls.
+pub fn wrong(){
+ use heartwood::query::*; use heartwood::math::vec::vec3;
+ let g:Vec<f64>=std::env::args().nth(4).unwrap().split(", ").map(h).collect();
+ let c=crate::solids::case(&g).unwrap(); let bb=c.solids[0].body.bbox().union(c.solids[1].body.bbox()); let s=bb.size(); let mut r=crate::search::Rng::new(1);
+ println!("box {:?} body box {:?}",bb,c.body.bbox());
+ let mut n=0; let mut seen=[0;3];
+ for _ in 0..20000 { let p=bb.min+vec3(s.x*r.unit(),s.y*r.unit(),s.z*r.unit()); let d=c.depth(&v_(p)); if d.abs()<1e-6 {continue} let want=if d<0.0 {Side::In} else {Side::Out};
+  let (a,b,m)=(contains(&c.body,p,1e-7),by_ray(&c.body,p,1e-7),contains_many(&c.body,&[p],1e-7)[0]); n+=1;
+  seen[0]+=(a!=want) as i32; seen[1]+=(b!=want) as i32; seen[2]+=(m!=want) as i32;
+  if a!=want && seen[0]<6 { println!("{p:?} depth {d:e} want {want:?} contains {a:?} ray {b:?} many {m:?}; closest {:?}",closest_point(&c.body,p)); for (id,f) in c.body.faces(){let q=p-f.surface.normal(p)*f.surface.dist(p); println!("    {id:?} dist {:e} foot {q:?} {:?}",f.surface.dist(p),c.body.locate(id,q,1e-7));} } }
+ println!("of {n}: contains {} ray {} many {}",seen[0],seen[1],seen[2]);
+}

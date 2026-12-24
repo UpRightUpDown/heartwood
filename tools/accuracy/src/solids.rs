@@ -251,7 +251,7 @@ pub fn run() {
             // No wall is nearer than its distance.
             let abs = off.max(k.dist - best);
             if abs > worst.abs {
-                worst = Got { score: abs / c.size, abs, bad: abs > 1e-7, note: format!("off the boundary {off:.1e}, {:.6e} where {best:.6e} is known", k.dist), ..Got::default() };
+                worst = Got { score: abs / c.size, abs, bad: abs > 1e-7, note: format!("off the boundary {off:.1e}, {:.6e} where {best:.6e} is known, from {p:?} to {:?} on {:?}, but {:?}", k.dist, k.p, k.on, skin.iter().min_by(|a, b| a.dist(p).total_cmp(&b.dist(p)))), ..Got::default() };
             }
         }
         Some(worst)
