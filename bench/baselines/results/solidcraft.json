@@ -120,7 +120,16 @@
 {"alone_bytes": 704542, "case": "C8/torus*cylinder", "held": 15, "kept_bytes": 612055, "peak_bytes": 4915200, "mode": "1", "quick": true},
 {"alone_bytes": 694496, "case": "C9/L1/seq", "held": 28, "kept_bytes": 694914, "peak_bytes": 3751936, "mode": "1", "quick": true},
 {"alone_bytes": 678966, "case": "C9/L1/multi", "held": 55, "kept_bytes": 679676, "peak_bytes": 2768896, "mode": "1", "quick": true},
-{"alone_bytes": null, "case": "C9/L2/seq", "held": 1, "kept_bytes": 10117222, "peak_bytes": 35483648, "mode": "1", "quick": true}
+{"alone_bytes": null, "case": "C9/L2/seq", "held": 1, "kept_bytes": 10117222, "peak_bytes": 35483648, "mode": "1", "quick": true},
+{"alone_bytes": null, "case": "C9/L2/multi", "held": 9, "kept_bytes": 10011608, "peak_bytes": 22556672, "mode": "1", "quick": true},
+{"alone_bytes": 193511, "case": "C10/tangent-hole", "held": 94, "kept_bytes": 194899, "peak_bytes": 606208, "mode": "1", "quick": true},
+{"alone_bytes": 170230, "case": "C10/tangent-boss", "held": 77, "kept_bytes": 172366, "peak_bytes": 983040, "mode": "1", "quick": true},
+{"alone_bytes": 287361, "case": "C10/cyl+cyl-tangent", "held": 56, "kept_bytes": 287841, "peak_bytes": 749568, "mode": "1", "quick": true},
+{"alone_bytes": 117867, "case": "C10/cyl-cyl-inner-tangent", "held": 57, "kept_bytes": 117947, "peak_bytes": 864256, "mode": "1", "quick": true},
+{"alone_bytes": 181098, "case": "C10/coincident-wall", "held": 50, "kept_bytes": 181547, "peak_bytes": 692224, "mode": "1", "quick": true},
+{"alone_bytes": 158597, "case": "C10/same-hole-again", "held": 66, "kept_bytes": 159674, "peak_bytes": 913408, "mode": "1", "quick": true},
+{"alone_bytes": 543241, "case": "C11/fillet-box12", "held": 18, "kept_bytes": 544190, "peak_bytes": 4714496, "mode": "1", "quick": true},
+{"alone_bytes": 646649, "case": "C11/bracket-fillet1", "held": 26, "kept_bytes": 659284, "peak_bytes": 2248704, "mode": "1", "quick": true}
 ],
 "fuzz": null
 }

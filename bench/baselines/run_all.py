@@ -23,9 +23,11 @@ def kernels(rivals):
     """The kernels by name, each with its program and its modes: threads, options and which cases."""
     table = json.load(open(os.path.join(HERE, "kernels.json"), encoding="utf-8"))
     for name, k in table.items():
-        words = dict(root=ROOT, here=HERE, exe=EXE, scripts="Scripts" if EXE else "bin", python=sys.executable, rivals=os.path.abspath(rivals or "."))
+        words = dict(root=ROOT, here=HERE, exe=EXE, scripts="Scripts" if EXE else "bin", lib="" if EXE else "lib", so=".dll" if EXE else ".so", python=sys.executable, rivals=os.path.abspath(rivals or "."))
         program = k.get("program") or ["{rivals}/bin/" + name + "{exe}"]
         k["program"] = [p.format(**words) for p in program]
+        # The files without which it cannot run.
+        k["needs"] = [k["program"][0]] + ([k["library"].format(**words)] if "library" in k else [])
         k["settings"] = {key: v.format(**words) for key, v in k.get("settings", {}).items()}
         k["modes"] = k.get("modes") or [[1, ""]] + ([[2, "", "large"], [4, "", "large"], [0, ""]] if k["threads"] else [])
     return table
@@ -160,8 +162,9 @@ def main():
     for name in split(a.kernels) or table:
         k = table[name]
         if "build" in k and not a.no_build: subprocess.run(k["build"], cwd=ROOT, check=True)
-        if not os.path.exists(k["program"][0]):
-            print(f"{name}: no program at {k['program'][0]}. See README.md.")
+        missing = [f for f in k["needs"] if not os.path.exists(f)]
+        if missing:
+            print(f"{name}: left out, as there is no {missing[0]}. See README.md.")
             continue
         path = os.path.join(RESULTS, name + ".json")
         old = json.load(open(path, encoding="utf-8")) if os.path.exists(path) else {}

@@ -103,19 +103,6 @@
 {"case": "C26/wall6", "unsupported": true, "other_cores": 21.0, "mode": "1", "quick": true}
 ],
 "memory": [
-{"case": "C14/step/1e-5", "unsupported": true, "mode": "1", "quick": true},
-{"case": "C14/gap/1e-3", "unsupported": true, "mode": "1", "quick": true},
-{"case": "C14/overlap/1e-3", "unsupported": true, "mode": "1", "quick": true},
-{"case": "C14/step/1e-3", "unsupported": true, "mode": "1", "quick": true},
-{"case": "C15/ball", "unsupported": true, "mode": "1", "quick": true},
-{"case": "C15/ring", "unsupported": true, "mode": "1", "quick": true},
-{"case": "C15/slab", "unsupported": true, "mode": "1", "quick": true},
-{"case": "C15/rounded-block", "unsupported": true, "mode": "1", "quick": true},
-{"case": "C15/bracket", "unsupported": true, "mode": "1", "quick": true},
-{"case": "C16/mass/bracket", "unsupported": true, "mode": "1", "quick": true},
-{"case": "C19/boxes", "unsupported": true, "mode": "1", "quick": true},
-{"case": "C19/boxes/again", "unsupported": true, "mode": "1", "quick": true},
-{"case": "C19/rods", "unsupported": true, "mode": "1", "quick": true},
 {"case": "C19/rods/again", "unsupported": true, "mode": "1", "quick": true},
 {"case": "C19/rings", "unsupported": true, "mode": "1", "quick": true},
 {"case": "C19/rings/again", "unsupported": true, "mode": "1", "quick": true},
@@ -200,7 +187,20 @@
 {"case": "C14/overlap/1e-7", "peak_bytes": 28672, "kept_bytes": 4124, "held": 84, "alone_bytes": 4125, "mode": "1", "quick": true},
 {"case": "C14/step/1e-7", "peak_bytes": 49152, "kept_bytes": 5332, "held": 100, "alone_bytes": 5332, "mode": "1", "quick": true},
 {"case": "C14/gap/1e-5", "peak_bytes": 12288, "kept_bytes": 3071, "held": 100, "alone_bytes": 3060, "mode": "1", "quick": true},
-{"case": "C14/overlap/1e-5", "peak_bytes": 32768, "kept_bytes": 4124, "held": 100, "alone_bytes": 4124, "mode": "1", "quick": true}
+{"case": "C14/overlap/1e-5", "peak_bytes": 32768, "kept_bytes": 4124, "held": 100, "alone_bytes": 4124, "mode": "1", "quick": true},
+{"case": "C14/step/1e-5", "peak_bytes": 45056, "kept_bytes": 5332, "held": 100, "alone_bytes": 5332, "mode": "1", "quick": true},
+{"case": "C14/gap/1e-3", "peak_bytes": 12288, "kept_bytes": 3060, "held": 100, "alone_bytes": 3060, "mode": "1", "quick": true},
+{"case": "C14/overlap/1e-3", "peak_bytes": 24576, "kept_bytes": 4124, "held": 100, "alone_bytes": 4124, "mode": "1", "quick": true},
+{"case": "C14/step/1e-3", "peak_bytes": 65536, "kept_bytes": 5724, "held": 100, "alone_bytes": 5724, "mode": "1", "quick": true},
+{"case": "C15/ball", "unsupported": true, "mode": "1", "quick": true},
+{"case": "C15/ring", "unsupported": true, "mode": "1", "quick": true},
+{"case": "C15/slab", "unsupported": true, "mode": "1", "quick": true},
+{"case": "C15/rounded-block", "unsupported": true, "mode": "1", "quick": true},
+{"case": "C15/bracket", "unsupported": true, "mode": "1", "quick": true},
+{"case": "C16/mass/bracket", "unsupported": true, "mode": "1", "quick": true},
+{"case": "C19/boxes", "unsupported": true, "mode": "1", "quick": true},
+{"case": "C19/boxes/again", "unsupported": true, "mode": "1", "quick": true},
+{"case": "C19/rods", "unsupported": true, "mode": "1", "quick": true}
 ],
 "fuzz": null
 }

@@ -415,7 +415,8 @@
 {"case": "C22/menger2", "peak_bytes": 557056, "kept_bytes": 368556, "held": 100, "alone_bytes": 368440, "mode": "1", "quick": true},
 {"case": "C22/slab", "unsupported": true, "mode": "1", "quick": true},
 {"case": "C23/H50/build", "peak_bytes": 11931648, "kept_bytes": 4178892, "held": 5, "alone_bytes": null, "mode": "1", "quick": true},
-{"case": "C23/H50/change", "peak_bytes": 12402688, "kept_bytes": 4178892, "held": 3, "alone_bytes": null, "mode": "1", "quick": true}
+{"case": "C23/H50/change", "peak_bytes": 12402688, "kept_bytes": 4178892, "held": 3, "alone_bytes": null, "mode": "1", "quick": true},
+{"case": "C23/H100/build", "peak_bytes": 23093248, "kept_bytes": 8295617, "held": 2, "alone_bytes": null, "mode": "1", "quick": true}
 ],
 "fuzz": {"pairs": 500, "refused": 1, "wrong": 0, "least_cpu_ms": {"median": 8.13157912399971, "p99": 308.07888724162416, "slowest": 770.3641653149566}, "least_wall_ms": {"median": 8.098599999357248, "p99": 399.8830000000453, "slowest": 894.120799999655}, "failures": [{"id": 490, "lattice": false, "kinds": ["cylinder", "torus"], "why": ["refused"], "said": "no answer within 30 s", "volumes": null}]}
 }

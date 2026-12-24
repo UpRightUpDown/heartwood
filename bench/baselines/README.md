@@ -19,9 +19,9 @@ python run_all.py --rivals ../../../rivals
 python table.py --out results/table.md
 ```
 
-The second line downloads and builds the rivals into a folder outside this repository. That takes one to three hours, and 20 GB of disk. The third line runs every kernel on every case, one after another, which takes many hours, because some rivals need minutes for a case that Heartwood does in milliseconds. The last line writes the tables.
+The second line downloads and builds the rivals into a folder outside this repository. That takes one to three hours, and 15 GB of disk. The third line runs every kernel on every case, one after another, which takes many hours, because some rivals need minutes for a case that Heartwood does in milliseconds. The last line writes the tables.
 
-For a first look, or to find faults, `python run_all.py --quick` takes about an hour. Without the second line only Heartwood, OpenCASCADE and Manifold run, and the others are left out with a note.
+For a first look, `python run_all.py --quick --small --threads 1 --limit 20` leaves out the large cases. It takes a quarter of an hour for Heartwood, OpenCASCADE and Manifold, and about two hours with `--rivals` for all kernels. A kernel that is not there, because the second line did not run or could not build it, is left out with a note.
 
 A part of it runs with, for example, `python run_all.py --kernels heartwood,occt --cases C4,C9 --parts time`. It replaces only the rows that it measured.
 
