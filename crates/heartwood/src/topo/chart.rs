@@ -359,7 +359,6 @@ fn build(c: Coords, sense: bool, fins: &[(Arc<EdgeGeom>, bool)]) -> Segs {
     let mut segs = Segs::with_capacity(fins.len());
     // Where all columns meet: at the low end, at the high end.
     let ends = ends(c);
-    let low = ends[0].map(|e| e.1);
     let pole = |p: Point| ends.iter().flatten().any(|x| x.1.dist2(p) < 1e-14);
     for (i, (g, fwd)) in fins.iter().enumerate() {
         let mut ts: SmallVec<[f64; 16]> = SmallVec::new();
@@ -463,11 +462,10 @@ fn build(c: Coords, sense: bool, fins: &[(Arc<EdgeGeom>, bool)]) -> Segs {
         let l = segs.len() - 1;
         join(c, &mut segs, l, 0);
     }
-    if let Some(x) = low {
-        turn_at_apex(c, sense, x, fins, &mut segs);
-    }
-    if let Some((_, x)) = ends[1] {
-        turn_at_apex(c, !sense, x, fins, &mut segs);
+    for (end, sense) in ends.into_iter().zip([sense, !sense]) {
+        if let Some(end) = end {
+            turn_at_apex(c, sense, end, fins, &mut segs);
+        }
     }
     segs
 }
@@ -516,7 +514,13 @@ fn ends(c: Coords) -> [Option<(f64, Point)>; 2] {
 /// to another. The turn becomes a stretch of boundary at the height of the
 /// apex, with the face above it. At a high end the face is below it, which
 /// comes to the same as the opposite `sense`.
-fn turn_at_apex(c: Coords, sense: bool, apex: Point, fins: &[(Arc<EdgeGeom>, bool)], segs: &mut Segs) {
+fn turn_at_apex(
+    c: Coords,
+    sense: bool,
+    (b, apex): (f64, Point),
+    fins: &[(Arc<EdgeGeom>, bool)],
+    segs: &mut Segs,
+) {
     let n = segs.len();
     let mut i = 0;
     while i < segs.len() {
@@ -532,7 +536,7 @@ fn turn_at_apex(c: Coords, sense: bool, apex: Point, fins: &[(Arc<EdgeGeom>, boo
                 continue;
             }
             if !c.a_periodic() {
-                let (a0, a1, b) = (s.a1, r.a0, s.b1);
+                let (a0, a1) = (s.a1, r.a0);
                 let turn = Seg { a0, a1, da: a1 - a0, b0: b, b1: b, t0: 0.0, t1: 0.0, fin: TURN };
                 segs.insert(i + 1, turn);
                 i += 2;
@@ -549,8 +553,8 @@ fn turn_at_apex(c: Coords, sense: bool, apex: Point, fins: &[(Arc<EdgeGeom>, boo
                     a0: at(k),
                     a1: at(k + 1),
                     da: way * d / m as f64,
-                    b0: s.b1,
-                    b1: s.b1,
+                    b0: b,
+                    b1: b,
                     t0: 0.0,
                     t1: 0.0,
                     fin: TURN,

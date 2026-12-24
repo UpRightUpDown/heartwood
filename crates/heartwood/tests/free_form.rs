@@ -195,6 +195,17 @@ fn slabs_are_cut_by_each_other() {
     }
 }
 
+/// Volume, area and topology have to come out as they do with analytic faces.
+fn same_result(p: &Body, q: &Body, op: Op, want: &Body) -> Result<(), String> {
+    let c = boolean(p, q, op).map_err(|e| format!("{e:?}"))?;
+    check(&c, 1e-7).map_err(|e| format!("{e:?}"))?;
+    let (m, n) = (mass(want), mass(&c));
+    if (m.volume - n.volume).abs() > 1e-9 || (m.area - n.area).abs() > 1e-8 {
+        return Err(format!("{} {}, {} {}", m.volume, n.volume, m.area, n.area));
+    }
+    Ok(())
+}
+
 /// Every pair of parts once, with one or the other in NURBS form.
 #[test]
 fn booleans_come_out_the_same_with_nurbs() {
@@ -209,21 +220,41 @@ fn booleans_come_out_the_same_with_nurbs() {
             let (p, q) =
                 if k % 2 == 0 { (to_nurbs(a).unwrap(), b.clone()) } else { (a.clone(), to_nurbs(&b).unwrap()) };
             k += 1;
-            let want = mass(&boolean(a, &b, op).unwrap());
-            let mut say = |s: String| bad.push(format!("{x} {op:?} {y}: {s}"));
-            match boolean(&p, &q, op) {
-                Err(e) => say(format!("{e:?}")),
-                Ok(c) => {
-                    let got = mass(&c);
-                    if let Err(e) = check(&c, 1e-7) {
-                        say(format!("{e:?}"));
-                    }
-                    if (want.volume - got.volume).abs() > 1e-9 || (want.area - got.area).abs() > 1e-8 {
-                        say(format!("{} {}, {} {}", want.volume, got.volume, want.area, got.area));
+            if let Err(e) = same_result(&p, &q, op, &boolean(a, &b, op).unwrap()) {
+                bad.push(format!("{x} {op:?} {y}: {e}"));
+            }
+        }
+    }
+    assert!(bad.is_empty(), "{} of {k}\n{}", bad.len(), bad.join("\n"));
+}
+
+/// Pairs that random tests found: a thin lens between two cuts, whose two sides
+/// were taken for one region, and boundaries that run through a pole.
+#[test]
+fn hard_pairs_come_out_the_same_with_nurbs() {
+    let all = parts();
+    for (seed, x, y) in [
+        (13, "block with a dent", "cut torus"),
+        (102, "cone", "notched sphere"),
+        (104, "cone", "notched sphere"),
+        (13, "sphere", "drilled torus"),
+    ] {
+        let mut rng = Rng::new(seed);
+        for (i, a) in all.iter().enumerate() {
+            for b in &all[i..] {
+                let t = any_move(&mut rng);
+                if (a.0, b.0) != (x, y) {
+                    continue;
+                }
+                let (a, b) = (&a.1, b.1.transformed(&t));
+                let (p, q) = (to_nurbs(a).unwrap(), to_nurbs(&b).unwrap());
+                for op in [Op::Union, Op::Subtract, Op::Intersect] {
+                    let want = boolean(a, &b, op).unwrap();
+                    for (p, q) in [(&p, &b), (a, &q)] {
+                        same_result(p, q, op, &want).unwrap_or_else(|e| panic!("{seed} {x} {op:?} {y}: {e}"));
                     }
                 }
             }
         }
     }
-    assert!(bad.is_empty(), "{} of {k}\n{}", bad.len(), bad.join("\n"));
 }
