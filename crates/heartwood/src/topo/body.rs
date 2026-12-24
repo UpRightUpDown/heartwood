@@ -125,8 +125,9 @@ impl Clone for Face {
             sense: self.sense,
             loops: self.loops.clone(),
             tag: self.tag,
-            chart: self.chart.clone(),
-            bbox: self.bbox.clone(),
+            // The caller may change the surface and the loops of a clone.
+            chart: OnceLock::new(),
+            bbox: OnceLock::new(),
             places: OnceLock::new(),
             mass: Kept::default(),
         }
@@ -276,6 +277,14 @@ impl Edge {
     pub fn is_ring(&self) -> bool {
         self.v[0].is_none()
     }
+    /// Whether the edge joins two faces, or is not used at all.
+    pub(crate) fn is_whole(&self) -> bool {
+        match self.uses[..] {
+            [] => true,
+            [a, b] => a.fwd != b.fwd,
+            _ => false,
+        }
+    }
     /// The use on the other side of the edge.
     pub fn mate(&self, fwd: bool) -> EdgeUse {
         if self.uses[0].fwd == fwd { self.uses[1] } else { self.uses[0] }
@@ -329,10 +338,15 @@ impl Clone for ChunkNotes {
 
 /// A solid. Cloning is cheap, and versions share everything they have in
 /// common.
+///
+/// A body can be put together face by face, so it can be incomplete.
+/// [`Body::is_closed`] tells, and what needs a solid refuses one that is not.
+/// [`check`](super::check) looks at everything else that a solid has to be.
 #[derive(Clone, Debug, Default)]
 pub struct Body {
     pub(crate) faces: Store<Arc<Face>, Notes, ChunkNotes>,
-    pub(crate) edges: Store<Edge>,
+    /// The table and each chunk keep whether all their edges are whole.
+    pub(crate) edges: Store<Edge, OnceLock<bool>, OnceLock<bool>>,
     pub(crate) verts: Store<Vertex>,
     pub(crate) index: crate::bvh::Index,
 }
@@ -382,6 +396,15 @@ impl Body {
     }
     pub fn is_empty(&self) -> bool {
         self.faces.is_empty()
+    }
+    /// Whether the faces close up, so that every edge joins two of them. A body
+    /// with a face missing does not. The answer is kept, and versions share what
+    /// it takes, so asking again costs next to nothing.
+    pub fn is_closed(&self) -> bool {
+        *self.edges.notes.get_or_init(|| {
+            let whole = |(_, e): (u32, &Edge)| e.is_whole();
+            self.edges.chunks().all(|(_, c)| *c.notes.get_or_init(|| c.iter().all(whole)))
+        })
     }
 
     pub fn add_vertex(&mut self, p: Point) -> VertId {
@@ -455,18 +478,17 @@ impl Body {
             e.uses.remove(i);
         }
     }
+    /// Removes an edge, unless a face still uses it.
     pub fn remove_edge(&mut self, e: EdgeId) {
-        if let Some(e) = self.edges.remove(e.0) {
+        if self.get_edge(e).is_some_and(|e| e.uses.is_empty()) {
+            let e = self.edges.remove(e.0).unwrap();
             self.count_ends(e.v, -1);
         }
     }
+    /// Removes a vertex, unless an edge still ends there.
     pub fn remove_vertex(&mut self, v: VertId) {
-        self.verts.remove(v.0);
-    }
-    /// Removes a vertex where no edge ends any more.
-    pub(crate) fn remove_loose_vertex(&mut self, v: VertId) {
         if self.get_vertex(v).is_some_and(|v| v.ends == 0) {
-            self.remove_vertex(v);
+            self.verts.remove(v.0);
         }
     }
 
@@ -544,7 +566,7 @@ impl Body {
         }
         let more = more.min(1 << 24) as u32;
         let asked = notes.asked.fetch_add(more, Ordering::Relaxed) + more;
-        if self.is_empty() || (asked as usize) < 32 + self.face_count() / 4 {
+        if self.is_empty() || !self.is_closed() || (asked as usize) < 32 + self.face_count() / 4 {
             return None;
         }
         // A cell looks for its faces when it is filled. That must not start other
@@ -655,5 +677,34 @@ impl Body {
         self.faces.shared_chunks(&other.faces)
             + self.edges.shared_chunks(&other.edges)
             + self.verts.shared_chunks(&other.verts)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::math::{Frame, vec::vec3};
+    use crate::primitives::block;
+    use crate::query::{Side, contains, ray};
+
+    #[test]
+    fn a_clone_of_a_face_can_be_given_another_shape() {
+        let cube = |s: f64| block(&Frame::WORLD, vec3(s, s, s));
+        let (small, large) = (cube(5.0), cube(10.0));
+        // Works out what the faces of the small cube keep.
+        assert_eq!(ray(&small, vec3(1.0, 1.0, 9.0), vec3(0.1, 0.1, -1.0)).len(), 2);
+        assert!(crate::boolean::subtract(&small, &cube(3.0)).is_ok());
+        let mut b = Body::new();
+        large.vertices().for_each(|v| _ = b.add_vertex(v.1.p));
+        large.edges().for_each(|e| _ = b.add_edge(e.1.geom.clone(), e.1.v));
+        for (id, f) in large.faces() {
+            let mut g = small.face(id).clone();
+            (g.surface, g.loops) = (f.surface.clone(), f.loops.clone());
+            b.add_face(g);
+        }
+        assert_eq!(ray(&b, vec3(8.0, 8.0, -5.0), vec3(0.0, 0.0, 1.0)).len(), 2);
+        assert_eq!(contains(&b, vec3(8.0, 8.0, 8.0), 1e-7), Side::In);
+        let cut = crate::boolean::subtract(&b, &cube(3.0)).unwrap();
+        assert!((crate::mass::volume(&cut) - 973.0).abs() < 1e-9);
     }
 }

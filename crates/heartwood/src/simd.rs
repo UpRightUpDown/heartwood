@@ -1,7 +1,9 @@
 //! Four single precision numbers at a time, for box tests.
 //!
 //! Every operation is exact IEEE arithmetic, lane by lane, so the plain version
-//! and the ones made of processor instructions give the same bits.
+//! and the ones made of processor instructions give the same bits. Only for the
+//! smaller or larger of 0 and -0, or of a number and one that is not, processors
+//! may differ. No box holds the latter, and the sign of 0 changes no comparison.
 
 #[cfg(target_arch = "x86_64")]
 mod imp {

@@ -17,7 +17,7 @@ use crate::intersect::curve_surface;
 use crate::mass::{Integrand, face_mass, integrate_edge};
 use crate::math::{Aabb, Point, Vec2, Vec3, angle_diff, atan2, vec::vec2, vec::vec3};
 use crate::par::map;
-use crate::topo::{Body, EdgeGeom, Face, FaceId};
+use crate::topo::{Body, CheckError, EdgeGeom, EdgeId, Face, FaceId, VertId, check_tables};
 use std::f64::consts::PI;
 use std::fmt;
 
@@ -61,6 +61,11 @@ pub enum AuditFailure {
     InsideOutShell(FaceId, f64),
     /// A body reaches farther from the origin than [`REACH`](crate::REACH).
     TooFar,
+    /// The body is not outside on the one side of this face and inside on the other,
+    /// next to this point. Another face lies on it.
+    Sides(FaceId, Point),
+    /// The tables do not describe a solid, so there is nothing to measure.
+    Broken(CheckError),
 }
 
 impl fmt::Display for AuditFailure {
@@ -87,6 +92,10 @@ impl fmt::Display for AuditFailure {
                 x.0
             ),
             TooFar => write!(f, "a body reaches farther than {:e} from the origin", crate::REACH),
+            Sides(x, p) => {
+                write!(f, "face {} does not part inside from outside at {}", x.0, at(p))
+            }
+            Broken(e) => write!(f, "{e}"),
         }
     }
 }
@@ -432,14 +441,24 @@ struct NearFaces<'a> {
     size: f64,
 }
 
+/// A point next to a place on the surface of a face.
+struct NearFace {
+    p: Point,
+    face: FaceId,
+    q: Point,
+    /// Distance between the two.
+    off: f64,
+}
+
 impl NearFaces<'_> {
     fn new(body: &Body, size: f64) -> NearFaces<'_> {
         NearFaces { body, faces: body.faces().map(|f| f.0).collect(), size }
     }
 
-    /// A point near face number `i`, and its distance from the surface.
-    fn pick(&self, i: usize, r: &mut Rng) -> (Point, f64) {
-        let f = self.body.face(self.faces[i % self.faces.len()]);
+    /// A point near face number `i`.
+    fn pick(&self, i: usize, r: &mut Rng) -> NearFace {
+        let face = self.faces[i % self.faces.len()];
+        let f = self.body.face(face);
         // Distances spread evenly over the orders of magnitude.
         let span = |r: &mut Rng, lo: f64, hi: f64| lo * libm::pow(hi / lo, r.unit());
         let fins: Vec<_> = f.fins().collect();
@@ -457,7 +476,40 @@ impl NearFaces<'_> {
         };
         let off = span(r, 1e-4 * self.size, 1e-2 * self.size);
         let way = if r.next_u64() & 1 == 0 { off } else { -off };
-        (q + f.surface.normal(q) * way, off)
+        NearFace { p: q + f.surface.normal(q) * way, face, q, off }
+    }
+
+    /// The first of up to 20 points near face number `i` that passes the test.
+    fn draw(&self, i: usize, seed: u64, good: impl Fn(&NearFace) -> bool) -> Option<NearFace> {
+        let mut r = Rng::new(seed);
+        (0..20).map(|_| self.pick(i, &mut r)).find(good)
+    }
+
+    /// How often the body has to wind around the point, when the face covers the
+    /// place next to it and no other face passes close by. Faces that lie on this
+    /// one there do not count as others, but neighbours do, since they can run into
+    /// it smoothly.
+    fn wants(&self, x: &NearFace) -> Option<f64> {
+        let f = self.body.face(x.face);
+        let normal = f.normal(x.q);
+        let ends = |f: &Face| -> Vec<VertId> {
+            f.fins().flat_map(|y| self.body.edge(y.edge).v).filter(|v| v.is_some()).collect()
+        };
+        let apart = |g: &Face| {
+            let (edges, corners): (Vec<EdgeId>, _) = (f.fins().map(|y| y.edge).collect(), ends(f));
+            !g.fins().any(|y| edges.contains(&y.edge)) && !ends(g).iter().any(|v| corners.contains(v))
+        };
+        let alone = self.body.faces().all(|(id, g)| {
+            let (d, n) = g.surface.near(x.q);
+            let on = || d.abs() < 1e-9 * self.size && n.cross(normal).norm() < 1e-6 && apart(g);
+            id == x.face || d.abs() > 2.0 * x.off || on()
+        });
+        let outside = (x.p - x.q).dot(normal) > 0.0;
+        // The solid angle of the face jumps by a full turn where it covers the place.
+        let own = |p: Point| winding_to(self.body, std::iter::once(f), p, COARSE);
+        let jump = |sign: f64| if outside { -sign } else { sign };
+        let covered = || jump(own(x.p) - own(x.q * 2.0 - x.p)) > 0.9;
+        (alone && covered()).then_some(if outside { 0.0 } else { 1.0 })
     }
 }
 
@@ -466,14 +518,13 @@ fn is_clear(body: &Body, p: Point, room: f64) -> bool {
     body.faces().all(|(_, f)| f.surface.dist(p).abs() > room)
 }
 
-/// The first failure among the points, each with the room it needs around it.
-/// Looks at many of them at once.
-fn first_failure(
+/// The first failure among the points. Looks at many of them at once.
+fn first_failure<P: Sync>(
     faces: usize,
-    points: &[(Point, f64)],
-    test: impl Fn(Point, f64) -> Result<(), AuditFailure> + Sync + Send,
+    points: &[P],
+    test: impl Fn(&P) -> Result<(), AuditFailure> + Sync + Send,
 ) -> Result<(), AuditFailure> {
-    map(points, 2_000 * faces, |&(p, room)| test(p, room)).into_iter().collect()
+    map(points, 2_000 * faces, test).into_iter().collect()
 }
 
 /// Whether numbers at the far end of the body are precise enough to judge it.
@@ -509,7 +560,7 @@ pub fn audit_boolean(
     }
     let size = bb.diagonal();
     let mut r = Rng::new(seed);
-    let test = |p: Point, room: f64| -> Result<(), AuditFailure> {
+    let test = |&(p, room): &(Point, f64)| -> Result<(), AuditFailure> {
         if !is_clear(a, p, room) || !is_clear(b, p, room) {
             return Ok(());
         }
@@ -531,8 +582,8 @@ pub fn audit_boolean(
     for x in [a, b] {
         let near = NearFaces::new(x, size);
         for i in 0..near.faces.len().max(if near.faces.is_empty() { 0 } else { samples / 2 }) {
-            let (p, off) = near.pick(i, &mut r);
-            points.push((p, 0.3 * off));
+            let x = near.pick(i, &mut r);
+            points.push((x.p, 0.3 * x.off));
         }
     }
     let around = bb.grow(0.02 * size);
@@ -540,12 +591,14 @@ pub fn audit_boolean(
     first_failure(a.face_count() + b.face_count() + result.face_count(), &points, test)
 }
 
-/// Checks that a body is closed, that it winds 0 or 1 times around every point
-/// tried, and that no face or shell is inside out.
+/// Checks that a body bounds a solid, see [`check`](crate::topo::check): that it is
+/// closed, that it winds 0 or 1 times around every point tried and has one of
+/// these on each side of a face, and that no face or shell is inside out.
 pub fn audit_body(body: &Body) -> Result<(), AuditFailure> {
     if body.is_empty() {
         return Ok(());
     }
+    check_tables(body, f64::INFINITY).map_err(AuditFailure::Broken)?;
     in_reach(body)?;
     let bb = body.bbox();
     let size = bb.diagonal();
@@ -565,21 +618,29 @@ pub fn audit_body(body: &Body) -> Result<(), AuditFailure> {
     }
     let mut r = Rng::new(0x5EED);
     let near = NearFaces::new(body, size);
-    let around = bb.grow(0.02 * size);
-    let mut points = Vec::new();
-    for i in 0..2 * near.faces.len() {
-        let (p, off) = near.pick(i, &mut r);
-        points.push((p, 0.3 * off));
-    }
-    points.extend((0..64).map(|_| (random_in(&around, &mut r), 1e-5 * size)));
-    first_failure(ids.len(), &points, |p, room| {
-        if is_clear(body, p, room) {
-            let w = winding_to(body, body.faces().map(|f| f.1), p, COARSE);
-            if !whole(w, 0.0) && !whole(w, 1.0) {
-                return Err(AuditFailure::Winding { p, winding: w });
-            }
+    let measure = |p: Point| {
+        let w = winding_to(body, body.faces().map(|f| f.1), p, COARSE);
+        let sound = whole(w, 0.0) || whole(w, 1.0);
+        if sound { Ok(w) } else { Err(AuditFailure::Winding { p, winding: w }) }
+    };
+    let asks: Vec<(usize, u64)> = (0..2 * near.faces.len()).map(|i| (i, r.next_u64())).collect();
+    first_failure(ids.len(), &asks, |&(i, seed)| {
+        let clear = |x: &NearFace| is_clear(body, x.p, 0.3 * x.off);
+        // Best is a point that has to be on a known side of the face.
+        let known = |x: &NearFace| clear(x) && near.wants(x).is_some();
+        let Some(x) = near.draw(i, seed, known).or_else(|| near.draw(i, seed, clear)) else {
+            return Ok(());
+        };
+        let w = measure(x.p)?;
+        match near.wants(&x) {
+            Some(want) if !whole(w, want) => Err(AuditFailure::Sides(x.face, x.q)),
+            _ => Ok(()),
         }
-        Ok(())
+    })?;
+    let around = bb.grow(0.02 * size);
+    let points: Vec<Point> = (0..64).map(|_| random_in(&around, &mut r)).collect();
+    first_failure(ids.len(), &points, |&p| {
+        if is_clear(body, p, 1e-5 * size) { measure(p).map(|_| ()) } else { Ok(()) }
     })?;
     let shells = body.shells();
     for (i, shell) in shells.iter().enumerate() {
@@ -721,7 +782,8 @@ mod tests {
         let c = Vec3::splat(1.0);
         assert!((winding(&b, c) - 5.0 / 6.0).abs() < 1e-14);
         assert!((closure(&b) - Vec3::Z * 4.0).norm() < 1e-13);
-        assert!(matches!(audit_body(&b), Err(AuditFailure::Open(_))));
+        assert!(!b.is_closed());
+        assert!(matches!(audit_body(&b), Err(AuditFailure::Broken(CheckError::EdgeUses(_, 1)))));
         // A cylinder without its lid.
         let mut b = cylinder(&Frame::WORLD, 1.0, 2.0);
         let lid = b.faces().last().unwrap().0;
@@ -780,11 +842,8 @@ mod tests {
             }
             out
         };
-        let bad = flipped(&good);
-        crate::topo::check(&bad, 1e-9).unwrap();
-        assert!(
-            matches!(audit_body(&bad), Err(AuditFailure::Winding { winding, .. }) if winding < -0.9)
-        );
+        let bad = audit_body(&flipped(&good));
+        assert!(matches!(bad, Err(AuditFailure::Winding { .. } | AuditFailure::Sides(..))), "{bad:?}");
         // A void inside a block is fine, a lump inside a block is not.
         for (inner, ok) in
             [(flipped(&sphere(&Frame::WORLD, 1.0)), true), (sphere(&Frame::WORLD, 1.0), false)]
@@ -800,6 +859,21 @@ mod tests {
         b.remove_face(id);
         let new = b.add_face(wrong);
         assert_eq!(audit_body(&b), Err(AuditFailure::InsideOutFace(new, -1.0)));
+    }
+
+    #[test]
+    fn faces_that_lie_on_each_other_are_found() {
+        let cube = block(&Frame::WORLD, vec3(2.0, 2.0, 2.0));
+        let rod = cylinder(&Frame::WORLD, 1.0, 2.0);
+        for (a, b) in [
+            (&cube, block(&Frame::WORLD.at(vec3(2.0, 0.0, 0.0)), vec3(2.0, 2.0, 2.0))),
+            (&cube, cube.clone()),
+            (&rod, cylinder(&Frame::WORLD.at(vec3(0.0, 0.0, 2.0)), 1.0, 1.0)),
+        ] {
+            let mut both = a.clone();
+            both.append(&b);
+            assert!(audit_body(&both).is_err());
+        }
     }
 
     #[test]

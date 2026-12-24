@@ -792,7 +792,7 @@ impl Sew<'_> {
                 self.body.remove_edge(e);
             }
         }
-        left.into_iter().for_each(|v| self.body.remove_loose_vertex(v));
+        left.into_iter().for_each(|v| self.body.remove_vertex(v));
         Ok(())
     }
 

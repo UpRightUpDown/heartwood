@@ -24,4 +24,5 @@ pub use body::{Body, Edge, EdgeGeom, EdgeId, EdgeUse, Face, FaceId, Fin, Loop, V
 pub(crate) use chart::work_surface;
 pub use chart::{Chart, Groups, Loc, LoopChart, LoopCharts};
 pub(crate) use region::Spot;
+pub(crate) use check::check_tables;
 pub use check::{CheckError, check};

@@ -369,7 +369,11 @@ pub fn first_hit(body: &Body, o: Point, d: Vec3) -> Option<RayHit> {
     ray(body, o, d).first().copied()
 }
 
-/// Whether a point is inside the body, outside, or within `tol` of a face.
+/// Whether a point is inside the body, outside, or within `tol` of a face. The
+/// tolerance is measured across a face and across each edge apart, so beside an
+/// edge or a corner a point can be on the body up to 1.41 times as far away.
+///
+/// A body that is not [closed](Body::is_closed) has no inside.
 ///
 /// The first few points are answered with a ray each. After that the body keeps
 /// a set of cells that makes the answer several times quicker.
@@ -459,6 +463,9 @@ pub(crate) fn by_ray(body: &Body, p: Point, tol: f64) -> Side {
         });
         if on.is_some() {
             return Side::On(on);
+        }
+        if !body.is_closed() {
+            return Side::Out;
         }
         if clean {
             return if wraps > 0 { Side::In } else { Side::Out };

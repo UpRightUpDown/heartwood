@@ -38,6 +38,9 @@ use std::f64::consts::{PI, TAU};
 use std::sync::{Mutex, OnceLock, PoisonError};
 
 /// Mass properties of a body with density 1.
+///
+/// Of a body that is not [closed](Body::is_closed) only the area is known. The
+/// other numbers are not a number, and the error has no limit.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Mass {
     pub volume: f64,
@@ -98,7 +101,18 @@ pub fn mass(b: &Body) -> Mass {
         let missing: Vec<usize> = (0..sums.len()).filter(|&i| sums[i].is_none()).collect();
         let found = sum_all(&missing, sum);
         missing.iter().zip(found).for_each(|(&i, s)| sums[i] = Some(s));
-        Mass::from_parts(sums.into_iter().flatten())
+        let m = Mass::from_parts(sums.into_iter().flatten());
+        if b.is_closed() {
+            return m;
+        }
+        const NONE: f64 = f64::NAN;
+        Mass {
+            volume: NONE,
+            centroid: Vec3::splat(NONE),
+            inertia: [[NONE; 3]; 3],
+            error: f64::INFINITY,
+            ..m
+        }
     })
 }
 
