@@ -114,15 +114,24 @@ impl Tree {
     /// Calls `f` with every pair of items whose boxes overlap, the smaller number
     /// first, and collects what it pushes. The order does not depend on threads.
     /// `ns` is the usual time for one pair in nanoseconds.
-    pub fn pairs<R: Send>(&self, ns: usize, f: impl Fn(u32, u32, &mut Vec<R>) + Sync) -> Vec<R> {
+    ///
+    /// Unless `of` is empty, it says for each item whether it is wanted, and pairs of
+    /// two that are not are left out.
+    pub fn pairs<R: Send>(
+        &self,
+        ns: usize,
+        of: &[bool],
+        f: impl Fn(u32, u32, &mut Vec<R>) + Sync,
+    ) -> Vec<R> {
         let top = self.levels.len() - 2;
         if top == 0 {
             return Vec::new();
         }
+        let walk = Walk { tree: self, wanted: self.wanted(of) };
         // The work for one thread: a node with itself or with another one.
         let split = top.min(3).max(top.saturating_sub(3));
         let mut jobs: Vec<(u32, u32)> = Vec::new();
-        self.within(top, 0, split, &mut |i, j| jobs.push((i as u32, j as u32)));
+        walk.within(top, 0, split, &mut |i, j| jobs.push((i as u32, j as u32)));
         let per = 4usize.pow(split as u32) * (ns + 10);
         par::gather(&jobs, per, |&(i, j), out| {
             let mut hit = |a: usize, b: usize| {
@@ -130,27 +139,87 @@ impl Tree {
                 f(a.min(b), a.max(b), out)
             };
             if i == j {
-                self.within(split, i as usize, 0, &mut hit);
+                walk.within(split, i as usize, 0, &mut hit);
             } else {
-                self.between(split, i as usize, j as usize, 0, &mut hit);
+                walk.between(split, i as usize, j as usize, 0, &mut hit);
             }
         })
+    }
+
+    /// Whether anything in each box is wanted. Empty when all is.
+    fn wanted(&self, of: &[bool]) -> Vec<bool> {
+        if of.is_empty() {
+            return Vec::new();
+        }
+        let mut out: Vec<bool> = self.items.iter().map(|&i| of[i as usize]).collect();
+        for level in 1..self.levels.len() - 1 {
+            for k in 0..self.levels[level + 1] - self.levels[level] {
+                let kids = self.children(level, k);
+                let from = self.levels[level - 1];
+                out.push(out[from + kids.start..from + kids.end].contains(&true));
+            }
+        }
+        out
+    }
+
+    /// Visits the items in boxes that pass the test.
+    pub fn visit(&self, mut hit: impl FnMut(&Rect) -> bool, mut f: impl FnMut(usize)) {
+        let top = self.levels.len() - 2;
+        if self.items.is_empty() {
+            return;
+        }
+        // At most three neighbours wait on each level.
+        let mut todo = [(0u32, 0u32); 64];
+        todo[0] = (top as u32, 0);
+        let mut n = 1;
+        while n > 0 {
+            n -= 1;
+            let (level, k) = (todo[n].0 as usize, todo[n].1 as usize);
+            if !hit(self.rect(level, k)) {
+                continue;
+            }
+            if level == 0 {
+                f(self.items[k] as usize);
+                continue;
+            }
+            for c in self.children(level, k) {
+                todo[n] = (level as u32 - 1, c as u32);
+                n += 1;
+            }
+        }
+    }
+}
+
+/// The walk that finds pairs.
+struct Walk<'a> {
+    tree: &'a Tree,
+    wanted: Vec<bool>,
+}
+
+impl Walk<'_> {
+    #[inline]
+    fn any(&self, level: usize, k: usize) -> bool {
+        self.wanted.is_empty() || self.wanted[self.tree.levels[level] + k]
     }
 
     /// Pairs of nodes on the level `to` within one node, each with itself as well
     /// unless they are items.
     fn within(&self, level: usize, k: usize, to: usize, f: &mut impl FnMut(usize, usize)) {
+        if !self.any(level, k) {
+            return;
+        }
         if level == to {
             if to > 0 {
                 f(k, k);
             }
             return;
         }
-        let kids = self.children(level, k);
+        let tree = self.tree;
+        let kids = tree.children(level, k);
         for a in kids.clone() {
             self.within(level - 1, a, to, f);
             for b in a + 1..kids.end {
-                if self.rect(level - 1, a).overlaps(self.rect(level - 1, b)) {
+                if tree.rect(level - 1, a).overlaps(tree.rect(level - 1, b)) {
                     self.between(level - 1, a, b, to, f);
                 }
             }
@@ -165,39 +234,24 @@ impl Tree {
         to: usize,
         f: &mut impl FnMut(usize, usize),
     ) {
+        if !(self.any(level, i) || self.any(level, j)) {
+            return;
+        }
         if level == to {
             return f(i, j);
         }
-        let (ri, rj) = (*self.rect(level, i), *self.rect(level, j));
-        for a in self.children(level, i) {
-            let ra = self.rect(level - 1, a);
+        let tree = self.tree;
+        let (ri, rj) = (*tree.rect(level, i), *tree.rect(level, j));
+        for a in tree.children(level, i) {
+            let ra = tree.rect(level - 1, a);
             if !ra.overlaps(&rj) {
                 continue;
             }
-            for b in self.children(level, j) {
-                let rb = self.rect(level - 1, b);
+            for b in tree.children(level, j) {
+                let rb = tree.rect(level - 1, b);
                 if rb.overlaps(&ri) && ra.overlaps(rb) {
                     self.between(level - 1, a, b, to, f);
                 }
-            }
-        }
-    }
-
-    /// Visits the items in boxes that pass the test.
-    pub fn visit(&self, mut hit: impl FnMut(&Rect) -> bool, mut f: impl FnMut(usize)) {
-        let top = self.levels.len() - 2;
-        if self.items.is_empty() {
-            return;
-        }
-        let mut todo = vec![(top, 0usize)];
-        while let Some((level, k)) = todo.pop() {
-            if !hit(self.rect(level, k)) {
-                continue;
-            }
-            if level == 0 {
-                f(self.items[k] as usize);
-            } else {
-                todo.extend(self.children(level, k).map(|c| (level - 1, c)));
             }
         }
     }
@@ -219,7 +273,7 @@ mod tests {
                 })
                 .collect();
             let tree = Tree::new(&rects);
-            let mut found = tree.pairs(10, |i, j, out| out.push((i, j)));
+            let mut found = tree.pairs(10, &[], |i, j, out| out.push((i, j)));
             found.sort_unstable();
             let mut all = Vec::new();
             for i in 0..n {
@@ -230,6 +284,11 @@ mod tests {
                 }
             }
             assert_eq!(found, all);
+            let of: Vec<bool> = (0..n).map(|_| rng.unit() < 0.1).collect();
+            let mut some = tree.pairs(10, &of, |i, j, out| out.push((i, j)));
+            some.sort_unstable();
+            all.retain(|p| of[p.0 as usize] || of[p.1 as usize]);
+            assert_eq!(some, if of.is_empty() { Vec::new() } else { all });
             let probe = Rect { lo: Vec2::new(3.0, 3.0), hi: Vec2::new(5.0, 4.0) };
             let mut seen = Vec::new();
             tree.visit(|r| r.overlaps(&probe), |i| seen.push(i));

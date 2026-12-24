@@ -24,59 +24,64 @@ pub(super) fn outline(
     map: &Map,
     roots: &[Segment],
     frame: Frame,
-    chosen: &[bool],
+    chosen: &[u32],
     id: impl Fn(Half) -> SegmentId,
 ) -> Result<Option<Profile>, SketchError> {
-    let halves = 2 * map.edges.len() as u32;
+    let mut is = if chosen.len() == 1 { Vec::new() } else { vec![false; map.around.len()] };
+    if chosen.len() != 1 {
+        chosen.iter().for_each(|&f| is[f as usize] = true);
+    }
+    let mut rings: Vec<(u32, Ring)> = Vec::new();
+    let one = chosen.len() == 1;
     let on = |h: Half| {
         let (f, g) = (map.face[h as usize], map.face[h as usize ^ 1]);
-        f != NONE && chosen[f as usize] && !chosen[g as usize]
+        f != NONE && if one { f == chosen[0] } else { is[f as usize] && !is[g as usize] }
     };
-    let mut up: Vec<u32> = (0..chosen.len() as u32).collect();
-    for h in (0..halves).step_by(2) {
-        let (f, g) = (map.face[h as usize], map.face[h as usize + 1]);
-        if f != NONE && chosen[f as usize] && chosen[g as usize] {
-            unite(&mut up, f, g);
-        }
-    }
-    // The rings around each lump, outer ones first.
-    let mut rings: Vec<(u32, bool, Ring)> = Vec::new();
-    let mut seen = vec![false; halves as usize];
-    let mut place = vec![NONE; map.at.len()];
-    for h in 0..halves {
-        if seen[h as usize] || !on(h) {
-            continue;
-        }
-        let lump = find(&mut up, map.face[h as usize]);
-        // The way so far. A node that comes up again closes a ring.
+    let follow = |start: Half, seen: &mut dyn FnMut(Half)| {
         let mut way: Vec<Half> = Vec::new();
-        let mut k = h;
+        let mut k = start;
         loop {
-            let v = map.origin(k) as usize;
-            if place[v] != NONE {
-                let ring = way.split_off(place[v] as usize);
-                ring.iter().for_each(|&r| place[map.origin(r) as usize] = NONE);
-                rings.push((lump, false, ring));
-            }
-            if seen[k as usize] {
-                break;
-            }
-            place[v] = way.len() as u32;
             way.push(k);
-            seen[k as usize] = true;
+            seen(k);
             // The next piece of the boundary, clockwise from the way back.
             k = map.next[k as usize];
             while !on(k) {
                 k = map.next[k as usize ^ 1];
             }
+            if k == start {
+                return way;
+            }
         }
-        debug_assert!(way.is_empty());
+    };
+    if let &[f] = chosen {
+        // The loops of the face are all there is to see.
+        for &l in std::iter::once(&map.around[f as usize]).chain(&map.within[f as usize]) {
+            let way = follow(map.loops[l as usize].0, &mut |_| {});
+            untie(map, way, &mut |ring| rings.push((0, ring)));
+        }
+    } else {
+        let halves = 2 * map.edges.len() as u32;
+        let mut up: Vec<u32> = (0..is.len() as u32).collect();
+        for h in (0..halves).step_by(2) {
+            let (f, g) = (map.face[h as usize], map.face[h as usize + 1]);
+            if f != NONE && is[f as usize] && is[g as usize] {
+                unite(&mut up, f, g);
+            }
+        }
+        let mut seen = vec![false; halves as usize];
+        for h in 0..halves {
+            if !seen[h as usize] && on(h) {
+                let lump = find(&mut up, map.face[h as usize]);
+                let way = follow(h, &mut |k| seen[k as usize] = true);
+                untie(map, way, &mut |ring| rings.push((lump, ring)));
+            }
+        }
     }
     if rings.is_empty() {
         return Ok(None);
     }
     let mut wires: Vec<(u32, bool, Vec<Segment>)> = Vec::with_capacity(rings.len());
-    for (lump, _, ring) in rings {
+    for (lump, ring) in rings {
         let segs = wire(map, roots, &ring, &id)?;
         let hole = signed_area(&segs) <= 0.0;
         wires.push((lump, hole, segs));
@@ -105,6 +110,40 @@ pub(super) fn outline(
         out.push(Wire { first: first as u32, len: (segs.len() - first) as u32, hole });
     }
     Ok(Some(Profile { frame, segs, wires: out }))
+}
+
+/// Takes a loop apart where it visits a node again. The parts lie within each other
+/// or side by side, so a node that comes up again always closes the last one.
+fn untie(map: &Map, way: Vec<Half>, emit: &mut dyn FnMut(Ring)) {
+    let mut nodes: Vec<(u32, u32)> =
+        way.iter().enumerate().map(|(i, &h)| (map.origin(h), i as u32)).collect();
+    nodes.sort_unstable();
+    if nodes.windows(2).all(|w| w[0].0 != w[1].0) {
+        return emit(way);
+    }
+    // For each place of the way, the place before it at the same node.
+    let mut before = vec![NONE; way.len()];
+    for w in nodes.windows(2).filter(|w| w[0].0 == w[1].0) {
+        before[w[1].1 as usize] = w[0].1;
+    }
+    // The way so far, as places.
+    let mut open: Vec<u32> = Vec::new();
+    // Where each place is in it, and where its node was moved to by a closed part.
+    let mut at = vec![NONE; way.len()];
+    for i in 0..way.len() {
+        let mut b = before[i];
+        while b != NONE && at[b as usize] == NONE {
+            b = before[b as usize];
+        }
+        if b != NONE {
+            let part = open.split_off(at[b as usize] as usize);
+            part.iter().for_each(|&k| at[k as usize] = NONE);
+            emit(part.iter().map(|&k| way[k as usize]).collect());
+        }
+        at[i] = open.len() as u32;
+        open.push(i as u32);
+    }
+    emit(open.iter().map(|&k| way[k as usize]).collect());
 }
 
 /// The segments of a ring. Pieces that follow each other on one spline become one

@@ -508,6 +508,12 @@ impl Map {
                         None => k += 1,
                     }
                 }
+                // With one crossing the ends say which way it goes. Where a curve ends
+                // with a level tangent at the height of the point, its shape does not.
+                let (a, b) = (s.a.y > p.y, s.b.y > p.y);
+                if hits.len() == old + 1 && a != b {
+                    hits[old].1 = (2 * e) as Half + b as Half;
+                }
                 for h in &hits[old..] {
                     limit.set(limit.get().min(h.0 + 4.0 * TOL));
                 }
@@ -519,22 +525,39 @@ impl Map {
             return hits.first().map(|h| h.1);
         }
         // All of them come out of one node, and the last one on the side of the
-        // point counts. Among those that leave the node upwards it is the last one
-        // clockwise, and among those that leave it downwards the first one.
-        hits.sort_unstable_by_key(|h| h.1);
+        // point counts: the one with the smallest angle from the x axis, whether they
+        // leave the node upwards or downwards.
         let x = Vec2::new(p.x - near, p.y);
-        for &(_, h) in &hits {
-            // A half with the point on its left runs downwards here.
-            let at = |h: Half| dist(self.at[self.origin(h) as usize], x) <= 8.0 * TOL;
-            let last = if at(h ^ 1) {
-                let before = self.clockwise(h ^ 1);
-                hits.iter().all(|y| y.1 ^ 1 != before)
-            } else {
-                at(h) && hits.iter().all(|y| self.clockwise(y.1) != h)
+        let at = |h: Half| dist(self.at[self.origin(h) as usize], x) <= 8.0 * TOL;
+        // A half with the point on its left runs downwards here.
+        let up = hits.iter().all(|y| at(y.1 ^ 1));
+        if up || hits.iter().all(|y| at(y.1)) {
+            let from = |h: Half| if up { h ^ 1 } else { h };
+            let angle = |h: Half| {
+                let s = &self.edges[h as usize / 2].seg;
+                let t = turn(if h & 1 == 0 { heading(s) } else { backing(s) });
+                // Level ones may point a little to the other side.
+                match up {
+                    true if t > 3.0 => t - 4.0,
+                    true => t,
+                    false if t < 1.0 => -t,
+                    false => 4.0 - t,
+                }
             };
-            if last {
-                return Some(h);
-            }
+            return hits.iter().map(|y| y.1).reduce(|a, b| {
+                let (f, g) = (from(a), from(b));
+                let gap = angle(g) - angle(f);
+                // Nearly in one direction, their order around the node decides.
+                let (before, after) = if up { (f, g) } else { (g, f) };
+                let first = if gap.abs() < CLOSE && self.clockwise(after) == before {
+                    true
+                } else if gap.abs() < CLOSE && self.clockwise(before) == after {
+                    false
+                } else {
+                    gap > 0.0
+                };
+                if first { a } else { b }
+            });
         }
         hits.iter().min_by(|a, b| a.0.total_cmp(&b.0)).map(|h| h.1)
     }
@@ -559,7 +582,7 @@ impl Map {
     }
 
     /// Counts in every face how often each curve goes around it, and says which
-    /// faces are chosen.
+    /// faces are chosen, in order.
     ///
     /// `cross` is told that the walk goes over an edge, from the left of a half to
     /// its right, or back. `is` then says whether the face that was reached is
@@ -570,7 +593,7 @@ impl Map {
         state: &mut S,
         mut cross: impl FnMut(&mut S, Half),
         is: impl Fn(&S) -> bool,
-    ) -> Result<Vec<bool>, SketchError> {
+    ) -> Result<Vec<u32>, SketchError> {
         let mut said: Vec<Option<bool>> = vec![None; self.around.len()];
         said[0] = Some(is(state));
         // The halves around each face, to be crossed one after another.
@@ -621,6 +644,6 @@ impl Map {
                 }
             }
         }
-        Ok(said.into_iter().map(|s| s.unwrap_or(false)).collect())
+        Ok((0..said.len() as u32).filter(|&f| said[f as usize] == Some(true)).collect())
     }
 }

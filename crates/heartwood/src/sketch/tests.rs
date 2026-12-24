@@ -535,79 +535,6 @@ fn sketches_on_a_grid_survive_overlaps_and_touches() {
     assert!(refused.values().sum::<usize>() * 100 <= count, "{refused:#?}");
 }
 
-#[test]
-fn trace_one() {
-    let mut s = Sketch::on(W);
-    match std::env::var("CASE").as_deref() {
-        Ok("0") => {
-            s.line((-3000.0, 5001.0), (-3004.0, 5001.0));
-            s.bezier(&[(-3004.0, 5005.0), (-3001.0, 5001.0), (-3000.0, 5000.0), (-3002.0, 5002.0)]);
-            s.line((-3002.0, 5004.0), (-3002.0, 5001.0));
-        }
-        Ok("1") => {
-            s.arc_around(
-                (-3004.000000008158, 5000.999999997849),
-                (-3001.9999995226394, 5000.999999997849),
-                (-3001.9999995226394, 5000.999999997849),
-                Turn::Left,
-            );
-            s.ellipse(
-                (-3003.9999994450964, 5001.000000703316),
-                (2.0000006095724796, 1.9999991338619374),
-                PI / 2.0,
-            );
-        }
-        Ok("2") => {
-            s.line(
-                (10.340335702812432, -9.43437589724436),
-                (9.847876155779867, -7.253210077700568),
-            );
-            s.bezier(&[
-                (6.709713305380945, -11.629502305989888),
-                (13.000000084343881, -6.999999993782241),
-                (10.340335713411639, -9.434375748213554),
-            ]);
-            s.line(
-                (12.521501407119471, -8.941916289317248),
-                (9.608626889689573, -8.22416839752577),
-            );
-        }
-        Ok("3") => {
-            s.ellipse(
-                (6.709645247324156, -11.629406508781312),
-                (0.9999502768288878, 1.0000881339088874),
-                crate::math::atan2(0.23924932921398243, -0.9709581651495905),
-            );
-            s.arc_around(
-                (8.763002779584289, -9.186127207433405),
-                (10.087093082990659, -6.282150285445031),
-                (10.832798073661515, -11.615580754145427),
-                Turn::Left,
-            );
-            s.circle((6.709596370279482, -11.629560894622063), 1.0000546963133452);
-        }
-        Ok("4") => {
-            s.ellipse(
-                (5.000000001623247, 1.9999999800570374),
-                (1.9999999884913298, 1.9999999362646732),
-                0.0,
-            );
-            s.circle((4.99999991964979, 3.0000000080604408), 3.0000000170118817);
-            s.circle((3.9999999656018557, -8.323407711739852e-8), 1.0000000331035763);
-        }
-        Ok("5") => {
-            s.circle((-3001.999999951029, 5002.000000035637), 0.9999999848560037);
-            s.circle((-3004.000000018793, 5000.999999931913), 1.9999999893657332);
-            s.line(
-                (-3001.9999999325064, 5000.999999957142),
-                (-2999.9999999876027, 5001.999999959175),
-            );
-        }
-        _ => {}
-    }
-    println!("{:?}", fault_of(&s));
-}
-
 // -------------------------------------------------------------------- offsets
 
 /// Distance of a point from a profile, negative inside, straight from the segments.
@@ -647,7 +574,7 @@ fn judge(p: &Profile, d: f64, q: &Option<Profile>, sharp: bool, tol: f64, rng: &
             let off = p.segs.iter().map(|o| (curve::closest(o, x).1 - x).norm());
             let off = off.fold(f64::INFINITY, f64::min);
             assert!(off >= d.abs() - 2e-7 - tol, "{off} for {d} at {x:?} on {s:?}");
-            assert!(sharp || off <= d.abs() + 2e-7 + tol, "{off} for {d} at {x:?}");
+            assert!(sharp || off <= d.abs() + 2e-7 + tol, "{off} for {d} at {x:?} on {s:?}");
         }
     }
     if let Some(q) = q {
@@ -918,4 +845,218 @@ fn seen(p: &Profile, f: &Frame) -> Profile {
     let (o, x, y) = (flat(f.o), flat(f.x), flat(f.y));
     let turn = |s: &Segment| s.seen_from(o, x, -y).mirrored();
     Profile { segs: p.segs.iter().map(turn).collect(), ..p.clone() }
+}
+
+/// A closed shape: a circle, an ellipse, or a turned rectangle.
+#[derive(Clone, Copy)]
+enum Closed {
+    Round(Vec2, f64, f64, f64),
+    Box(Vec2, f64, f64, f64),
+}
+
+impl Closed {
+    fn draw(&self, s: &mut Sketch) {
+        match *self {
+            Closed::Round(c, a, b, _) if a == b => {
+                s.circle(c, a);
+            }
+            Closed::Round(c, a, b, t) => {
+                s.ellipse(c, (a, b), t);
+            }
+            Closed::Box(c, a, b, t) => {
+                let (sn, cs) = sin_cos(t);
+                let u = vec2(cs, sn);
+                let p = [(a, b), (-a, b), (-a, -b), (a, -b)].map(|(x, y)| c + u * x + perp(u) * y);
+                (0..4).for_each(|i| {
+                    s.line(p[i], p[(i + 1) % 4]);
+                });
+            }
+        }
+    }
+    fn area(&self) -> f64 {
+        match *self {
+            Closed::Round(_, a, b, _) => PI * a * b,
+            Closed::Box(_, a, b, _) => 4.0 * a * b,
+        }
+    }
+    fn has(&self, p: Vec2) -> bool {
+        let (Closed::Round(c, a, b, t) | Closed::Box(c, a, b, t)) = *self;
+        let (sn, cs) = sin_cos(t);
+        let d = p - c;
+        let (x, y) = (d.dot(vec2(cs, sn)) / a, d.dot(vec2(-sn, cs)) / b);
+        match self {
+            Closed::Round(..) => x * x + y * y < 1.0,
+            Closed::Box(..) => x.abs().max(y.abs()) < 1.0,
+        }
+    }
+}
+
+#[test]
+fn regions_counted_by_how_many_shapes_cover_them_add_up_to_the_shapes() {
+    let mut rng = Rng::new(40);
+    for round in 0..120 {
+        let m = moves()[round % 5];
+        let shapes: Vec<Closed> = (0..2 + round % 30)
+            .map(|_| {
+                let c = m.at(rng.unit() * 10.0, rng.unit() * 10.0);
+                let (a, b, t) = (0.3 + 2.5 * rng.unit(), 0.3 + 2.5 * rng.unit(), rng.unit() * TAU);
+                match rng.next_u64() % 3 {
+                    0 => Closed::Round(c, a, a, 0.0),
+                    1 => Closed::Round(c, a, b, t),
+                    _ => Closed::Box(c, a, b, t),
+                }
+            })
+            .collect();
+        let mut s = Sketch::on(W);
+        shapes.iter().for_each(|x| x.draw(&mut s));
+        let r = s.regions().unwrap();
+        euler(&r);
+        let pieces: Vec<Piece> = r.pieces().collect();
+        let mut sum = 0.0;
+        for i in 0..r.len() {
+            // A point just inside, next to the middle of the longest piece.
+            let long = |x: &(usize, bool)| pieces[x.0].segment.length();
+            let around = r.boundary(i);
+            let (e, left) = *around.iter().max_by(|a, b| long(a).total_cmp(&long(b))).unwrap();
+            let s = pieces[e].segment;
+            let ahead = s.point_at(0.501) - s.point_at(0.499);
+            let side = perp(ahead) * (if left { 1e-6 } else { -1e-6 } / ahead.norm());
+            let p = s.point_at(0.5) + side;
+            let cover = shapes.iter().filter(|x| x.has(p)).count();
+            // A tiny region may end before this point. Its area does not matter then.
+            assert!(r.at(p) == Place::Region(i) || r.area(i) < 1e-5);
+            sum += cover as f64 * r.area(i);
+        }
+        let want: f64 = shapes.iter().map(|x| x.area()).sum();
+        assert!((sum - want).abs() < 1e-6 * want, "{round}: {sum} {want}");
+    }
+}
+
+#[test]
+fn the_number_of_threads_changes_no_bit() {
+    let mut rng = Rng::new(41);
+    let mut s = Sketch::on(W);
+    random(&mut rng, 400, &moves()[1], 7).iter().for_each(|c| c(&mut s));
+    let run = || {
+        let r = s.regions().unwrap();
+        let mut bits: Vec<u64> =
+            r.points().iter().flat_map(|p| [p.x, p.y]).map(f64::to_bits).collect();
+        for i in 0..r.len() {
+            bits.push(r.area(i).to_bits());
+            bits.extend(r.profile(i).unwrap().segs.iter().map(|s| s.length().to_bits()));
+        }
+        bits
+    };
+    let with =
+        |n: usize| rayon::ThreadPoolBuilder::new().num_threads(n).build().unwrap().install(run);
+    let one = with(1);
+    assert!(one.len() > 1000);
+    assert_eq!(one, with(4));
+    assert_eq!(one, with(3));
+}
+
+#[test]
+fn offsets_at_the_very_moment_when_something_vanishes() {
+    let mut rng = Rng::new(50);
+    for m in moves() {
+        let ring = |p: &[(f64, f64)]| {
+            let p: Vec<Vec2> = p.iter().map(|p| m.at(p.0, p.1)).collect();
+            Profile::on(W).polygon(&p).build().unwrap()
+        };
+        let long = ring(&[(0.0, 0.0), (6.0, 0.0), (6.0, 4.0), (0.0, 4.0)]);
+        let square = ring(&[(0.0, 0.0), (4.0, 0.0), (4.0, 4.0), (0.0, 4.0)]);
+        for e in [0.0, 1e-9, -1e-9, 1e-8, -1e-8, 4e-8] {
+            // Two sides fall together, or all four in one point.
+            assert!(offset(&long, -2.0 + e).unwrap().is_none(), "{e}");
+            assert!(offset(&square, -2.0 + e).unwrap().is_none(), "{e}");
+        }
+        assert!((offset(&long, -2.0 + 1e-6).unwrap().unwrap().area() - 4e-6).abs() < 1e-9);
+        // A passage of width 1 that closes just now, and a slot that does.
+        let rooms = ring(&[
+            (0.0, 0.0),
+            (4.0, 0.0),
+            (4.0, 1.5),
+            (6.0, 1.5),
+            (6.0, 0.0),
+            (10.0, 0.0),
+            (10.0, 4.0),
+            (6.0, 4.0),
+            (6.0, 2.5),
+            (4.0, 2.5),
+            (4.0, 4.0),
+            (0.0, 4.0),
+        ]);
+        for e in [0.0, 1e-9, -1e-9, 3e-8, -3e-8] {
+            let q = offset(&rooms, -0.5 + e).unwrap().unwrap();
+            assert_eq!(q.wires.len(), 2, "{e}");
+            // Around the corners of the passage the rooms reach into it.
+            assert!((q.area() - 2.0 * (9.5 - PI / 8.0)).abs() < 1e-5);
+        }
+        let slot = ring(&[
+            (0.0, 0.0),
+            (6.0, 0.0),
+            (6.0, 4.0),
+            (3.5, 4.0),
+            (3.5, 1.0),
+            (2.5, 1.0),
+            (2.5, 4.0),
+            (0.0, 4.0),
+        ]);
+        for d in [0.5, 0.5 + 1e-9, 0.5 - 1e-9, 0.49, 0.51] {
+            let q = offset(&slot, d).unwrap();
+            judge(&slot, d, &q, false, 0.0, &mut rng);
+        }
+        // A circle as deep as its radius, with others beside it.
+        let mut d = Profile::on(W);
+        d.circle(m.at(0.0, 0.0), 5.0).circle(m.at(2.0, 0.0), 1.0).circle(m.at(-2.0, 0.0), 2.0);
+        let p = d.build().unwrap();
+        for d in [1.0, 2.0, -1.0, -0.5, -0.4999, 1.0 - 1e-9, 1.0 + 1e-9] {
+            judge(&p, d, &offset(&p, d).unwrap(), false, 0.0, &mut rng);
+        }
+    }
+}
+
+#[test]
+fn regions_of_sketches_can_be_offset() {
+    let number = |name: &str, or: u64| std::env::var(name).map_or(or, |x| x.parse().unwrap());
+    let mut rng = Rng::new(number("SKETCH_SEED", 60));
+    let (mut made, mut refused) = (0, Vec::new());
+    let rounds = number("SKETCH_ROUNDS", 60) as usize;
+    let only = std::env::var("SKETCH_AT").ok();
+    for round in 0..rounds {
+        let m = moves()[round % 4];
+        let kinds = [2, 4, 5, 7][round / 4 % 4];
+        let s = if round % 2 == 0 {
+            on_a_grid(&mut rng, 6, &m, 0.0, kinds)
+        } else {
+            let mut s = Sketch::on(W);
+            random(&mut rng, 6, &m, kinds).iter().for_each(|c| c(&mut s));
+            s
+        };
+        let Ok(r) = s.regions() else { continue };
+        for i in 0..r.len().min(4) {
+            let p = r.profile(i).unwrap();
+            for d in [0.3, 1.0, 3.0, -0.03, -0.2, -0.5, -1.0] {
+                for options in [OffsetOptions::default(), SHARP] {
+                    let name = format!("{round} {i} {d} {}", options == SHARP);
+                    if only.as_ref().is_some_and(|o| *o != name) {
+                        continue;
+                    }
+                    if std::env::var("SKETCH_NAME").is_ok() {
+                        println!("{name}");
+                    }
+                    if only.is_some() {
+                        p.segs.iter().for_each(|s| println!("{:?} {:?} {:?}", s.a, s.b, s.shape));
+                    }
+                    made += 1;
+                    match offset_with(&p, d, &options) {
+                        Ok(q) => judge(&p, d, &q, options == SHARP, 1e-8, &mut Rng::new(1)),
+                        Err(e) => refused.push((name, e.to_string())),
+                    }
+                }
+            }
+        }
+    }
+    println!("{made} offsets, refused {}: {refused:#?}", refused.len());
+    assert!(made > rounds && refused.len() * 200 <= made, "{refused:#?}");
 }

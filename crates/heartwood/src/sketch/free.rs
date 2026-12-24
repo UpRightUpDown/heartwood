@@ -232,11 +232,12 @@ impl Scale {
 struct Stretch {
     t: [f64; 2],
     s: [f64; 2],
-    /// The best place in it.
+    /// The best place in it, and whether nothing better can come: the curves cross or
+    /// are parallel there.
     best: [f64; 2],
     at: Vec2,
     gap: f64,
-    crosses: bool,
+    sure: bool,
 }
 
 impl Stretch {
@@ -248,8 +249,8 @@ impl Stretch {
         near(self.t, o.t) && near(self.s, o.s)
     }
     fn join(&mut self, o: &Stretch) {
-        if (o.crosses, -o.gap) > (self.crosses, -self.gap) {
-            (self.best, self.at, self.gap, self.crosses) = (o.best, o.at, o.gap, o.crosses);
+        if (o.sure, -o.gap) > (self.sure, -self.gap) {
+            (self.best, self.at, self.gap, self.sure) = (o.best, o.at, o.gap, o.sure);
         }
         self.t = [self.t[0].min(o.t[0]), self.t[1].max(o.t[1])];
         self.s = [self.s[0].min(o.s[0]), self.s[1].max(o.s[1])];
@@ -479,7 +480,7 @@ fn look(x: Bit, y: Bit, known: &[Known], todo: &mut Vec<(Bit, Bit)>, found: &mut
             };
             let at = p[0];
             let (t, s) = (part(&x, k.t), part(&y, k.s));
-            found.push(Stretch { t, s, best: [k.t, k.s], at, gap: 0.0, crosses: true });
+            found.push(Stretch { t, s, best: [k.t, k.s], at, gap: 0.0, sure: true });
             return;
         }
         if let Some((a, b, at)) = crossing(&x, &y) {
@@ -494,7 +495,7 @@ fn look(x: Bit, y: Bit, known: &[Known], todo: &mut Vec<(Bit, Bit)>, found: &mut
                 best: [t, s],
                 at,
                 gap: 0.0,
-                crosses: true,
+                sure: true,
             });
             return;
         }
@@ -532,7 +533,7 @@ fn look(x: Bit, y: Bit, known: &[Known], todo: &mut Vec<(Bit, Bit)>, found: &mut
             best: [x.at(0.5), y.at(0.5)],
             at,
             gap: apart,
-            crosses: false,
+            sure: false,
         });
         return;
     }
@@ -644,7 +645,7 @@ fn along(x: &Bit, y: &Bit) -> Along {
         best: [p.at(0.5), q.at(if q.off <= TOL { k } else { 0.5 })],
         at: u.lerp(near, 0.5),
         gap: high.max(-low),
-        crosses: false,
+        sure: false,
     })
 }
 
@@ -756,13 +757,13 @@ fn side_by_side(x: &Bit, y: &Bit) -> Option<Stretch> {
         best: [x.at(a), y.at(b)],
         at: u.lerp(v, 0.5),
         gap: dist(u, v),
-        crosses,
+        sure: crosses,
     })
 }
 
 /// Moves the best place of two nearly parallel pieces to where they are parallel,
 /// if that is within both.
-fn refined(x: &Bit, y: &Bit, a: f64, b: f64, crosses: bool) -> (f64, f64, bool) {
+fn refined(x: &Bit, y: &Bit, a: f64, b: f64, sure: bool) -> (f64, f64, bool) {
     let (mut s, mut t) = (a, b);
     for _ in 0..12 {
         let ([p, d, dd], [q, e, ee]) = (jet(&x.net, s), jet(&y.net, t));

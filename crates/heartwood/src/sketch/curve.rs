@@ -86,10 +86,14 @@ pub(super) fn closest(s: &Segment, p: Vec2) -> (f64, Vec2) {
         Shape::Ellipse { .. } => {
             let (c, t0, t1) = Cut::square(Frame::WORLD).curve(s);
             let t = c.project(vec3(p.x, p.y, 0.0), t0);
-            if t > t1 {
-                return end();
-            }
-            let q = spline::flat(c.eval(t));
+            let q = if t <= t1 {
+                spline::flat(c.eval(t))
+            } else {
+                // The closest point of the whole ellipse is not on the arc. The arc can
+                // have one that is closer than its ends all the same, on the other side.
+                let c = spline::lifted(s, &Cut::square(Frame::WORLD));
+                spline::flat(c.eval(c.project(vec3(p.x, p.y, 0.0), None, c.domain())))
+            };
             let (k, e) = end();
             if dist(e, p) <= dist(q, p) { (k, e) } else { (share(s, q), q) }
         }

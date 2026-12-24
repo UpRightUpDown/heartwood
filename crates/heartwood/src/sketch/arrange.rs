@@ -7,6 +7,9 @@
 //! a round the pieces go through another one, with their nodes as ends, until a
 //! round finds nothing new. Ends are compared with every curve, so in the result no
 //! node lies closer to a piece than the tolerance unless it is an end of it.
+//!
+//! Only pieces that moved, and those next to a near contact, are in doubt. A later
+//! round looks at pairs with at least one of them.
 
 use super::SketchError;
 use super::curve::{backing, closest, heading, noise, part};
@@ -54,6 +57,8 @@ struct Stop {
     u: f64,
     node: u32,
     wide: f64,
+    /// The node is not on the curve.
+    off: bool,
 }
 
 /// Cuts the segments. The sources of a segment are given by `from`.
@@ -63,9 +68,10 @@ pub(super) fn arrange(
 ) -> Result<Pieces, SketchError> {
     let sources: Vec<Sources> = (0..roots.len()).map(|i| smallvec![from(i)]).collect();
     let roots_of = |i: usize| (i as u32, 0.0, 1.0);
-    let (mut pieces, mut again) = round(roots, &sources, roots_of)?;
+    let (mut pieces, mut doubt) = round(roots, &sources, &[], roots_of)?;
     for _ in 0..ROUNDS {
-        if !again {
+        if !doubt.contains(&true) {
+            merge(&mut pieces.edges);
             return Ok(pieces);
         }
         let old = std::mem::take(&mut pieces.edges);
@@ -77,7 +83,7 @@ pub(super) fn arrange(
             sources.push(e.from);
             cuts.push(e.root);
         }
-        (pieces, again) = round(&segs, &sources, |i| cuts[i])?;
+        (pieces, doubt) = round(&segs, &sources, &doubt, |i| cuts[i])?;
     }
     let e = &pieces.edges[0];
     Err(SketchError::Unsettled(e.from[0].curve))
@@ -97,24 +103,16 @@ pub(super) fn rect(s: &Segment) -> Rect {
     }
 }
 
-/// One round. Says whether another one is needed.
+/// One round. `doubt` tells which segments may have contacts that are not at their
+/// ends, and is empty for all. Says which pieces are in doubt after it.
 fn round(
     segs: &[Segment],
     from: &[Sources],
+    doubt: &[bool],
     root: impl Fn(usize) -> (u32, f64, f64),
-) -> Result<(Pieces, bool), SketchError> {
+) -> Result<(Pieces, Vec<bool>), SketchError> {
     let curve = |i: u32| from[i as usize][0].curve;
-    let hits = contacts(segs)?;
-    #[cfg(test)]
-    if std::env::var("SKETCH_TRACE").is_ok() {
-        println!("round with {} segments", segs.len());
-        for s in segs {
-            println!("  {:?} {:?} {:?}", s.id, s.a, s.b);
-        }
-        for h in &hits {
-            println!("  {h:?}");
-        }
-    }
+    let hits = contacts(segs, doubt)?;
     // The ends come first, two for each segment, and then the contacts.
     let mut points: Vec<Vec2> = Vec::with_capacity(2 * segs.len() + hits.len());
     points.extend(segs.iter().flat_map(|s| [s.a, s.b]));
@@ -136,7 +134,6 @@ fn round(
         }
     }
     let nodes = nodes::group(&points, &pairs, name)?;
-    let mut again = false;
 
     // Where each segment is cut, sorted by segment.
     let mut first = vec![0u32; segs.len() + 1];
@@ -151,7 +148,7 @@ fn round(
         first[i + 1] += first[i];
     }
     let mut fill = first.clone();
-    let none = Stop { u: 0.0, node: 0, wide: 0.0 };
+    let none = Stop { u: 0.0, node: 0, wide: 0.0, off: false };
     let mut stops = vec![none; first[segs.len()] as usize];
     let mut put = |i: u32, s: Stop| {
         let k = &mut fill[i as usize];
@@ -168,28 +165,31 @@ fn round(
         };
         let node = nodes.of[p as usize];
         let far = h.off + dist(nodes.at[node as usize], h.at);
-        again |= far > noise(h.at);
-        put(h.j, Stop { u: h.v, node, wide: h.wide });
+        let off = far > noise(h.at);
+        put(h.j, Stop { u: h.v, node, wide: h.wide, off });
         if h.end == NO_END {
-            put(h.i, Stop { u: h.u, node, wide: h.wide });
+            put(h.i, Stop { u: h.u, node, wide: h.wide, off });
         }
     }
 
     let mut edges: Vec<Edge> = Vec::with_capacity(segs.len() + stops.len());
+    let mut doubt: Vec<bool> = Vec::with_capacity(segs.len() + stops.len());
     for (i, s) in segs.iter().enumerate() {
         let (n0, n1) = (nodes.of[2 * i], nodes.of[2 * i + 1]);
         let (a, b) = (nodes.at[n0 as usize], nodes.at[n1 as usize]);
-        again |= dist(a, s.a).max(dist(b, s.b)) > noise(a).max(noise(b));
+        let off = |p: Vec2, q: Vec2| p != q && dist(p, q) > noise(p);
         let own = &mut stops[first[i] as usize..first[i + 1] as usize];
         own.sort_unstable_by(|x, y| x.u.total_cmp(&y.u).then(x.node.cmp(&y.node)));
         let (r, r0, r1) = root(i);
-        let mut last = Stop { u: 0.0, node: n0, wide: 0.0 };
+        let mut last = Stop { u: 0.0, node: n0, wide: 0.0, off: off(a, s.a) };
+        let end = Stop { u: 1.0, node: n1, wide: 0.0, off: off(b, s.b) };
         let long = if own.is_empty() { 0.0 } else { s.length() };
-        for &stop in own.iter().chain([&Stop { u: 1.0, node: n1, wide: 0.0 }]) {
+        for &stop in own.iter().chain([&end]) {
             let (a, b) = (nodes.at[last.node as usize], nodes.at[stop.node as usize]);
             let ends = [last.node, stop.node];
             let near = 2.0 * (last.wide + stop.wide) + 100.0 * TOL;
-            again |= last.wide + stop.wide > 0.0 && (stop.u - last.u) * long <= near;
+            let close = last.wide + stop.wide > 0.0 && (stop.u - last.u) * long <= near;
+            let unsure = close || last.off || stop.off;
             // A line does not come back, and an arc only after a whole turn.
             let back = match s.shape {
                 Shape::Line => false,
@@ -218,23 +218,21 @@ fn round(
             if let [seg] = &chain[..] {
                 let root = (r, at(last.u), at(stop.u));
                 edges.push(Edge { ends, seg: seg.clone(), from: from[i].clone(), root });
+                doubt.push(unsure);
             } else {
                 // Two halves of an arc. The next round gives a node to the place
                 // where they meet.
-                again = true;
                 let mid = at(0.5 * (last.u + stop.u));
                 for (k, seg) in chain.into_iter().enumerate() {
                     let root = [(r, at(last.u), mid), (r, mid, at(stop.u))][k];
                     edges.push(Edge { ends, seg, from: from[i].clone(), root });
+                    doubt.push(true);
                 }
             }
             last = stop;
         }
     }
-    if !again {
-        merge(&mut edges);
-    }
-    Ok((Pieces { at: nodes.at, edges }, again))
+    Ok((Pieces { at: nodes.at, edges }, doubt))
 }
 
 /// Whether all of a piece that starts and ends at one node is next to it.
@@ -250,7 +248,7 @@ fn small(s: &Segment) -> bool {
     }
 }
 
-fn contacts(segs: &[Segment]) -> Result<Vec<Hit>, SketchError> {
+fn contacts(segs: &[Segment], doubt: &[bool]) -> Result<Vec<Hit>, SketchError> {
     let pool = Pool::new(segs);
     let rects: Vec<Rect> = segs.iter().map(|s| rect(s).grow(0.5 * TOL)).collect();
     let tree = Tree::new(&rects);
@@ -258,7 +256,7 @@ fn contacts(segs: &[Segment]) -> Result<Vec<Hit>, SketchError> {
     let ns = if segs.iter().any(free) { 3000 } else { 40 };
     // The failure of the first pair that has one, whatever thread found it.
     let failed: Mutex<Option<((u32, u32), SketchError)>> = Mutex::new(None);
-    let mut hits = tree.pairs(ns, |i, j, out: &mut Vec<Hit>| {
+    let mut hits = tree.pairs(ns, doubt, |i, j, out: &mut Vec<Hit>| {
         if let Err(e) = meet::meet(segs, &pool, i, j, out) {
             let mut first = failed.lock().expect("no thread panics here");
             if first.is_none_or(|f| (i, j) < f.0) {
@@ -270,7 +268,7 @@ fn contacts(segs: &[Segment]) -> Result<Vec<Hit>, SketchError> {
         return Err(e);
     }
     for (i, s) in segs.iter().enumerate() {
-        if s.is_spline() {
+        if s.is_spline() && doubt.get(i) != Some(&false) {
             free::alone(segs, &pool, i as u32, &mut hits)?;
         }
     }

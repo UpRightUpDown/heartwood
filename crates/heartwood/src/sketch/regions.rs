@@ -130,11 +130,12 @@ impl Regions {
 
     /// Several regions as one profile. Pieces between two of them vanish.
     pub fn join(&self, regions: &[usize]) -> Result<Profile, SketchError> {
-        let mut chosen = vec![false; self.map.around.len()];
+        let mut chosen = Vec::with_capacity(regions.len());
         for &i in regions {
-            let f = *self.faces.get(i).ok_or(SketchError::NoRegion(i))?;
-            chosen[f as usize] = true;
+            chosen.push(*self.faces.get(i).ok_or(SketchError::NoRegion(i))?);
         }
+        chosen.sort_unstable();
+        chosen.dedup();
         outline(&self.map, &self.roots, self.frame, &chosen, |h| self.id(h))?
             .ok_or(SketchError::NoRegion(0))
     }

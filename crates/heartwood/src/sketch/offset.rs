@@ -35,9 +35,14 @@ pub enum Corners {
     /// distance from the old one and no more.
     Round,
     /// Both sides go on in straight lines until they meet. A tip that would be
-    /// farther from the old corner than `limit` times the distance is left round.
+    /// farther from the old corner than `limit` times the distance is left round, and
+    /// so is one that is farther than 1000 times the distance.
     Sharp { limit: f64 },
 }
+
+/// The tip of a cusp would lie at infinity. A corner whose tip is farther away than
+/// this many times the distance is round, whatever the limit.
+const FARTHEST: f64 = 1000.0;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub struct OffsetOptions {
@@ -136,9 +141,51 @@ pub fn offset_with(
             w.step(path[s.curve as usize] as usize, &paths, if along { -1 } else { 1 });
         }
     };
-    let chosen = map.choose(&mut walk, cross, |w| w.inside > 0)?;
+    let mut chosen = map.choose(&mut walk, cross, |w| w.inside > 0)?;
+    if roots.iter().any(|s| s.is_spline()) {
+        settle(&map, p, distance.abs() - 4.0 * (TOL + options.tolerance), &mut chosen);
+    }
     let id = |h: Half| roots[map.edges[h as usize / 2].root.0 as usize].id;
     outline(&map, &roots, p.frame, &chosen, id)
+}
+
+/// Looks again at faces that are no wider than the paths are exact.
+///
+/// The path of a spline or an ellipse is only right up to the tolerance. Where it
+/// turns back it can cross itself in another way than the true one does, and that
+/// leaves faces of about a millionth of a millimetre with a wrong count. The boundary
+/// between inside and outside is never closer than `least` to the old one. So such a
+/// face is given to its neighbour when a piece between the two is closer.
+fn settle(map: &Map, p: &Profile, least: f64, chosen: &mut Vec<u32>) {
+    let wide = 1000.0 * TOL;
+    let mut is = vec![false; map.around.len()];
+    chosen.iter().for_each(|&f| is[f as usize] = true);
+    let mut changed = false;
+    for f in 1..map.around.len() {
+        let (start, area) = map.loops[map.around[f] as usize];
+        let mut ring = vec![start];
+        while map.next[*ring.last().expect("not empty") as usize] != start {
+            ring.push(map.next[*ring.last().expect("not empty") as usize]);
+        }
+        let seg = |h: Half| &map.edges[h as usize / 2].seg;
+        let length: f64 = ring.iter().map(|&h| seg(h).length()).sum();
+        if area > wide * length {
+            continue;
+        }
+        let wrong = ring.iter().any(|&h| {
+            is[f] != is[map.face[h as usize ^ 1] as usize] && {
+                let m = seg(h).point_at(0.5);
+                p.segs.iter().any(|s| dist(closest(s, m).1, m) < least)
+            }
+        });
+        if wrong {
+            is[f] = !is[f];
+            changed = true;
+        }
+    }
+    if changed {
+        *chosen = (0..is.len() as u32).filter(|&f| is[f as usize]).collect();
+    }
 }
 
 /// A closed path: what became of one wire of the profile.
@@ -220,7 +267,8 @@ fn vanishes(
     let mut far = f64::NEG_INFINITY;
     for (e, x) in map.edges.iter().enumerate() {
         let (f, g) = (map.face[2 * e], map.face[2 * e + 1]);
-        if f != NONE && chosen[f as usize] != chosen[g as usize] {
+        let is = |f: u32| chosen.binary_search(&f).is_ok();
+        if f != NONE && is(f) != is(g) {
             let m = x.seg.point_at(0.5);
             let d = wire.iter().map(|s| dist(closest(s, m).1, m)).fold(f64::INFINITY, f64::min);
             far = far.max(d);
@@ -341,7 +389,7 @@ fn draw(
             continue;
         }
         let far = sin_cos(0.5 * turn).1;
-        if turn * d > 0.0 && limit * far >= 1.0 {
+        if turn * d > 0.0 && limit.min(FARTHEST) * far >= 1.0 {
             // The tip lies on the line that halves the corner.
             let tip = v + (e + f) * (0.5 / (far * far));
             if dist(p, tip) > TOL {

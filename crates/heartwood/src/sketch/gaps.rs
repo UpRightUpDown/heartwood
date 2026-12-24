@@ -137,7 +137,7 @@ fn find(pieces: &Pieces, roots: &[Segment], limit: f64) -> Vec<(Gap, End, Option
     // Pairs of loose ends, the closest first.
     let half = 0.5 * limit;
     let boxes: Vec<Rect> = ends.iter().map(|e| Rect { lo: e.at, hi: e.at }.grow(half)).collect();
-    let mut pairs = Tree::new(&boxes).pairs(20, |i, j, out| {
+    let mut pairs = Tree::new(&boxes).pairs(20, &[], |i, j, out| {
         let (a, b) = (&ends[i as usize], &ends[j as usize]);
         let d = norm2(a.at - b.at);
         // The two ends of a short piece are no gap.
