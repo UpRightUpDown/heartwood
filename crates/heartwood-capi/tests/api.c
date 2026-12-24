@@ -484,6 +484,7 @@ static void topology(void) {
 static void meshes(void) {
     HwBody *b;
     HwMesh *pair[2];
+    const HwMesh **many;
     HwMeshView v;
     HwDrawing d;
     HwMeshMeasure m;
@@ -524,6 +525,15 @@ static void meshes(void) {
     NEAR(m.area, 12 * PI, 0.01);
     OK(hw_mesh_range(pair[1], 0, &first, &count));
     CHECK(first == 0 && count > 100);
+    /* The same mesh so often that the file would have gigabytes. */
+    count = 1 + 50000000 / v.position_count;
+    many = (const HwMesh **)malloc(count * sizeof *many);
+    CHECK(many != NULL);
+    for (i = 0; i < count; i++) {
+        many[i] = pair[0];
+    }
+    FAILS(hw_mesh_bytes(many, count, HW_FORMAT_GLB, &bytes), HW_ERROR_TOO_LARGE);
+    free((void *)many);
     for (format = HW_FORMAT_STL; format <= HW_FORMAT_GLB; format++) {
         OK(hw_mesh_bytes((const HwMesh *const *)pair, 1, format, &bytes));
         OK(hw_bytes_view(bytes, &data, &size));

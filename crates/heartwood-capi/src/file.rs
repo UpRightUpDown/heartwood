@@ -3,13 +3,16 @@
 use crate::args::*;
 use crate::body::bodies;
 use crate::fail::{Answer, Fail, bad, c_string, call};
+use crate::mesh::MeshObject;
 use crate::object::{HwBody, HwBytes, HwImport, HwMesh};
 use crate::types::*;
+use heartwood::mesh::Mesh;
 use heartwood_io::Format;
 use heartwood_step::{Assembly, Placed, Schema, Unit, WriteOptions};
 use std::ffi::{CString, c_char};
 use std::io::{self, Write};
 use std::path::Path;
+use std::sync::Arc;
 
 /// Bytes with a zero after the last one.
 pub struct BytesObject(Vec<u8>);
@@ -96,15 +99,12 @@ fn mesh_file(meshes: List<Handle<HwMesh>>, count: usize, format: i32) -> Answer<
     let meshes = unsafe { meshes.slice(count, "the array of meshes")? };
     let get = |(i, m): (usize, &Handle<HwMesh>)| m.get(&format!("mesh {i}"));
     let meshes: Vec<_> = meshes.iter().enumerate().map(get).collect::<Answer<_>>()?;
+    fn all(meshes: &[Arc<MeshObject>]) -> Vec<&Mesh> {
+        meshes.iter().map(|m| &m.mesh).collect()
+    }
+    heartwood_io::check_file(&all(&meshes))?;
     Ok(Box::new(move |mut out| {
-        let done = match &meshes[..] {
-            [one] => heartwood_io::write_meshes(format, std::slice::from_ref(&one.mesh), &mut out),
-            _ => {
-                let all: Vec<_> = meshes.iter().map(|m| m.mesh.clone()).collect();
-                heartwood_io::write_meshes(format, &all, &mut out)
-            }
-        };
-        done.map(|()| Vec::new())
+        heartwood_io::write_meshes(format, &all(&meshes), &mut out).map(|()| Vec::new())
     }))
 }
 

@@ -15,6 +15,7 @@ use heartwood::math::vec::vec2;
 use heartwood::mesh::{Mesh, MeshOptions, export};
 use heartwood::topo::{Body, EdgeGeom, FaceId};
 use heartwood_step::{Assembly, Placed};
+use std::borrow::Borrow;
 use std::collections::HashMap;
 use std::fmt;
 use std::io::{self, Write};
@@ -284,10 +285,10 @@ pub fn edge_points(g: &EdgeGeom, opt: &MeshOptions) -> f64 {
 
 /// Several meshes as one. The faces get new numbers where two meshes would use
 /// the same one.
-pub fn join(meshes: &[Mesh]) -> Mesh {
+pub fn join<M: Borrow<Mesh>>(meshes: &[M]) -> Mesh {
     let mut out = Mesh::default();
     let mut next_face = 0;
-    for m in meshes {
+    for m in meshes.iter().map(M::borrow) {
         let (p, n, f) = (out.positions.len() as u32, out.normals.len() as u32, next_face);
         out.positions.extend_from_slice(&m.positions);
         out.normals.extend_from_slice(&m.normals);
@@ -300,12 +301,28 @@ pub fn join(meshes: &[Mesh]) -> Mesh {
     out
 }
 
+/// Whether meshes are small enough for one file. Together they may have as many
+/// points as one that [`mesh`] makes.
+pub fn check_file<M: Borrow<Mesh>>(meshes: &[M]) -> Result<(), MeshError> {
+    let points: f64 = meshes.iter().map(|m| m.borrow().positions.len() as f64).sum();
+    if meshes.len() < 2 || points <= MOST_POINTS {
+        Ok(())
+    } else {
+        Err(MeshError::TooLarge(points))
+    }
+}
+
 /// Writes meshes to one file. In glTF each stays an object of its own, in the
 /// other formats they are joined.
-pub fn write_meshes(format: Format, meshes: &[Mesh], out: &mut impl Write) -> io::Result<()> {
+pub fn write_meshes<M: Borrow<Mesh>>(
+    format: Format,
+    meshes: &[M],
+    out: &mut impl Write,
+) -> io::Result<()> {
+    check_file(meshes).map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e))?;
     let joined;
     let one = match meshes {
-        [one] => one,
+        [one] => one.borrow(),
         _ if format == Format::Glb => return export::glb(meshes, out),
         _ => {
             joined = join(meshes);
@@ -399,6 +416,10 @@ mod tests {
         assert_eq!(size(Format::Stl, &pair), 84 + 50 * both.triangles.len());
         assert!(size(Format::Glb, &pair) > size(Format::Glb, &pair[..1]));
         assert!(write_meshes(Format::Step, &pair, &mut Vec::new()).is_err());
+        // The same mesh again and again would make a file of many gigabytes.
+        let ball = mesh(&sphere(&Frame::WORLD, 9.0), &MeshOptions { chord: 1e-3, ..opt }).unwrap();
+        let many = vec![&ball; 1 + MOST_POINTS as usize / ball.positions.len()];
+        assert!(write_meshes(Format::Glb, &many, &mut Vec::new()).is_err());
     }
 
     #[test]
