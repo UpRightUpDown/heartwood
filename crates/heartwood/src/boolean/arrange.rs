@@ -156,9 +156,12 @@ pub struct Arrangement<'a> {
     /// Pairs of faces on the same surface, and whether their outward normals
     /// agree. Keyed by the face of the first body, then the second.
     pub same: IdMap<u64, bool>,
-    /// Those of them whose surfaces end at different places, so that no single
-    /// one can carry both faces.
+    /// Those of them where no single surface can carry both faces, because the
+    /// surfaces end at different places or drift apart beyond the contact.
     pub apart: IdMap<u64, ()>,
+    /// Those that can become one face although their surfaces differ. The one
+    /// that stays has to be chosen.
+    pub unlike: IdMap<u64, ()>,
     /// Pieces between each pair of nodes.
     between: IdMap<u64, SmallVec<[u32; 2]>>,
 }
@@ -198,6 +201,7 @@ pub fn arrange<'a>(a: &'a Body, b: &'a Body, tol: f64) -> Result<Arrangement<'a>
         pieces: Vec::new(),
         same: Default::default(),
         apart: Default::default(),
+        unlike: Default::default(),
         between: Default::default(),
     };
     let pairs = ar.face_pairs();
@@ -217,8 +221,13 @@ pub fn arrange<'a>(a: &'a Body, b: &'a Body, tol: f64) -> Result<Arrangement<'a>
                     (Some(a), Some(b)) => !a.ends_with(b, tol),
                     (a, b) => a.is_some() || b.is_some(),
                 };
-                if apart {
+                // Coincidence is decided where the faces are near each other, but
+                // one surface has to serve both of them as a whole.
+                let off = if apart { f64::INFINITY } else { ar.stray(x, y).max(ar.stray(y, x)) };
+                if off > crate::TOL {
                     ar.apart.insert(pair_key(x, y), ());
+                } else if off > 0.0 {
+                    ar.unlike.insert(pair_key(x, y), ());
                 }
             }
             SurfacePair::Unknown => return Err(BooleanError::Surfaces),
@@ -246,6 +255,36 @@ fn box_may_touch(s: &Surface, b: &Aabb, tol: f64) -> bool {
 }
 
 impl<'a> Arrangement<'a> {
+    /// How far face `x` gets from its surface if it takes on that of face `y`.
+    /// Zero if the two surfaces are the same but for rounding.
+    ///
+    /// On planes the distance is largest at an edge. On curved faces the edges do
+    /// not show it, so there the surfaces have to agree over the whole face.
+    pub fn stray(&self, x: u32, y: u32) -> f64 {
+        let (f, s) = (&self.faces[x as usize], &self.faces[y as usize].face.surface);
+        let own = &f.face.surface;
+        // A thousand of these add up to a tolerance.
+        if own.free().is_some() || own.coincides(s, &f.bbox, 1e-3 * crate::TOL).is_some() {
+            return 0.0;
+        }
+        if !own.is_plane() && own.coincides(s, &f.bbox, crate::TOL).is_none() {
+            return f64::INFINITY;
+        }
+        let far = |g: &EdgeGeom| {
+            // Along a line the distance is largest at an end.
+            let n = if matches!(g.curve, Curve::Line { .. }) { 1 } else { 8 };
+            let at = |i: i32| {
+                let p = g.curve.eval(g.t0 + (g.t1 - g.t0) * i as f64 / n as f64);
+                let d = s.dist(p).abs();
+                // An edge that comes no farther from its face does not count.
+                if d <= own.dist(p).abs() { 0.0 } else { d }
+            };
+            (0..=n).map(at).fold(0.0, f64::max)
+        };
+        let body = self.bodies[f.side as usize];
+        f.face.fins().map(|fin| far(&body.edge(fin.edge).geom)).fold(0.0, f64::max)
+    }
+
     fn add_face(&mut self, side: usize, id: FaceId) -> u32 {
         let body = self.bodies[side];
         let faces = &mut self.faces;

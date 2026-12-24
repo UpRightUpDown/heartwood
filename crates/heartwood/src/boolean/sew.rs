@@ -35,12 +35,23 @@ struct Old {
 
 /// A face of the result.
 struct Out {
-    /// The fragment that gives surface, orientation, tag and handle.
+    /// The fragment that gives tag and handle.
     rep: u32,
+    /// The fragment that gives surface and orientation.
+    like: u32,
     chains: SmallVec<[(Chain, Option<Arc<LoopChart>>); 1]>,
     old: SmallVec<[Old; 2]>,
     /// The fragments that became this face.
     parts: SmallVec<[u32; 2]>,
+}
+
+/// Fragments that become one face although their surfaces differ a little.
+struct Group {
+    /// One fragment of each face.
+    faces: SmallVec<[u32; 4]>,
+    /// The one whose surface they all get, and how far they are from it.
+    like: u32,
+    off: f64,
 }
 
 struct Sew<'a> {
@@ -155,6 +166,7 @@ impl Sew<'_> {
                 }
             }
         };
+        let mut groups: IdMap<u32, Group> = Default::default();
         // Fragments on both sides of a piece, and which of its uses they are.
         let mut pairs: Vec<(u32, u32, u32)> = Vec::new();
         for p in 0..self.uses.len() {
@@ -174,7 +186,9 @@ impl Sew<'_> {
                 let face = |u: Use| self.ar.pieces[p].fins[u.fin as usize].face;
                 if self.goes_on(face(a), face(b)) {
                     let (x, y) = (find(&mut up, a.frag), find(&mut up, b.frag));
-                    up[x.max(y) as usize] = x.min(y);
+                    if x != y && (self.ar.unlike.is_empty() || self.unite(&mut groups, x, y)) {
+                        up[x.max(y) as usize] = x.min(y);
+                    }
                 }
             }
         }
@@ -233,8 +247,9 @@ impl Sew<'_> {
             let flip = self.keep[r as usize].unwrap();
             let lost = |&(p, fwd): &(u32, bool)| !self.has_use(p, fwd != flip, r);
             let healed = !merged && first.loops.iter().flatten().any(lost);
+            let like = groups.get(&r).map_or(r, |g| g.like);
             let mut out =
-                Out { rep: r, chains: smallvec![], old: smallvec![], parts: smallvec![r] };
+                Out { rep: r, like, chains: smallvec![], old: smallvec![], parts: smallvec![r] };
             if !merged && !healed {
                 let first = &mut self.fr.frags[r as usize];
                 let count = self.ar.bodies[first.side as usize].face(first.id).loops.len() as u32;
@@ -310,6 +325,40 @@ impl Sew<'_> {
             || (x.side != y.side
                 && self.ar.same.contains_key(&key)
                 && !self.ar.apart.contains_key(&key))
+    }
+
+    /// Joins two groups, named by their first fragments, if one surface can carry
+    /// all their faces. It is the one that is nearest to them, so that nothing
+    /// moves farther than it has to.
+    fn unite(&self, groups: &mut IdMap<u32, Group>, x: u32, y: u32) -> bool {
+        let face = |k: u32| {
+            let f = &self.fr.frags[k as usize];
+            self.ar.face_ix[f.side as usize][&f.id.0]
+        };
+        let mut take = |k: u32| {
+            groups.remove(&k).unwrap_or_else(|| Group { faces: smallvec![k], like: k, off: 0.0 })
+        };
+        let (mut g, mut h) = (take(x.min(y)), take(x.max(y)));
+        // How far both are from the surface of the first, up to `most`.
+        let off = |g: &Group, h: &Group, most: f64| {
+            h.faces.iter().fold(g.off, |off, &k| {
+                if off > most { off } else { off.max(self.ar.stray(face(k), face(g.like))) }
+            })
+        };
+        let first = off(&g, &h, crate::TOL);
+        let second = off(&h, &g, first.min(crate::TOL));
+        if first.min(second) > crate::TOL {
+            groups.extend([(x.min(y), g), (x.max(y), h)]);
+            return false;
+        }
+        if second < first {
+            g.like = h.like;
+        }
+        g.off = first.min(second);
+        h.faces.retain(|k| g.faces.iter().all(|&j| face(j) != face(*k)));
+        g.faces.extend(h.faces);
+        groups.insert(x.min(y), g);
+        true
     }
 
     /// Whether a fragment still has a piece in its boundary.
@@ -789,12 +838,15 @@ impl Sew<'_> {
             let chains = o.chains.iter().map(|(c, lc)| {
                 Loop::with_chart(c.iter().map(|&h| self.chain_fin(h, o)), lc.clone())
             });
-            let rep = &self.fr.frags[o.rep as usize];
-            let src = self.ar.bodies[rep.side as usize].face(rep.id);
-            let flip = self.keep[o.rep as usize] == Some(true);
+            let src = |k: u32| {
+                let f = &self.fr.frags[k as usize];
+                self.ar.bodies[f.side as usize].face(f.id)
+            };
+            let like = src(o.like);
+            let flip = self.keep[o.like as usize] == Some(true);
             let loops = old.into_iter().chain(chains);
-            let face = Face::with_loops(src.surface.clone(), src.sense != flip, loops);
-            Arc::new(face.with_tag(src.tag))
+            let face = Face::with_loops(like.surface.clone(), like.sense != flip, loops);
+            Arc::new(face.with_tag(src(o.rep).tag))
         });
 
         // Take the changed faces off their edges.
