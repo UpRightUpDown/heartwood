@@ -402,7 +402,7 @@ fn far_face(b: &Body, f: &Face, about: Point, size: f64, err: &mut f64) -> Optio
     for fin in f.fins() {
         let g = &*b.edge(fin.edge).geom;
         a.c = &g.curve;
-        integrate_edge(&mut a, g, fin.fwd, None, &scales(size, 0.0), TARGET, &mut out, err);
+        integrate_edge(&mut a, g, fin.fwd, None, &scales(size, 0.0), (TARGET, size), &mut out, err);
     }
     Some((fr, out))
 }
@@ -473,12 +473,6 @@ impl Rule {
     fn with(n: usize) -> &'static Rule {
         static R: [OnceLock<Rule>; 64] = [const { OnceLock::new() }; 64];
         R[n].get_or_init(|| Rule::new(n))
-    }
-
-    /// Six points, for the short pieces between nodes of a section curve.
-    pub(crate) fn short() -> &'static Rule {
-        static R: OnceLock<Rule> = OnceLock::new();
-        R.get_or_init(|| Rule::new(6))
     }
 }
 
@@ -592,7 +586,9 @@ fn refine<const N: usize>(
     // look too small by chance, so once is not enough to tell. Noise does not
     // fall, and more pieces would not help against it. The points of a curve in
     // which two surfaces nearly touch are that noisy.
-    let steady = p.share < 1e-4 && l.err + r.err > 0.25 * p.err;
+    // It is all over the piece, though, while a place where the function is not
+    // smooth is in one of the halves.
+    let steady = p.share < 1e-4 && l.err.min(r.err) > 0.1 * p.err;
     if steady && stuck || depth > 12 && l.err + r.err >= p.err {
         take(&l);
         take(&r);
@@ -603,24 +599,26 @@ fn refine<const N: usize>(
 }
 
 /// Integrates over a whole edge in the direction of the fin. `peak` is a
-/// parameter where the integrand may have a narrow peak.
+/// parameter where the integrand may have a narrow peak. `aim` is the target
+/// for the error and the size that it is relative to. Where the points of an
+/// edge are not known that well the target is as low as they allow. That size
+/// is infinite for targets far above the rounding of the points.
 pub(crate) fn integrate_edge<const N: usize>(
     f: &mut impl Integrand<N>,
     g: &EdgeGeom,
     fwd: bool,
     peak: Option<f64>,
     scale: &[f64; N],
-    tol: f64,
+    (tol, size): (f64, f64),
     out: &mut [f64; N],
     err: &mut f64,
 ) {
     let mut cuts: SmallVec<[f64; 32]> = SmallVec::new();
-    let rule = match &g.curve {
+    match &g.curve {
         c @ (Curve::Section(_) | Curve::Nurbs(_)) => {
             // Smooth between nodes only.
             c.smooth_cuts(g.t0, g.t1, &mut cuts);
             cuts.pop();
-            if let Curve::Section(_) = c { Rule::short() } else { Rule::long() }
         }
         c => {
             cuts.push(g.t0);
@@ -634,9 +632,8 @@ pub(crate) fn integrate_edge<const N: usize>(
             for k in 1..n {
                 cuts.push(g.t0 + (g.t1 - g.t0) * k as f64 / n as f64);
             }
-            Rule::long()
         }
-    };
+    }
     if let Some(t) = peak
         && t > g.t0
         && t < g.t1
@@ -648,8 +645,13 @@ pub(crate) fn integrate_edge<const N: usize>(
     if !fwd {
         cuts.reverse();
     }
+    let noise = |t: f64| match &g.curve {
+        Curve::Section(s) if size < f64::INFINITY => s.noise(t) / (size * size),
+        _ => 0.0,
+    };
     for w in cuts.windows(2) {
-        integrate(f, w[0], w[1], rule, scale, tol, out, err);
+        let tol = tol.max(noise(0.5 * (w[0] + w[1])) * (w[1] - w[0]).abs());
+        integrate(f, w[0], w[1], Rule::long(), scale, tol, out, err);
     }
 }
 
@@ -812,7 +814,7 @@ fn plane_face(b: &Body, f: &Face, fr: &Frame, about: Point, size: f64, err: &mut
                 let sc = scales(size, 0.0);
                 let sc = [sc[0], sc[1], sc[1], sc[2], sc[2], sc[2], 0.0, 0.0, 0.0, 0.0, 0.0, 0.0];
                 let mut fc = FlatCurve { c, f: fr, o: about };
-                integrate_edge(&mut fc, g, fin.fwd, None, &sc, TARGET, &mut out, err);
+                integrate_edge(&mut fc, g, fin.fwd, None, &sc, (TARGET, size), &mut out, err);
                 for i in 0..6 {
                     s[i] += out[i];
                 }
@@ -1253,7 +1255,7 @@ fn along<P: Profile>(
         t
     } else {
         let before = s[11];
-        integrate_edge(&mut a, g, fwd, None, &scales(size, 0.0), TARGET, s, err);
+        integrate_edge(&mut a, g, fwd, None, &scales(size, 0.0), (TARGET, size), s, err);
         if turned.is_none() {
             return;
         }
@@ -1427,7 +1429,7 @@ fn torus_face(b: &Body, f: &Face, about: Point, size: f64, err: &mut f64) -> Sum
                 continue;
             }
             a.torus = Some(Wrap { ring: &ring, at, torn: false });
-            integrate_edge(&mut a, g, fin.fwd, None, &scale, TARGET, &mut s, err);
+            integrate_edge(&mut a, g, fin.fwd, None, &scale, (TARGET, size), &mut s, err);
             at = a.torus.unwrap().at;
         }
         let start = start.unwrap_or(at);
@@ -1609,7 +1611,7 @@ fn free_face(b: &Body, f: &Face, s: &Free, about: Point, size: f64, err: &mut f6
                 start
             });
             let mut a = OnFree { c: &g.curve, s, about, from, at: here, torn: false };
-            integrate_edge(&mut a, g, fin.fwd, None, &scale, TARGET, &mut out, err);
+            integrate_edge(&mut a, g, fin.fwd, None, &scale, (TARGET, size), &mut out, err);
             at = Some(a.at);
         }
         if twice && let Some(at) = at {

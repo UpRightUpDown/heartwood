@@ -221,6 +221,25 @@ impl SectionCurve {
         )
     }
 
+    /// How far rounding can move the points between the two nodes around `t`.
+    /// It is more where the surfaces cross at a small angle.
+    pub(crate) fn noise(&self, t: f64) -> f64 {
+        let (i, n) = (self.locate(self.wrap(t)), self.nodes.len());
+        if self.touch[0] && i == 0 || self.touch[1] && i + 2 == n {
+            return 0.0;
+        }
+        let at = |k: usize| {
+            let p = self.nodes[k].p;
+            let normal = |s: &Surface, j: usize| match s.free() {
+                Some(f) => f.near_at(p, self.feet[k][j]).1,
+                None => s.normal(p),
+            };
+            let angle = normal(&self.a, 0).cross(normal(&self.b, 1)).norm();
+            (rounding(p) / angle.max(1e-7)).min(crate::TOL)
+        };
+        at(i).max(at(i + 1))
+    }
+
     /// About where the curve is on free-form surfaces.
     fn feet_at(&self, t: f64) -> Option<[Vec2; 2]> {
         if self.feet.is_empty() {
@@ -314,6 +333,11 @@ impl SectionCurve {
     }
 }
 
+/// How far off a distance from a surface near `p` can be from rounding.
+fn rounding(p: Point) -> f64 {
+    4e-16 * (25.0 + p.abs().max_elem())
+}
+
 /// Moves `h` onto both surfaces inside the plane through `h` normal to `dir`.
 /// Returns the point and the two surface normals there. `feet` says about where
 /// that is on free-form surfaces, and is brought up to date.
@@ -348,12 +372,13 @@ pub fn slide(
         // Next to a pole the parameters are of little help: search anew for the
         // closest points in every step.
     }
+    let noise = rounding(h);
     let mut p = h;
     let (mut da, mut na) = a.near(p);
     let (mut db, mut nb) = b.near(p);
     for _ in 0..8 {
         let err = da.abs().max(db.abs());
-        if err < 1e-14 {
+        if err < noise {
             break;
         }
         let q = p - step(p, da, na, db, nb);

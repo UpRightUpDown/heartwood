@@ -114,7 +114,7 @@ fn fan(g: &EdgeGeom, fwd: bool, p: Point, a: Vec3, tol: f64) -> f64 {
     // Narrow peaks sit where the edge comes closest to the point.
     let peak = Some(g.nearest(p).0);
     let mut f = Potential { c: &g.curve, p, a };
-    integrate_edge(&mut f, g, fwd, peak, &[1.0], tol, &mut out, &mut err);
+    integrate_edge(&mut f, g, fwd, peak, &[1.0], (tol, f64::INFINITY), &mut out, &mut err);
     out[0]
 }
 
@@ -371,7 +371,7 @@ pub fn closure(body: &Body) -> Vec3 {
             let g = &body.edge(fin.edge).geom;
             let (mut v, mut err) = ([0.0; 3], 0.0);
             let mut c = Sweep { c: &g.curve, s: &f.surface, o };
-            integrate_edge(&mut c, g, fin.fwd, None, &[1.0; 3], f64::INFINITY, &mut v, &mut err);
+            integrate_edge(&mut c, g, fin.fwd, None, &[1.0; 3], (f64::INFINITY, f64::INFINITY), &mut v, &mut err);
             sum += vec3(v[0], v[1], v[2]);
         }
     }
