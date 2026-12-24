@@ -275,11 +275,10 @@ fn go<K: Kernel>(k: &mut K, s: &Step, on: &Shelf<K::Solid>) -> Res<Out<K::Solid>
     }))
 }
 
-fn steps<K: Kernel>(
-    k: &mut K,
-    steps: &[Step],
-    old: &[K::Solid],
-) -> Res<(Vec<K::Solid>, Out<K::Solid>)> {
+/// The solids that some steps made, and what the last step gave.
+pub type Done<S> = Res<(Vec<S>, Out<S>)>;
+
+fn steps<K: Kernel>(k: &mut K, steps: &[Step], old: &[K::Solid]) -> Done<K::Solid> {
     let mut on = Shelf { old, new: Vec::new() };
     let (last, first) = steps.split_last().expect("a case has steps");
     for s in first {
@@ -319,11 +318,7 @@ impl Case {
 
     /// The part that is timed. Solids between the first and the last step come
     /// along, so that freeing them does not count.
-    pub fn perform<K: Kernel>(
-        &self,
-        k: &mut K,
-        on: &[K::Solid],
-    ) -> Res<(Vec<K::Solid>, Out<K::Solid>)> {
+    pub fn perform<K: Kernel>(&self, k: &mut K, on: &[K::Solid]) -> Done<K::Solid> {
         steps(k, &self.timed, on)
     }
 
