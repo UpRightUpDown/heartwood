@@ -41,6 +41,8 @@ impl Default for ReadOptions {
 /// can ask for billions of copies.
 const MAX_PARTS: usize = 1 << 18;
 const MAX_DEPTH: usize = 64;
+/// Nobody reads more warnings than this.
+const MAX_WARNINGS: usize = 1000;
 
 /// Reads all solids of a STEP file.
 ///
@@ -59,6 +61,8 @@ pub fn read_with(text: &[u8], opts: &ReadOptions) -> std::result::Result<Import,
         units: HashMap::new(),
         solids: HashMap::new(),
         out: Import::default(),
+        problems: Vec::new(),
+        quiet: 0,
         skipped: BTreeMap::new(),
         unitless: false,
     };
@@ -71,7 +75,15 @@ pub fn read_with(text: &[u8], opts: &ReadOptions) -> std::result::Result<Import,
         r.warn(file.error(e, ErrorKind::Value, m));
     }
     r.run();
-    Ok(r.out)
+    let (mut out, mut problems) = (r.out, r.problems);
+    StepError::locate_all(&mut problems, file.text());
+    out.warnings = problems.into_iter().map(Warning::from).collect();
+    if r.quiet > 0 {
+        let m = format!("{} more warnings were left out", r.quiet);
+        let e = StepError::new(ErrorKind::Unsupported, 0, m).locate(&[]);
+        out.warnings.push(e.into());
+    }
+    Ok(out)
 }
 
 /// Units of one representation.
@@ -120,6 +132,9 @@ struct Reader<'f, 'a> {
     /// The solids read so far, by instance and unit.
     solids: HashMap<(u64, u64), Option<Part>>,
     out: Import,
+    problems: Vec<StepError>,
+    /// Number of problems that nobody hears about.
+    quiet: usize,
     /// Kinds of shapes that were left out: number and first instance.
     skipped: BTreeMap<String, (usize, Entity)>,
     /// A warning has been given about a unit that the file does not name.
@@ -146,8 +161,13 @@ fn find(up: &mut [usize], mut i: usize) -> usize {
 }
 
 impl<'f, 'a> Reader<'f, 'a> {
-    fn warn(&mut self, e: StepError) {
-        self.out.warnings.push(e.locate(self.file.text()).into());
+    fn warn(&mut self, mut e: StepError) {
+        if self.problems.len() < MAX_WARNINGS {
+            e.place(|id| self.file.get(id).map(|e| e.at));
+            self.problems.push(e);
+        } else {
+            self.quiet += 1;
+        }
     }
 
     fn get(&self, id: u64) -> Result<Entity> {
