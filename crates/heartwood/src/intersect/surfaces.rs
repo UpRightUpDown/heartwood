@@ -325,17 +325,20 @@ fn plane_cone(f: &Frame, cone: &Surface, plane: &Surface, out: &mut Out) {
         ruled(cone, plane, out);
         return;
     }
-    let (p1, p2) = (vertex(t1, w1), vertex(t2, w2));
-    let o = p1.lerp(p2, 0.5);
+    // The conic may be tiny next to the coordinates of the apex, so its size and
+    // its direction come from the ways to its vertices and not from their places.
+    let (p1, p2) = (w1 * t1, w2 * t2);
+    let mid = (p1 + p2) * 0.5;
     let a = 0.5 * p1.dist(p2);
+    let o = apex + mid;
     let ecc2 = s * s / (cos * cos);
     if t1 > 0.0 && t2 > 0.0 {
-        let x = (p1 - o).unit();
+        let x = (p1 - mid).unit();
         let b = a * (1.0 - ecc2).max(0.0).sqrt();
         let fr = Frame { o, x, y: f.z.cross(x), z: f.z };
         out.closed(Curve::Ellipse { f: fr, a, b });
     } else if t1 * t2 < 0.0 {
-        let x = (if t1 > 0.0 { p1 } else { p2 } - o).unit();
+        let x = (if t1 > 0.0 { p1 } else { p2 } - mid).unit();
         let b = a * (ecc2 - 1.0).max(0.0).sqrt();
         out.open(Curve::Hyperbola { f: Frame { o, x, y: f.z.cross(x), z: f.z }, a, b });
     }
