@@ -1,0 +1,40 @@
+{
+  "name": "heartwood-cad",
+  "version": "0.1.0",
+  "description": "Solid modelling with exact boundaries, in WebAssembly",
+  "keywords": ["cad", "brep", "solid-modeling", "boolean", "step", "wasm"],
+  "license": "MIT OR Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/UpRightUpDown/heartwood.git",
+    "directory": "js"
+  },
+  "type": "module",
+  "sideEffects": false,
+  "main": "./src/index.js",
+  "types": "./src/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./src/index.d.ts",
+      "default": "./src/index.js"
+    },
+    "./worker": {
+      "types": "./src/worker.d.ts",
+      "default": "./src/worker.js"
+    },
+    "./heartwood.wasm": "./dist/heartwood.wasm",
+    "./package.json": "./package.json"
+  },
+  "files": ["src", "dist/heartwood.wasm"],
+  "engines": { "node": ">=22.3" },
+  "scripts": {
+    "build": "node build.mjs",
+    "test": "node --test test/*.test.mjs",
+    "prepack": "node build.mjs --check"
+  },
+  "devDependencies": {
+    "binaryen": "134.0.0",
+    "esbuild": "0.28.2",
+    "typescript": "^5.9.0"
+  }
+}
