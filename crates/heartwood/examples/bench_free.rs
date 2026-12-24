@@ -5,7 +5,7 @@ use heartwood::audit::Rng;
 use heartwood::geom::Surface;
 use heartwood::geom::nurbs::NurbsSurface;
 use heartwood::intersect::free::{Other, trace};
-use heartwood::math::{Aabb, Frame, Vec3};
+use heartwood::math::{Aabb, Frame, Transform, Vec3};
 use std::f64::consts::{FRAC_PI_2, TAU};
 use std::hint::black_box;
 use std::time::Instant;
@@ -85,6 +85,16 @@ fn main() {
         let b = wavy(7, n, 0.5);
         time(&format!("{label}, the same kind"), &a, Other::Nurbs(&b), &region);
     }
+    // The heights above are extreme for this many spans. These are not.
+    let turned = Transform::rotate(Vec3::ZERO, Vec3::new(1.0, 0.3, 0.0).unit(), 0.3);
+    let (a, b) = (wavy(4, 11, 0.1), wavy(7, 11, 0.1));
+    time("8 x 8 gentle spans, the same kind", &a, Other::Nurbs(&b), &region);
+    time(
+        "8 x 8 gentle spans, turned by 0.3 rad",
+        &a,
+        Other::Nurbs(&b.transformed(&turned)),
+        &region,
+    );
     let (a, b) = (wavy(4, 35, 0.2), wavy(7, 35, 0.2));
     time("32 x 32 spans, plane", &a, Other::Analytic(&others[0].1), &region);
     time("32 x 32 spans, the same kind", &a, Other::Nurbs(&b), &region);

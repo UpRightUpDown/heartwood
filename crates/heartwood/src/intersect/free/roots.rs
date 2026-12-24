@@ -40,6 +40,15 @@ impl Root {
     fn vague(m: [f64; 3], h: [f64; 3]) -> Self {
         Root { t: m[0], x: [m[1], m[2]], slack: h, vague: true }
     }
+    /// Whether both are the same solution, found from different boxes.
+    pub fn same(&self, o: &Root) -> bool {
+        let near = |x: f64, y: f64, k: usize| (x - y).abs() <= 1e-11 + self.slack[k] + o.slack[k];
+        !self.vague
+            && !o.vague
+            && near(self.t, o.t, 0)
+            && near(self.x[0], o.x[0], 1)
+            && near(self.x[1], o.x[1], 2)
+    }
 }
 
 pub type Roots = SmallVec<[Root; 4]>;
@@ -53,19 +62,33 @@ const LIMIT: u32 = 20_000;
 /// Halves of boxes overlap by this much, so that a solution on the cut is not
 /// lost to rounding.
 const LAP: f64 = 1e-13;
+/// Room around the ranges asked for, so that two that touch both find a
+/// solution at their common end.
+const AROUND: f64 = 1e-8;
 /// Boxes looked at before trying a series.
 const PATIENCE: u32 = 40;
 /// Terms of a series.
 const TERMS: usize = 14;
 
-/// All solutions of `curve(t) + shift = b(x)` in one patch of `b`.
-pub fn on_patch(c: &Thread, b: &Side, patch: u32, shift: Vec3, noise: f64) -> Result<Roots, Lost> {
+/// All solutions of `curve(t) + shift = b(x)` in one patch of `b` with `t` and
+/// `x` in the ranges `ask`, and maybe some just outside them.
+pub fn on_patch(
+    c: &Thread,
+    b: &Side,
+    patch: u32,
+    shift: Vec3,
+    noise: f64,
+    ask: [(f64, f64); 3],
+) -> Result<Roots, Lost> {
     let mut out = Roots::new();
     if c.length <= noise {
         return Ok(out);
     }
     let mut stack: SmallVec<[([f64; 3], [f64; 3]); 16]> = SmallVec::new();
-    stack.push(([0.5; 3], [0.5; 3]));
+    stack.push((
+        ask.map(|(lo, hi)| 0.5 * (lo + hi)),
+        ask.map(|(lo, hi)| (0.5 * (hi - lo) + AROUND).min(0.5)),
+    ));
     let mut count = 0;
     let mut patience = PATIENCE;
     'boxes: while let Some((mut m, mut h)) = stack.pop() {
@@ -475,11 +498,5 @@ fn settle(out: &mut Roots) {
     out.sort_unstable_by(|a, b| {
         a.t.total_cmp(&b.t).then(a.x[0].total_cmp(&b.x[0])).then(a.x[1].total_cmp(&b.x[1]))
     });
-    out.dedup_by(|a, b| {
-        if a.vague || b.vague {
-            return false;
-        }
-        let same = |x: f64, y: f64, k: usize| (x - y).abs() <= 1e-11 + a.slack[k] + b.slack[k];
-        same(a.t, b.t, 0) && same(a.x[0], b.x[0], 1) && same(a.x[1], b.x[1], 2)
-    });
+    out.dedup_by(|a, b| a.same(b));
 }

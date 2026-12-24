@@ -207,7 +207,10 @@ pub fn trace(a: &NurbsSurface, b: Other, region: &Aabb, tol: f64) -> Result<Free
             Err(Fail::Along(p)) => return Err(FreeError::TouchAlongCurve(p + origin)),
             Err(Fail::Area(p)) => return Err(FreeError::Overlap(p + origin)),
             Err(Fail::Hard) => return Err(FreeError::Unresolved),
-            Err(Fail::Again) => t.zone_size *= 0.6,
+            Err(Fail::Again) => {
+                t.zone_size *= 0.6;
+                t.thorough = true;
+            }
         }
     }
     Err(FreeError::Unresolved)
