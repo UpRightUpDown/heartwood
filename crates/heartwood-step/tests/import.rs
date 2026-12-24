@@ -494,6 +494,66 @@ fn loops_that_run_the_wrong_way_are_turned() {
     }
 }
 
+/// OpenCASCADE writes every second rounding of a round rim with a loop that runs
+/// against those of its neighbours.
+#[test]
+fn a_face_that_runs_against_all_its_neighbours_is_turned() {
+    let import = read(&data("rims")).unwrap();
+    // As OpenCASCADE measures them.
+    let want = [793.88300905, 546.04431300, 662.31775438];
+    assert_eq!(import.bodies.len(), want.len(), "{:?}", import.warnings);
+    for (b, want) in import.bodies.iter().zip(want) {
+        let got = heartwood::mass::volume(b);
+        assert!((got - want).abs() < 1e-4 * want, "{got} {want}");
+        heartwood::topo::check(b, 1e-6).unwrap();
+        heartwood::audit::audit_body(b).unwrap();
+    }
+    assert_eq!(import.warnings.len(), want.len(), "{:?}", import.warnings);
+    for w in &import.warnings {
+        assert!(w.message.contains("ran against those of their neighbours"), "{w}");
+    }
+}
+
+/// The same file with the loops of some faces the other way round.
+fn with_turned_faces(t: &str, turned: impl Fn(usize) -> bool) -> String {
+    let faces = t.lines().filter(|l| l.contains("=ADVANCED_FACE("));
+    let mut bounds = Vec::new();
+    for (_, l) in faces.enumerate().filter(|(i, _)| turned(*i)) {
+        let list = l.split_once(",(").unwrap().1.split_once(')').unwrap().0;
+        bounds.extend(list.split(',').map(|id| format!("{id}=")));
+    }
+    let turn = |l: &str| match l.rsplit_once(".T.") {
+        Some((a, b)) if bounds.iter().any(|id| l.starts_with(id)) => format!("{a}.F.{b}\n"),
+        _ => format!("{l}\n"),
+    };
+    t.lines().map(turn).collect()
+}
+
+/// The right solid comes back, or none where nothing proves which face is wrong.
+#[test]
+fn faces_that_run_against_others_never_give_a_wrong_solid() {
+    let (mut right, mut left_out) = (0, 0);
+    for (name, b, _) in all() {
+        let t = text(&b);
+        let faces = t.matches("=ADVANCED_FACE(").count();
+        for i in 0..2 * faces.min(12) {
+            // One face, and then all but one.
+            let file = with_turned_faces(&t, |k| (k == i / 2) != (i % 2 == 1));
+            let import = read(file.as_bytes()).unwrap();
+            let mut all = Body::new();
+            import.bodies.iter().for_each(|b| all.append(b));
+            if import.bodies.is_empty() {
+                left_out += 1;
+            } else {
+                same(&b, &all, 1e-7).unwrap_or_else(|e| panic!("{name}, face {i}: {e}"));
+                right += 1;
+            }
+        }
+    }
+    println!("{right} right, {left_out} left out");
+    assert!(right > 5 * left_out && left_out > 0);
+}
+
 #[test]
 fn mirrored_parts_of_opencascade_have_a_positive_volume() {
     let import = read(&data("mirrored")).unwrap();

@@ -224,7 +224,7 @@ impl<'f, 'a> Geometry<'f, 'a> {
         } else {
             c.real()?
         };
-        if !(1e-6..1e6).contains(&scale) {
+        if !(1e-6..1e6).contains(&scale.abs()) {
             let m = "the scale of this placement makes no sense";
             return Err(self.file.error(e, ErrorKind::Value, m));
         }
@@ -241,10 +241,12 @@ impl<'f, 'a> Geometry<'f, 'a> {
         let f = Frame::from_zx(t, z, x.unwrap_or(Vec3::X));
         let mirrored = y.is_some_and(|y| y.dot(f.y) < 0.0);
         let y = if mirrored { -f.y } else { f.y };
+        // The standard wants a scale above zero, but OpenCASCADE writes -1 for a
+        // mirror image.
         Ok(Some(Transform {
-            cols: [f.x, y, f.z],
+            cols: [f.x, y, f.z].map(|a| a * scale.signum()),
             t,
-            scale,
+            scale: scale.abs(),
         }))
     }
 

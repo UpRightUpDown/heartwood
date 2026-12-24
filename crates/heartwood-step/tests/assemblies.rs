@@ -84,6 +84,9 @@ fn a_part_placed_with_a_scale_has_its_place_and_size() {
     // A mirror image.
     let mirror = "CARTESIAN_TRANSFORMATION_OPERATOR_3D('',#9005,#9006,#9009,1.,#9008)";
     near(at(mirror), 6.0, vec3(100.5, 1.0, -1.5));
+    // OpenCASCADE writes a mirror image as a scale of -1, which turns every axis around.
+    let around = "CARTESIAN_TRANSFORMATION_OPERATOR_3D('',#9005,#9006,#9009,-2.,#9007)";
+    near(at(around), 48.0, vec3(99.0, -2.0, -3.0));
     // With the name and description of the transformation.
     let long = "CARTESIAN_TRANSFORMATION_OPERATOR_3D('','',$,#9005,#9006,#9009,2.,#9007)";
     near(at(long), 48.0, vec3(101.0, 2.0, 3.0));
@@ -93,7 +96,7 @@ fn a_part_placed_with_a_scale_has_its_place_and_size() {
 fn a_placement_that_cannot_be_read_says_what_became_of_the_part() {
     for target in [
         "CARTESIAN_TRANSFORMATION_OPERATOR_3D('',#9005,#9006,#9009,0.,#9007)",
-        "CARTESIAN_TRANSFORMATION_OPERATOR_3D('',#9005,#9006,#9009,-2.,#9007)",
+        "CARTESIAN_TRANSFORMATION_OPERATOR_3D('',#9005,#9006,#9009,-1.E9,#9007)",
         "OFFSET_BLOB('')",
     ] {
         let import = get(&mapped(target));
