@@ -28,6 +28,7 @@ use crate::math::{Point, Vec2, Vec3};
 const LEAST: f64 = 1e-6;
 /// Shortest step, as a part of the whole way.
 const SHORTEST: f64 = 1e-6;
+const MOST_STEPS: usize = 10_000;
 const MOST_SPANS: usize = 4096;
 
 /// One of the two surfaces.
@@ -82,7 +83,8 @@ pub enum Stop {
     Left(usize),
     /// No position was found, for none of the reasons above.
     Lost,
-    /// The fit needs too many pieces for the tolerance.
+    /// The trace needs too many steps, or the fit too many pieces for the
+    /// tolerance.
     Limit,
 }
 
@@ -423,7 +425,7 @@ impl Rolling<'_> {
             let near = 1e-9 * (self.r + stations[0].centre.abs().max_elem());
             let (first, last) = (stations[0], stations[stations.len() - 1]);
             let same = |k: usize| first.contacts[k].dist(last.contacts[k]) <= near;
-            let onward = first.d_centre.dist(last.d_centre) <= 1e-6 * first.d_centre.norm();
+            let onward = first.d_centre.unit().dist(last.d_centre.unit()) <= 1e-6;
             closed = same(0) && same(1) && onward;
             if closed {
                 // Without the last digits the surface meets itself exactly.
@@ -467,7 +469,12 @@ impl Rolling<'_> {
         let mut ball = from;
         let mut s = 0.0;
         let mut h = longest;
+        let mut count = 0;
         while s < 1.0 {
+            count += 1;
+            if count > MOST_STEPS {
+                return Err(Stop::Limit);
+            }
             ball.check()?;
             let dm = ball.drift(dt, dr).ok_or(Stop::Leader)?;
             let dq = [0, 1].map(|k| ball.feet[k].rates(ball.r, dm).0);
