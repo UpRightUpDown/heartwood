@@ -1,6 +1,7 @@
 //! Curves and surfaces.
 
 pub mod curve;
+pub mod nurbs;
 pub mod section;
 pub mod surface;
 

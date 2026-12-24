@@ -1,0 +1,262 @@
+//! Bernstein polynomials and the sums over Bezier control points.
+//!
+//! Each kernel is written once with the degree as an argument, and called with
+//! constant degrees for the common cases so that the compiler unrolls it.
+
+use super::knots::mix;
+use super::{Hom, MAX_DEGREE};
+
+const CAP: usize = MAX_DEGREE + 1;
+
+/// Runs `f` compiled for AVX where the processor has it, which more than halves
+/// the time of the sums here.
+///
+/// AVX only does the same operations on four numbers at once instead of two,
+/// so the results are the same bits. Fused multiply-add would change them and
+/// is not enabled. Everything `f` calls must be marked `inline(always)`.
+#[inline(always)]
+pub(super) fn wide<R>(f: impl FnOnce() -> R) -> R {
+    #[cfg(target_arch = "x86_64")]
+    {
+        #[target_feature(enable = "avx")]
+        fn run<R>(f: impl FnOnce() -> R) -> R {
+            f()
+        }
+        if std::is_x86_feature_detected!("avx") {
+            // SAFETY: the processor has AVX, as just checked.
+            return unsafe { run(f) };
+        }
+    }
+    f()
+}
+
+#[inline(always)]
+fn add(acc: &mut Hom, c: &Hom, b: f64) {
+    acc[0] += c[0] * b;
+    acc[1] += c[1] * b;
+    acc[2] += c[2] * b;
+    acc[3] += c[3] * b;
+}
+
+/// The Bernstein polynomials of degree `p` at `x`, then their first and second
+/// derivatives when `O` asks for them.
+#[inline(always)]
+pub(super) fn bernstein<const C: usize, const O: usize>(p: usize, x: f64) -> [[f64; C]; O] {
+    assert!(p < C && O >= 1 && O <= 3);
+    let s = 1.0 - x;
+    let mut out = [[0.0; C]; O];
+    let mut b = [0.0; C];
+    b[0] = 1.0;
+    for r in 1..=p {
+        // Here `b` holds degree r - 1. Derivatives are differences of the
+        // polynomials one and two degrees lower.
+        if O >= 2 && r == p {
+            let k = p as f64;
+            out[1][0] = -k * b[0];
+            for i in 1..p {
+                out[1][i] = k * (b[i - 1] - b[i]);
+            }
+            out[1][p] = k * b[p - 1];
+        }
+        if O >= 3 && r + 1 == p {
+            let k = (p * (p - 1)) as f64;
+            for i in 0..=p {
+                let at = |j: usize| if j <= i && i - j < r { b[i - j] } else { 0.0 };
+                out[2][i] = k * ((at(2) - at(1)) + (at(0) - at(1)));
+            }
+        }
+        let mut carry = 0.0;
+        for j in 0..r {
+            let t = b[j];
+            b[j] = carry + s * t;
+            carry = x * t;
+        }
+        b[r] = carry;
+    }
+    out[0] = b;
+    out
+}
+
+#[inline(always)]
+fn curve_body<const C: usize, const O: usize>(p: usize, net: &[Hom], x: f64) -> [Hom; O] {
+    assert!(net.len() == p + 1 && p < C);
+    let b = bernstein::<C, O>(p, x);
+    let mut out = [[0.0; 4]; O];
+    for i in 0..=p {
+        for o in 0..O {
+            add(&mut out[o], &net[i], b[o][i]);
+        }
+    }
+    out
+}
+
+/// Homogeneous point of a Bezier curve at `x`, followed by `O - 1` derivatives.
+#[inline]
+pub(super) fn curve<const O: usize>(p: usize, net: &[Hom], x: f64) -> [Hom; O] {
+    wide(
+        #[inline(always)]
+        || match p {
+            1 => curve_body::<2, O>(1, net, x),
+            2 => curve_body::<3, O>(2, net, x),
+            3 => curve_body::<4, O>(3, net, x),
+            4 => curve_body::<5, O>(4, net, x),
+            5 => curve_body::<6, O>(5, net, x),
+            _ => curve_body::<CAP, O>(p, net, x),
+        },
+    )
+}
+
+/// Derivative orders in `u` and `v` of each output of the surface kernel.
+const SLOTS: [(usize, usize); 6] = [(0, 0), (1, 0), (0, 1), (2, 0), (1, 1), (0, 2)];
+
+#[inline(always)]
+fn surface_body<const C: usize, const O: usize, const K: usize>(
+    p: usize,
+    q: usize,
+    net: &[Hom],
+    x: f64,
+    y: f64,
+) -> [Hom; K] {
+    assert!(net.len() == (p + 1) * (q + 1) && p < C && q < C);
+    let bu = bernstein::<C, O>(p, x);
+    let bv = bernstein::<C, O>(q, y);
+    let mut out = [[0.0; 4]; K];
+    // First along v, then along u, in the same order as the grid evaluation,
+    // so that both give the same bits.
+    for i in 0..=p {
+        let mut column = [[0.0; 4]; O];
+        for j in 0..=q {
+            for o in 0..O {
+                add(&mut column[o], &net[i + j * (p + 1)], bv[o][j]);
+            }
+        }
+        for k in 0..K {
+            let (a, b) = SLOTS[k];
+            add(&mut out[k], &column[b], bu[a][i]);
+        }
+    }
+    out
+}
+
+/// Homogeneous point of a Bezier patch and its derivatives in the order
+/// `S, Su, Sv, Suu, Suv, Svv`. `K` is 1, 3 or 6 for `O` = 1, 2 or 3. In `net`
+/// the `u` index runs fastest.
+#[inline]
+pub(super) fn surface<const O: usize, const K: usize>(
+    p: usize,
+    q: usize,
+    net: &[Hom],
+    x: f64,
+    y: f64,
+) -> [Hom; K] {
+    wide(
+        #[inline(always)]
+        || match (p, q) {
+            (3, 3) => surface_body::<4, O, K>(3, 3, net, x, y),
+            (2, 2) => surface_body::<3, O, K>(2, 2, net, x, y),
+            (2, 1) => surface_body::<3, O, K>(2, 1, net, x, y),
+            (3, 1) => surface_body::<4, O, K>(3, 1, net, x, y),
+            (1, 1) => surface_body::<2, O, K>(1, 1, net, x, y),
+            (5, 5) => surface_body::<6, O, K>(5, 5, net, x, y),
+            (0..=5, 0..=5) => surface_body::<6, O, K>(p, q, net, x, y),
+            _ => surface_body::<CAP, O, K>(p, q, net, x, y),
+        },
+    )
+}
+
+/// `sum b[i] * net[i * stride]`.
+#[inline(always)]
+pub(super) fn weigh(net: &[Hom], stride: usize, b: &[f64]) -> Hom {
+    let mut out = [0.0; 4];
+    for (i, &b) in b.iter().enumerate() {
+        add(&mut out, &net[i * stride], b);
+    }
+    out
+}
+
+/// Binomial coefficients up to twice the largest degree.
+pub(super) static BINOMIAL: [[f64; 2 * CAP]; 2 * CAP] = {
+    let mut t = [[0.0; 2 * CAP]; 2 * CAP];
+    let mut n = 0;
+    while n < 2 * CAP {
+        t[n][0] = 1.0;
+        let mut k = 1;
+        while k <= n {
+            t[n][k] = t[n - 1][k - 1] + if k < n { t[n - 1][k] } else { 0.0 };
+            k += 1;
+        }
+        n += 1;
+    }
+    t
+};
+
+/// Splits a line of Bezier control points at the position `x`. The line starts
+/// at `at` and advances by `stride`. `net` keeps the second part and `first`
+/// receives the first part.
+pub(super) fn split(
+    net: &mut [Hom],
+    first: &mut [Hom],
+    at: usize,
+    stride: usize,
+    degree: usize,
+    x: f64,
+) {
+    for k in 0..=degree {
+        first[at + k * stride] = net[at];
+        for i in 0..degree - k {
+            let i = at + i * stride;
+            net[i] = mix(&net[i], &net[i + stride], x);
+        }
+    }
+}
+
+/// Control points of the part of a Bezier line between `x0` and `x1`, written
+/// back in place.
+pub(super) fn clip(net: &mut [Hom], at: usize, stride: usize, degree: usize, x0: f64, x1: f64) {
+    if x1 < 1.0 {
+        for k in 1..=degree {
+            for i in (k..=degree).rev() {
+                net[at + i * stride] = mix(&net[at + (i - 1) * stride], &net[at + i * stride], x1);
+            }
+        }
+    }
+    if x0 > 0.0 {
+        let x = x0 / x1.min(1.0);
+        for k in 1..=degree {
+            for i in 0..=degree - k {
+                net[at + i * stride] = mix(&net[at + i * stride], &net[at + (i + 1) * stride], x);
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_avx_path_gives_the_same_bits_as_the_plain_one() {
+        let net: Vec<Hom> = (0..64)
+            .map(|k| {
+                let k = k as f64;
+                [
+                    k * 0.37 - 9.0,
+                    1.0 / (k + 3.0),
+                    (k * 7.3) % 5.1,
+                    1.0 + (k * 0.77) % 0.9,
+                ]
+            })
+            .collect();
+        for k in 0..400 {
+            let (x, y) = (k as f64 / 399.0, (k as f64 * 0.618) % 1.0);
+            let plain = surface_body::<4, 3, 6>(3, 3, &net[..16], x, y);
+            assert_eq!(surface::<3, 6>(3, 3, &net[..16], x, y), plain);
+            let plain = surface_body::<CAP, 3, 6>(7, 7, &net, x, y);
+            assert_eq!(surface::<3, 6>(7, 7, &net, x, y), plain);
+            assert_eq!(
+                curve::<3>(5, &net[..6], x),
+                curve_body::<6, 3>(5, &net[..6], x)
+            );
+        }
+    }
+}

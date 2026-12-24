@@ -1,0 +1,964 @@
+use super::*;
+use crate::math::{Frame, HALF_PI, Transform, Vec2, sin_cos};
+use std::f64::consts::{PI, TAU};
+
+/// Small deterministic random number generator (xorshift).
+struct Rng(u64);
+
+impl Rng {
+    fn next(&mut self) -> f64 {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        (self.0 >> 11) as f64 / (1u64 << 53) as f64
+    }
+    fn range(&mut self, a: f64, b: f64) -> f64 {
+        a + (b - a) * self.next()
+    }
+    fn point(&mut self, size: f64) -> Point {
+        let mut c = || self.range(-size, size);
+        Vec3::new(c(), c(), c())
+    }
+    /// Random clamped knots on [0, 1], some of them repeated.
+    fn knots(&mut self, degree: usize, count: usize) -> Vec<f64> {
+        let mut inner: Vec<f64> = Vec::new();
+        while inner.len() < count - degree - 1 {
+            let t = self.next();
+            let times = 1 + (self.next() * self.next() * degree as f64) as usize;
+            for _ in 0..times.min(count - degree - 1 - inner.len()) {
+                inner.push(t);
+            }
+        }
+        inner.sort_unstable_by(f64::total_cmp);
+        let mut k = vec![0.0; degree + 1];
+        k.extend(inner);
+        k.extend(vec![1.0; degree + 1]);
+        k
+    }
+    fn weights(&mut self, n: usize) -> Option<Vec<f64>> {
+        (self.next() < 0.6).then(|| (0..n).map(|_| self.range(0.2, 4.0)).collect())
+    }
+    fn curve(&mut self, degree: usize, count: usize, size: f64) -> NurbsCurve {
+        let points = (0..count).map(|_| self.point(size)).collect();
+        let (knots, weights) = (self.knots(degree, count), self.weights(count));
+        NurbsCurve::new(degree, knots, points, weights).unwrap()
+    }
+    /// A bumpy sheet over the square [0, size]^2.
+    fn surface(&mut self, p: usize, q: usize, nu: usize, nv: usize, size: f64) -> NurbsSurface {
+        let mut points = Vec::new();
+        for j in 0..nv {
+            for i in 0..nu {
+                let at = |i: usize, n: usize| i as f64 / (n - 1) as f64 * size;
+                points.push(
+                    Vec3::new(at(i, nu), at(j, nv), 0.0)
+                        + self.point(0.3 * size / nu.max(nv) as f64)
+                        + Vec3::Z * self.range(-0.2, 0.2) * size,
+                );
+            }
+        }
+        let (ku, kv) = (self.knots(p, nu), self.knots(q, nv));
+        let weights = self.weights(nu * nv);
+        NurbsSurface::new(p, q, ku, kv, points, weights).unwrap()
+    }
+}
+
+fn frame() -> Frame {
+    Frame::from_zx(Vec3::new(1.0, -2.0, 0.5), Vec3::new(1.0, 2.0, 3.0), Vec3::X)
+}
+
+/// Checks that two curves trace the same points at the same parameters.
+fn same_curve(a: &NurbsCurve, b: &NurbsCurve, tol: f64) {
+    let (t0, t1) = b.domain();
+    for i in 0..=200 {
+        let t = t0 + (t1 - t0) * i as f64 / 200.0;
+        let d = a.eval(t).dist(b.eval(t));
+        assert!(d <= tol, "{d:e} apart at {t}");
+    }
+}
+
+/// de Boor's recurrence written out from its definition, to check against.
+fn reference_eval(c: &NurbsCurve, t: f64) -> Point {
+    fn n(i: usize, p: usize, u: &[f64], t: f64) -> f64 {
+        if p == 0 {
+            return if u[i] <= t && t < u[i + 1] { 1.0 } else { 0.0 };
+        }
+        let part = |a: f64, b: f64| if b == 0.0 { 0.0 } else { a / b };
+        part(t - u[i], u[i + p] - u[i]) * n(i, p - 1, u, t)
+            + part(u[i + p + 1] - t, u[i + p + 1] - u[i + 1]) * n(i + 1, p - 1, u, t)
+    }
+    let mut sum = [0.0; 4];
+    for (i, h) in c.control_points().iter().enumerate() {
+        let b = n(i, c.degree(), c.knots(), t);
+        (0..4).for_each(|l| sum[l] += h[l] * b);
+    }
+    project(&sum)
+}
+
+#[test]
+fn a_rational_circle_is_round_at_every_parameter() {
+    for (a0, a1) in [(0.0, TAU), (0.3, 1.0), (-2.0, 2.5), (1.0, 1.0 + 1e-3)] {
+        let c = NurbsCurve::arc(&Frame::WORLD, 1.0, a0, a1).unwrap();
+        for i in 0..=1000 {
+            let t = a0 + (a1 - a0) * i as f64 / 1000.0;
+            let (p, d) = c.d1(t);
+            assert!((p.norm() - 1.0).abs() < 1e-14);
+            assert!(p.dot(d).abs() < 1e-14 * (1.0 + 1.0 / (a1 - a0)));
+            let (s, co) = sin_cos(t);
+            assert!(p.dist(Vec3::new(co, s, 0.0)) < 0.017);
+        }
+        assert_eq!(c.is_closed(), a1 - a0 == TAU);
+    }
+}
+
+#[test]
+fn conics_are_exact() {
+    let f = frame();
+    let e = NurbsCurve::ellipse_arc(&f, 3.0, 2.0, 0.2, 5.0).unwrap();
+    let h = NurbsCurve::hyperbola_arc(&f, 3.0, 2.0, -1.0, 2.5).unwrap();
+    let p = NurbsCurve::parabola_arc(&f, 0.7, -1.0, 3.0).unwrap();
+    for i in 0..=100 {
+        let x = i as f64 / 100.0;
+        let at = |c: &NurbsCurve| f.to_local(c.eval(c.domain().0 * (1.0 - x) + c.domain().1 * x));
+        let q = at(&e);
+        assert!((q.x * q.x / 9.0 + q.y * q.y / 4.0 - 1.0).abs() < 1e-14);
+        let q = at(&h);
+        assert!((q.x * q.x / 9.0 - q.y * q.y / 4.0 - 1.0).abs() < 1e-12);
+        let (q, t) = (at(&p), -1.0 + 4.0 * x);
+        assert!(q.dist(Vec3::new(0.7 * t * t, 1.4 * t, 0.0)) < 1e-14);
+    }
+}
+
+#[test]
+fn evaluation_matches_the_definition_for_all_degrees() {
+    let mut rng = Rng(1);
+    for degree in 1..=9 {
+        for extra in [1, 2, 5, 12] {
+            let c = rng.curve(degree, degree + extra, 10.0);
+            for _ in 0..40 {
+                let t = rng.next();
+                let d = c.eval(t).dist(reference_eval(&c, t));
+                assert!(d < 1e-12, "degree {degree}: {d:e}");
+            }
+        }
+    }
+}
+
+#[test]
+fn curve_derivatives_match_central_differences() {
+    let mut rng = Rng(2);
+    for degree in 1..=9 {
+        let c = rng.curve(degree, degree + 4, 1.0);
+        for span in c.spans() {
+            let t = 0.4 * span.t0 + 0.6 * span.t1;
+            let h = 1e-4 * (span.t1 - span.t0);
+            let (p, d1, d2) = c.d2(t);
+            assert_eq!((p, d1), c.d1(t));
+            assert_eq!(p, c.eval(t));
+            let (a, b) = (c.d1(t - h), c.d1(t + h));
+            let size = 1.0 / (span.t1 - span.t0);
+            assert!(
+                ((b.0 - a.0) / (2.0 * h)).dist(d1) < 1e-5 * size,
+                "degree {degree}"
+            );
+            assert!(
+                ((b.1 - a.1) / (2.0 * h)).dist(d2) < 1e-4 * size * size,
+                "degree {degree}"
+            );
+        }
+    }
+}
+
+#[test]
+fn surface_derivatives_match_central_differences() {
+    let mut rng = Rng(3);
+    for (p, q) in [
+        (1, 1),
+        (2, 2),
+        (3, 3),
+        (3, 1),
+        (2, 1),
+        (5, 5),
+        (2, 4),
+        (9, 7),
+        (1, 6),
+    ] {
+        let s = rng.surface(p, q, p + 3, q + 3, 1.0);
+        for patch in s.patches() {
+            let (u, v) = (
+                0.4 * patch.u.0 + 0.6 * patch.u.1,
+                0.7 * patch.v.0 + 0.3 * patch.v.1,
+            );
+            let (lu, lv) = (patch.u.1 - patch.u.0, patch.v.1 - patch.v.0);
+            let (hu, hv) = (1e-4 * lu, 1e-4 * lv);
+            let d = s.d2(u, v);
+            assert_eq!((d.p, d.du, d.dv), s.d1(u, v));
+            assert_eq!(d.p, s.eval(u, v));
+            let (a, b) = (s.d1(u - hu, v), s.d1(u + hu, v));
+            let (e, f) = (s.d1(u, v - hv), s.d1(u, v + hv));
+            let near = |x: Vec3, y: Vec3, scale: f64| {
+                assert!(x.dist(y) * scale < 1e-3, "({p}, {q}): {x:?} {y:?}");
+            };
+            near((b.0 - a.0) / (2.0 * hu), d.du, 100.0 * lu);
+            near((f.0 - e.0) / (2.0 * hv), d.dv, 100.0 * lv);
+            near((b.1 - a.1) / (2.0 * hu), d.duu, lu * lu);
+            near((b.2 - a.2) / (2.0 * hu), d.duv, lu * lv);
+            near((f.1 - e.1) / (2.0 * hv), d.duv, lu * lv);
+            near((f.2 - e.2) / (2.0 * hv), d.dvv, lv * lv);
+        }
+    }
+}
+
+#[test]
+fn a_grid_gives_the_same_bits_as_single_points() {
+    let mut rng = Rng(4);
+    for (p, q) in [(3, 3), (2, 2), (4, 3), (1, 1)] {
+        let s = rng.surface(p, q, 9, 8, 5.0);
+        let ts: Vec<f64> = (0..=23).map(|i| i as f64 / 23.0).collect();
+        let mut points = vec![Point::ZERO; 24 * 5];
+        let mut first = vec![(Point::ZERO, Vec3::ZERO, Vec3::ZERO); 24 * 5];
+        s.eval_grid(&ts, &ts[3..8], &mut points);
+        s.d1_grid(&ts, &ts[3..8], &mut first);
+        for j in 0..5 {
+            for i in 0..24 {
+                assert_eq!(points[i + 24 * j], s.eval(ts[i], ts[3 + j]));
+                assert_eq!(first[i + 24 * j], s.d1(ts[i], ts[3 + j]));
+            }
+        }
+    }
+}
+
+#[test]
+fn editing_a_curve_does_not_change_its_shape() {
+    let mut rng = Rng(5);
+    for degree in 1..=7 {
+        for _ in 0..6 {
+            let c = rng.curve(degree, degree + 6, 1.0);
+            let t = rng.range(0.05, 0.95);
+            let more = c.insert_knot(t, degree + 3).unwrap();
+            assert!(more.knots().iter().filter(|&&k| k == t).count() == degree);
+            same_curve(&c, &more, 1e-13);
+            let up = c.elevate_degree(2).unwrap();
+            assert_eq!(up.degree(), degree + 2);
+            same_curve(&c, &up, 1e-12);
+            // Elevation keeps the smoothness, so it adds one knot per break.
+            let breaks = c.spans().len() + 1;
+            assert_eq!(up.knots().len(), c.knots().len() + 2 * breaks);
+            let (a, b) = c.split(t).unwrap();
+            assert_eq!((a.domain(), b.domain()), ((0.0, t), (t, 1.0)));
+            same_curve(&c, &a, 1e-13);
+            same_curve(&c, &b, 1e-13);
+            let back = c.reversed();
+            for i in 0..=50 {
+                let t = i as f64 / 50.0;
+                assert!(back.eval(1.0 - t).dist(c.eval(t)) < 1e-12);
+            }
+        }
+    }
+}
+
+#[test]
+fn closed_curves_wrap_round_and_trim_over_the_seam() {
+    let c = NurbsCurve::arc(&frame(), 2.0, 0.0, TAU).unwrap();
+    assert!(c.is_closed());
+    assert!(c.eval(0.5).dist(c.eval(0.5 + 3.0 * TAU)) < 1e-14);
+    let part = c.trimmed(5.0, 7.5).unwrap();
+    assert_eq!(part.domain(), (5.0, 7.5));
+    same_curve(&c, &part, 1e-13);
+    let part = c.trimmed(TAU, TAU + 1.0).unwrap();
+    same_curve(&c, &part, 1e-13);
+    assert!(c.trimmed(0.0, 7.0).is_err());
+    // A projection over the seam answers in the range it was given.
+    let p = c.eval(0.4) * 1.0;
+    let t = c.project(p, None, (5.0, 7.5));
+    assert!((t - (0.4 + TAU)).abs() < 1e-12, "{t}");
+    let half = c.trimmed(0.0, PI).unwrap();
+    assert!(!half.is_closed());
+}
+
+#[test]
+fn unclamped_knots_are_clamped() {
+    // A uniform periodic cubic through its unclamped form.
+    let ring: Vec<Point> = (0..8)
+        .map(|i| {
+            let (s, c) = sin_cos(i as f64 * TAU / 8.0);
+            Vec3::new(c, s, 0.1 * c * s)
+        })
+        .collect();
+    let points: Vec<Point> = (0..11).map(|i| ring[i % 8]).collect();
+    let knots: Vec<f64> = (0..15).map(|i| i as f64).collect();
+    let c = NurbsCurve::new(3, knots, points, None).unwrap();
+    assert_eq!(c.domain(), (3.0, 11.0));
+    assert!(c.is_closed());
+    // At a uniform knot the cubic is (a + 4 b + c) / 6.
+    for i in 0..=8 {
+        let want = (ring[i % 8] + ring[(i + 1) % 8] * 4.0 + ring[(i + 2) % 8]) / 6.0;
+        assert!(c.eval(3.0 + i as f64).dist(want) < 1e-14);
+    }
+}
+
+#[test]
+fn bad_input_is_an_error() {
+    let pts = |n: usize| {
+        (0..n)
+            .map(|i| Vec3::new(i as f64, 0.0, 0.0))
+            .collect::<Vec<_>>()
+    };
+    let new =
+        |d, k: &[f64], n, w: Option<Vec<f64>>| NurbsCurve::new(d, k.to_vec(), pts(n), w).err();
+    let k4 = [0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0];
+    assert_eq!(new(3, &k4, 4, None), None);
+    assert_eq!(new(0, &k4, 4, None), Some(NurbsError::Degree(0)));
+    assert_eq!(new(99, &k4, 4, None), Some(NurbsError::Degree(99)));
+    assert_eq!(
+        new(3, &k4, 3, None),
+        Some(NurbsError::PointCount { needed: 4, got: 3 })
+    );
+    assert_eq!(
+        new(3, &k4, 5, None),
+        Some(NurbsError::KnotCount { needed: 9, got: 8 })
+    );
+    assert_eq!(
+        new(1, &[0.0, 1.0, 0.5, 2.0], 2, None),
+        Some(NurbsError::Knots)
+    );
+    assert_eq!(
+        new(1, &[0.0, f64::NAN, 0.5, 2.0], 2, None),
+        Some(NurbsError::Knots)
+    );
+    assert_eq!(new(1, &[1.0; 4], 2, None), Some(NurbsError::EmptyDomain));
+    assert_eq!(
+        new(1, &[0.0; 0], 0, None),
+        Some(NurbsError::PointCount { needed: 2, got: 0 })
+    );
+    let jump = [0.0, 0.0, 0.5, 0.5, 1.0, 1.0];
+    assert_eq!(
+        new(1, &jump, 4, None),
+        Some(NurbsError::Discontinuous { knot: 0.5 })
+    );
+    for w in [0.0, -1.0, f64::NAN, f64::INFINITY] {
+        assert_eq!(
+            new(3, &k4, 4, Some(vec![1.0, 1.0, w, 1.0])),
+            Some(NurbsError::Weight)
+        );
+    }
+    assert!(
+        NurbsCurve::new(
+            1,
+            vec![0.0, 0.0, 1.0, 1.0],
+            vec![Vec3::splat(f64::NAN); 2],
+            None
+        )
+        .is_err()
+    );
+    assert!(NurbsSurface::new(1, 1, vec![], vec![], vec![], None).is_err());
+    assert!(
+        NurbsSurface::new(1, 1, vec![0.0, 0.0, 1.0, 1.0], vec![0.0, 1.0], pts(4), None).is_err()
+    );
+    assert!(NurbsCurve::arc(&Frame::WORLD, -1.0, 0.0, 1.0).is_err());
+    assert!(NurbsCurve::arc(&Frame::WORLD, 1.0, 0.0, 7.0).is_err());
+    assert!(NurbsCurve::arc(&Frame::WORLD, f64::NAN, 0.0, 1.0).is_err());
+    assert!(NurbsCurve::interpolate(&[Vec3::X; 5], 3, Spacing::Chord, (None, None)).is_err());
+    assert!(NurbsCurve::interpolate(&[], 3, Spacing::Chord, (None, None)).is_err());
+    let c = NurbsCurve::arc(&Frame::WORLD, 1.0, 0.0, 1.0).unwrap();
+    assert!(c.split(0.0).is_err() && c.trimmed(-1.0, 0.5).is_err() && c.trimmed(0.5, 0.5).is_err());
+    assert!(c.elevate_degree(20).is_err());
+    // Odd queries still give an answer.
+    assert_eq!(c.project(Vec3::X, None, (f64::NAN, f64::NAN)), 0.0);
+    assert!(
+        c.project(Vec3::splat(f64::NAN), None, (0.0, 1.0))
+            .is_finite()
+    );
+    assert!(c.project(Vec3::splat(1e300), None, (0.0, 1.0)).is_finite());
+    assert!(c.eval(f64::INFINITY).is_finite());
+}
+
+#[test]
+fn curve_projection_finds_the_global_minimum() {
+    let mut rng = Rng(6);
+    for round in 0..150 {
+        let degree = 1 + round % 7;
+        let c = rng.curve(degree, degree + 1 + round % 9, 1.0);
+        for far in [0.5, 2.0, 1e4] {
+            let p = rng.point(far);
+            let (a, b) = (rng.range(0.0, 0.3), rng.range(0.6, 1.0));
+            let range = if round % 2 == 0 { (0.0, 1.0) } else { (a, b) };
+            let t = c.project(p, None, range);
+            assert!(t >= range.0 && t <= range.1);
+            let found = c.eval(t).dist(p);
+            for i in 0..=600 {
+                let s = range.0 + (range.1 - range.0) * i as f64 / 600.0;
+                let d = c.eval(s).dist(p);
+                assert!(
+                    found <= d * (1.0 + 1e-13),
+                    "{found} at {t}, {d} at {s}, round {round}"
+                );
+            }
+        }
+        // A point on the curve is found again.
+        let p = c.eval(rng.next());
+        assert!(c.eval(c.project(p, None, (0.0, 1.0))).dist(p) < 1e-13);
+    }
+}
+
+#[test]
+fn surface_projection_finds_the_global_minimum() {
+    let mut rng = Rng(7);
+    for round in 0..60 {
+        let (p, q) = (1 + round % 4, 1 + (round / 4) % 4);
+        let s = rng.surface(p, q, p + 1 + round % 4, q + 1 + round % 3, 1.0);
+        let ts: Vec<f64> = (0..=60).map(|i| i as f64 / 60.0).collect();
+        let mut grid = vec![Point::ZERO; 61 * 61];
+        s.eval_grid(&ts, &ts, &mut grid);
+        for far in [0.4, 2.0, 1e4] {
+            let t = Vec3::new(0.5, 0.5, 0.0) + rng.point(far);
+            let uv = s.project(t, None);
+            let found = s.eval(uv.x, uv.y).dist(t);
+            let sampled = grid.iter().map(|g| g.dist(t)).fold(f64::INFINITY, f64::min);
+            assert!(
+                found <= sampled * (1.0 + 1e-13),
+                "round {round}: {found} {sampled}"
+            );
+        }
+        let on = s.eval(rng.next(), rng.next());
+        let uv = s.project(on, None);
+        assert!(s.eval(uv.x, uv.y).dist(on) < 1e-12);
+    }
+}
+
+#[test]
+fn projection_copes_with_points_at_the_same_distance_from_everything() {
+    let f = frame();
+    let c = NurbsCurve::arc(&f, 2.0, 0.0, TAU).unwrap();
+    for h in [0.0, 1.0, 100.0] {
+        let p = f.to_world(Vec3::new(0.0, 0.0, h));
+        let t = c.project(p, None, (0.0, TAU));
+        assert!((c.eval(t).dist(p) - (4.0 + h * h).sqrt()).abs() < 1e-13 * (1.0 + h));
+    }
+    let v = (-HALF_PI, HALF_PI);
+    let ball = NurbsSurface::sphere_patch(&f, 2.0, (0.0, TAU), v).unwrap();
+    let uv = ball.project(f.o, None);
+    assert!((ball.eval(uv.x, uv.y).dist(f.o) - 2.0).abs() < 1e-14);
+    // The axis of a cone is a line of equal distances at each height.
+    let cone = NurbsSurface::cone_patch(&f, 1.0, 0.4, (0.0, TAU), (0.0, 5.0)).unwrap();
+    let p = f.to_world(Vec3::new(0.0, 0.0, 4.0));
+    let uv = cone.project(p, None);
+    let (tan, cos) = (0.4f64.tan(), sin_cos(0.4).1);
+    let want = (1.0 + 4.0 * tan) * cos;
+    assert!((cone.eval(uv.x, uv.y).dist(p) - want).abs() < 1e-13);
+}
+
+#[test]
+fn projection_works_at_all_sizes() {
+    for size in [1e-9, 1e-3, 1.0, 1e6] {
+        let mut rng = Rng(8);
+        let c = rng.curve(3, 9, size);
+        let s = rng.surface(3, 3, 6, 6, size);
+        for _ in 0..20 {
+            let p = rng.point(size);
+            let t = c.project(p, None, (0.0, 1.0));
+            let (q, d) = c.d1(t);
+            if t > 0.0 && t < 1.0 && !c.knots().contains(&t) {
+                assert!(
+                    (q - p).dot(d).abs() < 1e-10 * d.norm() * size,
+                    "size {size}"
+                );
+            }
+            let on = s.eval(rng.next(), rng.next());
+            let uv = s.project(on, None);
+            assert!(s.eval(uv.x, uv.y).dist(on) < 1e-12 * size, "size {size}");
+        }
+    }
+}
+
+#[test]
+fn projection_follows_a_hint_and_wraps_round() {
+    let f = frame();
+    let torus = NurbsSurface::torus_patch(&f, 3.0, 1.0, (0.0, TAU), (0.0, TAU)).unwrap();
+    assert!(torus.closed_u() && torus.closed_v());
+    let mut rng = Rng(9);
+    for _ in 0..200 {
+        let (u, v) = (rng.range(0.0, TAU), rng.range(0.0, TAU));
+        let p = torus.eval(u, v) + torus.normal(u, v) * rng.range(-0.3, 0.3);
+        let global = torus.project(p, None);
+        assert!(torus.eval(global.x, global.y).dist(torus.eval(u, v)) < 1e-12);
+        let near = Vec2::new(u + rng.range(-0.05, 0.05), v + rng.range(-0.05, 0.05));
+        let local = torus.project_local(p, near);
+        assert!(torus.eval(local.x, local.y).dist(torus.eval(u, v)) < 1e-12);
+    }
+    // Two shapes of hint at a pole.
+    let half = (-HALF_PI, HALF_PI);
+    let ball = NurbsSurface::sphere_patch(&f, 1.0, (0.0, TAU), half).unwrap();
+    for u in [0.0, 2.0, 5.0] {
+        let p = ball.eval(2.5, 1.4);
+        let uv = ball.project(p, Some(Vec2::new(u, HALF_PI)));
+        assert!(
+            ball.eval(uv.x, uv.y).dist(p) < 1e-12,
+            "{}",
+            ball.eval(uv.x, uv.y).dist(p)
+        );
+    }
+}
+
+#[test]
+fn very_different_weights_are_handled() {
+    let mut rng = Rng(10);
+    for _ in 0..40 {
+        let weights: Vec<f64> = (0..8).map(|i| [1e-6, 1.0, 1e6][(i * 5 + 1) % 3]).collect();
+        let points: Vec<Point> = (0..8).map(|_| rng.point(1.0)).collect();
+        let c = NurbsCurve::new(3, rng.knots(3, 8), points, Some(weights)).unwrap();
+        let p = rng.point(1.0);
+        let t = c.project(p, None, (0.0, 1.0));
+        let found = c.eval(t).dist(p);
+        for i in 0..=5000 {
+            let d = c.eval(i as f64 / 5000.0).dist(p);
+            assert!(found <= d * (1.0 + 1e-10), "{found} {d}");
+        }
+    }
+}
+
+#[test]
+fn boxes_hold_their_part_of_the_shape() {
+    let mut rng = Rng(11);
+    for round in 0..40 {
+        let c = rng.curve(1 + round % 5, 9, 1.0);
+        let s = rng.surface(1 + round % 3, 2, 6, 5, 1.0);
+        let (a, b) = (rng.range(0.0, 0.5), rng.range(0.5, 1.0));
+        let (cb, sb) = (
+            c.bbox(a, b).grow(1e-14),
+            s.bbox((a, b), (0.2, a + 0.3)).grow(1e-14),
+        );
+        for i in 0..=100 {
+            let x = i as f64 / 100.0;
+            assert!(cb.contains(c.eval(a + (b - a) * x)));
+            assert!(sb.contains(s.eval(a + (b - a) * x, 0.2 + (a + 0.1) * (x * 7.0).fract())));
+        }
+    }
+    let c = NurbsCurve::arc(&Frame::WORLD, 1.0, 0.0, TAU).unwrap();
+    let b = c.bbox(6.0, 6.5);
+    assert!(b.contains(c.eval(0.0)) && b.diagonal() < 0.6);
+}
+
+#[test]
+fn surfaces_of_revolution_are_exact_with_normals_outwards() {
+    let f = frame();
+    let mut rng = Rng(12);
+    let (full, half) = ((0.0, TAU), (-HALF_PI, HALF_PI));
+    let cylinder = NurbsSurface::cylinder_patch(&f, 2.0, full, (-1.0, 3.0)).unwrap();
+    let cone = NurbsSurface::cone_patch(&f, 2.0, 0.3, (0.5, 4.0), (0.0, 3.0)).unwrap();
+    let ball = NurbsSurface::sphere_patch(&f, 2.0, full, half).unwrap();
+    let torus = NurbsSurface::torus_patch(&f, 3.0, 1.0, full, full).unwrap();
+    let (tan, cos) = (0.3f64.tan(), sin_cos(0.3).1);
+    assert!(cylinder.closed_u() && !cylinder.closed_v() && ball.closed_u() && !ball.closed_v());
+    assert!(!cone.closed_u());
+    for _ in 0..200 {
+        let (x, y) = (rng.next(), rng.next());
+        let at = |s: &NurbsSurface| {
+            let ((u0, u1), (v0, v1)) = s.domain();
+            let (u, v) = (u0 + (u1 - u0) * x, v0 + (v1 - v0) * y);
+            let q = f.to_local(s.eval(u, v));
+            (q, f.dir_to_local(s.normal(u, v)), Vec3::new(q.x, q.y, 0.0))
+        };
+        let (_, n, r) = at(&cylinder);
+        assert!((r.norm() - 2.0).abs() < 1e-14 && n.dist(r / 2.0) < 1e-12);
+        let (q, n, r) = at(&cone);
+        assert!((r.norm() - 2.0 - q.z * tan).abs() < 1e-14);
+        assert!((n.dot(r.unit()) - cos).abs() < 1e-12);
+        let (q, n, _) = at(&ball);
+        assert!((q.norm() - 2.0).abs() < 1e-14 && n.dist(q / 2.0) < 1e-9);
+        let (q, n, r) = at(&torus);
+        let middle = r.unit() * 3.0;
+        assert!((q.dist(middle) - 1.0).abs() < 1e-14 && n.dist(q - middle) < 1e-12);
+    }
+}
+
+#[test]
+fn normals_have_the_right_limit_where_the_surface_is_degenerate() {
+    let f = frame();
+    let half = (-HALF_PI, HALF_PI);
+    let ball = NurbsSurface::sphere_patch(&f, 2.0, (0.0, TAU), half).unwrap();
+    for k in 0..20 {
+        let u = k as f64 * 0.3;
+        assert!(ball.normal(u, HALF_PI).dist(f.z) < 1e-12);
+        assert!(ball.normal(u, -HALF_PI).dist(-f.z) < 1e-12);
+        assert!(ball.normal(u, HALF_PI - 1e-9).dist(f.z) < 1e-7);
+    }
+    // The tip of a cone keeps the normal of the line that arrives there.
+    let cone = NurbsSurface::cone_patch(&f, 0.0, 0.5, (0.0, TAU), (0.0, 2.0)).unwrap();
+    for u in [0.0, 1.0, 2.0, 6.0] {
+        assert!(cone.normal(u, 0.0).dist(cone.normal(u, 1.0)) < 1e-12);
+    }
+    // A flat square with one side drawn together, and one with a double corner.
+    let kn = vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0];
+    let flat = |g: &dyn Fn(f64, f64) -> (f64, f64)| {
+        let pts = (0..9)
+            .map(|k| {
+                let (x, y) = g((k % 3) as f64, (k / 3) as f64);
+                Vec3::new(x, y, 0.0)
+            })
+            .collect();
+        NurbsSurface::new(2, 2, kn.clone(), kn.clone(), pts, None).unwrap()
+    };
+    let fan = flat(&|i, j| (i * j, 3.0 * j));
+    let slow = flat(&|i, j| (i * i * (i - 1.0), j * j * (j - 1.0)));
+    for (u, v) in [
+        (0.0, 0.0),
+        (0.5, 0.0),
+        (1.0, 0.0),
+        (0.5, 0.5),
+        (1.0, 1.0),
+        (0.0, 1.0),
+    ] {
+        assert!(
+            fan.normal(u, v).dist(Vec3::Z) < 1e-9,
+            "{u} {v} {:?}",
+            fan.normal(u, v)
+        );
+        assert!(
+            slow.normal(u, v).dist(Vec3::Z) < 1e-9,
+            "{u} {v} {:?}",
+            slow.normal(u, v)
+        );
+    }
+}
+
+#[test]
+fn normal_cones_hold_all_normals() {
+    let mut rng = Rng(13);
+    let f = frame();
+    let half = (-HALF_PI, HALF_PI);
+    let mut shapes = vec![
+        NurbsSurface::sphere_patch(&f, 2.0, (0.0, TAU), half).unwrap(),
+        NurbsSurface::torus_patch(&f, 3.0, 1.0, (0.0, TAU), (0.0, TAU)).unwrap(),
+        NurbsSurface::plane_patch(&f, (0.0, 1.0), (0.0, 2.0)).unwrap(),
+    ];
+    for k in 0..20 {
+        shapes.push(rng.surface(1 + k % 4, 3, 5 + k % 5, 8, 1.0));
+    }
+    let wave = |u: f64, v: f64| Vec3::new(u, v, 0.3 * sin_cos(2.0 * u).0 * sin_cos(2.0 * v).0);
+    let (gentle, _) = NurbsSurface::approximate(wave, (0.0, 3.0), (0.0, 3.0), 3, 1e-5).unwrap();
+    // Small patches of a gentle surface must get narrow cones.
+    let widest = gentle
+        .patches()
+        .map(|p| p.normal_cone().half_angle)
+        .fold(0.0, f64::max);
+    assert!(widest < 0.6, "{widest}");
+    shapes.push(gentle);
+    for s in &shapes {
+        for patch in s.patches() {
+            let cone = patch.normal_cone();
+            for k in 0..60 {
+                let (x, y) = ((k % 8) as f64 / 7.0, (k / 8) as f64 / 7.0);
+                let inside = |r: (f64, f64), x: f64| r.0 + (r.1 - r.0) * (0.001 + 0.998 * x);
+                let n = s.normal(inside(patch.u, x), inside(patch.v, y));
+                assert!(n.angle(cone.axis) <= cone.half_angle + 1e-9);
+            }
+        }
+    }
+    assert!(shapes[2].patches().next().unwrap().normal_cone().half_angle < 1e-6);
+}
+
+#[test]
+fn editing_a_surface_does_not_change_its_shape() {
+    let mut rng = Rng(14);
+    let t = Transform::rotate(Vec3::X, Vec3::new(1.0, 1.0, 0.3), 0.8)
+        .after(&Transform::scale(Vec3::Y, 2.5));
+    for round in 0..20 {
+        let s = rng.surface(1 + round % 4, 2 + round % 3, 7, 6, 1.0);
+        let cut = s.trimmed((0.2, 0.7), (0.4, 1.0)).unwrap();
+        assert_eq!(cut.domain(), ((0.2, 0.7), (0.4, 1.0)));
+        let (moved, back, back_v, turned) = (
+            s.transformed(&t),
+            s.reversed_u(),
+            s.reversed_v(),
+            s.swapped(),
+        );
+        for _ in 0..30 {
+            let (u, v) = (rng.range(0.2, 0.7), rng.range(0.4, 1.0));
+            let p = s.eval(u, v);
+            assert!(cut.eval(u, v).dist(p) < 1e-13);
+            assert!(moved.eval(u, v).dist(t.point(p)) < 1e-13);
+            assert!(back.eval(1.0 - u, v).dist(p) < 1e-13);
+            assert!(back_v.eval(u, 1.0 - v).dist(p) < 1e-13);
+            assert!(turned.eval(v, u).dist(p) < 1e-13);
+            assert!(s.iso_u(u).eval(v).dist(p) < 1e-13);
+            assert!(s.iso_v(v).eval(u).dist(p) < 1e-13);
+        }
+    }
+    let ball = NurbsSurface::sphere_patch(&frame(), 1.0, (0.0, TAU), (-1.0, 1.0)).unwrap();
+    let over = ball.trimmed((5.0, 8.0), (-0.5, 0.5)).unwrap();
+    for u in [5.0, 6.0, TAU, 7.0, 8.0] {
+        assert!(over.eval(u, 0.1).dist(ball.eval(u, 0.1)) < 1e-14);
+    }
+}
+
+#[test]
+fn swept_surfaces_contain_their_curves() {
+    let mut rng = Rng(15);
+    let c = rng.curve(3, 7, 1.0);
+    let d = rng.curve(2, 6, 1.0);
+    let swept = NurbsSurface::extrude(&c, Vec3::new(0.0, 1.0, 2.0), 1.0, 3.0).unwrap();
+    let ruled = NurbsSurface::ruled(&c, &d).unwrap();
+    let turned = NurbsSurface::revolve(&c, Vec3::Y, Vec3::X, 0.0, 2.0).unwrap();
+    let quarter = Transform::rotate(Vec3::Y, Vec3::X, 2.0);
+    let sections: Vec<NurbsCurve> = (0..5)
+        .map(|k| {
+            let c = rng.curve(2 + k % 2, 6, 0.3);
+            c.transformed(&Transform::translate(Vec3::Z * k as f64))
+        })
+        .collect();
+    let plain: Vec<NurbsCurve> = sections
+        .iter()
+        .map(|c| {
+            let pts = c.control_points().iter().map(project).collect();
+            NurbsCurve::new(c.degree(), c.knots().to_vec(), pts, None).unwrap()
+        })
+        .collect();
+    let loft = NurbsSurface::loft(&plain, 3).unwrap();
+    assert_eq!(loft.degrees(), (3, 3));
+    for i in 0..=50 {
+        let u = i as f64 / 50.0;
+        assert!(
+            swept
+                .eval(u, 1.5)
+                .dist(c.eval(u) + Vec3::new(0.0, 1.5, 3.0))
+                < 1e-13
+        );
+        assert!(ruled.eval(u, 0.0).dist(c.eval(u)) < 1e-12);
+        assert!(ruled.eval(u, 1.0).dist(d.eval(u)) < 1e-12);
+        assert!(turned.eval(0.0, u).dist(c.eval(u)) < 1e-13);
+        assert!(turned.eval(2.0, u).dist(quarter.point(c.eval(u))) < 1e-13);
+        // Every section lies on the loft at one constant v.
+        for (k, s) in plain.iter().enumerate() {
+            let p = s.eval(u);
+            let uv = loft.project(p, None);
+            assert!(loft.eval(uv.x, uv.y).dist(p) < 1e-12, "section {k}");
+        }
+    }
+    // Circles with equal weights stay exact circles.
+    let rings: Vec<NurbsCurve> = (0..4)
+        .map(|k| {
+            let z = k as f64;
+            let f = Frame::WORLD.at(Vec3::Z * z);
+            NurbsCurve::arc(&f, 1.0 + z * z, 0.0, TAU).unwrap()
+        })
+        .collect();
+    let horn = NurbsSurface::loft(&rings, 3).unwrap();
+    assert!(horn.closed_u());
+    assert!(horn.eval(0.0, 0.0).dist(Vec3::X) < 1e-14);
+    assert!(horn.eval(0.0, 1.0).dist(Vec3::new(10.0, 0.0, 3.0)) < 1e-13);
+    for i in 0..100 {
+        let p = horn.eval(i as f64 * 0.06, i as f64 / 100.0);
+        let q = horn.eval(0.0, i as f64 / 100.0);
+        assert!((Vec3::new(p.x, p.y, 0.0).norm() - q.x).abs() < 1e-13);
+    }
+}
+
+#[test]
+fn interpolation_passes_through_its_points() {
+    let mut rng = Rng(16);
+    let points: Vec<Point> = (0..30)
+        .map(|i| rng.point(1.0) + Vec3::X * i as f64)
+        .collect();
+    for spacing in [Spacing::Chord, Spacing::Centripetal] {
+        for degree in 1..=7 {
+            let c = NurbsCurve::interpolate(&points, degree, spacing, (None, None)).unwrap();
+            for &p in &points {
+                let t = c.project(p, None, c.domain());
+                assert!(c.eval(t).dist(p) < 1e-11, "degree {degree}");
+            }
+        }
+        let ends = (Some(Vec3::Y * 5.0), Some(Vec3::Z));
+        let c = NurbsCurve::interpolate(&points, 3, spacing, ends).unwrap();
+        let (a, b) = c.domain();
+        assert!(c.d1(a).1.dist(Vec3::Y) < 1e-10 && c.d1(b).1.dist(Vec3::Z) < 1e-10);
+        for &p in &points {
+            assert!(c.eval(c.project(p, None, c.domain())).dist(p) < 1e-11);
+        }
+    }
+    // Two points give a line whatever the degree, and repeats do no harm.
+    let c = NurbsCurve::interpolate(
+        &[Vec3::ZERO, Vec3::X, Vec3::X],
+        3,
+        Spacing::Chord,
+        (None, None),
+    );
+    assert_eq!(c.unwrap().degree(), 1);
+    let grid: Vec<Point> = (0..63)
+        .map(|k| Vec3::new((k % 9) as f64, (k / 9) as f64, 0.0) + rng.point(0.3))
+        .collect();
+    let s = NurbsSurface::interpolate_grid(&grid, 9, 3, 2).unwrap();
+    for &p in &grid {
+        let uv = s.project(p, None);
+        assert!(s.eval(uv.x, uv.y).dist(p) < 1e-11);
+    }
+}
+
+#[test]
+fn fitting_reaches_its_tolerance() {
+    let f = |t: f64| Vec3::new(t, sin_cos(3.0 * t).0, 0.2 * sin_cos(7.0 * t).1);
+    let points: Vec<Point> = (0..=2000).map(|i| f(i as f64 * 0.002)).collect();
+    let mut last = 0;
+    for tol in [1e-2, 1e-4, 1e-6] {
+        let (c, report) = NurbsCurve::fit(&points, 3, tol).unwrap();
+        assert!(report.max_error <= tol && report.rms_error <= report.max_error);
+        for &p in &points {
+            assert!(c.eval(c.project(p, None, c.domain())).dist(p) <= tol);
+        }
+        let n = c.control_points().len();
+        assert!(n >= last && n < 300, "{n} points for {tol}");
+        last = n;
+    }
+    let (c, report) = NurbsCurve::approximate(f, (0.0, 4.0), 5, 1e-9).unwrap();
+    assert!(report.max_error <= 1e-9);
+    for i in 0..=1000 {
+        let t = 4.0 * i as f64 / 1000.0;
+        assert!(c.eval(t).dist(f(t)) < 2e-9);
+    }
+    let g = |u: f64, v: f64| Vec3::new(u, v, sin_cos(3.0 * u).0 * sin_cos(2.0 * v).1);
+    let (s, report) = NurbsSurface::approximate(g, (0.0, 2.0), (0.0, 1.0), 3, 1e-6).unwrap();
+    assert!(report.max_error <= 1e-6);
+    for i in 0..=1000 {
+        let (u, v) = ((i % 37) as f64 / 18.0, (i / 37) as f64 / 28.0);
+        assert!(s.eval(u, v).dist(g(u, v)) < 2e-6);
+    }
+    // A jump cannot be met and must be reported, not returned.
+    let step = |t: f64| Vec3::new(t, if t < 0.3 { 0.0 } else { 1.0 }, 0.0);
+    assert!(matches!(
+        NurbsCurve::approximate(step, (0.0, 1.0), 3, 1e-6),
+        Err(NurbsError::Tolerance { .. })
+    ));
+}
+
+#[test]
+fn nothing_panics_on_random_input() {
+    let mut rng = Rng(17);
+    let odd = [
+        0.0,
+        -1.0,
+        1e-300,
+        1e300,
+        f64::NAN,
+        f64::INFINITY,
+        0.5 + 1e-16,
+        1e-9,
+        1e6,
+        3.0,
+    ];
+    let mut made = 0;
+    for round in 0..4000 {
+        let bad = if round % 3 == 0 { 0.1 } else { 0.0 };
+        let mut any = |odds: f64| {
+            if rng.next() < odds {
+                odd[(rng.next() * odd.len() as f64) as usize]
+            } else {
+                rng.range(-1.0, 3.0)
+            }
+        };
+        let (degree, n) = (round % 6, (any(0.0) * 3.0).abs() as usize);
+        let mut knots: Vec<f64> = (0..n + degree + 1)
+            .map(|i| {
+                if i % 2 == 0 {
+                    any(0.0).floor()
+                } else {
+                    any(bad)
+                }
+            })
+            .collect();
+        if round % 20 != 0 {
+            knots.sort_by(f64::total_cmp);
+        }
+        let points: Vec<Point> = (0..n)
+            .map(|_| Vec3::new(any(bad), any(bad), any(bad)))
+            .collect();
+        let weights = (round % 2 == 0).then(|| (0..n).map(|_| any(bad).abs()).collect());
+        let ends = (Some(Vec3::new(any(bad), 0.0, 1.0)), None);
+        let _ = NurbsCurve::interpolate(&points, degree, Spacing::Centripetal, ends);
+        let _ = NurbsCurve::fit(&points, degree, 1e-2);
+        let _ = NurbsSurface::interpolate_grid(&points, degree, 2, 3);
+        let Ok(c) = NurbsCurve::new(degree, knots, points, weights) else {
+            continue;
+        };
+        made += 1;
+        let (a, b) = c.domain();
+        let q = Vec3::new(any(bad), any(bad), 0.0);
+        let (s, t) = (any(0.3), any(0.3));
+        let _ = (
+            c.d2(s),
+            c.bbox(s, t),
+            c.split(s),
+            c.trimmed(s, t),
+            c.insert_knot(s, 9),
+        );
+        let _ = (c.elevate_degree(3), c.with_domain(s, t));
+        let _ = (
+            c.project(q, None, (a, b)),
+            c.project(q, None, (s, t)),
+            c.project(q, Some(s), (t, b)),
+        );
+        let _ = NurbsSurface::revolve(&c, q, Vec3::new(s, 0.0, 1.0), 0.0, t);
+        let up = c.reversed().transformed(&Transform::translate(Vec3::Z));
+        let Ok(r) = NurbsSurface::ruled(&c, &up) else {
+            continue;
+        };
+        let _ = (
+            r.d2(s, t),
+            r.normal(s, t),
+            r.bbox((s, t), (t, s)),
+            r.iso_u(s),
+            r.iso_v(t),
+        );
+        let _ = (r.project(q, None), r.project_local(q, Vec2::new(s, t)));
+        let _ = (
+            r.trimmed((s, t), (0.1, 0.9)),
+            r.patches().map(|p| p.normal_cone()).last(),
+        );
+    }
+    assert!(made > 500, "only {made} valid curves");
+}
+
+#[test]
+fn projection_onto_a_nearly_round_surface_ends_and_is_right() {
+    // From the centre every point is almost, but not quite, equally far.
+    let round = |u: f64, v: f64| {
+        let ((s, c), (t, d)) = (sin_cos(u), sin_cos(v));
+        Vec3::new(c * d, s * d, t)
+    };
+    for tol in [1e-3, 1e-6] {
+        let (s, _) = NurbsSurface::approximate(round, (0.0, 6.0), (-1.2, 1.2), 3, tol).unwrap();
+        let uv = s.project(Vec3::ZERO, None);
+        let found = s.eval(uv.x, uv.y).norm();
+        for k in 0..10000 {
+            let (u, v) = (
+                6.0 * (k % 100) as f64 / 99.0,
+                -1.2 + 2.4 * (k / 100) as f64 / 99.0,
+            );
+            assert!(found <= s.eval(u, v).norm() * (1.0 + 1e-13));
+        }
+    }
+}
+
+#[test]
+fn editing_is_accurate_with_very_uneven_knots() {
+    let mut rng = Rng(18);
+    for degree in 1..=9 {
+        let inner = [1e-7, 1.1e-7, 1e-4, 2e-3, 0.5, 0.9];
+        let ends = |t: f64| vec![t; degree + 1];
+        let knots = [ends(0.0), inner.to_vec(), ends(1.0)].concat();
+        let n = degree + 7;
+        let points = (0..n).map(|_| rng.point(1.0)).collect();
+        let c = NurbsCurve::new(degree, knots, points, rng.weights(n)).unwrap();
+        let shapes = [
+            c.elevate_degree(2).unwrap(),
+            c.insert_knot(3e-6, degree).unwrap(),
+            c.trimmed(5e-8, 0.7).unwrap(),
+        ];
+        for shape in &shapes {
+            for t in [6e-8, 1e-7, 1.05e-7, 4e-6, 1e-3, 0.3, 0.6] {
+                assert!(
+                    shape.eval(t).dist(c.eval(t)) < 1e-13,
+                    "degree {degree} at {t}"
+                );
+            }
+        }
+    }
+}
