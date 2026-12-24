@@ -1,0 +1,804 @@
+//! Distances, clashes and sections against closed forms, against each other, and
+//! against points spread densely over the solids.
+
+mod common;
+
+use common::{any_move, parts};
+use heartwood::Body;
+use heartwood::audit::Rng;
+use heartwood::boolean::{boolean, intersect, subtract, union};
+use heartwood::convert::to_nurbs;
+use heartwood::geom::nurbs::NurbsSurface;
+use heartwood::mass::volume;
+use heartwood::math::{Frame, Point, Transform, Vec3, vec::vec3};
+use heartwood::primitives::*;
+use heartwood::query::{Side, closest_many, closest_point, contains};
+use heartwood::relate::{
+    Clash, Distance, Group, RelateError, Section, clash, closer_than, distance, section, split,
+};
+use heartwood::sweep::{ProfileError, extrude, extrude_surface};
+use heartwood::topo::{Loc, check::check};
+use std::f64::consts::PI;
+
+fn at(x: f64, y: f64, z: f64) -> Frame {
+    Frame::WORLD.at(vec3(x, y, z))
+}
+
+fn along(o: Vec3, z: Vec3) -> Frame {
+    Frame::from_z(o, z)
+}
+
+/// Points spread over the boundary of a body.
+fn boundary(b: &Body, n: usize) -> Vec<Point> {
+    let mut out = Vec::new();
+    for (_, e) in b.edges() {
+        let g = &e.geom;
+        out.extend((0..=n).map(|i| g.curve.eval(g.t0 + (g.t1 - g.t0) * i as f64 / n as f64)));
+    }
+    let bb = b.bbox();
+    let s = bb.size();
+    for (id, f) in b.faces() {
+        for i in 0..n * n {
+            // The box of the body, seen along each axis in turn.
+            let (x, y) = ((i / n) as f64 / n as f64, (i % n) as f64 / n as f64);
+            let q = [vec3(x, y, 0.5), vec3(x, 0.5, y), vec3(0.5, x, y)][i % 3];
+            let p = f.surface.closest(bb.min + vec3(q.x * s.x, q.y * s.y, q.z * s.z));
+            if b.chart(id).contains(p) {
+                out.push(p);
+            }
+        }
+    }
+    out
+}
+
+/// An upper bound for the distance between two boundaries, close to a least one:
+/// from the closest of many points, back and forth between the bodies.
+fn upper_bound(a: &Body, b: &Body) -> f64 {
+    let points = boundary(a, 14);
+    let near = closest_many(b, &points);
+    let mut starts: Vec<(f64, Point)> =
+        near.iter().map(|c| c.unwrap()).map(|c| (c.dist, c.p)).collect();
+    starts.sort_by(|x, y| x.0.total_cmp(&y.0));
+    let mut best = starts[0].0;
+    for (_, mut q) in starts.into_iter().step_by(7).take(12) {
+        for _ in 0..200 {
+            let p = closest_point(a, q).unwrap();
+            let c = closest_point(b, p.p).unwrap();
+            q = c.p;
+            if c.dist >= best * (1.0 - 1e-12) {
+                best = best.min(c.dist);
+                break;
+            }
+            best = c.dist;
+        }
+    }
+    best
+}
+
+/// What has to hold for every answer.
+fn sound(a: &Body, b: &Body, d: &Distance) {
+    let [p, q] = d.p;
+    match d.clash {
+        Clash::Apart => {
+            assert!(d.dist > 1e-7 && (p.dist(q) - d.dist).abs() < 1e-12 * (1.0 + p.norm()))
+        }
+        _ => assert!(d.dist == 0.0 && p.dist(q) <= 1e-7),
+    }
+    for (body, p, on) in [(a, p, d.on[0]), (b, q, d.on[1])] {
+        match on {
+            Some(_) => assert!(matches!(contains(body, p, 2e-7), Side::On(_)), "{d:?}"),
+            None => assert!(contains(body, p, 1e-9) == Side::In && d.clash == Clash::Overlap),
+        }
+    }
+}
+
+#[test]
+fn simple_solids_are_as_far_apart_as_formulas_say() {
+    let check = |a: &Body, b: &Body, want: f64| {
+        let mut r = Rng::new(1);
+        for k in 0..4 {
+            let m = if k == 0 { Transform::IDENTITY } else { any_move(&mut r) };
+            let (a, b) = (a.transformed(&m), b.transformed(&m));
+            let d = distance(&a, &b).unwrap();
+            assert!((d.dist - want).abs() < 1e-11, "{} and not {want}: {d:?}", d.dist);
+            assert_eq!(d.clash, Clash::Apart);
+            sound(&a, &b, &d);
+            assert_eq!(distance(&b, &a).unwrap(), d.swapped());
+            assert!(closer_than(&a, &b, want + 1e-9).unwrap());
+            assert!(!closer_than(&a, &b, want - 1e-9).unwrap());
+            assert_eq!(clash(&a, &b).unwrap(), Clash::Apart);
+        }
+    };
+    let (cube, x) = (block(&Frame::WORLD, vec3(1.0, 1.0, 1.0)), Vec3::X);
+    let s2 = 2f64.sqrt();
+    // Face to face, edge to edge, corner to corner.
+    check(&cube, &block(&at(0.3, 0.2, 3.0), vec3(1.0, 1.0, 1.0)), 2.0);
+    check(&cube, &block(&at(0.2, 2.0, 3.0), vec3(1.0, 1.0, 1.0)), 5f64.sqrt());
+    check(&cube, &block(&at(3.0, 2.0, 3.0), vec3(1.0, 1.0, 1.0)), 3.0);
+    // Two crossed bars, edge to edge.
+    let bar = |z: f64, d: Vec3| {
+        let f = Frame::from_zx(vec3(0.0, 0.0, z), d, vec3(0.0, 0.0, 1.0) + d.any_perp() * 0.0);
+        let turned = Frame { o: f.o - d * 5.0, x: (f.x + f.y) / s2, y: (f.y - f.x) / s2, z: f.z };
+        block(&turned, vec3(1.0, 1.0, 10.0))
+    };
+    check(&bar(0.0, x), &bar(5.0, vec3(0.3, 1.0, 0.0).unit()), 5.0 - s2);
+    // Balls, one inside a hollow one, and next to a block.
+    let ball = |x: f64, r: f64| sphere(&at(x, 0.0, 0.0), r);
+    check(&ball(0.0, 1.0), &ball(5.0, 1.5), 2.5);
+    check(&cube, &sphere(&at(0.5, 0.5, 4.0), 1.0), 2.0);
+    check(&cube, &sphere(&at(3.0, 3.0, 3.0), 1.0), 12f64.sqrt() - 1.0);
+    let hollow = subtract(&ball(0.0, 5.0), &ball(0.0, 4.0)).unwrap();
+    check(&hollow, &ball(1.0, 1.0), 2.0);
+    check(&hollow, &ball(0.0, 1.0), 3.0);
+    // Rods: crossed, side by side, end to end, and one in a hole.
+    let rod = |o: Vec3, z: Vec3, r: f64, h: f64| cylinder(&along(o, z), r, h);
+    let up = rod(vec3(0.0, 0.0, -5.0), Vec3::Z, 1.0, 10.0);
+    check(&up, &rod(vec3(4.0, -5.0, 0.0), Vec3::Y, 0.5, 10.0), 2.5);
+    check(&up, &rod(vec3(4.0, 0.0, 0.0), Vec3::Z, 0.5, 9.0), 2.5);
+    check(&up, &rod(vec3(0.5, 0.0, 7.0), Vec3::Z, 0.5, 9.0), 2.0);
+    let holed = subtract(
+        &block(&at(-3.0, -3.0, -1.0), vec3(6.0, 6.0, 2.0)),
+        &rod(vec3(0.0, 0.0, -5.0), Vec3::Z, 2.0, 10.0),
+    )
+    .unwrap();
+    check(&up, &holed, 1.0);
+    check(&rod(vec3(0.5, 0.0, -5.0), Vec3::Z, 1.0, 10.0), &holed, 0.5);
+    // Rings: linked, around a rod, on one axis, and over a block.
+    let ring = torus(&Frame::WORLD, 5.0, 1.0);
+    check(&ring, &torus(&along(vec3(5.0, 0.0, 0.0), Vec3::Y), 5.0, 1.0), 3.0);
+    check(&ring, &up, 3.0);
+    check(&ring, &torus(&at(0.0, 0.0, 4.0), 5.0, 1.0), 2.0);
+    check(&ring, &torus(&at(0.0, 0.0, 4.0), 8.0, 1.0), 3.0);
+    check(&ring, &block(&at(-9.0, -9.0, 3.0), vec3(18.0, 18.0, 1.0)), 2.0);
+    check(&ring, &sphere(&Frame::WORLD, 1.0), 3.0);
+    // Cones: tip to a face, and side by side.
+    let spike = cone(&along(vec3(0.5, 0.5, 5.0), -Vec3::Z), 2.0, 0.0, 3.0);
+    check(&cube, &spike, 1.0);
+    let tall = |x: f64| cone(&at(x, 0.0, 0.0), 1.0, 0.0, 2.0);
+    check(&tall(0.0), &tall(4.0), 2.0);
+    let upside = cone(&along(vec3(4.0, 0.0, 2.0), -Vec3::Z), 1.0, 0.0, 2.0);
+    check(&tall(0.0), &upside, 3.0 * (4f64 / 5.0).sqrt());
+}
+
+fn solid(r: &mut Rng, far: f64) -> Body {
+    let mut v = || vec3(r.unit() - 0.5, r.unit() - 0.5, r.unit() - 0.5);
+    let f = Frame::from_zx(v() * far, v(), v());
+    let mut k = || 0.5 + 1.5 * r.unit();
+    let (a, b, c) = (k(), k(), k());
+    match (k() * 1e3) as u32 % 5 {
+        0 => block(&f, vec3(a, b, c) * 1.5),
+        1 => cylinder(&f, a, 2.0 * b),
+        2 => cone(&f, a, if b < 1.0 { 0.0 } else { 0.4 * a }, 2.0 * c),
+        3 => sphere(&f, a),
+        _ => torus(&f, 1.0 + a, 0.4 * b),
+    }
+}
+
+/// No pair of points is closer than the distance, and it is reached.
+#[test]
+fn random_solids_are_not_closer_anywhere() {
+    let mut r = Rng::new(50);
+    let mut apart = 0;
+    while apart < 250 {
+        let (a, b) = (solid(&mut r, 9.0), solid(&mut r, 9.0));
+        let d = distance(&a, &b).unwrap();
+        sound(&a, &b, &d);
+        assert_eq!(distance(&b, &a).unwrap(), d.swapped());
+        assert_eq!(clash(&a, &b).unwrap(), d.clash);
+        if d.clash == Clash::Apart {
+            let most = upper_bound(&a, &b);
+            assert!(d.dist <= most + 1e-9, "{} but {most}: {d:?}", d.dist);
+            assert!(closer_than(&a, &b, d.dist + 1e-6).unwrap());
+            assert!(!closer_than(&a, &b, d.dist - 1e-6).unwrap());
+            apart += 1;
+        }
+    }
+}
+
+/// Solids with holes, notches and curved edges of all kinds.
+#[test]
+fn parts_with_curved_edges_are_not_closer_anywhere() {
+    let mut r = Rng::new(51);
+    let all = parts();
+    let mut apart = 0;
+    for (i, (name, a)) in all.iter().enumerate() {
+        for (other, b) in &all[i..] {
+            for _ in 0..2 {
+                let away = vec3(r.unit() - 0.5, r.unit() - 0.5, r.unit() - 0.5).unit();
+                let m =
+                    Transform::translate(away * (3.0 + 4.0 * r.unit())).after(&any_move(&mut r));
+                let b = b.transformed(&m);
+                let d = distance(a, &b).unwrap();
+                sound(a, &b, &d);
+                assert_eq!(distance(&b, a).unwrap(), d.swapped());
+                if d.clash == Clash::Apart {
+                    let most = upper_bound(a, &b);
+                    assert!(d.dist <= most + 1e-9, "{name}, {other}: {} but {most}", d.dist);
+                    apart += 1;
+                }
+            }
+        }
+    }
+    assert!(apart > 80, "{apart}");
+}
+
+/// The volume that two solids share tells whether they overlap.
+#[test]
+fn clashes_agree_with_the_volume_of_the_intersection() {
+    let mut r = Rng::new(52);
+    let mut seen = [0; 3];
+    for _ in 0..600 {
+        let (a, b) = (solid(&mut r, 5.0), solid(&mut r, 5.0));
+        let Ok(both) = intersect(&a, &b) else { continue };
+        let v = if both.is_empty() { 0.0 } else { volume(&both) };
+        let c = clash(&a, &b).unwrap();
+        seen[c as usize] += 1;
+        assert_eq!(c == Clash::Overlap, v > 0.0, "{c:?}, {v}");
+        assert_eq!(clash(&b, &a).unwrap(), c);
+    }
+    assert!(seen[0] > 100 && seen[2] > 100, "{seen:?}");
+}
+
+/// Solids on a grid, where faces, edges and corners meet exactly. A smaller copy
+/// tells what the touching ones share: nothing.
+#[test]
+fn solids_that_only_touch_are_told_from_those_that_overlap() {
+    let mut r = Rng::new(53);
+    let mut seen = [0; 3];
+    for i in 0..700 {
+        let mut n = |k: f64| (k * r.unit()).floor();
+        let mut one = || {
+            let axis = [Vec3::X, Vec3::Y, Vec3::Z, -Vec3::Z][n(4.0) as usize];
+            let f =
+                Frame::from_zx(vec3(n(5.0), n(5.0), n(5.0)), axis, vec3(axis.z, axis.x, axis.y));
+            let (a, b, c) = (1.0 + n(3.0), 1.0 + n(3.0), 1.0 + n(3.0));
+            match n(6.0) as u32 {
+                0 | 1 | 2 => block(&f, vec3(a, b, c)),
+                3 => cylinder(&f, a, b),
+                4 => sphere(&f, a),
+                _ => torus(&f, 1.0 + a, 1.0),
+            }
+        };
+        let (a, b) = (one(), one());
+        let c = clash(&a, &b).unwrap_or_else(|e| panic!("{i}: {e}"));
+        seen[c as usize] += 1;
+        let d = distance(&a, &b).unwrap();
+        assert_eq!(d.clash, c, "{i}");
+        sound(&a, &b, &d);
+        match boolean(&a, &b, heartwood::boolean::Op::Intersect) {
+            Ok(both) => {
+                let v = if both.is_empty() { 0.0 } else { volume(&both) };
+                assert_eq!(c == Clash::Overlap, v > 1e-6, "{i}: {c:?}, {v}");
+            }
+            Err(e) => println!("{i}: {e}"),
+        }
+        let most = upper_bound(&a, &b);
+        if c != Clash::Overlap {
+            assert!(d.dist <= most + 1e-9, "{i}: {} {most}", d.dist);
+        }
+    }
+    assert!(seen.iter().all(|&n| n > 60), "{seen:?}");
+}
+
+#[test]
+fn touching_in_every_way() {
+    let cube = block(&Frame::WORLD, vec3(2.0, 2.0, 2.0));
+    let check = |b: &Body, want: Clash| {
+        let m = Transform::rotate(vec3(1.0, 2.0, 0.5), vec3(0.3, 0.5, 0.8), 0.7);
+        for (a, b) in [(cube.clone(), b.clone()), (cube.transformed(&m), b.transformed(&m))] {
+            assert_eq!(clash(&a, &b).unwrap(), want);
+            assert_eq!(clash(&b, &a).unwrap(), want);
+            let d = distance(&a, &b).unwrap();
+            assert_eq!((d.dist, d.clash), (0.0, want));
+            sound(&a, &b, &d);
+        }
+    };
+    let unit = |x: f64, y: f64, z: f64| block(&at(x, y, z), vec3(2.0, 2.0, 2.0));
+    use Clash::{Overlap, Touch};
+    // Faces, edges and corners.
+    check(&unit(2.0, 0.5, 0.5), Touch);
+    check(&unit(2.0, 2.0, 0.5), Touch);
+    check(&unit(2.0, 2.0, 2.0), Touch);
+    check(&unit(2.0 + 0.5e-7, 0.0, 0.0), Touch);
+    check(&unit(2.0 - 0.5e-7, 0.0, 0.0), Touch);
+    check(&unit(2.0 - 1e-6, 0.0, 0.0), Overlap);
+    // The same solid, one inside, one that shares a face from inside.
+    check(&cube.clone(), Overlap);
+    check(&unit(1.0, 0.0, 0.0), Overlap);
+    check(&block(&at(0.5, 0.5, 0.5), vec3(1.0, 1.0, 1.0)), Overlap);
+    check(&block(&at(0.0, 0.5, 0.5), vec3(1.0, 1.0, 1.0)), Overlap);
+    check(&block(&at(0.0, 0.0, 0.0), vec3(1.0, 1.0, 1.0)), Overlap);
+    // A ball, a rod and a ring on a face, and a ball in it.
+    check(&sphere(&at(1.0, 1.0, 3.0), 1.0), Touch);
+    check(&sphere(&at(1.0, 1.0, 2.9), 1.0), Overlap);
+    check(&sphere(&at(1.0, 1.0, 1.0), 1.0), Overlap);
+    check(&cylinder(&along(vec3(0.0, 1.0, 3.0), Vec3::X), 1.0, 2.0), Touch);
+    check(&torus(&at(1.0, 1.0, 2.2), 0.6, 0.2), Touch);
+    // A corner that points at a face, and one that goes in.
+    check(&cone(&along(vec3(1.0, 1.0, 4.0), -Vec3::Z), 1.0, 0.0, 2.0), Touch);
+    check(&cone(&along(vec3(1.0, 1.0, 3.9), -Vec3::Z), 1.0, 0.0, 2.0), Overlap);
+}
+
+/// A plug in its hole touches all round. A thinner one does not.
+#[test]
+fn plugs_in_holes() {
+    let plate = block(&at(-5.0, -5.0, 0.0), vec3(10.0, 10.0, 3.0));
+    let rod = |r: f64| cylinder(&at(0.0, 0.0, -1.0), r, 5.0);
+    let holed = subtract(&plate, &rod(2.0)).unwrap();
+    assert_eq!(clash(&holed, &rod(2.0)).unwrap(), Clash::Touch);
+    assert_eq!(clash(&holed, &rod(2.1)).unwrap(), Clash::Overlap);
+    let d = distance(&holed, &rod(1.75)).unwrap();
+    assert!((d.dist - 0.25).abs() < 1e-12 && d.clash == Clash::Apart);
+    // An L and a block in its corner share two walls and no space.
+    let l = subtract(&plate, &block(&at(0.0, -6.0, 1.0), vec3(6.0, 12.0, 3.0))).unwrap();
+    assert_eq!(clash(&l, &block(&at(0.0, 0.0, 1.0), vec3(2.0, 2.0, 5.0))).unwrap(), Clash::Touch);
+    assert_eq!(
+        clash(&l, &block(&at(-0.1, 0.0, 1.1), vec3(2.0, 2.0, 5.0))).unwrap(),
+        Clash::Overlap
+    );
+    // Two lumps, one of which is inside the other solid.
+    let mut two = sphere(&at(50.0, 0.0, 0.0), 1.0);
+    two.append(&sphere(&at(3.0, 3.0, 1.75), 0.5));
+    assert_eq!(clash(&l, &two).unwrap(), Clash::Apart);
+    assert_eq!(clash(&plate, &two).unwrap(), Clash::Overlap);
+}
+
+#[test]
+fn groups_agree_with_pairs_and_any_number_of_threads() {
+    let mut r = Rng::new(54);
+    let mut bodies: Vec<Body> = (0..120).map(|_| solid(&mut r, 30.0)).collect();
+    bodies.insert(7, Body::new());
+    let group = Group::new(&bodies).unwrap();
+    for clearance in [0.0, 0.8] {
+        let found = group.clashes(clearance).unwrap();
+        assert!(found.unclear.is_empty());
+        let mut want = Vec::new();
+        for i in 0..bodies.len() {
+            for j in i + 1..bodies.len() {
+                if i == 7 || j == 7 {
+                    continue;
+                }
+                let d = distance(&bodies[i], &bodies[j]).unwrap();
+                if d.clash != Clash::Apart || d.dist < clearance {
+                    want.push((i, j, d.clash, d.dist));
+                }
+            }
+        }
+        let got: Vec<_> =
+            found.pairs.iter().map(|c| (c.a, c.b, c.distance.clash, c.distance.dist)).collect();
+        assert_eq!(got.len(), want.len());
+        for (g, w) in got.iter().zip(&want) {
+            assert!((g.0, g.1, g.2) == (w.0, w.1, w.2) && (g.3 - w.3).abs() < 1e-12, "{g:?} {w:?}");
+        }
+        assert!(got.len() > 10);
+        for threads in [1, 2, 5] {
+            // Bodies that nobody has asked about.
+            let fresh: Vec<Body> =
+                bodies.iter().map(|b| b.transformed(&Transform::IDENTITY)).collect();
+            let pool = rayon::ThreadPoolBuilder::new().num_threads(threads).build().unwrap();
+            let again = pool.install(|| Group::new(&fresh).unwrap().clashes(clearance).unwrap());
+            assert!(again == found, "{threads} threads");
+        }
+    }
+    for _ in 0..60 {
+        let b = solid(&mut r, 45.0);
+        let (i, d) = group.nearest(&b).unwrap().unwrap();
+        let all = bodies.iter().filter(|x| !x.is_empty()).map(|x| distance(x, &b).unwrap().dist);
+        assert!((all.fold(f64::INFINITY, f64::min) - d.dist).abs() < 1e-12);
+        sound(&bodies[i], &b, &d);
+        let p = b.bbox().center();
+        let n = group.nearest_to_point(p).unwrap().unwrap();
+        let far = |x: &Body| {
+            if contains(x, p, 0.0) == Side::In { 0.0 } else { closest_point(x, p).unwrap().dist }
+        };
+        let least = bodies.iter().filter(|x| !x.is_empty()).map(far).fold(f64::INFINITY, f64::min);
+        assert!(n.dist == least && far(&bodies[n.body]) == least);
+    }
+}
+
+#[test]
+fn bad_input_is_refused_in_words() {
+    let cube = block(&Frame::WORLD, vec3(1.0, 1.0, 1.0));
+    let none = Body::new();
+    let far = block(&at(2e7, 0.0, 0.0), vec3(1.0, 1.0, 1.0));
+    let nan = block(&at(f64::NAN, 0.0, 0.0), vec3(1.0, 1.0, 1.0));
+    let odd = sphere(&at(0.0, f64::NAN, 0.0), 1.0);
+    for (b, want) in [(&none, RelateError::Empty), (&far, RelateError::TooFar)] {
+        assert_eq!(distance(&cube, b), Err(want.clone()));
+        assert_eq!(distance(b, &cube), Err(want.clone()));
+        assert_eq!(clash(b, &cube), Err(want.clone()));
+        assert_eq!(closer_than(b, &cube, 1.0), Err(want));
+    }
+    for b in [&nan, &odd] {
+        // Whatever comes out, it comes out, and is no answer.
+        assert!(distance(&cube, b).is_err());
+        assert!(clash(b, &cube).is_err());
+    }
+    for c in [f64::NAN, f64::INFINITY, -1.0] {
+        assert_eq!(closer_than(&cube, &cube, c), Err(RelateError::BadNumber));
+        assert_eq!(
+            Group::new(std::slice::from_ref(&cube)).unwrap().clashes(c),
+            Err(RelateError::BadNumber)
+        );
+    }
+    assert!(!closer_than(&cube, &cube, 0.0).unwrap());
+    assert!(closer_than(&cube, &cube, 1e-300).unwrap());
+    let group = Group::new(&[]).unwrap();
+    assert_eq!(group.nearest_to_point(Vec3::ZERO), Ok(None));
+    assert_eq!(group.nearest(&cube), Ok(None));
+    assert!(group.clashes(1.0).unwrap().pairs.is_empty());
+    assert_eq!(group.nearest_to_point(vec3(f64::NAN, 0.0, 0.0)), Err(RelateError::BadNumber));
+    let bodies = [far];
+    assert_eq!(Group::new(&bodies).err(), Some(RelateError::TooFar));
+    assert_eq!(RelateError::Empty.to_string(), "a body has no faces");
+}
+
+/// A slab with a wavy top, 40 by 40, about 30 thick.
+fn slab(seed: u64, shift: Vec3, height: f64) -> Body {
+    let mut r = Rng::new(seed);
+    let knots = [0.0, 0.0, 0.0, 0.0, 8.0, 16.0, 24.0, 32.0, 40.0, 40.0, 40.0, 40.0];
+    let at = [0.0, 8.0 / 3.0, 8.0, 16.0, 24.0, 32.0, 112.0 / 3.0, 40.0];
+    let points: Vec<Point> =
+        (0..64).map(|k| vec3(at[k % 8], at[k / 8], height * (r.unit() - 0.5)) + shift).collect();
+    let s = NurbsSurface::new(3, 3, knots.to_vec(), knots.to_vec(), points, None).unwrap();
+    extrude_surface(&s, vec3(0.0, 0.0, -20.0)).unwrap()
+}
+
+/// The same solids once with planes, cylinders and so on, and once with free-form
+/// surfaces. These run side by side in all the ways that simple solids do.
+#[test]
+fn free_form_copies_are_as_far_apart_as_the_originals() {
+    let mut r = Rng::new(60);
+    let mut seen = 0;
+    for i in 0..60 {
+        let (a, b) = (solid(&mut r, 9.0), solid(&mut r, 9.0));
+        let want = distance(&a, &b).unwrap();
+        let (x, y) = (to_nurbs(&a).unwrap(), to_nurbs(&b).unwrap());
+        for (a, b) in [(&a, &y), (&x, &b), (&x, &y)] {
+            let d = distance(a, b).unwrap();
+            assert_eq!(d.clash, want.clash, "{i}");
+            assert!((d.dist - want.dist).abs() < 2e-8, "{i}: {} {}", d.dist, want.dist);
+            sound(a, b, &d);
+            assert_eq!(distance(b, a).unwrap(), d.swapped());
+            seen += (d.clash == Clash::Apart) as usize;
+        }
+    }
+    assert!(seen > 60, "{seen}");
+}
+
+#[test]
+fn free_form_solids_side_by_side() {
+    let pairs = [
+        // Families of equally close places: walls about one axis, and parallel ones.
+        (
+            cylinder(&at(0.0, 0.0, 0.0), 1.0, 4.0),
+            subtract(
+                &block(&at(-3.0, -3.0, 1.0), vec3(6.0, 6.0, 1.0)),
+                &cylinder(&at(0.0, 0.0, 0.0), 1.5, 4.0),
+            )
+            .unwrap(),
+            0.5,
+        ),
+        (
+            sphere(&Frame::WORLD, 1.0),
+            subtract(&sphere(&Frame::WORLD, 3.0), &sphere(&Frame::WORLD, 2.0)).unwrap(),
+            1.0,
+        ),
+        (torus(&Frame::WORLD, 5.0, 1.0), torus(&at(0.0, 0.0, 4.0), 5.0, 1.0), 2.0),
+        (
+            block(&at(0.0, 0.0, 0.0), vec3(2.0, 2.0, 2.0)),
+            block(&at(0.5, 0.5, 3.0), vec3(2.0, 2.0, 2.0)),
+            1.0,
+        ),
+    ];
+    for (k, (a, b, want)) in pairs.iter().enumerate() {
+        let (a, b) = (to_nurbs(a).unwrap(), to_nurbs(b).unwrap());
+        let d = distance(&a, &b).unwrap();
+        assert!((d.dist - want).abs() < 2e-8, "{k}: {}", d.dist);
+        sound(&a, &b, &d);
+    }
+    // One wavy surface over the same one.
+    let (a, b) = (slab(1, Vec3::ZERO, 4.0), slab(1, vec3(0.0, 0.0, 23.0), 4.0));
+    let d = distance(&a, &b).unwrap();
+    let most = upper_bound(&a, &b);
+    assert!(d.dist <= most + 1e-9 && d.dist > 1.0, "{} {most}", d.dist);
+}
+
+#[test]
+fn wavy_slabs_are_not_closer_anywhere() {
+    let mut r = Rng::new(61);
+    for seed in 0..6 {
+        let a = slab(seed, Vec3::ZERO, 4.0);
+        let turn = Transform::rotate(
+            vec3(20.0, 20.0, 0.0),
+            vec3(1.0, 0.2 * r.unit(), 0.0),
+            0.3 * r.unit(),
+        );
+        let b = slab(seed + 10, vec3(10.0 * r.unit(), 5.0, 33.0), 4.0).transformed(&turn);
+        let ball = sphere(&at(15.0, 12.0 + seed as f64, 9.0), 2.0);
+        let ring = torus(&along(vec3(20.0, 20.0, 12.0), vec3(0.2, 0.3, 1.0)), 6.0, 1.0);
+        for b in [&b, &ball, &ring] {
+            let d = distance(&a, b).unwrap();
+            sound(&a, b, &d);
+            assert_eq!(distance(b, &a).unwrap(), d.swapped());
+            let most = upper_bound(&a, b);
+            assert!(d.dist <= most + 1e-9, "{seed}: {} {most}", d.dist);
+        }
+    }
+}
+
+/// The outlines close, lie in the plane and on the faces that they name.
+fn sound_section(b: &Body, s: &Section) {
+    let f = &s.frame;
+    assert!(s.outlines.first().is_none_or(|l| !l.hole));
+    for l in &s.outlines {
+        for (i, c) in l.curves.iter().enumerate() {
+            let next = &l.curves[(i + 1) % l.curves.len()];
+            assert!(c.ends()[1].dist(next.ends()[0]) < 2e-7, "{l:?}");
+            for k in [0.0, 0.31, 0.5, 0.83] {
+                let g = &c.geom;
+                let p = g.curve.eval(g.t0 + (g.t1 - g.t0) * k);
+                assert!((p - f.o).dot(f.z).abs() < 2e-7);
+                assert!(b.face(c.face).surface.dist(p).abs() < 2e-7);
+                assert!(b.chart(c.face).locate(p, 1e-6) != Loc::Out);
+            }
+        }
+    }
+}
+
+/// The derivative of the volume below the plane, from both parts of a split.
+fn slope(b: &Body, o: Point, n: Vec3) -> f64 {
+    let h = 1e-3;
+    let at = |k: f64| {
+        let p = split(b, o + n * (k * h), n).unwrap();
+        let (v, w) = (volume(&p.below), volume(&p.above));
+        assert!((v + w - volume(b)).abs() < 1e-9 * volume(b), "{v} {w}");
+        v
+    };
+    // Exact for cubics.
+    (at(0.5) - at(-0.5)) * (27.0 / 24.0 / h) - (at(1.5) - at(-1.5)) / (24.0 * h)
+}
+
+#[test]
+fn sections_have_the_area_that_the_volume_grows_by() {
+    let mut r = Rng::new(70);
+    for (name, b) in parts() {
+        let bb = b.bbox();
+        let mut seen = 0;
+        while seen < 5 {
+            let n = vec3(r.unit() - 0.5, r.unit() - 0.5, r.unit() - 0.5).unit();
+            let o = bb.center() + bb.size() * (0.6 * (r.unit() - 0.5));
+            let s = section(&b, o, n * 3.0).unwrap_or_else(|e| panic!("{name}: {e}"));
+            sound_section(&b, &s);
+            let want = slope(&b, o, n);
+            assert!((s.area - want).abs() < 2e-5 * (1.0 + want), "{name}: {} {want}", s.area);
+            // The other way round it is the same.
+            let back = section(&b, o, -n).unwrap();
+            assert!((back.area - s.area).abs() < 1e-9, "{name}: {} {}", back.area, s.area);
+            assert_eq!(back.outlines.len(), s.outlines.len());
+            // Extruded, it has the volume of a prism.
+            match s.profile() {
+                Ok(p) if !s.is_empty() => {
+                    assert!((p.area() - s.area).abs() < 1e-8 * (1.0 + s.area), "{name}");
+                    if let Ok(prism) = extrude(&p, n * 2.0) {
+                        assert!((volume(&prism) - 2.0 * s.area).abs() < 1e-8 * (1.0 + s.area));
+                    }
+                }
+                Ok(_) => unreachable!("an empty section is no profile"),
+                Err(RelateError::Curve(f)) => assert!(!b.face(f).surface.is_plane(), "{name}"),
+                Err(RelateError::Profile(ProfileError::Empty)) => assert!(s.is_empty()),
+                Err(e) => panic!("{name}: {e}"),
+            }
+            seen += !s.is_empty() as usize;
+        }
+    }
+}
+
+#[test]
+fn sections_of_simple_solids_have_known_areas_and_curves() {
+    let mut r = Rng::new(71);
+    for k in 0..5 {
+        let m = if k == 0 { Transform::IDENTITY } else { any_move(&mut r) };
+        let cut = |b: &Body, o: Vec3, n: Vec3| {
+            let b = b.transformed(&m);
+            let s = section(&b, m.point(o), m.dir(n)).unwrap();
+            sound_section(&b, &s);
+            s
+        };
+        let near =
+            |s: &Section, want: f64| assert!((s.area - want).abs() < 1e-9, "{} {want}", s.area);
+        let ring = torus(&Frame::WORLD, 5.0, 1.0);
+        // Across the ring and along it.
+        let s = cut(&ring, Vec3::ZERO, Vec3::X);
+        near(&s, 2.0 * PI);
+        assert_eq!(s.outlines.len(), 2);
+        let s = cut(&ring, Vec3::ZERO, Vec3::Z);
+        near(&s, 20.0 * PI);
+        assert!(s.outlines.len() == 2 && s.outlines[1].hole);
+        assert_eq!(extrude(&s.profile().unwrap(), m.dir(Vec3::Z)).unwrap().face_count(), 4);
+        near(
+            &cut(&cylinder(&Frame::WORLD, 2.0, 10.0), vec3(0.0, 0.0, 5.0), vec3(0.6, 0.0, 0.8)),
+            4.0 * PI / 0.8,
+        );
+        near(&cut(&sphere(&Frame::WORLD, 2.0), vec3(1.0, 1.0, 0.0), vec3(1.0, 1.0, 0.0)), 2.0 * PI);
+        let spike = cone(&Frame::WORLD, 1.0, 0.0, 2.0);
+        near(&cut(&spike, Vec3::ZERO, Vec3::X), 2.0);
+        // A parabola: two thirds of its box.
+        let steep = vec3(2.0, 0.0, 1.0);
+        let s = cut(&spike, Vec3::ZERO, steep);
+        near(&s, 2.0 / 3.0 * 2.0 * (0.25f64 + 1.0).sqrt());
+        assert!(matches!(s.profile(), Err(RelateError::Curve(_))));
+    }
+}
+
+/// Planes in faces, along edges and through corners.
+#[test]
+fn planes_in_special_places_cut_what_is_right_below() {
+    let cube = block(&Frame::WORLD, vec3(2.0, 2.0, 2.0));
+    let steps = union(
+        &block(&Frame::WORLD, vec3(4.0, 2.0, 1.0)),
+        &block(&Frame::WORLD, vec3(1.0, 2.0, 2.0)),
+    )
+    .unwrap();
+    let mut r = Rng::new(72);
+    for k in 0..5 {
+        let m = if k == 0 { Transform::IDENTITY } else { any_move(&mut r) };
+        let cut = |b: &Body, o: Vec3, n: Vec3, want: f64| {
+            let b = b.transformed(&m);
+            let s = section(&b, m.point(o), m.dir(n)).unwrap();
+            sound_section(&b, &s);
+            assert!((s.area - want).abs() < 1e-6, "{k}: {} and not {want}", s.area);
+            assert_eq!(s.is_empty(), want == 0.0);
+            if want > 0.0 {
+                assert!((s.profile().unwrap().area() - want).abs() < 1e-6);
+            }
+            let p = split(&b, m.point(o), m.dir(n)).unwrap();
+            for x in [&p.below, &p.above] {
+                check(x, 1e-6).unwrap();
+            }
+            assert!((volume(&p.below) + volume(&p.above) - volume(&b)).abs() < 1e-6);
+            s
+        };
+        let up = Vec3::Z;
+        // In the top and the bottom, seen from both sides.
+        let top = cut(&cube, vec3(0.0, 0.0, 2.0), up, 4.0);
+        assert!(
+            top.outlines[0]
+                .curves
+                .iter()
+                .all(|c| cube.face(c.face).surface.normal(Vec3::ZERO).z == 0.0)
+        );
+        cut(&cube, vec3(0.0, 0.0, 2.0), -up, 0.0);
+        cut(&cube, Vec3::ZERO, up, 0.0);
+        cut(&cube, Vec3::ZERO, -up, 4.0);
+        // Off by less than the tolerance.
+        cut(&cube, vec3(0.0, 0.0, 2.0 + 0.4e-7), up, 4.0);
+        // Along two edges, touching one edge, and touching a corner.
+        cut(&cube, Vec3::ZERO, vec3(1.0, -1.0, 0.0), 32f64.sqrt());
+        cut(&cube, vec3(2.0, 2.0, 0.0), vec3(1.0, 1.0, 0.0), 0.0);
+        cut(&cube, vec3(2.0, 2.0, 2.0), vec3(1.0, 1.0, 1.0), 0.0);
+        // Through three corners, and through an edge and across.
+        cut(&cube, vec3(2.0, 0.0, 0.0), vec3(1.0, 1.0, 1.0), 12f64.sqrt());
+        cut(&cube, vec3(0.0, 0.0, 1.0), vec3(1.0, 0.0, 2.0), 20f64.sqrt());
+        // In the lower step: the part under the upper step belongs to it from below.
+        cut(&steps, vec3(0.0, 0.0, 1.0), up, 8.0);
+        cut(&steps, vec3(0.0, 0.0, 1.0), -up, 2.0);
+        // Two rods side by side that touch: the outlines meet in one point.
+        let mut two = cylinder(&at(0.0, 0.0, 0.0), 1.0, 2.0);
+        two.append(&cylinder(&at(2.0, 0.0, 0.0), 1.0, 2.0));
+        let s = cut(&two, vec3(0.0, 0.0, 2.0), -up, 0.0);
+        assert!(s.is_empty());
+        // Through the tip of a cone, along its wall, and through the tip only.
+        let spike = cone(&Frame::WORLD, 1.0, 0.0, 2.0);
+        cut(&spike, vec3(0.0, 0.0, 2.0), vec3(1.0, 0.0, 0.0), 2.0);
+        cut(&spike, vec3(0.0, 0.0, 2.0), vec3(2.0, 0.0, 1.0), 0.0);
+        cut(&spike, vec3(0.0, 0.0, 2.0), up, 0.0);
+        // Touching a ball, a rod and a ring, and lying on the ring.
+        cut(&sphere(&Frame::WORLD, 1.0), vec3(0.0, 0.0, 1.0), up, 0.0);
+        cut(&cylinder(&Frame::WORLD, 1.0, 3.0), vec3(1.0, 0.0, 0.0), Vec3::X, 0.0);
+        cut(&torus(&Frame::WORLD, 5.0, 1.0), vec3(0.0, 0.0, 1.0), up, 0.0);
+    }
+}
+
+#[test]
+fn sections_refuse_bad_planes_and_bodies() {
+    let cube = block(&Frame::WORLD, vec3(2.0, 2.0, 2.0));
+    let err = |b: &Body, o: Vec3, n: Vec3| {
+        let e = split(b, o, n).map(|_| ()).unwrap_err();
+        assert_eq!(section(b, o, n).map(|_| ()).unwrap_err(), e);
+        assert!(!e.to_string().is_empty());
+        e
+    };
+    assert_eq!(err(&cube, Vec3::ZERO, Vec3::ZERO), RelateError::NoNormal);
+    assert_eq!(err(&cube, Vec3::ZERO, vec3(f64::NAN, 0.0, 1.0)), RelateError::BadNumber);
+    assert_eq!(err(&cube, vec3(f64::INFINITY, 0.0, 0.0), Vec3::Z), RelateError::BadNumber);
+    assert_eq!(err(&Body::new(), Vec3::ZERO, Vec3::Z), RelateError::Empty);
+    let far = block(&at(0.0, 0.0, 3e7), vec3(1.0, 1.0, 1.0));
+    assert_eq!(err(&far, Vec3::ZERO, Vec3::Z), RelateError::TooFar);
+    // A plane far away misses, however far, and a normal can have any length.
+    assert!(section(&cube, vec3(0.0, 0.0, 1e300), Vec3::Z).unwrap().is_empty());
+    assert!(
+        (section(&cube, vec3(0.0, 0.0, 1.0), Vec3::Z * 1e200).unwrap().area - 4.0).abs() < 1e-12
+    );
+    // Close to the end of the reach.
+    let edge = block(&at(9.9e6, 9.9e6, -9.9e6), vec3(5.0, 4.0, 3.0));
+    let s = section(&edge, vec3(0.0, 0.0, -9.9e6 + 1.0), Vec3::Z).unwrap();
+    assert!((s.area - 20.0).abs() < 1e-6, "{}", s.area);
+}
+
+#[test]
+fn sections_of_free_form_solids() {
+    let b = slab(3, Vec3::ZERO, 4.0);
+    for (o, n) in [
+        (vec3(20.0, 20.0, 0.0), Vec3::Z),
+        (vec3(20.0, 20.0, 0.0), vec3(1.0, 0.3, 0.1)),
+        (vec3(20.0, 20.0, -10.0), Vec3::Z),
+    ] {
+        let s = section(&b, o, n).unwrap();
+        sound_section(&b, &s);
+        let want = slope(&b, o, n.unit());
+        assert!((s.area - want).abs() < 1e-4 * (1.0 + want), "{} {want}", s.area);
+    }
+}
+
+/// Far from the origin and at any size the answers are the same, up to what is left
+/// of the digits there.
+#[test]
+fn place_and_size_make_no_difference() {
+    let mut r = Rng::new(62);
+    for _ in 0..60 {
+        let (a, b) = (solid(&mut r, 9.0), solid(&mut r, 9.0));
+        let d = distance(&a, &b).unwrap();
+        let far = Transform::translate(vec3(9e6, -8e6, 7e6)).after(&any_move(&mut r));
+        let e = distance(&a.transformed(&far), &b.transformed(&far)).unwrap();
+        assert!((d.dist - e.dist).abs() < 5e-8, "{} {}", d.dist, e.dist);
+        for k in [1e-3, 1e4] {
+            let grow = Transform::scale(Vec3::ZERO, k);
+            let e = distance(&a.transformed(&grow), &b.transformed(&grow)).unwrap();
+            assert!(
+                (d.dist * k - e.dist).abs() < 1e-11 * k.max(1.0),
+                "{k}: {} {}",
+                d.dist * k,
+                e.dist
+            );
+        }
+    }
+}
+
+/// Free-form copies of solids on a grid, where walls lie in line and axes meet.
+#[test]
+fn free_form_copies_on_a_grid() {
+    let mut r = Rng::new(63);
+    let mut seen = 0;
+    for i in 0..60 {
+        let mut n = |k: f64| (k * r.unit()).floor();
+        let mut one = |far: f64| {
+            let axis = [Vec3::X, Vec3::Y, Vec3::Z][n(3.0) as usize];
+            let f = Frame::from_zx(
+                vec3(n(3.0) + far, n(3.0), n(3.0)),
+                axis,
+                vec3(axis.z, axis.x, axis.y),
+            );
+            let (a, b, c) = (1.0 + n(2.0), 1.0 + n(3.0), 1.0 + n(3.0));
+            match n(6.0) as u32 {
+                0 => block(&f, vec3(a, b, c)),
+                1 | 2 => cylinder(&f, a, b),
+                3 => sphere(&f, a),
+                4 => cone(&f, a, 0.0, b),
+                _ => torus(&f, 1.0 + a, 1.0),
+            }
+        };
+        let (a, b) = (one(0.0), one(8.0));
+        let want = distance(&a, &b).unwrap();
+        let d = distance(&to_nurbs(&a).unwrap(), &to_nurbs(&b).unwrap());
+        let d = d.unwrap_or_else(|e| panic!("{i}: {e}"));
+        assert!(
+            d.clash == want.clash && (d.dist - want.dist).abs() < 2e-8,
+            "{i}: {} {}",
+            d.dist,
+            want.dist
+        );
+        seen += (d.clash == Clash::Apart) as usize;
+    }
+    assert!(seen > 40, "{seen}");
+}

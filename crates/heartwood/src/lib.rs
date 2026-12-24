@@ -13,6 +13,7 @@ pub mod mesh;
 mod par;
 pub mod primitives;
 pub mod query;
+pub mod relate;
 mod simd;
 pub mod sweep;
 pub mod topo;

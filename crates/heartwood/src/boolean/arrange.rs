@@ -39,6 +39,7 @@ pub type IdMap<K, V> = HashMap<K, V, BuildHasherDefault<IdHasher>>;
 pub const NONE: u32 = u32::MAX;
 
 /// A face of either body that may touch the other body.
+#[derive(Clone)]
 pub struct AFace<'a> {
     pub side: u8,
     pub id: FaceId,
@@ -73,6 +74,7 @@ impl AFace<'_> {
 }
 
 /// An edge of either body that may touch the other body.
+#[derive(Clone)]
 pub struct AEdge<'a> {
     pub side: u8,
     pub id: EdgeId,
@@ -111,6 +113,7 @@ pub struct PFin {
 
 /// A stretch of edge between two nodes. Coincident edges of both bodies share
 /// one piece.
+#[derive(Clone)]
 pub struct Piece {
     pub geom: Arc<EdgeGeom>,
     pub n: [u32; 2],
@@ -127,6 +130,7 @@ impl Piece {
     }
 }
 
+#[derive(Clone)]
 pub struct Arrangement<'a> {
     pub bodies: [&'a Body; 2],
     pub tol: f64,

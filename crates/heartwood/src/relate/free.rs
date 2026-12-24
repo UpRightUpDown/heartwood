@@ -1,0 +1,368 @@
+//! Least distances from free-form surfaces.
+//!
+//! The way between two closest places inside smooth shapes is square to both. The
+//! tree of a surface knows a box and a cone of normals for each of its cells, so most
+//! cells are ruled out by their distance or because none of their normals points
+//! towards the other shape. What is left are a few cells that are nearly flat. Over
+//! each of them the distance is a smooth function of the parameters, and the module
+//! `smooth` finds where it can be least.
+
+use super::smooth::{self, Gap, Grid, M, N, Settled, settle};
+use crate::geom::free::Cell;
+use crate::geom::{Free, Surface};
+use crate::math::poly::{Params as Turns, turning_points_of};
+use crate::math::{Aabb, Frame, Point, Vec2, Vec3, angle_diff, asin, sq, vec::vec2};
+use crate::topo::EdgeGeom;
+use smallvec::{SmallVec, smallvec};
+use std::cell::Cell as Limit;
+use std::f64::consts::PI;
+
+/// Ranges of the two parameters.
+pub(crate) type Ranges = ((f64, f64), (f64, f64));
+
+/// The part of a surface that holds a face.
+#[derive(Clone, Copy)]
+pub(crate) struct Part<'a> {
+    pub s: &'a Free,
+    pub range: Ranges,
+}
+
+type Cells<'a> = SmallVec<[(f64, &'a Cell); 16]>;
+
+/// Differences in direction that are left over from rounding.
+const SLACK: f64 = 1e-6;
+
+/// The angle between two lines.
+fn between_lines(a: Vec3, b: Vec3) -> f64 {
+    let x = a.angle(b);
+    x.min(PI - x)
+}
+
+fn middle(c: &Cell) -> Vec2 {
+    vec2(0.5 * (c.u.0 + c.u.1), 0.5 * (c.v.0 + c.v.1))
+}
+
+/// Whether a normal of the cell can point to or from a box.
+fn points_at(c: &Cell, b: &Aabb) -> bool {
+    let way = b.center() - c.bbox.center();
+    let (l, r) = (way.norm(), 0.5 * (b.diagonal() + c.bbox.diagonal()));
+    l <= r || between_lines(way, c.axis) <= c.spread + asin(r / l) + SLACK
+}
+
+impl<'a> Part<'a> {
+    fn holds(&self, c: &Cell) -> bool {
+        let (u, v) = self.range;
+        c.u.0 <= u.1 && c.u.1 >= u.0 && c.v.0 <= v.1 && c.v.1 >= v.0
+    }
+
+    /// The place closest to a point, downhill from another place.
+    pub fn near(&self, p: Point, from: Vec2) -> Vec2 {
+        self.s.surface().project(p, Some(from))
+    }
+
+    /// Goes back and forth between this part and another shape, starting next to two
+    /// places that are closest. `other` gives the point of that shape closest to one of
+    /// this part. The place found on the polynomials is off by a little, and this
+    /// brings it down to rounding.
+    pub fn refine(&self, mut at: Vec2, mut other: impl FnMut(Point) -> Point) -> [Point; 2] {
+        let mut p = self.s.eval(at);
+        let mut q = other(p);
+        for _ in 0..40 {
+            let next = self.near(q, at);
+            let (x, y) = (self.s.eval(next), other(self.s.eval(next)));
+            if !(x.dist2(y) < p.dist2(q) * (1.0 - 1e-15)) {
+                break;
+            }
+            (at, p, q) = (next, x, y);
+        }
+        [p, q]
+    }
+
+    /// The distance of a point from a place, positive on the side of the normal. It
+    /// does not jump where the closest place gets to the border of the surface.
+    fn gap(&self, p: Point, at: Vec2) -> f64 {
+        let (q, du, dv) = self.s.surface().d1(at.x, at.y);
+        let (w, mut n) = (p - q, du.cross(dv));
+        if self.in_pole(q) {
+            // The normals of all columns meet here. At the tip of a cone they differ, and
+            // only their middle tells the two sides apart.
+            let (u, _) = self.s.surface().domain();
+            let normal =
+                |k: i32| self.s.surface().normal(u.0 + (u.1 - u.0) * (k as f64 + 0.5) / 4.0, at.y);
+            n = (0..4).map(normal).fold(Vec3::ZERO, |a, b| a + b);
+        }
+        w.norm().copysign(w.dot(n))
+    }
+
+    /// Whether a point of the surface is in a pole, up to where the search for a closest
+    /// place stops.
+    fn in_pole(&self, q: Point) -> bool {
+        self.s.poles().iter().any(|x| x.p.dist2(q) < 1e-12)
+    }
+
+    /// The part of a cell that holds some of the face, and a little more on each side,
+    /// as its middle and half its size.
+    fn window(&self, c: &Cell) -> [(f64, f64); 2] {
+        let (u, v) = self.clip(c);
+        let around = |r: (f64, f64), cell: (f64, f64)| {
+            (0.5 * (r.0 + r.1), 0.5 * (r.1 - r.0) + 0.02 * (cell.1 - cell.0))
+        };
+        [around(u, c.u), around(v, c.v)]
+    }
+
+    /// Whether all of some places are beyond one side of a window, or in a pole. Poles
+    /// are looked at apart.
+    fn beyond(&self, at: &[Vec2], [u, v]: [(f64, f64); 2]) -> bool {
+        let s = self.s.surface();
+        let off = |x: f64, w: (f64, f64), closed: bool| {
+            // The short way round where the surface closes.
+            let d = if closed { angle_diff(x, w.0) } else { x - w.0 };
+            if d > w.1 {
+                1
+            } else if d < -w.1 {
+                -1
+            } else {
+                0
+            }
+        };
+        let side = |a: &Vec2| (off(a.x, u, s.closed_u()), off(a.y, v, s.closed_v()));
+        let first = side(&at[0]);
+        (first.0 != 0 && at.iter().all(|a| side(a).0 == first.0))
+            || (first.1 != 0 && at.iter().all(|a| side(a).1 == first.1))
+            || (!self.s.poles().is_empty() && at.iter().all(|&a| self.in_pole(self.s.eval(a))))
+    }
+
+    /// The part of a cell in the ranges that hold the face. What is beyond them can be
+    /// closer than any place of the face, and there is no point in looking at it.
+    fn clip(&self, c: &Cell) -> Ranges {
+        let cut = |r: (f64, f64), to: (f64, f64)| (r.0.max(to.0), r.1.min(to.1).max(r.0.max(to.0)));
+        (cut(c.u, self.range.0), cut(c.v, self.range.1))
+    }
+
+    /// The smallest cells for which all cells around them pass a test, with a key to
+    /// order them by.
+    fn cells(&self, test: impl Fn(&Cell) -> Option<f64>) -> Cells<'a> {
+        let mut out = Cells::new();
+        let mut todo: SmallVec<[&'a Cell; 32]> = smallvec![self.s.cells()];
+        while let Some(c) = todo.pop() {
+            let Some(key) = test(c).filter(|_| self.holds(c)) else { continue };
+            match self.s.halves(c) {
+                Some(two) => todo.extend(two),
+                None => out.push((key, c)),
+            }
+        }
+        out.sort_by(|x, y| x.0.total_cmp(&y.0));
+        out
+    }
+
+    /// Finds the places on this part where its distance from a point can be least.
+    pub fn from_point(&self, p: Point, limit: &Limit<f64>, emit: &mut dyn FnMut(Vec2)) -> bool {
+        let near = Aabb { min: p, max: p };
+        let cells = self.cells(|c| {
+            let d = c.bbox.dist2(p);
+            (d <= limit.get() && points_at(c, &near)).then_some(d)
+        });
+        let mut good = true;
+        for (d, c) in cells {
+            if d > limit.get() {
+                break;
+            }
+            let grid = |us: &[f64; M], vs: &[f64; M]| {
+                Some(self.points(us, vs).map(|r| r.map(|q| q.dist2(p))))
+            };
+            let at = |u: f64, v: f64| self.s.eval(vec2(u, v)).dist2(p);
+            let gap = Gap { grid: &grid, at: &at, square: &|x| x, signed: false };
+            good &= settle(&gap, self.clip(c), limit, &mut |u, v| emit(vec2(u, v))) != Settled::Not;
+        }
+        good
+    }
+
+    /// Finds the places on this part where its distance from a surface with a formula
+    /// can be least.
+    pub(super) fn from_surface(
+        &self,
+        o: &Surface,
+        limit: &Limit<f64>,
+        emit: &mut dyn FnMut(Vec2),
+    ) -> Settled {
+        let cells = self.cells(|c| {
+            // The distance changes no faster than the point moves.
+            let d = o.dist(c.bbox.center()).abs() - 0.5 * c.bbox.diagonal();
+            let d = d.max(0.0) * d.max(0.0);
+            (d <= limit.get()).then_some(d)
+        });
+        // The distance from an axis or a centre has a kink there, and its square has
+        // none.
+        let round = match o {
+            Surface::Cylinder { r, .. } | Surface::Sphere { r, .. } => Some(*r),
+            _ => None,
+        };
+        let f = |q: Point| if round.is_some() { o.implicit(q) } else { o.dist(q) };
+        let square = |x: f64| match round {
+            Some(r) => sq((r * r + 2.0 * r * x).max(0.0).sqrt() - r),
+            None => x * x,
+        };
+        let grid = |us: &[f64; M], vs: &[f64; M]| Some(self.points(us, vs).map(|r| r.map(f)));
+        let at = |u: f64, v: f64| f(self.s.eval(vec2(u, v)));
+        let gap = Gap { grid: &grid, at: &at, square: &square, signed: true };
+        let mut out = Settled::Clear;
+        for (d, c) in cells {
+            if d > limit.get() {
+                break;
+            }
+            out = out.and(settle(&gap, self.clip(c), limit, &mut |u, v| emit(vec2(u, v))));
+        }
+        out
+    }
+
+    /// The points for a row of each of the parameters.
+    fn points(&self, us: &[f64; M], vs: &[f64; M]) -> [[Point; M]; M] {
+        let mut p = [Vec3::ZERO; M * M];
+        self.s.surface().eval_grid(us, vs, &mut p);
+        std::array::from_fn(|i| std::array::from_fn(|j| p[i + j * M]))
+    }
+
+    /// Finds the parameters of an edge, and the places on this part, where the
+    /// distance between the two can be least.
+    pub fn from_edge(&self, g: &EdgeGeom, limit: &Limit<f64>, emit: &mut dyn FnMut(f64, Vec2)) {
+        let mut todo: Vec<(f64, f64)> =
+            smooth::pieces(g).windows(2).rev().map(|w| (w[0], w[1])).collect();
+        while let Some((t0, t1)) = todo.pop() {
+            let bb = g.curve.bbox(t0, t1);
+            let m = 0.5 * (t0 + t1);
+            let way = g.curve.tangent(m);
+            let turn = [t0, t1].map(|t| g.curve.tangent(t).angle(way));
+            let turn = 1.5 * turn[0].max(turn[1]);
+            let cells = self.cells(|c| {
+                let d = c.bbox.gap2(&bb);
+                // Square to the normal, up to how far both of them turn.
+                let square = between_lines(way, c.axis) + turn + c.spread + SLACK >= 0.5 * PI;
+                (d <= limit.get() && square && points_at(c, &bb)).then_some(d)
+            });
+            // A long piece passes many cells, and says little about where it does.
+            let size = cells.iter().map(|c| c.1.bbox.diagonal()).fold(0.0, f64::max);
+            if !cells.is_empty() && bb.diagonal() > 2.0 * size && t1 - t0 > 1e-3 * (g.t1 - g.t0) {
+                todo.extend([(m, t1), (t0, m)]);
+                continue;
+            }
+            for (d, c) in cells {
+                if d > limit.get() {
+                    break;
+                }
+                // Each cell is asked only for the places in it, so the search starts close
+                // to them.
+                let foot = |t: f64| self.near(g.curve.eval(t), middle(c));
+                let gap = |t: f64| self.gap(g.curve.eval(t), foot(t));
+                let least = gap(m).abs() - bb.diagonal();
+                let far = least > 0.0 && sq(least) > limit.get();
+                if far || self.beyond(&[t0, m, t1].map(foot), self.window(c)) {
+                    continue;
+                }
+                let mut turns = Turns::new();
+                turning_points_of(&gap, t0, t1, 0.1 * smooth::SAME, &mut turns);
+                turns.extend([t0, t1]);
+                turns.into_iter().for_each(|t| emit(t, foot(t)));
+            }
+        }
+    }
+
+    /// Finds the places on this part, and on the part of another free-form surface,
+    /// where the distance between the two can be least.
+    pub(super) fn from_free(
+        &self,
+        o: &Part,
+        limit: &Limit<f64>,
+        emit: &mut dyn FnMut(Vec2, Vec2),
+    ) -> Settled {
+        // Cells of this part, each with those of the other one that it can face.
+        let mut todo: Vec<(&Cell, SmallVec<[&Cell; 8]>)> =
+            vec![(self.s.cells(), smallvec![o.s.cells()])];
+        let mut found: Vec<(f64, &Cell, &Cell)> = Vec::new();
+        while let Some((c, others)) = todo.pop() {
+            if !self.holds(c) {
+                continue;
+            }
+            let halves = self.s.halves(c);
+            let mut near: SmallVec<[&Cell; 8]> = SmallVec::new();
+            let mut more = others;
+            while let Some(d) = more.pop() {
+                let gap = c.bbox.gap2(&d.bbox);
+                let faces = gap <= limit.get()
+                    && o.holds(d)
+                    && between_lines(c.axis, d.axis) <= c.spread + d.spread + SLACK
+                    && points_at(c, &d.bbox)
+                    && points_at(d, &c.bbox);
+                if !faces {
+                    continue;
+                }
+                match o.s.halves(d) {
+                    // Both get smaller together, down to the last cells.
+                    Some(two) if halves.is_none() || d.bbox.diagonal() > c.bbox.diagonal() => {
+                        more.extend(two)
+                    }
+                    _ => near.push(d),
+                }
+            }
+            if near.is_empty() {
+                continue;
+            }
+            match halves {
+                Some([x, y]) => {
+                    todo.push((x, near.clone()));
+                    todo.push((y, near));
+                }
+                None => found.extend(near.into_iter().map(|d| (c.bbox.gap2(&d.bbox), c, d))),
+            }
+        }
+        found.sort_by(|x, y| x.0.total_cmp(&y.0));
+        let mut out = Settled::Clear;
+        for (gap, c, d) in found {
+            if gap > limit.get() {
+                break;
+            }
+            // Only the places in this cell of the other surface. The others belong to
+            // the other cells.
+            let window = o.window(d);
+            let foot = |p: Point| o.near(p, middle(d));
+            let grid = |us: &[f64; M], vs: &[f64; M]| -> Option<Grid> {
+                let p = self.points(us, vs);
+                let at = p.map(|r| r.map(foot));
+                if o.beyond(at.as_flattened(), window) {
+                    return None;
+                }
+                let gaps: Grid =
+                    std::array::from_fn(|i| std::array::from_fn(|j| o.gap(p[i][j], at[i][j])));
+                // The search for a closest place can jump from one part of the surface to
+                // another. In a small piece no sample matters whose closest place is well
+                // outside of the cell, or that is too far away.
+                let size = 1.2 * p[0][0].dist(p[N][N]).max(p[0][N].dist(p[N][0]));
+                let far = limit.get().max(0.0).sqrt() + size;
+                let wide = window.map(|w| (w.0, 1.5 * w.1));
+                let idle =
+                    |i: usize, j: usize| gaps[i][j].abs() > far || o.beyond(&[at[i][j]], wide);
+                let small = size <= 0.1 * d.bbox.diagonal();
+                (!small || (0..M * M).any(|k| !idle(k / M, k % M))).then_some(gaps)
+            };
+            let at = |u: f64, v: f64| {
+                let p = self.s.eval(vec2(u, v));
+                o.gap(p, foot(p))
+            };
+            let gap = Gap { grid: &grid, at: &at, square: &|x| x * x, signed: true };
+            out = out.and(settle(&gap, self.clip(c), limit, &mut |u, v| {
+                let uv = vec2(u, v);
+                emit(uv, foot(self.s.eval(uv)))
+            }));
+        }
+        out
+    }
+}
+
+/// The plane that a free-form surface lies in, if it is flat. Solids from other
+/// systems have many of these.
+pub(super) fn plane_of(s: &Free) -> Option<Surface> {
+    let f = s.frame();
+    let mut net = s.surface().control_points().iter();
+    let flat =
+        net.all(|h| (Vec3 { x: h[0], y: h[1], z: h[2] } / h[3] - f.o).dot(f.z).abs() <= 1e-10);
+    flat.then(|| Surface::Plane(Frame { ..*f }))
+}
