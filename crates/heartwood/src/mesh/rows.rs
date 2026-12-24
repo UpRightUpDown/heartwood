@@ -27,20 +27,35 @@ pub struct Spot {
     pub n: Vec3,
 }
 
-/// Height of the surface over the middle of the chord between two places, seen
-/// from the normals there. Exact for circles, and right to fourth order in the
-/// length of the chord for all other shapes. Positive when the surface bends
-/// away from its outside.
+/// Heights of the surface over the chord between two places.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Arch {
+    /// In the middle. Positive when the surface bends away from its outside.
+    pub mid: f64,
+    /// The largest size anywhere, which is not in the middle when the surface
+    /// passes from one side of the chord to the other.
+    pub most: f64,
+}
+
+/// Heights over a chord, seen from the normals at its ends. Exact for circles,
+/// and right to fourth order in the length of the chord for all other shapes.
 #[inline]
-pub fn sag(a: &Spot, b: &Spot) -> f64 {
+pub fn arch(a: &Spot, b: &Spot) -> Arch {
     let e = b.p - a.p;
-    let k = 0.25 * e.dot(b.n - a.n);
+    let (s, t) = (e.dot(a.n), e.dot(b.n));
+    let k = 0.25 * (t - s);
     // Squared sine of the angle between the chord and the surface.
     let s2 = 4.0 * k * k / e.norm2().max(1e-300);
-    if s2 < 1e-6 {
+    let mid = if s2 < 1e-6 {
         0.5 * k
     } else {
         k / (1.0 + (1.0 - s2).max(0.0).sqrt())
+    };
+    // The cubic with these slopes, at one and at three quarters.
+    let side = (3.0 * t - 9.0 * s).abs().max((9.0 * t - 3.0 * s).abs()) / 64.0;
+    Arch {
+        mid,
+        most: mid.abs().max(side),
     }
 }
 
@@ -236,8 +251,8 @@ impl Levels {
 pub struct Pt {
     pub q: Vec2,
     pub spot: Spot,
-    /// Height of the surface over the edge.
-    sag: f64,
+    /// Heights of the surface over the edge.
+    arch: Arch,
     /// The corner for a point on the boundary.
     pub corner: u32,
     /// The point after this one on the outline of the part that is left out.
@@ -276,6 +291,19 @@ pub struct Tri {
     /// It has its edge along the row above, not along the one below.
     up: bool,
     pub keep: bool,
+    /// It looks about the same way as the surface.
+    flat: bool,
+}
+
+/// Whether a triangle looks in quite another direction than the surface at one
+/// of its corners.
+pub fn tilted(c: [&Spot; 3]) -> bool {
+    let n = (c[1].p - c[0].p).cross(c[2].p - c[0].p);
+    let least = 0.25 * n.norm2();
+    c.iter().any(|c| {
+        let up = n.dot(c.n);
+        up <= 0.0 || up * up < least
+    })
 }
 
 /// Triangles that follow each other from left to right.
@@ -407,7 +435,7 @@ impl Rows {
             let row = s.rows[r];
             for i in row.from..row.to {
                 let j = if i + 1 < row.to { i + 1 } else { row.from };
-                s.pts[i].sag = sag(&s.pts[i].spot, &s.pts[j].spot);
+                s.pts[i].arch = arch(&s.pts[i].spot, &s.pts[j].spot);
             }
         }
 
@@ -691,7 +719,7 @@ impl Rows {
             self.pts.push(Pt {
                 q: vec2(home(&l[i]), l[i].q.y),
                 spot: spots[i],
-                sag: 0.0,
+                arch: Arch::default(),
                 corner: i as u32,
                 next: NONE,
                 sides: 0,
@@ -765,37 +793,56 @@ impl Rows {
         let pts = &self.pts;
         let pt = |v: u32| &pts[v as usize];
         let (mut i, mut k) = (0, 0);
-        let mut side = sag(&pt(a[0].0).spot, &pt(b[0].0).spot);
+        let mut side = arch(&pt(a[0].0).spot, &pt(b[0].0).spot);
         // The price of joining two points: the height over the edge, and a
         // little for running at a slant.
         let price = |i: usize, k: usize, step: f64| {
-            let g = sag(&pt(a[i].0).spot, &pt(b[k].0).spot);
+            let g = arch(&pt(a[i].0).spot, &pt(b[k].0).spot);
             let slant = (a[i].1 - b[k].1) / step;
             let far = (slant.abs() - 2.0).max(0.0);
-            (g, g.abs() + limit * (0.03 * slant * slant + 100.0 * far))
+            (g, g.most + limit * (0.03 * slant * slant + 100.0 * far))
         };
         while i + 1 < a.len() || k + 1 < b.len() {
+            // The triangle with its edge along the lower or the upper row, and
+            // whether it looks about the same way as the surface.
+            let tri = |up: bool| {
+                let v = if up {
+                    [a[i].0, b[k + 1].0, b[k].0]
+                } else {
+                    [a[i].0, a[i + 1].0, b[k].0]
+                };
+                (v, !tilted(v.map(|v| &pt(v).spot)))
+            };
             let below = (i + 1 < a.len()).then(|| price(i + 1, k, a[i + 1].1 - a[i].1));
             let above = (k + 1 < b.len()).then(|| price(i, k + 1, b[k + 1].1 - b[k].1));
-            let up = match (below, above) {
+            let mut up = match (below, above) {
                 (Some(x), Some(y)) => y.1 < x.1,
                 (x, _) => x.is_none(),
             };
-            let (v, along, next) = if up {
-                let v = [a[i].0, b[k + 1].0, b[k].0];
-                (v, pt(b[k].0).sag, above.map_or(0.0, |x| x.0))
-            } else {
-                let v = [a[i].0, a[i + 1].0, b[k].0];
-                (v, pt(a[i].0).sag, below.map_or(0.0, |x| x.0))
+            let (mut v, mut flat) = tri(up);
+            if !flat && below.is_some() && above.is_some() {
+                let other = tri(!up);
+                if other.1 {
+                    up = !up;
+                    (v, flat) = other;
+                }
+            }
+            let along = pt(if up { b[k].0 } else { a[i].0 }).arch;
+            let next = if up { above } else { below }.map_or(side, |x| x.0);
+            // Where one of the rows ends first the other goes on alone. Edges
+            // across several steps tell too little about the surface.
+            let far = {
+                let (i, k) = (i + !up as usize, k + up as usize);
+                let step = |v: &[(u32, f64)], i: usize| {
+                    let i = i.clamp(1, (v.len() - 1).max(1));
+                    v.get(i).map_or(0.0, |x| x.1 - v[i - 1].1)
+                };
+                (a[i].1 - b[k].1).abs() > 2.5 * step(a, i).max(step(b, k))
             };
-            let worst = side.abs().max(along.abs()).max(next.abs());
-            let c = v.map(|v| &pt(v).spot);
-            let n = (c[1].p - c[0].p).cross(c[2].p - c[0].p);
-            let keep = worst <= limit
-                && peak([side, along, next]) <= limit
-                && n.dot(c[0].n) > 0.0
-                && n.dot(c[1].n) > 0.0
-                && n.dot(c[2].n) > 0.0
+            let keep = side.most.max(along.most).max(next.most) <= limit
+                && flat
+                && (!far || plan.lim.straight)
+                && peak([side.mid, along.mid, next.mid]) <= limit
                 && !(uneven && {
                     // Points of a boundary may be higher or lower than others.
                     let x = if up {
@@ -815,7 +862,12 @@ impl Rows {
                     });
                     orient2d(q[0], q[1], q[2]) <= 0.0
                 });
-            self.tris.push(Tri { v, up, keep });
+            self.tris.push(Tri {
+                v,
+                up,
+                keep,
+                flat,
+            });
             side = next;
             if up { k += 1 } else { i += 1 }
         }
@@ -851,14 +903,20 @@ impl Rows {
     /// the last row are joined to a pole. Points where the covered part would
     /// touch itself are given up.
     pub fn outline(&mut self, poles: [bool; 2]) -> Vec<Vec<u32>> {
+        // Around a triangle that is turned the wrong way the others are given
+        // up as well, since its own edges leave no room to do better.
+        for t in self.tris.iter().filter(|t| !t.flat) {
+            for v in t.v {
+                self.pts[v as usize].banned = true;
+            }
+        }
+        self.give_up();
         loop {
             self.cover(poles);
             if !self.trace() {
                 break;
             }
-            for t in &mut self.tris {
-                t.keep &= !t.v.iter().any(|&v| self.pts[v as usize].banned);
-            }
+            self.give_up();
         }
         let mut out = Vec::new();
         for i in 0..self.pts.len() {
@@ -873,6 +931,12 @@ impl Rows {
             }
         }
         out
+    }
+
+    fn give_up(&mut self) {
+        for t in &mut self.tris {
+            t.keep &= !t.v.iter().any(|&v| self.pts[v as usize].banned);
+        }
     }
 
     /// Notes for all edges along rows which sides are covered.
@@ -1013,7 +1077,7 @@ impl Eval {
                     p,
                     n: outward(srf, map, q, du, dv),
                 },
-                sag: 0.0,
+                arch: Arch::default(),
                 corner: NONE,
                 next: NONE,
                 sides: 0,

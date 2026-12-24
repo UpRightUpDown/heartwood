@@ -10,6 +10,10 @@ const NONE: u32 = u32::MAX;
 pub trait Skin {
     /// Signed distance from the surface to the middle of some corners.
     fn gap(&self, corners: &[u32]) -> f64;
+    /// Whether a triangle looks in quite another direction than the surface.
+    fn tilted(&self, _: [u32; 3]) -> bool {
+        false
+    }
     /// Takes note of a new corner.
     fn made(&mut self, q: Vec2);
     /// How lengths are measured between four corners, whose mean `y` is given:
@@ -196,6 +200,9 @@ impl<'a> Net<'a> {
     /// triangle. Returns false when it had to give up.
     pub fn refine(&mut self, limit: f64, skin: &mut impl Skin) -> bool {
         let mut budget = 40 * self.tris.len() + 4000;
+        // A boundary with long steps can force triangles to tilt, whatever is
+        // done inside.
+        let mut tilts = 2 * self.tris.len() + 100;
         for _ in 0..40 {
             let mut clean = true;
             let mut t = 0;
@@ -213,6 +220,14 @@ impl<'a> Net<'a> {
                     self.split_edge(worst.1)
                 } else if peak(g) > limit || skin.gap(&self.tris[t]).abs() > limit {
                     self.split_tri(t as u32)
+                } else if tilts > 0 && skin.tilted(self.tris[t]) {
+                    tilts -= 1;
+                    // The highest edge, however low it is.
+                    let inner = (0..3).filter(|&k| self.adj[3 * t + k] != NONE);
+                    match inner.max_by(|&i, &j| g[i].abs().total_cmp(&g[j].abs())) {
+                        Some(k) => self.split_edge((3 * t + k) as u32),
+                        None => self.split_tri(t as u32),
+                    }
                 } else {
                     t += 1;
                     continue;

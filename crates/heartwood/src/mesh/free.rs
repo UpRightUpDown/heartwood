@@ -9,13 +9,14 @@ use super::bend::{Bend, Bends, Map, Shape};
 use super::cut::{Corner, Loop, area2, cut, unroll, winding};
 use super::face::{Part, Shared, Work, around, arr, arr32, heights, level, steady, vec};
 use super::refine::{Net, Skin};
-use super::rows::{Levels, Limits, NONE, Plan, Rows, Spot, outward, sag};
-use super::triangulate::{Sweep, Tangled};
+use super::rows::{Levels, Limits, NONE, Plan, Rows, Spot, arch, outward, tilted};
+use super::triangulate::{Sweep, Tangled, orient2d};
 use crate::geom::free::Free;
 use crate::geom::nurbs::NurbsSurface;
 use crate::math::vec::vec2;
 use crate::math::{Point, Vec2, Vec3, angle_diff, sq};
 use crate::topo::Face;
+use std::f64::consts::TAU;
 
 /// Part of the chord height that points inside a face may use up. Heights come
 /// from estimates that are off by a little.
@@ -92,7 +93,6 @@ pub fn mesh_free(
     }
     let lim = sheet.limits(shape);
     let left = sheet.fill(&bends, &lim, loops)?;
-    if std::env::var("DBG").is_ok() { eprintln!("shape {shape:?} tris {} left {:?}", sheet.part.tris.len(), left.iter().map(|l| l.len()).collect::<Vec<_>>()); }
     if left.is_empty() {
         return Ok(true);
     }
@@ -668,37 +668,73 @@ impl<'a> Sheet<'a, '_> {
 
     /// Triangulates what the rows have left.
     fn rest(
-        mut self,
+        &mut self,
         bends: &Bends,
         lim: &Limits,
-        mut loops: Vec<Loop>,
+        loops: Vec<Loop>,
         sweep: &mut Sweep,
     ) -> Result<bool, Tangled> {
         let [cx, cy] = self.closed;
-        let levels = Levels::new(bends, lim, cy);
-        let step = |v: &[f64]| {
-            v.iter()
-                .map(|&y| levels.gap(bends, cy, y))
-                .fold(f64::INFINITY, f64::min)
+        let (mut regions, round) = regions(loops, self.closed);
+        if !round.is_empty() {
+            regions.push(if cx || cy {
+                self.cut_open(bends, lim, round)?
+            } else {
+                round
+            });
+        }
+        let mut upright = true;
+        let dbg = std::env::var("DBG").is_ok(); // DBGLINE
+        if dbg { eprintln!("tris {} regions {}", self.part.tris.len(), regions.len()); } // DBGLINE
+        for r in regions {
+            let before = self.part.tris.len(); // DBGLINE
+            let x = self.region(bends, lim, &r, sweep); // DBGLINE
+            if dbg && (!matches!(x, Ok(true)) || self.part.tris.len() - before > 500) { eprintln!("region {:?} loops, {:?}, {} tris; {:?}", r.iter().map(|l| (l.len(), area2(l))).collect::<Vec<_>>(), x.as_ref().ok(), self.part.tris.len() - before, r[0].iter().take(12).map(|c| c.q).collect::<Vec<_>>()); } // DBGLINE
+            upright &= x?;
+        }
+        Ok(upright)
+    }
+
+    /// Lays a region that goes round the surface out in the plane.
+    fn cut_open(
+        &mut self,
+        bends: &Bends,
+        lim: &Limits,
+        mut loops: Vec<Loop>,
+    ) -> Result<Vec<Loop>, Tangled> {
+        let [cx, cy] = self.closed;
+        // Steps along the cuts, for the place that needs the shortest.
+        let step = |axis: usize| {
+            let (nx, ny) = (bends.xs.len(), bends.ys.len());
+            let most = (0..nx * ny)
+                .map(|k| bends.node(k % nx, k / nx))
+                .map(|b| if axis == 0 { b.yy } else { b.xx })
+                .fold(0.0, f64::max);
+            (0.5 * lim.reach2 / most.max(1e-300)).sqrt()
         };
         if cx {
-            let dy = step(&bends.ys);
-            loops = cut(&loops, 0, cy, dy, &mut |q| self.make(q))?;
+            loops = cut(&loops, 0, cy, step(0), &mut |q| self.make(q))?;
         } else if cy {
             loops.iter_mut().for_each(|l| unroll(l, false, true));
         }
         if cy {
-            let widest = (0..bends.xs.len())
-                .flat_map(|i| (0..bends.ys.len()).map(move |j| (i, j)))
-                .map(|(i, j)| bends.node(i, j).xx)
-                .fold(0.0, f64::max);
-            let dx = (0.5 * lim.reach2 / widest.max(1e-300)).sqrt();
-            loops = cut(&loops, 1, false, dx, &mut |q| self.make(q))?;
+            loops = cut(&loops, 1, false, step(1), &mut |q| self.make(q))?;
         }
+        Ok(loops)
+    }
+
+    /// Triangulates a region in the plane.
+    fn region(
+        &mut self,
+        bends: &Bends,
+        lim: &Limits,
+        loops: &[Loop],
+        sweep: &mut Sweep,
+    ) -> Result<bool, Tangled> {
         let mut corners: Vec<Corner> = Vec::new();
         let mut q: Vec<Vec2> = Vec::new();
         sweep.clear();
-        for l in &loops {
+        for l in loops {
             let from = corners.len() as u32;
             corners.extend_from_slice(l);
             q.extend(l.iter().map(|c| c.q));
@@ -721,10 +757,7 @@ impl<'a> Sheet<'a, '_> {
             return Err(Tangled);
         }
         let FreeSkin {
-            mut sheet,
-            corners,
-            places,
-            ..
+            corners, places, ..
         } = skin;
         let mut upright = true;
         for t in &tris {
@@ -733,7 +766,7 @@ impl<'a> Sheet<'a, '_> {
             let long = c[0].p.dist2(c[1].p).max(c[1].p.dist2(c[2].p));
             let long = long.max(c[2].p.dist2(c[0].p));
             upright &= n.norm() <= 1e-10 * long || n.dot(c[0].n + c[1].n + c[2].n) > 0.0;
-            sheet.emit(t.map(|i| &corners[i as usize]));
+            self.emit(t.map(|i| &corners[i as usize]));
         }
         Ok(upright)
     }
@@ -769,6 +802,88 @@ impl<'a> Sheet<'a, '_> {
     }
 }
 
+/// Sorts loops into the regions that they bound: one for each loop with a
+/// region inside it, together with the holes there. Each region is laid out
+/// without jumps. The second list holds the loops of what is left, which goes
+/// round the surface.
+fn regions(loops: Vec<Loop>, closed: [bool; 2]) -> (Vec<Vec<Loop>>, Vec<Loop>) {
+    struct Outer {
+        area: f64,
+        lo: Vec2,
+        hi: Vec2,
+        loops: Vec<Loop>,
+    }
+    let (mut outer, mut holes, mut round) = (Vec::new(), Vec::new(), Vec::new());
+    for mut l in loops {
+        if (0..2).any(|k| closed[k] && winding(&l, k) != 0) {
+            round.push(l);
+            continue;
+        }
+        unroll(&mut l, closed[0], closed[1]);
+        let area = area2(&l);
+        if area > 0.0 {
+            let (mut lo, mut hi) = (l[0].q, l[0].q);
+            for c in &l {
+                lo = vec2(lo.x.min(c.q.x), lo.y.min(c.q.y));
+                hi = vec2(hi.x.max(c.q.x), hi.y.max(c.q.y));
+            }
+            outer.push(Outer {
+                area,
+                lo,
+                hi,
+                loops: vec![l],
+            });
+        } else {
+            holes.push(l);
+        }
+    }
+    for mut h in holes {
+        // The smallest loop that has the hole inside it, on some turn.
+        let mut best: Option<(f64, usize, Vec2)> = None;
+        for (i, o) in outer.iter().enumerate() {
+            if best.is_some_and(|b| b.0 <= o.area) {
+                continue;
+            }
+            let q = h[0].q;
+            let first = |k: bool, x: f64, lo: f64| if k { ((lo - x) / TAU).ceil() * TAU } else { 0.0 };
+            let from = vec2(first(closed[0], q.x, o.lo.x), first(closed[1], q.y, o.lo.y));
+            for k in 0..4 {
+                let turn = from + vec2((k % 2) as f64, (k / 2) as f64) * TAU;
+                if (k % 2 == 1 && !closed[0]) || (k / 2 == 1 && !closed[1]) {
+                    continue;
+                }
+                let p = q + turn;
+                let near = p.x >= o.lo.x && p.y >= o.lo.y && p.x <= o.hi.x && p.y <= o.hi.y;
+                if near && surrounds(&o.loops[0], p) {
+                    best = Some((o.area, i, turn));
+                    break;
+                }
+            }
+        }
+        match best {
+            Some((_, i, turn)) => {
+                h.iter_mut().for_each(|c| c.q += turn);
+                outer[i].loops.push(h);
+            }
+            None => round.push(h),
+        }
+    }
+    (outer.into_iter().map(|o| o.loops).collect(), round)
+}
+
+/// Whether a point is inside a loop in the plane.
+fn surrounds(l: &[Corner], p: Vec2) -> bool {
+    let mut inside = false;
+    for (i, c) in l.iter().enumerate() {
+        let (a, b) = (c.q, l[(i + 1) % l.len()].q);
+        if (a.y > p.y) != (b.y > p.y) {
+            let left = orient2d(a, b, p) > 0.0;
+            inside ^= left == (b.y > a.y);
+        }
+    }
+    inside
+}
+
 /// What is known about a corner.
 struct Place {
     spot: Spot,
@@ -779,7 +894,7 @@ struct Place {
 }
 
 struct FreeSkin<'a, 'b, 'c> {
-    sheet: Sheet<'a, 'b>,
+    sheet: &'c mut Sheet<'a, 'b>,
     bends: &'c Bends,
     corners: Vec<Corner>,
     places: Vec<Place>,
@@ -832,12 +947,12 @@ impl FreeSkin<'_, '_, '_> {
             (Some(_), _) => s.n = self.sheet.normal(p),
             _ => t.n = self.sheet.normal(q),
         }
-        let g = sag(&s, &t);
-        if g.abs() > self.limit {
-            return g;
+        let g = arch(&s, &t);
+        if g.most > self.limit {
+            return g.most;
         }
         let n = self.unsure(a, b);
-        let mut worst = g;
+        let mut worst = g.mid;
         for k in 1..=n {
             let k = k as f64 / (n + 1) as f64;
             let g = self.sheet.gap(s.p.lerp(t.p, k), p.lerp(q, k));
@@ -877,6 +992,13 @@ impl Skin for FreeSkin<'_, '_, '_> {
             }
         }
         worst
+    }
+
+    fn tilted(&self, t: [u32; 3]) -> bool {
+        let c = t.map(|i| &self.places[i as usize]);
+        // The normal at a pole depends on where one comes from.
+        let pole = c.iter().any(|c| c.pole.is_some());
+        !self.straight && !pole && tilted(c.map(|c| &c.spot))
     }
 
     fn made(&mut self, q: Vec2) {
