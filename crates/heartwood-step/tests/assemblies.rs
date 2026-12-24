@@ -5,10 +5,13 @@ mod common;
 use common::*;
 use heartwood::Body;
 use heartwood::mass::{mass, volume};
-use heartwood::math::Vec3;
-use heartwood::math::vec::vec3;
+use heartwood::math::vec::{vec2, vec3};
+use heartwood::math::{Frame, Transform, Vec3};
 use heartwood::primitives::*;
-use heartwood_step::{Import, WriteOptions, read, write};
+use heartwood_step::{
+    Assembly, Child, Import, Part, ReadOptions, Solid, Unit, WriteOptions, read, read_assembly,
+    write, write_assembly,
+};
 
 fn text(b: &Body) -> String {
     let mut out = Vec::new();
@@ -123,7 +126,7 @@ fn a_file_without_units_says_that_millimetres_are_assumed() {
     assert_eq!(alone.warnings[0].message, none);
 
     // One solid is in a representation in inches, and the other in none.
-    let two = [&b, &sphere(&heartwood::math::Frame::WORLD, 1.0)];
+    let two = [&b, &sphere(&Frame::WORLD, 1.0)];
     let mut out = Vec::new();
     write(&two, &WriteOptions::default(), &mut out).unwrap();
     let t = String::from_utf8(out).unwrap();
@@ -138,4 +141,209 @@ fn a_file_without_units_says_that_millimetres_are_assumed() {
     let m = &import.warnings[0].message;
     assert!(m.contains("1 solid is in no representation"), "{m}");
     assert!((volume(&import.bodies[0]) - 6000.0).abs() < 1e-6);
+}
+
+fn write_tree(a: &Assembly, unit: Unit) -> String {
+    let opts = WriteOptions { unit, ..Default::default() };
+    let mut out = Vec::new();
+    assert!(write_assembly(a, &opts, &mut out).unwrap().is_empty());
+    // For a look at it with other programs.
+    if let Ok(dir) = std::env::var("HEARTWOOD_SAMPLES") {
+        let name = std::thread::current().name().unwrap().to_string();
+        std::fs::write(format!("{dir}/{name}_{unit:?}.step"), &out).unwrap();
+    }
+    String::from_utf8(out).unwrap()
+}
+
+fn read_tree(t: &str) -> Assembly {
+    let (a, warnings) = read_assembly(t.as_bytes(), &ReadOptions::default()).unwrap();
+    assert!(warnings.is_empty(), "{warnings:?}");
+    a
+}
+
+fn solid(name: &str, body: Body) -> Solid {
+    Solid { body, name: name.into(), tolerance: 0.0 }
+}
+
+fn child(part: usize, name: &str, motion: Transform) -> Child {
+    Child { part, name: name.into(), motion }
+}
+
+fn close(a: &Transform, b: &Transform) -> bool {
+    let cols = a.cols.iter().zip(&b.cols).all(|(a, b)| a.dist(*b) < 1e-12);
+    cols && a.t.dist(b.t) < 1e-9 && (a.scale - b.scale).abs() < 1e-12
+}
+
+/// A bolt that is used in two sizes of group, and a plate under them.
+fn machine() -> Assembly {
+    let turn = Transform::rotate(vec3(1.0, 2.0, 3.0), vec3(1.0, 1.0, 0.3), 0.7);
+    let bolts = (0..100).map(|i| {
+        let to = Transform::translate(vec3(10.0 * i as f64, 0.0, 0.1));
+        child(0, &format!("Bolt {i}"), to.after(&turn))
+    });
+    Assembly {
+        solids: vec![
+            solid("Shaft", cylinder(&Frame::WORLD, 2.0, 9.0)),
+            solid("Head", block_between(vec3(-3.0, -3.0, 9.0), vec3(3.0, 3.0, 12.0))),
+            solid("", block_between(Vec3::ZERO, vec3(80.0, 50.0, 5.0))),
+        ],
+        parts: vec![
+            Part { name: "Bolt".into(), solids: vec![0, 1], children: vec![] },
+            Part { name: "Row's \\ Größe".into(), solids: vec![], children: bolts.collect() },
+            Part { name: "Plate".into(), solids: vec![2], children: vec![] },
+            Part {
+                name: "Machine".into(),
+                solids: vec![],
+                children: vec![
+                    child(2, "", Transform::IDENTITY),
+                    child(1, "Left", Transform::translate(vec3(0.0, 9.0, 5.0))),
+                    child(1, "Right", turn),
+                    child(0, "Spare", Transform::translate(vec3(0.0, 0.0, 99.0))),
+                ],
+            },
+        ],
+        roots: vec![3],
+    }
+}
+
+#[test]
+fn a_nested_assembly_keeps_its_names_its_tree_and_its_places() {
+    let a = machine();
+    for unit in [Unit::Millimetre, Unit::Centimetre, Unit::Metre, Unit::Inch] {
+        let t = write_tree(&a, unit);
+        assert_eq!(t.matches("=MANIFOLD_SOLID_BREP(").count(), 3, "each solid is there once");
+        assert_eq!(t.matches("=PRODUCT(").count(), 4);
+        let b = read_tree(&t);
+        assert_eq!((b.solids.len(), b.parts.len(), b.roots.len()), (3, 4, 1));
+        let mut todo = vec![(3, b.roots[0])];
+        while let Some((i, j)) = todo.pop() {
+            let (p, q) = (&a.parts[i], &b.parts[j]);
+            assert_eq!((&p.name, p.children.len()), (&q.name, q.children.len()));
+            for (&s, &t) in p.solids.iter().zip(&q.solids) {
+                assert_eq!(a.solids[s].name, b.solids[t].name);
+                same(&a.solids[s].body, &b.solids[t].body, 1e-7).unwrap();
+            }
+            for (c, d) in p.children.iter().zip(&q.children) {
+                assert_eq!(c.name, d.name);
+                assert!(close(&c.motion, &d.motion), "{:?} {:?}", c.motion, d.motion);
+                todo.push((c.part, d.part));
+            }
+        }
+        assert_eq!((a.count(), a.placed().len()), (403, 403));
+        assert_eq!((b.count(), b.placed().len()), (403, 403));
+        let import = get(&t);
+        assert_eq!(import.bodies.len(), 403);
+        assert_eq!(import.names[..3], ["Plate", "Shaft", "Head"]);
+    }
+}
+
+/// A STEP placement cannot change the size, so these need copies of the part.
+#[test]
+fn parts_in_other_sizes_and_mirrored_parts_keep_their_places() {
+    let corners = [vec2(1.0, 0.0), vec2(5.0, 1.0), vec2(1.0, 3.0)];
+    let bevel = prism(&Frame::from_z(vec3(1.0, 2.0, 3.0), vec3(0.3, 0.1, 1.0)), &corners, 7.0);
+    let turn = Transform::rotate(Vec3::ZERO, vec3(0.2, 1.0, 0.3), 1.1);
+    let mirror = Transform::mirror(vec3(3.0, 0.0, 0.0), vec3(1.0, 2.0, 0.5));
+    let twice = Transform::scale(vec3(1.0, 1.0, 1.0), 2.0);
+    let part = |name: &str, solids, children| Part { name: name.into(), solids, children };
+    let a = Assembly {
+        solids: vec![solid("Bevel", bevel), solid("Ball", sphere(&Frame::WORLD, 1.5))],
+        parts: vec![
+            part("Bevel", vec![0], vec![]),
+            // A part with a solid of its own and another part in it.
+            part("Pair", vec![1], vec![child(0, "a", turn), child(0, "b", mirror)]),
+            part(
+                "All",
+                vec![],
+                vec![
+                    child(1, "1", Transform::IDENTITY),
+                    child(1, "2", twice),
+                    child(1, "3", mirror.after(&turn)),
+                    child(1, "4", twice.after(&mirror)),
+                    child(1, "5", turn.after(&twice)),
+                ],
+            ),
+        ],
+        roots: vec![2],
+    };
+    let t = write_tree(&a, Unit::Millimetre);
+    // Four forms of each: in two sizes, and as a mirror image or not.
+    assert_eq!(t.matches("=MANIFOLD_SOLID_BREP(").count(), 8);
+    let b = read_tree(&t);
+    let (p, q) = (a.placed(), b.placed());
+    assert_eq!((p.len(), q.len()), (15, 15));
+    for (p, q) in p.iter().zip(&q) {
+        same(&a.body(p), &b.body(q), 1e-7).unwrap();
+        assert_eq!(a.name(p), b.name(q));
+    }
+}
+
+#[test]
+fn bodies_with_names_become_an_assembly() {
+    let (one, two) = (sphere(&Frame::WORLD, 1.0), block_between(Vec3::ZERO, vec3(1.0, 2.0, 3.0)));
+    let names = ["Ball", "Block", "Ball"];
+    let bodies = [&one, &two, &one];
+    let a = Assembly::of("Toys", names.into_iter().zip(bodies));
+    let t = write_tree(&a, Unit::Millimetre);
+    let b = read_tree(&t);
+    assert_eq!(b.parts[b.roots[0]].name, "Toys");
+    let import = get(&t);
+    assert_eq!(import.names, names);
+    // Two parts have the same name, but no two have the same id.
+    for id in ["'Ball','Ball'", "'Ball (2)','Ball'", "'Block','Block'", "'Toys','Toys'"] {
+        assert_eq!(t.matches(&format!("=PRODUCT({id},")).count(), 1, "{id}");
+    }
+    let alone = read_tree(&write_tree(&Assembly::of("Toys", [("Ball", &one)]), Unit::Inch));
+    assert_eq!((alone.parts.len(), alone.parts[0].name.as_str()), (1, "Ball"));
+    same(&one, &alone.solids[0].body, 1e-7).unwrap();
+    // Nothing at all is a file as well.
+    write_tree(&Assembly::of("Toys", []), Unit::Millimetre);
+}
+
+#[test]
+fn an_assembly_that_makes_no_sense_is_not_written() {
+    let ball = || vec![solid("", sphere(&Frame::WORLD, 1.0))];
+    let part = |solids, children| Part { name: String::new(), solids, children };
+    let still = Transform::IDENTITY;
+    let flat = Transform { scale: 0.0, ..still };
+    let gone = Transform { t: vec3(f64::NAN, 0.0, 0.0), ..still };
+    let wrong = [
+        (vec![part(vec![1], vec![])], vec![0]),
+        (vec![part(vec![0], vec![])], vec![1]),
+        (vec![part(vec![0], vec![child(0, "", still)])], vec![0]),
+        (vec![part(vec![], vec![child(1, "", still)]), part(vec![0], vec![])], vec![0]),
+        (vec![part(vec![0], vec![]), part(vec![], vec![child(0, "", flat)])], vec![1]),
+        (vec![part(vec![0], vec![]), part(vec![], vec![child(0, "", gone)])], vec![1]),
+    ];
+    for (parts, roots) in wrong {
+        let a = Assembly { solids: ball(), parts, roots };
+        write_assembly(&a, &WriteOptions::default(), std::io::sink()).unwrap_err();
+    }
+    // Each level places the one below in two sizes, and no two products of
+    // the sizes are the same.
+    let mut parts = vec![part(vec![0], vec![])];
+    for i in 0..40 {
+        let size = |s: f64| child(i, "", Transform::scale(Vec3::ZERO, s));
+        parts.push(part(vec![], vec![size(1.0 + 0.01 / (i + 1) as f64), size(0.99 - 1e-4 * i as f64)]));
+    }
+    let a = Assembly { solids: ball(), roots: vec![parts.len() - 1], parts };
+    let e = write_assembly(&a, &WriteOptions::default(), std::io::sink()).unwrap_err();
+    assert!(e.to_string().contains("too many sizes"), "{e}");
+}
+
+/// The names and the tree that OpenCASCADE wrote.
+#[test]
+fn an_assembly_of_opencascade_comes_with_its_tree() {
+    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/assembly.step");
+    let text = String::from_utf8(std::fs::read(path).unwrap()).unwrap();
+    let a = read_tree(&text);
+    assert_eq!((a.solids.len(), a.parts.len(), a.roots.len(), a.count()), (2, 5, 1, 3));
+    let top = &a.parts[a.roots[0]];
+    assert_eq!(top.name, "Open CASCADE STEP translator 8.0 8");
+    assert_eq!(top.children.len(), 2);
+    let b = read_tree(&write_tree(&a, Unit::Millimetre));
+    for (p, q) in a.placed().iter().zip(&b.placed()) {
+        same(&a.body(p), &b.body(q), 1e-7).unwrap();
+        assert_eq!(a.name(p), b.name(q));
+    }
 }

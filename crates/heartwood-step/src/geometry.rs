@@ -28,6 +28,8 @@ pub struct Geometry<'f, 'a> {
     pub length: f64,
     /// Radians in one unit of angle.
     pub angle: f64,
+    /// Bytes of the file that may still be read, for all solids together.
+    budget: &'f Cell<usize>,
     recent: Directions,
     /// The free-form surfaces read so far. Many faces can lie on one of them.
     patches: RefCell<HashMap<u64, Arc<NurbsSurface>>>,
@@ -53,20 +55,30 @@ pub enum SurfaceIn {
 }
 
 impl<'f, 'a> Geometry<'f, 'a> {
-    pub fn new(file: &'f File<'a>, length: f64, angle: f64) -> Self {
+    pub fn new(file: &'f File<'a>, length: f64, angle: f64, budget: &'f Cell<usize>) -> Self {
         let recent = std::array::from_fn(|_| Cell::new((u64::MAX, Vec3::ZERO)));
         Geometry {
             file,
             length,
             angle,
+            budget,
             recent,
             patches: RefCell::default(),
         }
     }
     pub fn get(&self, id: u64) -> Result<Entity> {
-        self.file.get(id).ok_or_else(|| {
-            crate::StepError::new(ErrorKind::Missing, 0, format!("#{id} does not exist"))
-        })
+        let Some(i) = self.file.position(id) else {
+            let m = format!("#{id} does not exist");
+            return Err(crate::StepError::new(ErrorKind::Missing, 0, m));
+        };
+        let (e, next) = (self.file.entities()[i], self.file.entities().get(i + 1));
+        let end = next.map_or(self.file.text().len(), |x| x.at);
+        self.budget.set(self.budget.get().saturating_sub(end - e.at));
+        if self.budget.get() == 0 {
+            let m = "the solids of this file use the same shapes again and again";
+            return Err(self.file.error(e, ErrorKind::Unsupported, m));
+        }
+        Ok(e)
     }
     fn wrong(&self, e: Entity, want: &str) -> crate::StepError {
         let name = match self.file.record(e) {

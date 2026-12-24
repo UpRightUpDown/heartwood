@@ -1,10 +1,10 @@
 //! Small files that ask for much time or memory.
 
 use heartwood::Body;
-use heartwood::math::Vec3;
-use heartwood::math::vec::vec3;
-use heartwood::primitives::block_between;
-use heartwood_step::{Import, read, write};
+use heartwood::math::vec::{vec2, vec3};
+use heartwood::math::{Frame, Vec3};
+use heartwood::primitives::{block_between, prism};
+use heartwood_step::{Assembly, Import, Warning, read, read_assembly, write};
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
@@ -44,11 +44,20 @@ static ALONE: Mutex<()> = Mutex::new(());
 
 /// Reads a file, which must take neither long nor more than `megabytes`.
 fn quick(t: &str, megabytes: usize) -> Import {
+    limited(t, megabytes, || read(t.as_bytes()).unwrap())
+}
+
+/// The same, with every solid once.
+fn quick_tree(t: &str, megabytes: usize) -> (Assembly, Vec<Warning>) {
+    limited(t, megabytes, || read_assembly(t.as_bytes(), &Default::default()).unwrap())
+}
+
+fn limited<T>(t: &str, megabytes: usize, f: impl FnOnce() -> T) -> T {
     let _alone = ALONE.lock();
     let before = LIVE.load(Relaxed);
     PEAK.store(before, Relaxed);
     let clock = Instant::now();
-    let import = read(t.as_bytes()).unwrap();
+    let import = f();
     let took = clock.elapsed();
     let used = (PEAK.load(Relaxed) - before) >> 20;
     assert!(took < Duration::from_secs(3), "{took:?}");
@@ -197,4 +206,99 @@ fn a_long_polyline_takes_time_with_its_length() {
     let import = quick(&zigzag(4000), 100);
     assert!(import.warnings.is_empty(), "{:?}", import.warnings);
     assert_eq!(import.bodies[0].face_count(), 5 + 4000);
+}
+
+/// The part that the file already has, as something to show.
+const PART: usize = usize::MAX;
+
+/// Adds representations that show others, all moved by one. `link` says which
+/// ones each of them shows.
+fn shown(t: &str, levels: usize, link: impl Fn(usize) -> Vec<usize>) -> String {
+    let part = find(t, "ADVANCED_BREP_SHAPE_REPRESENTATION(");
+    let units = t.split(&format!("#{part}=")).nth(1).unwrap();
+    let units = units.split(");").next().unwrap().rsplit(',').next().unwrap();
+    let mut lines = String::from(
+        "#90000=AXIS2_PLACEMENT_3D('',#90001,$,$);\n#90001=CARTESIAN_POINT('',(1.,0.,0.));\n",
+    );
+    for i in 0..levels {
+        let mut items = Vec::new();
+        for (k, to) in link(i).into_iter().enumerate() {
+            let id = 100_000 + 10 * i + 2 * k;
+            let to = if to == PART { part } else { 100_009 + 10 * to };
+            lines += &format!("#{id}=REPRESENTATION_MAP(#90000,#{to});\n");
+            lines += &format!("#{}=MAPPED_ITEM('',#{id},#90000);\n", id + 1);
+            items.push(format!("#{}", id + 1));
+        }
+        let (id, items) = (100_009 + 10 * i, items.join(","));
+        lines += &format!("#{id}=SHAPE_REPRESENTATION('',({items}),{units});\n");
+    }
+    more(t, &lines)
+}
+
+/// A disc with `n` sides.
+fn disc(n: usize) -> String {
+    let ring = (0..n).map(|i| std::f64::consts::TAU * i as f64 / n as f64);
+    let ring: Vec<_> = ring.map(|a| vec2(50.0 * a.cos(), 50.0 * a.sin())).collect();
+    text(&prism(&Frame::WORLD, &ring, 1.0))
+}
+
+#[test]
+fn many_places_of_a_solid_take_no_memory_until_somebody_asks() {
+    // 18 levels that each show the one below twice.
+    let t = shown(&disc(598), 18, |i| vec![if i == 0 { PART } else { i - 1 }; 2]);
+    let (a, warnings) = quick_tree(&t, 100);
+    assert!(warnings.is_empty(), "{warnings:?}");
+    assert_eq!((a.solids.len(), a.count(), a.placed().len()), (1, 1 << 18, 1 << 18));
+}
+
+#[test]
+fn places_beyond_all_reason_are_left_out() {
+    let t = text(&block_between(Vec3::ZERO, vec3(1.0, 1.0, 1.0)));
+    let level = |i: usize| vec![if i == 0 { PART } else { i - 1 }; 4];
+    let (a, warnings) = quick_tree(&shown(&t, 64, level), 30);
+    assert_eq!((a.count(), a.placed().len()), (u64::MAX, 1 << 18));
+    assert_eq!(warnings.len(), 1);
+    assert!(warnings[0].message.contains("only the first 262144 are used"), "{}", warnings[0]);
+    // Nothing is in any of the levels, so there is nothing to place.
+    let empty = |i: usize| if i == 0 { vec![] } else { vec![i - 1; 4] };
+    let (a, warnings) = quick_tree(&shown(&t, 64, empty), 30);
+    assert_eq!((a.parts.len(), a.count(), warnings.len()), (1, 1, 0));
+}
+
+#[test]
+fn parts_in_circles_and_in_long_chains_come_to_an_end() {
+    let t = text(&block_between(Vec3::ZERO, vec3(1.0, 1.0, 1.0)));
+    let n = 30_000;
+    let deep = "parts lie in each other more than 64 times; the parts under it are left where they were drawn";
+    let (a, warnings) = quick_tree(&shown(&t, n, |i| vec![i.wrapping_sub(1)]), 200);
+    assert_eq!(a.placed().len(), 1);
+    assert_eq!(warnings.len(), 1, "{:?}", &warnings[..2]);
+    assert_eq!(warnings[0].message, deep);
+    // The same with its ends joined.
+    let ring = |i: usize| if i == 0 { vec![PART, n - 1] } else { vec![i - 1] };
+    let (a, warnings) = quick_tree(&shown(&t, n, ring), 200);
+    assert_eq!(a.placed().len(), 1);
+    let circle = "a part lies in itself; this copy of the part is left out";
+    let all: Vec<_> = warnings.iter().map(|w| w.message.as_str()).collect();
+    assert_eq!(all, [circle]);
+    // A circle of three, and a part that shows itself.
+    let ring = |i: usize| if i == 0 { vec![PART, 2] } else { vec![i - 1] };
+    let (a, warnings) = quick_tree(&shown(&t, 3, ring), 10);
+    assert_eq!((a.roots.len(), a.placed().len(), warnings.len()), (1, 1, 1), "{warnings:?}");
+    let (a, _) = quick_tree(&shown(&t, 1, |_| vec![PART, 0]), 10);
+    assert_eq!((a.roots.len(), a.placed().len()), (1, 1));
+}
+
+#[test]
+fn solids_that_share_a_shell_are_not_read_without_end() {
+    let t = disc(500);
+    let shell = find(&t, "CLOSED_SHELL(");
+    let line = |i| format!("#{}=MANIFOLD_SOLID_BREP('',#{shell});\n", 100_000 + i);
+    let lines: String = (0..20_000).map(line).collect();
+    let (a, warnings) = quick_tree(&more(&t, &lines), 200);
+    assert!((2..200).contains(&a.solids.len()), "{}", a.solids.len());
+    let last = &warnings.last().unwrap().message;
+    let n = 20_001 - a.solids.len();
+    assert!(last.starts_with(&format!("{n} solids were left out")), "{last}");
+    assert!(warnings.len() < 4, "{:?}", &warnings[..4]);
 }

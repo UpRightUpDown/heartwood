@@ -56,9 +56,11 @@ mod shells;
 mod solid;
 mod sweep;
 mod trail;
+mod tree;
 mod verify;
 mod write;
 
-pub use assembly::{Import, ReadOptions, read, read_with};
+pub use assembly::{Import, ReadOptions, read, read_assembly, read_with};
 pub use error::{ErrorKind, StepError, Warning};
-pub use write::{Schema, WriteOptions, write};
+pub use tree::{Assembly, Child, MAX_FACES, Part, Placed, Solid};
+pub use write::{Schema, Unit, WriteOptions, write, write_assembly};
