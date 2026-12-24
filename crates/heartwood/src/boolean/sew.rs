@@ -238,7 +238,6 @@ impl Sew<'_> {
             if !merged && !healed {
                 let first = &mut self.fr.frags[r as usize];
                 let count = self.ar.bodies[first.side as usize].face(first.id).loops.len() as u32;
-                let old = std::mem::take(&mut first.old);
                 let charts = std::mem::take(&mut first.charts);
                 for (c, lc) in first.loops.iter().zip(charts) {
                     out.chains.push(if flip { (reversed(c), None) } else { (c.clone(), Some(lc)) });
@@ -246,7 +245,9 @@ impl Sew<'_> {
                 if first.whole {
                     out.old = (0..count).map(|index| Old { frag: r, index }).collect();
                 } else {
-                    out.old = old.into_iter().map(|index| Old { frag: r, index }).collect();
+                    // The list stays, as faces that come later look their neighbours
+                    // up in it.
+                    out.old = first.old.iter().map(|&index| Old { frag: r, index }).collect();
                 }
                 outs.push(out);
                 continue;
