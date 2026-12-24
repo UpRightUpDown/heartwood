@@ -41,6 +41,8 @@
 //! assert_eq!(import.bodies[0].face_count(), 3);
 //! ```
 
+#![cfg_attr(not(test), warn(clippy::disallowed_methods))]
+
 mod assembly;
 mod crease;
 mod edges;
