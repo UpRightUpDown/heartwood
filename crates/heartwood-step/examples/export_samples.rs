@@ -6,11 +6,20 @@
 mod common;
 
 use heartwood::math::Transform;
+use heartwood_step::{Schema, WriteOptions};
 
 fn main() -> std::io::Result<()> {
     let dir = std::env::args()
         .nth(1)
-        .expect("usage: export_samples <directory>");
+        .expect("usage: export_samples <directory> [ap242]");
+    let schema = match std::env::args().nth(2).as_deref() {
+        Some("ap242") => Schema::Ap242,
+        _ => Schema::Ap214,
+    };
+    let opts = WriteOptions {
+        schema,
+        ..Default::default()
+    };
     let mut rng = common::Rng(11);
     for (name, body, volume) in common::all() {
         for pose in 0..4 {
@@ -24,7 +33,7 @@ fn main() -> std::io::Result<()> {
                 format!("{:.12e}", v * t.scale.powi(3))
             });
             let file = std::fs::File::create(format!("{dir}/{name}, pose {pose} = {v}.step"))?;
-            for m in heartwood_step::write(&[&b], &Default::default(), file)? {
+            for m in heartwood_step::write(&[&b], &opts, file)? {
                 println!("{name}: {m}");
             }
         }
@@ -36,7 +45,7 @@ fn main() -> std::io::Result<()> {
         let import = heartwood_step::read(&text).expect("a readable file");
         let bodies: Vec<_> = import.bodies.iter().collect();
         let file = std::fs::File::create(format!("{dir}/imported {} = {}.step", w[0], w[3]))?;
-        for m in heartwood_step::write(&bodies, &Default::default(), file)? {
+        for m in heartwood_step::write(&bodies, &opts, file)? {
             println!("{}: {m}", w[0]);
         }
     }

@@ -318,16 +318,10 @@ fn a_faceted_solid_made_of_poly_loops() {
 fn a_shell_that_is_inside_out_is_turned_over() {
     let b = &all()[0].1;
     let t = text(b);
-    let turned = t
-        .replace(
-            "MANIFOLD_SOLID_BREP('',",
-            "MANIFOLD_SOLID_BREP('',#9001);\n#9001=ORIENTED_CLOSED_SHELL('',*,",
-        )
-        .replacen(
-            ");\n#9001=ORIENTED_CLOSED_SHELL('',*,",
-            ");\n#9001=ORIENTED_CLOSED_SHELL('',*,",
-            1,
-        );
+    let turned = t.replace(
+        "MANIFOLD_SOLID_BREP('',",
+        "MANIFOLD_SOLID_BREP('',#9001);\n#9001=ORIENTED_CLOSED_SHELL('',*,",
+    );
     let at = turned.find("ORIENTED_CLOSED_SHELL('',*,").unwrap();
     let end = at + turned[at..].find(");").unwrap();
     let turned = format!("{},.F.{}", &turned[..end], &turned[end..]);
