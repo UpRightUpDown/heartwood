@@ -8,11 +8,17 @@ use heartwood::math::{Frame, Vec3, vec::vec3};
 use heartwood::primitives;
 use heartwood::save::Writer;
 use heartwood_capi::args::*;
-use heartwood_capi::hw_free;
+use heartwood_capi::{hw_free, hw_last_error};
 use heartwood_capi::object::*;
 use heartwood_capi::types::*;
 use heartwood_capi::{file::*, measure::*};
+use std::ffi::CStr;
 use std::mem::MaybeUninit;
+
+fn last_error() -> String {
+    // SAFETY: the text stays until the next failure on this thread.
+    unsafe { CStr::from_ptr(hw_last_error()) }.to_str().unwrap().to_owned()
+}
 
 /// Files of Heartwood with some damage give an error or a body that can be asked about.
 #[test]
@@ -57,7 +63,7 @@ fn damaged_files_of_heartwood_never_crash() {
         let list = unsafe { List::new(data.as_ptr()) };
         let (status, import) = number::<HwImport>(|o| hw_import_read(list, data.len(), o));
         if status != HW_OK {
-            assert!([HW_ERROR_DAMAGED, HW_ERROR_NOT_FOUND].contains(&status), "{status}");
+            assert!([HW_ERROR_DAMAGED, HW_ERROR_NOT_FOUND].contains(&status), "{status}: {}", last_error());
             bad += 1;
             continue;
         }
