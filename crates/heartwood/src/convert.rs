@@ -48,7 +48,7 @@ pub fn to_nurbs_where(b: &Body, pick: impl Fn(FaceId) -> bool) -> Result<Body, C
         let geom = match curve(&e.geom) {
             Some(c) if e.uses.iter().any(|u| pick(u.face)) => {
                 let (t0, t1) = c.domain();
-                Arc::new(EdgeGeom::new(Curve::Nurbs(Arc::new(c)), t0, t1))
+                Arc::new(EdgeGeom::new(Curve::Nurbs(Arc::new(c)), t0, t1).with_gap(e.geom.gap))
             }
             _ => e.geom.clone(),
         };

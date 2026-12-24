@@ -2,10 +2,11 @@
 
 use super::arrange::{Arrangement, IdMap, NONE, Piece, find, pair_key};
 use super::label::Keep;
+use super::loose::{miss, widened};
 use super::split::{Chain, Frags, Halves, trace};
 use super::{BooleanError, Op};
 use crate::bvh::Index;
-use crate::geom::Curve;
+use crate::geom::{Curve, Surface};
 use crate::math::Vec3;
 use crate::par::{join, map, map_into};
 use crate::topo::{Body, Edge, EdgeGeom, EdgeId, Face, FaceId, Fin, Loop, LoopChart, VertId};
@@ -83,6 +84,9 @@ pub fn sew(ar: Arrangement, fr: Frags, keep: Keep, op: Op) -> Result<Body, Boole
     }
     let mut outs = s.merge_faces()?;
     s.merge_pieces(&mut outs);
+    if s.widens() {
+        s.widen_pieces(&mut outs);
+    }
     s.make_edges()?;
     s.build(outs)?;
     // Freeing the working data takes about as long as the new index.
@@ -207,6 +211,17 @@ impl Sew<'_> {
                 // Stays as it is.
                 continue;
             }
+            // Surfaces of faces that are flush can be a little apart. Then the
+            // largest face keeps its own, so that the least moves.
+            let size = |k: u32| {
+                let f = &self.fr.frags[k as usize];
+                self.ar.bodies[f.side as usize].face_bbox(f.id).diagonal()
+            };
+            let r = match self.ar.loose && merged {
+                true => list.iter().fold(r, |r, &k| if size(k) > size(r) { k } else { r }),
+                false => r,
+            };
+            let first = &self.fr.frags[r as usize];
             // A closed cut within one fragment can vanish as well.
             let healed = !merged && first.loops.iter().flatten().any(|h| self.gone[h.0 as usize]);
             let mut out =
@@ -437,7 +452,8 @@ impl Sew<'_> {
         if t1 <= t0 {
             return None;
         }
-        let geom = Arc::new(EdgeGeom::new(ga.curve.clone(), t0, t1));
+        let gap = ga.gap.max(gb.gap);
+        let geom = Arc::new(EdgeGeom::new(ga.curve.clone(), t0, t1).with_gap(gap));
         let src = [0, 1].map(|s| if a.src[s] == b.src[s] { a.src[s] } else { EdgeId::NONE });
         let piece = &mut self.ar.pieces[p as usize];
         piece.geom = geom;
@@ -468,6 +484,61 @@ impl Sew<'_> {
                 piece.geom = g.clone();
                 piece.whole[s] = e;
                 return;
+            }
+        }
+    }
+
+    /// Whether an edge can end up farther from its faces than an exact one.
+    fn widens(&self) -> bool {
+        self.ar.loose || self.ar.tol > crate::TOL
+    }
+
+    /// Notes how far a piece is from faces that it did not belong to before: the
+    /// face it was imprinted on, the faces of the other edge it stands for, and
+    /// faces that have become one with a face on nearly the same surface.
+    fn widen_pieces(&mut self, outs: &mut [Out]) {
+        // The fragment whose surface each fragment gets.
+        let mut rep: Vec<u32> = (0..self.fr.frags.len() as u32).collect();
+        for o in outs.iter() {
+            o.parts.iter().for_each(|&k| rep[k as usize] = o.rep);
+        }
+        let mut wide: IdMap<u32, ()> = Default::default();
+        for p in 0..self.uses.len() {
+            if self.gone[p] {
+                continue;
+            }
+            let piece = &self.ar.pieces[p];
+            // The body that the curve comes from.
+            let from = (0..2).find(|&s| piece.src[s].is_some());
+            let mut most = 0.0f64;
+            for u in self.uses[p].iter().filter(|u| u.fin != NONE) {
+                let fin = piece.fins[u.fin as usize];
+                let (f, r) = (&self.fr.frags[u.frag as usize], &self.fr.frags[rep[u.frag as usize] as usize]);
+                let new = from.is_some_and(|s| fin.inner || s != f.side as usize);
+                if new || (f.side, f.id) != (r.side, r.id) {
+                    let face = self.ar.bodies[r.side as usize].face(r.id);
+                    most = most.max(miss(&piece.geom, &face.surface));
+                }
+            }
+            if let Some(g) = widened(&piece.geom, most) {
+                self.ar.pieces[p].geom = g;
+                wide.insert(p as u32, ());
+            }
+        }
+        for (c, lc) in outs.iter_mut().flat_map(|o| &mut o.chains) {
+            if c.iter().any(|h| wide.contains_key(&h.0)) {
+                *lc = None;
+            }
+        }
+    }
+
+    /// The same for the edges of a loop that nothing touched, when its face takes
+    /// on the surface `s`.
+    fn widen_loop(&mut self, l: &Loop, s: &Surface) {
+        for fin in l.iter() {
+            let geom = &self.body.edge(fin.edge).geom;
+            if let Some(g) = widened(geom, miss(geom, s)) {
+                self.body.widen_edge(fin.edge, g);
             }
         }
     }
@@ -542,7 +613,7 @@ impl Sew<'_> {
             [1e-3, 3e-3, 0.01, 0.03, 0.1, 0.3].iter().find_map(|k| {
                 let at = |i: usize| list[i].3.surface.closest(m + list[i].4 * (k * len)) - m;
                 let gap = t.dot(at(x).cross(at(y))) / (k * len);
-                (gap.abs() > 5.0 * self.ar.tol).then_some(gap > 0.0)
+                (gap.abs() > 5.0 * self.ar.tol + piece.room).then_some(gap > 0.0)
             })
         };
         let mut order: SmallVec<[usize; 4]> = (0..n).collect();
@@ -578,13 +649,14 @@ impl Sew<'_> {
         let geom = self.ar.pieces[p].geom.clone();
         for (v, q) in [(v[0], geom.start()), (v[1], geom.end())] {
             if v.is_some() {
-                let d = self.body.vertex(v).p.dist(q);
+                let old = *self.body.vertex(v);
+                let d = old.p.dist(q);
                 // A sound result never needs this much.
-                if d > 100.0 * self.ar.tol.max(self.body.vertex(v).tol) {
+                if d > 100.0 * self.ar.slack.max(old.tol) {
                     return Err(BooleanError::Open);
                 }
-                if d > self.body.vertex(v).tol.max(0.1 * crate::TOL) {
-                    self.body.verts.get_mut(v.0).unwrap().tol = d * (1.0 + 1e-9);
+                if d > old.tol.max(0.1 * crate::TOL) {
+                    self.body.widen_vertex(v, d * (1.0 + 1e-9));
                 }
             }
         }
@@ -593,6 +665,9 @@ impl Sew<'_> {
             if old != v {
                 self.left.extend(old);
                 self.body.set_ends(known, v);
+            }
+            if geom.gap > self.body.edge(known).geom.gap {
+                self.body.widen_edge(known, geom);
             }
             return Ok(known);
         }
@@ -692,6 +767,18 @@ impl Sew<'_> {
                 let (side, id) = (f.side as usize, f.id);
                 let flip = self.keep[l.frag as usize] == Some(true);
                 let old = self.ar.bodies[side].face(id).loops[l.index as usize].clone();
+                if self.widens() && (f.side, id) != (rep_side, rep_id) {
+                    let mut v: Fins =
+                        old.iter().map(|&x| self.map_fin(side, x, l.frag, flip)).collect();
+                    if flip {
+                        v.reverse();
+                    }
+                    let new = Loop::from(&v[..]);
+                    let to = self.ar.bodies[rep_side as usize].face(rep_id);
+                    self.widen_loop(&new, &to.surface);
+                    loops.push(new);
+                    continue;
+                }
                 if side == 0 && self.based {
                     loops.push(old);
                     if holds && id == rep_id {

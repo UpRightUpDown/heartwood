@@ -178,13 +178,25 @@ pub struct EdgeGeom {
     pub curve: Curve,
     pub t0: f64,
     pub t1: f64,
+    /// How far the curve may be from the surfaces of the faces beside it. Zero
+    /// for an edge that is exact, as all edges are that the kernel makes.
+    pub gap: f64,
+    /// Holds everything within `gap` of the curve.
     pub bbox: Aabb,
 }
 
 impl EdgeGeom {
     pub fn new(curve: Curve, t0: f64, t1: f64) -> EdgeGeom {
         let bbox = curve.bbox(t0, t1);
-        EdgeGeom { curve, t0, t1, bbox }
+        EdgeGeom { curve, t0, t1, gap: 0.0, bbox }
+    }
+    /// The same edge, where the faces beside it may be up to `gap` away.
+    pub fn with_gap(mut self, gap: f64) -> EdgeGeom {
+        if gap != self.gap {
+            self.gap = gap;
+            self.bbox = self.curve.bbox(self.t0, self.t1).grow(gap);
+        }
+        self
     }
     pub fn start(&self) -> Point {
         self.curve.eval(self.t0)
@@ -285,7 +297,8 @@ impl Edge {
 #[derive(Clone, Copy, Debug)]
 pub struct Vertex {
     pub p: Point,
-    /// Radius of the ball in which the curves of the vertex meet.
+    /// Radius of the ball in which the curves of the vertex meet. A vertex where
+    /// they are off by less than [`TOL`](crate::TOL) counts as exact.
     pub tol: f64,
     /// How many ends of edges are here. Parts of a body that only touch can
     /// share a vertex, so the faces beside one edge do not show all of them.
@@ -335,6 +348,10 @@ pub struct Body {
     pub(crate) edges: Store<Edge>,
     pub(crate) verts: Store<Vertex>,
     pub(crate) index: crate::bvh::Index,
+    /// No edge has a larger gap and no vertex a larger radius, as far as they
+    /// count as loose. It stays when such an edge goes, so [`Body::gap`] can be
+    /// smaller. Zero for a body that has been exact all along.
+    pub(crate) loose: f64,
 }
 
 impl Body {
@@ -388,9 +405,32 @@ impl Body {
         self.add_vertex_tol(p, 0.0)
     }
     pub fn add_vertex_tol(&mut self, p: Point, tol: f64) -> VertId {
+        self.loosen(if tol > crate::TOL { tol } else { 0.0 });
         VertId(self.verts.push(Vertex { p, tol, ends: 0 }))
     }
+    fn loosen(&mut self, gap: f64) {
+        self.loose = self.loose.max(gap);
+    }
+    /// The largest gap of an edge or radius of a vertex: how far a curve of this
+    /// body may be from its faces, or from the point where it ends. It is about
+    /// zero for a body that was made here, and about the precision of the file
+    /// for one that was read.
+    pub fn gap(&self) -> f64 {
+        let edges = self.edges().map(|(_, e)| e.geom.gap);
+        self.vertices().map(|(_, v)| v.tol).chain(edges).fold(0.0, f64::max)
+    }
+    /// Lets a vertex reach as far as `tol`.
+    pub(crate) fn widen_vertex(&mut self, v: VertId, tol: f64) {
+        self.loosen(if tol > crate::TOL { tol } else { 0.0 });
+        self.verts.get_mut(v.0).expect("no such vertex").tol = tol;
+    }
+    /// Gives an edge the same curve with a larger gap.
+    pub(crate) fn widen_edge(&mut self, e: EdgeId, geom: Arc<EdgeGeom>) {
+        self.loosen(geom.gap);
+        self.edges.get_mut(e.0).expect("no such edge").geom = geom;
+    }
     pub fn add_edge(&mut self, geom: Arc<EdgeGeom>, v: [VertId; 2]) -> EdgeId {
+        self.loosen(geom.gap);
         self.count_ends(v, 1);
         EdgeId(self.edges.push(Edge { geom, v, uses: SmallVec::new() }))
     }
@@ -610,7 +650,8 @@ impl Body {
         let mut emap = vec![EdgeId::NONE; self.edges.capacity()];
         for (id, e) in self.edges() {
             let k = e.geom.curve.param_scale(t.scale);
-            let g = EdgeGeom::new(e.geom.curve.transformed(t), e.geom.t0 * k, e.geom.t1 * k);
+            let g = EdgeGeom::new(e.geom.curve.transformed(t), e.geom.t0 * k, e.geom.t1 * k)
+                .with_gap(e.geom.gap * t.scale);
             let v = e.v.map(|v| if v.is_none() { v } else { vmap[v.0 as usize] });
             emap[id.0 as usize] = out.add_edge(Arc::new(g), v);
         }

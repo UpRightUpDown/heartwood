@@ -1106,6 +1106,7 @@ impl Solid<'_, '_, '_> {
                                     curve: curve.clone(),
                                     t0: e.t0,
                                     t1: e.t1,
+                                    gap: 0.0,
                                     bbox,
                                 }
                             }

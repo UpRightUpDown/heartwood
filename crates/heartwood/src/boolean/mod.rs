@@ -22,6 +22,7 @@
 mod arrange;
 mod inside;
 mod label;
+mod loose;
 mod sew;
 mod split;
 

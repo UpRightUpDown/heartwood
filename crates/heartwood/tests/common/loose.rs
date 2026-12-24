@@ -3,12 +3,14 @@
 //! uses this, too.
 #![allow(dead_code)]
 
-use heartwood::audit::{Rng, closure};
-use heartwood::boolean::{Op, boolean, point_in_body, union_all};
-use heartwood::mass::{mass, reference_point};
+use heartwood::audit::Rng;
+use heartwood::boolean::{Op, boolean, union_all};
+use heartwood::mass::mass;
 use heartwood::math::{Frame, Transform, Vec3, vec::vec3};
 use heartwood::primitives::*;
-use heartwood::topo::{Body, Face, Fin};
+use heartwood::geom::Surface;
+use heartwood::topo::{Body, EdgeId, Face, Fin, Loop, VertId};
+use std::sync::Arc;
 
 /// A block of 40 x 30 x 20 with all edges rounded by 3, turned.
 pub fn rounded_block() -> Body {
@@ -47,6 +49,71 @@ pub fn shifted(b: &Body, off: f64, rng: &mut Rng) -> Body {
     out
 }
 
+/// The same body with edges that say how far they are from their faces.
+pub fn honest(b: &Body) -> Body {
+    let mut out = Body::new();
+    let verts: Vec<_> = b.vertices().map(|(id, v)| (id, out.add_vertex_tol(v.p, v.tol))).collect();
+    let vert = |v: VertId| verts.iter().find(|x| x.0 == v).map_or(VertId::NONE, |x| x.1);
+    let mut edges = Vec::new();
+    for (id, e) in b.edges() {
+        let g = &e.geom;
+        let at = |k: u32| g.curve.eval(g.t0 + (g.t1 - g.t0) * k as f64 / 16.0);
+        let off = |s: &Surface| (0..=16).map(|k| s.dist(at(k)).abs()).fold(0.0, f64::max);
+        let gap = e.uses.iter().map(|u| off(&b.face(u.face).surface)).fold(0.0, f64::max);
+        let g = (**g).clone().with_gap(if gap > 1e-8 { gap } else { 0.0 });
+        edges.push((id, out.add_edge(Arc::new(g), e.v.map(vert))));
+    }
+    for (_, f) in b.faces() {
+        let edge = |e: EdgeId| edges.iter().find(|x| x.0 == e).unwrap().1;
+        let fins = |l: &Loop| l.iter().map(|x| Fin { edge: edge(x.edge), fwd: x.fwd }).collect();
+        out.add_face(Face::new(f.surface.clone(), f.sense, f.loops.iter().map(fins).collect::<Vec<Vec<Fin>>>()));
+    }
+    out
+}
+
+/// A tool that shares faces with the block: a box between some of its sides, or
+/// a rod or ball that fits into one of its rounded edges and corners.
+pub fn flush_tool(kind: usize, rng: &mut Rng) -> Body {
+    let mut r = |a: f64, b: f64| a + (b - a) * rng.unit();
+    let size = [40.0, 30.0, 20.0];
+    // Between the sides on some axes, and anywhere on others.
+    let span = |i: usize, r: &mut dyn FnMut(f64, f64) -> f64| {
+        let (mut lo, mut hi) = (r(-2.0, 0.7 * size[i]), 0.0);
+        if r(0.0, 1.0) < 0.5 {
+            lo = 0.0;
+        }
+        hi += lo + r(1.0, size[i]);
+        if r(0.0, 1.0) < 0.5 { (lo, size[i].max(lo + 1.0)) } else { (lo, hi) }
+    };
+    let b = match kind {
+        0 => {
+            let s = [0, 1, 2].map(|i| span(i, &mut r));
+            block_between(vec3(s[0].0, s[1].0, s[2].0), vec3(s[0].1, s[1].1, s[2].1))
+        }
+        1 => {
+            // Along x, y or z, in one of the four rounded edges there.
+            let axis = r(0.0, 3.0) as usize;
+            let z = [Vec3::X, Vec3::Y, Vec3::Z][axis];
+            let at = |i: usize, r: &mut dyn FnMut(f64, f64) -> f64| {
+                if r(0.0, 1.0) < 0.5 { 3.0 } else { size[i] - 3.0 }
+            };
+            let mut o = [0.0; 3];
+            for (i, o) in o.iter_mut().enumerate() {
+                *o = if i == axis { r(-2.0, 0.5 * size[i]) } else { at(i, &mut r) };
+            }
+            cylinder(&Frame::from_z(vec3(o[0], o[1], o[2]), z), 3.0, r(1.0, 45.0))
+        }
+        _ => {
+            let at = |s: f64, r: &mut dyn FnMut(f64, f64) -> f64| {
+                if r(0.0, 1.0) < 0.5 { 3.0 } else { s - 3.0 }
+            };
+            let o = vec3(at(40.0, &mut r), at(30.0, &mut r), at(20.0, &mut r));
+            sphere(&Frame::from_z(o, Vec3::Z), 3.0)
+        }
+    };
+    b.transformed(&Transform::rotate(Vec3::ZERO, vec3(0.3, 0.5, 0.8).unit(), 0.7))
+}
+
 /// A rod, box, ball or cone somewhere at the block.
 pub fn tool(kind: usize, rng: &mut Rng) -> Body {
     let mut r = |a: f64, b: f64| a + (b - a) * rng.unit();
@@ -73,19 +140,5 @@ pub fn excess(exact: &Body, loose: &Body, got: &Body, tool: &Body, op: Op, off: 
     let base = |b: &Body| if op == Op::Intersect { 0.0 } else { mass(b).volume };
     let d = (mass(got).volume - base(loose)) - (mass(&want).volume - base(exact));
     let common = mass(&boolean(exact, tool, Op::Intersect).unwrap()).area;
-    // The volume of a body with gaps depends on the point it is measured from.
-    let moved = reference_point(got).dist(reference_point(loose));
-    // So the slits along the edges that the tool covers count, too: faces on
-    // both sides, each off by less than 2 `off`, seen from that point.
-    let about = reference_point(loose);
-    let slits: f64 = exact
-        .edges()
-        .map(|(_, e)| {
-            let g = &e.geom;
-            let points = (0..24).map(|k| g.curve.eval(g.t0 + (g.t1 - g.t0) * (k as f64 + 0.5) / 24.0));
-            let covered = points.filter(|&p| point_in_body(tool, p, 1e-9) == Some(true));
-            covered.map(|p| 4.0 * off * p.dist(about) / 3.0).sum::<f64>() * g.length_hint() / 24.0
-        })
-        .sum();
-    d.abs() - 2.0 * off * common - closure(loose).norm() * moved - slits
+    d.abs() - 2.0 * off * common
 }

@@ -7,6 +7,9 @@
 //! bodies that the call gets. The test also lists the calls on which the kernel
 //! panicked, but it only fails when the panic came from this crate.
 
+// `Fn` has an unstable method `call`, too. The one here is meant.
+#![allow(unstable_name_collisions)]
+
 use heartwood::audit::Rng;
 use heartwood_capi::args::*;
 use heartwood_capi::object::*;

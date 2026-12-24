@@ -206,10 +206,10 @@ fn split_face(ar: &Arrangement, f: usize) -> Result<SmallVec<[Frag; 1]>, Boolean
     let near_hole = |bb: &Aabb| match &holes {
         Some(t) => {
             let any = Cell::new(false);
-            t.visit(|b| !any.get() && b.grow(ar.tol).overlaps(bb), |_| any.set(true));
+            t.visit(|b| !any.get() && b.grow(ar.slack).overlaps(bb), |_| any.set(true));
             any.get()
         }
-        None => boxes.iter().any(|b| b.0.grow(ar.tol).overlaps(bb)),
+        None => boxes.iter().any(|b| b.0.grow(ar.slack).overlaps(bb)),
     };
     let mut frags: SmallVec<[Frag; 1]> =
         names.iter().map(|_| Frag { side: af.side, id: af.id, ..Default::default() }).collect();
@@ -279,6 +279,8 @@ fn drop_spurs(ar: &Arrangement, halves: &mut Halves, bounds: usize) {
 struct Ray {
     dir: Vec3,
     angle: f64,
+    /// How far from the node the piece ends.
+    miss: f64,
     piece: u32,
     end: u8,
     /// Half pieces that leave and enter the node here.
@@ -295,24 +297,33 @@ fn turn_normal(s: &Surface, sense: bool, p: Point, tol: f64) -> Vec3 {
     if sense { n } else { -n }
 }
 
-/// Direction in which a piece leaves its end.
-fn leaving(piece: &Piece, end: u8) -> Vec3 {
+/// The end of a piece, and the direction in which the piece leaves it.
+fn leaving(piece: &Piece, end: u8) -> (Point, Vec3) {
     let g = &piece.geom;
     let (t, sign) = if end == 0 { (g.t0, 1.0) } else { (g.t1, -1.0) };
     let (p, d) = g.curve.d1(t);
     let d = d * sign;
     let far = g.curve.eval(t + sign * 1e-3 * (g.t1 - g.t0)) - p;
     // The derivative fails where branches of a curve cross.
-    match (d.try_unit(), far.try_unit()) {
+    let d = match (d.try_unit(), far.try_unit()) {
         (Some(a), Some(b)) if a.dot(b) > 0.95 => a,
         (_, Some(b)) => b,
         (Some(a), None) => a,
         _ => Vec3::ZERO,
-    }
+    };
+    (p, d)
 }
 
-/// Lateral order of two rays that leave in nearly the same direction.
-fn turns_left(a: (&Piece, u8), b: (&Piece, u8), n: Vec3, tol: f64) -> Option<bool> {
+/// Lateral order of two rays that leave in nearly the same direction, where they
+/// are more than `tol` apart. They are laid together at their ends, or seen
+/// `from` a point.
+fn turns_left(
+    a: (&Piece, u8),
+    b: (&Piece, u8),
+    n: Vec3,
+    tol: f64,
+    from: Option<Point>,
+) -> Option<bool> {
     let la = a.0.geom.length_hint();
     let lb = b.0.geom.length_hint();
     let l = la.min(lb);
@@ -320,12 +331,12 @@ fn turns_left(a: (&Piece, u8), b: (&Piece, u8), n: Vec3, tol: f64) -> Option<boo
         let g = &x.0.geom;
         let dt = (g.t1 - g.t0) * k;
         let (t, u) = if x.1 == 0 { (g.t0, g.t0 + dt) } else { (g.t1, g.t1 - dt) };
-        g.curve.eval(u) - g.curve.eval(t)
+        g.curve.eval(u) - from.unwrap_or_else(|| g.curve.eval(t))
     };
     for k in [0.02, 0.1, 0.3, 0.6] {
         let (p, q) = (at(a, k * l / la), at(b, k * l / lb));
         let off = n.dot(p.cross(q)) / p.norm().max(1e-300);
-        if off.abs() > 10.0 * tol {
+        if off.abs() > tol {
             return Some(off > 0.0);
         }
     }
@@ -384,8 +395,9 @@ pub fn trace(
             let r = match known {
                 Some(r) => r,
                 None => {
-                    let dir = leaving(&pieces[p as usize], end);
-                    rays.push(Ray { dir, angle: 0.0, piece: p, end, out: NONE, into: NONE });
+                    let (q, dir) = leaving(&pieces[p as usize], end);
+                    let miss = nodes[node as usize].p.dist(q);
+                    rays.push(Ray { dir, angle: 0.0, miss, piece: p, end, out: NONE, into: NONE });
                     rays.last_mut().unwrap()
                 }
             };
@@ -395,14 +407,15 @@ pub fn trace(
                 r.into = h;
             }
         }
-        let n = turn_normal(surface, sense, nodes[node as usize].p, tol);
+        let room = here.iter().map(|e| pieces[e.1 as usize].room).fold(0.0, f64::max);
+        let n = turn_normal(surface, sense, nodes[node as usize].p, tol + room);
         let e1 = rays[0].dir.reject(n).try_unit().unwrap_or_else(|| n.any_perp());
         let e2 = n.cross(e1);
         for r in &mut rays {
             r.angle = crate::math::atan2(r.dir.dot(e2), r.dir.dot(e1));
         }
         rays.sort_by(|a, b| a.angle.total_cmp(&b.angle));
-        settle_ties(&mut rays, pieces, n, tol);
+        settle_ties(&mut rays, pieces, nodes[node as usize].p, n, tol);
         let m = rays.len();
         for k in 0..m {
             if rays[k].into != NONE {
@@ -439,18 +452,31 @@ pub fn trace(
     Some(loops)
 }
 
-/// Orders neighbours whose directions agree by where they go later.
-fn settle_ties(rays: &mut [Ray], pieces: &[Piece], n: Vec3, tol: f64) {
+/// Orders neighbours whose directions agree by where they go later. The curve
+/// that a face is cut along can miss the node at a loose edge. Then it is also a
+/// little turned, and the direction says less.
+fn settle_ties(rays: &mut [Ray], pieces: &[Piece], at: Point, n: Vec3, tol: f64) {
     let m = rays.len();
     for _ in 0..m {
         let mut swapped = false;
         for i in 0..m {
             let j = (i + 1) % m;
             let gap = crate::math::angle_diff(rays[j].angle, rays[i].angle);
-            if gap.abs() < 1e-3 && m > 1 {
+            let miss = rays[i].miss.max(rays[j].miss);
+            let misses = miss > 10.0 * tol;
+            if gap.abs() < if misses { 0.05 } else { 1e-3 } && m > 1 {
                 let a = (&pieces[rays[i].piece as usize], rays[i].end);
                 let b = (&pieces[rays[j].piece as usize], rays[j].end);
-                if turns_left(a, b, n, tol) == Some(false) {
+                let clear = 10.0 * tol + a.0.room.max(b.0.room);
+                let left = if misses {
+                    // Curves that cross beside the node are in order after that.
+                    // If they never get far apart, they run side by side.
+                    turns_left(a, b, n, clear + 2.0 * miss, Some(at))
+                        .or_else(|| turns_left(a, b, n, clear, Some(at)))
+                } else {
+                    turns_left(a, b, n, clear, None)
+                };
+                if left == Some(false) {
                     rays.swap(i, j);
                     swapped = true;
                 }
