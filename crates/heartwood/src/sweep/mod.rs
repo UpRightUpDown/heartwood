@@ -1,5 +1,5 @@
-//! Solids swept out by flat profiles: extruded, turned about an axis, or moved
-//! along a path.
+//! Solids swept out by flat profiles: extruded, turned about an axis, moved along
+//! a path, or drawn from one to the next.
 //!
 //! A [`Profile`] is drawn in the plane of a frame and checked once. Every sweep
 //! then writes its faces, edges and corners straight into a body, in time
@@ -9,17 +9,22 @@
 //! out planes, cylinders, cones, spheres and tori in most of these motions, and
 //! where they do not, and for all other curves, the face is a rational surface
 //! that is exact as well. The module `carrier` makes that choice. Only lines and
-//! arcs can be drafted so far.
+//! arcs can be drafted so far. A [`Loft`] passes exactly through its sections, and
+//! its walls are lines or cubic splines from one to the next.
 //!
 //! The results are as plain as those of booleans: no seams, one face for
 //! neighbours on one surface, and an edge wherever two different surfaces meet,
 //! even when they meet smoothly.
 
+mod align;
+mod apart;
 mod carrier;
 mod clash;
 mod contact;
 mod draw;
 mod extrude;
+mod grid;
+mod loft;
 mod patch;
 mod path;
 mod pipe;
@@ -27,6 +32,7 @@ mod profile;
 mod revolve;
 mod section;
 mod spline;
+mod strip;
 #[cfg(test)]
 mod tests;
 
@@ -37,6 +43,7 @@ use std::fmt;
 
 pub use draw::{Draw, Turn};
 pub use extrude::{extrude, extrude_between, extrude_drafted, extrude_symmetric};
+pub use loft::{Loft, LoftError};
 pub use patch::extrude_surface;
 pub use path::{Path, PathError};
 pub use pipe::pipe;
@@ -81,6 +88,8 @@ pub enum SweepError {
     Surface(FreeError),
     /// The path itself is at fault.
     Path(PathError),
+    /// There is no loft through the sections.
+    Loft(LoftError),
 }
 
 impl fmt::Display for Unsupported {
@@ -107,6 +116,7 @@ impl fmt::Display for SweepError {
             }
             SweepError::TooThin(s) => write!(f, "the ends of the sweep are too close at {s}"),
             SweepError::Path(e) => write!(f, "{e}"),
+            SweepError::Loft(e) => write!(f, "{e}"),
             SweepError::Surface(e) => write!(f, "{e}"),
         }
     }

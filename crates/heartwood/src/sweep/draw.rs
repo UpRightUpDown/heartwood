@@ -274,7 +274,8 @@ impl Draw {
         let Some(&first) = points.first() else {
             return self.fail(ProfileError::Empty);
         };
-        let mut all: Vec<Vec2> = points.iter().map(|&p| p.into()).collect();
+        let lift = |p: Vec2| vec3(p.x, p.y, 0.0);
+        let mut all: Vec<Point> = points.iter().map(|&p| lift(p.into())).collect();
         if all.len() > 1 && all[0] == all[all.len() - 1] {
             all.pop();
         }

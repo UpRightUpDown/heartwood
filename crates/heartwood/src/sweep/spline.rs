@@ -22,7 +22,7 @@ pub(super) type Net = SmallVec<[[f64; 3]; 6]>;
 
 /// Directions that differ by less than this are one direction. Faces take a
 /// surface for smooth up to about the same angle.
-const SMOOTH: f64 = 5e-7;
+pub(super) const SMOOTH: f64 = 5e-7;
 
 #[inline]
 pub(super) fn place(h: &[f64; 3]) -> Vec2 {
@@ -479,13 +479,13 @@ fn round(net: &Net, c: Vec2, r: f64) -> bool {
 
 /// The smooth closed curve through the points, of degree three. It runs evenly
 /// by the distance between them, and its second derivative does not jump.
-pub(super) fn through_closed(points: &[Vec2]) -> Result<NurbsCurve, NurbsError> {
+pub(super) fn through_closed(points: &[Point]) -> Result<NurbsCurve, NurbsError> {
     let n = points.len();
     if n < 3 {
         return Err(NurbsError::PointCount { needed: 3, got: n });
     }
     let at = |i: usize| points[i % n];
-    let h: Vec<f64> = (0..n).map(|i| dist(at(i), at(i + 1))).collect();
+    let h: Vec<f64> = (0..n).map(|i| at(i).dist(at(i + 1))).collect();
     let total: f64 = h.iter().sum();
     if !total.is_finite() {
         return Err(NurbsError::Geometry);
@@ -493,45 +493,44 @@ pub(super) fn through_closed(points: &[Vec2]) -> Result<NurbsCurve, NurbsError> 
     if h.iter().any(|&h| h <= 1e-13 * total) {
         return Err(NurbsError::Singular);
     }
-    // The slopes `m` at the points solve
-    //   m[i-1] / h[i-1] + 2 m[i] (1 / h[i-1] + 1 / h[i]) + m[i+1] / h[i] = r[i],
-    // a ring of equations with a strong diagonal.
-    let before = |i: usize| (i + n - 1) % n;
-    let r: Vec<Vec2> = (0..n)
-        .map(|i| {
-            let (g, k) = (h[before(i)], h[i]);
-            ((at(i) - at(before(i))) / (g * g) + (at(i + 1) - at(i)) / (k * k)) * 3.0
-        })
-        .collect();
-    let slopes = ring_solve(&h, &r);
+    let part = |f: fn(&Point) -> f64| ring_slopes(&h, &points.iter().map(f).collect::<Vec<_>>());
+    let (x, y, z) = (part(|p| p.x), part(|p| p.y), part(|p| p.z));
+    let slope = |i: usize| vec3(x[i], y[i], z[i]);
     let mut pts = vec![points[0]];
     let mut knots = vec![0.0; 4];
     let mut t = 0.0;
     for i in 0..n {
-        pts.push(at(i) + slopes[i] * (h[i] / 3.0));
-        pts.push(at(i + 1) - slopes[(i + 1) % n] * (h[i] / 3.0));
+        pts.push(at(i) + slope(i) * (h[i] / 3.0));
+        pts.push(at(i + 1) - slope((i + 1) % n) * (h[i] / 3.0));
         t += h[i];
         knots.extend([t; 2]);
     }
     pts.push(points[0]);
     knots.extend([t; 2]);
-    let pts = pts.iter().map(|p| vec3(p.x, p.y, 0.0)).collect();
     NurbsCurve::new(3, knots, pts, None)
 }
 
-/// Solves the ring of equations for the slopes of a closed curve: the first
-/// unknown is set apart, which leaves a plain chain for the others.
-fn ring_solve(h: &[f64], r: &[Vec2]) -> Vec<Vec2> {
+/// Slopes of the closed cubic spline through `y` with a smooth second derivative.
+/// The step from the last value back to the first is the last of `h`.
+///
+/// The slopes `m` solve
+/// `m[i-1] / h[i-1] + 2 m[i] (1 / h[i-1] + 1 / h[i]) + m[i+1] / h[i] = r[i]`, a
+/// ring of equations with a strong diagonal. The first unknown is set apart, which
+/// leaves a plain chain for the others.
+pub(super) fn ring_slopes(h: &[f64], y: &[f64]) -> Vec<f64> {
     let n = h.len();
-    let diag = |i: usize| 2.0 / h[(i + n - 1) % n] + 2.0 / h[i];
+    let before = |i: usize| (i + n - 1) % n;
+    let rise = |i: usize| (y[(i + 1) % n] - y[i]) / (h[i] * h[i]);
+    let r = |i: usize| 3.0 * (rise(before(i)) + rise(i));
+    let diag = |i: usize| 2.0 / h[before(i)] + 2.0 / h[i];
     // Others as `a[i] + b[i] m[0]`.
-    let (mut up, mut a, mut b) = (vec![0.0; n], vec![Vec2::default(); n], vec![0.0; n]);
+    let (mut up, mut a, mut b) = (vec![0.0; n], vec![0.0; n], vec![0.0; n]);
     for i in 1..n {
         let low = 1.0 / h[i - 1];
         let first = i == 1;
         let d = diag(i) - if first { 0.0 } else { low * up[i - 1] };
         up[i] = if i + 1 < n { 1.0 / h[i] / d } else { 0.0 };
-        a[i] = (r[i] - if first { Vec2::default() } else { a[i - 1] * low }) / d;
+        a[i] = (r(i) - if first { 0.0 } else { a[i - 1] * low }) / d;
         let mut own = if first { -low } else { -low * b[i - 1] };
         if i + 1 == n {
             own -= 1.0 / h[i];
@@ -539,12 +538,12 @@ fn ring_solve(h: &[f64], r: &[Vec2]) -> Vec<Vec2> {
         b[i] = own / d;
     }
     for i in (1..n - 1).rev() {
-        a[i] = a[i] - a[i + 1] * up[i];
+        a[i] -= a[i + 1] * up[i];
         b[i] -= b[i + 1] * up[i];
     }
     let (p, q) = (1.0 / h[n - 1], 1.0 / h[0]);
-    let m0 = (r[0] - a[n - 1] * p - a[1] * q) / (diag(0) + b[n - 1] * p + b[1] * q);
-    let mut out: Vec<Vec2> = (0..n).map(|i| a[i] + m0 * b[i]).collect();
+    let m0 = (r(0) - a[n - 1] * p - a[1] * q) / (diag(0) + b[n - 1] * p + b[1] * q);
+    let mut out: Vec<f64> = (0..n).map(|i| a[i] + m0 * b[i]).collect();
     out[0] = m0;
     out
 }

@@ -1,4 +1,5 @@
 mod free;
+mod loft;
 
 use super::*;
 use crate::audit::{Rng, audit_body, audit_boolean};
