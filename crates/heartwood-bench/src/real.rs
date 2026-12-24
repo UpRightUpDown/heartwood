@@ -155,6 +155,12 @@ fn axes(size: Vec3) -> [Vec3; 3] {
     all.map(|a| a.1)
 }
 
+/// The same body without what the kernel has worked out about it so far. Reading a file
+/// already measures the solids, so a time would be too short without this.
+fn cold(b: &Body) -> Body {
+    b.transformed(&Transform::IDENTITY)
+}
+
 fn kinds(b: &Body) -> Value {
     let mut n = [0; 6];
     for (_, f) in b.faces() {
@@ -180,10 +186,12 @@ fn measure(plan: &Plan, i: usize, b: &Body, off: f64, tol: f64) {
     }));
     let key = |s: &str| format!("{i}/{s}");
     let words = |e: &dyn std::fmt::Display| e.to_string();
-    plan.step(&key("check"), || topo::check(b, tol).map_err(|e| words(&e)), |_, _| ());
+    let fresh = cold(b);
+    plan.step(&key("check"), || topo::check(&fresh, tol).map_err(|e| words(&e)), |_, _| ());
+    let fresh = cold(b);
     plan.step(
         &key("mass"),
-        || Ok(mass::mass(b)),
+        || Ok(mass::mass(&fresh)),
         |m, l| {
             l.insert("volume".into(), json!(m.volume));
             l.insert("area".into(), json!(m.area));
@@ -205,9 +213,10 @@ fn work(plan: &Plan, i: usize, b: &Body, tol: f64) {
     let mut fine = None;
     for (name, part) in [("mesh", 1e-3), ("fine", 1e-4)] {
         let opt = MeshOptions { chord: part * diagonal, ..MeshOptions::default() };
+        let fresh = cold(b);
         let made = plan.step(
             &key(name),
-            || Ok(mesh(b, &opt)),
+            || Ok(mesh(&fresh, &opt)),
             |m, l| {
                 l.insert("chord".into(), json!(opt.chord));
                 l.insert("closed".into(), json!(m.is_closed()));

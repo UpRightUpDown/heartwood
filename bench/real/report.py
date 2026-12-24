@@ -23,6 +23,11 @@ def records(logs):
     return list(out.values())
 
 
+def document(name):
+    """The files of one document, or of one directory, are often the same part in many sizes."""
+    return name.rpartition("/")[0] or name.partition("_")[2] or name
+
+
 def ms(s): return f"{1e3 * s:.3g}" if s < 1 else f"{1e3 * s:,.0f}"
 
 
@@ -30,6 +35,7 @@ def main():
     sys.stdout.reconfigure(encoding="utf-8")
     a = argparse.ArgumentParser()
     a.add_argument("logs", nargs="+"); a.add_argument("--cause"); a.add_argument("--step"); a.add_argument("--file"); a.add_argument("--most", type=int, default=2)
+    a.add_argument("--all", action="store_true", help="also what goes wrong with solids that were not sound when they were read")
     a.add_argument("--rows", type=int, default=60)
     a = a.parse_args()
     all_ = records(a.logs)
@@ -64,7 +70,7 @@ def main():
         solids += len(starts); good += sum(starts.values())
         for f in facts:
             sound = f["solid"] is None or starts.get(f["solid"], True) or f["step"] in ("check", "audit", "mass")
-            if f["step"] != "warning" and (sound or f["who"] == "theirs"): tally[f["who"]][f["step"]][f["verdict"]] += 1
+            if f["step"] != "warning" and (sound or f["who"] == "theirs"): tally[f["who"]][f["step"]][f["verdict"]] += f.get("count", 1)
             if f["who"] == "ours" and f["verdict"] != "right":
                 groups[f["step"], f["verdict"], f["why"], sound].append((r, f))
         one = {l["step"]: l for l in r["ours"] if "step" in l}; two = {l["step"]: l for l in r["theirs"] if "step" in l}
@@ -92,16 +98,20 @@ def main():
 
     print("\nWhat goes wrong, by the number of files\n")
     order = sorted(groups.items(), key=lambda g: (-len({x[0]["name"] for x in g[1]}), g[0]))
+    # What an unsound solid does later says little, so it is only counted.
+    after = [x for (_, _, _, sound), found in order for x in found if not sound]
+    if not a.all: order = [g for g in order if g[0][3]]
     shown = 0
     for (step, verdict, why, sound), found in order:
         if a.cause and a.cause not in why or a.step and a.step != step: continue
         if not a.cause and not a.step and shown >= a.rows: break
         shown += 1
         names = list(dict.fromkeys(x[0]["name"] for x in found))
-        print(f"{len(names):5} files {len(found):5} solids  {step:8} {verdict:8} {'' if sound else '(the solid was not sound) '}{why}")
+        print(f"{len(names):5} files {len({document(n) for n in names}):5} documents {len(found):5} solids  {step:8} {verdict:8} {'' if sound else '(the solid was not sound) '}{why}")
         for r, f in found[:a.most]:
             n = " ".join(f"{x:.9g}" if isinstance(x, (int, float)) else str(x) for x in f.get("numbers", []))
             print(f"          {r['source']} {r['name']} solid {f['solid']}  {n}  {f.get('text', '')[:200]}")
+    if after: print(f"\n{len(after)} more steps went wrong on {len({(r['name'], f['solid']) for r, f in after})} solids that were not sound when they were read")
 
 
 if __name__ == "__main__": main()

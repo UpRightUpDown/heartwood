@@ -8,9 +8,10 @@
 //! cargo run --release -p heartwood-bench fuzz 17    one pair, in detail
 //! cargo run --release -p heartwood-bench digest     fingerprints of the results
 //! cargo run --release -p heartwood-bench real FILE  one STEP file, for `bench/real`
+//! cargo run --release -p heartwood-bench reduced    small inputs for the faults it found
 //! ```
 //!
-//! The table and `fuzz` end with a failing exit code when an answer is wrong. For the
+//! The table, `fuzz` and `reduced` end with a failing exit code when an answer is wrong. For the
 //! comparison with other kernels, `bench/baselines/run_all.py` calls the program
 //! with `rows` and the commands of the crate `kernel-bench`.
 
@@ -21,6 +22,7 @@ mod mem;
 #[cfg(feature = "profile")]
 mod prof;
 mod real;
+mod reduced;
 mod table;
 
 use std::process::ExitCode;
@@ -40,6 +42,7 @@ fn main() -> ExitCode {
             real::run(&args[1..]);
             true
         }
+        Some("reduced") => reduced::run(args.get(1).map(String::as_str)),
         Some("fuzz") => fuzz::run(args.get(1).map(|a| a.parse().expect("number of a pair"))),
         _ => table::run(&args),
     };

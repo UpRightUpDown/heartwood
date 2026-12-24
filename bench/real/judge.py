@@ -25,6 +25,14 @@ def cause(text):
     return re.sub(r"-?\d+(\.\d+)?(e[+-]?\d+)?", "N", text)
 
 
+def words(l):
+    """All that a kernel said about a step, with the numbers."""
+    of = l.get("of") or []
+    of = of if isinstance(of, list) else [of]
+    said = [l.get(k) for k in ("panic", "refused", "said", "look_panic")] + [x.get(k) for x in of for k in ("check", "audit")]
+    return " | ".join([s for s in said if s] + list(l.get("warnings") or [])[:1] * ("solids" in l and l["solids"] != 1))
+
+
 class Kernel:
     """What one kernel said about one file."""
     def __init__(self, lines, ours):
@@ -116,13 +124,15 @@ def facts(record):
         if bad: add(who, None, "read", *bad); continue
         got = l["solids"]
         if who == "ours":
-            left = [m for _, m in l["warnings"] if "left out" in m]
+            left = [m for _, m in l["warnings"] if re.match(r"solid #\d+ was left out", m)]
             for m in left: add(who, None, "read", "refused", cause(re.sub(r"^solid #\d+ was left out: ", "", m)), text=m)
             for kind, m in l["warnings"]:
-                if "left out" not in m: add(who, None, "warning", "note", cause(m), text=m)
-            if left: continue
-        if got < due: add(who, None, "read", "wrong" if who == "ours" else "refused", "fewer solids than the file has, and nothing is said", numbers=[got, due])
-        elif due: add(who, None, "read", "right")
+                if m not in left: add(who, None, "warning", "note", cause(m), text=m)
+            due -= len(left)
+        # A verdict for each solid that is written in the file.
+        if got and due: add(who, None, "read", "right", count=min(got, due))
+        if got < due: add(who, None, "read", "wrong", "fewer solids than the file has, and nothing is said", count=due - got, numbers=[got, due])
+        due = file["solids"] + file["facets"]
 
     for i, s in ours.solids.items():
         m = ours.get(i, "mass")
@@ -137,7 +147,11 @@ def facts(record):
 
         for name in ("check", "audit"):
             l = ours.get(i, name)
-            if l: add("ours", i, name, *(broke(l) or ("right", "")))
+            if not l: continue
+            verdict, why = broke(l) or ("right", "")
+            # An edge that is off its faces leaves a gap. The reader may know that the file is not exact.
+            if verdict == "refused": why += " [the reader says how far the edges are off]" if s["off"] > 1e-6 else " [the reader says nothing]"
+            add("ours", i, name, verdict, why, text=words(l) + f" [off {s['off']:.1e}]")
         if t:
             valid = theirs.steps.get(f"{j}/check", {}).get("valid")
             if valid is not None: add("theirs", i, "check", "right" if valid else "wrong", "" if valid else "BRepCheck_Analyzer finds it invalid")
@@ -166,11 +180,11 @@ def facts(record):
                 l = k.get(i, name)
                 if l is None: continue
                 bad = broke(l)
-                if bad: add(who, i, name, *bad, s=l.get("s")); continue
+                if bad: add(who, i, name, *bad, s=l.get("s"), text=words(l)); continue
                 if name == "section": verdict = cut(solid, ours.get(i, name), theirs.get(i, name), who)
                 elif name == "distance": verdict = apart(solid, ours.get(i, name), theirs.get(i, name), who)
                 else: verdict = getattr(solid, name)(l)
-                more = dict(numbers=numbers(solid, l)) if verdict[0] not in ("right",) else {}
+                more = dict(numbers=numbers(solid, l), text=words(l)) if verdict[0] not in ("right",) else {}
                 add(who, i, name, *verdict, s=l.get("s"), **more)
     return out
 

@@ -17,8 +17,8 @@ import sources
 
 OCP = "cadquery-ocp==8.0.1.1.0"
 # Seconds for one step, for looking at its result, and for all steps of one kernel on a file.
-STEP, WHOLE = 30, 150
-READ = 60
+STEP, WHOLE = 15, 75
+READ = 40
 MEMORY = 3 << 30
 # Programs that write STEP files. Only a name of this list is ever printed.
 PROGRAMS = ["Onshape", "SolidWorks", "Open CASCADE", "FreeCAD", "CATIA", "Creo", "Pro/ENGINEER", "Inventor", "Autodesk",
