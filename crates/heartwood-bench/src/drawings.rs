@@ -121,10 +121,6 @@ fn one(
         let start = Instant::now();
         let got = std::panic::catch_unwind(|| draw(b, &view, &Options::default()));
         t.time += start.elapsed();
-        if start.elapsed().as_millis() > 300 {
-            // SLOW
-            println!("{n}/{k} {name} {:?} took {:?}", view.direction, start.elapsed());
-        }
         t.drawings += 1;
         let d = match got {
             Ok(Ok(d)) => d,
@@ -140,24 +136,15 @@ fn one(
             }
         };
         t.lines += d.lines.len();
-        if std::env::var("SHOW").is_ok() {
-            for (id, f) in b[0].body().faces() {
-                println!("face {} {:?} sense {} loops {:?}", id.0, f.surface, f.sense, f.loops.iter().map(|l| l.iter().map(|x| (x.edge.0, x.fwd)).collect::<Vec<_>>()).collect::<Vec<_>>());
-            }
-            for l in &d.lines {
-                let (p, q, m) = (d.point(l, 0.0), d.point(l, 1.0), d.point(l, 0.5));
-                println!("{:?} {:?} vis {} t {}..{}\n    {p:?}\n    {m:?}\n    {q:?}\n   {:?} {:?}", l.kind, l.from, l.visible, l.t0, l.t1, d.project(p), d.project(q));
-            }
-        }
         let mut bad = judge::Judge::new(b, &d).faults(&mut rng, asks);
         let all = bad.len();
         bad.retain(|b| !b.starts_with("KERNEL"));
         if bad.len() < all {
             t.kernel += 1;
-            t.notes.push(format!("{n}/{k} {name} {:?}: the kernel is wrong about rays", view.direction));
-        }
-        if std::env::var("SHOW").is_ok() {
-            bad.iter().for_each(|b| println!("BAD {b}"));
+            t.notes.push(format!(
+                "{n}/{k} {name} {:?}: the kernel is wrong about rays",
+                view.direction
+            ));
         }
         if let Some(first) = bad.first() {
             t.wrong += 1;
@@ -217,7 +204,10 @@ pub fn times(names: &[String]) -> bool {
             }
             let best = all[1..].iter().copied().fold(f64::INFINITY, f64::min);
             let short = name.rsplit('/').next().unwrap_or(name);
-            println!("{short} {side} first {:.3} best {best:.3} visible {} hidden {}", all[0], lines.0, lines.1);
+            println!(
+                "{short} {side} first {:.3} best {best:.3} visible {} hidden {}",
+                all[0], lines.0, lines.1
+            );
         }
     }
     true
