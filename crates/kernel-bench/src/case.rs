@@ -35,6 +35,8 @@ enum Step {
     Save(usize),
     /// A file that belongs to the cases, or else the one that was saved.
     Load(Option<PathBuf>),
+    /// A step that is newer than this program.
+    Unknown,
 }
 
 pub struct Case {
@@ -103,12 +105,12 @@ fn shape(v: &Value) -> Shape {
     }
 }
 
-fn op(v: &Value) -> Op {
+fn op(v: &Value) -> Option<Op> {
     match v.as_str() {
-        Some("union") => Op::Union,
-        Some("common") => Op::Common,
-        Some("cut") => Op::Cut,
-        _ => panic!("unknown boolean: {v}"),
+        Some("union") => Some(Op::Union),
+        Some("common") => Some(Op::Common),
+        Some("cut") => Some(Op::Cut),
+        _ => None,
     }
 }
 
@@ -118,7 +120,7 @@ fn step(v: &Value, folder: &Path) -> Step {
     let sheet = |v: &Value| Sheet { at: frame(v), heights: list(&v["heights"], |row| list(row, num)) };
     match v[0].as_str().expect("name of a step") {
         "cross" => Step::Cross(sheet(&v[1]), sheet(&v[2])),
-        "chain" => Step::Chain(index(&v[1]), list(&v[2], |s| (op(&s[0]), index(&s[1])))),
+        "chain" => Step::Chain(index(&v[1]), list(&v[2], |s| (op(&s[0]).expect("a boolean"), index(&s[1])))),
         "union_all" => Step::UnionAll(range(&v[1])),
         "cut_all" => Step::CutAll(index(&v[1]), range(&v[2])),
         "fillet" => Step::Fillet(index(&v[1]), list(&v[2], vec3), num(&v[3])),
@@ -132,7 +134,7 @@ fn step(v: &Value, folder: &Path) -> Step {
         "rays" => Step::Rays(index(&v[1]), asked(&v[2])),
         "save" => Step::Save(index(&v[1])),
         "load" => Step::Load(v.get(1).map(|f| folder.join(f.as_str().expect("name of a file")))),
-        _ => Step::Pair(op(&v[0]), index(&v[1]), index(&v[2])),
+        _ => op(&v[0]).map_or(Step::Unknown, |op| Step::Pair(op, index(&v[1]), index(&v[2]))),
     }
 }
 
@@ -211,6 +213,7 @@ fn go<K: Kernel>(k: &mut K, s: &Step, on: &Shelf<K::Solid>) -> Res<Out<K::Solid>
         Step::Mesh(a, chord, angle) => return k.mesh(on.at(*a), *chord, *angle).map(Out::Mesh),
         Step::Points(a, p) => return k.inside(on.at(*a), p).map(Out::Count),
         Step::Rays(a, r) => return k.hits(on.at(*a), r).map(Out::Count),
+        Step::Unknown => return Err(Error::Unsupported),
         Step::Cross(a, b) => return k.cross(a, b).map(Out::Curves),
         Step::Save(a) => {
             let text = k.write_step(on.at(*a))?;
