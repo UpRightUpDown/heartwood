@@ -41,6 +41,12 @@ pub(super) struct Search<'a> {
     /// Periods in `u` and `v`, zero for open directions.
     period: (f64, f64),
     pub best: Foot,
+    /// What the proofs let pass: how far a squared distance may be below that of
+    /// `best`, and how far `F` may be below zero.
+    pub short: f64,
+    pub floor: f64,
+    /// The same as `short` for the piece that was looked at last.
+    open: f64,
     /// Walks downhill from a parameter to a nearby minimum.
     refine: &'a dyn Fn(f64, f64) -> Foot,
     stack: Vec<Piece>,
@@ -57,6 +63,10 @@ struct Piece {
     u: (f64, f64),
     v: (f64, f64),
 }
+
+/// Rounding error in a coefficient of the squared distance, as a part of its
+/// terms.
+pub(super) const RELATIVE: f64 = 64.0 * f64::EPSILON;
 
 /// Bounds on the second derivatives of `F` over a piece, in positions from 0
 /// to 1: the smallest `Fuu` and `Fvv` and the largest `|Fuv|`.
@@ -111,6 +121,9 @@ impl<'a> Search<'a> {
             noise,
             period,
             best,
+            short: 0.0,
+            floor: 0.0,
+            open: 0.0,
             refine,
             stack: Vec::with_capacity(16),
             nets: Vec::with_capacity(16 * size),
@@ -136,14 +149,17 @@ impl<'a> Search<'a> {
         let mut count = 0u32;
         while let Some(piece) = self.stack.pop() {
             let at = self.nets.len() - size;
-            // The margin starts at rounding error and doubles every 32 pieces.
-            // That guarantees an end when a piece is so close to a constant
-            // distance that rounding decides every comparison.
-            let slack = (1u64 << (count / 32).min(52)) as f64;
+            // The margin is that of rounding for the first 2048 pieces, which is
+            // more than a patch of degree 15 with a hundred equal minima needs.
+            // Then it doubles every 32 pieces and passes everything after 1472
+            // more. So the search ends even where rounding decides every
+            // comparison.
+            let slack = (1u64 << (count.saturating_sub(2048) / 32).min(52)) as f64;
             count += 1;
             if count > 4096 {
                 // Only reached when coordinates overflow to infinity.
                 self.stack.clear();
+                self.short = f64::INFINITY;
                 return;
             }
             match self.settle(piece, at, slack) {
@@ -159,7 +175,7 @@ impl<'a> Search<'a> {
     fn settle(&mut self, piece: Piece, at: usize, slack: f64) -> Option<(bool, (f64, f64))> {
         let (m, n) = (2 * self.degree.0 + 1, 2 * self.degree.1 + 1);
         self.square(at);
-        let rel = 64.0 * f64::EPSILON * slack;
+        let rel = RELATIVE * slack;
         let abs = 4.0 * self.noise * slack;
         let mut next = None;
         for attempt in 0..3 {
@@ -176,11 +192,16 @@ impl<'a> Search<'a> {
                     (low, low_at) = (nn / ww, i);
                 }
             }
+            // The squared distance is a mean of the ratios, so none is below the
+            // smallest one.
+            self.open = best - low;
             if done {
+                self.short = self.short.max(self.open);
                 return None;
             }
             let bend = self.bend(m, n);
             if self.covered(&piece, at, self.best, &bend, floor) {
+                self.floor = self.floor.max(floor);
                 return None;
             }
             let near = (
@@ -201,6 +222,7 @@ impl<'a> Search<'a> {
             if foot.d2 < self.best.d2 {
                 self.best = foot;
             } else if convex && self.covered(&piece, at, foot, &bend, floor) {
+                self.floor = self.floor.max(floor);
                 return None;
             } else {
                 break;
@@ -341,6 +363,7 @@ impl<'a> Search<'a> {
         let split_v = (split_v && cut_v.is_some()) || cut_u.is_none();
         let Some((x, t)) = (if split_v { cut_v } else { cut_u }) else {
             // Too small to divide: the parameters have no more digits.
+            self.short = self.short.max(self.open);
             self.nets.truncate(at);
             return;
         };

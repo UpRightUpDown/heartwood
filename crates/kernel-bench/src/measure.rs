@@ -75,7 +75,12 @@ fn repeat<K: Kernel>(k: &mut K, c: &Case) -> Res<(Times, Value)> {
             facts = Some(describe(k, c, &out)?);
             if last <= 20e3 {
                 times = Times::default();
-                least = if last > 3e3 { 3 } else { 5 };
+                least = match last {
+                    // One long run is enough for a quick look.
+                    _ if budget < 1.0 && last > 500.0 => 1,
+                    _ if last > 3e3 => 3,
+                    _ => 5,
+                };
             }
             start = Instant::now();
         }

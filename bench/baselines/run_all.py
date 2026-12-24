@@ -38,46 +38,59 @@ def cores(n):
 def start(k, mode, args, quick):
     """Starts a program that keeps to its threads, by its settings and by the cores it may use."""
     n, options = mode[0] or ALL, mode[1]
-    env = dict(os.environ, RAYON_NUM_THREADS=str(n), OMP_NUM_THREADS=str(n), BENCH_THREADS=str(n), BENCH_OPTIONS=options, BENCH_DIR=HERE, **k["settings"])
+    env = dict(os.environ, RAYON_NUM_THREADS=str(n), OMP_NUM_THREADS=str(n), IGL_NUM_THREADS=str(n), BENCH_THREADS=str(n), BENCH_OPTIONS=options, BENCH_DIR=HERE, **k["settings"])
     if quick: env["BENCH_SECONDS"] = "0.2"
     me = psutil.Process()
     before = me.cpu_affinity() if hasattr(me, "cpu_affinity") else None
     try:
         # A new process has the cores of the one that starts it, before its first thread runs.
         if before: me.cpu_affinity(cores(mode[0]))
-        return subprocess.Popen(k["program"] + args, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, encoding="utf-8", env=env)
+        return subprocess.Popen(k["program"] + args, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding="utf-8", errors="replace", env=env)
     finally:
         if before: me.cpu_affinity(before)
 
 class Lines:
     """The rows that a program prints, each with a limit on the wait."""
     def __init__(self, process):
-        self.p, self.q = process, queue.Queue()
+        self.p, self.q, self.last = process, queue.Queue(), ""
         threading.Thread(target=self.pump, daemon=True).start()
+        self.errors = threading.Thread(target=self.listen, daemon=True)
+        self.errors.start()
     def pump(self):
         for l in self.p.stdout:
             if l.startswith("{"): self.q.put(json.loads(l))
         self.q.put(None)
+    def listen(self):
+        """Keeps the last thing that the program complained about. Rust ends with a note on backtraces."""
+        for l in self.p.stderr:
+            if l.strip() and not l.startswith("note:"): self.last = l.strip()[:200]
     def next(self, limit):
         """The next row, or a text that says why there is none."""
         try: row = self.q.get(timeout=limit)
         except queue.Empty:
             self.p.kill(); self.p.wait()
             return f"no answer within {limit:.0f} s"
-        return row if row is not None else f"the program ended with code {self.p.wait() & 0xffffffff:#x}"
+        if row is not None: return row
+        code = self.p.wait() & 0xffffffff
+        self.errors.join(1)
+        return f"the program ended with code {code:#x}" + (f": {self.last}" if self.last else "")
 
 class Load:
     """How many cores other programs kept busy. Rows with a high number are doubtful."""
     def __init__(self, process):
-        self.p = psutil.Process(process.pid); self.a, self.t = self.busy(), time.perf_counter()
+        # A program that stops at the start of a case may be gone by now.
+        try: self.p = [psutil.Process(process.pid)]
+        except psutil.Error: self.p = []
+        self.a, self.t = self.busy(), time.perf_counter()
     def busy(self):
         c = psutil.cpu_times()
         # The Python of a virtual environment on Windows is a small program that starts the real one.
-        try: own = sum(sum(p.cpu_times()[:2]) for p in (self.p, *self.p.children(recursive=True)))
+        try: own = sum(sum(p.cpu_times()[:2]) for q in self.p for p in (q, *q.children(recursive=True)))
         except psutil.Error: own = 0
         return c.user + c.system - own
     def cores(self):
-        return round(max(self.busy() - self.a, 0) / max(time.perf_counter() - self.t, 1e-3), 1)
+        # The system counts in steps of 16 ms, so a short time can seem to hold more than all cores.
+        return round(min(max(self.busy() - self.a, 0) / max(time.perf_counter() - self.t, 1e-3), ALL), 1)
 
 
 def wanted(cases, only, kind):

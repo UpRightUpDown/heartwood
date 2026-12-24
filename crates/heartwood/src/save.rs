@@ -626,6 +626,13 @@ fn table<T: Clone, W: Default, C: Clone + Default>(
 /// Makes sure that the parts of a body refer to each other, and works out what
 /// the file leaves out.
 fn complete(b: &mut Body) -> Option<()> {
+    // A number that is still to be given out may not be in use.
+    let free = b.vertices().any(|(v, _)| v.0 as usize >= b.verts.capacity())
+        || b.edges().any(|(e, _)| e.0 as usize >= b.edges.capacity())
+        || b.faces().any(|(f, _)| f.0 as usize >= b.faces.capacity());
+    if free {
+        return None;
+    }
     let mut ends = vec![0u32; b.verts.capacity()];
     let mut uses = 0;
     for (_, e) in b.edges() {
