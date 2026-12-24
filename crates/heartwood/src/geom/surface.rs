@@ -378,8 +378,14 @@ impl Surface {
                 let rho = (p - f.o).reject(f.z).norm();
                 cos / rho.max(1e-12)
             }
-            Surface::Torus { major, minor, .. } => {
-                (1.0 / minor).max(1.0 / (major - minor).abs().max(1e-12))
+            Surface::Torus { f, major, minor } => {
+                if major >= minor {
+                    return (1.0 / minor).max(1.0 / (major - minor).max(1e-12));
+                }
+                // The tube crosses the axis, towards which the circles around
+                // it shrink.
+                let rho = (p - f.o).reject(f.z).norm().max(1e-12);
+                (1.0 / minor).max((rho - major).abs() / (minor * rho))
             }
         }
     }
@@ -431,7 +437,10 @@ impl Surface {
                     let e = q.try_unit().unwrap_or(f.x);
                     for s in [-1.0, 1.0] {
                         for w in [-1.0, 1.0] {
-                            emit(f.o + e * (major * s) + a * (minor * w));
+                            // The surface ends where the tube crosses the axis.
+                            if major + s * w * minor * a.dot(e) >= 0.0 {
+                                emit(f.o + e * (major * s) + a * (minor * w));
+                            }
                         }
                     }
                 }

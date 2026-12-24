@@ -159,7 +159,9 @@ fn part(b: &Body, f: &Face, about: Point, size: f64) -> MassPart {
         return p;
     }
     let mut err = 0.0;
+    let far = far_face(b, f, about, size, &mut err);
     let (frame, sum) = match &f.surface {
+        _ if far.is_some() => far.unwrap(),
         Surface::Plane(fr) => (*fr, plane_face(b, f, fr, about, size, &mut err)),
         Surface::Cylinder { .. } | Surface::Cone { .. } => {
             (*f.surface.frame(), ruled_face(b, f, about, size, &mut err))
@@ -192,6 +194,157 @@ fn part(b: &Body, f: &Face, about: Point, size: f64) -> MassPart {
         error: err * size * size * size / 3.0
             + f64::EPSILON * (2.0 + count.sqrt()) * (s[0] * lever).abs(),
     }
+}
+
+// ------------------------------------------------- faces with a far away axis
+
+/// A round surface counts as gently curved when its radius is this many times
+/// the size of the body.
+const FAR: f64 = 8.0;
+
+/// An edge of a gently curved face. The closed forms measure from the axis, so
+/// rounding would grow with the cube of the radius. Here the inner integral is
+/// done by quadrature along the surface, over points seen from the reference
+/// point, and starts near the face.
+struct Far<'a> {
+    c: &'a Curve,
+    f: &'a Frame,
+    about: Point,
+    /// Origin of the frame, seen from the reference point.
+    o: Vec3,
+    profile: Bend,
+    start: f64,
+}
+
+/// What the profile of a surface of revolution does.
+enum Bend {
+    /// It is a line in this direction (outwards, along the axis).
+    Line(f64, f64),
+    /// It is a circle around `(major, 0)`.
+    Circle { major: f64, r: f64 },
+    /// It is a circle too small to count as gently curved. Then the inner
+    /// integral runs around the axis.
+    Tube { major: f64, r: f64 },
+}
+
+impl Far<'_> {
+    /// The parameter in which the inner integral runs.
+    fn place(&self, p: Point) -> f64 {
+        let q = self.f.dir_to_local(p - self.about) - self.o;
+        let rho = (q.x * q.x + q.y * q.y).sqrt();
+        match self.profile {
+            Bend::Line(sin, cos) => rho * sin + q.z * cos,
+            Bend::Circle { major, .. } => atan2(q.z, rho - major),
+            Bend::Tube { .. } => atan2(q.y, q.x),
+        }
+    }
+}
+
+impl Integrand<12> for Far<'_> {
+    fn at(&mut self, t: f64) -> Sum {
+        const X: [f64; 3] = [0.238_619_186_083_196_9, 0.661_209_386_466_264_5, 0.932_469_514_203_152];
+        const W: [f64; 3] = [0.467_913_934_572_691, 0.360_761_573_048_138_6, 0.171_324_492_379_170_3];
+        let (p, d) = self.c.d1(t);
+        let (x, d) = (self.f.dir_to_local(p - self.about), self.f.dir_to_local(d));
+        let q = x - self.o;
+        let rho = (q.x * q.x + q.y * q.y).sqrt();
+        let e = vec3(q.x / rho, q.y / rho, 0.0);
+        let side = vec3(-e.y, e.x, 0.0);
+        let away = angle_diff_or_not(self.start, self.place(p), &self.profile);
+        // The edge moves by `step` across the inner integral, which runs over a
+        // `length`.
+        let (step, length, tube) = match self.profile {
+            Bend::Line(..) => (side.dot(d) / rho, away, (0.0, 0.0)),
+            Bend::Circle { major, r } => {
+                (side.dot(d) / rho, away * r, ((rho - major) / r, q.z / r))
+            }
+            Bend::Tube { major, r } => {
+                let (c, s) = ((rho - major) / r, q.z / r);
+                ((e.dot(d) * s - d.z * c) / r, away * rho, (c, s))
+            }
+        };
+        let mut out = [0.0; 12];
+        for i in 0..6 {
+            let (k, w) = if i < 3 { (X[i], W[i]) } else { (-X[i - 3], W[i - 3]) };
+            let k = 0.5 * (1.0 + k);
+            // How far this place is from the edge, and the normal there.
+            let (moved, n, spread) = match self.profile {
+                Bend::Line(sin, cos) => {
+                    let l = k * length;
+                    ((e * sin + Vec3::Z * cos) * l, e * cos - Vec3::Z * sin, rho + l * sin)
+                }
+                Bend::Circle { r, .. } => {
+                    let (s, c) = sin_cos(0.5 * k * away);
+                    let (n0, t0) = (e * tube.0 + Vec3::Z * tube.1, Vec3::Z * tube.0 - e * tube.1);
+                    let l = (t0 * c - n0 * s) * (2.0 * s);
+                    (l * r, n0 + l, rho + l.dot(e) * r)
+                }
+                Bend::Tube { r, .. } => {
+                    let (s, c) = sin_cos(0.5 * k * away);
+                    let l = (side * c - e * s) * (2.0 * s);
+                    (l * rho, (e + l) * tube.0 + Vec3::Z * tube.1, r)
+                }
+            };
+            let y = x + moved;
+            let g = 0.5 * w * length * step * spread;
+            let h = g * y.dot(n);
+            out[0] += g;
+            let m = [1.0, y.x, y.y, y.z, y.x * y.x, y.x * y.y, y.x * y.z, y.y * y.y, y.y * y.z, y.z * y.z];
+            for j in 0..10 {
+                out[j + 1] += h * m[j];
+            }
+        }
+        out
+    }
+}
+
+/// Way from `a` to `b`, the short way round if these are angles.
+fn angle_diff_or_not(a: f64, b: f64, p: &Bend) -> f64 {
+    if let Bend::Line(..) = p { a - b } else { angle_diff(a, b) }
+}
+
+/// The integrals over a face that is gently curved, and the frame they refer
+/// to. `None` for all other faces.
+fn far_face(b: &Body, f: &Face, about: Point, size: f64, err: &mut f64) -> Option<(Frame, Sum)> {
+    let far = FAR * size;
+    let mut fr = *f.surface.frame();
+    let profile = match &f.surface {
+        Surface::Plane(_) => return None,
+        Surface::Cylinder { r, .. } if *r > far => Bend::Line(0.0, 1.0),
+        Surface::Cone { sin, cos, .. } if (about - fr.o).reject(fr.z).norm() > far => {
+            Bend::Line(*sin, *cos)
+        }
+        Surface::Sphere { r, .. } if *r > far => {
+            // Any axis will do. This one keeps the poles away from the face.
+            let out = about - fr.o;
+            fr = Frame::from_zx(fr.o, out.any_perp(), out);
+            Bend::Circle { major: 0.0, r: *r }
+        }
+        Surface::Torus { major, minor, .. } if *minor > far => {
+            Bend::Circle { major: *major, r: *minor }
+        }
+        Surface::Torus { major, minor, .. } if *major > far => {
+            Bend::Tube { major: *major, r: *minor }
+        }
+        _ => return None,
+    };
+    let first = b.edge(f.fins().next()?.edge).geom.clone();
+    let mut a = Far {
+        c: &first.curve,
+        f: &fr,
+        about,
+        o: fr.dir_to_local(fr.o - about),
+        profile,
+        start: 0.0,
+    };
+    a.start = a.place(first.start());
+    let mut out = [0.0; 12];
+    for fin in f.fins() {
+        let g = &*b.edge(fin.edge).geom;
+        a.c = &g.curve;
+        integrate_edge(&mut a, g, fin.fwd, None, &scales(size, 0.0), TARGET, &mut out, err);
+    }
+    Some((fr, out))
 }
 
 // ---------------------------------------------------------------- quadrature
@@ -438,7 +591,11 @@ pub(crate) fn integrate_edge<const N: usize>(
     }
 }
 
-/// Quadrature stops at this error, relative to the size of the body.
+/// Quadrature stops at this error, relative to the size of the body or, where
+/// that is more, to the distance of a round surface's axis. The integrands are
+/// rounded at that scale. For a gently curved face it is far larger than the
+/// body, and a finer target would have the quadrature split rounding noise
+/// without end.
 const TARGET: f64 = 1e-16;
 
 /// Makes all outputs comparable for a body of the given size.
@@ -1131,7 +1288,8 @@ fn ruled_face(b: &Body, f: &Face, about: Point, size: f64, err: &mut f64) -> Sum
             }
         }
         let a = Around { c: &g.curve, f: fr, about, cx: c.x, cy: c.y, p: &p, torus: None };
-        along(a, g, fin.fwd, size, &mut s, is_cone.then_some(&mut turned), err);
+        let span = size.max((c.x * c.x + c.y * c.y).sqrt());
+        along(a, g, fin.fwd, span, &mut s, is_cone.then_some(&mut turned), err);
     }
     add(&mut s, 1.0, &combine_turn(c.x, c.y, &p.coef(&rings)));
     for i in 0..10 {
@@ -1154,7 +1312,7 @@ fn sphere_face(b: &Body, f: &Face, s: &Surface, about: Point, size: f64, err: &m
     for fin in f.fins() {
         let g = &*b.edge(fin.edge).geom;
         let a = Around { c: &g.curve, f: fr, about, cx: c.x, cy: c.y, p: &p, torus: None };
-        along(a, g, fin.fwd, size, &mut out, None, err);
+        along(a, g, fin.fwd, size.max(c.norm()), &mut out, None, err);
     }
     let sense = if f.sense { 1.0 } else { -1.0 };
     // Without the north pole the area comes out positive, with it negative.
@@ -1169,7 +1327,7 @@ fn torus_face(b: &Body, f: &Face, about: Point, size: f64, err: &mut f64) -> Sum
     let c = fr.dir_to_local(fr.o - about);
     let ring = Ring::new(*major, *minor, c.z);
     let mut s = [0.0; 12];
-    let scale = scales(size, 1.0);
+    let scale = scales(size.max(major.abs() + minor), 1.0);
     // Area of the face in the parameter plane, up to whole tori. The loops are
     // strung together into one closed path through the unrolled plane, and the
     // links between them are taken off again.

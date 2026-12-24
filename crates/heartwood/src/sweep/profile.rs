@@ -1,0 +1,521 @@
+//! Flat profiles: closed wires of lines and arcs in the plane of a frame.
+
+use super::contact;
+use super::draw::Draw;
+use crate::TOL;
+use crate::math::vec::{vec2, vec3};
+use crate::math::{Aabb, Frame, Vec2, atan2, sin_cos, sq};
+use std::f64::consts::{PI, TAU};
+use std::fmt;
+use std::ops::Range;
+
+/// Geometry that differs by less than this differs by rounding only.
+pub(super) const EXACT: f64 = 0.01 * TOL;
+
+/// A segment as it was drawn: which wire, and which segment of that wire. Both
+/// count from zero in the order of drawing.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub struct SegmentId {
+    pub wire: u32,
+    pub segment: u32,
+}
+
+impl fmt::Display for SegmentId {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        write!(f, "segment {} of wire {}", self.segment, self.wire)
+    }
+}
+
+/// Why a drawing is not a profile.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum ProfileError {
+    /// Nothing was drawn.
+    Empty,
+    /// A segment was drawn before `move_to` said where to start.
+    NoStart(SegmentId),
+    /// The wire was not closed.
+    Open(u32),
+    /// A coordinate or radius is infinite or not a number.
+    NotFinite(SegmentId),
+    /// The segment is shorter than [`TOL`].
+    ZeroLength(SegmentId),
+    /// No arc fits: the ends are not at the same distance from the centre, the
+    /// three points lie on a line, or a radius is not positive or too large.
+    BadArc(SegmentId),
+    /// A tangent arc has no segment before it.
+    NoTangent(SegmentId),
+    /// The wire surrounds no area.
+    NoArea(u32),
+    /// Two segments cross, overlap, or come closer than [`TOL`] away from a
+    /// corner that they share.
+    Contact(SegmentId, SegmentId),
+}
+
+impl fmt::Display for ProfileError {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        match self {
+            ProfileError::Empty => write!(f, "the profile is empty"),
+            ProfileError::NoStart(s) => write!(f, "{s} has no starting point"),
+            ProfileError::Open(w) => write!(f, "wire {w} is not closed"),
+            ProfileError::NotFinite(s) => write!(f, "{s} has a coordinate that is not finite"),
+            ProfileError::ZeroLength(s) => write!(f, "{s} has no length"),
+            ProfileError::BadArc(s) => write!(f, "no arc fits {s}"),
+            ProfileError::NoTangent(s) => write!(f, "{s} has nothing to be tangent to"),
+            ProfileError::NoArea(w) => write!(f, "wire {w} surrounds no area"),
+            ProfileError::Contact(a, b) => write!(f, "{a} runs into {b}"),
+        }
+    }
+}
+impl std::error::Error for ProfileError {}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Shape {
+    Line,
+    /// Around `c` by the angle `sweep`, counter-clockwise when it is positive.
+    Arc {
+        c: Vec2,
+        r: f64,
+        sweep: f64,
+    },
+    /// `c + a cos t u + b sin t v` with `v` square to `u`, for `t` from `from`
+    /// to `from + sweep`.
+    Ellipse {
+        c: Vec2,
+        u: Vec2,
+        a: f64,
+        b: f64,
+        from: f64,
+        sweep: f64,
+    },
+}
+
+/// A piece of a wire from `a` to `b`. A whole circle or ellipse has `a == b`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Segment {
+    pub a: Vec2,
+    pub b: Vec2,
+    pub shape: Shape,
+    pub id: SegmentId,
+}
+
+/// A closed chain of segments, as a range of the segments of its profile.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct Wire {
+    pub first: u32,
+    pub len: u32,
+    pub hole: bool,
+}
+
+impl Wire {
+    pub fn range(&self) -> Range<usize> {
+        self.first as usize..(self.first + self.len) as usize
+    }
+    /// The segment after `k`.
+    #[inline]
+    pub fn next(&self, k: usize) -> usize {
+        if k + 1 == (self.first + self.len) as usize { self.first as usize } else { k + 1 }
+    }
+}
+
+/// A checked flat region: one or more outer boundaries, each with any number of
+/// holes.
+///
+/// Wires may be drawn either way around. Outer boundaries are turned
+/// counter-clockwise and holes clockwise, so the region is always to the left.
+/// What is a hole follows from the nesting: a wire inside an odd number of
+/// others is a hole. Several outer boundaries give several separate lumps, and
+/// an outer boundary may lie within a hole.
+///
+/// Neighbouring segments on one line or circle become one segment.
+#[derive(Clone, Debug)]
+pub struct Profile {
+    pub(super) frame: Frame,
+    pub(super) segs: Vec<Segment>,
+    /// In the order of their segments. Every outer boundary is followed by its
+    /// holes.
+    pub(super) wires: Vec<Wire>,
+}
+
+impl Profile {
+    /// Starts a drawing in the x-y plane of `frame`.
+    #[allow(clippy::new_ret_no_self)]
+    pub fn on(frame: Frame) -> Draw {
+        Draw::new(frame)
+    }
+
+    pub fn frame(&self) -> &Frame {
+        &self.frame
+    }
+
+    /// The same drawing on another frame.
+    pub fn placed(&self, frame: Frame) -> Profile {
+        Profile { frame, ..self.clone() }
+    }
+
+    /// The segments of each wire, and whether it is a hole.
+    pub fn wires(&self) -> impl Iterator<Item = (&[Segment], bool)> + '_ {
+        self.wires.iter().map(|w| (&self.segs[w.range()], w.hole))
+    }
+
+    pub fn area(&self) -> f64 {
+        self.wires().map(|w| signed_area(w.0)).sum()
+    }
+
+    /// Checks closed wires and brings them into standard form.
+    pub(super) fn from_wires(
+        frame: Frame,
+        drawn: &[Segment],
+        starts: &[u32],
+    ) -> Result<Profile, ProfileError> {
+        if starts.is_empty() {
+            return Err(ProfileError::Empty);
+        }
+        let mut segs: Vec<Segment> = Vec::with_capacity(drawn.len());
+        let mut wires: Vec<Wire> = Vec::with_capacity(starts.len());
+        for (i, &from) in starts.iter().enumerate() {
+            let to = starts.get(i + 1).map_or(drawn.len(), |&t| t as usize);
+            let wire = &drawn[from as usize..to];
+            for s in wire {
+                s.check()?;
+            }
+            let first = segs.len();
+            join_up(wire, &mut segs);
+            let new = &mut segs[first..];
+            let area = signed_area(new);
+            if area.abs() <= TOL * new.iter().map(|s| s.length()).sum::<f64>() {
+                return Err(ProfileError::NoArea(i as u32));
+            }
+            if area < 0.0 {
+                reverse(new);
+            }
+            wires.push(Wire { first: first as u32, len: new.len() as u32, hole: false });
+        }
+        let parents =
+            contact::check(&segs, &wires).map_err(|(a, b)| ProfileError::Contact(a, b))?;
+        if wires.len() > 1 {
+            for (w, p) in wires.iter_mut().zip(&parents) {
+                w.hole = p.is_some();
+                if w.hole {
+                    reverse(&mut segs[w.range()]);
+                }
+            }
+            // Stable, so holes keep the order in which they were drawn.
+            let key = |i: usize| (parents[i].unwrap_or(i as u32), parents[i].is_some());
+            let mut order: Vec<usize> = (0..wires.len()).collect();
+            order.sort_by_key(|&i| key(i));
+            if !order.is_sorted() {
+                let old = std::mem::replace(&mut segs, Vec::with_capacity(drawn.len()));
+                wires = order
+                    .iter()
+                    .map(|&i| {
+                        let first = segs.len() as u32;
+                        segs.extend_from_slice(&old[wires[i].range()]);
+                        Wire { first, ..wires[i] }
+                    })
+                    .collect();
+            }
+        }
+        Ok(Profile { frame, segs, wires })
+    }
+}
+
+#[inline]
+pub(super) fn perp(d: Vec2) -> Vec2 {
+    vec2(-d.y, d.x)
+}
+#[inline]
+pub(super) fn norm2(d: Vec2) -> f64 {
+    d.dot(d)
+}
+#[inline]
+pub(super) fn dist(a: Vec2, b: Vec2) -> f64 {
+    (a - b).norm()
+}
+
+impl Segment {
+    pub(super) fn line(a: Vec2, b: Vec2, id: SegmentId) -> Segment {
+        Segment { a, b, shape: Shape::Line, id }
+    }
+
+    /// The arc from `a` to `b` about a centre that is given up to `TOL`. The
+    /// centre moves to where both ends are on the arc to rounding. Equal ends
+    /// give the whole circle, and an arc that is straight to rounding a line.
+    pub(super) fn arc(a: Vec2, b: Vec2, c: Vec2, ccw: bool, id: SegmentId) -> Option<Segment> {
+        let (ra, rb) = (dist(a, c), dist(b, c));
+        if !((ra - rb).abs() <= TOL && ra.min(rb) > TOL) {
+            return None;
+        }
+        let way = if ccw { 1.0 } else { -1.0 };
+        let l = dist(a, b);
+        if l <= TOL {
+            return Some(Segment { a, b: a, shape: Shape::Arc { c, r: ra, sweep: TAU * way }, id });
+        }
+        let (m, u) = (a.lerp(b, 0.5), (b - a) / l);
+        let c = c - u * (c - m).dot(u);
+        let r = dist(a, c);
+        let (p, q) = (a - c, b - c);
+        let turn = atan2(p.cross(q) * way, p.dot(q));
+        let turn = if turn < 0.0 { turn + TAU } else { turn };
+        if turn < 1.0 && l * l <= 8.0 * EXACT * r {
+            return Some(Segment::line(a, b, id));
+        }
+        Some(Segment { a, b, shape: Shape::Arc { c, r, sweep: turn * way }, id })
+    }
+
+    /// True for a whole circle or ellipse, which has no ends.
+    #[inline]
+    pub fn is_ring(&self) -> bool {
+        self.a == self.b
+    }
+    pub fn is_line(&self) -> bool {
+        matches!(self.shape, Shape::Line)
+    }
+
+    fn check(&self) -> Result<(), ProfileError> {
+        let ok = |p: Vec2| p.x.is_finite() && p.y.is_finite();
+        let round = match self.shape {
+            Shape::Line => true,
+            Shape::Arc { c, r, .. } => ok(c) && r.is_finite(),
+            Shape::Ellipse { c, u, a, b, .. } => ok(c) && ok(u) && a.is_finite() && b.is_finite(),
+        };
+        if !(ok(self.a) && ok(self.b) && round) {
+            return Err(ProfileError::NotFinite(self.id));
+        }
+        if self.length() <= TOL {
+            return Err(ProfileError::ZeroLength(self.id));
+        }
+        Ok(())
+    }
+
+    /// Length, rounded up for an ellipse.
+    pub(super) fn length(&self) -> f64 {
+        match self.shape {
+            Shape::Line => dist(self.a, self.b),
+            Shape::Arc { r, sweep, .. } => r * sweep.abs(),
+            Shape::Ellipse { a, b, sweep, .. } => a.max(b) * sweep.abs(),
+        }
+    }
+
+    /// The point after a fraction `k` of the segment. The fraction is one of the
+    /// angle for an ellipse.
+    pub(super) fn point_at(&self, k: f64) -> Vec2 {
+        match self.shape {
+            Shape::Line => self.a.lerp(self.b, k),
+            Shape::Arc { c, sweep, .. } => {
+                let (sn, cs) = sin_cos(sweep * k);
+                let d = self.a - c;
+                c + d * cs + perp(d) * sn
+            }
+            Shape::Ellipse { c, u, a, b, from, sweep } => {
+                let (sn, cs) = sin_cos(from + sweep * k);
+                c + u * (a * cs) + perp(u) * (b * sn)
+            }
+        }
+    }
+
+    pub(super) fn reversed(&self) -> Segment {
+        let shape = match self.shape {
+            Shape::Line => Shape::Line,
+            Shape::Arc { c, r, sweep } => Shape::Arc { c, r, sweep: -sweep },
+            Shape::Ellipse { c, u, a, b, from, sweep } => {
+                Shape::Ellipse { c, u, a, b, from: from + sweep, sweep: -sweep }
+            }
+        };
+        Segment { a: self.b, b: self.a, shape, id: self.id }
+    }
+
+    /// The segment with `y` turned over.
+    pub(super) fn mirrored(&self) -> Segment {
+        let flip = |p: Vec2| vec2(p.x, -p.y);
+        let shape = match self.shape {
+            Shape::Line => Shape::Line,
+            Shape::Arc { c, r, sweep } => Shape::Arc { c: flip(c), r, sweep: -sweep },
+            Shape::Ellipse { c, u, a, b, from, sweep } => {
+                Shape::Ellipse { c: flip(c), u: flip(u), a, b, from: -from, sweep: -sweep }
+            }
+        };
+        Segment { a: flip(self.a), b: flip(self.b), shape, id: self.id }
+    }
+
+    /// The segment in the coordinates `((p - o) . x, (p - o) . y)`, where `x`
+    /// and `y` are unit vectors a quarter turn apart.
+    pub(super) fn seen_from(&self, o: Vec2, x: Vec2, y: Vec2) -> Segment {
+        let dir = |d: Vec2| vec2(d.dot(x), d.dot(y));
+        let at = |p: Vec2| dir(p - o);
+        let shape = match self.shape {
+            Shape::Line => Shape::Line,
+            Shape::Arc { c, r, sweep } => Shape::Arc { c: at(c), r, sweep },
+            Shape::Ellipse { c, u, a, b, from, sweep } => {
+                Shape::Ellipse { c: at(c), u: dir(u), a, b, from, sweep }
+            }
+        };
+        Segment { a: at(self.a), b: at(self.b), shape, id: self.id }
+    }
+
+    /// Direction of travel at the start and at the end.
+    pub(super) fn directions(&self) -> (Vec2, Vec2) {
+        match self.shape {
+            Shape::Line => {
+                let d = (self.b - self.a) / dist(self.a, self.b);
+                (d, d)
+            }
+            Shape::Arc { c, r, sweep } => {
+                let k = sweep.signum() / r;
+                (perp(self.a - c) * k, perp(self.b - c) * k)
+            }
+            Shape::Ellipse { u, a, b, from, sweep, .. } => {
+                let at = |t: f64| {
+                    let (s, c) = sin_cos(t);
+                    let d = (perp(u) * (b * c) - u * (a * s)) * sweep.signum();
+                    d / d.norm()
+                };
+                (at(from), at(from + sweep))
+            }
+        }
+    }
+
+    /// Whether the direction `d` from the centre lies within an arc.
+    #[inline]
+    pub(super) fn spans(&self, d: Vec2) -> bool {
+        let Shape::Arc { c, sweep, .. } = self.shape else { return false };
+        if self.is_ring() {
+            return true;
+        }
+        let (p, q) = (self.a - c, self.b - c);
+        let (p, q) = if sweep > 0.0 { (p, q) } else { (q, p) };
+        if sweep.abs() <= PI {
+            p.cross(d) >= 0.0 && d.cross(q) >= 0.0
+        } else {
+            !(q.cross(d) > 0.0 && d.cross(p) > 0.0)
+        }
+    }
+
+    /// Whether the angle `t` lies within an ellipse arc.
+    pub(super) fn spans_angle(&self, t: f64) -> bool {
+        let Shape::Ellipse { from, sweep, .. } = self.shape else { return false };
+        let k = (t - from) * sweep.signum();
+        k - (k / TAU).floor() * TAU <= sweep.abs()
+    }
+
+    /// Farthest point in the direction `d`, which need not be a unit vector.
+    pub(super) fn farthest(&self, d: Vec2) -> Vec2 {
+        let end = if self.a.dot(d) >= self.b.dot(d) { self.a } else { self.b };
+        match self.shape {
+            Shape::Line => end,
+            Shape::Arc { c, r, .. } => {
+                if self.spans(d) {
+                    c + d * (r / d.norm())
+                } else {
+                    end
+                }
+            }
+            Shape::Ellipse { c, u, a, b, .. } => {
+                let v = perp(u);
+                let t = atan2(b * d.dot(v), a * d.dot(u));
+                if self.spans_angle(t) {
+                    let (s, k) = sin_cos(t);
+                    c + u * (a * k) + v * (b * s)
+                } else {
+                    end
+                }
+            }
+        }
+    }
+
+    /// Box in the plane, with zero for `z`.
+    pub(super) fn bounds(&self) -> Aabb {
+        let (a, b) = (self.a, self.b);
+        if let Shape::Arc { c, r, .. } = self.shape
+            && self.is_ring()
+        {
+            return Aabb { min: vec3(c.x - r, c.y - r, 0.0), max: vec3(c.x + r, c.y + r, 0.0) };
+        }
+        let mut bb = Aabb {
+            min: vec3(a.x.min(b.x), a.y.min(b.y), 0.0),
+            max: vec3(a.x.max(b.x), a.y.max(b.y), 0.0),
+        };
+        if !self.is_line() {
+            for d in [vec2(1.0, 0.0), vec2(0.0, 1.0), vec2(-1.0, 0.0), vec2(0.0, -1.0)] {
+                let p = self.farthest(d);
+                bb.add(vec3(p.x, p.y, 0.0));
+            }
+        }
+        bb
+    }
+}
+
+/// Area to the left of a closed chain of segments.
+pub(super) fn signed_area(wire: &[Segment]) -> f64 {
+    let o = wire[0].a;
+    let part = |s: &Segment| {
+        let flat = 0.5 * (s.a - o).cross(s.b - o);
+        // Between the chord and the arc.
+        flat + match s.shape {
+            Shape::Line => 0.0,
+            Shape::Arc { c, r, sweep } => 0.5 * (r * r * sweep - (s.a - c).cross(s.b - c)),
+            Shape::Ellipse { a, b, sweep, .. } => 0.5 * a * b * (sweep - sin_cos(sweep).0),
+        }
+    };
+    wire.iter().map(part).sum()
+}
+
+pub(super) fn reverse(wire: &mut [Segment]) {
+    wire.reverse();
+    wire.iter_mut().for_each(|s| *s = s.reversed());
+}
+
+/// Copies a closed wire, with neighbours on one line or circle made into one.
+fn join_up(wire: &[Segment], out: &mut Vec<Segment>) {
+    let first = out.len();
+    for s in wire {
+        match out[first..].last_mut().and_then(|last| Some((joined(last, s)?, last))) {
+            Some((both, last)) => *last = both,
+            None => out.push(*s),
+        }
+    }
+    // Around the start of the wire.
+    while out.len() - first > 1 {
+        let Some(s) = joined(&out[out.len() - 1], &out[first]) else { break };
+        out[first] = s;
+        out.pop();
+    }
+}
+
+/// Two segments that follow each other as one, if they are on one curve.
+fn joined(p: &Segment, q: &Segment) -> Option<Segment> {
+    match (p.shape, q.shape) {
+        (Shape::Line, Shape::Line) => {
+            let d = q.b - p.a;
+            let l = d.norm();
+            let (e, f) = (p.b - p.a, q.b - q.a);
+            // The corner must lie between the ends and next to the chord.
+            let on = e.dot(d) > 0.0 && f.dot(d) > 0.0 && e.cross(d).abs() <= EXACT * l;
+            on.then(|| Segment::line(p.a, q.b, p.id))
+        }
+        (Shape::Arc { c, r, sweep }, Shape::Arc { c: c2, r: r2, sweep: s2 }) => {
+            let turn = sweep + s2;
+            if sweep * s2 < 0.0
+                || (r - r2).abs() > EXACT
+                || norm2(c - c2) > sq(EXACT)
+                || turn.abs() > TAU + 1e-6
+            {
+                return None;
+            }
+            if p.a == q.b {
+                let shape = Shape::Arc { c, r, sweep: TAU.copysign(sweep) };
+                return Some(Segment { a: p.a, b: p.a, shape, id: p.id });
+            }
+            Segment::arc(p.a, q.b, c, sweep > 0.0, p.id).filter(|s| !s.is_ring() && !s.is_line())
+        }
+        (
+            Shape::Ellipse { c, u, a, b, from, sweep },
+            Shape::Ellipse { c: c2, u: u2, a: a2, b: b2, sweep: s2, .. },
+        ) => {
+            let same = (c, u, a, b) == (c2, u2, a2, b2) && sweep * s2 > 0.0;
+            let turn = if p.a == q.b { TAU.copysign(sweep) } else { sweep + s2 };
+            let shape = Shape::Ellipse { c, u, a, b, from, sweep: turn };
+            (same && turn.abs() <= TAU).then_some(Segment { a: p.a, b: q.b, shape, id: p.id })
+        }
+        _ => None,
+    }
+}

@@ -11,6 +11,7 @@ pub mod mesh;
 mod par;
 pub mod primitives;
 pub mod query;
+pub mod sweep;
 pub mod topo;
 
 pub use topo::Body;

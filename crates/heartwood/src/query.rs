@@ -86,7 +86,7 @@ fn meet(body: &Body, id: FaceId, ray: &Ray, from: f64, mut emit: impl FnMut(Raw)
     match &face.surface {
         s @ Surface::Torus { f, major, minor } => {
             // Only the stretch near the torus matters.
-            let (m, r) = ((f.o - ray.o).dot(ray.d), 1.01 * (major + minor));
+            let (m, r) = ((f.o - ray.o).dot(ray.d), 1.01 * (major.abs() + minor));
             let near2 = (ray.o + ray.d * m).dist2(f.o);
             if near2 < r * r {
                 let line = Curve::Line { o: ray.o + ray.d * m, d: ray.d };
