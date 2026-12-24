@@ -193,7 +193,8 @@ fn plane_plane(f: &Frame, g: &Frame, out: &mut Out) {
     let c = out.region.center();
     let (h1, h2) = ((f.o - c).dot(f.z), (g.o - c).dot(g.z));
     let o = c + (g.z.cross(d) * h1 + d.cross(f.z) * h2) / n2;
-    out.line(o, d);
+    // The rounding of a short cross product points anywhere, also out of the planes.
+    out.line(o, d.unit().reject(f.z));
 }
 
 /// How far a direction may be from an axis to count as parallel to it.
