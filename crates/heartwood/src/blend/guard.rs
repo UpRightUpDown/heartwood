@@ -227,6 +227,9 @@ pub fn check(job: &Job) -> Result<(), BlendError> {
     let tree = (zones.len() > 64).then(|| Bvh::new(boxes()));
     let mut others: Vec<u32> = Vec::with_capacity(zones.len().min(64));
     for (k, z) in zones.iter().enumerate() {
+        if is_tangled(job, z, &across) {
+            return Err(job.narrow(z.edge));
+        }
         let mut found: SmallVec<[FaceId; 16]> = SmallVec::new();
         job.whole.index.visit(job.whole, |b| z.slab.overlaps(b), |f| found.push(f));
         found.sort_unstable();
@@ -499,12 +502,62 @@ fn comes_back(job: &Job, z: &Zone, f: FaceId, g: &EdgeGeom) -> bool {
 }
 
 /// Whether the strip meets a face around its end in one more place, away from
-/// all edges.
+/// the edges of the face.
 fn meets_again(body: &Body, z: &Zone, f: FaceId) -> bool {
     let surface = &body.face(f).surface;
     let region = z.slab.bb.intersection(body.face_bbox(f)).grow(TOL);
-    let is_rim = |p: Point| z.rim.iter().any(|(_, g)| g.nearest(p).1 <= TOL);
-    crosses(z.surface(), surface, &region, |p| z.has(p) && is_on(body, f, p) && !is_rim(p))
+    let lies_on = |g: &EdgeGeom| {
+        [g.start(), g.mid(), g.end()].into_iter().all(|p| surface.dist(p).abs() <= TOL)
+    };
+    let (along, others): (Rim, Rim) = z.rim.iter().cloned().partition(|x| lies_on(&x.1));
+    let pierced = |g: &EdgeGeom| {
+        let inner = |p: Point| p.dist(g.start()) > SLACK && p.dist(g.end()) > SLACK;
+        touches(g, surface).into_iter().any(|t| {
+            let p = g.curve.eval(t);
+            inner(p) && is_on(body, f, p)
+        })
+    };
+    let is_rim = |p: Point| along.iter().any(|(_, g)| g.nearest(p).1 <= TOL);
+    others.iter().any(|(_, g)| pierced(g))
+        || crosses(z.surface(), surface, &region, |p| z.has(p) && is_on(body, f, p) && !is_rim(p))
+}
+
+/// Whether the outline of a strip crosses itself. An end that runs over several
+/// faces can lead back over the strip.
+fn is_tangled(job: &Job, z: &Zone, across: &[(EdgeId, FaceId)]) -> bool {
+    let Kind::Strip { s, .. } = &z.kind else { return false };
+    if z.rim.len() <= 5 {
+        return false;
+    }
+    // A surface that cuts the strip along each piece.
+    let cuts = |(e, g): &(EdgeId, Arc<EdgeGeom>)| -> Option<Surface> {
+        if let Some(x) = s.sides.iter().find(|x| x.curve.as_ref() == Some(&g.curve)) {
+            return Some(cutter(job.body.face(x.face), &g.curve));
+        }
+        let k = across.partition_point(|a| a.0 < *e);
+        across.get(k).filter(|a| a.0 == *e).map(|a| job.body.face(a.1).surface.clone())
+    };
+    let cuts: SmallVec<[Option<Surface>; 8]> = z.rim.iter().map(cuts).collect();
+    let n = z.rim.len();
+    (0..n).any(|i| {
+        let a = &z.rim[i].1;
+        let ends = [a.start(), a.end()];
+        (0..n).filter(|&j| j != i).any(|j| {
+            let b = &z.rim[j].1;
+            if !a.bbox.grow(TOL).overlaps(&b.bbox) {
+                return false;
+            }
+            let on_b = |p: Point| b.nearest(p).1 <= TOL;
+            let inner = |p: Point, g: &EdgeGeom| {
+                p.dist(g.start()) > 10.0 * TOL && p.dist(g.end()) > 10.0 * TOL
+            };
+            ends.iter().any(|&p| inner(p, b) && on_b(p))
+                || cuts[j].as_ref().is_some_and(|c| {
+                    let hits = touches(a, c).into_iter().map(|t| a.curve.eval(t));
+                    hits.into_iter().any(|p| inner(p, a) && inner(p, b) && on_b(p))
+                })
+        })
+    })
 }
 
 /// Whether a point close to the surface of a face lies on the face.

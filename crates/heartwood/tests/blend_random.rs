@@ -492,6 +492,9 @@ thread_local! {
 
 /// Notes where panics come from, next to printing them.
 fn watch_panics() {
+    // Loading the names takes seconds the first time, which would look like a
+    // case that does not finish.
+    let _ = std::backtrace::Backtrace::force_capture().to_string();
     let print = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
         let trace = std::backtrace::Backtrace::force_capture().to_string();
@@ -503,11 +506,19 @@ fn watch_panics() {
     }));
 }
 
+/// Seeds that once gave a wrong body. A plain run does them as well.
+const ONCE_WRONG: [u64; 30] = [
+    1810, 7378, 8887, 11750, 12470, 14932, 24531, 25180, 35290, 36467, 1210075, 1400528, 1402188,
+    1403091, 1403447, 1404855, 1419272, 1435077, 1435885, 1441786, 1469878, 1471878, 1471909,
+    1492374, 1493241, 1502866, 1599032, 1648830, 1684553, 1687838,
+];
+
 #[test]
 fn random_blends_are_sound_or_refused() {
     watch_panics();
     let cases: u64 = std::env::var("BLEND_CASES").ok().and_then(|s| s.parse().ok()).unwrap_or(600);
     let from: u64 = std::env::var("BLEND_FROM").ok().and_then(|s| s.parse().ok()).unwrap_or(0);
+    let old: &[u64] = if std::env::var("BLEND_FROM").is_ok() { &[] } else { &ONCE_WRONG };
     let threads = std::thread::available_parallelism().map_or(1, |n| n.get() / 2).max(1) as u64;
     type Kinds = BTreeMap<String, (usize, Vec<u64>)>;
     // A case that takes long is as bad as a wrong one, so say which it is.
@@ -515,7 +526,8 @@ fn random_blends_are_sound_or_refused() {
     let done = AtomicBool::new(false);
     let work = |k: u64| {
         let (mut good, mut bad, mut kinds) = (0, Vec::new(), Kinds::new());
-        for seed in (from..from + cases).filter(|s| s % threads == k) {
+        let seeds = (from..from + cases).chain(old.iter().copied());
+        for seed in seeds.filter(|s| s % threads == k) {
             at[k as usize].store(seed, Ordering::Relaxed);
             match std::panic::catch_unwind(|| run(seed)) {
                 Ok(Ran::Skipped) => {}

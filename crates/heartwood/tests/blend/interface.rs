@@ -326,6 +326,14 @@ fn a_notch_that_goes_on_as_a_tunnel() {
     }
 }
 
+/// Simpson's rule.
+fn sum(a: f64, b: f64, f: &dyn Fn(f64) -> f64) -> f64 {
+    let n = 2000;
+    let h = (b - a) / n as f64;
+    let w = |k| if k == 0 || k == n { 1.0 } else { 2.0 + 2.0 * (k % 2) as f64 };
+    (0..=n).map(|k| w(k) * f(a + h * k as f64)).sum::<f64>() * h / 3.0
+}
+
 /// A strip that ends in a groove across the end of its edge, or beyond it. The
 /// groove is one deep and goes from `x = 1` to `x = 3`. Its walls do not reach
 /// the corner. A half round groove meets a round in a loop, with one half of it
@@ -338,13 +346,6 @@ fn a_groove_across_the_end() {
         Transform::rotate(vec3(1.0, 2.0, 3.0), vec3(1.0, -0.4, 0.7).unit(), 2.1),
     ];
     let post = block(&Frame::WORLD, vec3(8.0, 18.0, 19.0));
-    // Simpson's rule.
-    let sum = |a: f64, b: f64, f: &dyn Fn(f64) -> f64| {
-        let n = 2000;
-        let h = (b - a) / n as f64;
-        let w = |k| if k == 0 || k == n { 1.0 } else { 2.0 + 2.0 * (k % 2) as f64 };
-        (0..=n).map(|k| w(k) * f(a + h * k as f64)).sum::<f64>() * h / 3.0
-    };
     for (top, square) in [(true, true), (true, false), (false, true), (false, false)] {
         let z = if top { 19.0 } else { 0.0 };
         let tool = if square {
@@ -388,6 +389,46 @@ fn a_groove_across_the_end() {
                     assert!((lost - gone).abs() < 1e-8, "{top} {square} {r}: {lost}, not {gone}");
                 }
             }
+        }
+    }
+}
+
+/// A round boss over the corner of a block, two deep in it. A blended edge ends
+/// at its wall, and the strip runs on under it, or in front of it when it is
+/// wider. The rim under the boss grows, because the block below it goes.
+#[test]
+fn a_boss_over_the_end_of_an_edge() {
+    let boss = cylinder(&Frame { o: vec3(21.0, -1.0, 8.0), ..Frame::WORLD }, 4.0, 6.0);
+    let b = union(&block(&Frame::WORLD, vec3(20.0, 20.0, 10.0)), &boss).unwrap();
+    let e = edges_where(&b, |p| p.y.abs() < 1e-9 && (p.z - 10.0).abs() < 1e-9 && p.x < 17.2);
+    // Where the wall of the boss leaves the block through the side `x = 20`.
+    let last = 15.0f64.sqrt() - 1.0;
+    let deep = |y: f64| 20.0 - (21.0 - (16.0 - (y + 1.0) * (y + 1.0)).sqrt());
+    for r in [2.1, 2.5, 2.8, 3.2, 4.0] {
+        // Height that goes at a distance from the side of the block, and where
+        // the strip comes out under the boss.
+        let arc = |y: f64| r - (r * r - (r - y) * (r - y)).sqrt();
+        let flat = |y: f64| r - y;
+        let end = f64::min(r, last);
+        // The round is steep at the side of the block, so the sum goes by angle.
+        let angle = |y: f64| heartwood::math::acos(1.0 - y / r);
+        let kept = |cut: &dyn Fn(f64) -> f64, y: f64| {
+            let above = |a: f64| {
+                let (s, c) = heartwood::math::sin_cos(a);
+                let y = r * (1.0 - c);
+                deep(y) * cut(y) * r * s
+            };
+            2.0 * sum(0.0, y, &deep) + sum(angle(y), angle(end), &above)
+        };
+        let round_gone = 20.0 * r * r * (1.0 - PI / 4.0)
+            - kept(&arc, r - (r * r - (r - 2.0) * (r - 2.0)).sqrt());
+        let flat_gone = 20.0 * r * r / 2.0 - kept(&flat, r - 2.0);
+        let cases = [(round(&b, &e, r), round_gone), (cut(&b, &e, Chamfer::Equal(r)), flat_gone)];
+        for (c, gone) in cases {
+            let c = c.unwrap_or_else(|e| panic!("{r}: {e:?}"));
+            sound(&c);
+            let lost = mass(&b).volume - mass(&c).volume;
+            assert!((lost - gone).abs() < 1e-8, "{r}: {lost}, not {gone}");
         }
     }
 }

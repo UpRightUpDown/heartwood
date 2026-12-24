@@ -378,13 +378,17 @@ impl Job<'_> {
         // A groove meets a strip in a loop, and both halves of it can be equally
         // far from the corner. Only one of them leaves the edges the right way.
         // This only decides between several curves, because a face can also have
-        // grown where a wall was taken out.
+        // grown where a wall was taken out. Where it does not help either, the
+        // strip ends at the first one that it comes to.
         let ways = ends.map(|e| e.and_then(|(u, t)| self.side_way(s, id, u, t)));
+        let mid = 0.5 * (s.geom.t0 + s.geom.t1);
+        let away = if s.station(v, mid) < mid { -1.0 } else { 1.0 };
         choose(&s.surface, &self.body.face(id).surface, [p, q], v, |c, t0, t1, fwd| {
             let (d0, d1) = (c.tangent(t0), -c.tangent(t1));
             let out = if fwd { [d0, d1] } else { [d1, d0] };
             let good = ways.iter().zip(out).all(|(w, d)| w.is_none_or(|w| w.dot(d) > -FLAT));
-            s.shows(c.eval(0.5 * (t0 + t1)), 1e-6).then_some(good)
+            let m = c.eval(0.5 * (t0 + t1));
+            s.shows(m, 1e-6).then(|| (good, away * s.station(m, mid) * s.speed()))
         })
     }
 
@@ -439,7 +443,7 @@ impl Job<'_> {
                 } else if i == m {
                     self.hit(sp, sb, u, direct)
                 } else {
-                    self.leave(&s, u)
+                    self.leave(sp, &s, u)
                 };
                 match hit {
                     Some(h) => hits.push(h),
@@ -447,6 +451,11 @@ impl Job<'_> {
                         let side = if i == 1 { sa } else { sb };
                         let wide = direct && (i == 1 || i == m) && self.is_wide(sp, side, u);
                         if wide || self.strip_of.contains_key(&u.edge.0) {
+                            return Err(narrow);
+                        }
+                        // A wall that rises beside the edge stays, and then the
+                        // face behind it would fall apart.
+                        if !self.is_swallowed(&s, u.edge) {
                             return Err(narrow);
                         }
                         star.draw_in(&self.walker, i).ok_or(narrow.clone())?;
@@ -460,12 +469,17 @@ impl Job<'_> {
             break;
         }
         // On the other side of a notch the edge can go on, as another edge that
-        // nobody asked to blend.
+        // nobody asked to blend. The same goes for an edge a little further in
+        // that the strip would take away over a long way.
+        let mid = 0.5 * (s.geom.t0 + s.geom.t1);
         let goes_on = |&e: &EdgeId| {
             let g = &self.body.edge(e).geom;
             let c = &s.geom.curve;
             let on = |p: Point| c.eval(c.project(p, s.geom.t0)).dist(p) <= TOL;
+            let along = s.station(g.end(), mid) - s.station(g.start(), mid);
             on(g.start()) && on(g.mid()) && on(g.end())
+                || along.abs() * s.speed() > s.reach()
+                    && is_convex(self.body, Spoke { edge: e, end: 0 }) == s.convex
         };
         if star.gone_edges.iter().any(goes_on) || self.pokes_out(&s, &star) {
             return Err(narrow);
@@ -499,7 +513,7 @@ impl Job<'_> {
     /// strip. A notch beside the edge can have all its corners in the part that
     /// goes, and still be deeper than the strip.
     fn pokes_out(&self, s: &Strip, star: &Star) -> bool {
-        let edge = |&e: &EdgeId| self.leave(s, Spoke { edge: e, end: 0 }).is_some();
+        let edge = |&e: &EdgeId| self.comes_through(s, e);
         let face = |&f: &FaceId| {
             let on = |p: Point| {
                 s.shows(p, TOL)
@@ -512,24 +526,56 @@ impl Job<'_> {
         star.gone_edges.iter().any(edge) || star.gone_faces.iter().any(face)
     }
 
-    /// Where an edge that starts inside the blended part comes out through the
-    /// strip.
-    fn leave(&self, s: &Strip, u: Spoke) -> Option<Hit> {
-        let edge = self.body.edge(u.edge);
-        let g = &edge.geom;
+    /// Whether all of an edge is in the part that goes.
+    fn is_swallowed(&self, s: &Strip, e: EdgeId) -> bool {
+        let g = &self.body.edge(e).geom;
+        places(&g.curve, g.t0, g.t1).all(|p| s.covers(p, 1e-6))
+    }
+
+    /// Whether an edge passes through the strip anywhere.
+    fn comes_through(&self, s: &Strip, e: EdgeId) -> bool {
+        let g = &self.body.edge(e).geom;
         let zeros = curve_surface(&g.curve, g.t0, g.t1, &s.surface, TOL);
-        let from = if u.end == 0 { g.t0 } else { g.t1 };
-        zeros
-            .points()
-            .iter()
-            .map(|z| z.t)
-            .filter(|&t| s.shows(g.curve.eval(t), 1e-6))
-            .min_by(|a, b| (a - from).abs().total_cmp(&(b - from).abs()))
-            .filter(|&t| {
-                let gone = if u.end == 0 { g.t1 - t } else { t - g.t0 };
-                gone * g.curve.d1(t).1.norm() >= -TOL
-            })
-            .map(|t| Hit { t: 0.0, s: t, p: g.curve.eval(t) })
+        zeros.points().iter().any(|z| s.shows(g.curve.eval(z.t), 1e-6))
+    }
+
+    /// Where an edge that starts inside the blended part comes out through the
+    /// strip. An edge of something that stands beside the blended edge, such as
+    /// the rim under a boss, starts inside it and runs away from the strip. It
+    /// grows back to the strip, at the other side of its start.
+    fn leave(&self, sp: Spoke, s: &Strip, u: Spoke) -> Option<Hit> {
+        let g = &self.body.edge(u.edge).geom;
+        let c = &g.curve;
+        let (from, sign) = if u.end == 0 { (g.t0, 1.0) } else { (g.t1, -1.0) };
+        let long = g.t1 - g.t0;
+        let back = match (c, c.period()) {
+            (Curve::Section(_), _) => 0.0,
+            (_, Some(turn)) => turn - long,
+            _ => 20.0 * s.reach() / c.d1(from).1.norm(),
+        };
+        // The way from the vertex has to stay inside the part that goes, and
+        // must not get to the other end of it.
+        let mid = 0.5 * (s.geom.t0 + s.geom.t1);
+        let is_short = |p: Point| {
+            let t = s.station(p, mid);
+            if sp.end == 0 { t <= s.geom.t1 } else { t >= s.geom.t0 }
+        };
+        let inside = |t: f64| places(c, from, t).all(|p| s.covers(p, 1e-6) && is_short(p));
+        let first = |to: f64| {
+            let (a, b) = (from.min(to), from.max(to));
+            let zeros = curve_surface(c, a, b, &s.surface, TOL);
+            let good = |&t: &f64| s.shows(c.eval(t), 1e-6);
+            let near = |a: &f64, b: &f64| (a - from).abs().total_cmp(&(b - from).abs());
+            zeros.points().iter().map(|z| z.t).filter(good).min_by(near).filter(|&t| inside(t))
+        };
+        // Where the edge comes from below the strip and goes on below it, the
+        // shape alone does not tell which part of it stays.
+        let t = match (first(from + sign * long), first(from - sign * back)) {
+            (Some(t), None) | (None, Some(t)) => t,
+            (Some(a), Some(b)) if (a - b).abs() * c.d1(from).1.norm() <= TOL => a,
+            _ => return None,
+        };
+        Some(Hit { t: 0.0, s: t, p: c.eval(t) })
     }
 
     /// Joins two strips that continue each other.
@@ -819,6 +865,12 @@ fn into(face: &Face, edge: &Edge, fwd: bool, t: f64) -> Vec3 {
     face.normal(p).cross(if fwd { d } else { -d }).unit()
 }
 
+/// Some points of a curve from one parameter to another, with both ends.
+fn places(c: &Curve, from: f64, to: f64) -> impl Iterator<Item = Point> {
+    let n = if matches!(c, Curve::Line { .. }) { 2 } else { 8 };
+    (0..=n).map(move |k| c.eval(from + (to - from) * k as f64 / n as f64))
+}
+
 /// Parameters in a range where a curve passes through a surface.
 pub fn pierce(c: &Curve, t0: f64, t1: f64, s: &Surface) -> SmallVec<[f64; 4]> {
     if let (Curve::Line { o, d }, Surface::Plane(f)) = (c, s) {
@@ -854,18 +906,19 @@ pub fn between(
     near: Point,
     ok: impl Fn(Point) -> bool,
 ) -> Option<Piece> {
-    choose(a, b, [p, q], near, |c, t0, t1, _| ok(c.eval(0.5 * (t0 + t1))).then_some(true))
+    choose(a, b, [p, q], near, |c, t0, t1, _| ok(c.eval(0.5 * (t0 + t1))).then_some((true, 0.0)))
 }
 
 /// The same with a choice by the curve, its range, and whether it runs from `p`
 /// to `q`. `rate` says `None` for a bad curve and `false` for a doubtful one,
-/// which is only taken when there is no better one.
+/// which is only taken when there is no better one. The number decides between
+/// curves that are equally close to `near`, and the smaller one wins.
 fn choose(
     a: &Surface,
     b: &Surface,
     [p, q]: [Point; 2],
     near: Point,
-    rate: impl Fn(&Curve, f64, f64, bool) -> Option<bool>,
+    rate: impl Fn(&Curve, f64, f64, bool) -> Option<(bool, f64)>,
 ) -> Option<Piece> {
     if a.is_plane() && b.is_plane() {
         return Some(Piece { geom: EdgeGeom::new(Curve::line(p, q), 0.0, p.dist(q)), fwd: true });
@@ -875,7 +928,7 @@ fn choose(
     let SurfacePair::Meets { curves, .. } = intersect_surfaces(a, b, &region, TOL) else {
         return None;
     };
-    let mut best: Option<(bool, f64, Piece)> = None;
+    let mut best: Option<(bool, f64, f64, Piece)> = None;
     for c in curves {
         // Some tori that cross their own axis give curves with 60,000 nodes and
         // more, and every later step on those takes seconds.
@@ -904,11 +957,20 @@ fn choose(
             if t1 <= t0 {
                 continue;
             }
-            let Some(good) = rate(&c.curve, t0, t1, fwd) else { continue };
+            let Some((good, order)) = rate(&c.curve, t0, t1, fwd) else { continue };
             let far = c.curve.eval(0.5 * (t0 + t1)).dist(near);
-            if best.as_ref().is_none_or(|b| (!good, far) < (!b.0, b.1)) {
+            let is_better = |b: &(bool, f64, f64, Piece)| {
+                if good != b.0 {
+                    good
+                } else if (far - b.1).abs() > 1e-6 * far {
+                    far < b.1
+                } else {
+                    order < b.2
+                }
+            };
+            if best.as_ref().is_none_or(is_better) {
                 let geom = EdgeGeom::new(c.curve.clone(), t0, t1);
-                best = Some((good, far, Piece { geom, fwd }));
+                best = Some((good, far, order, Piece { geom, fwd }));
             }
         }
     }
@@ -918,5 +980,5 @@ fn choose(
         Curve::Section(s) => s.is_loose_at(g.t0) || s.is_loose_at(g.t1),
         _ => false,
     };
-    best.map(|b| b.2).filter(|p| !is_loose(&p.geom))
+    best.map(|b| b.3).filter(|p| !is_loose(&p.geom))
 }

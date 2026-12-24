@@ -380,11 +380,25 @@ impl<'a> Job<'a> {
 
     fn run(mut self) -> Result<Body, BlendError> {
         let stars = std::mem::take(&mut self.stars);
+        // Vertices that go, with the corner that takes them.
+        let mut taken: Vec<(VertId, usize)> = Vec::with_capacity(stars.len());
         for (i, s) in stars.iter().enumerate() {
             self.solving = i;
+            let from = self.gone.verts.len();
             self.solve(s)?;
+            taken.extend(self.gone.verts[from..].iter().map(|&v| (v, i)));
         }
         self.stars = stars;
+        // An end that runs on over the next corner cannot know what happens to
+        // the edges there.
+        if taken.len() > self.stars.len() {
+            taken.sort_unstable();
+            if let Some(w) = taken.windows(2).find(|w| w[0].0 == w[1].0 && w[0].1 != w[1].1) {
+                let spokes = &self.stars[w[0].1].spokes;
+                let on = spokes.iter().find(|x| self.strip_of.contains_key(&x.edge.0));
+                return Err(self.narrow(on.unwrap_or(&spokes[0]).edge));
+            }
+        }
         let short = self.check_lengths()?;
         self.draft();
         self.collapse(short)?;
@@ -407,6 +421,9 @@ impl<'a> Job<'a> {
                 if l <= TOL {
                     short.contacts.push((i, side));
                 }
+            }
+            if self.ends_cross(i) {
+                return Err(self.narrow(s.edge));
             }
         }
         let mut trims: Vec<_> = self.trims.iter().collect();
@@ -432,6 +449,26 @@ impl<'a> Job<'a> {
             Some(e) => Err(self.narrow(self.near(EdgeId(e)))),
             None => Ok(short),
         }
+    }
+
+    /// Whether the two ends of a strip may cross between its sides. An end that
+    /// runs over several faces can reach far into the strip.
+    fn ends_cross(&self, i: usize) -> bool {
+        let (s, ends) = (&self.strips[i], &self.ends[i]);
+        if s.is_ring() || ends.iter().all(|e| e.chain.len() < 2) {
+            return false;
+        }
+        let mid = 0.5 * (s.geom.t0 + s.geom.t1);
+        let places = |e: &End| -> SmallVec<[f64; 16]> {
+            let at = |x: &Fin| {
+                let g = self.geom(x.edge).clone();
+                (1..8).map(move |k| g.curve.eval(g.t0 + (g.t1 - g.t0) * k as f64 / 8.0))
+            };
+            e.chain.iter().flat_map(at).map(|p| s.station(p, mid)).collect()
+        };
+        let first = places(&ends[0]).into_iter().fold(f64::NEG_INFINITY, f64::max);
+        let last = places(&ends[1]).into_iter().fold(f64::INFINITY, f64::min);
+        first >= last
     }
 
     pub fn narrow(&self, edge: EdgeId) -> BlendError {
