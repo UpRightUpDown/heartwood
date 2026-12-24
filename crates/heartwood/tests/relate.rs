@@ -4,7 +4,6 @@
 mod common;
 
 use common::{any_move, parts};
-use heartwood::{Body, Placed};
 use heartwood::audit::Rng;
 use heartwood::boolean::{boolean, intersect, subtract, union};
 use heartwood::convert::to_nurbs;
@@ -18,6 +17,7 @@ use heartwood::relate::{
 };
 use heartwood::sweep::{ProfileError, extrude, extrude_surface};
 use heartwood::topo::{Loc, check::check};
+use heartwood::{Body, Placed};
 use std::f64::consts::PI;
 
 fn at(x: f64, y: f64, z: f64) -> Frame {
@@ -827,4 +827,96 @@ fn free_form_copies_on_a_grid() {
         seen += (d.clash == Clash::Apart) as usize;
     }
     assert!(seen > 40, "{seen}");
+}
+
+/// The distance is `want`, here and in other places, whichever solid comes first.
+fn far_by(a: &Body, b: &Body, want: f64, what: &str) {
+    let mut r = Rng::new(64);
+    let far = Transform::translate(vec3(3e4, -5e4, 2e4)).after(&any_move(&mut r));
+    for m in [Transform::IDENTITY, any_move(&mut r), far] {
+        let (a, b) = (a.transformed(&m), b.transformed(&m));
+        let slack = 1e-9 + 1e-14 * m.point(Vec3::ZERO).norm() * 10.0;
+        for (a, b) in [(&a, &b), (&b, &a)] {
+            let d = distance(a, b).unwrap();
+            assert!((d.dist - want).abs() < slack, "{what}: {} and not {want}", d.dist);
+            assert_eq!(closer_than(a, b, want + 1e-7), Ok(true), "{what}");
+            assert_eq!(closer_than(a, b, want - 1e-7), Ok(false), "{what}");
+        }
+    }
+}
+
+/// A block around a solid, without the solid.
+fn mould(tool: &Body, wall: f64) -> Body {
+    let (b, w) = (tool.bbox(), vec3(wall, wall, wall));
+    subtract(&block_between(b.min - w, b.max + w), tool).unwrap()
+}
+
+/// A ring in a groove of its own form, off its place by far less than its size. What
+/// tells the narrow side from the wide one is then of second order in small numbers.
+#[test]
+fn rings_almost_in_the_middle_of_a_groove() {
+    for r in [10.0, 100.0, 1000.0] {
+        let groove = mould(&torus(&Frame::WORLD, r, 2.1), 3.0);
+        for d in [1e-6, 1e-5, 1e-4, 1e-3, 1e-2] {
+            // Tilted, so that one end rises by d.
+            let half = 0.5 * d / r;
+            let turned =
+                torus(&along(Vec3::ZERO, vec3(2.0 * half, 0.0, 1.0 - half * half)), r, 2.0);
+            let tilt = libm::atan(2.0 * half / (1.0 - half * half));
+            let rise = 2.0 * r * libm::sin(0.5 * tilt);
+            far_by(&groove, &turned, 0.1 - rise, &format!("{r} tilted {d:e}"));
+            let moved = torus(&at(0.6 * d, 0.0, 0.8 * d), r, 2.0);
+            far_by(&groove, &moved, 0.1 - d, &format!("{r} moved {d:e}"));
+        }
+    }
+    // The rims of a disc and of a pipe over it.
+    for d in [1e-6, 1e-4, 1e-2] {
+        let pipe = subtract(
+            &cylinder(&at(0.0, 0.0, 1.0), 12.0, 2.0),
+            &cylinder(&at(0.0, 0.0, 0.0), 10.1, 4.0),
+        );
+        let disc = cylinder(&at(0.8 * d, 0.6 * d, -1.0), 10.0, 1.0);
+        far_by(&pipe.unwrap(), &disc, (1.0 + (0.1 - d) * (0.1 - d)).sqrt(), &format!("rims {d:e}"));
+    }
+}
+
+/// The tip of a slender cone is kilometres away, and says little about its wall.
+#[test]
+fn slender_cones() {
+    // A cone of radius 5 at height 0.
+    let slender = |f: &Frame, r: f64, half: f64, low: f64, high: f64| {
+        let k = libm::tan(half);
+        cone(&f.at(f.o + f.z * low), r + k * low, r + k * high, high - low)
+    };
+    for half in [1e-7, 1e-6, 1e-5, 1e-3, 0.1] {
+        let hole = mould(&slender(&Frame::WORLD, 5.0, half, -20.0, 20.0), 3.0);
+        let (k, cos) = (libm::tan(half), libm::cos(half));
+        for d in [1e-7, 1e-6, 1e-4, 1e-2, 0.5] {
+            let ring = torus(&at(0.6 * d, 0.8 * d, 2.0), 3.0, 1.0);
+            let want = (5.0 + 2.0 * k - 3.0 - d) * cos - 1.0;
+            far_by(&hole, &ring, want, &format!("ring {half:e} {d:e}"));
+        }
+    }
+    for (half, lean) in [(1e-6, 1e-3), (1e-4, 3e-3), (1e-3, 0.02), (1e-6, 0.5), (0.1, 0.5)] {
+        let first = slender(&Frame::WORLD, 5.0, half, -30.0, 1000.0);
+        let dir = vec3(0.0, libm::sin(lean), libm::cos(lean));
+        // A rod that passes by. The distance of its axis from the other axis, less the
+        // radius there, is least where this is.
+        let (k, cos) = (libm::tan(half), libm::cos(half));
+        let rod = cylinder(&along(vec3(8.0, 0.0, 0.0) - dir * 900.0, dir), 1.0, 1800.0);
+        let q = k * dir.z / dir.y;
+        let want = (8.0 * (1.0 - q * q).sqrt() - 5.0) * cos - 1.0;
+        far_by(&first, &rod, want, &format!("rod {half:e} {lean:e}"));
+        // Another cone. Both touch planes with one normal.
+        for other in [0.3 * half, -0.2 * half] {
+            let n =
+                vec3(0.0, (libm::sin(other) + libm::sin(half) * dir.z) / dir.y, -libm::sin(half));
+            let x = (1.0 - n.norm2()).sqrt();
+            let f = along(vec3(12.0, 0.0, 0.0), if other < 0.0 { -dir } else { dir });
+            let low = (2.0 / libm::tan(other.abs())).min(900.0);
+            let second = slender(&f, 3.0, other.abs(), -low, 900.0);
+            let want = 12.0 * x - 5.0 * cos - 3.0 * libm::cos(other);
+            far_by(&first, &second, want, &format!("cones {half:e} {lean:e} {other:e}"));
+        }
+    }
 }
