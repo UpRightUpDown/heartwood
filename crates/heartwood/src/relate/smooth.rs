@@ -135,12 +135,14 @@ pub(super) const M: usize = N + 1;
 /// Values for `M` places in each direction.
 pub(super) type Grid = [[f64; M]; M];
 
+/// Gives the values for a row of each of the parameters. `None` when nothing between
+/// them matters.
+pub(super) type Rows<'a> = dyn Fn(&[f64; M], &[f64; M]) -> Option<Grid> + 'a;
+
 /// A smooth function that stands for a distance: it rises and falls where the
 /// distance does.
 pub(super) struct Gap<'a> {
-    /// The values for a row of each of the parameters. `None` when nothing between
-    /// them matters.
-    pub grid: &'a dyn Fn(&[f64; M], &[f64; M]) -> Option<Grid>,
+    pub grid: &'a Rows<'a>,
     /// A single value.
     pub at: &'a dyn Fn(f64, f64) -> f64,
     /// Turns a value into the square of the distance.

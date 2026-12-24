@@ -253,7 +253,7 @@ fn solids_that_only_touch_are_told_from_those_that_overlap() {
                 Frame::from_zx(vec3(n(5.0), n(5.0), n(5.0)), axis, vec3(axis.z, axis.x, axis.y));
             let (a, b, c) = (1.0 + n(3.0), 1.0 + n(3.0), 1.0 + n(3.0));
             match n(6.0) as u32 {
-                0 | 1 | 2 => block(&f, vec3(a, b, c)),
+                0..=2 => block(&f, vec3(a, b, c)),
                 3 => cylinder(&f, a, b),
                 4 => sphere(&f, a),
                 _ => torus(&f, 1.0 + a, 1.0),
