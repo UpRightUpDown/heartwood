@@ -169,7 +169,8 @@ class Topology(unittest.TestCase):
         for f in body.faces:
             self.assertEqual((f.kind, len(f.loops), len(f.edges)), ("plane", 1, 4))
             self.assertEqual(len(f.neighbors), 4)
-            self.assertAlmostEqual(f.normal.dot(f.point - (1, 1.5, 2)), abs(f.normal.dot((1, 1.5, 2))))
+            out = f.normal.dot(f.point - (1, 1.5, 2))
+            self.assertAlmostEqual(out, abs(f.normal.dot((1, 1.5, 2))))
             self.assertEqual(f.normal, f.normal_at((50, 60, 70)))
             sign = 1 if f.is_outward else -1
             self.assertEqual(f.surface.frame.z * sign, f.normal)

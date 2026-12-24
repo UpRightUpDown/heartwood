@@ -41,6 +41,21 @@ impl Format {
     }
 }
 
+/// The kernel still gives the right volume for bodies this far from the origin.
+/// Ten times farther it now and then gives a wrong body without noticing.
+pub const REACH: f64 = 1e7;
+
+/// What to say about a body that goes farther than [`REACH`].
+pub fn reach_warning(body: &Body) -> Option<String> {
+    let b = body.bbox();
+    let far = [b.min, b.max].into_iter().map(|p| p.x.abs().max(p.y.abs()).max(p.z.abs()));
+    let far = far.fold(0.0, f64::max);
+    let text = format!(
+        "a body reaches {far:.1e} mm from the origin. Beyond {REACH:e} mm results can be wrong"
+    );
+    (far > REACH && !body.is_empty()).then_some(text)
+}
+
 /// The largest number of points that [`mesh`] agrees to make. Tolerances that
 /// are too small by a few zeros would otherwise use up all memory.
 pub const MOST_POINTS: f64 = if cfg!(target_pointer_width = "32") { 5e6 } else { 5e7 };
@@ -294,6 +309,16 @@ mod tests {
         assert_eq!(size(Format::Stl, &pair), 84 + 50 * both.triangles.len());
         assert!(size(Format::Glb, &pair) > size(Format::Glb, &pair[..1]));
         assert!(write_meshes(Format::Step, &pair, &mut Vec::new()).is_err());
+    }
+
+    #[test]
+    fn far_bodies_get_a_warning() {
+        let at = |x: f64| {
+            reach_warning(&block(&Frame::WORLD.at(vec3(x, 0.0, 0.0)), vec3(1.0, 1.0, 1.0)))
+        };
+        assert_eq!(at(9.9e6), None);
+        assert!(at(-1.1e7).unwrap().contains("1.1e7"));
+        assert_eq!(reach_warning(&Body::new()), None);
     }
 
     #[test]

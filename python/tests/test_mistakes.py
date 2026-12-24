@@ -35,7 +35,8 @@ class Mistakes(unittest.TestCase):
         self.fails(ValueError, "chord", lambda: a.mesh(chord=0))
         self.fails(hw.TooLargeError, "too fine", lambda: hw.sphere(1).mesh(chord=1e-12))
         self.fails(hw.TooLargeError, "million", lambda: hw.sphere(1).mesh(chord=1e-8))
-        self.fails(ValueError, "shear", lambda: a.transform([[1, 1, 0, 0], [0, 1, 0, 0], [0, 0, 1, 0]]))
+        slanted = [[1, 1, 0, 0], [0, 1, 0, 0], [0, 0, 1, 0]]
+        self.fails(ValueError, "shear", lambda: a.transform(slanted))
         self.fails(ValueError, "tolerance", lambda: a.check(-1))
         self.fails(LookupError, "face", lambda: a.face(77))
         self.fails(LookupError, "edge", lambda: a.edge(77))
@@ -95,7 +96,8 @@ class Mistakes(unittest.TestCase):
                     count = len(inspect.signature(call).parameters)
                     arguments = [random.choice(things) for _ in range(random.randint(0, count))]
                     if name in ("save", "load"):
-                        arguments[:1] = [Path(place, random.choice(["a.stl", "b.step", "c", "d/e"]))]
+                        file = random.choice(["a.stl", "b.step", "c", "d/e"])
+                        arguments[:1] = [Path(place, file)]
                     call(*arguments)
                     worked += 1
                 except hw.InternalError:

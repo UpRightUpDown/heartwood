@@ -15,9 +15,7 @@ use std::ffi::{CStr, c_char};
 use std::ptr;
 use std::sync::Arc;
 
-/// The kernel still gives the right volume for bodies this far out. Ten times
-/// farther it now and then gives a wrong body without noticing.
-pub const REACH: f64 = 1e7;
+pub use heartwood_io::REACH;
 
 /// Types without padding rules or forbidden values that matter to a reader.
 ///

@@ -179,9 +179,12 @@ pub struct ImportObject {
 fn import(data: &[u8]) -> Answer<ImportObject> {
     let read = heartwood_step::read(data)?;
     let names = read.names.iter().map(|n| c_string(n));
+    let mut warnings: Vec<_> = read.warnings.iter().map(|w| c_string(&w.to_string())).collect();
+    let far = read.bodies.iter().filter_map(heartwood_io::reach_warning);
+    warnings.extend(far.map(|text| c_string(&text)));
     Ok(ImportObject {
         bodies: read.bodies.into_iter().map(Arc::new).zip(names).collect(),
-        warnings: read.warnings.iter().map(|w| c_string(&w.to_string())).collect(),
+        warnings,
     })
 }
 

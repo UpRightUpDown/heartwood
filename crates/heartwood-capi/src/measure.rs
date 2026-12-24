@@ -175,7 +175,14 @@ pub extern "C" fn hw_check(body: Handle<HwBody>, tol: f64) -> HwStatus {
 
 #[unsafe(no_mangle)]
 pub extern "C" fn hw_audit(body: Handle<HwBody>) -> HwStatus {
-    call(|| audit::audit_body(&*body.get("the body")?).map_err(invalid))
+    call(|| {
+        let body = body.get("the body")?;
+        // The integrals do not end when rounding is worse than their tolerance.
+        if let Some(text) = heartwood_io::reach_warning(&body) {
+            return bad(text);
+        }
+        audit::audit_body(&body).map_err(invalid)
+    })
 }
 
 #[unsafe(no_mangle)]

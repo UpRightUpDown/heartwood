@@ -103,6 +103,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "heartwood-cli"
+version = "0.1.0"
+dependencies = [
+ "heartwood",
+ "heartwood-io",
+ "heartwood-step",
+]
+
+[[package]]
 name = "heartwood-io"
 version = "0.1.0"
 dependencies = [
