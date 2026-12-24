@@ -13,6 +13,8 @@ use heartwood::topo::Body;
 use serde_json::{Value, json};
 
 type Pair = (Body, Body);
+/// A name, and what makes the two solids.
+type Named = (&'static str, fn() -> Pair);
 
 /// A body moved by `d` and then turned about the point it was moved to.
 fn put(b: &Body, d: Vec3, axis: Vec3, angle: f64) -> Body {
@@ -28,7 +30,7 @@ fn fresh((a, b): &Pair) -> Pair {
     (a.transformed(&Transform::IDENTITY), b.transformed(&Transform::IDENTITY))
 }
 
-fn pairs() -> Vec<(&'static str, fn() -> Pair)> {
+fn pairs() -> Vec<Named> {
     fn ring(r: f64, q: f64) -> Body {
         prim::torus(&Frame::WORLD, r, q)
     }
@@ -182,7 +184,7 @@ fn planes(r: &mut Report) {
             |b| section(&b, o, n).expect("section"),
             |s| {
                 let curves: usize = s.outlines.iter().map(|l| l.curves.len()).sum();
-                json!({"area": s.area, "outlines": s.outlines.len(), "curves": curves})
+                json!({"area": s.area(), "outlines": s.outlines.len(), "curves": curves})
             },
         );
         r.other(

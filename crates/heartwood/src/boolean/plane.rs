@@ -6,16 +6,16 @@
 //! through a vertex is an old case. In all of these it counts what is right below
 //! the plane, on the inner side of the block.
 
-use super::arrange::{Arrangement, NONE, arrange, pair_key};
-use super::label::{keeps, states};
+use super::arrange::{Arrangement, NONE, Piece, arrange, pair_key};
+use super::label::{Around, State, keeps, states};
 use super::sew::sew;
 use super::split::{Frags, Halves, split, trace};
 use super::{BooleanError, Op, retry};
-use crate::geom::Surface;
 use crate::math::{Frame, vec::vec3};
 use crate::par::join;
 use crate::primitives::block;
 use crate::topo::{Body, EdgeGeom, FaceId};
+use smallvec::SmallVec;
 use std::sync::Arc;
 
 /// A curve of an outline: its geometry, whether the outline runs along it, and the
@@ -38,14 +38,83 @@ fn below(b: &Body, f: &Frame) -> Body {
 
 /// The closed curves around what a solid has right below the x-y plane of a frame,
 /// with the solid on the left of each curve seen from above.
-pub(crate) fn outlines(b: &Body, f: &Frame) -> Result<Vec<Vec<Side>>, BooleanError> {
+///
+/// Without `careful` each curve is judged by the faces around it alone, where these
+/// give a clear answer. That is several times quicker than to cut all faces and to
+/// label the parts, which also compares what different curves say about one part.
+pub(crate) fn outlines(b: &Body, f: &Frame, careful: bool) -> Result<Vec<Vec<Side>>, BooleanError> {
     let half = below(b, f);
     retry(|tol| {
         let ar = arrange(b, &half, tol)?;
+        if let Some(loops) = quick(&ar).filter(|_| !careful) {
+            return Ok(loops);
+        }
         let mut fr = split(&ar)?;
         let states = states(&ar, &mut fr)?;
         cap(&ar, &fr, &keeps(&fr, &states, Op::Intersect))
     })
+}
+
+/// The outline from the faces around each piece in the plane. `None` when they leave
+/// it open whether there is material next to a piece, or when it does not close.
+fn quick(ar: &Arrangement) -> Option<Vec<Vec<Side>>> {
+    let Some(&top) = ar.face_ix[1].get(&TOP.0) else { return Some(Vec::new()) };
+    let up = ar.faces[top as usize].face.surface.frame().z;
+    let mut halves = Halves::new();
+    let mut walls = vec![FaceId::NONE; ar.pieces.len()];
+    for (p, piece) in ar.pieces.iter().enumerate() {
+        let mine = |s: u8| {
+            let on = move |i: &usize| ar.faces[piece.fins[*i].face as usize].side == s;
+            (0..piece.fins.len()).filter(on).collect::<SmallVec<[usize; 4]>>()
+        };
+        let [solid, plane] = [mine(0), mine(1)];
+        if solid.is_empty() || !plane.iter().any(|&i| piece.fins[i].face == top) {
+            continue;
+        }
+        let around = Around::new(ar, piece);
+        let mut sides = [false; 2];
+        for &i in plane.iter().filter(|&&i| piece.fins[i].face == top) {
+            let state = around.state(ar, i, &solid)?;
+            sides[piece.fins[i].fwd as usize] = matches!(state, State::In | State::Same);
+        }
+        if sides[0] == sides[1] {
+            continue;
+        }
+        halves.push((p as u32, sides[1]));
+        // The wall is the face that goes down from here.
+        let down = |i: &usize| around.dirs[*i].1.dot(up);
+        let flat = |i: &usize| ar.same.contains_key(&pair_key(piece.fins[*i].face, top));
+        let wall = solid.iter().filter(|i| !flat(i)).min_by(|i, j| down(i).total_cmp(&down(j)));
+        walls[p] = match wall {
+            Some(&i) => ar.faces[piece.fins[i].face as usize].id,
+            None => far_wall(ar, piece)?,
+        };
+    }
+    chains(ar, top, &halves, &walls)
+}
+
+/// The face at an edge in the plane that took no part, because only its edge is in
+/// the plane.
+fn far_wall(ar: &Arrangement, piece: &Piece) -> Option<FaceId> {
+    if piece.src[0].is_none() {
+        return None;
+    }
+    let uses = &ar.bodies[0].edge(piece.src[0]).uses;
+    uses.iter().find(|u| !ar.face_ix[0].contains_key(&u.face.0)).map(|u| u.face)
+}
+
+/// Joins half pieces in the plane into outlines.
+fn chains(
+    ar: &Arrangement,
+    top: u32,
+    halves: &[(u32, bool)],
+    walls: &[FaceId],
+) -> Option<Vec<Vec<Side>>> {
+    let plane = &ar.faces[top as usize].face.surface;
+    let chains = trace(&ar.nodes, &ar.pieces, plane, true, halves, ar.tol)?;
+    let side =
+        |&(p, fwd): &(u32, bool)| (ar.pieces[p as usize].geom.clone(), fwd, walls[p as usize]);
+    Some(chains.iter().map(|c| c.iter().map(side).collect()).collect())
 }
 
 /// The boundary of the kept fragments that lie in the plane.
@@ -74,22 +143,11 @@ fn cap(
         // Between two fragments of the plane there is no border.
         let (Some(fwd), 1) = (in_plane, count) else { continue };
         halves.push((p as u32, fwd));
-        if walls[p].is_none() && piece.src[0].is_some() {
-            // A face that took no part, because only its edge is in the plane.
-            let uses = &ar.bodies[0].edge(piece.src[0]).uses;
-            let far = uses.iter().find(|u| !ar.face_ix[0].contains_key(&u.face.0));
-            walls[p] = far.map_or(FaceId::NONE, |u| u.face);
-        }
         if walls[p].is_none() {
-            return Err(BooleanError::Open);
+            walls[p] = far_wall(ar, piece).ok_or(BooleanError::Open)?;
         }
     }
-    let plane: &Surface = &ar.faces[top as usize].face.surface;
-    let chains = trace(&ar.nodes, &ar.pieces, plane, true, &halves, ar.tol)
-        .ok_or(BooleanError::Trace(TOP))?;
-    let side =
-        |&(p, fwd): &(u32, bool)| (ar.pieces[p as usize].geom.clone(), fwd, walls[p as usize]);
-    Ok(chains.iter().map(|c| c.iter().map(side).collect()).collect())
+    chains(ar, top, &halves, &walls).ok_or(BooleanError::Trace(TOP))
 }
 
 /// The parts of a solid below and above the x-y plane of a frame. The solid is cut

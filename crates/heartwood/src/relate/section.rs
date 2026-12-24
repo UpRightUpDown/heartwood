@@ -2,7 +2,8 @@
 
 use super::{RelateError, check};
 use crate::TOL;
-use crate::boolean::plane::{halves, outlines};
+use crate::boolean::BooleanError;
+use crate::boolean::plane::{Side, halves, outlines};
 use crate::geom::{Curve, Surface};
 use crate::mass::face_mass;
 use crate::math::{Aabb, Frame, Point, Vec2, Vec3, atan2, vec::vec2};
@@ -46,7 +47,8 @@ pub struct Section {
     /// Every outer boundary is followed by its holes. None where the plane misses the
     /// solid.
     pub outlines: Vec<Outline>,
-    pub area: f64,
+    /// The section as a single face.
+    sheet: Body,
 }
 
 /// The parts of a solid on the two sides of a plane. Either can be empty, or have
@@ -95,7 +97,7 @@ fn heights(b: &Aabb, f: &Frame) -> (f64, f64) {
 ///
 /// let rod = cylinder(&Frame::WORLD, 2.0, 10.0);
 /// let cut = section(&rod, vec3(0.0, 0.0, 5.0), Vec3::Z)?;
-/// assert!((cut.area - 4.0 * std::f64::consts::PI).abs() < 1e-12);
+/// assert!((cut.area() - 4.0 * std::f64::consts::PI).abs() < 1e-12);
 /// let disc = extrude(&cut.profile()?, Vec3::Z)?;
 /// assert_eq!(disc.face_count(), 3);
 /// # Ok::<(), Box<dyn std::error::Error>>(())
@@ -103,43 +105,60 @@ fn heights(b: &Aabb, f: &Frame) -> (f64, f64) {
 pub fn section(b: &Body, o: Point, n: Vec3) -> Result<Section, RelateError> {
     let frame = plane(b, o, n)?;
     let (low, high) = heights(&b.bbox(), &frame);
-    let mut out = Section { frame, outlines: Vec::new(), area: 0.0 };
+    let mut out = Section { frame, outlines: Vec::new(), sheet: Body::new() };
     if low >= -TOL || high < -TOL {
         return Ok(out);
     }
-    let loops = outlines(b, &frame).map_err(RelateError::Cut)?;
-    if loops.is_empty() {
-        return Ok(out);
-    }
-    // The section as a face, which knows its area and which loops go together.
-    let mut sheet = Body::new();
-    let mut fins: Vec<Vec<Fin>> = Vec::with_capacity(loops.len());
-    for l in &loops {
-        let mut one = Vec::with_capacity(l.len());
-        for (g, fwd, _) in l {
-            let edge = sheet.add_edge(g.clone(), [VertId::NONE; 2]);
-            one.push(Fin { edge, fwd: *fwd });
+    for careful in [false, true] {
+        let loops = outlines(b, &frame, careful).map_err(RelateError::Cut)?;
+        // Outlines that bound nothing are a sign that a curve was judged wrongly.
+        if out.fill(loops) {
+            return Ok(out);
         }
-        fins.push(one);
     }
-    let face = sheet.add_face(Face::new(Surface::Plane(frame), true, fins));
-    out.area = face_mass(&sheet, face).area;
-    let chart = sheet.chart(face);
-    let (groups, _) = chart.groups();
-    // The outer boundary of a region has the largest box.
-    let size = |i: usize| chart.loops[i].bbox.diagonal();
-    let mut order: Vec<usize> = (0..loops.len()).collect();
-    order.sort_by(|&i, &j| {
-        groups[i].cmp(&groups[j]).then(size(j).total_cmp(&size(i))).then(i.cmp(&j))
-    });
-    let mut loops: Vec<_> = loops.into_iter().map(Some).collect();
-    for (k, &i) in order.iter().enumerate() {
-        let hole = k > 0 && groups[order[k - 1]] == groups[i];
-        let curves = loops[i].take().into_iter().flatten();
-        let curves = curves.map(|(geom, fwd, face)| SectionCurve { geom, fwd, face }).collect();
-        out.outlines.push(Outline { curves, hole });
+    Err(RelateError::Cut(BooleanError::Open))
+}
+
+impl Section {
+    /// Sorts closed curves into regions. Returns false when they bound none.
+    fn fill(&mut self, loops: Vec<Vec<Side>>) -> bool {
+        if loops.is_empty() {
+            return true;
+        }
+        // The section as a face, which knows its area and which loops go together.
+        let mut sheet = Body::new();
+        let mut fins: Vec<Vec<Fin>> = Vec::with_capacity(loops.len());
+        for l in &loops {
+            let edge = |(g, fwd, _): &Side| Fin {
+                edge: sheet.add_edge(g.clone(), [VertId::NONE; 2]),
+                fwd: *fwd,
+            };
+            fins.push(l.iter().map(edge).collect());
+        }
+        let face = sheet.add_face(Face::new(Surface::Plane(self.frame), true, fins));
+        let chart = sheet.chart(face);
+        let Some(groups) = chart.regions() else { return false };
+        // The outer boundary of a region has the largest box.
+        let size = |i: usize| chart.loops[i].bbox.diagonal();
+        let mut order: Vec<usize> = (0..loops.len()).collect();
+        order.sort_by(|&i, &j| {
+            groups[i].cmp(&groups[j]).then(size(j).total_cmp(&size(i))).then(i.cmp(&j))
+        });
+        let mut loops: Vec<_> = loops.into_iter().map(Some).collect();
+        for (k, &i) in order.iter().enumerate() {
+            let hole = k > 0 && groups[order[k - 1]] == groups[i];
+            let curves = loops[i].take().into_iter().flatten();
+            let curves = curves.map(|(geom, fwd, face)| SectionCurve { geom, fwd, face }).collect();
+            self.outlines.push(Outline { curves, hole });
+        }
+        self.sheet = sheet;
+        true
     }
-    Ok(out)
+
+    /// The area, which is worked out when it is first asked for.
+    pub fn area(&self) -> f64 {
+        self.sheet.faces().map(|f| face_mass(&self.sheet, f.0).area).sum()
+    }
 }
 
 /// Cuts a solid in two along the plane through `o` with the normal `n`. A plane that

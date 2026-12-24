@@ -283,17 +283,17 @@ fn by_point(ar: &Arrangement, f: &Frag) -> Option<State> {
 }
 
 /// The faces around a piece.
-struct Around<'a> {
+pub(super) struct Around<'a> {
     piece: &'a Piece,
     m: Vec3,
     tangent: Vec3,
     /// Outward normal and direction into the face, for each fin.
-    dirs: SmallVec<[(Vec3, Vec3); 4]>,
+    pub dirs: SmallVec<[(Vec3, Vec3); 4]>,
     len: f64,
 }
 
 impl<'a> Around<'a> {
-    fn new(ar: &Arrangement, piece: &'a Piece) -> Around<'a> {
+    pub fn new(ar: &Arrangement, piece: &'a Piece) -> Around<'a> {
         let (m, d) = piece.geom.curve.d1(piece.geom.mid_param());
         let t = d.unit();
         let dirs = piece
@@ -308,7 +308,7 @@ impl<'a> Around<'a> {
     }
 
     /// Where fin `i` starts out relative to the body with the fins `others`.
-    fn state(&self, ar: &Arrangement, i: usize, others: &[usize]) -> Option<State> {
+    pub fn state(&self, ar: &Arrangement, i: usize, others: &[usize]) -> Option<State> {
         let fin = self.piece.fins[i];
         let into = self.dirs[i].1;
         for &o in others {

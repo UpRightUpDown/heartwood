@@ -571,17 +571,17 @@ fn sections_have_the_area_that_the_volume_grows_by() {
             let s = section(&b, o, n * 3.0).unwrap_or_else(|e| panic!("{name}: {e}"));
             sound_section(&b, &s);
             let want = slope(&b, o, n);
-            assert!((s.area - want).abs() < 2e-5 * (1.0 + want), "{name}: {} {want}", s.area);
+            assert!((s.area() - want).abs() < 2e-5 * (1.0 + want), "{name}: {} {want}", s.area());
             // The other way round it is the same.
             let back = section(&b, o, -n).unwrap();
-            assert!((back.area - s.area).abs() < 1e-9, "{name}: {} {}", back.area, s.area);
+            assert!((back.area() - s.area()).abs() < 1e-9, "{name}: {} {}", back.area(), s.area());
             assert_eq!(back.outlines.len(), s.outlines.len());
             // Extruded, it has the volume of a prism.
             match s.profile() {
                 Ok(p) if !s.is_empty() => {
-                    assert!((p.area() - s.area).abs() < 1e-8 * (1.0 + s.area), "{name}");
+                    assert!((p.area() - s.area()).abs() < 1e-8 * (1.0 + s.area()), "{name}");
                     if let Ok(prism) = extrude(&p, n * 2.0) {
-                        assert!((volume(&prism) - 2.0 * s.area).abs() < 1e-8 * (1.0 + s.area));
+                        assert!((volume(&prism) - 2.0 * s.area()).abs() < 1e-8 * (1.0 + s.area()));
                     }
                 }
                 Ok(_) => unreachable!("an empty section is no profile"),
@@ -606,7 +606,7 @@ fn sections_of_simple_solids_have_known_areas_and_curves() {
             s
         };
         let near =
-            |s: &Section, want: f64| assert!((s.area - want).abs() < 1e-9, "{} {want}", s.area);
+            |s: &Section, want: f64| assert!((s.area() - want).abs() < 1e-9, "{} {want}", s.area());
         let ring = torus(&Frame::WORLD, 5.0, 1.0);
         // Across the ring and along it.
         let s = cut(&ring, Vec3::ZERO, Vec3::X);
@@ -647,7 +647,7 @@ fn planes_in_special_places_cut_what_is_right_below() {
             let b = b.transformed(&m);
             let s = section(&b, m.point(o), m.dir(n)).unwrap();
             sound_section(&b, &s);
-            assert!((s.area - want).abs() < 1e-6, "{k}: {} and not {want}", s.area);
+            assert!((s.area() - want).abs() < 1e-6, "{k}: {} and not {want}", s.area());
             assert_eq!(s.is_empty(), want == 0.0);
             if want > 0.0 {
                 assert!((s.profile().unwrap().area() - want).abs() < 1e-6);
@@ -718,12 +718,12 @@ fn sections_refuse_bad_planes_and_bodies() {
     // A plane far away misses, however far, and a normal can have any length.
     assert!(section(&cube, vec3(0.0, 0.0, 1e300), Vec3::Z).unwrap().is_empty());
     assert!(
-        (section(&cube, vec3(0.0, 0.0, 1.0), Vec3::Z * 1e200).unwrap().area - 4.0).abs() < 1e-12
+        (section(&cube, vec3(0.0, 0.0, 1.0), Vec3::Z * 1e200).unwrap().area() - 4.0).abs() < 1e-12
     );
     // Close to the end of the reach.
     let edge = block(&at(9.9e6, 9.9e6, -9.9e6), vec3(5.0, 4.0, 3.0));
     let s = section(&edge, vec3(0.0, 0.0, -9.9e6 + 1.0), Vec3::Z).unwrap();
-    assert!((s.area - 20.0).abs() < 1e-6, "{}", s.area);
+    assert!((s.area() - 20.0).abs() < 1e-6, "{}", s.area());
 }
 
 #[test]
@@ -737,7 +737,7 @@ fn sections_of_free_form_solids() {
         let s = section(&b, o, n).unwrap();
         sound_section(&b, &s);
         let want = slope(&b, o, n.unit());
-        assert!((s.area - want).abs() < 1e-4 * (1.0 + want), "{} {want}", s.area);
+        assert!((s.area() - want).abs() < 1e-4 * (1.0 + want), "{} {want}", s.area());
     }
 }
 
