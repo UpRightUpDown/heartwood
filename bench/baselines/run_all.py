@@ -38,7 +38,7 @@ def cores(n):
 def start(k, mode, args, quick):
     """Starts a program that keeps to its threads, by its settings and by the cores it may use."""
     n, options = mode[0] or ALL, mode[1]
-    env = dict(os.environ, RAYON_NUM_THREADS=str(n), OMP_NUM_THREADS=str(n), BENCH_THREADS=str(n), BENCH_OPTIONS=options, BENCH_DIR=HERE, **k["settings"])
+    env = dict(os.environ, RAYON_NUM_THREADS=str(n), OMP_NUM_THREADS=str(n), IGL_NUM_THREADS=str(n), BENCH_THREADS=str(n), BENCH_OPTIONS=options, BENCH_DIR=HERE, **k["settings"])
     if quick: env["BENCH_SECONDS"] = "0.2"
     me = psutil.Process()
     before = me.cpu_affinity() if hasattr(me, "cpu_affinity") else None

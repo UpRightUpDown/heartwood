@@ -71,3 +71,19 @@ When Heartwood learns to round an edge, `fn fillet` in [crates/heartwood-bench/s
 ## While working on Heartwood
 
 `cargo run --release -p heartwood-bench C4 C9` prints a table for some cases, and `cargo run --release -p heartwood-bench fuzz` checks the random pairs with the audit of the kernel as well. Both end with a failing exit code when an answer is wrong.
+
+## Decisions
+
+Each entry has the choice, what else was weighed, and the reason.
+
+1. **The cases are data.** Before, each runner had its own copy of the cases, and names and solids had drifted apart. A second way was one generator for each language. A file that all of them read cannot drift.
+2. **Rust rivals run through the adapters of the brep-conformance suite.** The other way was a runner of ours for each of them. Their authors, or the authors of the suite, know better how to call them, and nobody can say that we called them badly. The adapters are built unchanged, with one crate replaced through Cargo's `patch`.
+3. **Processor time on one thread, and time on the wall with all of them.** Time on the wall alone favours short runs on a busy machine: they fit between two interruptions, and long ones do not. Processor time alone would hide what threads gain.
+4. **The least time is compared, and the median is kept beside it.** Everything that disturbs a run makes it longer, so the least is closest to the truth. It is the same rule for every kernel.
+5. **Peak memory comes from the system, and kept memory from the heap.** Counting allocations inside each kernel would be more exact for the peak, but it only works for Rust. Before the peak is taken, the gaps in the heap are filled, as otherwise a kernel in a large process seems to need nothing.
+6. **OpenCASCADE through its Python wheel.** A program in C++ would avoid a few microseconds for each call. The wheel is the build that most people use, installs with one line, and has the same library inside.
+7. **Mesh kernels are compared, with their error beside the time.** Leaving them out would be easier to defend, as they do another job. But people choose between them, and on flat parts the job is the same.
+8. **A wrong answer does not count as fast.** The limit is 1e-5 of the volume, far wider than our own goal of 1e-9, so that no rival is thrown out for rounding.
+9. **Operands that a kernel uses up are copied off the clock.** SMLib and CGAL's corefinement change their operands. For SMLib the copy does not count. CGAL's copy does count, as it is made inside the bridge, and it is small beside the cut.
+10. **A changed feature runs again from the point of the change.** No kernel here keeps a history, so C23 does what a CAD program on top of any of them has to do.
+11. **128 sides to a circle for all meshes.** It is what the first version of this benchmark used for Manifold. `BENCH_SEGMENTS` changes it.
