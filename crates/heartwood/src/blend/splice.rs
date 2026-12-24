@@ -128,7 +128,7 @@ pub fn stage(body: &Body, todo: &[Item]) -> Result<(Body, Vec<Item>), BlendError
             Plan::Later { first, rest } => later.push((k, first, rest)),
             Plan::Runout(_) => {}
             Plan::Joint(i, j) | Plan::Mitre(i, j) => groups.join(num(i), num(j)),
-            Plan::Bend(_) => {
+            Plan::Bend(_) | Plan::Across(_) => {
                 let ks: Few<usize> =
                     (0..3).filter(|&k| job.strip_of.contains_key(&star.spokes[k].edge.0)).collect();
                 ks[1..].iter().for_each(|&k| groups.join(num(ks[0]), num(k)));

@@ -20,6 +20,7 @@
 //! A request that has no clear answer is refused with an error that names the
 //! edge. A wrong body is never returned.
 
+mod across;
 mod bend;
 mod collapse;
 mod corner;
@@ -50,6 +51,14 @@ pub enum Chamfer {
 }
 
 impl Chamfer {
+    fn setbacks(self) -> Option<(f64, f64)> {
+        match self {
+            Chamfer::Equal(d) => Some((d, d)),
+            Chamfer::Setbacks(a, b) => Some((a, b)),
+            Chamfer::Angle(..) => None,
+        }
+    }
+
     /// The same chamfer with the two faces exchanged, where that is possible
     /// without looking at the edge.
     pub fn swapped(self) -> Option<Chamfer> {
@@ -155,6 +164,19 @@ enum Size {
 }
 
 impl Size {
+    /// Whether two sizes are equal up to rounding.
+    fn is_like(self, other: Size) -> bool {
+        let near = |a: f64, b: f64| (a - b).abs() <= 1e-10 * a.abs().max(1.0);
+        match (self, other) {
+            (Size::Round(a), Size::Round(b)) => near(a, b),
+            (Size::Flat(a), Size::Flat(b)) => match (a.setbacks(), b.setbacks()) {
+                (Some(a), Some(b)) => near(a.0, b.0) && near(a.1, b.1),
+                _ => a == b,
+            },
+            _ => false,
+        }
+    }
+
     fn is_valid(self) -> bool {
         let ok = |x: f64| x > 0.0 && x.is_finite();
         match self {

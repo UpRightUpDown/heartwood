@@ -198,6 +198,9 @@ fn run(seed: u64) -> Ran {
     }
     let edges = pick(&mut d, &b);
     let size = d.size(0.3, 4.0) * if d.lattice { 1.0 } else { 0.7 };
+    // To look at one seed with another size.
+    let given = std::env::var("BLEND_SIZE").ok().and_then(|s| s.parse().ok());
+    let size: f64 = given.unwrap_or(size);
     let flat = d.one_in(3);
     let angle = flat && !d.one_in(2);
     if trace {
@@ -206,12 +209,23 @@ fn run(seed: u64) -> Ran {
             edges.iter().map(|e| e.0).collect::<Vec<_>>()
         );
     }
-    let got = if flat {
-        let c = if angle { Chamfer::Angle(size, 0.6) } else { Chamfer::Equal(size) };
-        chamfer(&b, &edges.iter().map(|&e| (e, c)).collect::<Vec<_>>())
-    } else {
-        fillet(&b, &edges.iter().map(|&e| (e, size)).collect::<Vec<_>>())
+    let kind = match (flat, angle) {
+        (false, _) => "round",
+        (_, false) => "flat",
+        _ => "angle",
     };
+    let blend = |size: f64| match kind {
+        "round" => fillet(&b, &edges.iter().map(|&e| (e, size)).collect::<Vec<_>>()),
+        _ => {
+            let c = if angle { Chamfer::Angle(size, 0.6) } else { Chamfer::Equal(size) };
+            chamfer(&b, &edges.iter().map(|&e| (e, c)).collect::<Vec<_>>())
+        }
+    };
+    let clock = Instant::now();
+    let got = blend(size);
+    if trace {
+        eprintln!("took {:?}", clock.elapsed());
+    }
     let what = || format!("seed {seed}, {} edges, size {size}, flat {flat}", edges.len());
     if trace {
         eprintln!("{:?}", got.as_ref().map(|c| (c.face_count(), c.edge_count())));
@@ -219,8 +233,16 @@ fn run(seed: u64) -> Ran {
     let c = match got {
         Err(e) => {
             if std::env::var("BLEND_WHY").is_ok() {
-                eprintln!("why {} {} {}", if d.lattice { "even" } else { "odd" }, if angle { "angle" } else if flat { "flat" } else { "round" }, why(&b, &edges, &e));
+                // Whether it is the size or the shape that does not work.
+                let small = match blend(0.02) {
+                    Ok(_) => "size".to_string(),
+                    Err(e) => format!("shape: {}", why(&b, &edges, &e)),
+                };
+                eprintln!("why {kind} {} | {small}", why(&b, &edges, &e));
                 eprintln!("seed {seed} why");
+                if trace {
+                    explain(&b, &edges, &blend(0.02).err().unwrap_or(e.clone()));
+                }
             }
             return Ran::Refused(e, flat);
         }
@@ -295,6 +317,29 @@ fn run(seed: u64) -> Ran {
     Ran::Good
 }
 
+/// Prints the edges at the place of a refusal, seen from there.
+fn explain(b: &Body, edges: &[EdgeId], e: &BlendError) {
+    let at = match e {
+        BlendError::Corner { vertex, .. } => vec![*vertex],
+        BlendError::Unsupported(e) | BlendError::Continues { edge: e, .. } => b.edge(*e).v.to_vec(),
+        _ => return,
+    };
+    for v in at.into_iter().filter(|v| v.is_some()) {
+        eprintln!("at {v:?} {:?}", b.vertex(v).p);
+        for (id, e) in b.edges().filter(|(_, e)| e.v.contains(&v)) {
+            let end = usize::from(e.v[0] != v);
+            let (p, d) = e.geom.curve.d1(if end == 0 { e.geom.t0 } else { e.geom.t1 });
+            let d = d.unit() * if end == 0 { 1.0 } else { -1.0 };
+            let faces: Vec<_> =
+                e.uses.iter().map(|u| (u.face.0, b.face(u.face).normal(p))).collect();
+            let kind = &format!("{:?}", e.geom.curve)[..4];
+            let len = e.geom.start().dist(e.geom.end());
+            let mark = if edges.contains(&id) { "*" } else { " " };
+            eprintln!("at {mark} {} {kind} {len:.2} way {d:.2?} faces {faces:.2?}", id.0);
+        }
+    }
+}
+
 /// Describes the place of a refusal: for a corner each edge there, as convex
 /// or not, capital when it is to be blended, and with the faces beside it.
 fn why(b: &Body, edges: &[EdgeId], e: &BlendError) -> String {
@@ -308,7 +353,13 @@ fn why(b: &Body, edges: &[EdgeId], e: &BlendError) -> String {
         let [f, h] = edge_faces(b, e).unwrap();
         let (p, d) = g.curve.d1(g.t0);
         let turn = b.face(f).normal(p).cross(d.unit()).dot(b.face(h).normal(p));
-        if turn.abs() < 1e-6 { "0" } else if turn < 0.0 { "v" } else { "c" }
+        if turn.abs() < 1e-6 {
+            "0"
+        } else if turn < 0.0 {
+            "v"
+        } else {
+            "c"
+        }
     };
     let list = |v| {
         let mut l: Vec<String> = Vec::new();
@@ -320,7 +371,18 @@ fn why(b: &Body, edges: &[EdgeId], e: &BlendError) -> String {
             l.push(format!("{k}:{}", f.join("-")));
         }
         l.sort();
-        l.join(" ")
+        // Two edges that leave in one direction, as at a hole that just touches
+        // the side of a body.
+        let ways: Vec<Vec3> = b
+            .edges()
+            .filter(|(_, e)| e.v.contains(&v))
+            .map(|(_, e)| {
+                let (t, s) = if e.v[0] == v { (e.geom.t0, 1.0) } else { (e.geom.t1, -1.0) };
+                e.geom.curve.d1(t).1.unit() * s
+            })
+            .collect();
+        let cusp = (0..ways.len()).any(|i| ways[..i].iter().any(|w| w.dist(ways[i]) < 1e-6));
+        if cusp { "with a cusp".to_string() } else { l.join(" ") }
     };
     match e {
         BlendError::Corner { vertex, .. } => format!("corner {}", list(*vertex)),

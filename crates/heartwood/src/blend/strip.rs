@@ -318,6 +318,14 @@ impl Strip {
             Side { face, curve: (!point).then(|| path.curve(at)), at, profile }
         };
         let sides = [side(fa, at[0], pa), side(fb, at[1], pb)];
+        // An angle says the same as two setbacks, which are easier to compare
+        // with those of the next edge.
+        let straight = sides.iter().all(|s| matches!(s.profile, Profile::Line { .. }));
+        let size = if ball.is_none() && straight {
+            Size::Flat(Chamfer::Setbacks((at[0] - q).norm(), (at[1] - q).norm()))
+        } else {
+            size
+        };
         let geom = g.clone();
         Ok(Strip { edge, size, geom, v, sides, surface, sense, convex, path, ball })
     }

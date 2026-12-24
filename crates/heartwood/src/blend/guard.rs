@@ -21,7 +21,7 @@ use crate::intersect::{SurfacePair, curve_surface, intersect_surfaces};
 use crate::math::poly::Zeros;
 use crate::math::{Aabb, Point, Vec3};
 use crate::topo::{Body, EdgeGeom, EdgeId, FaceId, Loc, VertId};
-use smallvec::SmallVec;
+use smallvec::{SmallVec, smallvec};
 use std::sync::Arc;
 
 /// Faces that share a vertex may touch in a point close to it. Where they are
@@ -326,6 +326,11 @@ fn edge_clashes(body: &Body, z: &Zone, g: &EdgeGeom, skip: &[Point]) -> bool {
     if !z.slab.overlaps(&g.bbox) {
         return false;
     }
+    if let Kind::Strip { s, .. } = &z.kind
+        && keeps_off(&g.curve, g.t0, g.t1, &s.surface, width(s))
+    {
+        return false;
+    }
     let far = |p: Point| skip.iter().all(|q| p.dist(*q) > SLACK);
     let bad = |p: Point| far(p) && z.covers(body, p);
     if touches(g, z.surface()).into_iter().map(|t| g.curve.eval(t)).any(|p| far(p) && z.shows(p))
@@ -416,26 +421,50 @@ fn crosses(a: &Surface, b: &Surface, region: &Aabb, on: impl Fn(Point) -> bool) 
 
 /// A quick test that a surface stays away from the zone.
 fn is_clear(z: &Zone, s: &Surface) -> bool {
-    let Surface::Plane(f) = s else { return false };
-    if z.slab.is_clear_of(f.o, f.z) {
+    if let Surface::Plane(f) = s
+        && z.slab.is_clear_of(f.o, f.z)
+    {
         return true;
     }
-    // For a round strip, the full circles of the edge and the contacts.
-    let Kind::Strip { s, .. } = &z.kind else { return false };
-    let Curve::Circle { f: c, r } = &s.geom.curve else { return false };
-    let tilt = c.z.cross(f.z).norm();
-    let mut side = 0.0;
-    [Some(&s.geom.curve), s.sides[0].curve.as_ref(), s.sides[1].curve.as_ref()]
-        .into_iter()
-        .flatten()
-        .all(|x| {
-            let Curve::Circle { f: g, r } = x else { return false };
-            let d = (g.o - f.o).dot(f.z);
-            let same = side * d >= 0.0;
-            side = d;
-            same && d.abs() > r * tilt + TOL
-        })
-        && *r > 0.0
+    let Kind::Strip { s: strip, t0, t1 } = &z.kind else {
+        let (c, h) = (z.slab.bb.center(), 0.5 * z.slab.bb.diagonal());
+        return s.dist(c).abs() > h;
+    };
+    // The zone is a tube around the edge.
+    let g = &strip.geom;
+    keeps_off(&g.curve, t0.min(g.t0), t1.max(g.t1), s, width(strip))
+}
+
+/// How far the points of a strip and the part it changes are from the edge at
+/// most, and also from the surface of the strip.
+fn width(s: &Strip) -> f64 {
+    let p = s.geom.curve.eval(s.geom.t0);
+    let [a, b] = [0, 1].map(|k| s.contact(k, s.geom.t0).dist(p));
+    1.01 * a.max(b) + TOL
+}
+
+/// Whether a curve stays more than `far` away from a surface, as far as a few
+/// places on it can tell. A distance changes by no more than the way along the
+/// curve, so each place clears a whole piece.
+fn keeps_off(c: &Curve, t0: f64, t1: f64, s: &Surface, far: f64) -> bool {
+    let mut parts: SmallVec<[(f64, f64); 16]> = smallvec![(t0, t1)];
+    for _ in 0..64 {
+        let Some((a, b)) = parts.pop() else { return true };
+        let m = 0.5 * (a + b);
+        let (p, d) = c.d1(m);
+        let speed = match c {
+            Curve::Line { .. } | Curve::Circle { .. } => d.norm(),
+            _ => 1.5 * d.norm().max(c.d1(a).1.norm()).max(c.d1(b).1.norm()),
+        };
+        let room = s.dist(p).abs() - far;
+        if room <= 0.0 {
+            return false;
+        }
+        if room <= 0.5 * (b - a) * speed {
+            parts.extend([(a, m), (m, b)]);
+        }
+    }
+    false
 }
 
 /// Whether two strips that share no corner touch, other than in an edge or a
@@ -455,6 +484,9 @@ fn zones_clash(body: &Body, a: &Zone, b: &Zone) -> bool {
                 return true;
             }
         }
+    }
+    if is_clear(a, b.surface()) || is_clear(b, a.surface()) {
+        return false;
     }
     let region = a.slab.bb.intersection(b.slab.bb).grow(TOL);
     crosses(a.surface(), b.surface(), &region, |p| !far(p) || a.shows(p) && b.shows(p))

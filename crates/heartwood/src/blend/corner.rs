@@ -33,6 +33,9 @@ pub enum Plan {
     /// One of three edges is blended as if it were alone. The other blends go
     /// around it, along the edge that it leaves on the face between them.
     Bend(usize),
+    /// One of three chamfers runs through to the face across, and the two others
+    /// end on it.
+    Across(usize),
     /// `first` has to be blended before `rest`.
     Later { first: EdgeId, rest: Few<EdgeId> },
 }
@@ -78,7 +81,7 @@ impl Job<'_> {
         let strip = |i: usize| self.strip_at(star.spokes[i]);
         let refuse = Err(self.corner(star, ks[0]));
         let alike = ks.iter().all(|&i| strip(i).convex == strip(ks[0]).convex);
-        let same_size = ks.iter().all(|&i| strip(i).size == strip(ks[0]).size);
+        let same_size = ks.iter().all(|&i| strip(i).size.is_like(strip(ks[0]).size));
         let round = strip(ks[0]).radius().is_some();
         let later = |first: usize| {
             let rest = ks.iter().filter(|&&i| i != first).map(|&i| edge(i)).collect();
@@ -132,11 +135,7 @@ impl Job<'_> {
                     let a = self.hit(si, 1 - after(si.end), u, true);
                     let b = self.hit(sj, after(sj.end), u, true);
                     return match (a, b) {
-                        (Some(a), Some(b)) if a.p.dist(b.p) <= TOL => Ok(Plan::Mitre(i, j)),
-                        (Some(a), Some(b)) => {
-                            let v = self.body.vertex(star.vert).p;
-                            later(if a.p.dist2(v) > b.p.dist2(v) { i } else { j })
-                        }
+                        (Some(_), Some(_)) => Ok(Plan::Mitre(i, j)),
                         // The one that runs past the end of the edge.
                         (None, Some(_)) => later(i),
                         (Some(_), None) => later(j),
@@ -164,6 +163,9 @@ impl Job<'_> {
                 if odd && pair.is_some() {
                     return Ok(Plan::Bend(i));
                 }
+                if odd && !round {
+                    return Ok(Plan::Across(i));
+                }
                 if alike && round && pair.is_some() {
                     // Two equal ones and a different one.
                     return if strip(i).radius() > strip(j).radius() {
@@ -173,6 +175,12 @@ impl Job<'_> {
                     };
                 }
             }
+        }
+        if n == 3
+            && !round
+            && let Some(i) = (0..3).find(|&i| self.across(&star.turned(i)).is_some())
+        {
+            return Ok(Plan::Across(i));
         }
         if alike && !round { later(largest()) } else { refuse }
     }
@@ -186,6 +194,12 @@ impl Job<'_> {
             Plan::Ball(_) => self.ball(star).ok_or_else(|| self.corner(star, 0)),
             Plan::Point(_) => self.point(star).ok_or_else(|| self.corner(star, 0)),
             Plan::Bend(i) => self.bend(&star.turned(i)),
+            Plan::Across(i) => {
+                let star = star.turned(i);
+                let ends = self.across(&star).ok_or_else(|| self.corner(&star, 0))?;
+                self.end_across(&star, ends);
+                Ok(())
+            }
             Plan::Later { first, .. } => Err(BlendError::Corner { edge: first, vertex: star.vert }),
         }
     }
@@ -396,23 +410,65 @@ impl Job<'_> {
         Some(())
     }
 
-    /// Ends two strips on the curve in which they cut each other. It runs from
-    /// the face they share to the edge below them.
+    /// Ends two strips on the curve in which they cut each other. It starts on
+    /// the face they share. Strips that reach the edge below them in one point
+    /// end there. Otherwise the curve leaves one strip on its other face, and
+    /// the strip that reaches further ends on that face.
     fn mitre(&mut self, star: &Star, i: usize, j: usize) -> Option<()> {
+        let n = star.len();
         let (a, b) = (star.spokes[i], star.spokes[j]);
-        let u = star.spokes[(j + 1) % star.len()];
+        let l = (j + 1) % n;
+        let u = star.spokes[l];
         let (ta, tb, p) = self.cross(a, b)?;
         let ha = self.hit(a, 1 - after(a.end), u, true)?;
         let hb = self.hit(b, after(b.end), u, true)?;
-        let (sa, sb) = (self.strip_at(a), self.strip_at(b));
+        let (sa, sb) = (self.strip_at(a).clone(), self.strip_at(b).clone());
         let v = self.body.vertex(star.vert).p;
-        let shows = |x: Point| sa.shows(x, 1e-6) && sb.shows(x, 1e-6);
-        let piece = between(&sa.surface, &sb.surface, p, ha.p, v, shows)?;
-        let verts = [self.add_vert(p), self.add_vert(ha.p)];
-        let fin = self.add_piece(piece, verts);
-        self.trim(u, ha.s, verts[1]);
-        self.end_strip(a, [(ta, verts[0]), (ha.t, verts[1])], smallvec![fin]);
-        self.end_strip(b, [(hb.t, verts[1]), (tb, verts[0])], smallvec![turn(fin)]);
+        let mitre = |q: Point| {
+            let shows = |x: Point| sa.shows(x, 1e-6) && sb.shows(x, 1e-6);
+            between(&sa.surface, &sb.surface, p, q, v, shows)
+        };
+        if ha.p.dist(hb.p) <= TOL {
+            let piece = mitre(ha.p)?;
+            let verts = [self.add_vert(p), self.add_vert(ha.p)];
+            let fin = self.add_piece(piece, verts);
+            self.trim(u, ha.s, verts[1]);
+            self.end_strip(a, [(ta, verts[0]), (ha.t, verts[1])], smallvec![fin]);
+            self.end_strip(b, [(hb.t, verts[1]), (tb, verts[0])], smallvec![turn(fin)]);
+            self.gone.extend(star);
+            return Some(());
+        }
+        let first = ha.p.dist2(v) > hb.p.dist2(v);
+        let (long, short) = if first { (&sa, &sb) } else { (&sb, &sa) };
+        let (far, near) = if first { (ha, hb) } else { (hb, ha) };
+        let (side, end) = if first { (after(b.end), b.end) } else { (1 - after(a.end), a.end) };
+        // Where the shorter strip leaves the longer one.
+        let line = short.sides[side].curve.as_ref()?;
+        let t0 = if end == 0 { short.geom.t0 } else { short.geom.t1 };
+        let room = (near.t - t0).abs() + (long.reach() + TOL) / short.speed();
+        let (tm, m) = pierce(line, near.t - room, near.t + room, &long.surface)
+            .into_iter()
+            .map(|t| (t, line.eval(t)))
+            .filter(|x| long.shows(x.1, 1e-6))
+            .min_by(|x, y| (x.0 - near.t).abs().total_cmp(&(y.0 - near.t).abs()))?;
+        let wall = self.body.face(short.sides[side].face);
+        let shows = |x: Point| long.shows(x, 1e-6);
+        let cut = mitre(m)?;
+        let out = between(&long.surface, &wall.surface, m, far.p, near.p, shows)?;
+        let verts = [p, m, far.p].map(|x| self.add_vert(x));
+        let cut = self.add_piece(cut, [verts[0], verts[1]]);
+        let out = self.add_piece(out, [verts[1], verts[2]]);
+        self.trim(u, far.s, verts[2]);
+        if first {
+            self.end_strip(a, [(ta, verts[0]), (ha.t, verts[2])], smallvec![cut, out]);
+            self.end_strip(b, [(tm, verts[1]), (tb, verts[0])], smallvec![turn(cut)]);
+            self.insert(star.faces[j], u, out);
+        } else {
+            self.end_strip(a, [(ta, verts[0]), (tm, verts[1])], smallvec![cut]);
+            let chain = smallvec![turn(out), turn(cut)];
+            self.end_strip(b, [(hb.t, verts[2]), (tb, verts[0])], chain);
+            self.insert(star.faces[l], a, turn(out));
+        }
         self.gone.extend(star);
         Some(())
     }
@@ -618,15 +674,23 @@ pub fn between(
     };
     let mut best: Option<(f64, Piece)> = None;
     for c in curves {
-        let (tp, tq) = (c.curve.project(p, c.t0), c.curve.project(q, c.t0));
-        if c.curve.eval(tp).dist(p) > TOL || c.curve.eval(tq).dist(q) > TOL {
-            continue;
-        }
+        // A curve can start and end at one point, where the surfaces touch.
+        let at = |x: Point| -> Few<f64> {
+            let t = c.curve.project(x, c.t0);
+            let mut ts: Few<f64> = smallvec![t];
+            if !c.closed {
+                ts.extend([c.t0, c.t1].into_iter().filter(|e| (e - t).abs() > FLAT));
+            }
+            ts.retain(|t| c.curve.eval(*t).dist(x) <= TOL);
+            ts
+        };
         let mut spans: Few<(f64, f64, bool)> = SmallVec::new();
-        match c.curve.period().filter(|_| c.closed) {
-            Some(l) if tp < tq => spans.extend([(tp, tq, true), (tq, tp + l, false)]),
-            Some(l) => spans.extend([(tp, tq + l, true), (tq, tp, false)]),
-            None => spans.push((tp.min(tq), tp.max(tq), tp < tq)),
+        for (tp, tq) in at(p).iter().flat_map(|&a| at(q).into_iter().map(move |b| (a, b))) {
+            match c.curve.period().filter(|_| c.closed) {
+                Some(l) if tp < tq => spans.extend([(tp, tq, true), (tq, tp + l, false)]),
+                Some(l) => spans.extend([(tp, tq + l, true), (tq, tp, false)]),
+                None => spans.push((tp.min(tq), tp.max(tq), tp < tq)),
+            }
         }
         for (t0, t1, fwd) in spans {
             let m = c.curve.eval(0.5 * (t0 + t1));

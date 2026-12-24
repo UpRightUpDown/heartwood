@@ -15,7 +15,7 @@ use super::corner::{Piece, between, cutter, param_on, pierce, turn};
 use super::splice::{Job, Skin};
 use super::star::{Spoke, Star};
 use super::strip::{FLAT, Strip};
-use super::{BlendError, Chamfer, Size};
+use super::{BlendError, Size};
 use crate::TOL;
 use crate::geom::Curve;
 use crate::math::Point;
@@ -79,7 +79,6 @@ impl Arch {
 fn seen_from(size: Size, first: bool) -> Option<Size> {
     match size {
         Size::Flat(c) if !first => c.swapped().map(Size::Flat),
-        Size::Flat(Chamfer::Setbacks(a, b)) if a == b => Some(Size::Flat(Chamfer::Equal(a))),
         s => Some(s),
     }
 }
@@ -104,7 +103,7 @@ impl Job<'_> {
             self.is_blended(s).then(|| seen_from(self.strip_at(s).size, side == 0))
         };
         match (size(j, after(j)), size(k, 1 - after(k))) {
-            (Some(a), Some(b)) => a.filter(|_| a == b),
+            (Some(a), Some(b)) => a.filter(|a| b.is_some_and(|b| a.is_like(b))),
             (a, b) => a.or(b)?,
         }
     }
@@ -121,8 +120,8 @@ impl Job<'_> {
                 arch.piece(arch.bottom, a.own[0], b.own[0])?,
                 arch.piece(arch.top, a.own[1], b.own[1])?,
                 // Seen from the vertex, from the side after the edge.
-                self.across(star, &arch, 1, a.low, a.high)?,
-                self.across(star, &arch, 2, b.high, b.low)?,
+                self.tip(star, &arch, 1, a.low, a.high)?,
+                self.tip(star, &arch, 2, b.high, b.low)?,
             ))
         };
         let (low, high, ga, gb) = made().ok_or(refuse)?;
@@ -191,12 +190,20 @@ impl Job<'_> {
             let wall = self.body.face(star.faces[if n == 1 { 0 } else { 2 }]);
             let edge = self.body.edge(sp.edge);
             let from = arch.edge.t0 + arch.edge.t1 - u;
+            let fin = edge.uses.iter().find(|x| x.face == star.faces[1])?;
+            // It has to come from inside the shared face.
+            let leaves = |t: f64, x: f64| {
+                let (p, d) = arch.curve(arch.bottom)?.d1(t);
+                let along = edge.geom.curve.d1(x).1 * if fin.fwd { 1.0 } else { -1.0 };
+                Some(d.dot(floor.normal(p).cross(along)) * (u - from) < 0.0)
+            };
             let (low, s) = arch
                 .cuts(arch.bottom, &wall.surface)
                 .into_iter()
                 .filter(|t| (t - from) * (u - from) > 0.0)
                 .filter_map(|t| {
-                    Some((t, param_on(edge, sp.end, arch.strip.contact(arch.bottom, t))?))
+                    let x = param_on(edge, sp.end, arch.strip.contact(arch.bottom, t))?;
+                    leaves(t, x)?.then_some((t, x))
                 })
                 .min_by(|a, b| (a.0 - from).abs().total_cmp(&(b.0 - from).abs()))?;
             let side = if n == 1 { after(i) } else { 1 - after(i) };
@@ -245,7 +252,7 @@ impl Job<'_> {
     }
 
     /// The edge across an end of the new strip.
-    fn across(&self, star: &Star, arch: &Arch, n: usize, p: Point, q: Point) -> Option<Piece> {
+    fn tip(&self, star: &Star, arch: &Arch, n: usize, p: Point, q: Point) -> Option<Piece> {
         let sp = star.spokes[n];
         let own = &arch.strip;
         if !self.is_blended(sp) {
