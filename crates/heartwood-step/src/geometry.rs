@@ -436,7 +436,9 @@ impl<'f, 'a> Geometry<'f, 'a> {
                 c.skip()?;
                 let f = self.placement(c.reference()?)?;
                 let (major, minor) = (self.size(e, c.real()?)?, self.size(e, c.real()?)?);
-                if major <= minor {
+                // The tube may just reach the axis. In inches both numbers are rounded.
+                let minor = if (minor - major).abs() < 1e-9 * major { major } else { minor };
+                if major < minor {
                     return Err(self.unsupported(e, "a torus that meets itself is not supported"));
                 }
                 natural(Surface::Torus { f, major, minor })

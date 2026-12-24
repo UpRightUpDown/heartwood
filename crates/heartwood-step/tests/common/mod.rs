@@ -4,10 +4,12 @@
 pub mod free;
 
 use heartwood::Body;
+use heartwood::boolean::subtract;
 use heartwood::geom::{Curve, SectionCurve, Surface};
 use heartwood::math::vec::{vec2, vec3};
 use heartwood::math::{Frame, Point, Transform, Vec3, sin_cos};
 use heartwood::primitives::*;
+use heartwood::sweep::{Profile, revolve};
 use heartwood::topo::{EdgeGeom, EdgeId, Face, Fin, VertId, check};
 use std::f64::consts::TAU;
 use std::sync::Arc;
@@ -402,6 +404,8 @@ pub fn all() -> Vec<(&'static str, Body, Option<f64>)> {
         ("cone down", cone(&f, 0.0, 2.0, 4.0), Some(PI * 16.0 / 3.0)),
         ("sphere", sphere(&f, 2.0), Some(PI * 32.0 / 3.0)),
         ("torus", torus(&f, 4.0, 1.0), Some(8.0 * PI * PI)),
+        ("ring without a hole", horn(&f), Some(16.0 * PI * PI)),
+        ("a cut ring without a hole", cut_horn(&f), None),
         ("prism", prism(&f, &l, 2.0), Some(12.0)),
         ("hollow", hollow, Some(8000.0 - 8.0 * PI * PI)),
         ("two lumps", two, Some(PI * 32.0 / 3.0 + PI)),
@@ -430,6 +434,19 @@ pub fn all() -> Vec<(&'static str, Body, Option<f64>)> {
 
 /// Numbers that look random but are the same on every run.
 pub struct Rng(pub u64);
+
+/// A ring whose tube just reaches the axis.
+fn horn(f: &Frame) -> Body {
+    let mut draw = Profile::on(Frame { o: f.o, x: f.x, y: f.z, z: -f.y });
+    draw.circle(vec2(2.0, 0.0), 2.0);
+    revolve(&draw.build().unwrap(), f.o, f.z, TAU).unwrap()
+}
+
+/// The part of it on one side of a plane beside its axis.
+fn cut_horn(f: &Frame) -> Body {
+    let corner = f.at(f.o - f.x * 9.0 + f.y - f.z * 9.0);
+    subtract(&horn(f), &block(&corner, vec3(18.0, 9.0, 18.0))).unwrap()
+}
 
 impl Rng {
     pub fn next(&mut self) -> u64 {
