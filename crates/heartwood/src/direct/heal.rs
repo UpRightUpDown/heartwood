@@ -14,6 +14,8 @@ use crate::geom::{Curve, Surface};
 use crate::math::{Aabb, Point, Vec3};
 use crate::topo::EdgeGeom;
 use smallvec::SmallVec;
+use std::collections::HashMap;
+use std::rc::Rc;
 use std::sync::Arc;
 
 /// What has come loose and has to be put together again.
@@ -69,6 +71,7 @@ impl Web<'_> {
         link.dirty = true;
         link.geom = None;
         link.fail = None;
+        link.known = Default::default();
         w.stale.push(e);
         for h in [2 * e, 2 * e + 1] {
             let f = self.left(h);
@@ -236,7 +239,9 @@ impl Web<'_> {
                         again = true;
                     }
                     [_, _] if w.kept.contains(&f) => {}
-                    [h, k] if !more && h != k ^ 1 && (has_to || self.thin(h / 2, k / 2, s)) => {
+                    [h, k]
+                        if !more && h != k ^ 1 && (has_to || self.thin(w, h / 2, k / 2, lo, s)) =>
+                    {
                         self.zip(w, h, k, lo, s)?;
                         again = true;
                     }
@@ -262,10 +267,24 @@ impl Web<'_> {
 
     /// Whether a face between two edges has no width. The corners may have been
     /// taken apart already, so this looks at the edges as they were.
-    fn thin(&self, a: u32, b: u32, s: f64) -> bool {
-        let look = |e: u32| match &self.edges[e as usize].seen {
-            Some(g) => Some(g.clone()),
-            None => self.geom_at(e, s),
+    fn thin(&self, w: &Wound, a: u32, b: u32, lo: f64, s: f64) -> bool {
+        let open = |v: u32| v != NONE && !self.verts[v as usize].live;
+        let look = |e: u32| {
+            let link = &self.edges[e as usize];
+            if link.seen.is_some() {
+                return link.seen.clone();
+            }
+            if !link.v.into_iter().any(open) {
+                return self.geom_at(e, s);
+            }
+            let ends = [0, 1].map(|i| {
+                let h = 2 * e + 1 - i as u32;
+                match link.v[i] {
+                    v if open(v) => w.loose.iter().rfind(|x| x.0 == h).map(|x| x.1),
+                    v => self.vertex_at(v, lo),
+                }
+            });
+            self.edge_at(e, lo, ends).ok().map(Arc::new)
         };
         matches!((look(a), look(b)), (Some(g), Some(h)) if close_by(&g, &h))
     }
@@ -562,6 +581,8 @@ impl Web<'_> {
         }
         self.set_end(h ^ 1, far);
         self.verts[far as usize].leave = h;
+        // The far corner may be one that nobody went around yet.
+        self.half[h as usize].seen = self.half[(k ^ 1) as usize].seen;
         self.edges[(k / 2) as usize].live = false;
         self.edges[e].fresh = true;
         self.edges[e].born = s;
@@ -667,8 +688,21 @@ impl Web<'_> {
         let surfs: Option<Vec<Surface>> =
             faces.iter().map(|&f| self.surf(f, s).map(|s| s.into_owned())).collect();
         let surfs = surfs.ok_or(lost)?;
-        let mut knot = Knitting { web: self, star, faces: &faces, surfs: &surfs, from, s };
-        let mut found = knot.split(0, n - 1);
+        let mut knot = Knitting {
+            web: self,
+            star,
+            faces: &faces,
+            surfs: &surfs,
+            from,
+            s,
+            known: HashMap::new(),
+            too_many: false,
+        };
+        let found = knot.split(0, n - 1);
+        if knot.too_many {
+            return Err(DirectError::Ambiguous(self.faces[faces[0] as usize].id));
+        }
+        let mut found: Vec<&Split> = found.iter().collect();
         // Splits that differ only in edges without length are the same.
         let mut keys: Vec<Vec<(u8, u8)>> = Vec::new();
         found.retain(|x| {
@@ -682,7 +716,7 @@ impl Web<'_> {
             new
         });
         let mut good: Option<(Self, Wound)> = None;
-        for split in &found {
+        for split in found.iter().copied() {
             let mut c = self.clone();
             let mut cw = w.clone();
             let old = cw.stale.len();
@@ -782,7 +816,14 @@ struct Knitting<'a, 'w> {
     surfs: &'a [Surface],
     from: Point,
     s: f64,
+    /// Results of `split`, which asks for the same part again and again.
+    known: HashMap<(usize, usize), Rc<Vec<Split>>>,
+    /// Whether some ways were left out because there are so many.
+    too_many: bool,
 }
+
+/// With more ways to split a part of a corner than this, no single one is right.
+const WAYS: usize = 200;
 
 impl Knitting<'_, '_> {
     fn normal(&self, i: usize, p: Point) -> Vec3 {
@@ -791,7 +832,16 @@ impl Knitting<'_, '_> {
 
     /// All ways to split the part of the corner from face `i` to face `j`,
     /// starting with the corner at the line between these two.
-    fn split(&mut self, i: usize, j: usize) -> Vec<Split> {
+    fn split(&mut self, i: usize, j: usize) -> Rc<Vec<Split>> {
+        if let Some(x) = self.known.get(&(i, j)) {
+            return x.clone();
+        }
+        let out = Rc::new(self.find_splits(i, j));
+        self.known.insert((i, j), out.clone());
+        out
+    }
+
+    fn find_splits(&mut self, i: usize, j: usize) -> Vec<Split> {
         let mut out = Vec::new();
         for k in i + 1..j {
             let Some(p) = self.meet([i, k, j]) else { continue };
@@ -802,7 +852,8 @@ impl Knitting<'_, '_> {
             let right = self.beyond(k, j, p);
             for (a, x) in &left {
                 for (b, y) in &right {
-                    if out.len() > 200 {
+                    if out.len() >= WAYS {
+                        self.too_many = true;
                         return out;
                     }
                     let whole = i == 0 && j == self.faces.len() - 1;
@@ -836,7 +887,7 @@ impl Knitting<'_, '_> {
             return if self.reaches(h, p, b, a) { vec![(sign, None)] } else { Vec::new() };
         }
         let mut out = Vec::new();
-        for mut z in self.split(a, b) {
+        for z in self.split(a, b).iter() {
             let ([_, k, _], q) = z.tris[0];
             let d = q - p;
             let way = self.normal(b, p).cross(self.normal(a, p));
@@ -851,6 +902,7 @@ impl Knitting<'_, '_> {
             if !self.fits([a, k as usize, b], q, [z.signs[0], z.signs[1], sign]) {
                 continue;
             }
+            let mut z = z.clone();
             z.cuts.push(Cut { pair: (a as u8, b as u8), sign, from: p, to: q });
             out.push((sign, Some(z)));
         }

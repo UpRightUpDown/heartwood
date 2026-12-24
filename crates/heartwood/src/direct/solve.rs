@@ -6,7 +6,7 @@
 //! pair gives one distance condition and one condition on the normals instead:
 //! they have to be equal, which holds along the line of contact only.
 
-use super::web::{NONE, UNSEEN, Web, reversed};
+use super::web::{Length, NONE, UNSEEN, Web, reversed};
 use crate::TOL;
 use crate::geom::{Curve, Surface};
 use crate::intersect::{SurfacePair, intersect_surfaces};
@@ -27,6 +27,9 @@ pub(super) const NEAR: f64 = 1000.0 * TOL;
 const SMOOTH: f64 = 1e-4;
 /// Mark of an edge along which a face folds back onto its neighbour.
 pub(super) const CUSP: i8 = 2;
+/// How much the length of an arc may change from one look to the next, as a part
+/// of a whole turn, to count as the same arc a little later.
+const STEP: f64 = 0.4;
 
 /// Why an edge cannot be where it should.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -102,6 +105,21 @@ fn touch(a: &Surface, b: &Surface, mut p: Point, along: Vec3) -> Option<Point> {
 fn whole_turn(g: &EdgeGeom) -> Option<f64> {
     let w = g.curve.period()?;
     Some(EdgeGeom::new(g.curve.clone(), g.t0, g.t0 + w).length_hint())
+}
+
+impl Length {
+    fn of(g: &EdgeGeom, s: f64) -> Length {
+        let round = matches!(g.curve, Curve::Circle { .. } | Curve::Ellipse { .. });
+        let turn = if round { whole_turn(g) } else { None };
+        Length { s, len: g.length_hint(), turn }
+    }
+
+    /// The place and the length. Arcs of circles and ellipses are measured as if
+    /// a whole turn were `turn` long, so that they do not count as longer when
+    /// only the radius grows.
+    fn scaled(&self, turn: f64) -> (f64, f64) {
+        (self.s, self.turn.map_or(self.len, |t| self.len * turn / t))
+    }
 }
 
 /// Where two surfaces meet. `None` when that is not to be had: the tip of a cone
@@ -254,9 +272,12 @@ impl Web<'_> {
         }
     }
 
-    /// The place of a vertex at `s`.
+    /// The place of a vertex at `s`, `None` when it was taken apart.
     pub fn vertex_at(&self, v: u32, s: f64) -> Option<Point> {
         let k = &self.verts[v as usize];
+        if !k.live {
+            return None;
+        }
         if !k.moved {
             return Some(k.from);
         }
@@ -401,36 +422,55 @@ impl Web<'_> {
             let was = &link.base;
             let was_long = was.curve.period().is_none_or(|w| was.t1 - was.t0 > 0.4 * w);
             if len > 0.5 * turn || was_long {
-                let old = self.length_at(e, link.born, turn).unwrap_or(len);
-                if (len - old).abs() > 0.5 * turn
-                    && !self.is_steady(e, (link.born, old), (s, len), turn, 0)
-                {
-                    return Err(if len > old { Flaw::Short } else { Flaw::Apart });
-                }
+                self.no_jump(e, s, &g, turn)?;
             }
         }
         Ok(g)
     }
 
+    /// Checks that an arc came to its length at `s` without a jump by a whole
+    /// turn.
+    fn no_jump(&self, e: u32, s: f64, g: &EdgeGeom, turn: f64) -> Result<(), Flaw> {
+        let link = &self.edges[e as usize];
+        let mut known = link.known.get();
+        let here = Length::of(g, s);
+        let Some(from) = known.good.or_else(|| self.length_at(e, link.born)) else {
+            return Ok(());
+        };
+        let (a, b) = (from.scaled(turn), here.scaled(turn));
+        let close = |a: (f64, f64)| (b.1 - a.1).abs() <= STEP * turn;
+        let jumped = known.bad.is_some_and(|x| s > a.0 && close(x.scaled(turn)));
+        let ok = close(a) || !jumped && self.is_steady(e, a, b, turn, 0);
+        if ok && known.good.is_none_or(|x| s > x.s) {
+            known.good = Some(here);
+        }
+        if !ok && known.bad.is_none_or(|x| s < x.s) {
+            known.bad = Some(here);
+        }
+        link.known.set(known);
+        match ok {
+            true => Ok(()),
+            false if b.1 > a.1 => Err(Flaw::Short),
+            false => Err(Flaw::Apart),
+        }
+    }
+
     /// Whether the length of an arc goes from one value to another in steps well
     /// below a whole `turn`. Both ends are given as a time and a length.
     fn is_steady(&self, e: u32, a: (f64, f64), b: (f64, f64), turn: f64, depth: u32) -> bool {
-        if (b.1 - a.1).abs() <= 0.4 * turn {
+        if (b.1 - a.1).abs() <= STEP * turn {
             return true;
         }
         if depth > 6 {
             return false;
         }
         let m = 0.5 * (a.0 + b.0);
-        let Some(z) = self.length_at(e, m, turn) else { return false };
-        self.is_steady(e, a, (m, z), turn, depth + 1)
-            && self.is_steady(e, (m, z), b, turn, depth + 1)
+        let Some(z) = self.length_at(e, m).map(|x| x.scaled(turn)) else { return false };
+        self.is_steady(e, a, z, turn, depth + 1) && self.is_steady(e, z, b, turn, depth + 1)
     }
 
-    /// The length of an edge at `s`, as the surfaces and corners give it. Arcs
-    /// of circles and ellipses are measured as if a whole turn were `turn` long,
-    /// so that they do not count as longer when only the radius grows.
-    fn length_at(&self, e: u32, s: f64, turn: f64) -> Option<f64> {
+    /// The length of an edge at `s`, as the surfaces and corners give it.
+    fn length_at(&self, e: u32, s: f64) -> Option<Length> {
         let (a, b) = (self.surf(self.left(2 * e + 1), s)?, self.surf(self.left(2 * e), s)?);
         let [Some(p), Some(q)] = self.edges[e as usize].v.map(|v| self.vertex_at(v, s)) else {
             return None;
@@ -439,12 +479,7 @@ impl Web<'_> {
             Some(g) => g,
             None => self.meeting(e, &a, &b, [p, q]),
         };
-        let g = g.ok()?;
-        let scale = match g.curve {
-            Curve::Circle { .. } | Curve::Ellipse { .. } => turn / whole_turn(&g)?,
-            _ => 1.0,
-        };
-        Some(scale * g.length_hint())
+        Some(Length::of(&g.ok()?, s))
     }
 
     /// Lines and circles that stay lines and circles, which most edges are.

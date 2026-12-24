@@ -12,6 +12,7 @@ use crate::math::{Point, Vec3};
 use crate::topo::{Body, EdgeGeom, EdgeId, Face, FaceId, Fin, VertId};
 use smallvec::SmallVec;
 use std::borrow::Cow;
+use std::cell::Cell;
 use std::collections::HashMap;
 use std::hash::{BuildHasherDefault, Hasher};
 use std::sync::Arc;
@@ -101,6 +102,27 @@ pub(super) struct Link {
     pub seen: Option<Arc<EdgeGeom>>,
     /// Last place where it was sound and first place where it was not.
     pub fail: Option<(f64, f64)>,
+    /// How long it was where it was looked at.
+    pub known: Cell<Known>,
+}
+
+/// Lengths of an arc that were measured already. Finding out whether an arc grew
+/// past a whole turn takes many of them, and the search for the place where that
+/// happens asks again and again.
+#[derive(Clone, Copy, Default)]
+pub(super) struct Known {
+    /// The furthest place where the arc is known to be sound.
+    pub good: Option<Length>,
+    /// The first place where it is known to have gone around once too often.
+    pub bad: Option<Length>,
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct Length {
+    pub s: f64,
+    pub len: f64,
+    /// Length of the whole circle or ellipse, `None` for other curves.
+    pub turn: Option<f64>,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -205,8 +227,7 @@ impl<'a> Web<'a> {
 
     /// Brings everything around a vertex into the web. The half edge leaves it.
     pub fn open_corner(&mut self, h: u32) {
-        let v = self.start(h);
-        if v != NONE && !self.verts[v as usize].moved {
+        if self.start(h) != NONE && !self.half[h as usize].seen {
             self.wake(h / 2);
             self.survey();
         }
@@ -306,6 +327,7 @@ impl<'a> Web<'a> {
             geom: None,
             seen: None,
             fail: None,
+            known: Cell::default(),
         });
         self.half.extend([LOOSE; 2]);
         self.edge_ix.insert(id.0, e);
@@ -471,6 +493,7 @@ impl<'a> Web<'a> {
             geom: None,
             seen: None,
             fail: None,
+            known: Cell::default(),
         });
         self.half.extend([LOOSE; 2]);
         self.edges.len() as u32 - 1
