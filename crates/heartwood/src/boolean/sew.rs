@@ -503,7 +503,8 @@ impl Sew<'_> {
         let mut base = Vec3::ZERO;
         // Angle, whether material lies ahead, the use, its face and the
         // direction into it.
-        let mut list: SmallVec<[(f64, bool, usize, &Face, Vec3); 4]> = SmallVec::new();
+        type Sheet<'a> = (f64, bool, usize, &'a Face, Vec3);
+        let mut list: SmallVec<[Sheet; 4]> = SmallVec::new();
         for (i, u) in self.uses[p].iter().enumerate() {
             let (side, id) = if u.fin != NONE {
                 let f = &self.ar.faces[piece.fins[u.fin as usize].face as usize];

@@ -22,6 +22,8 @@ pub struct SectionPiece {
     pub closed: bool,
 }
 
+// Made and taken apart once for each pair of surfaces, so its size is no matter.
+#[allow(clippy::large_enum_variant)]
 #[derive(Clone, Debug)]
 pub enum SurfacePair {
     /// The same surface within tolerance, with the same (`true`) or opposite
@@ -828,7 +830,7 @@ impl Shape for OnTorus<'_> {
         let Surface::Torus { major, minor, .. } = self.t else { unreachable!() };
         // The widest circle in the range; `v` runs from -π. Past the axis of a
         // torus that crosses itself the circles grow again.
-        let near = (c.y.abs() - h.y).max(0.0).min(PI);
+        let near = (c.y.abs() - h.y).clamp(0.0, PI);
         let far = (c.y.abs() + h.y).min(PI);
         let rho = |v: f64| (major + minor * sin_cos(v).1).abs();
         (rho(near).max(rho(far)), *minor)

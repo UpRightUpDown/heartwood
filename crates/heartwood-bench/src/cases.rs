@@ -7,7 +7,7 @@ use heartwood::primitives as prim;
 use heartwood::topo::Body;
 use std::f64::consts::PI;
 
-fn block(a: [f64; 3], b: [f64; 3]) -> Body {
+pub fn block(a: [f64; 3], b: [f64; 3]) -> Body {
     prim::block_between(vec3(a[0], a[1], a[2]), vec3(b[0], b[1], b[2]))
 }
 fn rod(p: [f64; 3], r: f64, h: f64) -> Body {
@@ -20,14 +20,14 @@ fn ball(p: [f64; 3], r: f64) -> Body {
     prim::sphere(&Frame::WORLD.at(vec3(p[0], p[1], p[2])), r)
 }
 
-fn plate(n: usize) -> Body {
+pub fn plate(n: usize) -> Body {
     block([0.0; 3], [10.0 * n as f64, 10.0 * n as f64, 5.0])
 }
-fn holes(n: usize) -> Vec<Body> {
+pub fn holes(n: usize) -> Vec<Body> {
     let at = |i, j| rod([10.0 * i as f64 + 5.0, 10.0 * j as f64 + 5.0, -1.0], 3.0, 7.0);
     (0..n * n).map(|k| at(k / n, k % n)).collect()
 }
-fn plate_volume(n: usize) -> f64 {
+pub fn plate_volume(n: usize) -> f64 {
     (500.0 - 45.0 * PI) * (n * n) as f64
 }
 fn one_by_one(a: Body, tools: &[Body]) -> Result<Body, BooleanError> {
@@ -80,8 +80,7 @@ fn quad(f: impl Fn(f64) -> f64, a: f64, b: f64) -> f64 {
         * (b - a)
 }
 
-pub fn run(filter: &[String]) {
-    let mut r = Report::new(filter);
+pub fn run(r: &mut Report) {
     let x = Vec3::X;
     let y = Vec3::Y;
     r.body(
@@ -216,5 +215,4 @@ pub fn run(filter: &[String]) {
             );
         }
     }
-    r.save();
 }

@@ -885,7 +885,7 @@ impl<'a> Arrangement<'a> {
         y: u32,
         c: &SectionPiece,
         on: &[SmallVec<[u32; 8]>],
-    ) -> Result<SmallVec<[(EdgeGeom, [u32; 2]); 2]>, BooleanError> {
+    ) -> Result<Cuts, BooleanError> {
         let (f, g) = (&self.faces[x as usize], &self.faces[y as usize]);
         let mut ts: SmallVec<[(f64, u32); 8]> = SmallVec::new();
         let whole = EdgeGeomRef { curve: &c.curve, t0: c.t0, t1: c.t1 };
@@ -950,6 +950,9 @@ impl<'a> Arrangement<'a> {
         Ok(out)
     }
 }
+
+/// Parts of a curve with the nodes at their ends.
+type Cuts = SmallVec<[(EdgeGeom, [u32; 2]); 2]>;
 
 struct EdgeGeomRef<'a> {
     curve: &'a Curve,

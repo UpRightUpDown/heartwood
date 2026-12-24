@@ -171,11 +171,10 @@ pub fn subtract_all(a: &Body, tools: &[Body]) -> Result<Body, BooleanError> {
 /// depend on the number of threads.
 pub fn union_all(bodies: &[Body]) -> Result<Body, BooleanError> {
     fn go(list: &mut [(Aabb, &Body)]) -> Result<Body, BooleanError> {
-        if let [] = list {
-            return Ok(Body::new());
-        }
-        if let [(_, one)] = list {
-            return Ok((*one).clone());
+        match list {
+            [] => return Ok(Body::new()),
+            [(_, one)] => return Ok((*one).clone()),
+            _ => {}
         }
         // Cut across the longest side.
         let all = list.iter().fold(Aabb::EMPTY, |b, x| b.union(x.0));
@@ -200,7 +199,7 @@ pub fn union_all(bodies: &[Body]) -> Result<Body, BooleanError> {
 }
 
 /// Takes bodies whose boxes do not touch each other.
-fn clear_batch<'a>(list: Vec<(Aabb, &'a Body)>) -> (Vec<&'a Body>, Vec<(Aabb, &'a Body)>) {
+fn clear_batch(list: Vec<(Aabb, &Body)>) -> (Vec<&Body>, Vec<(Aabb, &Body)>) {
     let mut taken: Vec<(Aabb, &Body)> = Vec::new();
     let mut rest = Vec::new();
     for x in list {

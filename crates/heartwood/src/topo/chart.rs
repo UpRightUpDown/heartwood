@@ -1137,7 +1137,7 @@ impl Chart {
             let above = |k: usize| self.inside_above(hits[k % m].up, false);
             // Along a column the face lies above and below its boundaries in
             // turn. A column that grazes one does not show that.
-            if m % 2 == 0 && (0..m).all(|k| above(k) != above(k + 1)) {
+            if m.is_multiple_of(2) && (0..m).all(|k| above(k) != above(k + 1)) {
                 for k in (0..m).filter(|&k| above(k)) {
                     link(hits[k].lp, hits[(k + 1) % m].lp);
                 }

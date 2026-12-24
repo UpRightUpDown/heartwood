@@ -434,7 +434,8 @@ fn slide_free(
             return None;
         }
         let (x2, y2) = (a.look(q), b.look(q));
-        if !(x2.2.max(y2.2) < err) {
+        let left = x2.2.max(y2.2);
+        if left.is_nan() || left >= err {
             (a.uv, b.uv) = old;
             break;
         }
