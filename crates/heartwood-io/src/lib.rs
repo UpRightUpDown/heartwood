@@ -1,7 +1,12 @@
 //! What the command line and the C interface have in common: file formats by
-//! name, meshes with a limit on their size, and several meshes in one file.
+//! name, meshes with a limit on their size, several meshes in one file, and
+//! saving without harm to an old file.
 
 #![forbid(unsafe_code)]
+
+mod save;
+
+pub use save::save;
 
 use heartwood::geom::curve::arc_step;
 use heartwood::geom::{Curve, Free, Surface};
@@ -40,6 +45,21 @@ impl Format {
             "glb" => Format::Glb,
             _ => return None,
         })
+    }
+}
+
+/// A number for a message. Very large and very small ones get an exponent
+/// instead of hundreds of digits.
+pub struct Number(pub f64);
+
+impl fmt::Display for Number {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        let x = self.0;
+        if x == 0.0 || !x.is_finite() || (1e-4..1e9).contains(&x.abs()) {
+            write!(f, "{x}")
+        } else {
+            write!(f, "{x:e}")
+        }
     }
 }
 
@@ -356,6 +376,12 @@ mod tests {
         assert_eq!(at(9.9e6), None);
         assert!(at(-1.1e7).unwrap().contains("1.1e7"));
         assert_eq!(reach_warning(&Body::new()), None);
+    }
+
+    #[test]
+    fn numbers_in_messages_are_short() {
+        let shown = [1e300, -1e300, 5e-324, 0.0, 2.5, f64::NAN].map(|x| Number(x).to_string());
+        assert_eq!(shown, ["1e300", "-1e300", "5e-324", "0", "2.5", "NaN"]);
     }
 
     #[test]
