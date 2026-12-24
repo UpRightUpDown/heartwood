@@ -70,7 +70,8 @@ impl<'a> Part<'a> {
         for _ in 0..40 {
             let next = self.near(q, at);
             let (x, y) = (self.s.eval(next), other(self.s.eval(next)));
-            if !(x.dist2(y) < p.dist2(q) * (1.0 - 1e-15)) {
+            let closer = x.dist2(y) < p.dist2(q) * (1.0 - 1e-15);
+            if !closer {
                 break;
             }
             (at, p, q) = (next, x, y);
@@ -156,7 +157,7 @@ impl<'a> Part<'a> {
     }
 
     /// Finds the places on this part where its distance from a point can be least.
-    pub fn from_point(&self, p: Point, limit: &Limit<f64>, emit: &mut dyn FnMut(Vec2)) -> bool {
+    pub fn near_point(&self, p: Point, limit: &Limit<f64>, emit: &mut dyn FnMut(Vec2)) -> bool {
         let near = Aabb { min: p, max: p };
         let cells = self.cells(|c| {
             let d = c.bbox.dist2(p);
@@ -179,7 +180,7 @@ impl<'a> Part<'a> {
 
     /// Finds the places on this part where its distance from a surface with a formula
     /// can be least.
-    pub(super) fn from_surface(
+    pub(super) fn near_surface(
         &self,
         o: &Surface,
         limit: &Limit<f64>,
@@ -224,7 +225,7 @@ impl<'a> Part<'a> {
 
     /// Finds the parameters of an edge, and the places on this part, where the
     /// distance between the two can be least.
-    pub fn from_edge(&self, g: &EdgeGeom, limit: &Limit<f64>, emit: &mut dyn FnMut(f64, Vec2)) {
+    pub fn near_edge(&self, g: &EdgeGeom, limit: &Limit<f64>, emit: &mut dyn FnMut(f64, Vec2)) {
         let mut todo: Vec<(f64, f64)> =
             smooth::pieces(g).windows(2).rev().map(|w| (w[0], w[1])).collect();
         while let Some((t0, t1)) = todo.pop() {
@@ -268,7 +269,7 @@ impl<'a> Part<'a> {
 
     /// Finds the places on this part, and on the part of another free-form surface,
     /// where the distance between the two can be least.
-    pub(super) fn from_free(
+    pub(super) fn near_free(
         &self,
         o: &Part,
         limit: &Limit<f64>,

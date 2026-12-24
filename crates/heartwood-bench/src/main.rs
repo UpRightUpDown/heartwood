@@ -15,6 +15,7 @@ mod fuzz;
 mod mem;
 #[cfg(feature = "profile")]
 mod prof;
+mod relate;
 mod report;
 mod work;
 
@@ -26,5 +27,6 @@ fn main() {
     let mut report = report::Report::new(&args);
     cases::run(&mut report);
     work::run(&mut report);
+    relate::run(&mut report);
     report.save();
 }

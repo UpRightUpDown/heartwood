@@ -105,11 +105,11 @@ impl<'a> Search<'a> {
         let mut q = b.bbox().center();
         let mut last = f64::INFINITY;
         for _ in 0..4 {
-            let most = if last < f64::INFINITY { last } else { f64::INFINITY };
-            let Some(x) = closest_within(a, q, most) else { return };
+            let Some(x) = closest_within(a, q, last) else { return };
             let Some(y) = closest_within(b, x.p, f64::INFINITY) else { return };
             self.take(y.dist, [x.p, y.p], [x.on, y.on]);
-            if !(y.dist < 0.99 * last) {
+            let closer = y.dist < 0.99 * last;
+            if !closer {
                 return;
             }
             (q, last) = (y.p, y.dist);
@@ -173,7 +173,7 @@ impl<'a> Search<'a> {
         // around it.
         if let Some(part) = part(body, g) {
             let limit = self.limit;
-            let good = part.from_point(p, limit, &mut |uv| {
+            let good = part.near_point(p, limit, &mut |uv| {
                 let q = part.s.eval(uv);
                 if p.dist2(q) < limit.get() && holds(body, g, q) {
                     self.take_from(side, p, on, q, Entity::Face(g));
@@ -221,7 +221,7 @@ impl<'a> Search<'a> {
             }
         } else if let Some(part) = part(body, g) {
             let limit = self.limit;
-            part.from_edge(geom, limit, &mut |t, uv| {
+            part.near_edge(geom, limit, &mut |t, uv| {
                 let (p, q) = (geom.curve.eval(t), part.s.eval(uv));
                 if p.dist2(q) < limit.get() && holds(body, g, q) {
                     self.take_from(side, p, Entity::Edge(id), q, Entity::Face(g));
@@ -339,21 +339,21 @@ impl<'a> Search<'a> {
                 // Formulas do not tell whether the surfaces cross.
                 Settled::Crosses
             }
-            (Some(x), None) => x.from_surface(t, limit, &mut |uv| {
+            (Some(x), None) => x.near_surface(t, limit, &mut |uv| {
                 let p = x.s.eval(uv);
                 if both(p, foot(t, p)) {
                     let [p, q] = x.refine(uv, |p| foot(t, p));
                     both(p, q);
                 }
             }),
-            (None, Some(y)) => y.from_surface(s, limit, &mut |uv| {
+            (None, Some(y)) => y.near_surface(s, limit, &mut |uv| {
                 let q = y.s.eval(uv);
                 if both(foot(s, q), q) {
                     let [q, p] = y.refine(uv, |q| foot(s, q));
                     both(p, q);
                 }
             }),
-            (Some(x), Some(y)) => x.from_free(&y, limit, &mut |u, mut v| {
+            (Some(x), Some(y)) => x.near_free(&y, limit, &mut |u, mut v| {
                 if both(x.s.eval(u), y.s.eval(v)) {
                     let [p, q] = x.refine(u, |p| {
                         v = y.near(p, v);

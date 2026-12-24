@@ -118,7 +118,8 @@ fn downhill(a: (&EdgeGeom, Range), b: (&EdgeGeom, Range), at: (f64, f64)) -> (f6
         let step = ((m * h - y * g) / det, (m * g - x * h) / det);
         let next = ((at.0 + step.0).clamp(a.1.0, a.1.1), (at.1 + step.1).clamp(b.1.0, b.1.1));
         let new = gap(next);
-        if !(new < last) {
+        let closer = new < last;
+        if !closer {
             break;
         }
         (at, last) = (next, new);
@@ -354,7 +355,7 @@ impl Net {
             let next = ((x + dx).clamp(0.0, 1.0), (y + dy).clamp(0.0, 1.0));
             let step = (next.0 - x).abs() + (next.1 - y).abs();
             (x, y) = next;
-            if !(step > 1e-13) {
+            if step.is_nan() || step <= 1e-13 {
                 break;
             }
         }

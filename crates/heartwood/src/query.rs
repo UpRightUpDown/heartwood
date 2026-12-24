@@ -568,7 +568,7 @@ pub(crate) fn closest_within(body: &Body, p: Point, most: f64) -> Option<Closest
         // A free-form surface can come close in several places, and the closest of them
         // may be cut away.
         if let Some(part) = crate::relate::free_part(body, id) {
-            part.from_point(p, &limit, &mut |uv| {
+            part.near_point(p, &limit, &mut |uv| {
                 let q = part.s.eval(uv);
                 if body.locate(id, q, TOL) == Spot::In {
                     take(Closest { p: q, on: Entity::Face(id), dist: q.dist(p) });

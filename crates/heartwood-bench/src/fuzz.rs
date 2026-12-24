@@ -14,7 +14,7 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Instant;
 
-fn solid(v: &Value) -> Body {
+pub fn solid(v: &Value) -> Body {
     let d: Vec<f64> = v["dims"].as_array().unwrap().iter().map(|x| x.as_f64().unwrap()).collect();
     let row = |i: usize| -> Vec3 {
         let r = &v["rot"][i];
