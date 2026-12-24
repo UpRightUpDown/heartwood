@@ -797,7 +797,8 @@ impl<'a> Arrangement<'a> {
 
     fn cut_edges(&mut self) {
         let mut index: IdMap<u64, SmallVec<[u32; 2]>> = Default::default();
-        self.pieces.reserve(self.edges.len());
+        // At least one for each edge, in the steps in which the list would grow.
+        self.pieces.reserve(self.edges.len().next_power_of_two());
         // Edges of the first body come first, so that a shared piece runs in
         // the direction of its edge and can stand for it in the result.
         for side in 0..2 {

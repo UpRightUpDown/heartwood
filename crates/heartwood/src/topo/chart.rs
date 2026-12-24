@@ -243,7 +243,9 @@ impl LoopChart {
         };
         for (g, _) in &l.fins {
             l.bbox = l.bbox.union(g.bbox);
-            l.gap = l.gap.max(g.gap);
+            if g.gap > l.gap {
+                l.gap = g.gap;
+            }
         }
         let c = Coords { s: surface, swap: false };
         l.gap = build(c, sense, &l.fins, l.gap, &mut l.segs);
@@ -734,9 +736,14 @@ fn join(
 impl Chart {
     /// A chart from loops that were laid out on this very surface.
     pub fn from_loops(surface: Surface, sense: bool, loops: LoopCharts) -> Chart {
-        let bbox = loops.iter().fold(Aabb::EMPTY, |b, l| b.union(l.bbox));
-        let gap = loops.iter().map(|l| l.gap).fold(0.0, f64::max);
-        let fins = loops.iter().map(|l| l.fins.len() as u32).sum();
+        let (mut bbox, mut gap, mut fins) = (Aabb::EMPTY, 0.0, 0);
+        for l in &loops {
+            bbox = bbox.union(l.bbox);
+            fins += l.fins.len() as u32;
+            if l.gap > gap {
+                gap = l.gap;
+            }
+        }
         let index = FinIndex { fins, ..FinIndex::default() };
         Chart { surface, sense, loops, top: OnceLock::new(), bbox, gap, index }
     }
