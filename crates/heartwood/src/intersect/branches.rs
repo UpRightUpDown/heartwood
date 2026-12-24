@@ -10,7 +10,7 @@ use super::proof::follows;
 use crate::geom::Surface;
 use crate::geom::curve::trig_turning_params;
 use crate::geom::section::{rounding, touch_zone};
-use crate::math::poly::{Params, Zero, zeros};
+use crate::math::poly::{Params, Zero, find_root, zeros};
 use crate::math::{Aabb, Point, Vec3, acos, sin_cos, sq, wrap_angle};
 use smallvec::{SmallVec, smallvec};
 use std::cell::OnceCell;
@@ -133,9 +133,37 @@ fn goes_on(a: &Traced, x: bool, b: &Traced, y: bool, crossings: &[Point]) -> boo
         && crossings.iter().all(|c| c.dist(p) > 1e-6 * (1.0 + p.abs().max_elem()))
 }
 
+/// Between two stretches with roots there can be one where the swept curve misses the
+/// other surface by less than the tolerance. When it is short, the branches cross in it.
+/// When it is long, both would run along one line there, so each stretch gets an end of
+/// its own.
+fn part_long_gaps(sw: &impl Sweep, tol: f64, start: f64, turning: &Params, zs: &mut Vec<Zero>) {
+    let (a, b) = sw.sides();
+    let mut i = 0;
+    while i < zs.len() {
+        let z = zs[i];
+        i += 1;
+        if z.before <= 0 || z.after <= 0 || sw.reach(z.t) >= 0.0 {
+            continue;
+        }
+        let there = || turning.iter().copied().chain([start, start + TAU]).filter(|&t| sw.reach(t) > tol);
+        let before = there().filter(|&t| t < z.t).fold(f64::NEG_INFINITY, f64::max);
+        let after = there().filter(|&t| t > z.t).fold(f64::INFINITY, f64::min);
+        if !before.is_finite() || !after.is_finite() {
+            continue;
+        }
+        let end = |t: f64| find_root(|u| sw.reach(u), t, sw.reach(t), z.t, sw.reach(z.t));
+        let (from, to) = (end(before), end(after));
+        let (Some(p), Some(q), Some(m)) = (sw.root(from, 0), sw.root(to, 0), sw.root(z.t, 0)) else { continue };
+        if p.dist(m).max(q.dist(m)) > 16.0 * touch_zone(a, b, m, tol) {
+            zs.splice(i - 1..i, [Zero { t: from, before: 1, after: -1 }, Zero { t: to, before: -1, after: 1 }]);
+            i += 1;
+        }
+    }
+}
+
 fn stretches(sw: &impl Sweep, region: &Aabb, tol: f64) -> Branches {
     let mut out = Branches::default();
-    let mut turning = Params::new();
     // Start where there are no roots, if there is such a place. Where it is
     // hard to tell whether there are any, a crossing at the start would be lost.
     let n = 4 * sw.degree() + 3;
@@ -143,8 +171,22 @@ fn stretches(sw: &impl Sweep, region: &Aabb, tol: f64) -> Branches {
     let tries: SmallVec<[(f64, f64); 12]> = tries.collect();
     let by_reach = |a: &&(f64, f64), b: &&(f64, f64)| a.0.total_cmp(&b.0);
     let least = tries.iter().min_by(by_reach).unwrap();
-    let start = if least.0 < -tol { least.1 } else { tries.iter().max_by(by_reach).unwrap().1 };
-    trig_turning_params(|u| sw.poly(u), sw.degree(), start, start + TAU, 0.0, &mut turning);
+    let mut start = if least.0 < -tol { least.1 } else { tries.iter().max_by(by_reach).unwrap().1 };
+    let turns = |start: f64| {
+        let mut out = Params::new();
+        trig_turning_params(|u| sw.poly(u), sw.degree(), start, start + TAU, 0.0, &mut out);
+        out
+    };
+    let mut turning = turns(start);
+    // Where the first place is within tolerance, a stretch that is so as well would be
+    // cut in two there. It is better to start at the farthest place.
+    if sw.reach(start).abs() <= tol
+        && let Some(&u) = turning.iter().max_by(|a, b| sw.reach(**a).abs().total_cmp(&sw.reach(**b).abs()))
+        && sw.reach(u).abs() > tol
+    {
+        start = u;
+        turning = turns(start);
+    }
     let zs = zeros(|u| sw.reach(u), start, start + TAU, &turning, tol);
     if zs == crate::math::poly::Zeros::Everywhere {
         // The surfaces touch along a closed curve. Unless a root runs off to
@@ -152,7 +194,8 @@ fn stretches(sw: &impl Sweep, region: &Aabb, tol: f64) -> Branches {
         out.lost = !sw.poles().is_empty();
         return out;
     }
-    let zs: Vec<_> = zs.points().iter().filter(|z| z.t > start && z.t < start + TAU).copied().collect();
+    let mut zs: Vec<_> = zs.points().iter().filter(|z| z.t > start && z.t < start + TAU).copied().collect();
+    part_long_gaps(sw, tol, start, &turning, &mut zs);
     // Touches from the empty side are contacts without crossing; drop them.
     // A ruling can also lie within tolerance of the other surface while that
     // passes through at a clear angle. Branches cross only where the surfaces

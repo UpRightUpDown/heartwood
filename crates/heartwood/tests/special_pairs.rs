@@ -365,7 +365,9 @@ pub fn table(solids: bool, case: &str, way: &str, part: (usize, usize)) -> usize
                     let (mut row, mut notes) = (String::new(), String::new());
                     for k in (0..19).chain(100..119) {
                         let h = if k < 100 { 1.0 } else { -1.0 } * powf(10.0, 0.5 * (k % 100) as f64 - 9.0);
-                        let Some(b) = change(c, w, h) else { row.push(' '); continue };
+                        // A ring that crosses its own axis is a surface and no solid.
+                        let whole = |b: &Solid| !solids || !matches!(b, Ring(_, a, r) if r >= a);
+                        let Some(b) = change(c, w, h).filter(whole) else { row.push(' '); continue };
                         let got = std::panic::catch_unwind(|| judge(c, &b));
                         let (mark, note) = match got {
                             Ok(Ok(bad)) if bad.is_empty() => ('.', String::new()),

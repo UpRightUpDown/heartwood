@@ -429,6 +429,11 @@ impl<'a, S: Shape, const N: usize, const M: usize> Tracer<'a, S, N, M> {
                 }
             };
             if c.size[axis] <= 2 {
+                // Newton's method does not find a contact that is a whole curve.
+                if self.shape.gap(p).abs() <= self.tol {
+                    self.add_zone(mid)?;
+                    return Err(Failed::Again);
+                }
                 return Err(Failed::Stuck);
             }
             let (a, b) = if axis == 0 {

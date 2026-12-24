@@ -943,16 +943,13 @@ impl Chart {
             if self.loops.iter().flat_map(|l| &l.segs).any(|s| s.fin == TURN && Some(s.b0) == top) {
                 return false;
             }
-            for s in self.loops.iter().flat_map(|l| &l.segs) {
-                if s.da.abs() < 1e-7 {
-                    continue;
-                }
+            // The widest piece, since a loop can be as small as the tolerance.
+            let all = self.loops.iter().flat_map(|l| &l.segs);
+            all.max_by(|x, y| x.da.abs().total_cmp(&y.da.abs())).is_some_and(|s| {
                 let hits = self.column(s.a0 + 0.4871 * s.da, false);
-                if let Some(h) = hits.iter().max_by(|x, y| x.b.total_cmp(&y.b)) {
-                    return self.inside_above(h.up, false);
-                }
-            }
-            false
+                let top = hits.iter().max_by(|x, y| x.b.total_cmp(&y.b));
+                top.is_some_and(|h| self.inside_above(h.up, false))
+            })
         })
     }
 
@@ -979,6 +976,9 @@ impl Chart {
                 let (s, r) = (&l.segs[i], &l.segs[(i + n - 1) % n]);
                 let d = s.a0 - a;
                 let d = d - (d / TAU).floor() * TAU;
+                // A loop that only reaches the column lies on its other side, or the
+                // column would meet it.
+                let d = if d == 0.0 { TAU } else { d };
                 if best.is_none_or(|b| d < b.0) {
                     // Direction of travel here: up when the loop climbs.
                     let climb = |s: &Seg| {
@@ -1178,7 +1178,15 @@ impl Chart {
         };
         for (lp, l) in self.loops.iter().enumerate() {
             let (lp, n) = (lp as u32, l.segs.len());
-            let runs = |i: usize| l.segs[i % n].da.abs() > NARROW;
+            // How far the loop goes in `u`. One that is hardly wider than `NARROW` turns
+            // as well, though most of its pieces are narrower than that.
+            let (mut a, mut lo, mut hi) = (0.0f64, 0.0f64, 0.0f64);
+            for s in &l.segs {
+                a += s.da;
+                (lo, hi) = (lo.min(a), hi.max(a));
+            }
+            let least = if hi - lo > NARROW { NARROW.min(1e-3 * (hi - lo)) } else { NARROW };
+            let runs = |i: usize| l.segs[i % n].da.abs() > least;
             let Some(from) = (0..n).find(|&i| runs(i)) else {
                 // A tube circle: the face lies to the left of its direction.
                 let up = l.segs.iter().map(climb).sum::<f64>() > 0.0;
