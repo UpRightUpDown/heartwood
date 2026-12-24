@@ -49,7 +49,7 @@ use crate::geom::nurbs::NurbsCurve;
 use crate::math::vec::{vec2, vec3};
 use crate::math::{Aabb, Frame, Point, Transform, Vec2, Vec3, atan2, sin_cos};
 use crate::topo::{EdgeId, FaceId};
-use crate::{Placed, REACH, par};
+use crate::{Placed, REACH, TOL, par};
 use arc::{Form, Found, Lap, axes};
 use scene::Scene;
 use std::f64::consts::TAU;
@@ -413,8 +413,14 @@ fn finish(
         }
     }
     let part = &scene.parts[source.part as usize];
+    // A line shorter than the tolerance is a point.
+    let long = |(t0, t1, ..): &(f64, f64, bool, Kind, u32)| {
+        let [a, b, c] = [*t0, 0.5 * (t0 + t1), *t1].map(|t| source.path.eval(t));
+        a.dist(b) + b.dist(c) > TOL
+    };
     parts
         .into_iter()
+        .filter(long)
         .map(|(t0, t1, visible, kind, a)| Line {
             shape: shape(
                 &source.path,
