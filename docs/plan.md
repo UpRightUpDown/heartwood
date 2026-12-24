@@ -51,6 +51,7 @@ The code has to agree with the theory it rests on. Eight areas of theory are rea
 | STEP, with free-form faces | built |
 | Meshes | built |
 | C, Python, WebAssembly, command line | built, new functions to be added when they are merged |
+| Own file format | built in the kernel, to be added to C, Python and the command line |
 | Fillets and chamfers | in progress |
 | Shells, offsets, draft, direct edits | in progress |
 | Splines in profiles, lofts, curved sweeps, helices | in progress |
@@ -86,3 +87,5 @@ Each entry gives the choice, what else was considered, and the reason.
 14. **A moved body keeps the numbers of its faces and shares its surfaces.** `transformed` changes each table in place, and a free-form surface that several faces and curves use is moved once. The first version built a new body, which numbered the faces anew and copied a shared surface for every use.
 15. **Reviewers repair what they found.** The first review of each area ended in a report with inputs that fail. The repairs go to a builder with that report, and for free-form surfaces to the reviewer. The final council has reviewers who wrote none of the code.
 16. **The parts benchmark is a part of the repository.** Boxes and cylinders alone would favour a kernel that is made for them. The 88 parts in `bench/parts` are drawn like real ones: gears, housings, heat sinks, engraved plates. Each is built in the same steps by every kernel.
+17. **A file format of its own, beside STEP.** STEP loses the numbers and tags of faces and turns exact section curves into splines, so a program could not close a model and go on the next day. Heartwood's own files bring back every bit. They hold many versions of a body and store what versions share once, so saving after a small change adds only that change to the end of the file. Other ways were a text format, which people can read but which is larger and slower, and writing each version whole.
+18. **A check refuses functions of the platform.** Decision 9 was a rule in prose, and three places broke it. Clippy now refuses `f64::sin` and its like in the kernel and in the STEP crate.

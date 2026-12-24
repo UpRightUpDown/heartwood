@@ -15,6 +15,7 @@ pub mod mesh;
 mod par;
 pub mod primitives;
 pub mod query;
+pub mod save;
 mod simd;
 pub mod sweep;
 pub mod topo;

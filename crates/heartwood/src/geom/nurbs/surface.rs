@@ -189,6 +189,16 @@ impl NurbsSurface {
         s
     }
 
+    /// The control points of all Bezier patches.
+    pub(crate) fn beziers(&self) -> &[Hom] {
+        &self.beziers
+    }
+    /// The same surface with other control points for its Bezier patches, as
+    /// many as before.
+    pub(crate) fn with_beziers(self, beziers: Vec<Hom>) -> Self {
+        Self::assemble(self.u, self.v, self.points, beziers, self.rational)
+    }
+
     /// Whether the two edges across `u` (or `v`) coincide and the surface
     /// passes smoothly from one to the other.
     fn ends_meet(&self, along_v: bool) -> bool {
