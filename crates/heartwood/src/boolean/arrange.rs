@@ -585,6 +585,7 @@ impl<'a> Arrangement<'a> {
 
     /// Joins events and vertices that are within tolerance into nodes.
     fn make_nodes(&mut self, mut events: Vec<Event>) {
+        events.reserve(self.edges.len());
         let mut seen: [IdMap<u32, ()>; 2] = Default::default();
         for ed in &self.edges {
             for v in ed.edge.v {
@@ -796,6 +797,7 @@ impl<'a> Arrangement<'a> {
 
     fn cut_edges(&mut self) {
         let mut index: IdMap<u64, SmallVec<[u32; 2]>> = Default::default();
+        self.pieces.reserve(self.edges.len());
         // Edges of the first body come first, so that a shared piece runs in
         // the direction of its edge and can stand for it in the result.
         for side in 0..2 {

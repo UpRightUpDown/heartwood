@@ -662,7 +662,7 @@ impl Sew<'_> {
         let geom = self.ar.pieces[p].geom.clone();
         // The input edge that the piece is part of, and what it said of itself.
         let src = self.ar.pieces[p].src;
-        let from = src.into_iter().find(|e| e.is_some()).unwrap_or(EdgeId::NONE);
+        let from = || src.into_iter().find(|e| e.is_some()).unwrap_or(EdgeId::NONE);
         let grows = geom.gap > 0.0 && {
             let gap = |s: usize| match src[s].is_some() {
                 true => self.ar.bodies[s].edge(src[s]).geom.gap,
@@ -681,7 +681,7 @@ impl Sew<'_> {
                 if d > old.tol.max(0.1 * crate::TOL) {
                     self.body.widen_vertex(v, d * (1.0 + 1e-9));
                     if d > crate::TOL {
-                        self.grown.push((Entity::Vertex(v), from));
+                        self.grown.push((Entity::Vertex(v), from()));
                     }
                 }
             }
@@ -693,7 +693,7 @@ impl Sew<'_> {
                 self.body.set_ends(known, v);
             }
             if grows {
-                self.grown.push((Entity::Edge(known), from));
+                self.grown.push((Entity::Edge(known), from()));
             }
             if geom.gap > 0.0 && geom.gap > self.body.edge(known).geom.gap {
                 self.body.widen_edge(known, geom);
@@ -702,7 +702,7 @@ impl Sew<'_> {
         }
         let e = self.body.add_edge(geom, v);
         if grows {
-            self.grown.push((Entity::Edge(e), from));
+            self.grown.push((Entity::Edge(e), from()));
         }
         Ok(e)
     }

@@ -232,20 +232,27 @@ impl LoopChart {
         sense: bool,
         fins: impl IntoIterator<Item = (Arc<EdgeGeom>, bool)>,
     ) -> LoopChart {
-        let fins: Fins = fins.into_iter().collect();
-        let (mut bbox, mut gap) = (Aabb::EMPTY, 0.0f64);
-        for (g, _) in &fins {
-            bbox = bbox.union(g.bbox);
-            gap = gap.max(g.gap);
-        }
-        let gap = Cell::new(gap);
-        let segs = build(Coords { s: surface, swap: false }, sense, &fins, &gap);
-        let swapped = if (Coords { s: surface, swap: false }).b_periodic() {
-            build(Coords { s: surface, swap: true }, sense, &fins, &gap).into_boxed_slice()
-        } else {
-            Box::default()
+        // Filled in where it stays, as it is large.
+        let mut l = LoopChart {
+            fins: fins.into_iter().collect(),
+            segs: Segs::new(),
+            bbox: Aabb::EMPTY,
+            gap: 0.0,
+            swapped: Box::default(),
+            frame: *surface.frame(),
         };
-        LoopChart { fins, segs, bbox, gap: gap.get(), swapped, frame: *surface.frame() }
+        for (g, _) in &l.fins {
+            l.bbox = l.bbox.union(g.bbox);
+            l.gap = l.gap.max(g.gap);
+        }
+        let c = Coords { s: surface, swap: false };
+        l.gap = build(c, sense, &l.fins, l.gap, &mut l.segs);
+        if c.b_periodic() {
+            let mut segs = Segs::new();
+            l.gap = build(Coords { s: surface, swap: true }, sense, &l.fins, l.gap, &mut segs);
+            l.swapped = segs.into_boxed_slice();
+        }
+        l
     }
 
     fn segs(&self, swap: bool) -> &[Seg] {
@@ -315,15 +322,15 @@ impl LoopChart {
     /// Fin and parameter of the boundary point within `tol` of `p`, if any. The
     /// gap of an edge counts `wide` times on top of that.
     fn touching(&self, p: Point, tol: f64, wide: f64) -> Option<(u32, f64)> {
-        if !self.bbox.grow(tol + wide * self.gap).contains(p) {
+        let reach = tol + wide * self.gap;
+        if !self.bbox.grow(reach).contains(p) {
             return None;
         }
         let mut best: Option<(f64, u32, f64)> = None;
         for (i, (g, _)) in self.fins.iter().enumerate() {
-            let tol = tol + wide * g.gap;
-            if g.bbox.grow(tol).contains(p) {
+            if g.bbox.grow(reach).contains(p) {
                 let (t, d) = g.nearest(p);
-                if d <= tol && best.is_none_or(|b| d < b.0) {
+                if d <= tol + wide * g.gap && best.is_none_or(|b| d < b.0) {
                     best = Some((d, i as u32, t));
                 }
             }
@@ -388,9 +395,17 @@ fn on_circle(c: Coords, curve: &Curve, s: &Seg, a0: f64) -> Option<f64> {
     Some(m.dot(fr.y) + if lower { -h } else { h })
 }
 
-/// Cuts the fins of a loop into pieces that are monotone in `a`.
-fn build(c: Coords, sense: bool, fins: &[(Arc<EdgeGeom>, bool)], gap: &Cell<f64>) -> Segs {
-    let mut segs = Segs::with_capacity(fins.len());
+/// Cuts the fins of a loop into pieces that are monotone in `a`. Returns the
+/// larger one of `gap` and the largest gap at a corner.
+fn build(
+    c: Coords,
+    sense: bool,
+    fins: &[(Arc<EdgeGeom>, bool)],
+    gap: f64,
+    segs: &mut Segs,
+) -> f64 {
+    let gap = Cell::new(gap);
+    segs.reserve_exact(fins.len());
     // Where all columns meet: at the low end, at the high end.
     let ends = ends(c);
     let some_end = ends.iter().any(Option::is_some);
@@ -518,25 +533,25 @@ fn build(c: Coords, sense: bool, fins: &[(Arc<EdgeGeom>, bool)], gap: &Cell<f64>
                 next.1.0 = prev.1.0;
             }
             if t != prev.0 {
-                push_split(c, &mut segs, i as u32, prev, next, &at, 0);
+                push_split(c, segs, i as u32, prev, next, &at, 0);
             }
             prev = next;
         }
         // Make neighbours agree on the shared end point to the last bit.
         if from > 0 && from < segs.len() {
-            join(c, &mut segs, from - 1, from, loose);
+            join(c, segs, from - 1, from, loose);
         }
     }
     if segs.len() > 1 {
         let l = segs.len() - 1;
-        join(c, &mut segs, l, 0, loose);
+        join(c, segs, l, 0, loose);
     }
     for (end, sense) in ends.into_iter().zip([sense, !sense]) {
         if let Some(end) = end {
-            turn_at_apex(c, sense, end, fins, &mut segs);
+            turn_at_apex(c, sense, end, fins, segs);
         }
     }
-    segs
+    gap.get()
 }
 
 /// The column along which a curve with the direction `d` leaves a pole at the
