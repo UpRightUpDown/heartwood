@@ -157,7 +157,7 @@ class Questions(unittest.TestCase):
 
     def test_checks(self):
         self.body.check()
-        self.body.audit()
+        self.assertEqual(self.body.audit(), 0)
         self.assertTrue(self.body.is_valid)
 
 

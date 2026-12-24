@@ -19,10 +19,15 @@
 use crate::TOL;
 use crate::geom::{Curve, Surface};
 use crate::intersect::curve_surface;
-use crate::mass::{Integrand, face_mass, integrate_edge};
+use crate::mass::{Integrand, face_mass, integrate_edge, pieces};
+use crate::math::poly::{find_root, nodes, roots_from_values};
 use crate::math::{Aabb, Point, Vec2, Vec3, angle_diff, atan2, ln, vec::vec2, vec::vec3};
 use crate::par::map;
-use crate::topo::{Body, CheckError, EdgeGeom, EdgeId, Face, FaceId, Fin, VertId, check_tables};
+use crate::topo::{
+    Body, CheckError, EdgeGeom, EdgeId, Face, FaceId, Fin, VertId, Vertex, check_tables,
+};
+use smallvec::{SmallVec, smallvec};
+use std::collections::HashMap;
 use std::f64::consts::PI;
 use std::fmt;
 
@@ -237,13 +242,46 @@ fn fan(g: &EdgeGeom, fwd: bool, p: Point, a: Vec3, tol: f64) -> f64 {
         return if fwd { w } else { -w };
     }
     let (mut out, mut err) = ([0.0], [0.0]);
-    // A narrow peak sits where an edge that is close comes closest to the point.
-    let close = g.bbox.dist2(p) < g.bbox.size().norm2();
-    let peak = close.then(|| g.nearest(p).0);
     let mut f = Potential { c: &g.curve, p, a };
     let aim = (tol, f64::INFINITY);
-    integrate_edge(&mut f, g, fwd, peak.as_slice(), &[1.0], aim, &mut out, &mut err);
+    integrate_edge(&mut f, g, fwd, &peaks(g, p, a), &[1.0], aim, &mut out, &mut err);
     out[0]
+}
+
+/// Where to cut an edge that runs close past `p` or past the string along `-a`. The
+/// potential has a peak there, as narrow as the edge is close. The quadrature could miss
+/// it, or take it for noise, so the pieces get four times longer with each step away.
+fn peaks(g: &EdgeGeom, p: Point, a: Vec3) -> SmallVec<[f64; 16]> {
+    // The shortest way from the string, and how fast it gets longer along the edge.
+    let off = |q: Point| (q - p) - a * (q - p).dot(a).min(0.0);
+    let slope = |t: f64| {
+        let (q, d) = g.curve.d1(t);
+        off(q).dot(d)
+    };
+    // Between the places looked at here the edge is nearly straight.
+    let cuts = pieces(g);
+    let part = |w: &[f64], k: i32| w[0] + (w[1] - w[0]) * 0.25 * k as f64;
+    let parts = cuts.windows(2).flat_map(|w| (0..4).map(move |k| part(w, k)));
+    let at: Vec<(f64, Point)> = parts.chain([g.t1]).map(|t| (t, g.curve.eval(t))).collect();
+    let far: Vec<f64> = at.iter().map(|x| off(x.1).norm()).collect();
+    let mut out = SmallVec::new();
+    for i in 0..at.len() {
+        let (l, r) = (i.saturating_sub(1), (i + 1).min(at.len() - 1));
+        if far[i] <= far[l] && far[i] <= far[r] && far[i] < at[l].1.dist(at[r].1) {
+            let (fl, fr) = (slope(at[l].0), slope(at[r].0));
+            let turns = fl < 0.0 && fr > 0.0;
+            let t = if turns { find_root(slope, at[l].0, fl, at[r].0, fr) } else { at[i].0 };
+            let (q, d) = g.curve.d1(t);
+            let (whole, mut step) = (at[r].0 - at[l].0, off(q).norm() / d.norm());
+            out.push(t);
+            // The step is not zero, or the integral means nothing.
+            while step > 1e-14 * whole && step < whole {
+                out.extend([t - step, t + step]);
+                step *= 4.0;
+            }
+        }
+    }
+    out
 }
 
 /// Solid angle of a face seen from `p`, positive when `p` sees its inner side.
@@ -251,10 +289,21 @@ fn solid_angle(b: &Body, f: &Face, p: Point, tol: f64) -> f64 {
     let s = &f.surface;
     let (d, n) = s.near(p);
     let fr = s.frame();
+    // Straight out of a wall next to the point, and leaning from there to four sides.
+    let leaning = || {
+        let (x, y) = (n.any_perp() * ASIDE, n.cross(n.any_perp()) * ASIDE);
+        [n, n + x, n - x, n + y, n - y]
+    };
     if d == 0.0 && s.is_plane() {
         return 0.0;
     }
     let sense = if f.sense { 1.0 } else { -1.0 };
+    // For a string that goes through the surface at these places.
+    let total = |string: Vec3, hits: &[(Point, f64)]| {
+        let fans = f.fins().map(|x| fan(&b.edge(x.edge).geom, x.fwd, p, -string, tol));
+        let through = hits.iter().filter(|x| covers(b, f, x.0)).map(|x| x.1);
+        fans.sum::<f64>() + 4.0 * PI * sense * through.sum::<f64>()
+    };
     if s.free().is_some() {
         // Straight away from the surface. The string may still go through it
         // farther on, where it bends back.
@@ -276,17 +325,35 @@ fn solid_angle(b: &Body, f: &Face, p: Point, tol: f64) -> f64 {
         // A whole sphere or torus.
         return if d < 0.0 { 4.0 * PI * sense } else { 0.0 };
     }
-    // Direction of the string, and where it leaves through the surface.
-    let (string, exit) = match s {
+    // Direction of the string, and where it goes through the surface.
+    let (string, hits) = match s {
         // Straight away from a plane, or from the convex solid that a cylinder,
         // cone or sphere bounds.
-        Surface::Plane(_) | Surface::Nurbs(_) => (n * d.signum(), None),
+        Surface::Plane(_) | Surface::Nurbs(_) => (n * d.signum(), Hits::new()),
         Surface::Cylinder { .. } | Surface::Cone { .. } | Surface::Sphere { .. } if d > 0.0 => {
-            (n, None)
+            (n, Hits::new())
         }
         // Out through the wall from just inside it. A string along the wall would
         // pass so close to the edges there that the quadrature misses them.
-        Surface::Cylinder { r, .. } if d > -1e-4 * r => (n, Some(p - n * d)),
+        Surface::Cylinder { r, .. } | Surface::Sphere { r, .. } if d > -1e-4 * r => {
+            let round = matches!(s, Surface::Sphere { .. });
+            let w = p - fr.o;
+            let w = if round { w } else { w.reject(fr.z) };
+            way_out(b, f, p, &leaning(), |a| {
+                let square = if round { 1.0 } else { a.reject(fr.z).norm2() };
+                [square, w.dot(a), -d * (2.0 * r + d)]
+            })
+        }
+        Surface::Cone { r, sin, cos, .. } if d > -1e-4 * (p - fr.o).reject(fr.z).norm() => {
+            // The wall is where the distance from the axis times `cos` is `m`, and `m`
+            // grows by `sin` along the axis.
+            let w = p - fr.o;
+            let m = r * cos + w.dot(fr.z) * sin;
+            way_out(b, f, p, &leaning(), |a| {
+                let (up, out) = (a.dot(fr.z) * sin, a.reject(fr.z) * (cos * cos));
+                [out.dot(a) - up * up, out.dot(w) - m * up, -d * (2.0 * m + d)]
+            })
+        }
         // Along the axis from inside a cylinder, towards the closer end so that
         // it passes few edges. A cone is open towards positive z only.
         Surface::Cylinder { .. } => {
@@ -298,9 +365,9 @@ fn solid_angle(b: &Body, f: &Face, p: Point, tol: f64) -> f64 {
                     (lo, hi) = (lo.min(z), hi.max(z));
                 }
             }
-            (if hi < -lo { fr.z } else { -fr.z }, None)
+            (if hi < -lo { fr.z } else { -fr.z }, Hits::new())
         }
-        Surface::Cone { .. } => (fr.z, None),
+        Surface::Cone { .. } => (fr.z, Hits::new()),
         Surface::Sphere { r, .. } => {
             let ways = Vec3::splat(1.0);
             let dirs = [fr.x, -fr.x, fr.y, -fr.y, fr.z, -fr.z, ways.unit(), -ways.unit()];
@@ -309,34 +376,95 @@ fn solid_angle(b: &Body, f: &Face, p: Point, tol: f64) -> f64 {
                 let k = q.dot(d);
                 p + d * ((k * k + r * r - q.norm2()).max(0.0).sqrt() - k)
             };
-            let (d, x) = clearest(b, f, dirs.iter().map(|&d| (d, hit(d))));
-            (d, Some(x))
+            clearest(b, f, dirs.iter().map(|&d| (d, smallvec![(hit(d), 1.0)])).collect())
         }
-        // Up from above the tube, down from below it.
-        Surface::Torus { .. } if d > 0.0 => {
-            (if (p - fr.o).dot(fr.z) >= 0.0 { fr.z } else { -fr.z }, None)
+        // Away from the tube, and up or down enough to pass over the far side of the
+        // ring: it gets to the axis at the height of the tube's top at the earliest.
+        Surface::Torus { minor, .. } if d > -1e-4 * minor => {
+            let w = p - fr.o;
+            let up = if w.dot(fr.z) >= 0.0 { fr.z } else { -fr.z };
+            let away = n * (w.reject(fr.z).norm() / minor).min(1.0) + up;
+            if d > 0.0 {
+                return total(away.unit(), &[]);
+            }
+            // So near the wall the tube is as good as straight.
+            let ahead = fr.z.cross(w).try_unit().unwrap_or(fr.y);
+            let ways = [away + ahead * ASIDE, away - ahead * ASIDE];
+            way_out(b, f, p, &ways, |a| {
+                let square = a.reject(ahead).norm2();
+                [square, a.dot(n) * (minor + d), -d * (2.0 * minor + d)]
+            })
         }
         Surface::Torus { major, minor, .. } => {
             let w = p - fr.o;
-            let z = w.dot(fr.z);
-            let e = w.reject(fr.z).unit();
-            let x = w.dot(e) - major;
-            let up = (minor * minor - x * x).max(0.0).sqrt();
-            let out = (minor * minor - z * z).max(0.0).sqrt();
-            let ways = [(fr.z, up - z), (-fr.z, up + z), (e, out - x)];
-            let (d, x) = clearest(b, f, ways.iter().map(|&(d, t)| (d, p + d * t)));
-            (d, Some(x))
+            let e = w.reject(fr.z).try_unit().unwrap_or(fr.x);
+            let ahead = fr.z.cross(e);
+            let long = w.norm() + major.abs() + minor;
+            let through = |a: Vec3| {
+                // The equation of the torus along the string, divided by the fourth
+                // power of its length.
+                let g = |k: f64| {
+                    let q = w / long + a * k;
+                    let (r, m) = (major / long, minor / long);
+                    let sum = q.norm2() + r * r - m * m;
+                    sum * sum - 4.0 * r * r * q.reject(fr.z).norm2()
+                };
+                let mut hits = Hits::new();
+                let values: SmallVec<[f64; 5]> = nodes(4).iter().map(|&k| g(k)).collect();
+                roots_from_values(&values, 0.0, |k| {
+                    let x = p + a * (k * long);
+                    // A tube that reaches over the axis has a second sheet, which is
+                    // no part of the surface.
+                    let (d, n) = s.near(x);
+                    if d.abs() < 1e-6 * long {
+                        hits.push((x, n.dot(a).signum()));
+                    }
+                });
+                (a, hits)
+            };
+            let lean = |a: Vec3| [a + ahead * ASIDE, a - ahead * ASIDE];
+            let ways = [fr.z, -fr.z, e].into_iter().flat_map(lean);
+            let ways: Vec<_> = ways.map(|a| through(a.unit())).collect();
+            // From inside it goes out once more than in.
+            let (right, wrong): (Vec<_>, Vec<_>) =
+                ways.into_iter().partition(|x| x.1.iter().map(|h| h.1).sum::<f64>() == 1.0);
+            clearest(b, f, if right.is_empty() { wrong } else { right })
         }
     };
-    let mut sum = 0.0;
-    for fin in f.fins() {
-        sum += fan(&b.edge(fin.edge).geom, fin.fwd, p, -string, tol);
-    }
-    if exit.is_some_and(|x| covers(b, f, x)) {
-        sum += 4.0 * PI * sense;
-    }
-    sum
+    total(string, &hits)
 }
+
+/// The string from a point just inside a wall that goes out through it farthest from the
+/// edges. An edge can lie on the shortest way out, and all of them on none. Along `a` it
+/// gets to the wall at the smallest `k` above zero with `x k^2 + 2 y k = z`, where `wall`
+/// gives `[x, y, z]`.
+fn way_out(
+    b: &Body,
+    f: &Face,
+    p: Point,
+    ways: &[Vec3],
+    wall: impl Fn(Vec3) -> [f64; 3],
+) -> (Vec3, Hits) {
+    let room = |q: Point| {
+        f.fins().map(|x| b.edge(x.edge).geom.nearest(q).1).fold(f64::INFINITY, f64::min)
+    };
+    let ways = ways.iter().map(|a| {
+        let a = a.unit();
+        let [x, y, z] = wall(a);
+        let q = p + a * (z / (y + (y * y + x * z).sqrt()));
+        (room(q), a, q)
+    });
+    let (_, a, q) = ways.max_by(|x, y| x.0.total_cmp(&y.0)).unwrap();
+    (a, smallvec![(q, 1.0)])
+}
+
+/// Where a string goes through a surface, with 1 where it goes out and -1 where in.
+type Hits = SmallVec<[(Point, f64); 4]>;
+
+/// How far a string at a torus leans out of the plane through the axis. The circles
+/// round the tube lie in such planes, and next to one of them the string would run
+/// into it.
+const ASIDE: f64 = 0.3;
 
 const SAMPLES: usize = 24;
 
@@ -351,20 +479,19 @@ fn samples<'a>(b: &'a Body, f: &'a Face) -> impl Iterator<Item = (usize, f64, Po
     })
 }
 
-/// The choice whose point is farthest from the edges of the face.
-fn clearest(b: &Body, f: &Face, ways: impl Iterator<Item = (Vec3, Point)>) -> (Vec3, Point) {
-    let ways: Vec<_> = ways.collect();
+/// The string that goes through the surface farthest from the edges of the face.
+fn clearest(b: &Body, f: &Face, mut ways: Vec<(Vec3, Hits)>) -> (Vec3, Hits) {
     let mut room = vec![f64::INFINITY; ways.len()];
     for (_, _, q) in samples(b, f) {
         for (r, w) in room.iter_mut().zip(&ways) {
-            *r = r.min(w.1.dist2(q));
+            *r = w.1.iter().fold(*r, |r, x| r.min(x.0.dist2(q)));
         }
     }
     let best = (0..ways.len()).max_by(|&i, &j| room[i].total_cmp(&room[j])).unwrap();
-    ways[best]
+    ways.swap_remove(best)
 }
 
-/// Whether a face on a cylinder, sphere or torus covers a point of its surface.
+/// Whether a face on a round or free-form surface covers a point of its surface.
 ///
 /// The shortest way over the surface from the point to the boundary crosses no
 /// other boundary, so the side of the boundary on which it arrives decides.
@@ -547,6 +674,8 @@ impl NearFaces<'_> {
     fn pick(&self, i: usize, r: &mut Rng) -> NearFace {
         let face = self.faces[i % self.faces.len()];
         let f = self.body.face(face);
+        // Next to a small face the steps are small, too.
+        let size = self.size.min(self.body.face_bbox(face).diagonal());
         // Distances spread evenly over the orders of magnitude.
         let span = |r: &mut Rng, lo: f64, hi: f64| lo * libm::pow(hi / lo, r.unit());
         let fins: Vec<_> = f.fins().collect();
@@ -560,9 +689,9 @@ impl NearFaces<'_> {
             let g = &self.body.edge(fin.edge).geom;
             let (q, d) = g.curve.d1(g.t0 + (g.t1 - g.t0) * r.unit());
             let into = f.normal(q).cross(if fin.fwd { d } else { -d }).unit();
-            f.surface.closest(q + into * span(r, 1e-3 * self.size, 0.3 * self.size))
+            f.surface.closest(q + into * span(r, 1e-3 * size, 0.3 * size))
         };
-        let off = span(r, 1e-4 * self.size, 1e-2 * self.size);
+        let off = span(r, (1e-4 * size).max(100.0 * TOL), (1e-2 * size).max(200.0 * TOL));
         let way = if r.next_u64() & 1 == 0 { off } else { -off };
         NearFace { p: q + f.surface.normal(q) * way, face, q, off }
     }
@@ -588,9 +717,12 @@ impl NearFaces<'_> {
             !g.fins().any(|y| edges.contains(&y.edge)) && !ends(g).iter().any(|v| corners.contains(v))
         };
         let alone = self.body.faces().all(|(id, g)| {
+            if id == x.face || self.body.face_bbox(id).dist2(x.q) > 4.0 * x.off * x.off {
+                return true;
+            }
             let (d, n) = g.surface.near(x.q);
             let on = || d.abs() < 1e-9 * self.size && n.cross(normal).norm() < 1e-6 && apart(g);
-            id == x.face || d.abs() > 2.0 * x.off || on()
+            d.abs() > 2.0 * x.off || on()
         });
         let outside = (x.p - x.q).dot(normal) > 0.0;
         // The solid angle of the face jumps by a full turn where it covers the place.
@@ -601,18 +733,48 @@ impl NearFaces<'_> {
     }
 }
 
-/// True when `p` is well clear of all surfaces of the body.
+/// True when `p` is well clear of all faces of the body.
 fn is_clear(body: &Body, p: Point, room: f64) -> bool {
-    body.faces().all(|(_, f)| f.surface.dist(p).abs() > room)
+    body.faces().all(|(id, f)| {
+        body.face_bbox(id).dist2(p) > room * room || f.surface.dist(p).abs() > room
+    })
 }
 
-/// The first failure among the points. Looks at many of them at once.
-fn first_failure<P: Sync>(
-    faces: usize,
-    points: &[P],
-    test: impl Fn(&P) -> Result<(), AuditFailure> + Sync + Send,
-) -> Result<(), AuditFailure> {
-    map(points, 2_000 * faces, test).into_iter().collect()
+/// Two points beside every vertex, one on the side to which the faces look there and
+/// one on the other, and the room that each needs. Where a corner of one part reaches
+/// into another one by very little, no other point sees it.
+fn corners(body: &Body) -> Vec<(Point, f64)> {
+    let mut at: HashMap<VertId, (Vec3, f64)> = HashMap::new();
+    for (_, f) in body.faces() {
+        for x in f.fins() {
+            let e = body.edge(x.edge);
+            let v = e.v[!x.fwd as usize];
+            if v.is_none() {
+                continue;
+            }
+            let p = body.vertex(v).p;
+            let tip = f.surface.apex().is_some_and(|x| x.dist2(p) < TOL * TOL);
+            let n = if tip { -f.surface.frame().z } else { f.surface.normal(p) };
+            let (sum, short) = at.entry(v).or_insert((Vec3::ZERO, f64::INFINITY));
+            *sum += if f.sense { n } else { -n };
+            *short = short.min(e.geom.length_hint());
+        }
+    }
+    let beside = |(id, v): (VertId, &Vertex)| {
+        let (sum, short) = at.get(&id)?;
+        let off = (1e-3 * short).max(100.0 * TOL);
+        let n = sum.try_unit()? * off;
+        Some([(v.p + n, 0.1 * off), (v.p - n, 0.1 * off)])
+    };
+    body.vertices().filter_map(beside).flatten().collect()
+}
+
+/// How many of `n` faces were not looked at, given the face and the outcome of every
+/// attempt.
+fn unseen(n: usize, tried: impl Iterator<Item = (usize, bool)>) -> usize {
+    let mut seen = vec![false; n];
+    tried.for_each(|(i, found)| seen[i % n] |= found);
+    seen.iter().filter(|x| !**x).count()
 }
 
 /// Whether `hits` of `n` random points can fall into something that covers this share
@@ -637,9 +799,10 @@ fn random_in(b: &Aabb, r: &mut Rng) -> Point {
 /// Checks a boolean result against its inputs. `op` says whether a point
 /// belongs to the result, given whether it is in `a` and in `b`.
 ///
-/// Looks at `samples` random points and at as many points close to the faces of
-/// `a` and `b`, but at one near every face at least. Points too close to a
-/// surface of `a` or `b` to be sure of are left out.
+/// Looks at `samples` random points, at as many points close to the faces of `a` and
+/// `b`, but at one near every face at least, and at two beside every vertex. Points
+/// too close to `a` or `b` to be sure of are left out. A face can be so narrow that
+/// there is no other point near it. Returns how many faces that were.
 pub fn audit_boolean(
     a: &Body,
     b: &Body,
@@ -647,20 +810,33 @@ pub fn audit_boolean(
     op: impl Fn(bool, bool) -> bool + Sync + Send,
     samples: usize,
     seed: u64,
-) -> Result<(), AuditFailure> {
+) -> Result<usize, AuditFailure> {
     in_reach(a)?;
     in_reach(b)?;
     let bb = a.bbox().union(b.bbox());
     if bb.is_empty() {
-        return Ok(());
+        return Ok(0);
     }
     let size = bb.diagonal();
     let mut r = Rng::new(seed);
     let [ta, tb, tr] = [a, b, result].map(|x| Winder::new(x, x.faces().map(|f| f.0)));
-    let test = |&(p, room): &(Point, f64)| -> Result<(), AuditFailure> {
-        if !is_clear(a, p, room) || !is_clear(b, p, room) {
-            return Ok(());
-        }
+    let near = [NearFaces::new(a, size), NearFaces::new(b, size)];
+    enum Ask {
+        /// A point near this face of `a` or `b`, drawn with this seed.
+        Near(usize, usize, u64),
+        /// This point, if there is this much room around it.
+        At(Point, f64),
+    }
+    let clear = |p: Point, room: f64| is_clear(a, p, room) && is_clear(b, p, room);
+    // Whether there was a point to look at.
+    let test = |ask: &Ask| -> Result<bool, AuditFailure> {
+        let p = match *ask {
+            Ask::Near(k, i, seed) => {
+                near[k].draw(i, seed, |x| clear(x.p, 0.3 * x.off)).map(|x| x.p)
+            }
+            Ask::At(p, room) => clear(p, room).then_some(p),
+        };
+        let Some(p) = p else { return Ok(false) };
         let (wa, wb) = (ta.at(p, COARSE), tb.at(p, COARSE));
         for w in [wa, wb] {
             if !whole(w, w.round()) {
@@ -672,27 +848,35 @@ pub fn audit_boolean(
         if !whole(wr, want) {
             return Err(AuditFailure::Wrong { p, a: wa, b: wb, result: wr, want });
         }
-        Ok(())
+        Ok(true)
     };
-    let mut points = Vec::new();
-    for x in [a, b] {
-        let near = NearFaces::new(x, size);
-        for i in 0..near.faces.len().max(if near.faces.is_empty() { 0 } else { samples / 2 }) {
-            let x = near.pick(i, &mut r);
-            points.push((x.p, 0.3 * x.off));
-        }
+    let mut asks = Vec::new();
+    for (k, near) in near.iter().enumerate() {
+        let n = near.faces.len();
+        let n = if n == 0 { 0 } else { n.max(samples / 2) };
+        asks.extend((0..n).map(|i| Ask::Near(k, i, r.next_u64())));
     }
+    asks.extend([a, b].into_iter().flat_map(corners).map(|(p, room)| Ask::At(p, room)));
     let around = bb.grow(0.02 * size);
-    points.extend((0..samples).map(|_| (random_in(&around, &mut r), 1e-5 * size)));
-    first_failure(a.face_count() + b.face_count() + result.face_count(), &points, test)
+    asks.extend((0..samples).map(|_| Ask::At(random_in(&around, &mut r), 1e-5 * size)));
+    let cost = 100 * (a.face_count() + b.face_count() + result.face_count());
+    let found: Vec<bool> = map(&asks, cost, test).into_iter().collect::<Result<_, _>>()?;
+    let tried = |k: usize| {
+        asks.iter().zip(&found).filter_map(move |(x, &found)| match *x {
+            Ask::Near(j, i, _) if j == k => Some((i, found)),
+            _ => None,
+        })
+    };
+    Ok((0..2).map(|k| unseen(near[k].faces.len(), tried(k))).sum())
 }
 
 /// Checks that a body bounds a solid, see [`check`](crate::topo::check): that it is
 /// closed, that it winds 0 or 1 times around every point tried and has one of
-/// these on each side of a face, and that no face or shell is inside out.
-pub fn audit_body(body: &Body) -> Result<(), AuditFailure> {
+/// these on each side of a face, and that no face or shell is inside out. Returns
+/// next to how many faces there was no room for a point.
+pub fn audit_body(body: &Body) -> Result<usize, AuditFailure> {
     if body.is_empty() {
-        return Ok(());
+        return Ok(0);
     }
     check_tables(body, f64::INFINITY).map_err(AuditFailure::Broken)?;
     in_reach(body)?;
@@ -723,22 +907,28 @@ pub fn audit_body(body: &Body) -> Result<(), AuditFailure> {
         if sound { Ok(w) } else { Err(AuditFailure::Winding { p, winding: w }) }
     };
     let asks: Vec<(usize, u64)> = (0..2 * near.faces.len()).map(|i| (i, r.next_u64())).collect();
-    first_failure(ids.len(), &asks, |&(i, seed)| {
+    let cost = 100 * ids.len();
+    let tried = map(&asks, cost, |&(i, seed)| {
         let clear = |x: &NearFace| is_clear(body, x.p, 0.3 * x.off);
         // Best is a point that has to be on a known side of the face.
         let known = |x: &NearFace| clear(x) && near.wants(x).is_some();
         let Some(x) = near.draw(i, seed, known).or_else(|| near.draw(i, seed, clear)) else {
-            return Ok(());
+            return Ok((i, false));
         };
         let w = measure(x.p)?;
         match near.wants(&x) {
             Some(want) if !whole(w, want) => Err(AuditFailure::Sides(x.face, x.q)),
-            _ => Ok(()),
+            _ => Ok((i, true)),
         }
-    })?;
+    });
+    let tried = tried.into_iter().collect::<Result<Vec<_>, _>>()?;
+    let at_corners = map(&corners(body), cost, |&(p, room)| {
+        if is_clear(body, p, room) { measure(p).map(|_| ()) } else { Ok(()) }
+    });
+    at_corners.into_iter().collect::<Result<(), _>>()?;
     let around = bb.grow(0.02 * size);
     let points: Vec<Point> = (0..64).map(|_| random_in(&around, &mut r)).collect();
-    let found = map(&points, 2_000 * ids.len(), |&p| {
+    let found = map(&points, cost, |&p| {
         if is_clear(body, p, 1e-5 * size) { measure(p).map(Some) } else { Ok(None) }
     });
     let found = found.into_iter().filter_map(Result::transpose);
@@ -760,7 +950,7 @@ pub fn audit_body(body: &Body) -> Result<(), AuditFailure> {
             return Err(AuditFailure::InsideOutShell(shell[0], v));
         }
     }
-    Ok(())
+    Ok(unseen(ids.len(), tried.into_iter()))
 }
 
 /// Some point of a shell.
@@ -880,6 +1070,68 @@ mod tests {
         }
     }
 
+    /// Below an edge where a round wall goes on smoothly in another one. The shortest way
+    /// out runs through that edge.
+    #[test]
+    fn points_below_a_smooth_edge() {
+        use crate::sweep::{Path, Profile, extrude, extrude_drafted, pipe};
+        for i in 0..8 {
+            let (s, c) = sin_cos(0.8 * i as f64);
+            let f = Frame::from_zx(vec3(3.0, 1.0, 2.0) * s, vec3(s, c, 0.4), vec3(c, 0.3, s));
+            let slot = Profile::on(f).slot((0.0, 0.0), (6.0, 1.0), 2.0).build().unwrap();
+            let path = [vec3(0.0, 0.0, 0.0), vec3(9.0, 0.0, 0.0), vec3(9.0, 9.0, 4.0)];
+            let path = Path::rounded(&path.map(|p| f.to_world(p)), 4.0);
+            let disc = Profile::on(path.start_frame()).circle((0.0, 0.0), 1.5).build().unwrap();
+            for b in [
+                extrude(&slot, f.z * 3.0).unwrap(),
+                extrude_drafted(&slot, 3.0, 0.3).unwrap(),
+                extrude_drafted(&slot, 3.0, -0.3).unwrap(),
+                pipe(&disc, &path).unwrap(),
+            ] {
+                let mut seams = 0;
+                for (_, e) in b.edges() {
+                    let p = e.geom.mid();
+                    let [n, m] = [0, 1].map(|k| b.face(e.uses[k].face).normal(p));
+                    if n.dot(m) > 1.0 - 1e-9 {
+                        seams += 1;
+                        for away in [1e-4, 1e-6, 1e-9] {
+                            let w = winding(&b, p - n * away);
+                            assert!((w - 1.0).abs() < 1e-6, "{w} at {away} below {p:?}");
+                        }
+                    }
+                }
+                assert!(seams >= 2);
+            }
+        }
+    }
+
+    /// The same next to all round walls, where a face ends and its surface goes on.
+    #[test]
+    fn points_next_to_a_round_wall_that_ends_nearby() {
+        let f = Frame::WORLD;
+        let bite = block_between(vec3(0.3, -0.7, 0.4), vec3(9.0, 0.8, 9.0));
+        let rings = [torus(&f, 1.2, 1.0), torus(&f, 3.0, 1.0)];
+        for whole in [cone(&f, 0.3, 1.5, 3.0), sphere(&f, 1.0)].into_iter().chain(rings) {
+            let b = crate::boolean::subtract(&whole, &bite).unwrap();
+            let wall = whole.faces().map(|(_, f)| &f.surface).find(|s| !s.is_plane()).unwrap();
+            let mut r = Rng::new(8);
+            for i in 0..4000 {
+                let v = if i % 2 == 0 { PI } else { 3.0 } * (r.unit() - 0.5);
+                let q = wall.eval(vec2(TAU * r.unit(), v));
+                let away = [1e-13, 1e-10, 1e-7, 1e-4, 1e-2][i / 2 % 5];
+                let p = q + wall.normal(q) * if r.unit() < 0.5 { away } else { -away };
+                // Not next to an edge.
+                if b.edges().any(|(_, e)| e.geom.nearest(p).1 < 0.02) {
+                    continue;
+                }
+                let left = !bite.bbox().contains(p) && whole.bbox().contains(p);
+                let want = left && wall.dist(p) < 0.0;
+                let got = winding(&b, p);
+                assert!((got - want as u8 as f64).abs() < 1e-6, "{got} {away} {p:?} {wall:?}");
+            }
+        }
+    }
+
     #[test]
     fn an_open_body_gives_a_fraction_that_shows_the_hole() {
         // From the middle of a cube, one missing side is a sixth of the view.
@@ -927,6 +1179,44 @@ mod tests {
         let got = audit_boolean(&a, &b, &a, |x, y| x && !y, 50, 1);
         let Err(AuditFailure::Wrong { p, .. }) = got else { panic!("{got:?}") };
         assert_eq!(crate::query::contains(&b, p, 1e-9), crate::query::Side::In);
+    }
+
+    /// A block with slanted pockets all over its top. The planes of these pockets run on
+    /// through the whole block.
+    #[test]
+    fn a_missing_pocket_among_many_slanted_ones_is_found() {
+        let mut r = Rng::new(3);
+        let n = 6;
+        let tool = |i: i32, r: &mut Rng| {
+            let at = vec3(4.0 * (i % n) as f64 + 2.0, 4.0 * (i / n) as f64 + 2.0, 5.0);
+            let z = vec3(r.unit() - 0.5, r.unit() - 0.5, 1.0).unit();
+            let f = Frame::from_z(at, z);
+            block(&f.at(at - f.x * 0.9 - f.y * 0.9 - z * 0.7), vec3(1.8, 1.8, 3.0))
+        };
+        let tools: Vec<Body> = (0..n * n).map(|i| tool(i, &mut r)).collect();
+        let base = block(&Frame::WORLD, vec3(4.0 * n as f64, 4.0 * n as f64, 5.0));
+        let all = crate::boolean::subtract_all(&base, &tools).unwrap();
+        assert_eq!(audit_body(&all), Ok(0));
+        for left_out in 0..12 {
+            let mut some = tools.clone();
+            let tool = some.remove(left_out);
+            let bad = crate::boolean::subtract_all(&base, &some).unwrap();
+            let got = audit_boolean(&bad, &tool, &bad, |x, y| x && !y, 200, left_out as u64);
+            assert!(matches!(got, Err(AuditFailure::Wrong { .. })), "pocket {left_out}: {got:?}");
+        }
+    }
+
+    #[test]
+    fn parts_that_run_into_each_other_by_very_little_are_found() {
+        let cube = block(&Frame::WORLD, vec3(10.0, 10.0, 10.0));
+        for other in [
+            block(&Frame::WORLD.at(Vec3::splat(9.99)), vec3(10.0, 10.0, 10.0)),
+            sphere(&Frame::WORLD.at(vec3(10.0, 5.0, 5.0)), 0.01),
+        ] {
+            let mut b = cube.clone();
+            b.append(&other);
+            assert!(audit_body(&b).is_err());
+        }
     }
 
     #[test]

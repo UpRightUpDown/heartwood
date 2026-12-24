@@ -506,14 +506,17 @@ fn check(args: &Arguments) -> Outcome {
             // Broken topology would only confuse the audit, and it takes forever where
             // rounding is worse than its tolerance.
             let audited = !args.has("--quick") && heartwood_io::reach_warning(body).is_none();
+            let mut audit = String::from(if audited { "" } else { ", not audited" });
             if fault.is_none() && audited {
-                fault = audit::audit_body(body).err().map(|e| format!("audit: {e}"));
+                match audit::audit_body(body) {
+                    Ok(0) => {}
+                    Ok(1) => audit = ", 1 face too narrow to audit".into(),
+                    Ok(n) => audit = format!(", {n} faces too narrow to audit"),
+                    Err(e) => fault = Some(format!("audit: {e}")),
+                }
             }
             well &= fault.is_none();
-            let verdict = fault.unwrap_or_else(|| {
-                let audit = if audited { "" } else { ", not audited" };
-                format!("valid{}{audit}", within(tolerance))
-            });
+            let verdict = fault.unwrap_or_else(|| format!("valid{}{audit}", within(tolerance)));
             let title = input.title(p, i, solids.len());
             print(&format!("{}: {title}: {verdict}\n", input.file))?;
         }

@@ -323,10 +323,11 @@ macro_rules! functions {
 fn functions() -> Vec<Entry> {
     functions! {
         (_):
-            hw_empty hw_audit;
+            hw_empty;
         (_ _):
             hw_copy hw_profile_area hw_path_start_frame hw_path_length hw_mass hw_bounds
-            hw_check hw_counts hw_mesh_view hw_mesh_drawing hw_mesh_measure hw_step_load;
+            hw_check hw_audit hw_counts hw_mesh_view hw_mesh_drawing hw_mesh_measure
+            hw_step_load;
         (_ _ _):
             hw_sphere hw_union hw_subtract hw_intersect hw_mirror hw_place hw_transform
             hw_profile_place hw_extrude hw_pipe hw_vertex hw_face hw_face_area hw_edge
@@ -342,9 +343,9 @@ fn functions() -> Vec<Entry> {
             hw_block hw_cone hw_prism hw_translate hw_locate hw_face_edges hw_edge_point
             hw_tag_faces hw_step_bytes hw_step_save;
         (_ _ _ _ _ _):
-            hw_audit_boolean hw_edge_line;
+            hw_edge_line;
         (_ _ _ _ _ _ _):
-            hw_ray_hits;
+            hw_audit_boolean hw_ray_hits;
     }
 }
 

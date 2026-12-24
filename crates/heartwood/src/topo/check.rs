@@ -42,6 +42,8 @@ pub enum CheckError {
     BadSurface(FaceId),
     /// A face covers the outside of its loops.
     Outside(FaceId),
+    /// Two faces that share an edge are the two sides of a sheet of no thickness.
+    Flat(FaceId, FaceId),
     /// The shell that starts with this face has its outside inside, and is not a
     /// void in another one.
     InsideOut(FaceId),
@@ -65,6 +67,9 @@ impl fmt::Display for CheckError {
             BadRange(e) => write!(f, "edge {} is not one stretch of its curve that runs forwards", e.0),
             BadSurface(x) => write!(f, "the surface of face {} is not valid", x.0),
             Outside(x) => write!(f, "face {} covers the outside of its loops", x.0),
+            Flat(x, y) => {
+                write!(f, "faces {} and {} lie on each other with nothing between them", x.0, y.0)
+            }
             InsideOut(x) => write!(f, "the shell that starts with face {} is inside out", x.0),
         }
     }
@@ -99,13 +104,25 @@ impl std::error::Error for CheckError {}
 /// and takes a shell for a void when its box is within that of another one. The
 /// last point needs a comparison of the faces with each other. That is left to
 /// [`audit_body`](crate::audit::audit_body), which measures how often the body
-/// winds around many points on both sides of its faces.
+/// winds around many points on both sides of its faces. Only the two sides of a sheet
+/// of no thickness are looked for here, since no point can see such a sheet.
 pub fn check(b: &Body, tol: f64) -> Result<(), CheckError> {
     check_tables(b, tol)?;
     let faces: Vec<(FaceId, &Face)> = b.faces().collect();
     par::map(&faces, 4_000, |&(id, f)| check_face(b, id, f, tol))
         .into_iter()
         .collect::<Result<(), _>>()?;
+    for (_, e) in b.edges() {
+        let [x, y] = [e.uses[0].face, e.uses[1].face];
+        let (f, g, p) = (b.face(x), b.face(y), e.geom.mid());
+        // The faces lie on the same side of the edge when they look opposite ways.
+        if x != y && f.normal(p).dot(g.normal(p)) < -0.9 {
+            let same = f.surface.coincides(&g.surface, &b.face_bbox(x), tol);
+            if same.is_some_and(|along| along == (f.sense != g.sense)) {
+                return Err(CheckError::Flat(x, y));
+            }
+        }
+    }
     let parts = par::map(&faces, 2_000, |&(id, f)| {
         // A face thinner than the tolerance can have any area next to zero.
         let rim: f64 = f.fins().map(|x| b.edge(x.edge).geom.length_hint()).sum();

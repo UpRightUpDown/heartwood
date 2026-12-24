@@ -636,7 +636,7 @@ fn refine<const N: usize>(
 }
 
 /// Where to cut an edge so that its pieces are smooth and turn by little.
-fn pieces(g: &EdgeGeom) -> SmallVec<[f64; 32]> {
+pub(crate) fn pieces(g: &EdgeGeom) -> SmallVec<[f64; 32]> {
     let mut cuts = SmallVec::new();
     match &g.curve {
         c @ (Curve::Section(_) | Curve::Nurbs(_)) => {

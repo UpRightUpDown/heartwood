@@ -106,15 +106,18 @@ static void primitives(void) {
 static void booleans(void) {
     HwBody *a, *b, *c, *tools[2], *list[3];
     int32_t op;
+    size_t unseen;
     double want[3] = {8 + 8 - 1, 8 - 1, 1};
     OK(hw_block(NULL, 2, 2, 2, &a));
     OK(hw_translate(a, 1, 1, 1, &b));
     for (op = HW_UNION; op <= HW_INTERSECT; op++) {
         OK(hw_boolean(a, b, op, &c));
         NEAR(volume(c), want[op], 1e-12);
-        OK(hw_audit_boolean(a, b, c, op, 200, 1));
-        FAILS(hw_audit_boolean(a, b, c, (op + 1) % 3, 200, 1), HW_ERROR_INVALID);
-        OK(hw_audit(c));
+        OK(hw_audit_boolean(a, b, c, op, 200, 1, NULL));
+        FAILS(hw_audit_boolean(a, b, c, (op + 1) % 3, 200, 1, NULL), HW_ERROR_INVALID);
+        unseen = 9;
+        OK(hw_audit(c, &unseen));
+        CHECK(unseen == 0);
         OK(hw_free(c));
     }
     OK(hw_union(a, b, &c));

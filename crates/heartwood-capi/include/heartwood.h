@@ -344,12 +344,14 @@ HW_API HwStatus hw_ray_hits(const HwBody *body, const HwAxis *rays, size_t count
 HW_API HwStatus hw_check(const HwBody *body, double tolerance);
 /* Checks by solid angles, independently of how the kernel tells inside from
  * outside, that a body is closed and nowhere inside out. Much slower than
- * hw_check. */
-HW_API HwStatus hw_audit(const HwBody *body);
+ * hw_check. It looks at points beside every face. `unseen` is the number of faces
+ * that are too narrow for that, or NULL. */
+HW_API HwStatus hw_audit(const HwBody *body, size_t *unseen);
 /* Checks a boolean result against its inputs at random points, at most ten
- * million. */
+ * million, and beside every face of the inputs. `unseen` is as in hw_audit. */
 HW_API HwStatus hw_audit_boolean(const HwBody *a, const HwBody *b, const HwBody *result,
-                                 int32_t operation, size_t samples, uint64_t seed);
+                                 int32_t operation, size_t samples, uint64_t seed,
+                                 size_t *unseen);
 
 /* ----------------------------------------------------------------- topology */
 

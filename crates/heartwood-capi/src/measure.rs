@@ -176,14 +176,14 @@ pub extern "C" fn hw_check(body: Handle<HwBody>, tol: f64) -> HwStatus {
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn hw_audit(body: Handle<HwBody>) -> HwStatus {
+pub extern "C" fn hw_audit(body: Handle<HwBody>, unseen: Out<usize>) -> HwStatus {
     call(|| {
         let body = body.get("the body")?;
         // The integrals do not end when rounding is worse than their tolerance.
         if let Some(text) = heartwood_io::reach_warning(&body) {
             return bad(text);
         }
-        audit::audit_body(&body).map_err(invalid)
+        unseen.offer(audit::audit_body(&body).map_err(invalid)?, "the place for the number")
     })
 }
 
@@ -195,6 +195,7 @@ pub extern "C" fn hw_audit_boolean(
     op: i32,
     samples: usize,
     seed: u64,
+    unseen: Out<usize>,
 ) -> HwStatus {
     call(|| {
         let (a, b) = (a.get("the first body")?, b.get("the second body")?);
@@ -203,6 +204,7 @@ pub extern "C" fn hw_audit_boolean(
         if samples > 10_000_000 {
             return bad(format_args!("{samples} samples are too many"));
         }
-        audit::audit_boolean(&a, &b, &result, |x, y| op.keeps(x, y), samples, seed).map_err(invalid)
+        let n = audit::audit_boolean(&a, &b, &result, |x, y| op.keeps(x, y), samples, seed);
+        unseen.offer(n.map_err(invalid)?, "the place for the number")
     })
 }

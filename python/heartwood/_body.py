@@ -322,8 +322,11 @@ class Body(Object):
     def audit(self):
         """Checks by solid angles, independently of how the kernel tells inside from
         outside, that the body is closed and nowhere inside out. Much slower than
-        `check`. Raises `InvalidBodyError`."""
-        library.hw_audit(self)
+        `check`. Raises `InvalidBodyError`. It looks at points beside every face, and
+        returns how many faces are too narrow for that."""
+        unseen = c_size_t()
+        library.hw_audit(self, byref(unseen))
+        return unseen.value
 
     @property
     def is_valid(self):
@@ -704,9 +707,12 @@ def union(*bodies):
 
 
 def audit_boolean(a, b, result, operation, samples=1000, seed=1):
-    """Checks a result against its inputs at random points. `operation` is "union",
-    "subtract" or "intersect". Raises `InvalidBodyError`."""
+    """Checks a result against its inputs at random points and beside every face of the
+    inputs. `operation` is "union", "subtract" or "intersect". Raises
+    `InvalidBodyError`. Returns how many faces are too narrow for a point beside them."""
     if operation not in _OPERATIONS:
         raise ArgumentError(f"the operation must be one of {', '.join(_OPERATIONS)}")
     samples, seed = whole(samples, 32, "the number of samples"), whole(seed, 64, "the seed")
-    library.hw_audit_boolean(a, b, result, _OPERATIONS[operation], samples, seed)
+    unseen = c_size_t()
+    library.hw_audit_boolean(a, b, result, _OPERATIONS[operation], samples, seed, byref(unseen))
+    return unseen.value
