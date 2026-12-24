@@ -87,9 +87,10 @@ pub fn run(each: bool) {
         let made = c.prepare(k).and_then(|on| c.perform(k, &on));
         d.body(
             name,
-            made.and_then(
-                |(_, out)| if let Out::Solid(b) = out { Ok(b) } else { Err(Error::Unsupported) },
-            ),
+            made.and_then(|(_, out)| match out {
+                Out::Solid(b) => Ok(b.body().clone()),
+                _ => Err(Error::Unsupported),
+            }),
         );
     }
     for (kind, (n, all)) in d.kinds {

@@ -3,11 +3,12 @@
 //! A new function of the kernel joins the cases with one line here: see
 //! [`kernel_bench::Kernel`] for the names, such as `fillet` and `shell`.
 
+use heartwood::Placed;
 use heartwood::boolean::{self, BooleanError};
 use heartwood::geom::nurbs::NurbsSurface;
 use heartwood::intersect::free::{Other, trace};
 use heartwood::math::{self, Aabb, Point, Transform, vec::vec2, vec::vec3};
-use heartwood::mesh::{MeshOptions, mesh};
+use heartwood::mesh::MeshOptions;
 use heartwood::primitives as prim;
 use heartwood::query::{Side, contains_many, rays_many};
 use heartwood::relate::{Group, distance, section, split};
@@ -25,11 +26,11 @@ fn frame(f: &Frame) -> math::Frame {
     math::Frame { o: point(f.o), x: point(f.x), y: point(f.y), z: point(f.z) }
 }
 /// The kernel takes its tools as one slice of bodies, which a program has.
-fn slice(all: &[&Body]) -> Vec<Body> {
-    aside(|| all.iter().map(|b| (*b).clone()).collect())
+fn slice(all: &[&Placed]) -> Vec<Body> {
+    aside(|| all.iter().map(|b| b.body().clone()).collect())
 }
-fn done(r: Result<Body, BooleanError>) -> Res<Body> {
-    Ok(r?)
+fn done(r: Result<Body, BooleanError>) -> Res<Placed> {
+    Ok(r?.into())
 }
 
 /// The free-form surface of a shape, `height` above its frame.
@@ -41,10 +42,11 @@ fn surface(f: &math::Frame, heights: &[Vec<f64>]) -> Res<NurbsSurface> {
 }
 
 impl Kernel for Heartwood {
-    type Solid = Body;
+    /// A copy of a body with its place, which a program would keep for its parts.
+    type Solid = Placed;
 
-    fn make(&mut self, shape: &Shape) -> Res<Body> {
-        Ok(match shape {
+    fn make(&mut self, shape: &Shape) -> Res<Placed> {
+        let made = match shape {
             Shape::Block { at, size } => prim::block(&frame(at), point(*size)),
             Shape::Cylinder { at, r, h } => prim::cylinder(&frame(at), *r, *h),
             Shape::Cone { at, r0, r1, h } => prim::cone(&frame(at), *r0, *r1, *h),
@@ -71,70 +73,72 @@ impl Kernel for Heartwood {
                 let deep = extrude_surface(&surface(&f, heights)?, f.z * (-2.0 * top))?;
                 boolean::intersect(&deep, &prim::block(&f, vec3(40.0, 40.0, 2.0 * top)))?
             }
-        })
+        };
+        Ok(made.into())
     }
 
-    fn union(&mut self, a: &Body, b: &Body) -> Res<Body> {
-        done(boolean::union(a, b))
+    fn union(&mut self, a: &Placed, b: &Placed) -> Res<Placed> {
+        done(boolean::union(a.body(), b.body()))
     }
-    fn common(&mut self, a: &Body, b: &Body) -> Res<Body> {
-        done(boolean::intersect(a, b))
+    fn common(&mut self, a: &Placed, b: &Placed) -> Res<Placed> {
+        done(boolean::intersect(a.body(), b.body()))
     }
-    fn cut(&mut self, a: &Body, b: &Body) -> Res<Body> {
-        done(boolean::subtract(a, b))
+    fn cut(&mut self, a: &Placed, b: &Placed) -> Res<Placed> {
+        done(boolean::subtract(a.body(), b.body()))
     }
-    fn union_all(&mut self, all: &[&Body]) -> Res<Body> {
+    fn union_all(&mut self, all: &[&Placed]) -> Res<Placed> {
         done(boolean::union_all(&slice(all)))
     }
-    fn cut_all(&mut self, a: &Body, tools: &[&Body]) -> Res<Body> {
-        done(boolean::subtract_all(a, &slice(tools)))
+    fn cut_all(&mut self, a: &Placed, tools: &[&Placed]) -> Res<Placed> {
+        done(boolean::subtract_all(a.body(), &slice(tools)))
     }
-    fn place(&mut self, a: &Body, to: &Frame) -> Res<Body> {
-        Ok(a.transformed(&Transform::to_frame(&frame(to))))
+    fn place(&mut self, a: &Placed, to: &Frame) -> Res<Placed> {
+        Ok(a.moved(&Transform::to_frame(&frame(to))))
     }
 
-    fn volume(&mut self, a: &Body) -> Res<f64> {
-        Ok(heartwood::mass::volume(a))
+    fn volume(&mut self, a: &Placed) -> Res<f64> {
+        Ok(a.mass().volume)
     }
-    fn check(&mut self, a: &Body) -> Res<Option<String>> {
-        Ok(check(a, 1e-6).err().map(|e| e.to_string()))
+    fn check(&mut self, a: &Placed) -> Res<Option<String>> {
+        Ok(check(a.body(), 1e-6).err().map(|e| e.to_string()))
     }
-    fn counts(&mut self, a: &Body) -> Option<[usize; 3]> {
+    fn counts(&mut self, a: &Placed) -> Option<[usize; 3]> {
+        let a = a.original();
         Some([a.face_count(), a.edge_count(), a.vertex_count()])
     }
-    fn mesh(&mut self, a: &Body, chord: f64, angle: f64) -> Res<Mesh> {
-        let m = mesh(a, &MeshOptions { chord, angle });
+    fn mesh(&mut self, a: &Placed, chord: f64, angle: f64) -> Res<Mesh> {
+        let m = a.mesh(&MeshOptions { chord, angle });
         // Points are three numbers in both, so this hands the memory over.
         Ok(Mesh { points: m.positions, triangles: m.triangles })
     }
-    fn inside(&mut self, a: &Body, points: &[Vec3]) -> Res<usize> {
+    fn inside(&mut self, a: &Placed, points: &[Vec3]) -> Res<usize> {
         let p: Vec<Point> = points.iter().map(|p| point(*p)).collect();
-        Ok(contains_many(a, &p, 1e-7).iter().filter(|s| **s == Side::In).count())
+        Ok(contains_many(a.body(), &p, 1e-7).iter().filter(|s| **s == Side::In).count())
     }
-    fn hits(&mut self, a: &Body, rays: &[(Vec3, Vec3)]) -> Res<usize> {
+    fn hits(&mut self, a: &Placed, rays: &[(Vec3, Vec3)]) -> Res<usize> {
         let r: Vec<(Point, math::Vec3)> =
             rays.iter().map(|(o, d)| (point(*o), point(*d))).collect();
-        Ok(rays_many(a, &r).all().len())
+        Ok(rays_many(a.body(), &r).all().len())
     }
-    fn distance(&mut self, a: &Body, b: &Body) -> Res<f64> {
-        Ok(distance(a, b)?.dist)
+    fn distance(&mut self, a: &Placed, b: &Placed) -> Res<f64> {
+        Ok(distance(a.body(), b.body())?.dist)
     }
-    fn clashes(&mut self, all: &[&Body], d: f64) -> Res<usize> {
-        let all = slice(all);
-        let found = Group::new(&all)?.clashes(d)?;
+    fn clashes(&mut self, all: &[&Placed], d: f64) -> Res<usize> {
+        let all: Vec<Placed> = aside(|| all.iter().map(|b| (*b).clone()).collect());
+        let found = Group::of_copies(&all)?.clashes(d)?;
         if found.unclear.is_empty() {
             Ok(found.pairs.len())
         } else {
             Err(Error::Refused("some pairs are unclear".into()))
         }
     }
-    fn section(&mut self, a: &Body, o: Vec3, n: Vec3) -> Res<f64> {
-        let s = section(a, point(o), point(n))?;
+    fn section(&mut self, a: &Placed, o: Vec3, n: Vec3) -> Res<f64> {
+        let s = section(a.body(), point(o), point(n))?;
         Ok(aside(|| s.area()))
     }
-    fn split(&mut self, a: &Body, o: Vec3, n: Vec3) -> Res<[Body; 2]> {
-        let two = split(a, point(o), point(n))?;
-        Ok([two.below, two.above])
+    fn split(&mut self, a: &Placed, o: Vec3, n: Vec3) -> Res<[Placed; 2]> {
+        let two = split(a.body(), point(o), point(n))?;
+        Ok([two.below.into(), two.above.into()])
     }
     fn cross(&mut self, a: &Sheet, b: &Sheet) -> Res<Vec<Vec<Vec3>>> {
         let s = surface(&frame(&a.at), &a.heights)?;
@@ -147,15 +151,15 @@ impl Kernel for Heartwood {
             .map(|l| l.points.iter().map(|p| [p.x, p.y, p.z]).collect())
             .collect())
     }
-    fn write_step(&mut self, a: &Body) -> Res<Vec<u8>> {
+    fn write_step(&mut self, a: &Placed) -> Res<Vec<u8>> {
         let mut out = Vec::new();
-        heartwood_step::write(&[a], &WriteOptions::default(), &mut out)?;
+        heartwood_step::write(&[a.body()], &WriteOptions::default(), &mut out)?;
         Ok(out)
     }
-    fn read_step(&mut self, text: &[u8]) -> Res<Body> {
+    fn read_step(&mut self, text: &[u8]) -> Res<Placed> {
         let mut found = heartwood_step::read_with(text, &ReadOptions::default())?;
         match (found.bodies.pop(), found.bodies.len()) {
-            (Some(b), 0) => Ok(b),
+            (Some(b), 0) => Ok(b.into()),
             (_, n) => Err(Error::Refused(format!(
                 "not one solid but {n} more; {:?}",
                 found.warnings.first()

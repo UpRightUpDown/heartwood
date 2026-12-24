@@ -118,7 +118,7 @@ mod tests {
             c.perform(k, &on)
         });
         c.tidy();
-        let volume = |b| heartwood::mass::volume(b);
+        let volume = |b: &heartwood::Placed| b.mass().volume;
         let v = match out {
             Err(Error::Unsupported) => return None,
             Err(Error::Refused(e)) => return Some(e),

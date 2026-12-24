@@ -2,6 +2,8 @@
 
 This note describes how the open source solid modelling kernels work, where they are slow and where they give wrong answers. It comes from reading their source code and issue trackers on 24 December 2026. We built and ran nothing. Failure reports and timings are the reporters' own. Expected volumes come from the issue or from a closed formula that we recomputed. "Our reading" marks an inference.
 
+The theory behind the failures described here is in [note 08](08-theory-solids.md) (what a boolean has to decide), [note 09](09-theory-tolerances.md) (tolerances) and [note 13](13-theory-measures.md) (tests for inside and audits).
+
 ## What was read
 
 | Kernel, pinned to the commit read | Short path used below | Licence |
