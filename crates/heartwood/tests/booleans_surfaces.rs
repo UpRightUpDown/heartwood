@@ -6,7 +6,7 @@
 
 use heartwood::audit::Rng;
 use heartwood::convert::to_nurbs;
-use heartwood::geom::{Curve, Surface};
+use heartwood::geom::Surface;
 use heartwood::intersect::{SectionPiece, SurfacePair, intersect_surfaces};
 use heartwood::math::{Aabb, Frame, Point, Vec3, vec::vec2, vec::vec3};
 use heartwood::primitives::*;
@@ -171,16 +171,6 @@ fn judge(text: &str) -> Result<(), String> {
         let (mut length, mut room) = (0.0, 1e-3);
         for (k, c) in curves.iter().enumerate() {
             let n = 120;
-            // The box can cut off a step at each end that lies in it or not.
-            room += 2.0
-                * (0..8)
-                    .map(|i| c.curve.eval(c.t0 + (c.t1 - c.t0) * i as f64 / 8.0))
-                    .collect::<Vec<_>>()
-                    .windows(2)
-                    .map(|w| w[0].dist(w[1]))
-                    .sum::<f64>()
-                * 5.0
-                / n as f64;
             let at = |i: usize| c.curve.eval(c.t0 + (c.t1 - c.t0) * i as f64 / n as f64);
             for i in 0..=n {
                 let p = at(i);
@@ -188,8 +178,15 @@ fn judge(text: &str) -> Result<(), String> {
                 if !(off <= 1.1e-7) {
                     return Err(format!("{p:?} is {off:e} off"));
                 }
-                if i > 0 && r.contains(p) && r.contains(at(i - 1)) {
-                    length += p.dist(at(i - 1));
+                if i > 0 {
+                    let step = p.dist(at(i - 1));
+                    let inside = [p, at(i - 1)].map(|p| r.contains(p));
+                    // Where the curve crosses the border of the box, a step is not known.
+                    match inside {
+                        [true, true] => length += step,
+                        [false, false] => {}
+                        _ => room += step,
+                    }
                 }
                 if i % 12 == 7 && r.contains(p) {
                     let twice =
