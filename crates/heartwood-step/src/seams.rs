@@ -453,9 +453,7 @@ impl Plan {
                         let mut stops = plan.stops(b, f, s, line(a))?;
                         stops.sort_by(|a, b| a.s.total_cmp(&b.s));
                         let mid = |x: &Stop, y: &Stop| {
-                            let gap = (y.s - x.s).rem_euclid(TAU);
-                            let gap = if gap < 1e-9 { TAU } else { gap };
-                            let m = x.s + 0.5 * gap;
+                            let m = x.s + 0.5 * (y.s - x.s).rem_euclid(TAU);
                             let uv = if across { (a, m) } else { (m, a) };
                             s.eval(heartwood::math::Vec2::new(uv.0, uv.1))
                         };
@@ -469,7 +467,6 @@ impl Plan {
                 for (p, q) in path {
                     let (c, d) = (self.corner(b, p.at, p.p), self.corner(b, q.at, q.p));
                     let gap = (q.s - p.s).rem_euclid(TAU);
-                    let gap = if gap < 1e-9 { TAU } else { gap };
                     if across {
                         let e = radial(a);
                         seam = Some(e);
@@ -988,12 +985,6 @@ impl Plan {
         if let Some(c) = self.known(e, p) {
             return Place::Corner(c);
         }
-        // The end of a ring is its start.
-        let t = if edge.is_ring() && t >= edge.geom.t1 {
-            edge.geom.t0
-        } else {
-            t
-        };
         Place::Inside(e, t)
     }
 }
@@ -1014,8 +1005,7 @@ impl OnFree<'_> {
         if t == 0.0 {
             return to - from;
         }
-        let gap = (to - from).rem_euclid(t);
-        if gap < 1e-9 { t } else { gap }
+        (to - from).rem_euclid(t)
     }
 
     /// The joints between the patches in a closed direction. The first is where

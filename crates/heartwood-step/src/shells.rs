@@ -162,8 +162,7 @@ impl<'a> Shell<'a> {
                 if next.any(|y| self.within(y) != Some(false)) {
                     return None;
                 }
-                let rise = x.hit.n.dot(d);
-                return (rise.abs() > 0.01).then_some((rise > 0.0) == self.b.face(x.f).sense);
+                return Some((x.hit.n.dot(d) > 0.0) == self.b.face(x.f).sense);
             }
         }
         None
