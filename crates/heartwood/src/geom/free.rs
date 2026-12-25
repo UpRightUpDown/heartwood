@@ -282,17 +282,26 @@ impl Free {
         }
         None
     }
+    /// The unit normal at `uv`, from the point and the derivatives there.
+    pub(crate) fn normal_from(&self, uv: Vec2, (q, du, dv): &(Point, Vec3, Vec3)) -> Vec3 {
+        let n = du.cross(*dv);
+        let l2 = n.norm2();
+        // Beside a pole one derivative is as short as the way to the pole, and off by
+        // the rounding of a point. Up to here that can turn the normal by more than
+        // 1e-6. The other function knows the rounding.
+        let beside = 1e7 * f64::EPSILON * q.abs().max_elem();
+        let pole = self.poles.iter().any(|x| x.p.dist2(*q) <= beside * beside);
+        if !pole && l2 > 1e-12 * du.norm2() * dv.norm2() && l2 > 0.0 {
+            n / l2.sqrt()
+        } else {
+            self.s.normal(uv.x, uv.y)
+        }
+    }
     /// Distance from the surface, positive on the side of the normal, and the
     /// normal, both at `uv`, the parameters of the closest point.
     pub fn near_at(&self, p: Point, uv: Vec2) -> (f64, Vec3) {
         let (q, du, dv) = self.s.d1(uv.x, uv.y);
-        let n = du.cross(dv);
-        let l2 = n.norm2();
-        let n = if l2 > 1e-12 * du.norm2() * dv.norm2() && l2 > 0.0 {
-            n / l2.sqrt()
-        } else {
-            self.s.normal(uv.x, uv.y)
-        };
+        let n = self.normal_from(uv, &(q, du, dv));
         let w = p - q;
         let d = w.dot(n);
         // Off the end of the surface the closest point is not straight below.

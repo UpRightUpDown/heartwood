@@ -61,7 +61,8 @@ fn cube(size: f64) -> Aabb {
 fn curves_are_exact_next_to_the_place_where_the_surfaces_touch() {
     let turn = Transform::rotate(vec3(1.0, 2.0, 0.0), vec3(1.0, 0.4, 0.3), 0.6);
     // Each with the number of curves.
-    let shapes: [(usize, &[(usize, usize, f64)]); 3] = [
+    type Terms<'a> = &'a [(usize, usize, f64)];
+    let shapes: [(usize, Terms); 3] = [
         (5, &[(2, 0, 1e-2), (0, 2, -1e-2), (3, 0, 0.3), (1, 2, -0.9)]),
         (4, &[(2, 0, 1e-2), (0, 2, -1e-2), (4, 0, 0.3), (0, 4, -0.4)]),
         (3, &[(2, 0, 0.3), (0, 2, -0.2), (0, 3, 0.4), (1, 1, 0.1)]),

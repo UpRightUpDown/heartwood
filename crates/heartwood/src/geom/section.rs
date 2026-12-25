@@ -631,8 +631,7 @@ impl<'a> Side<'a> {
             return (d, n, d.abs());
         };
         self.at = s.surface().d1(self.uv.x, self.uv.y);
-        let (q, du, dv) = self.at;
-        let (n, w) = (du.cross(dv).unit(), p - q);
+        let (n, w) = (s.normal_from(self.uv, &self.at), p - self.at.0);
         (w.dot(n), n, w.norm())
     }
     /// Moves the place to where `p` is in the tangent plane. False where the
