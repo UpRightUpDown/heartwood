@@ -197,9 +197,12 @@ def facts(record):
                 # The triangles vote for the volume that they come much closer to.
                 votes, n = [], [us.v, w]
                 for k in (ours, theirs):
-                    l = k.get(i, "tie") if "volume" in (k.get(i, "tie") or {}) else k.get(i, "fine")
-                    if not l or "volume" not in l or l.get("closed") is False or l["bad"]: votes.append(None); continue
-                    x = l["volume"]; n.append(x)
+                    has = [l for l in (k.get(i, name) for name in ("mesh", "fine", "tie")) if l and "volume" in l and l.get("closed") is not False and not l["bad"]]
+                    if len(has) < 2: votes.append(None); continue
+                    x = has[-1]["volume"]; n.append(x)
+                    # Triangles inside a round face fall short. As long as finer ones still change the
+                    # volume by as much as the kernels differ, they cannot tell.
+                    if abs(x - has[-2]["volume"]) > gap: votes.append(None); continue
                     votes.append("ours" if abs(x - us.v) < gap / 3 else "theirs" if abs(x - w) < gap / 3 else None)
                 told = set(votes) - {None}
                 if told == {"ours"}: add("ours", i, "mass", "right"); add("theirs", i, "mass", "wrong", "the volume", numbers=n)
