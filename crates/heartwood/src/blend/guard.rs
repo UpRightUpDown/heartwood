@@ -73,6 +73,89 @@ enum Kind<'a> {
     },
 }
 
+/// What is worked out about a face that changes. A plate can have thousands of
+/// strips on it, so each of these is made once for all of them.
+#[derive(Default)]
+struct Sheet {
+    /// The loops that change, as they were and as they are. `None` when no loop
+    /// stays.
+    outlines: OnceCell<Option<[Option<Chart>; 2]>>,
+    /// The edges after the pass, with a tree of their boxes.
+    edges: OnceCell<(Rim, Bvh)>,
+    is_bounded: OnceCell<bool>,
+}
+
+/// The faces that change, one sheet for each draft.
+struct Sheets<'a> {
+    job: &'a Job<'a>,
+    list: Vec<Sheet>,
+}
+
+impl<'a> Sheets<'a> {
+    fn new(job: &'a Job<'a>) -> Sheets<'a> {
+        Sheets { job, list: job.drafts.iter().map(|_| Sheet::default()).collect() }
+    }
+
+    fn of(&self, f: FaceId) -> Option<(&Sheet, &'a Draft)> {
+        let i = self.job.drafts.binary_search_by_key(&f, |d| d.face).ok()?;
+        Some((&self.list[i], &self.job.drafts[i]))
+    }
+
+    /// Whether a point lay inside the old outline of a face and lies outside of
+    /// the new one.
+    fn falls_out(&self, f: FaceId, p: Point) -> bool {
+        let Some((sheet, d)) = self.of(f) else { return false };
+        let outlines = sheet.outlines.get_or_init(|| {
+            let is_kept = |l: &&Part| matches!(l, Part::Kept(_));
+            let kept: IdMap<()> =
+                d.loops.iter().filter(is_kept).map(|l| (l.fins()[0].edge.0, ())).collect();
+            if kept.is_empty() {
+                return None;
+            }
+            let face = self.job.body.face(f);
+            let old = face.loops.iter().filter(|l| !kept.contains_key(&l[0].edge.0));
+            let old: SmallVec<[Part; 1]> = old.map(|l| Part::Kept(l.clone())).collect();
+            let old: SmallVec<[&Part; 2]> = old.iter().collect();
+            let new: SmallVec<[&Part; 2]> = d.loops.iter().filter(|l| !is_kept(l)).collect();
+            let (s, sense) = (&face.surface, face.sense);
+            Some([
+                (!old.is_empty()).then(|| lay_out(s, sense, &old, |e| self.job.geom(e).clone())),
+                (!new.is_empty()).then(|| lay_out(s, sense, &new, |e| self.job.shape(e))),
+            ])
+        });
+        let Some([Some(old), Some(new)]) = outlines else { return false };
+        is_within(old, p) && !is_within(new, p)
+    }
+
+    /// The edges of a face after the pass that are close to a box.
+    fn near(&self, f: FaceId, b: &Aabb) -> SmallVec<[&(EdgeId, Arc<EdgeGeom>); 4]> {
+        let Some((sheet, d)) = self.of(f) else { return smallvec![] };
+        let (edges, tree) = sheet.edges.get_or_init(|| {
+            let fins = d.loops.iter().flat_map(|l| l.fins());
+            let edges: Rim = fins.map(|x| (x.edge, self.job.shape(x.edge))).collect();
+            let boxes = edges.iter().zip(0..).map(|(x, i)| (x.1.bbox, i)).collect();
+            (edges, Bvh::new(boxes))
+        });
+        let mut out = SmallVec::new();
+        tree.visit(|x| x.overlaps(b), |i| out.push(&edges[i as usize]));
+        out
+    }
+
+    /// Whether a face still ends on all sides.
+    fn is_bounded(&self, f: FaceId) -> bool {
+        let surface = &self.job.body.face(f).surface;
+        if surface.is_plane() {
+            return true;
+        }
+        let Some((sheet, d)) = self.of(f) else { return true };
+        *sheet.is_bounded.get_or_init(|| {
+            let fins = d.loops.iter().flat_map(|l| l.fins());
+            let fins: SmallVec<[_; 16]> = fins.map(|x| (self.job.shape(x.edge), x.fwd)).collect();
+            is_bounded(surface, fins.iter().map(|x| (&*x.0, x.1)), 16)
+        })
+    }
+}
+
 /// A box with any orientation.
 struct Slab {
     axes: [Vec3; 3],
@@ -220,7 +303,8 @@ fn lay_out(
 pub fn check(job: &Job) -> Result<(), BlendError> {
     let body = job.body;
     let zones = zones(job);
-    if let Some((edge, face)) = overshoot(job, &zones) {
+    let sheets = Sheets::new(job);
+    if let Some((edge, face)) = overshoot(&sheets, &zones) {
         return Err(BlendError::Blocked { edge: job.near(edge), face });
     }
     let is_old = |e: EdgeId| job.made(e).is_none();
@@ -264,7 +348,7 @@ pub fn check(job: &Job) -> Result<(), BlendError> {
         if is_tangled(job, z, &across) {
             return Err(job.narrow(z.edge));
         }
-        if let Some(face) = endless_face(job, z, &across) {
+        if let Some(face) = endless_face(&sheets, z, &across) {
             return Err(BlendError::Blocked { edge: z.edge, face });
         }
         let mut found: SmallVec<[FaceId; 16]> = SmallVec::new();
@@ -293,9 +377,9 @@ pub fn check(job: &Job) -> Result<(), BlendError> {
                     && any_edge(body, f, &found, |_, e| e.v.iter().any(|v| tips.contains(v)))
             };
             let bad = if own {
-                edges_clash(job, z, f, &found)
+                edges_clash(&sheets, z, f, &found)
             } else if crossed() || reached() {
-                edges_clash(job, z, f, &found) || meets_again(job.body, z, f)
+                edges_clash(&sheets, z, f, &found) || meets_again(job.body, z, f)
             } else {
                 face_clashes(job.whole, z, f, &found)
             };
@@ -501,42 +585,9 @@ fn any_edge(
 
 /// Whether an edge of a face at a corner of the strip runs into the zone. An
 /// edge may start at a vertex of the new face.
-fn edges_clash(job: &Job, z: &Zone, f: FaceId, found: &[FaceId]) -> bool {
+fn edges_clash(sheets: &Sheets, z: &Zone, f: FaceId, found: &[FaceId]) -> bool {
+    let job = sheets.job;
     let is_rim = |e: EdgeId| z.rim.iter().any(|x| x.0 == e);
-    // A hole that was close to the old outline of the face has to be inside of
-    // the new one. An outline can also be a hole itself, with everything around
-    // it, so the place is compared with the one before.
-    let draft = job.drafts.iter().find(|d| d.face == f);
-    let draft = draft.filter(|d| d.loops.iter().any(|l| matches!(l, Part::Kept(_))));
-    let outlines = OnceCell::new();
-    let falls_out = |p: Point| {
-        let Some(d) = draft else { return false };
-        let (old, new) = outlines.get_or_init(|| {
-            let face = job.body.face(f);
-            let kept: IdMap<()> = d
-                .loops
-                .iter()
-                .filter(|l| matches!(l, Part::Kept(_)))
-                .map(|l| (l.fins()[0].edge.0, ()))
-                .collect();
-            let old: SmallVec<[Part; 1]> = face
-                .loops
-                .iter()
-                .filter(|l| !kept.contains_key(&l[0].edge.0))
-                .map(|l| Part::Kept(l.clone()))
-                .collect();
-            let new = d.loops.iter().filter(|l| matches!(l, Part::New(_)));
-            let old: SmallVec<[&Part; 2]> = old.iter().collect();
-            let new: SmallVec<[&Part; 2]> = new.collect();
-            let (s, sense) = (&face.surface, face.sense);
-            (
-                (!old.is_empty()).then(|| lay_out(s, sense, &old, |e| job.geom(e).clone())),
-                (!new.is_empty()).then(|| lay_out(s, sense, &new, |e| job.shape(e))),
-            )
-        });
-        let is_in = |c: &Option<Chart>| c.as_ref().is_some_and(|c| is_within(c, p));
-        new.is_some() && is_in(old) && !is_in(new)
-    };
     any_edge(job.body, f, found, |id, e| {
         if is_rim(id) || job.loses(id) {
             return false;
@@ -553,7 +604,10 @@ fn edges_clash(job: &Job, z: &Zone, f: FaceId, found: &[FaceId]) -> bool {
                 skip.push(if end == 0 { e.geom.start() } else { e.geom.end() });
             }
         }
-        edge_clashes(job.body, z, &e.geom, &skip) || falls_out(e.geom.mid())
+        // A hole that was close to the old outline of the face has to be inside of
+        // the new one. An outline can also be a hole itself, with everything around
+        // it, so the place is compared with the one before.
+        edge_clashes(job.body, z, &e.geom, &skip) || sheets.falls_out(f, e.geom.mid())
     })
 }
 
@@ -640,7 +694,8 @@ fn is_tangled(job: &Job, z: &Zone, across: &[(EdgeId, FaceId)]) -> bool {
 /// An edge that runs on past its old end, and a face beside it where it passes
 /// another edge. The corner only looks at the loop that the edge is in, on one
 /// of its faces, and the zones at what is close to a strip.
-fn overshoot(job: &Job, zones: &[Zone]) -> Option<(EdgeId, FaceId)> {
+fn overshoot(sheets: &Sheets, zones: &[Zone]) -> Option<(EdgeId, FaceId)> {
+    let job = sheets.job;
     let mut trims: SmallVec<[_; 16]> = job.trims.iter().collect();
     trims.sort_unstable_by_key(|t| t.0);
     for (&e, t) in trims {
@@ -654,10 +709,10 @@ fn overshoot(job: &Job, zones: &[Zone]) -> Option<(EdgeId, FaceId)> {
         for (end, t0, t1) in added.into_iter().flatten() {
             let piece = EdgeGeom::new(g.curve.clone(), t0, t1);
             let end = g.curve.eval(end);
-            let passes = |f: FaceId, x: EdgeId| {
-                // The other edge can run on as well.
-                let h = job.shape(x);
-                if x.0 == e || !piece.bbox.grow(TOL).overlaps(&h.bbox) {
+            let around = piece.bbox.grow(TOL);
+            // The other edge can run on as well.
+            let passes = |f: FaceId, &(x, ref h): &(EdgeId, Arc<EdgeGeom>)| {
+                if x.0 == e {
                     return false;
                 }
                 let face = job.body.face(f);
@@ -677,10 +732,10 @@ fn overshoot(job: &Job, zones: &[Zone]) -> Option<(EdgeId, FaceId)> {
                     p.dist(end) > 10.0 * TOL && h.nearest(p).1 <= TOL
                 })
             };
-            let hit = old.uses.iter().find(|u| {
-                let fins = job.changed(u.face).into_iter().flat_map(|d| &d.loops);
-                fins.flat_map(|l| l.fins()).any(|x| passes(u.face, x.edge))
-            });
+            let hit = old
+                .uses
+                .iter()
+                .find(|u| sheets.near(u.face, &around).into_iter().any(|x| passes(u.face, x)));
             if let Some(u) = hit {
                 return Some((EdgeId(e), u.face));
             }
@@ -692,14 +747,11 @@ fn overshoot(job: &Job, zones: &[Zone]) -> Option<(EdgeId, FaceId)> {
 /// A round face at the end of a strip that no longer ends on all sides. A strip
 /// can touch a tunnel on its far side. Then the part of the end curve that is
 /// missing leads around the tunnel the wrong way.
-fn endless_face(job: &Job, z: &Zone, across: &[(EdgeId, FaceId)]) -> Option<FaceId> {
+fn endless_face(sheets: &Sheets, z: &Zone, across: &[(EdgeId, FaceId)]) -> Option<FaceId> {
     z.rim.iter().find_map(|(e, _)| {
         let k = across.partition_point(|a| a.0 < *e);
         let f = across.get(k).filter(|a| a.0 == *e)?.1;
-        let fins = job.changed(f)?.loops.iter().flat_map(|l| l.fins());
-        let fins: SmallVec<[_; 16]> = fins.map(|x| (job.shape(x.edge), x.fwd)).collect();
-        let fins = fins.iter().map(|x| (&*x.0, x.1));
-        (!is_bounded(&job.body.face(f).surface, fins, 16)).then_some(f)
+        (!sheets.is_bounded(f)).then_some(f)
     })
 }
 

@@ -107,7 +107,8 @@ pub struct Job<'a> {
     pub inserts: Vec<(FaceId, Spoke, Fin)>,
     pub verts: Vec<Vertex>,
     pub edges: Vec<Edge>,
-    /// Faces that change, then one face for each strip, then the patches.
+    /// Faces that change, then one face for each strip, then the patches, in the
+    /// order of their numbers.
     pub drafts: Vec<Draft>,
     /// Surface and sense of the new faces.
     skins: Vec<(Surface, bool)>,
@@ -372,12 +373,6 @@ impl<'a> Job<'a> {
     /// The face of a strip after the pass.
     pub fn strip_face(&self, i: usize) -> &Draft {
         &self.drafts[self.drafts.len() - self.skins.len() + i]
-    }
-
-    /// A face of the body after the pass, if it changes.
-    pub fn changed(&self, f: FaceId) -> Option<&Draft> {
-        let i = self.drafts.binary_search_by_key(&f, |d| d.face).ok()?;
-        Some(&self.drafts[i])
     }
 
     pub fn patch_face(&self, i: usize) -> &Draft {
