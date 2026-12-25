@@ -216,34 +216,52 @@ impl EdgeGeom {
         }
         const N: usize = 16;
         let mut feet = None;
-        let mut at = |k: f64| {
+        let mut most = 0.0;
+        let mut at = |k: f64, most: &mut f64| {
             let p = self.curve.eval(self.t0 + (self.t1 - self.t0) * k / N as f64);
-            let d = s.near_from(p, &mut feet).0.abs();
-            // On a free-form surface the last place can lead astray.
-            if s.free().is_none() || d <= 1e-9 {
-                return d;
+            let mut d = s.near_from(p, &mut feet).0.abs();
+            // On a free-form surface the last place can lead astray. Then the distance is
+            // too large, which matters only where it would be the largest one.
+            if s.free().is_some() && d > most.max(1e-9) {
+                let mut other = None;
+                let e = s.near_from(p, &mut other).0.abs();
+                if e < d {
+                    (d, feet) = (e, other);
+                }
             }
-            let mut other = None;
-            let e = s.near_from(p, &mut other).0.abs();
-            if e < d {
-                feet = other;
+            // Not a number is never less than anything.
+            if d.is_nan() || d > *most {
+                *most = d;
             }
-            d.min(e)
+            d
         };
-        // Not a number is never less than anything.
-        let more = |a: (f64, f64), b: (f64, f64)| if b.1 <= a.1 { a } else { b };
-        let best = (0..=N).map(|k| (k as f64, at(k as f64))).fold((0.0, 0.0), more);
-        if best.1 <= 1e-9 {
-            return best.1;
+        let mut best = 0.0;
+        for k in 0..=N {
+            let before = most;
+            at(k as f64, &mut most);
+            if most != before {
+                best = k as f64;
+            }
         }
-        // The largest distance is next to the largest of the samples.
-        let (mut lo, mut hi) = ((best.0 - 1.0).max(0.0), (best.0 + 1.0).min(N as f64));
-        let mut most = best.1;
-        for _ in 0..24 {
-            let (m, n) = (lo + (hi - lo) * 0.382, lo + (hi - lo) * 0.618);
-            let (x, y) = (at(m), at(n));
-            most = most.max(x).max(y);
-            if x < y { lo = m } else { hi = n }
+        if most <= 1e-9 || most.is_nan() {
+            return most;
+        }
+        // The largest distance is next to the largest of the samples. Eight steps come so
+        // close to its place that less than a thousandth of the distance is missing.
+        const G: f64 = 0.6180339887498949;
+        let (mut lo, mut hi) = ((best - 1.0).max(0.0), (best + 1.0).min(N as f64));
+        let (mut m, mut n) = (hi - G * (hi - lo), lo + G * (hi - lo));
+        let (mut x, mut y) = (at(m, &mut most), at(n, &mut most));
+        for _ in 0..8 {
+            if x < y {
+                (lo, m, x) = (m, n, y);
+                n = lo + G * (hi - lo);
+                y = at(n, &mut most);
+            } else {
+                (hi, n, y) = (n, m, x);
+                m = hi - G * (hi - lo);
+                x = at(m, &mut most);
+            }
         }
         most
     }

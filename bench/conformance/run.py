@@ -47,7 +47,7 @@ def summary(run):
     for case in run["cases"]:
         tests.setdefault(case["test"], Counter())[case["outcome"]] += 1
         if case["outcome"] in BAD:
-            keep = {k: case[k] for k in ("id", "test", "outcome") if k in case}
+            keep = {k: case[k] for k in ("id", "test", "outcome", "file") if k in case}
             keep["reason"] = reason(case)[:300]
             keep.update({k: case[k] for k in ("a", "b") if case.get(k) is not None})
             bad.append(keep)
@@ -76,6 +76,16 @@ def show(s):
         print(f"{len(cs):5}  {outcome:8} {test}\n{'':16}{cs[0]['id']}: {cs[0]['reason'][:180]}")
 
 
+def save(s):
+    path = HERE / "results/heartwood.json"
+    path.parent.mkdir(exist_ok=True)
+    s = dict(s)
+    rows = ",\n".join("  " + json.dumps(c, ensure_ascii=False) for c in s.pop("not_passed"))
+    head = json.dumps(s, ensure_ascii=False, indent=1)[:-2]
+    path.write_text(f'{head},\n "not_passed": [\n{rows}\n ]\n}}\n', encoding="utf-8", newline="\n")
+    print(f"\nsaved {path}")
+
+
 def main():
     sys.stdout.reconfigure(encoding="utf-8")
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -100,12 +110,8 @@ def main():
     s = summary(run)
     show(s)
     if not (a.probe or a.family):
-        path = HERE / "results/heartwood.json"
-        path.parent.mkdir(exist_ok=True)
-        rows = ",\n".join("  " + json.dumps(c, ensure_ascii=False) for c in s.pop("not_passed"))
-        head = json.dumps(s, ensure_ascii=False, indent=1)[:-2]
-        path.write_text(f'{head},\n "not_passed": [\n{rows}\n ]\n}}\n', encoding="utf-8", newline="\n")
-        print(f"\nsaved {path}")
+        save(s)
 
 
-main()
+if __name__ == "__main__":
+    main()

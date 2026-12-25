@@ -3,3 +3,6 @@ target/
 __pycache__/
 .venv/
 /bench/baselines/results/*.new
+/bench/baselines/results/final/*.jsonl
+/bench/baselines/results/final/*.lock
+/bench/baselines/results/final/*-rehearsal.*

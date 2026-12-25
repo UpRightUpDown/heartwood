@@ -1356,7 +1356,7 @@ mod tests {
         assert!(!border(u, (v.1, v.0)), "a border that runs backwards");
         assert!(!border((u.0 - 1.0, u.1), v), "a border beyond the surface");
         // The kernel always closes in the first direction, with the period 2π.
-        let half = n.clone().with_domain((0.0, 1.0), v);
+        let half = n.clone().with_domain((0.0, 1.0), v).unwrap();
         assert!(Free::from_parts(half, *s.frame(), s.poles().to_vec(), ((0.0, 1.0), v)).is_none());
         // The pieces of a surface are another form of its net.
         let mut pieces = n.beziers().to_vec();
@@ -1450,7 +1450,9 @@ mod tests {
             Transform::IDENTITY,
             mirror,
             turn.after(&mirror),
-            Transform::scale(Vec3::ZERO, 1e-3),
+            // Four times, down to a thousandth of a millimetre. Far below `TOL` the
+            // rims of splines are not closed any more, for the kernel neither.
+            Transform::scale(Vec3::ZERO, 0.1),
             Transform::scale(Vec3::ZERO, 1e4).after(&turn),
             away.after(&turn),
             away.inverse().after(&turn).after(&away),

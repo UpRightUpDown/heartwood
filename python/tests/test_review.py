@@ -65,9 +65,7 @@ class Copies(unittest.TestCase):
         finally:
             sys.unraisablehook = hook
 
-    @unittest.expectedFailure
     def test_copies_of_one_body_keep_their_names(self):
-        """Both come back as "left", because they share a solid with that name."""
         one = hw.block(1, 1, 1)
         data = hw.to_bytes([one, one.translate(5, 0, 0)], "step", names=["left", "right"])
         self.assertEqual(hw.from_bytes(data).names, ["left", "right"])

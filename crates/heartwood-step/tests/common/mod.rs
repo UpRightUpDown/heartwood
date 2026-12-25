@@ -305,7 +305,51 @@ pub fn all() -> Vec<(&'static str, Body, Option<f64>)> {
             Some(PI * 36.0 * 3.0 + PI * 2.25 * PI * 6.0 + 4.0 / 3.0 * PI * 3.375),
         ),
         ("plate", plate(4), Some((1600.0 - 16.0 * PI * 3.17 * 3.17) * 7.3)),
+        ("barrel", bulge(-3.0, 5.0), Some(bulge_volume(-3.0, 5.0))),
+        ("flare", bulge(3.0, 18f64.sqrt()), Some(bulge_volume(3.0, 18f64.sqrt()))),
+        ("bored barrel", bored(-3.0, 5.0, 0.5), None),
+        ("bored flare", bored(3.0, 18f64.sqrt(), 1.0), None),
+        ("notched barrel", notched(-3.0, 5.0, 1.8), None),
+        ("notched flare", notched(3.0, 18f64.sqrt(), 7.0), None),
+        ("hollow barrel", around(&bulge(-3.0, 5.0)), Some(8000.0 - bulge_volume(-3.0, 5.0))),
+        ("hollow flare", around(&bulge(2.0, 5.0)), Some(8000.0 - bulge_volume(2.0, 5.0))),
     ]
+}
+
+/// A solid of revolution between two flat ends 6 apart. Its side is part of a tube that is
+/// wider than its ring: the outer part, or with a negative radius of the ring the inner one.
+pub fn bulge(major: f64, minor: f64) -> Body {
+    let end = major + (minor * minor - 9.0).sqrt();
+    let mut p = Profile::on(Frame { o: Vec3::ZERO, x: Vec3::X, y: Vec3::Z, z: -Vec3::Y });
+    p.move_to(vec2(0.0, -3.0)).line_to(vec2(end, -3.0));
+    p.arc_through(vec2(major + minor, 0.0), vec2(end, 3.0)).line_to(vec2(0.0, 3.0)).close();
+    revolve(&p.build().unwrap(), Vec3::ZERO, Vec3::Z, TAU).unwrap()
+}
+
+/// The integral of the area of its slices.
+pub fn bulge_volume(major: f64, minor: f64) -> f64 {
+    let (m, r2, h) = (major, minor * minor, 3.0_f64);
+    let tube = h * (r2 - h * h).sqrt() + r2 * heartwood::math::atan2(h, (r2 - h * h).sqrt());
+    TAU * ((m * m + r2) * h - h * h * h / 3.0 + m * tube)
+}
+
+/// The same with a hole across, in the way of a seam.
+fn bored(major: f64, minor: f64, r: f64) -> Body {
+    let f = Frame::from_zx(vec3(-20.0, 0.1, 0.2), Vec3::X, Vec3::Y);
+    subtract(&bulge(major, minor), &cylinder(&f, r, 40.0)).unwrap()
+}
+
+/// The same with a groove along its side that leaves the face no way round.
+fn notched(major: f64, minor: f64, at: f64) -> Body {
+    let f = Frame::WORLD.at(vec3(at, 0.0, -20.0));
+    subtract(&bulge(major, minor), &cylinder(&f, 0.7, 40.0)).unwrap()
+}
+
+/// A block with a hollow.
+fn around(b: &Body) -> Body {
+    let mut out = block_between(vec3(-10.0, -10.0, -10.0), vec3(10.0, 10.0, 10.0));
+    out.append(&inside_out(b));
+    out
 }
 
 /// Numbers that look random but are the same on every run.

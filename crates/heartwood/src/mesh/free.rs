@@ -129,8 +129,6 @@ pub fn mesh_free(
         ..lim
     };
     let left = sheet.fill(&bends, &rows, loops)?;
-    // No triangle next to the rim can be closer than the rim is.
-    let lim = Limits { height: lim.height + 1.5 * sh.gap(face), ..lim };
     let upright = left.is_empty() || sheet.rest(&bends, &lim, left, &mut w.sweep)?;
     let high = sheet.high;
     sheet.part.high = sheet.part.high.max(high + sheet.aside() + sheet.room());

@@ -476,9 +476,17 @@ impl<W: Write> Out<W> {
     }
     /// A curve or surface that is given by a placement and lengths.
     fn placed(&mut self, name: &str, f: &Frame, lengths: &[f64]) -> Id {
-        self.placed_with(name, f, lengths, None)
+        self.placed_with(name, f, lengths, None, "")
     }
-    fn placed_with(&mut self, name: &str, f: &Frame, lengths: &[f64], angle: Option<f64>) -> Id {
+    /// The same with an angle or a flag at the end.
+    fn placed_with(
+        &mut self,
+        name: &str,
+        f: &Frame,
+        lengths: &[f64],
+        angle: Option<f64>,
+        flag: &str,
+    ) -> Id {
         let f = self.placement(f);
         let id = self.start(name);
         self.id(f);
@@ -487,6 +495,7 @@ impl<W: Write> Out<W> {
             self.buf.push(b',');
             self.real(x);
         }
+        self.raw(flag);
         self.end();
         id
     }
@@ -497,11 +506,22 @@ impl<W: Write> Out<W> {
             Surface::Cylinder { f, r } => self.placed("CYLINDRICAL_SURFACE('',", f, &[*r]),
             Surface::Cone { f, r, sin, cos } => {
                 let half = heartwood::math::atan2(*sin, *cos);
-                self.placed_with("CONICAL_SURFACE('',", f, &[*r], Some(half))
+                self.placed_with("CONICAL_SURFACE('',", f, &[*r], Some(half), "")
             }
             Surface::Sphere { f, r } => self.placed("SPHERICAL_SURFACE('',", f, &[*r]),
-            Surface::Torus { f, major, minor } => {
+            Surface::Torus { f, major, minor } if major >= minor => {
                 self.placed("TOROIDAL_SURFACE('',", f, &[*major, *minor])
+            }
+            // A tube that is wider than its ring makes two surfaces, one in the other. On
+            // the inner one the angle starts on the far side of the axis.
+            Surface::Torus { f, major, minor } => {
+                let (f, flag) = if inner(s) {
+                    (Frame::from_zx(f.o, f.z, -f.x), ",.F.")
+                } else {
+                    (*f, ",.T.")
+                };
+                let name = "DEGENERATE_TOROIDAL_SURFACE('',";
+                self.placed_with(name, &f, &[major.abs(), *minor], None, flag)
             }
             Surface::Nurbs(s) => self.patch(s.surface()),
         }
@@ -727,7 +747,7 @@ impl<W: Write> Out<W> {
         items: &mut Vec<Id>,
         messages: &mut Vec<String>,
     ) -> io::Result<()> {
-        let plan = Plan::new(b);
+        let plan = Plan::new(b, self.tolerance);
         self.known.clear();
         for f in &plan.failed {
             messages.push(format!("body {number}: found no seam for face {}", f.0));
@@ -884,7 +904,11 @@ impl<W: Write> Out<W> {
                 let curve = self.curve(&c.curve, c.t0, c.t1, (p.0, p.1));
                 seams.push((self.edge(p.2, q.2, curve), c));
             }
-            open_up(&mut loops, &seams, f.sense);
+            if cut.round > 0 {
+                open_torus(&mut loops, &seams, cut.round, f.sense);
+            } else {
+                open_up(&mut loops, &seams);
+            }
         } else if loops.len() > 1 {
             // The loop around all others comes first.
             let size = |l: &heartwood::topo::Loop| {
@@ -925,7 +949,8 @@ impl<W: Write> Out<W> {
         self.ids(&bounds);
         self.raw(",");
         self.id(surface);
-        self.raw(if f.sense != turn { ",.T." } else { ",.F." });
+        let same = (f.sense != turn) != inner(&f.surface);
+        self.raw(if same { ",.T." } else { ",.F." });
         self.end();
         id
     }
@@ -1085,6 +1110,12 @@ fn place(h: &Hom) -> Point {
     Vec3::new(h[0], h[1], h[2]) / h[3]
 }
 
+/// Whether a surface is the inner one of the two that a tube wider than its ring makes. In
+/// a file its normal points towards the axis.
+fn inner(s: &Surface) -> bool {
+    matches!(s, Surface::Torus { major, .. } if *major < 0.0)
+}
+
 /// Parameters and vertices along an edge, cuts included. For a ring the last
 /// one repeats the first after a full turn.
 fn edge_stops(e: &Edge, splits: impl Iterator<Item = (f64, u32)>, out: &mut Vec<(f64, Corner)>) {
@@ -1105,37 +1136,7 @@ fn edge_stops(e: &Edge, splits: impl Iterator<Item = (f64, u32)>, out: &mut Vec<
 
 /// Joins loops along their seams. The seam runs forwards behind the first loop
 /// and backwards behind the second.
-fn open_up(loops: &mut Vec<Vec<Use>>, seams: &[(Id, &Cut)], sense: bool) {
-    let both = |(edge, c): &(Id, &Cut)| {
-        let fwd = Use {
-            edge: *edge,
-            fwd: true,
-            from: c.a,
-        };
-        (
-            fwd,
-            Use {
-                edge: *edge,
-                fwd: false,
-                from: c.b,
-            },
-        )
-    };
-    if let [first, second] = seams
-        && first.1.a == first.1.b
-    {
-        // The whole torus: round the axis, round the tube, and both back.
-        let ((u, u2), (v, v2)) = (both(first), both(second));
-        loops.insert(
-            0,
-            if sense {
-                vec![u, v, u2, v2]
-            } else {
-                vec![v, u, v2, u2]
-            },
-        );
-        return;
-    }
+fn open_up(loops: &mut Vec<Vec<Use>>, seams: &[(Id, &Cut)]) {
     let mut merged: Vec<Use> = Vec::new();
     for s in seams {
         // Takes the loop that starts at a corner, turned so that it does.
@@ -1173,6 +1174,66 @@ fn open_up(loops: &mut Vec<Vec<Use>>, seams: &[(Id, &Cut)], sense: bool) {
         merged.push(back);
     }
     loops.insert(0, merged);
+}
+
+/// A seam as its face uses it, once in each direction.
+fn both((edge, c): &(Id, &Cut)) -> (Use, Use) {
+    let one = |fwd: bool, from: Corner| Use { edge: *edge, fwd, from };
+    (one(true, c.a), one(false, c.b))
+}
+
+/// Joins loops along the seams of a whole torus, of which the first `round` go round the
+/// axis and the others round the tube. They cut the face open so that all of them, and all
+/// holes that they meet, are in one loop.
+fn open_torus(loops: &mut Vec<Vec<Use>>, seams: &[(Id, &Cut)], round: usize, sense: bool) {
+    // Each seam in both directions with the corner where it ends. The numbers of the
+    // directions go anticlockwise: round the axis, round the tube, and back.
+    let mut ways: Vec<(Use, Corner, usize)> = Vec::new();
+    for (i, s) in seams.iter().enumerate() {
+        let (there, back) = both(s);
+        let along = (i >= round) as usize;
+        ways.extend([(there, s.1.b, along), (back, s.1.a, along + 2)]);
+    }
+    let mut own = std::mem::take(loops);
+    let mut met = vec![false; own.len()];
+    let start = if sense { 0 } else { 2 * round };
+    let mut all = Vec::new();
+    let mut way = start;
+    loop {
+        let (u, end, along) = ways[way];
+        all.push(u);
+        let hole = own.iter().enumerate().find_map(|(i, l)| {
+            l.iter().position(|u| u.from == end).map(|k| (i, k))
+        });
+        let leaves = |c: Corner, d: Option<usize>| {
+            ways.iter().position(|w| w.0.from == c && d.is_none_or(|d| w.2 == d))
+        };
+        let next = if let Some((i, k)) = hole {
+            // Along the hole up to the next seam.
+            met[i] = true;
+            let l = &own[i];
+            let mut j = k;
+            loop {
+                all.push(l[j]);
+                j = (j + 1) % l.len();
+                if let Some(w) = leaves(l[j].from, None) {
+                    break Some(w);
+                }
+            }
+        } else {
+            // Where the two lines cross, the face goes on round the first corner on its side.
+            let turn = if sense { 1 } else { 3 };
+            (0..4).find_map(|i| leaves(end, Some((along + turn + i * (4 - turn)) % 4)))
+        };
+        match next {
+            Some(w) if w != start && all.len() <= 1_000_000 => way = w,
+            _ => break,
+        }
+    }
+    let mut met = met.into_iter();
+    own.retain(|_| met.next() != Some(true));
+    loops.push(all);
+    loops.append(&mut own);
 }
 
 /// The current time in UTC, as the file header wants it.
