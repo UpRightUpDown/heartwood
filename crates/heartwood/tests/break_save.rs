@@ -212,6 +212,21 @@ fn weights_are_larger_than_zero() {
     for w in [0.0, -0.7] {
         arc(w).bad(&format!("{w}"));
     }
+    // A curve may bring its Bezier points along, which nothing looks at later.
+    let arc = |w: f64| {
+        let c = Raw::default()
+            .record(NURBS)
+            .byte(3)
+            .whole(2)
+            .whole(6)
+            .nums(&[0.0, 0.0, 0.0, 1.0, 1.0, 1.0]);
+        let c = c.nums(&[1.0, 0.0, 0.0, 1.0, 0.7, 0.7, 0.0, 0.7, 0.0, 1.0, 0.0, 1.0]);
+        c.nums(&[1.0, 0.0, 0.0, 1.0, w, w, 0.0, w, 0.0, 1.0, 0.0, 1.0])
+    };
+    arc(0.7).good();
+    for w in [0.0, -0.7] {
+        arc(w).bad(&format!("{w} in a Bezier point"));
+    }
 }
 
 #[test]
