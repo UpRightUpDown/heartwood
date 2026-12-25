@@ -5,12 +5,13 @@ use heartwood::Body;
 use heartwood::save::{MAGIC, SaveError, Saved, Writer, read as read_native};
 use heartwood::topo::check;
 use heartwood_step::{
-    Assembly, ErrorKind, Part, Placed, ReadOptions, Solid, StepError, read_assembly,
+    Assembly, ErrorKind, Part, Place, ReadOptions, Solid, StepError, read_assembly,
 };
 use std::fmt;
 use std::fs::{OpenOptions, TryLockError};
 use std::io::{self, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 /// Why nothing could be read.
 #[derive(Debug)]
@@ -57,7 +58,7 @@ impl From<SaveError> for ReadError {
 #[derive(Debug)]
 pub struct Contents {
     pub assembly: Assembly,
-    pub placed: Vec<Placed>,
+    pub placed: Vec<Place>,
     pub warnings: Vec<String>,
     /// Whether the file is all there and nothing about it was a guess. A solid that is
     /// less exact than usual is a warning, but it is well.
@@ -87,8 +88,7 @@ pub fn read(data: &[u8], check: bool) -> Result<Contents, ReadError> {
         let well = x.is_well();
         return Ok(Contents::new(x.assembly, warnings, well));
     }
-    let (assembly, found) =
-        read_assembly(data, &ReadOptions { check }).map_err(ReadError::Step)?;
+    let (assembly, found) = read_assembly(data, &ReadOptions { check }).map_err(ReadError::Step)?;
     let well = found.iter().all(|w| w.kind == ErrorKind::Accuracy);
     Ok(Contents::new(assembly, found.iter().map(|w| w.to_string()).collect(), well))
 }
@@ -121,10 +121,10 @@ fn contents(bodies: Vec<(String, Body)>, check: bool) -> Contents {
             well &= tolerance > 0.0;
             warnings.push(format!("body {i}: {fault}"));
         }
-        solids.push(Solid { body, name, tolerance });
+        solids.push(Solid { body: Arc::new(body), name, tolerance });
     }
     let assembly = if solids.iter().any(|s| !s.name.is_empty()) {
-        Assembly::of("Assembly", solids.iter().map(|s| (&s.name[..], &s.body)))
+        Assembly::of("Assembly", solids.iter().map(|s| (&s.name[..], &*s.body)))
     } else {
         // Without names they are solids of one part.
         let part = Part { solids: (0..solids.len()).collect(), ..Default::default() };
@@ -139,7 +139,8 @@ fn exactness(b: &Body) -> (f64, Option<String>) {
     let Err(e) = check(b, 1e-6) else { return (0.0, None) };
     for tolerance in [1e-5, 1e-4, 1e-3, 1e-2] {
         if check(b, tolerance).is_ok() {
-            let text = format!("this body is less exact, so check it with the tolerance {tolerance}");
+            let text =
+                format!("this body is less exact, so check it with the tolerance {tolerance}");
             return (tolerance, Some(text));
         }
     }
@@ -243,7 +244,8 @@ impl Versions {
     }
 
     fn write(&mut self, bytes: &[u8]) -> io::Result<()> {
-        let changed = || io::Error::other("the file has changed since it was opened; open it again");
+        let changed =
+            || io::Error::other("the file has changed since it was opened; open it again");
         if self.len == 0 {
             if self.path.exists() {
                 return Err(changed());

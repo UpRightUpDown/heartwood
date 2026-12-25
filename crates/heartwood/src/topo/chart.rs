@@ -1196,6 +1196,68 @@ impl Chart {
         best.map(|b| b.1)
     }
 
+    /// Whether the loops can bound the face as they are. Along a column the face lies above
+    /// and below its boundaries in turn, it does not go on where the surface has no end,
+    /// and all columns agree about a pole. A normal that contradicts the loops fails this,
+    /// and so does a loop that runs against the others. When all of them are turned on a
+    /// closed surface, the face is what they left out before. Loops on a torus that share
+    /// no column are not compared.
+    pub fn bounded(&self) -> bool {
+        if self.loops.is_empty() {
+            return self.surface.is_closed();
+        }
+        let n = self.loops.len();
+        if n >= 8 && self.index.fins >= 24 && !self.closed_columns() {
+            self.make_tree();
+        }
+        // What a column through a loop says about the low and the high pole. `None` when
+        // the column contradicts itself.
+        type Ends = [Option<bool>; 2];
+        let column = |i: usize, swap: bool, a: f64| -> Option<Ends> {
+            // On a closed column there is no first boundary and no last one.
+            let around = self.coords(swap).b_periodic();
+            let full = i == 0 || around || n < 16 || self.closed_columns();
+            let hits = if full { self.sorted_column(a, swap) } else { self.column_below(a, i as u32) };
+            let above = |h: &Hit| self.inside_above(h.up, swap);
+            let turns = |w: &[Hit]| above(&w[0]) != above(&w[1]);
+            let (Some(first), Some(last)) = (hits.first(), hits.last()) else { return Some([None; 2]) };
+            if !full {
+                let k = hits.iter().position(|h| h.lp == i as u32).unwrap_or(0);
+                let good = if k > 0 { turns(&hits[k - 1..=k]) } else { above(first) || self.bottom().is_some() };
+                return good.then_some([None; 2]);
+            }
+            let good = hits.windows(2).all(turns);
+            if around {
+                return (good && above(first) != above(last)).then_some([None; 2]);
+            }
+            let end = |inside: bool, pole: Option<f64>| match pole.filter(|_| !swap) {
+                Some(_) => Some(Some(inside)),
+                None => (!inside).then_some(None),
+            };
+            let ends = [end(!above(first), self.bottom())?, end(above(last), self.top())?];
+            good.then_some(ends)
+        };
+        // A boundary through a pole leaves it to one side in some columns only.
+        let mut poles = self.loops.iter().all(|l| l.segs.iter().all(|s| s.fin != TURN)).then_some([None; 2]);
+        for (i, l) in self.loops.iter().enumerate() {
+            for (swap, segs) in [(false, &l.segs[..]), (true, &l.swapped[..])] {
+                let widest = segs.iter().max_by(|x, y| x.da.abs().total_cmp(&y.da.abs()));
+                // A loop that follows a column says nothing there.
+                let Some(s) = widest.filter(|s| s.da.abs() > 1e-9) else { continue };
+                // A column that grazes a boundary may meet it in the wrong order, so three
+                // of them have to agree that something is wrong.
+                let mut tries = [0.4871, 0.3113, 0.7239].into_iter();
+                let Some(ends) = tries.find_map(|k| column(i, swap, s.a0 + k * s.da)) else { return false };
+                for (known, new) in poles.iter_mut().flatten().zip(ends) {
+                    if new.is_some() && *known.get_or_insert(new) != new {
+                        return false;
+                    }
+                }
+            }
+        }
+        true
+    }
+
     /// Groups loops that bound the same connected region. Returns a group
     /// number for each loop, or `None` when the loops cannot bound regions of
     /// finite size.

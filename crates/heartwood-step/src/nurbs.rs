@@ -399,6 +399,9 @@ fn put(h: &mut Hom, p: Point) {
 }
 
 /// The line or circle that a curve traces exactly, running the same way.
+///
+/// The control points prove both. Places on the curve would not: one of degree 15 can
+/// meet a circle in 34 places and leave it between them.
 pub fn line_or_circle(c: &NurbsCurve) -> Option<Curve> {
     let pts = c.control_points();
     let (a, z) = (place(&pts[0]), place(&pts[pts.len() - 1]));
@@ -406,12 +409,12 @@ pub fn line_or_circle(c: &NurbsCurve) -> Option<Curve> {
     let tol = 1e-9 * size.max(1e-3);
     if a.dist(z) > tol {
         let d = (z - a).unit();
-        let mut last = -tol;
+        let mut last = 0.0f64;
         let straight = pts.iter().all(|p| {
             let p = place(p);
             let along = (p - a).dot(d);
-            let ok = (p - a).reject(d).norm() <= tol && along >= last;
-            last = along - tol;
+            let ok = (p - a).reject(d).norm() <= tol && along >= last - tol;
+            last = last.max(along);
             ok
         });
         if straight {
@@ -438,26 +441,103 @@ pub fn line_or_circle(c: &NurbsCurve) -> Option<Curve> {
     // Three points give the turning direction, unless the curve runs round more
     // than once.
     let f = Frame::from_zx(o, n, p - o);
+    let turned = turning(c, &f, radius, tol)?;
+    (turned <= TAU + 1e-6).then_some(Curve::Circle { f, r: radius })
+}
+
+/// The angle by which a curve runs round a circle. `None` when it leaves the circle,
+/// turns back, or gives no proof that it does neither.
+fn turning(c: &NurbsCurve, f: &Frame, r: f64, tol: f64) -> Option<f64> {
     let mut turned = 0.0;
-    let mut prev = p;
-    for w in c.breaks().windows(2) {
-        let m = 2 * c.degree() + 1;
-        for i in 1..=m {
-            let s = c.eval(w[0] + (w[1] - w[0]) * i as f64 / m as f64);
-            let l = f.to_local(s);
-            if l.z.abs() > tol || (l.norm() - radius).abs() > tol {
+    // A circle needs a few cuts. Rounding can keep the proof from a curve whose radius
+    // is a million times its size, however small the pieces are.
+    let mut tries = 64 * c.spans().len();
+    for span in c.spans() {
+        let seen = |h: &Hom| {
+            let v = Vec3::new(h[0], h[1], h[2]) - f.o * h[3];
+            [v.dot(f.x), v.dot(f.y), v.dot(f.z), h[3]]
+        };
+        let mut pieces = vec![span.points.iter().map(seen).collect::<Vec<Hom>>()];
+        while let Some(piece) = pieces.pop() {
+            tries = tries.checked_sub(1)?;
+            let ends = [piece[0], piece[piece.len() - 1]].map(|h| place(&h));
+            let off = |p: &Point| p.z.abs() > tol || (p.norm() - r).abs() > tol;
+            if ends.iter().any(off) {
                 return None;
             }
-            let (e0, e1) = ((prev - o).unit(), (s - o).unit());
-            let step = e0.angle(e1);
-            if e0.cross(e1).dot(f.z) < -1e-12 {
-                return None;
+            if runs_round(&piece, r, tol) {
+                turned += ends[0].angle(ends[1]);
+            } else {
+                let (a, b) = halves(piece);
+                pieces.extend([b, a]);
             }
-            turned += step;
-            prev = s;
         }
     }
-    (turned <= TAU + 1e-6).then_some(Curve::Circle { f, r: radius })
+    Some(turned)
+}
+
+/// Whether the control points of a Bezier piece prove that it runs forwards round a
+/// circle about the origin, by less than half a turn.
+///
+/// The distance from the plane, the square of the distance from the centre and the
+/// speed of the angle are quotients of polynomials. Each lies between the smallest and
+/// the largest quotient of their Bernstein coefficients.
+fn runs_round(piece: &[Hom], r: f64, tol: f64) -> bool {
+    let p = piece.len() - 1;
+    let dot = |a: &Hom, b: &Hom| a[0] * b[0] + a[1] * b[1];
+    let (a, b) = (&piece[0], &piece[p]);
+    let (la, lb) = (dot(a, a).sqrt(), dot(b, b).sqrt());
+    let middle = [a[0] / la + b[0] / lb, a[1] / la + b[1] / lb, 0.0, 0.0];
+    if !piece
+        .iter()
+        .all(|h| h[2].abs() <= tol * h[3] && dot(h, &middle) > 0.0)
+    {
+        return false;
+    }
+    // The pairs of coefficients that make up one of a product, with their shares.
+    let pairs = |q: usize, k: usize| {
+        let all = choose(p + q, k);
+        (k.saturating_sub(q)..=k.min(p))
+            .map(move |i| (i, k - i, choose(p, i) * choose(q, k - i) / all))
+    };
+    let round = (0..=2 * p).all(|k| {
+        let (mut off, mut w) = (0.0, 0.0);
+        for (i, j, share) in pairs(p, k) {
+            let (a, b) = (&piece[i], &piece[j]);
+            off += share * (dot(a, b) - r * r * a[3] * b[3]);
+            w += share * a[3] * b[3];
+        }
+        off.abs() <= tol * r * w
+    });
+    // It may go back by less than the tolerance, because rounding does that where the
+    // speed is zero.
+    let least = piece.iter().map(|h| h[3]).fold(f64::INFINITY, f64::min);
+    let back = tol * r * least * least / p as f64;
+    round
+        && (0..2 * p).all(|k| {
+            let turn = pairs(p - 1, k).map(|(i, j, share)| {
+                let (a, b, c) = (&piece[i], &piece[j], &piece[j + 1]);
+                share * (a[0] * (c[1] - b[1]) - a[1] * (c[0] - b[0]))
+            });
+            turn.sum::<f64>() >= -back
+        })
+}
+
+/// The number of ways to choose `k` of `n` things, which is exact for the degrees here.
+fn choose(n: usize, k: usize) -> f64 {
+    (0..k).fold(1.0, |c, i| c * (n - i) as f64 / (i + 1) as f64)
+}
+
+/// The two halves of a Bezier piece.
+fn halves(mut piece: Vec<Hom>) -> (Vec<Hom>, Vec<Hom>) {
+    let mut first = Vec::with_capacity(piece.len());
+    for left in (0..piece.len()).rev() {
+        first.push(piece[0]);
+        for i in 0..left {
+            piece[i] = std::array::from_fn(|k| 0.5 * (piece[i][k] + piece[i + 1][k]));
+        }
+    }
+    (first, piece)
 }
 
 /// The plane that holds every control point, with the natural normal of the
@@ -699,6 +779,108 @@ mod tests {
         assert!(f.z.z < 0.0);
         c.points[3].x += 1e-3;
         assert!(found(&c).is_none());
+    }
+
+    /// A curve that meets the circle of radius 1 within 4e-10 in the places `k / 31`,
+    /// 0.31 and 0.67 and is up to 2e-4 away from it between them.
+    #[test]
+    fn a_curve_that_meets_a_circle_in_many_places_is_no_circle() {
+        let half = [
+            (0.0977207130051, -0.995213877641),
+            (0.385002088695, -0.962405039314),
+            (1.85448482875, -0.802738435435),
+            (-0.393710176216, 1.18380100749),
+            (2.60657914691, -3.66971485828),
+            (-0.575284542848, 5.81062481301),
+            (2.15703223734, -8.48529651247),
+            (0.580605605093, 9.90877640606),
+        ];
+        let points: Vec<_> = (0..16)
+            .map(|i: usize| {
+                let (x, y) = half[i.min(15 - i)];
+                vec3(x, if i < 8 { y } else { -y }, 0.0)
+            })
+            .collect();
+        let knots = [[0.0; 16], [1.0; 16]].concat();
+        let c = NurbsCurve::new(15, knots, points, None).unwrap();
+        let off = |t: f64| (c.eval(t).norm() - 1.0).abs();
+        assert!((0..=31).all(|i| off(i as f64 / 31.0) < 5e-10));
+        assert!((0..=400).any(|i| off(i as f64 / 400.0) > 1.9e-4));
+        assert!(line_or_circle(&c).is_none());
+    }
+
+    #[test]
+    fn a_circle_of_any_degree_is_recognised() {
+        let mut tried = 0;
+        for (o, r) in [(Vec3::ZERO, 2.0), (vec3(-700.0, 300.0, 900.0), 40.0)] {
+            let f = Frame::from_zx(o, vec3(1.0, -2.0, 0.5), vec3(0.3, 0.7, 1.0));
+            for angle in [0.01, 1.0, 3.0, 5.0, TAU] {
+                let arc = NurbsCurve::arc(&f, r, 0.4, 0.4 + angle).unwrap();
+                for more in [0, 1, 3, 8, 13] {
+                    let c = arc.elevate_degree(more).unwrap();
+                    let (a, b) = c.domain();
+                    let c = c.insert_knot(0.7 * a + 0.3 * b, 1).unwrap();
+                    for (c, z) in [(c.reversed(), -f.z), (c, f.z)] {
+                        let Some(Curve::Circle { f: g, r: s }) = line_or_circle(&c) else {
+                            panic!("{angle} {more}")
+                        };
+                        // The centre of a short arc is known less well.
+                        let near = 1e-12 * o.norm().max(r) / (angle * angle).min(1.0);
+                        assert!(g.o.dist(o) < near && (s - r).abs() < near, "{angle} {more}");
+                        assert!(g.z.dot(z) > 1.0 - 1e-9);
+                        tried += 1;
+                    }
+                }
+            }
+        }
+        assert_eq!(tried, 100);
+        // A whole turn in one piece, from "The NURBS Book".
+        let points = [(0, -1), (4, -1), (2, 3), (-2, 3), (-4, -1), (0, -1)];
+        let points = points.map(|(x, y)| vec3(x as f64, y as f64, 0.0)).to_vec();
+        let weights = vec![1.0, 0.2, 0.2, 0.2, 0.2, 1.0];
+        let knots = [[0.0; 6], [1.0; 6]].concat();
+        let c = NurbsCurve::new(5, knots, points, Some(weights)).unwrap();
+        assert!(
+            matches!(line_or_circle(&c), Some(Curve::Circle { r, .. }) if (r - 1.0).abs() < 1e-12)
+        );
+    }
+
+    /// The circle `(1 - s s, 2 s) / (1 + s s)`, where `s` runs forwards but for a stretch
+    /// of 0.02, or turns round twice.
+    #[test]
+    fn a_curve_that_turns_back_on_a_circle_is_no_circle() {
+        // `s` has the derivative (t - 0.5)^2 - e.
+        let curve = |e: f64| {
+            let s = [0.0, 0.25 - e, -0.5, 1.0 / 3.0];
+            let mut w = [0.0; 7];
+            for i in 0..4 {
+                (0..4).for_each(|j| w[i + j] += s[i] * s[j]);
+            }
+            // From powers of t to the polynomials of Bernstein.
+            let bernstein = |a: &dyn Fn(usize) -> f64, k: usize| -> f64 {
+                (0..=k).map(|i| a(i) * choose(k, i) / choose(6, i)).sum()
+            };
+            let one = |i: usize| f64::from(i == 0);
+            let points = (0..7).map(|k| {
+                let y = bernstein(&|i| 2.0 * s.get(i).unwrap_or(&0.0), k);
+                [
+                    bernstein(&|i| one(i) - w[i], k),
+                    y,
+                    0.0,
+                    bernstein(&|i| one(i) + w[i], k),
+                ]
+            });
+            let knots = [[0.0; 7], [1.0; 7]].concat();
+            NurbsCurve::from_homogeneous(6, knots, points.collect()).unwrap()
+        };
+        assert!(line_or_circle(&curve(1e-4)).is_none());
+        // It stands still in the middle, and it slows down there.
+        for e in [0.0, -1e-4] {
+            assert!(
+                matches!(line_or_circle(&curve(e)), Some(Curve::Circle { .. })),
+                "{e}"
+            );
+        }
     }
 
     #[test]

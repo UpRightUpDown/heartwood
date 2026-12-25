@@ -3,7 +3,7 @@
 use crate::args::Handle;
 use crate::fail::{Answer, Fail, bad, call};
 use crate::types::*;
-use heartwood::Body;
+use heartwood::Placed;
 use heartwood::report::Report;
 use heartwood::sweep::{Path, Profile};
 use std::any::Any;
@@ -38,7 +38,7 @@ macro_rules! objects {
     )+};
 }
 objects! {
-    HwBody => Body, "a body";
+    HwBody => Placed, "a body";
     HwProfile => Profile, "a profile";
     HwPath => Path, "a path";
     HwMesh => crate::mesh::MeshObject, "a mesh";

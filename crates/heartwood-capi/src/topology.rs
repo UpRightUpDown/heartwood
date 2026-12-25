@@ -4,10 +4,10 @@ use crate::args::*;
 use crate::fail::{Answer, Fail, bad, call};
 use crate::object::HwBody;
 use crate::types::*;
-use heartwood::Body;
 use heartwood::geom::{Curve, Surface};
 use heartwood::math::{Aabb, Frame, Vec3};
 use heartwood::topo::{Edge, EdgeId, Face, FaceId, Fin, VertId, Vertex};
+use heartwood::{Body, Placed};
 use heartwood::{TOL, query};
 use std::collections::{HashMap, HashSet};
 
@@ -50,7 +50,9 @@ fn vertex((id, v): (VertId, &Vertex)) -> HwVertex {
 #[unsafe(no_mangle)]
 pub extern "C" fn hw_counts(body: Handle<HwBody>, out: Out<HwCounts>) -> HwStatus {
     call(|| {
-        let b = body.get("the body")?;
+        // A copy has the numbers of the body that it shares, also below.
+        let body = body.get("the body")?;
+        let b = body.original();
         let counts = HwCounts {
             faces: b.face_count() as u32,
             edges: b.edge_count() as u32,
@@ -70,7 +72,7 @@ pub extern "C" fn hw_faces(
     call(|| {
         let body = body.get("the body")?;
         // SAFETY: the header asks for `capacity` entries.
-        unsafe { ids.fill(capacity, count, body.faces().map(|f| f.0.0)) }
+        unsafe { ids.fill(capacity, count, body.original().faces().map(|f| f.0.0)) }
     })
 }
 
@@ -84,7 +86,7 @@ pub extern "C" fn hw_edges(
     call(|| {
         let body = body.get("the body")?;
         // SAFETY: the header asks for `capacity` entries.
-        unsafe { ids.fill(capacity, count, body.edges().map(|e| e.0.0)) }
+        unsafe { ids.fill(capacity, count, body.original().edges().map(|e| e.0.0)) }
     })
 }
 
@@ -111,6 +113,7 @@ pub extern "C" fn hw_shells(
 ) -> HwStatus {
     call(|| {
         let body = body.get("the body")?;
+        let body = body.original();
         let mut of_face: Vec<(FaceId, u32)> = Vec::with_capacity(body.face_count());
         for (i, shell) in body.shells().iter().enumerate() {
             of_face.extend(shell.iter().map(|&f| (f, i as u32)));
@@ -410,14 +413,15 @@ pub extern "C" fn hw_tag_faces(
     out: OutHandle<HwBody>,
 ) -> HwStatus {
     make(out, || {
-        let body = body.get("the body")?;
+        let copy = body.get("the body")?;
+        let (body, at) = (copy.original(), *copy.at());
         if faces.is_null() {
-            return Ok(tagged(&body, |_| true, tag));
+            return Ok(Placed::new(tagged(body, |_| true, tag), at));
         }
         // SAFETY: the header asks for `count` faces.
-        let chosen = unsafe { faces_in(&body, faces, count)? };
+        let chosen = unsafe { faces_in(body, faces, count)? };
         let chosen: HashSet<FaceId> = chosen.into_iter().collect();
-        Ok(tagged(&body, |f| chosen.contains(&f), tag))
+        Ok(Placed::new(tagged(body, |f| chosen.contains(&f), tag), at))
     })
 }
 

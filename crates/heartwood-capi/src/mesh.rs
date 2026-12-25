@@ -122,7 +122,7 @@ pub extern "C" fn hw_mesh(
 ) -> HwStatus {
     make(out, || {
         let body = body.get("the body")?;
-        Ok(MeshObject::new(heartwood_io::mesh(&body, &options(opt)?)?))
+        Ok(MeshObject::new(heartwood_io::mesh_copy(&body, &options(opt)?)?))
     })
 }
 

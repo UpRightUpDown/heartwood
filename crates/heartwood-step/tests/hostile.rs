@@ -2,11 +2,14 @@
 
 mod memory;
 
-use heartwood::Body;
+use heartwood::boolean::subtract;
 use heartwood::math::vec::{vec2, vec3};
-use heartwood::math::{Frame, Vec3};
-use heartwood::primitives::{block_between, prism};
-use heartwood_step::{Assembly, Import, Warning, read, read_assembly, write};
+use heartwood::math::{Frame, Transform, Vec3};
+use heartwood::primitives::{block_between, cylinder, prism};
+use heartwood::{Body, Placed};
+use heartwood_step::{
+    Assembly, Import, Warning, read, read_assembly, write, write_assembly,
+};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -237,6 +240,36 @@ fn many_places_of_a_solid_take_no_memory_until_somebody_asks() {
     let (a, warnings) = quick_tree(&alone, &t, 100);
     assert!(warnings.is_empty(), "{warnings:?}");
     assert_eq!((a.solids.len(), a.count(), a.placed().len()), (1, 1 << 18, 1 << 18));
+}
+
+/// A thousand copies of a plate with 100 holes: neither the file nor the bodies that are
+/// read from it are much larger than one plate and a thousand places.
+#[test]
+fn a_thousand_copies_take_little_more_than_one() {
+    let alone = alone();
+    let mut plate = block_between(Vec3::ZERO, vec3(100.0, 100.0, 5.0));
+    for i in 0..100 {
+        let at = vec3(5.0 + 10.0 * (i % 10) as f64, 5.0 + 10.0 * (i / 10) as f64, 0.0);
+        plate = subtract(&plate, &cylinder(&Frame::WORLD.at(at), 2.0, 5.0)).unwrap();
+    }
+    let one = Placed::from(plate);
+    let turn = |i: usize| Transform::rotate(Vec3::ZERO, vec3(1.0, 2.0, 3.0), 0.01 * i as f64);
+    let copies: Vec<Placed> = (0..1000).map(|i| one.moved(&turn(i))).collect();
+    // The place and two pointers.
+    assert!(size_of::<Placed>() <= 128);
+    let mut file = Vec::new();
+    let a = Assembly::of_copies("Rack", copies.iter().map(|p| ("Plate", p)));
+    write_assembly(&a, &Default::default(), &mut file).unwrap();
+    let mut single = Vec::new();
+    write(&[&one], &Default::default(), &mut single).unwrap();
+    assert!(file.len() < single.len() + 1_300_000, "{} and {}", file.len(), single.len());
+    let import = quick(&alone, std::str::from_utf8(&file).unwrap(), 12);
+    let volume = one.mass().volume;
+    for b in &import.bodies {
+        assert!((b.mass().volume - volume).abs() < 1e-9 * volume);
+        assert!(std::sync::Arc::ptr_eq(b.original(), import.bodies[0].original()));
+    }
+    assert_eq!(import.bodies.len(), 1000);
 }
 
 #[test]

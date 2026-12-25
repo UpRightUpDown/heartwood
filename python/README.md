@@ -60,6 +60,22 @@ part = flange.subtract(bolts).union(ribs)
 part.check()
 ```
 
+A moved body is a copy that shares everything but its place with the old one. So an
+assembly may have many equal parts:
+
+```python
+import heartwood as hw
+
+bolt = hw.cylinder(9, 6).union(hw.cylinder(5, 45)).named("Bolt")
+rack = [bolt.translate(25 * (i % 40), 25 * (i // 40), 0) for i in range(1000)]
+steel = sum(b.mass.of_density(7850).mass for b in rack)
+hw.save("rack.step", rack, name="Rack")
+```
+
+Moving the bolt a thousand times takes a few milliseconds and less than a megabyte, because
+faces are moved only when an operation needs them. The file has the bolt once, with a
+thousand places, and takes half a megabyte.
+
 When the kernel refuses something, you get an exception with its reason, such as
 `BooleanError` or `ProfileError`. All of them are a `HeartwoodError`.
 

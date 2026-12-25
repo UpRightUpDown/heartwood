@@ -1,7 +1,7 @@
 //! Files, on disk and in memory.
 
 use crate::args::*;
-use crate::body::bodies;
+use crate::body::{bodies, copies};
 use crate::fail::{Answer, Fail, bad, c_string, call};
 use crate::mesh::MeshObject;
 use crate::object::{HwBody, HwBytes, HwImport, HwMesh, HwVersions};
@@ -9,7 +9,8 @@ use crate::types::*;
 use heartwood::Body;
 use heartwood::mesh::Mesh;
 use heartwood_io::{Contents, Format, ReadError, Versions};
-use heartwood_step::{Assembly, Placed, Schema, Unit, WriteOptions};
+use heartwood_step::{Assembly, Place, Schema, Unit, WriteOptions};
+use std::collections::HashSet;
 use std::ffi::{CString, c_char};
 use std::io::{self, Write};
 use std::path::Path;
@@ -184,16 +185,22 @@ fn step_file(
     options: In<HwStepOptions>,
 ) -> Answer<Filling> {
     // SAFETY: the header of both callers asks for `count` bodies.
-    let list = bodies(unsafe { list.slice(count, "the array of bodies")? }, "body")?;
+    let list = copies(unsafe { list.slice(count, "the array of bodies")? }, "body")?;
     let (opt, names) = step_options(options)?;
-    let Some(names) = names else {
-        return Ok(Box::new(move |out| {
-            heartwood_step::write(&list.iter().collect::<Vec<_>>(), &opt, out)
-        }));
+    let shared: HashSet<_> = list.iter().map(|b| Arc::as_ptr(b.original())).collect();
+    let names = match names {
+        // SAFETY: the header asks for as many names as bodies.
+        Some(names) => unsafe { all_names(names, count)? },
+        None if shared.len() == list.len() => {
+            return Ok(Box::new(move |out| {
+                let list: Vec<&Body> = list.iter().map(|b| b.body()).collect();
+                heartwood_step::write(&list, &opt, out)
+            }));
+        }
+        // One part cannot hold the same solid in several places, but an assembly can.
+        None => vec![String::new(); count],
     };
-    // SAFETY: the header asks for as many names as bodies.
-    let names = unsafe { all_names(names, count)? };
-    let named = Assembly::of(&opt.name, names.iter().map(|n| &n[..]).zip(&list));
+    let named = Assembly::of_copies(&opt.name, names.iter().map(|n| &n[..]).zip(&list));
     Ok(Box::new(move |out| heartwood_step::write_assembly(&named, &opt, out)))
 }
 
@@ -263,7 +270,7 @@ pub extern "C" fn hw_import_save(
 /// once, and its placed copies are made when they are asked for.
 pub struct ImportObject {
     assembly: Assembly,
-    placed: Vec<Placed>,
+    placed: Vec<Place>,
     /// The names of all solids and then of all parts.
     names: Vec<CString>,
     warnings: Vec<CString>,
@@ -278,11 +285,11 @@ fn import(file: Contents) -> ImportObject {
 }
 
 impl ImportObject {
-    fn get(&self, index: usize) -> Answer<&Placed> {
+    fn get(&self, index: usize) -> Answer<&Place> {
         self.placed.get(index).ok_or_else(|| no_entry("body", index, self.placed.len()))
     }
     /// The name of the solid, or else of its part.
-    fn name(&self, p: &Placed) -> &CString {
+    fn name(&self, p: &Place) -> &CString {
         let own = &self.names[p.solid];
         if own.is_empty() { &self.names[self.assembly.solids.len() + p.part] } else { own }
     }

@@ -274,7 +274,7 @@ impl<'f> Reader<'f> {
         self.out
             .colours
             .push(Colours { body: colour(n), faces: made.from.iter().map(face).collect() });
-        self.out.assembly.solids.push(Solid { body: made.body, name: name.into(), tolerance: off });
+        self.out.assembly.solids.push(Solid { body: made.body.into(), name: name.into(), tolerance: off });
         Some(self.out.assembly.solids.len() - 1)
     }
 }
