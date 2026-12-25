@@ -36,7 +36,8 @@ fn one(doc: &Doc) -> Import {
 }
 
 fn is_solid(b: &Body, off: f64, volume: f64, close: f64) {
-    check(b, off.max(1e-6)).unwrap();
+    check(b, 1e-6).unwrap();
+    assert!(b.gap() <= 1.01 * off.max(1e-7), "{:e} and {off:e}", b.gap());
     let v = mass(b).volume;
     assert!((v / volume - 1.0).abs() < close, "{v} instead of {volume}");
 }

@@ -110,12 +110,12 @@ pub fn sew(g: &Given) -> std::result::Result<Sewn, StepError> {
     let geo = Geometry::new(&file, 1.0, 1.0, &budget);
     let e = geo.get(g.id)?;
     let made = attempts(&geo, &mut Slots::new(0), e, &|s| s.take(g))?;
-    let Made { body, notes, off, from } = made;
+    let Made { body, notes, off, from, .. } = made;
     Ok(Sewn { body, notes, off, from })
 }
 
 impl Solid<'_, '_, '_> {
-    fn take(&mut self, g: &Given) -> Result<bool> {
+    fn take(&mut self, g: &Given) -> Result<()> {
         for p in &g.corners {
             self.add_vertex(*p);
         }
@@ -158,7 +158,7 @@ impl Solid<'_, '_, '_> {
             }
             self.shells.push(self.raw.len());
         }
-        Ok(true)
+        Ok(())
     }
 }
 
@@ -202,7 +202,7 @@ mod tests {
             assert_eq!(s.from, [4, 5, 6]);
             assert_eq!((s.body.face_count(), s.notes.len()), (3, 0));
             assert!((volume(&s.body) / (20.0 * std::f64::consts::PI) - 1.0).abs() < 1e-12);
-            verify(&s.body, s.off).unwrap();
+            verify(&s.body).unwrap();
         }
     }
 

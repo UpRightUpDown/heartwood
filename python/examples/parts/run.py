@@ -5,15 +5,19 @@
     python python/examples/parts/run.py --save out all parts, as STEP files in a directory
 """
 
+from __future__ import annotations
+
 import importlib
 import sys
 from pathlib import Path
+
+import heartwood as hw
 
 HERE = Path(__file__).resolve().parent
 NAMES = sorted(p.stem for p in HERE.glob("*.py") if p.stem not in ("exact", "involute", "run"))
 
 
-def build(name):
+def build(name: str) -> list[hw.Body]:
     """The bodies of a part and its exact volume. The part has passed its check."""
     if str(HERE) not in sys.path:
         sys.path.insert(0, str(HERE))
@@ -24,8 +28,6 @@ def build(name):
 
 
 if __name__ == "__main__":
-    import heartwood as hw
-
     names, place = sys.argv[1:], None
     if names[:1] == ["--save"]:
         place = Path(names[1])

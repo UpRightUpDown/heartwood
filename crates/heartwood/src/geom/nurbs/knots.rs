@@ -9,13 +9,13 @@
 //! control point `i` is `f` of the knots `i + 1` to `i + degree`.
 
 use super::basis::Place;
-use super::{Hom, MAX_DEGREE, NurbsError};
+use super::{Hom, MAX_DEGREE, NurbsError, project};
 use crate::math::unwrap_near;
 
 const CAP: usize = MAX_DEGREE + 1;
 
-const START: Place = Place { from_start: 0.0, from_end: 1.0 };
-const END: Place = Place { from_start: 1.0, from_end: 0.0 };
+pub(super) const START: Place = Place { from_start: 0.0, from_end: 1.0 };
+pub(super) const END: Place = Place { from_start: 1.0, from_end: 0.0 };
 
 /// `(1 - t) a + t b`, exact at `t` = 0 and 1.
 #[inline(always)]
@@ -25,7 +25,7 @@ pub(super) fn mix(a: &Hom, b: &Hom, t: f64) -> Hom {
 
 /// The point at a place between two others.
 #[inline(always)]
-fn blend(a: &Hom, b: &Hom, at: Place) -> Hom {
+pub(super) fn blend(a: &Hom, b: &Hom, at: Place) -> Hom {
     let (t, s) = (at.from_start, at.from_end);
     [
         a[0] * s + b[0] * t,
@@ -33,14 +33,6 @@ fn blend(a: &Hom, b: &Hom, at: Place) -> Hom {
         a[2] * s + b[2] * t,
         a[3] * s + b[3] * t,
     ]
-}
-
-/// The place of `t` between two knots, or outside of them. The smaller distance
-/// is measured, and the other one is what is left.
-#[inline(always)]
-fn between(t: f64, a: f64, b: f64) -> Place {
-    let (x, y) = (t - a, b - t);
-    if x <= y { (x / (b - a)).into() } else { Place::before_end(y / (b - a)) }
 }
 
 /// Parameters closer together than this cannot be told apart reliably.
@@ -129,12 +121,34 @@ impl Lines {
         // than 2^9 such steps cannot be told from a jump.
         const FEW: f64 = 1.0 / (1u64 << 44) as f64;
         // At an end such a piece has no length. It is cut off, as it is when the
-        // knots are equal.
+        // knots are equal, but only if nothing goes with it: the control points
+        // that are dropped have to be at the new end.
+        let (near_a, near_b) = (a + FEW * (b - a), b - FEW * (b - a));
         for k in &mut knots[degree + 1..n] {
-            if *k - a <= FEW * (b - a) {
+            if *k <= near_a {
                 *k = a;
-            } else if b - *k <= FEW * (b - a) {
+            } else if *k >= near_b {
                 *k = b;
+            }
+        }
+        let count = |at: f64| {
+            let first = knots.partition_point(|&k| k < at);
+            (first, knots.partition_point(|&k| k <= at) - first)
+        };
+        let ((i, c), (j, d)) = (count(a), count(b));
+        // Between `degree + 1` equal knots a shape goes from the control point
+        // before them to the next one. More of them drop those in between.
+        let (more_a, more_b) = (c.saturating_sub(degree + 1), d.saturating_sub(degree + 1));
+        for row in pts.chunks_exact(n) {
+            let far = |k: usize, end: usize| {
+                let (p, q) = (project(&row[k]), project(&row[end]));
+                p.dist(q) > 16.0 * f64::EPSILON * p.abs().max(q.abs()).max_elem()
+            };
+            if (i..i + more_a).any(|k| far(k, i + more_a)) {
+                return Err(NurbsError::Discontinuous { knot: a });
+            }
+            if (j..j + more_b).any(|k| far(k, j - 1)) {
+                return Err(NurbsError::Discontinuous { knot: b });
             }
         }
         // Between `degree + 1` knots the shape goes from one control point to the
@@ -190,7 +204,7 @@ impl Lines {
             for r in 1..=p {
                 for j in (r..=p).rev() {
                     let i = k - p + j;
-                    d[j] = blend(&d[j - 1], &d[j], between(a, u[i], u[i + p - r + 1]));
+                    d[j] = blend(&d[j - 1], &d[j], Place::between(a, u[i], u[i + p - r + 1]));
                 }
                 out[first + p - r] = d[p];
             }
@@ -214,7 +228,8 @@ impl Lines {
                     out.resize(first + p, [0.0; 4]);
                     for r in 1..=p {
                         for i in (r..=p).rev() {
-                            d[i] = blend(&d[i - 1], &d[i], between(a, u[i], u[i + p - r + 1]));
+                            let at = Place::between(a, u[i], u[i + p - r + 1]);
+                            d[i] = blend(&d[i - 1], &d[i], at);
                         }
                         out[first + p - r] = d[p];
                     }
@@ -352,13 +367,27 @@ impl Lines {
         self.map_rows(|row, out| {
             out.extend_from_slice(&row[..=k - p]);
             for i in k - p + 1..=k - repeated {
-                out.push(blend(&row[i - 1], &row[i], between(t, u[i], u[i + p])));
+                out.push(blend(&row[i - 1], &row[i], Place::between(t, u[i], u[i + p])));
             }
             out.extend_from_slice(&row[k - repeated..]);
         });
         self.knots = u;
         self.knots.insert(k + 1, t);
         true
+    }
+
+    /// Brings the rows to other knots, which must hold the present ones, without
+    /// changing the shape.
+    fn refine(&mut self, knots: &[f64]) {
+        if self.knots.len() == knots.len() {
+            return;
+        }
+        let (p, u) = (self.degree, std::mem::take(&mut self.knots));
+        self.map_rows(|row, out| {
+            let windows = knots[1..].windows(p).take(knots.len() - p - 1);
+            out.extend(windows.map(|w| polar(p, &u, row, w)));
+        });
+        self.knots = knots.to_vec();
     }
 
     /// Raises the degree by one without changing the shape.
@@ -425,12 +454,12 @@ impl Lines {
             let (a, b) = (u[k], u[k + 1]);
             for r in 1..=p {
                 for i in (k - p + r..=k).rev() {
-                    ratios.push(between(a, u[i], u[i + p - r + 1]));
+                    ratios.push(Place::between(a, u[i], u[i + p - r + 1]));
                 }
             }
             for s in 1..p {
                 for i in (s + 1..=p).rev() {
-                    ratios.push(between(b, a, u[k + i - s + 1]));
+                    ratios.push(Place::between(b, a, u[k + i - s + 1]));
                 }
             }
         }
@@ -496,7 +525,7 @@ fn polar(p: usize, u: &[f64], row: &[Hom], args: &[f64]) -> Hom {
     for r in 1..=p {
         for j in (r..=p).rev() {
             let i = k - p + j;
-            d[j] = blend(&d[j - 1], &d[j], between(args[r - 1], u[i], u[i + p - r + 1]));
+            d[j] = blend(&d[j - 1], &d[j], Place::between(args[r - 1], u[i], u[i + p - r + 1]));
         }
     }
     d[p]
@@ -516,47 +545,40 @@ pub(super) fn unify(lines: &mut [Lines]) -> Result<(), NurbsError> {
         }
         l.set_domain(a, b);
     }
-    // Knots of different curves that agree to this are taken as the same.
+    // Inner knots of different curves that agree to this are taken as the same.
+    // Not an inner knot and an end, however close they are: the end would have so
+    // many knots that the first control point is dropped.
     let tiny = 1e-12 * (b - a) + resolution(&[a, b]);
-    let mut all: Vec<f64> = lines.iter().flat_map(|l| l.knots.iter().copied()).collect();
+    let inner = |l: &Lines| degree + 1..l.knots.len() - degree - 1;
+    let mut all: Vec<f64> = Vec::new();
+    for l in lines.iter() {
+        let own = &l.knots[inner(l)];
+        // Over the new domain a knot can round to an end.
+        if let Some(&knot) = own.iter().find(|&&k| k <= a || k >= b) {
+            return Err(NurbsError::Discontinuous { knot });
+        }
+        all.extend(own);
+    }
     all.sort_unstable_by(f64::total_cmp);
     all.dedup_by(|x, y| *x - *y <= tiny);
-    if let Some(last) = all.last_mut() {
-        *last = b;
-    }
-    let nearest = |k: f64| {
-        let i = all.partition_point(|&x| x <= k).clamp(1, all.len());
-        if i < all.len() && all[i] - k < k - all[i - 1] {
-            i
-        } else {
-            i - 1
-        }
-    };
     let mut counts = vec![0usize; all.len()];
     for l in lines.iter_mut() {
-        let mut own = vec![0usize; all.len()];
-        for k in &mut l.knots {
-            let i = nearest(*k);
-            *k = all[i];
-            own[i] += 1;
-        }
-        for (i, &c) in own.iter().enumerate() {
-            if c > degree && i > 0 && i + 1 < all.len() {
-                return Err(NurbsError::Discontinuous { knot: all[i] });
+        let (range, mut i, mut run) = (inner(l), 0, 0);
+        for k in &mut l.knots[range] {
+            while i + 1 < all.len() && all[i + 1] - *k < *k - all[i] {
+                (i, run) = (i + 1, 0);
             }
-            counts[i] = counts[i].max(c);
+            (*k, run) = (all[i], run + 1);
+            counts[i] = counts[i].max(run);
         }
     }
-    for l in lines.iter_mut() {
-        for i in 1..all.len() - 1 {
-            let have = l.knots.iter().filter(|&&k| k == all[i]).count();
-            for _ in have..counts[i] {
-                if !l.insert(all[i]) {
-                    return Err(NurbsError::Knots);
-                }
-            }
-        }
+    if let Some(i) = counts.iter().position(|&c| c > degree) {
+        return Err(NurbsError::Discontinuous { knot: all[i] });
     }
+    let mut knots = vec![a; degree + 1];
+    all.iter().zip(&counts).for_each(|(&k, &c)| knots.extend(std::iter::repeat_n(k, c)));
+    knots.extend(std::iter::repeat_n(b, degree + 1));
+    lines.iter_mut().for_each(|l| l.refine(&knots));
     Ok(())
 }
 
@@ -677,22 +699,14 @@ impl Axis {
         }
         (k, at, inv)
     }
-    /// The part of piece `k` inside `[a, b]`, in positions from 0 to 1.
-    pub fn overlap(&self, k: usize, a: f64, b: f64) -> Option<(f64, f64)> {
+    /// The part of piece `k` inside `[a, b]`.
+    pub fn overlap(&self, k: usize, a: f64, b: f64) -> Option<(Place, Place)> {
         let (s, e) = (self.breaks[k], self.breaks[k + 1]);
         if a > e || b < s {
             return None;
         }
-        let x0 = if a <= s {
-            0.0
-        } else {
-            ((a - s) * self.inv[k]).min(1.0)
-        };
-        let x1 = if b >= e {
-            1.0
-        } else {
-            ((b - s) * self.inv[k]).max(x0)
-        };
+        let x0 = if a <= s { START } else { Place::between(a.min(e), s, e) };
+        let x1 = if b >= e { END } else { Place::between(b.max(a).max(s), s, e) };
         Some((x0, x1))
     }
 }

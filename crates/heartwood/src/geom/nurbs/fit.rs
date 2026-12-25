@@ -19,7 +19,9 @@ pub enum Spacing {
 /// How well a fitted shape matches its data.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct FitReport {
-    /// Largest distance between the shape and a data point.
+    /// Largest distance between the shape and a data point. Where a function was
+    /// approximated, these are the places at which the two were compared, and the
+    /// distance can be larger between them.
     pub max_error: f64,
     /// Root of the mean squared distance.
     pub rms_error: f64,
@@ -239,21 +241,74 @@ pub(super) fn interpolate_rows(
     }
     let p = degree.min(n - 1);
     let knots = averaged(params, p);
+    let row = |i: usize| {
+        let (first, b, _) = bsplines(&knots, p, params[i]);
+        (first, b)
+    };
+    solve(p, row, rows, width)?;
+    Ok((p, knots))
+}
+
+/// Finds the control points for `width` columns of conditions. Condition `i` is
+/// that the sum of the control points from `row(i).0` on, with the factors
+/// `row(i).1`, is the point `i` of `rows`, which are replaced by the answer.
+///
+/// With uneven parameters and a high degree the control points can be so far out
+/// that their digits do not reach down to the shape. So the conditions are
+/// checked, and a result that misses one is an error.
+fn solve(
+    p: usize,
+    row: impl Fn(usize) -> (usize, [f64; CAP]),
+    rows: &mut [Hom],
+    width: usize,
+) -> Result<(), NurbsError> {
+    let n = rows.len() / width;
+    let conditions: Vec<_> = (0..n).map(row).collect();
     let mut m = Banded::new(n, p);
-    for (i, &t) in params.iter().enumerate() {
-        let (first, b, _) = bsplines(&knots, p, t);
+    for (i, (first, b)) in conditions.iter().enumerate() {
         for j in 0..=p {
             m.add(i, first + j, b[j])?;
         }
     }
     m.factor()?;
+    let want = rows.to_vec();
     m.solve(rows, width);
-    Ok((p, knots))
+    let (mut error, mut lo, mut hi) = (0.0f64, [f64::INFINITY; 4], [f64::NEG_INFINITY; 4]);
+    for (k, want) in want.iter().enumerate() {
+        let (first, b) = &conditions[k / width];
+        // The factors of a point add up to one, those of a slope to zero. A slope
+        // has another unit, and nothing passes through it.
+        if b.iter().sum::<f64>() < 0.5 {
+            continue;
+        }
+        let mut have = [0.0; 4];
+        for j in 0..=p {
+            let c = &rows[(first + j) * width + k % width];
+            (0..4).for_each(|l| have[l] += b[j] * c[l]);
+        }
+        for l in 0..4 {
+            error = error.max((have[l] - want[l]).abs());
+            (lo[l], hi[l]) = (lo[l].min(want[l]), hi[l].max(want[l]));
+        }
+    }
+    // Relative to the size of the data, and no less than its rounding.
+    let size = (0..4).fold(0.0f64, |s, l| s.max(hi[l] - lo[l]));
+    let far = (0..4).fold(0.0f64, |s, l| s.max(hi[l].abs()).max(lo[l].abs()));
+    if error <= 1e-9 * size + 64.0 * f64::EPSILON * far {
+        Ok(())
+    } else if error.is_finite() {
+        Err(NurbsError::Tolerance { error })
+    } else {
+        Err(NurbsError::Singular)
+    }
 }
 
 impl NurbsCurve {
     /// The curve through all `points` in order. Its domain runs from zero to
     /// the length of the polygon through the points.
+    ///
+    /// With a degree above seven and very uneven distances the numbers may not
+    /// have the digits for such a curve. That is an error.
     ///
     /// `tangents` are optional directions at the two ends; their lengths do not
     /// matter. The degree is lowered when there are too few points for it.
@@ -321,16 +376,12 @@ impl NurbsCurve {
             return Err(NurbsError::Degree(p));
         }
         let knots = averaged(&at, p);
-        let mut m = Banded::new(n, p);
-        for i in 0..n {
+        let row = |i: usize| {
             let (first, b, d) = bsplines(&knots, p, at[i]);
             let slope = (i == 1 && slopes.0.is_some()) || (i == n - 2 && slopes.1.is_some());
-            for j in 0..=p {
-                m.add(i, first + j, if slope { d[j] } else { b[j] })?;
-            }
-        }
-        m.factor()?;
-        m.solve(&mut rhs, 1);
+            (first, if slope { d } else { b })
+        };
+        solve(p, row, &mut rhs, 1)?;
         Self::from_polynomial(p, knots, rhs)
     }
 

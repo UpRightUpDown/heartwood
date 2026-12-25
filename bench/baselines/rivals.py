@@ -7,8 +7,8 @@ replaced by the one in protocol/, which can also run our cases. A kernel with a 
 program in runners/. All kernels are built with the same settings as Heartwood, unless kernels.json
 has a reason for others.
 
-The kernels in C and C++ come together under the name `bridges`. They need CMake and a C++ compiler, and
-a Python environment of their own, which this script makes.
+The kernels in C and C++ come together under the name `bridges`. They need CMake and a C++ compiler, on
+Linux the packages that README.md names, and a Python environment of their own, which this script makes.
 
 This runs the build scripts of the downloaded code. We read those of the listed commits.
 """
@@ -44,6 +44,15 @@ def fetch(url, commit, folder, only=()):
     git("fetch", "-q", "--depth", "1", "--filter=blob:none", "origin", commit)
     git("checkout", "-q", "FETCH_HEAD")
 
+def same_stack(program):
+    """Gives a program on Windows the stack of 8 MB that Linux gives to each. Otherwise it gets 1 MB, and a
+    kernel that calls itself deeply fails on one system only. The size stands in the header of the file."""
+    data = bytearray(open(program, "rb").read())
+    head = int.from_bytes(data[60:64], "little") + 24
+    if data[head - 24:head - 20] != b"PE\0\0" or data[head:head + 2] != b"\x0b\x02": raise RuntimeError(f"{program} is no program for 64 bits")
+    data[head + 72:head + 80] = (8 << 20).to_bytes(8, "little")
+    open(program, "wb").write(data)
+
 def build(name, k, top):
     folder, settings = os.path.join(top, name), {}
     here = lambda *p: os.path.join(*p).replace("\\", "/")
@@ -66,6 +75,7 @@ def build(name, k, top):
     program = next(f for f in os.listdir(out) if f.endswith("-adapter" + EXE) or f == f"bench-{k.get('runner')}{EXE}")
     os.makedirs(os.path.join(top, "bin"), exist_ok=True)
     shutil.copy(os.path.join(out, program), os.path.join(top, "bin", name + EXE))
+    if EXE: same_stack(os.path.join(top, "bin", name + EXE))
     print(f"{name}: built in {time.time() - start:.0f} s", flush=True)
 
 def unpack(url, digest, folder, drop, part):
@@ -92,23 +102,32 @@ def bridges(top):
     env = os.path.join(top, "python")
     python = os.path.join(env, "Scripts" if EXE else "bin", "python" + EXE)
     if not os.path.exists(python): venv.create(env, with_pip=True)
-    subprocess.run([python, "-m", "pip", "install", "-q", "--only-binary", ":all:", "libigl==2.6.3", "numpy", "psutil"], check=True)
+    subprocess.run([python, "-m", "pip", "install", "-q", "--only-binary", ":all:", "libigl==2.6.3", "planegcs==0.9.6", "numpy", "psutil"], check=True)
     for url, digest, folder, drop, part in ARCHIVES: unpack(url, digest, os.path.join(sources, folder), drop, part)
     for url, commit, folder, parts in REPOSITORIES:
         fetch(GITHUB + url, commit, os.path.join(sources, folder))
         if parts: subprocess.run(["git", "-C", os.path.join(sources, folder), "submodule", "update", "-q", "--init", "--depth", "1", "--", *parts], check=True)
     slashes = lambda p: p.replace("\\", "/")
-    subprocess.run(["cmake", "-S", os.path.join(HERE, "bridges"), "-B", out, "-DSOURCES=" + slashes(sources), "-DCMAKE_BUILD_TYPE=Release"], check=True)
+    def attempt(what, *cmd):
+        """One kernel that cannot be built must not keep the others from it."""
+        try: subprocess.run(cmd, check=True); return True
+        except (subprocess.CalledProcessError, OSError) as e: print(f"{what}: NOT built: {e}", flush=True); return False
+    def prepare(what, folder, *settings):
+        return attempt(what, "cmake", "-S", os.path.join(HERE, "bridges"), "-B", folder, "-DSOURCES=" + slashes(sources), "-DCMAKE_BUILD_TYPE=Release", *settings), folder
+    ours = prepare("the bridges", out)
+    # The booleans of Cherchi et al. change the way the processor rounds. GCC moves arithmetic across that
+    # change, also with the options of the authors, and then they crash on most cases. Clang does not.
+    clang = ours if EXE else prepare("cherchi", os.path.join(top, "cherchi-build"), "-DCMAKE_C_COMPILER=clang", "-DCMAKE_CXX_COMPILER=clang++")
     # SolveSpace wants to be the top project, so it gets our bridge as an addition.
     apart = os.path.join(top, "solvespace-build")
-    subprocess.run(["cmake", "-S", os.path.join(sources, "solvespace"), "-B", apart, "-DCMAKE_BUILD_TYPE=Release", "-DENABLE_GUI=OFF", "-DENABLE_CLI=ON", "-DENABLE_TESTS=OFF",
-                    "-DCMAKE_POSITION_INDEPENDENT_CODE=ON", "-DCMAKE_PROJECT_solvespace_INCLUDE=" + slashes(os.path.join(HERE, "bridges", "solvespace.cmake"))], check=True)
+    solvespace = attempt("solvespace", "cmake", "-S", os.path.join(sources, "solvespace"), "-B", apart, "-DCMAKE_BUILD_TYPE=Release", "-DENABLE_GUI=OFF", "-DENABLE_CLI=ON", "-DENABLE_TESTS=OFF",
+                         "-DCMAKE_POSITION_INDEPENDENT_CODE=ON", "-DCMAKE_PROJECT_solvespace_INCLUDE=" + slashes(os.path.join(HERE, "bridges", "solvespace.cmake"))), apart
     ready = os.path.join(top, "bridges")
     os.makedirs(ready, exist_ok=True)
-    for target in ("corefine", "nef", "geogram_bridge", "cherchi", "sisl_bridge", "gotools_bridge", "solvespace_bridge"):
-        try: subprocess.run(["cmake", "--build", apart if target == "solvespace_bridge" else out, "--config", "Release", "--target", target, "-j", os.environ.get("BUILD_JOBS", "3")], check=True)
-        except subprocess.CalledProcessError as e: print(f"{target}: NOT built: {e}", flush=True)
-    for place in (out, apart, os.path.join(sources, "cgal", "auxiliary", "gmp", "bin")):
+    for target in ("corefine", "nef", "geogram_bridge", "cherchi", "sisl_bridge", "gotools_bridge", "solvespace_bridge", "solvespace_sketch"):
+        can, where = {"solvespace_bridge": solvespace, "solvespace_sketch": solvespace, "cherchi": clang}.get(target, ours)
+        if can: attempt(target, "cmake", "--build", where, "--config", "Release", "--target", target, "-j", os.environ.get("BUILD_JOBS", "3"))
+    for place in (out, clang[1], apart, os.path.join(sources, "cgal", "auxiliary", "gmp", "bin")):
         for folder, _, files in os.walk(place):
             for f in files:
                 if f.endswith((".dll", ".so")) and "debug" not in folder.lower(): shutil.copy(os.path.join(folder, f), ready)

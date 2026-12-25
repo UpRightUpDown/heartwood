@@ -65,13 +65,13 @@ impl Kernel for Monstertruck {
                         .map(|p| Point3::new(p[0], 0.0, p[1])),
                 );
                 let w: Wire = v.windows(2).map(|v| builder::line(&v[0], &v[1])).collect();
-                (at, Solid::try_new(vec![builder::cone(&w, Z, Closed, 4)])?)
+                (at, Solid::try_new(vec![builder::revolve_wire(&w, v[0].point(), Z, Closed, 4)])?)
             }
             Shape::Sphere { at, r } => {
                 let v = builder::vertices([-1.0, 1.0].map(|z| Point3::new(0.0, 0.0, z * r)));
                 let w: Wire =
                     vec![builder::circle_arc(&v[0], &v[1], Point3::new(*r, 0.0, 0.0))].into();
-                (at, Solid::try_new(vec![builder::cone(&w, Z, Closed, 4)])?)
+                (at, Solid::try_new(vec![builder::revolve_wire(&w, v[0].point(), Z, Closed, 4)])?)
             }
             Shape::Torus { at, major, minor } => {
                 let v = builder::vertex(Point3::new(major + minor, 0.0, 0.0));
@@ -84,6 +84,22 @@ impl Kernel for Monstertruck {
                 );
                 let s: Shell = builder::revolve(&w, o, Z, Closed, 4);
                 (at, Solid::try_new(vec![s])?)
+            }
+            Shape::Loft { at, outline, scales, heights, smooth: false } => {
+                let section = |(f, z): (&f64, &f64)| {
+                    let p = |p: &[f64; 2]| Point3::new(f * p[0], f * p[1], *z);
+                    polygon(&outline.iter().map(p).collect::<Vec<_>>())
+                };
+                let sections: Vec<Wire> = scales.iter().zip(heights).map(section).collect();
+                let mut faces = Vec::new();
+                for w in sections.windows(2) {
+                    let ring: Shell = builder::try_wire_homotopy(&w[0], &w[1])?;
+                    faces.extend(ring);
+                }
+                let (first, last) = (&sections[0], &sections[sections.len() - 1]);
+                faces.push(builder::try_attach_plane([first.inverse()])?);
+                faces.push(builder::try_attach_plane([last.clone()])?);
+                (at, Solid::try_new(vec![faces.into()])?)
             }
             _ => return Err(Error::Unsupported),
         };
@@ -111,7 +127,8 @@ impl Kernel for Monstertruck {
     }
     fn check(&mut self, a: &Solid) -> Res<Option<String>> {
         // Its check may not know the curves that its own booleans make.
-        let fine = catch_unwind(AssertUnwindSafe(|| a.is_geometric_consistent())).map_err(|_| Error::Unsupported)?;
+        let fine = catch_unwind(AssertUnwindSafe(|| a.is_geometric_consistent()))
+            .map_err(|_| Error::Unsupported)?;
         Ok((!fine).then(|| "is_geometric_consistent says no".into()))
     }
     fn counts(&mut self, a: &Solid) -> Option<[usize; 3]> {

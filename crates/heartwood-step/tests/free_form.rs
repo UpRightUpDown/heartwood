@@ -379,8 +379,9 @@ fn a_solid_that_is_less_exact_than_the_check_says_so() {
             }
             seen += 1;
             assert!(off < 3e-5);
-            check(&import.bodies[0], 1e-6).unwrap_err();
-            check(&import.bodies[0], off).unwrap();
+            // The edge says so itself, and is judged by that.
+            assert_eq!(import.bodies[0].gap(), off);
+            check(&import.bodies[0], 1e-9).unwrap();
             let m = &import.warnings[0].message;
             let (start, end) = ("an edge of this solid is up to ", " mm away from its faces");
             let told: f64 = m.strip_prefix(start).unwrap().split_once(end).unwrap().0.parse().unwrap();

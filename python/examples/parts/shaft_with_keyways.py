@@ -12,7 +12,7 @@ SHAFT = [
 ]
 
 
-def part():
+def part() -> hw.Body:
     shaft = hw.revolve(hw.Profile(hw.Frame.XZ).polygon(SHAFT), (0, 0, 1))
     hole = hw.revolve(hw.Profile(hw.Frame.XZ).polygon(HOLE), (0, 0, 1))
     small = hw.Profile(hw.Frame((8, 0, 0), z=(1, 0, 0), x=(0, 0, 1))).slot((9, 0), (41, 0), 4)
@@ -21,7 +21,7 @@ def part():
     return shaft.subtract(hw.extrude(small, 10), hw.extrude(large, 10), ends)
 
 
-def keyway(shaft, key, floor, length):
+def keyway(shaft: float, key: float, floor: float, length: float) -> float:
     """The part of a slot in the shaft. The length is that between the round ends."""
     straight = length * (exact.strip(shaft, 2 * key) - 2 * key * floor)
     return straight + exact.disc_under(key, shaft) - pi * key**2 * floor

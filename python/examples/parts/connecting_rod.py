@@ -6,19 +6,13 @@ import exact
 import heartwood as hw
 
 
-def part():
-    rod = hw.union(
-        hw.cylinder(32, 22, at=(0, 0, -11)),
-        hw.cylinder(16, 18, at=(140, 0, -9)),
-        hw.block(140, 20, 14, at=(0, -10, -7)),
-    )
-    pocket = hw.extrude(hw.Profile((0, 0, 3)).slot((45, 0), (112, 0), 6), 4)
-    screws = hw.cylinder(4, 80, at=hw.Frame.YZ.at((-40, 27, 0)))
-    return rod.subtract(
-        hw.cylinder(22.5, 22, at=(0, 0, -11)), hw.cylinder(10, 18, at=(140, 0, -9)),
-        pocket, pocket.mirror((0, 0, 1)),
-        screws, screws.mirror((0, 1, 0)),
-    )
+def part() -> hw.Body:
+    rod = hw.block(140, 20, 14, at=(0, -10, -7))
+    rod += [hw.cylinder(32, 22, at=(0, 0, -11)), hw.cylinder(16, 18, at=(140, 0, -9))]
+    pocket = hw.extrude(hw.Profile((0, 0, 3)).slot((45, 0), (112, 0), width=12), 4)
+    screws = hw.cylinder(4, 80, at=hw.Frame.YZ.at(-40, 27, 0))
+    rod -= [pocket, pocket.mirror((0, 0, 1)), screws, screws.mirror((0, 1, 0))]
+    return rod.hole((0, 0), 45).hole((140, 0), 20)
 
 
 # The holes for the screws run past the bore: their part in a bar of radius 32.

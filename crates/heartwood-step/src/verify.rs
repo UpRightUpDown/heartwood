@@ -4,7 +4,8 @@ use crate::solid::CHECK_TOL;
 use heartwood::Body;
 use heartwood::topo::check;
 
-/// Whether a solid is sound. `off` is how far its edges may be from its faces.
-pub fn verify(b: &Body, off: f64) -> Result<(), String> {
-    check(b, CHECK_TOL.max(off)).map_err(|e| format!("the solid does not pass the check: {e}"))
+/// Whether a solid is sound. Its edges and vertices say how far they are off, and
+/// are judged by that. The reader has refused those that are too far off.
+pub fn verify(b: &Body) -> Result<(), String> {
+    check(b, CHECK_TOL).map_err(|e| format!("the solid does not pass the check: {e}"))
 }

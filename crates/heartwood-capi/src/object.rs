@@ -5,7 +5,7 @@ use crate::fail::{Answer, Fail, bad, call};
 use crate::types::*;
 use heartwood::Placed;
 use heartwood::report::Report;
-use heartwood::sweep::{Path, Profile};
+use heartwood::sweep::Profile;
 use std::any::Any;
 use std::collections::HashMap;
 use std::hash::{BuildHasherDefault, Hasher};
@@ -40,7 +40,7 @@ macro_rules! objects {
 objects! {
     HwBody => Placed, "a body";
     HwProfile => Profile, "a profile";
-    HwPath => Path, "a path";
+    HwPath => crate::sweep::PathObject, "a path";
     HwMesh => crate::mesh::MeshObject, "a mesh";
     HwImport => crate::file::ImportObject, "an import";
     HwBytes => crate::file::BytesObject, "a byte buffer";
@@ -48,6 +48,7 @@ objects! {
     HwGroup => crate::relate::GroupObject, "a group";
     HwSection => crate::relate::SectionObject, "a section";
     HwReport => Report, "a report";
+    HwPicture => crate::view::PictureObject, "a picture";
 }
 
 /// The numbers are spread out already.

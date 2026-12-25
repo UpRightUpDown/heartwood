@@ -3,6 +3,7 @@
 //! Both the reader, which cuts faces along creases, and the writer, which cuts
 //! them along seams, have to know where the edges of a face run in `u` and `v`.
 
+use heartwood::TOL;
 use heartwood::geom::Curve;
 use heartwood::geom::nurbs::NurbsSurface;
 use heartwood::math::poly::find_root;
@@ -162,7 +163,9 @@ impl<'a> Sheet<'a> {
         let mut at: Vec<(f64, Vec2)> = Vec::with_capacity(ts.len() + 8);
         let inner = tips[0].is_some() as usize..ts.len() - tips[1].is_some() as usize;
         for &t in &ts[inner] {
-            // Steps that go far are taken in smaller ones.
+            // Steps that go far are taken in smaller ones. Where the places jump at random,
+            // smaller steps do not help, and without a limit there would be no end to them.
+            let least = at.last().map_or(0.0, |x| (t - x.0).abs() / 1024.0);
             let mut todo = vec![t];
             while let Some(&t) = todo.last() {
                 let (uv, d) = self.foot(c.eval(t), hint);
@@ -172,7 +175,8 @@ impl<'a> Sheet<'a> {
                         (get(uv, d) - get(was, d)).abs() > 0.12 * (r.1 - r.0)
                     };
                     let mid = 0.5 * (last + t);
-                    if (wide(0) || wide(1)) && todo.len() < 8 && mid != last && mid != t {
+                    let far = (t - last).abs() > least && mid != last && mid != t;
+                    if far && (wide(0) || wide(1)) && todo.len() < 8 {
                         todo.push(mid);
                         continue;
                     }
@@ -310,14 +314,32 @@ pub struct Outline {
 impl Outline {
     pub fn new(sheet: &Sheet, laps: &[Vec<Track>], left: bool) -> Outline {
         let laps = laps.iter().map(|lap| {
+            // Two edges meet in one vertex, however far their ends are apart. The step
+            // from one end to the other points anywhere, and tells nothing about sides.
+            let meet = |i: usize| {
+                let before = &lap[(i + lap.len() - 1) % lap.len()];
+                before.tips[1].is_none() && lap[i].tips[0].is_none()
+            };
             let mut out: Vec<Vec2> = Vec::new();
-            for t in lap {
-                for &p in t.at.iter().map(|x| &x.1).chain(&t.round) {
+            for (i, t) in lap.iter().enumerate() {
+                for (k, &p) in t.at.iter().map(|x| &x.1).chain(&t.round).enumerate() {
                     let p = sheet.scaled(p);
-                    if out.last().is_none_or(|q| (p - *q).norm() > 1e-12) {
-                        out.push(p);
+                    match out.last_mut() {
+                        Some(q) if k == 0 && meet(i) => *q = q.lerp(p, 0.5),
+                        Some(q) if (p - *q).norm() <= TOL => {}
+                        _ => out.push(p),
                     }
                 }
+            }
+            if let [first, .., last] = &mut out[..]
+                && meet(0)
+            {
+                let gap = |d: usize| {
+                    let step = (get(*last, d) - get(*first, d)) / sheet.scale[d];
+                    0.5 * sheet.scale[d] * sheet.step(d, step, 0.0)
+                };
+                let gap = Vec2::new(gap(0), gap(1));
+                (*first, *last) = (*first + gap, *last - gap);
             }
             out
         });
@@ -420,11 +442,10 @@ pub fn params(c: &Curve, t0: f64, t1: f64, out: &mut Vec<f64>) {
         ),
         Curve::Nurbs(s) => {
             let mut a = t0;
-            let n = if s.breaks().len() > 8 {
-                2
-            } else {
-                s.degree().clamp(3, 6)
-            };
+            // A piece of degree n that is zero in n + 1 places is zero everywhere, so
+            // what a curve does between these places shows in them.
+            let least = if s.breaks().len() > 8 { 2 } else { 3 };
+            let n = s.degree().max(least);
             for b in s.breaks_in(t0, t1).chain([t1]) {
                 even(n, a, b, out);
                 a = b;
@@ -434,4 +455,43 @@ pub fn params(c: &Curve, t0: f64, t1: f64, out: &mut Vec<f64>) {
         _ => even(12, t0, t1, out),
     }
     out.push(t1);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use heartwood::math::vec::vec3;
+
+    /// A square whose edges run 0.01 too far at each corner, or end too early.
+    #[test]
+    fn edges_that_miss_each_other_meet_in_one_corner() {
+        let points = [[0.0, 0.0], [0.0, 10.0], [10.0, 0.0], [10.0, 10.0]];
+        let points = points.map(|[x, y]| vec3(x, y, 0.0)).to_vec();
+        let knots = vec![0.0, 0.0, 10.0, 10.0];
+        let s = NurbsSurface::new(1, 1, knots.clone(), knots, points, None).unwrap();
+        let sheet = Sheet::new(&s, [false; 2]);
+        let corners = [[1.0, 1.0], [9.0, 1.0], [9.0, 9.0], [1.0, 9.0]].map(|c| Vec2::new(c[0], c[1]));
+        for (more, side) in [(0.01, 0.0), (-0.01, 0.0), (0.0, 0.01), (0.01, -0.01)] {
+            let lap: Vec<Track> = (0..4)
+                .map(|i| {
+                    let (a, b) = (corners[i], corners[(i + 1) % 4]);
+                    let along = (b - a) * (1.0 / 8.0);
+                    let by = Vec2::new(-along.y, along.x) * side;
+                    let ends = [a - along * more + by, b + along * more + by];
+                    Track {
+                        at: vec![(0.0, ends[0]), (1.0, ends[1])],
+                        tips: [None; 2],
+                        round: Vec::new(),
+                        off: 0.0,
+                    }
+                })
+                .collect();
+            let outline = Outline::new(&sheet, &[lap], true);
+            for i in 0..400 {
+                let p = Vec2::new(0.25 + 0.5 * (i % 20) as f64, 0.25 + 0.5 * (i / 20) as f64);
+                let inside = [p.x, p.y].iter().all(|x| (1.0..9.0).contains(x));
+                assert_eq!(outline.contains(&sheet, p), inside, "{more} {side} {p:?}");
+            }
+        }
+    }
 }

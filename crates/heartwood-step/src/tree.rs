@@ -20,8 +20,8 @@ pub struct Solid {
     /// All copies of the solid share it.
     pub body: Arc<Body>,
     pub name: String,
-    /// The largest distance between an edge and one of its faces. It is zero up
-    /// to rounding unless a file is not exact where two free-form faces touch.
+    /// The largest distance between an edge and one of its faces, or between a vertex
+    /// and the end of an edge. It is zero up to rounding when the file is exact.
     pub tolerance: f64,
 }
 
@@ -124,6 +124,11 @@ impl Assembly {
                 out.solids.len() - 1
             });
             let part = *parts.entry((key, own)).or_insert_with(|| {
+                // The name of a solid comes before that of its part. So a solid with
+                // several names leaves them to the parts.
+                if out.solids[solid].name != own {
+                    out.solids[solid].name.clear();
+                }
                 out.parts.push(Part {
                     name: if own.is_empty() { name } else { own }.into(),
                     solids: vec![solid],

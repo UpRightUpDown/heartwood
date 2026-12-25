@@ -14,20 +14,19 @@ use super::basis::BINOMIAL;
 use super::curve::reach;
 use super::knots::Axis;
 use super::{Hom, NurbsCurve, NurbsSurface, project};
-use crate::math::Vec3;
+use crate::TOL;
+use crate::math::{Aabb, Vec3, powi};
 use smallvec::{SmallVec, smallvec};
 
 /// The largest angle between two pieces that pass smoothly into each other, in
 /// radian. The cosine is then 1e-12 below one.
 const SMOOTH: f64 = 1.414e-6;
 
-/// The largest angle between the directions in which a closed curve or surface
-/// arrives and leaves at its seam.
-const CLOSED: f64 = 1e-6;
-
-/// Lines of control points up to this part of the size apart are drawn together
-/// to one point, as in the poles of a face.
-const POLE: f64 = 1e-10;
+/// The same where the directions are not those at the joint itself: with pieces
+/// shorter than `TOL` between the two, or behind steps that are passed over. A
+/// bend with a radius of 0.01 mm turns by this much over that length. What turns
+/// more has a kink there that nobody could tell from a corner.
+const ACROSS: f64 = 1e-5;
 
 /// A vector that is a polynomial along a joint: its Bernstein coefficients times
 /// their binomial numbers. In this form a product is a plain convolution, and a
@@ -118,12 +117,29 @@ impl Row {
 }
 
 /// The part of a field that has a direction: without the coefficients at both
-/// ends that stand for a length below `tiny`. `None` when nothing is left.
-/// `noise` is what the field was made with.
-fn clear(f: Field, noise: f64, tiny: f64) -> Option<Field> {
-    let long = |x: &Term| x.len * noise > tiny * x.off;
+/// ends that stand for a length up to `TOL`, as next to a pole. `None` when
+/// nothing is left. `noise` is what the field was made with.
+fn clear(f: Field, noise: f64) -> Option<Field> {
+    let long = |x: &Term| x.len * noise > TOL * x.off;
     let (first, last) = (f.iter().position(long)?, f.iter().rposition(long)?);
     Some(f[first..=last].into())
+}
+
+/// The greatest length that a coefficient of a field stands for.
+fn longest(f: &Field, noise: f64) -> f64 {
+    f.iter().fold(0.0, |l: f64, x| l.max(x.len / x.off * noise))
+}
+
+/// Whether the step to the control point number `k` from an end, of the length
+/// `a`, has no say in the direction, because the next one of the length `b` takes
+/// over before the shape has moved by `TOL`.
+///
+/// Next to the end the shape is about `a x^k + b x^(k + 1)`. The second term is
+/// the larger one from `x = a / b` on, and there the shape is `a (a / b)^k` away.
+/// That needs a small `x`. On a piece that is run through evenly `a / b` is one
+/// half or more, and its first step is the tangent, however short the piece is.
+fn gives_way(a: f64, b: f64, k: usize) -> bool {
+    4.0 * a < b && a * powi(a / b, k as u32) <= TOL
 }
 
 fn cross(a: &Field, b: &Field) -> Field {
@@ -202,44 +218,122 @@ fn agree(a: &Field, b: &Field, limit: f64) -> bool {
 }
 
 impl Axis {
-    /// The joints at which the knots allow a kink, as the numbers of the pieces
-    /// before and after.
-    ///
-    /// Pieces shorter than 1e-9 of the domain are passed over. All that happens
-    /// within such a piece is a kink for the rest of the kernel, and its few
-    /// digits say little about directions.
-    fn kinks(&self) -> impl Iterator<Item = (usize, usize)> {
-        let short = 1e-9 * self.length();
-        let long = move |k: &usize| self.breaks[k + 1] - self.breaks[*k] > short;
-        let after = (0..self.spans()).filter(long);
-        let pairs = after.clone().zip(after.skip(1));
-        pairs.filter(|&(i, j)| {
-            let (a, b) = (self.breaks[i + 1], self.breaks[j]);
-            let first = self.knots.partition_point(|&k| k < a);
-            self.knots.partition_point(|&k| k <= b) - first >= self.degree
-        })
+    /// Whether the knots from the start of piece `i` to that of piece `j` allow a
+    /// kink there.
+    fn loose(&self, i: usize, j: usize) -> bool {
+        let first = self.knots.partition_point(|&k| k < self.breaks[i]);
+        self.knots.partition_point(|&k| k <= self.breaks[j]) - first >= self.degree
+    }
+}
+
+/// How two pieces meet.
+#[derive(Clone, Copy, PartialEq)]
+enum Meeting {
+    Smooth,
+    Bent,
+    /// The joint is shorter than `TOL`, so it has no direction.
+    Point,
+}
+
+/// Compares the ways in which two pieces arrive at a joint and leave it. `ways`
+/// returns them with the numbers of the control points that they come from, and
+/// `still` says without much work that one of them may not be the first.
+fn meeting(
+    loose: bool,
+    apart: bool,
+    still: impl FnOnce() -> bool,
+    ways: impl FnOnce() -> Option<([Field; 2], [usize; 2])>,
+) -> Meeting {
+    // Where the knots allow no kink, the first derivative is the same on both
+    // sides. Only where it is zero, or as good as zero, the direction can jump.
+    if !(loose || apart || still()) {
+        return Meeting::Smooth;
+    }
+    let Some(([a, b], steps)) = ways() else {
+        return Meeting::Point;
+    };
+    let first = steps == [1, 1];
+    let limit = if first && !apart { SMOOTH } else { ACROSS };
+    if first && !(loose || apart) || agree(&a, &b, limit) {
+        Meeting::Smooth
+    } else {
+        Meeting::Bent
     }
 }
 
 impl NurbsCurve {
-    /// The inner parameters at which the curve turns a corner.
-    pub fn corners(&self) -> Vec<f64> {
-        let m = self.degree() + 1;
-        let noise = 16.0 * f64::EPSILON * reach(&self.bounds);
-        // The curve leaves the end of a piece towards the first control point
-        // that is somewhere else.
-        let way = |k: usize, back: bool| -> Option<Field> {
-            let row = Row::new(&self.beziers[k * m..], 0, 1, m);
-            let at = |i: usize| row.at[if back { m - 1 - i } else { i }];
-            let step = (1..m).map(|i| at(i) - at(0)).find(|d| d.norm() > noise)?;
-            Some(smallvec![Term::new(if back { -step } else { step }, noise)])
-        };
-        let turns = |&(i, j): &(usize, usize)| match (way(i, true), way(j, false)) {
-            (Some(a), Some(b)) => !agree(&a, &b, CLOSED),
-            _ => false,
-        };
-        self.axis.kinks().filter(turns).map(|(i, _)| self.axis.breaks[i + 1]).collect()
+    /// Rounding in the difference of two control points.
+    fn grain(&self) -> f64 {
+        16.0 * f64::EPSILON * reach(&self.bounds)
     }
+
+    /// The direction in which the curve leaves an end of piece `k`, with the
+    /// number of the control point that it leads to, counted from there.
+    fn way(&self, k: usize, end: bool) -> Option<(Term, usize)> {
+        let m = self.degree() + 1;
+        let net = &self.beziers[k * m..][..m];
+        let at = |i: usize| project(&net[if end { m - 1 - i } else { i }]);
+        let noise = self.grain();
+        let step = |i: usize| Term::new(at(i) - at(0), noise);
+        let mut own = step(1);
+        for i in 1..m {
+            let next = (i + 1 < m).then(|| step(i + 1));
+            if own.len > TOL && !next.is_some_and(|x| gives_way(own.len, x.len, i)) {
+                return Some((own, i));
+            }
+            own = next?;
+        }
+        None
+    }
+
+    /// The inner parameters at which the curve turns a corner.
+    ///
+    /// Pieces that are shorter than [`TOL`](crate::TOL) are passed over, since
+    /// all of such a piece is one point. A corner may also lie at a simple knot,
+    /// where several control points are at the same place.
+    pub fn corners(&self) -> Vec<f64> {
+        let (axis, m) = (&self.axis, self.degree() + 1);
+        let net = |k: usize| &self.beziers[k * m..][..m];
+        let long = |k: &usize| {
+            let first = project(&net(*k)[0]);
+            net(*k)[1..].iter().rev().any(|h| project(h).dist(first) > TOL)
+        };
+        let size = self.bounds.diagonal();
+        let bent = |&(i, j): &(usize, usize)| {
+            let still = || {
+                let short = |a: &Hom, b: &Hom| project(a).dist2(project(b)) <= TOL * size;
+                short(&net(i)[m - 1], &net(i)[m - 2]) || short(&net(j)[0], &net(j)[1])
+            };
+            let ways = || {
+                let ((mut a, k), (b, l)) = (self.way(i, true)?, self.way(j, false)?);
+                a.v = -a.v;
+                Some(([smallvec![a], smallvec![b]], [k, l]))
+            };
+            meeting(axis.loose(i + 1, j), j > i + 1, still, ways) == Meeting::Bent
+        };
+        let pieces: Vec<usize> = (0..axis.spans()).filter(long).collect();
+        let pairs = pieces.windows(2).map(|w| (w[0], w[1]));
+        pairs.filter(bent).map(|(i, _)| axis.breaks[i + 1]).collect()
+    }
+
+    /// Whether the ends coincide and the curve passes smoothly from one to the
+    /// other.
+    pub(super) fn ends_meet(&self) -> bool {
+        let (a, b) = self.domain();
+        let ((p, dp), (q, dq)) = (self.d1(a), self.d1(b));
+        p.dist(q) <= together(&self.bounds)
+            && match (dp.try_unit(), dq.try_unit()) {
+                (Some(x), Some(y)) => x.dist(y) <= SMOOTH,
+                _ => false,
+            }
+    }
+}
+
+/// The distance up to which the ends of a shape in this box are the same place:
+/// `TOL` and rounding. A shape that is itself not much larger than that has two
+/// ends all the same.
+fn together(b: &Aabb) -> f64 {
+    TOL.min(1e-2 * b.diagonal()) + 8.0 * f64::EPSILON * reach(b)
 }
 
 /// The lines of control points at one end of a patch, counted from the end.
@@ -255,10 +349,32 @@ struct Fringe<'a> {
 }
 
 impl Fringe<'_> {
+    /// The control point `j` on the line `k` steps from the end.
+    fn at(&self, k: usize, j: usize) -> Vec3 {
+        let line = if self.back { self.end - k } else { self.end + k };
+        project(&self.net[line * self.step + j * self.other])
+    }
     /// The line `k` steps from the end.
     fn row(&self, k: usize) -> Row {
         let line = if self.back { self.end - k } else { self.end + k };
         Row::new(self.net, line * self.step, self.other, self.count)
+    }
+    /// The direction into the patch, with the number of the line that it leads to.
+    /// `None` when the patch is a line there.
+    fn inward(&self, border: &Row, degree: usize, noise: f64) -> Option<(Field, usize)> {
+        let step = |k: usize| border.to(&self.row(k), noise);
+        let mut own = step(1);
+        for k in 1..=degree {
+            let next = (k < degree).then(|| step(k + 1));
+            let far = |f: &Field| longest(f, noise);
+            if !next.as_ref().is_some_and(|x| gives_way(far(&own), far(x), k))
+                && let Some(f) = clear(own, noise)
+            {
+                return Some((f, k));
+            }
+            own = next?;
+        }
+        None
     }
 }
 
@@ -275,35 +391,60 @@ impl NurbsSurface {
         Fringe { net, step, other, count, end: if end { n } else { 0 }, back: end }
     }
 
-    /// Rounding in the difference of two control points, and the length below
-    /// which it stands for none.
-    fn grain(&self, pole: f64) -> (f64, f64) {
-        let noise = 16.0 * f64::EPSILON * reach(&self.bounds());
-        (noise, noise.max(pole * self.bounds().diagonal()))
+    /// Rounding in the difference of two control points.
+    fn grain(&self) -> f64 {
+        16.0 * f64::EPSILON * reach(&self.bounds())
     }
 
     /// The inner parameters in `v`, or in `u`, at which patches meet at an angle.
+    ///
+    /// Patches that are shorter than [`TOL`](crate::TOL) across the joint are
+    /// passed over, since all of such a patch is one line. How short they are in
+    /// the parameters does not matter. A crease may also lie at a simple knot,
+    /// where several lines of control points are at the same place.
     pub fn creases(&self, along_v: bool) -> impl Iterator<Item = f64> {
         let (here, other) = if along_v { (&self.v, &self.u) } else { (&self.u, &self.v) };
-        let (noise, tiny) = self.grain(POLE);
-        let degree = here.degree;
-        let smooth = move |i: usize, j: usize, l: usize| {
-            // The direction into a patch. Where the next line is the border once
-            // more, the patch leaves towards the line after that.
-            let into = |f: &Fringe, border: &Row| {
-                (1..=degree).find_map(|k| clear(border.to(&f.row(k), noise), noise, tiny))
-            };
+        let (noise, degree, size) = (self.grain(), here.degree, self.bounds().diagonal());
+        let bent = |i: usize, j: usize, l: usize| {
             let (a, b) = (self.fringe(along_v, i, l, true), self.fringe(along_v, j, l, false));
-            let (c, d) = (a.row(0), b.row(0));
-            let tangent = |r: &Row| clear(r.along(noise), noise, tiny);
-            let (Some(l), Some(r), Some(t)) = (into(&a, &c), into(&b, &d), tangent(&c)) else {
-                return false;
+            let still = || {
+                let short = |f: &Fringe| {
+                    (0..f.count).all(|k| f.at(1, k).dist2(f.at(0, k)) <= TOL * size)
+                };
+                short(&a) || short(&b)
             };
-            let other = if j == i + 1 { None } else { tangent(&d) };
-            agree(&cross(&l, &t), &cross(other.as_ref().unwrap_or(&t), &r), SMOOTH)
+            let ways = || {
+                // With short patches between, the two borders are not the same line,
+                // but at most `TOL` apart. So one tangent serves both sides.
+                let (c, d) = (a.row(0), b.row(0));
+                let t = clear(c.along(noise), noise)?;
+                let ((l, m), (r, n)) = (a.inward(&c, degree, noise)?, b.inward(&d, degree, noise)?);
+                Some(([cross(&l, &t), cross(&t, &r)], [m, n]))
+            };
+            meeting(here.loose(i + 1, j), j > i + 1, still, ways)
         };
-        let bent = move |&(i, j): &(usize, usize)| !(0..other.spans()).all(|l| smooth(i, j, l));
-        here.kinks().filter(bent).map(|(i, _)| here.breaks[i + 1])
+        // For each joint: whether it is bent somewhere, and whether it has a
+        // direction anywhere. One that is a point as a whole is no smooth joint.
+        let mut found = vec![(false, None); here.spans()];
+        for l in 0..other.spans() {
+            let long = |k: &usize| {
+                let f = self.fringe(along_v, *k, l, false);
+                let far = |i: usize| (0..f.count).any(|j| f.at(i, j).dist(f.at(0, j)) > TOL);
+                (1..=degree).rev().any(far)
+            };
+            let mut last = None;
+            for j in (0..here.spans()).filter(long) {
+                if let Some(i) = last.replace(j) {
+                    let how = bent(i, j, l);
+                    let joint = &mut found[i + 1];
+                    joint.0 |= how == Meeting::Bent;
+                    joint.1 = Some(joint.1.unwrap_or(false) || how != Meeting::Point);
+                }
+            }
+        }
+        let breaks = &here.breaks;
+        let kink = |(_, x): &(usize, (bool, Option<bool>))| x.0 || x.1 == Some(false);
+        found.into_iter().enumerate().filter(kink).map(|(k, _)| breaks[k])
     }
 
     /// Whether the two ends of a direction are the same curve, smoothly joined
@@ -311,14 +452,16 @@ impl NurbsSurface {
     pub fn ends_touch(&self, along_v: bool) -> bool {
         let (nu, nv) = self.counts();
         let points = self.control_points();
-        let tol = 1e-9 * self.bounds().diagonal() + 8.0 * f64::EPSILON * reach(&self.bounds());
+        let (tol, size) = (together(&self.bounds()), self.bounds().diagonal());
         let (n, last, stride) =
             if along_v { (nu, (nv - 1) * nu, 1) } else { (nv, nu - 1, nu) };
         let ratio = points[last][3] / points[0][3];
         let start = project(&points[0]);
         (0..n).all(|k| {
             let (a, b) = (&points[k * stride], &points[k * stride + last]);
-            project(a).dist(project(b)) <= tol && (b[3] / a[3] / ratio - 1.0).abs() <= 1e-9
+            // Weights that differ by a factor of 1 + x move a point by up to x
+            // times the size.
+            project(a).dist(project(b)) <= tol && (b[3] / a[3] / ratio - 1.0).abs() * size <= tol
         }) && (1..n).any(|k| project(&points[k * stride]).dist(start) > tol)
     }
 
@@ -329,18 +472,18 @@ impl NurbsSurface {
             return false;
         }
         let (here, other) = if along_v { (&self.v, &self.u) } else { (&self.u, &self.v) };
-        let (noise, tiny) = self.grain(1e-9);
+        let noise = self.grain();
         // The seam may end in a pole, but it must have a direction somewhere.
         let mut seen = false;
         for l in 0..other.spans() {
             let side = |k: usize, end: bool| {
                 let lines = self.fringe(along_v, k, l, end);
-                clear(lines.row(0).to(&lines.row(1), noise), noise, tiny)
+                clear(lines.row(0).to(&lines.row(1), noise), noise)
             };
             match (side(here.spans() - 1, true), side(0, false)) {
                 (Some(mut a), Some(b)) => {
                     a.iter_mut().for_each(|x| x.v = -x.v);
-                    if !agree(&a, &b, CLOSED) {
+                    if !agree(&a, &b, SMOOTH) {
                         return false;
                     }
                     seen = true;

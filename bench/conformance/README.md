@@ -25,7 +25,8 @@ that does not pass.
 
 ## The result
 
-Suite 3.1.1 at commit 18fe12f8, on 24 December 2026, Heartwood at commit 86fa1c4.
+Suite 3.1.1 at commit 18fe12f8, on 24 December 2026, Heartwood at commit 3e52f69
+of the branch `kernel`, on a machine with Linux.
 The other rows are the run that the suite published on 23 December 2026. A case
 is "offered" when the kernel has every function that the case calls. A kernel
 that has few functions can score high in the last column, so read both.
@@ -38,7 +39,7 @@ that has few functions can score high in the last column, so read both.
 | OpenCASCADE 8.0.2 | 3,727 | 71.4% | 4,776 | 78.0% |
 | cad-kernel 0.42.1 | 3,003 | 57.6% | 3,674 | 81.7% |
 | arris 0.15.0 | 2,915 | 55.9% | 3,767 | 77.4% |
-| **Heartwood** | **2,004** | **38.4%** | **2,113** | **94.8%** |
+| **Heartwood** | **2,017** | **38.7%** | **2,113** | **95.5%** |
 | anvil-brep 0.2.0 | 1,333 | 25.6% | 2,698 | 49.4% |
 
 The suite judges every kernel to 1e-7 mm. Most of what Heartwood lacks is one
@@ -46,59 +47,33 @@ group: 3,104 cases need fillets, chamfers, shells, offsets, drafts, lofts,
 screws, splines or conics in a profile, or the closest point of a solid.
 
 The first run was made on the same day with commit a18b09d. It passed 1,952 of
-2,083 offered cases. The repairs since then came from its list.
+2,083 offered cases. Commits 86fa1c4, b8b63ab and 7e14cb7 passed 2,004 of 2,113.
+The repairs came from these lists.
 
-## What does not pass, by cause
+The suite works out some of its inputs with the mathematics library of the
+system, so the last digits of a few inputs differ between Windows and Linux. That
+changed how two cases failed, and not which ones.
 
-109 cases. The names in brackets are ids in the results file, which has the full
-input of each.
+## What does not pass
 
-**Wrong answers of the kernel**
+96 cases: 20 wrong answers, 29 panics and 47 refusals. [faults.md](faults.md) sorts
+them by the file at fault, with the function, the reason, the smallest input and
+the id of every case. `python faults.py` writes it again after a run.
 
-1. *Rods whose radii differ by a hair* (1 case). The union and the common part of
-   two crossing rods of radius 2 mm do not add up to the rods. They have 3.6e-3
-   mm³ too much, where 3e-4 is allowed (`rods-a-hair-apart-b495133249d617c3`).
-2. *Profiles that touch the axis they turn about* (3 cases). A circle of radius
-   1.419 around the point (1.419, 0), turned about z by a quarter turn, has a
-   volume that is wrong by 3.1e-3 mm³ and an area that is wrong by 4.9e-3 mm². At
-   half a turn and radius 3.357 the volume is wrong by 1.9e-2 mm³. The full turn
-   is right (`tangent-to-axis-85b0289eb88fa73f`).
-3. *A hole outside its profile is taken* (4 cases). It should be refused
-   (`invalid-constructions-f2895929e4dd1cc6`).
+* *The kernel is wrong or panics* (33 cases). One is a pair of rods whose radii
+  differ by a hair, three are rings whose tube just reaches the axis, and 29 are
+  sizes of zero or below that `primitives` stops at with a panic.
+* *The kernel refuses what it should do* (18 cases). 12 are cones with a common
+  apex, and 6 are profiles with a hole that touches the outline.
+* *STEP files* (45 cases). 21 hold only triangles. 21 have edges that lie beside
+  their faces, because the file has few digits, and three have a content that the
+  reader does not know. springrep passes all of them because it repairs what it
+  reads.
 
-**Panics where an error is due**
-
-4. *Two cones or a cone and a ball that touch at the apex* (9 cases). `an
-   intersection curve needs two points`, in all booleans. The shortest input is a
-   cone with its tip in the origin, 7.975 high, with a radius of 4.886 at the top
-   and leaning by 9.7 degrees, and a ball of radius 1.845 right below the tip
-   (`cones-touching-f5f797d7ba321cf7`).
-5. *Sizes of zero or below, and a torus that crosses its axis* (29 cases). The
-   functions of `primitives` use `assert!`, so a wrong size stops the program.
-
-**Refused with an error**
-
-6. *Sectors of a ball that share their apex* (12 cases). `contradictory evidence
-   about face 0 of the first or second body`. The input is a ball of radius 5 of
-   which only a cone around z is kept, 0.5 radians to each side, and the same solid
-   leaning by 0.22 radians about the common apex
-   (`sectors-sharing-apex-3c3aeebf9718d58e`).
-7. *A profile with a hole that touches its outline in one point* (6 cases). A
-   square with a side of 8.27 and a round hole of radius 2.07 that touches the
-   middle of one side (`touching-curved-profiles-aac09ee1f9c24e1d`).
-
-**STEP files of others**
-
-8. *Tessellated solids of AP242* are not read (20 cases, and one file of NIST).
-9. *Files with rounded coordinates* (23 of the 33 files of NIST). Nine
-   pass. 16 are read, but the check finds an edge between 6e-7 and 8e-4 mm off its
-   face, or in one file a vertex 3.5e-3 mm off the end of its edge, where the suite
-   allows 1e-7 mm. Six are refused because an edge lies 0.010 to 0.051 mm off its
-   face, and one because the file does not say which units its solids have. The
-   gaps are in the files, not in the reading. springrep passes all of them because
-   it repairs what it reads.
-10. *A free-form wall read from a file* whose edge is 6.2e-6 mm off its surface
-    (`fixture-slab-read-9348a489e59025c8`).
+Four more cases failed until the adapter was repaired. The suite calls the first
+loop of a profile its outline and all others holes. Heartwood tells a hole from an
+outline by what lies in what, so it made a loop beside the outline into a second
+lump. The adapter refuses such a drawing now.
 
 ## What the repairs since the first run have settled
 
@@ -113,6 +88,11 @@ input of each.
 * A hole that ends a hair below the far face and was lost in a STEP file, a void
   outside its shell, an assembly that lacks a part, an edge of length zero, a ring
   whose tube just reaches the axis, and boxes whose faces are a hair apart.
+* Two cones or a cone and a ball that touch at the apex (9 cases). Every boolean
+  of them ended in a panic, "an intersection curve needs two points". The shortest
+  input is a cone with its tip in the origin, 7.975 high, with a radius of 4.886 at
+  the top and leaning by 9.7 degrees, and a ball of radius 1.845 right below the
+  tip (`cones-touching-f5f797d7ba321cf7`).
 
 ## Faults found beside the score
 
@@ -120,13 +100,13 @@ input of each.
 also offers two functions that the adapter puts together from several calls. The
 rule of the suite forbids that, so it gives no score. It found more:
 
-* `sweep::extrude_surface` refuses 29 of 52 free-form height fields with "does
-  not leave the plane of the profile", although a height field never turns back.
-  Its test is safe but too careful for steep surfaces.
-* The area of a solid with a free-form top is wrong by 2.7e-3 mm² of 301.7 mm²
-  in one of the cases that could be built. The volume is exact.
+* The area of a solid with a free-form top is wrong in 9 of the 52 height fields,
+  by 4e-4 to 2.1e-3 mm² in the cases that the program prints, where the suite
+  allows 1.7e-4. The volumes are exact. Before the
+  repairs of the splines, `sweep::extrude_surface` refused 29 of the 52 with
+  "does not leave the plane of the profile", so these areas were not seen.
 * A free-form top that dips 0.01 to 0.05 mm below its floor is taken, and the
-  result has a hole there, where the suite wants a refusal (4 cases). This is a
+  result has a hole there, where the suite wants a refusal (6 cases). This is a
   matter of the adapter's own construction and not a fault.
 
 ## Decisions
@@ -137,7 +117,7 @@ rule of the suite forbids that, so it gives no score. It found more:
   NIST for loose curves and open surfaces beside the solid. Each of these files has
   one solid, so none can be lost without notice.
 * *The adapter calls the Rust interface.* The C interface turns a panic into an
-  error, and the 38 crashes would count as refusals. The Rust interface is the
+  error, and the 29 crashes would count as refusals. The Rust interface is the
   one that a Rust program uses, so its panics belong in the result.
 * *Only functions that Heartwood has as one call are offered.* The suite asks for
   this. The closest point of a solid could be built from two calls and would add

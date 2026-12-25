@@ -9,6 +9,7 @@ mod cells;
 pub mod convert;
 pub mod direct;
 pub mod geom;
+pub mod hole;
 pub mod intersect;
 pub mod mass;
 pub mod math;
@@ -23,6 +24,7 @@ pub mod save;
 mod simd;
 pub mod sweep;
 pub mod topo;
+pub mod view;
 
 pub use placed::Placed;
 pub use topo::Body;

@@ -29,11 +29,19 @@ class Kernel:
     def fillet(self, a, edges, r): raise Unsupported
     def chamfer(self, a, edges, d): raise Unsupported
     def shell(self, a, open_, t): raise Unsupported
+    def offset(self, a, d): raise Unsupported            # all points that are at most d away
+    def offset_faces(self, a, faces, d): raise Unsupported   # moves the faces out and keeps edges sharp
+    def draft(self, a, faces, o, pull, angle): raise Unsupported   # tilts faces, so that the solid narrows along pull
+    def drawing(self, a, way, chord): raise Unsupported  # something for lines
+    def lines(self, out): return out                     # the length of the visible and of the hidden lines, never timed
+    def sketch(self, s): raise Unsupported               # moves points and circles until all rules hold
+    def solved(self, out): return out                    # the points and the radii of a sketch, never timed
     def placement(self, to): return to                   # a frame in the kernel's own form
     def place(self, a, to): raise Unsupported
     def volume(self, a): raise Unsupported
     def volume_all(self, all): return sum(map(self.volume, all))
     def exact_volume(self, a): return self.volume(a)     # to judge a result, never timed
+    def section_area(self, out): return out              # the same, for what `section` returns
     def check(self, a): return None                      # what is wrong, or None
     def counts(self, a): return None                     # faces, edges, vertices
     def mesh(self, a, chord, angle): raise Unsupported   # returns something for mesh_facts
@@ -119,15 +127,59 @@ def questions(ask):
         return q * math.cos(a), q * math.sin(a), z
     return points, [way() for _ in points]
 
+def each(s):
+    """The solids of an entry: one, or `repeat` of them along x and y, `step` apart, first along y."""
+    if "repeat" not in s: return [s]
+    (nx, ny), step, (x, y, z) = s["repeat"], s["step"], s["at"]
+    return [dict(s, at=[x + i * step, y + j * step, z]) for i in range(nx) for j in range(ny)]
+
 class Curves:
     """Curves are one result, not a list of solids."""
     def __init__(self, lines): self.lines = lines
+
+def outline_area(s, p):
+    """The area inside the outline of a sketch."""
+    total = 0
+    for a, b, *arc in s["outline"]:
+        (ax, ay), (bx, by) = p[a], p[b]
+        total += (ax * by - ay * bx) / 2
+        if arc:
+            (mx, my), turn = p[arc[0]], arc[1]
+            way = lambda x, y: math.atan2(y - my, x - mx)
+            swept = turn * (way(bx, by) - way(ax, ay)) % (2 * math.pi)
+            total += turn * ((ax - mx) ** 2 + (ay - my) ** 2) / 2 * (swept - math.sin(swept))
+    return total
+
+def broken_rule(s, p, radii):
+    """Which rule of a sketch is missed by the most, if by more than a millionth of a millimetre."""
+    d = lambda a, b: (p[b][0] - p[a][0], p[b][1] - p[a][1])
+    miss = dict(
+        at=lambda a, x, y: math.dist(p[a], (x, y)),
+        horizontal=lambda a, b: d(a, b)[1], vertical=lambda a, b: d(a, b)[0],
+        distance=lambda a, b, l: math.dist(p[a], p[b]) - l,
+        radius=lambda c, r: radii[c] - r, equal=lambda c, e: radii[c] - radii[e],
+        on=lambda a, c: math.dist(p[a], p[s["circles"][c][0]]) - radii[c],
+        # How far the end of the second line is beside the right angle.
+        square=lambda a, b, e, f: sum(x * y for x, y in zip(d(a, b), d(e, f))) / math.dist(p[a], p[b]))
+    worst, k = max((abs(miss[r[0]](*r[1:])), k) for k, r in enumerate(s["rules"]))
+    return None if worst <= 1e-6 else f"rule {k}, {s['rules'][k][0]}, is missed by {worst:.1e}"
+
+def judge(r, c):
+    """How far a result is off. For a drawing the worse of both lengths counts. Where nothing is hidden, what is there
+    is compared with the visible lines."""
+    far = lambda v, all_: min((abs(v / w - 1) if w else v / (r["volume"] or 1) for w in all_), default=None)
+    right = [v for v in (c.get("volume"), *c.get("also", ())) if v is not None]
+    if r.get("volume") is not None and right: r["off"] = max(far(r["volume"], right), far(r["hidden"], c["hidden"]) if "hidden" in r else 0)
+    if r.get("count") is not None: r["count_right"] = c.get("inside", c.get("hits", c.get("close", c.get("curves"))))
+    # Some cases are right only when a small change is there.
+    if "strict" in c: r["strict"] = c["strict"]
+    return r
 
 class Case:
     def __init__(self, k, c, groups):
         self.k, self.name, self.c = k, c["name"], c
         k.touching = c.get("touching")
-        self.shapes = [s for g in c["make"] for s in groups[g]]
+        self.shapes = [one for g in c["make"] for s in groups[g] for one in each(s)]
         self.before, self.timed = (list(map(self.ready, c[p])) for p in ("before", "timed"))
 
     def ready(self, s):
@@ -141,6 +193,16 @@ class Case:
         k, op, at = self.k, s[0], on.__getitem__
         if op in ("union", "common", "cut"): return getattr(k, op)(at(s[1]), at(s[2]))
         if op == "chain": return k.chain(at(s[1]), [(o, at(b)) for o, b in s[2]])
+        if op == "versions":
+            made, a = [], at(s[1])
+            for o, b in s[2]: a = getattr(k, o)(a, at(b)); made.append(a)
+            return made
+        if op == "build": return k.make(s[1])
+        if op == "offset": return k.offset(at(s[1]), s[2])
+        if op == "offset_faces": return k.offset_faces(at(s[1]), s[2], s[3])
+        if op == "draft": return k.draft(at(s[1]), *s[2:])
+        if op == "drawing": return k.drawing(at(s[1]), s[2], s[3])
+        if op == "sketch": return Curves(k.sketch(s[1]))
         if op == "union_all": return k.union_all(on[slice(*s[1])])
         if op == "cut_all": return k.cut_all(at(s[1]), on[slice(*s[2])])
         if op in ("fillet", "chamfer", "shell"): return getattr(k, op)(at(s[1]), s[2], s[3])
@@ -181,12 +243,20 @@ class Case:
         if op == "mesh":
             n, v = k.mesh_facts(out)
             return dict(volume(v), triangles=n)
-        if op in ("volume", "volume_all", "distance", "distance_all", "section"): return volume(out)
+        if op == "section": return volume(k.section_area(out))
+        if op in ("volume", "volume_all", "distance", "distance_all"): return volume(out)
         if op in ("points", "rays", "clashes"): return dict(count=out, count_right=c.get("inside", c.get("hits", c.get("close"))))
         if op == "cross":
             return dict(volume(sum(math.dist(p, q) for l in out.lines for p, q in zip(l, l[1:]))), count=len(out.lines), count_right=c.get("curves"))
         if op == "save": return dict(bytes=os.path.getsize(SCRATCH))
-        if op in ("move_all", "split"): return volume(sum(map(k.exact_volume, out)))
+        if op == "drawing":
+            visible, hidden = k.lines(out)
+            return judge(dict(volume=visible, hidden=hidden), c)
+        if op == "sketch":
+            points, radii = k.solved(out.lines)
+            area, broken = outline_area(self.timed[-1][1], points), broken_rule(self.timed[-1][1], points, radii)
+            return dict(volume(area), issue=broken)
+        if op in ("move_all", "split", "versions"): return volume(sum(map(k.exact_volume, out)))
         n = k.counts(out)
         return dict(volume(k.exact_volume(out)), issue=k.check(out), **({"counts": n} if n else {}))
 
@@ -228,6 +298,8 @@ def repeat(c):
     budget, facts, times = float(os.environ.get("BENCH_SECONDS", 1.5)), None, Times()
     while True:
         on = c.prepare()
+        # Who waits in vain can tell from this line whether the solids or the case took so long.
+        if facts is None: print(json.dumps(dict(prepared=c.name)), flush=True)
         out = times.add(lambda: c.go(c.timed, on))
         last = times.wall[-1]
         if facts is None:
@@ -242,25 +314,50 @@ def repeat(c):
 def guarded(c, name, f):
     try: return dict(case=name, **f())
     except Unsupported: return dict(case=name, unsupported=True)
-    except Exception as e: return dict(case=name, error=f"{type(e).__name__}: {e}"[:300])
+    except Exception as e:
+        # Python on Windows goes on after a crash inside a library, whose memory is damaged then. End here
+        # as Linux does, so that run_all.py starts a new program for the next case.
+        if isinstance(e, OSError) and "access violation" in str(e):
+            print(e, file=sys.stderr, flush=True)
+            os._exit(139)
+        return dict(case=name, error=f"{type(e).__name__}: {e}"[:300])
     finally:
         if c: c.tidy()
 
+def patience(): return max(4 * float(os.environ.get("BENCH_SECONDS", 1.5)), 2)
+
+def growth(add):
+    """Bytes that each call adds to what the program holds, and the number of calls. The rules are those of kernel-bench."""
+    gc.collect()
+    low, start, n = held(), time.perf_counter(), 0
+    while True:
+        add(); n += 1
+        spent = (time.perf_counter() - start) / patience()
+        if n >= 100 or (n >= 10 and spent > 1) or spent > 5:
+            gc.collect()
+            return max(held() - low, 0) // n, n
+
 def memory(k, c):
+    """The growth at the peak, what a result adds beside its operands, and what it takes without them. See kernel-bench."""
     # What a kernel sets up once does not belong to the case.
     a, b = k.make(dict(kind="block", at=[0, 0, 0], size=[3, 3, 1])), k.make(dict(kind="cylinder", at=[0, 0, 0], r=1, h=2))
-    k.volume(k.cut(a, b)); del a, b
+    a = k.cut(a, b)
+    try: k.volume(a)
+    except Unsupported: pass
+    del a, b
+    gc.collect()
+    begin = time.perf_counter()
     on = c.prepare()
     gc.collect()
-    low, t = watch(), time.perf_counter()
+    low = watch()
     all_ = [c.go(c.timed, on)]
     high = peak() - low
-    more = min(max(int(1 / (time.perf_counter() - t)), 1), 100)
-    gc.collect()
-    low = held()
-    for _ in range(more): all_.append(c.go(c.timed, on))
-    gc.collect()
-    return dict(peak_bytes=max(high, 0), kept_bytes=max(held() - low, 0) // more, held=more)
+    once = time.perf_counter() - begin
+    kept, n = growth(lambda: all_.append(c.go(c.timed, on)))
+    del on; all_.clear()
+    # Where one run takes longer than the time for all of them, this is left out.
+    alone = growth(lambda: all_.append(c.go(c.timed, c.prepare())))[0] if once <= patience() else None
+    return dict(peak_bytes=max(high, 0), kept_bytes=kept, held=n, alone_bytes=alone)
 
 
 # ---- random pairs -------------------------------------------------------------------------------

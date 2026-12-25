@@ -2,8 +2,9 @@
 
 use crate::geom::nurbs::{NurbsCurve, NurbsError, NurbsSurface};
 use crate::geom::{Curve, FreeError, Surface};
-use crate::math::{Aabb, Vec3, atan2};
-use crate::topo::{Body, EdgeGeom, EdgeId, Face, FaceId, Fin, VertId};
+use crate::TOL;
+use crate::math::{Aabb, Point, Vec3, atan2};
+use crate::topo::{Body, Edge, EdgeGeom, EdgeId, Face, FaceId, Fin, VertId, work_surface};
 use std::f64::consts::{FRAC_PI_2, TAU};
 use std::fmt;
 use std::sync::Arc;
@@ -48,7 +49,7 @@ pub fn to_nurbs_where(b: &Body, pick: impl Fn(FaceId) -> bool) -> Result<Body, C
         let geom = match curve(&e.geom) {
             Some(c) if e.uses.iter().any(|u| pick(u.face)) => {
                 let (t0, t1) = c.domain();
-                Arc::new(EdgeGeom::new(Curve::Nurbs(Arc::new(c)), t0, t1))
+                Arc::new(EdgeGeom::new(Curve::Nurbs(Arc::new(c)), t0, t1).with_gap(e.geom.gap))
             }
             _ => e.geom.clone(),
         };
@@ -59,7 +60,19 @@ pub fn to_nurbs_where(b: &Body, pick: impl Fn(FaceId) -> bool) -> Result<Body, C
             l.iter().map(|x| Fin { edge: emap[x.edge.0 as usize], fwd: x.fwd }).collect::<Vec<_>>()
         });
         let (s, same) = if pick(id) {
-            surface(&f.surface, &b.face_bbox(id), id)?
+            // An edge that passes over a pole has no direction there. On a ball the poles
+            // can be anywhere.
+            let edges = f.fins().map(|x| b.edge(x.edge));
+            let over = |e: &Edge| match &f.surface {
+                Surface::Sphere { f, r } => [*r, -r].map(|r| f.o + f.z * r).iter().any(|&p| {
+                    let apart = |q: Point| e.is_ring() || q.dist(p) > TOL;
+                    e.geom.nearest(p).1 < TOL && apart(e.geom.start()) && apart(e.geom.end())
+                }),
+                _ => false,
+            };
+            let turned = edges.clone().any(over);
+            let turned = turned.then(|| work_surface(&f.surface, edges.map(|e| &*e.geom)));
+            surface(turned.as_ref().unwrap_or(&f.surface), &b.face_bbox(id), id)?
         } else {
             (f.surface.clone(), true)
         };
@@ -118,4 +131,25 @@ fn surface(s: &Surface, near: &Aabb, id: FaceId) -> Result<(Surface, bool), Conv
     let frame = new.frame();
     let same = s.normal(frame.o).dot(frame.z) > 0.0;
     Ok((new, same))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::boolean::intersect;
+    use crate::mass::volume;
+    use crate::math::{Frame, vec::vec3};
+    use crate::primitives::{cylinder, sphere};
+
+    /// The rod goes through both poles of the ball, and through none of the second one.
+    #[test]
+    fn edges_may_pass_over_the_poles_of_a_ball() {
+        let w = Frame::WORLD;
+        for x in [0.7, 0.75] {
+            let rod = cylinder(&w.at(vec3(x, 0.0, -9.0)), 0.7, 18.0);
+            let b = intersect(&sphere(&w, 2.0), &rod).unwrap();
+            let (got, want) = (volume(&to_nurbs(&b).unwrap()), volume(&b));
+            assert!((got - want).abs() < 1e-9 * want, "{got} instead of {want}");
+        }
+    }
 }

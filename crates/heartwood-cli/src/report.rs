@@ -3,7 +3,8 @@
 use heartwood::geom::{Curve, Surface};
 use heartwood::math::Vec3;
 use heartwood::relate::{Clash, Distance, Section};
-use heartwood::{Placed, mass, topo};
+use heartwood::{Placed, mass};
+use heartwood_io::effect;
 use std::fmt::Write;
 
 /// How much there is of something.
@@ -162,8 +163,12 @@ impl Report {
             bounds: (!body.is_empty()).then_some([b.min, b.max]),
             mass,
             tolerance,
-            fault: topo::check(body, tolerance).err().map(|e| e.to_string()),
+            fault: effect::fault_in(body, tolerance),
         }
+    }
+
+    pub fn is_valid(&self) -> bool {
+        self.fault.is_none()
     }
 
     pub fn text(&self, out: &mut String) {
@@ -214,7 +219,8 @@ impl Report {
             self.places,
             surfaces.join(","),
             self.amount.json(self.density),
-            vector(m.centroid),
+            // A solid without a volume has no centre.
+            if m.volume == 0.0 { "null".into() } else { vector(m.centroid) },
             self.fault.is_none(),
             number(self.tolerance),
             self.fault.as_ref().map_or("null".into(), |f| quoted(f)),

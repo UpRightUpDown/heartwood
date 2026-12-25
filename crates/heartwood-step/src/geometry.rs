@@ -28,6 +28,9 @@ pub struct Geometry<'f, 'a> {
     pub length: f64,
     /// Radians in one unit of angle.
     pub angle: f64,
+    /// How far apart, in millimetres, things may be that the file means to be together.
+    /// Zero if it does not say.
+    pub accuracy: f64,
     /// Bytes of the file that may still be read, for all solids together.
     budget: &'f Cell<usize>,
     recent: Directions,
@@ -62,6 +65,7 @@ impl<'f, 'a> Geometry<'f, 'a> {
             file,
             length,
             angle,
+            accuracy: 0.0,
             budget,
             recent,
             patches: RefCell::default(),
@@ -104,6 +108,11 @@ impl<'f, 'a> Geometry<'f, 'a> {
             return Err(self.wrong(e, "CARTESIAN_POINT"));
         }
         c.skip()?;
+        self.coordinates(e, &mut c)
+    }
+
+    /// A list of up to three coordinates in the parameters of `e`.
+    pub fn coordinates(&self, e: Entity, c: &mut Cursor) -> Result<Point> {
         c.open()?;
         let mut p = [0.0; 3];
         for x in &mut p {
@@ -428,13 +437,22 @@ impl<'f, 'a> Geometry<'f, 'a> {
             b"TOROIDAL_SURFACE" | b"DEGENERATE_TOROIDAL_SURFACE" => {
                 c.skip()?;
                 let f = self.placement(c.reference()?)?;
-                let (major, minor) = (self.size(e, c.real()?)?, self.size(e, c.real()?)?);
+                let major = c.real()?;
+                let mut inner = major < 0.0;
+                let (major, minor) = (self.size(e, major.abs())?, self.size(e, c.real()?)?);
                 // The tube may just reach the axis. In inches both numbers are rounded.
                 let minor = if (minor - major).abs() < 1e-9 * major { major } else { minor };
-                if major < minor {
-                    return Err(self.unsupported(e, "a torus that meets itself is not supported"));
+                // A tube that is wider than the ring meets itself on the axis. That makes
+                // two surfaces, one in the other. The inner one has a flag, or a negative
+                // radius as in the kernel. With the flag its circles are gone through from
+                // the far side of the axis, and so the normal points towards the axis.
+                let mut same = true;
+                if name == b"DEGENERATE_TOROIDAL_SURFACE" && !c.boolean()? && major < minor {
+                    (inner, same) = (true, false);
                 }
-                natural(Surface::Torus { f, major, minor })
+                let major = if inner && major < minor { -major } else { major };
+                let surface = Surface::Torus { f, major, minor };
+                Ok(SurfaceIn::Exact { surface, same })
             }
             b"SURFACE_OF_LINEAR_EXTRUSION" => {
                 c.skip()?;

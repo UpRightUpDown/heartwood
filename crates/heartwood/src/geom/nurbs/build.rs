@@ -1,6 +1,6 @@
 //! Curves and surfaces that are exact copies of simpler shapes.
 
-use super::knots::{Lines, unify};
+use super::knots::{Lines, transposed, unify};
 use super::{Hom, NurbsCurve, NurbsError, NurbsSurface, project};
 use crate::math::{Frame, HALF_PI, Point, Vec3, cosh, sin_cos, sinh};
 use std::f64::consts::TAU;
@@ -278,10 +278,59 @@ impl NurbsSurface {
         )
     }
 
+    /// Whether two surfaces are proved to be within `tol` of each other, border and
+    /// all, when the parameters of one run evenly along those of the other, in
+    /// either direction or exchanged. False can also mean that the shapes are the
+    /// same and the parameters are not.
+    pub fn proved_same(&self, o: &Self, tol: f64) -> bool {
+        let corners = |s: &Self| {
+            let (nu, nv) = s.counts();
+            [0, nu - 1, nu * (nv - 1), nu * nv - 1].map(|k| project(&s.control_points()[k]))
+        };
+        let own = corners(self);
+        let same = |s: &Self| {
+            own.iter().zip(corners(s)).all(|(a, b)| a.dist(b) <= tol) && self.nets_agree(s, tol)
+        };
+        let turned = |s: &Self| {
+            same(s) || same(&s.reversed_u()) || {
+                let s = s.reversed_v();
+                same(&s) || same(&s.reversed_u())
+            }
+        };
+        turned(o) || turned(&o.swapped())
+    }
+
+    /// Brings both to the same degrees and knots and compares the control points.
+    fn nets_agree(&self, o: &Self, tol: f64) -> bool {
+        let mut rows = [self.rows(), o.rows()];
+        if unify(&mut rows).is_err() {
+            return false;
+        }
+        let turned = |r: &Lines, own: Lines| {
+            Lines { n: r.pts.len() / r.n, pts: transposed(&r.pts, r.n), ..own }
+        };
+        let mut columns = [turned(&rows[0], self.columns()), turned(&rows[1], o.columns())];
+        if unify(&mut columns).is_err() {
+            return false;
+        }
+        // Points with the same factors are as far apart as their control points at
+        // most. Weights that differ by a factor of 1 + x, apart from a common
+        // factor, change the factors by 2 x in all.
+        let [a, b] = &columns;
+        let (first, size) = (b.pts[0][3] / a.pts[0][3], self.bounds().diagonal());
+        let (mut apart, mut uneven) = (0.0f64, 0.0f64);
+        for (a, b) in a.pts.iter().zip(&b.pts) {
+            apart = apart.max(project(a).dist(project(b)));
+            uneven = uneven.max((b[3] / a[3] / first - 1.0).abs());
+        }
+        uneven < 0.5 && apart + 4.0 * uneven * size <= tol
+    }
+
     /// Straight lines between points of `a` (at `v` = 0) and `b` (at `v` = 1)
     /// with the same parameter. The domain in `u` is that of `a`.
     pub fn ruled(a: &NurbsCurve, b: &NurbsCurve) -> Result<Self, NurbsError> {
         let mut lines = [a.lines(), b.lines()];
+        lines.iter_mut().for_each(plain);
         unify(&mut lines)?;
         let [a, b] = lines;
         let pts = [a.pts, b.pts].concat();
@@ -302,6 +351,7 @@ impl NurbsSurface {
             });
         }
         let mut lines: Vec<Lines> = sections.iter().map(|c| c.lines()).collect();
+        lines.iter_mut().for_each(plain);
         unify(&mut lines)?;
         let nu = lines[0].n;
         // Space the sections by the mean distance that the control points
@@ -322,6 +372,15 @@ impl NurbsSurface {
         let (degree, knots) = super::fit::interpolate_rows(&vs, degree_v, &mut pts, nu)?;
         let first = lines.swap_remove(0);
         Self::from_homogeneous(first.degree, degree, first.knots, knots, pts)
+    }
+}
+
+/// Takes the common factor out of the weights. It changes no point of the curve,
+/// but between two curves it would shift the points towards the heavier one.
+fn plain(l: &mut Lines) {
+    let k = 1.0 / l.pts[0][3];
+    if k != 1.0 {
+        l.pts.iter_mut().for_each(|h| *h = [h[0] * k, h[1] * k, h[2] * k, h[3] * k]);
     }
 }
 

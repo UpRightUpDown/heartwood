@@ -4,7 +4,7 @@ use crate::{array, point};
 use brep_protocol::Refusal;
 use brep_protocol::model::{self, PathSeg, Primitive, Rigid};
 use brep_protocol::profile::{Profile as Drawing, Seg};
-use heartwood::math::{Frame, Vec2, vec::vec2};
+use heartwood::math::{Frame, Vec2, sin_cos, vec::vec2};
 use heartwood::primitives as prim;
 use heartwood::sweep::{Path, Profile, ProfileError, SweepError, Turn, extrude, pipe, revolve};
 use heartwood::topo::Body;
@@ -26,7 +26,8 @@ fn bad_sweep(e: SweepError) -> Refusal {
     }
 }
 
-/// The loops of a drawing in the plane of a frame.
+/// The loops of a drawing in the plane of a frame. The first one is the outline and
+/// all others are holes in it.
 fn profile(on: Frame, d: &Drawing) -> Result<Profile, Refusal> {
     let mut draw = Profile::on(on);
     let at = |p: [f64; 2]| vec2(p[0], p[1]);
@@ -40,7 +41,10 @@ fn profile(on: Frame, d: &Drawing) -> Result<Profile, Refusal> {
                 Seg::Line { b, .. } => draw.line_to(at(*b)),
                 Seg::Arc { center, radius, start, sweep } => {
                     let c = at(*center);
-                    let on = |t: f64| -> Vec2 { c + vec2(t.cos(), t.sin()) * *radius };
+                    let on = |t: f64| -> Vec2 {
+                        let (sin, cos) = sin_cos(t);
+                        c + vec2(cos, sin) * *radius
+                    };
                     let turn = if *sweep > 0.0 { Turn::Left } else { Turn::Right };
                     // A whole circle ends exactly where it starts.
                     let end = if sweep.abs() >= TAU { on(*start) } else { on(start + sweep) };
@@ -55,7 +59,13 @@ fn profile(on: Frame, d: &Drawing) -> Result<Profile, Refusal> {
         }
         draw.close();
     }
-    draw.build().map_err(bad_profile)
+    let profile = draw.build().map_err(bad_profile)?;
+    // Heartwood tells holes from outlines by what lies in what, so it would make a loop
+    // beside the outline into a second lump. The drawing calls that loop a hole.
+    if profile.wires().filter(|(_, hole)| !hole).count() != 1 {
+        return Err(Refusal::invalid("a hole of the profile does not lie in its outline"));
+    }
+    Ok(profile)
 }
 
 pub fn make(p: &Primitive) -> Result<Body, Refusal> {

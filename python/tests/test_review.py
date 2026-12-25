@@ -26,16 +26,10 @@ def refused(action):
 
 
 class Copies(unittest.TestCase):
-    @unittest.expectedFailure
     def test_a_pickle_is_not_another_body_in_another_process(self):
-        """A pickle holds only the number of the handle. In another process, such as a
-        worker of `multiprocessing`, that number stands for whatever has it there: this
-        cube of 125 mm3 arrives as a block of another size, without an error."""
-        cube = hw.block(5, 5, 5)
-        try:
-            data = pickle.dumps(cube)
-        except TypeError:
-            return  # That is what the package should do as long as it cannot do better.
+        """The number of a handle stands for something else in another process, such as a
+        worker of `multiprocessing`. So a pickle holds the body itself."""
+        data = pickle.dumps(hw.block(5, 5, 5))
         code = (
             "import sys, pickle\n"
             f"sys.path.insert(0, {PACKAGE!r})\n"
@@ -48,10 +42,8 @@ class Copies(unittest.TestCase):
         )
         self.assertAlmostEqual(float(run.stdout), 125)
 
-    @unittest.expectedFailure
     def test_a_copy_does_not_take_the_original_with_it(self):
-        """`copy.copy` gives two objects with one handle, and the first that goes frees
-        it for both. Only `Body` has a `__copy__`."""
+        """Two objects with one handle would release it twice."""
         cube = hw.block(1, 2, 3)
         things = {
             "mesh": (cube.mesh(), lambda x: x.volume),
@@ -73,9 +65,7 @@ class Copies(unittest.TestCase):
         finally:
             sys.unraisablehook = hook
 
-    @unittest.expectedFailure
     def test_copies_of_one_body_keep_their_names(self):
-        """Both come back as "left", because they share a solid with that name."""
         one = hw.block(1, 1, 1)
         data = hw.to_bytes([one, one.translate(5, 0, 0)], "step", names=["left", "right"])
         self.assertEqual(hw.from_bytes(data).names, ["left", "right"])
@@ -96,7 +86,7 @@ class Files(unittest.TestCase):
         body = file.bodies[0]
         body.check()
         for axis in ((1, 0, 0), (0, 1, 0), (0, 0, 1)):
-            origin = tuple(c - 100 * d for c, d in zip((5, 5, 5), axis, strict=True))
+            origin = tuple(c - 100 * d for c, d in zip((5, 5, 5), axis))
             hits = body.raycast(origin, axis)
             self.assertEqual([h.enters for h in hits], [True, False])
 
@@ -130,11 +120,9 @@ class Files(unittest.TestCase):
 
         self.assertEqual(self.in_threads(work), [])
 
-    @unittest.expectedFailure
     def test_threads_share_an_import(self):
-        """`_Bodies` keeps bodies in a `WeakValueDictionary`. Python calls `__del__`
-        before it clears weak references, and `hw_free` lets other threads run. One of
-        them then finds the body whose handle is already gone: "the body is null"."""
+        """An import remembers its bodies for as long as somebody uses them. One thread may
+        ask for a body in the moment when another one lets go of it."""
         file = hw.from_bytes(hw.block(1, 2, 3).to_bytes("step"))
 
         def work(k):
