@@ -1005,3 +1005,35 @@ fn small_free_form_balls_in_the_middle_of_large_hollows() {
         }
     }
 }
+
+/// A block above a wavy bottom, 10 long and 1 wide. Its height at `t`, from 0 to 1 along
+/// it, is `9.504 t - 7200 q` with `q = w^3 / 6 + 3 w^2 / 64` and `w = t^2 - t`.
+///
+/// The derivative of `q` is `t (t - 1/4) (t - 1/2) (t - 3/4) (t - 1)`, so the long edges
+/// have one and the same tangent at their start, middle and end. The lowest place is at
+/// `t = 0.2` and has the height -1.824.
+fn wavy_block() -> Body {
+    // The powers of t from 0 to 6, and the control points for them.
+    let q = [0.0, 0.0, 3.0 / 64.0, -1.0 / 6.0 - 3.0 / 32.0, 0.5 + 3.0 / 64.0, -0.5, 1.0 / 6.0];
+    let choose = |n: usize, k: usize| (0..k).fold(1.0, |c, i| c * (n - i) as f64 / (i + 1) as f64);
+    let height = |i: usize| -> f64 {
+        let power = |k: usize| -7200.0 * q[k] + if k == 1 { 9.504 } else { 0.0 };
+        (0..=i).map(|k| power(k) * choose(i, k) / choose(6, k)).sum()
+    };
+    let points = (0..14).map(|k| vec3((k % 7) as f64 / 0.6, (k / 7) as f64, height(k % 7)));
+    let knots = [[0.0; 7], [1.0; 7]].concat();
+    let ends = vec![0.0, 0.0, 1.0, 1.0];
+    let bottom = NurbsSurface::new(6, 1, knots, ends, points.collect(), None).unwrap();
+    extrude_surface(&bottom, vec3(0.0, 0.0, 30.0)).unwrap()
+}
+
+#[test]
+fn edges_that_turn_to_and_fro() {
+    for big in [3.0, 20.0, 300.0] {
+        // A rod along the block, beside its edge and 1 below its lowest place.
+        let low = -2.824 - big;
+        let rod = cylinder(&along(vec3(-5.0, -0.5, low), Vec3::X), big, 20.0);
+        let want = f64::hypot(0.5, -1.824 - low) - big;
+        far_by(&wavy_block(), &to_nurbs(&rod).unwrap(), want, &format!("rod {big}"));
+    }
+}

@@ -383,16 +383,27 @@ impl NurbsCurve {
     /// A box around the part of the curve between `t0` and `t1`, from the
     /// control points of that part.
     pub fn bbox(&self, t0: f64, t1: f64) -> Aabb {
-        let (t0, t1) = (t0.min(t1), t0.max(t1));
+        let (a, b) = self.domain();
+        if (t1 - t0).abs() >= b - a {
+            return self.bounds;
+        }
+        let ((x0, x1), rest) = self.ranges(t0.min(t1), t0.max(t1));
+        let first = self.part_box(x0, x1);
+        rest.map_or(first, |(x0, x1)| first.union(self.part_box(x0, x1)))
+    }
+
+    /// The part between `t0` and `t1` as one range within the domain, or as two when it
+    /// runs over the seam of a closed curve.
+    pub(super) fn ranges(&self, t0: f64, t1: f64) -> ((f64, f64), Option<(f64, f64)>) {
         let (a, b) = self.domain();
         if t1 - t0 >= b - a {
-            return self.bounds;
+            return ((a, b), None);
         }
         let (s0, s1) = (self.axis.confine(t0), self.axis.confine(t1));
         if self.axis.closed && (s1 < s0 || (s1 == s0 && t1 > t0)) {
-            return self.part_box(s0, b).union(self.part_box(a, s1));
+            return ((s0, b), Some((a, s1)));
         }
-        self.part_box(s0, s1)
+        ((s0, s1), None)
     }
 
     fn part_box(&self, t0: f64, t1: f64) -> Aabb {
@@ -407,12 +418,18 @@ impl NurbsCurve {
                 out = out.union(self.boxes[k]);
                 continue;
             }
-            let mut net = [[0.0; 4]; super::MAX_DEGREE + 1];
-            net[..m].copy_from_slice(&self.beziers[k * m..(k + 1) * m]);
-            basis::clip(&mut net[..m], 0, 1, m - 1, x0, x1);
-            out = out.union(hull_box(&net[..m]));
+            out = out.union(hull_box(&self.clipped(k, x0, x1)[..m]));
         }
         out
+    }
+
+    /// The control points of a part of one Bezier piece, whose range is from 0 to 1.
+    pub(super) fn clipped(&self, k: usize, x0: f64, x1: f64) -> [Hom; super::MAX_DEGREE + 1] {
+        let m = self.axis.degree + 1;
+        let mut net = [[0.0; 4]; super::MAX_DEGREE + 1];
+        net[..m].copy_from_slice(&self.beziers[k * m..(k + 1) * m]);
+        basis::clip(&mut net[..m], 0, 1, m - 1, x0, x1);
+        net
     }
 
     pub fn transformed(&self, t: &Transform) -> Self {

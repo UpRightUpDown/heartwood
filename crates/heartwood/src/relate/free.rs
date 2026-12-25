@@ -11,7 +11,7 @@ use super::smooth::{self, Gap, Grid, M, N, Settled, Value, settle};
 use crate::geom::free::Cell;
 use crate::geom::{Free, Surface};
 use crate::math::poly::{Params as Turns, turning_points_of};
-use crate::math::{Aabb, Frame, Point, Vec2, Vec3, angle_diff, asin, sq, vec::vec2};
+use crate::math::{Aabb, Frame, Point, Vec2, Vec3, angle_diff, asin, sin, sq, vec::vec2};
 use crate::topo::EdgeGeom;
 use smallvec::{SmallVec, smallvec};
 use std::cell::Cell as Limit;
@@ -28,6 +28,30 @@ pub(crate) struct Part<'a> {
 }
 
 type Cells<'a> = SmallVec<[(f64, &'a Cell); 16]>;
+
+/// A piece of an edge.
+struct Piece {
+    bb: Aabb,
+    ends: [Point; 2],
+    /// All its tangents are this close to one direction.
+    turn: f64,
+}
+
+impl Piece {
+    /// How far it reaches along a direction, at most.
+    fn reach(&self, w: Vec3) -> (f64, f64) {
+        let (m, h) = (self.bb.center().dot(w), 0.5 * self.bb.size().dot(w.abs()));
+        let [p, q] = self.ends;
+        // A curve that keeps to its direction is as close as this to the line between its
+        // ends.
+        let bulge = if self.turn < 1.0 { p.dist(q) * 2.0 * self.turn } else { f64::INFINITY };
+        let (x, y) = (p.dot(w), q.dot(w));
+        ((m - h).max(x.min(y) - bulge), (m + h).min(x.max(y) + bulge))
+    }
+}
+
+/// An edge is cut into pieces that turn less than this, as the cells of a surface are.
+const BENT: f64 = 0.4;
 
 /// Differences in direction that are left over from rounding.
 const SLACK: f64 = 1e-6;
@@ -131,6 +155,24 @@ impl<'a> Part<'a> {
         (first.0 != 0 && at.iter().all(|a| side(a).0 == first.0))
             || (first.1 != 0 && at.iter().all(|a| side(a).1 == first.1))
             || (!self.s.poles().is_empty() && at.iter().all(|&a| self.in_pole(self.s.eval(a))))
+    }
+
+    /// Whether no normal of a cell reaches from the cell to a piece of an edge, within a
+    /// distance whose square is `limit`.
+    ///
+    /// The normals are within the spread of the cell from its axis, so along them the way
+    /// to the side is a part of the distance.
+    fn aside(&self, c: &Cell, piece: &Piece, limit: f64) -> bool {
+        let at = middle(c);
+        let (_, du, dv) = self.s.surface().d1(at.x, at.y);
+        // Away from the borders of the cell, which run along its parameters.
+        let ways = [du, dv].map(|d| c.axis.cross(d).try_unit());
+        let [Some(a), Some(b)] = ways else { return false };
+        let slack = SLACK * c.bbox.diagonal() + sin(c.spread.min(0.5 * PI)) * limit.max(0.0).sqrt();
+        let apart = |x: (f64, f64), y: (f64, f64)| x.0 > y.1 + slack || x.1 < y.0 - slack;
+        let mine = [a, b].map(|w| piece.reach(w));
+        let ruled_out = |cell: [(f64, f64); 2]| apart(mine[0], cell[0]) || apart(mine[1], cell[1]);
+        ruled_out([a, b].map(|w| c.slab_along(w))) || ruled_out(self.s.reach(c, [a, b]))
     }
 
     /// The part of a cell in the ranges that hold the face. What is beyond them can be
@@ -239,21 +281,22 @@ impl<'a> Part<'a> {
         while let Some((t0, t1)) = todo.pop() {
             let bb = g.curve.bbox(t0, t1);
             let m = 0.5 * (t0 + t1);
-            let way = g.curve.tangent(m);
-            let turn = [t0, t1].map(|t| g.curve.tangent(t).angle(way));
-            let turn = 1.5 * turn[0].max(turn[1]);
+            let (way, turn) = g.curve.tangent_cone(t0, t1).unwrap_or((Vec3::X, 0.5 * PI));
             let cells = self.cells(|c| {
                 let d = c.bbox.gap2(&bb);
                 // Square to the normal, up to how far both of them turn.
                 let square = between_lines(way, c.axis) + turn + c.spread + SLACK >= 0.5 * PI;
                 (d <= limit.get() && square && points_at(c, &bb)).then_some(d)
             });
-            // A long piece passes many cells, and says little about where it does.
+            // A long piece passes many cells, and says little about where it does. The same
+            // holds for one that turns far.
             let size = cells.iter().map(|c| c.1.bbox.diagonal()).fold(0.0, f64::max);
-            if !cells.is_empty() && bb.diagonal() > 2.0 * size && t1 - t0 > 1e-3 * (g.t1 - g.t0) {
+            let long = bb.diagonal() > 2.0 * size || turn > BENT;
+            if !cells.is_empty() && long && t1 - t0 > 1e-3 * (g.t1 - g.t0) {
                 todo.extend([(m, t1), (t0, m)]);
                 continue;
             }
+            let piece = Piece { bb, ends: [t0, t1].map(|t| g.curve.eval(t)), turn };
             for (d, c) in cells {
                 if d > limit.get() {
                     break;
@@ -262,9 +305,11 @@ impl<'a> Part<'a> {
                 // to them.
                 let foot = |t: f64| self.near(g.curve.eval(t), middle(c));
                 let gap = |t: f64| self.gap(g.curve.eval(t), foot(t));
+                if self.aside(c, &piece, limit.get()) {
+                    continue;
+                }
                 let least = gap(m).abs() - bb.diagonal();
-                let far = least > 0.0 && sq(least) > limit.get();
-                if far || self.beyond(&[t0, m, t1].map(foot), self.window(c)) {
+                if least > 0.0 && sq(least) > limit.get() {
                     continue;
                 }
                 let mut turns = Turns::new();

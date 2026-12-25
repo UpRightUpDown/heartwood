@@ -658,6 +658,16 @@ impl Free {
         c.halves.get_or_init(|| self.split(c).map(Box::new)).as_deref()
     }
 
+    /// How far a cell reaches along each of some directions.
+    pub(crate) fn reach<const K: usize>(&self, c: &Cell, ways: [Vec3; K]) -> [(f64, f64); K] {
+        let Part::Patch(i, j, x, y, _) = c.part else { return ways.map(|w| c.slab_along(w)) };
+        let net = self.s.part(i, j, x, y);
+        ways.map(|w| {
+            let at = net.iter().map(|h| self::at(h).dot(w));
+            at.fold((f64::INFINITY, f64::NEG_INFINITY), |s, h| (s.0.min(h), s.1.max(h)))
+        })
+    }
+
     /// A block of patches, down to its single patches.
     fn block(&self, i: (usize, usize), j: (usize, usize)) -> Cell {
         let (bu, bv) = self.s.breaks();
@@ -750,7 +760,7 @@ impl Free {
 
 impl Cell {
     /// How far the box of the cell reaches along another direction.
-    fn slab_along(&self, axis: Vec3) -> (f64, f64) {
+    pub(crate) fn slab_along(&self, axis: Vec3) -> (f64, f64) {
         let (m, h) = (self.bbox.center().dot(axis), 0.5 * self.bbox.size().dot(axis.abs()));
         (m - h, m + h)
     }
