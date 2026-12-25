@@ -253,3 +253,31 @@ pub(super) fn split(like: &NurbsCurve, row: &[Hom]) -> Result<Vec<Vec<Hom>>, Nur
     let c = NurbsCurve::from_homogeneous(like.degree(), like.knots().to_vec(), row.to_vec())?;
     Ok(c.spans().map(|s| s.points.to_vec()).collect())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::math::vec::vec3;
+
+    /// Around a closed curve, the speeds have to come back to what they were. With one
+    /// piece there is nothing to change about that.
+    #[test]
+    fn a_ring_with_an_uneven_seam_has_no_even_form() {
+        let ring = |first: f64, last: f64| {
+            let points = [
+                vec3(0.0, 0.0, 0.0),
+                vec3(first, 0.0, 0.0),
+                vec3(3.0, 4.0, 0.0),
+                vec3(-3.0, 4.0, 0.0),
+                vec3(-last, 0.0, 0.0),
+                vec3(0.0, 0.0, 0.0),
+            ];
+            let knots = [vec![0.0; 6], vec![1.0; 6]].concat();
+            NurbsCurve::new(5, knots, points.to_vec(), None).unwrap()
+        };
+        assert!(evened(&ring(1.0, 1.0), true).is_some());
+        assert!(evened(&ring(1.0, 1.5), false).is_some());
+        assert!(evened(&ring(1.0, 1.5), true).is_none());
+        assert!(evened(&ring(1.0, 1.0 + 1e-6), true).is_none());
+    }
+}

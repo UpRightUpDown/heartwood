@@ -72,17 +72,12 @@ impl Leg {
     }
 }
 
-/// The pairs of stretches that may still meet, for a profile inside of the
-/// rectangle with these corners. Nothing if not even neighbours are settled.
-pub(super) fn unsettled(
-    all: &[&Stretch],
-    corners: &[Vec2; 4],
-    closed: bool,
-) -> Option<Vec<[usize; 2]>> {
-    let n = all.len();
-    let legs: Vec<Leg> = all.iter().map(|s| Leg::new(s, corners)).collect();
+/// How many legs after it each leg is settled with. In such a run, all of the profile moves
+/// ahead of the plane of every section that it was in. Nothing if not even neighbours are
+/// settled.
+fn runs(legs: &[Leg], closed: bool) -> Option<Vec<usize>> {
+    let n = legs.len();
     let limit = FRAC_PI_2 - asin(STEEPEST);
-    // How many legs after it a leg is settled with.
     let mut runs: Vec<usize> = Vec::with_capacity(n);
     for (i, a) in legs.iter().enumerate() {
         let left = if closed { n } else { n - i };
@@ -98,6 +93,19 @@ pub(super) fn unsettled(
         }
         runs.push(run - 1);
     }
+    Some(runs)
+}
+
+/// The pairs of stretches that may still meet, for a profile inside of the
+/// rectangle with these corners. Nothing if not even neighbours are settled.
+pub(super) fn unsettled(
+    all: &[&Stretch],
+    corners: &[Vec2; 4],
+    closed: bool,
+) -> Option<Vec<[usize; 2]>> {
+    let n = all.len();
+    let legs: Vec<Leg> = all.iter().map(|s| Leg::new(s, corners)).collect();
+    let runs = runs(&legs, closed)?;
     let boxes: Vec<Aabb> = legs.iter().map(|l| l.bbox).collect();
     let mut open = Vec::new();
     // Pairs next to each other are often parted by the same plane.
@@ -122,10 +130,13 @@ pub(super) fn unsettled(
 
 #[cfg(test)]
 mod tests {
+    use super::super::bern::Way;
     use super::super::motion::{Screw, Stand};
     use super::*;
     use crate::audit::Rng;
+    use crate::math::sin_cos;
     use crate::math::vec::{vec2, vec3};
+    use smallvec::SmallVec;
     use std::f64::consts::TAU;
 
     fn rectangle(x: f64, y: f64) -> [Vec2; 4] {
@@ -182,6 +193,74 @@ mod tests {
             }
         }
         assert!(settled > 50, "{settled}");
+    }
+
+    /// Stretches one after the other whose planes and speeds change as they like.
+    fn any_stretches(rng: &mut Rng, n: usize) -> Vec<Stretch> {
+        let mut r = |a: f64, b: f64| a + (b - a) * rng.unit();
+        let bend = libm::pow(10.0, r(-1.5, 0.0));
+        // Most ways go off to one side, as far as they may.
+        let (lean, side) = (r(0.2, 1.6), r(0.0, TAU));
+        let mut from = [Vec3::ZERO, Vec3::X, Vec3::Y];
+        (0..n)
+            .map(|_| {
+                let ways = [0, 1, 2].map(|k| {
+                    let steps = (0..4).map(|i| match (i, k) {
+                        (0, _) => Vec3::ZERO,
+                        (_, 0) => {
+                            let (s, c) = sin_cos(r(0.5 * lean, lean));
+                            let (sn, cs) = sin_cos(side + r(-0.5, 0.5));
+                            vec3(s * cs, s * sn, c) * libm::pow(10.0, r(-3.0, 0.0))
+                        }
+                        _ => vec3(r(-1.0, 1.0), r(-1.0, 1.0), r(-1.0, 1.0)) * (0.3 * bend),
+                    });
+                    let mut at = from[k];
+                    let way = steps.map(|d| {
+                        at += d;
+                        at
+                    });
+                    let way = Way(way.collect());
+                    from[k] = way.0[3];
+                    way
+                });
+                let [o, a, b] = ways;
+                Stretch { o, a, b, w: SmallVec::from_elem(1.0, 4), long: 1.0 }
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_run_moves_ahead_of_all_its_sections() {
+        let mut rng = Rng::new(6);
+        let (mut settled, mut long) = (0, 0);
+        for case in 0..3000 {
+            let all = any_stretches(&mut rng, 3);
+            let mut r = |a: f64, b: f64| a + (b - a) * rng.unit();
+            let corners = rectangle(r(0.001, 0.05), r(0.001, 0.05));
+            let legs: Vec<Leg> = all.iter().map(|s| Leg::new(s, &corners)).collect();
+            let Some(runs) = runs(&legs, false) else { continue };
+            settled += 1;
+            long += usize::from(runs[0] == 2);
+            for (i, run) in runs.iter().enumerate() {
+                for j in i..=i + run {
+                    for _ in 0..30 {
+                        // The ends count most.
+                        let mut any = || r(-0.3, 1.3).clamp(0.0, 1.0);
+                        let (mut t, mut u) = (any(), any());
+                        if i == j && t > u {
+                            (t, u) = (u, t);
+                        }
+                        let n = all[i].a.at(t).cross(all[i].b.at(t));
+                        let from = place(&all[i], t, Vec2::default());
+                        for c in corners {
+                            let up = (place(&all[j], u, c) - from).dot(n);
+                            assert!(up > -1e-12, "{case}: {i} at {t}, {j} at {u}: {up}");
+                        }
+                    }
+                }
+            }
+        }
+        assert!(settled > 500 && long > 100, "{settled} {long}");
     }
 
     #[test]

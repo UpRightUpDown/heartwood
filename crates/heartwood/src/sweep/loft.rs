@@ -416,6 +416,8 @@ impl Plan {
         for (k, s) in strips.iter().enumerate() {
             let pieces = along.pieces(&s.rows);
             let least = s.rows.iter().flatten().map(|h| h[3]).fold(f64::INFINITY, f64::min);
+            // Weights below zero show when the wall is cut up. But with one that is almost
+            // zero, the wall already gets far away from its sections.
             if pieces.iter().flatten().flatten().any(|h| !(h[3] > 0.1 * least)) {
                 return Err(self.uneven(0));
             }

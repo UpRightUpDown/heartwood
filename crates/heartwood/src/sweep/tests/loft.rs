@@ -377,6 +377,43 @@ fn sections_with_different_corners() {
     sound(&b, [b.face_count(), b.edge_count(), 32]);
 }
 
+/// Between sections whose weights differ much, those of the wall could get below zero.
+#[test]
+fn a_smooth_loft_needs_even_weights() {
+    let section = |z: f64, w: f64| {
+        let points = vec![vec3(4.0, 1.0, 0.0), vec3(2.0, 3.0, 0.0), vec3(0.0, 1.0, 0.0)];
+        let knots = vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0];
+        let top = NurbsCurve::new(2, knots, points, Some(vec![1.0, w, 1.0])).unwrap();
+        let mut d = at(z);
+        d.move_to((0.0, 0.0)).line_to((4.0, 0.0)).line_to((4.0, 1.0)).curve_to(&top).close();
+        d.build().unwrap()
+    };
+    let go = |w: [f64; 6]| {
+        let mut l = Loft::new();
+        for (i, w) in w.into_iter().enumerate() {
+            l.profile(&section(i as f64, w));
+        }
+        l.build()
+    };
+    assert!(go([3.0, 3.0, 2.0, 2.0, 3.0, 3.0]).is_ok_and(|b| whole(&b)));
+    // Close to the limit, the walls that are made stay away from a weight of zero.
+    let mut made = 0;
+    for w in (0..160).map(|i| 0.2 + 0.005 * f64::from(i)) {
+        let Ok(b) = go([3.0, 3.0, w, w, 3.0, 3.0]) else { continue };
+        made += 1;
+        for (_, f) in b.faces() {
+            let Some(free) = f.surface.free() else { continue };
+            let pieces = free.surface().patches();
+            let least =
+                pieces.flat_map(|p| p.points.to_vec()).fold(f64::INFINITY, |m, h| m.min(h[3]));
+            assert!(least > 0.09 * w, "{least} between weights of {w}");
+        }
+    }
+    assert!(made > 20 && made < 160, "{made}");
+    let bad = go([3.0, 3.0, 0.02, 0.02, 3.0, 3.0]);
+    assert!(matches!(bad, Err(SweepError::Loft(LoftError::Uneven(_)))), "{:?}", bad.err());
+}
+
 #[test]
 fn lofts_that_cannot_be_made() {
     use LoftError::*;

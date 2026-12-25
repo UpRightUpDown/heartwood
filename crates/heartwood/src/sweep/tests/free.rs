@@ -569,3 +569,28 @@ fn booleans_of_free_form_extrusions() {
         combine_with_everything(&b);
     }
 }
+
+/// Two curves that stay just a little farther than the tolerance from each other for a long
+/// way. It takes more steps than there may be to show that.
+#[test]
+fn curves_that_are_almost_too_close_are_not_accepted() {
+    let two = |gap: f64| {
+        let arc = |y: f64, ends: [f64; 2]| {
+            let middle = vec3(0.0, y - 2e-3, 0.0);
+            let points = [vec3(ends[0], y + 2e-3, 0.0), middle, vec3(ends[1], y + 2e-3, 0.0)];
+            let knots = vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0];
+            NurbsCurve::new(2, knots, points.to_vec(), None).unwrap()
+        };
+        let mut d = Profile::on(Frame::WORLD);
+        d.move_to((-2.0, -1.0)).line_to((2.0, -1.0)).line_to((2.0, 2e-3));
+        d.curve_to(&arc(0.0, [2.0, -2.0])).close();
+        d.move_to((-2.0, gap + 2e-3)).curve_to(&arc(gap, [-2.0, 2.0]));
+        d.line_to((2.0, 1.0)).line_to((-2.0, 1.0)).close();
+        d.build().map(|_| ())
+    };
+    assert_eq!(two(1.5 * crate::TOL), Ok(()));
+    let close = two(crate::TOL * (1.0 + 2.5e-6));
+    assert!(matches!(close, Err(ProfileError::NotProved(..))), "{close:?}");
+    let touch = two(0.5 * crate::TOL);
+    assert!(matches!(touch, Err(ProfileError::Contact(..))), "{touch:?}");
+}

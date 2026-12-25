@@ -61,7 +61,7 @@ pub(super) struct Sheet {
 }
 
 /// Control points of one polynomial or rational piece, `u` running fastest.
-#[derive(Clone)]
+#[derive(Clone, Debug)]
 pub(super) struct Patch {
     pub tag: Tag,
     pub degree: [usize; 2],
@@ -742,4 +742,131 @@ fn beyond(c: &Cell, lid: &Lid) -> bool {
     let far = c.pts.iter().map(|p| p.dist(mid)).fold(0.0, f64::max);
     let at = f.to_local(mid);
     contact::distance(lid.segs, lid.wires, vec2(at.x, at.y)) > far + TOL
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::profile::Profile;
+    use super::*;
+    use crate::audit::Rng;
+    use crate::math::vec::vec3;
+
+    fn at(p: &Patch, u: f64, v: f64) -> Point {
+        let base = |n: usize, k: usize, x: f64| {
+            let choose = (0..k).fold(1.0, |c, i| c * (n - i) as f64 / (i + 1) as f64);
+            (0..n).fold(choose, |c, i| c * if i < k { x } else { 1.0 - x })
+        };
+        let [m, n] = p.degree;
+        let mut sum = [0.0; 4];
+        for (i, h) in p.net.iter().enumerate() {
+            let w = base(m, i % (m + 1), u) * base(n, i / (m + 1), v);
+            (0..4).for_each(|c| sum[c] += w * h[c]);
+        }
+        place(&sum)
+    }
+
+    fn cell(p: &Patch) -> Cell {
+        let size = bounds(std::iter::once(p)).diagonal();
+        Cell::new(p.clone(), 0, [false; 2], size, false)
+    }
+
+    /// A patch over a sheared grid with uneven weights.
+    fn any_patch(rng: &mut Rng) -> Patch {
+        let degree = [1 + (3.0 * rng.unit()) as usize, 1 + (3.0 * rng.unit()) as usize];
+        let mut r = |a: f64, b: f64| a + (b - a) * rng.unit();
+        let (rough, shear, heavy) = (r(0.0, 0.5), r(-2.0, 2.0), r(0.0, 1.0));
+        let long = libm::pow(10.0, r(-1.0, 1.0));
+        let mut net = Vec::new();
+        for j in 0..=degree[V] {
+            for i in 0..=degree[U] {
+                let mut d = || r(-rough, rough);
+                let p = vec3(i as f64 + shear * j as f64 + d(), j as f64 * long + d(), d());
+                let w = libm::pow(10.0, r(-heavy, heavy));
+                net.push([p.x * w, p.y * w, p.z * w, w]);
+            }
+        }
+        Patch { tag: Tag { column: 0, layer: 0 }, degree, net }
+    }
+
+    #[test]
+    fn ways_along_patches_that_are_ahead_turn_one_way() {
+        let mut rng = Rng::new(31);
+        let mut settled = [0; 3];
+        for case in 0..60_000 {
+            let p = any_patch(&mut rng);
+            // One patch, or two beside each other.
+            let two = match case % 3 {
+                0 => vec![p],
+                k => halved(&p, k - 1).to_vec(),
+            };
+            let cells: Vec<Cell> = two.iter().map(cell).collect();
+            if !ahead(&cells.iter().collect::<Vec<_>>()) {
+                continue;
+            }
+            settled[case % 3] += 1;
+            let up = |c: &Cell| c.cones[U].axis.cross(c.cones[V].axis).unit();
+            let z = sum(cells.iter().map(up)).unit();
+            for _ in 0..20 {
+                // The ends of a patch count most.
+                let mut any = || (1.4 * rng.unit() - 0.2).clamp(0.0, 1.0);
+                let [u0, u1, u, v0, v1, v] = [any(), any(), any(), any(), any(), any()];
+                let [p, q] = [any(), any()].map(|x| &two[(x * two.len() as f64 * 0.99) as usize]);
+                let (d, e) = (at(p, u1, v) - at(p, u0, v), at(q, u, v1) - at(q, u, v0));
+                let turn = d.cross(e).dot(z) * (u1 - u0).signum() * (v1 - v0).signum();
+                assert!(turn > -1e-12, "{case}: {turn} for {p:?} and {q:?}");
+            }
+        }
+        assert!(settled.iter().all(|&n| n > 500), "{settled:?}");
+    }
+
+    #[test]
+    fn a_cell_beyond_an_end_is_clear_of_it() {
+        let mut rng = Rng::new(32);
+        let mut d = Profile::on(Frame::WORLD);
+        d.rectangle((-2.0, -1.0), (2.0, 1.0)).circle((1.0, 0.0), 0.5);
+        let end = d.build().unwrap();
+        let lid =
+            Lid { plane: Frame::WORLD, segs: &end.segs, wires: &end.wires, touch: [false; 2] };
+        // The distance from a plate with a hole.
+        let clear = |p: Point| {
+            let out = vec2((p.x.abs() - 2.0).max(0.0), (p.y.abs() - 1.0).max(0.0)).norm();
+            let hole = 0.5 - vec2(p.x - 1.0, p.y).norm();
+            vec2(out.max(hole).max(0.0), p.z).norm()
+        };
+        let mut through = 0;
+        for case in 0..20_000 {
+            let mut p = any_patch(&mut rng);
+            let mut r = |a: f64, b: f64| a + (b - a) * rng.unit();
+            let size = libm::pow(10.0, r(-2.0, -0.3));
+            let x = vec3(r(-1.0, 1.0), r(-1.0, 1.0), r(-1.0, 1.0)).unit();
+            let f = Frame::from_z(vec3(r(-2.5, 2.5), r(-1.5, 1.5), r(-0.1, 0.1)), x);
+            for h in &mut p.net {
+                let q = f.to_world(place(h) * size);
+                *h = [q.x * h[3], q.y * h[3], q.z * h[3], h[3]];
+            }
+            let c = cell(&p);
+            if !beyond(&c, &lid) {
+                continue;
+            }
+            through += usize::from(c.bbox.min.z < -TOL && c.bbox.max.z > TOL);
+            // Along lines over the patch, and where these go through the plane.
+            for i in 0..=8 {
+                for j in 0..16 {
+                    let (k, x, y) = (f64::from(i) / 8.0, f64::from(j / 2), f64::from(j / 2 + 1));
+                    let on =
+                        |x: f64| if j % 2 == 0 { at(&p, k, x / 8.0) } else { at(&p, x / 8.0, k) };
+                    let (mut x, mut y) = (x, y);
+                    if on(x).z * on(y).z < 0.0 {
+                        for _ in 0..60 {
+                            let mid = 0.5 * (x + y);
+                            (x, y) = if on(x).z * on(mid).z < 0.0 { (x, mid) } else { (mid, y) };
+                        }
+                    }
+                    let q = on(x);
+                    assert!(clear(q) > TOL, "{case}: {q:?} is on the end, {p:?}");
+                }
+            }
+        }
+        assert!(through > 1000, "{through}");
+    }
 }

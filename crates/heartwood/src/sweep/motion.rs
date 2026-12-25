@@ -358,6 +358,33 @@ fn jet(net: &[Hom], x: f64) -> Jet {
     Jet { p, t, speed, dt: (dd - t * t.dot(dd)) / speed }
 }
 
+/// What the bounds on a motion need to know about its piece of a curve.
+struct Flow {
+    w: Poly,
+    /// Whether all weights are the same.
+    plain: bool,
+    light: f64,
+    run: Way,
+    /// The least speed along the chord.
+    slowest: f64,
+}
+
+impl Flow {
+    /// `None` when the piece bends too much to be followed as a whole.
+    fn new(net: &[Hom]) -> Option<Flow> {
+        let chord = (point(&net[net.len() - 1]) - point(&net[0])).try_unit()?;
+        let run = velocity(net);
+        let w: Poly = net.iter().map(|h| h[3]).collect();
+        let plain = w.iter().all(|&x| x == w[0]);
+        let (light, heavy) =
+            w.iter().fold((f64::INFINITY, 0.0f64), |r, &x| (r.0.min(x), r.1.max(x)));
+        let slowest = run.0.iter().map(|d| d.dot(chord)).fold(f64::INFINITY, f64::min);
+        let slowest = slowest / (heavy * heavy);
+        let forwards = slowest * light * light > 0.2 * run.size();
+        forwards.then_some(Flow { w, plain, light, run, slowest })
+    }
+}
+
 /// Length of a piece of a curve.
 pub(super) fn length(net: &[Hom]) -> f64 {
     let whole =
@@ -484,17 +511,7 @@ impl Law {
     fn piece(&self, net: &[Hom], long: f64, from: &Progress) -> Result<(Stretch, Progress), f64> {
         const FAR: f64 = f64::INFINITY;
         let fixed = matches!(self.turning, Turning::Fixed);
-        let chord = (point(&net[net.len() - 1]) - point(&net[0])).try_unit().ok_or(FAR)?;
-        let run = velocity(net);
-        let w: Poly = net.iter().map(|h| h[3]).collect();
-        let plain = w.iter().all(|&x| x == w[0]);
-        let (light, heavy) =
-            w.iter().fold((f64::INFINITY, 0.0f64), |r, &x| (r.0.min(x), r.1.max(x)));
-        let least = |p: &mut dyn Iterator<Item = f64>| p.fold(f64::INFINITY, f64::min);
-        let slowest = least(&mut run.0.iter().map(|d| d.dot(chord))) / (heavy * heavy);
-        if !(slowest * light * light > 0.2 * run.size()) {
-            return Err(FAR);
-        }
+        let flow = Flow::new(net).ok_or(FAR)?;
 
         // The section at the ends and at the four places between them, from one
         // to the next.
@@ -534,10 +551,9 @@ impl Law {
                 end = Progress { length: from.length + gone, t, x: x1.unit() };
             }
         }
-        let path = path_of(net);
         let s = Stretch {
-            o: if plain && net.len() <= DEGREE + 1 {
-                path.times(&[1.0 / w[0]]).raised(DEGREE)
+            o: if flow.plain && net.len() <= DEGREE + 1 {
+                path_of(net).times(&[1.0 / flow.w[0]]).raised(DEGREE)
             } else {
                 through(&o, slopes[0])
             },
@@ -546,16 +562,25 @@ impl Law {
             w: smallvec![1.0; DEGREE + 1],
             long,
         };
+        let off = self.off(net, &flow, from, &s, &through(&l, slopes[3]));
+        if off <= 1.0 { Ok((s, end)) } else { Err(off) }
+    }
 
+    /// How many times farther a motion along a piece of a curve is from the exact one
+    /// than it may be, or more. `gone` is the length of the way.
+    fn off(&self, net: &[Hom], flow: &Flow, from: &Progress, s: &Stretch, gone: &Way) -> f64 {
+        const FAR: f64 = f64::INFINITY;
+        let Flow { w, plain, light, run, slowest } = flow;
+        let fixed = matches!(self.turning, Turning::Fixed);
+        let least = |p: &mut dyn Iterator<Item = f64>| p.fold(f64::INFINITY, f64::min);
         // How far off the path is.
-        let error = s.o.times(&w).plus(-1.0, &path).size() / light;
+        let error = s.o.times(w).plus(-1.0, &path_of(net)).size() / light;
         // How far off the section is, for each unit of its reach: first its size
         // and its right angle.
-        let gone = through(&l, slopes[3]);
         let grown: Poly = gone.0.iter().map(|v| 1.0 + self.grow * (from.length + v.x)).collect();
         let small = least(&mut grown.iter().copied());
         if !(small > 0.0) {
-            return Err(FAR);
+            return FAR;
         }
         let area = mul(&grown, &grown);
         let bent = |v: &Way| size(&plus(&v.dot(v), -1.0, &area)) / (2.0 * small);
@@ -563,19 +588,19 @@ impl Law {
         // Then the angles with the path.
         let slow = slowest * light * light;
         if !fixed {
-            shape += (size(&s.a.dot(&run)) + size(&s.b.dot(&run))) / slow;
+            shape += (size(&s.a.dot(run)) + size(&s.b.dot(run))) / slow;
         }
         let rate: Poly = gone.slope(1.0).0.iter().map(|v| v.x).collect();
         if self.twist != 0.0 || self.grow != 0.0 {
             // The length of the path, from the square of its speed.
             let mut square = mul(&rate, &rate);
-            if !plain {
-                let w2 = mul(&w, &w);
+            if !*plain {
+                let w2 = mul(w, w);
                 square = mul(&square, &mul(&w2, &w2));
             } else {
                 square.iter_mut().for_each(|x| *x *= w[0] * w[0] * w[0] * w[0]);
             }
-            let off = size(&plus(&square, -1.0, &run.dot(&run))) / (slow * light * light);
+            let off = size(&plus(&square, -1.0, &run.dot(run))) / (slow * light * light);
             shape += off * (self.twist.abs() * size(&grown) + self.grow.abs());
         }
         // Last the turn about the path.
@@ -593,7 +618,7 @@ impl Law {
                 let wide = least(&mut run.0.iter().map(|d| up.cross(*d).dot(e)));
                 let flat = wide / (run.size() * up.norm());
                 if !(flat > 1e-3) {
-                    return Err(FAR);
+                    return FAR;
                 }
                 let tilt = s.a.times(&[c]).plus(-k, &s.b);
                 let tilt = tilt.0.iter().map(|v| v.dot(up).abs()).fold(0.0, f64::max);
@@ -605,8 +630,7 @@ impl Law {
         // The points of the path are rounded, and that turns a short piece by more
         // than a long one. Nothing can be closer than this.
         let noise = 64.0 * f64::EPSILON * self.far * (1.0 + self.reach / (slowest * steep));
-        let off = (error + self.reach * shape) / (self.tol + noise.min(1e-12 * self.far));
-        if off <= 1.0 { Ok((s, end)) } else { Err(off) }
+        (error + self.reach * shape) / (self.tol + noise.min(1e-12 * self.far))
     }
 
     /// How sharply the walls bend at the joint of two pieces, as an angle that is
@@ -644,4 +668,76 @@ pub(super) fn leads(net: &[Hom], d: Vec3) -> bool {
 /// The place of a frame, with the profile grown by `size`.
 pub(super) fn stand(f: &Frame, size: f64) -> Stand {
     Stand { o: f.o, a: f.x * size, b: f.y * size }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::audit::Rng;
+    use crate::math::vec::vec3;
+
+    /// The bound must also see an error that is only a turn about the path, and that has
+    /// gone again at both ends. No volume shows it.
+    #[test]
+    fn a_turn_about_the_path_counts_as_an_error() {
+        let mut rng = Rng::new(41);
+        let mut made = 0;
+        for case in 0..400 {
+            let mut r = |a: f64, b: f64| a + (b - a) * rng.unit();
+            let mut p = Vec3::ZERO;
+            let net: Vec<Hom> = (0..4)
+                .map(|_| {
+                    p += vec3(r(-0.1, 0.1), r(-0.1, 0.1), r(0.9, 1.1)) * 0.1;
+                    let w = if case % 2 == 0 { 1.0 } else { r(0.9, 1.1) };
+                    [p.x * w, p.y * w, p.z * w, w]
+                })
+                .collect();
+            let turning = match case % 3 {
+                0 => Turning::Upright(vec3(1.0, 0.2, 0.0)),
+                _ => Turning::Least,
+            };
+            let law = Law {
+                turning,
+                twist: if turning == Turning::Least { r(-1.0, 1.0) } else { 0.0 },
+                grow: r(-0.5, 0.5),
+                reach: r(0.1, 2.0),
+                tol: 1e-6,
+                far: 1.0,
+            };
+            let t = velocity(&net).0[0].unit();
+            let x = match turning {
+                Turning::Upright(up) => up.cross(t).unit(),
+                _ => Vec3::X.reject(t).unit(),
+            };
+            let from = Progress { length: 0.0, t, x };
+            let Ok((s, _)) = law.piece(&net, 1.0, &from) else { continue };
+            made += 1;
+            let flow = Flow::new(&net).unwrap();
+            // The length that is gone, as in `piece`.
+            let (mut l, mut speeds) = ([Vec3::ZERO; 6], [Vec3::ZERO; 2]);
+            let stops = [0.0, INNER[0], INNER[1], INNER[2], INNER[3], 1.0];
+            for (i, &x) in stops.iter().enumerate() {
+                let part = if x > 0.0 { length(&split(&net, x)[0]) } else { 0.0 };
+                l[i] = Vec3::X * part;
+            }
+            for (k, x) in [0.0, 1.0].into_iter().enumerate() {
+                speeds[k] = Vec3::X * jet(&net, x).speed;
+            }
+            let gone = through(&l, speeds);
+            let fine = law.off(&net, &flow, &from, &s, &gone);
+            assert!(fine <= 1.0 + 1e-6, "{case}: {fine}");
+            // A turn that grows to four times the tolerance in the middle.
+            let bump: Poly = smallvec![0.0, 0.0, 6.0, 0.0, 0.0];
+            let most = 4.0 * law.tol / law.reach / 2.25;
+            let bump: Poly = bump.iter().map(|x| x * most).collect();
+            let off = Stretch {
+                a: s.a.plus(1.0, &s.b.times(&bump)),
+                b: s.b.plus(-1.0, &s.a.times(&bump)),
+                ..s.clone()
+            };
+            let seen = law.off(&net, &flow, &from, &off, &gone);
+            assert!(seen > 3.0, "{case}: {seen} with {turning:?}");
+        }
+        assert!(made > 200, "{made}");
+    }
 }
