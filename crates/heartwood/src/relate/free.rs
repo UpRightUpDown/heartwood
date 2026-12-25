@@ -38,6 +38,11 @@ struct Piece {
 }
 
 impl Piece {
+    fn new(g: &EdgeGeom, t0: f64, t1: f64) -> Piece {
+        let turn = g.curve.tangent_cone(t0, t1).map_or(0.5 * PI, |c| c.1);
+        Piece { bb: g.curve.bbox(t0, t1), ends: [t0, t1].map(|t| g.curve.eval(t)), turn }
+    }
+
     /// How far it reaches along a direction, at most.
     fn reach(&self, w: Vec3) -> (f64, f64) {
         let (m, h) = (self.bb.center().dot(w), 0.5 * self.bb.size().dot(w.abs()));
@@ -157,12 +162,13 @@ impl<'a> Part<'a> {
             || (!self.s.poles().is_empty() && at.iter().all(|&a| self.in_pole(self.s.eval(a))))
     }
 
-    /// Whether no normal of a cell reaches from the cell to a piece of an edge, within a
-    /// distance whose square is `limit`.
+    /// Whether no normal of a cell reaches from the cell to another shape, within a
+    /// distance whose square is `limit`. `reach` tells how far the shape goes along a
+    /// direction, at most.
     ///
     /// The normals are within the spread of the cell from its axis, so along them the way
     /// to the side is a part of the distance.
-    fn aside(&self, c: &Cell, piece: &Piece, limit: f64) -> bool {
+    fn aside(&self, c: &Cell, reach: impl Fn(Vec3) -> (f64, f64), limit: f64) -> bool {
         let at = middle(c);
         let (_, du, dv) = self.s.surface().d1(at.x, at.y);
         // Away from the borders of the cell, which run along its parameters.
@@ -170,7 +176,7 @@ impl<'a> Part<'a> {
         let [Some(a), Some(b)] = ways else { return false };
         let slack = SLACK * c.bbox.diagonal() + sin(c.spread.min(0.5 * PI)) * limit.max(0.0).sqrt();
         let apart = |x: (f64, f64), y: (f64, f64)| x.0 > y.1 + slack || x.1 < y.0 - slack;
-        let mine = [a, b].map(|w| piece.reach(w));
+        let mine = [a, b].map(reach);
         let ruled_out = |cell: [(f64, f64); 2]| apart(mine[0], cell[0]) || apart(mine[1], cell[1]);
         ruled_out([a, b].map(|w| c.slab_along(w))) || ruled_out(self.s.reach(c, [a, b]))
     }
@@ -296,7 +302,7 @@ impl<'a> Part<'a> {
                 todo.extend([(m, t1), (t0, m)]);
                 continue;
             }
-            let piece = Piece { bb, ends: [t0, t1].map(|t| g.curve.eval(t)), turn };
+            let whole = Piece { bb, ends: [t0, t1].map(|t| g.curve.eval(t)), turn };
             for (d, c) in cells {
                 if d > limit.get() {
                     break;
@@ -305,19 +311,48 @@ impl<'a> Part<'a> {
                 // to them.
                 let foot = |t: f64| self.near(g.curve.eval(t), middle(c));
                 let gap = |t: f64| self.gap(g.curve.eval(t), foot(t));
-                if self.aside(c, &piece, limit.get()) {
-                    continue;
+                let mut near = |piece: &Piece, a: f64, b: f64| {
+                    let m = 0.5 * (a + b);
+                    if self.aside(c, |w| piece.reach(w), limit.get()) {
+                        return None;
+                    }
+                    // The other cells can be larger than this one.
+                    let size = piece.bb.diagonal();
+                    if size > 2.0 * c.bbox.diagonal() && b - a > 1e-6 * (g.t1 - g.t0) {
+                        return Some(m);
+                    }
+                    let least = gap(m).abs() - size;
+                    if least > 0.0 && sq(least) > limit.get() {
+                        return None;
+                    }
+                    let mut turns = Turns::new();
+                    turning_points_of(&gap, a, b, 0.1 * smooth::SAME, &mut turns);
+                    turns.extend([a, b]);
+                    turns.into_iter().for_each(|t| emit(t, foot(t)));
+                    None
+                };
+                let Some(m) = near(&whole, t0, t1) else { continue };
+                let mut parts: SmallVec<[(f64, f64); 16]> = smallvec![(m, t1), (t0, m)];
+                while let Some((a, b)) = parts.pop() {
+                    let piece = Piece::new(g, a, b);
+                    if piece.bb.gap2(&c.bbox) <= limit.get() {
+                        if let Some(m) = near(&piece, a, b) {
+                            parts.extend([(m, b), (a, m)]);
+                        }
+                    }
                 }
-                let least = gap(m).abs() - bb.diagonal();
-                if least > 0.0 && sq(least) > limit.get() {
-                    continue;
-                }
-                let mut turns = Turns::new();
-                turning_points_of(&gap, t0, t1, 0.1 * smooth::SAME, &mut turns);
-                turns.extend([t0, t1]);
-                turns.into_iter().for_each(|t| emit(t, foot(t)));
             }
         }
+    }
+
+    /// Whether a cell of this part and one of another part can hold two places with the
+    /// least distance between them.
+    fn faces(&self, c: &Cell, o: &Part, d: &Cell, limit: f64) -> bool {
+        c.bbox.gap2(&d.bbox) <= limit
+            && o.holds(d)
+            && between_lines(c.axis, d.axis) <= c.spread + d.spread + SLACK
+            && points_at(c, &d.bbox)
+            && points_at(d, &c.bbox)
     }
 
     /// Finds the places on this part, and on the part of another free-form surface,
@@ -340,13 +375,7 @@ impl<'a> Part<'a> {
             let mut near: SmallVec<[&Cell; 8]> = SmallVec::new();
             let mut more = others;
             while let Some(d) = more.pop() {
-                let gap = c.bbox.gap2(&d.bbox);
-                let faces = gap <= limit.get()
-                    && o.holds(d)
-                    && between_lines(c.axis, d.axis) <= c.spread + d.spread + SLACK
-                    && points_at(c, &d.bbox)
-                    && points_at(d, &c.bbox);
-                if !faces {
+                if !self.faces(c, o, d, limit.get()) {
                     continue;
                 }
                 match o.s.halves(d) {
@@ -374,40 +403,69 @@ impl<'a> Part<'a> {
             if gap > limit.get() {
                 break;
             }
-            // Only the places in this cell of the other surface. The others belong to
-            // the other cells.
-            let window = o.window(d);
-            let foot = |p: Point| o.near(p, middle(d));
-            let grid = |us: &[f64; M], vs: &[f64; M]| -> Option<Grid> {
-                let p = self.points(us, vs);
-                let at = p.map(|r| r.map(foot));
-                if o.beyond(at.as_flattened(), window) {
-                    return None;
+            // The closest places to a few points of a large cell say nothing about a small
+            // one on the other surface.
+            let large = |c: &Cell| c.bbox.diagonal() > 2.0 * d.bbox.diagonal();
+            if !large(c) {
+                out = out.and(self.near_cell(c, o, d, limit, emit));
+                continue;
+            }
+            let mut todo: SmallVec<[Cell; 4]> = smallvec![c.clone()];
+            while let Some(c) = todo.pop() {
+                let beside = |c: &Cell| o.aside(d, |w| c.slab_along(w), limit.get());
+                if !self.holds(&c) || !self.faces(&c, o, d, limit.get()) || beside(&c) {
+                    continue;
                 }
-                let gaps: Grid =
-                    std::array::from_fn(|i| std::array::from_fn(|j| o.gap(p[i][j], at[i][j])));
-                // The search for a closest place can jump from one part of the surface to
-                // another. In a small piece no sample matters whose closest place is well
-                // outside of the cell, or that is too far away.
-                let size = 1.2 * p[0][0].dist(p[N][N]).max(p[0][N].dist(p[N][0]));
-                let far = limit.get().max(0.0).sqrt() + size;
-                let wide = window.map(|w| (w.0, 1.5 * w.1));
-                let idle =
-                    |i: usize, j: usize| gaps[i][j].abs() > far || o.beyond(&[at[i][j]], wide);
-                let small = size <= 0.1 * d.bbox.diagonal();
-                (!small || (0..M * M).any(|k| !idle(k / M, k % M))).then_some(gaps)
-            };
-            let at = |u: f64, v: f64| {
-                let p = self.s.eval(vec2(u, v));
-                o.gap(p, foot(p))
-            };
-            let gap = Gap { grid: &grid, at: &at, value: Value::Signed };
-            out = out.and(settle(&gap, self.clip(c), limit, &mut |u, v| {
-                let uv = vec2(u, v);
-                emit(uv, foot(self.s.eval(uv)))
-            }));
+                match large(&c).then(|| self.s.cut(&c)).flatten() {
+                    Some(two) => todo.extend(two),
+                    None => out = out.and(self.near_cell(&c, o, d, limit, emit)),
+                }
+            }
         }
         out
+    }
+
+    /// The same for a cell of this part and one of the other part, which is not much
+    /// smaller.
+    fn near_cell(
+        &self,
+        c: &Cell,
+        o: &Part,
+        d: &Cell,
+        limit: &Limit<f64>,
+        emit: &mut dyn FnMut(Vec2, Vec2),
+    ) -> Settled {
+        // Only the places in this cell of the other surface. The others belong to the
+        // other cells.
+        let window = o.window(d);
+        let foot = |p: Point| o.near(p, middle(d));
+        let grid = |us: &[f64; M], vs: &[f64; M]| -> Option<Grid> {
+            let p = self.points(us, vs);
+            let at = p.map(|r| r.map(foot));
+            if o.beyond(at.as_flattened(), window) {
+                return None;
+            }
+            let gaps: Grid =
+                std::array::from_fn(|i| std::array::from_fn(|j| o.gap(p[i][j], at[i][j])));
+            // The search for a closest place can jump from one part of the surface to
+            // another. In a small piece no sample matters whose closest place is well
+            // outside of the cell, or that is too far away.
+            let size = 1.2 * p[0][0].dist(p[N][N]).max(p[0][N].dist(p[N][0]));
+            let far = limit.get().max(0.0).sqrt() + size;
+            let wide = window.map(|w| (w.0, 1.5 * w.1));
+            let idle = |i: usize, j: usize| gaps[i][j].abs() > far || o.beyond(&[at[i][j]], wide);
+            let small = size <= 0.1 * d.bbox.diagonal();
+            (!small || (0..M * M).any(|k| !idle(k / M, k % M))).then_some(gaps)
+        };
+        let at = |u: f64, v: f64| {
+            let p = self.s.eval(vec2(u, v));
+            o.gap(p, foot(p))
+        };
+        let gap = Gap { grid: &grid, at: &at, value: Value::Signed };
+        settle(&gap, self.clip(c), limit, &mut |u, v| {
+            let uv = vec2(u, v);
+            emit(uv, foot(self.s.eval(uv)))
+        })
     }
 }
 

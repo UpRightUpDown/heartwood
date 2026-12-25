@@ -1113,6 +1113,37 @@ fn edges_that_turn_to_and_fro() {
     }
 }
 
+/// The curved face of the rod has cells as long as the rod, and the bottom of the block
+/// has much smaller ones.
+#[test]
+fn a_long_rod_under_small_waves() {
+    let rows = [[4.0, 1.0, -2.0, -3.0, 2.0], [1.0, 0.0, -2.0, 2.0, -2.0]];
+    let waves = over_waves(&[&rows[0], &rows[1]], 12.0, 12.0, 40.0);
+    let rod = cylinder(&along(vec3(-20.0, 6.0, -8.0), Vec3::X), 0.5, 50.0);
+    // How far a place of the bottom is from the middle of the rod.
+    let far = |u: f64, v: f64| {
+        let height = |r: &[f64; 5]| {
+            let c = [1.0, 4.0, 6.0, 4.0, 1.0];
+            (0..5)
+                .map(|i| c[i] * u.powi(i as i32) * (1.0 - u).powi(4 - i as i32) * r[i])
+                .sum::<f64>()
+        };
+        f64::hypot(12.0 * v - 6.0, (1.0 - v) * height(&rows[0]) + v * height(&rows[1]) + 8.0)
+    };
+    // The closest place of a fine grid, and then of ever finer ones around it.
+    let (mut best, mut step) = ((f64::INFINITY, 0.5, 0.5), 0.5 / 200.0);
+    while step > 1e-9 {
+        let (_, u, v) = best;
+        for k in 0..401 * 401 {
+            let on = |x: f64, i: i32| (x + step * f64::from(i - 200)).clamp(0.0, 1.0);
+            let (u, v) = (on(u, k / 401), on(v, k % 401));
+            best = if far(u, v) < best.0 { (far(u, v), u, v) } else { best };
+        }
+        step *= 0.05;
+    }
+    far_by(&waves, &to_nurbs(&rod).unwrap(), best.0 - 0.5, "waves over a rod");
+}
+
 /// Many places of the two faces are about equally far from each other. They are too many
 /// to look at, and none of them matters once the closest place is known.
 #[test]

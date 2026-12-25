@@ -658,6 +658,29 @@ impl Free {
         c.halves.get_or_init(|| self.split(c).map(Box::new)).as_deref()
     }
 
+    /// The two halves of a cell that is flat enough, cut across its longer side. They
+    /// are not kept in the tree.
+    pub(crate) fn cut(&self, c: &Cell) -> Option<[Cell; 2]> {
+        // Then a side has a billionth of its length, and the cell is a line.
+        const MOST: u32 = 60;
+        let Part::Patch(i, j, x, y, depth) = c.part else { return None };
+        if depth >= MOST {
+            return None;
+        }
+        let (u, v) = (0.5 * (c.u.0 + c.u.1), 0.5 * (c.v.0 + c.v.1));
+        let side = |a: Vec2, b: Vec2| self.eval(a).dist2(self.eval(b));
+        let long_u = side(vec2(c.u.0, v), vec2(c.u.1, v)) >= side(vec2(u, c.v.0), vec2(u, c.v.1));
+        let half = |r: (f64, f64)| {
+            let m = 0.5 * (r.0 + r.1);
+            [(r.0, m), (m, r.1)]
+        };
+        Some(if long_u {
+            half(x).map(|x| self.piece(i, j, x, y, depth + 1))
+        } else {
+            half(y).map(|y| self.piece(i, j, x, y, depth + 1))
+        })
+    }
+
     /// How far a cell reaches along each of some directions.
     pub(crate) fn reach<const K: usize>(&self, c: &Cell, ways: [Vec3; K]) -> [(f64, f64); K] {
         let Part::Patch(i, j, x, y, _) = c.part else { return ways.map(|w| c.slab_along(w)) };
