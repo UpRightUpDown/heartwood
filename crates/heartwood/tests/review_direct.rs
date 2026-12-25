@@ -328,6 +328,30 @@ fn a_boss_goes_through_its_side_and_becomes_a_pocket() {
     }
 }
 
+/// Just before the end the side of the boss is as high as the shortest edge. When the boss
+/// also moves aside, the steps are so small that the side turns over there, as if the boss
+/// went on, and closes one step later.
+#[test]
+fn a_round_boss_or_pocket_ends_flush() {
+    let block = boxed([-10.0, -10.0, -10.0], [20.0, 20.0, 10.0]);
+    for h in [0.5, -0.5, 1.0, -1.0, 0.25, 2.0] {
+        for (x, y, r, aside) in [(0.0, 0.0, 1.0, 0.0), (1.3, -2.1, 2.7, 2.0)] {
+            let b = if h > 0.0 {
+                union(&block, &rod(x, y, -1.0, r, 1.0 + h)).unwrap()
+            } else {
+                subtract(&block, &rod(x, y, h, r, 1.0 - h)).unwrap()
+            };
+            let is_part = |f: &(FaceId, &Face)| {
+                matches!(f.1.surface, Surface::Cylinder { .. })
+                    || (some_place(&b, f.0).z - h).abs() < 1e-9
+            };
+            let faces: Vec<FaceId> = b.faces().filter(is_part).map(|f| f.0).collect();
+            assert_eq!(faces.len(), 2);
+            right(move_faces(&b, &faces, &Transform::translate(vec3(aside, 0.0, -h))), 4000.0);
+        }
+    }
+}
+
 /// A place in the middle of the edges of a face.
 fn some_place(b: &Body, f: FaceId) -> Point {
     let mids: Vec<Point> = b.face(f).fins().map(|x| b.edge(x.edge).geom.mid()).collect();
