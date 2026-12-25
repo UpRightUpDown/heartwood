@@ -1,10 +1,13 @@
 //! Curves.
 
+use super::Mover;
+use super::nurbs::NurbsCurve;
 use super::section::SectionCurve;
 use crate::math::poly::{self, Params};
 use crate::math::{
     Aabb, Frame, Point, Transform, Vec3, asinh, atan2, cosh, sin_cos, sinh, wrap_angle,
 };
+use smallvec::SmallVec;
 use std::f64::consts::TAU;
 use std::sync::Arc;
 
@@ -22,6 +25,8 @@ pub enum Curve {
     Hyperbola { f: Frame, a: f64, b: f64 },
     /// The exact intersection of two surfaces.
     Section(Arc<SectionCurve>),
+    /// A free-form curve. It must be smooth.
+    Nurbs(Arc<NurbsCurve>),
 }
 
 impl Curve {
@@ -47,6 +52,7 @@ impl Curve {
             Curve::Parabola { f, focal } => f.o + f.y * t + f.x * (t * t / (4.0 * focal)),
             Curve::Hyperbola { f, a, b } => f.o + f.x * (a * cosh(t)) + f.y * (b * sinh(t)),
             Curve::Section(s) => s.eval(t),
+            Curve::Nurbs(s) => s.eval(t),
         }
     }
 
@@ -69,6 +75,7 @@ impl Curve {
                 (f.o + f.x * (a * c) + f.y * (b * s), f.x * (a * s) + f.y * (b * c))
             }
             Curve::Section(s) => s.d1(t),
+            Curve::Nurbs(s) => s.d1(t),
         }
     }
 
@@ -80,6 +87,7 @@ impl Curve {
             Curve::Circle { f, .. } | Curve::Ellipse { f, .. } => f.o - self.eval(t),
             Curve::Parabola { f, focal } => f.x / (2.0 * focal),
             Curve::Hyperbola { f, .. } => self.eval(t) - f.o,
+            Curve::Nurbs(s) => s.d2(t).2,
             Curve::Section(s) => {
                 let (lo, hi) = s.domain();
                 let h = (hi - lo) * 1e-5;
@@ -98,6 +106,7 @@ impl Curve {
         match self {
             Curve::Circle { .. } | Curve::Ellipse { .. } => Some(TAU),
             Curve::Section(s) if s.closed => Some(s.domain().1),
+            Curve::Nurbs(s) if s.is_closed() => Some(s.domain().1 - s.domain().0),
             _ => None,
         }
     }
@@ -107,6 +116,7 @@ impl Curve {
         match self {
             Curve::Circle { .. } | Curve::Ellipse { .. } => (0.0, TAU),
             Curve::Section(s) => s.domain(),
+            Curve::Nurbs(s) => s.domain(),
             _ => (f64::NEG_INFINITY, f64::INFINITY),
         }
     }
@@ -147,6 +157,11 @@ impl Curve {
                 let t = self.newton_project(p, best.1);
                 if s.closed { poly_wrap(t, lo, s.domain().1) } else { t.clamp(s.domain().0, s.domain().1) }
             }
+            Curve::Nurbs(s) => {
+                let (a, b) = s.domain();
+                let t = s.project(p, None, (a, b));
+                if s.is_closed() { poly_wrap(t, lo, b - a) } else { t }
+            }
         }
     }
 
@@ -170,6 +185,13 @@ impl Curve {
     }
 
     pub fn transformed(&self, tr: &Transform) -> Curve {
+        self.moved(&mut Mover::new(tr))
+    }
+
+    /// The same, sharing free-form surfaces with everything else that goes
+    /// through this mover.
+    pub(crate) fn moved(&self, m: &mut Mover) -> Curve {
+        let tr = m.t;
         // The frame of a mirrored conic turns over, which keeps the parameter.
         let fr = |f: &Frame| {
             let (x, y) = (tr.dir(f.x), tr.dir(f.y));
@@ -182,7 +204,15 @@ impl Curve {
             Curve::Ellipse { f, a, b } => Curve::Ellipse { f: fr(f), a: a * s, b: b * s },
             Curve::Parabola { f, focal } => Curve::Parabola { f: fr(f), focal: focal * s },
             Curve::Hyperbola { f, a, b } => Curve::Hyperbola { f: fr(f), a: a * s, b: b * s },
-            Curve::Section(c) => Curve::Section(Arc::new(c.transformed(tr))),
+            Curve::Section(c) => {
+                Curve::Section(m.sections.find(c).unwrap_or_else(|| {
+                    let new = c.moved(m);
+                    m.sections.keep(c, new)
+                }))
+            },
+            Curve::Nurbs(c) => {
+                Curve::Nurbs(m.curves.find(c).unwrap_or_else(|| m.curves.keep(c, c.transformed(tr))))
+            },
         }
     }
 
@@ -230,6 +260,7 @@ impl Curve {
                 }
             }
             Curve::Section(s) => b = s.bbox(t0, t1),
+            Curve::Nurbs(s) => b = s.bbox(t0, t1),
         }
         b
     }
@@ -246,66 +277,32 @@ impl Curve {
         }
     }
 
-    /// Splits `[t0, t1]` so that straight chords between the results stay
-    /// within `chord` of the curve and turn by at most `angle` radians.
-    /// The first and last results are `t0` and `t1`.
-    pub fn sample_params(&self, t0: f64, t1: f64, chord: f64, angle: f64, out: &mut Vec<f64>) {
-        let even = |n: usize, out: &mut Vec<f64>| {
-            for i in 0..n {
-                out.push(t0 + (t1 - t0) * i as f64 / n as f64);
+    /// `t0`, the places up to `t1` between which the curve is smooth and does
+    /// not turn far, and `t1`.
+    pub fn smooth_cuts(&self, t0: f64, t1: f64, out: &mut SmallVec<[f64; 32]>) {
+        out.push(t0);
+        let pad = 1e-9 * (t1 - t0);
+        let mut add = |t: f64| {
+            if t > out[out.len() - 1] + pad && t < t1 - pad {
+                out.push(t);
             }
-            out.push(t1);
         };
+        let mut even = |n: usize| (1..n).for_each(|k| add(t0 + (t1 - t0) * k as f64 / n as f64));
         match self {
-            Curve::Line { .. } => even(1, out),
-            Curve::Circle { r, .. } => {
-                let step = arc_step(*r, chord, angle);
-                even(((t1 - t0) / step).ceil().max(1.0) as usize, out)
+            Curve::Line { .. } => {}
+            Curve::Circle { .. } | Curve::Ellipse { .. } => {
+                even(((t1 - t0) / 0.8).ceil().max(1.0) as usize)
             }
-            Curve::Ellipse { a, b, .. } => {
-                let step = arc_step(a.max(*b), chord, angle * a.min(*b) / a.max(*b));
-                even(((t1 - t0) / step).ceil().clamp(1.0, 4096.0) as usize, out)
-            }
-            _ => {
-                out.push(t0);
-                let start = match self {
-                    Curve::Section(s) => {
-                        let len = s.domain().1;
-                        ((t1 - t0) / len * (s.nodes.len() - 1) as f64).ceil().max(1.0) as usize
-                    }
-                    _ => 4,
-                };
-                let mut a = (t0, self.d1(t0));
-                for i in 1..=start {
-                    let t = if i == start { t1 } else { t0 + (t1 - t0) * i as f64 / start as f64 };
-                    let b = (t, self.d1(t));
-                    self.refine(a, b, chord, angle, 0, out);
-                    out.push(t);
-                    a = b;
+            Curve::Parabola { .. } | Curve::Hyperbola { .. } => even(4),
+            Curve::Section(s) => {
+                let len = s.domain().1;
+                for turn in 0..if s.closed { 2 } else { 1 } {
+                    s.nodes.iter().for_each(|n| add(n.t + turn as f64 * len));
                 }
             }
+            Curve::Nurbs(s) => s.breaks_in(t0, t1).for_each(add),
         }
-    }
-
-    fn refine(
-        &self,
-        a: (f64, (Point, Vec3)),
-        b: (f64, (Point, Vec3)),
-        chord: f64,
-        angle: f64,
-        depth: u32,
-        out: &mut Vec<f64>,
-    ) {
-        let turn = a.1.1.angle(b.1.1);
-        let len = a.1.0.dist(b.1.0);
-        if depth >= 12 || (turn <= angle && len * turn * 0.125 <= chord) {
-            return;
-        }
-        let t = 0.5 * (a.0 + b.0);
-        let m = (t, self.d1(t));
-        self.refine(a, m, chord, angle, depth + 1, out);
-        out.push(t);
-        self.refine(m, b, chord, angle, depth + 1, out);
+        out.push(t1);
     }
 
     /// Turning points of `g(curve(t))` on `[t0, t1]`, where `g` is a
@@ -353,7 +350,30 @@ impl Curve {
                 }
                 trig_turning_params(|t| g(self.eval(t)), deg, t0, t1, noise, &mut out);
             }
+            Curve::Parabola { .. } => {
+                let n = 2 * deg;
+                let xs = poly::nodes(n);
+                for i in 0..=n {
+                    vals[i] = g(self.eval(t0 + (t1 - t0) * xs[i]));
+                }
+                poly::turning_points(&vals[..=n], noise, |x| out.push(t0 + (t1 - t0) * x));
+            }
+            Curve::Hyperbola { f, a, b } if deg == 1 => {
+                // a cosh t + b sinh t + c turns where tanh t = -b / a.
+                let c = g(f.o);
+                let (x, y) = (g(f.o + f.x * *a) - c, g(f.o + f.y * *b) - c);
+                if y.abs() < x.abs() {
+                    let k = y / x;
+                    let t = 0.5 * libm::log((1.0 - k) / (1.0 + k));
+                    if t > t0 && t < t1 {
+                        out.push(t);
+                    }
+                }
+            }
             _ => {
+                // These are not polynomials. A model that is off by a small part
+                // of the tolerance finds every turn that matters.
+                let noise = noise.max(1e-17) * 1e4;
                 let f = |t: f64| g(self.eval(t));
                 match self {
                     Curve::Section(s) => {
@@ -363,6 +383,16 @@ impl Curve {
                             poly::turning_points_of(&f, a, n.t, noise, &mut out);
                             out.push(n.t);
                             a = n.t;
+                        }
+                        poly::turning_points_of(&f, a, t1, noise, &mut out);
+                    }
+                    Curve::Nurbs(s) => {
+                        // Smooth between knots only.
+                        let mut a = t0;
+                        for t in s.breaks_in(t0, t1) {
+                            poly::turning_points_of(&f, a, t, noise, &mut out);
+                            out.push(t);
+                            a = t;
                         }
                         poly::turning_points_of(&f, a, t1, noise, &mut out);
                     }

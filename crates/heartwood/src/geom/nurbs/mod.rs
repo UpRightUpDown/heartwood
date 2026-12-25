@@ -11,19 +11,22 @@
 //! Only plain additions, multiplications, divisions and square roots are used,
 //! never fused multiply-add, so results are the same bits on every platform.
 
-mod basis;
+pub(crate) mod basis;
 mod build;
+mod cone;
 mod curve;
 mod fit;
+mod joint;
 mod knots;
 mod project;
 mod surface;
 #[cfg(test)]
 mod tests;
 
+pub use cone::NormalCone;
 pub use curve::{BezierSpan, NurbsCurve};
 pub use fit::{FitReport, Spacing};
-pub use surface::{BezierPatch, NormalCone, NurbsSurface, SurfaceD2};
+pub use surface::{BezierPatch, NurbsSurface, SurfaceD2};
 
 use crate::math::{Aabb, Point, Vec3};
 use std::fmt;

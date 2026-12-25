@@ -1,15 +1,19 @@
 //! Builds the result from the fragments that are kept.
 
 use super::arrange::{Arrangement, IdMap, NONE, Piece, find, pair_key};
-use super::label::Keep;
-use super::split::{Chain, Frags, trace};
+use super::label::{Keep, SAME, ahead};
+use super::split::{Chain, Frags, Halves, round_start, trace};
 use super::{BooleanError, Op};
+use crate::bvh::Index;
 use crate::geom::Curve;
 use crate::math::Vec3;
-use crate::topo::{Body, EdgeGeom, EdgeId, Face, FaceId, Fin, Loop, LoopChart, VertId};
+use crate::par::{join, map, map_into};
+use crate::topo::{Body, Edge, EdgeGeom, EdgeId, Face, FaceId, Fin, Loop, LoopChart, VertId};
 use smallvec::{SmallVec, smallvec};
 use std::f64::consts::TAU;
 use std::sync::Arc;
+
+type Fins = SmallVec<[Fin; 8]>;
 
 /// Use of a piece in the result.
 #[derive(Clone, Copy)]
@@ -31,12 +35,23 @@ struct Old {
 
 /// A face of the result.
 struct Out {
-    /// The fragment that gives surface, orientation, tag and handle.
+    /// The fragment that gives tag and handle.
     rep: u32,
-    chains: Vec<(Chain, Option<Arc<LoopChart>>)>,
-    old: Vec<Old>,
+    /// The fragment that gives surface and orientation.
+    like: u32,
+    chains: SmallVec<[(Chain, Option<Arc<LoopChart>>); 1]>,
+    old: SmallVec<[Old; 2]>,
     /// The fragments that became this face.
     parts: SmallVec<[u32; 2]>,
+}
+
+/// Fragments that become one face although their surfaces differ a little.
+struct Group {
+    /// One fragment of each face.
+    faces: SmallVec<[u32; 4]>,
+    /// The one whose surface they all get, and how far they are from it.
+    like: u32,
+    off: f64,
 }
 
 struct Sew<'a> {
@@ -51,36 +66,41 @@ struct Sew<'a> {
     based: bool,
     node_vert: Vec<VertId>,
     edge_map: [IdMap<u32, EdgeId>; 2],
+    /// Vertices of the first body where an edge ended and no longer does.
+    left: Vec<VertId>,
     vert_map: [IdMap<u32, VertId>; 2],
 }
 
 pub fn sew(ar: Arrangement, fr: Frags, keep: Keep, op: Op) -> Result<Body, BooleanError> {
     let based = op != Op::Intersect;
     let mut s = Sew {
-        uses: Vec::with_capacity(ar.pieces.len()),
+        uses: Vec::new(),
         gone: vec![false; ar.pieces.len()],
         body: if based { ar.bodies[0].clone() } else { Body::new() },
         based,
         node_vert: Vec::new(),
         edge_map: Default::default(),
+        left: Vec::new(),
         vert_map: Default::default(),
         ar,
         fr,
         keep,
         op,
     };
-    for p in 0..s.ar.pieces.len() {
-        let u = s.uses_of(p);
-        if u.iter().filter(|u| u.fwd).count() * 2 != u.len() {
-            return Err(BooleanError::Open);
-        }
-        s.uses.push(u);
+    let numbers: Vec<u32> = (0..s.ar.pieces.len() as u32).collect();
+    s.uses = map(&numbers, 40, |&p| s.uses_of(p as usize));
+    if s.uses.iter().any(|u| u.iter().filter(|u| u.fwd).count() * 2 != u.len()) {
+        return Err(BooleanError::Open);
     }
     let mut outs = s.merge_faces()?;
     s.merge_pieces(&mut outs);
-    s.make_edges();
-    s.build(outs);
-    Ok(s.body)
+    s.make_edges()?;
+    s.build(outs)?;
+    // Freeing the working data takes about as long as the new index.
+    let Sew { mut body, ar, fr, uses, .. } = s;
+    let ns = 300 * uses.len();
+    join(ns, || Index::refresh(&mut body), || drop((ar, fr, uses)));
+    Ok(body)
 }
 
 impl Sew<'_> {
@@ -114,7 +134,7 @@ impl Sew<'_> {
                 if self.ar.face_ix[s].contains_key(&u.face.0) {
                     continue;
                 }
-                let frag = self.frag_of_far(s, u.face);
+                let frag = self.fr.whole[s].get(&u.face.0).copied().unwrap_or(NONE);
                 let flip = if frag == NONE { self.far(s) } else { self.keep[frag as usize] };
                 if let Some(flip) = flip {
                     out.push(Use { frag, fwd: u.fwd != flip, fin: NONE, edge });
@@ -124,14 +144,6 @@ impl Sew<'_> {
         out
     }
 
-    fn frag_of_far(&self, side: usize, f: FaceId) -> u32 {
-        let from = *self.fr.first.last().unwrap() as usize;
-        self.fr.frags[from..]
-            .iter()
-            .position(|x| x.side as usize == side && x.id == f)
-            .map_or(NONE, |i| (from + i) as u32)
-    }
-
     /// Decides which fragments become one face, and collects the loops of
     /// every face of the result that is not simply an untouched input face.
     fn merge_faces(&mut self) -> Result<Vec<Out>, BooleanError> {
@@ -139,41 +151,73 @@ impl Sew<'_> {
         let mut up: Vec<u32> = (0..n as u32).collect();
         // Old loops that contain a piece that disappears, by fragment.
         let mut open: IdMap<u32, SmallVec<[u32; 2]>> = Default::default();
+        let note = |s: &Self, p: usize, u: Use, open: &mut IdMap<u32, SmallVec<[u32; 2]>>| {
+            let fin = s.ar.pieces[p].fins[u.fin as usize];
+            if fin.inner {
+                return;
+            }
+            let l = s.ar.faces[fin.face as usize].loop_of(fin.edge);
+            let l = l.expect("edge of a face is in one of its loops");
+            let fr = &s.fr.frags[u.frag as usize];
+            if fr.whole || fr.old.binary_search(&l).is_ok() {
+                let list = open.entry(u.frag).or_default();
+                if !list.contains(&l) {
+                    list.push(l);
+                }
+            }
+        };
+        let mut groups: IdMap<u32, Group> = Default::default();
+        // Fragments on both sides of a piece, and which of its uses they are.
+        let mut pairs: Vec<(u32, u32, u32)> = Vec::new();
         for p in 0..self.uses.len() {
-            let [a, b] = self.uses[p][..] else { continue };
-            if a.fin == NONE || b.fin == NONE {
-                continue;
-            }
-            let (fa, fb) = {
-                let f = &self.ar.pieces[p].fins;
-                (f[a.fin as usize].face, f[b.fin as usize].face)
+            // Where more than two faces meet, a face can go on past the piece
+            // while others only touch it there.
+            let here = match self.uses[p].len() {
+                0 => continue,
+                2 => smallvec![(0, 1)],
+                _ => self.wedges(p),
             };
-            let (x, y) = (&self.ar.faces[fa as usize], &self.ar.faces[fb as usize]);
-            let joined = fa == fb
-                || (x.side != y.side && {
-                    let (l, r) = if x.side == 0 { (fa, fb) } else { (fb, fa) };
-                    self.ar.same.contains_key(&pair_key(l, r))
-                });
-            if !joined {
-                continue;
-            }
-            self.gone[p] = true;
-            let (i, j) = (find(&mut up, a.frag), find(&mut up, b.frag));
-            up[i.max(j) as usize] = i.min(j);
-            for (u, f) in [(a, fa), (b, fb)] {
-                let fin = self.ar.pieces[p].fins[u.fin as usize];
-                if fin.inner {
+            for (i, j) in here {
+                let (a, b) = (self.uses[p][i], self.uses[p][j]);
+                if a.fin == NONE || b.fin == NONE {
                     continue;
                 }
-                let face = &self.ar.faces[f as usize];
-                let e = self.ar.pieces[p].src[face.side as usize];
-                let l = face.face.loops.iter().position(|l| l.iter().any(|x| x.edge == e));
-                let l = l.expect("edge of a face is in one of its loops") as u32;
-                let fr = &self.fr.frags[u.frag as usize];
-                if fr.whole || fr.old.contains(&l) {
-                    let list = open.entry(u.frag).or_default();
-                    if !list.contains(&l) {
-                        list.push(l);
+                pairs.push((p as u32, i as u32, j as u32));
+                let face = |u: Use| self.ar.pieces[p].fins[u.fin as usize].face;
+                if self.goes_on(face(a), face(b)) {
+                    let (x, y) = (find(&mut up, a.frag), find(&mut up, b.frag));
+                    if x != y && (self.ar.unlike.is_empty() || self.unite(&mut groups, x, y)) {
+                        up[x.max(y) as usize] = x.min(y);
+                    }
+                }
+            }
+        }
+        // Two faces of one body can become one through a third, so look at the
+        // pieces only now.
+        let mut pairs = pairs.into_iter().peekable();
+        for p in 0..self.uses.len() {
+            let mut healed: SmallVec<[usize; 4]> = SmallVec::new();
+            while let Some((_, i, j)) = pairs.next_if(|x| x.0 == p as u32) {
+                let (a, b) = (self.uses[p][i as usize], self.uses[p][j as usize]);
+                if find(&mut up, a.frag) == find(&mut up, b.frag) {
+                    healed.extend([i as usize, j as usize]);
+                    [a, b].into_iter().for_each(|u| note(self, p, u, &mut open));
+                }
+            }
+            if !healed.is_empty() {
+                let mut i = 0;
+                self.uses[p].retain(|_| {
+                    i += 1;
+                    !healed.contains(&(i - 1))
+                });
+                self.gone[p] = self.uses[p].is_empty();
+            }
+            if self.uses[p].len() > 2 && self.based {
+                // Two pairs of faces get an edge each, so a face of the first
+                // body can need another edge than it had.
+                for u in self.uses[p].clone() {
+                    if u.fin != NONE && self.fr.frags[u.frag as usize].side == 0 {
+                        note(self, p, u, &mut open);
                     }
                 }
             }
@@ -200,15 +244,15 @@ impl Sew<'_> {
                 continue;
             }
             // A closed cut within one fragment can vanish as well.
-            let healed = !merged
-                && first.loops.iter().flatten().any(|h| self.gone[h.0 as usize]);
+            let flip = self.keep[r as usize].unwrap();
+            let lost = |&(p, fwd): &(u32, bool)| !self.has_use(p, fwd != flip, r);
+            let healed = !merged && first.loops.iter().flatten().any(lost);
+            let like = groups.get(&r).map_or(r, |g| g.like);
             let mut out =
-                Out { rep: r, chains: Vec::new(), old: Vec::new(), parts: smallvec![r] };
+                Out { rep: r, like, chains: smallvec![], old: smallvec![], parts: smallvec![r] };
             if !merged && !healed {
-                let flip = self.keep[r as usize].unwrap();
                 let first = &mut self.fr.frags[r as usize];
                 let count = self.ar.bodies[first.side as usize].face(first.id).loops.len() as u32;
-                let old = std::mem::take(&mut first.old);
                 let charts = std::mem::take(&mut first.charts);
                 for (c, lc) in first.loops.iter().zip(charts) {
                     out.chains.push(if flip { (reversed(c), None) } else { (c.clone(), Some(lc)) });
@@ -216,19 +260,22 @@ impl Sew<'_> {
                 if first.whole {
                     out.old = (0..count).map(|index| Old { frag: r, index }).collect();
                 } else {
-                    out.old = old.into_iter().map(|index| Old { frag: r, index }).collect();
+                    // The list stays, as faces that come later look their neighbours
+                    // up in it.
+                    out.old = first.old.iter().map(|&index| Old { frag: r, index }).collect();
                 }
                 outs.push(out);
                 continue;
             }
             let list = list.clone();
-            let mut halves: Chain = Vec::new();
+            let mut halves = Halves::new();
             for &k in &list {
                 let flip = self.keep[k as usize].unwrap();
                 let (side, id, whole) = {
                     let f = &self.fr.frags[k as usize];
                     (f.side as usize, f.id, f.whole)
                 };
+                let from = halves.len();
                 for &(p, fwd) in self.fr.frags[k as usize].loops.iter().flatten() {
                     halves.push((p, fwd != flip));
                 }
@@ -241,6 +288,11 @@ impl Sew<'_> {
                         }
                     }
                 }
+                let mut i = 0;
+                halves.retain(|h| {
+                    i += 1;
+                    i <= from || self.has_use(h.0, h.1, k)
+                });
                 let rest: Vec<u32> = if whole {
                     (0..face.loops.len() as u32).collect()
                 } else {
@@ -252,18 +304,66 @@ impl Sew<'_> {
                         .map(|index| Old { frag: k, index }),
                 );
             }
-            halves.retain(|h| !self.gone[h.0 as usize]);
             let f = &self.fr.frags[r as usize];
             let face = self.ar.bodies[f.side as usize].face(f.id);
             let sense = face.sense != self.keep[r as usize].unwrap();
             let chains =
                 trace(&self.ar.nodes, &self.ar.pieces, &face.surface, sense, &halves, self.ar.tol)
-                    .ok_or(BooleanError::Trace(f.id))?;
+                    .ok_or_else(|| f.fails(BooleanError::Trace))?;
             out.chains = chains.into_iter().map(|c| (c, None)).collect();
             out.parts = list.iter().copied().collect();
             outs.push(out);
         }
         Ok(outs)
+    }
+
+    /// Whether two faces at a piece are one face of the result.
+    fn goes_on(&self, a: u32, b: u32) -> bool {
+        let (x, y) = (&self.ar.faces[a as usize], &self.ar.faces[b as usize]);
+        let key = if x.side == 0 { pair_key(a, b) } else { pair_key(b, a) };
+        a == b
+            || (x.side != y.side
+                && self.ar.same.contains_key(&key)
+                && !self.ar.apart.contains_key(&key))
+    }
+
+    /// Joins two groups, named by their first fragments, if one surface can carry
+    /// all their faces. It is the one that is nearest to them, so that nothing
+    /// moves farther than it has to.
+    fn unite(&self, groups: &mut IdMap<u32, Group>, x: u32, y: u32) -> bool {
+        let face = |k: u32| {
+            let f = &self.fr.frags[k as usize];
+            self.ar.face_ix[f.side as usize][&f.id.0]
+        };
+        let mut take = |k: u32| {
+            groups.remove(&k).unwrap_or_else(|| Group { faces: smallvec![k], like: k, off: 0.0 })
+        };
+        let (mut g, mut h) = (take(x.min(y)), take(x.max(y)));
+        // How far both are from the surface of the first, up to `most`.
+        let off = |g: &Group, h: &Group, most: f64| {
+            h.faces.iter().fold(g.off, |off, &k| {
+                if off > most { off } else { off.max(self.ar.stray(face(k), face(g.like))) }
+            })
+        };
+        let first = off(&g, &h, crate::TOL);
+        let second = off(&h, &g, first.min(crate::TOL));
+        if first.min(second) > crate::TOL {
+            groups.extend([(x.min(y), g), (x.max(y), h)]);
+            return false;
+        }
+        if second < first {
+            g.like = h.like;
+        }
+        g.off = first.min(second);
+        h.faces.retain(|k| g.faces.iter().all(|&j| face(j) != face(*k)));
+        g.faces.extend(h.faces);
+        groups.insert(x.min(y), g);
+        true
+    }
+
+    /// Whether a fragment still has a piece in its boundary.
+    fn has_use(&self, p: u32, fwd: bool, frag: u32) -> bool {
+        self.uses[p as usize].iter().any(|u| u.frag == frag && u.fwd == fwd)
     }
 
     /// Pieces of a fin in its direction, made if the edge has none yet.
@@ -274,10 +374,12 @@ impl Sew<'_> {
                 let p = self.ar.keep_edge(side, fin.edge);
                 // Both faces of a far edge are whole or keep the loop.
                 let fins = &self.ar.pieces[p as usize].fins;
-                let of = fins
-                    .iter()
-                    .map(|f| if f.fwd == fin.fwd { frag } else { self.owner(f.face, side, fin.edge) })
-                    .collect();
+                let of =
+                    fins.iter()
+                        .map(|f| {
+                            if f.fwd == fin.fwd { frag } else { self.owner(f.face, side, fin.edge) }
+                        })
+                        .collect();
                 self.fr.of_fin.push(of);
                 let u = self.uses_of(p as usize);
                 self.uses.push(u);
@@ -294,11 +396,11 @@ impl Sew<'_> {
         if range.len() == 1 {
             return range.start;
         }
-        let face = self.ar.bodies[side].face(self.ar.faces[x as usize].id);
-        let l = face.loops.iter().position(|l| l.iter().any(|y| y.edge == e));
+        debug_assert_eq!(self.ar.faces[x as usize].side as usize, side);
+        let l = self.ar.faces[x as usize].loop_of(e);
         range
             .into_iter()
-            .find(|&k| l.is_some_and(|l| self.fr.frags[k as usize].old.contains(&(l as u32))))
+            .find(|&k| l.is_some_and(|l| self.fr.frags[k as usize].old.binary_search(&l).is_ok()))
             .unwrap_or(NONE)
     }
 
@@ -318,9 +420,7 @@ impl Sew<'_> {
         let mut up: Vec<u32> = (0..self.ar.pieces.len() as u32).collect();
         let mut nodes: Vec<u32> = passes
             .iter()
-            .filter(|(_, v)| {
-                v.len() == 2 && (v[0] == v[1] || v[0] == (v[1].1, v[1].0))
-            })
+            .filter(|(_, v)| v.len() == 2 && (v[0] == v[1] || v[0] == (v[1].1, v[1].0)))
             .map(|(&k, _)| k)
             .collect();
         nodes.sort_unstable();
@@ -356,7 +456,7 @@ impl Sew<'_> {
             }
         }
         for (c, lc) in outs.iter_mut().flat_map(|o| &mut o.chains) {
-            if c.iter().any(|h| dirty.contains(&h.0)) {
+            if c.iter().any(|h| dirty.binary_search(&h.0).is_ok()) {
                 *lc = None;
             }
             if merged {
@@ -451,7 +551,10 @@ impl Sew<'_> {
             let edge = self.ar.bodies[s].edge(e);
             let g = &edge.geom;
             let span = g.t1 - g.t0;
+            // A closed edge that was cut elsewhere now starts at that cut.
+            let moved = piece.n[0] != NONE && g.start().dist(piece.geom.start()) > self.ar.tol;
             if edge.is_ring() == (piece.n[0] == NONE)
+                && !moved
                 && same_range(&g.curve, &piece.geom.curve)
                 && (piece.geom.t1 - piece.geom.t0 - span).abs() < 1e-9 * span
             {
@@ -463,7 +566,7 @@ impl Sew<'_> {
     }
 
     /// Gives every used piece its edge, or two edges where four faces meet.
-    fn make_edges(&mut self) {
+    fn make_edges(&mut self) -> Result<(), BooleanError> {
         self.node_vert = vec![VertId::NONE; self.ar.nodes.len()];
         for p in 0..self.uses.len() {
             if self.gone[p] || self.uses[p].is_empty() {
@@ -474,25 +577,47 @@ impl Sew<'_> {
             let known = if self.based { self.ar.pieces[p].whole[0] } else { EdgeId::NONE };
             let count = self.uses[p].len();
             if count == 2 {
-                let e = self.edge_for(p, known);
+                let e = self.edge_for(p, known)?;
                 self.uses[p].iter_mut().for_each(|u| u.edge = e);
                 continue;
             }
-            for (k, (i, j)) in self.wedges(p).into_iter().enumerate() {
-                let e = self.edge_for(p, if k == 0 { known } else { EdgeId::NONE });
+            let wedges = self.wedges(p);
+            if 2 * wedges.len() != count {
+                return Err(BooleanError::Open);
+            }
+            for (k, (i, j)) in wedges.into_iter().enumerate() {
+                let e = self.edge_for(p, if k == 0 { known } else { EdgeId::NONE })?;
                 self.uses[p][i].edge = e;
                 self.uses[p][j].edge = e;
             }
         }
+        Ok(())
     }
 
     /// Pairs the uses of a piece that bound the same wedge of material.
+    ///
+    /// Where a solid touches itself along a line, four faces meet there, and
+    /// they could be paired around the material or around the empty space. The
+    /// kernel always pairs them around the material: two blocks that share only
+    /// an edge stay two lumps with an edge each, and a wall that is cut to
+    /// nothing along a line falls into two walls. That depends on the solid
+    /// alone, so it comes out the same whatever the order of the operands and
+    /// of the steps before. A point where a solid touches itself has a single
+    /// vertex, for the same reason.
+    ///
+    /// There is one exception. An edge of a body that is cut away, at which no face
+    /// changes, keeps its pairs, and these now go around the empty space. To find such
+    /// edges, every edge would have to be visited. Both ways bound the same solid, and
+    /// only the number of shells around holes can differ.
     fn wedges(&self, p: usize) -> SmallVec<[(usize, usize); 2]> {
         let piece = &self.ar.pieces[p];
         let (m, d) = piece.geom.curve.d1(piece.geom.mid_param());
         let t = d.unit();
         let mut base = Vec3::ZERO;
-        let mut list: SmallVec<[(f64, bool, usize); 4]> = SmallVec::new();
+        // Angle, whether material lies ahead, the use, its face and the
+        // direction into it.
+        type Sheet<'a> = (f64, bool, usize, &'a Face, Vec3);
+        let mut list: SmallVec<[Sheet; 4]> = SmallVec::new();
         for (i, u) in self.uses[p].iter().enumerate() {
             let (side, id) = if u.fin != NONE {
                 let f = &self.ar.faces[piece.fins[u.fin as usize].face as usize];
@@ -503,7 +628,8 @@ impl Sew<'_> {
                 (s, e.uses[(e.uses[0].fwd != u.fwd) as usize].face)
             };
             let flip = u.frag != NONE && self.keep[u.frag as usize] == Some(true);
-            let n = self.ar.bodies[side].face(id).normal(m) * if flip { -1.0 } else { 1.0 };
+            let face = self.ar.bodies[side].face(id);
+            let n = face.normal(m) * if flip { -1.0 } else { 1.0 };
             let into = n.cross(if u.fwd { t } else { -t });
             if i == 0 {
                 base = into;
@@ -512,45 +638,92 @@ impl Sew<'_> {
             if a < -1e-9 {
                 a += TAU;
             }
-            list.push((a, t.cross(into).dot(n) < 0.0, i));
+            list.push((a, t.cross(into).dot(n) < 0.0, i, face, into));
         }
         list.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let angles: SmallVec<[f64; 4]> = list.iter().map(|x| x.0).collect();
+        list.rotate_left(round_start(&angles));
         let n = list.len();
-        let mut out: SmallVec<[(usize, usize); 2]> = (0..n)
-            .filter(|&i| list[i].1)
-            .map(|i| (list[i].2, list[(i + 1) % n].2))
-            .collect();
-        // The pair with an untouched face of the first body keeps the edge.
-        out.sort_by_key(|&(i, j)| {
-            let fixed = |k: usize| {
-                let u = &self.uses[p][k];
-                let f = u.frag;
-                !(f == NONE || (self.fr.frags[f as usize].whole && self.fr.frags[f as usize].side == 0))
-            };
-            fixed(i) && fixed(j)
-        });
+        // Faces that leave the edge in the same direction are in the order in
+        // which they curve apart.
+        let at = |i: usize| (list[i].3, list[i].4);
+        let reach = |i: usize, j: usize| {
+            let fin = |i: usize| piece.fins.get(self.uses[p][list[i].2].fin as usize);
+            match (fin(i), fin(j)) {
+                (Some(f), Some(g)) => self.ar.meet_again(piece, list[i].4, f.face, g.face),
+                _ => f64::INFINITY,
+            }
+        };
+        let mut order: SmallVec<[usize; 4]> = (0..n).collect();
+        for _ in 0..n {
+            for j in 1..n {
+                let (x, y) = (order[j - 1], order[j]);
+                let close = crate::math::angle_diff(list[y].0, list[x].0).abs() < SAME;
+                let turned = || ahead(piece, at(x), at(y), reach(x, y), self.ar.tol) == Some(false);
+                if close && turned() {
+                    order.swap(j - 1, j);
+                }
+            }
+        }
+        // A face can also run past the piece without a cut. It is not in the
+        // list, so what starts a wedge and what ends it need not be neighbours,
+        // but they still match like brackets. Without such a face they have to
+        // alternate.
+        let of = self.fr.of_fin.get(p);
+        let goes_past = |of: &[u32]| (0..of.len()).any(|i| of[i] == NONE && piece.fins[i].inner);
+        let past = of.is_some_and(|of| goes_past(of));
+        let starts = |i: usize| list[order[i % n]].1;
+        let mut out: SmallVec<[(usize, usize); 2]> = SmallVec::new();
+        if !past && (0..n).any(|i| starts(i) == starts(i + 1)) {
+            return out;
+        }
+        let (mut open, mut late) = (SmallVec::<[usize; 4]>::new(), SmallVec::<[usize; 4]>::new());
+        for &i in &order {
+            match list[i].1 {
+                true => open.push(list[i].2),
+                false => match open.pop() {
+                    Some(j) => out.push((j, list[i].2)),
+                    None => late.push(list[i].2),
+                },
+            }
+        }
+        // The rest closes across the start of the round.
+        out.extend(late.into_iter().filter_map(|i| Some((open.pop()?, i))));
+        // The pair with a face that took no part keeps the edge it had.
+        out.sort_by_key(|&(i, j)| [i, j].iter().all(|&k| self.uses[p][k].fin != NONE));
         out
     }
 
-    fn edge_for(&mut self, p: usize, known: EdgeId) -> EdgeId {
+    fn edge_for(&mut self, p: usize, known: EdgeId) -> Result<EdgeId, BooleanError> {
         let n = self.ar.pieces[p].n;
         let v = n.map(|k| if k == NONE { VertId::NONE } else { self.vert_at(k) });
         let geom = self.ar.pieces[p].geom.clone();
-        for (v, q) in [(v[0], geom.start()), (v[1], geom.end())] {
+        for (i, q) in [geom.start(), geom.end()].into_iter().enumerate() {
+            let v = v[i];
             if v.is_some() {
                 let d = self.body.vertex(v).p.dist(q);
+                // The vertex and the end of the curve are both within the reach
+                // of the node, and a curve that was joined to another may have
+                // moved by a few tolerances.
+                let node = &self.ar.nodes[n[i] as usize];
+                let own = |s: usize| self.ar.bodies[s].get_vertex(node.vert[s]).map_or(0.0, |v| v.tol);
+                if d > 2.0 * node.tol + 10.0 * self.ar.tol + own(0).max(own(1)) {
+                    return Err(BooleanError::Open);
+                }
                 if d > self.body.vertex(v).tol.max(0.1 * crate::TOL) {
                     self.body.verts.get_mut(v.0).unwrap().tol = d * (1.0 + 1e-9);
                 }
             }
         }
         if known.is_some() {
-            if self.body.edge(known).v != v {
-                self.body.edges.get_mut(known.0).unwrap().v = v;
+            let old = self.body.edge(known).v;
+            if old != v {
+                self.left.extend(old);
+                self.body.set_ends(known, v);
             }
-            return known;
+            return Ok(known);
         }
-        self.body.add_edge(geom, v)
+        Ok(self.body.add_edge(geom, v))
     }
 
     fn vert_at(&mut self, k: u32) -> VertId {
@@ -590,6 +763,14 @@ impl Sew<'_> {
         Fin { edge, fwd }
     }
 
+    /// A loop of the second body with its old layout, unless an edge gave way to
+    /// one of the first body: that one has parameters of its own.
+    fn with_layout(&self, v: Fins, old: &Arc<LoopChart>) -> Loop {
+        let geom = |x: &Fin| self.body.get_edge(x.edge).map(|e| &e.geom);
+        let same = old.is_of(v.iter().map(geom));
+        Loop::with_chart(v, same.then(|| old.clone()))
+    }
+
     fn map_vert(&mut self, side: usize, v: VertId) -> VertId {
         if let Some(&k) = self.ar.vert_node[side].get(&v.0) {
             return self.vert_at(k);
@@ -599,7 +780,7 @@ impl Sew<'_> {
         *self.vert_map[side].entry(v.0).or_insert_with(|| body.add_vertex_tol(old.p, old.tol))
     }
 
-    fn build(&mut self, outs: Vec<Out>) {
+    fn build(&mut self, outs: Vec<Out>) -> Result<(), BooleanError> {
         self.node_vert.resize(self.ar.nodes.len(), VertId::NONE);
         // Faces of the first body that change or go.
         let mut lost: Vec<FaceId> = Vec::new();
@@ -633,14 +814,14 @@ impl Sew<'_> {
             lost.retain(|f| !stay.contains_key(&f.0));
         }
 
-        let mut fins: Vec<Vec<Loop>> = Vec::with_capacity(outs.len());
+        let mut olds: Vec<SmallVec<[Loop; 1]>> = Vec::with_capacity(outs.len());
         // Old loops of the first body that stay with their face.
         let mut held: IdMap<u32, Vec<u32>> = Default::default();
         for (i, o) in outs.iter().enumerate() {
             let rep = &self.fr.frags[o.rep as usize];
             let (rep_side, rep_id) = (rep.side, rep.id);
             let holds = self.based && rep_side == 0 && keeper[&rep_id.0] == i as u32;
-            let mut loops: Vec<Loop> = Vec::with_capacity(o.chains.len() + o.old.len());
+            let mut loops = SmallVec::with_capacity(o.old.len());
             for l in &o.old {
                 let f = &self.fr.frags[l.frag as usize];
                 let (side, id) = (f.side as usize, f.id);
@@ -653,33 +834,42 @@ impl Sew<'_> {
                     }
                     continue;
                 }
-                let mut v: Vec<Fin> =
+                let mut v: Fins =
                     old.iter().map(|&x| self.map_fin(side, x, l.frag, flip)).collect();
                 if flip {
                     v.reverse();
-                    loops.push(v.into());
+                    loops.push(Loop::with_chart(v, None));
                 } else {
-                    let chart = self.ar.bodies[side].chart(id).loops[l.index as usize].clone();
-                    loops.push(Loop::with_chart(v, chart));
+                    let layout = &self.ar.bodies[side].chart(id).loops[l.index as usize];
+                    loops.push(self.with_layout(v, layout));
                 }
             }
-            for (c, lc) in &o.chains {
-                let v: Vec<Fin> = c.iter().map(|&h| self.chain_fin(h, o)).collect();
-                loops.push(match lc {
-                    Some(lc) => Loop::with_chart(v, lc.clone()),
-                    None => v.into(),
-                });
-            }
-            fins.push(loops);
+            olds.push(loops);
         }
+        let jobs: Vec<(&Out, SmallVec<[Loop; 1]>)> = outs.iter().zip(olds).collect();
+        let faces: Vec<Arc<Face>> = map_into(jobs, 400, |(o, old)| {
+            let chains = o.chains.iter().map(|(c, lc)| {
+                Loop::with_chart(c.iter().map(|&h| self.chain_fin(h, o)), lc.clone())
+            });
+            let src = |k: u32| {
+                let f = &self.fr.frags[k as usize];
+                self.ar.bodies[f.side as usize].face(f.id)
+            };
+            let like = src(o.like);
+            let flip = self.keep[o.like as usize] == Some(true);
+            let loops = old.into_iter().chain(chains);
+            let face = Face::with_loops(like.surface.clone(), like.sense != flip, loops);
+            Arc::new(face.with_tag(src(o.rep).tag))
+        });
 
         // Take the changed faces off their edges.
+        held.values_mut().for_each(|h| h.sort_unstable());
         let mut loose: Vec<EdgeId> = Vec::new();
         for &f in &lost {
             let face = self.ar.bodies[0].face(f);
             let held = held.get(&f.0);
             for (i, l) in face.loops.iter().enumerate() {
-                if held.is_some_and(|h| h.contains(&(i as u32))) {
+                if held.is_some_and(|h| h.binary_search(&(i as u32)).is_ok()) {
                     continue;
                 }
                 for &fin in l.iter() {
@@ -693,60 +883,55 @@ impl Sew<'_> {
                 self.body.faces.remove(f.0);
             }
         }
-        let mut live: Vec<VertId> = Vec::new();
-        for (i, (o, loops)) in outs.iter().zip(fins).enumerate() {
+        let mut new: Vec<EdgeId> = Vec::new();
+        for (i, (o, face)) in outs.iter().zip(faces).enumerate() {
             let rep = &self.fr.frags[o.rep as usize];
-            let src = self.ar.bodies[rep.side as usize].face(rep.id);
-            let flip = self.keep[o.rep as usize] == Some(true);
             let holds = self.based && rep.side == 0 && keeper[&rep.id.0] == i as u32;
             let n_old = o.old.len();
             let id = if holds { rep.id } else { FaceId(self.body.faces.capacity() as u32) };
-            for (j, l) in loops.iter().enumerate() {
+            for (j, l) in face.loops.iter().enumerate() {
                 let stays = holds && j < n_old && {
                     let f = &self.fr.frags[o.old[j].frag as usize];
                     f.side == 0 && f.id == rep.id
                 };
                 if !stays {
                     for &fin in l.iter() {
-                        self.body.add_use(fin, id);
-                        live.extend(self.body.edge(fin.edge).v);
+                        if !self.body.add_use(fin, id) {
+                            return Err(BooleanError::Open);
+                        }
+                        new.push(fin.edge);
                     }
                 }
             }
-            let face = Face::with_loops(src.surface.clone(), src.sense != flip, loops).with_tag(src.tag);
             if holds {
                 self.body.swap_face(id, face);
                 if o.parts.len() > 1 {
                     self.body.index.note_grown(id);
                 }
             } else {
-                self.body.faces.push(Arc::new(face));
+                self.body.faces.push(face);
             }
         }
         if self.op == Op::Union {
             self.copy_far();
         }
 
+        // The laws above should make this impossible.
+        let whole = |e: &Edge| matches!(e.uses[..], [a, b] if a.fwd != b.fwd);
+        if !new.iter().all(|&e| whole(self.body.edge(e))) {
+            return Err(BooleanError::Open);
+        }
+
         // Clear away edges and vertices that nothing uses any more.
-        let mut dead: Vec<VertId> = Vec::new();
+        let mut left = std::mem::take(&mut self.left);
         for e in loose {
-            if let Some(edge) = self.body.get_edge(e) {
-                if edge.uses.is_empty() {
-                    dead.extend(edge.v);
-                    self.body.remove_edge(e);
-                } else {
-                    live.extend(edge.v);
-                }
+            if let Some(edge) = self.body.get_edge(e).filter(|e| e.uses.is_empty()) {
+                left.extend(edge.v);
+                self.body.remove_edge(e);
             }
         }
-        live.sort_unstable();
-        dead.sort_unstable();
-        dead.dedup();
-        for v in dead {
-            if v.is_some() && live.binary_search(&v).is_err() {
-                self.body.remove_vertex(v);
-            }
-        }
+        left.into_iter().for_each(|v| self.body.remove_loose_vertex(v));
+        Ok(())
     }
 
     /// Fin of a piece in a face of the result.
@@ -758,7 +943,8 @@ impl Sew<'_> {
         } else {
             own.clone().find(|u| o.parts.contains(&u.frag))
         };
-        Fin { edge: u.expect("piece has a use in each direction").edge, fwd }
+        // An edge that does not exist is noticed when the face gets its handle.
+        Fin { edge: u.map_or(EdgeId::NONE, |u| u.edge), fwd }
     }
 
     /// Copies the faces of the second body that are away from the first.
@@ -771,10 +957,10 @@ impl Sew<'_> {
                 continue;
             }
             let chart = b.chart(id);
-            let mut loops: Vec<Loop> = Vec::with_capacity(face.loops.len());
+            let mut loops: SmallVec<[Loop; 1]> = SmallVec::with_capacity(face.loops.len());
             for (i, l) in face.loops.iter().enumerate() {
                 let v = l.iter().map(|&x| self.map_fin(1, x, NONE, false)).collect();
-                loops.push(Loop::with_chart(v, chart.loops[i].clone()));
+                loops.push(self.with_layout(v, &chart.loops[i]));
             }
             let f = Face::with_loops(face.surface.clone(), face.sense, loops).with_tag(face.tag);
             self.body.add_face(f);

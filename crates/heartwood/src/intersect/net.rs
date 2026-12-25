@@ -18,7 +18,7 @@
 
 use crate::math::poly::{bernstein_roots, find_root};
 use crate::math::vec::{Vec2, vec2};
-use crate::math::{Point, Vec3, atan2, sin_cos};
+use crate::math::{Point, Vec3, atan2, hypot, sin_cos};
 use smallvec::SmallVec;
 use std::collections::HashMap;
 
@@ -59,7 +59,7 @@ impl Axis {
     }
     /// The fraction of a base interval at which the ends have weights in the
     /// proportion `1 - s` to `s`, and the other way round.
-    fn from_ratio(&self, s: f64) -> f64 {
+    fn at_ratio(&self, s: f64) -> f64 {
         if self.angle {
             let d = 0.5 * self.step;
             let (sn, cs) = sin_cos(d);
@@ -68,7 +68,7 @@ impl Axis {
             s
         }
     }
-    fn to_ratio(&self, x: f64) -> f64 {
+    fn ratio_at(&self, x: f64) -> f64 {
         let (a, b) = self.weights(x);
         b / (a + b)
     }
@@ -90,6 +90,9 @@ pub trait Shape {
     fn curvature(&self, p: Point) -> f64;
     /// Whether anything within `r` of `p` is of interest.
     fn wanted(&self, p: Point, r: f64) -> bool;
+    /// Whether a place where the function vanishes is on both surfaces. The
+    /// equation can hold elsewhere too, as on the mirror image of a cone.
+    fn real(&self, p: Point) -> bool;
 }
 
 /// A stretch of the zero set. It ends at a crossing, or where the domain or
@@ -102,6 +105,8 @@ pub struct Line {
 pub struct Traced {
     pub lines: Vec<Line>,
     pub crossings: SmallVec<[Point; 2]>,
+    /// Points of the lines at the start of the domain, if asked for.
+    pub pins: Vec<Point>,
 }
 
 struct Cell<const N: usize, const M: usize> {
@@ -151,6 +156,12 @@ pub struct Tracer<'a, S, const N: usize, const M: usize> {
     zones: Vec<Zone>,
     knots: Vec<Knot>,
     lines: HashMap<(u8, u32, u32), SmallVec<[u32; 4]>>,
+    /// Curves keep a point, listed in `pins`, wherever they cross the start of
+    /// the domain in `u`. The surfaces touch there, so the direction of the
+    /// curve cannot be told from the normals.
+    pub pinned: bool,
+    /// Those points, and the direction of the curve there.
+    pins: Vec<(Point, Vec3)>,
     /// Cosine of the half angle of a cell, and the factor for splitting it, by
     /// level.
     trig: [Vec<(f64, f64)>; 2],
@@ -203,6 +214,8 @@ impl<'a, S: Shape, const N: usize, const M: usize> Tracer<'a, S, N, M> {
             zones: Vec::new(),
             knots: Vec::new(),
             lines: HashMap::new(),
+            pinned: false,
+            pins: Vec::new(),
             trig,
         }
     }
@@ -626,7 +639,7 @@ impl<'a, S: Shape, const N: usize, const M: usize> Tracer<'a, S, N, M> {
         roots
             .into_iter()
             .map(|s| {
-                let y = start as f64 + self.axes[1 - k].from_ratio(s) * BASE as f64;
+                let y = start as f64 + self.axes[1 - k].at_ratio(s) * BASE as f64;
                 let y = y.clamp(start as f64, (start + BASE) as f64 - 1e-6);
                 let id = self.knots.len() as u32;
                 let x = if k == 0 { [x as f64, y] } else { [y, x as f64] };
@@ -715,7 +728,11 @@ impl<'a, S: Shape, const N: usize, const M: usize> Tracer<'a, S, N, M> {
     }
 
     fn curves(&mut self) -> Option<Traced> {
-        let mut out = Traced { lines: Vec::new(), crossings: SmallVec::new() };
+        let mut out = Traced { lines: Vec::new(), crossings: SmallVec::new(), pins: Vec::new() };
+        if self.pinned {
+            let at = self.knots.iter().filter(|k| k.x[0] == 0.0);
+            self.pins = at.map(|k| (self.point(k.x), self.way(k.x))).collect();
+        }
         for z in &self.zones {
             if z.saddle && self.shape.wanted(z.p, 0.0) {
                 out.crossings.push(z.p);
@@ -741,6 +758,8 @@ impl<'a, S: Shape, const N: usize, const M: usize> Tracer<'a, S, N, M> {
                     pts.push(self.zones[(first[1 - via].to & !ZONE) as usize].p);
                 }
                 pts.push(self.point(self.knots[i].x));
+                // All of a curve is, or nothing of it.
+                let real = self.shape.real(pts[pts.len() - 1]);
                 let closed = loop {
                     done[at as usize] = true;
                     let l = self.knots[at as usize].links[via];
@@ -748,7 +767,9 @@ impl<'a, S: Shape, const N: usize, const M: usize> Tracer<'a, S, N, M> {
                         pts.push(self.zones[(l.to & !ZONE) as usize].p);
                         break false;
                     }
-                    self.fill(at, &l, &mut pts);
+                    if real {
+                        self.fill(at, &l, &mut pts);
+                    }
                     pts.push(self.point(self.knots[l.to as usize].x));
                     if l.to == i as u32 {
                         break true;
@@ -762,13 +783,16 @@ impl<'a, S: Shape, const N: usize, const M: usize> Tracer<'a, S, N, M> {
                     via = usize::from(next[0].cell == l.cell);
                     at = l.to;
                 };
-                out.lines.push(Line { points: pts, closed });
+                if real {
+                    out.lines.push(Line { points: pts, closed });
+                }
             }
         }
         for l in &mut out.lines {
             self.thin(l);
         }
         out.lines.retain(|l| l.points.len() >= 2);
+        out.pins = self.pins.drain(..).map(|p| p.0).collect();
         Some(out)
     }
 
@@ -795,7 +819,7 @@ impl<'a, S: Shape, const N: usize, const M: usize> Tracer<'a, S, N, M> {
             return;
         }
         let ok = |p: Point| {
-            let t = self.shape.along(p);
+            let t = self.along(p);
             let c = t.dot(e).abs();
             // The chord may stand at up to 0.13 radian from the curve.
             t.cross(e).norm() < 0.13 * c
@@ -818,15 +842,47 @@ impl<'a, S: Shape, const N: usize, const M: usize> Tracer<'a, S, N, M> {
         let seg = l.range.0 >> BITS;
         let start = (seg << BITS) as f64;
         let o = &self.axes[1 - k];
-        let ratio = |y: u32| o.to_ratio((y as f64 - start) / BASE as f64);
+        let ratio = |y: u32| o.ratio_at((y as f64 - start) / BASE as f64);
         let (s0, s1) = (ratio(l.range.0), ratio(l.range.1));
         let s = if k == 0 {
             root_between(&self.along_v(x, seg), s0, s1)
         } else {
             root_between(&self.along_u(x, seg), s0, s1)
         };
-        let y = start + o.from_ratio(s) * BASE as f64;
+        let y = start + o.at_ratio(s) * BASE as f64;
         if k == 0 { [x, y] } else { [y, x] }
+    }
+
+    fn along(&self, p: Point) -> Vec3 {
+        match self.pins.iter().find(|x| x.0 == p) {
+            Some(x) => x.1,
+            None => self.shape.along(p),
+        }
+    }
+
+    /// The function itself at any place of the domain.
+    fn value(&self, x: [f64; 2]) -> f64 {
+        let x: [f64; 2] = std::array::from_fn(|k| {
+            let end = self.axes[k].end() as f64;
+            if self.axes[k].periodic { x[k].rem_euclid(end) } else { x[k].clamp(0.0, end) }
+        });
+        let (j, (a, b)) = self.base(1, x[1]);
+        let mut w = self.along_v(x[0], j);
+        for r in 1..M {
+            for j in 0..M - r {
+                w[j] = w[j] * a + w[j + 1] * b;
+            }
+        }
+        w[0]
+    }
+
+    /// Direction of the zero set at a place, from differences of the function.
+    fn way(&self, x: [f64; 2]) -> Vec3 {
+        const H: f64 = 1e-4 * BASE as f64;
+        let du = self.value([x[0] + H, x[1]]) - self.value([x[0] - H, x[1]]);
+        let dv = self.value([x[0], x[1] + H]) - self.value([x[0], x[1] - H]);
+        let k = H / hypot(du, dv).max(1e-300);
+        self.point([x[0] + dv * k, x[1] - du * k]) - self.point([x[0] - dv * k, x[1] + du * k])
     }
 
     /// Drops points where the curve turns little, keeping the spacing even.
@@ -834,7 +890,7 @@ impl<'a, S: Shape, const N: usize, const M: usize> Tracer<'a, S, N, M> {
         let n = l.points.len();
         let pts = &l.points;
         let dir: Vec<Option<Vec3>> =
-            pts.iter().map(|&p| self.shape.along(p).try_unit().filter(|_| self.regular(p))).collect();
+            pts.iter().map(|&p| self.along(p).try_unit().filter(|_| self.regular(p))).collect();
         let mut keep: Vec<Point> = vec![pts[0]];
         let mut last = 0;
         for i in 1..n - 1 {
@@ -847,6 +903,11 @@ impl<'a, S: Shape, const N: usize, const M: usize> Tracer<'a, S, N, M> {
                 _ => pts[i].dist(p) < 1e-7 || pts[i].dist(q) < 1e-7,
             };
             let tight = pts[i].dist(p) < 1e-7;
+            if self.pins.iter().any(|x| x.0 == pts[i]) {
+                keep.push(pts[i]);
+                last = i;
+                continue;
+            }
             if tight || (small && turn(dir[last]) < 0.15 && turn(dir[i + 1]) < 0.15) {
                 continue;
             }

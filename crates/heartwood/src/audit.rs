@@ -11,9 +11,12 @@
 //! along the edges of the face. For every analytic surface there is a direction
 //! in which the string misses it, or leaves through one known point.
 
+use crate::TOL;
 use crate::geom::{Curve, Surface};
+use crate::intersect::curve_surface;
 use crate::mass::{Integrand, face_mass, integrate_edge};
 use crate::math::{Aabb, Point, Vec2, Vec3, angle_diff, atan2, vec::vec2, vec::vec3};
+use crate::par::map;
 use crate::topo::{Body, EdgeGeom, Face, FaceId};
 use std::f64::consts::PI;
 use std::fmt;
@@ -56,11 +59,35 @@ pub enum AuditFailure {
     /// The shell that starts with this face has a volume of the wrong sign:
     /// negative for an outer shell or positive for a void.
     InsideOutShell(FaceId, f64),
+    /// A body reaches farther from the origin than [`REACH`](crate::REACH).
+    TooFar,
 }
 
 impl fmt::Display for AuditFailure {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
-        write!(f, "{self:?}")
+        use AuditFailure::*;
+        let at = |p: &Point| format!("({}, {}, {})", p.x, p.y, p.z);
+        match self {
+            Wrong { p, a, b, result, want } => write!(
+                f,
+                "the result winds {result} times around {} and should wind {want} times; \
+                 the first body winds {a} times and the second {b} times",
+                at(p)
+            ),
+            Winding { p, winding } => {
+                write!(f, "a body winds {winding} times around {}, which should be 0 or 1", at(p))
+            }
+            Open(v) => write!(f, "the boundary has a gap: its normals add up to {} and not to zero", at(v)),
+            InsideOutFace(x, area) => {
+                write!(f, "face {} covers the outside of its loops: its area comes out as {area}", x.0)
+            }
+            InsideOutShell(x, volume) => write!(
+                f,
+                "the shell that starts with face {} is inside out: its volume comes out as {volume}",
+                x.0
+            ),
+            TooFar => write!(f, "a body reaches farther than {:e} from the origin", crate::REACH),
+        }
     }
 }
 impl std::error::Error for AuditFailure {}
@@ -70,6 +97,12 @@ impl std::error::Error for AuditFailure {}
 /// smooth place of it the value is one half.
 pub fn winding(body: &Body, p: Point) -> f64 {
     winding_to(body, body.faces().map(|f| f.1), p, 1e-11)
+}
+
+/// Whether a winding is the whole number `n`, up to its error. Not a number is
+/// not.
+fn whole(w: f64, n: f64) -> bool {
+    (w - n).abs() <= 1e-3
 }
 
 /// Winding is off by less than this when it is only compared with integers.
@@ -90,8 +123,11 @@ impl Integrand<1> for Potential<'_> {
     fn at(&mut self, t: f64) -> [f64; 1] {
         let (q, d) = self.c.d1(t);
         let r = q - self.p;
-        let n = r.norm();
-        [r.cross(d).dot(self.a) / (n * (n + r.dot(self.a)))]
+        let (n, k) = (r.norm(), r.dot(self.a));
+        // The string passes very close to the edge when the point is close to a
+        // wall. The plain sum would lose all its digits there.
+        let past = if k < 0.0 { r.cross(self.a).norm2() / (n - k) } else { n + k };
+        [r.cross(d).dot(self.a) / (n * past)]
     }
 }
 
@@ -109,7 +145,7 @@ fn fan(g: &EdgeGeom, fwd: bool, p: Point, a: Vec3, tol: f64) -> f64 {
     // Narrow peaks sit where the edge comes closest to the point.
     let peak = Some(g.nearest(p).0);
     let mut f = Potential { c: &g.curve, p, a };
-    integrate_edge(&mut f, g, fwd, peak, &[1.0], tol, &mut out, &mut err);
+    integrate_edge(&mut f, g, fwd, peak, &[1.0], (tol, f64::INFINITY), &mut out, &mut err);
     out[0]
 }
 
@@ -122,6 +158,23 @@ fn solid_angle(b: &Body, f: &Face, p: Point, tol: f64) -> f64 {
         return 0.0;
     }
     let sense = if f.sense { 1.0 } else { -1.0 };
+    if s.free().is_some() {
+        // Straight away from the surface. The string may still go through it
+        // farther on, where it bends back.
+        let string = n * if d < 0.0 { -1.0 } else { 1.0 };
+        let mut sum = 0.0;
+        for fin in f.fins() {
+            sum += fan(&b.edge(fin.edge).geom, fin.fwd, p, -string, tol);
+        }
+        let far = 2.0 * b.bbox().union(Aabb::from_points([p])).diagonal();
+        let line = Curve::Line { o: p, d: string };
+        for z in curve_surface(&line, 0.0, far, s, TOL).points() {
+            if z.crosses() && covers(b, f, p + string * z.t) {
+                sum += 4.0 * PI * sense * z.after as f64;
+            }
+        }
+        return sum;
+    }
     if f.loops.is_empty() {
         // A whole sphere or torus.
         return if d < 0.0 { 4.0 * PI * sense } else { 0.0 };
@@ -130,10 +183,13 @@ fn solid_angle(b: &Body, f: &Face, p: Point, tol: f64) -> f64 {
     let (string, exit) = match s {
         // Straight away from a plane, or from the convex solid that a cylinder,
         // cone or sphere bounds.
-        Surface::Plane(_) => (n * d.signum(), None),
+        Surface::Plane(_) | Surface::Nurbs(_) => (n * d.signum(), None),
         Surface::Cylinder { .. } | Surface::Cone { .. } | Surface::Sphere { .. } if d > 0.0 => {
             (n, None)
         }
+        // Out through the wall from just inside it. A string along the wall would
+        // pass so close to the edges there that the quadrature misses them.
+        Surface::Cylinder { r, .. } if d > -1e-4 * r => (n, Some(p - n * d)),
         // Along the axis from inside a cylinder, towards the closer end so that
         // it passes few edges. A cone is open towards positive z only.
         Surface::Cylinder { .. } => {
@@ -211,32 +267,54 @@ fn clearest(b: &Body, f: &Face, ways: impl Iterator<Item = (Vec3, Point)>) -> (V
     ways[best]
 }
 
-/// Whether a face on a sphere or torus covers a point of its surface.
+/// Whether a face on a cylinder, sphere or torus covers a point of its surface.
 ///
 /// The shortest way over the surface from the point to the boundary crosses no
 /// other boundary, so the side of the boundary on which it arrives decides.
 /// "Shortest" is measured along great circles on a sphere, and in the unrolled
-/// parameter plane on a torus.
+/// parameter plane on a cylinder or torus.
 fn covers(b: &Body, f: &Face, x: Point) -> bool {
+    if f.loops.is_empty() {
+        return true;
+    }
     let s = &f.surface;
     let at = s.invert(x);
-    let torus = matches!(s, Surface::Torus { .. });
-    let flat = |q: Point| -> Vec2 {
-        let uv = s.invert(q);
-        vec2(angle_diff(uv.x, at.x), angle_diff(uv.y, at.y))
+    // Whether to measure in the parameter plane, in turns of the axis.
+    let unrolls = !matches!(s, Surface::Sphere { .. });
+    let high = if let Surface::Cylinder { r, .. } = s { 1.0 / r } else { 1.0 };
+    let periods = s.periods();
+    let way = |a: Vec2, b: Vec2| -> Vec2 {
+        let go = |a: f64, b: f64, p: Option<f64>| p.map_or(a - b, |_| angle_diff(a, b));
+        vec2(go(a.x, b.x, periods.0), go(a.y, b.y, periods.1) * high)
     };
-    let gap = |q: Point| if torus { flat(q).norm() } else { q.dist(x) };
+    let flat = |q: Point| -> Vec2 { way(s.invert(q), at) };
+    let gap = |q: Point| if unrolls { flat(q).norm() } else { q.dist(x) };
     let fins: Vec<_> = f.fins().collect();
+    // Parameters past the end of a ring go on from its start.
+    let put = |i: usize, t: f64| {
+        let e = b.edge(fins[i].edge);
+        let (t0, t1) = (e.geom.t0, e.geom.t1);
+        match e.is_ring() {
+            true if t < t0 => t + (t1 - t0),
+            true if t > t1 => t - (t1 - t0),
+            _ => t.clamp(t0, t1),
+        }
+    };
     // Close in on the nearest point between the neighbouring samples.
     let nearest = |i: usize, t: f64| {
-        let g = &b.edge(fins[i].edge).geom;
+        let e = b.edge(fins[i].edge);
+        let g = &e.geom;
         let h = (g.t1 - g.t0) / SAMPLES as f64;
-        let (mut lo, mut hi) = ((t - h).max(g.t0), (t + h).min(g.t1));
+        let (mut lo, mut hi) = (t - h, t + h);
+        if !e.is_ring() {
+            (lo, hi) = (lo.max(g.t0), hi.min(g.t1));
+        }
+        let gap = |t: f64| gap(g.curve.eval(put(i, t)));
         for _ in 0..60 {
             let (m, n) = (lo + (hi - lo) / 3.0, hi - (hi - lo) / 3.0);
-            if gap(g.curve.eval(m)) <= gap(g.curve.eval(n)) { hi = n } else { lo = m }
+            if gap(m) <= gap(n) { hi = n } else { lo = m }
         }
-        0.5 * (lo + hi)
+        put(i, 0.5 * (lo + hi))
     };
     // Unit vector from the edge into the face, in the metric of `gap`, and the
     // way from the edge to the point.
@@ -244,44 +322,50 @@ fn covers(b: &Body, f: &Face, x: Point) -> bool {
         let g = &b.edge(fins[i].edge).geom;
         let (q, d) = g.curve.d1(t);
         let d = if fins[i].fwd { d } else { -d };
-        if !torus {
+        if !unrolls {
             return (f.normal(q).cross(d).unit(), x - q);
         }
         let h = 1e-6 * (g.t1 - g.t0);
-        let (p, r) = (flat(g.curve.eval(t - h)), flat(g.curve.eval(t + h)));
-        let d = vec2(angle_diff(r.x, p.x), angle_diff(r.y, p.y));
+        let (p, r) = (flat(g.curve.eval(put(i, t - h))), flat(g.curve.eval(put(i, t + h))));
+        let d = way(r, p);
         let turn = if fins[i].fwd == f.sense { 1.0 } else { -1.0 };
         let to = flat(q);
         (vec3(-d.y * turn, d.x * turn, 0.0).unit(), vec3(-to.x, -to.y, 0.0))
     };
     // Every edge with a sample about as close as the closest one can hold the
-    // nearest point, above all the two edges at a corner.
-    let mut close: Vec<(f64, usize, f64)> = Vec::new();
+    // nearest point, above all the two edges at a corner. An edge comes nearer
+    // than its samples by less than its longest step from one to the next.
+    let mut close: Vec<(f64, usize, f64, f64)> = Vec::new();
     let mut reach = f64::INFINITY;
     let mut last: Option<(usize, Point)> = None;
     for (i, t, q) in samples(b, f) {
         let d = gap(q);
         let step = match last {
             Some((j, p)) if j == i => {
-                if torus { (flat(p) - flat(q)).norm() } else { p.dist(q) }
+                if unrolls {
+                    (flat(p) - flat(q)).norm()
+                } else {
+                    p.dist(q)
+                }
             }
             _ => 0.0,
         };
         last = Some((i, q));
-        reach = reach.min(d + step);
+        reach = reach.min(d);
         match close.last_mut() {
             Some(c) if c.1 == i => {
+                c.3 = c.3.max(step);
                 if d < c.0 {
-                    *c = (d, i, t);
+                    (c.0, c.2) = (d, t);
                 }
             }
-            _ => close.push((d, i, t)),
+            _ => close.push((d, i, t, step)),
         }
     }
     let (_, i, t) = close
         .into_iter()
-        .filter(|c| c.0 <= reach)
-        .map(|(_, i, t)| {
+        .filter(|c| c.0 - c.3 <= reach)
+        .map(|(_, i, t, _)| {
             let t = nearest(i, t);
             (gap(b.edge(fins[i].edge).geom.curve.eval(t)), i, t)
         })
@@ -318,7 +402,7 @@ pub fn closure(body: &Body) -> Vec3 {
             let g = &body.edge(fin.edge).geom;
             let (mut v, mut err) = ([0.0; 3], 0.0);
             let mut c = Sweep { c: &g.curve, s: &f.surface, o };
-            integrate_edge(&mut c, g, fin.fwd, None, &[1.0; 3], f64::INFINITY, &mut v, &mut err);
+            integrate_edge(&mut c, g, fin.fwd, None, &[1.0; 3], (f64::INFINITY, f64::INFINITY), &mut v, &mut err);
             sum += vec3(v[0], v[1], v[2]);
         }
     }
@@ -382,6 +466,22 @@ fn is_clear(body: &Body, p: Point, room: f64) -> bool {
     body.faces().all(|(_, f)| f.surface.dist(p).abs() > room)
 }
 
+/// The first failure among the points, each with the room it needs around it.
+/// Looks at many of them at once.
+fn first_failure(
+    faces: usize,
+    points: &[(Point, f64)],
+    test: impl Fn(Point, f64) -> Result<(), AuditFailure> + Sync + Send,
+) -> Result<(), AuditFailure> {
+    map(points, 2_000 * faces, |&(p, room)| test(p, room)).into_iter().collect()
+}
+
+/// Whether numbers at the far end of the body are precise enough to judge it.
+fn in_reach(b: &Body) -> Result<(), AuditFailure> {
+    let near = b.is_empty() || b.bbox().max_abs() <= crate::REACH;
+    if near { Ok(()) } else { Err(AuditFailure::TooFar) }
+}
+
 fn random_in(b: &Aabb, r: &mut Rng) -> Point {
     let s = b.size();
     b.min + vec3(s.x * r.unit(), s.y * r.unit(), s.z * r.unit())
@@ -397,10 +497,12 @@ pub fn audit_boolean(
     a: &Body,
     b: &Body,
     result: &Body,
-    op: impl Fn(bool, bool) -> bool,
+    op: impl Fn(bool, bool) -> bool + Sync + Send,
     samples: usize,
     seed: u64,
 ) -> Result<(), AuditFailure> {
+    in_reach(a)?;
+    in_reach(b)?;
     let bb = a.bbox().union(b.bbox());
     if bb.is_empty() {
         return Ok(());
@@ -414,29 +516,28 @@ pub fn audit_boolean(
         let wind = |x: &Body| winding_to(x, x.faces().map(|f| f.1), p, COARSE);
         let (wa, wb) = (wind(a), wind(b));
         for w in [wa, wb] {
-            if (w - w.round()).abs() > 1e-3 {
+            if !whole(w, w.round()) {
                 return Err(AuditFailure::Winding { p, winding: w });
             }
         }
         let want = op(wa > 0.5, wb > 0.5) as u8 as f64;
         let wr = wind(result);
-        if (wr - want).abs() > 1e-3 {
+        if !whole(wr, want) {
             return Err(AuditFailure::Wrong { p, a: wa, b: wb, result: wr, want });
         }
         Ok(())
     };
+    let mut points = Vec::new();
     for x in [a, b] {
         let near = NearFaces::new(x, size);
         for i in 0..near.faces.len().max(if near.faces.is_empty() { 0 } else { samples / 2 }) {
             let (p, off) = near.pick(i, &mut r);
-            test(p, 0.3 * off)?;
+            points.push((p, 0.3 * off));
         }
     }
     let around = bb.grow(0.02 * size);
-    for _ in 0..samples {
-        test(random_in(&around, &mut r), 1e-5 * size)?;
-    }
-    Ok(())
+    points.extend((0..samples).map(|_| (random_in(&around, &mut r), 1e-5 * size)));
+    first_failure(a.face_count() + b.face_count() + result.face_count(), &points, test)
 }
 
 /// Checks that a body is closed, that it winds 0 or 1 times around every point
@@ -445,13 +546,14 @@ pub fn audit_body(body: &Body) -> Result<(), AuditFailure> {
     if body.is_empty() {
         return Ok(());
     }
+    in_reach(body)?;
     let bb = body.bbox();
     let size = bb.diagonal();
     let open = closure(body);
     let mut area = 0.0;
     let mut parts = vec![0.0; body.faces().map(|f| f.0.0 as usize + 1).max().unwrap_or(0)];
-    for (id, _) in body.faces() {
-        let m = face_mass(body, id);
+    let ids: Vec<FaceId> = body.faces().map(|f| f.0).collect();
+    for (id, m) in ids.iter().copied().zip(map(&ids, 10_000, |&id| face_mass(body, id))) {
         if m.area <= 0.0 {
             return Err(AuditFailure::InsideOutFace(id, m.area));
         }
@@ -464,44 +566,50 @@ pub fn audit_body(body: &Body) -> Result<(), AuditFailure> {
     let mut r = Rng::new(0x5EED);
     let near = NearFaces::new(body, size);
     let around = bb.grow(0.02 * size);
-    for i in 0..2 * near.faces.len() + 64 {
-        let (p, room) = if i < 2 * near.faces.len() {
-            let (p, off) = near.pick(i, &mut r);
-            (p, 0.3 * off)
-        } else {
-            (random_in(&around, &mut r), 1e-5 * size)
-        };
+    let mut points = Vec::new();
+    for i in 0..2 * near.faces.len() {
+        let (p, off) = near.pick(i, &mut r);
+        points.push((p, 0.3 * off));
+    }
+    points.extend((0..64).map(|_| (random_in(&around, &mut r), 1e-5 * size)));
+    first_failure(ids.len(), &points, |p, room| {
         if is_clear(body, p, room) {
             let w = winding_to(body, body.faces().map(|f| f.1), p, COARSE);
-            if w.abs().min((w - 1.0).abs()) > 1e-3 {
+            if !whole(w, 0.0) && !whole(w, 1.0) {
                 return Err(AuditFailure::Winding { p, winding: w });
             }
         }
-    }
+        Ok(())
+    })?;
     let shells = body.shells();
     for (i, shell) in shells.iter().enumerate() {
         // A shell inside the others is a void and encloses negative volume.
-        // Shells can touch along an edge, and a point there is neither inside
-        // nor outside.
+        // Where it touches another shell, that one winds a fraction of a turn.
         let others = shells.iter().enumerate().filter(|s| s.0 != i).flat_map(|s| s.1);
-        let wind = |p| winding_to(body, others.clone().map(|&f| body.face(f)), p, COARSE);
-        let clear = |w: &f64| (w - w.round()).abs() < 1e-3;
-        let w = on_shell(body, shell).map(wind).find(clear).unwrap_or(0.0);
+        let others = others.map(|&f| body.face(f));
+        let w = on_shell(body, shell)
+            .map(|p| winding_to(body, others.clone(), p, COARSE))
+            .find(|&w| whole(w, 0.0) || whole(w, 1.0));
         let v: f64 = shell.iter().map(|f| parts[f.0 as usize]).sum();
-        if (w > 0.5) == (v > 0.0) {
+        if w.is_none_or(|w| (w > 0.5) == (v > 0.0)) {
             return Err(AuditFailure::InsideOutShell(shell[0], v));
         }
     }
     Ok(())
 }
 
-/// Some points of a shell.
-fn on_shell(b: &Body, shell: &[FaceId]) -> impl Iterator<Item = Point> {
-    let mids = shell.iter().flat_map(|&f| b.face(f).fins()).map(|x| b.edge(x.edge).geom.mid());
-    // A whole sphere or torus has no edges.
-    let whole = b.face(shell[0]).loops.is_empty();
-    let any = whole.then(|| b.face(shell[0]).surface.eval(vec2(0.3711, 0.2513)));
-    mids.chain(any)
+/// Points of a shell, all of them a little inside a face.
+fn on_shell<'a>(b: &'a Body, shell: &'a [FaceId]) -> impl Iterator<Item = Point> + 'a {
+    let whole = shell.iter().map(|&f| b.face(f)).filter(|f| f.loops.is_empty());
+    let whole = whole.map(|f| f.surface.eval(vec2(0.3711, 0.2513)));
+    whole.chain(shell.iter().map(|&f| b.face(f)).flat_map(move |f| {
+        f.fins().map(move |fin| {
+            let g = &b.edge(fin.edge).geom;
+            let (q, d) = g.curve.d1(g.mid_param());
+            let into = f.normal(q).cross(if fin.fwd { d } else { -d }).unit();
+            f.surface.closest(q + into * (1e-3 * g.length_hint()))
+        })
+    }))
 }
 
 #[cfg(test)]
@@ -564,6 +672,18 @@ mod tests {
     }
 
     #[test]
+    fn bodies_out_of_reach_are_refused_in_words() {
+        let far = Frame { o: vec3(1e9, 0.0, 0.0), ..Frame::WORLD };
+        let (far, near) = (sphere(&far, 10.0), sphere(&Frame::WORLD, 10.0));
+        assert_eq!(audit_body(&far), Err(AuditFailure::TooFar));
+        assert_eq!(audit_boolean(&near, &far, &near, |a, _| a, 10, 1), Err(AuditFailure::TooFar));
+        // A result that is not the one asked for.
+        let wrong = audit_boolean(&near, &near, &near, |_, _| false, 10, 1).unwrap_err();
+        assert!(wrong.to_string().starts_with("the result winds 1"), "{wrong}");
+        assert!(!whole(f64::NAN, 0.0));
+    }
+
+    #[test]
     fn winding_agrees_with_the_ray_answer_everywhere() {
         let mut r = Rng::new(5);
         for b in primitives() {
@@ -573,6 +693,29 @@ mod tests {
                 let w = winding(&b, p);
                 let want = (crate::query::contains(&b, p, 1e-9) == crate::query::Side::In) as u8;
                 assert!((w - want as f64).abs() < 1e-9, "{w} at {p:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn points_level_with_a_cylinder_wall_that_ends_nearby() {
+        // A rod with a bite taken out of its side, seen from where the wall was.
+        let rod = cylinder(&Frame::WORLD, 1.0, 4.0);
+        let bite = block(&Frame::WORLD.at(vec3(0.3, -0.7, 1.0)), vec3(2.0, 1.5, 2.0));
+        let b = crate::boolean::subtract(&rod, &bite).unwrap();
+        for away in [1e-13, 1e-10, 1e-7, 1e-4, 1e-2] {
+            for (angle, z, want) in [
+                (0.1, 2.2, 0.0),
+                (0.1, 1.1, 0.0),
+                (0.1, 0.5, 1.0),
+                (2.0, 2.0, 1.0),
+                (1.2, 3.3, 1.0),
+            ] {
+                let (s, c) = sin_cos(angle);
+                let p = vec3(c, s, 0.0) * (1.0 - away) + Vec3::Z * z;
+                assert!((winding(&b, p) - want).abs() < 1e-6, "{} {away} {p:?}", winding(&b, p));
+                let q = vec3(c, s, 0.0) * (1.0 + away) + Vec3::Z * z;
+                assert!(winding(&b, q).abs() < 1e-6, "{} {away} {q:?}", winding(&b, q));
             }
         }
     }

@@ -74,6 +74,8 @@ pub enum DirectError {
     Ambiguous(FaceId),
     /// The hollow has no clear opening at this face.
     Opening(FaceId),
+    /// This face is a free-form surface, which has no exact offset.
+    FreeForm(FaceId),
     /// This face cannot be tilted about the neutral plane by the angle.
     NotDraftable(FaceId),
     /// More faces and edges come and go on the way than are followed. Smaller
@@ -102,6 +104,9 @@ impl std::fmt::Display for DirectError {
                 write!(f, "there is more than one way to close the gap of face {}", a.0)
             }
             DirectError::Opening(a) => write!(f, "the hollow has no clear opening at face {}", a.0),
+            DirectError::FreeForm(a) => {
+                write!(f, "face {} is a free-form surface and has no exact offset", a.0)
+            }
             DirectError::NotDraftable(a) => write!(f, "face {} cannot take this draft", a.0),
             DirectError::TooManySteps => {
                 write!(f, "too many faces and edges come and go in this edit")
@@ -325,6 +330,13 @@ fn known(body: &Body, faces: impl Iterator<Item = FaceId>) -> Result<()> {
 /// `turned` is on the other side of their new surface.
 fn apply(body: &Body, changes: Vec<(FaceId, Change)>, turned: &[FaceId]) -> Result<Body> {
     known(body, changes.iter().map(|c| c.0))?;
+    // Without this the face would count as one that shrinks away.
+    let free = |c: &&(FaceId, Change)| {
+        matches!(c.1, Change::Offset(_)) && matches!(body.face(c.0).surface, Surface::Nurbs(_))
+    };
+    if let Some(c) = changes.iter().find(free) {
+        return Err(DirectError::FreeForm(c.0));
+    }
     let mut w = Web::new(body, changes);
     for &t in turned {
         let f = w.face(t);

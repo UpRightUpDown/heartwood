@@ -28,6 +28,9 @@ pub trait Sweep {
     fn poles(&self) -> Params;
 }
 
+/// The turn from one node to the next.
+const TURN: f64 = 0.3;
+
 pub struct Traced {
     pub points: Vec<Point>,
     pub closed: bool,
@@ -40,6 +43,68 @@ pub struct Branches {
 }
 
 pub fn trace(sw: &impl Sweep, region: &Aabb, tol: f64) -> Branches {
+    let mut out = stretches(sw, region, tol);
+    join(&mut out);
+    out
+}
+
+/// Joins stretches that continue each other. They are cut wherever one of the
+/// two roots runs off to infinity, but the other one goes on there, and so does
+/// the branch where both roots merge.
+fn join(out: &mut Branches) {
+    let mut i = 0;
+    while i < out.curves.len() {
+        let mut j = i + 1;
+        while j < out.curves.len() {
+            let (a, b) = (&out.curves[i], &out.curves[j]);
+            let fits = [(true, false), (true, true), (false, false), (false, true)]
+                .into_iter()
+                .find(|&(x, y)| goes_on(a, x, b, y, &out.crossings));
+            let Some((x, y)) = fits else {
+                j += 1;
+                continue;
+            };
+            let mut b = out.curves.remove(j).points;
+            let a = &mut out.curves[i].points;
+            if !x {
+                a.reverse();
+            }
+            if y {
+                b.reverse();
+            }
+            a.extend(b.drain(1..));
+            // The longer curve may fit one that was passed over.
+            j = i + 1;
+        }
+        let c = &out.curves[i];
+        if c.points.len() > 3 && goes_on(c, true, c, false, &out.crossings) {
+            let c = &mut out.curves[i];
+            c.closed = true;
+            let first = c.points[0];
+            *c.points.last_mut().unwrap() = first;
+        }
+        i += 1;
+    }
+}
+
+/// Whether an end of `a` (the last point when `x`) meets an end of `b` (the
+/// last point when `y`) without a corner or a crossing there.
+fn goes_on(a: &Traced, x: bool, b: &Traced, y: bool, crossings: &[Point]) -> bool {
+    let end = |c: &Traced, last: bool| {
+        let n = c.points.len();
+        if last { (c.points[n - 1], c.points[n - 2]) } else { (c.points[0], c.points[1]) }
+    };
+    let ((p, before), (q, after)) = (end(a, x), end(b, y));
+    let size = p.dist(before).min(q.dist(after));
+    !a.closed
+        && !b.closed
+        && p.dist(q) < 1e-8 * (1.0 + p.abs().max_elem())
+        && p.dist(q) < 1e-2 * size
+        && (p - before).angle(after - q) < 2.0 * TURN
+        && crossings.iter().all(|c| c.dist(p) > 1e-6 * (1.0 + p.abs().max_elem()))
+}
+
+fn stretches(sw: &impl Sweep, region: &Aabb, tol: f64) -> Branches {
     let mut out = Branches { curves: Vec::new(), crossings: SmallVec::new() };
     let mut turning = Params::new();
     // Start where there are no roots, if there is such a place.
@@ -172,7 +237,7 @@ fn split_at_poles(
 
 /// Turns a parametrised curve into nodes no more than about 17 degrees of
 /// turning apart, keeping only the parts that can touch the region.
-fn sample(
+pub fn sample(
     f: &impl Fn(f64) -> Option<Point>,
     a: f64,
     b: f64,
@@ -181,7 +246,6 @@ fn sample(
     out: &mut Branches,
 ) {
     const START: usize = 12;
-    const TURN: f64 = 0.3;
     let mut pts: Vec<(f64, Option<Point>)> = Vec::with_capacity(64);
     for i in 0..=START {
         let t = a + (b - a) * i as f64 / START as f64;
@@ -254,12 +318,17 @@ fn sample(
             (Some(p), Some(q)) => {
                 let l = p.dist(q);
                 !(far(p, l) && far(q, l))
+                    && Aabb::from_points([p, q]).grow(0.2 * l).overlaps(region)
             }
             _ => false,
         })
         .collect();
     if closed && keep.iter().all(|&k| k) {
-        out.curves.push(Traced { points: dedup(pts.iter().map(|p| p.1.unwrap())), closed: true });
+        let points = dedup(pts.iter().map(|p| p.1.unwrap()));
+        // A loop around a single point is no curve.
+        if points.len() > 2 {
+            out.curves.push(Traced { points, closed: true });
+        }
         return;
     }
     let m = keep.len();

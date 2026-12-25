@@ -1,7 +1,7 @@
 //! Booleans on simple solids, with volumes known from formulas.
 
-use heartwood::boolean::{Op, boolean, intersect, point_in_body, subtract, union};
-use heartwood::math::{Frame, Point, Transform, Vec3, vec::vec3};
+use heartwood::boolean::{Op, boolean, intersect, point_in_body, subtract, union, union_all};
+use heartwood::math::{Frame, Point, Transform, Vec3, vec::vec2, vec::vec3};
 use heartwood::primitives::*;
 use heartwood::topo::{Body, check};
 use std::f64::consts::PI;
@@ -122,6 +122,20 @@ fn holes() {
     expect(&subtract(&a, &rod(0.0, 0.0, -1.0, 1.0, 3.0)).unwrap(), 7, 15, 16.0 - PI * 0.25);
 }
 
+/// The wall of the hole touches the corner of a notch, so that four faces meet
+/// along one line, two of them in the same direction.
+#[test]
+fn a_hole_that_touches_an_inner_corner() {
+    let u = [(0, 0), (19, 0), (19, 16), (13, 16), (13, 12), (6, 12), (6, 16), (0, 16)];
+    let corners = u.map(|(x, y)| vec2(x as f64, y as f64));
+    let b = prism(&Frame::WORLD, &corners, 19.0);
+    let hole = rod(6.0, 9.0, 5.0, 3.0, 15.0);
+    let v = (19.0 * 16.0 - 7.0 * 4.0) * 19.0;
+    let common = 9.0 * PI * 14.0;
+    expect(&subtract(&b, &hole).unwrap(), 12, 28, v - common);
+    expect(&union(&b, &hole).unwrap(), 12, 26, v + 9.0 * PI);
+}
+
 #[test]
 fn crossing_rods() {
     let a = cylinder(&Frame::from_z(vec3(0.0, 0.0, -2.0), Vec3::Z), 1.0, 4.0);
@@ -196,5 +210,92 @@ fn tilted_boxes_in_all_ways() {
         let (u, n, d) = (v(Op::Union), v(Op::Intersect), v(Op::Subtract));
         assert!((u + n - 16.0).abs() < 0.4, "case {i}: {u} + {n}");
         assert!((d + n - 8.0).abs() < 0.3, "case {i}: {d} + {n}");
+    }
+}
+
+#[test]
+fn many_bodies_at_once() {
+    // A net of bars in all three directions: every crossing is a cube that three
+    // bars share.
+    const N: usize = 5;
+    let mut bars = Vec::new();
+    for i in 0..N {
+        for j in 0..N {
+            let (a, b) = (3.0 * i as f64, 3.0 * j as f64);
+            let long = 3.0 * N as f64;
+            bars.push(boxed([-1.0, a, b], [long, 1.0, 1.0]));
+            bars.push(boxed([a, -1.0, b], [1.0, long, 1.0]));
+            bars.push(boxed([a, b, -1.0], [1.0, 1.0, long]));
+        }
+    }
+    let c = union_all(&bars).unwrap();
+    check(&c, 1e-7).unwrap();
+    let n = N as f64;
+    let want = 3.0 * n * n * 3.0 * n - 2.0 * n * n * n;
+    assert!((heartwood::mass::volume(&c) - want).abs() < 1e-9 * want);
+    // The flat faces of bars that lie in one plane have grown together.
+    let one = bars.iter().try_fold(Body::new(), |a, b| union(&a, b)).unwrap();
+    assert_eq!(c.face_count(), one.face_count());
+    assert!(union_all(&[]).unwrap().is_empty());
+    assert_eq!(union_all(&bars[..1]).unwrap().face_count(), 6);
+    // Side by side without contact.
+    let apart: Vec<Body> = (0..40).map(|i| rod(5.0 * i as f64, 0.0, 0.0, 1.0, 2.0)).collect();
+    let c = union_all(&apart).unwrap();
+    assert_eq!((c.face_count(), c.shells().len()), (120, 40));
+}
+
+#[test]
+fn pegs_in_a_row_in_any_order() {
+    // The outer pegs touch the middle one along a line, so its rims are cut
+    // there first and joined again later.
+    let peg = |i: usize| rod(10.0 * i as f64, 0.0, 0.0, 5.0, 10.0);
+    for [i, j, k] in [[0, 1, 2], [0, 2, 1], [1, 0, 2], [1, 2, 0], [2, 0, 1], [2, 1, 0]] {
+        let b = union(&union(&peg(i), &peg(j)).unwrap(), &peg(k)).unwrap();
+        if let Err(e) = check(&b, 1e-6) {
+            panic!("{i} {j} {k}: {e}");
+        }
+        let used: std::collections::BTreeSet<_> =
+            b.edges().flat_map(|(_, e)| e.v).filter(|v| v.is_some()).collect();
+        assert_eq!(b.vertices().count(), used.len(), "{i} {j} {k}: vertices without an edge");
+    }
+}
+
+#[test]
+fn plates_that_share_one_edge() {
+    // Two plates meet in an upright edge only, so that edge is there twice.
+    // The barrel then fills one of the corners beside it.
+    let barrel = Frame::from_zx(vec3(0.0, 0.0, 6.0), Vec3::Y, Vec3::X);
+    let parts = [
+        boxed([0.0, 0.0, 0.0], [7.0, 15.0, 4.0]),
+        boxed([-7.0, 15.0, 0.0], [7.0, 15.0, 4.0]),
+        cylinder(&barrel, 6.0, 15.0),
+    ];
+    for [i, j, k] in [[0, 1, 2], [0, 2, 1], [1, 0, 2], [1, 2, 0], [2, 0, 1], [2, 1, 0]] {
+        let b = union(&union(&parts[i], &parts[j]).unwrap(), &parts[k]).unwrap();
+        expect(&b, 12, 26, 2288.953804);
+    }
+}
+
+#[test]
+fn far_from_the_origin() {
+    // Up to ten kilometres the digits suffice, and beyond that the answer is no.
+    for (far, ok) in [(1e4, true), (1e6, true), (9.9e6, true), (1.1e7, false), (1e12, false)] {
+        let a = boxed([far, -far, far], [10.0; 3]);
+        let b = rod(far + 5.0, -far + 5.0, far - 1.0, 2.0, 12.0);
+        for (op, v) in [
+            (Op::Subtract, 1000.0 - 40.0 * PI),
+            (Op::Intersect, 40.0 * PI),
+            (Op::Union, 1000.0 + 8.0 * PI),
+        ] {
+            match boolean(&a, &b, op) {
+                Ok(c) => {
+                    assert!(ok);
+                    check(&c, 1e-7).unwrap();
+                    let off = (heartwood::mass::volume(&c) - v).abs();
+                    assert!(off < 1e-12 * far * v.max(1.0) + 1e-9, "{far} {op:?}: {off}");
+                }
+                Err(e) => assert!(!ok && e == heartwood::boolean::BooleanError::TooFar, "{far} {e}"),
+            }
+        }
     }
 }

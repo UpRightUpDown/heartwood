@@ -1,31 +1,45 @@
 //! Cuts faces into fragments along the pieces that run through them.
 
-use super::BooleanError;
-use super::arrange::{Arrangement, IdMap, NONE, Node, Piece};
+use super::{BooleanError, Input};
+use super::arrange::{AFace, Arrangement, IdMap, NONE, Node, Piece};
+use crate::bvh::Bvh;
 use crate::geom::Surface;
 use crate::math::{Aabb, Point, Vec3};
-use crate::topo::{Chart, FaceId, LoopChart, work_surface};
+use crate::par::map;
+use crate::topo::{Chart, FaceId, LoopChart, LoopCharts, winds, work_surface};
 use smallvec::{SmallVec, smallvec};
+use std::cell::Cell;
+use std::f64::consts::TAU;
 use std::sync::Arc;
 
-/// A closed chain of pieces.
-pub type Chain = Vec<(u32, bool)>;
+/// Half pieces: a piece and whether it is used in the direction of its curve.
+pub type Halves = SmallVec<[(u32, bool); 16]>;
+/// A closed chain of half pieces.
+pub type Chain = SmallVec<[(u32, bool); 4]>;
 
 /// A connected part of a face that lies on one side of the other body.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct Frag {
     pub side: u8,
     pub id: FaceId,
     /// The fragment is the whole face, with its old loops.
     pub whole: bool,
     /// Loops made of pieces.
-    pub loops: Vec<Chain>,
+    pub loops: SmallVec<[Chain; 1]>,
     /// Layout of `loops`.
-    pub charts: Vec<Arc<LoopChart>>,
+    pub charts: LoopCharts,
     /// Loops of the face that nothing touches.
     pub old: Vec<u32>,
 }
 
+impl Frag {
+    /// A refusal that names the face of this fragment.
+    pub fn fails(&self, why: impl Fn(Input, FaceId) -> BooleanError) -> BooleanError {
+        why(Input::of(self.side), self.id)
+    }
+}
+
+#[derive(Clone)]
 pub struct Frags {
     pub frags: Vec<Frag>,
     /// Fragment of each fin of each piece. `NONE` where the piece ends inside
@@ -34,6 +48,8 @@ pub struct Frags {
     /// First fragment of each face of the arrangement. The next face starts
     /// where this one ends.
     pub first: Vec<u32>,
+    /// Fragment of each face that stays whole, for each body.
+    pub whole: [IdMap<u32, u32>; 2],
 }
 
 pub fn split(ar: &Arrangement) -> Result<Frags, BooleanError> {
@@ -41,46 +57,74 @@ pub fn split(ar: &Arrangement) -> Result<Frags, BooleanError> {
         frags: Vec::with_capacity(ar.faces.len()),
         of_fin: ar.pieces.iter().map(|p| smallvec![NONE; p.fins.len()]).collect(),
         first: Vec::with_capacity(ar.faces.len() + 1),
+        whole: Default::default(),
     };
-    // Pieces at each face.
-    let mut at: Vec<SmallVec<[(u32, u8); 8]>> = vec![smallvec![]; ar.faces.len()];
+    // Pieces at each face, and which of their fins: the list of face `f` is
+    // `at[start[f]..start[f + 1]]`.
+    let mut start = vec![0u32; ar.faces.len() + 2];
+    for f in ar.pieces.iter().flat_map(|p| &p.fins) {
+        start[f.face as usize + 2] += 1;
+    }
+    for f in 2..start.len() {
+        start[f] += start[f - 1];
+    }
+    let mut at = vec![(0u32, 0u32); *start.last().unwrap() as usize];
     for (p, piece) in ar.pieces.iter().enumerate() {
         for (i, f) in piece.fins.iter().enumerate() {
-            at[f.face as usize].push((p as u32, i as u8));
+            let k = &mut start[f.face as usize + 1];
+            at[*k as usize] = (p as u32, i as u32);
+            *k += 1;
         }
     }
+    // Fragment of each half piece, for the face at hand.
+    let mut owner = vec![NONE; 2 * ar.pieces.len()];
+    let plain = |f: &AFace| f.cuts.is_empty() && f.cut.is_empty();
+    let jobs: Vec<u32> =
+        (0..ar.faces.len() as u32).filter(|&f| !plain(&ar.faces[f as usize])).collect();
+    let mut done = map(&jobs, 3000, |&f| split_face(ar, f as usize)).into_iter();
     for (f, face) in ar.faces.iter().enumerate() {
         let base = out.frags.len() as u32;
         out.first.push(base);
-        if face.cuts.is_empty() && face.cut.is_empty() {
-            out.frags.push(Frag { side: face.side, id: face.id, whole: true, ..Default::default() });
-            for &(p, i) in &at[f] {
+        let here = &at[start[f] as usize..start[f + 1] as usize];
+        if plain(face) {
+            out.frags.push(Frag {
+                side: face.side,
+                id: face.id,
+                whole: true,
+                ..Default::default()
+            });
+            for &(p, i) in here {
                 out.of_fin[p as usize][i as usize] = base;
             }
             continue;
         }
-        let frags = split_face(ar, f)?;
+        let frags = done.next().unwrap()?;
         // Which fragment has which fin.
-        let mut owner: IdMap<u32, u32> = Default::default();
         for (k, fr) in frags.iter().enumerate() {
             for &(p, fwd) in fr.loops.iter().flatten() {
-                owner.insert(p << 1 | fwd as u32, base + k as u32);
+                owner[2 * p as usize + fwd as usize] = base + k as u32;
             }
         }
-        for &(p, i) in &at[f] {
+        for &(p, i) in here {
             let fin = ar.pieces[p as usize].fins[i as usize];
-            let k = match owner.get(&(p << 1 | fin.fwd as u32)) {
-                Some(&k) => k,
-                None if fin.inner => NONE,
+            let k = match owner[2 * p as usize + fin.fwd as usize] {
+                NONE if fin.inner => NONE,
+                // The only fragment has all edges of the face.
+                NONE if frags.len() == 1 => base,
                 // An edge of a loop that nothing touches.
-                None => {
-                    let e = ar.pieces[p as usize].src[face.side as usize];
-                    let lp = face.face.loops.iter().position(|l| l.iter().any(|x| x.edge == e));
-                    let k = frags.iter().position(|fr| lp.is_some_and(|l| fr.old.contains(&(l as u32))));
+                NONE => {
+                    let lp = face.loop_of(fin.edge);
+                    let k = frags
+                        .iter()
+                        .position(|fr| lp.is_some_and(|l| fr.old.binary_search(&l).is_ok()));
                     k.map_or(NONE, |k| base + k as u32)
                 }
+                k => k,
             };
             out.of_fin[p as usize][i as usize] = k;
+        }
+        for &(p, fwd) in frags.iter().flat_map(|fr| &fr.loops).flatten() {
+            owner[2 * p as usize + fwd as usize] = NONE;
         }
         out.frags.extend(frags);
     }
@@ -88,10 +132,10 @@ pub fn split(ar: &Arrangement) -> Result<Frags, BooleanError> {
     Ok(out)
 }
 
-fn split_face(ar: &Arrangement, f: usize) -> Result<Vec<Frag>, BooleanError> {
+fn split_face(ar: &Arrangement, f: usize) -> Result<SmallVec<[Frag; 1]>, BooleanError> {
     let af = &ar.faces[f];
     let (side, face) = (af.side as usize, af.face);
-    let mut halves: Chain = Vec::new();
+    let mut halves = Halves::new();
     for &l in &af.cut {
         for fin in face.loops[l as usize].iter() {
             let e = ar.edge_ix[side][&fin.edge.0] as usize;
@@ -105,20 +149,20 @@ fn split_face(ar: &Arrangement, f: usize) -> Result<Vec<Frag>, BooleanError> {
         halves.push((p, false));
     }
     drop_spurs(ar, &mut halves, bounds);
-    let whole = |loops: Vec<Chain>, charts: Vec<Arc<LoopChart>>| Frag {
+    let whole = |loops: SmallVec<[Chain; 1]>, charts: LoopCharts| Frag {
         side: af.side,
         id: af.id,
         whole: false,
         loops,
         charts,
-        old: (0..face.loops.len() as u32).filter(|i| !af.cut.contains(i)).collect(),
+        old: (0..face.loops.len() as u32).filter(|i| af.cut.binary_search(i).is_err()).collect(),
     };
     if halves.is_empty() {
         // Nothing left of the cuts.
-        return Ok(vec![Frag { side: af.side, id: af.id, whole: true, ..Default::default() }]);
+        return Ok(smallvec![Frag { side: af.side, id: af.id, whole: true, ..Default::default() }]);
     }
     let chains = trace(&ar.nodes, &ar.pieces, &face.surface, face.sense, &halves, ar.tol)
-        .ok_or(BooleanError::Trace(af.id))?;
+        .ok_or(BooleanError::Trace(Input::of(af.side), af.id))?;
 
     let mut surface = af.chart.surface().clone();
     if matches!(surface, Surface::Sphere { .. }) {
@@ -126,7 +170,7 @@ fn split_face(ar: &Arrangement, f: usize) -> Result<Vec<Frag>, BooleanError> {
         let new = halves[bounds.min(halves.len())..].iter().map(|h| &*ar.pieces[h.0 as usize].geom);
         surface = work_surface(&face.surface, old.chain(new));
     }
-    let charts: Vec<Arc<LoopChart>> = chains
+    let charts: LoopCharts = chains
         .iter()
         .map(|c| {
             let fins = c.iter().map(|&(p, fwd)| (ar.pieces[p as usize].geom.clone(), fwd));
@@ -135,92 +179,117 @@ fn split_face(ar: &Arrangement, f: usize) -> Result<Vec<Frag>, BooleanError> {
         .collect();
 
     // Sort the loops into connected regions.
-    let torus = matches!(surface, Surface::Torus { .. });
+    let torus = surface.periods().1.is_some();
     let mut parts = charts.clone();
     if torus {
-        parts.extend(af.chart.loops.iter().enumerate().filter_map(|(i, l)| {
-            (!af.cut.contains(&(i as u32))).then(|| l.clone())
-        }));
+        parts.extend(
+            af.chart
+                .loops
+                .iter()
+                .enumerate()
+                .filter(|(i, _)| af.cut.binary_search(&(*i as u32)).is_err())
+                .map(|(_, l)| l.clone()),
+        );
     }
     let chart = Chart::from_loops(surface, face.sense, parts);
     let (groups, rest) = chart.groups();
     let mut names: SmallVec<[u32; 4]> = SmallVec::new();
+    let mut slot: SmallVec<[u32; 8]> = smallvec![NONE; groups.len() + 1];
     for &g in &groups {
-        if !names.contains(&g) {
+        if slot[g as usize] == NONE {
+            slot[g as usize] = names.len() as u32;
             names.push(g);
         }
     }
+    // A region is all of the face or a part of it, and later steps join regions
+    // only along whole pieces. So this holds for the faces of the result as well.
+    let sound = |fr: &Frag| {
+        let old = fr.old.iter().map(|&i| &*af.chart.loops[i as usize]);
+        match winds(chart.surface(), fr.charts.iter().map(|c| &**c).chain(old)) {
+            true => Err(fr.fails(BooleanError::Regions)),
+            false => Ok(()),
+        }
+    };
     let olds = face.loops.len() - af.cut.len();
     if names.len() == 1 && (olds == 0 || torus || names[0] == rest) {
-        return Ok(vec![whole(chains, charts)]);
+        let all = whole(chains, charts);
+        return sound(&all).map(|()| smallvec![all]);
     }
     if olds > 0 && !torus && !names.contains(&rest) {
         // Regions without the outer part: the old loops are inside them.
+        slot[rest as usize] = names.len() as u32;
         names.push(rest);
     }
-    let boxes: SmallVec<[Aabb; 4]> = names
-        .iter()
-        .map(|&g| {
-            groups.iter().zip(&charts).filter(|x| *x.0 == g).fold(Aabb::EMPTY, |b, x| b.union(x.1.bbox))
-        })
-        .collect();
-    let mut frags: Vec<Frag> = names
-        .iter()
-        .map(|_| Frag { side: af.side, id: af.id, ..Default::default() })
-        .collect();
-    let slot = |g: u32| names.iter().position(|&x| x == g).unwrap();
+    let mut boxes: SmallVec<[(Aabb, u32); 4]> = names.iter().map(|&g| (Aabb::EMPTY, g)).collect();
+    for (g, c) in groups.iter().zip(&charts) {
+        let b = &mut boxes[slot[*g as usize] as usize].0;
+        *b = b.union(c.bbox);
+    }
+    boxes.retain(|b| b.1 != rest);
+    let holes = (olds > 16 && boxes.len() > 8).then(|| Bvh::new(boxes.to_vec()));
+    let near_hole = |bb: &Aabb| match &holes {
+        Some(t) => {
+            let any = Cell::new(false);
+            t.visit(|b| !any.get() && b.grow(ar.slack).overlaps(bb), |_| any.set(true));
+            any.get()
+        }
+        None => boxes.iter().any(|b| b.0.grow(ar.slack).overlaps(bb)),
+    };
+    let mut frags: SmallVec<[Frag; 1]> =
+        names.iter().map(|_| Frag { side: af.side, id: af.id, ..Default::default() }).collect();
     let mut chains = chains.into_iter();
     let mut charts = charts.into_iter();
     let mut k = 0;
     for (chain, lc) in chains.by_ref().zip(charts.by_ref()) {
-        let fr = &mut frags[slot(groups[k])];
+        let fr = &mut frags[slot[groups[k] as usize] as usize];
         fr.loops.push(chain);
         fr.charts.push(lc);
         k += 1;
     }
     let plane = chart.surface().is_plane();
     for i in 0..face.loops.len() as u32 {
-        if af.cut.contains(&i) {
+        if af.cut.binary_search(&i).is_ok() {
             continue;
         }
         let g = if torus {
             k += 1;
             groups[k - 1]
         } else {
-            let bb = &af.chart.loops[i as usize].bbox;
-            let near = !plane
-                || names.iter().zip(&boxes).any(|(&g, b)| g != rest && b.grow(ar.tol).overlaps(bb));
-            let below = near.then(|| {
-                let fin = face.loops[i as usize][0];
-                chart.loop_below(ar.bodies[side].edge(fin.edge).geom.mid())
-            });
-            below.flatten().map_or(rest, |l| groups[l as usize])
+            let near = !plane || near_hole(&af.chart.loops[i as usize].bbox);
+            let p = af.chart.loops[i as usize].clear_point().filter(|_| near);
+            p.and_then(|p| chart.loop_below(p)).map_or(rest, |l| groups[l as usize])
         };
-        frags[slot(g)].old.push(i);
+        frags[slot[g as usize] as usize].old.push(i);
     }
     frags.retain(|f| !f.loops.is_empty() || !f.old.is_empty());
+    frags.iter().try_for_each(sound)?;
     Ok(frags)
 }
 
 /// Removes inner pieces that end inside the face without cutting it.
-fn drop_spurs(ar: &Arrangement, halves: &mut Chain, bounds: usize) {
+fn drop_spurs(ar: &Arrangement, halves: &mut Halves, bounds: usize) {
     if halves.len() == bounds {
         return;
     }
     loop {
-        let mut degree: IdMap<u32, u32> = Default::default();
+        // Nodes at the ends of all pieces, sorted: a node that stands there
+        // once is a loose end.
+        let mut ends: SmallVec<[u32; 32]> = SmallVec::new();
         for (i, &(p, fwd)) in halves.iter().enumerate() {
             if i < bounds || fwd {
-                for n in ar.pieces[p as usize].n {
-                    *degree.entry(n).or_default() += 1;
-                }
+                ends.extend(ar.pieces[p as usize].n);
             }
         }
+        ends.sort_unstable();
+        let loose = |n: u32| {
+            let i = ends.partition_point(|&m| m < n);
+            n != NONE && ends.get(i + 1) != Some(&n)
+        };
         let before = halves.len();
         let mut i = 0;
-        halves.retain(|&(p, _)| {
+        halves.retain(|&mut (p, _)| {
             i += 1;
-            i <= bounds || ar.pieces[p as usize].n.iter().all(|&n| n == NONE || degree[&n] > 1)
+            i <= bounds || !ar.pieces[p as usize].n.iter().any(|&n| loose(n))
         });
         if halves.len() == before {
             return;
@@ -264,16 +333,16 @@ fn leaving(piece: &Piece, end: u8) -> Vec3 {
     }
 }
 
-/// Lateral order of two rays that leave in nearly the same direction.
-fn turns_left(a: (&Piece, u8), b: (&Piece, u8), n: Vec3, tol: f64) -> Option<bool> {
+/// Lateral order of two rays that leave the node at `o` in nearly the same
+/// direction. A piece can start a little beside its node.
+fn turns_left(a: (&Piece, u8), b: (&Piece, u8), o: Point, n: Vec3, tol: f64) -> Option<bool> {
     let la = a.0.geom.length_hint();
     let lb = b.0.geom.length_hint();
     let l = la.min(lb);
     let at = |x: (&Piece, u8), k: f64| {
         let g = &x.0.geom;
         let dt = (g.t1 - g.t0) * k;
-        let (t, u) = if x.1 == 0 { (g.t0, g.t0 + dt) } else { (g.t1, g.t1 - dt) };
-        g.curve.eval(u) - g.curve.eval(t)
+        g.curve.eval(if x.1 == 0 { g.t0 + dt } else { g.t1 - dt }) - o
     };
     for k in [0.02, 0.1, 0.3, 0.6] {
         let (p, q) = (at(a, k * l / la), at(b, k * l / lb));
@@ -294,21 +363,23 @@ pub fn trace(
     sense: bool,
     halves: &[(u32, bool)],
     tol: f64,
-) -> Option<Vec<Chain>> {
-    // Ends by node.
-    let mut ends: Vec<(u32, u32, u8, bool, u32)> = Vec::with_capacity(halves.len() * 2);
-    let mut loops: Vec<Chain> = Vec::new();
+) -> Option<SmallVec<[Chain; 1]>> {
+    // Ends by node: the node, the piece, which of its ends, whether the
+    // boundary leaves there, and the place in the list.
+    type End = (u32, u32, u8, bool, u32);
+    let mut ends: SmallVec<[End; 24]> = SmallVec::new();
+    let mut loops: SmallVec<[Chain; 1]> = SmallVec::new();
     for (h, &(p, fwd)) in halves.iter().enumerate() {
         let n = pieces[p as usize].n;
         if n[0] == NONE {
-            loops.push(vec![(p, fwd)]);
+            loops.push(smallvec![(p, fwd)]);
             continue;
         }
         ends.push((n[0], p, 0, fwd, h as u32));
         ends.push((n[1], p, 1, !fwd, h as u32));
     }
     ends.sort_unstable();
-    let mut next = vec![NONE; halves.len()];
+    let mut next: SmallVec<[u32; 16]> = smallvec![NONE; halves.len()];
     let mut i = 0;
     while i < ends.len() {
         let node = ends[i].0;
@@ -353,7 +424,7 @@ pub fn trace(
             r.angle = crate::math::atan2(r.dir.dot(e2), r.dir.dot(e1));
         }
         rays.sort_by(|a, b| a.angle.total_cmp(&b.angle));
-        settle_ties(&mut rays, pieces, n, tol);
+        settle_ties(&mut rays, pieces, nodes[node as usize].p, n, tol);
         let m = rays.len();
         for k in 0..m {
             if rays[k].into != NONE {
@@ -367,7 +438,7 @@ pub fn trace(
             }
         }
     }
-    let mut used = vec![false; halves.len()];
+    let mut used: SmallVec<[bool; 16]> = smallvec![false; halves.len()];
     for h in 0..halves.len() {
         if used[h] || next[h] == NONE {
             continue;
@@ -390,18 +461,41 @@ pub fn trace(
     Some(loops)
 }
 
+/// Where to start a round of directions that are sorted by angle: behind the
+/// widest gap. All that agree stand next to each other from there, and the last
+/// one is not a neighbour of the first.
+pub fn round_start(angles: &[f64]) -> usize {
+    let gap = |i: usize| match i {
+        0 => angles[0] + TAU - angles[angles.len() - 1],
+        _ => angles[i] - angles[i - 1],
+    };
+    (0..angles.len()).max_by(|&i, &j| gap(i).total_cmp(&gap(j))).unwrap_or(0)
+}
+
 /// Orders neighbours whose directions agree by where they go later.
-fn settle_ties(rays: &mut [Ray], pieces: &[Piece], n: Vec3, tol: f64) {
+fn settle_ties(rays: &mut [Ray], pieces: &[Piece], o: Point, n: Vec3, tol: f64) {
     let m = rays.len();
+    let angles: SmallVec<[f64; 8]> = rays.iter().map(|r| r.angle).collect();
+    rays.rotate_left(round_start(&angles));
     for _ in 0..m {
         let mut swapped = false;
-        for i in 0..m {
-            let j = (i + 1) % m;
+        for (i, j) in (1..m).map(|j| (j - 1, j)) {
             let gap = crate::math::angle_diff(rays[j].angle, rays[i].angle);
-            if gap.abs() < 1e-3 && m > 1 {
+            if gap.abs() < 1e-3 {
                 let a = (&pieces[rays[i].piece as usize], rays[i].end);
                 let b = (&pieces[rays[j].piece as usize], rays[j].end);
-                if turns_left(a, b, n, tol) == Some(false) {
+                let swap = match turns_left(a, b, o, n, tol) {
+                    Some(left) => !left,
+                    // Both run together to the end, as the sides of a slit. Going
+                    // round the node, the face starts at an edge that leaves and
+                    // ends at one that arrives.
+                    None => {
+                        let starts = rays[(i + m - 1) % m].out != NONE;
+                        let ends = |k: usize| rays[k].into != NONE;
+                        ends(i) != starts && ends(j) == starts
+                    }
+                };
+                if swap {
                     rays.swap(i, j);
                     swapped = true;
                 }

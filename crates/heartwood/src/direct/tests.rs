@@ -1096,3 +1096,25 @@ fn a_rim_does_not_come_through_a_wall_by_a_hair() {
         }
     }
 }
+
+#[test]
+fn free_form_faces_are_refused_or_followed() {
+    use crate::convert::to_nurbs_where;
+    let b = boxed([0.0; 3], [10.0; 3]);
+    let first = b.faces().next().unwrap().0;
+    let one = to_nurbs_where(&b, |f| f == first).unwrap();
+    let is_free = |s: &Surface| matches!(s, Surface::Nurbs(_));
+    let free = one.faces().find(|f| is_free(&f.1.surface)).unwrap().0;
+    let refused = Err(DirectError::FreeForm(free));
+    assert_eq!(offset_faces(&one, &[(free, 1.0)]).map(|_| ()), refused);
+    assert_eq!(offset_body(&one, -1.0).map(|_| ()), refused);
+    assert_eq!(shell(&one, 1.0, &[]).map(|_| ()), refused);
+    // Whatever comes back when its neighbours move has the right size.
+    for (f, _) in one.faces().filter(|f| f.0 != free) {
+        for d in [-1.0, 1.0] {
+            if let Ok(b) = offset_faces(&one, &[(f, d)]) {
+                expect(&b, [6, 12, 8], 1000.0 + 100.0 * d);
+            }
+        }
+    }
+}

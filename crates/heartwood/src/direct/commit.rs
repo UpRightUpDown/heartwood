@@ -17,7 +17,6 @@ impl Web<'_> {
     /// The new body, and what is new about it. Everything the edit did not
     /// change keeps its handle and is shared with the old body.
     pub fn commit(&mut self) -> (Body, Vec<Touched>) {
-        self.body.index.gather(self.body);
         let mut out = self.body.clone();
         let shared = self.put_vertices(&mut out);
         let new = self.put_edges(&mut out, &shared);
@@ -169,7 +168,7 @@ impl Web<'_> {
             if *fresh || v != old.v || !same_uses {
                 let edge = out.edges.get_mut(link.id.0).unwrap();
                 (edge.geom, edge.uses) = (geom, uses);
-                edge.v = v;
+                out.set_ends(link.id, v);
             }
         }
         new
@@ -281,7 +280,7 @@ impl Web<'_> {
                     face = face.with_bbox(old.union(region));
                 }
             }
-            out.swap_face(p.id, face);
+            out.swap_face(p.id, face.into());
             let remade = remade[f];
             // A flat face changes within the box of its edges. A curved one can
             // bulge out of it, or grow as far as the tip of its cone.

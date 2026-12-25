@@ -154,7 +154,8 @@ pub(super) fn round_wall(f: &Frame, r: f64, half_angle: f64) -> Surface {
 }
 
 /// The surface at distance `d` on the outer side of a face. Every analytic
-/// surface keeps its kind. `None` when nothing is left of it.
+/// surface keeps its kind. `None` when nothing is left of it, and for free-form
+/// surfaces, which have no exact offset.
 pub fn offset_surface(s: &Surface, sense: bool, d: f64) -> Option<Surface> {
     let d = if sense { d } else { -d };
     let out = match s {
@@ -167,6 +168,8 @@ pub fn offset_surface(s: &Surface, sense: bool, d: f64) -> Option<Surface> {
         Surface::Cone { f, r, sin, cos } => {
             Surface::Cone { f: *f, r: r + d / cos, sin: *sin, cos: *cos }
         }
+        // The offset of a free-form surface is not a surface of the same kind.
+        Surface::Nurbs(_) => return None,
     };
     let left = match &out {
         Surface::Cylinder { r, .. } | Surface::Sphere { r, .. } => *r,

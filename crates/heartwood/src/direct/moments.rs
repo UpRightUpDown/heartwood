@@ -84,7 +84,7 @@ impl Form {
             }
             Surface::Cylinder { r, .. } => around(*r, 0.0),
             Surface::Cone { r, sin, cos, .. } => around(*r, sin / cos),
-            Surface::Torus { .. } => return None,
+            Surface::Torus { .. } | Surface::Nurbs(_) => return None,
         })
     }
 

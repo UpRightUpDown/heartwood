@@ -279,7 +279,7 @@ impl Join<'_> {
         let mut groups: Vec<Vec<Loop>> = vec![Vec::new()];
         if loops.len() > 1 && (old.loops.len() > 1 || !cut.is_empty()) {
             let face = Face::with_loops(old.surface.clone(), old.sense, loops.iter().cloned());
-            self.out.swap_face(id, face);
+            self.out.swap_face(id, face.into());
             let of = self.out.chart(id).groups().0;
             let mut names: Vec<u32> = Vec::new();
             groups.clear();
@@ -298,9 +298,10 @@ impl Join<'_> {
             let face = Face::with_loops(old.surface.clone(), old.sense, g).with_tag(old.tag);
             let to = if i == 0 {
                 for x in face.fins() {
-                    self.out.add_use(x, id);
+                    let there = self.out.add_use(x, id);
+                    debug_assert!(there);
                 }
-                self.out.swap_face(id, face);
+                self.out.swap_face(id, face.into());
                 id
             } else {
                 self.out.add_face(face)

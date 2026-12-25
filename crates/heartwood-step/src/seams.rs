@@ -5,14 +5,21 @@
 //! chain of edges plus holes. Cuts follow the parameter lines of the surface.
 //! Where a cut meets an edge in the middle, that edge gets a further vertex,
 //! which the face on its other side sees as well.
+//!
+//! A free-form surface also has a seam of its own, where its parameters start
+//! again. It is moved to the cut, or out of the way where there is none.
 
+use crate::trail::{Outline, Sheet, Track, get, set};
 use heartwood::Body;
-use heartwood::geom::{Curve, Surface};
+use heartwood::geom::nurbs::NurbsSurface;
+use heartwood::geom::{Curve, Free, Surface};
 use heartwood::intersect::curve_surface;
 use heartwood::math::poly::{Zeros, find_root};
-use heartwood::math::{Frame, Point, Vec3, angle_diff, atan2, sin_cos};
+use heartwood::math::{Frame, Point, Vec2, Vec3, angle_diff, atan2, sin_cos, unwrap_near};
 use heartwood::topo::{EdgeGeom, EdgeId, Face, FaceId, chart::work_surface};
+use std::collections::HashMap;
 use std::f64::consts::{PI, TAU};
+use std::sync::Arc;
 
 /// Points closer than this count as one vertex.
 const SAME: f64 = 1e-6;
@@ -34,11 +41,19 @@ pub struct Cut {
     pub b: Corner,
 }
 
+/// The surface of a face as the file gets it.
+#[derive(Clone, Debug)]
+pub enum Shown {
+    /// The same surface with its zero angle at the seam.
+    Turned(Surface),
+    /// The part of a free-form surface that the face needs, from seam to seam.
+    Patch(Arc<NurbsSurface>),
+}
+
 /// What export changes about one face.
 #[derive(Clone, Debug)]
 pub struct FaceCut {
-    /// Same surface with its zero angle at the seam.
-    pub surface: Surface,
+    pub surface: Shown,
     pub cuts: Vec<Cut>,
 }
 
@@ -62,6 +77,9 @@ pub struct Plan {
     pub faces: Vec<Option<FaceCut>>,
     /// Faces for which no seam was found.
     pub failed: Vec<FaceId>,
+    /// Parts of free-form surfaces, by the address of the whole and the bits of
+    /// the ranges. Many faces can lie on one of them.
+    patches: HashMap<(*const Free, [u64; 4]), Arc<NurbsSurface>>,
 }
 
 /// A place where a cut can start or end.
@@ -112,6 +130,7 @@ impl Plan {
             extra: Vec::with_capacity(edges),
             faces: vec![None; faces],
             failed: Vec::new(),
+            patches: HashMap::new(),
         };
         for (id, f) in b.faces() {
             match plan.face(b, id, f) {
@@ -187,6 +206,7 @@ impl Plan {
             }
             Surface::Sphere { f: fr, r } => self.sphere(b, id, f, fr, *r),
             Surface::Torus { .. } => self.torus(b, id, f),
+            Surface::Nurbs(s) => self.free(b, f, s).map(Some),
         }
     }
 
@@ -228,7 +248,7 @@ impl Plan {
         }
         let [(p, a), (q, c)] = stops;
         Some(FaceCut {
-            surface: turned(&f.surface, u),
+            surface: Shown::Turned(turned(&f.surface, u)),
             cuts: vec![Cut {
                 curve: Curve::line(p, q),
                 t0: 0.0,
@@ -293,7 +313,7 @@ impl Plan {
             (0..n).collect()
         };
         let angles = self.candidates(b, f, &first, &around);
-        self.best(angles, |plan, u| {
+        self.best(angles, self.least(b, f, &ends), |plan, u| {
             let mut stops = plan.stops(b, f, s, Line::Meridian(u))?;
             stops.extend(poles.iter().copied());
             stops.sort_by(|a, b| a.s.total_cmp(&b.s));
@@ -334,7 +354,7 @@ impl Plan {
             })
             .collect();
         FaceCut {
-            surface: turned(s, e),
+            surface: Shown::Turned(turned(s, e)),
             cuts,
         }
     }
@@ -429,7 +449,7 @@ impl Plan {
                     }
                 };
                 let (_, path, a) = self
-                    .best(angles, |plan, a| {
+                    .best(angles, self.least(b, f, &ends), |plan, a| {
                         let mut stops = plan.stops(b, f, s, line(a))?;
                         stops.sort_by(|a, b| a.s.total_cmp(&b.s));
                         let mid = |x: &Stop, y: &Stop| {
@@ -471,7 +491,7 @@ impl Plan {
                     }
                 }
                 Ok(Some(FaceCut {
-                    surface: turned(s, seam.ok_or(())?),
+                    surface: Shown::Turned(turned(s, seam.ok_or(())?)),
                     cuts,
                 }))
             }
@@ -506,12 +526,308 @@ impl Plan {
                     },
                 ];
                 Ok(Some(FaceCut {
-                    surface: turned(s, e),
+                    surface: Shown::Turned(turned(s, e)),
                     cuts,
                 }))
             }
             _ => Err(()),
         }
+    }
+
+    /// A face on a free-form surface.
+    fn free(&mut self, b: &Body, f: &Face, free: &Free) -> Result<FaceCut, ()> {
+        let s = free.surface();
+        let sheet = Sheet::new(s, [s.closed_u(), s.closed_v()]);
+        let laps: Vec<Vec<Track>> = f
+            .loops
+            .iter()
+            .map(|l| {
+                let runs = l.iter().map(|x| {
+                    let g = &b.edge(x.edge).geom;
+                    (&g.curve, g.t0, g.t1, x.fwd)
+                });
+                sheet.lap(runs, f.sense)
+            })
+            .collect();
+        let face = OnFree {
+            b,
+            f,
+            outline: Outline::new(&sheet, &laps, f.sense),
+            sheet,
+            laps,
+        };
+        // The margin beyond the border goes, unless the face reaches there.
+        let border = [free.border().0, free.border().1];
+        let range = [0, 1].map(|d| {
+            let (r, all) = (border[d], face.sheet.domain[d]);
+            if face.sheet.period[d] > 0.0 {
+                return all;
+            }
+            let tiny = 1e-7 * (all.1 - all.0);
+            let places = || face.laps.iter().flatten().flat_map(|t| &t.at);
+            let (lo, hi) = places().fold((r.0, r.1), |x, p| {
+                let y = get(p.1, d);
+                (x.0.min(y), x.1.max(y))
+            });
+            (
+                if lo < r.0 - tiny { all.0 } else { r.0 },
+                if hi > r.1 + tiny { all.1 } else { r.1 },
+            )
+        });
+        let (cuts, seam) = if s.closed_u() {
+            self.free_cuts(&face)?
+        } else {
+            (Vec::new(), [0.0; 2])
+        };
+        let range = [0, 1].map(|d| {
+            let t = face.sheet.period[d];
+            if t > 0.0 {
+                (seam[d], seam[d] + t)
+            } else {
+                range[d]
+            }
+        });
+        let bits = [range[0].0, range[0].1, range[1].0, range[1].1].map(f64::to_bits);
+        let key = (free as *const Free, bits);
+        let patch = match self.patches.get(&key) {
+            Some(p) => p.clone(),
+            None => {
+                let whole = range == face.sheet.domain;
+                let p = Arc::new(if whole {
+                    s.clone()
+                } else {
+                    s.trimmed(range[0], range[1]).map_err(|_| ())?
+                });
+                self.patches.insert(key, p.clone());
+                p
+            }
+        };
+        Ok(FaceCut {
+            surface: Shown::Patch(patch),
+            cuts,
+        })
+    }
+
+    /// The cuts of a face on a closed free-form surface, and where its
+    /// parameters are to start.
+    fn free_cuts(&mut self, x: &OnFree) -> Result<(Vec<Cut>, [f64; 2]), ()> {
+        let sheet = &x.sheet;
+        let n = x.laps.len();
+        let turns: Vec<[i32; 2]> = x.laps.iter().map(|l| sheet.turns(l)).collect();
+        let mut ends: Vec<usize> = (0..n).filter(|&i| turns[i] != [0, 0]).collect();
+        // Poles inside the face are ends too.
+        let mut poles = Vec::new();
+        for (k, t) in sheet.tips.iter().enumerate() {
+            let touched = x.laps.iter().flatten().any(|t| t.tips.contains(&Some(k)));
+            let mut place = Vec2::new(0.0, 0.0);
+            set(&mut place, t.d, t.at);
+            if !touched && x.outline.contains(sheet, place) {
+                poles.push(Stop {
+                    s: t.at,
+                    p: t.p,
+                    group: n + k,
+                    at: Place::Pole,
+                });
+                ends.push(n + k);
+            }
+        }
+        let place = |d: usize, a: f64, s: f64| {
+            if d == 0 {
+                Vec2::new(a, s)
+            } else {
+                Vec2::new(s, a)
+            }
+        };
+        let round = sheet.period[1] > 0.0;
+        match ends[..] {
+            [i, j] => {
+                // Loops that run round `u` are joined along a line of constant
+                // `u`, others along a line of constant `v`.
+                let d = if i < n && turns[i][0] == 0 { 1 } else { 0 };
+                let cyclic = sheet.period[1 - d] > 0.0;
+                let tries = self.free_candidates(x, &ends, d);
+                let (_, path, a) = self
+                    .best(tries, self.least(x.b, x.f, &ends), |plan, a| {
+                        let mut stops = plan.free_stops(x, d, a)?;
+                        stops.extend(poles.iter().copied());
+                        stops.sort_by(|a, b| a.s.total_cmp(&b.s));
+                        path(&stops, cyclic, i, j, |p, q| {
+                            let gap = x.gap(d, p.s, q.s);
+                            x.outline.contains(sheet, place(d, a, p.s + 0.5 * gap))
+                        })
+                    })
+                    .ok_or(())?;
+                let line = if d == 0 {
+                    sheet.s.iso_u(a)
+                } else {
+                    sheet.s.iso_v(a)
+                };
+                let mut cuts = Vec::new();
+                let mut covered = Vec::new();
+                for (p, q) in path {
+                    let (c, e) = (self.corner(x.b, p.at, p.p), self.corner(x.b, q.at, q.p));
+                    let (t0, t1) = (p.s, p.s + x.gap(d, p.s, q.s));
+                    let curve = line.trimmed(t0, t1).map_err(|_| ())?;
+                    covered.push((t0, t1));
+                    cuts.push(Cut {
+                        curve: Curve::Nurbs(Arc::new(curve)),
+                        t0,
+                        t1,
+                        a: c,
+                        b: e,
+                    });
+                }
+                let mut seam = [0.0; 2];
+                seam[d] = a;
+                if cyclic {
+                    seam[1 - d] = x.clear(1 - d, covered).ok_or(())?;
+                }
+                Ok((cuts, seam))
+            }
+            [] => {
+                let holes_only = (0..n).all(|i| !x.encloses(i));
+                if !round || !holes_only {
+                    let u = x.clear(0, Vec::new()).ok_or(())?;
+                    let v = if round {
+                        x.clear(1, Vec::new()).ok_or(())?
+                    } else {
+                        0.0
+                    };
+                    return Ok((Vec::new(), [u, v]));
+                }
+                // All of a surface that is closed both ways, perhaps with holes:
+                // two closed seams.
+                let free = |d: usize| {
+                    (0..64)
+                        .map(|k| (k as f64 * 2.399963).rem_euclid(TAU))
+                        .find(|&a| {
+                            let stops = self.free_stops(x, d, a);
+                            stops.is_some_and(|s| s.is_empty())
+                        })
+                };
+                let (u, v) = if n == 0 {
+                    (0.0, 0.0)
+                } else {
+                    (free(0).ok_or(())?, free(1).ok_or(())?)
+                };
+                let c = self.corner(x.b, Place::Pole, sheet.s.eval(u, v));
+                let cut = |c: heartwood::geom::nurbs::NurbsCurve, from: f64, at: Corner| {
+                    let curve = c.trimmed(from, from + TAU).map_err(|_| ())?;
+                    Ok(Cut {
+                        curve: Curve::Nurbs(Arc::new(curve)),
+                        t0: from,
+                        t1: from + TAU,
+                        a: at,
+                        b: at,
+                    })
+                };
+                let cuts = vec![cut(sheet.s.iso_v(v), u, c)?, cut(sheet.s.iso_u(u), v, c)?];
+                Ok((cuts, [u, v]))
+            }
+            _ => Err(()),
+        }
+    }
+
+    /// Parameters at which to try a cut, the most promising ones first.
+    fn free_candidates(&self, x: &OnFree, loops: &[usize], d: usize) -> Vec<f64> {
+        let (mut first, mut second, mut third) = (Vec::new(), Vec::new(), Vec::new());
+        for &l in loops.iter().filter(|&&l| l < x.laps.len()) {
+            for (fin, t) in x.f.loops[l].iter().zip(&x.laps[l]).take(16) {
+                for s in self.on_edge(fin.edge).take(4) {
+                    let after =
+                        t.at.iter()
+                            .min_by(|a, b| (a.0 - s.0).abs().total_cmp(&(b.0 - s.0).abs()));
+                    let p = self.extra[s.1 as usize].p;
+                    first.push(get(x.sheet.foot(p, after.map(|a| a.1)).0, d));
+                }
+                let start = get(t.at[0].1, d);
+                if x.b.edge(fin.edge).is_ring() {
+                    second.push(start);
+                } else if t.tips[0].is_none() {
+                    first.push(start);
+                }
+                third.push(get(t.at[t.at.len() / 2].1, d));
+            }
+        }
+        first.extend(second);
+        first.extend(third);
+        first.extend((0..24).map(|k| k as f64 * 2.399963));
+        first.iter().map(|&a| x.at_joint(d, a)).collect()
+    }
+
+    /// Every place where a line of constant parameter meets the boundary.
+    /// `None` when it only touches it, or runs along an edge.
+    fn free_stops(&self, x: &OnFree, d: usize, a: f64) -> Option<Vec<Stop>> {
+        let sheet = &x.sheet;
+        const ZERO: f64 = 1e-9;
+        let mut out: Vec<Stop> = Vec::new();
+        for (group, lap) in x.laps.iter().enumerate() {
+            let fins = &x.f.loops[group];
+            // Side of the line, edge, and number of the place on it.
+            let mut all: Vec<(f64, usize, usize)> = Vec::new();
+            for (k, t) in lap.iter().enumerate() {
+                let off = |p: &(f64, Vec2)| sheet.step(d, get(p.1, d), a);
+                let from = all.len();
+                all.extend(t.at.iter().enumerate().map(|(i, p)| (off(p), k, i)));
+                if all[from..].iter().all(|x| x.0.abs() < ZERO) {
+                    return None;
+                }
+            }
+            let first = all.iter().position(|x| x.0.abs() >= ZERO)?;
+            all.rotate_left(first);
+            all.push(all[0]);
+            let mut last = 0;
+            for i in 1..all.len() {
+                if all[i].0.abs() < ZERO {
+                    continue;
+                }
+                let (p, q) = (all[last], all[i]);
+                let between = std::mem::replace(&mut last, i);
+                let crosses = (p.0 > 0.0) != (q.0 > 0.0);
+                if crosses && (p.0 - q.0).abs() > PI {
+                    // On the far side of the surface.
+                    continue;
+                }
+                let on = &all[between + 1..i];
+                if !crosses {
+                    if on.is_empty() {
+                        continue;
+                    }
+                    return None;
+                }
+                let (edge, t, uv) = if let Some(z) = on.first() {
+                    let at = lap[z.1].at[z.2];
+                    (fins[z.1].edge, at.0, at.1)
+                } else if p.1 == q.1 {
+                    let c = &x.b.edge(fins[p.1].edge).geom.curve;
+                    let t = &lap[p.1].at;
+                    let (s, uv) = sheet.meet(c, t[p.2], t[q.2], d, a);
+                    (fins[p.1].edge, s, uv)
+                } else {
+                    // From one edge to the next: round a tip, or a small gap.
+                    let at = lap[q.1].at[q.2];
+                    (fins[q.1].edge, at.0, at.1)
+                };
+                let p = x.b.edge(edge).geom.curve.eval(t);
+                let at = self.place(x.b, edge, t, p);
+                if out.iter().any(|o| o.at == at) {
+                    continue;
+                }
+                if let Place::Corner(Corner::Old(v)) = at {
+                    let start =
+                        |x: &heartwood::topo::Fin, b: &Body| b.edge(x.edge).v[!x.fwd as usize].0;
+                    if x.f.fins().filter(|y| start(y, x.b) == v).count() != 1 {
+                        return None;
+                    }
+                }
+                let mut s = get(uv, 1 - d);
+                if sheet.period[1 - d] > 0.0 {
+                    s = s.rem_euclid(sheet.period[1 - d]);
+                }
+                out.push(Stop { s, p, group, at });
+            }
+        }
+        Some(out)
     }
 
     /// Angles at which to try a cut, the most promising ones first.
@@ -544,10 +860,20 @@ impl Plan {
         first
     }
 
-    /// The cheapest path over all candidate angles.
+    /// What a cut between two loops costs at least: a new vertex on each that
+    /// has none. Poles, with numbers behind those of the loops, need none.
+    fn least(&self, b: &Body, f: &Face, ends: &[usize]) -> usize {
+        let bare = |e: EdgeId| b.edge(e).is_ring() && self.first[e.0 as usize] == NONE;
+        let loops = ends.iter().filter_map(|&i| f.loops.get(i));
+        loops.filter(|l| l.iter().all(|x| bare(x.edge))).count()
+    }
+
+    /// The cheapest path over all candidate angles. None costs less than
+    /// `least`.
     fn best(
         &self,
         angles: Vec<f64>,
+        least: usize,
         mut path: impl FnMut(&Plan, f64) -> Option<Vec<(Stop, Stop)>>,
     ) -> Option<Found> {
         let mut best: Option<Found> = None;
@@ -561,7 +887,7 @@ impl Plan {
             let cost =
                 4 * (p.len() - 1) + p.iter().map(|(x, y)| inner(x) + inner(y)).sum::<usize>();
             if best.as_ref().is_none_or(|b| cost < b.0) {
-                let done = cost == 0;
+                let done = cost <= least;
                 best = Some((cost, p, a));
                 if done {
                     break;
@@ -648,8 +974,12 @@ impl Plan {
     /// The vertex at `p` on an edge, or a place for a new one.
     fn place(&self, b: &Body, e: EdgeId, t: f64, p: Point) -> Place {
         let edge = b.edge(e);
-        for v in edge.v {
-            if v.is_some() && b.vertex(v).p.dist(p) < SAME {
+        for (i, v) in edge.v.into_iter().enumerate().filter(|(_, v)| v.is_some()) {
+            // A vertex can lie beside the end of its curve by its tolerance. The end
+            // takes long to work out, so only a vertex close by is worth it.
+            let end = || if i == 0 { edge.geom.start() } else { edge.geom.end() };
+            let d = b.vertex(v).p.dist(p);
+            if d < SAME || d < 100.0 * SAME && end().dist(p) < SAME {
                 return Place::Corner(Corner::Old(v.0));
             }
         }
@@ -663,6 +993,108 @@ impl Plan {
             t
         };
         Place::Inside(e, t)
+    }
+}
+
+/// A face on a free-form surface with its boundary laid out in `u` and `v`.
+struct OnFree<'b> {
+    b: &'b Body,
+    f: &'b Face,
+    sheet: Sheet<'b>,
+    laps: Vec<Vec<Track>>,
+    outline: Outline,
+}
+
+impl OnFree<'_> {
+    /// The way from one stop to the next along a line of constant `d`.
+    fn gap(&self, d: usize, from: f64, to: f64) -> f64 {
+        let t = self.sheet.period[1 - d];
+        if t == 0.0 {
+            return to - from;
+        }
+        let gap = (to - from).rem_euclid(t);
+        if gap < 1e-9 { t } else { gap }
+    }
+
+    /// The joints between the patches in a closed direction. The first is where
+    /// the surface starts.
+    fn joints(&self, d: usize) -> &[f64] {
+        let (u, v) = self.sheet.s.breaks();
+        let all = if d == 0 { u } else { v };
+        &all[..all.len() - 1]
+    }
+
+    /// A parameter of a closed direction, within the domain. Right next to a
+    /// joint it is the joint, since a surface that starts between the two would
+    /// have a sliver of a patch at its end.
+    fn at_joint(&self, d: usize, a: f64) -> f64 {
+        let t = self.sheet.period[d];
+        let joints = self.joints(d);
+        let near = |j: &&f64| unwrap_near(a - **j, 0.0, t).abs() < 1e-10 * t;
+        joints.iter().find(near).copied().unwrap_or(a.rem_euclid(t))
+    }
+
+    /// A place in the widest range of a closed direction that neither a loop nor
+    /// one of the `covered` ranges reaches. If it can be, this is where the
+    /// surface starts already, or else another joint.
+    fn clear(&self, d: usize, covered: Vec<(f64, f64)>) -> Option<f64> {
+        let t = self.sheet.period[d];
+        let mut all = covered;
+        for lap in &self.laps {
+            let places = lap
+                .iter()
+                .flat_map(|t| t.at.iter().map(|x| &x.1).chain(&t.round));
+            let r = places.fold((f64::INFINITY, f64::NEG_INFINITY), |r, p| {
+                (r.0.min(get(*p, d)), r.1.max(get(*p, d)))
+            });
+            all.push(r);
+        }
+        if all.is_empty() {
+            return Some(0.0);
+        }
+        for r in &mut all {
+            let by = (r.0 / t).floor() * t;
+            *r = (r.0 - by, r.1 - by);
+        }
+        all.sort_by(|a, b| a.0.total_cmp(&b.0));
+        // Go round once from the first start, and look for the widest gap.
+        let start = all[0].0;
+        let mut reach = start;
+        let mut best = (0.0, 0.0);
+        for turn in [0.0, t] {
+            for r in &all {
+                let lo = (r.0 + turn).min(start + t);
+                if lo - reach > best.0 {
+                    best = (lo - reach, 0.5 * (lo + reach));
+                }
+                reach = reach.max(r.1 + turn);
+            }
+        }
+        let (wide, middle) = best;
+        if wide <= 1e-6 * t {
+            return None;
+        }
+        let off = |j: f64| unwrap_near(j - middle, 0.0, t).abs();
+        let joints = self.joints(d);
+        let good = |j: &f64| off(*j) < 0.35 * wide;
+        let first = joints.first().copied().filter(good);
+        let near = joints.iter().copied().filter(good);
+        let near = near.min_by(|a, b| off(*a).total_cmp(&off(*b)));
+        first.or(near).or_else(|| Some(self.at_joint(d, middle)))
+    }
+
+    /// Whether a loop that does not run round the surface bounds the face from
+    /// outside. Otherwise it is a hole.
+    fn encloses(&self, l: usize) -> bool {
+        let places: Vec<Vec2> = self.laps[l]
+            .iter()
+            .flat_map(|t| t.at.iter().map(|x| x.1).chain(t.round.iter().copied()))
+            .collect();
+        let Some(&o) = places.first() else {
+            return false;
+        };
+        let area: f64 = places.windows(2).map(|w| (w[0] - o).cross(w[1] - o)).sum();
+        (area > 0.0) == self.f.sense
     }
 }
 
@@ -818,6 +1250,7 @@ fn turned(s: &Surface, x: Vec3) -> Surface {
         | Surface::Cone { f, .. }
         | Surface::Sphere { f, .. }
         | Surface::Torus { f, .. } => *f = Frame::from_zx(f.o, f.z, x),
+        Surface::Nurbs(_) => {}
     }
     s
 }
@@ -831,6 +1264,7 @@ fn walk(g: &EdgeGeom, fwd: bool, mut f: impl FnMut(Point, Point)) {
             ((g.t1 - g.t0) / 0.3).ceil().clamp(2.0, 24.0) as usize
         }
         Curve::Section(s) => (2 * s.nodes.len()).max(16),
+        Curve::Nurbs(s) => (4 * s.breaks().len()).max(32),
         _ => 32,
     };
     let at = |i: usize| {

@@ -42,6 +42,24 @@ pub fn cosh(x: f64) -> f64 {
 pub fn asinh(x: f64) -> f64 {
     libm::asinh(x)
 }
+#[inline]
+pub fn hypot(x: f64, y: f64) -> f64 {
+    libm::hypot(x, y)
+}
+#[inline]
+pub fn ln(x: f64) -> f64 {
+    libm::log(x)
+}
+#[inline]
+pub fn powf(x: f64, y: f64) -> f64 {
+    libm::pow(x, y)
+}
+/// `x` multiplied `n` times. The function of the standard library may multiply
+/// in another order on another platform.
+#[inline]
+pub fn powi(x: f64, n: u32) -> f64 {
+    (0..n).fold(1.0, |y, _| y * x)
+}
 
 /// Moves `a` by whole turns into `[lo, lo + 2π)`.
 #[inline]

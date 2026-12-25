@@ -6,8 +6,11 @@
 //! a smooth, deterministic parametrisation of the true intersection, so there
 //! is no approximation error for later operations to build on.
 
-use super::Surface;
-use crate::math::{Aabb, Point, Transform, Vec3};
+use super::{Mover, Surface};
+use crate::math::poly::{find_root, find_root_to};
+use super::free::between;
+use crate::intersect::free::FreeLine;
+use crate::math::{Aabb, Point, Transform, Vec2, Vec3, sin_cos, vec::vec2};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Node {
@@ -23,8 +26,14 @@ pub struct SectionCurve {
     pub a: Surface,
     pub b: Surface,
     pub nodes: Vec<Node>,
+    /// Where the nodes are on free-form surfaces. Empty when neither is one.
+    pub(crate) feet: Vec<[Vec2; 2]>,
     /// The last node repeats the first.
     pub closed: bool,
+    /// The surfaces touch at the first and at the last node. The normals say
+    /// little about the curve there, so the cubic next to such a node is kept
+    /// so short that it is exact by itself.
+    pub(crate) touch: [bool; 2],
 }
 
 impl SectionCurve {
@@ -32,10 +41,37 @@ impl SectionCurve {
     /// be close enough together that the tangent turns by well under a right
     /// angle between neighbours. A closed curve repeats its first point.
     pub fn new(a: Surface, b: Surface, points: &[Point], closed: bool) -> SectionCurve {
+        SectionCurve::build(a, b, points, closed, |_| None)
+    }
+
+    /// The same for a branch that was traced on free-form surfaces.
+    pub fn traced(a: Surface, b: Surface, l: &FreeLine) -> SectionCurve {
+        let inside = |s: &Surface, uv: &[Vec2], i: usize| {
+            s.free().map_or(vec2(0.0, 0.0), |s| s.surface().confine(uv[i]))
+        };
+        let feet: Vec<_> = (0..l.points.len())
+            .map(|i| [inside(&a, &l.uv[0], i), inside(&b, &l.uv[1], i)])
+            .collect();
+        SectionCurve::build(a, b, &l.points, l.closed, |i| Some(feet[i]))
+    }
+
+    /// `known` tells where a point is on free-form surfaces.
+    fn build(
+        a: Surface,
+        b: Surface,
+        points: &[Point],
+        closed: bool,
+        known: impl Fn(usize) -> Option<[Vec2; 2]>,
+    ) -> SectionCurve {
         let n = points.len();
         assert!(n >= 2, "an intersection curve needs two points");
         let mut nodes = Vec::with_capacity(n);
         let mut t = 0.0;
+        let free = a.free().is_some() || b.free().is_some();
+        let mut feet = Vec::with_capacity(if free { n } else { 0 });
+        let foot = |s: &Surface, p: Point, last: Option<Vec2>| {
+            s.free().map_or(vec2(0.0, 0.0), |s| s.foot_of(p, last))
+        };
         for i in 0..n {
             if i > 0 {
                 t += points[i].dist(points[i - 1]);
@@ -55,15 +91,122 @@ impl SectionCurve {
                 points[n - 1]
             };
             let chord = next - prev;
-            let x = a.normal(points[i]).cross(b.normal(points[i]));
+            let mut p = points[i];
+            let x = if free {
+                let last = feet.last().copied();
+                let mut f = known(i).unwrap_or_else(|| {
+                    [(&a, 0), (&b, 1)].map(|(s, k)| foot(s, p, last.map(|l: [Vec2; 2]| l[k])))
+                });
+                let normal = |s: &Surface, uv: Vec2| s.near_from(p, &mut Some(uv)).1;
+                let mut x = normal(&a, f[0]).cross(normal(&b, f[1]));
+                if i > 0 && i + 1 < n && x.norm() > 1e-6 {
+                    let mut exact = Some(f);
+                    let (q, na, nb) = slide(&a, &b, p, chord, &mut exact);
+                    if let Some(at) = exact {
+                        (p, f, x) = (q, at, na.cross(nb));
+                    }
+                }
+                feet.push(f);
+                x
+            } else if i > 0 && i + 1 < n {
+                let (q, na, nb) = slide(&a, &b, p, chord, &mut None);
+                p = q;
+                na.cross(nb)
+            } else {
+                a.normal(p).cross(b.normal(p))
+            };
             let d = if x.norm() > 1e-6 {
                 if x.dot(chord) < 0.0 { -x.unit() } else { x.unit() }
             } else {
                 chord.unit()
             };
-            nodes.push(Node { t, p: points[i], d });
+            nodes.push(Node { t, p, d });
         }
-        SectionCurve { a, b, nodes, closed }
+        let mut c = SectionCurve { a, b, nodes, feet, closed, touch: [false; 2] };
+        if !closed {
+            c.touch = [c.refine_end(false), c.refine_end(true)];
+        }
+        c
+    }
+
+    /// Where the surfaces touch in an end node, takes the direction of the
+    /// curve from their curvatures and adds a node close by. Returns whether it
+    /// did.
+    fn refine_end(&mut self, last: bool) -> bool {
+        let n = self.nodes.len();
+        let (i, j) = if last { (n - 1, n - 2) } else { (0, 1) };
+        let p = self.nodes[i].p;
+        let (na, nb) = self.normals(i);
+        if na.cross(nb).norm() > 1e-6 {
+            return false;
+        }
+        // The height of one surface over the other is a quadratic form in the
+        // tangent plane, and the curve leaves along one of its zero directions.
+        // Of two that are close together the right one is told by the next node. On an arc
+        // the way between two places halves the angle between the directions there.
+        let (c, there) = (self.nodes[i].d, self.nodes[j].d);
+        let e = (c * (2.0 * c.dot(there)) - there).reject(na).unit();
+        let f = na.cross(e);
+        let side = if na.dot(nb) < 0.0 { -1.0 } else { 1.0 };
+        let gap = |t: Vec3| self.a.normal_curvature(p, t) - side * self.b.normal_curvature(p, t);
+        let (qe, qf) = (gap(e), gap(f));
+        let qm = gap((e + f).unit()) - 0.5 * (qe + qf);
+        let bend = self.a.max_curvature(p).max(self.b.max_curvature(p));
+        let root = (qm * qm - qe * qf).max(0.0).sqrt();
+        let turn = -qe / if qm < 0.0 { qm - root } else { qm + root };
+        let mut reach = 2e-3 / bend * (root / bend).min(1.0);
+        if root > 0.05 * bend && turn.abs() < 0.5 {
+            self.nodes[i].d = (e + f * turn).unit();
+        } else {
+            // Contact of a higher order, as at the joint of two bends of a
+            // pipe: measure at two distances which way the curve goes.
+            reach = 2e-3 / bend;
+            let way = |s: f64| self.way_out(p, e, f, s);
+            let (Some(near), Some(far)) = (way(reach), way(2.0 * reach)) else { return false };
+            let (sin, cos) = sin_cos(2.0 * near - far);
+            let out = e * cos + f * sin;
+            self.nodes[i].d = out;
+        }
+        let len = (self.nodes[j].t - self.nodes[i].t).abs();
+        if len > 2.0 * reach {
+            let t = if last { self.nodes[i].t - reach } else { reach };
+            let (h, dh, _) = self.guess(t);
+            let mut feet = self.feet_at(t);
+            let (q, na, nb) = slide(&self.a, &self.b, h, dh, &mut feet);
+            let x = na.cross(nb).unit();
+            let d = if x.dot(dh) < 0.0 { -x } else { x };
+            let at = if last { n - 1 } else { 1 };
+            self.nodes.insert(at, Node { t, p: q, d });
+            if let Some(f) = feet {
+                self.feet.insert(at, f);
+            }
+        }
+        true
+    }
+
+    /// The angle from `e` towards `f` at which the surfaces, which touch at
+    /// `p`, pass through each other at the distance `s` from it.
+    fn way_out(&self, p: Point, e: Vec3, f: Vec3, s: f64) -> Option<f64> {
+        const N: i32 = 8;
+        // Nodes run forward, so the curve leaves the last one backwards.
+        let s = if p == self.nodes[0].p { s } else { -s };
+        let gap = |x: f64| {
+            let (sin, cos) = sin_cos(x);
+            self.b.dist(self.a.closest(p + (e * cos + f * sin) * s))
+        };
+        let at = |k: i32| 0.5 * k as f64 / N as f64;
+        let mut best: Option<f64> = None;
+        for k in -N..N {
+            let (x, y) = (at(k), at(k + 1));
+            let (g, h) = (gap(x), gap(y));
+            if (g > 0.0) != (h > 0.0) {
+                let r = find_root(gap, x, g, y, h);
+                if best.is_none_or(|b| r.abs() < b.abs()) {
+                    best = Some(r);
+                }
+            }
+        }
+        best
     }
 
     pub fn domain(&self) -> (f64, f64) {
@@ -83,9 +226,14 @@ impl SectionCurve {
     /// The guess and its first two derivatives.
     fn guess(&self, t: f64) -> (Point, Vec3, Vec3) {
         let i = self.locate(t);
+        self.guess_in(i, t - self.nodes[i].t)
+    }
+
+    /// The same at the parameter `t` past the node `i`.
+    fn guess_in(&self, i: usize, t: f64) -> (Point, Vec3, Vec3) {
         let (a, b) = (&self.nodes[i], &self.nodes[i + 1]);
         let h = (b.t - a.t).max(1e-300);
-        let s = (t - a.t) / h;
+        let s = t / h;
         let (d0, d1) = (a.d * h, b.d * h);
         let c2 = (b.p - a.p) * 3.0 - d0 * 2.0 - d1;
         let c3 = (a.p - b.p) * 2.0 + d0 + d1;
@@ -96,34 +244,180 @@ impl SectionCurve {
         )
     }
 
+    /// The normals of the two surfaces at a node.
+    fn normals(&self, k: usize) -> (Vec3, Vec3) {
+        let p = self.nodes[k].p;
+        let normal = |s: &Surface, j: usize| match s.free() {
+            Some(f) if !self.feet.is_empty() => f.near_at(p, self.feet[k][j]).1,
+            _ => s.normal(p),
+        };
+        (normal(&self.a, 0), normal(&self.b, 1))
+    }
+
+    /// How far rounding can move the points between the two nodes around `t`.
+    /// It is more where the surfaces cross at a small angle.
+    pub(crate) fn noise(&self, t: f64) -> f64 {
+        let (i, n) = (self.locate(self.wrap(t)), self.nodes.len());
+        if self.touch[0] && i == 0 || self.touch[1] && i + 2 == n {
+            return 0.0;
+        }
+        let at = |k: usize| {
+            let (na, nb) = self.normals(k);
+            (rounding(self.nodes[k].p) / na.cross(nb).norm().max(1e-7)).min(crate::TOL)
+        };
+        at(i).max(at(i + 1))
+    }
+
+    /// About where the curve is on free-form surfaces.
+    fn feet_at(&self, t: f64) -> Option<[Vec2; 2]> {
+        if self.feet.is_empty() {
+            return None;
+        }
+        let i = self.locate(t);
+        let (a, b) = (&self.nodes[i], &self.nodes[i + 1]);
+        let k = (t - a.t) / (b.t - a.t).max(1e-300);
+        let (f, g) = (self.feet[i], self.feet[i + 1]);
+        let go = |s: &Surface, j: usize| s.free().map_or(f[j], |s| between(s.surface(), f[j], g[j], k));
+        Some([go(&self.a, 0), go(&self.b, 1)])
+    }
+
+    /// Which of the two surfaces is this one.
+    fn side_of(&self, s: &super::Free) -> Option<usize> {
+        let mine = |o: &Surface| o.free().is_some_and(|o| std::ptr::eq(o, s) || o == s);
+        if mine(&self.a) { Some(0) } else if mine(&self.b) { Some(1) } else { None }
+    }
+
+    /// About where the curve is on a free-form surface that it was made from.
+    /// This takes next to no time.
+    pub(crate) fn foot_near(&self, s: &super::Free, t: f64) -> Option<Vec2> {
+        let side = self.side_of(s)?;
+        self.feet_at(self.wrap(t)).map(|f| f[side])
+    }
+
+    /// The point and the direction, and where exactly the point is on a
+    /// free-form surface that the curve was made from.
+    pub(crate) fn on_free(&self, s: &super::Free, t: f64) -> Option<(Point, Vec3, Vec2)> {
+        let side = self.side_of(s)?;
+        let (p, d, feet) = self.place(t);
+        Some((p, d, feet?[side]))
+    }
+
     pub fn eval(&self, t: f64) -> Point {
         self.d1(t).0
     }
 
     pub fn d1(&self, t: f64) -> (Point, Vec3) {
+        let (p, d, _) = self.place(t);
+        (p, d)
+    }
+
+    /// A cubic that is close to the curve, and its direction. It costs a tenth
+    /// of the exact ones.
+    pub(crate) fn rough(&self, t: f64) -> (Point, Vec3) {
+        let (p, d, _) = self.guess(self.wrap(t));
+        (p, d)
+    }
+
+    /// Where a distance `f` is zero between `t0` and `t1`, at which it has
+    /// different signs, and the point there. The nodes and the cubic between two
+    /// of them lead so close to it that two exact points are enough.
+    pub(crate) fn cross(&self, t0: f64, t1: f64, f: impl Fn(Point) -> f64) -> Option<(f64, Point)> {
+        let (n, len) = (self.nodes.len() - 1, self.domain().1);
+        let turn = if self.closed { (t0 / len).floor() } else { 0.0 };
+        // Nodes, counted on over the end of a closed curve.
+        let node = |k: usize| (self.nodes[k % n].t + (turn + (k / n) as f64) * len, self.nodes[k % n].p);
+        let below = |t: f64| {
+            let round = if self.closed { (t / len).floor() } else { 0.0 };
+            self.locate(t - round * len) + (round - turn) as usize * n
+        };
+        let (mut lo, mut hi) = (below(t0), below(t1) + 1);
+        let up = f(self.guess(self.wrap(t1)).0) > 0.0;
+        while hi - lo > 1 {
+            let k = (lo + hi) / 2;
+            if (f(node(k).1) > 0.0) == up { hi = k } else { lo = k }
+        }
+        let from = node(lo).0;
+        let cubic = |t: f64| f(self.guess_in(lo % n, t - from).0);
+        let (a, b) = (from.max(t0), (from + self.nodes[lo % n + 1].t - self.nodes[lo % n].t).min(t1));
+        let (fa, fb) = (cubic(a), cubic(b));
+        if !(b > a) || (fa > 0.0) == (fb > 0.0) {
+            return None;
+        }
+        let mut t = find_root_to(cubic, a, fa, b, fb, 1e-7 * (b - a));
+        let (mut last, reach) = (f64::INFINITY, (t1 - t0).min(b - a));
+        for _ in 0..5 {
+            let (p, d, _) = self.place(t);
+            // The curve is as good as straight on the short way that is left.
+            let (mut step, mut fs) = (0.0, f(p));
+            let mut slope = f64::NAN;
+            for _ in 0..3 {
+                let next = if slope.is_nan() { 1e-6 * reach } else { step - fs / slope };
+                if next == step || fs == 0.0 {
+                    break;
+                }
+                let g = f(p + d * next);
+                slope = (g - fs) / (next - step);
+                (step, fs) = (next, g);
+            }
+            if !(step.abs() < 0.1 * last) || !(t0..=t1).contains(&(t + step)) {
+                return None;
+            }
+            if step.abs() <= 1e-8 * reach {
+                return Some((t + step, p + d * step));
+            }
+            (t, last) = (t + step, step.abs());
+        }
+        None
+    }
+
+    /// The point, the direction, and the place on free-form surfaces where that
+    /// is known exactly.
+    fn place(&self, t: f64) -> (Point, Vec3, Option<[Vec2; 2]>) {
         let t = self.wrap(t);
+        let n = self.nodes.len();
+        let i = self.locate(t);
+        // The nodes are on the curve already, and are asked for most often.
+        for k in [i, i + 1] {
+            if self.nodes[k].t == t {
+                let inner = !(self.touch[0] && k == 0 || self.touch[1] && k + 1 == n);
+                return (self.nodes[k].p, self.nodes[k].d, self.feet.get(k).copied().filter(|_| inner));
+            }
+        }
         let (h, dh, ddh) = self.guess(t);
-        let (p, na, nb) = slide(&self.a, &self.b, h, dh);
+        if self.touch[0] && t < self.nodes[1].t || self.touch[1] && t > self.nodes[n - 2].t {
+            return (h, dh, None);
+        }
+        let mut feet = self.feet_at(t);
+        let (p, na, nb) = slide(&self.a, &self.b, h, dh, &mut feet);
         // Differentiate (p(t) - h(t)) . h'(t) = 0 along the known direction.
         let x = na.cross(nb);
         let along = x.dot(dh);
         if along.abs() < 1e-9 * dh.norm() {
-            return (p, dh);
+            return (p, dh, feet);
         }
         let speed = (dh.norm2() - (p - h).dot(ddh)) / along;
-        (p, x * speed)
+        (p, x * speed, feet)
     }
 
     pub fn transformed(&self, tr: &Transform) -> SectionCurve {
+        self.moved(&mut Mover::new(tr))
+    }
+
+    /// The same, sharing free-form surfaces with everything else that goes
+    /// through this mover.
+    pub(crate) fn moved(&self, m: &mut Mover) -> SectionCurve {
+        let (a, b, tr) = (self.a.moved(m).0, self.b.moved(m).0, m.t);
         SectionCurve {
-            a: self.a.transformed(tr).0,
-            b: self.b.transformed(tr).0,
+            a,
+            b,
             nodes: self
                 .nodes
                 .iter()
                 .map(|n| Node { t: n.t * tr.scale, p: tr.point(n.p), d: tr.dir(n.d) })
                 .collect(),
+            feet: self.feet.clone(),
             closed: self.closed,
+            touch: self.touch,
         }
     }
 
@@ -132,17 +426,30 @@ impl SectionCurve {
         let len = self.domain().1;
         let mut cover = |a: f64, b: f64| {
             let (i, j) = (self.locate(a), self.locate(b));
+            // A place between two nodes counts as a node of its own.
+            let at = |t: f64, n: &Node| {
+                if t == n.t {
+                    return (n.t, n.p, n.d);
+                }
+                let (p, d) = self.d1(t);
+                (t, p, d)
+            };
+            let mut p = at(a, &self.nodes[i]);
             for k in i..=j {
-                let (p, q) = (&self.nodes[k], &self.nodes[k + 1]);
-                let h = (q.t - p.t) / 3.0;
+                let n = &self.nodes[k + 1];
+                let q = if k < j { (n.t, n.p, n.d) } else { at(b, n) };
+                let h = (q.0 - p.0) / 3.0;
                 // Hull of the cubic, padded for its distance from the curve.
-                let s = Aabb::from_points([p.p, q.p, p.p + p.d * h, q.p - q.d * h]);
+                let s = Aabb::from_points([p.1, q.1, p.1 + p.2 * h, q.1 - q.2 * h]);
                 bb = bb.union(s.grow(0.02 * h));
+                p = (n.t, n.p, n.d);
             }
         };
+        let turn = if self.closed { (t0 / len).floor() * len } else { 0.0 };
+        let (t0, t1) = (t0 - turn, t1 - turn);
         if self.closed && t1 > len {
-            cover(self.wrap(t0), len);
-            cover(0.0, self.wrap(t1));
+            cover(t0, len);
+            cover(0.0, (t1 - len).min(len));
         } else {
             cover(t0, t1);
         }
@@ -150,27 +457,56 @@ impl SectionCurve {
     }
 }
 
+/// How far off a distance from a surface near `p` can be from rounding.
+fn rounding(p: Point) -> f64 {
+    4e-16 * (25.0 + p.abs().max_elem())
+}
+
 /// Moves `h` onto both surfaces inside the plane through `h` normal to `dir`.
-/// Returns the point and the two surface normals there.
-pub fn slide(a: &Surface, b: &Surface, h: Point, dir: Vec3) -> (Point, Vec3, Vec3) {
-    let mut p = h;
+/// Returns the point and the two surface normals there. `feet` says about where
+/// that is on free-form surfaces, and is brought up to date.
+pub fn slide(
+    a: &Surface,
+    b: &Surface,
+    h: Point,
+    dir: Vec3,
+    feet: &mut Option<[Vec2; 2]>,
+) -> (Point, Vec3, Vec3) {
     let dir = dir.unit();
-    let (mut da, mut na) = a.near(p);
-    let (mut db, mut nb) = b.near(p);
-    for _ in 0..8 {
-        let err = da.abs().max(db.abs());
-        if err < 1e-14 {
-            break;
-        }
+    let step = |p: Point, da: f64, na: Vec3, db: f64, nb: Vec3| {
         let x = na.cross(nb);
         let det = x.dot(dir);
-        let step = if det.abs() > 1e-7 {
+        if det.abs() > 1e-7 {
             (nb.cross(dir) * da + dir.cross(na) * db + x * (p - h).dot(dir)) / det
         } else {
             // Surfaces touch here: settle for the middle between them.
             (na * da + nb * db) * 0.5
-        };
-        let q = p - step;
+        }
+    };
+    if a.free().is_some() || b.free().is_some() {
+        let known = feet.is_some();
+        for global in [!known, true] {
+            let [f, g] = feet.unwrap_or_default();
+            let mut sides = [Side::new(a, f, h, global), Side::new(b, g, h, global)];
+            if let Some(found) = slide_free(&mut sides, h, &step) {
+                *feet = Some(sides.map(|s| s.uv));
+                return found;
+            }
+        }
+        // Next to a pole the parameters are of little help: search anew for the
+        // closest points in every step.
+        *feet = None;
+    }
+    let noise = rounding(h);
+    let mut p = h;
+    let (mut da, mut na) = a.near(p);
+    let (mut db, mut nb) = b.near(p);
+    for _ in 0..8 {
+        let err = da.abs().max(db.abs());
+        if err < noise {
+            break;
+        }
+        let q = p - step(p, da, na, db, nb);
         let (da2, na2) = a.near(q);
         let (db2, nb2) = b.near(q);
         if da2.abs().max(db2.abs()) >= err {
@@ -179,4 +515,81 @@ pub fn slide(a: &Surface, b: &Surface, h: Point, dir: Vec3) -> (Point, Vec3, Vec
         (p, da, na, db, nb) = (q, da2, na2, db2, nb2);
     }
     (p, na, nb)
+}
+
+/// One of the two surfaces of a section curve, with the place on it that
+/// belongs to the current point. The place is improved together with the point,
+/// which takes a third of the time of a search for the closest point in every
+/// step.
+struct Side<'a> {
+    s: &'a Surface,
+    uv: Vec2,
+    at: (Point, Vec3, Vec3),
+}
+
+impl<'a> Side<'a> {
+    fn new(s: &'a Surface, uv: Vec2, p: Point, global: bool) -> Side<'a> {
+        let uv = s.free().filter(|_| global).map_or(uv, |s| s.foot(p, None));
+        Side { s, uv, at: Default::default() }
+    }
+    /// Distance from the tangent plane, the normal, and the whole error.
+    fn look(&mut self, p: Point) -> (f64, Vec3, f64) {
+        let Some(s) = self.s.free() else {
+            let (d, n) = self.s.near(p);
+            return (d, n, d.abs());
+        };
+        self.at = s.surface().d1(self.uv.x, self.uv.y);
+        let (q, du, dv) = self.at;
+        let (n, w) = (du.cross(dv).unit(), p - q);
+        (w.dot(n), n, w.norm())
+    }
+    /// Moves the place to where `p` is in the tangent plane. False where the
+    /// parameters do not span it.
+    fn follow(&mut self, p: Point) -> bool {
+        let Some(s) = self.s.free() else { return true };
+        let (q, du, dv) = self.at;
+        let w = p - q;
+        let (e, f, g) = (du.norm2(), du.dot(dv), dv.norm2());
+        let det = e * g - f * f;
+        if det <= 1e-10 * e * g {
+            return false;
+        }
+        let (a, b) = (w.dot(du), w.dot(dv));
+        let to = vec2((a * g - b * f) / det, (b * e - a * f) / det);
+        let ((u0, u1), (v0, v1)) = s.surface().domain();
+        // A step across much of the surface is a sign that this went astray.
+        let far = to.x.abs() > 0.25 * (u1 - u0) || to.y.abs() > 0.25 * (v1 - v0);
+        self.uv = s.surface().confine(vec2(self.uv.x + to.x, self.uv.y + to.y));
+        !far
+    }
+}
+
+/// Newton's method for the point and its places on both surfaces at once.
+fn slide_free(
+    [a, b]: &mut [Side; 2],
+    h: Point,
+    step: &impl Fn(Point, f64, Vec3, f64, Vec3) -> Vec3,
+) -> Option<(Point, Vec3, Vec3)> {
+    let noise = 1e-15 * (10.0 + h.abs().max_elem());
+    let mut p = h;
+    let (mut x, mut y) = (a.look(p), b.look(p));
+    for _ in 0..12 {
+        let err = x.2.max(y.2);
+        if err <= noise {
+            break;
+        }
+        let old = (a.uv, b.uv);
+        let q = p - step(p, x.0, x.1, y.0, y.1);
+        if !(a.follow(q) && b.follow(q)) {
+            return None;
+        }
+        let (x2, y2) = (a.look(q), b.look(q));
+        let left = x2.2.max(y2.2);
+        if left.is_nan() || left >= err {
+            (a.uv, b.uv) = old;
+            break;
+        }
+        (p, x, y) = (q, x2, y2);
+    }
+    (x.2.max(y.2) < 1e4 * noise).then_some((p, x.1, y.1))
 }

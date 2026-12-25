@@ -198,6 +198,21 @@ impl<'a> File<'a> {
         }
     }
 
+    /// A file without a text that has nothing but these numbers, for solids that
+    /// come from elsewhere.
+    pub(crate) fn bare(mut ids: Vec<u64>) -> File<'static> {
+        ids.sort_unstable();
+        ids.dedup();
+        let index = ids.iter().enumerate().map(|(i, &id)| (id, i as u32)).collect();
+        File {
+            text: &[],
+            entities: ids.into_iter().map(|id| Entity { id, at: 0 }).collect(),
+            index: Index::Sorted(index),
+            duplicates: Vec::new(),
+            header: Vec::new(),
+        }
+    }
+
     pub fn text(&self) -> &'a [u8] {
         self.text
     }
@@ -239,6 +254,15 @@ impl<'a> File<'a> {
         let name = c.word();
         c.open().map_err(|x| x.entity(e.id))?;
         Ok((name, c))
+    }
+
+    /// What to say about an instance that is of another type than its place asks for.
+    pub fn wrong(&self, e: Entity, want: &str) -> StepError {
+        let found = match self.record(e) {
+            Ok((name, _)) if !name.is_empty() => String::from_utf8_lossy(name).into_owned(),
+            _ => "a complex instance".into(),
+        };
+        self.error(e, ErrorKind::Type, format!("expected {want} but found {found}"))
     }
 
     /// The parameters that an instance has as a `name`. For a complex instance

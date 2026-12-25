@@ -579,6 +579,10 @@ pub(super) fn reversed(c: &Curve, t0: f64, t1: f64) -> (Curve, f64, f64) {
         Curve::Ellipse { f, a, b } => Curve::Ellipse { f: f.flipped(), a: *a, b: *b },
         Curve::Parabola { f, focal } => Curve::Parabola { f: f.flipped(), focal: *focal },
         Curve::Hyperbola { f, a, b } => Curve::Hyperbola { f: f.flipped(), a: *a, b: *b },
+        Curve::Nurbs(c) => {
+            let (lo, hi) = c.domain();
+            return (Curve::Nurbs(Arc::new(c.reversed())), lo + hi - t1, lo + hi - t0);
+        }
         Curve::Section(s) => {
             let mut s = (**s).clone();
             let len = s.domain().1;
