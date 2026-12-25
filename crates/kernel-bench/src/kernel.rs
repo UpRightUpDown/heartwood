@@ -56,6 +56,24 @@ pub enum Shape {
         at: Frame,
         heights: Vec<Vec<f64>>,
     },
+    /// Goes through copies of a polygon in x and y, each scaled about the origin
+    /// and moved up to its height: straight from one to the next, or smoothly
+    /// through all of them.
+    Loft {
+        at: Frame,
+        outline: Vec<[f64; 2]>,
+        scales: Vec<f64>,
+        heights: Vec<f64>,
+        smooth: bool,
+    },
+    /// A polygon, drawn with x out from the axis z and y along it, that turns about
+    /// the axis and rises by `rise` with each turn.
+    Screw {
+        at: Frame,
+        outline: Vec<[f64; 2]>,
+        rise: f64,
+        turns: f64,
+    },
 }
 
 /// A bare free-form surface: that of a field, which has no thickness.
@@ -141,6 +159,27 @@ pub trait Kernel {
     fn shell(&mut self, a: &Self::Solid, open: &[Vec3], t: f64) -> Res<Self::Solid> {
         Err(Error::Unsupported)
     }
+    /// All points that are at most `d` from the solid.
+    fn offset(&mut self, a: &Self::Solid, d: f64) -> Res<Self::Solid> {
+        Err(Error::Unsupported)
+    }
+    /// Moves the named faces out by `d` each. The faces beside them follow, and
+    /// edges stay sharp.
+    fn offset_faces(&mut self, a: &Self::Solid, faces: &[Vec3], d: f64) -> Res<Self::Solid> {
+        Err(Error::Unsupported)
+    }
+    /// Tilts the named faces by `angle` about the lines in which they meet the plane
+    /// at `o` across `pull`, so that the solid becomes narrower along `pull`.
+    fn draft(
+        &mut self,
+        a: &Self::Solid,
+        faces: &[Vec3],
+        o: Vec3,
+        pull: Vec3,
+        angle: f64,
+    ) -> Res<Self::Solid> {
+        Err(Error::Unsupported)
+    }
     /// The solid moved from the world frame to `to`.
     fn place(&mut self, a: &Self::Solid, to: &Frame) -> Res<Self::Solid> {
         Err(Error::Unsupported)
@@ -188,6 +227,12 @@ pub trait Kernel {
     /// The curves in which two surfaces meet, each as points along it. It starts
     /// from the control points.
     fn cross(&mut self, a: &Sheet, b: &Sheet) -> Res<Vec<Vec<Vec3>>> {
+        Err(Error::Unsupported)
+    }
+    /// The edges and outlines of the solid as seen along `way`, and how long the
+    /// visible and the hidden ones are in the picture. Measuring them is not part of
+    /// the work. Curves may be given as points that stay within `chord`.
+    fn drawing(&mut self, a: &Self::Solid, way: Vec3, chord: f64) -> Res<[f64; 2]> {
         Err(Error::Unsupported)
     }
     fn write_step(&mut self, a: &Self::Solid) -> Res<Vec<u8>> {

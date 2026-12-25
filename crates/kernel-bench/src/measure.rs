@@ -1,6 +1,6 @@
 //! Time and memory of one case.
 
-use crate::case::{Case, Out, guard, off};
+use crate::case::{Case, Out, guard, off, off_lines};
 use crate::kernel::{Error, Frame, Kernel, Res, Shape, Vec3};
 use crate::{clock, memory};
 use serde_json::{Value, json};
@@ -130,6 +130,7 @@ fn describe<K: Kernel>(k: &mut K, c: &Case, out: &Out<K::Solid>) -> Res<Value> {
             row
         }
         Out::Volume(v) => volume(Some(*v)),
+        Out::Lines(l) => json!({"volume": l[0], "hidden": l[1], "off": off_lines(c, *l)}),
         Out::Count(n) => json!({"count": n, "count_right": c.count}),
         Out::Bytes(n) => json!({"bytes": n}),
         Out::Curves(all) => {

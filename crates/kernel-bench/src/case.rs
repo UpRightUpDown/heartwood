@@ -25,6 +25,14 @@ enum Step {
     Fillet(usize, Vec<Vec3>, f64),
     Chamfer(usize, Vec<Vec3>, f64),
     Shell(usize, Vec<Vec3>, f64),
+    Offset(usize, f64),
+    OffsetFaces(usize, Vec<Vec3>, f64),
+    Draft(usize, Vec<Vec3>, [Vec3; 2], f64),
+    /// Makes a solid as part of the work.
+    Build(Shape),
+    /// Like a chain, but every result stays.
+    Versions(usize, Vec<(Op, usize)>),
+    Drawing(usize, Vec3, f64),
     PlaceAll(usize, Vec<Frame>),
     Volume(usize),
     VolumeAll(Range<usize>),
@@ -52,6 +60,8 @@ pub struct Case {
     pub tolerance: f64,
     /// Another right volume, where kernels may choose.
     pub also: Vec<f64>,
+    /// The right lengths of the hidden lines, where kernels may choose.
+    pub hidden: Vec<f64>,
     /// How many points are inside or how many hits there are.
     pub count: Option<u64>,
     /// Whether it also runs on two and four threads.
@@ -75,6 +85,8 @@ pub enum Out<S> {
     Count(usize),
     Bytes(usize),
     Curves(Vec<Vec<Vec3>>),
+    /// The lengths of the visible and of the hidden lines.
+    Lines([f64; 2]),
 }
 
 fn num(v: &Value) -> f64 {
@@ -114,8 +126,37 @@ fn shape(v: &Value) -> Shape {
         },
         "slab" => Shape::Slab { at, heights: heights(), depth: n("depth") },
         "field" => Shape::Field { at, heights: heights() },
+        "loft" => Shape::Loft {
+            at,
+            outline: list(&v["outline"], |p| [num(&p[0]), num(&p[1])]),
+            scales: list(&v["scales"], num),
+            heights: list(&v["heights"], num),
+            smooth: v["smooth"].as_bool().expect("smooth or not"),
+        },
+        "screw" => Shape::Screw {
+            at,
+            outline: list(&v["outline"], |p| [num(&p[0]), num(&p[1])]),
+            rise: n("rise"),
+            turns: n("turns"),
+        },
         k => panic!("unknown kind of solid: {k}"),
     }
+}
+
+/// The solids of an entry: one, or `repeat` of them along x and y, `step` apart. The
+/// ones along y come first.
+fn shapes(v: &Value) -> Vec<Shape> {
+    let Some(times) = v.get("repeat") else { return vec![shape(v)] };
+    let (nx, ny, step, at) = (index(&times[0]), index(&times[1]), num(&v["step"]), vec3(&v["at"]));
+    let mut one = v.clone();
+    let mut all = Vec::with_capacity(nx * ny);
+    for i in 0..nx {
+        for j in 0..ny {
+            one["at"] = [at[0] + i as f64 * step, at[1] + j as f64 * step, at[2]].to_vec().into();
+            all.push(shape(&one));
+        }
+    }
+    all
 }
 
 fn op(v: &Value) -> Option<Op> {
@@ -134,6 +175,7 @@ fn step(v: &Value, folder: &Path) -> Step {
     };
     let sheet =
         |v: &Value| Sheet { at: frame(v), heights: list(&v["heights"], |row| list(row, num)) };
+    let booleans = |v: &Value| list(v, |s| (op(&s[0]).expect("a boolean"), index(&s[1])));
     match v[0].as_str().expect("name of a step") {
         "distance" => Step::Distance(index(&v[1]), index(&v[2])),
         "distance_all" => Step::DistanceAll(range(&v[1]), range(&v[2])),
@@ -141,10 +183,15 @@ fn step(v: &Value, folder: &Path) -> Step {
         "section" => Step::Section(index(&v[1]), vec3(&v[2]), vec3(&v[3])),
         "split" => Step::Split(index(&v[1]), vec3(&v[2]), vec3(&v[3])),
         "cross" => Step::Cross(sheet(&v[1]), sheet(&v[2])),
-        "chain" => Step::Chain(
-            index(&v[1]),
-            list(&v[2], |s| (op(&s[0]).expect("a boolean"), index(&s[1]))),
-        ),
+        "chain" => Step::Chain(index(&v[1]), booleans(&v[2])),
+        "versions" => Step::Versions(index(&v[1]), booleans(&v[2])),
+        "offset" => Step::Offset(index(&v[1]), num(&v[2])),
+        "offset_faces" => Step::OffsetFaces(index(&v[1]), list(&v[2], vec3), num(&v[3])),
+        "draft" => {
+            Step::Draft(index(&v[1]), list(&v[2], vec3), [vec3(&v[3]), vec3(&v[4])], num(&v[5]))
+        }
+        "build" => Step::Build(shape(&v[1])),
+        "drawing" => Step::Drawing(index(&v[1]), vec3(&v[2]), num(&v[3])),
         "union_all" => Step::UnionAll(range(&v[1])),
         "cut_all" => Step::CutAll(index(&v[1]), range(&v[2])),
         "fillet" => Step::Fillet(index(&v[1]), list(&v[2], vec3), num(&v[3])),
@@ -172,13 +219,14 @@ impl Cases {
             .as_object()
             .unwrap()
             .iter()
-            .map(|(k, g)| (k.as_str(), Rc::new(list(g, shape))))
+            .map(|(k, g)| (k.as_str(), Rc::new(list(g, shapes).into_iter().flatten().collect())))
             .collect();
         let case = |c: &Value| Case {
             name: c["name"].as_str().unwrap().into(),
             volume: c["volume"].as_f64(),
             tolerance: num(&c["tol"]),
             also: c.get("also").map_or(Vec::new(), |a| list(a, num)),
+            hidden: c.get("hidden").map_or(Vec::new(), |a| list(a, num)),
             count: ["inside", "hits", "curves", "close"]
                 .iter()
                 .find_map(|k| c.get(k))
@@ -236,6 +284,21 @@ fn go<K: Kernel>(k: &mut K, s: &Step, on: &Shelf<K::Solid>) -> Res<Out<K::Solid>
         Step::Fillet(a, edges, r) => k.fillet(on.at(*a), edges, *r)?,
         Step::Chamfer(a, edges, d) => k.chamfer(on.at(*a), edges, *d)?,
         Step::Shell(a, open, t) => k.shell(on.at(*a), open, *t)?,
+        Step::Offset(a, d) => k.offset(on.at(*a), *d)?,
+        Step::OffsetFaces(a, faces, d) => k.offset_faces(on.at(*a), faces, *d)?,
+        Step::Draft(a, faces, [o, pull], angle) => k.draft(on.at(*a), faces, *o, *pull, *angle)?,
+        Step::Build(shape) => k.make(shape)?,
+        Step::Versions(a, more) => {
+            let mut all: Vec<K::Solid> = Vec::with_capacity(more.len());
+            for (op, b) in more {
+                let next = boolean(k, *op, all.last().unwrap_or(on.at(*a)), on.at(*b))?;
+                all.push(next);
+            }
+            return Ok(Out::Solids(all));
+        }
+        Step::Drawing(a, way, chord) => {
+            return k.drawing(on.at(*a), *way, *chord).map(Out::Lines);
+        }
         Step::Load(file) => {
             let text = std::fs::read(file.as_ref().unwrap_or(&scratch()))?;
             k.read_step(&text)?
@@ -334,6 +397,16 @@ pub fn off(case: &Case, v: f64) -> Option<f64> {
     case.volume.iter().chain(&case.also).map(far).min_by(f64::total_cmp)
 }
 
+/// The same for a drawing, where the worse of both lengths counts.
+pub fn off_lines(case: &Case, [visible, hidden]: [f64; 2]) -> Option<f64> {
+    // Where nothing is hidden, what is there is compared with the visible lines.
+    let far = |right: &f64| {
+        if *right > 0.0 { (hidden / right - 1.0).abs() } else { hidden / visible }
+    };
+    let behind = case.hidden.iter().map(far).min_by(f64::total_cmp);
+    Some(off(case, visible)?.max(behind?))
+}
+
 /// Turns a panic of the kernel into an error.
 pub fn guard<T>(f: impl FnOnce() -> Res<T>) -> Res<T> {
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)).unwrap_or_else(|e| {
@@ -371,6 +444,6 @@ mod tests {
     fn a_name_selects_itself_and_its_section() {
         let cases = Cases::load(&crate::folder()).list;
         let count = |name: &str| cases.iter().filter(|c| c.is(name)).count();
-        assert_eq!((count("C1"), count("C4"), count("C4/N10"), count("C4/N1")), (1, 6, 2, 0));
+        assert_eq!((count("C1"), count("C4"), count("C4/N10"), count("C4/N1")), (1, 7, 2, 0));
     }
 }

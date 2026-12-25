@@ -15,12 +15,14 @@
       [1, "nohistory,noinvert"],
       [1, "nohistory,noinvert,boxes"],
       [1, "nohistory,noinvert,glue", "touching"],
+      [1, "triangles", "drawing"],
       [2, "parallel,nohistory,noinvert", "large"],
       [4, "parallel,nohistory,noinvert", "large"],
       [0, "parallel"],
       [0, "parallel,nohistory,noinvert"],
       [0, "parallel,nohistory,noinvert,boxes"],
-      [0, "parallel,nohistory,noinvert,glue", "touching"]
+      [0, "parallel,nohistory,noinvert,glue", "touching"],
+      [0, "parallel,triangles", "drawing"]
     ]
   },
   "manifold": {

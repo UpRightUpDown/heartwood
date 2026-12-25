@@ -29,6 +29,11 @@ class Kernel:
     def fillet(self, a, edges, r): raise Unsupported
     def chamfer(self, a, edges, d): raise Unsupported
     def shell(self, a, open_, t): raise Unsupported
+    def offset(self, a, d): raise Unsupported            # all points that are at most d away
+    def offset_faces(self, a, faces, d): raise Unsupported   # moves the faces out and keeps edges sharp
+    def draft(self, a, faces, o, pull, angle): raise Unsupported   # tilts faces, so that the solid narrows along pull
+    def drawing(self, a, way, chord): raise Unsupported  # something for lines
+    def lines(self, out): return out                     # the length of the visible and of the hidden lines, never timed
     def placement(self, to): return to                   # a frame in the kernel's own form
     def place(self, a, to): raise Unsupported
     def volume(self, a): raise Unsupported
@@ -120,15 +125,32 @@ def questions(ask):
         return q * math.cos(a), q * math.sin(a), z
     return points, [way() for _ in points]
 
+def each(s):
+    """The solids of an entry: one, or `repeat` of them along x and y, `step` apart, first along y."""
+    if "repeat" not in s: return [s]
+    (nx, ny), step, (x, y, z) = s["repeat"], s["step"], s["at"]
+    return [dict(s, at=[x + i * step, y + j * step, z]) for i in range(nx) for j in range(ny)]
+
 class Curves:
     """Curves are one result, not a list of solids."""
     def __init__(self, lines): self.lines = lines
+
+def judge(r, c):
+    """How far a result is off. For a drawing the worse of both lengths counts. Where nothing is hidden, what is there
+    is compared with the visible lines."""
+    far = lambda v, all_: min((abs(v / w - 1) if w else v / (r["volume"] or 1) for w in all_), default=None)
+    right = [v for v in (c.get("volume"), *c.get("also", ())) if v is not None]
+    if r.get("volume") is not None and right: r["off"] = max(far(r["volume"], right), far(r["hidden"], c["hidden"]) if "hidden" in r else 0)
+    if r.get("count") is not None: r["count_right"] = c.get("inside", c.get("hits", c.get("close", c.get("curves"))))
+    # Some cases are right only when a small change is there.
+    if "strict" in c: r["strict"] = c["strict"]
+    return r
 
 class Case:
     def __init__(self, k, c, groups):
         self.k, self.name, self.c = k, c["name"], c
         k.touching = c.get("touching")
-        self.shapes = [s for g in c["make"] for s in groups[g]]
+        self.shapes = [one for g in c["make"] for s in groups[g] for one in each(s)]
         self.before, self.timed = (list(map(self.ready, c[p])) for p in ("before", "timed"))
 
     def ready(self, s):
@@ -142,6 +164,15 @@ class Case:
         k, op, at = self.k, s[0], on.__getitem__
         if op in ("union", "common", "cut"): return getattr(k, op)(at(s[1]), at(s[2]))
         if op == "chain": return k.chain(at(s[1]), [(o, at(b)) for o, b in s[2]])
+        if op == "versions":
+            made, a = [], at(s[1])
+            for o, b in s[2]: a = getattr(k, o)(a, at(b)); made.append(a)
+            return made
+        if op == "build": return k.make(s[1])
+        if op == "offset": return k.offset(at(s[1]), s[2])
+        if op == "offset_faces": return k.offset_faces(at(s[1]), s[2], s[3])
+        if op == "draft": return k.draft(at(s[1]), *s[2:])
+        if op == "drawing": return k.drawing(at(s[1]), s[2], s[3])
         if op == "union_all": return k.union_all(on[slice(*s[1])])
         if op == "cut_all": return k.cut_all(at(s[1]), on[slice(*s[2])])
         if op in ("fillet", "chamfer", "shell"): return getattr(k, op)(at(s[1]), s[2], s[3])
@@ -188,7 +219,10 @@ class Case:
         if op == "cross":
             return dict(volume(sum(math.dist(p, q) for l in out.lines for p, q in zip(l, l[1:]))), count=len(out.lines), count_right=c.get("curves"))
         if op == "save": return dict(bytes=os.path.getsize(SCRATCH))
-        if op in ("move_all", "split"): return volume(sum(map(k.exact_volume, out)))
+        if op == "drawing":
+            visible, hidden = k.lines(out)
+            return judge(dict(volume=visible, hidden=hidden), c)
+        if op in ("move_all", "split", "versions"): return volume(sum(map(k.exact_volume, out)))
         n = k.counts(out)
         return dict(volume(k.exact_volume(out)), issue=k.check(out), **({"counts": n} if n else {}))
 

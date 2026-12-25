@@ -6,6 +6,7 @@ import json, math, os
 import numpy as np
 from common import (FLAT, HERE, PI, SplitMix64, bspline_heights, bspline_net, cone_cross_overlap, crossed_overlap, crossing,
                     plate_section, slab_overlaps, slab_section, sponge_section, torus_cyl_overlap, torus_section)
+from exact import boxes_union, drills_union, ellipse_length, plate_lines
 
 GROUPS, CASES = {}, []
 X, Y, Z = (1, 0, 0), (0, 1, 0), (0, 0, 1)
@@ -23,6 +24,10 @@ def block(a, b): return solid("block", a, size=[q - p for p, q in zip(a, b)])
 def rod(at, r, h, z=Z): return solid("cylinder", at, X if tuple(z) != X else Y, z, r=r, h=h)
 def ball(at, r): return solid("sphere", at, r=r)
 def heights(seed, lift=0.0): return [[h + lift for h in row] for row in bspline_net(seed)]
+
+def grid(s, nx, ny, step):
+    """The same solid `nx` times along x and `ny` times along y, first along y. It stays one entry of the file."""
+    return dict(s, repeat=[nx, ny], step=step)
 
 def turned(s, R, t):
     """A solid moved by the rotation `R` and then by `t`."""
@@ -81,6 +86,10 @@ def simple():
         group(f"plate{n}", [block((0, 0, 0), (10 * n, 10 * n, 5))])
         group(f"holes{n}", [rod((10 * i + 5, 10 * j + 5, -1), 3, 7) for i in range(n) for j in range(n)])
         many(f"C4/N{n}", f"plate{n}", f"holes{n}", n * n, plate_volume(n), large=n == 32)
+    # Many more holes, all at once. Time that grows with the square of their number shows only here.
+    group("plate128", [block((0, 0, 0), (1280, 1280, 5))])
+    group("holes128", [grid(rod((5, 5, -1), 3, 7), 128, 128, 10)])
+    case("C4/N128/multi", ["plate128", "holes128"], [("cut_all", 0, [1, 128 * 128 + 1])], plate_volume(128), large=True)
     case("C5", ["plate32", "holes32", rod((10, 10, -1), 1, 7)], [("cut", 1026, 1025)], plate_volume(32) - 5 * PI,
          [("cut_all", 0, [1, 1025])], large=True)
     a, b = rod((-15, 0, 0), 5, 30, X), rod((0, -15, 0), 5, 30, Y)
@@ -133,6 +142,18 @@ def blends():
     # Where three chamfers meet, a kernel may put a small flat. Both ways are right.
     case("C11/chamfer-box12", "blend-block", [("chamfer", 0, mid, 3)], 22542, also=[22524])
     case("C12", "blend-block", [("shell", 0, [(20, 15, 20)], 2)], 7152)
+    case("C12/cup", [rod((0, 0, 0), 10, 30)], [("shell", 0, [(0, 0, 30)], 1)], PI * (100 * 30 - 81 * 29))
+    # Around the inner corner the wall may stay as thick as it is elsewhere, or have an edge. Both ways are right.
+    legs = [(0, 0), (60, 0), (60, 20), (20, 20), (20, 60), (0, 60)]
+    case("C12/tray", [solid("prism", outline=[list(map(float, p)) for p in legs], h=30)], [("shell", 0, [(10, 10, 30)], 2)], 2000 * 30 - 1536 * 28,
+         also=[2000 * 30 - (1536 + 4 * CIRCLE_SHARE) * 28])
+    # The upper rims of 100 holes. What goes away is a ring, whose volume is its section times the way of its centre.
+    drilled, rims = ("cut_all", 0, [1, 101]), [(10 * i + 8, 10 * j + 5, 5) for i in range(10) for j in range(10)]
+    group("plate10", [block((0, 0, 0), (100, 100, 5))])
+    group("holes10", [rod((10 * i + 5, 10 * j + 5, -1), 3, 7) for i in range(10) for j in range(10)])
+    lost = lambda area, moment: 100 * 2 * PI * (3 * area + moment)
+    case("C11/fillet-rims100", ["plate10", "holes10"], [("fillet", 101, rims, 1)], plate_volume(10) - lost(CIRCLE_SHARE, 5 / 6 - PI / 4), [drilled])
+    case("C11/chamfer-rims100", ["plate10", "holes10"], [("chamfer", 101, rims, 1)], plate_volume(10) - lost(1 / 2, 1 / 6), [drilled])
     return round_, rounded, [*first, second], v2
 
 def free_form():
@@ -356,6 +377,92 @@ def history():
         case(f"C23/H{n}/change", ["base", tools, wide[1]], [("chain", n + 2, [["cut", n + 1], *steps[5:]])],
              v - F[4][2] + wide[2], [("chain", 0, steps[:4])], large=n == 200)
 
+def versions():
+    """A program that can undo keeps every step. Here 100 versions of a part stay alive at once."""
+    group("spots32", [grid(rod((30, 30, -1), 1, 7), 10, 10, 20)])
+    case("C31/plate32", ["plate32", "holes32", "spots32"], [("versions", 1125, [["cut", 1025 + k] for k in range(100)])],
+         100 * plate_volume(32) - 5050 * 5 * PI, [("cut_all", 0, [1, 1025])], large=True)
+    build = next(c for c in CASES if c["name"] == "C23/H100/build")["timed"][0]
+    took = {"rod": -20 * PI * 9}
+    each = [took["rod"], 45 * PI, -288, -42 * PI]
+    volumes = np.cumsum([each[k % 4] for k in range(100)]) + 400000
+    case("C31/H100", ["base", "features100"], [("versions", 0, build[2])], volumes.sum())
+
+def small_cuts():
+    """One cut on a part with very many faces. Each pocket has five of them."""
+    for name, n in (("80k", 126), ("200k", 200)):
+        size = 10. * n
+        make = [group(f"plate-{name}", [block((0, 0, 0), (size, size, 5))]), group(f"pockets-{name}", [grid(block((2, 2, 2), (8, 8, 6)), n, n, 10)])]
+        pocketed = [("cut_all", 0, [1, n * n + 1])]
+        # Through the floor of a pocket the cut meets two small faces. Between four pockets it meets the top, which has all the holes in it.
+        for where, tool in (("floor", rod((size / 2 + 5, size / 2 + 5, -1), 2, 3.5)), ("top", rod((size / 2, size / 2, 3), 2, 3))):
+            case(f"C30/{name}/{where}", [*make, tool], [("cut", n * n + 2, n * n + 1)], 392. * n * n - 8 * PI, pocketed, large=True, strict=5e-7)
+
+def random_cuts():
+    """500 cuts at random places, one after another. Most of them meet the walls of earlier ones."""
+    g = SplitMix64(29)
+    lows = [[95 * g.f64() for _ in range(3)] for _ in range(500)]
+    boxes = [(p, [x + 5 + 10 * g.f64() for x in p]) for p in lows]
+    group("cube", [block((0, 0, 0), (100, 100, 100))])
+    group("random-boxes", [block(p, q) for p, q in boxes])
+    chain = [("chain", 0, [["cut", k] for k in range(1, 501)])]
+    case("C32/boxes", ["cube", "random-boxes"], chain, 1e6 - boxes_union(boxes, 100))
+    # Blind holes from above, of every depth. Many of them overlap.
+    drills = [(4 + 92 * g.f64(), 4 + 92 * g.f64(), 1 + 2 * g.f64(), 2 + 16 * g.f64()) for _ in range(500)]
+    group("slab20", [block((0, 0, 0), (100, 100, 20))])
+    group("random-drills", [rod((x, y, 20 - d), r, d + 1) for x, y, r, d in drills])
+    case("C32/drills", ["slab20", "random-drills"], chain, 2e5 - drills_union(drills))
+
+def drawings():
+    """The lines of a part from one side, the visible and the hidden ones. The answer is their length in the picture."""
+    oblique, above, chord = (-2, 3, -5), (0, 0, -1), 1e-3
+    def draw(name, make, before, last, way, lines, **more):
+        visible, *hidden = lines
+        case(f"C29/{name}", make, [("drawing", last, way, chord)], visible, before, tol=1e-3, hidden=hidden, **more)
+    draw("block-hole", ["C1#0", "C1#1"], [("cut", 0, 1)], 2, oblique, plate_lines((100, 60, 20), 10, 1, oblique))
+    draw("ring", ["ring"], [], 0, oblique, (2 * ellipse_length(10, 10 * 5 / math.sqrt(38)), 0.))
+    plate = (["plate32", "holes32"], [("cut_all", 0, [1, 1025])], 1025)
+    draw("plate32", *plate, oblique, plate_lines((320, 320, 5), 3, 1024, oblique), large=True)
+    # From above each lower edge lies under an upper one. A kernel may report it as hidden, or leave it out.
+    rims = 4 * 320 + 1024 * 6 * PI
+    draw("plate32/above", *plate, above, (rims, 0., rims), large=True)
+
+def modelling():
+    """Offsets, drafts, lofts and helices."""
+    a, b, c, d = 40, 30, 20, 2
+    round_ = a * b * c + 2 * (a * b + b * c + c * a) * d + PI * (a + b + c) * d ** 2 + 4 / 3 * PI * d ** 3
+    sides = [(0, 15, 10), (40, 15, 10), (20, 0, 10), (20, 30, 10)]
+    case("C33/block-round", "blend-block", [("offset", 0, d)], round_)
+    case("C33/block-sharp", "blend-block", [("offset_faces", 0, [*sides, (20, 15, 0), (20, 15, 20)], d)], (a + 2 * d) * (b + 2 * d) * (c + 2 * d))
+    walls = [(10 * i + 8, 10 * j + 5, 2.5) for i in range(10) for j in range(10)]
+    faces = [*walls, (0, 50, 2.5), (100, 50, 2.5), (50, 0, 2.5), (50, 100, 2.5), (50, 50, 0), (50, 50, 5)]
+    drilled = [("cut_all", 0, [1, 101])]
+    case("C33/plate10-sharp", ["plate10", "holes10"], [("offset_faces", 101, faces, 0.5)], 101 ** 2 * 6 - 100 * PI * 2.5 ** 2 * 6, drilled)
+
+    # The draft narrows the part along z, so the sides lean in and the holes widen.
+    angle = math.radians(5)
+    t, h = math.tan(angle), 5
+    case("C34/block", "blend-block", [("draft", 0, sides, (0, 0, 0), Z, angle)], a * b * c - (a + b) * t * c ** 2 + 4 / 3 * t ** 2 * c ** 3)
+    case("C34/plate10", ["plate10", "holes10"], [("draft", 101, faces[:-2], (0, 0, 0), Z, angle)],
+         100 ** 2 * h - 200 * t * h ** 2 + 4 / 3 * t ** 2 * h ** 3 - 100 * PI * (9 * h + 3 * t * h ** 2 + t ** 2 * h ** 3 / 3), drilled)
+
+    def loft(name, corners, scales, heights, smooth):
+        outline = [[10 * math.cos(2 * PI * k / corners), 10 * math.sin(2 * PI * k / corners)] for k in range(corners)]
+        area = corners / 2 * 100 * math.sin(2 * PI / corners)
+        volume = sum(area * (z1 - z0) / 3 * (p * p + p * q + q * q) for p, q, z0, z1 in zip(scales, scales[1:], heights, heights[1:]))
+        case(name, [], [("build", solid("loft", outline=outline, scales=scales, heights=heights, smooth=smooth))], volume)
+    loft("C35/ruled", 6, [1, .5], [0, 20], False)
+    # Straight from one section to the next, so that every way of putting a smooth surface through them gives the same.
+    loft("C35/smooth", 12, [1, .9, .75, .7, .5], [0, 4, 10, 12, 20], True)
+
+    # A profile that lies in a plane with the axis sweeps the volume of its ring for each turn, also when it rises.
+    screw = lambda outline, rise, turns, at=(0, 0, 0): solid("screw", at, outline=[list(map(float, p)) for p in outline], rise=rise, turns=turns)
+    case("C36/spring", [], [("build", screw([(9, 0), (11, 0), (11, 2), (9, 2)], 4., 10))], 10 * 2 * PI * 10 * 4)
+    # The groove reaches out of the rod, and both of its ends lie inside.
+    groove = screw([(8.5, 0), (10.5, -1), (10.5, 1)], 2.5, 10, (0, 0, 5))
+    inside = lambda r: r ** 3 / 3 - 8.5 * r ** 2 / 2
+    case("C36/thread", [rod((0, 0, 0), 10, 40), groove], [("cut", 0, 1)], 4000 * PI - 10 * 2 * PI * (inside(10) - inside(8.5)))
+
 def assembly():
     places = [dict(at=[60. * (k % 10), 60. * (k // 10 % 10), 20. * (k // 100)], **axes(k)) for k in range(1000)]
     make, drill, v = ["plate4", "holes4"], ("cut_all", 0, [1, 17]), 1000 * plate_volume(4)
@@ -402,6 +509,7 @@ def field_over_disc(h, x, y, r):
 
 if __name__ == "__main__":
     simple(); tangent(); shapes = blends(); free_form(); surfaces(); flush(); use(*shapes); relations(); history(); assembly(); stacks()
+    small_cuts(); versions(); random_cuts(); drawings(); modelling()
     CASES.sort(key=lambda c: int(c["name"].split("/")[0][1:]))
     row = lambda x: json.dumps(x, separators=(",", ":"))
     groups = ",\n".join(f"{row(k)}:{row(v)}" for k, v in GROUPS.items())

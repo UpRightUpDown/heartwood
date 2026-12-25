@@ -100,10 +100,11 @@ class Load:
 
 
 def wanted(cases, only, kind):
-    """The cases of a mode: all of them, or those that are large, touch or are a chain."""
+    """The cases of a mode: all of them, or those that are large, touch, are a chain or a drawing."""
     asked = lambda c: not only or any(c["name"] == o or c["name"].startswith(o + "/") for o in only)
     fits = dict(large=lambda c: c.get("large"), touching=lambda c: c.get("touching"),
-                chain=lambda c: any(s[0] == "chain" for s in c["timed"])).get(kind, lambda c: True)
+                chain=lambda c: any(s[0] == "chain" for s in c["timed"]),
+                drawing=lambda c: c["timed"][-1][0] == "drawing").get(kind, lambda c: True)
     return [c["name"] for c in cases if asked(c) and fits(c)]
 
 def times(k, mode, names, a):
