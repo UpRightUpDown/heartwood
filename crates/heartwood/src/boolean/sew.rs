@@ -320,9 +320,8 @@ impl Sew<'_> {
             let f = &self.fr.frags[r as usize];
             let face = self.ar.bodies[f.side as usize].face(f.id);
             let sense = face.sense != self.keep[r as usize].unwrap();
-            let chains =
-                trace(&self.ar, &face.surface, sense, &halves)
-                    .ok_or_else(|| f.fails(BooleanError::Trace))?;
+            let chains = trace(&self.ar, &face.surface, sense, &halves)
+                .ok_or_else(|| f.fails(BooleanError::Trace))?;
             out.chains = chains.into_iter().map(|c| (c, None)).collect();
             out.parts = list.iter().copied().collect();
             outs.push(out);
@@ -356,9 +355,8 @@ impl Sew<'_> {
             // What is loose has room for more than one surface. The largest face keeps
             // its own, so that the least moves.
             let size = |g: &Group| self.ar.faces[face(g.like) as usize].bbox.diagonal();
-            let fits = |g: &Group, h: &Group| {
-                h.faces.iter().all(|&k| self.ar.fits(face(k), face(g.like)))
-            };
+            let fits =
+                |g: &Group, h: &Group| h.faces.iter().all(|&k| self.ar.fits(face(k), face(g.like)));
             let second = size(&h) > size(&g);
             let [first, last] = if second { [&h, &g] } else { [&g, &h] };
             let like = match (fits(first, last), fits(last, first)) {
@@ -806,7 +804,8 @@ impl Sew<'_> {
                 // of the node, and a curve that was joined to another may have
                 // moved by a few tolerances.
                 let node = &self.ar.nodes[n[i] as usize];
-                let own = |s: usize| self.ar.bodies[s].get_vertex(node.vert[s]).map_or(0.0, |v| v.tol);
+                let own =
+                    |s: usize| self.ar.bodies[s].get_vertex(node.vert[s]).map_or(0.0, |v| v.tol);
                 if d > 2.0 * node.tol + 10.0 * self.ar.tol + own(0).max(own(1)) + geom.gap {
                     return Err(BooleanError::Open);
                 }

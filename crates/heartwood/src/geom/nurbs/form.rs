@@ -36,14 +36,7 @@ impl NurbsCurve {
     /// Every parameter between `t0` and `t1` at which `g` can change between
     /// rising and falling along the curve, and the joints between pieces. Turns
     /// that change `g` by less than `noise` in total are left out.
-    pub(crate) fn turns(
-        &self,
-        g: &Form,
-        t0: f64,
-        t1: f64,
-        noise: f64,
-        out: &mut Params,
-    ) {
+    pub(crate) fn turns(&self, g: &Form, t0: f64, t1: f64, noise: f64, out: &mut Params) {
         let rational = self.is_rational();
         self.pieces_in(t0, t1, |a, b, net| {
             if a > t0 {
@@ -225,7 +218,9 @@ mod tests {
             let spans = 1 + case as usize / 15 % 3;
             let n = degree * spans + 1;
             let points = (0..n as u32)
-                .map(|k| vec3(part(3 * k) - 0.5, part(3 * k + 1) - 0.5, part(3 * k + 2) - 0.5) * 2.0)
+                .map(|k| {
+                    vec3(part(3 * k) - 0.5, part(3 * k + 1) - 0.5, part(3 * k + 2) - 0.5) * 2.0
+                })
                 .collect();
             let weights =
                 (case % 2 == 1).then(|| (0..n as u32).map(|k| 0.2 + 3.8 * part(100 + k)).collect());

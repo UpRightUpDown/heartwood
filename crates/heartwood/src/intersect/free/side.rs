@@ -322,7 +322,13 @@ fn mix(a: &Hom, b: &Hom, t: f64) -> Hom {
 /// Point and derivatives by the position in a patch. One copy for all callers,
 /// because the code for every degree is large.
 #[inline(never)]
-fn first(net: &[Hom], degree: [usize; 2], rational: bool, x: Place, y: Place) -> (Point, Vec3, Vec3) {
+fn first(
+    net: &[Hom],
+    degree: [usize; 2],
+    rational: bool,
+    x: Place,
+    y: Place,
+) -> (Point, Vec3, Vec3) {
     let [h, hu, hv] = basis::surface::<2, 3>(degree[0], degree[1], net, x, y);
     if !rational {
         return (xyz(&h), xyz(&hu), xyz(&hv));
@@ -836,7 +842,8 @@ impl<'a> Side<'a> {
                 }
                 let bend = bends(&other, degree, rational, up);
                 let x = [0.5, if far { 1.0 } else { 0.0 }];
-                let (p, du, dv) = first(&other, degree, rational, x[axis].into(), x[1 - axis].into());
+                let (p, du, dv) =
+                    first(&other, degree, rational, x[axis].into(), x[1 - axis].into());
                 let normal = p.cross([du, dv][axis]).try_unit().unwrap_or(Vec3::ZERO);
                 // The Bernstein polynomial `j` is `x l / j` times one of lower
                 // degree, and those add up to one.

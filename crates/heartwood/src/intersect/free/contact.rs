@@ -213,7 +213,8 @@ impl Tracer<'_> {
 
     /// The size of the smaller patch.
     fn size(&self, c: &Pair) -> f64 {
-        let of = |s: &Side, c: &Cell| s.patches[c.patch as usize].size.into_iter().fold(0.0, f64::max);
+        let of =
+            |s: &Side, c: &Cell| s.patches[c.patch as usize].size.into_iter().fold(0.0, f64::max);
         match &self.b {
             Against::Patches(b) => of(&self.a, &c.a).min(of(b, &c.b)),
             Against::Smooth(_) => of(&self.a, &c.a),
@@ -566,11 +567,11 @@ impl Tracer<'_> {
     /// is the way that the finished curve takes.
     fn is_way(&self, p: Point, q: Point, ends: [Vec3; 2], l: f64) -> bool {
         let len = p.dist(q);
-        let (a, b) = (curve::Node { t: 0.0, p, d: ends[0] }, curve::Node { t: len, p: q, d: ends[1] });
+        let (a, b) =
+            (curve::Node { t: 0.0, p, d: ends[0] }, curve::Node { t: len, p: q, d: ends[1] });
         len <= l
-            && (1..8).all(|k| {
-                self.touches_at(curve::cubic(&a, &b, 0.125 * k as f64 * len).0).is_some()
-            })
+            && (1..8)
+                .all(|k| self.touches_at(curve::cubic(&a, &b, 0.125 * k as f64 * len).0).is_some())
     }
 
     /// The parameters on both surfaces next to a point, and the middle between

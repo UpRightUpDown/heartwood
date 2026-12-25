@@ -201,7 +201,8 @@ mod tests {
         (0..12)
             .map(|i| {
                 let turn = Transform::rotate(vec3(r(), r(), r()), vec3(r(), r(), r()), 6.0 * r());
-                let mut t = Transform::translate(vec3(90.0 * r(), 90.0 * r(), 9.0 * r())).after(&turn);
+                let mut t =
+                    Transform::translate(vec3(90.0 * r(), 90.0 * r(), 9.0 * r())).after(&turn);
                 if i % 3 == 1 {
                     t = Transform::mirror(vec3(r(), r(), r()), vec3(r(), r(), r())).after(&t);
                 }
@@ -224,7 +225,10 @@ mod tests {
             assert!(got.centroid.dist(want.centroid) < 1e-12);
             for i in 0..3 {
                 for j in 0..3 {
-                    assert!((got.inertia[i][j] - want.inertia[i][j]).abs() < 1e-11 * want.volume.powi(2));
+                    assert!(
+                        (got.inertia[i][j] - want.inertia[i][j]).abs()
+                            < 1e-11 * want.volume.powi(2)
+                    );
                 }
             }
         }

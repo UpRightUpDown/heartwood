@@ -184,14 +184,9 @@ impl<'a> Search<'a> {
     pub fn visit(&mut self, u: (f64, f64), v: (f64, f64), net: &[Hom]) {
         let (p, size) = (self.target, net.len());
         self.nets.clear();
-        self.nets.extend(net.iter().map(|h| {
-            [
-                h[0] - p.x * h[3],
-                h[1] - p.y * h[3],
-                h[2] - p.z * h[3],
-                h[3],
-            ]
-        }));
+        self.nets.extend(
+            net.iter().map(|h| [h[0] - p.x * h[3], h[1] - p.y * h[3], h[2] - p.z * h[3], h[3]]),
+        );
         self.stack.push(Piece { u, v });
         let mut count = 0u32;
         while let Some(piece) = self.stack.pop() {

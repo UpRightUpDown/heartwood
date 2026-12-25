@@ -350,7 +350,13 @@ pub fn on_smooth(c: &Thread, b: &Smooth, shift: Vec3, noise: f64) -> Result<Root
     Ok(out)
 }
 
-fn polish_smooth(c: &Thread, b: &Smooth, shift: Vec3, noise: f64, mut t: f64) -> Option<(f64, f64)> {
+fn polish_smooth(
+    c: &Thread,
+    b: &Smooth,
+    shift: Vec3,
+    noise: f64,
+    mut t: f64,
+) -> Option<(f64, f64)> {
     let mut last = f64::INFINITY;
     for _ in 0..12 {
         let (p, d) = c.d1(t);
@@ -490,11 +496,7 @@ fn along(
         foot_on(b, patch, p + shift, &mut x)?;
         // The closest point moves along with the one on the curve.
         let step = 2.0 * d.norm() * h[0] * slack;
-        let slack = [
-            slack * h[0],
-            1e-9 + dual[0] * step * h[1],
-            1e-9 + dual[1] * step * h[2],
-        ];
+        let slack = [slack * h[0], 1e-9 + dual[0] * step * h[1], 1e-9 + dual[1] * step * h[2]];
         // `G` has a zero near the solution. Newton's method goes the rest of
         // the way, unless rounding hides that.
         let guess = [place(t), x[0], x[1]];
@@ -696,7 +698,8 @@ mod tests {
             for weight in [[1.0, 1.0], [1.0, 5.0]] {
                 // All of the curve times the weight, as one polynomial.
                 let w = times(&vec![1.0; waves.max(2) + 1], &weight);
-                let up = |c: &[f64]| times(&times(c, &vec![1.0; waves.max(2) + 2 - c.len()]), &weight);
+                let up =
+                    |c: &[f64]| times(&times(c, &vec![1.0; waves.max(2) + 2 - c.len()]), &weight);
                 let (x, sq, h) = (up(&[0.0, 1.0]), up(&[0.0, 0.0, 1.0]), up(&swing));
                 let net = (0..2 * w.len()).map(|k| {
                     let (i, y) = (k % w.len(), (k / w.len()) as f64);
@@ -706,7 +709,8 @@ mod tests {
                 });
                 let ribbon = bezier(w.len() - 1, 1, net.collect());
                 let side = |s| {
-                    let mut side = Side::new(s, Vec3::ZERO, (((0.0, 1.0), (0.0, 1.0)), 0.0), 0.0, 1e-13);
+                    let mut side =
+                        Side::new(s, Vec3::ZERO, (((0.0, 1.0), (0.0, 1.0)), 0.0), 0.0, 1e-13);
                     side.patch(0, 0);
                     side
                 };
@@ -735,7 +739,8 @@ mod tests {
             let net = (0..6).map(|k| [(k % 3) as f64 / 2.0, (k / 3) as f64, high[k % 3], 1.0]);
             bezier(2, 1, net.collect())
         };
-        let ground = bezier(1, 1, (0..4).map(|k| [(k % 2) as f64, (k / 2) as f64, 0.0, 1.0]).collect());
+        let ground =
+            bezier(1, 1, (0..4).map(|k| [(k % 2) as f64, (k / 2) as f64, 0.0, 1.0]).collect());
         fn side(s: &NurbsSurface) -> Side<'_> {
             let mut side = Side::new(s, Vec3::ZERO, (((0.0, 1.0), (0.0, 1.0)), 0.0), 0.0, 1e-13);
             side.patch(0, 0);

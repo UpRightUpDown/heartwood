@@ -1,5 +1,6 @@
 //! Booleans that went wrong at some point, here or in other kernels.
 
+use heartwood::TOL;
 use heartwood::audit::{Rng, audit_body, audit_boolean};
 use heartwood::boolean::{Op, boolean, intersect, subtract, union, union_all};
 use heartwood::geom::{Curve, Surface};
@@ -10,7 +11,6 @@ use heartwood::query::{Side, contains};
 use heartwood::sweep::{Profile, extrude, revolve};
 use heartwood::topo::chart::Loc;
 use heartwood::topo::{Body, EdgeGeom, Face, Fin, check};
-use heartwood::TOL;
 use std::f64::consts::{FRAC_PI_2, FRAC_PI_4, PI};
 use std::sync::Arc;
 
@@ -56,7 +56,10 @@ fn every_way(pair: impl Fn(f64) -> (Body, Body), want: [f64; 4], tol: f64) {
         let (a, b) = (a.transformed(&t), b.transformed(&t));
         let (v, w) = (all(&a, &b), all(&b, &a));
         for (k, got) in [v[0], v[1], v[2], w[2]].into_iter().enumerate() {
-            assert!((got - want[k]).abs() < tol, "turn {turn}, {far} away: {v:?} {w:?}, not {want:?}");
+            assert!(
+                (got - want[k]).abs() < tol,
+                "turn {turn}, {far} away: {v:?} {w:?}, not {want:?}"
+            );
         }
         assert!((v[0] - w[0]).abs() < tol && (v[1] - w[1]).abs() < tol);
     }
@@ -114,7 +117,11 @@ fn rings_a_little_apart() {
     // Moved along the axis, the ring turns the overlap of two discs.
     let less = 2.0 * PI * r * (PI * w * w - lens(w, w, 1.0));
     assert!((less - 20104.0984).abs() < 1e-3, "{less}");
-    every_way(|t| (at(Vec3::ZERO, t), at(Vec3::Z, -t)), [ring + less, ring - less, less, less], 1e-5);
+    every_way(
+        |t| (at(Vec3::ZERO, t), at(Vec3::Z, -t)),
+        [ring + less, ring - less, less, less],
+        1e-5,
+    );
 }
 
 /// OCCT issue 1925: two equal cylinders had nothing in common.
@@ -153,7 +160,12 @@ fn a_rod_that_ends_on_the_axis_of_another() {
     let d = vec3((1.0 - sin * sin).sqrt(), sin, 0.0);
     let (a, b) = (PI * 9.0 * 75.9013, PI * 9.0 * 42.0);
     every_way(
-        |t| (cylinder(&turned(Vec3::ZERO, d, t), 3.0, 75.9013), cylinder(&turned(vec3(-21.0, 0.0, 0.0), Vec3::X, -t), 3.0, 42.0)),
+        |t| {
+            (
+                cylinder(&turned(Vec3::ZERO, d, t), 3.0, 75.9013),
+                cylinder(&turned(vec3(-21.0, 0.0, 0.0), Vec3::X, -t), 3.0, 42.0),
+            )
+        },
         [a + b - common, common, a - common, b - common],
         1e-6,
     );
@@ -164,7 +176,9 @@ fn a_rod_that_ends_on_the_axis_of_another() {
 fn a_part_and_its_copy() {
     let mut d = Profile::on(Frame::WORLD);
     d.move_to((0.0, 0.0)).line_to((20.0, 0.0)).line_to((20.0, 10.0)).line_to((12.0, 14.0));
-    d.line_to((3.0, 14.0)).arc_through((3.0 - 3.0 * 0.5f64.sqrt(), 11.0 + 3.0 * 0.5f64.sqrt()), (0.0, 11.0)).close();
+    d.line_to((3.0, 14.0))
+        .arc_through((3.0 - 3.0 * 0.5f64.sqrt(), 11.0 + 3.0 * 0.5f64.sqrt()), (0.0, 11.0))
+        .close();
     let a = extrude(&d.build().unwrap(), Vec3::Z * 7.0).unwrap();
     assert_eq!(a.face_count(), 8);
     let v = volume(&a);
@@ -184,17 +198,25 @@ fn the_order_of_the_faces_makes_no_difference() {
     let faces: Vec<_> = tool.faces().map(|f| f.0).collect();
     for start in 0..5 {
         let mut b = Body::new();
-        let vs: Vec<_> = tool.vertices().map(|(id, v)| (id, b.add_vertex_tol(v.p, v.tol))).collect();
+        let vs: Vec<_> =
+            tool.vertices().map(|(id, v)| (id, b.add_vertex_tol(v.p, v.tol))).collect();
         let vertex = |id| vs.iter().find(|v| v.0 == id).unwrap().1;
-        let es: Vec<_> = tool.edges().map(|(id, e)| (id, b.add_edge(e.geom.clone(), e.v.map(vertex)))).collect();
+        let es: Vec<_> =
+            tool.edges().map(|(id, e)| (id, b.add_edge(e.geom.clone(), e.v.map(vertex)))).collect();
         let edge = |id| es.iter().find(|e| e.0 == id).unwrap().1;
         for k in 0..5 {
             let f = tool.face(faces[(start + k) % 5]);
-            let loops = f.loops.iter().map(|l| l.iter().map(|x| Fin { edge: edge(x.edge), ..*x }).collect());
+            let loops = f
+                .loops
+                .iter()
+                .map(|l| l.iter().map(|x| Fin { edge: edge(x.edge), ..*x }).collect());
             b.add_face(Face::new(f.surface.clone(), f.sense, loops.collect::<Vec<Vec<_>>>()));
         }
         let [_, common, less] = all(&part, &b);
-        assert!((common - 16.0 * PI).abs() < 1e-9 && (less - 2984.0 * PI).abs() < 1e-7, "{start}: {common} {less}");
+        assert!(
+            (common - 16.0 * PI).abs() < 1e-9 && (less - 2984.0 * PI).abs() < 1e-7,
+            "{start}: {common} {less}"
+        );
     }
 }
 
@@ -206,9 +228,21 @@ fn rods_half_a_degree_apart() {
     };
     for t in [0.0, 0.5, FRAC_PI_2] {
         let rods = [
-            at([-1.5672800503261566, 14.911673600635213, 24.08999114127576], [-0.9945218953682732, -0.10452846326765454], t),
-            at([-1.697515297432162, 14.89890055212538, 24.08999359852679], [-0.9935718556765872, -0.11320321376790901], t),
-            at([-1.8276134211632598, 14.884716838369858, 24.089995486012096], [-0.9925461516413224, -0.12186934340514395], t),
+            at(
+                [-1.5672800503261566, 14.911673600635213, 24.08999114127576],
+                [-0.9945218953682732, -0.10452846326765454],
+                t,
+            ),
+            at(
+                [-1.697515297432162, 14.89890055212538, 24.08999359852679],
+                [-0.9935718556765872, -0.11320321376790901],
+                t,
+            ),
+            at(
+                [-1.8276134211632598, 14.884716838369858, 24.089995486012096],
+                [-0.9925461516413224, -0.12186934340514395],
+                t,
+            ),
         ];
         let two = union(&rods[0], &rods[1]).unwrap();
         assert!((volume(&two) - 259.784425171).abs() < 1e-6, "{}", volume(&two));
@@ -225,7 +259,12 @@ fn a_ball_that_looks_out_of_a_cube() {
     let cap = PI * (15.0 - 1.0) / 3.0;
     let (ball, cube) = (500.0 / 3.0 * PI, 512.0);
     let common = ball - 6.0 * cap;
-    let make = |t: f64| (block_between(vec3(-4.0, -4.0, -4.0), vec3(4.0, 4.0, 4.0)), sphere(&turned(Vec3::ZERO, vec3(0.3, t, 1.0), t), 5.0));
+    let make = |t: f64| {
+        (
+            block_between(vec3(-4.0, -4.0, -4.0), vec3(4.0, 4.0, 4.0)),
+            sphere(&turned(Vec3::ZERO, vec3(0.3, t, 1.0), t), 5.0),
+        )
+    };
     every_way(make, [cube + 6.0 * cap, common, cube - common, 6.0 * cap], 1e-8);
     let (a, b) = make(0.0);
     assert_eq!(union(&a, &b).unwrap().face_count(), 12);
@@ -257,7 +296,11 @@ fn a_ring_on_the_side_of_a_cone() {
         let one = all(&hill, &post(3.0))[1] - all(&hill, &post(2.0))[1];
         assert!((common - one).abs() < 1e-9, "{common} {one}");
         let c = intersect(&hill, &ring).unwrap();
-        let side: f64 = c.faces().filter(|f| matches!(f.1.surface, Surface::Cone { .. })).map(|f| face_mass(&c, f.0).area).sum();
+        let side: f64 = c
+            .faces()
+            .filter(|f| matches!(f.1.surface, Surface::Cone { .. }))
+            .map(|f| face_mass(&c, f.0).area)
+            .sum();
         assert!((side - 15.8627).abs() < 1e-4, "{side}");
     }
 }
@@ -268,7 +311,12 @@ fn a_rod_through_the_wall_of_a_ring() {
     let (a, b) = (2.0 * PI * PI * 10.0 * 6.25, PI * 16.0 * 11.0);
     let common = 107.1994;
     every_way(
-        |t| (torus(&turned(Vec3::ZERO, Vec3::Z, t), 10.0, 2.5), cylinder(&turned(vec3(8.500001, 0.0, -1.0), Vec3::Z, -t), 4.0, 11.0)),
+        |t| {
+            (
+                torus(&turned(Vec3::ZERO, Vec3::Z, t), 10.0, 2.5),
+                cylinder(&turned(vec3(8.500001, 0.0, -1.0), Vec3::Z, -t), 4.0, 11.0),
+            )
+        },
         [a + b - common, common, a - common, b - common],
         1e-4,
     );
@@ -290,7 +338,10 @@ fn a_rod_cut_by_one_a_hair_thinner() {
     every_way(
         |t| {
             let e = vec3(70f64.to_radians().cos(), sin, 0.0);
-            (cylinder(&turned(vec3(-30.0, 0.0, 0.0), Vec3::X, t), r, 60.0), cylinder(&turned(e * -30.0 + Vec3::Z * d, e, -t), q, 60.0))
+            (
+                cylinder(&turned(vec3(-30.0, 0.0, 0.0), Vec3::X, t), r, 60.0),
+                cylinder(&turned(e * -30.0 + Vec3::Z * d, e, -t), q, 60.0),
+            )
         },
         [v[0] + v[1] - common, common, v[0] - common, v[1] - common],
         1e-3,
@@ -329,7 +380,9 @@ fn faces_along_the_axes_that_are_almost_flush() {
         let through = block(&at(0.5, 0.5, -1.0), vec3(1.0, 1.0, 3.0 + off));
         for (other, shared) in [(&holds, 8.0), (&above, 0.0), (&through, 2.0)] {
             let v = volume(other);
-            for (got, want) in all(&cube, other).into_iter().zip([8.0 + v - shared, shared, 8.0 - shared]) {
+            for (got, want) in
+                all(&cube, other).into_iter().zip([8.0 + v - shared, shared, 8.0 - shared])
+            {
                 assert!((got - want).abs() < 1e-5, "{off:e}: {got} and not {want}");
             }
         }
@@ -373,7 +426,8 @@ fn a_cone_whose_wall_only_grazes_a_frustum() {
 #[test]
 fn shells_that_touch_along_their_edges() {
     let t = Transform::rotate(vec3(1.0, 2.0, 0.5), vec3(0.3, -0.5, 0.8).unit(), 0.777);
-    let black = (0..27).map(|k| [k % 3, k / 3 % 3, k / 9]).filter(|c| (c[0] + c[1] + c[2]) % 2 == 0);
+    let black =
+        (0..27).map(|k| [k % 3, k / 3 % 3, k / 9]).filter(|c| (c[0] + c[1] + c[2]) % 2 == 0);
     let cube = |[x, y, z]: [i32; 3]| {
         let p = vec3(x as f64, y as f64, z as f64);
         block_between(p, p + vec3(1.0, 1.0, 1.0)).transformed(&t)
@@ -504,6 +558,7 @@ fn a_ring_without_a_narrow_belt() {
 #[ignore = "the volume is wrong until mass.rs is repaired"]
 fn a_cone_whose_tip_lies_on_a_rod() {
     let a = cylinder(&Frame::from_z(Vec3::ZERO, Vec3::Z), 1.0, 5.0);
-    let [_, common, _] = all(&a, &cone(&Frame::from_z(vec3(0.0, 1.0, 1.0), Vec3::Z), 0.0, 1.0, 3.0));
+    let [_, common, _] =
+        all(&a, &cone(&Frame::from_z(vec3(0.0, 1.0, 1.0), Vec3::Z), 0.0, 1.0, 3.0));
     assert!((common - 1.31635).abs() < 1e-3, "{common}");
 }

@@ -701,7 +701,9 @@ impl Tracer<'_> {
             let least = |a: f64, b: f64| {
                 let first = sums[1..to - from].partition_point(|&x| x <= a);
                 let ends = (first..to - from).take_while(|&i| i == first || sums[i] < b);
-                ends.fold(1.0, |s: f64, i| steps[from + i].ends.iter().fold(s, |s, e| s.min(e.sine)))
+                ends.fold(1.0, |s: f64, i| {
+                    steps[from + i].ends.iter().fold(s, |s, e| s.min(e.sine))
+                })
             };
             // Where the cubic over two ways is good, those over one are better. It
             // is off by about sixteen times as much.

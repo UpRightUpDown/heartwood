@@ -4,7 +4,6 @@
 mod common;
 
 use common::{any_move, parts};
-use heartwood::{Body, Placed};
 use heartwood::audit::Rng;
 use heartwood::boolean::{boolean, intersect, subtract, union};
 use heartwood::convert::to_nurbs;
@@ -18,6 +17,7 @@ use heartwood::relate::{
 };
 use heartwood::sweep::{ProfileError, extrude, extrude_surface};
 use heartwood::topo::{Loc, check::check};
+use heartwood::{Body, Placed};
 use std::f64::consts::PI;
 
 fn at(x: f64, y: f64, z: f64) -> Frame {

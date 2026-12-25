@@ -4,8 +4,10 @@
 use super::Mover;
 use super::free::{Beside, Free};
 use super::nurbs::NurbsSurface;
-use crate::math::{Aabb, Frame, Point, Transform, Vec2, Vec3, asin, atan2, sin_cos, sq, wrap_angle};
 use crate::math::vec::vec2;
+use crate::math::{
+    Aabb, Frame, Point, Transform, Vec2, Vec3, asin, atan2, sin_cos, sq, wrap_angle,
+};
 use std::f64::consts::TAU;
 use std::sync::Arc;
 
@@ -451,16 +453,14 @@ impl Surface {
                 let da = (sin * c2 - cos * s2).abs();
                 ((r1 - r2).abs() + axis_off(f, g) + da * reach / (cos * c2) <= tol).then_some(true)
             }
-            (
-                Surface::Torus { f, major, minor },
-                Surface::Torus { f: g, major: m2, minor: n2 },
-            ) => {
+            (Surface::Torus { f, major, minor }, Surface::Torus { f: g, major: m2, minor: n2 }) => {
                 let s = f.z.cross(g.z).norm() * torus_reach(*major, *minor);
-                ((major - m2).abs() + (minor - n2).abs() + f.o.dist(g.o) + s <= tol)
-                    .then_some(true)
+                ((major - m2).abs() + (minor - n2).abs() + f.o.dist(g.o) + s <= tol).then_some(true)
             }
             (Surface::Nurbs(a), Surface::Nurbs(b)) if a == b => Some(true),
-            (Surface::Nurbs(_), _) | (_, Surface::Nurbs(_)) => self.runs_along(other, region, tol, None),
+            (Surface::Nurbs(_), _) | (_, Surface::Nurbs(_)) => {
+                self.runs_along(other, region, tol, None)
+            }
             _ => None,
         }
     }
@@ -468,7 +468,13 @@ impl Surface {
     /// The same where at least one of them is free-form. When they are known to
     /// coincide around the point `seen`, they count as the same if they do so
     /// wherever they come close.
-    pub(crate) fn runs_along(&self, o: &Surface, region: &Aabb, tol: f64, seen: Option<Point>) -> Option<bool> {
+    pub(crate) fn runs_along(
+        &self,
+        o: &Surface,
+        region: &Aabb,
+        tol: f64,
+        seen: Option<Point>,
+    ) -> Option<bool> {
         let agrees = |b: Beside| if let Beside::Runs(agrees) = b { Some(agrees) } else { None };
         match (self, o) {
             // Each may have a bump that the points taken on the other one miss,
@@ -481,7 +487,9 @@ impl Surface {
                 let two = b.lies_on(self, region, tol, seen);
                 agrees(one).or(agrees(two)).filter(|_| two != Beside::Crosses)
             }
-            (Surface::Nurbs(s), o) | (o, Surface::Nurbs(s)) => agrees(s.lies_on(o, region, tol, seen)),
+            (Surface::Nurbs(s), o) | (o, Surface::Nurbs(s)) => {
+                agrees(s.lies_on(o, region, tol, seen))
+            }
             _ => None,
         }
     }

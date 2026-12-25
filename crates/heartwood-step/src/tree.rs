@@ -76,11 +76,7 @@ impl Assembly {
                 name: name.into(),
                 tolerance: 0.0,
             });
-            out.parts.push(Part {
-                name: name.into(),
-                solids: vec![i],
-                children: Vec::new(),
-            });
+            out.parts.push(Part { name: name.into(), solids: vec![i], children: Vec::new() });
         }
         out.roots = (0..out.parts.len()).collect();
         if out.roots.len() > 1 {
@@ -116,11 +112,7 @@ impl Assembly {
                 (Arc::new(p.body().clone()), Transform::IDENTITY)
             };
             let solid = *solids.entry(key).or_insert_with(|| {
-                out.solids.push(Solid {
-                    body,
-                    name: own.into(),
-                    tolerance: 0.0,
-                });
+                out.solids.push(Solid { body, name: own.into(), tolerance: 0.0 });
                 out.solids.len() - 1
             });
             let part = *parts.entry((key, own)).or_insert_with(|| {
@@ -136,11 +128,7 @@ impl Assembly {
                 });
                 out.parts.len() - 1
             });
-            children.push(Child {
-                part,
-                name: out.parts[part].name.clone(),
-                motion,
-            });
+            children.push(Child { part, name: out.parts[part].name.clone(), motion });
         }
         out.roots = (0..out.parts.len()).collect();
         if children.len() > 1 {
@@ -159,11 +147,7 @@ impl Assembly {
         };
         let children = self.roots.iter().map(child).collect();
         self.roots = vec![self.parts.len()];
-        self.parts.push(Part {
-            name: name.into(),
-            solids: Vec::new(),
-            children,
-        });
+        self.parts.push(Part { name: name.into(), solids: Vec::new(), children });
     }
 
     /// The number of placed solids in each part.
@@ -201,11 +185,7 @@ impl Assembly {
                 if out.len() == MAX_PLACED {
                     return out;
                 }
-                out.push(Place {
-                    solid,
-                    part,
-                    motion,
-                });
+                out.push(Place { solid, part, motion });
             }
             let inner = p.children.iter().rev();
             let inner = inner.filter(|c| c.part < part && some(c.part));
@@ -222,11 +202,7 @@ impl Assembly {
     /// The name of a solid, or else that of its part.
     pub fn name(&self, p: &Place) -> &str {
         let own = &self.solids[p.solid].name;
-        if own.is_empty() {
-            &self.parts[p.part].name
-        } else {
-            own
-        }
+        if own.is_empty() { &self.parts[p.part].name } else { own }
     }
 
     /// [`Solid::tolerance`] in the size that the solid has in its place.

@@ -25,11 +25,7 @@ pub fn winding(l: &[Corner], axis: usize) -> i32 {
     let mut sum = 0.0;
     for (i, c) in l.iter().enumerate() {
         let d = l[(i + 1) % l.len()].q;
-        sum += if axis == 0 {
-            angle_diff(d.x, c.q.x)
-        } else {
-            angle_diff(d.y, c.q.y)
-        };
+        sum += if axis == 0 { angle_diff(d.x, c.q.x) } else { angle_diff(d.y, c.q.y) };
     }
     (sum / TAU).round() as i32
 }
@@ -57,9 +53,7 @@ pub fn unroll(l: &mut [Corner], x: bool, y: bool) {
 /// Twice the area to the left of a loop in the plane.
 pub fn area2(l: &[Corner]) -> f64 {
     let o = l[0].q;
-    (0..l.len())
-        .map(|i| (l[i].q - o).cross(l[(i + 1) % l.len()].q - o))
-        .sum()
+    (0..l.len()).map(|i| (l[i].q - o).cross(l[(i + 1) % l.len()].q - o)).sum()
 }
 
 struct Hit {
@@ -114,11 +108,7 @@ pub fn cut(
     let b = |q: Vec2| if axis == 0 { q.y } else { q.x };
     let at = |a: f64, b: f64| if axis == 0 { vec2(a, b) } else { vec2(b, a) };
     let db = |to: Vec2, from: Vec2| {
-        if wraps {
-            angle_diff(b(to), b(from))
-        } else {
-            b(to) - b(from)
-        }
+        if wraps { angle_diff(b(to), b(from)) } else { b(to) - b(from) }
     };
     let line = quiet_line(loops, a);
     let off = |c: &Corner| angle_diff(a(c.q), line);
@@ -135,12 +125,7 @@ pub fn cut(
             if wraps {
                 h -= (h / TAU).floor() * TAU;
             }
-            hits.push(Hit {
-                b: h,
-                lp,
-                seg,
-                opens: (y > x) == (axis == 0),
-            });
+            hits.push(Hit { b: h, lp, seg, opens: (y > x) == (axis == 0) });
         }
     }
     hits.sort_by(|x, y| x.b.total_cmp(&y.b));
@@ -151,9 +136,7 @@ pub fn cut(
         // The whole line lies in the face and becomes a loop on either side.
         let n = (TAU / step).ceil().max(3.0) as usize;
         skin.room(n)?;
-        let even: Loop = (0..n)
-            .map(|i| skin.make(at(line, TAU * i as f64 / n as f64)))
-            .collect();
+        let even: Loop = (0..n).map(|i| skin.make(at(line, TAU * i as f64 / n as f64))).collect();
         let mut ring = Vec::with_capacity(n);
         for (i, c) in even.iter().enumerate() {
             let mut next = even[(i + 1) % n];
@@ -163,13 +146,7 @@ pub fn cut(
             ring.push(*c);
             skin.walk(c, &next, 0, &mut ring);
         }
-        let far = ring
-            .iter()
-            .map(|c| Corner {
-                q: at(line + TAU, b(c.q)),
-                ..*c
-            })
-            .collect();
+        let far = ring.iter().map(|c| Corner { q: at(line + TAU, b(c.q)), ..*c }).collect();
         // Seen along growing `b`, the face lies towards smaller `x` but
         // towards larger `y`.
         let (mut back, front): (Loop, Loop) = if axis == 0 { (ring, far) } else { (far, ring) };
@@ -216,10 +193,7 @@ pub fn cut(
             }
             skin.walk(&w[0], &w[1], 0, &mut mid);
         }
-        paths.push(Path {
-            ends: [(hits[k].lp, lo.0), (hits[j].lp, hi.0)],
-            mid,
-        });
+        paths.push(Path { ends: [(hits[k].lp, lo.0), (hits[j].lp, hi.0)], mid });
     }
 
     // Paths that leave from the same corner, in the order in which someone
@@ -231,11 +205,7 @@ pub fn cut(
             let from = l[c].q;
             let away = |to: Vec2| at(angle_diff(a(to), a(from)), db(to, from));
             let back = away(l[(c + l.len() - 1) % l.len()].q);
-            let go = away(if e == 0 {
-                p.mid[0].q
-            } else {
-                p.mid[p.mid.len() - 1].q
-            });
+            let go = away(if e == 0 { p.mid[0].q } else { p.mid[p.mid.len() - 1].q });
             let mut t = atan2(go.cross(back), go.dot(back));
             if t < 0.0 {
                 t += TAU;
@@ -260,17 +230,10 @@ pub fn cut(
         let mut l: Loop = Vec::new();
         // `dir` 0 leaves from the lower end. Walking up along `x = line` the
         // face lies towards smaller `x`, so this is the far copy of the line.
-        let base = if (dir == 0) == (axis == 0) {
-            line + TAU
-        } else {
-            line
-        };
+        let base = if (dir == 0) == (axis == 0) { line + TAU } else { line };
         let mut push = |c: &Corner| {
             let x = closest_turn(a(c.q), l.last().map_or(base + off(c), |p| a(p.q)));
-            l.push(Corner {
-                q: at(x, b(c.q)),
-                ..*c
-            });
+            l.push(Corner { q: at(x, b(c.q)), ..*c });
         };
         let (mut i, mut e) = (first, dir);
         let mut steps = 0;
@@ -376,10 +339,7 @@ fn ring_inside(loops: &[Loop], axis: usize, line: f64) -> bool {
         d - (d / TAU).floor() * TAU
     };
     let nearest = |l: &Loop| l.iter().map(ahead).fold(f64::INFINITY, f64::min);
-    let Some(l) = loops
-        .iter()
-        .min_by(|x, y| nearest(x).total_cmp(&nearest(y)))
-    else {
+    let Some(l) = loops.iter().min_by(|x, y| nearest(x).total_cmp(&nearest(y))) else {
         return true;
     };
     match winding(l, 1 - axis) {
@@ -405,11 +365,7 @@ fn attach(
     let l = &loops[h.lp];
     let i = h.seg;
     let j = (i + 1) % l.len();
-    let c = if off(&l[i]).abs() <= off(&l[j]).abs() {
-        i
-    } else {
-        j
-    };
+    let c = if off(&l[i]).abs() <= off(&l[j]).abs() { i } else { j };
     let e = &l[c];
     // Coordinates with the corner at height zero.
     let foot = {

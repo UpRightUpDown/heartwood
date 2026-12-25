@@ -232,7 +232,11 @@ fn plane_cylinder(f: &Frame, cyl: &Surface, out: &mut Out) {
     let o = q + g.z * ((f.o - q).dot(f.z) / c);
     let minor = g.z.cross(f.z).unit();
     let major = minor.cross(f.z);
-    out.closed(Curve::Ellipse { f: Frame { o, x: major, y: f.z.cross(major), z: f.z }, a: r / c.abs(), b: *r });
+    out.closed(Curve::Ellipse {
+        f: Frame { o, x: major, y: f.z.cross(major), z: f.z },
+        a: r / c.abs(),
+        b: *r,
+    });
 }
 
 /// A plane almost parallel to the axis cuts a cylinder in an ellipse so long
@@ -323,7 +327,10 @@ fn plane_cone(f: &Frame, cone: &Surface, plane: &Surface, out: &mut Out) {
         }
         let x = other.reject(f.z).unit();
         let o = vertex(t, w);
-        out.open(Curve::Parabola { f: Frame { o, x, y: f.z.cross(x), z: f.z }, focal: t * sin * sin });
+        out.open(Curve::Parabola {
+            f: Frame { o, x, y: f.z.cross(x), z: f.z },
+            focal: t * sin * sin,
+        });
         return;
     }
     if t1.abs().max(t2.abs()) > 1e4 * reach {
@@ -401,8 +408,15 @@ fn cylinder_cylinder(
 /// Profile in the half plane (radius, height).
 enum Profile {
     /// Points with `n . (rho, z) = c`.
-    Line { n: (f64, f64), c: f64 },
-    Circle { rho: f64, z: f64, r: f64 },
+    Line {
+        n: (f64, f64),
+        c: f64,
+    },
+    Circle {
+        rho: f64,
+        z: f64,
+        r: f64,
+    },
 }
 
 fn coaxial(a: &Surface, b: &Surface, out: &mut Out) -> bool {
@@ -438,21 +452,25 @@ fn coaxial(a: &Surface, b: &Surface, out: &mut Out) -> bool {
                 Profile::Line { n: (*cos, -sin * sg), c: r * cos - sin * sg * h }
             }),
             Sphere { f, r } => on_axis(f.o).then_some(Profile::Circle { rho: 0.0, z: h, r: *r }),
-            Torus { f, major, minor } => (along(f.z) && on_axis(f.o))
-                .then_some(Profile::Circle { rho: *major, z: h, r: *minor }),
+            Torus { f, major, minor } => (along(f.z) && on_axis(f.o)).then_some(Profile::Circle {
+                rho: *major,
+                z: h,
+                r: *minor,
+            }),
             Nurbs(_) => None,
         }
     };
     let (Some(pa), Some(pb)) = (profile(a), profile(b)) else { return false };
     let mut hits: SmallVec<[(f64, f64); 4]> = SmallVec::new();
-    let line_circle = |n: (f64, f64), c: f64, o: (f64, f64), r: f64, hits: &mut SmallVec<[(f64, f64); 4]>| {
-        let h = c - (n.0 * o.0 + n.1 * o.1);
-        if h.abs() < r - out.tol {
-            let w = (r * r - h * h).sqrt();
-            hits.push((o.0 + n.0 * h - n.1 * w, o.1 + n.1 * h + n.0 * w));
-            hits.push((o.0 + n.0 * h + n.1 * w, o.1 + n.1 * h - n.0 * w));
-        }
-    };
+    let line_circle =
+        |n: (f64, f64), c: f64, o: (f64, f64), r: f64, hits: &mut SmallVec<[(f64, f64); 4]>| {
+            let h = c - (n.0 * o.0 + n.1 * o.1);
+            if h.abs() < r - out.tol {
+                let w = (r * r - h * h).sqrt();
+                hits.push((o.0 + n.0 * h - n.1 * w, o.1 + n.1 * h + n.0 * w));
+                hits.push((o.0 + n.0 * h + n.1 * w, o.1 + n.1 * h - n.0 * w));
+            }
+        };
     match (pa, pb) {
         (Profile::Line { n: n1, c: c1 }, Profile::Line { n: n2, c: c2 }) => {
             let det = n1.0 * n2.1 - n1.1 * n2.0;
@@ -860,11 +878,10 @@ struct OnTorus<'a> {
 impl<'a> OnTorus<'a> {
     fn new(t: &'a Surface, b: &'a Surface, out: &'a Out) -> Self {
         let Surface::Torus { f, major, minor } = t else { unreachable!() };
-        let twin = (major.abs() < *minor)
-            .then(|| Surface::Torus { f: *f, major: -major, minor: *minor });
+        let twin =
+            (major.abs() < *minor).then(|| Surface::Torus { f: *f, major: -major, minor: *minor });
         OnTorus { t, twin, b, region: &out.region, tol: out.tol }
     }
-
 }
 
 impl Shape for OnTorus<'_> {
@@ -1396,6 +1413,9 @@ mod tests {
         assert_eq!(check(&cyl, &cone).0, 1);
         assert_eq!(check(&cyl, &tor).0, 2);
         assert_eq!(check(&cone, &sph).0, 1);
-        assert_eq!(check(&sph, &Surface::Sphere { f: at(vec3(1.0, 2.0, 3.0), Vec3::X), r: 2.0 }).0, 1);
+        assert_eq!(
+            check(&sph, &Surface::Sphere { f: at(vec3(1.0, 2.0, 3.0), Vec3::X), r: 2.0 }).0,
+            1
+        );
     }
 }

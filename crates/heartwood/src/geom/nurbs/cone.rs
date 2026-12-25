@@ -157,7 +157,8 @@ impl NurbsSurface {
                         return Err(place);
                     }
                 }
-                let holds = middle.x >= a.x && middle.x <= b.x && middle.y >= a.y && middle.y <= b.y;
+                let holds =
+                    middle.x >= a.x && middle.x <= b.x && middle.y >= a.y && middle.y <= b.y;
                 let place = if holds { middle } else { a.lerp(b, 0.5) };
                 let off = (place - middle).norm();
                 if found.is_none_or(|f| off < f.0) {
@@ -183,7 +184,8 @@ impl NurbsSurface {
                 halved += 1;
                 let step = |a: usize, b: usize| project(&net[a]).dist(project(&net[b]));
                 let m = p + 1;
-                let long_u: f64 = (0..net.len()).filter(|k| k % m > 0).map(|k| step(k, k - 1)).sum();
+                let long_u: f64 =
+                    (0..net.len()).filter(|k| k % m > 0).map(|k| step(k, k - 1)).sum();
                 let long_v: f64 = (m..net.len()).map(|k| step(k, k - m)).sum();
                 let half = |r: (f64, f64)| [(r.0, 0.5 * (r.0 + r.1)), (0.5 * (r.0 + r.1), r.1)];
                 let parts = if long_u / (q + 1) as f64 >= long_v / m as f64 {

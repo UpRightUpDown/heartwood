@@ -8,7 +8,10 @@ use heartwood::audit::Rng;
 use heartwood::boolean::{Op, boolean, subtract};
 use heartwood::convert::to_nurbs;
 use heartwood::mass::mass;
-use heartwood::math::{Frame, Vec3, vec::{vec2, vec3}};
+use heartwood::math::{
+    Frame, Vec3,
+    vec::{vec2, vec3},
+};
 use heartwood::mesh::triangulate::orient2d;
 use heartwood::mesh::{MeshOptions, mesh_serial};
 use heartwood::primitives::*;
@@ -22,7 +25,9 @@ fn round_body(rng: &mut Rng, kind: usize) -> (&'static str, Body, Vec3, Vec3) {
     let h = 1.0 + 8.0 * rng.unit();
     let f = Frame::WORLD;
     match kind {
-        0 => ("cone", cone(&f, 5.0, 0.0, 10.0), e * (5.0 - 0.5 * h) + Vec3::Z * h, e * 2.0 + Vec3::Z),
+        0 => {
+            ("cone", cone(&f, 5.0, 0.0, 10.0), e * (5.0 - 0.5 * h) + Vec3::Z * h, e * 2.0 + Vec3::Z)
+        }
         1 => ("cylinder", cylinder(&f, 5.0, 10.0), e * 5.0 + Vec3::Z * h, e),
         2 => {
             let n = e * (0.15 * h).cos() + Vec3::Z * (0.15 * h).sin();
@@ -108,7 +113,8 @@ fn thin_slots_do_not_cross_themselves() {
                 &cylinder(&up(0.0, -1.0), 5.0, 4.0),
                 &cylinder(&up(big - 5.0 + wall, -2.0), big, 6.0),
             );
-            let plate = block(&Frame { o: vec3(-9.0, -9.0, 0.0), ..Frame::WORLD }, vec3(18.0, 18.0, 2.0));
+            let plate =
+                block(&Frame { o: vec3(-9.0, -9.0, 0.0), ..Frame::WORLD }, vec3(18.0, 18.0, 2.0));
             let body = subtract(&plate, &moon.unwrap()).unwrap();
             let m = mesh_serial(&body, &MeshOptions { chord: 0.01, angle: 0.5 });
             // The edges around the top, which are those without a partner in it.
@@ -121,11 +127,17 @@ fn thin_slots_do_not_cross_themselves() {
             let all: std::collections::HashSet<_> = rim.iter().copied().collect();
             rim.retain(|&(a, b)| !all.contains(&(b, a)));
             let at = |i: u32| vec2(m.positions[i as usize][0], m.positions[i as usize][1]);
-            let apart = |a, b, c, d| orient2d(at(a), at(b), at(c)) * orient2d(at(a), at(b), at(d)) < 0.0;
-            let cross = |&(a, b): &(u32, u32), &(c, d): &(u32, u32)| apart(a, b, c, d) && apart(c, d, a, b);
-            let n = rim.iter().map(|x| rim.iter().filter(|y| cross(x, y)).count()).sum::<usize>() / 2;
+            let apart =
+                |a, b, c, d| orient2d(at(a), at(b), at(c)) * orient2d(at(a), at(b), at(d)) < 0.0;
+            let cross =
+                |&(a, b): &(u32, u32), &(c, d): &(u32, u32)| apart(a, b, c, d) && apart(c, d, a, b);
+            let n =
+                rim.iter().map(|x| rim.iter().filter(|y| cross(x, y)).count()).sum::<usize>() / 2;
             if n > 0 || !m.is_closed() || !m.bad_faces.is_empty() {
-                wrong.push(format!("wall {wall}, radius {big:.3}: {n} crossings, bad {:?}", m.bad_faces));
+                wrong.push(format!(
+                    "wall {wall}, radius {big:.3}: {n} crossings, bad {:?}",
+                    m.bad_faces
+                ));
             }
         }
     }

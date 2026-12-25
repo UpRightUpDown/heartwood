@@ -12,8 +12,8 @@
 //! wall apart. Within a group the distance is a smooth function along the curve,
 //! and its turning points tell crossings, touches and coincidence apart.
 
-use crate::geom::free::{Cell, Free};
 use crate::geom::Curve;
+use crate::geom::free::{Cell, Free};
 use crate::math::poly::{Params, Zero, Zeros, turning_points_of, zeros};
 use crate::math::vec::{Vec2, vec2};
 use crate::math::{Aabb, Point, Vec3, asin};
@@ -119,7 +119,8 @@ pub(super) fn curve_free(c: &Curve, t0: f64, t1: f64, free: &Free, tol: f64) -> 
         // Neighbouring cells find a place on their common border twice.
         let p = c.eval(z.t);
         let known = found[..i].iter().rev().take(8).any(|(y, at)| {
-            c.eval(y.t).dist2(p) < 1e-2 * tol * tol && free.eval(*at).dist2(free.eval(uv)) < tol * tol
+            c.eval(y.t).dist2(p) < 1e-2 * tol * tol
+                && free.eval(*at).dist2(free.eval(uv)) < tol * tol
         });
         if !known {
             out.push(z);
@@ -198,9 +199,7 @@ fn follow(
     near: &[&Near],
     tol: f64,
 ) -> Zeros {
-    let middle = |c: &Cell| {
-        vec2(0.5 * (c.u.0 + c.u.1), 0.5 * (c.v.0 + c.v.1))
-    };
+    let middle = |c: &Cell| vec2(0.5 * (c.u.0 + c.u.1), 0.5 * (c.v.0 + c.v.1));
     let last = std::cell::Cell::new(None::<(f64, Vec2)>);
     let foot = |t: f64| {
         // Start from the foot found last, or from a cell next to this place.
@@ -259,7 +258,8 @@ fn follow(
                 g(z.t).abs() <= 4.0 * tol
                     && near.iter().any(|n| {
                         let c = n.cell;
-                        let holds = |r: (f64, f64), x: f64, pad: f64| x >= r.0 - pad && x <= r.1 + pad;
+                        let holds =
+                            |r: (f64, f64), x: f64, pad: f64| x >= r.0 - pad && x <= r.1 + pad;
                         holds((n.t0, n.t1), z.t, pt) && holds(c.u, uv.x, pu) && holds(c.v, uv.y, pv)
                     })
             });

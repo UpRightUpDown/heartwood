@@ -733,13 +733,7 @@ impl<'a> Tracer<'a> {
     }
 
     /// Splits a cell near its middle.
-    fn split(
-        &self,
-        c: &Pair,
-        side: usize,
-        axis: usize,
-        stack: &mut Vec<Pair>,
-    ) -> Result<(), Fail> {
+    fn split(&self, c: &Pair, side: usize, axis: usize, stack: &mut Vec<Pair>) -> Result<(), Fail> {
         let k = 2 * side + axis;
         let ranges = c.ranges();
         let (lo, hi) = ranges[k];

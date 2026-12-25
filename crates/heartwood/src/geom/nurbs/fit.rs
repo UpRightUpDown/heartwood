@@ -37,11 +37,7 @@ impl FitReport {
             sum += e * e;
             n += 1;
         }
-        FitReport {
-            max_error: max,
-            rms_error: (sum / f64::max(n as f64, 1.0)).sqrt(),
-            samples: n,
-        }
+        FitReport { max_error: max, rms_error: (sum / f64::max(n as f64, 1.0)).sqrt(), samples: n }
     }
 }
 
@@ -150,11 +146,7 @@ struct Banded {
 
 impl Banded {
     fn new(n: usize, side: usize) -> Self {
-        Banded {
-            n,
-            side,
-            a: vec![0.0; n * (2 * side + 1)],
-        }
+        Banded { n, side, a: vec![0.0; n * (2 * side + 1)] }
     }
     fn index(&self, i: usize, j: usize) -> usize {
         i * (2 * self.side + 1) + j + self.side - i
@@ -174,9 +166,7 @@ impl Banded {
         for k in 0..self.n {
             let last = (k + self.side).min(self.n - 1);
             let pivot = self.a[self.index(k, k)];
-            let size = (k..=last)
-                .map(|j| self.a[self.index(k, j)].abs())
-                .fold(0.0, f64::max);
+            let size = (k..=last).map(|j| self.a[self.index(k, j)].abs()).fold(0.0, f64::max);
             if pivot.abs() <= 1e-13 * size || !pivot.is_finite() {
                 return Err(NurbsError::Singular);
             }
@@ -325,12 +315,7 @@ impl NurbsCurve {
             Some(d) => d.try_unit().ok_or(NurbsError::Geometry).map(Some),
             None => Ok(None),
         };
-        Self::interpolate_at(
-            &params,
-            &points,
-            degree,
-            (unit(tangents.0)?, unit(tangents.1)?),
-        )
+        Self::interpolate_at(&params, &points, degree, (unit(tangents.0)?, unit(tangents.1)?))
     }
 
     /// The curve that passes through `points[i]` at `params[i]`, which must
@@ -343,10 +328,7 @@ impl NurbsCurve {
         slopes: (Option<Vec3>, Option<Vec3>),
     ) -> Result<Self, NurbsError> {
         if params.len() != points.len() {
-            return Err(NurbsError::PointCount {
-                needed: params.len(),
-                got: points.len(),
-            });
+            return Err(NurbsError::PointCount { needed: params.len(), got: points.len() });
         }
         let (mut rhs, _) = homogeneous(points, None)?;
         if slopes.0.is_none() && slopes.1.is_none() {
@@ -416,10 +398,7 @@ impl NurbsCurve {
             // lowers the error without more control points.
             for round in 0..3 {
                 let report = FitReport::new(
-                    params
-                        .iter()
-                        .zip(&points)
-                        .map(|(&t, p)| curve.eval(t).dist(*p)),
+                    params.iter().zip(&points).map(|(&t, p)| curve.eval(t).dist(*p)),
                 );
                 if report.max_error <= tolerance {
                     return Ok((curve, report));
@@ -442,10 +421,7 @@ impl NurbsCurve {
                     break;
                 };
                 let worst = |c: &NurbsCurve, at: &[f64]| {
-                    at.iter()
-                        .zip(&points)
-                        .map(|(&t, p)| c.eval(t).dist(*p))
-                        .fold(0.0, f64::max)
+                    at.iter().zip(&points).map(|(&t, p)| c.eval(t).dist(*p)).fold(0.0, f64::max)
                 };
                 if worst(&next, &moved) >= report.max_error {
                     break;
@@ -455,18 +431,14 @@ impl NurbsCurve {
             // Split every span whose error is too large, into parts with the
             // same number of points. The error falls with the power degree + 1
             // of the length, which tells how many parts are needed.
-            let ends: Vec<f64> = [domain.0]
-                .into_iter()
-                .chain(inner.iter().copied())
-                .chain([domain.1])
-                .collect();
+            let ends: Vec<f64> =
+                [domain.0].into_iter().chain(inner.iter().copied()).chain([domain.1]).collect();
             let mut more = inner.clone();
             for w in ends.windows(2) {
                 let from = params.partition_point(|&t| t < w[0]);
                 let to = params.partition_point(|&t| t < w[1]).max(from);
-                let error = (from..to)
-                    .map(|i| curve.eval(params[i]).dist(points[i]))
-                    .fold(0.0, f64::max);
+                let error =
+                    (from..to).map(|i| curve.eval(params[i]).dist(points[i])).fold(0.0, f64::max);
                 let count = to - from;
                 if error > tolerance && count >= 3 {
                     let parts = libm::pow(error / tolerance, 1.0 / (degree + 1) as f64).ceil();
@@ -484,12 +456,8 @@ impl NurbsCurve {
             inner = more;
         }
         let curve = Self::interpolate_at(&params, &points, degree, (None, None))?;
-        let report = FitReport::new(
-            params
-                .iter()
-                .zip(&points)
-                .map(|(&t, p)| curve.eval(t).dist(*p)),
-        );
+        let report =
+            FitReport::new(params.iter().zip(&points).map(|(&t, p)| curve.eval(t).dist(*p)));
         Ok((curve, report))
     }
 
@@ -540,9 +508,7 @@ impl NurbsCurve {
             }
             reached = report.max_error;
             if more_t.len() == ts.len() || more_t.len() > 8192 {
-                return Err(NurbsError::Tolerance {
-                    error: report.max_error,
-                });
+                return Err(NurbsError::Tolerance { error: report.max_error });
             }
             (ts, points) = (more_t, more_p);
         }
@@ -551,13 +517,7 @@ impl NurbsCurve {
 
 /// A tolerance of zero can never be met, so refining would only waste time.
 fn check_tolerance(tolerance: f64) -> Result<(), NurbsError> {
-    if tolerance > 0.0 {
-        Ok(())
-    } else {
-        Err(NurbsError::Tolerance {
-            error: f64::INFINITY,
-        })
-    }
+    if tolerance > 0.0 { Ok(()) } else { Err(NurbsError::Tolerance { error: f64::INFINITY }) }
 }
 
 /// Next to a jump of the function the points come so close together that no curve
@@ -572,15 +532,7 @@ fn crowded(e: NurbsError, reached: f64) -> NurbsError {
 /// Evenly spaced first guess for interpolation nodes.
 fn nodes((a, b): (f64, f64), degree: usize) -> Vec<f64> {
     let n = degree + 4;
-    (0..=n)
-        .map(|i| {
-            if i == n {
-                b
-            } else {
-                a + (b - a) * (i as f64 / n as f64)
-            }
-        })
-        .collect()
+    (0..=n).map(|i| if i == n { b } else { a + (b - a) * (i as f64 / n as f64) }).collect()
 }
 
 /// The curve with the given interior knots that is closest to the points at
@@ -645,10 +597,7 @@ impl NurbsSurface {
         degree_v: usize,
     ) -> Result<Self, NurbsError> {
         if count_u < 2 || points.len() < 2 * count_u || !points.len().is_multiple_of(count_u) {
-            return Err(NurbsError::PointCount {
-                needed: 2 * count_u.max(2),
-                got: points.len(),
-            });
+            return Err(NurbsError::PointCount { needed: 2 * count_u.max(2), got: points.len() });
         }
         let count_v = points.len() / count_u;
         let mean = |n: usize, m: usize, at: &dyn Fn(usize, usize) -> Point| {
@@ -683,10 +632,7 @@ impl NurbsSurface {
         degree_v: usize,
     ) -> Result<Self, NurbsError> {
         if points.len() != us.len() * vs.len() {
-            return Err(NurbsError::PointCount {
-                needed: us.len() * vs.len(),
-                got: points.len(),
-            });
+            return Err(NurbsError::PointCount { needed: us.len() * vs.len(), got: points.len() });
         }
         let (mut net, _) = homogeneous(points, None)?;
         let (q, knots_v) = interpolate_rows(vs, degree_v, &mut net, us.len())?;
@@ -708,20 +654,13 @@ impl NurbsSurface {
         degree: usize,
         tolerance: f64,
     ) -> Result<(Self, FitReport), NurbsError> {
-        if ![u, v]
-            .iter()
-            .all(|r| r.0.is_finite() && r.1.is_finite() && r.1 > r.0)
-        {
+        if ![u, v].iter().all(|r| r.0.is_finite() && r.1.is_finite() && r.1 > r.0) {
             return Err(NurbsError::EmptyDomain);
         }
         check_tolerance(tolerance)?;
         let (mut us, mut vs) = (nodes(u, degree), nodes(v, degree));
         let mut reached = f64::INFINITY;
-        let middles = |ts: &[f64]| {
-            ts.windows(2)
-                .map(|w| 0.5 * (w[0] + w[1]))
-                .collect::<Vec<_>>()
-        };
+        let middles = |ts: &[f64]| ts.windows(2).map(|w| 0.5 * (w[0] + w[1])).collect::<Vec<_>>();
         loop {
             let sample = |us: &[f64], vs: &[f64]| -> Vec<Point> {
                 vs.iter()
@@ -776,9 +715,7 @@ impl NurbsSurface {
             let (nu, nv) = (refine(&us, &mid_u, &bad_u), refine(&vs, &mid_v, &bad_v));
             let stuck = nu.len() == us.len() && nv.len() == vs.len();
             if stuck || nu.len() > 1025 || nv.len() > 1025 {
-                return Err(NurbsError::Tolerance {
-                    error: report.max_error,
-                });
+                return Err(NurbsError::Tolerance { error: report.max_error });
             }
             (us, vs) = (nu, nv);
         }

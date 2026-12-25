@@ -78,10 +78,7 @@ impl<'a> Sheet<'a> {
             };
             for (high, at) in [(false, domain[d].0), (true, domain[d].1)] {
                 let p = point(at, 0.0);
-                if [0.13, 0.37, 0.61, 0.89]
-                    .iter()
-                    .all(|&k| point(at, k).dist(p) <= 1e-9 * size)
-                {
+                if [0.13, 0.37, 0.61, 0.89].iter().all(|&k| point(at, k).dist(p) <= 1e-9 * size) {
                     tips.push(Tip { p, d, high, at });
                 }
             }
@@ -94,29 +91,13 @@ impl<'a> Sheet<'a> {
             let long = long(0.21).max(long(0.52)).max(long(0.83));
             scale[d] = (long / (r.1 - r.0)).max(1e-300);
         }
-        let period = [0, 1].map(|d| {
-            if meets[d] {
-                domain[d].1 - domain[d].0
-            } else {
-                0.0
-            }
-        });
-        Sheet {
-            s,
-            period,
-            domain,
-            tips,
-            scale,
-        }
+        let period = [0, 1].map(|d| if meets[d] { domain[d].1 - domain[d].0 } else { 0.0 });
+        Sheet { s, period, domain, tips, scale }
     }
 
     /// The way from `b` to `a` in one direction, the short way round.
     pub fn step(&self, d: usize, a: f64, b: f64) -> f64 {
-        if self.period[d] > 0.0 {
-            unwrap_near(a - b, 0.0, self.period[d])
-        } else {
-            a - b
-        }
+        if self.period[d] > 0.0 { unwrap_near(a - b, 0.0, self.period[d]) } else { a - b }
     }
     /// The same place in the turn that is closest to `near`.
     pub fn close_to(&self, mut p: Vec2, near: Vec2) -> Vec2 {
@@ -202,12 +183,7 @@ impl<'a> Sheet<'a> {
                 at.push((ends[1], uv));
             }
         }
-        Track {
-            at,
-            tips,
-            round: Vec::new(),
-            off,
-        }
+        Track { at, tips, round: Vec::new(), off }
     }
 
     /// Lays out a loop. `left` says whether the face is on the left of it, seen
@@ -278,10 +254,7 @@ impl<'a> Sheet<'a> {
                 return 0;
             }
             // Between edges only whole turns can be missing.
-            let whole: f64 = lap
-                .iter()
-                .map(|t| get(ends(t).1, d) - get(ends(t).0, d))
-                .sum();
+            let whole: f64 = lap.iter().map(|t| get(ends(t).1, d) - get(ends(t).0, d)).sum();
             (whole / self.period[d]).round() as i32
         })
     }
@@ -399,18 +372,10 @@ impl Outline {
                 // Next to a corner both of its sides count. The first point of a
                 // loop is also its last.
                 let other = if k >= 1.0 {
-                    let (c, e) = if i + 2 < n {
-                        (b, lap[i + 2])
-                    } else {
-                        (lap[0], lap[1])
-                    };
+                    let (c, e) = if i + 2 < n { (b, lap[i + 2]) } else { (lap[0], lap[1]) };
                     Some((w, e - c))
                 } else if k <= 0.0 {
-                    let (c, e) = if i > 0 {
-                        (lap[i - 1], a)
-                    } else {
-                        (lap[n - 2], lap[n - 1])
-                    };
+                    let (c, e) = if i > 0 { (lap[i - 1], a) } else { (lap[n - 2], lap[n - 1]) };
                     Some((e - c, w))
                 } else {
                     None
@@ -434,12 +399,9 @@ pub fn params(c: &Curve, t0: f64, t1: f64, out: &mut Vec<f64>) {
     };
     match c {
         Curve::Line { .. } => even(4, t0, t1, out),
-        Curve::Circle { .. } | Curve::Ellipse { .. } => even(
-            ((t1 - t0) / 0.4).ceil().clamp(3.0, 32.0) as usize,
-            t0,
-            t1,
-            out,
-        ),
+        Curve::Circle { .. } | Curve::Ellipse { .. } => {
+            even(((t1 - t0) / 0.4).ceil().clamp(3.0, 32.0) as usize, t0, t1, out)
+        }
         Curve::Nurbs(s) => {
             let mut a = t0;
             // A piece of degree n that is zero in n + 1 places is zero everywhere, so
@@ -470,7 +432,8 @@ mod tests {
         let knots = vec![0.0, 0.0, 10.0, 10.0];
         let s = NurbsSurface::new(1, 1, knots.clone(), knots, points, None).unwrap();
         let sheet = Sheet::new(&s, [false; 2]);
-        let corners = [[1.0, 1.0], [9.0, 1.0], [9.0, 9.0], [1.0, 9.0]].map(|c| Vec2::new(c[0], c[1]));
+        let corners =
+            [[1.0, 1.0], [9.0, 1.0], [9.0, 9.0], [1.0, 9.0]].map(|c| Vec2::new(c[0], c[1]));
         for (more, side) in [(0.01, 0.0), (-0.01, 0.0), (0.0, 0.01), (0.01, -0.01)] {
             let lap: Vec<Track> = (0..4)
                 .map(|i| {

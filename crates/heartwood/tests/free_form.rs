@@ -30,8 +30,10 @@ fn grid(seed: u64, shift: Vec3) -> NurbsSurface {
         }
     }
     // Control points run along u first.
-    let points: Vec<Point> =
-        (0..8).flat_map(|j| (0..8).map(move |i| (i, j))).map(|(i, j)| vec3(at[i], at[j], heights[i][j]) + shift).collect();
+    let points: Vec<Point> = (0..8)
+        .flat_map(|j| (0..8).map(move |i| (i, j)))
+        .map(|(i, j)| vec3(at[i], at[j], heights[i][j]) + shift)
+        .collect();
     NurbsSurface::new(3, 3, knots.to_vec(), knots.to_vec(), points, None).unwrap()
 }
 
@@ -71,16 +73,30 @@ fn points_are_inside_or_outside_alike() {
             for _ in 0..100 {
                 let s = a.face_bbox(id);
                 let d = s.size();
-                let p = s.center() + vec3(d.x * (rng.unit() - 0.5), d.y * (rng.unit() - 0.5), d.z * (rng.unit() - 0.5));
+                let p = s.center()
+                    + vec3(
+                        d.x * (rng.unit() - 0.5),
+                        d.y * (rng.unit() - 0.5),
+                        d.z * (rng.unit() - 0.5),
+                    );
                 let p = f.surface.closest(p);
                 if g.surface.dist(p).abs() < 1e-9 {
-                    assert_eq!(a.chart(id).contains(p), b.chart(id).contains(p), "{name} {id:?} {p:?}");
+                    assert_eq!(
+                        a.chart(id).contains(p),
+                        b.chart(id).contains(p),
+                        "{name} {id:?} {p:?}"
+                    );
                 }
             }
         }
         for _ in 0..200 {
             let s = bb.size();
-            let p = bb.center() + vec3(s.x * (rng.unit() - 0.5), s.y * (rng.unit() - 0.5), s.z * (rng.unit() - 0.5));
+            let p = bb.center()
+                + vec3(
+                    s.x * (rng.unit() - 0.5),
+                    s.y * (rng.unit() - 0.5),
+                    s.z * (rng.unit() - 0.5),
+                );
             assert_eq!(contains(&a, p, 1e-7), contains(&b, p, 1e-7), "{name} at {p:?}");
         }
     }
@@ -224,8 +240,13 @@ fn a_curve_that_dips_through_a_sheet_meets_it_twice() {
         let knots = [[0.0; 5], [1.0; 5]].concat();
         let c = NurbsCurve::new(4, knots, points, Some(vec![1.0, 1.0, weight, 1.0, 1.0])).unwrap();
         let c = Curve::Nurbs(Arc::new(c));
-        let (want, got) = (curve_surface(&c, 0.0, 1.0, &plane, 1e-7), curve_surface(&c, 0.0, 1.0, &sheet, 1e-7));
-        assert_eq!((want.points().len(), got.points().len()), (2, 2), "dip {dip}: {want:?} {got:?}");
+        let (want, got) =
+            (curve_surface(&c, 0.0, 1.0, &plane, 1e-7), curve_surface(&c, 0.0, 1.0, &sheet, 1e-7));
+        assert_eq!(
+            (want.points().len(), got.points().len()),
+            (2, 2),
+            "dip {dip}: {want:?} {got:?}"
+        );
         for (x, y) in want.points().iter().zip(got.points()) {
             assert!((x.t - y.t).abs() < 1e-9 && (x.before, x.after) == (y.before, y.after));
         }
@@ -249,8 +270,7 @@ fn one_piece(degree: usize) -> Vec<f64> {
 /// them the curve goes through the surface at least ten times.
 #[test]
 fn a_curve_may_wave_between_the_places_that_a_search_looks_at() {
-    let looked_at: Vec<f64> =
-        [heartwood::math::poly::nodes(8), &[0.0903, 0.4371, 0.8237]].concat();
+    let looked_at: Vec<f64> = [heartwood::math::poly::nodes(8), &[0.0903, 0.4371, 0.8237]].concat();
     let mut a = vec![100.0];
     for x in &looked_at {
         let mut b = vec![0.0; a.len() + 1];
@@ -271,7 +291,8 @@ fn a_curve_may_wave_between_the_places_that_a_search_looks_at() {
         let points = (0..=n).map(|i| at(i as f64 / n as f64, heights[i])).collect();
         let c = NurbsCurve::new(n, one_piece(n), points, weights).unwrap();
         let c = Curve::Nurbs(Arc::new(c));
-        let sides: Vec<bool> = (0..=4000).map(|k| s.dist(c.eval(k as f64 / 4000.0)) > 0.0).collect();
+        let sides: Vec<bool> =
+            (0..=4000).map(|k| s.dist(c.eval(k as f64 / 4000.0)) > 0.0).collect();
         let seen = sides.windows(2).filter(|w| w[0] != w[1]).count();
         let found = curve_surface(&c, 0.0, 1.0, s, 1e-7);
         assert_eq!(found.points().iter().filter(|z| z.crosses()).count(), seen, "{s:?}");
@@ -284,7 +305,8 @@ fn a_curve_may_wave_between_the_places_that_a_search_looks_at() {
     let beside = |x: f64, z: f64| vec3(2.0 + z, 0.0, x);
     assert!(crossings(&Surface::Cylinder { f, r: 2.0 }, &beside, None) >= 10);
     let (sin, cos) = (0.6, 0.8);
-    let up = |x: f64, z: f64| vec3(2.0, 0.0, 0.0) + vec3(sin, 0.0, cos) * x + vec3(cos, 0.0, -sin) * z;
+    let up =
+        |x: f64, z: f64| vec3(2.0, 0.0, 0.0) + vec3(sin, 0.0, cos) * x + vec3(cos, 0.0, -sin) * z;
     assert!(crossings(&Surface::Cone { f, r: 2.0, sin, cos }, &up, None) >= 10);
 }
 
@@ -327,7 +349,8 @@ fn a_patch_that_is_flat_except_in_a_corner_is_not_the_plane() {
 /// The volumes come from an independent integral over the parameter plane.
 #[test]
 fn slabs_are_cut_by_a_box() {
-    let (a, b) = (slab(1, Vec3::ZERO), block_between(vec3(10.0, 10.0, 5.0), vec3(30.0, 30.0, 40.0)));
+    let (a, b) =
+        (slab(1, Vec3::ZERO), block_between(vec3(10.0, 10.0, 5.0), vec3(30.0, 30.0, 40.0)));
     let common = 2051.471027522;
     for (op, v) in [(Op::Subtract, 32000.0 - common), (Op::Intersect, common)] {
         let c = boolean(&a, &b, op).unwrap();
@@ -341,11 +364,9 @@ fn slabs_are_cut_by_a_box() {
 fn slabs_are_cut_by_each_other() {
     let (a, b) = (slab(1, Vec3::ZERO), slab(2, vec3(15.0, 12.0, 22.0)));
     let common = 72.6232471;
-    for (op, v) in [
-        (Op::Subtract, 32000.0 - common),
-        (Op::Union, 64000.0 - common),
-        (Op::Intersect, common),
-    ] {
+    for (op, v) in
+        [(Op::Subtract, 32000.0 - common), (Op::Union, 64000.0 - common), (Op::Intersect, common)]
+    {
         let c = boolean(&a, &b, op).unwrap();
         check(&c, 1e-7).unwrap();
         audit_body(&c).unwrap();
@@ -375,8 +396,11 @@ fn booleans_come_out_the_same_with_nurbs() {
         for (y, b) in &all[i..] {
             let b = b.transformed(&any_move(&mut rng));
             let op = [Op::Union, Op::Subtract, Op::Intersect][k % 3];
-            let (p, q) =
-                if k % 2 == 0 { (to_nurbs(a).unwrap(), b.clone()) } else { (a.clone(), to_nurbs(&b).unwrap()) };
+            let (p, q) = if k % 2 == 0 {
+                (to_nurbs(a).unwrap(), b.clone())
+            } else {
+                (a.clone(), to_nurbs(&b).unwrap())
+            };
             k += 1;
             if let Err(e) = same_result(&p, &q, op, &boolean(a, &b, op).unwrap()) {
                 bad.push(format!("{x} {op:?} {y}: {e}"));
@@ -409,7 +433,8 @@ fn hard_pairs_come_out_the_same_with_nurbs() {
                 for op in [Op::Union, Op::Subtract, Op::Intersect] {
                     let want = boolean(a, &b, op).unwrap();
                     for (p, q) in [(&p, &b), (a, &q)] {
-                        same_result(p, q, op, &want).unwrap_or_else(|e| panic!("{seed} {x} {op:?} {y}: {e}"));
+                        same_result(p, q, op, &want)
+                            .unwrap_or_else(|e| panic!("{seed} {x} {op:?} {y}: {e}"));
                     }
                 }
             }
@@ -433,10 +458,15 @@ fn a_union_with_flush_faces_reaches_beyond_the_free_form_one() {
     ] {
         let below = to_nurbs_where(&a, |f| a.face_bbox(f).max.z < 1.0).unwrap();
         let (na, nb) = (to_nurbs(&a).unwrap(), to_nurbs(&b).unwrap());
-        for (how, p, q) in
-            [("both", &na, &nb), ("first", &na, &b), ("second", &a, &nb), ("swapped", &b, &na), ("below", &below, &b)]
-        {
-            for (p, q) in [(p.clone(), q.clone()), (p.transformed(&turned), q.transformed(&turned))] {
+        for (how, p, q) in [
+            ("both", &na, &nb),
+            ("first", &na, &b),
+            ("second", &a, &nb),
+            ("swapped", &b, &na),
+            ("below", &below, &b),
+        ] {
+            for (p, q) in [(p.clone(), q.clone()), (p.transformed(&turned), q.transformed(&turned))]
+            {
                 let r = boolean(&p, &q, Op::Union).unwrap_or_else(|e| panic!("{what}, {how}: {e}"));
                 check(&r, 1e-6).unwrap_or_else(|e| panic!("{what}, {how}: {e}"));
                 audit_body(&r).unwrap_or_else(|e| panic!("{what}, {how}: {e}"));

@@ -67,13 +67,7 @@ pub fn poles(s: &Surface) -> impl Iterator<Item = Point> + '_ {
 /// The pole of a surface in which an edge ends, whose vertex there is at `v`. The curve
 /// ends at `t`, and starts at `far`. The two may miss the pole by as much as the file is
 /// inexact there, but by no more than `most`.
-pub fn pole_at(
-    s: &Surface,
-    c: &Curve,
-    [t, far]: [f64; 2],
-    v: Point,
-    most: f64,
-) -> Option<Point> {
+pub fn pole_at(s: &Surface, c: &Curve, [t, far]: [f64; 2], v: Point, most: f64) -> Option<Point> {
     let mut near = poles(s).filter(|p| p.dist(v) <= most).peekable();
     near.peek()?;
     let end = c.eval(t);
@@ -132,20 +126,10 @@ pub fn settle(
     [most, wide]: [f64; 2],
 ) -> Result<Settled, f64> {
     let [a, b] = faces;
-    let keep = |off: f64| Settled {
-        curve: c.clone(),
-        t0,
-        t1,
-        off,
-    };
+    let keep = |off: f64| Settled { curve: c.clone(), t0, t1, off };
     let exact = |c: Curve| {
         let (t0, t1) = c.domain();
-        Settled {
-            curve: c,
-            t0,
-            t1,
-            off: 0.0,
-        }
+        Settled { curve: c, t0, t1, off: 0.0 }
     };
     let off = distance(c, t0, t1, faces, f64::INFINITY);
     // A free-form surface has an error of its own, which moves the place where it meets
@@ -423,10 +407,7 @@ fn section(
     let s = SectionCurve::new(a.clone(), b.clone(), &points, closed);
     // The exact curve has to stay with the old one between the nodes too.
     for (w, t) in points.windows(2).zip(old.windows(2)) {
-        let from = s
-            .nodes
-            .partition_point(|n| n.p != w[0])
-            .min(s.nodes.len() - 2);
+        let from = s.nodes.partition_point(|n| n.p != w[0]).min(s.nodes.len() - 2);
         let (n, m) = (&s.nodes[from], &s.nodes[from + 1]);
         for k in [0.3, 0.7] {
             let p = s.eval(n.t + (m.t - n.t) * k);
@@ -479,11 +460,39 @@ mod tests {
             ("rod and wall", cylinder(w, 2.0), wall, up(2.0), 0.0, 6.0),
             ("rods", cylinder(w, 2.0), cylinder(w.at(vec3(5.0, 0.0, 0.0)), 3.0), up(2.0), 1.0, 5.0),
             ("cone and wall", cone.clone(), slant, side, 1.0, 5.0),
-            ("rod and ball", cylinder(w, 2.0), ball(Vec3::ZERO, 2.0), ring(Vec3::ZERO, 2.0), 0.5, 3.0),
-            ("rod in a ring", cylinder(w, 3.0), torus(w, 4.0, 1.0), ring(Vec3::ZERO, 3.0), 5.0, 7.0),
+            (
+                "rod and ball",
+                cylinder(w, 2.0),
+                ball(Vec3::ZERO, 2.0),
+                ring(Vec3::ZERO, 2.0),
+                0.5,
+                3.0,
+            ),
+            (
+                "rod in a ring",
+                cylinder(w, 3.0),
+                torus(w, 4.0, 1.0),
+                ring(Vec3::ZERO, 3.0),
+                5.0,
+                7.0,
+            ),
             ("rod on a ring", cylinder(along, 1.0), torus(w, 4.0, 1.0), tube.clone(), 0.2, 6.0),
-            ("ball in a ring", ball(Vec3::X * 4.0, 1.0), torus(w, 4.0, 1.0), tube.clone(), 1.0, 2.0),
-            ("ball in a cone", cone, ball(Vec3::ZERO, 4.0), ring(vec3(0.0, 0.0, 2.4), 3.2), 0.0, 4.0),
+            (
+                "ball in a ring",
+                ball(Vec3::X * 4.0, 1.0),
+                torus(w, 4.0, 1.0),
+                tube.clone(),
+                1.0,
+                2.0,
+            ),
+            (
+                "ball in a cone",
+                cone,
+                ball(Vec3::ZERO, 4.0),
+                ring(vec3(0.0, 0.0, 2.4), 3.2),
+                0.0,
+                4.0,
+            ),
             ("ring and floor", torus(w, 4.0, 1.0), flat, ring(vec3(0.0, 0.0, 1.0), 4.0), 0.0, 3.0),
             (
                 "two rings",
@@ -577,8 +586,10 @@ mod tests {
         for n in [1, 2, 4, 8, 16] {
             let ts: Vec<f64> = (0..=n).map(|i| TAU / 4.0 * i as f64 / n as f64).collect();
             let at: Vec<Point> = ts.iter().map(|t| vec3(t.cos(), t.sin(), 0.0)).collect();
-            let c = NurbsCurve::interpolate_at(&ts, &at, 3, (Some(Vec3::Y), Some(-Vec3::X))).unwrap();
-            let wall = Surface::nurbs(&NurbsSurface::extrude(&c, Vec3::Z, 0.0, 1.0).unwrap()).unwrap();
+            let c =
+                NurbsCurve::interpolate_at(&ts, &at, 3, (Some(Vec3::Y), Some(-Vec3::X))).unwrap();
+            let wall =
+                Surface::nurbs(&NurbsSurface::extrude(&c, Vec3::Z, 0.0, 1.0).unwrap()).unwrap();
             let ring = Curve::circle(Frame::WORLD, 1.0);
             let far = |t: f64| (c.eval(t).norm() - 1.0).abs();
             let most = (0..=1000).map(|i| far(TAU / 4.0 * i as f64 / 1000.0)).fold(0.0, f64::max);

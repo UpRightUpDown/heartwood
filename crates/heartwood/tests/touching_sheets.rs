@@ -151,8 +151,13 @@ fn meets(a: &Surface, b: &Surface, size: f64) -> (Vec<SectionPiece>, Vec<Point>)
 #[test]
 fn a_loop_beside_a_touching_point_is_found() {
     for (a, b, r) in [(0.046, 0.019, 0.015), (0.13, 0.053, 0.084), (0.1, 0.0, 0.01)] {
-        let around: [(usize, usize, f64); 5] =
-            [(2, 0, 1.0), (1, 0, -2.0 * a), (0, 2, 1.0), (0, 1, -2.0 * b), (0, 0, a * a + b * b - r * r)];
+        let around: [(usize, usize, f64); 5] = [
+            (2, 0, 1.0),
+            (1, 0, -2.0 * a),
+            (0, 2, 1.0),
+            (0, 1, -2.0 * b),
+            (0, 0, a * a + b * b - r * r),
+        ];
         let mut terms = Vec::new();
         for (i, j) in [(2, 0), (0, 2)] {
             terms.extend(around.iter().map(|&(k, l, c)| (i + k, j + l, c)));
@@ -185,7 +190,10 @@ fn branches_beside_a_touching_point_stay_apart() {
                 let at = |i: usize| k.curve.eval(k.t0 + (k.t1 - k.t0) * i as f64 / 200.0);
                 let least = (0..=200).map(|i| at(i).norm()).fold(f64::INFINITY, f64::min);
                 let want = size * (c / 0.4).sqrt();
-                assert!((least - want).abs() < 1e-3 * want, "{least} and not {want} from the origin");
+                assert!(
+                    (least - want).abs() < 1e-3 * want,
+                    "{least} and not {want} from the origin"
+                );
             }
         }
     }
@@ -208,7 +216,8 @@ fn a_sheet_that_is_a_saddle_all_over_crosses_a_plane_twice() {
         let (curves, singular) = meets(&s, &plane, 8.0);
         assert_eq!((curves.len(), singular.len()), (8, 2));
         for y in [0.0, std::f64::consts::TAU] {
-            let off = singular.iter().map(|p| p.dist(vec3(0.0, y, 0.0))).fold(f64::INFINITY, f64::min);
+            let off =
+                singular.iter().map(|p| p.dist(vec3(0.0, y, 0.0))).fold(f64::INFINITY, f64::min);
             assert!(off < 1e-6, "no crossing at y = {y}, the nearest is {off:e} away");
         }
     }
@@ -241,7 +250,8 @@ fn a_cusp_is_a_point_where_two_curves_end() {
 fn a_curve_through_a_place_of_contact_stays_within_tolerance() {
     let hill = [(2, 0, 0.1), (1, 1, -0.15), (0, 2, 0.12), (2, 1, 0.05)];
     // Tips that end a little above the other sheet.
-    let tip = |a, b, bow, lean| vec![(2, 0, a), (0, 5, b), (1, 1, lean), (0, 2, bow), (0, 0, 0.8 * TOL)];
+    let tip =
+        |a, b, bow, lean| vec![(2, 0, a), (0, 5, b), (1, 1, lean), (0, 2, bow), (0, 0, 0.8 * TOL)];
     // Two curves that cross at a very small angle, with the sheets a little apart
     // there.
     let (a, b) = ([0.36671, 0.0687, -0.06278], [0.36716, 0.08887, -0.07577]);
@@ -250,7 +260,9 @@ fn a_curve_through_a_place_of_contact_stays_within_tolerance() {
         pair.extend([(1, i, a[i]), (1, i, b[i])]);
         pair.extend((0..3).map(|j| (0, i + j, a[i] * b[j])));
     }
-    for terms in [tip(0.7425, -0.6232, -8.1e-7, 1.25e-3), tip(0.3358, -0.4356, -6.2e-6, -6.8e-7), pair] {
+    for terms in
+        [tip(0.7425, -0.6232, -8.1e-7, 1.25e-3), tip(0.3358, -0.4356, -6.2e-6, -6.8e-7), pair]
+    {
         let bent = |t: &[(usize, usize, f64)]| [&hill[..], t].concat();
         for (upper, lower) in [
             (sheet(&graph(&bent(&terms), 1.0)), sheet(&graph(&hill, 1.0))),
@@ -277,7 +289,8 @@ fn a_curve_through_a_place_of_contact_stays_within_tolerance() {
 
 /// The product of two sums of `c x^i y^j`.
 fn times(a: &[(usize, usize, f64)], b: &[(usize, usize, f64)]) -> Vec<(usize, usize, f64)> {
-    let part = |&(i, j, c): &(usize, usize, f64)| b.iter().map(move |&(k, l, d)| (i + k, j + l, c * d));
+    let part =
+        |&(i, j, c): &(usize, usize, f64)| b.iter().map(move |&(k, l, d)| (i + k, j + l, c * d));
     a.iter().flat_map(part).collect()
 }
 
@@ -316,11 +329,16 @@ fn judge(f: &[(usize, usize, f64)], hill: &[(usize, usize, f64)], turn: &Transfo
                 let off = a.dist(p).abs().max(b.dist(p).abs());
                 assert!(off <= TOL, "{off:e} off at {p:?} for {f:?} on {hill:?}");
                 let p = back.point(p);
-                for (axis, from, to) in [(0, last, p), (1, vec3(last.y, last.x, 0.0), vec3(p.y, p.x, 0.0))] {
+                for (axis, from, to) in
+                    [(0, last, p), (1, vec3(last.y, last.x, 0.0), vec3(p.y, p.x, 0.0))]
+                {
                     for j in (0..=N).filter(|&j| (from.y < at(j)) != (to.y < at(j))) {
                         let x = from.x + (to.x - from.x) * (at(j) - from.y) / (to.y - from.y);
-                        let place = |i: usize| if axis == 0 { j * (N + 1) + i } else { i * (N + 1) + j };
-                        (0..=N).filter(|&i| (x - at(i)).abs() < 1e-3).for_each(|i| close[place(i)] = true);
+                        let place =
+                            |i: usize| if axis == 0 { j * (N + 1) + i } else { i * (N + 1) + j };
+                        (0..=N)
+                            .filter(|&i| (x - at(i)).abs() < 1e-3)
+                            .for_each(|i| close[place(i)] = true);
                         if let Some(i) = (0..N).find(|&i| at(i) <= x && x < at(i + 1)) {
                             passed[place(i)][axis] += 1;
                         }
@@ -341,7 +359,10 @@ fn judge(f: &[(usize, usize, f64)], hill: &[(usize, usize, f64)], turn: &Transfo
                     assert!(
                         (n % 2 == 1) == odd,
                         "{n} curves from ({}, {}) to ({}, {}), where the gap goes from {v:e} to {w:e}, for {f:?} on {hill:?}",
-                        at(i), at(j), at(i2), at(j2)
+                        at(i),
+                        at(j),
+                        at(i2),
+                        at(j2)
                     );
                 }
             }
@@ -367,21 +388,30 @@ fn sheets_that_nearly_touch_lose_no_branch() {
             }
             1 => {
                 let k = 10f64.powf(u(-2.0, 0.5));
-                let w = [(1, 0, 1.0), (0, 0, u(-0.3, 0.3)), (0, 1, u(-0.4, 0.4)), (0, 2, u(-0.3, 0.3)), (0, 3, u(-0.3, 0.3))];
+                let w = [
+                    (1, 0, 1.0),
+                    (0, 0, u(-0.3, 0.3)),
+                    (0, 1, u(-0.4, 0.4)),
+                    (0, 2, u(-0.3, 0.3)),
+                    (0, 3, u(-0.3, 0.3)),
+                ];
                 let mut f = times(&w.map(|(i, j, c)| (i, j, k * c)), &w);
                 let gap = 10f64.powf(u(-1.0, 3.0)) * TOL;
                 f.extend((1..4).map(|j| (0, j, gap * u(-1.0, 1.0))));
                 f
             }
             _ => {
-                let a = [(1, 0, 1.0), (0, 0, u(-0.4, 0.4)), (0, 1, u(-0.6, 0.6)), (0, 2, u(-0.5, 0.5))];
+                let a =
+                    [(1, 0, 1.0), (0, 0, u(-0.4, 0.4)), (0, 1, u(-0.6, 0.6)), (0, 2, u(-0.5, 0.5))];
                 let apart = 10f64.powf(u(-7.0, 0.0));
-                let b = a.map(|(i, j, c)| (i, j, if i == 0 { c + apart * u(-0.5, 0.5) } else { c }));
+                let b =
+                    a.map(|(i, j, c)| (i, j, if i == 0 { c + apart * u(-0.5, 0.5) } else { c }));
                 times(&a, &b)
             }
         };
         f.push((0, 0, lift));
-        let hill = [(2, 0), (1, 1), (0, 2), (2, 1), (0, 3), (3, 0)].map(|(i, j)| (i, j, u(-0.2, 0.2)));
+        let hill =
+            [(2, 0), (1, 1), (0, 2), (2, 1), (0, 3), (3, 0)].map(|(i, j)| (i, j, u(-0.2, 0.2)));
         let turn = Transform::rotate(
             vec3(0.1, 0.2, 0.3),
             vec3(u(-0.5, 0.5), u(-0.5, 0.5), u(0.1, 1.0)),
@@ -418,9 +448,16 @@ fn sheets_that_touch_along_a_wavy_curve() {
         let upper = sheet(&graph(&terms, 1.0));
         for (a, b) in [(&upper, &lower), (&lower, &upper)] {
             let (curves, singular) = meets(a, b, 1.0);
-            let what = format!("gap {gap}, slope {slope}: {} curves, {} nodes", curves.len(), singular.len());
+            let what = format!(
+                "gap {gap}, slope {slope}: {} curves, {} nodes",
+                curves.len(),
+                singular.len()
+            );
             // A tongue may be one curve that turns back, or two that end in a node.
-            assert!(curves.len() == count + singular.len() && singular.len() <= count % 2, "{what}");
+            assert!(
+                curves.len() == count + singular.len() && singular.len() <= count % 2,
+                "{what}"
+            );
             for c in &curves {
                 for i in 0..=200 {
                     let p = c.curve.eval(c.t0 + (c.t1 - c.t0) * i as f64 / 200.0);
@@ -448,7 +485,10 @@ fn a_curve_stays_on_its_own_branch() {
         }
         for (a, b) in [
             (sheet(&graph(&terms, 1.0)), sheet(&graph(&hill, 1.0))),
-            (sheet(&graph(&terms[hill.len()..], 1.0)), Surface::Plane(Frame::from_z(Point::ZERO, Vec3::Z))),
+            (
+                sheet(&graph(&terms[hill.len()..], 1.0)),
+                Surface::Plane(Frame::from_z(Point::ZERO, Vec3::Z)),
+            ),
         ] {
             for (a, b) in [(&a, &b), (&b, &a)] {
                 let (curves, _) = meets(a, b, 1.0);
@@ -460,7 +500,11 @@ fn a_curve_stays_on_its_own_branch() {
                     };
                     let own = h * off(250).signum();
                     for i in 0..=500 {
-                        assert!((off(i) - own).abs() < 0.01 * h, "{} from the middle, not {own}", off(i));
+                        assert!(
+                            (off(i) - own).abs() < 0.01 * h,
+                            "{} from the middle, not {own}",
+                            off(i)
+                        );
                     }
                 }
             }
@@ -527,7 +571,10 @@ fn a_wall_is_cut_along_its_straight_lines() {
     for far in [0.0, 1e4] {
         for turned in [false, true] {
             let points = (0..10)
-                .map(|k| vec3((k % 5) as f64, 6.0 * (k / 5) as f64, heights[k % 5]) + vec3(far, -far, 0.0))
+                .map(|k| {
+                    vec3((k % 5) as f64, 6.0 * (k / 5) as f64, heights[k % 5])
+                        + vec3(far, -far, 0.0)
+                })
                 .collect();
             let s = NurbsSurface::new(2, 1, knots.clone(), vec![0.0, 0.0, 1.0, 1.0], points, None);
             let mut s = sheet(&s.unwrap());
@@ -536,7 +583,8 @@ fn a_wall_is_cut_along_its_straight_lines() {
                 (s, plane) = (s.transformed(&turn).0, plane.transformed(&turn).0);
             }
             let region = Aabb { min: Vec3::splat(-1e6), max: Vec3::splat(1e6) };
-            let SurfacePair::Meets { curves, singular } = intersect_surfaces(&s, &plane, &region, TOL)
+            let SurfacePair::Meets { curves, singular } =
+                intersect_surfaces(&s, &plane, &region, TOL)
             else {
                 panic!("no answer {far} away, turned: {turned}")
             };

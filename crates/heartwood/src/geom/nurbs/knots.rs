@@ -27,12 +27,7 @@ pub(super) fn mix(a: &Hom, b: &Hom, t: f64) -> Hom {
 #[inline(always)]
 pub(super) fn blend(a: &Hom, b: &Hom, at: Place) -> Hom {
     let (t, s) = (at.from_start, at.from_end);
-    [
-        a[0] * s + b[0] * t,
-        a[1] * s + b[1] * t,
-        a[2] * s + b[2] * t,
-        a[3] * s + b[3] * t,
-    ]
+    [a[0] * s + b[0] * t, a[1] * s + b[1] * t, a[2] * s + b[2] * t, a[3] * s + b[3] * t]
 }
 
 /// Parameters closer together than this cannot be told apart reliably.
@@ -88,16 +83,10 @@ impl Lines {
             return Err(NurbsError::Degree(degree));
         }
         if n <= degree || pts.is_empty() || !pts.len().is_multiple_of(n) {
-            return Err(NurbsError::PointCount {
-                needed: degree + 1,
-                got: n.min(pts.len()),
-            });
+            return Err(NurbsError::PointCount { needed: degree + 1, got: n.min(pts.len()) });
         }
         if knots.len() != n + degree + 1 {
-            return Err(NurbsError::KnotCount {
-                needed: n + degree + 1,
-                got: knots.len(),
-            });
+            return Err(NurbsError::KnotCount { needed: n + degree + 1, got: knots.len() });
         }
         if knots.iter().any(|k| !k.is_finite()) || knots.windows(2).any(|w| w[1] < w[0]) {
             return Err(NurbsError::Knots);
@@ -160,12 +149,7 @@ impl Lines {
         {
             return Err(NurbsError::Discontinuous { knot: w[0] });
         }
-        let mut lines = Lines {
-            degree,
-            knots,
-            n,
-            pts,
-        };
+        let mut lines = Lines { degree, knots, n, pts };
         lines.start_at(a);
         lines.end_at(b);
         Ok(lines)
@@ -271,21 +255,10 @@ impl Lines {
 
     /// The knot that `t` stands for when it differs from one only by rounding.
     fn snap(&self, t: f64) -> f64 {
-        let i = self
-            .knots
-            .partition_point(|&k| k < t)
-            .min(self.knots.len() - 1);
+        let i = self.knots.partition_point(|&k| k < t).min(self.knots.len() - 1);
         let near = |i: usize| (self.knots[i] - t).abs();
-        let i = if i > 0 && near(i - 1) < near(i) {
-            i - 1
-        } else {
-            i
-        };
-        if near(i) <= 2.0 * resolution(&self.knots) {
-            self.knots[i]
-        } else {
-            t
-        }
+        let i = if i > 0 && near(i - 1) < near(i) { i - 1 } else { i };
+        if near(i) <= 2.0 * resolution(&self.knots) { self.knots[i] } else { t }
     }
 
     /// Keeps the part between `a` and `b`. When `closed`, the part may run
@@ -340,8 +313,7 @@ impl Lines {
         let (_, t1) = self.domain();
         let (n0, _) = next.domain();
         self.knots.pop();
-        self.knots
-            .extend(next.knots[self.degree + 1..].iter().map(|k| k - n0 + t1));
+        self.knots.extend(next.knots[self.degree + 1..].iter().map(|k| k - n0 + t1));
         // Weights at a seam agree up to one common factor.
         let k = self.pts[self.n - 1][3] / next.pts[0][3];
         let mut rest = next.pts.chunks_exact(next.n);
@@ -436,11 +408,7 @@ impl Lines {
     /// meet and `degree + 1` control points per piece, row by row.
     pub fn beziers(&self) -> (Vec<f64>, Vec<Hom>) {
         // Small arrays for the common degrees are much cheaper to set up.
-        if self.degree <= 3 {
-            self.beziers_in::<4>()
-        } else {
-            self.beziers_in::<CAP>()
-        }
+        if self.degree <= 3 { self.beziers_in::<4>() } else { self.beziers_in::<CAP>() }
     }
 
     fn beziers_in<const C: usize>(&self) -> (Vec<f64>, Vec<Hom>) {
@@ -604,15 +572,8 @@ impl Axis {
         let inv: Vec<f64> = breaks.windows(2).map(|w| 1.0 / (w[1] - w[0])).collect();
         let cells = (4 * inv.len()).min(1 << 16);
         let density = cells as f64 / (breaks[inv.len()] - breaks[0]);
-        let mut axis = Axis {
-            degree,
-            knots,
-            breaks,
-            inv,
-            first: vec![0; cells],
-            density,
-            closed: false,
-        };
+        let mut axis =
+            Axis { degree, knots, breaks, inv, first: vec![0; cells], density, closed: false };
         let mut k = 0;
         for c in 0..cells {
             // A joint in an earlier cell lies before every parameter of this
