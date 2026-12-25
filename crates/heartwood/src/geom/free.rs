@@ -18,6 +18,7 @@ use super::Surface;
 use super::nurbs::basis::Place;
 use super::nurbs::{BezierPatch, Hom, NurbsSurface, SurfaceD2};
 use crate::TOL;
+use crate::bvh::Bvh;
 use crate::math::{Aabb, Frame, Point, Transform, Vec2, Vec3, sin_cos, vec::vec2};
 use smallvec::{SmallVec, smallvec};
 use std::f64::consts::TAU;
@@ -123,6 +124,17 @@ impl PartialEq for Free {
 
 impl Free {
     pub fn new(s: &NurbsSurface) -> Result<Free, FreeError> {
+        Self::reaching(s, false)
+    }
+
+    /// The same for a surface that ends exactly where its faces do. Where two of its ends
+    /// come close to each other, it does not reach over the gap. The edges of a file can
+    /// lie in such a gap, and are then only found beyond the border.
+    pub(crate) fn exact(s: &NurbsSurface) -> Result<Free, FreeError> {
+        Self::reaching(s, true)
+    }
+
+    fn reaching(s: &NurbsSurface, exact: bool) -> Result<Free, FreeError> {
         check_smooth(s)?;
         let mut s =
             if s.closed_v() && !s.closed_u() { s.swapped().reversed_v() } else { s.clone() };
@@ -155,7 +167,11 @@ impl Free {
         let border = s.domain();
         // The strip that is added has a proof of its own.
         let bare = s;
-        let s = with_margin(&bare, &ends);
+        let s = if exact {
+            with_clear_margin(bare.clone(), &ends)
+        } else {
+            with_margin(&bare, &ends).0
+        };
         let ((u0, u1), (v0, v1)) = s.domain();
         let middle = vec2(0.5 * (u0 + u1), 0.5 * (v0 + v1));
         let Ok(Some(uv)) = bare.find_fold(middle, TOL) else {
@@ -498,9 +514,14 @@ impl Free {
     /// Whether all normals are proved to be on the side of `d`. False can also mean
     /// that this was not decided.
     pub fn faces_one_way(&self, d: Vec3) -> bool {
+        self.faces_within(d, 0.5 * std::f64::consts::PI)
+    }
+
+    /// Whether all normals are at a smaller angle than `limit` to `d`.
+    pub(crate) fn faces_within(&self, d: Vec3, limit: f64) -> bool {
         let mut todo: SmallVec<[&Cell; 32]> = smallvec![self.cells()];
         while let Some(c) = todo.pop() {
-            if c.axis.angle(d) + c.spread < 0.5 * std::f64::consts::PI {
+            if c.axis.angle(d) + c.spread < limit {
                 continue;
             }
             match self.halves(c) {
@@ -1010,8 +1031,127 @@ fn poles(s: &NurbsSurface) -> SmallVec<[Pole; 2]> {
     out
 }
 
-/// Lets the surface reach beyond its border, except at poles.
-fn with_margin(s: &NurbsSurface, poles: &[Pole]) -> NurbsSurface {
+/// Lets the surface reach beyond its border like [`with_margin`]. Where its two ends come
+/// close to each other, the margins stay clear of the other end. Over a gap that is
+/// smaller than them, the surface would be there twice.
+fn with_clear_margin(s: NurbsSurface, poles: &[Pole]) -> NurbsSurface {
+    let (mut t, mut grow) = with_margin(&s, poles);
+    for (along_v, i) in [(false, 0), (true, 2)] {
+        let by = grow[i] + grow[i + 1];
+        // Ends that touch keep the margins, as no margin is small enough for them.
+        if by == 0.0
+            || ends_apart(&t, along_v, [grow[i], grow[i + 1]], poles)
+            || !ends_apart(&s, along_v, [0.0; 2], poles)
+        {
+            continue;
+        }
+        let mut less = facing(&s, along_v) / (8.0 * by);
+        for round in 0..=8 {
+            let k = if round < 8 { less.min(0.25) } else { 0.0 };
+            (grow[i], grow[i + 1]) = (grow[i] * k, grow[i + 1] * k);
+            less = 0.25;
+            // A part of margins that were fine is fine, too.
+            if let Some(smaller) = s.extended((grow[0], grow[1]), (grow[2], grow[3])) {
+                t = smaller;
+                if ends_apart(&t, along_v, [grow[i], grow[i + 1]], poles) {
+                    break;
+                }
+            }
+        }
+    }
+    t
+}
+
+/// The least distance between the two ends of a direction, seen at the same places of
+/// the other direction. They can be closer at places that are not opposite each other,
+/// so this is only a first guess.
+fn facing(s: &NurbsSurface, along_v: bool) -> f64 {
+    let ((u0, u1), (v0, v1)) = s.domain();
+    let (bu, bv) = s.breaks();
+    let across = |y: f64| {
+        if along_v {
+            s.eval(y, v0).dist2(s.eval(y, v1))
+        } else {
+            s.eval(u0, y).dist2(s.eval(u1, y))
+        }
+    };
+    let middles = if along_v { bu } else { bv }.windows(2).map(|w| across(0.5 * (w[0] + w[1])));
+    middles.fold(f64::INFINITY, f64::min).sqrt()
+}
+
+/// Whether the margins at the two ends of a direction, `by` wide, are proved to be
+/// farther from the opposite outer patches than they are wide. Two pieces are apart if
+/// the control points of one are on one side of a plane and those of the other beyond it.
+/// Ends that run into a pole meet there, and the quarter of a patch next to it is left
+/// out. Two ends that are apart farther out come together evenly in it.
+fn ends_apart(t: &NurbsSurface, along_v: bool, by: [f64; 2], poles: &[Pole]) -> bool {
+    type Piece = (u32, f64, f64);
+    let (bu, bv) = t.breaks();
+    let (here, other) = if along_v { (bv, bu) } else { (bu, bv) };
+    let (n, m) = (here.len() - 1, other.len() - 1);
+    // Ends that are closer than this touch.
+    let room = by[0].max(by[1]) + 0.1 * TOL;
+    // The outer `share` of the outer patch at an end, between two places across it.
+    let part = |end: usize, share: f64, (l, a, b): Piece| {
+        let (k, x) = if end == 0 { (0, (0.0, share)) } else { (n - 1, (1.0 - share, 1.0)) };
+        let l = l as usize;
+        if along_v { t.part(l, k, (a, b), x) } else { t.part(k, l, x, (a, b)) }
+    };
+    let net = |end, share, piece| part(end, share, piece).iter().map(at).collect::<Vec<Point>>();
+    let outwards = |end: usize, (l, a, b): Piece| {
+        let l = l as usize;
+        let (x, y) = (here[end * n], other[l] + (other[l + 1] - other[l]) * 0.5 * (a + b));
+        let d = if along_v { t.d1(y, x).2 } else { t.d1(x, y).1 };
+        d.try_unit().unwrap_or(Vec3::ZERO) * if end == 0 { -1.0 } else { 1.0 }
+    };
+    let middle = |p: &[Point]| p.iter().fold(Vec3::ZERO, |s, x| s + *x) / p.len() as f64;
+    let halves = |(l, a, b): Piece| [(l, a, 0.5 * (a + b)), (l, 0.5 * (a + b), b)];
+    let pole = |y: f64| poles.iter().any(|p| p.sideways == along_v && p.at == y);
+    let (low, high) = (pole(other[0]), pole(other[m]));
+    let whole = |l: u32| -> Piece {
+        let a = if low && l == 0 { 0.25 } else { 0.0 };
+        (l, a, if high && l as usize == m - 1 { 0.75 } else { 1.0 })
+    };
+    [0, 1].into_iter().all(|end| {
+        let share = by[end] / (here[end * (n - 1) + 1] - here[end * (n - 1)]);
+        let boxes = |end: usize, share: f64| {
+            (0..m as u32)
+                .map(move |l| (Aabb::from_points(part(end, share, whole(l)).iter().map(at)), l))
+        };
+        let others = Bvh::new(boxes(1 - end, 0.5).collect());
+        // Enough for a few looks at each pair of a long wall.
+        let mut tries = 10_000 + 50 * m;
+        let mut todo: Vec<(Piece, Piece, u32)> = Vec::new();
+        boxes(end, share).all(|(strip, l)| {
+            let strip = strip.grow(room);
+            others.visit(|b| b.overlaps(&strip), |k| todo.push((whole(l), whole(k), 0)));
+            while let Some((p, q, depth)) = todo.pop() {
+                let (a, b) = (net(end, share, p), net(1 - end, 0.5, q));
+                let (d, e) = (outwards(end, p), -outwards(1 - end, q));
+                let apart = |d: Vec3| {
+                    let high = a.iter().map(|x| x.dot(d)).fold(f64::NEG_INFINITY, f64::max);
+                    b.iter().all(|x| x.dot(d) > high + room)
+                };
+                let ways = [d, e, d + e, middle(&b) - middle(&a)];
+                if ways.into_iter().filter_map(|d| d.try_unit()).any(apart) {
+                    continue;
+                }
+                tries -= 1;
+                if depth == 8 || tries == 0 {
+                    return false;
+                }
+                let four =
+                    halves(p).into_iter().flat_map(|p| halves(q).map(move |q| (p, q, depth + 1)));
+                todo.extend(four);
+            }
+            true
+        })
+    })
+}
+
+/// Lets the surface reach beyond its border, except at poles, as far as it goes on well.
+/// Also says how far that is at the start and the end of `u` and `v`.
+fn with_margin(s: &NurbsSurface, poles: &[Pole]) -> (NurbsSurface, [f64; 4]) {
     let (bu, bv) = s.breaks();
     let ends = |b: &[f64], closed: bool, sideways: bool| {
         let n = b.len() - 1;
@@ -1030,14 +1170,14 @@ fn with_margin(s: &NurbsSurface, poles: &[Pole]) -> NurbsSurface {
             let bad = (0..4).filter(|&i| grow[i] > 0.0 && !goes_on(&t, i, grow[i]));
             let bad: Vec<usize> = bad.collect();
             if bad.is_empty() {
-                return t;
+                return (t, grow);
             }
             bad.into_iter().for_each(|i| grow[i] *= if round < 7 { 0.25 } else { 0.0 });
         } else {
             grow.iter_mut().for_each(|g| *g *= 0.25);
         }
     }
-    s.clone()
+    (s.clone(), [0.0; 4])
 }
 
 /// Whether a surface goes on as before in the strip of the width `by` that was

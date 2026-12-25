@@ -1,8 +1,16 @@
+mod coils;
+mod corners;
+mod free;
+mod loft;
+mod ways;
+
 use super::*;
 use crate::audit::{Rng, audit_body, audit_boolean};
 use crate::boolean::{Op, boolean};
+use crate::geom::nurbs::{NurbsCurve, Spacing};
+use crate::geom::{Curve, Surface};
 use crate::math::vec::vec3;
-use crate::math::{Frame, Point, Transform, Vec3, sin_cos};
+use crate::math::{Frame, Point, Transform, Vec3, sin_cos, sq};
 use crate::primitives::{block_between, cylinder, sphere};
 use crate::topo::{Body, check};
 use crate::{mass, mesh};
@@ -37,6 +45,22 @@ fn sound(b: &Body, counts: [usize; 3]) {
     );
     let mass::Mass { volume: v, area: a, .. } = mass::mass(b);
     assert!((m.volume() - v).abs() <= 2e-3 * size * a, "mesh volume {}, want {v}", m.volume());
+}
+
+/// Checks a body, and says whether its mesh is without bad faces.
+#[track_caller]
+fn whole(b: &Body) -> bool {
+    check(b, 1e-9).unwrap();
+    audit_body(b).unwrap();
+    let size = b.bbox().diagonal();
+    let m = mesh::mesh(b, &mesh::MeshOptions { chord: 1e-3 * size, angle: 0.3 });
+    assert!(m.is_closed(), "the mesh is open");
+    if !m.bad_faces.is_empty() {
+        return false;
+    }
+    let mass::Mass { volume: v, area: a, .. } = mass::mass(b);
+    assert!((m.volume() - v).abs() <= 2e-3 * size * a, "mesh volume {}, want {v}", m.volume());
+    true
 }
 
 #[track_caller]
@@ -129,6 +153,50 @@ fn drawing_errors_name_the_segment() {
     d.arc_through((2.0, -0.5), (0.0, 1.0)).close();
     assert_eq!(err(&mut d), Contact(id(0, 0), id(0, 2)));
     assert_eq!(err(&mut d).to_string(), "wire 0 crosses itself: segment 0 runs into segment 2");
+}
+
+/// Numbers that are finite, with products that are not.
+#[test]
+fn numbers_near_the_largest_one_are_refused() {
+    for far in [1e101, 1e160, 1e300, f64::MAX] {
+        let draws: [&dyn Fn(&mut Draw); 8] = [
+            &|d| _ = d.polygon(&[(far, far), (-1e6, far), (6.5, -5.5), (1.0, 0.2)]),
+            &|d| _ = d.circle((0.0, 0.0), far),
+            &|d| _ = d.circle((far, 0.0), 1.0),
+            &|d| _ = d.ellipse((0.0, 0.0), (far, 1.0), 0.3),
+            &|d| _ = d.closed_spline(&[(0.0, 0.0), (far, 0.0), (0.0, far)]),
+            &|d| _ = d.move_to((0.0, 0.0)).arc_through((far, 1.0), (2.0, 0.0)).close(),
+            &|d| _ = d.move_to((0.0, 0.0)).spline_to(&[(far, 1.0), (2.0, 0.0)]).close(),
+            &|d| _ = d.move_to((0.0, 0.0)).bezier_to(&[(0.0, far), (far, far), (1.0, 0.0)]).close(),
+        ];
+        for (i, draw) in draws.iter().enumerate() {
+            let mut d = Profile::on(W);
+            draw(&mut d);
+            let p = d.build();
+            assert!(p.is_err(), "drawing {i} with {far:e} has the area {}", p.unwrap().area());
+        }
+    }
+    // What is merely out of reach is a profile, and refused by the sweeps.
+    let mut d = Profile::on(W);
+    d.polygon(&[(0.0, 0.0), (1e90, 0.0), (0.0, 1e90)]);
+    let p = d.build().unwrap();
+    assert!(p.area().is_finite() && p.area() > 0.0);
+    assert_eq!(extrude(&p, Vec3::Z).unwrap_err(), SweepError::TooFar);
+}
+
+/// The hole and the outline share one point, so the solid has a line where four faces meet.
+#[test]
+#[ignore = "a profile cannot say yet that two of its wires share a point, so it refuses this"]
+fn a_hole_may_touch_the_outline_in_one_point() {
+    let mut d = Profile::on(W);
+    d.rectangle((0.0, 0.0), (8.0, 8.0)).circle((2.0, 4.0), 2.0);
+    let b = extrude(&d.build().unwrap(), Vec3::Z * 3.0).unwrap();
+    let block = block_between(Vec3::ZERO, vec3(8.0, 8.0, 3.0));
+    let rod = cylinder(&W.at(vec3(2.0, 4.0, 0.0)), 2.0, 3.0);
+    let same = boolean(&block, &rod, Op::Subtract).unwrap();
+    assert!(whole(&b) && whole(&same));
+    assert!((mass::volume(&b) - 3.0 * (64.0 - 4.0 * PI)).abs() < 1e-9);
+    assert_eq!(b.edge_count(), same.edge_count());
 }
 
 #[test]
@@ -312,15 +380,18 @@ fn slanted_symmetric_and_two_sided() {
 }
 
 #[test]
-fn ellipses_only_make_round_cylinders() {
-    let id = SegmentId { wire: 0, segment: 0 };
-    let no = SweepError::Unsupported(Unsupported::EllipticCylinder, id);
+fn slanted_circles_and_ellipses() {
+    // The walls are cylinders that are not round.
     let circle = Profile::on(W).circle((0.0, 0.0), 1.0).build().unwrap();
-    assert_eq!(extrude(&circle, vec3(1.0, 0.0, 5.0)).unwrap_err(), no);
+    let b = extrude(&circle, vec3(1.0, 0.0, 5.0)).unwrap();
+    sound(&b, [3, 2, 0]);
+    near(mass::volume(&b), 5.0 * PI, "volume");
     let mut d = Profile::on(W);
     let ellipse = d.ellipse((1.0, 2.0), (5.0, 3.0), 0.4).build().unwrap();
     near(ellipse.area(), 15.0 * PI, "area");
-    assert_eq!(extrude(&ellipse, Vec3::Z).unwrap_err(), no);
+    let b = extrude(&ellipse, Vec3::Z).unwrap();
+    sound(&b, [3, 2, 0]);
+    near(mass::volume(&b), 15.0 * PI, "volume");
     // Seen at the right slant, the ellipse is a circle of radius 3.
     let (s, c) = sin_cos(0.4);
     let v = vec3(4.0 * c, 4.0 * s, 3.0);
@@ -457,6 +528,52 @@ fn drafted_walls() {
     sound(&extrude_drafted(&half, 2.0, 0.0).unwrap(), [4, 6, 4]);
 }
 
+/// A disc without a part of another one. The rims meet in two sharp corners.
+fn bitten(f: Frame, size: f64) -> Profile {
+    let at = |x: f64, y: f64| Vec2 { x: x * size, y: y * size };
+    let y = (16.0f64 - 6.25).sqrt();
+    let mut d = Profile::on(f);
+    d.move_to(at(2.5, y)).arc_to(at(0.0, 0.0), at(2.5, -y), Turn::Left);
+    d.arc_to(at(5.0, 0.0), at(2.5, y), Turn::Right).close();
+    d.build().unwrap()
+}
+
+/// With a small draft, two cones share a piece of a conic that is far larger than
+/// the body.
+#[test]
+fn small_drafts_of_sharp_corners() {
+    let half = |size: f64| {
+        let mut d = Profile::on(tilted());
+        d.move_to(Vec2 { x: 4.0 * size, y: 0.0 });
+        d.arc_to(Vec2 { x: 0.0, y: 0.0 }, Vec2 { x: -4.0 * size, y: 0.0 }, Turn::Left).close();
+        d.build().unwrap()
+    };
+    // Areas after all outlines have moved in by `d`, for a size of one.
+    let bite = |d: f64| PI * sq(4.0 - d) - lens(4.0 - d, 4.0 + d, 5.0);
+    let cut = |d: f64| {
+        let w = (sq(4.0 - d) - sq(d)).sqrt();
+        sq(4.0 - d) * crate::math::atan2(w, d) - d * w
+    };
+    for size in [1.0, 100.0, 6000.0] {
+        let cases: [(_, &dyn Fn(f64) -> f64); 2] =
+            [(bitten(tilted(), size), &bite), (half(size), &cut)];
+        for (k, (p, area)) in (2..=18).flat_map(|k| cases.iter().map(move |c| (k, c))) {
+            let draft = crate::math::powf(10.0, -0.5 * f64::from(k));
+            let (s, c) = sin_cos(draft);
+            for (h, draft, lean) in [(2.0, draft, s / c), (-3.0, -draft, -s / c)] {
+                let b = extrude_drafted(p, h * size, draft)
+                    .unwrap_or_else(|e| panic!("size {size}, draft {draft}: {e}"));
+                check(&b, 1e-9f64.max(1e-14 * size)).unwrap();
+                audit_body(&b).unwrap();
+                let want = integral(|z| area(z * lean), h.abs());
+                // The mass of cones with a far apex is a little rough.
+                let got = mass::volume(&b) / size / size / size;
+                assert!((got / want - 1.0).abs() < 1e-9, "draft {draft}: {got}, not {want}");
+            }
+        }
+    }
+}
+
 #[test]
 fn drafts_that_use_up_a_wall_are_refused() {
     let id = |wire, segment| SegmentId { wire, segment };
@@ -511,12 +628,83 @@ fn drafts_that_use_up_a_wall_are_refused() {
     assert_eq!(extrude_drafted(&p, 0.0, 0.1).unwrap_err(), SweepError::Flat);
 }
 
+/// Two outlines can pass each other on the way and be clear of each other at the end.
+#[test]
+fn drafts_that_move_a_hole_past_its_outline_are_refused() {
+    let go = |d: &mut Draw, k: f64| {
+        extrude_drafted(&d.build().unwrap(), 1.0, crate::math::atan2(k, 1.0))
+            .map(|b| sound(&b, [b.face_count(), b.edge_count(), b.vertex_count()]))
+    };
+    let gone = |r: Result<(), SweepError>| matches!(r, Err(SweepError::Collapses(_)));
+    // The hole of the frame gets larger than what is around it. The plate beside it
+    // keeps the area of the whole above zero.
+    let frame = |d: &mut Draw| {
+        d.rectangle((-10.0, -10.0), (10.0, 10.0));
+        d.rectangle((20.0, -1.5), (23.0, 1.5)).rectangle((20.5, -1.0), (22.5, 1.0));
+    };
+    let mut d = Profile::on(W);
+    frame(&mut d);
+    assert_eq!(go(&mut d, 0.2), Ok(()));
+    assert!(gone(go(&mut d, 1.0)));
+    // A loose block grows past the hole that it lies in.
+    let mut d = Profile::on(W);
+    d.rectangle((-10.0, -10.0), (10.0, 10.0)).rectangle((-2.0, -2.0), (2.0, 2.0));
+    d.rectangle((-0.5, -0.5), (0.5, 0.5));
+    assert_eq!(go(&mut d, -0.7), Ok(()));
+    assert!(gone(go(&mut d, -1.0)));
+}
+
+/// A plate whose lower side has a step: an arc of radius `r1` around a point `y1`
+/// over the step, a line, and an arc of radius `r2` that turns the other way. The
+/// line is as long as it takes to have `left` of it after a move by `d`. Also says
+/// how long it is after any other move.
+fn step(f: Frame, [r1, y1, r2, y2]: [f64; 4], d: f64, left: f64) -> (Draw, impl Fn(f64) -> f64) {
+    let arcs = move |d: f64| {
+        let (a, b) = (r1 * r1 - y1 * y1, r2 * r2 - y2 * y2);
+        (a - 2.0 * d * (r1 - y1)).sqrt() + (b + 2.0 * d * (r2 + y2)).sqrt()
+    };
+    let whole = left + arcs(d);
+    let long = whole - arcs(0.0);
+    let (c, e) = (-(r1 * r1 - y1 * y1).sqrt(), long + (r2 * r2 - y2 * y2).sqrt());
+    let far = 5.0 * (r1 + r2);
+    let mut p = Profile::on(f);
+    p.move_to((-far, y1 - r1)).line_to((c, y1 - r1));
+    p.arc_to((c, y1), (0.0, 0.0), Turn::Left).line_to((long, 0.0));
+    p.arc_to((e, y2), (e - r2, y2), Turn::Right);
+    p.line_to((e - r2, far)).line_to((-far, far)).close();
+    (p, move |d| whole - arcs(d))
+}
+
+#[test]
+fn a_draft_that_uses_up_a_wall_for_a_while_is_refused() {
+    let (sizes, d) = ([66.528, 53.305, 89.035, 74.247], 57.878);
+    let far = Frame::from_zx(vec3(4e4, -7e4, 1e4), vec3(0.3, -0.5, 0.8), vec3(1.0, 0.2, 0.0));
+    for f in [W, tilted(), far] {
+        let (p, line) = step(f, sizes, d, 0.02);
+        let p = p.build().unwrap();
+        let drafted = |d: f64| extrude_drafted(&p, 2.0 * d, crate::math::atan2(0.5, 1.0));
+        // The line has some length at both ends and at the eighths between them,
+        // but not all the way.
+        assert!((0..=8).all(|i| line(d * i as f64 / 8.0) > 0.019));
+        assert!(line(50.73) > 0.0 && line(50.74) < 0.0 && line(57.84) < 0.0 && line(57.85) > 0.0);
+        for d in [10.0, 50.0, 50.73] {
+            let b = drafted(d).unwrap();
+            check(&b, 1e-9).unwrap();
+            audit_body(&b).unwrap();
+        }
+        for d in [50.74, 54.868, 57.84, 57.85, d] {
+            let id = SegmentId { wire: 0, segment: 2 };
+            assert_eq!(drafted(d).unwrap_err(), SweepError::Collapses(id), "{d}");
+        }
+    }
+}
+
 // ----------------------------------------------------------------- revolutions
 
 /// Checks turns of a profile drawn in the x-z half plane of `f` by several
 /// angles, around its z axis. `whole` holds the counts for a full turn, `part`
 /// for a part of one and `half` for half a turn, `v` and `a` the volume and the
-/// area of the walls of a full turn.
+/// area of the walls of a full turn. The area comes with how close it has to be.
 #[track_caller]
 fn turns(
     draw: &dyn Fn(&mut Draw),
@@ -524,8 +712,11 @@ fn turns(
     part: [usize; 3],
     half: [usize; 3],
     v: f64,
-    a: f64,
+    (a, close): (f64, f64),
 ) {
+    let near_area = |got: f64, want: f64, what: &str| {
+        assert!((got - want).abs() <= close * want, "{what}: got {got}, want {want}");
+    };
     for f in [W, tilted()] {
         // Two ways of placing the drawing: x outwards and y along the axis, or
         // mirrored on the far side of the axis.
@@ -540,13 +731,13 @@ fn turns(
                 sound(&b, whole);
                 let m = mass::mass(&b);
                 near(m.volume, v, "volume");
-                near(m.area, a, "area");
+                near_area(m.area, a, "area");
                 for angle in [0.3, 1.7, PI, 4.0, 6.0] {
                     let b = revolve(&p, f.o, f.z, angle * sign).unwrap();
                     sound(&b, if angle == PI { half } else { part });
                     let m = mass::mass(&b);
                     near(m.volume, v * angle / TAU, "volume of a part");
-                    near(m.area, a * angle / TAU + 2.0 * p.area(), "area of a part");
+                    near_area(m.area, a * angle / TAU + 2.0 * p.area(), "area of a part");
                     // The body starts at the profile and turns the right way.
                     let mid = Transform::rotate(f.o, f.z, 0.5 * angle * sign);
                     let c = m.centroid - f.o;
@@ -564,21 +755,21 @@ fn balls_cones_and_cylinders() {
     let ball = |d: &mut Draw| {
         d.move_to((0.0, -3.0)).arc_to((0.0, 0.0), (0.0, 3.0), Turn::Left).close();
     };
-    turns(&ball, [1, 0, 0], [3, 3, 2], [2, 1, 0], 36.0 * PI, 36.0 * PI);
+    turns(&ball, [1, 0, 0], [3, 3, 2], [2, 1, 0], 36.0 * PI, (36.0 * PI, 1e-11));
     let cone = |d: &mut Draw| {
         d.polygon(&[(0.0, 0.0), (3.0, 0.0), (0.0, 4.0)]);
     };
-    turns(&cone, [2, 1, 0], [4, 6, 4], [3, 4, 3], 12.0 * PI, 24.0 * PI);
+    turns(&cone, [2, 1, 0], [4, 6, 4], [3, 4, 3], 12.0 * PI, (24.0 * PI, 1e-11));
     let cylinder = |d: &mut Draw| {
         d.rectangle((0.0, 1.0), (2.0, 6.0));
     };
-    turns(&cylinder, [3, 2, 0], [5, 9, 6], [4, 6, 4], 20.0 * PI, 28.0 * PI);
+    turns(&cylinder, [3, 2, 0], [5, 9, 6], [4, 6, 4], 20.0 * PI, (28.0 * PI, 1e-11));
     // A round nose on a cylinder: the join is smooth and keeps its edge.
     let nose = |d: &mut Draw| {
         d.move_to((0.0, 0.0)).line_to((2.0, 0.0)).line_to((2.0, 5.0));
         d.arc_to((0.0, 5.0), (0.0, 7.0), Turn::Left).close();
     };
-    turns(&nose, [3, 2, 0], [5, 9, 6], [4, 6, 4], 20.0 * PI + 16.0 / 3.0 * PI, 32.0 * PI);
+    turns(&nose, [3, 2, 0], [5, 9, 6], [4, 6, 4], 20.0 * PI + 16.0 / 3.0 * PI, (32.0 * PI, 1e-11));
 }
 
 #[test]
@@ -587,12 +778,12 @@ fn bodies_that_touch_the_axis_at_points_or_twice() {
     let spindle = |d: &mut Draw| {
         d.polygon(&[(0.0, -4.0), (3.0, 0.0), (0.0, 4.0)]);
     };
-    turns(&spindle, [2, 1, 0], [4, 6, 4], [3, 5, 4], 24.0 * PI, 30.0 * PI);
+    turns(&spindle, [2, 1, 0], [4, 6, 4], [3, 5, 4], 24.0 * PI, (30.0 * PI, 1e-11));
     // Pinched in the middle: a cylinder less two cones that meet at a point.
     let pinched = |d: &mut Draw| {
         d.polygon(&[(0.0, 0.0), (3.0, -4.0), (3.0, 4.0)]);
     };
-    turns(&pinched, [3, 2, 0], [5, 8, 5], [5, 8, 5], 48.0 * PI, 48.0 * PI + 30.0 * PI);
+    turns(&pinched, [3, 2, 0], [5, 8, 5], [5, 8, 5], 48.0 * PI, (48.0 * PI + 30.0 * PI, 1e-11));
     // A box with a cylindrical void: the profile meets the axis twice.
     let void = |d: &mut Draw| {
         d.polygon(&[
@@ -607,7 +798,7 @@ fn bodies_that_touch_the_axis_at_points_or_twice() {
         ]);
     };
     let (v, a) = ((96.0 - 36.0) * PI, (32.0 + 48.0 + 18.0 + 24.0) * PI);
-    turns(&void, [6, 4, 0], [8, 18, 12], [7, 12, 8], v, a);
+    turns(&void, [6, 4, 0], [8, 18, 12], [7, 12, 8], v, (a, 1e-11));
     // A ball with a round void, and a lump apart from the axis.
     let shell = |d: &mut Draw| {
         d.move_to((0.0, -3.0)).arc_to((0.0, 0.0), (0.0, 3.0), Turn::Left).line_to((0.0, 2.0));
@@ -615,7 +806,7 @@ fn bodies_that_touch_the_axis_at_points_or_twice() {
         d.rectangle((5.0, 0.0), (6.0, 1.0));
     };
     let (v, a) = (36.0 * PI - 32.0 / 3.0 * PI + 11.0 * PI, (36.0 + 16.0 + 22.0 + 22.0) * PI);
-    turns(&shell, [6, 4, 0], [10, 18, 12], [9, 14, 8], v, a);
+    turns(&shell, [6, 4, 0], [10, 18, 12], [9, 14, 8], v, (a, 1e-11));
 }
 
 #[test]
@@ -623,17 +814,17 @@ fn rings_and_tori() {
     let torus = |d: &mut Draw| {
         d.circle((5.0, 1.0), 2.0);
     };
-    turns(&torus, [1, 0, 0], [3, 2, 0], [3, 2, 0], 40.0 * PI * PI, 40.0 * PI * PI);
+    turns(&torus, [1, 0, 0], [3, 2, 0], [3, 2, 0], 40.0 * PI * PI, (40.0 * PI * PI, 1e-11));
     let tube = |d: &mut Draw| {
         d.rectangle((2.0, 0.0), (3.0, 4.0));
     };
-    turns(&tube, [4, 4, 0], [6, 12, 8], [6, 12, 8], 20.0 * PI, 50.0 * PI);
+    turns(&tube, [4, 4, 0], [6, 12, 8], [6, 12, 8], 20.0 * PI, (50.0 * PI, 1e-11));
     // A cylinder with a ring-shaped void.
     let void = |d: &mut Draw| {
         d.rectangle((0.0, 0.0), (6.0, 6.0)).circle((3.0, 3.0), 1.0);
     };
     let (v, a) = (216.0 * PI - 6.0 * PI * PI, 144.0 * PI + 12.0 * PI * PI);
-    turns(&void, [4, 2, 0], [6, 11, 6], [5, 8, 4], v, a);
+    turns(&void, [4, 2, 0], [6, 11, 6], [5, 8, 4], v, (a, 1e-11));
     // Fillets of both kinds and slopes: a turned part with a bore.
     let part = |d: &mut Draw| {
         d.move_to((2.0, 0.0)).line_to((8.0, 0.0)).line_to((8.0, 1.0)).tangent_arc_to((7.0, 2.0));
@@ -644,7 +835,7 @@ fn rings_and_tori() {
     part(&mut d);
     let p = d.build().unwrap();
     let (v, a) = pappus(&p);
-    turns(&part, [9, 9, 0], [11, 27, 18], [11, 27, 18], v, a);
+    turns(&part, [9, 9, 0], [11, 27, 18], [11, 27, 18], v, (a, 1e-11));
 }
 
 /// Volume and area of a full turn about `x = 0`, from Green's theorem.
@@ -671,7 +862,11 @@ fn pappus(p: &Profile) -> (f64, f64) {
                 v += e.0 - f.0;
                 a += e.1 - f.1;
             }
-            Shape::Ellipse { .. } => unreachable!(),
+            Shape::Ellipse { .. } | Shape::Spline(_) => {
+                let [_, m, _, n] = free::integrals(s);
+                v += m;
+                a += n;
+            }
         }
     }
     (v * PI, a * PI)
@@ -694,9 +889,57 @@ fn turns_that_cannot_be_made() {
     assert!(matches!(turn(&ok, 1e-9), Err(SweepError::TooThin(_))));
     assert!(matches!(turn(&ok, TAU - 2e-8), Err(SweepError::TooThin(_))));
     sound(&turn(&ok, TAU - 1e-14).unwrap(), [3, 3, 0]);
-    let e = Profile::on(W).ellipse((9.0, 0.0), (2.0, 1.0), 0.0).build().unwrap();
-    let no = SweepError::Unsupported(Unsupported::EllipseTurned, id(0));
-    assert_eq!(turn(&e, 1.0).unwrap_err(), no);
+    // Curves that touch the axis on their way, that arrive along it, and that
+    // cross it.
+    let touching = |draw: &dyn Fn(&mut Draw)| {
+        let mut d = Profile::on(W);
+        draw(&mut d);
+        [1.0, TAU].map(|a| turn(&d.build().unwrap(), a).unwrap_err())
+    };
+    assert_eq!(touching(&|d| _ = d.circle((2.0, 0.0), 2.1)), [SweepError::CrossesAxis(id(0)); 2]);
+    let along = |d: &mut Draw| {
+        d.move_to((2.0, 0.0))
+            .arc_to((2.0, 2.0), (0.0, 2.0), Turn::Right)
+            .line_to((2.0, 5.0))
+            .close();
+    };
+    assert_eq!(touching(&along), [SweepError::TouchesAxis(id(0)); 2]);
+    let spike = |d: &mut Draw| {
+        d.move_to((0.0, 0.0)).bezier_to(&[(0.0, 1.0), (2.0, 2.0)]).line_to((2.0, 0.0)).close();
+    };
+    assert_eq!(touching(&spike), [SweepError::TouchesAxis(id(0)); 2]);
+}
+
+/// A whole turn of a circle that touches the axis is a ring without a hole. Less of it
+/// would have two ends that touch in one point.
+#[test]
+fn a_circle_that_touches_the_axis() {
+    let (axis, r) = (Vec3::Y, 2.0);
+    let volume = 2.0 * PI * PI * r * r * r;
+    // Also not quite there, a little beyond, and on the other side of the axis.
+    for x in [r, r + 5e-8, r - 5e-8, -r] {
+        for turn in [TAU, -TAU] {
+            let p = Profile::on(W).circle((x, 1.0), r).build().unwrap();
+            let b = revolve(&p, Vec3::ZERO, axis, turn).unwrap();
+            sound(&b, [1, 0, 0]);
+            near(mass::mass(&b).volume, volume, "ring without a hole");
+            for part in [1.0, PI, TAU - 1e-3] {
+                let e = revolve(&p, Vec3::ZERO, axis, part.copysign(turn)).unwrap_err();
+                assert_eq!(e, SweepError::TouchesAxis(SegmentId { wire: 0, segment: 0 }));
+            }
+        }
+    }
+    // The circle starts where it touches.
+    let mut d = Profile::on(W);
+    d.move_to((0.0, 1.0)).arc_to((r, 1.0), (0.0, 1.0), Turn::Left).close();
+    let b = revolve(&d.build().unwrap(), Vec3::ZERO, axis, TAU).unwrap();
+    sound(&b, [1, 0, 0]);
+    // Turned, far from the origin, and with a hole.
+    let f = Frame::from_z(vec3(300.0, -200.0, 100.0), vec3(1.0, 2.0, 3.0));
+    let p = Profile::on(f).circle((r, 0.0), r).circle((r, 0.5), 1.0).build().unwrap();
+    let b = revolve(&p, f.o, f.y, TAU).unwrap();
+    sound(&b, [2, 0, 0]);
+    near(mass::mass(&b).volume, 2.0 * PI * PI * r * (r * r - 1.0), "with a hole");
 }
 
 const BARREL: &str = "revolve makes no barrels";
@@ -712,15 +955,19 @@ fn staved(c: f64, h: f64) -> Profile {
 }
 
 #[test]
-fn arcs_that_end_on_the_axis_are_refused() {
-    // The arc runs from the axis to the axis, with its centre on either side.
+fn arcs_that_end_on_the_axis_at_an_angle() {
+    // The arc runs from the axis to the axis. With its centre beyond the axis
+    // the solid has two points, and else two dimples.
     for c in [-1.0, 1.0] {
+        let draw = |d: &mut Draw| {
+            d.move_to((0.0, -2.0)).arc_to((c, 0.0), (0.0, 2.0), Turn::Left).close();
+        };
         let mut d = Profile::on(W);
-        d.move_to((0.0, -2.0)).arc_to((c, 0.0), (0.0, 2.0), Turn::Left).close();
+        draw(&mut d);
         let p = d.build().unwrap();
-        let why =
-            SweepError::Unsupported(Unsupported::SpindleTorus, SegmentId { wire: 0, segment: 0 });
-        assert_eq!(revolve(&p, Vec3::ZERO, Vec3::Y, TAU).err(), Some(why));
+        let (v, a) = pappus(&p);
+        turns(&draw, [1, 0, 0], [3, 3, 2], [2, 2, 2], v, (a, 1e-6));
+        turned_and_combined(&p);
     }
 }
 
@@ -733,7 +980,7 @@ fn barrels() {
     let mut d = Profile::on(W);
     draw(&mut d);
     let (v, a) = pappus(&d.build().unwrap());
-    turns(&draw, [3, 2, 0], [5, 9, 6], [4, 6, 4], v, a);
+    turns(&draw, [3, 2, 0], [5, 9, 6], [4, 6, 4], v, (a, 1e-11));
     for c in [-6.0, -1.0, 0.5, 1.2] {
         let a = revolve(&staved(c, 1.7), Vec3::ZERO, Vec3::Y, TAU).expect(BARREL);
         assert!((a.bbox().max - vec3(3.0, 1.7, 3.0)).norm() < 1e-6, "{:?}", a.bbox());
@@ -917,10 +1164,16 @@ fn paths_that_cannot_be_followed() {
     });
     assert_eq!(err(go(&bend, 2.0)), TooTight(1));
     sound(&go(&bend, 1.9).unwrap(), [4, 3, 0]);
+    let wave = NurbsCurve::interpolate(
+        &[x(5.0, 0.0), x(6.0, 2.0), x(5.0, 4.0)],
+        2,
+        Spacing::Chord,
+        (None, None),
+    );
     let kink = path(&|p| {
-        p.line_to(x(5.0, 0.0)).arc_through(x(6.0, 2.0), x(5.0, 4.0));
+        p.line_to(x(5.0, 0.0)).curve_to(wave.as_ref().unwrap());
     });
-    assert_eq!(err(go(&kink, 0.1)), Kink(1));
+    assert!(matches!(err(go(&kink, 0.1)), Kink(1, _)));
     let back = path(&|p| {
         p.line_to(x(5.0, 0.0)).line_to(x(1.0, 0.0));
     });
@@ -1124,6 +1377,26 @@ fn booleans_of_drafted_extrusions() {
     let mut d = Profile::on(Frame { o: vec3(0.0, 0.0, -1.3), ..W });
     d.rounded_rectangle((-3.0, -1.7), (3.0, 1.9), 0.8);
     combine_with_everything(&extrude_drafted(&d.build().unwrap(), 2.7, 0.1).unwrap());
+}
+
+/// Two cones meet in very long conics, and with an even smaller draft, where such a
+/// conic is no longer exact enough, in free-form curves.
+fn slightly_drafted(draft: f64, free: usize) {
+    let f = Frame { o: vec3(0.0, 0.0, -1.0), ..W };
+    let b = extrude_drafted(&bitten(f, 1.0), 2.7, draft).unwrap();
+    let found = b.edges().filter(|e| matches!(e.1.geom.curve, Curve::Nurbs(_))).count();
+    assert_eq!(found, free);
+    combine_with_everything(&b);
+}
+
+#[test]
+fn booleans_of_slightly_drafted_extrusions() {
+    slightly_drafted(1e-4, 0);
+}
+
+#[test]
+fn booleans_of_hardly_drafted_extrusions() {
+    slightly_drafted(1e-6, 2);
 }
 
 #[test]
@@ -1362,11 +1635,6 @@ fn random_sweeps(seed: u64) {
                 sound(&b, [n + 2, 3 * n, 2 * n]);
                 close(mass::volume(&b), angle * moment, "volume of a part of a turn");
             }
-            Err(SweepError::Unsupported(Unsupported::SpindleTorus, id)) => {
-                let s = p.wires().nth(id.wire as usize).unwrap().0;
-                let s = s.iter().find(|s| s.id == id).unwrap();
-                assert!(matches!(s.shape, Shape::Arc { c, r, .. } if c.x < 1.0001 * r));
-            }
             Err(e) => panic!("{seed} {i}: {e}"),
         }
     }
@@ -1422,6 +1690,67 @@ fn random_drafts() {
         close(mass::volume(&b), h * (area - 0.5 * d * length + d * d * turn / 3.0), "volume");
     }
     assert!(fine >= 20, "only {fine} of 80 were tried");
+}
+
+/// Where a drafted body is made, every lower one is made as well, because it is a
+/// part of it. The areas at the tops of the lower ones add up to the volume.
+#[test]
+fn random_drafts_with_arcs() {
+    let mut rng = Rng::new(8);
+    let (mut fine, mut worst) = (0, 0.0f64);
+    for i in 0..120 {
+        let size = any_size(&mut rng);
+        let sketch = Sketch::random(&mut rng, size, true);
+        let f = any_frame(&mut rng, 2.0 * size);
+        let Ok(p) = sketch.draw(f, &mut rng).build() else { continue };
+        if sketch.scattered() {
+            continue;
+        }
+        let (h, draft) = (size * (0.05 + 0.4 * rng.unit()), 0.6 * (rng.unit() - 0.5));
+        let Ok(b) = extrude_drafted(&p, h, draft) else { continue };
+        fine += 1;
+        check(&b, 1e-9).unwrap_or_else(|e| panic!("{i}, size {size}: {e}"));
+        audit_body(&b).unwrap_or_else(|e| {
+            panic!("{i}, size {size}, height {h}, draft {draft}: {e:?}\n{:#?}", p.segs)
+        });
+        let bottom = sketch.measures()[0];
+        let top = |h: f64| {
+            let b = extrude_drafted(&p, h, draft).unwrap_or_else(|e| panic!("{i} {h}: {e}"));
+            let flat = |s: &Surface| matches!(s, Surface::Plane(g) if g.z.cross(f.z).norm() < 1e-9);
+            let caps = b.faces().filter(|(_, face)| flat(&face.surface));
+            caps.map(|(id, _)| mass::face_mass(&b, id).area).sum::<f64>() - bottom
+        };
+        let sum: f64 = mass::Rule::with(16).unit().map(|(x, w)| w * h * top(x * h)).sum();
+        worst = worst.max((mass::volume(&b) / sum - 1.0).abs());
+    }
+    println!("{fine} drafts, volumes off by {worst:.1e} at most");
+    assert!(fine >= 20, "only {fine} of 120 were tried");
+    // An arc that is nearly used up makes the area a rough function of the height.
+    assert!(worst < 1e-6, "a volume is off by {worst:.1e}");
+}
+
+#[test]
+fn random_drafts_that_use_up_a_wall_for_a_while() {
+    let mut rng = Rng::new(10);
+    let mut seen = [0; 2];
+    for i in 0..3000 {
+        let mut any = |a: f64, b: f64| a + (b - a) * rng.unit();
+        let (r1, r2) = (any(1.0, 90.0), any(1.0, 90.0));
+        let (y1, y2) = (r1 * any(0.3, 0.98), r2 * any(0.3, 0.98));
+        // As far as the first arc still reaches the line, and the second one still
+        // goes up from it.
+        let d = any(0.5, 0.999) * (0.5 * (r1 + y1)).min(y2);
+        let (p, line) = step(W, [r1, y1, r2, y2], d, d * crate::math::powf(10.0, any(-5.0, -1.0)));
+        let least = (0..=2000).map(|k| line(d * k as f64 / 2000.0)).fold(f64::INFINITY, f64::min);
+        // It has to be there at the start, and samples cannot settle close cases.
+        if line(0.0) < 1e-3 || least.abs() < 1e-4 {
+            continue;
+        }
+        let made = extrude_drafted(&p.build().unwrap(), d, crate::math::atan2(1.0, 1.0));
+        assert_eq!(made.is_ok(), least > 0.0, "{i}: {least} {:?}", made.err());
+        seen[usize::from(least > 0.0)] += 1;
+    }
+    assert!(seen.iter().all(|&n| n > 100), "{seen:?}");
 }
 
 #[test]

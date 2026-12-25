@@ -1,5 +1,5 @@
-//! Faults in the kernel that the targets in `fuzz` found and that are not repaired yet.
-//! Each test fails, and its reason names the place. Take `#[ignore]` away with the repair.
+//! Faults in the kernel that the targets in `fuzz` found. Each ignored test fails, and its
+//! reason names the place. Take `#[ignore]` away with the repair.
 //!
 //! `cargo test -p heartwood --test found_by_fuzzing -- --ignored` runs them.
 
@@ -46,9 +46,8 @@ fn the_volume_of_lumps_far_from_each_other_is_as_good_as_its_error_says() {
     }
 }
 
-/// A whole turn of this circle works.
+/// The tube is pinched at the axis. An error will do.
 #[test]
-#[ignore = "revolve, sweep/revolve.rs:21: one face for a tube that is pinched at the axis"]
 fn part_of_a_ring_without_a_hole_is_sound() {
     let mut draw = Profile::on(Frame::WORLD);
     draw.circle(vec2(1.0, 0.0), 1.0);
@@ -203,7 +202,6 @@ fn points_in_a_cone_that_is_nearly_a_cylinder_are_told_apart() {
 }
 
 #[test]
-#[ignore = "Draw::build, sweep/draw.rs:60: takes any finite number, also far beyond REACH"]
 fn a_profile_beyond_all_reach_is_refused() {
     let mut draw = Profile::on(Frame::WORLD);
     let far = f64::MAX;

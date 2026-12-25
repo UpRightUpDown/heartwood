@@ -171,10 +171,11 @@ fn fan(g: &EdgeGeom, fwd: bool, p: Point, a: Vec3, tol: f64) -> f64 {
         return if fwd { w } else { -w };
     }
     let (mut out, mut err) = ([0.0], 0.0);
-    // Narrow peaks sit where the edge comes closest to the point, and where it
-    // passes the string.
-    let mut peaks = around_string(g, p, a);
-    peaks.push(g.nearest(p).0);
+    // Narrow peaks sit where the edge passes the string, and where it comes closest to
+    // the point. Those are about as wide as the point is away.
+    let mut peaks: Vec<_> = around_string(g, p, a).into_iter().map(|t| (t, 0.0)).collect();
+    let (t, gap) = g.nearest(p);
+    peaks.push((t, gap / g.curve.d1(t).1.norm()));
     let mut f = Potential { c: &g.curve, p, a };
     integrate_edge(&mut f, g, fwd, peaks, &[1.0], (tol, f64::INFINITY), &mut out, &mut err);
     out[0]
@@ -237,9 +238,9 @@ fn solid_angle(b: &Body, f: &Face, p: Point, tol: f64) -> f64 {
     }
     let sense = if f.sense { 1.0 } else { -1.0 };
     if s.free().is_some() {
-        // Straight away from the surface. The string may still go through it
-        // farther on, where it bends back.
-        let string = n * if d < 0.0 { -1.0 } else { 1.0 };
+        // Away from the surface. The string may still go through it farther on,
+        // where it bends back.
+        let string = open_way(b, f, p, n * if d < 0.0 { -1.0 } else { 1.0 });
         let mut sum = fans(b, f, p, -string, tol);
         let far = 2.0 * b.bbox().union(Aabb::from_points([p])).diagonal();
         let line = Curve::Line { o: p, d: string };
@@ -326,6 +327,24 @@ fn samples<'a>(b: &'a Body, f: &'a Face) -> impl Iterator<Item = (usize, f64, Po
             (i, t, g.curve.eval(t))
         })
     })
+}
+
+/// The direction `first`, or one at an angle to it if the string would pass close
+/// to an edge that way. The quadrature misses the peak at such a place.
+fn open_way(b: &Body, f: &Face, p: Point, first: Vec3) -> Vec3 {
+    let x = first.any_perp();
+    let y = first.cross(x);
+    let ways = [first, first + x, first - x, first + y, first - y].map(|d| d.unit());
+    // Cosine of the angle to the closest edge.
+    let mut close = [-1.0f64; 5];
+    for (_, _, q) in samples(b, f) {
+        let Some(d) = (q - p).try_unit() else { continue };
+        for (c, w) in close.iter_mut().zip(&ways) {
+            *c = c.max(w.dot(d));
+        }
+    }
+    let best = (0..ways.len()).min_by(|&i, &j| close[i].total_cmp(&close[j])).unwrap();
+    if close[0] < 0.9 { first } else { ways[best] }
 }
 
 /// The choice whose point is farthest from the edges of the face.
@@ -860,6 +879,29 @@ mod tests {
     }
 
     #[test]
+    fn points_next_to_long_free_form_edges() {
+        let mut d = crate::sweep::Profile::on(Frame::WORLD);
+        d.move_to((-3.0, 0.0)).bezier_to(&[(-3.0, 9.0), (3.0, 9.0), (3.0, 0.0)]);
+        d.line_to((2.0, 0.0)).bezier_to(&[(2.0, 6.0), (-2.0, 6.0), (-2.0, 0.0)]).close();
+        let b = crate::sweep::extrude(&d.build().unwrap(), Vec3::Z * 2.0).unwrap();
+        let mut r = Rng::new(3);
+        for i in 0..3000 {
+            // Close to the end of an edge, or anywhere along the floor.
+            let off = 10f64.powf(-1.0 - 4.0 * r.unit());
+            let from = if i % 2 == 0 {
+                vec3(-3.0, 0.0, 0.0)
+            } else {
+                vec3(6.0 * r.unit() - 3.0, 7.0 * r.unit(), 0.0)
+            };
+            let p = from + (vec3(r.unit(), r.unit(), r.unit()) - Vec3::splat(0.5)) * off;
+            if is_clear(&b, p, 0.02 * off) {
+                let w = winding_to(&b, b.faces().map(|f| f.1), p, COARSE);
+                assert!(whole(w, 0.0, 0.0) || whole(w, 1.0, 0.0), "{i}: {w} at {p:?}");
+            }
+        }
+    }
+
+    #[test]
     fn bodies_out_of_reach_are_refused_in_words() {
         let far = Frame { o: vec3(1e9, 0.0, 0.0), ..Frame::WORLD };
         let (far, near) = (sphere(&far, 10.0), sphere(&Frame::WORLD, 10.0));
@@ -1077,7 +1119,7 @@ mod tests {
                 &mut f,
                 &g,
                 true,
-                peaks,
+                peaks.into_iter().map(|t| (t, 0.0)),
                 &[1.0],
                 (COARSE, f64::INFINITY),
                 &mut out,

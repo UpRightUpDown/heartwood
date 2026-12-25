@@ -13,7 +13,7 @@ use heartwood::mesh::MeshOptions;
 use heartwood::primitives as prim;
 use heartwood::query::{Side, contains_many, nearest_on, rays_many};
 use heartwood::relate::{Group, distance, section, split};
-use heartwood::sweep::{Profile, extrude, extrude_surface};
+use heartwood::sweep::{Helix, Loft, Profile, coil, extrude, extrude_surface};
 use heartwood::topo::{Body, EdgeId, check};
 use heartwood::view::{self, View, draw};
 use heartwood_step::{ReadOptions, WriteOptions};
@@ -47,6 +47,12 @@ fn edges_at<T: Copy>(a: &Placed, points: &[Vec3], size: T) -> Vec<(EdgeId, T)> {
         };
         points.iter().filter_map(near).collect()
     })
+}
+
+/// A polygon on a frame, drawn `scale` times as large.
+fn polygon(on: math::Frame, outline: &[[f64; 2]], scale: f64) -> Res<Profile> {
+    let corners: Vec<_> = outline.iter().map(|q| (q[0] * scale, q[1] * scale)).collect();
+    Ok(Profile::on(on).polygon(&corners).build()?)
 }
 
 /// The free-form surface of a shape, `height` above its frame.
@@ -103,8 +109,23 @@ impl Kernel for Heartwood {
                 let deep = extrude_surface(&surface(&f, heights)?, f.z * (-2.0 * top))?;
                 boolean::intersect(&deep, &prim::block(&f, vec3(40.0, 40.0, 2.0 * top)))?
             }
-            // These wait for the functions of the kernel.
-            Shape::Loft { .. } | Shape::Screw { .. } => return Err(Error::Unsupported),
+            Shape::Loft { at, outline, scales, heights, smooth } => {
+                let f = frame(at);
+                let mut l = Loft::new();
+                for (scale, h) in scales.iter().zip(heights) {
+                    l.profile(&polygon(f.at(f.o + f.z * *h), outline, *scale)?);
+                }
+                if !smooth {
+                    l.ruled();
+                }
+                l.build()?
+            }
+            Shape::Screw { at, outline, rise, turns } => {
+                let f = frame(at);
+                let on = math::Frame { o: f.o, x: f.x, y: f.z, z: -f.y };
+                // The radius of the helix has no say in where the polygon goes.
+                coil(&polygon(on, outline, 1.0)?, &Helix::new(f, 1.0, *rise, *turns))?
+            }
         };
         Ok(made.into())
     }

@@ -1,13 +1,13 @@
 //! Profiles turned about an axis in their plane.
 
-use super::profile::{EXACT, Profile, Segment, Shape, Wire, perp};
+use super::profile::{EXACT, Profile, Segment, Shape, Wire, dist, perp};
 use super::section::{Cut, Rim, arc, fin, on_axis};
-use super::{SweepError, carrier, section};
-use crate::TOL;
+use super::{SweepError, carrier, limits, section, spline};
 use crate::geom::Surface;
 use crate::math::vec::vec2;
 use crate::math::{Frame, Point, Vec2, Vec3, sin_cos};
 use crate::topo::{Body, EdgeGeom, EdgeId, Face, Fin, VertId};
+use crate::{REACH, TOL};
 use smallvec::SmallVec;
 use std::f64::consts::TAU;
 use std::sync::Arc;
@@ -17,11 +17,15 @@ use std::sync::Arc;
 ///
 /// The axis must lie in the plane of the profile, and the profile on one side of
 /// it. The profile may touch the axis along segments or at corners. Those
-/// segments sweep out nothing, and the body is closed there.
+/// segments sweep out nothing, and the body is closed there. In a whole turn, a
+/// full circle may touch it too. A curve that ends on the axis needs an angle of at least
+/// 0.0011, and as much left to a whole turn, unless it is an arc around a point of the
+/// axis.
 pub fn revolve(p: &Profile, origin: Point, axis: Vec3, angle: f64) -> Result<Body, SweepError> {
     if !(angle.is_finite() && angle != 0.0 && angle.abs() <= TAU + 1e-9) {
         return Err(SweepError::BadAngle);
     }
+    limits::starts_within_reach(p)?;
     let f = &p.frame;
     let (o, d) = (f.to_local(origin), f.dir_to_local(axis.unit()));
     let size = p.segs.iter().fold(0.0, |m: f64, s| {
@@ -30,6 +34,9 @@ pub fn revolve(p: &Profile, origin: Point, axis: Vec3, angle: f64) -> Result<Bod
     });
     if !(o.is_finite() && d.norm() > 0.5 && d.z.abs() * size <= EXACT && o.z.abs() <= EXACT) {
         return Err(SweepError::BadAxis);
+    }
+    if size > 4.0 * REACH {
+        return Err(SweepError::TooFar);
     }
     let (o, y) = (vec2(o.x, o.y), vec2(d.x, d.y));
     let mut y = y / y.norm();
@@ -44,16 +51,20 @@ pub fn revolve(p: &Profile, origin: Point, axis: Vec3, angle: f64) -> Result<Bod
     }
     let x = -perp(y);
     let mut segs: Vec<Segment> = p.segs.iter().map(|s| s.seen_from(o, x, y)).collect();
-    settle(&mut segs)?;
+    let whole = (TAU - angle.abs()) * reach(&segs) <= EXACT;
+    settle(&mut segs, whole)?;
+    if let Some(s) = segs.iter().rfind(|s| whole && beside_axis(s).is_some()) {
+        // The circle has moved, and a hole that touches the axis meets its outline.
+        limits::still_a_profile(&segs, &p.wires).map_err(|_| SweepError::TouchesAxis(s.id))?;
+    }
     let to_world = |d: Vec2| f.x * d.x + f.y * d.y;
     let start = Frame { o: f.o + to_world(o), x: to_world(x), y: to_world(y), z: f.z };
-    let reach = segs.iter().map(|s| s.farthest(vec2(1.0, 0.0)).x).fold(0.0, f64::max);
-    if (TAU - angle.abs()) * reach <= EXACT {
-        return full(&segs, &p.wires, &start);
+    if whole {
+        return limits::within_reach(full(&segs, &p.wires, &start)?);
     }
     // Turning against the axis is the same as starting at the far end.
     let start = if angle < 0.0 { turned(&start, angle) } else { start };
-    partial(&segs, &p.wires, &start, angle.abs())
+    limits::within_reach(partial(&segs, &p.wires, &start, angle.abs())?)
 }
 
 /// The frame turned about its y axis.
@@ -65,29 +76,72 @@ fn turned(f: &Frame, angle: f64) -> Frame {
 }
 
 /// Puts corners that are next to the axis `x = 0` right on it, and refuses
-/// segments beyond it.
-fn settle(segs: &mut [Segment]) -> Result<(), SweepError> {
+/// segments beyond it. A full circle may touch the axis when the turn is a `whole`
+/// one, which makes a ring without a hole. It is then moved to touch it exactly.
+fn settle(segs: &mut [Segment], whole: bool) -> Result<(), SweepError> {
     for s in segs.iter_mut() {
         if s.farthest(vec2(-1.0, 0.0)).x < -TOL {
             return Err(SweepError::CrossesAxis(s.id));
+        }
+        if let Some(circle) = beside_axis(s).filter(|_| whole) {
+            *s = circle;
+            continue;
         }
         let snap = |p: Vec2| if p.x <= TOL { vec2(0.0, p.y) } else { p };
         let (a, b) = (snap(s.a), snap(s.b));
         if (a, b) == (s.a, s.b) {
             continue;
         }
-        *s = match s.shape {
-            Shape::Arc { c, sweep, .. } if !s.is_ring() => {
-                Segment::arc(a, b, c, sweep > 0.0, s.id).ok_or(SweepError::TooThin(s.id))?
-            }
-            _ => Segment { a, b, ..*s },
-        };
+        if s.is_ring() {
+            return Err(SweepError::TouchesAxis(s.id));
+        }
+        *s = s.with_ends(a, b).ok_or(SweepError::TooThin(s.id))?;
     }
-    Ok(())
+    let fine = |s: &Segment| s.is_line() || whole && beside_axis(s).is_some() || clear(s, TOL);
+    match segs.iter().find(|s| !fine(s)) {
+        Some(s) => Err(SweepError::TouchesAxis(s.id)),
+        None => Ok(()),
+    }
+}
+
+/// A full circle that comes as close as `TOL` to the axis `x = 0`, moved so that its
+/// centre is exactly one radius from it.
+fn beside_axis(s: &Segment) -> Option<Segment> {
+    let Shape::Arc { c, r, sweep } = s.shape else { return None };
+    if !s.is_ring() || (c.x - r).abs() > TOL {
+        return None;
+    }
+    let a = vec2((s.a.x + r - c.x).max(0.0), s.a.y);
+    Some(Segment { a, b: a, shape: Shape::Arc { c: vec2(r, c.y), r, sweep }, id: s.id })
+}
+
+/// Whether a segment comes closer than `room` to the axis `x = 0` only next to ends
+/// on it, and leaves it at an angle there. Then the control points of small enough
+/// pieces are farther than `room` from the axis, or within a wedge that starts at
+/// such an end.
+fn clear(s: &Segment, room: f64) -> bool {
+    const SLOPE: f64 = 1e-3;
+    let off = |p: Vec2| {
+        let beside = |e: Vec2| e.x == 0.0 && p.x >= SLOPE * dist(p, e);
+        p.x > room || beside(s.a) || beside(s.b)
+    };
+    let mut todo: Vec<(spline::Net, u32)> =
+        spline::nets_of(s).into_iter().map(|n| (n, 0)).collect();
+    while let Some((net, depth)) = todo.pop() {
+        if net.iter().all(|h| off(spline::place(h))) {
+            continue;
+        }
+        // No piece as small as this one can bend away from the axis.
+        if depth == 40 {
+            return false;
+        }
+        todo.extend(spline::halves(&net).map(|n| (n, depth + 1)));
+    }
+    true
 }
 
 fn wall(s: &Segment, f: &Frame) -> Result<carrier::Wall, SweepError> {
-    carrier::revolved(s, f).map_err(|e| SweepError::Unsupported(e, s.id))
+    carrier::revolved(s, f)
 }
 
 /// A whole turn. Corners become rings, and corners on the axis nothing.
@@ -115,11 +169,23 @@ pub(super) fn full(segs: &[Segment], wires: &[Wire], f: &Frame) -> Result<Body, 
     Ok(b)
 }
 
+/// Where a free-form wall ends on the axis, the chart of its face takes two ends that are
+/// closer than 1e-3 radians for one (`join` in `topo/chart.rs`). A face between such ends
+/// would be empty. This is a little more than that.
+const AT_A_TIP: f64 = 1.1e-3;
+
 /// A turn by less than a whole one, from the frame `f` on.
 fn partial(segs: &[Segment], wires: &[Wire], f: &Frame, angle: f64) -> Result<Body, SweepError> {
-    // The way that a corner goes, and what is missing to a whole turn.
-    let thin = |x: f64| x > 0.0 && x * angle.min(TAU - angle) <= TOL;
-    if let Some(s) = segs.iter().find(|s| !s.is_ring() && thin(s.a.x)) {
+    // Both ends must be apart all along a segment, but for where it starts or ends on
+    // the axis. A line is closest to it at a corner.
+    let room = TOL / angle.min(TAU - angle);
+    let thick = |s: &Segment| {
+        let corners = [s.a.x, s.b.x].into_iter().all(|x| x == 0.0 || limits::turns(x, angle));
+        let far = limits::turns(s.farthest(vec2(1.0, 0.0)).x, angle);
+        // This was asked with `TOL` before.
+        corners && far && (s.is_line() || room <= TOL || clear(s, room))
+    };
+    if let Some(s) = segs.iter().find(|s| !on_axis(s) && !thick(s)) {
         return Err(SweepError::TooThin(s.id));
     }
     let end = turned(f, angle);
@@ -134,6 +200,10 @@ fn partial(segs: &[Segment], wires: &[Wire], f: &Frame, angle: f64) -> Result<Bo
     for w in wires {
         for k in w.range().filter(|&k| !on_axis(&segs[k])) {
             let over = wall(&segs[k], f)?;
+            let tip = over.0.free().is_some_and(|s| !s.poles().is_empty());
+            if tip && angle.min(TAU - angle) < AT_A_TIP {
+                return Err(SweepError::TooThin(segs[k].id));
+            }
             let (e0, e1) = (r0.edges[k], r1.edges[k]);
             if segs[k].is_ring() {
                 section::wall(&mut b, over, &[&[fin(e0, false)], &[fin(e1, true)]]);
@@ -207,7 +277,7 @@ fn half_turn(
         let flat = match s.shape {
             Shape::Line => (s.a.y - s.b.y).abs() <= EXACT,
             Shape::Arc { c, .. } => c.x.abs() <= EXACT,
-            Shape::Ellipse { .. } => false,
+            Shape::Ellipse { .. } | Shape::Spline(_) => false,
         };
         (flat && !on_axis(s) && (s.a.x == 0.0 || s.b.x == 0.0)).then_some(s.a.x == 0.0)
     };
