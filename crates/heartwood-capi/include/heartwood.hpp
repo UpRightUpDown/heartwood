@@ -158,6 +158,8 @@ inline std::string text(const HwBytes *bytes) {
 class Body : public Owner<HwBody> {
   public:
     using Owner<HwBody>::Owner;
+    /* A constructor without arguments is not inherited. */
+    Body() = default;
     Body(Body &&) noexcept = default;
     Body &operator=(Body &&) noexcept = default;
     Body(const Body &other) : Owner<HwBody>() {
