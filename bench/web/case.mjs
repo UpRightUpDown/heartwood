@@ -36,7 +36,18 @@ const status = (key) => {
 const now = () => performance.now();
 
 const { groups, cases } = JSON.parse(readFileSync(new URL("../baselines/cases.json", import.meta.url)));
-const c = cases.find((c) => c.name === wanted);
+/** What `cases.json` leaves out: the free-form parts of C27, written again. */
+const more = ["wavy-5", "wavy-6"].map((part) => ({
+  ...cases.find((c) => c.name === `C27/read/${part}`),
+  name: `C27/write/${part}`,
+  before: [["load", `steps/${part}.step`]],
+  timed: [["save", 0]],
+}));
+const c = [...cases, ...more].find((c) => c.name === wanted);
+// Every kernel reads the same file, and not the one that it wrote itself. `run.mjs` makes it.
+if (wanted === "C17/import") [c.make, c.before, c.timed] = [[], [], [["load", "../../target/web/plate32.step"]]];
+const file = (path) => new Uint8Array(readFileSync(new URL(`../baselines/${path}`, import.meta.url)));
+const files = new Map([...c.before, ...c.timed].filter(([name, path]) => name === "load" && path).map(([, path]) => [path, file(path)]));
 const solids = c.make.flatMap((g) => groups[g]);
 
 function volumeOf({ positions: p, indices }) {
@@ -67,7 +78,8 @@ function step(k, on, [name, ...args]) {
     case "volume": return { volume: k.volume(on[args[0]]) };
     case "mesh": return { mesh: k.mesh(on[args[0]], args[1], args[2]) };
     case "save": return { file: k.save(on[args[0]]) };
-    case "load": return { solid: k.load(on.file) };
+    case "load": return { solid: k.load(args[0] ? files.get(args[0]) : on.file) };
+    case "section": return { cut: k.section(on[args[0]], args[1], args[2]) };
   }
   throw new Error(`no step ${name}`);
 }
@@ -90,6 +102,7 @@ function once(k) {
   const out = run(c.timed);
   const ms = now() - start;
   const free = () => {
+    if (out.cut !== undefined) k.free(out.cut);
     for (const s of [...on, ...extra]) k.free(s);
     k.reset?.();
   };
@@ -115,7 +128,9 @@ try {
   const { out } = first;
   if (out.mesh) row.triangles = out.mesh.indices.length / 3;
   if (out.file) row.bytes = out.file.length;
-  row.volume = out.volume ?? (out.mesh ? volumeOf(out.mesh) : out.solid === undefined ? null : k.volume(out.solid));
+  // A kernel that gives curves only has no area to compare.
+  if (out.cut !== undefined) row.volume = k.areaOf ? k.areaOf(out.cut) : null;
+  else row.volume = out.volume ?? (out.mesh ? volumeOf(out.mesh) : out.solid === undefined ? null : k.volume(out.solid));
   if (row.volume !== null && c.volume) row.off = Math.abs(row.volume / c.volume - 1);
   first.free();
 

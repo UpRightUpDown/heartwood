@@ -9,6 +9,8 @@ const TITLES = {
   heartwood: "Heartwood",
   "occt-wasm": "OCCT 8, occt-wasm",
   "opencascade.js": "OCCT 7, opencascade.js",
+  libcascade: "OCCT 8, libcascade",
+  margo: "Margo",
   brepkit: "brepkit",
   formcad: "solidcore, formcad",
   golf: "Golf",
@@ -88,6 +90,29 @@ The means are geometric.
 ## The first call
 
 ${times("first_ms", packages)}
+
+## Triangles
+
+How many triangles each mesh has. All kernels got the same options, and one that needs fewer triangles to keep them leaves less for a page to draw. Read the times of C15 together with this.
+
+${table(
+  ["Case", ...kernels.map((k) => TITLES[k])],
+  cases.filter((c) => c.startsWith("C15")).map((c) => [c, ...kernels.map((k) => find(k, c)?.triangles ?? "")]),
+)}
+
+## Where Heartwood is slower or less than twice as fast
+
+${table(
+  ["Case", "Kernel", "Its time", "Heartwood", "Times Heartwood"],
+  cases.flatMap((c) =>
+    kernels.slice(1).flatMap((k) => {
+      const [a, b] = [find(k, c), find("heartwood", c)];
+      const wrong = a?.off > Math.max(LOOSE[k] ?? 0, tolerances[c] ?? 0, 1e-6);
+      if (!a?.median_ms || !b?.median_ms || wrong || a.median_ms >= 2 * b.median_ms) return [];
+      return [[c, TITLES[k], number(a.median_ms), number(b.median_ms), number(a.median_ms / b.median_ms)]];
+    }),
+  ),
+)}
 
 ## Download and start
 

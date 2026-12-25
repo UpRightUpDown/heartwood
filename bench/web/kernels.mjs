@@ -47,6 +47,8 @@ export const KERNELS = {
         mesh: (a, chord, angle) => a.mesh({ chord, angle }),
         save: (a) => a.toSTEP(),
         load: (bytes) => k.read(bytes).parts[0].body,
+        section: (a, origin, normal) => a.section({ origin, normal }),
+        areaOf: (cut) => cut.area,
         free: (a) => a.free(),
       };
     },
@@ -85,7 +87,9 @@ export const KERNELS = {
           return { positions: m.positions, indices: m.indices };
         },
         save: (a) => k.exportStep(a),
-        load: (text) => k.importStep(text),
+        load: (bytes) => k.importStep(new TextDecoder().decode(bytes)),
+        // It gives curves, and no area.
+        section: (a, [x, y, z], [u, v, w]) => k.sectionPlane(a, { x, y, z }, { x: u, y: v, z: w }),
         free: (a) => k.release(a),
       };
     },
@@ -199,6 +203,153 @@ export const KERNELS = {
     },
   },
 
+  libcascade: {
+    title: "OpenCASCADE 8, libcascade 3.1.0",
+    exact: true,
+    files: ["opencascade_single.wasm", "opencascade_single.js", "init.single.js"].map((f) => here(`node_modules/libcascade/dist/${f}`)),
+    async start() {
+      const { createInstance } = await import("libcascade/single/init");
+      const oc = await createInstance();
+      const progress = new oc.Message_ProgressRange();
+      const using = (work) => {
+        const all = [];
+        const keep = (o) => (all.push(o), o);
+        try {
+          return work(keep);
+        } finally {
+          for (const o of all.reverse()) o.delete();
+        }
+      };
+      const shape = (make) => using((keep) => {
+        const out = keep(make(keep)).Shape();
+        if (out.IsNull()) throw new Error("no result");
+        return out;
+      });
+      const combine = (Kind, args, tools) => shape((keep) => {
+        const made = new Kind();
+        const list = (shapes) => {
+          const out = keep(new oc.NCollection_List_TopoDS_Shape());
+          for (const s of shapes) out.Append(s);
+          return out;
+        };
+        made.SetArguments(list(args));
+        made.SetTools(list(tools));
+        // Nobody asks for what became of each face, and no input is inside out.
+        made.SetToFillHistory(false);
+        made.SetCheckInverted(false);
+        made.Build(progress);
+        return made;
+      });
+      const primitive = {
+        block: (s) => new oc.BRepPrimAPI_MakeBox(...s.size),
+        cylinder: (s) => new oc.BRepPrimAPI_MakeCylinder(s.r, s.h),
+        cone: (s) => new oc.BRepPrimAPI_MakeCone(s.r0, s.r1, s.h),
+        sphere: (s) => new oc.BRepPrimAPI_MakeSphere(s.r),
+        torus: (s) => new oc.BRepPrimAPI_MakeTorus(s.major, s.minor),
+      };
+      return {
+        kinds: Object.keys(primitive),
+        make: (s) => using((keep) => {
+          const plain = keep(shape(() => primitive[s.kind](s)));
+          const to = keep(new oc.gp_Trsf());
+          to.SetValues(...frame(s).rows.flat());
+          return shape(() => new oc.BRepBuilderAPI_Transform(plain, to, false));
+        }),
+        union: (a, b) => combine(oc.BRepAlgoAPI_Fuse, [a], [b]),
+        common: (a, b) => combine(oc.BRepAlgoAPI_Common, [a], [b]),
+        cut: (a, b) => combine(oc.BRepAlgoAPI_Cut, [a], [b]),
+        cutAll: (a, tools) => combine(oc.BRepAlgoAPI_Cut, [a], tools),
+        unionAll: ([first, ...rest]) => combine(oc.BRepAlgoAPI_Fuse, [first], rest),
+        volume: (a) => using((keep) => {
+          const g = keep(new oc.GProp_GProps());
+          oc.BRepGProp.VolumeProperties(a, g, false, false, false);
+          return g.Mass();
+        }),
+        // A file in the memory of the module is one call, and faster than point by point.
+        mesh: (a, chord, angle) => using((keep) => {
+          keep(new oc.BRepMesh_IncrementalMesh(a, chord, false, angle, false));
+          if (!oc.StlAPI.Write(a, "/out.stl", false)) throw new Error("no triangles");
+          const bytes = oc.FS.readFile("/out.stl");
+          const view = new DataView(bytes.buffer, bytes.byteOffset);
+          const count = view.getUint32(80, true);
+          const positions = new Float32Array(9 * count);
+          for (let i = 0; i < count; i++)
+            for (let j = 0; j < 9; j++) positions[9 * i + j] = view.getFloat32(96 + 50 * i + 4 * j, true);
+          return { positions, indices: Uint32Array.from({ length: 3 * count }, (_, i) => i) };
+        }),
+        save: (a) => using((keep) => {
+          const w = keep(new oc.STEPControl_Writer());
+          w.Transfer(a, oc.STEPControl_StepModelType.STEPControl_AsIs, true, progress);
+          w.Write("/out.step");
+          return oc.FS.readFile("/out.step");
+        }),
+        load: (bytes) => using((keep) => {
+          oc.FS.writeFile("/in.step", bytes);
+          const r = keep(new oc.STEPControl_Reader());
+          r.ReadFile("/in.step");
+          r.TransferRoots(progress);
+          return r.OneShape();
+        }),
+        // Curves, and no area.
+        section: (a, origin, normal) => using((keep) => {
+          const [at, way] = [keep(new oc.gp_Pnt(...origin)), keep(new oc.gp_Dir(...normal))];
+          const made = keep(new oc.BRepAlgoAPI_Section(a, keep(new oc.gp_Pln(at, way)), false));
+          made.SetToFillHistory(false);
+          made.Build(progress);
+          return made.Shape();
+        }),
+        free: (a) => a.delete(),
+      };
+    },
+  },
+
+  margo: {
+    title: "Margo, @margoengine/brep 1.0.1 (plain JavaScript)",
+    exact: true,
+    files: [here("node_modules/@margoengine/brep/dist/index.js")],
+    async start() {
+      const { model, parseSTEP } = await import("@margoengine/brep");
+      // Its lengths are metres.
+      const mm = 1e-3;
+      const primitive = {
+        block: (s, at) => model.box("a", s.size.map((v) => v * mm), at),
+        cylinder: (s, at) => model.cylinder("a", s.r * mm, s.h * mm, at),
+        cone: (s, at) => model.cone("a", s.r0 * mm, s.r1 * mm, s.h * mm, at),
+        sphere: (s, at) => model.sphere("a", s.r * mm, at),
+        torus: (s, at) => model.torus("a", s.major * mm, s.minor * mm, at),
+      };
+      // Faces have names, and no two of them may be the same.
+      let count = 0;
+      const combine = (op) => (a, b) => model.boolean(`r${++count}`, op, a, b);
+      const each = (op) => (first, rest) => rest.reduce(combine(op), first);
+      return {
+        kinds: Object.keys(primitive),
+        make(s) {
+          const { at, x, y, z } = frame(s);
+          const made = primitive[s.kind](s, { origin: at.map((v) => v * mm), x, y, z });
+          return made;
+        },
+        union: combine("union"),
+        common: combine("intersect"),
+        cut: combine("subtract"),
+        cutAll: each("subtract"),
+        unionAll: ([first, ...rest]) => each("union")(first, rest),
+        volume: (a) => model.massProperties(a).volume / mm ** 3,
+        mesh(a, chord, angle) {
+          const { meshes: [m] } = model.meshBodies([a], { deflection: chord * mm, angle });
+          return { positions: m.positions.map((v) => (v * m.unit) / mm), indices: m.indices };
+        },
+        save: (a) => model.bodiesToSTEP([a]),
+        load(bytes) {
+          const { bodies: [first, ...more], problems } = model.bodiesFromSTEP(parseSTEP(bytes));
+          if (!first || more.length) throw new Error(problems[0]?.problem ?? "not one solid");
+          return first;
+        },
+        free() {},
+      };
+    },
+  },
+
   brepkit: {
     title: "brepkit 4.12.12",
     exact: true,
@@ -236,6 +387,8 @@ export const KERNELS = {
           if (first === undefined || more.length) throw new Error("not one solid");
           return first;
         },
+        section: (a, origin, normal) => k.section(a, ...origin, ...normal),
+        areaOf: (faces) => [...faces].reduce((sum, face) => sum + k.faceArea(face, 1e-6), 0),
         free() {},
         reset: () => k.restore(0),
       };
@@ -292,8 +445,8 @@ export const KERNELS = {
           return out;
         },
         save: (a) => a.exportStep(),
-        load(text) {
-          const [first, ...more] = m.importStep(text);
+        load(bytes) {
+          const [first, ...more] = m.importStep(new TextDecoder().decode(bytes));
           if (!first || more.length) throw new Error("not one solid");
           return first;
         },
