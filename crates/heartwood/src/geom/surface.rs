@@ -188,6 +188,11 @@ impl Surface {
 
     /// Signed distance from the surface, positive on the side of the natural
     /// normal, and the unit normal at the closest point.
+    ///
+    /// Beyond the tip of a cone it is the distance from the walls as they go on behind
+    /// the tip, and for a ring that crosses its own axis it can be the distance from the
+    /// part inside. So it can be zero where the surface is not, but it is never longer
+    /// than the distance from the surface.
     #[inline]
     pub fn near(&self, p: Point) -> (f64, Vec3) {
         match self {

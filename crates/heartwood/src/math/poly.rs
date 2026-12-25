@@ -254,39 +254,29 @@ fn table(n: usize) -> &'static (Vec<f64>, Vec<f64>) {
                 }
             })
             .collect();
-        // Invert the Bernstein collocation matrix by Gauss-Jordan elimination.
-        let mut a = vec![0.0; m * 2 * m];
+        // The column of a node holds the polynomial that is 1 there and 0 at the others,
+        // as a product of one linear factor for each other node. In the Bernstein form
+        // without its binomials, each step adds two numbers of the same sign. So nothing
+        // cancels, and every entry is right to a few units of its last place.
+        let mut inv = Vec::with_capacity(m * m);
         for i in 0..m {
-            let x = xs[i];
-            let mut binom = 1.0;
-            for j in 0..m {
-                a[i * 2 * m + j] =
-                    binom * libm::pow(x, j as f64) * libm::pow(1.0 - x, (n - j) as f64);
-                binom = binom * (n - j) as f64 / (j + 1) as f64;
-            }
-            a[i * 2 * m + m + i] = 1.0;
-        }
-        for c in 0..m {
-            let p = (c..m)
-                .max_by(|&i, &j| a[i * 2 * m + c].abs().total_cmp(&a[j * 2 * m + c].abs()))
-                .unwrap();
-            for k in 0..2 * m {
-                a.swap(c * 2 * m + k, p * 2 * m + k);
-            }
-            let d = 1.0 / a[c * 2 * m + c];
-            for k in 0..2 * m {
-                a[c * 2 * m + k] *= d;
-            }
-            for r in 0..m {
-                let f = a[r * 2 * m + c];
-                if r != c && f != 0.0 {
-                    for k in 0..2 * m {
-                        a[r * 2 * m + k] -= f * a[c * 2 * m + k];
-                    }
+            let mut c = vec![0.0; m];
+            c[0] = 1.0;
+            for (deg, j) in (0..m).filter(|&j| j != i).enumerate() {
+                let d = xs[i] - xs[j];
+                let (at0, at1) = (-xs[j] / d, (1.0 - xs[j]) / d);
+                for k in (1..=deg + 1).rev() {
+                    c[k] = c[k] * at0 + c[k - 1] * at1;
                 }
+                c[0] *= at0;
             }
+            let mut binom = 1.0;
+            for (k, c) in c.iter_mut().enumerate() {
+                *c /= binom;
+                binom = binom * (n - k) as f64 / (k + 1) as f64;
+            }
+            inv.extend(c);
         }
-        let inv = (0..m).flat_map(|j| (0..m).map(|i| a[i * 2 * m + m + j]).collect::<Vec<_>>()).collect();
         (xs, inv)
     })
 }
@@ -564,6 +554,20 @@ mod tests {
         turning_points_of(&g, 0.0, 6.0, 1e-9, &mut out);
         let z = zeros(g, 0.1, 6.0, &out, 1e-9);
         assert_eq!(z.points().len(), 9);
+    }
+
+    #[test]
+    fn the_table_turns_values_into_coefficients() {
+        // The highest power of x has one coefficient that is not zero, the last one.
+        for n in 1..=MAX_DEGREE {
+            let (xs, inv) = table(n);
+            for i in 0..=n {
+                let got: f64 = (0..=n).map(|j| inv[j * (n + 1) + i] * libm::pow(xs[j], n as f64)).sum();
+                let size: f64 = (0..=n).map(|j| (inv[j * (n + 1) + i] * libm::pow(xs[j], n as f64)).abs()).sum();
+                let want = f64::from(u8::from(i == n));
+                assert!((got - want).abs() <= 4.0 * f64::EPSILON * size, "{n} {i}: {got}");
+            }
+        }
     }
 
     #[test]

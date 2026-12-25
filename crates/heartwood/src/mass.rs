@@ -252,8 +252,16 @@ fn part(b: &Body, f: &Face, key: &Key) -> MassPart {
         second: [cols(0, 0), cols(0, 1), cols(0, 2), cols(1, 1), cols(1, 2), cols(2, 2)],
         // Quadrature, and rounding in the sum over the edges.
         error: err * size * size * size / 3.0
-            + f64::EPSILON * (2.0 + count.sqrt()) * (s[0] * lever).abs(),
+            + f64::EPSILON * (2.0 + count.sqrt()) * (s[0] * lever).abs()
+            + placing(about, s[0]),
     }
+}
+
+/// What the rounding of the coordinates of a face can change in the volume. They count
+/// from the origin of the world, which can be far away, and a face that moves by a
+/// distance changes the volume by at most this distance times its area.
+fn placing(about: Point, area: f64) -> f64 {
+    4.0 * f64::EPSILON * about.abs().max_elem() * area.abs()
 }
 
 // ------------------------------------------------- faces with a far away axis
@@ -1343,7 +1351,7 @@ fn bore(b: &Body, f: &Face, fr: &Frame, r: f64, about: Point, size: f64) -> Opti
         volume: v / 3.0,
         first: (c * (1.5 * v) + fr.z * (r2 * p2)) * 0.25,
         second: [m(0, 0) + round, m(0, 1), m(0, 2), m(1, 1) + round, m(1, 2), m(2, 2) + round],
-        error: 4.0 * f64::EPSILON * (area * size).abs(),
+        error: 4.0 * f64::EPSILON * (area * size).abs() + placing(about, area),
     })
 }
 

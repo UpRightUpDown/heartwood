@@ -415,7 +415,6 @@ fn the_closest_point_of_a_parabola_is_found_from_far() {
 }
 
 #[test]
-#[ignore = "the claimed error leaves out the rounding of the place"]
 fn the_claimed_error_of_a_volume_holds_far_from_the_origin() {
     // A disc at 1 m from the origin that is as large as a grain of rice.
     let f = Frame::from_zx(
