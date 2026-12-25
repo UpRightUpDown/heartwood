@@ -392,7 +392,7 @@ fn a_solid_has_a_volume() {
 /// The control points of a B-spline have no limit, unlike all other points. `plane_of`
 /// makes a plane of these four, whose normal is then (0, 0, 0).
 #[test]
-#[ignore = "a control point at 1e300 makes a plane without a normal, and 2 mm3 of the 24 are missing without a warning"]
+#[ignore = "a control point at 1e300 makes a plane without a normal, and 20 mm3 come out instead of 24, without a warning"]
 fn a_control_point_that_overflows() {
     let mut m = Model::new(Pose::HOME);
     m.block([1.0; 3], [3.0, 4.0, 5.0], false);
@@ -706,6 +706,31 @@ fn copies_beyond_the_limit_are_not_dropped_silently() {
     let x = read(&d.text()).unwrap();
     assert_eq!(x.assembly.count(), 1 << 19);
     assert!(x.assembly.placed().len() as u64 == x.assembly.count() || !x.warnings.is_empty());
+}
+
+/// A circle that turns about its own axis sweeps no area. As a surface it has a place
+/// for each point nowhere and everywhere, and the search for it does not end. This is the
+/// only file in which the fuzzer found a hang, after some 100,000 others.
+#[test]
+#[ignore = "a file of 2 kB runs for more than 7 minutes, and nobody has waited for the end"]
+fn a_circle_that_turns_about_its_own_axis() {
+    let f = Frame::from_z(vec3(0.3, 0.2, 0.1), vec3(0.1, 0.2, 1.0));
+    let side = Frame::from_z(vec3(-8.0, 0.0, 3.0), vec3(1.0, 0.1, 0.3));
+    let b = boolean(&p::cylinder(&f, 3.0, 9.0), &p::cylinder(&side, 1.0, 20.0), Op::Subtract).unwrap();
+    let mut d = export(&b, &PLAIN, &mut Rng::new(1));
+    // The round side becomes the circle at its foot, turned about its own axis.
+    let of = |v: heartwood::math::Vec3, k: f64| V([v.x * k, v.y * k, v.z * k]);
+    let c = d.add(31, vec![D(0), P(0), P(0), P(0), P(0), P(0), C(b'-'), of(f.o, 1e-3), of(f.z, 1.0), of(f.x, 1.0), F(3e-3)]);
+    let old = d.nodes.iter().find(|n| n.kind == 51 && matches!(n.values[9], F(r) if r == 3e-3));
+    let i = old.unwrap().index;
+    let mut v = vec![D(0), P(0), P(0), P(0), P(0), P(0), C(b'+'), P(c), of(f.o, 1e-3), of(f.z, 1.0)];
+    v.extend([NoV, NoV, NoF, NoF, of(f.x, 1.0), F(1.0)]);
+    *d.node(i) = common::Node { kind: 68, index: i, count: None, values: v };
+    let data = d.text();
+    let (send, done) = std::sync::mpsc::channel();
+    std::thread::spawn(move || send.send(read(&data).map(|x| x.warnings)));
+    let x = done.recv_timeout(std::time::Duration::from_secs(10));
+    println!("{:?}", x.expect("the reader is still at it after 10 s"));
 }
 
 /// A ball as a B-spline, and an offset of an offset of it. Each offset is a spline of its
