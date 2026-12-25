@@ -213,7 +213,9 @@ test("a trap in a thread is an error", { todo: asleep, skip: large || (!built &&
        try { k.call("hw_alloc", size); return false; }
        catch (e) { if (e.kind === "internal") throw e; return true; }
      };
-     for (const size of [2 ** 28, 2 ** 24, 2 ** 20, 2 ** 17, 2 ** 16]) while (take(size));
+     // It leaves about a megabyte, so that the first to ask for more is a thread.
+     for (const size of [2 ** 28, 2 ** 24, 2 ** 20])
+       while (k.memoryUsed < 2 ** 32 && take(size));
      for (let i = 0; i < 30; i++) k.union(cubes).free();
      return "enough memory";`,
     15_000,
