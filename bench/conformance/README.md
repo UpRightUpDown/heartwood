@@ -48,7 +48,7 @@ screws, splines or conics in a profile, or the closest point of a solid.
 The first run was made on the same day with commit a18b09d. It passed 1,952 of
 2,083 offered cases. The repairs since then came from its list.
 
-Commit b8b63ab, which is newer, gives the same numbers for every cause, on a
+Commits b8b63ab and 7e14cb7, which are newer, fail the same 109 cases, on a
 machine with Linux. The suite works out some of its inputs with the mathematics
 library of the system, so the last digits of a few inputs differ there. That
 changes how two cases fail, and not which ones.
@@ -125,13 +125,13 @@ input of each.
 also offers two functions that the adapter puts together from several calls. The
 rule of the suite forbids that, so it gives no score. It found more:
 
-* `sweep::extrude_surface` refuses 29 of 52 free-form height fields with "does
-  not leave the plane of the profile", although a height field never turns back.
-  Its test is safe but too careful for steep surfaces.
-* The area of a solid with a free-form top is wrong by 2.7e-3 mm² of 301.7 mm²
-  in one of the cases that could be built. The volume is exact.
+* The area of a solid with a free-form top is wrong in 9 of the 52 height fields,
+  by 4e-4 to 2.1e-3 mm² in the cases that the program prints, where the suite
+  allows 1.7e-4. The volumes are exact. This is commit 7e14cb7. Before the
+  repairs of the splines, `sweep::extrude_surface` refused 29 of the 52 with
+  "does not leave the plane of the profile", so these areas were not seen.
 * A free-form top that dips 0.01 to 0.05 mm below its floor is taken, and the
-  result has a hole there, where the suite wants a refusal (4 cases). This is a
+  result has a hole there, where the suite wants a refusal (6 cases). This is a
   matter of the adapter's own construction and not a fault.
 
 ## Decisions

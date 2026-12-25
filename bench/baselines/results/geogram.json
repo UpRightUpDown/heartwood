@@ -4,7 +4,6 @@
 "machine": "Windows 11, 12 threads",
 "time": [
 {"case": "C1", "tolerance": 1e-09, "n": 5, "wall_ms": [349.46040000068024, 379.94849999995495], "cpu_ms": [184.4155651239498, 189.50910677985763], "volume": 113719.33768609022, "off": 2.2186633319210003e-05, "issue": null, "counts": [528, 792, 264], "other_cores": 6.6, "mode": "1", "quick": true},
-{"case": "C2", "tolerance": 1e-09, "n": 58, "wall_ms": [1.5321999999287073, 1.5821000006326358], "cpu_ms": [1.5368453384335636, 1.585368765835164], "volume": 1875.0, "off": 0.0, "issue": null, "counts": [36, 54, 20], "other_cores": 6.4, "mode": "1", "quick": true},
 {"case": "C3", "tolerance": 1e-09, "n": 53, "wall_ms": [1.6274999998131534, 1.6909000005398411], "cpu_ms": [1.632170067420841, 1.6942678983126591], "volume": 5000.0, "off": 0.0, "issue": null, "counts": [28, 42, 16], "other_cores": 5.9, "mode": "1", "quick": true},
 {"case": "C4/N4/seq", "error": "no answer within 20 s", "mode": "1", "quick": true},
 {"case": "C4/N4/multi", "tolerance": 1e-09, "n": 1, "wall_ms": [8621.549200001027, 8621.549200001027], "cpu_ms": [4372.26865280525, 4372.26865280525], "volume": 5738.96156699324, "off": 0.00015829019566027114, "issue": null, "counts": [8268, 12402, 4104], "other_cores": 7.5, "mode": "1", "quick": true},
@@ -37,16 +36,12 @@
 {"case": "C13/slab-slab", "unsupported": true, "other_cores": 3.5, "mode": "1", "quick": true},
 {"case": "C13/slab+slab", "unsupported": true, "other_cores": 12, "mode": "1", "quick": true},
 {"case": "C13/slab*slab", "unsupported": true, "other_cores": 12, "mode": "1", "quick": true},
-{"case": "C14/gap/1e-9", "tolerance": 1.0296052631578949e-09, "n": 76, "wall_ms": [0.5216999998083338, 0.8200499996746657], "cpu_ms": [0.5138336973858082, 0.8149888910311591], "volume": 1216.0000000000007, "off": 6.661338147750939e-16, "issue": null, "counts": [24, 36, 16], "other_cores": 12, "mode": "1", "quick": true},
 {"case": "C14/overlap/1e-9", "tolerance": 1.0296052631578949e-09, "n": 21, "wall_ms": [4.002499999842257, 4.147499999817228], "cpu_ms": [4.031415545288496, 4.173099866579494], "volume": 1216.0000000000002, "off": 2.220446049250313e-16, "issue": null, "counts": [38, 57, 21], "other_cores": 9.8, "mode": "1", "quick": true},
 {"case": "C14/step/1e-9", "tolerance": 1.0666666666622223e-09, "n": 22, "wall_ms": [4.501900000832393, 4.700399999819638], "cpu_ms": [4.540688588555495, 4.68718693363857], "volume": 1500.0000001000008, "off": 4.440892098500626e-16, "issue": null, "counts": [46, 69, 25], "other_cores": 8.6, "mode": "1", "quick": true},
-{"case": "C14/gap/1e-7", "tolerance": 3.9605263157894736e-09, "n": 104, "wall_ms": [0.586799998927745, 0.9154000008493313], "cpu_ms": [0.5802165517818051, 0.9109653232647607], "volume": 1216.0000000000002, "off": 2.220446049250313e-16, "issue": null, "counts": [24, 36, 16], "other_cores": 7.5, "mode": "1", "quick": true},
 {"case": "C14/overlap/1e-7", "tolerance": 3.9605263157894736e-09, "n": 32, "wall_ms": [2.9622999991261167, 3.0503000007229275], "cpu_ms": [2.9837826202634274, 3.073019419188123], "volume": 1216.0, "off": 0.0, "issue": null, "counts": [40, 60, 22], "other_cores": 9.2, "mode": "1", "quick": true},
 {"case": "C14/step/1e-7", "tolerance": 7.666666622222222e-09, "n": 24, "wall_ms": [3.6884000001009554, 3.8569999996980187], "cpu_ms": [3.719770847169885, 3.882535525276711], "volume": 1500.0000100000009, "off": 6.661338147750939e-16, "issue": null, "counts": [52, 78, 28], "other_cores": 8.3, "mode": "1", "quick": true},
-{"case": "C14/gap/1e-5", "tolerance": 2.9705263157894743e-07, "n": 139, "wall_ms": [0.4743999998026993, 0.5010000004403992], "cpu_ms": [0.46721367750465004, 0.4919425576155252], "volume": 1216.0000000000002, "off": 2.220446049250313e-16, "issue": null, "counts": [24, 36, 16], "other_cores": 8.2, "mode": "1", "quick": true},
 {"case": "C14/overlap/1e-5", "tolerance": 2.9705263157894743e-07, "n": 27, "wall_ms": [2.679000001080567, 3.7807999997312436], "cpu_ms": [2.6966641065170776, 3.7822011346629143], "volume": 1216.0000000000002, "off": 2.220446049250313e-16, "issue": null, "counts": [40, 60, 22], "other_cores": 10.6, "mode": "1", "quick": true},
 {"case": "C14/step/1e-5", "tolerance": 6.676662222225185e-07, "n": 13, "wall_ms": [5.425999999715714, 6.056899999748566], "cpu_ms": [5.392010690733166, 5.619942048804306], "volume": 1500.001, "off": 0.0, "issue": null, "counts": [52, 78, 28], "other_cores": 11.7, "mode": "1", "quick": true},
-{"case": "C14/gap/1e-3", "tolerance": 1e-09, "n": 81, "wall_ms": [0.9127999983320478, 0.9344999998575076], "cpu_ms": [0.9140564332786201, 0.931488266799401], "volume": 1216.0000000000005, "off": 4.440892098500626e-16, "issue": null, "counts": [24, 36, 16], "other_cores": 11.7, "mode": "1", "quick": true},
 {"case": "C14/overlap/1e-3", "tolerance": 1e-09, "n": 24, "wall_ms": [3.782100000535138, 3.886100000272563], "cpu_ms": [3.8143284092331906, 3.8872482011994802], "volume": 1216.0000000000007, "off": 6.661338147750939e-16, "issue": null, "counts": [40, 60, 22], "other_cores": 11.7, "mode": "1", "quick": true},
 {"case": "C14/step/1e-3", "tolerance": 1e-09, "n": 18, "wall_ms": [5.290900000545662, 5.588299999544688], "cpu_ms": [5.339917885909437, 5.631343684101329], "volume": 1500.1000000000004, "off": 2.220446049250313e-16, "issue": null, "counts": [56, 84, 30], "other_cores": 10.5, "mode": "1", "quick": true},
 {"case": "C15/ball", "unsupported": true, "other_cores": 8.9, "mode": "1", "quick": true},
@@ -100,7 +95,12 @@
 {"case": "C27/read/wavy-6", "unsupported": true, "other_cores": 12, "mode": "1", "quick": true},
 {"case": "C27/cut/wavy-6", "unsupported": true, "other_cores": 12, "mode": "1", "quick": true},
 {"case": "C28/crossing", "unsupported": true, "other_cores": 12, "mode": "1", "quick": true},
-{"case": "C28/roof", "unsupported": true, "other_cores": 12, "mode": "1", "quick": true}
+{"case": "C28/roof", "unsupported": true, "other_cores": 12, "mode": "1", "quick": true},
+{"case": "C2", "tolerance": 1e-09, "n": 43, "wall_ms": [1.4845999976387247, 1.5012000003480352], "cpu_ms": [1.4973023936957672, 1.510736591355354], "volume": 1875.0, "off": 0.0, "issue": null, "counts": [36, 54, 20], "other_cores": 2.3, "mode": "1", "quick": true},
+{"case": "C14/gap/1e-9", "tolerance": 1.0296052631578949e-09, "n": 116, "wall_ms": [0.44860000343760476, 0.4576499995891936], "cpu_ms": [0.44444803923799725, 0.4520811060900352], "volume": 1216.0000000000007, "off": 6.661338147750939e-16, "issue": null, "counts": [24, 36, 16], "other_cores": 2.9, "mode": "1", "quick": true},
+{"case": "C14/gap/1e-7", "tolerance": 3.9605263157894736e-09, "n": 104, "wall_ms": [0.5290999979479238, 0.536449999344768], "cpu_ms": [0.5254603220942935, 0.5323300822611277], "volume": 1216.0000000000002, "off": 2.220446049250313e-16, "issue": null, "counts": [24, 36, 16], "other_cores": 2.3, "mode": "1", "quick": true},
+{"case": "C14/gap/1e-5", "tolerance": 2.9705263157894743e-07, "n": 111, "wall_ms": [0.4422999991220422, 0.45000000318395905], "cpu_ms": [0.4382398115316731, 0.44516045881085414], "volume": 1216.0000000000002, "off": 2.220446049250313e-16, "issue": null, "counts": [24, 36, 16], "other_cores": 1.7, "mode": "1", "quick": true},
+{"case": "C14/gap/1e-3", "tolerance": 1e-09, "n": 105, "wall_ms": [0.5155999970156699, 0.5243000014161225], "cpu_ms": [0.511822575985319, 0.520676933533683], "volume": 1216.0000000000005, "off": 4.440892098500626e-16, "issue": null, "counts": [24, 36, 16], "other_cores": 1.7, "mode": "1", "quick": true}
 ],
 "memory": [
 {"case": "C1", "peak_bytes": 1314816, "kept_bytes": 382826, "held": 10, "alone_bytes": 382826, "mode": "1", "quick": true},
