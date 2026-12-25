@@ -6,7 +6,8 @@ use crate::math::{Aabb, Point, Transform, Vec3};
 /// A curve made of polynomial or rational pieces.
 ///
 /// The knots are always clamped: the curve starts at its first control point
-/// and ends at its last one.
+/// and ends at its last one. It is closed when the ends are at most
+/// [`TOL`](crate::TOL) apart and have the same direction.
 #[derive(Clone, Debug)]
 pub struct NurbsCurve {
     pub(super) axis: Axis,
@@ -105,17 +106,6 @@ impl NurbsCurve {
     /// as before.
     pub(crate) fn with_beziers(self, beziers: Vec<Hom>) -> Self {
         Self::assemble(self.axis, self.points, beziers, self.rational)
-    }
-
-    fn ends_meet(&self) -> bool {
-        let (a, b) = self.domain();
-        let ((p, dp), (q, dq)) = (self.d1(a), self.d1(b));
-        let size = self.bounds.diagonal();
-        p.dist(q) <= 1e-9 * size + 8.0 * f64::EPSILON * reach(&self.bounds)
-            && match (dp.try_unit(), dq.try_unit()) {
-                (Some(x), Some(y)) => x.dist(y) <= 1e-6,
-                _ => false,
-            }
     }
 
     pub(super) fn lines(&self) -> Lines {
