@@ -501,6 +501,51 @@ fn closest_points_of_single_edges() {
     }
 }
 
+/// The trees over the faces keep their boxes in single precision, which has steps of 6e-5
+/// at this size. A ray that hits a block next to its side may not get lost for that.
+#[test]
+fn rays_next_to_the_sides_of_large_blocks() {
+    let mut r = Rng::new(8);
+    for _ in 0..200 {
+        let side = 1000.0 + r.unit();
+        let mut b = block(&W.at(Vec3::splat(-0.5 * side)), Vec3::splat(side));
+        // Together they have enough faces for a tree.
+        b.append(&block(&W.at(Vec3::splat(-0.25 * side)), Vec3::splat(1.0)));
+        let end = 0.5 * side - 1e-6 - 2e-5 * r.unit();
+        let mut rays = Vec::new();
+        for _ in 0..6 {
+            rays.extend([(-end, 300.0), (end, 300.0), (300.0, -end), (300.0, end)]);
+        }
+        let rays: Vec<_> = rays.iter().map(|(x, y)| (vec3(*x, *y, -2.0 * side), Vec3::Z)).collect();
+        for (o, d) in &rays {
+            assert_eq!(ray(&b, *o, *d).len(), 2, "{o:?} {side}");
+        }
+        assert!(rays_many(&b, &rays).iter().all(|h| h.len() == 2), "{side}");
+    }
+}
+
+/// A face that grows keeps its number, and the tree still knows its old box. It counts
+/// once all the same.
+#[test]
+fn rays_through_a_face_that_has_grown() {
+    let plate = block(&W, vec3(80.0, 80.0, 5.0));
+    let pins = (0..64).fold(Body::new(), |mut all, i| {
+        let at = vec3(10.0 * (i % 8) as f64 + 5.0, 10.0 * (i / 8) as f64 + 5.0, -1.0);
+        all.append(&cylinder(&W.at(at), 3.0, 7.0));
+        all
+    });
+    let drilled = heartwood::boolean::subtract(&plate, &pins).unwrap();
+    let more = block(&W.at(vec3(80.0, 0.0, 0.0)), vec3(20.0, 80.0, 5.0));
+    let long = heartwood::boolean::union(&drilled, &more).unwrap();
+    assert_eq!(long.face_count(), 70);
+    for x in [1.0, 41.0, 79.0, 81.0, 99.0] {
+        for _ in 0..12 {
+            assert_marks(&long, vec3(x, 1.0, -5.0), Vec3::Z, &[(5.0, true), (10.0, false)]);
+        }
+    }
+    assert_marks(&long, vec3(-5.0, 1.0, 2.0), Vec3::X, &[(5.0, true), (105.0, false)]);
+}
+
 /// The cells of this body are cubes of 2. A ball of radius 1.2 lies almost in the middle
 /// of one, so its surface is in the corners of that cell and nowhere near its sides.
 #[test]
