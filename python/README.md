@@ -135,7 +135,7 @@ arcs go on from there, and `close` ends it. Every wire needs its `close`, also w
 back at its start. A wire inside another one is a hole. These add a whole wire:
 
 - `circle(center, radius)`
-- `ellipse(center, (radius_x, radius_y))`, which has an area but cannot be swept yet
+- `ellipse(center, (radius_x, radius_y))`, which cannot be extruded with a draft yet
 - `rectangle(corner, opposite, radius=0)`, where the radius rounds the corners
 - `slot(start, end, radius)`, where the ends are the centres of the two round ends. The
   slot is longer than their distance by one width.

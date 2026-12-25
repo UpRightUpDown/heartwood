@@ -1377,11 +1377,26 @@ fn booleans_of_drafted_extrusions() {
     let mut d = Profile::on(Frame { o: vec3(0.0, 0.0, -1.3), ..W });
     d.rounded_rectangle((-3.0, -1.7), (3.0, 1.9), 0.8);
     combine_with_everything(&extrude_drafted(&d.build().unwrap(), 2.7, 0.1).unwrap());
-    // The edges between two cones are free-form curves here.
+}
+
+/// Two cones meet in very long conics, and with an even smaller draft, where such a
+/// conic is no longer exact enough, in free-form curves.
+fn slightly_drafted(draft: f64, free: usize) {
     let f = Frame { o: vec3(0.0, 0.0, -1.0), ..W };
-    let b = extrude_drafted(&bitten(f, 1.0), 2.7, 1e-4).unwrap();
-    assert_eq!(b.edges().filter(|e| matches!(e.1.geom.curve, Curve::Nurbs(_))).count(), 2);
+    let b = extrude_drafted(&bitten(f, 1.0), 2.7, draft).unwrap();
+    let found = b.edges().filter(|e| matches!(e.1.geom.curve, Curve::Nurbs(_))).count();
+    assert_eq!(found, free);
     combine_with_everything(&b);
+}
+
+#[test]
+fn booleans_of_slightly_drafted_extrusions() {
+    slightly_drafted(1e-4, 0);
+}
+
+#[test]
+fn booleans_of_hardly_drafted_extrusions() {
+    slightly_drafted(1e-6, 2);
 }
 
 #[test]

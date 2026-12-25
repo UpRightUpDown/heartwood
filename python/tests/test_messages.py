@@ -73,7 +73,7 @@ class Messages(unittest.TestCase):
              "wire 0, the line from (0, 0) to (5, 0) at the height 1.6052, but the height is 10",
              lambda: hw.extrude(square, 10, draft=1)),
             (hw.SweepError, "touches the axis other than with an end at an angle",
-             lambda: hw.revolve(P().circle((5, 0), 5), (0, 1, 0))),
+             lambda: hw.revolve(P().circle((5, 0), 5), (0, 1, 0), angle=1)),
             (hw.SweepError, "is on the other side of the axis through (0, 0, 0) along (0, 1, 0)",
              lambda: hw.revolve(P().circle((1, 0), 3), (0, 1, 0))),
             (hw.SweepError, "whose normal is (0, 0, 1)", lambda: hw.extrude(square, (1, 0, 0))),
@@ -98,7 +98,7 @@ class Messages(unittest.TestCase):
         # An arc has a corner only to pieces in its own plane.
         kink = hw.Path().line_to(0, 0, 10).arc_through((2, 1, 11), (5, 0, 12))
         for words, path in [
-            ("starts at an angle of 1.17171 radians, which is 67.134 degrees", kink),
+            ("starts at an angle of 1.1717 radians, which is 67.134 degrees", kink),
             ("piece 1 of the path, the arc from (0, 0, 10) to (0.5, 0, 10.5), bends too tightly",
              hw.Path().line_to(0, 0, 10).tangent_arc_to(0.5, 0, 10.5)),
             ("the radius 4 at point 1 of the path, (0, 0, 3)",

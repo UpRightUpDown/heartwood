@@ -409,7 +409,7 @@ fn a_smooth_loft_needs_even_weights() {
             let most = weights.iter().fold(0.0, |m: f64, &x| m.max(x));
             // Between the sections the weight stays above a tenth of `w`. The surface goes
             // on a little past the edges of the wall, where the least weight is lower.
-            // Without the limit, walls down to 0.002 are made.
+            // Without the limit, walls down to 0.001 are made.
             assert!(least > 0.005 * most, "{least} to {most} with {w}");
         }
     }
