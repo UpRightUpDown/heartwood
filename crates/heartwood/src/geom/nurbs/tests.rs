@@ -1001,6 +1001,20 @@ fn folds_are_found_wherever_they_are() {
         // The points stand still for a moment and go on the same way.
         assert!(!folded(&swept_cubic([a, 0.0, 0.0, 1.0, 0.0])), "stop at {a}");
     }
+    // A tip whose section is a thin arch, which turns by nearly 180 degrees in a
+    // small part of its length. Without a width it lies back on itself.
+    let tip = |wide: f64, end: f64| {
+        let arch = [(0.0, wide), (5.0, 0.0), (end, -wide)].map(|(x, y)| Vec3::new(x, y, 3.0));
+        let points = [[Vec3::ZERO; 3], arch].concat();
+        let ends = [[0.0; 3], [1.0; 3]].concat();
+        NurbsSurface::new(2, 1, ends, vec![0.0, 0.0, 1.0, 1.0], points, None).unwrap()
+    };
+    for end in [1.0, 2.0, 1.37, -1.0] {
+        for wide in [0.5, 0.1, 0.01] {
+            assert!(!folded(&tip(wide, end)), "a tip with a width of {wide}, end {end}");
+        }
+        assert!(folded(&tip(0.0, end)), "a tip without a width, end {end}");
+    }
     // All on one line.
     let line = (0..4).map(|k| Vec3::new(k as f64, 2.0 * k as f64, 0.0)).collect();
     let ends = vec![0.0, 0.0, 1.0, 1.0];

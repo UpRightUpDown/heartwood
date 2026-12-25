@@ -125,6 +125,10 @@ impl NurbsSurface {
     /// at the side of such a piece, when the points stand still there. So those
     /// are compared with what lies beside them.
     ///
+    /// Next to a pole the normals do not turn less when a piece gets shorter, only
+    /// when it gets narrower. So a piece at a pole is halved in both directions in
+    /// turn. If its length decided, a thin tip would look like a fold.
+    ///
     /// In a piece within `tol` all around, two normals farther apart than 90
     /// degrees show a fold. Far from the origin rounding hides the normals of so
     /// small a piece, and a larger one is asked. A place without a normal is no
@@ -134,8 +138,9 @@ impl NurbsSurface {
     pub(crate) fn find_fold(&self, middle: Vec2, tol: f64) -> Result<Option<Vec2>, Vec2> {
         const MOST: usize = 4096;
         let (p, q) = self.degrees();
-        // This is some ten times what rounding can do to a derivative.
-        let tol = tol.max(1e3 * f64::EPSILON * reach(&self.bounds()));
+        // This is some forty times what rounding can do to a derivative. The normals on
+        // both sides of a fold still show then, when it runs near the side of a piece.
+        let tol = tol.max(4e3 * f64::EPSILON * reach(&self.bounds()));
         let across = self.breaks().0.len() - 1;
         let mut found: Option<(f64, Vec2)> = None;
         let mut halved = 0;
@@ -188,11 +193,12 @@ impl NurbsSurface {
                     (0..net.len()).filter(|k| k % m > 0).map(|k| step(k, k - 1)).sum();
                 let long_v: f64 = (m..net.len()).map(|k| step(k, k - m)).sum();
                 let half = |r: (f64, f64)| [(r.0, 0.5 * (r.0 + r.1)), (0.5 * (r.0 + r.1), r.1)];
-                let parts = if long_u / (q + 1) as f64 >= long_v / m as f64 {
-                    half(x).map(|x| [x, y])
+                let along_u = if has_pole(&net, p) {
+                    x.1 - x.0 >= y.1 - y.0
                 } else {
-                    half(y).map(|y| [x, y])
+                    long_u / (q + 1) as f64 >= long_v / m as f64
                 };
+                let parts = if along_u { half(x).map(|x| [x, y]) } else { half(y).map(|y| [x, y]) };
                 for [x, y] in parts {
                     let net = self.part(i, j, x, y);
                     if !see(x, y, &BezierPatch { points: &net, bbox: hull_box(&net), ..whole })? {
@@ -236,6 +242,22 @@ impl NurbsSurface {
         }
         None
     }
+}
+
+/// Whether a side of a net with `p + 1` columns is one point.
+fn has_pole(net: &[Hom], p: usize) -> bool {
+    let bbox = hull_box(net);
+    let tiny = 1e-14 * (bbox.diagonal() + reach(&bbox));
+    let (m, n) = (p + 1, net.len());
+    let point = |side: &mut dyn Iterator<Item = usize>| {
+        let mut at = side.map(|k| project(&net[k]));
+        let first = at.next();
+        at.all(|x| first.is_some_and(|f| f.dist(x) <= tiny))
+    };
+    point(&mut (0..m))
+        || point(&mut (n - m..n))
+        || point(&mut (0..n).step_by(m))
+        || point(&mut (p..n).step_by(m))
 }
 
 /// Whether the points stand still at some place on a row or a column of a net with
