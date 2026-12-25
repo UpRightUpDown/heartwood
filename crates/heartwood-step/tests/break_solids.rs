@@ -659,3 +659,54 @@ fn a_vertex_beside_the_tip_of_a_spline_cone_does_not_change_the_solid() {
     let got = one(&t);
     assert!((volume(&got) - PI).abs() < 1e-6, "{} instead of {PI}", volume(&got));
 }
+
+/// The same file with this many decimals of every point and direction.
+fn with_decimals(t: &str, n: usize) -> String {
+    let short = |l: &str| {
+        let (head, x) = l.split_once(",(")?;
+        let x = x.trim_end_matches("));").split(',');
+        let x: Vec<String> = x.map(|x| format!("{:.n$}", x.parse::<f64>().unwrap())).collect();
+        Some(format!("{head},({}));\n", x.join(",")))
+    };
+    let point = |l: &str| l.contains("=CARTESIAN_POINT(") || l.contains("=DIRECTION(");
+    t.lines().map(|l| if point(l) { short(l).unwrap() } else { format!("{l}\n") }).collect()
+}
+
+/// A quarter of a ball with radius 2, turned by 0.3 about x and moved by (0.1, 0.2, 0.5).
+/// The file has eight decimals. The volume is 8 pi / 3, about 8.378.
+#[test]
+#[ignore = "the volume is 24.91 without a warning: settle_edges in solid.rs:1409 lets settle in \
+            edges.rs:96 work the edges into a pole out anew. A quarter of a cone goes wrong in \
+            more than half of all places, and a ball in every eighth one"]
+fn a_quarter_of_a_spline_ball_with_eight_decimals_keeps_its_volume() {
+    let place = Transform::translate(vec3(0.1, 0.2, 0.5));
+    let place = place.after(&Transform::rotate(Vec3::ZERO, Vec3::X, 0.3));
+    let t = text(&quarter(&sphere(&Frame::WORLD, 2.0)).transformed(&place));
+    let want = 8.0 / 3.0 * PI;
+    with_volume(&t, want);
+    let got = volume(&one(&with_decimals(&t, 8)));
+    assert!((got - want).abs() < 1e-5, "{got} instead of {want}");
+}
+
+/// Edges that run into the pole of a ball or the tip of a cone, whose vertices are beside
+/// it by a millionth of what the test above needs.
+#[test]
+fn edges_end_in_the_very_pole_of_their_face() {
+    let mut rng = common::Rng(15);
+    let w = Frame::WORLD;
+    let corner = block(&w.at(vec3(0.0, 0.0, -9.0)), vec3(9.0, 9.0, 18.0));
+    let ball = sphere(&w, 2.0);
+    let cone = heartwood::primitives::cone(&w, 2.0, 0.0, 3.0);
+    for b in [&ball, &cone] {
+        let part = quarter(b);
+        let rest = heartwood::boolean::subtract(b, &corner).unwrap();
+        for (b, share) in [(part, 0.25), (heartwood::convert::to_nurbs(&rest).unwrap(), 0.75)] {
+            let want = share * volume(if b.face_count() == 3 { &ball } else { &cone });
+            for _ in 0..12 {
+                let spin = Transform::rotate(Vec3::ZERO, rng.vec(1.0), 6.0 * rng.unit());
+                let c = b.transformed(&Transform::translate(rng.vec(5.0)).after(&spin));
+                with_volume(&with_vertices_off(&c, |p| p + vec3(2e-10, -1e-10, 2e-10)), want);
+            }
+        }
+    }
+}
