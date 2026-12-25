@@ -73,6 +73,8 @@ mod fork;
 #[cfg(all(target_os = "wasi", feature = "parallel"))]
 mod heap;
 pub mod hole;
+#[cfg(all(target_family = "wasm", not(feature = "parallel")))]
+mod limit;
 pub mod measure;
 pub mod mesh;
 pub mod object;

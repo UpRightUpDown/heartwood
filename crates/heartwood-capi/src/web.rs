@@ -3,6 +3,7 @@
 
 use std::alloc::{Layout, alloc_zeroed, dealloc};
 use std::ptr;
+use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
 
 fn layout(size: usize) -> Option<Layout> {
     Layout::from_size_align(size.max(1), 16).ok()
@@ -27,4 +28,25 @@ pub unsafe extern "C" fn hw_dealloc(p: *mut u8, size: usize) {
         // SAFETY: allocated with the same layout, by the promise of the caller.
         unsafe { dealloc(p, layout) };
     }
+}
+
+/// Whether there was no more memory for something since this was last asked.
+static FULL: AtomicU32 = AtomicU32::new(0);
+
+pub fn note_full() {
+    FULL.store(1, Relaxed);
+}
+
+/// 1 when there was no more memory for something since the last call of this, and otherwise
+/// 0. A trap says nothing about its reason, so JavaScript asks this after one.
+#[unsafe(no_mangle)]
+pub extern "C" fn hw_memory_full() -> u32 {
+    FULL.swap(0, Relaxed)
+}
+
+/// Lets the kernel use no more than this many bytes. Only in the module without threads.
+#[cfg(not(feature = "parallel"))]
+#[unsafe(no_mangle)]
+pub extern "C" fn hw_memory_limit(bytes: usize) {
+    crate::limit::set(bytes);
 }

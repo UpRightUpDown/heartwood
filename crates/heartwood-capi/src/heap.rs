@@ -55,13 +55,21 @@ fn shelf<R>(class: usize, work: impl FnOnce(&mut Shelf) -> R) -> R {
     SHELVES.with(|s| work(unsafe { &mut (*s.0.get())[class] }))
 }
 
+/// Remembers when there was no block, because a trap says nothing about its reason.
+fn found(p: *mut u8) -> *mut u8 {
+    if p.is_null() {
+        crate::web::note_full();
+    }
+    p
+}
+
 // SAFETY: a block is either on one shelf or in use. It was made by `System` with the layout
 // that `whole` gives for its class, or, if it has no class, with its own.
 unsafe impl GlobalAlloc for Heap {
     unsafe fn alloc(&self, l: Layout) -> *mut u8 {
         let Some(c) = class(l) else {
             // SAFETY: the promise of the caller.
-            return unsafe { System.alloc(l) };
+            return found(unsafe { System.alloc(l) });
         };
         let kept = shelf(c, |s| {
             let block = s.first;
@@ -73,7 +81,7 @@ unsafe impl GlobalAlloc for Heap {
             block
         });
         // SAFETY: the layout has at least 16 bytes.
-        if kept.is_null() { unsafe { System.alloc(whole(c)) } } else { kept }
+        if kept.is_null() { found(unsafe { System.alloc(whole(c)) }) } else { kept }
     }
 
     unsafe fn dealloc(&self, p: *mut u8, l: Layout) {
@@ -102,7 +110,7 @@ unsafe impl GlobalAlloc for Heap {
         let new = unsafe { Layout::from_size_align_unchecked(size, l.align()) };
         match (class(l), class(new)) {
             // SAFETY: the promise of the caller.
-            (None, None) => unsafe { System.realloc(p, l, size) },
+            (None, None) => found(unsafe { System.realloc(p, l, size) }),
             (a, b) if a == b => p,
             // SAFETY: a new block, which does not overlap the old one, and both have at
             // least the smaller size.
