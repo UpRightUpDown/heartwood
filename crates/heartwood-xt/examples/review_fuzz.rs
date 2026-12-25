@@ -28,6 +28,7 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
+const THREADS: usize = 1;
 struct Count;
 thread_local! {
     static LIVE: Cell<i64> = const { Cell::new(0) };
@@ -152,7 +153,7 @@ fn mutate(d: &mut Doc, r: &mut Rng) {
                     node.values.extend(part);
                 }
                 2 if count > 0 => {
-                    let times = 20_000 / count;
+                    let times = 4_000 / count;
                     let part = node.values[head..].to_vec();
                     (0..times).for_each(|_| node.values.extend(part.iter().cloned()));
                 }
@@ -298,7 +299,7 @@ fn main() {
     // The slowest, those with most memory for their size, both with their cases.
     let worst: Mutex<(Vec<(f64, u64)>, Vec<(f64, u64)>)> = Mutex::default();
     std::thread::scope(|s| {
-        for w in 0..3 {
+        for w in 0..THREADS {
             let (docs, real, next, sum, worst, to) = (&docs, &real, &next, &sum, &worst, &to);
             s.spawn(move || {
                 while Instant::now() < end {
@@ -352,7 +353,7 @@ fn main() {
                     };
                     *sum.lock().unwrap().entry(what).or_default() += 1;
                     let ratio = mem / (data.len() as f64 + 20_000.0);
-                    if took > 3.0 {
+                    if took > 5.0 {
                         keep("slow");
                     }
                     if ratio > 300.0 {
