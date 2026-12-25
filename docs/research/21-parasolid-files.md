@@ -4,7 +4,7 @@ Parasolid is the kernel inside SolidWorks, NX, Solid Edge and Onshape. Its files
 
 ## What the publisher allows
 
-The source is the *Parasolid XT Format Reference*, April 2008, by Siemens Product Lifecycle Management Software Inc. ([copy](https://ww3.cad.de/foren/ubb/uploads/schulze/XT_Format_April_2008_tcm73-62642.pdf)). An edition by UGS from October 2006 has the same structure ([copy](http://www.13thmonkey.org/documentation/CAD/Parasolid-XT-format-reference.pdf)). The machine on which the reader was built could not open either of them. A colleague read the edition of 2008 on another machine and reported the following.
+The source is the *Parasolid XT Format Reference*, April 2008, by Siemens Product Lifecycle Management Software Inc. ([copy](https://ww3.cad.de/foren/ubb/uploads/schulze/XT_Format_April_2008_tcm73-62642.pdf)). An edition by UGS from October 2006 has the same structure ([copy](http://www.13thmonkey.org/documentation/CAD/Parasolid-XT-format-reference.pdf)). The machine on which the reader was built could not open either of them, so the edition of 2008 was read on another machine afterwards. It says the following.
 
 - **An independent reader is what the manual was published for.** Its introduction says that the format is published so that programs can get at the models without the Parasolid kernel, and that the manual is meant for people who write translators.
 - **The text of the manual is protected.** It may not be copied without permission. This repository therefore has no sentence, table or figure of it. The names of nodes and fields in the code are facts of the format: files carry them in their own schema.
@@ -76,31 +76,28 @@ Why bodies and files were left out, by how often:
 | 1 body | solids mixed with sheets |
 | 1 file | version 5041, of which there is one file only |
 
-## Not confirmed by a real file
+## What the reference says about the open points
 
-The reader rests on these, or ignores them, and no file has shown whether that is right:
+The reader was built from memory and from files, and 21 facts were left that no file could confirm. They were then looked up in the edition of 2008. Four were wrong in the reader and are repaired, each with a test:
 
-1. In bytes, the number of a node from 32767 on is written as `-(n mod 32767) - 1` and then `n / 32767`.
-2. In bytes, a user field takes four bytes, a letter of type `w` two, and an interval two numbers. The only modern binary file has none of them.
-3. The truth value after the description of a new type was always true. What false means is unknown, and it is ignored.
-4. A file that starts with `B` is taken for the form of one machine and refused.
-5. A transform with a scale other than 1: the reader takes `x' = scale * R x + t`. The matrix row by row is confirmed. The flag (0, 1 and 3 were seen) is ignored.
-6. The perspective vector was always missing. Anything but zero is refused.
-7. The offset of an `OFFSET_SURF` counts along the normal that the parameters of its base give, not turned by the sense of the base. No face lay on such a surface. `true_offset`, `check` and `scale` are ignored.
-8. `range` of a blend: only its size is used as the radius. Both signs occur in all pairs. A `range` of 0 is refused.
-9. `thumb_weight` other than 1, and `boundary`, `start` and `end` of a blend other than 0, did not occur. The first is refused, the others are ignored.
-10. `boundary` of a `BLEND_BOUND`, which was 0 or 1, is not used. The surface closest to the curve counts instead.
-11. The type `B` of a `LIMIT` occurred only in files that are refused for other reasons, and `term_use` was `F` or `?`. Both are ignored.
-12. The base curve of a `TRIMMED_CURVE` with the sense `-`: only the sense of the trimmed curve counts. Its points and parameters are not used, because the vertices say the same.
-13. Periodic B-splines have as many knots as others. One curve was like that, and no surface.
-14. `start`, `end` and their parameters in a `SPUN_SURF` were always missing and are ignored, as is `scale` of a `SPUN_SURF` or `SWEPT_SURF`.
-15. The parameters of a sphere (longitude, then latitude from the x axis) matter only for a curve drawn in it, which did not occur.
-16. A cone with a negative sine of its half angle is turned over. None had one.
-17. Body type 2 is a wire. Types 1, 3 and 6 were seen.
-18. `SDL/TYSA_UNAME` holds a name in wide letters. It did not occur.
-19. The oldest files give a body a `KEY`, which is taken for its name.
-20. The layouts of the types 85, 87, 88, 89, 90, 91, 120 and 130. Files with them parse only if these are right or if the file carries its schema.
-21. `HELIX_CU_FORM` and `HELIX_SU_FORM` have fields for a gap, a pitch and a tolerance. The names are from memory. They are not used.
+- **User fields** stand only behind nodes that Parasolid shows to its users. The reference has a table of these types. The reader expected them behind every node. For a type that came later than the reference it is not known, so a file with user fields and such a node is refused.
+- **A motion** is `x' = (R x + t) * scale`. The reader did not scale the shift.
+- **The distance of an `OFFSET_SURF`** counts along the normal that the sense of its base gives. The reader left the sense out.
+- **The truth value behind the description of a new type** belongs to its last field and says whether the values of a list are written. A type without a list has none. The reader expected one behind every new type, and all new types of the real files have a list.
+
+These are confirmed: how the number of a node from 32767 on is written in bytes, a user field of four bytes, the file that starts with `B` as the form of one machine, the perspective vector that is always missing, `thumb_weight` that is always 1, the `boundary` of a blend that is always 0, the positive sense of every trimmed curve, body type 2 as a wire, and `scale` in swept, spun and offset surfaces as a value for internal use. The parameters of planes, cylinders, spheres and tori are those that the reader uses.
+
+Three more things are worth knowing:
+
+- **Cones.** The reference says that the axis points away from the half of the cone in use, which means that the radius shrinks along the axis. In all 308 cones of the real files it grows along the axis, and solids with such cones have the volume of their STEP twins. The files win.
+- **Blends with one edge that stays.** One of the two surfaces of such a blend is a second blend with a radius of zero. Its path is the edge, and its two surfaces are those of the faces beside the edge. This explains the four bodies that are left out, and a ball that touches one surface and passes through a curve would read them.
+- **The side of a blend.** The centre of the ball is off each surface by `range`, along the normal that the sense of the surface gives. The reader takes the side from the path itself, which says the same.
+
+These are still open:
+
+1. Periodic B-splines. One curve was like that, and no surface.
+2. The layouts of versions before 13006, which come from files alone. In the oldest files a body has a `KEY`, which is taken for its name.
+3. `HELIX_CU_FORM` and `HELIX_SU_FORM`, which are read and not used, because the spline beside them says the same.
 
 ## What a writer would take
 

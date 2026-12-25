@@ -119,7 +119,12 @@ impl Doc {
             if self.carried && n.kind == 30 {
                 t.put(&F(0.5));
             }
-            (0..self.user).for_each(|_| t.put(&D(7)));
+            // Only nodes that Parasolid shows to its users have user fields.
+            let hidden = matches!(n.kind, 40 | 41 | 45 | 59 | 74 | 79 | 82..=89 | 91 | 98 | 99
+                | 101 | 102 | 121 | 122 | 125..=128 | 135 | 136);
+            if !hidden {
+                (0..self.user).for_each(|_| t.put(&D(7)));
+            }
         }
         t.put(&N(1));
         t.put(&P(0));
@@ -199,6 +204,14 @@ impl Out {
                     }
                 }
                 self.put(&L(true));
+            }
+            998 => {
+                self.put(&U(1));
+                self.word("PLAIN");
+                self.word("Something new without a list");
+                self.word("where");
+                self.put(&N(12));
+                self.put(&P(0));
             }
             _ => self.put(&U(255)),
         }

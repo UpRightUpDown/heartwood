@@ -178,8 +178,14 @@ impl<'a> File<'a> {
                 })?;
             }
         }
-        for _ in 0..user {
-            s.int()?;
+        if user > 0 {
+            let Some(shown) = shown(kind) else {
+                let m = "whether nodes of this type have user fields is not known";
+                return Err(XtError { kind: ErrorKind::Unsupported, ..s.error(m) });
+            };
+            for _ in 0..if shown { user } else { 0 } {
+                s.int()?;
+            }
         }
         self.nodes.push(Start { kind, index, at, from });
         Ok(true)
@@ -237,6 +243,50 @@ impl<'a> File<'a> {
             from = at;
             e.place = if self.binary { Place::Byte(at) } else { Place::Line(line) };
         }
+    }
+}
+
+/// Whether Parasolid shows nodes of a type to its users. Only these have user fields.
+/// Types that came after the published reference are not known.
+fn shown(kind: u16) -> Option<bool> {
+    match kind {
+        10..=19
+        | 29..=32
+        | 38
+        | 50..=54
+        | 56
+        | 60
+        | 67
+        | 68
+        | 70
+        | 80
+        | 81
+        | 90
+        | 100
+        | 120
+        | 124
+        | 130
+        | 133
+        | 134
+        | 137 => Some(true),
+        40
+        | 41
+        | 45
+        | 59
+        | 74
+        | 79
+        | 82..=89
+        | 91
+        | 98
+        | 99
+        | 101
+        | 102
+        | 121
+        | 122
+        | 125..=128
+        | 135
+        | 136 => Some(false),
+        _ => None,
     }
 }
 
@@ -302,8 +352,6 @@ fn carried_layout(s: &mut Scan, kind: u16) -> Result<Layout> {
         let n = s.byte()?;
         s.letters(n)?;
         let fields = (0..count).map(|_| new_field(s)).collect::<Result<Vec<_>>>()?;
-        // Whether nodes of this type are written at all.
-        s.logical()?;
         return whole(s, Layout { name, fields }, count);
     }
     let base = base.ok_or_else(|| unknown(s))?;
@@ -347,6 +395,12 @@ fn new_field(s: &mut Scan) -> Result<Field> {
             _ => return Err(s.error("a field has a type that does not exist")),
         }
     };
+    // Only a list says whether its values are written. Other fields that are not
+    // written do not appear in the schema of a file.
+    if times == Times::Any && !s.logical()? {
+        let m = format!("the values of the list {name} are left out of the file");
+        return Err(XtError { kind: ErrorKind::Unsupported, ..s.error(m) });
+    }
     Ok(Field { name, kind, times })
 }
 

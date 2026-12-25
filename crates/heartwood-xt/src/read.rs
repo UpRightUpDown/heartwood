@@ -308,7 +308,8 @@ fn motion(i: Node) -> Result<Transform> {
     let y = y.reject(x).unit();
     let up = x.cross(y);
     let z = if up.dot(z) > 0.0 { up } else { -up };
-    Ok(Transform { cols: [x, y, z], t: vec3(t[0], t[1], t[2]) * 1e3, scale })
+    // The file shifts first and scales then.
+    Ok(Transform { cols: [x, y, z], t: vec3(t[0], t[1], t[2]) * (1e3 * scale), scale })
 }
 
 /// Whether nothing in the file was left out or changed. A solid that is less exact

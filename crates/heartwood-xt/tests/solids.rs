@@ -121,6 +121,29 @@ fn round_solids_without_seams() {
     all(ball, 36.0 * PI, 1, 1e-12);
 }
 
+/// An offset counts along the normal of its base, turned round when the sense of the
+/// base is negative. The offset surface has the same sense.
+#[test]
+fn an_offset_follows_the_sense_of_its_base() {
+    for (sense, d) in [(b'+', 0.5e-3), (b'-', -0.5e-3)] {
+        let can = |m: &mut Model| {
+            let base = m.cylinder([0.0; 3], Z, X, 1.5);
+            m.doc.node(base).values[6] = C(sense);
+            let side = m.shape(60, vec![C(b'V'), L(true), P(base), F(d), NoF]);
+            m.doc.node(side).values[6] = C(sense);
+            let (low, high) = (m.plane([0.0; 3], Z, X), m.plane([0.0, 0.0, 5.0], Z, X));
+            let a = m.circle([0.0; 3], Z, X, 2.0);
+            let b = m.circle([0.0, 0.0, 5.0], [0.0, 0.0, -1.0], X, 2.0);
+            let (a, b) = (m.ring(a), m.ring(b));
+            // The normal of the face is that of the surface when both senses agree.
+            m.face(side, sense == b'+', vec![vec![(a, true)], vec![(b, true)]]);
+            m.face(low, false, vec![vec![(a, false)]]);
+            m.face(high, true, vec![vec![(b, false)]]);
+        };
+        all(can, 20.0 * PI, 3, 1e-12);
+    }
+}
+
 fn torus(m: &mut Model, major: f64, minor: f64) {
     let p = m.pose;
     let rest = vec![V(p.at([0.0; 3])), V(p.dir(Z)), F(major * 1e-3), F(minor * 1e-3), V(p.dir(X))];

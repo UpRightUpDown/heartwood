@@ -1,6 +1,7 @@
 //! Surfaces of a file, turned into surfaces of the kernel in millimetres.
 
 use crate::blend::Blend;
+use crate::body::sense;
 use crate::curve::{MAX_DEPTH, knots};
 use crate::error::{ErrorKind, Result, XtError};
 use crate::file::{File, Node};
@@ -317,8 +318,10 @@ impl<'f> Geometry<'f> {
             }
             56 => Ok(Shape::Blend(Box::new(self.blend(n, depth)?))),
             60 => {
-                let base = self.surface(n.need("surface")?, depth + 1)?;
-                let d = n.need_real("offset")? * 1e3;
+                let below = n.need("surface")?;
+                let base = self.surface(below, depth + 1)?;
+                // The distance counts along the normal that the sense of the base gives.
+                let d = n.need_real("offset")? * if sense(below)? { 1e3 } else { -1e3 };
                 if d.abs() >= HUGE {
                     return Err(n.error(ErrorKind::Value, "this offset is too far"));
                 }
