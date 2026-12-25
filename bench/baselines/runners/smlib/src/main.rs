@@ -81,7 +81,11 @@ impl Kernel for Smlib {
     }
     fn cut_all(&mut self, a: &Brep, tools: &[&Brep]) -> Res<Brep> {
         // Its difference of many bodies is not the first one without the rest.
-        let tools = if tools.len() > 1 { boolean(tools, BooleanOp::Union)? } else { copies(tools)?.remove(0) };
+        let tools = if tools.len() > 1 {
+            boolean(tools, BooleanOp::Union)?
+        } else {
+            copies(tools)?.remove(0)
+        };
         let a = copies(&[a])?.remove(0);
         Ok(smlib::boolean(a, tools, BooleanOp::Difference)?)
     }
@@ -119,7 +123,9 @@ impl Kernel for Smlib {
         Ok(a.volume(1e-9).or_else(|_| a.volume(1e-6)).or_else(|_| a.volume(1e-4))?)
     }
     fn check(&mut self, a: &Brep) -> Res<Option<String>> {
-        Ok((!a.is_manifold_solid()).then(|| "is_manifold_solid says no".into()))
+        // Nothing is the right answer for the common part of two solids apart.
+        let fine = a.face_count() == 0 || a.is_manifold_solid();
+        Ok((!fine).then(|| "is_manifold_solid says no".into()))
     }
     fn counts(&mut self, a: &Brep) -> Option<[usize; 3]> {
         Some([a.face_count(), a.edge_count(), a.vertex_count()])
@@ -133,8 +139,7 @@ impl Kernel for Smlib {
             ..Tessellation::default()
         })?;
         // The stream has the corners of each face, ended by a negative number.
-        let points =
-            m.points().chunks_exact(3).map(|p| [p[0] as f64, p[1] as f64, p[2] as f64]).collect();
+        let points = m.points().as_chunks::<3>().0.iter().map(|p| p.map(f64::from)).collect();
         let faces = m.stream().split(|i| *i < 0).filter(|f| f.len() == 3);
         Ok(Mesh {
             points,

@@ -113,7 +113,7 @@ fn chains(
     walls: &[FaceId],
 ) -> Option<Vec<Vec<Side>>> {
     let plane = &ar.faces[top as usize].face.surface;
-    let chains = trace(&ar.nodes, &ar.pieces, plane, true, halves, ar.tol)?;
+    let chains = trace(ar, plane, true, halves)?;
     let side =
         |&(p, fwd): &(u32, bool)| (ar.pieces[p as usize].geom.clone(), fwd, walls[p as usize]);
     Some(chains.iter().map(|c| c.iter().map(side).collect()).collect())

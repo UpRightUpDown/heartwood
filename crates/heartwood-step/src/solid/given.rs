@@ -202,7 +202,7 @@ mod tests {
             assert_eq!(s.from, [4, 5, 6]);
             assert_eq!((s.body.face_count(), s.notes.len()), (3, 0));
             assert!((volume(&s.body) / (20.0 * std::f64::consts::PI) - 1.0).abs() < 1e-12);
-            verify(&s.body, s.off).unwrap();
+            verify(&s.body).unwrap();
         }
     }
 

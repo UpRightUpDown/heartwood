@@ -2,14 +2,15 @@
 
 use super::Samples;
 use super::bend::Shape;
-use super::cut::{Corner, Loop, area2, cut, unroll, winding};
+use super::cut::{Corner, Cutter, Loop, area2, cut, unroll, winding};
 use super::free::mesh_free;
-use super::refine::{Net, Skin, peak};
+use super::height;
+use super::refine::{Net, Skin, largest};
 use super::triangulate::{Sweep, Tangled, orient2d};
 use crate::geom::curve::arc_step;
 use crate::geom::{Curve, Surface};
 use crate::math::vec::vec2;
-use crate::math::{Frame, HALF_PI, Point, Vec2, Vec3, angle_diff, atan2, sin_cos};
+use crate::math::{Frame, HALF_PI, Point, Vec2, Vec3, angle_diff, atan2, powi, sin_cos, sq};
 use crate::topo::{Body, Face, FaceId};
 use std::f64::consts::TAU;
 
@@ -26,6 +27,13 @@ pub struct Shared<'a> {
     pub angle: f64,
 }
 
+impl Shared<'_> {
+    /// How far the rim of a face may be from its surface.
+    pub fn gap(&self, face: &Face) -> f64 {
+        if self.body.loose > 0.0 { self.body.places(face).gap } else { 0.0 }
+    }
+}
+
 /// Triangles of a run of faces. Points of edges have their final numbers,
 /// points inside faces follow from `Shared::pos.len()` on.
 #[derive(Default)]
@@ -36,23 +44,55 @@ pub struct Part {
     pub tri_normals: Vec<[u32; 3]>,
     pub faces: Vec<FaceId>,
     pub bad: Vec<FaceId>,
+    /// Faces beside an edge whose steps are too long for them, and the bound
+    /// there in parts of the chord height.
+    pub wide: Vec<(FaceId, f64)>,
+    /// Bound of the distance between the triangles and their surfaces, without
+    /// the bad faces.
+    pub high: f64,
+    /// The most points that there may be here, and whether a face needs more.
+    pub most: usize,
+    pub full: bool,
+    /// Whether the last face took all the work that it may.
+    pub spent: bool,
+}
+
+/// How much there is of everything in a [`Part`].
+#[derive(Clone, Copy)]
+struct Mark {
+    n: [usize; 4],
+    high: f64,
 }
 
 impl Part {
-    /// How much there is of everything, to go back to with [`Self::truncate`].
-    fn mark(&self) -> [usize; 4] {
-        [
+    /// A state to go back to with [`Self::truncate`].
+    fn mark(&self) -> Mark {
+        let n = [
             self.points.len(),
             self.normals.len(),
             self.tris.len(),
             self.tri_normals.len(),
-        ]
+        ];
+        Mark { n, high: self.high }
     }
-    fn truncate(&mut self, mark: [usize; 4]) {
-        self.points.truncate(mark[0]);
-        self.normals.truncate(mark[1]);
-        self.tris.truncate(mark[2]);
-        self.tri_normals.truncate(mark[3]);
+    fn truncate(&mut self, mark: Mark) {
+        self.points.truncate(mark.n[0]);
+        self.normals.truncate(mark.n[1]);
+        self.tris.truncate(mark.n[2]);
+        self.tri_normals.truncate(mark.n[3]);
+        self.high = mark.high;
+    }
+    /// Asks for room for `n` more points before they are made. When there is none the
+    /// whole mesh is given up, so every later question gets the same answer.
+    pub fn room(&mut self, n: usize) -> Result<(), Tangled> {
+        if self.full || n > self.left() { Err(self.refuse()) } else { Ok(()) }
+    }
+    pub fn left(&self) -> usize {
+        self.most.saturating_sub(self.points.len())
+    }
+    pub fn refuse(&mut self) -> Tangled {
+        self.full = true;
+        Tangled
     }
 }
 
@@ -138,12 +178,18 @@ pub fn mesh_face(sh: &Shared, id: FaceId, face: &Face, part: &mut Part, w: &mut 
                 let mut done = Err(Tangled);
                 for closer in [1.0, 0.4, 0.16] {
                     part.truncate(mark);
+                    part.spent = false;
                     done = mesh_free(sh, face, s, shape, closer, part, w);
-                    if done == Ok(true) {
+                    if done.as_ref().is_ok_and(|d| d.upright) || part.full || part.spent {
                         break;
                     }
                 }
-                done.map(|ok| upright = ok)
+                done.map(|d| {
+                    upright = d.upright;
+                    if d.high > sh.chord * (1.0 + 1e-9) {
+                        part.wide.push((id, d.high / sh.chord));
+                    }
+                })
             }
         },
         s => match walls(sh, face, s, part) {
@@ -153,6 +199,7 @@ pub fn mesh_face(sh: &Shared, id: FaceId, face: &Face, part: &mut Part, w: &mut 
     };
     if done.is_ok() && !upright {
         part.bad.push(id);
+        part.high = mark.high;
     }
     if done.is_err() {
         part.truncate(mark);
@@ -309,6 +356,13 @@ fn walls(sh: &Shared, face: &Face, s: &Surface, part: &mut Part) -> Option<()> {
         }
         (p, q) = (p2, q2);
     }
+    // An edge turns by one step at most, wherever it leads. Along it the radius
+    // of the surface is a mean of the ones at its ends, and with the angle `t`
+    // between ends at the radii `p` and `q` the gap grows with both of them. So
+    // none is higher than the edges of the wider circle.
+    let c = if a.6 >= b.6 { a.0 } else { b.0 };
+    let gap = height::edge(s, vec(sh.pos[c as usize]), vec(sh.pos[c as usize + 1]));
+    part.high = part.high.max(gap);
     Some(())
 }
 
@@ -322,9 +376,110 @@ struct Sheet<'a, 'b> {
     s: Surface,
     flip: f64,
     turn: bool,
+    /// Largest gap that a triangle may have: the chord height, and the rounding
+    /// of the points.
+    limit: f64,
+    /// The part of the chord height that a step may use up on its own, where the
+    /// surface bends both ways.
+    share: f64,
+}
+
+/// Each direction may use up nearly half the chord height. What is left is for
+/// the curvature that changes on the way.
+const SHARE: f64 = 0.48;
+
+/// A row of points around the surface: between which heights it runs, and its
+/// longest step.
+#[derive(Clone, Copy)]
+struct Span {
+    y: [f64; 2],
+    step: f64,
+}
+
+impl Span {
+    fn of(row: &[Corner]) -> Span {
+        let (a, b) = heights(row);
+        let step = |i: usize| angle_diff(row[(i + 1) % row.len()].q.x, row[i].q.x).abs();
+        Span {
+            y: [a, b],
+            step: (0..row.len()).map(step).fold(0.0, f64::max),
+        }
+    }
+    /// A level row of `n` even steps.
+    fn even(y: f64, n: usize) -> Span {
+        Span { y: [y; 2], step: TAU / n as f64 }
+    }
+    /// Whether all points are at one height but for rounding.
+    fn level(&self) -> bool {
+        self.y[1] - self.y[0] <= 1e-12
+    }
 }
 
 impl Sheet<'_, '_> {
+    /// Bound of the distance between the surface and a triangle.
+    fn height(&self, t: [&Corner; 3]) -> f64 {
+        let t = t.map(|c| self.pos(c.id));
+        let e = [0, 1, 2].map(|k| height::edge(&self.s, t[k], t[(k + 1) % 3]));
+        let e = largest(e);
+        e.max(height::inside(&self.s, t, self.limit.max(e)))
+    }
+    fn note(&mut self, gap: f64) {
+        self.part.high = self.part.high.max(gap);
+    }
+
+    /// Distance from the axis and height along it.
+    fn place(&self, y: f64) -> Vec2 {
+        let (s, c) = sin_cos(y);
+        match &self.s {
+            Surface::Sphere { r, .. } => vec2(r * c, r * s),
+            Surface::Torus { major, minor, .. } => vec2(major + minor * c, minor * s),
+            Surface::Cone { r, sin, .. } => vec2(r + sin * y, 0.0),
+            _ => unreachable!("only for surfaces with a radius that changes"),
+        }
+    }
+
+    /// Bound for all triangles with corners between two values of `y` and within
+    /// the step `turn` of `x`.
+    fn window(&self, y: [f64; 2], turn: f64) -> f64 {
+        if let (true, Surface::Torus { major, minor, .. }) = (self.turn, &self.s) {
+            let along = 2.0 * minor * sin_cos(0.5 * turn.min(2.0 * HALF_PI)).0;
+            return height::window(&self.s, [major - minor, major + minor], along, y[1] - y[0]);
+        }
+        let (a, b) = (self.place(y[0]), self.place(y[1]));
+        let mut rho = [a.x.min(b.x), a.x.max(b.x)];
+        // The widest and the narrowest place, where they lie between.
+        let has = |at: f64| ((y[1] - at) / TAU).floor() > ((y[0] - at) / TAU).floor();
+        if has(0.0) {
+            rho[1] = self.place(0.0).x;
+        }
+        if has(2.0 * HALF_PI) {
+            rho[0] = self.place(2.0 * HALF_PI).x;
+        }
+        let along = if y[1] - y[0] > 2.0 * HALF_PI { f64::INFINITY } else { (a - b).norm() };
+        height::window(&self.s, rho, along, turn)
+    }
+
+    /// Bound for all triangles that [`Self::strip`] makes between two rows, if
+    /// there is a quick one. It always goes on with the row that is behind, so
+    /// the two corners it joins are never further apart than half a step of each
+    /// row together.
+    fn between(&self, a: &Span, b: &Span) -> f64 {
+        if let Surface::Cylinder { r, .. } = &self.s {
+            return 2.0 * r * sq(sin_cos(0.25 * a.step.max(b.step)).0);
+        }
+        if matches!(self.s, Surface::Cone { .. }) && !(a.level() && b.level()) {
+            return f64::INFINITY;
+        }
+        if self.turn || !(a.level() && b.level()) {
+            let y = [a.y[0].min(b.y[0]), a.y[1].max(b.y[1])];
+            return self.window(y, a.step.max(b.step));
+        }
+        let (p, q) = (self.place(a.y[0]), self.place(b.y[0]));
+        let (apart, lean) = ((p - q).norm(), 0.5 * (a.step + b.step));
+        height::level(&self.s, [p.x, q.x], apart, a.step, lean)
+            .max(height::level(&self.s, [q.x, p.x], apart, b.step, lean))
+    }
+
     fn to_uv(&self, q: Vec2) -> Vec2 {
         if self.turn {
             vec2(-self.flip * q.y, q.x)
@@ -386,9 +541,19 @@ impl Sheet<'_, '_> {
     }
 
     /// Triangles between two rows of points that run around the surface, both
-    /// towards growing `x`, with `lo` on the side of smaller `y`.
+    /// towards growing `x`, with `lo` on the side of smaller `y`. With `checked`
+    /// each one has to face the right way. Without it the caller also has a
+    /// bound for all of them.
     fn strip(&mut self, lo: &[Corner], hi: &[Corner], checked: bool) -> Result<(), Tangled> {
         let (n, m) = (lo.len(), hi.len());
+        let mut most = 0.0f64;
+        let mut each = false;
+        if checked {
+            most = self.between(&Span::of(lo), &Span::of(hi));
+            if most > self.limit {
+                (each, most) = (true, 0.0);
+            }
+        }
         let x0 = lo[0].q.x;
         let gap = |c: &Corner| angle_diff(c.q.x, x0);
         let first = (0..m)
@@ -412,6 +577,9 @@ impl Sheet<'_, '_> {
                 if checked && !(orient2d(a, a2, b) > 0.0 && self.upright(t)) {
                     return Err(Tangled);
                 }
+                if each {
+                    most = most.max(self.height(t));
+                }
                 self.emit(t);
                 (i, a) = (i + 1, a2);
             } else {
@@ -419,16 +587,46 @@ impl Sheet<'_, '_> {
                 if checked && !(orient2d(a, b2, b) > 0.0 && self.upright(t)) {
                     return Err(Tangled);
                 }
+                if each {
+                    most = most.max(self.height(t));
+                }
                 self.emit(t);
                 (j, b) = (j + 1, b2);
             }
         }
+        if most > self.limit {
+            return Err(Tangled);
+        }
+        self.note(most);
         Ok(())
     }
 
-    /// Triangles between a row and a single point beyond it.
-    fn tip(&mut self, row: &[Corner], point: Vec2, above: bool) {
+    /// Triangles between a row and a single point beyond it, which is a pole or
+    /// the tip of a cone.
+    fn tip(&mut self, row: &[Corner], point: Vec2, above: bool) -> Result<(), Tangled> {
         let end = self.make(vec2(row[0].q.x, point.y));
+        // On a cone the edges to the tip lie in the surface. On a sphere all
+        // triangles are the same if the row is level and its steps are even.
+        let span = Span::of(row);
+        let gap = |sheet: &Self, i: usize| sheet.height([&row[i], &row[(i + 1) % row.len()], &end]);
+        let mut most = f64::INFINITY;
+        if span.level() {
+            let p = self.place(span.y[0]);
+            most = match &self.s {
+                Surface::Sphere { r, .. } => {
+                    let apart = (p - vec2(0.0, r.copysign(point.y))).norm();
+                    height::level(&self.s, [p.x, 0.0], apart, span.step, span.step)
+                }
+                s => height::level(s, [p.x; 2], 0.0, span.step, 0.0),
+            };
+        }
+        if most > self.limit {
+            most = (0..row.len()).map(|i| gap(self, i)).fold(0.0, f64::max);
+        }
+        if most > self.limit {
+            return Err(Tangled);
+        }
+        self.note(most);
         let cone = matches!(self.s, Surface::Cone { .. });
         for i in 0..row.len() {
             let (a, b) = (&row[i], &row[(i + 1) % row.len()]);
@@ -441,20 +639,21 @@ impl Sheet<'_, '_> {
             }
             self.emit(if above { [a, b, &end] } else { [b, a, &end] });
         }
+        Ok(())
     }
 
     /// A row of new points around the surface.
-    fn row(&mut self, x0: f64, y: f64, n: usize) -> Vec<Corner> {
-        (0..n)
+    fn row(&mut self, x0: f64, y: f64, n: usize) -> Result<Vec<Corner>, Tangled> {
+        self.part.room(n)?;
+        Ok((0..n)
             .map(|i| self.make(vec2(x0 + TAU * i as f64 / n as f64, y)))
-            .collect()
+            .collect())
     }
 
     /// Largest steps in `x` at height `y`, and in `y`, for points inside a
-    /// doubly curved face. Each direction may use up nearly half the chord
-    /// height.
+    /// doubly curved face.
     fn steps(&self, y: f64) -> (f64, f64) {
-        let arc = |r: f64| arc_step(r, 0.48 * self.sh.chord, self.sh.angle);
+        let arc = |r: f64| arc_step(r, self.share * self.sh.chord, self.sh.angle);
         match &self.s {
             Surface::Sphere { r, .. } => {
                 let a = arc(*r);
@@ -475,9 +674,33 @@ impl Sheet<'_, '_> {
         matches!(self.s, Surface::Sphere { .. } | Surface::Torus { .. })
     }
 
+    /// Calls `make` with a smaller share of the chord height for each direction
+    /// until its triangles are close enough to the surface. The first share
+    /// nearly always is small enough. Where the curvature changes much from one
+    /// point to the next it is not, on a coarse mesh of a tight ring.
+    fn closer(
+        &mut self,
+        mut make: impl FnMut(&mut Self) -> Result<(), Tangled>,
+    ) -> Result<(), Tangled> {
+        let mark = self.part.mark();
+        for k in 0..4 {
+            self.share = SHARE * powi(0.8, k);
+            if make(self).is_ok() {
+                return Ok(());
+            }
+            self.part.truncate(mark);
+        }
+        self.share = SHARE;
+        Err(Tangled)
+    }
+
     /// Fills the space from row `lo` up to `hi` or, without `hi`, up to the
     /// pole. Without `lo` it starts at the other pole.
     fn rows(&mut self, lo: Option<&[Corner]>, hi: Option<&[Corner]>) -> Result<(), Tangled> {
+        self.closer(|sheet| sheet.fill(lo, hi))
+    }
+
+    fn fill(&mut self, lo: Option<&[Corner]>, hi: Option<&[Corner]>) -> Result<(), Tangled> {
         let edge = |r: &[Corner], max: bool| {
             r.iter()
                 .map(|c| c.q.y)
@@ -505,23 +728,46 @@ impl Sheet<'_, '_> {
         let (_, dy) = self.steps(0.0);
         let n = ((y1 - y0) / dy - 1e-9).ceil().max(1.0) as usize;
         let mut last: Option<Vec<Corner>> = lo.map(<[_]>::to_vec);
+        let mut span = lo.map(Span::of);
         for i in 1..n {
             let y = y0 + (y1 - y0) * i as f64 / n as f64;
             let count = (TAU / self.steps(y).0 - 1e-9).ceil().max(3.0) as usize;
-            let row = self.row(x0, y, count);
-            match &last {
-                Some(l) => self.strip(l, &row, false)?,
-                None => self.tip(&row, vec2(x0, y0), false),
+            let row = self.row(x0, y, count)?;
+            let next = Span::even(y, count);
+            match (&last, span) {
+                (Some(l), Some(s)) => self.join(l, &row, [s, next], i == 1)?,
+                _ => self.tip(&row, vec2(x0, y0), false)?,
             }
-            last = Some(row);
+            (last, span) = (Some(row), Some(next));
         }
-        match (&last, hi) {
-            (Some(l), Some(h)) => self.strip(l, h, n == 1)?,
-            (Some(l), None) => self.tip(l, vec2(x0, y1), true),
-            (None, Some(h)) => self.tip(h, vec2(x0, y0), false),
-            (None, None) => return Err(Tangled),
+        match (&last, span, hi) {
+            (Some(l), _, Some(h)) if n == 1 => self.strip(l, h, true),
+            (Some(l), Some(s), Some(h)) => self.join(l, h, [s, Span::of(h)], true),
+            (Some(l), _, None) => self.tip(l, vec2(x0, y1), true),
+            (None, _, Some(h)) => self.tip(h, vec2(x0, y0), false),
+            _ => Err(Tangled),
         }
-        Ok(())
+    }
+
+    /// Triangles between two rows of which at least one is made for the other.
+    /// One that comes from the `rim` of the face may be uneven, so that the
+    /// bound for all triangles is too large. Then each is looked at.
+    fn join(
+        &mut self,
+        lo: &[Corner],
+        hi: &[Corner],
+        [a, b]: [Span; 2],
+        rim: bool,
+    ) -> Result<(), Tangled> {
+        let gap = self.between(&a, &b);
+        if gap <= self.limit {
+            self.note(gap);
+            self.strip(lo, hi, false)
+        } else if rim {
+            self.strip(lo, hi, true)
+        } else {
+            Err(Tangled)
+        }
     }
 }
 
@@ -591,6 +837,21 @@ fn sphere_axis(sh: &Shared, face: &Face, f: &Frame, r: f64, w: &Work) -> Frame {
     Frame::from_zx(f.o, *best.1, f.x)
 }
 
+impl Cutter for Sheet<'_, '_> {
+    fn make(&mut self, q: Vec2) -> Corner {
+        Sheet::make(self, q)
+    }
+    fn room(&mut self, n: usize) -> Result<(), Tangled> {
+        self.part.room(n)
+    }
+    /// The points along a cut stay as they are when the triangles beside it are
+    /// improved, so it needs some room below the limit. Its steps are short enough for
+    /// that, except where it goes to a corner of the boundary.
+    fn long(&self, a: &Corner, b: &Corner) -> bool {
+        height::edge(&self.s, self.pos(a.id), self.pos(b.id)).abs() > 0.75 * self.limit
+    }
+}
+
 /// Returns whether all triangles face the right way.
 fn curved(
     sh: &Shared,
@@ -625,21 +886,18 @@ fn curved(
         s,
         flip,
         turn: false,
+        limit: 0.0,
+        share: SHARE,
     };
+    // Positions are rounded, and heights are differences of positions.
+    let far = w.ids.first().map_or(0.0, |&i| sheet.pos(i).norm());
+    // No triangle next to the rim can be closer than the rim is.
+    let rim = 1.5 * sh.gap(face);
+    sheet.limit = sh.chord + rim + 1e-15 * (far + sheet.s.frame().o.norm());
     if w.ids.is_empty() {
         match sheet.s {
             Surface::Sphere { .. } => sheet.rows(None, None)?,
-            Surface::Torus { .. } => {
-                let (dx, dy) = sheet.steps(0.0);
-                let (n, m) = (
-                    (TAU / dx).ceil().max(3.0) as usize,
-                    (TAU / dy).ceil().max(3.0) as usize,
-                );
-                let rows: Vec<_> = (0..m)
-                    .map(|j| sheet.row(0.0, TAU * j as f64 / m as f64, n))
-                    .collect();
-                (0..m).try_for_each(|j| sheet.strip(&rows[j], &rows[(j + 1) % m], false))?;
-            }
+            Surface::Torus { .. } => sheet.closer(ring)?,
             _ => return Err(Tangled),
         }
         return Ok(true);
@@ -670,6 +928,22 @@ fn curved(
         sheet.turn = false;
     }
     general(sheet, loops, &mut w.sweep)
+}
+
+/// Rows around the axis over a whole torus.
+fn ring(sheet: &mut Sheet) -> Result<(), Tangled> {
+    let (dx, dy) = sheet.steps(0.0);
+    let (n, m) = (
+        (TAU / dx).ceil().max(3.0) as usize,
+        (TAU / dy).ceil().max(3.0) as usize,
+    );
+    let y = |j: usize| TAU * j as f64 / m as f64;
+    let rows = (0..m).map(|j| sheet.row(0.0, y(j), n)).collect::<Result<Vec<_>, _>>()?;
+    for j in 0..m {
+        let [a, b] = [j, j + 1].map(|j| Span::even(y(j), n));
+        sheet.join(&rows[j], &rows[(j + 1) % m], [a, b], false)?;
+    }
+    Ok(())
 }
 
 fn corner_at(sheet: &Sheet, id: u32) -> Corner {
@@ -729,18 +1003,20 @@ fn band(sheet: &mut Sheet, loops: &[Loop]) -> Result<bool, Tangled> {
             _ => return Ok(false),
         }
     }
-    let mark = (sheet.part.tris.len(), sheet.part.tri_normals.len());
+    let mark = sheet.part.mark();
     match (&sheet.s, &lo, &hi) {
         (Surface::Cylinder { .. } | Surface::Cone { .. }, Some(a), Some(b)) => {
             if sheet.strip(a, b, true).is_err() {
-                sheet.part.tris.truncate(mark.0);
-                sheet.part.tri_normals.truncate(mark.1);
+                sheet.part.truncate(mark);
                 return Ok(false);
             }
         }
         (Surface::Cone { r, sin, .. }, None, Some(b)) => {
             let y = -r / sin;
-            sheet.tip(b, vec2(0.0, y), false);
+            if sheet.tip(b, vec2(0.0, y), false).is_err() {
+                sheet.part.truncate(mark);
+                return Ok(false);
+            }
         }
         (Surface::Sphere { .. } | Surface::Torus { .. }, _, _) => {
             if matches!(sheet.s, Surface::Torus { .. }) && loops.len() != 2 {
@@ -764,7 +1040,9 @@ fn band(sheet: &mut Sheet, loops: &[Loop]) -> Result<bool, Tangled> {
             {
                 return Ok(false);
             }
-            sheet.rows(lo.as_deref(), hi.as_deref())?;
+            if sheet.rows(lo.as_deref(), hi.as_deref()).is_err() {
+                return Ok(false);
+            }
         }
         _ => return Ok(false),
     }
@@ -817,9 +1095,9 @@ fn general(mut sheet: Sheet, mut loops: Vec<Loop>, sweep: &mut Sweep) -> Result<
         )
     };
     if !simple {
-        loops = cut(&loops, 0, torus, dy, &mut |q| sheet.make(q))?;
+        loops = cut(&loops, 0, torus, dy, &mut sheet)?;
         if torus {
-            loops = cut(&loops, 1, false, dx, &mut |q| sheet.make(q))?;
+            loops = cut(&loops, 1, false, dx, &mut sheet)?;
         }
     }
     let scale = |q: Vec2| vec2(q.x / dx, q.y / dy);
@@ -850,10 +1128,7 @@ fn general(mut sheet: Sheet, mut loops: Vec<Loop>, sweep: &mut Sweep) -> Result<
     sweep.triangulate(&mut tris)?;
 
     let cos0 = matches!(sheet.s, Surface::Sphere { .. }).then(|| sin_cos(flat).1);
-    // Gaps are estimated from a few points, which can miss a little of the
-    // largest one. Curves on a cylinder or cone, where the estimate is exact,
-    // already use up the whole chord height.
-    let limit = sheet.sh.chord * if doubly { 0.98 } else { 1.0 + 1e-6 } + 1e-12;
+    let limit = sheet.limit;
     let mut skin = FaceSkin {
         sheet,
         corners,
@@ -862,13 +1137,11 @@ fn general(mut sheet: Sheet, mut loops: Vec<Loop>, sweep: &mut Sweep) -> Result<
     };
     let mut net = Net::new(&mut q, &mut tris);
     net.flip_all(&skin);
-    let fine = net.refine(limit, &mut skin);
-    if !fine {
-        return Err(Tangled);
-    }
+    let high = net.refine(limit, &mut skin).ok_or(Tangled)?;
     let FaceSkin {
         mut sheet, corners, ..
     } = skin;
+    sheet.note(high);
     let mut upright = true;
     for t in &tris {
         let t = t.map(|i| &corners[i as usize]);
@@ -926,11 +1199,14 @@ struct FaceSkin<'a, 'b> {
 impl Skin for FaceSkin<'_, '_> {
     fn gap(&self, a: u32, b: u32) -> f64 {
         let p = |i: u32| self.sheet.pos(self.corners[i as usize].id);
-        self.sheet.s.dist((p(a) + p(b)) / 2.0)
+        height::edge(&self.sheet.s, p(a), p(b))
     }
     fn inside(&self, t: [u32; 3], g: [f64; 3]) -> f64 {
-        let [a, b, c] = t.map(|i| self.sheet.pos(self.corners[i as usize].id));
-        peak(g).max(self.sheet.s.dist((a + b + c) / 3.0).abs())
+        let t = t.map(|i| self.sheet.pos(self.corners[i as usize].id));
+        height::inside(&self.sheet.s, t, self.sheet.limit.max(largest(g)))
+    }
+    fn room(&mut self) -> bool {
+        self.sheet.part.room(1).is_ok()
     }
     fn made(&mut self, q: Vec2) {
         let c = self.sheet.make(vec2(q.x * self.step.x, q.y * self.step.y));
@@ -990,14 +1266,14 @@ fn close_ends(sheet: &mut Sheet, loops: &mut Vec<Loop>) -> Result<(), Tangled> {
             }
             _ => sheet.steps(y).0,
         };
-        let mut row = sheet.row(0.0, y, (TAU / step).ceil().max(3.0) as usize);
+        let mut row = sheet.row(0.0, y, (TAU / step).ceil().max(3.0) as usize)?;
         if above {
             sheet.rows(Some(&row), None)?;
             row.reverse();
         } else if sheet.doubly_curved() {
             sheet.rows(None, Some(&row))?;
         } else {
-            sheet.tip(&row, vec2(0.0, end), false);
+            sheet.tip(&row, vec2(0.0, end), false)?;
         }
         made.push(row);
     }
@@ -1026,8 +1302,12 @@ fn grid(
         hi = vec2(hi.x.max(p.x), hi.y.max(p.y));
     }
     let size = hi - lo;
-    if !(size.x * size.y < 1e8 && size.x > 0.0 && size.y > 0.0) {
+    if !(size.x > 0.0 && size.y > 0.0) {
         return Err(Tangled);
+    }
+    // Every cell takes memory, also those beside the face.
+    if size.x * size.y >= 1e8 {
+        return Err(sheet.part.refuse());
     }
     let (nx, ny) = (size.x.ceil() as usize, size.y.ceil() as usize);
     let cell = vec2(size.x / nx as f64, size.y / ny as f64);
@@ -1070,6 +1350,20 @@ fn grid(
         for x in 0..nx {
             sum += wind[y * (nx + 1) + x];
             keep[y * nx + x] &= sum == 1;
+        }
+    }
+    // All cells of a row are the same. Where they are not close enough to the
+    // surface, the room is left for the triangles that are refined.
+    for y in 0..ny {
+        let row = &mut keep[y * nx..(y + 1) * nx];
+        if row.contains(&true) {
+            let at = |y: usize| (lo.y + cell.y * y as f64) * step.y;
+            let gap = sheet.window([at(y), at(y + 1)], cell.x * step.x);
+            if gap <= sheet.limit {
+                sheet.note(gap);
+            } else {
+                row.fill(false);
+            }
         }
     }
     // Cells that touch at a corner only would pinch the hole.

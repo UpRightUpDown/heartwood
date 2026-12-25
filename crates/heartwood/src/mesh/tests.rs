@@ -1,3 +1,4 @@
+use super::height::search;
 use super::*;
 use crate::geom::Curve;
 use crate::intersect::{SurfacePair, intersect_surfaces};
@@ -30,6 +31,7 @@ fn verified(b: &Body, chord: f64) -> (Mesh, usize) {
     let mut again = mesh_serial(&torus(&Frame::WORLD, 3.0, 1.0), &opt(0.1));
     mesh_into(b, &opt(chord), &mut again);
     assert_eq!(m, again, "old contents change the result");
+    assert!(m.deviation <= chord * (1.0 + 1e-9), "{} for {chord}", m.deviation);
     assert_eq!(m.triangles.len(), m.face_of_triangle.len());
     assert_eq!(m.triangles.len(), m.triangle_normals.len());
     let mut edges: BTreeMap<(u32, u32), i32> = BTreeMap::new();
@@ -50,13 +52,8 @@ fn verified(b: &Body, chord: f64) -> (Mesh, usize) {
             }
         }
         let mean = (c[0] + c[1] + c[2]) / 3.0;
-        for a in 0..=6 {
-            for b in 0..=6 - a {
-                let p = c[0] + (c[1] - c[0]) * (a as f64 / 6.0) + (c[2] - c[0]) * (b as f64 / 6.0);
-                let d = f.surface.dist(p).abs();
-                assert!(d <= chord * (1.0 + 1e-5) + 1e-9, "{d} off {:?}", f.surface);
-            }
-        }
+        let d = search(c, 0.9 * m.deviation, |p| f.surface.dist(p).abs());
+        assert!(d <= m.deviation * (1.0 + 1e-9) + 1e-12, "{d} off {:?}", f.surface);
         let n = (c[1] - c[0]).cross(c[2] - c[0]);
         let long = (0..3)
             .map(|k| c[k].dist(c[(k + 1) % 3]))
@@ -544,11 +541,39 @@ fn patch_area(s: &Surface, u: [f64; 2], v: [f64; 2]) -> f64 {
     }
 }
 
+/// Length of the open boundary of a mesh.
+fn rim(m: &Mesh) -> f64 {
+    let mut edges: BTreeMap<(u32, u32), f64> = BTreeMap::new();
+    for (i, t) in m.triangles.iter().enumerate() {
+        let c = m.corners(i);
+        for k in 0..3 {
+            let (a, b) = (t[k], t[(k + 1) % 3]);
+            if edges.remove(&(b, a)).is_none() {
+                edges.insert((a, b), c[k].dist(c[(k + 1) % 3]));
+            }
+        }
+    }
+    edges.values().sum()
+}
+
 #[test]
 fn windows_in_every_curved_surface() {
     // FUZZ and SEED in the environment give longer runs than the default.
     let env = |name: &str, or: u64| std::env::var(name).map_or(or, |n| n.parse().unwrap());
-    let mut seed = env("SEED", 77);
+    windows(env("SEED", 77), env("FUZZ", 36) as usize, 0..4);
+}
+
+#[test]
+fn windows_that_were_further_off_than_the_chord() {
+    // Triangles inside a torus were judged by four points each, and one of
+    // these was 1.02 times the chord height away.
+    windows(1051, 144, 3..4);
+    // Strips on a cylinder that are narrower than the chord height.
+    windows(1083, 144, 0..1);
+}
+
+/// Checks faces with random rectangular windows, on some of the surfaces.
+fn windows(mut seed: u64, cases: usize, surfaces_to_check: std::ops::Range<usize>) {
     let mut noise = move || {
         seed ^= seed << 13;
         seed ^= seed >> 7;
@@ -567,7 +592,7 @@ fn windows_in_every_curved_surface() {
         },
     ];
     for (k, s) in surfaces.iter().enumerate() {
-        for case in 0..env("FUZZ", 36) as usize {
+        for case in 0..cases {
             let mut b = Body::new();
             // The rectangle that is cut into cells, one window in each.
             let torus = k == 3;
@@ -623,13 +648,21 @@ fn windows_in_every_curved_surface() {
                     _ => 4.0 * PI * PI * 4.0 * 1.2,
                 } - area;
             }
+            if !surfaces_to_check.contains(&k) {
+                continue;
+            }
             b.add_face(Face::new(s.clone(), sense, loops));
             let chord = [0.05, 0.01, 0.002][case % 3];
             let (m, _) = verified(&b, chord);
-            let err = (m.area() - area).abs() / area;
+            // The straight edges cut off slivers of the face that are as wide as
+            // the chord height, and are two thirds of that on average. The rest
+            // is flatter than the surface. With radii of at least one that takes
+            // less than the chord height away from every unit of area.
+            let most = chord * (0.67 * rim(&m) + area);
+            let err = (m.area() - area).abs();
             assert!(
-                err < 6.0 * chord,
-                "{s:?} case {case}: area {} not {area}",
+                err < most,
+                "{s:?} case {case}: area {} not {area}, more than {most} off",
                 m.area()
             );
         }
@@ -759,6 +792,73 @@ fn a_face_that_crosses_itself_is_reported_and_the_mesh_stays_closed() {
     assert_eq!(m.bad_faces.len(), 2);
     assert!(m.is_closed());
     assert!((m.volume() - (16.0 - PI)).abs() < 0.1);
+}
+
+/// A cut from the outline of a face to a hole ends at the closest corner of each. The
+/// step there comes from the boundary and can be longer than the others.
+#[test]
+fn cuts_to_a_hole_are_as_close_to_the_surface_as_all_edges() {
+    let ring = torus(&Frame::from_zx(vec3(-0.2, 1.0, -0.04), vec3(-0.625, 0.166, -0.339), Vec3::Y), 1.658, 0.816);
+    let rod = cylinder(&Frame::from_zx(vec3(-0.483, 1.106, 0.873), vec3(1.65, 0.778, 0.664), -Vec3::X), 1.653, 1.0);
+    let ball = sphere(&Frame::WORLD, 1.0);
+    let hole = cylinder(&Frame::from_zx(vec3(0.3, 0.2, -2.0), vec3(0.1, 0.2, 1.0), Vec3::X), 0.3, 4.0);
+    for (a, b) in [(&ring, &rod), (&ball, &hole)] {
+        let b = crate::boolean::subtract(a, b).unwrap();
+        for k in 0..60 {
+            let chord = 0.02 * crate::math::powi(0.87, k);
+            let m = mesh(&b, &opt(chord));
+            assert!(m.bad_faces.is_empty() && m.deviation <= chord * (1.0 + 1e-9), "{} for {chord}", m.deviation / chord);
+        }
+    }
+}
+
+/// Bodies with every kind of face, exact and in free form.
+fn all_kinds() -> Vec<(&'static str, Body)> {
+    let f = tilted();
+    let exact = [
+        ("sphere", sphere(&f, 1.5)),
+        ("torus", torus(&f, 3.0, 1.0)),
+        ("cylinder", cylinder(&f, 1.2, 2.5)),
+        ("cone", cone(&f, 1.5, 0.0, 2.0)),
+        ("frustum", cone(&f, 1.5, 0.7, 2.0)),
+        ("plate", plate(2, 1.0).0),
+    ];
+    let free = |(n, b): &(&'static str, Body)| (*n, crate::convert::to_nurbs(b).unwrap());
+    let free: Vec<_> = exact.iter().map(free).collect();
+    exact.into_iter().chain(free).collect()
+}
+
+#[test]
+fn a_mesh_with_too_many_points_is_an_error() {
+    for (name, b) in all_kinds() {
+        let m = mesh(&b, &opt(0.001));
+        let n = m.positions.len();
+        assert_eq!(mesh_within(&b, &opt(0.001), n / 2), Err(TooManyPoints), "{name}");
+        assert!(mesh_within(&b, &opt(0.001), 2 * n) == Ok(m), "{name}: the limit changes the mesh");
+    }
+}
+
+#[test]
+fn a_chord_that_is_far_too_small_is_reported() {
+    for (name, b) in all_kinds() {
+        for chord in [1e-9, 1e-14, 1e-300] {
+            // Steps around a circle are at least 1e-4. Where that is too much for
+            // the chord height the face is reported.
+            let got = mesh_within(&b, &opt(chord), 20_000);
+            let ok = got.as_ref().is_ok_and(|m| m.bad_faces.is_empty());
+            assert!(!ok, "{name} at {chord:e}: {} points", got.unwrap().positions.len());
+        }
+    }
+}
+
+#[test]
+fn a_mesh_that_is_missing_does_not_look_right() {
+    let b = torus(&tilted(), 3.0, 1.0);
+    let mut m = mesh(&b, &opt(0.1));
+    assert!(run(&b, &opt(1e-9), false, 1000, &mut m).is_err());
+    let m = Mesh::missing(&b);
+    assert_eq!(m.bad_faces.len(), 1);
+    assert_eq!((m.triangles.len(), m.deviation), (0, f64::INFINITY));
 }
 
 #[test]

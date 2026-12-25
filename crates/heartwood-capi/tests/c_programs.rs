@@ -42,4 +42,7 @@ fn c_programs_work() {
 
     let api = root().join("tests/api.c");
     print!("{}", start(cc.build(&api, &import, &dir, true)));
+
+    let owning = root().join("tests/owning.cpp");
+    print!("{}", start(cc.build(&owning, &import, &dir, true)));
 }

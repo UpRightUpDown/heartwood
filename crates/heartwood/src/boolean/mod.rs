@@ -25,6 +25,7 @@
 mod arrange;
 mod inside;
 mod label;
+mod loose;
 pub(crate) mod plane;
 mod sew;
 mod split;
@@ -32,7 +33,7 @@ mod split;
 use crate::bvh::{Bvh, Index};
 use crate::math::Aabb;
 use crate::par::join;
-use crate::topo::{Body, FaceId, check};
+use crate::topo::{Body, EdgeId, FaceId, check};
 use std::cell::Cell;
 use std::fmt;
 
@@ -98,6 +99,9 @@ pub enum BooleanError {
     Undecided,
     /// The kept fragments do not close up along an edge.
     Open,
+    /// This edge would have to reach so far that it touches an edge or a vertex that
+    /// it does not meet.
+    TooWide(Input, EdgeId),
     /// Corners lie in a row, each within the tolerance of the next but not of all, so
     /// it is not clear which of them are one.
     Crowded,
@@ -116,6 +120,9 @@ impl fmt::Display for BooleanError {
             }
             BooleanError::Labels(of, id) => {
                 write!(f, "contradictory evidence about face {} of {of}", id.0)
+            }
+            BooleanError::TooWide(of, id) => {
+                write!(f, "edge {} of {of} would be so wide that it touches another one", id.0)
             }
             BooleanError::Surfaces => write!(f, "could not work out where two surfaces meet"),
             BooleanError::Undecided => write!(f, "could not tell inside from outside for a part"),
@@ -136,6 +143,7 @@ impl BooleanError {
             BooleanError::Trace(of, id) => BooleanError::Trace(of.other(), id),
             BooleanError::Regions(of, id) => BooleanError::Regions(of.other(), id),
             BooleanError::Labels(of, id) => BooleanError::Labels(of.other(), id),
+            BooleanError::TooWide(of, id) => BooleanError::TooWide(of.other(), id),
             e => e,
         }
     }

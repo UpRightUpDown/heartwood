@@ -5,7 +5,6 @@
 
 use super::Mesh;
 use std::borrow::Borrow;
-use std::collections::HashMap;
 use std::io::{Error, ErrorKind, Result, Write};
 
 /// The unit normal of a triangle, or zero when it has no area.
@@ -114,53 +113,40 @@ pub fn glb<M: Borrow<Mesh>>(meshes: &[M], w: &mut impl Write) -> Result<()> {
     let (mut views, mut accessors, mut prims) = (Vec::new(), Vec::new(), Vec::new());
     for m in meshes.iter().map(M::borrow).filter(|m| !m.triangles.is_empty()) {
         // A glTF vertex has one normal, so points on edges are repeated.
-        let mut seen: HashMap<(u32, u32), u32> = HashMap::with_capacity(m.positions.len() * 2);
-        let mut verts: Vec<(u32, u32)> = Vec::new();
-        let mut index: Vec<u32> = Vec::with_capacity(m.triangles.len() * 3);
-        for (t, n) in m.triangles.iter().zip(&m.triangle_normals) {
-            for k in 0..3 {
-                let key = (t[k], n[k]);
-                index.push(*seen.entry(key).or_insert_with(|| {
-                    verts.push(key);
-                    verts.len() as u32 - 1
-                }));
-            }
-        }
-        let point = |v: &(u32, u32)| m.positions[v.0 as usize].map(|x| x as f32);
+        let v = m.vertices();
+        let points = v.all.iter().map(|v| m.positions[v.point as usize].map(|x| x as f32));
         let (mut lo, mut hi) = ([f32::INFINITY; 3], [f32::NEG_INFINITY; 3]);
-        for p in verts.iter().map(point) {
+        for p in points.clone() {
             for k in 0..3 {
                 lo[k] = lo[k].min(p[k]);
                 hi[k] = hi[k].max(p[k]);
             }
         }
         let a = accessors.len();
-        let n = verts.len();
-        let mut view = |bytes: &mut dyn Iterator<Item = [u8; 4]>, target: u32| {
+        let n = v.all.len();
+        bin.reserve(24 * n + 12 * v.indices.len());
+        let mut view = |threes: &mut dyn Iterator<Item = [[u8; 4]; 3]>, target: u32| {
             let from = bin.len();
-            bin.extend(bytes.flatten());
+            threes.for_each(|x| bin.extend_from_slice(x.as_flattened()));
             views.push(format!(
                 r#"{{"buffer":0,"byteOffset":{from},"byteLength":{},"target":{target}}}"#,
                 bin.len() - from
             ));
             views.len() - 1
         };
-        let v = view(
-            &mut verts.iter().flat_map(point).map(f32::to_le_bytes),
-            34962,
-        );
+        let at = view(&mut points.map(|p| p.map(f32::to_le_bytes)), 34962);
         accessors.push(format!(
-            r#"{{"bufferView":{v},"componentType":5126,"count":{n},"type":"VEC3","min":{lo:?},"max":{hi:?}}}"#
+            r#"{{"bufferView":{at},"componentType":5126,"count":{n},"type":"VEC3","min":{lo:?},"max":{hi:?}}}"#
         ));
-        let normals = verts.iter().flat_map(|v| m.normals[v.1 as usize]);
-        let v = view(&mut normals.map(f32::to_le_bytes), 34962);
+        let normals = v.all.iter().map(|v| m.normals[v.normal as usize]);
+        let at = view(&mut normals.map(|n| n.map(f32::to_le_bytes)), 34962);
         accessors.push(format!(
-            r#"{{"bufferView":{v},"componentType":5126,"count":{n},"type":"VEC3"}}"#
+            r#"{{"bufferView":{at},"componentType":5126,"count":{n},"type":"VEC3"}}"#
         ));
-        let v = view(&mut index.iter().map(|i| i.to_le_bytes()), 34963);
+        let at = view(&mut v.indices.iter().map(|t| t.map(u32::to_le_bytes)), 34963);
         accessors.push(format!(
-            r#"{{"bufferView":{v},"componentType":5125,"count":{},"type":"SCALAR"}}"#,
-            index.len()
+            r#"{{"bufferView":{at},"componentType":5125,"count":{},"type":"SCALAR"}}"#,
+            3 * v.indices.len()
         ));
         prims.push(format!(
             r#"{{"attributes":{{"POSITION":{a},"NORMAL":{}}},"indices":{}}}"#,

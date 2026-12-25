@@ -14,7 +14,7 @@ use crate::part21::{Entity, Result};
 use crate::shells::{faces_outward, has_material};
 use crate::trail::params;
 use crate::verify::verify;
-use heartwood::Body;
+use heartwood::{Body, TOL};
 use heartwood::audit::audit_body;
 use heartwood::geom::nurbs::{NurbsCurve, NurbsError, NurbsSurface};
 use heartwood::geom::{Curve, Surface};
@@ -135,6 +135,8 @@ pub struct EdgeIn {
     pub t1: f64,
     /// Vertices in the direction of the curve. `NONE` twice for a ring.
     pub v: [u32; 2],
+    /// How far it is from its faces at the places that were looked at, once that is known.
+    pub off: Option<f64>,
 }
 
 /// Which edges are closed and have a vertex that nothing else needs.
@@ -163,6 +165,8 @@ struct Table {
     call: u32,
     vertices: Vec<(u32, VertId)>,
     edges: Vec<(u32, EdgeId)>,
+    /// The geometry of each edge, and how far it is from the faces of the call.
+    geoms: Vec<(u32, Option<EdgeGeom>, f64)>,
 }
 
 pub struct Solid<'g, 'f, 'a> {
@@ -475,6 +479,7 @@ impl Solid<'_, '_, '_> {
             t0: 0.0,
             t1: p.dist(q),
             v: [key.0, key.1],
+            off: None,
         });
         self.straight.insert(key, edge);
         Ok(Use {
@@ -544,6 +549,7 @@ impl Solid<'_, '_, '_> {
             t0: 0.0,
             t1: 0.0,
             v: [a, b],
+            off: None,
         };
         let (curve, t0, t1, same) = if let Curve::Nurbs(c) = &curve {
             let (p, q) = if along { (p, q) } else { (q, p) };
@@ -602,6 +608,7 @@ impl Solid<'_, '_, '_> {
                 t0,
                 t1,
                 v,
+                off: None,
             },
             same,
         ))
@@ -690,6 +697,7 @@ impl Solid<'_, '_, '_> {
                 t0,
                 t1,
                 v: [a, b],
+                off: None,
             }));
         }
         self.parts.insert(edge, out.clone());
@@ -1062,7 +1070,7 @@ impl Solid<'_, '_, '_> {
         // themselves. Only the whole solid shows whether something is wrong.
         if let Some(&id) = odd.first()
             && (self.faces.len() > MAX_AUDIT
-                || verify(&body, self.off).is_err()
+                || verify(&body).is_err()
                 || audit_body(&body).is_err())
         {
             let m = "the loops of this face and its normal contradict each other";
@@ -1070,6 +1078,7 @@ impl Solid<'_, '_, '_> {
             return Err(self.error(at, ErrorKind::Topology, m).entity(id));
         }
         self.judge(e, &body, doubt)?;
+        self.off = body.edges().map(|(_, e)| e.geom.gap).fold(self.off, f64::max);
         Ok(body)
     }
 
@@ -1227,6 +1236,13 @@ impl Solid<'_, '_, '_> {
         self.expand(&mut f.loops);
         let seam = self.remove_seams(&mut f.loops);
         let at = self.geo.get(f.id)?;
+        // One pair of uses makes a seam. Where a loop has nothing but more uses of such
+        // edges, it bounds nothing, and nobody can say what the face is.
+        let gone = |u: &Use| matches!(self.edges[u.edge as usize].shape, Shape::Gone);
+        if f.loops.iter().any(|l| l.iter().all(gone)) {
+            let m = "the boundary of this face uses its seams more than twice";
+            return Err(self.error(at, ErrorKind::Topology, m));
+        }
         let patch = match f.surface {
             SurfaceIn::Exact { surface, same } => {
                 self.faces.push(FaceIn {
@@ -1619,6 +1635,7 @@ impl Solid<'_, '_, '_> {
             self.off = self.off.max(new.off);
             let e = &mut self.edges[i];
             (e.shape, e.t0, e.t1, e.v) = (Shape::Exact(new.curve), new.t0, new.t1, v);
+            e.off = Some(new.off);
         }
         Ok(())
     }
@@ -1666,6 +1683,32 @@ impl Solid<'_, '_, '_> {
         f.surface = cone_side(f.surface.clone(), far.1);
     }
 
+    /// The curve of an edge, before anything is known of its faces.
+    fn geom(&self, edge: u32) -> Option<EdgeGeom> {
+        let e = &self.edges[edge as usize];
+        let Shape::Exact(curve) = &e.shape else {
+            return None;
+        };
+        Some(match curve {
+            // The box of a whole circle needs no angles.
+            Curve::Circle { f, r } if e.v[0] == NONE => {
+                let reach = |x: f64, y: f64| r * (x * x + y * y).sqrt();
+                let h = Vec3::new(reach(f.x.x, f.y.x), reach(f.x.y, f.y.y), reach(f.x.z, f.y.z));
+                let bbox = Aabb::from_points([f.o - h, f.o + h]);
+                EdgeGeom {
+                    curve: curve.clone(),
+                    t0: e.t0,
+                    t1: e.t1,
+                    gap: 0.0,
+                    bbox,
+                }
+            }
+            _ => EdgeGeom::new(curve.clone(), e.t0, e.t1),
+        })
+    }
+
+    /// The solid that some faces bound. A file gives its numbers to so many digits,
+    /// and that alone moves faces off their edges, so each edge says how far it is off.
     fn body(&self, faces: &[FaceIn]) -> Body {
         let mut b = Body::new();
         let mut table = self.table.borrow_mut();
@@ -1673,9 +1716,31 @@ impl Solid<'_, '_, '_> {
         let call = table.call;
         table.vertices.resize(self.vertices.len(), (0, VertId::NONE));
         table.edges.resize(self.edges.len(), (0, EdgeId::NONE));
+        table.geoms.resize(self.edges.len(), (0, None, 0.0));
         let Table {
-            vertices, edges, ..
+            vertices,
+            edges,
+            geoms,
+            ..
         } = &mut *table;
+        for f in faces {
+            for u in f.loops.iter().flatten() {
+                let slot = &mut geoms[u.edge as usize];
+                if slot.0 != call {
+                    *slot = (call, self.geom(u.edge), 0.0);
+                }
+                if let Some(g) = &slot.1 {
+                    // What is known comes from a few places. That tells whether there is
+                    // a gap, but it can be a little wider between them.
+                    let known = self.edges[u.edge as usize].off;
+                    let off = match known {
+                        Some(off) if off <= 0.1 * TOL => off,
+                        _ => g.off(&f.surface).max(known.unwrap_or(0.0)),
+                    };
+                    slot.2 = slot.2.max(off);
+                }
+            }
+        }
         for f in faces {
             let mut loops = Vec::with_capacity(f.loops.len());
             for l in &f.loops {
@@ -1683,11 +1748,13 @@ impl Solid<'_, '_, '_> {
                 for u in l {
                     let slot = &mut edges[u.edge as usize];
                     if slot.0 != call {
-                        let e = &self.edges[u.edge as usize];
-                        let Shape::Exact(curve) = &e.shape else {
+                        let (_, geom, off) = &mut geoms[u.edge as usize];
+                        let Some(g) = geom.take() else {
                             continue;
                         };
-                        let v = e.v.map(|v| {
+                        // Less than a tenth of the tolerance is as good as nothing.
+                        let gap = if *off > 0.1 * TOL { 1.01 * *off } else { 0.0 };
+                        let v = self.edges[u.edge as usize].v.map(|v| {
                             if v == NONE {
                                 return VertId::NONE;
                             }
@@ -1700,26 +1767,7 @@ impl Solid<'_, '_, '_> {
                             }
                             slot.1
                         });
-                        let g = match curve {
-                            // The box of a whole circle needs no angles.
-                            Curve::Circle { f, r } if e.v[0] == NONE => {
-                                let reach = |x: f64, y: f64| r * (x * x + y * y).sqrt();
-                                let h = Vec3::new(
-                                    reach(f.x.x, f.y.x),
-                                    reach(f.x.y, f.y.y),
-                                    reach(f.x.z, f.y.z),
-                                );
-                                let bbox = Aabb::from_points([f.o - h, f.o + h]);
-                                EdgeGeom {
-                                    curve: curve.clone(),
-                                    t0: e.t0,
-                                    t1: e.t1,
-                                    bbox,
-                                }
-                            }
-                            _ => EdgeGeom::new(curve.clone(), e.t0, e.t1),
-                        };
-                        *slot = (call, b.add_edge(Arc::new(g), v));
+                        *slot = (call, b.add_edge(Arc::new(g.with_gap(gap)), v));
                     }
                     fins.push(Fin {
                         edge: slot.1,
