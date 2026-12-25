@@ -1,7 +1,6 @@
 //! Files with few decimals. Other systems write six to eight of them, so an edge misses the
 //! pole of its surface by a little, and two surfaces that nearly touch cross elsewhere.
 
-#[allow(dead_code)]
 mod common;
 
 use common::Rng;

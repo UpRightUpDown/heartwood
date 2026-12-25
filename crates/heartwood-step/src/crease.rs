@@ -361,7 +361,7 @@ impl Solid<'_, '_, '_> {
                 let mut sides = range.clone().map(off).filter(|&y| y != 0.0);
                 if starts
                     && let Some(y) = sides.next()
-                    && sides.last().is_some_and(|x| crosses(x, y))
+                    && sides.next_back().is_some_and(|x| crosses(x, y))
                 {
                     let (s, mut uv) = t.at[0];
                     let Shape::Exact(c) = &self.edges[u.edge as usize].shape else {

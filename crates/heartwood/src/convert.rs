@@ -81,27 +81,6 @@ pub fn to_nurbs_where(b: &Body, pick: impl Fn(FaceId) -> bool) -> Result<Body, C
     Ok(out)
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::boolean::intersect;
-    use crate::mass::volume;
-    use crate::math::{Frame, vec::vec3};
-    use crate::primitives::{cylinder, sphere};
-
-    /// The rod goes through both poles of the ball, and through none of the second one.
-    #[test]
-    fn edges_may_pass_over_the_poles_of_a_ball() {
-        let w = Frame::WORLD;
-        for x in [0.7, 0.75] {
-            let rod = cylinder(&w.at(vec3(x, 0.0, -9.0)), 0.7, 18.0);
-            let b = intersect(&sphere(&w, 2.0), &rod).unwrap();
-            let (got, want) = (volume(&to_nurbs(&b).unwrap()), volume(&b));
-            assert!((got - want).abs() < 1e-9 * want, "{got} instead of {want}");
-        }
-    }
-}
-
 /// The curve of an edge, for the curves that have such a form.
 fn curve(g: &EdgeGeom) -> Option<NurbsCurve> {
     let (a, b) = (g.t0, g.t1);
@@ -152,4 +131,25 @@ fn surface(s: &Surface, near: &Aabb, id: FaceId) -> Result<(Surface, bool), Conv
     let frame = new.frame();
     let same = s.normal(frame.o).dot(frame.z) > 0.0;
     Ok((new, same))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::boolean::intersect;
+    use crate::mass::volume;
+    use crate::math::{Frame, vec::vec3};
+    use crate::primitives::{cylinder, sphere};
+
+    /// The rod goes through both poles of the ball, and through none of the second one.
+    #[test]
+    fn edges_may_pass_over_the_poles_of_a_ball() {
+        let w = Frame::WORLD;
+        for x in [0.7, 0.75] {
+            let rod = cylinder(&w.at(vec3(x, 0.0, -9.0)), 0.7, 18.0);
+            let b = intersect(&sphere(&w, 2.0), &rod).unwrap();
+            let (got, want) = (volume(&to_nurbs(&b).unwrap()), volume(&b));
+            assert!((got - want).abs() < 1e-9 * want, "{got} instead of {want}");
+        }
+    }
 }
