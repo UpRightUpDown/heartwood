@@ -1,0 +1,174 @@
+//! What a body keeps, what an edit clears, and what moving and joining bodies keeps.
+
+#[path = "common/lists.rs"]
+mod lists;
+
+use heartwood::geom::{Curve, Surface};
+use heartwood::mass::mass;
+use heartwood::math::{Aabb, Frame, Point, Transform, Vec3, sin_cos, vec::vec3};
+use heartwood::primitives::{block, cone, cylinder, sphere, torus};
+use heartwood::query::{Side, contains};
+use heartwood::topo::{Body, EdgeGeom, FaceId, VertId, check};
+use lists::Lists;
+use std::f64::consts::PI;
+
+const W: Frame = Frame::WORLD;
+
+#[test]
+fn moving_and_joining_keep_tags_and_tolerances() {
+    let mut l = Lists::of(&block(&W, Vec3::splat(2.0)));
+    l.verts[5].1 = 1e-6;
+    let plain = l.body();
+    let mut b = Body::new();
+    plain.vertices().for_each(|(_, v)| _ = b.add_vertex_tol(v.p, v.tol));
+    plain.edges().for_each(|(_, e)| _ = b.add_edge(e.geom.clone(), e.v));
+    for (id, f) in plain.faces() {
+        b.add_face(f.clone().with_tag(70 + id.0 as u64));
+    }
+    let tags = |b: &Body| b.faces().map(|(_, f)| f.tag).collect::<Vec<_>>();
+    let want: Vec<u64> = (70..76).collect();
+    let large = b.transformed(&Transform::scale(Vec3::ZERO, 10.0));
+    assert_eq!(tags(&large), want);
+    assert!((large.vertex(VertId(5)).tol - 1e-5).abs() < 1e-20);
+    let mut two = sphere(&W.at(Vec3::splat(9.0)), 1.0);
+    two.append(&b);
+    assert_eq!(tags(&two)[1..], want);
+    assert_eq!(two.vertex(VertId(5)).tol, 1e-6);
+    assert_eq!(two.shells().iter().map(|s| s.len()).collect::<Vec<_>>(), [1, 6]);
+}
+
+#[test]
+fn edges_and_vertices_go_when_nobody_uses_them() {
+    let mut b = block(&W, Vec3::splat(1.0));
+    for f in 0..6 {
+        assert!(b.remove_face(FaceId(f)).is_some());
+        assert!(b.remove_face(FaceId(f)).is_none());
+    }
+    assert!(b.is_empty() && b.is_closed() && b.bbox().is_empty());
+    let (edges, verts): (Vec<_>, Vec<_>) =
+        (b.edges().map(|e| e.0).collect(), b.vertices().map(|v| v.0).collect());
+    edges[1..].iter().for_each(|&e| b.remove_edge(e));
+    assert_eq!(b.edge_count(), 1);
+    verts.iter().for_each(|&v| b.remove_vertex(v));
+    assert_eq!(b.vertex_count(), 2, "the ends of the edge that is left");
+    b.remove_edge(edges[0]);
+    verts.iter().for_each(|&v| b.remove_vertex(v));
+    assert_eq!((b.edge_count(), b.vertex_count()), (0, 0));
+}
+
+/// What was worked out for one version may not show in the next one.
+#[test]
+fn an_edit_clears_what_was_worked_out() {
+    let small = block(&W, Vec3::splat(1.0));
+    let mut b = small.clone();
+    let p = vec3(5.5, 0.5, 0.5);
+    for _ in 0..200 {
+        assert_eq!(contains(&b, p, 1e-9), Side::Out);
+    }
+    assert!(b.bbox().max.x == 1.0 && b.is_closed() && (mass(&b).volume - 1.0).abs() < 1e-14);
+    b.append(&block(&W.at(Vec3::X * 5.0), Vec3::splat(1.0)));
+    assert_eq!(contains(&b, p, 1e-9), Side::In);
+    assert_eq!(b.bbox().max.x, 6.0);
+    assert!((mass(&b).volume - 2.0).abs() < 1e-14);
+    b.remove_face(FaceId(7));
+    assert!(!b.is_closed() && mass(&b).volume.is_nan() && mass(&b).area > 10.9);
+    assert_eq!(contains(&b, p, 1e-9), Side::Out, "an open body has no inside");
+    assert_eq!(small.bbox().max.x, 1.0);
+    // In a chunk of its own nothing else changes either.
+    let mut many = Body::new();
+    for i in 0..40 {
+        many.append(&block(&W.at(Vec3::X * (2.0 * i as f64)), Vec3::splat(1.0)));
+    }
+    assert!((mass(&many).volume - 40.0).abs() < 1e-10 && many.bbox().max.x == 79.0);
+    for f in 0..6 {
+        many.remove_face(FaceId(39 * 6 + f));
+    }
+    assert!((mass(&many).volume - 39.0).abs() < 1e-10 && many.bbox().max.x == 77.0);
+}
+
+fn near(a: Point, b: Point) -> bool {
+    a.dist(b) < 1e-9
+}
+
+/// The box of a face holds the far points of its surface that are in the face, and not
+/// those of the rest of the surface.
+#[test]
+fn boxes_of_round_faces() {
+    let f = Frame::from_z(vec3(1.0, 2.0, 3.0), vec3(1.0, 2.0, 2.0));
+    // A disc with this normal and radius reaches so far along the axes.
+    let disc = |r: f64| {
+        let n = f.z;
+        vec3((1.0 - n.x * n.x).sqrt(), (1.0 - n.y * n.y).sqrt(), (1.0 - n.z * n.z).sqrt()) * r
+    };
+    let one = Vec3::splat(1.0);
+    let ends = |a: Point, r: f64, b: Point, s: f64| {
+        let (x, y) = (disc(r), disc(s));
+        Aabb { min: (a - x).min(b - y), max: (a + x).max(b + y) }
+    };
+    let top = f.o + f.z * 4.0;
+    for (body, want) in [
+        (cylinder(&f, 2.0, 4.0), ends(f.o, 2.0, top, 2.0)),
+        (cone(&f, 2.0, 0.5, 4.0), ends(f.o, 2.0, top, 0.5)),
+        (cone(&f, 2.0, 0.0, 4.0), ends(f.o, 2.0, top, 0.0)),
+        (sphere(&f, 2.0), Aabb { min: f.o - one * 2.0, max: f.o + one * 2.0 }),
+        (torus(&f, 3.0, 1.0), Aabb { min: f.o - disc(3.0) - one, max: f.o + disc(3.0) + one }),
+    ] {
+        let got = body.bbox();
+        assert!(near(got.min, want.min) && near(got.max, want.max), "{got:?} {want:?}");
+    }
+    // A ball without its top.
+    let low = heartwood::boolean::subtract(
+        &sphere(&W, 2.0),
+        &block(&W.at(vec3(-3.0, -3.0, 1.0)), Vec3::splat(6.0)),
+    );
+    let got = low.unwrap().bbox();
+    assert!(near(got.min, one * -2.0) && near(got.max, vec3(2.0, 2.0, 1.0)), "{got:?}");
+}
+
+/// The closest point of a piece of a curve against 20,000 points of it.
+#[test]
+fn closest_points_of_pieces_of_curves() {
+    let f = Frame::from_zx(vec3(0.3, 0.1, -0.2), vec3(0.2, 0.1, 1.0), vec3(1.0, 0.4, 0.0));
+    let curves = [
+        (Curve::Circle { f, r: 2.0 }, 0.3, 1.9),
+        (Curve::Circle { f, r: 2.0 }, 0.3, 5.9),
+        (Curve::Ellipse { f, a: 3.0, b: 1.0 }, 0.2, 3.3),
+        (Curve::Ellipse { f, a: 3.0, b: 1.0 }, 2.0, 7.5),
+        (Curve::Hyperbola { f, a: 1.0, b: 0.7 }, -1.0, 2.0),
+        (Curve::Parabola { f, focal: 0.3 }, -2.0, 1.0),
+        (Curve::line(f.o, f.o + f.x), -1.0, 2.0),
+    ];
+    for (c, t0, t1) in curves {
+        let g = EdgeGeom::new(c, t0, t1);
+        let n = 20_000;
+        let all: Vec<Point> =
+            (0..=n).map(|i| g.curve.eval(t0 + (t1 - t0) * i as f64 / n as f64)).collect();
+        for i in 0..60 {
+            let (s, c) = sin_cos(i as f64 * 0.7);
+            let p = f.to_world(vec3(4.0 * c, 3.0 * s, 0.2) * (0.05 + i as f64 / 40.0));
+            let (t, d) = g.nearest(p);
+            assert!((t0..=t1).contains(&t) && (g.curve.eval(t).dist(p) - d).abs() < 1e-14);
+            let least = all.iter().map(|q| q.dist(p)).fold(f64::INFINITY, f64::min);
+            assert!(d <= least + 1e-12, "{:?} from {p:?}: {d} at {t}, but {least}", g.curve);
+        }
+    }
+}
+
+/// A mirror turns loops around, and the body stays a solid of the same size.
+#[test]
+fn mirrored_bodies_are_solids() {
+    let part = heartwood::boolean::subtract(
+        &block(&W, vec3(4.0, 3.0, 2.0)),
+        &cone(&W.at(vec3(1.0, 1.0, -1.0)), 0.3, 0.9, 4.0),
+    )
+    .unwrap();
+    let volume = 24.0 - PI * 2.0 / 3.0 * (0.45 * 0.45 + 0.45 * 0.75 + 0.75 * 0.75);
+    let t = Transform::mirror(vec3(0.0, 1.0, 0.0), vec3(1.0, 2.0, 0.3));
+    for b in [part.clone(), part.transformed(&t), part.transformed(&t).transformed(&t)] {
+        check(&b, 1e-9).unwrap();
+        assert!((mass(&b).volume - volume).abs() < 1e-12);
+    }
+    let wall = part.transformed(&t);
+    let cones = wall.faces().filter(|f| matches!(f.1.surface, Surface::Cone { .. }));
+    assert_eq!(cones.map(|f| f.1.sense).collect::<Vec<_>>(), [false]);
+}
