@@ -526,6 +526,10 @@ fn watch_panics() {
     }));
 }
 
+// UNFINISHED: seed 5274465 still gives a wrong body, so it is not in the list yet.
+// Rounding edges 31, 44 and 45 leaves face 8 with an outline that crosses itself,
+// where the arc 57 meets the line 60. `audit_body` finds it, the guard does not.
+
 /// Seeds that once gave a wrong body. A plain run does them as well.
 const ONCE_WRONG: [u64; 43] = [
     1810, 7378, 8887, 11750, 12470, 14932, 24531, 25180, 35290, 36467, 1210075, 1400528, 1402188,
