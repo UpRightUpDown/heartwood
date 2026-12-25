@@ -324,7 +324,7 @@ pub extern "C" fn hw_transform(
 const SKEW: f64 = 1e-6;
 
 /// Takes a matrix apart that turns, mirrors, scales evenly and shifts.
-fn similarity(m: [[f64; 4]; 3]) -> Answer<Transform> {
+pub(crate) fn similarity(m: [[f64; 4]; 3]) -> Answer<Transform> {
     let col = |j: usize| HwVec3 { x: m[0][j], y: m[1][j], z: m[2][j] };
     let t = point(col(3), "the shift of the transform")?;
     let mut c = [Vec3::ZERO; 3];

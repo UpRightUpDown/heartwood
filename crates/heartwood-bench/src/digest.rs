@@ -12,6 +12,7 @@ use heartwood::mesh::{MeshOptions, mesh};
 use heartwood::relate::{distance, section};
 use heartwood::save::Writer;
 use heartwood::topo::Body;
+use heartwood::view::{Options, View, draw, svg};
 use heartwood_step::WriteOptions;
 use kernel_bench::{Cases, Error, Out, folder};
 use std::collections::BTreeMap;
@@ -56,6 +57,14 @@ impl Digest {
         self.text("meshes", name, mesh(&b, &MeshOptions { chord: 1e-3 * size, angle: 0.5 }));
         let cut = section(&b, b.bbox().center(), vec3(0.2, 0.3, 1.0));
         self.text("sections", name, cut.map(|s| s.area()));
+        for (side, view) in [("iso", View::ISO), ("top", View::TOP)] {
+            let drawing = draw(&[b.clone().into()], &view, &Options::default());
+            let lines = drawing.map(|d| {
+                let ends = |l: &heartwood::view::Line| (l.visible, l.from, l.t0, l.t1);
+                (d.lines.iter().map(ends).collect::<Vec<_>>(), svg(&d))
+            });
+            self.text("drawings", &format!("{name} {side}"), lines);
+        }
         let mut out = Vec::new();
         let opt = WriteOptions { time: Some("2026-01-01T00:00:00".into()), ..Default::default() };
         let done = heartwood_step::write(&[&b], &opt, &mut out);

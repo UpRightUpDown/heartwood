@@ -49,6 +49,10 @@ Two surfaces can also touch along a line without crossing, like a rod that lies 
 
 What makes it honest is the labels. A cut edge says on which side each of its neighbours lies, and most parts have several cut edges. So most labels are worked out more than once. If two answers differ, something was measured wrongly. The kernel then tries again with a tolerance that is ten times larger, ten times smaller and a hundred times larger, and after that it returns an error. It does not repair the result.
 
+## Drawings
+
+A drawing shows a body as lines in a plane, each cut into visible and hidden parts. The module [`view`](../crates/heartwood/src/view/mod.rs) finds where curved faces turn away from the viewer, with formulas for simple surfaces and a proven search on free-form ones. Then it counts the faces in front of each line once, and carries this number along the line from crossing to crossing. A second count at the far end has to agree, otherwise the drawing is refused. [Note 19](research/19-drawings.md) has the reasons.
+
 ## Speed
 
 - Faces far from the cut are never visited. The cost of a cut follows the size of the cut.

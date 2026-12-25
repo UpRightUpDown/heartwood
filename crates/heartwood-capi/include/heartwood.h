@@ -87,6 +87,7 @@ typedef struct HwVersions HwVersions;
 typedef struct HwGroup HwGroup;
 typedef struct HwSection HwSection;
 typedef struct HwReport HwReport;
+typedef struct HwPicture HwPicture;
 
 /* ------------------------------------------------------------------ results */
 
@@ -120,6 +121,8 @@ typedef int32_t HwStatus;
 #define HW_ERROR_DAMAGED 13
 /* A distance, a clash, a section or a split could not be worked out. */
 #define HW_ERROR_RELATE 14
+/* A picture with visible and hidden lines was refused. */
+#define HW_ERROR_VIEW 15
 
 /* HW_ABI_VERSION of the library, to compare with that of the header. */
 HW_API uint32_t hw_abi_version(void);
@@ -706,6 +709,71 @@ HW_API HwStatus hw_section_profile(const HwSection *section, HwProfile **out);
  * `above` the part on its side. Either can be empty or have several lumps. */
 HW_API HwStatus hw_split(const HwBody *body, const HwAxis *plane, HwBody **below,
                          HwBody **above);
+
+/* ----------------------------------------------------------------- pictures */
+
+/* Bodies as lines in a plane, seen from far away, each line visible or hidden as a
+ * whole. The lines are exact. Where several fall onto each other, one of them stands
+ * for all: a visible one before a hidden one, then a sharp edge before an outline and
+ * an outline before a smooth edge, then the one that is closest to the viewer. */
+typedef struct HwViewOptions {
+    /* Where the viewer looks, from the viewer to the bodies. */
+    HwVec3 direction;
+    /* What is upwards in the picture. When it lies along the direction, another
+     * axis takes its place. */
+    HwVec3 up;
+    /* How far points and straight lines in hw_picture_points and in files may be from
+     * a curve. */
+    double tolerance;
+    /* 1 leaves out hidden lines. */
+    int32_t no_hidden;
+    /* 1 leaves out edges where faces go on smoothly. */
+    int32_t no_smooth;
+} HwViewOptions;
+/* `places` has a transform for each body, as for hw_transform, or is NULL when each
+ * body stays where it is. Many places of one body cost no copies of it. Without
+ * options the picture is seen from above, from the front and from the right side at
+ * once, with a tolerance of 0.01 and all lines. Refused when it is not certain what is
+ * visible, and when a body is not closed. Bodies that reach into each other are drawn
+ * without the curve in which they meet. */
+HW_API HwStatus hw_draw(const HwBody *const *bodies, const HwTransform *places, size_t count,
+                        const HwViewOptions *options, HwPicture **out);
+
+/* What a line shows. */
+#define HW_SHARP 0
+/* Where a curved face turns away from the viewer. */
+#define HW_OUTLINE 1
+#define HW_SMOOTH 2
+typedef struct HwPictureLine {
+    /* HW_LINE, HW_CIRCLE, HW_ELLIPSE, HW_NURBS_CURVE, or HW_INTERSECTION for any
+     * other curve. hw_picture_points gives points of all of them. */
+    int32_t shape;
+    /* HW_SHARP, HW_OUTLINE or HW_SMOOTH. */
+    int32_t kind;
+    int32_t visible;
+    /* The number of the body in the array, and its edge or, for an outline, its face. */
+    uint32_t body;
+    /* HW_EDGE or HW_FACE. */
+    int32_t on;
+    uint32_t id;
+    /* In the picture x runs to the right and y upwards. A point of space has the
+     * products with these two directions as its place. */
+    HwVec2 start, end;
+    /* For circles and ellipses, and otherwise 0. `tilt` is the angle of the longer
+     * axis. The line begins at `angle`, counted from this axis against the clock, and
+     * turns by `turn`, which is below 0 when it runs with the clock. */
+    HwVec2 center;
+    double radius, minor_radius, tilt, angle, turn;
+} HwPictureLine;
+HW_API HwStatus hw_picture_lines(const HwPicture *picture, HwPictureLine *out, size_t capacity,
+                                 size_t *count);
+/* A chain of points along line `index`, ends included. */
+HW_API HwStatus hw_picture_points(const HwPicture *picture, size_t index, HwVec2 *points,
+                                  size_t capacity, size_t *count);
+#define HW_PICTURE_SVG 0
+#define HW_PICTURE_DXF 1
+/* The picture as a file. */
+HW_API HwStatus hw_picture_bytes(const HwPicture *picture, int32_t format, HwBytes **out);
 
 /* -------------------------------------------------------------------- files */
 

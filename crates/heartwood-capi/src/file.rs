@@ -20,7 +20,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 pub struct BytesObject(Vec<u8>);
 
 impl BytesObject {
-    fn new(mut v: Vec<u8>) -> BytesObject {
+    pub(crate) fn new(mut v: Vec<u8>) -> BytesObject {
         v.push(0);
         BytesObject(v)
     }
