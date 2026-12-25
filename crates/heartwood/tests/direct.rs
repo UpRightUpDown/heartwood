@@ -11,6 +11,7 @@
 use heartwood::audit::{AuditFailure, Rng, audit_body, winding};
 use heartwood::boolean::{subtract, union};
 use heartwood::direct::*;
+use heartwood::geom::Surface;
 use heartwood::mass;
 use heartwood::math::vec::{vec2, vec3};
 use heartwood::math::{Aabb, Frame, Point, Transform, Vec3};
@@ -620,6 +621,24 @@ fn same_surfaces(a: &Body, b: &Body) -> bool {
     a.faces().all(|(_, g)| on(a, g) == on(b, g))
 }
 
+/// Whether the edges of two bodies lie between the same surfaces.
+fn same_edges(a: &Body, b: &Body) -> bool {
+    let sides = |b: &Body, e: &Edge| [0, 1].map(|i| b.face(e.uses[i].face).surface.clone());
+    let between = |b: &Body, [f, g]: &[Surface; 2]| {
+        let pairs = b.edges().map(|(_, e)| sides(b, e));
+        pairs
+            .filter(|[h, k]| {
+                (same_carrier(f, h) && same_carrier(g, k))
+                    || (same_carrier(f, k) && same_carrier(g, h))
+            })
+            .count()
+    };
+    a.edges().all(|(_, e)| {
+        let s = sides(a, e);
+        between(a, &s) == between(b, &s)
+    })
+}
+
 /// Moves one side of one of two shapes that a part is made of. Building the
 /// part from the other shape gives the same body, unless something comes to
 /// light that the faces of the part do not show. Then the two mostly differ in
@@ -680,9 +699,188 @@ fn try_shape(seed: u64, tally: &mut Tally) {
     }
 }
 
+/// What an offset does to one of the shapes of a part.
+enum Offset {
+    Shape(Shape),
+    /// Nothing is left of the shape.
+    Gone,
+    /// Too little is left to build a sound body from.
+    Unclear,
+}
+
+impl Shape {
+    /// The shape with each side moved outwards by its own distance.
+    fn with_sides_moved(&self, by: &[f64]) -> Offset {
+        let axes = [Vec3::X, Vec3::Y, Vec3::Z];
+        let out = match self.clone() {
+            Shape::Block { mut p, mut size } => {
+                for i in 0..3 {
+                    size[i] += by[i] + by[i + 3];
+                    p -= axes[i] * by[i + 3];
+                }
+                Shape::Block { p, size }
+            }
+            Shape::Round { mut p, axis, mut r, mut h } => {
+                let slope = (r[1] - r[0]) / h;
+                let wall = by[2] * (1.0 + slope * slope).sqrt();
+                r = [r[0] - slope * by[0] + wall, r[1] + slope * by[1] + wall];
+                h += by[0] + by[1];
+                p -= axes[axis] * by[0];
+                // What lies beyond the tip of a cone is not part of it.
+                if h > 0.0 && r[0].min(r[1]) < 0.0 && r[0].max(r[1]) > 0.0 {
+                    let rest = r[0].max(r[1]) / slope.abs();
+                    if r[0] < 0.0 {
+                        p += axes[axis] * (h - rest);
+                    }
+                    r = r.map(|r| r.max(0.0));
+                    h = rest;
+                }
+                Shape::Round { p, axis, r, h }
+            }
+        };
+        let least = match &out {
+            Shape::Block { size, .. } => size.iter().copied().fold(f64::MAX, f64::min),
+            Shape::Round { r, h, .. } => h.min(r[0].max(r[1])),
+        };
+        match least {
+            x if x > 1e-3 => Offset::Shape(out),
+            x if x < 0.0 => Offset::Gone,
+            _ => Offset::Unclear,
+        }
+    }
+
+    /// Which sides the faces of a body show, in the order of
+    /// [`with_side_moved`](Shape::with_side_moved).
+    fn sides_seen(&self, adds: bool, b: &Body, r: &mut Dice) -> Vec<bool> {
+        let own = self.body();
+        let count = if matches!(self, Shape::Block { .. }) { 6 } else { 3 };
+        let side = |i: usize| {
+            let moved = self.with_side_moved(i, 0.5).unwrap().body();
+            let stays = |f: &Face| moved.faces().any(|(_, g)| same_carrier(&f.surface, &g.surface));
+            own.faces().find(|(_, f)| !stays(f)).map(|(id, _)| id)
+        };
+        // Random points of the side, because a part of it can be hidden.
+        let mut shows = |id: FaceId| {
+            let (f, room) = (own.face(id), own.face_bbox(id));
+            let on = |b: &Body, p: Point| match contains(b, p, 1e-6) {
+                Side::On(g) => Some(b.face(g).normal(p)),
+                _ => None,
+            };
+            (0..300).any(|_| {
+                let p = f.surface.closest(random_point(r, &room));
+                match (on(&own, p), on(b, p)) {
+                    (Some(m), Some(n)) => {
+                        (m.dot(n) - if adds { 1.0 } else { -1.0 }).abs() < 1e-6
+                            && m.dot(f.normal(p)) > 0.999
+                    }
+                    _ => false,
+                }
+            })
+        };
+        (0..count).map(|i| side(i).is_some_and(&mut shows)).collect()
+    }
+}
+
+/// Whether each side of a box around one shape is on the same side of those of
+/// the others in both lists.
+fn same_order(a: &[Shape], b: &[Shape]) -> bool {
+    let sides = |list: &[Shape]| -> Vec<[f64; 3]> {
+        let boxes = list.iter().map(|s| s.body().bbox());
+        boxes.flat_map(|b| [b.min, b.max]).map(|p| [p.x, p.y, p.z]).collect()
+    };
+    let (a, b) = (sides(a), sides(b));
+    let above = |x: &[[f64; 3]], i: usize, j: usize| [0, 1, 2].map(|k| x[i][k] > x[j][k]);
+    (0..a.len()).all(|i| (0..i).all(|j| above(&a, i, j) == above(&b, i, j)))
+}
+
+/// Offsets a part, and builds it once more from its shapes with their sides
+/// moved. Sides that no face of the part shows do not move with it, and nothing
+/// says where they should be. Several places are tried for these.
+///
+/// The bodies can still differ, because a side that is seen in part moves as a
+/// whole. When it passes the side of another shape, a piece that had been cut
+/// away comes back. Such an offset is compared with the distances from the part
+/// instead. The same goes for a corner of four faces that comes apart: the small
+/// piece between their surfaces is left out of moved shapes, but it is farther
+/// from the outside than the faces moved. When no side passes another one and
+/// both bodies have edges between the same surfaces, they have to be the same.
+fn try_offset(seed: u64, tally: &mut Tally) {
+    let mut r = Dice(Rng::new(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ 0x0FF5));
+    let mut shapes = vec![(Shape::random(&mut r, None), true)];
+    let bb = shapes[0].0.body().bbox();
+    for _ in 0..1 + r.below(3) {
+        shapes.push((Shape::random(&mut r, Some(&bb)), r.below(3) == 0));
+    }
+    let Some(b) = assembled(&shapes).filter(|b| b.shells().len() == 1) else { return };
+    if std::env::var_os("DIRECT_SHOW").is_some() {
+        println!("SHOW {shapes:?}");
+        show(&b);
+    }
+    let seen: Vec<_> = shapes.iter().map(|(s, adds)| s.sides_seen(*adds, &b, &mut r)).collect();
+    for most in [6.0, 6.0, 2.0, 0.5] {
+        let d = r.in_range(-most, most);
+        let what = format!("seed {seed}, offset by {d}");
+        let Ok(c) = tally.run("offset of shapes", seed, || offset_body(&b, d)) else { continue };
+        if std::env::var_os("DIRECT_SHOW").is_some() {
+            println!("SHOW {what}");
+            show(&c);
+        }
+        sound(&c, &what);
+        let v = mass::volume(&c);
+        let far = d.abs();
+        let rest = [4.0 * far + 1.0, far, 2.0 * far, 1.3 * far]
+            .into_iter()
+            .flat_map(|cut| [0.0, far, 3.0 * far].map(|joined| (cut, joined)));
+        // The body from moved shapes for each choice, where there is one.
+        let built = rest.filter_map(|(cut, joined)| {
+            let mut list = Vec::new();
+            for ((s, adds), seen) in shapes.iter().zip(&seen) {
+                // A shape that shows nowhere is no part of the body.
+                if !seen.contains(&true) {
+                    continue;
+                }
+                let (by, hidden) = if *adds { (d, -joined) } else { (-d, cut) };
+                let by: Vec<f64> = seen.iter().map(|&x| if x { by } else { hidden }).collect();
+                match s.with_sides_moved(&by) {
+                    Offset::Shape(s) => list.push((s, *adds)),
+                    Offset::Gone => {}
+                    Offset::Unclear => return None,
+                }
+            }
+            let first = list.iter().position(|x| x.1)?;
+            let moved: Vec<Shape> = list.iter().map(|x| x.0.clone()).collect();
+            Some((assembled(&list[first..])?, moved))
+        });
+        let mut nearest: Option<(f64, Body, Vec<Shape>)> = None;
+        for (want, moved) in built {
+            let gap = (mass::volume(&want) - v).abs();
+            if nearest.as_ref().is_none_or(|n| gap < n.0) {
+                nearest = Some((gap, want, moved));
+            }
+            if gap < 1e-9 * (1.0 + v) {
+                break;
+            }
+        }
+        let Some((gap, want, moved)) = nearest else { continue };
+        let same = gap < 1e-9 * (1.0 + v);
+        *tally.done.entry(if same { "as built" } else { "not as built" }).or_default() += 1;
+        if !same {
+            let alike =
+                tight(&want) == tight(&c) && same_surfaces(&want, &c) && same_edges(&want, &c);
+            let shown = shapes.iter().zip(&seen).filter(|x| x.1.contains(&true));
+            let old: Vec<Shape> = shown.map(|x| x.0.0.clone()).collect();
+            let passed = old.len() != moved.len() || !same_order(&old, &moved);
+            assert!(passed || !alike, "{what}: volume {v}, not {}", mass::volume(&want));
+            offset_is_right(&b, &c, d, &mut r, &what);
+            if std::env::var_os("DIRECT_VERBOSE").is_some() {
+                println!("OTHER {what}: volume {v}, not {}", mass::volume(&want));
+            }
+        }
+    }
+}
+
 /// Prints a body, for looking into a single seed.
 fn show(b: &Body) {
-    use heartwood::geom::Surface;
     let v = |p: Vec3| format!("({:.3} {:.3} {:.3})", p.x, p.y, p.z);
     for (id, f) in b.faces() {
         let g = f.surface.frame();
@@ -717,10 +915,10 @@ fn first_axis(b: &Body, up: Vec3) -> Vec3 {
 }
 
 /// Parts that once went wrong. They are tried every time.
-const HARD: [u64; 41] = [
+const HARD: [u64; 42] = [
     676, 995, 1023, 1043, 1161, 1576, 1966, 1977, 2402, 2647, 2718, 3066, 3276, 4293, 4625, 5060,
     6079, 6189, 7598, 8883, 9528, 9785, 11393, 20529, 22270, 24480, 27976, 28233, 29641, 30488,
-    45276, 56393, 56799, 63338, 64974, 65347, 69338, 69462, 76043, 77406, 92250,
+    45276, 56393, 56799, 63338, 64974, 65347, 69338, 69462, 76043, 77406, 92250, 110077,
 ];
 
 #[test]
@@ -737,7 +935,15 @@ fn a_side_of_a_shape_moves_as_if_built_that_way() {
     );
 }
 
-fn try_all(hard: &[u64], one: fn(u64, &mut Tally)) {
+#[test]
+fn an_offset_is_the_same_as_building_from_moved_shapes() {
+    let tally = try_all(&[], try_offset);
+    let [same, other] = ["as built", "not as built"].map(|k| tally.done.get(k).unwrap_or(&0));
+    assert!(*same > 20 * other, "{same} offsets are as built and {other} are not");
+}
+
+/// Runs all seeds and says what came of them.
+fn try_all(hard: &[u64], one: fn(u64, &mut Tally)) -> Tally {
     let get =
         |name: &str, or: u64| std::env::var(name).ok().and_then(|s| s.parse().ok()).unwrap_or(or);
     let (first, n) = (get("DIRECT_FIRST", 0), get("DIRECT_SEEDS", 150));
@@ -779,4 +985,5 @@ fn try_all(hard: &[u64], one: fn(u64, &mut Tally)) {
     failed.sort();
     failed.iter().take(40).for_each(|f| println!("FAIL {f}"));
     assert!(failed.is_empty(), "{} of {} parts failed", failed.len(), seeds.len());
+    tally
 }
