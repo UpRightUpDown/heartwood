@@ -553,11 +553,21 @@ fn wavy_slabs_are_not_closer_anywhere() {
     }
 }
 
-/// The outlines close, lie in the plane and on the faces that they name.
+/// The outlines close, lie in the plane and on the faces that they name, and have the
+/// solid on their left.
 fn sound_section(b: &Body, s: &Section) {
     let f = &s.frame;
     assert!(s.outlines.first().is_none_or(|l| !l.hole));
     for l in &s.outlines {
+        let round = l.curves.iter().flat_map(|c| {
+            let (g, ends) = (&c.geom, if c.fwd { [0.0, 1.0] } else { [1.0, 0.0] });
+            let at = move |k: i32| ends[0] + (ends[1] - ends[0]) * f64::from(k) / 60.0;
+            (0..60).map(move |k| g.curve.eval(g.t0 + (g.t1 - g.t0) * at(k)) - f.o)
+        });
+        let round: Vec<Vec3> = round.collect();
+        let next = round.iter().cycle().skip(1);
+        let area: f64 = round.iter().zip(next).map(|(p, q)| 0.5 * p.cross(*q).dot(f.z)).sum();
+        assert!(l.hole == (area < 0.0) || area.abs() < 1e-3, "hole {} {area}", l.hole);
         for (i, c) in l.curves.iter().enumerate() {
             let next = &l.curves[(i + 1) % l.curves.len()];
             assert!(c.ends()[1].dist(next.ends()[0]) < 2e-7, "{l:?}");
@@ -654,6 +664,27 @@ fn sections_of_simple_solids_have_known_areas_and_curves() {
         let s = cut(&spike, Vec3::ZERO, steep);
         near(&s, 2.0 / 3.0 * 2.0 * (0.25f64 + 1.0).sqrt());
         assert!(matches!(s.profile(), Err(RelateError::Curve(_))));
+    }
+}
+
+/// The box around a loop is not always a tight one, so with a thin wall the hole can have
+/// the larger box.
+#[test]
+fn holes_of_thin_rings_are_told_from_their_outlines() {
+    for wall in [0.1, 0.01, 1e-3] {
+        let inner = to_nurbs(&sphere(&Frame::WORLD, 5.0 - wall)).unwrap();
+        let ball = subtract(&sphere(&Frame::WORLD, 5.0), &inner).unwrap();
+        let tube = torus(&Frame::WORLD, 5.0, 1.0);
+        let tube = subtract(&tube, &torus(&Frame::WORLD, 5.0, 1.0 - wall)).unwrap();
+        for x in [0.3, 2.0, 4.3] {
+            // Up to the inner radius of the tube, which is 4, the plane cuts it twice.
+            for (b, rings) in [(&ball, 1), (&tube, if x < 4.0 { 2 } else { 1 })] {
+                let s = section(b, vec3(x, 0.0, 0.0), vec3(1.0, 0.13, 0.2)).unwrap();
+                sound_section(b, &s);
+                assert_eq!(s.outlines.iter().filter(|l| l.hole).count(), rings);
+                assert_eq!(s.outlines.len(), 2 * rings);
+            }
+        }
     }
 }
 

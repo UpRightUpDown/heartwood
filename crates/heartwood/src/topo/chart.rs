@@ -645,6 +645,16 @@ fn join(c: Coords, segs: &mut [Seg], i: usize, j: usize) {
     }
 }
 
+/// What a loop has below it.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum Under {
+    /// The outside of the face. On a plane the loop is an outer boundary.
+    Nothing,
+    /// The inside, so the loop is a hole. The next loop further down is on the same
+    /// region, if there is one.
+    Face(Option<u32>),
+}
+
 impl Chart {
     /// A chart from loops that were laid out on this very surface.
     pub fn from_loops(surface: Surface, sense: bool, loops: LoopCharts) -> Chart {
@@ -1128,21 +1138,28 @@ impl Chart {
             if n >= 8 && self.index.fins >= 24 && !self.closed_columns() {
                 self.make_tree();
             }
-            for (i, l) in self.loops.iter().enumerate() {
-                // Any column that crosses the loop will do. The middle of its
-                // widest segment is the furthest from doubtful cases.
-                let widest = l.segs.iter().max_by(|x, y| x.da.abs().total_cmp(&y.da.abs()));
-                let Some(a) = widest.map(|s| s.a0 + 0.4871 * s.da) else { continue };
-                let hits = self.column_below(a, i as u32);
-                let Some(k) = hits.iter().position(|h| h.lp == i as u32) else { continue };
-                if self.inside_above(hits[k].up, false) {
-                    continue;
+            for i in 0..n {
+                if let Some(Under::Face(next)) = self.under(i) {
+                    union(i as u32, next.unwrap_or(n as u32));
                 }
-                union(i as u32, if k > 0 { hits[k - 1].lp } else { n as u32 });
             }
         }
         let groups = (0..n as u32).map(|i| find(&mut up, i)).collect();
         (groups, find(&mut up, n as u32))
+    }
+
+    /// What is right below a loop, on a surface that does not close in `b`.
+    pub(crate) fn under(&self, i: usize) -> Option<Under> {
+        // Any column that crosses the loop will do. The middle of its widest segment is
+        // the furthest from doubtful cases.
+        let widest = self.loops[i].segs.iter().max_by(|x, y| x.da.abs().total_cmp(&y.da.abs()))?;
+        let hits = self.column_below(widest.a0 + 0.4871 * widest.da, i as u32);
+        let k = hits.iter().position(|h| h.lp == i as u32)?;
+        Some(if self.inside_above(hits[k].up, false) {
+            Under::Nothing
+        } else {
+            Under::Face(k.checked_sub(1).map(|k| hits[k].lp))
+        })
     }
 
     /// Links the loops of a torus face that bound one region.
