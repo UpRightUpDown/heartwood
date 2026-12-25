@@ -36,16 +36,22 @@ fn surface(h: &mut Hand, degrees: [usize; 2], rows: &[Vec<[f64; 3]>], knots: [&s
 }
 
 /// A tube around the outline of a drop, which has a corner at (0, 3) and is smooth and
-/// flat at the other end. The reader cuts it at the corner and once more, at (0, 0). There
-/// a round peg of radius 0.3 and length 1 stands on it. The triangle in the drop has the
-/// area 12, and each round side adds 2/3 of a triangle of 3/2.
-fn drop(turned: bool, ring: bool, pose: Option<Transform>) -> String {
+/// flat at the other end. The reader cuts it at the corner and once more, at (0, 0). Round
+/// pegs of radius 0.3 and length 1 stand there, at these places in x and z. The triangle in
+/// the drop has the area 12, and each round side adds 2/3 of a triangle of 3/2.
+fn drop(
+    turned: bool,
+    ring: bool,
+    height: f64,
+    pegs: &[[f64; 2]],
+    pose: Option<Transform>,
+) -> String {
     let mut h = Hand::placed(pose);
     let mut profile =
         vec![[0.0, 3.0], [-5.0, 0.0], [-4.0, 0.0], [0.0, 0.0], [4.0, 0.0], [5.0, 0.0], [0.0, 3.0]];
     let knots = "(3,2,2,3),(0.,1.,5.,6.),.UNSPECIFIED.";
     let mut rims = Vec::new();
-    for z in [0.0, 2.0] {
+    for z in [0.0, height] {
         let v = h.vertex([0.0, 3.0, z]);
         let p: Vec<_> = profile.iter().map(|p| [p[0], p[1], z]).collect();
         let c = h.spline("B_SPLINE_CURVE_WITH_KNOTS", 2, &p, &format!(",{knots}"));
@@ -54,29 +60,33 @@ fn drop(turned: bool, ring: bool, pose: Option<Transform>) -> String {
     if turned {
         profile.reverse();
     }
-    let rows: Vec<_> = profile.iter().map(|p| vec![[p[0], p[1], 0.0], [p[0], p[1], 2.0]]).collect();
+    let rows: Vec<_> =
+        profile.iter().map(|p| vec![[p[0], p[1], 0.0], [p[0], p[1], height]]).collect();
     let wall = surface(&mut h, [2, 1], &rows, ["3,2,2,3 0.,1.,5.,6.", "2,2 0.,1."]);
-    // Circles that run around -y or y.
     let back = [0.0, -1.0, 0.0];
-    let mut round = |y: f64| {
-        let v = h.vertex([0.3, y, 1.0]);
-        let f = h.frame([0.0, y, 1.0], if ring { back } else { Y }, X);
-        let c = h.add(&format!("CIRCLE('',#{f},0.3)"));
-        h.edge(v, v, c)
-    };
-    let (foot, tip) = (round(0.0), round(-1.0));
     let mut faces = Vec::new();
-    let b = [h.bound(&[(rims[0], true)]), h.bound(&[(rims[1], false)]), h.bound(&[(foot, !ring)])];
+    let mut b = vec![h.bound(&[(rims[0], true)]), h.bound(&[(rims[1], false)])];
+    for &[x, z] in pegs {
+        // Circles that run around -y or y.
+        let mut round = |y: f64| {
+            let v = h.vertex([x + 0.3, y, z]);
+            let f = h.frame([x, y, z], if ring { back } else { Y }, X);
+            let c = h.add(&format!("CIRCLE('',#{f},0.3)"));
+            h.edge(v, v, c)
+        };
+        let (foot, tip) = (round(0.0), round(-1.0));
+        b.push(h.bound(&[(foot, !ring)]));
+        let l = [h.bound(&[(foot, ring)]), h.bound(&[(tip, !ring)])];
+        let f = h.frame([x, 0.0, z], back, X);
+        let side = h.add(&format!("CYLINDRICAL_SURFACE('',#{f},0.3)"));
+        faces.push(h.face(&l, side, true));
+        let (l, p) = (h.bound(&[(tip, ring)]), h.plane([x, -1.0, z], back, X));
+        faces.push(h.face(&[l], p, true));
+    }
     faces.push(h.face(&b, wall, !turned));
-    let b = [h.bound(&[(foot, ring)]), h.bound(&[(tip, !ring)])];
-    let f = h.frame([0.0, 0.0, 1.0], back, X);
-    let side = h.add(&format!("CYLINDRICAL_SURFACE('',#{f},0.3)"));
-    faces.push(h.face(&b, side, true));
-    let (b, p) = (h.bound(&[(tip, ring)]), h.plane([0.0, -1.0, 1.0], back, X));
-    faces.push(h.face(&[b], p, true));
     let (b, p) = (h.bound(&[(rims[0], false)]), h.plane([0.0; 3], DOWN, X));
     faces.push(h.face(&[b], p, true));
-    let (b, p) = (h.bound(&[(rims[1], true)]), h.plane([0.0, 0.0, 2.0], Z, X));
+    let (b, p) = (h.bound(&[(rims[1], true)]), h.plane([0.0, 0.0, height], Z, X));
     faces.push(h.face(&[b], p, true));
     let solid = h.solid(&faces);
     h.text(&[solid])
@@ -86,9 +96,38 @@ fn drop(turned: bool, ring: bool, pose: Option<Transform>) -> String {
 fn a_ring_across_a_cut_is_divided_in_the_right_order() {
     for pose in poses() {
         for (turned, ring) in [(false, false), (false, true), (true, false), (true, true)] {
-            let b = with_volume(&drop(turned, ring, pose), 28.0 + 0.09 * PI);
-            assert_eq!(b.face_count(), 6);
+            // In the middle of the cut, only just across it, and only just beside it.
+            for (x, faces) in [(0.0, 6), (0.28, 6), (-0.28, 6), (0.299, 6), (0.302, 6), (-0.4, 6)] {
+                let b = with_volume(&drop(turned, ring, 2.0, &[[x, 1.0]], pose), 28.0 + 0.09 * PI);
+                assert_eq!(b.face_count(), faces, "{x}");
+            }
         }
+    }
+}
+
+/// So many pegs that the outline of the wall is looked at in pieces.
+#[test]
+fn a_cut_goes_on_between_many_rings() {
+    let mut s = 1u64;
+    let mut random = || {
+        s = s.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        (s >> 40) as f64 / (1u64 << 24) as f64
+    };
+    for round in 0..8 {
+        let mut pegs: Vec<[f64; 2]> = Vec::new();
+        for _ in 0..400 {
+            let p = [2.4 * (random() - 0.5), 0.5 + 19.0 * random()];
+            if pegs.iter().all(|q| (p[0] - q[0]).hypot(p[1] - q[1]) > 0.62) {
+                pegs.push(p);
+            }
+        }
+        let n = pegs.len() as f64;
+        assert!(n > 20.0);
+        let b = with_volume(
+            &drop(round % 2 == 0, round % 4 < 2, 20.0, &pegs, None),
+            280.0 + n * 0.09 * PI,
+        );
+        assert_eq!(b.face_count(), 4 + 2 * pegs.len());
     }
 }
 
@@ -319,6 +358,66 @@ fn creases_in_both_directions_cut_a_face_into_all_of_its_parts() {
                     part(4.0, 2.0, 1.0) + part(2.0, 6.0, 2.0),
                 );
                 assert_eq!((b.face_count(), b.edge_count(), b.vertex_count()), (10, 20, 12));
+            }
+        }
+    }
+}
+
+/// A folded wall from (-1, 0) over (0, -1/2) to (1, 0) with a square hole that stands on
+/// one corner. That corner lies on the fold, so there the panel has a choice of ways.
+fn pointed(turned: bool, side: f64, pose: Option<Transform>) -> String {
+    let mut h = Hand::placed(pose);
+    let mut frame = Frame::default();
+    let at = |x: f64, z: f64| [x, 0.5 * x.abs() - 0.5, z];
+    let behind = |x: f64, z: f64| [x, 1.0, z];
+    let hole = [(0.0, 1.0), (0.4 * side, 0.6), (0.8 * side, 1.0), (0.4 * side, 1.4)];
+    let mut faces = Vec::new();
+    for f in [
+        vec![at(-1.0, 0.0), behind(-1.0, 0.0), behind(1.0, 0.0), at(1.0, 0.0), at(0.0, 0.0)],
+        vec![at(-1.0, 2.0), at(0.0, 2.0), at(1.0, 2.0), behind(1.0, 2.0), behind(-1.0, 2.0)],
+        vec![at(-1.0, 0.0), at(-1.0, 2.0), behind(-1.0, 2.0), behind(-1.0, 0.0)],
+        vec![at(1.0, 0.0), behind(1.0, 0.0), behind(1.0, 2.0), at(1.0, 2.0)],
+    ] {
+        faces.push(frame.flat(&mut h, &f, false));
+    }
+    // The hole runs clockwise seen from the front if its corners run to the right.
+    let mut around = hole.to_vec();
+    if side < 0.0 {
+        around.reverse();
+    }
+    for i in 0..4 {
+        let (p, q) = (around[i], around[(i + 1) % 4]);
+        let f = [at(p.0, p.1), at(q.0, q.1), behind(q.0, q.1), behind(p.0, p.1)];
+        faces.push(frame.flat(&mut h, &f, false));
+    }
+    let back = [behind(-1.0, 0.0), behind(-1.0, 2.0), behind(1.0, 2.0), behind(1.0, 0.0)];
+    let inner: Vec<_> = around.iter().map(|p| behind(p.0, p.1)).collect();
+    faces.push(frame.with_hole(&mut h, &back, &inner, false));
+    let front =
+        [at(-1.0, 0.0), at(0.0, 0.0), at(1.0, 0.0), at(1.0, 2.0), at(0.0, 2.0), at(-1.0, 2.0)];
+    let inner: Vec<_> = around.iter().rev().map(|p| at(p.0, p.1)).collect();
+    let l = [&front[..], &inner[..]].map(|l| {
+        let uses = frame.around(&mut h, l);
+        h.bound(&uses)
+    });
+    let mut rows: Vec<_> = [-1.0, 0.0, 1.0].iter().map(|&x| vec![at(x, 0.0), at(x, 2.0)]).collect();
+    if turned {
+        rows.reverse();
+    }
+    let s = surface(&mut h, [1, 1], &rows, ["2,1,2 0.,1.,2.", "2,2 0.,1."]);
+    faces.push(h.face(&l, s, !turned));
+    let solid = h.solid(&faces);
+    h.text(&[solid])
+}
+
+/// The hole has the area 0.32, and the solid is 1.3 deep in its middle.
+#[test]
+fn a_hole_may_touch_a_crease_with_one_corner() {
+    for pose in poses() {
+        for turned in [false, true] {
+            for side in [1.0, -1.0] {
+                let b = with_volume(&pointed(turned, side, pose), 2.0 * 2.5 - 0.32 * 1.3);
+                assert_eq!(b.face_count(), 11);
             }
         }
     }

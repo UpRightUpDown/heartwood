@@ -90,13 +90,21 @@ fn chords_are_refused_where_the_smallest_step_ends() {
         }
         assert!(!matches!(go(1.01 * least), Err(MeshError::TooFine { .. })), "{name}");
     }
-    // The rim of a cone alone says nothing about one whose edges are no circles.
-    let half = heartwood::boolean::subtract(
-        &cone(&w, 4.0, 1.0, 9.0),
-        &block(&Frame::from_z(vec3(-9.0, -9.0, 4.0), vec3(0.3, 0.0, 1.0)), vec3(40.0, 40.0, 40.0)),
-    )
-    .unwrap();
-    assert!(check(&half, &MeshOptions { chord: 1e-9, angle: 0.5 }).is_err());
+    // A cone between two slanted planes has no round edge, so only its side tells how
+    // large it is.
+    let slant = |z: f64, up: f64| {
+        let f = Frame::from_z(vec3(0.0, 0.0, z), vec3(0.3, 0.0, 1.0) * up);
+        block(&f.at(f.o - f.x * 40.0 - f.y * 40.0), vec3(80.0, 80.0, 80.0))
+    };
+    let mut cut = cone(&w, 6.0, 1.0, 10.0);
+    for tool in [slant(6.0, 1.0), slant(4.0, -1.0)] {
+        cut = heartwood::boolean::subtract(&cut, &tool).unwrap();
+    }
+    assert!(
+        cut.edges().all(|(_, e)| !matches!(e.geom.curve, heartwood::geom::Curve::Circle { .. }))
+    );
+    let got = check(&cut, &MeshOptions { chord: 5e-9, angle: 0.5 });
+    assert!(matches!(got, Err(MeshError::TooFine { .. })), "{got:?}");
     for (angle, ok) in [(1.1e-4, true), (0.9e-4, false), (1e-6, false)] {
         let got = check(&tube, &MeshOptions { chord: 1.0, angle });
         assert_eq!(matches!(got, Err(MeshError::TooFine { .. })), !ok, "{angle}: {got:?}");
@@ -305,4 +313,24 @@ fn a_pipe_stays_a_pipe() {
     let mut got = [0; 7];
     io::Read::read_exact(&mut both, &mut got).unwrap();
     assert_eq!(&got, b"through");
+}
+
+/// The same body again adds next to nothing to a file.
+#[test]
+fn a_version_adds_only_what_is_new() {
+    let path = place("small").join("a.hw");
+    let mut b = cube(Vec3::ZERO, 9.0);
+    for i in 0..9 {
+        let at = Frame::WORLD.at(vec3(1.5 + 3.0 * (i % 3) as f64, 1.5 + 3.0 * (i / 3) as f64, 0.0));
+        b = heartwood::boolean::subtract(&b, &cylinder(&at, 1.0, 9.0)).unwrap();
+    }
+    let mut v = Versions::open(&path).unwrap();
+    let size = || fs::metadata(&path).unwrap().len();
+    v.append(one("a", &b)).unwrap();
+    let first = size();
+    for _ in 0..3 {
+        let before = size();
+        v.append(one("a", &b)).unwrap();
+        assert!(size() - before < 100 && first > 1000, "{} {first}", size() - before);
+    }
 }

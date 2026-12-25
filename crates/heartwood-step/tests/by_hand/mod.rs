@@ -375,3 +375,86 @@ pub fn euler(text: &str) -> i64 {
     let (faces, loops) = (count("=ADVANCED_FACE("), count("=EDGE_LOOP("));
     vertices as i64 - edges as i64 + 2 * faces - loops
 }
+
+/// The largest distance between an edge and its face, over all edges on lines and circles
+/// whose face is on an exact surface. Works from the numbers in the file, in the unit that
+/// it has, with a formula for each surface. The arcs run anticlockwise about their axis.
+pub fn off_faces(text: &str) -> f64 {
+    let all: std::collections::HashMap<&str, &str> = text
+        .lines()
+        .filter(|l| l.starts_with('#'))
+        .map(|l| l.trim_end_matches(';').split_once('=').unwrap())
+        .collect();
+    let ids = |s: &str| -> Vec<&str> {
+        all[s].split(['(', ')', ',']).filter(|x| x.starts_with('#')).collect()
+    };
+    let place = |id: &str| {
+        let l = all[id].split_once(",(").unwrap().1.trim_end_matches("))");
+        let x: Vec<f64> = l.split(',').map(|x| x.parse().unwrap()).collect();
+        vec3(x[0], x[1], x[2])
+    };
+    let sizes = |id: &str| -> Vec<f64> {
+        let l = all[id].split_once('(').unwrap().1.trim_end_matches(')');
+        l.split(',').skip(2).map(|x| x.parse().unwrap()).collect()
+    };
+    // Origin and axes of a placement.
+    let axes = |id: &str| {
+        let f = ids(id);
+        let (o, z, x) = (place(f[0]), place(f[1]).unit(), place(f[2]));
+        let x = (x - z * x.dot(z)).unit();
+        (o, x, z.cross(x), z)
+    };
+    let mut worst = 0.0f64;
+    for face in all.keys().filter(|id| all[**id].starts_with("ADVANCED_FACE(")) {
+        let mut bounds = ids(face);
+        let surface = bounds.pop().unwrap();
+        let kind = all[surface].split('(').next().unwrap();
+        if ![
+            "PLANE",
+            "CYLINDRICAL_SURFACE",
+            "CONICAL_SURFACE",
+            "SPHERICAL_SURFACE",
+            "TOROIDAL_SURFACE",
+        ]
+        .contains(&kind)
+        {
+            continue;
+        }
+        let ((o, _, _, z), s) = (axes(ids(surface)[0]), sizes(surface));
+        let off = |p: heartwood::math::Vec3| {
+            let h = (p - o).dot(z);
+            let r = (p - o - z * h).norm();
+            match kind {
+                "PLANE" => h.abs(),
+                "CYLINDRICAL_SURFACE" => (r - s[0]).abs(),
+                "SPHERICAL_SURFACE" => ((p - o).norm() - s[0]).abs(),
+                "CONICAL_SURFACE" => (r - s[0] - h * s[1].tan()).abs() * s[1].cos(),
+                _ => ((r - s[0]).hypot(h) - s[1]).abs(),
+            }
+        };
+        for u in bounds.iter().flat_map(|b| ids(b)).flat_map(|l| ids(l)) {
+            let e = ids(ids(u)[0]);
+            let [a, b] = [e[0], e[1]].map(|v| place(ids(v)[0]));
+            for k in 0..=8 {
+                let k = k as f64 / 8.0;
+                let p = match all[e[2]].split('(').next().unwrap() {
+                    "LINE" => a + (b - a) * k,
+                    "CIRCLE" => {
+                        let (o, x, y, _) = axes(ids(e[2])[0]);
+                        let angle = |p: heartwood::math::Vec3| (p - o).dot(y).atan2((p - o).dot(x));
+                        let turn = std::f64::consts::TAU;
+                        let (from, way) = (angle(a), (angle(b) - angle(a)).rem_euclid(turn));
+                        let t = from + if e[0] == e[1] { turn } else { way } * k;
+                        let r = sizes(e[2])[0];
+                        worst =
+                            worst.max(((a - o).norm() - r).abs()).max(((b - o).norm() - r).abs());
+                        o + (x * t.cos() + y * t.sin()) * r
+                    }
+                    _ => continue,
+                };
+                worst = worst.max(off(p));
+            }
+        }
+    }
+    worst
+}

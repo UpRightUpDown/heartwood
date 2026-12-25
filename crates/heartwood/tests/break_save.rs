@@ -4,12 +4,14 @@
 
 mod common;
 
-use heartwood::boolean::subtract;
+use heartwood::boolean::{intersect, subtract};
 use heartwood::convert::to_nurbs;
+use heartwood::geom::{Surface, nurbs::NurbsSurface};
 use heartwood::math::{Frame, Transform, Vec3, vec::vec3};
 use heartwood::primitives::*;
 use heartwood::save::{SaveError, Writer, read};
-use heartwood::topo::{Body, EdgeUse, FaceId, check::check};
+use heartwood::sweep::extrude_surface;
+use heartwood::topo::{Body, EdgeUse, Face, FaceId, check::check};
 
 /// The content of a part. Every floating point number is written in full.
 #[derive(Clone, Default)]
@@ -257,15 +259,19 @@ fn lists_are_as_long_as_they_say() {
 struct Coin {
     /// Face and direction of each use of the edge.
     uses: Vec<(u64, bool)>,
-    /// The direction of the edge in the loops of each face.
-    fins: [Vec<bool>; 2],
+    /// The direction of the edge in the loops of each face. There are no more than 32.
+    fins: Vec<Vec<bool>>,
     /// The first free numbers of edges and faces.
     next: [u64; 2],
 }
 
 impl Coin {
     fn new() -> Coin {
-        Coin { uses: vec![(0, true), (1, false)], fins: [vec![true], vec![false]], next: [1, 2] }
+        Coin {
+            uses: vec![(0, true), (1, false)],
+            fins: vec![vec![true], vec![false]],
+            next: [1, 2],
+        }
     }
     fn raw(&self) -> Raw {
         let mut r = circle(&WORLD, 1.0, 0.0, std::f64::consts::TAU);
@@ -274,7 +280,7 @@ impl Coin {
                 .record(FACE)
                 .byte(0)
                 .nums(&WORLD)
-                .byte(1 - sense as u8)
+                .byte((sense == 0) as u8)
                 .whole(0)
                 .whole(fins.len() as u64);
             for &fwd in fins {
@@ -292,8 +298,9 @@ impl Coin {
             r = r.refer(FACES, f, fwd);
         }
         r = r.record(FACES);
-        r.out.extend(3u32.to_le_bytes());
-        r = r.refer(FACE, 0, false).refer(FACE, 1, false);
+        let n = self.fins.len();
+        r.out.extend(((1u64 << n) - 1).to_le_bytes()[..4].iter());
+        r = (0..n as u64).fold(r, |r, i| r.refer(FACE, i, false));
         // No table of vertices, and one chunk for each of the other two.
         r.record(BODY)
             .whole(0)
@@ -330,6 +337,16 @@ fn edges_and_faces_have_to_agree() {
         c.fins[0].push(true);
     });
     bad("the edge names a face that is not there", &|c| c.uses[1] = (2, false));
+    // Each face has the edge as it says, and still there may be no more than 16 of them.
+    let many = |n: u64| {
+        let mut c = good.clone();
+        c.uses = (0..n).map(|i| (i, i % 2 == 0)).collect();
+        c.fins = (0..n).map(|i| vec![i % 2 == 0]).collect();
+        c.next[1] = n;
+        c.body()
+    };
+    many(16).unwrap();
+    assert_eq!(many(17).err(), Some(SaveError::Body(0)));
     // One of the two numbers would be given out again.
     bad("the next face gets the number of an old one", &|c| c.next[1] = 1);
 }
@@ -427,6 +444,39 @@ fn every_number_comes_back() {
     odd.add_vertex_tol(vec3(-0.0, 5e-324, 1.7e308), 3e-5);
     odd.add_vertex(vec3(0.0, -0.0, 0.0));
     list.push(("odd".into(), odd));
+    // A patch with knots inside of it, whose pieces are moved one by one. What comes out
+    // is not to the last bit what the moved points would give.
+    let knots = [0.0, 0.0, 0.0, 0.0, 1.0, 2.0, 3.0, 4.0, 4.0, 4.0, 4.0].to_vec();
+    let at = [0.0, 1.0 / 3.0, 1.0, 2.0, 3.0, 11.0 / 3.0, 4.0];
+    let net = (0..49).map(|k| vec3(at[k % 7], at[k / 7], 0.3 * rng.unit())).collect();
+    let wavy = NurbsSurface::new(3, 3, knots.clone(), knots, net, None).unwrap();
+    let wavy = extrude_surface(&wavy, vec3(0.0, 0.0, -2.0)).unwrap();
+    for i in 0..5 {
+        list.push((format!("wavy {i}"), wavy.transformed(&common::any_move(&mut rng))));
+    }
+    // A quarter of a ball whose poles are at the ends of u.
+    let ball = to_nurbs(&sphere(&Frame::WORLD, 2.0)).unwrap();
+    let ball = ball.faces().next().unwrap().1.surface.free().unwrap().surface().clone();
+    let ((p, q), (n, m)) = (ball.degrees(), ball.counts());
+    let net = (0..n * m).map(|k| ball.control_points()[k / m + k % m * n]).collect();
+    let (ku, kv) = (ball.knots().0.to_vec(), ball.knots().1.to_vec());
+    let turned = NurbsSurface::from_homogeneous(q, p, kv, ku, net).unwrap();
+    let (u, v) = turned.domain();
+    let turned = turned.trimmed(u, (v.0, v.0 + 0.25 * (v.1 - v.0))).unwrap();
+    let mut b = Body::new();
+    b.add_face(Face::new(Surface::nurbs(&turned).unwrap(), false, []));
+    assert!(shown(&b).contains("sideways: true"));
+    list.push(("turned ball".into(), b));
+    // A cylinder that touches a ball from inside. Half of their common curve starts where
+    // they touch and ends where they cross.
+    let ball = sphere(&Frame::WORLD, 2.0);
+    let rod = cylinder(&Frame::WORLD.at(vec3(1.0, 0.0, -3.0)), 1.0, 6.0);
+    let half = block(&Frame::WORLD.at(vec3(-5.0, 0.0, -5.0)), vec3(10.0, 5.0, 10.0));
+    let b = intersect(&intersect(&ball, &half).unwrap(), &rod).unwrap();
+    assert!(
+        shown(&b).contains("touch: [true, false]") || shown(&b).contains("touch: [false, true]")
+    );
+    list.push(("touching".into(), b));
     for (name, b) in &list {
         let c = read(&Writer::new().add(b, name)).unwrap().body(0).unwrap();
         assert!(shown(b) == shown(&c), "{name}");
@@ -464,7 +514,7 @@ fn the_next_number_is_kept() {
     let mut c = read(&Writer::new().add(&b, "")).unwrap().body(0).unwrap();
     let new = |b: &mut Body| {
         let f = b.faces().next().unwrap().1.clone();
-        let plain = heartwood::topo::Face::new(f.surface.clone(), true, []);
+        let plain = Face::new(f.surface.clone(), true, []);
         let v = b.add_vertex(Vec3::ZERO);
         (b.add_face(plain), b.add_line(v, v), v)
     };

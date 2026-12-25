@@ -382,3 +382,35 @@ fn the_time_in_a_file_is_now() {
     let time = t.split("FILE_NAME('Part','").nth(1).unwrap().split('\'').next().unwrap();
     assert!((from..=now()).contains(&seconds(time)), "{time}");
 }
+
+/// A chain of parts, each of which holds the one before it, moved by 1.
+#[test]
+fn parts_may_lie_in_each_other_sixty_four_times() {
+    for (levels, deep) in [(10, false), (64, false), (65, true), (100, true)] {
+        let mut h = Hand::default();
+        let b = brick(&mut h, 1.0);
+        let u = units(&mut h, MM);
+        let (o, x) = (h.frame([0.0; 3], Z, X), h.frame([1.0, 0.0, 0.0], Z, X));
+        let mut last = shape(&mut h, &[b], u);
+        for _ in 0..levels {
+            let map = h.add(&format!("REPRESENTATION_MAP(#{o},#{last})"));
+            let item = h.add(&format!("MAPPED_ITEM('',#{map},#{x})"));
+            last = shape(&mut h, &[item], u);
+        }
+        let import = all(&h);
+        let warned = import.warnings.iter().any(|w| w.message.contains("more than 64 times"));
+        assert_eq!(
+            (warned, import.warnings.len()),
+            (deep, deep as usize),
+            "{levels}: {:?}",
+            import.warnings
+        );
+        if !deep {
+            near(
+                (mass(&import.bodies[0]).volume, mass(&import.bodies[0]).centroid),
+                6.0,
+                vec3(levels as f64 + 0.5, 1.0, 1.5),
+            );
+        }
+    }
+}

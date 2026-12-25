@@ -130,6 +130,17 @@ fn numbers_out_of_range_are_refused_on_both_sides() {
         assert_eq!(object(|o| hw_translate(near, x, 0.0, 0.0, o)).err(), Some(HW_ERROR_ARGUMENT));
         free(near);
     }
+    // Only one end of a long body gets out of reach.
+    for side in [1.0, -1.0] {
+        let long = Frame::WORLD.at(vec3(if side > 0.0 { 0.0 } else { -9e6 }, 0.0, 0.0));
+        let long = body(&primitives::block(&long, vec3(9e6, 1.0, 1.0)));
+        free(object(|o| hw_translate(long, side * 0.9e6, 0.0, 0.0, o)).unwrap());
+        assert_eq!(
+            object(|o| hw_translate(long, side * 1.1e6, 0.0, 0.0, o)).err(),
+            Some(HW_ERROR_ARGUMENT)
+        );
+        free(long);
+    }
     // A body smaller than the tolerance.
     assert_eq!(object(|o| hw_scale(b, none(), 1.1e-7, o)).map(free), Ok(()));
     let small = object(|o| hw_scale(b, none(), 1e-4, o)).unwrap();

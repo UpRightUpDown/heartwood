@@ -736,3 +736,19 @@ fn a_side_with_the_wrong_normal_never_comes_back_inside_out() {
         }
     }
 }
+
+/// Two bars that cross. The file says that one of the round edges runs against its circle,
+/// and then the loops of a face do not go together. The checker of the kernel says so, if
+/// it is asked.
+#[test]
+fn the_checker_looks_at_every_solid_if_it_is_asked() {
+    let t = text(&common::crossed_bars(0.0));
+    let edge = lines(&t, "EDGE_CURVE")[0];
+    let t = t.replace(edge, &edge.replace(".T.", ".F."));
+    let go = |check| {
+        heartwood_step::read_with(t.as_bytes(), &heartwood_step::ReadOptions { check }).unwrap()
+    };
+    let said =
+        |i: &Import| i.warnings.iter().any(|w| w.message.contains("does not pass the check"));
+    assert!(said(&go(true)) && !said(&go(false)));
+}
