@@ -1416,6 +1416,17 @@ fn sphere_face(b: &Body, f: &Face, s: &Surface, about: Point, size: f64, err: &m
     out
 }
 
+/// Whether every edge of a face runs along it a second time the other way. Then nothing
+/// is missing from the surface. It is only cut open, as where another body touches it
+/// along a whole circle. The area between the edges is zero, as it would be for no face.
+fn only_slit(b: &Body, f: &Face) -> bool {
+    let same = |x: crate::topo::Fin, y: crate::topo::Fin| {
+        let (g, h) = (&*b.edge(x.edge).geom, &*b.edge(y.edge).geom);
+        x.fwd != y.fwd && (g.t0, g.t1) == (h.t0, h.t1) && g.curve == h.curve
+    };
+    f.fins().all(|x| f.fins().any(|y| same(x, y)))
+}
+
 fn torus_face(b: &Body, f: &Face, about: Point, size: f64, err: &mut f64) -> Sum {
     let Surface::Torus { f: fr, major, minor } = &f.surface else { unreachable!() };
     let c = fr.dir_to_local(fr.o - about);
@@ -1469,6 +1480,9 @@ fn torus_face(b: &Body, f: &Face, about: Point, size: f64, err: &mut f64) -> Sum
         flat = TAU * TAU;
     } else {
         flat -= ((flat + 1e-13) / (TAU * TAU)).floor() * TAU * TAU;
+        if flat < 1e-9 && only_slit(b, f) {
+            flat = TAU * TAU;
+        }
     }
     add(&mut s, flat * sense, &combine_turn(c.x, c.y, &ring.mean));
     s
@@ -1659,9 +1673,10 @@ fn free_face(b: &Body, f: &Face, s: &Free, about: Point, size: f64, err: &mut f6
             round = false;
         }
     }
-    let (area, bare) = (out[0] * sense, f.loops.is_empty());
-    if (round || twice) && (bare || area < 0.0 || twice) {
+    let area = out[0] * sense;
+    if (round || twice) && (f.loops.is_empty() || area < 0.0 || twice) {
         let whole = sheet(surface, about, u0, u1, (v0, v1));
+        let bare = f.loops.is_empty() || area.abs() < 1e-9 * whole[0] && only_slit(b, f);
         // Without the top pole the area comes out positive, with it negative.
         let n = if bare { 1.0 } else { -((area + 1e-12 * whole[0]) / whole[0]).floor() };
         add(&mut out, sense * n, &whole);

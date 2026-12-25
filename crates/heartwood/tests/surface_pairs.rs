@@ -4,6 +4,7 @@
 
 use heartwood::audit::{Rng, audit_body};
 use heartwood::boolean::{Op, boolean, intersect, subtract, union};
+use heartwood::convert::to_nurbs;
 use heartwood::geom::{Curve, Surface};
 use heartwood::intersect::{SurfacePair, curve_surface, intersect_surfaces};
 use heartwood::mass::{mass, volume};
@@ -954,6 +955,28 @@ fn cones_with_a_common_apex() {
                 for (got, want) in sums {
                     assert!(both > 0.0 && (got - want).abs() < 1e-6, "{one} {two} {lean} {lift}: {got} for {want}");
                 }
+            }
+        }
+    }
+}
+
+/// A ring that touches a sharp edge along a whole circle is cut open there, and nothing
+/// of it is missing. Its area was taken as zero, so the volume was that of a body from
+/// which nothing had been taken.
+#[test]
+fn a_ring_that_touches_an_edge_all_around() {
+    let block = block(&at(-6.0, -6.0, -6.0), vec3(12.0, 12.0, 12.0));
+    let hole = cone(&at(0.0, 0.0, 1.0), 2.0, 1.0, 1.0);
+    let ring = torus(&Frame::WORLD, 2.0, 1.0);
+    for t in [Transform::IDENTITY, Transform::rotate(vec3(1.0, 2.0, 0.5), vec3(0.3, -0.5, 0.8), 0.777)] {
+        let [block, hole, exact] = [&block, &hole, &ring].map(|b| b.transformed(&t));
+        let want = volume(&block) - volume(&hole) - volume(&exact);
+        for ring in [&exact, &to_nurbs(&exact).unwrap()] {
+            for (one, two) in [(&hole, ring), (ring, &hole)] {
+                let cut = subtract(&subtract(&block, one).unwrap(), two).unwrap();
+                check(&cut, 1e-7).unwrap();
+                audit_body(&cut).unwrap();
+                assert!((volume(&cut) - want).abs() < 1e-9, "{} for {want}", volume(&cut));
             }
         }
     }
