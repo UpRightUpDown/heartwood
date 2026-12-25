@@ -280,7 +280,9 @@ fn meshes_on_one_and_on_many_threads() {
         );
         assert_eq!(all.volume(), one.volume());
         let mut again = mesh_serial(&torus(&W, 3.0, 1.0), &opt).unwrap();
-        again.bad_faces.push(FaceId(0));
+        // The mesh from before had a fault in the face that is a round dent here.
+        let dents = b.faces().filter(|f| !f.1.surface.is_plane());
+        again.bad_faces.extend(dents.map(|f| f.0));
         mesh_into(&b, &opt, &mut again).unwrap();
         assert!(again.bad_faces.is_empty());
         assert_eq!((again.positions, again.triangles), (one.positions, one.triangles));
@@ -363,6 +365,18 @@ fn zeros_of_polynomials() {
         }
         assert!((got[0] - a).abs() < 1e-12 && (got[got.len() - 1] - b).abs() < 1e-12);
     }
+    // The search cuts at 0.4871. Among these curves is one that is zero there to the last
+    // bit, and has its other zero elsewhere.
+    const CUT: f64 = 0.4871;
+    let mix = |x: f64, y: f64| x * (1.0 - CUT) + y * CUT;
+    let on_the_cut = (0..4000).find_map(|i| {
+        let first = 1.0 + i as f64 / 1024.0;
+        let last = (1.0 - CUT) * (2.0 * CUT - first * (1.0 - CUT)) / (CUT * CUT);
+        let c = [first, -1.0, last];
+        (last > 0.0 && mix(mix(c[0], c[1]), mix(c[1], c[2])) == 0.0).then_some(c)
+    });
+    let got = roots(&on_the_cut.unwrap());
+    assert!(got.iter().any(|x| (x - CUT).abs() < 1e-15), "{got:?}");
     assert_eq!(roots(&[1.0, 0.5, 2.0]), []);
     assert_eq!(roots(&[1.0, -1.0]), [0.5]);
     assert_eq!(find_root(|x| x * x - 2.0, 0.0, -2.0, 2.0, 2.0), 2f64.sqrt());
