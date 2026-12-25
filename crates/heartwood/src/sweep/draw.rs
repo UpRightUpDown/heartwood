@@ -43,11 +43,11 @@ pub enum Turn {
 #[derive(Clone, Debug)]
 pub struct Draw {
     frame: Frame,
-    segs: Vec<Segment>,
+    pub(super) segs: Vec<Segment>,
     /// First segment of each wire.
     starts: Vec<u32>,
     /// First and current point of the wire that is being drawn.
-    pen: Option<(Vec2, Vec2)>,
+    pub(super) pen: Option<(Vec2, Vec2)>,
     error: Option<ProfileError>,
 }
 
@@ -68,7 +68,7 @@ impl Draw {
     }
 
     /// The number of the segment that is drawn next.
-    fn id(&self) -> SegmentId {
+    pub(super) fn id(&self) -> SegmentId {
         let from = self.starts.last().copied().unwrap_or(0);
         SegmentId {
             wire: (self.starts.len() as u32).saturating_sub(1),
@@ -76,7 +76,7 @@ impl Draw {
         }
     }
 
-    fn fail(&mut self, e: ProfileError) -> &mut Self {
+    pub(super) fn fail(&mut self, e: ProfileError) -> &mut Self {
         self.error.get_or_insert(e);
         self
     }
