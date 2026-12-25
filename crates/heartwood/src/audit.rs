@@ -584,24 +584,32 @@ pub fn audit_body(body: &Body) -> Result<(), AuditFailure> {
     let shells = body.shells();
     for (i, shell) in shells.iter().enumerate() {
         // A shell inside the others is a void and encloses negative volume.
-        let p = on_shell(body, shell);
+        // Where it touches another shell, that one winds a fraction of a turn.
         let others = shells.iter().enumerate().filter(|s| s.0 != i).flat_map(|s| s.1);
-        let w = winding_to(body, others.map(|&f| body.face(f)), p, COARSE);
+        let others = others.map(|&f| body.face(f));
+        let w = on_shell(body, shell)
+            .map(|p| winding_to(body, others.clone(), p, COARSE))
+            .find(|&w| whole(w, 0.0) || whole(w, 1.0));
         let v: f64 = shell.iter().map(|f| parts[f.0 as usize]).sum();
-        if (w > 0.5) == (v > 0.0) {
+        if w.is_none_or(|w| (w > 0.5) == (v > 0.0)) {
             return Err(AuditFailure::InsideOutShell(shell[0], v));
         }
     }
     Ok(())
 }
 
-/// Some point of a shell.
-fn on_shell(b: &Body, shell: &[FaceId]) -> Point {
-    let edge = shell.iter().find_map(|&f| b.face(f).fins().next());
-    match edge {
-        Some(fin) => b.edge(fin.edge).geom.mid(),
-        None => b.face(shell[0]).surface.eval(vec2(0.3711, 0.2513)),
-    }
+/// Points of a shell, all of them a little inside a face.
+fn on_shell<'a>(b: &'a Body, shell: &'a [FaceId]) -> impl Iterator<Item = Point> + 'a {
+    let whole = shell.iter().map(|&f| b.face(f)).filter(|f| f.loops.is_empty());
+    let whole = whole.map(|f| f.surface.eval(vec2(0.3711, 0.2513)));
+    whole.chain(shell.iter().map(|&f| b.face(f)).flat_map(move |f| {
+        f.fins().map(move |fin| {
+            let g = &b.edge(fin.edge).geom;
+            let (q, d) = g.curve.d1(g.mid_param());
+            let into = f.normal(q).cross(if fin.fwd { d } else { -d }).unit();
+            f.surface.closest(q + into * (1e-3 * g.length_hint()))
+        })
+    }))
 }
 
 #[cfg(test)]

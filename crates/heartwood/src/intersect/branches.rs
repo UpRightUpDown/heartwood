@@ -324,7 +324,11 @@ pub fn sample(
         })
         .collect();
     if closed && keep.iter().all(|&k| k) {
-        out.curves.push(Traced { points: dedup(pts.iter().map(|p| p.1.unwrap())), closed: true });
+        let points = dedup(pts.iter().map(|p| p.1.unwrap()));
+        // A loop around a single point is no curve.
+        if points.len() > 2 {
+            out.curves.push(Traced { points, closed: true });
+        }
         return;
     }
     let m = keep.len();

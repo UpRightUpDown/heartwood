@@ -58,7 +58,7 @@ impl From<ReadError> for Fail {
         let status = match e {
             ReadError::Io(_) => HW_ERROR_FILE,
             ReadError::Step(_) => HW_ERROR_STEP,
-            ReadError::Native(_) => HW_ERROR_DAMAGED,
+            ReadError::Parasolid(_) | ReadError::Native(_) => HW_ERROR_DAMAGED,
             ReadError::NoVersion { .. } => HW_ERROR_NOT_FOUND,
         };
         Fail::new(status, e)

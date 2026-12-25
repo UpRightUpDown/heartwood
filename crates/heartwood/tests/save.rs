@@ -7,9 +7,11 @@ use heartwood::audit::Rng;
 use heartwood::boolean::{subtract, union};
 use heartwood::convert::to_nurbs;
 use heartwood::mass::mass;
-use heartwood::math::{Frame, vec::vec3};
+use heartwood::geom::Surface;
+use heartwood::math::{Frame, vec::Vec3, vec::vec3};
 use heartwood::primitives::*;
 use heartwood::save::{SaveError, Writer, read};
+use heartwood::sweep::{Profile, revolve};
 use heartwood::topo::{Body, EdgeGeom, check::check};
 use std::sync::Arc;
 
@@ -262,4 +264,29 @@ fn an_arc_of_many_turns_is_refused() {
     }
     let first = 10;
     assert_eq!(read(&file(&b)).err(), Some(SaveError::Part(first)));
+}
+
+/// The side of a barrel is a ring whose tube has its centre beyond the axis, so
+/// its major radius is negative. In a flare it is positive but less than the
+/// minor one.
+#[test]
+fn barrels_and_flares_come_back() {
+    for (c, major) in [(-0.5, -0.5), (0.5, 0.5)] {
+        let r = 2.0 - c;
+        let end = c + (r * r - 1.0f64).sqrt();
+        let mut d = Profile::on(Frame::from_zx(Vec3::ZERO, -Vec3::Y, Vec3::X));
+        d.move_to((0.0, -1.0)).line_to((end, -1.0)).arc_through((2.0, 0.0), (end, 1.0));
+        d.line_to((0.0, 1.0)).close();
+        let a = revolve(&d.build().unwrap(), Vec3::ZERO, Vec3::Z, std::f64::consts::TAU).unwrap();
+        let ring = a.faces().find_map(|(_, f)| match f.surface {
+            Surface::Torus { major, .. } => Some(major),
+            _ => None,
+        });
+        assert!((ring.unwrap() - major).abs() < 1e-12, "{ring:?}");
+        let bytes = file(&a);
+        let b = load(&bytes);
+        check(&b, 1e-7).unwrap();
+        assert_eq!(mass(&a).volume.to_bits(), mass(&b).volume.to_bits());
+        assert_eq!(file(&b), bytes);
+    }
 }

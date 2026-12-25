@@ -409,9 +409,13 @@ impl Surface {
                 if d.abs() < 0.9 {
                     return None;
                 }
+                // How far a point of the first plane is from the second one changes
+                // along one direction only, in which the region can be narrow.
                 let q = c - f.z * (c - f.o).dot(f.z);
                 let off = (q - g.o).dot(g.z).abs();
-                (off + f.z.cross(g.z).norm() * reach <= tol).then_some(d > 0.0)
+                let (way, half) = (g.z - f.z * d, region.size() * 0.5);
+                let more = (0..3).map(|i| way[i].abs() * half[i]).sum::<f64>();
+                (off + more <= tol).then_some(d > 0.0)
             }
             (Surface::Cylinder { f, r }, Surface::Cylinder { f: g, r: q }) => {
                 ((r - q).abs() + axis_off(f, g) <= tol).then_some(true)
