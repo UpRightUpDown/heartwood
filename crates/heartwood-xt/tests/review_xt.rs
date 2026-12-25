@@ -404,7 +404,6 @@ fn the_curve_of_a_second_fin_runs_along_that_fin() {
 /// real capacitor has 20 rounded edges whose ends lie in such vertices. OpenCASCADE finds
 /// 1.0579 mm3 in its STEP twin, and the reader gives 1.0243.
 #[test]
-#[ignore = "the short arcs of a rounding are missing, and nothing says so"]
 fn an_arc_inside_a_wide_vertex_is_not_lost_silently() {
     let r = 0.012;
     let made = rounded(r, false);
@@ -460,7 +459,6 @@ fn a_corner_that_is_off_is_said() {
 }
 
 #[test]
-#[ignore = "two discs back to back pass as a solid with a volume of zero"]
 fn a_solid_has_a_volume() {
     let mut m = Model::new(Pose::HOME);
     let s = m.plane([0.0; 3], Z, X);
@@ -475,7 +473,6 @@ fn a_solid_has_a_volume() {
 /// The control points of a B-spline have no limit, unlike all other points. `plane_of`
 /// makes a plane of these four, whose normal is then (0, 0, 0).
 #[test]
-#[ignore = "a control point at 1e300 makes a plane without a normal, and 20 mm3 come out instead of 24, without a warning"]
 fn a_control_point_that_overflows() {
     let mut m = Model::new(Pose::HOME);
     m.block([1.0; 3], [3.0, 4.0, 5.0], false);
@@ -494,7 +491,6 @@ fn a_control_point_that_overflows() {
 }
 
 #[test]
-#[ignore = "one point of a hollow decides that it lies in its solid, so a ball that sticks out passes"]
 fn a_hollow_that_sticks_out() {
     let mut m = Model::new(Pose::HOME);
     m.block([0.0; 3], [9.0; 3], false);
@@ -531,7 +527,6 @@ fn a_chart_that_goes_round_twice() {
 /// both as splines. The poles of the smaller ball, 3 mm above and below its centre, lie on
 /// the rim between the two. This is a fault of the kernel, and STEP files have it too.
 #[test]
-#[ignore = "a face whose rim runs through the pole of its spline has an area of zero, and the volume is 4% off"]
 fn a_rim_through_the_poles_of_a_spline() {
     let (big, small) =
         (p::sphere(&Frame::WORLD, 5.0), p::sphere(&Frame::WORLD.at(vec3(4.0, 0.0, 0.0)), 3.0));
@@ -573,7 +568,6 @@ fn cut_ring(d: f64) -> f64 {
 /// The plane passes the saddle of the ring at 3e-5 mm, where two branches of the curve
 /// almost meet. The 45 points in the file lie on the right one, to the last digit.
 #[test]
-#[ignore = "between the points the curve strays: 440.739 mm3 instead of 441.112, no warning, and the audit fails"]
 fn a_plane_close_to_the_saddle_of_a_ring() {
     let d = 7.0 + 3e-5;
     let ring = p::torus(&Frame::WORLD, 10.0, 3.0);
@@ -586,7 +580,8 @@ fn a_plane_close_to_the_saddle_of_a_ring() {
 
 /// Half of a can, cut along its axis, whose round side is a closed spline with its seam in
 /// the middle of the face. The two arcs are curves in that surface and run over the seam,
-/// from three quarters of a turn to five quarters. Real files have the same. `end` is where
+/// from three quarters of a turn to five quarters. A compressor wheel among the real files
+/// has such curves. `end` is where
 /// they end, and the seam lies where that puts it.
 fn half_a_can(end: f64) -> Doc {
     let (r, h) = (3.0, 4.0);
@@ -704,15 +699,15 @@ fn the_lists_of_version_12() {
 
 /// A can that a slanted plane cuts, with its side as another kind of surface. The rim is
 /// an intersection curve whose points lie 0.35 rad apart, as in real files.
-fn slanted(r: f64, side: impl Fn(&mut Model) -> (u32, bool)) -> Doc {
+fn slanted(r: f64, steps: usize, side: impl Fn(&mut Model) -> (u32, bool)) -> Doc {
     let (h, k) = (2.0 * r, 0.5);
     let mut m = Model::new(Pose::HOME);
     let (side, same) = side(&mut m);
     let n = unit([-k, 0.0, 1.0]);
     let (low, top) = (m.plane([0.0; 3], Z, X), m.plane([0.0, 0.0, h], n, Y));
-    let points: Vec<V3> = (0..=18)
+    let points: Vec<V3> = (0..=steps)
         .map(|i| {
-            let (s, c) = (TAU * (i % 18) as f64 / 18.0).sin_cos();
+            let (s, c) = (TAU * (i % steps) as f64 / steps as f64).sin_cos();
             [r * c, r * s, h + k * r * c]
         })
         .collect();
@@ -727,16 +722,15 @@ fn slanted(r: f64, side: impl Fn(&mut Model) -> (u32, bool)) -> Doc {
 
 #[test]
 fn a_slanted_cut_through_a_cylinder() {
-    let d = slanted(1000.0, |m| (m.cylinder([0.0; 3], Z, X, 1000.0), true));
+    let d = slanted(1000.0, 18, |m| (m.cylinder([0.0; 3], Z, X, 1000.0), true));
     let x = has_volume(&d, 2.0 * PI * 1e9, 1e-9);
     assert!(x.warnings.is_empty(), "{:?}", x.warnings);
 }
 
 #[test]
-#[ignore = "intersection curves on swept, spun and offset surfaces are not refined between their points"]
 fn a_slanted_cut_through_a_spun_line() {
     // Turning a line that runs up gives a normal towards the axis.
-    let d = slanted(1000.0, |m| {
+    let d = slanted(1000.0, 18, |m| {
         let l = m.line([1000.0, 0.0, 0.0], [1000.0, 0.0, 1.0]);
         (m.shape(68, vec![P(l), V([0.0; 3]), V(Z), NoV, NoV, NoF, NoF, V(X), F(1.0)]), false)
     });
@@ -744,10 +738,24 @@ fn a_slanted_cut_through_a_spun_line() {
     assert!(x.warnings.is_empty(), "{:?}", x.warnings);
 }
 
+/// The points lie farther apart, so the cubic through them is 3 mm off. The sewing moves
+/// an edge onto its faces only if it is close to them.
 #[test]
-#[ignore = "the same for a circle that is swept upwards"]
+#[ignore = "intersection curves on swept, spun and offset surfaces are not refined between their points"]
+fn a_slanted_cut_with_few_points() {
+    let want = 2.0 * PI * 1e9;
+    let d = slanted(1000.0, 9, |m| (m.cylinder([0.0; 3], Z, X, 1000.0), true));
+    has_volume(&d, want, 1e-9);
+    let d = slanted(1000.0, 9, |m| {
+        let l = m.line([1000.0, 0.0, 0.0], [1000.0, 0.0, 1.0]);
+        (m.shape(68, vec![P(l), V([0.0; 3]), V(Z), NoV, NoV, NoF, NoF, V(X), F(1.0)]), false)
+    });
+    has_volume(&d, want, 1e-9);
+}
+
+#[test]
 fn a_slanted_cut_through_a_swept_circle() {
-    let d = slanted(1000.0, |m| {
+    let d = slanted(1000.0, 18, |m| {
         let c = m.circle([0.0; 3], Z, X, 1000.0);
         (m.shape(67, vec![P(c), V(Z), F(1.0)]), true)
     });
