@@ -172,7 +172,16 @@
 {"case": "C19/plate10-pin", "unsupported": true, "mode": "1", "quick": true},
 {"case": "C19/plate10-pin/again", "unsupported": true, "mode": "1", "quick": true},
 {"case": "C19/plate10-plate10/again", "unsupported": true, "mode": "1", "quick": true},
-{"case": "C21/block-hole", "peak_bytes": 1974272, "kept_bytes": 629, "held": 100, "alone_bytes": 634, "mode": "1", "quick": true}
+{"case": "C21/block-hole", "peak_bytes": 1974272, "kept_bytes": 629, "held": 100, "alone_bytes": 634, "mode": "1", "quick": true},
+{"case": "C21/torus", "peak_bytes": 20987904, "kept_bytes": 629, "held": 100, "alone_bytes": 634, "mode": "1", "quick": true},
+{"case": "C21/menger2", "peak_bytes": 9011200, "kept_bytes": 21488, "held": 20, "alone_bytes": 44584, "mode": "1", "quick": true},
+{"case": "C21/slab", "unsupported": true, "mode": "1", "quick": true},
+{"case": "C22/block-hole", "peak_bytes": 2842624, "kept_bytes": 74741, "held": 100, "alone_bytes": 74746, "mode": "1", "quick": true},
+{"case": "C22/torus", "peak_bytes": 20275200, "kept_bytes": 356781, "held": 100, "alone_bytes": 356786, "mode": "1", "quick": true},
+{"case": "C22/menger2", "peak_bytes": 10715136, "kept_bytes": 1614644, "held": 10, "alone_bytes": 1635532, "mode": "1", "quick": true},
+{"case": "C22/slab", "unsupported": true, "mode": "1", "quick": true},
+{"case": "C23/H50/build", "peak_bytes": 10199040, "kept_bytes": 665768, "held": 10, "alone_bytes": 668532, "mode": "1", "quick": true},
+{"case": "C23/H50/change", "peak_bytes": 9920512, "kept_bytes": 662720, "held": 10, "alone_bytes": 668532, "mode": "1", "quick": true}
 ],
 "fuzz": null
 }
