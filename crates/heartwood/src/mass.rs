@@ -1364,9 +1364,14 @@ fn ruled_face(b: &Body, f: &Face, about: Point, size: f64, err: &mut f64) -> Sum
     let mut sweep = 0.0;
     for fin in f.fins() {
         let g = &*b.edge(fin.edge).geom;
-        // The straight lines on these surfaces run along the axis.
+        // A straight line on these surfaces runs along the axis and adds nothing. A chord
+        // from one such line to another, which files have where an edge is off its face,
+        // does. The number is what rounding may put between the two ends.
         if let Curve::Line { .. } = g.curve {
-            continue;
+            let [p, q] = [g.start(), g.end()].map(|p| (p - fr.o).reject(fr.z));
+            if p.cross(q).norm() <= 1e-12 * size * p.norm().max(q.norm()) {
+                continue;
+            }
         }
         if let Curve::Circle { f: h, r } = &g.curve
             && full_turn(g)
@@ -1994,6 +1999,35 @@ mod tests {
             let c = f.dir_to_local(m.centroid - f.o);
             near(c.x, r * r / 8.0 / h, 1e-13, "slanted centroid x");
             near(c.z, h / 2.0 + r * r / 32.0 / h, 1e-13, "slanted centroid z");
+        }
+    }
+
+    /// Files hold bodies with an edge that is off its face. OpenCASCADE closes a gap in a
+    /// long edge with a short chord across a cylinder, which is no line along its axis.
+    #[test]
+    fn a_short_chord_across_a_round_face_counts() {
+        let bend: f64 = 0.04;
+        for f in [Frame::WORLD, tilted(), Frame::WORLD.at(vec3(3e4, -2e4, 5.0))] {
+            for half in [0.0, 0.3, -0.3] {
+                let (r, h): (f64, f64) = (6.0, 80.0);
+                let s = match half {
+                    0.0 => Surface::Cylinder { f, r },
+                    _ => Surface::cone(f, r, half),
+                };
+                let mut b = Body::new();
+                let lo = ring(&mut b, Curve::circle(f, r));
+                let (top, h) = if half < 0.0 { (f.at(f.o + f.z * 9.0), 9.0) } else { (f.at(f.o + f.z * h), h) };
+                let (sn, cs) = crate::math::sin_cos(half);
+                let wide = r + h * sn / cs;
+                let arc = EdgeGeom::new(Curve::circle(top, wide), bend, TAU);
+                let v = [arc.start(), arc.end()].map(|p| b.add_vertex(p));
+                let (arc, chord) = (b.add_edge(Arc::new(arc), v), b.add_line(v[1], v[0]));
+                let loops = [vec![fin(lo, true)], vec![fin(chord, false), fin(arc, false)]];
+                let id = b.add_face(Face::new(s, true, loops));
+                let want = PI * (r + wide) * h / cs;
+                let most = if half == 0.0 { 1e-10 } else { 1e-4 };
+                near(face_mass(&b, id).area, want, most * want, "area");
+            }
         }
     }
 
