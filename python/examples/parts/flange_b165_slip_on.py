@@ -6,10 +6,10 @@ import exact
 import heartwood as hw
 
 
-def part():
-    disc = hw.cylinder(114.5, 22.3) + hw.cylinder(67.5, 33) + hw.cylinder(78.6, 2, at=(0, 0, -2))
-    bolts = hw.cylinder(9.55, 30, at=(95.25, 0, -4)).round_pattern(8)
-    return disc.subtract(hw.cylinder(58.05, 35, at=(0, 0, -2)), bolts)
+def part() -> hw.Body:
+    disc = hw.cylinder(diameter=229, height=22.3)
+    disc += [hw.cylinder(diameter=135, height=33), hw.cylinder(diameter=157.2, height=2, at=(0, 0, -2))]
+    return disc.hole((0, 0), 116.1).hole(hw.round_points(8, diameter=190.5, center=(0, 0, 22.3)), 19.1)
 
 
 VOLUME = pi * (

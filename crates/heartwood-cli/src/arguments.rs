@@ -12,6 +12,9 @@ pub struct Opt {
     pub help: &'static str,
 }
 
+/// x and y, and z if it was given.
+pub type Point = (f64, f64, Option<f64>);
+
 /// What is left after the options were taken out.
 pub struct Arguments {
     pub files: Vec<String>,
@@ -88,6 +91,38 @@ impl Arguments {
             }
             _ => Err(Failure::usage(format!("{name} must be like 0,0,2.5, not {text:?}"))),
         }
+    }
+
+    /// One or two numbers larger than 0 with a comma between them, at least `least`.
+    pub fn numbers(&self, name: &str, least: usize) -> Result<Option<Vec<f64>>, Failure> {
+        let Some(text) = self.text(name) else { return Ok(None) };
+        let list: Vec<f64> = text.split(',').filter_map(|x| x.trim().parse().ok()).collect();
+        let good = |x: &f64| *x > 0.0 && x.is_finite();
+        if list.len() == text.split(',').count()
+            && (least..=2).contains(&list.len())
+            && list.iter().all(good)
+        {
+            return Ok(Some(list));
+        }
+        let form = if least == 2 { "10,5" } else { "10 or 10,90" };
+        Err(Failure::usage(format!("{name} must be like {form}, not {text:?}")))
+    }
+
+    /// Points of two or three numbers with semicolons between them.
+    pub fn points(&self, name: &str) -> Result<Option<Vec<Point>>, Failure> {
+        let Some(text) = self.text(name) else { return Ok(None) };
+        let point = |one: &str| -> Option<Point> {
+            let list: Vec<f64> = one.split(',').filter_map(|x| x.trim().parse().ok()).collect();
+            let whole = list.len() == one.split(',').count() && list.iter().all(|x| x.is_finite());
+            match list[..] {
+                [x, y] if whole => Some((x, y, None)),
+                [x, y, z] if whole => Some((x, y, Some(z))),
+                _ => None,
+            }
+        };
+        let all: Option<Vec<Point>> = text.split(';').map(point).collect();
+        let wrong = || Failure::usage(format!("{name} must be like 10,5 or 10,5,2, not {text:?}"));
+        all.map(Some).ok_or_else(wrong)
     }
 
     /// A number larger than 0, if the option is there.

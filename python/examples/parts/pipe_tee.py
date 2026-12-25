@@ -9,13 +9,13 @@ import heartwood as hw
 ALONG, UP = hw.Frame.YZ.at((-64, 0, 0)), hw.Frame.XY
 
 
-def part():
+def part() -> hw.Body:
     outside = hw.cylinder(30.15, 128, at=ALONG) + hw.cylinder(30.15, 64, at=UP)
     inside = hw.cylinder(27.25, 128, at=ALONG) + hw.cylinder(27.25, 64, at=UP)
     return outside - inside
 
 
-def tee(radius):
+def tee(radius: float) -> float:
     return pi * radius**2 * (128 + 64) - 8 / 3 * radius**3
 
 

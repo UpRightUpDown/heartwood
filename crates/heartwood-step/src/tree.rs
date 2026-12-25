@@ -20,8 +20,8 @@ pub struct Solid {
     /// All copies of the solid share it.
     pub body: Arc<Body>,
     pub name: String,
-    /// The largest distance between an edge and one of its faces. It is zero up
-    /// to rounding unless a file is not exact where two free-form faces touch.
+    /// The largest distance between an edge and one of its faces. It is about as
+    /// large as the last digit in the file.
     pub tolerance: f64,
 }
 

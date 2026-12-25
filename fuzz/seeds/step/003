@@ -1,0 +1,8 @@
+ISO-10303-21;
+HEADER;
+Frrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrwood','Heartwood','');
+D_MODEL_BASED_3D_ENGINEERING_MIM_LF { 1 0 10303 442 1 1 4 }'));
+ENDSEC;
+DATA;
+ENDSEC;
+END-ISO-10303-21;

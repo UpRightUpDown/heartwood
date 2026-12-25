@@ -33,7 +33,8 @@ use steps::{Reach, Steps};
 pub struct MeshOptions {
     /// Largest distance between a triangle and the true surface. This is a
     /// promise and not an estimate: every triangle is held against a bound that
-    /// is never too small, see [`Mesh::deviation`].
+    /// is never too small, see [`Mesh::deviation`]. Where an edge has a gap, up to
+    /// three times that comes on top.
     pub chord: f64,
     /// Largest turn from one point of an edge to the next, in radians. Quarter
     /// turns are always split off.

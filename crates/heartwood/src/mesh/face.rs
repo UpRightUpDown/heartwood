@@ -27,6 +27,13 @@ pub struct Shared<'a> {
     pub angle: f64,
 }
 
+impl Shared<'_> {
+    /// How far the rim of a face may be from its surface.
+    pub fn gap(&self, face: &Face) -> f64 {
+        if self.body.loose > 0.0 { self.body.places(face).gap } else { 0.0 }
+    }
+}
+
 /// Triangles of a run of faces. Points of edges have their final numbers,
 /// points inside faces follow from `Shared::pos.len()` on.
 #[derive(Default)]
@@ -369,12 +376,15 @@ struct Sheet<'a, 'b> {
     s: Surface,
     flip: f64,
     turn: bool,
-    /// Largest gap that a triangle may have: the chord height, and the rounding
-    /// of the points.
+    /// Largest gap that a triangle may have: the chord height, the rounding of the
+    /// points, and half as much again as the points on the rim may be off.
     limit: f64,
     /// The part of the chord height that a step may use up on its own, where the
     /// surface bends both ways.
     share: f64,
+    /// How far the points on its rim may be from the surface. No triangle next to
+    /// them can do better.
+    gap: f64,
 }
 
 /// Each direction may use up nearly half the chord height. What is left is for
@@ -416,8 +426,10 @@ impl Sheet<'_, '_> {
         let e = largest(e);
         e.max(height::inside(&self.s, t, self.limit.max(e)))
     }
-    fn note(&mut self, gap: f64) {
-        self.part.high = self.part.high.max(gap);
+    /// Notes how high a triangle may be. The bounds take its corners to be on the
+    /// surface, so what they can be off comes on top.
+    fn note(&mut self, high: f64) {
+        self.part.high = self.part.high.max(high + self.gap);
     }
 
     /// Distance from the axis and height along it.
@@ -881,10 +893,11 @@ fn curved(
         turn: false,
         limit: 0.0,
         share: SHARE,
+        gap: sh.gap(face),
     };
     // Positions are rounded, and heights are differences of positions.
     let far = w.ids.first().map_or(0.0, |&i| sheet.pos(i).norm());
-    sheet.limit = sh.chord + 1e-15 * (far + sheet.s.frame().o.norm());
+    sheet.limit = sh.chord + 1e-15 * (far + sheet.s.frame().o.norm()) + 1.5 * sheet.gap;
     if w.ids.is_empty() {
         match sheet.s {
             Surface::Sphere { .. } => sheet.rows(None, None)?,

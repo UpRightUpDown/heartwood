@@ -117,7 +117,11 @@ impl Compiler {
         let program = dir.join(name).with_extension(std::env::consts::EXE_EXTENSION);
         let include = root().join("include");
         let mut c = self.command(dir);
+        let cpp = source.extension().is_some_and(|e| e == "cpp");
         if self.microsoft {
+            if cpp {
+                c.arg("/EHsc");
+            }
             // NAN is computed from constants that overflow in Microsoft's header.
             c.args(["/nologo", "/W4", "/WX", "/wd4756", "/MD", "/D_CRT_SECURE_NO_WARNINGS"]);
             if shared {
@@ -130,9 +134,14 @@ impl Compiler {
             }
             c.arg(format!("/Fe:{}", program.display()));
         } else {
-            c.args(["-std=c99", "-Wall", "-Wextra", "-Wpedantic", "-Werror", "-o"]).arg(&program);
+            c.arg(if cpp { "-std=c++11" } else { "-std=c99" });
+            c.args(["-Wall", "-Wextra", "-Wpedantic", "-Werror", "-o"]).arg(&program);
             c.arg("-I").arg(include).arg(source).arg(library);
             c.args(["-lm", "-lpthread", "-ldl"]);
+            if cpp {
+                // The compiler for C knows the language, but not its library.
+                c.arg(if cfg!(target_vendor = "apple") { "-lc++" } else { "-lstdc++" });
+            }
             if shared {
                 c.arg(format!("-Wl,-rpath,{}", library.parent().unwrap().display()));
             }

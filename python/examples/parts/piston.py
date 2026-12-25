@@ -12,7 +12,7 @@ SECTION = [
 ]
 
 
-def part():
+def part() -> hw.Body:
     shell = hw.revolve(hw.Profile(hw.Frame.XZ).polygon(SECTION), (0, 0, 1))
     boss = hw.cylinder(17, 24, at=hw.Frame.YZ.at((15, 0, 25)))
     body = shell.union(boss, boss.mirror((1, 0, 0)))

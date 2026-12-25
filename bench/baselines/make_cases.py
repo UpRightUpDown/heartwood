@@ -5,7 +5,7 @@ cases.md describes the cases in words and says what each kind of solid and step 
 import json, math, os
 import numpy as np
 from common import (FLAT, HERE, PI, SplitMix64, bspline_heights, bspline_net, cone_cross_overlap, crossed_overlap, crossing,
-                    slab_overlaps, torus_cyl_overlap)
+                    plate_section, slab_overlaps, slab_section, sponge_section, torus_cyl_overlap, torus_section)
 
 GROUPS, CASES = {}, []
 X, Y, Z = (1, 0, 0), (0, 1, 0), (0, 0, 1)
@@ -230,8 +230,20 @@ def answers(name, ask):
     x, y, z = p.T
     if name == "ring":
         inside = (np.hypot(np.hypot(x, y) - 10, z) < 3) & ~((x > 0) & (y > 0))
-        return int(inside.sum()), None
-    if name != "plate10": return None, None
+        # Where a ray meets the tube: |q|^2 + 91 = 20 times the distance from the axis, squared on both sides.
+        b, c, e, f, g = 2 * (p * d).sum(1), (p * p).sum(1) + 91, *(400 * v for v in (1 - d[:, 2] ** 2, 2 * (p * d)[:, :2].sum(1), x * x + y * y))
+        low = np.zeros((len(p), 4, 4)); low[:, 1, 0] = low[:, 2, 1] = low[:, 3, 2] = 1
+        low[:, 0] = -np.stack([2 * b, b * b + 2 * c - e, 2 * b * c - f, c * c - g], 1)
+        t = np.linalg.eigvals(low)
+        there = p[:, None] + np.where(abs(t.imag) < 1e-7, t.real, -1)[..., None] * d[:, None]
+        hits = ((abs(t.imag) < 1e-7) & (t.real > 0) & ~((there[..., 0] > 0) & (there[..., 1] > 0))).sum()
+        # And the two flat ends, at x = 0 and at y = 0.
+        for i, j in ((0, 1), (1, 0)):
+            t = -p[:, i] / d[:, i]; q = p + t[:, None] * d
+            hits += ((t > 0) & (np.hypot(q[:, j] - 10, q[:, 2]) < 3)).sum()
+        return int(inside.sum()), int(hits)
+    # OpenCASCADE and springrep count the same in the bracket.
+    if name == "bracket": return 25098, 73274
     near = np.hypot((x - 5) - 10 * np.round((x - 5) / 10), (y - 5) - 10 * np.round((y - 5) / 10)) < 3
     slab = (x > 0) & (x < 100) & (y > 0) & (y < 100) & (z > 0) & (z < 5)
     # Along each ray: the stretch in the block, without the stretches in the holes. No two holes meet.
@@ -285,7 +297,8 @@ def relations():
     pairs = [p for p in json.load(open(os.path.join(HERE, "pairs.json"))) if not p["lattice"]]
     group("random-a", [from_pair(p["a"]) for p in pairs])
     group("random-b", [from_pair(p["b"], 12) for p in pairs])
-    case("C19/random", ["random-a", "random-b"], [("distance_all", [0, 250], [250, 500])], large=True)
+    # Heartwood and springrep found this number, equal to 15 digits.
+    case("C19/random", ["random-a", "random-b"], [("distance_all", [0, 250], [250, 500])], 1410.67700241004, large=True)
 
     plates, holes, pins = [], [], []
     for i in range(10):
@@ -305,11 +318,11 @@ def relations():
     through = 100 * PI
     solids = {
         "block-hole": (["C1#0", "C1#1"], [("cut", 0, 1)], 2, 120000 - 2000 * PI, (50, 30, 10), (0, .1, 1), (6000 - through) * math.sqrt(1.01)),
-        "torus": (["ring"], [], 0, 180 * PI ** 2, (0, 0, 1), (.3, .2, 1), None),
+        "torus": (["ring"], [], 0, 180 * PI ** 2, (0, 0, 1), (.3, .2, 1), torus_section()),
         "plate32": (*drilled(32), (0, 0, 2.5), Z, 320 ** 2 - 1024 * 9 * PI),
-        "plate32-across": (*drilled(32), (160, 160, 2.5), (1, .3, .2), None),
-        "menger2": (["sponge", "sponge2"], [("cut_all", 0, [1, len(GROUPS["sponge2"]) + 1])], len(GROUPS["sponge2"]) + 1, 10800, (13.5,) * 3, (1, 1, 1), None),
-        "slab": (["slab1"], [], 0, 32000, (20, 20, 0), (1, .3, .1), None),
+        "plate32-across": (*drilled(32), (160, 160, 2.5), (1, .3, .2), plate_section(32, (160, 160, 2.5), (1, .3, .2))),
+        "menger2": (["sponge", "sponge2"], [("cut_all", 0, [1, len(GROUPS["sponge2"]) + 1])], len(GROUPS["sponge2"]) + 1, 10800, (13.5,) * 3, (1, 1, 1), sponge_section()),
+        "slab": (["slab1"], [], 0, 32000, (20, 20, 0), (1, .3, .1), slab_section()),
     }
     for name, (make, before, last, v, o, n, area) in solids.items():
         case(f"C21/{name}", make, [("section", last, o, n)], area, before, large="32" in name)

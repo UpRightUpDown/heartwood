@@ -10,9 +10,11 @@ set(SOURCES "" CACHE PATH "folder with cgal, boost, geogram, cherchi and gotools
 
 foreach(name nef corefine)
     add_library(${name} SHARED EXCLUDE_FROM_ALL cgal.cpp)
-    target_include_directories(${name} PRIVATE ${SOURCES}/cgal/CGAL-6.2.1/include ${SOURCES}/boost ${SOURCES}/cgal/auxiliary/gmp/include)
+    target_include_directories(${name} PRIVATE ${SOURCES}/cgal/CGAL-6.2.1/include ${SOURCES}/boost)
     target_compile_definitions(${name} PRIVATE CGAL_USE_GMP CGAL_USE_MPFR)
     if(MSVC)
+        # These two come with CGAL for Windows only. Other systems have their own.
+        target_include_directories(${name} PRIVATE ${SOURCES}/cgal/auxiliary/gmp/include)
         # As CGAL's own configuration does.
         target_compile_options(${name} PRIVATE /fp:strict /fp:except- /bigobj /wd4146 /EHsc)
         target_link_libraries(${name} PRIVATE ${SOURCES}/cgal/auxiliary/gmp/lib/gmp.lib ${SOURCES}/cgal/auxiliary/gmp/lib/mpfr.lib)
@@ -57,7 +59,7 @@ if(MSVC)
     target_compile_definitions(cherchi PRIVATE _HAS_STD_BYTE=0 NOMINMAX WIN32_LEAN_AND_MEAN)
     target_compile_options(cherchi PRIVATE /fp:strict /Oi /arch:AVX2 /D_CRT_SECURE_NO_WARNINGS /EHsc /bigobj)
 else()
-    target_compile_options(cherchi PRIVATE -frounding-math -mavx2)
+    target_compile_options(cherchi PRIVATE -frounding-math -mavx2 -O2)
 endif()
 
 # GoTools brings the same version of SISL that sisl.c uses.

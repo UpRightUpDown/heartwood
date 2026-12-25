@@ -9,10 +9,9 @@ import heartwood as hw
 PITCH = 12.7 / 2 / sin(pi / 17)
 
 
-def part():
+def part() -> hw.Body:
     wheel = hw.cylinder(37, 7.2) + hw.cylinder(22.5, 28)
-    seats = hw.cylinder(4.3, 7.2, at=(PITCH, 0, 0)).round_pattern(17)
-    return wheel.subtract(seats, hw.cylinder(10, 28))
+    return wheel.hole((0, 0), 20) - hw.cylinder(4.3, 7.2, at=(PITCH, 0, 0)).round_pattern(17)
 
 
 VOLUME = pi * (37**2 * 7.2 + 22.5**2 * 20.8 - 10**2 * 28) - 17 * 7.2 * exact.lens(37, 4.3, PITCH)

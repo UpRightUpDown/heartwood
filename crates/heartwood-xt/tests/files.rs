@@ -326,7 +326,7 @@ fn random_damage() {
             }
             if let Ok(x) = read(&bad) {
                 for s in &x.assembly.solids {
-                    heartwood::topo::check(&s.body, s.tolerance.max(1e-6)).unwrap();
+                    heartwood::topo::check(&s.body, 1e-6).unwrap();
                 }
             }
         }

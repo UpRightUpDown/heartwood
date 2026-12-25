@@ -1,6 +1,6 @@
 """Saddle clamp of sheet metal for a pipe of 22 mm, 1.5 thick, bent four times."""
 
-from math import cos, pi, sin
+from math import pi
 
 import exact
 import heartwood as hw
@@ -9,16 +9,12 @@ import heartwood as hw
 R, T = 11, 1.5
 
 
-def part():
-    s = hw.Profile(hw.Frame.XZ).move_to(-32, 0).line_to(-R - T - 2, 0)
-    s.arc_to((-R - T - 2, 2 + T), (-R, 2 + T)).line_to(-R, 8)
-    s.arc_through((0, 8 + R), (R, 8)).line_to(R, 2 + T).arc_to((R + T + 2, 2 + T), (R + T + 2, 0))
-    s.line_to(32, 0).line_to(32, T).line_to(R + T + 2, T)
-    s.arc_to((R + T + 2, 2 + T), (R + T, 2 + T), clockwise=True).line_to(R + T, 8)
-    s.arc_through((0, 8 + R + T), (-R - T, 8)).line_to(-R - T, 2 + T)
-    s.arc_to((-R - T - 2, 2 + T), (-R - T - 2, T), clockwise=True).line_to(-32, T).close()
-    holes = [hw.cylinder(2.6, T, at=(x, -10, 0)) for x in (-24, 24)]
-    return hw.extrude(s, 20).subtract(holes)
+def part() -> hw.Body:
+    s = hw.Profile(hw.Frame.XZ).move_to(-32, 0).line_to(-R, 0, radius=2 + T).line_to(-R, 8)
+    s.arc_to((R, 8), radius=R, clockwise=True).line_to(R, 0, radius=2 + T).line_to(32, 0)
+    s.line_to(32, T).line_to(R + T, T, radius=2).line_to(R + T, 8).arc_to((-R - T, 8), radius=R + T)
+    s.line_to(-R - T, T, radius=2).line_to(-32, T).close()
+    return hw.extrude(s, 20).hole([(-24, -10, T), (24, -10, T)], 5.2)
 
 
 VOLUME = 20 * (

@@ -1,7 +1,7 @@
 //! Structures and constants, the same as in the header. A test compares them.
 #![allow(missing_docs)]
 
-use crate::args::{List, Text};
+use crate::args::{In, List, Text};
 use heartwood::math::{Aabb, Frame, Vec3};
 
 pub type HwStatus = i32;
@@ -27,6 +27,7 @@ constants! { HwStatus:
     HW_ERROR_INTERNAL = 12,
     HW_ERROR_DAMAGED = 13,
     HW_ERROR_RELATE = 14,
+    HW_ERROR_VIEW = 15,
 }
 constants! { i32:
     HW_UNION = 0,
@@ -44,6 +45,9 @@ constants! { i32:
     HW_DRAW_RECTANGLE = 9,
     HW_DRAW_ROUNDED_RECTANGLE = 10,
     HW_DRAW_SLOT = 11,
+    HW_DRAW_ARC_RADIUS = 12,
+    HW_DRAW_ROUND = 13,
+    HW_DRAW_REGULAR_POLYGON = 14,
     HW_COUNTERCLOCKWISE = 0,
     HW_CLOCKWISE = 1,
     HW_PATH_LINE_TO = 0,
@@ -74,6 +78,11 @@ constants! { i32:
     HW_HYPERBOLA = 4,
     HW_INTERSECTION = 5,
     HW_NURBS_CURVE = 6,
+    HW_SHARP = 0,
+    HW_OUTLINE = 1,
+    HW_SMOOTH = 2,
+    HW_PICTURE_SVG = 0,
+    HW_PICTURE_DXF = 1,
     HW_FORMAT_STL = 0,
     HW_FORMAT_STL_TEXT = 1,
     HW_FORMAT_OBJ = 2,
@@ -85,6 +94,9 @@ constants! { i32:
     HW_CENTIMETRES = 1,
     HW_METRES = 2,
     HW_INCHES = 3,
+    HW_ANY = -1,
+    HW_CONCAVE = 0,
+    HW_CONVEX = 1,
 }
 pub const HW_NONE: u32 = u32::MAX;
 
@@ -152,6 +164,35 @@ structs! {
     }
     HwVertex { id: u32, point: HwVec3, tolerance: f64 }
     HwMeshOptions { chord: f64, angle: f64 }
+    HwHole {
+        diameter: f64,
+        depth: f64,
+        counterbore_diameter: f64,
+        counterbore_depth: f64,
+        countersink_diameter: f64,
+        countersink_angle: f64,
+    }
+    HwFaceFilter {
+        kind: i32,
+        outward: i32,
+        normal: HwVec3,
+        axis: HwVec3,
+        radius: f64,
+        touching: In<HwVec3>,
+        tag: In<u64>,
+    }
+    HwEdgeFilter {
+        kind: i32,
+        bend: i32,
+        parallel: HwVec3,
+        axis: HwVec3,
+        radius: f64,
+        touching: In<HwVec3>,
+        faces: List<u32>,
+        face_count: usize,
+        both: i32,
+    }
+    HwImageOptions { width: u32, height: u32, from: HwVec3, up: HwVec3 }
     HwMeshView {
         positions: *const f64,
         position_count: usize,
@@ -174,6 +215,29 @@ structs! {
         index_count: usize,
     }
     HwMeshMeasure { volume: f64, area: f64, closed: i32 }
+    HwViewOptions {
+        direction: HwVec3,
+        up: HwVec3,
+        tolerance: f64,
+        no_hidden: i32,
+        no_smooth: i32,
+    }
+    HwPictureLine {
+        shape: i32,
+        kind: i32,
+        visible: i32,
+        body: u32,
+        on: i32,
+        id: u32,
+        start: HwVec2,
+        end: HwVec2,
+        center: HwVec2,
+        radius: f64,
+        minor_radius: f64,
+        tilt: f64,
+        angle: f64,
+        turn: f64,
+    }
     HwStepOptions {
         name: Text,
         time: Text,

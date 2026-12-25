@@ -6,12 +6,10 @@ import exact
 import heartwood as hw
 
 
-def part():
+def part() -> hw.Body:
     board = hw.extrude(hw.Profile().rectangle((0, 0), (160, 100), radius=3), 1.6)
-    row = hw.cylinder(0.45, 1.6, at=(18, 18, 0)).linear_pattern(25, (5.08, 0, 0))
-    vias = [one for hole in row for one in hole.linear_pattern(20, (0, 3.3, 0))]
-    screws = [hw.cylinder(1.6, 1.6, at=(x, y, 0)) for x in (5, 155) for y in (5, 95)]
-    return board.subtract(vias, screws)
+    vias = hw.grid_points((25, 20), (5.08, 3.3), first=(18, 18))
+    return board.hole(vias, 0.9).hole(hw.grid_points((2, 2), (150, 90), first=(5, 5)), 3.2)
 
 
 VOLUME = 1.6 * (160 * 100 - (4 - pi) * 3**2 - 500 * pi * 0.45**2 - 4 * pi * 1.6**2)
