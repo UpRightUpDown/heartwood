@@ -363,3 +363,16 @@ fn a_ring_whose_hole_is_a_point() {
     assert!((volume - 2.0 * std::f64::consts::PI.powi(2)).abs() < 1e-13 * volume);
     assert_eq!(check(&b, TOL), Ok(()));
 }
+
+/// Points closer than 1e-7 are the same point, so no edge may be that short. A second
+/// block stands on the first one, 9e-8 too high and 9e-8 too far to the side.
+#[test]
+#[ignore = "a union of blocks that are not quite flush has edges shorter than the tolerance"]
+fn a_block_that_is_almost_flush_with_the_one_below() {
+    let next = heartwood::primitives::block_between(
+        vec3(0.0, 0.0, 2.0 + 9e-8),
+        vec3(2.0 + 9e-8, 2.0, 3.0),
+    );
+    let both = heartwood::boolean::union(&block(&W, Vec3::splat(2.0)), &next).unwrap();
+    assert_eq!(check(&both, TOL), Ok(()));
+}
