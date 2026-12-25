@@ -267,6 +267,7 @@ class Computer:
             self.told = time.perf_counter()
             say("waiting: " + (self.trouble() or f"other programs keep {cores} cores busy, and {self.limit} are allowed"))
 
+def duration(s): return f"{s:.0f} seconds" if s < 120 else f"{s / 60:.0f} minutes"
 def say(text): print(time.strftime("%d %b %H:%M  ") + text, flush=True)
 
 
@@ -299,7 +300,7 @@ def ask(k, mode, part, case, limit):
             except psutil.Error: pass
         p.kill(); p.wait()
 
-TELLS = ("tolerance", "n", "cpu_ms", "wall_ms", "volume", "count", "triangles", "bytes", "counts", "issue", "unsupported", "error", "at_least_ms", "peak_bytes", "kept_bytes", "held", "alone_bytes")
+TELLS = ("tolerance", "n", "cpu_ms", "wall_ms", "volume", "hidden", "count", "triangles", "bytes", "counts", "issue", "unsupported", "error", "at_least_ms", "peak_bytes", "kept_bytes", "held", "alone_bytes")
 
 class Run:
     """Fills a book. `ask` and `computer` are given, so that a test can play them."""
@@ -381,7 +382,7 @@ class Run:
             left = [(c, part) for c in self.cases for part in ("time", "memory") if self.needed(c, part)]
             if not left: break
             took = lambda c, part: sum(min(r["took"] for r in self.book.rows[c, part] if (r["kernel"], r["mode"]) == (n, label(m))) for n, m in self.needed(c, part))
-            say(f"{len(left)} questions are open, and a round for each of them takes about {sum(took(*x) for x in left) / 60:.0f} minutes")
+            say(f"{len(left)} questions are open, and a round for each of them takes about {duration(sum(took(*x) for x in left))}")
             missed = self.over(left, lambda case, part: self.turns(self.needed(case, part), part, case, f"{time.time_ns():x}"))
             if missed: say(f"{missed} rounds did not count, as other programs were busy")
 
