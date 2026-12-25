@@ -181,7 +181,6 @@ fn copies_of_one_body_keep_their_names() {
 
 /// In the public file `TO-253AA.stp` 18 of 87 faces are like this.
 #[test]
-#[ignore = "a face with its normal against its loops comes back inside out, without a warning"]
 fn a_normal_that_contradicts_the_loops_is_noticed() {
     let t = text(&cube(10.0, 20.0, 30.0));
     for id in numbers(&t, "ADVANCED_FACE") {
@@ -190,7 +189,6 @@ fn a_normal_that_contradicts_the_loops_is_noticed() {
 }
 
 #[test]
-#[ignore = "a ring that runs against its circle gives a wrong solid, without a warning"]
 fn a_ring_against_its_circle_is_noticed() {
     let at = |z: f64| Frame::WORLD.at(vec3(0.0, 0.0, z));
     let snowman =
@@ -258,7 +256,6 @@ fn nested_shells_of_a_surface_model_are_noticed() {
 /// `judge` leaves the volume out as soon as one face is free-form. The public file
 /// `pipe.STEP` comes back with a volume of -2.4e6 mm3 instead of 8705 mm3.
 #[test]
-#[ignore = "a solid with a free-form face may have a negative volume, without a warning"]
 fn a_free_form_solid_with_a_negative_volume_is_noticed() {
     let mut wrong = Vec::new();
     for (name, b) in nurbs_parts() {

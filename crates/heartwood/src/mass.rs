@@ -1354,7 +1354,8 @@ fn ruled_face(b: &Body, f: &Face, about: Point, size: f64, err: &mut f64) -> Sum
         _ => unreachable!(),
     };
     let p = Straight::new(r, c.z, sin, cos);
-    let is_cone = sin != 0.0;
+    let apex = c.z - r * cos / sin;
+    let near = sin != 0.0 && vec3(c.x, c.y, apex).norm() <= size;
     let mut s = [0.0; 12];
     let mut turned = [0.0; 10];
     // Full circles about the axis differ in their powers of t only, so these
@@ -1382,16 +1383,17 @@ fn ruled_face(b: &Body, f: &Face, about: Point, size: f64, err: &mut f64) -> Sum
         }
         let a = Around { c: &g.curve, f: fr, about, cx: c.x, cy: c.y, p: &p, torus: None };
         let span = size.max((c.x * c.x + c.y * c.y).sqrt());
-        along(a, g, fin.fwd, span, &mut s, is_cone.then_some(&mut turned), err);
+        along(a, g, fin.fwd, span, &mut s, near.then_some(&mut turned), err);
     }
     add(&mut s, 1.0, &combine_turn(c.x, c.y, &p.coef(&rings)));
     for i in 0..10 {
         turned[i] += sweep * MEAN[i];
     }
     // The integral along v starts somewhere on the cone, not at the apex. That
-    // makes a difference when the boundary goes around the apex or through it.
-    if is_cone && turned[0].abs() > 1e-9 {
-        let apex = c.z - r * cos / sin;
+    // makes a difference when the boundary goes around the apex or through it. No face
+    // does that when the apex is farther away than the body reaches, and the rounding in
+    // the angles would count for a lot there.
+    if near && turned[0].abs() > 1e-9 {
         add(&mut s, 1.0, &combine(c.x, c.y, &turned, &p.at(0.0, apex)));
     }
     s
@@ -1686,6 +1688,30 @@ mod tests {
 
     fn tilted() -> Frame {
         Frame::from_zx(vec3(3.0, -2.0, 5.0), vec3(0.3, -0.5, 0.8), vec3(1.0, 0.2, 0.0))
+    }
+
+    /// The tip of a cone that is nearly a cylinder is billions of millimetres away. A face
+    /// that ends long before it must not hear of it.
+    #[test]
+    fn a_cone_that_is_nearly_a_cylinder_has_the_mass_of_one() {
+        use crate::boolean::{Op, boolean};
+        let (r, h) = (56.0, 85.0);
+        for f in [Frame::WORLD, tilted()] {
+            for wider in [1e-3, 1e-4, 1e-5, 1e-6, -1e-5, -1e-6] {
+                // Everything above a slanted plane goes, which meets the axis at 40.
+                let o = f.to_world(vec3(-100.0, -100.0, 40.0 + 20.0));
+                let above = block(&Frame::from_zx(o, f.z + f.x * 0.2, f.x), vec3(300.0, 300.0, 300.0));
+                let part = |b: &Body| {
+                    let b = boolean(b, &above, Op::Subtract).unwrap();
+                    (volume(&b), mass(&b).area)
+                };
+                let (v, a) = part(&cone(&f, r, r + wider, h));
+                let (w, c) = part(&cylinder(&f, r, h));
+                let slack = 3.0 * wider.abs() / r + 1e-9;
+                near(v / w, 1.0, slack, "volume");
+                near(a / c, 1.0, slack, "area");
+            }
+        }
     }
 
     /// Volume, area, centroid height and moments of inertia (about the
