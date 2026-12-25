@@ -655,3 +655,66 @@ fn a_crease_all_the_way_round_may_be_divided_where_it_starts() {
     with_volume(&round_vase(false, false, 4, None), VASE);
     with_volume(&round_vase(false, true, 4, None), VASE);
 }
+
+/// A block over the ground in the shape of an L, whose top has the height x y where x and
+/// y are both above zero, and -x y elsewhere. The crease between the two runs along the x
+/// axis to the origin and goes on along the y axis. Both sides are smooth at this corner.
+fn saddle(pose: Option<Transform>) -> String {
+    let mut h = Hand::placed(pose);
+    let mut frame = Frame::default();
+    let rows = [
+        [(1.0, -0.5), (-0.5, -0.5), (-0.5, 1.0)],
+        [(1.0, 0.0), (0.0, 0.0), (0.0, 1.0)],
+        [(1.0, 0.5), (0.5, 0.5), (0.5, 1.0)],
+    ];
+    // Four patches. In each x and y are linear in both directions, so x y has degree 2.
+    let mut net = vec![vec![[0.0; 3]; 5]; 5];
+    for (p, q) in [(0, 0), (0, 1), (1, 0), (1, 1)] {
+        let at = |i: usize, j: usize| rows[q + j][p + i];
+        for (i, j) in (0..3).flat_map(|i| (0..3).map(move |j| (i, j))) {
+            let mut sum = [0.0; 3];
+            let mut n = 0.0;
+            for (a, b) in [(0, 0), (0, 1), (1, 0), (1, 1)] {
+                let (Some(c), Some(d)) = (usize::checked_sub(i, a), usize::checked_sub(j, b))
+                else {
+                    continue;
+                };
+                if c > 1 || d > 1 {
+                    continue;
+                }
+                let (f, g) = (at(a, b), at(c, d));
+                let z = if q == 0 { -f.0 * g.1 } else { f.0 * g.1 };
+                sum = [sum[0] + f.0, sum[1] + f.1, sum[2] + z];
+                n += 1.0;
+            }
+            net[2 * p + i][2 * q + j] = sum.map(|x| x / n);
+        }
+    }
+    let top = |p: (f64, f64)| [p.0, p.1, if p.0.min(p.1) > 0.0 { p.0 * p.1 } else { -p.0 * p.1 }];
+    let low = |p: (f64, f64)| [p.0, p.1, -2.0];
+    let [a, b, c] = rows;
+    let rim = [a[0], b[0], c[0], c[1], c[2], b[2], a[2], a[1]];
+    let mut faces = Vec::new();
+    for w in [&[7, 0][..], &[0, 1, 2], &[2, 3], &[3, 4], &[4, 5, 6], &[6, 7]] {
+        let mut f = vec![low(rim[w[0]]), low(rim[w[w.len() - 1]])];
+        f.extend(w.iter().rev().map(|&i| top(rim[i])));
+        faces.push(frame.flat(&mut h, &f, false));
+    }
+    let ground = [a[1], a[2], c[2], c[1], c[0], a[0]].map(low);
+    faces.push(frame.flat(&mut h, &ground, false));
+    let uses = frame.around(&mut h, &rim.map(top));
+    let b = h.bound(&uses);
+    let s = surface(&mut h, [2, 2], &net, ["3,2,3 0.,1.,2.", "3,2,3 0.,1.,2."]);
+    faces.push(h.face(&[b], s, false));
+    let solid = h.solid(&faces);
+    h.text(&[solid])
+}
+
+/// The ground has the area 2, and the integral of the height over it is 7/32.
+#[test]
+fn a_crease_gets_a_vertex_at_its_corner() {
+    for pose in poses() {
+        let b = with_volume(&saddle(pose), 4.0 + 7.0 / 32.0);
+        assert_eq!((b.vertex_count(), b.edge_count(), b.face_count()), (15, 22, 9));
+    }
+}
