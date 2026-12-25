@@ -444,5 +444,5 @@
 {"case": "C23/H100/build", "peak_bytes": 22036480, "kept_bytes": 8256436, "held": 2, "alone_bytes": null, "mode": "1 lazy", "quick": true},
 {"case": "C23/H100/change", "peak_bytes": 24150016, "kept_bytes": 8256284, "held": 2, "alone_bytes": null, "mode": "1 lazy", "quick": true}
 ],
-"fuzz": {"pairs": 500, "refused": 1, "wrong": 0, "least_cpu_ms": {"median": 8.13157912399971, "p99": 308.07888724162416, "slowest": 770.3641653149566}, "least_wall_ms": {"median": 8.098599999357248, "p99": 399.8830000000453, "slowest": 894.120799999655}, "failures": [{"id": 490, "lattice": false, "kinds": ["cylinder", "torus"], "why": ["refused"], "said": "no answer within 30 s", "volumes": null}]}
+"fuzz": {"pairs": 500, "wrong": 0, "rejected": 0, "refused": 1, "least_cpu_ms": {"median": 8.13157912399971, "p99": 308.07888724162416, "slowest": 770.3641653149566}, "least_wall_ms": {"median": 8.098599999357248, "p99": 399.8830000000453, "slowest": 894.120799999655}, "failures": [{"id": 490, "lattice": false, "kinds": ["cylinder", "torus"], "why": ["refused"], "said": "no answer within 30 s", "volumes": null}]}
 }

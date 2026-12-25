@@ -176,13 +176,14 @@ def answers(data, table):
 
 def pairs(data, table):
     print("\n## The random pairs of C18\n")
-    print("| Kernel | Wrong | Refused | Median ms | Slowest 1% from | Slowest |\n|---|---:|---:|---:|---:|---:|")
+    print("`Rejected` are pairs with right volumes where the kernel's own check turns a result down, or where a result has lost its exact faces.\n")
+    print("| Kernel | Pairs | Wrong | Rejected | Refused | Median ms | Slowest 1% from | Slowest |\n|---|---:|---:|---:|---:|---:|---:|---:|")
     for n in data:
         f = data[n].get("fuzz")
         if not f: continue
         t = f["least_cpu_ms"] or dict(median=0, p99=0, slowest=0)
         share = lambda k: f"{f[k]} ({f[k] / f['pairs']:.1%})"
-        print(f"| {table[n]['title']} | {share('wrong')} | {share('refused')} | {t['median']:.3f} | {t['p99']:.3f} | {t['slowest']:.3f} |")
+        print(f"| {table[n]['title']} | {f['pairs']} | {share('wrong')} | {share('rejected')} | {share('refused')} | {t['median']:.3f} | {t['p99']:.3f} | {t['slowest']:.3f} |")
 
 def threads(data, table, order):
     """How the large cases speed up with more threads."""

@@ -206,5 +206,5 @@
 {"case": "C23/H200/build", "error": "no answer within 45 s", "mode": "1", "quick": true},
 {"case": "C23/H200/change", "error": "no answer within 45 s", "mode": "1", "quick": true}
 ],
-"fuzz": {"pairs": 100, "refused": 1, "wrong": 0, "least_cpu_ms": {"median": 26.742749259624876, "p99": 223.3745093780849, "slowest": 496.3142850444225}, "least_wall_ms": {"median": 29.9635, "p99": 686.4432, "slowest": 1492.8257999999998}, "failures": [{"id": 42, "lattice": false, "kinds": ["torus", "torus"], "why": ["refused"], "said": "no answer within 20 s", "volumes": null}]}
+"fuzz": {"pairs": 100, "wrong": 0, "rejected": 0, "refused": 1, "least_cpu_ms": {"median": 26.742749259624876, "p99": 223.3745093780849, "slowest": 496.3142850444225}, "least_wall_ms": {"median": 29.9635, "p99": 686.4432, "slowest": 1492.8257999999998}, "failures": [{"id": 42, "lattice": false, "kinds": ["torus", "torus"], "why": ["refused"], "said": "no answer within 20 s", "volumes": null}]}
 }

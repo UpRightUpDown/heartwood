@@ -202,5 +202,5 @@
 {"case": "C28/crossing", "unsupported": true, "mode": "1", "quick": true},
 {"case": "C28/roof", "unsupported": true, "mode": "1", "quick": true}
 ],
-"fuzz": null
+"fuzz": {"pairs": 100, "wrong": 0, "rejected": 0, "refused": 1, "least_cpu_ms": {"median": 4.3466044096031355, "p99": 178.75794086232239, "slowest": 211.31912876041156}, "least_wall_ms": {"median": 4.2626, "p99": 522.8781, "slowest": 669.3135}, "failures": [{"id": 19, "lattice": true, "kinds": ["cone", "cylinder"], "why": ["refused"], "said": "Unsupported", "volumes": null}]}
 }

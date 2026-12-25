@@ -228,5 +228,5 @@
 {"case": "C28/crossing", "unsupported": true, "mode": "1", "quick": true},
 {"case": "C28/roof", "unsupported": true, "mode": "1", "quick": true}
 ],
-"fuzz": {"pairs": 500, "refused": 1, "wrong": 0, "least_cpu_ms": {"median": 2.1911098223099708, "p99": 82.59041880509305, "slowest": 138.25996846229188}, "least_wall_ms": {"median": 6.416200000000001, "p99": 325.77889999999996, "slowest": 682.7378}, "failures": [{"id": 189, "lattice": true, "kinds": ["torus", "torus"], "why": ["refused"], "said": "no answer within 20 s", "volumes": null}]}
+"fuzz": {"pairs": 500, "wrong": 0, "rejected": 0, "refused": 1, "least_cpu_ms": {"median": 2.1911098223099708, "p99": 82.59041880509305, "slowest": 138.25996846229188}, "least_wall_ms": {"median": 6.416200000000001, "p99": 325.77889999999996, "slowest": 682.7378}, "failures": [{"id": 189, "lattice": true, "kinds": ["torus", "torus"], "why": ["refused"], "said": "no answer within 20 s", "volumes": null}]}
 }

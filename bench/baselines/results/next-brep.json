@@ -202,5 +202,5 @@
 {"case": "C28/crossing", "unsupported": true, "mode": "1", "quick": true},
 {"case": "C28/roof", "unsupported": true, "mode": "1", "quick": true}
 ],
-"fuzz": null
+"fuzz": {"pairs": 100, "wrong": 0, "rejected": 0, "refused": 0, "least_cpu_ms": {"median": 2.306598112270243, "p99": 23.081413313462495, "slowest": 28.745130203676105}, "least_wall_ms": {"median": 2.2552000000000003, "p99": 38.995200000000004, "slowest": 60.7604}, "failures": []}
 }

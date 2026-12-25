@@ -440,5 +440,5 @@
 {"alone_bytes": 1860, "case": "C28/crossing", "held": 100, "kept_bytes": 1869, "peak_bytes": 299008, "mode": "1", "quick": true},
 {"alone_bytes": 1812, "case": "C28/roof", "held": 100, "kept_bytes": 1811, "peak_bytes": 294912, "mode": "1", "quick": true}
 ],
-"fuzz": {"pairs": 500, "refused": 0, "wrong": 0, "least_cpu_ms": {"median": 0.12368266208251473, "p99": 0.8207333988212181, "slowest": 8.982766502946955}, "least_wall_ms": {"median": 0.1279, "p99": 0.8087, "slowest": 8.8015}, "failures": []}
+"fuzz": {"pairs": 500, "wrong": 0, "rejected": 0, "refused": 0, "least_cpu_ms": {"median": 0.12368266208251473, "p99": 0.8207333988212181, "slowest": 8.982766502946955}, "least_wall_ms": {"median": 0.1279, "p99": 0.8087, "slowest": 8.8015}, "failures": []}
 }

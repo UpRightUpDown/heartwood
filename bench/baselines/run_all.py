@@ -136,7 +136,7 @@ def pairs(k, mode, a):
             rows.append(dict(id=len(rows), error=row) if isinstance(row, str) else row)
             if isinstance(row, str): break
         p.kill(); p.wait()
-    return fuzz.judge_all(P, rows, "mesh" in k)
+    return fuzz.judge_all(P, rows, k)
 
 
 def main():
