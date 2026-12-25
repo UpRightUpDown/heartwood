@@ -114,8 +114,9 @@ fn again(
 /// whether that was enough. If not, nothing has changed, and all have to be looked at.
 ///
 /// A round looks for contacts of pieces in doubt only. What it changes are these pieces
-/// and those that they meet, so all others would come out as they are. They notice it only
-/// if two of the nodes that were there before become one.
+/// and those that they meet, so all others would come out as they are. Two nodes that were
+/// there before can become one. Both are then next to a contact, and so next to a piece in
+/// doubt, and all pieces that end at one of them are among those that are looked at.
 fn near_doubt(pieces: &mut Pieces, doubt: &mut Vec<bool>) -> Result<bool, SketchError> {
     let edges = &pieces.edges;
     let unsure: Vec<usize> = (0..edges.len()).filter(|&i| doubt[i]).collect();
@@ -125,7 +126,7 @@ fn near_doubt(pieces: &mut Pieces, doubt: &mut Vec<bool>) -> Result<bool, Sketch
     let boxes: Vec<Rect> = unsure.iter().map(|&i| rect(&edges[i].seg).grow(8.0 * TOL)).collect();
     let tree = Tree::new(&boxes);
     let close = |i: usize| {
-        let r = rect(&edges[i].seg);
+        let r = around(&edges[i].seg);
         let is = std::cell::Cell::new(false);
         tree.visit(|b| !is.get() && b.overlaps(&r), |_| is.set(true));
         is.get()
@@ -139,11 +140,11 @@ fn near_doubt(pieces: &mut Pieces, doubt: &mut Vec<bool>) -> Result<bool, Sketch
     let mut old = vec![u32::MAX; new.at.len()];
     for (k, &i) in some.iter().enumerate() {
         for side in 0..2 {
-            let (n, v) = (&mut old[ends[2 * k + side] as usize], edges[i].ends[side]);
-            if *n != u32::MAX && *n != v {
-                return Ok(false);
+            // A node is where the first of its points is, so that one gives the number.
+            let n = &mut old[ends[2 * k + side] as usize];
+            if *n == u32::MAX {
+                *n = edges[i].ends[side];
             }
-            *n = v;
         }
     }
     for (n, &p) in old.iter_mut().zip(&new.at) {
@@ -177,6 +178,19 @@ fn stray(pieces: &Pieces, doubt: &[bool], roots: &[Segment]) -> Result<(), Sketc
     Ok(())
 }
 
+/// A box around a segment that takes less time than the best one.
+fn around(s: &Segment) -> Rect {
+    match s.shape {
+        // Up to half a turn an arc is nowhere farther from its chord than half of that.
+        Shape::Arc { sweep, .. } if sweep.abs() <= 3.0 => {
+            let mut r = Rect { lo: s.a, hi: s.a };
+            r.add(s.b);
+            r.grow(0.5 * dist(s.a, s.b))
+        }
+        _ => rect(s),
+    }
+}
+
 pub(super) fn rect(s: &Segment) -> Rect {
     match s.shape {
         Shape::Line => {
@@ -203,11 +217,7 @@ fn round(
     let curve = |i: u32| from[i as usize][0].curve;
     let mut hits = contacts(segs, doubt)?;
     // How far curves stay together from contacts at their ends.
-    let mut reach: Vec<(u32, f64, f64)> = Vec::new();
-    for h in hits.iter().filter(|h| h.end != NO_END && h.wide > FAR) {
-        reach.extend([(h.i, h.u, h.wide), (h.j, h.v, h.wide)]);
-    }
-    reach.sort_unstable_by(|a, b| a.0.cmp(&b.0).then(a.1.total_cmp(&b.1)));
+    let wide: Vec<Hit> = hits.iter().filter(|h| h.end != NO_END && h.wide > FAR).copied().collect();
     hits.retain(|h| h.end != BOTH);
     // The ends come first, two for each segment, and then the contacts.
     let mut points: Vec<Vec2> = Vec::with_capacity(2 * segs.len() + hits.len());
@@ -243,6 +253,14 @@ fn round(
     for i in 0..segs.len() {
         first[i + 1] += first[i];
     }
+    // That matters only for segments that are cut.
+    let is_cut = |i: u32| first[i as usize] < first[i as usize + 1];
+    let mut reach: Vec<(u32, f64, f64)> = wide
+        .iter()
+        .flat_map(|h| [(h.i, h.u, h.wide), (h.j, h.v, h.wide)])
+        .filter(|r| is_cut(r.0))
+        .collect();
+    reach.sort_unstable_by(|a, b| a.0.cmp(&b.0).then(a.1.total_cmp(&b.1)));
     let mut fill = first.clone();
     let none = Stop { u: 0.0, node: 0, wide: 0.0, off: false };
     let mut stops = vec![none; first[segs.len()] as usize];

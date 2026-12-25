@@ -115,6 +115,13 @@ fn lines(p: &Segment, q: &Segment, i: u32, j: u32, out: &mut Vec<Hit>) {
     }
     let wide = TOL * (norm2(d) * norm2(e)).sqrt() / d.cross(e).abs().max(1e-300);
     if clear != [true; 4] {
+        // Neighbours in a chain have one end in common, and mostly nothing else.
+        let common = [p.a == q.a, p.a == q.b, p.b == q.a, p.b == q.b];
+        let others = [(1, 3), (0, 3), (1, 2), (0, 2)];
+        let apart = |k: usize| clear[others[k].0] && clear[others[k].1];
+        if wide <= FAR && common.iter().position(|&c| c).is_some_and(apart) {
+            return;
+        }
         let from = out.len();
         let touches = ends(p, q, i, j, out);
         if !touches.is_empty() {

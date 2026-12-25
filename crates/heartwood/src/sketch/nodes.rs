@@ -28,20 +28,28 @@ pub(super) struct Nodes {
     pub at: Vec<Vec2>,
 }
 
+/// The last point in each square. A square has no entry of its own: its numbers follow from
+/// the point, and most places that are asked for are empty.
 struct Table {
-    /// Squares and the last point in each.
-    slots: Vec<(i64, i64, u32)>,
+    slots: Vec<u32>,
     mask: usize,
 }
 
+/// The numbers of the square of a point.
+#[inline]
+fn square(p: Vec2) -> (f64, f64) {
+    ((p.x / CELL).floor(), (p.y / CELL).floor())
+}
+
 impl Table {
-    fn slot(&self, x: i64, y: i64) -> usize {
-        let h = (x as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15)
-            ^ (y as u64).wrapping_mul(0xc2b2_ae3d_27d4_eb4f);
+    #[inline]
+    fn slot(&self, points: &[Vec2], x: f64, y: f64) -> usize {
+        let h = (x as i64 as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15)
+            ^ (y as i64 as u64).wrapping_mul(0xc2b2_ae3d_27d4_eb4f);
         let mut i = (h ^ h >> 29) as usize & self.mask;
         loop {
-            let s = &self.slots[i];
-            if s.2 == NONE || (s.0, s.1) == (x, y) {
+            let s = self.slots[i];
+            if s == NONE || square(points[s as usize]) == (x, y) {
                 return i;
             }
             i = (i + 1) & self.mask;
@@ -73,7 +81,7 @@ pub(super) fn group(
     let n = points.len();
     let mask = (2 * n + 1).next_power_of_two() - 1;
     let blur = 1e-3 * TOL;
-    let mut table = Table { slots: vec![(0, 0, NONE); mask + 1], mask };
+    let mut table = Table { slots: vec![NONE; mask + 1], mask };
     let mut up: Vec<u32> = (0..n as u32).collect();
     // The point before each one in the same square. Points at the place of an earlier
     // one, up to rounding, are left out.
@@ -85,11 +93,16 @@ pub(super) fn group(
         moved.extend([i, j]);
     }
     for (i, &p) in points.iter().enumerate() {
+        // Most pieces start where the one before them ends.
+        if i > 0 && points[i - 1] == p {
+            unite(&mut up, i as u32, i as u32 - 1);
+            continue;
+        }
         let i = i as u32;
         let (x, y) = (p.x / CELL, p.y / CELL);
-        let (cx, cy) = (x.floor(), y.floor());
-        let home = table.slot(cx as i64, cy as i64);
-        let mut j = table.slots[home].2;
+        let (cx, cy) = square(p);
+        let home = table.slot(points, cx, cy);
+        let mut j = table.slots[home];
         let mut same = false;
         while j != NONE {
             // Where many curves pass one point, each two of them have a contact there,
@@ -106,14 +119,14 @@ pub(super) fn group(
         }
         let (fx, fy) = (x - cx, y - cy);
         const EDGE: f64 = 1.5 * TOL / CELL;
-        let side = |f: f64| if f < EDGE { -1 } else { (f > 1.0 - EDGE) as i64 };
+        let side = |f: f64| if f < EDGE { -1.0 } else { (f > 1.0 - EDGE) as u8 as f64 };
         let (sx, sy) = (side(fx), side(fy));
-        for (k, (dx, dy)) in [(0, 0), (sx, 0), (0, sy), (sx, sy)].into_iter().enumerate() {
+        for (k, (dx, dy)) in [(0.0, 0.0), (sx, 0.0), (0.0, sy), (sx, sy)].into_iter().enumerate() {
             // The same square is not looked at twice.
-            if k & 1 != 0 && sx == 0 || k & 2 != 0 && sy == 0 {
+            if k & 1 != 0 && sx == 0.0 || k & 2 != 0 && sy == 0.0 {
                 continue;
             }
-            let mut j = table.slots[table.slot(cx as i64 + dx, cy as i64 + dy)].2;
+            let mut j = table.slots[table.slot(points, cx + dx, cy + dy)];
             while j != NONE {
                 if norm2(points[j as usize] - p) <= TOL * TOL {
                     unite(&mut up, i, j);
@@ -123,8 +136,8 @@ pub(super) fn group(
                 j = before[j as usize];
             }
         }
-        before[i as usize] = table.slots[home].2;
-        table.slots[home] = (cx as i64, cy as i64, i);
+        before[i as usize] = table.slots[home];
+        table.slots[home] = i;
     }
     if !moved.is_empty() {
         moved.sort_unstable();
