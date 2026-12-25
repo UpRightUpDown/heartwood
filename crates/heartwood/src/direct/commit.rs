@@ -2,7 +2,7 @@
 
 use super::solve::FIT;
 use super::verify::{Moved, Touched};
-use super::web::{NONE, Web};
+use super::web::{Knot, NONE, Web};
 use crate::TOL;
 use crate::bvh::Index;
 use crate::math::Aabb;
@@ -46,9 +46,8 @@ impl Web<'_> {
         Some(self.faces[known.next().map_or(0, |h| self.left(h)) as usize].id)
     }
 
-    /// Returns corners that stay where they are for other edges, and get a new
-    /// handle in the web.
-    fn put_vertices(&mut self, out: &mut Body) -> Vec<(u32, VertId)> {
+    /// How far from each corner the edges end that meet there.
+    fn gaps(&self) -> Vec<f64> {
         let mut off = vec![0.0f64; self.verts.len()];
         for link in self.edges.iter().filter(|l| l.live && l.v[0] != NONE) {
             if let Some(g) = &link.geom {
@@ -58,6 +57,27 @@ impl Web<'_> {
                 }
             }
         }
+        off
+    }
+
+    /// A face at a corner whose edges do not end in one place any more. Two parts of a
+    /// boundary that touch in a point share one corner, and an edit can move them apart.
+    pub fn torn_corner(&self) -> Option<FaceId> {
+        /// Edges that end further than this from their corner do not meet there. It is far
+        /// above the error of a place, and corners of imported parts may add their own gap.
+        const APART: f64 = 100.0 * TOL;
+        let is_torn = |(k, off): &(&Knot, f64)| {
+            let own = if k.id.is_some() { self.body.vertex(k.id).tol } else { 0.0 };
+            k.live && k.moved && *off > APART + 2.0 * own
+        };
+        let (k, _) = self.verts.iter().zip(self.gaps()).find(is_torn)?;
+        Some(self.faces[self.left(k.leave) as usize].id)
+    }
+
+    /// Returns corners that stay where they are for other edges, and get a new
+    /// handle in the web.
+    fn put_vertices(&mut self, out: &mut Body) -> Vec<(u32, VertId)> {
+        let off = self.gaps();
         let used = self.corners_in_use();
         let mut shared = Vec::new();
         for (i, off) in off.into_iter().enumerate() {

@@ -412,6 +412,15 @@ impl Web<'_> {
         out
     }
 
+    /// Whether two rings are in one place from the moment on when both are there. Two outlines
+    /// that touch can become one, and when an event made two rings of them, both find that one.
+    /// The band between them never had a width that it could lose.
+    fn is_one_ring(&self, e: u32, o: u32) -> bool {
+        let born = self.since(e).max(self.since(o));
+        let [g, q] = [e, o].map(|e| self.geom_at(e, born));
+        matches!((g, q), (Some(g), Some(q)) if super::heal::close_by(&g, &q))
+    }
+
     /// Whether the two rings around a band are the wrong way round.
     fn is_folded(&self, f: u32, h: u32, k: u32, s: f64) -> bool {
         let Some(surf) = self.surf(f, s) else { return true };
@@ -528,6 +537,9 @@ impl Web<'_> {
                 && let [Some(a), Some(b)] = [h, k].map(|h| self.seen(h / 2).cloned())
                 && super::heal::close_by(&a, &b)
             {
+                if bands.contains(f) && self.is_one_ring(h / 2, k / 2) {
+                    return Err(DirectError::Torn(self.faces[*f as usize].id));
+                }
                 self.open_face(*f);
                 let (g, q) = (self.left(h ^ 1), self.left(k ^ 1));
                 let same = |s: f64, tol: f64| self.stacked(g, q, &a.bbox, s, tol) == Some(true);
@@ -546,13 +558,7 @@ impl Web<'_> {
             .filter(|(f, hs)| {
                 Self::closes(&self.faces[*f as usize].old.surface)
                     && !self.shrinks_away(*f, s)
-                    && (self.has_more(*f)
-                        || match self.runs_out(*f, hs, lo) {
-                            Some(out) => !out,
-                            // Two rings that fell together have the whole surface between
-                            // them, or nothing.
-                            None => bands.contains(f),
-                        })
+                    && (self.has_more(*f) || self.runs_out(*f, hs, lo) == Some(false))
             })
             .map(|x| x.0)
             .collect();

@@ -538,6 +538,41 @@ fn a_rod_in_a_ring_gets_thinner() {
     }
 }
 
+/// A ring that was cut to fit into a rod touches the wall from inside at one place. When the
+/// tube gets thinner, the two outlines of the wall become one. The wall may not go with them.
+#[test]
+fn a_ring_cut_by_a_rod_gets_thinner() {
+    let part = |by: f64| {
+        let tube = ring([2.5, 8.0, 4.0], Vec3::Y, 2.5, 2.0 + by);
+        intersect(&rod(0.0, 0.0, -8.0, 10.0, 16.0), &tube).unwrap()
+    };
+    let b = part(0.0);
+    let tube = |f: &(FaceId, &Face)| matches!(f.1.surface, Surface::Torus { .. });
+    for by in [-1e-4, -0.001, -0.05, -0.3, 0.001, 0.05] {
+        let faces: Vec<_> = b.faces().filter(tube).map(|f| (f.0, by)).collect();
+        right_or_refused(offset_faces(&b, &faces), volume(&part(by)));
+    }
+}
+
+/// The hole of a ring touches the side of a block, so two edges share one corner there. The
+/// ring slides along the side, and the edges move apart. One corner cannot stand for both.
+#[test]
+fn a_ring_that_touches_a_side_with_its_hole_slides_along_it() {
+    let block = block_between(vec3(-60.0, -60.0, -30.0), vec3(0.0, 60.0, 0.0));
+    let (major, minor) = (2.420319078890477, 1.981841585512042);
+    let part = |s: f64| {
+        let at = [-0.43847750944207475 - 0.0109 * s, 0.3 + 5.975 * s, 1e-6];
+        union(&block, &ring(at, Vec3::Z, major, minor)).unwrap()
+    };
+    let b = part(0.0);
+    let tube = |f: &(FaceId, &Face)| matches!(f.1.surface, Surface::Torus { .. });
+    let faces: Vec<_> = b.faces().filter(tube).map(|f| f.0).collect();
+    for s in [0.005, 0.05, 0.15, 0.25, 0.5] {
+        let by = Transform::translate(vec3(-0.0109, 5.975, 0.0) * s);
+        right_or_refused(move_faces(&b, &faces, &by), volume(&part(s)));
+    }
+}
+
 /// A round pocket has a floor that leans a little, and the floor goes out through the top. The
 /// last bit of the rim is a short edge with a sign of its own. The wall of the pocket may not
 /// become a pointed cone or a ball on the top, or a pit when it is a boss. The walls here are
