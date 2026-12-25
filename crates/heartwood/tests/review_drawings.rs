@@ -221,6 +221,10 @@ impl Solid {
 
 // --------------------------------------------------------------------------- the judge
 
+/// The lowest and the highest corner around a line, and places on it with their fraction of
+/// the way.
+type Known = (Vec2, Vec2, Vec<(f64, Vec2)>);
+
 struct Judge<'a> {
     solids: &'a [Solid],
     /// Takes a point of the drawn bodies to where the formulas are, and its scale.
@@ -228,8 +232,7 @@ struct Judge<'a> {
     d: &'a Drawing,
     size: f64,
     top: f64,
-    /// Around each line, and places on it with their fraction of the way.
-    known: Vec<(Vec2, Vec2, Vec<(f64, Vec2)>)>,
+    known: Vec<Known>,
 }
 
 impl<'a> Judge<'a> {
@@ -585,7 +588,7 @@ fn judge(seed: u64, asks: usize) -> Option<Result<Vec<String>, String>> {
         if c.free {
             b = heartwood::convert::to_nurbs(&b).ok()?;
         }
-        bodies.push(if seed % 3 == 0 {
+        bodies.push(if seed.is_multiple_of(3) {
             Placed::new(b, c.moved)
         } else {
             b.transformed(&c.moved).into()
@@ -728,7 +731,7 @@ fn a_ring_inside_a_ball_from_nearly_the_front() {
         Ring(Frame { o: vec3(2.0, -0.5, 0.0), x: Vec3::Y, y: -Vec3::Z, z: -Vec3::X }, 2.0, 1.0);
     let both = And(Box::new(Ball(at(1.0, 1.0, 0.5), 3.5)), Box::new(ring));
     for tilt in [1e-7, 1e-6, 1e-5] {
-        good(&[both.clone()], View::along(vec3(-tilt, 1.0, -2.45 * tilt)));
+        good(std::slice::from_ref(&both), View::along(vec3(-tilt, 1.0, -2.45 * tilt)));
     }
 }
 
