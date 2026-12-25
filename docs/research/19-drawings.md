@@ -111,13 +111,15 @@ A judge in `crates/heartwood/tests/drawing_judge` shares no code with the drawin
 
 | Bodies | Drawings | Lines | Refused | Wrong |
 |---|---:|---:|---:|---:|
-| Results of random booleans, five rounds with turned and distant ones | 4,638 | 55,306 | 3 | 2 |
-| The same as free-form surfaces, and pairs of bodies that reach into each other | 1,992 | 22,345 | 6 | 0 |
+| Results of random booleans, five rounds with turned and distant ones | 4,638 | 55,373 | 3 | 2 |
+| The same as free-form surfaces, and pairs of bodies that reach into each other | 1,992 | 22,368 | 5 | 0 |
 | The 88 parts of `bench/parts` in two sizes, eight views each | 1,408 | 148,362 | 0 | 0 |
 
-The two wrong ones are ends of outlines on a ring that touches another face. They reach a few millionths of a millimetre past the edge. Repeat it with `heartwood-bench draw 0 2500 30`.
+The two wrong ones are ends of outlines on a ring that touches another face. They reach a few millionths of a millimetre past the edge. `heartwood-bench draw 0 2500 200` and `draw 2500 3500 120` repeat it. The last number is how many rays and how many pairs of rays each drawing gets.
 
-In 12 more drawings the rays of the kernel were wrong and the drawing was not blamed.
+In 46 more drawings the rays of the kernel were wrong somewhere, and the drawing was not blamed for what they said.
+
+**How good is the judge?** A test spoils good drawings on purpose. A line that is turned from visible to hidden, or back, was noticed in 41 of 41 cases. A line that is left out was noticed in 14 of 41 with 80 pairs of rays, because a short line is easily missed by random rays. So the judge is strong on visibility, and on missing lines it needs the thousands of drawings above. The comparison with OpenCASCADE below is a second check on those.
 
 ## Times
 
@@ -125,17 +127,20 @@ Against OpenCASCADE 8.0.1 in milliseconds, one thread, on the same STEP files. T
 
 | Body | View | Heartwood | OpenCASCADE exact | OpenCASCADE triangles |
 |---|---|---:|---:|---:|
-| Plate with 100 holes | top | 0.42 | 5.07 | 421 |
-| | slanted | 3.14 | 65.6 | 431 |
-| Spur gear | top | 0.75 | 7.83 | 39.6 |
-| | slanted | 2.56 | 26.4 | 41.4 |
-| Gear with a hub | top | 4.10 | 499 | 24.8 |
+| Plate with 100 holes | top | 0.36 | 5.07 | 421 |
+| | slanted | 3.05 | 65.6 | 431 |
+| Spur gear | top | 0.74 | 7.83 | 39.6 |
+| | slanted | 2.56 | 25.5 | 41.4 |
+| Gear with a hub | top | 1.77 | 486 | 24.8 |
 | | slanted | 2.21 | 17.0 | 24.0 |
-| Gearbox housing | top | 0.24 | 5.37 | 17.2 |
-| | slanted | 0.51 | 4.19 | 17.1 |
-| Plate with 10,000 holes | top | 66.0 | 2,082 | |
+| Gearbox housing | top | 0.24 | 5.32 | 17.2 |
+| | slanted | 0.51 | 4.18 | 17.1 |
+| Plate with 10,000 holes | top | 62.2 | 2,082 | stopped after 300,000 |
+| | slanted | 497 | stopped after 900,000 | stopped after 300,000 |
 
-All 88 parts of `bench/parts` in both views, 176 drawings: Heartwood is at least 2.2 times as fast as the exact algorithm in each, and 12 times in the middle. In 8 of them it is more than 100 times as fast, because the exact algorithm of OpenCASCADE becomes very slow on some curves between two cylinders. The first drawing of a body that was just read takes a little longer, because the kernel then builds what it keeps about each face. With that it is still at least 2.1 times as fast.
+The large plate ran in OpenCASCADE while other programs used the machine. With four threads Heartwood takes 37 and 215 ms for it. A picture of 1,000 placed copies of a small plate takes 0.1 s from above and 0.4 s at a slant.
+
+All 88 parts of `bench/parts` in both views, 176 drawings: Heartwood is at least 2.2 times as fast as the exact algorithm in each, and 12 times in the middle. In 8 of them it is more than 100 times as fast, because OpenCASCADE takes up to 2.3 seconds for them. Why it does was not looked into. The first drawing of a body that was just read takes a little longer, because the kernel then builds what it keeps about each face. With that it is still at least 2.1 times as fast.
 
 **Where the results differ.** The counts differ, because OpenCASCADE gives lines that fall onto each other once each and cuts circles at other places. A plate with 100 holes has 104 visible lines from above in both, and 104 hidden ones below them only in OpenCASCADE. So `bench/drawings/compare.py` follows the visible lines themselves. In 174 of the 176 views of the 88 parts each visible line of one kernel has one of the other beside it. In the last two a ray decides, and to be fair it was one that OpenCASCADE shoots:
 
@@ -171,7 +176,7 @@ Read in abstracts and excerpts only.
 - R. Capouellez, J. Dai, A. Hertzmann and D. Zorin, *Algebraic smooth occluding contours*, 2023. [arXiv][asoc]
 - Manuals of [Parasolid][ps1], of [its older interface][ps2], of [CGM HLR][cgm] and of [OpenCASCADE][occ].
 
-The search also showed patents on drawing lines: US 11941746 on smooth contours by way of triangles and quadratic pieces, and US 9449118 on a hidden line processor that mixes two methods. They were not read, and nobody has checked their state. Heartwood uses neither triangles nor replaced surfaces for a drawing.
+The search also showed patents on drawing lines: US 11941746, *Accurate smooth occluding contours*, and US 9449118, *Hybrid hidden-line processor and method*. Only their titles were seen. Somebody should read their claims before a release. Heartwood uses neither triangles nor replaced surfaces for a drawing.
 
 [appel]: https://ohiostate.pressbooks.pub/app/uploads/sites/45/2017/09/appel-hidden.pdf
 [koen]: https://doi.org/10.1068/p130321
