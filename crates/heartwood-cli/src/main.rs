@@ -483,9 +483,9 @@ fn sound(file: &str, a: &Assembly, tolerance: impl Fn(&Place) -> f64) -> bool {
             continue;
         }
         let (copy, tolerance) = (a.body(p), tolerance(p));
-        if let Err(e) = topo::check(&copy, tolerance) {
+        if let Some(fault) = report::fault(&copy, tolerance) {
             let name = title(a, p, i, placed.len());
-            eprintln!("{file}: {name} has a fault: {}", effect::fault(&copy, &e, tolerance));
+            eprintln!("{file}: {name} has a fault: {fault}");
             well = false;
         }
     }

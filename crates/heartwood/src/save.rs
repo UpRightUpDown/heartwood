@@ -44,6 +44,7 @@
 //! small as a rule.
 
 use crate::geom::nurbs::{Hom, NurbsCurve, NurbsSurface};
+use crate::geom::section::Node;
 use crate::geom::{Curve, Free, SectionCurve, Surface};
 use crate::math::{Frame, Vec3, vec::vec2, vec::vec3};
 use crate::topo::store::{Chunk, Store};
@@ -77,8 +78,12 @@ impl fmt::Display for SaveError {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
         match self {
             SaveError::NotHeartwood => write!(f, "this is not a file of Heartwood"),
-            SaveError::Newer(v) => write!(f, "a newer version of Heartwood wrote this file (format {v})"),
-            SaveError::Part(at) => write!(f, "the part of the file that starts at byte {at} is damaged"),
+            SaveError::Newer(v) => {
+                write!(f, "a newer version of Heartwood wrote this file (format {v})")
+            }
+            SaveError::Part(at) => {
+                write!(f, "the part of the file that starts at byte {at} is damaged")
+            }
             SaveError::Body(i) => write!(f, "body {i} of the file is damaged"),
         }
     }
@@ -157,7 +162,10 @@ impl Writer {
     }
 
     /// The same for a version with any number of bodies.
-    pub fn add_all<'a>(&mut self, bodies: impl IntoIterator<Item = (&'a Body, &'a str)>) -> Vec<u8> {
+    pub fn add_all<'a>(
+        &mut self,
+        bodies: impl IntoIterator<Item = (&'a Body, &'a str)>,
+    ) -> Vec<u8> {
         let mut file = Vec::new();
         if !std::mem::replace(&mut self.started, true) {
             file.extend(MAGIC);
@@ -244,8 +252,10 @@ impl Writer {
             let n = s.surface();
             let ((p, q), (ku, kv)) = (n.degrees(), n.knots());
             let points = n.control_points();
-            let again = NurbsSurface::from_homogeneous(p, q, ku.to_vec(), kv.to_vec(), points.to_vec());
-            let exact = again.is_ok_and(|a| same(a.control_points(), points) && same(a.beziers(), n.beziers()));
+            let again =
+                NurbsSurface::from_homogeneous(p, q, ku.to_vec(), kv.to_vec(), points.to_vec());
+            let exact = again
+                .is_ok_and(|a| same(a.control_points(), points) && same(a.beziers(), n.beziers()));
             w.out.push(n.is_rational() as u8 | (!exact as u8) << 1);
             [p, q, ku.len(), kv.len()].into_iter().for_each(|n| w.whole(n as u64));
             w.nums(ku.iter().chain(kv).copied());
@@ -337,7 +347,8 @@ impl Writer {
             w.record(kind::NURBS);
             let (points, knots) = (c.control_points(), c.knots());
             let again = NurbsCurve::from_homogeneous(c.degree(), knots.to_vec(), points.to_vec());
-            let exact = again.is_ok_and(|a| same(a.control_points(), points) && same(a.beziers(), c.beziers()));
+            let exact = again
+                .is_ok_and(|a| same(a.control_points(), points) && same(a.beziers(), c.beziers()));
             w.out.push(c.is_rational() as u8 | (!exact as u8) << 1);
             w.whole(c.degree() as u64);
             w.whole(knots.len() as u64);
@@ -467,7 +478,12 @@ impl Writer {
                 e.uses.iter().map(uses).for_each(|(f, fwd)| w.refer(kind::FACES, f, fwd));
             },
         );
-        let faces = self.table(kind::FACES, &b.faces, |w, f| w.face(f), |w, _, i| w.refer(kind::FACE, i, false));
+        let faces = self.table(
+            kind::FACES,
+            &b.faces,
+            |w, f| w.face(f),
+            |w, _, i| w.refer(kind::FACE, i, false),
+        );
         self.maybe_wide(b.loose, kind::BODY, kind::WIDE_BODY);
         self.whole(name.len() as u64);
         self.out.extend(name.as_bytes());
@@ -478,7 +494,8 @@ impl Writer {
 }
 
 fn same(a: &[Hom], b: &[Hom]) -> bool {
-    a.len() == b.len() && a.iter().flatten().zip(b.iter().flatten()).all(|(x, y)| x.to_bits() == y.to_bits())
+    a.len() == b.len()
+        && a.iter().flatten().zip(b.iter().flatten()).all(|(x, y)| x.to_bits() == y.to_bits())
 }
 
 /// What a record referred to last, for each kind. Zero at its start.
@@ -652,7 +669,21 @@ fn complete(b: &mut Body) -> Option<()> {
     let gaps = b.edges().map(|(_, e)| e.geom.gap);
     let radii = b.vertices().map(|(_, v)| v.tol).filter(|&r| r > crate::TOL);
     b.loose = gaps.chain(radii).fold(b.loose, f64::max);
-    let mut ends = vec![0u32; b.verts.capacity()];
+    // One count for each vertex. A table can be much longer than what is in it, and a few
+    // bytes of a file are enough for that, so only chunks that are there get room.
+    let mut room = 0;
+    let first: Vec<usize> = b
+        .verts
+        .places()
+        .iter()
+        .map(|c| {
+            let at = room;
+            room += if c.is_some() { 32 } else { 0 };
+            at
+        })
+        .collect();
+    let at = |v: VertId| first[v.0 as usize / 32] + v.0 as usize % 32;
+    let mut ends = vec![0u32; room];
     let mut uses = 0;
     for (_, e) in b.edges() {
         uses += e.uses.len();
@@ -661,7 +692,7 @@ fn complete(b: &mut Body) -> Option<()> {
             v => {
                 for v in v {
                     b.get_vertex(v)?;
-                    ends[v.0 as usize] += 1;
+                    ends[at(v)] += 1;
                 }
             }
         }
@@ -687,10 +718,14 @@ fn complete(b: &mut Body) -> Option<()> {
     if fins != uses {
         return None;
     }
-    let wrong: Vec<VertId> =
-        b.vertices().filter(|(id, v)| v.ends != ends[id.0 as usize]).map(|(id, _)| id).collect();
-    for id in wrong {
-        b.verts.get_mut(id.0)?.ends = ends[id.0 as usize];
+    let wrong: Vec<(VertId, u32)> = b
+        .vertices()
+        .map(|(id, v)| (id, v.ends, ends[at(id)]))
+        .filter(|x| x.1 != x.2)
+        .map(|x| (x.0, x.2))
+        .collect();
+    for (id, n) in wrong {
+        b.verts.get_mut(id.0)?.ends = n;
     }
     crate::bvh::Index::refresh(b);
     Some(())
@@ -839,7 +874,8 @@ impl Reader<'_> {
                     self.t.edge_chunks.push(c);
                 }
                 kind::VERTICES => {
-                    let c = self.chunk(|r| Some(Vertex { p: r.vec()?, tol: r.num()?, ends: r.index()? }))?;
+                    let c = self
+                        .chunk(|r| Some(Vertex { p: r.vec()?, tol: r.num()?, ends: r.index()? }))?;
                     self.t.vert_chunks.push(c);
                 }
                 kind::BODY | kind::WIDE_BODY => {
@@ -868,6 +904,12 @@ impl Reader<'_> {
         if flags & 2 != 0 {
             let b = self.homs(s.beziers().len(), rational)?;
             s = s.with_beziers(b);
+        }
+        // The kernel gives a surface parameters that are lengths, or a turn where it closes.
+        // It walks along them, so a file could make it walk without end.
+        let ((u0, u1), (v0, v1)) = s.domain();
+        if [u0, u1, v0, v1].iter().any(|x| x.abs() > 1e3 * crate::REACH) {
+            return None;
         }
         let frame = self.frame()?;
         let [u0, u1, v0, v1] = self.nums()?;
@@ -921,8 +963,33 @@ impl Reader<'_> {
         let (a, b) = (self.surface()?, self.surface()?);
         let flags = self.byte().filter(|f| f >> 3 == 0)?;
         let n = self.count().filter(|&n| n >= 2)?;
-        let nodes = self.list(n, |r| Some(crate::geom::section::Node { t: r.num()?, p: r.vec()?, d: r.vec()? }))?;
+        let nodes = self.list(n, |r| Some(Node { t: r.num()?, p: r.vec()?, d: r.vec()? }))?;
         if nodes[0].t != 0.0 || !nodes.windows(2).all(|w| w[0].t < w[1].t) {
+            return None;
+        }
+        // The guide of the curve. A mesh of a curve that jumps between its nodes takes
+        // minutes, and `check` looks at too few places to see it. How far a node may be off
+        // depends on how large its numbers are.
+        let most = |n: &Node| SLACK * (1.0 + n.p.norm());
+        let on = |n: &Node| {
+            let (na, nb) = match (a.free(), b.free()) {
+                (None, None) => (a.normal(n.p), b.normal(n.p)),
+                _ => return true,
+            };
+            // The curve runs along both surfaces. Where they touch, the normals say
+            // nothing about it.
+            let along =
+                na.cross(nb).norm() < 1e-4 || n.d.dot(na).abs().max(n.d.dot(nb).abs()) < 1e-4;
+            along && a.dist(n.p).abs().max(b.dist(n.p).abs()) <= most(n)
+        };
+        let next = |w: &[Node]| {
+            let (chord, step) = (w[1].p - w[0].p, w[1].t - w[0].t);
+            let most = most(&w[0]) + most(&w[1]);
+            (chord.norm() - step).abs() <= 0.01 * step + most
+                && w.iter().all(|n| n.d.dot(chord) > -most)
+        };
+        let unit = |n: &Node| (n.d.norm() - 1.0).abs() < SLACK;
+        if !nodes.iter().all(|n| unit(n) && on(n)) || !nodes.windows(2).all(next) {
             return None;
         }
         let free = a.free().is_some() || b.free().is_some();
@@ -953,17 +1020,18 @@ impl Reader<'_> {
             _ => return None,
         };
         // The kernel cuts a curve into pieces of a certain size, so a wrong length could
-        // make it ask for any amount of memory.
-        let longest = match &curve {
-            Curve::Circle { .. } | Curve::Ellipse { .. } => std::f64::consts::TAU,
-            Curve::Section(c) => c.nodes[c.nodes.len() - 1].t,
-            Curve::Nurbs(c) => {
-                let (a, b) = c.domain();
-                b - a
-            }
-            _ => f64::INFINITY,
+        // make it ask for any amount of memory. A curve that is not closed has nothing
+        // beyond its ends.
+        let (from, to, closed) = match &curve {
+            Curve::Circle { .. } | Curve::Ellipse { .. } => (0.0, std::f64::consts::TAU, true),
+            Curve::Section(c) => (0.0, c.nodes[c.nodes.len() - 1].t, c.closed),
+            Curve::Nurbs(c) => (c.domain().0, c.domain().1, c.is_closed()),
+            _ => (f64::NEG_INFINITY, f64::INFINITY, false),
         };
-        (t0 < t1 && t1 - t0 <= longest * (1.0 + SLACK)).then(|| EdgeGeom::new(curve, t0, t1))
+        let slack = 1e-9_f64.min(SLACK * (to - from));
+        let within = closed || t0 >= from - slack && t1 <= to + slack;
+        let short = t1 - t0 <= (to - from) * (1.0 + SLACK);
+        (t0 < t1 && short && within).then(|| EdgeGeom::new(curve, t0, t1))
     }
     fn fin(&mut self) -> Option<Fin> {
         let (edge, fwd) = self.refer(kind::EDGES)?;
@@ -994,6 +1062,18 @@ impl Reader<'_> {
             })
         };
         let v = [vert()?, vert()?];
+        if v == [VertId::NONE; 2] {
+            // An edge without vertices is a ring, and `check` takes that for granted.
+            let turn = geom.t1 - geom.t0 >= std::f64::consts::TAU * (1.0 - SLACK);
+            let closed = match &geom.curve {
+                Curve::Circle { .. } | Curve::Ellipse { .. } => turn,
+                Curve::Section(c) => c.closed,
+                Curve::Nurbs(c) => c.is_closed(),
+                _ => false,
+            };
+            let (a, b) = (geom.start(), geom.end());
+            (closed && a.dist(b) <= SLACK * (1.0 + a.norm())).then_some(())?;
+        }
         let n = self.count()?;
         let uses = self.list(n, |r| {
             let (face, fwd) = r.refer(kind::FACES)?;
@@ -1001,7 +1081,10 @@ impl Reader<'_> {
         })?;
         Some(Edge { geom, v, uses: uses.into() })
     }
-    fn chunk<T, C: Default>(&mut self, mut one: impl FnMut(&mut Self) -> Option<T>) -> Option<Arc<Chunk<T, C>>> {
+    fn chunk<T, C: Default>(
+        &mut self,
+        mut one: impl FnMut(&mut Self) -> Option<T>,
+    ) -> Option<Arc<Chunk<T, C>>> {
         let slots = u32::from_le_bytes(self.bytes(4)?.try_into().ok()?);
         if slots == 0 {
             return None;
