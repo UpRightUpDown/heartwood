@@ -6,7 +6,7 @@
 //! says so.
 
 use heartwood::audit::{Rng, audit_body};
-use heartwood::blend::fillet;
+use heartwood::blend::{Chamfer, chamfer, fillet};
 use heartwood::boolean::{intersect, subtract, union};
 use heartwood::direct::*;
 use heartwood::geom::Surface;
@@ -16,7 +16,7 @@ use heartwood::math::vec::{vec2, vec3};
 use heartwood::math::{Frame, Point, Transform, Vec3};
 use heartwood::primitives::*;
 use heartwood::query::{Side, closest_point, contains};
-use heartwood::topo::{Body, FaceId, Loc, check};
+use heartwood::topo::{Body, Edge, FaceId, Loc, check};
 use std::f64::consts::PI;
 
 const BALL: f64 = 4.0 / 3.0 * PI * 1000.0;
@@ -251,6 +251,121 @@ fn parts_with_rings_change_as_if_built_that_way() {
         let (v, w) = (volume(&b), volume(&want));
         if (v - w).abs() > 1e-6 * (1.0 + w) {
             wrong.push(format!("seed {seed}: kind {kind}, how {how}, by {d}: {v}, built {w}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{} of {made} are wrong:\n{}", wrong.len(), wrong.join("\n"));
+    assert!(made > 200, "only {made} edits were made");
+}
+
+/// A round or chamfer at the mouth of a hole or the foot of a boss goes, and the sharp
+/// edge is back.
+#[test]
+fn rounds_at_the_mouth_of_a_hole_go() {
+    let plate = || block_between(vec3(-10.0, -10.0, 0.0), vec3(10.0, 10.0, 5.0));
+    let through = subtract(&plate(), &rod(1.0, 2.0, -1.0, 3.0, 8.0)).unwrap();
+    let blind = subtract(&plate(), &rod(1.0, 2.0, 2.0, 3.0, 8.0)).unwrap();
+    let boss = union(&plate(), &rod(1.0, 2.0, 4.0, 3.0, 8.0)).unwrap();
+    let funnel = subtract(&plate(), &cone(&Frame::WORLD.at(vec3(1.0, 2.0, -1.0)), 1.0, 3.0, 8.0));
+    for (name, b) in
+        [("hole", through), ("blind", blind), ("boss", boss), ("cone", funnel.unwrap())]
+    {
+        let on_top = |p: Point| (p.z - 5.0).abs() < 1e-9 && (p - vec3(1.0, 2.0, 5.0)).norm() < 4.0;
+        let mouth = b.edges().find(|e| on_top(e.1.geom.mid())).unwrap().0;
+        for turn in [
+            Transform::IDENTITY,
+            Transform::rotate(vec3(3.0, 1.0, 2.0), vec3(1.0, 2.0, 3.0).unit(), 0.7),
+        ] {
+            let old = |c: &Body| c.faces().map(|f| f.0).collect::<Vec<_>>();
+            for (kind, c) in [
+                ("round", fillet(&b, &[(mouth, 0.8)])),
+                ("chamfer", chamfer(&b, &[(mouth, Chamfer::Equal(0.8))])),
+            ] {
+                let c = c.unwrap_or_else(|e| panic!("{name}, {kind}: {e}")).transformed(&turn);
+                let new: Vec<FaceId> =
+                    c.faces().map(|f| f.0).filter(|f| !old(&b).contains(f)).collect();
+                assert_eq!(new.len(), 1, "{name}, {kind}");
+                right(delete_faces(&c, &new), volume(&b));
+            }
+        }
+    }
+}
+
+/// The ring faces of a part, each moved by the same distance.
+fn ring_faces(b: &Body, d: f64) -> Vec<(FaceId, f64)> {
+    b.faces().filter(|f| matches!(f.1.surface, Surface::Torus { .. })).map(|f| (f.0, d)).collect()
+}
+
+/// A ring that touches the wall of a rod from the inside has two faces outside of it, or
+/// one with a waist of no width. No part of it goes when the tube becomes thinner.
+#[test]
+fn a_ring_that_touches_the_wall_keeps_its_faces() {
+    for (keep, at, axis, major, minor, by) in [
+        (false, [8.0, -2.0, 2.0], Vec3::X, 3.5, 2.0, &[-0.05, -0.3, -1.0][..]),
+        (false, [-1.5, 7.5, 1.0], Vec3::Y, 5.5, 2.5, &[-0.05, -0.5, -1.3]),
+        (false, [1.0, 7.0, 2.0], Vec3::Y, 5.5, 3.0, &[-0.05, -0.3, -0.6]),
+        (true, [-4.0, -6.5, 3.5], Vec3::Y, 6.0, 3.5, &[-0.05, -0.3]),
+    ] {
+        let part = |minor: f64| {
+            let (a, b) = (rod(0.0, 0.0, -8.0, 10.0, 16.0), ring(at, axis, major, minor));
+            if keep { intersect(&a, &b) } else { union(&a, &b) }.unwrap()
+        };
+        let b = part(minor);
+        for &d in by {
+            right_or_refused(offset_faces(&b, &ring_faces(&b, d)), volume(&part(minor + d)));
+        }
+    }
+}
+
+/// The tube of the ring in a part becomes thinner or thicker, and the result is compared
+/// with the same part built from the other ring.
+#[test]
+fn rings_in_parts_change_as_if_built_that_way() {
+    let (mut made, mut wrong) = (0, Vec::new());
+    for seed in seeds(1500) {
+        let mut r = Rng::new(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ 0x7016);
+        let mut below = |n: u64| (r.next_u64() % n) as f64;
+        let kind = below(3) as usize;
+        let shape = match kind {
+            0 => block_between(Vec3::splat(-10.0), Vec3::splat(10.0)),
+            1 => rod(0.0, 0.0, -8.0, 10.0, 16.0),
+            _ => ball(0.0, 0.0, 0.0, 10.0),
+        };
+        let at = [0; 3].map(|_| 0.5 * below(41) - 10.0);
+        let axis = [Vec3::X, Vec3::Y, Vec3::Z][below(3) as usize];
+        let minor = 0.5 + 0.5 * below(6);
+        let major = minor + 0.5 + 0.5 * below(6);
+        let how = below(3) as usize;
+        let d = [-1.0, -0.5, -0.3, -0.05, 0.05, 0.4][below(6) as usize];
+        // A face of a groove moves away from the part when the tube becomes thinner.
+        let build = |d: f64| {
+            let tube = minor + if how == 1 { -d } else { d };
+            (tube > 0.0 && tube < major)
+                .then(|| [union, subtract, intersect][how](&shape, &ring(at, axis, major, tube)))
+        };
+        let (Some(Ok(a)), Some(Ok(want))) = (build(0.0), build(d)) else { continue };
+        let faces = ring_faces(&a, d);
+        if faces.is_empty() {
+            continue;
+        }
+        let Ok(b) = offset_faces(&a, &faces) else { continue };
+        // A ring that grows out of a flat end that it did not meet before has a new face
+        // there. The part had no face of the ring at that place, so the edit has none.
+        let ends = |b: &Body| {
+            let kinds =
+                |e: &Edge| [true, false].map(|side| b.face(e.mate(side).face).surface.is_plane());
+            b.edges().filter(|e| kinds(e.1).contains(&true)).count()
+        };
+        if want.face_count() > a.face_count() || ends(&want) > ends(&a) {
+            check(&b, 1e-6).unwrap();
+            audit_body(&b).unwrap();
+            continue;
+        }
+        made += 1;
+        let (v, w) = (volume(&b), volume(&want));
+        if (v - w).abs() > 1e-6 * (1.0 + w) {
+            wrong.push(format!(
+                "seed {seed}: kind {kind}, how {how}, at {at:?}, axis {axis:?}, {major}/{minor} by {d}: {v}, built {w}"
+            ));
         }
     }
     assert!(wrong.is_empty(), "{} of {made} are wrong:\n{}", wrong.len(), wrong.join("\n"));

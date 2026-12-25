@@ -88,12 +88,15 @@ const MANY_SIDES: usize = 64;
 
 /// How to close the gap that faces leave.
 #[derive(Clone, Copy, Debug)]
-enum Way {
+pub(super) enum Way {
     /// Every hole in the skin by itself.
     Holes,
     /// Draw the two sides of a band of faces together.
     Band,
 }
+
+/// The ways to close a gap, in the order they are tried.
+pub(super) const ORDER: [Way; 2] = [Way::Holes, Way::Band];
 
 impl Web<'_> {
     /// Takes out the corner that a half edge leaves.
@@ -457,7 +460,7 @@ impl Web<'_> {
             let mut one: Option<(Trial, Wound)> = None;
             for set in [&[f][..], &[g]] {
                 self.begin();
-                let healed = self.heal(set, lo, s);
+                let healed = self.heal(set, lo, s, ORDER);
                 let done = self.undo();
                 if let Ok(more) = healed {
                     if one.is_some() {
@@ -473,7 +476,7 @@ impl Web<'_> {
                 }
                 // The roof of a pocket is only a part of the face above it.
                 None if !self.same_outline(w, f, g, lo) => return Err(self.unhealed(f)),
-                None => self.heal(&[f, g], lo, s)?,
+                None => self.heal(&[f, g], lo, s, ORDER)?,
             };
             w.append(more);
         }
@@ -491,9 +494,9 @@ impl Web<'_> {
 
     /// Takes faces away, when the ones around them close the gap. The web stays as
     /// it is otherwise.
-    pub fn heal(&mut self, set: &[u32], lo: f64, s: f64) -> Result<Wound> {
+    pub fn heal(&mut self, set: &[u32], lo: f64, s: f64, ways: [Way; 2]) -> Result<Wound> {
         let mut why = self.unhealed(set[0]);
-        for way in [Way::Holes, Way::Band] {
+        for way in ways {
             self.begin();
             match self.heal_by(way, set, lo, s) {
                 Ok(w) => {
@@ -795,10 +798,24 @@ impl Web<'_> {
             return Err(lost);
         }
         let region = Aabb::from_points([from]).grow(1.0);
-        // Parts of one surface on two sides of the corner become one face.
+        // Parts of one surface on two sides of the corner become one face. Where two
+        // surfaces touch, both have two parts there, and only one of them can.
+        let twice = n == 4
+            && [0, 1]
+                .iter()
+                .all(|&i| self.stacked(faces[i], faces[i + 2], &region, s, TOL) == Some(true));
+        let first = if twice {
+            let id = self.faces[faces[0] as usize].id;
+            Some(self.goes_on(star, &faces, from, s).ok_or(DirectError::Ambiguous(id))?)
+        } else {
+            None
+        };
         for i in 0..n {
             for j in i + 1..n {
                 let (f, g) = (faces[i], faces[j]);
+                if first.is_some_and(|k| (i, j) != (k, k + 2)) {
+                    continue;
+                }
                 if self.stacked(f, g, &region, s, TOL) != Some(true) {
                     continue;
                 }
@@ -880,6 +897,31 @@ impl Web<'_> {
         self.redo(done);
         w.append(more);
         Ok(())
+    }
+
+    /// Where two surfaces touched, the one that goes on between the two parts of the
+    /// other at `s`: 0 or 1, its place in `faces`. `None` when that is not clear.
+    ///
+    /// Next to a concave edge a face lies outside of the surface of its neighbour, and
+    /// next to a convex edge inside of it. The face that goes on is on that side of the
+    /// other one in the middle as well.
+    fn goes_on(&self, star: &Star, faces: &[u32], from: Point, s: f64) -> Option<usize> {
+        let sign = self.edges[(star[0] / 2) as usize].sign;
+        let same = star.iter().all(|h| self.edges[(h / 2) as usize].sign == sign);
+        if sign.abs() != 1 || !same {
+            return None;
+        }
+        let depth = |i: usize| {
+            let (a, b) = (self.surf(faces[i], s)?, self.surf(faces[i + 1], s)?);
+            let on = from - a.normal(from) * a.dist(from);
+            let side = if self.faces[faces[i + 1] as usize].sense { 1.0 } else { -1.0 };
+            Some(-side * f64::from(sign) * b.dist(on))
+        };
+        match (depth(0)?, depth(1)?) {
+            (a, b) if a > SHORT && b < -SHORT => Some(0),
+            (a, b) if a < -SHORT && b > SHORT => Some(1),
+            _ => None,
+        }
     }
 
     /// What is known about the edge that divides a corner of four faces.

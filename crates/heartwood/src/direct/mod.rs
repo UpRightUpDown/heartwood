@@ -304,11 +304,20 @@ pub fn delete_faces(body: &Body, faces: &[FaceId]) -> Result<Body> {
     if faces.len() == body.face_count() {
         return Err(DirectError::Vanishes);
     }
+    let [first, second] = heal::ORDER;
+    // A round at the mouth of a hole is a ring with an edge on each side. Closing both
+    // by themselves goes well for the faces next to it, and only the finished body shows
+    // that the hole has lost its end. Then the two edges are drawn together instead.
+    delete_by(body, faces, [first, second])
+        .or_else(|why| delete_by(body, faces, [second, first]).map_err(|_| why))
+}
+
+fn delete_by(body: &Body, faces: &[FaceId], ways: [heal::Way; 2]) -> Result<Body> {
     let mut w = Web::new(body, faces.iter().map(|&f| (f, Change::Still)).collect());
     w.survey();
     let set: Vec<u32> = (0..faces.len() as u32).collect();
     for part in w.islands(&set) {
-        w.heal(&part, 1.0, 1.0)?;
+        w.heal(&part, 1.0, 1.0, ways)?;
     }
     if let Some(&(e, flaw, _)) = w.solve(1.0).first() {
         return Err(w.refusal(e, flaw));
