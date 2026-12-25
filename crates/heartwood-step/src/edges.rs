@@ -6,7 +6,6 @@
 //! curve is good as it is, it stays, and what is left of the error is measured.
 
 use crate::nurbs::ROUNDING;
-use crate::solid::MAX_GAP;
 use crate::trail::params;
 use heartwood::geom::nurbs::NurbsCurve;
 use heartwood::geom::section::slide;
@@ -55,7 +54,7 @@ impl Follow<'_> {
 
 /// How far a curve is from two surfaces. The search ends early at a place that
 /// is further off than `enough`.
-fn distance(c: &Curve, t0: f64, t1: f64, faces: [&Surface; 2], enough: f64) -> f64 {
+pub fn distance(c: &Curve, t0: f64, t1: f64, faces: [&Surface; 2], enough: f64) -> f64 {
     let mut ts = Vec::new();
     params(c, t0, t1, &mut ts);
     let mut follow = faces.map(|s| Follow { s, uv: None });
@@ -76,13 +75,14 @@ fn distance(c: &Curve, t0: f64, t1: f64, faces: [&Surface; 2], enough: f64) -> f
 
 /// Makes the curve of an edge fit its two faces. `ends` are its vertices, and
 /// none for a closed edge that has none. Fails with the distance when the curve
-/// has nothing to do with the faces.
+/// is further than `most` from the faces.
 pub fn settle(
     c: &Curve,
     t0: f64,
     t1: f64,
     faces: [&Surface; 2],
     ends: [Option<Point>; 2],
+    most: f64,
 ) -> Result<Settled, f64> {
     let [a, b] = faces;
     let keep = |off: f64| Settled {
@@ -101,11 +101,11 @@ pub fn settle(
         }
     };
     if a.free().is_none() && b.free().is_none() {
-        if let Some(c) = section(c, t0, t1, a, b, ends) {
+        if let Some(c) = section(c, t0, t1, a, b, ends, most) {
             return Ok(exact(c));
         }
         let off = distance(c, t0, t1, faces, f64::INFINITY);
-        return if off <= MAX_GAP {
+        return if off <= most {
             Ok(keep(off))
         } else {
             Err(off)
@@ -115,13 +115,13 @@ pub fn settle(
     if off <= EXACT {
         return Ok(keep(off));
     }
-    if off <= MAX_GAP
-        && let Some(c) = section(c, t0, t1, a, b, ends)
+    if off <= most
+        && let Some(c) = section(c, t0, t1, a, b, ends, most)
     {
         return Ok(exact(c));
     }
     let off = distance(c, t0, t1, faces, f64::INFINITY);
-    if off <= MAX_GAP {
+    if off <= most {
         Ok(keep(off))
     } else {
         Err(off)
@@ -166,8 +166,7 @@ pub fn pinned(c: &Curve, t0: f64, t1: f64, ends: [Option<Point>; 2]) -> Option<S
 }
 
 /// The curve in which `a` and `b` meet along another curve. `None` when the
-/// surfaces touch there instead of crossing, or are further away from the curve
-/// than an approximation could be.
+/// surfaces touch there instead of crossing, or are further than `most` from the curve.
 fn section(
     c: &Curve,
     t0: f64,
@@ -175,6 +174,7 @@ fn section(
     a: &Surface,
     b: &Surface,
     ends: [Option<Point>; 2],
+    most: f64,
 ) -> Option<Curve> {
     let closed = ends[0].is_none();
     // Close enough together for the direction to turn a little between points.
@@ -238,7 +238,7 @@ fn section(
         }
         let off = check[0].off(p).max(check[1].off(p));
         let crosses = na.cross(nb).norm() >= 1e-3;
-        if !crosses || off.is_nan() || off > EXACT || p.dist(at[i]) > MAX_GAP {
+        if !crosses || off.is_nan() || off > EXACT || p.dist(at[i]) > most {
             return None;
         }
         points.push(p);
@@ -260,8 +260,8 @@ fn section(
         let (n, m) = (&s.nodes[from], &s.nodes[from + 1]);
         for k in [0.3, 0.7] {
             let p = s.eval(n.t + (m.t - n.t) * k);
-            let d = near(c, p, t[0] + (t[1] - t[0]) * k, (t0, t1));
-            if d.is_nan() || d > MAX_GAP {
+            let d = near(c, p, t[0] + (t[1] - t[0]) * k, (t0, t1), most);
+            if d.is_nan() || d > most {
                 return None;
             }
         }
@@ -269,12 +269,12 @@ fn section(
     Some(Curve::Section(Arc::new(s)))
 }
 
-/// Distance of a point from a curve, close to the parameter `t`.
-fn near(c: &Curve, p: Point, t: f64, range: (f64, f64)) -> f64 {
+/// Distance of a point from a curve, close to the parameter `t` if it is at most `most`.
+fn near(c: &Curve, p: Point, t: f64, range: (f64, f64), most: f64) -> f64 {
     if let Curve::Nurbs(s) = c {
         let u = s.project(p, Some(t), range);
         let d = s.eval(u).dist(p);
-        if d <= MAX_GAP {
+        if d <= most {
             return d;
         }
     }

@@ -6,7 +6,7 @@
 //! smooth ones, and every edge is made to lie on both of its faces.
 
 use crate::crease::{Trouble, slices};
-use crate::edges::{Settled, pinned, settle};
+use crate::edges::{Settled, distance, pinned, settle};
 use crate::error::{ErrorKind, StepError};
 use crate::geometry::{CurveIn, Geometry, SurfaceIn, cone_side};
 use crate::nurbs::{ROUNDING, plane_of, tidy};
@@ -33,6 +33,13 @@ use std::sync::Arc;
 /// Edges and vertices of a file may be this far (in millimetres) from where
 /// they should be. Beyond that they do not belong together.
 pub const MAX_GAP: f64 = 1e-2;
+/// In a large part, edges may be this part of its size away from their faces. Other
+/// systems work with a tolerance of a hundredth of a millimetre for a part of a metre,
+/// and some write their files with single precision.
+const FAR_EDGE: f64 = 2e-5;
+/// The same for vertices and the ends of their edges. These move no face, so more is
+/// allowed: up to 5e-4 is found in files of sound parts.
+const FAR_VERTEX: f64 = 1e-3;
 /// Gaps between edges and faces that count as rounding of the file.
 pub const CHECK_TOL: f64 = 1e-6;
 /// An audit asks every face about points near every other face, so it takes too long
@@ -204,7 +211,11 @@ pub struct Solid<'g, 'f, 'a> {
     /// What edges have been split into, in the direction of their curves.
     parts: HashMap<u32, Vec<u32>>,
     notes: Vec<StepError>,
+    /// The largest distance of an edge from its faces, and of a vertex from an edge.
     off: f64,
+    gap: f64,
+    /// How far an edge may be from its faces.
+    pub most: f64,
 }
 
 /// Which loops to turn round.
@@ -223,6 +234,8 @@ pub struct Made {
     pub notes: Vec<StepError>,
     /// The largest distance of an edge from one of its faces.
     pub off: f64,
+    /// The largest distance of a vertex from the end of one of its edges.
+    pub gap: f64,
 }
 
 /// Reads a solid or a shell based surface model.
@@ -266,6 +279,8 @@ fn attempt(geo: &Geometry, slots: &mut Slots, e: Entity, turn: Turn) -> (Result<
         parts: HashMap::new(),
         notes: Vec::new(),
         off: 0.0,
+        gap: 0.0,
+        most: MAX_GAP,
     };
     let body = s.shells(e).and_then(|()| s.finish(e));
     let doubt = s.doubt;
@@ -273,6 +288,7 @@ fn attempt(geo: &Geometry, slots: &mut Slots, e: Entity, turn: Turn) -> (Result<
         body,
         notes: s.notes,
         off: s.off,
+        gap: s.gap,
     });
     (made, doubt)
 }
@@ -916,7 +932,7 @@ impl Solid<'_, '_, '_> {
         // inside may touch it, but not overlap it.
         let mut outside: Vec<Option<Body>> = vec![None; shells.len()];
         let free = |b: &Body| b.faces().any(|f| f.1.surface.free().is_some());
-        let tol = self.off.max(TOL);
+        let tol = self.off.max(self.gap).max(TOL);
         let mut sampled = false;
         let mut holds = |a: usize, b: usize| {
             let (outer, inner) = (&fills[a], &fills[b]);
@@ -1093,6 +1109,8 @@ impl Solid<'_, '_, '_> {
     }
 
     fn finish(&mut self, e: Entity) -> Result<Body> {
+        let size = Aabb::from_points(self.vertices.iter().map(|v| v.p)).diagonal();
+        self.most = MAX_GAP.max(FAR_EDGE * size);
         self.drop_second_turns();
         self.join_vertices();
         self.turn_loops(e);
@@ -1108,7 +1126,7 @@ impl Solid<'_, '_, '_> {
         self.faces = faces;
         self.pair_uses(e)?;
         let lone = self.join_and_free();
-        self.settle_edges(&lone)?;
+        self.settle_edges(&lone, MAX_GAP.max(FAR_VERTEX * size))?;
         let mut faces = std::mem::take(&mut self.faces);
         faces.iter_mut().for_each(|f| self.cone(f));
         self.faces = faces;
@@ -1117,6 +1135,10 @@ impl Solid<'_, '_, '_> {
         // everything that comes later.
         if self.faces.is_empty() {
             return Err(self.error(e, ErrorKind::Topology, "this solid has no faces"));
+        }
+        let endless = |f: &&FaceIn| f.loops.is_empty() && !f.surface.is_closed();
+        if let Some(f) = self.faces.iter().find(endless) {
+            return Err(self.at(f.id, "nothing says where this face ends"));
         }
         let (changed, odd) = self.settle_sides(e, &body)?;
         if changed {
@@ -1131,8 +1153,7 @@ impl Solid<'_, '_, '_> {
                 || audit_body(&body).is_err())
         {
             let m = "the loops of this face and its normal contradict each other";
-            let at = self.geo.get(id)?;
-            return Err(self.error(at, ErrorKind::Topology, m).entity(id));
+            return Err(self.at(id, m));
         }
         self.judge(e, &body)?;
         Ok(body)
@@ -1363,8 +1384,11 @@ impl Solid<'_, '_, '_> {
     }
 
     fn too_far(&self, edge: u32, d: f64) -> StepError {
-        let id = self.edges[edge as usize].id;
         let m = format!("this edge lies {d:.3} mm away from the surface of its face");
+        self.at(self.edges[edge as usize].id, m)
+    }
+
+    fn at(&self, id: u64, m: impl Into<String>) -> StepError {
         match self.geo.get(id) {
             Ok(e) => self.error(e, ErrorKind::Topology, m).entity(id),
             Err(e) => e,
@@ -1626,13 +1650,10 @@ impl Solid<'_, '_, '_> {
     }
 
     /// Makes every edge on a free-form surface and every edge with a B-spline
-    /// lie on both of its faces.
-    fn settle_edges(&mut self, lone: &Lone) -> Result<()> {
+    /// lie on both of its faces, and measures how far off the others are. No vertex may
+    /// be further than `loose` from the end of an edge.
+    fn settle_edges(&mut self, lone: &Lone, loose: f64) -> Result<()> {
         let free = |s: &Surface| s.free().is_some();
-        let spline = |e: &EdgeIn| matches!(e.shape, Shape::Exact(Curve::Nurbs(_)));
-        if !self.faces.iter().any(|f| free(&f.surface)) && !self.edges.iter().any(spline) {
-            return Ok(());
-        }
         let mut faces = vec![[NONE; 2]; self.edges.len()];
         for (i, f) in self.faces.iter().enumerate() {
             for u in f.loops.iter().flatten() {
@@ -1647,14 +1668,20 @@ impl Solid<'_, '_, '_> {
             let sides = f.map(|f| &self.faces[f as usize].surface);
             let e = &self.edges[i];
             let Shape::Exact(c) = &e.shape else { continue };
-            if !spline(e) && !sides.iter().any(|s| free(s)) {
+            let mut v = e.v;
+            if !matches!(c, Curve::Nurbs(_)) && !sides.iter().any(|s| free(s)) {
+                let off = distance(c, e.t0, e.t1, sides, f64::INFINITY);
+                if off.is_nan() || off > self.most {
+                    return Err(self.too_far(i as u32, off));
+                }
+                self.off = self.off.max(off);
+                self.ends_meet(i as u32, off, loose)?;
                 continue;
             }
-            let mut v = e.v;
             // The ends of a spline may meet at an angle although the curve that
             // it stands for is smooth there.
             let open = lone[i] && v[0] != NONE;
-            let ring = open.then(|| settle(c, e.t0, e.t1, sides, [None; 2]));
+            let ring = open.then(|| settle(c, e.t0, e.t1, sides, [None; 2], self.most));
             let ring = ring
                 .and_then(|x| x.ok())
                 .filter(|x| x.curve.period().is_some());
@@ -1663,7 +1690,7 @@ impl Solid<'_, '_, '_> {
                 Ok(x)
             } else {
                 let ends = v.map(|v| (v != NONE).then(|| self.vertices[v as usize].p));
-                settle(c, e.t0, e.t1, sides, ends)
+                settle(c, e.t0, e.t1, sides, ends, self.most)
             };
             let mut new = got.map_err(|d| self.too_far(i as u32, d))?;
             if v[0] != NONE && v.iter().any(|&v| tips[v as usize]) {
@@ -1675,15 +1702,28 @@ impl Solid<'_, '_, '_> {
                     };
                 }
             }
-            for (v, t) in v.into_iter().zip([new.t0, new.t1]) {
-                if v != NONE {
-                    let v = &mut self.vertices[v as usize];
-                    v.gap = v.gap.max(v.p.dist(new.curve.eval(t))).max(new.off);
-                }
-            }
             self.off = self.off.max(new.off);
             let e = &mut self.edges[i];
             (e.shape, e.t0, e.t1, e.v) = (Shape::Exact(new.curve), new.t0, new.t1, v);
+            self.ends_meet(i as u32, new.off, loose)?;
+        }
+        Ok(())
+    }
+
+    /// Notes how far the vertices of an edge are from its ends. `off` is its distance
+    /// from its faces.
+    fn ends_meet(&mut self, edge: u32, off: f64, loose: f64) -> Result<()> {
+        let e = &self.edges[edge as usize];
+        let Shape::Exact(c) = &e.shape else { return Ok(()) };
+        for (v, t) in e.v.into_iter().zip([e.t0, e.t1]).filter(|x| x.0 != NONE) {
+            let v = &mut self.vertices[v as usize];
+            let gap = v.p.dist(c.eval(t));
+            if gap.is_nan() || gap > loose {
+                let m = format!("a vertex of this edge lies {gap:.3} mm away from its end");
+                return Err(self.at(e.id, m));
+            }
+            v.gap = v.gap.max(gap).max(off);
+            self.gap = self.gap.max(gap);
         }
         Ok(())
     }
@@ -1759,8 +1799,7 @@ impl Solid<'_, '_, '_> {
                             let slot = &mut vertices[v as usize];
                             if slot.0 != call {
                                 let v = &self.vertices[v as usize];
-                                let ok = v.gap > 1e-12 && v.gap < MAX_GAP;
-                                let tol = if ok { v.gap } else { 0.0 };
+                                let tol = if v.gap > 1e-12 { v.gap } else { 0.0 };
                                 *slot = (call, b.add_vertex_tol(v.p, tol));
                             }
                             slot.1

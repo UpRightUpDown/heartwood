@@ -20,9 +20,9 @@ pub struct Import {
     pub bodies: Vec<Placed>,
     /// For each body the name of its solid, or else of its product.
     pub names: Vec<String>,
-    /// For each body the largest distance between an edge and one of its faces,
-    /// in millimetres. It is zero up to rounding unless a file is not exact
-    /// where two free-form faces touch.
+    /// For each body the largest distance between an edge and one of its faces, or
+    /// between a vertex and the end of an edge, in millimetres. It is zero up to
+    /// rounding when the file is exact.
     pub tolerances: Vec<f64>,
     /// Everything that was left out or looks wrong.
     pub warnings: Vec<Warning>,
@@ -1157,6 +1157,14 @@ impl<'f, 'a> Reader<'f, 'a> {
             );
             self.warn(self.file.error(e, ErrorKind::Accuracy, m));
         }
+        // A vertex has a tolerance of its own, with which the solid passes the check.
+        if made.gap > solid::MAX_GAP {
+            let m = format!(
+                "a vertex of this solid is {:.1e} mm away from the end of an edge",
+                made.gap
+            );
+            self.warn(self.file.error(e, ErrorKind::Accuracy, m));
+        }
         let name = self
             .file
             .record(e)
@@ -1165,7 +1173,7 @@ impl<'f, 'a> Reader<'f, 'a> {
         Some(Solid {
             body: Arc::new(made.body),
             name: decode_string(name),
-            tolerance: made.off,
+            tolerance: made.off.max(made.gap),
         })
     }
 }

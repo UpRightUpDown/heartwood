@@ -167,7 +167,6 @@ fn a_part_without_a_place_is_named() {
 }
 
 #[test]
-#[ignore = "copies of one body lose their names, because the name of the shared solid wins"]
 fn copies_of_one_body_keep_their_names() {
     let one = Placed::from(cube(1.0, 1.0, 1.0));
     let two = one.moved(&Transform::translate(vec3(5.0, 0.0, 0.0)));
@@ -335,7 +334,6 @@ fn a_free_form_solid_with_a_negative_volume_is_noticed() {
 /// millimetre is left out. Here the edges are 3 mm from their face, and the command
 /// line converts the file without a word.
 #[test]
-#[ignore = "a solid whose edges are 3 mm away from their face is handed out, against the documentation"]
 fn edges_far_from_a_plane_are_refused() {
     let t = text(&cube(5.0, 5.0, 5.0));
     let plane = line(&t, numbers(&t, "PLANE")[0]);
@@ -348,10 +346,27 @@ fn edges_far_from_a_plane_are_refused() {
     assert!(import.bodies.is_empty(), "{:?}", import.warnings);
 }
 
+/// How far an edge may be off its face follows the size of the part. The curve of a
+/// wing of 1.2 m is 0.013 mm off in a public file.
+#[test]
+fn a_large_part_may_be_less_exact() {
+    for (size, count) in [(5.0, 0), (300.0, 0), (800.0, 1)] {
+        let t = text(&cube(size, size, size));
+        let plane = line(&t, numbers(&t, "PLANE")[0]);
+        let place: usize = plane.split('#').nth(1).unwrap().trim_end_matches(')').parse().unwrap();
+        let axes = line(&t, place).split_once(",#").unwrap().1.split_once(',').unwrap().1;
+        let t = set(&t, place, &format!("AXIS2_PLACEMENT_3D('',#9001,{axes}"));
+        // One of the faces with x, y or z = 0, whichever comes first.
+        let import = get(&more(&t, &["CARTESIAN_POINT('',(0.013,0.013,0.013))"]));
+        assert_eq!(import.bodies.len(), count, "{size}: {:?}", import.warnings);
+        assert_eq!(import.warnings.len(), 1);
+        assert!(import.tolerances.iter().all(|t| (t - 0.013).abs() < 1e-9));
+    }
+}
+
 /// A vertex of a cube is 0.005 mm beside its three edges. The body gets it with a
 /// tolerance, and nobody hears of it.
 #[test]
-#[ignore = "the tolerance of an import says 0 when a vertex is 0.005 mm off its edges"]
 fn a_vertex_beside_its_edges_counts_for_the_tolerance() {
     let t = text(&cube(5.0, 5.0, 5.0));
     let corner = numbers(&t, "VERTEX_POINT")[0];
@@ -363,7 +378,6 @@ fn a_vertex_beside_its_edges_counts_for_the_tolerance() {
 }
 
 #[test]
-#[ignore = "a cylinder without ends is handed out as a body, which has no box and no volume"]
 fn a_face_without_an_end_is_no_solid() {
     let t = text(&cylinder(&Frame::WORLD, 5.0, 10.0));
     let round = numbers(&t, "CYLINDRICAL_SURFACE")[0];

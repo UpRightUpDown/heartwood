@@ -227,7 +227,7 @@ impl Solid<'_, '_, '_> {
             .map(|l| lines.sheet.lap(l.iter().map(|u| self.run(*u)), sense))
             .collect();
         for (u, t) in loops.iter().flatten().zip(laps.iter().flatten()) {
-            if t.off.is_nan() || t.off > MAX_GAP {
+            if t.off.is_nan() || t.off > self.most {
                 return Err(Trouble::Off(u.edge, t.off));
             }
         }
