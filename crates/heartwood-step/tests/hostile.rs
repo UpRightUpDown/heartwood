@@ -316,7 +316,8 @@ fn a_face_that_has_the_same_seams_twice_is_left_out() {
     let t = text(&torus(&Frame::WORLD, 3.0, 1.0));
     assert_eq!(read(t.as_bytes()).unwrap().bodies.len(), 1);
     let face = t.lines().find(|l| l.contains("ADVANCED_FACE")).unwrap();
-    let bound = face.split_once('(').unwrap().1.split_once('(').unwrap().1.split_once(')').unwrap().0;
+    let bound =
+        face.split_once('(').unwrap().1.split_once('(').unwrap().1.split_once(')').unwrap().0;
     let twice = face.replacen(bound, &format!("{bound},{bound}"), 1);
     let import = read(t.replace(face, &twice).as_bytes()).unwrap();
     assert!(import.bodies.is_empty());

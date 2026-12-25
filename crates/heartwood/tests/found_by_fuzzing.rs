@@ -9,9 +9,10 @@ use heartwood::convert::to_nurbs;
 use heartwood::mass::{mass, volume};
 use heartwood::math::vec::{vec2, vec3};
 use heartwood::math::{Frame, Vec3};
+use heartwood::mesh::{MeshOptions, mesh};
 use heartwood::primitives::{block, cone, cylinder, sphere, torus};
 use heartwood::query::{Side, contains, ray};
-use heartwood::relate::split;
+use heartwood::relate::{clash, distance, split};
 use heartwood::sweep::{Profile, revolve};
 use heartwood::topo::{Body, EdgeGeom, check};
 use std::f64::consts::PI;
@@ -215,4 +216,46 @@ fn a_small_ring_far_out_does_not_take_for_ever() {
     let (send, receive) = std::sync::mpsc::channel();
     std::thread::spawn(move || send.send(union(&ring, &stump).is_ok()));
     assert!(receive.recv_timeout(std::time::Duration::from_secs(10)).is_ok());
+}
+
+/// Two blocks that overlap by 1e-6, one of them turned by about three degrees. Two of their
+/// faces share an edge of only that length, and become one face although their planes
+/// differ. The result has an edge that is 1.8 off this face.
+#[test]
+#[ignore = "merge_faces, boolean/sew.rs:146: takes two planes for one when their common edge is very short"]
+fn faces_at_an_angle_stay_apart_when_their_common_edge_is_short() {
+    let (sin, cos) = (0.05486230382886804, 0.9984939296853982);
+    let turned = Frame {
+        o: vec3(0.0, 0.0, 32.5),
+        x: vec3(0.0, -sin, cos),
+        y: vec3(0.0, -cos, -sin),
+        z: Vec3::X,
+    };
+    let a = block(&Frame::WORLD.at(vec3(1e-6 - 1.0, -9.5, 0.0)), vec3(1.0, 9.5, 32.5));
+    if let Ok(both) = union(&a, &block(&turned, vec3(32.5, 32.5, 32.5))) {
+        assert_eq!(check(&both, 1e-6), Ok(()));
+    }
+}
+
+/// The part of a cone in the corner of a block. The radii of the cone differ by little more
+/// than the tolerance, so its tip is 240 kilometres away. Its mesh has the right volume.
+#[test]
+#[ignore = "ruled_face, mass.rs:1348: a cone whose tip is very far away"]
+fn a_cone_that_is_nearly_a_cylinder_has_the_right_volume() {
+    let f = Frame::from_zx(vec3(6.0, 6.0, 6.0), vec3(-1.0, -1.0, -1.0), Vec3::X);
+    let part =
+        intersect(&block(&Frame::WORLD, vec3(5.0, 5.0, 9.0)), &cone(&f, 6.0, 6.0 + 1.5e-7, 6.0));
+    let part = part.unwrap();
+    let mesh = mesh(&part, &MeshOptions { chord: 1e-4, angle: 0.1 });
+    assert!((mesh.volume() - volume(&part)).abs() < 0.01, "{} {}", mesh.volume(), volume(&part));
+}
+
+/// A plate as thin as a hundred tolerances and a block beside it.
+#[test]
+#[ignore = "clash and distance, relate/decide.rs: they measure a contact of nearly the tolerance in two ways"]
+fn clash_and_distance_agree_about_a_thin_plate() {
+    let f = Frame::from_zx(Vec3::Z, -Vec3::Z, vec3(2.0, -1.0, 0.0));
+    let plate = block(&f, vec3(1.0, 1e-5, 1.0));
+    let other = block(&Frame::WORLD.at(vec3(-1.0, 1.05e-7, 0.0)), vec3(1.0, 1.0, 1.0));
+    assert_eq!(clash(&plate, &other).unwrap(), distance(&plate, &other).unwrap().clash);
 }
