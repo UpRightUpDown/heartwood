@@ -15,7 +15,7 @@ Heartwood is a kernel for solid models with exact boundaries. Read [how it works
 | `crates/kernel-bench` | Measures any kernel on the cases of `bench/baselines/cases.json`. |
 | `python` | The Python package, on top of the C interface. |
 | `examples/web` | A page that cuts holes in the browser. |
-| `bench` | The cases, the runners of 20 other kernels, a test suite by others, and 88 mechanical parts. |
+| `bench` | The cases, the runners of 20 other kernels, a test suite by others, 88 mechanical parts, and a campaign over 10,728 real STEP files. |
 | `tools` | `remote`, which runs commands on GitHub's machines. |
 | `docs/research` | What papers and other kernels do, with sources. |
 
