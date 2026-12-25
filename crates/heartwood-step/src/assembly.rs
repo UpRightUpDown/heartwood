@@ -30,7 +30,8 @@ pub struct Import {
 
 #[derive(Clone, Copy, Debug)]
 pub struct ReadOptions {
-    /// Run the kernel's checker on every solid and report what it finds.
+    /// Run the kernel's checker on every solid and leave out those that do not
+    /// pass, each with a warning that says why.
     pub check: bool,
 }
 
@@ -990,14 +991,16 @@ impl<'f, 'a> Reader<'f, 'a> {
 
     /// Takes solids that several representations list out of all but one of them. Two
     /// products may share a solid, but a feature or something that belongs to nothing
-    /// only repeats it.
+    /// only repeats it, unless it names another unit.
     fn claim(&mut self, roles: &[Role], groups: &[Vec<usize>], shapes: &mut [Shape]) {
-        let mut taken: HashSet<u64> = HashSet::new();
+        // The solids with the length of the unit that they were first seen in.
+        let mut taken: HashMap<u64, f64> = HashMap::new();
         let mut lost: Option<(usize, Entity)> = None;
         for role in [Role::Part, Role::Unknown, Role::Feature] {
             for group in (0..groups.len()).filter(|&i| roles[i] == role).map(|i| &groups[i]) {
                 let mut own = Vec::new();
                 for &i in group {
+                    let units = shapes[i].units;
                     shapes[i].items.retain(|&id| {
                         let e = self.file.get(id);
                         let e = e.filter(|&e| self.file.record(e).is_ok_and(|r| is_solid(r.0)));
@@ -1005,8 +1008,11 @@ impl<'f, 'a> Reader<'f, 'a> {
                         let Some(e) = e else {
                             return role != Role::Feature;
                         };
-                        own.push(id);
-                        let new = role == Role::Part || !taken.contains(&id);
+                        own.push((id, units.length));
+                        let other = |&l: &f64| {
+                            role == Role::Unknown && units.named && l != units.length
+                        };
+                        let new = role == Role::Part || taken.get(&id).is_none_or(other);
                         if new && role == Role::Feature {
                             lost = Some(lost.map_or((1, e), |(n, first)| (n + 1, first)));
                         }
@@ -1148,8 +1154,11 @@ impl<'f, 'a> Reader<'f, 'a> {
         if self.opts.check
             && let Err(m) = verify(&made.body, made.off)
         {
+            let m = format!("solid #{} was left out: {m}", e.id);
             self.warn(self.file.error(e, ErrorKind::Topology, m));
-        } else if made.off > solid::CHECK_TOL {
+            return None;
+        }
+        if made.off > solid::CHECK_TOL {
             // The factor makes up for the rounding of the number.
             let m = format!(
                 "an edge of this solid is up to {:.1e} mm away from its faces, so check it with that tolerance",

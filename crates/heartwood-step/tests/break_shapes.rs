@@ -372,7 +372,12 @@ fn surfaces_that_make_no_sense_are_refused_by_name() {
     let torus = |r: &str| {
         swap(&ring, "TOROIDAL_SURFACE", |f, _| (format!("TOROIDAL_SURFACE('',{f},2.,{r})"), none()))
     };
-    refused(&torus("2.5"), "a torus that meets itself");
+    refused(&torus("0."), "a size of 0 mm is out of range");
+    // The tube may be wider than the ring. What it bounds is an apple.
+    let (big, r) = (2.0f64, 2.5f64);
+    let half = (r * r - big * big).sqrt();
+    let turned = PI * big * r * r * (PI + 2.0 * (big / half).atan());
+    with_volume(&torus("2.5"), turned + 2.0 / 3.0 * PI * (2.0 * r * r + big * big) * half);
     let cylinder = |r: &str| {
         swap(&rod, "CYLINDRICAL_SURFACE", |f, _| {
             (format!("CYLINDRICAL_SURFACE('',{f},{r})"), none())
@@ -502,7 +507,7 @@ fn dome(by: f64, size: f64) -> (Body, f64) {
     let mut import = read(t.as_bytes()).unwrap();
     assert!(import.warnings.is_empty(), "{:?}", import.warnings);
     (
-        import.bodies.remove(0),
+        import.bodies.remove(0).body().clone(),
         size.powi(3) * 16.0 * PI * (1.0 - 0.5 - 2.0 / 3.0 + 0.5 + 0.2 - 1.0 / 6.0),
     )
 }

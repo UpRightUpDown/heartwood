@@ -7,14 +7,19 @@
 
 use crate::nurbs::ROUNDING;
 use crate::trail::params;
+use heartwood::TOL;
 use heartwood::geom::nurbs::NurbsCurve;
 use heartwood::geom::section::slide;
 use heartwood::geom::{Curve, SectionCurve, Surface};
 use heartwood::math::{Point, Vec2, Vec3};
+use std::f64::consts::TAU;
 use std::sync::Arc;
 
 /// Distances below this are rounding.
 const EXACT: f64 = 1e-9;
+/// How many times further than its faces are from it an edge may move when it is worked
+/// out anew. It moves further where the surfaces meet at a small angle.
+const WORSE: f64 = 10.0;
 
 /// The curve of an edge with its range, and how far it is from its faces.
 pub struct Settled {
@@ -50,6 +55,39 @@ impl Follow<'_> {
         }
         e.min(d)
     }
+}
+
+/// The poles of a free-form surface, or the tip of a cone.
+pub fn poles(s: &Surface) -> impl Iterator<Item = Point> + '_ {
+    let poles = s.free().map_or(&[][..], |s| s.poles());
+    poles.iter().map(|x| x.p).chain(s.apex())
+}
+
+/// The pole of a surface in which an edge ends, whose vertex there is at `v`. The curve
+/// ends at `t`, and starts at `far`. The two may miss the pole by as much as the file is
+/// inexact there, but by no more than `most`.
+pub fn pole_at(
+    s: &Surface,
+    c: &Curve,
+    [t, far]: [f64; 2],
+    v: Point,
+    most: f64,
+) -> Option<Point> {
+    let mut near = poles(s).filter(|p| p.dist(v) <= most).peekable();
+    near.peek()?;
+    let end = c.eval(t);
+    let off = end.dist(v).max(s.near_from(v, &mut None).0.abs());
+    near.find(|&p| {
+        // A line on a cone runs to its tip, and so has one angle around the axis. If it
+        // has another one at the end next to the tip, that end is meant to be the tip.
+        let turns = || {
+            let axis = s.frame().z;
+            let [a, b] = [v, c.eval(far)].map(|x| (x - p).reject(axis));
+            a.norm() < b.norm() && a.dot(b) < 0.97 * a.norm() * b.norm()
+        };
+        let line = matches!((s, c), (Surface::Cone { .. }, Curve::Line { .. }));
+        p.dist(v) < ROUNDING.max(4.0 * off) || line && turns()
+    })
 }
 
 /// How far a curve is from two surfaces. The search ends early at a place that
@@ -100,32 +138,15 @@ pub fn settle(
             off: 0.0,
         }
     };
-    if a.free().is_none() && b.free().is_none() {
-        if let Some(c) = section(c, t0, t1, a, b, ends, most) {
-            return Ok(exact(c));
-        }
-        let off = distance(c, t0, t1, faces, f64::INFINITY);
-        return if off <= most {
-            Ok(keep(off))
-        } else {
-            Err(off)
-        };
+    let off = distance(c, t0, t1, faces, f64::INFINITY);
+    if off.is_nan() || off > most {
+        return Err(off);
     }
-    let off = distance(c, t0, t1, faces, EXACT);
-    if off <= EXACT {
+    let free = a.free().is_some() || b.free().is_some();
+    if free && off <= EXACT {
         return Ok(keep(off));
     }
-    if off <= most
-        && let Some(c) = section(c, t0, t1, a, b, ends, most)
-    {
-        return Ok(exact(c));
-    }
-    let off = distance(c, t0, t1, faces, f64::INFINITY);
-    if off <= most {
-        Ok(keep(off))
-    } else {
-        Err(off)
-    }
+    Ok(section(c, t0, t1, a, b, ends, off, most).map_or_else(|| keep(off), exact))
 }
 
 /// A curve that ends exactly in the given points. A face that closes in a pole
@@ -165,8 +186,29 @@ pub fn pinned(c: &Curve, t0: f64, t1: f64, ends: [Option<Point>; 2]) -> Option<S
     Some(Settled { curve, t0, t1, off })
 }
 
-/// The curve in which `a` and `b` meet along another curve. `None` when the
-/// surfaces touch there instead of crossing, or are further than `most` from the curve.
+/// The length of the shorter one of the two lines of constant parameter through a place.
+/// It is zero in a pole and in the tip of a cone.
+fn width(f: &Follow, p: Point) -> f64 {
+    match (f.s, f.uv) {
+        (Surface::Nurbs(s), Some(at)) => {
+            let ((u0, u1), (v0, v1)) = s.surface().domain();
+            let (_, du, dv) = s.surface().d1(at.x, at.y);
+            (du.norm() * (u1 - u0)).min(dv.norm() * (v1 - v0))
+        }
+        (Surface::Cone { f, .. }, _) => TAU * (p - f.o).cross(f.z).norm(),
+        _ => f64::INFINITY,
+    }
+}
+
+/// The curve in which `a` and `b` meet along another curve, which is `off` from them.
+/// `None` when that does not say better than the other curve where the edge is, or when
+/// it is further than `most` from it.
+///
+/// The surfaces are as inexact as the curve is far from them. Where they meet at the angle
+/// w, the place in which they do is off by `off` / sin w, and the edge would move away from
+/// its vertices by as much. And in a pole any distance is any angle around it, so that an
+/// edge that misses the pole seems to come from elsewhere.
+#[allow(clippy::too_many_arguments)]
 fn section(
     c: &Curve,
     t0: f64,
@@ -174,6 +216,7 @@ fn section(
     a: &Surface,
     b: &Surface,
     ends: [Option<Point>; 2],
+    off: f64,
     most: f64,
 ) -> Option<Curve> {
     let closed = ends[0].is_none();
@@ -203,6 +246,7 @@ fn section(
     let mut turn = 0.0;
     let mut feet = None;
     let mut check = [a, b].map(|s| Follow { s, uv: None });
+    let mut widths = [Vec::new(), Vec::new()];
     for i in 0..=last {
         let dir = (at[(i + 1).min(last)] - at[i.max(1) - 1]).try_unit()?;
         if i > 0 {
@@ -236,15 +280,26 @@ fn section(
             check[0].uv = Some(f[0]);
             check[1].uv = Some(f[1]);
         }
-        let off = check[0].off(p).max(check[1].off(p));
-        let crosses = na.cross(nb).norm() >= 1e-3;
-        if !crosses || off.is_nan() || off > EXACT || p.dist(at[i]) > most {
+        let left = check[0].off(p).max(check[1].off(p));
+        let sine = na.cross(nb).norm();
+        let known = sine >= 1e-3 && (p - at[i]).reject(dir).norm() <= TOL.max(WORSE * off);
+        for (list, f) in widths.iter_mut().zip(&check) {
+            list.push(width(f, p));
+        }
+        if !known || left.is_nan() || left > EXACT || p.dist(at[i]) > most {
             return None;
         }
         points.push(p);
     }
     if points.len() < if closed { 4 } else { 2 } {
         return None;
+    }
+    // An edge runs into a pole where its surface gets far narrower than elsewhere on it.
+    for list in &widths {
+        let most = list.iter().copied().fold(0.0, f64::max);
+        if list.iter().any(|&w| w < 0.1 * most && off >= 1e-3 * w) {
+            return None;
+        }
     }
     // Two equal points in a row would leave a stretch without a direction.
     if points.windows(2).any(|w| w[0].dist(w[1]) < 1e-12) {

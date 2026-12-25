@@ -37,8 +37,7 @@ fn lines<'a>(t: &'a str, name: &str) -> Vec<&'a str> {
 /// towards y at `middle`. The bump is 3/4 wide and stays in the planes at the bottom and
 /// at the top, so it leaves the plane of the side.
 fn bumpy(by: f64, middle: f64) -> String {
-    let c = [[0.0, 0.0], [10.0, 0.0], [10.0, 2.0], [0.0, 2.0]];
-    let edge = move |h: &mut Hand, z: f64| {
+    with_long_edges(&move |h, z| {
         // Forty pieces of length 1/4. The points are where x runs evenly.
         let n = 40;
         let knot = |i: usize| (i.clamp(2, n + 2) - 2) as f64;
@@ -53,13 +52,18 @@ fn bumpy(by: f64, middle: f64) -> String {
         let knots: Vec<String> = (0..=n).map(|i| format!("{i}.")).collect();
         let rest = format!(",(3{inner},3),({}),.UNSPECIFIED.", knots.join(","));
         h.spline("B_SPLINE_CURVE_WITH_KNOTS", 2, &points, &rest)
-    };
+    })
+}
+
+/// A block of 10 x 2 x 1 with these edges on the long side at y = 0.
+fn with_long_edges(edge: Curve) -> String {
+    let c = [[0.0, 0.0], [10.0, 0.0], [10.0, 2.0], [0.0, 2.0]];
     let wall = |h: &mut Hand| (h.plane([0.0; 3], [0.0, -1.0, 0.0], X), true);
     let l = [1, 2, 3].map(|i| straight(c[i], c[(i + 1) % 4]));
     prism(
         1.0,
         &[
-            (c[0], &edge, Some(&wall)),
+            (c[0], edge, Some(&wall)),
             (c[1], &l[0], None),
             (c[2], &l[1], None),
             (c[3], &l[2], None),
@@ -76,18 +80,33 @@ fn an_edge_beside_its_faces_is_refused_wherever_it_leaves_them() {
         if k % 6 == 0 {
             with_volume(&bumpy(8e-3, middle), 20.0);
         }
-        // See the test after this one for the place that is left out.
-        for by in [0.02, 0.5].into_iter().filter(|by| (*by, middle) != (0.02, 4.125)) {
+        for by in [0.02, 0.5] {
             refused(&bumpy(by, middle), "away from the surface of its face");
         }
     }
 }
 
+/// Edges of ten or five pieces of the third degree that wave about their side. They cross
+/// it at the ends and in the middle of each piece, and are up to 0.048 mm away between
+/// these places.
 #[test]
-#[ignore = "the edge is taken for the one between its faces, which gives the right solid here: \
-            section in edges.rs:179 compares the two only at 3/10 and 7/10 between its nodes"]
-fn an_edge_beside_its_faces_is_refused_between_two_samples_too() {
-    refused(&bumpy(0.02, 4.125), "away from the surface of its face");
+fn an_edge_may_not_hide_between_two_samples() {
+    for n in [5, 10] {
+        let wave = |h: &mut Hand, z: f64| {
+            let long = 10.0 / n as f64;
+            let mut points = vec![[0.0, 0.0, z]];
+            for i in 0..n {
+                let x = |k: f64| long * (i as f64 + k);
+                points.extend([[x(1.0 / 3.0), 1.0 / 6.0, z], [x(2.0 / 3.0), -1.0 / 6.0, z]]);
+            }
+            points.push([10.0, 0.0, z]);
+            let knots: Vec<String> = (0..=n).map(|i| format!("{i}.")).collect();
+            let inner = ",2".repeat(n - 1);
+            let rest = format!(",(4{inner},4),({}),.UNSPECIFIED.", knots.join(","));
+            h.spline("B_SPLINE_CURVE_WITH_KNOTS", 3, &points, &rest)
+        };
+        refused(&with_long_edges(&wave), "away from the surface of its face");
+    }
 }
 
 /// A face that is written the wrong way round, and turned by an `ORIENTED_FACE`.
@@ -419,9 +438,10 @@ fn a_vertex_in_the_middle_of_an_edge_stays() {
     assert_eq!((b.edge_count(), b.vertex_count()), (13, 9));
 }
 
-/// Two boxes in one surface model, both inside out. It does not say what they are.
+/// Two boxes in one surface model, both inside out. None lies in the other one, so neither
+/// can be a hollow.
 #[test]
-fn solids_of_negative_volume_are_refused() {
+fn two_shells_beside_each_other_may_be_inside_out() {
     let mut h = Hand::default();
     let mut shells = Vec::new();
     for x in [0.0, 5.0] {
@@ -431,7 +451,10 @@ fn solids_of_negative_volume_are_refused() {
         shells.push(format!("#{}", h.shell(&f)));
     }
     let solid = h.add(&format!("SHELL_BASED_SURFACE_MODEL('',({}))", shells.join(",")));
-    refused(&h.text(&[solid]), "its faces bound a negative volume");
+    let import = go(&h.text(&[solid]));
+    assert_eq!(import.warnings.len(), 1, "{:?}", import.warnings);
+    assert!(import.warnings[0].message.contains("inside out"), "{:?}", import.warnings);
+    assert!((import.bodies.iter().map(|b| volume(b)).sum::<f64>() - 2.0).abs() < 1e-12);
 }
 
 /// A corner of a box where one edge ends at a vertex of its own, and an edge without
@@ -593,7 +616,7 @@ fn an_edge_used_twice_in_one_direction_is_no_seam() {
     let back = uses.iter().find(|u| u.contains(".F.")).unwrap();
     refused(
         &t.replace(back, &back.replace(".F.", ".T.")),
-        "do not agree about which side is outside",
+        "the edges of a loop of this face do not follow each other",
     );
 }
 
@@ -619,8 +642,6 @@ fn a_corner_at_the_end_of_an_edge_is_its_vertex() {
 /// round edge runs against its circle, which is wrong. The disc in it is then everything
 /// outside the circle, with an area of -9 pi, and the ball keeps its cap.
 #[test]
-#[ignore = "the reader returns the whole ball without a warning, because Solid::backward in \
-            solid.rs:805 asks one face for all of a shell, and `check` accepts the disc"]
 fn an_edge_against_its_circle_never_gives_a_wrong_solid() {
     let b = common::cut_ball(2);
     let t = text(&b);
@@ -628,7 +649,7 @@ fn an_edge_against_its_circle_never_gives_a_wrong_solid() {
     let import = go(&t.replace(edge, &edge.replace(".T.", ".F.")));
     let right = |s: &Body| (volume(s) - volume(&b)).abs() < 1e-9 * volume(&b);
     assert!(
-        import.bodies.iter().all(right),
+        import.bodies.iter().all(|s| right(s)),
         "{} instead of {}",
         volume(&import.bodies[0]),
         volume(&b)
@@ -660,8 +681,6 @@ fn quarter(b: &Body) -> Body {
 /// A quarter of a cone with radius 2 and height 3 has the volume pi. Its tip is at
 /// (0.1, 0.2, 3.3), and the vertex there is written as (0.1, 0.2, 3.30000001).
 #[test]
-#[ignore = "the volume is 0.2 % off without a warning: settle in edges.rs:96 works the edges \
-            into the tip out anew, and pinned in edges.rs:137 leaves such a curve as it is"]
 fn a_vertex_beside_the_tip_of_a_spline_cone_does_not_change_the_solid() {
     let b = quarter(&heartwood::primitives::cone(&Frame::WORLD, 2.0, 0.0, 3.0));
     let b = b.transformed(&Transform::translate(vec3(0.1, 0.2, 0.3)));
@@ -686,9 +705,6 @@ fn with_decimals(t: &str, n: usize) -> String {
 /// A quarter of a ball with radius 2, turned by 0.3 about x and moved by (0.1, 0.2, 0.5).
 /// The file has eight decimals. The volume is 8 pi / 3, about 8.378.
 #[test]
-#[ignore = "the volume is 24.91 without a warning: settle_edges in solid.rs:1409 lets settle in \
-            edges.rs:96 work the edges into a pole out anew. A quarter of a cone goes wrong in \
-            more than half of all places, and a ball in every eighth one"]
 fn a_quarter_of_a_spline_ball_with_eight_decimals_keeps_its_volume() {
     let place = Transform::translate(vec3(0.1, 0.2, 0.5));
     let place = place.after(&Transform::rotate(Vec3::ZERO, Vec3::X, 0.3));
@@ -725,9 +741,6 @@ fn edges_end_in_the_very_pole_of_their_face() {
 /// A box of 1 x 2 x 3. The file says of one side that its normal points the other way,
 /// which its loop contradicts.
 #[test]
-#[ignore = "for five of the six sides the box comes back with that side inside out and without \
-            a warning: Solid::backward in solid.rs:805 asks one face for all of a shell, and \
-            `check` has no word about a face with a negative area. Only the audit sees it"]
 fn a_side_with_the_wrong_normal_never_comes_back_inside_out() {
     let t = text(&block(&Frame::WORLD, vec3(1.0, 2.0, 3.0)));
     for l in lines(&t, "ADVANCED_FACE") {
@@ -737,18 +750,39 @@ fn a_side_with_the_wrong_normal_never_comes_back_inside_out() {
     }
 }
 
-/// Two bars that cross. The file says that one of the round edges runs against its circle,
-/// and then the loops of a face do not go together. The checker of the kernel says so, if
-/// it is asked.
+/// A block of 3 x 1 x 2 with a groove. What is left of its top is one face in the file,
+/// although it is in two places. The checker of the kernel refuses that, so the solid is
+/// left out, unless the caller wants it without a check.
 #[test]
-fn the_checker_looks_at_every_solid_if_it_is_asked() {
-    let t = text(&common::crossed_bars(0.0));
-    let edge = lines(&t, "EDGE_CURVE")[0];
-    let t = t.replace(edge, &edge.replace(".T.", ".F."));
-    let go = |check| {
-        heartwood_step::read_with(t.as_bytes(), &heartwood_step::ReadOptions { check }).unwrap()
+fn a_solid_that_does_not_pass_the_check_is_left_out() {
+    let mut h = Hand::placed(None);
+    let mut f = by_hand::Frame::default();
+    let outline = [[0, 0], [3, 0], [3, 2], [2, 2], [2, 1], [1, 1], [1, 2], [0, 2]];
+    let at = |[x, z]: [i32; 2], y: f64| [f64::from(x), y, f64::from(z)];
+    let front = outline.map(|p| at(p, 0.0));
+    let mut back = outline.map(|p| at(p, 1.0));
+    back.reverse();
+    let mut faces = vec![f.flat(&mut h, &front, false), f.flat(&mut h, &back, false)];
+    let side = |i: usize| {
+        let (p, q) = (outline[i], outline[(i + 1) % 8]);
+        [at(q, 0.0), at(p, 0.0), at(p, 1.0), at(q, 1.0)]
     };
-    let said =
-        |i: &Import| i.warnings.iter().any(|w| w.message.contains("does not pass the check"));
-    assert!(said(&go(true)) && !said(&go(false)));
+    for i in [0, 1, 3, 4, 5, 7] {
+        faces.push(f.flat(&mut h, &side(i), false));
+    }
+    faces.push(f.with_hole(&mut h, &side(2), &side(6), false));
+    let solid = h.solid(&faces);
+    let t = h.text(&[solid]);
+    let go = |check| {
+        let o = heartwood_step::ReadOptions { check };
+        heartwood_step::read_with(t.as_bytes(), &o).unwrap()
+    };
+    let (with, without) = (go(true), go(false));
+    let said: Vec<_> = with.warnings.iter().map(|w| &w.message[..]).collect();
+    assert!(with.bodies.is_empty());
+    assert!(
+        matches!(said[..], [m] if m.contains("was left out: the solid does not pass the check")),
+        "{said:?}"
+    );
+    assert_eq!((without.bodies.len(), without.warnings.len()), (1, 0));
 }

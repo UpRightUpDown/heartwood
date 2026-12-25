@@ -274,7 +274,7 @@ fn a_hollow_without_a_solid_is_not_lost() {
     let t = text(&[&b], &WriteOptions::default());
     assert_eq!(t.matches("=MANIFOLD_SOLID_BREP(").count(), 2);
     let import = read(t.as_bytes()).unwrap();
-    let got: Vec<f64> = import.bodies.iter().map(volume).collect();
+    let got: Vec<f64> = import.bodies.iter().map(|b| volume(b)).collect();
     assert!((got[0] - 1.0).abs() < 1e-12 && (got[1] - 2.0).abs() < 1e-12, "{got:?}");
     assert_eq!(import.warnings.len(), 1);
 }

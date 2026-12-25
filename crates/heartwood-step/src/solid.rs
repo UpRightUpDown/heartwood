@@ -6,7 +6,7 @@
 //! smooth ones, and every edge is made to lie on both of its faces.
 
 use crate::crease::{Trouble, slices};
-use crate::edges::{Settled, distance, pinned, settle};
+use crate::edges::{Settled, distance, pinned, pole_at, poles, settle};
 use crate::error::{ErrorKind, StepError};
 use crate::geometry::{CurveIn, Geometry, SurfaceIn, cone_side};
 use crate::nurbs::{ROUNDING, plane_of, tidy};
@@ -182,6 +182,8 @@ pub struct VertexIn {
     gap: f64,
     /// A seam ended here.
     seam: bool,
+    /// It is in a pole of one of its faces, where it has to stay.
+    pole: bool,
 }
 
 pub const NONE: u32 = u32::MAX;
@@ -507,6 +509,7 @@ impl Solid<'_, '_, '_> {
             p,
             gap: 0.0,
             seam: false,
+            pole: false,
         });
         self.slots.set(i.unwrap_or(0), What::Vertex, n);
         Ok(n)
@@ -709,6 +712,7 @@ impl Solid<'_, '_, '_> {
             p,
             gap: 0.0,
             seam: false,
+            pole: false,
         });
         self.vertices.len() as u32 - 1
     }
@@ -1213,7 +1217,9 @@ impl Solid<'_, '_, '_> {
         faces.iter_mut().for_each(|f| self.expand(&mut f.loops));
         self.faces = faces;
         self.pair_uses(e)?;
+        self.vertices_to_poles(loose);
         let lone = self.join_and_free();
+        self.split_at_poles();
         self.settle_edges(&lone, loose)?;
         let mut faces = std::mem::take(&mut self.faces);
         faces.iter_mut().for_each(|f| self.cone(f));
@@ -1328,9 +1334,11 @@ impl Solid<'_, '_, '_> {
             let right = faces().filter(|&f| sure[f] && open[f] && !turned[f]).count();
             // No face of the shell is right, or most normals were wrong. Then it is more
             // likely that all loops are. That comes to the same solid, unless there is a
-            // face on a closed surface.
+            // face on a closed surface. But if that is the reason, no normal is wrong once
+            // the loops have been turned.
             let none = faces().any(|f| bad[f]) && !faces().any(|f| sure[f]);
-            if none || wrong > right && !faces().all(|f| open[f]) {
+            let most = wrong > right && !faces().all(|f| open[f]);
+            if none || most || self.turn.all && wrong > 0 {
                 self.doubt.all = true;
                 let m = "the loops of its faces run the wrong way round";
                 return Err(self.error(e, ErrorKind::Topology, m));
@@ -1664,7 +1672,7 @@ impl Solid<'_, '_, '_> {
         let mut dropped = vec![false; self.edges.len()];
         for v in 0..self.vertices.len() {
             let [a, b] = ends[v];
-            if count[v] != 2 || a == b || !self.vertices[v].seam {
+            if count[v] != 2 || a == b || !self.vertices[v].seam || self.vertices[v].pole {
                 continue;
             }
             if self.join(v as u32, a, b) {
@@ -1687,7 +1695,7 @@ impl Solid<'_, '_, '_> {
         let mut lone = vec![false; self.edges.len()];
         for (i, e) in self.edges.iter_mut().enumerate() {
             let v = e.v[0];
-            let closed = v != NONE && v == e.v[1];
+            let closed = v != NONE && v == e.v[1] && !self.vertices[v as usize].pole;
             if used[i] && !dropped[i] && closed && count[v as usize] == 2 {
                 let Shape::Exact(c) = &e.shape else { continue };
                 lone[i] = true;
@@ -1754,7 +1762,6 @@ impl Solid<'_, '_, '_> {
                 faces[u.edge as usize][u.fwd as usize] = i as u32;
             }
         }
-        let tips = self.vertices_in_poles();
         for (i, f) in faces.into_iter().enumerate() {
             if f.contains(&NONE) {
                 continue;
@@ -1763,7 +1770,14 @@ impl Solid<'_, '_, '_> {
             let e = &self.edges[i];
             let Shape::Exact(c) = &e.shape else { continue };
             let mut v = e.v;
-            if !matches!(c, Curve::Nurbs(_)) && !sides.iter().any(|s| free(s)) {
+            let end = |v: u32| self.vertices.get(v as usize).map(|v| v.p);
+            let tip = |v: u32, t: [f64; 2]| {
+                let p = end(v)?;
+                sides.iter().find_map(|s| pole_at(s, c, t, p, loose))
+            };
+            let tips = [tip(v[0], [e.t0, e.t1]), tip(v[1], [e.t1, e.t0])];
+            if !matches!(c, Curve::Nurbs(_)) && !sides.iter().any(|s| free(s)) && tips == [None; 2]
+            {
                 let off = distance(c, e.t0, e.t1, sides, f64::INFINITY);
                 if off.is_nan() || off > self.most {
                     return Err(self.too_far(i as u32, off));
@@ -1774,7 +1788,7 @@ impl Solid<'_, '_, '_> {
             }
             // The ends of a spline may meet at an angle although the curve that
             // it stands for is smooth there.
-            let open = lone[i] && v[0] != NONE;
+            let open = lone.get(i) == Some(&true) && v[0] != NONE && tips == [None; 2];
             let ring = open.then(|| settle(c, e.t0, e.t1, sides, [None; 2], self.most));
             let ring = ring
                 .and_then(|x| x.ok())
@@ -1783,18 +1797,16 @@ impl Solid<'_, '_, '_> {
                 v = [NONE; 2];
                 Ok(x)
             } else {
-                let ends = v.map(|v| (v != NONE).then(|| self.vertices[v as usize].p));
-                settle(c, e.t0, e.t1, sides, ends, self.most)
+                settle(c, e.t0, e.t1, sides, v.map(end), self.most)
             };
             let mut new = got.map_err(|d| self.too_far(i as u32, d))?;
-            if v[0] != NONE && v.iter().any(|&v| tips[v as usize]) {
-                let ends = v.map(|v| tips[v as usize].then(|| self.vertices[v as usize].p));
-                if let Some(x) = pinned(&new.curve, new.t0, new.t1, ends) {
-                    new = Settled {
-                        off: x.off.max(new.off),
-                        ..x
-                    };
-                }
+            if v[0] != NONE
+                && let Some(x) = pinned(&new.curve, new.t0, new.t1, tips)
+            {
+                new = Settled {
+                    off: x.off.max(new.off),
+                    ..x
+                };
             }
             self.off = self.off.max(new.off);
             let e = &mut self.edges[i];
@@ -1822,26 +1834,70 @@ impl Solid<'_, '_, '_> {
         Ok(())
     }
 
-    /// Moves the vertices that lie in a pole of a free-form face to the very
-    /// pole, and says which ones do.
-    fn vertices_in_poles(&mut self) -> Vec<bool> {
-        let mut tips = vec![false; self.vertices.len()];
+    /// Moves the vertices that lie in a pole of a face to the very pole. No vertex may
+    /// move further than `loose`.
+    fn vertices_to_poles(&mut self, loose: f64) {
         for f in &self.faces {
-            for pole in f.surface.free().map_or(&[][..], |s| s.poles()) {
-                for u in f.loops.iter().flatten() {
-                    let v = self.edges[u.edge as usize].v;
-                    for v in v.into_iter().filter(|&v| v != NONE) {
-                        let at = &mut self.vertices[v as usize];
-                        if !tips[v as usize] && at.p.dist(pole.p) < ROUNDING {
-                            at.gap = at.gap.max(at.p.dist(pole.p));
-                            at.p = pole.p;
-                            tips[v as usize] = true;
-                        }
+            for u in f.loops.iter().flatten() {
+                let e = &self.edges[u.edge as usize];
+                let Shape::Exact(c) = &e.shape else { continue };
+                for (v, t) in e.v.into_iter().zip([[e.t0, e.t1], [e.t1, e.t0]]) {
+                    let Some(at) = self.vertices.get_mut(v as usize) else { continue };
+                    if !at.pole
+                        && let Some(p) = pole_at(&f.surface, c, t, at.p, loose)
+                    {
+                        at.gap = at.gap.max(at.p.dist(p));
+                        (at.p, at.pole) = (p, true);
                     }
                 }
             }
         }
-        tips
+    }
+
+    /// Gives edges that pass over a pole of their face a vertex there. A curve has no
+    /// angle around a pole that it passes, only one before and one after it.
+    fn split_at_poles(&mut self) {
+        let mut faces = std::mem::take(&mut self.faces);
+        for f in &mut faces {
+            self.expand(&mut f.loops);
+            let poles: Vec<Point> = poles(&f.surface).collect();
+            for u in f.loops.iter().flatten().filter(|_| !poles.is_empty()) {
+                let e = &self.edges[u.edge as usize];
+                let Shape::Exact(c) = &e.shape else { continue };
+                let ring = e.v[0] == NONE;
+                let apart = |v: u32, p: Point| ring || self.vertices[v as usize].p != p;
+                let mut cuts: Vec<(f64, Point)> = Vec::new();
+                for &p in poles.iter().filter(|&&p| e.v.iter().all(|&v| apart(v, p))) {
+                    let t = c.project(p, e.t0);
+                    let inside = t > e.t0 && t < e.t1 || ring && t == e.t0;
+                    let at = c.eval(t);
+                    let off = f.surface.near_from(at, &mut None).0.abs();
+                    if inside && at.dist(p) < ROUNDING.max(4.0 * off) {
+                        cuts.push((t, p));
+                    }
+                }
+                if cuts.is_empty() || self.parts.contains_key(&u.edge) {
+                    continue;
+                }
+                cuts.sort_by(|a, b| a.0.total_cmp(&b.0));
+                let cuts: Vec<(f64, u32)> = cuts
+                    .into_iter()
+                    .map(|(t, p)| {
+                        let v = self.vertices.iter().position(|v| v.pole && v.p == p);
+                        (t, v.map_or_else(|| self.add_pole(p), |v| v as u32))
+                    })
+                    .collect();
+                self.split_edge(u.edge, &cuts);
+            }
+        }
+        faces.iter_mut().for_each(|f| self.expand(&mut f.loops));
+        self.faces = faces;
+    }
+
+    fn add_pole(&mut self, p: Point) -> u32 {
+        let v = self.add_vertex(p);
+        self.vertices[v as usize].pole = true;
+        v
     }
 
     /// Puts a cone on the side of its tip where its boundary lies.

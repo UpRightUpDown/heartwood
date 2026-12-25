@@ -311,7 +311,7 @@ pub fn one(text: &str) -> Body {
     let mut import = read(text.as_bytes()).unwrap();
     assert!(import.warnings.is_empty(), "{:?}", import.warnings);
     assert_eq!(import.bodies.len(), 1);
-    let b = import.bodies.remove(0);
+    let b = import.bodies.remove(0).body().clone();
     check(&b, 1e-6).unwrap();
     audit_body(&b).unwrap();
     b
