@@ -274,7 +274,10 @@ fn what_two_balls_share_is_not_their_union() {
     let e = m.ring(ring);
     m.face(balls[0], true, vec![vec![(e, true)]]);
     m.face(balls[1], true, vec![vec![(e, false)]]);
-    has_volume(&m.finish(), 2.0 * PI * 4.0 * 13.0 / 3.0, 1e-12);
+    let d = m.finish();
+    // Neither the check nor the audit sees anything, because the union is a sound solid.
+    audit_body(&read(&d.text()).unwrap().assembly.solids[0].body).unwrap();
+    has_volume(&d, 2.0 * PI * 4.0 * 13.0 / 3.0, 1e-12);
 }
 
 #[test]

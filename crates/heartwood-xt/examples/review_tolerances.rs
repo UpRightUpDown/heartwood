@@ -7,6 +7,12 @@ fn main() {
     for path in list.lines().filter_map(|l| l.split('\t').next()) {
         let data = std::fs::read(path).unwrap_or_default();
         let Ok(f) = File::parse(&data) else { continue };
+        for x in f.nodes().filter(|x| x.kind() == 40) {
+            let same = x.int("chart_count") as usize * 3 == x.list("hvec").len();
+            n.entry(format!("CHART with as many points as it says: {same}"))
+                .or_insert((0, path.into()))
+                .0 += 1;
+        }
         for x in f.nodes().filter(|x| matches!(x.kind(), 14 | 16 | 18)) {
             let t = x.real("tolerance").map(|t| t * 1e3);
             let own = if x.kind() == 16 {
