@@ -290,6 +290,22 @@ fn loops_close(b: &Body, t: &Touched) -> bool {
     })
 }
 
+/// Whether the edges of the new loops of a face lie on its surface. This looks for edges
+/// that went somewhere else, so it takes no more than three places of each, and leaves out
+/// free-form surfaces, where a distance takes long.
+fn edges_lie(b: &Body, t: &Touched) -> bool {
+    /// Curves of cones and planes can be off by 2e-5, and that is not a wrong place.
+    const FAR: f64 = 1e-3;
+    let face = b.face(t.id);
+    face.surface.free().is_some()
+        || t.loops.clone().all(|i| {
+            face.loops[i as usize].iter().all(|x| {
+                let g = &b.edge(x.edge).geom;
+                [g.start(), g.mid(), g.end()].iter().all(|&p| face.surface.dist(p).abs() < FAR)
+            })
+        })
+}
+
 /// Checks the touched faces of `b`. `old` is the body before the edit, and `lost`
 /// has the boxes of its faces that are gone. Pairs for which `known` is true are
 /// fine for another reason.
@@ -313,7 +329,7 @@ pub(super) fn verify(
     order.sort_unstable_by_key(|t| t.id);
     let find = |f: FaceId| order.binary_search_by_key(&f, |t| t.id).ok().map(|i| order[i]);
     for t in &order {
-        if !loops_close(b, t) || !t.sound && !loops_fit(b, t) {
+        if !loops_close(b, t) || !edges_lie(b, t) || !t.sound && !loops_fit(b, t) {
             return Err(Fault::Layout(t.id));
         }
     }

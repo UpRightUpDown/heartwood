@@ -199,6 +199,8 @@ pub(super) struct Web<'a> {
     pub changed: Vec<u32>,
     /// The number of the event at hand.
     pub event: u32,
+    /// The longest way that the edit moves anything.
+    pub reach: f64,
     /// How many faces, edges and corners have gone.
     pub gone: u32,
     /// Whether some surface turns or opens on the way.
@@ -237,6 +239,7 @@ impl<'a> Web<'a> {
             open: Vec::new(),
             changed: Vec::new(),
             event: 1,
+            reach: 0.0,
             gone: 0,
             turns: false,
             shrunk: Vec::new(),

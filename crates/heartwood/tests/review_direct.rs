@@ -295,6 +295,97 @@ fn a_hole_that_touches_the_wall_does_not_disappear() {
     }
 }
 
+/// All faces of a box inside of another body move, and pass the side that they stand on.
+#[test]
+fn a_boss_goes_through_its_side_and_becomes_a_pocket() {
+    let cube = || boxed([0.0; 3], [10.0; 3]);
+    let inner = |b: &Body| -> Vec<FaceId> {
+        let deep = |f: &(FaceId, &Face)| {
+            let c = some_place(b, f.0);
+            c.x > 1.0
+                && c.x < 9.0
+                && c.y > 1.0
+                && c.y < 9.0
+                && c.z > 7.5
+                && (c.z - 10.0).abs() > 1e-6
+        };
+        b.faces().filter(deep).map(|f| f.0).collect()
+    };
+    let boss = union(&cube(), &boxed([3.0, 3.0, 9.0], [3.0, 4.0, 2.0])).unwrap();
+    let pocket = subtract(&cube(), &boxed([3.0, 3.0, 8.0], [3.0, 4.0, 3.0])).unwrap();
+    for (b, by, want) in [
+        (&boss, -0.5, 1006.0),
+        (&boss, -1.5, 994.0),
+        (&boss, -2.0, 988.0),
+        (&boss, -5.0, 952.0),
+        (&pocket, 1.0, 988.0),
+        (&pocket, 3.0, 1012.0),
+        (&pocket, 5.0, 1036.0),
+    ] {
+        let faces = inner(b);
+        assert_eq!(faces.len(), 5);
+        right(move_faces(b, &faces, &Transform::translate(vec3(0.0, 0.0, by))), want);
+    }
+}
+
+/// A place in the middle of the edges of a face.
+fn some_place(b: &Body, f: FaceId) -> Point {
+    let mids: Vec<Point> = b.face(f).fins().map(|x| b.edge(x.edge).geom.mid()).collect();
+    mids.iter().fold(Vec3::ZERO, |a, &p| a + p) / mids.len() as f64
+}
+
+/// One of the arcs around the ball ends before the others, because the middle of the ball
+/// is in the plane of a side.
+#[test]
+fn a_ball_that_leaves_a_corner_does_not_disappear() {
+    let cube = boxed([0.0; 3], [10.0; 3]);
+    let part = |at: Vec3| union(&cube, &sphere(&Frame::WORLD.at(at), 3.0)).unwrap();
+    for (at, by) in [
+        (vec3(10.0, 10.0, 0.0), vec3(5.0, 5.0, 0.0)),
+        (vec3(11.0, 11.0, 0.0), vec3(3.0, 3.0, 0.0)),
+        (vec3(11.0, 12.0, 0.0), vec3(3.0, 3.0, 0.0)),
+        (vec3(11.0, 11.5, 0.0), vec3(3.0, 4.0, 0.0)),
+        (vec3(10.0, 10.0, 0.5), vec3(5.0, 5.0, 0.0)),
+        (vec3(10.0, 10.0, 0.0), vec3(0.5, 0.25, 0.0)),
+    ] {
+        let b = part(at);
+        let f = face_on(&b, is_ball).unwrap();
+        right_or_refused(move_faces(&b, &[f], &Transform::translate(by)), volume(&part(at + by)));
+    }
+}
+
+/// The ring and the side have two circles in common, and still do after the move.
+#[test]
+fn a_ring_slides_along_a_plate() {
+    let plate = block_between(vec3(-20.0, -20.0, 0.0), vec3(20.0, 20.0, 5.0));
+    for op in [union, subtract] {
+        let b = op(&plate, &ring([0.0, 0.0, 5.2], Vec3::Z, 3.0, 1.0)).unwrap();
+        let faces: Vec<FaceId> = ring_faces(&b, 0.0).iter().map(|f| f.0).collect();
+        let moved = |by: Vec3| move_faces(&b, &faces, &Transform::translate(by));
+        right(moved(vec3(0.6, 0.8, 0.0)), volume(&b));
+        right(moved(vec3(0.9, 1.2, 0.0)), volume(&b));
+        // After a longer way a place on one circle is closer to the other one.
+        right_or_refused(moved(vec3(6.0, 8.0, 0.0)), volume(&b));
+    }
+}
+
+/// The chamfer is far smaller than the way that its face goes.
+#[test]
+fn a_small_chamfer_goes_in_a_long_edit() {
+    for (size, by) in [(0.005, 1e3), (0.005, 1e4), (0.05, 1e4), (0.5, 1e4)] {
+        let cube = boxed([0.0; 3], [10.0; 3]);
+        let edge = cube.edges().next().unwrap().0;
+        let b = chamfer(&cube, &[(edge, Chamfer::Equal(size))]).unwrap();
+        let axis = |x: f64| x.abs() < 1e-6 || (x.abs() - 1.0).abs() < 1e-6;
+        let slope = |s: &Surface| {
+            let z = s.frame().z;
+            !(axis(z.x) && axis(z.y) && axis(z.z))
+        };
+        let f = face_on(&b, slope).unwrap();
+        right(offset_faces(&b, &[(f, by)]), 1000.0);
+    }
+}
+
 /// Deletes the faces that `on` picks. There is an answer or an error, and no answer that
 /// one of the judges refuses.
 fn deleted(what: &str, b: &Body, on: impl Fn(&Surface) -> bool) {

@@ -28,9 +28,6 @@ const ROUNDS: usize = 200;
 /// How far to go on after an event, as a part of what is left of the edit.
 const AHEAD: f64 = 0.01;
 
-/// Between two places of an edit that are closer than this, as a part of the whole edit,
-/// nothing moves by more than a millionth of its way.
-const STILL: f64 = 1e-6;
 /// A place between two others that are closer than this is known well.
 const NARROW: f64 = 1e-12;
 
@@ -213,6 +210,7 @@ impl Web<'_> {
         };
         let reach = self.faces.iter().map(|f| f.change.reach(near(f), 1.0));
         let reach = reach.fold(0.0, f64::max);
+        self.reach = reach;
         let slack = (4.0 * SHORT / reach.max(1e-3)).max(1e-9);
         self.turns = self.faces.iter().any(|f| f.change.turns() > 0.0);
         let mut agenda = Agenda::default();
@@ -476,8 +474,11 @@ impl Web<'_> {
             // Right after an edge was placed it is where it was. Two edges between the same
             // two corners that have come together there would both be found as one of them.
             let link = &self.edges[e as usize];
-            let g =
-                if lo - link.born < STILL { Some(link.base.clone()) } else { self.geom_at(e, lo) };
+            let g = if (lo - link.born) * self.reach < crate::TOL {
+                Some(link.base.clone())
+            } else {
+                self.geom_at(e, lo)
+            };
             self.edges[e as usize].seen = (self.event, g);
         }
         // Edges that have no length left.
@@ -535,6 +536,18 @@ impl Web<'_> {
                 return Err(DirectError::Torn(self.faces[*f as usize].id));
             }
         }
+        // Balls and rings that are still most of their surface. When one of their edges is
+        // gone before the others, the rest can look like a strip without any width.
+        let large: Vec<u32> = sides
+            .iter()
+            .filter(|(f, hs)| {
+                Self::closes(&self.faces[*f as usize].old.surface)
+                    && !hs.is_empty()
+                    && !self.has_more(*f)
+                    && self.is_small(*f, hs, lo) == Some(false)
+            })
+            .map(|x| x.0)
+            .collect();
         let kept = self.turn_over(&mut w, &risers, &zero, lo, s);
         for &e in zero.iter().filter(|e| !kept.contains(e)) {
             if self.edges[e as usize].live {
@@ -563,6 +576,12 @@ impl Web<'_> {
             }
         }
         self.tidy(&mut w, lo, s, &[])?;
+        for f in large {
+            let p = &self.faces[f as usize];
+            if !p.live && p.into == f {
+                return Err(DirectError::Torn(p.id));
+            }
+        }
         // A pocket in a ball can close, and then the whole ball is left. But when
         // the ball sat on faces that are still there, it now floats beside them, or
         // is a bubble within them. The surfaces do not meet any more, so there is

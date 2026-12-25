@@ -383,6 +383,8 @@ impl Web<'_> {
         let first = &self.faces[self.left(star[0]) as usize].change;
         if let Some(m) = first.same_motion(first)
             && k.id.is_some()
+            // After that `from` is a place on the way, and the motion would count twice.
+            && k.born == 0.0
             && star
                 .iter()
                 .all(|&h| self.faces[self.left(h) as usize].change.same_motion(first).is_some())
@@ -814,7 +816,19 @@ impl Web<'_> {
                         && curves.iter().any(|c| c.closed && off(&c.curve, p, c.t0) < 10.0 * TOL)
                 })
             });
-            if parts {
+            // Surfaces that had both rings in common before do not split this one. After a
+            // move sideways some of its places can be closer to the other ring.
+            let before = |h: u32| self.surf(self.left(h), link.born);
+            let had = match (before(2 * e), before(2 * e + 1)) {
+                (Some(a), Some(b)) => match crossing(&a, &b, &region) {
+                    Some(SurfacePair::Meets { curves, .. }) => {
+                        curves.iter().filter(|c| c.closed).count()
+                    }
+                    _ => 0,
+                },
+                _ => 0,
+            };
+            if parts && curves.iter().filter(|c| c.closed).count() > had {
                 return Err(Flaw::Split);
             }
         }
