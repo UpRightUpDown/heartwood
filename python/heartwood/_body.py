@@ -756,7 +756,11 @@ class Body(Object):
 
     def draw(self, view: str | Point = "iso", **options: Any) -> Picture:
         """The body as visible and hidden lines, as a `Picture`. The options are those of
-        `heartwood.draw`."""
+        `heartwood.draw`.
+
+        >>> hw.block(20, 10, 5).draw()
+        <Picture with 12 lines, 3 of them hidden>
+        """
         from ._picture import draw
 
         return draw(self, view=view, **options)

@@ -77,16 +77,38 @@ struct Path {
     mid: Vec<Corner>,
 }
 
+/// What a cut needs to know about the surface.
+pub trait Cutter {
+    /// A new point.
+    fn make(&mut self, q: Vec2) -> Corner;
+    /// Asks for room for more points.
+    fn room(&mut self, n: usize) -> Result<(), Tangled>;
+    /// Whether a step between two corners is too far from the surface.
+    fn long(&self, _: &Corner, _: &Corner) -> bool {
+        false
+    }
+
+    /// Appends the corners between two others, for steps that are not too long.
+    fn walk(&mut self, a: &Corner, b: &Corner, depth: u32, out: &mut Vec<Corner>) {
+        if depth < 8 && self.long(a, b) {
+            let m = self.make((a.q + b.q) * 0.5);
+            self.walk(a, &m, depth + 1, out);
+            out.push(m);
+            self.walk(&m, b, depth + 1, out);
+        }
+    }
+}
+
 /// Cuts along `axis` (0 for `x`, 1 for `y`), which has period 2π. The other
 /// parameter is periodic as well when `wraps`. Returns loops whose `axis`
 /// parameter has no jumps. `step` is the largest distance between new points,
-/// which `make` creates.
+/// which `skin` creates, and which come closer together where it says so.
 pub fn cut(
     loops: &[Loop],
     axis: usize,
     wraps: bool,
     step: f64,
-    make: &mut impl FnMut(Vec2) -> Corner,
+    skin: &mut impl Cutter,
 ) -> Result<Vec<Loop>, Tangled> {
     let a = |q: Vec2| if axis == 0 { q.x } else { q.y };
     let b = |q: Vec2| if axis == 0 { q.y } else { q.x };
@@ -128,9 +150,19 @@ pub fn cut(
     if hits.is_empty() && wraps && ring_inside(loops, axis, line) {
         // The whole line lies in the face and becomes a loop on either side.
         let n = (TAU / step).ceil().max(3.0) as usize;
-        let ring: Loop = (0..n)
-            .map(|i| make(at(line, TAU * i as f64 / n as f64)))
+        skin.room(n)?;
+        let even: Loop = (0..n)
+            .map(|i| skin.make(at(line, TAU * i as f64 / n as f64)))
             .collect();
+        let mut ring = Vec::with_capacity(n);
+        for (i, c) in even.iter().enumerate() {
+            let mut next = even[(i + 1) % n];
+            if i + 1 == n {
+                next.q = at(line, TAU);
+            }
+            ring.push(*c);
+            skin.walk(c, &next, 0, &mut ring);
+        }
         let far = ring
             .iter()
             .map(|c| Corner {
@@ -157,17 +189,32 @@ pub fn cut(
             gap += TAU;
         }
         let n = (gap / step).ceil().max(2.0) as usize;
+        skin.room(n)?;
         let first = gap / n as f64;
         let lo = attach(loops, &hits[k], first, &off, &db)?;
         let hi = attach(loops, &hits[j], -first, &off, &db)?;
-        let mut mid = Vec::new();
         let low = hits[k].b;
+        // The corners at both ends, as seen from the line.
+        let end = |h: &Hit, c: usize, from: f64| {
+            let c = loops[h.lp][c];
+            let q = at(line + off(&c), from + db(c.q, at(line, h.b)));
+            Corner { q, ..c }
+        };
+        let mut even = vec![end(&hits[k], lo.0, low)];
         if lo.1 < first {
-            mid.push(make(at(line, low + lo.1)));
+            even.push(skin.make(at(line, low + lo.1)));
         }
-        mid.extend((1..n).map(|i| make(at(line, low + gap * i as f64 / n as f64))));
+        even.extend((1..n).map(|i| skin.make(at(line, low + gap * i as f64 / n as f64))));
         if -hi.1 < first {
-            mid.push(make(at(line, low + gap + hi.1)));
+            even.push(skin.make(at(line, low + gap + hi.1)));
+        }
+        even.push(end(&hits[j], hi.0, low + gap));
+        let mut mid = Vec::with_capacity(even.len());
+        for (i, w) in even.windows(2).enumerate() {
+            if i > 0 {
+                mid.push(w[0]);
+            }
+            skin.walk(&w[0], &w[1], 0, &mut mid);
         }
         paths.push(Path {
             ends: [(hits[k].lp, lo.0), (hits[j].lp, hi.0)],

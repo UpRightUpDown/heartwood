@@ -470,8 +470,9 @@ fn poly_wrap(t: f64, lo: f64, period: f64) -> f64 {
 
 /// Largest angle step on a circle of radius `r` that keeps the chord height.
 pub fn arc_step(r: f64, chord: f64, angle: f64) -> f64 {
-    let k = 1.0 - chord / r;
-    let by_chord = if k <= -1.0 { TAU } else { 2.0 * crate::math::acos(k) };
+    // The angle from its sine, since its cosine is too close to one to tell small
+    // steps apart.
+    let by_chord = 4.0 * crate::math::asin((0.5 * chord / r).min(1.0).sqrt());
     by_chord.min(angle).max(1e-4)
 }
 
