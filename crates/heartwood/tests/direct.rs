@@ -139,11 +139,8 @@ fn part(r: &mut Dice) -> Part {
         let z = vec3(r.unit() - 0.5, r.unit() - 0.5, r.unit() - 0.4).unit();
         let t = Transform::rotate(Vec3::ZERO, z, r.in_range(0.0, 6.0));
         let t = Transform::translate(vec3(r.in_range(-50.0, 50.0), 3.0, -9.0)).after(&t);
-        // Handles start from zero again, in the same order.
-        let ids: Vec<FaceId> = body.faces().map(|f| f.0).collect();
         body = body.transformed(&t);
         before = before.transformed(&t);
-        feature.iter_mut().for_each(|f| *f = FaceId(ids.binary_search(f).unwrap() as u32));
     }
     Part { before, body, feature, clean, covers }
 }
