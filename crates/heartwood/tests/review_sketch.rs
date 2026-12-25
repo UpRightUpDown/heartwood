@@ -194,7 +194,6 @@ fn a_thin_ellipse_vanishes() {
 }
 
 #[test]
-#[ignore = "errors of an offset count the pieces of the moved path, not the segments"]
 fn errors_of_an_offset_name_a_segment_of_the_profile() {
     let (l, r) = (9_999_990.0, 9_999_999.0);
     let p = Profile::on(W).polygon(&[(l, 10.0), (l, 0.0), (r, 0.0), (r, 10.0)]).build().unwrap();
@@ -204,7 +203,6 @@ fn errors_of_an_offset_name_a_segment_of_the_profile() {
 }
 
 #[test]
-#[ignore = "segments of both profiles have the same names after a boolean"]
 fn a_boolean_tells_the_segments_of_both_profiles_apart() {
     let square = |x: f64| Profile::on(W).rectangle((x, x), (x + 4.0, x + 4.0)).build().unwrap();
     let both = combine(&square(0.0), &square(2.0), Combine::Union).unwrap().unwrap();

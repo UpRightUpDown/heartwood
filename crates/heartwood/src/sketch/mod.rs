@@ -63,9 +63,9 @@ use crate::{REACH, TOL};
 use std::fmt;
 
 pub use arrange::Source;
-pub use boolean::{Combine, combine};
+pub use boolean::{Combine, combine, names};
 pub use gaps::{Gap, Options};
-pub use offset::{Corners, OffsetOptions, offset, offset_with};
+pub use offset::{CORNER, Corners, OffsetOptions, offset, offset_with};
 pub use regions::{Piece, Place, Regions};
 
 /// Rounding moves a point by no more than this share of its coordinates, after the
@@ -112,7 +112,9 @@ impl fmt::Display for Fault {
 
 /// Why no regions, offset or combination were found. Curves are named by their
 /// numbers in the sketch. For [`offset`] and [`combine`] the number is that of a
-/// segment of the profile, counted over all wires.
+/// segment of the profile, counted over all wires. The segments of the second profile
+/// of [`combine`] are counted on from those of the first. What went wrong at an arc
+/// around a corner has the number of the segment before the corner.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum SketchError {
     /// A curve cannot be used.
@@ -181,6 +183,22 @@ impl fmt::Display for SketchError {
     }
 }
 impl std::error::Error for SketchError {}
+
+impl SketchError {
+    /// The same error with other numbers for the curves.
+    fn renamed(self, f: impl Fn(u32) -> u32) -> SketchError {
+        match self {
+            SketchError::Curve(c, why) => SketchError::Curve(f(c), why),
+            SketchError::Crowded(a, b, p) => SketchError::Crowded(f(a), f(b), p),
+            SketchError::SideBySide(a, b) => SketchError::SideBySide(f(a), f(b)),
+            SketchError::Undecided(a, b, p) => SketchError::Undecided(f(a), f(b), p),
+            SketchError::Moved(c, p) => SketchError::Moved(f(c), p),
+            SketchError::Tangled(c, p) => SketchError::Tangled(f(c), p),
+            SketchError::Unsettled(c) => SketchError::Unsettled(f(c)),
+            SketchError::NoRegion(_) | SketchError::BadNumber | SketchError::Planes => self,
+        }
+    }
+}
 
 fn fault(e: ProfileError) -> Fault {
     match e {

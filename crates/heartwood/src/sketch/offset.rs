@@ -25,7 +25,7 @@ use super::parallel::parallel;
 use super::{Fault, SketchError};
 use crate::math::{Vec2, atan2, hypot, sin_cos, sq};
 use crate::sweep::Profile;
-use crate::sweep::profile::{EXACT, Segment, Shape, dist, perp};
+use crate::sweep::profile::{EXACT, Segment, SegmentId, Shape, dist, perp};
 use crate::{REACH, TOL};
 use std::f64::consts::PI;
 
@@ -59,6 +59,10 @@ impl Default for OffsetOptions {
     }
 }
 
+/// Marks the arc or the lines around a corner. The name of such a segment is that of the
+/// segment before the corner, with this added to the number of the segment.
+pub const CORNER: u32 = 1 << 31;
+
 /// The profile with its boundary moved by `distance`, outwards when it is positive
 /// and inwards when it is negative, with round corners. `None` when nothing is left.
 ///
@@ -87,6 +91,8 @@ pub fn offset_with(
     }
     // The first segment of each path, and what it goes around.
     let mut roots: Vec<Segment> = Vec::with_capacity(2 * p.segs.len());
+    // The segment of the profile that each one comes from, for errors.
+    let mut named: Vec<u32> = Vec::with_capacity(2 * p.segs.len());
     // The path that each segment is in.
     let mut path: Vec<u32> = Vec::with_capacity(2 * p.segs.len());
     let mut paths: Vec<Path> = Vec::new();
@@ -102,11 +108,13 @@ pub fn offset_with(
         let first = roots.len();
         let there = !(shrinks && thinner(wire, distance));
         if there {
-            draw(wire, distance, limit, options.tolerance, shrinks, &mut roots)?;
+            draw(wire, distance, limit, options.tolerance, shrinks, &mut roots, &mut named)
+                .map_err(|e| e.renamed(|i| w.first + i))?;
         }
         let there = there
             && !(shrinks && fits(wire, distance) && {
-                vanishes(wire, &roots[first..], distance, w.hole, options.tolerance)?
+                vanishes(wire, &roots[first..], distance, w.hole, options.tolerance)
+                    .map_err(|e| e.renamed(|i| w.first + named[first + i as usize]))?
             });
         if !w.hole {
             alive = there;
@@ -114,9 +122,11 @@ pub fn offset_with(
         }
         if !there {
             roots.truncate(first);
+            named.truncate(first);
             continue;
         }
         path.resize(roots.len(), paths.len() as u32);
+        named[first..].iter_mut().for_each(|i| *i += w.first);
         paths.push(Path { hole: w.hole, lump: lumps - 1 });
     }
     if roots.is_empty() {
@@ -125,11 +135,25 @@ pub fn offset_with(
     for (i, s) in roots.iter().enumerate() {
         let b = s.bounds();
         if !(b.max.max(-b.min).max_elem() <= REACH) {
-            return Err(SketchError::Curve(i as u32, Fault::TooFar));
+            return Err(SketchError::Curve(named[i], Fault::TooFar));
         }
     }
+    moved(p, &roots, &path, &paths, lumps, distance, options)
+        .map_err(|e| e.renamed(|i| named[i as usize]))
+}
+
+/// The profile that the paths go around.
+fn moved(
+    p: &Profile,
+    roots: &[Segment],
+    path: &[u32],
+    paths: &[Path],
+    lumps: u32,
+    distance: f64,
+    options: &OffsetOptions,
+) -> Result<Option<Profile>, SketchError> {
     let from = |i: usize| Source { curve: i as u32, forward: true };
-    let map = Map::new(arrange(&roots, from)?)?;
+    let map = Map::new(arrange(roots, from)?)?;
     closed(&map, |i| path[i as usize])?;
     let mut walk = Walk {
         turns: vec![0; paths.len()],
@@ -140,7 +164,7 @@ pub fn offset_with(
     let cross = |w: &mut Walk, h: Half| {
         for s in &map.edges[h as usize / 2].from {
             let along = s.forward == (h & 1 == 0);
-            w.step(path[s.curve as usize] as usize, &paths, if along { -1 } else { 1 });
+            w.step(path[s.curve as usize] as usize, paths, if along { -1 } else { 1 });
         }
     };
     let mut chosen = map.choose(&mut walk, cross, |w| w.inside > 0)?;
@@ -148,7 +172,7 @@ pub fn offset_with(
         settle(&map, p, distance.abs() - 4.0 * (TOL + options.tolerance), &mut chosen);
     }
     let id = |h: Half| roots[map.edges[h as usize / 2].root.0 as usize].id;
-    outline(&map, &roots, p.frame, &chosen, id)
+    outline(&map, roots, p.frame, &chosen, id)
 }
 
 /// Looks again at faces that are no wider than the paths are exact.
@@ -313,6 +337,7 @@ fn draw(
     tolerance: f64,
     shrinks: bool,
     out: &mut Vec<Segment>,
+    named: &mut Vec<u32>,
 ) -> Result<(), SketchError> {
     let n = wire.len();
     // Each segment moved sideways. Of an arc that shrinks to nearly a point a line is
@@ -344,15 +369,16 @@ fn draw(
     }
     if let [s] = wire
         && s.is_ring()
-        && corner(s, s)?.abs() * d.abs() <= 0.5 * TOL
+        && corner(wire, 0)?.abs() * d.abs() <= 0.5 * TOL
     {
         out.append(&mut sides[0]);
+        named.resize(out.len(), 0);
         return Ok(());
     }
     // The corner after each segment.
     let mut corners: Vec<f64> = Vec::with_capacity(n);
     for i in 0..n {
-        corners.push(corner(&wire[i], &wire[(i + 1) % n])?);
+        corners.push(corner(wire, i)?);
     }
     // At a corner that the boundary moves into, two lines cross before their ends.
     // What lies beyond is a small loop of its own, about places whose disc meets both
@@ -399,10 +425,14 @@ fn draw(
         sides[j][0].a = x;
     }
     for i in 0..n {
+        // The corner before this segment has the name of the one before it.
+        named.resize(out.len(), i.saturating_sub(1) as u32);
         out.append(&mut sides[i]);
+        named.resize(out.len(), i as u32);
         if trimmed(i) {
             continue;
         }
+        let id = SegmentId { segment: wire[i].id.segment | CORNER, ..wire[i].id };
         let (s, t, turn) = (&wire[i], &wire[(i + 1) % n], corners[i]);
         let v = s.b;
         let right = |t: Vec2| perp(t) * -d;
@@ -411,7 +441,7 @@ fn draw(
         if dist(p, q) <= 0.5 * TOL && turn.abs() < 1.0 {
             continue;
         }
-        let line = |a: Vec2, b: Vec2| Segment::line(a, b, s.id);
+        let line = |a: Vec2, b: Vec2| Segment::line(a, b, id);
         if d.abs() * sq(turn) <= 8.0 * EXACT {
             out.push(line(p, q));
             continue;
@@ -429,14 +459,18 @@ fn draw(
             continue;
         }
         let shape = Shape::Arc { c: v, r: d.abs(), sweep: turn };
-        out.push(Segment { a: p, b: q, shape, id: s.id });
+        out.push(Segment { a: p, b: q, shape, id });
     }
+    // What was added after the last segment.
+    named.resize(out.len(), n as u32 - 1);
     Ok(())
 }
 
-/// The angle by which the boundary turns from one segment to the next, to the left
-/// when it is positive.
-fn corner(s: &Segment, t: &Segment) -> Result<f64, SketchError> {
+/// The angle by which the boundary turns from segment `i` to the next, to the left when
+/// it is positive.
+fn corner(wire: &[Segment], i: usize) -> Result<f64, SketchError> {
+    let j = (i + 1) % wire.len();
+    let (s, t) = (&wire[i], &wire[j]);
     let (d, e) = (s.directions().1, t.directions().0);
     let turn = atan2(d.cross(e), d.dot(e));
     if turn.abs() < PI - 0.1 {
@@ -446,6 +480,6 @@ fn corner(s: &Segment, t: &Segment) -> Result<f64, SketchError> {
     // but the sides do: the region is to the left of the second one. If the first
     // one lies there too, the region is a thin tip.
     let back = s.reversed();
-    let left = beside(t, &back).ok_or(SketchError::Undecided(s.id.wire, t.id.wire, s.b))? > 0.0;
+    let left = beside(t, &back).ok_or(SketchError::Undecided(i as u32, j as u32, s.b))? > 0.0;
     Ok(if left == (turn > 0.0) { turn } else { turn - 2.0 * PI * turn.signum() })
 }

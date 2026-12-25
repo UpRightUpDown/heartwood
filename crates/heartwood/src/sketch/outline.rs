@@ -4,6 +4,7 @@ use super::SketchError;
 use super::curve::{noise, part};
 use super::map::{Half, Map, NONE};
 use super::nodes::{find, unite};
+use super::offset::CORNER;
 use crate::TOL;
 use crate::math::{Frame, Vec2};
 use crate::sweep::profile::{
@@ -81,11 +82,11 @@ pub(super) fn outline(
     if rings.is_empty() {
         return Ok(None);
     }
-    let mut wires: Vec<(u32, bool, Vec<Segment>)> = Vec::with_capacity(rings.len());
+    let mut wires: Vec<(u32, bool, Vec<Segment>, u32)> = Vec::with_capacity(rings.len());
     for (lump, ring) in rings {
         let segs = wire(map, roots, &ring, &id)?;
         let hole = signed_area(&segs) <= 0.0;
-        wires.push((lump, hole, segs));
+        wires.push((lump, hole, segs, map.edges[ring[0] as usize / 2].from[0].curve));
     }
     wires.sort_by_key(|w| (w.0, w.1));
     let mut out = Vec::with_capacity(wires.len());
@@ -95,16 +96,14 @@ pub(super) fn outline(
         let area: f64 = lump.iter().map(|w| signed_area(&w.2)).sum();
         let around: f64 = lump.iter().flat_map(|w| &w.2).map(|s| s.length()).sum();
         if !(area >= -TOL * around) {
-            let s = &lump[0].2[0];
-            return Err(SketchError::Tangled(s.id.wire, s.a));
+            return Err(SketchError::Tangled(lump[0].3, lump[0].2[0].a));
         }
     }
     let mut last = NONE;
-    for (lump, hole, own) in wires {
+    for (lump, hole, own, curve) in wires {
         // Exactly one outer boundary for each lump, and it comes first.
         if hole == (lump != last) {
-            let s = &own[0];
-            return Err(SketchError::Tangled(s.id.wire, s.a));
+            return Err(SketchError::Tangled(curve, own[0].a));
         }
         last = lump;
         let first = segs.len();
@@ -126,9 +125,13 @@ fn join(wire: &[Segment], out: &mut Vec<Segment>) {
     let mut parts: Vec<&Segment> = Vec::with_capacity(wire.len());
     for s in wire {
         if let Some(last) = out[first..].last_mut()
-            && let Some(both) = joined(last, s)
+            && let Some(mut both) = joined(last, s)
             && on_circle(&both, parts[parts.len() - 1])
         {
+            // A side that goes on around a corner keeps its own name.
+            if last.id.segment & CORNER != 0 {
+                both.id = s.id;
+            }
             *last = both;
         } else {
             out.push(s.clone());
@@ -142,7 +145,11 @@ fn join(wire: &[Segment], out: &mut Vec<Segment>) {
         if !(on_circle(&s, parts[last - first]) && on_circle(&s, parts[0])) {
             break;
         }
+        let own = out[first].id;
         out[first] = s;
+        if out[first].id.segment & CORNER != 0 {
+            out[first].id = own;
+        }
         out.pop();
     }
 }

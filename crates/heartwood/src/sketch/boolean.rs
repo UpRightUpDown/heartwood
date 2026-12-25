@@ -9,7 +9,7 @@ use crate::TOL;
 use crate::math::Vec2;
 use crate::math::vec::{vec2, vec3};
 use crate::sweep::Profile;
-use crate::sweep::profile::Segment;
+use crate::sweep::profile::{Segment, SegmentId};
 
 /// How two profiles are combined.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -25,12 +25,20 @@ pub enum Combine {
 /// Combines two profiles in one plane. The result lies in the frame of the first
 /// one. `None` when nothing is left.
 ///
+/// Segments keep their names, as far as those of both profiles differ: the wires in the
+/// names of `b` are counted on from the largest number of a wire in those of `a`. So the
+/// name of a segment that came from `b` has a wire of at least [`names`]`(a)`.
+///
 /// The frames may differ as long as their planes are the same up to the tolerance
 /// wherever the second profile is.
 pub fn combine(a: &Profile, b: &Profile, how: Combine) -> Result<Option<Profile>, SketchError> {
     let mut roots: Vec<Segment> = a.segs.clone();
     let first = roots.len();
-    roots.extend(moved(b, a)?);
+    let shift = names(a);
+    roots.extend(moved(b, a)?.into_iter().map(|s| {
+        let wire = s.id.wire.saturating_add(shift);
+        Segment { id: SegmentId { wire, ..s.id }, ..s }
+    }));
     let from = |i: usize| Source { curve: i as u32, forward: true };
     let map = Map::new(arrange(&roots, from)?)?;
     closed(&map, |i| (i as usize >= first) as u32)?;
@@ -52,6 +60,11 @@ pub fn combine(a: &Profile, b: &Profile, how: Combine) -> Result<Option<Profile>
     })?;
     let id = |h: Half| roots[map.edges[h as usize / 2].root.0 as usize].id;
     outline(&map, &roots, a.frame, &chosen, id)
+}
+
+/// One more than the largest number of a wire in the names of the segments.
+pub fn names(p: &Profile) -> u32 {
+    p.segs.iter().map(|s| s.id.wire.saturating_add(1)).max().unwrap_or(0)
 }
 
 /// The segments of `p` in the coordinates of `to`.
