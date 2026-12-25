@@ -178,7 +178,7 @@ def handle(q):
     if q.get("tie"): return
     for i in q.get("work", range(min(len(all_), q.get("most", 2))) if not ours else ()):
         j = pairs.get(i, i if not ours else None)
-        if j is None: continue
+        if j is None or j >= len(all_): continue
         s = all_[j]
         work(steps, i, s, ours[i]["box"] if ours else box(s))
 

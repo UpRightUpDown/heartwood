@@ -133,6 +133,8 @@ def facts(record):
     for who, k in (("ours", ours), ("theirs", theirs)):
         l = k.steps.get("read")
         if l is None: continue
+        # The first runs asked OpenCASCADE for a second solid in files from which we read none.
+        if "IndexError" in l.get("said", ""): continue
         bad = broke(l)
         if bad: add(who, None, "read", *bad); continue
         got = l["solids"]
@@ -148,7 +150,11 @@ def facts(record):
             due -= len(left)
         # A verdict for each solid that is written in the file.
         if got and due: add(who, None, "read", "right", count=min(got, due))
-        if got < due: add(who, None, "read", "wrong", "fewer solids than the file has, and nothing is said", count=due - got, numbers=[got, due])
+        if got < due:
+            # The first runs kept only 20 warnings of each file.
+            if l.get("warned", 0) > len(l.get("warnings") or []): how = "refused", "left out for a reason that was not kept"
+            else: how = "wrong", "fewer solids than the file has, and nothing is said"
+            add(who, None, "read", *how, count=due - got, numbers=[got, due])
         due = file["solids"] + file["facets"]
 
     for i, s in ours.solids.items():

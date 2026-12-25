@@ -20,7 +20,9 @@ def records(logs):
                 for line in f:
                     if line.startswith("R "):
                         r = json.loads(zlib.decompress(base64.b64decode(line[2:])))
-                        out[r["source"].split("/")[0], r["name"]] = r
+                        # A file that ran twice counts once, with its last results.
+                        set_ = r["source"].split("/")[0]
+                        out[set_, r["name"].split("_")[0] if set_ == "abc" else r["name"]] = r
     return list(out.values())
 
 

@@ -528,9 +528,14 @@ pub fn run(args: &[String]) {
         |(a, warnings), l| {
             l.insert("solids".into(), json!(a.solids.len()));
             l.insert("placed".into(), json!(a.count()));
-            let texts = warnings.iter().take(20);
-            let texts: Vec<_> =
-                texts.map(|w| json!([format!("{:?}", w.kind), w.message])).collect();
+            // The judge counts the solids that were left out, so it gets all of these.
+            let (left, rest): (Vec<_>, Vec<_>) =
+                warnings.iter().partition(|w| w.message.contains("was left out"));
+            let texts: Vec<_> = left
+                .into_iter()
+                .chain(rest.into_iter().take(20))
+                .map(|w| json!([format!("{:?}", w.kind), w.message]))
+                .collect();
             l.insert("warnings".into(), json!(texts));
             l.insert("warned".into(), json!(warnings.len()));
         },
