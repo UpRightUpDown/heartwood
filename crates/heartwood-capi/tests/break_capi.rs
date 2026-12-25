@@ -370,9 +370,11 @@ fn step_files_follow_their_options() {
 }
 
 /// The second solid has no name, so it gets that of its part, and not that of the first.
+/// A solid that is shared under two names has none of its own, so each copy has the name of
+/// its part.
 #[test]
 fn a_solid_without_a_name_has_that_of_its_part() {
-    let b = body(&cube());
+    let (b, c) = (body(&cube()), body(&primitives::cylinder(&Frame::WORLD, 1.0, 2.0)));
     let names = [c"One", c"Two"].map(|n| n.as_ptr());
     // SAFETY: strings that end in a zero.
     let names = names.map(|n| unsafe { Text::new(n) });
@@ -386,20 +388,23 @@ fn a_solid_without_a_name_has_that_of_its_part() {
         unit: 0,
         names: slice(&names),
     };
-    let file =
-        object(|o| hw_step_bytes(slice(&[b, b]), 2, give(&opt), o, OutHandle::NULL)).unwrap();
-    let t = String::from_utf8(bytes(file)).unwrap();
-    let t = t.replace("BREP('One'", "BREP('First'").replace("BREP('Two'", "BREP(''");
-    let import = object(|o| hw_import_read(slice(t.as_bytes()), t.len(), o)).unwrap();
-    let name = |i: usize| {
-        let p: *const c_char = value(|o| hw_import_body(import, i, OutHandle::NULL, o));
-        // SAFETY: the text stays as long as the import.
-        unsafe { CStr::from_ptr(p) }.to_str().unwrap().to_owned()
-    };
-    assert_eq!([name(0), name(1)], ["First", "Two"]);
-    free(import);
-    free(file);
+    for (list, want) in [([b, c], ["First", "Two"]), ([b, b], ["One", "Two"])] {
+        let file =
+            object(|o| hw_step_bytes(slice(&list), 2, give(&opt), o, OutHandle::NULL)).unwrap();
+        let t = String::from_utf8(bytes(file)).unwrap();
+        let t = t.replace("BREP('One'", "BREP('First'").replace("BREP('Two'", "BREP(''");
+        let import = object(|o| hw_import_read(slice(t.as_bytes()), t.len(), o)).unwrap();
+        let name = |i: usize| {
+            let p: *const c_char = value(|o| hw_import_body(import, i, OutHandle::NULL, o));
+            // SAFETY: the text stays as long as the import.
+            unsafe { CStr::from_ptr(p) }.to_str().unwrap().to_owned()
+        };
+        assert_eq!([name(0), name(1)], want);
+        free(import);
+        free(file);
+    }
     free(b);
+    free(c);
 }
 
 #[test]
