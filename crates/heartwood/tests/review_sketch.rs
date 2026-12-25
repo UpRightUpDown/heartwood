@@ -342,7 +342,7 @@ fn two_steps_go_as_far_as_one() {
             let (a, b) = (corner[k - 1], corner[k % n]);
             let h = 0.4 * (dice.unit() - 0.5);
             let m = (0.5 * (a.0 + b.0) - (b.1 - a.1) * h, 0.5 * (a.1 + b.1) + (b.0 - a.0) * h);
-            if dice.next() % 2 == 0 {
+            if dice.unit() < 0.5 {
                 d.line_to(b)
             } else {
                 d.arc_through(m, b)

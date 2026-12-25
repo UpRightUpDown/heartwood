@@ -22,7 +22,7 @@ The branch should not be merged as it is, because an ordinary drawing can give a
 | 10 | Many curves through one point take time with the third to fourth power | slow | 400 circles through a point take 9 s | no |
 | 11 | Tags, error numbers and shapes do not reach the program | gaps in the interface | always | no |
 
-"Repair tried" means that it was made in a private copy, the test then passed, and the random tests ran again. The branch itself has no changes to the kernel.
+"Repair tried" means that it was made in a private copy, the test then passed, the random tests ran again, and the 27 tests of the module still pass with all of these repairs together. The branch itself has no changes to the kernel.
 
 ## Wrong results
 
@@ -101,7 +101,7 @@ Two circles of radius 4500 whose centres are 1.3e-7 apart are 2e-7 apart on one 
 
 Note 20 says that a wrong order around a node makes a surface with a hole through it. That is not always so. Where a loop passes a node twice, the part between can be turned to the other side, and the drawing is still flat: a small loop inside a large one and one beside it both have V - E + L = 2. The order is wrong and the formula holds.
 
-The test `two_offsets_give_the_same_as_one` is an L with an arm that is 20 wide, moved in by 5.000000025 twice. A piece of 1.4e-7 mm is left between two nodes. Each of them was moved by up to TOL, so its direction means nothing. Two corners of 5.4 mm² are then cut from the result, which is 0.4 percent of it. This needs a distance that closes a passage to within 1e-7, and one of the shapes that I tried has it. Among 330,000 other offsets there were two or three more.
+The test `two_offsets_give_the_same_as_one` is an L with an arm that is 20 wide, moved in by 5.000000025 twice. A piece of 1.4e-7 mm is left between two nodes. Each of them was moved by up to TOL, so its direction means nothing. Two corners of 5.4 mm² are then cut from the result, which is 0.4 percent of it. This needs a distance that closes a passage to within 1e-7, and one of the shapes that I tried has it. Among 86,000 other offsets in the repaired copy there was one more.
 
 **Proposed.** Order a piece that is no longer than a few TOL by the pieces that go on from its other end. Where a loop passes a node twice, ask with geometry whether the part between lies inside or outside of the rest, and refuse if the answers differ. I first thought that the sum of the areas times the winding numbers would find it. It cannot: that sum follows from the pieces alone and holds for every order.
 
