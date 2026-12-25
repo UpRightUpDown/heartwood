@@ -361,3 +361,14 @@ pub fn sound(text: &str) -> (usize, usize) {
     assert!(uses.values().all(|u| *u == [1, 1]), "{uses:?}");
     (uses.len(), vertices.len())
 }
+
+/// What Euler's formula says about a file: V - E + F - H, where H is the number of loops
+/// beyond the first one of each face. It is 2 (S - G) for S shells with G handles, if
+/// every face is a disc with holes in it. So a face that runs all the way round without a
+/// seam changes it, and so does a seam that is not needed.
+pub fn euler(text: &str) -> i64 {
+    let (edges, vertices) = sound(text);
+    let count = |s: &str| text.matches(s).count() as i64;
+    let (faces, loops) = (count("=ADVANCED_FACE("), count("=EDGE_LOOP("));
+    vertices as i64 - edges as i64 + 2 * faces - loops
+}
