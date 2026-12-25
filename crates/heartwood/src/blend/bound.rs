@@ -352,6 +352,7 @@ fn beside_analytic(s: &Surface, centre: &Track, to_rim: &Track, o: Vec3) -> Opti
             let miss = m * m + z * z - Series::constant(minor * minor);
             (unsquared(miss.size(), *minor), Track([x * m, y * m, z * rho]))
         }
+        Surface::Nurbs(_) => return None,
     };
     // The centre and the contact stay on one side of the axis.
     let swings = matches!(s, Surface::Cone { .. } | Surface::Torus { .. });

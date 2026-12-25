@@ -137,6 +137,7 @@ impl Path {
                     Surface::Torus { major, minor, .. } => {
                         Some(Profile::Circle { c: vec2(*major, h), r: *minor, out: sign })
                     }
+                    Surface::Nurbs(_) => None,
                 }
             }
         }
@@ -818,6 +819,7 @@ pub fn offset(face: &Face, d: f64) -> Surface {
                 f.o += f.z * (-k / *sin)
             }
         }
+        Surface::Nurbs(_) => unreachable!("only for faces that have a profile"),
     }
     s
 }

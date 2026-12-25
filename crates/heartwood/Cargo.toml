@@ -16,5 +16,8 @@ libm = "0.2"
 smallvec = { version = "1", features = ["const_generics", "union"] }
 rayon = { version = "1", optional = true }
 
+[dev-dependencies]
+rayon = "1"
+
 [lints]
 workspace = true

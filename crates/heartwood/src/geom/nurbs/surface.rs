@@ -1,13 +1,12 @@
-use super::basis::{bernstein, weigh};
+use super::basis::{Place, bernstein, weigh};
 use super::curve::{apply, reach};
-use super::knots::{Axis, Lines, transposed};
+use super::knots::{Axis, END, Lines, START, transposed};
 use super::project::{Foot, Search, rounding};
 use super::{
-    Hom, MAX_DEGREE, NurbsCurve, NurbsError, basis, homogeneous, hull_box, project, settle_weights,
-    xyz,
+    Hom, MAX_DEGREE, MIN_WEIGHT, NurbsCurve, NurbsError, basis, homogeneous, hull_box, project,
+    settle_weights, xyz,
 };
-use crate::math::{Aabb, Point, Transform, Vec2, Vec3, asin};
-use std::f64::consts::{FRAC_PI_2, PI};
+use crate::math::{Aabb, Point, Transform, Vec2, Vec3};
 
 /// A surface made of polynomial or rational patches.
 ///
@@ -16,8 +15,8 @@ use std::f64::consts::{FRAC_PI_2, PI};
 /// surface reaches its corner control points.
 #[derive(Clone, Debug)]
 pub struct NurbsSurface {
-    u: Axis,
-    v: Axis,
+    pub(super) u: Axis,
+    pub(super) v: Axis,
     points: Vec<Hom>,
     /// Control points of the Bezier patches, one patch after the other, the
     /// `u` index fastest within a patch and among patches.
@@ -36,14 +35,6 @@ pub struct SurfaceD2 {
     pub duu: Vec3,
     pub duv: Vec3,
     pub dvv: Vec3,
-}
-
-/// All unit normals of a patch lie within `half_angle` of `axis`. A half angle
-/// of pi means nothing is known.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct NormalCone {
-    pub axis: Vec3,
-    pub half_angle: f64,
 }
 
 /// One polynomial or rational piece of a surface, between knots.
@@ -189,68 +180,18 @@ impl NurbsSurface {
         s
     }
 
-    /// Whether the two edges across `u` (or `v`) coincide and the surface
-    /// passes smoothly from one to the other.
-    fn ends_meet(&self, along_v: bool) -> bool {
-        let (nu, nv) = self.counts();
-        let tol = 1e-9 * self.bounds.diagonal() + 8.0 * f64::EPSILON * reach(&self.bounds);
-        let (n, last, stride) = if along_v {
-            (nu, (nv - 1) * nu, 1)
-        } else {
-            (nv, nu - 1, nu)
-        };
-        let ratio = self.points[last][3] / self.points[0][3];
-        let same = (0..n).all(|k| {
-            let (a, b) = (&self.points[k * stride], &self.points[k * stride + last]);
-            project(a).dist(project(b)) <= tol && (b[3] / a[3] / ratio - 1.0).abs() <= 1e-9
-        });
-        if !same {
-            return false;
-        }
-        // Compare the tangents across the seam. An edge without any length is
-        // a pole on both sides, not a seam.
-        let other = if along_v { &self.u } else { &self.v };
-        let (a, b) = if along_v {
-            self.v.domain()
-        } else {
-            self.u.domain()
-        };
-        let mut seen = false;
-        for w in other.breaks.windows(2) {
-            for x in [0.0, 0.23, 0.61, 1.0] {
-                let t = w[0] * (1.0 - x) + w[1] * x;
-                let across = |s: f64| {
-                    if along_v {
-                        self.d1(t, s).2
-                    } else {
-                        self.d1(s, t).1
-                    }
-                    .try_unit()
-                };
-                match (across(a), across(b)) {
-                    (Some(x), Some(y)) if x.dist(y) <= 1e-6 => seen = true,
-                    (None, None) => {}
-                    // Directions at a pole are noise.
-                    _ if self.near_pole(t, a, along_v) => {}
-                    _ => return false,
-                }
-            }
-        }
-        seen
+    /// The control points of all Bezier patches.
+    pub(crate) fn beziers(&self) -> &[Hom] {
+        &self.beziers
     }
-
-    fn near_pole(&self, t: f64, s: f64, along_v: bool) -> bool {
-        let d = if along_v {
-            self.d1(t, s).2
-        } else {
-            self.d1(s, t).1
-        };
-        let axis = if along_v { &self.v } else { &self.u };
-        d.norm() * axis.length() <= 1e-9 * self.bounds.diagonal()
+    /// The same surface with other control points for its Bezier patches, as
+    /// many as before.
+    pub(crate) fn with_beziers(self, beziers: Vec<Hom>) -> Self {
+        Self::assemble(self.u, self.v, self.points, beziers, self.rational)
     }
 
     /// The whole net as rows along `u`.
-    fn rows(&self) -> Lines {
+    pub(super) fn rows(&self) -> Lines {
         Lines {
             degree: self.u.degree,
             knots: self.u.knots.clone(),
@@ -260,7 +201,7 @@ impl NurbsSurface {
     }
 
     /// The whole net as rows along `v`.
-    fn columns(&self) -> Lines {
+    pub(super) fn columns(&self) -> Lines {
         let (nu, nv) = self.counts();
         Lines {
             degree: self.v.degree,
@@ -302,25 +243,33 @@ impl NurbsSurface {
     pub fn closed_u(&self) -> bool {
         self.u.closed
     }
+    /// The same place with parameters inside the domain.
+    pub(crate) fn confine(&self, uv: Vec2) -> Vec2 {
+        Vec2::new(self.u.confine(uv.x), self.v.confine(uv.y))
+    }
     /// The same as [`closed_u`](Self::closed_u) for `v`.
     pub fn closed_v(&self) -> bool {
         self.v.closed
     }
 
+    /// The control points of the patch that holds `(u, v)`, the place in it, and
+    /// the derivatives of that place.
     #[inline(always)]
-    fn jet<const O: usize, const K: usize>(&self, u: f64, v: f64) -> ([Hom; K], f64, f64) {
-        let (i, x, su) = self.u.locate(u);
-        let (j, y, sv) = self.v.locate(v);
-        let (p, q) = self.degrees();
-        let size = (p + 1) * (q + 1);
-        let net = &self.beziers[(j * self.u.spans() + i) * size..][..size];
-        (basis::surface::<O, K>(p, q, net, x, y), su, sv)
+    fn find(&self, u: f64, v: f64) -> (&[Hom], [Place; 2], [f64; 2]) {
+        let ((i, x, su), (j, y, sv)) = if self.rational {
+            (self.u.locate::<true>(u), self.v.locate::<true>(v))
+        } else {
+            (self.u.locate::<false>(u), self.v.locate::<false>(v))
+        };
+        let size = (self.u.degree + 1) * (self.v.degree + 1);
+        (&self.beziers[(j * self.u.spans() + i) * size..][..size], [x, y], [su, sv])
     }
 
     /// The point at `(u, v)`.
     #[inline]
     pub fn eval(&self, u: f64, v: f64) -> Point {
-        let ([h], _, _) = self.jet::<1, 1>(u, v);
+        let (net, [x, y], _) = self.find(u, v);
+        let [h] = basis::surface::<1, 1>(self.u.degree, self.v.degree, net, x, y);
         if self.rational { project(&h) } else { xyz(&h) }
     }
 
@@ -328,7 +277,8 @@ impl NurbsSurface {
     /// derivatives of the patch after it.
     #[inline]
     pub fn d1(&self, u: f64, v: f64) -> (Point, Vec3, Vec3) {
-        let ([h, hu, hv], su, sv) = self.jet::<2, 3>(u, v);
+        let (net, [x, y], [su, sv]) = self.find(u, v);
+        let [h, hu, hv] = basis::surface::<2, 3>(self.u.degree, self.v.degree, net, x, y);
         self.first(&h, &hu, &hv, su, sv)
     }
 
@@ -349,10 +299,16 @@ impl NurbsSurface {
     /// The point and all first and second derivatives.
     #[inline]
     pub fn d2(&self, u: f64, v: f64) -> SurfaceD2 {
-        let ([h, hu, hv, huu, huv, hvv], su, sv) = self.jet::<3, 6>(u, v);
-        let (p, du, dv) = self.first(&h, &hu, &hv, su, sv);
+        let (net, [x, y], [su, sv]) = self.find(u, v);
+        let h = basis::surface::<3, 6>(self.u.degree, self.v.degree, net, x, y);
+        self.second(&h, su, sv)
+    }
+
+    #[inline(always)]
+    fn second(&self, [h, hu, hv, huu, huv, hvv]: &[Hom; 6], su: f64, sv: f64) -> SurfaceD2 {
+        let (p, du, dv) = self.first(h, hu, hv, su, sv);
         let (suu, suv, svv) = (su * su, su * sv, sv * sv);
-        let (mut duu, mut duv, mut dvv) = (xyz(&huu) * suu, xyz(&huv) * suv, xyz(&hvv) * svv);
+        let (mut duu, mut duv, mut dvv) = (xyz(huu) * suu, xyz(huv) * suv, xyz(hvv) * svv);
         if self.rational {
             let iw = 1.0 / h[3];
             let (wu, wv) = (hu[3] * su, hv[3] * sv);
@@ -417,29 +373,66 @@ impl NurbsSurface {
         );
     }
 
-    /// Calls `emit(index, [S, Su, Sv], su, sv)` for every point of a grid.
-    /// `O` is 1 for points only and 2 for first derivatives.
+    /// Points and first and second derivatives on a grid, in the order of
+    /// [`eval_grid`](Self::eval_grid).
+    ///
+    /// # Panics
+    /// When `out` is not `us.len() * vs.len()` long.
+    pub fn d2_grid(&self, us: &[f64], vs: &[f64], out: &mut [SurfaceD2]) {
+        assert_eq!(
+            out.len(),
+            us.len() * vs.len(),
+            "one output per pair of parameters"
+        );
+        basis::wide(
+            #[inline(always)]
+            || {
+                self.grid::<3>(us, vs, |k, h, su, sv| {
+                    out[k] = self.second(h, su, sv);
+                })
+            },
+        );
+    }
+
+    /// Calls `emit(index, [S, Su, Sv, Suu, Suv, Svv], su, sv)` for every point
+    /// of a grid. `O` is 1 for points only, 2 for first derivatives and 3 for
+    /// all of them. The others are zero.
     #[inline(always)]
     fn grid<const O: usize>(
         &self,
         us: &[f64],
         vs: &[f64],
-        mut emit: impl FnMut(usize, &[Hom; 3], f64, f64),
+        emit: impl FnMut(usize, &[Hom; 6], f64, f64),
     ) {
-        const C: usize = MAX_DEGREE + 1;
+        let (p, q) = self.degrees();
+        // Most surfaces have a low degree and need little room.
+        if p.max(q) < 4 {
+            self.grid_body::<4, O>(us, vs, emit);
+        } else {
+            self.grid_body::<{ MAX_DEGREE + 1 }, O>(us, vs, emit);
+        }
+    }
+
+    /// The same for degrees below `C`.
+    #[inline(always)]
+    fn grid_body<const C: usize, const O: usize>(
+        &self,
+        us: &[f64],
+        vs: &[f64],
+        mut emit: impl FnMut(usize, &[Hom; 6], f64, f64),
+    ) {
         let (p, q) = self.degrees();
         let size = (p + 1) * (q + 1);
-        type Column<const O: usize> = (usize, f64, [[f64; C]; O]);
-        let columns: Vec<Column<O>> = us
+        let columns: Vec<(usize, f64, [[f64; C]; O])> = us
             .iter()
             .map(|&u| {
-                let (i, x, su) = self.u.locate(u);
+                let (i, x, su) = self.u.place(u, self.rational);
                 (i, su, bernstein::<C, O>(p, x))
             })
             .collect();
         let mut k = 0;
         for &v in vs {
-            let (j, y, sv) = self.v.locate(v);
+            let (j, y, sv) = self.v.place(v, self.rational);
             let bv = bernstein::<C, O>(q, y);
             // The net of one patch reduced to a curve in u, and its v slope.
             let mut line = [[[0.0; 4]; C]; O];
@@ -454,11 +447,16 @@ impl NurbsSurface {
                         }
                     }
                 }
-                let mut h = [[0.0; 4]; 3];
+                let mut h = [[0.0; 4]; 6];
                 h[0] = weigh(&line[0], 1, &bu[0][..=p]);
                 if O > 1 {
                     h[1] = weigh(&line[0], 1, &bu[1][..=p]);
                     h[2] = weigh(&line[1], 1, &bu[0][..=p]);
+                }
+                if O > 2 {
+                    h[3] = weigh(&line[0], 1, &bu[2][..=p]);
+                    h[4] = weigh(&line[1], 1, &bu[1][..=p]);
+                    h[5] = weigh(&line[2], 1, &bu[0][..=p]);
                 }
                 emit(k, &h, *su, sv);
                 k += 1;
@@ -474,8 +472,8 @@ impl NurbsSurface {
     pub fn normal(&self, u: f64, v: f64) -> Vec3 {
         let (_, du, dv) = self.d1(u, v);
         let n = du.cross(dv);
-        let (i, x, su) = self.u.locate(u);
-        let (j, y, sv) = self.v.locate(v);
+        let (i, x, su) = self.u.place(u, self.rational);
+        let (j, y, sv) = self.v.place(v, self.rational);
         let size = self.boxes[j * self.u.spans() + i].diagonal();
         // Lengths of the derivatives over the whole patch, compared to it.
         let clear = du.norm2() > sq6(size * su) && dv.norm2() > sq6(size * sv);
@@ -485,16 +483,39 @@ impl NurbsSurface {
         // First order change of du x dv on the way to the middle of the patch.
         let s = self.d2(u, v);
         let (hu, hv) = (
-            if x > 0.5 { -1.0 } else { 1.0 } / su,
-            if y > 0.5 { -1.0 } else { 1.0 } / sv,
+            if x.from_start > 0.5 { -1.0 } else { 1.0 } / su,
+            if y.from_start > 0.5 { -1.0 } else { 1.0 } / sv,
         );
-        let change = (s.duu.cross(s.dv) + s.du.cross(s.duv)) * hu
-            + (s.duv.cross(s.dv) + s.du.cross(s.dvv)) * hv;
-        let scale = size * size * su * sv;
-        if n.norm() > 1e-7 * change.norm().max(1e-7 * scale) {
+        let along_u = (s.duu.cross(s.dv) + s.du.cross(s.duv)) * hu;
+        let along_v = (s.duv.cross(s.dv) + s.du.cross(s.dvv)) * hv;
+        let change = along_u + along_v;
+        // Rounding in a point, and in the derivatives, which are `p` and `q` times
+        // as large on the patch. A point with a small weight next to a large one
+        // carries the rounding of the large one.
+        let (p, q) = self.degrees();
+        let (net, at, _) = self.find(u, v);
+        let [here] = basis::surface::<1, 1>(p, q, net, at[0], at[1]);
+        let heavy = net.iter().fold(0.0f64, |w, h| w.max(h[3])) / here[3];
+        let noise = 16.0 * f64::EPSILON * reach(&self.boxes[j * self.u.spans() + i]) * heavy;
+        let (p, q) = (p as f64, q as f64);
+        let (eu, ev) = (noise * p * su, noise * q * sv);
+        let (lu, lv) = (du.norm(), dv.norm());
+        let off = eu * lv + ev * lu + eu * ev;
+        // The normal itself is off by its rounding, `off / n`. The change points the
+        // right way at the place where the normal vanishes. Away from there, the
+        // normal is a part of it that should not be there, and so is the change along
+        // the pole. Take what is less far off.
+        let (own, next) = (n.norm(), change.norm());
+        let stray = own + along_u.norm().min(along_v.norm());
+        if own > 10.0 * off && off * next <= own * stray {
             return n.unit();
         }
-        if change.norm() > 1e-7 * scale {
+        // The rounding in each of the products, with that of a second derivative `p`
+        // or `q` times that of the first one.
+        let (uu, uv, vv) = (s.duu.norm(), s.duv.norm(), s.dvv.norm());
+        let off = (eu * p * lv + uu * ev / su + uv * eu / su + lu * ev * p)
+            + (uv * ev / sv + lv * eu * q + vv * eu / sv + ev * q * lu);
+        if next > 1e3 * off {
             return change.unit();
         }
         // Flatter still: follow the normal inwards and extrapolate back.
@@ -509,15 +530,24 @@ impl NurbsSurface {
 
     /// Parameters of the closest point to `p`.
     ///
-    /// Without a hint the search is global. Every patch is either searched or
-    /// proved to be no closer than the answer, up to a relative rounding error
-    /// of about 1e-14 in the distance. With a hint only the nearest minimum
-    /// downhill from the hint is found.
+    /// Without a hint the search is global, as in [`closest`](Self::closest).
+    /// With a hint only the nearest minimum downhill from the hint is found.
     pub fn project(&self, p: Point, hint: Option<Vec2>) -> Vec2 {
-        if let Some(h) = hint {
-            let foot = self.descend(p, h.x, h.y, 40);
-            return Vec2::new(foot.u, foot.v);
-        }
+        let Some(h) = hint else {
+            return self.closest(p).0;
+        };
+        let foot = self.descend(p, h.x, h.y, 40);
+        Vec2::new(foot.u, foot.v)
+    }
+
+    /// Parameters of the closest point to `p`, and the length by which another
+    /// point can be closer at most.
+    ///
+    /// Every patch is either searched or proved to be no closer than the answer.
+    /// The proofs allow for rounding, which is about 1e-14 of the size of the
+    /// surface and of its distance from the origin. Where a patch has very many
+    /// points at almost the same distance, the search ends with a larger margin.
+    pub fn closest(&self, p: Point) -> (Vec2, f64) {
         let mut near = (f64::INFINITY, 0);
         for (k, b) in self.boxes.iter().enumerate() {
             let d2 = b.dist2(p);
@@ -535,7 +565,7 @@ impl NurbsSurface {
         let (u, v) = range(near.1);
         let best = refine(0.5 * (u.0 + u.1), 0.5 * (v.0 + v.1));
         if !best.d2.is_finite() {
-            return Vec2::new(best.u, best.v);
+            return (Vec2::new(best.u, best.v), f64::INFINITY);
         }
         let mut order: Vec<(f64, usize)> = self
             .boxes
@@ -544,9 +574,11 @@ impl NurbsSurface {
             .map(|(k, b)| (b.dist2(p), k))
             .filter(|x| x.0 < best.d2)
             .collect();
-        if !order.is_empty() {
+        let noise = self.noise(p);
+        let (Foot { u, v, d2 }, short) = if order.is_empty() {
+            (best, 0.0)
+        } else {
             order.sort_unstable_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
-            let noise = self.noise(p);
             let period = (self.u.period(), self.v.period());
             let mut search = Search::new(self.degrees(), p, noise, period, best, &refine);
             let size = (self.u.degree + 1) * (self.v.degree + 1);
@@ -557,9 +589,15 @@ impl NurbsSurface {
                 let (u, v) = range(k);
                 search.visit(u, v, &self.beziers[k * size..][..size]);
             }
-            return Vec2::new(search.best.u, search.best.v);
-        }
-        Vec2::new(best.u, best.v)
+            (search.best, search.short)
+        };
+        // `short` is about the squared distance. The difference of the roots is
+        // written so that it keeps its digits.
+        let (short, d) = (short.min(d2), d2.sqrt());
+        let gap = if short > 0.0 { short / (d + (d2 - short).sqrt()) } else { 0.0 };
+        // The distances to the boxes that were passed over are rounded too. No
+        // input is known where this decides, since they are rounded like the rest.
+        (Vec2::new(u, v), gap + noise)
     }
 
     /// Closest point downhill from `hint` with at most four Newton steps. Meant
@@ -619,11 +657,21 @@ impl NurbsSurface {
                     let solve = |a: f64, b: f64, c: f64| {
                         let det = a * c - b * b;
                         (a > 0.0 && det > 1e-10 * a * c)
-                            .then(|| ((b * gv - c * gu) / det, (b * gu - a * gv) / det))
+                            .then_some(((b * gv - c * gu) / det, (b * gu - a * gv) / det))
                     };
                     solve(a, b, c).unwrap_or_else(|| {
                         exact = false;
-                        solve(e, f, g).unwrap_or((alone(gu, a, e), alone(gv, c, g)))
+                        // Where the two derivatives point almost the same way,
+                        // products of them have lost what tells them apart. The
+                        // part of one across the other has not.
+                        let apart = || {
+                            let across = s.dv - s.du * (f / e);
+                            let size = across.norm2();
+                            let dv = -r.dot(across) / size;
+                            (e > 0.0 && size > 1e-24 * g).then_some((-(gu + f * dv) / e, dv))
+                        };
+                        let least = || (alone(gu, a, e), alone(gv, c, g));
+                        solve(e, f, g).or_else(apart).unwrap_or_else(least)
                     })
                 }
             };
@@ -723,16 +771,16 @@ impl NurbsSurface {
         let size = (p + 1) * (q + 1);
         let mu = self.u.spans();
         let mut out = Aabb::EMPTY;
-        for j in self.v.locate(v.0).0..self.v.spans() {
+        for j in self.v.place(v.0, false).0..self.v.spans() {
             let Some((y0, y1)) = self.v.overlap(j, v.0, v.1) else {
                 break;
             };
-            for i in self.u.locate(u.0).0..mu {
+            for i in self.u.place(u.0, false).0..mu {
                 let Some((x0, x1)) = self.u.overlap(i, u.0, u.1) else {
                     break;
                 };
                 let k = j * mu + i;
-                if (x0, x1, y0, y1) == (0.0, 1.0, 0.0, 1.0) {
+                if (x0, x1, y0, y1) == (START, END, START, END) {
                     out = out.union(self.boxes[k]);
                     continue;
                 }
@@ -827,21 +875,95 @@ impl NurbsSurface {
         ))
     }
 
+    /// A larger surface: the domain grows by the given lengths before its start
+    /// and after its end, and the outer patches go on as the polynomials they
+    /// are. `None` when a weight would not stay positive.
+    pub fn extended(&self, u: (f64, f64), v: (f64, f64)) -> Option<Self> {
+        let mut rows = self.rows();
+        rows.extend(u.0, u.1);
+        let mut columns = self.columns();
+        columns.pts = transposed(&rows.pts, rows.n);
+        columns.extend(v.0, v.1);
+        rows.pts = transposed(&columns.pts, columns.n);
+        let fine = |h: &Hom| h.iter().all(|x| x.is_finite()) && h[3] >= MIN_WEIGHT;
+        rows.pts
+            .iter()
+            .all(fine)
+            .then(|| Self::build(rows, columns.degree, columns.knots, self.rational))
+    }
+
+    /// The same shape over another domain.
+    pub fn with_domain(&self, u: (f64, f64), v: (f64, f64)) -> Result<Self, NurbsError> {
+        let fine = |r: (f64, f64)| r.0.is_finite() && r.1.is_finite() && r.1 > r.0;
+        if !(fine(u) && fine(v)) {
+            return Err(NurbsError::EmptyDomain);
+        }
+        // The Bezier patches do not depend on the domain.
+        if let (Some(u), Some(v)) = (self.u.over(u), self.v.over(v)) {
+            return Ok(NurbsSurface { u, v, ..self.clone() });
+        }
+        let (mut rows, mut columns) = (self.rows(), self.columns());
+        rows.set_domain(u.0, u.1);
+        columns.set_domain(v.0, v.1);
+        let (p, q) = self.degrees();
+        Self::checked(p, q, rows.knots, columns.knots, self.points.clone(), self.rational)
+    }
+
+    /// The parameters where patches meet, with the ends of the domain.
+    pub fn breaks(&self) -> (&[f64], &[f64]) {
+        (&self.u.breaks, &self.v.breaks)
+    }
+
+    /// Control points of patch `(i, j)` between the positions `x` and `y`,
+    /// which run from 0 to 1 over the patch, `u` index fastest.
+    pub(crate) fn part<P: Into<Place>>(
+        &self,
+        i: usize,
+        j: usize,
+        x: (P, P),
+        y: (P, P),
+    ) -> Vec<Hom> {
+        let ((x0, x1), (y0, y1)) = ((x.0.into(), x.1.into()), (y.0.into(), y.1.into()));
+        let (p, q) = self.degrees();
+        let size = (p + 1) * (q + 1);
+        let mut net = self.beziers[(j * self.u.spans() + i) * size..][..size].to_vec();
+        for b in 0..=q {
+            basis::clip(&mut net, b * (p + 1), 1, p, x0, x1);
+        }
+        for a in 0..=p {
+            basis::clip(&mut net, a, p + 1, q, y0, y1);
+        }
+        net
+    }
+
     /// The polynomial or rational patches between knots, `u` running fastest.
     pub fn patches(&self) -> impl ExactSizeIterator<Item = BezierPatch<'_>> {
+        let mu = self.u.spans();
+        (0..self.boxes.len()).map(move |k| self.patch(k % mu, k / mu))
+    }
+
+    /// The patch with index `i` in `u` and `j` in `v`.
+    pub fn patch(&self, i: usize, j: usize) -> BezierPatch<'_> {
         let degree = self.degrees();
         let size = (degree.0 + 1) * (degree.1 + 1);
-        let mu = self.u.spans();
-        (0..self.boxes.len()).map(move |k| {
-            let (i, j) = (k % mu, k / mu);
-            BezierPatch {
-                u: (self.u.breaks[i], self.u.breaks[i + 1]),
-                v: (self.v.breaks[j], self.v.breaks[j + 1]),
-                degree,
-                points: &self.beziers[k * size..][..size],
-                bbox: self.boxes[k],
-            }
-        })
+        let k = i + j * self.u.spans();
+        BezierPatch {
+            u: (self.u.breaks[i], self.u.breaks[i + 1]),
+            v: (self.v.breaks[j], self.v.breaks[j + 1]),
+            degree,
+            points: &self.beziers[k * size..][..size],
+            bbox: self.boxes[k],
+        }
+    }
+
+    /// A box around the whole surface.
+    pub fn bounds(&self) -> Aabb {
+        self.bounds
+    }
+
+    /// The boxes of the patches, in the order of [`patches`](Self::patches).
+    pub(crate) fn boxes(&self) -> &[Aabb] {
+        &self.boxes
     }
 }
 
@@ -862,95 +984,4 @@ fn iso(lines: &Lines, other: &Axis, t: f64, rational: bool) -> NurbsCurve {
         pts,
     };
     NurbsCurve::build(row, rational)
-}
-
-impl BezierPatch<'_> {
-    /// A cone that holds the normals of the whole patch, including the limits
-    /// at poles.
-    ///
-    /// The derivatives in each direction are positive combinations of the
-    /// steps between control points, which gives a cone for each direction. A
-    /// normal is perpendicular to one vector of each cone.
-    pub fn normal_cone(&self) -> NormalCone {
-        let (p, q) = self.degree;
-        let at = |i: usize, j: usize| project(&self.points[i + j * (p + 1)]);
-        let w = |i: usize, j: usize| self.points[i + j * (p + 1)][3];
-        // When the weights are a product of one factor per row and one per
-        // column, steps within a row or column are enough.
-        let product = (0..=q).all(|j| {
-            (0..=p)
-                .all(|i| (w(i, j) * w(0, 0) - w(i, 0) * w(0, j)).abs() <= 1e-12 * w(i, j) * w(0, 0))
-        });
-        let tiny = 1e-14 * (self.bbox.diagonal() + reach(&self.bbox));
-        let mut du = Spread::default();
-        let mut dv = Spread::default();
-        for pass in 0..2 {
-            for j in 0..=q {
-                for k in if product { j..=j } else { 0..=q } {
-                    for i in 0..p {
-                        du.add(at(i + 1, k) - at(i, j), tiny, pass);
-                    }
-                }
-            }
-            for i in 0..=p {
-                for k in if product { i..=i } else { 0..=p } {
-                    for j in 0..q {
-                        dv.add(at(k, j + 1) - at(i, j), tiny, pass);
-                    }
-                }
-            }
-        }
-        const UNKNOWN: NormalCone = NormalCone {
-            axis: Vec3::Z,
-            half_angle: PI,
-        };
-        let (Some((a, sa)), Some((b, sb))) = (du.cone(), dv.cone()) else {
-            return UNKNOWN;
-        };
-        // A unit normal n has |n.a| <= sin(alpha) and |n.b| <= sin(beta). Its
-        // part in the plane of a and b is longest in a corner of that region.
-        let cross = a.cross(b);
-        let sin = cross.norm();
-        let longest = (sa * sa + sb * sb + 2.0 * sa * sb * a.dot(b).abs()).sqrt();
-        if longest >= sin * (1.0 - 1e-12) {
-            return UNKNOWN;
-        }
-        let half_angle = (asin(longest / sin) + 1e-12).min(FRAC_PI_2);
-        NormalCone {
-            axis: cross / sin,
-            half_angle,
-        }
-    }
-}
-
-/// A cone around a set of directions, found in two passes: the mean first,
-/// then the largest angle from it.
-#[derive(Default)]
-struct Spread {
-    sum: Vec3,
-    axis: Vec3,
-    /// Smallest cosine with the axis, less one.
-    fall: f64,
-}
-
-impl Spread {
-    fn add(&mut self, d: Vec3, tiny: f64, pass: usize) {
-        let len = d.norm();
-        if len <= tiny {
-            return;
-        }
-        let d = d / len;
-        if pass == 0 {
-            self.sum += d;
-            self.axis = self.sum.unit();
-        } else {
-            self.fall = self.fall.min(d.dot(self.axis) - 1.0);
-        }
-    }
-    /// The axis and the sine of the half angle, when that is below 90 degrees.
-    fn cone(&self) -> Option<(Vec3, f64)> {
-        let cos = 1.0 + self.fall;
-        (self.axis != Vec3::ZERO && cos > 1e-6)
-            .then(|| (self.axis, (1.0 - cos * cos).max(0.0).sqrt()))
-    }
 }

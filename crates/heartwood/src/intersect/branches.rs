@@ -28,6 +28,9 @@ pub trait Sweep {
     fn poles(&self) -> Params;
 }
 
+/// The turn from one node to the next.
+const TURN: f64 = 0.3;
+
 pub struct Traced {
     pub points: Vec<Point>,
     pub closed: bool,
@@ -40,6 +43,68 @@ pub struct Branches {
 }
 
 pub fn trace(sw: &impl Sweep, region: &Aabb, tol: f64) -> Branches {
+    let mut out = stretches(sw, region, tol);
+    join(&mut out);
+    out
+}
+
+/// Joins stretches that continue each other. They are cut wherever one of the
+/// two roots runs off to infinity, but the other one goes on there, and so does
+/// the branch where both roots merge.
+fn join(out: &mut Branches) {
+    let mut i = 0;
+    while i < out.curves.len() {
+        let mut j = i + 1;
+        while j < out.curves.len() {
+            let (a, b) = (&out.curves[i], &out.curves[j]);
+            let fits = [(true, false), (true, true), (false, false), (false, true)]
+                .into_iter()
+                .find(|&(x, y)| goes_on(a, x, b, y, &out.crossings));
+            let Some((x, y)) = fits else {
+                j += 1;
+                continue;
+            };
+            let mut b = out.curves.remove(j).points;
+            let a = &mut out.curves[i].points;
+            if !x {
+                a.reverse();
+            }
+            if y {
+                b.reverse();
+            }
+            a.extend(b.drain(1..));
+            // The longer curve may fit one that was passed over.
+            j = i + 1;
+        }
+        let c = &out.curves[i];
+        if c.points.len() > 3 && goes_on(c, true, c, false, &out.crossings) {
+            let c = &mut out.curves[i];
+            c.closed = true;
+            let first = c.points[0];
+            *c.points.last_mut().unwrap() = first;
+        }
+        i += 1;
+    }
+}
+
+/// Whether an end of `a` (the last point when `x`) meets an end of `b` (the
+/// last point when `y`) without a corner or a crossing there.
+fn goes_on(a: &Traced, x: bool, b: &Traced, y: bool, crossings: &[Point]) -> bool {
+    let end = |c: &Traced, last: bool| {
+        let n = c.points.len();
+        if last { (c.points[n - 1], c.points[n - 2]) } else { (c.points[0], c.points[1]) }
+    };
+    let ((p, before), (q, after)) = (end(a, x), end(b, y));
+    let size = p.dist(before).min(q.dist(after));
+    !a.closed
+        && !b.closed
+        && p.dist(q) < 1e-8 * (1.0 + p.abs().max_elem())
+        && p.dist(q) < 1e-2 * size
+        && (p - before).angle(after - q) < 2.0 * TURN
+        && crossings.iter().all(|c| c.dist(p) > 1e-6 * (1.0 + p.abs().max_elem()))
+}
+
+fn stretches(sw: &impl Sweep, region: &Aabb, tol: f64) -> Branches {
     let mut out = Branches { curves: Vec::new(), crossings: SmallVec::new() };
     let mut turning = Params::new();
     // Start where there are no roots, if there is such a place.
@@ -86,6 +151,9 @@ pub fn trace(sw: &impl Sweep, region: &Aabb, tol: f64) -> Branches {
             .filter(|&p| p > ua + 1e-12 && p < ub - 1e-12)
             .collect();
         if cross_a || cross_b || !poles.is_empty() {
+            let blur = [(cross_a, ua, 1.0), (cross_b, ub, -1.0)]
+                .map(|(x, u, way)| if x { blur(sw, u, way, 0.1 * (ub - ua), tol) } else { 0.0 });
+            let sw = &Bridged { sw, ends: [ua, ub], blur };
             half_loops(sw, ua, ub, cross_a, cross_b, &poles, region, &mut out);
         } else {
             // One loop: out along one root and back along the other. The
@@ -102,10 +170,50 @@ pub fn trace(sw: &impl Sweep, region: &Aabb, tol: f64) -> Branches {
     out
 }
 
+/// How far around the crossing at `u` the branches are not to be trusted. Within
+/// the tolerance they may just miss each other there. Then they turn away from
+/// the crossing next to it, or there is a gap between them.
+fn blur(sw: &impl Sweep, u: f64, way: f64, most: f64, tol: f64) -> f64 {
+    let miss = sw.reach(u).abs();
+    if miss < 1e-3 * tol {
+        return 0.0;
+    }
+    let mut w = 1e-6;
+    while w < most && sw.reach(u + way * w) < 100.0 * miss {
+        w *= 1.5;
+    }
+    w.min(most)
+}
+
+/// A sweep without the points in what is blurred at its two ends. There is
+/// nothing between the crossing and the point where the branch is clear of it.
+struct Bridged<'a, S: Sweep> {
+    sw: &'a S,
+    ends: [f64; 2],
+    blur: [f64; 2],
+}
+
+impl<S: Sweep> Bridged<'_, S> {
+    fn root(&self, u: f64, s: i8) -> Option<Point> {
+        for (k, way) in [(0, 1.0), (1, -1.0)] {
+            if self.blur[k] == 0.0 {
+                continue;
+            }
+            let x = (u - self.ends[k]) * way;
+            if x < 0.5 * self.blur[k] {
+                return self.sw.root(self.ends[k], 0);
+            } else if x < self.blur[k] {
+                return self.sw.root(self.ends[k] + way * self.blur[k], s);
+            }
+        }
+        self.sw.root(u, s)
+    }
+}
+
 /// A stretch between two marks when at least one end is a crossing of
 /// branches, or a root runs off to infinity in between.
 fn half_loops(
-    sw: &impl Sweep,
+    sw: &Bridged<impl Sweep>,
     ua: f64,
     ub: f64,
     cross_a: bool,
@@ -172,7 +280,7 @@ fn split_at_poles(
 
 /// Turns a parametrised curve into nodes no more than about 17 degrees of
 /// turning apart, keeping only the parts that can touch the region.
-fn sample(
+pub fn sample(
     f: &impl Fn(f64) -> Option<Point>,
     a: f64,
     b: f64,
@@ -181,7 +289,6 @@ fn sample(
     out: &mut Branches,
 ) {
     const START: usize = 12;
-    const TURN: f64 = 0.3;
     let mut pts: Vec<(f64, Option<Point>)> = Vec::with_capacity(64);
     for i in 0..=START {
         let t = a + (b - a) * i as f64 / START as f64;
@@ -254,12 +361,17 @@ fn sample(
             (Some(p), Some(q)) => {
                 let l = p.dist(q);
                 !(far(p, l) && far(q, l))
+                    && Aabb::from_points([p, q]).grow(0.2 * l).overlaps(region)
             }
             _ => false,
         })
         .collect();
     if closed && keep.iter().all(|&k| k) {
-        out.curves.push(Traced { points: dedup(pts.iter().map(|p| p.1.unwrap())), closed: true });
+        let points = dedup(pts.iter().map(|p| p.1.unwrap()));
+        // A loop around a single point is no curve.
+        if points.len() > 2 {
+            out.curves.push(Traced { points, closed: true });
+        }
         return;
     }
     let m = keep.len();

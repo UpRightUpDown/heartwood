@@ -57,6 +57,9 @@ impl Aabb {
             && self.min.z <= o.max.z
             && o.min.z <= self.max.z
     }
+    pub fn contains_box(&self, o: &Aabb) -> bool {
+        self.contains(o.min) && self.contains(o.max)
+    }
     #[inline]
     pub fn contains(&self, p: Vec3) -> bool {
         p.x >= self.min.x
@@ -67,6 +70,10 @@ impl Aabb {
             && p.z <= self.max.z
     }
     #[inline]
+    /// The largest coordinate, without its sign.
+    pub fn max_abs(&self) -> f64 {
+        self.min.abs().max(self.max.abs()).max_elem()
+    }
     pub fn center(&self) -> Vec3 {
         (self.min + self.max) * 0.5
     }
@@ -119,6 +126,11 @@ impl Aabb {
             }
         }
         Some((t0, t1))
+    }
+    /// Squared distance between two boxes, zero when they meet.
+    #[inline]
+    pub fn gap2(&self, o: &Aabb) -> f64 {
+        (self.min - o.max).max(o.min - self.max).max(Vec3::ZERO).norm2()
     }
     /// Squared distance from a point to the box, zero inside.
     #[inline]

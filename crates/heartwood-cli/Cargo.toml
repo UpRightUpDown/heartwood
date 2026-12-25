@@ -1,0 +1,23 @@
+[package]
+name = "heartwood-cli"
+description = "The Heartwood solid modelling kernel for the shell"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[[bin]]
+name = "heartwood"
+path = "src/main.rs"
+# The library of the same name has the documentation.
+doc = false
+
+[dependencies]
+# Without "default", so that a build shares the kernel with the C interface.
+heartwood = { path = "../heartwood", default-features = false, features = ["parallel"] }
+heartwood-io = { path = "../heartwood-io" }
+heartwood-step = { path = "../heartwood-step" }
+
+[lints]
+workspace = true

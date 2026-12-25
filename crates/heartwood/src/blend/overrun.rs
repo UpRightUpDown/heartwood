@@ -12,11 +12,12 @@
 //! one. The positions around it do not fit then, but the strips and the corners
 //! at their ends only use the parts that stay.
 
-use super::star::{Spoke, Star, Walker, is_convex, is_used};
+use super::star::{Spoke, Star, Walker, is_convex};
 use super::strip::Strip;
 use crate::math::Vec2;
 use crate::topo::{Body, EdgeId, Face, FaceId, Fin, Loop};
 use smallvec::SmallVec;
+use std::sync::Arc;
 
 /// A wall that a strip covers completely.
 pub struct Overrun {
@@ -89,7 +90,9 @@ pub fn absorb(body: &mut Body, o: &Overrun, is_busy: impl Fn(EdgeId) -> bool) ->
         }
         let end = body.edge(x.edge).v.iter().position(|&v| v == drop)?;
         for s in Star::new(&Walker::new(body), Spoke { edge: x.edge, end })?.spokes {
-            body.edges.get_mut(s.edge.0)?.v[s.end] = keep;
+            let mut v = body.get_edge(s.edge)?.v;
+            v[s.end] = keep;
+            body.set_ends(s.edge, v);
         }
         let other = body.edge(x.edge).mate(x.fwd).face;
         replace(body, other, x.edge, None)?;
@@ -98,13 +101,13 @@ pub fn absorb(body: &mut Body, o: &Overrun, is_busy: impl Fn(EdgeId) -> bool) ->
             replace(body, o.wall, x.edge, None)?;
             body.remove_edge(x.edge);
         }
-        if !is_used(body, body, drop) {
-            body.remove_vertex(drop);
-        }
+        body.remove_loose_vertex(drop);
     }
     replace(body, o.next, o.far.edge, Some(o.edge))?;
     body.remove_face(o.wall);
-    body.add_use(o.edge, o.next);
+    if !body.add_use(o.edge, o.next) {
+        return None;
+    }
     body.remove_edge(o.far.edge);
     Some(())
 }
@@ -122,6 +125,6 @@ fn replace(body: &mut Body, f: FaceId, old: EdgeId, new: Option<Fin>) -> Option<
         loops.push(fins.collect::<Vec<_>>().into());
     }
     let face = Face::with_loops(face.surface.clone(), face.sense, loops).with_tag(face.tag);
-    body.swap_face(f, face);
+    body.swap_face(f, Arc::new(face));
     Some(())
 }

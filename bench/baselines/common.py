@@ -105,7 +105,8 @@ KNOTS = [0, 8, 16, 24, 32, 40]                 # clamped cubic, multiplicities 4
 FLAT = [0.] * 4 + [8., 16., 24., 32.] + [40.] * 4
 GREVILLE = [sum(FLAT[i + 1:i + 4]) / 3 for i in range(8)]   # control x, so that x(u) = u exactly
 
-def bspline_height(net, X, Y):
+def bspline_heights(net, x, y):
+    """The heights over the points (x[k], y[k])."""
     import numpy as np
     def basis(t):
         t = np.clip(np.asarray(t, float), 0, 40 - 1e-12)
@@ -115,17 +116,152 @@ def bspline_height(net, X, Y):
                  (0 if FLAT[i + p + 1] == FLAT[i + 1] else (FLAT[i + p + 1] - t) / (FLAT[i + p + 1] - FLAT[i + 1]) * N[i + 1])
                  for i in range(len(N) - 1)]
         return np.array(N)
-    return np.einsum("ix,ij,jy->xy", basis(X), np.array(net), basis(Y))
+    return np.einsum("ik,ij,jk->k", basis(x), np.array(net), basis(y))
 
-def nurbs_overlaps(n=2000):
-    """(volume of slab1 inside the C13 box, volume of slab1 inside slab2), midpoint rule."""
+def crossing(upside_down=False, step=.04):
+    """How many curves the two surfaces of C28 have in common, and how long these are together."""
     import numpy as np
     n1, n2 = bspline_net(1), bspline_net(2)
-    m = lambda a, b: a + (np.arange(n) + .5) * (b - a) / n
-    X = m(10, 30); box = (bspline_height(n1, X, X) - 5).mean() * 400
-    X, Y = m(15, 40), m(12, 40)
-    d = bspline_height(n1, X, Y) - (bspline_height(n2, X - 15, Y - 12) + 2)
-    return float(box), float(np.maximum(d, 0).mean() * 25 * 28)
+    lo, hi = np.array([15., 12.]), np.array([40., 40.])
+    def gap(p):
+        x, y = p.T
+        other = bspline_heights(n2, x - 15, 52 - y if upside_down else y - 12)
+        return bspline_heights(n1, x, y) - (21 - other if upside_down else other + 2)
+    e = 1e-5
+    star = np.array([[0, 0], [e, 0], [-e, 0], [0, e], [0, -e]])
+    def look(p):
+        """The gap at a point and its slope."""
+        g = gap(np.clip(p + star, lo, hi))
+        w = np.clip(p + star, lo, hi)
+        return g[0], np.array([(g[1] - g[2]) / (w[1] - w[2])[0], (g[3] - g[4]) / (w[3] - w[4])[1]])
+    def onto(p):
+        for _ in range(3):
+            g, s = look(p); p = p - s * g / (s @ s)
+        return p
+    # Every place where the sign changes along a line of a fine grid starts a curve, unless one of the
+    # curves so far has been there.
+    xs, ys = (np.linspace(l, h, 141) for l, h in zip(lo, hi))
+    X, Y = np.meshgrid(xs, ys, indexing="ij")
+    G = gap(np.stack([X.ravel(), Y.ravel()], 1)).reshape(X.shape)
+    seeds = [((X[i, j] + X[i + 1, j]) / 2, Y[i, j]) for i, j in zip(*np.nonzero(G[1:] * G[:-1] < 0))]
+    seeds += [(X[i, j], (Y[i, j] + Y[i, j + 1]) / 2) for i, j in zip(*np.nonzero(G[:, 1:] * G[:, :-1] < 0))]
+    curves = []
+    def walk(p, way):
+        out = [p]
+        while True:
+            _, s = look(p)
+            t = way * np.array([-s[1], s[0]]) / np.linalg.norm(s)
+            _, s = look(np.clip(p + t * step / 2, lo, hi))
+            t = way * np.array([-s[1], s[0]]) / np.linalg.norm(s)
+            q = p + t * step
+            if (q < lo).any() or (q > hi).any():
+                # The last bit up to the border, along the curve's direction.
+                room = [((h if d > 0 else l) - c) / d for c, d, l, h in zip(p, t, lo, hi) if d]
+                return np.array(out + [np.clip(p + t * min(r for r in room if r >= 0), lo, hi)]), False
+            p = onto(q); out.append(p)
+            if len(out) > 3 and np.linalg.norm(p - out[0]) < step: return np.array(out + [out[0]]), True
+    for s in seeds:
+        s = np.array(s)
+        if any(np.linalg.norm(c - s, axis=1).min() < .4 for c in curves): continue
+        c, closed = walk(onto(s), 1)
+        if not closed: c = np.concatenate([walk(c[0], -1)[0][::-1], c[1:]])
+        curves.append(c)
+    length = 0.
+    for c in curves:
+        p = np.column_stack([c, bspline_heights(n1, *np.clip(c, lo, hi).T)])
+        length += np.linalg.norm(np.diff(p, axis=0), axis=1).sum()
+    return len(curves), float(length)
+
+def slab_overlaps(upside_down=False, parts=400):
+    """The volume of slab 1 of C13 in the box, and of slab 1 in slab 2. For C25, slab 2 hangs upside
+    down over slab 1. The heights are cubic along x between the knots, so each line of the grid is
+    cut where the slabs cross and integrated exactly. The sum over y leaves an error of about 1e-7 mm³."""
+    import numpy as np
+    n1, n2 = bspline_net(1), bspline_net(2)
+    t, w = np.polynomial.legendre.leggauss(8)
+    def grid(marks, n=1):
+        a = np.concatenate([np.linspace(p, q, n + 1)[:-1] for p, q in zip(marks, marks[1:])] + [marks[-1:]])
+        mid, half = (a[1:] + a[:-1]) / 2, (a[1:] - a[:-1]) / 2
+        return (mid[:, None] + half[:, None] * t).ravel(), (half[:, None] * w).ravel()
+    x, wx = grid([10, 16, 24, 30])
+    box = sum(wi * (wx * (bspline_heights(n1, np.full_like(x, xi), x) - 5)).sum() for xi, wi in zip(x, wx))
+    def above(x, y):
+        """Top of slab 1 over the underside of slab 2."""
+        other = bspline_heights(n2, x - 15, 52 - y if upside_down else y - 12)
+        return bspline_heights(n1, x, y) - (21 - other if upside_down else other + 2)
+    knots = lambda shift, lo: sorted({k for k in (*KNOTS, *(k + shift for k in KNOTS)) if lo <= k <= 40} | {lo})
+    y, wy = grid(knots(12, 12), parts)
+    at = np.array([-1, -1 / 3, 1 / 3, 1]) * (1 - 1e-12)
+    fit, total, xs = np.linalg.inv(np.vander(at)), 0., knots(15, 15)
+    for a, b in zip(xs, xs[1:]):
+        # One cubic for each y, highest power first, and its roots between -1 and 1.
+        line = fit @ np.stack([above(np.full_like(y, (a + b) / 2 + (b - a) / 2 * s), y) for s in at])
+        low = np.zeros((len(y), 3, 3)); low[:, 1, 0] = low[:, 2, 1] = 1; low[:, 0] = -(line[1:] / line[0]).T
+        roots = np.linalg.eigvals(low)
+        ends = np.where((abs(roots.imag) < 1e-9) & (abs(roots.real) < 1), roots.real, 1).T
+        ends = np.sort(np.concatenate([[np.full_like(y, -1)], ends, [np.ones_like(y)]]), 0)
+        whole = lambda s: (((line[0] * s / 4 + line[1] / 3) * s + line[2] / 2) * s + line[3]) * s
+        for p, q in zip(ends, ends[1:]):
+            total += (wy * (b - a) / 2 * np.where(np.polyval(line, (p + q) / 2) > 0, whole(q) - whole(p), 0)).sum()
+    return float(box), float(total)
+
+
+# ---- C21 sections -----------------------------------------------------------------------------
+def torus_section(R=10, r=3, lift=1, slope=(.3, .2)):
+    """The area in which the plane through (0,0,lift) with the normal (*slope, 1) cuts a torus, seen from
+    above in rings: the plane is in the tube over a part of each ring that arc cosines give."""
+    import numpy as np
+    t, w = np.polynomial.legendre.leggauss(40)
+    s, h = math.hypot(*slope), lambda p: np.sqrt(np.clip(r * r - (p - R) ** 2, 0, None))
+    edge = lambda p, q: np.arccos(np.clip(q / (s * p), -1, 1))
+    ring = lambda p: 2 * p * (edge(p, lift - h(p)) - edge(p, lift + h(p)))
+    # Beyond these rings the plane leaves the tube at the top, or not at all.
+    cuts = [x for x in np.roots([1 + s * s, -2 * (R + lift * s), R * R + lift * lift - r * r]).real if R - r < x < R + r and s * x > lift]
+    ends, total = [R - r, *sorted(cuts), R + r], 0.
+    for a, b in zip(ends, ends[1:]):
+        marks = np.linspace(a, b, 7)
+        for p, q in zip(marks, marks[1:]):
+            u = (t + 1) * PI / 2             # takes the square roots at the ends out
+            total += (w * PI / 2 * ring((p + q) / 2 - (q - p) / 2 * np.cos(u)) * (q - p) / 2 * np.sin(u)).sum()
+    return float(total * math.sqrt(1 + s * s))
+
+def plate_section(n, at, normal, r=3, h=5):
+    """The area in which a steep plane cuts the plate of C4 with n x n holes. In each hole the plane is a
+    strip, and the part of a circle over a strip has a closed form."""
+    (a, b, c), flat = normal, math.hypot(*normal[:2])
+    under = lambda d: (d * math.sqrt(max(r * r - d * d, 0)) + r * r * math.asin(max(-1, min(1, d / r)))) / 2
+    total = 10 * n * h                       # over y and z
+    for i in range(n):
+        for j in range(n):
+            far = [(a * (10 * i + 5 - at[0]) + b * (10 * j + 5 - at[1]) + c * (z - at[2])) / flat for z in (0, h)]
+            lo, hi = max(min(far), -r), min(max(far), r)
+            if lo < hi: total -= 2 * (under(hi) - under(lo)) * a / abs(c)
+    return total * math.hypot(*normal) / a
+
+def sponge_section():
+    """The area in which the plane through the middle of the sponge of C9/L2 across its diagonal cuts it:
+    the sum over its cubes, where each has a triangle or a hexagon."""
+    gone = lambda *at: any(sum(a // s % 3 == 1 for a in at) >= 2 for s in (1, 3))
+    total = 0.
+    for i in range(9):
+        for j in range(9):
+            for k in range(9):
+                t = 13.5 - (i + j + k)
+                if 0 < t < 3 and not gone(i, j, k): total += t * t - 3 * max(t - 1, 0) ** 2 + 3 * max(t - 2, 0) ** 2
+    return total * 9 * math.sqrt(3) / 2
+
+def slab_section(at=(20, 20, 0), slope=(.3, .1), depth=20):
+    """The area in which the plane through `at` with the normal (1, *slope) cuts slab 1 of C13, as the sum
+    over y of the height between top and floor."""
+    import numpy as np
+    net, (t, w) = bspline_net(1), np.polynomial.legendre.leggauss(6)
+    ends = np.linspace(0, 40, 4001)
+    y = ((ends[1:] + ends[:-1])[:, None] / 2 + .005 * t).ravel()
+    def height(lift):
+        z = np.full_like(y, -lift)
+        for _ in range(60): z = bspline_heights(net, at[0] - slope[0] * (y - at[1]) - slope[1] * (z - at[2]), y) - lift
+        return z
+    return float(((height(0) - height(depth)) * np.tile(.005 * w, 4000)).sum() * math.hypot(1, *slope))
 
 
 # ---- C18 pairs --------------------------------------------------------------------------------

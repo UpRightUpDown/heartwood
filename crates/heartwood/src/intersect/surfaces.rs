@@ -1,11 +1,12 @@
 //! Surface against surface.
 
 use super::branches::{self, Branches, Sweep, Traced};
+use super::free::{FreeError, Other, trace_within};
 use super::net::{Axis, Net, Shape, Tracer};
 use crate::geom::curve::trig_turning_params;
-use crate::geom::{Curve, SectionCurve, Surface};
+use crate::geom::{Curve, Free, SectionCurve, Surface};
 use crate::math::poly::{Params, bernstein, nodes, quadratic, zeros};
-use crate::math::vec::{Vec2, vec2};
+use crate::math::vec::{Vec2, vec2, vec3};
 use crate::math::{Aabb, Frame, Point, Vec3, atan2, sin_cos, sq};
 use smallvec::{SmallVec, smallvec};
 use std::f64::consts::{PI, TAU};
@@ -21,6 +22,8 @@ pub struct SectionPiece {
     pub closed: bool,
 }
 
+// Made and taken apart once for each pair of surfaces, so its size is no matter.
+#[allow(clippy::large_enum_variant)]
 #[derive(Clone, Debug)]
 pub enum SurfacePair {
     /// The same surface within tolerance, with the same (`true`) or opposite
@@ -31,6 +34,8 @@ pub enum SurfacePair {
         /// Points where branches of the intersection cross or end.
         singular: SmallVec<[Point; 2]>,
     },
+    /// The surfaces meet in a way that could not be worked out.
+    Unknown,
 }
 
 /// Intersects two surfaces inside `region`. Everything inside the region is
@@ -39,10 +44,13 @@ pub fn intersect_surfaces(a: &Surface, b: &Surface, region: &Aabb, tol: f64) -> 
     if let Some(same) = a.coincides(b, region, tol) {
         return SurfacePair::Coincident(same);
     }
-    let mut out = Out { curves: smallvec![], singular: smallvec![], region: *region, tol };
+    let (curves, singular) = (smallvec![], smallvec![]);
+    let mut out = Out { curves, singular, lost: false, same: None, region: *region, tol };
     if !coaxial(a, b, &mut out) {
         use Surface::*;
         match (a, b) {
+            (Nurbs(s), _) => free_form(s, a, b, false, &mut out),
+            (_, Nurbs(s)) => free_form(s, b, a, true, &mut out),
             (Plane(f), Plane(g)) => plane_plane(f, g, &mut out),
             (Plane(f), Cylinder { .. }) => plane_cylinder(f, b, &mut out),
             (Cylinder { .. }, Plane(f)) => plane_cylinder(f, a, &mut out),
@@ -63,12 +71,22 @@ pub fn intersect_surfaces(a: &Surface, b: &Surface, region: &Aabb, tol: f64) -> 
             (Sphere { .. } | Plane(_), Sphere { .. } | Plane(_)) => {}
         }
     }
+    if let Some(same) = out.same {
+        return SurfacePair::Coincident(same);
+    }
+    if out.lost {
+        return SurfacePair::Unknown;
+    }
     SurfacePair::Meets { curves: out.curves, singular: out.singular }
 }
 
 struct Out {
     curves: SmallVec<[SectionPiece; 2]>,
     singular: SmallVec<[Point; 2]>,
+    /// The curves could not be found.
+    lost: bool,
+    /// The surfaces turned out to be the same.
+    same: Option<bool>,
     region: Aabb,
     tol: f64,
 }
@@ -124,6 +142,48 @@ impl Out {
     }
 }
 
+/// A free-form surface, which is `a`, against any other.
+fn free_form(s: &Free, a: &Surface, b: &Surface, swapped: bool, out: &mut Out) {
+    let (other, end) = match b.free() {
+        Some(o) => (Other::Nurbs(o.surface()), o.border()),
+        None => (Other::Analytic(b), Default::default()),
+    };
+    let got = trace_within(s.surface(), other, [s.border(), end], &out.region, out.tol);
+    // Pieces of one surface may overlap in a place too small to be noticed at
+    // first.
+    let beside = match &got {
+        Ok(t) => t.beside,
+        Err(FreeError::Overlap(p)) => Some(*p),
+        Err(FreeError::Unresolved) => None,
+    };
+    if let Some(p) = beside {
+        out.same = s.lies_on(b, &out.region, out.tol, Some(p));
+        if out.same.is_some() {
+            return;
+        }
+    }
+    let Ok(t) = got else {
+        out.lost = true;
+        return;
+    };
+    for l in t.lines {
+        let c = if swapped {
+            let mut l = l;
+            l.uv.swap(0, 1);
+            SectionCurve::traced(b.clone(), a.clone(), &l)
+        } else {
+            SectionCurve::traced(a.clone(), b.clone(), &l)
+        };
+        let (t0, t1) = c.domain();
+        if t1 - t0 <= out.tol {
+            continue;
+        }
+        let closed = c.closed;
+        out.curves.push(SectionPiece { curve: Curve::Section(Arc::new(c)), t0, t1, closed });
+    }
+    out.singular.extend(t.crossings.iter().map(|c| c.p));
+}
+
 fn plane_plane(f: &Frame, g: &Frame, out: &mut Out) {
     let d = f.z.cross(g.z);
     let n2 = d.norm2();
@@ -133,7 +193,8 @@ fn plane_plane(f: &Frame, g: &Frame, out: &mut Out) {
     let c = out.region.center();
     let (h1, h2) = ((f.o - c).dot(f.z), (g.o - c).dot(g.z));
     let o = c + (g.z.cross(d) * h1 + d.cross(f.z) * h2) / n2;
-    out.line(o, d);
+    // The rounding of a short cross product points anywhere, also out of the planes.
+    out.line(o, d.unit().reject(f.z));
 }
 
 /// How far a direction may be from an axis to count as parallel to it.
@@ -148,7 +209,9 @@ fn plane_cylinder(f: &Frame, cyl: &Surface, out: &mut Out) {
     let q = g.o + g.z * (out.region.center() - g.o).dot(g.z);
     if parallel(c.abs(), out) {
         let n = f.z.reject(g.z).unit();
-        let h = (f.o - q).dot(n);
+        // Along the normal of the plane itself: its origin may be far away, and
+        // along `n` the smallest tilt would count over all of that way.
+        let h = (f.o - q).dot(f.z);
         if h.abs() >= r - out.tol {
             return;
         }
@@ -157,10 +220,58 @@ fn plane_cylinder(f: &Frame, cyl: &Surface, out: &mut Out) {
         out.line(q + n * h - w, g.z);
         return;
     }
+    if c.abs() < 0.02 {
+        return stretched_ellipse(f, g, *r, c, q, cyl, out);
+    }
     let o = q + g.z * ((f.o - q).dot(f.z) / c);
     let minor = g.z.cross(f.z).unit();
     let major = minor.cross(f.z);
     out.closed(Curve::Ellipse { f: Frame { o, x: major, y: f.z.cross(major), z: f.z }, a: r / c.abs(), b: *r });
+}
+
+/// A plane almost parallel to the axis cuts a cylinder in an ellipse so long
+/// that its angle says nothing about places within the region. Only the two
+/// sides of it that run through the region are made, or one curve around its
+/// tip. `q` is the point of the axis next to the region.
+fn stretched_ellipse(f: &Frame, g: &Frame, r: f64, c: f64, q: Point, cyl: &Surface, out: &mut Out) {
+    let reach = 0.6 * out.region.diagonal() + 10.0 * out.tol;
+    // The plane passes the axis at the distance `h0 + k v`, `v` along the axis.
+    let n = f.z.reject(g.z);
+    let (h0, k) = ((f.o - q).dot(f.z) / n.norm(), -c / n.norm());
+    let n = n.unit();
+    let side = g.z.cross(n);
+    // Where the plane is as far from the axis as the wall: the tips.
+    let (a, b) = ((-r - h0) / k, (r - h0) / k);
+    let (tip0, tip1) = (a.min(b), a.max(b));
+    let (v0, v1) = (tip0.max(-reach), tip1.min(reach));
+    if v0 >= v1 {
+        return;
+    }
+    // An angle that is even between the ends. A curve that turns at a tip goes
+    // there and back.
+    let at = |v: f64, s: f64| {
+        let h = (h0 + k * v).clamp(-r, r);
+        Some(q + g.z * v + n * h + side * (((r - h) * (r + h)).max(0.0).sqrt() * s))
+    };
+    let round = |x: f64| 0.5 * (1.0 - sin_cos(x * PI).1);
+    let len = v1 - v0;
+    let plane = Surface::Plane(*f);
+    let mut run = |f: &dyn Fn(f64) -> Option<Point>, x0: f64, x1: f64, closed: bool| {
+        let mut br = Branches { curves: Vec::new(), crossings: SmallVec::new() };
+        branches::sample(&f, x0, x1, closed, &out.region, &mut br);
+        out.traced(cyl, &plane, br);
+    };
+    let sign = |x: f64| if x > 0.0 { 1.0 } else { -1.0 };
+    match (v0 == tip0, v1 == tip1) {
+        (false, false) => {
+            for s in [1.0, -1.0] {
+                run(&|x| at(v0 + len * x, s), 0.0, 1.0, false);
+            }
+        }
+        (true, false) => run(&|x| at(v0 + len * x * x, sign(x)), -1.0, 1.0, false),
+        (false, true) => run(&|x| at(v1 - len * x * x, sign(x)), -1.0, 1.0, false),
+        (true, true) => run(&|x| at(v0 + len * round(x), sign(1.0 - x)), 0.0, 2.0, true),
+    }
 }
 
 fn plane_cone(f: &Frame, cone: &Surface, plane: &Surface, out: &mut Out) {
@@ -214,17 +325,20 @@ fn plane_cone(f: &Frame, cone: &Surface, plane: &Surface, out: &mut Out) {
         ruled(cone, plane, out);
         return;
     }
-    let (p1, p2) = (vertex(t1, w1), vertex(t2, w2));
-    let o = p1.lerp(p2, 0.5);
+    // The conic may be tiny next to the coordinates of the apex, so its size and
+    // its direction come from the ways to its vertices and not from their places.
+    let (p1, p2) = (w1 * t1, w2 * t2);
+    let mid = (p1 + p2) * 0.5;
     let a = 0.5 * p1.dist(p2);
+    let o = apex + mid;
     let ecc2 = s * s / (cos * cos);
     if t1 > 0.0 && t2 > 0.0 {
-        let x = (p1 - o).unit();
+        let x = (p1 - mid).unit();
         let b = a * (1.0 - ecc2).max(0.0).sqrt();
         let fr = Frame { o, x, y: f.z.cross(x), z: f.z };
         out.closed(Curve::Ellipse { f: fr, a, b });
     } else if t1 * t2 < 0.0 {
-        let x = (if t1 > 0.0 { p1 } else { p2 } - o).unit();
+        let x = (if t1 > 0.0 { p1 } else { p2 } - mid).unit();
         let b = a * (ecc2 - 1.0).max(0.0).sqrt();
         out.open(Curve::Hyperbola { f: Frame { o, x, y: f.z.cross(x), z: f.z }, a, b });
     }
@@ -292,6 +406,7 @@ fn coaxial(a: &Surface, b: &Surface, out: &mut Out) -> bool {
     }
     // Pick the axis from the first surface that has one.
     let axis = match (a, b) {
+        (Nurbs(_), _) | (_, Nurbs(_)) => return false,
         (Cylinder { f, .. } | Cone { f, .. } | Torus { f, .. }, _)
         | (_, Cylinder { f, .. } | Cone { f, .. } | Torus { f, .. }) => *f,
         (Sphere { f, .. }, Plane(g)) | (Plane(g), Sphere { f, .. }) => g.at(f.o),
@@ -319,6 +434,7 @@ fn coaxial(a: &Surface, b: &Surface, out: &mut Out) -> bool {
             Sphere { f, r } => on_axis(f.o).then_some(Profile::Circle { rho: 0.0, z: h, r: *r }),
             Torus { f, major, minor } => (along(f.z) && on_axis(f.o))
                 .then_some(Profile::Circle { rho: *major, z: h, r: *minor }),
+            Nurbs(_) => None,
         }
     };
     let (Some(pa), Some(pb)) = (profile(a), profile(b)) else { return false };
@@ -626,8 +742,9 @@ impl Tube<'_> {
 impl Sweep for Tube<'_> {
     fn reach(&self, v: f64) -> f64 {
         let (rho, z, k) = self.ring(v);
-        let g = sq(rho * self.amp) - k * k;
-        let p = self.at(rho, z, if k > 0.0 { -1.0 } else { 1.0 }, 0.0);
+        // The surface ends at the axis, where a tube that crosses it goes on.
+        let g = if rho > 0.0 { sq(rho * self.amp) - k * k } else { -1.0 };
+        let p = self.at(rho, z, if (k > 0.0) == (rho > 0.0) { -1.0 } else { 1.0 }, 0.0);
         self.b.dist(p).abs().copysign(g)
     }
     fn poly(&self, v: f64) -> f64 {
@@ -662,8 +779,27 @@ fn tube(t: &Surface, b: &Surface, out: &mut Out) {
         // The plane holds the axis: it cuts the tube square.
         let x = f.z.cross(g.z).unit();
         for s in [1.0, -1.0] {
-            out.circle(f.o + x * (major * s), g.z, x, *minor);
+            let (o, x) = (f.o + x * (major * s), x * s);
+            if major.abs() >= *minor {
+                out.circle(o, g.z, x, *minor);
+                continue;
+            }
+            // The tube crosses the axis, and the surface ends there.
+            let t = crate::math::acos(-major / minor);
+            let curve = Curve::Circle { f: Frame::from_zx(o, g.z, x), r: *minor };
+            out.singular.push(f.o + f.z * (minor * sin_cos(t).0 * s));
+            if curve.bbox(-t, t).overlaps(&out.region.grow(out.tol)) {
+                out.curves.push(SectionPiece { curve, t0: -t, t1: t, closed: false });
+            }
         }
+        return;
+    }
+    if let Surface::Sphere { f: g, r } = b
+        && (r - minor).abs() <= 0.1 * out.tol
+        && f.o.dist(g.o) - major <= 0.1 * out.tol
+        && major - (g.o - f.o).reject(f.z).norm() <= 0.1 * out.tol
+    {
+        // The sphere fills the tube and touches it along a circle.
         return;
     }
     let dir = match b {
@@ -671,8 +807,33 @@ fn tube(t: &Surface, b: &Surface, out: &mut Out) {
         _ => (f.o - b.frame().o).reject(f.z),
     };
     let amp = dir.norm();
+    // How far the distance to `b` varies along the widest and along the narrowest
+    // circle of latitude.
+    let (wide, narrow) = (major.abs() + minor, (major.abs() - minor).abs());
+    let (wide, narrow) = match b {
+        Surface::Sphere { r, .. } => (amp * (wide / r).min(1.0), amp * (narrow / r).min(1.0)),
+        _ => (amp * wide, amp * narrow),
+    };
+    let mut tol = out.tol;
+    if narrow <= 2.0 * tol && wide <= 1e3 * tol {
+        // The axes are nearly the same, so each curve is nearly a circle of latitude.
+        // At the full tolerance such a circle would count as a touch and be lost, so
+        // the search is finer, and real touches are sorted out here.
+        let depth = match b {
+            Surface::Sphere { f: g, r } => {
+                let h = (g.o - f.o).dot(f.z);
+                let d = (major * major + h * h).sqrt();
+                (r + minor - d).min(d - (r - minor).abs())
+            }
+            _ => minor - (f.o - b.frame().o).dot(b.frame().z).abs(),
+        };
+        if depth + wide <= tol {
+            return;
+        }
+        tol = tol.min(0.01 * narrow);
+    }
     let sw = Tube { f, major: *major, minor: *minor, b, e: dir.unit(), amp };
-    let br = branches::trace(&sw, &out.region, out.tol);
+    let br = branches::trace(&sw, &out.region, tol);
     out.traced(t, b, br);
 }
 
@@ -682,9 +843,22 @@ fn tube(t: &Surface, b: &Surface, out: &mut Out) {
 /// The points of torus `t`, seen from surface `b`.
 struct OnTorus<'a> {
     t: &'a Surface,
+    /// The other sheet of a torus that crosses its own axis. The equation
+    /// holds there too, but only `t` is part of the surface.
+    twin: Option<Surface>,
     b: &'a Surface,
     region: &'a Aabb,
     tol: f64,
+}
+
+impl<'a> OnTorus<'a> {
+    fn new(t: &'a Surface, b: &'a Surface, out: &'a Out) -> Self {
+        let Surface::Torus { f, major, minor } = t else { unreachable!() };
+        let twin = (major.abs() < *minor)
+            .then(|| Surface::Torus { f: *f, major: -major, minor: *minor });
+        OnTorus { t, twin, b, region: &out.region, tol: out.tol }
+    }
+
 }
 
 impl Shape for OnTorus<'_> {
@@ -700,13 +874,20 @@ impl Shape for OnTorus<'_> {
         }
     }
     fn along(&self, p: Point) -> Vec3 {
-        self.t.normal(p).cross(self.b.normal(p))
+        let t = match &self.twin {
+            Some(x) if x.dist(p).abs() < self.t.dist(p).abs() => x,
+            _ => self.t,
+        };
+        t.normal(p).cross(self.b.normal(p))
     }
     fn speeds(&self, c: Vec2, h: Vec2) -> (f64, f64) {
         let Surface::Torus { major, minor, .. } = self.t else { unreachable!() };
-        // The widest circle in the range; `v` runs from -π.
-        let near = (c.y.abs() - h.y).max(0.0).min(PI);
-        (major + minor * sin_cos(near).1, *minor)
+        // The widest circle in the range; `v` runs from -π. Past the axis of a
+        // torus that crosses itself the circles grow again.
+        let near = (c.y.abs() - h.y).clamp(0.0, PI);
+        let far = (c.y.abs() + h.y).min(PI);
+        let rho = |v: f64| (major + minor * sin_cos(v).1).abs();
+        (rho(near).max(rho(far)), *minor)
     }
     fn curvature(&self, p: Point) -> f64 {
         self.t.max_curvature(p) + self.b.max_curvature(p)
@@ -716,12 +897,19 @@ impl Shape for OnTorus<'_> {
         self.region.dist2(p) <= r * r
             && self.b.apex().is_none_or(|x| (p - x).dot(self.b.frame().z) >= -r)
     }
+    /// Not on the mirror image of a cone or the other sheet of a torus.
+    fn real(&self, p: Point) -> bool {
+        self.t.dist(p).abs().max(self.b.dist(p).abs()) <= 1e-6 * (1.0 + p.norm())
+    }
 }
 
 /// On a torus, the equation of any quadric or torus is a trigonometric
 /// polynomial of degree two in both angles.
 fn torus_general(t: &Surface, b: &Surface, out: &mut Out) {
-    let shape = OnTorus { t, b, region: &out.region, tol: out.tol };
+    if let Some(u) = touching_circle(t, b, out) {
+        return beside_circle(t, b, u, out);
+    }
+    let shape = OnTorus::new(t, b, out);
     for turn in [0.1371, 0.4219, 0.6173] {
         let axis = |lo: f64| Axis { lo, step: TAU / 4.0, count: 4, angle: true, periodic: true };
         let axes = [axis(turn), axis(turn * 0.83 - PI)];
@@ -729,16 +917,132 @@ fn torus_general(t: &Surface, b: &Surface, out: &mut Out) {
         let Some(got) = Tracer::<_, 5, 5>::new(&shape, axes, nets, out.tol).run() else { continue };
         let mut curves = Vec::new();
         for l in got.lines {
-            // The mirror image of a cone meets the torus too.
-            if b.dist(l.points[l.points.len() / 2]).abs() > 1e-6 * (1.0 + l.points[0].norm()) {
-                continue;
-            }
             let points = l.points.iter().map(|&p| land(t, b, p)).collect();
             curves.push(Traced { points, closed: l.closed });
         }
-        return out.traced(t, b, Branches { curves, crossings: got.crossings });
+        let mut crossings = got.crossings;
+        crossings.retain(|p| shape.real(*p));
+        return out.traced(t, b, Branches { curves, crossings });
     }
-    debug_assert!(false, "cannot intersect {t:?} and {b:?}");
+    out.lost = true;
+}
+
+/// The angle `u` at which `b` touches the torus along a whole circle of the
+/// tube, as at the joint of two bends of a pipe.
+fn touching_circle(t: &Surface, b: &Surface, out: &Out) -> Option<f64> {
+    let Surface::Torus { f, major, minor } = t else { unreachable!() };
+    let eps = 0.1 * out.tol;
+    let reach = 2.0 * (major + minor) + out.region.diagonal();
+    // A point of the centre circle, if the tube of `b` runs through it in the
+    // direction of that circle.
+    let through = |p: Point, d: Vec3| {
+        let x = p - f.o;
+        ((x.norm() - major).abs() <= eps
+            && x.dot(f.z).abs() <= eps
+            && d.dot(f.z).abs() * reach <= eps
+            && d.dot(x.unit()).abs() * reach <= eps)
+            .then(|| atan2(x.dot(f.y), x.dot(f.x)))
+    };
+    match b {
+        Surface::Cylinder { f: g, r } => {
+            let p = g.o + g.z * (f.o - g.o).dot(g.z);
+            ((r - minor).abs() <= eps).then(|| through(p, g.z))?
+        }
+        Surface::Torus { f: g, major: other, minor: r } => {
+            if (r - minor).abs() > eps {
+                return None;
+            }
+            // Towards the common point, seen from the centre of `b`.
+            let x = f.z.cross(g.z);
+            let e = if x.norm() > 1e-9 { x.cross(g.z) } else { (f.o - g.o).reject(g.z) };
+            let e = e.try_unit()?;
+            [e, -e].into_iter().find_map(|e| through(g.o + e * *other, g.z.cross(e)))
+        }
+        _ => None,
+    }
+}
+
+/// Intersects a torus with a surface that touches it along the circle at `u`.
+/// The equation has a double zero there. Without that factor it describes the
+/// curves in which the surfaces pass through each other.
+fn beside_circle(t: &Surface, b: &Surface, u: f64, out: &mut Out) {
+    let shape = OnTorus::new(t, b, out);
+    for turn in [0.1371, 0.4219, 0.6173] {
+        let axis = |lo: f64| Axis { lo, step: TAU / 4.0, count: 4, angle: true, periodic: true };
+        let axes = [axis(u), axis(turn * 0.83 - PI)];
+        let nets = trig_nets(&axes, |uv| b.implicit(t.eval(uv)));
+        let nets = nets.iter().enumerate().map(|(k, n)| {
+            let from = 0.5 * axes[0].step * (k as u32 / axes[1].count) as f64;
+            without_square(n, sin_cos(from).0, sin_cos(from + 0.5 * axes[0].step).0)
+        });
+        let mut tracer = Tracer::<_, 3, 5>::new(&shape, axes, nets.collect(), out.tol);
+        tracer.pinned = true;
+        let Some(got) = tracer.run() else { continue };
+        let mut curves = Vec::new();
+        for l in got.lines {
+            // Cut the curve where it crosses the circle.
+            let mut pts = l.points;
+            let first = pts.iter().position(|p| got.pins.contains(p));
+            if let (true, Some(k)) = (l.closed, first) {
+                pts.pop();
+                pts.rotate_left(k);
+                pts.push(pts[0]);
+            }
+            let closed = l.closed && first.is_none();
+            let mut from = 0;
+            for i in 1..pts.len() {
+                let pin = got.pins.contains(&pts[i]);
+                if pin || i + 1 == pts.len() {
+                    let part = pts[from..=i].iter();
+                    let place = |p: &Point| if got.pins.contains(p) { *p } else { land(t, b, *p) };
+                    curves.push(Traced { points: part.map(place).collect(), closed });
+                    from = i;
+                }
+            }
+        }
+        let mut crossings = got.crossings;
+        crossings.extend(got.pins);
+        return out.traced(t, b, Branches { curves, crossings });
+    }
+    out.lost = true;
+}
+
+/// Divides control values of degree four in the first angle by the square of
+/// a linear form with the values `a` and `b` at the ends of the interval.
+fn without_square(net: &Net<5, 5>, a: f64, b: f64) -> Net<3, 5> {
+    const C2: [f64; 3] = [1.0, 2.0, 1.0];
+    const C4: [f64; 5] = [1.0, 4.0, 6.0, 4.0, 1.0];
+    let square = [a * a, a * b, b * b];
+    // Multiplication by the square, as a matrix.
+    let mut m = [[0.0; 3]; 5];
+    for (i, s) in square.iter().enumerate() {
+        for j in 0..3 {
+            m[i + j][j] = C2[i] * s * C2[j] / C4[i + j];
+        }
+    }
+    // Least squares, because the five equations agree up to rounding.
+    let dot = |f: &dyn Fn(usize) -> f64, g: &dyn Fn(usize) -> f64| -> f64 {
+        (0..5).map(|k| f(k) * g(k)).sum()
+    };
+    let mut n = [[0.0; 3]; 3];
+    for i in 0..3 {
+        for j in 0..3 {
+            n[i][j] = dot(&|k| m[k][i], &|k| m[k][j]);
+        }
+    }
+    let rows = n.map(|r| vec3(r[0], r[1], r[2]));
+    let det = rows[0].dot(rows[1].cross(rows[2]));
+    let mut out = [[0.0; 5]; 3];
+    for l in 0..5 {
+        let rhs: [f64; 3] = std::array::from_fn(|i| dot(&|k| m[k][i], &|k| net[k][l]));
+        let x = rows[1].cross(rows[2]) * rhs[0]
+            + rows[2].cross(rows[0]) * rhs[1]
+            + rows[0].cross(rows[1]) * rhs[2];
+        for (o, v) in out.iter_mut().zip([x.x, x.y, x.z]) {
+            o[l] = v / det;
+        }
+    }
+    out
 }
 
 /// Control values of a trigonometric polynomial of degree two in both angles.
@@ -803,10 +1107,17 @@ pub fn line_quadric(o: Point, d: Vec3, s: &Surface) -> SmallVec<[f64; 2]> {
             // Start from the point nearest the centre, for accuracy.
             let t0 = (q.o - o).dot(d) / d.norm2();
             let p = o + d * t0 - q.o;
+            // Split into the parts along and square to the axis. The difference of the
+            // squares of whole lengths would keep nothing of a line almost along it.
             let (pz, dz) = (p.dot(q.z), d.dot(q.z));
-            let a = q.m * d.norm2() - q.k * dz * dz;
-            let b = 2.0 * (q.m * p.dot(d) - q.k * pz * dz);
-            let c = q.m * p.norm2() - q.k * pz * pz - q.c;
+            let (pe, de) = (p.reject(q.z), d.reject(q.z));
+            let k = match s {
+                Surface::Cone { sin, .. } => sin * sin,
+                _ => q.k - q.m,
+            };
+            let a = q.m * de.norm2() - k * dz * dz;
+            let b = 2.0 * (q.m * pe.dot(de) - k * pz * dz);
+            let c = q.m * pe.norm2() - k * pz * pz - q.c;
             quadratic(a, b, c)
                 .into_iter()
                 .map(|t| t + t0)
@@ -843,6 +1154,57 @@ mod tests {
         (curves.len(), singular.len())
     }
 
+    #[test]
+    fn surfaces_that_touch_along_a_tube_circle() {
+        let t = |f: Frame, major: f64| Surface::Torus { f, major, minor: 1.0 };
+        let bend = t(Frame::WORLD, 4.0);
+        let end = vec3(4.0, 0.0, 0.0);
+        // A straight pipe, an S-bend, bends out of the plane, and a tighter one.
+        let pipe = Surface::Cylinder { f: Frame::from_z(end, Vec3::Y), r: 1.0 };
+        let others = [
+            pipe,
+            t(Frame::WORLD.at(vec3(8.0, 0.0, 0.0)), 4.0),
+            t(Frame::from_z(vec3(4.0, 0.0, 3.0), Vec3::X), 3.0),
+            t(Frame::from_z(end + vec3(1.5, 0.0, 1.5), vec3(1.0, 0.0, -1.0)), 1.5 * 2f64.sqrt()),
+            t(Frame::WORLD.at(vec3(1.5, 0.0, 0.0)), 2.5),
+        ];
+        for o in others {
+            for (a, b) in [(&bend, &o), (&o, &bend)] {
+                let (curves, singular) = check(a, b);
+                assert!(curves >= 2 && singular == 2, "{b:?}: {curves} {singular}");
+                covers_grid(a, b, (-PI, PI));
+            }
+        }
+        let ball = Surface::Sphere { f: Frame::WORLD.at(end), r: 1.0 };
+        assert_eq!(check(&bend, &ball), (0, 0));
+    }
+
+    /// Tubes that cross the axis leave an outer sheet with two dimples and an
+    /// inner one like a barrel, which a negative major radius stands for.
+    #[test]
+    fn tori_that_cross_their_own_axis() {
+        let at = |x: f64, y: f64, z: f64| Frame::WORLD.at(vec3(x, y, z));
+        let lean = vec3(0.4, 0.1, 1.0);
+        for (major, minor) in [(2.0, 3.0), (-2.0, 3.0), (0.5, 3.0), (-9.0, 10.0)] {
+            let t = Surface::Torus { f: Frame::WORLD, major, minor };
+            let half = crate::math::acos(-major / minor);
+            let mut others = Vec::new();
+            for (x, y) in [(-2.0, 1.0), (-2.0, 0.5), (-1.0, 1.0), (0.3, 0.2), (3.2, 0.0)] {
+                others.push(Surface::Cylinder { f: at(x, y, 0.0), r: 3.0 });
+                others.push(Surface::Cylinder { f: Frame::from_z(vec3(x, y, 0.4), lean), r: 0.7 });
+                others.push(Surface::Sphere { f: at(x, y, 0.3), r: 2.0 });
+                others.push(Surface::plane(vec3(x, y, 0.3), lean));
+                others.push(Surface::plane(vec3(0.0, 0.0, 0.0), vec3(x, y, 0.0)));
+                others.push(Surface::cone(at(x, y, -4.0), 1.0, 0.4));
+                others.push(Surface::Torus { f: at(x, y, 0.2), major: 1.5, minor: 0.5 });
+            }
+            for o in others {
+                check(&t, &o);
+                covers_grid(&t, &o, (1e-6 - half, half - 1e-6));
+            }
+        }
+    }
+
     /// Compares the traced curves with sign changes seen on a dense grid.
     fn covers_grid(a: &Surface, b: &Surface, vr: (f64, f64)) {
         let SurfacePair::Meets { curves, .. } = intersect_surfaces(a, b, &big(), 1e-7) else {
@@ -862,7 +1224,9 @@ mod tests {
                 }
                 let v = crate::math::poly::find_root(g, v0, g(v0), v1, g(v1));
                 let p = a.eval(vec2(u, v));
-                if !big().contains(p) || g(v).abs() > 1e-9 {
+                // Where the surfaces only touch, rounding decides the sign.
+                let touch = a.normal(p).cross(b.normal(p)).norm() < 1e-3;
+                if !big().contains(p) || g(v).abs() > 1e-9 || touch {
                     continue;
                 }
                 let d = curves
@@ -929,6 +1293,33 @@ mod tests {
         covers_grid(&a, &kiss, (-20.0, 20.0));
         let far = Surface::Cylinder { f: at(vec3(0.0, 3.0, 0.0), Vec3::X), r: 1.0 };
         assert_eq!(check(&a, &far).0, 0);
+    }
+
+    /// Axes that miss each other by less than the tolerance count as crossing.
+    /// Next to the crossing there is no curve, or one that turns away from it. In
+    /// some directions this gave a hundred curves far away from both rods.
+    #[test]
+    fn rods_that_almost_cross() {
+        for k in 0..40 {
+            let miss = (k as f64 - 19.5) * 0.5e-8;
+            let mut rng = crate::audit::Rng::new(k);
+            let mut r = || 2.0 * rng.unit() - 1.0;
+            let axis = vec3(r(), r(), r()).unit();
+            let turn = crate::math::Transform::rotate(Vec3::ZERO, axis, 3.0 * r());
+            let rod = |o, z| Surface::Cylinder { f: at(o, z), r: 3.0 }.transformed(&turn).0;
+            let (a, b) = (rod(Vec3::ZERO, Vec3::X), rod(Vec3::Z * miss, Vec3::Y));
+            let SurfacePair::Meets { curves, .. } = intersect_surfaces(&a, &b, &big(), 1e-7) else {
+                panic!("coincident")
+            };
+            assert!(curves.len() <= 4, "{miss:e}: {} curves", curves.len());
+            for c in curves {
+                for i in 0..5000 {
+                    let (p, d) = c.curve.d1(c.t0 + (c.t1 - c.t0) * (i as f64 + 0.5) / 5000.0);
+                    let off = a.dist(p).abs().max(b.dist(p).abs());
+                    assert!(off < 1.01e-7 && d.norm() < 5.0, "{miss:e}: {off:e} {d:?}");
+                }
+            }
+        }
     }
 
     #[test]

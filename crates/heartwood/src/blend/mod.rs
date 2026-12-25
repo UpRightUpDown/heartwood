@@ -108,6 +108,9 @@ pub enum BlendError {
     /// The blend surface along this edge is not a plane, cylinder, cone, sphere
     /// or torus.
     Unsupported(EdgeId),
+    /// The body has edges that do not lie on their faces exactly, as in some
+    /// files that other programs write.
+    Loose(EdgeId),
     /// The edge goes on smoothly into `next`, which is not in the list.
     /// [`smooth_chain`] adds such edges.
     Continues { edge: EdgeId, next: EdgeId },
@@ -129,6 +132,7 @@ impl BlendError {
             | BlendError::BadSize(e)
             | BlendError::Smooth(e)
             | BlendError::Unsupported(e)
+            | BlendError::Loose(e)
             | BlendError::Continues { edge: e, .. }
             | BlendError::TooLarge { edge: e, .. }
             | BlendError::Corner { edge: e, .. }
@@ -147,6 +151,9 @@ impl fmt::Display for BlendError {
             BlendError::Smooth(_) => write!(f, "the faces beside edge {e} already join smoothly"),
             BlendError::Unsupported(_) => {
                 write!(f, "the blend along edge {e} needs a free-form surface")
+            }
+            BlendError::Loose(_) => {
+                write!(f, "the edges of this body do not lie on its faces exactly, so edge {e} cannot be blended")
             }
             BlendError::Continues { next, .. } => {
                 write!(
@@ -233,12 +240,17 @@ fn blend(body: &Body, mut todo: Vec<Item>) -> Result<Body, BlendError> {
             return Err(BlendError::BadSize(e));
         }
     }
-    // Made here so that the next call on the same body finds it.
-    body.index.gather(body);
-    let mut out = body.clone();
-    while !todo.is_empty() {
-        let (next, rest) = splice::stage(&out, &todo)?;
-        (out, todo) = (next, rest);
+    let Some(&(first, _)) = todo.first() else { return Ok(body.clone()) };
+    // Contacts are compared within `TOL`, and here an edge can be farther from
+    // its faces than that.
+    if body.loose > 0.0 {
+        return Err(BlendError::Loose(first));
+    }
+    // The first pass looks at the body itself, so that the next call finds the
+    // tree of its boxes.
+    let (mut out, mut rest) = splice::stage(body, &todo)?;
+    while !rest.is_empty() {
+        (out, rest) = splice::stage(&out, &rest)?;
     }
     Index::refresh(&mut out);
     Ok(out)

@@ -1,9 +1,13 @@
 //! Surfaces. Analytic surfaces carry a true signed distance, which is what the
 //! intersection and boolean code works with.
 
+use super::Mover;
+use super::free::Free;
+use super::nurbs::NurbsSurface;
 use crate::math::{Aabb, Frame, Point, Transform, Vec2, Vec3, asin, atan2, sin_cos, sq, wrap_angle};
 use crate::math::vec::vec2;
 use std::f64::consts::TAU;
+use std::sync::Arc;
 
 /// An unbounded surface. The natural normal is `du x dv`: along `z` for a
 /// plane, away from the axis or centre for the others.
@@ -20,6 +24,9 @@ pub enum Surface {
     Sphere { f: Frame, r: f64 },
     /// `(u, v) -> o + (R + r cos v) e(u) + r sin v z`
     Torus { f: Frame, major: f64, minor: f64 },
+    /// A free-form surface, which reaches a little beyond its border. The
+    /// parameters are those of its standard form, see [`Free`].
+    Nurbs(Arc<Free>),
 }
 
 /// Position and derivatives up to second order.
@@ -31,6 +38,20 @@ pub struct SurfaceD2 {
     pub duu: Vec3,
     pub duv: Vec3,
     pub dvv: Vec3,
+}
+
+/// How close to the axis a point at `d` from the origin of a frame has no direction
+/// away from it that would be more than rounding. Any direction square to the axis is
+/// then as good, and one made of rounding need not be square to it.
+#[inline]
+fn on_axis(d: Vec3) -> f64 {
+    1e-16 * d.abs().max_elem()
+}
+
+/// How far a torus reaches from its centre. The inner part of a tube that is wider than
+/// its ring is longest along the axis.
+pub(crate) fn torus_reach(major: f64, minor: f64) -> f64 {
+    if major < 0.0 { ((minor - major) * (minor + major)).sqrt() } else { major + minor }
 }
 
 impl Surface {
@@ -56,7 +77,19 @@ impl Surface {
             | Surface::Cone { f, .. }
             | Surface::Sphere { f, .. }
             | Surface::Torus { f, .. } => f,
+            Surface::Nurbs(s) => s.frame(),
         }
+    }
+
+    /// Takes a NURBS surface into the kernel. It must be smooth.
+    pub fn nurbs(s: &NurbsSurface) -> Result<Surface, super::free::FreeError> {
+        Ok(Surface::Nurbs(Arc::new(Free::new(s)?)))
+    }
+
+    /// The free-form surface, if it is one.
+    #[inline]
+    pub fn free(&self) -> Option<&Free> {
+        if let Surface::Nurbs(s) = self { Some(s) } else { None }
     }
 
     /// Unit direction at angle `u` about the axis.
@@ -82,6 +115,7 @@ impl Surface {
                 let (sv, cv) = sin_cos(v);
                 f.o + Self::radial(f, u) * (major + minor * cv) + f.z * (minor * sv)
             }
+            Surface::Nurbs(s) => s.eval(uv),
         }
     }
 
@@ -103,12 +137,16 @@ impl Surface {
                 dvv: zero,
             };
         }
+        if let Surface::Nurbs(s) = self {
+            let d = s.d2(uv);
+            return SurfaceD2 { p: d.p, du: d.du, dv: d.dv, duu: d.duu, duv: d.duv, dvv: d.dvv };
+        }
         let f = self.frame();
         let (s, c) = sin_cos(u);
         let e = f.x * c + f.y * s;
         let t = f.y * c - f.x * s;
         match self {
-            Surface::Plane(_) => unreachable!(),
+            Surface::Plane(_) | Surface::Nurbs(_) => unreachable!(),
             Surface::Cylinder { r, .. } => SurfaceD2 {
                 p: f.o + e * *r + f.z * v,
                 du: t * *r,
@@ -161,17 +199,18 @@ impl Surface {
         match self {
             Surface::Plane(f) => ((p - f.o).dot(f.z), f.z),
             Surface::Cylinder { f, r } => {
-                let q = (p - f.o).reject(f.z);
+                let d = p - f.o;
+                let q = d.reject(f.z);
                 let rho = q.norm();
-                let e = if rho > 1e-300 { q / rho } else { f.x };
+                let e = if rho > on_axis(d) { q / rho } else { f.x };
                 (rho - r, e)
             }
             Surface::Cone { f, r, sin, cos } => {
                 let d = p - f.o;
                 let z = d.dot(f.z);
-                let q = d - f.z * z;
+                let q = d.reject(f.z);
                 let rho = q.norm();
-                let e = if rho > 1e-300 { q / rho } else { f.x };
+                let e = if rho > on_axis(d) { q / rho } else { f.x };
                 ((rho - r) * cos - z * sin, e * *cos - f.z * *sin)
             }
             Surface::Sphere { f, r } => {
@@ -181,15 +220,26 @@ impl Surface {
             }
             Surface::Torus { f, major, minor } => {
                 let d = p - f.o;
-                let z = d.dot(f.z);
-                let q = d - f.z * z;
+                let q = d.reject(f.z);
                 let rho = q.norm();
-                let e = if rho > 1e-300 { q / rho } else { f.x };
+                let e = if rho > on_axis(d) { q / rho } else { f.x };
                 let w = d - e * *major;
                 let n = w.norm();
                 (n - minor, if n > 1e-300 { w / n } else { e })
             }
+            Surface::Nurbs(s) => s.near(p),
         }
+    }
+
+    /// The same as [`near`](Self::near). On a free-form surface the search
+    /// starts at `foot`, if that is known, and leaves the parameters of the
+    /// closest point there.
+    #[inline]
+    pub fn near_from(&self, p: Point, foot: &mut Option<Vec2>) -> (f64, Vec3) {
+        let Surface::Nurbs(s) = self else { return self.near(p) };
+        let uv = s.foot(p, *foot);
+        *foot = Some(uv);
+        s.near_at(p, uv)
     }
 
     #[inline]
@@ -211,10 +261,13 @@ impl Surface {
         if let Surface::Plane(_) = self {
             return vec2(q.x, q.y);
         }
+        if let Surface::Nurbs(s) = self {
+            return s.foot(p, None);
+        }
         let u = wrap_angle(atan2(q.y, q.x), 0.0);
         let rho = (q.x * q.x + q.y * q.y).sqrt();
         match self {
-            Surface::Plane(_) => unreachable!(),
+            Surface::Plane(_) | Surface::Nurbs(_) => unreachable!(),
             Surface::Cylinder { .. } => vec2(u, q.z),
             Surface::Cone { r, sin, cos, .. } => vec2(u, (rho - r) * sin + q.z * cos),
             Surface::Sphere { .. } => vec2(u, atan2(q.z, rho)),
@@ -224,6 +277,9 @@ impl Surface {
 
     /// Closest point on the surface.
     pub fn closest(&self, p: Point) -> Point {
+        if let Surface::Nurbs(s) = self {
+            return s.eval(s.foot(p, None));
+        }
         let (d, n) = self.near(p);
         p - n * d
     }
@@ -236,6 +292,10 @@ impl Surface {
                 (Some(TAU), None)
             }
             Surface::Torus { .. } => (Some(TAU), Some(TAU)),
+            Surface::Nurbs(s) => {
+                let s = s.surface();
+                (s.closed_u().then_some(TAU), s.closed_v().then_some(TAU))
+            }
         }
     }
 
@@ -245,10 +305,26 @@ impl Surface {
         match self {
             Surface::Sphere { f, r } => smallvec::smallvec![f.o + f.z * *r, f.o - f.z * *r],
             Surface::Cone { .. } => smallvec::smallvec![self.apex().unwrap()],
+            Surface::Nurbs(s) => s.poles().iter().map(|p| p.p).collect(),
             _ => smallvec::SmallVec::new(),
         }
     }
 
+    /// Whether the surface has an inside, so that a face can cover all of it.
+    pub fn is_closed(&self) -> bool {
+        match self {
+            Surface::Sphere { .. } => true,
+            // A tube that is wider than its ring ends in two points on the axis.
+            Surface::Torus { major, minor, .. } => major >= minor,
+            Surface::Nurbs(s) => {
+                let (a, b) = s.ends();
+                s.surface().closed_u() && (s.surface().closed_v() || (a.is_some() && b.is_some()))
+            }
+            _ => false,
+        }
+    }
+
+    /// The tip of a cone.
     pub fn apex(&self) -> Option<Point> {
         match self {
             Surface::Cone { f, r, sin, cos } => Some(f.o - f.z * (r * cos / sin)),
@@ -288,6 +364,8 @@ impl Surface {
                 let tube = |x: f64| x * x + z * z - minor * minor;
                 tube(rho - major) * tube(rho + major) / (8.0 * major * (major + minor) * minor)
             }
+            // Not a polynomial. Callers that need one treat these apart.
+            Surface::Nurbs(_) => self.dist(p),
         }
     }
 
@@ -295,6 +373,7 @@ impl Surface {
         match self {
             Surface::Plane(_) => 1,
             Surface::Torus { .. } => 4,
+            Surface::Nurbs(_) => 8,
             _ => 2,
         }
     }
@@ -302,6 +381,13 @@ impl Surface {
     /// The surface after a transform, and whether its natural normal now
     /// points the other way. Analytic normals always follow the geometry.
     pub fn transformed(&self, t: &Transform) -> (Surface, bool) {
+        self.moved(&mut Mover::new(t))
+    }
+
+    /// The same, sharing free-form surfaces with everything else that goes
+    /// through this mover.
+    pub(crate) fn moved(&self, m: &mut Mover) -> (Surface, bool) {
+        let t = m.t;
         let fr = |f: &Frame| {
             let (x, z) = (t.dir(f.x), t.dir(f.z));
             Frame { o: t.point(f.o), x, y: z.cross(x), z }
@@ -316,6 +402,10 @@ impl Surface {
             Surface::Sphere { f, r } => Surface::Sphere { f: fr(f), r: r * s },
             Surface::Torus { f, major, minor } => {
                 Surface::Torus { f: fr(f), major: major * s, minor: minor * s }
+            }
+            Surface::Nurbs(s) => {
+                let new = m.free.find(s).unwrap_or_else(|| m.free.keep(s, s.transformed(t)));
+                return (Surface::Nurbs(new), t.is_mirror());
             }
         };
         (out, false)
@@ -340,9 +430,13 @@ impl Surface {
                 if d.abs() < 0.9 {
                     return None;
                 }
+                // How far a point of the first plane is from the second one changes
+                // along one direction only, in which the region can be narrow.
                 let q = c - f.z * (c - f.o).dot(f.z);
                 let off = (q - g.o).dot(g.z).abs();
-                (off + f.z.cross(g.z).norm() * reach <= tol).then_some(d > 0.0)
+                let (way, half) = (g.z - f.z * d, region.size() * 0.5);
+                let more = (0..3).map(|i| way[i].abs() * half[i]).sum::<f64>();
+                (off + more <= tol).then_some(d > 0.0)
             }
             (Surface::Cylinder { f, r }, Surface::Cylinder { f: g, r: q }) => {
                 ((r - q).abs() + axis_off(f, g) <= tol).then_some(true)
@@ -365,10 +459,12 @@ impl Surface {
                 Surface::Torus { f, major, minor },
                 Surface::Torus { f: g, major: m2, minor: n2 },
             ) => {
-                let s = f.z.cross(g.z).norm() * (major + minor);
+                let s = f.z.cross(g.z).norm() * torus_reach(*major, *minor);
                 ((major - m2).abs() + (minor - n2).abs() + f.o.dist(g.o) + s <= tol)
                     .then_some(true)
             }
+            (Surface::Nurbs(a), Surface::Nurbs(b)) if a == b => Some(true),
+            (Surface::Nurbs(s), o) | (o, Surface::Nurbs(s)) => s.lies_on(o, region, tol, None),
             _ => None,
         }
     }
@@ -382,9 +478,16 @@ impl Surface {
                 let rho = (p - f.o).reject(f.z).norm();
                 cos / rho.max(1e-12)
             }
-            Surface::Torus { major, minor, .. } => {
-                (1.0 / minor).max(1.0 / (major - minor).abs().max(1e-12))
+            Surface::Torus { f, major, minor } => {
+                if major >= minor {
+                    return (1.0 / minor).max(1.0 / (major - minor).max(1e-12));
+                }
+                // The tube crosses the axis, towards which the circles around
+                // it shrink.
+                let rho = (p - f.o).reject(f.z).norm().max(1e-12);
+                (1.0 / minor).max((rho - major).abs() / (minor * rho))
             }
+            Surface::Nurbs(s) => s.sharpest(s.foot(p, None)),
         }
     }
 
@@ -411,6 +514,7 @@ impl Surface {
                 let cv = (rho - major) / minor;
                 -(ta * ta * cv / rho + (1.0 - ta * ta) / minor)
             }
+            Surface::Nurbs(s) => s.bend(s.foot(p, None), t),
         }
     }
 
@@ -419,7 +523,7 @@ impl Surface {
     pub fn extreme_points(&self, mut emit: impl FnMut(Point)) {
         let axes = [Vec3::X, Vec3::Y, Vec3::Z];
         match self {
-            Surface::Plane(_) | Surface::Cylinder { .. } => {}
+            Surface::Plane(_) | Surface::Cylinder { .. } | Surface::Nurbs(_) => {}
             Surface::Cone { .. } => emit(self.apex().unwrap()),
             Surface::Sphere { f, r } => {
                 for a in axes {
@@ -435,7 +539,10 @@ impl Surface {
                     let e = q.try_unit().unwrap_or(f.x);
                     for s in [-1.0, 1.0] {
                         for w in [-1.0, 1.0] {
-                            emit(f.o + e * (major * s) + a * (minor * w));
+                            // The surface ends where the tube crosses the axis.
+                            if major + s * w * minor * a.dot(e) >= 0.0 {
+                                emit(f.o + e * (major * s) + a * (minor * w));
+                            }
                         }
                     }
                 }
@@ -492,6 +599,30 @@ mod tests {
                 assert!((s.dist(d.p + n * 0.25) - 0.25).abs() < 1e-12, "{s:?}");
                 assert!((s.normal(d.p) - n).norm() < 1e-12);
                 assert!(s.implicit(d.p).abs() < 1e-12);
+            }
+        }
+    }
+
+    /// Next to the axis only rounding tells one side from another. Whatever side is
+    /// taken, the normal and the closest point have to be right.
+    #[test]
+    fn points_on_the_axis_have_a_normal_and_a_closest_point() {
+        for s in samples() {
+            let f = s.frame();
+            for k in 1..200 {
+                let p = f.o + f.z * (0.137 * k as f64);
+                let (d, n) = s.near(p);
+                let h = (p - f.o).dot(f.z);
+                let want = match &s {
+                    Surface::Plane(_) => h,
+                    Surface::Cylinder { r, .. } => -r,
+                    Surface::Cone { r, sin, cos, .. } => -r * cos - h * sin,
+                    Surface::Sphere { r, .. } => h - r,
+                    Surface::Torus { major, minor, .. } => (major * major + h * h).sqrt() - minor,
+                    Surface::Nurbs(_) => unreachable!(),
+                };
+                assert!((d - want).abs() < 1e-13 && (n.norm() - 1.0).abs() < 1e-14, "{s:?} {d}");
+                assert!(s.dist(p - n * d).abs() < 1e-12, "{s:?} at {h}");
             }
         }
     }

@@ -235,7 +235,7 @@ mod tests {
                 }
             }
         }
-        assert_eq!(ch.regions().unwrap(), vec![0, 0, 0]);
+        assert_eq!(ch.regions().unwrap()[..], [0, 0, 0]);
     }
 
     #[test]
@@ -260,7 +260,7 @@ mod tests {
         };
         let (t0, t1) = (tube(&mut b, 0.0), tube(&mut b, 2.0));
         let sleeve = b.add_face(Face::new(t.clone(), true, [vec![fin(t0, false)], vec![fin(t1, true)]]));
-        assert_eq!(b.chart(sleeve).regions().unwrap(), vec![0, 0]);
+        assert_eq!(b.chart(sleeve).regions().unwrap()[..], [0, 0]);
         for i in 1..200 {
             let (u, v) = (i as f64 * 0.7131, (i as f64 * 0.377).sin() * 1.5);
             let p = Surface::Sphere { f, r: 2.0 }.eval(vec2(u, v));

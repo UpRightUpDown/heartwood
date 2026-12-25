@@ -1,0 +1,18 @@
+# Stands in for the crate of the same name when an adapter of the brep-conformance suite is built for
+# the benchmark. See src/lib.rs. rivals.py builds the adapters with it.
+[package]
+name = "brep-protocol"
+version = "2.0.1"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+publish = false
+
+[workspace]
+
+[dependencies]
+kernel-bench = { path = "../../../crates/kernel-bench" }
+
+[dependencies.real]
+package = "brep-protocol"
+git = "https://github.com/springcraft-ai/brep-conformance"
+rev = "18fe12f8"

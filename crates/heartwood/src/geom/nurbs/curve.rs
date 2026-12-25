@@ -1,21 +1,29 @@
-use super::knots::{Axis, Lines};
+use super::knots::{Axis, END, Lines, START};
 use super::project::{Foot, Search, rounding};
+use super::basis::Place;
 use super::{Hom, NurbsError, basis, homogeneous, hull_box, project, settle_weights, xyz};
 use crate::math::{Aabb, Point, Transform, Vec3};
 
 /// A curve made of polynomial or rational pieces.
 ///
 /// The knots are always clamped: the curve starts at its first control point
-/// and ends at its last one.
+/// and ends at its last one. It is closed when the ends are at most
+/// [`TOL`](crate::TOL) apart and have the same direction.
 #[derive(Clone, Debug)]
 pub struct NurbsCurve {
-    axis: Axis,
+    pub(super) axis: Axis,
     points: Vec<Hom>,
     /// `degree + 1` control points for each piece between knots.
-    beziers: Vec<Hom>,
+    pub(super) beziers: Vec<Hom>,
     boxes: Vec<Aabb>,
-    bounds: Aabb,
+    pub(super) bounds: Aabb,
     rational: bool,
+}
+
+impl PartialEq for NurbsCurve {
+    fn eq(&self, o: &NurbsCurve) -> bool {
+        self.axis.knots == o.axis.knots && self.points == o.points
+    }
 }
 
 /// One polynomial or rational piece of a curve, between two knots.
@@ -91,15 +99,14 @@ impl NurbsCurve {
         curve
     }
 
-    fn ends_meet(&self) -> bool {
-        let (a, b) = self.domain();
-        let ((p, dp), (q, dq)) = (self.d1(a), self.d1(b));
-        let size = self.bounds.diagonal();
-        p.dist(q) <= 1e-9 * size + 8.0 * f64::EPSILON * reach(&self.bounds)
-            && match (dp.try_unit(), dq.try_unit()) {
-                (Some(x), Some(y)) => x.dist(y) <= 1e-6,
-                _ => false,
-            }
+    /// The control points of all Bezier pieces.
+    pub(crate) fn beziers(&self) -> &[Hom] {
+        &self.beziers
+    }
+    /// The same curve with other control points for its Bezier pieces, as many
+    /// as before.
+    pub(crate) fn with_beziers(self, beziers: Vec<Hom>) -> Self {
+        Self::assemble(self.axis, self.points, beziers, self.rational)
     }
 
     pub(super) fn lines(&self) -> Lines {
@@ -136,6 +143,30 @@ impl NurbsCurve {
         self.axis.closed
     }
 
+    /// The parameters where pieces meet, with the ends of the domain.
+    pub fn breaks(&self) -> &[f64] {
+        &self.axis.breaks
+    }
+
+    /// The parameters strictly between `t0` and `t1` where pieces meet. On a
+    /// closed curve the range may run over the seam.
+    pub fn breaks_in(&self, t0: f64, t1: f64) -> impl Iterator<Item = f64> + '_ {
+        let (a, b) = self.domain();
+        let period = self.axis.period();
+        let turns = if period > 0.0 { 2 } else { 1 };
+        let n = self.axis.breaks.len();
+        let from = usize::from(period == 0.0 || t0 <= a);
+        let base = if period > 0.0 { ((t0 - a) / period).floor() * period } else { 0.0 };
+        debug_assert!(period > 0.0 || (t0 >= a - 1e-9 && t1 <= b + 1e-9));
+        let pad = 1e-12 * (b - a);
+        (0..turns)
+            .flat_map(move |k| {
+                self.axis.breaks[..n - 1].iter().map(move |x| x + base + k as f64 * period)
+            })
+            .skip(from.min(1) * usize::from(period == 0.0))
+            .filter(move |t| *t > t0 + pad && *t < t1 - pad)
+    }
+
     /// The polynomial or rational pieces between knots, in order.
     pub fn spans(&self) -> impl ExactSizeIterator<Item = BezierSpan<'_>> {
         let m = self.axis.degree + 1;
@@ -150,7 +181,7 @@ impl NurbsCurve {
     /// Homogeneous point and derivatives by the parameter.
     #[inline]
     fn jet<const O: usize>(&self, t: f64) -> [Hom; O] {
-        let (k, x, scale) = self.axis.locate(t);
+        let (k, x, scale) = self.axis.place(t, self.rational);
         let m = self.axis.degree + 1;
         let mut h = basis::curve::<O>(m - 1, &self.beziers[k * m..(k + 1) * m], x);
         let mut s = 1.0;
@@ -197,9 +228,11 @@ impl NurbsCurve {
     /// Parameter in `range` of the closest point to `p`.
     ///
     /// Without a hint the search is global. Every piece of the curve is either
-    /// searched or proved to be no closer than the answer, up to a relative
-    /// rounding error of about 1e-14 in the distance. With a hint only the
-    /// nearest minimum downhill from the hint is found.
+    /// searched or proved to be no closer than the answer. The proofs allow for
+    /// rounding, which is about 1e-14 of the distance to the farthest point of
+    /// the piece. Where a piece has very many points at almost the same distance,
+    /// the search ends with a larger margin. With a hint only the nearest minimum
+    /// downhill from the hint is found.
     ///
     /// On a closed curve the range may run past the end of the domain, by up to
     /// one period in all, and the answer lies in the range as given.
@@ -245,8 +278,9 @@ impl NurbsCurve {
         let param = |k: usize, shift: f64, x: f64| {
             (self.axis.breaks[k] * (1.0 - x) + self.axis.breaks[k + 1] * x + shift).clamp(r0, r1)
         };
+        let middle = |x0: Place, x1: Place| 0.5 * (x0.from_start + x1.from_start);
         let start = pieces()
-            .map(|(k, s, (x0, x1))| (self.boxes[k].dist2(p), param(k, s, 0.5 * (x0 + x1))))
+            .map(|(k, s, (x0, x1))| (self.boxes[k].dist2(p), param(k, s, middle(x0, x1))))
             .min_by(|x, y| x.0.total_cmp(&y.0))
             .map_or(r0, |x| x.1);
         let refine = |t: f64, _: f64| self.descend(p, t, (r0, r1), 40);
@@ -268,7 +302,8 @@ impl NurbsCurve {
             let net = &mut net[..=degree];
             net.copy_from_slice(&self.beziers[k * (degree + 1)..(k + 1) * (degree + 1)]);
             basis::clip(net, 0, 1, degree, x0, x1);
-            search.visit((param(k, shift, x0), param(k, shift, x1)), (0.0, 0.0), net);
+            let at = |x: Place| param(k, shift, x.from_start);
+            search.visit((at(x0), at(x1)), (0.0, 0.0), net);
         }
         search.best.u
     }
@@ -354,13 +389,13 @@ impl NurbsCurve {
 
     fn part_box(&self, t0: f64, t1: f64) -> Aabb {
         let m = self.axis.degree + 1;
-        let (first, _, _) = self.axis.locate(t0);
+        let (first, _, _) = self.axis.place(t0, false);
         let mut out = Aabb::EMPTY;
         for k in first..self.axis.spans() {
             let Some((x0, x1)) = self.axis.overlap(k, t0, t1) else {
                 break;
             };
-            if (x0, x1) == (0.0, 1.0) {
+            if (x0, x1) == (START, END) {
                 out = out.union(self.boxes[k]);
                 continue;
             }

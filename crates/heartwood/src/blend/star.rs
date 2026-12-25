@@ -2,9 +2,8 @@
 
 use super::IdMap;
 use super::strip::FLAT;
-use crate::TOL;
-use crate::math::{Aabb, Vec3};
-use crate::topo::{Body, Edge, EdgeId, Face, FaceId, Fin, Loop, VertId};
+use crate::math::Vec3;
+use crate::topo::{Body, Edge, EdgeId, FaceId, Fin, Loop, VertId};
 use smallvec::SmallVec;
 use std::cell::RefCell;
 
@@ -159,29 +158,6 @@ impl Star {
         }
         Some(())
     }
-}
-
-/// Whether an edge of a body ends at a vertex. Parts of a body that only touch
-/// in a point can share a vertex there, and one of them may not need it any
-/// more. The faces are looked up in `old`, a version of the body from before.
-pub fn is_used(body: &Body, old: &Body, v: VertId) -> bool {
-    let Some(vert) = old.verts.get(v.0) else { return false };
-    let at = Aabb::from_points([vert.p]).grow(vert.tol.max(TOL));
-    let mut near: SmallVec<[(usize, &Face); 8]> = SmallVec::new();
-    old.index.visit(
-        old,
-        |b| b.overlaps(&at),
-        |f| {
-            if let Some(face) = body.get_face(f) {
-                near.push((face.loops.len(), face));
-            }
-        },
-    );
-    // Every edge has two faces, so the largest one can be left out.
-    if let Some(k) = (0..near.len()).max_by_key(|&k| near[k].0) {
-        near.swap_remove(k);
-    }
-    near.iter().any(|(_, f)| f.fins().any(|x| body.edge(x.edge).v.contains(&v)))
 }
 
 /// Unit direction in which an edge leaves its end.

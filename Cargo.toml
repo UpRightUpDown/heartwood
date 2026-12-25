@@ -16,6 +16,10 @@ unsafe_op_in_unsafe_fn = "deny"
 too_many_arguments = "allow"
 many_single_char_names = "allow"
 needless_range_loop = "allow"
+# `!(x < y)` also catches results that are not a number.
+neg_cmp_op_on_partial_ord = "allow"
+# The list is in clippy.toml. The kernel and the STEP crate turn this on.
+disallowed_methods = "allow"
 
 [profile.release]
 debug = "line-tables-only"
@@ -29,10 +33,25 @@ opt-level = 1
 opt-level = 2
 debug = "line-tables-only"
 
-# For quick rebuilds while working on the code.
+# For quick rebuilds while working on the code. `lto = false` still optimises across the
+# parts of a crate, and then an edit of one function compiles most of the kernel again:
+# 40 to 48 seconds on four cores, where "off" takes 3. The tests run a sixth slower.
 [profile.quick]
 inherits = "release"
+opt-level = 2
 debug = false
-lto = false
+lto = "off"
 codegen-units = 64
 incremental = true
+
+# For WebAssembly modules that a page downloads. There a panic ends the module
+# in any case.
+[profile.web]
+inherits = "release"
+debug = false
+strip = true
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+# Level 3 makes the module 7% larger and nothing faster.
+opt-level = 2

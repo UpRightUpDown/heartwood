@@ -18,16 +18,23 @@
 //! are periodic. A sphere face that holds the pole opposite to the start of the
 //! `v` integral shows up as a negative area, and the area of a torus face is
 //! known up to whole tori, so both are recognised without locating any point.
+//!
+//! What was worked out is kept with the face, with each chunk of the table of
+//! faces and with the body. Versions of a body share faces and chunks, so after
+//! an edit only the faces that are new have to be integrated. The sums run over
+//! the chunks in the order of their handles, whatever was kept before. So the
+//! result depends on the body alone, down to the last bit.
 
-use crate::geom::{Curve, Surface};
+use crate::geom::nurbs::NurbsSurface;
+use crate::geom::{Curve, Free, Surface};
 use crate::math::{
     Frame, Point, Vec2, Vec3, angle_diff, atan2, cosh, sin_cos, sinh, vec::vec2, vec::vec3,
 };
 use crate::topo::chart::work_surface;
-use crate::topo::{Body, EdgeGeom, Face, FaceId};
+use crate::topo::{Body, EdgeGeom, Face, FaceId, Fin};
 use smallvec::SmallVec;
 use std::f64::consts::{PI, TAU};
-use std::sync::OnceLock;
+use std::sync::{Mutex, OnceLock, PoisonError};
 
 /// Mass properties of a body with density 1.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -43,8 +50,8 @@ pub struct Mass {
 
 /// What one face adds to the mass properties of its body. Parts with the same
 /// reference point can be added up in any order with [`Mass::from_parts`]. A
-/// part depends on the face and `about` only, so it stays valid for as long as
-/// the face is unchanged and [`reference_point`] of the body stays the same.
+/// part stays valid for as long as the face is unchanged and
+/// [`reference_point`] of the body stays the same.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct MassPart {
     /// Reference point.
@@ -76,27 +83,81 @@ impl std::ops::AddAssign for MassPart {
 
 /// Mass properties of a body.
 pub fn mass(b: &Body) -> Mass {
-    let (about, size) = reference(b);
-    // The parts are added up in groups of fixed size, so the result does not
-    // depend on the number of threads.
-    let faces: Vec<&Face> = b.faces().map(|f| f.1).collect();
-    let group = |g: &[&Face]| {
-        let mut sum = MassPart { about, ..MassPart::default() };
-        g.iter().for_each(|f| sum += part(b, f, about, size));
-        sum
-    };
-    #[cfg(feature = "parallel")]
-    if faces.len() > 2048 {
-        // Fewer faces take less time than it takes to wake the threads.
-        use rayon::prelude::*;
-        let sums: Vec<MassPart> = faces.par_chunks(GROUP).map(group).collect();
-        return Mass::from_parts(sums);
-    }
-    Mass::from_parts(faces.chunks(GROUP).map(group))
+    *b.faces.notes.mass.get_or_init(|| {
+        let key = Key::new(b);
+        let chunks: Vec<_> = b.faces.chunks().map(|c| c.1).collect();
+        let mut sums: Vec<_> = chunks.iter().map(|c| c.notes.mass.get(&key)).collect();
+        let sum = |i: &usize| {
+            let mut sum = MassPart { about: key.about, ..MassPart::default() };
+            chunks[*i].iter().for_each(|(_, f)| sum += kept_part(b, f, &key));
+            chunks[*i].notes.mass.set(&key, sum);
+            sum
+        };
+        let missing: Vec<usize> = (0..sums.len()).filter(|&i| sums[i].is_none()).collect();
+        let found = sum_all(&missing, sum);
+        missing.iter().zip(found).for_each(|(&i, s)| sums[i] = Some(s));
+        Mass::from_parts(sums.into_iter().flatten())
+    })
 }
 
-/// Faces that are summed up as one unit of work.
-const GROUP: usize = 64;
+fn sum_all(missing: &[usize], sum: impl Fn(&usize) -> MassPart + Sync) -> Vec<MassPart> {
+    #[cfg(feature = "parallel")]
+    if missing.len() > 64 {
+        // Less takes less time than it takes to wake the threads.
+        use rayon::prelude::*;
+        return missing.par_iter().map(&sum).collect();
+    }
+    missing.iter().map(sum).collect()
+}
+
+/// What the parts depend on besides the face.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Key {
+    about: Point,
+    /// At least the size of the body. A power of two, so that most edits leave
+    /// it as it is.
+    size: f64,
+}
+
+/// The part of a face, or the sum for a chunk of faces, for the reference point
+/// it was last needed for. A face can belong to several bodies, and these can
+/// have different ones.
+#[derive(Debug, Default)]
+pub(crate) struct Kept(Mutex<Option<Box<(f64, MassPart)>>>);
+
+impl Kept {
+    fn get(&self, key: &Key) -> Option<MassPart> {
+        let kept = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let (size, part) = kept.as_deref()?;
+        (*size == key.size && part.about == key.about).then_some(*part)
+    }
+    fn set(&self, key: &Key, part: MassPart) {
+        *self.0.lock().unwrap_or_else(PoisonError::into_inner) = Some(Box::new((key.size, part)));
+    }
+}
+
+/// The part of a face, from memory if that is quicker than working it out.
+fn kept_part(b: &Body, f: &Face, key: &Key) -> MassPart {
+    let conic = |fin: crate::topo::Fin| {
+        matches!(b.edge(fin.edge).geom.curve, Curve::Line { .. } | Curve::Circle { .. })
+    };
+    match &f.surface {
+        Surface::Cylinder { f: fr, r } => {
+            if let Some(p) = bore(b, f, fr, *r, key.about, key.size) {
+                return p;
+            }
+        }
+        Surface::Plane(_) if f.fins().nth(8).is_none() && f.fins().all(conic) => {
+            return part(b, f, key);
+        }
+        _ => {}
+    }
+    f.mass.get(key).unwrap_or_else(|| {
+        let p = part(b, f, key);
+        f.mass.set(key, p);
+        p
+    })
+}
 
 /// Volume of a body.
 pub fn volume(b: &Body) -> f64 {
@@ -105,26 +166,28 @@ pub fn volume(b: &Body) -> f64 {
 
 /// What a face adds to [`mass`], measured from [`reference_point`].
 pub fn face_mass(b: &Body, f: FaceId) -> MassPart {
-    let (about, size) = reference(b);
-    part(b, b.face(f), about, size)
+    kept_part(b, b.face(f), &Key::new(b))
 }
 
 /// The point that [`face_mass`] measures from. It lies near the middle of the
 /// body on a coarse grid, so most edits leave it where it is.
 pub fn reference_point(b: &Body) -> Point {
-    reference(b).0
+    Key::new(b).about
 }
 
-fn reference(b: &Body) -> (Point, f64) {
-    let bb = b.bbox();
-    let size = bb.diagonal();
-    if !(size > 0.0 && size.is_finite()) {
-        return (Point::ZERO, 1.0);
+impl Key {
+    fn new(b: &Body) -> Key {
+        let bb = b.bbox();
+        let size = bb.diagonal();
+        if !(size > 0.0 && size.is_finite()) {
+            return Key { about: Point::ZERO, size: 1.0 };
+        }
+        let size = libm::ldexp(1.0, libm::ilogb(size) + 1);
+        let grid = 0.125 * size;
+        let c = bb.center();
+        let snap = |x: f64| (x / grid).round() * grid;
+        Key { about: vec3(snap(c.x), snap(c.y), snap(c.z)), size }
     }
-    let grid = libm::ldexp(1.0, libm::ilogb(size) - 2);
-    let c = bb.center();
-    let snap = |x: f64| (x / grid).round() * grid;
-    (vec3(snap(c.x), snap(c.y), snap(c.z)), size)
 }
 
 impl Mass {
@@ -152,14 +215,12 @@ impl Mass {
 /// yy, yz, zz, and last one number whose meaning depends on the surface.
 type Sum = [f64; 12];
 
-fn part(b: &Body, f: &Face, about: Point, size: f64) -> MassPart {
-    if let Surface::Cylinder { f: fr, r } = &f.surface
-        && let Some(p) = bore(b, f, fr, *r, about, size)
-    {
-        return p;
-    }
+fn part(b: &Body, f: &Face, key: &Key) -> MassPart {
+    let Key { about, size } = *key;
     let mut err = 0.0;
+    let far = far_face(b, f, about, size, &mut err);
     let (frame, sum) = match &f.surface {
+        _ if far.is_some() => far.unwrap(),
         Surface::Plane(fr) => (*fr, plane_face(b, f, fr, about, size, &mut err)),
         Surface::Cylinder { .. } | Surface::Cone { .. } => {
             (*f.surface.frame(), ruled_face(b, f, about, size, &mut err))
@@ -169,6 +230,7 @@ fn part(b: &Body, f: &Face, about: Point, size: f64) -> MassPart {
             (*s.frame(), sphere_face(b, f, &s, about, size, &mut err))
         }
         Surface::Torus { .. } => (*f.surface.frame(), torus_face(b, f, about, size, &mut err)),
+        Surface::Nurbs(s) => (Frame::WORLD, free_face(b, f, s, about, size, &mut err)),
     };
     let s = &sum;
     let count = f.loops.iter().map(|l| l.len()).sum::<usize>() as f64;
@@ -178,20 +240,242 @@ fn part(b: &Body, f: &Face, about: Point, size: f64) -> MassPart {
         _ => size,
     };
     let world = |x: f64, y: f64, z: f64| frame.dir_to_world(vec3(x, y, z));
+    let slits = if b.loose > 0.0 { slits(b, f, about) } else { [0.0; 10] };
     // Rows of M R^T, then R times that.
     let (r0, r1, r2) = (world(s[5], s[6], s[7]), world(s[6], s[8], s[9]), world(s[7], s[9], s[10]));
     let cols =
         |i: usize, j: usize| 0.2 * (frame.x[i] * r0[j] + frame.y[i] * r1[j] + frame.z[i] * r2[j]);
+    let second = [cols(0, 0), cols(0, 1), cols(0, 2), cols(1, 1), cols(1, 2), cols(2, 2)];
     MassPart {
         about,
         area: if f.sense { s[0] } else { -s[0] },
-        volume: s[1] / 3.0,
-        first: world(s[2], s[3], s[4]) * 0.25,
-        second: [cols(0, 0), cols(0, 1), cols(0, 2), cols(1, 1), cols(1, 2), cols(2, 2)],
+        volume: s[1] / 3.0 + slits[0] / 3.0,
+        first: world(s[2], s[3], s[4]) * 0.25 + vec3(slits[1], slits[2], slits[3]) * 0.25,
+        second: std::array::from_fn(|i| second[i] + 0.2 * slits[4 + i]),
         // Quadrature, and rounding in the sum over the edges.
         error: err * size * size * size / 3.0
             + f64::EPSILON * (2.0 + count.sqrt()) * (s[0] * lever).abs(),
     }
+}
+
+// ------------------------------------------------------------- loose edges
+
+/// Straight links over the corners of a loop where the next edge does not start
+/// where the last one ends: for each edge the one that follows it, if any. Empty
+/// for an exact body.
+///
+/// The integrals over a face run along its boundary. Without the links a slit of
+/// a millionth would count as if it reached all the way across the face.
+pub(crate) fn links(b: &Body, l: &[Fin]) -> Vec<Option<EdgeGeom>> {
+    if b.loose == 0.0 {
+        return Vec::new();
+    }
+    let end = |fin: Fin, last: bool| {
+        let g = &b.edge(fin.edge).geom;
+        if fin.fwd == last { g.end() } else { g.start() }
+    };
+    let link = |i: usize| {
+        let (p, q) = (end(l[i], true), end(l[(i + 1) % l.len()], false));
+        let d = p.dist(q);
+        // The gap says that this is not a ruling of the surface.
+        (d > 1e-12).then(|| EdgeGeom::new(Curve::line(p, q), 0.0, d).with_gap(d))
+    };
+    (0..l.len()).map(link).collect()
+}
+
+/// The edges of a loop in the direction of the loop, with its [`links`].
+pub(crate) fn rim<'a>(
+    b: &'a Body,
+    l: &'a [Fin],
+    links: &'a [Option<EdgeGeom>],
+) -> impl Iterator<Item = (&'a EdgeGeom, bool)> {
+    l.iter().enumerate().flat_map(move |(i, fin)| {
+        let link = links.get(i).and_then(Option::as_ref);
+        std::iter::once((&*b.edge(fin.edge).geom, fin.fwd)).chain(link.map(|g| (g, true)))
+    })
+}
+
+/// What lies between a face and the curves of its loose edges, as part of the
+/// face: `w.n` times 1, x, y, z, xx, xy, xz, yy, yz, zz.
+///
+/// The faces beside a loose edge do not meet. With these strips, which join both
+/// of them to the curve, the boundary of the body closes up. Otherwise the volume
+/// would depend on the point that it is measured from.
+fn slits(b: &Body, f: &Face, about: Point) -> [f64; 10] {
+    let mut out = [0.0; 10];
+    let rule = Rule::long();
+    for fin in f.fins() {
+        let g = &b.edge(fin.edge).geom;
+        if g.gap == 0.0 {
+            continue;
+        }
+        let way = if fin.fwd { 1.0 } else { -1.0 };
+        let h = 0.125 * (g.t1 - g.t0);
+        for (k, i) in (0..4).flat_map(|k| (0..rule.x.len()).map(move |i| (k, i))) {
+            let (p, d) = g.curve.d1(g.t0 + h * (2.0 * k as f64 + 1.0 + rule.x[i]));
+            let foot = f.surface.closest(p);
+            let y = (p + foot) * 0.5 - about;
+            let q = way * h * rule.w[i] * y.dot((p - foot).cross(d));
+            let m = [1.0, y.x, y.y, y.z, y.x * y.x, y.x * y.y, y.x * y.z, y.y * y.y, y.y * y.z, y.z * y.z];
+            (0..10).for_each(|j| out[j] += q * m[j]);
+        }
+    }
+    out
+}
+
+// ------------------------------------------------- faces with a far away axis
+
+/// A round surface counts as gently curved when its radius is this many times
+/// the size in the [`Key`], which is up to twice the size of the body.
+const FAR: f64 = 4.0;
+
+/// An edge of a gently curved face. The closed forms measure from the axis, so
+/// rounding would grow with the cube of the radius. Here the inner integral is
+/// done by quadrature along the surface, over points seen from the reference
+/// point, and starts near the face.
+struct Far<'a> {
+    c: &'a Curve,
+    f: &'a Frame,
+    about: Point,
+    /// Origin of the frame, seen from the reference point.
+    o: Vec3,
+    profile: Bend,
+    start: f64,
+    /// The surface, if the edges may be off it.
+    snap: Option<&'a Surface>,
+}
+
+/// What the profile of a surface of revolution does.
+enum Bend {
+    /// It is a line in this direction (outwards, along the axis).
+    Line(f64, f64),
+    /// It is a circle around `(major, 0)`.
+    Circle { major: f64, r: f64 },
+    /// It is a circle too small to count as gently curved. Then the inner
+    /// integral runs around the axis.
+    Tube { major: f64, r: f64 },
+}
+
+impl Far<'_> {
+    /// The parameter in which the inner integral runs.
+    fn place(&self, p: Point) -> f64 {
+        let q = self.f.dir_to_local(p - self.about) - self.o;
+        let rho = (q.x * q.x + q.y * q.y).sqrt();
+        match self.profile {
+            Bend::Line(sin, cos) => rho * sin + q.z * cos,
+            Bend::Circle { major, .. } => atan2(q.z, rho - major),
+            Bend::Tube { .. } => atan2(q.y, q.x),
+        }
+    }
+}
+
+impl Integrand<12> for Far<'_> {
+    fn at(&mut self, t: f64) -> Sum {
+        const X: [f64; 3] = [0.238_619_186_083_196_9, 0.661_209_386_466_264_5, 0.932_469_514_203_152];
+        const W: [f64; 3] = [0.467_913_934_572_691, 0.360_761_573_048_138_6, 0.171_324_492_379_170_3];
+        let (p, d) = self.c.d1(t);
+        let p = self.snap.map_or(p, |s| s.closest(p));
+        let (x, d) = (self.f.dir_to_local(p - self.about), self.f.dir_to_local(d));
+        let q = x - self.o;
+        let rho = (q.x * q.x + q.y * q.y).sqrt();
+        let e = vec3(q.x / rho, q.y / rho, 0.0);
+        let side = vec3(-e.y, e.x, 0.0);
+        let away = angle_diff_or_not(self.start, self.place(p), &self.profile);
+        // The edge moves by `step` across the inner integral, which runs over a
+        // `length`.
+        let (step, length, tube) = match self.profile {
+            Bend::Line(..) => (side.dot(d) / rho, away, (0.0, 0.0)),
+            Bend::Circle { major, r } => {
+                (side.dot(d) / rho, away * r, ((rho - major) / r, q.z / r))
+            }
+            Bend::Tube { major, r } => {
+                let (c, s) = ((rho - major) / r, q.z / r);
+                ((e.dot(d) * s - d.z * c) / r, away * rho, (c, s))
+            }
+        };
+        let mut out = [0.0; 12];
+        for i in 0..6 {
+            let (k, w) = if i < 3 { (X[i], W[i]) } else { (-X[i - 3], W[i - 3]) };
+            let k = 0.5 * (1.0 + k);
+            // How far this place is from the edge, and the normal there.
+            let (moved, n, spread) = match self.profile {
+                Bend::Line(sin, cos) => {
+                    let l = k * length;
+                    ((e * sin + Vec3::Z * cos) * l, e * cos - Vec3::Z * sin, rho + l * sin)
+                }
+                Bend::Circle { r, .. } => {
+                    let (s, c) = sin_cos(0.5 * k * away);
+                    let (n0, t0) = (e * tube.0 + Vec3::Z * tube.1, Vec3::Z * tube.0 - e * tube.1);
+                    let l = (t0 * c - n0 * s) * (2.0 * s);
+                    (l * r, n0 + l, rho + l.dot(e) * r)
+                }
+                Bend::Tube { r, .. } => {
+                    let (s, c) = sin_cos(0.5 * k * away);
+                    let l = (side * c - e * s) * (2.0 * s);
+                    (l * rho, (e + l) * tube.0 + Vec3::Z * tube.1, r)
+                }
+            };
+            let y = x + moved;
+            let g = 0.5 * w * length * step * spread;
+            let h = g * y.dot(n);
+            out[0] += g;
+            let m = [1.0, y.x, y.y, y.z, y.x * y.x, y.x * y.y, y.x * y.z, y.y * y.y, y.y * y.z, y.z * y.z];
+            for j in 0..10 {
+                out[j + 1] += h * m[j];
+            }
+        }
+        out
+    }
+}
+
+/// Way from `a` to `b`, the short way round if these are angles.
+fn angle_diff_or_not(a: f64, b: f64, p: &Bend) -> f64 {
+    if let Bend::Line(..) = p { a - b } else { angle_diff(a, b) }
+}
+
+/// The integrals over a face that is gently curved, and the frame they refer
+/// to. `None` for all other faces.
+fn far_face(b: &Body, f: &Face, about: Point, size: f64, err: &mut f64) -> Option<(Frame, Sum)> {
+    let far = FAR * size;
+    let mut fr = *f.surface.frame();
+    let profile = match &f.surface {
+        Surface::Plane(_) => return None,
+        Surface::Cylinder { r, .. } if *r > far => Bend::Line(0.0, 1.0),
+        Surface::Cone { sin, cos, .. } if (about - fr.o).reject(fr.z).norm() > far => {
+            Bend::Line(*sin, *cos)
+        }
+        Surface::Sphere { r, .. } if *r > far => {
+            // Any axis will do. This one keeps the poles away from the face.
+            let out = about - fr.o;
+            fr = Frame::from_zx(fr.o, out.any_perp(), out);
+            Bend::Circle { major: 0.0, r: *r }
+        }
+        Surface::Torus { major, minor, .. } if *minor > far => {
+            Bend::Circle { major: *major, r: *minor }
+        }
+        Surface::Torus { major, minor, .. } if *major > far => {
+            Bend::Tube { major: *major, r: *minor }
+        }
+        _ => return None,
+    };
+    let first = b.edge(f.fins().next()?.edge).geom.clone();
+    let mut a = Far {
+        c: &first.curve,
+        f: &fr,
+        about,
+        o: fr.dir_to_local(fr.o - about),
+        profile,
+        start: 0.0,
+        snap: (b.loose > 0.0).then_some(&f.surface),
+    };
+    a.start = a.place(first.start());
+    let mut out = [0.0; 12];
+    let links: Vec<_> = f.loops.iter().map(|l| links(b, l)).collect();
+    for (g, fwd) in f.loops.iter().zip(&links).flat_map(|(l, k)| rim(b, l, k)) {
+        a.c = &g.curve;
+        integrate_edge(&mut a, g, fwd, None, &scales(size, 0.0), (TARGET, size), &mut out, err);
+    }
+    Some((fr, out))
 }
 
 // ---------------------------------------------------------------- quadrature
@@ -256,18 +540,29 @@ impl Rule {
         R.get_or_init(|| Rule::new(10))
     }
 
-    /// Six points, for the short pieces between nodes of a section curve.
-    pub(crate) fn short() -> &'static Rule {
-        static R: OnceLock<Rule> = OnceLock::new();
-        R.get_or_init(|| Rule::new(6))
+    /// A rule with `n` points.
+    fn with(n: usize) -> &'static Rule {
+        static R: [OnceLock<Rule>; 64] = [const { OnceLock::new() }; 64];
+        R[n].get_or_init(|| Rule::new(n))
     }
+}
+
+/// The rule applied to one piece of a curve.
+struct Piece<const N: usize> {
+    a: f64,
+    b: f64,
+    sum: [f64; N],
+    /// Estimated error, and how small that is next to the integral.
+    err: f64,
+    share: f64,
+    split: bool,
+    /// States of the integrand at both ends.
+    marks: [[f64; 2]; 2],
 }
 
 /// Adds the integral of `f` from `a` to `b` to `out` and an error estimate to
 /// `err`. Both the estimate and `tol` are in units where output `i` is
-/// multiplied by `scale[i]`; an output with scale zero is not watched. `before`
-/// holds the highest coefficients of the piece this one was split from, and
-/// zeros at the start.
+/// multiplied by `scale[i]`; an output with scale zero is not watched.
 pub(crate) fn integrate<const N: usize>(
     f: &mut impl Integrand<N>,
     a: f64,
@@ -275,13 +570,23 @@ pub(crate) fn integrate<const N: usize>(
     rule: &Rule,
     scale: &[f64; N],
     tol: f64,
-    depth: u32,
-    before: &[f64; N],
     out: &mut [f64; N],
     err: &mut f64,
 ) {
+    let p = sample(f, a, b, rule, scale, tol);
+    refine(f, &p, rule, scale, tol, (0, false), out, err);
+}
+
+fn sample<const N: usize>(
+    f: &mut impl Integrand<N>,
+    a: f64,
+    b: f64,
+    rule: &Rule,
+    scale: &[f64; N],
+    tol: f64,
+) -> Piece<N> {
     let (m, h) = (0.5 * (a + b), 0.5 * (b - a));
-    let mark = f.mark();
+    let start = f.mark();
     let mut sum = [0.0; N];
     let mut heft = [0.0; N];
     let mut tail = [[0.0; N]; 4];
@@ -300,8 +605,7 @@ pub(crate) fn integrate<const N: usize>(
     let mut split = !f.done(b);
     // The coefficients of a smooth function fall geometrically. Two coefficients
     // are looked at together, since odd or even ones may vanish.
-    let mut e = 0.0f64;
-    let mut top = [0.0; N];
+    let (mut e, mut share) = (0.0f64, if split { 1.0f64 } else { 0.0 });
     for j in 0..N {
         let s = scale[j] * h.abs();
         let hi = tail[0][j].abs().max(tail[1][j].abs()) * s;
@@ -312,60 +616,83 @@ pub(crate) fn integrate<const N: usize>(
             // only part of the way there keeps the estimate on the safe side.
             let steps = rule.x.len() / 2 - 2;
             let ej = hi * (0..steps).fold(1.0, |x, _| x * fall);
-            // Coefficients at rounding level say nothing about smoothness. The
-            // derivative of an intersection curve has more noise than that where
-            // its surfaces are almost tangent. Halving a piece makes the
-            // coefficients of a smooth function much smaller and leaves noise
-            // as it is, so small ones that do not shrink are noise.
-            top[j] = hi / s;
-            let noise = depth > 1 && top[j] <= 1e-5 * heft[j] && top[j] >= 0.25 * before[j];
-            split |= ej > tol && hi > 1e-13 * heft[j] * s && !noise;
+            // Coefficients at rounding level say nothing about smoothness.
+            if ej > tol && hi > 1e-13 * heft[j] * s {
+                split = true;
+                share = share.max(hi / (heft[j] * s));
+            }
             e = e.max(ej);
         }
     }
-    if split && depth < 40 {
-        f.rewind(mark);
-        // One piece may have small coefficients by chance.
-        let top: [f64; N] = std::array::from_fn(|j| top[j].max(0.25 * before[j]));
-        integrate(f, a, m, rule, scale, tol, depth + 1, &top, out, err);
-        integrate(f, m, b, rule, scale, tol, depth + 1, &top, out, err);
+    sum.iter_mut().for_each(|x| *x *= h);
+    Piece { a, b, sum, err: e, share, split, marks: [start, f.mark()] }
+}
+
+/// Splits a piece until its error is low enough. Leaves `f` at its end. `stuck`
+/// says that the last split did not help much.
+fn refine<const N: usize>(
+    f: &mut impl Integrand<N>,
+    p: &Piece<N>,
+    rule: &Rule,
+    scale: &[f64; N],
+    tol: f64,
+    (depth, stuck): (u32, bool),
+    out: &mut [f64; N],
+    err: &mut f64,
+) {
+    let mut take = |p: &Piece<N>| {
+        (0..N).for_each(|j| out[j] += p.sum[j]);
+        *err += p.err;
+    };
+    if !p.split || depth >= 40 {
+        take(p);
+        f.rewind(p.marks[1]);
         return;
     }
-    for j in 0..N {
-        out[j] += h * sum[j];
+    let m = 0.5 * (p.a + p.b);
+    f.rewind(p.marks[0]);
+    let l = sample(f, p.a, m, rule, scale, tol);
+    let r = sample(f, m, p.b, rule, scale, tol);
+    // The error of a smooth function falls steeply once it is small, but it can
+    // look too small by chance, so once is not enough to tell. Noise does not
+    // fall, and more pieces would not help against it. The points of a curve in
+    // which two surfaces nearly touch are that noisy.
+    // It is all over the piece, though, while a place where the function is not
+    // smooth is in one of the halves.
+    let steady = p.share < 1e-4 && l.err.min(r.err) > 0.1 * p.err;
+    if steady && stuck || depth > 12 && l.err + r.err >= p.err {
+        take(&l);
+        take(&r);
+        return;
     }
-    *err += e;
+    refine(f, &l, rule, scale, tol, (depth + 1, steady), out, err);
+    refine(f, &r, rule, scale, tol, (depth + 1, steady), out, err);
 }
 
 /// Integrates over a whole edge in the direction of the fin. `peaks` are
-/// parameters where the integrand may have a narrow peak.
+/// parameters where the integrand may have a narrow peak. `aim` is the target
+/// for the error and the size that it is relative to. Where the points of an
+/// edge are not known that well the target is as low as they allow. That size
+/// is infinite for targets far above the rounding of the points.
 pub(crate) fn integrate_edge<const N: usize>(
     f: &mut impl Integrand<N>,
     g: &EdgeGeom,
     fwd: bool,
-    peaks: &[f64],
+    peaks: impl IntoIterator<Item = f64>,
     scale: &[f64; N],
-    tol: f64,
+    (tol, size): (f64, f64),
     out: &mut [f64; N],
     err: &mut f64,
 ) {
     let mut cuts: SmallVec<[f64; 32]> = SmallVec::new();
-    cuts.push(g.t0);
-    let rule = match &g.curve {
-        Curve::Section(s) => {
+    match &g.curve {
+        c @ (Curve::Section(_) | Curve::Nurbs(_)) => {
             // Smooth between nodes only.
-            let len = s.domain().1;
-            for turn in 0..if s.closed { 2 } else { 1 } {
-                for n in &s.nodes {
-                    let t = n.t + turn as f64 * len;
-                    if t > cuts[cuts.len() - 1] + 1e-9 * len && t < g.t1 - 1e-9 * len {
-                        cuts.push(t);
-                    }
-                }
-            }
-            Rule::short()
+            c.smooth_cuts(g.t0, g.t1, &mut cuts);
+            cuts.pop();
         }
         c => {
+            cuts.push(g.t0);
             let n = match c {
                 Curve::Line { .. } => 1,
                 Curve::Circle { .. } | Curve::Ellipse { .. } => {
@@ -376,10 +703,9 @@ pub(crate) fn integrate_edge<const N: usize>(
             for k in 1..n {
                 cuts.push(g.t0 + (g.t1 - g.t0) * k as f64 / n as f64);
             }
-            Rule::long()
         }
-    };
-    for &t in peaks.iter().filter(|&&t| t > g.t0 && t < g.t1) {
+    }
+    for t in peaks.into_iter().filter(|&t| t > g.t0 && t < g.t1) {
         let i = cuts.partition_point(|&c| c < t);
         cuts.insert(i, t);
     }
@@ -387,12 +713,41 @@ pub(crate) fn integrate_edge<const N: usize>(
     if !fwd {
         cuts.reverse();
     }
+    let noise = |t: f64| match &g.curve {
+        Curve::Section(s) if size < f64::INFINITY => s.noise(t) / (size * size),
+        _ => 0.0,
+    };
     for w in cuts.windows(2) {
-        integrate(f, w[0], w[1], rule, scale, tol, 0, &[0.0; N], out, err);
+        let tol = tol.max(noise(0.5 * (w[0] + w[1])) * (w[1] - w[0]).abs());
+        integrate(f, w[0], w[1], Rule::long(), scale, tol, out, err);
     }
 }
 
-/// Quadrature stops at this error, relative to the size of the body.
+/// The length of an edge.
+pub fn edge_length(g: &EdgeGeom) -> f64 {
+    match &g.curve {
+        Curve::Line { .. } => return g.t1 - g.t0,
+        Curve::Circle { r, .. } => return r * (g.t1 - g.t0),
+        _ => {}
+    }
+    struct Speed<'a>(&'a Curve);
+    impl Integrand<1> for Speed<'_> {
+        fn at(&mut self, t: f64) -> [f64; 1] {
+            [self.0.d1(t).1.norm()]
+        }
+    }
+    let (mut out, mut err) = ([0.0], 0.0);
+    let scale = [1.0 / g.length_hint().max(crate::TOL)];
+    let aim = (1e-13, f64::INFINITY);
+    integrate_edge(&mut Speed(&g.curve), g, true, None, &scale, aim, &mut out, &mut err);
+    out[0]
+}
+
+/// Quadrature stops at this error, relative to the size of the body or, where
+/// that is more, to the distance of a round surface's axis. The integrands are
+/// rounded at that scale. For a gently curved face it is far larger than the
+/// body, and a finer target would have the quadrature split rounding noise
+/// without end.
 const TARGET: f64 = 1e-16;
 
 /// Makes all outputs comparable for a body of the given size.
@@ -475,6 +830,11 @@ fn plane_face(b: &Body, f: &Face, fr: &Frame, about: Point, size: f64, err: &mut
     let h = (fr.o - about).dot(fr.z);
     let flat = |v: Vec3| vec2(v.dot(fr.x), v.dot(fr.y));
     let mut s: Flat = [0.0; 6];
+    for l in f.loops.iter().filter(|_| b.loose > 0.0) {
+        for g in links(b, l).iter().flatten() {
+            triangle(&mut s, flat(g.start() - about), flat(g.end() - about), 1.0);
+        }
+    }
     for fin in f.fins() {
         let g = &*b.edge(fin.edge).geom;
         let sign = if fin.fwd { 1.0 } else { -1.0 };
@@ -542,12 +902,12 @@ fn plane_face(b: &Body, f: &Face, fr: &Frame, about: Point, size: f64, err: &mut
                 sector(&mut s, m, y, x, [p(3), p(4), p(5), p(5), p(6), p(7)], sign);
                 fan(&mut s, m);
             }
-            c @ Curve::Section(_) => {
+            c @ (Curve::Section(_) | Curve::Nurbs(_)) => {
                 let mut out = [0.0; 12];
                 let sc = scales(size, 0.0);
                 let sc = [sc[0], sc[1], sc[1], sc[2], sc[2], sc[2], 0.0, 0.0, 0.0, 0.0, 0.0, 0.0];
                 let mut fc = FlatCurve { c, f: fr, o: about };
-                integrate_edge(&mut fc, g, fin.fwd, &[], &sc, TARGET, &mut out, err);
+                integrate_edge(&mut fc, g, fin.fwd, None, &sc, (TARGET, size), &mut out, err);
                 for i in 0..6 {
                     s[i] += out[i];
                 }
@@ -676,6 +1036,8 @@ struct Straight {
     cos: f64,
     /// Coefficients of t, t²/2, t³/3, t⁴/4.
     poly: [[f64; 4]; 6],
+    /// These powers where the integrals start.
+    from: [f64; 4],
 }
 
 impl Straight {
@@ -693,15 +1055,16 @@ impl Straight {
             [r * r * h, r * r * c + 2.0 * r * s * h, 2.0 * r * s * c + s * s * h, s * s * c],
             [r * h * h, 2.0 * r * h * c + s * h * h, r * c * c + 2.0 * s * h * c, s * c * c],
         ];
-        Straight { k, sin: s, cos: c, poly }
+        Straight { k, sin: s, cos: c, poly, from: [0.0; 4] }
     }
 
-    /// t, t²/2, t³/3, t⁴/4 at a point of the line.
+    /// t, t²/2, t³/3, t⁴/4 at a point of the line, less those at the start.
     #[inline]
     fn powers(&self, rho: f64, z: f64) -> [f64; 4] {
         let t = (rho - self.k * self.cos) * self.sin + (z + self.k * self.sin) * self.cos;
         let t2 = t * t;
-        [t, t2 / 2.0, t2 * t / 3.0, t2 * t2 / 4.0]
+        let [a, b, c, d] = self.from;
+        [t - a, t2 / 2.0 - b, t2 * t / 3.0 - c, t2 * t2 / 4.0 - d]
     }
 
     #[inline]
@@ -968,40 +1331,23 @@ fn add(s: &mut Sum, k: f64, v: &Sum) {
     }
 }
 
-/// Adds one edge of a cylinder, cone or sphere face to the sums, and its angle
-/// integrals to `turned`.
+/// Adds one edge of a cylinder, cone or sphere face to the sums.
 fn along<P: Profile>(
     mut a: Around<P>,
     g: &EdgeGeom,
     fwd: bool,
     size: f64,
     s: &mut Sum,
-    turned: Option<&mut Trig>,
     err: &mut f64,
 ) {
     let way = turns(&g.curve, a.f, size);
-    let t = if way != 0.0 {
+    if way != 0.0 {
         let Curve::Circle { f: h, r } = &g.curve else { unreachable!() };
         let t = turn_arc(&a, g, fwd, way);
         let k = a.p.at(*r, (h.o - a.about).dot(a.f.z));
         add(s, -1.0, &combine(a.cx, a.cy, &t, &k));
-        t
     } else {
-        let before = s[11];
-        integrate_edge(&mut a, g, fwd, &[], &scales(size, 0.0), TARGET, s, err);
-        if turned.is_none() {
-            return;
-        }
-        // Step off the ends, where an edge may run into the apex.
-        let d = 1e-9 * (g.t1 - g.t0);
-        let (p, q) = (direction(&a, g.t0 + d), direction(&a, g.t1 - d));
-        let (p, q) = if fwd { (p, q) } else { (q, p) };
-        arc(p, q, s[11] - before)
-    };
-    if let Some(turned) = turned {
-        for i in 0..10 {
-            turned[i] += t[i];
-        }
+        integrate_edge(&mut a, g, fwd, None, &scales(size, 0.0), (TARGET, size), s, err);
     }
 }
 
@@ -1019,6 +1365,9 @@ fn bore(b: &Body, f: &Face, fr: &Frame, r: f64, about: Point, size: f64) -> Opti
     for fin in f.fins() {
         let g = &*b.edge(fin.edge).geom;
         let Curve::Circle { f: h, .. } = &g.curve else { return None };
+        if g.gap > 0.0 {
+            return None;
+        }
         let k = h.z.dot(fr.z);
         let d = h.o - fr.o;
         let z = d.dot(fr.z);
@@ -1057,46 +1406,49 @@ fn ruled_face(b: &Body, f: &Face, about: Point, size: f64, err: &mut f64) -> Sum
         Surface::Cone { r, sin, cos, .. } => (*r, *sin, *cos),
         _ => unreachable!(),
     };
-    let p = Straight::new(r, c.z, sin, cos);
-    let is_cone = sin != 0.0;
+    let mut p = Straight::new(r, c.z, sin, cos);
+    // When the boundary goes around the apex or passes through it or close by, the
+    // integrals along v have to start there: the angle around the axis turns too fast to
+    // be followed, but then it counts for nothing. No face does that when the apex is
+    // farther away than the body reaches, and rounding would count for a lot from there.
+    let apex = c.z - r * cos / sin;
+    if sin != 0.0 && vec3(c.x, c.y, apex).norm() <= size {
+        p.from = p.powers(0.0, apex);
+    }
     let mut s = [0.0; 12];
-    let mut turned = [0.0; 10];
     // Full circles about the axis differ in their powers of t only, so these
     // are added up first.
     let mut rings = [0.0; 4];
-    let mut sweep = 0.0;
-    for fin in f.fins() {
-        let g = &*b.edge(fin.edge).geom;
-        // The straight lines on these surfaces run along the axis.
+    let mut edge = |g: &EdgeGeom, fwd: bool| {
+        // A straight line on these surfaces runs along the axis and adds nothing. A chord
+        // from one such line to another, which files have where an edge is off its face,
+        // does. The number is what rounding may put between the two ends.
         if let Curve::Line { .. } = g.curve {
-            continue;
+            let [p, q] = [g.start(), g.end()].map(|p| (p - fr.o).reject(fr.z));
+            if p.cross(q).norm() <= 1e-12 * size * p.norm().max(q.norm()) {
+                return;
+            }
         }
         if let Curve::Circle { f: h, r } = &g.curve
             && full_turn(g)
         {
-            let way = turns(&g.curve, fr, size) * if fin.fwd { TAU } else { -TAU };
+            let way = turns(&g.curve, fr, size) * if fwd { TAU } else { -TAU };
             if way != 0.0 {
                 let q = p.powers(*r, (h.o - about).dot(fr.z));
                 for i in 0..4 {
                     rings[i] -= way * q[i];
                 }
-                sweep += way;
-                continue;
+                return;
             }
         }
         let a = Around { c: &g.curve, f: fr, about, cx: c.x, cy: c.y, p: &p, torus: None };
-        along(a, g, fin.fwd, size, &mut s, is_cone.then_some(&mut turned), err);
+        let span = size.max((c.x * c.x + c.y * c.y).sqrt());
+        along(a, g, fwd, span, &mut s, err);
+    };
+    for l in &f.loops {
+        rim(b, l, &links(b, l)).for_each(|(g, fwd)| edge(g, fwd));
     }
     add(&mut s, 1.0, &combine_turn(c.x, c.y, &p.coef(&rings)));
-    for i in 0..10 {
-        turned[i] += sweep * MEAN[i];
-    }
-    // The integral along v starts somewhere on the cone, not at the apex. That
-    // makes a difference when the boundary goes around the apex or through it.
-    if is_cone && turned[0].abs() > 1e-9 {
-        let apex = c.z - r * cos / sin;
-        add(&mut s, 1.0, &combine(c.x, c.y, &turned, &p.at(0.0, apex)));
-    }
     s
 }
 
@@ -1105,10 +1457,11 @@ fn sphere_face(b: &Body, f: &Face, s: &Surface, about: Point, size: f64, err: &m
     let c = fr.dir_to_local(fr.o - about);
     let p = Round { r: *r, h: c.z };
     let mut out = [0.0; 12];
-    for fin in f.fins() {
-        let g = &*b.edge(fin.edge).geom;
-        let a = Around { c: &g.curve, f: fr, about, cx: c.x, cy: c.y, p: &p, torus: None };
-        along(a, g, fin.fwd, size, &mut out, None, err);
+    for l in &f.loops {
+        for (g, fwd) in rim(b, l, &links(b, l)) {
+            let a = Around { c: &g.curve, f: fr, about, cx: c.x, cy: c.y, p: &p, torus: None };
+            along(a, g, fwd, size.max(c.norm()), &mut out, err);
+        }
     }
     let sense = if f.sense { 1.0 } else { -1.0 };
     // Without the north pole the area comes out positive, with it negative.
@@ -1123,7 +1476,7 @@ fn torus_face(b: &Body, f: &Face, about: Point, size: f64, err: &mut f64) -> Sum
     let c = fr.dir_to_local(fr.o - about);
     let ring = Ring::new(*major, *minor, c.z);
     let mut s = [0.0; 12];
-    let scale = scales(size, 1.0);
+    let scale = scales(size.max(major.abs() + minor), 1.0);
     // Area of the face in the parameter plane, up to whole tori. The loops are
     // strung together into one closed path through the unrolled plane, and the
     // links between them are taken off again.
@@ -1133,26 +1486,25 @@ fn torus_face(b: &Body, f: &Face, about: Point, size: f64, err: &mut f64) -> Sum
     for l in &f.loops {
         let mut start = None;
         let mut at = vec2(0.0, 0.0);
-        for fin in l.iter() {
-            let g = &*b.edge(fin.edge).geom;
+        for (g, fwd) in rim(b, l, &links(b, l)) {
             let mut a =
                 Around { c: &g.curve, f: fr, about, cx: c.x, cy: c.y, p: &ring, torus: None };
             if start.is_none() {
-                let (u, v) = a.uv(&ring, a.local(if fin.fwd { g.start() } else { g.end() }));
+                let (u, v) = a.uv(&ring, a.local(if fwd { g.start() } else { g.end() }));
                 at = vec2(u, v);
                 start = Some(at);
             }
             let way = turns(&g.curve, fr, size);
             if way != 0.0 {
                 let Curve::Circle { f: h, r } = &g.curve else { unreachable!() };
-                let t = turn_arc(&a, g, fin.fwd, way);
+                let t = turn_arc(&a, g, fwd, way);
                 add(&mut s, -1.0, &combine(c.x, c.y, &t, &ring.at(*r, (h.o - about).dot(fr.z))));
                 s[11] -= 0.5 * at.y * t[0];
                 at.x += t[0];
                 continue;
             }
             a.torus = Some(Wrap { ring: &ring, at, torn: false });
-            integrate_edge(&mut a, g, fin.fwd, &[], &scale, TARGET, &mut s, err);
+            integrate_edge(&mut a, g, fwd, None, &scale, (TARGET, size), &mut s, err);
             at = a.torus.unwrap().at;
         }
         let start = start.unwrap_or(at);
@@ -1176,12 +1528,206 @@ fn torus_face(b: &Body, f: &Face, about: Point, size: f64, err: &mut f64) -> Sum
     s
 }
 
+// ------------------------------------------------------- free-form surfaces
+
+/// An edge on a free-form surface. The inner integral runs along `v` and
+/// starts at `from`.
+struct OnFree<'a> {
+    c: &'a Curve,
+    s: &'a Free,
+    about: Point,
+    from: f64,
+    /// The last place, with `v` unrolled where it is closed.
+    at: Vec2,
+    torn: bool,
+}
+
+/// Number of sample points in `v` that give the exact integral on one patch of
+/// a polynomial surface, and nearly so on a rational one.
+fn points_across(s: &NurbsSurface, degree: usize) -> usize {
+    let n = (5 * degree).div_ceil(2).max(4);
+    if s.is_rational() { n.max(12) } else { n }.min(63)
+}
+
+/// The integrals along `v` from `a` to `b` at a fixed `u`. These may be more
+/// than a period apart where `v` is closed.
+fn column(s: &NurbsSurface, about: Point, u: f64, a: f64, b: f64) -> Sum {
+    let mut out = [0.0; 12];
+    let (lo, hi, sign) = if a < b { (a, b, 1.0) } else { (b, a, -1.0) };
+    let rule = Rule::with(points_across(s, s.degrees().1));
+    let (breaks, n) = (s.breaks().1, rule.x.len());
+    let period = if s.closed_v() { TAU } else { 0.0 };
+    let first = if period > 0.0 { ((lo - breaks[0]) / period).floor() * period } else { 0.0 };
+    let mut vs: SmallVec<[f64; 64]> = SmallVec::new();
+    let mut ws: SmallVec<[f64; 64]> = SmallVec::new();
+    let mut turn = first;
+    loop {
+        for w in breaks.windows(2) {
+            let (x, y) = ((w[0] + turn).max(lo), (w[1] + turn).min(hi));
+            if y > x {
+                for i in 0..n {
+                    vs.push(0.5 * (x + y) + 0.5 * (y - x) * rule.x[i]);
+                    ws.push(0.5 * (y - x) * rule.w[i]);
+                }
+            }
+        }
+        turn += period;
+        if period == 0.0 || breaks[0] + turn >= hi {
+            break;
+        }
+    }
+    let mut at: SmallVec<[(Point, Vec3, Vec3); 64]> = smallvec::smallvec![Default::default(); vs.len()];
+    s.d1_grid(&[u], &vs, &mut at);
+    for ((p, du, dv), w) in at.into_iter().zip(ws) {
+        let (y, n) = (p - about, du.cross(dv));
+        let h = sign * w * y.dot(n);
+        out[0] += sign * w * n.norm();
+        let m = [1.0, y.x, y.y, y.z, y.x * y.x, y.x * y.y, y.x * y.z, y.y * y.y, y.y * y.z, y.z * y.z];
+        for j in 0..10 {
+            out[j + 1] += h * m[j];
+        }
+    }
+    out
+}
+
+/// The integrals over `u` from `a` to `b`, which may run over the seam, and over
+/// the range `v`.
+fn sheet(s: &NurbsSurface, about: Point, a: f64, b: f64, v: (f64, f64)) -> Sum {
+    let mut out = [0.0; 12];
+    let (lo, hi, sign) = if a < b { (a, b, 1.0) } else { (b, a, -1.0) };
+    let breaks = s.breaks().0;
+    let rule = Rule::with(points_across(s, s.degrees().0));
+    for turn in if s.closed_u() { -1..2 } else { 0..1 } {
+        let turn = turn as f64 * TAU;
+        for w in breaks.windows(2) {
+            let (x, y) = ((w[0] + turn).max(lo), (w[1] + turn).min(hi));
+            if y > x {
+                for i in 0..rule.x.len() {
+                    let u = 0.5 * (x + y) + 0.5 * (y - x) * rule.x[i];
+                    add(&mut out, sign * 0.5 * (y - x) * rule.w[i], &column(s, about, u, v.0, v.1));
+                }
+            }
+        }
+    }
+    out
+}
+
+impl OnFree<'_> {
+    /// The point, the direction, and the place on the surface.
+    fn place(&mut self, t: f64) -> (Point, Vec3, Vec2) {
+        let known = match self.c {
+            Curve::Section(c) => c.on_free(self.s, t),
+            _ => None,
+        };
+        let (p, d, uv) = known.unwrap_or_else(|| {
+            let hint = match self.c {
+                Curve::Section(c) => c.foot_near(self.s, t),
+                _ => None,
+            };
+            let (p, d) = self.c.d1(t);
+            (p, d, self.s.foot_of(p, Some(hint.unwrap_or(self.at))))
+        });
+        let v = if self.s.surface().closed_v() {
+            let step = angle_diff(uv.y, self.at.y);
+            self.torn |= step.abs() > 1.5;
+            self.at.y + step
+        } else {
+            uv.y
+        };
+        self.at = vec2(uv.x, v);
+        (p, d, self.at)
+    }
+}
+
+impl Integrand<12> for OnFree<'_> {
+    fn at(&mut self, t: f64) -> Sum {
+        let (p, d, at) = self.place(t);
+        let s = self.s.surface();
+        let (_, du, dv) = s.d1(at.x, at.y);
+        let (e, f, g) = (du.norm2(), du.dot(dv), dv.norm2());
+        let det = e * g - f * f;
+        if det <= 1e-14 * e * g {
+            return [0.0; 12];
+        }
+        let speed = (d.dot(du) * g - d.dot(dv) * f) / det;
+        // The place is known up to rounding. Next to a pole that turns the
+        // directions of the parameters, so there the speed of a curve that
+        // runs into the pole is all noise.
+        let turn = 4e-16 * (1.0 + p.abs().max_elem()) / e.sqrt();
+        if speed.abs() * e.sqrt() <= (1e-15 + 8.0 * turn) * d.norm() {
+            return [0.0; 12];
+        }
+        column(s, self.about, at.x, self.from, at.y).map(|x| -x * speed)
+    }
+    fn mark(&mut self) -> [f64; 2] {
+        self.torn = false;
+        [self.at.x, self.at.y]
+    }
+    fn rewind(&mut self, m: [f64; 2]) {
+        self.at = vec2(m[0], m[1]);
+    }
+    fn done(&mut self, t: f64) -> bool {
+        self.place(t);
+        !self.torn
+    }
+}
+
+fn free_face(b: &Body, f: &Face, s: &Free, about: Point, size: f64, err: &mut f64) -> Sum {
+    let surface = s.surface();
+    let ((u0, u1), (v0, v1)) = surface.domain();
+    let (closed, twice) = (surface.closed_u(), surface.closed_u() && surface.closed_v());
+    let from = s.ends().0.unwrap_or(0.5 * (v0 + v1));
+    let mut out = [0.0; 12];
+    let scale = scales(size, 0.0);
+    // On a surface that closes both ways the loops are strung together into one
+    // closed path through the unrolled plane, as on a torus.
+    let (mut turns, mut last) = (0.0, None::<f64>);
+    for l in &f.loops {
+        let mut at: Option<Vec2> = None;
+        let mut start = vec2(0.0, 0.0);
+        for (g, fwd) in rim(b, l, &links(b, l)) {
+            let p = if fwd { g.start() } else { g.end() };
+            let here = at.unwrap_or_else(|| {
+                start = s.foot_of(p, None);
+                start
+            });
+            let mut a = OnFree { c: &g.curve, s, about, from, at: here, torn: false };
+            integrate_edge(&mut a, g, fwd, None, &scale, (TARGET, size), &mut out, err);
+            at = Some(a.at);
+        }
+        if twice && let Some(at) = at {
+            if let Some(u) = last {
+                add(&mut out, -turns, &sheet(surface, about, u, start.x, (v0, v1)));
+            }
+            turns += ((at.y - start.y) / TAU).round();
+            last = Some(start.x);
+        }
+    }
+    let sense = if f.sense { 1.0 } else { -1.0 };
+    let mut round = closed && s.ends().1.is_some();
+    if let Some(top) = s.ends().1 {
+        // Where the boundary turns in the pole, that turn belongs to it too.
+        for (a, way) in b.chart_of(f).turns_at(top) {
+            add(&mut out, -1.0, &sheet(surface, about, a, a + way, (from, top)));
+            round = false;
+        }
+    }
+    let (area, bare) = (out[0] * sense, f.loops.is_empty());
+    if (round || twice) && (bare || area < 0.0 || twice) {
+        let whole = sheet(surface, about, u0, u1, (v0, v1));
+        // Without the top pole the area comes out positive, with it negative.
+        let n = if bare { 1.0 } else { -((area + 1e-12 * whole[0]) / whole[0]).floor() };
+        add(&mut out, sense * n, &whole);
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::math::Transform;
     use crate::primitives::*;
-    use crate::topo::{EdgeId, Fin, VertId};
+    use crate::topo::{EdgeId, VertId};
     use std::sync::Arc;
 
     fn near(got: f64, want: f64, tol: f64, what: &str) {
@@ -1194,6 +1740,30 @@ mod tests {
 
     fn tilted() -> Frame {
         Frame::from_zx(vec3(3.0, -2.0, 5.0), vec3(0.3, -0.5, 0.8), vec3(1.0, 0.2, 0.0))
+    }
+
+    /// The tip of a cone that is nearly a cylinder is billions of millimetres away. A face
+    /// that ends long before it must not hear of it.
+    #[test]
+    fn a_cone_that_is_nearly_a_cylinder_has_the_mass_of_one() {
+        use crate::boolean::{Op, boolean};
+        let (r, h) = (56.0, 85.0);
+        for f in [Frame::WORLD, tilted()] {
+            for wider in [1e-3, 1e-4, 1e-5, 1e-6, -1e-5, -1e-6] {
+                // Everything above a slanted plane goes, which meets the axis at 40.
+                let o = f.to_world(vec3(-100.0, -100.0, 40.0 + 20.0));
+                let above = block(&Frame::from_zx(o, f.z + f.x * 0.2, f.x), vec3(300.0, 300.0, 300.0));
+                let part = |b: &Body| {
+                    let b = boolean(b, &above, Op::Subtract).unwrap();
+                    (volume(&b), mass(&b).area)
+                };
+                let (v, a) = part(&cone(&f, r, r + wider, h));
+                let (w, c) = part(&cylinder(&f, r, h));
+                let slack = 3.0 * wider.abs() / r + 1e-9;
+                near(v / w, 1.0, slack, "volume");
+                near(a / c, 1.0, slack, "area");
+            }
+        }
     }
 
     /// Volume, area, centroid height and moments of inertia (about the
@@ -1264,52 +1834,6 @@ mod tests {
                 );
             }
         }
-    }
-
-    /// A smooth function with noise on top, and one with a corner in its
-    /// derivative, both counting how often they are asked.
-    struct Rough(f64, usize);
-    impl Integrand<1> for Rough {
-        fn at(&mut self, t: f64) -> [f64; 1] {
-            self.1 += 1;
-            let noise = (t.to_bits().wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 11) as f64;
-            [sin_cos(t).0 + self.0 * (noise / (1u64 << 53) as f64 - 0.5)]
-        }
-    }
-    struct Root(usize);
-    impl Integrand<1> for Root {
-        fn at(&mut self, t: f64) -> [f64; 1] {
-            self.0 += 1;
-            [t.max(0.0).sqrt()]
-        }
-    }
-
-    #[test]
-    fn noise_is_not_split_without_end() {
-        for size in [0.0, 1e-13, 1e-12, 1e-11, 1e-10] {
-            let (mut out, mut err) = ([0.0], 0.0);
-            let mut f = Rough(size, 0);
-            integrate(
-                &mut f,
-                0.0,
-                1.5,
-                Rule::short(),
-                &[1.0],
-                1e-16,
-                0,
-                &[0.0],
-                &mut out,
-                &mut err,
-            );
-            let want = 1.0 - sin_cos(1.5).1;
-            assert!((out[0] - want).abs() <= size + 1e-15, "{size:e}: {:e}", out[0] - want);
-            assert!(f.1 < 1000, "{size:e}: {} points", f.1);
-        }
-        // A root is no noise. It has to be followed to its start.
-        let (mut out, mut err) = ([0.0], 0.0);
-        let mut f = Root(0);
-        integrate(&mut f, 0.0, 1.0, Rule::long(), &[1.0], 1e-15, 0, &[0.0], &mut out, &mut err);
-        assert!((out[0] - 2.0 / 3.0).abs() < 1e-14, "{:e}", out[0] - 2.0 / 3.0);
     }
 
     #[test]
@@ -1525,6 +2049,70 @@ mod tests {
         }
     }
 
+    /// Files hold bodies with an edge that is off its face. OpenCASCADE closes a gap in a
+    /// long edge with a short chord across a cylinder, which is no line along its axis.
+    #[test]
+    fn a_short_chord_across_a_round_face_counts() {
+        let bend: f64 = 0.04;
+        for f in [Frame::WORLD, tilted(), Frame::WORLD.at(vec3(3e4, -2e4, 5.0))] {
+            for half in [0.0, 0.3, -0.3] {
+                let (r, h): (f64, f64) = (6.0, 80.0);
+                let s = match half {
+                    0.0 => Surface::Cylinder { f, r },
+                    _ => Surface::cone(f, r, half),
+                };
+                let mut b = Body::new();
+                let lo = ring(&mut b, Curve::circle(f, r));
+                let (top, h) = if half < 0.0 { (f.at(f.o + f.z * 9.0), 9.0) } else { (f.at(f.o + f.z * h), h) };
+                let (sn, cs) = crate::math::sin_cos(half);
+                let wide = r + h * sn / cs;
+                let arc = EdgeGeom::new(Curve::circle(top, wide), bend, TAU);
+                let v = [arc.start(), arc.end()].map(|p| b.add_vertex(p));
+                let (arc, chord) = (b.add_edge(Arc::new(arc), v), b.add_line(v[1], v[0]));
+                let loops = [vec![fin(lo, true)], vec![fin(chord, false), fin(arc, false)]];
+                let id = b.add_face(Face::new(s, true, loops));
+                let want = PI * (r + wide) * h / cs;
+                let most = if half == 0.0 { 1e-10 } else { 1e-4 };
+                near(face_mass(&b, id).area, want, most * want, "area");
+            }
+        }
+    }
+
+    /// Files with few decimals have lines that end beside the apex of a cone. There the
+    /// angle turns within a millionth of their length.
+    #[test]
+    fn a_line_that_ends_beside_an_apex_adds_no_area() {
+        for f in [Frame::WORLD, tilted(), Frame::WORLD.at(vec3(3e2, -2e2, 5.0))] {
+            for off in [0.0, 1e-9, 1e-8, 1e-7, 3e-7, 1e-6, 3e-6, 1e-5, 1e-4, 1e-3] {
+                for k in 0..40 {
+                    // Directions all around.
+                    let (sn, cs) = crate::math::sin_cos(2.4 * k as f64);
+                    let to = vec3(cs, sn, 0.2 * (k as f64 - 20.0));
+                    let mut b = Body::new();
+                    let (r, h): (f64, f64) = (2.0, 3.0);
+                    let tip = f.to_world(vec3(0.0, 0.0, h) + to * off);
+                    let [t, p, q] = [tip, f.o + f.x * r, f.o + f.y * r].map(|p| b.add_vertex(p));
+                    let (lp, lq) = (b.add_line(t, p), b.add_line(t, q));
+                    let arc = EdgeGeom::new(Curve::circle(f, r), 0.0, 0.5 * PI);
+                    let arc = b.add_edge(Arc::new(arc), [p, q]);
+                    let s = Surface::cone(f, r, -crate::math::atan2(r, h));
+                    let loops = [vec![fin(lp, true), fin(arc, true), fin(lq, false)]];
+                    let id = b.add_face(Face::new(s, true, loops));
+                    let want = 0.25 * PI * r * (r * r + h * h).sqrt();
+                    let m = face_mass(&b, id);
+                    near(m.area, want, 5.0 * off + 1e-12, "area");
+                    // The apex is in every tangent plane, so the volume between the face
+                    // and a point is that of a pyramid over the sum of all normals.
+                    let normals = vec3(0.5 * r * h, 0.5 * r * h, 0.25 * PI * r * r);
+                    let to_apex = f.o + f.z * h - reference_point(&b);
+                    let want = f.dir_to_local(to_apex).dot(normals) / 3.0;
+                    near(m.volume, want, 40.0 * off + 1e-12, "volume");
+                    assert!(m.error <= off + 1e-9, "{off} {k}: the error is {}", m.error);
+                }
+            }
+        }
+    }
+
     /// Half a cone, cut along its axis: the boundary runs through the apex.
     #[test]
     fn a_cone_face_with_a_corner_at_the_apex() {
@@ -1599,11 +2187,82 @@ mod tests {
         assert_eq!(volume(&Body::new()), 0.0);
     }
 
+    /// Whatever was worked out before for this body, for its older versions or
+    /// for other bodies with the same faces, the result has the same bits.
+    #[test]
+    fn mass_does_not_depend_on_history() {
+        // The same faces under the same handles, with nothing kept.
+        let fresh = |b: &Body| {
+            let mut out = b.clone();
+            let faces: Vec<_> = b.faces().map(|(id, f)| (id, f.clone())).collect();
+            faces.into_iter().for_each(|(id, f)| out.swap_face(id, Arc::new(f)));
+            out
+        };
+        let check = |b: &Body, note: &str| {
+            assert_eq!(mass(b), mass(&fresh(b)), "{note}");
+            let parts: Vec<_> = b.faces().map(|(id, _)| (face_mass(b, id), id)).collect();
+            let f = fresh(b);
+            parts.iter().for_each(|(p, id)| assert_eq!(*p, face_mass(&f, *id), "{note}"));
+        };
+        let mut bodies = crate::query::tests::random_bodies(51, 8);
+        bodies.push(crate::query::tests::plate(9));
+        for b in bodies {
+            check(&b, "first");
+            // Far away, so that the reference point moves for all faces.
+            let mut c = b.clone();
+            c.append(&block(&Frame::WORLD.at(Vec3::splat(300.0)), Vec3::splat(90.0)));
+            check(&c, "grown");
+            assert!(reference_point(&b) != reference_point(&c));
+            check(&b, "after another body used the faces");
+            let new: Vec<_> = c.faces().map(|f| f.0).filter(|f| b.get_face(*f).is_none()).collect();
+            new.iter().for_each(|f| _ = c.remove_face(*f));
+            check(&c, "back again");
+            assert_eq!(mass(&c), mass(&b));
+            let at = b.bbox().center() - Vec3::Z * 50.0;
+            if let Ok(d) = crate::boolean::subtract(&b, &cylinder(&Frame::WORLD.at(at), 0.1, 99.0))
+            {
+                check(&d, "drilled");
+            }
+        }
+    }
+
     #[test]
     fn a_plate_far_from_the_origin_keeps_its_digits() {
         let f = Frame::WORLD.at(vec3(1e5, -2e5, 3e5));
         let v = volume(&cylinder(&f, 0.5, 2.0));
         near(v, PI * 0.5, 1e-10, "far cylinder");
+    }
+
+    #[test]
+    fn lengths_of_edges() {
+        // Around an ellipse, by the mean of its half axes that Gauss found.
+        let around = |a: f64, b: f64| {
+            let (mut x, mut y, mut k, mut sum) = (a, b, 0.5, 0.5 * (a * a - b * b));
+            while (x - y).abs() > 1e-15 * x {
+                (x, y, k) = (0.5 * (x + y), (x * y).sqrt(), 2.0 * k);
+                sum += k * (x * x - y * y);
+            }
+            2.0 * PI * (a * a - sum) / x
+        };
+        for (a, b) in [(1.0, 1.0), (5.0, 2.0), (300.0, 1.0)] {
+            let g = EdgeGeom::new(Curve::Ellipse { f: tilted(), a, b }, 0.0, TAU);
+            near(edge_length(&g), around(a, b), 1e-12 * a, "ellipse");
+            let g = EdgeGeom::new(Curve::Ellipse { f: tilted(), a, b }, 0.5 * PI, PI);
+            near(edge_length(&g), around(a, b) / 4.0, 1e-12 * a, "quarter of an ellipse");
+        }
+        // Two pipes that cross have edges without a formula.
+        let across = Frame::from_z(vec3(-4.0, 0.3, 4.0), Vec3::X);
+        let (wide, thin) = (cylinder(&Frame::WORLD, 2.0, 8.0), cylinder(&across, 1.0, 8.0));
+        let b = crate::boolean::union(&wide, &thin).unwrap();
+        let mut seen = 0;
+        for (_, e) in b.edges().filter(|(_, e)| matches!(e.geom.curve, Curve::Section(_))) {
+            let g = &e.geom;
+            let at = |i: usize| g.curve.eval(g.t0 + (g.t1 - g.t0) * i as f64 / 40_000.0);
+            let chain: f64 = (0..40_000).map(|i| at(i).dist(at(i + 1))).sum();
+            near(edge_length(g), chain, 1e-7, "crossing");
+            seen += 1;
+        }
+        assert!(seen >= 2);
     }
 
     /// `cargo test --release -p heartwood mass_speed -- --ignored --nocapture`

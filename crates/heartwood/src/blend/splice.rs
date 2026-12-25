@@ -2,7 +2,7 @@
 
 use super::collapse::Short;
 use super::corner::{Piece, Plan, turn};
-use super::star::{Spoke, Star, Walker, is_used};
+use super::star::{Spoke, Star, Walker};
 use super::strip::Strip;
 use super::{BlendError, Few, IdMap, Item, guard, overrun};
 use crate::TOL;
@@ -272,6 +272,10 @@ impl<'a> Job<'a> {
                     // Something round that only touches the edge here.
                     return Err(refuse);
                 }
+                let is_free = |f: &FaceId| body.face(*f).surface.free().is_some();
+                if star.faces.iter().chain(&star.gone_faces).any(is_free) {
+                    return Err(BlendError::Unsupported(edge));
+                }
                 for sp in &star.spokes {
                     if job.strip_of.contains_key(&sp.edge.0) {
                         *seen.entry(sp.edge.0).or_default() |= 1 << sp.end;
@@ -284,7 +288,7 @@ impl<'a> Job<'a> {
     }
 
     pub fn add_vert(&mut self, p: Point) -> VertId {
-        self.verts.push(Vertex { p, tol: 0.0 });
+        self.verts.push(Vertex { p, tol: 0.0, ends: 0 });
         VertId((self.body.verts.capacity() + self.verts.len() - 1) as u32)
     }
 
@@ -579,7 +583,7 @@ impl<'a> Job<'a> {
             out.verts.push(*v);
         }
         for e in &self.edges {
-            out.edges.push(e.clone());
+            out.add_edge(e.geom.clone(), e.v);
         }
         let first = body.faces.capacity() as u32;
         let mut skins = std::mem::take(&mut self.skins).into_iter();
@@ -593,7 +597,8 @@ impl<'a> Job<'a> {
                 let loops = d.loops.into_iter().map(|p| p.into_loop());
                 let face = Face::with_loops(surface, sense, loops);
                 for fin in face.fins() {
-                    out.add_use(fin, id);
+                    let is_there = out.add_use(fin, id);
+                    debug_assert!(is_there, "a new face has an edge that is gone");
                 }
                 out.faces.push(Arc::new(face));
                 out.index.add(id);
@@ -609,22 +614,22 @@ impl<'a> Job<'a> {
             }
             for p in &d.loops {
                 if let Part::New(l) = p {
-                    l.iter().filter(|x| is_new(x.edge)).for_each(|&x| out.add_use(x, d.face));
+                    for &x in l.iter().filter(|x| is_new(x.edge)) {
+                        let is_there = out.add_use(x, d.face);
+                        debug_assert!(is_there, "a face has a new edge that is gone");
+                    }
                 }
             }
             let loops = d.loops.into_iter().map(|p| p.into_loop());
             let face = Face::with_loops(old.surface.clone(), old.sense, loops).with_tag(old.tag);
-            out.swap_face(d.face, face);
+            out.swap_face(d.face, Arc::new(face));
         }
         for (&e, t) in &self.trims {
             let geom = self.trimmed(EdgeId(e)).expect("it is in the list");
             let edge = out.edges.get_mut(e).expect("a trimmed edge is in the body");
             edge.geom = Arc::new(geom);
-            for k in 0..2 {
-                if let Some((_, v)) = t[k] {
-                    edge.v[k] = v;
-                }
-            }
+            let v = [0, 1].map(|k| t[k].map_or(edge.v[k], |x| x.1));
+            out.set_ends(EdgeId(e), v);
         }
         // A face at the end of a strip can reach farther than before.
         let mut grown: Vec<FaceId> = self.inserts.iter().map(|x| x.0).collect();
@@ -648,9 +653,9 @@ impl<'a> Job<'a> {
             out.remove_edge(e);
         }
         for &v in &self.gone.verts {
-            if !is_used(&out, self.whole, v) {
-                out.remove_vertex(v);
-            }
+            // Parts of a body that only touch in a point can share a vertex there,
+            // and one of them may still need it.
+            out.remove_loose_vertex(v);
         }
         for &v in &self.spare_verts {
             out.remove_vertex(v);

@@ -307,6 +307,10 @@ pub fn check(job: &Job) -> Result<(), BlendError> {
     if let Some((edge, face)) = overshoot(&sheets, &zones) {
         return Err(BlendError::Blocked { edge: job.near(edge), face });
     }
+    let mut old = job.drafts.iter().filter_map(|d| body.get_face(d.face));
+    if old.any(|f| f.surface.free().is_some()) {
+        return Err(BlendError::Unsupported(job.strips[0].edge));
+    }
     let is_old = |e: EdgeId| job.made(e).is_none();
     let star_at: IdMap<u32> =
         job.stars.iter().enumerate().map(|(i, s)| (s.vert.0, i as u32)).collect();
@@ -352,12 +356,20 @@ pub fn check(job: &Job) -> Result<(), BlendError> {
             return Err(BlendError::Blocked { edge: z.edge, face });
         }
         let mut found: SmallVec<[FaceId; 16]> = SmallVec::new();
-        job.whole.index.visit(job.whole, |b| z.slab.overlaps(b), |f| found.push(f));
+        job.whole.index.overlapping(job.whole, &z.slab.bb, |f| {
+            if z.slab.overlaps(&job.whole.face_bbox(f)) {
+                found.push(f);
+            }
+        });
         found.sort_unstable();
         for &f in &found {
             let is_gone = job.gone.faces.contains_key(&f.0) || gone.contains_key(&f.0);
             if is_gone || body.get_face(f).is_none() {
                 continue;
+            }
+            // The tests below are made for the other kinds of surface.
+            if body.face(f).surface.free().is_some() {
+                return Err(BlendError::Unsupported(z.edge));
             }
             let own = near.get(&f.0).is_some_and(|l| l.binary_search(&(k as u32)).is_ok());
             // An end can run on over faces that do not reach the corner, such as

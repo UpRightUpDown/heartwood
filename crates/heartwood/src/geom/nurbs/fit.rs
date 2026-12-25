@@ -19,7 +19,9 @@ pub enum Spacing {
 /// How well a fitted shape matches its data.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct FitReport {
-    /// Largest distance between the shape and a data point.
+    /// Largest distance between the shape and a data point. Where a function was
+    /// approximated, these are the places at which the two were compared, and the
+    /// distance can be larger between them.
     pub max_error: f64,
     /// Root of the mean squared distance.
     pub rms_error: f64,
@@ -239,21 +241,74 @@ pub(super) fn interpolate_rows(
     }
     let p = degree.min(n - 1);
     let knots = averaged(params, p);
+    let row = |i: usize| {
+        let (first, b, _) = bsplines(&knots, p, params[i]);
+        (first, b)
+    };
+    solve(p, row, rows, width)?;
+    Ok((p, knots))
+}
+
+/// Finds the control points for `width` columns of conditions. Condition `i` is
+/// that the sum of the control points from `row(i).0` on, with the factors
+/// `row(i).1`, is the point `i` of `rows`, which are replaced by the answer.
+///
+/// With uneven parameters and a high degree the control points can be so far out
+/// that their digits do not reach down to the shape. So the conditions are
+/// checked, and a result that misses one is an error.
+fn solve(
+    p: usize,
+    row: impl Fn(usize) -> (usize, [f64; CAP]),
+    rows: &mut [Hom],
+    width: usize,
+) -> Result<(), NurbsError> {
+    let n = rows.len() / width;
+    let conditions: Vec<_> = (0..n).map(row).collect();
     let mut m = Banded::new(n, p);
-    for (i, &t) in params.iter().enumerate() {
-        let (first, b, _) = bsplines(&knots, p, t);
+    for (i, (first, b)) in conditions.iter().enumerate() {
         for j in 0..=p {
             m.add(i, first + j, b[j])?;
         }
     }
     m.factor()?;
+    let want = rows.to_vec();
     m.solve(rows, width);
-    Ok((p, knots))
+    let (mut error, mut lo, mut hi) = (0.0f64, [f64::INFINITY; 4], [f64::NEG_INFINITY; 4]);
+    for (k, want) in want.iter().enumerate() {
+        let (first, b) = &conditions[k / width];
+        // The factors of a point add up to one, those of a slope to zero. A slope
+        // has another unit, and nothing passes through it.
+        if b.iter().sum::<f64>() < 0.5 {
+            continue;
+        }
+        let mut have = [0.0; 4];
+        for j in 0..=p {
+            let c = &rows[(first + j) * width + k % width];
+            (0..4).for_each(|l| have[l] += b[j] * c[l]);
+        }
+        for l in 0..4 {
+            error = error.max((have[l] - want[l]).abs());
+            (lo[l], hi[l]) = (lo[l].min(want[l]), hi[l].max(want[l]));
+        }
+    }
+    // Relative to the size of the data, and no less than its rounding.
+    let size = (0..4).fold(0.0f64, |s, l| s.max(hi[l] - lo[l]));
+    let far = (0..4).fold(0.0f64, |s, l| s.max(hi[l].abs()).max(lo[l].abs()));
+    if error <= 1e-9 * size + 64.0 * f64::EPSILON * far {
+        Ok(())
+    } else if error.is_finite() {
+        Err(NurbsError::Tolerance { error })
+    } else {
+        Err(NurbsError::Singular)
+    }
 }
 
 impl NurbsCurve {
     /// The curve through all `points` in order. Its domain runs from zero to
     /// the length of the polygon through the points.
+    ///
+    /// With a degree above seven and very uneven distances the numbers may not
+    /// have the digits for such a curve. That is an error.
     ///
     /// `tangents` are optional directions at the two ends; their lengths do not
     /// matter. The degree is lowered when there are too few points for it.
@@ -321,16 +376,12 @@ impl NurbsCurve {
             return Err(NurbsError::Degree(p));
         }
         let knots = averaged(&at, p);
-        let mut m = Banded::new(n, p);
-        for i in 0..n {
+        let row = |i: usize| {
             let (first, b, d) = bsplines(&knots, p, at[i]);
             let slope = (i == 1 && slopes.0.is_some()) || (i == n - 2 && slopes.1.is_some());
-            for j in 0..=p {
-                m.add(i, first + j, if slope { d[j] } else { b[j] })?;
-            }
-        }
-        m.factor()?;
-        m.solve(&mut rhs, 1);
+            (first, if slope { d } else { b })
+        };
+        solve(p, row, &mut rhs, 1)?;
         Self::from_polynomial(p, knots, rhs)
     }
 
@@ -442,8 +493,11 @@ impl NurbsCurve {
         Ok((curve, report))
     }
 
-    /// A curve that stays within `tolerance` of the function `f` on `[t0, t1]`
-    /// at equal parameters, by interpolation at as many points as needed.
+    /// A curve through as many points of the function `f` on `[t0, t1]` as it
+    /// takes to come within `tolerance` of it at equal parameters.
+    ///
+    /// The tolerance is an aim and not a promise: the error is measured at three
+    /// places between neighbouring points, and can be larger elsewhere.
     pub fn approximate(
         f: impl Fn(f64) -> Point,
         (t0, t1): (f64, f64),
@@ -456,8 +510,10 @@ impl NurbsCurve {
         check_tolerance(tolerance)?;
         let mut ts = nodes((t0, t1), degree);
         let mut points: Vec<Point> = ts.iter().map(|&t| f(t)).collect();
+        let mut reached = f64::INFINITY;
         loop {
-            let curve = Self::interpolate_at(&ts, &points, degree, (None, None))?;
+            let curve = Self::interpolate_at(&ts, &points, degree, (None, None))
+                .map_err(|e| crowded(e, reached))?;
             let mut errors = Vec::with_capacity(3 * ts.len());
             let (mut more_t, mut more_p) = (vec![ts[0]], vec![points[0]]);
             for i in 1..ts.len() {
@@ -482,6 +538,7 @@ impl NurbsCurve {
             if report.max_error <= tolerance {
                 return Ok((curve, report));
             }
+            reached = report.max_error;
             if more_t.len() == ts.len() || more_t.len() > 8192 {
                 return Err(NurbsError::Tolerance {
                     error: report.max_error,
@@ -500,6 +557,15 @@ fn check_tolerance(tolerance: f64) -> Result<(), NurbsError> {
         Err(NurbsError::Tolerance {
             error: f64::INFINITY,
         })
+    }
+}
+
+/// Next to a jump of the function the points come so close together that no curve
+/// through them can be made. The error is then what was `reached` before.
+fn crowded(e: NurbsError, reached: f64) -> NurbsError {
+    match e {
+        NurbsError::Discontinuous { .. } => NurbsError::Tolerance { error: reached },
+        e => e,
     }
 }
 
@@ -630,10 +696,11 @@ impl NurbsSurface {
         Self::new(p, q, knots_u, knots_v, pts.iter().map(xyz).collect(), None)
     }
 
-    /// A surface that stays within `tolerance` of the function `f` at equal
-    /// parameters, by interpolation on a grid that is refined where the error
-    /// is too large. The error is measured in the middle of the grid cells and
-    /// of their edges.
+    /// A surface through a grid of points of the function `f`, which is refined
+    /// until the surface is within `tolerance` of it at equal parameters.
+    ///
+    /// The tolerance is an aim and not a promise: the error is measured in the
+    /// middle of the grid cells and of their edges, and can be larger elsewhere.
     pub fn approximate(
         f: impl Fn(f64, f64) -> Point,
         u: (f64, f64),
@@ -649,6 +716,7 @@ impl NurbsSurface {
         }
         check_tolerance(tolerance)?;
         let (mut us, mut vs) = (nodes(u, degree), nodes(v, degree));
+        let mut reached = f64::INFINITY;
         let middles = |ts: &[f64]| {
             ts.windows(2)
                 .map(|w| 0.5 * (w[0] + w[1]))
@@ -661,7 +729,8 @@ impl NurbsSurface {
                     .map(|(u, v)| f(u, v))
                     .collect()
             };
-            let s = Self::interpolate_grid_at(&us, &vs, &sample(&us, &vs), degree, degree)?;
+            let s = Self::interpolate_grid_at(&us, &vs, &sample(&us, &vs), degree, degree)
+                .map_err(|e| crowded(e, reached))?;
             let (mid_u, mid_v) = (middles(&us), middles(&vs));
             // Largest error per column and per row, and all errors.
             let check = |us: &[f64], vs: &[f64]| {
@@ -689,6 +758,7 @@ impl NurbsSurface {
             if report.max_error <= tolerance {
                 return Ok((s, report));
             }
+            reached = report.max_error;
             let over = |e: &[f64]| e.iter().any(|&e| e > tolerance);
             if !over(&bad_u) && !over(&bad_v) {
                 (bad_u, bad_v) = (cols, rows);
