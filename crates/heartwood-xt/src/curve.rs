@@ -183,8 +183,8 @@ fn chart(n: Node) -> Result<(Vec<Point>, bool)> {
     if let (b'T', Some(p)) = start {
         points.push(p);
     }
-    for p in list.chunks_exact(3) {
-        points.push(vec3(p[0], p[1], p[2]) * 1e3);
+    for &[x, y, z] in list.as_chunks().0 {
+        points.push(vec3(x, y, z) * 1e3);
     }
     if let (b'T', Some(p)) = end {
         points.push(p);

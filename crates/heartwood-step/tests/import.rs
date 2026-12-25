@@ -57,7 +57,7 @@ fn solids_have_the_faces_and_the_size_that_opencascade_measures() {
         let import = load(w[0]);
         let solids: usize = w[1].parse().unwrap();
         assert_eq!(import.bodies.len(), solids.max(1), "{line}");
-        let faces: usize = import.bodies.iter().map(Body::face_count).sum();
+        let faces: usize = import.bodies.iter().map(|b| b.face_count()).sum();
         assert_eq!(faces, w[2].parse::<usize>().unwrap(), "{line}");
         let n: Vec<f64> = w[4..].iter().map(|x| x.parse().unwrap()).collect();
         let bb = import
@@ -79,7 +79,7 @@ fn data_text(name: &str) -> Vec<u8> {
 #[test]
 fn seams_and_poles_are_gone() {
     for file in ["primitives", "primitives_pcurves"] {
-        let got: Vec<_> = load(file).bodies.iter().map(counts).collect();
+        let got: Vec<_> = load(file).bodies.iter().map(|b| counts(b)).collect();
         // Cylinder, frustum, cone up, cone down, sphere, torus.
         let want = [
             [3, 2, 0, 2],
@@ -128,7 +128,7 @@ fn an_imported_file_can_be_written_and_read_again() {
         "assembly",
     ] {
         let first = load(name);
-        let bodies: Vec<&Body> = first.bodies.iter().collect();
+        let bodies: Vec<&Body> = first.bodies.iter().map(|b| &**b).collect();
         let mut file = Vec::new();
         assert!(
             write(&bodies, &WriteOptions::default(), &mut file)
@@ -147,7 +147,7 @@ fn an_imported_file_can_be_written_and_read_again() {
 fn an_assembly_places_every_copy() {
     let import = load("assembly");
     assert_eq!(import.bodies.len(), 3);
-    let boxes: Vec<Aabb> = import.bodies.iter().map(tight_box).collect();
+    let boxes: Vec<Aabb> = import.bodies.iter().map(|b| tight_box(b)).collect();
     let at = |lo, hi| {
         boxes
             .iter()
@@ -169,7 +169,7 @@ fn one(text: &str) -> Body {
     let mut import = read(text.as_bytes()).unwrap();
     assert!(import.warnings.is_empty(), "{:?}", import.warnings);
     assert_eq!(import.bodies.len(), 1);
-    import.bodies.remove(0)
+    import.bodies.remove(0).body().clone()
 }
 
 const MM: &str = "(LENGTH_UNIT()NAMED_UNIT(*)SI_UNIT(.MILLI.,.METRE.))";
@@ -494,6 +494,80 @@ fn loops_that_run_the_wrong_way_are_turned() {
     }
 }
 
+/// Some systems write faces whose normal points the other way than their loops say, and
+/// closed edges that run against their curves. The solid comes back as it was or not at
+/// all, also with a warning.
+#[test]
+fn normals_and_rings_against_the_loops_never_give_a_wrong_solid() {
+    use heartwood::mass::volume;
+    let mut rng = Rng(612);
+    let mut bodies: Vec<(&str, Body)> = all().into_iter().map(|(n, b, _)| (n, b)).collect();
+    bodies.extend(common::free::parts());
+    bodies.extend(common::free::nurbs_parts());
+    let (mut normals, mut rings) = ([0, 0], [0, 0]);
+    for (name, b) in bodies {
+        let t = text(&b);
+        let lines: Vec<&str> = t.lines().collect();
+        let last = |l: &str| l.rsplit(",#").next().unwrap().split(',').next().unwrap().to_owned();
+        let on = |l: &str| {
+            let start = format!("#{}=", last(l));
+            lines.iter().find(|l| l.starts_with(&start)).unwrap().to_owned()
+        };
+        // The other side of a loop on a closed surface is a face as well.
+        let open = |f: &heartwood::topo::Face| !f.surface.is_closed();
+        let flat = |l: &str| ["=PLANE(", "=CYLINDRICAL", "=CONICAL"].iter().any(|k| on(l).contains(k));
+        let whole = b.faces().all(|f| open(f.1));
+        let faces: Vec<usize> = (0..lines.len())
+            .filter(|&i| lines[i].contains("=ADVANCED_FACE(") && (whole || flat(lines[i])))
+            .collect();
+        let closed = |l: &str| {
+            let mut ends = l.split(",#").skip(1);
+            l.contains("=EDGE_CURVE(") && ends.next() == ends.next()
+        };
+        let round: Vec<usize> = (0..lines.len()).filter(|&i| closed(lines[i])).collect();
+        let shells = b.shells();
+        let least = shells.iter().map(|s| s.iter().filter(|&&f| open(b.face(f))).count()).min();
+        let most = least.unwrap().saturating_sub(1) / 2;
+        let go = |wrong: &[usize], count: &mut [usize; 2], rounds: &str| {
+            let turn = |(i, l): (usize, &&str)| match l.strip_suffix(".T.);") {
+                _ if !wrong.contains(&i) => l.to_string(),
+                Some(head) => format!("{head}.F.);"),
+                None => l.replace(".F.);", ".T.);"),
+            };
+            let new: Vec<String> = lines.iter().enumerate().map(turn).collect();
+            let import = read(new.join("\n").as_bytes()).unwrap();
+            let got: f64 = import.bodies.iter().map(|b| volume(b)).sum();
+            let all = import.bodies.len() == shells.len() || import.warnings.len() == 1;
+            let same = (got - volume(&b)).abs() < 1e-7 * volume(&b);
+            count[same as usize] += 1;
+            // A seam that is turned over is no contradiction.
+            if same {
+                for b in &import.bodies {
+                    heartwood::audit::audit_body(b).unwrap_or_else(|e| panic!("{name}: {e}"));
+                }
+            } else {
+                let left = import.warnings.iter().any(|w| w.message.contains("was left out"));
+                assert!(all && left, "{name}: {rounds} {wrong:?} gives {got}, {:?}", import.warnings);
+            }
+        };
+        for k in 0..6 {
+            let mut some = faces.clone();
+            while some.len() > (1 + k % 4).min(most) {
+                some.swap_remove((rng.unit() * some.len() as f64) as usize);
+            }
+            if !some.is_empty() {
+                go(&some, &mut normals, "normals");
+            }
+        }
+        for &i in &round {
+            go(&[i], &mut rings, "ring");
+        }
+    }
+    // Left out and right. A proof has been found for each of them.
+    assert_eq!((normals[0], rings[0]), (0, 0), "{normals:?} {rings:?}");
+    assert!(normals[1] > 100 && rings[1] > 100, "{normals:?} {rings:?}");
+}
+
 /// The circles of this hole are written as two edges between vertices that lie 1e-6 mm
 /// beside each other at the same angle, so each of them looks like a whole turn.
 #[test]
@@ -665,7 +739,7 @@ fn faces_that_run_against_others_never_give_a_wrong_solid() {
 #[test]
 fn mirrored_parts_of_opencascade_have_a_positive_volume() {
     let import = read(&data("mirrored")).unwrap();
-    let got: Vec<f64> = import.bodies.iter().map(heartwood::mass::volume).collect();
+    let got: Vec<f64> = import.bodies.iter().map(|b| b.mass().volume).collect();
     // As OpenCASCADE measures them before it writes them, up to the sign.
     let want = [22.42920367, 23.93132741, 22.42920367, 33.51032164, 21.99114858, 966.48967836];
     assert_eq!(got.len(), want.len(), "{:?}", import.warnings);

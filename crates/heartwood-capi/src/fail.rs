@@ -4,6 +4,7 @@ use crate::types::*;
 use heartwood::boolean::BooleanError;
 use heartwood::relate::RelateError;
 use heartwood::sweep::{ProfileError, SweepError};
+use heartwood::view::DrawError;
 use heartwood_io::{MeshError, ReadError};
 use heartwood_step::StepError;
 use std::any::Any;
@@ -51,13 +52,14 @@ from! {
     StepError => HW_ERROR_STEP,
     std::io::Error => HW_ERROR_FILE,
     RelateError => HW_ERROR_RELATE,
+    DrawError => HW_ERROR_VIEW,
 }
 
 impl From<ReadError> for Fail {
     fn from(e: ReadError) -> Fail {
         let status = match e {
             ReadError::Io(_) => HW_ERROR_FILE,
-            ReadError::Step(_) => HW_ERROR_STEP,
+            ReadError::Step(_) | ReadError::Foreign(_) => HW_ERROR_STEP,
             ReadError::Parasolid(_) | ReadError::Native(_) => HW_ERROR_DAMAGED,
             ReadError::NoVersion { .. } => HW_ERROR_NOT_FOUND,
         };
@@ -102,7 +104,13 @@ pub extern "C" fn hw_last_error() -> *const c_char {
 /// panic.
 pub fn call(work: impl FnOnce() -> Answer) -> HwStatus {
     static HOOK: Once = Once::new();
-    HOOK.call_once(listen);
+    HOOK.call_once(|| {
+        listen();
+        #[cfg(all(unix, feature = "parallel"))]
+        crate::fork::listen();
+    });
+    #[cfg(all(unix, feature = "parallel"))]
+    crate::fork::settle();
     INSIDE.set(true);
     // Work sees bodies only through shared references, and what they cache is
     // written in one go, so a panic leaves nothing half done.

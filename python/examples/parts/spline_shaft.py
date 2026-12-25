@@ -6,7 +6,7 @@ import exact
 import heartwood as hw
 
 
-def part():
+def part() -> hw.Body:
     teeth = hw.block(23, 8, 80, at=(0, -4, 0)).round_pattern(8)
     splined = hw.cylinder(21, 80).union(teeth) & hw.cylinder(23, 80)
     return splined.union(hw.cylinder(18, 25, at=(0, 0, 80)), hw.cylinder(18, 15, at=(0, 0, -15)))

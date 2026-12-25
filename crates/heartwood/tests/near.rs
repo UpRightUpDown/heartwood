@@ -12,7 +12,7 @@ use heartwood::math::{Frame, Point, Transform, Vec3, vec::vec2, vec::vec3};
 use heartwood::primitives::*;
 use heartwood::query::{Side, contains};
 use heartwood::topo::{Body, check};
-use std::f64::consts::FRAC_PI_2;
+use std::f64::consts::{FRAC_PI_2, PI};
 
 const OPS: [Op; 3] = [Op::Union, Op::Subtract, Op::Intersect];
 
@@ -316,4 +316,35 @@ fn a_piece_that_is_put_back_leaves_no_trace() {
         assert_eq!(corners(&body), corners(&block));
         assert_eq!(body.face_count(), 6);
     }
+}
+
+/// A hole that reaches a wall within a tolerance can touch it at one end and cut it at
+/// the other. There the edge of the hole is a straight line for a thousandth of a
+/// millimetre, across the hole and not along it. The volume once left such lines out,
+/// and was off by 0.05.
+#[test]
+fn a_hole_that_just_reaches_a_wall_has_its_whole_volume() {
+    let mut rng = Rng::new(5);
+    let (mut cut, mut across) = (0, 0);
+    for k in 0..600 {
+        let mut d = || vec3(rng.unit() - 0.5, rng.unit() - 0.5, rng.unit() - 0.5);
+        let f = Frame::from_zx(d() * 200.0, d(), d());
+        let at = |x: f64, y: f64, z: f64| f.at(f.o + f.x * x + f.y * y + f.z * z);
+        let plate = block(&f, vec3(20.0, 20.0, 10.0));
+        let (tool, hole) = if k % 2 == 0 {
+            (cylinder(&at(5.0 - TOL, 9.0, -1.0), 5.0, 12.0), 250.0 * PI)
+        } else {
+            (cone(&at(5.0 - TOL, 9.0, 0.0), 3.0, 5.0, 10.0), 490.0 / 3.0 * PI)
+        };
+        let Ok(b) = subtract(&plate, &tool) else { continue };
+        cut += 1;
+        let line = |e: &heartwood::topo::Edge| {
+            let short = e.geom.start().dist(e.geom.end()) < 0.01;
+            short && matches!(e.geom.curve, heartwood::geom::Curve::Line { .. })
+        };
+        across += b.edges().any(|(_, e)| line(e)) as i32;
+        check(&b, TOL).unwrap();
+        assert!((volume(&b) - (4000.0 - hole)).abs() < 1e-5, "{k}: {}", volume(&b));
+    }
+    assert!(cut > 500 && across > 20, "{cut} cuts, {across} with a line across");
 }

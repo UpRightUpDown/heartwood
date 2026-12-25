@@ -8,7 +8,7 @@ import os, sys
 from pybench import Kernel, aside, run
 from common import FLAT, GREVILLE, KNOTS
 from OCP import collections as col
-from OCP.BOPAlgo import BOPAlgo_GlueEnum
+from OCP.BOPAlgo import BOPAlgo_GlueEnum, BOPAlgo_Tools
 from OCP.Bnd import Bnd_Box
 from OCP.BRep import BRep_Tool
 from OCP.BRepAlgoAPI import BRepAlgoAPI_Common, BRepAlgoAPI_Cut, BRepAlgoAPI_Fuse, BRepAlgoAPI_Section, BRepAlgoAPI_Splitter
@@ -32,7 +32,7 @@ from OCP.STEPControl import STEPControl_AsIs, STEPControl_Reader, STEPControl_Wr
 from OCP.TopAbs import TopAbs_ShapeEnum as TA, TopAbs_State as TS
 from OCP.TopExp import TopExp
 from OCP.TopLoc import TopLoc_Location
-from OCP.TopoDS import TopoDS
+from OCP.TopoDS import TopoDS, TopoDS_Compound
 from OCP.gp import gp_Ax2, gp_Ax3, gp_Dir, gp_Lin, gp_Pln, gp_Pnt, gp_Trsf, gp_Vec
 
 OPTIONS = set(filter(None, os.environ.get("BENCH_OPTIONS", "").split(",")))
@@ -175,8 +175,23 @@ class Occt(Kernel):
         return sum(self.distance(all_[i], all_[j]) < d for i, j in aside(near))
     def section(self, a, o, n):
         b = BRepAlgoAPI_Section(a, plane(o, n), False)
-        self.finish(b)
-        return None
+        return self.finish(b)
+    def section_area(self, out):
+        # It returns curves only. They divide the plane into faces, and each curve has the solid on one side.
+        wires, plane_ = TopoDS_Compound(), TopoDS_Compound()
+        if BOPAlgo_Tools.EdgesToWires_s(out, wires) or not BOPAlgo_Tools.WiresToFaces_s(wires, plane_): raise RuntimeError("the curves bound no face")
+        faces = subs(plane_, TA.TopAbs_FACE)
+        edges, beside = ShapeMap(), {}
+        TopExp.MapShapes_s(plane_, TA.TopAbs_EDGE, edges)
+        for i, f in enumerate(faces):
+            for e in subs(f, TA.TopAbs_EDGE): beside.setdefault(edges.FindIndex(e), []).append(i)
+        found, now, solid, area = set(), {i for fs in beside.values() if len(fs) == 1 for i in fs}, True, 0.0
+        while now:
+            for i in now if solid else ():
+                p = GProp_GProps(); BRepGProp.SurfaceProperties_s(faces[i], p, 1e-10); area += p.Mass()
+            found |= now
+            now, solid = {j for fs in beside.values() if now.intersection(fs) for j in fs} - found, not solid
+        return area
     def split(self, a, o, n):
         f = BRepBuilderAPI_MakeFace(plane(o, n), -1000., 1000., -1000., 1000.).Face()
         both = self.boolean(BRepAlgoAPI_Splitter, [a], [f])

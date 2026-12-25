@@ -1,6 +1,6 @@
 """Honeycomb core, 146 x 98 x 10, cells of 8 across flats and walls of 1."""
 
-from math import cos, pi, sin
+from math import pi
 
 import exact
 import heartwood as hw
@@ -11,11 +11,10 @@ CELLS = [
 ]
 
 
-def part():
+def part() -> hw.Body:
     plate = hw.Profile().rectangle((0, 0), (146, 98))
-    r = 8 / 3**0.5
-    for x, y in CELLS:
-        plate.polygon([(x + r * sin(i * pi / 3), y + r * cos(i * pi / 3)) for i in range(6)])
+    for cell in CELLS:
+        plate.regular_polygon(cell, 6, across_flats=8, tilt=pi / 2)
     return hw.extrude(plate, 10)
 
 

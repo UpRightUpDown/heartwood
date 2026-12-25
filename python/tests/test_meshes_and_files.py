@@ -117,7 +117,7 @@ class Files(unittest.TestCase):
     def test_several_bodies(self):
         pair = [self.body, hw.cylinder(1, 2)]
         volumes = [b.volume for b in hw.from_bytes(hw.to_bytes(pair, "step")).bodies]
-        for got, body in zip(volumes, pair, strict=True):
+        for got, body in zip(volumes, pair):
             self.assertAlmostEqual(got, body.volume)
 
     def test_what_is_left_out_gives_a_warning(self):

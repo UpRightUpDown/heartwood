@@ -1,7 +1,7 @@
 //! How bodies lie relative to each other, and what a plane cuts out of one.
 
 use crate::args::*;
-use crate::body::bodies;
+use crate::body::copies;
 use crate::fail::{Answer, Fail, call};
 use crate::measure::entity;
 use crate::mesh::options;
@@ -115,8 +115,8 @@ pub extern "C" fn hw_group(
 ) -> HwStatus {
     make(out, || {
         // SAFETY: the header asks for `count` bodies.
-        let list = bodies(unsafe { list.slice(count, "the array of bodies")? }, "body")?;
-        Ok(GroupObject { group: Group::new(list)?, last: Mutex::default() })
+        let list = copies(unsafe { list.slice(count, "the array of bodies")? }, "body")?;
+        Ok(GroupObject { group: Group::of_copies(list)?, last: Mutex::default() })
     })
 }
 
@@ -298,6 +298,7 @@ pub extern "C" fn hw_split(
         let ready = below.clear();
         above.clear()?;
         ready?;
+        below.apart(above)?;
         let body = body.get("the body")?;
         let (o, n) = axis(plane, "the plane")?;
         let parts = relate::split(&body, o, n)?;

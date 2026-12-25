@@ -1,0 +1,16 @@
+{
+  "name": "heartwood-bench-web",
+  "private": true,
+  "type": "module",
+  "description": "Heartwood and other solid modelling kernels in WebAssembly, on the same cases",
+  "scripts": { "bench": "node run.mjs" },
+  "dependencies": {
+    "@design-once/golf-js": "0.3.6",
+    "@jscad/modeling": "2.13.0",
+    "brepkit-wasm": "4.12.12",
+    "formcad": "0.40.0",
+    "manifold-3d": "4.0.0",
+    "occt-wasm": "5.28.0",
+    "opencascade.js": "2.0.0-beta.b5ff984"
+  }
+}

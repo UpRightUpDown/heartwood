@@ -5,17 +5,21 @@
 #![forbid(unsafe_code)]
 
 mod arguments;
+mod drawing;
 mod report;
 mod svg;
 
 use arguments::{Arguments, Opt};
-use heartwood::boolean::{intersect, subtract_all, union_all};
-use heartwood::math::Vec3;
+use heartwood::boolean::{Op, intersect, subtract_all, union_all};
+use heartwood::hole::{Head, Hole, HoleError};
+use heartwood::math::{Aabb, Frame, Vec3};
 use heartwood::mesh::MeshOptions;
 use heartwood::relate::{self, Clash, Distance, Group};
-use heartwood::{Body, audit, save, topo};
-use heartwood_io::{Contents, Format};
-use heartwood_step::{Assembly, MAX_FACES, Placed, Schema, Unit, WriteOptions};
+use heartwood::{Body, Placed, audit, save, topo};
+use heartwood_io::image::{View, image};
+use heartwood_io::{Contents, Format, effect};
+use heartwood_step::given::MAX_GAP;
+use heartwood_step::{Assembly, MAX_FACES, Place, Schema, Unit, WriteOptions};
 use report::{Amount, CHECK, Report, count, quoted, relation, section, short, within};
 use std::collections::HashMap;
 use std::fmt::Write as _;
@@ -74,7 +78,14 @@ const VERSION: Opt = Opt {
 const RESULT: Opt =
     Opt { names: &["--output", "-o"], value: "FILE", help: "where to write the result" };
 
+const FORCE: Opt = Opt {
+    names: &["--force"],
+    value: "",
+    help: "write the file also when a solid has a fault, or when nothing is left",
+};
+
 const OUTPUT: &[Opt] = &[
+    FORCE,
     Opt {
         names: &["--format"],
         value: "NAME",
@@ -134,7 +145,7 @@ const COMMANDS: &[Command] = &[
         form: "INPUT OUTPUT",
         help: "Writes a STEP file or a file of Heartwood (.hw) as another one of these, or as a\n\
                mesh. STEP files keep their names and their assembly. INPUT -o OUTPUT means\n\
-               the same.",
+               the same. A file with a faulty solid is not written, and the program ends with 1.",
         options: &[&[RESULT, VERSION], OUTPUT],
         run: convert,
     },
@@ -182,6 +193,14 @@ const COMMANDS: &[Command] = &[
         run: cut,
     },
     Command {
+        name: "draw",
+        form: "FILE DRAWING",
+        help: "Draws the solids of a file as visible and hidden lines, into an SVG or a DXF file.\n\
+               `heartwood part.step drawing.svg` means the same.",
+        options: &[drawing::OPTIONS, &[RESULT, VERSION]],
+        run: drawing::draw,
+    },
+    Command {
         name: "boolean",
         form: "OPERATION FILE FILE... -o OUTPUT",
         help: "Combines files. OPERATION is one of these:\n\
@@ -190,6 +209,63 @@ const COMMANDS: &[Command] = &[
                \x20 intersect  keeps what all files have in common",
         options: &[&[RESULT], OUTPUT],
         run: boolean,
+    },
+    Command {
+        name: "hole",
+        form: "FILE --at X,Y --diameter MM -o OUTPUT",
+        help: "Drills the same hole at one place or many into the solids of a file. A hole goes\n\
+               down from its place, or against --normal, and through everything there unless it\n\
+               has a depth.",
+        options: &[
+            &[
+                Opt {
+                    names: &["--at"],
+                    value: "X,Y,Z",
+                    help: "where the hole starts; X,Y is on the top. Put ; between several",
+                },
+                Opt { names: &["--diameter"], value: "MM", help: "the diameter of the hole" },
+                Opt {
+                    names: &["--depth"],
+                    value: "MM",
+                    help: "how deep it is; through by default",
+                },
+                Opt {
+                    names: &["--counterbore"],
+                    value: "MM,MM",
+                    help: "diameter and depth of the room for a cylindrical head",
+                },
+                Opt {
+                    names: &["--countersink"],
+                    value: "MM,DEGREES",
+                    help: "diameter and whole angle of the room for a flat head",
+                },
+                Opt {
+                    names: &["--normal"],
+                    value: "X,Y,Z",
+                    help: "what the drilled face looks to, 0,0,1 by default",
+                },
+                RESULT,
+                VERSION,
+            ],
+            OUTPUT,
+        ],
+        run: hole,
+    },
+    Command {
+        name: "image",
+        form: "FILE -o IMAGE.png",
+        help: "Draws the solids of a file as a PNG image.",
+        options: &[&[
+            RESULT,
+            Opt {
+                names: &["--from"],
+                value: "X,Y,Z",
+                help: "the direction to the eye, 1,-1.6,1.1 by default",
+            },
+            Opt { names: &["--size"], value: "W,H", help: "in pixels, 640,480 by default" },
+            VERSION,
+        ]],
+        run: draw,
     },
 ];
 
@@ -239,6 +315,12 @@ fn start(args: Vec<String>) -> Outcome {
             return print(concat!("heartwood ", env!("CARGO_PKG_VERSION"), "\n"));
         }
         _ => {}
+    }
+    // Two files say enough when the second one can only be a drawing.
+    let drawn = find(&first).is_err() && rest.first().is_some_and(|to| drawing::kind(to).is_some());
+    if drawn {
+        let all = std::iter::once(first).chain(rest);
+        return drawing::draw(&Arguments::parse(all, find("draw")?.options)?);
     }
     let command = find(&first)?;
     if rest.iter().take_while(|a| *a != "--").any(wants_help) {
@@ -291,7 +373,7 @@ fn print(text: &str) -> Outcome {
 struct Input {
     file: String,
     assembly: Assembly,
-    placed: Vec<Placed>,
+    placed: Vec<Place>,
     warnings: Vec<String>,
     /// Whether the file is all there and nothing about it was a guess.
     well: bool,
@@ -348,13 +430,13 @@ impl Input {
     }
 
     /// Each solid in its first place, with the number of its places.
-    fn solids(&self) -> Vec<(Placed, usize)> {
-        let mut out: Vec<(Placed, usize)> = Vec::new();
+    fn solids(&self) -> Vec<(Place, usize)> {
+        let mut out: Vec<(Place, usize)> = Vec::new();
         let mut at = vec![None; self.assembly.solids.len()];
         for p in &self.placed {
             match at[p.solid] {
                 Some(i) => {
-                    let first: &mut (Placed, usize) = &mut out[i];
+                    let first: &mut (Place, usize) = &mut out[i];
                     first.1 += 1;
                 }
                 None => {
@@ -366,33 +448,66 @@ impl Input {
         out
     }
 
-    /// Something to call the solid with number `i` of `n`.
-    fn title(&self, p: &Placed, i: usize, n: usize) -> String {
-        match (self.assembly.name(p), n) {
-            ("", 1) => "solid".into(),
-            ("", _) => format!("solid {}", i + 1),
-            (name, 1) => format!("solid {name:?}"),
-            (name, _) => format!("solid {} {name:?}", i + 1),
-        }
+    /// Whether every solid passes the check. Says what is wrong with those that do not.
+    fn check(&self) -> bool {
+        sound(&self.file, &self.assembly, |p| self.tolerance(p))
     }
 
-    /// The tolerance that a solid is checked with, unless the user says another.
-    fn tolerance(&self, p: &Placed) -> f64 {
-        self.assembly.tolerance(p).max(CHECK)
+    /// Something to call the solid with number `i` of `n`.
+    fn title(&self, p: &Place, i: usize, n: usize) -> String {
+        title(&self.assembly, p, i, n)
+    }
+
+    /// The tolerance that a solid is checked with, unless the user says another. What is
+    /// off by more than the limit is no rounding, but a fault of the file.
+    fn tolerance(&self, p: &Place) -> f64 {
+        self.assembly.tolerance(p).clamp(CHECK, MAX_GAP)
     }
 }
 
-/// Every solid in every place, one after the other.
-fn bodies(a: &Assembly) -> Result<impl Iterator<Item = Body> + Clone + '_, Failure> {
+fn title(a: &Assembly, p: &Place, i: usize, n: usize) -> String {
+    match (a.name(p), n) {
+        ("", 1) => "solid".into(),
+        ("", _) => format!("solid {}", i + 1),
+        (name, 1) => format!("solid {name:?}"),
+        (name, _) => format!("solid {} {name:?}", i + 1),
+    }
+}
+
+/// Checks each solid in its first place, and prints its fault under the name of a file.
+fn sound(file: &str, a: &Assembly, tolerance: impl Fn(&Place) -> f64) -> bool {
     let placed = a.placed();
-    let faces: usize = placed.iter().map(|p| a.solids[p.solid].body.face_count()).sum();
+    let (mut seen, mut well) = (vec![false; a.solids.len()], true);
+    for (i, p) in placed.iter().enumerate() {
+        if std::mem::replace(&mut seen[p.solid], true) {
+            continue;
+        }
+        let (copy, tolerance) = (a.body(p), tolerance(p));
+        if let Err(e) = topo::check(&copy, tolerance) {
+            let name = title(a, p, i, placed.len());
+            eprintln!("{file}: {name} has a fault: {}", effect::fault(&copy, &e, tolerance));
+            well = false;
+        }
+    }
+    well
+}
+
+/// Every solid in every place, as copies that share the solids.
+fn copies(a: &Assembly) -> Vec<Placed> {
+    a.placed().iter().map(|p| a.body(p)).collect()
+}
+
+/// The same with their faces where they stand.
+fn bodies(a: &Assembly) -> Result<Vec<Body>, Failure> {
+    let copies = copies(a);
+    let faces: usize = copies.iter().map(|c| c.original().face_count()).sum();
     if faces > MAX_FACES {
         return Err(Failure::new(format!(
             "the placed solids have {faces} faces together, and {MAX_FACES} are the most that \
              can be here at once"
         )));
     }
-    Ok(placed.into_iter().map(|p| a.body(&p)))
+    Ok(copies.iter().map(|c| c.body().clone()).collect())
 }
 
 /// Where and how to write a result, taken from the options before any work.
@@ -403,6 +518,8 @@ struct Output {
     step: WriteOptions,
     /// The name that the user wants for the whole.
     name: Option<String>,
+    /// Whether to write what has a fault.
+    force: bool,
 }
 
 impl Output {
@@ -446,18 +563,28 @@ impl Output {
         };
         let step = WriteOptions { schema, unit, ..Default::default() };
         let name = args.text("--name").map(str::to_owned);
-        Ok(Output { file: file.to_owned(), format, mesh, step, name })
+        let force = args.has("--force");
+        Ok(Output { file: file.to_owned(), format, mesh, step, name, force })
     }
 
-    /// Writes the file. A failure leaves an old one alone.
-    fn write(&self, mut a: Assembly) -> Outcome {
+    /// Writes the file, unless a solid has a fault or there is none. A failure leaves an
+    /// old one alone. `tolerance` is what the solids are checked with.
+    fn write(&self, mut a: Assembly, tolerance: impl Fn(&Assembly, &Place) -> f64) -> Outcome {
+        let some = a.placed().iter().any(|p| !a.solids[p.solid].body.is_empty());
+        if !some {
+            eprintln!("{}: there is no solid to write", self.file);
+        }
+        if !(sound(&self.file, &a, |p| tolerance(&a, p)) && some || self.force) {
+            eprintln!("{}: not written. --force writes it anyway", self.file);
+            return Ok(false);
+        }
         let about = |e: &dyn std::fmt::Display| Failure::new(format!("{}: {e}", self.file));
         let placed = a.placed();
         let (mut notes, mut meshes) = (Vec::new(), Vec::new());
         let what = if !self.format.is_mesh() {
             count(placed.iter().map(|p| a.solids[p.solid].body.face_count()).sum(), "face")
         } else {
-            meshes = heartwood_io::mesh_all(bodies(&a)?, &self.mesh).map_err(|e| about(&e))?;
+            meshes = heartwood_io::mesh_all(&copies(&a), &self.mesh).map_err(|e| about(&e))?;
             for m in meshes.iter().filter(|m| !m.bad_faces.is_empty()) {
                 let n = count(m.bad_faces.len(), "face");
                 notes.push(format!("triangles may overlap in {n}"));
@@ -467,7 +594,7 @@ impl Output {
         let mut native = Vec::new();
         if self.format == Format::Heartwood {
             // The places are gone, and every copy of a part is a body of its own.
-            let all: Vec<Body> = bodies(&a)?.collect();
+            let all = bodies(&a)?;
             native = heartwood_io::native(all.iter().zip(placed.iter().map(|p| a.name(p))));
         }
         let mut step = self.step.clone();
@@ -525,11 +652,12 @@ fn info(args: &Arguments) -> Outcome {
         let input = Input::read(file, version)?;
         well &= input.well;
         let solids = input.solids();
-        let report = |(p, places): &(Placed, usize)| {
+        let report = |(p, places): &(Place, usize)| {
             let (a, tolerance) = (&input.assembly, tolerance.unwrap_or(input.tolerance(p)));
             Report::new(a.name(p), &a.body(p), *places, tolerance, density)
         };
         let reports: Vec<Report> = solids.iter().map(report).collect();
+        well &= reports.iter().all(Report::is_valid);
         let mut total = Amount::default();
         let first: HashMap<usize, usize> =
             solids.iter().enumerate().map(|(i, s)| (s.0.solid, i)).collect();
@@ -581,7 +709,7 @@ fn check(args: &Arguments) -> Outcome {
         for (i, (p, _)) in solids.iter().enumerate() {
             let body = &input.assembly.body(p);
             let tolerance = tolerance.unwrap_or(input.tolerance(p));
-            let mut fault = topo::check(body, tolerance).err().map(|e| e.to_string());
+            let mut fault = report::fault(body, tolerance);
             // Broken topology would only confuse the audit, and it takes forever where
             // rounding is worse than its tolerance.
             let audited = !args.has("--quick") && heartwood_io::reach_warning(body).is_none();
@@ -608,7 +736,8 @@ fn convert(args: &Arguments) -> Outcome {
     };
     let output = Output::new(to, args)?;
     let input = Input::read_some(from, args.version()?)?;
-    Ok(output.write(input.assembly)? & input.well)
+    let well = input.well;
+    Ok(output.write(input.assembly, |a, p| a.tolerance(p).max(CHECK))? & well)
 }
 
 fn versions(args: &Arguments) -> Outcome {
@@ -644,15 +773,15 @@ fn versions(args: &Arguments) -> Outcome {
 }
 
 /// The solids of some files in all their places, and what to call each of them.
-fn gather(files: &[String], well: &mut bool) -> Result<(Vec<Body>, Vec<String>), Failure> {
+fn gather(files: &[String], well: &mut bool) -> Result<(Vec<Placed>, Vec<String>), Failure> {
     let (mut all, mut names) = (Vec::new(), Vec::new());
     for file in files {
         let input = Input::read_some(file, None)?;
-        *well &= input.well;
+        *well &= input.check() & input.well;
         let n = input.placed.len();
         let title = |(i, p)| format!("{file}: {}", input.title(p, i, n));
         names.extend(input.placed.iter().enumerate().map(title));
-        all.extend(bodies(&input.assembly)?);
+        all.extend(copies(&input.assembly));
     }
     Ok((all, names))
 }
@@ -668,7 +797,7 @@ fn distance(args: &Arguments) -> Outcome {
     let mut well = true;
     let (first, first_names) = gather(std::slice::from_ref(a), &mut well)?;
     let (second, second_names) = gather(std::slice::from_ref(b), &mut well)?;
-    let group = Group::new(first).map_err(refused)?;
+    let group = Group::of_copies(first).map_err(refused)?;
     // Of several with no distance, one that overlaps says more than one that touches.
     let rank = |d: &Distance| (d.dist, d.clash != Clash::Overlap);
     let mut best: Option<(usize, usize, Distance)> = None;
@@ -691,7 +820,7 @@ fn clash(args: &Arguments) -> Outcome {
     let (all, names) = gather(some_files(args)?, &mut well)?;
     let n = all.len();
     let found =
-        Group::new(all).and_then(|g| g.clashes(clearance.unwrap_or(0.0))).map_err(refused)?;
+        Group::of_copies(all).and_then(|g| g.clashes(clearance.unwrap_or(0.0))).map_err(refused)?;
     let mut text = String::new();
     let mut kinds = [0; 3];
     for c in &found.pairs {
@@ -724,7 +853,8 @@ fn cut(args: &Arguments) -> Outcome {
     let [file] = &args.files[..] else { return Err(Failure::usage("section needs one file")) };
     let (at, normal) = (args.vector("--at")?, args.vector("--normal")?.unwrap_or(Vec3::Z));
     let input = Input::read_some(file, args.version()?)?;
-    let all: Vec<Body> = bodies(&input.assembly)?.collect();
+    let well = input.check() & input.well;
+    let all = bodies(&input.assembly)?;
     let whole = all.iter().fold(heartwood::math::Aabb::EMPTY, |b, x| b.union(x.bbox()));
     let at = at.unwrap_or(whole.center());
     let sections = all.iter().map(|b| relate::section(b, at, normal));
@@ -747,7 +877,7 @@ fn cut(args: &Arguments) -> Outcome {
         heartwood_io::save(Path::new(to), |out| out.write_all(picture.as_bytes()))
             .map_err(|e| about(&e))?;
     }
-    Ok(input.well)
+    Ok(well)
 }
 
 fn boolean(args: &Arguments) -> Outcome {
@@ -767,9 +897,9 @@ fn boolean(args: &Arguments) -> Outcome {
     let (mut well, mut tolerance) = (true, CHECK);
     let mut read = |file: &String| -> Result<(Input, Vec<Body>), Failure> {
         let input = Input::read_some(file, None)?;
-        well &= input.well;
+        well &= input.check() & input.well;
         tolerance = input.placed.iter().map(|p| input.tolerance(p)).fold(tolerance, f64::max);
-        let bodies = bodies(&input.assembly)?.collect();
+        let bodies = bodies(&input.assembly)?;
         Ok((input, bodies))
     };
     let (input, first) = read(first)?;
@@ -777,18 +907,23 @@ fn boolean(args: &Arguments) -> Outcome {
     let refused = |e: heartwood::boolean::BooleanError| {
         Failure::new(format!("{operation}: the kernel refused: {e}"))
     };
+    let mut notes = Vec::new();
     let result = match &operation[..] {
         "union" => vec![union_all(&[first, others.concat()].concat()).map_err(refused)?],
         "subtract" => {
             let tools = others.concat();
             let cut = first.iter().map(|b| subtract_all(b, &tools));
-            cut.collect::<Result<_, _>>().map_err(refused)?
+            let cut: Vec<Body> = cut.collect::<Result<_, _>>().map_err(refused)?;
+            notes.extend(remark(&first, &tools, &cut, "tool"));
+            cut
         }
         _ => {
             let mut out = union_all(&first).map_err(refused)?;
             for other in others {
                 let other = union_all(&other).map_err(refused)?;
-                out = intersect(&out, &other).map_err(refused)?;
+                let new = intersect(&out, &other).map_err(refused)?;
+                notes.extend(effect::remark(&out, &[other], Op::Intersect, &new, "file"));
+                out = new;
             }
             vec![out]
         }
@@ -797,21 +932,124 @@ fn boolean(args: &Arguments) -> Outcome {
     let name = |p| Some(input.assembly.name(p)).filter(|n| !n.is_empty()).unwrap_or("Part");
     let names = input.placed.iter().map(name);
     let result: Vec<(&str, Body)> = names.zip(result).filter(|r| !r.1.is_empty()).collect();
-    if result.is_empty() {
-        eprintln!("{operation}: nothing is left");
-    }
-    for (_, b) in &result {
-        if let Err(e) = topo::check(b, tolerance) {
-            eprintln!("{operation}: the result has a fault: {e}");
-            well = false;
-        }
+    for note in notes {
+        eprintln!("{operation}: {note}");
     }
     let volume: f64 = result.iter().map(|r| heartwood::mass::volume(&r.1)).sum();
-    eprintln!("{operation}: volume {} mm3", short(volume));
+    if !result.is_empty() {
+        eprintln!("{operation}: volume {} mm3", short(volume));
+    }
     let whole = match &input.assembly.roots[..] {
         &[root] => &input.assembly.parts[root].name,
         _ => &output.step.name,
     };
     let result = Assembly::of(whole, result.iter().map(|(name, b)| (*name, b)));
-    Ok(output.write(result)? & well)
+    Ok(output.write(result, |_, _| tolerance)? & well)
+}
+
+/// Says when tools cut nothing from any solid, or when nothing is left of all of them. With
+/// several solids it is usual that a tool misses some.
+fn remark(before: &[Body], tools: &[Body], after: &[Body], what: &str) -> Option<String> {
+    let said =
+        before.iter().zip(after).map(|(a, r)| effect::remark(a, tools, Op::Subtract, r, what));
+    let said: Vec<Option<String>> = said.collect();
+    match &said[..] {
+        [one] => one.clone(),
+        all => {
+            let same = |a: &Body, b: &Body| b.shared_chunks(a) == a.shared_chunks(a);
+            let idle = before.iter().zip(after).all(|(a, b)| !b.is_empty() && same(a, b));
+            if after.iter().all(Body::is_empty) {
+                Some(format!("nothing is left of the {} solids", all.len()))
+            } else {
+                idle.then(|| format!("no {what} cut anything from the {} solids", all.len()))
+            }
+        }
+    }
+}
+
+fn hole(args: &Arguments) -> Outcome {
+    let [file] = &args.files[..] else { return Err(Failure::usage("hole needs one file")) };
+    let output =
+        args.text("--output").ok_or_else(|| Failure::usage("say where to write with -o FILE"))?;
+    let output = Output::new(output, args)?;
+    let radius =
+        args.number("--diameter")?.ok_or_else(|| Failure::usage("--diameter is missing"))?;
+    let head = match (args.numbers("--counterbore", 2)?, args.numbers("--countersink", 1)?) {
+        (Some(_), Some(_)) => {
+            return Err(Failure::usage("a hole has a counterbore or a countersink, and not both"));
+        }
+        (Some(c), None) => Some(Head::Counterbore { radius: 0.5 * c[0], depth: c[1] }),
+        (None, Some(c)) => {
+            let angle = c.get(1).map_or(90.0, |a| *a);
+            if angle >= 180.0 {
+                let text =
+                    format!("the angle of a countersink is {angle} degrees, but must be below 180");
+                return Err(Failure::usage(text));
+            }
+            let angle = angle.to_radians();
+            Some(Head::Countersink { radius: 0.5 * c[0], angle })
+        }
+        (None, None) => None,
+    };
+    let form = Hole { radius: 0.5 * radius, depth: args.number("--depth")?, head };
+    let normal = args.vector("--normal")?.unwrap_or(Vec3::Z);
+    let normal = normal.try_unit().ok_or_else(|| Failure::usage("--normal has no direction"))?;
+
+    let input = Input::read_some(file, args.version()?)?;
+    let well = input.check() & input.well;
+    let all = bodies(&input.assembly)?;
+    let top = all.iter().fold(Aabb::EMPTY, |b, x| b.union(x.bbox())).max.z;
+    let mut places = Vec::new();
+    for p in args.points("--at")?.ok_or_else(|| Failure::usage("--at is missing"))? {
+        let p = Vec3 { z: p.2.unwrap_or(top), x: p.0, y: p.1 };
+        places.push(Frame::from_z(p, normal));
+    }
+    let refused = |e: HoleError| Failure::new(format!("hole: {e}"));
+    let (mut cut, mut tools) = (Vec::with_capacity(all.len()), Vec::new());
+    for b in &all {
+        tools = form.tools(b, &places).map_err(refused)?;
+        cut.push(subtract_all(b, &tools).map_err(|e| refused(e.into()))?);
+    }
+    if let Some(note) = remark(&all, &tools, &cut, "hole") {
+        eprintln!("hole: {note}");
+    }
+    let name = |p| Some(input.assembly.name(p)).filter(|n| !n.is_empty()).unwrap_or("Part");
+    let names = input.placed.iter().map(name);
+    let cut: Vec<(&str, Body)> = names.zip(cut).filter(|r| !r.1.is_empty()).collect();
+    let whole = match &input.assembly.roots[..] {
+        &[root] => &input.assembly.parts[root].name,
+        _ => &output.step.name,
+    };
+    let tolerance = input.placed.iter().map(|p| input.tolerance(p)).fold(CHECK, f64::max);
+    let result = Assembly::of(whole, cut.iter().map(|(name, b)| (*name, b)));
+    Ok(output.write(result, |_, _| tolerance)? & well)
+}
+
+fn draw(args: &Arguments) -> Outcome {
+    let [file] = &args.files[..] else { return Err(Failure::usage("image needs one file")) };
+    let to =
+        args.text("--output").ok_or_else(|| Failure::usage("say where to write with -o FILE"))?;
+    let mut view = View::default();
+    if let Some(size) = args.numbers("--size", 2)? {
+        (view.width, view.height) = (size[0] as u32, size[1] as u32);
+    }
+    if let Some(from) = args.vector("--from")? {
+        view.from = from;
+        if from.cross(view.up).norm() <= 1e-9 * from.norm() {
+            view.up = Vec3::Y;
+        }
+    }
+    let input = Input::read_some(file, args.version()?)?;
+    let about = |e: &dyn std::fmt::Display| Failure::new(format!("{to}: {e}"));
+    let data = image(&copies(&input.assembly), &view).map_err(|e| about(&e))?;
+    let data = data.ok_or_else(|| {
+        let most = heartwood_io::image::LARGEST;
+        Failure::usage(format!("--from needs a direction, and --size from 1 to {most} pixels"))
+    })?;
+    let done = match to {
+        "-" => io::stdout().lock().write_all(&data),
+        to => heartwood_io::save(Path::new(to), |out| out.write_all(&data)),
+    };
+    done.map_err(|e| about(&e))?;
+    Ok(input.well)
 }

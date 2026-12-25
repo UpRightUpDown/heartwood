@@ -9,7 +9,7 @@
 use super::body::EdgeGeom;
 use crate::bvh::{Bvh, Ray};
 use crate::geom::{Curve, Free, Surface};
-use crate::math::poly::{find_root, find_root_near};
+use crate::math::poly::{bernstein_roots, find_root, find_root_near};
 use crate::math::{Aabb, Frame, Point, Vec2, Vec3, angle_diff, vec::vec2};
 use smallvec::{SmallVec, smallvec};
 use std::cell::Cell;
@@ -63,9 +63,12 @@ pub struct LoopChart {
     fins: Fins,
     segs: Segs,
     pub bbox: Aabb,
+    /// The largest gap of an edge, or between two edges at a corner. That far the
+    /// boundary can leave the boxes of the edges.
+    gap: f64,
     /// Same loop with the roles of `u` and `v` exchanged, for a surface that
     /// closes in both directions.
-    swapped: Vec<Seg>,
+    swapped: Box<[Seg]>,
     frame: Frame,
 }
 
@@ -96,6 +99,8 @@ pub struct Chart {
     /// Whether the north pole of a sphere is inside.
     top: OnceLock<bool>,
     bbox: Aabb,
+    /// The largest gap of an edge or at a corner.
+    gap: f64,
     index: FinIndex,
 }
 
@@ -103,9 +108,10 @@ pub struct Chart {
 /// has been asked about often enough to pay for it.
 #[derive(Debug, Default)]
 struct FinIndex {
-    fins: usize,
+    fins: u32,
     asked: AtomicU32,
-    tree: OnceLock<(Bvh, Vec<FinRef>)>,
+    /// Few faces need one, so the others only have room for a pointer.
+    tree: OnceLock<Box<(Bvh, Vec<FinRef>)>>,
 }
 
 /// A fin and its pieces of boundary.
@@ -226,15 +232,27 @@ impl LoopChart {
         sense: bool,
         fins: impl IntoIterator<Item = (Arc<EdgeGeom>, bool)>,
     ) -> LoopChart {
-        let fins: Fins = fins.into_iter().collect();
-        let bbox = fins.iter().fold(Aabb::EMPTY, |b, f| b.union(f.0.bbox));
-        let segs = build(Coords { s: surface, swap: false }, sense, &fins);
-        let swapped = if (Coords { s: surface, swap: false }).b_periodic() {
-            build(Coords { s: surface, swap: true }, sense, &fins).into_vec()
-        } else {
-            Vec::new()
+        // Filled in where it stays, as it is large.
+        let mut l = LoopChart {
+            fins: fins.into_iter().collect(),
+            segs: Segs::new(),
+            bbox: Aabb::EMPTY,
+            gap: 0.0,
+            swapped: Box::default(),
+            frame: *surface.frame(),
         };
-        LoopChart { fins, segs, bbox, swapped, frame: *surface.frame() }
+        for (g, _) in &l.fins {
+            l.bbox = l.bbox.union(g.bbox);
+            l.gap = l.gap.max(g.gap);
+        }
+        let c = Coords { s: surface, swap: false };
+        l.gap = build(c, sense, &l.fins, l.gap, &mut l.segs);
+        if c.b_periodic() {
+            let mut segs = Segs::new();
+            l.gap = build(Coords { s: surface, swap: true }, sense, &l.fins, l.gap, &mut segs);
+            l.swapped = segs.into_boxed_slice();
+        }
+        l
     }
 
     fn segs(&self, swap: bool) -> &[Seg] {
@@ -303,16 +321,18 @@ impl LoopChart {
         }
     }
 
-    /// Fin and parameter of the boundary point within `tol` of `p`, if any.
-    fn touching(&self, p: Point, tol: f64) -> Option<(u32, f64)> {
-        if !self.bbox.grow(tol).contains(p) {
+    /// Fin and parameter of the boundary point within `tol` of `p`, if any. The
+    /// gap of an edge counts `wide` times on top of that.
+    fn touching(&self, p: Point, tol: f64, wide: f64) -> Option<(u32, f64)> {
+        let reach = tol + wide * self.gap;
+        if !self.bbox.grow(reach).contains(p) {
             return None;
         }
         let mut best: Option<(f64, u32, f64)> = None;
         for (i, (g, _)) in self.fins.iter().enumerate() {
-            if g.bbox.grow(tol).contains(p) {
+            if g.bbox.grow(reach).contains(p) {
                 let (t, d) = g.nearest(p);
-                if d <= tol && best.is_none_or(|b| d < b.0) {
+                if d <= tol + wide * g.gap && best.is_none_or(|b| d < b.0) {
                     best = Some((d, i as u32, t));
                 }
             }
@@ -377,12 +397,39 @@ fn on_circle(c: Coords, curve: &Curve, s: &Seg, a0: f64) -> Option<f64> {
     Some(m.dot(fr.y) + if lower { -h } else { h })
 }
 
-/// Cuts the fins of a loop into pieces that are monotone in `a`.
-fn build(c: Coords, sense: bool, fins: &[(Arc<EdgeGeom>, bool)]) -> Segs {
-    let mut segs = Segs::with_capacity(fins.len());
+/// Cuts the fins of a loop into pieces that are monotone in `a`. Returns the
+/// larger one of `gap` and the largest gap at a corner.
+fn build(
+    c: Coords,
+    sense: bool,
+    fins: &[(Arc<EdgeGeom>, bool)],
+    gap: f64,
+    segs: &mut Segs,
+) -> f64 {
+    let gap = Cell::new(gap);
+    segs.reserve_exact(fins.len());
     // Where all columns meet: at the low end, at the high end.
     let ends = ends(c);
-    let pole = |p: Point| ends.iter().flatten().any(|x| x.1.dist2(p) < 1e-14);
+    let some_end = ends.iter().any(Option::is_some);
+    let pole = |p: Point, gap: f64| {
+        let near = |q: Point| {
+            let r = 1e-7 + 3.0 * gap;
+            q.dist2(p) < r * r
+        };
+        some_end && ends.iter().flatten().any(|x| near(x.1))
+    };
+    // For a corner whose edges end at different points, away from any pole:
+    // whether it is where the first one ends. That does not depend on the
+    // direction, so the loops on both sides of the edges have the same corner.
+    let loose = |s: &Seg, r: &Seg| {
+        let (g, h) = (&fins[s.fin as usize].0, &fins[r.fin as usize].0);
+        let (p, q) = ends_at(g, s.t1, h, r.t0);
+        let apart = p.dist(q) > 1e-7 && !pole(p, g.gap.max(h.gap));
+        if apart {
+            gap.set(gap.get().max(p.dist(q)));
+        }
+        apart.then(|| (p.x, p.y, p.z) < (q.x, q.y, q.z))
+    };
     for (i, (g, fwd)) in fins.iter().enumerate() {
         let mut ts: SmallVec<[f64; 16]> = SmallVec::new();
         ts.push(g.t0);
@@ -431,26 +478,51 @@ fn build(c: Coords, sense: bool, fins: &[(Arc<EdgeGeom>, bool)]) -> Segs {
                 }
                 ts.clear();
                 ts.push(g.t0);
+                // Between two nodes a section curve is nearly a cubic, which may turn twice.
+                let cubic = matches!(g.curve, Curve::Section(_)) && c.s.free().is_none() && !c.swap;
+                let ends = Cell::new(None);
+                let rises = |t: f64| {
+                    if !cubic {
+                        return rises(t);
+                    }
+                    let (p, d) = g.curve.d1(t);
+                    ends.set(Some((p, d)));
+                    d.dot(c.a_dir(p))
+                };
                 let mut r0 = rises(cuts[0]);
                 let start = last.get();
+                let mut from = ends.get();
                 for w in cuts.windows(2) {
                     let r1 = rises(w[1]);
-                    if r0 * r1 < 0.0 {
-                        ts.push(match &g.curve {
-                            Curve::Section(s) if c.s.free().is_none() => {
-                                let rough = |t: f64| {
-                                    let (p, d) = s.rough(t);
-                                    d.dot(c.a_dir(p))
-                                };
-                                find_root_near(rough, rises, w[0], r0, w[1], r1)
-                            }
-                            _ => find_root(rises, w[0], r0, w[1], r1),
+                    let to = ends.get();
+                    let mut stops: SmallVec<[(f64, f64); 4]> = SmallVec::new();
+                    if let (Some(from), Some(to)) = (from, to) {
+                        between_turns(c, from, to, w[1] - w[0], |x| {
+                            let t = w[0] + (w[1] - w[0]) * x;
+                            stops.push((t, rises(t)));
                         });
                     }
-                    if w[1] < g.t1 {
-                        ts.push(w[1]);
+                    from = to;
+                    stops.push((w[1], r1));
+                    let mut t0 = w[0];
+                    for (t1, r1) in stops {
+                        if r0 * r1 < 0.0 {
+                            ts.push(match &g.curve {
+                                Curve::Section(s) if c.s.free().is_none() => {
+                                    let rough = |t: f64| {
+                                        let (p, d) = s.rough(t);
+                                        d.dot(c.a_dir(p))
+                                    };
+                                    find_root_near(rough, rises, t0, r0, t1, r1)
+                                }
+                                _ => find_root(rises, t0, r0, t1, r1),
+                            });
+                        }
+                        if t1 < g.t1 {
+                            ts.push(t1);
+                        }
+                        (t0, r0) = (t1, r1);
                     }
-                    r0 = r1;
                 }
                 last.set(start);
             }
@@ -464,8 +536,13 @@ fn build(c: Coords, sense: bool, fins: &[(Arc<EdgeGeom>, bool)]) -> Segs {
             let p = g.curve.eval(t);
             let (mut a, b) = c.on_curve(&g.curve, t, last.get());
             // The angle at an apex is that of the ruling that runs into it.
-            if pole(p) {
-                let k = if t - g.t0 < g.t1 - t { 1e-4 } else { -1e-4 };
+            if pole(p, g.gap) {
+                // Far enough away for an edge that misses the apex a little.
+                let k = match g.gap {
+                    0.0 => 1e-4,
+                    gap => (100.0 * gap / g.length_hint()).clamp(1e-4, 0.1),
+                };
+                let k = if t - g.t0 < g.t1 - t { k } else { -k };
                 a = c.at(g.curve.eval(t + k * (g.t1 - g.t0))).0;
                 if let Some(s) = c.s.free().filter(|_| !c.swap) {
                     a = into_pole(s, g.curve.d1(t).1 * k.signum(), a, b);
@@ -483,25 +560,69 @@ fn build(c: Coords, sense: bool, fins: &[(Arc<EdgeGeom>, bool)]) -> Segs {
                 next.1.0 = prev.1.0;
             }
             if t != prev.0 {
-                push_split(c, &mut segs, i as u32, prev, next, &at, 0);
+                push_split(c, segs, i as u32, prev, next, &at, 0);
             }
             prev = next;
         }
         // Make neighbours agree on the shared end point to the last bit.
         if from > 0 && from < segs.len() {
-            join(c, &mut segs, from - 1, from);
+            join(c, segs, from - 1, from, loose);
         }
     }
     if segs.len() > 1 {
         let l = segs.len() - 1;
-        join(c, &mut segs, l, 0);
+        join(c, segs, l, 0, loose);
     }
     for (end, sense) in ends.into_iter().zip([sense, !sense]) {
         if let Some(end) = end {
-            turn_at_apex(c, sense, end, fins, &mut segs);
+            turn_at_apex(c, sense, end, fins, segs);
         }
     }
-    segs
+    gap.get()
+}
+
+/// Calls `f` with a place between any two turning points of a cubic, from 0 to 1, since
+/// the signs at its ends do not show them. `p` and `q` are the points and directions at
+/// the ends, and `h` is the way between them. The turning points are the roots of a
+/// polynomial. For the angle around an axis that is `(p - o) x p' . z`, of degree 5.
+fn between_turns(c: Coords, p: (Point, Vec3), q: (Point, Vec3), h: f64, f: impl FnMut(f64)) {
+    let fr = c.s.frame();
+    let flat = |v: Vec3| vec2(v.dot(fr.x), v.dot(fr.y));
+    let (p0, p1) = (flat(p.0 - fr.o), flat(q.0 - fr.o));
+    let (d0, d1) = (flat(p.1) * (h / 3.0), flat(q.1) * (h / 3.0));
+    let q = [p0, p0 + d0, p1 - d1, p1];
+    let way = [d0, q[2] - q[1], d1];
+    // The coefficients in Bernstein form, from the products of those of both factors.
+    let x = |i: usize, j: usize| q[i].x * way[j].y - q[i].y * way[j].x;
+    let (round, flat);
+    let poly: &[f64] = if c.s.is_plane() {
+        flat = way.map(|e| e.x);
+        &flat
+    } else {
+        round = [
+            x(0, 0),
+            0.4 * x(0, 1) + 0.6 * x(1, 0),
+            0.1 * x(0, 2) + 0.6 * x(1, 1) + 0.3 * x(2, 0),
+            0.3 * x(1, 2) + 0.6 * x(2, 1) + 0.1 * x(3, 0),
+            0.6 * x(2, 2) + 0.4 * x(3, 1),
+            x(3, 2),
+        ];
+        &round
+    };
+    // Descartes: without two changes of sign there are no two roots.
+    let mut last = 0.0;
+    let mut changes = 0;
+    for &v in poly.iter().filter(|&&v| v != 0.0) {
+        changes += (v * last < 0.0) as u32;
+        last = v;
+    }
+    if changes < 2 {
+        return;
+    }
+    let mut roots: SmallVec<[f64; 5]> = SmallVec::new();
+    bernstein_roots(poly, &mut |x| roots.push(x));
+    roots.sort_unstable_by(f64::total_cmp);
+    roots.windows(2).map(|r| 0.5 * (r[0] + r[1])).for_each(f);
 }
 
 /// The column along which a curve with the direction `d` leaves a pole at the
@@ -560,8 +681,11 @@ fn turn_at_apex(
     while i < segs.len() {
         let j = (i + 1) % segs.len();
         let (s, r) = (segs[i], segs[j]);
-        let p = if s.fin == TURN { None } else { Some(fins[s.fin as usize].0.curve.eval(s.t1)) };
-        if n > 1 && r.fin != TURN && p.is_some_and(|p| p.dist2(apex) < 1e-14) && s.a1 != r.a0 {
+        let at_apex = s.fin != TURN && {
+            let g = &fins[s.fin as usize].0;
+            g.curve.eval(s.t1).dist(apex) < 1e-7 + 3.0 * g.gap
+        };
+        if n > 1 && r.fin != TURN && at_apex && s.a1 != r.a0 {
             let way = if sense { 1.0 } else { -1.0 };
             let d = (r.a0 - s.a1) * way;
             let d = if c.a_periodic() { d - (d / TAU).floor() * TAU } else { d };
@@ -621,16 +745,50 @@ fn push_split(
     segs.push(Seg { a0: p.1.0, a1: q.1.0, da, b0: p.1.1, b1: q.1.1, t0: p.0, t1: q.0, fin });
 }
 
-/// Gives segment `j` the end of segment `i` as its start, when they differ by
-/// rounding only. They differ by more where a loop passes through an apex. A
-/// segment at constant `a` stays that way, so then those after it move as well.
+/// The two points at a corner whose parameters differ by more than rounding.
+#[cold]
+fn ends_at(g: &EdgeGeom, t: f64, h: &EdgeGeom, u: f64) -> (Point, Point) {
+    (g.curve.eval(t), h.curve.eval(u))
+}
+
+/// Gives segment `j` the end of segment `i` as its start, to the last bit. A segment
+/// at constant `a` stays that way, so then those after it move as well.
 /// Otherwise a column in the gap would meet the loop an odd number of times.
-fn join(c: Coords, segs: &mut [Seg], i: usize, j: usize) {
+/// Where a loop passes through an apex the two are really apart. `loose` tells
+/// for a loose corner whether it is at the end of piece `i`. Otherwise that piece
+/// moves.
+#[inline]
+fn join(
+    c: Coords,
+    segs: &mut [Seg],
+    i: usize,
+    j: usize,
+    loose: impl Fn(&Seg, &Seg) -> Option<bool>,
+) {
     let (end, start) = (segs[i].a1, segs[j].a0);
-    if c.a_way(end, start).abs() >= 1e-3 * (1.0 + 1e-6 * start.abs()) {
+    if end.to_bits() == start.to_bits() {
+        return;
+    }
+    let (off, size) = (c.a_way(end, start).abs(), 1.0 + 1e-6 * start.abs());
+    let corner = if off > 1e-9 * size { loose(&segs[i], &segs[j]) } else { None };
+    if off >= 1e-3 * size && corner.is_none() {
         return;
     }
     let n = segs.len();
+    if corner == Some(false) {
+        for k in (i + 1..=i + n).rev().map(|k| k % n) {
+            if segs[k].a1 != end {
+                break;
+            }
+            let level = segs[k].a0 == end;
+            segs[k].a1 = start;
+            if !level {
+                break;
+            }
+            segs[k].a0 = start;
+        }
+        return;
+    }
     for k in (j..j + n).map(|k| k % n) {
         if segs[k].a0 != start {
             break;
@@ -648,9 +806,10 @@ impl Chart {
     /// A chart from loops that were laid out on this very surface.
     pub fn from_loops(surface: Surface, sense: bool, loops: LoopCharts) -> Chart {
         let bbox = loops.iter().fold(Aabb::EMPTY, |b, l| b.union(l.bbox));
-        let fins = loops.iter().map(|l| l.fins.len()).sum();
+        let gap = loops.iter().map(|l| l.gap).fold(0.0, f64::max);
+        let fins = loops.iter().map(|l| l.fins.len() as u32).sum();
         let index = FinIndex { fins, ..FinIndex::default() };
-        Chart { surface, sense, loops, top: OnceLock::new(), bbox, index }
+        Chart { surface, sense, loops, top: OnceLock::new(), bbox, gap, index }
     }
 
     /// The fin tree, for faces where it helps. Columns are straight lines on
@@ -671,7 +830,7 @@ impl Chart {
 
     fn make_tree(&self) -> &(Bvh, Vec<FinRef>) {
         self.index.tree.get_or_init(|| {
-            let n = self.index.fins;
+            let n = self.index.fins as usize;
             let (mut refs, mut items) = (Vec::with_capacity(n), Vec::with_capacity(n));
             for (lp, l) in self.loops.iter().enumerate() {
                 let mut from = 0;
@@ -687,7 +846,7 @@ impl Chart {
                     from += n;
                 }
             }
-            (Bvh::new(items), refs)
+            Box::new((Bvh::new(items), refs))
         })
     }
 
@@ -777,15 +936,16 @@ impl Chart {
     /// The hits of a column from low to high, up to those of loop `lp`. Hits
     /// farther below the loop than the closest one may be missing.
     fn column_below(&self, a: f64, lp: u32) -> SmallVec<[Hit; 16]> {
-        let Some((tree, refs)) = self.index.tree.get().filter(|_| !self.closed_columns()) else {
+        let Some(t) = self.index.tree.get().filter(|_| !self.closed_columns()) else {
             return self.sorted_column(a, false);
         };
+        let (tree, refs) = &**t;
         let c = self.coords(false);
         let mut hits = SmallVec::new();
         self.loops[lp as usize].column(c, a, lp, &mut hits);
         let Some(b) = hits.iter().map(|h| h.b).min_by(f64::total_cmp) else { return hits };
         let p = self.surface.eval(vec2(a, b));
-        let pad = 1e-6 + 1e-9 * p.norm();
+        let pad = 1e-6 + 1e-9 * p.norm() + self.gap;
         let down = Ray::new(p, c.a_dir(p).cross(c.s.normal(p)), pad);
         let limit = Cell::new(f64::INFINITY);
         tree.visit_nearest(
@@ -837,19 +997,35 @@ impl Chart {
         self.side(p) != Some(false)
     }
 
+    /// The largest gap of an edge of the face that comes into `region`.
+    pub(crate) fn gap_in(&self, region: &Aabb) -> f64 {
+        if self.gap == 0.0 {
+            return 0.0;
+        }
+        let fins = self.loops.iter().flat_map(|l| &l.fins);
+        fins.filter(|f| f.0.bbox.overlaps(region)).map(|f| f.0.gap).fold(0.0, f64::max)
+    }
+
     /// Locates a point of the surface. Points within `tol` of the boundary
-    /// count as on it.
+    /// count as on it, and at an edge with a gap those within `tol` of that.
     pub fn locate(&self, p: Point, tol: f64) -> Loc {
+        self.locate_wide(p, tol, 1.0)
+    }
+
+    /// The same with another width for edges that have a gap: `tol` and `wide`
+    /// times the gap.
+    pub(crate) fn locate_wide(&self, p: Point, tol: f64, wide: f64) -> Loc {
         if let Some((tree, refs)) = self.fin_tree() {
             // The same choice as below: first loop, then nearest fin.
             let mut best: Option<(u32, f64, u32, f64)> = None;
             tree.visit(
-                |b| b.grow(tol).contains(p),
+                |b| b.grow(tol + wide * self.gap).contains(p),
                 |i| {
                     let r = refs[i as usize];
-                    let (t, d) = self.loops[r.lp as usize].fins[r.fin as usize].0.nearest(p);
+                    let g = &self.loops[r.lp as usize].fins[r.fin as usize].0;
+                    let (t, d) = g.nearest(p);
                     let new = (r.lp, d, r.fin, t);
-                    if d <= tol && best.is_none_or(|b| new < b) {
+                    if d <= tol + wide * g.gap && best.is_none_or(|b| new < b) {
                         best = Some(new);
                     }
                 },
@@ -860,7 +1036,7 @@ impl Chart {
             return if self.may_contain(p) { Loc::In } else { Loc::Out };
         }
         for (i, l) in self.loops.iter().enumerate() {
-            if let Some((fin, t)) = l.touching(p, tol) {
+            if let Some((fin, t)) = l.touching(p, tol, wide) {
                 return Loc::On { lp: i as u32, fin, t };
             }
         }
@@ -877,7 +1053,7 @@ impl Chart {
         let c = self.coords(false);
         // The box is made of the edges, which may lie off the surface, and so may
         // the point. Only what is far away is settled here.
-        let room = 1e-4 + 1e-2 * self.bbox.diagonal();
+        let room = 1e-4 + 1e-2 * self.bbox.diagonal() + self.gap;
         if c.s.is_plane() && !self.bbox.grow(room).contains(p) {
             return Some(false);
         }
@@ -885,10 +1061,11 @@ impl Chart {
         if c.b_periodic() {
             return self.side_on_ring(a, b);
         }
-        if let Some((tree, refs)) = self.index.tree.get().filter(|_| !self.closed_columns()) {
+        if let Some(t) = self.index.tree.get().filter(|_| !self.closed_columns()) {
+            let (tree, refs) = &**t;
             // The ray runs in the surface, however far the point is off it.
             let p = c.s.eval(vec2(a, b));
-            let pad = 1e-6 + 1e-9 * p.norm();
+            let pad = 1e-6 + 1e-9 * p.norm() + self.gap;
             let up = Ray::new(p, c.s.normal(p).cross(c.a_dir(p)), pad);
             let mut hits: SmallVec<[Hit; 16]> = SmallVec::new();
             let limit = Cell::new(f64::INFINITY);
@@ -1127,6 +1304,68 @@ impl Chart {
         best.map(|b| b.1)
     }
 
+    /// Whether the loops can bound the face as they are. Along a column the face lies above
+    /// and below its boundaries in turn, it does not go on where the surface has no end,
+    /// and all columns agree about a pole. A normal that contradicts the loops fails this,
+    /// and so does a loop that runs against the others. When all of them are turned on a
+    /// closed surface, the face is what they left out before. Loops on a torus that share
+    /// no column are not compared.
+    pub fn bounded(&self) -> bool {
+        if self.loops.is_empty() {
+            return self.surface.is_closed();
+        }
+        let n = self.loops.len();
+        if n >= 8 && self.index.fins >= 24 && !self.closed_columns() {
+            self.make_tree();
+        }
+        // What a column through a loop says about the low and the high pole. `None` when
+        // the column contradicts itself.
+        type Ends = [Option<bool>; 2];
+        let column = |i: usize, swap: bool, a: f64| -> Option<Ends> {
+            // On a closed column there is no first boundary and no last one.
+            let around = self.coords(swap).b_periodic();
+            let full = i == 0 || around || n < 16 || self.closed_columns();
+            let hits = if full { self.sorted_column(a, swap) } else { self.column_below(a, i as u32) };
+            let above = |h: &Hit| self.inside_above(h.up, swap);
+            let turns = |w: &[Hit]| above(&w[0]) != above(&w[1]);
+            let (Some(first), Some(last)) = (hits.first(), hits.last()) else { return Some([None; 2]) };
+            if !full {
+                let k = hits.iter().position(|h| h.lp == i as u32).unwrap_or(0);
+                let good = if k > 0 { turns(&hits[k - 1..=k]) } else { above(first) || self.bottom().is_some() };
+                return good.then_some([None; 2]);
+            }
+            let good = hits.windows(2).all(turns);
+            if around {
+                return (good && above(first) != above(last)).then_some([None; 2]);
+            }
+            let end = |inside: bool, pole: Option<f64>| match pole.filter(|_| !swap) {
+                Some(_) => Some(Some(inside)),
+                None => (!inside).then_some(None),
+            };
+            let ends = [end(!above(first), self.bottom())?, end(above(last), self.top())?];
+            good.then_some(ends)
+        };
+        // A boundary through a pole leaves it to one side in some columns only.
+        let mut poles = self.loops.iter().all(|l| l.segs.iter().all(|s| s.fin != TURN)).then_some([None; 2]);
+        for (i, l) in self.loops.iter().enumerate() {
+            for (swap, segs) in [(false, &l.segs[..]), (true, &l.swapped[..])] {
+                let widest = segs.iter().max_by(|x, y| x.da.abs().total_cmp(&y.da.abs()));
+                // A loop that follows a column says nothing there.
+                let Some(s) = widest.filter(|s| s.da.abs() > 1e-9) else { continue };
+                // A column that grazes a boundary may meet it in the wrong order, so three
+                // of them have to agree that something is wrong.
+                let mut tries = [0.4871, 0.3113, 0.7239].into_iter();
+                let Some(ends) = tries.find_map(|k| column(i, swap, s.a0 + k * s.da)) else { return false };
+                for (known, new) in poles.iter_mut().flatten().zip(ends) {
+                    if new.is_some() && *known.get_or_insert(new) != new {
+                        return false;
+                    }
+                }
+            }
+        }
+        true
+    }
+
     /// Groups loops that bound the same connected region. Returns a group
     /// number for each loop, or `None` when the loops cannot bound regions of
     /// finite size.
@@ -1208,6 +1447,19 @@ impl Chart {
             let db = angle_diff(s.b1, s.b0);
             db / (db.abs() + s.da.abs()).max(1e-300)
         };
+        // How far `r` is above `s` in a column that meets both, close to where `s` ends
+        // and `r` turns back. The slopes of whole pieces do not tell when the pieces are
+        // curved and one is longer than the other.
+        let above = |l: &LoopChart, s: &Seg, r: &Seg| {
+            let way = 0.4871 * s.da.abs().min(r.da.abs());
+            let height = |x: &Seg| {
+                let mut hits = SmallVec::new();
+                let a = s.a1 - way.copysign(s.da);
+                l.column_in(self.coords(false), a, 0, std::slice::from_ref(x), &mut hits);
+                hits.first().map(|h: &Hit| h.b)
+            };
+            Some(angle_diff(height(r)?, height(s)?)).filter(|d| *d != 0.0)
+        };
         for (lp, l) in self.loops.iter().enumerate() {
             let (lp, n) = (lp as u32, l.segs.len());
             let runs = |i: usize| l.segs[i % n].da.abs() > NARROW;
@@ -1232,6 +1484,9 @@ impl Chart {
                 let (s, r) = (&l.segs[i % n], &l.segs[j % n]);
                 if (s.da > 0.0) != (r.da > 0.0) {
                     turn += climb(r);
+                    if j == i + 1 {
+                        turn = above(l, s, r).unwrap_or(turn);
+                    }
                     let right = s.da > 0.0;
                     // Climbing, the face is on the side of smaller `u`.
                     let beyond = ((turn > 0.0) != self.sense) == right;
