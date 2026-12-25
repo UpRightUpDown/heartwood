@@ -134,6 +134,52 @@ fn rods_with_other_rings() {
     right(&l, "rings in two arcs");
 }
 
+/// The hole of this ring is so narrow that a plane next to its axis cuts it in curves
+/// that go half around the axis within a short way. The volume beyond the plane x = c is
+/// the integral of the area of the cuts, each of which is known.
+#[test]
+fn a_ring_cut_next_to_its_axis() {
+    let ring = torus(&W, 1.01, 1.0);
+    for c in [0.001, 0.004, 0.03, 0.2] {
+        let tool = block(&W.at(vec3(c, -3.0, -3.0)), Vec3::splat(6.0));
+        let m = mass(&intersect(&ring, &tool).unwrap());
+        // At the distance rho from the axis the ring is 2 sqrt(1 - (rho - 1.01)^2) high.
+        // With rho = 1.01 - cos a, the part of the circle of this radius beyond the plane
+        // is 2 rho acos(c / rho).
+        let f = |a: f64| {
+            let (s, k) = sin_cos(a);
+            let rho = 1.01 - k;
+            if rho > c { 4.0 * rho * heartwood::math::acos(c / rho) * s * s } else { 0.0 }
+        };
+        // It starts with a square root where rho = c, which a = a0 + t^2 takes away.
+        let a0 = if c > 0.01 { heartwood::math::acos(1.01 - c) } else { 0.0 };
+        let (n, top) = (20_000, (PI - a0).sqrt());
+        let sum: f64 = (0..n)
+            .map(|i| {
+                let t = top * (i as f64 + 0.5) / n as f64;
+                2.0 * t * f(a0 + t * t)
+            })
+            .sum();
+        close(m.volume, sum * top / n as f64, 3e-7, &format!("ring beyond {c}"));
+        let other = mass(&subtract(&ring, &tool).unwrap());
+        close(m.volume + other.volume, 2.02 * PI * PI, 1e-12, "both parts");
+        close(m.area + other.area, 4.04 * PI * PI + 2.0 * flat_area(c), 1e-6, "areas");
+    }
+}
+
+/// The area that the plane x = c cuts out of the ring above.
+fn flat_area(c: f64) -> f64 {
+    // The height over y, with rho^2 = c^2 + y^2, and y = 2.01 sin b to round off the end.
+    let n = 200_000;
+    let end = (2.01f64 * 2.01 - c * c).sqrt();
+    let at = |i: usize| {
+        let (s, k) = sin_cos(0.5 * PI * (i as f64 + 0.5) / n as f64);
+        let rho = c.hypot(end * s);
+        4.0 * (1.0 - (rho - 1.01) * (rho - 1.01)).max(0.0).sqrt() * end * k
+    };
+    (0..n).map(at).sum::<f64>() * 0.5 * PI / n as f64
+}
+
 /// A face that two bodies share counts from another point in each of them.
 #[test]
 fn faces_that_bodies_share() {
