@@ -346,20 +346,26 @@ fn distances_from_arcs_at_every_angle() {
     }
 }
 
-/// Of eight balls that are equally far from a point the first one is named, whatever
-/// their order is.
+/// Of 24 balls that are equally far from a point the first one is named, whatever their
+/// order is. There are too many of them for one node of the tree.
 #[test]
 fn the_first_of_many_that_are_equally_close() {
-    let ball = |i: usize| {
-        let at = |k: usize| if i >> k & 1 == 1 { 3.0 } else { -3.0 };
-        sphere(&W.at(vec3(at(0), at(1), at(2))), 1.0)
-    };
-    for first in 0..8 {
-        for step in [1, 3, 5, 7] {
-            let all: Vec<Body> = (0..8).map(|i| ball((first + i * step) % 8)).collect();
-            let g = Group::new(all).unwrap();
-            assert_eq!(g.nearest_to_point(Vec3::ZERO).unwrap().unwrap().body, 0);
-        }
+    let mut at = Vec::new();
+    for i in 0..24 {
+        let sign = |k: usize| if i >> k & 1 == 1 { 1.0 } else { -1.0 };
+        let long = |k: usize| if i / 8 == k { 3.0 } else { 6.0 } * sign(k);
+        at.push(vec3(long(0), long(1), long(2)));
+    }
+    let balls: Vec<Body> = at.iter().map(|v| sphere(&W.at(*v), 1.0)).collect();
+    // Equal to the last bit.
+    let far = |b: &Body| heartwood::query::closest_point(b, Vec3::ZERO).unwrap().dist.to_bits();
+    let balls: Vec<Body> = balls.iter().filter(|b| far(b) == far(&balls[0])).cloned().collect();
+    assert!(balls.len() > 8, "{}", balls.len());
+    let n = balls.len();
+    for first in 0..n {
+        let all: Vec<Body> = (0..n).map(|i| balls[(first + 5 * i) % n].clone()).collect();
+        let g = Group::new(all).unwrap();
+        assert_eq!(g.nearest_to_point(Vec3::ZERO).unwrap().unwrap().body, 0, "{first}");
     }
 }
 
@@ -375,12 +381,17 @@ fn outlines_come_in_order_and_run_the_right_way() {
     let s = section(&b, Vec3::splat(1.0), Vec3::Z).unwrap();
     let curves: Vec<_> = s.outlines.iter().map(|o| (o.hole, o.curves.len())).collect();
     assert_eq!(curves, [(false, 4), (true, 1), (true, 1)]);
-    let half = split(&cylinder(&W, 2.0, 1.0), Vec3::ZERO, Vec3::X).unwrap();
-    for b in [&half.below, &half.above] {
-        for (z, n) in [(0.0, -1.0), (1.0, 1.0), (0.5, -1.0)] {
-            let s = section(b, Vec3::Z * z, Vec3::Z * n).unwrap();
-            assert!((s.area() - 2.0 * PI).abs() < 1e-11, "{z} {n}");
-            assert!((s.profile().unwrap().area() - 2.0 * PI).abs() < 1e-11, "{z} {n}");
+    // A disc cut beside its middle, and the same with rims that run the other way round.
+    let small = 4.0 * heartwood::math::acos(0.3) - 0.6 * (4.0f64 - 0.36).sqrt();
+    let mirror = Transform::mirror(Vec3::ZERO, Vec3::Y);
+    for disc in [cylinder(&W, 2.0, 1.0), cylinder(&W, 2.0, 1.0).transformed(&mirror)] {
+        let parts = split(&disc, Vec3::X * 0.6, Vec3::X).unwrap();
+        for (b, want) in [(&parts.below, 4.0 * PI - small), (&parts.above, small)] {
+            for (z, n) in [(0.0, -1.0), (1.0, 1.0), (0.5, -1.0), (0.5, 1.0)] {
+                let s = section(b, Vec3::Z * z, Vec3::Z * n).unwrap();
+                assert!((s.area() - want).abs() < 1e-11, "{z} {n}");
+                assert!((s.profile().unwrap().area() - want).abs() < 1e-11, "{z} {n}");
+            }
         }
     }
 }
