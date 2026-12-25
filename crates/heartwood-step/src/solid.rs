@@ -11,18 +11,21 @@ use crate::error::{ErrorKind, StepError};
 use crate::geometry::{CurveIn, Geometry, SurfaceIn, cone_side};
 use crate::nurbs::{ROUNDING, plane_of, tidy};
 use crate::part21::{Entity, Result};
-use crate::shells::{faces_outward, has_material};
+use crate::shells::faces_outward;
 use crate::trail::params;
 use crate::verify::verify;
-use heartwood::Body;
+use heartwood::{Body, TOL};
 use heartwood::audit::audit_body;
 use heartwood::geom::nurbs::{NurbsCurve, NurbsError, NurbsSurface};
 use heartwood::geom::{Curve, Surface};
 use heartwood::mass::{face_mass, volume};
 use heartwood::math::{Aabb, Point, Vec3, atan2};
+use heartwood::primitives::block_between;
+use heartwood::query::{Side, contains};
+use heartwood::relate::{Clash, Group, RelateError, clash};
 use heartwood::topo::{EdgeGeom, EdgeId, Face, FaceId, Fin, VertId};
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::f64::consts::TAU;
 use std::ops::Range;
 use std::sync::Arc;
@@ -106,6 +109,13 @@ fn outward(f: &RawFace, p: Point) -> Option<Vec3> {
     Some(if f.keep == same { n } else { -n })
 }
 
+/// A point on every vertex, edge and face of a body.
+fn points(b: &Body) -> impl Iterator<Item = Point> + '_ {
+    let corners = b.vertices().map(|v| v.1.p);
+    let edges = b.edges().map(|e| e.1.geom.mid());
+    corners.chain(edges).chain(b.faces().filter_map(|f| b.chart(f.0).interior_point()))
+}
+
 #[derive(Clone)]
 struct FaceIn {
     /// The instance it was made from.
@@ -115,6 +125,14 @@ struct FaceIn {
     loops: Vec<Vec<Use>>,
     /// Belongs to a shell around a hollow.
     hollow: bool,
+}
+
+impl FaceIn {
+    /// Gives the face its other side.
+    fn turn(&mut self) {
+        self.sense = !self.sense;
+        self.loops.iter_mut().for_each(|l| turn(l));
+    }
 }
 
 #[derive(Clone)]
@@ -249,7 +267,7 @@ fn attempt(geo: &Geometry, slots: &mut Slots, e: Entity, turn: Turn) -> (Result<
         notes: Vec::new(),
         off: 0.0,
     };
-    let body = s.shells(e).and_then(|closed| s.finish(e, closed));
+    let body = s.shells(e).and_then(|()| s.finish(e));
     let doubt = s.doubt;
     let made = body.map(|body| Made {
         body,
@@ -264,41 +282,57 @@ impl Solid<'_, '_, '_> {
         self.geo.file.error(e, kind, m)
     }
 
-    /// Reads the faces of all shells, and says whether they are meant to bound
-    /// a solid.
-    fn shells(&mut self, e: Entity) -> Result<bool> {
+    /// Reads the faces of all shells.
+    fn shells(&mut self, e: Entity) -> Result<()> {
         let (name, mut c) = self.geo.file.record(e)?;
         c.skip()?;
         let closed = matches!(
             name,
             b"MANIFOLD_SOLID_BREP" | b"FACETED_BREP" | b"BREP_WITH_VOIDS"
         );
+        let mut seen = HashSet::new();
         if closed {
-            self.shell(c.reference()?, false)?;
+            self.shell(c.reference()?, false, &mut seen)?;
         }
         let outer = self.raw.len();
         if !closed || name == b"BREP_WITH_VOIDS" {
             c.open()?;
             while c.more() {
-                self.shell(c.reference()?, false)?;
+                self.shell(c.reference()?, false, &mut seen)?;
             }
         }
         if closed {
             self.raw[outer..].iter_mut().for_each(|f| f.hollow = true);
         }
-        Ok(closed)
+        Ok(())
     }
 
-    fn shell(&mut self, id: u64, turned: bool) -> Result<()> {
+    /// Whether a shell or a face is listed for the first time. A second time adds nothing.
+    fn first(&mut self, id: u64, seen: &mut HashSet<u64>) -> Result<bool> {
+        let first = seen.insert(id);
+        if !first {
+            let m = "a solid lists this twice; it counts once";
+            self.notes.push(self.error(self.geo.get(id)?, ErrorKind::Topology, m));
+        }
+        Ok(first)
+    }
+
+    fn shell(&mut self, id: u64, turned: bool, seen: &mut HashSet<u64>) -> Result<()> {
         let e = self.geo.get(id)?;
         let (name, mut c) = self.geo.file.record(e)?;
         match name {
             b"CLOSED_SHELL" | b"OPEN_SHELL" => {
+                if !self.first(id, seen)? {
+                    return Ok(());
+                }
                 c.skip()?;
                 c.open()?;
+                let mut seen = HashSet::new();
                 while c.more() {
                     let id = c.reference()?;
-                    self.face(id, turned, 0).map_err(|x| x.entity(id))?;
+                    if self.first(id, &mut seen)? {
+                        self.face(id, turned, 0).map_err(|x| x.entity(id))?;
+                    }
                 }
                 self.shells.push(self.raw.len());
                 Ok(())
@@ -313,7 +347,7 @@ impl Solid<'_, '_, '_> {
                 if name.starts_with(b"ORIENTED") {
                     return Err(self.geo.file.wrong(self.geo.get(inner)?, "a plain shell"));
                 }
-                self.shell(inner, !keep)
+                self.shell(inner, !keep, seen)
             }
             _ => Err(self.geo.file.wrong(e, "a shell")),
         }
@@ -844,37 +878,139 @@ impl Solid<'_, '_, '_> {
         }
     }
 
-    /// The shell around all others is the outer one, whatever the file says.
-    /// OpenCASCADE mixes them up in a mirrored part.
-    fn name_hollows(&mut self, e: Entity, body: &Body, shells: &[Vec<FaceId>]) {
-        let around = |s: &Vec<FaceId>| {
-            let boxes = s.iter().map(|&f| body.face_bbox(f));
-            boxes.fold(Aabb::EMPTY, |a, b| a.union(b))
-        };
-        let boxes: Vec<Aabb> = shells.iter().map(around).collect();
-        let hollow = |f: &Self, i: usize| f.faces[shells[i][0].0 as usize].hollow;
-        let outer = (0..shells.len()).find(|&i| !hollow(self, i));
-        let size = |i: &usize| boxes[*i].diagonal();
-        let largest = (0..shells.len()).max_by(|i, j| size(i).total_cmp(&size(j)));
-        let (Some(outer), Some(largest)) = (outer, largest) else {
-            return;
-        };
-        let inside = boxes[largest].contains(boxes[outer].min)
-            && boxes[largest].contains(boxes[outer].max);
-        if !hollow(self, largest) || !inside {
-            return;
+    /// A body of some of the faces, as they are or turned over.
+    fn part(&self, faces: &[FaceId], turned: bool) -> Body {
+        let faces = faces.iter().map(|f| self.faces[f.0 as usize].clone());
+        let mut faces: Vec<FaceIn> = faces.collect();
+        if turned {
+            faces.iter_mut().for_each(FaceIn::turn);
         }
-        for (shell, hollow) in [(outer, true), (largest, false)] {
-            for f in &shells[shell] {
-                self.faces[f.0 as usize].hollow = hollow;
+        self.body(&faces)
+    }
+
+    /// For each shell the others that it lies in. Two shells that cross bound no solid.
+    fn nest(
+        &mut self,
+        e: Entity,
+        shells: &[Vec<FaceId>],
+        outward: &[bool],
+    ) -> Result<Vec<Vec<usize>>> {
+        let mut inside = vec![Vec::new(); shells.len()];
+        if shells.len() < 2 {
+            return Ok(inside);
+        }
+        let unclear = |x: RelateError| {
+            let m = format!("it is not clear how the shells of this solid lie in each other: {x}");
+            self.error(e, ErrorKind::Topology, m)
+        };
+        let fill = |(s, &out): (&Vec<FaceId>, &bool)| self.part(s, !out);
+        let fills: Vec<Body> = shells.iter().zip(outward).map(fill).collect();
+        let group = Group::new(&fills[..]).map_err(unclear)?;
+        let found = group.clashes(0.0).map_err(unclear)?;
+        if let Some(x) = found.unclear.into_iter().next() {
+            return Err(unclear(x.2));
+        }
+        let all = fills.iter().fold(Aabb::EMPTY, |all, b| all.union(b.bbox()));
+        let all = all.grow(all.diagonal());
+        // What is outside of a shell, up to a box around everything. A shell that lies
+        // inside may touch it, but not overlap it.
+        let mut outside: Vec<Option<Body>> = vec![None; shells.len()];
+        let free = |b: &Body| b.faces().any(|f| f.1.surface.free().is_some());
+        let tol = self.off.max(TOL);
+        let mut sampled = false;
+        let mut holds = |a: usize, b: usize| {
+            let (outer, inner) = (&fills[a], &fills[b]);
+            // To prove that two free-form shells do not cross takes as many boxes as it
+            // takes to fill the space between them. For a thin wall that is a minute.
+            if free(outer) && free(inner) {
+                sampled = true;
+                let out = |p: Point| contains(outer, p, tol) == Side::Out;
+                let within = |p: Point| contains(inner, p, tol) == Side::In;
+                return Ok(!points(inner).any(out) && !points(outer).any(within));
+            }
+            let outside = outside[a].get_or_insert_with(|| {
+                let mut rest = block_between(all.min, all.max);
+                rest.append(&self.part(&shells[a], outward[a]));
+                rest
+            });
+            clash(outside, inner).map(|x| x != Clash::Overlap).map_err(unclear)
+        };
+        for x in found.pairs.iter().filter(|x| x.distance.clash == Clash::Overlap) {
+            let size = |i: usize| fills[i].bbox().diagonal();
+            let (a, b) = if size(x.a) < size(x.b) { (x.b, x.a) } else { (x.a, x.b) };
+            if holds(a, b)? {
+                inside[b].push(a);
+            } else if holds(b, a)? {
+                inside[a].push(b);
+            } else {
+                let m = "two shells of this solid cross each other";
+                return Err(self.error(e, ErrorKind::Topology, m));
             }
         }
-        let m = "a hollow and the shell around it had changed places";
+        if sampled {
+            let m = "a hollow and the shell around it are free-form; that they do not cross was \
+                     checked at their vertices, edges and faces, but not everywhere";
+            self.notes.push(self.error(e, ErrorKind::Topology, m));
+        }
+        Ok(inside)
+    }
+
+    /// Finds out which shells are hollows, and turns those that are inside out.
+    fn settle_shells(&mut self, e: Entity, body: Body) -> Result<Body> {
+        let shells = body.shells();
+        let outward = |s: &Vec<FaceId>| {
+            faces_outward(&body, s).unwrap_or_else(|| volume(&self.part(s, false)) > 0.0)
+        };
+        let outward: Vec<bool> = shells.iter().map(outward).collect();
+        let inside = self.nest(e, &shells, &outward)?;
+        let hollow = |s: &Vec<FaceId>| self.faces[s[0].0 as usize].hollow;
+        let mut hollow: Vec<bool> = shells.iter().map(hollow).collect();
+        // The shell around all others is the outer one, whatever the file says.
+        // OpenCASCADE mixes them up in a mirrored part.
+        let mut outer = (0..shells.len()).filter(|&i| !hollow[i]);
+        if let (Some(i), None) = (outer.next(), outer.next())
+            && let [around] = inside[i][..]
+        {
+            hollow.swap(i, around);
+            let m = "a hollow and the shell around it had changed places";
+            self.notes.push(self.error(e, ErrorKind::Topology, m));
+        }
+        let mut turned = Vec::new();
+        for (i, shell) in shells.iter().enumerate() {
+            let depth = inside[i].len();
+            let within = depth % 2 == 1;
+            // A shell that is not called a hollow has to show it by its normals. If those
+            // of the shell around everything are wrong, all of them may be.
+            let first = inside[i].iter().find(|&&x| inside[x].is_empty());
+            let same = first.is_none_or(|&x| outward[x] == outward[i]);
+            let m = match hollow[i] {
+                true if depth == 0 => "a hollow of this solid lies outside of it",
+                true if !within => "a hollow of this solid lies inside another one",
+                false if same == within => {
+                    "a shell lies inside another one, and its normals do not say that it is a hollow"
+                }
+                _ => {
+                    if outward[i] == within {
+                        turned.push(shell);
+                    }
+                    continue;
+                }
+            };
+            return Err(self.error(e, ErrorKind::Topology, m));
+        }
+        if turned.is_empty() {
+            return Ok(body);
+        }
+        for f in turned.into_iter().flatten() {
+            self.faces[f.0 as usize].turn();
+        }
+        let m = "a shell was inside out and has been turned over";
         self.notes.push(self.error(e, ErrorKind::Topology, m));
+        Ok(self.body(&self.faces))
     }
 
     /// Looks for signs that a finished body bounds everything but the solid.
-    fn judge(&self, e: Entity, body: &Body, doubt: bool) -> Result<()> {
+    fn judge(&self, e: Entity, body: &Body) -> Result<()> {
         let round = |s: &Surface| matches!(s, Surface::Sphere { .. } | Surface::Torus { .. });
         let free = |f: &Face| f.surface.free().is_some();
         if self.doubt.all {
@@ -887,8 +1023,7 @@ impl Solid<'_, '_, '_> {
             }
         }
         // For free-form faces the volume takes longer than reading them.
-        let quick = !body.faces().any(|f| free(f.1));
-        if (quick || doubt) && volume(body) < 0.0 {
+        if !body.faces().any(|f| free(f.1)) && volume(body) < 0.0 {
             let m = "its faces bound a negative volume";
             return Err(self.error(e, ErrorKind::Topology, m));
         }
@@ -957,7 +1092,7 @@ impl Solid<'_, '_, '_> {
         }
     }
 
-    fn finish(&mut self, e: Entity, closed: bool) -> Result<Body> {
+    fn finish(&mut self, e: Entity) -> Result<Body> {
         self.drop_second_turns();
         self.join_vertices();
         self.turn_loops(e);
@@ -987,41 +1122,7 @@ impl Solid<'_, '_, '_> {
         if changed {
             body = self.body(&self.faces);
         }
-        let (mut turned, mut doubt) = (false, false);
-        let shells = body.shells();
-        if closed && shells.len() > 1 {
-            self.name_hollows(e, &body, &shells);
-        }
-        // A surface model does not say which of its shells are hollows.
-        if closed || shells.len() == 1 {
-            for shell in shells {
-                let hollow = self.faces[shell[0].0 as usize].hollow;
-                let outward = faces_outward(&body, &shell);
-                doubt |= outward.is_none();
-                if outward != Some(hollow) {
-                    continue;
-                }
-                turned = true;
-                for f in shell {
-                    let f = &mut self.faces[f.0 as usize];
-                    f.sense = !f.sense;
-                    f.loops.iter_mut().for_each(|l| turn(l));
-                }
-            }
-        }
-        if turned {
-            let m = "a shell was inside out and has been turned over";
-            self.notes.push(self.error(e, ErrorKind::Topology, m));
-            body = self.body(&self.faces);
-        }
-        if closed && self.faces.iter().any(|f| f.hollow) {
-            let hollow = |s: &Vec<FaceId>| self.faces[s[0].0 as usize].hollow;
-            let mut hollows = body.shells().into_iter().filter(hollow);
-            if hollows.any(|s| has_material(&body, &s) == Some(false)) {
-                let m = "a hollow of this solid lies outside of it";
-                return Err(self.error(e, ErrorKind::Topology, m));
-            }
-        }
+        body = self.settle_shells(e, body)?;
         // The loops of these faces explain nothing, for example where they touch
         // themselves. Only the whole solid shows whether something is wrong.
         if let Some(&id) = odd.first()
@@ -1033,7 +1134,7 @@ impl Solid<'_, '_, '_> {
             let at = self.geo.get(id)?;
             return Err(self.error(at, ErrorKind::Topology, m).entity(id));
         }
-        self.judge(e, &body, doubt)?;
+        self.judge(e, &body)?;
         Ok(body)
     }
 

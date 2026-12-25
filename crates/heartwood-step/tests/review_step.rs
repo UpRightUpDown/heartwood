@@ -206,7 +206,6 @@ fn a_ring_against_its_circle_is_noticed() {
 }
 
 #[test]
-#[ignore = "a hollow or a face that is listed twice counts twice, without a warning"]
 fn what_is_listed_twice_counts_once() {
     let hollow = boolean(&cube(4.0, 4.0, 4.0), &ball(vec3(2.0, 2.0, 2.0), 1.0), Op::Subtract);
     let t = text(&hollow.unwrap());
@@ -224,7 +223,6 @@ fn what_is_listed_twice_counts_once() {
 
 /// Only one point behind the shell of the hollow is looked at.
 #[test]
-#[ignore = "a hollow that sticks out of its solid is accepted, without a warning"]
 fn a_hollow_that_sticks_out_is_noticed() {
     let hollow = boolean(&cube(4.0, 4.0, 4.0), &ball(vec3(2.0, 2.0, 2.0), 1.0), Op::Subtract);
     let t = text(&hollow.unwrap());
@@ -243,7 +241,6 @@ fn a_hollow_that_sticks_out_is_noticed() {
 
 /// The inner shell adds its volume instead of taking it away: 1113 and not 887.
 #[test]
-#[ignore = "shells of a surface model that lie in each other give a body that counts space twice"]
 fn nested_shells_of_a_surface_model_are_noticed() {
     let hollow = boolean(&cube(10.0, 10.0, 10.0), &ball(vec3(5.0, 5.0, 5.0), 3.0), Op::Subtract);
     let t = text(&hollow.unwrap());
@@ -251,6 +248,64 @@ fn nested_shells_of_a_surface_model_are_noticed() {
     let shells = numbers(&t, "CLOSED_SHELL");
     let model = format!("SHELL_BASED_SURFACE_MODEL('',(#{},#{}))", shells[0], shells[1]);
     right_or_said(&set(&t, solid, &model), 1000.0 - 36.0 * PI);
+}
+
+/// A cube, a ball in it, a smaller ball in that one, and a second cube that crosses the
+/// first one, listed in all kinds of ways.
+#[test]
+fn shells_are_what_their_place_in_each_other_makes_them() {
+    let (o, n) = (vec3(5.0, 5.0, 5.0), vec3(0.3, -0.5, 0.7));
+    let mut all = cube(10.0, 10.0, 10.0);
+    for b in [ball(o, 3.0), ball(o, 1.0), cube(6.0, 6.0, 11.0)] {
+        all.append(&b);
+    }
+    let turned = Transform::rotate(vec3(1.0, 2.0, 3.0), n, 1.1);
+    let far = Transform::translate(vec3(4e4, -7e4, 5e4)).after(&turned);
+    let want = 1000.0 - 36.0 * PI + 4.0 / 3.0 * PI;
+    // Each shell points away from what is inside it, and `-` turns it over.
+    let cases = [
+        ("SHELL_BASED_SURFACE_MODEL('',(a,-b,c))", "", 1),
+        ("SHELL_BASED_SURFACE_MODEL('',(c,-b,a))", "", 1),
+        ("SHELL_BASED_SURFACE_MODEL('',(-a,b,-c))", "has been turned over", 1),
+        ("SHELL_BASED_SURFACE_MODEL('',(a,b,c))", "do not say that it is a hollow", 0),
+        ("SHELL_BASED_SURFACE_MODEL('',(a,-b,-c))", "do not say that it is a hollow", 0),
+        ("SHELL_BASED_SURFACE_MODEL('',(a,d))", "cross each other", 0),
+        ("BREP_WITH_VOIDS('',a,(-b,-c))", "a hollow of this solid lies inside another one", 0),
+        ("BREP_WITH_VOIDS('',c,(-a))", "a hollow and the shell around it", 1),
+        ("BREP_WITH_VOIDS('',c,(-a,-b))", "lies inside another one", 0),
+        ("BREP_WITH_VOIDS('',a,(-d))", "cross each other", 0),
+    ];
+    for t in [Transform::IDENTITY, turned, far] {
+        let mut t = text(&all.transformed(&t));
+        let (solids, shells) = (numbers(&t, "MANIFOLD_SOLID_BREP"), numbers(&t, "CLOSED_SHELL"));
+        let rest: String = solids[1..].iter().map(|s| format!(",#{s}")).collect();
+        let turns: Vec<String> =
+            shells.iter().map(|s| format!("ORIENTED_CLOSED_SHELL('',*,#{s},.F.)")).collect();
+        for s in &solids[1..] {
+            t = set(&t, *s, "CARTESIAN_POINT('',(0.,0.,0.))");
+        }
+        let t = more(&t.replace(&rest, ""), &turns.iter().map(|x| &x[..]).collect::<Vec<_>>());
+        for (case, says, count) in cases {
+            let (name, list) = case.split_once("'',").unwrap();
+            let mut list = list.to_owned();
+            for (i, x) in ["a", "b", "c", "d"].into_iter().enumerate() {
+                list = list.replace(&format!("-{x}"), &format!("#{}", 9001 + i));
+                list = list.replace(x, &format!("#{}", shells[i]));
+            }
+            let import = get(&set(&t, solids[0], &format!("{name}'',{list}")));
+            assert_eq!(import.bodies.len(), count, "{case}: {:?}", import.warnings);
+            let text: Vec<String> = import.warnings.iter().map(|w| w.to_string()).collect();
+            let text = text.join("\n");
+            assert!(text.contains(says) && text.is_empty() == says.is_empty(), "{case}: {text}");
+            for b in &import.bodies {
+                let want = if case.contains("c,(-a)") { 1000.0 - 4.0 / 3.0 * PI } else { want };
+                let got = volume(b);
+                assert!((got - want).abs() < 1e-9 * want, "{case}: {got} and not {want}");
+                check(b, 1e-6).unwrap();
+                audit_body(b).unwrap();
+            }
+        }
+    }
 }
 
 /// `judge` leaves the volume out as soon as one face is free-form. The public file
