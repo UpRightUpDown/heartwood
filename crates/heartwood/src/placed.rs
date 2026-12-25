@@ -163,6 +163,7 @@ impl Mesh {
             triangle_normals: self.triangle_normals.iter().map(turn).collect(),
             face_of_triangle: self.face_of_triangle.clone(),
             bad_faces: self.bad_faces.clone(),
+            deviation: self.deviation * t.scale,
         }
     }
 }
