@@ -495,13 +495,14 @@ pub fn turning_points_of(g: &impl Fn(f64) -> f64, t0: f64, t1: f64, err: f64, ou
         // Half the length makes the error of a good fit hundreds of times
         // smaller. One that stays comes from waves or from rounding. A fit turns
         // rounding of one unit into an error of four at most.
-        let ok = off <= known || (off > 0.125 * last && off <= 8.0 * rounding(g, a, b));
+        let fits = off <= known;
+        let stuck = !fits && off > 0.125 * last && off <= 8.0 * rounding(g, a, b);
         // The rounding of large values can hide a whole crossing where the function
         // comes near zero. The values there are small and known better, so the search
         // goes on until they are apart from the large ones. Each step halves the
         // interval, and 40 of them leave less than 1e-12 of it.
         let hidden = coarse > err && least < 0.1 * size;
-        if (!ok && depth < 12) || (hidden && depth < 40) {
+        if !stuck && (!fits && depth < 12 || hidden && depth < 40) {
             let m = 0.5 * (a + b);
             go(g, (a, m), err, off, depth + 1, out);
             out.push(m);
