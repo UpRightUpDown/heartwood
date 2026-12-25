@@ -33,6 +33,10 @@ quarter of a cylinder away.
 [`examples/plate.c`](examples/plate.c) draws a profile, extrudes it, and saves the
 body as STEP and STL.
 
+The header has a part for each of these: primitives, booleans, transforms, drawings and
+sweeps, mass and questions about points and rays, distances and clashes, topology, meshes,
+sections, STEP files, and Heartwood's own files with many versions of a model.
+
 ## Build the library
 
 Run `cargo build --release -p heartwood-capi`. Cargo writes these files to
@@ -63,7 +67,8 @@ and `synchronization.lib` as well on Windows, and `-lpthread -ldl` on Linux.
 
 Run `cargo build --profile web --target wasm32-unknown-unknown --no-default-features
 -p heartwood-capi`. The module imports nothing, so a page can load it without any
-tools. [`examples/web`](../../examples/web) shows how.
+tools. [`js`](../../js) has a package for JavaScript on top of it, and
+[`examples/web`](../../examples/web) a page.
 
 ## What the library checks
 

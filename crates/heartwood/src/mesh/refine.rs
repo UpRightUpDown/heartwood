@@ -335,11 +335,14 @@ impl<'a> Net<'a> {
     }
 
     /// Adds points until the gap is at most `limit` for every inner edge and
-    /// triangle. Returns false when it had to give up.
+    /// triangle. Returns false when it had to give up, also where the corners
+    /// of a triangle lie on one line and leave no room for a point although the
+    /// surface is far from it.
     pub fn refine(&mut self, limit: f64, skin: &mut impl Skin) -> bool {
         let mut budget = 40 * self.tris.len() + 4000;
         for _ in 0..40 {
             let mut clean = true;
+            let mut stuck = false;
             let mut t = 0;
             while t < self.tris.len() {
                 if self.fine[t] {
@@ -360,12 +363,18 @@ impl<'a> Net<'a> {
                         worst = (g[k].abs(), h);
                     }
                 }
+                // How far the surface is away, also when a split is refused.
+                let far = if worst.1 == NONE {
+                    skin.inside(self.tris[t], g)
+                } else {
+                    worst.0
+                };
                 let split = if worst.1 != NONE {
                     match self.aside(worst.1, skin) {
                         Some((t, at)) => self.split_tri(t, at),
                         None => self.split_edge(worst.1),
                     }
-                } else if skin.inside(self.tris[t], g) > most {
+                } else if far > most {
                     let [a, b, c] = self.tris[t].map(|v| self.p(v));
                     self.split_tri(t as u32, (a + b + c) * (1.0 / 3.0))
                 } else if !skin.tilted(self.tris[t]) {
@@ -390,10 +399,11 @@ impl<'a> Net<'a> {
                     skin.made(self.q[self.q.len() - 1]);
                     self.flip(skin);
                 }
+                stuck |= !split && far > most;
                 t += 1;
             }
             if clean {
-                return true;
+                return !stuck;
             }
         }
         false

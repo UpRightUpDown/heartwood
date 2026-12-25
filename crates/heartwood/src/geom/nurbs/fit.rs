@@ -442,8 +442,11 @@ impl NurbsCurve {
         Ok((curve, report))
     }
 
-    /// A curve that stays within `tolerance` of the function `f` on `[t0, t1]`
-    /// at equal parameters, by interpolation at as many points as needed.
+    /// A curve through as many points of the function `f` on `[t0, t1]` as it
+    /// takes to come within `tolerance` of it at equal parameters.
+    ///
+    /// The tolerance is an aim and not a promise: the error is measured at three
+    /// places between neighbouring points, and can be larger elsewhere.
     pub fn approximate(
         f: impl Fn(f64) -> Point,
         (t0, t1): (f64, f64),
@@ -456,8 +459,10 @@ impl NurbsCurve {
         check_tolerance(tolerance)?;
         let mut ts = nodes((t0, t1), degree);
         let mut points: Vec<Point> = ts.iter().map(|&t| f(t)).collect();
+        let mut reached = f64::INFINITY;
         loop {
-            let curve = Self::interpolate_at(&ts, &points, degree, (None, None))?;
+            let curve = Self::interpolate_at(&ts, &points, degree, (None, None))
+                .map_err(|e| crowded(e, reached))?;
             let mut errors = Vec::with_capacity(3 * ts.len());
             let (mut more_t, mut more_p) = (vec![ts[0]], vec![points[0]]);
             for i in 1..ts.len() {
@@ -482,6 +487,7 @@ impl NurbsCurve {
             if report.max_error <= tolerance {
                 return Ok((curve, report));
             }
+            reached = report.max_error;
             if more_t.len() == ts.len() || more_t.len() > 8192 {
                 return Err(NurbsError::Tolerance {
                     error: report.max_error,
@@ -500,6 +506,15 @@ fn check_tolerance(tolerance: f64) -> Result<(), NurbsError> {
         Err(NurbsError::Tolerance {
             error: f64::INFINITY,
         })
+    }
+}
+
+/// Next to a jump of the function the points come so close together that no curve
+/// through them can be made. The error is then what was `reached` before.
+fn crowded(e: NurbsError, reached: f64) -> NurbsError {
+    match e {
+        NurbsError::Discontinuous { .. } => NurbsError::Tolerance { error: reached },
+        e => e,
     }
 }
 
@@ -630,10 +645,11 @@ impl NurbsSurface {
         Self::new(p, q, knots_u, knots_v, pts.iter().map(xyz).collect(), None)
     }
 
-    /// A surface that stays within `tolerance` of the function `f` at equal
-    /// parameters, by interpolation on a grid that is refined where the error
-    /// is too large. The error is measured in the middle of the grid cells and
-    /// of their edges.
+    /// A surface through a grid of points of the function `f`, which is refined
+    /// until the surface is within `tolerance` of it at equal parameters.
+    ///
+    /// The tolerance is an aim and not a promise: the error is measured in the
+    /// middle of the grid cells and of their edges, and can be larger elsewhere.
     pub fn approximate(
         f: impl Fn(f64, f64) -> Point,
         u: (f64, f64),
@@ -649,6 +665,7 @@ impl NurbsSurface {
         }
         check_tolerance(tolerance)?;
         let (mut us, mut vs) = (nodes(u, degree), nodes(v, degree));
+        let mut reached = f64::INFINITY;
         let middles = |ts: &[f64]| {
             ts.windows(2)
                 .map(|w| 0.5 * (w[0] + w[1]))
@@ -661,7 +678,8 @@ impl NurbsSurface {
                     .map(|(u, v)| f(u, v))
                     .collect()
             };
-            let s = Self::interpolate_grid_at(&us, &vs, &sample(&us, &vs), degree, degree)?;
+            let s = Self::interpolate_grid_at(&us, &vs, &sample(&us, &vs), degree, degree)
+                .map_err(|e| crowded(e, reached))?;
             let (mid_u, mid_v) = (middles(&us), middles(&vs));
             // Largest error per column and per row, and all errors.
             let check = |us: &[f64], vs: &[f64]| {
@@ -689,6 +707,7 @@ impl NurbsSurface {
             if report.max_error <= tolerance {
                 return Ok((s, report));
             }
+            reached = report.max_error;
             let over = |e: &[f64]| e.iter().any(|&e| e > tolerance);
             if !over(&bad_u) && !over(&bad_v) {
                 (bad_u, bad_v) = (cols, rows);

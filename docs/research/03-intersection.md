@@ -11,6 +11,8 @@ Each claim comes from one of four places:
 
 Statements with no label are standard results that I did not re-check against a source.
 
+[Note 10](10-theory-intersection.md) has the theory of this area with proofs, [note 11](11-theory-splines.md) the theory of evaluation and approximation, and [note 13](13-theory-measures.md) that of the closest point. Where this note was wrong, it has been corrected from them.
+
 ## Where the field stands
 
 Two 2026 papers give the best public comparison with commercial kernels.
@@ -55,7 +57,7 @@ Use `q = -(b + sign(b) sqrt(D))`, `s1 = q/a`, `s2 = e/q` for the roots, so that 
 | Sphere/cylinder, sphere/cone | Centre on the axis: 0, 1 or 2 circles | Quartic, one square root |
 | Sphere/torus | Centre on the axis: 0, 1 or 2 circles, from two circles in the half-plane. Sphere contains a minor circle: centre on the spine tangent line at distance t, radius sqrt(r² + t²). Tangent along it when t = 0 | Quartic, one square root |
 | Cylinder/cylinder | Parallel: 0, 1 or 2 lines. Axes meet and radii equal: 2 ellipses | Quartic, one square root |
-| Cylinder/cone, cone/cone | Coaxial: circles. Common inscribed sphere: 2 conics. Shared tangent ruling: that line plus a conic. Shared apex: up to 4 lines. Parallel axes with equal half-angles: 1 planar conic | Quartic, one square root |
+| Cylinder/cone, cone/cone | Coaxial: circles. Common inscribed sphere: 2 conics. Shared tangent ruling: that line plus a conic. Shared apex: up to 4 lines for double cones, 2 for the half cones that a solid has. Parallel axes with equal half-angles: 1 planar conic | Quartic, one square root |
 | Torus/cylinder, torus/cone | Coaxial: circles. Cylinder axis tangent to the spine with radius r: tangent along a minor circle | See below |
 | Torus/torus | Coaxial: circles. Otherwise circles only from the profile, cross-section or Villarceau families. [Kim and Kim](https://koreascience.or.kr/article/JAKO200011920959088.pdf) (abstract and figures; the text is Korean) test all 9 pairings with circle/circle and circle/line steps | Degree 8 in general |
 
@@ -159,6 +161,8 @@ The proof is short. The condition gives planes through the origin with normals P
 
 for every pair of normals. The sign never changes, so the curve cannot close. I found no counterexample in 20,000 random cone pairs. This is Hohmeyer's separability test in cone form. Hohmeyer solves two small linear programs on the control normals instead, which is tighter, so use that when the cone test only just fails.
 
+Heartwood's solver uses a sharper test, which compares one derivative of one patch with the normal of the other (theorem 1 of [note 10](10-theory-intersection.md)). It proves that a cell has no loop, and it needs no cones of normals.
+
 Three things follow. All branches in the pair start and end on a patch boundary, so curve/surface intersection finds them all. If there are exactly two boundary points, they are joined and need no tracing to prove it. And `d` is a safe marching direction for the whole pair.
 
 ### Small loops
@@ -237,10 +241,10 @@ At a shared normal with `|φ| ≤ tol`, use the eigenvalues of `H = II1 - II2`:
 |---|---|
 | det H > 0 | Isolated touching point |
 | det H < 0 | Two branches cross. Directions satisfy xᵀHx = 0 |
-| det H = 0, H ≠ 0 | Tangent curve, along the null vector |
+| det H = 0, H ≠ 0 | Not decided by H. It can be a tangent curve along the null vector, a single point, a cusp, or two curves that touch. The terms of higher order along the null vector decide ([note 10](10-theory-intersection.md)) |
 | H = 0 | Higher order contact. Test for overlap |
 
-This matches the Dupin indicatrix classification in [Patrikalakis, Maekawa and Cho](https://web.mit.edu/hyperbook/Patrikalakis-Maekawa-Cho/node122.html). With noisy input, "det H = 0" must mean `|λ2| L² / 2 ≤ tol` over the feature length `L`.
+The first two rows match the Dupin indicatrix classification in [Patrikalakis, Maekawa and Cho](https://web.mit.edu/hyperbook/Patrikalakis-Maekawa-Cho/node122.html). That book calls the third row a tangent curve, which is too strong. With noisy input, "det H = 0" must mean `|λ2| L² / 2 ≤ tol` over the feature length `L`.
 
 ### Why tolerance and topology conflict here
 
@@ -249,6 +253,8 @@ With `λ = |λ1|`, the zone where the surfaces are within `ε` has half-width `s
 The equal-radius cylinder case shows the effect. A radius mismatch of 1e-8 separates the branches near the crossing by 2.8e-4 (checked). Yet the exact two-ellipse answer lies within about 1e-8 of both surfaces. The nodal and split answers are both correct to tolerance. The kernel must choose one and store the choice, or two operations will eventually disagree.
 
 ### Trace a tangent curve through a regular system
+
+Theorem 4 of [note 10](10-theory-intersection.md) proves this method for every contact with `λ1 ≠ 0`, cusps and touching branches included.
 
 On a tangent curve `n1 × n2 = 0`, so the usual system is singular. Trace the bottom of the gap instead. Let `e1` be the stiff eigenvector of `H`, held fixed for the step. Solve for `(u, v, s, t, φ)`:
 
@@ -280,7 +286,7 @@ Extract Bezier patches once, store them in local coordinates, and evaluate those
 | Position only, double-double, AVX2 | 57 ns |
 | Point and first derivatives, double-double, scalar | 590 to 750 ns |
 
-The linear-time method of [Woźny and Chudy](https://arxiv.org/abs/1803.06843) (abstract) pays off at high degree. For degree 2 to 5, use fixed-size kernels generated per degree.
+The linear-time method of [Woźny and Chudy](https://arxiv.org/abs/1803.06843) does not pay off at any degree that a kernel meets. Up to degree 15 it took 2 to 2.6 times as long as powers of x and 1 − x times stored binomials, with an error of the same size (measured, [note 11](11-theory-splines.md)). For degree 2 to 5, use fixed-size kernels generated per degree. From degree 7 on, use the powers.
 
 ### Bounding volumes
 
@@ -375,7 +381,7 @@ Express every decision as a distance in model space, such as a gap or an offset.
 Ranked by payoff.
 
 1. **Route any pair with a plane, quadric or torus through closed forms or a 2D implicit curve.** Build the case table with the inscribed sphere identity, the latitude circle formulas and the smooth loop angle ψ. I expect this to cover most pairs in mechanical parts, but have no count. Measure it on real models.
-2. **Make the cone test the unit of proof.** Every cell pair ends as `Disjoint`, `Monotone(d)`, `Critical`, `Overlap` or `Unresolved`. Make `Unresolved` a returned error, not a log line.
+2. **Make a test that excludes loops the unit of proof.** This can be the cone test or the sharper one of note 10. Every cell pair ends as `Disjoint`, `Monotone(d)`, `Critical`, `Overlap` or `Unresolved`. Make `Unresolved` a returned error, not a log line.
 3. **Split at shared normals, not at midpoints.** Solve the four-equation system once per failing cell pair, certify the roots, and split there. This makes the cost of tiny loops nearly independent of their size.
 4. **Store the exact curve as a chart, evaluated by the three-plane Newton step.** Never put a singular point inside a curve. End curves there with an explicit terminator record that names the branch.
 5. **Attach Kantorovich to every Newton solve.** Store the second derivative bound per leaf. The cost is close to zero, so there is no reason for an uncertified mode.

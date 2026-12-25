@@ -6,11 +6,13 @@
 //! be neither null nor misaligned.
 
 use crate::fail::{Answer, Fail, bad};
-use crate::object::Object;
+use crate::object::{HwBody, HwReport, Object};
 use crate::types::*;
 use heartwood::TOL;
 use heartwood::math::vec::vec3;
 use heartwood::math::{Frame, Vec3};
+use heartwood::report::Made;
+use heartwood_io::Number;
 use std::ffi::{CStr, c_char};
 use std::ptr;
 use std::sync::Arc;
@@ -30,7 +32,7 @@ macro_rules! plain {
         unsafe impl Plain for $t {}
     )+};
 }
-plain!(u8, u32, usize, f64, HwVec2, HwVec3, HwFrame, HwAxis, HwTransform, HwDraw, HwStep);
+plain!(u8, u32, usize, f64, Text, HwVec2, HwVec3, HwFrame, HwAxis, HwTransform, HwDraw, HwStep);
 plain!(HwMeshOptions, HwStepOptions);
 // SAFETY: a raw pointer.
 unsafe impl<T: Object> Plain for Handle<T> {}
@@ -285,6 +287,9 @@ impl<T> Clone for OutHandle<T> {
 impl<T> Copy for OutHandle<T> {}
 
 impl<T: Object> OutHandle<T> {
+    /// For a result that nobody asked for.
+    pub const NULL: OutHandle<T> = OutHandle(Out(ptr::null_mut()));
+
     /// # Safety
     ///
     /// `p` is null, or can be written to for as long as the value is used.
@@ -299,8 +304,12 @@ impl<T: Object> OutHandle<T> {
     pub fn clear(self) -> Answer {
         self.0.set(Handle::NULL, "the place for the result")
     }
-    pub fn put(self, value: T::Real) -> Answer {
-        self.put_shared(Arc::new(value))
+    /// The same for a result that may be left out.
+    pub fn clear_if_any(self) -> Answer {
+        if self.is_null() { Ok(()) } else { self.clear() }
+    }
+    pub fn put(self, value: impl Into<T::Real>) -> Answer {
+        self.put_shared(Arc::new(value.into()))
     }
     pub fn put_shared(self, value: Arc<T::Real>) -> Answer {
         self.0.ready("the place for the result")?;
@@ -309,13 +318,48 @@ impl<T: Object> OutHandle<T> {
 }
 
 /// The pattern of most functions: `work` makes one object from the arguments.
-pub fn make<T: Object>(
+pub fn make<T: Object, V: Into<T::Real>>(
     out: OutHandle<T>,
-    work: impl FnOnce() -> Answer<T::Real>,
+    work: impl FnOnce() -> Answer<V>,
 ) -> crate::types::HwStatus {
     crate::fail::call(|| {
         out.clear()?;
         out.put(work()?)
+    })
+}
+
+/// The same for an operation that says what it did to faces, edges and vertices. A
+/// caller who does not want to know passes no place for the report.
+pub fn make_reported(
+    out: OutHandle<HwBody>,
+    report: OutHandle<HwReport>,
+    work: impl FnOnce() -> Answer<Made>,
+) -> crate::types::HwStatus {
+    crate::fail::call(|| {
+        let ready = out.clear();
+        report.clear_if_any()?;
+        ready?;
+        let made = work()?;
+        if !report.is_null() {
+            report.put(made.report)?;
+        }
+        out.put(made.body)
+    })
+}
+
+/// For an operation whose kernel function returns a bare body so far. When it returns
+/// a [`Made`], call [`make_reported`] instead.
+pub fn make_unreported(
+    out: OutHandle<HwBody>,
+    report: OutHandle<HwReport>,
+    work: impl FnOnce() -> Answer<heartwood::Body>,
+) -> crate::types::HwStatus {
+    make_reported(out, report, || {
+        if !report.is_null() {
+            return bad("this operation gives no report yet; pass NULL for it");
+        }
+        let body = work()?;
+        Ok(Made { report: heartwood::report::Report::same(&body), body })
     })
 }
 
@@ -327,6 +371,7 @@ pub fn number(x: f64, what: &str) -> Answer<f64> {
         return bad(format_args!("{what} is not a finite number"));
     }
     if x.abs() > REACH {
+        let x = Number(x);
         return bad(format_args!("{what} is {x}, beyond the largest size of {REACH}"));
     }
     Ok(x)
@@ -335,7 +380,8 @@ pub fn number(x: f64, what: &str) -> Answer<f64> {
 /// A length that must be there.
 pub fn size(x: f64, what: &str) -> Answer<f64> {
     if number(x, what)? <= TOL {
-        return bad(format_args!("{what} is {x}, but must be larger than {TOL}"));
+        let (x, least) = (Number(x), Number(TOL));
+        return bad(format_args!("{what} is {x}, but must be larger than {least}"));
     }
     Ok(x)
 }
@@ -347,7 +393,10 @@ pub fn finite(x: f64, what: &str) -> Answer<f64> {
 
 /// A tolerance, which may be zero.
 pub fn tolerance(x: f64, what: &str) -> Answer<f64> {
-    if x >= 0.0 { number(x, what) } else { bad(format_args!("{what} is {x}, but must not be")) }
+    if x >= 0.0 {
+        return number(x, what);
+    }
+    bad(format_args!("{what} is {}, but must be zero or more", Number(x)))
 }
 
 pub fn point(p: HwVec3, what: &str) -> Answer<Vec3> {

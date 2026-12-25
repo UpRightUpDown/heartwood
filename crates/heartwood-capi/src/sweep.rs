@@ -6,6 +6,8 @@ use crate::object::{HwBody, HwPath, HwProfile};
 use crate::types::*;
 use heartwood::math::Vec3;
 use heartwood::sweep::{self, Draw, Path, Profile, Turn};
+use heartwood_io::Number;
+use std::f64::consts::{FRAC_PI_2, TAU};
 
 #[unsafe(no_mangle)]
 pub extern "C" fn hw_profile(
@@ -46,7 +48,18 @@ fn add(draw: &mut Draw, i: usize, s: &HwDraw) -> Answer {
         HW_DRAW_CIRCLE => draw.circle((a, b), c),
         HW_DRAW_ELLIPSE => draw.ellipse((a, b), (c, d), e),
         HW_DRAW_RECTANGLE => draw.rectangle((a, b), (c, d)),
-        HW_DRAW_ROUNDED_RECTANGLE => draw.rounded_rectangle((a, b), (c, d), e),
+        HW_DRAW_ROUNDED_RECTANGLE => {
+            let most = 0.5 * (c - a).abs().min((d - b).abs());
+            if e > most + heartwood::TOL {
+                let text = format_args!(
+                    "step {i}: the radius is {}, but half of the shorter side is {}",
+                    Number(e),
+                    Number(most)
+                );
+                return Err(Fail::new(HW_ERROR_PROFILE, text));
+            }
+            draw.rounded_rectangle((a, b), (c, d), e)
+        }
         HW_DRAW_SLOT => draw.slot((a, b), (c, d), e),
         k => return bad(format_args!("step {i} has the unknown kind {k}")),
     };
@@ -156,6 +169,13 @@ pub extern "C" fn hw_extrude_drafted(
     make(out, || {
         let p = profile.get("the profile")?;
         let (height, draft) = (number(height, "the height")?, finite(draft, "the draft")?);
+        if draft.abs() > FRAC_PI_2 {
+            let text = format_args!(
+                "the draft is {} radians, but a wall stands upright at 0 and lies flat at 1.57",
+                Number(draft)
+            );
+            return Err(Fail::new(HW_ERROR_SWEEP, text));
+        }
         Ok(sweep::extrude_drafted(&p, height, draft)?)
     })
 }
@@ -170,7 +190,12 @@ pub extern "C" fn hw_revolve(
     make(out, || {
         let p = profile.get("the profile")?;
         let (origin, direction) = axis(about, "the axis")?;
-        Ok(sweep::revolve(&p, origin, direction, finite(angle, "the angle")?)?)
+        if finite(angle, "the angle")?.abs() > TAU + 1e-9 {
+            let angle = Number(angle);
+            let text = format_args!("the angle is {angle} radians, but a full turn is 6.28");
+            return Err(Fail::new(HW_ERROR_SWEEP, text));
+        }
+        Ok(sweep::revolve(&p, origin, direction, angle)?)
     })
 }
 

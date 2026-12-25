@@ -63,6 +63,14 @@ pub fn mesh_free(
 ) -> Result<bool, Tangled> {
     w.collect(sh, face);
     let srf = s.surface();
+    if w.drop_flat() > 0 && w.ids.is_empty() {
+        // On a surface without an end the face may be nearly nothing or nearly
+        // everything, which only more points can tell.
+        let ends = s.ends();
+        let round = srf.closed_u() && srf.closed_v();
+        let endless = round || ends.0.is_some() && ends.1.is_some();
+        return if endless { Err(Tangled) } else { Ok(true) };
+    }
     let base = part.normals.len();
     let mut sheet = Sheet {
         sh,
@@ -615,6 +623,7 @@ impl<'a> Sheet<'a, '_> {
             lim: *lim,
             closed: self.closed,
             round,
+            poles: poles.map(|p| p.is_some()),
             base,
         };
         let spots = |l: &Option<Loop>| -> Vec<Spot> {

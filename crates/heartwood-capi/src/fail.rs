@@ -2,8 +2,9 @@
 
 use crate::types::*;
 use heartwood::boolean::BooleanError;
+use heartwood::relate::RelateError;
 use heartwood::sweep::{ProfileError, SweepError};
-use heartwood_io::MeshError;
+use heartwood_io::{MeshError, ReadError};
 use heartwood_step::StepError;
 use std::any::Any;
 use std::cell::{Cell, RefCell};
@@ -49,6 +50,19 @@ from! {
     SweepError => HW_ERROR_SWEEP,
     StepError => HW_ERROR_STEP,
     std::io::Error => HW_ERROR_FILE,
+    RelateError => HW_ERROR_RELATE,
+}
+
+impl From<ReadError> for Fail {
+    fn from(e: ReadError) -> Fail {
+        let status = match e {
+            ReadError::Io(_) => HW_ERROR_FILE,
+            ReadError::Step(_) => HW_ERROR_STEP,
+            ReadError::Parasolid(_) | ReadError::Native(_) => HW_ERROR_DAMAGED,
+            ReadError::NoVersion { .. } => HW_ERROR_NOT_FOUND,
+        };
+        Fail::new(status, e)
+    }
 }
 
 impl From<MeshError> for Fail {

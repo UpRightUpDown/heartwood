@@ -23,11 +23,13 @@ from ._body import (
     prism,
     sphere,
     torus,
+    union,
 )
-from ._files import HeartwoodWarning, Import, from_bytes, load, save, to_bytes
+from ._files import HeartwoodWarning, Import, Versions, from_bytes, load, save, to_bytes
 from ._library import (
     ArgumentError,
     BooleanError,
+    DamagedError,
     FileError,
     HeartwoodError,
     InternalError,
@@ -35,12 +37,14 @@ from ._library import (
     KindError,
     NotFoundError,
     ProfileError,
+    RelateError,
     StepError,
     SweepError,
     TooLargeError,
     library as _library_functions,
 )
 from ._mesh import Drawing, Mesh
+from ._relate import Distance, Group, Links, Outline, Pair, Report, Section, SectionCurve
 from ._sweep import Path, Profile, extrude, extrude_between, pipe, revolve
 from ._values import Box, Closest, Curve, Frame, Hit, Mass, Place, Surface, Vec3
 
@@ -53,11 +57,14 @@ __all__ = [
     "Box",
     "Closest",
     "Curve",
+    "DamagedError",
+    "Distance",
     "Drawing",
     "Edge",
     "Face",
     "FileError",
     "Frame",
+    "Group",
     "HeartwoodError",
     "HeartwoodWarning",
     "Hit",
@@ -65,18 +72,26 @@ __all__ = [
     "InternalError",
     "InvalidBodyError",
     "KindError",
+    "Links",
     "Mass",
     "Mesh",
     "NotFoundError",
+    "Outline",
+    "Pair",
     "Path",
     "Place",
     "Profile",
     "ProfileError",
+    "RelateError",
+    "Report",
+    "Section",
+    "SectionCurve",
     "StepError",
     "Surface",
     "SweepError",
     "TooLargeError",
     "Vec3",
+    "Versions",
     "Vertex",
     "audit_boolean",
     "block",
@@ -94,4 +109,5 @@ __all__ = [
     "sphere",
     "to_bytes",
     "torus",
+    "union",
 ]

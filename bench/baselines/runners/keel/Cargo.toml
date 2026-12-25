@@ -1,0 +1,13 @@
+[package]
+name = "bench-keel"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[workspace]
+
+[dependencies]
+kernel-bench = { path = "../../../../crates/kernel-bench" }
+keel-geom = { git = "https://github.com/redwoodrhetorica/keel", rev = "f8b68bb2ab3f4c3abb41a3612d7ffcade36b34d8" }
+keel-math = { git = "https://github.com/redwoodrhetorica/keel", rev = "f8b68bb2ab3f4c3abb41a3612d7ffcade36b34d8" }
+keel-topo = { git = "https://github.com/redwoodrhetorica/keel", rev = "f8b68bb2ab3f4c3abb41a3612d7ffcade36b34d8" }

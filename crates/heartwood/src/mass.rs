@@ -655,6 +655,26 @@ pub(crate) fn integrate_edge<const N: usize>(
     }
 }
 
+/// The length of an edge.
+pub fn edge_length(g: &EdgeGeom) -> f64 {
+    match &g.curve {
+        Curve::Line { .. } => return g.t1 - g.t0,
+        Curve::Circle { r, .. } => return r * (g.t1 - g.t0),
+        _ => {}
+    }
+    struct Speed<'a>(&'a Curve);
+    impl Integrand<1> for Speed<'_> {
+        fn at(&mut self, t: f64) -> [f64; 1] {
+            [self.0.d1(t).1.norm()]
+        }
+    }
+    let (mut out, mut err) = ([0.0], 0.0);
+    let scale = [1.0 / g.length_hint().max(crate::TOL)];
+    let aim = (1e-13, f64::INFINITY);
+    integrate_edge(&mut Speed(&g.curve), g, true, None, &scale, aim, &mut out, &mut err);
+    out[0]
+}
+
 /// Quadrature stops at this error, relative to the size of the body or, where
 /// that is more, to the distance of a round surface's axis. The integrands are
 /// rounded at that scale. For a gently curved face it is far larger than the
@@ -1641,6 +1661,30 @@ mod tests {
         Frame::from_zx(vec3(3.0, -2.0, 5.0), vec3(0.3, -0.5, 0.8), vec3(1.0, 0.2, 0.0))
     }
 
+    /// The tip of a cone that is nearly a cylinder is billions of millimetres away. A face
+    /// that ends long before it must not hear of it.
+    #[test]
+    fn a_cone_that_is_nearly_a_cylinder_has_the_mass_of_one() {
+        use crate::boolean::{Op, boolean};
+        let (r, h) = (56.0, 85.0);
+        for f in [Frame::WORLD, tilted()] {
+            for wider in [1e-3, 1e-4, 1e-5, 1e-6, -1e-5, -1e-6] {
+                // Everything above a slanted plane goes, which meets the axis at 40.
+                let o = f.to_world(vec3(-100.0, -100.0, 40.0 + 20.0));
+                let above = block(&Frame::from_zx(o, f.z + f.x * 0.2, f.x), vec3(300.0, 300.0, 300.0));
+                let part = |b: &Body| {
+                    let b = boolean(b, &above, Op::Subtract).unwrap();
+                    (volume(&b), mass(&b).area)
+                };
+                let (v, a) = part(&cone(&f, r, r + wider, h));
+                let (w, c) = part(&cylinder(&f, r, h));
+                let slack = 3.0 * wider.abs() / r + 1e-9;
+                near(v / w, 1.0, slack, "volume");
+                near(a / c, 1.0, slack, "area");
+            }
+        }
+    }
+
     /// Volume, area, centroid height and moments of inertia (about the
     /// centroid, square to the axis and along it) against closed forms.
     fn check_turned(b: &Body, f: &Frame, v: f64, a: f64, z: f64, across: f64, along: f64) {
@@ -2042,6 +2086,38 @@ mod tests {
         let f = Frame::WORLD.at(vec3(1e5, -2e5, 3e5));
         let v = volume(&cylinder(&f, 0.5, 2.0));
         near(v, PI * 0.5, 1e-10, "far cylinder");
+    }
+
+    #[test]
+    fn lengths_of_edges() {
+        // Around an ellipse, by the mean of its half axes that Gauss found.
+        let around = |a: f64, b: f64| {
+            let (mut x, mut y, mut k, mut sum) = (a, b, 0.5, 0.5 * (a * a - b * b));
+            while (x - y).abs() > 1e-15 * x {
+                (x, y, k) = (0.5 * (x + y), (x * y).sqrt(), 2.0 * k);
+                sum += k * (x * x - y * y);
+            }
+            2.0 * PI * (a * a - sum) / x
+        };
+        for (a, b) in [(1.0, 1.0), (5.0, 2.0), (300.0, 1.0)] {
+            let g = EdgeGeom::new(Curve::Ellipse { f: tilted(), a, b }, 0.0, TAU);
+            near(edge_length(&g), around(a, b), 1e-12 * a, "ellipse");
+            let g = EdgeGeom::new(Curve::Ellipse { f: tilted(), a, b }, 0.5 * PI, PI);
+            near(edge_length(&g), around(a, b) / 4.0, 1e-12 * a, "quarter of an ellipse");
+        }
+        // Two pipes that cross have edges without a formula.
+        let across = Frame::from_z(vec3(-4.0, 0.3, 4.0), Vec3::X);
+        let (wide, thin) = (cylinder(&Frame::WORLD, 2.0, 8.0), cylinder(&across, 1.0, 8.0));
+        let b = crate::boolean::union(&wide, &thin).unwrap();
+        let mut seen = 0;
+        for (_, e) in b.edges().filter(|(_, e)| matches!(e.geom.curve, Curve::Section(_))) {
+            let g = &e.geom;
+            let at = |i: usize| g.curve.eval(g.t0 + (g.t1 - g.t0) * i as f64 / 40_000.0);
+            let chain: f64 = (0..40_000).map(|i| at(i).dist(at(i + 1))).sum();
+            near(edge_length(g), chain, 1e-7, "crossing");
+            seen += 1;
+        }
+        assert!(seen >= 2);
     }
 
     /// `cargo test --release -p heartwood mass_speed -- --ignored --nocapture`

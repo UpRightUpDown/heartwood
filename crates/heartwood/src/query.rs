@@ -506,7 +506,7 @@ fn spread(x: u32) -> u32 {
 
 /// [`closest_point`], for a caller who knows that it is not farther away than
 /// `most`.
-fn closest_within(body: &Body, p: Point, most: f64) -> Option<Closest> {
+pub(crate) fn closest_within(body: &Body, p: Point, most: f64) -> Option<Closest> {
     // A little more than the best distance so far, squared. A point may be past
     // the end of its face by the tolerance. With this slack no such place is left
     // out, so the order in which the faces are looked at makes no difference.
@@ -531,11 +531,20 @@ fn closest_within(body: &Body, p: Point, most: f64) -> Option<Closest> {
     };
     body.index.near(body, p, &limit, |id| {
         let face = body.face(id);
-        let (d, n) = face.surface.near(p);
+        let (d, mut q) = match face.surface.free() {
+            // Next to a tip and at the border the closest point is not straight below.
+            Some(s) => {
+                let q = s.eval(s.foot(p, None));
+                (q.dist(p), q)
+            }
+            None => {
+                let (d, n) = face.surface.near(p);
+                (d, p - n * d)
+            }
+        };
         if d * d > limit.get() {
             return;
         }
-        let mut q = p - n * d;
         if let (Some(apex), Surface::Cone { f, .. }) = (face.surface.apex(), &face.surface)
             && (q - apex).dot(f.z) < 0.0
         {
@@ -556,7 +565,17 @@ fn closest_within(body: &Body, p: Point, most: f64) -> Option<Closest> {
             }
             Spot::Out => {}
         }
-        // The closest point of the face is on its boundary.
+        // A free-form surface can come close in several places, and the closest of them
+        // may be cut away.
+        if let Some(part) = crate::relate::free_part(body, id) {
+            part.near_point(p, &limit, &mut |uv| {
+                let q = part.s.eval(uv);
+                if body.locate(id, q, TOL) == Spot::In {
+                    take(Closest { p: q, on: Entity::Face(id), dist: q.dist(p) });
+                }
+            });
+        }
+        // Any other closest point of the face is on its boundary.
         places.edges_near(body, face, p, &limit, |e| take(nearest_on(body, e, p)));
     });
     let mut best = best?;
@@ -571,7 +590,7 @@ fn min(a: (f64, EdgeId), b: (f64, EdgeId)) -> (f64, EdgeId) {
 }
 
 /// The edge, or the vertex at its end when `q` is there.
-fn on_edge(body: &Body, e: EdgeId, q: Point) -> Entity {
+pub(crate) fn on_edge(body: &Body, e: EdgeId, q: Point) -> Entity {
     let edge = body.edge(e);
     let at = |v: &VertId| v.is_some() && body.vertex(*v).p.dist(q) <= TOL + body.vertex(*v).tol;
     edge.v.iter().find(|v| at(v)).map_or(Entity::Edge(e), |v| Entity::Vertex(*v))
@@ -579,7 +598,7 @@ fn on_edge(body: &Body, e: EdgeId, q: Point) -> Entity {
 
 /// The point of an edge closest to `p`. It names a vertex when that is an end of
 /// the edge.
-fn nearest_on(body: &Body, id: EdgeId, p: Point) -> Closest {
+pub fn nearest_on(body: &Body, id: EdgeId, p: Point) -> Closest {
     let e = body.edge(id);
     let g = &e.geom;
     let inner = |q: Point| Closest { p: q, on: Entity::Edge(id), dist: q.dist(p) };
@@ -985,6 +1004,75 @@ pub(crate) mod tests {
             .fold(f64::INFINITY, f64::min);
         assert!((d - brute).abs() < 1e-9, "{d} {brute}");
         assert!(t > g.t0 && t < g.t1);
+    }
+
+    /// The hump closest to a point is cut away. The next one is inside the face, and
+    /// closer than any edge.
+    #[test]
+    fn closest_point_of_a_face_with_two_humps() {
+        use crate::boolean::subtract;
+        use crate::geom::nurbs::NurbsSurface;
+        let at = [0.0, 8.0 / 3.0, 8.0, 16.0, 24.0, 32.0, 112.0 / 3.0, 40.0];
+        let knots = vec![0.0, 0.0, 0.0, 0.0, 8.0, 16.0, 24.0, 32.0, 40.0, 40.0, 40.0, 40.0];
+        let hump = |x: f64, y: f64, h: f64| {
+            h * libm::exp(-((x - 20.0) * (x - 20.0)) / 200.0 - (y - 8.0) * (y - 8.0) / 40.0)
+                + 0.8 * h * libm::exp(-((x - 20.0) * (x - 20.0)) / 200.0 - (y - 32.0) * (y - 32.0) / 40.0)
+        };
+        let points = (0..64).map(|k| vec3(at[k / 8], at[k % 8], hump(at[k / 8], at[k % 8], 12.0)));
+        let s = NurbsSurface::new(3, 3, knots.clone(), knots, points.collect(), None).unwrap();
+        let whole = crate::sweep::extrude_surface(&s, vec3(0.0, 0.0, -9.0)).unwrap();
+        let tool = block(&Frame::WORLD.at(vec3(-1.0, -1.0, -20.0)), vec3(42.0, 21.0, 50.0));
+        let b = subtract(&whole, &tool).unwrap();
+        let mut inside = 0;
+        for i in 0..40 {
+            let p = vec3(18.0 + 0.1 * i as f64, 19.5 + 0.08 * i as f64, 17.0);
+            let c = closest_point(&b, p).unwrap();
+            let mut least = f64::INFINITY;
+            for i in 0..=200 {
+                for j in 0..=200 {
+                    let q = s.eval(0.2 * i as f64, 0.2 * j as f64);
+                    if q.y >= 20.0 {
+                        least = least.min(q.dist(p));
+                    }
+                }
+            }
+            assert!(c.dist <= least && c.dist > least - 0.05, "{p:?} {c:?} {least}");
+            inside += matches!(c.on, Entity::Face(_)) as usize;
+        }
+        assert!(inside > 20, "{inside}");
+    }
+
+    /// The same solids with free-form faces have the same closest points, also around
+    /// a tip and beyond the ends of a face.
+    #[test]
+    fn closest_points_of_free_form_faces() {
+        let mut r = Rng::new(35);
+        for (body, dist) in known() {
+            let b = crate::convert::to_nurbs(&body).unwrap();
+            let bb = body.bbox().grow(3.0);
+            for _ in 0..300 {
+                let p = random_in(&mut r, &bb);
+                let c = closest_point(&b, p).unwrap();
+                assert!((c.dist - dist(p).abs()).abs() < 1e-9, "{p:?} {c:?} {}", dist(p));
+                assert!((c.p.dist(p) - c.dist).abs() < 1e-12 && dist(c.p).abs() < 1e-9);
+            }
+        }
+    }
+
+    /// All points of a rim are equally close to a point on its axis.
+    #[test]
+    fn closest_points_of_a_rim_seen_from_its_axis() {
+        let f = tilted();
+        // A pipe, so that nothing but the rim is close.
+        let outer = cylinder(&f, 2.0, 5.0);
+        let b = crate::boolean::subtract(&outer, &cylinder(&f.at(f.o - f.z), 1.5, 9.0)).unwrap();
+        for k in 0..200 {
+            let h = 0.0371 * k as f64;
+            let c = closest_point(&b, f.o - f.z * h).unwrap();
+            assert!((c.dist - (2.25 + h * h).sqrt()).abs() < 1e-13, "{h}: {c:?}");
+            let q = f.to_local(c.p);
+            assert!(q.z.abs() < 1e-13 && ((q.x * q.x + q.y * q.y).sqrt() - 1.5).abs() < 1e-13);
+        }
     }
 
     #[test]

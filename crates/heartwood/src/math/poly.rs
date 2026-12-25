@@ -131,18 +131,18 @@ pub fn find_root_to(
     let up = fb > 0.0 || fa < 0.0;
     // Nothing is gained by going on below this.
     let least = 1e-20 * (b - a).abs() + 1e-300;
-    let mut halve = false;
+    // How far the next look beyond an end goes.
+    let mut leap = 1.0;
     // Every fourth step halves the interval at least, so it always gets there.
     for it in 0..300 {
         let w = b - a;
         if w.abs() <= 4.0 * f64::EPSILON * (a.abs() + b.abs()) + tol + least {
             break;
         }
-        let mut m = if halve || it % 4 == 3 { a + 0.5 * w } else { b - fb * w / (fb - fa) };
+        let mut m = if it % 4 == 3 { a + 0.5 * w } else { b - fb * w / (fb - fa) };
         if !(m > a.min(b) && m < a.max(b)) {
             m = a + 0.5 * w;
         }
-        halve = false;
         let mut fm = g(m);
         if fm == 0.0 {
             return m;
@@ -150,19 +150,26 @@ pub fn find_root_to(
         let at_b = (fm > 0.0) == up;
         let (end, far) = if at_b { (b, a) } else { (a, b) };
         let close = 2.0 * f64::EPSILON * m.abs() + tol + least;
-        if (m - end).abs() <= close {
+        let step = 2.0 * close * leap;
+        if (m - end).abs() <= close && step < (far - m).abs() {
             // Either the root is here, or the value at this end is so small that the
             // line between the ends says nothing about the root. A look at the other
-            // side tells.
-            let n = m + (2.0 * close).copysign(far - m);
-            if (n - m).abs() >= (far - m).abs() {
-                return m;
-            }
+            // side tells, and goes farther each time.
+            let n = m + step.copysign(far - m);
             let fnext = g(n);
-            if fnext == 0.0 || (fnext > 0.0) != (fm > 0.0) {
-                return if fnext.abs() < fm.abs() { n } else { m };
+            if fnext == 0.0 {
+                return n;
             }
-            (m, fm, halve) = (n, fnext, true);
+            if (fnext > 0.0) != (fm > 0.0) {
+                if leap == 1.0 {
+                    return if fnext.abs() < fm.abs() { n } else { m };
+                }
+                (a, fa, b, fb) = if at_b { (n, fnext, m, fm) } else { (m, fm, n, fnext) };
+                (leap, side) = (1.0, 0);
+                continue;
+            }
+            (m, fm) = (n, fnext);
+            leap *= 32.0;
         }
         if at_b {
             b = m;
