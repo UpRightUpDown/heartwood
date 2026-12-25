@@ -114,7 +114,7 @@ class Mesh(Object):
         """No triangle is further from the true surface than this, bad faces aside. It
         is at most the chord that was asked for, except next to an edge that is
         itself off its surface, as imported ones can be."""
-        return self._view.deviation
+        return float(self._view.deviation)
 
     @property
     def drawing(self) -> Drawing:

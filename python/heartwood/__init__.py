@@ -54,7 +54,7 @@ Files
     to_bytes        the contents of a file
     Versions        a file with many versions of a model
     image           an image of some bodies, in the format PNG
-    draw            a drawing with visible and hidden lines
+    draw            a picture made of visible and hidden lines
 
 Many bodies, and checks
     Group           finds clashes and neighbours among many bodies
@@ -63,11 +63,11 @@ Many bodies, and checks
 
 What the functions above give
     Body Face Edge Vertex Import Mesh Drawing Section Outline SectionCurve Links Pair Distance
-    Vec3 Box Mass Place Closest Hit Surface Curve
+    Vec3 Box Mass Place Closest Hit Surface Curve Picture PictureLine
 
 Exceptions, which all are a HeartwoodError
     ArgumentError KindError NotFoundError BooleanError ProfileError SweepError RelateError
-    InvalidBodyError StepError FileError DamagedError TooLargeError InternalError
+    InvalidBodyError StepError FileError DamagedError TooLargeError ViewError InternalError
     HeartwoodWarning is for what was done and is probably not what was meant.
 """
 

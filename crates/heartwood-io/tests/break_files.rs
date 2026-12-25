@@ -134,7 +134,7 @@ fn triangle(z: f64, face: u32) -> Mesh {
         triangle_normals: vec![[0, 0, 0]],
         face_of_triangle: vec![FaceId(face)],
         bad_faces: vec![FaceId(face)],
-        deviation: 0.0,
+        deviation: 0.1 * f64::from(face),
     }
 }
 
@@ -145,6 +145,7 @@ fn joined_meshes_keep_points_normals_and_faces_apart() {
     assert_eq!(all.triangle_normals, [[0; 3], [1; 3], [2; 3]]);
     assert_eq!(all.face_of_triangle, [4, 5, 8].map(FaceId));
     assert_eq!(all.bad_faces, [4, 5, 8].map(FaceId));
+    assert_eq!(all.deviation, 0.4, "the largest of the three");
     assert_eq!((all.positions.len(), all.normals.len()), (9, 3));
 }
 

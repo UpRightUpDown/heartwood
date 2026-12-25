@@ -6,7 +6,7 @@ use crate::object::HwBody;
 use crate::types::*;
 use heartwood::math::Vec3;
 use heartwood::query::{self, Entity, RayHit, Side};
-use heartwood::{audit, topo};
+use heartwood::audit;
 
 #[unsafe(no_mangle)]
 pub extern "C" fn hw_mass(body: Handle<HwBody>, out: Out<HwMass>) -> HwStatus {
@@ -172,7 +172,7 @@ pub extern "C" fn hw_check(body: Handle<HwBody>, tol: f64) -> HwStatus {
     call(|| {
         let body = body.get("the body")?;
         let tol = tolerance(tol, "the tolerance")?;
-        topo::check(&body, tol).map_err(|e| invalid(heartwood_io::effect::fault(&body, &e, tol)))
+        heartwood_io::effect::fault_in(&body, tol).map_or(Ok(()), |text| Err(invalid(text)))
     })
 }
 
