@@ -2,7 +2,7 @@
 
 25 December 2026. This is a review of `crates/heartwood-xt`, with the parts of `heartwood-step` that sew its faces, and of what the command line, C and Python show of it, which all behave alike. It began at commit 3e52f69 of `kernel` and was run again at 387a520, after new work on the STEP reader. That work repaired several of the faults, and each finding says what is left. All numbers are from 387a520 unless they say otherwise. Nothing in these crates was changed. The tests are in [`review_xt.rs`](../../crates/heartwood-xt/tests/review_xt.rs). 17 of them pass, and 17 show a fault and are ignored. `cargo test --release -p heartwood-xt --test review_xt -- --ignored` runs those, and one of them does not end.
 
-**In short.** The base is good. 1.2 million damaged files were read without a panic, memory and time of ordinary parts grow in step with the file, and random solids with exact surfaces come back as they were. But the reader is not ready for the files that programs write. A trimmed curve whose basis has a negative sense runs the wrong way round, and a third of the trimmed curves in the public files are like that. The intersection of two balls then comes back as their union, without a warning. Every file with user fields is refused, and so are the files that Altium writes: together 280 of 1,232. Tolerances in the file are never read. One file of a few kilobytes keeps the reader busy for longer than anyone has waited.
+**In short.** The base is good. 1.8 million damaged files were read without a panic, memory and time of ordinary parts grow in step with the file, and random solids with exact surfaces come back as they were. But the reader is not ready for the files that programs write. A trimmed curve whose basis has a negative sense runs the wrong way round, and a third of the trimmed curves in the public files are like that. The intersection of two balls then comes back as their union, without a warning. Every file with user fields is refused, and so are the files that Altium writes: together 280 of 1,232. Tolerances in the file are never read. One file of a few kilobytes keeps the reader busy for longer than anyone has waited.
 
 ## What was tried
 
@@ -16,7 +16,8 @@
 | Public files without copies, from 16 repositories | 1,232 | below |
 | Damaged files with overflow checks at 3e52f69, 172,000 on the reader and 680,000 on the trial copy | 852,000 | no panic, no overflow, one cause of a hang, which came up six times |
 | Damaged files with the address sanitizer at 3e52f69, on the reader | 361,000 | no panic, no fault of memory, the same hang once |
-| Damaged files at 387a520, with both | still running | |
+| Damaged files with overflow checks on the newer kernel, 129,000 at 3b491c4 and 362,000 at 387a520 | 491,000 | no panic, no overflow, the same hang once |
+| Damaged files with the address sanitizer at 387a520 | 134,000 | no panic, no fault of memory, the same hang once, and one file that took so long that its run was stopped (finding 11) |
 
 The writer for the random solids is new ([`review_writer`](../../crates/heartwood-xt/tests/review_writer/mod.rs)). It takes any body of the kernel, so the volume to compare with is known. Two facts in it come from counting in the real files, because the reference could not be opened from this machine: a trimmed curve runs with the sense of its basis (5,956 of 5,956 with a negative sense have falling parameters, and all others rising ones), and the curve of a fin runs along the fin (1,604 of 1,604 with a negative sense).
 
@@ -149,9 +150,11 @@ A ring with radii 10 and 3, cut by the plane x = 7.00003, came out with 440.739 
 
 `an_offset_that_cannot_be_followed_ends_soon`
 
-- **Input:** an offset of an offset of a ball that is a B-spline, 2 kB. Each body on it takes 1.7 s, and 8 bodies in a file of 3 kB take 13.7 s. A file of 1 MB could hold some 7,000 bodies, which is more than three hours. Other offsets took up to 1.1 GB and 10 s for 7 kB.
+- **Input:** an offset of an offset of a ball that is a B-spline, 2 kB. Each body on it takes 1.6 to 2.1 s, and 8 bodies in a file of 3 kB take 12.8 s. A file of 1 MB could hold some 7,000 bodies, which is more than three hours. Other offsets took up to 1.1 GB and 10 s for 7 kB.
 - **Cause:** `NurbsSurface::approximate` has no limit that the caller can set, and `offset` (`surface.rs:176`) and the splines of blends are made anew for each face. `Geometry::spend` counts nodes and points, but not this work.
 - **Repair:** keep the result or the refusal for each surface, set a limit on patches, and let them count in the budget.
+
+- **New at 387a520:** a damaged file of 4 kB with two shells takes 27 s and is then refused. `nest` (`heartwood-step/src/solid.rs:951`) asks a boolean of the kernel whether the shells overlap, and the intersection of two free-form surfaces has no limit there.
 
 ### 12. Smaller ones
 
@@ -187,16 +190,17 @@ Four cores of a cloud machine, release build. All ordinary parts grow in step wi
 
 | | size | time | twice as many cost |
 |---|---|---|---|
-| plate with 4,096 holes | 2.4 MB | 96 ms | 2.3 times |
-| the same askew, 2,048 intersection curves twice | 1.1 MB | 88 ms | 2.0 times |
-| 1,024 hollows, version 13006 | 3.6 MB | 119 ms | 2.3 times |
-| 1,024 hollows, version 5059 | 3.6 MB | 2,787 ms | **3.8 times** |
-| 1,024 lumps | 3.7 MB | 105 ms | 2.2 times |
-| charts with 16,000 points | 0.75 MB | 116 ms | 1.9 times |
-| faces that all ask one list of 1,000 attributes for a colour | 1.1 MB | 855 ms | 2.2 times |
-| bodies that share an offset | 3 kB | 13,664 ms | 2.0 times |
+| plate with 4,096 holes | 2.4 MB | 124 ms | 2.7 times |
+| the same askew, 2,048 intersection curves twice | 1.1 MB | 79 ms | 1.8 times |
+| 1,024 hollows, version 13006 | 3.6 MB | 157 ms | 1.9 times |
+| 1,024 hollows, version 5059 | 3.6 MB | 2,918 ms | **3.7 times** |
+| 1,024 lumps, version 13006 | 3.7 MB | 123 ms | 2.2 times |
+| 1,024 lumps, version 5059 | 4.1 MB | 3,329 ms | **4.7 times** |
+| charts with 16,000 points | 0.75 MB | 113 ms | 2.0 times |
+| faces that all ask one list of 1,000 attributes for a colour | 1.1 MB | 1,157 ms | 2.7 times, and 1.9 over all doublings |
+| bodies that share an offset | 3 kB | 12,754 ms | 1.5 times |
 
-Old files with hollows are quadratic. `looks_inwards` (`body.rs:343`) copies all corners and edges of the body for each shell. Only those of the shell are needed. Memory is 20 to 50 times the size of the file. The slowest public file is `FAN775.x_t`, a fan with many general blends: 15.6 s, of which 13 of 16 bodies are then left out.
+Old files with many shells are quadratic. `looks_inwards` (`body.rs:343`) copies all corners and edges of the body for each shell. Only those of the shell are needed. Memory is 20 to 50 times the size of the file. The slowest public file is `FAN775.x_t`, a fan with many general blends: 11 s, of which 13 of 16 bodies are then left out.
 
 ## Which tests are missing
 
@@ -227,7 +231,7 @@ The tests of `review_xt.rs` that pass today cover the mirror, old files, all sen
 - **A trial copy of the reader was repaired** in a folder outside the repository, to see whether each cause is the right one and what lies behind it. Nothing of it is on this branch. The other way was to stop at the first failure of each file, which would have hidden findings 2, 5 and 9.
 - **The fuzzer damages nodes, not only bytes.** Seven in ten files came from 40 small models whose pointers, numbers, lists and nesting were changed, and three in ten were damaged copies of 187 real files. The other way was a fuzzer guided by coverage, which needs a build of the compiler that is not on this machine.
 
-- **The fuzzers ran for 4.3 hours of processor time at 3e52f69**, three at a time. Runs that a hang ended are not in the counts. About 900 of the 1.2 million files gave a solid that the audit refuses without any warning of the reader. Some 200 of these were looked at, and all belong to findings 1 to 4, to bodies beyond 10 km, or to damage below 0.001 mm.
+- **The fuzzers ran for 4.3 hours of processor time at 3e52f69**, three at a time. Runs that a hang ended are not in the counts. About 900 of the 1.2 million files gave a solid that the audit refuses without any warning of the reader. Some 200 of these were looked at, and all belong to findings 1 to 4, to bodies beyond 10 km, or to damage below 0.001 mm. At 387a520 it was 146 of 496,000, a third as many. The audit was run on all of those that were kept: 109 are bodies beyond 10 km, and the others are two small models whose charts were damaged, which is finding 4.
 
 ## State of this review
 
