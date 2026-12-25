@@ -6,7 +6,7 @@
 //! answers have to agree. Labels spread over edges that the other body does not
 //! touch. Only a part that never meets the other body needs a ray.
 
-use super::arrange::{Arrangement, NONE, Piece, find, pair_key};
+use super::arrange::{Arrangement, IdMap, NONE, Piece, find, pair_key};
 use super::inside::point_in_body;
 use super::split::{Frag, Frags};
 use super::{BooleanError, Op};
@@ -14,6 +14,7 @@ use crate::math::{Aabb, Vec3};
 use crate::par::{gather, map};
 use crate::topo::{Chart, EdgeGeom, Face, FaceId, Loc};
 use smallvec::SmallVec;
+use std::cell::Cell;
 use std::f64::consts::TAU;
 
 /// Where a fragment lies relative to the other body.
@@ -162,20 +163,25 @@ pub fn states(ar: &Arrangement, fr: &mut Frags) -> Result<Vec<State>, BooleanErr
             }
         }
     }
-    let mut states = Vec::with_capacity(n);
-    for k in 0..n {
-        let r = find(&mut up, k as u32) as usize;
-        let state = match group[r] {
-            Some(s) => s,
-            None => {
-                let s = by_point(ar, &fr.frags[k]).ok_or(BooleanError::Undecided)?;
-                group[r] = Some(s);
-                s
+    // A part that never meets the other body is labelled by its points. No contact
+    // speaks against a wrong answer there, so points of two faces have to agree.
+    let mut asked: IdMap<u32, u8> = Default::default();
+    for (k, f) in fr.frags.iter().enumerate() {
+        let r = find(&mut up, k as u32);
+        let (count, state) = (asked.get(&r).copied().unwrap_or(0), &mut group[r as usize]);
+        if count == 2 || (count == 0 && state.is_some()) {
+            continue;
+        }
+        if let Some(s) = by_point(ar, f) {
+            if state.is_some_and(|old| old != s) {
+                return Err(f.fails(BooleanError::Labels));
             }
-        };
-        states.push(state);
+            *state = Some(s);
+            asked.insert(r, count + 1);
+        }
     }
-    Ok(states)
+    let state = |k: u32| group[find(&mut up, k) as usize].ok_or(BooleanError::Undecided);
+    (0..n as u32).map(state).collect()
 }
 
 fn decide(op: Op, side: u8, state: State) -> Option<bool> {
@@ -282,7 +288,19 @@ fn by_point(ar: &Arrangement, f: &Frag) -> Option<State> {
             }
         }
     }
-    point_in_body(ar.bodies[1 - s], p, ar.tol).map(|i| if i { State::In } else { State::Out })
+    // A point on the boundary of the other body has no side.
+    let o = ar.bodies[1 - s];
+    let on = Cell::new(false);
+    o.index.overlapping(o, &Aabb { min: p, max: p }.grow(ar.slack), |id| {
+        let g = &o.face(id).surface;
+        if !on.get() && g.dist(p).abs() <= ar.tol {
+            on.set(o.chart(id).locate(g.closest(p), ar.tol) != Loc::Out);
+        }
+    });
+    if on.get() {
+        return None;
+    }
+    point_in_body(o, p, ar.tol).map(|i| if i { State::In } else { State::Out })
 }
 
 /// The faces around a piece.
