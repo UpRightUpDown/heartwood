@@ -7,7 +7,6 @@ use crate::topology::{alone, edge_of};
 use crate::types::*;
 use heartwood::mesh::{Mesh, MeshOptions};
 use heartwood::topo::FaceId;
-use std::collections::HashMap;
 use std::sync::OnceLock;
 
 /// A mesh with what C needs besides, made when it is first asked for.
@@ -27,6 +26,56 @@ struct Drawing {
     indices: Vec<u32>,
 }
 
+const NONE: u32 = u32::MAX;
+
+/// Numbers pairs of a point and a normal in the order in which they come. A hash map
+/// took five times as long as the mesh itself.
+struct Pairs {
+    /// The vertex that a normal was last used for.
+    of_normal: Vec<u32>,
+    /// The newest vertex at a point, from where `older` leads to the others.
+    of_point: Vec<u32>,
+    /// The point and the normal of each vertex, and the vertex before it at the point.
+    vertices: Vec<[u32; 3]>,
+}
+
+impl Pairs {
+    fn new(points: usize, normals: usize) -> Pairs {
+        Pairs {
+            of_normal: vec![NONE; normals],
+            of_point: vec![NONE; points],
+            vertices: Vec::with_capacity(points),
+        }
+    }
+
+    /// The number of a pair, and whether it is a new one.
+    fn index(&mut self, point: u32, normal: u32) -> (u32, bool) {
+        let last = self.of_normal[normal as usize];
+        // A curved face has a normal for each point, and then the tip of a cone has one
+        // for each triangle around it. Such normals are done here, so nobody walks along
+        // the many vertices of a tip.
+        if last != NONE {
+            if self.vertices[last as usize][0] == point {
+                return (last, false);
+            }
+            let mut at = self.of_point[point as usize];
+            while at != NONE {
+                let [_, n, older] = self.vertices[at as usize];
+                if n == normal {
+                    self.of_normal[normal as usize] = at;
+                    return (at, false);
+                }
+                at = older;
+            }
+        }
+        let new = self.vertices.len() as u32;
+        self.vertices.push([point, normal, self.of_point[point as usize]]);
+        self.of_point[point as usize] = new;
+        self.of_normal[normal as usize] = new;
+        (new, true)
+    }
+}
+
 impl MeshObject {
     fn new(mesh: Mesh) -> MeshObject {
         MeshObject { mesh, numbers: OnceLock::new(), drawing: OnceLock::new() }
@@ -41,17 +90,17 @@ impl MeshObject {
         self.drawing.get_or_init(|| {
             let m = &self.mesh;
             let mut out = Drawing::default();
-            let mut seen = HashMap::with_capacity(2 * m.positions.len());
             out.indices.reserve(3 * m.triangles.len());
+            let mut seen = Pairs::new(m.positions.len(), m.normals.len());
             for (i, (t, n)) in m.triangles.iter().zip(&m.triangle_normals).enumerate() {
                 for k in 0..3 {
-                    let index = *seen.entry((t[k], n[k])).or_insert_with(|| {
+                    let (index, new) = seen.index(t[k], n[k]);
+                    if new {
                         // Every normal belongs to one face, so this vertex does too.
                         out.positions.push(m.positions[t[k] as usize].map(|x| x as f32));
                         out.normals.push(m.normals[n[k] as usize]);
                         out.faces.push(m.face_of_triangle[i].0);
-                        out.faces.len() as u32 - 1
-                    });
+                    }
                     out.indices.push(index);
                 }
             }
@@ -73,7 +122,7 @@ pub extern "C" fn hw_mesh(
 ) -> HwStatus {
     make(out, || {
         let body = body.get("the body")?;
-        Ok(MeshObject::new(heartwood_io::mesh(&body, &options(opt)?)?))
+        Ok(MeshObject::new(heartwood_io::mesh_copy(&body, &options(opt)?)?))
     })
 }
 
@@ -179,4 +228,43 @@ pub extern "C" fn hw_mesh_measure(mesh: Handle<HwMesh>, out: Out<HwMeshMeasure>)
             HwMeshMeasure { volume: m.volume(), area: m.area(), closed: m.is_closed() as i32 };
         out.set(measure, "the place for the result")
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use heartwood::math::Frame;
+    use heartwood::math::vec::vec3;
+    use heartwood::{boolean, primitives};
+    use std::collections::HashMap;
+
+    #[test]
+    fn a_drawing_has_one_vertex_for_each_point_and_normal() {
+        let plate = primitives::block(&Frame::default(), vec3(30.0, 20.0, 5.0));
+        let tip = primitives::cone(&Frame::default(), 8.0, 0.0, 12.0);
+        let ball = primitives::sphere(&Frame::default(), 9.0);
+        let cut = boolean::subtract(&plate, &ball).unwrap();
+        for body in [plate, tip, ball, cut] {
+            let m = heartwood_io::mesh(&body, &MeshOptions { chord: 0.01, angle: 0.2 }).unwrap();
+            let mut seen = HashMap::new();
+            let mut pairs = Vec::new();
+            let mut indices = Vec::new();
+            for (t, n) in m.triangles.iter().zip(&m.triangle_normals) {
+                for pair in t.iter().copied().zip(n.iter().copied()) {
+                    indices.push(*seen.entry(pair).or_insert_with(|| {
+                        pairs.push(pair);
+                        pairs.len() as u32 - 1
+                    }));
+                }
+            }
+            let object = MeshObject::new(m);
+            let (m, d) = (&object.mesh, object.drawing());
+            assert_eq!(d.indices, indices);
+            assert_eq!([d.positions.len(), d.normals.len(), d.faces.len()], [pairs.len(); 3]);
+            for (i, &(p, n)) in pairs.iter().enumerate() {
+                assert_eq!(d.positions[i], m.positions[p as usize].map(|x| x as f32));
+                assert_eq!(d.normals[i], m.normals[n as usize]);
+            }
+        }
+    }
 }

@@ -25,9 +25,11 @@ def rate():
     if sys.platform != "win32":
         return 1.0
     count, best = counter(), 0.0
-    for _ in range(40):
-        c, t = count(), time.perf_counter()
-        while time.perf_counter() - t < 0.02:
+    # Any interruption makes the count look slow. A busy machine leaves no long stretch without one, so
+    # the best of many short ones counts.
+    for _ in range(300):
+        t, c = time.perf_counter(), count()
+        while time.perf_counter() - t < 0.0005:
             pass
         best = max(best, (count() - c) / (time.perf_counter() - t))
     return best

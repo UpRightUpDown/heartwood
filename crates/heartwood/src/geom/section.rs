@@ -27,13 +27,13 @@ pub struct SectionCurve {
     pub b: Surface,
     pub nodes: Vec<Node>,
     /// Where the nodes are on free-form surfaces. Empty when neither is one.
-    feet: Vec<[Vec2; 2]>,
+    pub(crate) feet: Vec<[Vec2; 2]>,
     /// The last node repeats the first.
     pub closed: bool,
     /// The surfaces touch at the first and at the last node. The normals say
     /// little about the curve there, so the cubic next to such a node is kept
     /// so short that it is exact by itself.
-    touch: [bool; 2],
+    pub(crate) touch: [bool; 2],
 }
 
 impl SectionCurve {
@@ -142,7 +142,10 @@ impl SectionCurve {
         }
         // The height of one surface over the other is a quadratic form in the
         // tangent plane, and the curve leaves along one of its zero directions.
-        let e = self.nodes[i].d.reject(na).unit();
+        // Of two that are close together the right one is told by the next node. On an arc
+        // the way between two places halves the angle between the directions there.
+        let (c, there) = (self.nodes[i].d, self.nodes[j].d);
+        let e = (c * (2.0 * c.dot(there)) - there).reject(na).unit();
         let f = na.cross(e);
         let side = if na.dot(nb) < 0.0 { -1.0 } else { 1.0 };
         let gap = |t: Vec3| self.a.normal_curvature(p, t) - side * self.b.normal_curvature(p, t);

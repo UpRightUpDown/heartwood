@@ -8,15 +8,25 @@
 //! linear in each argument, with `f(t, t, t)` equal to the curve at `t`. The
 //! control point `i` is `f` of the knots `i + 1` to `i + degree`.
 
+use super::basis::Place;
 use super::{Hom, MAX_DEGREE, NurbsError};
 use crate::math::unwrap_near;
 
 const CAP: usize = MAX_DEGREE + 1;
 
+const START: Place = Place { from_start: 0.0, from_end: 1.0 };
+const END: Place = Place { from_start: 1.0, from_end: 0.0 };
+
 /// `(1 - t) a + t b`, exact at `t` = 0 and 1.
 #[inline(always)]
 pub(super) fn mix(a: &Hom, b: &Hom, t: f64) -> Hom {
-    let s = 1.0 - t;
+    blend(a, b, t.into())
+}
+
+/// The point at a place between two others.
+#[inline(always)]
+fn blend(a: &Hom, b: &Hom, at: Place) -> Hom {
+    let (t, s) = (at.from_start, at.from_end);
     [
         a[0] * s + b[0] * t,
         a[1] * s + b[1] * t,
@@ -25,10 +35,33 @@ pub(super) fn mix(a: &Hom, b: &Hom, t: f64) -> Hom {
     ]
 }
 
+/// The place of `t` between two knots, or outside of them. The smaller distance
+/// is measured, and the other one is what is left.
+#[inline(always)]
+fn between(t: f64, a: f64, b: f64) -> Place {
+    let (x, y) = (t - a, b - t);
+    if x <= y { (x / (b - a)).into() } else { Place::before_end(y / (b - a)) }
+}
+
 /// Parameters closer together than this cannot be told apart reliably.
 fn resolution(knots: &[f64]) -> f64 {
     let end = |k: Option<&f64>| k.map_or(0.0, |k| k.abs());
     8.0 * f64::EPSILON * end(knots.first()).max(end(knots.last()))
+}
+
+/// A knot of the domain `from` after the domain was mapped linearly onto `to`.
+/// The ends are exact.
+fn moved(x: f64, from: (f64, f64), to: (f64, f64)) -> f64 {
+    if from == to {
+        x
+    } else if x == from.0 {
+        to.0
+    } else if x == from.1 {
+        to.1
+    } else {
+        let k = (to.1 - to.0) / (from.1 - from.0);
+        (to.0 + (x - from.0) * k).clamp(to.0, to.1)
+    }
 }
 
 /// Swaps rows and columns of a net with `n` points per row.
@@ -92,9 +125,24 @@ impl Lines {
         if !(b - a > tiny && (b - a).is_finite()) {
             return Err(NurbsError::EmptyDomain);
         }
+        // Parameters are rounded to about 2^-53 of their size. A move across fewer
+        // than 2^9 such steps cannot be told from a jump.
+        const FEW: f64 = 1.0 / (1u64 << 44) as f64;
+        // At an end such a piece has no length. It is cut off, as it is when the
+        // knots are equal.
+        for k in &mut knots[degree + 1..n] {
+            if *k - a <= FEW * (b - a) {
+                *k = a;
+            } else if b - *k <= FEW * (b - a) {
+                *k = b;
+            }
+        }
+        // Between `degree + 1` knots the shape goes from one control point to the
+        // next, however close together they are.
+        let jump = FEW * a.abs().max(b.abs());
         if let Some(w) = knots
             .windows(degree + 1)
-            .find(|w| w[0] == w[degree] && w[0] > a && w[0] < b)
+            .find(|w| w[degree] - w[0] <= jump && w[degree] > a && w[0] < b)
         {
             return Err(NurbsError::Discontinuous { knot: w[0] });
         }
@@ -142,7 +190,7 @@ impl Lines {
             for r in 1..=p {
                 for j in (r..=p).rev() {
                     let i = k - p + j;
-                    d[j] = mix(&d[j - 1], &d[j], (a - u[i]) / (u[i + p - r + 1] - u[i]));
+                    d[j] = blend(&d[j - 1], &d[j], between(a, u[i], u[i + p - r + 1]));
                 }
                 out[first + p - r] = d[p];
             }
@@ -166,7 +214,7 @@ impl Lines {
                     out.resize(first + p, [0.0; 4]);
                     for r in 1..=p {
                         for i in (r..=p).rev() {
-                            d[i] = mix(&d[i - 1], &d[i], (a - u[i]) / (u[i + p - r + 1] - u[i]));
+                            d[i] = blend(&d[i - 1], &d[i], between(a, u[i], u[i + p - r + 1]));
                         }
                         out[first + p - r] = d[p];
                     }
@@ -202,20 +250,8 @@ impl Lines {
 
     /// Maps the domain linearly onto `[a, b]`.
     pub fn set_domain(&mut self, a: f64, b: f64) {
-        let (a0, b0) = self.domain();
-        if (a0, b0) == (a, b) {
-            return;
-        }
-        let k = (b - a) / (b0 - a0);
-        for x in &mut self.knots {
-            *x = if *x == a0 {
-                a
-            } else if *x == b0 {
-                b
-            } else {
-                (a + (*x - a0) * k).clamp(a, b)
-            };
-        }
+        let from = self.domain();
+        self.knots.iter_mut().for_each(|x| *x = moved(*x, from, (a, b)));
     }
 
     /// The knot that `t` stands for when it differs from one only by rounding.
@@ -316,7 +352,7 @@ impl Lines {
         self.map_rows(|row, out| {
             out.extend_from_slice(&row[..=k - p]);
             for i in k - p + 1..=k - repeated {
-                out.push(mix(&row[i - 1], &row[i], (t - u[i]) / (u[i + p] - u[i])));
+                out.push(blend(&row[i - 1], &row[i], between(t, u[i], u[i + p])));
             }
             out.extend_from_slice(&row[k - repeated..]);
         });
@@ -389,12 +425,12 @@ impl Lines {
             let (a, b) = (u[k], u[k + 1]);
             for r in 1..=p {
                 for i in (k - p + r..=k).rev() {
-                    ratios.push((a - u[i]) / (u[i + p - r + 1] - u[i]));
+                    ratios.push(between(a, u[i], u[i + p - r + 1]));
                 }
             }
             for s in 1..p {
                 for i in (s + 1..=p).rev() {
-                    ratios.push((b - a) / (u[k + i - s + 1] - a));
+                    ratios.push(between(b, a, u[k + i - s + 1]));
                 }
             }
         }
@@ -408,14 +444,14 @@ impl Lines {
                 // Clamp the start at a: q[i] = f(a.., b, u[k+2], .., u[k+i]).
                 for r in 1..=p {
                     for j in (r..=p).rev() {
-                        d[j] = mix(&d[j - 1], &d[j], *ratio.next().unwrap_or(&0.0));
+                        d[j] = blend(&d[j - 1], &d[j], ratio.next().copied().unwrap_or(START));
                     }
                     q[p - r] = d[p];
                 }
                 // Then replace the later knots by b, one at a time.
                 for s in 1..p {
                     for i in (s + 1..=p).rev() {
-                        q[i] = mix(&q[i - 1], &q[i], *ratio.next().unwrap_or(&0.0));
+                        q[i] = blend(&q[i - 1], &q[i], ratio.next().copied().unwrap_or(START));
                     }
                 }
                 if n > 0 {
@@ -460,11 +496,7 @@ fn polar(p: usize, u: &[f64], row: &[Hom], args: &[f64]) -> Hom {
     for r in 1..=p {
         for j in (r..=p).rev() {
             let i = k - p + j;
-            d[j] = mix(
-                &d[j - 1],
-                &d[j],
-                (args[r - 1] - u[i]) / (u[i + p - r + 1] - u[i]),
-            );
+            d[j] = blend(&d[j - 1], &d[j], between(args[r - 1], u[i], u[i + p - r + 1]));
         }
     }
     d[p]
@@ -570,6 +602,14 @@ impl Axis {
         }
         axis
     }
+    /// The same pieces over another domain. `None` when some are so short that
+    /// their ends would become the same number.
+    pub fn over(&self, to: (f64, f64)) -> Option<Self> {
+        let map = |x: &[f64]| x.iter().map(|&x| moved(x, self.domain(), to)).collect::<Vec<_>>();
+        let (knots, breaks) = (map(&self.knots), map(&self.breaks));
+        let apart = breaks.windows(2).all(|w| w[0] < w[1]);
+        apart.then(|| Axis { closed: self.closed, ..Axis::new(self.degree, knots, breaks) })
+    }
     #[inline(always)]
     fn cell(&self, t: f64) -> usize {
         (((t - self.breaks[0]) * self.density) as usize).min(self.first.len() - 1)
@@ -604,15 +644,23 @@ impl Axis {
             t.clamp(a, b)
         }
     }
-    /// The piece that holds `t`, the position in it from 0 to 1, and the
-    /// derivative of that position. A joint belongs to the piece after it.
-    #[inline]
-    pub fn locate(&self, t: f64) -> (usize, f64, f64) {
+    /// The piece that holds `t`, the place in it, and the derivative of its
+    /// distance from the start. A joint belongs to the piece after it.
+    ///
+    /// For a rational shape both distances are measured. They then add up to one
+    /// only up to rounding, which cancels in the point. For a polynomial one the
+    /// distance from the end is what is left of one.
+    #[inline(always)]
+    pub fn place(&self, t: f64, rational: bool) -> (usize, Place, f64) {
+        if rational { self.locate::<true>(t) } else { self.locate::<false>(t) }
+    }
+    #[inline(always)]
+    pub fn locate<const RATIONAL: bool>(&self, t: f64) -> (usize, Place, f64) {
         let (a, b) = self.domain();
         let t = if t >= a && t <= b { t } else { self.confine(t) };
         let last = self.inv.len() - 1;
         if t >= b {
-            return (last, 1.0, self.inv[last]);
+            return (last, END, self.inv[last]);
         }
         let mut k = self.first[self.cell(t)] as usize;
         // One step without a branch covers evenly spaced joints.
@@ -620,7 +668,14 @@ impl Axis {
         if t >= self.breaks[k + 1] {
             k += self.breaks[k + 1..].partition_point(|&x| x <= t);
         }
-        (k, (t - self.breaks[k]) * self.inv[k], self.inv[k])
+        let inv = self.inv[k];
+        let from_start = (t - self.breaks[k]) * inv;
+        let mut at = Place::from(from_start);
+        // The start itself has to give the first control point.
+        if RATIONAL && from_start > 0.0 {
+            at.from_end = (self.breaks[k + 1] - t) * inv;
+        }
+        (k, at, inv)
     }
     /// The part of piece `k` inside `[a, b]`, in positions from 0 to 1.
     pub fn overlap(&self, k: usize, a: f64, b: f64) -> Option<(f64, f64)> {

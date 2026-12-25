@@ -20,8 +20,9 @@ pub mod check;
 mod region;
 pub mod store;
 
+pub(crate) use body::ChunkNotes;
 pub use body::{Body, Edge, EdgeGeom, EdgeId, EdgeUse, Face, FaceId, Fin, Loop, VertId, Vertex};
-pub(crate) use chart::work_surface;
+pub(crate) use chart::{winds, work_surface};
 pub use chart::{Chart, Groups, Loc, LoopChart, LoopCharts};
 pub(crate) use region::Spot;
 pub use check::{CheckError, check};

@@ -1,0 +1,15 @@
+[package]
+name = "kernel-bench"
+description = "Times any solid modelling kernel on the cases of bench/baselines"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+publish = false
+
+[dependencies]
+serde_json = "1"
+
+[lints]
+workspace = true

@@ -21,7 +21,7 @@ from ctypes import (
 from pathlib import Path
 from types import SimpleNamespace
 
-ABI_VERSION = 1
+ABI_VERSION = 3
 NONE = 0xFFFFFFFF
 
 
@@ -79,6 +79,33 @@ class HwHit(ctypes.Structure):
     _fields_ = [("t", c_double), ("point", HwVec3), ("face", c_uint32), ("enters", c_int32)]
 
 
+class HwDistance(ctypes.Structure):
+    _fields_ = [
+        ("distance", c_double),
+        ("clash", c_int32),
+        ("points", HwVec3 * 2),
+        ("kinds", c_int32 * 2),
+        ("ids", c_uint32 * 2),
+    ]
+
+
+class HwPair(ctypes.Structure):
+    _fields_ = [("a", c_size_t), ("b", c_size_t), ("distance", HwDistance)]
+
+
+class HwRun(ctypes.Structure):
+    _fields_ = [
+        ("input", c_uint32),
+        ("before", c_uint32),
+        ("after", c_uint32),
+        ("count", c_uint32),
+    ]
+
+
+class HwOrigin(ctypes.Structure):
+    _fields_ = [("input", c_uint32), ("id", c_uint32)]
+
+
 class HwCounts(ctypes.Structure):
     _fields_ = [("faces", c_uint32), ("edges", c_uint32), ("vertices", c_uint32)]
 
@@ -132,6 +159,17 @@ class HwEdge(ctypes.Structure):
     ]
 
 
+class HwSectionCurve(ctypes.Structure):
+    _fields_ = [
+        ("curve", HwCurve),
+        ("start", HwVec3),
+        ("end", HwVec3),
+        ("face", c_uint32),
+        ("outline", c_uint32),
+        ("hole", c_int32),
+    ]
+
+
 class HwMeshOptions(ctypes.Structure):
     _fields_ = [("chord", c_double), ("angle", c_double)]
 
@@ -173,6 +211,8 @@ class HwStepOptions(ctypes.Structure):
         ("time", c_char_p),
         ("tolerance", c_double),
         ("schema", c_int32),
+        ("unit", c_int32),
+        ("names", POINTER(c_char_p)),
     ]
 
 
@@ -187,7 +227,9 @@ FRAME = POINTER(HwFrame)
 AXIS = POINTER(HwAxis)
 OPTIONS = POINTER(HwMeshOptions)
 STEP_OPTIONS = POINTER(HwStepOptions)
+NAMES = POINTER(c_char_p)
 NUMBER = POINTER(c_double)
+ANSWER = POINTER(c_int32)
 SIZE = POINTER(c_size_t)
 IDS = POINTER(c_uint32)
 
@@ -202,11 +244,12 @@ FUNCTIONS = {
     "hw_sphere": [FRAME, c_double, OBJECTS],
     "hw_torus": [FRAME, c_double, c_double, OBJECTS],
     "hw_prism": [FRAME, VEC2, c_size_t, c_double, OBJECTS],
-    "hw_boolean": [OBJECT, OBJECT, c_int32, OBJECTS],
+    "hw_boolean": [OBJECT, OBJECT, c_int32, OBJECTS, OBJECTS],
     "hw_union": [OBJECT, OBJECT, OBJECTS],
     "hw_subtract": [OBJECT, OBJECT, OBJECTS],
     "hw_intersect": [OBJECT, OBJECT, OBJECTS],
-    "hw_subtract_all": [OBJECT, OBJECTS, c_size_t, OBJECTS],
+    "hw_subtract_all": [OBJECT, OBJECTS, c_size_t, OBJECTS, OBJECTS],
+    "hw_union_all": [OBJECTS, c_size_t, OBJECTS, OBJECTS],
     "hw_translate": [OBJECT, c_double, c_double, c_double, OBJECTS],
     "hw_rotate": [OBJECT, AXIS, c_double, OBJECTS],
     "hw_scale": [OBJECT, VEC3, c_double, OBJECTS],
@@ -234,6 +277,13 @@ FUNCTIONS = {
     "hw_check": [OBJECT, c_double],
     "hw_audit": [OBJECT],
     "hw_audit_boolean": [OBJECT, OBJECT, OBJECT, c_int32, c_size_t, c_uint64],
+    "hw_distance": [OBJECT, OBJECT, POINTER(HwDistance)],
+    "hw_closer_than": [OBJECT, OBJECT, c_double, ANSWER],
+    "hw_clash": [OBJECT, OBJECT, ANSWER],
+    "hw_group": [OBJECTS, c_size_t, OBJECTS],
+    "hw_group_clashes": [OBJECT, c_double, POINTER(HwPair), c_size_t, SIZE],
+    "hw_group_nearest": [OBJECT, OBJECT, SIZE, POINTER(HwDistance)],
+    "hw_group_closest": [OBJECT, VEC3, SIZE, POINTER(HwClosest)],
     "hw_counts": [OBJECT, POINTER(HwCounts)],
     "hw_faces": [OBJECT, IDS, c_size_t, SIZE],
     "hw_edges": [OBJECT, IDS, c_size_t, SIZE],
@@ -244,9 +294,19 @@ FUNCTIONS = {
     "hw_face_area": [OBJECT, c_uint32, NUMBER],
     "hw_face_point": [OBJECT, c_uint32, VEC3, VEC3],
     "hw_face_normal": [OBJECT, c_uint32, VEC3, VEC3],
+    "hw_find_face": [OBJECT, VEC3, VEC3, IDS],
     "hw_face_edges": [OBJECT, c_uint32, POINTER(HwFin), c_size_t, SIZE],
     "hw_edge": [OBJECT, c_uint32, POINTER(HwEdge)],
     "hw_edge_point": [OBJECT, c_uint32, c_double, VEC3, VEC3],
+    "hw_edge_length": [OBJECT, c_uint32, NUMBER],
+    "hw_find_edge": [OBJECT, VEC3, VEC3, IDS],
+    "hw_report_same": [OBJECT, OBJECTS],
+    "hw_report_after": [OBJECT, c_int32, c_size_t, c_uint32, IDS, c_size_t, SIZE],
+    "hw_report_before": [OBJECT, c_int32, c_uint32, POINTER(HwOrigin), c_size_t, SIZE],
+    "hw_report_changed": [OBJECT, IDS, c_size_t, SIZE],
+    "hw_report_runs": [OBJECT, c_int32, POINTER(HwRun), c_size_t, SIZE],
+    "hw_report_tolerance": [OBJECT, NUMBER],
+    "hw_report_then": [OBJECT, OBJECT, c_size_t, OBJECTS],
     "hw_tag_faces": [OBJECT, IDS, c_size_t, c_uint64, OBJECTS],
     "hw_mesh": [OBJECT, OPTIONS, OBJECTS],
     "hw_mesh_face": [OBJECT, c_uint32, OPTIONS, OBJECTS],
@@ -255,16 +315,32 @@ FUNCTIONS = {
     "hw_mesh_drawing": [OBJECT, POINTER(HwDrawing)],
     "hw_mesh_range": [OBJECT, c_uint32, SIZE, SIZE],
     "hw_mesh_measure": [OBJECT, POINTER(HwMeshMeasure)],
+    "hw_section": [OBJECT, AXIS, OBJECTS],
+    "hw_section_area": [OBJECT, NUMBER],
+    "hw_section_frame": [OBJECT, FRAME],
+    "hw_section_curves": [OBJECT, POINTER(HwSectionCurve), c_size_t, SIZE],
+    "hw_section_line": [OBJECT, c_size_t, OPTIONS, VEC3, c_size_t, SIZE],
+    "hw_section_profile": [OBJECT, OBJECTS],
+    "hw_split": [OBJECT, AXIS, OBJECTS, OBJECTS],
     "hw_mesh_bytes": [OBJECTS, c_size_t, c_int32, OBJECTS],
     "hw_mesh_save": [OBJECTS, c_size_t, c_int32, c_char_p],
     "hw_step_bytes": [OBJECTS, c_size_t, STEP_OPTIONS, OBJECTS, OBJECTS],
     "hw_step_save": [OBJECTS, c_size_t, STEP_OPTIONS, c_char_p, OBJECTS],
     "hw_bytes_view": [OBJECT, ADDRESS, SIZE],
-    "hw_step_read": [c_char_p, c_size_t, OBJECTS],
-    "hw_step_load": [c_char_p, OBJECTS],
+    "hw_import_read": [c_char_p, c_size_t, OBJECTS],
+    "hw_import_load": [c_char_p, OBJECTS],
     "hw_import_counts": [OBJECT, SIZE, SIZE],
     "hw_import_body": [OBJECT, c_size_t, OBJECTS, POINTER(c_char_p)],
+    "hw_import_tolerance": [OBJECT, c_size_t, NUMBER],
     "hw_import_warning": [OBJECT, c_size_t, POINTER(c_char_p)],
+    "hw_import_bytes": [OBJECT, STEP_OPTIONS, OBJECTS, OBJECTS],
+    "hw_import_save": [OBJECT, STEP_OPTIONS, c_char_p, OBJECTS],
+    "hw_native_bytes": [OBJECTS, c_size_t, NAMES, OBJECTS],
+    "hw_native_save": [OBJECTS, c_size_t, NAMES, c_char_p],
+    "hw_versions_open": [c_char_p, OBJECTS],
+    "hw_versions_count": [OBJECT, SIZE],
+    "hw_versions_get": [OBJECT, c_size_t, OBJECTS],
+    "hw_versions_append": [OBJECT, OBJECTS, c_size_t, NAMES],
 }
 
 # Functions without arguments that return something else.
@@ -328,6 +404,14 @@ class InternalError(HeartwoodError):
     """A mistake inside the kernel. Please report it with its text."""
 
 
+class DamagedError(HeartwoodError):
+    """A file of Heartwood or Parasolid is damaged, or its version is not known."""
+
+
+class RelateError(HeartwoodError):
+    """A distance, a clash, a section or a split could not be worked out."""
+
+
 # By number, from 1.
 ERRORS = [
     ArgumentError,
@@ -342,6 +426,8 @@ ERRORS = [
     TooLargeError,
     RoomError,
     InternalError,
+    DamagedError,
+    RelateError,
 ]
 
 
@@ -429,6 +515,14 @@ class Object:
         if handle:
             self._as_parameter_ = None
             free(handle)
+
+
+def handles(objects):
+    """An array of objects for a function, which keeps them alive, and how many
+    there are."""
+    array = (c_void_p * len(objects))(*(o._as_parameter_ for o in objects))
+    array.owners = objects
+    return array, len(objects)
 
 
 def listed(function, kind, *arguments, room=64):

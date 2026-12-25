@@ -6,6 +6,8 @@ This page explains the ideas behind the kernel, for people who want to change it
 
 A solid is described by its boundary: faces, edges and vertices. A face is a region of a surface, an edge is a piece of a curve, and a vertex is a point. All three live in tables in a `Body`, and other parts refer to them by number.
 
+A solid is bounded, and all of its faces look outwards, so infinity is always outside. It may have several separate lumps and hollows, and it may touch itself along an edge or at a point. Loose faces and loose edges are not part of any solid. There is no solid for "everything except this part". To get the space around a part, subtract the part from a block that is larger. [Note 08](research/08-theory-solids.md) has the exact definition and the conditions under which faces bound a solid.
+
 Four things differ from most kernels.
 
 **No seams.** Many kernels unroll a cylinder into a rectangle and so need a line where it was cut open. That line is an edge that nothing in the part calls for. Every operation has to carry it along, and it is a common cause of failures. In Heartwood the side of a cylinder has two round edges and nothing else, and a whole sphere has no edge at all. The [layout of a face](../crates/heartwood/src/topo/chart.rs) makes this possible. To find out whether a point is in a face, it follows a column of the surface upwards to the first piece of boundary. The direction of that piece says on which side the face is. That needs no unrolling.
@@ -15,6 +17,10 @@ Four things differ from most kernels.
 **Curves between surfaces are exact.** Where a cylinder leaves another cylinder, the common curve has no simple formula. The usual way is to fit a spline to it and to remember how far off it is. The next operation then starts from something that is slightly wrong. A [`SectionCurve`](../crates/heartwood/src/geom/section.rs) instead keeps the two surfaces and a rough guide. When a point is asked for, the guide gives a first guess and a few steps of Newton's method move it onto both surfaces.
 
 **Versions share memory.** The tables are cut into chunks. Copying a body copies three pointers. A change copies the chunk it touches and no other. So a program can keep hundreds of versions for undo, and a small cut in a large body takes a small time. Faces keep their numbers from one version to the next unless they change.
+
+Equal parts of an assembly share even more. A [`Placed`](../crates/heartwood/src/placed.rs) copy is a body and the motion that puts it in its place, so 1,000 bolts take the memory of one. Their mass and their triangles come from the shared body. A copy gets faces of its own only when an operation needs them.
+
+The [file format of Heartwood](../crates/heartwood/src/save.rs) keeps this sharing. A file can hold every version of a body, and saving after a small change adds a few hundred bytes to it.
 
 ## Geometry as signed distance
 
@@ -38,6 +44,8 @@ A union, subtraction or intersection has four steps.
 4. [Sew](../crates/heartwood/src/boolean/sew.rs). Join the parts that are kept, and merge neighbours that lie on one surface.
 
 What makes this reliable is that no question is asked twice. Rounding errors do harm when one part of a program finds that a point is inside a face and another part finds that it is not. Here a contact is measured once, and every later step uses its number.
+
+Two surfaces can also touch along a line without crossing, like a rod that lies on a table. The kernel makes no edge there, because neither solid is cut. So the edges of a result can depend on the order of the operations, although the solid is the same. Two curved surfaces that touch stay within the tolerance over a strip, and that strip is wider than the tolerance: for a rod of radius R it is √(8·R·1e-7) mm wide, which is 0.003 mm for a radius of 10 mm.
 
 What makes it honest is the labels. A cut edge says on which side each of its neighbours lies, and most parts have several cut edges. So most labels are worked out more than once. If two answers differ, something was measured wrongly. The kernel then tries again with a tolerance that is ten times larger, ten times smaller and a hundred times larger, and after that it returns an error. It does not repair the result.
 

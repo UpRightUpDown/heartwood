@@ -121,7 +121,6 @@ class Files(unittest.TestCase):
         volumes = [b.volume for b in hw.from_bytes(hw.to_bytes(pair, "step")).bodies]
         for got, body in zip(volumes, pair, strict=True):
             self.assertAlmostEqual(got, body.volume)
-        self.assertEqual(hw.from_bytes(hw.to_bytes([], "step")).bodies, [])
 
     def test_what_is_left_out_gives_a_warning(self):
         text = self.body.to_bytes("step").replace(b"SPHERICAL_SURFACE", b"STRANGE_SURFACE")

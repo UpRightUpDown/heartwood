@@ -7,6 +7,7 @@ use heartwood::geom::Curve;
 use heartwood::geom::nurbs::NurbsSurface;
 use heartwood::math::poly::find_root;
 use heartwood::math::{Point, Vec2, unwrap_near};
+use std::ops::Range;
 
 /// Points this close to a pole have no parameter round it.
 const TIP: f64 = 1e-6;
@@ -300,6 +301,9 @@ pub struct Outline {
     /// The points of each loop in units of length, and how far the last one is
     /// from the first after a round trip.
     laps: Vec<Vec<Vec2>>,
+    /// Boxes around some pieces in a row, as the middle and half the size, with
+    /// the number of the loop and the pieces.
+    boxes: Vec<(Vec2, Vec2, usize, Range<usize>)>,
     left: bool,
 }
 
@@ -317,10 +321,22 @@ impl Outline {
             }
             out
         });
-        Outline {
-            laps: laps.filter(|l| l.len() > 1).collect(),
-            left,
+        let laps: Vec<_> = laps.filter(|l| l.len() > 1).collect();
+        let count: usize = laps.iter().map(Vec::len).sum();
+        let size = (count as f64).sqrt() as usize + 1;
+        let mut boxes = Vec::new();
+        for (k, lap) in laps.iter().enumerate() {
+            for from in (0..lap.len() - 1).step_by(size) {
+                let to = (from + size).min(lap.len() - 1);
+                let (mut lo, mut hi) = (lap[from], lap[from]);
+                for p in &lap[from..=to] {
+                    lo = Vec2::new(lo.x.min(p.x), lo.y.min(p.y));
+                    hi = Vec2::new(hi.x.max(p.x), hi.y.max(p.y));
+                }
+                boxes.push((lo.lerp(hi, 0.5), (hi - lo) * 0.5, k, from..to));
+            }
         }
+        Outline { laps, boxes, left }
     }
 
     /// Whether a place is inside the face: whether it is on the inner side of
@@ -333,9 +349,22 @@ impl Outline {
             Vec2::new(go(q.x, m.x, turn[0]), go(q.y, m.y, turn[1]))
         };
         let mut best = (f64::INFINITY, self.left);
-        for lap in &self.laps {
+        // At least so far away is everything in a box.
+        let away = |(c, half, ..): &(Vec2, Vec2, usize, Range<usize>)| {
+            let to = near(p, *c) - *c;
+            let far = |x: f64, half: f64| (x.abs() - half).max(0.0);
+            Vec2::new(far(to.x, half.x), far(to.y, half.y)).norm()
+        };
+        let boxes: Vec<f64> = self.boxes.iter().map(away).collect();
+        let first = (0..boxes.len()).min_by(|&i, &j| boxes[i].total_cmp(&boxes[j]));
+        for k in first.into_iter().chain(0..boxes.len()) {
+            if boxes[k] > best.0 {
+                continue;
+            }
+            let (_, _, lap, pieces) = &self.boxes[k];
+            let lap = &self.laps[*lap];
             let n = lap.len();
-            for i in 0..n - 1 {
+            for i in pieces.clone() {
                 let (a, b) = (lap[i], lap[i + 1]);
                 let (q, w) = (near(p, a.lerp(b, 0.5)), b - a);
                 let k = ((q - a).dot(w) / w.dot(w)).clamp(0.0, 1.0);
