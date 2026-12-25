@@ -138,7 +138,7 @@ class Documents(unittest.TestCase):
                     self.assertIn(f"It prints this:\n\n```text\n{said}\n```", text)
                 elif said:
                     self.assertIn(f"It prints `{said}`", text)
-            files = {"part.step", "part.stl", "kit.step", "again.step", "bracket.hw"}
+            files = {"part.step", "part.stl", "kit.step", "again.step", "bracket.hw", "part.dxf", "part.svg"}
             self.assertEqual({p.name for p in Path(place).iterdir()}, files)
 
     def test_docstring(self):
