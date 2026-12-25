@@ -171,7 +171,8 @@ fn invalid(text: impl std::fmt::Display) -> Fail {
 pub extern "C" fn hw_check(body: Handle<HwBody>, tol: f64) -> HwStatus {
     call(|| {
         let body = body.get("the body")?;
-        topo::check(&body, tolerance(tol, "the tolerance")?).map_err(invalid)
+        let tol = tolerance(tol, "the tolerance")?;
+        topo::check(&body, tol).map_err(|e| invalid(heartwood_io::effect::fault(&body, &e, tol)))
     })
 }
 

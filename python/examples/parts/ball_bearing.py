@@ -8,7 +8,7 @@ import heartwood as hw
 PITCH, BALL, GROOVE = 16.75, 3.969, 4.128
 
 
-def race(bore, rim, shoulder, side):
+def race(bore: float, rim: float, shoulder: float, side: int) -> hw.Body:
     """A ring whose groove touches the balls. `side` is 1 when it lies outside them."""
     low = side * (PITCH + side * (BALL - GROOVE))
     half = (GROOVE**2 - (side * shoulder - low) ** 2) ** 0.5
@@ -23,15 +23,15 @@ def race(bore, rim, shoulder, side):
     return hw.revolve(section, (0, 0, 1))
 
 
-def part():
+def part() -> list[hw.Body]:
     inner, outer = race(10, 14.5, 14.5, -1), race(19, 23.5, 19, 1)
     pockets = hw.cylinder(4.1, 20, at=hw.Frame.YZ).round_pattern(8)
-    cage = (hw.cylinder(17.75, 10, at=(0, 0, -5)) - hw.cylinder(15.75, 10, at=(0, 0, -5)))
+    cage = hw.tube(17.75, 15.75, 10, at=(0, 0, -5))
     balls = hw.sphere(BALL, at=(PITCH, 0, 0)).round_pattern(8)
-    return [inner, outer, cage.subtract(pockets), *balls]
+    return [inner, outer, cage - pockets, *balls]
 
 
-def groove(centre, start, end):
+def groove(centre: float, start: float, end: float) -> float:
     return exact.integral(
         lambda r: 4 * pi * r * exact.root(GROOVE**2 - (r - centre) ** 2), start, end
     )

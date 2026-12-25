@@ -6,13 +6,12 @@ import exact
 import heartwood as hw
 
 
-def part():
-    section = hw.Profile(hw.Frame.XZ).move_to(0, 60).line_to(0, 5).arc_to((5, 5), (5, 0))
-    section.line_to(40, 0).line_to(40, 2).line_to(5, 2).arc_to((5, 5), (2, 5), clockwise=True)
-    bent = hw.extrude(section.line_to(2, 60).close(), -50)
-    holes = [hw.cylinder(2.75, 2, at=(x, y, 0)) for x in (15, 30) for y in (12, 38)]
-    wall = hw.Profile(hw.Frame.YZ).slot((25, 25), (25, 45), 3.25)
-    return bent.subtract(holes, hw.extrude(wall, 2))
+def part() -> hw.Body:
+    # A third number is the radius of a corner.
+    section = [(0, 60), (0, 0, 5), (40, 0), (40, 2), (2, 2, 3), (2, 60)]
+    bent = hw.extrude(hw.Profile(hw.Frame.XZ).polygon(section), -50)
+    wall = hw.Profile(hw.Frame.YZ).slot((25, 25), (25, 45), width=6.5)
+    return bent.hole(hw.grid_points((2, 2), (15, 26), first=(15, 12, 2)), 5.5) - hw.extrude(wall, 2)
 
 
 VOLUME = (

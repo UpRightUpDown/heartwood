@@ -57,7 +57,7 @@
       "url": "https://github.com/tangency-labs/solidcraft",
       "commit": "a8f497e0835858b8fb9c623701bd998514811229",
       "only": ["/Cargo.toml", "/Cargo.lock", "/LICENSE*", "/NOTICE", "/THIRD-PARTY-LICENSES.txt", "/xtask/", "/tests/step-conformance/", "/tests/step-regressions/block_edge_off_its_face.step", "/solidcore/", "!/solidcore/fixtures/",
-               "/crates/kernel/", "/crates/kernel-api/", "/crates/kernel-solidcore/", "/crates/smlib/"],
+               "/crates/kernel/", "/crates/kernel-api/", "/crates/kernel-solidcore/", "/crates/smlib/", "/crates/geom/", "/crates/math/", "/crates/profile/", "/vendor/occt-capi/"],
       "crates": {
         "solidcore": "solidcore/crates/solidcore",
         "solidcore-convert": "solidcore/crates/solidcore-convert",
@@ -151,6 +151,7 @@
     "licence": "GPL-3.0-or-later",
     "mesh": "128 sides to a circle",
     "program": ["{rivals}/python/{scripts}/python{exe}", "{here}/mesh_kernels.py"],
+    "library": "{rivals}/bridges/{lib}corefine{so}",
     "settings": {"BENCH_KERNEL": "corefine", "BENCH_BRIDGES": "{rivals}/bridges"},
     "threads": false
   },
@@ -159,6 +160,7 @@
     "licence": "GPL-3.0-or-later",
     "mesh": "128 sides to a circle",
     "program": ["{rivals}/python/{scripts}/python{exe}", "{here}/mesh_kernels.py"],
+    "library": "{rivals}/bridges/{lib}nef{so}",
     "settings": {"BENCH_KERNEL": "nef", "BENCH_BRIDGES": "{rivals}/bridges"},
     "threads": false
   },
@@ -167,6 +169,7 @@
     "licence": "BSD-3-Clause",
     "mesh": "128 sides to a circle",
     "program": ["{rivals}/python/{scripts}/python{exe}", "{here}/mesh_kernels.py"],
+    "library": "{rivals}/bridges/{lib}geogram_bridge{so}",
     "settings": {"BENCH_KERNEL": "geogram", "BENCH_BRIDGES": "{rivals}/bridges"},
     "threads": true
   },
@@ -175,6 +178,7 @@
     "licence": "MIT",
     "mesh": "128 sides to a circle",
     "program": ["{rivals}/python/{scripts}/python{exe}", "{here}/mesh_kernels.py"],
+    "library": "{rivals}/bridges/{lib}cherchi{so}",
     "settings": {"BENCH_KERNEL": "cherchi", "BENCH_BRIDGES": "{rivals}/bridges"},
     "threads": true
   },
@@ -190,6 +194,7 @@
     "title": "SISL 4.7 (3eab298)",
     "licence": "AGPL-3.0",
     "program": ["{rivals}/python/{scripts}/python{exe}", "{here}/splines.py"],
+    "library": "{rivals}/bridges/{lib}sisl_bridge{so}",
     "settings": {"BENCH_KERNEL": "sisl", "BENCH_BRIDGES": "{rivals}/bridges"},
     "threads": false
   },
@@ -197,6 +202,7 @@
     "title": "GoTools 5.0 (084589a)",
     "licence": "AGPL-3.0",
     "program": ["{rivals}/python/{scripts}/python{exe}", "{here}/splines.py"],
+    "library": "{rivals}/bridges/{lib}gotools_bridge{so}",
     "settings": {"BENCH_KERNEL": "gotools", "BENCH_BRIDGES": "{rivals}/bridges"},
     "threads": false
   },
@@ -205,6 +211,7 @@
     "licence": "GPL-3.0-or-later",
     "measures_to": 0.01,
     "program": ["{rivals}/python/{scripts}/python{exe}", "{here}/solvespace.py"],
+    "library": "{rivals}/bridges/{lib}solvespace_bridge{so}",
     "settings": {"BENCH_BRIDGES": "{rivals}/bridges"},
     "threads": false
   }

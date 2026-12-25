@@ -206,6 +206,64 @@ def slab_overlaps(upside_down=False, parts=400):
     return float(box), float(total)
 
 
+# ---- C21 sections -----------------------------------------------------------------------------
+def torus_section(R=10, r=3, lift=1, slope=(.3, .2)):
+    """The area in which the plane through (0,0,lift) with the normal (*slope, 1) cuts a torus, seen from
+    above in rings: the plane is in the tube over a part of each ring that arc cosines give."""
+    import numpy as np
+    t, w = np.polynomial.legendre.leggauss(40)
+    s, h = math.hypot(*slope), lambda p: np.sqrt(np.clip(r * r - (p - R) ** 2, 0, None))
+    edge = lambda p, q: np.arccos(np.clip(q / (s * p), -1, 1))
+    ring = lambda p: 2 * p * (edge(p, lift - h(p)) - edge(p, lift + h(p)))
+    # Beyond these rings the plane leaves the tube at the top, or not at all.
+    cuts = [x for x in np.roots([1 + s * s, -2 * (R + lift * s), R * R + lift * lift - r * r]).real if R - r < x < R + r and s * x > lift]
+    ends, total = [R - r, *sorted(cuts), R + r], 0.
+    for a, b in zip(ends, ends[1:]):
+        marks = np.linspace(a, b, 7)
+        for p, q in zip(marks, marks[1:]):
+            u = (t + 1) * PI / 2             # takes the square roots at the ends out
+            total += (w * PI / 2 * ring((p + q) / 2 - (q - p) / 2 * np.cos(u)) * (q - p) / 2 * np.sin(u)).sum()
+    return float(total * math.sqrt(1 + s * s))
+
+def plate_section(n, at, normal, r=3, h=5):
+    """The area in which a steep plane cuts the plate of C4 with n x n holes. In each hole the plane is a
+    strip, and the part of a circle over a strip has a closed form."""
+    (a, b, c), flat = normal, math.hypot(*normal[:2])
+    under = lambda d: (d * math.sqrt(max(r * r - d * d, 0)) + r * r * math.asin(max(-1, min(1, d / r)))) / 2
+    total = 10 * n * h                       # over y and z
+    for i in range(n):
+        for j in range(n):
+            far = [(a * (10 * i + 5 - at[0]) + b * (10 * j + 5 - at[1]) + c * (z - at[2])) / flat for z in (0, h)]
+            lo, hi = max(min(far), -r), min(max(far), r)
+            if lo < hi: total -= 2 * (under(hi) - under(lo)) * a / abs(c)
+    return total * math.hypot(*normal) / a
+
+def sponge_section():
+    """The area in which the plane through the middle of the sponge of C9/L2 across its diagonal cuts it:
+    the sum over its cubes, where each has a triangle or a hexagon."""
+    gone = lambda *at: any(sum(a // s % 3 == 1 for a in at) >= 2 for s in (1, 3))
+    total = 0.
+    for i in range(9):
+        for j in range(9):
+            for k in range(9):
+                t = 13.5 - (i + j + k)
+                if 0 < t < 3 and not gone(i, j, k): total += t * t - 3 * max(t - 1, 0) ** 2 + 3 * max(t - 2, 0) ** 2
+    return total * 9 * math.sqrt(3) / 2
+
+def slab_section(at=(20, 20, 0), slope=(.3, .1), depth=20):
+    """The area in which the plane through `at` with the normal (1, *slope) cuts slab 1 of C13, as the sum
+    over y of the height between top and floor."""
+    import numpy as np
+    net, (t, w) = bspline_net(1), np.polynomial.legendre.leggauss(6)
+    ends = np.linspace(0, 40, 4001)
+    y = ((ends[1:] + ends[:-1])[:, None] / 2 + .005 * t).ravel()
+    def height(lift):
+        z = np.full_like(y, -lift)
+        for _ in range(60): z = bspline_heights(net, at[0] - slope[0] * (y - at[1]) - slope[1] * (z - at[2]), y) - lift
+        return z
+    return float(((height(0) - height(depth)) * np.tile(.005 * w, 4000)).sum() * math.hypot(1, *slope))
+
+
 # ---- C18 pairs --------------------------------------------------------------------------------
 SEED0 = 0x4845415254574F44            # "HEARTWOD"
 def rotations24():

@@ -22,7 +22,10 @@ pub struct Import {
     pub names: Vec<String>,
     /// For each body the largest distance between an edge and one of its faces, or
     /// between a vertex and the end of an edge, in millimetres. It is zero up to
-    /// rounding when the file is exact.
+    /// rounding when the file is exact. Each edge states its own distance, see
+    /// [`EdgeGeom::gap`].
+    ///
+    /// [`EdgeGeom::gap`]: heartwood::topo::EdgeGeom::gap
     pub tolerances: Vec<f64>,
     /// Everything that was left out or looks wrong.
     pub warnings: Vec<Warning>,
@@ -1219,7 +1222,7 @@ impl<'f, 'a> Reader<'f, 'a> {
             self.warn(n);
         }
         if self.opts.check
-            && let Err(m) = verify(&made.body, made.off)
+            && let Err(m) = verify(&made.body)
         {
             let m = format!("solid #{} was left out: {m}", e.id);
             self.warn(self.file.error(e, ErrorKind::Topology, m));
@@ -1228,7 +1231,7 @@ impl<'f, 'a> Reader<'f, 'a> {
         if made.off > solid::CHECK_TOL {
             // The factor makes up for the rounding of the number.
             let m = format!(
-                "an edge of this solid is up to {:.1e} mm away from its faces, so check it with that tolerance",
+                "an edge of this solid is up to {:.1e} mm away from its faces, because the file is less exact than usual",
                 1.05 * made.off
             );
             self.warn(self.file.error(e, ErrorKind::Accuracy, m));

@@ -10,15 +10,15 @@ import heartwood as hw
 R, PITCH, WIRE, TURNS, STEPS = 10, 5, 1, 8, 12
 
 
-def at(t):
+def at(t: float) -> hw.Vec3:
     return hw.Vec3(R * cos(t), R * sin(t), PITCH * t / (2 * pi))
 
 
-def direction(t):
+def direction(t: float) -> hw.Vec3:
     return hw.Vec3(-R * sin(t), R * cos(t), PITCH / (2 * pi)).unit()
 
 
-def joint(s, t):
+def joint(s: float, t: float) -> hw.Vec3:
     """Where two arcs meet that leave the helix at s and come back to it at t."""
     u, v, w = direction(s), direction(t), at(t) - at(s)
     a, b = 2 * (1 - u.dot(v)), w.dot(u + v)
@@ -26,7 +26,7 @@ def joint(s, t):
     return (at(s) + at(t) + g * (u - v)) / 2
 
 
-def part():
+def part() -> hw.Body:
     step = 2 * pi / STEPS
     first, chord = joint(0, step), joint(0, step) - at(0)
     # The first arc needs a point in its middle, the others follow from their tangent.

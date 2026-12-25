@@ -27,7 +27,8 @@ use steps::{Reach, Steps};
 /// How closely a mesh follows the body.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct MeshOptions {
-    /// Largest distance between a triangle and the true surface.
+    /// Largest distance between a triangle and the true surface. Where an edge
+    /// has a gap, one and a half times that comes on top.
     pub chord: f64,
     /// Largest turn from one point of an edge to the next, in radians. Quarter
     /// turns are always split off.

@@ -12,9 +12,9 @@ SECTION = [
 ]
 
 
-def part():
+def part() -> hw.Body:
     ring = hw.revolve(hw.Profile(hw.Frame.XZ).polygon(SECTION), (0, 0, 1))
-    return ring.subtract(hw.cylinder(9, 18, at=(62.5, 0, 0)).round_pattern(4))
+    return ring.hole(hw.round_points(4, diameter=125, center=(0, 0, 18)), 18)
 
 
 VOLUME = exact.turned(SECTION) - 4 * pi * 9**2 * 15

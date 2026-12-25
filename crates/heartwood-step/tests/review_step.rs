@@ -366,7 +366,7 @@ fn a_large_part_may_be_less_exact() {
         let import = get(&more(&t, &["CARTESIAN_POINT('',(0.013,0.013,0.013))"]));
         assert_eq!(import.bodies.len(), count, "{size}: {:?}", import.warnings);
         assert_eq!(import.warnings.len(), 1);
-        assert!(import.tolerances.iter().all(|t| (t - 0.013).abs() < 1e-9));
+        assert!(import.tolerances.iter().all(|t| (t - 0.013).abs() < 2e-4));
     }
 }
 

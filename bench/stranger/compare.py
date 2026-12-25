@@ -30,7 +30,8 @@ from OCP.GProp import GProp_GProps
 import heartwood as hw
 
 PARTS = Path(__file__).resolve().parents[2] / "python/examples/parts"
-NAMES = sorted(p.stem for p in PARTS.glob("*.py") if "\ndef part():" in p.read_text("utf8"))
+NAMES = sorted(p.stem for p in PARTS.glob("*.py") if "\ndef part(" in p.read_text("utf8"))
+assert NAMES, "no parts found"
 
 
 def bodies(part):
@@ -103,7 +104,8 @@ def check(name):
         native = f"{place}/ours.hw"
         hw.save(native, ours)
         try:
-            exact = [b.volume for b in hw.load(native).bodies] == [b.volume for b in ours]
+            # Every bit has come back when the same file can be written again.
+            exact = hw.to_bytes(hw.load(native), "heartwood") == Path(native).read_bytes()
         except hw.HeartwoodError as error:
             exact = str(error).removeprefix(f"{native}: ")
         out["native_file"] = exact

@@ -1,10 +1,10 @@
 //! Runs the program the way a shell does.
 
+use heartwood::Body;
 use heartwood::boolean::subtract;
 use heartwood::math::vec::vec3;
 use heartwood::math::{Frame, Transform};
 use heartwood::primitives::{block, cylinder, sphere, torus};
-use heartwood::Body;
 use heartwood_step::{Assembly, Child, Part, WriteOptions, read_assembly, write_assembly};
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -84,7 +84,7 @@ impl Place {
 
     fn run_with(&self, line: &str, input: &[u8]) -> Ran {
         let mut child = Command::new(env!("CARGO_BIN_EXE_heartwood"))
-            .args(line.split_whitespace())
+            .args(line.split_whitespace().map(|w| w.trim_matches('"')))
             .current_dir(&self.0)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -221,6 +221,14 @@ fn a_solid_that_is_less_exact_is_checked_with_its_own_tolerance() {
     assert!(r.code == 0 && r.text.contains("valid     yes within "), "{}", r.text);
     // A user who asks for more gets the answer to that.
     assert_eq!(p.run("check --quick --tolerance 1e-6 loose.step").code, 1);
+    // The solid is no less exact in a file of Heartwood, and that says so as well.
+    p.run("convert loose.step loose.hw");
+    let r = p.run("check --quick loose.hw");
+    assert_eq!(r.code, 0, "{}{}", r.text, r.err);
+    let own = r.text.split_once(" valid within ").unwrap().1.split_once(" mm").unwrap().0;
+    let own: f64 = own.parse().unwrap();
+    assert!(own >= off && own < 1.1 * off, "{off:e} and {own:e}");
+    assert_eq!(p.run("check --quick --tolerance 1e-6 loose.hw").code, 1);
 }
 
 #[test]
@@ -446,6 +454,38 @@ fn a_section_has_an_area_and_a_drawing() {
 }
 
 #[test]
+fn a_drawing_has_visible_and_hidden_lines() {
+    let p = Place::new("drawing");
+    // From above the plate is a rectangle and a circle, and what lies below them is not
+    // drawn a second time.
+    let r = p.run("draw plate.step top.svg --view top");
+    assert_eq!((r.code, &r.err[..]), (0, "top.svg: 5 lines, 0 of them hidden\n"));
+    let picture = std::fs::read_to_string(p.0.join("top.svg")).unwrap();
+    assert!(picture.starts_with("<svg ") && picture.ends_with("</svg>\n"), "{picture}");
+    // Two file names are enough, and an assembly is drawn in its place.
+    let r = p.run("kit.step kit.dxf");
+    assert_eq!(r.code, 0, "{}", r.err);
+    let drawing = std::fs::read_to_string(p.0.join("kit.dxf")).unwrap();
+    assert!(drawing.contains("HIDDEN-SHARP") && drawing.trim_end().ends_with("EOF"));
+    let front = p.run("draw pin.step -o front.svg --view 0,1,0 --up 0,0,1");
+    assert_eq!(&front.err[..], "front.svg: 4 lines, 0 of them hidden\n");
+    let slanted = |more: &str| p.run(&format!("draw pin.step pin.svg {more}")).err;
+    assert_eq!(slanted(""), "pin.svg: 5 lines, 1 of them hidden\n");
+    assert_eq!(slanted("--visible --sharp"), "pin.svg: 4 lines, 0 of them hidden\n");
+    for (line, words) in [
+        ("draw plate.step", "an input file and a drawing"),
+        ("draw plate.step a.png", ".svg or .dxf"),
+        ("draw plate.step a.svg --view above", "must be like"),
+        ("draw plate.step a.svg --view 0,0,0", "direction"),
+        ("missing.step a.svg", "missing.step: "),
+    ] {
+        let r = p.run(line);
+        assert!(r.code == 2 && r.err.contains(words), "{line}: {}", r.err);
+    }
+    assert!(!p.exists("a.svg"));
+}
+
+#[test]
 fn results_keep_their_names() {
     let p = Place::new("names");
     for (line, want) in [
@@ -517,9 +557,137 @@ fn booleans_have_the_right_volume() {
     let r = p.run("boolean subtract pair.step pin.step --output=out.stl");
     assert_eq!(r.code, 0, "{}", r.err);
     assert!(r.err.contains("out.stl: 2 solids"));
+    // `check` refuses a file without a solid, so none is written.
     let r = p.run("boolean intersect pair.step pin.step -o none.step");
+    assert!(r.code == 1 && r.err.contains("the intersection left nothing"), "{}", r.err);
+    assert!(r.err.contains("none.step: not written. --force writes it anyway"), "{}", r.err);
+    assert!(!p.exists("none.step"));
+    let r = p.run("boolean intersect pair.step pin.step -o none.step --force");
+    assert!(r.code == 0 && p.volumes("none.step").is_empty(), "{}", r.err);
+}
+
+/// A cut that does nothing is well, but somebody should know.
+#[test]
+fn cuts_that_do_nothing_are_named() {
+    let p = Place::new("idle");
+    let r = p.run("boolean subtract plate.step pair.step -o a.step");
     assert_eq!(r.code, 0, "{}", r.err);
-    assert!(r.err.contains("nothing is left") && p.volumes("none.step").is_empty());
+    // One of the balls cuts a corner of the plate, and the other one its side.
+    assert!(!r.err.contains("nothing"), "{}", r.err);
+    p.step("far.step", "Far", &[&sphere(&Frame::WORLD.at(vec3(0.0, 0.0, 99.0)), 3.0)]);
+    let r = p.run("boolean subtract plate.step far.step -o b.step");
+    assert!(r.code == 0 && r.err.contains("the cut changed nothing: the tool, from (-3, -3, 96)"));
+    let r = p.run("boolean subtract pair.step far.step -o c.step");
+    assert!(r.err.contains("no tool cut anything from the 2 solids"), "{}", r.err);
+    let r = p.run("boolean subtract plate.step far.step pin.step -o d.step");
+    assert!(r.err.contains("tool 0 of 2, counted from 0, cut nothing"), "{}", r.err);
+}
+
+/// A solid with a face that lies 3 mm beside its edges.
+fn faulty() -> Body {
+    let cube = block(&Frame::WORLD, vec3(5.0, 5.0, 5.0));
+    let mut out = Body::new();
+    for (_, v) in cube.vertices() {
+        out.add_vertex(v.p);
+    }
+    for (_, e) in cube.edges() {
+        out.add_edge(e.geom.clone(), e.v);
+    }
+    for (i, (_, f)) in cube.faces().enumerate() {
+        let by = if i == 0 { f.normal(vec3(0.0, 0.0, 0.0)) * 3.0 } else { vec3(0.0, 0.0, 0.0) };
+        let (surface, _) = f.surface.transformed(&Transform::translate(by));
+        let loops = f.loops.iter().cloned();
+        out.add_face(heartwood::topo::Face::with_loops(surface, f.sense, loops));
+    }
+    out
+}
+
+#[test]
+fn what_the_checker_refuses_is_not_written() {
+    let p = Place::new("faulty");
+    let bad = heartwood_io::native([(&faulty(), "Cube")]);
+    std::fs::write(p.0.join("bad.hw"), bad).unwrap();
+    let good = block(&Frame::WORLD.at(vec3(9.0, 0.0, 0.0)), vec3(1.0, 1.0, 1.0));
+    p.step("good.step", "Good", &[&good]);
+    for line in [
+        "convert bad.hw out.step",
+        "convert bad.hw out.stl",
+        "convert bad.hw out.hw",
+        "boolean union bad.hw good.step -o out.step",
+        "boolean subtract bad.hw good.step -o out.step",
+    ] {
+        let r = p.run(line);
+        assert_eq!(r.code, 1, "{line}: {}", r.err);
+        assert!(r.err.contains("\"Cube\" has a fault: edge "), "{line}: {}", r.err);
+        assert!(r.err.contains(" is 3.0e0 off face 0, and 4.0e-6 is allowed, near ("), "{}", r.err);
+        let out = line.split(' ').find(|w| w.starts_with("out.")).unwrap();
+        assert!(!p.exists(out), "{line} wrote a file");
+    }
+    // The user who insists gets the file, and is told all the same.
+    let r = p.run("convert bad.hw out.hw --force");
+    assert!(p.exists("out.hw") && r.err.contains("has a fault"), "{}", r.err);
+    // Commands that write nothing do their work and end with 1.
+    for line in
+        ["distance bad.hw good.step", "clash bad.hw good.step", "section bad.hw", "info bad.hw"]
+    {
+        let r = p.run(line);
+        assert!(r.code == 1 && !r.text.is_empty(), "{line}: {}{}", r.text, r.err);
+    }
+    // A file as other programs write it, with one plane beside the edges.
+    let text = std::fs::read_to_string(p.0.join("plate.step")).unwrap();
+    std::fs::write(p.0.join("moved.step"), text.replacen("80.,", "83.,", 1)).unwrap();
+    let r = p.run("convert moved.step out.step");
+    assert!(r.code != 0 && !p.exists("out.step"), "{}", r.err);
+}
+
+#[test]
+fn holes_go_through_or_to_a_depth() {
+    let p = Place::new("hole");
+    let blank = 24000.0 - 150.0 * PI;
+    for (line, gone) in [
+        ("plate.step --at 60,20 --diameter 6", 54.0 * PI),
+        ("plate.step --at 60,20,6 --diameter 6 --depth 2", 18.0 * PI),
+        ("plate.step --at 60,20;70,40 --diameter 6", 108.0 * PI),
+        ("plate.step --at 60,20 --diameter 6 --counterbore 10,2", (50.0 + 36.0) * PI),
+        ("plate.step --at 60,20 --diameter 6 --countersink 10", (98.0 / 3.0 + 36.0) * PI),
+        ("plate.step --at 60,20 --diameter 6 --countersink 10,90", (98.0 / 3.0 + 36.0) * PI),
+        ("plate.step --at 80,10,3 --normal 1,0,0 --diameter 2 --depth 10", 10.0 * PI),
+    ] {
+        let r = p.run(&format!("hole {line} -o out.step"));
+        assert_eq!(r.code, 0, "{line}: {}", r.err);
+        near(&p.volumes("out.step"), &[blank - gone]);
+        assert_eq!(p.read("out.step").parts[0].name, "Plate");
+    }
+    let r = p.run("hole plate.step --at 60,20,0 --diameter 6 -o out.step");
+    assert!(r.code == 0 && r.err.contains("the cut changed nothing: the hole, "), "{}", r.err);
+    for (line, words) in [
+        ("--diameter 5", "--at is missing"),
+        ("--at 5,5", "--diameter is missing"),
+        ("--at 5 --diameter 5", "must be like 10,5 or 10,5,2"),
+        ("--at 5,5;x,2 --diameter 5", "must be like 10,5 or 10,5,2"),
+        ("--at 5,5 --diameter 5 --counterbore 9", "must be like 10,5, not"),
+        ("--at 5,5 --diameter 5 --countersink 9,180", "is 180 degrees, but must be below 180"),
+        ("--at 5,5 --diameter 5 --counterbore 9,2 --countersink 9", "and not both"),
+        ("--at 5,5 --diameter 5 --counterbore 4,2", "must be wider than the hole with 5"),
+        ("--at 5,5 --diameter 5 --normal 0,0,0", "--normal has no direction"),
+    ] {
+        let r = p.run(&format!("hole plate.step {line} -o out.step"));
+        assert!(r.code == 2 && r.err.contains(words), "{line}: {}", r.err);
+    }
+}
+
+#[test]
+fn images_are_png_files() {
+    let p = Place::new("image");
+    let r = p.run("image kit.step -o kit.png --size 200,100 --from 0,0,1");
+    assert_eq!((r.code, &r.err[..]), (0, ""));
+    let data = std::fs::read(p.0.join("kit.png")).unwrap();
+    assert!(data.starts_with(b"\x89PNG") && data[16..24] == [0, 0, 0, 200, 0, 0, 0, 100]);
+    assert_eq!(p.run("image plate.step -o -").out[..4], *b"\x89PNG");
+    for line in ["--size 5000,10", "--size 0.5,10", "--from 0,0,0", "--size 5"] {
+        let r = p.run(&format!("image plate.step -o x.png {line}"));
+        assert_eq!(r.code, 2, "{line}: {}", r.err);
+    }
 }
 
 #[test]
@@ -528,6 +696,7 @@ fn mistakes_are_explained() {
     std::fs::write(p.0.join("text.step"), "hello").unwrap();
     std::fs::create_dir(p.0.join("folder.step")).unwrap();
     p.step("empty.step", "Empty", &[]);
+    std::fs::write(p.0.join("plate.stl"), "solid x\n facet normal 0 0 1\n").unwrap();
     for (line, words) in [
         ("", "a command is missing"),
         ("melt plate.step", "no command \"melt\""),
@@ -559,6 +728,7 @@ fn mistakes_are_explained() {
         ("boolean plate.step pin.step -o a.step", "no operation \"plate.step\""),
         ("boolean union plate.step pin.step", "-o FILE"),
         ("boolean subtract plate.step -o a.step", "two files"),
+        ("info plate.stl", "plate.stl: this is an STL file, which holds triangles"),
     ] {
         let r = p.run(line);
         assert_eq!(r.code, 2, "{line}: {}{}", r.text, r.err);
@@ -574,9 +744,10 @@ fn help_names_every_option() {
     let p = Place::new("help");
     let r = p.run("help");
     assert_eq!((r.code, &r.err[..]), (0, ""));
-    for command in
-        ["info", "check", "convert", "versions", "distance", "clash", "section", "boolean"]
-    {
+    for command in [
+        "info", "check", "convert", "versions", "distance", "clash", "section", "draw", "boolean",
+        "hole", "image",
+    ] {
         assert!(r.text.contains(&format!("heartwood {command} ")));
         let help = p.run(&format!("help {command}")).text;
         assert_eq!(p.run(&format!("{command} --help")).text, help);

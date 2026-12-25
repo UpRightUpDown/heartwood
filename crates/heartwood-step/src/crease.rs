@@ -635,6 +635,7 @@ impl Solid<'_, '_, '_> {
                 t0,
                 t1,
                 v: [w[0].1, w[1].1],
+                off: None,
             });
             let up: Vec<Vec2> = (0..=4)
                 .map(|i| {

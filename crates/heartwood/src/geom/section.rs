@@ -167,6 +167,9 @@ impl SectionCurve {
             let out = e * cos + f * sin;
             self.nodes[i].d = out;
         }
+        // Where they miss each other by a little, the curve turns off before `p`.
+        let miss = self.a.dist(p).abs() + self.b.dist(p).abs();
+        reach = reach.max(8.0 * (2.0 * miss / bend).sqrt());
         let len = (self.nodes[j].t - self.nodes[i].t).abs();
         if len > 2.0 * reach {
             let t = if last { self.nodes[i].t - reach } else { reach };
