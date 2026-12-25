@@ -6,7 +6,7 @@ use crate::geom::{Curve, Mover, Surface};
 use crate::mass::{Kept, Mass};
 use crate::math::{Aabb, Point, Transform, Vec3};
 use smallvec::SmallVec;
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, OnceLock};
 
 macro_rules! ids {
@@ -121,6 +121,8 @@ pub struct Face {
     pub tag: u64,
     chart: OnceLock<Arc<Chart>>,
     bbox: OnceLock<Aabb>,
+    /// Whether `bbox` can be larger than the face. Known once `bbox` is.
+    loose: AtomicBool,
     places: OnceLock<Box<Places>>,
     pub(crate) mass: Kept,
 }
@@ -134,6 +136,7 @@ impl Clone for Face {
             tag: self.tag,
             chart: self.chart.clone(),
             bbox: self.bbox.clone(),
+            loose: AtomicBool::new(self.loose.load(Ordering::Relaxed)),
             places: OnceLock::new(),
             mass: Kept::default(),
         }
@@ -160,6 +163,7 @@ impl Face {
             tag: 0,
             chart: OnceLock::new(),
             bbox: OnceLock::new(),
+            loose: AtomicBool::new(false),
             places: OnceLock::new(),
             mass: Kept::default(),
         }
@@ -513,9 +517,13 @@ impl Body {
         let face = self.face(f);
         *face.bbox.get_or_init(|| {
             let mut b = Aabb::EMPTY;
+            let mut loose = face.surface.free().is_some();
             for fin in face.fins() {
-                b = b.union(self.edge(fin.edge).geom.bbox);
+                let g = &self.edge(fin.edge).geom;
+                b = b.union(g.bbox);
+                loose |= matches!(g.curve, Curve::Section(_) | Curve::Nurbs(_));
             }
+            face.loose.store(loose, Ordering::Relaxed);
             if let Some(s) = face.surface.free() {
                 let (u, v) = self.chart(f).ranges(s);
                 return b.union(s.bbox_of(u, v));
@@ -527,6 +535,13 @@ impl Body {
             });
             b
         })
+    }
+
+    /// Whether the box of a face can be larger than the face, since its surface or one of
+    /// its edges has no formula for the box.
+    pub(crate) fn has_loose_box(&self, f: FaceId) -> bool {
+        self.face_bbox(f);
+        self.face(f).loose.load(Ordering::Relaxed)
     }
 
     pub fn bbox(&self) -> Aabb {

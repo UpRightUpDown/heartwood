@@ -1023,6 +1023,54 @@ fn small_free_form_balls_in_the_middle_of_large_hollows() {
     }
 }
 
+/// A shell of one solid in the material of another, where the box of the shell is
+/// larger than the shell and sticks out of the other solid.
+#[test]
+fn solids_all_inside_others_overlap_them() {
+    let ring = torus(&Frame::WORLD, 5.0, 1.0);
+    let notch = cylinder(&at(6.0, 0.0, -3.0), 0.7, 6.0);
+    let ring = to_nurbs(&subtract(&ring, &notch).unwrap()).unwrap();
+    let ball = to_nurbs(&sphere(&along(Vec3::ZERO, vec3(1.0, 2.0, 3.0)), 1.0)).unwrap();
+    let mut r = Rng::new(65);
+    for (inner, half) in [(&ring, vec3(6.0, 6.0, 1.0)), (&ball, vec3(1.0, 1.0, 1.0))] {
+        for margin in [1e-6, 1e-3, 0.1, 1.0] {
+            let e = half + vec3(margin, margin, margin);
+            let outer = block_between(-e, e);
+            for m in [Transform::IDENTITY, any_move(&mut r)] {
+                let (a, b) = (outer.transformed(&m), inner.transformed(&m));
+                for (a, b) in [(&a, &b), (&b, &a)] {
+                    assert_eq!(clash(a, b), Ok(Clash::Overlap), "margin {margin:e}");
+                    let d = distance(a, b).unwrap();
+                    assert_eq!((d.dist, d.clash), (0.0, Clash::Overlap), "margin {margin:e}");
+                    sound(a, b, &d);
+                    assert_eq!(closer_than(a, b, 0.1 * margin), Ok(true), "margin {margin:e}");
+                }
+            }
+        }
+    }
+}
+
+/// A ring pressed a little into a plate goes in along a narrow band. A ball goes in
+/// around a point.
+#[test]
+fn a_shallow_dent_is_an_overlap() {
+    let mut r = Rng::new(66);
+    for size in [0.1, 1.0, 30.0] {
+        let plate = block_between(vec3(-3.0, -3.0, -2.0) * size, vec3(3.0, 3.0, 0.0) * size);
+        for depth in [1e-3 * size, 1e-5, 3e-6, 1e-6, 5e-7] {
+            let ring = torus(&at(0.1, 0.2, 0.3 * size - depth), size, 0.3 * size);
+            let ball = sphere(&at(0.1, 0.2, size - depth), size);
+            for b in [ring, ball] {
+                for m in [Transform::IDENTITY, any_move(&mut r)] {
+                    let (a, b) = (plate.transformed(&m), b.transformed(&m));
+                    assert_eq!(clash(&a, &b), Ok(Clash::Overlap), "{size} {depth:e}");
+                    assert_eq!(clash(&b, &a), Ok(Clash::Overlap), "{size} {depth:e}");
+                }
+            }
+        }
+    }
+}
+
 /// A block above a wavy bottom, 10 long and 1 wide. Its height at `t`, from 0 to 1 along
 /// it, is `9.504 t - 7200 q` with `q = w^3 / 6 + 3 w^2 / 64` and `w = t^2 - t`.
 ///
