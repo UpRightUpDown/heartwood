@@ -359,16 +359,17 @@ fn plane_cone(f: &Frame, cone: &Surface, plane: &Surface, out: &mut Out) {
     let (p1, p2) = (s1 + w1 * v1, s2 + w2 * v2);
     let o = p1.lerp(p2, 0.5);
     let a = 0.5 * p1.dist(p2);
-    let ecc2 = s * s / (cos * cos);
+    // The square root of one minus the square of the eccentricity, whose own digits
+    // cancel where the conic is almost a parabola.
+    let ratio = (d1 * d2).abs().sqrt() / cos;
     if t1 > 0.0 && t2 > 0.0 {
         let x = (p1 - o).unit();
-        let b = a * (1.0 - ecc2).max(0.0).sqrt();
-        let fr = Frame { o, x, y: f.z.cross(x), z: f.z };
-        out.closed(Curve::Ellipse { f: fr, a, b });
+        let b = a * ratio;
+        let f = Frame { o, x, y: f.z.cross(x), z: f.z };
+        out.closed(Curve::Ellipse { f, a, b });
     } else if t1 * t2 < 0.0 {
         let x = (if t1 > 0.0 { p1 } else { p2 } - o).unit();
-        let b = a * (ecc2 - 1.0).max(0.0).sqrt();
-        out.open(Curve::Hyperbola { f: Frame { o, x, y: f.z.cross(x), z: f.z }, a, b });
+        out.open(Curve::Hyperbola { f: Frame { o, x, y: f.z.cross(x), z: f.z }, a, b: a * ratio });
     }
 }
 
@@ -1252,7 +1253,8 @@ mod tests {
 
     /// Compares the traced curves with sign changes seen on a dense grid.
     fn covers_grid(a: &Surface, b: &Surface, vr: (f64, f64)) {
-        let SurfacePair::Meets { curves, .. } = intersect_surfaces(a, b, &big(), 1e-7) else {
+        let tol = 1e-7;
+        let SurfacePair::Meets { curves, .. } = intersect_surfaces(a, b, &big(), tol) else {
             panic!()
         };
         let n = 60;
@@ -1272,18 +1274,21 @@ mod tests {
                 let v = crate::math::poly::find_root(g, 0.0, g(0.0), 1.0, g(1.0));
                 let p = place(v);
                 // Where the surfaces only touch, rounding decides the sign.
-                let touch = a.normal(p).cross(b.normal(p)).norm() < 1e-3;
-                if !big().contains(p) || g(v).abs() > 1e-9 || touch {
+                let along = a.normal(p).cross(b.normal(p));
+                let sine = along.norm();
+                if !big().contains(p) || g(v).abs() > 1e-9 || sine < 1e-3 {
                     continue;
                 }
-                let d = curves
-                    .iter()
-                    .map(|c| {
-                        let t = c.curve.project(p, c.t0);
-                        c.curve.eval(t).dist(p)
-                    })
-                    .fold(f64::INFINITY, f64::min);
-                assert!(d < 1e-6, "missed {p:?} by {d}: {a:?} {b:?}, {} curves", curves.len());
+                let near = curves.iter().map(|c| c.curve.eval(c.curve.project(p, c.t0)));
+                let near = near.min_by(|x, y| x.dist2(p).total_cmp(&y.dist2(p)));
+                let Some(x) = near else { panic!("no curve at {p:?}: {a:?} {b:?}") };
+                // Where the surfaces run almost along each other, what a curve is off is
+                // a longer way to the side.
+                let (off, d) = (a.dist(x).abs().max(b.dist(x).abs()), x.dist(p));
+                let aside = (x - p).reject(along / sine).norm();
+                // The nearest place on a very long curve is only found roughly.
+                let fine = off < 0.1 * tol && d < 1e-4 && aside < 1e-6f64.max(0.2 * tol / sine);
+                assert!(fine, "missed {p:?} by {d:e}, {off:e} off: {a:?} {b:?}, {sine:e}");
             }
         }
     }
