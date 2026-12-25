@@ -23,6 +23,7 @@
 //! are not visited, and the result shares them with the input.
 
 mod arrange;
+mod ids;
 mod inside;
 mod label;
 pub(crate) mod plane;

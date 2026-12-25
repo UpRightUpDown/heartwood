@@ -1,6 +1,7 @@
 //! Builds the result from the fragments that are kept.
 
-use super::arrange::{Arrangement, IdMap, NONE, Piece, find, pair_key};
+use super::arrange::{Arrangement, NONE, Piece, find, pair_key};
+use super::ids::IdMap;
 use super::label::{Keep, SAME, ahead};
 use super::split::{Chain, Frags, Halves, round_start, trace};
 use super::{BooleanError, Op};

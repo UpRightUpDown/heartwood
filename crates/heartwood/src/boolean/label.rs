@@ -6,7 +6,8 @@
 //! answers have to agree. Labels spread over edges that the other body does not
 //! touch. Only a part that never meets the other body needs a ray.
 
-use super::arrange::{Arrangement, IdMap, NONE, Piece, find, pair_key};
+use super::arrange::{Arrangement, NONE, Piece, find, pair_key};
+use super::ids::IdMap;
 use super::inside::point_in_body;
 use super::split::{Frag, Frags};
 use super::{BooleanError, Op};
@@ -280,7 +281,7 @@ fn by_point(ar: &Arrangement, f: &Frag) -> Option<State> {
     };
     // On a face of the same surface?
     if let Some(&x) = ar.face_ix[s].get(&f.id.0) {
-        for (&key, &same) in &ar.same {
+        for (&key, &same) in ar.same.iter() {
             let (a, b) = ((key >> 32) as u32, key as u32);
             let (own, other) = if s == 0 { (a, b) } else { (b, a) };
             if own == x && ar.faces[other as usize].chart.locate(p, ar.tol) == Loc::In {

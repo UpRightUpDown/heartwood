@@ -1,5 +1,6 @@
 //! Nodes and edge pieces: everything the two boundaries have in common.
 
+use super::ids::IdMap;
 use super::{BooleanError, boxes_meet};
 use crate::bvh::Bvh;
 use crate::geom::{Curve, Surface};
@@ -10,32 +11,8 @@ use crate::math::{Aabb, Point, Vec3};
 use crate::par::{gather, map};
 use crate::topo::{Body, Chart, Edge, EdgeGeom, EdgeId, Face, FaceId, Loc, Loop, VertId};
 use smallvec::{SmallVec, smallvec};
-use std::collections::HashMap;
 use std::f64::consts::SQRT_2;
-use std::hash::{BuildHasherDefault, Hasher};
 use std::sync::{Arc, Mutex, OnceLock};
-
-/// A fast hasher for small integer keys.
-#[derive(Default, Clone, Copy)]
-pub struct IdHasher(u64);
-impl Hasher for IdHasher {
-    fn finish(&self) -> u64 {
-        self.0
-    }
-    fn write(&mut self, bytes: &[u8]) {
-        for &b in bytes {
-            self.write_u64(b as u64);
-        }
-    }
-    fn write_u32(&mut self, n: u32) {
-        self.write_u64(n as u64);
-    }
-    fn write_u64(&mut self, n: u64) {
-        self.0 = (self.0.rotate_left(5) ^ n).wrapping_mul(0x9E37_79B9_7F4A_7C15);
-        self.0 ^= self.0 >> 32;
-    }
-}
-pub type IdMap<K, V> = HashMap<K, V, BuildHasherDefault<IdHasher>>;
 
 pub const NONE: u32 = u32::MAX;
 
@@ -65,10 +42,11 @@ impl AFace<'_> {
             return loops.iter().position(|l| l.iter().any(|x| x.edge == e)).map(|l| l as u32);
         }
         let ix = self.loop_ix.get_or_init(|| {
-            let of = |(i, l): (usize, &Loop)| {
-                l.iter().map(|x| (x.edge.0, i as u32)).collect::<SmallVec<[_; 4]>>()
-            };
-            loops.iter().enumerate().flat_map(of).collect()
+            let mut ix = IdMap::with_capacity(loops.iter().map(|l| l.len()).sum());
+            for (i, l) in loops.iter().enumerate() {
+                ix.extend(l.iter().map(|x| (x.edge.0, i as u32)));
+            }
+            ix
         });
         ix.get(&e.0).copied()
     }
