@@ -1,24 +1,31 @@
 //! Free-form surfaces pushed straight into slabs.
 
-use super::{SweepError, Unsupported};
-use crate::TOL;
-use crate::geom::nurbs::{Hom, NurbsCurve, NurbsSurface};
+use super::apart::{self, Patch, Tag};
+use super::{SweepError, Unsupported, limits};
+use crate::geom::nurbs::{BezierPatch, Hom, NurbsCurve, NurbsSurface};
 use crate::geom::{Curve, Surface};
-use crate::math::{Frame, Point, Transform, Vec3};
+use crate::math::{Frame, Point, Transform, Vec3, asin};
 use crate::topo::{Body, EdgeGeom, EdgeId, Face, Fin, VertId};
+use crate::{REACH, TOL};
 use std::collections::VecDeque;
+use std::f64::consts::FRAC_PI_2;
 use std::sync::Arc;
 
 /// The solid between a surface and the same surface moved by `by`.
 ///
 /// The surface must be open in both directions, have four real corners, and lie
 /// square enough to `by` that the motion leaves it everywhere on one side. Where
-/// it does not, the error is [`SweepError::Flat`], and where that cannot be
-/// decided it is [`SweepError::NotProved`].
+/// it does not, the error is [`SweepError::Flat`]. A push that is so long that it
+/// reaches another part of the surface, as on a ramp of several turns, gives
+/// [`SweepError::Contact`]. Where either cannot be decided, it is
+/// [`SweepError::NotProved`].
 pub fn extrude_surface(s: &NurbsSurface, by: Vec3) -> Result<Body, SweepError> {
     let (dir, height) = (by.try_unit().ok_or(SweepError::Flat)?, by.norm());
-    if !(height > TOL && height.is_finite()) {
+    if !(height > TOL) {
         return Err(SweepError::Flat);
+    }
+    if !(height <= 4.0 * REACH && s.bounds().max_abs() <= REACH) {
+        return Err(SweepError::TooFar);
     }
     let near = Surface::nurbs(s).map_err(SweepError::Surface)?;
     let free = near.free().expect("just made");
@@ -28,20 +35,33 @@ pub fn extrude_surface(s: &NurbsSurface, by: Vec3) -> Result<Body, SweepError> {
     }
     let up = free.frame().z.dot(dir);
     let toward = dir * up.signum();
-    // The first test is quick and leaves its work for later operations.
-    if !free.faces_one_way(toward) {
-        match faces(s, toward) {
+    // Where the surface runs along the push, the solid is thinner than the push is
+    // long. The first test is quick and leaves its work for later operations.
+    let thin = TOL / height;
+    if !free.faces_within(toward, FRAC_PI_2 - asin(thin)) {
+        match faces(s, toward, thin) {
             Some(true) => {}
             Some(false) => return Err(SweepError::Flat),
             None => return Err(SweepError::NotProved),
         }
     }
-    let far = Surface::nurbs(&s.transformed(&Transform::translate(by))).map_err(SweepError::Surface)?;
+    let of = |p: BezierPatch| Patch {
+        tag: Tag { column: 0, layer: 0 },
+        degree: [p.degree.0, p.degree.1],
+        net: p.points.to_vec(),
+    };
+    let along = Frame::from_z(s.bounds().center(), dir);
+    let around = s.breaks().0.len() - 1;
+    apart::clear_when_pushed(s.patches().map(of), around, &along, height)
+        .map_err(|e| if e.gave_up { SweepError::NotProved } else { SweepError::Contact })?;
+    let far =
+        Surface::nurbs(&s.transformed(&Transform::translate(by))).map_err(SweepError::Surface)?;
 
     // The border, once around the normal of the surface. Each side has its curve
     // and says whether it runs along it.
     let ((u0, u1), (v0, v1)) = s.domain();
-    let sides = [(s.iso_v(v0), true), (s.iso_u(u1), true), (s.iso_v(v1), false), (s.iso_u(u0), false)];
+    let sides =
+        [(s.iso_v(v0), true), (s.iso_u(u1), true), (s.iso_v(v1), false), (s.iso_u(u0), false)];
     // Which way round the loop goes, seen from outside.
     let sense = up < 0.0;
     let corners = [s.eval(u0, v0), s.eval(u1, v0), s.eval(u1, v1), s.eval(u0, v1)];
@@ -79,12 +99,12 @@ pub fn extrude_surface(s: &NurbsSurface, by: Vec3) -> Result<Body, SweepError> {
     }
     b.add_face(Face::new(near, sense, [near_loop]));
     b.add_face(Face::new(far, !sense, [far_loop]));
-    Ok(b)
+    limits::within_reach(b)
 }
 
-/// Whether all normals of a surface are on the side of `d`. False when one of
-/// them is not, and `None` when neither was found out.
-fn faces(s: &NurbsSurface, d: Vec3) -> Option<bool> {
+/// Whether all unit normals of a surface go along `d` by more than `room`. False when
+/// one of them does not, and `None` when neither was found out.
+fn faces(s: &NurbsSurface, d: Vec3, room: f64) -> Option<bool> {
     let (bu, bv) = s.breaks();
     let (nu, nv) = (bu.len() - 1, bv.len() - 1);
     type Range = (f64, f64);
@@ -99,13 +119,13 @@ fn faces(s: &NurbsSurface, d: Vec3) -> Option<bool> {
         let Some((i, j, x, y)) = todo.pop_front() else {
             return Some(true);
         };
-        if s.part_faces(i, j, x, y, d) {
+        if s.part_faces(i, j, x, y, d, room) {
             continue;
         }
-        // One normal on the wrong side is proof too. Below this height rounding
-        // decides about the side.
+        // One normal on the wrong side is proof too. Below 1e-12 rounding decides
+        // about the side.
         let at = |b: &[f64], i: usize, x: f64| b[i] + (b[i + 1] - b[i]) * x;
-        let wrong = |x, y| s.normal(at(bu, i, x), at(bv, j, y)).dot(d) <= 1e-12;
+        let wrong = |x, y| s.normal(at(bu, i, x), at(bv, j, y)).dot(d) <= room.max(1e-12);
         let (mx, my) = (0.5 * (x.0 + x.1), 0.5 * (y.0 + y.1));
         let places = [(x.0, y.0), (x.1, y.0), (x.0, y.1), (x.1, y.1), (mx, my)];
         if places.iter().any(|&(x, y)| wrong(x, y)) {
@@ -233,8 +253,9 @@ mod tests {
         // Here z = (y - 1/3)^2, so half of it is seen from the other side.
         let e = extrude_surface(&wave([1.0, -1.0, 0.0, 4.0].map(|z| z / 9.0)), Vec3::Y);
         assert_eq!(e.unwrap_err(), SweepError::Flat);
-        // With z = (y - 1/3)^3 the motion only touches the sheet along a line.
+        // With z = (y - 1/3)^3 the motion only touches the sheet along a line, where the
+        // slab would have no thickness.
         let e = extrude_surface(&wave([-1.0, 2.0, -4.0, 8.0].map(|z| z / 27.0)), Vec3::Y);
-        assert_eq!(e.unwrap_err(), SweepError::NotProved);
+        assert_eq!(e.unwrap_err(), SweepError::Flat);
     }
 }

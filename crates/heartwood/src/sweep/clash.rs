@@ -4,8 +4,8 @@
 //! pieces. A pair is clear when its hulls are apart. Next to a corner that two
 //! segments share they are not, and there the directions decide: the segments
 //! leave the corner to different sides of a line, or side by side with a gap that
-//! keeps growing wherever it is small. What no bound can clear counts as a contact, so an answer
-//! "clear" is a proof.
+//! keeps growing wherever it is small. So an answer "clear" is a proof. When there are
+//! too many pairs, the search is given up and says so.
 
 use super::profile::{EXACT, dist};
 use super::spline::{Fan, Net, halves, place};
@@ -30,6 +30,8 @@ pub(super) enum Clash {
     /// The curve turns back on the spot.
     Cusp,
     Contact,
+    /// There were too many pairs to look at.
+    GaveUp,
 }
 
 /// An end of the first segment that is at the same place as an end of the second
@@ -139,10 +141,10 @@ impl Pieces {
             if all && let Some(at) = closed {
                 joints.push(Joint { at, ends: [0, 1], room: 2.0 * TOL });
             }
-            if self.meet(l, r, &joints) {
+            if let Some(clash) = self.meet(l, r, &joints) {
                 // Around a cusp no piece is small enough for its two halves to
                 // go on in one direction.
-                return Some(if self.turns_back(i) { Clash::Cusp } else { Clash::Contact });
+                return Some(if self.turns_back(i) { Clash::Cusp } else { clash });
             }
             todo.push((l, false));
             todo.push((r, false));
@@ -199,7 +201,7 @@ impl Pieces {
 
     /// Whether two chains of pieces come within `TOL` of each other, other than
     /// where they part at a corner that they share.
-    pub fn meet(&mut self, p: u32, q: u32, joints: &[Joint]) -> bool {
+    pub fn meet(&mut self, p: u32, q: u32, joints: &[Joint]) -> Option<Clash> {
         // On which side of the first segment the second one leaves a corner,
         // once a pair of pieces has shown it.
         let mut side = [0i8; 2];
@@ -210,7 +212,7 @@ impl Pieces {
         while let Some(mut x) = todo.pop() {
             looks += 1;
             if looks > PAIRS {
-                return true;
+                return Some(Clash::GaveUp);
             }
             let [a, b] = x.p.map(|i| &self.0[i as usize]);
             if gap(a, b) > TOL {
@@ -265,11 +267,11 @@ impl Pieces {
             } else if chords.is_some_and(|d| d + a.off + b.off <= TOL)
                 && !joints.iter().any(|j| [a, b].iter().any(|p| reach(p, j.at) <= 4.0 * j.room))
             {
-                return true;
+                return Some(Clash::Contact);
             }
             let (m, n) = (self.size(x.p[0]), self.size(x.p[1]));
             if m.max(n) <= SMALL {
-                return true;
+                return Some(Clash::Contact);
             }
             let k = (n > m) as usize;
             let two = self.halves(x.p[k]);
@@ -283,7 +285,7 @@ impl Pieces {
                 todo.push(y);
             }
         }
-        false
+        None
     }
 }
 

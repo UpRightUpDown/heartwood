@@ -1064,7 +1064,7 @@ fn paths_that_cannot_be_followed() {
     let kink = path(&|p| {
         p.line_to(x(5.0, 0.0)).arc_through(x(6.0, 2.0), x(5.0, 4.0));
     });
-    assert_eq!(err(go(&kink, 0.1)), Kink(1));
+    assert!(matches!(err(go(&kink, 0.1)), Kink(1, _)));
     let back = path(&|p| {
         p.line_to(x(5.0, 0.0)).line_to(x(1.0, 0.0));
     });

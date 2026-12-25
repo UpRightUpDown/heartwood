@@ -6,12 +6,12 @@ use super::path::{Path, PathError, Piece, Way};
 use super::profile::{EXACT, Profile, Segment, Wire, reverse};
 use super::section::Cut;
 use super::tube::{Axle, Course, Stop, Tube};
-use super::{Shape, SweepError};
+use super::{Shape, SweepError, limits};
 use crate::TOL;
 use crate::math::vec::vec2;
 use crate::math::{Frame, Transform, Vec2, Vec3, atan2};
 use crate::topo::Body;
-use std::f64::consts::TAU;
+use std::f64::consts::{PI, TAU};
 
 /// How a profile goes along a path, for [`pipe_with`].
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -57,9 +57,9 @@ pub(super) const PIPE_TOLERANCE: f64 = EXACT;
 /// a hundredth of [`TOL`]. A closed path gives a ring without ends.
 ///
 /// The sweep is refused when the profile reaches across the axis of a bend, or
-/// when the sweep would run into itself further along. Next to a line or an arc,
-/// coming closer than about a five thousandth of the size of the profile counts
-/// as well.
+/// when the sweep would run into itself further along. Between lines and arcs, coming
+/// closer than about a five thousandth of the size of the profile is refused as well,
+/// with [`PathError::NotProved`].
 pub fn pipe(p: &Profile, path: &Path) -> Result<Body, SweepError> {
     pipe_with(p, path, &PipeOptions::default())
 }
@@ -81,8 +81,8 @@ pub fn pipe(p: &Profile, path: &Path) -> Result<Body, SweepError> {
 /// # Ok::<(), Box<dyn std::error::Error>>(())
 /// ```
 pub fn pipe_with(p: &Profile, path: &Path, o: &PipeOptions) -> Result<Body, SweepError> {
-    let (pieces, closed) = path.pieces()?;
-    let (names, pieces): (Vec<u32>, Vec<Piece>) = pieces.into_iter().map(|(p, i)| (i, p)).unzip();
+    limits::starts_within_reach(p)?;
+    let (pieces, names, closed) = path.pieces()?;
     o.check(closed)?;
     let first = &pieces[0];
     let along = first.directions().0;
@@ -112,14 +112,17 @@ pub fn pipe_with(p: &Profile, path: &Path, o: &PipeOptions) -> Result<Body, Swee
     if slanted || (first.a - f.o).dot(f.z).abs() > TOL {
         return Err(PathError::NotSquare.into());
     }
+    if o.scale < 1.0 {
+        // The size changes evenly, so the profile is smallest at the end.
+        let last: Vec<Segment> = segs.iter().map(|s| s.scaled(o.scale)).collect();
+        limits::still_a_profile(&last, &p.wires).map_err(SweepError::TooSmall)?;
+    }
     let walk = Walk { segs: &segs, wires: &p.wires, pieces: &pieces, closed, f, reach, o };
     let tube = walk.around().map_err(|e| rename(e, &names))?;
     let size = pieces.iter().map(|p| p.length()).sum::<f64>() + 2.0 * reach * o.scale.max(1.0);
     let b = tube.assemble(tube.walls()?, size);
-    match walk.clash(&tube) {
-        Some((i, j)) => Err(PathError::Contact(names[i], names[j]).into()),
-        None => Ok(b),
-    }
+    walk.stays_clear(&tube).map_err(|e| rename(e, &names))?;
+    limits::within_reach(b)
 }
 
 impl PipeOptions {
@@ -151,10 +154,12 @@ impl PipeOptions {
 fn rename(e: PathError, names: &[u32]) -> PathError {
     let name = |i: u32| names[i as usize];
     match e {
-        PathError::Kink(i) => PathError::Kink(name(i)),
+        PathError::Kink(i, angle) => PathError::Kink(name(i), angle),
         PathError::TurnsBack(i) => PathError::TurnsBack(name(i)),
         PathError::TooTight(i) => PathError::TooTight(name(i)),
         PathError::TooShort(i) => PathError::TooShort(name(i)),
+        PathError::Contact(i, j) => PathError::Contact(name(i), name(j)),
+        PathError::NotProved(i, j) => PathError::NotProved(name(i), name(j)),
         PathError::Stops(i) => PathError::Stops(name(i)),
         PathError::AlongGuide(i) => PathError::AlongGuide(name(i)),
         e => e,
@@ -257,10 +262,12 @@ impl<'a> Walk<'a> {
             if let Some(j) = before.filter(|_| !fixed) {
                 let s = pieces[j].directions().1;
                 let k = s.dot(t);
-                let smooth = k > 0.0 && s.cross(t).norm() * self.reach.max(1.0) <= EXACT;
+                // Far out, rounding alone moves corners by more than that.
+                let step = EXACT.max(4e-15 * far);
+                let smooth = k > 0.0 && s.cross(t).norm() * self.reach.max(1.0) <= step;
                 if !smooth {
                     if !(bare && p.is_line() && pieces[j].is_line()) {
-                        return Err(PathError::Kink(name));
+                        return Err(PathError::Kink(name, s.angle(t)));
                     }
                     if 1.0 + k < 1e-6 {
                         return Err(PathError::TurnsBack(name));
@@ -280,7 +287,7 @@ impl<'a> Walk<'a> {
                             let level = |t: Vec3, x: Vec3| x.dot(up.cross(t).unit());
                             let off = level(s, at.x) - level(t, x);
                             if off.abs() * self.reach > EXACT {
-                                return Err(PathError::Kink(name));
+                                return Err(PathError::Kink(name, s.angle(t)));
                             }
                         }
                         at.x = x;
@@ -296,10 +303,19 @@ impl<'a> Walk<'a> {
             tube.stops.push(Stop::new(Cut { f, g: slope }, self.segs, size(&at)));
             self.advance(p, name, &law, &f, slope, &mut at, &mut tube)?;
         }
-        for (course, i) in &tube.layers {
-            if let Course::Line { long, slopes: [g, h], .. } = course
-                && long - support(self.segs, *g - *h) <= TOL
-            {
+        for (k, (course, i)) in tube.layers.iter().enumerate() {
+            let thick = match course {
+                Course::Line { long, slopes: [g, h], .. } => {
+                    long - support(self.segs, *g - *h) > TOL
+                }
+                Course::Free(all) => {
+                    let from = &tube.stops[k].cut.f;
+                    all.iter().any(|s| limits::rise(from, &s.end(), self.segs) > TOL)
+                }
+                // Looked at when it was added.
+                Course::Bend { .. } => true,
+            };
+            if !thick {
                 return Err(PathError::TooShort(*i));
             }
         }
@@ -353,9 +369,19 @@ impl<'a> Walk<'a> {
                     } =>
             {
                 let toward = f.dir_to_local(b.c - p.a).unit();
-                let room = p.a.dist(b.c) - TOL;
-                if support(self.segs, vec2(toward.x, toward.y)) >= room {
+                let near = p.a.dist(b.c) - support(self.segs, vec2(toward.x, toward.y));
+                if near <= TOL {
                     return Err(tight);
+                }
+                let ring = self.closed && self.pieces.len() == 1;
+                if !ring && !limits::turns(near, b.angle) {
+                    // It is too short, or comes back to where it began.
+                    let short = b.angle < PI;
+                    return Err(if short {
+                        PathError::TooShort(name)
+                    } else {
+                        PathError::Contact(name, name)
+                    });
                 }
                 let course =
                     Course::Bend { axle: Axle::new(f, b.c), axis: (b.c, b.axis), angle: b.angle };
@@ -416,8 +442,8 @@ impl<'a> Walk<'a> {
         Ok(())
     }
 
-    /// Two pieces whose walls meet, if there are any.
-    fn clash(&self, tube: &Tube) -> Option<(usize, usize)> {
+    /// Refuses a sweep whose walls meet, or may do so.
+    fn stays_clear(&self, tube: &Tube) -> Result<(), PathError> {
         let m = tube.stops.len();
         let legs: Option<Vec<Leg>> = tube
             .layers
@@ -441,10 +467,7 @@ impl<'a> Walk<'a> {
             .collect();
         match legs {
             Some(l) => overlap::find(&l, self.closed, self.segs, self.wires, self.reach),
-            // Every section is further along than the one before it, in parallel
-            // planes.
-            None if self.o.turning == Turning::Fixed => None,
-            None => tube.prove().err().map(|(i, j)| (i as usize, j as usize)),
+            None => tube.prove(),
         }
     }
 }

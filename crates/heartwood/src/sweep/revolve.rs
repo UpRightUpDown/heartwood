@@ -2,12 +2,12 @@
 
 use super::profile::{EXACT, Profile, Segment, Shape, Wire, dist, perp};
 use super::section::{Cut, Rim, arc, fin, on_axis};
-use super::{SweepError, carrier, section, spline};
-use crate::TOL;
+use super::{SweepError, carrier, limits, section, spline};
 use crate::geom::Surface;
 use crate::math::vec::vec2;
 use crate::math::{Frame, Point, Vec2, Vec3, sin_cos};
 use crate::topo::{Body, EdgeGeom, EdgeId, Face, Fin, VertId};
+use crate::{REACH, TOL};
 use smallvec::SmallVec;
 use std::f64::consts::TAU;
 use std::sync::Arc;
@@ -22,6 +22,7 @@ pub fn revolve(p: &Profile, origin: Point, axis: Vec3, angle: f64) -> Result<Bod
     if !(angle.is_finite() && angle != 0.0 && angle.abs() <= TAU + 1e-9) {
         return Err(SweepError::BadAngle);
     }
+    limits::starts_within_reach(p)?;
     let f = &p.frame;
     let (o, d) = (f.to_local(origin), f.dir_to_local(axis.unit()));
     let size = p.segs.iter().fold(0.0, |m: f64, s| {
@@ -30,6 +31,9 @@ pub fn revolve(p: &Profile, origin: Point, axis: Vec3, angle: f64) -> Result<Bod
     });
     if !(o.is_finite() && d.norm() > 0.5 && d.z.abs() * size <= EXACT && o.z.abs() <= EXACT) {
         return Err(SweepError::BadAxis);
+    }
+    if size > 4.0 * REACH {
+        return Err(SweepError::TooFar);
     }
     let (o, y) = (vec2(o.x, o.y), vec2(d.x, d.y));
     let mut y = y / y.norm();
@@ -49,11 +53,11 @@ pub fn revolve(p: &Profile, origin: Point, axis: Vec3, angle: f64) -> Result<Bod
     let start = Frame { o: f.o + to_world(o), x: to_world(x), y: to_world(y), z: f.z };
     let reach = segs.iter().map(|s| s.farthest(vec2(1.0, 0.0)).x).fold(0.0, f64::max);
     if (TAU - angle.abs()) * reach <= EXACT {
-        return full(&segs, &p.wires, &start);
+        return limits::within_reach(full(&segs, &p.wires, &start)?);
     }
     // Turning against the axis is the same as starting at the far end.
     let start = if angle < 0.0 { turned(&start, angle) } else { start };
-    partial(&segs, &p.wires, &start, angle.abs())
+    limits::within_reach(partial(&segs, &p.wires, &start, angle.abs())?)
 }
 
 /// The frame turned about its y axis.
@@ -81,20 +85,21 @@ fn settle(segs: &mut [Segment]) -> Result<(), SweepError> {
         }
         *s = s.with_ends(a, b).ok_or(SweepError::TooThin(s.id))?;
     }
-    match segs.iter().find(|s| !s.is_line() && !clear(s)) {
+    match segs.iter().find(|s| !s.is_line() && !clear(s, TOL)) {
         Some(s) => Err(SweepError::TouchesAxis(s.id)),
         None => Ok(()),
     }
 }
 
-/// Whether a segment touches the axis `x = 0` with its ends at most, and at an
-/// angle there. Then the control points of small enough pieces are farther than
-/// `TOL` from the axis, or within a wedge that starts at such an end.
-fn clear(s: &Segment) -> bool {
+/// Whether a segment comes closer than `room` to the axis `x = 0` only next to ends
+/// on it, and leaves it at an angle there. Then the control points of small enough
+/// pieces are farther than `room` from the axis, or within a wedge that starts at
+/// such an end.
+fn clear(s: &Segment, room: f64) -> bool {
     const SLOPE: f64 = 1e-3;
     let off = |p: Vec2| {
         let beside = |e: Vec2| e.x == 0.0 && p.x >= SLOPE * dist(p, e);
-        p.x > TOL || beside(s.a) || beside(s.b)
+        p.x > room || beside(s.a) || beside(s.b)
     };
     let mut todo: Vec<(spline::Net, u32)> =
         spline::nets_of(s).into_iter().map(|n| (n, 0)).collect();
@@ -142,9 +147,16 @@ pub(super) fn full(segs: &[Segment], wires: &[Wire], f: &Frame) -> Result<Body, 
 
 /// A turn by less than a whole one, from the frame `f` on.
 fn partial(segs: &[Segment], wires: &[Wire], f: &Frame, angle: f64) -> Result<Body, SweepError> {
-    // The way that a corner goes, and what is missing to a whole turn.
-    let thin = |x: f64| x > 0.0 && x * angle.min(TAU - angle) <= TOL;
-    if let Some(s) = segs.iter().find(|s| !s.is_ring() && thin(s.a.x)) {
+    // Both ends must be apart all along a segment, but for where it starts or ends on
+    // the axis. A line is closest to it at a corner.
+    let room = TOL / angle.min(TAU - angle);
+    let thick = |s: &Segment| {
+        let corners = [s.a.x, s.b.x].into_iter().all(|x| x == 0.0 || limits::turns(x, angle));
+        let far = limits::turns(s.farthest(vec2(1.0, 0.0)).x, angle);
+        // This was asked with `TOL` before.
+        corners && far && (s.is_line() || room <= TOL || clear(s, room))
+    };
+    if let Some(s) = segs.iter().find(|s| !on_axis(s) && !thick(s)) {
         return Err(SweepError::TooThin(s.id));
     }
     let end = turned(f, angle);

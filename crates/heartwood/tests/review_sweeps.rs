@@ -41,7 +41,6 @@ fn refused(what: &str, r: Result<Body, SweepError>) {
 // --------------------------------------------- wrong bodies without an error
 
 #[test]
-#[ignore = "a path of arcs that comes back to its start without close() gives a body of volume 0"]
 fn a_ring_that_was_not_closed() {
     let mut path = Path::start(Vec3::X * 10.0);
     path.arc_through(Vec3::Y * 10.0, Vec3::X * -10.0).arc_through(Vec3::Y * -10.0, Vec3::X * 10.0);
@@ -54,7 +53,6 @@ fn a_ring_that_was_not_closed() {
 }
 
 #[test]
-#[ignore = "both ends of a bend by almost a whole turn are closer than TOL"]
 fn a_ring_with_a_gap_below_the_tolerance() {
     // The path has a gap of 3e-7, and the inner side of the pipe one of 3e-8.
     let mut path = Path::start(Vec3::X * 10.0);
@@ -63,7 +61,6 @@ fn a_ring_with_a_gap_below_the_tolerance() {
 }
 
 #[test]
-#[ignore = "extrude_surface pushes a ramp of several turns through itself"]
 fn a_spiral_ramp_pushed_into_its_next_turn() {
     let rim = |r: f64| Helix::new(W, r, 2.0, 1.6).curve(1e-6).unwrap();
     let ramp = NurbsSurface::ruled(&rim(1.0), &rim(3.0)).unwrap();
@@ -78,7 +75,6 @@ fn a_spiral_ramp_pushed_into_its_next_turn() {
 }
 
 #[test]
-#[ignore = "a turned ring without corners is not looked at for thickness"]
 fn a_ring_turned_by_next_to_nothing() {
     let p = Profile::on(W).circle((3.0, 0.0), 1.0).build().unwrap();
     for angle in [1e-9, 1e-8, TAU - 1e-8] {
@@ -87,7 +83,6 @@ fn a_ring_turned_by_next_to_nothing() {
 }
 
 #[test]
-#[ignore = "only corners are looked at for thickness, and not where a curve comes close to the axis"]
 fn a_belly_next_to_the_axis() {
     // The gap is 5e-7 at the corners and 5e-8 at the belly.
     let mut d = Profile::on(W);
@@ -96,7 +91,6 @@ fn a_belly_next_to_the_axis() {
 }
 
 #[test]
-#[ignore = "a scale that leaves nothing of the profile is accepted"]
 fn a_profile_that_shrinks_to_less_than_the_tolerance() {
     let mut straight = Path::start(Vec3::ZERO);
     straight.line_to(Vec3::Z * 10.0);
@@ -114,7 +108,6 @@ fn a_profile_that_shrinks_to_less_than_the_tolerance() {
 }
 
 #[test]
-#[ignore = "bodies thinner than TOL come out of sweeps that do not ask how far they get"]
 fn slabs_of_no_thickness() {
     let mut path = Path::start(Vec3::ZERO);
     path.line_to(vec3(1.0, 0.0, 5e-8));
@@ -132,7 +125,6 @@ fn slabs_of_no_thickness() {
 }
 
 #[test]
-#[ignore = "a slanted extrusion can bring two walls closer than TOL"]
 fn a_slant_that_brings_walls_together() {
     // The walls are 0.01 apart in the profile and 1e-8 across the direction.
     let p = Profile::on(W).rectangle((0.0, 0.0), (0.01, 1.0)).build().unwrap();
@@ -140,7 +132,6 @@ fn a_slant_that_brings_walls_together() {
 }
 
 #[test]
-#[ignore = "short lines on a curve are joined into one that is ten tolerances off the drawing"]
 fn joined_lines_drift_away() {
     let (r, step, n) = (2.0, 1e-6, 4000);
     let at = |i: usize| {
@@ -165,7 +156,6 @@ fn joined_lines_drift_away() {
 }
 
 #[test]
-#[ignore = "extrude and revolve make bodies far beyond REACH, up to volumes that are not numbers"]
 fn bodies_beyond_reach() {
     refused("long", extrude(&square(W, 1.0), Vec3::Z * 1e300));
     refused("far", extrude(&square(W, 1.0), Vec3::Z * 1e12));
@@ -228,7 +218,6 @@ fn an_audit_of_a_dome() {
 }
 
 #[test]
-#[ignore = "check_smooth finds a crease in every long wall, so springs end at about 110 turns"]
 fn a_spring_of_120_turns() {
     let h = Helix::new(W, 10.0, 2.0, 120.0);
     let b = coil(&circle(h.start_frame(), 0.5), &h).unwrap();
@@ -251,7 +240,6 @@ fn a_volume_far_from_the_origin() {
 // ------------------------------------------------ refusals of ordinary inputs
 
 #[test]
-#[ignore = "an arc given with six digits after the point counts as a kink"]
 fn an_arc_with_six_digits() {
     let mut path = Path::start(Vec3::ZERO);
     path.line_to(Vec3::Z * 10.0);
@@ -262,7 +250,6 @@ fn an_arc_with_six_digits() {
 }
 
 #[test]
-#[ignore = "rounded paths fail far from the origin, where rounding turns a bend by more than 1e-9"]
 fn rounded_paths_far_from_the_origin() {
     let mut rng = Rng::new(301);
     let mut bad = Vec::new();
@@ -410,7 +397,7 @@ fn random_mitred_pipes_against_distances() {
                 assert!(!close.1 || close.0 > 1.9999 * r, "pipe {i}: made with a gap of {close:?}");
                 sound(&b, PI * r * r * path.length(), 1e-9, &format!("pipe {i}"));
             }
-            Err(SweepError::Path(PathError::Contact(..))) => {
+            Err(SweepError::Path(PathError::Contact(..) | PathError::NotProved(..))) => {
                 met += 1;
                 let lean = |k: usize| {
                     let (d, e) = ((pts[k] - pts[k - 1]).unit(), (pts[k + 1] - pts[k]).unit());
@@ -448,7 +435,8 @@ fn two_bends_about_different_axes() {
     path.arc_through(vec3(6.0, 8.0, 0.0), Vec3::Y * 10.0);
     path.arc_through(vec3(0.0, 8.0, 6.0), Vec3::Z * 10.0);
     let e = pipe(&circle(path.start_frame(), 1.0), &path).err();
-    assert_eq!(e, Some(SweepError::Path(PathError::Kink(1))));
+    let Some(SweepError::Path(PathError::Kink(1, angle))) = e else { panic!("{e:?}") };
+    assert!((angle - 0.5 * PI).abs() < 1e-9);
 }
 
 /// A tube gets thinner, turns round and comes up through its own first cap, where it

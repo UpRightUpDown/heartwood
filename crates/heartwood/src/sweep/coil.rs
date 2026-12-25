@@ -7,7 +7,8 @@ use super::pipe::PIPE_TOLERANCE;
 use super::profile::{EXACT, Profile, Segment, Shape, reverse};
 use super::section::Cut;
 use super::tube::{Course, Stop, Tube};
-use super::{SweepError, pipe};
+use super::{SweepError, limits, pipe};
+use crate::TOL;
 use crate::geom::Surface;
 use crate::geom::nurbs::{Hom, NurbsCurve};
 use crate::math::vec::vec2;
@@ -148,6 +149,7 @@ pub fn coil(p: &Profile, h: &Helix) -> Result<Body, SweepError> {
 /// Like [`coil`], with walls that are nowhere farther from the exact sweep than
 /// `tolerance`. What rounding costs comes on top.
 pub fn coil_with(p: &Profile, h: &Helix, tolerance: f64) -> Result<Body, SweepError> {
+    limits::starts_within_reach(p)?;
     h.check()?;
     if !(tolerance > 0.0) {
         return Err(PathError::BadTolerance.into());
@@ -181,6 +183,9 @@ pub fn coil_with(p: &Profile, h: &Helix, tolerance: f64) -> Result<Body, SweepEr
     if !all[..some].iter().all(|s| s.forwards(&segs, reach)) {
         return Err(PathError::TooTight(0).into());
     }
+    if !all.iter().any(|s| limits::rise(&f, &s.end(), &segs) > TOL) {
+        return Err(SweepError::Flat);
+    }
     let end = screw.at(&at, 1.0);
     let end = Frame { o: end.o, x: end.a, y: end.b, z: end.a.cross(end.b) };
     let tube = Tube {
@@ -196,8 +201,8 @@ pub fn coil_with(p: &Profile, h: &Helix, tolerance: f64) -> Result<Body, SweepEr
             *w = round;
         }
     }
-    tube.prove().map_err(|(i, j)| PathError::Contact(i, j))?;
-    Ok(tube.assemble(walls, 2.0 * (far + screw.rise.abs())))
+    tube.prove()?;
+    limits::within_reach(tube.assemble(walls, 2.0 * (far + screw.rise.abs())))
 }
 
 impl Screw {

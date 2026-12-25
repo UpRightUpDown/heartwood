@@ -4,11 +4,12 @@
 //! faster than by the proof in `apart` that all other sweeps need.
 
 use super::contact;
-use super::path::{Piece, Way};
+use super::near::close_pairs;
+use super::path::{PathError, Piece, Way};
 use super::profile::{Segment, Wire};
 use crate::TOL;
 use crate::math::vec::vec2;
-use crate::math::{Frame, Point, Transform, Vec2, Vec3};
+use crate::math::{Aabb, Frame, Point, Transform, Vec2, Vec3};
 use std::f64::consts::PI;
 
 /// One piece of a pipe, for [`find`].
@@ -22,7 +23,7 @@ pub(super) struct Leg<'a> {
     pub slopes: [f64; 2],
 }
 
-/// Two pieces whose sweeps overlap or almost touch, if there are any.
+/// Refuses pieces whose sweeps overlap or almost touch.
 ///
 /// Neighbours cannot overlap where they turn by half a turn at most, since
 /// the section between them separates them. All others must stay clear of
@@ -34,7 +35,7 @@ pub(super) fn find(
     segs: &[Segment],
     wires: &[Wire],
     reach: f64,
-) -> Option<(usize, usize)> {
+) -> Result<(), PathError> {
     let mut parts: Vec<Part> = Vec::with_capacity(legs.len() + 2);
     for (i, l) in legs.iter().enumerate() {
         let (p, f) = (l.piece, l.f);
@@ -59,22 +60,36 @@ pub(super) fn find(
         }
     }
     let n = parts.len();
-    for i in 0..n {
-        for j in i + 2..n {
-            if closed && i == 0 && j == n - 1 {
-                continue;
-            }
-            let (p, q) = (&parts[i], &parts[j]);
-            let clear = apart(&p.piece, &q.piece, 2.0 * reach + TOL)
-                || beyond(&q.piece, p.end, 1.0, reach)
-                || beyond(&p.piece, q.start, -1.0, reach)
-                || !(p.enters(q, segs, wires, reach) || q.enters(p, segs, wires, reach));
-            if !clear {
-                return Some((p.of, q.of));
-            }
+    let boxes: Vec<Aabb> = parts.iter().map(|p| p.piece.hull().grow(reach)).collect();
+    for [i, j] in close_pairs(&boxes) {
+        if j == i + 1 || closed && i == 0 && j == n - 1 {
+            continue;
+        }
+        let (p, q) = (&parts[i], &parts[j]);
+        if apart(&p.piece, &q.piece, 2.0 * reach + TOL)
+            || beyond(&q.piece, p.end, 1.0, reach)
+            || beyond(&p.piece, q.start, -1.0, reach)
+        {
+            continue;
+        }
+        let (a, b) = (p.of as u32, q.of as u32);
+        let one = p.enters(q, segs, wires, reach);
+        match if one == Entry::None { q.enters(p, segs, wires, reach) } else { one } {
+            Entry::None => {}
+            Entry::Some => return Err(PathError::Contact(a, b)),
+            Entry::Unknown => return Err(PathError::NotProved(a, b)),
         }
     }
-    None
+    Ok(())
+}
+
+/// Whether a part gets into another one.
+#[derive(Clone, Copy, PartialEq)]
+enum Entry {
+    None,
+    Some,
+    /// It comes so close that it is hard to tell.
+    Unknown,
 }
 
 /// A piece of a sweep that turns by half a turn at most.
@@ -108,13 +123,12 @@ impl Part {
         vec2(w.dot(self.f.x), w.dot(self.f.y))
     }
 
-    /// Whether the wall of this part gets into another one, or so close to it
-    /// that it is hard to tell.
+    /// Whether the wall of this part gets into another one.
     ///
     /// The distance from the other part changes no faster than the point it is
     /// measured from. So a patch of the wall is clear when its middle is farther
     /// away than the patch is large, and is cut in half otherwise.
-    fn enters(&self, other: &Part, segs: &[Segment], wires: &[Wire], reach: f64) -> bool {
+    fn enters(&self, other: &Part, segs: &[Segment], wires: &[Wire], reach: f64) -> Entry {
         let finest = 2e-4 * reach;
         let long = match self.piece.bend() {
             None => self.piece.length(),
@@ -148,8 +162,11 @@ impl Part {
             if off > size + TOL {
                 continue;
             }
-            if off <= 0.0 || size <= finest {
-                return true;
+            if off <= 0.0 {
+                return Entry::Some;
+            }
+            if size <= finest {
+                return Entry::Unknown;
             }
             let halves = |r: [f64; 2]| [[r[0], mid(r)], [mid(r), r[1]]];
             if wide >= deep {
@@ -158,7 +175,7 @@ impl Part {
                 todo.extend(halves(v).map(|v| (k, u, v)));
             }
         }
-        false
+        Entry::None
     }
 }
 

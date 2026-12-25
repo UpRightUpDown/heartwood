@@ -4,7 +4,7 @@
 //! may not come closer than that, except at a corner that they share.
 
 use super::clash::{Clash, Joint, Pieces, room};
-use super::profile::{EXACT, ProfileError, Segment, SegmentId, Shape, Wire, dist, norm2, perp};
+use super::profile::{EXACT, ProfileError, Segment, Shape, Wire, dist, norm2, perp};
 use super::section::Cut;
 use super::spline;
 use crate::TOL;
@@ -28,11 +28,12 @@ pub(super) fn check(segs: &[Segment], wires: &[Wire]) -> Result<Vec<Option<u32>>
     let boxes: Vec<Aabb> = segs.iter().map(|s| s.bounds().grow(0.5 * TOL)).collect();
     let tree = (segs.len() > FEW)
         .then(|| Bvh::new(boxes.iter().enumerate().map(|(i, b)| (*b, i as u32)).collect()));
-    let mut bad: Option<(usize, usize)> = None;
+    // The first pair that is not clear, and whether that is sure.
+    let mut bad: Option<(usize, usize, bool)> = None;
     for w in wires {
         for i in w.range() {
             let mut meet = |j: usize| {
-                if j <= i || bad.is_some_and(|b| b <= (i, j)) {
+                if j <= i || bad.is_some_and(|b| (b.0, b.1) <= (i, j)) {
                     return;
                 }
                 let mut joints = [Vec2::default(); 2];
@@ -50,9 +51,10 @@ pub(super) fn check(segs: &[Segment], wires: &[Wire]) -> Result<Vec<Option<u32>>
                 let joints = &joints[..n];
                 let free_form = segs[i].is_spline() || segs[j].is_spline();
                 let hit = ends_touch(&segs[i], &segs[j], joints)
-                    || if free_form { free.touch(i, j) } else { touch(&segs[i], &segs[j], joints) };
-                if hit {
-                    bad = Some((i, j));
+                    || !free_form && touch(&segs[i], &segs[j], joints);
+                let clash = if !hit && free_form { free.touch(i, j) } else { None };
+                if hit || clash.is_some() {
+                    bad = Some((i, j, clash != Some(Clash::GaveUp)));
                 }
             };
             match &tree {
@@ -68,14 +70,14 @@ pub(super) fn check(segs: &[Segment], wires: &[Wire]) -> Result<Vec<Option<u32>>
         }
     }
     match bad {
-        Some((i, j)) => Err(contact(segs[i].id, segs[j].id)),
+        Some((i, j, sure)) => {
+            let kind = if sure { ProfileError::Contact } else { ProfileError::NotProved };
+            let (a, b) = (segs[i].id, segs[j].id);
+            let in_order = (a.wire, a.segment) <= (b.wire, b.segment);
+            Err(if in_order { kind(a, b) } else { kind(b, a) })
+        }
         None => Ok(nest(segs, wires, &boxes, tree.as_ref())),
     }
-}
-
-fn contact(a: SegmentId, b: SegmentId) -> ProfileError {
-    let in_order = (a.wire, a.segment) <= (b.wire, b.segment);
-    if in_order { ProfileError::Contact(a, b) } else { ProfileError::Contact(b, a) }
 }
 
 /// Segments cut into pieces, for all that has to do with free-form ones.
@@ -108,10 +110,11 @@ impl Free<'_> {
             None => Ok(()),
             Some(Clash::Cusp) => Err(ProfileError::Cusp(id)),
             Some(Clash::Contact) => Err(ProfileError::Contact(id, id)),
+            Some(Clash::GaveUp) => Err(ProfileError::NotProved(id, id)),
         }
     }
 
-    fn touch(&mut self, i: usize, j: usize) -> bool {
+    fn touch(&mut self, i: usize, j: usize) -> Option<Clash> {
         let (p, q) = (self.pieces(i), self.pieces(j));
         let (s, o) = (&self.segs[i], &self.segs[j]);
         let mut joints: SmallVec<[Joint; 2]> = SmallVec::new();

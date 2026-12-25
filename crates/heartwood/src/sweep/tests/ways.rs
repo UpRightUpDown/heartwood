@@ -425,7 +425,7 @@ fn free_form_paths_that_cannot_be_followed() {
     let mut kink = Path::start(Vec3::ZERO);
     kink.line_to(Vec3::X).curve_to(&curve(&[Vec3::X, vec3(1.5, 2.0, 0.0), vec3(3.0, 3.0, 1.0)]));
     let p = |path: &Path| bar(path, Vec3::Z, 0.2, 0.2);
-    assert_eq!(err(pipe(&p(&kink), &kink)), Kink(1));
+    assert!(matches!(err(pipe(&p(&kink), &kink)), Kink(1, _)));
     let bezier = |c: &[Point]| {
         let n = c.len();
         let knots = [vec![0.0; n], vec![1.0; n]].concat();

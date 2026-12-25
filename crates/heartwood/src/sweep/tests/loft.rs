@@ -417,7 +417,7 @@ fn lofts_that_cannot_be_made() {
     // The second section cuts through the plane of the first one.
     let f = Frame::from_zx(vec3(0.0, 0.0, 0.5), vec3(1.0, 0.0, 0.2), Vec3::Y);
     let across = Profile::on(f).rectangle((-1.0, -1.0), (1.0, 1.0)).build().unwrap();
-    assert!(matches!(err(Loft::new().profile(&p(0.0)).profile(&across)), Contact(..)));
+    assert_eq!(err(Loft::new().profile(&p(0.0)).profile(&across)), EdgeOn(0));
     // The hole turns by more than half a turn next to its outline.
     let b = twisted();
     check(&b, 1e-9).unwrap();
@@ -496,7 +496,9 @@ fn random_lofts(seed: u64) {
                     rough += 1;
                 }
             }
-            Err(SweepError::Loft(LoftError::Contact(..) | LoftError::TooFew)) => {}
+            Err(SweepError::Loft(
+                LoftError::Contact(..) | LoftError::NotProved(..) | LoftError::TooFew,
+            )) => {}
             Err(e) => panic!("{seed} {i}: {e}"),
         }
     }

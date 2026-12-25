@@ -44,15 +44,16 @@ impl BezierPatch<'_> {
         NormalCone { axis: cross / sin, half_angle }
     }
 
-    /// Whether all normals of the patch are proved to be on the side of `d`.
+    /// Whether the part of every unit normal of the patch along the unit vector `d`
+    /// is proved to be more than `room`.
     ///
     /// The part of `du x dv` along `d` is a positive combination of those of all
     /// pairs of vectors that make up `du` and `dv`. A surface that is a height
     /// field over a grid passes at once, however steep it is, where a cone of
     /// normals would leave no room.
-    pub(crate) fn faces(&self, d: Vec3) -> bool {
+    pub(crate) fn faces(&self, d: Vec3, room: f64) -> bool {
         let (du, dv, noise) = self.tangents();
-        let least = noise * (du.fine + dv.fine) + 8.0 * f64::EPSILON;
+        let least = room + noise * (du.fine + dv.fine) + 8.0 * f64::EPSILON;
         let clear = |a: &Vec3| {
             let side = d.cross(*a);
             dv.units.iter().all(|b| side.dot(*b) > least)
@@ -103,7 +104,8 @@ impl NurbsSurface {
         BezierPatch { points: &net, bbox: hull_box(&net), ..self.patch(i, j) }.normal_cone()
     }
 
-    /// Whether all normals of the same part are proved to be on the side of `d`.
+    /// Whether the part of all unit normals of the same part along `d` is proved to be
+    /// more than `room`.
     pub(crate) fn part_faces(
         &self,
         i: usize,
@@ -111,9 +113,10 @@ impl NurbsSurface {
         x: (f64, f64),
         y: (f64, f64),
         d: Vec3,
+        room: f64,
     ) -> bool {
         let net = self.part(i, j, x, y);
-        BezierPatch { points: &net, bbox: hull_box(&net), ..self.patch(i, j) }.faces(d)
+        BezierPatch { points: &net, bbox: hull_box(&net), ..self.patch(i, j) }.faces(d, room)
     }
 }
 

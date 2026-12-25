@@ -39,8 +39,10 @@ mod contact;
 mod draw;
 mod extrude;
 mod grid;
+mod limits;
 mod loft;
 mod motion;
+mod near;
 mod onward;
 mod overlap;
 mod patch;
@@ -49,9 +51,11 @@ mod pipe;
 mod profile;
 pub(crate) mod rate;
 mod revolve;
+mod run;
 mod section;
 mod spline;
 mod strip;
+mod tangent;
 #[cfg(test)]
 mod tests;
 mod tube;
@@ -86,12 +90,16 @@ pub enum Unsupported {
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum SweepError {
     Unsupported(Unsupported, SegmentId),
-    /// The vector or height of an extrusion does not leave the profile's plane,
-    /// or not everywhere on the same side of a surface.
+    /// The sweep does not leave the plane of its first section by more than
+    /// [`TOL`](crate::TOL), so its result would have no thickness. Or a surface is not
+    /// pushed off everywhere on the same side.
     Flat,
-    /// The motion may leave a surface everywhere on one side, but it runs so
-    /// close along it somewhere that this could not be proved.
+    /// The push may leave a surface everywhere on one side and stay clear of its other
+    /// parts, but somewhere that is so close that it could not be proved.
     NotProved,
+    /// The push takes a surface into another part of itself, or closer to it than about
+    /// [`TOL`](crate::TOL).
+    Contact,
     /// The draft angle is not between -90 and 90 degrees.
     BadDraft,
     /// With this draft the segment shrinks to nothing or runs into another one
@@ -109,6 +117,13 @@ pub enum SweepError {
     /// The turn is so small that the segment would sweep out nothing, or almost
     /// a full turn so that its ends would touch.
     TooThin(SegmentId),
+    /// The profile gets so small on its way that it is none any more. Either the scale
+    /// does that, or a push at such a slant that walls come closer than
+    /// [`TOL`](crate::TOL).
+    TooSmall(ProfileError),
+    /// The profile or the result is farther than [`REACH`](crate::REACH) from the
+    /// origin.
+    TooFar,
     /// The surface cannot carry a face.
     Surface(FreeError),
     /// The path itself is at fault.
@@ -130,12 +145,13 @@ impl fmt::Display for SweepError {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
         match self {
             SweepError::Unsupported(why, s) => write!(f, "{s} is not supported: {why}"),
-            SweepError::Flat => write!(f, "the extrusion does not leave the plane of the profile"),
+            SweepError::Flat => write!(f, "the sweep does not leave the plane of the profile"),
             SweepError::NotProved => write!(
                 f,
-                "could not prove that the extrusion leaves the surface everywhere on one side, \
-                 try a direction closer to its normals"
+                "could not prove that the extrusion leaves the surface everywhere on one side \
+                 and stays clear of itself, try a direction closer to its normals"
             ),
+            SweepError::Contact => write!(f, "the extrusion runs into itself"),
             SweepError::BadDraft => write!(f, "the draft angle is not between -90 and 90 degrees"),
             SweepError::Collapses(s) => write!(f, "the draft uses up {s} below the full height"),
             SweepError::BadAngle => write!(f, "the angle is not between zero and a full turn"),
@@ -145,6 +161,10 @@ impl fmt::Display for SweepError {
                 write!(f, "{s} touches the axis other than with an end at an angle")
             }
             SweepError::TooThin(s) => write!(f, "the ends of the sweep are too close at {s}"),
+            SweepError::TooSmall(e) => write!(f, "the sweep makes the profile too small: {e}"),
+            SweepError::TooFar => {
+                write!(f, "the sweep reaches farther than {:e} from the origin", crate::REACH)
+            }
             SweepError::Path(e) => write!(f, "{e}"),
             SweepError::Loft(e) => write!(f, "{e}"),
             SweepError::Surface(e) => write!(f, "{e}"),

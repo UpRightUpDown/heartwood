@@ -108,6 +108,12 @@ impl Stretch {
         (self.o.0[i] + self.a.0[i] * p.x + self.b.0[i] * p.y) / self.w[i]
     }
 
+    /// Where the section is at the end.
+    pub fn end(&self) -> Stand {
+        let last = |way: &Way| way.0[self.degree()] / self.w[self.degree()];
+        Stand { o: last(&self.o), a: last(&self.a), b: last(&self.b) }
+    }
+
     /// The velocity of one of the three ways, times the square of the weight.
     pub fn velocity(&self, way: &Way) -> Way {
         if self.w.iter().all(|&w| w == 1.0) {

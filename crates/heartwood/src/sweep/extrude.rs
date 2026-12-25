@@ -1,17 +1,18 @@
 //! Profiles pushed along a straight line, with or without draft.
 
 use super::contact;
+use super::motion::stand;
 use super::profile::{
     EXACT, Profile, ProfileError, Segment, Shape, dist, norm2, perp, signed_area,
 };
 use super::section::{Cut, Rim, fin, line};
-use super::{SweepError, carrier, section};
-use crate::TOL;
+use super::{SweepError, carrier, limits, section};
 use crate::geom::nurbs::NurbsCurve;
 use crate::geom::{Curve, Surface};
 use crate::intersect::{SurfacePair, intersect_surfaces};
 use crate::math::{Aabb, Frame, Point, Vec2, Vec3, atan2, sin_cos, sq};
 use crate::topo::{Body, EdgeGeom, EdgeId};
+use crate::{REACH, TOL};
 use std::f64::consts::{FRAC_PI_2, TAU};
 use std::sync::Arc;
 
@@ -31,14 +32,21 @@ pub fn extrude_symmetric(p: &Profile, height: f64) -> Result<Body, SweepError> {
 }
 
 fn between(p: &Profile, from: Vec3, to: Vec3) -> Result<Body, SweepError> {
+    limits::starts_within_reach(p)?;
+    if !(from.is_finite() && to.is_finite()) {
+        return Err(SweepError::Flat);
+    }
+    if from.norm().max(to.norm()) > 4.0 * REACH {
+        return Err(SweepError::TooFar);
+    }
     let z = p.frame.z;
     let v = to - from;
     let rise = v.dot(z);
-    if !(v.is_finite() && from.is_finite() && rise.abs() > TOL) {
-        return Err(SweepError::Flat);
-    }
     let (from, v) = if rise > 0.0 { (from, v) } else { (to, -v) };
     let straight = v.reject(z).norm() <= EXACT;
+    if !straight && rise != 0.0 {
+        limits::not_too_slanted(&p.frame, v, &p.segs, &p.wires)?;
+    }
     let (v, dir) = if straight { (z * rise.abs(), z) } else { (v, v.unit()) };
     let lo = p.frame.at(p.frame.o + from);
     let hi = lo.at(lo.o + v);
@@ -65,6 +73,9 @@ fn solid(
     post: impl Fn(usize, usize, &[Segment], Point, Point) -> Option<(EdgeGeom, bool)>,
 ) -> Result<Body, SweepError> {
     let (segs, wires) = (&p.segs, &p.wires);
+    if !(limits::rise(&lo, &stand(&hi, 1.0), top) > TOL) {
+        return Err(SweepError::Flat);
+    }
     let mut b = Body::new();
     let r0 = Rim::new(&mut b, segs, wires, &Cut::square(lo));
     let r1 = Rim::new(&mut b, top, wires, &Cut::square(hi));
@@ -100,7 +111,7 @@ fn solid(
     }
     r0.cap(&mut b, wires, lo.flipped(), false);
     r1.cap(&mut b, wires, hi, true);
-    Ok(b)
+    limits::within_reach(b)
 }
 
 /// Pushes a profile to a height over its plane, or below it when `height` is
@@ -114,8 +125,12 @@ pub fn extrude_drafted(p: &Profile, height: f64, draft: f64) -> Result<Body, Swe
     if draft.is_nan() || draft.abs() >= FRAC_PI_2 - 1e-6 {
         return Err(SweepError::BadDraft);
     }
-    if !(height.is_finite() && height.abs() > TOL) {
+    limits::starts_within_reach(p)?;
+    if height.is_nan() {
         return Err(SweepError::Flat);
+    }
+    if height.abs() > 4.0 * REACH {
+        return Err(SweepError::TooFar);
     }
     let (sn, cs) = sin_cos(draft);
     let lean = sn / cs;

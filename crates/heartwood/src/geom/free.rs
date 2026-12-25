@@ -419,9 +419,14 @@ impl Free {
 
     /// Whether all normals are on the side of `d`.
     pub fn faces_one_way(&self, d: Vec3) -> bool {
+        self.faces_within(d, 0.5 * std::f64::consts::PI)
+    }
+
+    /// Whether all normals are at a smaller angle than `limit` to `d`.
+    pub(crate) fn faces_within(&self, d: Vec3, limit: f64) -> bool {
         let mut todo: SmallVec<[&Cell; 32]> = smallvec![self.cells()];
         while let Some(c) = todo.pop() {
-            if c.axis.angle(d) + c.spread < 0.5 * std::f64::consts::PI {
+            if c.axis.angle(d) + c.spread < limit {
                 continue;
             }
             match self.halves(c) {

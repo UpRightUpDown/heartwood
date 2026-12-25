@@ -1,13 +1,14 @@
 //! Solids through a row of profiles.
 
-use super::SweepError;
 use super::align::{Outline, match_up};
 use super::apart::{self, Lid, Patch, Sheet, Tag};
 use super::carrier::{self, Wall, point};
 use super::grid::{End, Grid, Shape as Curves};
+use super::motion::stand;
 use super::profile::{EXACT, Profile, Segment, Wire, reverse};
 use super::section::{Cut, line};
 use super::strip::{self, Along};
+use super::{SweepError, limits};
 use crate::TOL;
 use crate::geom::Curve;
 use crate::geom::nurbs::{Hom, NurbsCurve};
@@ -30,8 +31,12 @@ pub enum LoftError {
     Wires(u32),
     /// A profile with several outlines cannot run into one point.
     HoleAtPoint,
-    /// The next section is in the plane of this one, or in the same place.
+    /// The loft does not leave the plane of this section by more than
+    /// [`TOL`](crate::TOL).
     EdgeOn(u32),
+    /// Somewhere the walls after this section are no wider than
+    /// [`TOL`](crate::TOL).
+    TooNarrow(u32),
     /// The coordinates of the section are not finite.
     NotFinite(u32),
     /// A segment gets no length when the section is split to match the others.
@@ -43,9 +48,12 @@ pub enum LoftError {
     /// The curve in one of the sections goes at such different speeds that no
     /// smooth wall can follow it.
     Uneven(u32),
-    /// The walls after these two sections meet, or come closer than
+    /// The walls after these two sections meet, or come closer than about
     /// [`TOL`](crate::TOL).
     Contact(u32, u32),
+    /// The search for places where the walls after these two sections meet took too
+    /// long and was given up. It found none.
+    NotProved(u32, u32),
 }
 
 impl fmt::Display for LoftError {
@@ -60,6 +68,7 @@ impl fmt::Display for LoftError {
             }
             LoftError::HoleAtPoint => write!(f, "several outlines cannot run into one point"),
             LoftError::EdgeOn(i) => write!(f, "the loft does not leave the plane of section {i}"),
+            LoftError::TooNarrow(i) => write!(f, "the walls after section {i} are too narrow"),
             LoftError::NotFinite(i) => write!(f, "section {i} has coordinates that are not finite"),
             LoftError::TooSmall(i) => {
                 write!(f, "section {i} is too small to be split like the others")
@@ -74,6 +83,11 @@ impl fmt::Display for LoftError {
             LoftError::Contact(i, j) => {
                 write!(f, "the loft runs into itself after section {i} and section {j}")
             }
+            LoftError::NotProved(i, j) => write!(
+                f,
+                "could not prove that the walls after section {i} and section {j} stay clear of \
+                 each other"
+            ),
         }
     }
 }
@@ -161,12 +175,15 @@ impl Loft {
     }
 
     pub fn build(&self) -> Result<Body, SweepError> {
-        let plan = Plan::new(self)?;
-        if self.ruled || self.stops.len() == 2 && self.ends == [None; 2] {
-            plan.ruled()
-        } else {
-            plan.smooth()
+        for s in &self.stops {
+            if let Stop::Profile(p) = s {
+                limits::starts_within_reach(p)?;
+            }
         }
+        let plan = Plan::new(self)?;
+        plan.leaves_its_ends()?;
+        let straight = self.ruled || self.stops.len() == 2 && self.ends == [None; 2];
+        limits::within_reach(if straight { plan.ruled()? } else { plan.smooth()? })
     }
 }
 
@@ -281,6 +298,25 @@ impl Plan {
         Ok(Plan { sections, wires, rings, apex, closed: l.closed, ends, size })
     }
 
+    /// Refuses a loft that stays in the plane of its first or its last section.
+    fn leaves_its_ends(&self) -> Result<(), LoftError> {
+        let last = self.sections.len() - 1;
+        for (e, j) in [(0, 0), (1, last)] {
+            if self.closed || self.apex[e].is_some() {
+                continue;
+            }
+            let f = self.sections[j].cut.f;
+            let f = if e == 0 { f } else { f.flipped() };
+            let others = self.sections.iter().enumerate().filter(|(i, _)| *i != j).map(|s| s.1);
+            let heights = others.map(|s| limits::rise(&f, &stand(&s.cut.f, 1.0), &s.segs));
+            let tips = self.apex.iter().flatten().map(|p| (*p - f.o).dot(f.z));
+            if !heights.chain(tips).any(|h| h > TOL) {
+                return Err(LoftError::EdgeOn((j + self.first()) as u32));
+            }
+        }
+        Ok(())
+    }
+
     /// Number of the first section as the caller counts.
     fn first(&self) -> usize {
         self.apex[0].is_some() as usize
@@ -324,7 +360,11 @@ impl Plan {
             let mut column = Vec::with_capacity(layers);
             for i in 0..layers {
                 let pair = [rows[i].clone(), rows[i + 1].clone()];
-                column.push(self.cut_up(&all.like, &pair, k, i)?);
+                let wall = self.cut_up(&all.like, &pair, k, i)?;
+                if !wall.iter().all(apart::is_wide) {
+                    return Err(LoftError::TooNarrow(i as u32).into());
+                }
+                column.push(wall);
                 let ends = [i.checked_sub(before), Some(i + 1 - before)]
                     .map(|j| j.filter(|&j| j < m || self.closed).map(|j| &self.sections[j % m]));
                 let ends = ends.map(|s| s.map(|s| (&s.cut, &s.segs[k])));
@@ -485,9 +525,10 @@ impl Plan {
                 lids.push(Lid { plane: s.cut.f, segs: &s.segs, wires: &self.wires, touch });
             }
         }
-        apart::clear(sheets, &lids).map_err(|(a, b)| {
-            let (a, b) = (a.layer.min(b.layer), a.layer.max(b.layer));
-            LoftError::Contact(a, b).into()
+        apart::clear(sheets, &lids).map_err(|e| {
+            let (a, b) = (e.walls.0.layer, e.walls.1.layer);
+            let kind = if e.gave_up { LoftError::NotProved } else { LoftError::Contact };
+            kind(a.min(b), a.max(b)).into()
         })
     }
 

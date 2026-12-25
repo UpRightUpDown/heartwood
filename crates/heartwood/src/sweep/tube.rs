@@ -1,13 +1,14 @@
 //! The walls of a sweep along a path or a helix, from station to station.
 
-use super::apart::{self, Lid, Patch, Sheet, Tag};
+use super::apart::{self, Lid, Open, Patch, Sheet, Tag};
 use super::carrier::{self, Wall};
 use super::grid::{End, Grid, Shape};
 use super::motion::{Stand, Stretch, stand};
 use super::onward;
+use super::path::PathError;
 use super::profile::{Segment, Wire, perp};
 use super::section::{Cut, arc, line};
-use super::{SweepError, spline};
+use super::{SweepError, limits, spline};
 use crate::geom::Curve;
 use crate::geom::nurbs::{Hom, NurbsCurve};
 use crate::math::vec::vec2;
@@ -235,9 +236,9 @@ impl Tube<'_> {
             .collect()
     }
 
-    /// Proves that the walls meet only at their borders. Returns the pieces of the
-    /// path whose walls may meet.
-    pub fn prove(&self) -> Result<(), (u32, u32)> {
+    /// Proves that the walls meet only at their borders. The error names the pieces of
+    /// the path whose walls may meet.
+    pub fn prove(&self) -> Result<(), PathError> {
         let nets: Vec<_> = self.segs.iter().map(spline::nets_of).collect();
         let m = self.layers.len();
         // The proof begins where the section is square to the sweep.
@@ -255,9 +256,10 @@ impl Tube<'_> {
             };
             w.range().flat_map(|k| nets[k].iter().map(move |net| patch(k, net))).collect()
         };
-        let named = |(a, b): (Tag, Tag)| {
-            let [a, b] = [a, b].map(|t| self.layers[t.layer as usize].1);
-            (a.min(b), a.max(b))
+        let named = |e: Open| {
+            let [a, b] = [e.walls.0, e.walls.1].map(|t| self.layers[t.layer as usize].1);
+            let kind = if e.gave_up { PathError::NotProved } else { PathError::Contact };
+            kind(a.min(b), a.max(b))
         };
         let lid = |j: usize, touch: [bool; 2]| {
             let s = &self.stops[j];
@@ -268,7 +270,16 @@ impl Tube<'_> {
         let (p, q) = (flat.min, flat.max);
         let corners = [vec2(p.x, p.y), vec2(q.x, p.y), vec2(p.x, q.y), vec2(q.x, q.y)];
         let ways: Vec<&Stretch> = all.iter().map(|s| s.1).collect();
-        if let Some(open) = onward::unsettled(&ways, &corners, self.closed) {
+        // Sections that leave each other at a slant settle a pair of walls only when the
+        // walls are far enough from each other across that slant.
+        let size = self.stops.iter().map(|s| s.size).fold(f64::INFINITY, f64::min);
+        let slim: Vec<Segment> =
+            self.segs.iter().map(|s| s.scaled(size * onward::STEEPEST)).collect();
+        let open = match limits::still_a_profile(&slim, self.wires) {
+            Ok(()) => onward::unsettled(&ways, &corners, self.closed),
+            Err(_) => None,
+        };
+        if let Some(open) = open {
             if open.is_empty() {
                 return Ok(());
             }

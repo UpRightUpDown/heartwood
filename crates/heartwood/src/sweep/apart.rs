@@ -13,15 +13,21 @@
 //!   through it fits between them.
 //!
 //! What a pair does not show, its halves may. The search ends when the pieces
-//! are as small as [`TOL`], and then the sweep is refused.
+//! are as small as [`TOL`], or when there are too many of them. The sweep is refused
+//! either way, and [`Open`] says which of the two it was.
+//!
+//! The same search shows that a surface pushed straight does not run into itself.
+//! It then works on the surface as seen along the push.
 
 use super::contact;
+use super::near::{close_pairs, gap};
 use super::profile::{Segment, Wire};
 use crate::TOL;
 use crate::geom::nurbs::Hom;
 use crate::math::vec::vec2;
-use crate::math::{Aabb, Frame, Point, Vec3};
+use crate::math::{Aabb, Frame, Point, Vec3, asin, atan2};
 use smallvec::SmallVec;
+use std::f64::consts::PI;
 
 const U: usize = 0;
 const V: usize = 1;
@@ -31,6 +37,16 @@ const V: usize = 1;
 pub(super) struct Tag {
     pub column: u32,
     pub layer: u32,
+}
+
+/// Two walls that are not clear of each other, or one wall twice when it is not
+/// clear of itself or of an end of the sweep.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) struct Open {
+    pub walls: (Tag, Tag),
+    /// The search ended before it could tell. Otherwise the walls meet, or are about
+    /// as close as [`TOL`].
+    pub gave_up: bool,
 }
 
 /// The walls over one wire, row after row along the sweep.
@@ -80,6 +96,8 @@ struct Cell {
     pts: Vec<Point>,
     bbox: Aabb,
     cones: [Cone; 2],
+    /// Between which heights along the push it lies.
+    height: [f64; 2],
     /// Length along `u` and `v`.
     long: [f64; 2],
     /// How much the directions change along `u` and along `v`.
@@ -105,9 +123,8 @@ enum Task {
     Lid(u32, usize, Option<usize>),
 }
 
-/// Checks all walls against each other and against the ends. Returns two walls
-/// that meet, or a wall twice if it meets itself or an end.
-pub(super) fn clear(sheets: Vec<Sheet>, lids: &[Lid]) -> Result<(), (Tag, Tag)> {
+/// Checks all walls against each other and against the ends.
+pub(super) fn clear(sheets: Vec<Sheet>, lids: &[Lid]) -> Result<(), Open> {
     let mut cells: Vec<Cell> = Vec::new();
     let mut tasks: Vec<Task> = Vec::new();
     let all = bounds(sheets.iter().flat_map(|s| &s.patches));
@@ -132,7 +149,7 @@ pub(super) fn clear(sheets: Vec<Sheet>, lids: &[Lid]) -> Result<(), (Tag, Tag)> 
         for (i, p) in patches.into_iter().enumerate() {
             let row = i / around;
             let apex = [sheet.apex[0] && row == 0, sheet.apex[1] && row + 1 == rows];
-            cells.push(Cell::new(centred(p, &all), s as u32, apex, all.diagonal()));
+            cells.push(Cell::new(centred(p, &all), s as u32, apex, all.diagonal(), false));
         }
         grids.push((first, around, rows, sheet.closed));
         let at = |k: usize, j: usize| (first + j % rows * around + k % around) as u32;
@@ -166,31 +183,89 @@ pub(super) fn clear(sheets: Vec<Sheet>, lids: &[Lid]) -> Result<(), (Tag, Tag)> 
             && near(i % around, j % around, around, true)
             && near(i / around, j / around, rows, closed)
     };
-    // Only patches whose boxes come close need a look.
-    let long = all.size();
-    let along = |v: Vec3| {
-        if long.x >= long.y.max(long.z) {
-            v.x
-        } else if long.y >= long.z {
-            v.y
-        } else {
-            v.z
+    add_pairs(&cells, touching, &mut tasks);
+    settle(cells, tasks, lids, &all, None)
+}
+
+/// Adds the pairs of cells that are not known as `touching` and whose boxes come
+/// close.
+fn add_pairs(cells: &[Cell], touching: impl Fn(usize, usize) -> bool, tasks: &mut Vec<Task>) {
+    let boxes: Vec<Aabb> = cells.iter().map(|c| c.bbox).collect();
+    let close = close_pairs(&boxes).into_iter().filter(|p| !touching(p[0], p[1]));
+    tasks.extend(close.map(|[i, j]| Task::Apart(i as u32, j as u32)));
+}
+
+/// Whether a surface can be pushed by `push` along the axis `z` of `f` without
+/// running into itself.
+///
+/// Seen along the push, two places of the surface have to lie beside each other. Or
+/// else one lies above the other, and the push must be too short to get there.
+/// The patches form an open grid with `around` of them to a row.
+pub(super) fn clear_when_pushed(
+    patches: impl Iterator<Item = Patch>,
+    around: usize,
+    f: &Frame,
+    push: f64,
+) -> Result<(), Open> {
+    let to_push = |mut p: Patch| {
+        for h in &mut p.net {
+            let x = f.to_local(place(h)) * h[3];
+            (h[0], h[1], h[2]) = (x.x, x.y, x.z);
         }
+        p
     };
-    let mut order: Vec<usize> = (0..cells.len()).collect();
-    order.sort_unstable_by(|&i, &j| along(cells[i].bbox.min).total_cmp(&along(cells[j].bbox.min)));
-    for (n, &i) in order.iter().enumerate() {
-        let end = along(cells[i].bbox.max) + TOL;
-        for &j in &order[n + 1..] {
-            if along(cells[j].bbox.min) > end {
-                break;
-            }
-            if gap(&cells[i].bbox, &cells[j].bbox) <= TOL && !touching(i.min(j), i.max(j)) {
-                tasks.push(Task::Apart(i as u32, j as u32));
-            }
+    let patches: Vec<Patch> = patches.map(to_push).collect();
+    let all = bounds(patches.iter());
+    let cell = |p| Cell::new(centred(p, &all), 0, [false; 2], all.diagonal(), true);
+    let cells: Vec<Cell> = patches.into_iter().map(cell).collect();
+    if never_turns_back(&cells) {
+        return Ok(());
+    }
+    let rows = cells.len() / around;
+    let mut tasks: Vec<Task> = Vec::new();
+    for i in 0..cells.len() {
+        let (k, j, at) = (i % around, i / around, i as u32);
+        let n = around as u32;
+        tasks.push(Task::One(at));
+        if k + 1 < around {
+            tasks.push(Task::Beside(at, at + 1, U));
+        }
+        if j + 1 < rows {
+            tasks.push(Task::Beside(at, at + n, V));
+        }
+        if k + 1 < around && j + 1 < rows {
+            tasks.push(Task::Corner(at, at + n + 1, [1, 1]));
+            tasks.push(Task::Corner(at + 1, at + n, [0, 1]));
         }
     }
-    settle(cells, tasks, lids, &all)
+    let touching = |i: usize, j: usize| {
+        (i % around).abs_diff(j % around) <= 1 && (i / around).abs_diff(j / around) <= 1
+    };
+    add_pairs(&cells, touching, &mut tasks);
+    settle(cells, tasks, &[], &all, Some(push))
+}
+
+/// Whether the steps in `u` of all these flat cells together, and those in `v`, are
+/// so close to one direction each that no way over the surface can end where it
+/// began. Most surfaces that are pushed are like that.
+fn never_turns_back(cells: &[Cell]) -> bool {
+    let Some(x) = sum(cells.iter().map(|c| c.cones[U].axis)).try_unit() else { return false };
+    // Between which angles, seen from `x`, the steps are.
+    let range = |way: usize| {
+        cells.iter().fold([f64::INFINITY, f64::NEG_INFINITY], |[lo, hi], c| {
+            let Cone { axis, open, skew } = c.cones[way];
+            let at = atan2(x.cross(axis).z, x.dot(axis));
+            let off = if open.is_finite() && skew < 1.0 {
+                atan2(open, 1.0) + asin(skew)
+            } else {
+                f64::INFINITY
+            };
+            [lo.min(at - off), hi.max(at + off)]
+        })
+    };
+    let ([u0, u1], [v0, v1]) = (range(U), range(V));
+    let room = 1e-9;
+    v0 > u1 + room && v1 < u0 + PI - room || v1 < u0 - room && v0 > u1 - PI + room
 }
 
 /// Checks only some groups of walls against each other, which do not touch. A
@@ -199,13 +274,13 @@ pub(super) fn clear_pairs(
     groups: Vec<Vec<Patch>>,
     pairs: &[[usize; 2]],
     lids: &[(usize, Lid)],
-) -> Result<(), (Tag, Tag)> {
+) -> Result<(), Open> {
     let all = bounds(groups.iter().flatten());
     let mut cells: Vec<Cell> = Vec::new();
     let mut ranges: Vec<std::ops::Range<usize>> = Vec::with_capacity(groups.len());
     for group in groups {
         let first = cells.len();
-        let cell = |p| Cell::new(centred(p, &all), 0, [false; 2], all.diagonal());
+        let cell = |p| Cell::new(centred(p, &all), 0, [false; 2], all.diagonal(), false);
         cells.extend(group.into_iter().map(cell));
         ranges.push(first..cells.len());
     }
@@ -226,7 +301,35 @@ pub(super) fn clear_pairs(
         }
     }
     let lids: Vec<Lid> = lids.iter().map(|l| l.1).collect();
-    settle(cells, tasks, &lids, &all)
+    settle(cells, tasks, &lids, &all, None)
+}
+
+/// Whether the first and the last row of a patch are farther than [`TOL`] from each
+/// other, each piece of one from the same piece of the other.
+pub(super) fn is_wide(p: &Patch) -> bool {
+    let m = p.degree[U] + 1;
+    let mut todo = vec![(p.clone(), 0)];
+    while let Some((p, depth)) = todo.pop() {
+        let pts: Vec<Point> = p.net.iter().map(place).collect();
+        let (low, high) = (&pts[..m], &pts[pts.len() - m..]);
+        let along = low[m - 1] - low[0] + high[m - 1] - high[0];
+        let across = sum(low.iter().zip(high).map(|(&p, &q)| q - p));
+        let d = along.try_unit().map_or(across, |u| across.reject(u)).try_unit();
+        let far = d.is_some_and(|d| {
+            let floor = low.iter().map(|p| p.dot(d)).fold(f64::NEG_INFINITY, f64::max);
+            high.iter().all(|p| p.dot(d) - floor > TOL)
+        });
+        if far {
+            continue;
+        }
+        // One narrow place is proof. Pieces as small as this one are straight, and
+        // halves of them show no more.
+        if low[0].dist(high[0]) <= TOL || depth == 24 {
+            return false;
+        }
+        todo.extend(halved(&p, U).map(|h| (h, depth + 1)));
+    }
+    true
 }
 
 fn bounds<'a>(patches: impl Iterator<Item = &'a Patch>) -> Aabb {
@@ -242,18 +345,20 @@ fn centred(mut p: Patch, all: &Aabb) -> Patch {
     p
 }
 
-/// Works through the tasks and all that comes from them.
+/// Works through the tasks and all that comes from them. With a `push`, the cells
+/// are flat and have heights.
 fn settle(
     cells: Vec<Cell>,
     mut tasks: Vec<Task>,
     lids: &[Lid],
     all: &Aabb,
-) -> Result<(), (Tag, Tag)> {
+    push: Option<f64>,
+) -> Result<(), Open> {
     let (o, size) = (all.center(), all.diagonal());
     let lids: Vec<Lid> =
         lids.iter().map(|l| Lid { plane: l.plane.at(l.plane.o - o), ..*l }).collect();
     let most = 20_000 + 100 * cells.len();
-    let mut proof = Proof { cells, size, most };
+    let mut proof = Proof { cells, size, most, push };
     while let Some(t) = tasks.pop() {
         if !proof.done(t, &lids) {
             proof.split(t, &mut tasks)?;
@@ -267,6 +372,7 @@ struct Proof {
     size: f64,
     /// When there are more cells than this the search is given up.
     most: usize,
+    push: Option<f64>,
 }
 
 impl Proof {
@@ -284,8 +390,10 @@ impl Proof {
             }
             Task::Apart(i, j) => {
                 let (a, b) = (c(i), c(j));
+                // How far one lies above the other.
+                let over = (a.height[0] - b.height[1]).max(b.height[0] - a.height[1]);
                 match shared(a, b) {
-                    [false, false] => between(a, b),
+                    [false, false] => between(a, b) || self.push.is_some_and(|h| over > h + TOL),
                     [true, true] => false,
                     [low, _] => {
                         // All of the last row is in the apex too, up to rounding.
@@ -312,28 +420,33 @@ impl Proof {
         let at = self.cells.len() as u32;
         for (k, p) in halved(&whole, way).into_iter().enumerate() {
             let apex = if way == U { apex } else { [apex[0] && k == 0, apex[1] && k == 1] };
-            self.cells.push(Cell::new(p, sheet, apex, self.size));
+            self.cells.push(Cell::new(p, sheet, apex, self.size, self.push.is_some()));
         }
         self.cells[i as usize].halves[way] = Some([at, at + 1]);
         [at, at + 1]
     }
 
     /// Replaces a pair that is still open by pairs of halves.
-    fn split(&mut self, t: Task, out: &mut Vec<Task>) -> Result<(), (Tag, Tag)> {
+    fn split(&mut self, t: Task, out: &mut Vec<Task>) -> Result<(), Open> {
         let (i, j) = match t {
             Task::One(i) | Task::Lid(i, ..) => (i, i),
             Task::Beside(i, j, _) | Task::Corner(i, j, _) | Task::Apart(i, j) => (i, j),
         };
         let (a, b) = (&self.cells[i as usize], &self.cells[j as usize]);
         let largest = a.bbox.diagonal().max(b.bbox.diagonal());
-        if !(largest > TOL) || self.cells.len() > self.most {
-            return Err((a.tag, b.tag));
+        let open = |gave_up: bool| Err(Open { walls: (a.tag, b.tag), gave_up });
+        if !(largest > TOL) {
+            return open(false);
+        }
+        if self.cells.len() > self.most {
+            return open(true);
         }
         let ends = shared(a, b);
-        // Halves of flat patches show no more than the whole.
+        // Halves of flat patches show no more than the whole. They lie on each other,
+        // or at such an angle that rounding decides.
         let flat = |c: &Cell| c.cones.iter().all(|c| c.open < 1e-9);
         if !matches!(t, Task::Apart(..) | Task::Lid(..)) && flat(a) && flat(b) {
-            return Err((a.tag, b.tag));
+            return open(false);
         }
         let turn = |w: usize| a.turn[w].max(b.turn[w]);
         let bent = if turn(U) >= turn(V) { U } else { V };
@@ -396,11 +509,6 @@ impl Proof {
     }
 }
 
-/// How far two boxes are apart along one of the axes, negative when they overlap.
-fn gap(a: &Aabb, b: &Aabb) -> f64 {
-    (a.min - b.max).max(b.min - a.max).max_elem()
-}
-
 fn sum(v: impl Iterator<Item = Vec3>) -> Vec3 {
     v.fold(Vec3::ZERO, |s, x| s + x)
 }
@@ -428,8 +536,17 @@ fn halved(p: &Patch, way: usize) -> [Patch; 2] {
 }
 
 impl Cell {
-    fn new(p: Patch, sheet: u32, apex: [bool; 2], size: f64) -> Cell {
-        let pts: Vec<Point> = p.net.iter().map(place).collect();
+    /// With `flat`, only the heights keep what the patch does along `z`.
+    fn new(p: Patch, sheet: u32, apex: [bool; 2], size: f64, flat: bool) -> Cell {
+        let mut pts: Vec<Point> = p.net.iter().map(place).collect();
+        let mut height = [0.0; 2];
+        if flat {
+            height = [f64::INFINITY, f64::NEG_INFINITY];
+            for p in &mut pts {
+                height = [height[0].min(p.z), height[1].max(p.z)];
+                p.z = 0.0;
+            }
+        }
         let bbox = Aabb::from_points(pts.iter().copied());
         let mut c = Cell {
             tag: p.tag,
@@ -439,6 +556,7 @@ impl Cell {
             pts,
             bbox,
             cones: [Cone { axis: Vec3::ZERO, open: f64::INFINITY, skew: 0.0 }; 2],
+            height,
             long: [0.0; 2],
             turn: [0.0; 2],
             apex,

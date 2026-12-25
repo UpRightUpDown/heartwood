@@ -6,11 +6,21 @@
 //! a right angle, and it settles all pairs of walls in the run at once. Stretches
 //! farther on, where the path has turned by more, are clear when a plane fits
 //! between their hulls. What is left is for the module `apart`.
+//!
+//! Walls over two places of the profile come closer to each other than those places
+//! are when they run at a slant to the section: by the sine of that slant at most.
+//! So a run ends before the slant gets steeper than [`STEEPEST`], and the proof
+//! needs a profile that would still be one if it were smaller by that much.
 
 use super::motion::Stretch;
+use super::near::close_pairs;
 use crate::TOL;
-use crate::math::{Aabb, Point, Vec2, Vec3, atan2};
+use crate::math::{Aabb, Point, Vec2, Vec3, asin, atan2};
 use std::f64::consts::FRAC_PI_2;
+
+/// The sine of the smallest angle between a section and the way from it to a later
+/// one in its run. It leaves most of a right angle for the turns of the path.
+pub(super) const STEEPEST: f64 = 1.0 / 16.0;
 
 /// No run needs to be longer, since stretches this far apart rarely come close.
 const LONGEST: usize = 64;
@@ -71,6 +81,7 @@ pub(super) fn unsettled(
 ) -> Option<Vec<[usize; 2]>> {
     let n = all.len();
     let legs: Vec<Leg> = all.iter().map(|s| Leg::new(s, corners)).collect();
+    let limit = FRAC_PI_2 - asin(STEEPEST);
     // How many legs after it a leg is settled with.
     let mut runs: Vec<usize> = Vec::with_capacity(n);
     for (i, a) in legs.iter().enumerate() {
@@ -79,7 +90,7 @@ pub(super) fn unsettled(
         let onward = |k: &usize| {
             let b = &legs[(i + k) % n];
             let between = atan2(a.axis.cross(b.axis).norm(), a.axis.dot(b.axis));
-            a.axis != Vec3::ZERO && between + a.lean + b.drift < FRAC_PI_2 - 1e-6
+            a.axis != Vec3::ZERO && between + a.lean + b.drift < limit
         };
         let run = (0..most).take_while(onward).count();
         if run < most.min(2) {
@@ -87,39 +98,23 @@ pub(super) fn unsettled(
         }
         runs.push(run - 1);
     }
-    let mut size = Aabb::EMPTY;
-    legs.iter().for_each(|l| size = size.union(l.bbox));
-    let size = size.max - size.min;
-    let along = |v: Vec3| match size.max_elem() {
-        m if m == size.x => v.x,
-        m if m == size.y => v.y,
-        _ => v.z,
-    };
-    let mut order: Vec<usize> = (0..n).collect();
-    order.sort_unstable_by(|&i, &j| along(legs[i].bbox.min).total_cmp(&along(legs[j].bbox.min)));
+    let boxes: Vec<Aabb> = legs.iter().map(|l| l.bbox).collect();
     let mut open = Vec::new();
     // Pairs next to each other are often parted by the same plane.
     let mut last = Vec3::Z;
-    for (k, &p) in order.iter().enumerate() {
-        let end = along(legs[p].bbox.max) + TOL;
-        for &q in order[k + 1..].iter().take_while(|&&q| along(legs[q].bbox.min) <= end) {
-            let (i, j) = (p.min(q), p.max(q));
-            if j - i <= runs[i] || closed && i + n - j <= runs[j] {
-                continue;
-            }
-            let (a, b) = (&legs[i], &legs[j]);
-            if (a.bbox.min - b.bbox.max).max(b.bbox.min - a.bbox.max).max_elem() > TOL {
-                continue;
-            }
-            let middle = b.bbox.center() - a.bbox.center();
-            let plane = [last, middle, a.axis, b.axis, a.axis.cross(b.axis)]
-                .into_iter()
-                .filter_map(|d| d.try_unit())
-                .find(|&d| a.gap(b, d).max(b.gap(a, d)) > TOL);
-            match plane {
-                Some(d) => last = d,
-                None => open.push([i, j]),
-            }
+    for [i, j] in close_pairs(&boxes) {
+        if j - i <= runs[i] || closed && i + n - j <= runs[j] {
+            continue;
+        }
+        let (a, b) = (&legs[i], &legs[j]);
+        let middle = b.bbox.center() - a.bbox.center();
+        let plane = [last, middle, a.axis, b.axis, a.axis.cross(b.axis)]
+            .into_iter()
+            .filter_map(|d| d.try_unit())
+            .find(|&d| a.gap(b, d).max(b.gap(a, d)) > TOL);
+        match plane {
+            Some(d) => last = d,
+            None => open.push([i, j]),
         }
     }
     Some(open)

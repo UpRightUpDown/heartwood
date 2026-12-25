@@ -2,12 +2,13 @@
 //! of a frame.
 
 use super::draw::Draw;
+use super::run::Run;
 use super::section::Cut;
 use super::{contact, spline};
 use crate::TOL;
 use crate::geom::nurbs::{NurbsCurve, NurbsError};
 use crate::math::vec::{vec2, vec3};
-use crate::math::{Aabb, Frame, Vec2, atan2, sin_cos, sq};
+use crate::math::{Aabb, Frame, Vec2, Vec3, atan2, sin_cos, sq};
 use std::f64::consts::{PI, TAU};
 use std::fmt;
 use std::ops::Range;
@@ -61,6 +62,9 @@ pub enum ProfileError {
     /// Two segments cross, overlap, or come closer than [`TOL`] away from a
     /// corner that they share. Both are the same one when it runs into itself.
     Contact(SegmentId, SegmentId),
+    /// The search for places where two free-form segments meet took too long and was
+    /// given up. It found none.
+    NotProved(SegmentId, SegmentId),
 }
 
 impl fmt::Display for ProfileError {
@@ -86,6 +90,9 @@ impl fmt::Display for ProfileError {
                 a.wire, a.segment, b.segment
             ),
             ProfileError::Contact(a, b) => write!(f, "{a} runs into {b}"),
+            ProfileError::NotProved(a, b) => {
+                write!(f, "could not prove that {a} stays clear of {b}")
+            }
         }
     }
 }
@@ -354,7 +361,7 @@ impl Segment {
         (if end == 0 { d } else { -e }, bend)
     }
 
-    fn check(&self) -> Result<(), ProfileError> {
+    pub(super) fn check(&self) -> Result<(), ProfileError> {
         let ok = |p: Vec2| p.x.is_finite() && p.y.is_finite();
         let round = match self.shape {
             Shape::Line => true,
@@ -440,6 +447,24 @@ impl Segment {
             }
         };
         Segment { a: self.a * k, b: self.b * k, shape, id: self.id }
+    }
+
+    /// The segment drawn together along the unit vector `d` to `k` times its width.
+    pub(super) fn pressed(&self, d: Vec2, k: f64) -> Segment {
+        let at = |p: Vec2| p - d * (p.dot(d) * (1.0 - k));
+        let bent = |c: &NurbsCurve| Shape::Spline(Arc::new(spline::mapped_flat(c, at)));
+        let shape = match self.shape {
+            Shape::Line => Shape::Line,
+            Shape::Arc { c, r, sweep } => {
+                // The width across `d` stays.
+                let (u, w) = (perp(d) * -1.0, self.a - c);
+                let from = atan2(w.dot(d), w.dot(u));
+                Shape::Ellipse { c: at(c), u, a: r, b: k * r, from, sweep }
+            }
+            Shape::Ellipse { .. } => bent(&spline::lifted(self, &Cut::square(Frame::WORLD))),
+            Shape::Spline(ref c) => bent(c),
+        };
+        Segment { a: at(self.a), b: at(self.b), shape, id: self.id }
     }
 
     /// The segment in the coordinates `((p - o) . x, (p - o) . y)`, where `x`
@@ -602,38 +627,50 @@ fn open_corner(wire: &mut Vec<Segment>, first: usize) {
 /// Copies a closed wire, with neighbours on one line or circle made into one.
 fn join_up(wire: &[Segment], out: &mut Vec<Segment>) {
     let first = out.len();
+    let mut run = Run::Other;
+    // How many of the drawn segments are in the first one.
+    let mut head = 0;
     for s in wire {
-        match out[first..].last_mut().and_then(|last| Some((joined(last, s)?, last))) {
+        match out[first..].last_mut().and_then(|last| Some((joined(last, s, &mut run)?, last))) {
             Some((both, last)) => *last = both,
-            None => out.push(s.clone()),
+            None => {
+                run = run_of(s);
+                out.push(s.clone());
+            }
         }
+        head += usize::from(out.len() == first + 1);
     }
-    // Around the start of the wire.
-    while out.len() - first > 1 {
-        let Some(s) = joined(&out[out.len() - 1], &out[first]) else { break };
-        out[first] = s;
-        out.pop();
+    // The last one may go on around the start of the wire.
+    if out.len() - first > 1 {
+        let mut last = out[out.len() - 1].clone();
+        let mut on = |s: &Segment| joined(&last, s, &mut run).map(|both| last = both).is_some();
+        if wire[..head].iter().all(&mut on) {
+            out[first] = last;
+            out.pop();
+        }
     }
 }
 
-/// Two segments that follow each other as one, if they are on one curve.
-fn joined(p: &Segment, q: &Segment) -> Option<Segment> {
+fn run_of(s: &Segment) -> Run {
+    let up = |p: Vec2| vec3(p.x, p.y, 0.0);
+    match s.shape {
+        Shape::Line => Run::line(up(s.a), up(s.b)),
+        Shape::Arc { c, r, sweep } => Run::Arc(up(c), r, Vec3::Z * sweep.signum()),
+        _ => Run::Other,
+    }
+}
+
+/// Two segments that follow each other as one, if they are on one curve. All that
+/// became `p` before is on `run`.
+fn joined(p: &Segment, q: &Segment, run: &mut Run) -> Option<Segment> {
+    let up = |p: Vec2| vec3(p.x, p.y, 0.0);
     match (&p.shape, &q.shape) {
         (Shape::Line, Shape::Line) => {
-            let d = q.b - p.a;
-            let l = d.norm();
-            let (e, f) = (p.b - p.a, q.b - q.a);
-            // The corner must lie between the ends and next to the chord.
-            let on = e.dot(d) > 0.0 && f.dot(d) > 0.0 && e.cross(d).abs() <= EXACT * l;
-            on.then(|| Segment::line(p.a, q.b, p.id))
+            run.goes_on(up(p.b), up(q.b)).then(|| Segment::line(p.a, q.b, p.id))
         }
         (&Shape::Arc { c, r, sweep }, &Shape::Arc { c: c2, r: r2, sweep: s2 }) => {
             let turn = sweep + s2;
-            if sweep * s2 < 0.0
-                || (r - r2).abs() > EXACT
-                || norm2(c - c2) > sq(EXACT)
-                || turn.abs() > TAU + 1e-6
-            {
+            if !run.has_arc(up(c2), r2, Vec3::Z * s2.signum()) || turn.abs() > TAU + 1e-6 {
                 return None;
             }
             if p.a == q.b {
