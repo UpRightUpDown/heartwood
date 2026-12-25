@@ -153,6 +153,16 @@ pub struct Crossed {
     pub kink: [[f64; 2]; 2],
 }
 
+impl Crossed {
+    /// The sum of the jumps of the third derivative of the surface, for a step
+    /// between two corners. They are at most twice the size of what jumps.
+    #[inline]
+    pub fn leap(&self, b: &Sure, step: Vec2) -> f64 {
+        let cube = |x: f64| x * x * x;
+        2.0 * (self.third[0] * b.three[0] * cube(step.x) + self.third[1] * b.three[3] * cube(step.y))
+    }
+}
+
 /// What happens at a line between two cells of the table.
 #[derive(Clone)]
 enum Line {
@@ -318,23 +328,35 @@ impl Table {
         [self.rank[0][i], self.rank[1][j]]
     }
 
-    /// The bounds in the range between two places, when that lies in one cell,
-    /// which is where the corners `c` of a triangle in this range are.
+    /// The pole at a side of a cell.
     #[inline]
-    pub fn one(&self, c: [[u16; 2]; 3], [lo, hi]: [Vec2; 2]) -> Option<&Sure> {
+    pub fn pole(&self, [i, j]: [u16; 2]) -> Option<&Pole> {
+        self.at[j as usize * self.ends[0].len() + i as usize].pole.as_ref()
+    }
+
+    /// The bounds in the range between two places, when that lies in one cell,
+    /// which is where the corners `c` of a triangle in this range are. The second
+    /// result is the range of the cell.
+    #[inline]
+    pub fn one(&self, c: [[u16; 2]; 3], [lo, hi]: [Vec2; 2]) -> Option<(&Sure, [Vec2; 2])> {
         if c[0] != c[1] || c[1] != c[2] {
             return None;
         }
         let [i, j] = c[0].map(usize::from);
         let ([a, b], [d, e]) = (self.ends[0][i], self.ends[1][j]);
         (a <= lo.x && hi.x <= b && d <= lo.y && hi.y <= e)
-            .then(|| &self.at[j * self.ends[0].len() + i])
+            .then(|| (&self.at[j * self.ends[0].len() + i], [vec2(a, d), vec2(b, e)]))
     }
 
     /// Bounds for the range between two places that holds a triangle, whose
-    /// corners are given with their cells, and the lines that cross it. Nothing
-    /// when the first derivatives jump on the way.
-    pub fn over(&self, c: [([u16; 2], Vec2); 3], [low, high]: [Vec2; 2]) -> Option<(Cow<'_, Sure>, Crossed)> {
+    /// corners are given with their cells, the lines that cross it, and the range
+    /// of all cells that it meets. Nothing when the first derivatives jump on the
+    /// way.
+    pub fn over(
+        &self,
+        c: [([u16; 2], Vec2); 3],
+        [low, high]: [Vec2; 2],
+    ) -> Option<(Cow<'_, Sure>, Crossed, [Vec2; 2])> {
         // The cells in each direction. On a closed surface they may run over the
         // end.
         let n = [self.ends[0].len(), self.ends[1].len()];
@@ -361,10 +383,12 @@ impl Table {
             while (self.closed[k] || hi + 1 < n[k] as i64) && of(high) > end(hi, 1) {
                 hi += 1;
             }
-            (lo.rem_euclid(n[k] as i64) as usize, (hi - lo) as usize)
+            (lo.rem_euclid(n[k] as i64) as usize, (hi - lo) as usize, [end(lo, 0), end(hi, 1)])
         });
+        let [x, y] = [range[0].2, range[1].2];
+        let room = [vec2(x[0], y[0]), vec2(x[1], y[1])];
         let cells = |k: usize| {
-            let (from, more) = range[k];
+            let (from, more, _) = range[k];
             (0..=more.min(n[k] - 1)).map(move |i| (from + i) % n[k])
         };
         let mut sure = Cow::Borrowed(&self.at[range[1].0 * n[0] + range[0].0]);
@@ -377,7 +401,7 @@ impl Table {
         }
         let mut crossed = Crossed::default();
         for k in 0..2 {
-            let (from, more) = range[k];
+            let (from, more, _) = range[k];
             for i in 1..=more {
                 match &self.lines[k][(from + i) % n[k]] {
                     Line::Smooth => {}
@@ -400,7 +424,7 @@ impl Table {
                 }
             }
         }
-        Some((sure, crossed))
+        Some((sure, crossed, room))
     }
 
     /// The same table for rows that run the other way: the new `x` is the old
