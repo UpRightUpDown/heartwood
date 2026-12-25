@@ -7,37 +7,51 @@ The benchmark is in [bench/web](../../bench/web), with [all results](../../bench
 ## How the numbers were taken
 
 - A virtual machine with 4 cores of an Intel Xeon and 16 GB of memory, with Linux and nothing else running. Its times differ from those of the laptop in [note 06](06-performance.md).
+- The comparison with other kernels was repeated on another virtual machine, a Xeon at 2.8 GHz that others share.
 - Node 22.24 with V8 12.4, which compiles WebAssembly as Chrome 124 did. The example page and the threads were also tried in Chromium. Firefox and Safari were not measured.
 - Rust 1.97, wasm-opt from Binaryen 134.
 - Native times are from the release build with one thread on the same machine.
 
 ## Against the other kernels
 
-Nine kernels ran 28 cases: booleans, plates with up to 1,024 holes, histories of 200 features, meshes, masses, and STEP files. A few of them, in milliseconds after warm-up:
+Eleven kernels ran 33 cases on 25 December 2026, on a slower and less quiet machine than the first run: booleans, plates with up to 1,024 holes, histories of 200 features, meshes, masses, STEP files, a section, and a free-form part. A twelfth, truck, failed on all cases that it has functions for. The review of the package asked for libcascade, Margo, the section and the free-form part. Heartwood ran at the start and at the end, the two runs differ by up to a factor of two, and the slower one counts here. A few cases, in milliseconds after warm-up:
 
-| Case | Heartwood | springrep | brepkit | OCCT 8 | Golf | solidcore | OCCT 7 | Manifold* |
+| Case | Heartwood | springrep | brepkit | Margo | OCCT 8, occt-wasm | OCCT 8, libcascade | Golf | Manifold* |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|
-| C1, one hole in a block | 0.053 | 0.91 | 2.01 | 3.30 | 4.08 | 3.66 | 21.7 | 2.50 |
-| C4, 100 holes in one call | 2.12 | 29.3 | 42.0 | 140 | 194 | 1180 | 974 | 347 |
-| C4, 1,024 holes in one call | 23.9 | 1508 | 454 | 1953 | 2862 | > 60 s | 12799 | 5848 |
-| C5, one more hole in that plate | 0.40 | 196 | 217 | 374 | 456 | > 60 s | 2108 | 495 |
-| C15, mesh of that plate | 11.0 | 809 | 483 | > 60 s | > 60 s | > 60 s | > 60 s | – |
-| C17, read it from STEP | 16.7 | 249 | 45.0 | 3304 | 481 | > 60 s | > 60 s | – |
-| C26, a stack of 27 cubes | 4.31 | 33.8 | 115 | 67.5 | 299 | 164 | 318 | 11.5 |
-| Mean of all cases, Heartwood = 1 | 1 | 27 | 43 | 88 | 122 | 119 | 445 | 40 |
-| Module and scripts, Brotli, MB | 0.98 | | 3.63 | 4.68 | 5.12 | 12.52 | 9.63 | 0.19 |
+| C1, one hole in a block | 0.14 | 1.07 | 4.02 | 7.05 | 5.71 | 4.59 | 6.30 | 5.22 |
+| C4, 100 holes in one call | 4.5 | 61 | 219 | > 60 s | 229 | 290 | 439 | 1016 |
+| C4, 1,024 holes in one call | 114 | 3636 | 798 | > 60 s | 3353 | 3769 | 5501 | 14926 |
+| C5, one more hole in that plate | 2.1 | 358 | 384 | > 60 s | 987 | 623 | 1034 | 841 |
+| C15, mesh of that plate | 29 | 2112 | 705 | > 60 s | > 60 s | > 60 s | > 60 s | – |
+| C17, read it from STEP, one file for all but springrep | 89 | 459 | 300 | 422 | 7456 | 7843 | 1241 | – |
+| C26, a stack of 27 cubes | 7.7 | 48 | 181 | 136 | 98 | 96 | 690 | 16 |
+| C21, section of a Menger sponge | 1.8 | 97 | **0.43** | – | 92 | 73 | – | – |
+| C27, read a free-form part | 13 | 203 | **3.8** | **12** | 61 | 62 | 186 | – |
+| C27, write that part again | 9.3 | | **1.4** | **4.9** | 19 | 22 | **1.7** | – |
+| Mean of all cases, Heartwood = 1 | 1 | 19 | 16 | 22 | 40 | 42 | 50 | 25 |
+| Module and scripts, Brotli, MB | 1.21 | | 3.63 | 0.13 | 4.68 | 8.26 | 5.12 | 0.19 |
 
 Manifold works on triangles. "> 60 s" means that the case with its repeats took longer than a minute. The means are geometric and leave out what one of the two cannot do or did not finish, so they flatter a kernel that gave up on the hard cases.
 
-**The goal of 50% in time is met against every kernel for exact solids, in every case.** The closest are brepkit reading STEP, 2.7 times slower, and Golf writing it, 5.4 times slower. In the first call, which includes compiling, the closest is brepkit reading STEP, 2.1 times slower. truck failed on all cases that it has functions for.
+**Others are ahead in three kinds of work.** The goal of 50% in time against every kernel for exact solids does not hold for these:
 
-**It is not met everywhere against kernels of triangles.** JSCAD, which is plain JavaScript, stacks 27 cubes in 1.3 ms and builds a wall of 36 bricks in 2.0 ms, where Heartwood takes 4.3 and 5.6 ms. On two blocks (C2 and C3) Manifold and JSCAD are as fast or a little faster. Their first calls for blocks are up to four times faster. With round parts both fall far behind, and their results are not exact.
+- **Reading a free-form part.** brepkit is 3.5 times faster. Margo, which is plain JavaScript, is as fast as Heartwood.
+- **Writing it again.** brepkit is 6 to 7 times faster, Golf 6 times and Margo twice. OCCT 8 takes 2.0 to 2.6 times as long as Heartwood.
+- **The section of the Menger sponge.** brepkit is 4 times faster.
 
-**Size:** the module is a quarter of the next exact kernel's. Manifold's is a fifth of ours, without exact surfaces and without STEP.
+In the other 28 cases every exact kernel takes more than twice as long after warm-up. The closest is brepkit reading the plate, with 3.4 times.
 
-**Memory:** the module starts with 1.3 MB, where OpenCASCADE takes 105 to 134 MB. In most cases it needs less than half of what others take. brepkit is the exception: it starts with 1.5 MB, and the mesh of the plate takes it 45 MB, as much as Heartwood. There the goal is not met.
+**In the first call the goal does not hold in general.** Most of that time goes into compiling, and Margo has no module to compile: it is as fast as Heartwood for two blocks (C2 and C3) and 1.4 to 2.1 times slower for a ball or a ring in a boolean. brepkit reads the plate 1.7 times slower, Golf writes it 1.9 times slower, and libcascade takes 1.9 times as long for C3. The free-form cases and the section are lost there as well.
 
-One result is marked as wrong: opencascade.js gives the volume of C7 with an error of 2.3e-6. OCCT 8 gets the same solid right, so this is most likely the integration of volumes with its default settings and not the solid.
+**Kernels of triangles are ahead for blocks.** JSCAD stacks 27 cubes in 1.7 ms and builds a wall of 36 bricks in 2.5 ms, where Heartwood takes 7.7 and 16 ms. On two blocks and on the wall Manifold is as fast or a little faster. With round parts both fall far behind, and their results are not exact.
+
+**Meshes:** with the same options brepkit makes 34,254 triangles for the ball, Margo 19,082, OpenCASCADE 9,000 and Heartwood 6,594. A part of each factor in time is that. The mesh of brepkit has a volume that is four times closer.
+
+**Size:** the module is a third of that of the next exact kernel in WebAssembly. It has grown from 0.98 to 1.21 MB since the first run, with the new functions and the reader for Parasolid files. Margo is far smaller, and so is Manifold.
+
+**Memory:** the module starts with 1.4 MB, where OpenCASCADE takes 105 to 134 MB. brepkit starts with as little.
+
+Two results are marked as wrong: opencascade.js and libcascade give the volume of C7 with an error of 2.3e-6. occt-wasm gets the same solid right, so this is most likely the integration of volumes with its default settings and not the solid.
 
 ## The same bits
 

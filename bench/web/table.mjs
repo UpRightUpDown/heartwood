@@ -68,7 +68,9 @@ writeFileSync(
 
 Made by \`table.mjs\` from \`results.json\`. Node ${machine.node} with V8 ${machine.v8}, on ${machine.cpu}. Times are milliseconds, and each is the median of the calls after the first one.
 
-"–" stands for something that the kernel or its package cannot do, "failed" for an error or a crash, and ✗ for a wrong volume. The kernels with a star work on triangles, with 128 segments to a circle, so they do a smaller job.
+The computer was a virtual one that shares its processor, and its speed changed during the hours of the run. Heartwood ran at the start and at the end, and its rows are the slower ones of the two, which differ by up to a factor of two. So a ratio below 2 or 3 says little.
+
+An empty cell was not measured. "–" stands for something that the kernel or its package cannot do, "failed" for an error or a crash, and ✗ for a wrong volume. The kernels with a star work on triangles, with 128 segments to a circle, so they do a smaller job.
 
 ## After warm-up
 
