@@ -411,26 +411,41 @@ fn a_seam_does_not_cut_through_the_side_of_a_hole() {
         let d = radial(half - by) * f64::cos(tilt) + Vec3::Z * tilt.sin();
         let tool = cylinder(&Place::from_z(d * 2.8 + Vec3::Z * 2.0, d), r, 9.0);
         let b = subtract(&cylinder(&Place::WORLD, 4.0, 9.0), &tool).unwrap();
-        right(&format!("{by}"), &b, 1, 0);
-        let t = text("rod", &b);
-        // The seam of the rod starts at z = 0. It passes outside of the hole.
-        let mut n = 0;
-        for l in t.lines().filter(|l| l.contains("=LINE('',")) {
-            let id = l.split(',').nth(1).unwrap();
-            let p = t.lines().find(|l| l.starts_with(&format!("{id}="))).unwrap();
-            let p = p.split_once(",(").unwrap().1.trim_end_matches("));");
-            let p: Vec<f64> = p.split(',').map(|x| x.parse().unwrap()).collect();
-            if p[2] != 0.0 {
-                continue;
+        for (form, b) in [("rod", b.clone()), ("free-form rod", to_nurbs(&b).unwrap())] {
+            let name = format!("{form} {by} {tilt}");
+            right(&name, &b, 1, 0);
+            let t = text(&name, &b);
+            // The seam of the rod starts at z = 0. Every other edge from there to a higher
+            // place would be on the hole, which does not reach down so far.
+            let place = |id: &str| {
+                let l = t.lines().find(|l| l.starts_with(&format!("{id}="))).unwrap();
+                let l = l.split_once('(').unwrap().1;
+                l.trim_end_matches(");").split(',').skip(1).map(str::to_string).collect()
+            };
+            let corner = |id: &str| -> Vec3 {
+                let v: Vec<String> = place(id);
+                let p: Vec<String> = place(&v[0]);
+                let p = p.iter().map(|x| x.trim_matches(['(', ')']).parse().unwrap());
+                let p: Vec<f64> = p.collect();
+                vec3(p[0], p[1], p[2])
+            };
+            let mut n = 0;
+            for l in t.lines().filter(|l| l.contains("=EDGE_CURVE('',")) {
+                let v: Vec<&str> = l.split(',').skip(1).take(2).collect();
+                let (p, q) = (corner(v[0]), corner(v[1]));
+                if (p.z == 0.0) == (q.z == 0.0) {
+                    continue;
+                }
+                n += 1;
+                // How far the line passes the axis of the hole, if on the same side of the
+                // rod. It is not so close that others see the two as one.
+                let (p, mid) = (vec3(p.x, p.y, 0.0), radial(half - by));
+                let side = (p - mid * p.dot(mid)).norm();
+                let far = p.dot(mid) < 0.0;
+                assert!(far || side > r + 5e-6, "{name}: a seam {side} beside the hole");
             }
-            n += 1;
-            // How far the line passes the axis of the hole.
-            let side = (vec3(p[0], p[1], 0.0)
-                - radial(half - by) * vec3(p[0], p[1], 0.0).dot(radial(half - by)))
-            .norm();
-            assert!(side > r - 1e-9, "{by}: a seam {side} beside the hole");
+            assert_eq!(n, 1, "{name}");
         }
-        assert_eq!(n, 1);
     }
 }
 
@@ -621,5 +636,41 @@ fn a_free_form_ball_far_away_gets_its_seam() {
         let turn = Transform::rotate(Vec3::ZERO, vec3(1.0, 2.0, 0.5), 0.1 * i as f64);
         let b = b.transformed(&Transform::translate(Vec3::X * 1e4).after(&turn));
         right(&format!("{i}"), &b, 1, 0);
+    }
+}
+
+/// Holes in a ring that together leave neither a straight line round its tube free nor one
+/// round its axis. OpenCASCADE called such a file invalid, since the ring was written
+/// without a seam. The seams go from hole to hole, and the ring stays one face. The same
+/// ring is also a hollow in a block, where its face is on the other side, and a free-form
+/// face.
+#[test]
+fn a_ring_full_of_holes_gets_its_seams() {
+    let mut rng = Rng(40);
+    let w = Place::WORLD;
+    let block = block_between(vec3(-15.0, -15.0, -5.0), vec3(15.0, 15.0, 5.0));
+    // Each row leaves gaps, and the next ones cover them.
+    for (count, step, r) in [(40, 7, 1.3), (50, 9, 1.1)] {
+        let tools: Vec<Body> = (0..count)
+            .map(|k| {
+                let (u, v) = (
+                    2.0 * PI * k as f64 / count as f64,
+                    2.0 * PI * (k * step % count) as f64 / count as f64,
+                );
+                let d = radial(u) * v.cos() + Vec3::Z * v.sin();
+                cylinder(&Place::from_z(radial(u) * 10.0 + d * 2.5, d), r, 2.0)
+            })
+            .collect();
+        let ring = subtract_all(&torus(&w, 10.0, 3.0), &tools).unwrap();
+        let hollow = subtract(&block, &ring).unwrap();
+        for (name, b, shells) in [("ring", ring, 1), ("hollow", hollow, 2)] {
+            for i in 0..2 {
+                let pose = if i == 0 { Transform::IDENTITY } else { rng.pose() };
+                let b = b.transformed(&pose);
+                let name = format!("{name} with {count} holes, {i}");
+                right(&name, &b, shells, 1);
+                right(&format!("{name}, free-form"), &to_nurbs(&b).unwrap(), shells, 1);
+            }
+        }
     }
 }

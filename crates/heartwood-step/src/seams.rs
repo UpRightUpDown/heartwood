@@ -11,7 +11,7 @@
 
 use crate::trail::{Outline, Sheet, Track, get, set};
 use heartwood::Body;
-use heartwood::geom::nurbs::NurbsSurface;
+use heartwood::geom::nurbs::{NurbsCurve, NurbsSurface};
 use heartwood::geom::{Curve, Free, Surface};
 use heartwood::math::poly::{Params, Zeros, find_root, zeros};
 use heartwood::math::{Frame, Point, Vec2, Vec3, angle_diff, atan2, sin_cos, unwrap_near};
@@ -30,6 +30,9 @@ const ON: f64 = 1e-7;
 /// systems compare the two with a tolerance of 1e-7, and an edge without a formula is off
 /// by the tolerance of the file.
 const CLEAR: f64 = 1e-5;
+
+/// Parameters of a closed free-form surface that are closer than this are the same.
+const ZERO: f64 = 1e-9;
 
 /// A vertex of the exported body: an old one or an extra one.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -62,6 +65,9 @@ pub enum Shown {
 pub struct FaceCut {
     pub surface: Shown,
     pub cuts: Vec<Cut>,
+    /// How many of the cuts, counted from the first, go round the axis of a whole torus.
+    /// The others go round its tube. Zero for all other faces.
+    pub round: usize,
 }
 
 /// A vertex that only the file has.
@@ -272,6 +278,7 @@ impl Plan {
                 a,
                 b: c,
             }],
+            round: 0,
         })
     }
 
@@ -372,6 +379,7 @@ impl Plan {
         FaceCut {
             surface: Shown::Turned(turned(s, e)),
             cuts,
+            round: 0,
         }
     }
 
@@ -508,45 +516,69 @@ impl Plan {
                 Ok(Some(FaceCut {
                     surface: Shown::Turned(turned(s, seam.ok_or(())?)),
                     cuts,
+                    round: 0,
                 }))
             }
             [] => {
                 if (0..f.loops.len()).any(|i| encloses(b, f, i, &around, &tube)) {
                     return Ok(None);
                 }
-                // The whole torus, perhaps with holes: two closed seams.
-                let free = |line: &dyn Fn(f64) -> Line| {
-                    (0..48)
-                        .map(|k| k as f64 * 2.399963)
-                        .find(|&a| self.stops(b, f, s, line(a)).is_some_and(|s| s.is_empty()))
+                // The whole torus, perhaps with holes.
+                let trace = |l: &heartwood::topo::Loop| {
+                    let mut all: Vec<Vec2> = Vec::new();
+                    for x in l.iter() {
+                        walk(&b.edge(x.edge).geom, x.fwd, |p, q| {
+                            let from = *all.last().unwrap_or(&Vec2::new(around(p), tube(p)));
+                            let du = angle_diff(around(q), around(p));
+                            all.push(from + Vec2::new(du, angle_diff(tube(q), tube(p))));
+                        });
+                    }
+                    all
                 };
-                let u = free(&Line::Meridian).ok_or(())?;
-                let v = free(&Line::Parallel).ok_or(())?;
+                let traces: Vec<Vec<Vec2>> = f.loops.iter().map(trace).collect();
+                let stops = |d: usize, a: f64| {
+                    self.stops(b, f, s, if d == 0 { Line::Meridian(a) } else { Line::Parallel(a) })
+                };
+                let place = |p: Vec2| s.eval(p);
+                let open = Open::new(&traces, &stops, &place, &|p| b.chart(id).contains(s.eval(p)));
+                let Open { at: [u, v], pieces: [tubes, rings] } = open.ok_or(())?;
                 let e = radial(u);
-                let c = self.corner(b, Place::Pole, s.eval(heartwood::math::Vec2::new(u, v)));
-                let cuts = vec![
-                    Cut {
-                        curve: ring_at(v, e),
-                        t0: 0.0,
-                        t1: TAU,
-                        a: c,
-                        b: c,
-                    },
-                    Cut {
-                        curve: tube_at(e),
-                        t0: v,
-                        t1: v + TAU,
-                        a: c,
-                        b: c,
-                    },
-                ];
+                let cross = &mut None;
+                let rings = self.cuts(b, rings, cross, |from, gap| {
+                    let from = (from - u).rem_euclid(TAU);
+                    Ok((ring_at(v, e), from, from + gap))
+                })?;
+                let tube = |from, gap| Ok((tube_at(e), from, from + gap));
+                let tubes = self.cuts(b, tubes, cross, tube)?;
                 Ok(Some(FaceCut {
                     surface: Shown::Turned(turned(s, e)),
-                    cuts,
+                    round: rings.len(),
+                    cuts: [rings, tubes].concat(),
                 }))
             }
             _ => Err(()),
         }
+    }
+
+    /// Makes cuts of the pieces of a line round a torus. `curve` gives the curve with its
+    /// range for a start and a length, and `cross` is the vertex where two lines cross.
+    fn cuts(
+        &mut self,
+        b: &Body,
+        pieces: Vec<(Stop, Stop)>,
+        cross: &mut Option<Corner>,
+        curve: impl Fn(f64, f64) -> Result<(Curve, f64, f64), ()>,
+    ) -> Result<Vec<Cut>, ()> {
+        let mut corner = |s: &Stop| match s.at {
+            Place::Pole => *cross.get_or_insert_with(|| self.corner(b, Place::Pole, s.p)),
+            at => self.corner(b, at, s.p),
+        };
+        let cut = |(p, q): (Stop, Stop)| {
+            let gap = if p.at == q.at { TAU } else { (q.s - p.s).rem_euclid(TAU) };
+            let (curve, t0, t1) = curve(p.s, gap)?;
+            Ok(Cut { curve, t0, t1, a: corner(&p), b: corner(&q) })
+        };
+        pieces.into_iter().map(cut).collect()
     }
 
     /// A face on a free-form surface.
@@ -589,10 +621,10 @@ impl Plan {
                 if hi > r.1 + tiny { all.1 } else { r.1 },
             )
         });
-        let (cuts, seam) = if s.closed_u() {
+        let (cuts, round, seam) = if s.closed_u() {
             self.free_cuts(&face)?
         } else {
-            (Vec::new(), [0.0; 2])
+            (Vec::new(), 0, [0.0; 2])
         };
         let range = [0, 1].map(|d| {
             let t = face.sheet.period[d];
@@ -620,12 +652,13 @@ impl Plan {
         Ok(FaceCut {
             surface: Shown::Patch(patch),
             cuts,
+            round,
         })
     }
 
-    /// The cuts of a face on a closed free-form surface, and where its
-    /// parameters are to start.
-    fn free_cuts(&mut self, x: &OnFree) -> Result<(Vec<Cut>, [f64; 2]), ()> {
+    /// The cuts of a face on a closed free-form surface, how many of them go round the
+    /// axis of a whole torus, and where its parameters are to start.
+    fn free_cuts(&mut self, x: &OnFree) -> Result<(Vec<Cut>, usize, [f64; 2]), ()> {
         let sheet = &x.sheet;
         let n = x.laps.len();
         let turns: Vec<[i32; 2]> = x.laps.iter().map(|l| sheet.turns(l)).collect();
@@ -697,7 +730,7 @@ impl Plan {
                 if cyclic {
                     seam[1 - d] = x.clear(1 - d, covered).ok_or(())?;
                 }
-                Ok((cuts, seam))
+                Ok((cuts, 0, seam))
             }
             [] => {
                 let holes_only = (0..n).all(|i| !x.encloses(i));
@@ -708,36 +741,30 @@ impl Plan {
                     } else {
                         0.0
                     };
-                    return Ok((Vec::new(), [u, v]));
+                    return Ok((Vec::new(), 0, [u, v]));
                 }
-                // All of a surface that is closed both ways, perhaps with holes:
-                // two closed seams.
-                let free = |d: usize| {
-                    (0..64)
-                        .map(|k| (k as f64 * 2.399963).rem_euclid(TAU))
-                        .find(|&a| {
-                            let stops = self.free_stops(x, d, a);
-                            stops.is_some_and(|s| s.is_empty())
-                        })
+                // All of a surface that is closed both ways, perhaps with holes.
+                let trace = |l: &Vec<Track>| l.iter().flat_map(|t| &t.at).map(|x| x.1).collect();
+                let traces: Vec<Vec<Vec2>> = x.laps.iter().map(trace).collect();
+                let open = Open::new(
+                    &traces,
+                    &|d, a| self.free_stops(x, d, a.rem_euclid(TAU)),
+                    &|p| sheet.s.eval(p.x, p.y),
+                    &|p| x.outline.contains(sheet, p),
+                );
+                let Open { at, pieces: [tubes, rings] } = open.ok_or(())?;
+                let [u, v] = at.map(|a| a.rem_euclid(TAU));
+                let part = |c: NurbsCurve| {
+                    move |from: f64, gap: f64| {
+                        let from = from.rem_euclid(TAU);
+                        let part = c.trimmed(from, from + gap).map_err(|_| ())?;
+                        Ok((Curve::Nurbs(Arc::new(part)), from, from + gap))
+                    }
                 };
-                let (u, v) = if n == 0 {
-                    (0.0, 0.0)
-                } else {
-                    (free(0).ok_or(())?, free(1).ok_or(())?)
-                };
-                let c = self.corner(x.b, Place::Pole, sheet.s.eval(u, v));
-                let cut = |c: heartwood::geom::nurbs::NurbsCurve, from: f64, at: Corner| {
-                    let curve = c.trimmed(from, from + TAU).map_err(|_| ())?;
-                    Ok(Cut {
-                        curve: Curve::Nurbs(Arc::new(curve)),
-                        t0: from,
-                        t1: from + TAU,
-                        a: at,
-                        b: at,
-                    })
-                };
-                let cuts = vec![cut(sheet.s.iso_v(v), u, c)?, cut(sheet.s.iso_u(u), v, c)?];
-                Ok((cuts, [u, v]))
+                let cross = &mut None;
+                let rings = self.cuts(x.b, rings, cross, part(sheet.s.iso_v(v)))?;
+                let tubes = self.cuts(x.b, tubes, cross, part(sheet.s.iso_u(u)))?;
+                Ok(([&rings[..], &tubes[..]].concat(), rings.len(), [u, v]))
             }
             _ => Err(()),
         }
@@ -774,7 +801,6 @@ impl Plan {
     /// `None` when it only touches it, or runs along an edge.
     fn free_stops(&self, x: &OnFree, d: usize, a: f64) -> Option<Vec<Stop>> {
         let sheet = &x.sheet;
-        const ZERO: f64 = 1e-9;
         let mut out: Vec<Stop> = Vec::new();
         for (group, lap) in x.laps.iter().enumerate() {
             let fins = &x.f.loops[group];
@@ -790,6 +816,9 @@ impl Plan {
             }
             let first = all.iter().position(|x| x.0.abs() >= ZERO)?;
             all.rotate_left(first);
+            if self.turns_close(x, group, d, a, &all) {
+                return None;
+            }
             all.push(all[0]);
             let mut last = 0;
             for i in 1..all.len() {
@@ -843,6 +872,56 @@ impl Plan {
             }
         }
         Some(out)
+    }
+
+    /// Whether a loop comes too close to a line and turns back. `all` has the distances
+    /// along the loop as in [`Plan::free_stops`]. Where one is smaller than those around it,
+    /// the loop turns somewhere near it.
+    fn turns_close(
+        &self,
+        x: &OnFree,
+        group: usize,
+        d: usize,
+        a: f64,
+        all: &[(f64, usize, usize)],
+    ) -> bool {
+        let (sheet, n) = (&x.sheet, all.len());
+        let clear = self.clear.max(ON);
+        (0..n).any(|i| {
+            let (y, k, m) = all[i];
+            // Where two edges meet, the same place is there twice.
+            let grows = |step: usize| {
+                let mut on = (1..n).map(|j| all[(i + j * step) % n].0);
+                let z = on.find(|z| (z - y).abs() >= ZERO);
+                z.is_some_and(|z| z * y > 0.0 && z.abs() > y.abs())
+            };
+            if !grows(1) || !grows(n - 1) {
+                return false;
+            }
+            if sheet.long(d, y.abs()) < clear {
+                return true;
+            }
+            let c = &x.b.edge(x.f.loops[group][k].edge).geom.curve;
+            let places = &x.laps[group][k].at;
+            let (t, uv) = places[m];
+            let off = |t: f64| {
+                let (at, _) = sheet.foot(c.eval(t), Some(uv));
+                sheet.long(d, sheet.step(d, get(at, d), a) * y.signum())
+            };
+            // Between two places an edge does not bend farther than they are apart.
+            let next = [m.wrapping_sub(1), m + 1];
+            next.iter().filter_map(|&j| places.get(j)).any(|&(end, _)| {
+                if off(t) > c.eval(t).dist(c.eval(end)) {
+                    return false;
+                }
+                let (mut lo, mut hi) = (t, end);
+                for _ in 0..40 {
+                    let (p, q) = (lo + (hi - lo) / 3.0, hi - (hi - lo) / 3.0);
+                    if off(p) < off(q) { hi = q } else { lo = p }
+                }
+                off(lo) < clear
+            })
+        })
     }
 
     /// Angles at which to try a cut, the most promising ones first.
@@ -1137,6 +1216,180 @@ impl OnFree<'_> {
         let area: f64 = places.windows(2).map(|w| (w[0] - o).cross(w[1] - o)).sum();
         (area > 0.0) == self.f.sense
     }
+}
+
+/// How a whole torus is cut open: along one line round its tube and one round its axis. A
+/// line that meets holes ends at a hole and goes on behind it. Only the pieces that are
+/// needed to get round are cuts, since any more would cut the face in two.
+struct Open {
+    /// The angle of the line round the tube, and that of the other one.
+    at: [f64; 2],
+    /// The pieces of the two lines, in the direction of rising angles. The place where the
+    /// lines cross is a [`Place::Pole`].
+    pieces: [Vec<(Stop, Stop)>; 2],
+}
+
+impl Open {
+    /// Looks for two lines. `loops` has places all along each hole that go on from each
+    /// other without a jump. `stops` finds where the line on which coordinate `d` is `a`
+    /// meets the holes.
+    fn new(
+        loops: &[Vec<Vec2>],
+        stops: &dyn Fn(usize, f64) -> Option<Vec<Stop>>,
+        eval: &dyn Fn(Vec2) -> Point,
+        inside: &dyn Fn(Vec2) -> bool,
+    ) -> Option<Open> {
+        // The first line that meets nothing, or else all that are clear about what they meet.
+        let lines = |d: usize| {
+            let mut all = Vec::new();
+            for a in (0..48).map(|k| angle_diff(k as f64 * 2.399963, 0.0)) {
+                let Some(mut s) = stops(d, a) else { continue };
+                if s.is_empty() {
+                    return vec![(a, s)];
+                }
+                s.sort_by(|a, b| a.s.total_cmp(&b.s));
+                all.push((a, s));
+            }
+            all
+        };
+        let [tubes, rings] = [lines(0), lines(1)];
+        let pairs = tubes.iter().flat_map(|t| rings.iter().map(move |r| (t, r)));
+        pairs.take(200).find_map(|(t, r)| Open::along(loops, t, r, eval, inside))
+    }
+
+    fn along(
+        loops: &[Vec<Vec2>],
+        (u, tube): &(f64, Vec<Stop>),
+        (v, ring): &(f64, Vec<Stop>),
+        eval: &dyn Fn(Vec2) -> Point,
+        inside: &dyn Fn(Vec2) -> bool,
+    ) -> Option<Open> {
+        let at = [*u, *v];
+        let place = |d: usize, s: f64| if d == 0 { Vec2::new(*u, s) } else { Vec2::new(s, *v) };
+        // The place where a hole meets a line, in the turn in which the hole goes on there.
+        let lift = |d: usize, s: &Stop| -> Option<Vec2> {
+            let p = place(d, s.s);
+            let way = |q: &Vec2| Vec2::new(angle_diff(p.x, q.x), angle_diff(p.y, q.y));
+            let near = |x: &&Vec2, y: &&Vec2| way(x).norm().total_cmp(&way(y).norm());
+            loops[s.group].iter().min_by(near).map(|q| *q + way(q))
+        };
+        let turns = |x: f64| (x / TAU).round() as i32;
+        let middle = |d: usize, x: &Stop, y: &Stop| {
+            let gap = if x.at == y.at { TAU } else { (y.s - x.s).rem_euclid(TAU) };
+            place(d, x.s + 0.5 * gap)
+        };
+        let good = |d: usize, s: &[Stop]| -> Vec<bool> {
+            (0..s.len()).map(|i| inside(middle(d, &s[i], &s[(i + 1) % s.len()]))).collect()
+        };
+        let cross = eval(Vec2::new(*u, *v));
+        let cross = |s: f64| Stop { s, p: cross, group: loops.len(), at: Place::Pole };
+
+        // Round the tube first.
+        let mut first: Vec<(Stop, Stop)> = Vec::new();
+        // The holes on it, and how many turns round the axis they are away from it.
+        let mut held: Vec<(usize, i32)> = vec![(loops.len(), 0)];
+        let mut crossed = tube.is_empty();
+        if tube.is_empty() {
+            first.push((cross(*v), cross(*v)));
+        } else {
+            let lifts: Option<Vec<Vec2>> = tube.iter().map(|s| lift(0, s)).collect();
+            let lifts = lifts?;
+            let nodes: Vec<(usize, i32)> =
+                tube.iter().zip(&lifts).map(|(s, l)| (s.group, turns(s.s - l.y))).collect();
+            for i in once_round(&nodes, &good(0, tube), None)? {
+                let j = (i + 1) % tube.len();
+                for k in [i, j] {
+                    let own = (tube[k].group, turns(lifts[k].x - u));
+                    match held.iter().find(|h| h.0 == own.0) {
+                        Some(h) if h.1 != own.1 => return None,
+                        Some(_) => {}
+                        None => held.push(own),
+                    }
+                }
+                let (x, y) = (tube[i], tube[j]);
+                let far = (v - x.s).rem_euclid(TAU);
+                if x.at != y.at && far > (y.s - x.s).rem_euclid(TAU) {
+                    first.push((x, y));
+                } else {
+                    crossed = true;
+                    let c = cross(x.s + far);
+                    first.extend([(x, c), (c, y)]);
+                }
+            }
+        }
+
+        // Then round the axis, from the first line back to it. All its holes count as one.
+        let mut ring = ring.clone();
+        if crossed {
+            ring.push(cross(*u));
+            ring.sort_by(|a, b| a.s.total_cmp(&b.s));
+        }
+        let node = |s: &Stop| -> Option<(usize, i32)> {
+            let away = held.iter().find(|h| h.0 == s.group);
+            let group = if away.is_some() { loops.len() } else { s.group };
+            let x = if s.group == loops.len() { *u } else { lift(1, s)?.x };
+            Some((group, turns(s.s - x) + away.map_or(0, |h| h.1)))
+        };
+        let nodes: Vec<(usize, i32)> = ring.iter().map(node).collect::<Option<_>>()?;
+        let second = once_round(&nodes, &good(1, &ring), Some(loops.len()))?;
+        let second: Vec<_> =
+            second.into_iter().map(|i| (ring[i], ring[(i + 1) % ring.len()])).collect();
+
+        // Holes and cuts are a net on the torus. What is left of the torus is in one piece,
+        // and flat, when there is one cut more than there are knots in the net.
+        let mut knots: Vec<usize> =
+            first.iter().chain(&second).flat_map(|(x, y)| [x.group, y.group]).collect();
+        knots.sort_unstable();
+        knots.dedup();
+        (first.len() + second.len() == knots.len() + 1)
+            .then_some(Open { at, pieces: [first, second] })
+    }
+}
+
+/// The shortest way once round a closed line. `stops` are the places on it where it meets
+/// something, each with the number of the thing and the turn in which that is there. `good`
+/// says whether the line is free from each stop to the next one, and the things themselves
+/// can be passed. The way starts at the thing `from`, or anywhere. Returns the stops at which
+/// the free stretches of the way start.
+fn once_round(
+    stops: &[(usize, i32)],
+    good: &[bool],
+    from: Option<usize>,
+) -> Option<Vec<usize>> {
+    let mut starts: Vec<usize> = stops.iter().map(|s| s.0).collect();
+    starts.sort_unstable();
+    starts.dedup();
+    starts.retain(|&s| from.is_none_or(|f| f == s));
+    let ways = starts.into_iter().filter_map(|start| {
+        // A thing in a turn, the stretch that led there, and the entry before it.
+        let mut came: Vec<((usize, i32), usize, usize)> = vec![((start, 0), 0, 0)];
+        let mut i = 0;
+        while i < came.len() {
+            let (thing, turn) = came[i].0;
+            if (thing, turn) == (start, 1) {
+                let mut way = Vec::new();
+                while i > 0 {
+                    way.push(came[i].1);
+                    i = came[i].2;
+                }
+                return Some(way);
+            }
+            for k in (0..stops.len()).filter(|&k| good[k]) {
+                let last = k + 1 == stops.len();
+                let (a, b) = (stops[k], stops[(k + 1) % stops.len()]);
+                let step = b.1 - a.1 + last as i32;
+                for (x, y, step) in [(a.0, b.0, step), (b.0, a.0, -step)] {
+                    let next = (y, turn + step);
+                    if x == thing && next.1.abs() < 3 && !came.iter().any(|c| c.0 == next) {
+                        came.push((next, k, i));
+                    }
+                }
+            }
+            i += 1;
+        }
+        None
+    });
+    ways.min_by_key(Vec::len)
 }
 
 /// Pieces of a line that join `from` to `to` through the inside of the face,
