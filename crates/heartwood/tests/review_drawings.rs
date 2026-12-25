@@ -649,3 +649,353 @@ fn random_bodies_against_formulas() {
     println!("{drawn} drawn, {refused} refused, {} wrong", wrong.len());
     assert!(wrong.is_empty(), "{wrong:?}");
 }
+
+// ------------------------------------------------------------------------- the findings
+
+fn at(x: f64, y: f64, z: f64) -> Frame {
+    Frame::WORLD.at(vec3(x, y, z))
+}
+
+fn drawn(b: Body, view: &View) -> Drawing {
+    draw(&[b.into()], view, &Options::default()).unwrap()
+}
+
+/// Draws bodies that are given as formulas and asks the judge.
+fn good(solids: &[Solid], view: View) {
+    let b: Vec<Placed> = solids.iter().map(|s| s.body().unwrap().into()).collect();
+    let d = draw(&b, &view, &Options::default()).unwrap();
+    let judge = Judge::new(solids, &b, &Transform::IDENTITY, &d);
+    let bad = judge.faults(&mut Rng::new(1), 400);
+    assert!(bad.is_empty(), "{} faults, {}", bad.len(), bad[0]);
+}
+
+/// A ball above the rim of a round disc, seen from above. The ball hides the points of the
+/// rim that are closer than its radius to its middle, and nothing else.
+///
+/// `Arc::off` divides by a slope that is zero in the middle of a circle. The rim passes the
+/// middle of the ball, so the distance there is 1e15 and more, and `find_root` stops at once
+/// at the wrong end. And in `general` a crossing where a circle starts is lost, because the
+/// distance at 0 and at 2π differ in the last digit.
+#[test]
+#[ignore = "the rim of a disc is hidden or visible in the wrong places, or the drawing is refused"]
+fn a_ball_hides_a_part_of_the_rim_below_it() {
+    let far = 2.5f64;
+    let mut wrong = vec![];
+    for (x, y) in [(far, 0.0), (0.0, far), (-far, 0.0), (0.0, -far)] {
+        let disc = cylinder(&Frame::WORLD, far, 1.0);
+        let ball = sphere(&at(x, y, 3.0), 1.0);
+        let all = [disc.into(), ball.into()];
+        match draw(&all, &View::TOP, &Options { smooth: false, ..Options::default() }) {
+            Err(e) => wrong.push(format!("ball at {x}, {y}: {e}")),
+            Ok(d) => {
+                let seen = d.lines.iter().filter(|l| l.visible && l.body == 0);
+                let angle: f64 = seen.map(|l| (l.t1 - l.t0).abs()).sum();
+                let want = std::f64::consts::TAU - 4.0 * (0.5f64 / far).asin();
+                if (angle - want).abs() > 1e-6 {
+                    wrong.push(format!("ball at {x}, {y}: {angle} visible instead of {want}"));
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// The same fault with an ellipse, in the view that is the default everywhere.
+#[test]
+#[ignore = "half of the rim of a cone is drawn hidden although nothing is in front of it"]
+fn a_ball_over_the_base_of_a_cone() {
+    let down = Frame { o: vec3(1.0, 1.0, -2.0), x: Vec3::X, y: -Vec3::Y, z: -Vec3::Z };
+    good(&[Cone(down, 2.5, 0.0, 1.5), Ball(at(1.5, 0.0, 0.5), 1.0)], View::ISO);
+}
+
+/// The upper half of a ring is inside a block. Its outline goes into the block exactly where
+/// one piece of it ends and the next begins. `pierce` throws away what it finds at the ends
+/// of a piece, so the count of sheets is carried on into the block.
+#[test]
+#[ignore = "an outline inside a block is drawn visible"]
+fn a_ring_that_goes_into_a_block() {
+    let block = Block(at(-3.0, -3.0, 0.0), vec3(6.0, 6.0, 2.0));
+    good(&[Ring(Frame::WORLD, 3.5, 1.5), block], View::along(vec3(0.0, -1.0, 1.0)));
+}
+
+/// The part of a ring inside a ball, a little off the view from the front. `turns` in `arc.rs`
+/// follows a cubic that is off by 0.007 instead of the curve, finds that it has no turning
+/// point, and concludes that the curve has none. Two crossings are missed.
+#[test]
+#[ignore = "1.6 mm of the border of the picture are drawn hidden"]
+fn a_ring_inside_a_ball_from_nearly_the_front() {
+    let ring =
+        Ring(Frame { o: vec3(2.0, -0.5, 0.0), x: Vec3::Y, y: -Vec3::Z, z: -Vec3::X }, 2.0, 1.0);
+    let both = And(Box::new(Ball(at(1.0, 1.0, 0.5), 3.5)), Box::new(ring));
+    for tilt in [1e-7, 1e-6, 1e-5] {
+        good(&[both.clone()], View::along(vec3(-tilt, 1.0, -2.45 * tilt)));
+    }
+}
+
+/// `Look::turning` takes the height of an edge for monotone when the directions at both ends
+/// of a stretch agree. This edge bends to and fro in between, and both places where the face
+/// turns are missed.
+#[test]
+#[ignore = "an edge that is behind its own face is drawn visible"]
+fn an_edge_that_bends_to_and_fro() {
+    let bad = judge(82639, 400).unwrap().unwrap();
+    assert!(bad.is_empty(), "{} faults, {}", bad.len(), bad[0]);
+}
+
+/// A cone as a free-form surface, from the front: two circles from the side and two outlines.
+/// One outline lies on the line between two patches. `without_pole` in `contour.rs` takes the
+/// zeros there for a pole and divides them away.
+#[test]
+#[ignore = "one of the two outlines is missing, without an error"]
+fn a_free_form_cone_has_two_outlines() {
+    let b = cone(&Frame::WORLD, 11.55, 3.3, 8.91);
+    let free = heartwood::convert::to_nurbs(&b).unwrap();
+    let count = |b: &Body| {
+        let d = draw(
+            &[b.clone().into()],
+            &View::FRONT,
+            &Options { smooth: false, ..Options::default() },
+        );
+        d.unwrap().lines.len()
+    };
+    assert_eq!((count(&b), count(&free)), (4, 4));
+}
+
+/// Three blocks of one outline, each 0.8 millionths of a millimetre higher than the one before.
+/// The first line gives way to the second because it is "level" with an earlier one, the second
+/// one to the third, and the third to the first. "Level within ten tolerances" is no order.
+#[test]
+#[ignore = "the drawing is empty"]
+fn three_blocks_that_are_nearly_equal() {
+    let all =
+        [0.0, 0.8e-6, 1.6e-6].map(|h| Placed::from(block(&Frame::WORLD, vec3(3.0, 4.0, 5.0 + h))));
+    let d = draw(&all, &View::TOP, &Options::default()).unwrap();
+    assert_eq!(d.lines.iter().filter(|l| l.visible).count(), 4);
+}
+
+/// One of the two wrong drawings that the note knows. The outline of the ring only touches the
+/// end face of the rod. `Look::new` tilts the ring by the real angle of 1e-9 and not by `TILT`,
+/// but the circles that are drawn belong to the angle zero.
+#[test]
+#[ignore = "an outline goes 2e-6 mm past the edge, which is twenty tolerances"]
+fn an_outline_that_touches_an_edge() {
+    let rod = Frame { o: vec3(1.0, 2.0, -1.0), x: Vec3::Z, y: -Vec3::X, z: -Vec3::Y };
+    let ring = Frame { o: vec3(-2.0, -3.0, 0.0), x: -Vec3::Z, y: -Vec3::Y, z: -Vec3::X };
+    let b = union(&cylinder(&rod, 2.0, 6.0), &torus(&ring, 5.0, 2.0)).unwrap();
+    let d =
+        drawn(b.clone(), &View::along(vec3(9.960724741630287e-10, 7.777393125477953e-10, -1.0)));
+    for l in &d.lines {
+        for i in 0..=100 {
+            let p = d.point(l, i as f64 / 100.0);
+            let off = heartwood::query::closest_point(&b, p).unwrap().dist;
+            assert!(off < 2e-7, "{:?} is {off:e} away from the body at {p:?}", l.from);
+        }
+    }
+}
+
+/// A piece of an edge that is 2e-7 mm long in the picture runs backwards by rounding. `shape`
+/// turns that into a whole circle.
+#[test]
+#[ignore = "a line of 2e-7 mm is drawn as a whole circle with a radius of 1.5 mm"]
+fn a_short_line_is_no_circle() {
+    let bad = judge(64440, 60).unwrap().unwrap();
+    assert!(bad.is_empty(), "{} faults, {}", bad.len(), bad[0]);
+}
+
+/// A direction of view that was rounded to single precision is off an axis by about 5e-8.
+/// Then the edges along the view are one to three tolerances long in the picture, and `see`
+/// finds no place on them at which it can count.
+#[test]
+#[ignore = "one in twelve plain blocks is refused"]
+fn a_block_from_nearly_the_front() {
+    let mut rng = Rng::new(3);
+    let mut refused = 0;
+    for _ in 0..2000 {
+        let mut u = |a: f64, b: f64| a + (b - a) * rng.unit();
+        let b = block(&Frame::WORLD, vec3(u(1.0, 5.0), u(1.0, 5.0), u(1.0, 5.0)));
+        let v = View::along(vec3(u(-6e-8, 6e-8), 1.0, u(-6e-8, 6e-8)));
+        refused += draw(&[b.into()], &v, &Options::default()).is_err() as usize;
+    }
+    assert_eq!(refused, 0);
+}
+
+/// A free-form ball whose poles are in the outline.
+#[test]
+#[ignore = "refused in every view square to its axis when the radius is about 50 mm or more"]
+fn a_free_form_ball_from_the_front() {
+    let b = heartwood::convert::to_nurbs(&sphere(&Frame::WORLD, 95.92)).unwrap();
+    for v in [View::FRONT, View::RIGHT, View::along(vec3(1.0, 1.0, 0.0))] {
+        let d = draw(&[b.clone().into()], &v, &Options { smooth: false, ..Options::default() });
+        assert_eq!(d.unwrap().lines.len(), 1);
+    }
+}
+
+/// The header promises that chains of points and files are within the tolerance of the curve.
+/// `Shape::outline` allows 64 points for each span of a spline.
+#[test]
+#[ignore = "with a tolerance of 0.01 the chain is off by 0.05 for a part of 5 m"]
+fn chains_of_points_keep_the_tolerance() {
+    let r = 1000.0;
+    let a = cylinder(&at(0.0, 0.0, -2.0 * r), r, 4.0 * r);
+    let b = cylinder(&Frame::from_zx(vec3(-2.0 * r, 0.0, 0.0), Vec3::X, Vec3::Y), 0.7 * r, 4.0 * r);
+    let b = heartwood::convert::to_nurbs(&union(&a, &b).unwrap()).unwrap();
+    let d = drawn(b, &View::along(vec3(-1.0, 1.3, -0.7)));
+    let mut worst = 0.0f64;
+    for l in &d.lines {
+        let mut chain = vec![];
+        l.shape.outline(0.01, &mut |p| chain.push(p));
+        for i in 0..=2000 {
+            let q = d.project(d.point(l, i as f64 / 2000.0));
+            let off = chain.windows(2).map(|w| {
+                let e = w[1] - w[0];
+                let k = ((q - w[0]).dot(e) / e.dot(e).max(1e-300)).clamp(0.0, 1.0);
+                (w[0] + e * k - q).norm()
+            });
+            worst = worst.max(off.fold(f64::MAX, f64::min));
+        }
+    }
+    assert!(worst < 0.011, "{worst}");
+}
+
+/// Below the view from the front belongs the view from below with `x` still to the right, or
+/// the parts of the drawing do not line up. Python has it so.
+#[test]
+#[ignore = "x runs to the left in the view from below, and Python and Rust differ"]
+fn the_view_from_below_lines_up_with_the_front() {
+    let [front, below] = [View::FRONT, View::BOTTOM].map(|v| v.frame().unwrap());
+    assert!((front.x - below.x).norm() < 1e-12);
+}
+
+/// Dashes of 2.5 mm are longer than a part of 0.6 mm and invisible on one of 30 m. All layers
+/// have one colour, so hidden lines look like visible ones there.
+#[test]
+#[ignore = "the dashes of a DXF file do not follow the size of the picture"]
+fn dashes_of_a_dxf_file_follow_the_size() {
+    let file = |s: f64| {
+        let d = drawn(block(&Frame::WORLD, vec3(s, s, s)), &View::ISO);
+        let text = heartwood::view::dxf(&d, 1e-3 * s);
+        // The part of the file before the lines, which says how lines look.
+        text.split("ENTITIES").next().unwrap().to_string()
+    };
+    assert_ne!(file(0.5), file(3e4));
+}
+
+/// The level that takes the place of zero can add a whole line and not only move one. This
+/// stair has rounds below and above its wall, and the wall leans back by 1e-11, so every normal
+/// points a little to the viewer above. A true outline does not exist, and one of 7 mm is
+/// drawn. Nobody minds, because the wall is less than a tolerance wide in the picture. So this
+/// test passes, and says what theorem 3 has to say.
+#[test]
+fn the_level_draws_an_outline_where_there_is_none() {
+    use heartwood::sweep::{Profile, extrude};
+    let side = Frame { o: Vec3::ZERO, x: Vec3::X, y: Vec3::Z, z: -Vec3::Y };
+    let outlines = |lean: f64| {
+        let x = 4.0 - 6.0 * lean;
+        let mut d = Profile::on(side);
+        d.move_to((0.0, 0.0)).line_to((10.0, 0.0)).line_to((10.0, 1.0)).line_to((5.0, 1.0));
+        d.tangent_arc_to((4.0, 2.0)).line_to((x, 8.0)).tangent_arc_to((x - 1.0, 9.0));
+        d.line_to((0.0, 9.0)).close();
+        let b = extrude(&d.build().unwrap(), vec3(0.0, 7.0, 0.0)).unwrap();
+        let least =
+            b.faces().filter(|(_, f)| f.surface.is_plane()).map(|(_, f)| f.normal(Vec3::ZERO).z);
+        let least = least.filter(|z| *z > 1e-15).fold(1.0, f64::min);
+        let d = drawn(b, &View::TOP);
+        (least, d.lines.iter().filter(|l| l.kind == Kind::Outline).count())
+    };
+    let (lean, count) = outlines(1e-11);
+    assert!(lean > 0.5e-11 && lean < 2e-11 && count == 1);
+    assert_eq!(outlines(1e-8).1, 0);
+}
+
+// ------------------------------------------- faults of the kernel that spoil drawings
+
+/// A ring with a hole that touches the plane through its axis. In the column of that plane
+/// `Chart::side_by_gap` finds the hole at a distance of zero and takes it for one ahead, but
+/// the columns count it as passed. So half of a circle around the tube is "not in the face".
+#[test]
+#[ignore = "points of a ring are not on it, and edges behind it are drawn visible"]
+fn a_hole_that_touches_the_middle_plane_of_a_ring() {
+    let ring = subtract(&torus(&Frame::WORLD, 3.0, 2.0), &cylinder(&at(0.5, 3.0, -3.0), 0.5, 6.0))
+        .unwrap();
+    // On top of the ring, on its inner side.
+    let up = (4.0f64 - 1.3 * 1.3).sqrt();
+    let off = heartwood::query::closest_point(&ring, vec3(0.0, 1.7, up)).unwrap().dist;
+    let below = block(&at(0.0, 1.5, -10.0), vec3(0.3, 0.4, 1.0));
+    let d = draw(&[ring.into(), below.into()], &View::TOP, &Options::default()).unwrap();
+    let seen = d.lines.iter().filter(|l| l.body == 1 && l.visible).count();
+    assert!(off < 1e-9 && seen == 0, "{off} away, {seen} edges below are visible");
+}
+
+/// The same in one body, from the front.
+#[test]
+#[ignore = "the edges of a block behind a ring are drawn visible"]
+fn a_block_half_way_through_a_ring() {
+    let block = Block(at(-1.0, -1.5, 0.5), vec3(1.0, 3.5, 1.5));
+    good(&[Or(Box::new(Ring(Frame::WORLD, 2.0, 1.5)), Box::new(block))], View::FRONT);
+}
+
+/// A quarter of a ring. After some moves a piece of its boundary with a length of zero comes
+/// first, and `side_by_gap` decides from rounding. Then half of all points are on the wrong side.
+#[test]
+#[ignore = "after two of thirty moves half of the points beside the body are taken to be on it"]
+fn a_quarter_of_a_ring_after_a_move() {
+    let k = block(&at(-0.5, 0.5, -0.5), vec3(2.0, 2.0, 1.5));
+    let b = intersect(&k, &torus(&at(-1.5, -0.5, -0.5), 2.0, 1.0)).unwrap();
+    // On the ring, but far from the part that is left.
+    let (u, v) = (0.001f64, 2.2628f64);
+    let rho = 2.0 + v.cos();
+    let p = vec3(-1.5 + rho * u.cos(), -0.5 + rho * u.sin(), -0.5 + v.sin());
+    let mut rng = Rng::new(1);
+    let mut wrong = 0;
+    for k in 0..30 {
+        let mut u = |x: f64| x * (2.0 * rng.unit() - 1.0);
+        let turn = Transform::rotate(Vec3::ZERO, vec3(u(1.0), u(1.0), u(1.0)), u(3.0));
+        let far = [0.0, 10.0, 1e3, 1e5][k % 4];
+        let m = Transform::translate(vec3(u(far), u(far), u(far))).after(&turn);
+        let d = heartwood::query::closest_point(&b.transformed(&m), m.point(p)).unwrap().dist;
+        wrong += (d < 1.0) as usize;
+    }
+    assert_eq!(wrong, 0);
+}
+
+/// `chart::build` looks for turning points of an intersection curve only where the sign at two
+/// neighbouring guide points differs. A curve that bends to and fro between them has two.
+#[test]
+#[ignore = "one ray in 150 is wrong, and one view in ten is refused"]
+fn rays_through_a_ring_in_a_rod() {
+    let ring =
+        Ring(Frame { o: vec3(0.0, -0.5, 0.0), x: Vec3::Y, y: -Vec3::Z, z: -Vec3::X }, 2.5, 1.25);
+    let rod =
+        Rod(Frame { o: vec3(-1.0, 1.5, 1.0), x: Vec3::Z, y: -Vec3::X, z: -Vec3::Y }, 1.0, 5.25);
+    let s = And(Box::new(ring), Box::new(rod));
+    let b = s.body().unwrap();
+    let mut rng = Rng::new(4);
+    let mut wrong = 0;
+    for _ in 0..4000 {
+        let mut u = || 4.0 * (2.0 * rng.unit() - 1.0);
+        let o = vec3(u(), u(), u());
+        let d = (vec3(-1.0, -1.5, 1.0) + vec3(u(), u(), u()) * 0.3 - o).unit();
+        let want: usize =
+            s.spans(o, d).iter().map(|x| (x.0 > 0.0) as usize + (x.1 > 0.0) as usize).sum();
+        wrong += (heartwood::query::ray(&b, o, d).len() != want) as usize;
+    }
+    assert_eq!(wrong, 0);
+}
+
+/// Two rings, one moved by 1 along its plane. The cut has a volume of 42.78.
+#[test]
+#[ignore = "the volume is 142.7, and `check` accepts the body"]
+fn a_ring_less_a_ring() {
+    let a = Frame { o: vec3(0.0, -1.5, -1.0), x: Vec3::X, y: -Vec3::Y, z: -Vec3::Z };
+    let b = subtract(&torus(&a, 2.25, 1.5), &torus(&at(1.0, -1.5, -1.0), 2.25, 1.25)).unwrap();
+    let v = heartwood::mass::volume(&b);
+    assert!((v - 42.78).abs() < 0.05, "{v}");
+}
+
+#[test]
+#[ignore = "an intersection curve needs two points"]
+fn a_cone_less_a_ball_panics() {
+    let f = Frame { o: vec3(-1.0, -1.5, -2.0), x: Vec3::Y, y: Vec3::Z, z: Vec3::X };
+    let part = subtract(&cone(&f, 1.0, 0.0, 1.5), &sphere(&at(1.5, -0.5, -1.5), 1.5));
+    let _ = part.and_then(|p| intersect(&p, &cylinder(&at(-1.0, 1.5, -0.5), 2.0, 4.5)));
+}
