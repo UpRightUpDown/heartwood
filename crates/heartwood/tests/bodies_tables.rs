@@ -219,3 +219,51 @@ fn two_vertices_at_one_place_become_one() {
         }
     }
 }
+
+/// A clone of a face that gets other loops may not answer with the layout of the old ones.
+#[test]
+fn a_clone_of_a_face_forgets_its_layout() {
+    let (small, large) = (block(&W, Vec3::splat(1.0)), block(&W, Vec3::splat(4.0)));
+    let far = vec3(3.0, 3.0, 0.0);
+    assert!(!small.chart(FaceId(0)).contains(far));
+    let mut b = Body::new();
+    large.vertices().for_each(|v| _ = b.add_vertex(v.1.p));
+    large.edges().for_each(|e| _ = b.add_edge(e.1.geom.clone(), e.1.v));
+    for (id, f) in large.faces() {
+        let mut g = small.face(id).clone();
+        (g.surface, g.loops) = (f.surface.clone(), f.loops.clone());
+        b.add_face(g);
+    }
+    assert!(b.chart(FaceId(0)).contains(far));
+    assert_eq!(b.face_bbox(FaceId(0)).max, vec3(4.0, 4.0, 0.0));
+}
+
+/// Versions of a ball share the loops of their cuts, and a loop keeps its layout. The
+/// layout depends on the axis, which moves when a cut comes near a pole. The answers have
+/// to be those of a body that was put together anew.
+#[test]
+fn cuts_of_a_ball_in_any_order() {
+    let mut r = heartwood::audit::Rng::new(21);
+    let ways = [Vec3::X, Vec3::Z, -Vec3::Z, Vec3::Y, -Vec3::X, vec3(1.0, 1.0, 1.0)];
+    for first in 0..ways.len() {
+        let mut b = sphere(&W, 2.0);
+        for k in 0..ways.len() {
+            let z = ways[(first + k) % ways.len()].unit();
+            let f = Frame::from_z(z * 1.7, z);
+            // A square pin that goes 0.3 deep into the ball.
+            let pin = block(&f.at(f.o - (f.x + f.y) * 0.3), vec3(0.6, 0.6, 1.0));
+            b = heartwood::boolean::subtract(&b, &pin).unwrap();
+            check(&b, 1e-9).unwrap();
+            let new = Lists::of(&b.transformed(&Transform::IDENTITY)).body();
+            let (x, y) = (mass(&b), mass(&new));
+            assert!((x.volume - y.volume).abs() < 1e-12 && (x.area - y.area).abs() < 1e-12);
+            let id = new.faces().position(|f| matches!(f.1.surface, Surface::Sphere { .. }));
+            let id = FaceId(id.unwrap() as u32);
+            let old = b.faces().find(|f| matches!(f.1.surface, Surface::Sphere { .. })).unwrap().0;
+            for _ in 0..200 {
+                let p = vec3(r.unit() - 0.5, r.unit() - 0.5, r.unit() - 0.5).unit() * 2.0;
+                assert_eq!(b.chart(old).contains(p), new.chart(id).contains(p), "{p:?}");
+            }
+        }
+    }
+}
