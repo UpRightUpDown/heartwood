@@ -118,7 +118,6 @@ fn lowest_x(import: &Import, want: f64) -> f64 {
 /// Creo and CATIA list a solid a second time in the representation of a `SHAPE_ASPECT`,
 /// such as the face that a dimension belongs to. 18 of 332 public files do it.
 #[test]
-#[ignore = "a solid that a feature of its part lists as well is there twice, without a warning"]
 fn a_solid_listed_for_a_feature_of_its_part_is_there_once() {
     let t = text(&cube(1.0, 2.0, 3.0));
     let solid = numbers(&t, "MANIFOLD_SOLID_BREP")[0];
@@ -138,7 +137,6 @@ fn a_solid_listed_for_a_feature_of_its_part_is_there_once() {
 }
 
 #[test]
-#[ignore = "a solid in the second representation of a part stays at the origin, without a warning"]
 fn all_representations_of_a_part_go_where_the_part_goes() {
     let t = moved_pair();
     assert_eq!(lowest_x(&get(&t), 6.0), 100.0);
@@ -158,7 +156,6 @@ fn all_representations_of_a_part_go_where_the_part_goes() {
 }
 
 #[test]
-#[ignore = "a part that the assembly uses but never places stays at the origin, without a warning"]
 fn a_part_without_a_place_is_named() {
     let t = moved_pair();
     let use_ = numbers(&t, "CONTEXT_DEPENDENT_SHAPE_REPRESENTATION")[0];
