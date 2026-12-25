@@ -177,7 +177,6 @@ fn whiskers(s: &mut Sketch, count: usize) {
 }
 
 #[test]
-#[ignore = "twelve ends near a line are refused, and the error names a line far away"]
 fn every_end_near_a_line_may_need_a_round() {
     let mut s = Sketch::on(W);
     let other = s.line((0.0, -50.0), (1.0, -50.0));
@@ -189,7 +188,6 @@ fn every_end_near_a_line_may_need_a_round() {
 }
 
 #[test]
-#[ignore = "an ellipse that is thin and shrinks to nothing is refused"]
 fn a_thin_ellipse_vanishes() {
     let p = Profile::on(W).ellipse((0.0, 0.0), (500.0, 5.0), 0.0).build().unwrap();
     assert!(offset(&p, -400.0).unwrap().is_none());

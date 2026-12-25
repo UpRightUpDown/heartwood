@@ -90,6 +90,9 @@ pub enum Fault {
     Cusp,
     /// The curve does not lie in the plane of the sketch.
     NotInPlane,
+    /// It bends so tightly for the distance that the curve beside it cannot be given
+    /// within the tolerance.
+    TooTight,
 }
 
 impl fmt::Display for Fault {
@@ -101,6 +104,7 @@ impl fmt::Display for Fault {
             Fault::BadArc => write!(f, "has a radius, ends or points that no arc fits"),
             Fault::BadCurve(e) => write!(f, "is not a curve: {e}"),
             Fault::Cusp => write!(f, "stops or turns back on the spot"),
+            Fault::TooTight => write!(f, "bends too tightly to be moved by this distance"),
             Fault::NotInPlane => write!(f, "does not lie in the plane of the sketch"),
         }
     }

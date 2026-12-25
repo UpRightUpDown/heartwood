@@ -100,7 +100,7 @@ pub fn offset_with(
         let wire = &p.segs[w.range()];
         let shrinks = w.hole == (distance > 0.0);
         let first = roots.len();
-        let there = !(shrinks && gone_circle(wire, distance));
+        let there = !(shrinks && thinner(wire, distance));
         if there {
             draw(wire, distance, limit, options.tolerance, shrinks, &mut roots)?;
         }
@@ -231,9 +231,34 @@ impl Walk {
     }
 }
 
-/// Whether the wire is a circle that shrinks to nothing.
-fn gone_circle(wire: &[Segment], distance: f64) -> bool {
-    matches!(wire, [Segment { shape: Shape::Arc { r, .. }, .. }] if *r <= distance.abs() + TOL)
+/// Whether the wire is thinner than a disc with the radius `distance` in some direction.
+///
+/// What is left of a region that shrinks are the middles of discs that lie in it. If the
+/// region lies between two parallel lines that are no farther apart than such a disc is
+/// wide, there is none, or all of them lie on one line. This also settles curves whose
+/// bends are far too tight for the distance.
+fn thinner(wire: &[Segment], distance: f64) -> bool {
+    let wide = |d: Vec2| {
+        let reach =
+            |d: Vec2| wire.iter().map(|s| s.farthest(d).dot(d)).fold(f64::NEG_INFINITY, f64::max);
+        reach(d) + reach(-d) <= 2.0 * distance.abs() + TOL
+    };
+    let b = wire.iter().fold(crate::math::Aabb::EMPTY, |b, s| b.union(s.bounds()));
+    let size = b.size();
+    if size.x.min(size.y) <= 2.0 * distance.abs() + TOL {
+        return true;
+    }
+    // The axes of an ellipse and the normals of chords, for wires that lie at an angle. No
+    // direction has more than the diagonal, and few sides are enough for the shapes that
+    // people call thin.
+    if wire.len() > 16 {
+        return false;
+    }
+    wire.iter().any(|s| {
+        let d = perp(s.b - s.a);
+        let axis = |u: Vec2| wide(u) || wide(perp(u));
+        matches!(s.shape, Shape::Ellipse { u, .. } if axis(u)) || !s.is_ring() && wide(d / d.norm())
+    })
 }
 
 /// Whether the wire could lie within a circle of the radius `distance`.
@@ -314,9 +339,7 @@ fn draw(
                     vec![Segment { a: at(s.a), b: at(s.b), shape, id: s.id }]
                 }
             }
-            _ => {
-                parallel(s, d, tolerance).ok_or(SketchError::Undecided(i as u32, i as u32, s.a))?
-            }
+            _ => parallel(s, d, tolerance).ok_or(SketchError::Curve(i as u32, Fault::TooTight))?,
         });
     }
     if let [s] = wire

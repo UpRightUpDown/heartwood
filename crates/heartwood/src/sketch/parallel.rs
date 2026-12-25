@@ -357,9 +357,22 @@ impl Old {
     /// A bound on the distance of the new curve from the true one, between `a` and
     /// `b` of this piece.
     fn error(&self, new: &[Vec2], a: f64, b: f64) -> f64 {
-        let part = [0, 1, 2].map(|k| clip(&self.net[k], a, b));
+        // Seen from the start of the piece, so that short ones lose no digits. For the same
+        // reason the derivative is cut, and not taken from what was cut: the distance
+        // times the error of a direction counts.
+        let o = self.at(a)[0];
+        let near = |k: usize, o: f64| -> Vec<f64> {
+            self.net[k].iter().zip(&self.net[2]).map(|(x, w)| x - o * w).collect()
+        };
+        let net = [near(0, o.x), near(1, o.y), self.net[2].clone()];
+        let part = net.each_ref().map(|c| clip(c, a, b));
         let [x, y, w] = [0, 1, 2].map(|k| Poly::new(&part[k]));
-        let [dx, dy, dw] = [0, 1, 2].map(|k| Poly::new(&slope(&part[k])));
+        let [dx, dy, dw] = net.each_ref().map(|c| {
+            let c = clip(&slope(c), a, b);
+            Poly::new(&c.iter().map(|x| x * (b - a)).collect::<Vec<_>>())
+        });
+        let new: Vec<Vec2> = new.iter().map(|&p| p - o).collect();
+        let new = &new[..];
         let part_of = |f: fn(&Vec2) -> f64| Poly::new(&new.iter().map(f).collect::<Vec<_>>());
         let one = Poly::new(&[1.0; DEGREE + 1]);
         // e times the weight, and p' times its square.

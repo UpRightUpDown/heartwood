@@ -5,8 +5,10 @@
 //! All later steps use the number and never compare places again.
 
 use super::SketchError;
+use super::curve::noise;
+use super::tree::Rect;
 use crate::TOL;
-use crate::math::Vec2;
+use crate::math::{Vec2, sq};
 use crate::sweep::profile::norm2;
 
 /// Side of the squares that sort the points. Few points come within [`TOL`] of the
@@ -70,10 +72,11 @@ pub(super) fn group(
 ) -> Result<Nodes, SketchError> {
     let n = points.len();
     let mask = (2 * n + 1).next_power_of_two() - 1;
+    let blur = 1e-3 * TOL;
     let mut table = Table { slots: vec![(0, 0, NONE); mask + 1], mask };
     let mut up: Vec<u32> = (0..n as u32).collect();
-    // The point before each one in the same square. Points at the very same place
-    // as an earlier one are left out.
+    // The point before each one in the same square. Points at the place of an earlier
+    // one, up to rounding, are left out.
     let mut before = vec![NONE; n];
     // Points that were joined with one at another place.
     let mut moved: Vec<u32> = Vec::new();
@@ -89,8 +92,9 @@ pub(super) fn group(
         let mut j = table.slots[home].2;
         let mut same = false;
         while j != NONE {
-            let q = points[j as usize];
-            if q == p {
+            // Where many curves pass one point, each two of them have a contact there,
+            // and all of these differ by rounding only. One stands for them.
+            if norm2(points[j as usize] - p) <= sq(blur.max(noise(p))) {
                 unite(&mut up, i, j);
                 same = true;
                 break;
@@ -128,6 +132,12 @@ pub(super) fn group(
         let mut groups: Vec<(u32, u32)> = moved.iter().map(|&i| (find(&mut up, i), i)).collect();
         groups.sort_unstable();
         for g in groups.chunk_by(|a, b| a.0 == b.0) {
+            let place = |x: &(u32, u32)| points[x.1 as usize];
+            let mut around = Rect::EMPTY;
+            g.iter().for_each(|x| around.add(place(x)));
+            if norm2(around.hi - around.lo) <= WIDEST * WIDEST {
+                continue;
+            }
             for (k, a) in g.iter().enumerate() {
                 for b in &g[k + 1..] {
                     let (p, q) = (points[a.1 as usize], points[b.1 as usize]);

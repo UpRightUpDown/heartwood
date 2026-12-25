@@ -23,8 +23,13 @@ use crate::sweep::profile::{Segment, Shape, dist, norm2};
 use smallvec::{SmallVec, smallvec};
 use std::sync::Mutex;
 
-/// Rounds that may be needed. Two are enough for nearly everything.
-const ROUNDS: usize = 12;
+/// Rounds that may be needed. Two are enough for nearly everything. But where one end
+/// after another lies next to a curve that the ends before it have bent, each takes one.
+const ROUNDS: usize = 64;
+
+/// How far a curve may move in all rounds together. After a few rounds, those that are
+/// still in doubt are compared with where they came from.
+const FARTHEST: f64 = 16.0 * TOL;
 
 /// How far a piece may move to its nodes in one round. A group of points that is one
 /// node is no wider than four tolerances, and a contact is within one of its curves.
@@ -74,7 +79,10 @@ pub(super) fn arrange(
     let sources: Vec<Sources> = (0..roots.len()).map(|i| smallvec![from(i)]).collect();
     let roots_of = |i: usize| (i as u32, 0.0, 1.0);
     let (mut pieces, mut doubt) = round(roots, &sources, &[], roots_of)?;
-    for _ in 0..ROUNDS {
+    for turn in 0..ROUNDS {
+        if turn > 2 {
+            stray(&pieces, &doubt, roots)?;
+        }
         if !doubt.contains(&true) {
             merge(&mut pieces.edges);
             return Ok(pieces);
@@ -90,8 +98,20 @@ pub(super) fn arrange(
         }
         (pieces, doubt) = round(&segs, &sources, &doubt, |i| cuts[i])?;
     }
-    let e = &pieces.edges[0];
-    Err(SketchError::Unsettled(e.from[0].curve))
+    let first = doubt.iter().position(|&d| d).unwrap_or(0);
+    Err(SketchError::Unsettled(pieces.edges[first].from[0].curve))
+}
+
+/// Refuses pieces in doubt that are far from the segment that they were cut from.
+fn stray(pieces: &Pieces, doubt: &[bool], roots: &[Segment]) -> Result<(), SketchError> {
+    for (e, _) in pieces.edges.iter().zip(doubt).filter(|x| *x.1) {
+        for p in [e.seg.a, e.seg.b] {
+            if !(dist(closest(&roots[e.root.0 as usize], p).1, p) <= FARTHEST) {
+                return Err(SketchError::Unsettled(e.from[0].curve));
+            }
+        }
+    }
+    Ok(())
 }
 
 pub(super) fn rect(s: &Segment) -> Rect {
