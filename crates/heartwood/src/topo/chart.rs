@@ -1251,11 +1251,16 @@ impl Chart {
         };
         // A boundary through a pole leaves it to one side in some columns only.
         let mut poles = self.loops.iter().all(|l| l.segs.iter().all(|s| s.fin != TURN)).then_some([None; 2]);
+        // Loops of nothing but columns have no width, so there is no face between them. A
+        // loop around a patch that closes in its poles is one of those if it runs the wrong
+        // way, because it does not go along the poles then.
+        let mut wide = self.surface.is_closed();
         for (i, l) in self.loops.iter().enumerate() {
             for (swap, segs) in [(false, &l.segs[..]), (true, &l.swapped[..])] {
                 let widest = segs.iter().max_by(|x, y| x.da.abs().total_cmp(&y.da.abs()));
                 // A loop that follows a column says nothing there.
                 let Some(s) = widest.filter(|s| s.da.abs() > 1e-9) else { continue };
+                wide = true;
                 // A column that grazes a boundary may meet it in the wrong order, so three
                 // of them have to agree that something is wrong.
                 let mut tries = [0.4871, 0.3113, 0.7239].into_iter();
@@ -1267,7 +1272,7 @@ impl Chart {
                 }
             }
         }
-        true
+        wide
     }
 
     /// Groups loops that bound the same connected region. Returns a group
