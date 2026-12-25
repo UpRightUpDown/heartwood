@@ -1,11 +1,11 @@
 //! Curves.
 
-use super::Mover;
-use super::nurbs::NurbsCurve;
+use super::nurbs::{Form, NurbsCurve};
 use super::section::SectionCurve;
+use super::{Mover, Surface};
 use crate::math::poly::{self, Params};
 use crate::math::{
-    Aabb, Frame, Point, Transform, Vec3, asinh, atan2, cosh, sin_cos, sinh, wrap_angle,
+    Aabb, Frame, Point, Transform, Vec3, asinh, atan2, cosh, exp, ln, sin_cos, sinh, wrap_angle,
 };
 use smallvec::SmallVec;
 use std::f64::consts::TAU;
@@ -306,7 +306,12 @@ impl Curve {
     }
 
     /// Turning points of `g(curve(t))` on `[t0, t1]`, where `g` is a
-    /// polynomial of degree `deg` in space. Exact for lines and conics.
+    /// polynomial of degree `deg` in space, with some places more.
+    ///
+    /// For lines and conics `g` along the curve is a polynomial in a parameter
+    /// of its own, and for splines of degree 1 and 2 of `g` also. Then the rule
+    /// of Descartes finds every turning point. Section curves have no such form,
+    /// and there it is a search between their points.
     pub fn turning_params(
         &self,
         g: impl Fn(Point) -> f64,
@@ -370,37 +375,88 @@ impl Curve {
                     }
                 }
             }
-            _ => {
-                // These are not polynomials. A model that is off by a small part
-                // of the tolerance finds every turn that matters.
+            Curve::Hyperbola { .. } => {
+                hyperbola_turns(|t| g(self.eval(t)), deg, t0, t1, noise, &mut out)
+            }
+            Curve::Nurbs(s) if deg == 1 => s.turns(&Form::Linear(&g), t0, t1, noise, &mut out),
+            Curve::Nurbs(s) if deg == 2 => s.turns(&Form::Square(&g), t0, t1, noise, &mut out),
+            Curve::Section(_) | Curve::Nurbs(_) => {
+                // A model that is off by a small part of the tolerance shows the
+                // turns that matter. It is fitted between the places where the
+                // curve is less smooth.
                 let noise = noise.max(1e-17) * 1e4;
                 let f = |t: f64| g(self.eval(t));
-                match self {
-                    Curve::Section(s) => {
-                        // Work between nodes, where the curve is smooth.
-                        let mut a = t0;
-                        for n in s.nodes.iter().filter(|n| n.t > t0 && n.t < t1) {
-                            poly::turning_points_of(&f, a, n.t, noise, &mut out);
-                            out.push(n.t);
-                            a = n.t;
-                        }
-                        poly::turning_points_of(&f, a, t1, noise, &mut out);
+                let mut cuts = SmallVec::new();
+                self.smooth_cuts(t0, t1, &mut cuts);
+                for w in cuts.windows(2) {
+                    if w[0] > t0 {
+                        out.push(w[0]);
                     }
-                    Curve::Nurbs(s) => {
-                        // Smooth between knots only.
-                        let mut a = t0;
-                        for t in s.breaks_in(t0, t1) {
-                            poly::turning_points_of(&f, a, t, noise, &mut out);
-                            out.push(t);
-                            a = t;
-                        }
-                        poly::turning_points_of(&f, a, t1, noise, &mut out);
-                    }
-                    _ => poly::turning_points_of(&f, t0, t1, noise, &mut out),
+                    poly::turning_points_of(&f, w[0], w[1], noise, &mut out);
                 }
             }
         }
         out
+    }
+
+    /// Turning points on `[t0, t1]` of the equation of a surface along the curve.
+    pub fn turning_params_on(&self, s: &Surface, t0: f64, t1: f64, noise: f64) -> Params {
+        let (Curve::Nurbs(c), Surface::Torus { f, major, minor }) = (self, s) else {
+            return self.turning_params(|p| s.implicit(p), s.implicit_degree(), t0, t1, noise);
+        };
+        // The same equation as in `implicit`, in two parts of degree 2.
+        let four = 4.0 * major * major;
+        let a = |p: Point| (p - f.o).norm2() + major * major - minor * minor;
+        let b = |p: Point| four * (p - f.o).reject(f.z).norm2();
+        let mut out = Params::new();
+        let ring = Form::Ring { a: &a, b: &b, scale: 0.5 / (four * minor) };
+        c.turns(&ring, t0, t1, noise, &mut out);
+        out
+    }
+}
+
+/// Turning points on `[t0, t1]` of a polynomial of degree `deg` in `cosh t` and
+/// `sinh t`.
+///
+/// With `x = e^t` it is `P(x) / x^deg` for a polynomial `P` of twice the degree.
+/// So it turns where `x P'(x) - deg P(x)` is zero, another polynomial.
+fn hyperbola_turns(
+    f: impl Fn(f64) -> f64,
+    deg: usize,
+    t0: f64,
+    t1: f64,
+    noise: f64,
+    out: &mut Params,
+) {
+    // Longer pieces would mix values of very different size.
+    let pieces = (0.5 * (t1 - t0)).ceil().max(1.0) as usize;
+    let n = 2 * deg;
+    let xs = poly::nodes(n);
+    let at = |k: usize| t0 + (t1 - t0) * k as f64 / pieces as f64;
+    for k in 0..pieces {
+        // Counted from the middle of the piece, `x` stays near one.
+        let mid = 0.5 * (at(k) + at(k + 1));
+        let (a, b) = (exp(at(k) - mid), exp(at(k + 1) - mid));
+        if k > 0 {
+            out.push(at(k));
+        }
+        let mut p = [0.0; poly::MAX_DEGREE + 1];
+        for i in 0..=n {
+            let x = a + (b - a) * xs[i];
+            p[i] = f(mid + ln(x)) * powi(x, deg as u32);
+        }
+        let p = poly::coefficients(&p[..=n]);
+        let mut d = [0.0; poly::MAX_DEGREE + 1];
+        for i in 0..=n {
+            let up = if i < n { (n - i) as f64 * a * (p[i + 1] - p[i]) } else { 0.0 };
+            let down = if i > 0 { i as f64 * b * (p[i] - p[i - 1]) } else { 0.0 };
+            d[i] = (up + down) / (b - a) - deg as f64 * p[i];
+        }
+        // The mean size of these bounds how far the function goes up and down.
+        let total = d[..=n].iter().map(|d| d.abs()).sum::<f64>() * (b - a) / (n + 1) as f64;
+        if total > noise * powi(a, deg as u32 + 1) {
+            poly::bernstein_roots(&d[..=n], &mut |x| out.push(mid + ln(a + (b - a) * x)));
+        }
     }
 }
 

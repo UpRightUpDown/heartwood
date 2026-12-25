@@ -8,10 +8,10 @@ use heartwood::boolean::{Op, boolean};
 use heartwood::convert::{to_nurbs, to_nurbs_where};
 use heartwood::geom::nurbs::{NurbsCurve, NurbsSurface};
 use heartwood::geom::{Curve, Surface};
-use heartwood::intersect::curve_surface;
+use heartwood::intersect::{SurfacePair, curve_surface, intersect_surfaces};
 use heartwood::mass::mass;
 use heartwood::math::poly::Zeros;
-use heartwood::math::{Frame, Point, Transform, Vec3, vec::vec3};
+use heartwood::math::{Aabb, Frame, Point, Transform, Vec3, vec::vec3};
 use heartwood::primitives::*;
 use heartwood::query::contains;
 use heartwood::sweep::extrude_surface;
@@ -215,8 +215,11 @@ fn a_curve_that_dips_through_a_sheet_meets_it_twice() {
     let plane = Surface::Plane(f);
     let patch = NurbsSurface::plane_patch(&f, (-9.0, 9.0), (-9.0, 9.0)).unwrap();
     let sheet = Surface::nurbs(&patch).unwrap();
-    for (dip, weight) in [(-0.6, 1.0), (-2.0, 1.0), (-8.0, 1.0), (-0.6, 5.0), (-8.0, 0.4)] {
-        let heights = [0.3, 0.3, dip, 0.3, 0.3];
+    let dips = [(-0.6, 1.0), (-2.0, 1.0), (-8.0, 1.0), (-0.6, 5.0), (-8.0, 0.4)];
+    // Another one is much lower than long.
+    let low = (0.01, 0.01 - 1.0 / 6.0, 1.0);
+    for (end, dip, weight) in dips.map(|(d, w)| (0.3, d, w)).into_iter().chain([low]) {
+        let heights = [end, end, dip, end, end];
         let points = (0..5).map(|i| vec3(i as f64, 2.0, heights[i])).collect();
         let knots = [[0.0; 5], [1.0; 5]].concat();
         let c = NurbsCurve::new(4, knots, points, Some(vec![1.0, 1.0, weight, 1.0, 1.0])).unwrap();
@@ -225,6 +228,98 @@ fn a_curve_that_dips_through_a_sheet_meets_it_twice() {
         assert_eq!((want.points().len(), got.points().len()), (2, 2), "dip {dip}: {want:?} {got:?}");
         for (x, y) in want.points().iter().zip(got.points()) {
             assert!((x.t - y.t).abs() < 1e-9 && (x.before, x.after) == (y.before, y.after));
+        }
+    }
+}
+
+/// The control values between 0 and 1 of the polynomial with these factors for
+/// 1, x, x^2 and so on.
+fn control_values(a: &[f64]) -> Vec<f64> {
+    let n = a.len() - 1;
+    let choose = |n: usize, k: usize| (0..k).fold(1.0, |c, i| c * (n - i) as f64 / (i + 1) as f64);
+    (0..=n).map(|i| (0..=i).map(|k| choose(i, k) / choose(n, k) * a[k]).sum()).collect()
+}
+
+fn one_piece(degree: usize) -> Vec<f64> {
+    [vec![0.0; degree + 1], vec![1.0; degree + 1]].concat()
+}
+
+/// A search that fits a polynomial of degree 8 to the height and compares it at
+/// three more places sees a height of nearly nothing at all of them. Between
+/// them the curve goes through the surface at least ten times.
+#[test]
+fn a_curve_may_wave_between_the_places_that_a_search_looks_at() {
+    let looked_at: Vec<f64> =
+        [heartwood::math::poly::nodes(8), &[0.0903, 0.4371, 0.8237]].concat();
+    let mut a = vec![100.0];
+    for x in &looked_at {
+        let mut b = vec![0.0; a.len() + 1];
+        for (i, c) in a.iter().enumerate() {
+            b[i + 1] += c;
+            b[i] -= x * c;
+        }
+        a = b;
+    }
+    a[0] += 1e-6;
+    let heights = control_values(&a);
+    let n = heights.len() - 1;
+    let f = Frame::from_z(Point::ZERO, Vec3::Z);
+    // The curve runs along `at(x, height)`, and the height is one over the slope
+    // of the distance there.
+    let straight = |x: f64, z: f64| vec3(x, 0.0, z);
+    let crossings = |s: &Surface, at: &dyn Fn(f64, f64) -> Point, weights: Option<Vec<f64>>| {
+        let points = (0..=n).map(|i| at(i as f64 / n as f64, heights[i])).collect();
+        let c = NurbsCurve::new(n, one_piece(n), points, weights).unwrap();
+        let c = Curve::Nurbs(Arc::new(c));
+        let sides: Vec<bool> = (0..=4000).map(|k| s.dist(c.eval(k as f64 / 4000.0)) > 0.0).collect();
+        let seen = sides.windows(2).filter(|w| w[0] != w[1]).count();
+        let found = curve_surface(&c, 0.0, 1.0, s, 1e-7);
+        assert_eq!(found.points().iter().filter(|z| z.crosses()).count(), seen, "{s:?}");
+        seen
+    };
+    assert!(crossings(&Surface::Plane(f), &straight, None) >= 10);
+    let weights = (0..=n).map(|i| 1.0 + 0.1 * (i % 3) as f64).collect();
+    assert!(crossings(&Surface::Plane(f), &straight, Some(weights)) > 0);
+    // Straight lines on the other surfaces.
+    let beside = |x: f64, z: f64| vec3(2.0 + z, 0.0, x);
+    assert!(crossings(&Surface::Cylinder { f, r: 2.0 }, &beside, None) >= 10);
+    let (sin, cos) = (0.6, 0.8);
+    let up = |x: f64, z: f64| vec3(2.0, 0.0, 0.0) + vec3(sin, 0.0, cos) * x + vec3(cos, 0.0, -sin) * z;
+    assert!(crossings(&Surface::Cone { f, r: 2.0, sin, cos }, &up, None) >= 10);
+}
+
+/// The patch is flatter than the tolerance nearly everywhere. Around one point
+/// it goes through the plane, along a circle.
+#[test]
+fn a_patch_that_is_flat_except_in_a_corner_is_not_the_plane() {
+    let powers = |c: [f64; 3]| control_values(&[&[0.0; 8], c.as_slice()].concat());
+    let (square, one) = (powers([0.81, -1.8, 1.0]), powers([1.0, 0.0, 0.0]));
+    // 0.001 x^8 y^8 ((x - 0.9)^2 + (y - 0.9)^2 - 0.05^2)
+    let mut points = Vec::new();
+    for j in 0..=10 {
+        for i in 0..=10 {
+            let z = square[i] * one[j] + one[i] * square[j] - 0.0025 * one[i] * one[j];
+            points.push(vec3(i as f64 / 10.0, j as f64 / 10.0, 0.001 * z));
+        }
+    }
+    let patch = NurbsSurface::new(10, 10, one_piece(10), one_piece(10), points, None).unwrap();
+    let patch = Surface::nurbs(&patch).unwrap();
+    let plane = Surface::Plane(Frame::from_z(Point::ZERO, Vec3::Z));
+    let region = Aabb { min: vec3(0.0, 0.0, -1.0), max: vec3(1.0, 1.0, 1.0) };
+    for (a, b) in [(&patch, &plane), (&plane, &patch)] {
+        let SurfacePair::Meets { curves, .. } = intersect_surfaces(a, b, &region, 1e-7) else {
+            panic!("no curves");
+        };
+        for k in 0..100 {
+            let t = TAU * k as f64 / 100.0;
+            let p = vec3(0.9 + 0.05 * libm::cos(t), 0.9 + 0.05 * libm::sin(t), 0.0);
+            let off = curves.iter().map(|c| {
+                let t = c.curve.project(p, c.t0).clamp(c.t0, c.t1);
+                c.curve.eval(t).dist(p)
+            });
+            let off = off.fold(f64::INFINITY, f64::min);
+            // The height over the plane grows by 2e-5 mm for each mm to the side.
+            assert!(off < 5e-3, "{off:e} from {p:?}");
         }
     }
 }

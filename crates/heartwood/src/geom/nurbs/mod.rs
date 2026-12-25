@@ -13,9 +13,10 @@
 
 pub(crate) mod basis;
 mod build;
-mod cone;
+pub(crate) mod cone;
 mod curve;
 mod fit;
+mod form;
 mod joint;
 mod knots;
 mod project;
@@ -26,6 +27,7 @@ mod tests;
 pub use cone::NormalCone;
 pub use curve::{BezierSpan, NurbsCurve};
 pub use fit::{FitReport, Spacing};
+pub(crate) use form::Form;
 pub use surface::{BezierPatch, NurbsSurface, SurfaceD2};
 
 use crate::math::{Aabb, Point, Vec3};
