@@ -15,7 +15,7 @@ use heartwood_capi::args::*;
 use heartwood_capi::object::*;
 use heartwood_capi::types::*;
 use heartwood_capi::{
-    body::*, choose::*, file::*, hole::*, image::*, measure::*, mesh::*, relate::*, report::*,
+    body::*, choose::*, copies::*, file::*, hole::*, image::*, measure::*, mesh::*, relate::*, report::*,
     sweep::*, topology::*, view::*,
 };
 use heartwood_capi::{hw_free, hw_last_error, hw_live_objects};
@@ -429,12 +429,12 @@ fn functions() -> Vec<Entry> {
             hw_import_body hw_import_bytes hw_import_save hw_find_face hw_find_edge
             hw_closer_than hw_group_nearest hw_group_closest hw_section_curves hw_split
             hw_report_changed hw_report_then hw_native_bytes hw_native_save
-            hw_versions_append hw_picture_lines hw_image;
+            hw_versions_append hw_picture_lines hw_image hw_copies;
         (_ _ _ _ _):
             hw_block hw_cone hw_prism hw_translate hw_locate hw_face_edges hw_edge_point
             hw_tag_faces hw_step_bytes hw_step_save hw_boolean hw_subtract_all
             hw_group_clashes hw_report_runs hw_tube hw_find_faces hw_find_edges
-            hw_round_points hw_draw hw_picture_points;
+            hw_round_points hw_draw hw_picture_points hw_faces_since;
         (_ _ _ _ _ _):
             hw_audit_boolean hw_edge_line hw_section_line hw_report_before;
         (_ _ _ _ _ _ _):

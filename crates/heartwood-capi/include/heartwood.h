@@ -263,6 +263,14 @@ HW_API HwStatus hw_place(const HwBody *body, const HwFrame *frame, HwBody **out)
  * square and of one length again. */
 HW_API HwStatus hw_transform(const HwBody *body, const HwTransform *transform, HwBody **out);
 
+/* Tells which bodies are copies of one solid, so that a program can draw or store the
+ * solid once. Copies come from the functions above, and from files that place a solid
+ * several times. `first[i]` is the place in the array of the first body that body i is a
+ * copy of, or i itself, and `places[i]` moves that one onto body i. Copies of another size
+ * count as another solid. Both arrays have `count` entries. */
+HW_API HwStatus hw_copies(const HwBody *const *bodies, size_t count, size_t *first,
+                          HwTransform *places);
+
 /* Points that share a circle around `center`, level with it, such as the bolts of a
  * flange. The first one lies in the direction `start` from the x axis, and the others
  * follow against the clock. `out` has `count` entries. */
@@ -699,6 +707,14 @@ HW_API HwStatus hw_report_tolerance(const HwReport *report, double *out);
  * second. */
 HW_API HwStatus hw_report_then(const HwReport *first, const HwReport *second, size_t input,
                                HwReport **out);
+
+/* The faces of a body that an earlier version of it does not have, in the order of their
+ * numbers, such as the walls of a hole that was cut in between. A face counts as old when
+ * the earlier body has one with the same number on the same surface, so a face that only
+ * has another border now is not among them. Where an operation numbers all faces anew, as an
+ * intersection does, faces that went on can count as new. */
+HW_API HwStatus hw_faces_since(const HwBody *body, const HwBody *earlier, uint32_t *ids,
+                               size_t capacity, size_t *count);
 
 /* ---------------------------------------------------------------------- tags */
 

@@ -343,6 +343,8 @@ FUNCTIONS: dict[str, list[Any]] = {
     "hw_place": [OBJECT, FRAME, OBJECTS],
     "hw_transform": [OBJECT, POINTER(HwTransform), OBJECTS],
     "hw_round_points": [VEC3, c_double, c_double, c_size_t, VEC3],
+    "hw_copies": [OBJECTS, c_size_t, SIZE, POINTER(HwTransform)],
+    "hw_faces_since": [OBJECT, OBJECT, IDS, c_size_t, SIZE],
     "hw_profile": [FRAME, POINTER(HwDraw), c_size_t, OBJECTS],
     "hw_profile_place": [OBJECT, FRAME, OBJECTS],
     "hw_profile_area": [OBJECT, NUMBER],
