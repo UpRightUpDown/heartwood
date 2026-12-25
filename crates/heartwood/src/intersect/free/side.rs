@@ -11,7 +11,8 @@
 //! blur where they end.
 
 use super::Border;
-use crate::geom::nurbs::basis::{self, bernstein, weigh};
+use crate::geom::nurbs::basis::{self, Place, bernstein, weigh};
+use crate::geom::nurbs::cone::numerator;
 use crate::geom::nurbs::{Hom, MAX_DEGREE, NurbsSurface, SurfaceD2};
 use crate::math::{Point, Vec3};
 use smallvec::SmallVec;
@@ -310,7 +311,7 @@ fn mix(a: &Hom, b: &Hom, t: f64) -> Hom {
 /// Point and derivatives by the position in a patch. One copy for all callers,
 /// because the code for every degree is large.
 #[inline(never)]
-fn first(net: &[Hom], degree: [usize; 2], rational: bool, x: f64, y: f64) -> (Point, Vec3, Vec3) {
+fn first(net: &[Hom], degree: [usize; 2], rational: bool, x: Place, y: Place) -> (Point, Vec3, Vec3) {
     let [h, hu, hv] = basis::surface::<2, 3>(degree[0], degree[1], net, x, y);
     if !rational {
         return (xyz(&h), xyz(&hu), xyz(&hv));
@@ -322,7 +323,7 @@ fn first(net: &[Hom], degree: [usize; 2], rational: bool, x: f64, y: f64) -> (Po
 
 /// The same with the second derivatives `uu`, `uv` and `vv`.
 #[inline(never)]
-fn second(net: &[Hom], degree: [usize; 2], rational: bool, x: f64, y: f64) -> [Vec3; 6] {
+fn second(net: &[Hom], degree: [usize; 2], rational: bool, x: Place, y: Place) -> [Vec3; 6] {
     let all = basis::surface::<3, 6>(degree[0], degree[1], net, x, y);
     if !rational {
         return all.each_ref().map(xyz);
@@ -407,10 +408,10 @@ fn differences(net: &[Hom], degree: [usize; 2], order: usize, mut f: impl FnMut(
 
 /// The same for a rational net.
 ///
-/// With H = (X, w) the point is X / w. Its derivative is A / w^2 with
-/// A = Xu w - X wu, the second one is B / w^3 with B = Au w - 2 A wu, and so on.
-/// All of these are polynomials, so the coefficients of the last one and those
-/// of the power of w give a bound without any loss from adding up parts.
+/// The derivative by u is A / w^2 with a polynomial A, the second one is B / w^3
+/// with B = Au w - 2 A wu, and so on. All of these are polynomials, so the
+/// coefficients of the last one and those of the power of w give a bound without
+/// any loss from adding up parts.
 fn quotients(net: &[Hom], degree: [usize; 2], order: usize, mut f: impl FnMut(usize, Vec3)) {
     let h = Scaled::new(degree, net);
     let w = h.map(|h| h[3]);
@@ -419,17 +420,29 @@ fn quotients(net: &[Hom], degree: [usize; 2], order: usize, mut f: impl FnMut(us
         power = power.times(&w);
     }
     let dw = [0, 1].map(|k: usize| (degree[k] > 0).then(|| w.derivative(k)));
+    // A direction of degree zero has no derivative. It is left out, not zero.
     let next = |x: &Scaled<Vec3>, axis: usize, k: f64| {
-        let dw = dw[axis].as_ref()?;
-        // The derivative of a constant is left out, not zero.
-        (x.degree[axis] > 0).then(|| w.times(&x.derivative(axis)).minus(&dw.times(x), k))
+        let own = dw[axis].as_ref()?.times(x);
+        Some(match x.degree[axis] {
+            0 => own.map(|x| *x * -k),
+            _ => w.times(&x.derivative(axis)).minus(&own, k),
+        })
     };
-    let x = h.map(xyz);
+    let at: SmallVec<[Point; 16]> = net.iter().map(point).collect();
+    let first = [0, 1].map(|axis: usize| {
+        (degree[axis] > 0).then(|| {
+            let d = numerator((degree[0], degree[1]), &at, &w.c, axis == 1);
+            let mut twice = degree.map(|n| 2 * n);
+            twice[axis] -= 2;
+            let c = d.iter().map(|d| Vec3::new(d[0], d[1], d[2])).collect();
+            Scaled { degree: twice, c }
+        })
+    });
     for along_v in 0..=order {
-        let mut d = Some(x.map(|x| *x));
-        for k in 0..order {
-            let axis = usize::from(k >= order - along_v);
-            d = d.and_then(|d| next(&d, axis, (k + 1) as f64));
+        let axis = |k: usize| usize::from(k >= order - along_v);
+        let mut d = first[axis(0)].as_ref().map(|d| d.map(|d| *d));
+        for k in 1..order {
+            d = d.and_then(|d| next(&d, axis(k), (k + 1) as f64));
         }
         if let Some(d) = d {
             let d = d.raise(power.degree);
@@ -581,7 +594,7 @@ impl<'a> Side<'a> {
             }
             let (lo, hi) = side.domain(axis);
             let (a, b) = side.ends(axis);
-            let at = |t: f64| side.place(axis, t).map(|(i, x)| i as f64 + x);
+            let at = |t: f64| side.place(axis, t).map(|(i, x)| i as f64 + x.from_start);
             let mut limit = side.limit[axis];
             if a - beyond > lo {
                 limit.0 = at(a - beyond).unwrap_or(limit.0);
@@ -669,7 +682,7 @@ impl<'a> Side<'a> {
 
     /// The span that holds a parameter and the position in it. `None` outside
     /// the stretched domain of an open direction.
-    pub fn place(&self, axis: usize, t: f64) -> Option<(usize, f64)> {
+    fn place(&self, axis: usize, t: f64) -> Option<(usize, Place)> {
         let breaks = if axis == 0 { self.s.breaks().0 } else { self.s.breaks().1 };
         let n = self.spans[axis];
         let (lo, hi) = (breaks[0], breaks[n]);
@@ -680,8 +693,18 @@ impl<'a> Side<'a> {
             return None;
         }
         let i = breaks.partition_point(|&b| b <= t).clamp(1, n) - 1;
+        Some((i, self.place_in(axis, i, t)))
+    }
+
+    /// The position of a parameter in span `i`.
+    ///
+    /// Both distances are measured. The rounding of the first one can be all that
+    /// is left of the second one just before a knot, and uneven weights blow that
+    /// up. A position that is found as a number from 0 to 1 needs no such care,
+    /// because there one minus the number is exact in the half towards the end.
+    fn place_in(&self, axis: usize, i: usize, t: f64) -> Place {
         let (a, b) = self.range(axis, i);
-        Some((i, ((t - a) / (b - a)).clamp(0.0, 1.0)))
+        Place { from_start: (t - a) / (b - a), from_end: (b - t) / (b - a) }
     }
 
     /// Whether the search ends at the position `x` along `axis`, counted in
@@ -745,7 +768,7 @@ impl<'a> Side<'a> {
                 reach_out(&mut net, degree, axis, true, 1.0 + after / grown);
             }
         }
-        let (_, du, dv) = first(&net, degree, rational, 0.5, 0.5);
+        let (_, du, dv) = first(&net, degree, rational, 0.5.into(), 0.5.into());
         let up = du.cross(dv).try_unit().unwrap_or(Vec3::Z);
         let poles = self.poles(&mut net, degree, rational, up);
         Patch {
@@ -802,7 +825,7 @@ impl<'a> Side<'a> {
                 }
                 let bend = bends(&other, degree, rational, up);
                 let x = [0.5, if far { 1.0 } else { 0.0 }];
-                let (p, du, dv) = first(&other, degree, rational, x[axis], x[1 - axis]);
+                let (p, du, dv) = first(&other, degree, rational, x[axis].into(), x[1 - axis].into());
                 let normal = p.cross([du, dv][axis]).try_unit().unwrap_or(Vec3::ZERO);
                 // The Bernstein polynomial `j` is `x l / j` times one of lower
                 // degree, and those add up to one.
@@ -824,7 +847,7 @@ impl<'a> Side<'a> {
 
     pub fn d1(&self, patch: u32, x: f64, y: f64) -> (Point, Vec3, Vec3) {
         let k = &self.patches[patch as usize];
-        first(&k.net, k.degree, k.rational, x, y)
+        first(&k.net, k.degree, k.rational, x.into(), y.into())
     }
 
     pub fn degree(&self, patch: u32) -> [usize; 2] {
@@ -862,11 +885,11 @@ impl<'a> Side<'a> {
     /// The unit normal at a position, also next to a pole.
     pub fn normal(&self, patch: u32, x: f64, y: f64) -> Option<Vec3> {
         let k = &self.patches[patch as usize];
-        let (_, mut du, mut dv) = first(&k.net, k.degree, k.rational, x, y);
+        let (_, mut du, mut dv) = first(&k.net, k.degree, k.rational, x.into(), y.into());
         for e in &k.poles {
             let away = [y, x][e.axis];
             if (if e.far { 1.0 - away } else { away }) < 0.5 {
-                let (_, ru, rv) = first(&e.net, k.degree, k.rational, x, y);
+                let (_, ru, rv) = first(&e.net, k.degree, k.rational, x.into(), y.into());
                 if e.axis == 0 { du = ru } else { dv = rv }
             }
         }
@@ -876,7 +899,8 @@ impl<'a> Side<'a> {
     /// Everything about a cell from one evaluation in its middle.
     pub fn cell(&self, patch: u32, mid: [f64; 2], half: [f64; 2]) -> Cell {
         let k = &self.patches[patch as usize];
-        let [p, du, dv, bent @ ..] = second(&k.net, k.degree, k.rational, mid[0], mid[1]);
+        let [x, y] = mid.map(Place::from);
+        let [p, du, dv, bent @ ..] = second(&k.net, k.degree, k.rational, x, y);
         let d = [du * half[0], dv * half[1]];
         let mut way = d;
         let [h0, h1] = half;
@@ -895,7 +919,7 @@ impl<'a> Side<'a> {
             })
             .collect();
         for e in &poles {
-            let (_, ru, rv) = first(&e.net, k.degree, k.rational, mid[0], mid[1]);
+            let (_, ru, rv) = first(&e.net, k.degree, k.rational, x, y);
             way[e.axis] = if e.axis == 0 { ru * h0 } else { rv * h1 };
         }
         let len = [way[0].norm(), way[1].norm()];
@@ -1031,7 +1055,7 @@ impl<'a> Side<'a> {
     ///
     /// A little way outside, the patch at the border goes on.
     pub fn d2(&mut self, u: f64, v: f64) -> Option<(SurfaceD2, f64)> {
-        let mut at = [(0, 0.0); 2];
+        let mut at = [(0, Place::from(0.0)); 2];
         let mut past = [0.0; 2];
         for (k, t) in [u, v].into_iter().enumerate() {
             let (lo, _) = self.domain(k);
@@ -1039,9 +1063,8 @@ impl<'a> Side<'a> {
                 Some(x) => x,
                 None if t.is_finite() => {
                     let i = if t < lo { 0 } else { self.spans[k] - 1 };
-                    let (a, b) = self.range(k, i);
-                    let x = (t - a) / (b - a);
-                    if !(-0.5..=1.5).contains(&x) {
+                    let x = self.place_in(k, i, t);
+                    if !(-0.5..=1.5).contains(&x.from_start) {
                         return None;
                     }
                     (i, x)

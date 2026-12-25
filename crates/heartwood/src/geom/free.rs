@@ -16,6 +16,7 @@
 
 use super::Surface;
 use super::nurbs::{BezierPatch, Hom, NurbsSurface, SurfaceD2};
+use crate::TOL;
 use crate::math::{Aabb, Frame, Point, Transform, Vec2, Vec3, sin_cos, vec::vec2};
 use smallvec::{SmallVec, smallvec};
 use std::f64::consts::TAU;
@@ -141,14 +142,16 @@ impl Free {
         s = s.with_domain(range(s.closed_u(), lu), range(s.closed_v(), lv));
         let ends = poles(&s, size);
         let border = s.domain();
-        let s = with_margin(s, &ends);
+        // The strip that is added has a proof of its own.
+        let bare = s;
+        let s = with_margin(&bare, &ends);
         let ((u0, u1), (v0, v1)) = s.domain();
-        let (u, v) = (0.5 * (u0 + u1), 0.5 * (v0 + v1));
-        let (o, x, _) = s.d1(u, v);
-        let frame = Frame::from_zx(o, s.normal(u, v), x);
-        if !frame.z.is_finite() || frame.z.norm2() < 0.5 {
+        let middle = vec2(0.5 * (u0 + u1), 0.5 * (v0 + v1));
+        let Ok(Some(uv)) = bare.find_fold(middle, TOL) else {
             return Err(FreeError::Folded);
-        }
+        };
+        let (o, x, _) = s.d1(uv.x, uv.y);
+        let frame = Frame::from_zx(o, s.normal(uv.x, uv.y), x);
         Ok(Free { s, frame, poles: ends, border, tree: OnceLock::new() })
     }
 
@@ -803,7 +806,7 @@ fn poles(s: &NurbsSurface, size: f64) -> SmallVec<[Pole; 2]> {
 }
 
 /// Lets the surface reach beyond its border, except at poles.
-fn with_margin(s: NurbsSurface, poles: &[Pole]) -> NurbsSurface {
+fn with_margin(s: &NurbsSurface, poles: &[Pole]) -> NurbsSurface {
     let (bu, bv) = s.breaks();
     let ends = |b: &[f64], closed: bool, sideways: bool| {
         let n = b.len() - 1;
@@ -829,7 +832,7 @@ fn with_margin(s: NurbsSurface, poles: &[Pole]) -> NurbsSurface {
             grow.iter_mut().for_each(|g| *g *= 0.25);
         }
     }
-    s
+    s.clone()
 }
 
 /// Whether a surface goes on as before in the strip of the width `by` that was
