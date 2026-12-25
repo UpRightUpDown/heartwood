@@ -1,4 +1,5 @@
 mod coils;
+mod corners;
 mod free;
 mod loft;
 mod ways;
@@ -6,6 +7,7 @@ mod ways;
 use super::*;
 use crate::audit::{Rng, audit_body, audit_boolean};
 use crate::boolean::{Op, boolean};
+use crate::geom::nurbs::{NurbsCurve, Spacing};
 use crate::geom::{Curve, Surface};
 use crate::math::vec::vec3;
 use crate::math::{Frame, Point, Transform, Vec3, sin_cos, sq};
@@ -582,6 +584,32 @@ fn drafts_that_use_up_a_wall_are_refused() {
     assert_eq!(extrude_drafted(&p, 0.0, 0.1).unwrap_err(), SweepError::Flat);
 }
 
+/// Two outlines can pass each other on the way and be clear of each other at the end.
+#[test]
+fn drafts_that_move_a_hole_past_its_outline_are_refused() {
+    let go = |d: &mut Draw, k: f64| {
+        extrude_drafted(&d.build().unwrap(), 1.0, crate::math::atan2(k, 1.0))
+            .map(|b| sound(&b, [b.face_count(), b.edge_count(), b.vertex_count()]))
+    };
+    let gone = |r: Result<(), SweepError>| matches!(r, Err(SweepError::Collapses(_)));
+    // The hole of the frame gets larger than what is around it. The plate beside it
+    // keeps the area of the whole above zero.
+    let frame = |d: &mut Draw| {
+        d.rectangle((-10.0, -10.0), (10.0, 10.0));
+        d.rectangle((20.0, -1.5), (23.0, 1.5)).rectangle((20.5, -1.0), (22.5, 1.0));
+    };
+    let mut d = Profile::on(W);
+    frame(&mut d);
+    assert_eq!(go(&mut d, 0.2), Ok(()));
+    assert!(gone(go(&mut d, 1.0)));
+    // A loose block grows past the hole that it lies in.
+    let mut d = Profile::on(W);
+    d.rectangle((-10.0, -10.0), (10.0, 10.0)).rectangle((-2.0, -2.0), (2.0, 2.0));
+    d.rectangle((-0.5, -0.5), (0.5, 0.5));
+    assert_eq!(go(&mut d, -0.7), Ok(()));
+    assert!(gone(go(&mut d, -1.0)));
+}
+
 /// A plate whose lower side has a step: an arc of radius `r1` around a point `y1`
 /// over the step, a line, and an arc of radius `r2` that turns the other way. The
 /// line is as long as it takes to have `left` of it after a move by `d`. Also says
@@ -1061,8 +1089,14 @@ fn paths_that_cannot_be_followed() {
     });
     assert_eq!(err(go(&bend, 2.0)), TooTight(1));
     sound(&go(&bend, 1.9).unwrap(), [4, 3, 0]);
+    let wave = NurbsCurve::interpolate(
+        &[x(5.0, 0.0), x(6.0, 2.0), x(5.0, 4.0)],
+        2,
+        Spacing::Chord,
+        (None, None),
+    );
     let kink = path(&|p| {
-        p.line_to(x(5.0, 0.0)).arc_through(x(6.0, 2.0), x(5.0, 4.0));
+        p.line_to(x(5.0, 0.0)).curve_to(wave.as_ref().unwrap());
     });
     assert!(matches!(err(go(&kink, 0.1)), Kink(1, _)));
     let back = path(&|p| {

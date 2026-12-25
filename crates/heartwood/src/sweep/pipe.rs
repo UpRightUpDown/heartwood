@@ -1,5 +1,6 @@
 //! Profiles moved along a path.
 
+use super::elbow;
 use super::motion::{Law, Progress, Stretch, Stuck, Turning, leads, stand, support};
 use super::overlap::{self, Leg};
 use super::path::{Path, PathError, Piece, Way};
@@ -118,10 +119,17 @@ pub fn pipe_with(p: &Profile, path: &Path, o: &PipeOptions) -> Result<Body, Swee
         limits::still_a_profile(&last, &p.wires).map_err(SweepError::TooSmall)?;
     }
     let walk = Walk { segs: &segs, wires: &p.wires, pieces: &pieces, closed, f, reach, o };
-    let tube = walk.around().map_err(|e| rename(e, &names))?;
-    let size = pieces.iter().map(|p| p.length()).sum::<f64>() + 2.0 * reach * o.scale.max(1.0);
-    let b = tube.assemble(tube.walls()?, size);
-    walk.stays_clear(&tube).map_err(|e| rename(e, &names))?;
+    let name = |i: u32| names[i as usize];
+    let corners = walk.corners();
+    if !corners.is_empty() {
+        return elbow::sweep(&walk, &corners).map_err(|e| match e {
+            SweepError::Path(e) => rename(e, name).into(),
+            e => e,
+        });
+    }
+    let tube = walk.around().map_err(|e| rename(e, name))?;
+    let b = tube.assemble(tube.walls()?, walk.size());
+    walk.stays_clear(&tube).map_err(|e| rename(e, name))?;
     limits::within_reach(b)
 }
 
@@ -150,9 +158,8 @@ impl PipeOptions {
     }
 }
 
-/// Puts the number of a piece as it was drawn into an error.
-fn rename(e: PathError, names: &[u32]) -> PathError {
-    let name = |i: u32| names[i as usize];
+/// Gives the pieces in an error other numbers.
+pub(super) fn rename(e: PathError, name: impl Fn(u32) -> u32) -> PathError {
     match e {
         PathError::Kink(i, angle) => PathError::Kink(name(i), angle),
         PathError::TurnsBack(i) => PathError::TurnsBack(name(i)),
@@ -182,18 +189,100 @@ pub(super) fn reach(segs: &[Segment]) -> f64 {
 }
 
 /// A profile on its way.
-struct Walk<'a> {
-    segs: &'a [Segment],
-    wires: &'a [Wire],
-    pieces: &'a [Piece],
-    closed: bool,
+#[derive(Clone, Copy)]
+pub(super) struct Walk<'a> {
+    pub segs: &'a [Segment],
+    pub wires: &'a [Wire],
+    pub pieces: &'a [Piece],
+    pub closed: bool,
     /// The profile at the start, with `z` along the sweep.
-    f: Frame,
-    reach: f64,
-    o: &'a PipeOptions,
+    pub f: Frame,
+    pub reach: f64,
+    pub o: &'a PipeOptions,
 }
 
 impl<'a> Walk<'a> {
+    /// A length that no wall exceeds.
+    pub fn size(&self) -> f64 {
+        let long: f64 = self.pieces.iter().map(|p| p.length()).sum();
+        long + 2.0 * self.reach * self.o.scale.max(1.0)
+    }
+
+    /// Whether nothing turns or grows on the way.
+    fn is_bare(&self) -> bool {
+        self.o.twist == 0.0 && self.o.scale == 1.0 && self.o.turning != Turning::Fixed
+    }
+
+    /// The largest coordinate on the way, or more.
+    fn far(&self) -> f64 {
+        self.pieces.iter().map(|p| p.far()).fold(self.reach, f64::max)
+    }
+
+    /// How far walls may be from each other where one goes on in the other. Far out,
+    /// rounding alone moves corners by more than [`EXACT`].
+    pub fn step(&self) -> f64 {
+        EXACT.max(4e-15 * self.far())
+    }
+
+    /// Whether the path goes on smoothly when it changes from `s` to `t`.
+    fn goes_on(&self, s: Vec3, t: Vec3, step: f64) -> bool {
+        s.dot(t) > 0.0 && s.cross(t).norm() * self.reach.max(1.0) <= step
+    }
+
+    /// The pieces that start at an angle to the one before them, if one of these
+    /// angles is not between two lines. Between lines alone, the walls themselves can
+    /// end in the plane halfway. With a twist and the like there is no way around a
+    /// corner next to an arc.
+    fn corners(&self) -> Vec<usize> {
+        if !self.is_bare() {
+            return Vec::new();
+        }
+        let (m, step) = (self.pieces.len(), self.step());
+        let around = |k: usize| [&self.pieces[(k + m - 1) % m], &self.pieces[k]];
+        let sharp = |k: usize| {
+            let [p, q] = around(k);
+            !self.goes_on(p.directions().1, q.directions().0, step)
+        };
+        let bent = |&k: &usize| !around(k).iter().all(|p| p.is_line());
+        let from = usize::from(!self.closed || m == 1);
+        let mut all: Vec<usize> = (from..m).filter(|&k| sharp(k)).collect();
+        if !all.iter().any(bent) {
+            all.clear();
+        }
+        all
+    }
+
+    /// The first axis of the profile after a corner in front of piece `k`, where the
+    /// path turns from `s` to `t` by the smallest rotation.
+    pub fn around_corner(&self, k: usize, s: Vec3, t: Vec3, x: Vec3) -> Result<Vec3, PathError> {
+        if 1.0 + s.dot(t) < 1e-6 {
+            return Err(PathError::TurnsBack(k as u32));
+        }
+        let turned = elbow::around(s, t, x);
+        if let Turning::Upright(up) = self.o.turning {
+            let level = |t: Vec3, x: Vec3| x.dot(up.cross(t).unit());
+            let off = level(s, x) - level(t, turned);
+            if off.abs() * self.reach > EXACT {
+                return Err(PathError::Kink(k as u32, s.angle(t)));
+            }
+        }
+        Ok(turned)
+    }
+
+    /// Whether the profile comes back to `f` as it was there, up to its turn about the
+    /// path. For a round one that makes no difference.
+    pub fn comes_back(&self, f: &Frame, end: Vec3) -> bool {
+        atan2(end.dot(f.y), end.dot(f.x)).abs() * self.reach <= EXACT || self.is_round()
+    }
+
+    /// Whether the profile is one circle about the path, or several.
+    fn is_round(&self) -> bool {
+        self.segs.iter().all(|s| match s.shape {
+            Shape::Arc { c, .. } => s.is_ring() && c.norm() <= EXACT,
+            _ => false,
+        })
+    }
+
     /// All of the path. A closed one ends as it began.
     fn around(&self) -> Result<Tube<'a>, PathError> {
         let (mut tube, end) = self.walk(self.o.twist)?;
@@ -203,14 +292,9 @@ impl<'a> Walk<'a> {
         let f = tube.stops[0].cut.f;
         let off = atan2(end.x.dot(f.y), end.x.dot(f.x));
         if off.abs() * self.reach > EXACT {
-            // For a round profile about the path it makes no difference.
-            let round = |s: &Segment| match s.shape {
-                Shape::Arc { c, .. } => s.is_ring() && c.norm() <= EXACT,
-                _ => false,
-            };
             let sharp = tube.stops.iter().any(|s| !s.cut.is_square());
             let simple = tube.layers.iter().all(|l| !matches!(l.0, Course::Free(_)));
-            if (sharp || simple) && self.segs.iter().all(round) {
+            if (sharp || simple) && self.is_round() {
                 return Ok(tube);
             }
             if sharp || self.o.turning != Turning::Least {
@@ -223,14 +307,14 @@ impl<'a> Walk<'a> {
     }
 
     /// Follows the path from its start to its end.
-    fn walk(&self, twist: f64) -> Result<(Tube<'a>, Progress), PathError> {
+    pub fn walk(&self, twist: f64) -> Result<(Tube<'a>, Progress), PathError> {
         let (pieces, m) = (self.pieces, self.pieces.len());
         let turning = self.o.turning;
         let fixed = turning == Turning::Fixed;
         let steady = self.o.scale == 1.0;
         let bare = twist == 0.0 && steady && !fixed;
         let total = if bare { 1.0 } else { pieces.iter().map(|p| p.length()).sum() };
-        let far = pieces.iter().map(|p| p.far()).fold(self.reach, f64::max);
+        let (far, step) = (self.far(), self.step());
         let law = Law {
             turning,
             twist: twist / total,
@@ -262,15 +346,9 @@ impl<'a> Walk<'a> {
             if let Some(j) = before.filter(|_| !fixed) {
                 let s = pieces[j].directions().1;
                 let k = s.dot(t);
-                // Far out, rounding alone moves corners by more than that.
-                let step = EXACT.max(4e-15 * far);
-                let smooth = k > 0.0 && s.cross(t).norm() * self.reach.max(1.0) <= step;
-                if !smooth {
+                if !self.goes_on(s, t, step) {
                     if !(bare && p.is_line() && pieces[j].is_line()) {
                         return Err(PathError::Kink(name, s.angle(t)));
-                    }
-                    if 1.0 + k < 1e-6 {
-                        return Err(PathError::TurnsBack(name));
                     }
                     let n = s + t;
                     let slant =
@@ -280,17 +358,9 @@ impl<'a> Walk<'a> {
                         if let Some((Course::Line { slopes, .. }, _)) = tube.layers.last_mut() {
                             slopes[1] = slant(&old, s);
                         }
-                        // The smallest rotation that takes one direction to the
-                        // other.
-                        let x = at.x - n * (at.x.dot(t) / (1.0 + k));
-                        if let Turning::Upright(up) = turning {
-                            let level = |t: Vec3, x: Vec3| x.dot(up.cross(t).unit());
-                            let off = level(s, at.x) - level(t, x);
-                            if off.abs() * self.reach > EXACT {
-                                return Err(PathError::Kink(name, s.angle(t)));
-                            }
-                        }
-                        at.x = x;
+                        at.x = self.around_corner(name as usize, s, t, at.x)?;
+                    } else if 1.0 + k < 1e-6 {
+                        return Err(PathError::TurnsBack(name));
                     }
                     slope = slant(&Frame::from_zx(p.a, t, at.x), t);
                 }
@@ -442,8 +512,19 @@ impl<'a> Walk<'a> {
         Ok(())
     }
 
+    /// The same profile on its way along some other pieces, from a place at their start.
+    pub fn at<'b>(&'b self, pieces: &'b [Piece], f: Frame) -> Walk<'b> {
+        Walk { pieces, closed: false, f, ..*self }
+    }
+
+    /// Refuses a smooth part of a sweep that may meet itself.
+    pub fn stays_clear_of_itself(&self) -> Result<(), PathError> {
+        let (tube, _) = self.walk(0.0)?;
+        self.stays_clear(&tube)
+    }
+
     /// Refuses a sweep whose walls meet, or may do so.
-    fn stays_clear(&self, tube: &Tube) -> Result<(), PathError> {
+    pub fn stays_clear(&self, tube: &Tube) -> Result<(), PathError> {
         let m = tube.stops.len();
         let legs: Option<Vec<Leg>> = tube
             .layers
