@@ -628,7 +628,7 @@ fn an_edge_against_its_circle_never_gives_a_wrong_solid() {
     let import = go(&t.replace(edge, &edge.replace(".T.", ".F.")));
     let right = |s: &Body| (volume(s) - volume(&b)).abs() < 1e-9 * volume(&b);
     assert!(
-        import.bodies.iter().all(right),
+        import.bodies.iter().all(|b| right(b)),
         "{} instead of {}",
         volume(&import.bodies[0]),
         volume(&b)

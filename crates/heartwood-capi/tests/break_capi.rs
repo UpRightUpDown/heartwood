@@ -60,10 +60,10 @@ fn list<T: Copy>(
 }
 
 fn body(b: &Body) -> Handle<HwBody> {
-    add::<HwBody>(Arc::new(b.clone()))
+    add::<HwBody>(Arc::new(b.clone().into()))
 }
-fn real(b: Handle<HwBody>) -> Arc<Body> {
-    b.get("it").unwrap()
+fn real(b: Handle<HwBody>) -> Body {
+    b.get("it").unwrap().body().clone()
 }
 fn free<T: Object>(h: Handle<T>) {
     assert_eq!(hw_free(Handle::from_number(h.number())), HW_OK);

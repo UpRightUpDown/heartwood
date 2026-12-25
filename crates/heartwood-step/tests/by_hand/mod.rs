@@ -314,7 +314,7 @@ pub fn one(text: &str) -> Body {
     let b = import.bodies.remove(0);
     check(&b, 1e-6).unwrap();
     audit_body(&b).unwrap();
-    b
+    b.body().clone()
 }
 
 /// The solid of a file, whose volume has to be this to about nine digits.

@@ -329,7 +329,7 @@ fn a_mirror_image_is_a_product_of_its_own() {
     let child = |motion| Child { part: 0, name: String::new(), motion };
     let mirror = Transform::mirror(Vec3::ZERO, vec3(1.0, 2.0, 0.5));
     let a = Assembly {
-        solids: vec![Solid { body, name: "One".into(), tolerance: 0.0 }],
+        solids: vec![Solid { body: body.into(), name: "One".into(), tolerance: 0.0 }],
         parts: vec![
             Part { name: "One".into(), solids: vec![0], children: vec![] },
             Part {

@@ -502,7 +502,7 @@ fn dome(by: f64, size: f64) -> (Body, f64) {
     let mut import = read(t.as_bytes()).unwrap();
     assert!(import.warnings.is_empty(), "{:?}", import.warnings);
     (
-        import.bodies.remove(0),
+        import.bodies.remove(0).body().clone(),
         size.powi(3) * 16.0 * PI * (1.0 - 0.5 - 2.0 / 3.0 + 0.5 + 0.2 - 1.0 / 6.0),
     )
 }

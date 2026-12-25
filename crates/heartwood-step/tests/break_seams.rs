@@ -36,7 +36,7 @@ fn right_with(name: &str, b: &Body, shells: i64, handles: i64, want: f64) {
     assert!(off < 1e-9, "{name}: an edge is {off:e} beside its face");
     let import = read(t.as_bytes()).unwrap();
     assert!(import.warnings.is_empty(), "{name}: {:?}", import.warnings);
-    let got = import.bodies.iter().map(volume).sum::<f64>();
+    let got = import.bodies.iter().map(|b| volume(b)).sum::<f64>();
     assert!((got - want).abs() < 1e-7 * want, "{name}: {got} instead of {want}");
 }
 

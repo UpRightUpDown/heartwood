@@ -1,7 +1,7 @@
 //! Formats, limits and files. Each test is here because a fault went unnoticed without
 //! it. The report is docs/research/break-step.md.
 
-use heartwood::Body;
+use heartwood::{Body, Placed};
 use heartwood::math::{Frame, Transform, Vec3, vec::vec3};
 use heartwood::mesh::{Mesh, MeshOptions};
 use heartwood::primitives::*;
@@ -119,9 +119,10 @@ fn many_bodies_share_one_limit() {
     let one = points(&ball, &opt);
     assert!(one < MOST_POINTS);
     let n = (MOST_POINTS / one) as usize + 1;
-    let many = std::iter::repeat_n(ball.clone(), n);
-    assert!(matches!(mesh_all(many, &opt), Err(MeshError::TooLarge(x)) if x > MOST_POINTS));
-    let few = mesh_all(std::iter::repeat_n(ball, 3), &MeshOptions::default()).unwrap();
+    let ball = Placed::from(ball);
+    let many = vec![ball.clone(); n];
+    assert!(matches!(mesh_all(&many, &opt), Err(MeshError::TooLarge(x)) if x > MOST_POINTS));
+    let few = mesh_all(&[ball.clone(), ball.clone(), ball], &MeshOptions::default()).unwrap();
     assert_eq!(few.len(), 3);
 }
 
@@ -204,12 +205,12 @@ fn a_file_is_well_if_nothing_about_it_is_a_guess() {
     // other places of its edges than the reader, so the two numbers are only about the same.
     let b = &c.assembly.solids[0].body;
     let off = c.assembly.solids[0].tolerance;
-    let c = read(&native([(b, "loose")]), true).unwrap();
+    let c = read(&native([(&**b, "loose")]), true).unwrap();
     let told = c.assembly.solids[0].tolerance;
     assert!(c.well && off < 2.0 * told && told < 20.0 * off, "{told} for {off}");
     assert!(c.warnings[0].contains("less exact"), "{:?}", c.warnings);
     // Nobody has asked.
-    let c = read(&native([(b, "loose")]), false).unwrap();
+    let c = read(&native([(&**b, "loose")]), false).unwrap();
     assert!(c.well && c.warnings.is_empty());
     // Far out, in either format.
     let far = cube(vec3(2e7, 0.0, 0.0), 10.0);
