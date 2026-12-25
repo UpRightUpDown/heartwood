@@ -71,6 +71,8 @@ impl Kernel for Heartwood {
                 let deep = extrude_surface(&surface(&f, heights)?, f.z * (-2.0 * top))?;
                 boolean::intersect(&deep, &prim::block(&f, vec3(40.0, 40.0, 2.0 * top)))?
             }
+            // These wait for the functions of the kernel.
+            Shape::Loft { .. } | Shape::Screw { .. } => return Err(Error::Unsupported),
         })
     }
 
