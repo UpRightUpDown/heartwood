@@ -9,14 +9,18 @@ use heartwood::math::Point;
 use heartwood::topo::{Body, EdgeGeom, EdgeId, Face, Fin, VertId};
 use std::sync::Arc;
 
+/// Edges with their directions.
+pub type Chain = Vec<(usize, bool)>;
+/// A surface, its sense, and the loops of the face on it.
+pub type Sheet = (Surface, bool, Vec<Chain>);
+
 #[derive(Clone, Default)]
 pub struct Lists {
     /// Points with their tolerances.
     pub verts: Vec<(Point, f64)>,
     /// The curves, and the numbers of their vertices: two, or none for a ring.
     pub edges: Vec<(EdgeGeom, Vec<usize>)>,
-    /// A surface, its sense, and the loops of edges with their directions.
-    pub faces: Vec<(Surface, bool, Vec<Vec<(usize, bool)>>)>,
+    pub faces: Vec<Sheet>,
 }
 
 impl Lists {

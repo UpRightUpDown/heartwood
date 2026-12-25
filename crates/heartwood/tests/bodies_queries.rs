@@ -173,7 +173,7 @@ fn lines_through_a_plate_with_every_kind_of_edge() {
         let ends = h.first().is_some_and(|h| (h.t - 1.0).abs() < 1e-9)
             && h.last().is_some_and(|h| (h.t - 2.0).abs() < 1e-9);
         assert_eq!(ends, *inside, "{o:?} {h:?}");
-        assert!(h.windows(2).all(|w| w[0].enters != w[1].enters) && h.len() % 2 == 0);
+        assert!(h.windows(2).all(|w| w[0].enters != w[1].enters) && h.len().is_multiple_of(2));
     }
     let sides = contains_many(&plate, &points.iter().map(|x| x.0).collect::<Vec<_>>(), 1e-9);
     for ((p, want), got) in points.iter().zip(sides) {

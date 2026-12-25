@@ -106,7 +106,9 @@ fn numbers_of_vertices_and_surfaces() {
         "a cone upside down": slope(1.0, -1.0) => BadSurface(_),
         "a ring through itself": ring(0.5, 1.0) => BadSurface(_),
         "a ring on the wrong side of its axis": ring(-3.0, 1.0) => BadSurface(_),
-        "a tube without an end": ring(f64::INFINITY, 1.0) => _,
+        // The numbers of a whole ring are only compared. What stops this one is that its
+        // volume is not a number.
+        "a ring without a middle": ring(f64::INFINITY, 1.0) => InsideOut(_),
     }
     // What is allowed at the same places.
     for good in [
@@ -160,7 +162,7 @@ fn numbers_and_ranges_of_curves() {
             let back = Curve::line(g.end(), g.start());
             (back, g.t1, g.t0)
         })) => BadRange(_),
-        "edges of 5e-8": Lists::of(&block(&W, Vec3::splat(5e-8))) => _,
+        "edges of 5e-8": Lists::of(&block(&W, Vec3::splat(5e-8))) => BadRange(_),
     }
     // Two rods that cross meet in two closed curves without a formula. One of them is run
     // through twice.
@@ -280,7 +282,7 @@ fn loops_that_bound_no_region() {
         );
         let mut l = all[0].clone();
         l = l.with(if n == 2 { all[1].clone() } else { hole });
-        let top = |f: &(Surface, bool, Vec<Vec<(usize, bool)>>)| match &f.0 {
+        let top = |f: &lists::Sheet| match &f.0 {
             Surface::Plane(p) => p.z.z > 0.5 && p.o.z > 1.0,
             _ => false,
         };
@@ -303,13 +305,13 @@ fn loops_that_bound_no_region() {
         }) => Unbounded(_),
         "both rings to the left": wound(true, true) => Unbounded(_),
         "both rings to the right": wound(false, false) => Unbounded(_),
-        "a wall outside its rings": wound(false, true) => _,
+        "a wall outside its rings": wound(false, true) => Loops(_),
         "two squares as one face": two_tops(2) => Loops(_),
         "a square with a hole and another square": two_tops(3) => Loops(_),
         "a ring cut twice, both cuts to one side": walled_ring(&W, 3.0, 1.0, &[(0.0, true), (1.0, true)]) => Loops(_),
         "the same to the other side": walled_ring(&W, 3.0, 1.0, &[(0.0, false), (1.0, false)]) => Loops(_),
         // A side of a flat bar, 1e-4 high.
-        "a narrow face outside its loop": Lists::of(&block(&W, vec3(2.0, 2.0, 1e-4))).but(|l| l.faces[2].1 = false) => _,
+        "a narrow face outside its loop": Lists::of(&block(&W, vec3(2.0, 2.0, 1e-4))).but(|l| l.faces[2].1 = false) => Outside(_),
     }
     assert_eq!(asked(&wound(true, false)), Ok(()));
     // The bulging side of a barrel is on a ring that runs through itself, but the face
