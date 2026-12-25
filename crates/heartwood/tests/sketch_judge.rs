@@ -371,8 +371,11 @@ impl Region {
         let scales = [3e-9, 3e-8, 1e-7, 3e-7, 2e-6, 2e-5, 2e-4];
         self.curves.iter().any(|c| {
             c.length() < 1e-3
-                || (1..16).any(|k| {
-                    let k = k as f64 / 16.0;
+                || (0..=16).any(|k| {
+                    // Next to an end it tells a cusp, whose tip can be anywhere along
+                    // some ten thousandths.
+                    let end = (1e-3 / c.length()).min(0.5);
+                    let k = (k as f64 / 16.0).clamp(end, 1.0 - end);
                     let (m, n) = (c.at(k), c.left(k));
                     let at = |s: f64| self.has((m.0 + n.0 * s, m.1 + n.1 * s));
                     let same = |s: f64| at(s) == at(SIDE) && at(-s) == at(-SIDE);

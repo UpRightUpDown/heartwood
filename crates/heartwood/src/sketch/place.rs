@@ -164,17 +164,22 @@ impl Map {
         // All pieces that come close to the place of the first hit.
         let x = if up { vec2(p.x, p.y + near) } else { vec2(p.x - near, p.y) };
         let mut bundle: SmallVec<[usize; 8]> = SmallVec::new();
+        let mut least = f64::INFINITY;
         let about = Rect { lo: x, hi: x }.grow(BUNDLE);
         self.tree().visit(
             |r| r.overlaps(&about),
             |e| {
                 let other = e != first as usize / 2 && !(self.loose[e] || skip(e));
-                if other && dist(closest(&self.edges[e].seg, x).1, x) <= BUNDLE {
+                let off = if other { dist(closest(&self.edges[e].seg, x).1, x) } else { BUNDLE };
+                if off < BUNDLE {
                     bundle.push(e);
+                    least = least.min(off);
                 }
             },
         );
-        if bundle.is_empty() {
+        // Pieces that are farther apart than the tolerance have no contact here, so their
+        // places are in the right order.
+        if least > TOL + noise(x) {
             return Look::First(first);
         }
         bundle.push(first as usize / 2);
