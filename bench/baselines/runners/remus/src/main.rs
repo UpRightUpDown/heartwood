@@ -152,10 +152,7 @@ impl Kernel for Remus {
     fn mesh(&mut self, a: &Solid, chord: f64, angle: f64) -> Res<Mesh> {
         let m = self.model.tessellate_with_tolerance(a.id, chord, angle)?;
         let points = m.positions.iter().map(|p| [p.x(), p.y(), p.z()]).collect();
-        Ok(Mesh {
-            points,
-            triangles: m.indices.chunks_exact(3).map(|t| [t[0], t[1], t[2]]).collect(),
-        })
+        Ok(Mesh { points, triangles: m.indices.as_chunks::<3>().0.to_vec() })
     }
     fn inside(&mut self, a: &Solid, points: &[Vec3]) -> Res<usize> {
         let p: Vec<Point3> = points.iter().map(point).collect();
