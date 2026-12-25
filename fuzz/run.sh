@@ -31,10 +31,20 @@ seeds=
 words=
 [ -f "$target.dict" ] && words=-dict=$target.dict
 one() {
+    log=findings/$target/log-$1.txt
     while left=$((end - $(date +%s))) && [ "$left" -gt 0 ]; do
-        "$program" "corpus/$target" $seeds $words -artifact_prefix="artifacts/$target/" -max_total_time="$left" \
-            -timeout="${TIMEOUT:-20}" -rss_limit_mb="${MEMORY:-2048}" -max_len="${LENGTH:-$length}" -len_control=0 \
-            -reload=30 -print_final_stats=1 -use_value_profile="${VALUES:-0}" >>"findings/$target/log-$1.txt" 2>&1
+        "$program" "corpus/$target" $seeds $words -artifact_prefix="artifacts/$target/" \
+            -max_total_time="$left" -timeout="${TIMEOUT:-20}" -rss_limit_mb="${MEMORY:-2048}" \
+            -max_len="${LENGTH:-$length}" -len_control=0 -reload=30 -print_final_stats=1 >>"$log" 2>&1 &
+        id=$!
+        # The alarm of libFuzzer takes memory, and waits for ever when the slow input was
+        # just doing that, too.
+        while sleep 2 && kill -0 $id 2>/dev/null; do
+            if tail -c 600 "$log" | grep -q ALARM; then
+                sleep 10
+                kill -9 $id 2>/dev/null
+            fi
+        done
     done
 }
 i=0
