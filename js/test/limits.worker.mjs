@@ -28,4 +28,6 @@ const functions = {
   live: (kernel) => kernel.liveObjects,
   end: () => process.exit(3),
 };
+// Messages that a page sends before `serve` are lost in a browser.
+await new Promise((resolve) => setTimeout(resolve, 100));
 serve(start({ memory: 2 ** 26 }), functions, parentPort);

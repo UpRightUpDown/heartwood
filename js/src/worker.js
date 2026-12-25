@@ -11,7 +11,8 @@
 //   const mesh = await remote.plate({ width: 80 });
 //
 // Each message of the page has the number of a call. The number 0 asks whether the worker is
-// ready, and the time of a call counts from then on.
+// ready. A worker of a page that waits for something before it calls `serve` never sees what
+// came until then. So the page asks again until it hears something, and only then sends calls.
 
 import { HeartwoodError, number, options, refuse, show } from "./args.js";
 import { Thing } from "./heartwood.js";
@@ -101,6 +102,15 @@ export function connect(worker, given) {
     const mine = { port, waiting, broken: null, end: null, send: null };
     let ready = false;
     let timer;
+    const post = (call, { name, values, reject }) => {
+      try {
+        port.postMessage({ call, name, values });
+      } catch (error) {
+        // Something in the arguments that cannot be sent, such as a function.
+        waiting.delete(call);
+        reject(error);
+      }
+    };
     /** The worker takes one call after the other, so the oldest one is running. */
     const watch = () => {
       clearTimeout(timer);
@@ -119,6 +129,7 @@ export function connect(worker, given) {
     mine.end = (error) => {
       if (mine.broken) return;
       mine.broken = error;
+      clearInterval(asking);
       clearTimeout(timer);
       for (const { reject } of waiting.values()) reject(error);
       waiting.clear();
@@ -127,16 +138,22 @@ export function connect(worker, given) {
     };
     mine.send = (name, values, resolve, reject) => {
       const call = ++calls;
-      port.postMessage({ call, name, values });
-      waiting.set(call, { name, resolve, reject });
+      const all = { name, values, resolve, reject };
+      waiting.set(call, all);
+      if (ready) post(call, all);
       if (waiting.size === 1) watch();
     };
 
     listen(port, "message", ({ call, result, error, lost }) => {
-      ready = true;
+      if (!ready) {
+        ready = true;
+        clearInterval(asking);
+        for (const one of [...waiting]) post(...one);
+      }
       const { resolve, reject } = waiting.get(call) ?? {};
       waiting.delete(call);
-      watch();
+      // More than one answer to the question can come, and tells nothing about a call.
+      if (call !== 0 || !timer) watch();
       if (error) {
         const { message, kind, stack } = error;
         const made = kind ? new HeartwoodError(message, kind) : new Error(message);
@@ -158,7 +175,9 @@ export function connect(worker, given) {
     listen(port, "exit", (code) => mine.end(new Error(`the worker ended with ${code}`)));
     listen(port, "close", () => mine.end(new Error("the other end of the port was closed")));
     port.start?.();
-    port.postMessage({ call: 0 });
+    const ask = () => port.postMessage({ call: 0 });
+    const asking = setInterval(ask, 50);
+    ask();
     return mine;
   }
 

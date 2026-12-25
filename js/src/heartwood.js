@@ -16,7 +16,7 @@ const KINDS = [
 ];
 const ROOM = KINDS.indexOf("room");
 /** Frames of a module in the stack of an error, as the engines write them. */
-const INSIDE = /wasm-function|wasm:\/\/|\[wasm code\]/;
+const INSIDE = ["wasm-function", "wasm://", "[wasm code]"];
 
 /** Bytes for the arguments and results of a call. Longer ones get memory of their own. */
 const DESK = 1 << 16;
@@ -134,6 +134,8 @@ function things(value, found = new Set(), seen = new Set()) {
 export class Kernel {
   #c;
   #dead = null;
+  /** What a call threw, until it is known whether the kernel is lost by it. */
+  #thrown = null;
   /** The sentence of the last error, which must not explain a later trap. */
   #said = "";
   #registry;
@@ -213,7 +215,7 @@ export class Kernel {
 
   /** Calls a function and gives `read` the status and the places of the arguments. */
   #run(name, values, read) {
-    if (this.#dead) throw new HeartwoodError(this.#dead, "internal");
+    if (this.lost) throw new HeartwoodError(this.#dead, "internal");
     const c = this.#c;
     if (typeof c[name] !== "function") refuse(`the module has no function "${name}"`);
     const top = this.#top;
@@ -223,7 +225,8 @@ export class Kernel {
       try {
         status = c[name](...places);
       } catch (error) {
-        throw this.#stopped(error);
+        this.#thrown = error;
+        throw this.#stopped();
       }
       this.#look();
       return read(status, places);
@@ -240,11 +243,17 @@ export class Kernel {
    * What to throw after a call that did not come back. When the module has stopped in the
    * middle of its work, it cannot go on. Mistakes that JavaScript finds in the arguments
    * come before that work and do no harm.
+   *
+   * When the stack is full there may be no room for this either. Then the next call asks.
    */
-  #stopped(error) {
+  #stopped() {
+    const error = this.#thrown;
     const stack = String(error?.stack ?? "");
     const deep = !(error instanceof TypeError) && !stack.includes("\n");
-    if (!(error instanceof WebAssembly.RuntimeError) && !INSIDE.test(stack) && !deep) return error;
+    if (!(error instanceof WebAssembly.RuntimeError) && !INSIDE.some((frame) => stack.includes(frame)) && !deep) {
+      this.#thrown = null;
+      return error;
+    }
     const full = this.#c.hw_memory_full?.();
     const sentence = this.#sentence();
     let why = String(error);
@@ -252,6 +261,7 @@ export class Kernel {
     else if (sentence && sentence !== this.#said) why = sentence;
     else if (!(error instanceof WebAssembly.RuntimeError)) why = "there is no more stack for the kernel";
     this.#dead = `${why}. This kernel is lost, and a new one has to be loaded`;
+    this.#thrown = null;
     // Its threads may wait for each other for ever.
     this.#close();
     return new HeartwoodError(this.#dead, full ? "too-large" : "internal");
@@ -436,6 +446,7 @@ export class Kernel {
 
   /** Whether the kernel has stopped. Nothing works after that, and a new one is needed. */
   get lost() {
+    if (this.#thrown) this.#stopped();
     return this.#dead !== null;
   }
   /** Ends the kernel, and its threads if it has some. It cannot be used after that. */
