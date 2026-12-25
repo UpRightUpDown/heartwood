@@ -502,6 +502,17 @@ impl SectionCurve {
         (0.0, self.nodes[self.nodes.len() - 1].t)
     }
 
+    /// The parameters of the nodes between two others. On a closed curve these can be
+    /// some turns away from the first one.
+    pub(crate) fn nodes_in(&self, t0: f64, t1: f64) -> impl Iterator<Item = f64> {
+        let len = self.domain().1;
+        let turn = |t: f64| if self.closed { (t / len).floor() as i64 } else { 0 };
+        // The first node of a closed curve is the last one as well.
+        let nodes = &self.nodes[self.closed as usize..];
+        let all = (turn(t0)..=turn(t1)).flat_map(move |k| nodes.iter().map(move |n| n.t + k as f64 * len));
+        all.filter(move |t| *t > t0 && *t < t1)
+    }
+
     fn locate(&self, t: f64) -> usize {
         let i = self.nodes.partition_point(|n| n.t <= t);
         i.clamp(1, self.nodes.len() - 1) - 1

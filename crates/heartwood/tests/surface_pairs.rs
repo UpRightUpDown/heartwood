@@ -7,8 +7,8 @@ use heartwood::boolean::{Op, boolean, intersect, subtract, union};
 use heartwood::geom::{Curve, Surface};
 use heartwood::intersect::{SurfacePair, curve_surface, intersect_surfaces};
 use heartwood::mass::{mass, volume};
-use heartwood::math::{Aabb, Frame, Transform, Vec3, powf, sin_cos, vec::vec3};
-use heartwood::primitives::{block, cone, cylinder, sphere, torus};
+use heartwood::math::{Aabb, Frame, Transform, Vec3, powf, sin_cos, vec::vec2, vec::vec3};
+use heartwood::primitives::{block, cone, cylinder, prism, sphere, torus};
 use heartwood::query::{Side, contains};
 use heartwood::sweep::{Path, Profile, SweepError, pipe, revolve};
 use heartwood::topo::{Body, check};
@@ -866,5 +866,29 @@ fn a_ring_that_cuts_a_rod_in_an_s() {
             check(&cut, 1e-6).unwrap();
             assert!((whole - volume(&cut) - want).abs() < 1e-9, "at {x}, {y}: {want} and not {}", whole - volume(&cut));
         }
+    }
+}
+
+/// An edge can start more than a whole turn after the first point of its closed curve,
+/// when the solid it comes from was cut before. The face between such edges was laid out
+/// without the nodes, and one point in sixteen got the wrong side.
+#[test]
+fn an_edge_that_starts_in_the_second_turn_of_its_curve() {
+    let ring = torus(&along(vec3(4.0, 1.0, 4.0), Vec3::X), 2.0, 1.0);
+    let foot = Frame::from_zx(vec3(2.0, 0.0, 0.0), Vec3::X, Vec3::Y);
+    let wedge = prism(&foot, &[vec2(0.0, 0.0), vec2(4.0, 3.0), vec2(4.0, 4.0)], 3.0);
+    let body = union(&subtract(&ring, &wedge).unwrap(), &wedge).unwrap();
+    let mut r = Rng::new(3);
+    for _ in 0..2000 {
+        let p = vec3(1.0 + 6.0 * r.unit(), -3.0 + 8.0 * r.unit(), 8.0 * r.unit());
+        let q = p - vec3(4.0, 1.0, 4.0);
+        let rho = (q.y * q.y + q.z * q.z).sqrt() - 2.0;
+        let deep = 1.0 - (rho * rho + q.x * q.x).sqrt();
+        let side = contains(&wedge, p, 1e-6);
+        if deep.abs() < 1e-6 || matches!(side, Side::On(_)) {
+            continue;
+        }
+        let want = if deep > 0.0 || side == Side::In { Side::In } else { Side::Out };
+        assert_eq!(contains(&body, p, 0.0), want, "at {p:?}");
     }
 }

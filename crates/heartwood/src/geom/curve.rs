@@ -285,12 +285,7 @@ impl Curve {
                 even(((t1 - t0) / 0.8).ceil().max(1.0) as usize)
             }
             Curve::Parabola { .. } | Curve::Hyperbola { .. } => even(4),
-            Curve::Section(s) => {
-                let len = s.domain().1;
-                for turn in 0..if s.closed { 2 } else { 1 } {
-                    s.nodes.iter().for_each(|n| add(n.t + turn as f64 * len));
-                }
-            }
+            Curve::Section(s) => s.nodes_in(t0, t1).for_each(add),
             Curve::Nurbs(s) => s.breaks_in(t0, t1).for_each(add),
         }
         out.push(t1);
@@ -370,10 +365,10 @@ impl Curve {
                     Curve::Section(s) => {
                         // Work between nodes, where the curve is smooth.
                         let mut a = t0;
-                        for n in s.nodes.iter().filter(|n| n.t > t0 && n.t < t1) {
-                            poly::turning_points_of(&f, a, n.t, noise, &mut out);
-                            out.push(n.t);
-                            a = n.t;
+                        for t in s.nodes_in(t0, t1) {
+                            poly::turning_points_of(&f, a, t, noise, &mut out);
+                            out.push(t);
+                            a = t;
                         }
                         poly::turning_points_of(&f, a, t1, noise, &mut out);
                     }
