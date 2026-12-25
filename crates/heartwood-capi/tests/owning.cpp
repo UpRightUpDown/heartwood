@@ -30,6 +30,8 @@ static void bodies() {
     part = part.hole({hw::at(40, 25, 6)}, hw::countersink(hw::blind(4, 5), 8));
     NEAR(part.volume(), 24000 - 2 * PI * 118 - PI * (4 * 3 + 2.0 / 3 * (4 + 8 + 16)));
     part.check_valid();
+    NEAR(hw::block(4, 4, 4).fillet({0}, 1).volume(), 64 - 4 * (1 - PI / 4));
+    NEAR(hw::block(4, 4, 4).chamfer({0}, 1).volume(), 62);
 
     hw::Body same = plate.subtract({hw::sphere(3, hw::at(0, 0, 99))}, &notes);
     CHECK(notes.find("cut changed nothing") != std::string::npos);

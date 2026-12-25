@@ -209,18 +209,19 @@ fn chart(n: Node) -> Result<(Vec<Point>, bool)> {
 
 /// The joints of a spline and the points of the curve that it stands for halfway
 /// between them, with the largest distance that these had from the spline. `snap`
-/// finds a point of the curve near another one. Nothing if that fails, or leads
-/// somewhere else.
+/// finds a point of the curve near another one, from the direction there and the
+/// distance between the joints. Nothing if that fails, or leads somewhere else.
 fn halfway(
     c: &NurbsCurve,
-    snap: &mut dyn FnMut(Point, Vec3) -> Option<Point>,
+    snap: &mut dyn FnMut(Point, Vec3, f64) -> Option<Point>,
 ) -> Option<(Vec<Point>, f64)> {
     let mut out = vec![c.eval(c.domain().0)];
     let mut off = 0.0f64;
     for w in c.breaks().windows(2) {
         let (p, d) = c.d1(0.5 * (w[0] + w[1]));
-        let q = snap(p, d.try_unit()?)?;
-        if !(q.dist(p) < 0.1 * (w[1] - w[0])) {
+        let apart = w[1] - w[0];
+        let q = snap(p, d.try_unit()?, apart)?;
+        if !(q.dist(p) < 0.1 * apart) {
             return None;
         }
         off = off.max(q.dist(p));
@@ -295,9 +296,9 @@ impl<'f> Geometry<'f> {
         }
         let first = through(&points, &along, ring).ok_or_else(bad)?;
         let mut feet = None;
-        let mut snap = |p: Point, d: Vec3| match (&sides, &bound) {
+        let mut snap = |p: Point, d: Vec3, apart: f64| match (&sides, &bound) {
             (Some([a, b]), _) => {
-                let (q, na, nb) = slide(a, b, p, d, &mut feet);
+                let (q, na, nb) = slide(a, b, p, d, apart, &mut feet);
                 let on = a.dist(q).abs().max(b.dist(q).abs()) < 1e-6;
                 (on && na.cross(nb).norm() >= 1e-3).then_some(q)
             }

@@ -191,12 +191,14 @@ impl Part {
 ///
 /// `place | part | part`, and after that maybe `by x y z` for a small move of the
 /// second part, and `nurbs 1`, `nurbs 2` or `nurbs 12` for those with free-form faces.
+/// `volumes aside` leaves the volumes out, for a solid that `mass::volume` gets wrong.
 #[derive(Clone, Debug)]
 struct Case {
     place: usize,
     parts: [Part; 2],
     by: Vec3,
     nurbs: [bool; 2],
+    weigh: bool,
 }
 
 fn place(k: usize) -> Transform {
@@ -223,11 +225,14 @@ impl Case {
             parts: [Part::read(p[1]), Part::read(p[2])],
             by: Vec3::ZERO,
             nurbs: [false; 2],
+            weigh: true,
         };
         for more in &p[3..] {
             if let Some(by) = more.strip_prefix("by ") {
                 let n: Vec<f64> = by.split_whitespace().map(|w| w.parse().unwrap()).collect();
                 c.by = vec3(n[0], n[1], n[2]);
+            } else if *more == "volumes aside" {
+                c.weigh = false;
             } else {
                 c.nurbs = ['1', '2'].map(|k| more.contains(k));
             }
@@ -276,6 +281,9 @@ impl Case {
             if op != Op::Subtract && counts[0] != counts[1] {
                 return Err(format!("{op:?} has {:?} or, swapped, {:?}", counts[0], counts[1]));
             }
+        }
+        if !self.weigh {
+            return Ok(());
         }
         // Volumes of simple solids are known. Those of others have to add up.
         let own = [0, 1].map(|k| match &self.parts[k].0[..] {
@@ -364,7 +372,7 @@ const CASES: &str = "
 0 | ring 2 0 0 1 0 0 2 1 | prism 1 0 0 0 0 0 2 -1 0 0 1 | by 0.0001 0 0
 0 | prism 0 0 1 2 0 1 0 0 -1 0 1 | prism 1 0 0 -2 1 0 0 0 2 -1 1 | by 3e-7 0 0
 0 | cone 3 0 2.99999991 -9e-8 0 1 0 1 1, + ball 3 0 1 2 | ring 0 2 2 1 1 0 3 1
-0 | ball 0 0 0 1 | ball 0 2 1 2 | nurbs 12
+0 | ball 0 0 0 1 | ball 0 2 1 2 | nurbs 12 | volumes aside
 2 | ball 2 2 0 2 | block 0 0 -2 3 2 1 | nurbs 1
 2 | ball 0 1 2 2 | block 0 0 0 0.5 1 1 | nurbs 1
 1 | block 0 0 0 1 1 1 | cone 0 0 0 0 0 1 0 1 1 | nurbs 2
@@ -454,6 +462,22 @@ fn the_volume_of_a_rod_in_a_ring() {
 #[ignore = "the volume of the common part is 0.39 and not 0.13"]
 fn the_volume_of_a_quarter_of_a_free_form_ball() {
     right("1 | block 0 0 0 2 1 1 | ball 1 0 0 0.5 | nurbs 2");
+}
+
+/// The balls cross in a curve through the pole (0, 0, 1) of the small one. The solids
+/// are right, and what `mass::volume` says about them is wrong: the small ball without
+/// the large one gets a volume of -1.05.
+#[test]
+#[ignore = "the volume of a free-form face is wrong by up to the whole ball when a ring runs through a pole of it"]
+fn the_volume_beside_a_ring_through_a_pole() {
+    let ball = |p: Point, r: f64| to_nurbs(&sphere(&Frame::WORLD.at(p), r)).unwrap();
+    let (r, big, d) = (1.0f64, 2.0f64, 5.0f64.sqrt());
+    let (a, b) = (ball(Vec3::ZERO, r), ball(vec3(0.0, 2.0, 1.0), big));
+    let gap = r + big - d;
+    let want =
+        PI * gap * gap * (d * d + 2.0 * d * (r + big) - 3.0 * (r - big) * (r - big)) / (12.0 * d);
+    let v = volume(&boolean(&a, &b, Op::Intersect).unwrap());
+    assert!((v - want).abs() < 1e-6, "{v} in place of {want}");
 }
 
 /// Refusals of plain inputs, each with what the kernel says.

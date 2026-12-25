@@ -2,7 +2,7 @@
 //! intersection and boolean code works with.
 
 use super::Mover;
-use super::free::Free;
+use super::free::{Beside, Free};
 use super::nurbs::NurbsSurface;
 use crate::math::vec::vec2;
 use crate::math::{
@@ -86,6 +86,11 @@ impl Surface {
     /// Takes a NURBS surface into the kernel. It must be smooth.
     pub fn nurbs(s: &NurbsSurface) -> Result<Surface, super::free::FreeError> {
         Ok(Surface::Nurbs(Arc::new(Free::new(s)?)))
+    }
+
+    /// The same for a surface that ends exactly where its faces do, as [`Free::exact`].
+    pub(crate) fn exact_nurbs(s: &NurbsSurface) -> Result<Surface, super::free::FreeError> {
+        Ok(Surface::Nurbs(Arc::new(Free::exact(s)?)))
     }
 
     /// The free-form surface, if it is one.
@@ -358,9 +363,13 @@ impl Surface {
             Surface::Torus { f, major, minor } => {
                 let d = p - f.o;
                 let z = d.dot(f.z);
-                let rho2 = (d - f.z * z).norm2();
-                let g = rho2 + z * z + major * major - minor * minor;
-                (g * g - 4.0 * major * major * rho2) / (8.0 * major * major * minor)
+                let rho = (d - f.z * z).norm();
+                // The square of the usual form would lose the digits that count
+                // when the tube is thin. This is the same polynomial, as the
+                // tube times its image on the other side of the axis. It rises
+                // no faster than the distance, also when `major` is small.
+                let tube = |x: f64| x * x + z * z - minor * minor;
+                tube(rho - major) * tube(rho + major) / (8.0 * major * (major + minor) * minor)
             }
             // Not a polynomial. Callers that need one treat these apart.
             Surface::Nurbs(_) => self.dist(p),
@@ -458,7 +467,38 @@ impl Surface {
                 ((major - m2).abs() + (minor - n2).abs() + f.o.dist(g.o) + s <= tol).then_some(true)
             }
             (Surface::Nurbs(a), Surface::Nurbs(b)) if a == b => Some(true),
-            (Surface::Nurbs(s), o) | (o, Surface::Nurbs(s)) => s.lies_on(o, region, tol, None),
+            (Surface::Nurbs(_), _) | (_, Surface::Nurbs(_)) => {
+                self.runs_along(other, region, tol, None)
+            }
+            _ => None,
+        }
+    }
+
+    /// The same where at least one of them is free-form. When they are known to
+    /// coincide around the point `seen`, they count as the same if they do so
+    /// wherever they come close.
+    pub(crate) fn runs_along(
+        &self,
+        o: &Surface,
+        region: &Aabb,
+        tol: f64,
+        seen: Option<Point>,
+    ) -> Option<bool> {
+        let agrees = |b: Beside| if let Beside::Runs(agrees) = b { Some(agrees) } else { None };
+        match (self, o) {
+            // Each may have a bump that the points taken on the other one miss,
+            // or lie on so little of the other that no two points fall on it.
+            (Surface::Nurbs(a), Surface::Nurbs(b)) => {
+                let one = a.lies_on(o, region, tol, seen);
+                if one == Beside::Crosses {
+                    return None;
+                }
+                let two = b.lies_on(self, region, tol, seen);
+                agrees(one).or(agrees(two)).filter(|_| two != Beside::Crosses)
+            }
+            (Surface::Nurbs(s), o) | (o, Surface::Nurbs(s)) => {
+                agrees(s.lies_on(o, region, tol, seen))
+            }
             _ => None,
         }
     }
@@ -564,6 +604,21 @@ mod tests {
             Surface::Sphere { f, r: 4.0 },
             Surface::Torus { f, major: 5.0, minor: 1.5 },
         ]
+    }
+
+    #[test]
+    fn the_torus_polynomial_is_exact_for_thin_and_fat_tubes() {
+        let f = Frame::from_zx(vec3(1.0, -2.0, 0.5), vec3(1.0, 2.0, 3.0), vec3(0.3, -1.0, 0.2));
+        for (major, minor) in [(5.0, 1.5), (20.0, 0.01), (0.05, 2.1), (1e-4, 2.1)] {
+            let s = Surface::Torus { f, major, minor };
+            for v in [0.3, 1.1, -0.9] {
+                let d = s.d2(vec2(0.7, v));
+                let n = d.du.cross(d.dv).unit();
+                assert!(s.implicit(d.p).abs() < 2e-14, "{s:?} {v}: {:e}", s.implicit(d.p));
+                let rise = s.implicit(d.p + n * 1e-6) / 1e-6;
+                assert!(rise > 0.3 && rise < 1.1, "{s:?} {v}: {rise}");
+            }
+        }
     }
 
     #[test]

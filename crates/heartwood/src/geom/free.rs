@@ -18,7 +18,8 @@ use super::Surface;
 use super::nurbs::basis::Place;
 use super::nurbs::{BezierPatch, Hom, NurbsSurface, SurfaceD2};
 use crate::TOL;
-use crate::math::{Aabb, Frame, Point, Transform, Vec2, Vec3, powi, vec::vec2};
+use crate::bvh::Bvh;
+use crate::math::{Aabb, Frame, Point, Transform, Vec2, Vec3, sin_cos, vec::vec2};
 use smallvec::{SmallVec, smallvec};
 use std::f64::consts::TAU;
 use std::fmt;
@@ -98,14 +99,16 @@ pub(crate) struct Cell {
     halves: OnceLock<Option<Box<[Cell; 2]>>>,
 }
 
-/// How a surface lies to another one around some point of it.
-enum Beside {
-    /// They coincide, with the same or with opposite normals.
+/// How a part of a surface lies to another surface.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum Beside {
+    /// They coincide. The flag tells whether the normals agree.
     Runs(bool),
-    /// They meet there, but do not coincide.
+    /// They do not coincide.
     Crosses,
+    /// No more than a point or a line of the part is on the other surface.
     Away,
-    /// The other surface ends before it gets there.
+    /// The part is not in the region, or the other surface ends before it.
     Beyond,
 }
 
@@ -121,6 +124,17 @@ impl PartialEq for Free {
 
 impl Free {
     pub fn new(s: &NurbsSurface) -> Result<Free, FreeError> {
+        Self::reaching(s, false)
+    }
+
+    /// The same for a surface that ends exactly where its faces do. Where two of its ends
+    /// come close to each other, it does not reach over the gap. The edges of a file can
+    /// lie in such a gap, and are then only found beyond the border.
+    pub(crate) fn exact(s: &NurbsSurface) -> Result<Free, FreeError> {
+        Self::reaching(s, true)
+    }
+
+    fn reaching(s: &NurbsSurface, exact: bool) -> Result<Free, FreeError> {
         check_smooth(s)?;
         let mut s =
             if s.closed_v() && !s.closed_u() { s.swapped().reversed_v() } else { s.clone() };
@@ -151,25 +165,73 @@ impl Free {
         check_even(&s)?;
         let ends = poles(&s);
         let border = s.domain();
-        let s = with_margin(s, &ends);
+        // The strip that is added has a proof of its own.
+        let bare = s;
+        let s = if exact {
+            with_clear_margin(bare.clone(), &ends)
+        } else {
+            with_margin(&bare, &ends).0
+        };
         let ((u0, u1), (v0, v1)) = s.domain();
-        let (u, v) = (0.5 * (u0 + u1), 0.5 * (v0 + v1));
-        let (o, x, _) = s.d1(u, v);
-        let frame = Frame::from_zx(o, s.normal(u, v), x);
-        if !frame.z.is_finite() || frame.z.norm2() < 0.5 {
+        let middle = vec2(0.5 * (u0 + u1), 0.5 * (v0 + v1));
+        let Ok(Some(uv)) = bare.find_fold(middle, TOL) else {
             return Err(FreeError::Folded);
-        }
+        };
+        let (o, x, _) = s.d1(uv.x, uv.y);
+        let frame = Frame::from_zx(o, s.normal(uv.x, uv.y), x);
         Ok(Free { s, frame, poles: ends, border, tree: OnceLock::new() })
     }
 
-    /// A surface that is in standard form already.
+    /// A surface that is in standard form already. `None` when it is not, or when the
+    /// other parts are not those of this surface.
     pub(crate) fn from_parts(
         s: NurbsSurface,
         frame: Frame,
         poles: Vec<Pole>,
         border: ((f64, f64), (f64, f64)),
-    ) -> Free {
-        Free { s, frame, poles: poles.into(), border, tree: OnceLock::new() }
+    ) -> Option<Free> {
+        let (u, v) = s.domain();
+        // What closes has the period 2π, and does so in `u` if not in both.
+        let turn = |r: (f64, f64)| r.0.abs() < 1e-9 && (r.1 - TAU).abs() < 1e-9;
+        let form = match (s.closed_u(), s.closed_v()) {
+            (true, true) => turn(u) && turn(v),
+            (true, false) => turn(u),
+            (false, closed) => !closed,
+        };
+        let within = |r: (f64, f64), all: (f64, f64)| all.0 <= r.0 && r.0 < r.1 && r.1 <= all.1;
+        let low = |p: &Pole| {
+            p.sideways || p.at == v.0 || poles.iter().any(|q| !q.sideways && q.at == v.0)
+        };
+        if !(form && within(border.0, u) && within(border.1, v) && poles.iter().all(low)) {
+            return None;
+        }
+        // Every side that is drawn together is a pole, and no other. A pole was narrower
+        // than `TOL` when it was found. Rounding may have moved its points since, and the
+        // surface may have been made larger, so its size counts too.
+        let size = s.bounds().diagonal();
+        let slack = 1e-10 * size + 1e-14 * s.bounds().max_abs();
+        let most = 4.0 * narrow(&s).max(1e-6 * size);
+        let mut known = 0;
+        for (sideways, place, points) in sides(&s) {
+            let pole = poles.iter().find(|p| p.sideways == sideways && p.at == place);
+            let wide = |p: Point| points.clone().map(|h| at(h).dist(p)).fold(0.0, f64::max);
+            match pole {
+                Some(p) if wide(p.p) <= most => known += 1,
+                None if points.clone().next().is_some_and(|h| wide(at(h)) > 0.0) => {}
+                _ => return None,
+            }
+        }
+        if known != poles.len() {
+            return None;
+        }
+        let free = Free { s, frame, poles: poles.into(), border, tree: OnceLock::new() };
+        // The frame stands on the middle, or beside it when there is no normal there.
+        let stands = |m: Vec2| {
+            free.eval(m).dist(frame.o) <= 1e-6 * size + slack
+                && free.s.normal(m.x, m.y).dot(frame.z) > 1.0 - 1e-6
+        };
+        let middle = vec2(0.5 * (u.0 + u.1), 0.5 * (v.0 + v.1));
+        (stands(middle) || stands(free.foot_of(frame.o, None))).then_some(free)
     }
 
     pub fn surface(&self) -> &NurbsSurface {
@@ -278,17 +340,26 @@ impl Free {
         }
         None
     }
+    /// The unit normal at `uv`, from the point and the derivatives there.
+    pub(crate) fn normal_from(&self, uv: Vec2, (q, du, dv): &(Point, Vec3, Vec3)) -> Vec3 {
+        let n = du.cross(*dv);
+        let l2 = n.norm2();
+        // Beside a pole one derivative is as short as the way to the pole, and off by
+        // the rounding of a point. Up to here that can turn the normal by more than
+        // 1e-6. The other function knows the rounding.
+        let beside = 1e7 * f64::EPSILON * q.abs().max_elem();
+        let pole = self.poles.iter().any(|x| x.p.dist2(*q) <= beside * beside);
+        if !pole && l2 > 1e-12 * du.norm2() * dv.norm2() && l2 > 0.0 {
+            n / l2.sqrt()
+        } else {
+            self.s.normal(uv.x, uv.y)
+        }
+    }
     /// Distance from the surface, positive on the side of the normal, and the
     /// normal, both at `uv`, the parameters of the closest point.
     pub fn near_at(&self, p: Point, uv: Vec2) -> (f64, Vec3) {
         let (q, du, dv) = self.s.d1(uv.x, uv.y);
-        let n = du.cross(dv);
-        let l2 = n.norm2();
-        let n = if l2 > 1e-12 * du.norm2() * dv.norm2() && l2 > 0.0 {
-            n / l2.sqrt()
-        } else {
-            self.s.normal(uv.x, uv.y)
-        };
+        let n = self.normal_from(uv, &(q, du, dv));
         let w = p - q;
         let d = w.dot(n);
         // Off the end of the surface the closest point is not straight below.
@@ -443,9 +514,14 @@ impl Free {
     /// Whether all normals are proved to be on the side of `d`. False can also mean
     /// that this was not decided.
     pub fn faces_one_way(&self, d: Vec3) -> bool {
+        self.faces_within(d, 0.5 * std::f64::consts::PI)
+    }
+
+    /// Whether all normals are at a smaller angle than `limit` to `d`.
+    pub(crate) fn faces_within(&self, d: Vec3, limit: f64) -> bool {
         let mut todo: SmallVec<[&Cell; 32]> = smallvec![self.cells()];
         while let Some(c) = todo.pop() {
-            if c.axis.angle(d) + c.spread < 0.5 * std::f64::consts::PI {
+            if c.axis.angle(d) + c.spread < limit {
                 continue;
             }
             match self.halves(c) {
@@ -456,28 +532,26 @@ impl Free {
         true
     }
 
-    /// Whether the part of the surface in `region` lies on another surface, and
-    /// if so whether the normals agree. What either of them does beyond its
-    /// border does not count, so pieces of one surface that overlap lie on each
-    /// other.
+    /// How the part of the surface in `region` lies to another surface. What
+    /// either of them does beyond its border does not count, so pieces of one
+    /// surface that overlap lie on each other.
     ///
     /// Most surfaces that come here do not, and the first point shows it. When
     /// the two are known to coincide around the point `seen`, the parts of this
     /// surface that are away from the other one do not count either.
-    pub fn lies_on(
+    pub(crate) fn lies_on(
         &self,
         o: &Surface,
         region: &Aabb,
         tol: f64,
         seen: Option<Point>,
-    ) -> Option<bool> {
+    ) -> Beside {
         let region = region.grow(tol);
-        let size = region.diagonal();
-        let part_of = |c: &Cell| {
-            let clip = |r: (f64, f64), b: (f64, f64)| (r.0.max(b.0), r.1.min(b.1));
-            (clip(c.u, self.border.0), clip(c.v, self.border.1))
-        };
+        let clip = |r: (f64, f64), b: (f64, f64)| (r.0.max(b.0), r.1.min(b.1));
         let mut same = None;
+        // They may share so little that no point of a grid falls on it. So look
+        // closer and closer around the point that is known, until the grid stays
+        // within the borders of both.
         if let Some(p) = seen {
             let uv = self.foot(p, None);
             let mut c = self.cells();
@@ -485,110 +559,156 @@ impl Free {
                 let holds = uv.x >= a.u.0 && uv.x <= a.u.1 && uv.y >= a.v.0 && uv.y <= a.v.1;
                 c = if holds { a } else { b };
             }
-            let Beside::Runs(agrees) = self.agrees_at(part_of(c), uv, o, size, tol) else {
-                return None;
-            };
-            same = Some(agrees);
+            let (u, v) = (clip(c.u, self.border.0), clip(c.v, self.border.1));
+            let mut k = 1.0;
+            while same.is_none() && k > 1e-9 {
+                let around = |x: f64, r: (f64, f64)| (x - k * (r.1 - r.0), x + k * (r.1 - r.0));
+                let part = (clip(around(uv.x, u), u), clip(around(uv.y, v), v));
+                match self.part_beside(part, o, &region, tol, false) {
+                    Beside::Runs(agrees) => same = Some(agrees),
+                    // They part here, so they only touch.
+                    Beside::Away | Beside::Crosses => return Beside::Crosses,
+                    Beside::Beyond => {}
+                }
+                k *= 0.25;
+            }
+            if same.is_none() {
+                return Beside::Beyond;
+            }
         }
         let mut todo: SmallVec<[&Cell; 32]> = smallvec![self.cells()];
         while let Some(c) = todo.pop() {
             if !c.bbox.overlaps(&region) {
                 continue;
             }
-            let part = part_of(c);
-            if !(part.0.0 < part.0.1 && part.1.0 < part.1.1) {
-                continue;
-            }
             if let Some(two) = self.halves(c) {
                 todo.extend(two);
                 continue;
             }
-            let at = |x: f64, y: f64| {
-                let (u, v) = part;
-                vec2(u.0 + (u.1 - u.0) * x, v.0 + (v.1 - v.0) * y)
-            };
-            // Few points at first, and many where the region or the other
-            // surface may take up only a small part of the piece.
-            let few = (0..9).map(|i| (0.07 + 0.43 * (i % 3) as f64, 0.05 + 0.45 * (i / 3) as f64));
-            let more = if o.free().is_some() { 81 } else { 0 };
-            let more =
-                (0..more).map(|i| (0.02 + 0.12 * (i % 9) as f64, 0.02 + 0.12 * (i / 9) as f64));
-            for uv in few.chain(more).map(|(x, y)| at(x, y)) {
-                let p = self.eval(uv);
-                if !region.contains(p) {
-                    continue;
-                }
-                match self.agrees_at(part, uv, o, size, tol) {
-                    Beside::Runs(agrees) => {
-                        same = same.or(Some(agrees));
-                        // One smooth piece lies on the other surface as a whole.
-                        break;
-                    }
-                    Beside::Away if seen.is_some() => {}
-                    Beside::Away | Beside::Crosses => return None,
-                    Beside::Beyond => {}
-                }
+            let part = (clip(c.u, self.border.0), clip(c.v, self.border.1));
+            if !(part.0.0 < part.0.1 && part.1.0 < part.1.1) {
+                continue;
+            }
+            match self.part_beside(part, o, &region, tol, seen.is_none()) {
+                Beside::Runs(agrees) => same = same.or(Some(agrees)),
+                Beside::Away if seen.is_some() => {}
+                Beside::Away | Beside::Crosses => return Beside::Crosses,
+                Beside::Beyond => {}
             }
         }
-        same
+        same.map_or(Beside::Beyond, Beside::Runs)
     }
 
-    /// How the surface lies to another one around `uv`, a place in the given
-    /// `part` of one smooth piece. The box of a flat face holds only points of
-    /// its plane, so this has to look past the points in the box.
-    fn agrees_at(
+    /// How a part of one smooth piece lies to another surface in a region. With
+    /// `hasty` the first point that is off settles it.
+    ///
+    /// The part is cut down to about the region, and looked at in a grid of
+    /// Chebyshev points. The distance times the weights is a polynomial, or
+    /// close to one, and there are enough points for its degree. It can then be
+    /// a few times the tolerance between them at most.
+    fn part_beside(
         &self,
         part: ((f64, f64), (f64, f64)),
-        uv: Vec2,
         o: &Surface,
-        size: f64,
+        region: &Aabb,
         tol: f64,
+        hasty: bool,
     ) -> Beside {
-        // Distance and normal of the other surface, if it goes that far.
-        let near = |p: Point| match o.free() {
-            Some(f) => {
-                let at = f.foot(p, None);
-                f.within(at).then(|| f.near_at(p, at))
-            }
-            None => Some(o.near(p)),
+        // How far a point is from the other surface, and the normal there. None
+        // when the point below it is not in the region, or beyond the border.
+        // Whether the point itself is in the region does not matter: the box of
+        // a flat face holds only points of its plane.
+        let mut hint: Option<Vec2> = None;
+        let mut near = |p: Point| {
+            let (d, n, q) = match o.free() {
+                Some(f) => {
+                    // Most points lie on the other surface, next to the foot of
+                    // the last one. A foot that close needs no search.
+                    let beside = hint.map(|h| f.foot(p, Some(h)));
+                    let beside = beside.filter(|&at| f.within(at) && f.eval(at).dist(p) <= tol);
+                    let at = beside.unwrap_or_else(|| f.foot(p, None));
+                    if !f.within(at) {
+                        return None;
+                    }
+                    hint = Some(at);
+                    let (d, n) = f.near_at(p, at);
+                    (d, n, f.eval(at))
+                }
+                None => {
+                    let (d, n) = o.near(p);
+                    (d, n, p - n * d)
+                }
+            };
+            region.contains(q).then_some((d, n))
         };
-        let (p, du, dv) = self.s.d1(uv.x, uv.y);
-        let Some((d, n)) = near(p) else { return Beside::Beyond };
-        if !(d.abs() <= tol) {
-            return Beside::Away;
-        }
-        let step =
-            |d: Vec3, (a, b): (f64, f64)| (0.3 * size / d.norm().max(1e-300)).min(0.5 * (b - a));
-        let (hu, hv) = (step(du, part.0), step(dv, part.1));
-        let mut seen = false;
-        for (x, y) in [(-1.0, -0.9), (0.9, 1.0), (-0.9, 1.0), (1.0, -0.9), (0.45, 0.1)] {
-            // Steps in `u` and then in `v`, as far as the other surface goes.
-            let mut at = uv;
-            let mut moved = true;
-            for axis in 0..2 {
-                let far = (0..14).find_map(|i| {
-                    let k = powi(0.5, i);
-                    let q = if axis == 0 {
-                        vec2((uv.x + k * x * hu).clamp(part.0.0, part.0.1), at.y)
-                    } else {
-                        vec2(at.x, (uv.y + k * y * hv).clamp(part.1.0, part.1.1))
-                    };
-                    near(self.eval(q)).map(|(d, _)| (q, d))
-                });
-                let Some((q, d)) = far else {
-                    moved = false;
-                    continue;
-                };
-                if !(d.abs() <= tol) {
+        let times = match o {
+            Surface::Plane(_) | Surface::Nurbs(_) => 1,
+            _ => 2,
+        };
+        let count = |degree: usize| (degree * times + 1).clamp(4, 13);
+        let (nu, nv) = (count(self.s.degrees().0), count(self.s.degrees().1));
+        let (mut off, mut same) = (false, None);
+        let mut todo: SmallVec<[_; 16]> = smallvec![(part, 0)];
+        while let Some(((u, v), depth)) = todo.pop() {
+            let bbox = self.s.bbox(u, v);
+            if !bbox.overlaps(region) {
+                continue;
+            }
+            let (mu, mv) = (0.5 * (u.0 + u.1), 0.5 * (v.0 + v.1));
+            let (p, du, dv) = self.s.d1(mu, mv);
+            if near(p).is_some_and(|(d, _)| !(d.abs() <= tol)) {
+                off = true;
+                if hasty || same.is_some() {
                     return Beside::Crosses;
                 }
-                moved &= self.eval(q).dist(self.eval(at)) > 10.0 * tol;
-                at = q;
             }
-            seen |= moved;
+            // Halve it across the direction in which it is too long.
+            let (size, all) = (bbox.size(), region.size());
+            let ratio = |k: usize| size[k] / all[k];
+            let k = (0..3).max_by(|&a, &b| ratio(a).total_cmp(&ratio(b))).unwrap();
+            if ratio(k) > 1.5 && depth < 40 {
+                if (du[k] * (u.1 - u.0)).abs() >= (dv[k] * (v.1 - v.0)).abs() {
+                    todo.extend([(((u.0, mu), v), depth + 1), (((mu, u.1), v), depth + 1)]);
+                } else {
+                    todo.extend([((u, (v.0, mv)), depth + 1), ((u, (mv, v.1)), depth + 1)]);
+                }
+                continue;
+            }
+            let at = |r: (f64, f64), i: usize, n: usize| {
+                let k = 0.5 - 0.5 * sin_cos(std::f64::consts::PI * i as f64 / (n - 1) as f64).1;
+                r.0 + (r.1 - r.0) * k
+            };
+            // The points of the row before that lie on the other surface.
+            let mut before: SmallVec<[Option<Point>; 13]> = smallvec![None; nu];
+            for j in 0..nv {
+                let mut last: Option<Point> = None;
+                for i in 0..nu {
+                    let (p, du, dv) = self.s.d1(at(u, i, nu), at(v, j, nv));
+                    let on = near(p).filter(|(d, _)| {
+                        let on = d.abs() <= tol;
+                        off |= !on;
+                        on
+                    });
+                    if off && (hasty || same.is_some()) {
+                        return Beside::Crosses;
+                    }
+                    // Surfaces that share no more than an edge do not coincide.
+                    if let (Some((_, n)), Some(x), Some(y)) = (on, last, before[i])
+                        && (x - p).cross(y - p).norm() > 100.0 * tol * tol
+                    {
+                        same = same.or(Some(n.dot(du.cross(dv)) > 0.0));
+                    }
+                    last = on.map(|_| p);
+                    before[i] = last;
+                }
+            }
         }
-        // Surfaces that share no more than an edge do not coincide.
-        if seen { Beside::Runs(n.dot(du.cross(dv)) > 0.0) } else { Beside::Beyond }
+        match same {
+            Some(_) if off => Beside::Crosses,
+            Some(agrees) => Beside::Runs(agrees),
+            None if off => Beside::Away,
+            None => Beside::Beyond,
+        }
     }
 
     /// Whether parameters are within the border.
@@ -632,6 +752,39 @@ impl Free {
         c.halves.get_or_init(|| self.split(c).map(Box::new)).as_deref()
     }
 
+    /// The two halves of a cell that is flat enough, cut across its longer side. They
+    /// are not kept in the tree.
+    pub(crate) fn cut_across(&self, c: &Cell) -> Option<[Cell; 2]> {
+        // Then a side has a billionth of its length, and the cell is a line.
+        const MOST: u32 = 60;
+        let Part::Patch(i, j, x, y, depth) = c.part else { return None };
+        if depth >= MOST {
+            return None;
+        }
+        let (u, v) = (0.5 * (c.u.0 + c.u.1), 0.5 * (c.v.0 + c.v.1));
+        let side = |a: Vec2, b: Vec2| self.eval(a).dist2(self.eval(b));
+        let long_u = side(vec2(c.u.0, v), vec2(c.u.1, v)) >= side(vec2(u, c.v.0), vec2(u, c.v.1));
+        let half = |r: (f64, f64)| {
+            let m = 0.5 * (r.0 + r.1);
+            [(r.0, m), (m, r.1)]
+        };
+        Some(if long_u {
+            half(x).map(|x| self.piece(i, j, x, y, depth + 1))
+        } else {
+            half(y).map(|y| self.piece(i, j, x, y, depth + 1))
+        })
+    }
+
+    /// How far a cell reaches along each of some directions.
+    pub(crate) fn reach<const K: usize>(&self, c: &Cell, ways: [Vec3; K]) -> [(f64, f64); K] {
+        let Part::Patch(i, j, x, y, _) = c.part else { return ways.map(|w| c.slab_along(w)) };
+        let net = self.s.part(i, j, x, y);
+        ways.map(|w| {
+            let at = net.iter().map(|h| self::at(h).dot(w));
+            at.fold((f64::INFINITY, f64::NEG_INFINITY), |s, h| (s.0.min(h), s.1.max(h)))
+        })
+    }
+
     /// A block of patches, down to its single patches.
     fn block(&self, i: (usize, usize), j: (usize, usize)) -> Cell {
         let (bu, bv) = self.s.breaks();
@@ -665,12 +818,16 @@ impl Free {
 
     fn split(&self, c: &Cell) -> Option<[Cell; 2]> {
         const FLAT: f64 = 0.2;
-        let Part::Patch(i, j, x, y, depth) = c.part else { return None };
+        let Part::Patch(.., depth) = c.part else { return None };
         if c.spread <= FLAT || depth >= 9 {
             return None;
         }
-        // Halve the side along which the tangents turn more, since the cone of
-        // the normals comes from those.
+        self.cut(c, !self.turns_along_u(c))
+    }
+
+    /// Whether the tangents turn more along `u` than along `v`. The cone of the
+    /// normals comes from those, so halving that side makes it narrower.
+    fn turns_along_u(&self, c: &Cell) -> bool {
         let turn = |along_v: bool| {
             let at = |k: f64| {
                 let mix = |r: (f64, f64), k: f64| r.0 + (r.1 - r.0) * k;
@@ -682,14 +839,59 @@ impl Free {
             let way = |f: fn(&(Vec3, Vec3)) -> Vec3| f(&a).dist(f(&m)) + f(&m).dist(f(&b));
             way(|x| x.0).max(way(|x| x.1))
         };
+        turn(false) >= turn(true)
+    }
+
+    /// The halves of a cell, for a search that has to go on where the cells are flat
+    /// enough. They are not kept. With `flat` the cone of the normals gets narrower,
+    /// and without it the box gets smaller. A cell at a pole is cut into a part at the
+    /// pole and one without it.
+    pub(crate) fn finer(&self, c: &Cell, flat: bool) -> Option<[Cell; 2]> {
+        if let Some(p) = self.pole_of(c) {
+            return self.cut(c, !p.sideways);
+        }
+        if flat {
+            return self.cut(c, !self.turns_along_u(c));
+        }
+        let at = |k: f64, l: f64| {
+            let mix = |r: (f64, f64), k: f64| r.0 + (r.1 - r.0) * k;
+            self.s.eval(mix(c.u, k), mix(c.v, l))
+        };
+        let (wide, high) = (at(0.0, 0.5).dist2(at(1.0, 0.5)), at(0.5, 0.0).dist2(at(0.5, 1.0)));
+        self.cut(c, wide < high)
+    }
+
+    /// Cuts a part of a patch in the middle of `u` or of `v`.
+    fn cut(&self, c: &Cell, along_v: bool) -> Option<[Cell; 2]> {
+        let Part::Patch(i, j, x, y, depth) = c.part else { return None };
         let half = |r: (f64, f64)| {
             let m = 0.5 * (r.0 + r.1);
             [(r.0, m), (m, r.1)]
         };
-        Some(if turn(false) >= turn(true) {
-            half(x).map(|x| self.piece(i, j, x, y, depth + 1))
-        } else {
+        Some(if along_v {
             half(y).map(|y| self.piece(i, j, x, y, depth + 1))
+        } else {
+            half(x).map(|x| self.piece(i, j, x, y, depth + 1))
+        })
+    }
+
+    /// How far a cell reaches along a direction.
+    pub(crate) fn extent(&self, c: &Cell, d: Vec3) -> (f64, f64) {
+        let Part::Patch(i, j, x, y, _) = c.part else { return c.slab_along(d) };
+        let net = self.s.part(i, j, x, y);
+        let ends = (f64::INFINITY, f64::NEG_INFINITY);
+        net.iter().map(|h| at(h).dot(d)).fold(ends, |s, h| (s.0.min(h), s.1.max(h)))
+    }
+
+    /// Whether a side of the cell is drawn together to a point.
+    pub(crate) fn at_pole(&self, c: &Cell) -> bool {
+        self.pole_of(c).is_some()
+    }
+
+    fn pole_of(&self, c: &Cell) -> Option<&Pole> {
+        self.poles.iter().find(|p| {
+            let r = if p.sideways { c.u } else { c.v };
+            r.0 == p.at || r.1 == p.at
         })
     }
 
@@ -724,7 +926,7 @@ impl Free {
 
 impl Cell {
     /// How far the box of the cell reaches along another direction.
-    fn slab_along(&self, axis: Vec3) -> (f64, f64) {
+    pub(crate) fn slab_along(&self, axis: Vec3) -> (f64, f64) {
         let (m, h) = (self.bbox.center().dot(axis), 0.5 * self.bbox.size().dot(axis.abs()));
         (m - h, m + h)
     }
@@ -793,33 +995,166 @@ fn check_even(s: &NurbsSurface) -> Result<(), FreeError> {
     Ok(())
 }
 
-/// Finds the sides that are shorter than `TOL`.
-fn poles(s: &NurbsSurface) -> SmallVec<[Pole; 2]> {
+/// The sides of the domain: whether `u` is the same along one, where it is, and its
+/// control points.
+fn sides(s: &NurbsSurface) -> [(bool, f64, impl Iterator<Item = &Hom> + Clone); 4] {
     let (nu, nv) = s.counts();
     let pts = s.control_points();
     let ((u0, u1), (v0, v1)) = s.domain();
-    let b = s.bounds();
-    let far = b.min.abs().max(b.max.abs()).max_elem();
-    let tol = TOL + 8.0 * f64::EPSILON * far;
-    let mut out = SmallVec::new();
     // Each side as its first control point, the step to the next, and how many.
-    let sides = [
+    [
         (false, v0, 0, 1, nu),
         (false, v1, (nv - 1) * nu, 1, nu),
         (true, u0, 0, nu, nv),
         (true, u1, nu - 1, nu, nv),
-    ];
-    for (sideways, place, from, step, n) in sides {
-        let first = at(&pts[from]);
-        if (1..n).all(|k| at(&pts[from + k * step]).dist(first) <= tol) {
+    ]
+    .map(|(sideways, place, from, step, n)| {
+        (sideways, place, pts[from..].iter().step_by(step).take(n))
+    })
+}
+
+/// The width up to which a side counts as one point: `TOL`, and rounding.
+fn narrow(s: &NurbsSurface) -> f64 {
+    TOL + 8.0 * f64::EPSILON * s.bounds().max_abs()
+}
+
+/// Finds the sides that are shorter than `TOL`.
+fn poles(s: &NurbsSurface) -> SmallVec<[Pole; 2]> {
+    let tol = narrow(s);
+    let mut out = SmallVec::new();
+    for (sideways, place, mut points) in sides(s) {
+        let first = points.next().map_or(Vec3::ZERO, at);
+        if points.all(|h| at(h).dist(first) <= tol) {
             out.push(Pole { p: first, at: place, sideways });
         }
     }
     out
 }
 
-/// Lets the surface reach beyond its border, except at poles.
-fn with_margin(s: NurbsSurface, poles: &[Pole]) -> NurbsSurface {
+/// Lets the surface reach beyond its border like [`with_margin`]. Where its two ends come
+/// close to each other, the margins stay clear of the other end. Over a gap that is
+/// smaller than them, the surface would be there twice.
+fn with_clear_margin(s: NurbsSurface, poles: &[Pole]) -> NurbsSurface {
+    let (mut t, mut grow) = with_margin(&s, poles);
+    for (along_v, i) in [(false, 0), (true, 2)] {
+        let by = grow[i] + grow[i + 1];
+        if by == 0.0 || ends_apart(&t, along_v, [grow[i], grow[i + 1]], poles) {
+            continue;
+        }
+        // Where not even the bare ends are proved apart, no margin will be. They may
+        // touch, or the proof is too coarse for their gap, so they get none.
+        let first = if ends_apart(&s, along_v, [0.0; 2], poles) { 0 } else { 8 };
+        let mut less = facing(&s, along_v) / (8.0 * by);
+        for round in first..=8 {
+            let k = if round < 8 { less.min(0.25) } else { 0.0 };
+            (grow[i], grow[i + 1]) = (grow[i] * k, grow[i + 1] * k);
+            less = 0.25;
+            // A part of margins that were fine is fine, too.
+            if let Some(smaller) = s.extended((grow[0], grow[1]), (grow[2], grow[3])) {
+                t = smaller;
+                if ends_apart(&t, along_v, [grow[i], grow[i + 1]], poles) {
+                    break;
+                }
+            }
+        }
+    }
+    t
+}
+
+/// The least distance between the two ends of a direction, seen at the same places of
+/// the other direction. They can be closer at places that are not opposite each other,
+/// so this is only a first guess.
+fn facing(s: &NurbsSurface, along_v: bool) -> f64 {
+    let ((u0, u1), (v0, v1)) = s.domain();
+    let (bu, bv) = s.breaks();
+    let across = |y: f64| {
+        if along_v {
+            s.eval(y, v0).dist2(s.eval(y, v1))
+        } else {
+            s.eval(u0, y).dist2(s.eval(u1, y))
+        }
+    };
+    let middles = if along_v { bu } else { bv }.windows(2).map(|w| across(0.5 * (w[0] + w[1])));
+    middles.fold(f64::INFINITY, f64::min).sqrt()
+}
+
+/// Whether the margins at the two ends of a direction, `by` wide, are proved to be
+/// farther from the opposite outer patches than they are wide. Two pieces are apart if
+/// the control points of one are on one side of a plane and those of the other beyond it.
+/// Ends that run into a pole meet there, and the quarter of a patch next to it is left
+/// out. Two ends that are apart farther out come together evenly in it.
+fn ends_apart(t: &NurbsSurface, along_v: bool, by: [f64; 2], poles: &[Pole]) -> bool {
+    type Piece = (u32, f64, f64);
+    let (bu, bv) = t.breaks();
+    let (here, other) = if along_v { (bv, bu) } else { (bu, bv) };
+    let (n, m) = (here.len() - 1, other.len() - 1);
+    // Ends that are closer than this touch.
+    let room = by[0].max(by[1]) + 0.1 * TOL;
+    // The outer `share` of the outer patch at an end, between two places across it.
+    let part = |end: usize, share: f64, (l, a, b): Piece| {
+        let (k, x) = if end == 0 { (0, (0.0, share)) } else { (n - 1, (1.0 - share, 1.0)) };
+        let l = l as usize;
+        if along_v { t.part(l, k, (a, b), x) } else { t.part(k, l, x, (a, b)) }
+    };
+    let net = |end, share, piece| part(end, share, piece).iter().map(at).collect::<Vec<Point>>();
+    // Square to the end, because the wall can run into it at a slant. A plane that leans
+    // like the wall does not fit into a narrow gap between two slanted ends.
+    let outwards = |end: usize, (l, a, b): Piece| {
+        let l = l as usize;
+        let (x, y) = (here[end * n], other[l] + (other[l + 1] - other[l]) * 0.5 * (a + b));
+        let (_, du, dv) = if along_v { t.d1(y, x) } else { t.d1(x, y) };
+        let (d, e) = if along_v { (dv, du) } else { (du, dv) };
+        let d = e.try_unit().map_or(d, |e| d.reject(e));
+        d.try_unit().unwrap_or(Vec3::ZERO) * if end == 0 { -1.0 } else { 1.0 }
+    };
+    let middle = |p: &[Point]| p.iter().fold(Vec3::ZERO, |s, x| s + *x) / p.len() as f64;
+    let halves = |(l, a, b): Piece| [(l, a, 0.5 * (a + b)), (l, 0.5 * (a + b), b)];
+    let pole = |y: f64| poles.iter().any(|p| p.sideways == along_v && p.at == y);
+    let (low, high) = (pole(other[0]), pole(other[m]));
+    let whole = |l: u32| -> Piece {
+        let a = if low && l == 0 { 0.25 } else { 0.0 };
+        (l, a, if high && l as usize == m - 1 { 0.75 } else { 1.0 })
+    };
+    [0, 1].into_iter().all(|end| {
+        let share = by[end] / (here[end * (n - 1) + 1] - here[end * (n - 1)]);
+        let boxes = |end: usize, share: f64| {
+            (0..m as u32)
+                .map(move |l| (Aabb::from_points(part(end, share, whole(l)).iter().map(at)), l))
+        };
+        let others = Bvh::new(boxes(1 - end, 0.5).collect());
+        // Enough for a few looks at each pair of a long wall.
+        let mut tries = 10_000 + 50 * m;
+        let mut todo: Vec<(Piece, Piece, u32)> = Vec::new();
+        boxes(end, share).all(|(strip, l)| {
+            let strip = strip.grow(room);
+            others.visit(|b| b.overlaps(&strip), |k| todo.push((whole(l), whole(k), 0)));
+            while let Some((p, q, depth)) = todo.pop() {
+                let (a, b) = (net(end, share, p), net(1 - end, 0.5, q));
+                let (d, e) = (outwards(end, p), -outwards(1 - end, q));
+                let apart = |d: Vec3| {
+                    let high = a.iter().map(|x| x.dot(d)).fold(f64::NEG_INFINITY, f64::max);
+                    b.iter().all(|x| x.dot(d) > high + room)
+                };
+                let ways = [d, e, d + e, middle(&b) - middle(&a)];
+                if ways.into_iter().filter_map(|d| d.try_unit()).any(apart) {
+                    continue;
+                }
+                tries -= 1;
+                if depth == 8 || tries == 0 {
+                    return false;
+                }
+                let four =
+                    halves(p).into_iter().flat_map(|p| halves(q).map(move |q| (p, q, depth + 1)));
+                todo.extend(four);
+            }
+            true
+        })
+    })
+}
+
+/// Lets the surface reach beyond its border, except at poles, as far as it goes on well.
+/// Also says how far that is at the start and the end of `u` and `v`.
+fn with_margin(s: &NurbsSurface, poles: &[Pole]) -> (NurbsSurface, [f64; 4]) {
     let (bu, bv) = s.breaks();
     let ends = |b: &[f64], closed: bool, sideways: bool| {
         let n = b.len() - 1;
@@ -838,14 +1173,14 @@ fn with_margin(s: NurbsSurface, poles: &[Pole]) -> NurbsSurface {
             let bad = (0..4).filter(|&i| grow[i] > 0.0 && !goes_on(&t, i, grow[i]));
             let bad: Vec<usize> = bad.collect();
             if bad.is_empty() {
-                return t;
+                return (t, grow);
             }
             bad.into_iter().for_each(|i| grow[i] *= if round < 7 { 0.25 } else { 0.0 });
         } else {
             grow.iter_mut().for_each(|g| *g *= 0.25);
         }
     }
-    s
+    (s.clone(), [0.0; 4])
 }
 
 /// Whether a surface goes on as before in the strip of the width `by` that was

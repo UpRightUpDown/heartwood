@@ -564,8 +564,14 @@ impl Rule {
         R.get_or_init(|| Rule::new(10))
     }
 
-    /// A rule with `n` points.
-    fn with(n: usize) -> &'static Rule {
+    /// The points and weights for the integral from 0 to 1.
+    pub(crate) fn unit(&self) -> impl Iterator<Item = (f64, f64)> + '_ {
+        self.x.iter().zip(&self.w).map(|(x, w)| (0.5 + 0.5 * x, 0.5 * w))
+    }
+
+    /// A rule with `n` points, from 4 to 63.
+    pub(crate) fn with(n: usize) -> &'static Rule {
+        assert!(n >= 4, "a rule needs four points");
         static R: [OnceLock<Rule>; 64] = [const { OnceLock::new() }; 64];
         R[n].get_or_init(|| Rule::new(n))
     }
@@ -693,16 +699,17 @@ fn refine<const N: usize>(
     refine(f, &r, rule, scale, tol, (depth + 1, steady), out, err);
 }
 
-/// Integrates over a whole edge in the direction of the fin. `peak` is a
-/// parameter where the integrand may have a narrow peak. `aim` is the target
-/// for the error and the size that it is relative to. Where the points of an
-/// edge are not known that well the target is as low as they allow. That size
-/// is infinite for targets far above the rounding of the points.
+/// Integrates over a whole edge in the direction of the fin. `peaks` are
+/// parameters where the integrand may have a narrow peak, and how wide each is,
+/// or 0 where that is not known. `aim` is the target for the error and the size
+/// that it is relative to. Where the points of an edge are not known that well
+/// the target is as low as they allow. That size is infinite for targets far
+/// above the rounding of the points.
 pub(crate) fn integrate_edge<const N: usize>(
     f: &mut impl Integrand<N>,
     g: &EdgeGeom,
     fwd: bool,
-    peak: Option<f64>,
+    peaks: impl IntoIterator<Item = (f64, f64)>,
     scale: &[f64; N],
     (tol, size): (f64, f64),
     out: &mut [f64; N],
@@ -729,12 +736,24 @@ pub(crate) fn integrate_edge<const N: usize>(
             }
         }
     }
-    if let Some(t) = peak
-        && t > g.t0
-        && t < g.t1
-    {
-        let i = cuts.partition_point(|&c| c < t);
-        cuts.insert(i, t);
+    for (t, wide) in peaks {
+        let mut cut = |t: f64| {
+            let inside = t > g.t0 && t < g.t1;
+            if inside {
+                let i = cuts.partition_point(|&c| c < t);
+                cuts.insert(i, t);
+            }
+            inside
+        };
+        cut(t);
+        // Pieces that grow away from the peak. Over a long piece the rule would
+        // step across a peak and never know.
+        for way in [-1.0, 1.0] {
+            let mut far = 4.0 * wide;
+            while far > 0.0 && cut(t + way * far) {
+                far *= 8.0;
+            }
+        }
     }
     cuts.push(g.t1);
     if !fwd {

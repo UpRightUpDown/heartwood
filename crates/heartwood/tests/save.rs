@@ -8,17 +8,56 @@ use common::{any_move, parts};
 use heartwood::audit::Rng;
 use heartwood::boolean::{subtract, union};
 use heartwood::convert::to_nurbs;
-use heartwood::geom::Surface;
+use heartwood::direct::replace_surfaces;
+use heartwood::geom::{Curve, Surface, nurbs::NurbsSurface};
 use heartwood::mass::mass;
-use heartwood::math::{Frame, vec::Vec3, vec::vec3};
+use heartwood::math::{Frame, Vec3, vec::vec3};
 use heartwood::primitives::*;
 use heartwood::save::{SaveError, Writer, read};
 use heartwood::sweep::{Profile, revolve};
-use heartwood::topo::{Body, EdgeGeom, check::check};
+use heartwood::topo::{Body, EdgeGeom, Face, Fin, VertId, check::check};
+use std::f64::consts::TAU;
 use std::sync::Arc;
 
 fn file(b: &Body) -> Vec<u8> {
     Writer::new().add(b, "part")
+}
+
+/// The parameters of this arch stand still along its middle line. There is no normal
+/// there, and the frame of the surface stands beside it.
+#[test]
+fn an_arch_that_stands_still_in_the_middle_comes_back() {
+    let choose = |n: i32, k: i32| (0..k).fold(1.0, |c, i| c * f64::from(n - i) / f64::from(i + 1));
+    let sign = |k: i32| if k % 2 == 0 { 1.0 } else { -1.0 };
+    // `(2t - 1)^3` and `(2t - 1)^6` as polynomials of degree 6.
+    let third = |i: i32| {
+        let part = |j: i32| -sign(j) * choose(3, j) * choose(3, i - j);
+        ((i - 3).max(0)..=i.min(3)).map(part).sum::<f64>() / choose(6, i)
+    };
+    // De Casteljau's method cuts it in two pieces at 0.3. The still line is then at no half,
+    // quarter or smaller part of a piece.
+    let mut row: Vec<Vec3> =
+        (0..=6).map(|i| vec3(5.0 * third(i), 0.0, 5.0 + 0.078125 * (1.0 - sign(i)))).collect();
+    let (mut low, mut high) = (vec![row[0]], vec![row[6]]);
+    while row.len() > 1 {
+        row = row.windows(2).map(|w| w[0] * 0.7 + w[1] * 0.3).collect();
+        low.push(row[0]);
+        high.push(row[row.len() - 1]);
+    }
+    low.extend(high.iter().rev().skip(1));
+    let points = [-5.0, 5.0].iter().flat_map(|&y| low.iter().map(move |p| vec3(p.x, y, p.z)));
+    let knots = [vec![0.0; 7], vec![0.3; 6], vec![1.0; 7]].concat();
+    let line = vec![0.0, 0.0, 1.0, 1.0];
+    let arch = NurbsSurface::new(6, 1, knots, line, points.collect(), None).unwrap();
+    let block = block_between(Vec3::splat(-5.0), Vec3::splat(5.0));
+    let top = block.faces().find(|f| f.1.surface.dist(vec3(1.0, 2.0, 5.0)).abs() < 1e-9).unwrap().0;
+    let b = replace_surfaces(&block, &[(top, Surface::nurbs(&arch).unwrap())]).unwrap();
+    // A parabola fills two thirds of the box around it.
+    let want = 1000.0 + 100.0 * 0.078125 * 2.0 / 3.0;
+    assert!((mass(&b).volume - want).abs() < 1e-8 * want, "{}", mass(&b).volume);
+    check(&b, 1e-6).unwrap();
+    let c = load(&file(&b));
+    assert_eq!(mass(&c).volume, mass(&b).volume);
 }
 
 fn load(bytes: &[u8]) -> Body {
@@ -344,6 +383,51 @@ fn an_arc_of_many_turns_is_refused() {
     assert_eq!(read(&file(&b)).err(), Some(SaveError::Part(first)));
 }
 
+/// `check` finds an edge without vertices that is not a whole circle.
+#[test]
+fn a_rim_that_does_not_close_is_found() {
+    for (turn, sound) in [(TAU, true), (0.5 * TAU, false), (TAU - 1e-5, false)] {
+        // Two sides of a disc.
+        let mut b = Body::new();
+        let f = Frame::WORLD;
+        let rim = EdgeGeom::new(Curve::circle(f, 2.0), 0.0, turn);
+        let rim = b.add_edge(Arc::new(rim), [VertId::NONE; 2]);
+        for up in [true, false] {
+            b.add_face(Face::new(Surface::Plane(f), up, [vec![Fin { edge: rim, fwd: up }]]));
+        }
+        assert_eq!(check(&b, 1e-7).is_ok(), sound, "{turn}");
+    }
+}
+
+/// What the reader refuses by itself, and what it leaves to `check`.
+#[test]
+fn the_reader_refuses_numbers_that_make_no_sense() {
+    let refused = |b: &Body| read(&file(b)).and_then(|s| s.body(0)).is_err();
+    let cube = block(&Frame::WORLD, vec3(1.0, 1.0, 1.0));
+    assert!(!refused(&cube));
+    let mut b = cube.clone();
+    b.add_vertex_tol(Vec3::ZERO, -5.0);
+    assert!(refused(&b), "a tolerance below nought");
+    let mut b = Body::new();
+    let v = [Vec3::ZERO, Vec3::X].map(|p| b.add_vertex(p));
+    let line = Curve::Line { o: Vec3::ZERO, d: Vec3::ZERO };
+    b.add_edge(Arc::new(EdgeGeom::new(line, 0.0, 1.0)), v);
+    assert!(refused(&b), "a line without a direction");
+    // This ball would have a volume below nought.
+    let mut b = Body::new();
+    let f = Frame { z: -Vec3::Z, ..Frame::WORLD };
+    b.add_face(Face::new(Surface::Sphere { f, r: 1.0 }, true, Vec::<Vec<Fin>>::new()));
+    assert!(refused(&b), "a left-handed frame");
+
+    // A corner that is off its edges makes sense by itself. The parts do not fit, and
+    // that is for `check` to find.
+    let mut b = Body::new();
+    let v = [Vec3::ZERO, vec3(1.0, 0.5, 0.0)].map(|p| b.add_vertex(p));
+    let line = Curve::Line { o: Vec3::ZERO, d: Vec3::X };
+    b.add_edge(Arc::new(EdgeGeom::new(line, 0.0, 1.0)), v);
+    assert!(!refused(&b) && check(&load(&file(&b)), 1e-7).is_err());
+}
+
 /// The side of a barrel is a ring whose tube has its centre beyond the axis, so
 /// its major radius is negative. In a flare it is positive but less than the
 /// minor one.
@@ -355,7 +439,7 @@ fn barrels_and_flares_come_back() {
         let mut d = Profile::on(Frame::from_zx(Vec3::ZERO, -Vec3::Y, Vec3::X));
         d.move_to((0.0, -1.0)).line_to((end, -1.0)).arc_through((2.0, 0.0), (end, 1.0));
         d.line_to((0.0, 1.0)).close();
-        let a = revolve(&d.build().unwrap(), Vec3::ZERO, Vec3::Z, std::f64::consts::TAU).unwrap();
+        let a = revolve(&d.build().unwrap(), Vec3::ZERO, Vec3::Z, TAU).unwrap();
         let ring = a.faces().find_map(|(_, f)| match f.surface {
             Surface::Torus { major, .. } => Some(major),
             _ => None,

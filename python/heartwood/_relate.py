@@ -194,8 +194,8 @@ class SectionCurve:
 
     def __init__(self, section: Section, index: int, info: Any, face: Face) -> None:
         self._section, self._index = section, index
-        #: The curve with its numbers. A line runs along z of its frame, and the other
-        #: curves run right-handed around it.
+        #: The curve with its numbers. A line runs along z of its frame. The other curves
+        #: run towards y where they cross the axis x of the frame.
         self.curve: Curve = curve_of(info.curve)
         #: As in `Edge.kind`.
         self.kind = self.curve.kind

@@ -1,7 +1,9 @@
 //! From errors and panics to a status and a sentence.
 
 use crate::types::*;
+use heartwood::blend::BlendError;
 use heartwood::boolean::BooleanError;
+use heartwood::direct::DirectError;
 use heartwood::relate::RelateError;
 use heartwood::sweep::{ProfileError, SweepError};
 use heartwood::view::DrawError;
@@ -53,6 +55,8 @@ from! {
     std::io::Error => HW_ERROR_FILE,
     RelateError => HW_ERROR_RELATE,
     DrawError => HW_ERROR_VIEW,
+    DirectError => HW_ERROR_DIRECT,
+    BlendError => HW_ERROR_BLEND,
 }
 
 impl From<ReadError> for Fail {

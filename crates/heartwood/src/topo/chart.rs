@@ -809,6 +809,16 @@ fn join(
     }
 }
 
+/// What a loop has below it.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum Under {
+    /// The outside of the face. On a plane the loop is an outer boundary.
+    Nothing,
+    /// The inside, so the loop is a hole. The next loop further down is on the same
+    /// region, if there is one.
+    Face(Option<u32>),
+}
+
 impl Chart {
     /// A chart from loops that were laid out on this very surface.
     pub fn from_loops(surface: Surface, sense: bool, loops: LoopCharts) -> Chart {
@@ -1107,6 +1117,28 @@ impl Chart {
         let way = |h: &Hit| if self.inside_above(h.up, false) { -1 } else { 1 };
         let ways: i32 = self.column(a, false).iter().filter(|h| h.b >= b).map(way).sum();
         Some(ways > 0 || (ways == 0 && self.top().is_some() && self.top_inside()))
+    }
+
+    /// How many more boundaries above a point lead out of the face than into it.
+    /// This also says something about a part of an outline, such as some holes
+    /// without the loop around them: where a loop moves, the number falls by one at
+    /// the points that go from the inside to the outside. `None` on a surface where
+    /// columns are closed, since no place there is above all boundaries.
+    pub(crate) fn ways_out(&self, p: Point) -> Option<i32> {
+        if self.closed_columns() {
+            return None;
+        }
+        let c = self.coords(false);
+        let (a, b) = c.at(p);
+        let mut hits = SmallVec::new();
+        for (i, l) in self.loops.iter().enumerate() {
+            // Around a place outside of its box a flat loop adds up to nothing.
+            if !c.s.is_plane() || l.bbox.grow(crate::TOL + l.gap).contains(p) {
+                l.column(c, a, i as u32, &mut hits);
+            }
+        }
+        let way = |h: &Hit| if self.inside_above(h.up, false) { -1 } else { 1 };
+        Some(hits.iter().filter(|h| h.b >= b).map(way).sum())
     }
 
     /// Whether the face holds a point, on a surface that closes both ways.
@@ -1437,35 +1469,49 @@ impl Chart {
             if n >= 8 && self.index.fins >= 24 && !self.closed_columns() {
                 self.make_tree();
             }
-            for (i, l) in self.loops.iter().enumerate() {
-                let Some(a) = l.widest(|_| true).map(|s| s.a0 + 0.4871 * s.da) else { continue };
+            for i in 0..n {
+                let Some(a) = self.across(i) else { continue };
                 let mut at = i as u32;
-                loop {
-                    let hits = self.column_below(a, at);
-                    let below = match hits.iter().position(|h| h.lp == at) {
-                        Some(k) if self.inside_above(hits[k].up, false) => break,
-                        Some(k) => hits[..k].last().map(|h| h.lp),
-                        // The sides of a slit that runs along a column.
-                        None => {
-                            let segs = &self.loops[at as usize].segs;
-                            let low = segs.iter().map(|s| s.b0).fold(f64::INFINITY, f64::min);
-                            let hits = self.sorted_column(a, false);
-                            hits.iter().rfind(|h| h.b < low).map(|h| h.lp)
-                        }
-                    };
-                    // Two loops can each be below the other, in different columns.
-                    // Such links run in a circle and none leads out of it. All
-                    // loops of the circle have the face below them, so going on
-                    // down one column always ends at a loop outside.
-                    if union(at, below.unwrap_or(n as u32)) || below.is_none() {
-                        break;
-                    }
-                    at = below.unwrap();
+                // Two loops can each be below the other, in different columns. Such links
+                // run in a circle and none leads out of it. All loops of the circle have
+                // the face below them, so going on down one column always ends at a loop
+                // outside.
+                while let Under::Face(below) = self.under_in(a, at) {
+                    let new = union(at, below.unwrap_or(n as u32));
+                    let Some(below) = below.filter(|_| !new) else { break };
+                    at = below;
                 }
             }
         }
         let groups = (0..n as u32).map(|i| find(&mut up, i)).collect();
         (groups, find(&mut up, n as u32))
+    }
+
+    /// A column that crosses a loop. Any will do, and the middle of the widest segment is
+    /// the furthest from doubtful cases.
+    fn across(&self, i: usize) -> Option<f64> {
+        self.loops[i].widest(|_| true).map(|s| s.a0 + 0.4871 * s.da)
+    }
+
+    /// What is right below a loop, on a surface that does not close in `b`.
+    pub(crate) fn under(&self, i: usize) -> Option<Under> {
+        self.across(i).map(|a| self.under_in(a, i as u32))
+    }
+
+    /// What is right below a loop in one column.
+    fn under_in(&self, a: f64, i: u32) -> Under {
+        let hits = self.column_below(a, i);
+        Under::Face(match hits.iter().position(|h| h.lp == i) {
+            Some(k) if self.inside_above(hits[k].up, false) => return Under::Nothing,
+            Some(k) => hits[..k].last().map(|h| h.lp),
+            // The sides of a slit that runs along a column.
+            None => {
+                let segs = &self.loops[i as usize].segs;
+                let low = segs.iter().map(|s| s.b0).fold(f64::INFINITY, f64::min);
+                let hits = self.sorted_column(a, false);
+                hits.iter().rfind(|h| h.b < low).map(|h| h.lp)
+            }
+        })
     }
 
     /// Links the loops of a torus face that bound one region.

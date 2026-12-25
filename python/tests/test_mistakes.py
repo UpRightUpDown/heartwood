@@ -121,7 +121,7 @@ class Documents(unittest.TestCase):
     def test_readme(self):
         text = (ROOT / "README.md").read_text("utf8")
         blocks = re.findall(r"```python\n(.*?)```", text, re.S)
-        self.assertEqual(len(blocks), 13)
+        self.assertEqual(len(blocks), 14)
         with tempfile.TemporaryDirectory() as place:
             for code in blocks:
                 run = subprocess.run(

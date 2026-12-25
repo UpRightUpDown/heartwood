@@ -396,6 +396,31 @@ fn groups_agree_with_pairs_and_any_number_of_threads() {
     }
 }
 
+/// Copies all around, all as far away. Rounding makes some a little closer.
+#[test]
+fn the_first_of_several_that_are_equally_close_is_nearest() {
+    let ball = sphere(&Frame::WORLD, 1.0);
+    let mut r = Rng::new(82);
+    for n in [2, 5, 12] {
+        let turn =
+            |k: usize| Transform::rotate(Vec3::ZERO, Vec3::Z, k as f64 * 2.0 * PI / n as f64);
+        for k in 0..4 {
+            let m = if k == 0 { Transform::IDENTITY } else { any_move(&mut r) };
+            let around = |far: f64| (0..n).map(move |k| turn(k).point(vec3(far, 0.0, 0.0)));
+            for far in [5.0, 2.0, 1.0] {
+                let moved = |c: Vec3| ball.transformed(&m.after(&Transform::translate(c)));
+                let bodies: Vec<Body> = around(far).map(moved).collect();
+                let group = Group::new(&bodies[..]).unwrap();
+                let (i, d) = group.nearest(&moved(Vec3::ZERO)).unwrap().unwrap();
+                assert_eq!(i, 0, "{n} {far}");
+                assert!((d.dist - (far - 2.0).max(0.0)).abs() < 1e-9);
+                let p = group.nearest_to_point(m.point(Vec3::ZERO)).unwrap().unwrap();
+                assert_eq!(p.body, 0, "{n} {far}");
+            }
+        }
+    }
+}
+
 #[test]
 fn bad_input_is_refused_in_words() {
     let cube = block(&Frame::WORLD, vec3(1.0, 1.0, 1.0));
@@ -428,6 +453,18 @@ fn bad_input_is_refused_in_words() {
     assert_eq!(group.nearest(&cube), Ok(None));
     assert!(group.clashes(1.0).unwrap().pairs.is_empty());
     assert_eq!(group.nearest_to_point(vec3(f64::NAN, 0.0, 0.0)), Err(RelateError::BadNumber));
+    // Too far to measure is no reason to say that there is nothing.
+    let group = Group::new(std::slice::from_ref(&cube)).unwrap();
+    assert_eq!(group.nearest_to_point(vec3(1e10, 0.5, 0.5)).unwrap().unwrap().dist, 1e10 - 1.0);
+    for x in [1e30, 1e200, f64::MAX] {
+        assert_eq!(group.nearest_to_point(vec3(x, 0.0, 0.0)), Err(RelateError::BadNumber));
+    }
+    let two = [cube.clone(), cube.transformed(&Transform::translate(vec3(5.0, 0.0, 0.0)))];
+    for clearance in [4.1, 1e10, 1e30, 1e200, f64::MAX] {
+        assert!(closer_than(&two[0], &two[1], clearance).unwrap(), "{clearance:e}");
+        let found = Group::new(&two).unwrap().clashes(clearance).unwrap();
+        assert_eq!(found.pairs.len(), 1, "{clearance:e}");
+    }
     let bodies = [far];
     assert_eq!(Group::new(&bodies).err(), Some(RelateError::TooFar));
     assert_eq!(RelateError::Empty.to_string(), "a body has no faces");
@@ -553,11 +590,21 @@ fn wavy_slabs_are_not_closer_anywhere() {
     }
 }
 
-/// The outlines close, lie in the plane and on the faces that they name.
+/// The outlines close, lie in the plane and on the faces that they name, and have the
+/// solid on their left.
 fn sound_section(b: &Body, s: &Section) {
     let f = &s.frame;
     assert!(s.outlines.first().is_none_or(|l| !l.hole));
     for l in &s.outlines {
+        let round = l.curves.iter().flat_map(|c| {
+            let (g, ends) = (&c.geom, if c.fwd { [0.0, 1.0] } else { [1.0, 0.0] });
+            let at = move |k: i32| ends[0] + (ends[1] - ends[0]) * f64::from(k) / 60.0;
+            (0..60).map(move |k| g.curve.eval(g.t0 + (g.t1 - g.t0) * at(k)) - f.o)
+        });
+        let round: Vec<Vec3> = round.collect();
+        let next = round.iter().cycle().skip(1);
+        let area: f64 = round.iter().zip(next).map(|(p, q)| 0.5 * p.cross(*q).dot(f.z)).sum();
+        assert!(l.hole == (area < 0.0) || area.abs() < 1e-3, "hole {} {area}", l.hole);
         for (i, c) in l.curves.iter().enumerate() {
             let next = &l.curves[(i + 1) % l.curves.len()];
             assert!(c.ends()[1].dist(next.ends()[0]) < 2e-7, "{l:?}");
@@ -657,6 +704,27 @@ fn sections_of_simple_solids_have_known_areas_and_curves() {
     }
 }
 
+/// The box around a loop is not always a tight one, so with a thin wall the hole can have
+/// the larger box.
+#[test]
+fn holes_of_thin_rings_are_told_from_their_outlines() {
+    for wall in [0.1, 0.01, 1e-3] {
+        let inner = to_nurbs(&sphere(&Frame::WORLD, 5.0 - wall)).unwrap();
+        let ball = subtract(&sphere(&Frame::WORLD, 5.0), &inner).unwrap();
+        let tube = torus(&Frame::WORLD, 5.0, 1.0);
+        let tube = subtract(&tube, &torus(&Frame::WORLD, 5.0, 1.0 - wall)).unwrap();
+        for x in [0.3, 2.0, 4.3] {
+            // Up to the inner radius of the tube, which is 4, the plane cuts it twice.
+            for (b, rings) in [(&ball, 1), (&tube, if x < 4.0 { 2 } else { 1 })] {
+                let s = section(b, vec3(x, 0.0, 0.0), vec3(1.0, 0.13, 0.2)).unwrap();
+                sound_section(b, &s);
+                assert_eq!(s.outlines.iter().filter(|l| l.hole).count(), rings);
+                assert_eq!(s.outlines.len(), 2 * rings);
+            }
+        }
+    }
+}
+
 /// Planes in faces, along edges and through corners.
 #[test]
 fn planes_in_special_places_cut_what_is_right_below() {
@@ -723,6 +791,23 @@ fn planes_in_special_places_cut_what_is_right_below() {
         cut(&sphere(&Frame::WORLD, 1.0), vec3(0.0, 0.0, 1.0), up, 0.0);
         cut(&cylinder(&Frame::WORLD, 1.0, 3.0), vec3(1.0, 0.0, 0.0), Vec3::X, 0.0);
         cut(&torus(&Frame::WORLD, 5.0, 1.0), vec3(0.0, 0.0, 1.0), up, 0.0);
+    }
+}
+
+#[test]
+fn planes_as_far_away_as_numbers_go() {
+    let b = block_between(Vec3::ZERO, vec3(1.0, 2.0, 3.0));
+    for far in [1e3, 1e300, 1.7e308] {
+        for n in [vec3(1.0, -1.0, 0.0), vec3(1.0, 1.0, 1.0), Vec3::Z] {
+            for side in [1.0, -1.0] {
+                // The solid is against the normal of a plane that is far along it.
+                let p = split(&b, n * (side * far), n).unwrap();
+                let volumes = if side > 0.0 { [6.0, 0.0] } else { [0.0, 6.0] };
+                assert_eq!([volume(&p.below), volume(&p.above)], volumes, "{far:e} {n:?} {side}");
+                let area = section(&b, n * (side * far), n).unwrap().area();
+                assert!(area == 0.0 && area.is_sign_positive(), "{far:e} {n:?} {side}");
+            }
+        }
     }
 }
 
@@ -827,4 +912,323 @@ fn free_form_copies_on_a_grid() {
         seen += (d.clash == Clash::Apart) as usize;
     }
     assert!(seen > 40, "{seen}");
+}
+
+/// The distance is `want`, here and in other places, whichever solid comes first.
+fn far_by(a: &Body, b: &Body, want: f64, what: &str) {
+    let mut r = Rng::new(64);
+    let far = Transform::translate(vec3(3e4, -5e4, 2e4)).after(&any_move(&mut r));
+    for m in [Transform::IDENTITY, any_move(&mut r), far] {
+        let (a, b) = (a.transformed(&m), b.transformed(&m));
+        let slack = 1e-9 + 1e-14 * m.point(Vec3::ZERO).norm() * 10.0;
+        for (a, b) in [(&a, &b), (&b, &a)] {
+            let d = distance(a, b).unwrap();
+            assert!((d.dist - want).abs() < slack, "{what}: {} and not {want}", d.dist);
+            assert_eq!(closer_than(a, b, want + 1e-7), Ok(true), "{what}");
+            assert_eq!(closer_than(a, b, want - 1e-7), Ok(false), "{what}");
+        }
+    }
+}
+
+/// A block around a solid, without the solid.
+fn mould(tool: &Body, wall: f64) -> Body {
+    let (b, w) = (tool.bbox(), vec3(wall, wall, wall));
+    subtract(&block_between(b.min - w, b.max + w), tool).unwrap()
+}
+
+/// A ring in a groove of its own form, off its place by far less than its size. What
+/// tells the narrow side from the wide one is then of second order in small numbers.
+#[test]
+fn rings_almost_in_the_middle_of_a_groove() {
+    for r in [10.0, 100.0, 1000.0] {
+        let groove = mould(&torus(&Frame::WORLD, r, 2.1), 3.0);
+        for d in [1e-6, 1e-5, 1e-4, 1e-3, 1e-2] {
+            // Tilted, so that one end rises by d.
+            let half = 0.5 * d / r;
+            let turned =
+                torus(&along(Vec3::ZERO, vec3(2.0 * half, 0.0, 1.0 - half * half)), r, 2.0);
+            let tilt = libm::atan(2.0 * half / (1.0 - half * half));
+            let rise = 2.0 * r * libm::sin(0.5 * tilt);
+            far_by(&groove, &turned, 0.1 - rise, &format!("{r} tilted {d:e}"));
+            let moved = torus(&at(0.6 * d, 0.0, 0.8 * d), r, 2.0);
+            far_by(&groove, &moved, 0.1 - d, &format!("{r} moved {d:e}"));
+        }
+    }
+    // The rims of a disc and of a pipe over it.
+    for d in [1e-6, 1e-4, 1e-2] {
+        let pipe = subtract(
+            &cylinder(&at(0.0, 0.0, 1.0), 12.0, 2.0),
+            &cylinder(&at(0.0, 0.0, 0.0), 10.1, 4.0),
+        );
+        let disc = cylinder(&at(0.8 * d, 0.6 * d, -1.0), 10.0, 1.0);
+        far_by(&pipe.unwrap(), &disc, (1.0 + (0.1 - d) * (0.1 - d)).sqrt(), &format!("rims {d:e}"));
+    }
+}
+
+/// The tip of a slender cone is kilometres away, and says little about its wall.
+#[test]
+fn slender_cones() {
+    // A cone of radius 5 at height 0.
+    let slender = |f: &Frame, r: f64, half: f64, low: f64, high: f64| {
+        let k = libm::tan(half);
+        cone(&f.at(f.o + f.z * low), r + k * low, r + k * high, high - low)
+    };
+    for half in [1e-7, 1e-6, 1e-5, 1e-3, 0.1] {
+        let hole = mould(&slender(&Frame::WORLD, 5.0, half, -20.0, 20.0), 3.0);
+        let (k, cos) = (libm::tan(half), libm::cos(half));
+        for d in [1e-7, 1e-6, 1e-4, 1e-2, 0.5] {
+            let ring = torus(&at(0.6 * d, 0.8 * d, 2.0), 3.0, 1.0);
+            let want = (5.0 + 2.0 * k - 3.0 - d) * cos - 1.0;
+            far_by(&hole, &ring, want, &format!("ring {half:e} {d:e}"));
+        }
+    }
+    for (half, lean) in [(1e-6, 1e-3), (1e-4, 3e-3), (1e-3, 0.02), (1e-6, 0.5), (0.1, 0.5)] {
+        let first = slender(&Frame::WORLD, 5.0, half, -30.0, 1000.0);
+        let dir = vec3(0.0, libm::sin(lean), libm::cos(lean));
+        // A rod that passes by. The distance of its axis from the other axis, less the
+        // radius there, is least where this is.
+        let (k, cos) = (libm::tan(half), libm::cos(half));
+        let rod = cylinder(&along(vec3(8.0, 0.0, 0.0) - dir * 900.0, dir), 1.0, 1800.0);
+        let q = k * dir.z / dir.y;
+        let want = (8.0 * (1.0 - q * q).sqrt() - 5.0) * cos - 1.0;
+        far_by(&first, &rod, want, &format!("rod {half:e} {lean:e}"));
+        // Another cone. Both touch planes with one normal.
+        for other in [0.3 * half, -0.2 * half] {
+            let n =
+                vec3(0.0, (libm::sin(other) + libm::sin(half) * dir.z) / dir.y, -libm::sin(half));
+            let x = (1.0 - n.norm2()).sqrt();
+            let f = along(vec3(12.0, 0.0, 0.0), if other < 0.0 { -dir } else { dir });
+            let low = (2.0 / libm::tan(other.abs())).min(900.0);
+            let second = slender(&f, 3.0, other.abs(), -low, 900.0);
+            let want = 12.0 * x - 5.0 * cos - 3.0 * libm::cos(other);
+            far_by(&first, &second, want, &format!("cones {half:e} {lean:e} {other:e}"));
+        }
+    }
+}
+
+/// Next to the axis of a large hole or the centre of a large hollow, the distance from
+/// the wall changes as fast as anywhere, though hardly by comparison with its size.
+#[test]
+fn small_free_form_balls_in_the_middle_of_large_hollows() {
+    for (big, small) in [(100.0, 1e-3), (100.0, 1.0), (1e4, 1e-2), (1e4, 1.0), (1e4, 100.0)] {
+        let o = Vec3::ZERO;
+        let hole = mould(&cylinder(&at(0.0, 0.0, -2.0 * big), big, 4.0 * big), big);
+        let hollow = mould(&sphere(&Frame::WORLD, big), big);
+        for c in
+            [o, vec3(0.0, 0.0, 0.2), vec3(0.3, 0.0, 0.2), vec3(-0.5, 0.7, 0.0), vec3(3.0, 4.0, 1.0)]
+        {
+            let c = c * small;
+            let ball = sphere(&along(c, vec3(0.2, 0.3, 0.9)), small);
+            let ball = to_nurbs(&ball).unwrap();
+            let off = (c.x * c.x + c.y * c.y).sqrt();
+            for (wall, off) in [(&hole, off), (&hollow, c.norm())] {
+                let d = distance(wall, &ball).unwrap();
+                let want = big - small - off;
+                assert!(
+                    (d.dist - want).abs() < 2e-9,
+                    "{big:e} {small:e} {c:?}: {:e}",
+                    d.dist - want
+                );
+                assert_eq!(closer_than(wall, &ball, want + 1e-7), Ok(true));
+                assert_eq!(closer_than(wall, &ball, want - 1e-7), Ok(false));
+            }
+        }
+    }
+}
+
+/// A shell of one solid in the material of another, where the box of the shell is
+/// larger than the shell and sticks out of the other solid.
+#[test]
+fn solids_all_inside_others_overlap_them() {
+    let ring = torus(&Frame::WORLD, 5.0, 1.0);
+    let notch = cylinder(&at(6.0, 0.0, -3.0), 0.7, 6.0);
+    let ring = to_nurbs(&subtract(&ring, &notch).unwrap()).unwrap();
+    let ball = to_nurbs(&sphere(&along(Vec3::ZERO, vec3(1.0, 2.0, 3.0)), 1.0)).unwrap();
+    let mut r = Rng::new(65);
+    for (inner, half) in [(&ring, vec3(6.0, 6.0, 1.0)), (&ball, vec3(1.0, 1.0, 1.0))] {
+        for margin in [1e-6, 1e-3, 0.1, 1.0] {
+            let e = half + vec3(margin, margin, margin);
+            let outer = block_between(-e, e);
+            for m in [Transform::IDENTITY, any_move(&mut r)] {
+                let (a, b) = (outer.transformed(&m), inner.transformed(&m));
+                for (a, b) in [(&a, &b), (&b, &a)] {
+                    assert_eq!(clash(a, b), Ok(Clash::Overlap), "margin {margin:e}");
+                    let d = distance(a, b).unwrap();
+                    assert_eq!((d.dist, d.clash), (0.0, Clash::Overlap), "margin {margin:e}");
+                    sound(a, b, &d);
+                    assert_eq!(closer_than(a, b, 0.1 * margin), Ok(true), "margin {margin:e}");
+                }
+            }
+        }
+    }
+}
+
+/// A ring pressed a little into a plate goes in along a narrow band. A ball goes in
+/// around a point.
+#[test]
+fn a_shallow_dent_is_an_overlap() {
+    let mut r = Rng::new(66);
+    for size in [0.1, 1.0, 30.0] {
+        let plate = block_between(vec3(-3.0, -3.0, -2.0) * size, vec3(3.0, 3.0, 0.0) * size);
+        for depth in [1e-3 * size, 1e-5, 3e-6, 1e-6, 5e-7] {
+            let ring = torus(&at(0.1, 0.2, 0.3 * size - depth), size, 0.3 * size);
+            let ball = sphere(&at(0.1, 0.2, size - depth), size);
+            for b in [ring, ball] {
+                for m in [Transform::IDENTITY, any_move(&mut r)] {
+                    let (a, b) = (plate.transformed(&m), b.transformed(&m));
+                    assert_eq!(clash(&a, &b), Ok(Clash::Overlap), "{size} {depth:e}");
+                    assert_eq!(clash(&b, &a), Ok(Clash::Overlap), "{size} {depth:e}");
+                }
+            }
+        }
+    }
+}
+
+/// A block over a wavy bottom, which starts at the origin. `rows` has the heights of the
+/// control points along it, one row for each step across.
+fn over_waves(rows: &[&[f64]], long: f64, wide: f64, up: f64) -> Body {
+    let (p, q) = (rows[0].len() - 1, rows.len() - 1);
+    let at = |i: usize, j: usize| {
+        vec3(long * i as f64 / p as f64, wide * j as f64 / q as f64, rows[j][i])
+    };
+    let points = (0..=q).flat_map(|j| (0..=p).map(move |i| at(i, j))).collect();
+    let knots = |n: usize| [vec![0.0; n + 1], vec![1.0; n + 1]].concat();
+    let bottom = NurbsSurface::new(p, q, knots(p), knots(q), points, None).unwrap();
+    extrude_surface(&bottom, vec3(0.0, 0.0, up)).unwrap()
+}
+
+/// A block over a wavy bottom, 10 long and 1 wide. Its height at `t`, from 0 to 1 along
+/// it, is `9.504 t - 7200 q` with `q = w^3 / 6 + 3 w^2 / 64` and `w = t^2 - t`.
+///
+/// The derivative of `q` is `t (t - 1/4) (t - 1/2) (t - 3/4) (t - 1)`, so the long edges
+/// have one and the same tangent at their start, middle and end. The lowest place is at
+/// `t = 0.2` and has the height -1.824.
+fn wavy_block() -> Body {
+    // The powers of t from 0 to 6, and the control points for them.
+    let q = [0.0, 0.0, 3.0 / 64.0, -1.0 / 6.0 - 3.0 / 32.0, 0.5 + 3.0 / 64.0, -0.5, 1.0 / 6.0];
+    let choose = |n: usize, k: usize| (0..k).fold(1.0, |c, i| c * (n - i) as f64 / (i + 1) as f64);
+    let height = |i: usize| -> f64 {
+        let power = |k: usize| -7200.0 * q[k] + if k == 1 { 9.504 } else { 0.0 };
+        (0..=i).map(|k| power(k) * choose(i, k) / choose(6, k)).sum()
+    };
+    let row: [f64; 7] = std::array::from_fn(height);
+    over_waves(&[&row, &row], 10.0, 1.0, 30.0)
+}
+
+#[test]
+fn edges_that_turn_to_and_fro() {
+    for big in [3.0, 20.0, 300.0] {
+        // A rod along the block, beside its edge and 1 below its lowest place.
+        let low = -2.824 - big;
+        let rod = cylinder(&along(vec3(-5.0, -0.5, low), Vec3::X), big, 20.0);
+        let want = f64::hypot(0.5, -1.824 - low) - big;
+        far_by(&wavy_block(), &to_nurbs(&rod).unwrap(), want, &format!("rod {big}"));
+    }
+}
+
+/// The curved face of the rod has cells as long as the rod, and the bottom of the block
+/// has much smaller ones.
+#[test]
+fn a_long_rod_under_small_waves() {
+    let rows = [[4.0, 1.0, -2.0, -3.0, 2.0], [1.0, 0.0, -2.0, 2.0, -2.0]];
+    let waves = over_waves(&[&rows[0], &rows[1]], 12.0, 12.0, 40.0);
+    let rod = cylinder(&along(vec3(-20.0, 6.0, -8.0), Vec3::X), 0.5, 50.0);
+    // How far a place of the bottom is from the middle of the rod.
+    let far = |u: f64, v: f64| {
+        let height = |r: &[f64; 5]| {
+            let c = [1.0, 4.0, 6.0, 4.0, 1.0];
+            (0..5)
+                .map(|i| c[i] * u.powi(i as i32) * (1.0 - u).powi(4 - i as i32) * r[i])
+                .sum::<f64>()
+        };
+        f64::hypot(12.0 * v - 6.0, (1.0 - v) * height(&rows[0]) + v * height(&rows[1]) + 8.0)
+    };
+    // The closest place of a fine grid, and then of ever finer ones around it.
+    let (mut best, mut step) = ((f64::INFINITY, 0.5, 0.5), 0.5 / 200.0);
+    while step > 1e-9 {
+        let (_, u, v) = best;
+        for k in 0..401 * 401 {
+            let on = |x: f64, i: i32| (x + step * f64::from(i - 200)).clamp(0.0, 1.0);
+            let (u, v) = (on(u, k / 401), on(v, k % 401));
+            best = if far(u, v) < best.0 { (far(u, v), u, v) } else { best };
+        }
+        step *= 0.05;
+    }
+    far_by(&waves, &to_nurbs(&rod).unwrap(), best.0 - 0.5, "waves over a rod");
+}
+
+/// Many places of the two faces are about equally far from each other. They are too many
+/// to look at, and none of them matters once the closest place is known.
+#[test]
+fn a_rod_under_the_edge_of_a_wavy_block() {
+    let rows = [[-2.0, 3.0, 2.0, 2.0, 2.0], [3.0, 1.0, -4.0, 2.0, -1.0]];
+    let waves = over_waves(&[&rows[0], &rows[1]], 12.0, 12.0, 40.0);
+    let rod = cylinder(&along(vec3(-20.0, 3.0, -6.0), Vec3::X), 0.5, 50.0);
+    // The edge over the rod is a line that rises by 5 over 12.
+    far_by(&waves, &to_nurbs(&rod).unwrap(), 63.0 / 13.0 - 0.5, "an edge over a rod");
+}
+
+/// A rod lies in the top of a block, three times the tolerance deep.
+#[test]
+fn what_overlaps_a_little_has_a_common_part() {
+    let slab = block(&Frame::WORLD, vec3(6.0, 6.0, 2.0));
+    let rod = cylinder(&along(vec3(2.0, 3.0, 3.0 - 3e-7), Vec3::X), 1.0, 2.0);
+    assert_eq!(clash(&slab, &rod).unwrap(), Clash::Overlap);
+    // A strip of a circle with the width 2 w is 2/3 of its box.
+    let deep: f64 = 3e-7;
+    let want = 2.0 * 4.0 / 3.0 * deep * (2.0 * deep).sqrt();
+    let got = volume(&intersect(&slab, &rod).unwrap());
+    assert!((got - want).abs() < 0.5 * want, "{got:e} instead of {want:e}");
+}
+
+/// A plane through the middle of a ring that touches it in two places cuts it in two
+/// circles that cross. Just beside it, the curves turn sharply near these two places.
+fn beside_two_circles(ring: &Body, by: &[f64]) {
+    let n = vec3(-1.0, 0.0, 24f64.sqrt()) / 5.0;
+    for &h in by {
+        match split(ring, n * h, n) {
+            Ok(p) => {
+                check(&p.below, 1e-7).unwrap_or_else(|e| panic!("{h:e}, below: {e}"));
+                check(&p.above, 1e-7).unwrap_or_else(|e| panic!("{h:e}, above: {e}"));
+                let (got, want) = (volume(&p.below) + volume(&p.above), volume(ring));
+                assert!((got - want).abs() < 1e-5 * want, "{h:e}: {got} instead of {want}");
+            }
+            // It may say that it cannot.
+            Err(e) => println!("{h:e}: {e}"),
+        }
+    }
+}
+
+#[test]
+fn a_ring_is_cut_beside_two_circles() {
+    beside_two_circles(&torus(&Frame::WORLD, 5.0, 1.0), &[-3e-6, -1e-6, 1e-6, 3e-6]);
+}
+
+#[test]
+fn a_free_form_ring_is_cut_beside_two_circles() {
+    beside_two_circles(&to_nurbs(&torus(&Frame::WORLD, 5.0, 1.0)).unwrap(), &[-3e-8, 3e-8]);
+}
+
+// Known faults in what these queries are built on. Each test fails, and its reason names
+// the place. Take `#[ignore]` away with the repair.
+// `cargo test -p heartwood --test relate -- --ignored` runs them.
+
+/// The rod reaches 1.32 into the block, and both share 1.98 cubic millimetres.
+#[test]
+#[ignore = "Piece::new, intersect/pierce.rs: three tangents stand for the turn of a whole piece, so crossings are missed"]
+fn a_rod_through_the_waves_of_a_block_clashes() {
+    let rod = cylinder(&along(vec3(-5.0, 0.0, -3.5), Vec3::X), 3.0, 20.0);
+    assert_eq!(clash(&wavy_block(), &to_nurbs(&rod).unwrap()).unwrap(), Clash::Overlap);
+}
+
+/// Close to where a plane touches a ring from outside, it cuts it in an ellipse.
+#[test]
+#[ignore = "Around::parting, boolean/label.rs: looks for the side of a face farther away than the face is wide"]
+fn a_plane_just_inside_a_ring_has_a_section() {
+    let ring = torus(&Frame::WORLD, 5.0, 1.0);
+    for h in [1.5e-7, 3e-7, 5e-7] {
+        let got = section(&ring, vec3(6.0 - h, 0.0, 0.0), Vec3::X).unwrap().area();
+        let want = 2.0 * std::f64::consts::PI * h * 6f64.sqrt();
+        assert!((got - want).abs() < 0.1 * want, "{h:e}: {got:e} instead of {want:e}");
+    }
 }

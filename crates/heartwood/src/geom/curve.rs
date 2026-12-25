@@ -1,14 +1,14 @@
 //! Curves.
 
-use super::Mover;
-use super::nurbs::NurbsCurve;
+use super::nurbs::{Form, NurbsCurve};
 use super::section::SectionCurve;
+use super::{Mover, Surface, surface::torus_reach};
 use crate::math::poly::{self, Params};
 use crate::math::{
-    Aabb, Frame, Point, Transform, Vec3, asinh, atan2, cosh, sin_cos, sinh, wrap_angle,
+    Aabb, Frame, Point, Transform, Vec3, asinh, atan2, cosh, exp, ln, sin_cos, sinh, wrap_angle,
 };
 use smallvec::SmallVec;
-use std::f64::consts::TAU;
+use std::f64::consts::{PI, TAU};
 use std::sync::Arc;
 
 #[derive(Clone, Debug, PartialEq)]
@@ -102,6 +102,27 @@ impl Curve {
         self.d1(t).1.unit()
     }
 
+    /// The axis and the half angle of a cone that holds all tangents between `t0` and
+    /// `t1`. `None` when they are not known to stay within a right angle of an axis.
+    pub(crate) fn tangent_cone(&self, t0: f64, t1: f64) -> Option<(Vec3, f64)> {
+        let (axis, half) = match self {
+            Curve::Line { d, .. } => (*d, 0.0),
+            Curve::Section(s) => return s.tangent_cone(t0, t1),
+            Curve::Nurbs(s) => return s.tangent_cone(t0, t1),
+            // Conics always turn to the same side, so an end is farthest from the middle.
+            _ => {
+                let round = matches!(self, Curve::Circle { .. } | Curve::Ellipse { .. });
+                if round && t1 - t0 >= PI {
+                    return None;
+                }
+                let axis = self.tangent(0.5 * (t0 + t1));
+                let half = [t0, t1].map(|t| self.tangent(t).angle(axis));
+                (axis, half[0].max(half[1]) + 1e-12)
+            }
+        };
+        (half < 0.5 * PI).then_some((axis, half))
+    }
+
     /// Period of the parametrisation, for curves that close on themselves.
     pub fn period(&self) -> Option<f64> {
         match self {
@@ -134,7 +155,11 @@ impl Curve {
             Curve::Ellipse { f, a, b } => {
                 let q = p - f.o;
                 let (x, y) = (q.dot(f.x), q.dot(f.y));
-                wrap_angle(ellipse_angle(x, y, *a, *b), lo)
+                let t = ellipse_angle(x, y, *a, *b);
+                // The angle is off by the rounding of a number times the square of
+                // `a / b`. On a long ellipse, that is far along the curve.
+                let long = a.max(*b) > 100.0 * a.min(*b);
+                wrap_angle(if long { self.newton_project(p, t) } else { t }, lo)
             }
             Curve::Parabola { f, focal } => {
                 let q = p - f.o;
@@ -312,7 +337,12 @@ impl Curve {
     }
 
     /// Turning points of `g(curve(t))` on `[t0, t1]`, where `g` is a
-    /// polynomial of degree `deg` in space. Exact for lines and conics.
+    /// polynomial of degree `deg` in space, with some places more.
+    ///
+    /// For lines and conics `g` along the curve is a polynomial in a parameter
+    /// of its own, and for splines of degree 1 and 2 of `g` also. Then the rule
+    /// of Descartes finds every turning point. Section curves have no such form,
+    /// and there it is a search between their points.
     pub fn turning_params(
         &self,
         g: impl Fn(Point) -> f64,
@@ -377,37 +407,146 @@ impl Curve {
                     }
                 }
             }
-            _ => {
-                // These are not polynomials. A model that is off by a small part
-                // of the tolerance finds every turn that matters.
-                let noise = noise.max(1e-17) * 1e4;
+            Curve::Hyperbola { .. } => {
+                hyperbola_turns(|t| g(self.eval(t)), deg, t0, t1, noise, &mut out)
+            }
+            Curve::Nurbs(s) if deg == 1 => s.turns(&Form::Linear(&g), t0, t1, noise, &mut out),
+            Curve::Nurbs(s) if deg == 2 => s.turns(&Form::Square(&g), t0, t1, noise, &mut out),
+            Curve::Section(_) | Curve::Nurbs(_) => {
+                // The model is fitted between the places where the curve is less smooth.
+                let noise = fitted(noise);
                 let f = |t: f64| g(self.eval(t));
-                match self {
-                    Curve::Section(s) => {
-                        // Work between nodes, where the curve is smooth.
-                        let mut a = t0;
-                        for n in s.nodes.iter().filter(|n| n.t > t0 && n.t < t1) {
-                            poly::turning_points_of(&f, a, n.t, noise, &mut out);
-                            out.push(n.t);
-                            a = n.t;
-                        }
-                        poly::turning_points_of(&f, a, t1, noise, &mut out);
+                let mut cuts = SmallVec::new();
+                self.smooth_cuts(t0, t1, &mut cuts);
+                for w in cuts.windows(2) {
+                    if w[0] > t0 {
+                        out.push(w[0]);
                     }
-                    Curve::Nurbs(s) => {
-                        // Smooth between knots only.
-                        let mut a = t0;
-                        for t in s.breaks_in(t0, t1) {
-                            poly::turning_points_of(&f, a, t, noise, &mut out);
-                            out.push(t);
-                            a = t;
-                        }
-                        poly::turning_points_of(&f, a, t1, noise, &mut out);
-                    }
-                    _ => poly::turning_points_of(&f, t0, t1, noise, &mut out),
+                    poly::turning_points_of(&f, w[0], w[1], noise, &mut out);
                 }
             }
         }
         out
+    }
+
+    /// Turning points on `[t0, t1]` of the equation of a surface along the curve.
+    ///
+    /// Far from a ring its equation grows with the fourth power of the distance. On a
+    /// piece that is much longer than the ring the rounding of those values hides the
+    /// turns inside of it, so the piece is halved. The halves that are clear of the
+    /// ring do not cross it, and are left out.
+    pub fn turning_params_on(&self, s: &Surface, t0: f64, t1: f64, noise: f64) -> Params {
+        /// How many times as long as the ring a piece may be. The fourth power of this
+        /// times the rounding of a number is a billionth of the size of the ring.
+        const LONG: f64 = 50.0;
+        let Surface::Torus { f, major, minor } = s else {
+            return self.turning_params(|p| s.implicit(p), s.implicit_degree(), t0, t1, noise);
+        };
+        let reach = torus_reach(*major, *minor);
+        // Twice the reach leaves more room than any tolerance needs.
+        let around = Aabb::from_points([f.o]).grow(2.0 * reach);
+        let size = match self {
+            Curve::Circle { r, .. } => *r,
+            Curve::Ellipse { a, b, .. } => a.max(*b),
+            _ => 0.0,
+        };
+        let mut out = Params::new();
+        let mut todo: SmallVec<[(f64, f64); 32]> = SmallVec::new();
+        todo.push((t0, t1));
+        while let Some((a, b)) = todo.pop() {
+            if a > t0 {
+                out.push(a);
+            }
+            let region = self.bbox(a, b);
+            if (a, b) != (t0, t1) && !region.overlaps(&around) {
+                continue;
+            }
+            let mid = 0.5 * (a + b);
+            if region.diagonal() > LONG * reach && a < mid && mid < b {
+                todo.extend([(mid, b), (a, mid)]);
+            } else if size > LONG * reach {
+                // The search for them on a circle takes values from all around it, and
+                // the far ones are as large as before. This one stays on the arc.
+                let g = |t: f64| s.implicit(self.eval(t));
+                poly::turning_points_of(&g, a, b, fitted(noise), &mut out);
+            } else {
+                self.turns_on_ring((f, *major, *minor), a, b, noise, &mut out);
+            }
+        }
+        out
+    }
+
+    /// Turning points on `[t0, t1]` of the equation of a ring along the curve.
+    fn turns_on_ring(
+        &self,
+        (f, major, minor): (&Frame, f64, f64),
+        t0: f64,
+        t1: f64,
+        noise: f64,
+        out: &mut Params,
+    ) {
+        let Curve::Nurbs(c) = self else {
+            let ring = Surface::Torus { f: *f, major, minor };
+            out.extend(self.turning_params(|p| ring.implicit(p), 4, t0, t1, noise));
+            return;
+        };
+        // The same equation as in `implicit`, in two parts of degree 2.
+        let four = 4.0 * major * major;
+        let a = |p: Point| (p - f.o).norm2() + major * major - minor * minor;
+        let b = |p: Point| four * (p - f.o).reject(f.z).norm2();
+        let ring = Form::Ring { a: &a, b: &b, scale: 0.5 / (four * minor) };
+        c.turns(&ring, t0, t1, noise, out);
+    }
+}
+
+/// How far a model that is fitted to a function may be off. A model that is off by a
+/// small part of the tolerance shows the turns that matter.
+fn fitted(noise: f64) -> f64 {
+    noise.max(1e-17) * 1e4
+}
+
+/// Turning points on `[t0, t1]` of a polynomial of degree `deg` in `cosh t` and
+/// `sinh t`.
+///
+/// With `x = e^t` it is `P(x) / x^deg` for a polynomial `P` of twice the degree.
+/// So it turns where `x P'(x) - deg P(x)` is zero, another polynomial.
+fn hyperbola_turns(
+    f: impl Fn(f64) -> f64,
+    deg: usize,
+    t0: f64,
+    t1: f64,
+    noise: f64,
+    out: &mut Params,
+) {
+    // Longer pieces would mix values of very different size.
+    let pieces = (0.5 * (t1 - t0)).ceil().max(1.0) as usize;
+    let n = 2 * deg;
+    let xs = poly::nodes(n);
+    let at = |k: usize| t0 + (t1 - t0) * k as f64 / pieces as f64;
+    for k in 0..pieces {
+        // Counted from the middle of the piece, `x` stays near one.
+        let mid = 0.5 * (at(k) + at(k + 1));
+        let (a, b) = (exp(at(k) - mid), exp(at(k + 1) - mid));
+        if k > 0 {
+            out.push(at(k));
+        }
+        let mut p = [0.0; poly::MAX_DEGREE + 1];
+        for i in 0..=n {
+            let x = a + (b - a) * xs[i];
+            p[i] = f(mid + ln(x)) * powi(x, deg as u32);
+        }
+        let p = poly::coefficients(&p[..=n]);
+        let mut d = [0.0; poly::MAX_DEGREE + 1];
+        for i in 0..=n {
+            let up = if i < n { (n - i) as f64 * a * (p[i + 1] - p[i]) } else { 0.0 };
+            let down = if i > 0 { i as f64 * b * (p[i] - p[i - 1]) } else { 0.0 };
+            d[i] = (up + down) / (b - a) - deg as f64 * p[i];
+        }
+        // The mean size of these bounds how far the function goes up and down.
+        let total = d[..=n].iter().map(|d| d.abs()).sum::<f64>() * (b - a) / (n + 1) as f64;
+        if total > noise * powi(a, deg as u32 + 1) {
+            poly::bernstein_roots(&d[..=n], &mut |x| out.push(mid + ln(a + (b - a) * x)));
+        }
     }
 }
 
@@ -506,6 +645,21 @@ mod tests {
     use crate::geom::Surface;
     use crate::math::poly::zeros;
     use crate::math::vec::vec3;
+
+    /// A plane cuts a cone with a far apex in such ellipses.
+    #[test]
+    fn points_on_a_long_ellipse_are_found_where_they_are() {
+        let f = Frame::from_z(vec3(1.0, 2.0, 3.0), vec3(1.0, 1.0, 0.3));
+        for a in [5e2, 1e4, 1.3e5, 1e6] {
+            for c in [Curve::Ellipse { f, a, b: 4.0 }, Curve::Ellipse { f, a: 4.0, b: a }] {
+                for i in 0..500 {
+                    let p = c.eval(0.0126 * f64::from(i));
+                    let d = c.eval(c.project(p, 0.0)).dist(p);
+                    assert!(d < 1e-14 * a + 1e-12, "{a}, {i}: {d:e}");
+                }
+            }
+        }
+    }
 
     #[test]
     fn projection_finds_the_closest_point() {

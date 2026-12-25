@@ -41,13 +41,13 @@ pub fn to_nurbs(b: &Body) -> Result<Body, ConvertError> {
 /// The same for the faces that `pick` chooses, and their edges.
 pub fn to_nurbs_where(b: &Body, pick: impl Fn(FaceId) -> bool) -> Result<Body, ConvertError> {
     let mut out = Body::new();
-    let mut vmap = vec![VertId::NONE; b.verts.capacity()];
+    let mut vmap = b.verts.beside(VertId::NONE);
     for (id, v) in b.vertices() {
-        vmap[id.0 as usize] = out.add_vertex_tol(v.p, v.tol);
+        vmap[id.0] = out.add_vertex_tol(v.p, v.tol);
     }
-    let mut emap = vec![EdgeId::NONE; b.edges.capacity()];
+    let mut emap = b.edges.beside(EdgeId::NONE);
     for (id, e) in b.edges() {
-        let v = e.v.map(|v| if v.is_none() { v } else { vmap[v.0 as usize] });
+        let v = e.v.map(|v| if v.is_none() { v } else { vmap[v.0] });
         let geom = match curve(&e.geom) {
             Some(c) if e.uses.iter().any(|u| pick(u.face)) => {
                 let (t0, t1) = c.domain();
@@ -55,11 +55,11 @@ pub fn to_nurbs_where(b: &Body, pick: impl Fn(FaceId) -> bool) -> Result<Body, C
             }
             _ => e.geom.clone(),
         };
-        emap[id.0 as usize] = out.add_edge(geom, v);
+        emap[id.0] = out.add_edge(geom, v);
     }
     for (id, f) in b.faces() {
         let loops = f.loops.iter().map(|l| {
-            l.iter().map(|x| Fin { edge: emap[x.edge.0 as usize], fwd: x.fwd }).collect::<Vec<_>>()
+            l.iter().map(|x| Fin { edge: emap[x.edge.0], fwd: x.fwd }).collect::<Vec<_>>()
         });
         let (s, same) = if pick(id) {
             // An edge that passes over a pole has no direction there. On a ball the poles

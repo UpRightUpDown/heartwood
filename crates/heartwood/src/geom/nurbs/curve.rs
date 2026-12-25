@@ -83,10 +83,11 @@ impl NurbsCurve {
     pub(crate) fn beziers(&self) -> &[Hom] {
         &self.beziers
     }
-    /// The same curve with other control points for its Bezier pieces, as many
-    /// as before.
-    pub(crate) fn with_beziers(self, beziers: Vec<Hom>) -> Self {
-        Self::assemble(self.axis, self.points, beziers, self.rational)
+    /// The same curve with control points for its Bezier pieces that were rounded in
+    /// another way. `None` when they stand for another curve.
+    pub(crate) fn with_beziers(self, beziers: Vec<Hom>) -> Option<Self> {
+        super::alike(&beziers, &self.beziers, self.bounds.diagonal())
+            .then(|| Self::assemble(self.axis, self.points, beziers, self.rational))
     }
 
     pub(super) fn lines(&self) -> Lines {
@@ -300,6 +301,7 @@ impl NurbsCurve {
         let (mut c, mut d1, mut d2) = self.d2(t);
         let mut dist = c.dist2(p);
         let noise = self.noise(p);
+        let is_small = |t: f64, step: f64| step.abs() <= 1e-9 * self.axis.wide(t);
         for _ in 0..steps {
             let r = c - p;
             let slope = r.dot(d1);
@@ -323,14 +325,14 @@ impl NurbsCurve {
                     moved = true;
                     break;
                 }
-                if step.abs() <= 1e-9 * self.axis.length() {
+                if is_small(t, step) {
                     break;
                 }
                 step *= 0.25;
             }
             // Newton doubles the number of correct digits, so after a step
             // this small the next one would be below rounding error.
-            if !moved || (step.abs() <= 1e-9 * self.axis.length() && h == bend) {
+            if !moved || (h == bend && is_small(t, step)) {
                 break;
             }
         }
@@ -340,36 +342,62 @@ impl NurbsCurve {
     /// A box around the part of the curve between `t0` and `t1`, from the
     /// control points of that part.
     pub fn bbox(&self, t0: f64, t1: f64) -> Aabb {
-        let (t0, t1) = (t0.min(t1), t0.max(t1));
+        let (a, b) = self.domain();
+        if (t1 - t0).abs() >= b - a {
+            return self.bounds;
+        }
+        let ((x0, x1), rest) = self.ranges(t0.min(t1), t0.max(t1));
+        let first = self.part_box(x0, x1);
+        rest.map_or(first, |(x0, x1)| first.union(self.part_box(x0, x1)))
+    }
+
+    /// The part between `t0` and `t1` as one range within the domain, or as two when it
+    /// runs over the seam of a closed curve.
+    pub(super) fn ranges(&self, t0: f64, t1: f64) -> ((f64, f64), Option<(f64, f64)>) {
         let (a, b) = self.domain();
         if t1 - t0 >= b - a {
-            return self.bounds;
+            return ((a, b), None);
         }
         let (s0, s1) = (self.axis.confine(t0), self.axis.confine(t1));
         if self.axis.closed && (s1 < s0 || (s1 == s0 && t1 > t0)) {
-            return self.part_box(s0, b).union(self.part_box(a, s1));
+            return ((s0, b), Some((a, s1)));
         }
-        self.part_box(s0, s1)
+        ((s0, s1), None)
     }
 
     fn part_box(&self, t0: f64, t1: f64) -> Aabb {
+        let mut out = Aabb::EMPTY;
+        self.nets_in(t0, t1, |k, net| {
+            out = out.union(net.map_or(self.boxes[k], hull_box));
+        });
+        out
+    }
+
+    /// Calls `f` for every piece between `t0` and `t1` with its number and,
+    /// where only a part of it is in the range, the control points of that part.
+    /// The range must lie in the domain.
+    fn nets_in(&self, t0: f64, t1: f64, mut f: impl FnMut(usize, Option<&[Hom]>)) {
         let m = self.axis.degree + 1;
         let (first, _, _) = self.axis.place(t0, false);
-        let mut out = Aabb::EMPTY;
         for k in first..self.axis.spans() {
             let Some((x0, x1)) = self.axis.overlap(k, t0, t1) else {
                 break;
             };
             if (x0, x1) == (START, END) {
-                out = out.union(self.boxes[k]);
+                f(k, None);
                 continue;
             }
-            let mut net = [[0.0; 4]; super::MAX_DEGREE + 1];
-            net[..m].copy_from_slice(&self.beziers[k * m..(k + 1) * m]);
-            basis::clip(&mut net[..m], 0, 1, m - 1, x0, x1);
-            out = out.union(hull_box(&net[..m]));
+            f(k, Some(&self.clipped(k, x0, x1)[..m]));
         }
-        out
+    }
+
+    /// The control points of a part of one Bezier piece, whose range is from 0 to 1.
+    pub(super) fn clipped(&self, k: usize, x0: Place, x1: Place) -> [Hom; super::MAX_DEGREE + 1] {
+        let m = self.axis.degree + 1;
+        let mut net = [[0.0; 4]; super::MAX_DEGREE + 1];
+        net[..m].copy_from_slice(&self.beziers[k * m..(k + 1) * m]);
+        basis::clip(&mut net[..m], 0, 1, m - 1, x0, x1);
+        net
     }
 
     pub fn transformed(&self, t: &Transform) -> Self {

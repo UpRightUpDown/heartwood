@@ -318,6 +318,8 @@ pub fn sample(
         pts[START].1 = pts[0].1;
     }
     let far = |p: Point, l: f64| region.dist2(p) > l * l;
+    // A curve that comes from far away is only wanted from about here on.
+    let longest = 1e3 * (region.diagonal() + 1.0);
     for _ in 0..40 {
         let mut next = Vec::with_capacity(pts.len() * 2);
         let mut grew = false;
@@ -355,8 +357,10 @@ pub fn sample(
                         } else {
                             Some(q)
                         };
-                        l > 1e-7
-                            && (bend(before, p, q) || bend(after.map(|_| p), q, after.unwrap_or(q)))
+                        l > longest
+                            || l > 1e-7
+                                && (bend(before, p, q)
+                                    || bend(after.map(|_| p), q, after.unwrap_or(q)))
                     }
                 }
             };

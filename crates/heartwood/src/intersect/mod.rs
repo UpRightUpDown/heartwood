@@ -25,7 +25,7 @@ pub fn curve_surface(c: &Curve, t0: f64, t1: f64, s: &Surface, tol: f64) -> Zero
         None => (t0, t1),
     };
     let noise = tol * 1e-6;
-    let turning = c.turning_params(|p| s.implicit(p), s.implicit_degree(), t0, t1, noise);
+    let turning = c.turning_params_on(s, t0, t1, noise);
     zeros(|t| s.dist(c.eval(t)), t0, t1, &turning, tol)
 }
 

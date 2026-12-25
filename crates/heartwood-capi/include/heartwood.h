@@ -128,6 +128,10 @@ typedef int32_t HwStatus;
 #define HW_ERROR_RELATE 14
 /* A picture with visible and hidden lines was refused. */
 #define HW_ERROR_VIEW 15
+/* An offset, a shell, a draft, or a move or deletion of faces was refused. */
+#define HW_ERROR_DIRECT 16
+/* A fillet or a chamfer was refused. */
+#define HW_ERROR_BLEND 17
 
 /* HW_ABI_VERSION of the library, to compare with that of the header. */
 HW_API uint32_t hw_abi_version(void);
@@ -241,6 +245,16 @@ typedef struct HwHole {
 HW_API HwStatus hw_hole(const HwBody *body, const HwFrame *places, size_t count,
                         const HwHole *hole, HwBody **out, HwReport **report, HwBytes **notes);
 
+/* Rounds edges with one radius, or cuts them off at the same distance on both faces.
+ * Edges that go on smoothly from the given ones are taken too, because a blend cannot
+ * stop there. An edge that sticks out loses material, and an inner one gets some. What
+ * cannot be built exactly is refused with HW_ERROR_BLEND, and hw_last_error names the
+ * edge. `report` must be NULL so far. */
+HW_API HwStatus hw_fillet(const HwBody *body, const uint32_t *edges, size_t count,
+                          double radius, HwBody **out, HwReport **report);
+HW_API HwStatus hw_chamfer(const HwBody *body, const uint32_t *edges, size_t count,
+                           double distance, HwBody **out, HwReport **report);
+
 /* --------------------------------------------------------------- transforms */
 
 /* A moved body is a copy that shares everything but its place with the old one. So a
@@ -346,6 +360,37 @@ HW_API HwStatus hw_revolve(const HwProfile *profile, const HwAxis *axis, double 
                            HwBody **out);
 /* Moves a profile along a path that starts in its plane and square to it. */
 HW_API HwStatus hw_pipe(const HwProfile *profile, const HwPath *path, HwBody **out);
+
+/* ------------------------------------------------------------ edits of faces */
+
+/* These change some faces of a body, and the faces around them follow until they meet
+ * again. Edges stay sharp. A face that shrinks to nothing on the way is taken out.
+ * Faces, edges and vertices that stay keep their numbers. Where no result is clearly
+ * right, the edit is refused with HW_ERROR_DIRECT, and hw_last_error says at which face.
+ * Free-form faces cannot be changed, but may lie elsewhere on the body. */
+
+/* Moves all faces outwards by `distance`, or inwards when it is negative. */
+HW_API HwStatus hw_offset_body(const HwBody *body, double distance, HwBody **out);
+/* The same for some faces. */
+HW_API HwStatus hw_offset_faces(const HwBody *body, const uint32_t *faces, size_t count,
+                                double distance, HwBody **out);
+/* Hollows a body out and leaves a wall along its faces. The `count` faces in `open` get no
+ * wall. Without any the hollow is closed. The wall lies inside of the faces, or outside
+ * of them when `thickness` is negative. */
+HW_API HwStatus hw_shell(const HwBody *body, const uint32_t *open, size_t count,
+                         double thickness, HwBody **out);
+/* Tilts faces by `angle`, so that a part comes out of its mould. The direction of `plane`
+ * is the one in which it is pulled, and with a positive angle the part gets narrower that
+ * way. The faces stay where they are in the plane through the origin of `plane`. */
+HW_API HwStatus hw_draft(const HwBody *body, const uint32_t *faces, size_t count,
+                         const HwAxis *plane, double angle, HwBody **out);
+/* Moves some faces. The transform may turn and shift, and nothing else. */
+HW_API HwStatus hw_move_faces(const HwBody *body, const uint32_t *faces, size_t count,
+                              const HwTransform *transform, HwBody **out);
+/* Takes faces away and lets the ones around them grow until they close the gap. This
+ * removes a hole, a pocket, a boss or a chamfer when all of its faces are named. */
+HW_API HwStatus hw_delete_faces(const HwBody *body, const uint32_t *faces, size_t count,
+                                HwBody **out);
 
 /* ------------------------------------------------- measurements and checks */
 
@@ -478,8 +523,8 @@ HW_API HwStatus hw_group_closest(const HwGroup *group, const HwVec3 *point, size
 /* ----------------------------------------------------------------- topology */
 
 /* Faces, edges and vertices have numbers, which can have gaps. The notes at the
- * booleans say which of them stay the same in a result. Other operations give new
- * numbers, and so do transforms when there are gaps. */
+ * booleans, the transforms and the edits of faces say which of them stay the same in a
+ * result. Other operations give new numbers. */
 typedef struct HwCounts { uint32_t faces, edges, vertices; } HwCounts;
 HW_API HwStatus hw_counts(const HwBody *body, HwCounts *out);
 HW_API HwStatus hw_faces(const HwBody *body, uint32_t *ids, size_t capacity, size_t *count);
@@ -804,8 +849,8 @@ HW_API HwStatus hw_section_area(const HwSection *section, double *out);
 /* A frame in the plane, with z along the normal. */
 HW_API HwStatus hw_section_frame(const HwSection *section, HwFrame *out);
 typedef struct HwSectionCurve {
-    /* A line runs along z of its frame, and other curves run right-handed around it,
-     * from `start` to `end`. */
+    /* The curve runs from `start` to `end`: a line along z of its frame, and other
+     * curves towards y, which is z cross x, where they cross the axis x of the frame. */
     HwCurve curve;
     HwVec3 start, end;
     /* The face that the plane cuts here. */

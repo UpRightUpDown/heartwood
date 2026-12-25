@@ -49,6 +49,14 @@ Two surfaces can also touch along a line without crossing, like a rod that lies 
 
 What makes it honest is the labels. A cut edge says on which side each of its neighbours lies, and most parts have several cut edges. So most labels are worked out more than once. If two answers differ, something was measured wrongly. The kernel then tries again with a tolerance that is ten times larger, ten times smaller and a hundred times larger, and after that it returns an error. It does not repair the result.
 
+## Sweeps
+
+A [sweep](../crates/heartwood/src/sweep/mod.rs) moves a flat profile and writes the solid that it passes through. It makes the faces, edges and vertices directly, without a boolean.
+
+- An extrusion, a turn, and a pipe along lines and arcs have exact walls. A plane, cylinder, cone, sphere or torus is used wherever the wall is one, and a rational free-form surface everywhere else.
+- Along a spline or a helix no surface of that kind is exact. There the [motion](../crates/heartwood/src/sweep/motion.rs) of the profile is replaced by polynomials of degree seven. What each of them leaves over is a polynomial too, and its control values bound the error for every point of its part of the wall. Pieces are split until that bound is below 1e-9 mm. The bound is for each piece, seen from the section where it starts.
+- A sweep that runs into itself is refused. While every point of the profile moves away from the plane that an earlier section lies in, no later section can meet that one. That settles most of a sweep [in one step](../crates/heartwood/src/sweep/onward.rs). The rest is settled [wall by wall](../crates/heartwood/src/sweep/apart.rs), and what cannot be proved clear is refused too, with an error that says so.
+
 ## Drawings
 
 A drawing shows a body as lines in a plane, each cut into visible and hidden parts. The module [`view`](../crates/heartwood/src/view/mod.rs) finds where curved faces turn away from the viewer, with formulas for simple surfaces and a proven search on free-form ones. Then it counts the faces in front of each line once, and carries this number along the line from crossing to crossing. A second count at the far end has to agree, otherwise the drawing is refused. [Note 19](research/19-drawings.md) has the reasons.

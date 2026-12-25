@@ -15,8 +15,8 @@ use heartwood_capi::args::*;
 use heartwood_capi::object::*;
 use heartwood_capi::types::*;
 use heartwood_capi::{
-    body::*, choose::*, file::*, hole::*, image::*, measure::*, mesh::*, relate::*, report::*,
-    sweep::*, topology::*, view::*,
+    blend::*, body::*, choose::*, direct::*, file::*, hole::*, image::*, measure::*, mesh::*,
+    relate::*, report::*, sweep::*, topology::*, view::*,
 };
 use heartwood_capi::{hw_free, hw_last_error, hw_live_objects};
 use std::collections::BTreeMap;
@@ -147,7 +147,8 @@ value! {
     HwAxis: |h| HwAxis { origin: Value::value(h), direction: Value::value(h) };
     HwTransform: |h| {
         let mut m = [[0.0; 4]; 3];
-        let s = h.number();
+        // Faces can be moved, but not scaled.
+        let s = if h.below(2) == 0 { 1.0 } else { h.number() };
         for i in 0..3 {
             m[i][i] = if h.wrong() { h.number() } else { s };
             m[i][3] = h.number();
@@ -415,14 +416,14 @@ fn functions() -> Vec<Entry> {
             hw_section_area hw_section_frame hw_section_profile hw_report_same
             hw_report_tolerance hw_versions_open hw_versions_count;
         (_ _ _):
-            hw_sphere hw_union hw_subtract hw_intersect hw_mirror hw_place hw_transform
+            hw_sphere hw_union hw_subtract hw_intersect hw_offset_body hw_mirror hw_place hw_transform
             hw_profile_place hw_extrude hw_pipe hw_vertex hw_face hw_face_area hw_edge
             hw_mesh hw_bytes_view hw_import_read hw_import_counts hw_import_warning
             hw_import_tolerance hw_edge_length hw_distance hw_clash hw_group hw_section
             hw_picture_bytes
             hw_versions_get;
         (_ _ _ _):
-            hw_cylinder hw_torus hw_union_all hw_rotate hw_scale hw_profile
+            hw_cylinder hw_torus hw_union_all hw_delete_faces hw_rotate hw_scale hw_profile
             hw_path hw_path_rounded hw_extrude_between hw_extrude_drafted hw_revolve
             hw_closest hw_first_hits hw_faces hw_edges hw_vertices hw_shells hw_face_point
             hw_face_normal hw_mesh_face hw_mesh_range hw_mesh_bytes hw_mesh_save
@@ -434,9 +435,10 @@ fn functions() -> Vec<Entry> {
             hw_block hw_cone hw_prism hw_translate hw_locate hw_face_edges hw_edge_point
             hw_tag_faces hw_step_bytes hw_step_save hw_boolean hw_subtract_all
             hw_group_clashes hw_report_runs hw_tube hw_find_faces hw_find_edges
-            hw_round_points hw_draw hw_picture_points;
+            hw_round_points hw_draw hw_picture_points hw_offset_faces hw_shell hw_move_faces;
         (_ _ _ _ _ _):
-            hw_audit_boolean hw_edge_line hw_section_line hw_report_before;
+            hw_audit_boolean hw_edge_line hw_section_line hw_report_before hw_draft
+            hw_fillet hw_chamfer;
         (_ _ _ _ _ _ _):
             hw_ray_hits hw_report_after hw_boolean_all hw_hole;
     }
@@ -581,7 +583,7 @@ fn run(seed: u64, calls: usize) -> BTreeMap<String, (u64, usize)> {
             slowest = (time, *name, i);
         }
         *statuses.entry(name).or_default().entry(status).or_default() += 1;
-        assert!((HW_OK..=HW_ERROR_VIEW).contains(&status), "{name} gave {status}");
+        assert!((HW_OK..=HW_ERROR_BLEND).contains(&status), "{name} gave {status}");
         if status != HW_OK {
             assert!(!last_error().is_empty());
         }

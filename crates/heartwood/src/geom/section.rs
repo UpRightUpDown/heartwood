@@ -11,6 +11,7 @@ use super::{Mover, Surface};
 use crate::intersect::free::FreeLine;
 use crate::math::poly::{find_root, find_root_to};
 use crate::math::{Aabb, Point, Transform, Vec2, Vec3, sin_cos, vec::vec2};
+use std::f64::consts::PI;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Node {
@@ -30,10 +31,10 @@ pub struct SectionCurve {
     pub(crate) feet: Vec<[Vec2; 2]>,
     /// The last node repeats the first.
     pub closed: bool,
-    /// The surfaces touch at the first and at the last node. The normals say
-    /// little about the curve there, so the cubic next to such a node is kept
-    /// so short that it is exact by itself.
-    pub(crate) touch: [bool; 2],
+    /// The pieces between nodes in which the cubic stands as it is, by the
+    /// number of the node before, in rising order. The surfaces touch there or
+    /// nearly do, so their normals say little about where the curve is.
+    pub(crate) held: Vec<u32>,
 }
 
 impl SectionCurve {
@@ -41,7 +42,7 @@ impl SectionCurve {
     /// be close enough together that the tangent turns by well under a right
     /// angle between neighbours. A closed curve repeats its first point.
     pub fn new(a: Surface, b: Surface, points: &[Point], closed: bool) -> SectionCurve {
-        SectionCurve::build(a, b, points, closed, |_| None)
+        SectionCurve::build(a, b, points, closed, |_| (None, None), &[])
     }
 
     /// The same for a branch that was traced on free-form surfaces.
@@ -52,16 +53,19 @@ impl SectionCurve {
         let feet: Vec<_> = (0..l.points.len())
             .map(|i| [inside(&a, &l.uv[0], i), inside(&b, &l.uv[1], i)])
             .collect();
-        SectionCurve::build(a, b, &l.points, l.closed, |i| Some(feet[i]))
+        let toward = |i: usize| l.toward.get(i).copied().filter(|d| *d != Vec3::ZERO);
+        SectionCurve::build(a, b, &l.points, l.closed, |i| (Some(feet[i]), toward(i)), &l.held)
     }
 
-    /// `known` tells where a point is on free-form surfaces.
+    /// `known` tells where a point is on free-form surfaces, and the direction of
+    /// the curve where the normals do not give it.
     fn build(
         a: Surface,
         b: Surface,
         points: &[Point],
         closed: bool,
-        known: impl Fn(usize) -> Option<[Vec2; 2]>,
+        known: impl Fn(usize) -> (Option<[Vec2; 2]>, Option<Vec3>),
+        held: &[u32],
     ) -> SectionCurve {
         let n = points.len();
         assert!(n >= 2, "an intersection curve needs two points");
@@ -92,16 +96,17 @@ impl SectionCurve {
             };
             let chord = next - prev;
             let mut p = points[i];
+            let (at, toward) = known(i);
             let x = if free {
                 let last = feet.last().copied();
-                let mut f = known(i).unwrap_or_else(|| {
+                let mut f = at.unwrap_or_else(|| {
                     [(&a, 0), (&b, 1)].map(|(s, k)| foot(s, p, last.map(|l: [Vec2; 2]| l[k])))
                 });
                 let normal = |s: &Surface, uv: Vec2| s.near_from(p, &mut Some(uv)).1;
                 let mut x = normal(&a, f[0]).cross(normal(&b, f[1]));
-                if i > 0 && i + 1 < n && x.norm() > 1e-6 {
+                if i > 0 && i + 1 < n && x.norm() > 1e-6 && toward.is_none() {
                     let mut exact = Some(f);
-                    let (q, na, nb) = slide(&a, &b, p, chord, &mut exact);
+                    let (q, na, nb) = slide(&a, &b, p, chord, chord.norm(), &mut exact);
                     if let Some(at) = exact {
                         (p, f, x) = (q, at, na.cross(nb));
                     }
@@ -109,24 +114,42 @@ impl SectionCurve {
                 feet.push(f);
                 x
             } else if i > 0 && i + 1 < n {
-                let (q, na, nb) = slide(&a, &b, p, chord, &mut None);
+                let (q, na, nb) = slide(&a, &b, p, chord, chord.norm(), &mut None);
                 p = q;
                 na.cross(nb)
             } else {
                 a.normal(p).cross(b.normal(p))
             };
-            let d = if x.norm() > 1e-6 {
-                if x.dot(chord) < 0.0 { -x.unit() } else { x.unit() }
-            } else {
-                chord.unit()
+            let d = match toward {
+                Some(d) => d,
+                None if x.norm() > 1e-6 && x.dot(chord) < 0.0 => -x.unit(),
+                None if x.norm() > 1e-6 => x.unit(),
+                None => chord.unit(),
             };
             nodes.push(Node { t, p, d });
         }
-        let mut c = SectionCurve { a, b, nodes, feet, closed, touch: [false; 2] };
+        let mut c = SectionCurve { a, b, nodes, feet, closed, held: held.to_vec() };
         if !closed {
-            c.touch = [c.refine_end(false), c.refine_end(true)];
+            for (last, given) in [(false, c.is_held(0)), (true, c.is_held(n - 2))] {
+                let before = c.nodes.len();
+                if !given && c.refine_end(last) {
+                    let new = (c.nodes.len() - before) as u32;
+                    let end = if last { c.nodes.len() as u32 - 2 } else { 0 };
+                    if !last {
+                        c.held.iter_mut().for_each(|k| *k += new);
+                    }
+                    if let Err(at) = c.held.binary_search(&end) {
+                        c.held.insert(at, end);
+                    }
+                }
+            }
         }
         c
+    }
+
+    /// Whether the cubic stands as it is after node `i`.
+    fn is_held(&self, i: usize) -> bool {
+        self.held.binary_search(&(i as u32)).is_ok()
     }
 
     /// Where the surfaces touch in an end node, takes the direction of the
@@ -169,20 +192,49 @@ impl SectionCurve {
         }
         // Where they miss each other by a little, the curve turns off before `p`.
         let miss = self.a.dist(p).abs() + self.b.dist(p).abs();
-        reach = reach.max(8.0 * (2.0 * miss / bend).sqrt());
-        let len = (self.nodes[j].t - self.nodes[i].t).abs();
-        if len > 2.0 * reach {
-            let t = if last { self.nodes[i].t - reach } else { reach };
+        let least = 8.0 * (2.0 * miss / bend).sqrt();
+        reach = reach.max(least);
+        // The cubic next to this end stands as it is, so the next node has to be
+        // close enough for that. A cubic is off most near the middle, and 256
+        // times less on a quarter of the way.
+        let (end, next) = (self.nodes[i], self.nodes[j]);
+        let len = (next.t - end.t).abs();
+        let off = |n: &Node| {
+            let (x, y) = if last { (n, &end) } else { (&end, n) };
+            let far = |k: f64| {
+                let p = cubic(x, y, k * (y.t - x.t)).0;
+                self.a.dist(p).abs().max(self.b.dist(p).abs())
+            };
+            far(0.25).max(far(0.5)).max(far(0.75))
+        };
+        let good = 1e-3 * crate::TOL + miss;
+        if len <= 2.0 * reach && (off(&next) <= good || len <= 2.0 * least) {
+            return true;
+        }
+        reach = reach.min(0.25 * len).max(least);
+        let mut found = None;
+        for _ in 0..12 {
+            let t = if last { end.t - reach } else { end.t + reach };
             let (h, dh, _) = self.guess(t);
             let mut feet = self.feet_at(t);
-            let (q, na, nb) = slide(&self.a, &self.b, h, dh, &mut feet);
+            let (q, na, nb) = slide(&self.a, &self.b, h, dh, len, &mut feet);
             let x = na.cross(nb).unit();
-            let d = if x.dot(dh) < 0.0 { -x } else { x };
-            let at = if last { n - 1 } else { 1 };
-            self.nodes.insert(at, Node { t, p: q, d });
-            if let Some(f) = feet {
-                self.feet.insert(at, f);
+            let node = Node { t, p: q, d: if x.dot(dh) < 0.0 { -x } else { x } };
+            let done = off(&node) <= good || reach <= least;
+            found = Some((node, feet));
+            if done {
+                break;
             }
+            reach = (0.25 * reach).max(least);
+        }
+        if let Some((node, feet)) = found {
+            let at = if last { n - 1 } else { 1 };
+            if !self.feet.is_empty() {
+                let foot =
+                    |s: &Surface| s.free().map_or(vec2(0.0, 0.0), |s| s.foot_of(node.p, None));
+                self.feet.insert(at, feet.unwrap_or_else(|| [foot(&self.a), foot(&self.b)]));
+            }
+            self.nodes.insert(at, node);
         }
         true
     }
@@ -212,6 +264,17 @@ impl SectionCurve {
         best
     }
 
+    /// Whether the curve ends at `t` in a point where its surfaces touch and
+    /// open so slowly that the direction there is lost in rounding.
+    pub fn is_loose_at(&self, t: f64) -> bool {
+        let last = 2.0 * t > self.domain().1;
+        let end = &self.nodes[if last { self.nodes.len() - 1 } else { 0 }];
+        !self.closed
+            && !self.is_held(if last { self.nodes.len() - 2 } else { 0 })
+            && (t - end.t).abs() < 1e-6
+            && self.a.normal(end.p).cross(self.b.normal(end.p)).norm() <= 1e-6
+    }
+
     pub fn domain(&self) -> (f64, f64) {
         (0.0, self.nodes[self.nodes.len() - 1].t)
     }
@@ -234,17 +297,7 @@ impl SectionCurve {
 
     /// The same at the parameter `t` past the node `i`.
     fn guess_in(&self, i: usize, t: f64) -> (Point, Vec3, Vec3) {
-        let (a, b) = (&self.nodes[i], &self.nodes[i + 1]);
-        let h = (b.t - a.t).max(1e-300);
-        let s = t / h;
-        let (d0, d1) = (a.d * h, b.d * h);
-        let c2 = (b.p - a.p) * 3.0 - d0 * 2.0 - d1;
-        let c3 = (a.p - b.p) * 2.0 + d0 + d1;
-        (
-            a.p + (d0 + (c2 + c3 * s) * s) * s,
-            (d0 + (c2 * 2.0 + c3 * (3.0 * s)) * s) / h,
-            (c2 * 2.0 + c3 * (6.0 * s)) / (h * h),
-        )
+        cubic(&self.nodes[i], &self.nodes[i + 1], t)
     }
 
     /// The normals of the two surfaces at a node.
@@ -260,8 +313,8 @@ impl SectionCurve {
     /// How far rounding can move the points between the two nodes around `t`.
     /// It is more where the surfaces cross at a small angle.
     pub(crate) fn noise(&self, t: f64) -> f64 {
-        let (i, n) = (self.locate(self.wrap(t)), self.nodes.len());
-        if self.touch[0] && i == 0 || self.touch[1] && i + 2 == n {
+        let i = self.locate(self.wrap(t));
+        if self.is_held(i) {
             return 0.0;
         }
         let at = |k: usize| {
@@ -391,20 +444,21 @@ impl SectionCurve {
         // The nodes are on the curve already, and are asked for most often.
         for k in [i, i + 1] {
             if self.nodes[k].t == t {
-                let inner = !(self.touch[0] && k == 0 || self.touch[1] && k + 1 == n);
+                let exact = !loose(&self.held, self.closed, n, k);
                 return (
                     self.nodes[k].p,
                     self.nodes[k].d,
-                    self.feet.get(k).copied().filter(|_| inner),
+                    self.feet.get(k).copied().filter(|_| exact),
                 );
             }
         }
         let (h, dh, ddh) = self.guess(t);
-        if self.touch[0] && t < self.nodes[1].t || self.touch[1] && t > self.nodes[n - 2].t {
+        if self.is_held(i) {
             return (h, dh, None);
         }
         let mut feet = self.feet_at(t);
-        let (p, na, nb) = slide(&self.a, &self.b, h, dh, &mut feet);
+        let apart = self.nodes[i + 1].t - self.nodes[i].t;
+        let (p, na, nb) = slide(&self.a, &self.b, h, dh, apart, &mut feet);
         // Differentiate (p(t) - h(t)) . h'(t) = 0 along the known direction.
         let x = na.cross(nb);
         let along = x.dot(dh);
@@ -433,8 +487,40 @@ impl SectionCurve {
                 .collect(),
             feet: self.feet.clone(),
             closed: self.closed,
-            touch: self.touch,
+            held: self.held.clone(),
         }
+    }
+
+    /// The axis and the half angle of a cone that holds all tangents between `t0` and
+    /// `t1`, or `None` when that cone would be wider than a right angle to its axis.
+    pub(crate) fn tangent_cone(&self, t0: f64, t1: f64) -> Option<(Vec3, f64)> {
+        // A curve that keeps to the pad of its box, and has the place and the direction of
+        // the cubic at both nodes, is not farther than this from its direction in between.
+        const PAD: f64 = 0.08;
+        let axis = self.rough(0.5 * (t0 + t1)).1.try_unit()?;
+        let len = self.domain().1;
+        let mut half = 0.0f64;
+        let mut add = |d: Vec3| half = half.max(d.angle(axis));
+        // The derivative of a cubic is a positive combination of those at its ends and of
+        // a third vector.
+        let mut cover = |a: f64, b: f64| {
+            for i in self.locate(a)..self.nodes.len() - 1 {
+                let (n0, n1) = (self.nodes[i].t, self.nodes[i + 1].t);
+                let (x, y) = (a.max(n0), b.min(n1));
+                if x >= y {
+                    break;
+                }
+                let ((p, d, _), (q, e, _)) = (self.guess_in(i, x - n0), self.guess_in(i, y - n0));
+                [d, (q - p) * (3.0 / (y - x)) - d - e, e].into_iter().for_each(&mut add);
+            }
+        };
+        let turn = if self.closed { (t0 / len).floor() * len } else { 0.0 };
+        let (a, b) = (t0 - turn, t1 - turn);
+        cover(a, b.min(len));
+        if self.closed && b > len {
+            cover(0.0, (b - len).min(len));
+        }
+        (half + PAD < 0.5 * PI).then_some((axis, half + PAD))
     }
 
     pub fn bbox(&self, t0: f64, t1: f64) -> Aabb {
@@ -473,6 +559,38 @@ impl SectionCurve {
     }
 }
 
+/// The direction at one end of a parabola with this chord that has the direction
+/// `d` at the other end.
+pub(crate) fn mirror(chord: Vec3, d: Vec3) -> Vec3 {
+    chord.try_unit().map_or(d, |e| e * (2.0 * e.dot(d)) - d)
+}
+
+/// Whether the node `i` of `n` has nothing but held pieces beside it.
+fn loose(held: &[u32], closed: bool, n: usize, i: usize) -> bool {
+    let is = |k: usize| held.binary_search(&(k as u32)).is_ok();
+    if held.is_empty() {
+        return false;
+    }
+    let before = if i > 0 { is(i - 1) } else { !closed || is(n - 2) };
+    let after = if i + 1 < n { is(i) } else { !closed || is(0) };
+    before && after
+}
+
+/// The cubic between two nodes at the parameter `t` past the first one, and its
+/// first two derivatives.
+pub(crate) fn cubic(a: &Node, b: &Node, t: f64) -> (Point, Vec3, Vec3) {
+    let h = (b.t - a.t).max(1e-300);
+    let s = t / h;
+    let (d0, d1) = (a.d * h, b.d * h);
+    let c2 = (b.p - a.p) * 3.0 - d0 * 2.0 - d1;
+    let c3 = (a.p - b.p) * 2.0 + d0 + d1;
+    (
+        a.p + (d0 + (c2 + c3 * s) * s) * s,
+        (d0 + (c2 * 2.0 + c3 * (3.0 * s)) * s) / h,
+        (c2 * 2.0 + c3 * (6.0 * s)) / (h * h),
+    )
+}
+
 /// How far off a distance from a surface near `p` can be from rounding.
 fn rounding(p: Point) -> f64 {
     4e-16 * (25.0 + p.abs().max_elem())
@@ -480,12 +598,14 @@ fn rounding(p: Point) -> f64 {
 
 /// Moves `h` onto both surfaces inside the plane through `h` normal to `dir`.
 /// Returns the point and the two surface normals there. `feet` says about where
-/// that is on free-form surfaces, and is brought up to date.
+/// that is on free-form surfaces, and is brought up to date. `apart` is the
+/// distance between the nodes around `h`.
 pub fn slide(
     a: &Surface,
     b: &Surface,
     h: Point,
     dir: Vec3,
+    apart: f64,
     feet: &mut Option<[Vec2; 2]>,
 ) -> (Point, Vec3, Vec3) {
     let dir = dir.unit();
@@ -504,7 +624,7 @@ pub fn slide(
         for global in [!known, true] {
             let [f, g] = feet.unwrap_or_default();
             let mut sides = [Side::new(a, f, h, global), Side::new(b, g, h, global)];
-            if let Some(found) = slide_free(&mut sides, h, &step) {
+            if let Some(found) = slide_free(&mut sides, h, apart, &step) {
                 *feet = Some(sides.map(|s| s.uv));
                 return found;
             }
@@ -555,8 +675,7 @@ impl<'a> Side<'a> {
             return (d, n, d.abs());
         };
         self.at = s.surface().d1(self.uv.x, self.uv.y);
-        let (q, du, dv) = self.at;
-        let (n, w) = (du.cross(dv).unit(), p - q);
+        let (n, w) = (s.normal_from(self.uv, &self.at), p - self.at.0);
         (w.dot(n), n, w.norm())
     }
     /// Moves the place to where `p` is in the tangent plane. False where the
@@ -584,11 +703,26 @@ impl<'a> Side<'a> {
 fn slide_free(
     [a, b]: &mut [Side; 2],
     h: Point,
+    apart: f64,
     step: &impl Fn(Point, f64, Vec3, f64, Vec3) -> Vec3,
 ) -> Option<(Point, Vec3, Vec3)> {
     let noise = 1e-15 * (10.0 + h.abs().max_elem());
     let mut p = h;
     let (mut x, mut y) = (a.look(p), b.look(p));
+    // The places are only about right at first, much less so than the point. A
+    // wrong place gives a wrong height, and where the surfaces cross at a small
+    // angle a small height is a long way. That can end on another branch which
+    // runs beside this one, so the places come first there.
+    for _ in 0..4 {
+        let aside = |s: &(f64, Vec3, f64)| (s.2 * s.2 - s.0 * s.0).max(0.0).sqrt();
+        if aside(&x).max(aside(&y)) <= 0.05 * x.1.cross(y.1).norm() * apart + noise {
+            break;
+        }
+        if !(a.follow(h) && b.follow(h)) {
+            return None;
+        }
+        (x, y) = (a.look(h), b.look(h));
+    }
     for _ in 0..12 {
         let err = x.2.max(y.2);
         if err <= noise {
@@ -608,4 +742,121 @@ fn slide_free(
         (p, x, y) = (q, x2, y2);
     }
     (x.2.max(y.2) < 1e4 * noise).then_some((p, x.1, y.1))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::geom::Curve;
+    use crate::intersect::{SurfacePair, intersect_surfaces};
+    use crate::math::{Frame, sin_cos, vec::vec3};
+    use std::f64::consts::TAU;
+
+    /// The curve of Viviani: a sphere, and a cylinder of half its radius that
+    /// touches it from inside at (2, 0, 0). The half above the equator begins
+    /// and ends there.
+    fn viviani(n: usize) -> SectionCurve {
+        let a = Surface::Sphere { f: Frame::WORLD, r: 2.0 };
+        let b = Surface::Cylinder { f: Frame::WORLD.at(vec3(1.0, 0.0, 0.0)), r: 1.0 };
+        let at = |k: usize| {
+            let u = TAU * k as f64 / n as f64;
+            let ((s, c), h) = (sin_cos(u), sin_cos(0.5 * u).0);
+            vec3(1.0 + c, s, 2.0 * h)
+        };
+        let points: Vec<_> = (0..=n).map(at).collect();
+        SectionCurve::new(a, b, &points, false)
+    }
+
+    #[test]
+    fn a_curve_that_ends_where_its_surfaces_touch() {
+        let diagonal = 0.5f64.sqrt();
+        for n in [12, 40, 4000] {
+            let c = viviani(n);
+            let len = c.domain().1;
+            // The directions follow from the derivative of the curve.
+            for (t, want) in
+                [(0.0, vec3(0.0, diagonal, diagonal)), (len, vec3(0.0, diagonal, -diagonal))]
+            {
+                let (p, d) = c.d1(t);
+                assert!(p.dist(vec3(2.0, 0.0, 0.0)) < 1e-12, "{n}: {p:?}");
+                assert!((d.unit() - want).norm() < 1e-9, "{n}: {d:?}");
+            }
+            // Close to the ends, where the surfaces are almost parallel, and in
+            // between.
+            let near = (0..60).map(|k| len * 0.5f64.powi(k));
+            for t in near.clone().chain(near.map(|t| len - t)) {
+                let (p, d) = c.d1(t);
+                let off = c.a.dist(p).abs().max(c.b.dist(p).abs());
+                assert!(off < 1e-9, "{n}: {off:e} off at {t:e}");
+                // On the curve itself, not only close to both surfaces.
+                let half = (0.5 * p.z).clamp(0.0, 1.0);
+                assert!((p.x - 2.0 * (1.0 - half * half)).abs() < 1e-8, "{n}: {p:?} at {t:e}");
+                let h = 1e-5;
+                if t > h && t < len - h {
+                    let slope = (c.eval(t + h) - c.eval(t - h)) / (2.0 * h);
+                    assert!((slope - d).norm() < 1e-4, "{n}: {slope:?} {d:?} at {t:e}");
+                }
+            }
+        }
+    }
+
+    /// Two tubes of one radius that lie on the same plane. Their lines of
+    /// contact with it cross at a small angle, and the tubes touch there.
+    #[test]
+    fn tubes_that_touch_at_a_small_angle() {
+        let (r, ra, rb) = (1.25, 2.0, 4.5);
+        for angle in [0.5, 0.1, 0.03, 0.01] {
+            // The distance between the centres, from the law of cosines.
+            let (s, c) = sin_cos(angle);
+            let far = (ra * ra + rb * rb - 2.0 * ra * rb * c).sqrt();
+            let torus = |x: f64, major: f64| {
+                let f = Frame::WORLD.at(vec3(x, 0.0, r));
+                Surface::Torus { f, major, minor: r }
+            };
+            let (a, b) = (torus(0.0, ra), torus(far, rb));
+            // Where the lines of contact cross, and the way between them.
+            let y = ra * rb * s / far;
+            let x = (far * far + ra * ra - rb * rb) / (2.0 * far);
+            let p = vec3(x, y, 0.0);
+            let way = (vec3(-y, x, 0.0) / ra + vec3(-y, x - far, 0.0) / rb).unit();
+            let region = Aabb::from_points([p]).grow(2.0);
+            let SurfacePair::Meets { curves, .. } = intersect_surfaces(&a, &b, &region, 1e-7)
+            else {
+                panic!("they are different surfaces");
+            };
+            let mut seen = 0;
+            for c in &curves {
+                let Curve::Section(s) = &c.curve else { continue };
+                let len = s.domain().1;
+                for (t, h) in [(0.0, 1.0), (len, -1.0)] {
+                    let (q, d) = s.d1(t);
+                    if q.dist(p) > 1e-6 {
+                        continue;
+                    }
+                    seen += 1;
+                    assert!(!s.is_loose_at(t));
+                    // One curve leaves between the lines, the other one across.
+                    let along = d.unit().dot(way).abs();
+                    assert!(along.min((along - 1.0).abs()) < 1e-6, "{angle}: {d:?} {way:?}");
+                    for k in 2..9 {
+                        let step = 10f64.powi(-k);
+                        let turn = (s.d1(t + h * step).1 - d).norm();
+                        assert!(turn < 2.0 * step / angle + 1e-9, "{angle}: {turn:e} in {step:e}");
+                    }
+                }
+            }
+            assert!(seen >= 2, "{angle}: {seen}");
+        }
+    }
+
+    #[test]
+    fn a_touching_end_moves_with_the_curve() {
+        let c = viviani(24);
+        let m = Transform::rotate(vec3(1.0, 2.0, 3.0), vec3(0.3, -0.2, 0.4), 0.7);
+        let moved = c.transformed(&m);
+        for k in 0..=50 {
+            let t = c.domain().1 * k as f64 / 50.0;
+            assert!(moved.eval(t).dist(m.point(c.eval(t))) < 1e-11);
+        }
+    }
 }

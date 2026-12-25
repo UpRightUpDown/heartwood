@@ -115,8 +115,6 @@ const { mesh, volume } = await remote.plate({ width: 80, radius: 6 });
 
 Triangles move to the page without a copy, and errors keep their kind. Bodies stay in the worker: `kernel.keep(body)` holds one from one call to the next. `remote.latest.plate(...)` is for sliders. While one call runs, only the newest of the others waits, and the promises of those between give `undefined`.
 
-[`examples/web`](../examples/web) is a whole page that works like this.
-
 ## Several threads
 
 One thread is enough for most parts, and a cut in a large part does not get faster with more. Large unions and many rays do: joining 400 bricks took 65 ms with one thread and 26 ms with four. The option has a module of its own, which `npm run build:threads` builds after `rustup target add wasm32-wasip1-threads`:

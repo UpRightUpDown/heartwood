@@ -80,7 +80,11 @@ fn on_circle(f: &Frame, r: f64, a: f64) -> Point {
 
 /// Angles of the points of a circle next to a point and opposite to it.
 fn circle_point(f: &Frame, p: Point) -> [f64; 2] {
-    let w = p - f.o;
+    circle_way(f, p - f.o)
+}
+
+/// Angles of the points of a circle in a direction from its centre, and against it.
+fn circle_way(f: &Frame, w: Vec3) -> [f64; 2] {
     let a = atan2(w.dot(f.y), w.dot(f.x));
     [a, a + PI]
 }
@@ -97,72 +101,153 @@ fn circle_line(f: &Frame, r: f64, o: Point, z: Vec3, out: &mut Params) {
     angles(2, 1e-15 * (w0.norm() + r), turn, out);
 }
 
-/// Angles on a circle where its distance from another circle can be least.
-fn circle_circle(f: &Frame, r: f64, g: &Frame, q: f64, out: &mut Params) {
-    // With A the squared distance from the centre of the other circle and B the one
-    // from its axis, the squared distance is A + q^2 - 2 q sqrt(B). Its derivative
-    // times that of the same with a plus is a polynomial in sine and cosine.
-    let w0 = f.o - g.o;
+/// How a circle lies to an axis. What is small when the two nearly share their axis
+/// is worked out without the difference of large numbers.
+struct AroundAxis {
+    r: f64,
+    /// From the axis to the centre, seen along the axes of the frame of the circle.
+    side: [f64; 2],
+    /// The square of the length of `side`, and how high the centre is on the axis.
+    side2: f64,
+    high: f64,
+    /// How the axes of the circle rise along the axis. Zero for a circle square to it.
+    rise: [f64; 2],
+}
+
+/// Values at one angle of a circle that lies [`AroundAxis`].
+struct Turn {
+    /// The square of the distance from the axis, and half its derivative by the angle,
+    /// divided by the radius.
+    rho2: f64,
+    out: f64,
+    /// The height, and its derivative divided by the radius.
+    high: f64,
+    up: f64,
+}
+
+impl AroundAxis {
+    fn new(f: &Frame, r: f64, o: Point, z: Vec3) -> AroundAxis {
+        let w = f.o - o;
+        let side = w.reject(z);
+        AroundAxis {
+            r,
+            side: [side.dot(f.x), side.dot(f.y)],
+            side2: side.norm2(),
+            high: w.dot(z),
+            rise: [f.x.dot(z), f.y.dot(z)],
+        }
+    }
+
+    fn at(&self, c: f64, s: f64) -> Turn {
+        // The part of a sum of the two axes of the circle along it, and across.
+        let mix = |v: [f64; 2]| (v[0] * c + v[1] * s, v[1] * c - v[0] * s);
+        let ((off, turn), (e, up)) = (mix(self.side), mix(self.rise));
+        Turn {
+            rho2: self.side2 + self.r * (2.0 * off + self.r * (1.0 - e * e)),
+            out: turn - self.r * e * up,
+            high: self.high + self.r * e,
+            up,
+        }
+    }
+
+    /// How far the points of the circle are at most from those of a circle square to
+    /// the axis and around it.
+    fn off(&self) -> f64 {
+        self.side2.sqrt() + self.r * self.tilt()
+    }
+
+    fn tilt(&self) -> f64 {
+        (sq(self.rise[0]) + sq(self.rise[1])).sqrt()
+    }
+}
+
+/// Angles on a circle where its distance from another circle can be least or, with
+/// `both`, the distance from the point of that circle on the far side of its axis.
+fn circle_circle(f: &Frame, r: f64, g: &Frame, q: f64, both: bool, out: &mut Params) {
+    /// A distance that varies by less than this is the same all the way round.
+    const EVEN: f64 = 1e-12;
+    /// How far, compared with its radius, a circle may be from one around the axis,
+    /// to be judged by the derivative itself. What its polynomial leaves out is the
+    /// square of this smaller than the rest.
+    const NEAR: f64 = 1e-3;
+    let a = AroundAxis::new(f, r, g.o, g.z);
+    if a.off() <= EVEN {
+        out.push(0.0);
+        return;
+    }
+    // With h the height over the plane of the other circle and rho the distance from
+    // its axis, the squared distance is h^2 + (rho -+ q)^2. Half of its derivative by
+    // the angle is r times this.
+    let half = |t: &Turn, side: f64| t.high * t.up + (1.0 + side * q / t.rho2.sqrt()) * t.out;
+    if a.side2.sqrt() + sq(a.tilt()) * r <= NEAR * r {
+        // Next to the common axis rho hardly varies, so this is as good as a
+        // polynomial in sine and cosine. The product below would be of second order
+        // in the small angle and offset, and rounding would hide it.
+        for side in if both { &[-1.0, 1.0][..] } else { &[-1.0] } {
+            let up = a.tilt() * (a.high.abs() + r * a.tilt());
+            let away = a.side2.sqrt() + r * sq(a.tilt());
+            let noise = 1e-16 * (up + (1.0 + side * q / r).abs().max(1e-16) * away);
+            angles(4, noise, |c, s| half(&a.at(c, s), *side), out);
+        }
+        return;
+    }
+    // The product of both derivatives has no root in it.
     let turn = |c: f64, s: f64| {
-        let (e, t) = (f.x * c + f.y * s, f.y * c - f.x * s);
-        let w = w0 + e * r;
-        let (h, a) = (w.dot(g.z), w.dot(t));
-        let b = a - h * t.dot(g.z);
-        sq(q * b) - sq(a) * (w.norm2() - h * h)
+        let t = a.at(c, s);
+        sq(q * t.out) - sq(t.high * t.up + t.out) * t.rho2
     };
-    let l2 = sq(w0.norm() + r);
+    let l2 = sq(a.side2.sqrt() + a.high.abs() + r);
     angles(4, 1e-24 * l2 * (l2 + q * q), turn, out);
 }
 
-/// A cone by its tip, its direction and the sine and cosine of its half angle.
+/// A cone by a point of its axis, its direction, the radius there, and the sine and
+/// cosine of its half angle. The tip of a slender cone is so far away that nothing
+/// is measured from it.
 #[derive(Clone, Copy)]
 struct Cone {
-    tip: Point,
+    o: Point,
     z: Vec3,
+    r: f64,
     sin: f64,
     cos: f64,
 }
 
 impl Cone {
     fn new(s: &Surface) -> Option<Cone> {
-        let Surface::Cone { f, sin, cos, .. } = s else { return None };
-        Some(Cone { tip: s.apex()?, z: f.z, sin: *sin, cos: *cos })
+        let Surface::Cone { f, r, sin, cos } = s else { return None };
+        Some(Cone { o: f.o, z: f.z, r: *r, sin: *sin, cos: *cos })
     }
 
     /// Normals of the cone through a point, on its own side of the axis and on the
     /// other.
     fn normals(&self, p: Point) -> [Vec3; 2] {
-        let e = (p - self.tip).reject(self.z);
+        let e = (p - self.o).reject(self.z);
         let e = e.try_unit().unwrap_or_else(|| self.z.any_perp());
         [e * self.cos - self.z * self.sin, e * -self.cos - self.z * self.sin]
     }
 
     /// Angles on a circle where its distance from the cone can be least.
     fn circle(&self, f: &Frame, r: f64, out: &mut Params) {
-        let w0 = f.o - self.tip;
+        let a = AroundAxis::new(f, r, self.o, self.z);
         let turn = |c: f64, s: f64| {
-            let (e, t) = (f.x * c + f.y * s, f.y * c - f.x * s);
-            let w = w0 + e * r;
-            let (h, rise) = (w.dot(self.z), t.dot(self.z));
-            let b = w.dot(t) - h * rise;
-            sq(self.cos * b) - sq(self.sin * rise) * (w.norm2() - h * h)
+            let t = a.at(c, s);
+            sq(self.cos * t.out) - sq(self.sin * t.up) * t.rho2
         };
-        angles(4, 1e-24 * sq(w0.norm() + r), turn, out);
+        angles(4, 1e-24 * sq(a.side2.sqrt() + r), turn, out);
     }
 
     /// Places on the line `o + s u` where its distance from the cone can be least.
     fn line(&self, o: Point, u: Vec3, out: &mut Params) {
-        let w = o - self.tip;
-        let (h, k) = (w.dot(self.z), u.dot(self.z));
+        let (w, v) = ((o - self.o).reject(self.z), u.reject(self.z));
         // The squared distance from the axis is a s^2 + 2 b s + c.
-        let a = 1.0 - k * k;
-        let b = w.dot(u) - h * k;
-        let c = w.norm2() - h * h;
-        let k2 = sq(k * self.sin / self.cos);
-        if a > PARALLEL && (a - k2).abs() > PARALLEL {
+        let (a, b, c) = (v.norm2(), w.dot(v), w.norm2());
+        let k2 = sq(u.dot(self.z) * self.sin / self.cos);
+        if a > sq(PARALLEL) {
             let m = b / a;
             // The distance of the line from the axis, squared.
             let least = (c - b * m).max(0.0);
+            // Not a number for a line that runs along a ruling, and far away for one
+            // that nearly does.
             let root = least * k2 / (a * (a - k2));
             if root >= 0.0 {
                 let root = root.sqrt();
@@ -174,29 +259,37 @@ impl Cone {
     /// Points of this cone where its distance from another one can be least.
     fn cone(&self, o: &Cone, emit: &mut impl FnMut(Point)) {
         let x = self.z.cross(o.z);
-        let (g, det) = (self.z.dot(o.z), x.norm2());
-        if det < PARALLEL {
+        let det = x.norm2();
+        if det <= sq(PARALLEL) {
             // The rulings that face each other are parallel.
             return;
         }
+        // The cosine between the axes is this much less than one or more than minus
+        // one.
+        let sign = 1f64.copysign(self.z.dot(o.z));
+        let less = 0.5 * (self.z - o.z * sign).norm2();
         for way in [1.0, -1.0] {
             // A direction that is a normal of both.
             let (s, t) = (-self.sin, -way * o.sin);
-            let flat = (self.z * (s - g * t) + o.z * (t - g * s)) / det;
+            let part = |s: f64, t: f64| (s - sign * t) + sign * less * t;
+            let flat = (self.z * part(s, t) + o.z * part(t, s)) / det;
             let rest = 1.0 - flat.norm2();
-            if rest < 0.0 {
+            if !(rest >= 0.0) {
                 continue;
             }
             for side in [1.0, -1.0] {
                 let n = flat + x * (side * (rest / det).sqrt());
                 // The rulings with this normal, and where they are closest.
-                let ruling = |c: &Cone, n: Vec3| (n * c.sin + c.z).unit();
-                let (u, v) = (ruling(self, n), ruling(o, n * way));
-                if let Some((a, b)) = lines(self.tip, u, o.tip, v)
-                    && a > 0.0
-                    && b > 0.0
+                let ruling = |c: &Cone, n: Vec3| {
+                    let out = n.reject(c.z).unit();
+                    (c.o + out * c.r, out * c.sin + c.z * c.cos)
+                };
+                let ((p, u), (q, v)) = (ruling(self, n), ruling(o, n * way));
+                if let Some((a, b)) = lines(p, u, q, v)
+                    && self.r + a * self.sin > 0.0
+                    && o.r + b * o.sin > 0.0
                 {
-                    emit(self.tip + u * a);
+                    emit(p + u * a);
                 }
             }
         }
@@ -231,9 +324,7 @@ pub(super) fn on_curve(c: &Curve, s: &Surface, out: &mut Params) -> bool {
             circle_line(f, *major, *o, *d, &mut a);
             out.extend(a.iter().map(|&a| (on_circle(f, *major, a) - *o).dot(*d)));
         }
-        (Curve::Circle { f, .. }, Surface::Plane(g)) => {
-            out.extend(circle_point(f, f.o + g.z.reject(f.z)))
-        }
+        (Curve::Circle { f, .. }, Surface::Plane(g)) => out.extend(circle_way(f, g.z.reject(f.z))),
         (Curve::Circle { f, .. }, Surface::Sphere { f: g, .. }) => out.extend(circle_point(f, g.o)),
         (Curve::Circle { f, r }, Surface::Cylinder { f: g, .. }) => {
             circle_line(f, *r, g.o, g.z, out)
@@ -244,7 +335,7 @@ pub(super) fn on_curve(c: &Curve, s: &Surface, out: &mut Params) -> bool {
             }
         }
         (Curve::Circle { f, r }, Surface::Torus { f: g, major, .. }) => {
-            circle_circle(f, *r, g, *major, out)
+            circle_circle(f, *r, g, *major, false, out)
         }
         _ => return false,
     }
@@ -264,7 +355,9 @@ pub(super) fn on_curves(c: &Curve, e: &Curve, out: &mut Params) -> bool {
             out.extend(a.iter().map(|&a| (on_circle(f, *r, a) - *o).dot(*d)));
         }
         (Curve::Circle { f, r }, Curve::Line { o, d }) => circle_line(f, *r, *o, *d, out),
-        (Curve::Circle { f, r }, Curve::Circle { f: g, r: q }) => circle_circle(f, *r, g, *q, out),
+        (Curve::Circle { f, r }, Curve::Circle { f: g, r: q }) => {
+            circle_circle(f, *r, g, *q, false, out)
+        }
         _ => return false,
     }
     true
@@ -321,7 +414,7 @@ fn cores(a: &Core, b: &Core, emit: &mut dyn FnMut(Point, Point)) {
         }
         (Core::Circle(f, r), Core::Circle(g, q)) => {
             let mut at = Params::new();
-            circle_circle(f, *r, g, *q, &mut at);
+            circle_circle(f, *r, g, *q, true, &mut at);
             for a in at {
                 let p = on_circle(f, *r, a);
                 circle_point(g, p).iter().for_each(|&b| emit(p, on_circle(g, *q, b)));
@@ -344,13 +437,12 @@ pub(super) fn on_surfaces(a: &Surface, b: &Surface, emit: &mut impl FnMut(Point)
         cores(&c, &d, &mut |x, y| {
             let (t, u, w) = (c.along(x), d.along(y), y - x);
             let across = t.zip(u).map(|(t, u)| t.cross(u)).filter(|x| x.norm() > 1e-3);
-            let apart = w.norm() > PARALLEL * (1.0 + r + x.norm());
             let n = match (across, t.or(u)) {
                 (Some(x), _) => x.unit(),
-                _ if apart => w.unit(),
-                // One around the other: every way out is as good.
-                (_, Some(t)) => t.any_perp(),
-                _ => Vec3::Z,
+                // When only rounding is left of the way between them, one is around the
+                // other, and every way out is as good.
+                (_, Some(t)) => w.reject(t).try_unit().unwrap_or_else(|| t.any_perp()),
+                _ => w.try_unit().unwrap_or(Vec3::Z),
             };
             both(x, r, n, emit);
         });

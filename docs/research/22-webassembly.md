@@ -48,7 +48,7 @@ This was to be expected but had to be tested. WebAssembly fixes the result of ev
 The checks on GitHub do not run this test yet. This job for `.github/workflows/ci.yml` would do it, and the other package tests with it:
 
 ```yaml
-      # In the job `web`, after `node examples/web/test.mjs`:
+      # In the job `web`, after the tests of the package:
       - run: rustup target add wasm32-wasip1 --toolchain "$RUSTUP_TOOLCHAIN"
       - run: node bench/web/digest.mjs
 ```

@@ -2,6 +2,7 @@
 
 use super::carrier::Wall;
 use super::profile::{EXACT, Segment, Shape, Wire, perp};
+use super::spline;
 use crate::geom::{Curve, Surface};
 use crate::math::{Aabb, Frame, Point, Vec2, Vec3, atan2, sin_cos};
 use crate::topo::{Body, EdgeGeom, EdgeId, Face, Fin, Loop, VertId};
@@ -32,7 +33,7 @@ impl Cut {
     pub fn square(f: Frame) -> Cut {
         Cut { f, g: Vec2::default() }
     }
-    fn is_square(&self) -> bool {
+    pub fn is_square(&self) -> bool {
         self.g == Vec2::default()
     }
 
@@ -58,6 +59,11 @@ impl Cut {
     /// The curve of a segment and its range. It runs the way the segment does.
     pub fn curve(&self, s: &Segment) -> (Curve, f64, f64) {
         match s.shape {
+            Shape::Spline(ref c) => {
+                let c = spline::mapped(c, |p| self.at(p));
+                let (t0, t1) = c.domain();
+                (Curve::Nurbs(Arc::new(c)), t0, t1)
+            }
             Shape::Line => {
                 let (p, q) = (self.at(s.a), self.at(s.b));
                 (Curve::line(p, q), 0.0, p.dist(q))

@@ -5,7 +5,9 @@
 // The reference values keep more digits than fit, so that they can be checked.
 #![allow(clippy::excessive_precision)]
 
+use heartwood::audit::Rng;
 use heartwood::boolean::{Op, boolean};
+use heartwood::geom::nurbs::NurbsCurve;
 use heartwood::geom::{Curve, Surface};
 use heartwood::intersect::surfaces::line_quadric;
 use heartwood::intersect::{SurfacePair, curve_surface, intersect_surfaces};
@@ -15,6 +17,7 @@ use heartwood::math::{Aabb, Frame, Point, Transform, Vec3, sin_cos};
 use heartwood::primitives::{cone, cylinder, sphere, torus};
 use heartwood::query::{Side, closest_point, contains};
 use heartwood::{Body, mass, topo};
+use std::sync::Arc;
 
 fn volume(b: &Body) -> f64 {
     mass::volume(b)
@@ -346,6 +349,96 @@ fn a_long_line_meets_a_small_ring() {
     let c = Curve::Line { o: vec3(0.0, 0.0, 0.0), d };
     let Zeros::At(z) = curve_surface(&c, -437.0, 391.0, &s, 1e-7) else { panic!() };
     assert_eq!(z.len(), 4, "{z:?}");
+}
+
+/// A conic that runs through the middle of the tube of a small ring goes in and out.
+#[test]
+fn a_long_conic_meets_a_small_ring() {
+    for size in [1e4, 1e5, 3e5] {
+        let f = Frame::from_z(vec3(1.0, 2.0, 3.0), vec3(0.2, 0.5, 0.9));
+        for c in [
+            Curve::Circle { f, r: size },
+            Curve::Ellipse { f, a: size, b: 0.4 * size },
+            Curve::Parabola { f, focal: 0.1 * size },
+            Curve::Hyperbola { f, a: 0.5 * size, b: 0.3 * size },
+        ] {
+            for i in 0..25 {
+                // The parameter of a parabola is a length.
+                let far = if matches!(c, Curve::Parabola { .. }) { size } else { 1.0 };
+                let t = far * (0.03 + 0.07 * f64::from(i));
+                let (p, d) = c.d1(t);
+                // The curve crosses the tube square to its circle.
+                let mut ring = Frame::from_z(p, d);
+                ring.o = p - ring.x * 0.8;
+                let s = Surface::Torus { f: ring, major: 0.8, minor: 0.3 };
+                let Zeros::At(z) = curve_surface(&c, 0.0, 2.0 * far, &s, 1e-7) else { panic!() };
+                let w = 0.3 / d.norm();
+                let near = |x: f64| z.iter().filter(|z| (z.t - x).abs() < 0.1 * w).count();
+                assert_eq!((near(t - w), near(t + w)), (1, 1), "{c:?} at {t}: {z:?}");
+            }
+        }
+    }
+}
+
+/// The arc itself is short, and only its circle is far larger than the ring.
+#[test]
+fn a_short_arc_of_a_long_circle_meets_a_small_ring() {
+    let mut r = Rng::new(3);
+    for big in [1e3, 1e4, 1e5, 1e6] {
+        let f = Frame::from_zx(vec3(-big, 0.0, 0.0), Vec3::Z, Vec3::X);
+        for c in [Curve::Circle { f, r: big }, Curve::Ellipse { f, a: big, b: 0.9 * big }] {
+            for i in 0..200 {
+                let axis = vec3(r.unit() - 0.5, r.unit() - 0.5, r.unit() - 0.5);
+                let mut ring = Frame::from_z(vec3(0.0, 8.0 * r.unit() - 4.0, 0.0), axis);
+                ring.o += ring.x;
+                let s = Surface::Torus { f: ring, major: 1.0, minor: 0.3 };
+                let end = 10.0 / big;
+                let found = curve_surface(&c, -end, end, &s, 1e-7);
+                let crossings = found.points().iter().filter(|z| z.crosses()).count();
+                let side = |k: i32| s.dist(c.eval(end * f64::from(k) / 2000.0)) > 0.0;
+                let least = (-2000..2000).filter(|&k| side(k) != side(k + 1)).count();
+                assert!(crossings >= least, "{c:?}, {i}: {crossings} of {least}");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_long_spline_meets_a_thin_ring() {
+    // Far from the ring its polynomial grows with the fourth power of the distance. The
+    // rounding of those values is larger than the depth of the whole tube.
+    let bent = [(0.0, 0.0, 0.0), (0.3, 0.2, 0.1), (0.7, -0.1, 0.2), (1.0, 0.1, 0.0)];
+    let straight = [0.0, 1.0, 2.0, 3.0].map(|k| (0.3 * k, 0.1 * k, 0.05 * k));
+    for (row, long, major, minor) in [
+        (bent, 1e4, 0.2, 0.05),
+        (bent, 1e5, 3.0, 0.5),
+        (bent, 1e5, 1.0, 0.1),
+        (bent, 1e6, 0.8, 0.3),
+        (straight, 1e5, 0.8, 0.01),
+        (straight, 1e6, 0.8, 0.3),
+        (straight, 1e6, 0.8, 0.01),
+    ] {
+        let row = row.map(|(x, y, z)| vec3(x, y, z) * long).to_vec();
+        let knots = vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0];
+        let c = Curve::Nurbs(Arc::new(NurbsCurve::new(3, knots, row, None).unwrap()));
+        for i in 0..40 {
+            let t = 0.02 + 0.96 * i as f64 / 39.0;
+            let (sin, cos) = sin_cos(i as f64);
+            let mut f = Frame::from_z(Vec3::ZERO, vec3(cos, sin, 0.3 * sin));
+            f.o = c.eval(t) - f.x * major;
+            let s = Surface::Torus { f, major, minor };
+            let Zeros::At(found) = curve_surface(&c, 0.0, 1.0, &s, 1e-7) else { panic!() };
+            // Where the curve is near the ring, small steps show each change of side.
+            let (w, n) = (4.0 * major / long, 4000);
+            let at = |k: i32| t + w * k as f64 / n as f64;
+            for k in -n..n {
+                if (s.dist(c.eval(at(k))) > 0.0) != (s.dist(c.eval(at(k + 1))) > 0.0) {
+                    let hit = found.iter().any(|z| at(k - 1) < z.t && z.t < at(k + 2));
+                    assert!(hit, "{} is missing for a ring at {t} of {long}", at(k));
+                }
+            }
+        }
+    }
 }
 
 #[test]

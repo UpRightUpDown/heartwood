@@ -51,8 +51,9 @@ test("profiles are extruded, turned and moved along paths", () => {
   near(kernel.extrude(plate, { from: -2, to: 2 }).volume, 4 * area);
   const square = kernel.profile().polygon([[0, 0], [10, 0], [10, 10], [0, 10]]);
   near(kernel.extrude(square, [1, 0, 3]).volume, 300);
-  // A round wall at a slant is something that the kernel does not have.
-  assert.throws(() => kernel.extrude(plate, [1, 0, 3]), refused("sweep"));
+  near(kernel.extrude(plate, [1, 0, 3]).volume, 3 * area);
+  // A push within the plane of the profile makes no solid.
+  assert.throws(() => kernel.extrude(plate, [1, 0, 0]), refused("sweep"));
   const lean = Math.atan(0.1);
   near(kernel.extrude(square, { height: 10, draft: lean }).volume, (10 / 3) * (100 + 80 + 64));
   const ring = kernel.profile({ z: [0, 1, 0], x: [1, 0, 0] }).circle([8, 0], 2);

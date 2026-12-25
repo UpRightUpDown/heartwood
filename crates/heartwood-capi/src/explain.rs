@@ -9,8 +9,7 @@ use heartwood::TOL;
 use heartwood::math::vec::vec3;
 use heartwood::math::{Vec2, Vec3};
 use heartwood::sweep::{
-    Draw, PathError, Profile, ProfileError, Segment, SegmentId, Shape, SweepError, Unsupported,
-    extrude_drafted,
+    Draw, PathError, Profile, ProfileError, Segment, SegmentId, Shape, SweepError, extrude_drafted,
 };
 use heartwood_io::effect::{at as at3, short};
 
@@ -28,18 +27,20 @@ fn dist(a: Vec2, b: Vec2) -> f64 {
 /// Such as "the line from (0, 0) to (4, 0)".
 fn segment(s: &Segment) -> String {
     let (a, b) = (at(s.a), at(s.b));
-    match s.shape {
+    match &s.shape {
         Shape::Line => format!("the line from {a} to {b}"),
         Shape::Arc { c, r, .. } if s.a == s.b => {
-            format!("the circle around {} with the radius {}", at(c), short(r))
+            format!("the circle around {} with the radius {}", at(*c), short(*r))
         }
         Shape::Arc { c, r, .. } => {
-            format!("the arc from {a} to {b} around {} with the radius {}", at(c), short(r))
+            format!("the arc from {a} to {b} around {} with the radius {}", at(*c), short(*r))
         }
-        Shape::Ellipse { c, .. } if s.a == s.b => format!("the ellipse around {}", at(c)),
+        Shape::Ellipse { c, .. } if s.a == s.b => format!("the ellipse around {}", at(*c)),
         Shape::Ellipse { c, .. } => {
-            format!("the arc from {a} to {b} of the ellipse around {}", at(c))
+            format!("the arc from {a} to {b} of the ellipse around {}", at(*c))
         }
+        Shape::Spline(_) if s.a == s.b => format!("the closed curve through {a}"),
+        Shape::Spline(_) => format!("the curve from {a} to {b}"),
     }
 }
 
@@ -58,12 +59,17 @@ fn points(s: &Segment) -> Vec<Vec2> {
         let (sn, cs) = heartwood::math::sin_cos(by);
         xy(p.x * cs - p.y * sn, p.x * sn + p.y * cs)
     };
-    let point = |k: f64| match s.shape {
+    let point = |k: f64| match &s.shape {
         Shape::Line => s.a.lerp(s.b, k),
-        Shape::Arc { c, sweep, .. } => c + turn(s.a - c, sweep * k),
-        Shape::Ellipse { c, u, a, b, from, sweep } => {
+        &Shape::Arc { c, sweep, .. } => c + turn(s.a - c, sweep * k),
+        &Shape::Ellipse { c, u, a, b, from, sweep } => {
             let (sn, cs) = heartwood::math::sin_cos(from + sweep * k);
             c + u * (a * cs) + xy(-u.y, u.x) * (b * sn)
+        }
+        Shape::Spline(c) => {
+            let (t0, t1) = c.domain();
+            let p = c.eval(t0 + (t1 - t0) * k);
+            xy(p.x, p.y)
         }
     };
     (0..=PIECES).map(|i| point(i as f64 / PIECES as f64)).collect()
@@ -75,7 +81,7 @@ fn meeting(a: &Segment, b: &Segment) -> Vec2 {
     let (p, q) = (points(a), points(b));
     let mut best = (f64::INFINITY, a.a);
     // Two lines have a formula.
-    if let (Shape::Line, Shape::Line) = (a.shape, b.shape) {
+    if let (Shape::Line, Shape::Line) = (&a.shape, &b.shape) {
         let (d, e) = (a.b - a.a, b.b - b.a);
         let k = (b.a - a.a).cross(e) / d.cross(e);
         if (0.0..=1.0).contains(&k) {
@@ -252,20 +258,14 @@ pub enum Motion<'a> {
 
 /// Why a sweep was refused.
 pub fn sweep(e: SweepError, p: &Profile, motion: Motion) -> Fail {
-    let all: Vec<Segment> = p.wires().flat_map(|w| w.0.iter().copied()).collect();
+    let all: Vec<Segment> = p.wires().flat_map(|w| w.0.iter().cloned()).collect();
     let name = |id: SegmentId| numbered(id, &all);
     let f = p.frame();
     let plane = || format!("goes through {} with the normal {}", at3(f.o), at3(f.z));
     let text = match (e, motion) {
         (SweepError::Path(e), Motion::Path(c)) => c.explain(e, p),
         (SweepError::Unsupported(why, id), _) => {
-            let hint = match why {
-                Unsupported::SpindleTorus => {
-                    ". Put the centre of the arc on the axis, or end the arc beside it"
-                }
-                _ => "",
-            };
-            format!("{} is not supported: {why}{hint}", name(id))
+            format!("{} is not supported: {why}", name(id))
         }
         (SweepError::Collapses(id), Motion::Drafted(height, draft)) => format!(
             "the draft of {} radians, which is {} degrees, uses up {} at the height {}, but the \
@@ -443,22 +443,14 @@ impl Course {
                     at3(*p)
                 )
             }
-            PathError::Kink(i) => {
-                let before = if i == 0 { legs.len().wrapping_sub(1) } else { i as usize - 1 };
-                let ways = |k: usize| legs.get(k).and_then(|l| l.ways);
-                let (Some(x), Some(y)) = (ways(before), ways(i as usize)) else {
-                    return e.to_string();
-                };
-                let angle = x[1].angle(y[0]);
-                format!(
-                    "{} starts at an angle of {} radians, which is {} degrees, to the piece before \
-                     it, and one of them is an arc. Only lines may meet at an angle, so an arc has \
-                     to go on straight, as a tangent arc does",
-                    leg(i),
-                    short(angle),
-                    short(angle.to_degrees())
-                )
-            }
+            PathError::Kink(i, angle) => format!(
+                "{} starts at an angle of {} radians, which is {} degrees, to the piece before it. \
+                 An arc can only have a corner to a line or an arc in its own plane. Elsewhere it \
+                 has to go on straight, as a tangent arc does",
+                leg(i),
+                short(angle),
+                short(angle.to_degrees())
+            ),
             PathError::NotSquare => {
                 let f = p.frame();
                 let start = legs.first().map_or(String::new(), |l| {

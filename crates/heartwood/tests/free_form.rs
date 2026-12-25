@@ -6,17 +6,18 @@ use common::{any_move, parts};
 use heartwood::audit::{Rng, audit_body};
 use heartwood::boolean::{Op, boolean};
 use heartwood::convert::{to_nurbs, to_nurbs_where};
-use heartwood::geom::nurbs::NurbsSurface;
+use heartwood::geom::nurbs::{NurbsCurve, NurbsSurface};
 use heartwood::geom::{Curve, Surface};
-use heartwood::intersect::curve_surface;
+use heartwood::intersect::{SurfacePair, curve_surface, intersect_surfaces};
 use heartwood::mass::mass;
 use heartwood::math::poly::Zeros;
-use heartwood::math::{Frame, Point, Transform, Vec3, vec::vec3};
+use heartwood::math::{Aabb, Frame, Point, Transform, Vec3, vec::vec3};
 use heartwood::primitives::*;
-use heartwood::query::contains;
+use heartwood::query::{Side, contains, contains_many};
 use heartwood::sweep::extrude_surface;
 use heartwood::topo::{Body, check::check};
 use std::f64::consts::TAU;
+use std::sync::Arc;
 
 fn grid(seed: u64, shift: Vec3) -> NurbsSurface {
     let mut rng = Rng::new(seed);
@@ -222,6 +223,129 @@ fn curves_meet_nurbs_where_they_meet_the_same_analytic_surface() {
     assert!(seen[0] > 2000 && seen[1] > 500, "{seen:?}");
 }
 
+/// The curve runs level at both ends and in the middle, and dips through the
+/// sheet between them.
+#[test]
+fn a_curve_that_dips_through_a_sheet_meets_it_twice() {
+    let f = Frame::from_z(Point::ZERO, Vec3::Z);
+    let plane = Surface::Plane(f);
+    let patch = NurbsSurface::plane_patch(&f, (-9.0, 9.0), (-9.0, 9.0)).unwrap();
+    let sheet = Surface::nurbs(&patch).unwrap();
+    let dips = [(-0.6, 1.0), (-2.0, 1.0), (-8.0, 1.0), (-0.6, 5.0), (-8.0, 0.4)];
+    // Another one is much lower than long.
+    let low = (0.01, 0.01 - 1.0 / 6.0, 1.0);
+    for (end, dip, weight) in dips.map(|(d, w)| (0.3, d, w)).into_iter().chain([low]) {
+        let heights = [end, end, dip, end, end];
+        let points = (0..5).map(|i| vec3(i as f64, 2.0, heights[i])).collect();
+        let knots = [[0.0; 5], [1.0; 5]].concat();
+        let c = NurbsCurve::new(4, knots, points, Some(vec![1.0, 1.0, weight, 1.0, 1.0])).unwrap();
+        let c = Curve::Nurbs(Arc::new(c));
+        let (want, got) =
+            (curve_surface(&c, 0.0, 1.0, &plane, 1e-7), curve_surface(&c, 0.0, 1.0, &sheet, 1e-7));
+        assert_eq!(
+            (want.points().len(), got.points().len()),
+            (2, 2),
+            "dip {dip}: {want:?} {got:?}"
+        );
+        for (x, y) in want.points().iter().zip(got.points()) {
+            assert!((x.t - y.t).abs() < 1e-9 && (x.before, x.after) == (y.before, y.after));
+        }
+    }
+}
+
+/// The control values between 0 and 1 of the polynomial with these factors for
+/// 1, x, x^2 and so on.
+fn control_values(a: &[f64]) -> Vec<f64> {
+    let n = a.len() - 1;
+    let choose = |n: usize, k: usize| (0..k).fold(1.0, |c, i| c * (n - i) as f64 / (i + 1) as f64);
+    (0..=n).map(|i| (0..=i).map(|k| choose(i, k) / choose(n, k) * a[k]).sum()).collect()
+}
+
+fn one_piece(degree: usize) -> Vec<f64> {
+    [vec![0.0; degree + 1], vec![1.0; degree + 1]].concat()
+}
+
+/// A search that fits a polynomial of degree 8 to the height and compares it at
+/// three more places sees a height of nearly nothing at all of them. Between
+/// them the curve goes through the surface at least ten times.
+#[test]
+fn a_curve_may_wave_between_the_places_that_a_search_looks_at() {
+    let looked_at: Vec<f64> = [heartwood::math::poly::nodes(8), &[0.0903, 0.4371, 0.8237]].concat();
+    let mut a = vec![100.0];
+    for x in &looked_at {
+        let mut b = vec![0.0; a.len() + 1];
+        for (i, c) in a.iter().enumerate() {
+            b[i + 1] += c;
+            b[i] -= x * c;
+        }
+        a = b;
+    }
+    a[0] += 1e-6;
+    let heights = control_values(&a);
+    let n = heights.len() - 1;
+    let f = Frame::from_z(Point::ZERO, Vec3::Z);
+    // The curve runs along `at(x, height)`, and the height is one over the slope
+    // of the distance there.
+    let straight = |x: f64, z: f64| vec3(x, 0.0, z);
+    let crossings = |s: &Surface, at: &dyn Fn(f64, f64) -> Point, weights: Option<Vec<f64>>| {
+        let points = (0..=n).map(|i| at(i as f64 / n as f64, heights[i])).collect();
+        let c = NurbsCurve::new(n, one_piece(n), points, weights).unwrap();
+        let c = Curve::Nurbs(Arc::new(c));
+        let sides: Vec<bool> =
+            (0..=4000).map(|k| s.dist(c.eval(k as f64 / 4000.0)) > 0.0).collect();
+        let seen = sides.windows(2).filter(|w| w[0] != w[1]).count();
+        let found = curve_surface(&c, 0.0, 1.0, s, 1e-7);
+        assert_eq!(found.points().iter().filter(|z| z.crosses()).count(), seen, "{s:?}");
+        seen
+    };
+    assert!(crossings(&Surface::Plane(f), &straight, None) >= 10);
+    let weights = (0..=n).map(|i| 1.0 + 0.1 * (i % 3) as f64).collect();
+    assert!(crossings(&Surface::Plane(f), &straight, Some(weights)) > 0);
+    // Straight lines on the other surfaces.
+    let beside = |x: f64, z: f64| vec3(2.0 + z, 0.0, x);
+    assert!(crossings(&Surface::Cylinder { f, r: 2.0 }, &beside, None) >= 10);
+    let (sin, cos) = (0.6, 0.8);
+    let up =
+        |x: f64, z: f64| vec3(2.0, 0.0, 0.0) + vec3(sin, 0.0, cos) * x + vec3(cos, 0.0, -sin) * z;
+    assert!(crossings(&Surface::Cone { f, r: 2.0, sin, cos }, &up, None) >= 10);
+}
+
+/// The patch is flatter than the tolerance nearly everywhere. Around one point
+/// it goes through the plane, along a circle.
+#[test]
+fn a_patch_that_is_flat_except_in_a_corner_is_not_the_plane() {
+    let powers = |c: [f64; 3]| control_values(&[&[0.0; 8], c.as_slice()].concat());
+    let (square, one) = (powers([0.81, -1.8, 1.0]), powers([1.0, 0.0, 0.0]));
+    // 0.001 x^8 y^8 ((x - 0.9)^2 + (y - 0.9)^2 - 0.05^2)
+    let mut points = Vec::new();
+    for j in 0..=10 {
+        for i in 0..=10 {
+            let z = square[i] * one[j] + one[i] * square[j] - 0.0025 * one[i] * one[j];
+            points.push(vec3(i as f64 / 10.0, j as f64 / 10.0, 0.001 * z));
+        }
+    }
+    let patch = NurbsSurface::new(10, 10, one_piece(10), one_piece(10), points, None).unwrap();
+    let patch = Surface::nurbs(&patch).unwrap();
+    let plane = Surface::Plane(Frame::from_z(Point::ZERO, Vec3::Z));
+    let region = Aabb { min: vec3(0.0, 0.0, -1.0), max: vec3(1.0, 1.0, 1.0) };
+    for (a, b) in [(&patch, &plane), (&plane, &patch)] {
+        let SurfacePair::Meets { curves, .. } = intersect_surfaces(a, b, &region, 1e-7) else {
+            panic!("no curves");
+        };
+        for k in 0..100 {
+            let t = TAU * k as f64 / 100.0;
+            let p = vec3(0.9 + 0.05 * libm::cos(t), 0.9 + 0.05 * libm::sin(t), 0.0);
+            let off = curves.iter().map(|c| {
+                let t = c.curve.project(p, c.t0).clamp(c.t0, c.t1);
+                c.curve.eval(t).dist(p)
+            });
+            let off = off.fold(f64::INFINITY, f64::min);
+            // The height over the plane grows by 2e-5 mm for each mm to the side.
+            assert!(off < 5e-3, "{off:e} from {p:?}");
+        }
+    }
+}
+
 /// The volumes come from an independent integral over the parameter plane.
 #[test]
 fn slabs_are_cut_by_a_box() {
@@ -351,4 +475,127 @@ fn a_union_with_flush_faces_reaches_beyond_the_free_form_one() {
             }
         }
     }
+}
+
+/// A curve in the plane y = 0 turned about the z axis, on which it ends.
+fn tip(points: [(f64, f64); 4]) -> Surface {
+    let points = points.map(|(x, z)| vec3(x, 0.0, z)).to_vec();
+    let knots = vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0];
+    let c = NurbsCurve::new(3, knots, points, None).unwrap();
+    Surface::nurbs(&NurbsSurface::revolve(&c, Point::ZERO, Vec3::Z, 0.0, TAU).unwrap()).unwrap()
+}
+
+/// The parameters that Newton's method follows run away from a pole. A line that
+/// passes below a tip goes through two pieces of the surface that meet there, and each
+/// of them leads to the place on the other one.
+#[test]
+fn a_line_that_passes_a_tip_meets_every_side_of_it() {
+    // Both are convex with the floor z = 0, so a line from a point inside leaves once
+    // at each end, through the floor or through the surface.
+    let nose = tip([(10.0, 0.0), (10.0, 12.5), (6.0, 20.5), (0.0, 25.0)]);
+    let dome = tip([(10.0, 0.0), (10.0, 5.5), (5.5, 10.0), (0.0, 10.0)]);
+    let turn = Transform::rotate(vec3(1.0, 2.0, 0.5), vec3(0.3, -0.5, 0.8), 0.777);
+    let far = Transform::translate(vec3(2e3, -3e3, 1e3)).after(&turn);
+    let mut wrong = Vec::new();
+    for (name, s, top) in [("nose", nose, 25.0), ("dome", dome, 10.0)] {
+        for (place, t) in [("origin", Transform::IDENTITY), ("turned", turn), ("far", far)] {
+            let s = s.transformed(&t).0;
+            for below in [0.5, 0.1, 0.01, 1e-3, 1e-4, 1e-5, 1e-6] {
+                let mut rng = Rng::new(5);
+                let mut any = |r: f64| r * (2.0 * rng.unit() - 1.0);
+                let mut bad = 0;
+                for _ in 0..500 {
+                    let p = vec3(any(0.5 * below), any(0.5 * below), top - below);
+                    let Some(d) = vec3(any(1.0), any(1.0), any(1.0)).try_unit() else { continue };
+                    // Closer than the tolerance the line may as well meet the tip.
+                    if (vec3(0.0, 0.0, top) - p).cross(d).norm() < 1e-7 {
+                        continue;
+                    }
+                    let through = |d: Vec3| {
+                        let q = p - d * (p.z / d.z);
+                        d.z < 0.0 && q.x * q.x + q.y * q.y < 100.0
+                    };
+                    let floor = [d, -d].iter().filter(|d| through(**d)).count();
+                    // The surface ends at the floor, so the line does too.
+                    let end = |d: Vec3| if d.z < 0.0 { (p.z / -d.z).min(60.0) } else { 60.0 };
+                    let line = Curve::Line { o: t.point(p), d: t.dir(d) };
+                    let got = curve_surface(&line, -end(-d), end(d), &s, 1e-7);
+                    let good = got.points().iter().all(|z| z.before * z.after == -1);
+                    bad += (!good || got.points().len() != 2 - floor) as usize;
+                }
+                if bad > 0 {
+                    wrong.push(format!("{name}, {place}, {below} below the tip: {bad} of 500"));
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// The side of a point comes from a ray, or from cells that rays have built. So the
+/// answer must not depend on what was asked before.
+#[test]
+fn points_beside_a_tip_are_on_the_right_side() {
+    let f = Frame::WORLD;
+    for (name, b, inside) in [
+        (
+            "cone",
+            cone(&f, 10.0, 0.0, 10.0),
+            (|p| 10.0 - p.z - heartwood::math::hypot(p.x, p.y)) as fn(Point) -> f64,
+        ),
+        ("ball", sphere(&f, 10.0), |p| 10.0 - p.norm()),
+    ] {
+        let b = to_nurbs(&b).unwrap();
+        for below in [0.1, 1e-3] {
+            let step = 0.3 * below;
+            let at = |i: i32, j: i32| vec3(step * i as f64, step * j as f64, 10.0 - below);
+            let points: Vec<Point> = (0..1681).map(|k| at(k / 41 - 20, k % 41 - 20)).collect();
+            let points: Vec<Point> =
+                points.into_iter().filter(|p| inside(*p).abs() > 0.05 * below).collect();
+            let count = |sides: Vec<Side>| {
+                let right = |(p, s): (&Point, &Side)| (*s == Side::In) == (inside(*p) > 0.0);
+                points.iter().zip(&sides).filter(|x| !right(*x)).count()
+            };
+            let one = count(points.iter().map(|&p| contains(&b, p, 1e-7)).collect());
+            let many = count(contains_many(&b, &points, 1e-7));
+            assert_eq!((one, many), (0, 0), "{name}, {below} below the tip, of {}", points.len());
+        }
+        audit_body(&b).unwrap_or_else(|e| panic!("{name}: {e}"));
+    }
+}
+
+/// Newton's method can stop a hair past a pole, where the derivatives point the other way.
+#[test]
+fn a_line_through_the_pole_of_a_ball_far_away_goes_in_and_out() {
+    for r in [0.01, 0.1, 1.0] {
+        for i in 0..60 {
+            let (a, b) = (0.7 * f64::from(i), 0.3 + 0.045 * f64::from(i));
+            let z = vec3(a.cos() * b.sin(), a.sin() * b.sin(), b.cos());
+            let o = vec3(b.cos(), -a.sin(), a.cos()).unit() * 100.0;
+            let ball = to_nurbs(&sphere(&Frame::from_z(o, z), r)).unwrap();
+            if let Err(e) = audit_body(&ball) {
+                panic!("{i}, radius {r}: {e:?}");
+            }
+            let line = Curve::Line { o: o - z * (3.0 * r), d: z };
+            let face = &ball.faces().next().unwrap().1.surface;
+            let found = curve_surface(&line, 0.0, 6.0 * r, face, 1e-7);
+            let ways: Vec<_> = found.points().iter().map(|z| (z.before, z.after)).collect();
+            assert_eq!(ways, [(1, -1), (-1, 1)], "{i}, radius {r}: {found:?}");
+        }
+    }
+}
+
+/// Of rays that are nearly square to the axis and pass just below the tip of a ball,
+/// about 1 in 1,500 loses a place. This one goes in and does not come out.
+#[test]
+#[ignore = "the search next to a pole gives up before it finds the second place"]
+fn a_ray_just_below_the_tip_of_a_ball_goes_in_and_out() {
+    let ball = to_nurbs(&sphere(&Frame::WORLD, 1.0)).unwrap();
+    let face = &ball.faces().next().unwrap().1.surface;
+    let (turn, side) = (1.599086022387795_f64, 0.0002609924867252691);
+    let d = vec3(turn.cos(), turn.sin(), 0.0007178636795792296).unit();
+    let o = vec3(-turn.sin() * side, turn.cos() * side, 0.9999998784926805) - d * 2.0;
+    let found = curve_surface(&Curve::Line { o, d }, 0.0, 4.0, face, 1e-7);
+    let ways: Vec<_> = found.points().iter().map(|z| (z.before, z.after)).collect();
+    assert_eq!(ways, [(1, -1), (-1, 1)], "{found:?}");
 }

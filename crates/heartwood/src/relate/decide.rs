@@ -156,8 +156,9 @@ fn shared(a: &Body, b: &Body) -> Option<Point> {
 /// A point of a shell of one body that is inside the other one, and what it is on.
 fn holds_shell(a: &Body, b: &Body) -> Option<(Point, [Option<Entity>; 2])> {
     let find = |x: &Body, y: &Body| {
-        let mut shells = shells_in(x, &y.bbox()).into_iter();
-        shells.find_map(|f| point_of(x, f).filter(|p| inside(y, p.0)))
+        let bb = y.bbox();
+        let mut points = shells_in(x, &bb).into_iter().filter_map(|f| point_of(x, f));
+        points.find(|p| bb.contains(p.0) && inside(y, p.0))
     };
     let first = find(a, b).map(|(p, on)| (p, [Some(on), None]));
     first.or_else(|| find(b, a).map(|(p, on)| (p, [None, Some(on)])))
@@ -174,12 +175,17 @@ fn point_of(b: &Body, f: FaceId) -> Option<(Point, Entity)> {
     }
 }
 
-/// One face of each shell that lies in a box as a whole. A shell that sticks out of
-/// the box of another body is not inside that body.
+/// One face of each shell that may be inside a body with this box. A shell with a face
+/// that does not get to the box, or sticks out of it, is not. Where the box of a face can
+/// be larger than the face, only a vertex shows that the face sticks out.
 fn shells_in(b: &Body, bb: &Aabb) -> Vec<FaceId> {
+    let sticks_out = |f: FaceId| {
+        let ends = b.face(f).fins().flat_map(|x| b.edge(x.edge).v).filter(|v| v.is_some());
+        ends.map(|v| b.vertex(v)).any(|v| !bb.grow(v.tol).contains(v.p))
+    };
     let mut faces: Vec<FaceId> = Vec::new();
     b.index.overlapping(b, bb, |f| {
-        if bb.contains_box(&b.face_bbox(f)) {
+        if bb.contains_box(&b.face_bbox(f)) || (b.has_roomy_box(f) && !sticks_out(f)) {
             faces.push(f);
         }
     });
@@ -312,8 +318,14 @@ fn face_enters(a: &Body, f: FaceId, b: &Body, g: FaceId) -> bool {
         let way = (-y.normal(p)).reject(x.normal(p));
         let size = c.curve.bbox(c.t0, c.t1).diagonal();
         way.try_unit().is_some_and(|w| {
-            [0.1, 1e-3].iter().any(|k| {
-                let q = step(&x.surface, p, w * (k * size));
+            // Where the faces cross at a small angle the first one may soon come out
+            // again, like a ring pressed into a plate. By their curvatures it is
+            // deepest here.
+            let side = 1f64.copysign(x.surface.normal(p).dot(y.surface.normal(p)));
+            let bend = x.surface.normal_curvature(p, w) - side * y.surface.normal_curvature(p, w);
+            let deepest = way.norm() / bend.abs().max(1e-300);
+            [0.1 * size, 1e-3 * size, deepest.min(size)].iter().any(|&far| {
+                let q = step(&x.surface, p, w * far);
                 a.locate(f, q, TOL) == Spot::In && inside(b, q)
             })
         })

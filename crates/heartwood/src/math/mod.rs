@@ -23,6 +23,10 @@ pub fn atan2(y: f64, x: f64) -> f64 {
     libm::atan2(y, x)
 }
 #[inline]
+pub fn sin(x: f64) -> f64 {
+    libm::sin(x)
+}
+#[inline]
 pub fn asin(x: f64) -> f64 {
     libm::asin(x.clamp(-1.0, 1.0))
 }
@@ -45,6 +49,10 @@ pub fn asinh(x: f64) -> f64 {
 #[inline]
 pub fn hypot(x: f64, y: f64) -> f64 {
     libm::hypot(x, y)
+}
+#[inline]
+pub fn exp(x: f64) -> f64 {
+    libm::exp(x)
 }
 #[inline]
 pub fn ln(x: f64) -> f64 {

@@ -13,9 +13,10 @@
 
 pub(crate) mod basis;
 mod build;
-mod cone;
+pub(crate) mod cone;
 mod curve;
 mod fit;
+mod form;
 mod joint;
 mod knots;
 mod project;
@@ -26,6 +27,7 @@ mod tests;
 pub use cone::NormalCone;
 pub use curve::{BezierSpan, NurbsCurve};
 pub use fit::{FitReport, Spacing};
+pub(crate) use form::Form;
 pub use surface::{BezierPatch, NurbsSurface, SurfaceD2};
 
 use crate::math::{Aabb, Point, Vec3};
@@ -144,6 +146,16 @@ fn settle_weights(pts: &mut [Hom]) -> Result<bool, NurbsError> {
         *p = [p[0] / p[3], p[1] / p[3], p[2] / p[3], 1.0];
     }
     Ok(false)
+}
+
+/// Whether two lists of control points stand for the same pieces, up to what rounding
+/// adds up to. Points closer than the tolerance count as the same.
+fn alike(a: &[Hom], b: &[Hom], size: f64) -> bool {
+    let near = |(a, b): (&Hom, &Hom)| {
+        (a[3] - b[3]).abs() <= 1e-9 * a[3]
+            && project(a).dist(project(b)) <= crate::TOL + 1e-9 * size
+    };
+    a.len() == b.len() && a.iter().zip(b).all(near)
 }
 
 #[inline(always)]

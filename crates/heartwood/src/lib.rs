@@ -3,10 +3,12 @@
 #![cfg_attr(not(test), warn(clippy::disallowed_methods))]
 
 pub mod audit;
+pub mod blend;
 pub mod boolean;
 mod bvh;
 mod cells;
 pub mod convert;
+pub mod direct;
 pub mod geom;
 pub mod hole;
 pub mod intersect;

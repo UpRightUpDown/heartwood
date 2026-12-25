@@ -1020,6 +1020,44 @@ static void holes(void) {
     SAYS(hw_tube(NULL, 4, 5, 10, &b), HW_ERROR_ARGUMENT, "larger than the inner radius of 5");
 }
 
+static void blends(void) {
+    HwBody *block, *b, *round;
+    HwReport *report = NULL;
+    HwEdgeFilter upright;
+    HwVec3 top;
+    uint32_t ids[4], rim;
+    size_t n;
+    upright = hw_any_edge();
+    upright.parallel = vec(0, 0, 1);
+    OK(hw_block(NULL, 20, 10, 5, &block));
+    OK(hw_find_edges(block, &upright, ids, 4, &n));
+    CHECK(n == 4);
+    OK(hw_chamfer(block, ids, 4, 2, &b, NULL));
+    NEAR(volume(b), 5 * (200 - 4 * 2), 1e-9);
+    OK(hw_free(b));
+    OK(hw_fillet(block, ids, 4, 2, &round, NULL));
+    NEAR(volume(round), 5 * (200 - 4 * (4 - PI)), 1e-9);
+    /* One edge of the upper rim brings the seven others with it. */
+    top = vec(10, 0, 5);
+    OK(hw_find_edge(round, &top, NULL, &rim));
+    OK(hw_chamfer(round, &rim, 1, 1, &b, NULL));
+    /* The outline shrinks with the height: 0.5 of its length, and a cone in each corner. */
+    NEAR(volume(b), volume(round) - (0.5 * (44 + 4 * PI) - PI / 3), 1e-9);
+    OK(hw_check(b, 1e-9));
+    OK(hw_free(b));
+    OK(hw_fillet(block, NULL, 0, 1, &b, NULL));
+    NEAR(volume(b), 1000, 1e-12);
+    OK(hw_free(b));
+    SAYS(hw_fillet(block, ids, 4, 6, &b, NULL), HW_ERROR_BLEND, "edge");
+    SAYS(hw_fillet(block, ids, 4, -1, &b, NULL), HW_ERROR_ARGUMENT, "the radius");
+    SAYS(hw_chamfer(block, ids, 4, 0, &b, NULL), HW_ERROR_ARGUMENT, "the distance");
+    SAYS(hw_fillet(block, ids, 4, 1, &b, &report), HW_ERROR_ARGUMENT, "no report");
+    ids[0] = 99;
+    SAYS(hw_fillet(block, ids, 1, 1, &b, NULL), HW_ERROR_NOT_FOUND, "no edge 99");
+    OK(hw_free(round));
+    OK(hw_free(block));
+}
+
 /* Round corners, arcs by radius, and regular polygons. */
 static void shapes(void) {
     HwDraw d[12];
@@ -1231,6 +1269,7 @@ int main(void) {
     reports();
     combinations();
     holes();
+    blends();
     shapes();
     choices();
     pictures();
