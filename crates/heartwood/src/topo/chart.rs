@@ -867,7 +867,8 @@ impl Chart {
             return true;
         }
         let c = self.coords(false);
-        // The point may be off the plane by more than the margin here.
+        // The point may be off the plane by the tolerance, and the box of a face along
+        // two axes has no thickness.
         if c.s.is_plane() && !self.bbox.grow(1e-9).contains(c.s.closest(p)) {
             return false;
         }
@@ -905,7 +906,7 @@ impl Chart {
         if self.top().is_some() {
             return self.top_inside();
         }
-        c.b_periodic() && self.side_on(b, a, true).unwrap_or_else(|| self.side_by_row(a, b))
+        c.b_periodic() && self.side_on(b, a, true).unwrap_or_else(|| self.side_by_gap(a))
     }
 
     /// Decides from the first boundary above `b` in column `a`.
@@ -953,43 +954,23 @@ impl Chart {
         })
     }
 
-    /// For a place of a torus where neither the column nor the row tells the side. When
-    /// the column passes through a point where two loops touch, and the row meets no
-    /// boundary, the whole row lies on one side. So a column through the middle of a
-    /// boundary piece decides.
-    fn side_by_row(&self, a: f64, b: f64) -> bool {
-        if self.column(a, false).is_empty() || !self.column(b, true).is_empty() {
-            return self.side_by_gap(a);
-        }
-        let long = self.loops.iter().flat_map(|l| &l.segs).filter(|s| s.da.abs() > 1e-7);
-        let mut there = long.filter_map(|s| self.side_on(s.a0 + 0.4871 * s.da, b, false));
-        there.next().unwrap_or_else(|| self.side_by_gap(a))
-    }
-
-    /// For a torus column that meets no boundary: walk to larger `u` until the
-    /// first boundary point and see on which side of it the face lies.
+    /// For a torus column that meets no boundary, and so lies in one region as a
+    /// whole. A row through the middle of a piece of boundary meets that piece, and
+    /// where the row crosses the column is a place that can be decided.
     fn side_by_gap(&self, a: f64) -> bool {
-        let mut best: Option<(f64, f64)> = None;
-        for l in &self.loops {
-            let n = l.segs.len();
-            for i in 0..n {
-                let (s, r) = (&l.segs[i], &l.segs[(i + n - 1) % n]);
-                let d = s.a0 - a;
-                let d = d - (d / TAU).floor() * TAU;
-                // A loop that only reaches the column lies on its other side, or the
-                // column would meet it.
-                let d = if d == 0.0 { TAU } else { d };
-                if best.is_none_or(|b| d < b.0) {
-                    // Direction of travel here: up when the loop climbs.
-                    let climb = |s: &Seg| {
-                        let db = angle_diff(s.b1, s.b0);
-                        db / (db.abs() + s.da.abs()).max(1e-300)
-                    };
-                    best = Some((d, climb(s) + climb(r)));
-                }
-            }
-        }
-        best.is_some_and(|(_, climb)| (climb > 0.0) == self.sense)
+        let rows = self.loops.iter().flat_map(|l| &l.swapped);
+        let steep = rows.max_by(|x, y| x.da.abs().total_cmp(&y.da.abs()));
+        steep.is_some_and(|s| {
+            let row = s.a0 + 0.4871 * s.da;
+            self.side_on(row, a, true).unwrap_or_else(|| {
+                // Loops so narrow that their two sides pass for one place. The row
+                // meets them at a clear angle, so the order of the hits is right.
+                let hits = self.column(row, true);
+                let ahead = |h: &Hit| (h.b - a).rem_euclid(TAU);
+                let first = hits.iter().min_by(|x, y| ahead(x).total_cmp(&ahead(y)));
+                first.is_some_and(|h| !self.inside_above(h.up, true))
+            })
+        })
     }
 
     /// Where the boundary turns at a pole at the height `b`: start and way.

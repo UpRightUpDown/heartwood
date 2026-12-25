@@ -953,12 +953,16 @@ impl<'a> Arrangement<'a> {
         let mut out = SmallVec::new();
         let n = ts.len();
         if n == 0 || (n == 1 && !c.closed) {
+            // A curve cannot leave both faces without crossing an edge. When the edges
+            // tell something else than the surfaces, no solid is right.
+            let nodes = if let Curve::Section(s) = &c.curve { &s.nodes[..] } else { &[] };
             if inside(c.t0 + 0.4831 * (c.t1 - c.t0)) {
-                // A curve cannot leave both faces without crossing an edge.
                 if !c.closed {
                     return Err(BooleanError::Surfaces);
                 }
                 out.push((EdgeGeom::new(c.curve.clone(), c.t0, c.t1), [NONE; 2]));
+            } else if nodes.iter().any(|n| inside(n.t)) {
+                return Err(BooleanError::Surfaces);
             }
             return Ok(out);
         }

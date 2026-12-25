@@ -232,6 +232,23 @@ fn sign<const N: usize, const M: usize>(net: &Net<N, M>, noise: f64) -> i8 {
     }
 }
 
+/// How much the function bends along both axes of a small cell: the largest second
+/// differences of its control values.
+fn bends<const N: usize, const M: usize>(n: &Net<N, M>) -> (f64, f64) {
+    let (mut u, mut v) = (0.0f64, 0.0f64);
+    for i in 1..N - 1 {
+        for j in 0..M {
+            u = u.max((n[i + 1][j] - 2.0 * n[i][j] + n[i - 1][j]).abs());
+        }
+    }
+    for r in n {
+        for j in 1..M - 1 {
+            v = v.max((r[j + 1] - 2.0 * r[j] + r[j - 1]).abs());
+        }
+    }
+    (u * ((N - 1) * (N - 2)) as f64, v * ((M - 1) * (M - 2)) as f64)
+}
+
 impl<'a, S: Shape, const N: usize, const M: usize> Tracer<'a, S, N, M> {
     pub fn new(shape: &'a S, axes: [Axis; 2], nets: Vec<Net<N, M>>, tol: f64) -> Self {
         let top = nets.iter().flatten().flatten().fold(0.0f64, |m, c| m.max(c.abs()));
@@ -416,11 +433,8 @@ impl<'a, S: Shape, const N: usize, const M: usize> Tracer<'a, S, N, M> {
                         }
                         // Two branches can run side by side for a long way. Cells
                         // that are cut across them stay long.
-                        let bend = |k: usize| {
-                            let twice = self.slope(&self.slope(&c.net, k, c.size[k]), k, c.size[k]);
-                            twice.as_flattened().iter().fold(0.0f64, |m, x| m.max(x.abs()))
-                        };
-                        if bend(0) >= bend(1) { 0 } else { 1 }
+                        let (bu, bv) = bends(&c.net);
+                        if bu >= bv { 0 } else { 1 }
                     } else if ru >= rv {
                         0
                     } else {
@@ -480,7 +494,7 @@ impl<'a, S: Shape, const N: usize, const M: usize> Tracer<'a, S, N, M> {
         // Where a second derivative vanishes as well the steps get smaller by a
         // third only.
         const STEPS: usize = 40;
-        let (mut s, mut t) = (0.5, 0.5);
+        let (mut s, mut t, mut last) = (0.5, 0.5, f64::INFINITY);
         for it in 0..STEPS {
             // Value and derivatives of the polynomial by de Casteljau.
             let mut w = c.net;
@@ -534,6 +548,10 @@ impl<'a, S: Shape, const N: usize, const M: usize> Tracer<'a, S, N, M> {
                 return None;
             }
             let step = ds.abs().max(dt.abs());
+            if it > 5 && step > 0.8 * last {
+                return None;
+            }
+            last = step;
             if step < 1e-9 || (it + 1 == STEPS && step < 1e-3) {
                 if !(-0.5..=1.5).contains(&s) || !(-0.5..=1.5).contains(&t) {
                     return None;
@@ -681,7 +699,18 @@ impl<'a, S: Shape, const N: usize, const M: usize> Tracer<'a, S, N, M> {
             return None;
         }
         let p = self.point(at);
-        let width = 0.32 / self.shape.curvature(p).max(1e-9) / self.units(at)[k].max(1e-12);
+        let radius = 1.0 / self.shape.curvature(p).max(1e-9);
+        // Elsewhere around the surface a contact in one place is far from the other
+        // surface, and a small box around it does.
+        let there = |i: u32| {
+            let mut x = at;
+            x[o] = (x[o] + self.axes[o].end() as f64 * i as f64 / 5.0) % self.axes[o].end() as f64;
+            self.shape.gap(self.point(x)).abs()
+        };
+        if (1..5).any(|i| there(i) > 0.05 * radius) {
+            return None;
+        }
+        let width = 0.32 * radius / self.units(at)[k].max(1e-12);
         (0..10).find_map(|i| {
             let want = (width / (1u32 << i) as f64).min(0.25) * BASE as f64;
             let h = 1u32 << (want.max(4.0) as u32).ilog2();
@@ -772,18 +801,25 @@ impl<'a, S: Shape, const N: usize, const M: usize> Tracer<'a, S, N, M> {
     /// The derivative along one axis, by the half angle of a cell of this size.
     fn slope(&self, n: &Net<N, M>, k: usize, size: u32) -> Net<N, M> {
         let c = self.trig[k][Self::level(size)].0;
-        let last = if k == 0 { N - 1 } else { M - 1 };
-        std::array::from_fn(|i| {
-            std::array::from_fn(|j| {
-                let at = |d: isize| {
-                    if k == 0 { n[(i as isize + d) as usize][j] } else { n[i][(j as isize + d) as usize] }
-                };
-                let m = if k == 0 { i } else { j };
-                let up = if m < last { (last - m) as f64 * (at(1) - c * at(0)) } else { 0.0 };
-                let down = if m > 0 { m as f64 * (c * at(0) - at(-1)) } else { 0.0 };
-                up + down
-            })
-        })
+        let mut out = [[0.0; M]; N];
+        // Each pair of neighbours adds to both of its places.
+        if k == 0 {
+            for i in 0..N - 1 {
+                let (up, down) = ((N - 1 - i) as f64, (i + 1) as f64);
+                for j in 0..M {
+                    out[i][j] += up * (n[i + 1][j] - c * n[i][j]);
+                    out[i + 1][j] += down * (c * n[i + 1][j] - n[i][j]);
+                }
+            }
+        } else {
+            for (out, n) in out.iter_mut().zip(n) {
+                for j in 0..M - 1 {
+                    out[j] += (M - 1 - j) as f64 * (n[j + 1] - c * n[j]);
+                    out[j + 1] += (j + 1) as f64 * (c * n[j + 1] - n[j]);
+                }
+            }
+        }
+        out
     }
 
     /// What a box around a contact holds.

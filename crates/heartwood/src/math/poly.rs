@@ -127,34 +127,44 @@ pub fn find_root_to(
 ) -> f64 {
     let (mut a, mut fa, mut b, mut fb) = (a, fa, b, fb);
     let mut side = 0i8;
+    // The sign at `b`, kept apart because halving a tiny value can end in zero.
+    let up = fb > 0.0 || fa < 0.0;
+    // Nothing is gained by going on below this.
+    let least = 1e-20 * (b - a).abs() + 1e-300;
     let mut halve = false;
-    // A little further towards the other end. A step next to nothing means that
-    // the value at an end is next to nothing. That end is not the root that is
-    // asked for unless the sign changes there.
-    let on = |m: f64, to: f64| m + 4.0 * (2.0 * f64::EPSILON * m.abs() + tol) * (to - m).signum();
-    for it in 0..120 {
+    // Every fourth step halves the interval at least, so it always gets there.
+    for it in 0..300 {
         let w = b - a;
-        if w.abs() <= 4.0 * f64::EPSILON * (a.abs() + b.abs()) + tol + 1e-300 {
+        if w.abs() <= 4.0 * f64::EPSILON * (a.abs() + b.abs()) + tol + least {
             break;
         }
         let mut m = if halve || it % 4 == 3 { a + 0.5 * w } else { b - fb * w / (fb - fa) };
-        halve = false;
         if !(m > a.min(b) && m < a.max(b)) {
             m = a + 0.5 * w;
         }
-        let fm = g(m);
+        halve = false;
+        let mut fm = g(m);
         if fm == 0.0 {
             return m;
         }
-        if (fm > 0.0) == (fb > 0.0) {
-            if (m - b).abs() <= 2.0 * f64::EPSILON * m.abs() + tol {
-                let q = on(m, a);
-                let past = !(q > a.min(b) && q < a.max(b));
-                if past || (g(q) > 0.0) != (fb > 0.0) {
-                    return m;
-                }
-                halve = true;
+        let at_b = (fm > 0.0) == up;
+        let (end, far) = if at_b { (b, a) } else { (a, b) };
+        let close = 2.0 * f64::EPSILON * m.abs() + tol + least;
+        if (m - end).abs() <= close {
+            // Either the root is here, or the value at this end is so small that the
+            // line between the ends says nothing about the root. A look at the other
+            // side tells.
+            let n = m + (2.0 * close).copysign(far - m);
+            if (n - m).abs() >= (far - m).abs() {
+                return m;
             }
+            let fnext = g(n);
+            if fnext == 0.0 || (fnext > 0.0) != (fm > 0.0) {
+                return if fnext.abs() < fm.abs() { n } else { m };
+            }
+            (m, fm, halve) = (n, fnext, true);
+        }
+        if at_b {
             b = m;
             fb = fm;
             if side == 1 {
@@ -162,14 +172,6 @@ pub fn find_root_to(
             }
             side = 1;
         } else {
-            if (m - a).abs() <= 2.0 * f64::EPSILON * m.abs() + tol {
-                let q = on(m, b);
-                let past = !(q > a.min(b) && q < a.max(b));
-                if past || (g(q) > 0.0) == (fb > 0.0) {
-                    return m;
-                }
-                halve = true;
-            }
             a = m;
             fa = fm;
             if side == -1 {
@@ -230,7 +232,7 @@ pub fn nodes(n: usize) -> &'static [f64] {
 }
 
 /// Nodes, and the matrix that turns values at the nodes into Bernstein
-/// coefficients.
+/// coefficients, one column after the other.
 fn table(n: usize) -> &'static (Vec<f64>, Vec<f64>) {
     static TABLES: [OnceLock<(Vec<f64>, Vec<f64>)>; MAX_DEGREE + 1] =
         [const { OnceLock::new() }; MAX_DEGREE + 1];
@@ -277,25 +279,34 @@ fn table(n: usize) -> &'static (Vec<f64>, Vec<f64>) {
                 }
             }
         }
-        let inv = (0..m).flat_map(|i| a[i * 2 * m + m..(i + 1) * 2 * m].to_vec()).collect();
+        let inv = (0..m).flat_map(|j| (0..m).map(|i| a[i * 2 * m + m + j]).collect::<Vec<_>>()).collect();
         (xs, inv)
     })
 }
 
 /// Bernstein coefficients of the polynomial with these values at [`nodes`].
 pub fn bernstein<const M: usize>(vals: &[f64; M]) -> [f64; M] {
-    let inv = &table(M - 1).1;
-    std::array::from_fn(|i| (0..M).map(|j| inv[i * M + j] * vals[j]).sum())
+    let mut c = [0.0; M];
+    add_columns(&table(M - 1).1, vals, &mut c);
+    c
+}
+
+/// The product of a matrix, given by its columns, and a vector. The processor can add
+/// a whole column at once, but not the parts of one sum.
+#[inline]
+fn add_columns(columns: &[f64], v: &[f64], out: &mut [f64]) {
+    for (column, x) in columns.chunks_exact(v.len()).zip(v) {
+        for (c, k) in out.iter_mut().zip(column) {
+            *c += k * x;
+        }
+    }
 }
 
 /// The same for a degree that is not known beforehand. The rest is zero.
 pub fn control_values(vals: &[f64]) -> [f64; MAX_DEGREE + 1] {
     let m = vals.len();
-    let inv = &table(m - 1).1;
     let mut c = [0.0; MAX_DEGREE + 1];
-    for i in 0..m {
-        c[i] = (0..m).map(|j| inv[i * m + j] * vals[j]).sum();
-    }
+    add_columns(&table(m - 1).1, vals, &mut c[..m]);
     c
 }
 
@@ -382,6 +393,10 @@ fn isolate(
     }
     // After the triangle, `w` holds the right half in order.
     let mid = a + S * (b - a);
+    if w[0] == 0.0 {
+        // Both halves are open at the cut, so neither of them reports this root.
+        emit(mid);
+    }
     isolate(&left, m, a, mid, depth + 1, emit);
     isolate(&w, m, mid, b, depth + 1, emit);
 }
@@ -523,6 +538,16 @@ mod tests {
         let mut out = Vec::new();
         bernstein_roots(&c, &mut |x| out.push(x));
         assert!(out.len() == 1 && out[0] > 0.1 && out[0] < 0.9, "{out:?}");
+    }
+
+    #[test]
+    fn a_root_exactly_on_a_cut_is_found() {
+        // The value at the first cut is zero to the last bit.
+        for sign in [1.0, -1.0] {
+            let mut found = Vec::new();
+            bernstein_roots(&[-0.9742 * sign, 0.5129 * sign, 0.0], &mut |t| found.push(t));
+            assert_eq!(found, [0.4871]);
+        }
     }
 
     #[test]

@@ -45,8 +45,15 @@ pub trait Sweep {
     fn sides(&self) -> (&Surface, &Surface);
 }
 
-/// The turn from one node to the next.
+/// The turn from one node to the next, and the square of its cosine.
 const TURN: f64 = 0.3;
+const TURN_COS2: f64 = 0.912_667_807_454_839_2;
+
+/// Whether two directions stand at more than [`TURN`].
+fn turns(a: Vec3, b: Vec3) -> bool {
+    let c = a.dot(b);
+    c <= 0.0 || c * c < TURN_COS2 * a.norm2() * b.norm2()
+}
 
 pub struct Traced {
     pub points: Vec<Point>,
@@ -164,14 +171,10 @@ fn part_long_gaps(sw: &impl Sweep, tol: f64, start: f64, turning: &Params, zs: &
 
 fn stretches(sw: &impl Sweep, region: &Aabb, tol: f64) -> Branches {
     let mut out = Branches::default();
-    // Start where there are no roots, if there is such a place. Where it is
-    // hard to tell whether there are any, a crossing at the start would be lost.
+    // Start where there are no roots, if there is such a place.
     let n = 4 * sw.degree() + 3;
     let tries = (0..n).map(|i| TAU * (i as f64 + 0.137) / n as f64).map(|u| (sw.reach(u), u));
-    let tries: SmallVec<[(f64, f64); 12]> = tries.collect();
-    let by_reach = |a: &&(f64, f64), b: &&(f64, f64)| a.0.total_cmp(&b.0);
-    let least = tries.iter().min_by(by_reach).unwrap();
-    let mut start = if least.0 < -tol { least.1 } else { tries.iter().max_by(by_reach).unwrap().1 };
+    let mut start = tries.min_by(|a, b| a.0.total_cmp(&b.0)).unwrap().1;
     let turns = |start: f64| {
         let mut out = Params::new();
         trig_turning_params(|u| sw.poly(u), sw.degree(), start, start + TAU, 0.0, &mut out);
@@ -438,6 +441,8 @@ struct Stop {
     at: Option<Place>,
     /// The curve is outside the zone from here to the next sample.
     away: bool,
+    /// It is known to hide nothing on the way there.
+    plain: bool,
 }
 
 impl Stop {
@@ -463,7 +468,7 @@ impl Path<'_> {
             }
             x
         });
-        Stop { t, at, away: false }
+        Stop { t, at, away: false, plain: false }
     }
 
     /// Whether the curve does something between two samples that they do not
@@ -538,29 +543,34 @@ pub fn sample(
         still.iter().any(|&(x, r)| p.dist2(x) < r * r && q.dist2(x) < r * r)
     };
     // Closer together than this, two points only show how far rounding moves them.
-    let floor = |x: &Stop, y: &Stop| {
-        let least = |s: &Stop| s.at.map_or(0.0, |x| 64.0 * rounding(x.p) / x.sine.max(1e-9));
-        least(x).max(least(y)).min(1e-2 * region.diagonal()).max(1e-7)
+    let most = (1e-2 * region.diagonal()).max(1e-7);
+    let same = |x: &Place, y: &Place| {
+        let least = |x: &Place| 64.0 * rounding(x.p) / x.sine.max(1e-9);
+        let d = x.p.dist(y.p);
+        d <= most && (d <= 1e-7 || d <= least(x).max(least(y)))
     };
+    let mut next: Vec<Stop> = Vec::with_capacity(64);
     for _ in 0..40 {
-        let mut next = Vec::with_capacity(pts.len() * 2);
+        next.clear();
         let n = pts.len();
         // The point beside a segment, or its own end where the next one is of no
         // interest.
         let beside = |i: usize, away: bool, own: Point| if away { Some(own) } else { pts[i].p() };
         for i in 0..n - 1 {
-            next.push(pts[i]);
             let (x, y) = (&pts[i], &pts[i + 1]);
+            let mut plain = x.plain;
             if x.away || (y.t - x.t).abs() < 1e-13 * (1.0 + x.t.abs()) {
+                next.push(*x);
                 continue;
             }
-            let split = match (x.p(), y.p()) {
+            let split = match (&x.at, &y.at) {
                 (None, None) => false,
-                (Some(p), None) | (None, Some(p)) => region.dist2(p) == 0.0 || (y.t - x.t).abs() > 1e-9,
-                (Some(p), Some(q)) => {
+                (Some(p), None) | (None, Some(p)) => region.dist2(p.p) == 0.0 || (y.t - x.t).abs() > 1e-9,
+                (Some(a), Some(b)) => {
+                    let (p, q) = (a.p, b.p);
                     // Angle to the neighbouring chords.
-                    let turns = |r: Option<Point>, x: Point, y: Point| {
-                        r.is_none_or(|r| (x - r).angle(y - x) > TURN && x.dist(r) > 1e-9)
+                    let bends = |r: Option<Point>, x: Point, y: Point| {
+                        r.is_none_or(|r| turns(x - r, y - x) && x.dist(r) > 1e-9)
                     };
                     let before = match i {
                         0 if closed => beside(n - 2, pts[n - 2].away, p),
@@ -572,18 +582,25 @@ pub fn sample(
                         _ if closed => beside(1, pts[0].away, q),
                         _ => Some(q),
                     };
-                    p.dist(q) > floor(x, y)
-                        && !in_still(p, q)
-                        && (turns(before, p, q) || turns(after, q, p) || path.hides(x, y))
+                    let turned = bends(before, p, q) || bends(after, q, p);
+                    if !turned && plain || same(a, b) || in_still(p, q) {
+                        false
+                    } else if turned || path.hides(x, y) {
+                        true
+                    } else {
+                        plain = true;
+                        false
+                    }
                 }
             };
+            next.push(Stop { plain, ..*x });
             if split {
                 next.push(path.stop(0.5 * (x.t + y.t)));
             }
         }
         next.push(pts[n - 1]);
         let grew = next.len() > n;
-        pts = next;
+        std::mem::swap(&mut pts, &mut next);
         if !grew || pts.len() > 4000 {
             break;
         }
@@ -599,9 +616,9 @@ pub fn sample(
             _ => false,
         })
         .collect();
-    let place = |p: &Stop| p.at.unwrap();
+    let place = |i: usize| pts[i].at.as_ref().unwrap();
     if closed && keep.iter().all(|&k| k) {
-        let c = line(pts.iter().map(place), true);
+        let c = line((0..n).map(place), true);
         // A loop can be so small that it is a point.
         if c.points.len() > 3 {
             out.push(c);
@@ -610,14 +627,14 @@ pub fn sample(
     }
     let m = n - 1;
     let first = if closed { (0..m).find(|&i| !keep[i]).unwrap_or(0) } else { 0 };
-    let mut run: Vec<Place> = Vec::new();
+    let mut run: Vec<&Place> = Vec::with_capacity(n);
     for j in 0..m {
         let i = (first + j) % m;
         if keep[i] {
             if run.is_empty() {
-                run.push(place(&pts[i]));
+                run.push(place(i));
             }
-            run.push(place(&pts[i + 1]));
+            run.push(place(i + 1));
         } else if run.len() >= 2 {
             out.push(line(run.drain(..), false));
         }
@@ -629,14 +646,13 @@ pub fn sample(
 }
 
 /// A curve through some places, without any that are next to equal.
-fn line(it: impl Iterator<Item = Place>, closed: bool) -> Traced {
-    let mut v: Vec<Place> = Vec::new();
-    let all: Vec<Place> = it.collect();
-    let last = all.len() - 1;
-    for (i, p) in all.into_iter().enumerate() {
+fn line<'a>(all: impl ExactSizeIterator<Item = &'a Place>, closed: bool) -> Traced {
+    let n = all.len();
+    let mut v: Vec<&Place> = Vec::with_capacity(n);
+    for (i, p) in all.enumerate() {
         match v.last() {
             Some(q) if q.p.dist(p.p) < 1e-9 => {
-                if i == last && v.len() > 1 {
+                if i + 1 == n && v.len() > 1 {
                     v.pop();
                     v.push(p);
                 }

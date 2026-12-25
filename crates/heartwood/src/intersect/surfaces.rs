@@ -162,7 +162,8 @@ impl Out {
             if t1 - t0 <= self.tol {
                 continue;
             }
-            // Between two contacts that are almost one, a cubic can miss the surfaces. A
+            // The equation of the sweep can be wrong for a pair that nobody thought of,
+            // and between two contacts that are almost one a cubic can miss. A
             // cubic is not better than 1e-8 when the surfaces are read more finely.
             self.lost |= s.astray() > 2.0 * self.tol.max(1e-8);
             self.curves.push(SectionPiece {
@@ -227,7 +228,8 @@ fn plane_plane(f: &Frame, g: &Frame, out: &mut Out) {
     let c = out.region.center();
     let (h1, h2) = ((f.o - c).dot(f.z), (g.o - c).dot(g.z));
     let o = c + (g.z.cross(d) * h1 + d.cross(f.z) * h2) / n2;
-    out.line(o, d);
+    // The rounding of a short cross product points anywhere, also out of the planes.
+    out.line(o, d.unit().reject(f.z));
 }
 
 /// How far a direction may be from an axis to count as parallel to it.
@@ -242,7 +244,9 @@ pub(super) fn plane_cylinder(f: &Frame, cyl: &Surface, out: &mut Out) {
     let q = g.o + g.z * (out.region.center() - g.o).dot(g.z);
     if parallel(c.abs(), out) {
         let n = across(f.z, g.z);
-        let h = (f.o - q).dot(n);
+        // Along the normal of the plane itself: its origin may be far away, and
+        // along `n` the smallest tilt would count over all of that way.
+        let h = (f.o - q).dot(f.z);
         if h.abs() >= r - out.tol {
             return;
         }
@@ -392,17 +396,26 @@ pub(super) fn plane_cone(f: &Frame, cone: &Surface, out: &mut Out) {
         // Too long for a conic about a centre to be accurate.
         return stretched_conic(f, cone, out);
     }
-    let (p1, p2) = (q1 + w1 * t1, q2 + w2 * t2);
-    let o = p1.lerp(p2, 0.5);
+    // The conic may be tiny next to the coordinates, so its size and its direction
+    // come from the ways to its vertices and not from their places. Those ways start
+    // at the apex or at the height of the region, whichever is closer.
+    let (s1, s2) = (from / d1, from / d2);
+    let (start, p1, p2) = if s1.abs().max(s2.abs()) <= r.abs() + t1.abs().max(t2.abs()) {
+        (apex, w1 * s1, w2 * s2)
+    } else {
+        (q, e * r + w1 * t1, w2 * t2 - e * r)
+    };
+    let mid = (p1 + p2) * 0.5;
+    let o = start + mid;
     let a = 0.5 * p1.dist(p2);
     let ecc2 = s * s / (cos * cos);
     if n1 > 0.0 && n2 > 0.0 {
-        let x = (p1 - o).unit();
+        let x = (p1 - mid).unit();
         let b = a * (1.0 - ecc2).max(0.0).sqrt();
         let fr = Frame { o, x, y: f.z.cross(x), z: f.z };
         out.closed(Curve::Ellipse { f: fr, a, b });
     } else if n1 * n2 < 0.0 {
-        let x = (if n1 > 0.0 { p1 } else { p2 } - o).unit();
+        let x = (if n1 > 0.0 { p1 } else { p2 } - mid).unit();
         let b = a * (ecc2 - 1.0).max(0.0).sqrt();
         out.open(Curve::Hyperbola { f: Frame { o, x, y: f.z.cross(x), z: f.z }, a, b });
     }
@@ -609,6 +622,16 @@ impl Quadric {
             self.m * q.norm2() - (self.s * dz + 2.0 * self.l) * dz - self.c,
         )
     }
+    /// Whether `a` of [`Quadric::along`] is nothing but rounding for this direction.
+    /// Its two parts are squares of lengths that are known to a few units of the last
+    /// place of one. A fixed limit would not do, because `a` counts by the square of
+    /// the way along the line, and that can be millions.
+    fn never_bends(&self, w: Vec3) -> bool {
+        let up = w.dot(self.z);
+        let x = (w - self.z * up).norm();
+        let noise = 32.0 * f64::EPSILON * (self.m * x + (self.s * up).abs());
+        (self.m * x * x - self.s * up * up).abs() <= noise
+    }
     pub fn at(&self, p: Point) -> f64 {
         self.along(p, Vec3::ZERO).2
     }
@@ -650,6 +673,9 @@ pub(super) struct Rulings<'a> {
     o: Point,
     r: f64,
     q: Quadric,
+    /// All rulings meet the other surface in infinity, as those of a cone do for
+    /// another one with a parallel axis and the same angle. Then the equation is linear.
+    flat: bool,
     /// Heights over `o` between which the region lies.
     lo: f64,
     hi: f64,
@@ -668,7 +694,10 @@ impl<'a> Rulings<'a> {
         let half = 0.5 * (s.x * z.x.abs() + s.y * z.y.abs() + s.z * z.z.abs());
         let half = 1.05 * half + 1e-3 * region.diagonal();
         let limit = 1e3 * (region.diagonal() + mid.abs() + 1.0);
-        Some(Rulings { a, b, o, r, q, lo: mid - half, hi: mid + half, limit })
+        let mut out = Rulings { a, b, o, r, q, flat: false, lo: mid - half, hi: mid + half, limit };
+        // The first coefficient is a trigonometric polynomial of degree two.
+        out.flat = (0..5).all(|i| out.q.never_bends(out.ruling(TAU * i as f64 / 5.0).1));
+        Some(out)
     }
     fn ruling(&self, u: f64) -> (Point, Vec3) {
         let (s, c) = sin_cos(u);
@@ -681,8 +710,11 @@ impl<'a> Rulings<'a> {
     }
     /// Coefficients of `a v^2 + 2 b v + c` along the ruling.
     fn coeffs(&self, u: f64) -> (f64, f64, f64) {
-        let (p, w) = self.ruling(u);
-        self.q.along(p, w)
+        self.on_ruling(self.ruling(u))
+    }
+    fn on_ruling(&self, (p, w): (Point, Vec3)) -> (f64, f64, f64) {
+        let (a, b, c) = self.q.along(p, w);
+        (if self.flat { 0.0 } else { a }, b, c)
     }
     fn valid(&self, p: Point, v: f64) -> bool {
         let eps = 1e-9;
@@ -701,9 +733,9 @@ impl<'a> Rulings<'a> {
 
 impl Sweep for Rulings<'_> {
     fn reach(&self, u: f64) -> f64 {
-        let (a, b, c) = self.coeffs(u);
-        let d = b * b - a * c;
         let (p, w) = self.ruling(u);
+        let (a, b, c) = self.on_ruling((p, w));
+        let d = b * b - a * c;
         let v = -b / a;
         if v.abs() <= self.limit {
             self.b.dist(p + w * v).abs().copysign(d)
@@ -720,8 +752,8 @@ impl Sweep for Rulings<'_> {
         2
     }
     fn root(&self, u: f64, s: i8) -> Option<Point> {
-        let (a, b, c) = self.coeffs(u);
         let (p, w) = self.ruling(u);
+        let (a, b, c) = self.on_ruling((p, w));
         let d = b * b - a * c;
         let v = if s == 0 || d <= 0.0 {
             -b / a
@@ -736,12 +768,11 @@ impl Sweep for Rulings<'_> {
     }
     fn poles(&self) -> Params {
         let cone = matches!(self.a, Surface::Cone { .. });
-        let flat = !cone && self.coeffs(0.0).0.abs() < 1e-12;
-        if !cone && !flat {
+        if !cone && !self.flat {
             return Params::new();
         }
-        let f = |u: f64| if flat { self.coeffs(u).1 } else { self.coeffs(u).0 };
-        trig_zeros(f, if flat { 1 } else { 2 }, 1e-13)
+        let f = |u: f64| if self.flat { self.coeffs(u).1 } else { self.coeffs(u).0 };
+        trig_zeros(f, if cone { 2 } else { 1 }, 1e-13)
     }
     /// Where the other surface crosses the circles at the two ends of the
     /// region.

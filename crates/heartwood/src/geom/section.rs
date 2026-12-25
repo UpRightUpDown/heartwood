@@ -12,6 +12,7 @@ use super::free::between;
 use crate::intersect::free::FreeLine;
 use crate::intersect::follows;
 use crate::math::{Aabb, Point, Transform, Vec2, Vec3, sin_cos, vec::vec2};
+use smallvec::SmallVec;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Node {
@@ -174,13 +175,16 @@ impl SectionCurve {
     /// curve from their curvatures and adds a node close by. Returns whether it
     /// did. Within a known distance they do even if the normals differ a little.
     fn refine_end(&mut self, last: bool, touch: bool) -> bool {
-        let p = self.nodes[if last { self.nodes.len() - 1 } else { 0 }].p;
+        let k = if last { self.nodes.len() - 1 } else { 0 };
+        let (p, (na, nb)) = (self.nodes[k].p, self.normals(k));
+        if !touch && na.cross(nb).norm() > 1e-6 {
+            return false;
+        }
         let gap = self.gap(p);
         let first = touch_zone(&self.a, &self.b, p, gap);
         if !touch {
             return self.end_within(last, false, first);
         }
-        let (na, nb) = self.normals(if last { self.nodes.len() - 1 } else { 0 });
         let mut reach = self.clear(last, first, gap, na.cross(nb).norm());
         // One cubic does not go far on a curve that bends.
         let nodes = self.nodes.clone();
@@ -213,10 +217,13 @@ impl SectionCurve {
         [0.3, 0.5, 0.7].iter().fold(0.0, |m, k| self.gap(self.guess(a + k * (b - a)).0).max(m))
     }
 
-    /// How far off the surfaces the curve goes where a cubic stands for it.
+    /// How far off the surfaces the curve is at its nodes, and where a cubic stands
+    /// for it. Whoever found the nodes solved some equation, and this does not ask
+    /// which one.
     pub(crate) fn astray(&self) -> f64 {
+        let off = self.nodes.iter().fold(0.0, |m, n| self.gap(n.p).max(m));
         let own = (0..self.own.len()).filter(|&i| self.own[i]);
-        own.fold(0.0, |m, i| self.strays(i).max(m))
+        own.fold(off, |m, i| self.strays(i).max(m))
     }
 
     /// Whether the cubic at an end stays that close to both surfaces, and the next
@@ -238,9 +245,6 @@ impl SectionCurve {
         let n = self.nodes.len();
         let (i, j) = if last { (n - 1, n - 2) } else { (0, 1) };
         let (na, nb) = self.normals(i);
-        if na.cross(nb).norm() > 1e-6 && !touch {
-            return false;
-        }
         // The height of one surface over the other is a quadratic form in the
         // tangent plane, and the curve leaves along one of its zero directions.
         let e = self.nodes[i].d.reject(na).unit();
@@ -419,21 +423,31 @@ impl SectionCurve {
     /// crescent are closer to each other than the curve is to its chords, so
     /// chords only say which cubics are too far away.
     pub(crate) fn nearest(&self, p: Point) -> f64 {
-        let mut best = (f64::INFINITY, 0.0);
-        for (i, w) in self.nodes.windows(2).enumerate() {
-            let (e, h) = (w[1].p - w[0].p, w[1].t - w[0].t);
+        // The square of the distance from every chord, and the place on it.
+        let chords: SmallVec<[(f64, f64); 64]> = self.nodes.windows(2).map(|w| {
+            let e = w[1].p - w[0].p;
             let k = ((p - w[0].p).dot(e) / e.norm2().max(1e-300)).clamp(0.0, 1.0);
-            if (w[0].p + e * k).dist(p) - 0.2 * e.norm() > best.0 {
-                continue;
-            }
-            let mut t = k * h;
+            ((w[0].p + e * k).dist2(p), k)
+        }).collect();
+        let first = (0..chords.len()).min_by(|&i, &j| chords[i].0.total_cmp(&chords[j].0)).unwrap();
+        let on_cubic = |i: usize| {
+            let h = self.nodes[i + 1].t - self.nodes[i].t;
+            let mut t = chords[i].1 * h;
             for _ in 0..2 {
                 let (q, d, _) = self.guess_in(i, t);
                 t = (t + (p - q).dot(d) / d.norm2().max(1e-300)).clamp(0.0, h);
             }
-            let d = self.guess_in(i, t).0.dist(p);
-            if d < best.0 {
-                best = (d, w[0].t + t);
+            (self.guess_in(i, t).0.dist(p), self.nodes[i].t + t)
+        };
+        let mut best = on_cubic(first);
+        for (i, c) in chords.iter().enumerate() {
+            // A cubic stays within a fifth of its length from its chord.
+            let reach = best.0 + 0.2 * (self.nodes[i + 1].t - self.nodes[i].t);
+            if i != first && c.0 <= reach * reach {
+                let next = on_cubic(i);
+                if next.0 < best.0 {
+                    best = next;
+                }
             }
         }
         best.1
