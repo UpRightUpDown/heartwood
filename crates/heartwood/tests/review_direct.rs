@@ -17,7 +17,7 @@ use heartwood::math::{Frame, Point, Transform, Vec3};
 use heartwood::primitives::*;
 use heartwood::query::{Side, closest_point, contains};
 use heartwood::sweep::{Profile, revolve};
-use heartwood::topo::{Body, Edge, FaceId, Loc, check};
+use heartwood::topo::{Body, Edge, Face, FaceId, Loc, check};
 use std::f64::consts::PI;
 
 const BALL: f64 = 4.0 / 3.0 * PI * 1000.0;
@@ -256,6 +256,137 @@ fn parts_with_rings_change_as_if_built_that_way() {
     }
     assert!(wrong.is_empty(), "{} of {made} are wrong:\n{}", wrong.len(), wrong.join("\n"));
     assert!(made > 200, "only {made} edits were made");
+}
+
+/// Two rings side by side have one lump in common, with a neck in the middle. When the neck
+/// pinches off there are two lumps, and none of them may be left out.
+#[test]
+fn a_neck_that_pinches_off_does_not_take_half_along() {
+    let other = torus(&Frame::WORLD.at(vec3(0.0, 2.8, -0.8)), 2.8, 0.8);
+    let part = |minor: f64| {
+        intersect(&torus(&Frame::WORLD.at(vec3(3.0, 0.0, -1.0)), 3.0, minor), &other).unwrap()
+    };
+    // The first one touches in the middle of the neck, and the second does not.
+    for (minor, by) in [(1.0, &[-0.05, -0.1, -0.15, -0.2, -0.3][..]), (0.95, &[-0.05, -0.1])] {
+        let b = part(minor);
+        let thick = |f: &(FaceId, &Face)| matches!(f.1.surface, Surface::Torus { minor: m, .. } if m == minor);
+        for &d in by {
+            let faces: Vec<_> = b.faces().filter(thick).map(|f| (f.0, d)).collect();
+            right_or_refused(offset_faces(&b, &faces), volume(&part(minor + d)));
+        }
+    }
+}
+
+/// The wall of a hole touches the wall of its rod along the way, and both edges of the hole
+/// run between the same two corners there.
+#[test]
+fn a_hole_that_touches_the_wall_does_not_disappear() {
+    let part = |by: Vec3| {
+        let a = cylinder(&Frame::from_z(vec3(-7.0, 0.0, -3.0), Vec3::X), 3.0, 14.0);
+        let hole = Frame::from_z(vec3(0.0, -7.0, -2.0) + by, Vec3::Y);
+        subtract(&a, &cylinder(&hole, 2.0, 14.0)).unwrap()
+    };
+    let b = part(Vec3::ZERO);
+    let wall = |f: &(FaceId, &Face)| matches!(f.1.surface, Surface::Cylinder { r, .. } if (r - 2.0).abs() < 1e-9);
+    let faces: Vec<FaceId> = b.faces().filter(wall).map(|f| f.0).collect();
+    for by in [vec3(0.1, 0.0, 0.0001), vec3(0.5, 0.0, 0.01), vec3(1.0, 0.0, 0.01)] {
+        let c = move_faces(&b, &faces, &Transform::translate(by));
+        right_or_refused(c, volume(&part(by)));
+    }
+}
+
+/// Deletes the faces that `on` picks. There is an answer or an error, and no answer that
+/// one of the judges refuses.
+fn deleted(what: &str, b: &Body, on: impl Fn(&Surface) -> bool) {
+    let faces: Vec<FaceId> = b.faces().filter(|f| on(&f.1.surface)).map(|f| f.0).collect();
+    if let Ok(c) = delete_faces(b, &faces) {
+        check(&c, 1e-6).unwrap_or_else(|e| panic!("{what}, {} of {faces:?}: {e}", volume(&c)));
+        audit_body(&c).unwrap_or_else(|e| panic!("{what}, {} of {faces:?}: {e}", volume(&c)));
+    }
+}
+
+fn is_wall(s: &Surface, radius: f64) -> bool {
+    matches!(s, Surface::Cylinder { r, .. } if (r - radius).abs() < 1e-9)
+}
+
+#[test]
+fn a_ball_and_a_hole_that_meet_go_together() {
+    let plate = block_between(vec3(-8.0, -8.0, 0.0), vec3(8.0, 8.0, 5.0));
+    let b = subtract(&plate, &rod(1.0, -1.0, 2.0, 0.5, 9.0)).unwrap();
+    let b = union(&b, &ball(1.0, -3.0, 5.0, 2.5)).unwrap();
+    deleted("a ball and a hole", &b, |s| is_ball(s) || is_wall(s, 0.5));
+}
+
+/// Without its wall a rod with holes has only these holes left on its ends, and they bound
+/// nothing.
+#[test]
+fn holes_do_not_bound_an_end_without_a_wall() {
+    let mut b = rod(0.0, 0.0, 0.0, 7.0, 5.0);
+    for (x, y, r) in [(3.0, 3.0, 2.0), (-2.0, 2.0, 0.5)] {
+        b = subtract(&b, &rod(x, y, -1.0, r, 9.0)).unwrap();
+    }
+    for angle in [0.0, 0.7, 1.9] {
+        let t = Transform::rotate(Vec3::ZERO, vec3(1.0, 2.0, 3.0).unit(), angle);
+        deleted("the wall of a rod", &b.transformed(&t), |s| is_wall(s, 7.0));
+    }
+}
+
+/// Plates and rods with holes, pockets, bosses and blended edges. Each face goes, and each
+/// pair of neighbours.
+#[test]
+fn random_faces_go_or_stay() {
+    let mut made = 0;
+    for seed in seeds(120) {
+        let mut r = Rng::new(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ 0xde1);
+        let mut below = |n: u64| (r.next_u64() % n) as f64;
+        let mut b = match below(4) as u32 {
+            0 | 1 => block_between(vec3(-8.0, -8.0, 0.0), vec3(8.0, 8.0, 5.0)),
+            2 => rod(0.0, 0.0, 0.0, 7.0, 5.0),
+            _ => cone(&Frame::WORLD, 9.0, 6.0, 5.0),
+        };
+        for _ in 0..1 + below(3) as usize {
+            let (x, y) = (below(9) - 4.0, below(9) - 4.0);
+            let (size, kind, deep) = (0.5 + 0.5 * below(5), below(9) as u32, 1.0 + below(3));
+            let at = |z: f64| Frame::WORLD.at(vec3(x, y, z));
+            let c = match kind {
+                0 => subtract(&b, &rod(x, y, -1.0, size, 9.0)),
+                1 => subtract(&b, &rod(x, y, 5.0 - deep, size, 9.0)),
+                2 => union(&b, &rod(x, y, 4.0, size, 1.0 + deep)),
+                3 => subtract(&b, &cone(&at(5.0 - deep), 0.3 * size, size + 0.5, deep)),
+                4 => union(&b, &cone(&at(4.5), size + 0.5, 0.4 * size, deep)),
+                5 => subtract(&b, &ball(x, y, 5.0, size)),
+                6 => union(&b, &ball(x, y, 5.0, size)),
+                7 => subtract(&b, &torus(&at(5.0), size + 0.7, 0.6)),
+                _ => {
+                    let low = vec3(x - size, y - 1.0, 5.0 - deep);
+                    subtract(&b, &block_between(low, vec3(x + size, y + 1.0, 6.0)))
+                }
+            };
+            b = c.unwrap_or(b);
+        }
+        for _ in 0..below(3) as usize {
+            let edges: Vec<_> = b.edges().map(|e| e.0).collect();
+            let e = edges[below(edges.len() as u64) as usize];
+            let d = 0.1 + 0.2 * below(3);
+            let round = below(2) == 0.0;
+            let c =
+                if round { fillet(&b, &[(e, d)]) } else { chamfer(&b, &[(e, Chamfer::Equal(d))]) };
+            b = c.unwrap_or(b);
+        }
+        if seed % 3 == 0 {
+            let turn = Transform::rotate(Vec3::ZERO, vec3(1.0, 2.0, 3.0).unit(), 0.7);
+            b = b.transformed(&Transform::translate(vec3(300.0, 20.0, -50.0)).after(&turn));
+        }
+        let mut sets: Vec<Vec<FaceId>> = b.faces().map(|f| vec![f.0]).collect();
+        sets.extend(b.edges().map(|e| vec![e.1.mate(true).face, e.1.mate(false).face]));
+        for set in sets.into_iter().filter(|s| s.len() < b.face_count() && s.first() != s.get(1)) {
+            let Ok(c) = delete_faces(&b, &set) else { continue };
+            made += 1;
+            check(&c, 1e-6).unwrap_or_else(|e| panic!("seed {seed}, {set:?}: {e}"));
+            audit_body(&c).unwrap_or_else(|e| panic!("seed {seed}, {set:?}: {e}"));
+        }
+    }
+    assert!(made > 100, "only {made} edits were made");
 }
 
 /// The edge between a turned spline and a ball is run through the other way when the ball

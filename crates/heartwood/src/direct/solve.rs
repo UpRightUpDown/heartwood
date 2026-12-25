@@ -55,6 +55,8 @@ pub(super) enum Flaw {
     Gone,
     /// The surfaces do not meet there, or not in one curve between the ends.
     Apart,
+    /// It was a ring around a neck that pinched off, and is two rings now.
+    Split,
     /// The faces met smoothly and no longer do.
     Tangency,
 }
@@ -797,6 +799,23 @@ impl Web<'_> {
                 if best.as_ref().is_none_or(|b| gap < b.0) {
                     best = Some((gap, like(g.curve, t0, t1, base)));
                 }
+            }
+        }
+        // A neck that pinches off makes two rings of one. The place that is followed lies on
+        // one of them, and the other would be lost without a word about it.
+        if ring
+            && curves.iter().filter(|c| c.closed).count() > 1
+            && let Some((_, g)) = &best
+        {
+            let parts = (0..16).any(|i| {
+                let t = base.t0 + (base.t1 - base.t0) * (f64::from(i) + 0.5) / 16.0;
+                on_both(a, b, base.curve.eval(t)).is_some_and(|p| {
+                    off(&g.curve, p, g.t0) > 10.0 * TOL
+                        && curves.iter().any(|c| c.closed && off(&c.curve, p, c.t0) < 10.0 * TOL)
+                })
+            });
+            if parts {
+                return Err(Flaw::Split);
             }
         }
         match best {

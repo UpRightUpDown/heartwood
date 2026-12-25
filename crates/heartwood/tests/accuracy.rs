@@ -5,6 +5,7 @@
 // The reference values keep more digits than fit, so that they can be checked.
 #![allow(clippy::excessive_precision)]
 
+use heartwood::audit::Rng;
 use heartwood::boolean::{Op, boolean};
 use heartwood::geom::nurbs::NurbsCurve;
 use heartwood::geom::{Curve, Surface};
@@ -374,6 +375,29 @@ fn a_long_conic_meets_a_small_ring() {
                 let w = 0.3 / d.norm();
                 let near = |x: f64| z.iter().filter(|z| (z.t - x).abs() < 0.1 * w).count();
                 assert_eq!((near(t - w), near(t + w)), (1, 1), "{c:?} at {t}: {z:?}");
+            }
+        }
+    }
+}
+
+/// The arc itself is short, and only its circle is far larger than the ring.
+#[test]
+fn a_short_arc_of_a_long_circle_meets_a_small_ring() {
+    let mut r = Rng::new(3);
+    for big in [1e3, 1e4, 1e5, 1e6] {
+        let f = Frame::from_zx(vec3(-big, 0.0, 0.0), Vec3::Z, Vec3::X);
+        for c in [Curve::Circle { f, r: big }, Curve::Ellipse { f, a: big, b: 0.9 * big }] {
+            for i in 0..200 {
+                let axis = vec3(r.unit() - 0.5, r.unit() - 0.5, r.unit() - 0.5);
+                let mut ring = Frame::from_z(vec3(0.0, 8.0 * r.unit() - 4.0, 0.0), axis);
+                ring.o = ring.o + ring.x;
+                let s = Surface::Torus { f: ring, major: 1.0, minor: 0.3 };
+                let end = 10.0 / big;
+                let found = curve_surface(&c, -end, end, &s, 1e-7);
+                let crossings = found.points().iter().filter(|z| z.crosses()).count();
+                let side = |k: i32| s.dist(c.eval(end * f64::from(k) / 2000.0)) > 0.0;
+                let least = (-2000..2000).filter(|&k| side(k) != side(k + 1)).count();
+                assert!(crossings >= least, "{c:?}, {i}: {crossings} of {least}");
             }
         }
     }

@@ -28,6 +28,9 @@ const ROUNDS: usize = 200;
 /// How far to go on after an event, as a part of what is left of the edit.
 const AHEAD: f64 = 0.01;
 
+/// Between two places of an edit that are closer than this, as a part of the whole edit,
+/// nothing moves by more than a millionth of its way.
+const STILL: f64 = 1e-6;
 /// A place between two others that are closer than this is known well.
 const NARROW: f64 = 1e-12;
 
@@ -430,6 +433,10 @@ impl Web<'_> {
 
     /// Deals with everything that disappears between `lo` and `s`.
     fn event(&mut self, bad: &[(u32, Flaw)], folded: &[u32], lo: f64, s: f64) -> Result<()> {
+        // No way to heal a wound makes two edges of one.
+        if let Some(&(e, flaw)) = bad.iter().find(|x| x.1 == Flaw::Split) {
+            return Err(self.refusal(e, flaw));
+        }
         let gone = self.gone;
         // What was seen before an earlier event is out of date.
         self.event += 1;
@@ -466,7 +473,12 @@ impl Web<'_> {
         look.sort_unstable();
         look.dedup();
         for e in look {
-            self.edges[e as usize].seen = (self.event, self.geom_at(e, lo));
+            // Right after an edge was placed it is where it was. Two edges between the same
+            // two corners that have come together there would both be found as one of them.
+            let link = &self.edges[e as usize];
+            let g =
+                if lo - link.born < STILL { Some(link.base.clone()) } else { self.geom_at(e, lo) };
+            self.edges[e as usize].seen = (self.event, g);
         }
         // Edges that have no length left.
         let mut zero: Vec<u32> = Vec::new();

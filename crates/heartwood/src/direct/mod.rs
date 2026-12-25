@@ -396,6 +396,9 @@ fn within_reach(b: &Aabb) -> bool {
 
 /// Makes the new body and checks it. The faces in `asked` were meant to go.
 fn finish(body: &Body, w: &mut Web, asked: &[FaceId]) -> Result<Body> {
+    if let Some(id) = w.unplaced() {
+        return Err(DirectError::Torn(id));
+    }
     let lost = w.lost();
     let (out, touched) = w.commit();
     if out.is_empty() {

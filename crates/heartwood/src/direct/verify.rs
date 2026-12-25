@@ -276,6 +276,20 @@ pub(super) fn point_inside(b: &Body, f: FaceId) -> Option<Point> {
     Look::new(b, f, None).inside(b)
 }
 
+/// Whether each edge of the new loops of a face starts at the corner where the one before
+/// it ends.
+fn loops_close(b: &Body, t: &Touched) -> bool {
+    let loops = &b.face(t.id).loops;
+    t.loops.clone().all(|i| {
+        let l = &loops[i as usize];
+        let end = |x: &Fin, at: bool| b.edge(x.edge).v[(x.fwd == at) as usize];
+        (0..l.len()).all(|i| {
+            let (v, w) = (end(&l[i], true), end(&l[(i + 1) % l.len()], false));
+            v == w && (v.is_some() || l.len() == 1)
+        })
+    })
+}
+
 /// Checks the touched faces of `b`. `old` is the body before the edit, and `lost`
 /// has the boxes of its faces that are gone. Pairs for which `known` is true are
 /// fine for another reason.
@@ -299,7 +313,7 @@ pub(super) fn verify(
     order.sort_unstable_by_key(|t| t.id);
     let find = |f: FaceId| order.binary_search_by_key(&f, |t| t.id).ok().map(|i| order[i]);
     for t in &order {
-        if !t.sound && !loops_fit(b, t) {
+        if !loops_close(b, t) || !t.sound && !loops_fit(b, t) {
             return Err(Fault::Layout(t.id));
         }
     }
@@ -865,7 +879,10 @@ fn flat_fit(b: &Body, f: &Face, t: &Touched) -> bool {
     let out = (0..loops.len()).max_by(|&i, &j| size(i).total_cmp(&size(j))).unwrap();
     let near: SmallVec<[usize; 8]> =
         (0..loops.len()).filter(|&i| i != out && (t.is_new(i) || t.is_near(&boxes[i]))).collect();
-    if t.is_new(out) && (area(b, &loops[out], n) <= 0.0 || !lobes_fit(b, f, &loops[out], n))
+    // When the loop around the face is gone, the largest one left is a hole that nothing
+    // came near.
+    if (t.is_new(out) || t.remade)
+        && (area(b, &loops[out], n) <= 0.0 || !lobes_fit(b, f, &loops[out], n))
         || near.iter().any(|&i| t.is_new(i) && area(b, &loops[i], n) >= 0.0)
     {
         return false;

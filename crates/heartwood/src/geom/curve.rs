@@ -445,6 +445,11 @@ impl Curve {
         let reach = torus_reach(*major, *minor);
         // Twice the reach leaves more room than any tolerance needs.
         let around = Aabb::from_points([f.o]).grow(2.0 * reach);
+        let size = match self {
+            Curve::Circle { r, .. } => *r,
+            Curve::Ellipse { a, b, .. } => a.max(*b),
+            _ => 0.0,
+        };
         let mut out = Params::new();
         let mut todo: SmallVec<[(f64, f64); 32]> = SmallVec::new();
         todo.push((t0, t1));
@@ -459,9 +464,7 @@ impl Curve {
             let mid = 0.5 * (a + b);
             if region.diagonal() > LONG * reach && a < mid && mid < b {
                 todo.extend([(mid, b), (a, mid)]);
-            } else if (a, b) != (t0, t1)
-                && matches!(self, Curve::Circle { .. } | Curve::Ellipse { .. })
-            {
+            } else if size > LONG * reach {
                 // The search for them on a circle takes values from all around it, and
                 // the far ones are as large as before. This one stays on the arc.
                 let g = |t: f64| s.implicit(self.eval(t));

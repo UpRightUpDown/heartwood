@@ -33,6 +33,19 @@ impl Web<'_> {
         (out, touched)
     }
 
+    /// A face beside an edge or a corner that has no place at the end of the edit. Then
+    /// the edit did not go well, although nothing noticed it on the way.
+    pub fn unplaced(&self) -> Option<FaceId> {
+        let edge = (0..self.edges.len() as u32)
+            .find(|&e| self.edges[e as usize].live && !self.is_placed(e))
+            .map(|e| 2 * e);
+        let corner = || self.verts.iter().find(|k| k.live && k.moved && k.p.is_none());
+        let h = edge.or_else(|| corner().map(|k| k.leave))?;
+        let sides = [h, h ^ 1].into_iter().filter(|&h| h != NONE && h != NONE ^ 1);
+        let mut known = sides.filter(|&h| self.half[h as usize].face != NONE);
+        Some(self.faces[known.next().map_or(0, |h| self.left(h)) as usize].id)
+    }
+
     /// Returns corners that stay where they are for other edges, and get a new
     /// handle in the web.
     fn put_vertices(&mut self, out: &mut Body) -> Vec<(u32, VertId)> {
