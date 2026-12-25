@@ -6,8 +6,8 @@ use heartwood::math::{Frame, Point, Vec3, sin_cos, vec::vec2, vec::vec3};
 use heartwood::primitives::{block, block_between, cone, cylinder, prism, torus};
 use heartwood::query::{Side, contains};
 use heartwood::sweep::{
-    Draw, Path, PathError, Profile, ProfileError, SweepError, Turn, extrude, extrude_drafted,
-    extrude_symmetric, pipe, revolve,
+    Draw, Path, PathError, Profile, ProfileError, SweepError, Turn, Unsupported, extrude,
+    extrude_drafted, extrude_symmetric, pipe, revolve,
 };
 use heartwood::topo::{Body, check};
 use std::f64::consts::{PI, TAU};
@@ -358,6 +358,84 @@ fn primitives_at_their_limits() {
     for (i, make) in bad.into_iter().enumerate() {
         assert!(std::panic::catch_unwind(make).is_err(), "{i}");
     }
+}
+
+/// A tube whose hole outgrows its outside, next to a large plate. The area that is left
+/// is far above zero, so only the nesting shows it.
+#[test]
+fn a_hole_that_outgrows_its_outside() {
+    let p = drawn(W, |d| {
+        d.rectangle((10.0, 0.0), (30.0, 20.0)).circle((0.0, 0.0), 1.0).circle((0.0, 0.0), 0.8);
+    });
+    let got = extrude_drafted(&p.unwrap(), 1.0, 0.3);
+    assert!(matches!(got, Err(SweepError::Collapses(_))));
+}
+
+/// Three quarters of a disc of radius 2, which has a corner at its centre.
+fn three_quarters(d: &mut Draw) {
+    d.move_to((0.0, 0.0)).line_to((2.0, 0.0)).arc_to((0.0, 0.0), (0.0, -2.0), Turn::Left).close();
+}
+
+#[test]
+fn arcs_of_more_than_half_a_turn_are_seen_all_along() {
+    let with = |c: (f64, f64), r: f64| {
+        drawn(W, |d| {
+            three_quarters(d);
+            d.circle(c, r);
+        })
+    };
+    // A hole near the far side of the arc, and one lump in the missing quarter.
+    assert!((with((-1.0, 1.0), 0.5).unwrap().area() - 2.75 * PI).abs() < 1e-13);
+    assert!((with((1.0, -1.0), 0.5).unwrap().area() - 3.25 * PI).abs() < 1e-13);
+    // Circles that cross the arc at different places, and one that touches it.
+    for c in [(2.0f64.sqrt(), 2.0f64.sqrt()), (0.0, 2.0), (-2.0, 0.0), (-1.4, -1.4), (-2.5, 0.0)] {
+        let got = with(c, 0.5);
+        assert!(matches!(got, Err(ProfileError::Contact(..))), "{c:?}");
+    }
+    let solid = extrude(&drawn(W, three_quarters).unwrap(), Vec3::Z).unwrap();
+    assert_eq!(solid.bbox().min, vec3(-2.0, -2.0, 0.0));
+}
+
+/// The line that follows an arc cuts the last 0.05 of it off.
+#[test]
+fn a_wire_that_crosses_itself_next_to_a_corner() {
+    let (s, c) = sin_cos(PI / 2.0 - 0.05);
+    let got = drawn(W, |d| {
+        d.move_to((1.0, 0.0)).arc_to((0.0, 0.0), (0.0, 1.0), Turn::Left);
+        // Through the point of the arc at 0.05 from its end, and on outside of it.
+        d.line_to((3.0 * c, 1.0 + 3.0 * (s - 1.0))).line_to((3.0, 1.0)).line_to((3.0, 0.0)).close();
+    });
+    assert!(matches!(got, Err(ProfileError::Contact(..))), "{got:?}");
+}
+
+#[test]
+fn walls_that_are_not_round_and_walls_that_look_inwards() {
+    // A circle pushed at a slant, along an axis of its frame and between the two.
+    let disc = drawn(W, |d| _ = d.circle((0.0, 0.0), 1.0)).unwrap();
+    for lean in [Vec3::X, Vec3::X * 1e-3, vec3(1.0, 1.0, 0.0), vec3(1e-3, 1e-3, 0.0)] {
+        let got = extrude(&disc, Vec3::Z + lean).unwrap_err();
+        assert!(matches!(got, SweepError::Unsupported(Unsupported::EllipticCylinder, _)));
+    }
+    // Half of a flat ring about the origin gives a hollow ball, and a bent bar.
+    let p = drawn(W, |d| {
+        d.move_to((0.0, -2.0)).arc_to((0.0, 0.0), (0.0, 2.0), Turn::Left);
+        d.line_to((0.0, 1.0)).arc_to((0.0, 0.0), (0.0, -1.0), Turn::Right).close();
+    })
+    .unwrap();
+    for angle in [TAU, 2.0] {
+        let b = revolve(&p, Vec3::ZERO, Vec3::Y, angle).unwrap();
+        check(&b, 1e-7).unwrap();
+        let want = 14.0 / 3.0 * angle;
+        assert!((mass(&b).volume - want).abs() < 1e-12 * want, "{}", mass(&b).volume);
+    }
+}
+
+/// The last leg is too short for its bend.
+#[test]
+fn a_bend_without_room_after_it() {
+    let path = Path::rounded(&[Vec3::ZERO, Vec3::X * 9.0, vec3(9.0, 1.0, 0.0)], 2.0);
+    let p = drawn(path.start_frame(), |d| _ = d.circle((0.0, 0.0), 0.2)).unwrap();
+    assert_eq!(pipe(&p, &path).unwrap_err(), SweepError::Path(PathError::NoRoom(1)));
 }
 
 // ------------------------------------------------- faults of the kernel
