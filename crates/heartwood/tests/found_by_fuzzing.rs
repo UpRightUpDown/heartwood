@@ -103,7 +103,6 @@ fn free_form_blocks_that_touch_along_an_edge_are_quick() {
 
 /// A cylinder whose two rims are half circles. An edge without vertices has to close.
 #[test]
-#[ignore = "check, topo/check.rs:49: does not look whether an edge without vertices closes"]
 fn a_rim_that_does_not_close_is_no_solid() {
     let whole = cylinder(&Frame::WORLD, 1.0, 2.0);
     let mut half = Body::new();

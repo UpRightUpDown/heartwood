@@ -8,7 +8,7 @@ use crate::math::{
     Aabb, Frame, Point, Transform, Vec3, asinh, atan2, cosh, sin_cos, sinh, wrap_angle,
 };
 use smallvec::SmallVec;
-use std::f64::consts::TAU;
+use std::f64::consts::{PI, TAU};
 use std::sync::Arc;
 
 #[derive(Clone, Debug, PartialEq)]
@@ -100,6 +100,27 @@ impl Curve {
 
     pub fn tangent(&self, t: f64) -> Vec3 {
         self.d1(t).1.unit()
+    }
+
+    /// The axis and the half angle of a cone that holds all tangents between `t0` and
+    /// `t1`. `None` when they are not known to stay within a right angle of an axis.
+    pub(crate) fn tangent_cone(&self, t0: f64, t1: f64) -> Option<(Vec3, f64)> {
+        let (axis, half) = match self {
+            Curve::Line { d, .. } => (*d, 0.0),
+            Curve::Section(s) => return s.tangent_cone(t0, t1),
+            Curve::Nurbs(s) => return s.tangent_cone(t0, t1),
+            // Conics always turn to the same side, so an end is farthest from the middle.
+            _ => {
+                let round = matches!(self, Curve::Circle { .. } | Curve::Ellipse { .. });
+                if round && t1 - t0 >= PI {
+                    return None;
+                }
+                let axis = self.tangent(0.5 * (t0 + t1));
+                let half = [t0, t1].map(|t| self.tangent(t).angle(axis));
+                (axis, half[0].max(half[1]) + 1e-12)
+            }
+        };
+        (half < 0.5 * PI).then_some((axis, half))
     }
 
     /// Period of the parametrisation, for curves that close on themselves.

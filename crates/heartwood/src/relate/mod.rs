@@ -47,8 +47,8 @@ pub enum RelateError {
     /// A body reaches farther than [`REACH`](crate::REACH) from the origin, or its
     /// size is not a number.
     TooFar,
-    /// A coordinate or length is infinite or not a number, or a clearance is
-    /// negative.
+    /// A coordinate or length is infinite, not a number or too large to measure with, or
+    /// a clearance is negative.
     BadNumber,
     /// A plane has no normal.
     NoNormal,
@@ -73,7 +73,10 @@ impl fmt::Display for RelateError {
                 write!(f, "a body reaches farther than {:e} from the origin", crate::REACH)
             }
             RelateError::BadNumber => {
-                write!(f, "a number is infinite, not a number, or negative where it must not be")
+                write!(
+                    f,
+                    "a number is infinite, far too large, not a number, or negative where it must not be"
+                )
             }
             RelateError::NoNormal => write!(f, "the plane has no normal"),
             RelateError::Cut(e) => write!(f, "the plane could not cut the solid: {e}"),

@@ -8,13 +8,14 @@ use common::{any_move, parts};
 use heartwood::audit::Rng;
 use heartwood::boolean::{subtract, union};
 use heartwood::convert::to_nurbs;
-use heartwood::geom::Surface;
+use heartwood::geom::{Curve, Surface};
 use heartwood::mass::mass;
-use heartwood::math::{Frame, vec::Vec3, vec::vec3};
+use heartwood::math::{Frame, Vec3, vec::vec3};
 use heartwood::primitives::*;
 use heartwood::save::{SaveError, Writer, read};
 use heartwood::sweep::{Profile, revolve};
-use heartwood::topo::{Body, EdgeGeom, check::check};
+use heartwood::topo::{Body, EdgeGeom, Face, Fin, VertId, check::check};
+use std::f64::consts::TAU;
 use std::sync::Arc;
 
 fn file(b: &Body) -> Vec<u8> {
@@ -344,6 +345,51 @@ fn an_arc_of_many_turns_is_refused() {
     assert_eq!(read(&file(&b)).err(), Some(SaveError::Part(first)));
 }
 
+/// `check` finds an edge without vertices that is not a whole circle.
+#[test]
+fn a_rim_that_does_not_close_is_found() {
+    for (turn, sound) in [(TAU, true), (0.5 * TAU, false), (TAU - 1e-5, false)] {
+        // Two sides of a disc.
+        let mut b = Body::new();
+        let f = Frame::WORLD;
+        let rim = EdgeGeom::new(Curve::circle(f, 2.0), 0.0, turn);
+        let rim = b.add_edge(Arc::new(rim), [VertId::NONE; 2]);
+        for up in [true, false] {
+            b.add_face(Face::new(Surface::Plane(f), up, [vec![Fin { edge: rim, fwd: up }]]));
+        }
+        assert_eq!(check(&b, 1e-7).is_ok(), sound, "{turn}");
+    }
+}
+
+/// What the reader refuses by itself, and what it leaves to `check`.
+#[test]
+fn the_reader_refuses_numbers_that_make_no_sense() {
+    let refused = |b: &Body| read(&file(b)).and_then(|s| s.body(0)).is_err();
+    let cube = block(&Frame::WORLD, vec3(1.0, 1.0, 1.0));
+    assert!(!refused(&cube));
+    let mut b = cube.clone();
+    b.add_vertex_tol(Vec3::ZERO, -5.0);
+    assert!(refused(&b), "a tolerance below nought");
+    let mut b = Body::new();
+    let v = [Vec3::ZERO, Vec3::X].map(|p| b.add_vertex(p));
+    let line = Curve::Line { o: Vec3::ZERO, d: Vec3::ZERO };
+    b.add_edge(Arc::new(EdgeGeom::new(line, 0.0, 1.0)), v);
+    assert!(refused(&b), "a line without a direction");
+    // This ball would have a volume below nought.
+    let mut b = Body::new();
+    let f = Frame { z: -Vec3::Z, ..Frame::WORLD };
+    b.add_face(Face::new(Surface::Sphere { f, r: 1.0 }, true, Vec::<Vec<Fin>>::new()));
+    assert!(refused(&b), "a left-handed frame");
+
+    // A corner that is off its edges makes sense by itself. The parts do not fit, and
+    // that is for `check` to find.
+    let mut b = Body::new();
+    let v = [Vec3::ZERO, vec3(1.0, 0.5, 0.0)].map(|p| b.add_vertex(p));
+    let line = Curve::Line { o: Vec3::ZERO, d: Vec3::X };
+    b.add_edge(Arc::new(EdgeGeom::new(line, 0.0, 1.0)), v);
+    assert!(!refused(&b) && check(&load(&file(&b)), 1e-7).is_err());
+}
+
 /// The side of a barrel is a ring whose tube has its centre beyond the axis, so
 /// its major radius is negative. In a flare it is positive but less than the
 /// minor one.
@@ -355,7 +401,7 @@ fn barrels_and_flares_come_back() {
         let mut d = Profile::on(Frame::from_zx(Vec3::ZERO, -Vec3::Y, Vec3::X));
         d.move_to((0.0, -1.0)).line_to((end, -1.0)).arc_through((2.0, 0.0), (end, 1.0));
         d.line_to((0.0, 1.0)).close();
-        let a = revolve(&d.build().unwrap(), Vec3::ZERO, Vec3::Z, std::f64::consts::TAU).unwrap();
+        let a = revolve(&d.build().unwrap(), Vec3::ZERO, Vec3::Z, TAU).unwrap();
         let ring = a.faces().find_map(|(_, f)| match f.surface {
             Surface::Torus { major, .. } => Some(major),
             _ => None,

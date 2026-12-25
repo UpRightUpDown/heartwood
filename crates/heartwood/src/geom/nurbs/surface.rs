@@ -158,10 +158,11 @@ impl NurbsSurface {
     pub(crate) fn beziers(&self) -> &[Hom] {
         &self.beziers
     }
-    /// The same surface with other control points for its Bezier patches, as
-    /// many as before.
-    pub(crate) fn with_beziers(self, beziers: Vec<Hom>) -> Self {
-        Self::assemble(self.u, self.v, self.points, beziers, self.rational)
+    /// The same surface with control points for its Bezier patches that were rounded in
+    /// another way. `None` when they stand for another surface.
+    pub(crate) fn with_beziers(self, beziers: Vec<Hom>) -> Option<Self> {
+        super::alike(&beziers, &self.beziers, self.bounds().diagonal())
+            .then(|| Self::assemble(self.u, self.v, self.points, beziers, self.rational))
     }
 
     /// The whole net as rows along `u`.

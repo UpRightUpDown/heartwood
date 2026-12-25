@@ -1,6 +1,7 @@
 //! Many solids at once.
 
 use super::decide::between;
+use super::smooth::SAME;
 use super::{Clash, Distance, RelateError, check};
 use crate::TOL;
 use crate::bvh::Tree;
@@ -133,7 +134,7 @@ impl<'a> Group<'a> {
 
     /// The solid closest to another one, which need not be in the group, and the
     /// distance to it: the first point is on the solid of the group. The first of
-    /// several that are equally close. `None` for a group without solids.
+    /// several that are equally close, up to 1e-9. `None` for a group without solids.
     pub fn nearest(&self, b: &Body) -> Result<Option<(usize, Distance)>, RelateError> {
         check(b)?;
         let bb = b.bbox();
@@ -142,27 +143,31 @@ impl<'a> Group<'a> {
         self.tree
             .near_box(&bb, &limit, |i| order.push((self.boxes[i as usize].gap2(&bb), i as usize)));
         order.sort_unstable_by(|x, y| x.0.total_cmp(&y.0).then(x.1.cmp(&y.1)));
-        let mut best: Option<(usize, Distance)> = None;
+        let mut first = First::new();
         for (gap, i) in order {
-            let most = best.map_or(f64::INFINITY, |b| sq(b.1.dist));
-            if gap > most || most == 0.0 {
+            if gap > sq(first.least + SAME) {
                 break;
             }
+            let most = sq(first.most(i));
+            if gap > most || most == 0.0 {
+                continue;
+            }
             if let Some(d) = between(self.body(i), b, &Cell::new(most))? {
-                best = Some((i, d));
+                first.take(i, d.dist, d);
             }
         }
-        Ok(best)
+        Ok(first.best)
     }
 
-    /// The solid closest to a point. The first of several that are equally close.
-    /// `None` for a group without solids.
+    /// The solid closest to a point. The first of several that are equally close, up to
+    /// 1e-9. `None` for a group without solids. A point more than about 1e19 away is
+    /// refused.
     pub fn nearest_to_point(&self, p: Point) -> Result<Option<Nearest>, RelateError> {
         if !p.is_finite() {
             return Err(RelateError::BadNumber);
         }
         let limit = Cell::new(f64::INFINITY);
-        let mut best: Option<Nearest> = None;
+        let mut first = First::new();
         self.tree.near(p, &limit, |i| {
             if self.boxes[i as usize].dist2(p) > limit.get() {
                 return;
@@ -174,11 +179,45 @@ impl<'a> Group<'a> {
                 let Some(c) = closest_point(body, p) else { return };
                 Nearest { body: i as usize, dist: c.dist, p: c.p, on: Some(c.on) }
             };
-            if best.is_none_or(|b| (new.dist, new.body) < (b.dist, b.body)) {
-                limit.set(sq(new.dist));
-                best = Some(new);
-            }
+            first.take(new.body, new.dist, new);
+            limit.set(sq(first.least + SAME));
         });
-        Ok(best)
+        // The tree has 32 bits for the square of a distance. Farther away than they reach
+        // it finds nothing.
+        if first.best.is_none() && self.tree.len() > 0 {
+            return Err(RelateError::BadNumber);
+        }
+        Ok(first.best.map(|b| b.1))
+    }
+}
+
+/// The first of the closest solids, whatever the order they are looked at. Distances that
+/// differ by less than `SAME` are equal, since rounding can make as much of a difference.
+struct First<T> {
+    best: Option<(usize, T)>,
+    least: f64,
+}
+
+impl<T> First<T> {
+    fn new() -> First<T> {
+        First { best: None, least: f64::INFINITY }
+    }
+
+    /// Whether a solid comes before the best one, so it only has to be as close.
+    fn earlier(&self, i: usize) -> bool {
+        self.best.as_ref().is_none_or(|b| i < b.0)
+    }
+
+    /// The distance up to which a solid matters.
+    fn most(&self, i: usize) -> f64 {
+        if self.earlier(i) { self.least + SAME } else { self.least }
+    }
+
+    fn take(&mut self, i: usize, dist: f64, x: T) {
+        let slack = if self.earlier(i) { SAME } else { -SAME };
+        if dist <= self.least + slack {
+            self.best = Some((i, x));
+        }
+        self.least = self.least.min(dist);
     }
 }

@@ -23,6 +23,8 @@ pub enum CheckError {
     Loops(FaceId),
     /// A face without a boundary on a surface that is not closed.
     Unbounded(FaceId),
+    /// An edge without vertices does not end where it starts, by this distance.
+    OpenEdge(EdgeId, f64),
     /// An edge refers to a face that does not use it.
     StrayUse(EdgeId),
     /// No edge ends at this vertex.
@@ -46,6 +48,9 @@ impl fmt::Display for CheckError {
             }
             Loops(x) => write!(f, "the loops of face {} do not bound one region", x.0),
             Unbounded(x) => write!(f, "face {} has no boundary, and its surface has no end", x.0),
+            OpenEdge(e, d) => {
+                write!(f, "edge {} has no vertices, but its ends are {d:.1e} apart", e.0)
+            }
             StrayUse(e) => {
                 write!(f, "edge {} and the faces beside it do not refer to each other", e.0)
             }
@@ -80,6 +85,12 @@ pub fn check(b: &Body, tol: f64) -> Result<(), CheckError> {
                 if x.tol < e.geom.gap {
                     return Err(CheckError::VertexInEdge(v, id));
                 }
+            }
+        }
+        if e.v[0].is_none() {
+            let d = e.geom.start().dist(e.geom.end());
+            if d.is_nan() || d > tol {
+                return Err(CheckError::OpenEdge(id, d));
             }
         }
     }

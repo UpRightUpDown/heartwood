@@ -804,8 +804,8 @@ HW_API HwStatus hw_section_area(const HwSection *section, double *out);
 /* A frame in the plane, with z along the normal. */
 HW_API HwStatus hw_section_frame(const HwSection *section, HwFrame *out);
 typedef struct HwSectionCurve {
-    /* A line runs along z of its frame, and other curves run right-handed around it,
-     * from `start` to `end`. */
+    /* The curve runs from `start` to `end`: a line along z of its frame, and other
+     * curves towards y, which is z cross x, where they cross the axis x of the frame. */
     HwCurve curve;
     HwVec3 start, end;
     /* The face that the plane cuts here. */

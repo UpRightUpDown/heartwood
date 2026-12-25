@@ -11,6 +11,7 @@ use super::{Mover, Surface};
 use crate::intersect::free::FreeLine;
 use crate::math::poly::{find_root, find_root_to};
 use crate::math::{Aabb, Point, Transform, Vec2, Vec3, sin_cos, vec::vec2};
+use std::f64::consts::PI;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Node {
@@ -435,6 +436,38 @@ impl SectionCurve {
             closed: self.closed,
             touch: self.touch,
         }
+    }
+
+    /// The axis and the half angle of a cone that holds all tangents between `t0` and
+    /// `t1`, or `None` when that cone would be wider than a right angle to its axis.
+    pub(crate) fn tangent_cone(&self, t0: f64, t1: f64) -> Option<(Vec3, f64)> {
+        // A curve that keeps to the pad of its box, and has the place and the direction of
+        // the cubic at both nodes, is not farther than this from its direction in between.
+        const PAD: f64 = 0.08;
+        let axis = self.rough(0.5 * (t0 + t1)).1.try_unit()?;
+        let len = self.domain().1;
+        let mut half = 0.0f64;
+        let mut add = |d: Vec3| half = half.max(d.angle(axis));
+        // The derivative of a cubic is a positive combination of those at its ends and of
+        // a third vector.
+        let mut cover = |a: f64, b: f64| {
+            for i in self.locate(a)..self.nodes.len() - 1 {
+                let (n0, n1) = (self.nodes[i].t, self.nodes[i + 1].t);
+                let (x, y) = (a.max(n0), b.min(n1));
+                if x >= y {
+                    break;
+                }
+                let ((p, d, _), (q, e, _)) = (self.guess_in(i, x - n0), self.guess_in(i, y - n0));
+                [d, (q - p) * (3.0 / (y - x)) - d - e, e].into_iter().for_each(&mut add);
+            }
+        };
+        let turn = if self.closed { (t0 / len).floor() * len } else { 0.0 };
+        let (a, b) = (t0 - turn, t1 - turn);
+        cover(a, b.min(len));
+        if self.closed && b > len {
+            cover(0.0, (b - len).min(len));
+        }
+        (half + PAD < 0.5 * PI).then_some((axis, half + PAD))
     }
 
     pub fn bbox(&self, t0: f64, t1: f64) -> Aabb {

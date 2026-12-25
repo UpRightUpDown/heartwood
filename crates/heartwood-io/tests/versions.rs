@@ -153,3 +153,23 @@ fn nothing_is_written_when_another_program_was_there() {
     let e = Versions::open(&step).unwrap_err().to_string();
     assert_eq!(e, "this is not a file of Heartwood");
 }
+
+/// The versions from before a file was opened are as whole after it has grown, and what
+/// was damaged at its end is gone then.
+#[test]
+fn versions_from_before_stay_whole_when_the_file_grows() {
+    let path = place("older").join("model.hw");
+    Versions::open(&path).unwrap().append(one("plate", &plate())).unwrap();
+    for torn in [0, 25] {
+        let mut data = fs::read(&path).unwrap();
+        data.extend(vec![7; torn]);
+        fs::write(&path, data).unwrap();
+        let mut v = Versions::open(&path).unwrap();
+        let old = v.get(0, true).unwrap();
+        assert_eq!((old.well, old.warnings.len()), (torn == 0, (torn > 0) as usize));
+        v.append(one("drilled", &drilled(&plate(), torn))).unwrap();
+        for i in 0..v.len() {
+            assert_eq!(faces(&v, i), [if i == 0 { 6 } else { 7 }]);
+        }
+    }
+}

@@ -6,7 +6,7 @@ use crate::geom::{Curve, Mover, Surface};
 use crate::mass::{Kept, Mass};
 use crate::math::{Aabb, Point, Transform, Vec3};
 use smallvec::SmallVec;
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, OnceLock};
 
 macro_rules! ids {
@@ -121,6 +121,8 @@ pub struct Face {
     pub tag: u64,
     chart: OnceLock<Arc<Chart>>,
     bbox: OnceLock<Aabb>,
+    /// Whether `bbox` can be larger than the face. Known once `bbox` is.
+    roomy: AtomicBool,
     places: OnceLock<Box<Places>>,
     pub(crate) mass: Kept,
 }
@@ -134,6 +136,7 @@ impl Clone for Face {
             tag: self.tag,
             chart: self.chart.clone(),
             bbox: self.bbox.clone(),
+            roomy: AtomicBool::new(self.roomy.load(Ordering::Relaxed)),
             places: OnceLock::new(),
             mass: Kept::default(),
         }
@@ -160,6 +163,7 @@ impl Face {
             tag: 0,
             chart: OnceLock::new(),
             bbox: OnceLock::new(),
+            roomy: AtomicBool::new(false),
             places: OnceLock::new(),
             mass: Kept::default(),
         }
@@ -674,9 +678,14 @@ impl Body {
         let face = self.face(f);
         *face.bbox.get_or_init(|| {
             let mut b = Aabb::EMPTY;
+            let mut roomy = face.surface.free().is_some();
             for fin in face.fins() {
-                b = b.union(self.edge(fin.edge).geom.bbox);
+                let g = &self.edge(fin.edge).geom;
+                b = b.union(g.bbox);
+                let curved = matches!(g.curve, Curve::Section(_) | Curve::Nurbs(_));
+                roomy |= curved || g.gap > 0.0;
             }
+            face.roomy.store(roomy, Ordering::Relaxed);
             if let Some(s) = face.surface.free() {
                 let (u, v) = self.chart(f).ranges(s);
                 return b.union(s.bbox_of(u, v));
@@ -690,6 +699,13 @@ impl Body {
             });
             b
         })
+    }
+
+    /// Whether the box of a face can be larger than the face, since its surface or one of
+    /// its edges has no formula for the box, or an edge has a gap.
+    pub(crate) fn has_roomy_box(&self, f: FaceId) -> bool {
+        self.face_bbox(f);
+        self.face(f).roomy.load(Ordering::Relaxed)
     }
 
     pub fn bbox(&self) -> Aabb {
@@ -800,19 +816,18 @@ impl Body {
 
     /// Groups faces that are connected through edges.
     pub fn shells(&self) -> Vec<Vec<FaceId>> {
-        let mut seen = vec![false; self.faces.capacity()];
+        let mut seen = self.faces.beside(false);
         let mut out = Vec::new();
         for (id, _) in self.faces() {
-            if seen[id.0 as usize] {
+            if std::mem::replace(&mut seen[id.0], true) {
                 continue;
             }
-            seen[id.0 as usize] = true;
             let mut shell = vec![id];
             let mut i = 0;
             while i < shell.len() {
                 for fin in self.face(shell[i]).fins() {
                     for u in &self.edge(fin.edge).uses {
-                        if !std::mem::replace(&mut seen[u.face.0 as usize], true) {
+                        if !std::mem::replace(&mut seen[u.face.0], true) {
                             shell.push(u.face);
                         }
                     }
@@ -856,20 +871,18 @@ impl Body {
     /// The faces of `other` added as further lumps, without looking at how the
     /// two bodies meet.
     pub fn append(&mut self, other: &Body) {
-        let mut vmap = vec![VertId::NONE; other.verts.capacity()];
+        let mut vmap = other.verts.beside(VertId::NONE);
         for (id, v) in other.vertices() {
-            vmap[id.0 as usize] = self.add_vertex_tol(v.p, v.tol);
+            vmap[id.0] = self.add_vertex_tol(v.p, v.tol);
         }
-        let mut emap = vec![EdgeId::NONE; other.edges.capacity()];
+        let mut emap = other.edges.beside(EdgeId::NONE);
         for (id, e) in other.edges() {
-            let v = e.v.map(|v| if v.is_none() { v } else { vmap[v.0 as usize] });
-            emap[id.0 as usize] = self.add_edge(e.geom.clone(), v);
+            let v = e.v.map(|v| if v.is_none() { v } else { vmap[v.0] });
+            emap[id.0] = self.add_edge(e.geom.clone(), v);
         }
         for (_, f) in other.faces() {
             let loops = f.loops.iter().map(|l| {
-                l.iter()
-                    .map(|x| Fin { edge: emap[x.edge.0 as usize], fwd: x.fwd })
-                    .collect::<Vec<_>>()
+                l.iter().map(|x| Fin { edge: emap[x.edge.0], fwd: x.fwd }).collect::<Vec<_>>()
             });
             self.add_face(Face::new(f.surface.clone(), f.sense, loops).with_tag(f.tag));
         }

@@ -162,14 +162,56 @@ impl Free {
         Ok(Free { s, frame, poles: ends, border, tree: OnceLock::new() })
     }
 
-    /// A surface that is in standard form already.
+    /// A surface that is in standard form already. `None` when it is not, or when the
+    /// other parts are not those of this surface.
     pub(crate) fn from_parts(
         s: NurbsSurface,
         frame: Frame,
         poles: Vec<Pole>,
         border: ((f64, f64), (f64, f64)),
-    ) -> Free {
-        Free { s, frame, poles: poles.into(), border, tree: OnceLock::new() }
+    ) -> Option<Free> {
+        let (u, v) = s.domain();
+        // What closes has the period 2π, and does so in `u` if not in both.
+        let turn = |r: (f64, f64)| r.0.abs() < 1e-9 && (r.1 - TAU).abs() < 1e-9;
+        let form = match (s.closed_u(), s.closed_v()) {
+            (true, true) => turn(u) && turn(v),
+            (true, false) => turn(u),
+            (false, closed) => !closed,
+        };
+        let within = |r: (f64, f64), all: (f64, f64)| all.0 <= r.0 && r.0 < r.1 && r.1 <= all.1;
+        let low = |p: &Pole| {
+            p.sideways || p.at == v.0 || poles.iter().any(|q| !q.sideways && q.at == v.0)
+        };
+        if !(form && within(border.0, u) && within(border.1, v) && poles.iter().all(low)) {
+            return None;
+        }
+        // Every side that is drawn together is a pole, and no other. A pole was narrower
+        // than `TOL` when it was found. Rounding may have moved its points since, and the
+        // surface may have been made larger, so its size counts too.
+        let size = s.bounds().diagonal();
+        let slack = 1e-10 * size + 1e-14 * s.bounds().max_abs();
+        let most = 4.0 * narrow(&s).max(1e-6 * size);
+        let mut known = 0;
+        for (sideways, place, points) in sides(&s) {
+            let pole = poles.iter().find(|p| p.sideways == sideways && p.at == place);
+            let wide = |p: Point| points.clone().map(|h| at(h).dist(p)).fold(0.0, f64::max);
+            match pole {
+                Some(p) if wide(p.p) <= most => known += 1,
+                None if points.clone().next().is_some_and(|h| wide(at(h)) > 0.0) => {}
+                _ => return None,
+            }
+        }
+        // The frame stands on the middle.
+        let m = vec2(0.5 * (u.0 + u.1), 0.5 * (v.0 + v.1));
+        let stands = s.eval(m.x, m.y).dist(frame.o) <= 1e-6 * size + slack
+            && s.normal(m.x, m.y).dot(frame.z) > 1.0 - 1e-6;
+        (stands && known == poles.len()).then(|| Free {
+            s,
+            frame,
+            poles: poles.into(),
+            border,
+            tree: OnceLock::new(),
+        })
     }
 
     pub fn surface(&self) -> &NurbsSurface {
@@ -632,6 +674,39 @@ impl Free {
         c.halves.get_or_init(|| self.split(c).map(Box::new)).as_deref()
     }
 
+    /// The two halves of a cell that is flat enough, cut across its longer side. They
+    /// are not kept in the tree.
+    pub(crate) fn cut(&self, c: &Cell) -> Option<[Cell; 2]> {
+        // Then a side has a billionth of its length, and the cell is a line.
+        const MOST: u32 = 60;
+        let Part::Patch(i, j, x, y, depth) = c.part else { return None };
+        if depth >= MOST {
+            return None;
+        }
+        let (u, v) = (0.5 * (c.u.0 + c.u.1), 0.5 * (c.v.0 + c.v.1));
+        let side = |a: Vec2, b: Vec2| self.eval(a).dist2(self.eval(b));
+        let long_u = side(vec2(c.u.0, v), vec2(c.u.1, v)) >= side(vec2(u, c.v.0), vec2(u, c.v.1));
+        let half = |r: (f64, f64)| {
+            let m = 0.5 * (r.0 + r.1);
+            [(r.0, m), (m, r.1)]
+        };
+        Some(if long_u {
+            half(x).map(|x| self.piece(i, j, x, y, depth + 1))
+        } else {
+            half(y).map(|y| self.piece(i, j, x, y, depth + 1))
+        })
+    }
+
+    /// How far a cell reaches along each of some directions.
+    pub(crate) fn reach<const K: usize>(&self, c: &Cell, ways: [Vec3; K]) -> [(f64, f64); K] {
+        let Part::Patch(i, j, x, y, _) = c.part else { return ways.map(|w| c.slab_along(w)) };
+        let net = self.s.part(i, j, x, y);
+        ways.map(|w| {
+            let at = net.iter().map(|h| self::at(h).dot(w));
+            at.fold((f64::INFINITY, f64::NEG_INFINITY), |s, h| (s.0.min(h), s.1.max(h)))
+        })
+    }
+
     /// A block of patches, down to its single patches.
     fn block(&self, i: (usize, usize), j: (usize, usize)) -> Cell {
         let (bu, bv) = self.s.breaks();
@@ -724,7 +799,7 @@ impl Free {
 
 impl Cell {
     /// How far the box of the cell reaches along another direction.
-    fn slab_along(&self, axis: Vec3) -> (f64, f64) {
+    pub(crate) fn slab_along(&self, axis: Vec3) -> (f64, f64) {
         let (m, h) = (self.bbox.center().dot(axis), 0.5 * self.bbox.size().dot(axis.abs()));
         (m - h, m + h)
     }
@@ -793,25 +868,36 @@ fn check_even(s: &NurbsSurface) -> Result<(), FreeError> {
     Ok(())
 }
 
-/// Finds the sides that are shorter than `TOL`.
-fn poles(s: &NurbsSurface) -> SmallVec<[Pole; 2]> {
+/// The sides of the domain: whether `u` is the same along one, where it is, and its
+/// control points.
+fn sides(s: &NurbsSurface) -> [(bool, f64, impl Iterator<Item = &Hom> + Clone); 4] {
     let (nu, nv) = s.counts();
     let pts = s.control_points();
     let ((u0, u1), (v0, v1)) = s.domain();
-    let b = s.bounds();
-    let far = b.min.abs().max(b.max.abs()).max_elem();
-    let tol = TOL + 8.0 * f64::EPSILON * far;
-    let mut out = SmallVec::new();
     // Each side as its first control point, the step to the next, and how many.
-    let sides = [
+    [
         (false, v0, 0, 1, nu),
         (false, v1, (nv - 1) * nu, 1, nu),
         (true, u0, 0, nu, nv),
         (true, u1, nu - 1, nu, nv),
-    ];
-    for (sideways, place, from, step, n) in sides {
-        let first = at(&pts[from]);
-        if (1..n).all(|k| at(&pts[from + k * step]).dist(first) <= tol) {
+    ]
+    .map(|(sideways, place, from, step, n)| {
+        (sideways, place, pts[from..].iter().step_by(step).take(n))
+    })
+}
+
+/// The width up to which a side counts as one point: `TOL`, and rounding.
+fn narrow(s: &NurbsSurface) -> f64 {
+    TOL + 8.0 * f64::EPSILON * s.bounds().max_abs()
+}
+
+/// Finds the sides that are shorter than `TOL`.
+fn poles(s: &NurbsSurface) -> SmallVec<[Pole; 2]> {
+    let tol = narrow(s);
+    let mut out = SmallVec::new();
+    for (sideways, place, mut points) in sides(s) {
+        let first = points.next().map_or(Vec3::ZERO, at);
+        if points.all(|h| at(h).dist(first) <= tol) {
             out.push(Pole { p: first, at: place, sideways });
         }
     }

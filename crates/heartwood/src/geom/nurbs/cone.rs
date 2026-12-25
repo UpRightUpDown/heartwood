@@ -2,7 +2,7 @@
 
 use super::basis::{self, BINOMIAL};
 use super::curve::reach;
-use super::{BezierPatch, NurbsSurface, hull_box, project};
+use super::{BezierPatch, NurbsCurve, NurbsSurface, hull_box, project};
 use crate::math::{Vec3, asin};
 use smallvec::SmallVec;
 use std::f64::consts::{FRAC_PI_2, PI};
@@ -92,6 +92,30 @@ impl BezierPatch<'_> {
             slopes((p, q), &at, &w, true, &mut dv);
         }
         (du, dv, noise)
+    }
+}
+
+impl NurbsCurve {
+    /// The axis and the half angle of a cone that holds all tangents between `t0` and
+    /// `t1`. `None` when they are not proved to stay within a right angle of an axis.
+    ///
+    /// The derivative of `X / w` has the direction of `X' w - X w'`, in which each pair
+    /// of control points `i < k` has the step from `p_i` to `p_k` with a positive factor.
+    /// So every tangent is a positive combination of the steps between neighbours.
+    pub(crate) fn tangent_cone(&self, t0: f64, t1: f64) -> Option<(Vec3, f64)> {
+        let far = reach(&self.bounds);
+        let mut steps = Spread::new(1e-14 * (self.bounds.diagonal() + far));
+        let (first, rest) = self.ranges(t0, t1);
+        for (a, b) in [Some(first), rest].into_iter().flatten() {
+            for k in self.axis.place(a, false).0..self.axis.spans() {
+                let Some((x0, x1)) = self.axis.overlap(k, a, b) else { break };
+                let net = self.clipped(k, x0, x1);
+                let net = net[..=self.axis.degree].iter().map(project);
+                net.clone().zip(net.skip(1)).for_each(|(p, q)| steps.add(q - p));
+            }
+        }
+        let (axis, sin) = steps.cone(8.0 * f64::EPSILON * far)?;
+        Some((axis, asin(sin) + 1e-12))
     }
 }
 

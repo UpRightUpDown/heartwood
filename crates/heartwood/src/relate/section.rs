@@ -8,6 +8,7 @@ use crate::geom::{Curve, Surface};
 use crate::mass::face_mass;
 use crate::math::{Aabb, Frame, Point, Vec2, Vec3, atan2, vec::vec2};
 use crate::sweep::{Profile, Turn};
+use crate::topo::chart::Under;
 use crate::topo::{Body, EdgeGeom, Face, FaceId, Fin, VertId};
 use std::sync::Arc;
 
@@ -71,7 +72,11 @@ fn plane(b: &Body, o: Point, n: Vec3) -> Result<Frame, RelateError> {
     let z = (n / n.abs().max_elem()).try_unit().ok_or(RelateError::NoNormal)?;
     // A point of the plane close to the body, for accuracy.
     let c = b.bbox().center();
-    Ok(Frame::from_z(c - z * (c - o).dot(z), z))
+    // The sum of the three products can be beyond the largest number, and infinity times
+    // a nought is no number. Any plane this far away has the body on the same side.
+    const FARTHEST: f64 = 0.5 * f64::MAX;
+    let away = (c - o).dot(z).clamp(-FARTHEST, FARTHEST);
+    Ok(Frame::from_z(c - z * away, z))
 }
 
 /// How far a box reaches below and above the plane of a frame.
@@ -138,18 +143,25 @@ impl Section {
         let face = sheet.add_face(Face::new(Surface::Plane(self.frame), true, fins));
         let chart = sheet.chart(face);
         let Some(groups) = chart.regions() else { return false };
-        // The outer boundary of a region has the largest box.
+        // The largest boxes first, and the outer boundary before all of them. It has the
+        // largest one as a rule, but a box can be larger than its loop.
         let size = |i: usize| chart.loops[i].bbox.diagonal();
         let mut order: Vec<usize> = (0..loops.len()).collect();
         order.sort_by(|&i, &j| {
             groups[i].cmp(&groups[j]).then(size(j).total_cmp(&size(i))).then(i.cmp(&j))
         });
         let mut loops: Vec<_> = loops.into_iter().map(Some).collect();
-        for (k, &i) in order.iter().enumerate() {
-            let hole = k > 0 && groups[order[k - 1]] == groups[i];
-            let curves = loops[i].take().into_iter().flatten();
-            let curves = curves.map(|(geom, fwd, face)| SectionCurve { geom, fwd, face }).collect();
-            self.outlines.push(Outline { curves, hole });
+        for region in order.chunk_by_mut(|&i, &j| groups[i] == groups[j]) {
+            if region.len() > 1 {
+                let outer = region.iter().position(|&i| chart.under(i) == Some(Under::Nothing));
+                let Some(k) = outer else { return false };
+                region[..=k].rotate_right(1);
+            }
+            for (k, &mut i) in region.iter_mut().enumerate() {
+                let curves = loops[i].take().into_iter().flatten();
+                let curves = curves.map(|(geom, fwd, face)| SectionCurve { geom, fwd, face });
+                self.outlines.push(Outline { curves: curves.collect(), hole: k > 0 });
+            }
         }
         self.sheet = sheet;
         true
@@ -157,7 +169,8 @@ impl Section {
 
     /// The area, which is worked out when it is first asked for.
     pub fn area(&self) -> f64 {
-        self.sheet.faces().map(|f| face_mass(&self.sheet, f.0).area).sum()
+        // The sum of nothing is -0.
+        self.sheet.faces().map(|f| face_mass(&self.sheet, f.0).area).sum::<f64>() + 0.0
     }
 }
 
