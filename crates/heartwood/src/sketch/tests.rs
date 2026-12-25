@@ -5,6 +5,7 @@ use crate::audit::{Rng, audit_body};
 use crate::mass::volume;
 use crate::math::{Vec3, sq};
 use crate::sweep::extrude;
+use crate::sweep::profile::dist;
 use crate::topo::check;
 use std::f64::consts::{PI, TAU};
 
@@ -1106,4 +1107,155 @@ fn regions_of_sketches_can_be_offset() {
     }
     println!("{made} offsets, refused {}: {refused:#?}", refused.len());
     assert!(made > rounds && refused.len() * 200 <= made, "{refused:#?}");
+}
+
+/// Pieces that are lines between places, and a source for each.
+fn lines_between(at: &[(f64, f64)], ends: &[[u32; 2]]) -> arrange::Pieces {
+    let at: Vec<Vec2> = at.iter().map(|&p| p.into()).collect();
+    let edges = ends
+        .iter()
+        .enumerate()
+        .map(|(i, &e)| arrange::Edge {
+            ends: e,
+            seg: Segment::line(
+                at[e[0] as usize],
+                at[e[1] as usize],
+                SegmentId { wire: i as u32, segment: 0 },
+            ),
+            from: smallvec::smallvec![Source { curve: i as u32, forward: true }],
+            root: (i as u32, 0.0, 1.0),
+        })
+        .collect();
+    arrange::Pieces { at, edges }
+}
+
+/// Each of these is the only thing that stops the input of its test.
+#[test]
+fn the_safety_nets_hold() {
+    // All pairs of five places. No drawing of that in the plane is without crossings, so
+    // the numbers of nodes, pieces and loops cannot be right.
+    let five: Vec<(f64, f64)> =
+        (0..5).map(|k| sin_cos(k as f64 * TAU / 5.0)).map(|(s, c)| (c, s)).collect();
+    let all: Vec<[u32; 2]> =
+        (0..5).flat_map(|i| (i + 1..5).map(move |j| [i as u32, j as u32])).collect();
+    let e = map::Map::new(lines_between(&five, &all)).err();
+    assert!(matches!(e, Some(SketchError::Tangled(..))), "{e:?}");
+
+    // A square with one side drawn the wrong way around is not one closed path.
+    let square = [(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)];
+    let good = map::Map::new(lines_between(&square, &[[0, 1], [1, 2], [2, 3], [3, 0]])).unwrap();
+    assert!(closed::closed(&good, |_| 7).is_ok());
+    let bad = map::Map::new(lines_between(&square, &[[0, 1], [1, 2], [3, 2], [3, 0]])).unwrap();
+    assert!(closed::closed(&bad, |_| 7).is_err());
+    // Two halves of it are not closed when they are two paths.
+    assert!(closed::closed(&good, |i| i / 2).is_err());
+
+    // Counts that depend on the way to a face.
+    let mut steps = 0;
+    let e = good.choose(&mut steps, |s: &mut i32, _| *s += 1, |s| *s % 4 == 1);
+    assert!(matches!(e, Err(SketchError::Tangled(..))), "{e:?}");
+
+    // Points that follow each other at less than the tolerance, over a long way.
+    let row = |n: usize| -> Vec<Vec2> { (0..n).map(|k| vec2(0.9e-7 * k as f64, 0.0)).collect() };
+    assert_eq!(nodes::group(&row(4), &[], |i| i).unwrap().at.len(), 1);
+    let e = nodes::group(&row(12), &[], |i| i).err();
+    assert!(matches!(e, Some(SketchError::Crowded(..))), "{e:?}");
+}
+
+#[test]
+fn windings_do_not_depend_on_what_the_point_is_level_with() {
+    let ring = |s: &Sketch| {
+        let edges = s.segs.iter().enumerate().map(|(i, seg)| {
+            let n = s.segs.len() as u32;
+            let (i, from) = (i as u32, Source { curve: i as u32, forward: true });
+            let ends = [i, (i + 1) % n];
+            arrange::Edge {
+                ends,
+                seg: seg.clone(),
+                from: smallvec::smallvec![from],
+                root: (i, 0.0, 1.0),
+            }
+        });
+        let pieces =
+            arrange::Pieces { at: s.segs.iter().map(|s| s.a).collect(), edges: edges.collect() };
+        map::Map::new(pieces).unwrap()
+    };
+    // Half a disc, whose chord, corners and round side are at the heights of the points.
+    let mut s = Sketch::on(W);
+    s.arc_around((0.0, 0.0), (2.0, 0.0), (-2.0, 0.0), Turn::Left);
+    s.arc_around((0.0, 0.0), (-2.0, 0.0), (2.0, 0.0), Turn::Left);
+    let disc = ring(&s);
+    for (p, want) in [
+        ((0.0, 0.0), 1),
+        ((1.0, 0.0), 1),
+        ((-1.0, 0.0), 1),
+        ((3.0, 0.0), 0),
+        ((-3.0, 0.0), 0),
+        ((3.0, 2.0), 0),
+        ((3.0, -2.0), 0),
+        ((1.9, 1.9), 0),
+    ] {
+        assert_eq!(wind::winding(&disc, &[0, 2], p.into()), Some(want), "{p:?}");
+        assert_eq!(wind::winding(&disc, &[3, 1], p.into()), Some(-want), "{p:?}");
+    }
+    let mut s = Sketch::on(W);
+    s.bezier(&[(0.0, 0.0), (4.0, 0.0), (4.0, 4.0), (0.0, 4.0)]);
+    s.line((0.0, 4.0), (0.0, 0.0));
+    let nose = ring(&s);
+    for (p, want) in
+        [((1.0, 0.0), 0), ((1.0, 1.0), 1), ((2.9, 2.0), 1), ((3.1, 2.0), 0), ((-1.0, 4.0), 0)]
+    {
+        assert_eq!(wind::winding(&nose, &[0, 2], p.into()), Some(want), "{p:?}");
+    }
+}
+
+#[test]
+fn the_offset_of_a_free_curve_keeps_its_bound() {
+    // Thin ellipses and a tight bend, moved by up to a thousand times their size.
+    for (radii, d) in [((3.0, 2.0), 1.0), ((100.0, 1.0), 1000.0), ((500.0, 5.0), 400.0)] {
+        for turn in [0.0, 0.7] {
+            let p = Profile::on(W).ellipse((0.0, 0.0), radii, turn).build().unwrap();
+            let grown = offset(&p, d).unwrap().unwrap();
+            for s in grown.wires().flat_map(|w| w.0) {
+                for k in 0..200 {
+                    let q = s.point_at(k as f64 / 200.0);
+                    let far = dist(curve::closest(&p.segs[0], q).1, q);
+                    assert!((far - d).abs() <= 1.1e-8 + 1e-12 * d, "{radii:?} {d}: {far}");
+                }
+            }
+            // The area within the distance is that of a strip and a disc.
+            let around = if radii.0 > 50.0 { None } else { Some(TAU * d * d / 2.0) };
+            if let Some(disc) = around {
+                let more = grown.area() - p.area() - disc;
+                assert!(more > 0.0 && more < TAU * radii.0 * d, "{more}");
+            }
+            assert!(offset(&p, -d - radii.1).unwrap().is_none());
+        }
+    }
+}
+
+#[test]
+fn distances_that_no_number_can_hold_are_errors_or_nothing() {
+    let p = Profile::on(W).rectangle((0.0, 0.0), (4.0, 3.0)).build().unwrap();
+    assert!(offset(&p, -1e15).unwrap().is_none());
+    assert!(matches!(offset(&p, 1e15), Err(SketchError::Curve(_, Fault::TooFar))));
+    assert!(matches!(offset(&p, f64::NAN), Err(SketchError::BadNumber)));
+}
+
+#[test]
+fn many_curves_through_one_point_have_one_node_there() {
+    let mut s = Sketch::on(W);
+    for k in 0..300 {
+        let (y, x) = sin_cos(0.1 + PI * k as f64 / 300.0);
+        s.line((3.7 - 9.0 * x, 1.3 - 9.0 * y), (3.7 + 9.0 * x, 1.3 + 9.0 * y));
+    }
+    let r = s.regions().unwrap();
+    assert_eq!((r.points().len(), r.len()), (601, 0));
+    let mut s = Sketch::on(W);
+    for k in 0..60 {
+        let (y, x) = sin_cos(0.1 + TAU * k as f64 / 60.0);
+        let r = 5.0 + 0.25 * (k % 11) as f64;
+        s.circle((3.7 + r * x, 1.3 + r * y), r);
+    }
+    euler(&s.regions().unwrap());
 }
