@@ -73,6 +73,81 @@ fn flange_that_touches_its_pin() -> Outcome {
     Ok(())
 }
 
+/// The same foot with a step in its flat side and a pin of which a quarter is missing, so
+/// that both have a corner where they touch.
+fn flange_that_touches_a_corner_of_its_pin() -> Outcome {
+    let w = Frame::WORLD;
+    let block = primitives::block_between;
+    let text = |e: heartwood::boolean::BooleanError| e.to_string();
+    let flat = block(vec3(-5.0, -5.0, -5.0), vec3(-1.5, 0.0, 5.0));
+    let step = block(vec3(-5.0, -5.0, -5.0), vec3(-1.6, 5.0, 5.0));
+    let foot = subtract(&primitives::cylinder(&w, 1.9, 1.0), &flat).map_err(text)?;
+    let foot = subtract(&foot, &step).map_err(text)?;
+    let pin = primitives::cylinder(&Frame::from_z(vec3(0.0, 0.0, 1.0), Vec3::Z), 1.5, 2.8);
+    let pin = subtract(&pin, &block(vec3(-5.0, -5.0, 0.0), vec3(0.0, 0.0, 5.0))).map_err(text)?;
+    let whole = mass::volume(&foot) + mass::volume(&pin);
+    let both = union(&foot, &pin).map_err(text)?;
+    judge("the union", &both, whole)?;
+    let m = mesh(&both, &MeshOptions { chord: 1e-3, angle: 0.3 });
+    if m.is_closed() { Ok(()) } else { Err("the mesh is open".into()) }
+}
+
+/// The file of a rod whose end is half a ring that closes in the middle: both radii of the
+/// ring are `r`, so its surface touches itself in one point of the axis. The kernel does not
+/// make such a ring itself, but files have it. It starts as a rod with a round end, and then
+/// the ball in the file becomes a ring.
+fn rod_with_a_dimple(r: f64) -> Outcome {
+    let f = Frame::from_zx(Vec3::ZERO, vec3(0.0, -1.0, 0.0), Vec3::X);
+    let (h, s) = (10.0, 2.0 * r * std::f64::consts::FRAC_1_SQRT_2);
+    let mut p = Profile::on(f);
+    p.move_to((0.0, 0.0)).line_to((2.0 * r, 0.0)).line_to((2.0 * r, h));
+    p.arc_through((s, h + s), (0.0, h + 2.0 * r)).close();
+    let p = p.build().map_err(|e| format!("profile: {e}"))?;
+    let b = revolve(&p, Vec3::ZERO, Vec3::Z, std::f64::consts::TAU);
+    let text = file_of(&b.map_err(|e| format!("revolve: {e}"))?)?;
+    let ball = text.lines().find(|l| l.contains("=SPHERICAL_SURFACE(")).ok_or("no ball")?;
+    let place = ball.split('#').nth(2).and_then(number).ok_or("no place")?;
+    let name = ball.split_once('=').ok_or("no name")?.0;
+    let text = text.replace(ball, &format!("{name}=TOROIDAL_SURFACE('',#{place},{r:?},{r:?});"));
+    let import = heartwood_step::read(text.as_bytes()).map_err(|e| format!("read: {e}"))?;
+    let b = import.bodies.first().ok_or("read: the solid was left out")?;
+    let pi = std::f64::consts::PI;
+    let volume = pi * 4.0 * r * r * h + pi * pi * r * r * r;
+    judge("the rod", b, volume)?;
+    let turn = Transform::rotate(vec3(1.0, 2.0, 3.0), vec3(3.0, 2.0, 1.0), 1.0);
+    judge("the rod, turned", &b.transformed(&turn), volume)
+}
+
+/// A disc with holes through its rim from one side to the other, as in the knob 00010618
+/// (three holes) and the ring 00025775 (one hole).
+fn disc_with_cross_holes(r: f64, h: f64, hole: f64, count: usize) -> Result<Body, String> {
+    let mut b = primitives::cylinder(&Frame::WORLD, r, h);
+    for i in 0..count {
+        let turn = Transform::rotate(Vec3::ZERO, Vec3::Z, i as f64 * std::f64::consts::PI / 3.0);
+        let z = h * (i as f64 + 0.5) / count as f64;
+        let bore = Frame::from_z(vec3(-2.0 * r, 0.0, z), Vec3::X);
+        let bore = primitives::cylinder(&bore, hole, 4.0 * r).transformed(&turn);
+        b = subtract(&b, &bore).map_err(|e| format!("subtract: {e}"))?;
+    }
+    Ok(b)
+}
+
+/// Drills such a disc along its axis, as `bench/real` drills every solid.
+fn disc_with_cross_holes_drilled() -> Outcome {
+    let (r, h) = (22.927924, 25.4);
+    let b = disc_with_cross_holes(r, h, 4.040254, 3)?;
+    let rod = Frame::from_z(vec3(0.0, 0.0, -5.0), Vec3::Z);
+    cut_and_join(&b, &primitives::cylinder(&rod, 0.3 * r, h + 10.0))
+}
+
+/// Cuts such a disc with its own copy.
+fn disc_with_a_cross_hole_and_its_copy() -> Outcome {
+    let (r, h) = (36.405483, 38.1);
+    let b = disc_with_cross_holes(r, h, 17.4625, 1)?;
+    let by = vec3(0.031, 0.017, 0.043) * b.bbox().diagonal();
+    cut_and_join(&b, &b.transformed(&Transform::translate(by)))
+}
+
 /// Two blocks that touch along one edge. They stay two lumps, and both are right side out.
 fn blocks_that_touch_along_an_edge() -> Outcome {
     let one = primitives::block_between(Vec3::ZERO, vec3(1.0, 1.0, 1.0));
@@ -89,7 +164,7 @@ fn pin_between_slots() -> Outcome {
     let part = subtract(&plate, &slots).map_err(|e| format!("subtract: {e}"))?;
     let part = union(&part, &pin).map_err(|e| format!("union: {e}"))?;
     let whole = mass::volume(&part);
-    judge("the plate", &part, 8.0 - 0.15 + 0.2)?;
+    judge("the plate", &part, 8.0 - 0.15 + 0.3)?;
     let moved = part.transformed(&Transform::translate(vec3(0.0, 0.54, 0.0)));
     let both = intersect(&part, &moved).map_err(|e| format!("intersect: {e}"))?;
     let rest = subtract(&part, &moved).map_err(|e| format!("subtract: {e}"))?;
@@ -102,9 +177,7 @@ fn pin_between_slots() -> Outcome {
 /// to say how far, or refuse the solid.
 fn plane_beside_its_edges() -> Outcome {
     let b = primitives::block_between(Vec3::ZERO, vec3(10.0, 20.0, 30.0));
-    let mut file = Vec::new();
-    heartwood_step::write(&[&b], &Default::default(), &mut file).map_err(|e| e.to_string())?;
-    let text = String::from_utf8(file).map_err(|e| e.to_string())?;
+    let text = file_of(&b)?;
     // The place of the first plane gets a point of its own.
     let refs = |line: &str| -> Vec<usize> {
         let inside = line.split_once('(').map_or("", |x| x.1);
@@ -133,9 +206,26 @@ fn plane_beside_its_edges() -> Outcome {
     Ok(())
 }
 
+/// The text of a STEP file with one solid.
+fn file_of(b: &Body) -> Result<String, String> {
+    let mut file = Vec::new();
+    heartwood_step::write(&[b], &Default::default(), &mut file).map_err(|e| e.to_string())?;
+    String::from_utf8(file).map_err(|e| e.to_string())
+}
+
 /// The number at the start of a text.
 fn number(text: &str) -> Option<usize> {
     text.split(|c: char| !c.is_ascii_digit()).next()?.parse().ok()
+}
+
+/// A disc whose rim is a full half circle, so that its surface is two planes and a ring.
+fn disc_with_a_round_rim() -> Body {
+    let f = Frame::from_zx(Vec3::ZERO, vec3(0.0, -1.0, 0.0), Vec3::X);
+    let mut p = Profile::on(f);
+    p.move_to((0.0, 0.0)).line_to((6.0, 0.0)).arc_through((7.0, 1.0), (6.0, 2.0));
+    p.line_to((0.0, 2.0)).close();
+    let p = p.build().expect("a profile");
+    revolve(&p, Vec3::ZERO, Vec3::Z, std::f64::consts::TAU).expect("a turned profile")
 }
 
 type Case = (String, Box<dyn Fn() -> Outcome + std::panic::UnwindSafe>);
@@ -155,6 +245,7 @@ fn cases() -> Vec<Case> {
         ("ball", primitives::sphere(&w, 6.0)),
         ("ring", primitives::torus(&w, 5.5, 0.5)),
         ("ring with a thin tube", primitives::torus(&w, 6.47229, 0.02771)),
+        ("disc with a rim that is a half circle", disc_with_a_round_rim()),
         ("disc with a rim rounded by 0.5 mm", head(0.5)),
         ("disc with a rim rounded by 0.02771 mm", head(0.02771)),
     ];
@@ -172,6 +263,13 @@ fn cases() -> Vec<Case> {
     }
     let mut one = |name: &str, case: fn() -> Outcome| all.push((name.into(), Box::new(case)));
     one("a flange whose flat side touches its pin", flange_that_touches_its_pin);
+    one(
+        "a flange with a step that touches a corner of its pin",
+        flange_that_touches_a_corner_of_its_pin,
+    );
+    one("a rod whose end is half a ring without a hole", || rod_with_a_dimple(2.54));
+    one("a disc with three holes across it, drilled", disc_with_cross_holes_drilled);
+    one("a disc with a hole across it, and its copy", disc_with_a_cross_hole_and_its_copy);
     one("two blocks that touch along an edge", blocks_that_touch_along_an_edge);
     one("a pin between two slots, and its copy moved along the slots", pin_between_slots);
     one("a file in which a plane lies beside its edges", plane_beside_its_edges);

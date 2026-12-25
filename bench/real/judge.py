@@ -27,6 +27,8 @@ KINDS = re.compile(r" \[([a-z -]+)\]| \((\w+ between [a-z -]+)\)")
 
 def cause(text):
     """The text of an error without the numbers and the kinds of faces in it."""
+    # The same words for two causes. In this one a curve that lies in both faces ends inside them.
+    text = text.replace(" [no pair of surfaces]", ", although each pair of surfaces alone is no problem")
     text = KINDS.sub("", text)
     text = re.sub(r"\(-?[\d.e+-]+(, -?[\d.e+-]+)+\)", "(..)", text)
     return re.sub(r"-?\d+(\.\d+)?(e[+-]?\d+)?", "N", text)
@@ -70,8 +72,10 @@ class Solid:
         # `loose` is a solid whose edges the reader says are off its faces, and whose boundary therefore has
         # gaps. The auditor finds them again in every result.
         self.i, self.v, self.a, self.off, self.loose = i, volume, area, off, loose
-        self.size = sum((b - a) ** 2 for a, b in zip(*box)) ** 0.5
-        self.long = max(b - a for a, b in zip(*box)) or 1.0
+        # A solid without an end has no numbers in its box. `check` refuses it.
+        sides = [b - a for a, b in zip(*box) if a is not None and b is not None] or [0.0]
+        self.size = sum(x * x for x in sides) ** 0.5
+        self.long = max(sides) or 1.0
     def room(self, part=PART): return part * abs(self.v) + self.a * (SKIN + self.off)
 
     def body(self, of, part=PART):

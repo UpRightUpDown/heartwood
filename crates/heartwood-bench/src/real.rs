@@ -14,13 +14,14 @@
 //! through all other steps, 2 by default.
 
 use crate::mem;
+use heartwood::audit::AuditFailure;
 use heartwood::boolean::{BooleanError, intersect, subtract, union};
 use heartwood::geom::{Curve, Surface};
 use heartwood::intersect::surfaces::{SurfacePair, intersect_surfaces};
 use heartwood::math::vec::vec3;
-use heartwood::math::{Aabb, Frame, Transform, Vec3};
+use heartwood::math::{Aabb, Frame, Transform, Vec3, atan2};
 use heartwood::mesh::{Mesh, MeshOptions, mesh};
-use heartwood::topo::CheckError;
+use heartwood::topo::{CheckError, FaceId};
 use heartwood::{Body, TOL, audit, mass, primitives, relate, save, topo};
 use heartwood_step::{ReadOptions, WriteOptions, read_assembly};
 use serde_json::{Map, Value, json};
@@ -126,10 +127,63 @@ fn facts(b: &Body, Rules { tol, audit }: Rules) -> Value {
         out.insert("check".into(), format!("{e}{}", between(b, &e)).into());
     }
     out.insert("audited".into(), json!(audit));
-    if audit && let Err(e) = audit::audit_body(b) {
-        out.insert("audit".into(), e.to_string().into());
+    if audit && let Err(e) = audited(b) {
+        out.insert("audit".into(), e.into());
     }
     Value::Object(out)
+}
+
+/// How often the triangles of some faces wrap around a point.
+fn turns(m: &Mesh, p: Vec3, of: impl Fn(FaceId) -> bool) -> f64 {
+    let mut sum = 0.0;
+    for (t, _) in m.face_of_triangle.iter().enumerate().filter(|f| of(*f.1)) {
+        let [x, y, z] = m.corners(t).map(|q| q - p);
+        let (i, j, k) = (x.norm(), y.norm(), z.norm());
+        let near = i * j * k + x.dot(y) * k + y.dot(z) * i + z.dot(x) * j;
+        sum += 2.0 * atan2(x.dot(y.cross(z)), near);
+    }
+    sum / (4.0 * std::f64::consts::PI)
+}
+
+/// The auditor, and where it counts how often a body wraps around a point, also what the
+/// triangles say about the same place. The auditor sends one ray through each face, and one
+/// wrong answer changes its count by a whole number. The triangles need no ray.
+fn audited(b: &Body) -> Result<(), String> {
+    let Err(e) = audit::audit_body(b) else { return Ok(()) };
+    let fine = || mesh(b, &MeshOptions { chord: 1e-4 * b.bbox().diagonal(), angle: 0.2 });
+    let agree = match &e {
+        AuditFailure::Winding { p, .. } => {
+            let m = fine();
+            let n = turns(&m, *p, |_| true);
+            m.is_closed().then(|| !(-0.5..1.5).contains(&n))
+        }
+        AuditFailure::InsideOutShell(first, volume) => {
+            let m = fine();
+            let shells = b.shells();
+            let shell = shells.iter().find(|s| s.contains(first));
+            let own = |f: FaceId| shell.is_some_and(|s| s.contains(&f));
+            // The middle of its largest triangle: other shells may touch this one elsewhere.
+            let size = |t: usize| {
+                let [x, y, z] = m.corners(t);
+                (y - x).cross(z - x).norm()
+            };
+            let largest = (0..m.triangles.len())
+                .filter(|&t| own(m.face_of_triangle[t]))
+                .max_by(|&x, &y| size(x).total_cmp(&size(y)));
+            largest.filter(|_| m.is_closed()).map(|t| {
+                let [x, y, z] = m.corners(t);
+                let inside = turns(&m, (x + y + z) / 3.0, |f| !own(f)) > 0.5;
+                inside == (*volume > 0.0)
+            })
+        }
+        _ => return Err(e.to_string()),
+    };
+    let told = match agree {
+        Some(true) => "and the triangles say the same",
+        Some(false) => "but the triangles find nothing wrong there",
+        None => "and the triangles do not tell",
+    };
+    Err(format!("{e}, {told}"))
 }
 
 /// The first two surfaces whose curves the kernel cannot find.
@@ -152,12 +206,11 @@ fn unknown_pair(a: &Body, b: &Body) -> Option<String> {
     None
 }
 
-/// An operation on two bodies. The text of an error also names the surfaces behind it.
-fn combine(
-    a: &Body,
-    b: &Body,
-    (what, operation): (&str, fn(&Body, &Body) -> Result<Body, BooleanError>),
-) -> Result<Body, String> {
+/// An operation on two bodies, with its name.
+type Operation = (&'static str, fn(&Body, &Body) -> Result<Body, BooleanError>);
+
+/// The text of an error also names the surfaces behind it.
+fn combine(a: &Body, b: &Body, (what, operation): Operation) -> Result<Body, String> {
     let clock = Instant::now();
     operation(a, b).map_err(|e| {
         let kinds = match &e {
@@ -180,9 +233,9 @@ fn combine(
     })
 }
 
-const UNION: (&str, fn(&Body, &Body) -> Result<Body, BooleanError>) = ("union", union);
-const SUBTRACT: (&str, fn(&Body, &Body) -> Result<Body, BooleanError>) = ("subtract", subtract);
-const INTERSECT: (&str, fn(&Body, &Body) -> Result<Body, BooleanError>) = ("intersect", intersect);
+const UNION: Operation = ("union", union);
+const SUBTRACT: Operation = ("subtract", subtract);
+const INTERSECT: Operation = ("intersect", intersect);
 
 /// The area that a plane cuts out of a mesh.
 fn slice(m: &Mesh, o: Vec3, n: Vec3) -> f64 {
@@ -275,7 +328,6 @@ fn measure(plan: &Plan, i: usize, b: &Body, off: f64, tol: f64) -> bool {
         "off": off, "box": [point(bb.min), point(bb.max)],
     }));
     let key = |s: &str| format!("{i}/{s}");
-    let words = |e: &dyn std::fmt::Display| e.to_string();
     let fresh = cold(b);
     plan.step(
         &key("check"),
@@ -294,7 +346,7 @@ fn measure(plan: &Plan, i: usize, b: &Body, off: f64, tol: f64) -> bool {
         },
     );
     let clock = Instant::now();
-    plan.step(&key("audit"), || audit::audit_body(b).map_err(|e| words(&e)), |_, _| ());
+    plan.step(&key("audit"), || audited(b), |_, _| ());
     plan.wants(&key("audit")) && clock.elapsed().as_secs_f64() < 1.5
 }
 

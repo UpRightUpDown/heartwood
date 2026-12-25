@@ -108,7 +108,7 @@ def attempts(start, out):
         if line is None: return None
         if not late:
             line["code"] = program.p.returncode if code is None else code
-            tail = [l for l in said.splitlines() if l.strip()]
+            tail = [l for l in said.splitlines() if l.strip() and not l.startswith("note: run with")]
             line["said"] = tail[-1][:200] if tail else ""
         out.append(line)
         if name == "read" or time.monotonic() > deadline: return None
@@ -218,14 +218,16 @@ def prepare():
 
 def main():
     a = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    a.add_argument("source"); a.add_argument("--first", type=int, default=0); a.add_argument("--count", type=int, default=100)
+    a.add_argument("source")
+    a.add_argument("names", nargs="*", help="only the files with one of these texts in their name")
+    a.add_argument("--first", type=int, default=0); a.add_argument("--count", type=int, default=100)
     a.add_argument("--minutes", type=float, default=50); a.add_argument("--most", type=int, default=2)
     a = a.parse_args()
     begin = time.monotonic()
     said = lambda text: print(f"{time.monotonic() - begin:6.0f} s  {text}", flush=True)
     binary, python, into = prepare()
     said("built")
-    files = sources.fetch(a.source, a.first, a.count, into)
+    files = sources.fetch(a.source, a.first, a.count, into, a.names)
     said(f"{len(files)} files are here")
     occt, lock, done, late = Occt(python), threading.Lock(), [0], []
     def job(item):

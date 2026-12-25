@@ -38,12 +38,17 @@ def share(c):
 def ms(s): return f"{1e3 * s:.3g}" if s < 1 else f"{1e3 * s:,.0f}"
 
 
+# Steps that spend their time in the same part of the kernel.
+PARTS = {"fine": "mesh", "halves": "a boolean", "join": "a boolean", "drill": "a boolean", "slide": "a boolean", "shift": "a boolean"}
+
+
 def causes(groups, most):
     """The same cause in all steps counts once."""
     whole = collections.defaultdict(list)
     for (step, verdict, why, sound), found in groups:
         if step == "warning" or not sound: continue
         why = re.sub(r"^(subtract|union|intersect|the plane could not cut the solid|check of the result|audit of the result): ", "", why)
+        if verdict in ("late", "died"): why += f" ({PARTS.get(step, step)})"
         whole[verdict == "unclear", why] += [(r, f, step) for r, f in found]
     print("\nThe causes, by the number of files with a solid that they hit in any step\n")
     files = lambda found: {(r["source"], r["name"]) for r, _, _ in found}
