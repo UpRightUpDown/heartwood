@@ -238,3 +238,10 @@ Two of the new tests are random with a fixed seed: 400 holes and 250 cuts of box
 ## Grade
 
 **6 out of 10.** The parts themselves are good: no volume was wrong in 208,000 tries, the messages about mistakes are the best part of the package, and hostile names and files do little harm. The grade is for the state after the merge. A regression that writes a wrong solid was on the branch with a red test beside it, an option that runs through the whole interface does nothing but refuse, and holes that start at the wrong height are the kind of mistake that is found in the workshop. Findings 1 to 4 are small repairs. With them and a merge that waits for green tests it is an 8.
+
+## Where this stands
+
+- **Works and was tested:** the review is complete, and all of it is on this branch. The ten tests in `review_two.rs` compile and each failed when it was run, for the reason that its text gives. In `test_review_two.py` six tests pass and eight fail as expected. This was on Linux with Python 3.13 and the library of commit d8e0c5c.
+- **Unfinished or untested:** the place in the kernel that makes many holes in one face slow was not looked for. Three of the 14 broken places have no passing test: the place in an error (an ignored test shows that fault), faces that lie back to back, and the drawing of a section. `image` and `draw` have no test that they check a solid, and the limits on memory and the control character in `--json` have none either. Windows and macOS were not tried. Whether later merges into `kernel` have repaired any finding was not checked.
+- **Known faults:** the 13 findings above. None is repaired here. The four tests of the command line in `review_two.rs` need `cargo build --profile quick -p heartwood-cli` before.
+- **Next step:** repair finding 1 with the limit `MAX_GAP` in `convert`, get the six failing tests and clippy to pass on `kernel`, and then take findings 2 to 4. Each repair removes the `ignore` or the expected failure of its test.
