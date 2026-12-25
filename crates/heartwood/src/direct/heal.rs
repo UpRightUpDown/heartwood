@@ -701,7 +701,7 @@ impl Web<'_> {
             self.renew(w, h / 2);
             return;
         }
-        self.agree(h, k);
+        self.agree(h, k, s);
         let far = self.end(k);
         let (p, n) = (self.prev(k ^ 1), self.next(k));
         if p == h {
@@ -733,12 +733,25 @@ impl Web<'_> {
     ///
     /// The sign of an edge changes only where its faces touch. What is left of a strip that
     /// closed is a short edge at such a place, and its sign there is a matter of rounding.
-    /// So the long edge knows the sign.
-    fn agree(&mut self, h: u32, k: u32) {
+    /// So the long edge knows the sign. Where the faces of the stub meet at a clear angle, its
+    /// sign is right, and two signs that differ show that the edges do not go together.
+    fn agree(&mut self, h: u32, k: u32, s: f64) {
         /// An edge shorter than this part of the other one is a stub.
         const STUB: f64 = 0.01;
+        /// Faces touch when the sine of the angle between them is less than this. It was at
+        /// most 0.002 where a strip had closed, and at least 0.4 at all other stubs.
+        const TOUCH: f64 = 0.05;
         let (a, b) = (&self.edges[(h / 2) as usize], &self.edges[(k / 2) as usize]);
         if a.sign == b.sign || a.base.length_hint() >= STUB * b.base.length_hint() {
+            return;
+        }
+        let p = a.base.mid();
+        let normal = |h: u32| {
+            let f = self.left(h);
+            self.surf(f, s).map(|surf| self.normal(f, &surf, p))
+        };
+        let (Some(n), Some(m)) = (normal(h), normal(h ^ 1)) else { return };
+        if n.cross(m).norm() > TOUCH {
             return;
         }
         let (sign, mut base) = (b.sign, b.base.clone());

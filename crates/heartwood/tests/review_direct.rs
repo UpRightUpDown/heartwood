@@ -530,6 +530,34 @@ fn a_rod_in_a_ring_gets_thinner() {
     }
 }
 
+/// A round pocket has a floor that leans a little, and the floor goes out through the top. The
+/// last bit of the rim is a short edge, but its faces meet at a clear angle there. The wall of
+/// the pocket may not become a pointed cone on the top, or a pointed pit when it is a boss.
+#[test]
+fn a_leaning_floor_goes_out_through_the_top() {
+    let plate = block_between(vec3(-9.0, -9.0, 0.0), vec3(9.0, 9.0, 5.0));
+    for lean in [0.003, 0.01, 0.03, 0.05] {
+        for deep in [true, false] {
+            let up = if deep { 1.0 } else { -1.0 };
+            let tool =
+                cone(&Frame::from_z(vec3(0.0, 0.0, 5.0), vec3(lean, 0.0, up)), 2.0, 1.0, 1.0);
+            let b = if deep { subtract(&plate, &tool) } else { union(&plate, &tool) }.unwrap();
+            let floor = |f: &(FaceId, &Face)| {
+                f.1.surface.is_plane() && f.1.loops.len() == 1 && f.1.loops[0].len() < 4
+            };
+            for by in [0.3, 0.6] {
+                let faces: Vec<_> = b.faces().filter(floor).map(|f| (f.0, up * by)).collect();
+                assert_eq!(faces.len(), 1);
+                // A little of the leaning floor may stay above or below the top.
+                if let Ok(new) = offset_faces(&b, &faces) {
+                    let off = (volume(&new) - 1620.0) * up;
+                    assert!(off < 1e-9, "lean {lean} deep {deep} by {by}: {off} too much");
+                }
+            }
+        }
+    }
+}
+
 /// A boss reaches over the edge of a part that gets narrower to the top. Its underside goes,
 /// and the two walls meet instead. An inward and an outward edge become one there.
 #[test]
