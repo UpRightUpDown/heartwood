@@ -1,0 +1,1325 @@
+{
+ "suite": "3.1.1",
+ "contract": "3.1.1",
+ "kernel": {
+  "configuration": "STEP writer tolerance 1e-7 (default 1e-6)",
+  "name": "heartwood",
+  "tolerance": 1e-07,
+  "version": "0.1.0"
+ },
+ "tests": {
+  "booleans/a-solid-with-itself": {
+   "pass": 30
+  },
+  "booleans/coincident/bore-cut-again": {
+   "pass": 6
+  },
+  "booleans/coincident/post-in-a-corner-round": {
+   "pass": 6
+  },
+  "booleans/coincident/thread-crest-on-a-shank-across-where-it-runs-out": {
+   "unsupported": 1
+  },
+  "booleans/coincident/thread-crest-on-a-shank-from-where-it-runs-out": {
+   "unsupported": 2
+  },
+  "booleans/coincident/thread-starting-on-a-runout-cone": {
+   "unsupported": 1
+  },
+  "booleans/degenerate/cone-cut-through-its-apex": {
+   "pass": 20
+  },
+  "booleans/degenerate/conic-meridian-cut-near-its-pole": {
+   "unsupported": 6
+  },
+  "booleans/degenerate/cylinder-cut-along-its-seam": {
+   "pass": 5
+  },
+  "booleans/degenerate/cylinder-shaved-at-its-seam": {
+   "pass": 5
+  },
+  "booleans/degenerate/equal-cylinders-crossing": {
+   "pass": 20
+  },
+  "booleans/degenerate/equal-cylinders-just-missing": {
+   "pass": 24
+  },
+  "booleans/degenerate/rod-crossing-a-wider-rod-touching-it-inside": {
+   "pass": 16
+  },
+  "booleans/degenerate/rod-through-a-cone-apex": {
+   "pass": 5
+  },
+  "booleans/degenerate/rod-through-sphere-poles": {
+   "pass": 5
+  },
+  "booleans/degenerate/sphere-cut-along-its-seam": {
+   "pass": 5
+  },
+  "booleans/degenerate/sphere-cut-beside-or-through-a-pole": {
+   "pass": 24
+  },
+  "booleans/degenerate/torus-cut-across-its-seam": {
+   "pass": 5
+  },
+  "booleans/degenerate/torus-cut-along-its-seam": {
+   "pass": 5
+  },
+  "booleans/degenerate/torus-cut-parallel-to-its-axis": {
+   "pass": 12
+  },
+  "booleans/lemon-and-apple": {
+   "unsupported": 16
+  },
+  "booleans/overlap/ball-and-rod-off-axis": {
+   "pass": 10
+  },
+  "booleans/overlap/boxes": {
+   "pass": 60
+  },
+  "booleans/overlap/cone-and-box": {
+   "pass": 30
+  },
+  "booleans/overlap/cone-and-cylinder-coaxial": {
+   "pass": 30
+  },
+  "booleans/overlap/cones-sharing-an-apex": {
+   "refused": 12,
+   "pass": 3
+  },
+  "booleans/overlap/cylinders-coaxial": {
+   "pass": 40
+  },
+  "booleans/overlap/cylinders-crossing": {
+   "pass": 40
+  },
+  "booleans/overlap/part-and-its-mirror-image": {
+   "pass": 32
+  },
+  "booleans/overlap/post-on-a-ball": {
+   "pass": 16
+  },
+  "booleans/overlap/solid-inside-solid": {
+   "pass": 32
+  },
+  "booleans/overlap/solid-with-a-void": {
+   "pass": 30
+  },
+  "booleans/overlap/solids-apart": {
+   "pass": 40
+  },
+  "booleans/overlap/sphere-and-half-space": {
+   "pass": 30
+  },
+  "booleans/overlap/spheres": {
+   "pass": 40
+  },
+  "booleans/overlap/torus-and-half-space": {
+   "pass": 20
+  },
+  "booleans/patterns/boxes-in-one-operation": {
+   "pass": 6
+  },
+  "booleans/patterns/hole-grid-one-at-a-time": {
+   "pass": 6
+  },
+  "booleans/patterns/holes-in-one-operation": {
+   "pass": 9
+  },
+  "booleans/patterns/holes-packed-tight": {
+   "pass": 24
+  },
+  "booleans/patterns/ring-of-pins-in-one-operation": {
+   "pass": 15
+  },
+  "booleans/scale/far-from-origin-boxes": {
+   "pass": 6
+  },
+  "booleans/scale/far-from-origin-cone-and-cylinder": {
+   "pass": 6
+  },
+  "booleans/scale/far-from-origin-crossing-cylinders": {
+   "pass": 6
+  },
+  "booleans/scale/far-from-origin-equal-cylinders": {
+   "pass": 6
+  },
+  "booleans/scale/far-from-origin-spheres": {
+   "pass": 6
+  },
+  "booleans/scale/microns-to-metres-boxes": {
+   "pass": 8
+  },
+  "booleans/scale/microns-to-metres-cone-and-cylinder": {
+   "pass": 11
+  },
+  "booleans/scale/microns-to-metres-crossing-cylinders": {
+   "pass": 9
+  },
+  "booleans/scale/microns-to-metres-equal-cylinders": {
+   "pass": 7
+  },
+  "booleans/scale/microns-to-metres-spheres": {
+   "pass": 5
+  },
+  "booleans/sequences/cut-through-fillets": {
+   "unsupported": 20
+  },
+  "booleans/sequences/drilled-plates": {
+   "pass": 20
+  },
+  "booleans/sequences/long-chains": {
+   "pass": 20
+  },
+  "booleans/sequences/random-chains": {
+   "pass": 40
+  },
+  "booleans/sequences/separate-islands": {
+   "pass": 20
+  },
+  "booleans/sequences/sphere-clusters": {
+   "pass": 20
+  },
+  "booleans/sequences/stacked-boxes": {
+   "pass": 20
+  },
+  "booleans/spheroids": {
+   "unsupported": 24
+  },
+  "booleans/tolerance/box-a-hair-past-a-cylinder-top": {
+   "pass": 6
+  },
+  "booleans/tolerance/box-faces-a-hair-apart": {
+   "pass": 40
+  },
+  "booleans/tolerance/coaxial-cylinders-a-hair-apart": {
+   "pass": 30
+  },
+  "booleans/tolerance/crossing-cylinders-overlapping-by-a-hair": {
+   "pass": 30
+  },
+  "booleans/tolerance/crossing-rods-whose-radii-differ-by-a-hair": {
+   "pass": 9,
+   "fail": 1
+  },
+  "booleans/tolerance/half-space-a-millionth-off-a-face": {
+   "pass": 4
+  },
+  "booleans/tolerance/hole-a-hair-from-breaking-through": {
+   "pass": 12
+  },
+  "booleans/tolerance/key-in-its-own-pocket": {
+   "pass": 12
+  },
+  "booleans/tolerance/parallel-cylinders-overlapping-by-a-hair": {
+   "pass": 30
+  },
+  "booleans/tolerance/plane-along-a-nearly-parallel-hole": {
+   "pass": 3
+  },
+  "booleans/tolerance/shaft-a-hair-off-its-bore-axis": {
+   "pass": 6
+  },
+  "booleans/tolerance/sphere-shaved-by-a-hair": {
+   "pass": 30
+  },
+  "booleans/tolerance/spheres-overlapping-by-a-hair": {
+   "pass": 40
+  },
+  "booleans/tolerance/thin-walls": {
+   "pass": 30
+  },
+  "booleans/touching/along-a-line": {
+   "pass": 32
+  },
+  "booleans/touching/ball-in-a-ring-tube-along-a-meridian": {
+   "pass": 8
+  },
+  "booleans/touching/bore-flush-with-a-face": {
+   "pass": 20
+  },
+  "booleans/touching/boxes-face-to-face": {
+   "pass": 30
+  },
+  "booleans/touching/cone-at-its-apex-or-along-a-line": {
+   "pass": 32
+  },
+  "booleans/touching/pocket-flush-with-a-face": {
+   "pass": 30
+  },
+  "booleans/touching/sphere-in-a-cone": {
+   "pass": 2
+  },
+  "booleans/touching/sphere-in-a-cylinder": {
+   "pass": 10
+  },
+  "booleans/touching/sphere-in-a-torus-hole": {
+   "pass": 6
+  },
+  "booleans/touching/spheres-at-a-point": {
+   "pass": 20
+  },
+  "booleans/touching/torus-around-a-cylinder": {
+   "pass": 14
+  },
+  "booleans/touching/void-touching-the-skin": {
+   "pass": 9
+  },
+  "chamfers/across-a-repeated-knot": {
+   "unsupported": 7
+  },
+  "chamfers/across-part-of-a-holes-mouth": {
+   "unsupported": 6
+  },
+  "chamfers/analytic-pairs-off-axis": {
+   "unsupported": 16
+  },
+  "chamfers/beside-a-fillet-at-a-sharp-corner": {
+   "unsupported": 6
+  },
+  "chamfers/boss-foot": {
+   "unsupported": 7
+  },
+  "chamfers/convexity-flips-along-an-edge": {
+   "unsupported": 4
+  },
+  "chamfers/curved-slab-top-with-boss-and-hole": {
+   "unsupported": 7
+  },
+  "chamfers/cylinder-and-cone-rims": {
+   "unsupported": 30
+  },
+  "chamfers/distance-of-zero": {
+   "unsupported": 2
+  },
+  "chamfers/distance-running-off-its-faces": {
+   "unsupported": 6
+  },
+  "chamfers/distances-on-curved-faces": {
+   "unsupported": 22
+  },
+  "chamfers/eave-askew-over-a-rounded-rim": {
+   "unsupported": 4
+  },
+  "chamfers/edge-ending-at-an-inner-corner": {
+   "unsupported": 4
+  },
+  "chamfers/edge-of-a-slab-top": {
+   "unsupported": 4
+  },
+  "chamfers/edge-where-the-solid-touches-itself": {
+   "unsupported": 8
+  },
+  "chamfers/elliptic-and-spline-rims": {
+   "unsupported": 21
+  },
+  "chamfers/end-of-a-threaded-rod": {
+   "unsupported": 1
+  },
+  "chamfers/ends-on-a-spline-face": {
+   "unsupported": 14
+  },
+  "chamfers/hole-rim": {
+   "unsupported": 10
+  },
+  "chamfers/hole-rims-after-a-cut": {
+   "unsupported": 10
+  },
+  "chamfers/knife-edge-at-zero-degrees": {
+   "unsupported": 4
+  },
+  "chamfers/loft-and-sweep-caps": {
+   "unsupported": 14
+  },
+  "chamfers/next-to-fillets": {
+   "unsupported": 20
+  },
+  "chamfers/one-of-several-distances-running-off-its-faces": {
+   "unsupported": 5
+  },
+  "chamfers/pipe-tee-junction": {
+   "unsupported": 6
+  },
+  "chamfers/posts-on-a-ball": {
+   "unsupported": 16
+  },
+  "chamfers/prism-side-edges": {
+   "unsupported": 30
+  },
+  "chamfers/rejects-distance-below-zero": {
+   "unsupported": 4
+  },
+  "chamfers/rejects-point-on-no-edge": {
+   "unsupported": 6
+  },
+  "chamfers/removes-a-hole-in-its-wedge": {
+   "unsupported": 4
+  },
+  "chamfers/rim-blend-takes-the-whole-end": {
+   "unsupported": 3
+  },
+  "chamfers/spline-against-spline": {
+   "unsupported": 8
+  },
+  "chamfers/spline-walls-at-a-sharp-corner": {
+   "unsupported": 12
+  },
+  "chamfers/surface-pair-matrix": {
+   "unsupported": 10
+  },
+  "chamfers/three-distances-at-a-corner": {
+   "unsupported": 20
+  },
+  "chamfers/top-loop-of-a-rounded-prism": {
+   "unsupported": 12
+  },
+  "chamfers/turned-rim-on-a-sphere-spheroid-or-torus": {
+   "unsupported": 14
+  },
+  "chamfers/turned-spline-rim": {
+   "unsupported": 8
+  },
+  "chamfers/two-distance-cut-running-off-a-face": {
+   "unsupported": 5
+  },
+  "chamfers/two-unequal-distances": {
+   "unsupported": 30
+  },
+  "constructions/box": {
+   "pass": 12
+  },
+  "constructions/cone": {
+   "pass": 12
+  },
+  "constructions/curved-profile-touching-itself": {
+   "pass": 6,
+   "refused": 6
+  },
+  "constructions/cylinder": {
+   "pass": 12
+  },
+  "constructions/extrude": {
+   "pass": 40
+  },
+  "constructions/height-field-slab": {
+   "unsupported": 40
+  },
+  "constructions/helical-sweep": {
+   "unsupported": 30
+  },
+  "constructions/horn-torus-by-revolve": {
+   "pass": 8
+  },
+  "constructions/loft-through-ellipses-and-rounded-rectangles": {
+   "unsupported": 8
+  },
+  "constructions/loft-through-sections-with-holes": {
+   "unsupported": 8
+  },
+  "constructions/parabola-and-hyperbola-profiles": {
+   "unsupported": 12
+  },
+  "constructions/profile-drawn-from-another-start": {
+   "pass": 16
+  },
+  "constructions/rejects-cone-with-no-radius": {
+   "crash": 5
+  },
+  "constructions/rejects-hole-outside-profile": {
+   "pass": 4
+  },
+  "constructions/rejects-loft-heights-out-of-order": {
+   "unsupported": 8
+  },
+  "constructions/rejects-revolve-across-its-axis": {
+   "pass": 4
+  },
+  "constructions/rejects-screw-whose-turns-collide": {
+   "unsupported": 4
+  },
+  "constructions/rejects-self-crossing-curved-profile": {
+   "pass": 12,
+   "unsupported": 6
+  },
+  "constructions/rejects-self-crossing-profile": {
+   "pass": 4
+  },
+  "constructions/rejects-size-below-zero": {
+   "crash": 7
+  },
+  "constructions/rejects-size-of-zero": {
+   "crash": 13,
+   "pass": 5
+  },
+  "constructions/rejects-torus-tube-across-its-axis": {
+   "crash": 4
+  },
+  "constructions/revolve": {
+   "pass": 40
+  },
+  "constructions/revolve-tangent-to-axis": {
+   "fail": 3,
+   "unsupported": 15,
+   "pass": 2
+  },
+  "constructions/ruled-loft": {
+   "unsupported": 30
+  },
+  "constructions/slab-height-at-its-limit": {
+   "unsupported": 12
+  },
+  "constructions/smooth-loft-through-equal-sections": {
+   "unsupported": 12
+  },
+  "constructions/smooth-loft-through-sections": {
+   "unsupported": 24
+  },
+  "constructions/sphere": {
+   "pass": 12
+  },
+  "constructions/spline-prism": {
+   "unsupported": 60
+  },
+  "constructions/spline-prism-of-degree-one-and-two": {
+   "unsupported": 9
+  },
+  "constructions/sweep-along-a-spline": {
+   "unsupported": 24
+  },
+  "constructions/sweep-along-lines-and-arcs": {
+   "pass": 30
+  },
+  "constructions/sweep-heavily-twisted": {
+   "unsupported": 8
+  },
+  "constructions/sweep-round-a-bend-at-its-limit": {
+   "pass": 10
+  },
+  "constructions/torus": {
+   "pass": 12
+  },
+  "fillets/across-a-mirror-join": {
+   "unsupported": 20
+  },
+  "fillets/across-a-repeated-knot": {
+   "unsupported": 7
+  },
+  "fillets/across-part-of-a-holes-mouth": {
+   "unsupported": 6
+  },
+  "fillets/after-a-union": {
+   "unsupported": 20
+  },
+  "fillets/analytic-pairs-off-axis": {
+   "unsupported": 14
+  },
+  "fillets/between-faces-across-a-chamfer": {
+   "unsupported": 24
+  },
+  "fillets/boss-foot": {
+   "unsupported": 10
+  },
+  "fillets/box-all-edges": {
+   "unsupported": 20
+  },
+  "fillets/concave-meets-convex-corner": {
+   "unsupported": 20
+  },
+  "fillets/conic-section": {
+   "unsupported": 24
+  },
+  "fillets/convexity-flips-along-an-edge": {
+   "unsupported": 4
+  },
+  "fillets/corner-radius-equals-round": {
+   "unsupported": 28
+  },
+  "fillets/crossing-an-earlier-round": {
+   "unsupported": 8
+  },
+  "fillets/crowned-bar-on-a-hub": {
+   "unsupported": 16
+  },
+  "fillets/curved-slab-top-with-boss-and-hole": {
+   "unsupported": 4
+  },
+  "fillets/cylinder-and-cone-rims": {
+   "unsupported": 30
+  },
+  "fillets/dies-out-where-its-faces-touch": {
+   "unsupported": 20
+  },
+  "fillets/down-the-crease-of-two-earlier-rounds": {
+   "unsupported": 16
+  },
+  "fillets/eave-askew-over-a-rounded-rim": {
+   "unsupported": 4
+  },
+  "fillets/edge-ending-at-an-inner-corner": {
+   "unsupported": 4
+  },
+  "fillets/edge-named-twice": {
+   "unsupported": 3
+  },
+  "fillets/edge-of-a-slab-top": {
+   "unsupported": 4
+  },
+  "fillets/edge-turning-convex-to-concave-on-one-line": {
+   "unsupported": 8
+  },
+  "fillets/edge-where-the-solid-touches-itself": {
+   "unsupported": 8
+  },
+  "fillets/edges-of-a-chamfer": {
+   "unsupported": 20
+  },
+  "fillets/elliptic-and-spline-rims": {
+   "unsupported": 13
+  },
+  "fillets/ends-against-a-narrow-corner-chamfer": {
+   "unsupported": 8
+  },
+  "fillets/ends-on-a-spline-face": {
+   "unsupported": 14
+  },
+  "fillets/every-edge-of-a-convex-polyhedron": {
+   "unsupported": 9
+  },
+  "fillets/every-edge-of-a-curved-solid": {
+   "unsupported": 23
+  },
+  "fillets/foot-across-a-flat-onto-a-deck": {
+   "unsupported": 3
+  },
+  "fillets/foot-through-a-valley-round": {
+   "unsupported": 14
+  },
+  "fillets/full-round-rib": {
+   "unsupported": 20
+  },
+  "fillets/g2-by-center-radius": {
+   "unsupported": 8
+  },
+  "fillets/g2-curving-most-at-the-middle": {
+   "unsupported": 9
+  },
+  "fillets/g2-equal-area": {
+   "unsupported": 7
+  },
+  "fillets/g2-set-back-corner": {
+   "unsupported": 20
+  },
+  "fillets/groove-mouth": {
+   "unsupported": 6
+  },
+  "fillets/hole-rim": {
+   "unsupported": 3
+  },
+  "fillets/hole-rims-after-a-cut": {
+   "unsupported": 10
+  },
+  "fillets/inside-corner-of-a-notch": {
+   "unsupported": 6
+  },
+  "fillets/knife-edge": {
+   "unsupported": 11
+  },
+  "fillets/knife-edge-at-zero-degrees": {
+   "unsupported": 4
+  },
+  "fillets/l-prism-convex-edges": {
+   "unsupported": 20
+  },
+  "fillets/leaning-cylinder-foot": {
+   "unsupported": 6
+  },
+  "fillets/loft-and-sweep-caps": {
+   "unsupported": 8
+  },
+  "fillets/nearly-flat-edge": {
+   "unsupported": 13
+  },
+  "fillets/onto-an-earlier-round/prism": {
+   "unsupported": 44
+  },
+  "fillets/onto-an-earlier-round/turned": {
+   "unsupported": 12
+  },
+  "fillets/pipe-tee-junction": {
+   "unsupported": 10
+  },
+  "fillets/plate-all-edges-at-half-thickness": {
+   "unsupported": 40
+  },
+  "fillets/pocket-floor-loop": {
+   "unsupported": 28
+  },
+  "fillets/pocket-rim-over-corner-rounds": {
+   "unsupported": 8
+  },
+  "fillets/post-hole-in-a-leaning-wall": {
+   "unsupported": 3
+  },
+  "fillets/post-sunk-into-a-leaning-wall": {
+   "unsupported": 3
+  },
+  "fillets/posts-on-a-ball": {
+   "unsupported": 52
+  },
+  "fillets/prism-all-edges": {
+   "unsupported": 24
+  },
+  "fillets/prism-side-edges": {
+   "unsupported": 30
+  },
+  "fillets/radius-of-zero": {
+   "unsupported": 1
+  },
+  "fillets/rejects-one-of-several-radii-too-big": {
+   "unsupported": 5
+  },
+  "fillets/rejects-point-on-no-edge": {
+   "unsupported": 5
+  },
+  "fillets/rejects-radius-below-zero": {
+   "unsupported": 5
+  },
+  "fillets/rejects-radius-past-half-width": {
+   "unsupported": 16
+  },
+  "fillets/rejects-radius-too-big-for-its-faces": {
+   "unsupported": 7
+  },
+  "fillets/rejects-variable-radius-ball-that-cannot-fit": {
+   "unsupported": 5
+  },
+  "fillets/removes-a-hole-in-its-wedge": {
+   "unsupported": 4
+  },
+  "fillets/rib-radius-exactly-half-width": {
+   "unsupported": 9
+  },
+  "fillets/rib-radius-just-under-half-width": {
+   "unsupported": 11
+  },
+  "fillets/rides-a-hole-rim": {
+   "unsupported": 13
+  },
+  "fillets/rides-a-rim-along-its-edge": {
+   "unsupported": 48
+  },
+  "fillets/rides-a-rod-root": {
+   "unsupported": 13
+  },
+  "fillets/rim-after-a-concave-round": {
+   "unsupported": 16
+  },
+  "fillets/rim-blend-takes-the-whole-end": {
+   "unsupported": 12
+  },
+  "fillets/rim-of-a-bore-across-a-tangent-edge": {
+   "unsupported": 4
+  },
+  "fillets/rim-round-ending-at-a-cusp": {
+   "unsupported": 4
+  },
+  "fillets/rims-of-a-hole-pattern": {
+   "unsupported": 20
+  },
+  "fillets/round-swallowing-a-tiny-face": {
+   "unsupported": 12
+  },
+  "fillets/set-back-corner": {
+   "unsupported": 20
+  },
+  "fillets/sharp-chain-mixed-corners": {
+   "unsupported": 12
+  },
+  "fillets/slant-cut-cylinder-rim": {
+   "unsupported": 4
+  },
+  "fillets/slight-chain-kinks": {
+   "unsupported": 36
+  },
+  "fillets/sloped-rims": {
+   "unsupported": 12
+  },
+  "fillets/spline-against-spline": {
+   "unsupported": 6
+  },
+  "fillets/spline-walls-at-a-sharp-corner": {
+   "unsupported": 8
+  },
+  "fillets/straight-edge-between-a-plane-and-a-bore": {
+   "unsupported": 6
+  },
+  "fillets/surface-pair-matrix": {
+   "unsupported": 11
+  },
+  "fillets/tangent-run-on-into-other-convexity": {
+   "unsupported": 4
+  },
+  "fillets/three-radii-at-a-corner": {
+   "unsupported": 20
+  },
+  "fillets/tiny-rounds-beside-a-tiny-face": {
+   "unsupported": 12
+  },
+  "fillets/top-loop-after-corner-fillets": {
+   "unsupported": 20
+  },
+  "fillets/top-loop-bigger-than-corner-rounds": {
+   "unsupported": 20
+  },
+  "fillets/top-loop-of-a-rounded-prism": {
+   "unsupported": 24
+  },
+  "fillets/turned-rim-on-a-sphere-spheroid-or-torus": {
+   "unsupported": 14
+  },
+  "fillets/turned-spline-rim": {
+   "unsupported": 6
+  },
+  "fillets/two-calls-at-a-sharp-corner": {
+   "unsupported": 12
+  },
+  "fillets/two-calls-same-as-one": {
+   "unsupported": 20
+  },
+  "fillets/variable-radius": {
+   "unsupported": 20
+  },
+  "fillets/variable-radius-along-an-arc": {
+   "unsupported": 8
+  },
+  "fillets/variable-radius-on-a-closed-chain": {
+   "unsupported": 12
+  },
+  "modify/delete-faces": {
+   "unsupported": 24
+  },
+  "modify/delete-faces-closing-past-their-edges": {
+   "unsupported": 18
+  },
+  "modify/delete-faces-of-turned-parts": {
+   "unsupported": 24
+  },
+  "modify/delete-faces-taking-material-away": {
+   "unsupported": 12
+  },
+  "modify/draft": {
+   "unsupported": 24
+  },
+  "modify/draft-at-its-limit": {
+   "unsupported": 16
+  },
+  "modify/draft-until-faces-meet": {
+   "unsupported": 24
+  },
+  "modify/move-a-face-into-a-hole": {
+   "unsupported": 6
+  },
+  "modify/move-a-flat-on-a-curved-neighbour": {
+   "unsupported": 8
+  },
+  "modify/move-and-back": {
+   "pass": 20
+  },
+  "modify/move-faces": {
+   "unsupported": 24
+  },
+  "modify/move-faces-at-their-limit": {
+   "unsupported": 16
+  },
+  "modify/move-scale-and-mirror": {
+   "pass": 40
+  },
+  "modify/non-uniform-scale-and-shear": {
+   "unsupported": 30
+  },
+  "modify/offset-after-a-cut": {
+   "unsupported": 20
+  },
+  "modify/offset-boss-with-a-root-round": {
+   "unsupported": 14
+  },
+  "modify/offset-box": {
+   "unsupported": 11
+  },
+  "modify/offset-cone-to-its-apex": {
+   "unsupported": 6
+  },
+  "modify/offset-convex-polyhedron": {
+   "unsupported": 9
+  },
+  "modify/offset-cylinder-or-cone": {
+   "unsupported": 9
+  },
+  "modify/offset-drilled-block-hole-fills": {
+   "unsupported": 11
+  },
+  "modify/offset-drilled-block-hole-narrows": {
+   "unsupported": 9
+  },
+  "modify/offset-faces-past-a-closing": {
+   "unsupported": 20
+  },
+  "modify/offset-l-prism": {
+   "unsupported": 20
+  },
+  "modify/offset-sphere": {
+   "unsupported": 10
+  },
+  "modify/offset-torus": {
+   "unsupported": 10
+  },
+  "modify/offset-twice-same-as-once": {
+   "unsupported": 20
+  },
+  "modify/push-faces-until-they-merge": {
+   "unsupported": 24
+  },
+  "modify/push-pull-faces": {
+   "unsupported": 30
+  },
+  "modify/rejects-face-pushed-through-the-part": {
+   "unsupported": 5
+  },
+  "modify/rejects-point-on-no-face": {
+   "unsupported": 7
+  },
+  "modify/rejects-shell-thicker-than-the-part": {
+   "unsupported": 5
+  },
+  "modify/rejects-step-raised-past-the-one-above": {
+   "unsupported": 5
+  },
+  "modify/sew-curved-faces": {
+   "unsupported": 4
+  },
+  "modify/sew-faces-into-a-solid": {
+   "unsupported": 24
+  },
+  "modify/shell": {
+   "unsupported": 24
+  },
+  "modify/shell-after-fillet": {
+   "unsupported": 20
+  },
+  "modify/shell-at-its-limit": {
+   "unsupported": 16
+  },
+  "modify/shell-ball-or-cone": {
+   "unsupported": 12
+  },
+  "modify/shell-frustum": {
+   "unsupported": 18
+  },
+  "modify/shell-l-prism-open-at-its-step": {
+   "unsupported": 16
+  },
+  "modify/shell-open-at-two-faces": {
+   "unsupported": 9
+  },
+  "modify/shell-round-an-inside-corner": {
+   "unsupported": 6
+  },
+  "modify/shell-rounded-box": {
+   "unsupported": 24
+  },
+  "modify/shell-rounded-puck": {
+   "unsupported": 10
+  },
+  "modify/shrink-convex-polyhedron-face-closes": {
+   "unsupported": 6
+  },
+  "modify/thicken-bores-and-faces-sharing-an-edge": {
+   "unsupported": 12
+  },
+  "modify/thicken-faces": {
+   "unsupported": 24
+  },
+  "modify/transform-at-its-limit": {
+   "pass": 8,
+   "unsupported": 8
+  },
+  "parts/brackets/bent-z": {
+   "pass": 1
+  },
+  "parts/brackets/clevis": {
+   "pass": 1
+  },
+  "parts/brackets/gusset": {
+   "pass": 1
+  },
+  "parts/brackets/l-bracket": {
+   "pass": 1
+  },
+  "parts/brackets/mounting-plate": {
+   "pass": 1
+  },
+  "parts/fasteners/compression-spring": {
+   "unsupported": 2
+  },
+  "parts/fasteners/heat-set-insert": {
+   "unsupported": 2
+  },
+  "parts/fasteners/hex-head-screw": {
+   "unsupported": 3
+  },
+  "parts/fasteners/hex-nut": {
+   "unsupported": 3
+  },
+  "parts/fasteners/lock-washer": {
+   "unsupported": 1
+  },
+  "parts/fasteners/plain-washer": {
+   "pass": 2
+  },
+  "parts/fasteners/socket-screw-threaded-to-the-head": {
+   "unsupported": 1
+  },
+  "parts/fasteners/socket-screw-with-a-plain-shank": {
+   "unsupported": 2
+  },
+  "parts/fasteners/thin-nut-on-a-fine-pitch": {
+   "unsupported": 1
+  },
+  "parts/gears/helical": {
+   "unsupported": 2
+  },
+  "parts/gears/internal": {
+   "unsupported": 1
+  },
+  "parts/gears/meshing-pair": {
+   "unsupported": 2
+  },
+  "parts/gears/rack": {
+   "pass": 1
+  },
+  "parts/gears/sprocket": {
+   "pass": 1
+  },
+  "parts/gears/spur": {
+   "unsupported": 2
+  },
+  "parts/gears/spur-with-lightening-holes": {
+   "unsupported": 1
+  },
+  "parts/gears/timing-pulley": {
+   "pass": 1
+  },
+  "parts/housings/enclosure": {
+   "unsupported": 1
+  },
+  "parts/housings/gearbox": {
+   "pass": 1
+  },
+  "parts/housings/motor-mount": {
+   "unsupported": 1
+  },
+  "parts/housings/pillow-block": {
+   "unsupported": 1
+  },
+  "parts/housings/valve-body": {
+   "pass": 1
+  },
+  "parts/machined/dovetail-slide": {
+   "pass": 1
+  },
+  "parts/machined/plate-cam": {
+   "unsupported": 1
+  },
+  "parts/machined/pocketed-block": {
+   "pass": 1
+  },
+  "parts/machined/t-slot-plate": {
+   "pass": 1
+  },
+  "parts/molded/bottle-cap": {
+   "unsupported": 1
+  },
+  "parts/molded/drafted-boss-and-rib": {
+   "pass": 1
+  },
+  "parts/molded/snap-fit": {
+   "unsupported": 1
+  },
+  "parts/shafts/pipe-flange": {
+   "unsupported": 1
+  },
+  "parts/shafts/splined": {
+   "pass": 1
+  },
+  "parts/shafts/stepped": {
+   "unsupported": 2
+  },
+  "parts/shafts/turbine-disc": {
+   "pass": 1
+  },
+  "parts/shafts/v-belt-pulley": {
+   "pass": 1
+  },
+  "parts/shafts/windowed-wheel": {
+   "pass": 1
+  },
+  "parts/structural/angle": {
+   "pass": 1
+  },
+  "parts/structural/channel": {
+   "pass": 1
+  },
+  "parts/structural/flanged-tube": {
+   "unsupported": 1
+  },
+  "parts/structural/i-beam": {
+   "pass": 1
+  },
+  "queries/assembly-clash-detection": {
+   "unsupported": 30
+  },
+  "queries/bounding-box": {
+   "pass": 30
+  },
+  "queries/classify-on-the-boundary": {
+   "pass": 30
+  },
+  "queries/closest-on-far-nappe-and-spindle-sheet": {
+   "unsupported": 4
+  },
+  "queries/closest-point": {
+   "unsupported": 30
+  },
+  "queries/closest-point-in-a-hole": {
+   "unsupported": 12
+  },
+  "queries/curvature-in-holes": {
+   "unsupported": 5
+  },
+  "queries/curvature-on-box-faces": {
+   "unsupported": 5
+  },
+  "queries/curvature-on-cones": {
+   "unsupported": 5
+  },
+  "queries/curvature-on-cylinders": {
+   "unsupported": 5
+  },
+  "queries/curvature-on-spheres": {
+   "unsupported": 5
+  },
+  "queries/curvature-on-tori": {
+   "unsupported": 5
+  },
+  "queries/display-of-a-box": {
+   "pass": 4
+  },
+  "queries/display-of-a-cone": {
+   "pass": 4
+  },
+  "queries/display-of-a-cylinder": {
+   "pass": 4
+  },
+  "queries/display-of-a-drilled-box": {
+   "pass": 4
+  },
+  "queries/display-of-a-filleted-box": {
+   "pass": 4
+  },
+  "queries/display-of-a-sphere": {
+   "pass": 4
+  },
+  "queries/display-of-a-split-box": {
+   "pass": 4
+  },
+  "queries/distance-across-a-clearance-and-skew-rods": {
+   "pass": 12
+  },
+  "queries/hidden-lines-of-a-box": {
+   "unsupported": 6
+  },
+  "queries/hidden-lines-of-a-box-behind-a-box": {
+   "unsupported": 6
+  },
+  "queries/hidden-lines-of-a-cylinder": {
+   "unsupported": 6
+  },
+  "queries/hidden-lines-of-a-drilled-box": {
+   "unsupported": 6
+  },
+  "queries/hidden-lines-of-a-sphere": {
+   "unsupported": 6
+  },
+  "queries/interference-inside-the-box-but-clear": {
+   "pass": 10
+  },
+  "queries/normals-and-creases": {
+   "unsupported": 18,
+   "pass": 22
+  },
+  "queries/plane-section-curves": {
+   "unsupported": 30
+  },
+  "queries/section-in-a-face": {
+   "unsupported": 6
+  },
+  "queries/section-near-a-crest-or-touching": {
+   "unsupported": 4
+  },
+  "queries/section-through-a-cylinders-axis": {
+   "unsupported": 3
+  },
+  "queries/split-by-a-plane": {
+   "pass": 30
+  },
+  "step/blend-a-read-solid": {
+   "unsupported": 2
+  },
+  "step/read-a-sphere-bounded-at-its-poles": {
+   "pass": 1
+  },
+  "step/read-a-void-outside-its-shell": {
+   "pass": 1
+  },
+  "step/read-a-zero-length-edge": {
+   "pass": 1
+  },
+  "step/read-an-assembly": {
+   "pass": 2
+  },
+  "step/read-an-edge-through-a-pole": {
+   "pass": 1
+  },
+  "step/read-ap203": {
+   "pass": 15
+  },
+  "step/read-ap214": {
+   "pass": 30
+  },
+  "step/read-ap214-revolved-solids": {
+   "pass": 30
+  },
+  "step/read-ap242": {
+   "pass": 15
+  },
+  "step/read-each-kind-of-spline-surface": {
+   "fail": 1,
+   "pass": 4
+  },
+  "step/read-face-bounds-flagged-against-their-edges": {
+   "pass": 1
+  },
+  "step/read-nist": {
+   "fail": 15,
+   "refused": 9,
+   "pass": 9
+  },
+  "step/read-parabola-and-hyperbola-edges": {
+   "pass": 2
+  },
+  "step/read-tessellated-ap242": {
+   "refused": 20
+  },
+  "step/round-trip-after-a-chain": {
+   "unsupported": 20
+  }
+ },
+ "not_passed": [
+  {"id": "touching-curved-profiles-aac09ee1f9c24e1d", "test": "constructions/curved-profile-touching-itself", "outcome": "refused", "reason": "making an operand: invalid: segment 3 of wire 0 runs into segment 0 of wire 1", "a": {"frame": {"origin": [0.0, 0.0, 0.0], "x": [1.0, 0.0, 0.0], "y": [0.0, 1.0, 0.0], "z": [0.0, 0.0, 1.0]}, "height": 7.494611997186602, "kind": "extrude", "profile": [[{"line": [[0.0, 0.0], [8.268929022943361, 0.0]]}, {"line": [[8.268929022943361, 0.0], [8.268929022943361, 8.268929022943361]]}, {"line": [[8.268929022943361, 8.268929022943361], [0.0, 8.268929022943361]]}, {"line": [[0.0, 8.268929022943361], [0.0, 0.0]]}], [{"arc": {"center": [2.0672322557358402, 4.1344645114716805], "radius": 2.0672322557358402, "start": 0.0, "sweep": -6.283185307179586}}]]}, "b": {"frame": {"origin": [2.764341643354193, 1.6115137098751031, 3.191246975871613], "x": [0.6871813674687229, 0.30039954523939966, 0.6614694863890379], "y": [0.0, 0.910505603845378, -0.4134967295713028], "z": [-0.7264859036511417, 0.28414724807065256, 0.6256824859384023]}, "kind": "box", "size": [4.1344645114716805, 4.1344645114716805, 4.1344645114716805]}},
+  {"id": "touching-curved-profiles-b019e9b48b4516ed", "test": "constructions/curved-profile-touching-itself", "outcome": "refused", "reason": "making an operand: invalid: segment 3 of wire 0 runs into segment 0 of wire 1", "a": {"frame": {"origin": [0.0, 0.0, 0.0], "x": [1.0, 0.0, 0.0], "y": [0.0, 1.0, 0.0], "z": [0.0, 0.0, 1.0]}, "height": 5.042651949358106, "kind": "extrude", "profile": [[{"line": [[0.0, 0.0], [8.017637159512132, 0.0]]}, {"line": [[8.017637159512132, 0.0], [8.017637159512132, 8.017637159512132]]}, {"line": [[8.017637159512132, 8.017637159512132], [0.0, 8.017637159512132]]}, {"line": [[0.0, 8.017637159512132], [0.0, 0.0]]}], [{"arc": {"center": [2.004409289878033, 4.008818579756066], "radius": 2.004409289878033, "start": 0.0, "sweep": -6.283185307179586}}]]}, "b": {"frame": {"origin": [4.905231325153407, 4.907740911900069, 4.072467306734694], "x": [0.8944237834754051, -0.22424049316353817, -0.3869396552168246], "y": [0.0, -0.865210187518053, 0.5014093451611923], "z": [-0.447220410484072, -0.4484724435689988, -0.7738645694213615]}, "height": 4.008818579756066, "kind": "cylinder", "radius": 0.4573255518714297}},
+  {"id": "touching-curved-profiles-e7f6d78a612d71b1", "test": "constructions/curved-profile-touching-itself", "outcome": "refused", "reason": "making an operand: invalid: segment 3 of wire 0 runs into segment 0 of wire 1", "a": {"frame": {"origin": [0.0, 0.0, 0.0], "x": [1.0, 0.0, 0.0], "y": [0.0, 1.0, 0.0], "z": [0.0, 0.0, 1.0]}, "height": 3.407003497028164, "kind": "extrude", "profile": [[{"line": [[0.0, 0.0], [17.39139412966428, 0.0]]}, {"line": [[17.39139412966428, 0.0], [17.39139412966428, 17.39139412966428]]}, {"line": [[17.39139412966428, 17.39139412966428], [0.0, 17.39139412966428]]}, {"line": [[0.0, 17.39139412966428], [0.0, 0.0]]}], [{"arc": {"center": [4.34784853241607, 8.69569706483214], "radius": 4.34784853241607, "start": 0.0, "sweep": -6.283185307179586}}]]}, "b": {"frame": {"origin": [4.349470669542003, 12.351280944534944, -0.6761670557857926], "x": [0.999988576474874, -0.002920497847615816, -0.0037838620583751773], "y": [0.0, -0.7916285845290336, 0.6110026056872085], "z": [-0.004779845160121806, -0.6109956258835906, -0.791619541340008]}, "kind": "box", "size": [8.69569706483214, 8.69569706483214, 8.69569706483214]}},
+  {"id": "touching-curved-profiles-43818557efcfd159", "test": "constructions/curved-profile-touching-itself", "outcome": "refused", "reason": "making an operand: invalid: segment 3 of wire 0 runs into segment 0 of wire 1", "a": {"angle": 6.283185307179586, "frame": {"origin": [0.0, 0.0, 0.0], "x": [1.0, 0.0, 0.0], "y": [0.0, 1.0, 0.0], "z": [0.0, 0.0, 1.0]}, "kind": "revolve", "profile": [[{"line": [[1.3460273210722937, 0.0], [17.49835517393982, 0.0]]}, {"line": [[17.49835517393982, 0.0], [17.49835517393982, 16.152327852867526]]}, {"line": [[17.49835517393982, 16.152327852867526], [1.3460273210722937, 16.152327852867526]]}, {"line": [[1.3460273210722937, 16.152327852867526], [1.3460273210722937, 0.0]]}], [{"arc": {"center": [5.384109284289175, 8.076163926433763], "radius": 4.038081963216881, "start": 0.0, "sweep": -6.283185307179586}}]]}, "b": {"frame": {"origin": [7.810089663927254, -3.700570541736375, 7.962093371454947], "x": [0.9168531688225523, -0.3990350477050095, -0.012300305813478919], "y": [0.0, 0.03081049206415163, -0.9995252440927966], "z": [0.39922458193358323, 0.9164178873646158, 0.028248697281999524]}, "height": 8.076163926433763, "kind": "cylinder", "radius": 1.1832027118761848}},
+  {"id": "touching-curved-profiles-e4e8e16fb50f1581", "test": "constructions/curved-profile-touching-itself", "outcome": "refused", "reason": "making an operand: invalid: segment 3 of wire 0 runs into segment 0 of wire 1", "a": {"frame": {"origin": [0.0, 0.0, 0.0], "x": [1.0, 0.0, 0.0], "y": [0.0, 1.0, 0.0], "z": [0.0, 0.0, 1.0]}, "height": 6.901633898289067, "kind": "extrude", "profile": [[{"line": [[0.0, 0.0], [10.079502925537227, 0.0]]}, {"line": [[10.079502925537227, 0.0], [10.079502925537227, 10.079502925537227]]}, {"line": [[10.079502925537227, 10.079502925537227], [0.0, 10.079502925537227]]}, {"line": [[0.0, 10.079502925537227], [0.0, 0.0]]}], [{"arc": {"center": [2.5198757313843068, 5.0397514627686135], "radius": 2.5198757313843068, "start": 0.0, "sweep": -6.283185307179586}}]]}, "b": {"frame": {"origin": [3.0436557988310033, 6.620442603237855, 5.945087570021331], "x": [0.7747179030545063, -0.6322218680411196, 0.010376909820652617], "y": [0.0, -0.01641118863401534, -0.9998653273754516], "z": [0.6323070224873584, 0.7746135697612172, -0.01271404164517631]}, "kind": "box", "size": [5.0397514627686135, 5.0397514627686135, 5.0397514627686135]}},
+  {"id": "touching-curved-profiles-f01df5a83f836b79", "test": "constructions/curved-profile-touching-itself", "outcome": "refused", "reason": "making an operand: invalid: segment 3 of wire 0 runs into segment 0 of wire 1", "a": {"frame": {"origin": [0.0, 0.0, 0.0], "x": [1.0, 0.0, 0.0], "y": [0.0, 1.0, 0.0], "z": [0.0, 0.0, 1.0]}, "height": 4.592435326940111, "kind": "extrude", "profile": [[{"line": [[0.0, 0.0], [19.43922029494447, 0.0]]}, {"line": [[19.43922029494447, 0.0], [19.43922029494447, 19.43922029494447]]}, {"line": [[19.43922029494447, 19.43922029494447], [0.0, 19.43922029494447]]}, {"line": [[0.0, 19.43922029494447], [0.0, 0.0]]}], [{"arc": {"center": [4.859805073736117, 9.719610147472235], "radius": 4.859805073736117, "start": 0.0, "sweep": -6.283185307179586}}]]}, "b": {"frame": {"origin": [4.842002541976499, 11.828817659243736, -2.0974996288346253], "x": [0.9992587052207205, -0.03334641636276713, -0.019236854118341248], "y": [0.0, -0.49969394038220943, 0.8662020352927491], "z": [-0.03849727315809999, -0.8655599242461852, -0.4993235198729664]}, "kind": "box", "size": [9.719610147472235, 9.719610147472235, 9.719610147472235]}},
+  {"id": "rods-a-hair-apart-b495133249d617c3", "test": "booleans/tolerance/crossing-rods-whose-radii-differ-by-a-hair", "outcome": "fail", "reason": "B3 |a∪b| + |a∩b| − |a| − |b| = 3.568e-3; volume off by 3.568e-3 of 3.018e-4 mm³ allowed", "a": {"frame": {"origin": [4.67590422141456, 0.2079499610590071, 2.726852308964027], "x": [0.14381809834880283, 0.9892534340244877, 0.026343839091765953], "y": [0.1801769173041241, 0.0, -0.9836342198555229], "z": [-0.9730635298160737, 0.14621095468793976, -0.17824063417505084]}, "height": 10.0, "kind": "cylinder", "radius": 2.0000001}, "b": {"frame": {"origin": [-0.26682000631245284, 4.5888339307122115, 5.2521906730404115], "x": [0.9998801572552962, 0.011302185661858385, 0.010579779127618993], "y": [8.673617379884035e-19, -0.6833901926805567, 0.7300533162365828], "z": [0.015481315419702543, -0.7299658246433847, -0.683308293324162]}, "height": 10.000000199999999, "kind": "cylinder", "radius": 2.0}},
+  {"id": "sectors-sharing-apex-3c3aeebf9718d58e", "test": "booleans/overlap/cones-sharing-an-apex", "outcome": "refused", "reason": "failed: contradictory evidence about face 0 of the first body", "a": {"angle": 6.283185307179586, "frame": {"origin": [3.2542742013475774, -1.7963133058429124, -1.626798024996985], "x": [0.7507609999367444, -0.632550425043438, -0.19036249827984963], "y": [0.6396924482994744, 0.624301366835884, 0.4483763764466982], "z": [-0.16477709963039172, -0.4583969493181787, 0.8733388484964946]}, "kind": "revolve", "profile": [[{"line": [[0.0, 0.0], [2.397127693021015, 4.387912809451864]]}, {"arc": {"center": [0.0, 0.0], "radius": 5.0, "start": 1.0707963267948966, "sweep": 0.5}}, {"line": [[0.0, 5.0], [0.0, 0.0]]}]]}, "b": {"angle": 6.283185307179586, "frame": {"origin": [3.2542742013475774, -1.7963133058429124, -1.626798024996985], "x": [0.7681881654176521, -0.4994767440114229, -0.4005120781000363], "y": [0.6396924482994744, 0.624301366835884, 0.4483763764466982], "z": [0.02608666519289618, -0.600641977852526, 0.7990924229027073]}, "kind": "revolve", "profile": [[{"line": [[0.0, 0.0], [2.397127693021015, 4.387912809451864]]}, {"arc": {"center": [0.0, 0.0], "radius": 5.0, "start": 1.0707963267948966, "sweep": 0.5}}, {"line": [[0.0, 5.0], [0.0, 0.0]]}]]}},
+  {"id": "sectors-sharing-apex-e2207707d02697c6", "test": "booleans/overlap/cones-sharing-an-apex", "outcome": "refused", "reason": "failed: contradictory evidence about face 0 of the first body", "a": {"angle": 6.283185307179586, "frame": {"origin": [0.6273238578111098, -3.6801230807578325, -4.896346579895299], "x": [0.4490364255763092, -0.12223170141403561, -0.8851133823839078], "y": [-0.533493038137877, 0.7579683340828716, -0.37532543583676037], "z": [0.716764582526278, 0.6407366196004927, 0.2751456296924667]}, "kind": "revolve", "profile": [[{"line": [[0.0, 0.0], [1.9470917115432527, 4.6053049700144255]]}, {"arc": {"center": [0.0, 0.0], "radius": 5.0, "start": 1.1707963267948966, "sweep": 0.4}}, {"line": [[0.0, 5.0], [0.0, 0.0]]}]]}, "b": {"angle": 6.283185307179586, "frame": {"origin": [0.6273238578111098, -3.6801230807578325, -4.896346579895299], "x": [0.0504312907092756, -0.414453908626551, -0.9086719113858264], "y": [-0.533493038137877, 0.7579683340828716, -0.37532543583676037], "z": [0.8442996287905227, 0.5036982848410455, -0.18288295347673814]}, "kind": "revolve", "profile": [[{"line": [[0.0, 0.0], [3.221088436188455, 3.8242109364224426]]}, {"arc": {"center": [0.0, 0.0], "radius": 5.0, "start": 0.8707963267948966, "sweep": 0.7}}, {"line": [[0.0, 5.0], [0.0, 0.0]]}]]}},
+  {"id": "sectors-sharing-apex-f7d6143c0394bd73", "test": "booleans/overlap/cones-sharing-an-apex", "outcome": "refused", "reason": "failed: contradictory evidence about face 0 of the first body", "a": {"angle": 6.283185307179586, "frame": {"origin": [-4.569276533163339, 4.118440070381949, -2.786782500346068], "x": [0.5472871787217313, 0.10775767300739253, 0.8299789322114386], "y": [-0.6371942106993773, -0.589317554043236, 0.4966773181329056], "z": [0.5426419462758159, -0.8006828987836132, -0.25386337612476706]}, "kind": "revolve", "profile": [[{"line": [[0.0, 0.0], [4.207354924039483, 2.701511529340699]]}, {"arc": {"center": [0.0, 0.0], "radius": 5.0, "start": 0.5707963267948966, "sweep": 1.0}}, {"line": [[0.0, 5.0], [0.0, 0.0]]}]]}, "b": {"angle": 6.283185307179586, "frame": {"origin": [-4.569276533163339, 4.118440070381949, -2.786782500346068], "x": [0.06900878321832016, 0.5982316995848104, 0.7983461789540903], "y": [-0.6371942106993773, -0.589317554043236, 0.4966773181329056], "z": [0.7676075336328614, -0.5429766607400055, 0.3405216882985698]}, "kind": "revolve", "profile": [[{"line": [[0.0, 0.0], [2.8232123669751767, 4.1266780745483915]]}, {"arc": {"center": [0.0, 0.0], "radius": 5.0, "start": 0.9707963267948966, "sweep": 0.6}}, {"line": [[0.0, 5.0], [0.0, 0.0]]}]]}},
+  {"id": "sectors-sharing-apex-b81dcf690beabf0a", "test": "booleans/overlap/cones-sharing-an-apex", "outcome": "refused", "reason": "failed: contradictory evidence about face 0 of the first body", "a": {"angle": 6.283185307179586, "frame": {"origin": [-3.3390579320136817, -3.6235852069803065, -0.49888721897841215], "x": [0.25221404090731636, 0.8741145966628343, -0.4151045042759387], "y": [0.5662107523035889, -0.48118082854505095, -0.6692311963861979], "z": [-0.7847250866035864, -0.06624712930888682, -0.6162936445504894]}, "kind": "revolve", "profile": [[{"line": [[0.0, 0.0], [4.660195429836131, 1.811788772383368]]}, {"arc": {"center": [0.0, 0.0], "radius": 5.0, "start": 0.3707963267948966, "sweep": 1.2}}, {"line": [[0.0, 5.0], [0.0, 0.0]]}]]}, "b": {"angle": 6.283185307179586, "frame": {"origin": [-3.3390579320136817, -3.6235852069803065, -0.49888721897841215], "x": [0.6984377191205705, 0.711237292478408, 0.07953782934955161], "y": [0.5662107523035889, -0.48118082854505095, -0.6692311963861979], "z": [-0.43771010553271295, 0.5124514845609108, -0.7387850428141189]}, "kind": "revolve", "profile": [[{"line": [[0.0, 0.0], [4.207354924039483, 2.701511529340699]]}, {"arc": {"center": [0.0, 0.0], "radius": 5.0, "start": 0.5707963267948966, "sweep": 1.0}}, {"line": [[0.0, 5.0], [0.0, 0.0]]}]]}},
+  {"id": "sectors-sharing-apex-c6bb40b0d65b78bf", "test": "booleans/overlap/cones-sharing-an-apex", "outcome": "refused", "reason": "failed: contradictory evidence about face 0 of the first body", "a": {"angle": 6.283185307179586, "frame": {"origin": [2.9661893929555454, -2.184506708625368, 3.162234163507545], "x": [0.0682095559797824, -0.8677584216922278, 0.49228322950843517], "y": [0.9533053913217535, -0.08881958800829226, -0.2886518866436102], "z": [0.2942044992006738, 0.48898507376836253, 0.8211804371037037]}, "kind": "revolve", "profile": [[{"line": [[0.0, 0.0], [2.397127693021015, 4.387912809451864]]}, {"arc": {"center": [0.0, 0.0], "radius": 5.0, "start": 1.0707963267948966, "sweep": 0.5}}, {"line": [[0.0, 5.0], [0.0, 0.0]]}]]}, "b": {"angle": 6.283185307179586, "frame": {"origin": [2.9661893929555454, -2.184506708625368, 3.162234163507545], "x": [-0.08118963360692062, -0.9959615911714249, 0.038324304378000884], "y": [0.9533053913217535, -0.08881958800829226, -0.2886518866436102], "z": [0.2908901412417622, 0.013099225065663023, 0.9566667842206225]}, "kind": "revolve", "profile": [[{"line": [[0.0, 0.0], [2.397127693021015, 4.387912809451864]]}, {"arc": {"center": [0.0, 0.0], "radius": 5.0, "start": 1.0707963267948966, "sweep": 0.5}}, {"line": [[0.0, 5.0], [0.0, 0.0]]}]]}},
+  {"id": "sectors-sharing-apex-f352a9ebbd80a05b", "test": "booleans/overlap/cones-sharing-an-apex", "outcome": "refused", "reason": "failed: contradictory evidence about face 0 of the first body", "a": {"angle": 6.283185307179586, "frame": {"origin": [4.734492465586172, -2.413625437512711, -0.027762444457046342], "x": [0.823250988369093, -0.46988725503820167, -0.31853379365771467], "y": [-0.5642114602566698, -0.7391858988924458, -0.3677902051354867], "z": [-0.06263575867144772, 0.48250406675097685, -0.8736512961728042]}, "kind": "revolve", "profile": [[{"line": [[0.0, 0.0], [1.9470917115432527, 4.6053049700144255]]}, {"arc": {"center": [0.0, 0.0], "radius": 5.0, "start": 1.1707963267948966, "sweep": 0.4}}, {"line": [[0.0, 5.0], [0.0, 0.0]]}]]}, "b": {"angle": 6.283185307179586, "frame": {"origin": [4.734492465586172, -2.413625437512711, -0.027762444457046342], "x": [0.6700081502180323, -0.6702272498856172, 0.31919353400746253], "y": [-0.5642114602566698, -0.7391858988924458, -0.3677902051354867], "z": [0.48244637707878696, 0.06632978508430065, -0.8734104721459569]}, "kind": "revolve", "profile": [[{"line": [[0.0, 0.0], [3.221088436188455, 3.8242109364224426]]}, {"arc": {"center": [0.0, 0.0], "radius": 5.0, "start": 0.8707963267948966, "sweep": 0.7}}, {"line": [[0.0, 5.0], [0.0, 0.0]]}]]}},
+  {"id": "sectors-sharing-apex-ebff774ea655fb5a", "test": "booleans/overlap/cones-sharing-an-apex", "outcome": "refused", "reason": "failed: contradictory evidence about face 0 of the first body", "a": {"angle": 6.283185307179586, "frame": {"origin": [0.001897214144435111, 1.7793340225666476, -3.433045875528137], "x": [0.8269103517108867, 0.2346113978718507, -0.5110545589484491], "y": [-0.5476601877534973, 0.12973675883984326, -0.8265813282161268], "z": [-0.12762283879925918, 0.9633928925388376, 0.23576799108969348]}, "kind": "revolve", "profile": [[{"line": [[0.0, 0.0], [4.207354924039483, 2.701511529340699]]}, {"arc": {"center": [0.0, 0.0], "radius": 5.0, "start": 0.5707963267948966, "sweep": 1.0}}, {"line": [[0.0, 5.0], [0.0, 0.0]]}]]}, "b": {"angle": 6.283185307179586, "frame": {"origin": [0.001897214144435111, 1.7793340225666476, -3.433045875528137], "x": [0.5541724856240186, -0.6839060867884752, -0.474515880272696], "y": [-0.5476601877534973, 0.12973675883984326, -0.8265813282161268], "z": [0.6268661539173261, 0.7179420853100944, -0.30265159377325623]}, "kind": "revolve", "profile": [[{"line": [[0.0, 0.0], [2.8232123669751767, 4.1266780745483915]]}, {"arc": {"center": [0.0, 0.0], "radius": 5.0, "start": 0.9707963267948966, "sweep": 0.6}}, {"line": [[0.0, 5.0], [0.0, 0.0]]}]]}},
+  {"id": "sectors-sharing-apex-f42d31acb016cb6c", "test": "booleans/overlap/cones-sharing-an-apex", "outcome": "refused", "reason": "failed: contradictory evidence about face 0 of the first body", "a": {"angle": 6.283185307179586, "frame": {"origin": [-0.3930011088739649, 4.317553066221141, 4.400896981929538], "x": [-0.26249955166619054, -0.955891604007379, -0.13177718604997268], "y": [0.4257262537104065, -0.23728514592644512, 0.8731854994354684], "z": [-0.8659394564729983, 0.1731097943816749, 0.4692353959500313]}, "kind": "revolve", "profile": [[{"line": [[0.0, 0.0], [4.660195429836131, 1.811788772383368]]}, {"arc": {"center": [0.0, 0.0], "radius": 5.0, "start": 0.3707963267948966, "sweep": 1.2}}, {"line": [[0.0, 5.0], [0.0, 0.0]]}]]}, "b": {"angle": 6.283185307179586, "frame": {"origin": [-0.3930011088739649, 4.317553066221141, 4.400896981929538], "x": [0.7119706714211558, -0.5077198296786903, -0.4850962147730596], "y": [0.4257262537104065, -0.23728514592644512, 0.8731854994354684], "z": [-0.5584397191620698, -0.828200660512721, 0.04720959636007652]}, "kind": "revolve", "profile": [[{"line": [[0.0, 0.0], [4.207354924039483, 2.701511529340699]]}, {"arc": {"center": [0.0, 0.0], "radius": 5.0, "start": 0.5707963267948966, "sweep": 1.0}}, {"line": [[0.0, 5.0], [0.0, 0.0]]}]]}},
+  {"id": "sectors-sharing-apex-a58f03e87e99142e", "test": "booleans/overlap/cones-sharing-an-apex", "outcome": "refused", "reason": "failed: contradictory evidence about face 0 of the first body", "a": {"angle": 6.283185307179586, "frame": {"origin": [1.8855786033058948, 4.985190178298023, -0.0931342652793079], "x": [-0.5936330788213575, -0.6570135183868563, 0.4646859201503741], "y": [0.7454671299033385, -0.23146649597552016, 0.6250616125427103], "z": [-0.30311470759888065, 0.7174653287077629, 0.6271881505094836]}, "kind": "revolve", "profile": [[{"line": [[0.0, 0.0], [2.397127693021015, 4.387912809451864]]}, {"arc": {"center": [0.0, 0.0], "radius": 5.0, "start": 1.0707963267948966, "sweep": 0.5}}, {"line": [[0.0, 5.0], [0.0, 0.0]]}]]}, "b": {"angle": 6.283185307179586, "frame": {"origin": [1.8855786033058948, 4.985190178298023, -0.0931342652793079], "x": [-0.22773998253634636, -0.9697816551233815, -0.08751023791819479], "y": [0.7454671299033385, -0.23146649597552016, 0.6250616125427103], "z": [-0.6264289732986683, 0.07711551482658235, 0.7756545228289509]}, "kind": "revolve", "profile": [[{"line": [[0.0, 0.0], [2.397127693021015, 4.387912809451864]]}, {"arc": {"center": [0.0, 0.0], "radius": 5.0, "start": 1.0707963267948966, "sweep": 0.5}}, {"line": [[0.0, 5.0], [0.0, 0.0]]}]]}},
+  {"id": "sectors-sharing-apex-426c5064df48e093", "test": "booleans/overlap/cones-sharing-an-apex", "outcome": "refused", "reason": "failed: contradictory evidence about face 0 of the first body", "a": {"angle": 6.283185307179586, "frame": {"origin": [2.6178740226464203, 2.313256266548912, 1.9621964236328928], "x": [0.033542546783406624, 0.18854737056383433, -0.9814911036829358], "y": [-0.07472413578872025, -0.9788219426903404, -0.19058832083456084], "z": [-0.9966399555937501, 0.07973389217498879, -0.01874314148469791]}, "kind": "revolve", "profile": [[{"line": [[0.0, 0.0], [1.9470917115432527, 4.6053049700144255]]}, {"arc": {"center": [0.0, 0.0], "radius": 5.0, "start": 1.1707963267948966, "sweep": 0.4}}, {"line": [[0.0, 5.0], [0.0, 0.0]]}]]}, "b": {"angle": 6.283185307179586, "frame": {"origin": [2.6178740226464203, 2.313256266548912, 1.9621964236328928], "x": [0.8015452778682752, 0.05474522168369731, -0.59542264672237], "y": [-0.07472413578872025, -0.9788219426903404, -0.19058832083456084], "z": [-0.5932465516610262, 0.19725761128714764, -0.7804793166584176]}, "kind": "revolve", "profile": [[{"line": [[0.0, 0.0], [3.221088436188455, 3.8242109364224426]]}, {"arc": {"center": [0.0, 0.0], "radius": 5.0, "start": 0.8707963267948966, "sweep": 0.7}}, {"line": [[0.0, 5.0], [0.0, 0.0]]}]]}},
+  {"id": "sectors-sharing-apex-b90d6601875f8b47", "test": "booleans/overlap/cones-sharing-an-apex", "outcome": "refused", "reason": "failed: contradictory evidence about face 0 of the first body", "a": {"angle": 6.283185307179586, "frame": {"origin": [3.370071432186675, -0.39325548947028466, 1.0218598007819368], "x": [-0.4889955599031788, 0.2950156274957938, 0.8208831353659541], "y": [0.7316165406863964, 0.6511637446362756, 0.20179944267845185], "z": [-0.4749953471235765, 0.6992507112649413, -0.5342544927339652]}, "kind": "revolve", "profile": [[{"line": [[0.0, 0.0], [4.207354924039483, 2.701511529340699]]}, {"arc": {"center": [0.0, 0.0], "radius": 5.0, "start": 0.5707963267948966, "sweep": 1.0}}, {"line": [[0.0, 5.0], [0.0, 0.0]]}]]}, "b": {"angle": 6.283185307179586, "frame": {"origin": [3.370071432186675, -0.39325548947028466, 1.0218598007819368], "x": [0.3268799152792786, -0.594852411717056, 0.7343705667177935], "y": [0.7316165406863964, 0.6511637446362756, 0.20179944267845185], "z": [-0.5982363733350572, 0.47131346887784287, 0.6480562133590362]}, "kind": "revolve", "profile": [[{"line": [[0.0, 0.0], [2.8232123669751767, 4.1266780745483915]]}, {"arc": {"center": [0.0, 0.0], "radius": 5.0, "start": 0.9707963267948966, "sweep": 0.6}}, {"line": [[0.0, 5.0], [0.0, 0.0]]}]]}},
+  {"id": "sectors-sharing-apex-cc230d3c9d542f20", "test": "booleans/overlap/cones-sharing-an-apex", "outcome": "refused", "reason": "failed: contradictory evidence about face 0 of the first body", "a": {"angle": 6.283185307179586, "frame": {"origin": [-1.7558906417098221, 1.5434466038341323, 0.3440133915575476], "x": [-0.7688852434029156, 0.553544712678621, 0.3200058336074235], "y": [0.03220708489925289, -0.4663229229047179, 0.8840280737939792], "z": [0.6385751217824975, 0.6900225957453447, 0.3407207525251801]}, "kind": "revolve", "profile": [[{"line": [[0.0, 0.0], [4.660195429836131, 1.811788772383368]]}, {"arc": {"center": [0.0, 0.0], "radius": 5.0, "start": 0.3707963267948966, "sweep": 1.2}}, {"line": [[0.0, 5.0], [0.0, 0.0]]}]]}, "b": {"angle": 6.283185307179586, "frame": {"origin": [-1.7558906417098221, 1.5434466038341323, 0.3440133915575476], "x": [-0.5341858467445624, -0.755592315192766, -0.37911177027287146], "y": [0.03220708489925289, -0.4663229229047179, 0.8840280737939792], "z": [-0.8447533277946215, 0.4600252001741167, 0.2734385312728924]}, "kind": "revolve", "profile": [[{"line": [[0.0, 0.0], [4.207354924039483, 2.701511529340699]]}, {"arc": {"center": [0.0, 0.0], "radius": 5.0, "start": 0.5707963267948966, "sweep": 1.0}}, {"line": [[0.0, 5.0], [0.0, 0.0]]}]]}},
+  {"id": "tangent-to-axis-85b0289eb88fa73f", "test": "constructions/revolve-tangent-to-axis", "outcome": "fail", "reason": "B0 a; volume off by 3.097e-3 of 3.502e-3 mm³ allowed; area off by 4.882e-3 of 3.254e-5 mm² allowed", "a": {"angle": 1.5707963267948966, "frame": {"origin": [3.8405582790236164, 4.085446214533166, -3.950416729854359], "x": [0.9903973927260064, 0.13404989486809238, -0.03381760144336259], "y": [-0.06423925632739354, 0.22961697729076935, -0.9711587726455204], "z": [-0.12241863595070876, 0.9640055339186095, 0.23602332119149605]}, "kind": "revolve", "profile": [[{"arc": {"center": [1.4192891085604868, 0.0], "radius": 1.4192891085604868, "start": 0.0, "sweep": 6.283185307179586}}]]}, "b": {"frame": {"origin": [-5.804315726351232, -11.84662265839649, 5.277019904914285], "x": [0.9903973927260064, 0.13404989486809238, -0.03381760144336259], "y": [-0.06423925632739354, 0.22961697729076935, -0.9711587726455204], "z": [-0.12241863595070876, 0.9640055339186095, 0.23602332119149605]}, "kind": "box", "size": [24.0, 24.0, 24.0]}},
+  {"id": "tangent-to-axis-cb0284aa689a3c06", "test": "constructions/revolve-tangent-to-axis", "outcome": "fail", "reason": "B0 a; volume off by -1.914e-2 of 3.763e-3 mm³ allowed", "a": {"angle": 3.141592653589793, "frame": {"origin": [-2.5380490744077235, 2.054067190647486, 3.288647948634704], "x": [-0.7701361302895973, -0.5672197486141927, 0.29180832339845386], "y": [-0.06697389815262866, -0.38303465774797707, -0.9213028535341306], "z": [0.6343538742601056, -0.7290721553769162, 0.25699991141098066]}, "kind": "revolve", "profile": [[{"arc": {"center": [3.3569528444442156, 0.0], "radius": 3.3569528444442156, "start": 0.0, "sweep": 6.283185307179586}}]]}, "b": {"frame": {"origin": [-0.10497522422227945, 22.20598593151652, 7.758583373331057], "x": [-0.7701361302895973, -0.5672197486141927, 0.29180832339845386], "y": [-0.06697389815262866, -0.38303465774797707, -0.9213028535341306], "z": [0.6343538742601056, -0.7290721553769162, 0.25699991141098066]}, "kind": "box", "size": [24.0, 24.0, 24.0]}},
+  {"id": "tangent-to-axis-c3ce32ef108aea44", "test": "constructions/revolve-tangent-to-axis", "outcome": "fail", "reason": "B0 a; volume off by -4.807e-3 of 3.517e-3 mm³ allowed", "a": {"angle": 4.71238898038469, "frame": {"origin": [4.098697570837311, -0.5285625996505559, -1.5493824380242485], "x": [0.7984916716228048, 0.5454917252643405, 0.25465629388874755], "y": [0.5978071166639631, -0.6686124037037091, -0.44224891732989846], "z": [-0.07097676813533935, 0.5053674220620892, -0.8599802713454423]}, "kind": "revolve", "profile": [[{"arc": {"center": [1.1507099512900953, 0.0], "radius": 1.1507099512900953, "start": 0.0, "sweep": 6.283185307179586}}]]}, "b": {"frame": {"origin": [-11.80516667097983, -5.115523523123203, 11.02149229941487], "x": [0.7984916716228048, 0.5454917252643405, 0.25465629388874755], "y": [0.5978071166639631, -0.6686124037037091, -0.44224891732989846], "z": [-0.07097676813533935, 0.5053674220620892, -0.8599802713454423]}, "kind": "box", "size": [24.0, 24.0, 24.0]}},
+  {"id": "step-tessellated-47053efde7cc850d", "test": "step/read-tessellated-ap242", "outcome": "refused", "reason": "failed: TESSELLATED_SOLID is not supported and was left out (1 times)", "a": {"frame": {"origin": [7.217497161308806, 19.79251778628562, 5.49789662023251], "x": [0.6543253593960111, -0.38592592199451664, -0.6503226174630274], "y": [-2.7755575615628914e-17, -0.8599726411008963, 0.5103401381019806], "z": [-0.7562131472351435, -0.3339284942777884, -0.5627019074590809]}, "height": 4.628522669475947, "kind": "extrude", "profile": [[{"line": [[2.4682539128183443, 0.0], [-1.2341269564091717, 2.1375705914910275]]}, {"line": [[-1.2341269564091717, 2.1375705914910275], [-1.2341269564091732, -2.137570591491027]]}, {"line": [[-1.2341269564091732, -2.137570591491027], [2.4682539128183443, 0.0]]}]]}, "b": {"frame": {"origin": [0.0, 0.0, 0.0], "x": [1.0, 0.0, 0.0], "y": [0.0, 1.0, 0.0], "z": [0.0, 0.0, 1.0]}, "kind": "box", "size": [1.0, 1.0, 1.0]}},
+  {"id": "step-tessellated-240d6769a3dddf07", "test": "step/read-tessellated-ap242", "outcome": "refused", "reason": "failed: TESSELLATED_SOLID is not supported and was left out (1 times)", "a": {"frame": {"origin": [12.362710086532978, 3.8882995009663937, -7.697489082371689], "x": [0.881960132981844, -0.43609201733044844, 0.17880177921739962], "y": [0.0, 0.3793606411917052, 0.9252488875511378], "z": [-0.4713240115150595, -0.8160326319059049, 0.334580961553514]}, "height": 2.088435079803977, "kind": "extrude", "profile": [[{"line": [[3.7212114778834486, 0.0], [-1.8606057389417234, 3.2226636727013016]]}, {"line": [[-1.8606057389417234, 3.2226636727013016], [-1.8606057389417259, -3.2226636727013007]]}, {"line": [[-1.8606057389417259, -3.2226636727013007], [3.7212114778834486, 0.0]]}]]}, "b": {"frame": {"origin": [0.0, 0.0, 0.0], "x": [1.0, 0.0, 0.0], "y": [0.0, 1.0, 0.0], "z": [0.0, 0.0, 1.0]}, "kind": "box", "size": [1.0, 1.0, 1.0]}},
+  {"id": "step-tessellated-5cdece9be0930b84", "test": "step/read-tessellated-ap242", "outcome": "refused", "reason": "failed: TESSELLATED_SOLID is not supported and was left out (1 times)", "a": {"frame": {"origin": [14.0409591970053, -16.557346615704354, 10.898458967755332], "x": [0.9542281611221795, 0.2654531335301987, 0.13777971701372638], "y": [0.0, -0.46067906264950964, 0.887566786915987], "z": [0.2990796156901771, -0.8469412229519635, -0.4395929348195309]}, "height": 7.775193002370744, "kind": "extrude", "profile": [[{"line": [[5.556906223667564, 0.0], [2.7784531118337825, 4.812421956143962]]}, {"line": [[2.7784531118337825, 4.812421956143962], [-2.7784531118337807, 4.812421956143963]]}, {"line": [[-2.7784531118337807, 4.812421956143963], [-5.556906223667564, 6.805247419976488e-16]]}, {"line": [[-5.556906223667564, 6.805247419976488e-16], [-2.7784531118337847, -4.812421956143962]]}, {"line": [[-2.7784531118337847, -4.812421956143962], [2.7784531118337825, -4.812421956143962]]}, {"line": [[2.7784531118337825, -4.812421956143962], [5.556906223667564, 0.0]]}]]}, "b": {"frame": {"origin": [0.0, 0.0, 0.0], "x": [1.0, 0.0, 0.0], "y": [0.0, 1.0, 0.0], "z": [0.0, 0.0, 1.0]}, "kind": "box", "size": [1.0, 1.0, 1.0]}},
+  {"id": "step-tessellated-64bbaed8434b16b2", "test": "step/read-tessellated-ap242", "outcome": "refused", "reason": "failed: TESSELLATED_SOLID is not supported and was left out (1 times)", "a": {"frame": {"origin": [-18.961977329135536, -8.232846647083992, -5.744040487490839], "x": [0.8396039493330959, -0.337127506877266, -0.4259228244306555], "y": [-5.551115123125783e-17, 0.7841008267279437, -0.6206334614928164], "z": [0.5431990503160586, 0.5210863053576387, 0.6583341507961271]}, "height": 5.403309352734403, "kind": "extrude", "profile": [[{"line": [[5.10636286672961, 0.0], [3.1837651719960394, 3.9923152501149093]]}, {"line": [[3.1837651719960394, 3.9923152501149093], [-1.1362726342245155, 4.97833568850349]]}, {"line": [[-1.1362726342245155, 4.97833568850349], [-4.600673971136327, 2.215567813907697]]}, {"line": [[-4.600673971136327, 2.215567813907697], [-4.600673971136328, -2.2155678139076955]]}, {"line": [[-4.600673971136328, -2.2155678139076955], [-1.1362726342245166, -4.97833568850349]]}, {"line": [[-1.1362726342245166, -4.97833568850349], [3.183765171996038, -3.9923152501149097]]}, {"line": [[3.183765171996038, -3.9923152501149097], [5.10636286672961, 0.0]]}]]}, "b": {"frame": {"origin": [0.0, 0.0, 0.0], "x": [1.0, 0.0, 0.0], "y": [0.0, 1.0, 0.0], "z": [0.0, 0.0, 1.0]}, "kind": "box", "size": [1.0, 1.0, 1.0]}},
+  {"id": "step-tessellated-5daa974b278b4392", "test": "step/read-tessellated-ap242", "outcome": "refused", "reason": "failed: TESSELLATED_SOLID is not supported and was left out (1 times)", "a": {"frame": {"origin": [15.632472285441573, -0.37624645581861316, 3.9921435151321276], "x": [0.9570154249448751, -0.2739633105860059, 0.09521334397202755], "y": [0.0, -0.3282799624034838, -0.9445804710475266], "z": [0.2900370259425165, 0.9039780808941791, -0.31416898772045765]}, "height": 1.8259734268039929, "kind": "extrude", "profile": [[{"line": [[3.929888380028807, 0.0], [2.4502453273911007, 3.0725104580918066]]}, {"line": [[2.4502453273911007, 3.0725104580918066], [-0.8744824326680773, 3.831357873449094]]}, {"line": [[-0.8744824326680773, 3.831357873449094], [-3.540707084737426, 1.7051146646415425]]}, {"line": [[-3.540707084737426, 1.7051146646415425], [-3.5407070847374262, -1.7051146646415416]]}, {"line": [[-3.5407070847374262, -1.7051146646415416], [-0.8744824326680783, -3.831357873449094]]}, {"line": [[-0.8744824326680783, -3.831357873449094], [2.4502453273911, -3.072510458091807]]}, {"line": [[2.4502453273911, -3.072510458091807], [3.929888380028807, 0.0]]}]]}, "b": {"frame": {"origin": [0.0, 0.0, 0.0], "x": [1.0, 0.0, 0.0], "y": [0.0, 1.0, 0.0], "z": [0.0, 0.0, 1.0]}, "kind": "box", "size": [1.0, 1.0, 1.0]}},
+  {"id": "step-tessellated-2061ae100039dd59", "test": "step/read-tessellated-ap242", "outcome": "refused", "reason": "failed: TESSELLATED_SOLID is not supported and was left out (1 times)", "a": {"frame": {"origin": [-8.278534736479454, 11.588059178688109, 9.032565102626101], "x": [0.9311128339768775, 0.22382786329272045, 0.28797565525120855], "y": [2.7755575615628914e-17, 0.789555732080957, -0.6136788622220127], "z": [-0.3647312577824221, 0.5714042645552441, 0.7351654752805881]}, "height": 8.719046545212553, "kind": "extrude", "profile": [[{"line": [[4.385499824392147, 0.0], [1.355193974565521, 4.170858185199402]]}, {"line": [[1.355193974565521, 4.170858185199402], [-3.547943886761594, 2.577732120708935]]}, {"line": [[-3.547943886761594, 2.577732120708935], [-3.5479438867615944, -2.577732120708934]]}, {"line": [[-3.5479438867615944, -2.577732120708934], [1.3551939745655202, -4.170858185199403]]}, {"line": [[1.3551939745655202, -4.170858185199403], [4.385499824392147, 0.0]]}]]}, "b": {"frame": {"origin": [0.0, 0.0, 0.0], "x": [1.0, 0.0, 0.0], "y": [0.0, 1.0, 0.0], "z": [0.0, 0.0, 1.0]}, "kind": "box", "size": [1.0, 1.0, 1.0]}},
+  {"id": "step-tessellated-2dcf507ae3edbefb", "test": "step/read-tessellated-ap242", "outcome": "refused", "reason": "failed: TESSELLATED_SOLID is not supported and was left out (1 times)", "a": {"frame": {"origin": [17.513822070420574, 19.487556887630618, -6.842078796882326], "x": [0.8643005578645616, -0.11290116917735045, 0.4901406651905095], "y": [0.0, -0.9744818169562237, -0.22446645277568122], "z": [0.5029756909384466, 0.19400648035590048, -0.8422451780241356]}, "height": 4.317063709939351, "kind": "extrude", "profile": [[{"line": [[5.676225929972951, 0.0], [1.7540502762733823, 5.398411658664292]]}, {"line": [[1.7540502762733823, 5.398411658664292], [-4.592163241259857, 3.3364018903182293]]}, {"line": [[-4.592163241259857, 3.3364018903182293], [-4.592163241259858, -3.336401890318228]]}, {"line": [[-4.592163241259858, -3.336401890318228], [1.754050276273381, -5.398411658664293]]}, {"line": [[1.754050276273381, -5.398411658664293], [5.676225929972951, 0.0]]}]]}, "b": {"frame": {"origin": [0.0, 0.0, 0.0], "x": [1.0, 0.0, 0.0], "y": [0.0, 1.0, 0.0], "z": [0.0, 0.0, 1.0]}, "kind": "box", "size": [1.0, 1.0, 1.0]}},
+  {"id": "step-tessellated-80dea04497bc271b", "test": "step/read-tessellated-ap242", "outcome": "refused", "reason": "failed: TESSELLATED_SOLID is not supported and was left out (1 times)", "a": {"frame": {"origin": [-4.748916709787942, 0.08853714123652168, -6.319300601601853], "x": [0.9687798150056791, -0.15991464501579658, -0.18945441759704124], "y": [0.0, 0.7641672590029, -0.6450181394875613], "z": [0.24792270980602465, 0.6248805538480668, 0.7403098158102261]}, "height": 8.35013699483849, "kind": "extrude", "profile": [[{"line": [[4.138300684090053, 0.0], [2.069150342045027, 3.583873520920507]]}, {"line": [[2.069150342045027, 3.583873520920507], [-2.0691503420450257, 3.5838735209205073]]}, {"line": [[-2.0691503420450257, 3.5838735209205073], [-4.138300684090053, 5.067956686680186e-16]]}, {"line": [[-4.138300684090053, 5.067956686680186e-16], [-2.0691503420450283, -3.5838735209205064]]}, {"line": [[-2.0691503420450283, -3.5838735209205064], [2.069150342045027, -3.583873520920507]]}, {"line": [[2.069150342045027, -3.583873520920507], [4.138300684090053, 0.0]]}]]}, "b": {"frame": {"origin": [0.0, 0.0, 0.0], "x": [1.0, 0.0, 0.0], "y": [0.0, 1.0, 0.0], "z": [0.0, 0.0, 1.0]}, "kind": "box", "size": [1.0, 1.0, 1.0]}},
+  {"id": "step-tessellated-1c6a7c3cc5e805c5", "test": "step/read-tessellated-ap242", "outcome": "refused", "reason": "failed: TESSELLATED_SOLID is not supported and was left out (1 times)", "a": {"frame": {"origin": [-8.019802237841688, 12.307480816904487, -16.757148017704267], "x": [0.8291146610982647, -0.5590758537303153, -0.0017517213330677625], "y": [0.0, -0.003133229101069974, 0.999995091425653], "z": [-0.5590785980091795, -0.8291105913273085, -0.002597806184276852]}, "height": 2.009587101222455, "kind": "extrude", "profile": [[{"line": [[5.462159870387172, 0.0], [2.7310799351935864, 4.7303692072872074]]}, {"line": [[2.7310799351935864, 4.7303692072872074], [-2.7310799351935846, 4.730369207287208]]}, {"line": [[-2.7310799351935846, 4.730369207287208], [-5.462159870387172, 6.689216601700772e-16]]}, {"line": [[-5.462159870387172, 6.689216601700772e-16], [-2.731079935193588, -4.730369207287207]]}, {"line": [[-2.731079935193588, -4.730369207287207], [2.7310799351935864, -4.7303692072872074]]}, {"line": [[2.7310799351935864, -4.7303692072872074], [5.462159870387172, 0.0]]}]]}, "b": {"frame": {"origin": [0.0, 0.0, 0.0], "x": [1.0, 0.0, 0.0], "y": [0.0, 1.0, 0.0], "z": [0.0, 0.0, 1.0]}, "kind": "box", "size": [1.0, 1.0, 1.0]}},
+  {"id": "step-tessellated-491707ffda4c68ea", "test": "step/read-tessellated-ap242", "outcome": "refused", "reason": "failed: TESSELLATED_SOLID is not supported and was left out (1 times)", "a": {"frame": {"origin": [2.302193850171129, 3.9294898703601113, -13.87475894374453], "x": [0.9559801129142663, 0.11490239508524332, 0.26999900613909916], "y": [-1.3877787807814457e-17, 0.9201433377716675, -0.39158171299795796], "z": [-0.29343146339891135, 0.3743443302069497, 0.8796387319402685]}, "height": 5.381112170388848, "kind": "extrude", "profile": [[{"line": [[5.74325544819011, 0.0], [3.5167297006558083e-16, 5.74325544819011]]}, {"line": [[3.5167297006558083e-16, 5.74325544819011], [-5.74325544819011, 7.033459401311617e-16]]}, {"line": [[-5.74325544819011, 7.033459401311617e-16], [-1.0550189101967424e-15, -5.74325544819011]]}, {"line": [[-1.0550189101967424e-15, -5.74325544819011], [5.74325544819011, 0.0]]}]]}, "b": {"frame": {"origin": [0.0, 0.0, 0.0], "x": [1.0, 0.0, 0.0], "y": [0.0, 1.0, 0.0], "z": [0.0, 0.0, 1.0]}, "kind": "box", "size": [1.0, 1.0, 1.0]}},
+  {"id": "step-tessellated-b47ac4e60961acd7", "test": "step/read-tessellated-ap242", "outcome": "refused", "reason": "failed: TESSELLATED_SOLID is not supported and was left out (1 times)", "a": {"frame": {"origin": [5.425027072435032, 8.767908353618523, -6.559338747425979], "x": [0.8688694062316534, 0.3560223816308953, 0.34396804894135047], "y": [0.0, 0.6948268810638178, -0.7191770333868616], "z": [-0.49504136687215755, 0.6248709219742844, 0.6037138195837111]}, "height": 8.725931121807182, "kind": "extrude", "profile": [[{"line": [[3.853385851487152, 0.0], [1.1907617139935074, 3.6647877238564046]]}, {"line": [[1.1907617139935074, 3.6647877238564046], [-3.1174546397370833, 2.2649633748966225]]}, {"line": [[-3.1174546397370833, 2.2649633748966225], [-3.1174546397370837, -2.2649633748966216]]}, {"line": [[-3.1174546397370837, -2.2649633748966216], [1.1907617139935065, -3.664787723856405]]}, {"line": [[1.1907617139935065, -3.664787723856405], [3.853385851487152, 0.0]]}]]}, "b": {"frame": {"origin": [0.0, 0.0, 0.0], "x": [1.0, 0.0, 0.0], "y": [0.0, 1.0, 0.0], "z": [0.0, 0.0, 1.0]}, "kind": "box", "size": [1.0, 1.0, 1.0]}},
+  {"id": "step-tessellated-27b00c679d14b75a", "test": "step/read-tessellated-ap242", "outcome": "refused", "reason": "failed: TESSELLATED_SOLID is not supported and was left out (1 times)", "a": {"frame": {"origin": [5.64685439405514, -0.6466256274087279, 7.614094586077265], "x": [0.7078812310808688, 0.35369081441876665, -0.6113975551792983], "y": [2.7755575615628914e-17, 0.8655957870005238, 0.5007433809117638], "z": [0.7063314821551093, -0.3544668409354159, 0.6127390113203444]}, "height": 9.565575572387312, "kind": "extrude", "profile": [[{"line": [[3.6073935222864124, 0.0], [2.2088914651664757e-16, 3.6073935222864124]]}, {"line": [[2.2088914651664757e-16, 3.6073935222864124], [-3.6073935222864124, 4.4177829303329513e-16]]}, {"line": [[-3.6073935222864124, 4.4177829303329513e-16], [-6.626674395499427e-16, -3.6073935222864124]]}, {"line": [[-6.626674395499427e-16, -3.6073935222864124], [3.6073935222864124, 0.0]]}]]}, "b": {"frame": {"origin": [0.0, 0.0, 0.0], "x": [1.0, 0.0, 0.0], "y": [0.0, 1.0, 0.0], "z": [0.0, 0.0, 1.0]}, "kind": "box", "size": [1.0, 1.0, 1.0]}},
+  {"id": "step-tessellated-f27288f3d42a07f8", "test": "step/read-tessellated-ap242", "outcome": "refused", "reason": "failed: TESSELLATED_SOLID is not supported and was left out (1 times)", "a": {"frame": {"origin": [11.04051686712016, -15.48769206010987, 19.729769616133623], "x": [0.8133702744058476, 0.4985263724540832, 0.2998337083797095], "y": [0.0, 0.5154028328799097, -0.856948026346618], "z": [-0.5817463336480566, 0.6970160513410983, 0.41921334360908347]}, "height": 3.335365317045975, "kind": "extrude", "profile": [[{"line": [[2.9329699943542815, 0.0], [1.466484997177141, 2.5400265236483093]]}, {"line": [[1.466484997177141, 2.5400265236483093], [-1.46648499717714, 2.5400265236483097]]}, {"line": [[-1.46648499717714, 2.5400265236483097], [-2.9329699943542815, 3.5918523155812014e-16]]}, {"line": [[-2.9329699943542815, 3.5918523155812014e-16], [-1.466484997177142, -2.540026523648309]]}, {"line": [[-1.466484997177142, -2.540026523648309], [1.466484997177141, -2.5400265236483093]]}, {"line": [[1.466484997177141, -2.5400265236483093], [2.9329699943542815, 0.0]]}]]}, "b": {"frame": {"origin": [0.0, 0.0, 0.0], "x": [1.0, 0.0, 0.0], "y": [0.0, 1.0, 0.0], "z": [0.0, 0.0, 1.0]}, "kind": "box", "size": [1.0, 1.0, 1.0]}},
+  {"id": "step-tessellated-676ad8162b1e6876", "test": "step/read-tessellated-ap242", "outcome": "refused", "reason": "failed: TESSELLATED_SOLID is not supported and was left out (1 times)", "a": {"frame": {"origin": [-1.3112315695452281, 14.67090082185993, 15.431361106718299], "x": [0.9198957306429025, -0.1892473691485399, 0.34347820602669543], "y": [0.0, 0.8758556436890819, 0.48257319798967746], "z": [-0.3921630333738262, -0.4439170245533963, 0.8056958672890775]}, "height": 9.252145991680667, "kind": "extrude", "profile": [[{"line": [[2.6983944875486654, 0.0], [1.6522900860066679e-16, 2.6983944875486654]]}, {"line": [[1.6522900860066679e-16, 2.6983944875486654], [-2.6983944875486654, 3.3045801720133357e-16]]}, {"line": [[-2.6983944875486654, 3.3045801720133357e-16], [-4.956870258020003e-16, -2.6983944875486654]]}, {"line": [[-4.956870258020003e-16, -2.6983944875486654], [2.6983944875486654, 0.0]]}]]}, "b": {"frame": {"origin": [0.0, 0.0, 0.0], "x": [1.0, 0.0, 0.0], "y": [0.0, 1.0, 0.0], "z": [0.0, 0.0, 1.0]}, "kind": "box", "size": [1.0, 1.0, 1.0]}},
+  {"id": "step-tessellated-afdcf5e1b4606a39", "test": "step/read-tessellated-ap242", "outcome": "refused", "reason": "failed: TESSELLATED_SOLID is not supported and was left out (1 times)", "a": {"frame": {"origin": [7.367899622507789, -8.564906325596656, 11.699404557752548], "x": [0.8758193019015132, -0.4383426514612092, -0.20198086623911388], "y": [0.0, -0.41849250247055125, 0.9082202515777411], "z": [-0.48263915135093005, -0.795436826709634, -0.3665238113647755]}, "height": 3.32231234146659, "kind": "extrude", "profile": [[{"line": [[5.7393714178723725, 0.0], [-2.869685708936185, 4.970441449631788]]}, {"line": [[-2.869685708936185, 4.970441449631788], [-2.869685708936189, -4.970441449631787]]}, {"line": [[-2.869685708936189, -4.970441449631787], [5.7393714178723725, 0.0]]}]]}, "b": {"frame": {"origin": [0.0, 0.0, 0.0], "x": [1.0, 0.0, 0.0], "y": [0.0, 1.0, 0.0], "z": [0.0, 0.0, 1.0]}, "kind": "box", "size": [1.0, 1.0, 1.0]}},
+  {"id": "step-tessellated-0b817bd55d2735ec", "test": "step/read-tessellated-ap242", "outcome": "refused", "reason": "failed: TESSELLATED_SOLID is not supported and was left out (1 times)", "a": {"frame": {"origin": [13.597626871745938, -16.946753494463174, -11.308059583519015], "x": [0.8854944295140128, 0.06947585311037725, -0.45942651331223583], "y": [6.938893903907228e-18, -0.9887582502384031, -0.14952298346906784], "z": [-0.46464999225185916, 0.13240176894617545, -0.8755399227221285]}, "height": 2.642696054191927, "kind": "extrude", "profile": [[{"line": [[5.363494539241671, 0.0], [3.792563359554803, 3.7925633595548027]]}, {"line": [[3.792563359554803, 3.7925633595548027], [3.2841932098633103e-16, 5.363494539241671]]}, {"line": [[3.2841932098633103e-16, 5.363494539241671], [-3.7925633595548027, 3.792563359554803]]}, {"line": [[-3.7925633595548027, 3.792563359554803], [-5.363494539241671, 6.568386419726621e-16]]}, {"line": [[-5.363494539241671, 6.568386419726621e-16], [-3.7925633595548036, -3.7925633595548027]]}, {"line": [[-3.7925633595548036, -3.7925633595548027], [-9.85257962958993e-16, -5.363494539241671]]}, {"line": [[-9.85257962958993e-16, -5.363494539241671], [3.792563359554802, -3.7925633595548036]]}, {"line": [[3.792563359554802, -3.7925633595548036], [5.363494539241671, 0.0]]}]]}, "b": {"frame": {"origin": [0.0, 0.0, 0.0], "x": [1.0, 0.0, 0.0], "y": [0.0, 1.0, 0.0], "z": [0.0, 0.0, 1.0]}, "kind": "box", "size": [1.0, 1.0, 1.0]}},
+  {"id": "step-tessellated-1752a09795e2c145", "test": "step/read-tessellated-ap242", "outcome": "refused", "reason": "failed: TESSELLATED_SOLID is not supported and was left out (1 times)", "a": {"frame": {"origin": [7.124180934959025, -7.751513698668525, -14.731699974408983], "x": [0.998929183472535, -0.03330028252467838, 0.03211818162149524], "y": [3.469446951953614e-18, 0.6942161496624941, 0.7197665854621078], "z": [-0.04626539102714635, -0.7189958475064778, 0.6934727715358022]}, "height": 9.60518694721587, "kind": "extrude", "profile": [[{"line": [[2.2232964078736055, 0.0], [-1.1116482039368023, 1.9254311693612314]]}, {"line": [[-1.1116482039368023, 1.9254311693612314], [-1.1116482039368036, -1.925431169361231]]}, {"line": [[-1.1116482039368036, -1.925431169361231], [2.2232964078736055, 0.0]]}]]}, "b": {"frame": {"origin": [0.0, 0.0, 0.0], "x": [1.0, 0.0, 0.0], "y": [0.0, 1.0, 0.0], "z": [0.0, 0.0, 1.0]}, "kind": "box", "size": [1.0, 1.0, 1.0]}},
+  {"id": "step-tessellated-3787beb977aa4a04", "test": "step/read-tessellated-ap242", "outcome": "refused", "reason": "failed: TESSELLATED_SOLID is not supported and was left out (1 times)", "a": {"frame": {"origin": [18.661800824077787, -8.127142649242018, -13.87019048943817], "x": [0.9123585871056208, -0.28861215715499844, -0.2903529426008528], "y": [0.0, -0.7092296468399647, 0.7049775230766292], "z": [-0.40939199862068093, -0.6431922968954135, -0.6470717585243284]}, "height": 9.31825407187903, "kind": "extrude", "profile": [[{"line": [[5.4862597101048785, 0.0], [3.8793714443657024, 3.8793714443657015]]}, {"line": [[3.8793714443657024, 3.8793714443657015], [3.3593651966355125e-16, 5.4862597101048785]]}, {"line": [[3.3593651966355125e-16, 5.4862597101048785], [-3.8793714443657015, 3.8793714443657024]]}, {"line": [[-3.8793714443657015, 3.8793714443657024], [-5.4862597101048785, 6.718730393271025e-16]]}, {"line": [[-5.4862597101048785, 6.718730393271025e-16], [-3.879371444365703, -3.8793714443657015]]}, {"line": [[-3.879371444365703, -3.8793714443657015], [-1.0078095589906536e-15, -5.4862597101048785]]}, {"line": [[-1.0078095589906536e-15, -5.4862597101048785], [3.879371444365701, -3.879371444365703]]}, {"line": [[3.879371444365701, -3.879371444365703], [5.4862597101048785, 0.0]]}]]}, "b": {"frame": {"origin": [0.0, 0.0, 0.0], "x": [1.0, 0.0, 0.0], "y": [0.0, 1.0, 0.0], "z": [0.0, 0.0, 1.0]}, "kind": "box", "size": [1.0, 1.0, 1.0]}},
+  {"id": "step-tessellated-b4b7ba818d63d316", "test": "step/read-tessellated-ap242", "outcome": "refused", "reason": "failed: TESSELLATED_SOLID is not supported and was left out (1 times)", "a": {"frame": {"origin": [0.47685446520673835, -9.694312456287758, -4.7657357248505114], "x": [0.9550962355328142, 0.03525880945320358, -0.29419040981478306], "y": [6.938893903907228e-18, 0.9928944106014541, 0.11899869493566471], "z": [0.2962957658675657, -0.11365520556637111, 0.9483097138470209]}, "height": 5.941220481119425, "kind": "extrude", "profile": [[{"line": [[4.368545556853972, 0.0], [2.6749626665653043e-16, 4.368545556853972]]}, {"line": [[2.6749626665653043e-16, 4.368545556853972], [-4.368545556853972, 5.349925333130609e-16]]}, {"line": [[-4.368545556853972, 5.349925333130609e-16], [-8.024887999695913e-16, -4.368545556853972]]}, {"line": [[-8.024887999695913e-16, -4.368545556853972], [4.368545556853972, 0.0]]}]]}, "b": {"frame": {"origin": [0.0, 0.0, 0.0], "x": [1.0, 0.0, 0.0], "y": [0.0, 1.0, 0.0], "z": [0.0, 0.0, 1.0]}, "kind": "box", "size": [1.0, 1.0, 1.0]}},
+  {"id": "step-tessellated-5c0670f9586195e6", "test": "step/read-tessellated-ap242", "outcome": "refused", "reason": "failed: TESSELLATED_SOLID is not supported and was left out (1 times)", "a": {"frame": {"origin": [5.606642351669432, -6.503714345448991, -3.4679435994652366], "x": [0.25813669680891543, 0.9618534768137555, -0.09057226342469422], "y": [-0.33108115097140395, 2.7755575615628914e-17, -0.9436022845836325], "z": [-0.9076071381561698, 0.273565146064498, 0.31845155616934484]}, "height": 7.87391256843971, "kind": "extrude", "profile": [[{"line": [[4.795239558142042, 0.0], [-2.3976197790710203, 4.152799274583075]]}, {"line": [[-2.3976197790710203, 4.152799274583075], [-2.3976197790710234, -4.152799274583074]]}, {"line": [[-2.3976197790710234, -4.152799274583074], [4.795239558142042, 0.0]]}]]}, "b": {"frame": {"origin": [0.0, 0.0, 0.0], "x": [1.0, 0.0, 0.0], "y": [0.0, 1.0, 0.0], "z": [0.0, 0.0, 1.0]}, "kind": "box", "size": [1.0, 1.0, 1.0]}},
+  {"id": "fixture-slab-read-9348a489e59025c8", "test": "step/read-each-kind-of-spline-surface", "outcome": "fail", "reason": "B22 read: ; edge 4 is 6.2e-6 off face 1; 1 checker issues, 0 allowed", "a": {"a": {"frame": {"origin": [0.0, 0.0, 0.0], "x": [1.0, 0.0, 0.0], "y": [0.0, 1.0, 0.0], "z": [0.0, 0.0, 1.0]}, "kind": "box", "size": [20.0, 20.0, 20.0]}, "b": {"frame": {"origin": [-99.50494745439161, 100.37151791498843, 0.06808115031025785], "x": [0.9950494745439161, -0.0049628402720394834, 0.09925680544078966], "y": [0.0, -0.9987523388778449, -0.049937616943892246], "z": [0.09938079899999067, 0.04969039949999533, -0.9938079899999066]}, "kind": "box", "size": [200.0, 200.0, 100.0]}, "kind": "boolean", "op": "intersection"}, "b": {"a": {"frame": {"origin": [0.0, 0.0, 0.0], "x": [1.0, 0.0, 0.0], "y": [0.0, 1.0, 0.0], "z": [0.0, 0.0, 1.0]}, "kind": "box", "size": [20.0, 20.0, 20.0]}, "b": {"frame": {"origin": [-99.50494745439161, 100.37151791498843, 0.06808115031025785], "x": [0.9950494745439161, -0.0049628402720394834, 0.09925680544078966], "y": [0.0, -0.9987523388778449, -0.049937616943892246], "z": [0.09938079899999067, 0.04969039949999533, -0.9938079899999066]}, "kind": "box", "size": [200.0, 200.0, 100.0]}, "kind": "boolean", "op": "intersection"}},
+  {"id": "invalid-constructions-86c5170384cc038f", "test": "constructions/rejects-torus-tube-across-its-axis", "outcome": "crash", "reason": "B18 a torus needs major > minor > 0", "a": {"frame": {"origin": [0.0, 0.0, 0.0], "x": [1.0, 0.0, 0.0], "y": [0.0, 1.0, 0.0], "z": [0.0, 0.0, 1.0]}, "kind": "torus", "major": 1.5775116220424985, "minor": 3.155023244084997}, "b": {"frame": {"origin": [0.0, 0.0, 0.0], "x": [1.0, 0.0, 0.0], "y": [0.0, 1.0, 0.0], "z": [0.0, 0.0, 1.0]}, "kind": "box", "size": [1.0, 1.0, 1.0]}},
+  {"id": "invalid-constructions-3f88f109adb7f6ff", "test": "constructions/rejects-torus-tube-across-its-axis", "outcome": "crash", "reason": "B18 a torus needs major > minor > 0", "a": {"frame": {"origin": [0.0, 0.0, 0.0], "x": [1.0, 0.0, 0.0], "y": [0.0, 1.0, 0.0], "z": [0.0, 0.0, 1.0]}, "kind": "torus", "major": 2.1278059018346958, "minor": 4.2556118036693915}, "b": {"frame": {"origin": [0.0, 0.0, 0.0], "x": [1.0, 0.0, 0.0], "y": [0.0, 1.0, 0.0], "z": [0.0, 0.0, 1.0]}, "kind": "box", "size": [1.0, 1.0, 1.0]}},
+  {"id": "invalid-constructions-601fa64a5e78237b", "test": "constructions/rejects-torus-tube-across-its-axis", "outcome": "crash", "reason": "B18 a torus needs major > minor > 0", "a": {"frame": {"origin": [0.0, 0.0, 0.0], "x": [1.0, 0.0, 0.0], "y": [0.0, 1.0, 0.0], "z": [0.0, 0.0, 1.0]}, "kind": "torus", "major": 2.7679179773755447, "minor": 5.535835954751089}, "b": {"frame": {"origin": [0.0, 0.0, 0.0], "x": [1.0, 0.0, 0.0], "y": [0.0, 1.0, 0.0], "z": [0.0, 0.0, 1.0]}, "kind": "box", "size": [1.0, 1.0, 1.0]}},
+  {"id": "invalid-constructions-97b0bf42ceccb176", "test": "constructions/rejects-torus-tube-across-its-axis", "outcome": "crash", "reason": "B18 a torus needs major > minor > 0", "a": {"frame": {"origin": [0.0, 0.0, 0.0], "x": [1.0, 0.0, 0.0], "y": [0.0, 1.0, 0.0], "z": [0.0, 0.0, 1.0]}, "kind": "torus", "major": 2.137764316321274, "minor": 4.275528632642548}, "b": {"frame": {"origin": [0.0, 0.0, 0.0], "x": [1.0, 0.0, 0.0], "y": [0.0, 1.0, 0.0], "z": [0.0, 0.0, 1.0]}, "kind": "box", "size": [1.0, 1.0, 1.0]}},
+  {"id": "invalid-sizes-7a6a5e43b33f5a28", "test": "constructions/rejects-size-below-zero", "outcome": "crash", "reason": "B18 block sides must be positive", "a": {"frame": {"origin": [0.269848782078391, 9.579846320493964, 9.421990461188635], "x": [1.0, 0.0, 0.0], "y": [0.0, 1.0, 0.0], "z": [0.0, 0.0, 1.0]}, "kind": "box", "size": [2.2387996602875146, -1.4177303420033363, 5.415998648556466]}, "b": {"frame": {"origin": [0.0, 0.0, 0.0], "x": [1.0, 0.0, 0.0], "y": [0.0, 1.0, 0.0], "z": [0.0, 0.0, 1.0]}, "kind": "box", "size": [1.0, 1.0, 1.0]}},
+  {"id": "invalid-sizes-854a2fd07f3d7251", "test": "constructions/rejects-size-below-zero", "outcome": "crash", "reason": "B18 cylinder radius and height must be positive", "a": {"frame": {"origin": [1.908275763607259, 4.957205200676269, -0.9944130560305631], "x": [1.0, 0.0, 0.0], "y": [0.0, 1.0, 0.0], "z": [0.0, 0.0, 1.0]}, "height": 5.32771804727447, "kind": "cylinder", "radius": -1.5319498216708318}, "b": {"frame": {"origin": [0.0, 0.0, 0.0], "x": [1.0, 0.0, 0.0], "y": [0.0, 1.0, 0.0], "z": [0.0, 0.0, 1.0]}, "kind": "box", "size": [1.0, 1.0, 1.0]}},
+  {"id": "invalid-sizes-f7d7dc5cd88c821c", "test": "constructions/rejects-size-of-zero", "outcome": "crash", "reason": "B18 cylinder radius and height must be positive", "a": {"frame": {"origin": [-6.339671327750482, 5.865868764750342, -3.333244731418594], "x": [1.0, 0.0, 0.0], "y": [0.0, 1.0, 0.0], "z": [0.0, 0.0, 1.0]}, "height": 0.0, "kind": "cylinder", "radius": 2.529617735981059}, "b": {"frame": {"origin": [0.0, 0.0, 0.0], "x": [1.0, 0.0, 0.0], "y": [0.0, 1.0, 0.0], "z": [0.0, 0.0, 1.0]}, "kind": "box", "size": [1.0, 1.0, 1.0]}},
+  {"id": "invalid-sizes-0674a045891e113c", "test": "constructions/rejects-size-below-zero", "outcome": "crash", "reason": "B18 sphere radius must be positive", "a": {"frame": {"origin": [8.430938996549813, 7.546657963980014, 6.8048129107625], "x": [1.0, 0.0, 0.0], "y": [0.0, 1.0, 0.0], "z": [0.0, 0.0, 1.0]}, "kind": "sphere", "radius": -4.931749170690505}, "b": {"frame": {"origin": [0.0, 0.0, 0.0], "x": [1.0, 0.0, 0.0], "y": [0.0, 1.0, 0.0], "z": [0.0, 0.0, 1.0]}, "kind": "box", "size": [1.0, 1.0, 1.0]}},
+  {"id": "invalid-sizes-487c55545a46a805", "test": "constructions/rejects-cone-with-no-radius", "outcome": "crash", "reason": "B18 cone sizes must be positive", "a": {"bottom": 0.0, "frame": {"origin": [-6.770806479788449, -0.6590480142712618, 3.044435329629742], "x": [1.0, 0.0, 0.0], "y": [0.0, 1.0, 0.0], "z": [0.0, 0.0, 1.0]}, "height": 4.0077623199510795, "kind": "cone", "top": 0.0}, "b": {"frame": {"origin": [0.0, 0.0, 0.0], "x": [1.0, 0.0, 0.0], "y": [0.0, 1.0, 0.0], "z": [0.0, 0.0, 1.0]}, "kind": "box", "size": [1.0, 1.0, 1.0]}},
+  {"id": "invalid-sizes-105d3b9d3a593cc8", "test": "constructions/rejects-size-below-zero", "outcome": "crash", "reason": "B18 block sides must be positive", "a": {"frame": {"origin": [4.793789627219487, -8.516088967069543, 1.137850111431188], "x": [1.0, 0.0, 0.0], "y": [0.0, 1.0, 0.0], "z": [0.0, 0.0, 1.0]}, "kind": "box", "size": [2.864780740560383, 5.871190661929412, -3.62811763560396]}, "b": {"frame": {"origin": [0.0, 0.0, 0.0], "x": [1.0, 0.0, 0.0], "y": [0.0, 1.0, 0.0], "z": [0.0, 0.0, 1.0]}, "kind": "box", "size": [1.0, 1.0, 1.0]}},
+  {"id": "invalid-sizes-007e9df1a7bfb883", "test": "constructions/rejects-size-of-zero", "outcome": "crash", "reason": "B18 cylinder radius and height must be positive", "a": {"frame": {"origin": [-4.5435556041473735, 7.398547295659128, 7.197901722025794], "x": [1.0, 0.0, 0.0], "y": [0.0, 1.0, 0.0], "z": [0.0, 0.0, 1.0]}, "height": 5.0713362776867905, "kind": "cylinder", "radius": 0.0}, "b": {"frame": {"origin": [0.0, 0.0, 0.0], "x": [1.0, 0.0, 0.0], "y": [0.0, 1.0, 0.0], "z": [0.0, 0.0, 1.0]}, "kind": "box", "size": [1.0, 1.0, 1.0]}},
+  {"id": "invalid-sizes-b29fc5839898bc55", "test": "constructions/rejects-size-of-zero", "outcome": "crash", "reason": "B18 cylinder radius and height must be positive", "a": {"frame": {"origin": [-7.447584145925505, 4.704721010892289, -0.9110689385582553], "x": [1.0, 0.0, 0.0], "y": [0.0, 1.0, 0.0], "z": [0.0, 0.0, 1.0]}, "height": 0.0, "kind": "cylinder", "radius": 5.404515249492068}, "b": {"frame": {"origin": [0.0, 0.0, 0.0], "x": [1.0, 0.0, 0.0], "y": [0.0, 1.0, 0.0], "z": [0.0, 0.0, 1.0]}, "kind": "box", "size": [1.0, 1.0, 1.0]}},
+  {"id": "invalid-sizes-f910410941d4ebdc", "test": "constructions/rejects-size-below-zero", "outcome": "crash", "reason": "B18 sphere radius must be positive", "a": {"frame": {"origin": [-4.241152521548455, -1.811493700497067, -3.197020874626178], "x": [1.0, 0.0, 0.0], "y": [0.0, 1.0, 0.0], "z": [0.0, 0.0, 1.0]}, "kind": "sphere", "radius": -3.7034531532553463}, "b": {"frame": {"origin": [0.0, 0.0, 0.0], "x": [1.0, 0.0, 0.0], "y": [0.0, 1.0, 0.0], "z": [0.0, 0.0, 1.0]}, "kind": "box", "size": [1.0, 1.0, 1.0]}},
+  {"id": "invalid-sizes-c08fbca9d341bb4c", "test": "constructions/rejects-cone-with-no-radius", "outcome": "crash", "reason": "B18 cone sizes must be positive", "a": {"bottom": 0.0, "frame": {"origin": [-5.453970558180174, -4.70410228324909, -1.1430917194408057], "x": [1.0, 0.0, 0.0], "y": [0.0, 1.0, 0.0], "z": [0.0, 0.0, 1.0]}, "height": 4.8124749831094835, "kind": "cone", "top": 0.0}, "b": {"frame": {"origin": [0.0, 0.0, 0.0], "x": [1.0, 0.0, 0.0], "y": [0.0, 1.0, 0.0], "z": [0.0, 0.0, 1.0]}, "kind": "box", "size": [1.0, 1.0, 1.0]}},
+  {"id": "invalid-sizes-adbbb1ad92239b04", "test": "constructions/rejects-size-of-zero", "outcome": "crash", "reason": "B18 block sides must be positive", "a": {"frame": {"origin": [-7.812423332288894, 2.8455722700865866, 0.6910486917271328], "x": [1.0, 0.0, 0.0], "y": [0.0, 1.0, 0.0], "z": [0.0, 0.0, 1.0]}, "kind": "box", "size": [4.384779750873648, 0.0, 5.994569880985797]}, "b": {"frame": {"origin": [0.0, 0.0, 0.0], "x": [1.0, 0.0, 0.0], "y": [0.0, 1.0, 0.0], "z": [0.0, 0.0, 1.0]}, "kind": "box", "size": [1.0, 1.0, 1.0]}},
+  {"id": "invalid-sizes-dcc9a9ca9cbb4fb2", "test": "constructions/rejects-size-of-zero", "outcome": "crash", "reason": "B18 cylinder radius and height must be positive", "a": {"frame": {"origin": [-8.720323202801765, 2.551664446432863, -1.8453912947695947], "x": [1.0, 0.0, 0.0], "y": [0.0, 1.0, 0.0], "z": [0.0, 0.0, 1.0]}, "height": 5.439663592766882, "kind": "cylinder", "radius": 0.0}, "b": {"frame": {"origin": [0.0, 0.0, 0.0], "x": [1.0, 0.0, 0.0], "y": [0.0, 1.0, 0.0], "z": [0.0, 0.0, 1.0]}, "kind": "box", "size": [1.0, 1.0, 1.0]}},
+  {"id": "invalid-sizes-a41b5d55a1fbd322", "test": "constructions/rejects-size-of-zero", "outcome": "crash", "reason": "B18 cylinder radius and height must be positive", "a": {"frame": {"origin": [9.698041657742632, -0.2419298512567476, 3.9797760924837355], "x": [1.0, 0.0, 0.0], "y": [0.0, 1.0, 0.0], "z": [0.0, 0.0, 1.0]}, "height": 0.0, "kind": "cylinder", "radius": 2.6107545062720834}, "b": {"frame": {"origin": [0.0, 0.0, 0.0], "x": [1.0, 0.0, 0.0], "y": [0.0, 1.0, 0.0], "z": [0.0, 0.0, 1.0]}, "kind": "box", "size": [1.0, 1.0, 1.0]}},
+  {"id": "invalid-sizes-9978f3a83c2c5d2e", "test": "constructions/rejects-size-below-zero", "outcome": "crash", "reason": "B18 sphere radius must be positive", "a": {"frame": {"origin": [-0.988660098815604, 3.441037624297225, 6.080183429895364], "x": [1.0, 0.0, 0.0], "y": [0.0, 1.0, 0.0], "z": [0.0, 0.0, 1.0]}, "kind": "sphere", "radius": -1.1277666604340844}, "b": {"frame": {"origin": [0.0, 0.0, 0.0], "x": [1.0, 0.0, 0.0], "y": [0.0, 1.0, 0.0], "z": [0.0, 0.0, 1.0]}, "kind": "box", "size": [1.0, 1.0, 1.0]}},
+  {"id": "invalid-sizes-b25ccd48b795a670", "test": "constructions/rejects-cone-with-no-radius", "outcome": "crash", "reason": "B18 cone sizes must be positive", "a": {"bottom": 0.0, "frame": {"origin": [4.68716023566704, 8.403522014453305, 4.508378142701485], "x": [1.0, 0.0, 0.0], "y": [0.0, 1.0, 0.0], "z": [0.0, 0.0, 1.0]}, "height": 2.1718176000862757, "kind": "cone", "top": 0.0}, "b": {"frame": {"origin": [0.0, 0.0, 0.0], "x": [1.0, 0.0, 0.0], "y": [0.0, 1.0, 0.0], "z": [0.0, 0.0, 1.0]}, "kind": "box", "size": [1.0, 1.0, 1.0]}},
+  {"id": "invalid-sizes-3787e923d4707dbb", "test": "constructions/rejects-size-of-zero", "outcome": "crash", "reason": "B18 block sides must be positive", "a": {"frame": {"origin": [-7.397558645490687, -6.256785069164257, -6.826231622400436], "x": [1.0, 0.0, 0.0], "y": [0.0, 1.0, 0.0], "z": [0.0, 0.0, 1.0]}, "kind": "box", "size": [2.225131198265201, 0.0, 2.8056903239087565]}, "b": {"frame": {"origin": [0.0, 0.0, 0.0], "x": [1.0, 0.0, 0.0], "y": [0.0, 1.0, 0.0], "z": [0.0, 0.0, 1.0]}, "kind": "box", "size": [1.0, 1.0, 1.0]}},
+  {"id": "invalid-sizes-a722faf024d6454f", "test": "constructions/rejects-size-below-zero", "outcome": "crash", "reason": "B18 cylinder radius and height must be positive", "a": {"frame": {"origin": [-7.263847979598954, -0.16601307982167057, 0.5831735461316079], "x": [1.0, 0.0, 0.0], "y": [0.0, 1.0, 0.0], "z": [0.0, 0.0, 1.0]}, "height": 5.787575325288312, "kind": "cylinder", "radius": -4.64648070905955}, "b": {"frame": {"origin": [0.0, 0.0, 0.0], "x": [1.0, 0.0, 0.0], "y": [0.0, 1.0, 0.0], "z": [0.0, 0.0, 1.0]}, "kind": "box", "size": [1.0, 1.0, 1.0]}},
+  {"id": "invalid-sizes-31633f749c123774", "test": "constructions/rejects-size-of-zero", "outcome": "crash", "reason": "B18 cylinder radius and height must be positive", "a": {"frame": {"origin": [-5.971548270974349, 2.244469632147741, 1.4479892396820233], "x": [1.0, 0.0, 0.0], "y": [0.0, 1.0, 0.0], "z": [0.0, 0.0, 1.0]}, "height": 0.0, "kind": "cylinder", "radius": 2.0337943140301853}, "b": {"frame": {"origin": [0.0, 0.0, 0.0], "x": [1.0, 0.0, 0.0], "y": [0.0, 1.0, 0.0], "z": [0.0, 0.0, 1.0]}, "kind": "box", "size": [1.0, 1.0, 1.0]}},
+  {"id": "invalid-sizes-76d6950078bc1e55", "test": "constructions/rejects-size-of-zero", "outcome": "crash", "reason": "B18 sphere radius must be positive", "a": {"frame": {"origin": [-2.9353360648547184, 6.675052579130217, 0.2672677055145769], "x": [1.0, 0.0, 0.0], "y": [0.0, 1.0, 0.0], "z": [0.0, 0.0, 1.0]}, "kind": "sphere", "radius": 0.0}, "b": {"frame": {"origin": [0.0, 0.0, 0.0], "x": [1.0, 0.0, 0.0], "y": [0.0, 1.0, 0.0], "z": [0.0, 0.0, 1.0]}, "kind": "box", "size": [1.0, 1.0, 1.0]}},
+  {"id": "invalid-sizes-0a9ca3b1b330ce05", "test": "constructions/rejects-cone-with-no-radius", "outcome": "crash", "reason": "B18 cone sizes must be positive", "a": {"bottom": 0.0, "frame": {"origin": [5.631105795467228, 2.214551998309819, 2.9600455285756944], "x": [1.0, 0.0, 0.0], "y": [0.0, 1.0, 0.0], "z": [0.0, 0.0, 1.0]}, "height": 4.082260301578524, "kind": "cone", "top": 0.0}, "b": {"frame": {"origin": [0.0, 0.0, 0.0], "x": [1.0, 0.0, 0.0], "y": [0.0, 1.0, 0.0], "z": [0.0, 0.0, 1.0]}, "kind": "box", "size": [1.0, 1.0, 1.0]}},
+  {"id": "invalid-sizes-484624dced212269", "test": "constructions/rejects-size-of-zero", "outcome": "crash", "reason": "B18 block sides must be positive", "a": {"frame": {"origin": [-3.8034394868330335, 6.869149811967958, -2.575139204149859], "x": [1.0, 0.0, 0.0], "y": [0.0, 1.0, 0.0], "z": [0.0, 0.0, 1.0]}, "kind": "box", "size": [4.328635047526681, 0.0, 2.2933142555232893]}, "b": {"frame": {"origin": [0.0, 0.0, 0.0], "x": [1.0, 0.0, 0.0], "y": [0.0, 1.0, 0.0], "z": [0.0, 0.0, 1.0]}, "kind": "box", "size": [1.0, 1.0, 1.0]}},
+  {"id": "invalid-sizes-ca8a20e39dfd059b", "test": "constructions/rejects-size-of-zero", "outcome": "crash", "reason": "B18 cylinder radius and height must be positive", "a": {"frame": {"origin": [8.99412409941317, 5.037913299715441, 7.406960533956706], "x": [1.0, 0.0, 0.0], "y": [0.0, 1.0, 0.0], "z": [0.0, 0.0, 1.0]}, "height": 2.874609155969919, "kind": "cylinder", "radius": 0.0}, "b": {"frame": {"origin": [0.0, 0.0, 0.0], "x": [1.0, 0.0, 0.0], "y": [0.0, 1.0, 0.0], "z": [0.0, 0.0, 1.0]}, "kind": "box", "size": [1.0, 1.0, 1.0]}},
+  {"id": "invalid-sizes-bbb6c4703fc5d95a", "test": "constructions/rejects-size-of-zero", "outcome": "crash", "reason": "B18 cylinder radius and height must be positive", "a": {"frame": {"origin": [8.579270828062555, 2.7261973917582, -8.383263185173318], "x": [1.0, 0.0, 0.0], "y": [0.0, 1.0, 0.0], "z": [0.0, 0.0, 1.0]}, "height": 0.0, "kind": "cylinder", "radius": 3.1059372605809648}, "b": {"frame": {"origin": [0.0, 0.0, 0.0], "x": [1.0, 0.0, 0.0], "y": [0.0, 1.0, 0.0], "z": [0.0, 0.0, 1.0]}, "kind": "box", "size": [1.0, 1.0, 1.0]}},
+  {"id": "invalid-sizes-653786ac22928afe", "test": "constructions/rejects-size-of-zero", "outcome": "crash", "reason": "B18 sphere radius must be positive", "a": {"frame": {"origin": [-5.967444588919902, 0.30410208339669786, 3.0911593179606847], "x": [1.0, 0.0, 0.0], "y": [0.0, 1.0, 0.0], "z": [0.0, 0.0, 1.0]}, "kind": "sphere", "radius": 0.0}, "b": {"frame": {"origin": [0.0, 0.0, 0.0], "x": [1.0, 0.0, 0.0], "y": [0.0, 1.0, 0.0], "z": [0.0, 0.0, 1.0]}, "kind": "box", "size": [1.0, 1.0, 1.0]}},
+  {"id": "invalid-sizes-7a52037ca7c613df", "test": "constructions/rejects-cone-with-no-radius", "outcome": "crash", "reason": "B18 cone sizes must be positive", "a": {"bottom": 0.0, "frame": {"origin": [-1.4313483385358534, 3.5185098877273013, -3.806102470510078], "x": [1.0, 0.0, 0.0], "y": [0.0, 1.0, 0.0], "z": [0.0, 0.0, 1.0]}, "height": 3.023843002550159, "kind": "cone", "top": 0.0}, "b": {"frame": {"origin": [0.0, 0.0, 0.0], "x": [1.0, 0.0, 0.0], "y": [0.0, 1.0, 0.0], "z": [0.0, 0.0, 1.0]}, "kind": "box", "size": [1.0, 1.0, 1.0]}},
+  {"id": "step-nist-340c3e24e32fe4c4", "test": "step/read-nist", "outcome": "fail", "file": "ap203-pmi/nist_ctc_01_asme1_ap203.stp", "reason": "Q2 edge 127 is 3.8e-4 off face 19; 1 checker issues, 0 allowed"},
+  {"id": "step-nist-ed3e28bbfa2a9bdd", "test": "step/read-nist", "outcome": "refused", "file": "ap203-pmi/nist_ctc_02_asme1_ap203.stp", "reason": "failed: solid #380 was left out: this edge lies 0.010 mm away from the surface of its face"},
+  {"id": "step-nist-33db9c42986be45a", "test": "step/read-nist", "outcome": "fail", "file": "ap203-pmi/nist_ctc_03_asme1_ap203.stp", "reason": "Q2 edge 88 is 4.6e-6 off face 8; 1 checker issues, 0 allowed"},
+  {"id": "step-nist-06332686eb8050d0", "test": "step/read-nist", "outcome": "fail", "file": "ap203-pmi/nist_ctc_05_asme1_ap203.stp", "reason": "Q2 edge 85 is 2.4e-4 off face 10; 1 checker issues, 0 allowed"},
+  {"id": "step-nist-6a5e20922f2546f9", "test": "step/read-nist", "outcome": "fail", "file": "ap203/nist_ctc_01_asme1_rd.stp", "reason": "Q2 edge 127 is 3.8e-4 off face 19; 1 checker issues, 0 allowed"},
+  {"id": "step-nist-f4a014a69543532f", "test": "step/read-nist", "outcome": "refused", "file": "ap203/nist_ctc_02_asme1_rc.stp", "reason": "failed: solid #20700 was left out: this edge lies 0.028 mm away from the surface of its face"},
+  {"id": "step-nist-142dd325c6ba7ca2", "test": "step/read-nist", "outcome": "fail", "file": "ap203/nist_ctc_03_asme1_rc.stp", "reason": "Q2 edge 88 is 4.6e-6 off face 8; 1 checker issues, 0 allowed"},
+  {"id": "step-nist-4c2326f19ebfb030", "test": "step/read-nist", "outcome": "refused", "file": "ap203/nist_ctc_04_asme1_rd.stp", "reason": "failed: 2 solids are in no representation, so its units are not known; those of the first one are assumed"},
+  {"id": "step-nist-566c61cea38d278d", "test": "step/read-nist", "outcome": "fail", "file": "ap203/nist_ctc_05_asme1_rd.stp", "reason": "Q2 a vertex is 3.5e-3 off the end of edge 98; 1 checker issues, 0 allowed"},
+  {"id": "step-nist-f687fa81520fec68", "test": "step/read-nist", "outcome": "fail", "file": "ap203/nist_ftc_07_asme1_rd.stp", "reason": "Q2 edge 148 is 8.7e-6 off face 56; 1 checker issues, 0 allowed"},
+  {"id": "step-nist-73748c262f5a4032", "test": "step/read-nist", "outcome": "fail", "file": "ap203/nist_ftc_08_asme1_rc.stp", "reason": "Q2 edge 539 is 5.6e-6 off face 114; 1 checker issues, 0 allowed"},
+  {"id": "step-nist-89609bd25df7d312", "test": "step/read-nist", "outcome": "fail", "file": "ap203/nist_ftc_10_asme1_rb.stp", "reason": "Q2 edge 280 is 6.2e-5 off face 94; 1 checker issues, 0 allowed"},
+  {"id": "step-nist-711211a84687c35e", "test": "step/read-nist", "outcome": "fail", "file": "ap242/nist_ctc_01_asme1_ap242-e1.stp", "reason": "Q2 edge 86 is 1.5e-4 off face 9; 1 checker issues, 0 allowed"},
+  {"id": "step-nist-264596b9e39e0c88", "test": "step/read-nist", "outcome": "fail", "file": "ap242/nist_ctc_02_asme1_ap242-e2.stp", "reason": "Q2 edge 165 is 3.7e-4 off face 11; 1 checker issues, 0 allowed"},
+  {"id": "step-nist-85dffaceafcfbb7f", "test": "step/read-nist", "outcome": "refused", "file": "ap242/nist_ctc_04_asme1_ap242-e1.stp", "reason": "failed: solid #17366 was left out: this edge lies 0.051 mm away from the surface of its face"},
+  {"id": "step-nist-8c6dd7112abb12f2", "test": "step/read-nist", "outcome": "refused", "file": "ap242/nist_ctc_05_asme1_ap242-e1.stp", "reason": "failed: expected a representation but found SHAPE_REPRESENTATION_WITH_PARAMETERS"},
+  {"id": "step-nist-072b06aa2f173c2f", "test": "step/read-nist", "outcome": "fail", "file": "ap242/nist_ftc_06_asme1_ap242-e2.stp", "reason": "Q2 edge 4 is 6.4e-7 off face 1; 1 checker issues, 0 allowed"},
+  {"id": "step-nist-f57dc5ebb8c0539a", "test": "step/read-nist", "outcome": "refused", "file": "ap242/nist_ftc_07_asme1_ap242-e2.stp", "reason": "failed: solid #13272 was left out: this edge lies 0.032 mm away from the surface of its face"},
+  {"id": "step-nist-521a271867ce2368", "test": "step/read-nist", "outcome": "refused", "file": "ap242/nist_ftc_08_asme1_ap242-e1-tg.stp", "reason": "failed: TESSELLATED_SOLID is not supported and was left out (1 times)"},
+  {"id": "step-nist-0866b1245a77b73e", "test": "step/read-nist", "outcome": "fail", "file": "ap242/nist_ftc_10_asme1_ap242-e2.stp", "reason": "Q2 edge 74 is 3.0e-4 off face 13; 1 checker issues, 0 allowed"},
+  {"id": "step-nist-929023a20ca7bd13", "test": "step/read-nist", "outcome": "refused", "file": "ap242/nist_ftc_11_asme1_ap242-e2.stp", "reason": "failed: solid #1299 was left out: this edge lies 0.012 mm away from the surface of its face"},
+  {"id": "step-nist-53c0c2454cdccaca", "test": "step/read-nist", "outcome": "refused", "file": "ap242/nist_stc_07_asme1_ap242-e3.stp", "reason": "failed: solid #210 was left out: the loops of this face and its normal contradict each other"},
+  {"id": "step-nist-cbfc2ece3a8c5289", "test": "step/read-nist", "outcome": "fail", "file": "ap242/nist_stc_08_asme1_ap242-e3.stp", "reason": "Q2 edge 391 is 1.2e-5 off face 61; 1 checker issues, 0 allowed"},
+  {"id": "step-nist-0d71dc2f20d8aa0d", "test": "step/read-nist", "outcome": "fail", "file": "ap242/nist_stc_10_asme1_ap242-e2.stp", "reason": "Q2 edge 47 is 5.8e-4 off face 1; 1 checker issues, 0 allowed"}
+ ]
+}

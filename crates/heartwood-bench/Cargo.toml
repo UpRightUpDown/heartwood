@@ -1,0 +1,23 @@
+[package]
+name = "heartwood-bench"
+description = "Benchmark cases and fuzzing for Heartwood"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+publish = false
+
+[dependencies]
+heartwood = { path = "../heartwood" }
+heartwood-step = { path = "../heartwood-step" }
+kernel-bench = { path = "../kernel-bench" }
+serde_json = "1"
+backtrace = { version = "0.3", optional = true }
+
+[features]
+# Samples where the cases spend their time instead of timing them. Windows only.
+profile = ["dep:backtrace"]
+
+[lints]
+workspace = true

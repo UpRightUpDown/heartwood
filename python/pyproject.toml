@@ -1,0 +1,16 @@
+[build-system]
+requires = []
+build-backend = "heartwood_wheel"
+backend-path = ["build_wheel"]
+
+[project]
+name = "heartwood"
+version = "0.1.0"
+description = "Solid modelling with exact boundaries"
+readme = "README.md"
+requires-python = ">=3.9"
+license = "MIT OR Apache-2.0"
+
+[tool.mypy]
+strict = true
+python_version = "3.10"

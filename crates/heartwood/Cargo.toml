@@ -1,0 +1,23 @@
+[package]
+name = "heartwood"
+description = "A boundary representation (B-rep) solid modelling kernel"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[features]
+default = ["parallel"]
+parallel = ["dep:rayon"]
+
+[dependencies]
+libm = "0.2"
+smallvec = { version = "1", features = ["const_generics", "union"] }
+rayon = { version = "1", optional = true }
+
+[dev-dependencies]
+rayon = "1"
+
+[lints]
+workspace = true

@@ -1,0 +1,18 @@
+[package]
+name = "heartwood-step"
+description = "Reads and writes STEP files (ISO 10303-21) for the Heartwood kernel"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[features]
+default = ["parallel"]
+parallel = ["heartwood/parallel"]
+
+[dependencies]
+heartwood = { path = "../heartwood", default-features = false }
+
+[lints]
+workspace = true

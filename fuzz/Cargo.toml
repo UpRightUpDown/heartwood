@@ -1,0 +1,56 @@
+[package]
+name = "heartwood-fuzz"
+description = "Fuzz targets that are guided by coverage"
+version = "0.0.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+# Without threads, so that an input always takes the same way through the code.
+heartwood = { path = "../crates/heartwood", default-features = false }
+heartwood-capi = { path = "../crates/heartwood-capi", default-features = false }
+heartwood-io = { path = "../crates/heartwood-io", default-features = false }
+heartwood-step = { path = "../crates/heartwood-step", default-features = false }
+
+[[bin]]
+name = "step"
+path = "fuzz_targets/step.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "native"
+path = "fuzz_targets/native.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "script"
+path = "fuzz_targets/script.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "capi"
+path = "fuzz_targets/capi.rs"
+test = false
+doc = false
+bench = false
+
+# Its own, so that the main Cargo.lock does not change.
+[workspace]
+
+[profile.release]
+debug = "line-tables-only"
+
+[lints.clippy]
+# `!(x < y)` also catches results that are not a number.
+neg_cmp_op_on_partial_ord = "allow"

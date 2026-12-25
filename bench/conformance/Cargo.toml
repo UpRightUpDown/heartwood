@@ -1,0 +1,24 @@
+[package]
+name = "heartwood-conformance-adapter"
+description = "Lets the brep-conformance suite call Heartwood"
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+publish = false
+
+# A workspace of its own, so that nothing of the suite gets into the lock file
+# of the kernel.
+[workspace]
+
+[dependencies]
+heartwood = { path = "../../crates/heartwood" }
+heartwood-step = { path = "../../crates/heartwood-step" }
+# The published crate with the types and the line protocol of the suite. It is
+# offered under MIT or Apache-2.0, like Heartwood.
+brep-protocol = "=2.0.1"
+
+# The same as for the kernel, so that times compare with the benchmark.
+[profile.release]
+debug = "line-tables-only"
+lto = "thin"
+codegen-units = 4
