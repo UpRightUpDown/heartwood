@@ -4,6 +4,7 @@
 
 use heartwood::Body;
 use heartwood::mass::mass;
+use heartwood::math::{Transform, vec::vec3};
 use heartwood::topo::check;
 use heartwood_step::{Import, read};
 
@@ -12,12 +13,18 @@ use heartwood_step::{Import, read};
 pub struct Hand {
     lines: String,
     next: usize,
+    /// Moves every point and turns every direction.
+    pose: Option<Transform>,
 }
 
 /// An edge and whether a loop runs along it.
 pub type Use = (usize, bool);
 
 impl Hand {
+    /// A file that has everything in this place.
+    pub fn placed(pose: Option<Transform>) -> Hand {
+        Hand { pose, ..Default::default() }
+    }
     pub fn add(&mut self, text: &str) -> usize {
         self.next += 1;
         self.lines += &format!("#{}={text};\n", self.next);
@@ -28,10 +35,14 @@ impl Hand {
         self.next + 1
     }
     pub fn point(&mut self, p: [f64; 3]) -> usize {
-        self.add(&format!("CARTESIAN_POINT('',({:?},{:?},{:?}))", p[0], p[1], p[2]))
+        let q = vec3(p[0], p[1], p[2]);
+        let q = self.pose.as_ref().map_or(q, |t| t.point(q));
+        self.add(&format!("CARTESIAN_POINT('',({:?},{:?},{:?}))", q.x, q.y, q.z))
     }
     pub fn direction(&mut self, d: [f64; 3]) -> usize {
-        self.add(&format!("DIRECTION('',({:?},{:?},{:?}))", d[0], d[1], d[2]))
+        let e = vec3(d[0], d[1], d[2]);
+        let e = self.pose.as_ref().map_or(e, |t| t.dir(e));
+        self.add(&format!("DIRECTION('',({:?},{:?},{:?}))", e.x, e.y, e.z))
     }
     pub fn vector(&mut self, d: [f64; 3], length: f64) -> usize {
         let d = self.direction(d);
@@ -104,51 +115,77 @@ impl Hand {
 
 /// Makes a curve at a height.
 pub type Curve<'a> = &'a dyn Fn(&mut Hand, f64) -> usize;
-/// The faces of solids with flat sides. Each is a list of corners that run anticlockwise
-/// seen from outside. Corners and edges with the same places are in the file once. The
-/// planes of the faces that `turned` names have their normals inside.
-pub fn flat(h: &mut Hand, faces: &[Vec<[f64; 3]>], turned: impl Fn(usize) -> bool) -> Vec<usize> {
-    let mut vertices: Vec<([f64; 3], usize)> = Vec::new();
-    let mut edges: Vec<([usize; 2], usize)> = Vec::new();
-    let mut out = Vec::new();
-    for (k, f) in faces.iter().enumerate() {
-        let n = f.len();
-        let v: Vec<usize> = f
-            .iter()
-            .map(|p| match vertices.iter().find(|v| v.0 == *p) {
-                Some(v) => v.1,
-                None => {
-                    let v = h.vertex(*p);
-                    vertices.push((*p, v));
-                    v
-                }
-            })
-            .collect();
+/// Corners and straight edges, each of which is in the file once.
+#[derive(Default)]
+pub struct Frame {
+    vertices: Vec<([f64; 3], usize)>,
+    edges: Vec<([usize; 2], usize)>,
+}
+
+impl Frame {
+    pub fn vertex(&mut self, h: &mut Hand, p: [f64; 3]) -> usize {
+        if let Some(v) = self.vertices.iter().find(|v| v.0 == p) {
+            return v.1;
+        }
+        let v = h.vertex(p);
+        self.vertices.push((p, v));
+        v
+    }
+    /// The edges around these corners.
+    pub fn around(&mut self, h: &mut Hand, corners: &[[f64; 3]]) -> Vec<Use> {
+        let n = corners.len();
         let mut uses = Vec::new();
         for i in 0..n {
-            let (a, b) = (v[i], v[(i + 1) % n]);
-            let old = edges.iter().find(|e| e.0 == [a, b] || e.0 == [b, a]).copied();
+            let (p, q) = (corners[i], corners[(i + 1) % n]);
+            let (a, b) = (self.vertex(h, p), self.vertex(h, q));
+            let old = self.edges.iter().find(|e| e.0 == [a, b] || e.0 == [b, a]);
             uses.push(match old {
-                Some((ends, e)) => (e, ends == [a, b]),
+                Some((ends, e)) => (*e, *ends == [a, b]),
                 None => {
-                    let l = h.line(f[i], f[(i + 1) % n]);
+                    let l = h.line(p, q);
                     let e = h.edge(a, b, l);
-                    edges.push(([a, b], e));
+                    self.edges.push(([a, b], e));
                     (e, true)
                 }
             });
         }
+        uses
+    }
+    /// A flat face with corners that run anticlockwise seen from outside, on a plane
+    /// whose normal points inwards if it is `turned`.
+    pub fn flat(&mut self, h: &mut Hand, corners: &[[f64; 3]], turned: bool) -> usize {
+        self.with_hole(h, corners, &[], turned)
+    }
+    /// The same with a hole, whose corners run clockwise.
+    pub fn with_hole(
+        &mut self,
+        h: &mut Hand,
+        corners: &[[f64; 3]],
+        hole: &[[f64; 3]],
+        turned: bool,
+    ) -> usize {
         let less = |a: [f64; 3], b: [f64; 3]| [0, 1, 2].map(|i| a[i] - b[i]);
-        let (x, y) = (less(f[1], f[0]), less(f[n - 1], f[0]));
+        let (x, y) = (less(corners[1], corners[0]), less(corners[corners.len() - 1], corners[0]));
         let z = [0, 1, 2].map(|i| {
             let (j, k) = ((i + 1) % 3, (i + 2) % 3);
             x[j] * y[k] - x[k] * y[j]
         });
-        let z = if turned(k) { z.map(|z| 0.0 - z) } else { z };
-        let (b, s) = (h.bound(&uses), h.plane(f[0], z, x));
-        out.push(h.face(&[b], s, !turned(k)));
+        let z = if turned { z.map(|z| 0.0 - z) } else { z };
+        let mut bounds = Vec::new();
+        for l in [corners, hole].into_iter().filter(|l| !l.is_empty()) {
+            let uses = self.around(h, l);
+            bounds.push(h.bound(&uses));
+        }
+        let s = h.plane(corners[0], z, x);
+        h.face(&bounds, s, !turned)
     }
-    out
+}
+
+/// The faces of solids with flat sides. The planes of those that `turned` names have
+/// their normals inside. See [`Frame::flat`].
+pub fn flat(h: &mut Hand, faces: &[Vec<[f64; 3]>], turned: impl Fn(usize) -> bool) -> Vec<usize> {
+    let mut frame = Frame::default();
+    faces.iter().enumerate().map(|(k, f)| frame.flat(h, f, turned(k))).collect()
 }
 
 /// The sides of a box, as [`flat`] wants them.
@@ -287,4 +324,40 @@ pub fn refused(text: &str, why: &str) -> Import {
     assert!(import.bodies.is_empty(), "{:?}", import.warnings);
     assert!(import.warnings.iter().any(|w| w.message.contains(why)), "{:?}", import.warnings);
     import
+}
+
+/// Looks at the shells of a file without any geometry: every edge is used once in each
+/// direction, and in every loop an edge starts at the vertex where the one before it ends.
+/// Returns how many edges and vertices there are.
+pub fn sound(text: &str) -> (usize, usize) {
+    let mut all = std::collections::HashMap::new();
+    for l in text.lines().filter(|l| l.starts_with('#')) {
+        let (id, rest) = l.split_once('=').unwrap();
+        all.insert(id, rest);
+    }
+    let ids = |s: &str| -> Vec<String> {
+        s.split(['(', ')', ',']).filter(|x| x.starts_with('#')).map(String::from).collect()
+    };
+    let mut uses: std::collections::HashMap<String, [usize; 2]> = Default::default();
+    let mut vertices = std::collections::HashSet::new();
+    for l in all.values().filter(|l| l.starts_with("EDGE_LOOP(")) {
+        let ends: Vec<[String; 2]> = ids(l)
+            .iter()
+            .map(|u| {
+                let u = all[&u[..]];
+                let (edge, fwd) = (ids(u).remove(0), u.contains(".T."));
+                uses.entry(edge.clone()).or_default()[fwd as usize] += 1;
+                let e = all[&edge[..]];
+                assert!(e.starts_with("EDGE_CURVE("), "{e}");
+                let v = ids(e);
+                if fwd { [v[0].clone(), v[1].clone()] } else { [v[1].clone(), v[0].clone()] }
+            })
+            .collect();
+        for (i, e) in ends.iter().enumerate() {
+            assert_eq!(e[1], ends[(i + 1) % ends.len()][0], "{l}");
+            vertices.insert(e[0].clone());
+        }
+    }
+    assert!(uses.values().all(|u| *u == [1, 1]), "{uses:?}");
+    (uses.len(), vertices.len())
 }
