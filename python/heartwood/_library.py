@@ -2,12 +2,16 @@
 library is.
 
 To add a function, copy its line from `heartwood.h` to `FUNCTIONS`, and its
-structures to the top. A test compares both with the header.
+structures to the top. A test compares both with the header. When a caller of the
+package passes numbers straight to it, say in `WORDS` what they are called.
 """
+
+from __future__ import annotations
 
 import ctypes
 import os
 import sys
+import warnings
 from ctypes import (
     POINTER,
     c_char_p,
@@ -19,45 +23,55 @@ from ctypes import (
     c_void_p,
 )
 from pathlib import Path
+from reprlib import repr as short
 from types import SimpleNamespace
+from typing import TYPE_CHECKING, Any, Callable, Iterator, NoReturn, Sequence
 
-ABI_VERSION = 3
+ABI_VERSION = 4
 NONE = 0xFFFFFFFF
 
 
-class HwVec2(ctypes.Structure):
+class Structure(ctypes.Structure):
+    """A structure of the header."""
+
+    if TYPE_CHECKING:
+        # The fields follow from `_fields_`, which a type checker does not read.
+        def __getattr__(self, name: str) -> Any: ...
+
+
+class HwVec2(Structure):
     _fields_ = [("x", c_double), ("y", c_double)]
 
 
-class HwVec3(ctypes.Structure):
+class HwVec3(Structure):
     _fields_ = [("x", c_double), ("y", c_double), ("z", c_double)]
 
 
-class HwBox(ctypes.Structure):
+class HwBox(Structure):
     _fields_ = [("min", HwVec3), ("max", HwVec3)]
 
 
-class HwFrame(ctypes.Structure):
+class HwFrame(Structure):
     _fields_ = [("origin", HwVec3), ("z", HwVec3), ("x", HwVec3)]
 
 
-class HwAxis(ctypes.Structure):
+class HwAxis(Structure):
     _fields_ = [("origin", HwVec3), ("direction", HwVec3)]
 
 
-class HwTransform(ctypes.Structure):
+class HwTransform(Structure):
     _fields_ = [("m", c_double * 4 * 3)]
 
 
-class HwDraw(ctypes.Structure):
+class HwDraw(Structure):
     _fields_ = [("kind", c_int32), ("turn", c_int32), ("v", c_double * 7)]
 
 
-class HwStep(ctypes.Structure):
+class HwStep(Structure):
     _fields_ = [("kind", c_int32), ("unused", c_int32), ("v", c_double * 6)]
 
 
-class HwMass(ctypes.Structure):
+class HwMass(Structure):
     _fields_ = [
         ("volume", c_double),
         ("area", c_double),
@@ -67,19 +81,19 @@ class HwMass(ctypes.Structure):
     ]
 
 
-class HwPlace(ctypes.Structure):
+class HwPlace(Structure):
     _fields_ = [("side", c_int32), ("face", c_uint32)]
 
 
-class HwClosest(ctypes.Structure):
+class HwClosest(Structure):
     _fields_ = [("point", HwVec3), ("distance", c_double), ("kind", c_int32), ("id", c_uint32)]
 
 
-class HwHit(ctypes.Structure):
+class HwHit(Structure):
     _fields_ = [("t", c_double), ("point", HwVec3), ("face", c_uint32), ("enters", c_int32)]
 
 
-class HwDistance(ctypes.Structure):
+class HwDistance(Structure):
     _fields_ = [
         ("distance", c_double),
         ("clash", c_int32),
@@ -89,11 +103,11 @@ class HwDistance(ctypes.Structure):
     ]
 
 
-class HwPair(ctypes.Structure):
+class HwPair(Structure):
     _fields_ = [("a", c_size_t), ("b", c_size_t), ("distance", HwDistance)]
 
 
-class HwRun(ctypes.Structure):
+class HwRun(Structure):
     _fields_ = [
         ("input", c_uint32),
         ("before", c_uint32),
@@ -102,19 +116,19 @@ class HwRun(ctypes.Structure):
     ]
 
 
-class HwOrigin(ctypes.Structure):
+class HwOrigin(Structure):
     _fields_ = [("input", c_uint32), ("id", c_uint32)]
 
 
-class HwCounts(ctypes.Structure):
+class HwCounts(Structure):
     _fields_ = [("faces", c_uint32), ("edges", c_uint32), ("vertices", c_uint32)]
 
 
-class HwVertex(ctypes.Structure):
+class HwVertex(Structure):
     _fields_ = [("id", c_uint32), ("point", HwVec3), ("tolerance", c_double)]
 
 
-class HwSurface(ctypes.Structure):
+class HwSurface(Structure):
     _fields_ = [
         ("kind", c_int32),
         ("frame", HwFrame),
@@ -124,7 +138,7 @@ class HwSurface(ctypes.Structure):
     ]
 
 
-class HwFace(ctypes.Structure):
+class HwFace(Structure):
     _fields_ = [
         ("surface", HwSurface),
         ("outward", c_int32),
@@ -134,11 +148,11 @@ class HwFace(ctypes.Structure):
     ]
 
 
-class HwFin(ctypes.Structure):
+class HwFin(Structure):
     _fields_ = [("edge", c_uint32), ("loop", c_uint32), ("forward", c_int32)]
 
 
-class HwCurve(ctypes.Structure):
+class HwCurve(Structure):
     _fields_ = [
         ("kind", c_int32),
         ("frame", HwFrame),
@@ -148,7 +162,7 @@ class HwCurve(ctypes.Structure):
     ]
 
 
-class HwEdge(ctypes.Structure):
+class HwEdge(Structure):
     _fields_ = [
         ("curve", HwCurve),
         ("start", HwVec3),
@@ -159,7 +173,7 @@ class HwEdge(ctypes.Structure):
     ]
 
 
-class HwSectionCurve(ctypes.Structure):
+class HwSectionCurve(Structure):
     _fields_ = [
         ("curve", HwCurve),
         ("start", HwVec3),
@@ -170,11 +184,11 @@ class HwSectionCurve(ctypes.Structure):
     ]
 
 
-class HwMeshOptions(ctypes.Structure):
+class HwMeshOptions(Structure):
     _fields_ = [("chord", c_double), ("angle", c_double)]
 
 
-class HwMeshView(ctypes.Structure):
+class HwMeshView(Structure):
     _fields_ = [
         ("positions", c_void_p),
         ("position_count", c_size_t),
@@ -189,7 +203,7 @@ class HwMeshView(ctypes.Structure):
     ]
 
 
-class HwDrawing(ctypes.Structure):
+class HwDrawing(Structure):
     _fields_ = [
         ("positions", c_void_p),
         ("normals", c_void_p),
@@ -200,11 +214,11 @@ class HwDrawing(ctypes.Structure):
     ]
 
 
-class HwMeshMeasure(ctypes.Structure):
+class HwMeshMeasure(Structure):
     _fields_ = [("volume", c_double), ("area", c_double), ("closed", c_int32)]
 
 
-class HwViewOptions(ctypes.Structure):
+class HwViewOptions(Structure):
     _fields_ = [
         ("direction", HwVec3),
         ("up", HwVec3),
@@ -214,7 +228,7 @@ class HwViewOptions(ctypes.Structure):
     ]
 
 
-class HwPictureLine(ctypes.Structure):
+class HwPictureLine(Structure):
     _fields_ = [
         ("shape", c_int32),
         ("kind", c_int32),
@@ -233,7 +247,7 @@ class HwPictureLine(ctypes.Structure):
     ]
 
 
-class HwStepOptions(ctypes.Structure):
+class HwStepOptions(Structure):
     _fields_ = [
         ("name", c_char_p),
         ("time", c_char_p),
@@ -242,6 +256,47 @@ class HwStepOptions(ctypes.Structure):
         ("unit", c_int32),
         ("names", POINTER(c_char_p)),
     ]
+
+
+class HwHole(Structure):
+    _fields_ = [
+        ("diameter", c_double),
+        ("depth", c_double),
+        ("counterbore_diameter", c_double),
+        ("counterbore_depth", c_double),
+        ("countersink_diameter", c_double),
+        ("countersink_angle", c_double),
+    ]
+
+
+class HwFaceFilter(Structure):
+    _fields_ = [
+        ("kind", c_int32),
+        ("outward", c_int32),
+        ("normal", HwVec3),
+        ("axis", HwVec3),
+        ("radius", c_double),
+        ("touching", POINTER(HwVec3)),
+        ("tag", POINTER(c_uint64)),
+    ]
+
+
+class HwEdgeFilter(Structure):
+    _fields_ = [
+        ("kind", c_int32),
+        ("bend", c_int32),
+        ("parallel", HwVec3),
+        ("axis", HwVec3),
+        ("radius", c_double),
+        ("touching", POINTER(HwVec3)),
+        ("faces", POINTER(c_uint32)),
+        ("face_count", c_size_t),
+        ("both", c_int32),
+    ]
+
+
+class HwImageOptions(Structure):
+    _fields_ = [("width", c_uint32), ("height", c_uint32), ("from", HwVec3), ("up", HwVec3)]
 
 
 # An object of the library, and a list of objects or the place for a new one.
@@ -262,12 +317,13 @@ SIZE = POINTER(c_size_t)
 IDS = POINTER(c_uint32)
 
 # The arguments of every function that returns a status.
-FUNCTIONS = {
+FUNCTIONS: dict[str, list[Any]] = {
     "hw_free": [OBJECT],
     "hw_empty": [OBJECTS],
     "hw_copy": [OBJECT, OBJECTS],
     "hw_block": [FRAME, c_double, c_double, c_double, OBJECTS],
     "hw_cylinder": [FRAME, c_double, c_double, OBJECTS],
+    "hw_tube": [FRAME, c_double, c_double, c_double, OBJECTS],
     "hw_cone": [FRAME, c_double, c_double, c_double, OBJECTS],
     "hw_sphere": [FRAME, c_double, OBJECTS],
     "hw_torus": [FRAME, c_double, c_double, OBJECTS],
@@ -278,12 +334,15 @@ FUNCTIONS = {
     "hw_intersect": [OBJECT, OBJECT, OBJECTS],
     "hw_subtract_all": [OBJECT, OBJECTS, c_size_t, OBJECTS, OBJECTS],
     "hw_union_all": [OBJECTS, c_size_t, OBJECTS, OBJECTS],
+    "hw_boolean_all": [OBJECT, OBJECTS, c_size_t, c_int32, OBJECTS, OBJECTS, OBJECTS],
+    "hw_hole": [OBJECT, FRAME, c_size_t, POINTER(HwHole), OBJECTS, OBJECTS, OBJECTS],
     "hw_translate": [OBJECT, c_double, c_double, c_double, OBJECTS],
     "hw_rotate": [OBJECT, AXIS, c_double, OBJECTS],
     "hw_scale": [OBJECT, VEC3, c_double, OBJECTS],
     "hw_mirror": [OBJECT, AXIS, OBJECTS],
     "hw_place": [OBJECT, FRAME, OBJECTS],
     "hw_transform": [OBJECT, POINTER(HwTransform), OBJECTS],
+    "hw_round_points": [VEC3, c_double, c_double, c_size_t, VEC3],
     "hw_profile": [FRAME, POINTER(HwDraw), c_size_t, OBJECTS],
     "hw_profile_place": [OBJECT, FRAME, OBJECTS],
     "hw_profile_area": [OBJECT, NUMBER],
@@ -328,6 +387,8 @@ FUNCTIONS = {
     "hw_edge_point": [OBJECT, c_uint32, c_double, VEC3, VEC3],
     "hw_edge_length": [OBJECT, c_uint32, NUMBER],
     "hw_find_edge": [OBJECT, VEC3, VEC3, IDS],
+    "hw_find_faces": [OBJECT, POINTER(HwFaceFilter), IDS, c_size_t, SIZE],
+    "hw_find_edges": [OBJECT, POINTER(HwEdgeFilter), IDS, c_size_t, SIZE],
     "hw_report_same": [OBJECT, OBJECTS],
     "hw_report_after": [OBJECT, c_int32, c_size_t, c_uint32, IDS, c_size_t, SIZE],
     "hw_report_before": [OBJECT, c_int32, c_uint32, POINTER(HwOrigin), c_size_t, SIZE],
@@ -343,6 +404,7 @@ FUNCTIONS = {
     "hw_mesh_drawing": [OBJECT, POINTER(HwDrawing)],
     "hw_mesh_range": [OBJECT, c_uint32, SIZE, SIZE],
     "hw_mesh_measure": [OBJECT, POINTER(HwMeshMeasure)],
+    "hw_image": [OBJECTS, c_size_t, POINTER(HwImageOptions), OBJECTS],
     "hw_section": [OBJECT, AXIS, OBJECTS],
     "hw_section_area": [OBJECT, NUMBER],
     "hw_section_frame": [OBJECT, FRAME],
@@ -373,6 +435,31 @@ FUNCTIONS = {
     "hw_versions_count": [OBJECT, SIZE],
     "hw_versions_get": [OBJECT, c_size_t, OBJECTS],
     "hw_versions_append": [OBJECT, OBJECTS, c_size_t, NAMES],
+}
+
+# What the numbers are called that a caller of this package gives, in the order of the
+# arguments. A dash stands for an argument that is made here and cannot be wrong.
+WORDS = {
+    "hw_block": "- x y z",
+    "hw_cylinder": "- radius height",
+    "hw_tube": "- outer_radius inner_radius height",
+    "hw_cone": "- bottom_radius top_radius height",
+    "hw_sphere": "- radius",
+    "hw_torus": "- major_radius minor_radius",
+    "hw_prism": "- - - height",
+    "hw_translate": "- x y z",
+    "hw_rotate": "- - angle",
+    "hw_scale": "- - factor",
+    "hw_round_points": "- radius start",
+    "hw_path_rounded": "- - radius",
+    "hw_extrude_between": "- start end",
+    "hw_extrude_drafted": "- height draft",
+    "hw_revolve": "- - angle",
+    "hw_locate": "- - - tolerance",
+    "hw_check": "- tolerance",
+    "hw_closer_than": "- - clearance",
+    "hw_group_clashes": "- clearance",
+    "hw_edge_point": "- - fraction",
 }
 
 # Functions without arguments that return something else.
@@ -448,8 +535,17 @@ class ViewError(HeartwoodError):
     """A picture with visible and hidden lines was refused."""
 
 
+class HeartwoodWarning(UserWarning):
+    """Something was done and is probably not what was meant: a cut that changed nothing,
+    a part of a file that was left out, or a file that other programs may reject.
+
+    `warnings.simplefilter("error", heartwood.HeartwoodWarning)` makes an exception of
+    each.
+    """
+
+
 # By number, from 1.
-ERRORS = [
+ERRORS: list[type[HeartwoodError]] = [
     ArgumentError,
     KindError,
     NotFoundError,
@@ -468,16 +564,40 @@ ERRORS = [
 ]
 
 
-def _raising(function, last_error):
+def warn(lines: str) -> None:
+    """A warning for each line, at the place outside of this package that called it."""
+    level, frame = 1, sys._getframe()
+    while frame.f_back and frame.f_globals.get("__package__") == __package__:
+        level, frame = level + 1, frame.f_back
+    for line in lines.splitlines():
+        warnings.warn(line, HeartwoodWarning, stacklevel=level)
+
+
+def _wrong(name: str, arguments: Sequence[Any], error: ctypes.ArgumentError) -> NoReturn:
+    """Says which argument cannot be passed to a function. ctypes says it in its own words,
+    such as "argument 2: TypeError: must be real number, not str"."""
+    said = str(error)
+    start = said.partition(":")[0].split()
+    place = int(start[1]) - 1 if len(start) == 2 and start[1].isdigit() else -1
+    words = WORDS.get(name, "").split()
+    if not 0 <= place < len(words) or words[place] == "-":
+        raise KindError(f"an argument has the wrong type: {said.split('Error: ')[-1]}") from None
+    word, value = words[place].replace("_", " "), arguments[place]
+    word = word if len(word) == 1 else f"the {word}"
+    if isinstance(value, int):
+        # Every version of ctypes says this in other words.
+        raise ArgumentError(f"{word} is too large: {short(value)}") from None
+    raise KindError(f"{word} must be a number, not {short(value)}") from None
+
+
+def _raising(function: Any, last_error: Any) -> Callable[..., None]:
     """The function with an exception in place of a status."""
 
-    def call(*arguments):
+    def call(*arguments: Any) -> None:
         try:
             status = function(*arguments)
         except ctypes.ArgumentError as error:
-            # Such as "argument 2: TypeError: must be real number, not str", with a
-            # number that says nothing to a caller of this package.
-            raise KindError(str(error).split("Error: ")[-1]) from None
+            _wrong(function.__name__, arguments, error)
         if status:
             kind = ERRORS[status - 1] if status <= len(ERRORS) else HeartwoodError
             raise kind(last_error().decode())
@@ -485,7 +605,7 @@ def _raising(function, last_error):
     return call
 
 
-def _places():
+def _places() -> Iterator[Path]:
     """Where to look for the shared library, the best place first."""
     name = {
         "win32": "heartwood_capi.dll",
@@ -500,19 +620,20 @@ def _places():
         yield project / "target" / "debug" / name
 
 
-def _load():
+def _load() -> Any:
     path = os.environ.get("HEARTWOOD_LIBRARY")
     if not path:
         places = list(_places())
-        path = next((p for p in places if p.exists()), None)
-        if path is None:
+        found = next((p for p in places if p.exists()), None)
+        if found is None:
             raise ImportError(
                 "the shared library of Heartwood is missing. Build it with "
                 "`cargo build --release -p heartwood-capi`, or set HEARTWOOD_LIBRARY to its "
                 "path. Looked for " + " and ".join(map(str, places))
             )
+        path = str(found)
     try:
-        library = ctypes.CDLL(str(path))
+        library = ctypes.CDLL(path)
         version = library.hw_abi_version()
     except (OSError, AttributeError) as error:
         raise ImportError(f"cannot load the shared library {path}: {error}") from error
@@ -530,39 +651,69 @@ def _load():
         function = getattr(library, name)
         function.restype, function.argtypes = c_int32, arguments
         setattr(functions, name, _raising(function, functions.hw_last_error))
+    # For releasing objects, where an exception would have nowhere to go.
+    functions.free = library.hw_free
+    functions.path = path
     return functions
 
 
 library = _load()
 
 
+class Handle(c_void_p):
+    """The place for an object of the library, which releases the object that is in it.
+
+    A function fills it with `byref(handle)`, so there is no moment when nobody owns the
+    object. The Python object around it has no `__del__` of its own. That matters for weak
+    references: Python runs `__del__` before it clears them, and another thread could take
+    an object from a weak dictionary whose handle is already gone. It clears them before it
+    lets go of what the object holds.
+    """
+
+    __slots__ = ()
+
+    def __del__(self, free: Any = library.free) -> None:
+        if self.value:
+            free(self)
+
+
 class Object:
     """Something that lives in the library. It is released when Python has no more
     use for it."""
 
-    # ctypes passes this number where a function takes an object.
-    __slots__ = ("_as_parameter_", "__weakref__")
+    # ctypes passes the number `_as_parameter_` where a function takes an object.
+    __slots__ = ("__weakref__", "_as_parameter_", "_handle")
 
-    def __init__(self, handle):
-        self._as_parameter_ = handle
+    def __init__(self, handle: Handle) -> None:
+        self._handle = handle
+        self._as_parameter_ = handle.value
 
-    def __del__(self, free=library.hw_free):
-        # An object whose constructor failed has no number.
-        handle = getattr(self, "_as_parameter_", None)
-        if handle:
-            self._as_parameter_ = None
-            free(handle)
+    # Objects never change, so a copy is the object itself.
+
+    def __copy__(self) -> Any:
+        return self
+
+    def __deepcopy__(self, memo: Any) -> Any:
+        return self
+
+    def __reduce_ex__(self, protocol: Any) -> Any:
+        # The number of a handle means something else in another process.
+        name = type(self).__name__
+        raise TypeError(
+            f"a {name} cannot be pickled, because it lives in the memory of this process. "
+            "Pickle the bodies that it was made from"
+        )
 
 
-def handles(objects):
+def handles(objects: Sequence[Object]) -> tuple[Any, int]:
     """An array of objects for a function, which keeps them alive, and how many
     there are."""
-    array = (c_void_p * len(objects))(*(o._as_parameter_ for o in objects))
+    array: Any = (c_void_p * len(objects))(*(o._as_parameter_ for o in objects))
     array.owners = objects
     return array, len(objects)
 
 
-def listed(function, kind, *arguments, room=64):
+def listed(function: Any, kind: Any, *arguments: Any, room: int = 64) -> Any:
     """The entries of an array that a function fills, with more room when it asks
     for that."""
     count = c_size_t()
@@ -576,9 +727,8 @@ def listed(function, kind, *arguments, room=64):
             return out[: count.value]
 
 
-def text_of(handle):
-    """The bytes of a byte buffer, which is released."""
-    buffer = Object(handle)
+def contents(buffer: Handle) -> bytes:
+    """What is in a byte buffer."""
     data, size = c_void_p(), c_size_t()
     library.hw_bytes_view(buffer, ctypes.byref(data), ctypes.byref(size))
     return ctypes.string_at(data, size.value)

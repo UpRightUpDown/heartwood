@@ -6,7 +6,7 @@
 //! be neither null nor misaligned.
 
 use crate::fail::{Answer, Fail, bad};
-use crate::object::{HwBody, HwReport, Object};
+use crate::object::{HwBody, HwBytes, HwReport, Object};
 use crate::types::*;
 use heartwood::TOL;
 use heartwood::math::vec::vec3;
@@ -32,10 +32,28 @@ macro_rules! plain {
         unsafe impl Plain for $t {}
     )+};
 }
-plain!(u8, u32, usize, f64, Text, HwVec2, HwVec3, HwFrame, HwAxis, HwTransform, HwDraw, HwStep);
-plain!(HwMeshOptions, HwStepOptions, HwViewOptions);
+plain!(
+    u8,
+    u32,
+    u64,
+    usize,
+    f64,
+    Text,
+    HwVec2,
+    HwVec3,
+    HwFrame,
+    HwAxis,
+    HwTransform,
+    HwDraw,
+    HwStep
+);
+plain!(HwMeshOptions, HwStepOptions, HwHole, HwFaceFilter, HwEdgeFilter, HwViewOptions, HwImageOptions);
 // SAFETY: a raw pointer.
 unsafe impl<T: Object> Plain for Handle<T> {}
+// SAFETY: a raw pointer.
+unsafe impl<T: Copy> Plain for In<T> {}
+// SAFETY: a raw pointer.
+unsafe impl<T: Copy> Plain for List<T> {}
 
 fn aligned<T>(p: *const T, what: &str) -> Answer {
     if p.is_null() {
@@ -304,6 +322,14 @@ impl<T: Object> OutHandle<T> {
     pub fn clear(self) -> Answer {
         self.0.set(Handle::NULL, "the place for the result")
     }
+    /// Fails when two results would go to one place. The first would be lost there, and
+    /// nobody could release it. A null place is no place.
+    pub fn apart<U: Object>(self, other: OutHandle<U>) -> Answer {
+        if !self.is_null() && self.0.0.addr() == other.0.0.addr() {
+            return bad("two results have the same place, and the first one would be lost");
+        }
+        Ok(())
+    }
     /// The same for a result that may be left out.
     pub fn clear_if_any(self) -> Answer {
         if self.is_null() { Ok(()) } else { self.clear() }
@@ -339,6 +365,7 @@ pub fn make_reported(
         let ready = out.clear();
         report.clear_if_any()?;
         ready?;
+        out.apart(report)?;
         let made = work()?;
         if !report.is_null() {
             report.put(made.report)?;
@@ -363,6 +390,34 @@ pub fn make_unreported(
     })
 }
 
+/// For an operation that has something to say about its result besides the result. The
+/// kernel gives no report for these operations so far.
+pub fn make_noted(
+    out: OutHandle<HwBody>,
+    report: OutHandle<HwReport>,
+    notes: OutHandle<HwBytes>,
+    work: impl FnOnce() -> Answer<(heartwood::Body, Option<String>)>,
+) -> crate::types::HwStatus {
+    crate::fail::call(|| {
+        let ready = out.clear();
+        let others = report.clear_if_any();
+        notes.clear_if_any()?;
+        others?;
+        ready?;
+        out.apart(report)?;
+        out.apart(notes)?;
+        report.apart(notes)?;
+        if !report.is_null() {
+            return bad("this operation gives no report yet; pass NULL for it");
+        }
+        let (body, note) = work()?;
+        if let (Some(note), false) = (note, notes.is_null()) {
+            notes.put(crate::file::BytesObject::new(note.into_bytes()))?;
+        }
+        out.put(body)
+    })
+}
+
 // ------------------------------------------------------------------- numbers
 
 /// A coordinate, height or shift.
@@ -372,7 +427,7 @@ pub fn number(x: f64, what: &str) -> Answer<f64> {
     }
     if x.abs() > REACH {
         let x = Number(x);
-        return bad(format_args!("{what} is {x}, beyond the largest size of {REACH}"));
+        return bad(format_args!("{what} is {x}, beyond the largest size of {REACH:e}"));
     }
     Ok(x)
 }
@@ -413,13 +468,21 @@ pub fn direction(d: HwVec3, what: &str) -> Answer<Vec3> {
     let unit = vec3(d.x / most, d.y / most, d.z / most).try_unit();
     match unit {
         Some(d) if most.is_finite() => Ok(d),
-        _ => bad(format_args!("{what} has no direction")),
+        _ => bad(format_args!(
+            "{what} has no direction, because it is ({}, {}, {})",
+            Number(d.x),
+            Number(d.y),
+            Number(d.z)
+        )),
     }
 }
 
 /// The frame, or the world frame for a null pointer.
 pub fn frame(f: In<HwFrame>) -> Answer<Frame> {
-    let Some(f) = f.maybe("the frame")? else { return Ok(Frame::WORLD) };
+    f.maybe("the frame")?.map_or(Ok(Frame::WORLD), |f| as_frame(&f))
+}
+
+pub fn as_frame(f: &HwFrame) -> Answer<Frame> {
     let origin = point(f.origin, "the origin of the frame")?;
     let z = direction(f.z, "the z axis of the frame")?;
     let x = direction(f.x, "the x axis of the frame")?;

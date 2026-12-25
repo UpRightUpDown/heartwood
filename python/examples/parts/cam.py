@@ -7,7 +7,7 @@ import heartwood as hw
 
 BASE, NOSE, LIFT = 20, 8, 30
 A = acos((BASE - NOSE) / LIFT)  # where the tangents touch, seen from the line of centres
-OUTLINE = [
+OUTLINE: exact.Outline = [
     (LIFT + NOSE * cos(A), -NOSE * sin(A)),
     ((LIFT + NOSE, 0), (LIFT + NOSE * cos(A), NOSE * sin(A))),
     (BASE * cos(A), BASE * sin(A)),
@@ -15,7 +15,7 @@ OUTLINE = [
 ]
 
 
-def part():
+def part() -> hw.Body:
     s = hw.Profile().move_to(BASE * cos(A), -BASE * sin(A)).line_to(*OUTLINE[0])
     s.arc_through(*OUTLINE[1]).line_to(*OUTLINE[2]).arc_through(*OUTLINE[3]).close()
     plate = hw.extrude(s, 12) + hw.cylinder(14, 25)

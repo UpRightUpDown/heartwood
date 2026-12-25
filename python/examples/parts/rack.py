@@ -14,11 +14,9 @@ for i in range(20):
     OUTLINE += [(middle - foot, 15.5), (middle - top, 20), (middle + top, 20), (middle + foot, 15.5)]
 
 
-def part():
+def part() -> hw.Body:
     bar = hw.extrude(hw.Profile(hw.Frame.XZ).polygon(OUTLINE), -20)
-    screw = hw.cylinder(3.3, 20, at=hw.Frame.XZ.at((20, 20, 7.5)))
-    head = hw.cylinder(5.5, 6.5, at=hw.Frame.XZ.at((20, 6.5, 7.5)))
-    return bar.subtract((screw + head).linear_pattern(3, (42, 0, 0)))
+    return bar.hole([hw.Frame.XZ.at(x, 0, 7.5) for x in (20, 62, 104)], 6.6, counterbore=(11, 6.5))
 
 
 VOLUME = 20 * (20 * PITCH * 15.5 + 20 * 4.5 * (PITCH / 2 + 0.5 * LEAN)) - 3 * pi * (

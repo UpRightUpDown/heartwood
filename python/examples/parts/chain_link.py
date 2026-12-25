@@ -6,7 +6,7 @@ import exact
 import heartwood as hw
 
 
-def part():
+def part() -> hw.Body:
     path = hw.Path((0, 9.6, 0)).line_to(24 - 11.2, 9.6, 0)
     path.arc_through((24 - 11.2 + 9.6, 0, 0), (24 - 11.2, -9.6, 0)).line_to(0, -9.6, 0)
     path.arc_through((-9.6, 0, 0), (0, 9.6, 0)).close()

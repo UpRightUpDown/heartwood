@@ -6,22 +6,19 @@ import exact
 import heartwood as hw
 
 
-def leaf(knuckles, others):
+def leaf(knuckles: list[int], others: list[int]) -> hw.Body:
     body = hw.block(25, 60, 2, at=(0, 0, 1))
-    body -= hw.union([hw.block(3.5, 12.4, 2, at=(0, y - 0.2, 1)) for y in others])
-    body = body.union([hw.cylinder(3, 12, at=hw.Frame.XZ.at((0, y + 12, 0))) for y in knuckles])
-    screws = [
-        hw.cone(1.75, 3.75, 2, at=(x, y, 1)) for x, y in ((17, 10), (11, 30), (17, 50))
-    ]
-    return body.subtract(hw.cylinder(1.5, 60, at=hw.Frame.XZ.at((0, 60, 0))), screws)
+    body -= hw.block(3.5, 12.4, 2, at=(0, -0.2, 1)).at_points([(0, y) for y in others])
+    body += [hw.cylinder(3, 12, at=hw.Frame.XZ.at(0, y + 12, 0)) for y in knuckles]
+    body -= hw.cylinder(1.5, 60, at=hw.Frame.XZ.at(0, 60, 0))
+    return body.hole([(17, 10, 3), (11, 30, 3), (17, 50, 3)], 3.5, countersink=7.5)
 
 
-def part():
+def part() -> list[hw.Body]:
     left = leaf([0, 24, 48], [12, 36])
     right = leaf([12, 36], [0, 24, 48]).mirror((1, 0, 0))
-    pin = hw.cylinder(1.5, 60, at=hw.Frame.XZ.at((0, 60, 0)))
-    head = hw.cylinder(2.5, 1.5, at=hw.Frame.XZ.at((0, 0, 0)))
-    return [left, right, pin + head]
+    pin = hw.cylinder(1.5, 60, at=hw.Frame.XZ.at(0, 60, 0))
+    return [left, right, pin + hw.cylinder(2.5, 1.5, at=hw.Frame.XZ)]
 
 
 # Each knuckle covers a part of its leaf, whose top touches the round. The gaps for the

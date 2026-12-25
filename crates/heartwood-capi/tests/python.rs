@@ -4,19 +4,19 @@ mod common;
 use common::*;
 use std::process::Command;
 
-/// Python 3.10 or later, or the one that the variable `PYTHON` names.
+/// Python 3.9 or later, or the one that the variable `PYTHON` names.
 fn python() -> Option<String> {
     let chosen = std::env::var("PYTHON").ok();
     let names = chosen.map_or(vec!["python3".into(), "python".into()], |p| vec![p]);
     names.into_iter().find(|p| {
-        let check = "import sys; sys.exit(sys.version_info < (3, 10))";
+        let check = "import sys; sys.exit(sys.version_info < (3, 9))";
         Command::new(p).args(["-c", check]).output().is_ok_and(|o| o.status.success())
     })
 }
 
 #[test]
 fn the_python_package_works() {
-    let Some(python) = python() else { return skip("no Python 3.10 or later found") };
+    let Some(python) = python() else { return skip("no Python 3.9 or later found") };
     let out = Command::new(python)
         .args(["-X", "faulthandler", "-m", "unittest", "discover", "-s", "tests", "-t", "."])
         .current_dir(root().join("../../python"))

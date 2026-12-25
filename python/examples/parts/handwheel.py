@@ -8,14 +8,13 @@ import heartwood as hw
 RIM, TUBE, HUB, SPOKE = 90, 10, 20, 6
 
 
-def part():
+def part() -> hw.Body:
     spoke = hw.cylinder(SPOKE, RIM, at=hw.Frame.YZ)
     hub = hw.cylinder(HUB, 40, at=(0, 0, -20))
-    wheel = hub.union(spoke.round_pattern(3), hw.torus(RIM, TUBE))
-    return wheel - hw.cylinder(8, 40, at=(0, 0, -20))
+    return (hub + [*spoke.round_pattern(3), hw.torus(RIM, TUBE)]).hole((0, 0), 16)
 
 
-def length(z):
+def length(z: float) -> float:
     """What a spoke adds between the hub and the rim, at a height."""
     half, near = exact.root(SPOKE**2 - z * z), RIM - sqrt(TUBE**2 - z * z)
     return exact.strip(near, 2 * half) - exact.strip(HUB, 2 * half) if half else 0.0

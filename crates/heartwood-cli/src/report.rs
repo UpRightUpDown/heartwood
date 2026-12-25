@@ -4,6 +4,7 @@ use heartwood::geom::{Curve, Surface};
 use heartwood::math::Vec3;
 use heartwood::relate::{Clash, Distance, Section};
 use heartwood::{Body, Placed, mass, topo};
+use heartwood_io::effect;
 use std::fmt::Write;
 
 /// How much there is of something.
@@ -78,7 +79,7 @@ fn kind(s: &Surface) -> Kind {
 pub fn fault(body: &Body, tolerance: f64) -> Option<String> {
     let wide = body.edges().find(|(_, e)| e.geom.gap > tolerance);
     let wide = wide.map(|(id, e)| format!("edge {} is {:.1e} off its faces", id.0, e.geom.gap));
-    topo::check(body, tolerance).err().map(|e| e.to_string()).or(wide)
+    topo::check(body, tolerance).err().map(|e| effect::fault(body, &e, tolerance)).or(wide)
 }
 
 /// Adds one to the number of things of a kind.
@@ -174,6 +175,10 @@ impl Report {
         }
     }
 
+    pub fn is_valid(&self) -> bool {
+        self.fault.is_none()
+    }
+
     pub fn text(&self, out: &mut String) {
         if self.places > 1 {
             line(out, "places", format!("{}, and this is the first", self.places));
@@ -222,7 +227,8 @@ impl Report {
             self.places,
             surfaces.join(","),
             self.amount.json(self.density),
-            vector(m.centroid),
+            // A solid without a volume has no centre.
+            if m.volume == 0.0 { "null".into() } else { vector(m.centroid) },
             self.fault.is_none(),
             number(self.tolerance),
             self.fault.as_ref().map_or("null".into(), |f| quoted(f)),

@@ -20,7 +20,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 pub struct BytesObject(Vec<u8>);
 
 impl BytesObject {
-    pub(crate) fn new(mut v: Vec<u8>) -> BytesObject {
+    pub fn new(mut v: Vec<u8>) -> BytesObject {
         v.push(0);
         BytesObject(v)
     }
@@ -80,6 +80,7 @@ fn in_memory(
         let ready = out.clear();
         notes.clear_if_any()?;
         ready?;
+        out.apart(notes)?;
         let mut data = Memory(Vec::new());
         put_notes(notes, &file()?(&mut data)?)?;
         out.put(BytesObject::new(data.0))
