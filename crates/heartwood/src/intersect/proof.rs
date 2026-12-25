@@ -32,17 +32,21 @@ use crate::math::poly::MAX_DEGREE;
 use crate::math::{Point, Vec3, hypot, sq};
 use smallvec::{SmallVec, smallvec};
 
-/// Whether the cubic from `p` to `q`, with the unit directions `d` and `e` there,
-/// leads to one branch of the intersection of two exact surfaces everywhere. Both
-/// ends lie on it.
-pub fn follows((a, b): (&Surface, &Surface), (p, d): (Point, Vec3), (q, e): (Point, Vec3)) -> bool {
+/// How far the curve is at most from the cubic from `p` to `q` with the unit directions
+/// `d` and `e` there, if that leads to one branch of the intersection of two exact
+/// surfaces everywhere. Both ends lie on it.
+pub fn follows(
+    (a, b): (&Surface, &Surface),
+    (p, d): (Point, Vec3),
+    (q, e): (Point, Vec3),
+) -> Option<f64> {
     let len = p.dist(q);
     let ends = [p, p + d * (len / 3.0), q - e * (len / 3.0), q];
     let nets = [a, b].map(|s| gradients(s, &ends));
     let [f, g] = [Slope::new(&nets[0]), Slope::new(&nets[1])];
     let least = least_cross(&nets[0], &nets[1], (q - p) / len);
     if !(least > 0.0 && f.least > 0.0 && g.least > 0.0) {
-        return false;
+        return None;
     }
     let sine = least / (f.most * g.most);
     let error = [error(&nets[0], &ends), error(&nets[1], &ends)];
@@ -52,10 +56,12 @@ pub fn follows((a, b): (&Surface, &Surface), (p, d): (Point, Vec3), (q, e): (Poi
     // the direction of the cubic, which is not quite that of the curve, and for
     // the curvature a little way off.
     if off <= 0.6 * sq(sine) / (4.0 * bend) {
-        return true;
+        // Newton's first step is no longer than `sqrt(2) off / sine`, and the solution is
+        // at most 1.23 times as far away if the condition holds with this much to spare.
+        return Some(1.75 * off / sine);
     }
     if sine > 0.1 {
-        return false;
+        return None;
     }
     // The equations with gradients of length one in the middle, and on one side.
     let middle = |s: &Surface| {
@@ -90,7 +96,8 @@ pub fn follows((a, b): (&Surface, &Surface), (p, d): (Point, Vec3), (q, e): (Poi
         third(&|x| third_of(a, x) * ka - third_of(b, x) * kb) / apart,
     ];
     let bend = hypot(bend[0], bend[1]) + 2.0 * way_off * hypot(more[0], more[1]);
-    inverse * bend * way_off <= 0.4
+    // Here it is at most 1.39 times as far as the first step leads.
+    (inverse * bend * way_off <= 0.4).then_some(1.4 * way_off)
 }
 
 /// Bounds on the length of a gradient along the cubic.
@@ -381,11 +388,11 @@ mod tests {
             (p, d)
         };
         // Far from the place where they pass, a fifth of a radian is no trouble.
-        assert!(follows((&a, &b), place(0.2), place(0.4)));
+        assert!(follows((&a, &b), place(0.2), place(0.4)).is_some());
         // Across it the curve turns at once.
         let (u, v) = (std::f64::consts::FRAC_PI_2 - 0.1, std::f64::consts::FRAC_PI_2 - 0.06);
-        assert!(!follows((&a, &b), place(u), place(v + 0.1)));
-        assert!(follows((&a, &b), place(u - 0.1), place(u - 0.05)));
+        assert!(follows((&a, &b), place(u), place(v + 0.1)).is_none());
+        assert!(follows((&a, &b), place(u - 0.1), place(u - 0.05)).is_some());
     }
 
     /// Two rings that are almost the same have an angle of 1e-6 between them where
@@ -406,10 +413,10 @@ mod tests {
             (on(v), vec3(0.0, slope, 0.7 * c).unit())
         };
         assert!(a.dist(place(0.4).0).abs().max(b.dist(place(0.4).0).abs()) < 1e-15);
-        assert!(follows((&a, &b), place(0.4), place(0.65)));
+        assert!(follows((&a, &b), place(0.4), place(0.65)).is_some());
         // The same step from one crossing to the other one across the ring is refused.
         let (p, d) = place(0.65);
-        assert!(!follows((&a, &b), place(0.4), (vec3(p.x, -p.y, p.z), vec3(d.x, -d.y, d.z))));
+        assert!(follows((&a, &b), place(0.4), (vec3(p.x, -p.y, p.z), vec3(d.x, -d.y, d.z))).is_none());
     }
 
     #[test]

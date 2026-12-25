@@ -345,7 +345,7 @@ impl SectionCurve {
         let (i, j) = if last { (n - 2, n - 3) } else { (0, 1) };
         let node = |k: usize| (self.nodes[k].p, self.nodes[k].d);
         self.strays(i) <= off
-            && follows((&self.a, &self.b), node(j), node(j + 1))
+            && follows((&self.a, &self.b), node(j), node(j + 1)).is_some()
     }
 
     /// The same with a zone of a given size.

@@ -117,28 +117,44 @@ fn from_curve(a: &Exact, b: &Exact, p: &V) -> (f64, f64) {
     (if s > 0.0 { d.f() / s } else { x.abs().max(y.abs()).f() }, s)
 }
 
-/// Distance of a point from the found curves, searched for with small steps.
+/// Distance of a point from the found curves. The two sides of a slim curve can both
+/// come close within one step, so the steps around each close place are divided again.
 fn nearest(curves: &[SectionPiece], p: Vec3) -> f64 {
-    let mut best = f64::INFINITY;
-    for c in curves {
-        let n = 200;
-        let at =
-            |i: f64| c.curve.eval((c.t0 + (c.t1 - c.t0) * i / n as f64).clamp(c.t0, c.t1)).dist(p);
-        let all: Vec<f64> = (0..=n).map(|i| at(i as f64)).collect();
-        for i in 0..=n {
+    fn search(c: &Curve, p: Vec3, stops: &[f64], depth: usize) -> f64 {
+        let all: Vec<f64> = stops.iter().map(|&t| c.eval(t).dist(p)).collect();
+        let last = stops.len() - 1;
+        let mut best = f64::INFINITY;
+        for i in 0..=last {
             // Every place that is closer than its neighbours.
-            if i > 0 && all[i - 1] < all[i] || i < n && all[i + 1] < all[i] {
+            if i > 0 && all[i - 1] < all[i] || i < last && all[i + 1] < all[i] {
                 continue;
             }
-            let (mut lo, mut hi) = ((i as f64 - 1.0).max(0.0), (i as f64 + 1.0).min(n as f64));
+            let (mut lo, mut hi) = (stops[i.max(1) - 1], stops[(i + 1).min(last)]);
+            if depth > 0 {
+                let fine: Vec<f64> =
+                    (0..=40).map(|k| lo + (hi - lo) * (k as f64 / 40.0)).collect();
+                best = best.min(search(c, p, &fine, depth - 1));
+                continue;
+            }
+            let at = |t: f64| c.eval(t).dist(p);
             for _ in 0..50 {
                 let (x, y) = (lo + (hi - lo) * 0.382, lo + (hi - lo) * 0.618);
                 if at(x) < at(y) { hi = y } else { lo = x }
             }
             best = best.min(all[i]).min(at(0.5 * (lo + hi)));
         }
+        best
     }
-    best
+    let of = |c: &SectionPiece| {
+        let mut stops: Vec<f64> =
+            (0..=200).map(|i| c.t0 + (c.t1 - c.t0) * (i as f64 / 200.0)).collect();
+        if let Curve::Section(s) = &c.curve {
+            stops.extend(s.nodes.iter().map(|n| n.t).filter(|t| (c.t0..=c.t1).contains(t)));
+            stops.sort_by(f64::total_cmp);
+        }
+        search(&c.curve, p, &stops, 2)
+    };
+    curves.iter().map(of).fold(f64::INFINITY, f64::min)
 }
 
 pub fn judge(ka: usize, kb: usize, g: &[f64]) -> Option<Got> {

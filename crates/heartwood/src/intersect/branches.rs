@@ -419,11 +419,17 @@ impl Place {
             && self.bend.max(o.bend) * self.p.dist(o.p) <= 0.5 * (self.sine + o.sine)
     }
     /// Whether the curve between this place and `o` may do something that the
-    /// cubic between them does not show.
+    /// cubic between them does not show. It may be a smooth bend to both sides, which
+    /// starts and ends along the chord, so the two have to be close as well. A chart
+    /// takes its turning points from the cubic.
     pub fn hides(&self, o: &Place, sides: (&Surface, &Surface)) -> bool {
+        const CLOSE: f64 = 3e-3;
         let e = (o.p - self.p).unit();
         let way = |d: Vec3| if d == Vec3::ZERO { e } else { d * 1f64.copysign(d.dot(e)) };
-        !self.steady(o) && !follows(sides, (self.p, way(self.d)), (o.p, way(o.d)))
+        // Along a chord in place of a direction the cubic says nothing about this.
+        let known = self.d != Vec3::ZERO && o.d != Vec3::ZERO;
+        let near = |off: f64| !known || off <= CLOSE * self.p.dist(o.p);
+        !self.steady(o) && !follows(sides, (self.p, way(self.d)), (o.p, way(o.d))).is_some_and(near)
     }
     /// Where the cubic from here to `o` is at a fraction of the way.
     pub fn cubic(&self, o: &Place, s: f64) -> Point {

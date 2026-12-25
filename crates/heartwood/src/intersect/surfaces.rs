@@ -229,8 +229,9 @@ fn plane_plane(f: &Frame, g: &Frame, out: &mut Out) {
     let c = out.region.center();
     let (h1, h2) = ((f.o - c).dot(f.z), (g.o - c).dot(g.z));
     let o = c + (g.z.cross(d) * h1 + d.cross(f.z) * h2) / n2;
-    // The rounding of a short cross product points anywhere, also out of the planes.
-    out.line(o, d.unit().reject(f.z));
+    // The rounding of a short cross product points anywhere, also out of the planes, and
+    // so does that of the place. Along the planes it does no harm.
+    out.line(o - f.z * ((o - c).dot(f.z) - h1), d.unit().reject(f.z));
 }
 
 /// How far a direction may be from an axis to count as parallel to it.
@@ -409,15 +410,17 @@ pub(super) fn plane_cone(f: &Frame, cone: &Surface, out: &mut Out) {
     let mid = (p1 + p2) * 0.5;
     let o = start + mid;
     let a = 0.5 * p1.dist(p2);
-    let ecc2 = s * s / (cos * cos);
+    // The root of `1 - e^2` for the eccentricity e. It is tiny for a plane along a slender
+    // cone, and the difference would lose its digits.
+    let round = (d1 * d2).abs().sqrt() / cos;
     if n1 > 0.0 && n2 > 0.0 {
         let x = (p1 - mid).unit();
-        let b = a * (1.0 - ecc2).max(0.0).sqrt();
+        let b = a * round;
         let fr = Frame { o, x, y: f.z.cross(x), z: f.z };
         out.closed(Curve::Ellipse { f: fr, a, b });
     } else if n1 * n2 < 0.0 {
         let x = (if n1 > 0.0 { p1 } else { p2 } - mid).unit();
-        let b = a * (ecc2 - 1.0).max(0.0).sqrt();
+        let b = a * round;
         out.open(Curve::Hyperbola { f: Frame { o, x, y: f.z.cross(x), z: f.z }, a, b });
     }
 }
@@ -504,23 +507,33 @@ fn coaxial(a: &Surface, b: &Surface, out: &mut Out) -> bool {
         },
         (Plane(_), Plane(_)) => unreachable!(),
     };
-    let reach = out.region.diagonal() + out.region.center().dist(axis.o);
+    let (center, size) = (out.region.center(), out.region.diagonal());
     let eps = 0.1 * out.tol;
     let on_axis = |p: Point| (p - axis.o).reject(axis.z).norm() <= eps;
-    let along = |d: Vec3| d.cross(axis.z).norm() * reach <= eps;
+    // Whether a direction stays within `eps` of the axis from the place `p` on, over all
+    // of the region.
+    let along = |d: Vec3, p: Point| d.cross(axis.z).norm() * (size + center.dist(p)) <= eps;
+    let same = |f: &Frame| {
+        // The place on its axis beside the region. The origin may be far away.
+        let p = f.o + f.z * (center - f.o).dot(f.z);
+        along(f.z, p) && on_axis(p)
+    };
     let profile = |s: &Surface| -> Option<Profile> {
         let h = (s.frame().o - axis.o).dot(axis.z);
         match s {
-            Plane(f) => along(f.z).then_some(Profile::Line { n: (0.0, 1.0), c: h }),
-            Cylinder { f, r } => {
-                (along(f.z) && on_axis(f.o)).then_some(Profile::Line { n: (1.0, 0.0), c: *r })
+            // Its height is that at the axis, not at an origin far from it.
+            Plane(f) => {
+                let p = axis.o + axis.z * (center - axis.o).dot(axis.z);
+                let up = (f.o - axis.o).dot(f.z) / axis.z.dot(f.z);
+                along(f.z, p).then_some(Profile::Line { n: (0.0, 1.0), c: up })
             }
-            Cone { f, r, sin, cos } => (along(f.z) && on_axis(f.o)).then(|| {
+            Cylinder { f, r } => same(f).then_some(Profile::Line { n: (1.0, 0.0), c: *r }),
+            Cone { f, r, sin, cos } => same(f).then(|| {
                 let sg = f.z.dot(axis.z).signum();
                 Profile::Line { n: (*cos, -sin * sg), c: r * cos - sin * sg * h }
             }),
             Sphere { f, r } => on_axis(f.o).then_some(Profile::Circle { rho: 0.0, z: h, r: *r }),
-            Torus { f, major, minor } => (along(f.z) && on_axis(f.o))
+            Torus { f, major, minor } => (along(f.z, f.o) && on_axis(f.o))
                 .then_some(Profile::Circle { rho: *major, z: h, r: *minor }),
             Nurbs(_) => None,
         }

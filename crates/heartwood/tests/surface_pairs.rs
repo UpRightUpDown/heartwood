@@ -765,3 +765,74 @@ fn rods_that_are_nearly_the_same() {
         }
     }
 }
+
+/// Surfaces whose frames lie far from where they meet, or that meet at a tiny angle. The
+/// place was read at the origin of a frame, or it came from a difference of nearly equal
+/// numbers, and the curves were up to 0.002 off.
+#[test]
+fn surfaces_with_far_origins_or_tiny_angles() {
+    let mut r = Rng::new(9);
+    let mut bad = vec![];
+    for turned in 0..6 {
+        let t = if turned > 0 { Turn::new(&mut r) } else { Turn(Transform::rotate(Vec3::ZERO, Vec3::Z, 0.0), 0.0) };
+        let turn = |s: Surface| match s {
+            Surface::Plane(f) => Surface::Plane(t.put(f)),
+            Surface::Cylinder { f, r } => Surface::Cylinder { f: t.put(f), r },
+            Surface::Cone { f, r, sin, cos } => Surface::Cone { f: t.put(f), r, sin, cos },
+            s => s,
+        };
+        let mut test = |name: &str, a: Surface, b: Surface, size: f64| {
+            let (a, b) = (turn(a), turn(b));
+            for (a, b) in [(&a, &b), (&b, &a)] {
+                let (n, off, _) = curves(a, b, &cube(Vec3::ZERO, size));
+                // Axes within a tenth of the tolerance count as one.
+                if n == 0 || off > 1.1e-8 {
+                    bad.push(format!("{name}, {turned}: {n} curves, {off:e} off"));
+                }
+            }
+        };
+        // A plane that is square to an axis up to a hair, and starts 10 m away.
+        let tilted = |tilt: f64| Surface::Plane(along(vec3(1e4, 0.0, -1e4 * tilt), vec3(tilt, 0.0, 1.0).unit()));
+        let rod = |f: Frame, r: f64| Surface::Cylinder { f, r };
+        test("plane and rod", tilted(4e-11), rod(at(0.0, 0.0, 3.0), 50.0), 60.0);
+        test("plane and cone", tilted(1e-10), Surface::cone(at(0.0, 0.0, -0.1), 0.1, 1.1), 2.0);
+        // Two axes that are one at the far origin of the second, but not here.
+        let far = along(vec3(0.0, 0.0, -2500.0), vec3(7e-11, 0.0, 1.0).unit());
+        test("two cones", Surface::cone(Frame::WORLD, 5.0, 0.4), Surface::cone(far, 30.0, -0.01), 10.0);
+        test("cone and rod", Surface::cone(Frame::WORLD, 5.0, 0.4), rod(far, 5.0), 10.0);
+        // Planes that meet at an angle of 2e-9.
+        let steep = Surface::Plane(along(vec3(500.0, 30.0, 600.0), vec3(2e-9, 0.0, 1.0).unit()));
+        test("two planes", Surface::Plane(at(400.0, -300.0, 600.0)), steep, 1000.0);
+        // The ellipse of a plane along a slender cone.
+        let slender = Surface::cone(at(0.0, 0.0, 0.0), 3.2, 1.2e-5);
+        let slope = Surface::Plane(along(vec3(1.0, 0.0, 0.0), vec3(1.0, 0.0, 2.1e-5).unit()));
+        test("plane and slender cone", slope, slender, 1e4);
+    }
+    assert!(bad.is_empty(), "{bad:#?}");
+}
+
+/// A rod cut by a ring in a slender S: the curve starts and ends along its chord, and in
+/// the middle it was 0.2 beside the cubic between two nodes. Only one of three turning
+/// points was found, and the next cut beside them went missing without an error.
+#[test]
+fn a_ring_that_cuts_a_rod_in_an_s() {
+    let rod = cylinder(&along(Vec3::ZERO, Vec3::Y), 7.04145, 11.0925);
+    let o = vec3(-4.40334, 3.4417, 12.9324);
+    let ring = torus(&Frame::from_zx(o, -Vec3::X, Vec3::Y), 6.7667, 4.5853);
+    let body = union(&rod, &ring).unwrap();
+    let whole = volume(&body);
+    for x in [0.12, 0.15] {
+        for y in [3.2, 3.36, 3.53] {
+            // A small ball on the wall, clear of the ring.
+            let p = vec3(x, y, (7.04145f64 * 7.04145 - x * x).sqrt());
+            let q = p - o;
+            let rho = (q.y * q.y + q.z * q.z).sqrt() - 6.7667;
+            assert!((rho * rho + q.x * q.x).sqrt() > 4.5853 + 0.02);
+            let ball = sphere(&Frame::WORLD.at(p), 0.02);
+            let want = volume(&intersect(&rod, &ball).unwrap());
+            let cut = subtract(&body, &ball).unwrap_or_else(|e| panic!("at {x}, {y}: {e}"));
+            check(&cut, 1e-6).unwrap();
+            assert!((whole - volume(&cut) - want).abs() < 1e-9, "at {x}, {y}: {want} and not {}", whole - volume(&cut));
+        }
+    }
+}
