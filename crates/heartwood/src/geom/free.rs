@@ -722,12 +722,16 @@ impl Free {
 
     fn split(&self, c: &Cell) -> Option<[Cell; 2]> {
         const FLAT: f64 = 0.2;
-        let Part::Patch(i, j, x, y, depth) = c.part else { return None };
+        let Part::Patch(.., depth) = c.part else { return None };
         if c.spread <= FLAT || depth >= 9 {
             return None;
         }
-        // Halve the side along which the tangents turn more, since the cone of
-        // the normals comes from those.
+        self.cut(c, !self.turns_along_u(c))
+    }
+
+    /// Whether the tangents turn more along `u` than along `v`. The cone of the
+    /// normals comes from those, so halving that side makes it narrower.
+    fn turns_along_u(&self, c: &Cell) -> bool {
         let turn = |along_v: bool| {
             let at = |k: f64| {
                 let mix = |r: (f64, f64), k: f64| r.0 + (r.1 - r.0) * k;
@@ -739,14 +743,59 @@ impl Free {
             let way = |f: fn(&(Vec3, Vec3)) -> Vec3| f(&a).dist(f(&m)) + f(&m).dist(f(&b));
             way(|x| x.0).max(way(|x| x.1))
         };
+        turn(false) >= turn(true)
+    }
+
+    /// The halves of a cell, for a search that has to go on where the cells are flat
+    /// enough. They are not kept. With `flat` the cone of the normals gets narrower,
+    /// and without it the box gets smaller. A cell at a pole is cut into a part at the
+    /// pole and one without it.
+    pub(crate) fn finer(&self, c: &Cell, flat: bool) -> Option<[Cell; 2]> {
+        if let Some(p) = self.pole_of(c) {
+            return self.cut(c, !p.sideways);
+        }
+        if flat {
+            return self.cut(c, !self.turns_along_u(c));
+        }
+        let at = |k: f64, l: f64| {
+            let mix = |r: (f64, f64), k: f64| r.0 + (r.1 - r.0) * k;
+            self.s.eval(mix(c.u, k), mix(c.v, l))
+        };
+        let (wide, high) = (at(0.0, 0.5).dist2(at(1.0, 0.5)), at(0.5, 0.0).dist2(at(0.5, 1.0)));
+        self.cut(c, wide < high)
+    }
+
+    /// Cuts a part of a patch in the middle of `u` or of `v`.
+    fn cut(&self, c: &Cell, along_v: bool) -> Option<[Cell; 2]> {
+        let Part::Patch(i, j, x, y, depth) = c.part else { return None };
         let half = |r: (f64, f64)| {
             let m = 0.5 * (r.0 + r.1);
             [(r.0, m), (m, r.1)]
         };
-        Some(if turn(false) >= turn(true) {
-            half(x).map(|x| self.piece(i, j, x, y, depth + 1))
-        } else {
+        Some(if along_v {
             half(y).map(|y| self.piece(i, j, x, y, depth + 1))
+        } else {
+            half(x).map(|x| self.piece(i, j, x, y, depth + 1))
+        })
+    }
+
+    /// How far a cell reaches along a direction.
+    pub(crate) fn extent(&self, c: &Cell, d: Vec3) -> (f64, f64) {
+        let Part::Patch(i, j, x, y, _) = c.part else { return c.slab_along(d) };
+        let net = self.s.part(i, j, x, y);
+        let ends = (f64::INFINITY, f64::NEG_INFINITY);
+        net.iter().map(|h| at(h).dot(d)).fold(ends, |s, h| (s.0.min(h), s.1.max(h)))
+    }
+
+    /// Whether a side of the cell is drawn together to a point.
+    pub(crate) fn at_pole(&self, c: &Cell) -> bool {
+        self.pole_of(c).is_some()
+    }
+
+    fn pole_of(&self, c: &Cell) -> Option<&Pole> {
+        self.poles.iter().find(|p| {
+            let r = if p.sideways { c.u } else { c.v };
+            r.0 == p.at || r.1 == p.at
         })
     }
 

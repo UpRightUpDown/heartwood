@@ -13,7 +13,7 @@ use heartwood::mass::mass;
 use heartwood::math::poly::Zeros;
 use heartwood::math::{Aabb, Frame, Point, Transform, Vec3, vec::vec3};
 use heartwood::primitives::*;
-use heartwood::query::contains;
+use heartwood::query::{Side, contains, contains_many};
 use heartwood::sweep::extrude_surface;
 use heartwood::topo::{Body, check::check};
 use std::f64::consts::TAU;
@@ -474,5 +474,92 @@ fn a_union_with_flush_faces_reaches_beyond_the_free_form_one() {
                 assert!((v - volume).abs() < 1e-6, "{what}, {how}: {v}");
             }
         }
+    }
+}
+
+/// A curve in the plane y = 0 turned about the z axis, on which it ends.
+fn tip(points: [(f64, f64); 4]) -> Surface {
+    let points = points.map(|(x, z)| vec3(x, 0.0, z)).to_vec();
+    let knots = vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0];
+    let c = NurbsCurve::new(3, knots, points, None).unwrap();
+    Surface::nurbs(&NurbsSurface::revolve(&c, Point::ZERO, Vec3::Z, 0.0, TAU).unwrap()).unwrap()
+}
+
+/// The parameters that Newton's method follows run away from a pole. A line that
+/// passes below a tip goes through two pieces of the surface that meet there, and each
+/// of them leads to the place on the other one.
+#[test]
+fn a_line_that_passes_a_tip_meets_every_side_of_it() {
+    // Both are convex with the floor z = 0, so a line from a point inside leaves once
+    // at each end, through the floor or through the surface.
+    let nose = tip([(10.0, 0.0), (10.0, 12.5), (6.0, 20.5), (0.0, 25.0)]);
+    let dome = tip([(10.0, 0.0), (10.0, 5.5), (5.5, 10.0), (0.0, 10.0)]);
+    let turn = Transform::rotate(vec3(1.0, 2.0, 0.5), vec3(0.3, -0.5, 0.8), 0.777);
+    let far = Transform::translate(vec3(2e3, -3e3, 1e3)).after(&turn);
+    let mut wrong = Vec::new();
+    for (name, s, top) in [("nose", nose, 25.0), ("dome", dome, 10.0)] {
+        for (place, t) in [("origin", Transform::IDENTITY), ("turned", turn), ("far", far)] {
+            let s = s.transformed(&t).0;
+            for below in [0.5, 0.1, 0.01, 1e-3, 1e-4, 1e-5, 1e-6] {
+                let mut rng = Rng::new(5);
+                let mut any = |r: f64| r * (2.0 * rng.unit() - 1.0);
+                let mut bad = 0;
+                for _ in 0..500 {
+                    let p = vec3(any(0.5 * below), any(0.5 * below), top - below);
+                    let Some(d) = vec3(any(1.0), any(1.0), any(1.0)).try_unit() else { continue };
+                    // Closer than the tolerance the line may as well meet the tip.
+                    if (vec3(0.0, 0.0, top) - p).cross(d).norm() < 1e-7 {
+                        continue;
+                    }
+                    let through = |d: Vec3| {
+                        let q = p - d * (p.z / d.z);
+                        d.z < 0.0 && q.x * q.x + q.y * q.y < 100.0
+                    };
+                    let floor = [d, -d].iter().filter(|d| through(**d)).count();
+                    // The surface ends at the floor, so the line does too.
+                    let end = |d: Vec3| if d.z < 0.0 { (p.z / -d.z).min(60.0) } else { 60.0 };
+                    let line = Curve::Line { o: t.point(p), d: t.dir(d) };
+                    let got = curve_surface(&line, -end(-d), end(d), &s, 1e-7);
+                    let good = got.points().iter().all(|z| z.before * z.after == -1);
+                    bad += (!good || got.points().len() != 2 - floor) as usize;
+                }
+                if bad > 0 {
+                    wrong.push(format!("{name}, {place}, {below} below the tip: {bad} of 500"));
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// The side of a point comes from a ray, or from cells that rays have built. So the
+/// answer must not depend on what was asked before.
+#[test]
+fn points_beside_a_tip_are_on_the_right_side() {
+    let f = Frame::WORLD;
+    for (name, b, inside) in [
+        (
+            "cone",
+            cone(&f, 10.0, 0.0, 10.0),
+            (|p| 10.0 - p.z - heartwood::math::hypot(p.x, p.y)) as fn(Point) -> f64,
+        ),
+        ("ball", sphere(&f, 10.0), |p| 10.0 - p.norm()),
+    ] {
+        let b = to_nurbs(&b).unwrap();
+        for below in [0.1, 1e-3] {
+            let step = 0.3 * below;
+            let at = |i: i32, j: i32| vec3(step * i as f64, step * j as f64, 10.0 - below);
+            let points: Vec<Point> = (0..1681).map(|k| at(k / 41 - 20, k % 41 - 20)).collect();
+            let points: Vec<Point> =
+                points.into_iter().filter(|p| inside(*p).abs() > 0.05 * below).collect();
+            let count = |sides: Vec<Side>| {
+                let right = |(p, s): (&Point, &Side)| (*s == Side::In) == (inside(*p) > 0.0);
+                points.iter().zip(&sides).filter(|x| !right(*x)).count()
+            };
+            let one = count(points.iter().map(|&p| contains(&b, p, 1e-7)).collect());
+            let many = count(contains_many(&b, &points, 1e-7));
+            assert_eq!((one, many), (0, 0), "{name}, {below} below the tip, of {}", points.len());
+        }
+        audit_body(&b).unwrap_or_else(|e| panic!("{name}: {e}"));
     }
 }
