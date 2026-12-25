@@ -32,7 +32,15 @@ fn ring() {
             let v = (mass(&s.body).volume, mass(&b).volume);
             if (v.0 / v.1 - 1.0).abs() > 1e-6 {
                 let e = d.nodes.iter().filter(|n| n.kind == 40).map(|n| n.count.unwrap());
-                println!("{off:.1e} step {step}: {} instead of {}, audit {:?}, {:?}, points {:?}, edges {}", v.0, v.1, audit_body(&s.body).is_ok(), x.warnings, e.collect::<Vec<_>>(), b.edge_count());
+                println!(
+                    "{off:.1e} step {step}: {} instead of {}, audit {:?}, {:?}, points {:?}, edges {}",
+                    v.0,
+                    v.1,
+                    audit_body(&s.body).is_ok(),
+                    x.warnings,
+                    e.collect::<Vec<_>>(),
+                    b.edge_count()
+                );
             }
         }
     }
@@ -67,7 +75,10 @@ fn main() {
                 ("ring and plane", intersect(&ring, &cut(7.0 + 3.0 * sign * off))),
                 (
                     "ball and can",
-                    subtract(&ball, &p::cylinder(&g(5.0 + sign * off, 0.0, -20.0, z), 5.0 * size, 40.0 * size)),
+                    subtract(
+                        &ball,
+                        &p::cylinder(&g(5.0 + sign * off, 0.0, -20.0, z), 5.0 * size, 40.0 * size),
+                    ),
                 ),
             ];
             for (name, b) in cases {
@@ -79,11 +90,18 @@ fn main() {
                 let d = export(&b, &style, &mut r);
                 let x = heartwood_xt::read(&d.binary()).unwrap();
                 let what = match x.assembly.solids.first() {
-                    None => format!("refused: {}", &x.warnings[0].message[..60.min(x.warnings[0].message.len())]),
+                    None => format!(
+                        "refused: {}",
+                        &x.warnings[0].message[..60.min(x.warnings[0].message.len())]
+                    ),
                     Some(s) => {
                         let v = (mass(&s.body).volume / mass(&b).volume - 1.0).abs();
                         let well = if x.warnings.is_empty() { "" } else { " (said)" };
-                        if v < 1e-8 { format!("right{well}") } else { format!("off by 1e{:.0}{well}", v.log10()) }
+                        if v < 1e-8 {
+                            format!("right{well}")
+                        } else {
+                            format!("off by 1e{:.0}{well}", v.log10())
+                        }
                     }
                 };
                 *sum.entry((name.into(), -e)).or_default().entry(what).or_default() += 1;

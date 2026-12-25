@@ -4,16 +4,16 @@ mod common;
 #[path = "../tests/review_writer/mod.rs"]
 mod review_writer;
 use heartwood::audit::audit_body;
+use heartwood::boolean::subtract;
 use heartwood::geom::nurbs::NurbsSurface;
 use heartwood::geom::{Curve, Surface};
 use heartwood::mass::mass;
 use heartwood::math::Frame;
 use heartwood::math::vec::vec3;
-use heartwood::topo::{Body, EdgeGeom, Face, Fin, VertId, check};
-use heartwood::boolean::subtract;
 use heartwood::primitives::{cylinder, sphere};
-use std::f64::consts::{PI, TAU};
+use heartwood::topo::{Body, EdgeGeom, Face, Fin, VertId, check};
 use review_writer::as_splines;
+use std::f64::consts::{PI, TAU};
 use std::sync::Arc;
 fn main() {
     if std::env::args().nth(1).is_some() {
@@ -38,7 +38,10 @@ fn main() {
                     let (x, y) = (audit_body(&c), check(&c, 1e-6));
                     let v = mass(&c).volume / want - 1.0;
                     if x.is_err() || y.is_err() || v.abs() > 1e-9 {
-                        println!("{name} minus {tool} along {d:?}, seam {}: volume off by {v:.0e}, check {y:?}, audit {x:?}", from as f64 * 0.5);
+                        println!(
+                            "{name} minus {tool} along {d:?}, seam {}: volume off by {v:.0e}, check {y:?}, audit {x:?}",
+                            from as f64 * 0.5
+                        );
                     }
                 }
             }
@@ -55,7 +58,8 @@ fn caps() {
                 let f = Frame::WORLD;
                 // The poles lie on the axis of the cut, or square to it.
                 let g = if turned { Frame::from_zx(f.o, f.x, f.y) } else { f };
-                let s = NurbsSurface::sphere_patch(&g, 5.0, (from, from + TAU), (-PI / 2.0, PI / 2.0));
+                let s =
+                    NurbsSurface::sphere_patch(&g, 5.0, (from, from + TAU), (-PI / 2.0, PI / 2.0));
                 let s = Surface::nurbs(&s.unwrap()).unwrap();
                 let mut b = Body::new();
                 let r = (25.0f64 - h * h).sqrt();
@@ -65,11 +69,19 @@ fn caps() {
                     [VertId::NONE; 2],
                 );
                 b.add_face(Face::new(s, true, vec![vec![Fin { edge: e, fwd: true }]]));
-                b.add_face(Face::new(Surface::Plane(at), false, vec![vec![Fin { edge: e, fwd: false }]]));
+                b.add_face(Face::new(
+                    Surface::Plane(at),
+                    false,
+                    vec![vec![Fin { edge: e, fwd: false }]],
+                ));
                 let d = 5.0 - h;
                 let want = PI * d * d * (15.0 - d) / 3.0;
                 let v = mass(&b).volume / want - 1.0;
-                println!("h {h} seam {from} turned {turned}: volume off by {v:.0e}, check {:?}, audit {:?}", check(&b, 1e-6).is_ok(), audit_body(&b));
+                println!(
+                    "h {h} seam {from} turned {turned}: volume off by {v:.0e}, check {:?}, audit {:?}",
+                    check(&b, 1e-6).is_ok(),
+                    audit_body(&b)
+                );
             }
         }
     }

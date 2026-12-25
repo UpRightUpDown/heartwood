@@ -32,7 +32,11 @@ fn main() {
                                 let c = m.centroid;
                                 out += &format!(
                                     "{:e},{:e},{:e},{:e},{:e},{};",
-                                    m.volume, m.area, c.x, c.y, c.z,
+                                    m.volume,
+                                    m.area,
+                                    c.x,
+                                    c.y,
+                                    c.z,
                                     a.solids[p.solid].body.face_count()
                                 );
                             }
@@ -47,7 +51,9 @@ fn main() {
                             let w: Vec<String> = x.warnings.iter().map(|w| w.to_string()).collect();
                             println!(
                                 "{path}\t{ms}\t{}/{} audit {bad}\t{}\t{out}",
-                                a.solids.len(), x.bodies, w.join(" | ")
+                                a.solids.len(),
+                                x.bodies,
+                                w.join(" | ")
                             );
                         }
                     }

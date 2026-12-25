@@ -10,8 +10,8 @@ use common::Val::*;
 use common::*;
 use heartwood::audit::{Rng, audit_body};
 use heartwood::boolean::{Op, boolean};
-use heartwood::mass::mass;
 use heartwood::geom::nurbs::NurbsSurface;
+use heartwood::mass::mass;
 use heartwood::math::vec::vec3;
 use heartwood::math::{Frame, Transform};
 use heartwood::primitives as p;
@@ -265,7 +265,8 @@ fn a_motion_that_mirrors_and_scales() {
 #[ignore = "a trimmed curve ignores the sense of its basis: the union of the balls comes out, 938.3 mm3 instead of 108.9, without a warning"]
 fn what_two_balls_share_is_not_their_union() {
     let mut m = Model::new(Pose::HOME);
-    let balls = [-3.0, 3.0].map(|x| m.shape(53, vec![V([x * 1e-3, 0.0, 0.0]), F(5e-3), V(Z), V(X)]));
+    let balls =
+        [-3.0, 3.0].map(|x| m.shape(53, vec![V([x * 1e-3, 0.0, 0.0]), F(5e-3), V(Z), V(X)]));
     let c = m.circle([0.0; 3], [-1.0, 0.0, 0.0], Y, 4.0);
     m.doc.node(c).values[6] = C(b'-');
     let start = V([0.0, 4e-3, 0.0]);
@@ -301,7 +302,8 @@ fn the_curve_of_a_second_fin_runs_along_that_fin() {
     m.body();
     let mut d = m.doc;
     // The arc below: the fin with a negative sense gets a circle that runs along it.
-    let edge = d.nodes.iter().find(|n| n.kind == 16 && matches!(n.values[6], P(c) if c == below.curve));
+    let edge =
+        d.nodes.iter().find(|n| n.kind == 16 && matches!(n.values[6], P(c) if c == below.curve));
     let edge = edge.unwrap().index;
     let of = |n: &common::Node| n.kind == 17 && matches!(n.values[6], P(e) if e == edge);
     let back = d.nodes.iter().find(|n| of(n) && matches!(n.values[9], C(b'-'))).unwrap().index;
@@ -365,7 +367,11 @@ fn a_corner_that_is_off_is_said() {
     let i = d.nodes.iter().position(|n| n.kind == 29).unwrap();
     d.nodes[i].values[5] = V([9e-6, 0.0, 0.0]);
     let x = read(&d.text()).unwrap();
-    assert!(x.assembly.solids.is_empty() || x.assembly.solids[0].tolerance > 5e-3, "{:?}", x.warnings);
+    assert!(
+        x.assembly.solids.is_empty() || x.assembly.solids[0].tolerance > 5e-3,
+        "{:?}",
+        x.warnings
+    );
 }
 
 #[test]
@@ -420,7 +426,8 @@ fn a_hollow_that_sticks_out() {
 fn a_chart_that_goes_round_twice() {
     let f = Frame::from_z(vec3(0.3, 0.2, 0.1), vec3(0.1, 0.2, 1.0));
     let side = Frame::from_z(vec3(-8.0, 0.0, 3.0), vec3(1.0, 0.1, 0.3));
-    let b = boolean(&p::cylinder(&f, 3.0, 9.0), &p::cylinder(&side, 1.0, 20.0), Op::Subtract).unwrap();
+    let b =
+        boolean(&p::cylinder(&f, 3.0, 9.0), &p::cylinder(&side, 1.0, 20.0), Op::Subtract).unwrap();
     let mut d = export(&b, &PLAIN, &mut Rng::new(1));
     let chart = d.nodes.iter_mut().find(|n| n.kind == 40).unwrap();
     // The points come behind seven numbers, and the last one is the first.
@@ -441,7 +448,8 @@ fn a_chart_that_goes_round_twice() {
 #[test]
 #[ignore = "a face whose rim runs through the pole of its spline has an area of zero, and the volume is 4% off"]
 fn a_rim_through_the_poles_of_a_spline() {
-    let (big, small) = (p::sphere(&Frame::WORLD, 5.0), p::sphere(&Frame::WORLD.at(vec3(4.0, 0.0, 0.0)), 3.0));
+    let (big, small) =
+        (p::sphere(&Frame::WORLD, 5.0), p::sphere(&Frame::WORLD.at(vec3(4.0, 0.0, 0.0)), 3.0));
     let b = boolean(&big, &small, Op::Subtract).unwrap();
     // The rim lies at x = 4, so half of the smaller ball and a cap of height 1 are gone.
     let want = 500.0 / 3.0 * PI - 18.0 * PI - PI * 14.0 / 3.0;
@@ -452,7 +460,8 @@ fn a_rim_through_the_poles_of_a_spline() {
 /// A ring of radii 10 and 3, of which a plane at x = d takes away all that is below it.
 /// Slices at each height are parts of an annulus, and these have a formula.
 fn cut_ring(d: f64) -> f64 {
-    let part = |r: f64| if r > d { r * r * (d / r).acos() - d * (r * r - d * d).sqrt() } else { 0.0 };
+    let part =
+        |r: f64| if r > d { r * r * (d / r).acos() - d * (r * r - d * d).sqrt() } else { 0.0 };
     let n = 200_000;
     let slice = |i: usize| {
         let c = (PI * ((i as f64 + 0.5) / n as f64 - 0.5)).cos();
@@ -495,7 +504,7 @@ fn with_user_fields(d: &Doc) -> Vec<u8> {
     (out + "1 0 ").into_bytes()
 }
 
-/// All 24 real files with user fields have one behind every node, also behind charts,
+/// All 12 real files with user fields have one behind every node, also behind charts,
 /// limits and the values of attributes. Before commit 8c2837a they were read.
 #[test]
 #[ignore = "user fields behind charts, limits and values are not expected, so the file is refused"]
@@ -503,7 +512,8 @@ fn user_fields_stand_behind_every_node() {
     let mut r = Rng::new(1);
     let f = Frame::WORLD;
     let side = Frame::from_z(vec3(-9.0, 0.0, 4.0), vec3(1.0, 0.0, 0.0));
-    let b = boolean(&p::cylinder(&f, 3.0, 8.0), &p::cylinder(&side, 1.0, 18.0), Op::Subtract).unwrap();
+    let b =
+        boolean(&p::cylinder(&f, 3.0, 8.0), &p::cylinder(&side, 1.0, 18.0), Op::Subtract).unwrap();
     let d = export(&b, &PLAIN, &mut r);
     assert!(d.nodes.iter().any(|n| n.kind == 40));
     let x = read(&with_user_fields(&d)).unwrap();
@@ -513,7 +523,7 @@ fn user_fields_stand_behind_every_node() {
 /// Altium writes version 12006 and 12103. There a `LIST` is as in 9008, and the fields
 /// of an `ATTRIB_DEF` got their names between these two.
 #[test]
-#[ignore = "of 1,232 real files 246 are refused because the reader has no layout for 11004 to 12103"]
+#[ignore = "of 1,232 real files 268 are refused because the reader has no layout for 11004 to 12103"]
 fn the_lists_of_version_12() {
     let head = "T51 : TRANSMIT FILE created by modeller version 120000017 SCH_1200000_";
     let list = "70 2 0 0 0 0 4 1 20 0 0 0 1 T";
@@ -636,8 +646,26 @@ fn a_curve_in_a_wavy_surface() {
     let vm = m.doc.list(127, 2, vec![N(2), N(2)]);
     let vs = m.doc.list(128, 2, vec![F(0.0), F(1.0)]);
     let v = vec![
-        L(false), L(false), N(3), N(1), D(n as i64), D(2), U(1), U(1), D(inner as i64 + 1), D(2),
-        L(false), L(false), L(false), U(1), N(3), P(net), P(um), P(vm), P(us), P(vs),
+        L(false),
+        L(false),
+        N(3),
+        N(1),
+        D(n as i64),
+        D(2),
+        U(1),
+        U(1),
+        D(inner as i64 + 1),
+        D(2),
+        L(false),
+        L(false),
+        L(false),
+        U(1),
+        N(3),
+        P(net),
+        P(um),
+        P(vm),
+        P(us),
+        P(vs),
     ];
     let s = m.doc.add(126, v);
     let front = m.shape(124, vec![P(s), P(0)]);
@@ -647,7 +675,18 @@ fn a_curve_in_a_wavy_surface() {
         let mult = m.doc.list(127, 2, vec![N(2), N(2)]);
         let set = m.doc.list(128, 2, vec![F(0.0), F(1.0)]);
         let v = vec![
-            N(1), D(2), N(2), D(2), U(1), L(false), L(false), L(false), U(1), P(net), P(mult), P(set),
+            N(1),
+            D(2),
+            N(2),
+            D(2),
+            U(1),
+            L(false),
+            L(false),
+            L(false),
+            U(1),
+            P(net),
+            P(mult),
+            P(set),
         ];
         let c = m.doc.add(136, v);
         let c = m.shape(134, vec![P(c), P(0)]);
@@ -716,18 +755,35 @@ fn copies_beyond_the_limit_are_not_dropped_silently() {
 /// for each point nowhere and everywhere, and the search for it does not end. This is the
 /// only file in which the fuzzer found a hang, after some 100,000 others.
 #[test]
-#[ignore = "a file of 2 kB runs for more than 7 minutes, and nobody has waited for the end"]
+#[ignore = "a file of a few kB runs for more than 7 minutes, and nobody has waited for the end"]
 fn a_circle_that_turns_about_its_own_axis() {
     let f = Frame::from_z(vec3(0.3, 0.2, 0.1), vec3(0.1, 0.2, 1.0));
     let side = Frame::from_z(vec3(-8.0, 0.0, 3.0), vec3(1.0, 0.1, 0.3));
-    let b = boolean(&p::cylinder(&f, 3.0, 9.0), &p::cylinder(&side, 1.0, 20.0), Op::Subtract).unwrap();
+    let b =
+        boolean(&p::cylinder(&f, 3.0, 9.0), &p::cylinder(&side, 1.0, 20.0), Op::Subtract).unwrap();
     let mut d = export(&b, &PLAIN, &mut Rng::new(1));
     // The round side becomes the circle at its foot, turned about its own axis.
     let of = |v: heartwood::math::Vec3, k: f64| V([v.x * k, v.y * k, v.z * k]);
-    let c = d.add(31, vec![D(0), P(0), P(0), P(0), P(0), P(0), C(b'-'), of(f.o, 1e-3), of(f.z, 1.0), of(f.x, 1.0), F(3e-3)]);
+    let c = d.add(
+        31,
+        vec![
+            D(0),
+            P(0),
+            P(0),
+            P(0),
+            P(0),
+            P(0),
+            C(b'-'),
+            of(f.o, 1e-3),
+            of(f.z, 1.0),
+            of(f.x, 1.0),
+            F(3e-3),
+        ],
+    );
     let old = d.nodes.iter().find(|n| n.kind == 51 && matches!(n.values[9], F(r) if r == 3e-3));
     let i = old.unwrap().index;
-    let mut v = vec![D(0), P(0), P(0), P(0), P(0), P(0), C(b'+'), P(c), of(f.o, 1e-3), of(f.z, 1.0)];
+    let mut v =
+        vec![D(0), P(0), P(0), P(0), P(0), P(0), C(b'+'), P(c), of(f.o, 1e-3), of(f.z, 1.0)];
     v.extend([NoV, NoV, NoF, NoF, of(f.x, 1.0), F(1.0)]);
     *d.node(i) = common::Node { kind: 68, index: i, count: None, values: v };
     let data = d.text();
@@ -753,5 +809,10 @@ fn an_offset_that_cannot_be_followed_ends_soon() {
     let clock = Instant::now();
     let x = read(&d.binary()).unwrap();
     println!("{:?}", x.warnings);
-    assert!(clock.elapsed().as_secs_f64() < 0.5, "{:?} for {} bytes", clock.elapsed(), d.binary().len());
+    assert!(
+        clock.elapsed().as_secs_f64() < 0.5,
+        "{:?} for {} bytes",
+        clock.elapsed(),
+        d.binary().len()
+    );
 }

@@ -96,8 +96,7 @@ fn mutate(d: &mut Doc, r: &mut Rng) {
             let i = list[below(r, list.len())];
             let P(old) = node.values[i] else { return };
             let kind = kinds.iter().find(|k| k.1 == old).map(|k| k.0);
-            let same: Vec<u32> =
-                kinds.iter().filter(|k| Some(k.0) == kind).map(|k| k.1).collect();
+            let same: Vec<u32> = kinds.iter().filter(|k| Some(k.0) == kind).map(|k| k.1).collect();
             node.values[i] = P(match below(r, 6) {
                 0 => 0,
                 1 => own,
@@ -260,11 +259,15 @@ fn seeds() -> Vec<Doc> {
     let mut r = Rng::new(99);
     let f = Frame::from_z(vec3(0.3, 0.2, 0.1), vec3(0.1, 0.2, 1.0));
     let g = Frame::from_z(vec3(1.0, 0.4, 1.5), vec3(1.0, 0.1, 0.3));
-    let sub = |a: &heartwood::Body, b: &heartwood::Body| heartwood::boolean::subtract(a, b).unwrap();
+    let sub =
+        |a: &heartwood::Body, b: &heartwood::Body| heartwood::boolean::subtract(a, b).unwrap();
     let list = [
         p::block(&f, vec3(4.0, 3.0, 2.0)),
         sub(&p::cylinder(&f, 3.0, 9.0), &p::cylinder(&g.at(vec3(-8.0, 0.0, 3.0)), 1.0, 20.0)),
-        sub(&p::block(&f, vec3(9.0, 9.0, 9.0)), &p::sphere(&f.at(f.to_world(vec3(4.0, 4.0, 4.0))), 2.0)),
+        sub(
+            &p::block(&f, vec3(9.0, 9.0, 9.0)),
+            &p::sphere(&f.at(f.to_world(vec3(4.0, 4.0, 4.0))), 2.0),
+        ),
         sub(&p::sphere(&f, 5.0), &p::cone(&g, 1.0, 3.0, 9.0)),
         sub(&p::torus(&f, 5.0, 2.0), &p::cylinder(&g, 1.0, 9.0)),
         p::cone(&f, 2.0, 0.0, 4.0),
@@ -298,7 +301,7 @@ fn main() {
     let next = AtomicU64::new(0);
     let sum: Mutex<BTreeMap<&str, u64>> = Mutex::default();
     // The slowest, those with most memory for their size, both with their cases.
-    let worst: Mutex<(Vec<(f64, u64)>, Vec<(f64, u64)>)> = Mutex::default();
+    let worst: Mutex<[Vec<(f64, u64)>; 2]> = Mutex::default();
     std::thread::scope(|s| {
         for w in 0..THREADS {
             let (docs, real, next, sum, worst, to) = (&docs, &real, &next, &sum, &worst, &to);
@@ -328,7 +331,7 @@ fn main() {
                     let got = catch_unwind(AssertUnwindSafe(|| heartwood_xt::read(&data)));
                     let took = clock.elapsed().as_secs_f64();
                     let mem = (PEAK.get() - before) as f64;
-                    let mut keep = |what: &str| {
+                    let keep = |what: &str| {
                         let _ = std::fs::write(format!("{to}/{what}-{i}.x_t"), &data);
                     };
                     let what = match &got {
@@ -365,11 +368,10 @@ fn main() {
                         keep("large");
                     }
                     let mut worst = worst.lock().unwrap();
-                    worst.0.push((took, i));
-                    worst.1.push((ratio, i));
-                    if worst.0.len() > 2000 {
-                        for l in [0, 1] {
-                            let l = if l == 0 { &mut worst.0 } else { &mut worst.1 };
+                    worst[0].push((took, i));
+                    worst[1].push((ratio, i));
+                    if worst[0].len() > 2000 {
+                        for l in worst.iter_mut() {
                             l.sort_by(|a, b| b.0.total_cmp(&a.0));
                             l.truncate(5);
                         }
@@ -379,7 +381,7 @@ fn main() {
         }
     });
     println!("{:?}\n{:?}", sum.into_inner().unwrap(), PANICS.lock().unwrap());
-    let (mut a, mut b) = worst.into_inner().unwrap();
+    let [mut a, mut b] = worst.into_inner().unwrap();
     a.sort_by(|a, b| b.0.total_cmp(&a.0));
     b.sort_by(|a, b| b.0.total_cmp(&a.0));
     println!("slowest {:?}\nmemory by size {:?}", &a[..a.len().min(5)], &b[..b.len().min(5)]);

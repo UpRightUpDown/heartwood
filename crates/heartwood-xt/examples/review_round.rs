@@ -29,7 +29,12 @@ fn shape(r: &mut Rng) -> Body {
     match (r.unit() * 6.0) as usize {
         0 => p::block(&f, vec3(u(r, 1.0, 9.0), u(r, 1.0, 9.0), u(r, 1.0, 9.0))),
         1 | 2 => p::cylinder(&f, u(r, 0.5, 4.0), u(r, 1.0, 12.0)),
-        3 => p::cone(&f, u(r, 0.5, 4.0), if r.unit() < 0.3 { 0.0 } else { u(r, 0.2, 5.0) }, u(r, 1.0, 9.0)),
+        3 => p::cone(
+            &f,
+            u(r, 0.5, 4.0),
+            if r.unit() < 0.3 { 0.0 } else { u(r, 0.2, 5.0) },
+            u(r, 1.0, 9.0),
+        ),
         4 => p::sphere(&f, u(r, 0.5, 5.0)),
         _ => {
             let major = u(r, 1.5, 5.0);
@@ -106,7 +111,7 @@ fn one(seed: u64) -> String {
     let doc = export(&b, &style, &mut r);
     let data = if r.unit() < 0.5 { doc.text() } else { doc.binary() };
     if std::env::var("KEEP").is_ok() {
-        std::fs::write(format!("target/round-{seed}.x_t"), &doc.text()).unwrap();
+        std::fs::write(format!("target/round-{seed}.x_t"), doc.text()).unwrap();
     }
     let x = match heartwood_xt::read(&data) {
         Ok(x) => x,
@@ -126,7 +131,10 @@ fn one(seed: u64) -> String {
         }
         x.warnings.iter().for_each(|w| println!("{w}"));
         println!("{:?}", mass(&b));
-        x.assembly.solids.iter().for_each(|s| println!("{:?} {:?}", mass(&s.body), audit_body(&s.body)));
+        x.assembly
+            .solids
+            .iter()
+            .for_each(|s| println!("{:?} {:?}", mass(&s.body), audit_body(&s.body)));
     }
     let warn: Vec<String> = x.warnings.iter().map(|w| general(&w.message)).collect();
     if x.assembly.solids.len() != 1 {
@@ -149,7 +157,10 @@ fn one(seed: u64) -> String {
         return format!("FACES {head}");
     }
     if let Err(e) = audit_body(&s.body) {
-        return format!("AUDIT {}, {head}", general(&format!("{e:?}")).chars().take(20).collect::<String>());
+        return format!(
+            "AUDIT {}, {head}",
+            general(&format!("{e:?}")).chars().take(20).collect::<String>()
+        );
     }
     head
 }

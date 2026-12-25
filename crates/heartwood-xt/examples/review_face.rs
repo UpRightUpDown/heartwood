@@ -4,11 +4,30 @@ fn show(n: Node, depth: usize, most: usize) {
     let v: Vec<String> = n
         .fields()
         .filter(|(k, v)| {
-            !matches!(*k, "node_id" | "attributes" | "owner" | "previous" | "geometric_owner" | "next_on_surface" | "previous_on_surface" | "next_on_curve" | "previous_on_curve" | "next_front" | "previous_front" | "next_at_vx")
-                && !v.iter().all(|x| x.is_nan() || *x == 0.0)
+            !matches!(
+                *k,
+                "node_id"
+                    | "attributes"
+                    | "owner"
+                    | "previous"
+                    | "geometric_owner"
+                    | "next_on_surface"
+                    | "previous_on_surface"
+                    | "next_on_curve"
+                    | "previous_on_curve"
+                    | "next_front"
+                    | "previous_front"
+                    | "next_at_vx"
+            ) && !v.iter().all(|x| x.is_nan() || *x == 0.0)
         })
         .map(|(k, v)| {
-            let v: Vec<String> = v.iter().take(12).map(|x| if k == "sense" { format!("{}", *x as u8 as char) } else { format!("{x}") }).collect();
+            let v: Vec<String> = v
+                .iter()
+                .take(12)
+                .map(
+                    |x| if k == "sense" { format!("{}", *x as u8 as char) } else { format!("{x}") },
+                )
+                .collect();
             format!("{k}={}", v.join(","))
         })
         .collect();
@@ -16,7 +35,20 @@ fn show(n: Node, depth: usize, most: usize) {
     if depth >= most {
         return;
     }
-    for k in ["surface", "curve", "basis_curve", "b_curve", "spine", "chart", "start", "end", "nurbs", "section", "profile", "point"] {
+    for k in [
+        "surface",
+        "curve",
+        "basis_curve",
+        "b_curve",
+        "spine",
+        "chart",
+        "start",
+        "end",
+        "nurbs",
+        "section",
+        "profile",
+        "point",
+    ] {
         for i in n.list(k) {
             if let Some(x) = n.file().get(*i as u32).filter(|_| n.kind() != 12) {
                 show(x, depth + 1, most);
@@ -31,10 +63,16 @@ fn show(n: Node, depth: usize, most: usize) {
             let mut f = first;
             loop {
                 show(f, depth + 2, most);
-                if let Some(e) = f.follow("edge") { show(e, depth + 3, most) }
-                if let Some(e) = f.follow("vertex") { show(e, depth + 3, most) }
+                if let Some(e) = f.follow("edge") {
+                    show(e, depth + 3, most)
+                }
+                if let Some(e) = f.follow("vertex") {
+                    show(e, depth + 3, most)
+                }
                 f = f.follow("forward").unwrap();
-                if f.index() == first.index() { break }
+                if f.index() == first.index() {
+                    break;
+                }
             }
             l = x.follow("next");
         }

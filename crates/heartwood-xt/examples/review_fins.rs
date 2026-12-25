@@ -14,7 +14,9 @@ fn main() {
             for i in 0..2 {
                 let Some(x) = at else { break };
                 let end = |x: heartwood_xt::file::Node| {
-                    x.follow("vertex").and_then(|v| v.follow("point")).and_then(|p| p.vector("pvec"))
+                    x.follow("vertex")
+                        .and_then(|v| v.follow("point"))
+                        .and_then(|p| p.vector("pvec"))
                 };
                 let sense = x.letter("sense") as char;
                 let Some(c) = x.follow("curve") else {
@@ -41,11 +43,14 @@ fn main() {
                     (None, None, ..) => "ring",
                     _ => "closed or unknown",
                 };
-                *n.entry(format!("fin {i} {sense} {} {basis} {cs}: {way}", c.name())).or_default() += 1;
+                *n.entry(format!("fin {i} {sense} {} {basis} {cs}: {way}", c.name()))
+                    .or_default() += 1;
                 at = x.follow("other");
             }
         }
-        for s in f.nodes().filter(|s| (50..=69).contains(&s.kind()) || s.kind() == 124 || s.kind() == 38) {
+        for s in
+            f.nodes().filter(|s| (50..=69).contains(&s.kind()) || s.kind() == 124 || s.kind() == 38)
+        {
             *n.entry(format!("node {}", s.name())).or_default() += 1;
         }
     }

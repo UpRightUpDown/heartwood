@@ -13,8 +13,8 @@ use heartwood::geom::{Curve, Surface};
 use heartwood::mass::face_mass;
 use heartwood::math::{Frame, Point, Vec3};
 use heartwood::topo::{EdgeId, Face, FaceId, Fin, VertId};
-use std::f64::consts::{PI, TAU};
 use std::collections::{BTreeMap, HashMap};
+use std::f64::consts::{PI, TAU};
 
 /// What to leave to chance.
 #[derive(Clone, Copy, Debug)]
@@ -31,8 +31,10 @@ pub struct Style {
     pub tolerant: f64,
 }
 
-pub const PLAIN: Style = Style { senses: false, chart: 0.2, shuffle: false, odd: 0.0, tolerant: 0.0 };
-pub const MIXED: Style = Style { senses: true, chart: 0.35, shuffle: true, odd: 0.0, tolerant: 0.0 };
+pub const PLAIN: Style =
+    Style { senses: false, chart: 0.2, shuffle: false, odd: 0.0, tolerant: 0.0 };
+pub const MIXED: Style =
+    Style { senses: true, chart: 0.35, shuffle: true, odd: 0.0, tolerant: 0.0 };
 pub const ODD: Style = Style { odd: 0.5, ..MIXED };
 pub const TOLERANT: Style = Style { odd: 0.2, tolerant: 0.5, ..MIXED };
 
@@ -230,16 +232,9 @@ pub fn model(b: &Body, st: &Style, r: &mut Rng) -> Model {
     for (id, e) in b.edges() {
         let Some(sides) = around.get(&id.0) else { continue };
         let sides = [surfaces[&sides[0]].0, surfaces[&sides[sides.len() - 1]].0];
-        let mut run = true;
-        let c = if r.unit() < st.odd {
-            (|| odd::curve(&mut x, b, id, sides, st, r))().map(|c| {
-                run = c.1;
-                c.0
-            })
-        } else {
-            None
-        };
-        let c = c.unwrap_or_else(|| curve(&mut x, b, id, sides, st));
+        let other = if r.unit() < st.odd { odd::curve(&mut x, b, id, sides, st, r) } else { None };
+        // `run` says whether the curve runs along the edge.
+        let (c, run) = other.unwrap_or_else(|| (curve(&mut x, b, id, sides, st), true));
         let turned = flip(r);
         if turned {
             x.doc.node(c).values[6] = C(b'-');
@@ -364,11 +359,14 @@ pub fn as_splines(b: &Body, from: f64) -> Body {
     let mut out = Body::new();
     let v: Vec<_> = b.vertices().map(|(id, v)| (id, out.add_vertex(v.p))).collect();
     let v = |x: VertId| v.iter().find(|w| w.0 == x).map_or(VertId::NONE, |w| w.1);
-    let e: Vec<_> = b.edges().map(|(id, e)| (id, out.add_edge(e.geom.clone(), e.v.map(v)))).collect();
+    let e: Vec<_> =
+        b.edges().map(|(id, e)| (id, out.add_edge(e.geom.clone(), e.v.map(v)))).collect();
     let all = (from, from + TAU);
     for (_, f) in b.faces() {
         let s = match &f.surface {
-            Surface::Sphere { f, r } => NurbsSurface::sphere_patch(f, *r, all, (-PI / 2.0, PI / 2.0)),
+            Surface::Sphere { f, r } => {
+                NurbsSurface::sphere_patch(f, *r, all, (-PI / 2.0, PI / 2.0))
+            }
             Surface::Cylinder { f, r } => {
                 let z = f.to_local(bb.center()).z;
                 let d = bb.diagonal();

@@ -35,7 +35,12 @@ fn show(name: &str, n: usize, data: &[u8]) -> f64 {
         Ok(x) => format!("{} solids, {} warnings", x.assembly.solids.len(), x.warnings.len()),
         Err(e) => e.to_string().chars().take(70).collect(),
     };
-    println!("{name:10} {n:7} {:9} kB {:9.1} ms {:6.0} MB  {what}", data.len() / 1024, t * 1e3, peak());
+    println!(
+        "{name:10} {n:7} {:9} kB {:9.1} ms {:6.0} MB  {what}",
+        data.len() / 1024,
+        t * 1e3,
+        peak()
+    );
     t
 }
 
@@ -158,7 +163,8 @@ fn main() {
             for _ in 0..n {
                 let (top, one, two) = (d.later(), d.later(), d.later());
                 for (i, next) in [(one, two), (two, 0)] {
-                    let v = vec![D(0), P(0), U(1), P(inner), P(0), P(top), P(next), P(0), P(0), P(0)];
+                    let v =
+                        vec![D(0), P(0), U(1), P(inner), P(0), P(top), P(next), P(0), P(0), P(0)];
                     d.fill(i, 11, v);
                 }
                 let mut v = vec![D(1)];

@@ -118,7 +118,8 @@ pub fn surface(x: &mut Model, s: &Surface, near: Aabb, r: &mut Rng) -> (u32, boo
 }
 
 fn blend(x: &mut Model, f: &Frame, spine: u32, r: f64, turn: bool) -> u32 {
-    let sides = [f.x, f.y].map(|n| super::surface(x, &Surface::Plane(Frame::from_z(f.o + n * r, n))));
+    let sides =
+        [f.x, f.y].map(|n| super::surface(x, &Surface::Plane(Frame::from_z(f.o + n * r, n))));
     let by = F(if turn { -r } else { r } * 1e-3);
     let mut v = vec![C(b'R'), P(sides[0]), P(sides[1]), P(spine), by.clone(), by, F(1.0), F(1.0)];
     v.extend([P(0), P(0), P(0), P(0)]);
@@ -146,11 +147,9 @@ fn patch(s: &Surface, near: Aabb, r: &mut Rng) -> Option<NurbsSurface> {
         (r.0 - pad, r.1 + pad)
     };
     match s {
-        Surface::Plane(f) => NurbsSurface::plane_patch(
-            f,
-            range(&|p| f.to_local(p).x),
-            range(&|p| f.to_local(p).y),
-        ),
+        Surface::Plane(f) => {
+            NurbsSurface::plane_patch(f, range(&|p| f.to_local(p).x), range(&|p| f.to_local(p).y))
+        }
         Surface::Cylinder { f, r } => {
             NurbsSurface::cylinder_patch(f, *r, round, range(&|p| f.to_local(p).z))
         }
@@ -160,9 +159,7 @@ fn patch(s: &Surface, near: Aabb, r: &mut Rng) -> Option<NurbsSurface> {
             let tip = -r * cos / sin;
             NurbsSurface::cone_patch(f, *r, sin.atan2(*cos), round, (lo.max(tip), hi))
         }
-        Surface::Sphere { f, r } => {
-            NurbsSurface::sphere_patch(f, *r, round, (-PI / 2.0, PI / 2.0))
-        }
+        Surface::Sphere { f, r } => NurbsSurface::sphere_patch(f, *r, round, (-PI / 2.0, PI / 2.0)),
         Surface::Torus { f, major, minor } => {
             NurbsSurface::torus_patch(f, *major, *minor, round, (1.0, 1.0 + TAU))
         }
@@ -268,7 +265,8 @@ fn sampled(doc: &mut Doc, curve: u32, ends: Option<[Vec3; 2]>, n: usize) -> Opti
             Some((0..=n).map(|i| a.lerp(b, i as f64 / n as f64)).collect())
         }
         31 | 32 => {
-            let f = Frame::from_zx(vector(&c.values[7]), vector(&c.values[8]), vector(&c.values[9]));
+            let f =
+                Frame::from_zx(vector(&c.values[7]), vector(&c.values[8]), vector(&c.values[9]));
             let (a, b) = (real(&c.values[10]), real(&c.values[if c.kind == 31 { 10 } else { 11 }]));
             let angle = |p: Vec3| {
                 let q = f.to_local(p);
@@ -372,8 +370,18 @@ fn one_tolerant(doc: &mut Doc, e: u32) -> Option<()> {
         let (deg, count) = (N(c.degree() as i64), D(n as i64));
         let (no, yes) = (L(false), U(1));
         let v = vec![
-            deg, count, N(2), D(k), yes.clone(), no.clone(), no.clone(), no, yes,
-            P(points), P(mult), P(set),
+            deg,
+            count,
+            N(2),
+            D(k),
+            yes.clone(),
+            no.clone(),
+            no.clone(),
+            no,
+            yes,
+            P(points),
+            P(mult),
+            P(set),
         ];
         let c2 = doc.add(136, v);
         let head = || vec![D(0), P(0), P(0), P(0), P(0), P(0), C(b'+')];

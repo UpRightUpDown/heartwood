@@ -9,8 +9,13 @@ fn main() {
         let Ok(f) = File::parse(&data) else { continue };
         for x in f.nodes().filter(|x| matches!(x.kind(), 14 | 16 | 18)) {
             let t = x.real("tolerance").map(|t| t * 1e3);
-            let own = if x.kind() == 16 { if x.pointer("curve") != 0 { "with curve" } else { "without curve" } } else { "" };
-            let t = t.map_or("none".into(), |t| format!("1e{:+} mm", t.abs().max(1e-12).log10().ceil()));
+            let own = if x.kind() == 16 {
+                if x.pointer("curve") != 0 { "with curve" } else { "without curve" }
+            } else {
+                ""
+            };
+            let t = t
+                .map_or("none".into(), |t| format!("1e{:+} mm", t.abs().max(1e-12).log10().ceil()));
             let e = n.entry(format!("{} {own} {t}", x.name())).or_insert((0, path.into()));
             e.0 += 1;
         }
