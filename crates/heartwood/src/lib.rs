@@ -8,6 +8,7 @@ mod bvh;
 mod cells;
 pub mod convert;
 pub mod geom;
+pub mod hole;
 pub mod intersect;
 pub mod mass;
 pub mod math;
