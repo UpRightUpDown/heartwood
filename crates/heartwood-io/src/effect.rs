@@ -221,6 +221,7 @@ pub fn fault(b: &Body, e: &CheckError, tolerance: f64) -> String {
         CheckError::EdgeUses(e, _)
         | CheckError::StrayUse(e)
         | CheckError::VertexOffEdge(e, _)
+        | CheckError::OpenEdge(e, _)
         | CheckError::EdgeOffFace(e, ..) => edge(e),
         CheckError::OpenLoop(f, _) | CheckError::Loops(f) | CheckError::Unbounded(f) => face(f),
         CheckError::LooseVertex(v)

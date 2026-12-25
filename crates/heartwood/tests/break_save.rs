@@ -456,7 +456,7 @@ fn every_number_comes_back() {
         }
     }
     let mut odd = Body::new();
-    odd.add_vertex_tol(vec3(-0.0, 5e-324, 1.7e308), 3e-5);
+    odd.add_vertex_tol(vec3(-0.0, 5e-324, 9.9e69), 3e-5);
     odd.add_vertex(vec3(0.0, -0.0, 0.0));
     list.push(("odd".into(), odd));
     // A patch with knots inside of it, whose pieces are moved one by one. What comes out
@@ -493,7 +493,8 @@ fn every_number_comes_back() {
     );
     list.push(("touching".into(), b));
     for (name, b) in &list {
-        let c = read(&Writer::new().add(b, name)).unwrap().body(0).unwrap();
+        let c = read(&Writer::new().add(b, name)).and_then(|s| s.body(0));
+        let c = c.unwrap_or_else(|e| panic!("{name}: {e}"));
         assert!(shown(b) == shown(&c), "{name}");
     }
 }

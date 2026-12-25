@@ -343,8 +343,7 @@ fn an_arc_of_many_turns_is_refused() {
     assert_eq!(read(&file(&b)).err(), Some(SaveError::Part(first)));
 }
 
-/// The reader takes any arc for an edge without vertices, and `check` finds the one that
-/// is not a whole circle.
+/// `check` finds an edge without vertices that is not a whole circle.
 #[test]
 fn a_rim_that_does_not_close_is_found() {
     for (turn, sound) in [(TAU, true), (0.5 * TAU, false), (TAU - 1e-5, false)] {
@@ -356,7 +355,6 @@ fn a_rim_that_does_not_close_is_found() {
         for up in [true, false] {
             b.add_face(Face::new(Surface::Plane(f), up, [vec![Fin { edge: rim, fwd: up }]]));
         }
-        let b = load(&file(&b));
         assert_eq!(check(&b, 1e-7).is_ok(), sound, "{turn}");
     }
 }

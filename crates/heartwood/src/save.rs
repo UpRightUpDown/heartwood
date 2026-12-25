@@ -57,12 +57,12 @@
 //! - The half angle of a cone lies between nought and a right angle.
 //! - Knots are in order and weights above nought. A free-form surface is in the form
 //!   that the kernel gives it, with its poles, its border and its frame in place.
-//! - The nodes of the curve between two surfaces are in order, and as far apart as
-//!   their parameters say.
+//! - The nodes of the curve between two surfaces are in order, on both surfaces, and as
+//!   far apart as their parameters say.
 //! - The ends of an edge are in order and inside the domain of its curve. Where a curve
-//!   closes, an edge runs around it once at most.
-//! - All that a body refers to is there. Faces and edges name each other, and each
-//!   vertex knows how many edges end there.
+//!   closes, an edge runs around it once at most. An edge without vertices closes.
+//! - All that a body refers to is there, and faces and edges name each other. How many
+//!   edges end at a vertex is counted again, whatever the file says.
 //!
 //! [`check`](crate::topo::check) tells whether the parts fit together: edges end at
 //! their vertices and lie on their faces, loops close, and the loops of a face bound
@@ -76,6 +76,7 @@
 //! groups of 32 free numbers take one byte in the file and 128 bytes in memory.
 
 use crate::geom::nurbs::{Hom, NurbsCurve, NurbsSurface};
+use crate::geom::section::Node;
 use crate::geom::{Curve, Free, SectionCurve, Surface};
 use crate::math::{Frame, Vec3, vec::vec2, vec::vec3};
 use crate::topo::store::{Chunk, Place, Store};
@@ -768,8 +769,16 @@ fn complete(b: &mut Body) -> Option<()> {
             fins += 1;
         }
     }
-    if fins != uses || b.vertices().any(|(id, v)| v.ends != ends[id.0]) {
+    if fins != uses {
         return None;
+    }
+    let wrong: Vec<(VertId, u32)> = b
+        .vertices()
+        .filter(|(id, v)| v.ends != ends[id.0])
+        .map(|(id, _)| (id, ends[id.0]))
+        .collect();
+    for (id, n) in wrong {
+        b.verts.get_mut(id.0)?.ends = n;
     }
     crate::bvh::Index::refresh(b);
     Some(())
@@ -964,6 +973,12 @@ impl Reader<'_> {
             let b = self.homs(s.beziers().len(), rational)?;
             s = s.with_beziers(b)?;
         }
+        // The kernel gives a surface parameters that are lengths, or a turn where it closes.
+        // It walks along them, so a file could make it walk without end.
+        let ((u0, u1), (v0, v1)) = s.domain();
+        if [u0, u1, v0, v1].iter().any(|x| x.abs() > 1e3 * crate::REACH) {
+            return None;
+        }
         let frame = self.frame()?;
         let [u0, u1, v0, v1] = self.nums()?;
         let n = self.count().filter(|&n| n <= 4)?;
@@ -1016,21 +1031,35 @@ impl Reader<'_> {
         let (a, b) = (self.surface()?, self.surface()?);
         let flags = self.byte().filter(|f| f >> 3 == 0)?;
         let n = self.count().filter(|&n| n >= 2)?;
-        let nodes = self.list(n, |r| {
-            Some(crate::geom::section::Node { t: r.num()?, p: r.vec()?, d: r.unit()? })
-        })?;
-        // Parameters are the lengths of the chords. Next to an end where the surfaces
-        // touch they are a little more or less.
-        let apart = |w: &[crate::geom::section::Node]| {
-            let (t, chord) = (w[1].t - w[0].t, w[0].p.dist(w[1].p));
-            t > 0.0 && chord > 0.5 * t && chord < 2.0 * t
-        };
+        let nodes = self.list(n, |r| Some(Node { t: r.num()?, p: r.vec()?, d: r.unit()? }))?;
         let closed = flags & 1 != 0;
         let meets = !closed || n > 2 && nodes[0].p.dist(nodes[n - 1].p) <= crate::TOL;
-        if nodes[0].t != 0.0 || !nodes.windows(2).all(apart) || !meets {
+        if nodes[0].t != 0.0 || !nodes.windows(2).all(|w| w[0].t < w[1].t) || !meets {
             return None;
         }
+        // The guide of the curve. A mesh of a curve that jumps between its nodes takes
+        // minutes, and `check` looks at too few places to see it. How far a node may be off
+        // depends on how large its numbers are.
+        let most = |n: &Node| SLACK * (1.0 + n.p.norm());
         let free = a.free().is_some() || b.free().is_some();
+        let on = |n: &Node| free || a.dist(n.p).abs().max(b.dist(n.p).abs()) <= most(n);
+        // The curve runs along both surfaces, so its direction does not lead away from
+        // them on the way to the next node. Where they touch, the normals say nothing
+        // about it.
+        let along = |n: &Node, step: f64, most: f64| {
+            let (na, nb) = (a.normal(n.p), b.normal(n.p));
+            let off = n.d.dot(na).abs().max(n.d.dot(nb).abs());
+            step * off <= 1e-4 * step + most || na.cross(nb).norm() < 1e-4
+        };
+        let next = |w: &[Node]| {
+            let (chord, step) = (w[1].p - w[0].p, w[1].t - w[0].t);
+            let most = most(&w[0]) + most(&w[1]);
+            (chord.norm() - step).abs() <= 0.01 * step + most
+                && w.iter().all(|n| n.d.dot(chord) > -most && (free || along(n, step, most)))
+        };
+        if !nodes.iter().all(on) || !nodes.windows(2).all(next) {
+            return None;
+        }
         let feet = self.list(if free { n } else { 0 }, |r| {
             let [au, av, bu, bv] = r.nums()?;
             Some([vec2(au, av), vec2(bu, bv)])
@@ -1063,12 +1092,13 @@ impl Reader<'_> {
             _ => 0,
         };
         // The kernel cuts a curve into pieces of a certain size, so a wrong length could
-        // make it ask for any amount of memory.
+        // make it ask for any amount of memory. A curve that is not closed has nothing
+        // beyond its ends.
         let fits = match (curve.period(), &curve) {
             (Some(all), _) => t1 - t0 <= all * (1.0 + SLACK),
             (None, Curve::Section(_) | Curve::Nurbs(_)) => {
                 let (a, b) = curve.domain();
-                let slack = SLACK * (b - a);
+                let slack = 1e-9_f64.min(SLACK * (b - a));
                 t0 >= a - slack && t1 <= b + slack
             }
             // The arms of a hyperbola leave all bounds soon.
@@ -1106,6 +1136,18 @@ impl Reader<'_> {
             })
         };
         let v = [vert()?, vert()?];
+        if v == [VertId::NONE; 2] {
+            // An edge without vertices is a ring, and `check` takes that for granted.
+            let turn = geom.t1 - geom.t0 >= std::f64::consts::TAU * (1.0 - SLACK);
+            let closed = match &geom.curve {
+                Curve::Circle { .. } | Curve::Ellipse { .. } => turn,
+                Curve::Section(c) => c.closed,
+                Curve::Nurbs(c) => c.is_closed(),
+                _ => false,
+            };
+            let (a, b) = (geom.start(), geom.end());
+            (closed && a.dist(b) <= SLACK * (1.0 + a.norm())).then_some(())?;
+        }
         let n = self.count()?;
         let uses = self.list(n, |r| {
             let (face, fwd) = r.refer(kind::FACES)?;
@@ -1171,11 +1213,13 @@ mod tests {
         read(&Writer::new().add(b, "x")).and_then(|s| s.body(0))
     }
 
-    /// A body with nothing but an edge without vertices.
+    /// A body with nothing but an edge.
     fn edge(curve: Curve, t0: f64, t1: f64) -> Body {
         let mut b = Body::new();
         let geom = EdgeGeom { curve, t0, t1, gap: 0.0, bbox: crate::math::Aabb::EMPTY };
-        b.add_edge(Arc::new(geom), [VertId::NONE; 2]);
+        // Whether these are at its ends is for `check` to say.
+        let v = [b.add_vertex(Vec3::ZERO), b.add_vertex(Vec3::ZERO)];
+        b.add_edge(Arc::new(geom), v);
         b
     }
 
@@ -1333,10 +1377,6 @@ mod tests {
     fn bodies_whose_parts_do_not_belong_together_are_refused() {
         let cube = block(&Frame::WORLD, vec3(1.0, 1.0, 1.0));
         assert!(back(&cube).is_ok());
-        // A vertex that counts more edges than end there.
-        let mut b = cube.clone();
-        b.verts.get_mut(3).unwrap().ends = 7;
-        assert_eq!(back(&b).err(), Some(SaveError::Body(0)));
         // A face with one fin twice, and another one never.
         let mut b = cube.clone();
         let (id, f) = b.faces().next().map(|(id, f)| (id, f.clone())).unwrap();
