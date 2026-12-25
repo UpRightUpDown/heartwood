@@ -1,7 +1,7 @@
 use super::basis::{Place, bernstein, weigh};
 use super::curve::{apply, reach};
-use super::knots::{Axis, Lines, transposed};
-use super::project::{Foot, RELATIVE, Search, rounding};
+use super::knots::{Axis, END, Lines, START, transposed};
+use super::project::{Foot, Search, rounding};
 use super::{
     Hom, MAX_DEGREE, MIN_WEIGHT, NurbsCurve, NurbsError, basis, homogeneous, hull_box, project,
     settle_weights, xyz,
@@ -521,9 +521,9 @@ impl NurbsSurface {
     /// point can be closer at most.
     ///
     /// Every patch is either searched or proved to be no closer than the answer.
-    /// The proofs allow for rounding, which is about 1e-14 of the distance to the
-    /// farthest point of the surface. Where a patch has very many points at almost
-    /// the same distance, the search ends with a larger margin.
+    /// The proofs allow for rounding, which is about 1e-14 of the size of the
+    /// surface and of its distance from the origin. Where a patch has very many
+    /// points at almost the same distance, the search ends with a larger margin.
     pub fn closest(&self, p: Point) -> (Vec2, f64) {
         let mut near = (f64::INFINITY, 0);
         for (k, b) in self.boxes.iter().enumerate() {
@@ -566,17 +566,15 @@ impl NurbsSurface {
                 let (u, v) = range(k);
                 search.visit(u, v, &self.beziers[k * size..][..size]);
             }
-            // `F` holds the square of a weight.
-            let least = self.points.iter().fold(f64::INFINITY, |w, h| w.min(h[3]));
-            (search.best, search.short.max(search.floor / (least * least)))
+            (search.best, search.short)
         };
-        // The rounding in the proofs grows with the distance to the farthest point.
-        let far = (self.bounds.min - p).abs().max((self.bounds.max - p).abs()).norm();
-        let error = RELATIVE * (far * far + d2) + 4.0 * noise * far;
-        // The difference of the roots, written so that it keeps its digits.
-        let (gap, d) = ((short + error).min(d2), d2.sqrt());
-        let gap = if gap > 0.0 { gap / (d + (d2 - gap).sqrt()) } else { 0.0 };
-        (Vec2::new(u, v), gap)
+        // `short` is about the squared distance. The difference of the roots is
+        // written so that it keeps its digits.
+        let (short, d) = (short.min(d2), d2.sqrt());
+        let gap = if short > 0.0 { short / (d + (d2 - short).sqrt()) } else { 0.0 };
+        // The distances to the boxes that were passed over are rounded too. No
+        // input is known where this decides, since they are rounded like the rest.
+        (Vec2::new(u, v), gap + noise)
     }
 
     /// Closest point downhill from `hint` with at most four Newton steps. Meant
@@ -640,7 +638,17 @@ impl NurbsSurface {
                     };
                     solve(a, b, c).unwrap_or_else(|| {
                         exact = false;
-                        solve(e, f, g).unwrap_or((alone(gu, a, e), alone(gv, c, g)))
+                        // Where the two derivatives point almost the same way,
+                        // products of them have lost what tells them apart. The
+                        // part of one across the other has not.
+                        let apart = || {
+                            let across = s.dv - s.du * (f / e);
+                            let size = across.norm2();
+                            let dv = -r.dot(across) / size;
+                            (e > 0.0 && size > 1e-24 * g).then_some((-(gu + f * dv) / e, dv))
+                        };
+                        let least = || (alone(gu, a, e), alone(gv, c, g));
+                        solve(e, f, g).or_else(apart).unwrap_or_else(least)
                     })
                 }
             };

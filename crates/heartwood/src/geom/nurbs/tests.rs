@@ -1126,11 +1126,27 @@ fn knots_that_differ_by_rounding_can_hide_a_jump() {
             }
         }
     }
-    // Next to an end such knots are the end, as equal ones are.
-    let near = curve([2e-17, 0.5, 1.0, 1.5], 2.0).unwrap();
-    let same = curve([0.0, 0.5, 1.0, 1.5], 2.0).unwrap();
-    assert!(near.eval(0.0).dist(same.eval(0.0)) < 1e-15);
-    assert!(near.eval(1e-15).dist(near.eval(0.0)) < 1e-12);
+    // Next to an end such knots are the end, as equal ones are. The control points
+    // that this drops have to be at the new end.
+    for first in [0.0, 2e-17] {
+        let knots = |a: f64, b: f64| [vec![a; 4], vec![first, 0.5, 1.0, 1.5], vec![b; 4]].concat();
+        let points: Vec<Point> =
+            (0..8).map(|i| Vec3::new(i as f64, (i % 3) as f64, 0.0)).collect();
+        let got = NurbsCurve::new(3, knots(0.0, 2.0), points.clone(), None).err();
+        assert_eq!(got, Some(NurbsError::Discontinuous { knot: 0.0 }));
+        let mut twice = points.clone();
+        twice[0] = twice[1];
+        let c = NurbsCurve::new(3, knots(0.0, 2.0), twice.clone(), None).unwrap();
+        assert_eq!((c.eval(0.0), c.control_points().len()), (twice[1], 7));
+        // The same at the other end.
+        let mirrored = |k: Vec<f64>| k.iter().rev().map(|k| 2.0 - k).collect::<Vec<_>>();
+        let turned = |p: &[Point]| p.iter().rev().copied().collect::<Vec<_>>();
+        let k = mirrored([vec![0.0; 5], vec![0.5, 1.0, 1.5], vec![2.0; 4]].concat());
+        let got = NurbsCurve::new(3, k.clone(), turned(&points), None).err();
+        assert_eq!(got, Some(NurbsError::Discontinuous { knot: 2.0 }));
+        let c = NurbsCurve::new(3, k, turned(&twice), None).unwrap();
+        assert_eq!((c.eval(2.0), c.control_points().len()), (twice[1], 7));
+    }
 }
 
 #[test]
@@ -1165,6 +1181,35 @@ fn the_closest_point_is_as_close_as_promised() {
             assert!(gap < 1e-13, "{gap:e}");
         }
     }
+}
+
+#[test]
+fn the_margin_of_the_closest_point_is_part_of_the_promise() {
+    // A sphere that is rough by 3e-14, seen from its centre. That is about the
+    // rounding in the search, so it may settle for a place that is not the closest.
+    let mut rng = Rng(0x9E3779B97F4A7C15);
+    let nodes: Vec<f64> = (0..16).map(|i| -sin_cos(PI * (0.5 - i as f64 / 15.0)).0).collect();
+    let mut most = 0.0f64;
+    for _ in 0..12 {
+        let at = |k: usize| {
+            let ((s, c), (t, d)) = (sin_cos(0.3 * nodes[k % 16]), sin_cos(0.3 * nodes[k / 16]));
+            Vec3::new(s * d, t, c * d)
+        };
+        let points: Vec<Point> =
+            (0..256).map(|k| at(k) * (1.0 + rng.range(-1.5e-14, 1.5e-14))).collect();
+        let s = NurbsSurface::interpolate_grid_at(&nodes, &nodes, &points, 15, 15).unwrap();
+        let (uv, gap) = s.closest(Vec3::ZERO);
+        let found = s.eval(uv.x, uv.y).norm();
+        let place = |k: usize| (k % 41) as f64 / 20.0 - 1.0;
+        for k in 0..41 * 41 {
+            let far = s.eval(place(k), place(k / 41)).norm();
+            assert!(found - far <= gap, "{:e} too far, promised {gap:e}", found - far);
+            most = most.max(found - far);
+        }
+        assert!(gap < 1e-13);
+    }
+    // Without the margins the promise would be 9e-16.
+    assert!(most > 1e-15, "{most:e}");
 }
 
 #[test]
