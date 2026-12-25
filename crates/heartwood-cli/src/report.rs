@@ -162,8 +162,14 @@ impl Report {
             bounds: (!body.is_empty()).then_some([b.min, b.max]),
             mass,
             tolerance,
-            fault: topo::check(body, tolerance).err().map(|e| e.to_string()),
+            fault: topo::check(body, tolerance)
+                .err()
+                .map(|e| heartwood_io::effect::fault(body, &e, tolerance)),
         }
+    }
+
+    pub fn is_valid(&self) -> bool {
+        self.fault.is_none()
     }
 
     pub fn text(&self, out: &mut String) {
@@ -214,7 +220,8 @@ impl Report {
             self.places,
             surfaces.join(","),
             self.amount.json(self.density),
-            vector(m.centroid),
+            // A solid without a volume has no centre.
+            if m.volume == 0.0 { "null".into() } else { vector(m.centroid) },
             self.fault.is_none(),
             number(self.tolerance),
             self.fault.as_ref().map_or("null".into(), |f| quoted(f)),
