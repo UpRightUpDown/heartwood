@@ -7,11 +7,42 @@
 use heartwood::audit::Rng;
 use heartwood::math::vec::vec2;
 use heartwood::math::{Frame, Vec2, sin_cos};
-use heartwood::sketch::{Corners, OffsetOptions, Sketch, offset_with};
+use heartwood::sketch::{Combine, Corners, OffsetOptions, Sketch, combine, offset_with};
 use heartwood::sweep::{Profile, Shape};
+use std::alloc::{GlobalAlloc, Layout, System};
 use std::f64::consts::TAU;
 use std::fmt::Write;
+use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 use std::time::Instant;
+
+/// Counts the memory in use and the most that there was.
+struct Counted;
+static NOW: AtomicUsize = AtomicUsize::new(0);
+static MOST: AtomicUsize = AtomicUsize::new(0);
+
+// SAFETY: all calls go to the allocator of the system.
+unsafe impl GlobalAlloc for Counted {
+    unsafe fn alloc(&self, l: Layout) -> *mut u8 {
+        MOST.fetch_max(NOW.fetch_add(l.size(), Relaxed) + l.size(), Relaxed);
+        // SAFETY: as asked of the caller.
+        unsafe { System.alloc(l) }
+    }
+    unsafe fn dealloc(&self, p: *mut u8, l: Layout) {
+        NOW.fetch_sub(l.size(), Relaxed);
+        // SAFETY: as asked of the caller.
+        unsafe { System.dealloc(p, l) }
+    }
+}
+#[global_allocator]
+static COUNTED: Counted = Counted;
+
+/// The most memory that `f` needs, in kilobytes.
+fn memory<T>(f: impl FnOnce() -> T) -> usize {
+    let before = NOW.load(Relaxed);
+    MOST.store(before, Relaxed);
+    drop(f());
+    (MOST.load(Relaxed) - before) / 1024
+}
 
 /// A sketch, and the same as text: `L x y x y`, `A` with a third point in the middle,
 /// `C x y r` and `B` with the four points of a Bézier curve.
@@ -161,6 +192,25 @@ fn profiles() -> Vec<(&'static str, Profile, Vec<f64>)> {
     all
 }
 
+/// Pairs of profiles for booleans.
+fn pairs() -> Vec<(&'static str, Profile, Profile)> {
+    let find = |name: &str| profiles().into_iter().find(|p| p.0 == name).unwrap().1;
+    let shifted = |p: &Profile, by: (f64, f64)| {
+        let mut f = Frame::WORLD;
+        (f.o.x, f.o.y) = by;
+        p.placed(f)
+    };
+    let one = |name: &str, by: (f64, f64)| {
+        let p = find(name);
+        let q = shifted(&p, by);
+        (p, q)
+    };
+    let (a, b) = one("ring-1000", (3.1, 2.3));
+    let (c, d) = one("ring-10000", (3.1, 2.3));
+    let (e, f) = one("gear-120", (3.1, 2.3));
+    vec![("two-rings-1000", a, b), ("two-rings-10000", c, d), ("two-gears-120", e, f)]
+}
+
 fn text(p: &Profile) -> String {
     let mut b = Both::new();
     for (segs, _) in p.wires() {
@@ -218,7 +268,7 @@ fn main() {
         });
         println!("{name}\t{ms:.3}\t{all:.3}\t{}\t{area:.9}", r.len());
     }
-    println!("case\tdistance\tcorners\tms\twires\tarea");
+    println!("case\tdistance\tcorners\tms\twires\tarea\tkB");
     for (name, p, distances) in profiles().into_iter().filter(|x| wanted(x.0)) {
         std::fs::write(format!("{dir}/{name}.profile"), text(&p)).unwrap();
         for d in distances {
@@ -228,8 +278,20 @@ fn main() {
                 let options = OffsetOptions { corners, ..OffsetOptions::default() };
                 let (ms, q) = best(|| offset_with(&p, d, &options).unwrap());
                 let (wires, area) = q.map_or((0, 0.0), |q| (q.wires().count(), q.area()));
-                println!("{name}\t{d}\t{kind}\t{ms:.3}\t{wires}\t{area:.9}");
+                let kb = memory(|| offset_with(&p, d, &options).unwrap());
+                println!("{name}\t{d}\t{kind}\t{ms:.3}\t{wires}\t{area:.9}\t{kb}");
             }
+        }
+    }
+    println!("case\toperation\tms\twires\tarea\tkB");
+    for (name, p, q) in pairs().into_iter().filter(|x| wanted(x.0)) {
+        // The second one is the first one, moved by (3.1, 2.3).
+        std::fs::write(format!("{dir}/{name}.pair"), text(&p)).unwrap();
+        for (kind, how) in [("union", Combine::Union), ("intersection", Combine::Intersect)] {
+            let (ms, r) = best(|| combine(&p, &q, how).unwrap());
+            let (wires, area) = r.map_or((0, 0.0), |r| (r.wires().count(), r.area()));
+            let kb = memory(|| combine(&p, &q, how).unwrap());
+            println!("{name}\t{kind}\t{ms:.3}\t{wires}\t{area:.9}\t{kb}");
         }
     }
 }

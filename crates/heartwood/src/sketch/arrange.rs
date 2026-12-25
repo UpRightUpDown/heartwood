@@ -78,7 +78,7 @@ pub(super) fn arrange(
 ) -> Result<Pieces, SketchError> {
     let sources: Vec<Sources> = (0..roots.len()).map(|i| smallvec![from(i)]).collect();
     let roots_of = |i: usize| (i as u32, 0.0, 1.0);
-    let (mut pieces, mut doubt) = round(roots, &sources, &[], roots_of)?;
+    let (mut pieces, mut doubt, _) = round(roots, &sources, &[], roots_of)?;
     for turn in 0..ROUNDS {
         if turn > 2 {
             stray(&pieces, &doubt, roots)?;
@@ -87,19 +87,82 @@ pub(super) fn arrange(
             merge(&mut pieces.edges);
             return Ok(pieces);
         }
-        let old = std::mem::take(&mut pieces.edges);
-        let mut segs = Vec::with_capacity(old.len());
-        let mut sources = Vec::with_capacity(old.len());
-        let mut cuts = Vec::with_capacity(old.len());
-        for e in old {
-            segs.push(e.seg);
-            sources.push(e.from);
-            cuts.push(e.root);
+        if near_doubt(&mut pieces, &mut doubt)? {
+            continue;
         }
-        (pieces, doubt) = round(&segs, &sources, &doubt, |i| cuts[i])?;
+        let some: Vec<usize> = (0..doubt.len()).collect();
+        let (new, unsure, _) = again(&pieces.edges, &doubt, &some)?;
+        (pieces, doubt) = (new, unsure);
     }
     let first = doubt.iter().position(|&d| d).unwrap_or(0);
     Err(SketchError::Unsettled(pieces.edges[first].from[0].curve))
+}
+
+/// One more round with some of the pieces.
+fn again(
+    edges: &[Edge],
+    doubt: &[bool],
+    some: &[usize],
+) -> Result<(Pieces, Vec<bool>, Vec<u32>), SketchError> {
+    let segs: Vec<Segment> = some.iter().map(|&i| edges[i].seg.clone()).collect();
+    let sources: Vec<Sources> = some.iter().map(|&i| edges[i].from.clone()).collect();
+    let doubt: Vec<bool> = some.iter().map(|&i| doubt[i]).collect();
+    round(&segs, &sources, &doubt, |i| edges[some[i]].root)
+}
+
+/// One more round with only the pieces in doubt and all that come close to them. Says
+/// whether that was enough. If not, nothing has changed, and all have to be looked at.
+///
+/// A round looks for contacts of pieces in doubt only. What it changes are these pieces
+/// and those that they meet, so all others would come out as they are. They notice it only
+/// if two of the nodes that were there before become one.
+fn near_doubt(pieces: &mut Pieces, doubt: &mut Vec<bool>) -> Result<bool, SketchError> {
+    let edges = &pieces.edges;
+    let unsure: Vec<usize> = (0..edges.len()).filter(|&i| doubt[i]).collect();
+    if unsure.len() * 8 > edges.len() || edges.len() < 200 {
+        return Ok(false);
+    }
+    let boxes: Vec<Rect> = unsure.iter().map(|&i| rect(&edges[i].seg).grow(8.0 * TOL)).collect();
+    let tree = Tree::new(&boxes);
+    let close = |i: usize| {
+        let r = rect(&edges[i].seg);
+        let is = std::cell::Cell::new(false);
+        tree.visit(|b| !is.get() && b.overlaps(&r), |_| is.set(true));
+        is.get()
+    };
+    let some: Vec<usize> = (0..edges.len()).filter(|&i| doubt[i] || close(i)).collect();
+    if some.len() * 2 > edges.len() {
+        return Ok(false);
+    }
+    let (new, unsure, ends) = again(edges, doubt, &some)?;
+    // The old number of each new node, or one more than all old ones.
+    let mut old = vec![u32::MAX; new.at.len()];
+    for (k, &i) in some.iter().enumerate() {
+        for side in 0..2 {
+            let (n, v) = (&mut old[ends[2 * k + side] as usize], edges[i].ends[side]);
+            if *n != u32::MAX && *n != v {
+                return Ok(false);
+            }
+            *n = v;
+        }
+    }
+    for (n, &p) in old.iter_mut().zip(&new.at) {
+        if *n == u32::MAX {
+            *n = pieces.at.len() as u32;
+            pieces.at.push(p);
+        }
+    }
+    let mut gone = some.iter().copied().peekable();
+    let mut k = 0;
+    pieces.edges.retain(|_| {
+        k += 1;
+        gone.next_if_eq(&(k - 1)).is_none()
+    });
+    *doubt = vec![false; pieces.edges.len()];
+    let named = |e: Edge| Edge { ends: e.ends.map(|v| old[v as usize]), ..e };
+    pieces.edges.extend(new.edges.into_iter().map(named));
+    doubt.extend(unsure);
+    Ok(true)
 }
 
 /// Refuses pieces in doubt that are far from the segment that they were cut from.
@@ -129,13 +192,14 @@ pub(super) fn rect(s: &Segment) -> Rect {
 }
 
 /// One round. `doubt` tells which segments may have contacts that are not at their
-/// ends, and is empty for all. Says which pieces are in doubt after it.
+/// ends, and is empty for all. Says which pieces are in doubt after it, and the nodes at
+/// both ends of each segment.
 fn round(
     segs: &[Segment],
     from: &[Sources],
     doubt: &[bool],
     root: impl Fn(usize) -> (u32, f64, f64),
-) -> Result<(Pieces, Vec<bool>), SketchError> {
+) -> Result<(Pieces, Vec<bool>, Vec<u32>), SketchError> {
     let curve = |i: u32| from[i as usize][0].curve;
     let mut hits = contacts(segs, doubt)?;
     // How far curves stay together from contacts at their ends.
@@ -277,7 +341,9 @@ fn round(
             last = stop;
         }
     }
-    Ok((Pieces { at: nodes.at, edges }, doubt))
+    let mut of = nodes.of;
+    of.truncate(ends as usize);
+    Ok((Pieces { at: nodes.at, edges }, doubt, of))
 }
 
 /// Whether all of a piece that starts and ends at one node is next to it.

@@ -424,12 +424,30 @@ fn draw(
         sides[i][0].b = x;
         sides[j][0].a = x;
     }
+    // The place where two moved lines meet at a sharp corner. They end there, which is the
+    // same path as the ends of both and two more lines between them.
+    let tip = |i: usize| -> Option<Vec2> {
+        let (s, t, turn) = (&wire[i], &wire[(i + 1) % n], corners[i]);
+        let far = sin_cos(0.5 * turn).1;
+        let sharp = turn * d > 0.0 && limit.min(FARTHEST) * far >= 1.0;
+        (sharp && n > 1 && s.is_line() && t.is_line()).then(|| {
+            let right = |s: &Segment| perp((s.b - s.a) / dist(s.a, s.b)) * -d;
+            s.b + (right(s) + right(t)) * (0.5 / (far * far))
+        })
+    };
+    let tips: Vec<Option<Vec2>> = (0..n).map(tip).collect();
+    for (i, tip) in tips.iter().enumerate() {
+        if let &Some(tip) = tip {
+            sides[i][0].b = tip;
+            sides[(i + 1) % n][0].a = tip;
+        }
+    }
     for i in 0..n {
         // The corner before this segment has the name of the one before it.
         named.resize(out.len(), i.saturating_sub(1) as u32);
         out.append(&mut sides[i]);
         named.resize(out.len(), i as u32);
-        if trimmed(i) {
+        if trimmed(i) || tips[i].is_some() {
             continue;
         }
         let id = SegmentId { segment: wire[i].id.segment | CORNER, ..wire[i].id };

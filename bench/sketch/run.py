@@ -141,6 +141,20 @@ def clip_offset(wires, d, join):
     return ms, len(out), sum(area(np.asarray(p)) for p in out)
 
 
+def clip_boolean(wires, kind):
+    a = [points(w) for w in wires]
+    b = [p + np.array([3.1, 2.3]) for p in a]
+    def make():
+        c = pyclipr.Clipper()
+        c.scaleFactor = 1_000_000
+        c.addPaths(a, pyclipr.Subject)
+        c.addPaths(b, pyclipr.Clip)
+        return c
+    ms, out = best(make, lambda c: c.execute(kind, pyclipr.FillRule.NonZero))
+    area = lambda p: 0.5 * np.sum(p[:, 0] * np.roll(p[:, 1], -1) - p[:, 1] * np.roll(p[:, 0], -1))
+    return ms, len(out), sum(area(np.asarray(p)) for p in out)
+
+
 def apart(name, run):
     """Runs one case in a process of its own, because some of them end in a crash."""
     sys.stdout.flush()
@@ -165,6 +179,9 @@ def main():
         wires = read(os.path.join(folder, f))
         if kind == ".sketch":
             apart(f"{name}\tocct", lambda: occ_regions(wires[0]))
+        elif kind == ".pair" and all(c[0] == "L" for w in wires for c in w):
+            for how, k in (("union", pyclipr.ClipType.Union), ("intersection", pyclipr.ClipType.Intersection)):
+                apart(f"{name}\t{how}\tclipper2", lambda: clip_boolean(wires, k))
         elif kind == ".profile":
             for d in DISTANCES[name]:
                 for corner, how, join in (("round", GeomAbs_Arc, pyclipr.JoinType.Round),
