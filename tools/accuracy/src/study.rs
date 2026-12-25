@@ -276,3 +276,36 @@ pub fn refused() {
         }
     }
 }
+
+/// The curves of a ring and a plane that touches it in one point of its own cut.
+pub fn pinched() {
+    use heartwood::geom::{Curve, Surface};
+    use heartwood::intersect::*;
+    use heartwood::math::Aabb;
+    let s = Surface::Torus { f: Frame::WORLD, major: 10.0, minor: 3.0 };
+    for (d, e) in [(1e-4, 1e-5), (1e-3, 1e-4), (1e-2, 1e-3)] {
+        let p = Surface::Plane(Frame::from_z(vec3(0.0, 0.0, 3.0 - d), vec3(0.0, e, 1.0)));
+        let region = Aabb { min: Vec3::splat(-13.0), max: Vec3::splat(13.0) };
+        let SurfacePair::Meets { curves, singular } = intersect_surfaces(&s, &p, &region, 1e-7)
+        else {
+            continue;
+        };
+        println!("{d:e} deep, tilted by {e:e}: {} curves, crossings {singular:?}", curves.len());
+        for c in &curves {
+            let Curve::Section(x) = &c.curve else { continue };
+            let off = (0..4000)
+                .map(|i| c.curve.eval(c.t0 + (c.t1 - c.t0) * i as f64 / 4000.0))
+                .map(|q| s.dist(q).abs().max(p.dist(q).abs()))
+                .fold(0.0, f64::max);
+            let least =
+                x.nodes.windows(2).map(|w| w[0].p.dist(w[1].p)).fold(f64::INFINITY, f64::min);
+            println!(
+                "  {} nodes, closed {}, at least {least:.1e} apart, {off:.1e} off, ends {:?} {:?}",
+                x.nodes.len(),
+                c.closed,
+                x.nodes[0],
+                x.nodes[x.nodes.len() - 1]
+            );
+        }
+    }
+}

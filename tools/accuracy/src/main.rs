@@ -31,7 +31,7 @@ fn main() {
     search::PARTS.store(parts, std::sync::atomic::Ordering::Relaxed);
     // Panics are counted, not printed.
     std::panic::set_hook(Box::new(|_| {}));
-    let groups: [(&str, fn()); 26] = [
+    let groups: [(&str, fn()); 27] = [
         ("elementary", maths::elementary),
         ("vectors", maths::vectors),
         ("polynomials", maths::polynomials),
@@ -56,6 +56,7 @@ fn main() {
         ("slit", study::slit),
         ("nearly", study::nearly),
         ("refused", study::refused),
+        ("pinched", study::pinched),
         ("touching", study::touching),
         ("parallel", study::parallel),
     ];

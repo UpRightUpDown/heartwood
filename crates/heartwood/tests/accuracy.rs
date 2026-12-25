@@ -2,6 +2,9 @@
 //! with 77 digits. The tool in `tools/accuracy` found the inputs, and research note 18
 //! says how. A test that is ignored names a fault that is still there.
 
+// The reference values keep more digits than fit, so that they can be checked.
+#![allow(clippy::excessive_precision)]
+
 use heartwood::boolean::{Op, boolean};
 use heartwood::geom::{Curve, Surface};
 use heartwood::intersect::surfaces::line_quadric;

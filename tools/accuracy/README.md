@@ -22,7 +22,7 @@ Run `open.py` again after every change of the kernel, and build again.
 | `splines` | curves, surfaces, cones of normals and closest points in `geom/nurbs`, and the bounds in `intersect/free/side.rs` |
 | `solids` | a boolean of two simple bodies, and then the inside tests, rays and closest points of the result |
 | `masses`, `trees`, `meshes`, `sheets` | volumes, box trees, meshes, cuts through free-form surfaces |
-| `slit`, `nearly`, `parallel`, `touching`, `refused` | bodies drawn by hand for which an error matters. They take no further arguments. |
+| `slit`, `nearly`, `parallel`, `touching`, `refused`, `pinched` | bodies drawn by hand for which an error matters. They take no further arguments. |
 
 Four more groups look at one stored input. They take the list of numbers without its brackets as the fourth argument: `debug` (a curve and a surface, then the two numbers of their kinds), `dsect` and `boxed` (two surfaces, then their kinds), `dspl` (a spline, then `curve`, `surface` or `cell`), `dcase` and `wrong` (two solids). With `NO_RINGS=1` in the environment the solids leave out rings. The worst input of each function is in [worst.txt](worst.txt).
 

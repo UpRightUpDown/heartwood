@@ -298,7 +298,11 @@ pub fn quadrics() {
                     for w in want.windows(2) {
                         lost = lost.max(e.dist(&curve_at(&c, &((&w[0] + &w[1]) * 0.5))).abs().f());
                     }
-                    if want.len() == 1 && curve_at(&c, &want[0]).f().abs().max_elem() < limits().2 {
+                    if want.len() == 1
+                    // Where the line only touches there is nothing to lose.
+                    && [-1e-6, 1e-6].map(|k| e.dist(&curve_at(&c, &(&want[0] + q(k * size)))).sign()).iter().product::<i32>() < 0
+                    && curve_at(&c, &want[0]).f().abs().max_elem() < limits().2
+                    {
                         lost = 1.0
                     }
                 }
