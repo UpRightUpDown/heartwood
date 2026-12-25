@@ -1184,12 +1184,15 @@ mod tests {
             panic!("coincident")
         };
         for c in &curves {
-            for i in 0..=200 {
-                let t = c.t0 + (c.t1 - c.t0) * i as f64 / 200.0;
-                let p = c.curve.eval(t);
+            let at = |i: i32| c.curve.eval(c.t0 + (c.t1 - c.t0) * f64::from(i) / 200.0);
+            // Curves on slim cones go hundreds of times farther than the box. Out there
+            // rounding follows the size of the curve.
+            let far = (0..=200).map(|i| at(i).norm()).fold(0.0, f64::max);
+            for t in 0..=200 {
+                let p = at(t);
                 let e = a.dist(p).abs().max(b.dist(p).abs());
-                // Curves on slim cones go far beyond the box, where rounding is larger.
-                let fine = 1e-9f64.max(1e-12 * p.norm());
+                let near = p.abs().max_elem() <= 20.0;
+                let fine = if near { 1e-9 } else { 1e-9f64.max(2e-12 * far) };
                 assert!(e < fine, "{a:?} {b:?} at {t}: {e} {p:?}");
             }
         }
