@@ -415,13 +415,14 @@ impl Web<'_> {
     /// Whether two half edges are one ring that was found twice. Two outlines that touch can
     /// become one, and when an event made two rings of them, both find that one. The band
     /// between them never had a width that it could lose. Rings where a band meets two
-    /// different surfaces are two, however close they are.
-    fn is_one_ring(&self, h: u32, k: u32) -> bool {
+    /// different surfaces are two, however close they are. `beyond` holds the faces on the
+    /// other sides of the rings.
+    fn is_one_ring(&self, h: u32, k: u32, beyond: [u32; 2]) -> bool {
         let born = self.since(h / 2).max(self.since(k / 2));
         let (Some(a), Some(b)) = (self.geom_at(h / 2, born), self.geom_at(k / 2, born)) else {
             return false;
         };
-        let (g, q) = (self.left(h ^ 1), self.left(k ^ 1));
+        let [g, q] = beyond;
         super::heal::close_by(&a, &b) && self.stacked(g, q, &a.bbox, born, crate::TOL).is_some()
     }
 
@@ -541,11 +542,12 @@ impl Web<'_> {
                 && let [Some(a), Some(b)] = [h, k].map(|h| self.seen(h / 2).cloned())
                 && super::heal::close_by(&a, &b)
             {
-                if bands.contains(f) && self.is_one_ring(h, k) {
-                    return Err(DirectError::Torn(self.faces[*f as usize].id));
-                }
+                // The faces beyond the rings are only there after this.
                 self.open_face(*f);
                 let (g, q) = (self.left(h ^ 1), self.left(k ^ 1));
+                if bands.contains(f) && self.is_one_ring(h, k, [g, q]) {
+                    return Err(DirectError::Torn(self.faces[*f as usize].id));
+                }
                 let same = |s: f64, tol: f64| self.stacked(g, q, &a.bbox, s, tol) == Some(true);
                 if g != q && self.surf(*f, s).is_some() && same(lo, NEAR) && !same(s, crate::TOL) {
                     risers.push(*f);
