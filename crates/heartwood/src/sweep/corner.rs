@@ -61,6 +61,11 @@ impl Draw {
         self.pen.map(|p| p.1)
     }
 
+    /// The first mistake in the drawing so far. More can show in [`build`](Draw::build).
+    pub fn mistake(&self) -> Option<ProfileError> {
+        self.error
+    }
+
     /// Adds the arc to `end` with this radius. Two arcs go that way around. The one that
     /// is no more than a half circle is taken, or with `long` the other one.
     pub fn arc_with_radius(

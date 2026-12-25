@@ -48,7 +48,7 @@ pub struct Draw {
     starts: Vec<u32>,
     /// First and current point of the wire that is being drawn.
     pub(super) pen: Option<(Vec2, Vec2)>,
-    error: Option<ProfileError>,
+    pub(super) error: Option<ProfileError>,
 }
 
 impl Draw {
