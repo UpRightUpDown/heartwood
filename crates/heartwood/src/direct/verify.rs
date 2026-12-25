@@ -514,8 +514,7 @@ fn bound_on_ring(s: &Surface, loops: &[Fins]) -> bool {
 /// steps between points on the loop stay too large to tell which way they go.
 fn turns_on_ring(s: &Surface, l: &Fins) -> Option<[i32; 2]> {
     const STEP: f64 = 1.0;
-    let mut n = 16;
-    'finer: while n <= 4096 {
+    'finer: for n in [16, 64, 256, 1024, 4096] {
         let mut sum = [0.0; 2];
         let mut ends: Option<(Vec2, Vec2)> = None;
         for (g, fwd) in l {
@@ -525,7 +524,6 @@ fn turns_on_ring(s: &Surface, l: &Fins) -> Option<[i32; 2]> {
                 let (first, last) = ends.unwrap_or((q, q));
                 let step = [angle_diff(q.x, last.x), angle_diff(q.y, last.y)];
                 if step.iter().any(|x| x.abs() > STEP) {
-                    n *= 4;
                     continue 'finer;
                 }
                 sum = [sum[0] + step[0], sum[1] + step[1]];
