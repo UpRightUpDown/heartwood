@@ -12,7 +12,7 @@ use crate::bvh::{Bvh, Ray};
 use crate::geom::{Curve, Surface};
 use crate::intersect::{SurfacePair, curve_surface};
 use crate::math::poly::Zeros;
-use crate::math::{Aabb, Frame, Point, Vec3, angle_diff, atan2, sin_cos};
+use crate::math::{Aabb, Frame, Point, Vec2, Vec3, angle_diff, atan2, sin_cos};
 use crate::topo::{
     Body, Chart, EdgeGeom, EdgeId, Face, FaceId, Fin, Loc, Loop, LoopChart, work_surface,
 };
@@ -443,6 +443,9 @@ fn in_one_region<'a>(
             l
         })
         .collect();
+    if matches!(s, Surface::Torus { .. }) && !bound_on_ring(s, &loops) {
+        return false;
+    }
     let long = matches!(s, Surface::Cylinder { .. } | Surface::Cone { .. });
     let laid: SmallVec<[(i32, f64); 8]> = if long {
         loops.iter().map(|l| unroll(s, l, 16)).collect()
@@ -493,6 +496,47 @@ fn in_one_region<'a>(
             !rest.contains(p) && *far
         })
     })
+}
+
+/// Whether loops can bound a part of a ring. One that goes once around the ring, or once
+/// around its tube, has the same face on both sides. The loops around a region undo each
+/// other's turns, about the axis and about the tube.
+fn bound_on_ring(s: &Surface, loops: &[Fins]) -> bool {
+    let mut sum = [0; 2];
+    for l in loops {
+        let Some(t) = turns_on_ring(s, l) else { return false };
+        sum = [sum[0] + t[0], sum[1] + t[1]];
+    }
+    sum == [0; 2]
+}
+
+/// How often a loop goes around the axis of a torus and around its tube. `None` when the
+/// steps between points on the loop stay too large to tell which way they go.
+fn turns_on_ring(s: &Surface, l: &Fins) -> Option<[i32; 2]> {
+    const STEP: f64 = 1.0;
+    let mut n = 16;
+    'finer: while n <= 4096 {
+        let mut sum = [0.0; 2];
+        let mut ends: Option<(Vec2, Vec2)> = None;
+        for (g, fwd) in l {
+            for k in 0..=n {
+                let k = if *fwd { k } else { n - k };
+                let q = s.invert(g.curve.eval(g.t0 + (g.t1 - g.t0) * k as f64 / n as f64));
+                let (first, last) = ends.unwrap_or((q, q));
+                let step = [angle_diff(q.x, last.x), angle_diff(q.y, last.y)];
+                if step.iter().any(|x| x.abs() > STEP) {
+                    n *= 4;
+                    continue 'finer;
+                }
+                sum = [sum[0] + step[0], sum[1] + step[1]];
+                ends = Some((first, q));
+            }
+        }
+        let (first, last) = ends?;
+        let back = [angle_diff(first.x, last.x), angle_diff(first.y, last.y)];
+        return Some([0, 1].map(|i| ((sum[i] + back[i]) / TAU).round() as i32));
+    }
+    None
 }
 
 /// How often a loop goes round the axis of a cylinder or a cone, and the area

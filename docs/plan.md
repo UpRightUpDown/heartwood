@@ -54,7 +54,7 @@ The code has to agree with the theory it rests on. Eight areas of theory are rea
 | C, Python, WebAssembly, command line | built, new functions to be added when they are merged |
 | Own file format | built |
 | Fillets with one radius along an edge, and chamfers | built for flat faces, cylinders, cones, spheres and tori. What cannot be built exactly is refused |
-| Shells, offsets, draft, direct edits | built, not in the command line and JavaScript yet |
+| Shells, offsets, draft, direct edits | built, not in the command line and JavaScript yet. Replacing the surface of a face is in Rust only |
 | Splines in profiles, lofts, curved sweeps, helices | in progress |
 | Distance and clash between solids, sections and splits by a plane | built |
 | Distance from an edge to its face in imported parts | in progress |

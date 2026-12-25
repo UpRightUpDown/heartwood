@@ -1,11 +1,12 @@
 //! What a review of the direct edits found. Each test asks for the right answer,
-//! and failed when it was written. The two that are ignored wait for repairs in
-//! other parts of the kernel. The report is in `docs/research/review-direct.md`.
+//! and failed when it was written. The one that is ignored waits for a repair
+//! in another part of the kernel. The report is in `docs/research/review-direct.md`.
 //!
 //! The volumes come from formulas. Where a refusal would do as well, the test
 //! says so.
 
 use heartwood::audit::{Rng, audit_body};
+use heartwood::blend::fillet;
 use heartwood::boolean::{intersect, subtract, union};
 use heartwood::direct::*;
 use heartwood::geom::Surface;
@@ -68,6 +69,126 @@ fn right_or_refused(r: Result<Body, DirectError>, want: f64) {
 }
 
 // Wrong solids without an error.
+
+fn ring(at: [f64; 3], axis: Vec3, major: f64, minor: f64) -> Body {
+    torus(&Frame::from_z(vec3(at[0], at[1], at[2]), axis), major, minor)
+}
+
+/// The face of a body that lies on the only face of another one of this kind.
+fn face_on(b: &Body, on: impl Fn(&Surface) -> bool) -> Option<FaceId> {
+    b.faces().find(|f| on(&f.1.surface)).map(|f| f.0)
+}
+
+fn is_ball(s: &Surface) -> bool {
+    matches!(s, Surface::Sphere { .. })
+}
+
+// The edge between a ring and another surface can split in two while the surface
+// moves. Each half then runs once around the ring or its tube and bounds nothing.
+
+#[test]
+fn a_ball_shrinks_past_a_ring_groove() {
+    let groove = ring([-5.0, 7.5, -1.5], Vec3::Y, 2.5, 2.0);
+    let part = |r: f64| subtract(&ball(0.0, 0.0, 0.0, r), &groove).unwrap();
+    let b = part(10.0);
+    right_or_refused(
+        offset_faces(&b, &[(face_on(&b, is_ball).unwrap(), -0.5)]),
+        volume(&part(9.5)),
+    );
+}
+
+#[test]
+fn a_ball_grows_into_a_ring() {
+    let handle = ring([-8.5, 6.5, 1.0], Vec3::X, 3.5, 3.0);
+    let part = |r: f64| union(&ball(0.0, 0.0, 0.0, r), &handle).unwrap();
+    let b = part(10.0);
+    right_or_refused(
+        offset_faces(&b, &[(face_on(&b, is_ball).unwrap(), 0.5)]),
+        volume(&part(10.5)),
+    );
+}
+
+#[test]
+fn a_flat_side_moves_along_a_ring() {
+    let whole = ring([-7.0, 0.5, 5.5], Vec3::Z, 4.5, 2.0);
+    let part = |x: f64| {
+        let room = block_between(vec3(x, -10.0, -10.0), vec3(10.0, 10.0, 10.0));
+        intersect(&room, &whole).unwrap()
+    };
+    let b = part(-10.0);
+    let side = face_on(&b, |s| s.is_plane() && s.dist(vec3(-10.0, 0.0, 0.0)).abs() < 1e-9);
+    right_or_refused(offset_faces(&b, &[(side.unwrap(), -1.0)]), volume(&part(-9.0)));
+}
+
+#[test]
+fn the_top_of_a_rounded_rod_with_a_flat_goes() {
+    let b = rod(0.0, 0.0, -8.0, 10.0, 16.0);
+    let rim = b.edges().find(|e| (e.1.geom.mid().z - 8.0).abs() < 1e-9).unwrap().0;
+    let b = fillet(&b, &[(rim, 2.75)]).unwrap();
+    let b = subtract(&b, &boxed([5.5, -20.0, -20.0], [20.0, 40.0, 40.0])).unwrap();
+    let top = face_on(&b, |s| s.is_plane() && s.dist(vec3(0.0, 0.0, 8.0)).abs() < 1e-9);
+    if let Ok(c) = delete_faces(&b, &[top.unwrap()]) {
+        check(&c, 1e-6).unwrap();
+        audit_body(&c).unwrap();
+    }
+}
+
+/// A block, rod or ball with a ring added, cut away or kept. One face of it moves, and
+/// the result is compared with the same part built from the moved shape.
+#[test]
+fn parts_with_rings_change_as_if_built_that_way() {
+    let (mut made, mut wrong) = (0, Vec::new());
+    for seed in 0..1500u64 {
+        let mut r = Rng::new(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ 0x7015);
+        let mut below = |n: u64| (r.next_u64() % n) as f64;
+        let kind = below(3) as usize;
+        let shape = |d: f64| match kind {
+            0 => block_between(vec3(-10.0 - d, -10.0, -10.0), vec3(10.0, 10.0, 10.0)),
+            1 => rod(0.0, 0.0, -8.0, 10.0 + d, 16.0),
+            _ => ball(0.0, 0.0, 0.0, 10.0 + d),
+        };
+        let mut at = [0.0; 3];
+        for x in &mut at {
+            *x = 0.5 * below(41) - 10.0;
+        }
+        let axis = [Vec3::X, Vec3::Y, Vec3::Z][below(3) as usize];
+        let minor = 0.5 + 0.5 * below(6);
+        let other = ring(at, axis, minor + 0.5 + 0.5 * below(6), minor);
+        let how = below(3) as usize;
+        let d = [-1.0, -0.5, 0.5, 1.0][below(4) as usize];
+        let build = |d: f64| match how {
+            0 => union(&shape(d), &other),
+            1 => subtract(&shape(d), &other),
+            _ => intersect(&shape(d), &other),
+        };
+        let (Ok(a), Ok(want)) = (build(0.0), build(d)) else { continue };
+        let moves = |s: &Surface| match s {
+            Surface::Plane(_) => kind == 0 && s.dist(vec3(-10.0, 3.0, 4.0)).abs() < 1e-9,
+            Surface::Cylinder { .. } => kind == 1,
+            Surface::Sphere { .. } => kind == 2,
+            _ => false,
+        };
+        let Some(f) = face_on(&a, moves) else { continue };
+        if a.faces().filter(|f| moves(&f.1.surface)).count() != 1 {
+            continue;
+        }
+        let Ok(b) = offset_faces(&a, &[(f, d)]) else { continue };
+        if want.face_count() > a.face_count() {
+            // The moved shape meets the ring in a new place, with a face that the part did
+            // not have. An edit moves the faces that are there, and leaves that place alone.
+            check(&b, 1e-6).unwrap();
+            audit_body(&b).unwrap();
+            continue;
+        }
+        made += 1;
+        let (v, w) = (volume(&b), volume(&want));
+        if (v - w).abs() > 1e-6 * (1.0 + w) {
+            wrong.push(format!("seed {seed}: kind {kind}, how {how}, by {d}: {v}, built {w}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{} of {made} are wrong:\n{}", wrong.len(), wrong.join("\n"));
+    assert!(made > 200, "only {made} edits were made");
+}
 
 #[test]
 fn a_sliver_does_not_become_a_ball() {

@@ -5,7 +5,7 @@
 use heartwood_capi::args::*;
 use heartwood_capi::object::*;
 use heartwood_capi::types::*;
-use heartwood_capi::{body::*, file::*, hole::*, measure::*, sweep::*};
+use heartwood_capi::{body::*, direct::*, file::*, hole::*, measure::*, sweep::*};
 use heartwood_capi::{hw_free, hw_last_error};
 use std::f64::consts::PI;
 use std::ffi::CStr;
@@ -354,4 +354,33 @@ fn the_drawing_of_a_section_is_close_to_the_circle() {
         // A ten-thousandth of the size, and the four digits in the file.
         assert!((middle - 50.0).abs() < 0.0142 + 1e-4, "{middle} between {a:?} and {b:?}");
     }
+}
+
+/// The length of a turned axis is 1 up to rounding, and a turn is no change of size.
+#[test]
+fn faces_can_be_turned_by_any_whole_degree() {
+    let b = block(v(0.0, 0.0, 0.0), 2.0, 3.0, 4.0);
+    let all = [0u32, 1, 2, 3, 4, 5];
+    for (x, y, z) in [(1.0, 1.0, 0.0), (1.0, 0.0, 1.0), (1.0, 1.0, 1.0), (1.0, 2.0, 3.0)] {
+        let n = f64::sqrt(x * x + y * y + z * z);
+        let (x, y, z) = (x / n, y / n, z / n);
+        for degrees in 0..180 {
+            let (s, c) = f64::from(degrees).to_radians().sin_cos();
+            let k = 1.0 - c;
+            let turn = HwTransform {
+                m: [
+                    [c + x * x * k, x * y * k - z * s, x * z * k + y * s, 0.0],
+                    [y * x * k + z * s, c + y * y * k, y * z * k - x * s, 0.0],
+                    [z * x * k - y * s, z * y * k + x * s, c + z * z * k, 0.0],
+                ],
+            };
+            // SAFETY: the array lives until the call is over.
+            let faces = unsafe { List::new(all.as_ptr()) };
+            let turned = made(|out| hw_move_faces(b, faces, all.len(), at(&turn), out))
+                .unwrap_or_else(|e| panic!("{degrees} degrees: {e}"));
+            assert!((volume(turned) - 24.0).abs() < 1e-9);
+            free(turned);
+        }
+    }
+    free(b);
 }

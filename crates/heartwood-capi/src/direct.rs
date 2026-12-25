@@ -93,7 +93,11 @@ pub extern "C" fn hw_move_faces(
 ) -> HwStatus {
     make(out, || {
         let body = body.get("the body")?;
-        let motion = similarity(transform.get("the transform")?.m)?;
+        let mut motion = similarity(transform.get("the transform")?.m)?;
+        // The axes of a turn have a length of 1 up to rounding.
+        if (motion.scale - 1.0).abs() <= 1e-12 {
+            motion.scale = 1.0;
+        }
         if motion.scale != 1.0 {
             return bad(format_args!(
                 "the transform scales by {}, but faces can only be turned and shifted",
