@@ -273,7 +273,6 @@ fn a_plane_needs_a_unit_normal() {
 // The change in math/poly.rs.
 
 #[test]
-#[ignore = "waves up to ten thousand times the allowed error count as rounding"]
 fn waves_larger_than_the_error_are_found() {
     // boolean/arrange.rs passes the tolerance as the error. These waves are 500
     // tolerances high.

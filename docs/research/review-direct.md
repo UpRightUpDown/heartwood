@@ -6,6 +6,8 @@ Review of the branch `direct-preview` at 76863de, December 2026: `crates/heartwo
 cargo test --release -p heartwood --test review_direct -- --ignored
 ```
 
+**What became of it.** The review is about the state at 76863de. Of the 16 findings, 15 are repaired, and their tests run with all the others. Finding 9 is open, because it lies in `intersect/surfaces.rs`. Two repairs differ from what is proposed below. `turning_points_of` is again as it was before the change of finding 16, so charts of faces with a hyperbola edge take long again. `audit` still misses the small lens in the middle of a ring that runs through itself (finding 6), but the direct edits refuse such a ring themselves.
+
 **Grade: 6 of 10.** Flat bodies, and plates with holes, pockets and bosses, are very good: no wrong volume in about 170,000 edits, over sizes from 0.1 mm to 30 m, up to 1 km from the origin, turned and mirrored. The one exception is drafts that lose a face on the way (finding 13). Bodies with ball faces are not ready: about one random part in forty panics or comes back wrong, for example as a ball 240 times as large as the part. The causes are few, and trial repairs of a few lines removed four of them, and all 35 tests of the branch still passed. `check` and `audit` both pass two of the wrong kinds, so the random tests of the branch could not see them.
 
 The three things to do first:

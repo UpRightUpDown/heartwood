@@ -443,16 +443,7 @@ pub fn quadratic(a: f64, b: f64, c: f64) -> SmallVec<[f64; 2]> {
 /// models of degree 8 that are split until they match the function to `err`.
 pub fn turning_points_of(g: &impl Fn(f64) -> f64, t0: f64, t1: f64, err: f64, out: &mut Params) {
     const N: usize = 8;
-    // `last` is the error of the piece that this one is a half of.
-    fn go(
-        g: &impl Fn(f64) -> f64,
-        a: f64,
-        b: f64,
-        err: f64,
-        last: f64,
-        depth: u32,
-        out: &mut Params,
-    ) {
+    fn go(g: &impl Fn(f64) -> f64, a: f64, b: f64, err: f64, depth: u32, out: &mut Params) {
         let xs = nodes(N);
         let mut v = [0.0; N + 1];
         for i in 0..=N {
@@ -472,25 +463,18 @@ pub fn turning_points_of(g: &impl Fn(f64) -> f64, t0: f64, t1: f64, err: f64, ou
             }
             num / den
         };
-        let off = [0.0903, 0.4371, 0.8237]
-            .iter()
-            .fold(0.0, |w: f64, &x| w.max((model(x) - g(a + (b - a) * x)).abs()));
-        // Half the length makes the error of a good fit hundreds of times
-        // smaller. An error that is tiny and stays is rounding in `g`, which no
-        // number of pieces would get rid of.
-        let (lo, hi) = v.iter().fold((v[0], v[0]), |r, &x| (r.0.min(x), r.1.max(x)));
-        let tiny = 1e4 * err + 1e-9 * (hi - lo);
-        let ok = off <= err || (off <= tiny && off > 0.125 * last);
+        let ok =
+            [0.0903, 0.4371, 0.8237].iter().all(|&x| (model(x) - g(a + (b - a) * x)).abs() <= err);
         if !ok && depth < 12 {
             let m = 0.5 * (a + b);
-            go(g, a, m, err, off, depth + 1, out);
+            go(g, a, m, err, depth + 1, out);
             out.push(m);
-            go(g, m, b, err, off, depth + 1, out);
+            go(g, m, b, err, depth + 1, out);
             return;
         }
         turning_points(&v, err, |x| out.push(a + (b - a) * x));
     }
-    go(g, t0, t1, err, f64::INFINITY, 0, out);
+    go(g, t0, t1, err, 0, out);
 }
 
 #[cfg(test)]
@@ -593,23 +577,6 @@ mod tests {
             n[z.len()] += 1;
         }
         assert_eq!(n, [0, 0, 0, 0, 1000, 0, 0, 0, 0]);
-    }
-
-    #[test]
-    fn rounding_is_not_searched() {
-        // A flat hyperbola with its centre far away, against a plane.
-        for err in [1e-13, 0.0] {
-            let calls = std::cell::Cell::new(0);
-            let g = |t: f64| {
-                calls.set(calls.get() + 1);
-                (1e6 + 1500.0 * libm::cosh(t)) - 1e6 - 2500.0
-            };
-            let mut out = Params::new();
-            turning_points_of(&g, -0.5, 1.5, err, &mut out);
-            assert!(calls.get() < 200, "{}", calls.get());
-            assert!(out.iter().any(|t| t.abs() < 1e-3), "{out:?}");
-            assert_eq!(zeros(g, -0.5, 1.5, &out, 1e-7).points().len(), 1);
-        }
     }
 
     #[test]

@@ -400,7 +400,13 @@ impl Web<'_> {
         for _ in 0..32 {
             self.close_faces(w, lo, s, forced)?;
             if w.loose.is_empty() {
-                return Ok(());
+                // The two ends of a round part can meet without any corners.
+                let gone = self.gone;
+                self.part_sheets(w, lo, s)?;
+                if self.gone == gone {
+                    return Ok(());
+                }
+                continue;
             }
             let verts = self.regroup(w, lo);
             self.part_sheets(w, lo, s)?;
@@ -433,6 +439,20 @@ impl Web<'_> {
             if self.stacked(f, g, &link.base.bbox, lo, NEAR) != Some(false) {
                 continue;
             }
+            if self.is_alone(f, g) && self.is_alone(g, f) {
+                // The whole part has no thickness left.
+                for h in self.sides_of(f) {
+                    for v in self.edges[(h / 2) as usize].v {
+                        if v != NONE && self.verts[v as usize].live {
+                            self.end_vert(v);
+                        }
+                    }
+                    self.end_edge(h / 2);
+                }
+                self.end_face(f);
+                self.end_face(g);
+                continue;
+            }
             let id = self.faces[f as usize].id;
             let mut one: Option<(Trial, Wound)> = None;
             for set in [&[f][..], &[g]] {
@@ -458,6 +478,12 @@ impl Web<'_> {
             w.append(more);
         }
         Ok(())
+    }
+
+    /// Whether a face has only `g` on the other side of all its edges.
+    fn is_alone(&self, f: u32, g: u32) -> bool {
+        let few = self.few_sides(f, MANY_SIDES).filter(|_| !self.has_more(f));
+        few.is_some_and(|hs| hs.iter().all(|&h| self.left(h ^ 1) == g))
     }
 
     /// Takes faces away, when the ones around them close the gap. The web stays as

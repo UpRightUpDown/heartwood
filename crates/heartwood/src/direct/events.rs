@@ -637,7 +637,7 @@ impl Web<'_> {
             if self.faces[f as usize].old.loops.iter().map(|l| l.len()).sum::<usize>() > MANY {
                 continue;
             }
-            self.open_face(f);
+            self.look_into(f);
             for h in self.sides_of(f) {
                 let g = self.left(h ^ 1);
                 let link = &self.edges[(h / 2) as usize];

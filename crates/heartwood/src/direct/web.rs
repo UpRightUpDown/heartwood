@@ -356,6 +356,24 @@ impl<'a> Web<'a> {
         self.survey();
     }
 
+    /// Brings a face into the web only to look at its corners. Those that were not
+    /// in it are between faces that all stay, so they stay as well.
+    pub fn look_into(&mut self, f: u32) {
+        self.load_loops(f);
+        let corners = |w: &Self| -> Sides {
+            w.sides_of(f).iter().map(|&h| w.start(h)).filter(|&v| v != NONE).collect()
+        };
+        let known: IdSet =
+            corners(self).into_iter().filter(|&v| self.verts[v as usize].moved).collect();
+        self.open_face(f);
+        for v in corners(self) {
+            if !known.contains(&v) {
+                let k = &mut self.verts[v as usize];
+                k.p = Some(k.from);
+            }
+        }
+    }
+
     /// Brings everything around a vertex into the web. The half edge leaves it.
     pub fn open_corner(&mut self, h: u32) {
         if self.start(h) != NONE && !self.half[h as usize].seen {
