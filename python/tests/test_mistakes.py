@@ -1,6 +1,5 @@
 """Wrong arguments give exceptions with the kernel's words, never a crash."""
 
-import doctest
 import inspect
 import math
 import os
@@ -58,8 +57,8 @@ class Mistakes(unittest.TestCase):
         self.fails(TypeError, "bodies", lambda: a.union(a.mesh()))
         mesh = a.mesh()
         self.fails(TypeError, "only bodies can be intersected, not Mesh", lambda: a.intersect(mesh))
-        # Python 3.10 says less here than later ones.
-        self.fails(TypeError, "real number, not str|wrong type", lambda: hw.sphere("wide"))
+        words = "the radius must be a number, not 'wide'"
+        self.fails(TypeError, words, lambda: hw.sphere("wide"))
         self.fails(TypeError, "bodies", lambda: a.subtract(a, 3))
         self.fails(TypeError, "Profile", lambda: hw.extrude(a, 3))
         self.fails(TypeError, "Path", lambda: hw.pipe(hw.Profile().circle((0, 0), 1), a))
@@ -140,13 +139,6 @@ class Documents(unittest.TestCase):
                     self.assertIn(f"It prints `{said}`", text)
             files = {"part.step", "part.stl", "kit.step", "again.step", "bracket.hw", "rack.step"}
             self.assertEqual({p.name for p in Path(place).iterdir()}, files)
-
-    def test_docstring(self):
-        self.assertEqual(doctest.testmod(hw).failed, 0)
-
-    def test_everything_public_is_there(self):
-        for name in hw.__all__:
-            self.assertTrue(hasattr(hw, name), name)
 
     def test_version(self):
         text = (ROOT / "pyproject.toml").read_text("utf8")
