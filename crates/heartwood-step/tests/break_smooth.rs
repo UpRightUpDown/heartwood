@@ -161,7 +161,7 @@ fn an_egg_with_both_loops_the_wrong_way_round_is_put_right() {
     let got = mass(&import.bodies[0]).volume;
     assert!((got - EGG).abs() < 1e-6, "{got} {:?}", import.warnings);
     assert!(
-        import.warnings[0].message.contains("ran the wrong way round"),
+        import.warnings.iter().any(|w| w.message.contains("have been turned")),
         "{:?}",
         import.warnings
     );

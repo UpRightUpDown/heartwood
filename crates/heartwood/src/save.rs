@@ -908,9 +908,10 @@ impl Reader<'_> {
             3 => Surface::Sphere { f, r: self.size()? },
             4 => {
                 // The major radius is negative for the side of a barrel. The
-                // tube has to reach past the axis then, or no point is left.
+                // tube has to reach past the axis then, or no point is left. With
+                // none at all it is a ball, which has a code of its own.
                 let (major, minor) = (self.num()?, self.size()?);
-                (major > -minor).then_some(())?;
+                (major > -minor && major != 0.0).then_some(())?;
                 Surface::Torus { f, major, minor }
             }
             _ => return None,

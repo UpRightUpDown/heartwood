@@ -8,10 +8,12 @@ use heartwood_step::{
     Assembly, ErrorKind, Part, Place, ReadOptions, Solid, StepError, read_assembly,
 };
 use std::fmt;
-use std::fs::{OpenOptions, TryLockError};
+use std::fs::{File, OpenOptions, TryLockError};
 use std::io::{self, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::thread;
+use std::time::Duration;
 
 /// Why nothing could be read.
 #[derive(Debug)]
@@ -259,10 +261,7 @@ impl Versions {
             return save(&self.path, |out| out.write_all(bytes));
         }
         let mut file = OpenOptions::new().write(true).open(&self.path)?;
-        file.try_lock().map_err(|e| match e {
-            TryLockError::Error(e) => e,
-            TryLockError::WouldBlock => io::Error::other("another program is writing to this file"),
-        })?;
+        lock(&file)?;
         if file.metadata()?.len() != self.len {
             return Err(changed());
         }
@@ -274,4 +273,18 @@ impl Versions {
         }
         done
     }
+}
+
+/// Keeps other programs from writing to a file, and waits up to a second for one that
+/// does. A program that starts another one shares its open files with it for a moment,
+/// so a lock can outlive the file that it was made with.
+fn lock(file: &File) -> io::Result<()> {
+    for _ in 0..100 {
+        match file.try_lock() {
+            Ok(()) => return Ok(()),
+            Err(TryLockError::Error(e)) => return Err(e),
+            Err(TryLockError::WouldBlock) => thread::sleep(Duration::from_millis(10)),
+        }
+    }
+    Err(io::Error::other("another program is writing to this file"))
 }
