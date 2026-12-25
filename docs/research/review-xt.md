@@ -2,7 +2,7 @@
 
 25 December 2026. This is a review of `crates/heartwood-xt` at commit 3e52f69 of `kernel`, with the parts of `heartwood-step` that sew its faces, and of what the command line, C and Python show of it, which all behave alike. Nothing in these crates was changed. The tests are in [`review_xt.rs`](../../crates/heartwood-xt/tests/review_xt.rs). Each finding names its test, which fails today and is ignored. `cargo test --release -p heartwood-xt --test review_xt -- --ignored` runs them.
 
-**In short.** The base is good. The parser took over GGG damaged files without a panic, memory and time of ordinary parts grow in step with the file, and random solids with exact surfaces come back as they were. But the reader is not ready for the files that programs write. A trimmed curve whose basis has a negative sense runs the wrong way round, and a third of the trimmed curves in the public files are like that. The intersection of two balls then comes back as their union, without a warning. The last repair refuses every file with user fields, and the files that Altium writes are refused as well: together 280 of 1,232. Tolerances in the file are never read, which loses sound bodies and lets damaged ones pass. One file of a few kilobytes keeps the reader busy for longer than anyone has waited.
+**In short.** The base is good. 1.2 million damaged files were read without a panic, memory and time of ordinary parts grow in step with the file, and random solids with exact surfaces come back as they were. But the reader is not ready for the files that programs write. A trimmed curve whose basis has a negative sense runs the wrong way round, and a third of the trimmed curves in the public files are like that. The intersection of two balls then comes back as their union, without a warning. The last repair refuses every file with user fields, and the files that Altium writes are refused as well: together 280 of 1,232. Tolerances in the file are never read, which loses sound bodies and lets damaged ones pass. One file of a few kilobytes keeps the reader busy for longer than anyone has waited.
 
 ## What was tried
 
@@ -14,7 +14,8 @@
 | The last two again, with a trial copy of the reader in which findings 1, 6, 7 and 8 are repaired | 4,000 | none wrong in volume, 13 refused, 15 with edges off that are said, and 20 that only the audit doubts, which is its own fault (see the faults of the kernel) |
 | Two branches of a curve that almost meet: equal cylinders, a ring at its saddle, a ball that a can touches | 432 | finding 5 |
 | Public files without copies, from 16 repositories | 1,232 | below |
-| Damaged files, over HHH hours, with overflow checks and with the address sanitizer | GGG | no panic, no overflow, no fault of memory, one hang |
+| Damaged files with overflow checks, 172,000 on the reader and 680,000 on the trial copy | 852,000 | no panic, no overflow, one cause of a hang, which came up six times |
+| Damaged files with the address sanitizer, on the reader | 361,000 | no panic, no fault of memory, the same hang once |
 
 The writer for the random solids is new ([`review_writer`](../../crates/heartwood-xt/tests/review_writer/mod.rs)). It takes any body of the kernel, so the volume to compare with is known. Two facts in it come from counting in the real files, because the reference could not be opened from this machine: a trimmed curve runs with the sense of its basis (5,956 of 5,956 with a negative sense have falling parameters, and all others rising ones), and the curve of a fin runs along the fin (1,604 of 1,604 with a negative sense).
 
@@ -130,7 +131,7 @@ Equal cylinders and touching balls gave no wrong branch. Curves on a very large 
 
 `a_circle_that_turns_about_its_own_axis`
 
-- **Input:** a few kilobytes: a face on a `SPUN_SURF` whose profile is a circle about the axis. The surface is a circle and no surface. The reader was stopped after 7 minutes. It needs 9 MB and one core.
+- **Input:** a few kilobytes: a face on a `SPUN_SURF` whose profile is a circle about the axis. The surface is a circle and no surface. The reader was stopped after 29 minutes and had not ended. It needs 9 MB and one core.
 - **Cause:** `revolved` (`given.rs:39`) refuses a line turned about itself, but not this. Every point has the same distance to all patches, so `closest` can leave out none, and `Sheet::track` (`trail.rs`) asks it again and again while it cuts the face at its creases.
 - **Repair:** refuse a profile on which height and distance from the axis do not change. Count the calls in `track`.
 
@@ -216,6 +217,24 @@ The tests of `review_xt.rs` that pass today cover the mirror, old files and all 
 - **The reference was not opened.** The site that has it is not among those that this machine may reach. Facts of the format were counted in the files instead.
 - **A trial copy of the reader was repaired** in a folder outside the repository, to see whether each cause is the right one and what lies behind it. Nothing of it is on this branch. The other way was to stop at the first failure of each file, which would have hidden findings 2, 5 and 9.
 - **The fuzzer damages nodes, not only bytes.** Seven in ten files came from 40 small models whose pointers, numbers, lists and nesting were changed, and three in ten were damaged copies of 187 real files. The other way was a fuzzer guided by coverage, which needs a build of the compiler that is not on this machine.
+
+- **The fuzzers ran for 4.3 hours of processor time in whole runs**, three at a time, and were stopped before their planned end. Runs that a hang ended are not in the counts. About 900 of the 1.2 million files gave a solid that the audit refuses without any warning of the reader. Some 200 of these were looked at, and all belong to findings 1 to 4, to bodies beyond 10 km, or to damage below 0.001 mm.
+
+## State of this review
+
+**What works and was tested.** Everything above that has a number. The 6 tests of `review_xt.rs` that are not ignored pass, and so do all tests of the builder. Of the ignored ones, those for findings 1, 6, 7 and 8 and for the ball on an ellipse pass on the trial copy, so they test the right thing.
+
+**What is unfinished or untested.**
+
+- The other repairs are proposals. Nobody has tried them.
+- The published reference was not read, so findings 6 and 7 and the two facts about senses rest on the files alone.
+- 7 of the 22 files of version 11004 still do not parse, and nor do 7007 and 9003.
+- Differences of 1e-5 to 1e-4 from OpenCASCADE were looked at for some solids, not for all. The threads of nuts and screws have no exact twin to compare with.
+- Blends without a formula were compared with STEP twins only, not with a volume from a formula, except for the test of the builder.
+- The form of binary files that belongs to one machine, names with special characters in a text, and periodic B-splines were not tested.
+- The fuzzer was not guided by coverage.
+
+**The next step** is to repair finding 1, then 6 and 7, and to turn the styles `ODD` and `TOLERANT` of the writer into a random test. After that the public files should be compared again, because the 268 newly read ones bring faults to light that nobody has seen on the original reader.
 
 ## How to run it
 

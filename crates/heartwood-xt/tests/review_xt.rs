@@ -771,9 +771,9 @@ fn copies_beyond_the_limit_are_not_dropped_silently() {
 
 /// A circle that turns about its own axis sweeps no area. As a surface it has a place
 /// for each point nowhere and everywhere, and the search for it does not end. This is the
-/// only file in which the fuzzer found a hang, after some 100,000 others.
+/// only cause of a hang that the fuzzer found in 1.2 million files.
 #[test]
-#[ignore = "a file of a few kB runs for more than 7 minutes, and nobody has waited for the end"]
+#[ignore = "a file of a few kB runs for more than 29 minutes, and nobody has waited for the end"]
 fn a_circle_that_turns_about_its_own_axis() {
     let f = Frame::from_z(vec3(0.3, 0.2, 0.1), vec3(0.1, 0.2, 1.0));
     let side = Frame::from_z(vec3(-8.0, 0.0, 3.0), vec3(1.0, 0.1, 0.3));
