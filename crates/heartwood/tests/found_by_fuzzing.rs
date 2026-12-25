@@ -170,14 +170,20 @@ fn a_ray_through_the_tip_of_a_cone_comes_out_once() {
     assert_eq!(hits, [true, false]);
 }
 
-/// The hole of a ring is outside. The kernel says so, and the audit does not.
+/// The hole of a ring is outside, and so is a point above the tip of a cone. The kernel says
+/// so, and the audit does not: 1 for the ring and -0.028 for the cone. A point that is 1e-6
+/// beside the axis is fine.
 #[test]
-#[ignore = "solid_angle, audit.rs:153: a point on the axis of a torus that is along no coordinate axis"]
-fn the_middle_of_a_ring_is_outside_for_the_audit() {
+#[ignore = "solid_angle, audit.rs:153: a point on the axis, where the surface has no closest normal"]
+fn points_on_the_axis_are_outside_for_the_audit() {
     let axis = vec3(1.0, 1.0, 1.0);
-    let ring = torus(&Frame::from_z(Vec3::ZERO, axis), 2.0, 1.0);
-    assert_eq!(contains(&ring, axis, 1e-7), Side::Out);
-    assert!(winding(&ring, axis).abs() < 1e-9, "{}", winding(&ring, axis));
+    let f = Frame::from_z(Vec3::ZERO, axis);
+    let above = axis.unit() * 1.05;
+    let found = [(torus(&f, 2.0, 1.0), axis), (cone(&f, 1.0, 0.0, 1.0), above)].map(|(b, p)| {
+        assert_eq!(contains(&b, p, 1e-7), Side::Out);
+        winding(&b, p)
+    });
+    assert!(found.iter().all(|w| w.abs() < 1e-6), "{found:?}");
 }
 
 #[test]
