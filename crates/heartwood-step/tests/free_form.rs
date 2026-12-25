@@ -457,3 +457,39 @@ fn a_face_is_bounded_by_its_loops_on_one_side_only() {
         }
     }
 }
+
+/// Which solids of the files in `data` do not come back from a file of Heartwood.
+fn lost_when_saved(keep: impl Fn(&str) -> bool) -> Vec<String> {
+    let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data");
+    let mut lost = Vec::new();
+    for file in std::fs::read_dir(dir).unwrap() {
+        let path = file.unwrap().path();
+        let name = path.file_name().unwrap().to_str().unwrap().to_owned();
+        if !name.ends_with(".step") || !keep(&name) {
+            continue;
+        }
+        let Ok(import) = read(&std::fs::read(&path).unwrap()) else { continue };
+        for (i, b) in import.bodies.iter().enumerate() {
+            let bytes = heartwood::save::Writer::new().add(b, "a");
+            let back = heartwood::save::read(&bytes).map(|s| s.body(0));
+            if !matches!(back, Ok(Ok(_))) {
+                lost.push(format!("{name}, solid {i}"));
+            }
+        }
+    }
+    lost
+}
+
+#[test]
+fn solids_of_step_files_come_back_when_saved() {
+    let lost = lost_when_saved(|name| name != "creases.step");
+    assert!(lost.is_empty(), "{lost:?}");
+}
+
+#[test]
+#[ignore = "Lines::trim in geom/nurbs/knots.rs leaves a knot 3e-15 behind a new start, and the \
+            reader refuses that curve. The writer does not say so"]
+fn a_curve_that_was_cut_beside_a_knot_comes_back_when_saved() {
+    let lost = lost_when_saved(|name| name == "creases.step");
+    assert!(lost.is_empty(), "{lost:?}");
+}

@@ -152,13 +152,13 @@ const LARGEST: f64 = 1e70;
 /// box around an edge is made from all pieces of its curve, so many edges on one long
 /// curve would take a time that grows with the square of the file. Files of real models
 /// need a few for each byte.
-const PIECES: usize = 1000;
+const PIECES: u64 = 1000;
 
 /// How much memory the patches of free-form surfaces may take: this much in any case,
 /// and this much more for each byte of the file. A control point takes three bytes at
 /// least and has a patch of its own at most, which holds 36 points for the degree 5. Only
 /// large surfaces of a much higher degree would need more.
-const PATCHES: (usize, usize) = (64 << 20, 400);
+const PATCHES: (u64, u64) = (64 << 20, 400);
 
 /// Numbers that are known from the start, because they are everywhere.
 const KNOWN: [f64; 4] = [0.0, 1.0, -1.0, -0.0];
@@ -583,9 +583,10 @@ struct Tables {
     bodies: Vec<Entry>,
     /// How many bodies there are after each part.
     versions: Vec<usize>,
-    /// What counts towards [`PIECES`] and [`PATCHES`].
-    pieces: usize,
-    patches: usize,
+    /// What counts towards [`PIECES`] and [`PATCHES`]. An address has only 32 bits in
+    /// WebAssembly, where the limits of a file of 11 MB are larger than that.
+    pieces: u64,
+    patches: u64,
 }
 
 #[derive(Debug)]
@@ -964,8 +965,8 @@ impl Reader<'_> {
         let points = self.homs(points, rational)?;
         let patches =
             [p + 1, q + 1, size_of::<Hom>()].into_iter().fold(points.len(), usize::saturating_mul);
-        self.t.patches = self.t.patches.saturating_add(patches);
-        if self.t.patches > PATCHES.0 + PATCHES.1 * self.size {
+        self.t.patches = self.t.patches.saturating_add(patches as u64);
+        if self.t.patches > PATCHES.0 + PATCHES.1 * self.size as u64 {
             return None;
         }
         let mut s = NurbsSurface::from_homogeneous(p, q, ku, kv, points).ok()?;
@@ -1087,8 +1088,8 @@ impl Reader<'_> {
             _ => return None,
         };
         self.t.pieces += match &curve {
-            Curve::Section(c) => c.nodes.len(),
-            Curve::Nurbs(c) => c.breaks().len(),
+            Curve::Section(c) => c.nodes.len() as u64,
+            Curve::Nurbs(c) => c.breaks().len() as u64,
             _ => 0,
         };
         // The kernel cuts a curve into pieces of a certain size, so a wrong length could
@@ -1104,7 +1105,7 @@ impl Reader<'_> {
             // The arms of a hyperbola leave all bounds soon.
             _ => [t0, t1].iter().all(|&t| curve.eval(t).abs().max_elem() <= LARGEST),
         };
-        (t0 < t1 && fits && self.t.pieces <= PIECES * self.size)
+        (t0 < t1 && fits && self.t.pieces <= PIECES * self.size as u64)
             .then(|| EdgeGeom::new(curve, t0, t1))
     }
     fn fin(&mut self) -> Option<Fin> {
