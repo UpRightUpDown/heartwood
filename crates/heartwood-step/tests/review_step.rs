@@ -383,6 +383,35 @@ fn a_vertex_beside_its_edges_counts_for_the_tolerance() {
     assert!(import.tolerances[0] >= 0.004 || !import.warnings.is_empty());
 }
 
+/// OpenCASCADE writes such files when it has joined neighbouring faces into one.
+#[test]
+fn two_vertices_for_one_corner_become_one() {
+    for (off, volume_off) in [(0.0, 1e-9), (2e-3, 0.1), (0.5, 0.0)] {
+        let t = text(&cube(10.0, 10.0, 10.0));
+        // The first edge gets a vertex of its own at its start.
+        let edge = numbers(&t, "EDGE_CURVE")[0];
+        let vertex = line(&t, edge).split_once("'',").unwrap().1.split_once(',').unwrap().0;
+        let point = line(&t, vertex[1..].parse().unwrap()).split_once(",#").unwrap().1;
+        let at = line(&t, point.trim_end_matches(')').parse().unwrap()).to_string();
+        let (x, rest) = at.split_once(",(").unwrap().1.split_once(',').unwrap();
+        let moved = format!("CARTESIAN_POINT('',({:?},{rest}", x.parse::<f64>().unwrap() + off);
+        let new = line(&t, edge).replacen(vertex, "#9002", 1);
+        let t = more(&set(&t, edge, &new), &[&moved, "VERTEX_POINT('',#9001)"]);
+        let import = get(&t);
+        if off > 0.1 {
+            assert!(import.bodies.is_empty());
+            let said = import.warnings[0].to_string();
+            assert!(said.contains("do not follow each other"), "{said}");
+            continue;
+        }
+        let [b] = &import.bodies[..] else { panic!("{:?}", import.warnings) };
+        assert_eq!((b.vertex_count(), b.edge_count(), import.warnings.len()), (8, 12, 0));
+        assert!((volume(b) - 1000.0).abs() <= volume_off, "{}", volume(b));
+        check(b, 1.1 * off + 1e-9).unwrap();
+        assert!((import.tolerances[0] - off).abs() < 1e-9, "{:?}", import.tolerances);
+    }
+}
+
 #[test]
 fn a_face_without_an_end_is_no_solid() {
     let t = text(&cylinder(&Frame::WORLD, 5.0, 10.0));

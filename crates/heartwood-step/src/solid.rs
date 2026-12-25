@@ -870,9 +870,19 @@ impl Solid<'_, '_, '_> {
                 continue;
             }
             let fewer = few.len() < many.len();
-            if few.iter().all(|&f| self.is_turned(f, &near[f], fewer)) {
+            let told = |f: usize, by_neighbours| self.is_turned(f, &near[f], by_neighbours);
+            let all = |l: &[usize], by| l.iter().all(|&f| told(f, by) == Some(true));
+            // A face on a ring or a ball says nothing about itself. It is the wrong one
+            // where most faces run the other way, some of them are right by themselves,
+            // and none is wrong. One against one proves nothing: a face whose normal and
+            // loops are both the wrong way round is right by itself as well.
+            let right = || {
+                let mut said = many.iter().filter_map(|&f| told(f, false)).peekable();
+                fewer && said.peek().is_some() && said.all(|turned| !turned)
+            };
+            if all(&few, fewer) || right() && few.iter().all(|&f| told(f, true) != Some(false)) {
                 odd.extend(few);
-            } else if many.iter().all(|&f| self.is_turned(f, &near[f], false)) {
+            } else if all(&many, false) {
                 odd.extend(many);
             } else {
                 return;
@@ -891,13 +901,18 @@ impl Solid<'_, '_, '_> {
         self.notes.push(self.error(e, ErrorKind::Topology, m));
     }
 
-    /// Whether the loops of a face are sure to run the wrong way round. The area
-    /// of most faces shows that. A face that goes on smoothly in a neighbour has
-    /// to lie on the other side of the edge between them.
-    fn is_turned(&self, f: usize, near: &[(usize, u32, bool)], by_neighbours: bool) -> bool {
+    /// Whether the loops of a face run the wrong way round, `None` if nothing says
+    /// so. The area of most faces shows that. A face that goes on smoothly in a
+    /// neighbour has to lie on the other side of the edge between them.
+    fn is_turned(
+        &self,
+        f: usize,
+        near: &[(usize, u32, bool)],
+        by_neighbours: bool,
+    ) -> Option<bool> {
         let face = &self.raw[f];
         if simple(face) {
-            return self.told_area(face).is_some_and(|area| area < 0.0);
+            return self.told_area(face).map(|area| area < 0.0);
         }
         let mut smooth = 0;
         for &(g, edge, odd) in near.iter().filter(|_| by_neighbours) {
@@ -910,11 +925,11 @@ impl Solid<'_, '_, '_> {
             };
             match m.dot(n) {
                 d if d > 0.99 && odd => smooth += 1,
-                d if d < -0.99 => return false,
+                d if d < -0.99 => return Some(false),
                 _ => {}
             }
         }
-        smooth > 0
+        (smooth > 0).then_some(true)
     }
 
     fn backward(&mut self, shell: Range<usize>) -> bool {
@@ -1153,11 +1168,38 @@ impl Solid<'_, '_, '_> {
         }
     }
 
+    /// Makes one vertex of two where a loop runs into the one and out of the other. They
+    /// may be `loose` apart.
+    fn join_corners(&mut self, loose: f64) -> Result<()> {
+        for f in &self.raw {
+            for l in &f.loops {
+                for (i, u) in l.iter().enumerate() {
+                    let next = l[(i + 1) % l.len()];
+                    let a = self.edges[u.edge as usize].v[u.fwd as usize];
+                    let b = self.edges[next.edge as usize].v[!next.fwd as usize];
+                    if a == b || a == NONE || b == NONE {
+                        continue;
+                    }
+                    let gap = self.vertices[a as usize].p.dist(self.vertices[b as usize].p);
+                    if gap.is_nan() || gap > loose {
+                        let m = "the edges of a loop of this face do not follow each other";
+                        return Err(self.at(f.id, m));
+                    }
+                    self.same.push([a, b]);
+                }
+            }
+        }
+        self.join_vertices();
+        Ok(())
+    }
+
     fn finish(&mut self, e: Entity) -> Result<Body> {
         let size = Aabb::from_points(self.vertices.iter().map(|v| v.p)).diagonal();
         self.most = MAX_GAP.max(FAR_EDGE * size);
+        let loose = MAX_GAP.max(FAR_VERTEX * size);
         self.drop_second_turns();
         self.join_vertices();
+        self.join_corners(loose)?;
         self.turn_loops(e);
         for i in 0..self.edges.len() as u32 {
             self.split_corners(i);
@@ -1172,7 +1214,7 @@ impl Solid<'_, '_, '_> {
         self.faces = faces;
         self.pair_uses(e)?;
         let lone = self.join_and_free();
-        self.settle_edges(&lone, MAX_GAP.max(FAR_VERTEX * size))?;
+        self.settle_edges(&lone, loose)?;
         let mut faces = std::mem::take(&mut self.faces);
         faces.iter_mut().for_each(|f| self.cone(f));
         self.faces = faces;
