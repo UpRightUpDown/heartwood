@@ -19,11 +19,23 @@
 //! - [`rolling`] has the maths for a ball between surfaces of any kind. It
 //!   stands alone until faces can carry the surfaces it makes.
 //!
+//! A round meets its faces with equal tangent planes (G1). Its curvature jumps
+//! there, by `1/r` against a flat face. Three rounds of one radius end on a
+//! ball, again with equal tangent planes.
+//!
+//! Rounds of one radius give the same body in any order, one after the other or
+//! all at once: the result is what a ball of that radius leaves. One order can be
+//! refused where another one works, when a round cuts into a narrow wall that a
+//! later one has to cover. With several radii at one vertex the order matters.
+//! There an edge that fills an inner corner goes first, and otherwise the one
+//! with the larger radius.
+//!
 //! A request that has no clear answer is refused with an error that names the
 //! edge. A wrong body is never returned.
 
 mod across;
 mod bend;
+mod bound;
 mod collapse;
 mod corner;
 mod guard;

@@ -222,16 +222,22 @@ fn a_nurbs_copy_rolls_like_the_cylinder() {
     let edge = Curve::Ellipse { f: long, a: radius / up.z, b: radius };
     let both = [on(&exact, false), Side { carrier: Carrier::Nurbs(&copy), behind: false }]
         .map(|side| Rolling { leader: Leader::Curve(&edge), sides: [on(&plane, false), side], r });
-    let [(_, one), (_, two)] = both.map(|ball| rolled(&ball, (0.2, 6.6), 1e-7));
-    assert_eq!(one.stations.len(), two.stations.len());
-    for (s, t) in one.stations.iter().zip(&two.stations) {
-        assert!(s.t == t.t && s.centre.dist(t.centre) < 1e-11);
+    let [_, (trace, canal)] = both.map(|ball| rolled(&ball, (0.2, 6.6), 1e-7));
+    // The copy has more positions, where the contact comes to the next patch.
+    for s in &canal.stations {
+        let t = both[0].station(&trace, s.t).unwrap();
+        assert!(s.centre.dist(t.centre) < 1e-11);
         for k in 0..2 {
             assert!(s.contacts[k].dist(t.contacts[k]) < 1e-11);
             assert!(s.d_contacts[k].dist(t.d_contacts[k]) < 1e-9);
             assert!(s.d_normals[k].dist(t.d_normals[k]) < 1e-9);
         }
     }
+    // At a quarter, half and three quarters of the way around, and at the start.
+    let on_line = |s: &&Station| {
+        (s.uv[1].x / (PI / 2.0)).fract().min(1.0 - (s.uv[1].x / (PI / 2.0)).fract()) < 1e-8
+    };
+    assert_eq!(canal.stations.iter().filter(on_line).count(), 4);
 }
 
 #[test]
@@ -398,6 +404,64 @@ fn a_ball_that_stops() {
         r: 0.5,
     };
     assert_eq!(ball.trace((0.0, 1.0)).unwrap_err(), Stop::Tangent);
+}
+
+/// A floor and a wall that is flat except for one bump at 21.3. The wall has
+/// lines between its patches around the bump and few elsewhere.
+fn wall_with_a_bump(half: f64, height: f64) -> NurbsSurface {
+    let mut knots = vec![0.0, 0.0, 0.0, 0.0, 5.0, 10.0, 15.0];
+    knots.extend((-4..=4).map(|i| 21.3 + half * i as f64 / 4.0));
+    knots.extend([27.0, 33.0, 40.0, 40.0, 40.0, 40.0]);
+    let along: Vec<f64> = knots.windows(5).map(|k| (k[1] + k[2] + k[3]) / 3.0).collect();
+    let row = |z: f64| {
+        let out = |x: f64| if (x - 21.3).abs() < 1e-9 { height } else { 0.0 };
+        along.iter().map(|&x| vec3(x, out(x), z)).collect::<Vec<_>>()
+    };
+    let points = [row(0.0), row(20.0)].concat();
+    NurbsSurface::new(3, 1, knots, vec![0.0, 0.0, 20.0, 20.0], points, None).unwrap()
+}
+
+#[test]
+fn a_bump_between_two_positions_is_seen() {
+    let floor = Surface::Plane(Frame::WORLD);
+    let mut seen = [0; 2];
+    for half in [0.05, 0.1, 0.4, 1.0] {
+        for height in [1e-6, 1e-5, 1e-4, 4e-4, 3e-3, 0.02, 0.2] {
+            let wall = wall_with_a_bump(half, height);
+            let edge = wall.iso_v(0.0);
+            // The normal of the wall points away from the side with the bump.
+            let side = Side { carrier: Carrier::Nurbs(&wall), behind: true };
+            let sides = [on(&floor, false), side];
+            let ball = Rolling { leader: Leader::Nurbs(&edge), sides, r: 5.0 };
+            // The tightest hollow at the foot of the bump.
+            let n = 4000;
+            let y = |k: i32| wall.eval(21.3 + 1.1 * half * k as f64 / n as f64, 5.0).y;
+            let step = 1.1 * half / n as f64;
+            let bend = (-n..=n).map(|k| (y(k - 1) - 2.0 * y(k) + y(k + 1)) / (step * step));
+            let fits = 5.0 * bend.fold(0.0, f64::max) < 1.0;
+            let canal = ball.trace((0.0, 40.0)).and_then(|t| match t.start.or(t.end) {
+                Some(stop) => Err(stop),
+                None => ball.fit(&t, (0.0, 40.0), 1e-7),
+            });
+            seen[fits as usize] += 1;
+            match canal {
+                Ok(c) => {
+                    assert!(fits, "bump of {height} over {half}");
+                    for i in 0..=40_000 {
+                        let (_, (v0, v1)) = c.surface.domain();
+                        let p = c.surface.eval(1.0, v0 + (v1 - v0) * i as f64 / 40_000.0);
+                        let q = wall.eval(p.x, p.z);
+                        assert!((p.y - q.y).abs() <= c.error, "off by {:e}", p.y - q.y);
+                    }
+                }
+                Err(stop) => {
+                    assert!(!fits, "bump of {height} over {half}: {stop:?}");
+                    assert!(matches!(stop, Stop::Fold(1) | Stop::Leader | Stop::Lost), "{stop:?}");
+                }
+            }
+        }
+    }
+    assert!(seen[0] > 5 && seen[1] > 5, "{seen:?}");
 }
 
 #[test]

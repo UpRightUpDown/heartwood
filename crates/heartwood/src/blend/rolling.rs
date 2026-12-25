@@ -11,14 +11,19 @@
 //!
 //! - [`Rolling::trace`] starts in the middle of the leader, grows the ball from
 //!   radius zero and rolls it to both ends. Growing it picks the solution that
-//!   belongs to the edge when a larger ball would fit in several places.
+//!   belongs to the edge when a larger ball would fit in several places. No step
+//!   leads from one patch of a NURBS face to the next, so a bump with patches of
+//!   its own is always seen.
 //! - [`Rolling::fit`] turns the trace into a NURBS surface. Across the blend
 //!   every section at a knot is an exact arc. Along it the surface is a cubic
-//!   through exact positions and derivatives, split until the measured error
-//!   is within the tolerance.
+//!   through exact positions and derivatives, split until a bound for the error
+//!   is within the tolerance. The bound holds on whole pieces, and so does the
+//!   proof that no face folds under the ball and that the blend does not run
+//!   into itself.
 //!
 //! Where the ball cannot go on, the trace ends with a [`Stop`] that says why.
 
+use super::bound::periods;
 use crate::geom::nurbs::{NurbsCurve, NurbsSurface};
 use crate::geom::{Curve, Surface};
 use crate::math::{Point, Vec2, Vec3};
@@ -81,7 +86,9 @@ pub enum Stop {
     Overlap,
     /// The contact has left the surface with this index.
     Left(usize),
-    /// No position was found, for none of the reasons above.
+    /// No position was found close to the last one, for none of the reasons above.
+    /// The surface can bend so suddenly that the last good position does not show
+    /// it.
     Lost,
     /// The trace needs too many steps, or the fit too many pieces for the
     /// tolerance.
@@ -104,7 +111,8 @@ pub struct Station {
     pub d_normals: [Vec3; 2],
 }
 
-/// The positions of a ball that has rolled along the leader.
+/// The positions of a ball that has rolled along the leader. The ball fits at each
+/// of them. Whether it fits in between is for [`Rolling::fit`] to find out.
 #[derive(Clone, Debug)]
 pub struct Trace {
     /// In the order of the leader's parameter.
@@ -126,10 +134,12 @@ pub struct Trace {
 #[derive(Clone, Debug)]
 pub struct Canal {
     pub surface: NurbsSurface,
-    /// Largest distance between the surface and the ball's envelope. It is
-    /// measured at three points inside every piece and carried over to the rest
-    /// of the piece by the shape of the error of a cubic, so it is a close
-    /// estimate and not a proof.
+    /// No point of the surface is farther than this from the pipe that the ball
+    /// sweeps, and no point of the two rims is farther than this from its face.
+    ///
+    /// This is a bound for every point and not only for some samples. It comes
+    /// from the coefficients of polynomials, with their rounding. Only terms of
+    /// the size `error² / r` are left out.
     pub error: f64,
     /// The exact positions at the knots.
     pub stations: Vec<Station>,
@@ -173,6 +183,96 @@ impl Foot {
         let dn = self.e[0] * -(k11 * qx + k12 * qy) - self.e[1] * (k12 * qx + k22 * qy);
         (dq, dn)
     }
+}
+
+/// The lines between the patches of the two faces. An analytic face has none.
+struct Seams {
+    /// The parameters of the lines, for each face in both directions.
+    at: [[Vec<f64>; 2]; 2],
+    periods: [Vec2; 2],
+}
+
+impl Seams {
+    /// The first line that contacts cross on the way from `a` to `b`. Lines right
+    /// at one of the two do not count.
+    fn first(&self, a: [Vec2; 2], b: [Vec2; 2]) -> Option<Seam> {
+        let mut first: Option<(f64, Seam)> = None;
+        for (side, dir) in [(0, 0), (0, 1), (1, 0), (1, 1)] {
+            let lines = &self.at[side][dir];
+            let [Some(lo), Some(hi)] = [lines.first(), lines.last()] else { continue };
+            let slack = 1e-9 * (hi - lo);
+            let period = part(self.periods[side], dir);
+            let from = part(a[side], dir);
+            let to = unwrap(part(b[side], dir), from, period);
+            let (low, high) = (from.min(to) + slack, from.max(to) - slack);
+            for shift in [-period, 0.0, period] {
+                for at in lines.iter().map(|x| x + shift).filter(|x| *x > low && *x < high) {
+                    let way = (at - from) / (to - from);
+                    if first.is_none_or(|f| way < f.0) {
+                        first = Some((way, Seam { side, dir, at, from, period, slack }));
+                    }
+                }
+            }
+        }
+        first.map(|f| f.1)
+    }
+}
+
+/// One of the lines, for a contact that starts at `from` and crosses it.
+#[derive(Clone, Copy, Debug)]
+struct Seam {
+    side: usize,
+    dir: usize,
+    at: f64,
+    from: f64,
+    period: f64,
+    slack: f64,
+}
+
+impl Seam {
+    /// How far a contact is past the line, negative before it.
+    fn past(&self, uv: [Vec2; 2]) -> f64 {
+        let x = unwrap(part(uv[self.side], self.dir), self.from, self.period);
+        if self.at > self.from { x - self.at } else { self.at - x }
+    }
+
+    /// Finds the position on the line between one before it and one after it.
+    fn reach<T>(
+        &self,
+        before: (f64, [Vec2; 2]),
+        after: (f64, [Vec2; 2]),
+        uv: impl Fn(&T) -> [Vec2; 2],
+        at: impl Fn(f64) -> Result<T, Stop>,
+    ) -> Result<(f64, T), Stop> {
+        let (mut a, mut b) = ((before.0, self.past(before.1)), (after.0, self.past(after.1)));
+        // Regula falsi. An end that stays twice loses half of its weight, or the
+        // other one would only creep.
+        for _ in 0..60 {
+            let x = (a.0 * b.1 - b.0 * a.1) / (b.1 - a.1);
+            let found = at(x)?;
+            let past = self.past(uv(&found));
+            if past.abs() <= 0.5 * self.slack {
+                return Ok((x, found));
+            }
+            if past < 0.0 {
+                b.1 *= if a.0 == before.0 { 1.0 } else { 0.5 };
+                a = (x, past);
+            } else {
+                a.1 *= if b.0 == after.0 { 1.0 } else { 0.5 };
+                b = (x, past);
+            }
+        }
+        Err(Stop::Lost)
+    }
+}
+
+fn part(uv: Vec2, dir: usize) -> f64 {
+    if dir == 0 { uv.x } else { uv.y }
+}
+
+/// The value closest to `near` that differs from `x` by whole periods.
+fn unwrap(x: f64, near: f64, period: f64) -> f64 {
+    if period > 0.0 { x - period * ((x - near) / period).round() } else { x }
 }
 
 impl Side<'_> {
@@ -345,7 +445,7 @@ impl Station {
     /// The control points of the exact arc from the first contact to the second,
     /// in homogeneous coordinates measured from `o`, with their derivatives by
     /// the length of the path.
-    fn arc(&self, r: f64, halves: bool, o: Point) -> Vec<Row> {
+    pub(super) fn arc(&self, r: f64, halves: bool, o: Point) -> Vec<Row> {
         let speed = self.d_centre.norm();
         let way = self.d_centre / speed;
         let end = |k: usize| (-self.normals[k], self.d_normals[k] / -speed);
@@ -380,11 +480,11 @@ impl Station {
 
 /// A homogeneous control point of a section and its derivative.
 #[derive(Clone, Copy, Debug)]
-struct Row {
-    p: Vec3,
-    w: f64,
-    dp: Vec3,
-    dw: f64,
+pub(super) struct Row {
+    pub p: Vec3,
+    pub w: f64,
+    pub dp: Vec3,
+    pub dw: f64,
 }
 
 /// The cubic with the given ends and derivatives, at the part `x` of a span of
@@ -466,6 +566,8 @@ impl Rolling<'_> {
         mut keep: impl FnMut(&Ball) -> Result<(), Stop>,
     ) -> Result<(), Stop> {
         let (dt, dr) = (to.0 - from.t, to.1 - from.r);
+        let seams = self.seams();
+        let feet = |b: &Ball| b.feet.map(|f| f.uv);
         let mut ball = from;
         let mut s = 0.0;
         let mut h = longest;
@@ -479,13 +581,22 @@ impl Rolling<'_> {
             let dm = ball.drift(dt, dr).ok_or(Stop::Leader)?;
             let dq = [0, 1].map(|k| ball.feet[k].rates(ball.r, dm).0);
             let ahead = ball.feet[0].n.cross(ball.feet[1].n).dot(ball.lead.1);
-            loop {
-                let next = if s + h > 1.0 - 1e-9 { 1.0 } else { s + h };
-                let step = next - s;
+            let at = |next: f64| {
                 let (t, r) =
                     if next == 1.0 { to } else { (from.t + dt * next, from.r + dr * next) };
+                self.settle(t, r, ball.m + dm * (next - s), feet(&ball).map(Some))
+            };
+            loop {
+                let mut next = if s + h > 1.0 - 1e-9 { 1.0 } else { s + h };
+                // A step ends where a contact comes to the next patch.
+                let tried = at(next).and_then(|mut b| {
+                    while let Some(seam) = seams.first(feet(&ball), feet(&b)) {
+                        (next, b) = seam.reach((s, feet(&ball)), (next, feet(&b)), feet, at)?;
+                    }
+                    Ok(b)
+                });
+                let step = next - s;
                 let guess = ball.m + dm * step;
-                let tried = self.settle(t, r, guess, ball.feet.map(|f| Some(f.uv)));
                 let tried = tried.and_then(|b| b.check().map(|_| b)).and_then(|b| {
                     let slack = 1e-12 * (self.r + b.m.abs().max_elem());
                     let near = b.m.dist(guess) <= 0.1 * dm.norm() * step + slack;
@@ -590,7 +701,28 @@ impl Rolling<'_> {
         ball.station()
     }
 
+    fn seams(&self) -> Seams {
+        let nurbs = self.sides.map(|s| match s.carrier {
+            Carrier::Analytic(_) => None,
+            Carrier::Nurbs(s) => Some(s),
+        });
+        let at = nurbs.map(|s| {
+            let Some(s) = s else { return Default::default() };
+            let ((u, v), (ku, kv)) = (s.domain(), s.knots());
+            [(u, ku), (v, kv)].map(|((lo, hi), knots)| {
+                let mut lines: Vec<f64> =
+                    knots.iter().copied().filter(|k| (lo..=hi).contains(k)).collect();
+                lines.dedup();
+                lines
+            })
+        });
+        Seams { at, periods: nurbs.map(|s| s.map_or(Vec2::new(0.0, 0.0), periods)) }
+    }
+
     /// Fits a surface to the part of the trace over `range`, within `tol`.
+    ///
+    /// An error says why the ball does not fit somewhere in the range, also when
+    /// that is between two positions of the trace.
     pub fn fit(&self, trace: &Trace, range: (f64, f64), tol: f64) -> Result<Canal, Stop> {
         let at = |t: f64| self.station(trace, t);
         let whole = trace.closed
@@ -600,93 +732,58 @@ impl Rolling<'_> {
             (Some(a), Some(b)) if whole => (*a, *b),
             _ => (at(range.0)?, at(range.1)?),
         };
-        let inside = |s: &&Station| s.t > range.0 && s.t < range.1;
+        let between: Vec<&Station> =
+            trace.stations.iter().filter(|s| s.t > range.0 && s.t < range.1).collect();
         // Past 120 degrees the middle weight of a single arc becomes small and
         // the surface uneven.
         let wide = |s: &Station| s.normals[0].dot(s.normals[1]) < -0.5;
-        let halves = wide(&first) || wide(&last) || trace.stations.iter().filter(inside).any(wide);
+        let halves = wide(&first) || wide(&last) || between.iter().any(|s| wide(s));
 
-        // The ends of the pieces still to do, the next one last, and the exact
-        // position in the middle where it is known. A piece starts with no more
-        // than a few steps of the trace, which cannot hide a wave.
-        let mut todo = vec![(last, None)];
-        let between: Vec<_> = trace.stations.iter().filter(inside).map(|s| (*s, None)).collect();
-        todo.extend(between.iter().skip(4).step_by(4).rev());
+        // The ends of the pieces still to do, the next one last. The first ones
+        // are a few steps of the trace long, but none goes over a line between
+        // two patches. The trace has a position on every such line.
+        let seams = self.seams();
+        let mut todo = Vec::new();
+        let mut steps = 0;
+        for (i, s) in between.iter().enumerate() {
+            let before = i.checked_sub(1).map_or(&first, |i| between[i]);
+            let after = between.get(i + 1).map_or(&last, |s| s);
+            steps += 1;
+            if steps == 4 || seams.first(before.uv, after.uv).is_some() {
+                todo.push(**s);
+                steps = 0;
+            }
+        }
+        todo.push(last);
+        todo.reverse();
         let (mut done, mut params) = (vec![first], vec![0.0]);
         let mut error = 0.0f64;
         let least = 1e-6 * (range.1 - range.0);
-        while let Some((b, known)) = todo.pop() {
+        while let Some(b) = todo.pop() {
             let a = done[done.len() - 1];
-            let h = b.t - a.t;
-            if h < least || done.len() + todo.len() > MOST_SPANS {
-                return Err(Stop::Limit);
+            if let Some(seam) = seams.first(a.uv, b.uv) {
+                let on = seam.reach((a.t, a.uv), (b.t, b.uv), |s: &Station| s.uv, at)?.1;
+                todo.extend([b, on]);
+                continue;
             }
-            let middle = known.map_or_else(|| at(a.t + 0.5 * h), Ok)?;
-            let (early, late) = (at(a.t + 0.25 * h)?, at(a.t + 0.75 * h)?);
-            let (off, length) = self.error([&a, &early, &middle, &late, &b], halves);
-            // A NaN has to count as too large.
-            if off <= tol {
-                error = error.max(off);
-                params.push(params[params.len() - 1] + length);
-                done.push(b);
-            } else {
-                todo.extend([(b, Some(late)), (middle, Some(early))]);
+            // An arc is longer than its chord by a part that depends on the turn.
+            let turn = a.d_centre.unit().dist2(b.d_centre.unit());
+            let length = a.centre.dist(b.centre) * (1.0 + turn / 24.0);
+            let off = self.bound([&a, &b], length, halves);
+            match off {
+                Ok(off) if off <= tol => {
+                    error = error.max(off);
+                    params.push(params[params.len() - 1] + length);
+                    done.push(b);
+                }
+                _ if b.t - a.t < least || done.len() + todo.len() > MOST_SPANS => {
+                    return Err(off.err().unwrap_or(Stop::Limit));
+                }
+                _ => todo.extend([b, at(0.5 * (a.t + b.t))?]),
             }
         }
         let surface = self.surface(&done, &params, halves).ok_or(Stop::Lost)?;
         Ok(Canal { surface, error, stations: done, params })
-    }
-
-    /// Largest distance between the exact surface and the cubic piece through
-    /// the first and the last of some exact positions, and the length of the
-    /// piece.
-    ///
-    /// Each position is compared with the section of the piece that lies in the
-    /// same plane. At one value of `u`, both are weighted means of their rows
-    /// with the same positive factors. If the rows differ by `dp` in space and
-    /// by `dw` in weight, the points differ by no more than `(dp + D dw) / w`,
-    /// with `D` the distance of the point from the origin of the coordinates.
-    fn error(&self, all: [&Station; 5], halves: bool) -> (f64, f64) {
-        let [a, .., b] = all;
-        let way = |s: &Station| s.d_centre.unit();
-        // An arc is longer than its chord by a part that depends on the turn.
-        let length = |s: &Station, t: &Station| {
-            s.centre.dist(t.centre) * (1.0 + way(s).dist2(way(t)) / 24.0)
-        };
-        let h: f64 = all.windows(2).map(|w| length(w[0], w[1])).sum();
-        let o = all[2].centre;
-        let centre = |s: &Station| Row { p: s.centre - o, w: 1.0, dp: way(s), dw: 0.0 };
-        let (start, end) = (centre(a), centre(b));
-        let (from, to) = (a.arc(self.r, halves, o), b.arc(self.r, halves, o));
-        let mut reach = 0.0f64;
-        let (mut dp, mut dw, mut least) = (0.0f64, 0.0f64, 1.0f64);
-        for s in all {
-            reach = reach.max(s.centre.dist(o));
-        }
-        for s in &all[1..4] {
-            let mut x = length(a, s) / h;
-            for _ in 0..6 {
-                x += (s.centre - o - hermite(&start, &end, h, x).0).dot(way(s)) / h;
-            }
-            if !(0.05..=0.95).contains(&x) {
-                return (f64::INFINITY, h);
-            }
-            // The error of the cubic is `x² (1 - x)²` times a smooth function.
-            // Dividing by the first factor finds the second, and 1/16 is the
-            // largest value of the first.
-            let y = 1.0 - x;
-            let most = 1.0 / (16.0 * x * x * y * y);
-            for (i, exact) in s.arc(self.r, halves, o).iter().enumerate() {
-                let (p, w) = hermite(&from[i], &to[i], h, x);
-                dp = dp.max(p.dist(exact.p) * most);
-                dw = dw.max((w - exact.w).abs() * most);
-                least = least.min(w).min(from[i].w).min(to[i].w);
-            }
-        }
-        if least <= 0.0 {
-            return (f64::INFINITY, h);
-        }
-        ((dp + (reach + self.r) * dw) / (least - dw).max(0.1 * least), h)
     }
 
     /// The surface of cubic pieces between the stations. Every inner knot is
