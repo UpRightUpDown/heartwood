@@ -335,6 +335,7 @@ const CASES: &str = "
 1 | cone 1 0 -1 0 0 -1 1 0 3 | prism 1 0 0 1 0 0 0 0 -4 0 2
 0 | cone 0 1 3 1 0 0 2 2 3 | prism 0 1 0 0 0 3 -1.00000015 1 0 0 2
 1 | cone 0 0 0 1 1 0 0 2 2, - ball 0 0 2 2 | block 0 0 0 1 2 2
+0 | block 0 0 0 2 1 2, & cone 0 -1 0 0 0 1 0 2 2 | ring 0 0 1 0 0 1 2 1
 0 | block 0 1 0 2 1 1, + prism 0 0 1 0 0 1 0 1 1 0 1 | block 0 0 0 2 1 1
 4 | ball 0 0 0 1, - ring 3 0 0 0 0 1 3 0.5 | block 0 -1 -2 1 1.00000015 2
 0 | ring 1 0 1 0 0 -1 2 1, + cone 0 2 0 1 0 0 2 2 1 | cone 0 0 0 0 0 1 1 0 1
@@ -355,6 +356,7 @@ const CASES: &str = "
 0 | block 0 -1.95313e-9 0 1 1 1 | cone 0 0 2 1 0 0 1 1 1
 0 | block 0 0 0 1 1 1 | block 0 0 0 1 1 2 | by 0 1.5e-7 0
 0 | block 0 9e-8 0 2 1 1 | block 2.00000009 -9e-8 0 1 1 2
+0 | block 0 1 0 1 1 1 | cone 5e-7 0 3 0 0 -1 1.999999 2 2
 0 | ring 0 1 0 1 1 0 2 1 | block 0 0 0 2 1 1 | by 0 0 1.5e-7
 0 | cone 1 0 0 0 1 0 1 1 1 | block 0 0 0 1 1 1 | by 1e-5 0 0
 0 | block 0 0 0 1 1 1 | cone 0 0 0 0 1 0 1 1 1 | by 5e-8 0 0
@@ -396,7 +398,7 @@ fn right(text: &str) {
 }
 
 /// `Chart::side_on_ring` takes the boundaries of these faces for those of a narrow band
-/// all round the ring, and says "outside" for a quarter of the points inside. The wall of
+/// all round the ring, and says "outside" for three in ten points inside. The wall of
 /// the block touches the ring at its inner equator.
 #[test]
 #[ignore = "points on the ring get the wrong side"]
@@ -415,6 +417,37 @@ fn a_block_whose_side_touches_the_inside_of_a_ring() {
 #[ignore = "an edge lies 6e-3 off its face"]
 fn a_curve_that_only_passes_a_tip() {
     right("0 | cone 0 0 0 3 4 0 2 2 1 | cone 0 0 2 0 1 0 0 1 3");
+}
+
+/// No boolean is needed for this one: `query::contains` is wrong for an eighth of the
+/// points in and around the slender cone. `line_quadric` in intersect/surfaces.rs is the
+/// reason, see `booleans_surfaces.rs`.
+#[test]
+#[ignore = "points in a slender cone count as outside"]
+fn a_cone_that_is_almost_a_rod() {
+    right("0 | cone 0 0 0 0 0 1 2 1.9999998 4 | block 5 5 5 1 1 1");
+}
+
+/// At the origin this comes out right. Turned and 40 metres away the difference and the
+/// common part have a face whose loops do not go together, and there is no error.
+#[test]
+#[ignore = "the loops of a face do not bound one region"]
+fn a_wedge_in_a_ring_far_away() {
+    right("2 | prism 0 1 0 1 1 0 2 0 0 0 3 | ring 0 0 0 1 0 0 2 1");
+}
+
+/// Here all points are on the right side and the mesh has the right volume. What
+/// `mass::volume` says about the solid is wrong.
+#[test]
+#[ignore = "the volume of the common part is 3e-5 too large"]
+fn the_volume_of_a_rod_in_a_ring() {
+    // The common part has 6.6867308, from an integral over slices.
+    right("0 | ring 2 1 0 0 1 0 2 1 | cone 0 0 1 0 0 -1 2 2 2");
+}
+#[test]
+#[ignore = "the volume of the common part is 0.39 and not 0.13"]
+fn the_volume_of_a_quarter_of_a_free_form_ball() {
+    right("1 | block 0 0 0 2 1 1 | ball 1 0 0 0.5 | nurbs 2");
 }
 
 /// Refusals of plain inputs, each with what the kernel says.

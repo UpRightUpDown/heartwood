@@ -406,3 +406,17 @@ fn empty_solids_take_part() {
         assert!((volume(&subtract(x, y).unwrap()) - want[1]).abs() < 1e-12);
     }
 }
+
+/// The plane goes through the axis of a rod whose lower part a ball has taken away.
+/// `relate::split` refuses to give the parts on both sides.
+#[test]
+#[ignore = "the result does not close along an edge"]
+fn a_cut_through_the_axis_of_a_hollowed_rod() {
+    let ball = sphere(&Frame::WORLD.at(vec3(1.0, 2.0, 3.0)), 2.0);
+    for t in [Transform::IDENTITY, turned()] {
+        let b = subtract(&rod(0.0, 2.0, 3.0, 1.0, 4.0), &ball).unwrap().transformed(&t);
+        let p = split(&b, t.point(Vec3::ZERO), t.dir(Vec3::X)).unwrap_or_else(|e| panic!("{e}"));
+        let all = volume(&p.below) + volume(&p.above);
+        assert!((all - volume(&b)).abs() < 1e-7, "{all} and not {}", volume(&b));
+    }
+}

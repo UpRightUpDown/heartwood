@@ -4,9 +4,11 @@
 //! Each case notices a fault that somebody put into the code on purpose and that no
 //! other test saw. `docs/research/break-booleans.md` lists them.
 
+use heartwood::TOL;
 use heartwood::audit::Rng;
 use heartwood::convert::to_nurbs;
 use heartwood::geom::Surface;
+use heartwood::intersect::surfaces::line_quadric;
 use heartwood::intersect::{SectionPiece, SurfacePair, intersect_surfaces};
 use heartwood::math::{Aabb, Frame, Point, Vec3, vec::vec2, vec::vec3};
 use heartwood::primitives::*;
@@ -290,6 +292,8 @@ const CASES: &str = "
 5 | rod 0 0 0 0 0 1 1 | plane 0.3 0 0 1 0 0.021
 5 | rod 0 0 0 0 0 1 1 | plane 0.9 0 0 1 0 0.1
 5 | rod 0 0 0 0 0 1 1 | plane 0.99 0 0 1 0 0.001
+2 | free plane 0 0 0 1 0 0 | ring 0 0 0 0 0 1 1 2
+4 | free plane 0 0 0 1 0 0 | ring 0 0 0 0 0 1 1 2
 1 at 1 0 0 | free plane 0 0 1 0 0 1 | free cone 2 -1 -2 -1 0 1 0 0.9
 1 | free cone 0 0 1 0 1 0 0 0.0875 | plane 0 0 1 0 0 1
 1 | ring 0 1 -2 0 0 1 3 1 | cone 0 0 0 0 0 1 1 -0.7
@@ -347,6 +351,29 @@ fn tiny_dents_in_a_ring() {
                         }
                     }
                 }
+            }
+        }
+    }
+}
+
+/// `line_quadric` measures from the tip of a cone. That of a slender one is so far away
+/// that the squares of its distance have no digits left for the wall: at a half angle of
+/// 1e-5 the hits are 2e-6 off, and at 5e-8 they are 0.02 off. `query::contains` is then
+/// wrong for 596 of 4,992 points in and around a cone with the radii 2 and 1.9999998.
+#[test]
+#[ignore = "a line meets a slender cone up to 0.02 beside its wall"]
+fn lines_through_slender_cones() {
+    for half in [1e-3, 1e-5, 5e-8] {
+        let s = Surface::cone(Frame::WORLD, 2.0, -half);
+        for i in 0..50 {
+            let z = 0.08 * i as f64;
+            let o = vec3(-5.0, 0.3, z);
+            let hits = line_quadric(o, Vec3::X, &s);
+            let r: f64 = 2.0 - z * half;
+            let want = (r * r - 0.09).sqrt();
+            assert_eq!(hits.len(), 2, "{half:e} at {z}");
+            for (t, x) in hits.iter().zip([-want, want]) {
+                assert!((t - 5.0 - x).abs() < TOL, "{half:e} at {z}: off by {:e}", t - 5.0 - x);
             }
         }
     }
