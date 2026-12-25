@@ -182,11 +182,7 @@ fn dome(h: [f64; 3], m: [f64; 3]) -> f64 {
     } else {
         x < 0.0 && y < 0.0 && x + y > det
     };
-    let top = if inside {
-        (h[0] + 0.5 * (u * x + v * y) / det).abs()
-    } else {
-        0.0
-    };
+    let top = if inside { (h[0] + 0.5 * (u * x + v * y) / det).abs() } else { 0.0 };
     if h == [0.0; 3] {
         return top.max(largest(m));
     }
@@ -271,10 +267,12 @@ impl Look<'_> {
         let x = (b.q.x - a.q.x).abs();
         let y = (b.q.y - a.q.y).abs();
         let ends: [Vec2; 2] = range([a.q, b.q, b.q]).into();
-        let doubt = match self.bends.sure.over([(a.cell, a.q), (b.cell, b.q), (b.cell, b.q)], ends) {
+        let doubt = match self.bends.sure.over([(a.cell, a.q), (b.cell, b.q), (b.cell, b.q)], ends)
+        {
             Some((s, _)) => {
                 let s = s.near(ends).unwrap_or(*s);
-                (quartic(&s.four, x, y) + 4.0 * a.spot.n.dist(b.spot.n) * cubic(&s.three, x, y)) / 384.0
+                (quartic(&s.four, x, y) + 4.0 * a.spot.n.dist(b.spot.n) * cubic(&s.three, x, y))
+                    / 384.0
             }
             None => f64::INFINITY,
         };
@@ -313,7 +311,10 @@ impl Look<'_> {
         // the longest step, and the squares, which go with 1/18, to 2/3.
         let (three, four) = (cubic(&b.three, x, y), quartic(&b.four, x, y));
         let inner = three / 97.2;
-        let known = ODD * odd + inner + turn * square(&b.two, x, y) / 27.0 + CUBIC[0] * (four + 4.0 * turn * three);
+        let known = ODD * odd
+            + inner
+            + turn * square(&b.two, x, y) / 27.0
+            + CUBIC[0] * (four + 4.0 * turn * three);
         // The cubic with slopes of at most 1 at the corners is at most 0.451. The
         // surface has turned a little from the corners to where it is looked at.
         let flat = 0.451 * most(|e| e.slip).sqrt() + 0.5 * steep * turn + inner + CUBIC[0] * four;
@@ -333,10 +334,7 @@ impl Look<'_> {
         } else if guess.high - guess.doubt > limit {
             guess.high
         } else {
-            let c = c.map(|c| Node {
-                at: *c,
-                off: Vec3::ZERO,
-            });
+            let c = c.map(|c| Node { at: *c, off: Vec3::ZERO });
             self.apart([&c[0], &c[1], &c[2]], limit, 1)
         }
     }
@@ -359,7 +357,8 @@ impl Look<'_> {
                 BETWEEN * guess.high
             } else if self.effort.deep()
                 && (depth < DEEPEST
-                    || depth < DEEPER && (guess.high < 0.9 * limit || guess.high + 0.125 * guess.doubt < limit))
+                    || depth < DEEPER
+                        && (guess.high < 0.9 * limit || guess.high + 0.125 * guess.doubt < limit))
             {
                 self.apart(t, limit, depth + 1)
             } else {
@@ -437,7 +436,8 @@ impl Look<'_> {
     fn jumps(&self, c: [&Node; 3]) -> bool {
         let (lo, hi) = range(c.map(|c| c.at.q));
         let cells = c.map(|c| (c.at.cell, c.at.q));
-        !self.bends.wraps(hi.x - lo.x, hi.y - lo.y) && self.bends.sure.over(cells, [lo, hi]).is_none()
+        !self.bends.wraps(hi.x - lo.x, hi.y - lo.y)
+            && self.bends.sure.over(cells, [lo, hi]).is_none()
     }
 
     /// The largest height over a triangle, and how far off it may be. `off` are
@@ -450,15 +450,9 @@ impl Look<'_> {
         // pole, which may still reach far round the surface.
         let near = corners.long / 3f64.sqrt() + largest(corners.high) + corners.flat;
         if near <= limit {
-            return Guess {
-                high: corners.top,
-                doubt: near - corners.top,
-            };
+            return Guess { high: corners.top, doubt: near - corners.top };
         }
-        let guess = |doubt: f64| Guess {
-            high: corners.top,
-            doubt,
-        };
+        let guess = |doubt: f64| Guess { high: corners.top, doubt };
         if corners.top > limit {
             return guess(0.0);
         }
@@ -469,7 +463,13 @@ impl Look<'_> {
     /// Looks at the surface in the middle of the triangle when that decides.
     /// Nothing where nothing is known.
     #[inline]
-    fn closer(&self, c: [&Stop; 3], off: Option<[Vec3; 3]>, corners: &Corners, limit: f64) -> Option<Guess> {
+    fn closer(
+        &self,
+        c: [&Stop; 3],
+        off: Option<[Vec3; 3]>,
+        corners: &Corners,
+        limit: f64,
+    ) -> Option<Guess> {
         let third = 1.0 / 3.0;
         let s = c.map(|c| &c.spot);
         let mean = |v: [Vec3; 3]| (v[0] + v[1] + v[2]) * third;
@@ -507,10 +507,7 @@ impl Look<'_> {
             (rest, more) = steps.rest(c, &crossed, corners.turn);
         }
         if corners.top + rest > limit || more > limit {
-            return Some(Guess {
-                high: corners.top,
-                doubt: f64::INFINITY,
-            });
+            return Some(Guess { high: corners.top, doubt: f64::INFINITY });
         }
 
         let n = mean(s.map(|s| s.n));
@@ -548,7 +545,9 @@ impl Look<'_> {
             let size = bubble.abs() + doubt;
             // The middle is lower than the edges tell, or higher.
             let side = |x: f64| x * bubble <= 0.0;
-            let top = if bubble.abs() >= doubt && corners.high.into_iter().chain(corners.mids).all(side) {
+            let top = if bubble.abs() >= doubt
+                && corners.high.into_iter().chain(corners.mids).all(side)
+            {
                 corners.top.max(size)
             } else {
                 corners.top + size
@@ -556,10 +555,7 @@ impl Look<'_> {
             let flat = along + extra;
             let top = (top + ODD * corners.odd + rest + 0.67 * corners.turn * flat) * over;
             let all = if up > 0.0 { (top * top + flat * flat).sqrt() } else { f64::INFINITY };
-            Guess {
-                high: corners.top,
-                doubt: all - corners.top,
-            }
+            Guess { high: corners.top, doubt: all - corners.top }
         };
         // The value in the middle that the corners do not tell is the sum over
         // them of an integral of the third derivative along the way there from
@@ -575,9 +571,11 @@ impl Look<'_> {
         if best.high + best.doubt > limit {
             return Some(first);
         }
-        let at = (q[0] + q[1] + q[2]) * third + (path.bend[0] + path.bend[1] + path.bend[2]) * (1.0 / 9.0);
+        let at = (q[0] + q[1] + q[2]) * third
+            + (path.bend[0] + path.bend[1] + path.bend[2]) * (1.0 / 9.0);
         let uv = self.map.uv(at);
-        let f = self.srf.eval(uv.x, uv.y) - (s[0].p + ((s[1].p - s[0].p) + (s[2].p - s[0].p)) * third);
+        let f =
+            self.srf.eval(uv.x, uv.y) - (s[0].p + ((s[1].p - s[0].p) + (s[2].p - s[0].p)) * third);
         let extra = f - middle;
         Some(total(bubble + extra.dot(n), 0.0, flat(extra).sqrt()))
     }
@@ -669,7 +667,8 @@ fn cubic(b: &[f64; 4], x: f64, y: f64) -> f64 {
 #[inline]
 fn quartic(b: &[f64; 5], x: f64, y: f64) -> f64 {
     let yy = y * y;
-    ((b[0] * x + 4.0 * b[1] * y) * x + 6.0 * b[2] * yy) * x * x + (4.0 * b[3] * x + b[4] * y) * yy * y
+    ((b[0] * x + 4.0 * b[1] * y) * x + 6.0 * b[2] * yy) * x * x
+        + (4.0 * b[3] * x + b[4] * y) * yy * y
 }
 
 /// Bound of the second derivative over one step of each kind.
@@ -692,10 +691,7 @@ impl Dual {
         let n2 = n.norm2();
         (n2 > 1e-12 * dx.norm2() * dy.norm2()).then(|| {
             let k = 1.0 / n2;
-            Dual {
-                x: dy.cross(n) * k,
-                y: n.cross(dx) * k,
-            }
+            Dual { x: dy.cross(n) * k, y: n.cross(dx) * k }
         })
     }
     #[inline]
@@ -764,10 +760,7 @@ impl Corners {
             }
             mids[k] = 0.125 * (s - t);
             most = most.max(0.5 * (s + t).abs());
-            Edge {
-                even: (f - g) * 0.5,
-                odd,
-            }
+            Edge { even: (f - g) * 0.5, odd }
         };
         let edges = [edge(0), edge(1), edge(2)];
         Corners {
@@ -852,13 +845,15 @@ impl Steps<'_> {
             // and a rest. In `G` the first one counts by how far it is off the
             // plane across the mean normal, which is zero at the corners.
             let (mut wide, mut up) = (0.0, 0.0);
-            let most = |d: fn(&Spot) -> Vec3| c.map(|c| d(&c.spot).norm()).into_iter().fold(0.0, f64::max);
+            let most =
+                |d: fn(&Spot) -> Vec3| c.map(|c| d(&c.spot).norm()).into_iter().fold(0.0, f64::max);
             let two = self.two + self.turn.x * most(|s| s.dx) + self.turn.y * most(|s| s.dy);
             for (k, w) in [x, y].into_iter().enumerate() {
                 let [pull, more] = [j.kink[k][0] * w, j.kink[k][1] * w * w];
                 let d = |s: &Stop| if k == 0 { s.spot.dx } else { s.spot.dy };
                 let fast = c.map(|c| d(c).norm()).into_iter().fold(0.0, f64::max) * w + two;
-                let lean = (2.0 / 9.0 * (self.three + 2.0 * turn * two) + 0.25 * more) / (1.0 - 0.25 * pull);
+                let lean = (2.0 / 9.0 * (self.three + 2.0 * turn * two) + 0.25 * more)
+                    / (1.0 - 0.25 * pull);
                 wide += pull * fast + more;
                 up += if pull < 3.0 { pull * lean + more } else { f64::INFINITY };
             }

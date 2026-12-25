@@ -175,9 +175,8 @@ fn agree(a: &Field, b: &Field, limit: f64) -> bool {
             c[i + j].iter_mut().zip(more).for_each(|(c, d)| *c += d);
         }
     }
-    let fine = |c: &[f64; 5]| {
-        c[0] >= -c[4] && Vec3::new(c[1], c[2], c[3]).norm() <= limit * c[0] + c[4]
-    };
+    let fine =
+        |c: &[f64; 5]| c[0] >= -c[4] && Vec3::new(c[1], c[2], c[3]).norm() <= limit * c[0] + c[4];
     let n = c.len();
     // Fields that are zero have no direction to agree on.
     if !fine(&c[0]) || !fine(&c[n - 1]) || c.iter().all(|c| c[0] <= c[4]) {
@@ -254,11 +253,7 @@ fn meeting(
     };
     let first = steps == [1, 1];
     let limit = if first && !apart { SMOOTH } else { ACROSS };
-    if first && !(loose || apart) || agree(&a, &b, limit) {
-        Meeting::Smooth
-    } else {
-        Meeting::Bent
-    }
+    if first && !(loose || apart) || agree(&a, &b, limit) { Meeting::Smooth } else { Meeting::Bent }
 }
 
 impl NurbsCurve {
@@ -408,9 +403,8 @@ impl NurbsSurface {
         let bent = |i: usize, j: usize, l: usize| {
             let (a, b) = (self.fringe(along_v, i, l, true), self.fringe(along_v, j, l, false));
             let still = || {
-                let short = |f: &Fringe| {
-                    (0..f.count).all(|k| f.at(1, k).dist2(f.at(0, k)) <= TOL * size)
-                };
+                let short =
+                    |f: &Fringe| (0..f.count).all(|k| f.at(1, k).dist2(f.at(0, k)) <= TOL * size);
                 short(&a) || short(&b)
             };
             let ways = || {
@@ -453,8 +447,7 @@ impl NurbsSurface {
         let (nu, nv) = self.counts();
         let points = self.control_points();
         let (tol, size) = (together(&self.bounds()), self.bounds().diagonal());
-        let (n, last, stride) =
-            if along_v { (nu, (nv - 1) * nu, 1) } else { (nv, nu - 1, nu) };
+        let (n, last, stride) = if along_v { (nu, (nv - 1) * nu, 1) } else { (nv, nu - 1, nu) };
         let ratio = points[last][3] / points[0][3];
         let start = project(&points[0]);
         (0..n).all(|k| {

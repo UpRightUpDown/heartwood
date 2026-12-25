@@ -57,7 +57,8 @@ impl Shape {
                 Cone(axis, o, r, r, 1.0 + n(4))
             }
             7 => {
-                let radii = [(1.0, 0.0), (0.0, 1.0), (2.0, 1.0), (1.0, 2.0), (2.0, 0.0), (0.0, 2.0)];
+                let radii =
+                    [(1.0, 0.0), (0.0, 1.0), (2.0, 1.0), (1.0, 2.0), (2.0, 0.0), (0.0, 2.0)];
                 let (foot, top) = radii[n(6) as usize];
                 Cone(axis, o, foot, top, 1.0 + n(3))
             }
@@ -253,7 +254,8 @@ fn triple(seed: u64, found: &mut Found) {
             return one(&mut rng);
         }
         let (x, y) = (one(&mut rng), one(&mut rng));
-        let two = x.with(&y, [Op::Union, Op::Subtract, Op::Intersect][(rng.next_u64() % 3) as usize]);
+        let two =
+            x.with(&y, [Op::Union, Op::Subtract, Op::Intersect][(rng.next_u64() % 3) as usize]);
         // The laws below judge pairs of two simple solids already.
         if two.body.as_ref().is_ok_and(|b| !b.is_empty() && check(b, 1e-6).is_ok()) {
             return two;

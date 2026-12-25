@@ -6,8 +6,8 @@ use common::{any_move, parts};
 use heartwood::audit::{Rng, audit_body};
 use heartwood::boolean::{Op, boolean};
 use heartwood::convert::{to_nurbs, to_nurbs_where};
-use heartwood::geom::{Curve, Surface};
 use heartwood::geom::nurbs::NurbsSurface;
+use heartwood::geom::{Curve, Surface};
 use heartwood::intersect::curve_surface;
 use heartwood::mass::mass;
 use heartwood::math::poly::Zeros;
@@ -29,8 +29,10 @@ fn grid(seed: u64, shift: Vec3) -> NurbsSurface {
         }
     }
     // Control points run along u first.
-    let points: Vec<Point> =
-        (0..8).flat_map(|j| (0..8).map(move |i| (i, j))).map(|(i, j)| vec3(at[i], at[j], heights[i][j]) + shift).collect();
+    let points: Vec<Point> = (0..8)
+        .flat_map(|j| (0..8).map(move |i| (i, j)))
+        .map(|(i, j)| vec3(at[i], at[j], heights[i][j]) + shift)
+        .collect();
     NurbsSurface::new(3, 3, knots.to_vec(), knots.to_vec(), points, None).unwrap()
 }
 
@@ -70,16 +72,30 @@ fn points_are_inside_or_outside_alike() {
             for _ in 0..100 {
                 let s = a.face_bbox(id);
                 let d = s.size();
-                let p = s.center() + vec3(d.x * (rng.unit() - 0.5), d.y * (rng.unit() - 0.5), d.z * (rng.unit() - 0.5));
+                let p = s.center()
+                    + vec3(
+                        d.x * (rng.unit() - 0.5),
+                        d.y * (rng.unit() - 0.5),
+                        d.z * (rng.unit() - 0.5),
+                    );
                 let p = f.surface.closest(p);
                 if g.surface.dist(p).abs() < 1e-9 {
-                    assert_eq!(a.chart(id).contains(p), b.chart(id).contains(p), "{name} {id:?} {p:?}");
+                    assert_eq!(
+                        a.chart(id).contains(p),
+                        b.chart(id).contains(p),
+                        "{name} {id:?} {p:?}"
+                    );
                 }
             }
         }
         for _ in 0..200 {
             let s = bb.size();
-            let p = bb.center() + vec3(s.x * (rng.unit() - 0.5), s.y * (rng.unit() - 0.5), s.z * (rng.unit() - 0.5));
+            let p = bb.center()
+                + vec3(
+                    s.x * (rng.unit() - 0.5),
+                    s.y * (rng.unit() - 0.5),
+                    s.z * (rng.unit() - 0.5),
+                );
             assert_eq!(contains(&a, p, 1e-7), contains(&b, p, 1e-7), "{name} at {p:?}");
         }
     }
@@ -209,7 +225,8 @@ fn curves_meet_nurbs_where_they_meet_the_same_analytic_surface() {
 /// The volumes come from an independent integral over the parameter plane.
 #[test]
 fn slabs_are_cut_by_a_box() {
-    let (a, b) = (slab(1, Vec3::ZERO), block_between(vec3(10.0, 10.0, 5.0), vec3(30.0, 30.0, 40.0)));
+    let (a, b) =
+        (slab(1, Vec3::ZERO), block_between(vec3(10.0, 10.0, 5.0), vec3(30.0, 30.0, 40.0)));
     let common = 2051.471027522;
     for (op, v) in [(Op::Subtract, 32000.0 - common), (Op::Intersect, common)] {
         let c = boolean(&a, &b, op).unwrap();
@@ -223,11 +240,9 @@ fn slabs_are_cut_by_a_box() {
 fn slabs_are_cut_by_each_other() {
     let (a, b) = (slab(1, Vec3::ZERO), slab(2, vec3(15.0, 12.0, 22.0)));
     let common = 72.6232471;
-    for (op, v) in [
-        (Op::Subtract, 32000.0 - common),
-        (Op::Union, 64000.0 - common),
-        (Op::Intersect, common),
-    ] {
+    for (op, v) in
+        [(Op::Subtract, 32000.0 - common), (Op::Union, 64000.0 - common), (Op::Intersect, common)]
+    {
         let c = boolean(&a, &b, op).unwrap();
         check(&c, 1e-7).unwrap();
         audit_body(&c).unwrap();
@@ -257,8 +272,11 @@ fn booleans_come_out_the_same_with_nurbs() {
         for (y, b) in &all[i..] {
             let b = b.transformed(&any_move(&mut rng));
             let op = [Op::Union, Op::Subtract, Op::Intersect][k % 3];
-            let (p, q) =
-                if k % 2 == 0 { (to_nurbs(a).unwrap(), b.clone()) } else { (a.clone(), to_nurbs(&b).unwrap()) };
+            let (p, q) = if k % 2 == 0 {
+                (to_nurbs(a).unwrap(), b.clone())
+            } else {
+                (a.clone(), to_nurbs(&b).unwrap())
+            };
             k += 1;
             if let Err(e) = same_result(&p, &q, op, &boolean(a, &b, op).unwrap()) {
                 bad.push(format!("{x} {op:?} {y}: {e}"));
@@ -291,7 +309,8 @@ fn hard_pairs_come_out_the_same_with_nurbs() {
                 for op in [Op::Union, Op::Subtract, Op::Intersect] {
                     let want = boolean(a, &b, op).unwrap();
                     for (p, q) in [(&p, &b), (a, &q)] {
-                        same_result(p, q, op, &want).unwrap_or_else(|e| panic!("{seed} {x} {op:?} {y}: {e}"));
+                        same_result(p, q, op, &want)
+                            .unwrap_or_else(|e| panic!("{seed} {x} {op:?} {y}: {e}"));
                     }
                 }
             }
@@ -315,10 +334,15 @@ fn a_union_with_flush_faces_reaches_beyond_the_free_form_one() {
     ] {
         let below = to_nurbs_where(&a, |f| a.face_bbox(f).max.z < 1.0).unwrap();
         let (na, nb) = (to_nurbs(&a).unwrap(), to_nurbs(&b).unwrap());
-        for (how, p, q) in
-            [("both", &na, &nb), ("first", &na, &b), ("second", &a, &nb), ("swapped", &b, &na), ("below", &below, &b)]
-        {
-            for (p, q) in [(p.clone(), q.clone()), (p.transformed(&turned), q.transformed(&turned))] {
+        for (how, p, q) in [
+            ("both", &na, &nb),
+            ("first", &na, &b),
+            ("second", &a, &nb),
+            ("swapped", &b, &na),
+            ("below", &below, &b),
+        ] {
+            for (p, q) in [(p.clone(), q.clone()), (p.transformed(&turned), q.transformed(&turned))]
+            {
                 let r = boolean(&p, &q, Op::Union).unwrap_or_else(|e| panic!("{what}, {how}: {e}"));
                 check(&r, 1e-6).unwrap_or_else(|e| panic!("{what}, {how}: {e}"));
                 audit_body(&r).unwrap_or_else(|e| panic!("{what}, {how}: {e}"));

@@ -726,7 +726,8 @@ impl Index {
             return None;
         }
         Some(self.recent.get_or_init(|| {
-            let faces: Vec<u32> = (self.covered..end).filter(|&i| body.faces.get(i).is_some()).collect();
+            let faces: Vec<u32> =
+                (self.covered..end).filter(|&i| body.faces.get(i).is_some()).collect();
             let items = map(&faces, 200, |&i| (body.face_bbox(FaceId(i)), i));
             (end, Arc::new(Tree::new(&items)))
         }))

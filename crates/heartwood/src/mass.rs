@@ -316,7 +316,18 @@ fn slits(b: &Body, f: &Face, about: Point) -> [f64; 10] {
             let foot = f.surface.closest(p);
             let y = (p + foot) * 0.5 - about;
             let q = way * h * rule.w[i] * y.dot((p - foot).cross(d));
-            let m = [1.0, y.x, y.y, y.z, y.x * y.x, y.x * y.y, y.x * y.z, y.y * y.y, y.y * y.z, y.z * y.z];
+            let m = [
+                1.0,
+                y.x,
+                y.y,
+                y.z,
+                y.x * y.x,
+                y.x * y.y,
+                y.x * y.z,
+                y.y * y.y,
+                y.y * y.z,
+                y.z * y.z,
+            ];
             (0..10).for_each(|j| out[j] += q * m[j]);
         }
     }
@@ -371,8 +382,10 @@ impl Far<'_> {
 
 impl Integrand<12> for Far<'_> {
     fn at(&mut self, t: f64) -> Sum {
-        const X: [f64; 3] = [0.238_619_186_083_196_9, 0.661_209_386_466_264_5, 0.932_469_514_203_152];
-        const W: [f64; 3] = [0.467_913_934_572_691, 0.360_761_573_048_138_6, 0.171_324_492_379_170_3];
+        const X: [f64; 3] =
+            [0.238_619_186_083_196_9, 0.661_209_386_466_264_5, 0.932_469_514_203_152];
+        const W: [f64; 3] =
+            [0.467_913_934_572_691, 0.360_761_573_048_138_6, 0.171_324_492_379_170_3];
         let (p, d) = self.c.d1(t);
         let p = self.snap.map_or(p, |s| s.closest(p));
         let (x, d) = (self.f.dir_to_local(p - self.about), self.f.dir_to_local(d));
@@ -419,7 +432,18 @@ impl Integrand<12> for Far<'_> {
             let g = 0.5 * w * length * step * spread;
             let h = g * y.dot(n);
             out[0] += g;
-            let m = [1.0, y.x, y.y, y.z, y.x * y.x, y.x * y.y, y.x * y.z, y.y * y.y, y.y * y.z, y.z * y.z];
+            let m = [
+                1.0,
+                y.x,
+                y.y,
+                y.z,
+                y.x * y.x,
+                y.x * y.y,
+                y.x * y.z,
+                y.y * y.y,
+                y.y * y.z,
+                y.z * y.z,
+            ];
             for j in 0..10 {
                 out[j + 1] += h * m[j];
             }
@@ -1598,13 +1622,15 @@ fn column(s: &NurbsSurface, about: Point, u: f64, a: f64, b: f64) -> Sum {
             break;
         }
     }
-    let mut at: SmallVec<[(Point, Vec3, Vec3); 64]> = smallvec::smallvec![Default::default(); vs.len()];
+    let mut at: SmallVec<[(Point, Vec3, Vec3); 64]> =
+        smallvec::smallvec![Default::default(); vs.len()];
     s.d1_grid(&[u], &vs, &mut at);
     for ((p, du, dv), w) in at.into_iter().zip(ws) {
         let (y, n) = (p - about, du.cross(dv));
         let h = sign * w * y.dot(n);
         out[0] += sign * w * n.norm();
-        let m = [1.0, y.x, y.y, y.z, y.x * y.x, y.x * y.y, y.x * y.z, y.y * y.y, y.y * y.z, y.z * y.z];
+        let m =
+            [1.0, y.x, y.y, y.z, y.x * y.x, y.x * y.y, y.x * y.z, y.y * y.y, y.y * y.z, y.z * y.z];
         for j in 0..10 {
             out[j + 1] += h * m[j];
         }
@@ -1774,7 +1800,8 @@ mod tests {
             for wider in [1e-3, 1e-4, 1e-5, 1e-6, -1e-5, -1e-6] {
                 // Everything above a slanted plane goes, which meets the axis at 40.
                 let o = f.to_world(vec3(-100.0, -100.0, 40.0 + 20.0));
-                let above = block(&Frame::from_zx(o, f.z + f.x * 0.2, f.x), vec3(300.0, 300.0, 300.0));
+                let above =
+                    block(&Frame::from_zx(o, f.z + f.x * 0.2, f.x), vec3(300.0, 300.0, 300.0));
                 let part = |b: &Body| {
                     let b = boolean(b, &above, Op::Subtract).unwrap();
                     (volume(&b), mass(&b).area)
@@ -2085,7 +2112,11 @@ mod tests {
                 };
                 let mut b = Body::new();
                 let lo = ring(&mut b, Curve::circle(f, r));
-                let (top, h) = if half < 0.0 { (f.at(f.o + f.z * 9.0), 9.0) } else { (f.at(f.o + f.z * h), h) };
+                let (top, h) = if half < 0.0 {
+                    (f.at(f.o + f.z * 9.0), 9.0)
+                } else {
+                    (f.at(f.o + f.z * h), h)
+                };
                 let (sn, cs) = crate::math::sin_cos(half);
                 let wide = r + h * sn / cs;
                 let arc = EdgeGeom::new(Curve::circle(top, wide), bend, TAU);

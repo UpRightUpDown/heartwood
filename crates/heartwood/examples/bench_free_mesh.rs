@@ -67,14 +67,20 @@ fn main() {
     }
     println!(
         "{:<20}{:>7}{:>10}{:>10}{:>8}{:>10}{:>10}{:>8}{:>10}{:>8}",
-        "body", "chord", "analytic", "NURBS", "ratio", "analytic", "NURBS", "ns/tri", "threads", "worst"
+        "body",
+        "chord",
+        "analytic",
+        "NURBS",
+        "ratio",
+        "analytic",
+        "NURBS",
+        "ns/tri",
+        "threads",
+        "worst"
     );
     for (name, exact, free) in &cases {
         for chord in [0.01, 0.001] {
-            let o = MeshOptions {
-                chord,
-                ..Default::default()
-            };
+            let o = MeshOptions { chord, ..Default::default() };
             let (m, mut kept) = (mesh(free, &o), Mesh::default());
             if !m.is_closed() || !m.bad_faces.is_empty() {
                 println!("{name}: closed {}, bad {:?}", m.is_closed(), m.bad_faces);

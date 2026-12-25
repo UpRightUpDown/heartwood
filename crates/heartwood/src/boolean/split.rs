@@ -1,7 +1,7 @@
 //! Cuts faces into fragments along the pieces that run through them.
 
-use super::{BooleanError, Input};
 use super::arrange::{AFace, Arrangement, IdMap, NONE, Piece};
+use super::{BooleanError, Input};
 use crate::bvh::Bvh;
 use crate::geom::Surface;
 use crate::math::{Aabb, Point, Vec3};

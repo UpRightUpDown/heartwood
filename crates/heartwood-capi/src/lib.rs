@@ -72,10 +72,10 @@ mod fork;
 #[cfg(all(target_os = "wasi", feature = "parallel"))]
 mod heap;
 pub mod hole;
+pub mod image;
 pub mod measure;
 pub mod mesh;
 pub mod object;
-pub mod image;
 pub mod relate;
 pub mod report;
 pub mod sweep;

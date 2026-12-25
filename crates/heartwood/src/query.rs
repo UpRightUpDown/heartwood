@@ -83,14 +83,7 @@ struct Raw {
 /// Finds where a ray meets one face, at `from` or later. When `slits` count, hits
 /// that belong to a slit beside the face are not clean either.
 #[inline]
-fn meet(
-    body: &Body,
-    id: FaceId,
-    ray: &Ray,
-    from: f64,
-    slits: bool,
-    mut emit: impl FnMut(Raw),
-) {
+fn meet(body: &Body, id: FaceId, ray: &Ray, from: f64, slits: bool, mut emit: impl FnMut(Raw)) {
     let face = body.face(id);
     let mut bb = body.face_bbox(id);
     let gap = if slits && body.loose > 0.0 { body.places(face).gap } else { 0.0 };
@@ -1060,7 +1053,9 @@ pub(crate) mod tests {
         let knots = vec![0.0, 0.0, 0.0, 0.0, 8.0, 16.0, 24.0, 32.0, 40.0, 40.0, 40.0, 40.0];
         let hump = |x: f64, y: f64, h: f64| {
             h * libm::exp(-((x - 20.0) * (x - 20.0)) / 200.0 - (y - 8.0) * (y - 8.0) / 40.0)
-                + 0.8 * h * libm::exp(-((x - 20.0) * (x - 20.0)) / 200.0 - (y - 32.0) * (y - 32.0) / 40.0)
+                + 0.8
+                    * h
+                    * libm::exp(-((x - 20.0) * (x - 20.0)) / 200.0 - (y - 32.0) * (y - 32.0) / 40.0)
         };
         let points = (0..64).map(|k| vec3(at[k / 8], at[k % 8], hump(at[k / 8], at[k % 8], 12.0)));
         let s = NurbsSurface::new(3, 3, knots.clone(), knots, points.collect(), None).unwrap();
@@ -1198,7 +1193,9 @@ pub(crate) mod tests {
             let (id, _) = b.faces().find(|f| low(f.1)).unwrap();
             for i in 0..11 * 5 {
                 let (x, y) = ((i % 11) as f64, (i / 11) as f64);
-                let on = |h: &(f64, f64)| (0.0..=1.0).contains(&(x - h.0)) && (0.0..=1.0).contains(&(y - h.1));
+                let on = |h: &(f64, f64)| {
+                    (0.0..=1.0).contains(&(x - h.0)) && (0.0..=1.0).contains(&(y - h.1))
+                };
                 let loc = b.chart(id).locate(at(x, y, 0.0), 1e-7);
                 assert_eq!(holes.iter().any(on), matches!(loc, Loc::On { .. }), "{x} {y} {loc:?}");
                 assert_ne!(loc, Loc::Out, "{x} {y}");

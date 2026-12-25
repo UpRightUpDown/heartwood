@@ -67,12 +67,7 @@ struct Mark {
 impl Part {
     /// A state to go back to with [`Self::truncate`].
     fn mark(&self) -> Mark {
-        let n = [
-            self.points.len(),
-            self.normals.len(),
-            self.tris.len(),
-            self.tri_normals.len(),
-        ];
+        let n = [self.points.len(), self.normals.len(), self.tris.len(), self.tri_normals.len()];
         Mark { n, high: self.high }
     }
     fn truncate(&mut self, mark: Mark) {
@@ -147,9 +142,7 @@ impl Work {
 
     pub fn loops(&self) -> impl Iterator<Item = &[u32]> {
         let mut from = 0;
-        self.ends
-            .iter()
-            .map(move |&to| &self.ids[std::mem::replace(&mut from, to)..to])
+        self.ends.iter().map(move |&to| &self.ids[std::mem::replace(&mut from, to)..to])
     }
 }
 
@@ -215,16 +208,12 @@ fn fans(sh: &Shared, face: &Face, part: &mut Part, w: &mut Work) {
     w.collect(sh, face);
     for l in w.loops() {
         let n0 = part.normals.len() as u32;
-        part.normals.extend(
-            l.iter()
-                .map(|&i| arr32(face.normal(vec(sh.pos[i as usize])))),
-        );
+        part.normals.extend(l.iter().map(|&i| arr32(face.normal(vec(sh.pos[i as usize])))));
         for i in 1..l.len().saturating_sub(1) {
             let t = [l[0], l[i], l[i + 1]];
             if t[0] != t[1] && t[1] != t[2] && t[2] != t[0] {
                 part.tris.push(t);
-                part.tri_normals
-                    .push([n0, n0 + i as u32, n0 + i as u32 + 1]);
+                part.tri_normals.push([n0, n0 + i as u32, n0 + i as u32 + 1]);
             }
         }
     }
@@ -261,8 +250,7 @@ fn plane(
         w.sweep.clear();
         let mut from = 0;
         for &to in &w.ends {
-            w.sweep
-                .add_loop(w.ids[from..to].iter().map(|&i| (flat(i), i)));
+            w.sweep.add_loop(w.ids[from..to].iter().map(|&i| (flat(i), i)));
             from = to;
         }
         if w.ends.is_empty() {
@@ -335,21 +323,13 @@ fn walls(sh: &Shared, face: &Face, s: &Surface, part: &mut Part) -> Option<()> {
     let out = out.zip(part.tri_normals[from..].as_chunks_mut::<2>().0);
     // Corners of the two triangles among the four points of a step, split
     // along the shorter diagonal.
-    let k = if rest > 0.0 {
-        [[0, 1, 2], [1, 3, 2]]
-    } else {
-        [[0, 1, 3], [0, 3, 2]]
-    };
+    let k = if rest > 0.0 { [[0, 1, 2], [1, 3, 2]] } else { [[0, 1, 3], [0, 3, 2]] };
     let (mut p, mut q, mut j) = (index(0, a.2), index(start, b.2), start);
     for (i, (t, m)) in out.enumerate() {
         j = step(j);
         let (p2, q2) = (index(step(i as u32), a.2), index(j, b.2));
         let v = [a.0 + p, a.0 + p2, b.0 + q, b.0 + q2];
-        let w = if shared {
-            [p, p2, p, p2]
-        } else {
-            [p, p2, n + q, n + q2]
-        };
+        let w = if shared { [p, p2, p, p2] } else { [p, p2, n + q, n + q2] };
         for h in 0..2 {
             t[h] = k[h].map(|c: usize| v[c]);
             m[h] = k[h].map(|c| na + w[c]);
@@ -403,10 +383,7 @@ impl Span {
     fn of(row: &[Corner]) -> Span {
         let (a, b) = heights(row);
         let step = |i: usize| angle_diff(row[(i + 1) % row.len()].q.x, row[i].q.x).abs();
-        Span {
-            y: [a, b],
-            step: (0..row.len()).map(step).fold(0.0, f64::max),
-        }
+        Span { y: [a, b], step: (0..row.len()).map(step).fold(0.0, f64::max) }
     }
     /// A level row of `n` even steps.
     fn even(y: f64, n: usize) -> Span {
@@ -481,23 +458,20 @@ impl Sheet<'_, '_> {
         }
         let (p, q) = (self.place(a.y[0]), self.place(b.y[0]));
         let (apart, lean) = ((p - q).norm(), 0.5 * (a.step + b.step));
-        height::level(&self.s, [p.x, q.x], apart, a.step, lean)
-            .max(height::level(&self.s, [q.x, p.x], apart, b.step, lean))
+        height::level(&self.s, [p.x, q.x], apart, a.step, lean).max(height::level(
+            &self.s,
+            [q.x, p.x],
+            apart,
+            b.step,
+            lean,
+        ))
     }
 
     fn to_uv(&self, q: Vec2) -> Vec2 {
-        if self.turn {
-            vec2(-self.flip * q.y, q.x)
-        } else {
-            vec2(self.flip * q.x, q.y)
-        }
+        if self.turn { vec2(-self.flip * q.y, q.x) } else { vec2(self.flip * q.x, q.y) }
     }
     fn of_uv(&self, uv: Vec2) -> Vec2 {
-        if self.turn {
-            vec2(uv.y, -self.flip * uv.x)
-        } else {
-            vec2(self.flip * uv.x, uv.y)
-        }
+        if self.turn { vec2(uv.y, -self.flip * uv.x) } else { vec2(self.flip * uv.x, uv.y) }
     }
     fn pos(&self, id: u32) -> Point {
         let n = self.sh.pos.len();
@@ -514,11 +488,7 @@ impl Sheet<'_, '_> {
     fn corner(&mut self, id: u32) -> Corner {
         let p = self.pos(id);
         let normal = self.normal(self.s.normal(p));
-        Corner {
-            id,
-            normal,
-            q: self.of_uv(self.s.invert(p)),
-        }
+        Corner { id, normal, q: self.of_uv(self.s.invert(p)) }
     }
     fn make(&mut self, q: Vec2) -> Corner {
         let p = self.s.eval(self.to_uv(q));
@@ -561,9 +531,8 @@ impl Sheet<'_, '_> {
         }
         let x0 = lo[0].q.x;
         let gap = |c: &Corner| angle_diff(c.q.x, x0);
-        let first = (0..m)
-            .min_by(|&i, &j| gap(&hi[i]).abs().total_cmp(&gap(&hi[j]).abs()))
-            .unwrap();
+        let first =
+            (0..m).min_by(|&i, &j| gap(&hi[i]).abs().total_cmp(&gap(&hi[j]).abs())).unwrap();
         // The same rows as endless rows in the plane.
         let turns = |i: usize, n: usize| (i / n) as f64 * TAU;
         let base = x0 + gap(&hi[first]);
@@ -650,9 +619,7 @@ impl Sheet<'_, '_> {
     /// A row of new points around the surface.
     fn row(&mut self, x0: f64, y: f64, n: usize) -> Result<Vec<Corner>, Tangled> {
         self.part.room(n)?;
-        Ok((0..n)
-            .map(|i| self.make(vec2(x0 + TAU * i as f64 / n as f64, y)))
-            .collect())
+        Ok((0..n).map(|i| self.make(vec2(x0 + TAU * i as f64 / n as f64, y))).collect())
     }
 
     /// Largest steps in `x` at height `y`, and in `y`, for points inside a
@@ -707,9 +674,7 @@ impl Sheet<'_, '_> {
 
     fn fill(&mut self, lo: Option<&[Corner]>, hi: Option<&[Corner]>) -> Result<(), Tangled> {
         let edge = |r: &[Corner], max: bool| {
-            r.iter()
-                .map(|c| c.q.y)
-                .fold(f64::NAN, |a, b| if max { a.max(b) } else { a.min(b) })
+            r.iter().map(|c| c.q.y).fold(f64::NAN, |a, b| if max { a.max(b) } else { a.min(b) })
         };
         let y0 = lo.map_or(-HALF_PI, |r| edge(r, true));
         let mut y1 = hi.map_or(HALF_PI, |r| edge(r, false));
@@ -791,10 +756,7 @@ pub fn steady(l: &[Corner], forward: bool) -> bool {
 }
 
 pub fn heights(l: &[Corner]) -> (f64, f64) {
-    l.iter()
-        .fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), c| {
-            (a.min(c.q.y), b.max(c.q.y))
-        })
+    l.iter().fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), c| (a.min(c.q.y), b.max(c.q.y)))
 }
 
 /// For a sphere, an axis that keeps the poles away from the boundary, and that
@@ -820,25 +782,11 @@ fn sphere_axis(sh: &Shared, face: &Face, f: &Frame, r: f64, w: &Work) -> Frame {
         let q = m.cross(p);
         tries.extend([p, q, (p + q).unit(), (p - q).unit(), m]);
     }
-    for (a, b, c) in [
-        (1.0, 0.7, 0.4),
-        (0.5, -1.0, 0.6),
-        (-0.3, 0.5, 1.0),
-        (0.9, -0.8, -0.35),
-    ] {
+    for (a, b, c) in [(1.0, 0.7, 0.4), (0.5, -1.0, 0.6), (-0.3, 0.5, 1.0), (0.9, -0.8, -0.35)] {
         tries.push((f.x * a + f.y * b + f.z * c).unit());
     }
-    let reach = |z: &Vec3| {
-        w.ids
-            .iter()
-            .map(|i| dir(i).dot(*z).abs())
-            .fold(0.0, f64::max)
-    };
-    let best = tries
-        .iter()
-        .map(|z| (reach(z), z))
-        .min_by(|a, b| a.0.total_cmp(&b.0))
-        .unwrap();
+    let reach = |z: &Vec3| w.ids.iter().map(|i| dir(i).dot(*z).abs()).fold(0.0, f64::max);
+    let best = tries.iter().map(|z| (reach(z), z)).min_by(|a, b| a.0.total_cmp(&b.0)).unwrap();
     Frame::from_zx(f.o, *best.1, f.x)
 }
 
@@ -878,23 +826,14 @@ fn curved(
         }
     }
     let s = match s {
-        Surface::Sphere { f, r } if !w.ids.is_empty() => Surface::Sphere {
-            f: sphere_axis(sh, face, f, *r, w),
-            r: *r,
-        },
+        Surface::Sphere { f, r } if !w.ids.is_empty() => {
+            Surface::Sphere { f: sphere_axis(sh, face, f, *r, w), r: *r }
+        }
         s => s.clone(),
     };
     let flip = if face.sense { 1.0 } else { -1.0 };
-    let mut sheet = Sheet {
-        sh,
-        part,
-        s,
-        flip,
-        turn: false,
-        limit: 0.0,
-        share: SHARE,
-        gap: sh.gap(face),
-    };
+    let mut sheet =
+        Sheet { sh, part, s, flip, turn: false, limit: 0.0, share: SHARE, gap: sh.gap(face) };
     // Positions are rounded, and heights are differences of positions.
     let far = w.ids.first().map_or(0.0, |&i| sheet.pos(i).norm());
     sheet.limit = sh.chord + 1e-15 * (far + sheet.s.frame().o.norm()) + 1.5 * sheet.gap;
@@ -908,13 +847,7 @@ fn curved(
     }
     if let (Surface::Torus { .. }, true) = (&sheet.s, w.ends.len() == 2) {
         // Rings around the tube: run the rows around the tube as well.
-        let l: Loop = w
-            .loops()
-            .next()
-            .unwrap()
-            .iter()
-            .map(|&i| corner_at(&sheet, i))
-            .collect();
+        let l: Loop = w.loops().next().unwrap().iter().map(|&i| corner_at(&sheet, i)).collect();
         sheet.turn = winding(&l, 1) != 0 && winding(&l, 0) == 0;
     }
     let mut loops: Vec<Loop> = Vec::with_capacity(w.ends.len());
@@ -937,10 +870,7 @@ fn curved(
 /// Rows around the axis over a whole torus.
 fn ring(sheet: &mut Sheet) -> Result<(), Tangled> {
     let (dx, dy) = sheet.steps(0.0);
-    let (n, m) = (
-        (TAU / dx).ceil().max(3.0) as usize,
-        (TAU / dy).ceil().max(3.0) as usize,
-    );
+    let (n, m) = ((TAU / dx).ceil().max(3.0) as usize, (TAU / dy).ceil().max(3.0) as usize);
     let y = |j: usize| TAU * j as f64 / m as f64;
     let rows = (0..m).map(|j| sheet.row(0.0, y(j), n)).collect::<Result<Vec<_>, _>>()?;
     for j in 0..m {
@@ -952,11 +882,7 @@ fn ring(sheet: &mut Sheet) -> Result<(), Tangled> {
 
 fn corner_at(sheet: &Sheet, id: u32) -> Corner {
     let q = sheet.of_uv(sheet.s.invert(sheet.pos(id)));
-    Corner {
-        id,
-        normal: NONE,
-        q,
-    }
+    Corner { id, normal: NONE, q }
 }
 
 /// Corners of a loop. A loop through the apex of a cone gets one copy of the
@@ -982,11 +908,7 @@ fn lay_out(sheet: &mut Sheet, ids: &[u32]) -> Loop {
             let q = vec2(from + turn * j as f64 / k as f64, y);
             let p = sheet.s.eval(sheet.to_uv(vec2(q.x, y + 1.0)));
             let normal = sheet.normal(sheet.s.normal(p));
-            out.push(Corner {
-                id: ids[i],
-                normal,
-                q,
-            });
+            out.push(Corner { id: ids[i], normal, q });
         }
     }
     out
@@ -1073,16 +995,10 @@ fn general(mut sheet: Sheet, mut loops: Vec<Loop>, sweep: &mut Sweep) -> Result<
     let (lo, hi) = loops
         .iter()
         .map(|l| heights(l))
-        .fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), (c, d)| {
-            (a.min(c), b.max(d))
-        });
+        .fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), (c, d)| (a.min(c), b.max(d)));
     // Steps that turn parameters into coordinates in which the surface bends
     // by the same amount in every direction.
-    let flat = if lo * hi <= 0.0 {
-        0.0
-    } else {
-        lo.abs().min(hi.abs())
-    };
+    let flat = if lo * hi <= 0.0 { 0.0 } else { lo.abs().min(hi.abs()) };
     let (dx, dy) = if doubly {
         let (dx, dy) = sheet.steps(flat);
         (dx.min(1.0), dy)
@@ -1093,10 +1009,7 @@ fn general(mut sheet: Sheet, mut loops: Vec<Loop>, sweep: &mut Sweep) -> Result<
             Surface::Cone { r, sin, .. } => (r + hi * sin).max(r + lo * sin),
             _ => unreachable!(),
         };
-        (
-            arc_step(r, sheet.sh.chord, sheet.sh.angle),
-            (hi - lo).max(1e-300) * 50.0,
-        )
+        (arc_step(r, sheet.sh.chord, sheet.sh.angle), (hi - lo).max(1e-300) * 50.0)
     };
     if !simple {
         loops = cut(&loops, 0, torus, dy, &mut sheet)?;
@@ -1133,18 +1046,11 @@ fn general(mut sheet: Sheet, mut loops: Vec<Loop>, sweep: &mut Sweep) -> Result<
 
     let cos0 = matches!(sheet.s, Surface::Sphere { .. }).then(|| sin_cos(flat).1);
     let limit = sheet.limit;
-    let mut skin = FaceSkin {
-        sheet,
-        corners,
-        step: vec2(dx, dy),
-        cos0,
-    };
+    let mut skin = FaceSkin { sheet, corners, step: vec2(dx, dy), cos0 };
     let mut net = Net::new(&mut q, &mut tris);
     net.flip_all(&skin);
     let high = net.refine(limit, &mut skin).ok_or(Tangled)?;
-    let FaceSkin {
-        mut sheet, corners, ..
-    } = skin;
+    let FaceSkin { mut sheet, corners, .. } = skin;
     sheet.note(high);
     let mut upright = true;
     for t in &tris {
@@ -1240,10 +1146,7 @@ fn close_ends(sheet: &mut Sheet, loops: &mut Vec<Loop>) -> Result<(), Tangled> {
     let around: i32 = loops.iter().map(|l| winding(l, 0)).sum();
     for &(end, above) in ends {
         let height = |l: &Loop| if above { -heights(l).1 } else { heights(l).0 };
-        let l = loops
-            .iter()
-            .min_by(|a, b| height(a).total_cmp(&height(b)))
-            .ok_or(Tangled)?;
+        let l = loops.iter().min_by(|a, b| height(a).total_cmp(&height(b))).ok_or(Tangled)?;
         let inside = match (winding(l, 0), around) {
             // Both poles of a sphere are inside, or none. The loop next to one
             // of them has it on its right if it is a hole.

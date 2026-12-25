@@ -9,8 +9,7 @@ use heartwood::TOL;
 use heartwood::math::vec::vec3;
 use heartwood::math::{Vec2, Vec3};
 use heartwood::sweep::{
-    Draw, PathError, Profile, ProfileError, Segment, SegmentId, Shape, SweepError,
-    extrude_drafted,
+    Draw, PathError, Profile, ProfileError, Segment, SegmentId, Shape, SweepError, extrude_drafted,
 };
 use heartwood_io::effect::{at as at3, short};
 
