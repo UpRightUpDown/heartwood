@@ -1141,6 +1141,21 @@ fn the_safety_nets_hold() {
     let e = map::Map::new(lines_between(&five, &all)).err();
     assert!(matches!(e, Some(SketchError::Tangled(..))), "{e:?}");
 
+    // Six places with crossings between the lines. One loop has a negative area, as on the
+    // outside of a good map, none passes a node twice, and no piece is loose. Only the sum
+    // is wrong: 6 - 9 + 3 = 0.
+    let six = [(7.0, 4.0), (1.0, 4.0), (5.0, 8.0), (6.0, 5.0), (2.0, 2.0), (7.0, 0.0)];
+    let nine = [[0, 5], [1, 4], [2, 5], [4, 5], [2, 3], [1, 2], [0, 1], [3, 4], [0, 3]];
+    let e = map::Map::new(lines_between(&six, &nine)).err();
+    assert!(matches!(e, Some(SketchError::Tangled(..))), "{e:?}");
+
+    // Two rings with one common place. Around it the second one is beside the triangle, and
+    // the numbers are right, but the far end of it lies within.
+    let two = [(0.0, 0.0), (10.0, -5.0), (10.0, 5.0), (1.0, 3.0), (9.0, 0.0), (1.0, 4.0)];
+    let ends = [[0, 1], [1, 2], [2, 0], [0, 3], [3, 4], [4, 5], [5, 0]];
+    let e = map::Map::new(lines_between(&two, &ends)).err();
+    assert!(matches!(e, Some(SketchError::Tangled(..))), "{e:?}");
+
     // A square with one side drawn the wrong way around is not one closed path.
     let square = [(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)];
     let good = map::Map::new(lines_between(&square, &[[0, 1], [1, 2], [2, 3], [3, 0]])).unwrap();
@@ -1160,6 +1175,26 @@ fn the_safety_nets_hold() {
     assert_eq!(nodes::group(&row(4), &[], |i| i).unwrap().at.len(), 1);
     let e = nodes::group(&row(12), &[], |i| i).err();
     assert!(matches!(e, Some(SketchError::Crowded(..))), "{e:?}");
+}
+
+#[test]
+fn a_shared_piece_has_the_name_of_the_first_curve_along_it() {
+    let mut s = Sketch::on(W);
+    for (a, b) in [
+        ((0.0, 0.0), (4.0, 0.0)),
+        ((4.0, 0.0), (4.0, 3.0)),
+        ((4.0, 3.0), (0.0, 3.0)),
+        ((0.0, 3.0), (0.0, 0.0)),
+        // The first and the third once more, one of them the other way.
+        ((4.0, 0.0), (0.0, 0.0)),
+        ((4.0, 3.0), (0.0, 3.0)),
+    ] {
+        s.line(a, b);
+    }
+    let p = s.regions().unwrap().profile(0).unwrap();
+    let mut names: Vec<u32> = p.wires().flat_map(|w| w.0).map(|s| s.id.wire).collect();
+    names.sort_unstable();
+    assert_eq!(names, [0, 1, 2, 3]);
 }
 
 #[test]

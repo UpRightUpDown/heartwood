@@ -11,7 +11,8 @@ use crate::sweep::Profile;
 use crate::sweep::profile::{Segment, SegmentId};
 
 /// All bounded regions of a sketch, numbered from zero, from left to right by their
-/// leftmost points.
+/// leftmost points. So the numbers change with the sketch. A program that wants to find a
+/// region again keeps a point in it, or the curves in [`boundary`](Regions::boundary).
 pub struct Regions {
     frame: Frame,
     /// The curves that were cut, after gaps were closed.
@@ -108,6 +109,9 @@ impl Regions {
     }
 
     /// Where a point of the sketch lies.
+    ///
+    /// Within some tolerances of several pieces the numbers may not tell on which side of
+    /// them a point is. Then it counts as on the closest one.
     pub fn at(&self, p: impl Into<Vec2>) -> Place {
         let p = p.into();
         if self.map.edges.is_empty() || !(p.x.is_finite() && p.y.is_finite()) {
