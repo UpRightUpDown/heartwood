@@ -382,7 +382,7 @@ impl NurbsCurve {
     }
 
     /// The control points of a part of one Bezier piece, whose range is from 0 to 1.
-    pub(super) fn clipped(&self, k: usize, x0: f64, x1: f64) -> [Hom; super::MAX_DEGREE + 1] {
+    pub(super) fn clipped(&self, k: usize, x0: Place, x1: Place) -> [Hom; super::MAX_DEGREE + 1] {
         let m = self.axis.degree + 1;
         let mut net = [[0.0; 4]; super::MAX_DEGREE + 1];
         net[..m].copy_from_slice(&self.beziers[k * m..(k + 1) * m]);
