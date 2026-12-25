@@ -10,6 +10,7 @@ use heartwood::boolean::{
 use heartwood::mass::volume;
 use heartwood::math::{Frame, Point, Transform, Vec3, vec::vec2, vec::vec3};
 use heartwood::primitives::*;
+use heartwood::query::{Side, contains};
 use heartwood::topo::{Body, check};
 use std::f64::consts::FRAC_PI_2;
 
@@ -128,6 +129,28 @@ fn a_row_of_tiny_facets_is_not_one_corner() {
         let rest = subtract(&whole, &cut).unwrap();
         assert_eq!(rest.face_count(), whole.face_count() + 3, "facets of {facet:e}");
         assert!((volume(&rest) - 875.0).abs() < 1e-6, "facets of {facet:e}");
+    }
+}
+
+/// Two pairs of balls in one operation. The first two overlap by about the tolerance,
+/// so it is doubtful whether they have anything in common. The other two share a lens
+/// that is eight tolerances thick. A coarser tolerance settles the doubt, but it also
+/// takes the lens away, and nothing in the result would show that.
+#[test]
+fn a_thin_lens_beside_a_doubtful_one_is_kept() {
+    let ball = |x: f64, y: f64| sphere(&Frame::from_z(vec3(x, y, 0.0), Vec3::Z), 10.0);
+    let two = |x: f64, y: f64| union(&ball(x, 0.0), &ball(y, 50.0)).unwrap();
+    let lens = vec3(10.0 - 4.0 * TOL, 50.0, 0.0);
+    for overlap in [0.5, 0.95, 1.0, 1.05, 1.1, 1.5, 3.0] {
+        let (a, b) = (two(0.0, 0.0), two(20.0 - overlap * TOL, 20.0 - 8.0 * TOL));
+        for (a, b) in [(&a, &b), (&b, &a)] {
+            for coarse in [10.0, 100.0] {
+                assert!(attempt(a, b, Op::Intersect, coarse * TOL).is_ok_and(|c| c.is_empty()));
+            }
+            if let Ok(c) = intersect(a, b) {
+                assert_eq!(contains(&c, lens, 0.0), Side::In, "beside an overlap of {overlap}");
+            }
+        }
     }
 }
 

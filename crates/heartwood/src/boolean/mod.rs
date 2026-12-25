@@ -16,7 +16,7 @@
 //!    and an edge stays between them in the result.
 //! 3. The labels are overdetermined. Each shared edge says what both of its
 //!    neighbours must be. Contradictions reveal numerical mistakes, and the
-//!    operation then repeats with another tolerance or returns an error. It
+//!    operation then repeats with a finer tolerance or returns an error. It
 //!    never returns an open or inconsistent body.
 //!
 //! Cost follows the cut, not the size of the bodies: faces away from the cut
@@ -157,8 +157,8 @@ fn sound(b: &Body) -> bool {
     check(b, crate::TOL).is_ok()
 }
 
-/// Makes a few attempts at different tolerances. Except for the first, a result has
-/// to pass the test `good`.
+/// Makes a few attempts at finer and finer tolerances. Except for the first, a result
+/// has to pass the test `good`.
 fn retry<T>(
     attempt: impl Fn(f64) -> Result<T, BooleanError>,
     good: impl Fn(&T) -> bool,
@@ -168,9 +168,10 @@ fn retry<T>(
         Err(e) => e,
     };
     // The laws rarely fail. When they do, two features usually differ by about
-    // one tolerance, and another tolerance puts them clearly on one side. The
-    // small one comes first, as the others can lose a thin feature.
-    for tol in [0.1, 10.0, 100.0] {
+    // one tolerance, and a finer one tells them apart. A coarser one would settle
+    // the doubt too, but it would also drop thin features in other places, and
+    // nothing in the result would show it.
+    for tol in [0.3, 0.1, 0.03, 0.01] {
         if let Ok(x) = attempt(crate::TOL * tol)
             && good(&x)
         {
