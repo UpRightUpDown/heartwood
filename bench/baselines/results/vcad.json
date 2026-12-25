@@ -195,7 +195,12 @@
 {"case": "C27/cut/bracket-5", "error": "no answer within 45 s", "mode": "1", "quick": true},
 {"alone_bytes": 8670, "case": "C27/read/bracket-6", "held": 100, "kept_bytes": 8668, "peak_bytes": 1609728, "mode": "1", "quick": true},
 {"case": "C27/cut/bracket-6", "error": "no answer within 45 s", "mode": "1", "quick": true},
-{"alone_bytes": 12086, "case": "C27/read/wavy-5", "held": 100, "kept_bytes": 12084, "peak_bytes": 5558272, "mode": "1", "quick": true}
+{"alone_bytes": 12086, "case": "C27/read/wavy-5", "held": 100, "kept_bytes": 12084, "peak_bytes": 5558272, "mode": "1", "quick": true},
+{"case": "C27/cut/wavy-5", "error": "no answer within 45 s", "mode": "1", "quick": true},
+{"alone_bytes": 12086, "case": "C27/read/wavy-6", "held": 100, "kept_bytes": 12084, "peak_bytes": 5566464, "mode": "1", "quick": true},
+{"case": "C27/cut/wavy-6", "error": "no answer within 45 s", "mode": "1", "quick": true},
+{"case": "C28/crossing", "unsupported": true, "mode": "1", "quick": true},
+{"case": "C28/roof", "unsupported": true, "mode": "1", "quick": true}
 ],
 "fuzz": null
 }

@@ -65,11 +65,12 @@ Table.md lists every wrong answer with its distance from the right one. These ar
 
 ## Linux
 
-We built all rivals on clean machines of GitHub with Ubuntu too, where Heartwood gets the same cases right. Those machines are no good for exact times, but Heartwood and a rival ran on the same one, so their factor says something. Everything is two to three times faster there than on the busy PC, and small operations gain most.
+All rivals but SolidCraft were also built and run on clean machines of GitHub with Ubuntu, where Heartwood gets the same cases right. Those machines are no good for exact times, but Heartwood ran on each of them as well, so its factor to a rival says something. Everything is two to three times faster there than on the busy PC, and small operations gain most.
 
-- Manifold is ahead of Heartwood on eight of the twelve cases of C14, on most of them by less than a quarter. For C14/step/1e-7 Heartwood needs 2.7 times as long.
-- CGAL's corefinement needs 0.019 ms for the two boxes of C14/gap, on another machine than the one where Heartwood needed 0.024 to 0.029 ms.
+- Manifold is ahead of Heartwood on eight of the twelve cases of C14, on most of them by less than a quarter. For C14/step/1e-7 Heartwood needs 2.6 times as long.
+- CGAL's corefinement is ahead or level on the four cases of C14/gap, by a quarter at most. The method of Cherchi is close behind Heartwood there.
 - remus needs 0.018 ms for C1, and Heartwood 0.020 ms. It has a path of its own for one round hole through flat faces. The four holes of C4/N4/multi, which do not take this path, need 21 ms.
+- GCC breaks the method of Cherchi, which then crashes on most cases. So it is built with clang on Linux.
 
 So the final run should happen on both systems.
 
