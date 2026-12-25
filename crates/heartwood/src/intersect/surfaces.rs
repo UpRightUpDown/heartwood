@@ -1320,11 +1320,13 @@ mod tests {
                 let Some(x) = near else { panic!("no curve at {p:?}: {a:?} {b:?}") };
                 // Where the surfaces run almost along each other, what a curve is off is
                 // a longer way to the side.
-                let (off, d) = (a.dist(x).abs().max(b.dist(x).abs()), x.dist(p));
-                let aside = (x - p).reject(along / sine).norm();
-                // The nearest place on a very long curve is only found roughly.
-                let fine = off < 0.1 * tol && d < 1e-4 && aside < 1e-6f64.max(0.2 * tol / sine);
-                assert!(fine, "missed {p:?} by {d:e}, {off:e} off: {a:?} {b:?}, {sine:e}");
+                let (off, along) = (a.dist(x).abs().max(b.dist(x).abs()), along / sine);
+                let (ahead, aside) = ((x - p).dot(along).abs(), (x - p).reject(along).norm());
+                let fine = off < 0.1 * tol && aside < 1e-6f64.max(0.2 * tol / sine);
+                assert!(
+                    fine && ahead < 1e-6,
+                    "missed {p:?} by {ahead:e} and {aside:e}, {off:e} off: {a:?} {b:?}, {sine:e}"
+                );
             }
         }
     }

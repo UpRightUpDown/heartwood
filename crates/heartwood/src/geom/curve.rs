@@ -134,7 +134,11 @@ impl Curve {
             Curve::Ellipse { f, a, b } => {
                 let q = p - f.o;
                 let (x, y) = (q.dot(f.x), q.dot(f.y));
-                wrap_angle(ellipse_angle(x, y, *a, *b), lo)
+                let t = ellipse_angle(x, y, *a, *b);
+                // The angle is off by the rounding of a number times the square of
+                // `a / b`. On a long ellipse, that is far along the curve.
+                let long = a.max(*b) > 100.0 * a.min(*b);
+                wrap_angle(if long { self.newton_project(p, t) } else { t }, lo)
             }
             Curve::Parabola { f, focal } => {
                 let q = p - f.o;
@@ -506,6 +510,21 @@ mod tests {
     use crate::geom::Surface;
     use crate::math::poly::zeros;
     use crate::math::vec::vec3;
+
+    /// A plane cuts a cone with a far apex in such ellipses.
+    #[test]
+    fn points_on_a_long_ellipse_are_found_where_they_are() {
+        let f = Frame::from_z(vec3(1.0, 2.0, 3.0), vec3(1.0, 1.0, 0.3));
+        for a in [5e2, 1e4, 1.3e5, 1e6] {
+            for c in [Curve::Ellipse { f, a, b: 4.0 }, Curve::Ellipse { f, a: 4.0, b: a }] {
+                for i in 0..500 {
+                    let p = c.eval(0.0126 * f64::from(i));
+                    let d = c.eval(c.project(p, 0.0)).dist(p);
+                    assert!(d < 1e-14 * a + 1e-12, "{a}, {i}: {d:e}");
+                }
+            }
+        }
+    }
 
     #[test]
     fn projection_finds_the_closest_point() {
