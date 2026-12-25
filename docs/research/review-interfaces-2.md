@@ -1,8 +1,8 @@
 # Second review of the interfaces
 
-December 2026. This is a review of the branch `kernel` at commit d8e0c5c, in which three branches had met: holes, choosing, patterns and images, then drawings, then repairs and fuzzing. Under review were `heartwood-capi`, `heartwood-io`, `heartwood-cli` and the Python package. Nothing in them was changed. The tests are in [`review_two.rs`](../../crates/heartwood-capi/tests/review_two.rs) and [`test_review_two.py`](../../python/tests/test_review_two.py). A name in brackets is a test there that fails today. It is ignored in Rust and an expected failure in Python.
+December 2026. This is a review of the branch `kernel`, in which three branches had met: holes, choosing, patterns and images, then drawings, then repairs and fuzzing. Under review were `heartwood-capi`, `heartwood-io`, `heartwood-cli` and the Python package. Nothing in them was changed. It began at commit d8e0c5c. All findings were then tried again at 3b491c4, which has the new mesher and one test for faulty solids in all interfaces, and the text says what that changed. The tests are in [`review_two.rs`](../../crates/heartwood-capi/tests/review_two.rs) and [`test_review_two.py`](../../python/tests/test_review_two.py). A name in brackets is a test there that fails today, unless the text says otherwise. It is ignored in Rust and an expected failure in Python.
 
-**In short.** What the interface works out is right: 143,000 random holes and 65,000 random cuts of boxes gave the volume of the formula, and eight of the ten parts have the same volume in OpenCASCADE. The faults are where the branches meet. The merged branch fails six of its own tests, and one of these shows a wrong solid: `heartwood convert` writes a solid with a face 3 mm beside its edges and ends with 0. No boolean gives the report that its header and help promise. Some holes are not as deep as asked, without a word.
+**In short.** What the interface works out is right: 143,000 random holes and 65,000 random cuts of boxes gave the volume of the formula, 30,000 meshes kept the new bound on their deviation, and eight of the ten parts have the same volume in OpenCASCADE. The faults are where the branches meet. The first merge let `heartwood convert` write a solid with a face 3 mm beside its edges. The second one repaired that, and since then `heartwood check` accepts four times the gap that it prints. A structure of the C interface grew without a new version. No boolean gives the report that its header and help promise. Some holes are not as deep as asked, without a word. Both merges left tests that fail.
 
 ## What was tried
 
@@ -13,6 +13,7 @@ December 2026. This is a review of the branch `kernel` at commit d8e0c5c, in whi
 | Holes with every head, through and blind, sizes over six decades, turned, up to 1e6 mm away, judged by formulas | 143,000 | all volumes right, no false note, no hole missed by `find_faces`, `find_face` or `find_edges` |
 | Cuts of up to five boxes from up to three, some shifted by 1e-4 to 1e-1 of their size, judged by a grid of cells | 65,000 | volumes, lengths of convex and concave edges, and `find_face(facing=...)` right. About 1 in 90 left out a tool in its note (finding 4). No tool was named wrongly |
 | STEP files of 40 kB that place a solid 2^30 times | 12 commands | the reader stops at 262,144 places and says so. Ten commands ended within 10 s, below |
+| Spheres, cylinders, cones, rings and drilled balls as meshes, also scaled, sizes over six decades, chords from 1e-4 to 0.5 of the size, judged by formulas at five points of each triangle | 30,000 | `deviation` was always a bound, never above the chord, and every mesh was closed |
 | Names with line ends, escape sequences and zeros, broken files, links, folders, private files | 20 | findings 8 and 9 |
 | 14 places broken on purpose | 14 | 7 noticed, below |
 
@@ -20,14 +21,15 @@ December 2026. This is a review of the branch `kernel` at commit d8e0c5c, in whi
 
 In the order of the damage they do.
 
-### 1. `convert` writes a wrong solid and ends with 0
+### 1. A gap is accepted up to four times the limit, and `check` prints the limit
 
-The existing test `what_the_checker_refuses_is_not_written` in `heartwood-cli/tests/cli.rs` fails on the merged branch.
+The existing test `check_has_exit_codes` in `heartwood-cli/tests/cli.rs` fails at 3b491c4.
 
-- **Input:** a cube of 5 as a STEP file, with one plane moved by 3 mm. `heartwood convert` writes STL, STEP and .hw and ends with 0. The volume is 50 and not 125. There is one line about it: "an edge of this solid is up to 3.2e0 mm away from its faces, because the file is less exact than usual". `info`, `check`, `boolean`, `hole` and `distance` all call the same file faulty.
-- **Cause:** `convert` in `main.rs:740` checks with `a.tolerance(p).max(CHECK)`. The reader now measures how far the edges are off and gives that as the tolerance, so whatever is wrong is allowed. `Input::tolerance` in line 464 has the limit `MAX_GAP`, and this path has not. The message of the merge says that the limit is there.
-- **Repair:** `.clamp(CHECK, MAX_GAP)` in line 740, or better one function for both. The reader should leave such a solid out, which finding 9 of the [first review](review-interfaces.md) asked for.
-- **Beside it:** `image` and `draw` never check a solid. They end with 0 and draw what the others refuse. `save` in Python and `hw_step_save` do not check either, and say nothing about a body that fails `check`.
+- **Input:** a cube of 5 as a STEP file, with one plane moved by 0.02 mm. `heartwood check` says "valid within 0.01 mm" and ends with 0, and so do `info`, `convert`, `hole` and `boolean`. The limit for files is a hundredth of a millimetre, `MAX_GAP`. At d8e0c5c, `check` ended with 1.
+- **Cause:** `fault_in` in `heartwood-io/src/effect.rs` compares the gap of an edge with four times the tolerance. The command line gives it `MAX_GAP`, so the limit is 0.04, and it prints the number without the factor.
+- **Repair:** divide the limit by four where it is given, or drop the factor for gaps that an edge knows about. Print the number that was used.
+- **What it was before:** at d8e0c5c, `convert` had no limit at all. With the plane 3 mm off it wrote STL, STEP and .hw and ended with 0. The volume was 50 and not 125, and the test `what_the_checker_refuses_is_not_written` failed. This is repaired.
+- **Still open** (`a_picture_of_a_faulty_solid_ends_with_1`): `image` and `draw` never check a solid. They end with 0 and draw what the others refuse. `save` in Python and `hw_step_save` do not check either, and say nothing about a body that fails `check`.
 
 ### 2. A hole is not as deep as asked
 
@@ -58,13 +60,17 @@ A place of two numbers starts at the top of the box around the body. That goes w
 - **Repair:** use the key only to skip the question when it can be told apart from all other tools, or ask `clash` for each tool whose key is not unique.
 - **Two gaps beside it:** `a & [b, c]` says nothing about a `c` that contains everything, and a union never says that a body added nothing. `hw_subtract`, `hw_subtract_all` and `hw_boolean` have no notes at all, so a C program with the shorter name hears nothing.
 
-### 5. The check means two things
+### 5. A structure grew, and the version did not
 
-`test_a_check_with_a_tolerance_means_it`
+`a_larger_structure_has_a_new_version`
 
-- **Input:** the cube of finding 1 with the plane 0.02 mm off. `body.check()` with its tolerance of 1e-6 passes, `is_valid` is `True`, and `hw_check` gives `HW_OK`. `heartwood check` with the same 1e-6 says "edge 0 is 2.0e-2 off its faces".
-- **Cause:** `topo::check` accepts gaps on top of what an edge says about its own, up to 100,000 times the tolerance at a vertex. The command line adds a search for wide gaps in `report.rs`, `fault`. The header and the help say only "Gaps up to `tolerance` are accepted".
-- **Repair:** put the search of the command line into `hw_check`, or say in both texts what is accepted besides.
+- **Input:** `HwMeshView` has the new field `deviation` at its end, and `HW_ABI_VERSION` is 4 as before. A program that was built with the header of d8e0c5c gives a place for 80 bytes, and `hw_mesh_view` writes 88. The check for the version passes, and the last eight bytes land on whatever lies behind the structure.
+- **Cause:** the comment at the number says that it "grows whenever a function or structure changes in a way that breaks callers", and nothing tests that.
+- **Repair:** make it 5, in the header, in `lib.rs` and in `_library.py`. A test with the sizes of all structures beside the version would notice the next time.
+
+### 5a. The check meant two things, and is repaired
+
+`body.check()` passed a body whose edges were 0.02 mm off, and the command line called it faulty. At 3b491c4 both use one function, and `test_a_check_with_a_tolerance_means_it` passes. The readme of the package still says that "`check` and all operations allow for it", and the test `test_a_solid_that_is_less_exact_says_so` in `test_wishes.py` expects that and fails.
 
 ### 6. Names of copies are still lost
 
@@ -90,7 +96,7 @@ Known from the first review and still open (`test_copies_of_one_body_keep_their_
 
 - `a_private_file_is_private_while_it_is_written`: an old file with the rights 600 is written anew as a file with 644, which gets the old rights only when it is complete. Until then everybody can read it. `beside` in `save.rs:56` should make it with 600 on Unix.
 - `a_link_to_a_file_that_is_not_there_yet_stays_a_link`: such a link is replaced by the file. The comment says that a link stays a link, and that is so only when its target exists.
-- `heartwood info --json` prints the control character U+009B of a name as it is. Some terminals take it for the start of a command. `quoted` in `report.rs:272` escapes only what lies below the space. All other output escapes names well.
+- `no_control_character_of_a_name_reaches_the_terminal`: `heartwood info --json` prints the control character U+009B of a name as it is. Some terminals take it for the start of a command. `quoted` in `report.rs:272` escapes only what lies below the space. All other output escapes names well.
 
 ### 10. A small file asks for much time and memory
 
@@ -102,6 +108,8 @@ A STEP file of 40 kB places a block 2^30 times. The reader keeps 262,144 of them
 | `convert` to .hw, `hole`, `boolean`, `image` | 4 to 9 s | 2.5 to 3 GB |
 | `section` | 15 s | 4.4 GB |
 | `draw` | stopped after 40 s | 3 GB |
+
+The commands with meshes were run again with the new mesher, and nothing changed.
 
 - `bodies` in `main.rs` has the limit `MAX_FACES`, 4 million, which would be about 7 GB for these solids. `draw` has none.
 - An image of 4096 x 4096 takes 1.2 GB for a cube, because each pixel is four pixels of 16 bytes. A strip at a time would do.
@@ -119,19 +127,14 @@ A STEP file of 40 kB places a block 2^30 times. The reader keeps 262,144 of them
 
 `a_path_that_cannot_be_has_no_length`: `Path.through([(0, 0, 0), (1, 0, 0), (1, 1, 0)], radius=5).length` is -0.0. The header says that `hw_pipe` reports such a path, so `hw_path_length` knows and could say it. An empty path and an empty section also give -0.
 
-### 13. The merged branch does not pass its own checks
+### 13. Both merges left tests that fail
 
-One test of the command line (finding 1) and five tests of the Python package fail, and clippy refuses an unused import in `main.rs:18`:
-
-| Test | Why |
+| Commit | Tests that fail |
 |---|---|
-| `test_help`: a text and an example for everything | `draw`, `Body.draw`, `Picture.points`, `save` and `to_bytes` have no example |
-| `test_help`: the list has every name | `Picture`, `PictureLine` and `ViewError` are missing in `help(hw)` |
-| `test_help`: mypy | two types in `_picture.py`, lines 106 and 156 |
-| `test_messages`: bodies | the loose file passes `check` now, see finding 5 |
-| `test_mistakes`: readme | the readme has 13 examples and the test counts 12 |
+| d8e0c5c | one of the command line, five of the Python package (`test_help` three times, `test_messages`, `test_mistakes`), and clippy for an unused import |
+| 3b491c4 | `check_has_exit_codes` of the command line (finding 1), and `test_a_solid_that_is_less_exact_says_so` of the Python package (finding 5a). The others are repaired |
 
-`tests/python.rs` skips when there is no Python, and mypy is skipped when it is not installed. So these can stay unseen.
+`tests/python.rs` skips when there is no Python, and mypy is skipped when it is not installed. So such faults can stay unseen.
 
 ## One word for two things, and two words for one
 
@@ -195,9 +198,9 @@ One run each on a shared machine with four cores, so only the growth counts. Tim
 | 4,096 | 221 | 886 | 1,429 | 6.0 | 3.3 | 96 | 1,600 |
 | 16,384 | 3,748 | 17,418 | 28,470 | 27 | 14 | 1,084 | 6,192 |
 
-- **Cutting many holes into one face** takes 17 times as long for four times the holes, and cutting tools that stand inside the holes takes 20 times. That is in the kernel. The place was not looked for.
+- **Cutting many holes into one face** takes 17 times as long for four times the holes, and cutting tools that stand inside the holes takes 20 times. That is in the kernel, in two places. In `boolean/arrange.rs`, `piece_along` (line 919) and `piece_on_both` (line 929) look for a piece among those between the same two nodes. A whole circle has no nodes, so all rims of all holes stand in one list, and each looks through all of it. In `boolean/label.rs`, `by_point` (line 321) goes through all pairs of equal faces for each fragment. The first needs a second key for closed pieces, such as their box or centre, and the second a list for each face. A count of the instructions shows 15 to 16 times as many for four times the holes in both.
 - **The notes** add two thirds to that. Each question about an idle tool looks at the whole face with its holes.
-- **`section`** takes 11 times as long from 4,096 to 16,384 holes.
+- **`section`** takes 9 to 11 times as long from 4,096 to 16,384 holes. It is the same `piece_on_both`.
 - **`image`** grows with the triangles, but each one costs the pixels of its box. A star with 16,000 thin rays takes 3.4 s, and its mesh 0.05 s. Going through each row from edge to edge would do. The time also grows with the size of the image, and 4096 x 4096 has 55 times as many pixels as the usual size.
 - **`tag` of one face** builds the whole body again. For a plate with 1,024 holes the next version in a file then takes 47 kB, where a cut takes 3 kB. `hw_find_face` walks through all faces, also with a point.
 
@@ -221,27 +224,27 @@ Drawings, profiles, meshes, checks, STEP and .hw files grow with the faces.
 | Arcs in a picture turn the wrong way | no, `test_the_numbers_of_an_arc_lead_from_its_start_to_its_end` |
 | Images are 20 % too narrow | no, `test_an_image_keeps_the_proportions` |
 | An error names the place of any tool | no, finding 11 |
-| Faces that lie back to back count as a concave edge | no |
-| The drawing of a section is 300 times too coarse | no |
+| Faces that lie back to back count as a concave edge | no, `test_faces_that_lie_back_to_back_have_no_bend` |
+| The drawing of a section is 300 times too coarse | no, `the_drawing_of_a_section_is_close_to_the_circle` |
 
-The four tests with a name are new and pass. The tests of the shell and of the C programs share a folder, so two runs at once from one build disturb each other. `api.c` and the tests of the package check that a report is refused, and none says that it is missing.
+The six tests with a name are new and pass. The last one is ignored all the same, because it needs the program. The tests of the shell and of the C programs share a folder, so two runs at once from one build disturb each other. `api.c` and the tests of the package check that a report is refused, and none says that it is missing.
 
-Two of the new tests are random with a fixed seed: 400 holes and 250 cuts of boxes.
+Three of the new tests are random with a fixed seed: 400 holes, 250 cuts of boxes and 60 meshes. The 14 places were broken at d8e0c5c.
 
 ## Decisions
 
-- **The first finding has no new test,** because the existing one fails and shows it. The other way was to copy it.
-- **The command line is tested from `heartwood-capi`,** because the brief names two files for tests. These four tests need the program to be built before with the same profile. The other way was to leave them out.
+- **The first finding has no new test for `check`,** because the existing one fails and shows it. The other way was to copy it.
+- **The command line is tested from `heartwood-capi`,** because the brief names two files for tests. These six tests need the program to be built before with the same profile. The other way was to leave them out.
 - **Design questions such as `closest` have tests as well.** Whoever decides that both meanings stay can delete the test.
+- **The branch holds `kernel` at 3b491c4,** merged after the first round. The other way was to report on an old commit, when three findings had been repaired meanwhile.
 - **The wheel was tried on Linux only.** OpenCASCADE was used for volumes and one refusal, and not for a comparison of times.
 
 ## Grade
 
-**6 out of 10.** The parts themselves are good: no volume was wrong in 208,000 tries, the messages about mistakes are the best part of the package, and hostile names and files do little harm. The grade is for the state after the merge. A regression that writes a wrong solid was on the branch with a red test beside it, an option that runs through the whole interface does nothing but refuse, and holes that start at the wrong height are the kind of mistake that is found in the workshop. Findings 1 to 4 are small repairs. With them and a merge that waits for green tests it is an 8.
+**6 out of 10.** The parts themselves are good: no volume was wrong in 208,000 tries, the bound on meshes holds, the messages about mistakes are the best part of the package, and hostile names and files do little harm. What keeps the grade down is what happens between the parts. Each of the two merges changed what counts as a faulty solid and left a red test that says so. A structure grew under the same version. An option that runs through the whole interface does nothing but refuse, and holes that start at the wrong height are the kind of mistake that is found in the workshop. Findings 1 to 5 are small repairs. With them and a merge that waits for green tests it is an 8.
 
-## Where this stands
+## What is still missing
 
-- **Works and was tested:** the review is complete, and all of it is on this branch. The ten tests in `review_two.rs` compile and each failed when it was run, for the reason that its text gives. In `test_review_two.py` six tests pass and eight fail as expected. This was on Linux with Python 3.13 and the library of commit d8e0c5c.
-- **Unfinished or untested:** the place in the kernel that makes many holes in one face slow was not looked for. Three of the 14 broken places have no passing test: the place in an error (an ignored test shows that fault), faces that lie back to back, and the drawing of a section. `image` and `draw` have no test that they check a solid, and the limits on memory and the control character in `--json` have none either. Windows and macOS were not tried. Whether later merges into `kernel` have repaired any finding was not checked.
-- **Known faults:** the 13 findings above. None is repaired here. The four tests of the command line in `review_two.rs` need `cargo build --profile quick -p heartwood-cli` before.
-- **Next step:** repair finding 1 with the limit `MAX_GAP` in `convert`, get the six failing tests and clippy to pass on `kernel`, and then take findings 2 to 4. Each repair removes the `ignore` or the expected failure of its test.
+- Windows and macOS were not tried, and no commercial kernel was run.
+- The limits on memory in finding 10 have no test, because one would need gigabytes itself.
+- Commands that need the program are tested only when it was built before: `cargo build --profile quick -p heartwood-cli`.

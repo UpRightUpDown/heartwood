@@ -170,6 +170,15 @@ fn degrees_are_refused_wherever_an_angle_is_a_turn() {
     }
 }
 
+#[test]
+#[ignore = "HwMeshView has a new field at its end, and HW_ABI_VERSION is still 4. hw_mesh_view then \
+            writes past the structure of a program that was built with the header before"]
+fn a_larger_structure_has_a_new_version() {
+    // Before the field `deviation` it had six pointers and four counts.
+    let before = 10 * size_of::<usize>();
+    assert!(size_of::<HwMeshView>() == before || heartwood_capi::ABI_VERSION > 4);
+}
+
 // ------------------------------------------------------------------------ files
 
 /// A new folder that goes away with the value.
@@ -283,4 +292,66 @@ fn a_counterbore_in_the_air_is_noticed() {
     let whole = 4000.0 + 3000.0 - PI * (16.0 * 3.0 + 4.0 * 2.0);
     let told = String::from_utf8_lossy(&out.stderr).contains("hole:");
     assert!(told || (left - whole).abs() < 1e-6, "{left} instead of {whole}");
+}
+
+/// A cube of 5 as another program could write it, with one plane beside its edges, and its
+/// name.
+fn beside_its_edges(dir: &Folder, off: &str, name: &str) {
+    let cube = block(v(0.0, 0.0, 0.0), 5.0, 5.0, 5.0);
+    // SAFETY: one body, no options and no place for notes.
+    let bytes = made(|out| unsafe {
+        hw_step_bytes(List::new(&cube), 1, In::new(null()), out, OutHandle::NULL)
+    });
+    let file = text(bytes.unwrap()).replacen("(5.,0.,0.)", &format!("(5.,0.,{off})"), 1);
+    std::fs::write(dir.0.join("cube.step"), file.replace("'Part'", name)).unwrap();
+}
+
+#[test]
+#[ignore = "draw and image in heartwood-cli never check a solid, and end with 0 where the other \
+            commands name a fault"]
+fn a_picture_of_a_faulty_solid_ends_with_1() {
+    let dir = Folder::new("faulty");
+    beside_its_edges(&dir, "0.5", "'Part'");
+    assert_eq!(run(&dir, "info cube.step").status.code(), Some(1));
+    for line in ["image cube.step -o cube.png", "draw cube.step cube.svg"] {
+        assert_eq!(run(&dir, line).status.code(), Some(1), "{line}");
+    }
+}
+
+#[test]
+#[ignore = "quoted in heartwood-cli/src/report.rs escapes only what is below the space, and some \
+            terminals take the character 9B for the start of a command"]
+fn no_control_character_of_a_name_reaches_the_terminal() {
+    let dir = Folder::new("control");
+    beside_its_edges(&dir, "0.", "'\\X\\9B31m'");
+    let out = String::from_utf8(run(&dir, "info --json cube.step").stdout).unwrap();
+    assert!(out.contains("31m"), "{out}");
+    assert!(!out.chars().any(|c| c.is_control() && c != '\n'), "{out:?}");
+}
+
+#[test]
+#[ignore = "it passes, but needs heartwood-cli to be built before with the same profile"]
+fn the_drawing_of_a_section_is_close_to_the_circle() {
+    let dir = Folder::new("round");
+    let disc = cylinder(v(0.0, 0.0, 0.0), v(0.0, 0.0, 1.0), 50.0, 5.0);
+    let path = std::ffi::CString::new(dir.0.join("disc.step").to_str().unwrap()).unwrap();
+    // SAFETY: one body, no options, and a string that lives until the call is over.
+    let status = unsafe {
+        let (list, path) = (List::new(&disc), Text::new(path.as_ptr()));
+        hw_step_save(list, 1, In::new(null()), path, OutHandle::NULL)
+    };
+    assert_eq!(status, HW_OK, "{}", said());
+    run(&dir, "section disc.step --at 0,0,2 -o disc.svg");
+    let svg = std::fs::read_to_string(dir.0.join("disc.svg")).unwrap();
+    let path = svg.split("<path d=\"M").nth(1).unwrap().split('Z').next().unwrap();
+    let points: Vec<[f64; 2]> = path
+        .split('L')
+        .map(|p| p.split(' ').map(|x| x.parse().unwrap()).collect::<Vec<_>>().try_into().unwrap())
+        .collect();
+    assert!(points.len() > 20);
+    for (a, b) in points.iter().zip(points.iter().cycle().skip(1)) {
+        let middle = (0.5 * (a[0] + b[0])).hypot(0.5 * (a[1] + b[1]));
+        // A ten-thousandth of the size, and the four digits in the file.
+        assert!((middle - 50.0).abs() < 0.0142 + 1e-4, "{middle} between {a:?} and {b:?}");
+    }
 }

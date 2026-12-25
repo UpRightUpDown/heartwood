@@ -69,11 +69,9 @@ class Words(unittest.TestCase):
         self.assertEqual(hw.block(1, 1, 1).translate(first).bounds.min, (5, 0, 0))
         self.assertEqual(hw.block(1, 1, 1, at=first).bounds.min, (5, 0, 0))
 
-    @unittest.expectedFailure
     def test_a_check_with_a_tolerance_means_it(self):
-        """The help says that gaps up to the tolerance are accepted. A gap that an edge or a
-        vertex knows about is accepted as well, up to 0.1 mm. The command line calls the same
-        body faulty."""
+        """A gap that an edge knows about counts like any other. It did not when the review
+        began, and the command line called the same body faulty."""
         text = hw.block(5, 5, 5).to_bytes("step").decode()
         lines = text.splitlines()
 
@@ -156,6 +154,37 @@ class Untested(unittest.TestCase):
                     self.assertAlmostEqual(line.center[0] + c * x - s * y, want[0], 6)
                     self.assertAlmostEqual(line.center[1] + s * x + c * y, want[1], 6)
         self.assertGreater(arcs, 8)
+
+    def test_faces_that_lie_back_to_back_have_no_bend(self):
+        """The body ends in a feather edge under an arc that leaves the line smoothly."""
+        shape = hw.Profile().move_to(0, 0).line_to(4, 0).line_to(4, 2)
+        sliver = hw.extrude(shape.arc_to((0, 5), (0, 0), clockwise=True).close(), 2)
+        bends = [sliver.find_edges(bend=b) for b in ("convex", "concave", "smooth")]
+        self.assertEqual(list(map(len, bends)), [8, 0, 0])
+        tip = sliver.find_edge((0, 0, 1), along=(0, 0, 1))
+        self.assertNotIn(tip, bends[0])
+
+    def test_the_deviation_of_a_mesh_is_a_bound(self):
+        """Points of the triangles against the formula, also for a body that was scaled."""
+        dice = random.Random(1225)
+        for _ in range(60):
+            size, factor = 10 ** dice.uniform(-1, 3), 10 ** dice.uniform(-1, 1)
+            thin = dice.uniform(0.1, 0.9) * size
+            chord = size * 10 ** dice.uniform(-2.5, -0.5)
+            ring = hw.torus(size / factor, thin / factor).scale(factor)
+            mesh = ring.mesh(chord, dice.choice((0.5, 1.5, 3)))
+            with self.subTest(size=size, thin=thin, chord=chord):
+                points = mesh.positions.tolist()
+                off = 0.0
+                for triangle in mesh.triangles.tolist():
+                    for weights in ((1 / 3, 1 / 3, 1 / 3), (0.5, 0.5, 0), (0, 0.5, 0.5)):
+                        corners = [points[i] for i in triangle]
+                        x, y, z = (
+                            sum(w * c[k] for w, c in zip(weights, corners)) for k in range(3)
+                        )
+                        off = max(off, abs(math.hypot(math.hypot(x, y) - size, z) - thin))
+                self.assertLessEqual(off, mesh.deviation + 1e-9 * size)
+                self.assertLessEqual(mesh.deviation, chord * (1 + 1e-9))
 
     def test_an_image_keeps_the_proportions(self):
         for size in ((200, 100), (100, 200)):
