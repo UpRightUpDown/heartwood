@@ -489,6 +489,67 @@ fn half_a_ball_and_half_a_ring_shrink_away() {
     }
 }
 
+/// A ring that is half in a block slides past its side. The part of the top in its hole closes
+/// at a place where the ring touches the side. The edge that is left goes along the lower half
+/// of the ring, also when the ring lies a little lower than the top.
+#[test]
+fn a_sunk_ring_slides_past_the_side_of_a_block() {
+    let block = block_between(vec3(-20.0, -20.0, -20.0), vec3(0.0, 20.0, 0.0));
+    let way = vec3(2.597012325176511, -1.41299906695456, 0.0);
+    let tube = |f: &(FaceId, &Face)| matches!(f.1.surface, Surface::Torus { .. });
+    for z in [0.0, -1e-9, -1e-6, -1e-3] {
+        let part = |s: f64| {
+            let at = [1e-9 + way.x * s, -8.0 + way.y * s, z];
+            union(&block, &ring(at, Vec3::Z, 4.0, 2.0))
+        };
+        let b = part(0.0).unwrap();
+        let faces: Vec<_> = b.faces().filter(tube).map(|f| f.0).collect();
+        for s in [0.5, 0.9, 1.0] {
+            let moved = move_faces(&b, &faces, &Transform::translate(way * s));
+            right(moved, volume(&part(s).unwrap()));
+        }
+    }
+}
+
+/// A rod lies in a ring and touches its top at two places. Right after it gets thinner, two
+/// edges of the ring are in the same place. The ring may not go with them.
+#[test]
+fn a_rod_in_a_ring_gets_thinner() {
+    let turn = 2.3713056525459555_f64;
+    let along = vec3(turn.cos(), turn.sin(), 0.0);
+    let ring = ring([2.5, 0.0, -1.5], Vec3::Z, 2.5, 1.5);
+    let part = |by: f64| {
+        let foot = Frame::from_z(along * -7.0 + vec3(0.0, 0.0, -3.0), along);
+        union(&ring, &cylinder(&foot, 3.0 + by, 14.0)).unwrap()
+    };
+    let b = part(0.0);
+    let wall = |f: &(FaceId, &Face)| matches!(f.1.surface, Surface::Cylinder { .. });
+    for by in [-1e-4, -0.01, -0.05, -0.1, -0.2, -0.4] {
+        let faces: Vec<_> = b.faces().filter(wall).map(|f| (f.0, by)).collect();
+        right_or_refused(offset_faces(&b, &faces), volume(&part(by)));
+    }
+}
+
+/// A boss reaches over the edge of a part that gets narrower to the top. Its underside goes,
+/// and the two walls meet instead. An inward and an outward edge become one there.
+#[test]
+fn the_underside_of_a_boss_goes() {
+    let at = |x: f64, y: f64, z: f64| Frame::WORLD.at(vec3(x, y, z));
+    let part = cone(&Frame::WORLD, 9.0, 6.0, 5.0);
+    let boss = cone(&at(-1.0, -4.0, 4.5), 2.5, 0.8, 2.0);
+    let b = union(&part, &boss).unwrap();
+    let under = |f: &(FaceId, &Face)| {
+        f.1.surface.is_plane() && f.1.surface.dist(vec3(-1.0, -6.4, 4.5)).abs() < 1e-9
+    };
+    let faces: Vec<_> = b.faces().filter(under).map(|f| f.0).collect();
+    assert_eq!(faces.len(), 1);
+    // The boss gets wider faster than the part, so the walls meet above the underside: the
+    // wall of the part goes on upwards and cuts the boss off.
+    let taller = cone(&Frame::WORLD, 9.0, 4.8, 7.0);
+    let want = union(&part, &intersect(&boss, &taller).unwrap()).unwrap();
+    right(delete_faces(&b, &faces), volume(&want));
+}
+
 /// A low step has a long strip of a ball or a ring around it. The strip is small, though
 /// it goes around most of the ball.
 #[test]

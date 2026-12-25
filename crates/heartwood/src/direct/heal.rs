@@ -701,6 +701,7 @@ impl Web<'_> {
             self.renew(w, h / 2);
             return;
         }
+        self.agree(h, k);
         let far = self.end(k);
         let (p, n) = (self.prev(k ^ 1), self.next(k));
         if p == h {
@@ -725,6 +726,29 @@ impl Web<'_> {
         self.edges[e].born = s;
         self.edges[e].seen = (0, None);
         self.renew(w, h / 2);
+    }
+
+    /// Gives the edge of `h` the sign and the line of the edge of `k` when it is about to go
+    /// on along that one and is only a stub.
+    ///
+    /// The sign of an edge changes only where its faces touch. What is left of a strip that
+    /// closed is a short edge at such a place, and its sign there is a matter of rounding.
+    /// So the long edge knows the sign.
+    fn agree(&mut self, h: u32, k: u32) {
+        /// An edge shorter than this part of the other one is a stub.
+        const STUB: f64 = 0.01;
+        let (a, b) = (&self.edges[(h / 2) as usize], &self.edges[(k / 2) as usize]);
+        if a.sign == b.sign || a.base.length_hint() >= STUB * b.base.length_hint() {
+            return;
+        }
+        let (sign, mut base) = (b.sign, b.base.clone());
+        if h & 1 == k & 1 {
+            // Both leave the same corner, so one of them runs against the other.
+            let (c, t0, t1) = super::web::reversed(&base.curve, base.t0, base.t1);
+            base = Arc::new(EdgeGeom::new(c, t0, t1));
+        }
+        let link = &mut self.edges[(h / 2) as usize];
+        (link.sign, link.base) = (sign, base);
     }
 
     /// Whether the faces of a wound have a boundary that goes around them. Only

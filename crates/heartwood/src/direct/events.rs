@@ -546,7 +546,13 @@ impl Web<'_> {
             .filter(|(f, hs)| {
                 Self::closes(&self.faces[*f as usize].old.surface)
                     && !self.shrinks_away(*f, s)
-                    && (self.has_more(*f) || self.runs_out(*f, hs, lo) == Some(false))
+                    && (self.has_more(*f)
+                        || match self.runs_out(*f, hs, lo) {
+                            Some(out) => !out,
+                            // Two rings that fell together have the whole surface between
+                            // them, or nothing.
+                            None => bands.contains(f),
+                        })
             })
             .map(|x| x.0)
             .collect();
