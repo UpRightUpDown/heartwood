@@ -4,7 +4,7 @@
 //! `HEARTWOOD_FUZZ=1000000 cargo test -p heartwood-capi --test hostile` runs
 //! longer, and `HEARTWOOD_SEED` chooses other arguments. A call that takes very
 //! long is named with its number. `HEARTWOOD_SHOW` with that number prints the
-//! bodies that the call gets. A panic is a mistake wherever it happens, also when
+//! bodies that the call gets, and saves them as files. A panic is a mistake wherever it happens, also when
 //! the caller only gets an error for it, so the test fails and names each call.
 
 use heartwood::audit::Rng;
@@ -151,8 +151,14 @@ value! {
         HwTransform { m }
     };
     HwDraw: |h| {
-        let kind = h.below(17) as i32 - 1;
-        HwDraw { kind, turn: h.below(3) as i32, v: std::array::from_fn(|_| h.number()) }
+        // Steps at random rarely make a wire, so half of them are a whole one.
+        let whole = [HW_DRAW_CIRCLE, HW_DRAW_RECTANGLE, HW_DRAW_SLOT, HW_DRAW_REGULAR_POLYGON];
+        let kind = if h.below(2) == 0 { whole[h.below(4)] } else { h.below(17) as i32 - 1 };
+        let mut v = std::array::from_fn(|_| h.number());
+        if kind == HW_DRAW_REGULAR_POLYGON && !h.wrong() {
+            (v[2], v[3], v[6]) = (3.0 + h.below(5) as f64, 0.0, 0.0);
+        }
+        HwDraw { kind, turn: h.below(3) as i32, v }
     };
     HwStep: |h| {
         let kind = h.below(6) as i32 - 1;
@@ -328,6 +334,12 @@ impl<T: Object> Argument for Handle<T> {
         };
         if h.show && T::NAME == HwBody::NAME {
             let body = Handle::<HwBody>::from_number(number).get("it");
+            if let Ok(b) = &body {
+                // Files with every bit of the bodies, to go on with elsewhere.
+                let file = format!("shown{number}.hw");
+                std::fs::write(&file, heartwood_io::native([(b.body(), "")])).unwrap();
+                eprintln!("saved as {file}");
+            }
             eprintln!("{:#?}", body.map(|b| (b.bbox(), b)));
         }
         Handle::from_number(number)
