@@ -390,13 +390,18 @@ fn arcs(t: &str) -> Vec<f64> {
     sums.into_values().collect()
 }
 
-/// The side of a hole just reaches over the place where the rod would have its seam.
+/// The side of a hole just reaches over the place where the rod would have its seam. The
+/// hole is tilted upwards by some angles, so that the outermost place of its rim is not
+/// always one at which the search looks.
 #[test]
 fn a_seam_does_not_cut_through_the_side_of_a_hole() {
     // Seen from the axis the hole reaches this far to either side.
     let (r, half) = (0.5, (0.5f64 / 4.0).asin());
-    for by in [1e-2, 1e-3, 1e-4, 1e-5, 1e-6, -1e-5, -1e-3] {
-        let b = holes(&cylinder(&Place::WORLD, 4.0, 6.0), &[(half - by, 3.0, r)]);
+    let all = [1e-2, 1e-3, 1e-4, 1e-5, 1e-6, -1e-5, -1e-3];
+    for (by, tilt) in all.iter().flat_map(|&by| [0.0, 0.2, 0.37, 0.5, 0.63].map(|t| (by, t))) {
+        let d = radial(half - by) * f64::cos(tilt) + Vec3::Z * tilt.sin();
+        let tool = cylinder(&Place::from_z(d * 2.8 + Vec3::Z * 2.0, d), r, 9.0);
+        let b = subtract(&cylinder(&Place::WORLD, 4.0, 9.0), &tool).unwrap();
         right(&format!("{by}"), &b, 1, 0);
         let t = text("rod", &b);
         // The seam of the rod starts at z = 0. It passes outside of the hole.
@@ -517,4 +522,23 @@ fn a_surface_that_ends_before_its_face_is_written_longer() {
         }
         with_volume(&t, 28.0 / 3.0);
     }
+}
+
+/// A free-form rod whose lower half has lost its front and whose upper half its back, with
+/// a slot between the two on one side. What is left of the round face goes further than
+/// once round without closing, so no upright line is free of it. The writer cannot cut
+/// such a face, and says so.
+#[test]
+fn a_face_that_overlaps_itself_all_the_way_round_is_refused() {
+    let b = to_nurbs(&cylinder(&Place::WORLD, 4.0, 2.0)).unwrap();
+    let tools = [
+        block_between(vec3(-9.0, -9.0, -1.0), vec3(9.0, -2.0, 1.0)),
+        block_between(vec3(-9.0, 2.0, 1.0), vec3(9.0, 9.0, 3.0)),
+        block_between(vec3(2.9, -9.0, 0.8), vec3(9.0, 9.0, 1.2)),
+    ];
+    let b = subtract_all(&b, &tools).unwrap();
+    let mut out = Vec::new();
+    let messages = write(&[&b], &WriteOptions::default(), &mut out);
+    let messages = format!("{messages:?}");
+    assert!(messages.contains("found no seam"), "{messages}");
 }
