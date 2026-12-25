@@ -160,7 +160,8 @@ impl<'a> Group<'a> {
     }
 
     /// The solid closest to a point. The first of several that are equally close, up to
-    /// 1e-9. `None` for a group without solids.
+    /// 1e-9. `None` for a group without solids. A point more than about 1e19 away is
+    /// refused.
     pub fn nearest_to_point(&self, p: Point) -> Result<Option<Nearest>, RelateError> {
         if !p.is_finite() {
             return Err(RelateError::BadNumber);
@@ -181,6 +182,11 @@ impl<'a> Group<'a> {
             first.take(new.body, new.dist, new);
             limit.set(sq(first.least + SAME));
         });
+        // The tree has 32 bits for the square of a distance. Farther away than they reach
+        // it finds nothing.
+        if first.best.is_none() && self.tree.len() > 0 {
+            return Err(RelateError::BadNumber);
+        }
         Ok(first.best.map(|b| b.1))
     }
 }

@@ -402,7 +402,8 @@ fn the_first_of_several_that_are_equally_close_is_nearest() {
     let ball = sphere(&Frame::WORLD, 1.0);
     let mut r = Rng::new(82);
     for n in [2, 5, 12] {
-        let turn = |k: usize| Transform::rotate(Vec3::ZERO, Vec3::Z, k as f64 * 2.0 * PI / n as f64);
+        let turn =
+            |k: usize| Transform::rotate(Vec3::ZERO, Vec3::Z, k as f64 * 2.0 * PI / n as f64);
         for k in 0..4 {
             let m = if k == 0 { Transform::IDENTITY } else { any_move(&mut r) };
             let around = |far: f64| (0..n).map(move |k| turn(k).point(vec3(far, 0.0, 0.0)));
@@ -452,6 +453,18 @@ fn bad_input_is_refused_in_words() {
     assert_eq!(group.nearest(&cube), Ok(None));
     assert!(group.clashes(1.0).unwrap().pairs.is_empty());
     assert_eq!(group.nearest_to_point(vec3(f64::NAN, 0.0, 0.0)), Err(RelateError::BadNumber));
+    // Too far to measure is no reason to say that there is nothing.
+    let group = Group::new(std::slice::from_ref(&cube)).unwrap();
+    assert_eq!(group.nearest_to_point(vec3(1e10, 0.5, 0.5)).unwrap().unwrap().dist, 1e10 - 1.0);
+    for x in [1e30, 1e200, f64::MAX] {
+        assert_eq!(group.nearest_to_point(vec3(x, 0.0, 0.0)), Err(RelateError::BadNumber));
+    }
+    let two = [cube.clone(), cube.transformed(&Transform::translate(vec3(5.0, 0.0, 0.0)))];
+    for clearance in [4.1, 1e10, 1e30, 1e200, f64::MAX] {
+        assert!(closer_than(&two[0], &two[1], clearance).unwrap(), "{clearance:e}");
+        let found = Group::new(&two).unwrap().clashes(clearance).unwrap();
+        assert_eq!(found.pairs.len(), 1, "{clearance:e}");
+    }
     let bodies = [far];
     assert_eq!(Group::new(&bodies).err(), Some(RelateError::TooFar));
     assert_eq!(RelateError::Empty.to_string(), "a body has no faces");
