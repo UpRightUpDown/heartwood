@@ -14,6 +14,7 @@ use heartwood::query::{Side, contains_many, rays_many};
 use heartwood::relate::{Group, distance, section, split};
 use heartwood::sweep::{Profile, extrude, extrude_surface};
 use heartwood::topo::{Body, check};
+use heartwood::view::{self, View, draw};
 use heartwood_step::{ReadOptions, WriteOptions};
 use kernel_bench::{Error, Frame, KNOTS, Kernel, Mesh, Res, Shape, Sheet, Vec3, aside, station};
 
@@ -39,6 +40,20 @@ fn surface(f: &math::Frame, heights: &[Vec<f64>]) -> Res<NurbsSurface> {
     let at = |i: usize, j: usize| f.to_world(vec3(station(i), station(j), heights[i][j]));
     let points = (0..64).map(|k| at(k % 8, k / 8)).collect();
     Ok(NurbsSurface::new(3, 3, KNOTS.to_vec(), KNOTS.to_vec(), points, None)?)
+}
+
+/// How long a line of a drawing is.
+fn length(s: &view::Shape) -> f64 {
+    let through = |n: usize| -> f64 {
+        let at = |i: usize| s.at(i as f64 / n as f64);
+        (0..n).map(|i| (at(i + 1) - at(i)).norm()).sum()
+    };
+    match s {
+        view::Shape::Segment { .. } => through(1),
+        view::Shape::Points(p) => through(p.len() - 1),
+        // The error falls by 4 with twice the points, so this takes away most of it.
+        _ => (4.0 * through(2048) - through(1024)) / 3.0,
+    }
 }
 
 impl Kernel for Heartwood {
@@ -141,6 +156,15 @@ impl Kernel for Heartwood {
     fn split(&mut self, a: &Placed, o: Vec3, n: Vec3) -> Res<[Placed; 2]> {
         let two = split(a.body(), point(o), point(n))?;
         Ok([two.below.into(), two.above.into()])
+    }
+    fn drawing(&mut self, a: &Placed, way: Vec3, chord: f64) -> Res<[f64; 2]> {
+        // Without the edges at which a face goes on smoothly, as the case wants it.
+        let opt = view::Options { tolerance: chord, hidden: true, smooth: false };
+        let all = draw(std::slice::from_ref(a), &View::along(point(way)), &opt)?;
+        let sum = |visible: bool| {
+            all.lines.iter().filter(|l| l.visible == visible).map(|l| length(&l.shape)).sum()
+        };
+        Ok(aside(|| [sum(true), sum(false)]))
     }
     fn cross(&mut self, a: &Sheet, b: &Sheet) -> Res<Vec<Vec<Vec3>>> {
         let s = surface(&frame(&a.at), &a.heights)?;
