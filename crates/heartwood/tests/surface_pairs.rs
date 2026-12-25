@@ -981,3 +981,44 @@ fn a_ring_that_touches_an_edge_all_around() {
         }
     }
 }
+
+/// A plane that cuts the top of a ring in a crescent, thinner than the way between the
+/// nodes. Points of the curve were up to 0.009 off the ring, and the place of a point on
+/// the curve was found on the other side of the crescent.
+#[test]
+fn thin_crescents_on_large_rings() {
+    let mut bad = vec![];
+    for (major, minor) in [(10.0, 1.0), (1000.0, 10.0), (1000.0, 1.0)] {
+        for depth in [1e-5, 1e-4, 1e-3, 1e-2] {
+            let ring = Surface::Torus { f: Frame::WORLD, major, minor };
+            // It touches the top circle at y = 0 and is `depth` below it at x = major.
+            let plane = Surface::plane(vec3(0.0, 0.0, minor), vec3(depth / major, 0.0, 1.0).unit());
+            let half = (2.0f64 * minor * depth).sqrt();
+            let h = 1.2 * (major + minor);
+            let region = Aabb { min: Vec3::splat(-h), max: Vec3::splat(h) };
+            let SurfacePair::Meets { curves, .. } = intersect_surfaces(&ring, &plane, &region, 1e-7) else {
+                panic!("the same surface")
+            };
+            let side = |p: Vec3| (p.x * p.x + p.y * p.y).sqrt() - major;
+            let (mut off, mut jumps, mut lost) = (0.0f64, 0, 0.0f64);
+            for c in &curves {
+                let n = 2000;
+                let at = |i: usize| c.curve.eval(c.t0 + (c.t1 - c.t0) * i as f64 / n as f64);
+                for i in 0..n {
+                    let (p, q) = (at(i), at(i + 1));
+                    off = off.max(ring.dist(p).abs().max(plane.dist(p).abs()));
+                    // Away from the tips the two sides are far from the top circle.
+                    let (a, b) = (side(p), side(q));
+                    jumps += usize::from(a * b < 0.0 && a.abs().min(b.abs()) > 0.2 * half);
+                    if i % 20 == 0 {
+                        lost = lost.max(c.curve.eval(c.curve.project(p, c.t0)).dist(p));
+                    }
+                }
+            }
+            if curves.is_empty() || off > 1e-9 || jumps > 0 || lost > 1e-9 {
+                bad.push(format!("{major} {minor} {depth}: {} curves, {off:e} off, {jumps} jumps, {lost:e} from its place", curves.len()));
+            }
+        }
+    }
+    assert!(bad.is_empty(), "{bad:#?}");
+}
