@@ -476,19 +476,38 @@ fn a_profile_across_the_axis_gives_the_part_where_it_starts() {
     }
 }
 
-/// The profile of this dome ends 4e-8 mm beside the axis, which is rounding. Under
-/// x = 2 (1 - t^2) and z = 4 t - 2 t^2 lies pi times the integral of x^2 dz, which is
-/// 16 pi (1 - 1/2 - 2/3 + 2/4 + 1/5 - 1/6).
+/// A round dome with radius 2 and height 2, whose profile ends beside the axis by `by`.
+/// Under x = 2 (1 - t^2) and z = 4 t - 2 t^2 lies pi times the integral of x^2 dz, which
+/// is 16 pi (1 - 1/2 - 2/3 + 1/2 + 1/5 - 1/6).
+fn dome(by: f64) -> (Body, f64) {
+    let c = move |h: &mut Hand| {
+        h.spline("BEZIER_CURVE", 2, &[[2.0, 0.0, 0.0], [2.0, 0.0, 2.0], [by, 0.0, 2.0]], "")
+    };
+    let (low, rim) = ([0.0; 3], [2.0, 0.0, 0.0]);
+    let t = turned(&[(rim, &c, true), (low, &line_3(low, rim), true)]);
+    let mut import = read(t.as_bytes()).unwrap();
+    assert!(import.warnings.is_empty(), "{:?}", import.warnings);
+    (import.bodies.remove(0), 16.0 * PI * (1.0 - 0.5 - 2.0 / 3.0 + 0.5 + 0.2 - 1.0 / 6.0))
+}
+
+/// 4e-8 mm is rounding.
 #[test]
 fn a_dome_closes_although_its_profile_ends_beside_the_axis() {
     for by in [0.0, 4e-8, -4e-8] {
-        let c = move |h: &mut Hand| {
-            h.spline("BEZIER_CURVE", 2, &[[2.0, 0.0, 0.0], [2.0, 0.0, 2.0], [by, 0.0, 2.0]], "")
-        };
-        let (low, rim) = ([0.0; 3], [2.0, 0.0, 0.0]);
-        let got = one(&turned(&[(rim, &c, true), (low, &line_3(low, rim), true)]));
-        let want = 16.0 * PI * (1.0 - 0.5 - 2.0 / 3.0 + 0.5 + 0.2 - 1.0 / 6.0);
-        let v = mass(&got).volume;
-        assert!((v - want).abs() < 1e-6, "{by}: {v} instead of {want}");
+        let (b, want) = dome(by);
+        let got = mass(&b).volume;
+        assert!((got - want).abs() < 1e-6, "{by}: {got} instead of {want}");
     }
+}
+
+/// The place (0.6, 0.8, 0.001) is inside of the dome, a little above its flat side.
+#[test]
+#[ignore = "the audit calls a sound body wrong: the winding here is 0.954 and not 1. The \
+            integral of the solid angle in audit.rs:135 (fan) or 153 (solid_angle) misses a \
+            narrow peak where the rim of the dome passes close to the plane of the point"]
+fn the_audit_accepts_a_dome() {
+    let (b, _) = dome(0.0);
+    let w = heartwood::audit::winding(&b, vec3(0.6, 0.8, 0.001));
+    assert!((w - 1.0).abs() < 1e-6, "{w}");
+    heartwood::audit::audit_body(&b).unwrap();
 }

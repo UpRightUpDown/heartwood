@@ -3,6 +3,7 @@
 #![allow(dead_code)]
 
 use heartwood::Body;
+use heartwood::audit::audit_body;
 use heartwood::mass::mass;
 use heartwood::math::{Transform, vec::vec3};
 use heartwood::topo::check;
@@ -300,13 +301,15 @@ pub fn turned(pieces: &[Turned]) -> String {
     h.text(&[solid])
 }
 
-/// The only solid of a file without any warning.
+/// The only solid of a file without any warning. The audit sees faces that are inside out,
+/// and the check does not.
 pub fn one(text: &str) -> Body {
     let mut import = read(text.as_bytes()).unwrap();
     assert!(import.warnings.is_empty(), "{:?}", import.warnings);
     assert_eq!(import.bodies.len(), 1);
     let b = import.bodies.remove(0);
     check(&b, 1e-6).unwrap();
+    audit_body(&b).unwrap();
     b
 }
 
