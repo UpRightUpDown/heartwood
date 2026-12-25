@@ -202,6 +202,26 @@ fn shells_inside_each_other() {
     assert!(x.warnings.is_empty(), "{:?}", x.warnings);
 }
 
+/// Files of version 5059 do not say which shell is around the material, and their fins
+/// have no sense.
+#[test]
+fn old_files_with_hollows_and_round_holes() {
+    let mut r = Rng::new(5);
+    let f = anywhere(&mut r, 10.0);
+    let at = |x: f64, y: f64, z: f64| f.at(f.to_world(vec3(x, y, z)));
+    let mut b = p::block(&f, vec3(20.0, 20.0, 20.0));
+    b = boolean(&b, &p::cylinder(&at(15.0, 15.0, -1.0), 2.0, 30.0), Op::Subtract).unwrap();
+    b = boolean(&b, &p::sphere(&at(5.0, 5.0, 5.0), 3.0), Op::Subtract).unwrap();
+    b = boolean(&b, &p::block(&at(3.0, 12.0, 12.0), vec3(4.0, 5.0, 6.0)), Op::Subtract).unwrap();
+    for style in [PLAIN, MIXED, MIXED, MIXED] {
+        let x = read(&old(&export(&b, &style, &mut r))).unwrap();
+        let want = 8000.0 - 80.0 * PI - 36.0 * PI - 120.0;
+        assert!((volume(&x) / want - 1.0).abs() < 1e-12, "{} {:?}", volume(&x), x.warnings);
+        assert!(x.warnings.is_empty(), "{:?}", x.warnings);
+        audit_body(&x.assembly.solids[0].body).unwrap();
+    }
+}
+
 #[test]
 fn the_simple_forms_are_right() {
     has_volume(&scooped(false), scooped_volume(), 1e-12);
@@ -382,15 +402,7 @@ fn with_user_fields(d: &Doc) -> Vec<u8> {
         }
         out += &format!("{} ", n.index);
         for v in &n.values {
-            out += &match v {
-                P(i) => format!("{i} "),
-                D(i) | N(i) | U(i) => format!("{i} "),
-                C(c) => (*c as char).to_string(),
-                L(x) => if *x { "T" } else { "F" }.into(),
-                F(x) => format!("{x:e} "),
-                V(v) => format!("{:e} {:e} {:e} ", v[0], v[1], v[2]),
-                NoF | NoV => "?".into(),
-            };
+            out += &word(v);
         }
         out += "0 ";
     }

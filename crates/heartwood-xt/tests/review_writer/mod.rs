@@ -303,3 +303,56 @@ pub fn anywhere(r: &mut Rng, far: f64) -> Frame {
 /// Files with surfaces and curves that no body of the kernel has: offsets, sweeps,
 /// blends, curves in surfaces, B-splines, folded rings and hollows.
 pub mod odd;
+
+/// The same model in the text of version 5059, from the 1990s. There shells do not say
+/// what is material, and fins have no sense.
+pub fn old(d: &Doc) -> Vec<u8> {
+    let about = ": TRANSMIT FILE created by modeller version 504068";
+    let mut out = format!("T{} {about}15 SCH_504068_50590 ", about.len());
+    let shells: Vec<u32> = d.nodes.iter().filter(|n| n.kind == 13).map(|n| n.index).collect();
+    for n in d.nodes.iter().filter(|n| n.kind != 19) {
+        let v = &n.values;
+        let pick = |list: &[usize]| list.iter().map(|&i| v[i].clone()).collect::<Vec<_>>();
+        let values = match n.kind {
+            12 => {
+                let mut o = pick(&[0, 1, 2, 3, 4, 5, 7, 8, 6]);
+                o.extend([D(1), P(0), P(0), P(0), D(1), P(shells[0]), P(0), P(0), P(0)]);
+                o
+            }
+            13 => {
+                let at = shells.iter().position(|&s| s == n.index).unwrap();
+                let mut o = pick(&[0, 1, 2]);
+                o.push(P(shells.get(at + 1).copied().unwrap_or(0)));
+                o.extend(pick(&[4, 5, 6]));
+                o
+            }
+            14 => pick(&[0, 1, 3, 4, 5, 6, 7, 8, 2, 9, 10]),
+            16 => pick(&[0, 1, 3, 4, 5, 6, 2, 7, 8]),
+            17 => pick(&[1, 2, 3, 4, 5, 6, 7]),
+            18 => pick(&[0, 1, 2, 3, 4, 5, 6]),
+            _ => v.clone(),
+        };
+        out += &format!("{} ", n.kind);
+        if let Some(c) = n.count {
+            out += &format!("{c} ");
+        }
+        out += &format!("{} ", n.index);
+        for v in &values {
+            out += &word(v);
+        }
+    }
+    (out + "1 0 ").into_bytes()
+}
+
+/// A value as it stands in a text.
+pub fn word(v: &Val) -> String {
+    match v {
+        P(i) => format!("{i} "),
+        D(i) | N(i) | U(i) => format!("{i} "),
+        C(c) => (*c as char).to_string(),
+        L(x) => if *x { "T" } else { "F" }.into(),
+        F(x) => format!("{x:e} "),
+        V(v) => format!("{:e} {:e} {:e} ", v[0], v[1], v[2]),
+        NoF | NoV => "?".into(),
+    }
+}
