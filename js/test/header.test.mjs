@@ -54,31 +54,39 @@ test("the names of constants stand at their numbers", () => {
     [types.Place.fields.side, { boundary: "ON_BOUNDARY" }],
     [types.Closest.fields.kind, {}],
     [types.Distance.fields.clash, {}],
+    [types.PictureLine.fields.kind, {}],
+    [types.PictureLine.fields.shape, { nurbs: "NURBS_CURVE" }],
+    [types.PictureLine.fields.on, {}],
+    [types.FaceFilter.fields.kind, { nurbs: "NURBS_SURFACE" }],
+    [types.EdgeFilter.fields.kind, { nurbs: "NURBS_CURVE" }],
+    [types.EdgeFilter.fields.bend, {}],
     [types.StepOptions.fields.schema, {}],
     [types.StepOptions.fields.unit, { mm: "MILLIMETRES", cm: "CENTIMETRES", m: "METRES", in: "INCHES" }],
   ];
   for (const [{ names }, other] of lists)
     names.forEach((name, i) => assert.equal(value(other[name] ?? name.toUpperCase()), i, name));
+  assert.equal(value("SUBTRACT"), 1);
+  assert.equal(value("INTERSECT"), 2);
+  assert.match(source, /const \[SUBTRACT, INTERSECT\] = \[1, 2\]/);
+  assert.equal(value("PICTURE_SVG"), 0);
+  assert.equal(value("PICTURE_DXF"), 1);
 });
 
 test("every function of the header has a place in the package", () => {
   // Those that need a file system, which a page does not have, and those for which
   // `kernel.call` is enough.
   const left = new Set([
-    "hw_abi_version", "hw_boolean", "hw_profile_place", "hw_ray_hits", "hw_audit_boolean",
+    "hw_abi_version", "hw_boolean", "hw_subtract", "hw_subtract_all", "hw_intersect", "hw_profile_place", "hw_ray_hits", "hw_audit_boolean",
     "hw_vertex", "hw_mesh_face", "hw_mesh_view", "hw_mesh_range", "hw_mesh_measure",
     "hw_import_bytes", "hw_report_same", "hw_report_after", "hw_report_before",
     "hw_report_changed", "hw_report_runs", "hw_report_tolerance", "hw_report_then",
     "hw_versions_open", "hw_versions_count", "hw_versions_get", "hw_versions_append",
     "hw_mesh_save", "hw_step_save", "hw_import_load", "hw_import_save", "hw_native_save",
-    // New in the C interface, and not in this package yet.
-    "hw_tube", "hw_boolean_all", "hw_hole", "hw_round_points", "hw_find_faces",
-    "hw_find_edges", "hw_image",
   ]);
   const all = [...header.matchAll(/HW_API [^;]*?\b(hw_\w+)\(/g)].map(([, name]) => name);
   assert.ok(all.length > 80);
   const used = new Set(source.match(/\bhw_\w+/g));
   for (const name of all) assert.notEqual(used.has(name), left.has(name), name);
   for (const name of [...used, ...left])
-    assert.ok(all.includes(name) || /^hw_(de)?alloc$/.test(name), `${name} is not in the header`);
+    assert.ok(all.includes(name) || /^hw_(de)?alloc$|^hw_memory_(full|limit)$/.test(name), `${name} is not in the header`);
 });

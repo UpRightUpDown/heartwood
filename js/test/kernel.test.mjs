@@ -201,7 +201,7 @@ test("mistakes are errors with a kind", () => {
   assert.throws(() => block.union(null), refused("argument"));
   assert.throws(() => block.toMeshFile("doc"), refused("argument", /stl/));
   assert.throws(() => block.tag(1.5), refused("argument"));
-  assert.throws(() => block.toSTEP({ unit: "mile" }), RangeError);
+  assert.throws(() => block.toSTEP({ unit: "mile" }), refused("argument", /`unit` must be one of mm/));
   assert.throws(() => kernel.read("nothing"), refused("step"));
   assert.throws(() => block.mesh({ chord: -1 }), HeartwoodError);
   // After all of these the kernel still works.

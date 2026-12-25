@@ -3,4 +3,4 @@ import { compile, load } from "../src/index.js";
 
 const { HEARTWOOD_WASM: other } = process.env;
 const module = other ? await compile(new URL(`file://${other}`)) : await compile();
-export const start = () => load(module);
+export const start = (options) => load(module, options);

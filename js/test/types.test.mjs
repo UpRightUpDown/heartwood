@@ -25,6 +25,15 @@ test("the types fit the code", { skip: !installed && "run npm install" }, async 
   });
   assert.deepEqual(wrong, []);
 
+  // A project for Node that knows neither a page nor the types of Node.
+  const bareFile = fileURLToPath(new URL("../src/worker.d.ts", import.meta.url));
+  const bare = ts.createProgram([bareFile], {
+    strict: true, noEmit: true, target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext,
+    moduleResolution: ts.ModuleResolutionKind.Bundler, lib: ["lib.es2022.d.ts"], types: [],
+  });
+  const missing = ts.getPreEmitDiagnostics(bare).map((d) => ts.flattenDiagnosticMessageText(d.messageText, " "));
+  assert.deepEqual(missing, []);
+
   const checker = program.getTypeChecker();
   const file = program.getSourceFiles().find((f) => f.fileName.endsWith("src/index.d.ts"));
   const said = checker.getExportsOfModule(checker.getSymbolAtLocation(file));
@@ -37,7 +46,7 @@ test("the types fit the code", { skip: !installed && "run npm install" }, async 
     const members = [...symbol.members.values()].map((m) => m.escapedName);
     for (const name of real) assert.ok(members.includes(name), `${symbol.name}.${name} has no type`);
     // Fields are made by the constructor, so the prototype does not have them.
-    for (const name of members.filter((n) => !n.startsWith("__") && !["kind", "kernel"].includes(n)))
+    for (const name of members.filter((n) => !n.startsWith("__") && !["kind", "kernel", "notes"].includes(n)))
       assert.ok(name in prototype, `${symbol.name}.${name} is not in the code`);
   }
 });

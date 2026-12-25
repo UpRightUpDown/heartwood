@@ -1096,7 +1096,7 @@ export class Body extends Thing {
 
   /** A STEP file with this body. */
   toSTEP(options) {
-    return this.kernel.toSTEP([this], options);
+    return this.kernel.toSTEP(this, options);
   }
   /** A file in Heartwood's own format. */
   toNative() {
@@ -1296,12 +1296,13 @@ export class Path extends Drawing {
 
 /** Bodies as visible and hidden lines in a plane. `draw` makes it. */
 export class Picture extends Thing {
+  #lines = null;
   /**
    * The lines, each visible or hidden as a whole. They are exact. Where several fall onto
    * each other, one of them stands for all.
    */
   get lines() {
-    return this.kernel.list(types.PictureLine, "hw_picture_lines", this);
+    return (this.#lines ??= this.kernel.list(types.PictureLine, "hw_picture_lines", this));
   }
   /** A chain of points along the line with this number, ends included. */
   points(index) {

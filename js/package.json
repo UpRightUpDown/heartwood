@@ -29,7 +29,7 @@
     "./heartwood.wasm": "./dist/heartwood.wasm",
     "./package.json": "./package.json"
   },
-  "files": ["src", "dist/*.wasm"],
+  "files": ["src", "dist/*.wasm", "LICENSE-APACHE", "LICENSE-MIT"],
   "engines": { "node": ">=22.3" },
   "scripts": {
     "build": "node build.mjs",
@@ -39,7 +39,6 @@
   },
   "devDependencies": {
     "binaryen": "134.0.0",
-    "esbuild": "0.28.2",
     "typescript": "^5.9.0"
   }
 }

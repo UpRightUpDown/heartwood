@@ -1,8 +1,8 @@
 // What the review of the package found. `docs/research/review-js.md` explains each one.
 //
-// A test with `todo` fails until the fault is repaired, and then the mark can go. The
-// others hold, and nothing tested them before. Two need 4 GB of memory, so they run only
-// with `HEARTWOOD_LARGE=1`.
+// Two faults are still there, marked with `todo`. They are in the reader for STEP files and in
+// the mesher, and `limits.test.mjs` tests what a page can do about them. One test needs 4 GB
+// of memory, so it runs only with `HEARTWOOD_LARGE=1`.
 
 import assert from "node:assert/strict";
 import { existsSync, readFileSync } from "node:fs";
@@ -52,8 +52,7 @@ async function apart(code, ms) {
 
 // ------------------------------------------------------------------ arguments
 
-const strings = "a string goes to the module as an address, so '5' becomes a radius of a kilometre";
-test("a number in a string is that number, or an error", { todo: strings }, async () => {
+test("a number in a string is that number, or an error", async () => {
   const kernel = await start();
   // `input.value` of a slider is a string.
   const calls = {
@@ -79,21 +78,18 @@ test("a number in a string is that number, or an error", { todo: strings }, asyn
   assert.deepEqual(wrong, []);
 });
 
-const wrongFace = "NaN, null, 1.9 and 2 ** 32 are made whole on the way and name another face";
-test("only a whole number names a face", { todo: wrongFace }, async () => {
+test("only a whole number names a face", async () => {
   const block = (await start()).block(1, 2, 3);
   for (const id of [NaN, null, undefined, 1.9, 2 ** 32, "2"])
     assert.throws(() => block.faceArea(id), { name: "HeartwoodError" }, `face ${id}`);
 });
 
-const wraps = "BigInt(tag) keeps the last 64 bits, so 2n ** 64n + 5n becomes 5";
-test("a tag that does not fit is refused", { todo: wraps }, async () => {
+test("a tag that does not fit is refused", async () => {
   const block = (await start()).block(1, 2, 3);
   assert.throws(() => block.tag(2n ** 64n + 5n), { kind: "argument" });
 });
 
-const deadly = "#run takes every exception for a trap, also a TypeError of JavaScript, and gives up the kernel";
-test("a mistake in an argument does not end the kernel", { todo: deadly }, async () => {
+test("a mistake in an argument does not end the kernel", async () => {
   const mistakes = {
     bigint: (k) => k.sphere(5n),
     name: (k) => k.call("hw_spere", 5),
@@ -115,8 +111,7 @@ test("a mistake in an argument does not end the kernel", { todo: deadly }, async
   assert.deepEqual(lost, []);
 });
 
-const stale = "after a trap that is no panic, hw_last_error still has the sentence of an earlier error";
-test("a lost kernel does not blame an earlier mistake", { todo: stale }, async () => {
+test("a lost kernel does not blame an earlier mistake", async () => {
   const kernel = await start();
   assert.throws(() => kernel.sphere(-1), /radius/);
   // Stands for running out of memory or stack, which leave no sentence either.
@@ -126,12 +121,14 @@ test("a lost kernel does not blame an earlier mistake", { todo: stale }, async (
   );
 });
 
-const lists = "an array is passed as an address, and the error speaks of an object that was freed";
-test("a list of tools is understood, or the error says what is wrong", { todo: lists }, async () => {
+test("a list of tools is understood, or the error says what is wrong", async () => {
   const kernel = await start();
   const [block, ball] = [kernel.block(9, 9, 9), kernel.sphere(1)];
-  // `kernel.union` takes a list, and `body.union` does not.
-  assert.throws(() => block.subtract([ball]), { kind: "argument" });
+  near(block.subtract([ball]).volume, 729 - Math.PI / 6);
+  near(block.union([ball, [ball.translate([9, 0, 0])]]).volume, 729 + (14 / 6) * Math.PI);
+  near(kernel.union(block, ball).volume, 729 + (7 / 6) * Math.PI);
+  for (const wrong of [() => block.subtract(5), () => block.union("ball"), () => block.intersect([null])])
+    assert.throws(wrong, { kind: "argument", message: /must be bodies, not/ });
 });
 
 // --------------------------------------------------------------------- memory
@@ -187,10 +184,9 @@ test("a recursion without end in the page does not end the kernel", async () => 
   near(kernel.block(1, 2, 3).volume, 6);
 });
 
-const full = "a full memory is a trap: the kind is internal, and the kernel is lost";
 // The collector gives bodies back between two tasks, so a long loop that frees nothing keeps
 // all of them. About a million blocks fill 4 GB.
-test("a full memory gives the error that the types name", { todo: full, skip: large }, async () => {
+test("4 GB of memory can be used up", { skip: large }, async () => {
   const kernel = await start();
   const ball = kernel.sphere(1000);
   const meshes = [];
@@ -200,41 +196,37 @@ test("a full memory gives the error that the types name", { todo: full, skip: la
   assert.throws(fill, { kind: "too-large" });
 });
 
-const asleep = "a trap in a thread of the pool ends that worker, and the kernel waits for it for ever";
 const built = existsSync(new URL("../dist/heartwood-threads.wasm", import.meta.url));
-test("a trap in a thread is an error", { todo: asleep, skip: large || (!built && "build it first") }, async () => {
+test("a trap in a thread is an error", { skip: !built && "build it first" }, async () => {
   const got = await apart(
-    `const k = await loadThreads(4);
+    `const k = await loadThreads(4, undefined, { memory: 2 ** 25 });
      const cubes = Array.from({ length: 216 }, (_, i) =>
        k.block(10, 10, 10, [10 * (i % 6), 10 * (Math.floor(i / 6) % 6), 10 * Math.floor(i / 36)]));
      k.union(cubes).free();
      // Fills the memory. The address that comes back looks like the number of an error.
      const take = (size) => {
        try { k.call("hw_alloc", size); return false; }
-       catch (e) { if (e.kind === "internal") throw e; return true; }
+       catch (e) { if (k.lost) throw e; return true; }
      };
-     // It leaves about a megabyte, so that the first to ask for more is a thread.
-     for (const size of [2 ** 28, 2 ** 24, 2 ** 20])
-       while (k.memoryUsed < 2 ** 32 && take(size));
+     // It leaves some room, so that the first to ask for more is a thread.
+     for (const size of [2 ** 22, 2 ** 20, 2 ** 17]) while (take(size));
      for (let i = 0; i < 30; i++) k.union(cubes).free();
      return "enough memory";`,
     15_000,
   );
-  assert.notEqual(got, "no answer");
+  assert.equal(got.value?.kind, "too-large", JSON.stringify(got));
 });
 
 // ---------------------------------------------------------------------- tidy
 
-const inside = "tidy looks only one level into what it returns";
-test("tidy keeps what `read` returns", { todo: inside }, async () => {
+test("tidy keeps what `read` returns", async () => {
   const kernel = await start();
   const file = kernel.block(1, 2, 3).toSTEP();
   const { parts } = kernel.tidy(() => kernel.read(file));
   near(parts[0].body.volume, 6);
 });
 
-const drawing = "a path or a profile is no Thing, so tidy frees what it is made of";
-test("tidy keeps a drawing in an object", { todo: drawing }, async () => {
+test("tidy keeps a drawing in an object", async () => {
   const kernel = await start();
   const corner = [[0, 0, 0], [0, 0, 30], [30, 0, 30]];
   const { path } = kernel.tidy(() => ({ path: kernel.roundedPath(corner, 10) }));
@@ -265,24 +257,21 @@ test("closing a worker in the middle of a call rejects it and those that wait", 
   for (const call of calls) assert.match((await within(call)).error.message, /closed/);
 });
 
-const exit = "connect hears `error` and not `exit`, so a worker that ends leaves its calls open";
-test("a worker that ends rejects its calls", { todo: exit }, async () => {
+test("a worker that ends rejects its calls", async () => {
   const remote = other("{ end() { process.exit(1); } }");
   const got = await within(remote.end());
   remote.close();
   assert.ok(got.error, got);
 });
 
-const waits = "tidy sees a list with a promise in it, so the check for promises never works here";
-test("an async function in a worker works, or the error says why not", { todo: waits }, async () => {
+test("an async function in a worker works, or the error says why not", async () => {
   const remote = other("{ async size(k) { const b = k.block(1, 2, 3); await null; return b.volume; } }");
   const { value, error } = await within(remote.size());
   remote.close();
   assert.ok(value === 6 || /async|promise|wait/i.test(error.message.replace("#<Promise>", "")), error?.message);
 });
 
-const thrown = "serve takes the error apart, which fails for null, and the call is never answered";
-test("a function that throws null rejects its call", { todo: thrown }, async () => {
+test("a function that throws null rejects its call", async () => {
   const kernel = await start();
   const port = { postMessage: (message) => port.said(message), on: (_, hear) => (port.hear = hear) };
   serve(kernel, { wrong() { throw null; } }, port);
@@ -292,16 +281,14 @@ test("a function that throws null rejects its call", { todo: thrown }, async () 
   assert.ok((await within(said, 200)).value?.error);
 });
 
-const unstarted = "a port of a page delivers nothing to addEventListener before its start()";
-test("serve and connect start a port", { todo: unstarted }, async () => {
+test("serve and connect start a port", async () => {
   const kernel = await start();
   let started = false;
   serve(kernel, {}, { addEventListener() {}, postMessage() {}, start: () => (started = true) });
   assert.ok(started);
 });
 
-const ends = "close calls terminate(), which a port does not have";
-test("close works with a port", { todo: ends }, async () => {
+test("close works with a port", async () => {
   const kernel = await start();
   const { port1, port2 } = new MessageChannel();
   serve(kernel, { size: (k) => k.block(1, 2, 3).volume }, port2);
@@ -353,19 +340,18 @@ test("the mesh of a body from a file ends or is refused", { todo: endless }, asy
   assert.ok(got !== "no answer" && got.value.kind !== "internal", JSON.stringify(got));
 });
 
-const many = "a file of 13 kB makes 262,144 bodies, and `read` has no way to ask for less";
-test("read says how often a solid is placed", { todo: many }, async () => {
+test("read says how often a solid is placed", async () => {
   const kernel = await start();
   const ball = kernel.sphere(1);
-  const { parts } = kernel.read(kernel.toSTEP([ball, ball.translate([9, 0, 0])], { names: ["a", "b"] }));
+  const { parts } = kernel.read(kernel.toSTEP([ball, ball.translate([9, 0, 0])], { names: ["a", "a"] }));
   // A viewer needs to know that both are one solid, to draw its triangles twice.
-  assert.ok(parts.every((part) => "solid" in part || "at" in part), Object.keys(parts[0]).join());
+  assert.deepEqual(parts.map((part) => part.first), [0, 0]);
+  assert.equal(Math.abs(parts[1].at[3]), 9);
 });
 
 // ------------------------------------------------------------------- package
 
-const licence = "npm takes LICENSE and LICENSE.md along, but not LICENSE-MIT and LICENSE-APACHE";
-test("the package lists its licences", { todo: licence }, async () => {
+test("the package lists its licences", async () => {
   const { files } = JSON.parse(await readFile(new URL("../package.json", import.meta.url)));
   assert.ok(files.some((name) => name.startsWith("LICENSE")));
 });
@@ -376,9 +362,8 @@ test("nothing runs when the package is installed", async () => {
   assert.equal(dependencies, undefined);
 });
 
-const lib = "index.d.ts uses Symbol.dispose, which lib ES2023 does not have";
 const typescript = existsSync(new URL("../node_modules/typescript", import.meta.url));
-test("the types compile with the library ES2023", { todo: lib, skip: !typescript && "run npm install" }, async () => {
+test("the types compile with the library ES2023", { skip: !typescript && "run npm install" }, async () => {
   const { default: ts } = await import("typescript");
   const program = ts.createProgram([fileURLToPath(new URL("../src/index.d.ts", import.meta.url))], {
     strict: true,
