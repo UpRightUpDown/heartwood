@@ -185,6 +185,21 @@ In 2026 a triangle took 21 ns on a cylinder, 54 ns on a ball, 49 ns on a drilled
 | `MeshOptions::chord` | Its text says "at most" only where a bound is computed, and the mesh returns the largest bound that it reached | Distance |
 | Thin walls | Faces closer than the sum of their errors are tested for crossings, or the mesh says that it was not tested | Embedded |
 
+### Which of these rules the mesher keeps
+
+Kept, each with a test that failed before:
+
+- The tip of a cone comes from winding numbers, and a refused split counts as a failure of the face (a4aee39).
+- Two chains are compared on both sides of every gap. Of 192,566 pairs of loops that cross, the old sweep took 64,386 for good ones and the new sweep none. It refused none of 207,434 good ones (3da0119).
+- Every triangle on a curved face has a bound for its distance, and `Mesh::deviation` returns the largest one. Of 870 random bodies with free-form faces 36 had triangles over the chord height before, by up to 6%. Now none of 5,217 has (137db7f, 5ff5821).
+- Every mesh ends. `mesh_within` takes the largest number of points and returns an error beyond it (2672975).
+
+Open:
+
+- **Creases.** Where a free-form surface bends sharply along a line of its parameters, a triangle across that line has no bound. The mesher looks at a few places there and adds an allowance.
+- **Free-form faces take longer than before the bound**, 1.3 to 1.5 times as long on large faces and 2.5 to 3.7 times on pieces with a few hundred triangles. About half of the triangles lie across more than one cell of the table, and a third have to be divided to show that they are close enough. Simple shapes that are stored as splines lose the most, up to 14 times, and stay below 8 ms. The way out is to notice that a spline is a plane, a cylinder, a cone, a ball or a ring, and to mesh it as that.
+- **A roof whose ridge point stands three times in the net** gets a right mesh at a chord height of 0.1, and one with two bad faces at 0.01 and 0.001. `Mesh::bad_faces` names them.
+
 ## Ideas beyond the literature
 
 1. **The count as a promise.** The mesher can compute the integral of √|K| dA from its table of curvatures and return the least possible count beside the real one. No kernel was found that says how far its mesh is from the best. *To refute it:* compute the ratio for all test bodies. If borders dominate on real parts so much that the ratio says nothing, it is useless.
