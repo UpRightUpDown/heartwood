@@ -4,11 +4,14 @@
 
 use heartwood::TOL;
 use heartwood::audit::Rng;
-use heartwood::boolean::{Op, attempt, boolean, intersect, point_in_body, subtract, union};
+use heartwood::boolean::{
+    BooleanError, Op, attempt, boolean, intersect, point_in_body, subtract, union,
+};
 use heartwood::mass::volume;
-use heartwood::math::{Frame, Point, Transform, Vec3, vec::vec3};
+use heartwood::math::{Frame, Point, Transform, Vec3, vec::vec2, vec::vec3};
 use heartwood::primitives::*;
 use heartwood::topo::{Body, check};
+use std::f64::consts::FRAC_PI_2;
 
 const OPS: [Op; 3] = [Op::Union, Op::Subtract, Op::Intersect];
 
@@ -98,6 +101,33 @@ fn a_row_of_blocks_does_not_carry_the_top_away() {
             let want = 10.0 * (10.0 * (all - long) + long * long * angle.tan() / 2.0);
             assert!((cut - want).abs() < 1e-3, "at {angle}: {cut} and not {want}");
         }
+    }
+}
+
+/// The rounded corner of the prism has a hundred facets, and the cut goes through all
+/// of them. With facets of half a tolerance each corner of the cut is within the
+/// tolerance of the next, but the row of them is fifty tolerances long. It is not one
+/// corner.
+#[test]
+fn a_row_of_tiny_facets_is_not_one_corner() {
+    let cut = block_between(vec3(5.0, 5.0, 5.0), vec3(20.0, 20.0, 20.0));
+    for facet in [3e-8, 5e-8, 9e-8, 1.1e-7, 2e-7, 1e-6] {
+        let r = 100.0 * facet / FRAC_PI_2;
+        let round = (0..=100).map(|i| {
+            let a = FRAC_PI_2 * i as f64 / 100.0;
+            vec2(10.0 - r + r * f64::cos(a), 10.0 - r + r * f64::sin(a))
+        });
+        let mut base = vec![vec2(0.0, 0.0), vec2(10.0, 0.0)];
+        base.extend(round);
+        base.push(vec2(0.0, 10.0));
+        let whole = prism(&Frame::WORLD, &base, 10.0);
+        if facet < 0.95 * TOL {
+            let first = attempt(&whole, &cut, Op::Subtract, TOL);
+            assert_eq!(first.err(), Some(BooleanError::Crowded), "facets of {facet:e}");
+        }
+        let rest = subtract(&whole, &cut).unwrap();
+        assert_eq!(rest.face_count(), whole.face_count() + 3, "facets of {facet:e}");
+        assert!((volume(&rest) - 875.0).abs() < 1e-6, "facets of {facet:e}");
     }
 }
 

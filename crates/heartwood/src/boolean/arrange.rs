@@ -241,7 +241,7 @@ pub fn arrange<'a>(a: &'a Body, b: &'a Body, tol: f64) -> Result<Arrangement<'a>
     }
     let mut events = ar.edge_events(&pairs, &met);
     ar.singular_events(&pairs, &met, &mut events);
-    ar.make_nodes(events);
+    ar.make_nodes(events)?;
     ar.close_edges();
     ar.cut_edges();
     ar.imprint_edges();
@@ -552,8 +552,9 @@ impl<'a> Arrangement<'a> {
         }
     }
 
-    /// Joins events and vertices that are within tolerance into nodes.
-    fn make_nodes(&mut self, mut events: Vec<Event>) {
+    /// Joins events and vertices that are within tolerance into nodes. Fails if a row
+    /// of them, each within the tolerance of the next, reaches farther than that.
+    fn make_nodes(&mut self, mut events: Vec<Event>) -> Result<(), BooleanError> {
         let mut seen: [IdMap<u32, ()>; 2] = Default::default();
         for ed in &self.edges {
             for v in ed.edge.v {
@@ -604,6 +605,10 @@ impl<'a> Arrangement<'a> {
         let mut number: Vec<u32> = vec![NONE; n];
         for i in 0..n as u32 {
             let r = find(&mut up, i) as usize;
+            let (ev, at) = (&events[i as usize], &events[best[r] as usize]);
+            if ev.p.dist(at.p) > ev.tol.max(at.tol) {
+                return Err(BooleanError::Crowded);
+            }
             if number[r] == NONE {
                 number[r] = self.nodes.len() as u32;
                 self.nodes.push(Node {
@@ -638,6 +643,7 @@ impl<'a> Arrangement<'a> {
             f.inner.sort_unstable();
             f.inner.dedup();
         }
+        Ok(())
     }
 
     /// Adds the end vertices of every edge, and every other node that lies on
@@ -1109,7 +1115,8 @@ impl<'a> Arrangement<'a> {
                         ts.push((t, l[i]));
                     } else {
                         let [s, o] = [f, g].map(|f| &f.face.surface);
-                        let near = node.tol + 2.0 * self.tol / steep(s, o, c.curve.eval(t), self.tol);
+                        let sine = steep(s, o, c.curve.eval(t), self.tol);
+                        let near = node.tol + 2.0 * self.tol / sine;
                         if d <= near {
                             far.push((d, t, l[i], near));
                         }

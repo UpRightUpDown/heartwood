@@ -98,6 +98,9 @@ pub enum BooleanError {
     Undecided,
     /// The kept fragments do not close up along an edge.
     Open,
+    /// Corners lie in a row, each within the tolerance of the next but not of all, so
+    /// it is not clear which of them are one.
+    Crowded,
     /// A body reaches farther than [`REACH`](crate::REACH) from the origin.
     TooFar,
 }
@@ -117,6 +120,7 @@ impl fmt::Display for BooleanError {
             BooleanError::Surfaces => write!(f, "could not work out where two surfaces meet"),
             BooleanError::Undecided => write!(f, "could not tell inside from outside for a part"),
             BooleanError::Open => write!(f, "the result does not close along an edge"),
+            BooleanError::Crowded => write!(f, "corners lie too close together to tell them apart"),
             BooleanError::TooFar => {
                 write!(f, "a body reaches farther than {:e} from the origin", crate::REACH)
             }
