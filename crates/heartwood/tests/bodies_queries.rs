@@ -1,5 +1,8 @@
 //! Rays, sides of points and closest points against exact answers.
 
+#[path = "common/lists.rs"]
+mod lists;
+
 use heartwood::audit::Rng;
 use heartwood::geom::Surface;
 use heartwood::math::{Frame, Point, Vec3, vec::vec3};
@@ -365,4 +368,122 @@ fn a_ray_along_a_step_is_the_same_both_ways() {
     let back = marks(&stair, vec3(4.0, 1.0, 0.3), -Vec3::X);
     let inside = |m: &[(f64, bool)]| m.iter().map(|x| if x.1 { -x.0 } else { x.0 }).sum::<f64>();
     assert!((inside(&there) - inside(&back)).abs() < 1e-9, "{there:?} {back:?}");
+}
+
+/// The same edges and corners as above in a block that lies askew, where rounding puts
+/// the two faces of an edge at slightly different places along the ray.
+#[test]
+fn rays_through_the_edges_of_blocks_that_lie_askew() {
+    let mut r = Rng::new(12);
+    for i in 0..200 {
+        let mut u = || r.unit() - 0.5;
+        let far = [1.0, 1e4][i % 2];
+        let f = Frame::from_zx(vec3(u(), u(), u()) * far, vec3(u(), u(), u()), vec3(u(), u(), u()));
+        let at = |x: f64, y: f64, z: f64| f.to_world(vec3(x, y, z));
+        let cube = block(&f, Vec3::splat(1.0));
+        let (through, long) = (f.x + f.y, 2f64.sqrt());
+        let pair = [(long, true), (2.0 * long, false)];
+        assert_marks(&cube, at(-1.0, -1.0, 0.3), through / long, &pair);
+        assert_marks(&cube, at(-1.0, -1.0, -1.0), through + f.z, &[(1.0, true), (2.0, false)]);
+        assert_marks(&cube, at(0.5, 0.5, 0.3), through, &[(0.5, false)]);
+        assert_marks(&cube, at(-1.0, 1.0, 0.3), through, &[]);
+    }
+}
+
+/// Two lumps with a face in one place. The ray leaves one and enters the other there,
+/// and the face with the lower number comes first.
+#[test]
+fn rays_from_one_lump_into_the_next() {
+    let (one, two) = (block(&W, Vec3::splat(1.0)), block(&W.at(Vec3::X), Vec3::splat(1.0)));
+    let join = |a: &Body, b: &Body| {
+        let mut x = a.clone();
+        x.append(b);
+        x
+    };
+    let (o, d) = (vec3(0.5, 0.3, 0.4), Vec3::X);
+    assert_marks(&join(&one, &two), o, d, &[(0.5, false), (0.5, true), (1.5, false)]);
+    assert_marks(&join(&two, &one), o, d, &[(0.5, true), (0.5, false), (1.5, false)]);
+}
+
+/// The ray goes from edge to edge of a cube. Half way it passes a hollow ball at 5e-8,
+/// so the middle does not tell whether the way there is inside.
+#[test]
+fn a_ray_that_nearly_touches_a_hollow_on_its_way() {
+    let mut l = lists::Lists::of(&block(&W, Vec3::splat(2.0)));
+    let ball = sphere(&W.at(vec3(1.0, 1.0, 1.5 + 5e-8)), 0.5);
+    l = l.with(lists::Lists::of(&ball).turned());
+    let along = Vec3::X + Vec3::Y;
+    assert_marks(&l.body(), vec3(-1.0, -1.0, 1.0), along, &[(1.0, true), (3.0, false)]);
+}
+
+/// A body with 60 lumps whose faces have their numbers in a mixed order, asked about its
+/// corners when it is new and when it has cells.
+#[test]
+fn the_lowest_of_many_faces_gives_its_name() {
+    let mut l = lists::Lists::default();
+    let mut r = Rng::new(6);
+    for i in 0..60 {
+        let at = vec3((i % 4) as f64, (i / 4 % 4) as f64, (i / 16) as f64) * 2.0;
+        l = l.with(lists::Lists::of(&block(&W.at(at), Vec3::splat(1.0))));
+    }
+    for i in (1..l.faces.len()).rev() {
+        l.faces.swap(i, (r.next_u64() % (i as u64 + 1)) as usize);
+    }
+    let warm = l.body();
+    for _ in 0..1000 {
+        contains(&warm, Vec3::splat(1.5), 1e-9);
+    }
+    for (_, v) in warm.vertices().step_by(7) {
+        let on = |f: &heartwood::topo::Face| {
+            f.fins().any(|x| warm.edge(x.edge).v.iter().any(|w| warm.vertex(*w).p == v.p))
+        };
+        let want = Side::On(warm.faces().find(|f| on(f.1)).unwrap().0);
+        assert_eq!(contains(&warm, v.p, 1e-9), want);
+        assert_eq!(contains(&l.body(), v.p, 1e-9), want);
+    }
+}
+
+/// Far out, a tolerance below rounding is widened in the same way for a new body and for
+/// one with cells.
+#[test]
+fn points_on_a_face_far_from_the_origin() {
+    let f = Frame { o: vec3(3e6, -4e6, 5e6), ..tilted() };
+    let warm = block(&f, Vec3::splat(2.0));
+    for _ in 0..1000 {
+        contains(&warm, f.to_world(Vec3::splat(1.0)), 1e-9);
+    }
+    for i in 0..100 {
+        let p = f.to_world(vec3(0.5 + 0.01 * i as f64, 1.1, 0.0));
+        assert_eq!(contains(&warm, p, 1e-12), Side::On(FaceId(0)));
+        assert_eq!(contains(&block(&f, Vec3::splat(2.0)), p, 1e-12), Side::On(FaceId(0)));
+    }
+}
+
+/// Closest points of single edges, with their ends.
+#[test]
+fn closest_points_of_single_edges() {
+    use heartwood::query::nearest_on;
+    let mut d = Profile::on(W);
+    d.move_to((2.0, 0.0)).arc_to((0.0, 0.0), (0.0, 2.0), Turn::Left).close();
+    let cap = extrude(&d.build().unwrap(), Vec3::Z).unwrap();
+    let round = |b: &Body, z: f64| {
+        let flat = |e: &heartwood::topo::Edge| (e.geom.mid().z - z).abs() < 1e-12;
+        let arc = |e: &heartwood::topo::Edge| {
+            matches!(e.geom.curve, heartwood::geom::Curve::Circle { .. })
+        };
+        b.edges().find(|e| flat(e.1) && arc(e.1)).unwrap().0
+    };
+    let e = round(&cap, 0.0);
+    for (p, q, corner) in [
+        (vec3(3.0, 4.0, 1.0), vec3(1.2, 1.6, 0.0), false),
+        (vec3(5.0, -1.0, 0.0), vec3(2.0, 0.0, 0.0), true),
+        (vec3(-1.0, 5.0, 0.0), vec3(0.0, 2.0, 0.0), true),
+        // Beyond the centre the nearer end counts.
+        (vec3(-1.0, -3.0, 0.0), vec3(2.0, 0.0, 0.0), true),
+        (vec3(-3.0, -1.0, 0.0), vec3(0.0, 2.0, 0.0), true),
+    ] {
+        let c = nearest_on(&cap, e, p);
+        assert!(c.p.dist(q) < 1e-12 && (c.dist - p.dist(q)).abs() < 1e-12, "{p:?} {c:?}");
+        assert_eq!(matches!(c.on, Entity::Vertex(_)), corner);
+    }
 }
