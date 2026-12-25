@@ -94,7 +94,8 @@
 {"alone_bytes": 33853, "case": "C1", "held": 100, "kept_bytes": 33857, "peak_bytes": 1032192, "mode": "1", "quick": true},
 {"alone_bytes": 56533, "case": "C2", "held": 100, "kept_bytes": 56526, "peak_bytes": 143360, "mode": "1", "quick": true},
 {"alone_bytes": 49341, "case": "C3", "held": 100, "kept_bytes": 49345, "peak_bytes": 143360, "mode": "1", "quick": true},
-{"alone_bytes": null, "case": "C4/N4/seq", "held": 6, "kept_bytes": 142700, "peak_bytes": 8261632, "mode": "1", "quick": true}
+{"alone_bytes": null, "case": "C4/N4/seq", "held": 6, "kept_bytes": 142700, "peak_bytes": 8261632, "mode": "1", "quick": true},
+{"alone_bytes": 142592, "case": "C4/N4/multi", "held": 7, "kept_bytes": 142592, "peak_bytes": 7262208, "mode": "1", "quick": true}
 ],
 "fuzz": null
 }

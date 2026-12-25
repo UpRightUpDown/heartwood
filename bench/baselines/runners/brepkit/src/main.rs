@@ -271,6 +271,7 @@ impl Kernel for Brepkit {
         Ok(solid_to_solid_distance(&self.t, *a, *b)?.distance)
     }
     fn section(&mut self, a: &SolidId, o: Vec3, n: Vec3) -> Res<f64> {
+        // It gives polygons, also where the section has round edges.
         let cut = section(&mut self.t, *a, point(&o), direction(&n))?;
         let mut area = 0.0;
         for f in cut.faces {

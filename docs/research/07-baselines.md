@@ -8,21 +8,22 @@ The cases are in [bench/baselines/cases.md](../../bench/baselines/cases.md), the
 
 The goal is to need at most two thirds of the time and memory of every other open source kernel, on every case. A case counts when Heartwood and at least one other kernel get it right, and the best of the others decides.
 
-- **Time against exact kernels.** Heartwood reaches the goal on 103 of 110 cases. The best other exact kernel usually needs more than ten times as long.
+- **Time against exact kernels.** Heartwood reaches the goal on 105 of 112 cases. The best other exact kernel usually needs more than ten times as long.
 - **Time against kernels that work on triangles.** Manifold and CGAL's corefinement come close on solids with only flat faces and few of them. There the triangles are exact too, so it is the same job.
-- **Memory while the operation runs.** Heartwood reaches the goal on about nine of ten cases against exact kernels.
-- **Memory of the result.** This is the largest gap. Against exact kernels Heartwood reaches the goal on about one case in five while the operands are still there, and on about one in three for a result alone.
+- **Memory while the operation runs.** Heartwood reaches the goal on 95 of 106 cases against exact kernels.
+- **Memory of the result.** This is the largest gap. Against exact kernels Heartwood reaches the goal on 16 of 83 cases while the operands are still there, and on 21 of 82 for a result alone.
 
 ## Where others are ahead
 
-- **The memory that a result adds** while its operands are still there. arris, anvil-brep, brepkit and cad-kernel share faces, curves and surfaces with the operands, so a cut stores little more than what is new. After C1, arris adds 1.4 kB and Heartwood 4.7 kB. For two cylinders that touch, arris adds 0.15 kB and Heartwood 4.9 kB. Heartwood shares its tables in chunks and copies a whole chunk where a single face changes, and this costs most on small results.
-- **The memory of a result alone.** OpenCASCADE and Heartwood need about the same. OpenCASCADE needs half as much for the free-form slabs of C13, and up to 1.5 times as much for plates and boxes. The mesh kernels need far less for solids with flat faces: CGAL 3 kB for the two boxes of C14/gap, and Heartwood 21 kB. libigl and the method of Cherchi hand back plain lists of triangles, 1 kB in this case.
-- **Rays and points in C16.** Heartwood builds a search tree first, which takes 4 to 19 MB. brepkit takes less than 0.3 MB, but it needs far more time.
-- **The section of the sponge, C21/menger2.** brepkit needs 0.14 ms and Heartwood 0.81 ms. The sponge has 414 faces, all of them flat. Why brepkit is so fast here has not been looked into.
+- **The memory that a result adds** while its operands are still there. OpenCASCADE, arris, anvil-brep, brepkit and cad-kernel share faces, curves and surfaces with the operands, so a cut stores little more than what is new. After C1, arris adds 2.5 kB, OpenCASCADE 4.0 and Heartwood 4.7. For the two boxes of C14/gap/1e-3, which do not touch, OpenCASCADE adds 0.2 kB and Heartwood 6.2. Heartwood shares its tables in chunks and copies a whole chunk where a single face changes, and this costs most on small results.
+- **The memory of a result alone.** In the median anvil-brep needs 0.4 times and cad-kernel 0.8 times as much as Heartwood, and OpenCASCADE 1.2 times. After C1, anvil-brep takes 5.0 kB, cad-kernel 8.9 and Heartwood 11.5. For the free-form slabs of C13, OpenCASCADE needs half of what Heartwood needs. The mesh kernels need far less for solids with flat faces: CGAL 3 kB for the two boxes of C14/gap, and Heartwood 21 kB. libigl and the method of Cherchi hand back plain lists of triangles, 1 kB in this case.
+- **Rays and points in C16.** Heartwood builds a search tree first, which takes 4 to 19 MB. brepkit and OpenCASCADE take less than 0.3 MB on some of these cases, but need far more time.
+- **The section of the sponge, C21/menger2.** brepkit needs 0.14 ms and Heartwood 0.81 ms. The sponge has 414 faces, all of them flat. brepkit cuts each of them to one line segment, and circles to points on them. That is right here, but not where a face has holes: across the plate with 1024 holes brepkit returns an area of 19,236 instead of 1,197.
 - **Reading the free-form files of C27.** brepkit needs 2 ms and Heartwood 4 ms.
 - **One round hole through a box, C1.** remus needs 0.038 ms and Heartwood 0.042 ms. remus has a path of its own for this case.
 - **Cuts of free-form fields, C25.** next.BREP needs 5.0 ms for two of the three cases and Heartwood 6.6 ms.
 - **Small solids with flat faces: C2, C3, C14, C9 and the stacks of C26.** Manifold needs between half and 1.5 times the time of Heartwood. Most of these operations take about 0.1 ms. For the two boxes of C14/gap, which do not touch, CGAL's corefinement and the method of Cherchi are level with Heartwood or a little ahead.
+- **Peak memory of small jobs.** The 1000 copies of C24/place and the assembly of C20 make the process of Heartwood grow by 0.4 and 1.8 MB, and that of OpenCASCADE by 0 and 0.35.
 - **Long chains on many threads.** Manifold can wait and do all steps of C9/L3/seq at once. On 12 threads this takes 140 ms, and Heartwood needs 343 ms.
 
 ## What Heartwood gets wrong
@@ -48,7 +49,7 @@ Table.md lists every wrong answer with its distance from the right one. These ar
 
 - **OpenCASCADE** gets every case right except C19/random, where one of 250 distances is too large. Heartwood found two points that are closer. In the random pairs it fails 3 of 500.
 - **springrep** gets no case wrong, and refuses one random pair of 500. It is the most careful of the new kernels, and slow on large bodies.
-- **brepkit** has almost every function, but 25 cases are wrong. Its distances between curved solids are far off, for example 5.92 instead of 3.83 for two rods, and 81 of the 500 random pairs are wrong.
+- **brepkit** has almost every function, but 26 cases are wrong. Its distances between curved solids are far off, for example 5.92 instead of 3.83 for two rods, and 81 of the 500 random pairs are wrong.
 - **SMLib** in its open source form returns 15795 instead of 10800 for C9/L2/multi, and its meshes enclose no volume.
 - **Cherchi's method** is exact for triangles, but fails on some solids whose faces or points coincide. In C3 its volume is 13% off.
 - **SolidCraft** gets no case wrong, and needs about a hundred times the time of Heartwood.
@@ -86,6 +87,8 @@ Each of the 500 pairs of C18 is united, intersected and cut. The volumes have to
 | springrep | 0 | 1 | 2.2 | 83 |
 | OpenCASCADE | 3 | 0 | 14 | 214 |
 | brepkit | 81 | 5 | 3.8 | 153 |
+| Manifold | 0 | 1 | 8.1 | 308 |
+| SolidCraft, on 100 pairs | 0 | 1 | 27 | 223 |
 
 These pairs defeat OpenCASCADE. They are tests of Heartwood now:
 
