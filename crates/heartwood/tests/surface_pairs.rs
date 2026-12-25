@@ -708,6 +708,30 @@ fn cones_with_almost_one_apex() {
     }
 }
 
+/// Such a cone turned by a hair stays within the larger tolerances of the other one from
+/// where they last cross to where the next branch comes from infinity. Both ends of the
+/// curve ran on into that gap, over each other.
+#[test]
+fn a_gap_that_runs_off_to_infinity() {
+    let (outer, inner) = (0.6435011087932844, 0.4);
+    let ((so, co), (si, ci), (s, c)) = (sin_cos(outer), sin_cos(inner), sin_cos(outer - inner));
+    for (k, h) in [(1, 1e-3), (2, 1e-3), (3, -1e-3)] {
+        let t = Transform::rotate(vec3(3.0, 4.0, -5.0), vec3(0.3, -0.7, 0.5), k as f64);
+        let m = t.after(&Transform::rotate(vec3(so, 0.0, co), Vec3::Z, h));
+        let wide = Surface::Cone { f: along(t.point(Vec3::ZERO), t.dir(Vec3::Z)), r: 0.0, sin: so, cos: co };
+        let slim =
+            Surface::Cone { f: along(m.point(Vec3::ZERO), m.dir(vec3(s, 0.0, c))), r: 0.0, sin: si, cos: ci };
+        for tol in [1e-7, 1e-6, 1e-5] {
+            let SurfacePair::Meets { curves, singular } =
+                intersect_surfaces(&wide, &slim, &cube(t.point(Vec3::Z), 1.0), tol)
+            else {
+                panic!("nothing at {tol:e}");
+            };
+            assert!(singular.is_empty() && curves.len() == 1, "{} curves at {tol:e}", curves.len());
+        }
+    }
+}
+
 /// Two rings that are nearly the same stand at a tiny angle where they cross. The
 /// curves were cut into tens of thousands of pieces there.
 #[test]
@@ -807,6 +831,14 @@ fn surfaces_with_far_origins_or_tiny_angles() {
         let slender = Surface::cone(at(0.0, 0.0, 0.0), 3.2, 1.2e-5);
         let slope = Surface::Plane(along(vec3(1.0, 0.0, 0.0), vec3(1.0, 0.0, 2.1e-5).unit()));
         test("plane and slender cone", slope, slender, 1e4);
+        // The hyperbola of a plane through a cone that is nearly flat, once close beside
+        // its apex and with the region far to the side, once at a large size.
+        let flat = Surface::cone(at(3e4, 0.0, 700.0), 0.0, FRAC_PI_2 - 1.2e-5);
+        let beside = Surface::Plane(along(vec3(3e4, 1.2e-7, 700.0), vec3(0.0, 0.85, 0.52).unit()));
+        test("plane beside the apex of a flat cone", beside, flat, 5e4);
+        let flat = Surface::cone(at(9e5, 0.0, 0.0), 8e4, FRAC_PI_2 - 1.2e-6);
+        let upright = Surface::Plane(along(vec3(1e5, 0.0, 0.0), vec3(0.8, 0.57, 0.19).unit()));
+        test("plane and large flat cone", upright, flat, 6e5);
     }
     assert!(bad.is_empty(), "{bad:#?}");
 }

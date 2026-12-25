@@ -10,7 +10,7 @@
 
 use heartwood::TOL;
 use heartwood::audit::Rng;
-use heartwood::boolean::{Op, attempt};
+use heartwood::boolean::{Op, boolean};
 use heartwood::geom::{Curve, Surface};
 use heartwood::intersect::{SurfacePair, intersect_surfaces};
 use heartwood::math::{Aabb, Frame, Point, Transform, Vec2, Vec3, powf, vec::vec2, vec::vec3};
@@ -314,15 +314,14 @@ pub fn judge_solids(a: &Solid, b: &Solid, spots: &[Point]) -> (Vec<String>, Vec<
     let points = probes(a, b, spots);
     let (x, y) = (a.body(), b.body());
     for op in [Op::Union, Op::Intersect, Op::Subtract] {
-        let got = [1.0, 10.0, 0.1, 100.0].into_iter().find_map(|k| Some((attempt(&x, &y, op, k * TOL).ok()?, k * TOL)));
-        let Some((c, tol)) = got else {
+        let Ok(c) = boolean(&x, &y, op) else {
             refused.push(format!("{op:?}"));
             continue;
         };
-        if let Err(e) = check(&c, 1e-6f64.max(tol)) {
-            bad.push(format!("{op:?} at {tol:.0e}: {e}"));
+        if let Err(e) = check(&c, 1e-6) {
+            bad.push(format!("{op:?}: {e}"));
         }
-        let clear = |p: &Point| a.depth(*p).abs().min(b.depth(*p).abs()) > 5.0 * tol;
+        let clear = |p: &Point| a.depth(*p).abs().min(b.depth(*p).abs()) > 5.0 * TOL;
         let points: Vec<Point> = points.iter().copied().filter(clear).collect();
         let sides = contains_many(&c, &points, 0.0);
         let wrong = points.iter().zip(&sides).filter(|(p, s)| {
@@ -333,7 +332,7 @@ pub fn judge_solids(a: &Solid, b: &Solid, spots: &[Point]) -> (Vec<String>, Vec<
         let wrong: Vec<f64> = wrong.map(|(p, _)| deep(p)).collect();
         if !wrong.is_empty() {
             let most = wrong.iter().fold(0.0f64, |m, d| m.max(*d));
-            bad.push(format!("{op:?} at {tol:.0e}: {} of {} points are on the wrong side, up to {most:.1e} deep", wrong.len(), points.len()));
+            bad.push(format!("{op:?}: {} of {} points are on the wrong side, up to {most:.1e} deep", wrong.len(), points.len()));
         }
     }
     (bad, refused)

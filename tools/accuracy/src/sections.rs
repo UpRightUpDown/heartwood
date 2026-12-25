@@ -151,6 +151,8 @@ fn nearest(curves: &[SectionPiece], p: Vec3) -> f64 {
         if let Curve::Section(s) = &c.curve {
             stops.extend(s.nodes.iter().map(|n| n.t).filter(|t| (c.t0..=c.t1).contains(t)));
             stops.sort_by(f64::total_cmp);
+            // Between two that are almost one, rounding would tell which is closer.
+            stops.dedup_by(|b, a| *b - *a < 1e-6 * (c.t1 - c.t0));
         }
         search(&c.curve, p, &stops, 2)
     };

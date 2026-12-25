@@ -161,8 +161,13 @@ fn part_long_gaps(sw: &impl Sweep, tol: f64, start: f64, turning: &Params, zs: &
         }
         let end = |t: f64| find_root(|u| sw.reach(u), t, sw.reach(t), z.t, sw.reach(z.t));
         let (from, to) = (end(before), end(after));
-        let (Some(p), Some(q), Some(m)) = (sw.root(from, 0), sw.root(to, 0), sw.root(z.t, 0)) else { continue };
-        if p.dist(m).max(q.dist(m)) > 16.0 * touch_zone(a, b, m, tol) {
+        // A gap that runs off to infinity on the way to one of its ends is long as well.
+        let long = match (sw.root(from, 0), sw.root(z.t, 0), sw.root(to, 0)) {
+            (Some(p), Some(m), Some(q)) => p.dist(m).max(q.dist(m)) > 16.0 * touch_zone(a, b, m, tol),
+            (None, _, None) => false,
+            _ => true,
+        };
+        if long {
             zs.splice(i - 1..i, [Zero { t: from, before: 1, after: -1 }, Zero { t: to, before: -1, after: 1 }]);
             i += 1;
         }

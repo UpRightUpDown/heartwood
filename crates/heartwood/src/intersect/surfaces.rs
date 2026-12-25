@@ -377,51 +377,44 @@ pub(super) fn plane_cone(f: &Frame, cone: &Surface, out: &mut Out) {
         out.singular.push(apex);
         return;
     }
-    // Those two rulings again, but from the circle at the height of the region,
-    // because the apex of a slender cone is far away.
+    // Those two rulings again, but from the circle at the height of the region, because the
+    // apex of a slender cone is far away. That of a flat cone is closer.
     let up = (out.region.center() - g.o).dot(g.z);
-    let (q, r) = (g.o + g.z * up, r + up * sin / cos);
-    let (q1, q2) = (q + e * r, q - e * r);
-    let (t1, t2) = ((f.o - q1).dot(f.z) / d1, (f.o - q2).dot(f.z) / d2);
-    // On which side of the apex the rulings meet the plane.
-    let (n1, n2) = (r + t1 * sin, r + t2 * sin);
+    let (q, wide) = (g.o + g.z * up, r + up * sin / cos);
+    let h = (f.o - q).dot(f.z);
+    let near_apex = apex.dist(f.o) <= wide.abs() + h.abs();
+    let (q, r, h) = if near_apex { (apex, 0.0, from) } else { (q, wide, h) };
+    let (t1, t2) = ((h - r * s) / d1, (h + r * s) / d2);
+    // The radii where the rulings meet the plane, which are negative beyond the apex.
+    let deep = h * sin + r * c * cos;
+    let (n1, n2) = (deep / d1, deep / d2);
     if d1.abs().min(d2.abs()) < 1e-13 && d1.abs().max(d2.abs()) > 1e-6 {
-        let (p, n, other) = if d1.abs() < d2.abs() { (q2 + w2 * t2, n2, w1) } else { (q1 + w1 * t1, n1, w2) };
+        let (p, n, other) =
+            if d1.abs() < d2.abs() { (q - e * r + w2 * t2, n2, w1) } else { (q + e * r + w1 * t1, n1, w2) };
         if n > 0.0 {
             let x = other.reject(f.z).unit();
             out.open(Curve::Parabola { f: Frame { o: p, x, y: f.z.cross(x), z: f.z }, focal: n * sin });
         }
         return;
     }
-    let far = |t: f64| !(t.abs() <= 1e3 * (out.region.diagonal() + r.abs()));
+    let far = |t: f64| !(t.abs() <= 1e3 * (out.region.diagonal() + wide.abs()));
     if far(t1) || far(t2) {
         // Too long for a conic about a centre to be accurate.
         return stretched_conic(f, cone, out);
     }
-    // The conic may be tiny next to the coordinates, so its size and its direction
-    // come from the ways to its vertices and not from their places. Those ways start
-    // at the apex or at the height of the region, whichever is closer.
-    let (s1, s2) = (from / d1, from / d2);
-    let (start, p1, p2) = if s1.abs().max(s2.abs()) <= r.abs() + t1.abs().max(t2.abs()) {
-        (apex, w1 * s1, w2 * s2)
-    } else {
-        (q, e * r + w1 * t1, w2 * t2 - e * r)
-    };
-    let mid = (p1 + p2) * 0.5;
-    let o = start + mid;
-    let a = 0.5 * p1.dist(p2);
-    // The root of `1 - e^2` for the eccentricity e. It is tiny for a plane along a slender
-    // cone, and the difference would lose its digits.
-    let round = (d1 * d2).abs().sqrt() / cos;
+    // With `f.z = s e + c g.z` the way between the two places is `2 cos deep / (d1 d2)`
+    // times `x`. As a difference of the places it would have no digits left where the
+    // conic is tiny next to the coordinates, or the cone so flat that both are opposite.
+    // The square of the eccentricity is `1 - d1 d2 / cos²`.
+    let (x, k) = (e * c - g.z * s, 1.0 / (d1 * d2));
+    let mid = (g.z * (c * cos * cos) - e * (s * sin * sin)) * (h * k) - x * (r * s * sin * cos * k);
+    let (o, a, b) = (q + mid, cos * deep * k, deep.abs() * k.abs().sqrt());
+    let about = |x: Vec3| Frame { o, x, y: f.z.cross(x), z: f.z };
     if n1 > 0.0 && n2 > 0.0 {
-        let x = (p1 - mid).unit();
-        let b = a * round;
-        let fr = Frame { o, x, y: f.z.cross(x), z: f.z };
-        out.closed(Curve::Ellipse { f: fr, a, b });
+        out.closed(Curve::Ellipse { f: about(x * a.signum()), a: a.abs(), b });
     } else if n1 * n2 < 0.0 {
-        let x = (if n1 > 0.0 { p1 } else { p2 } - mid).unit();
-        let b = a * round;
-        out.open(Curve::Hyperbola { f: Frame { o, x, y: f.z.cross(x), z: f.z }, a, b });
+        let side = if n1 > 0.0 { a } else { -a };
+        out.open(Curve::Hyperbola { f: about(x * side.signum()), a: a.abs(), b });
     }
 }
 
