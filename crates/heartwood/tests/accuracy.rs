@@ -4,6 +4,7 @@
 
 use heartwood::boolean::{Op, boolean};
 use heartwood::geom::{Curve, Surface};
+use heartwood::intersect::surfaces::line_quadric;
 use heartwood::intersect::{SurfacePair, curve_surface, intersect_surfaces};
 use heartwood::math::poly::{Params, Zeros, bernstein_roots, find_root, nodes, turning_points};
 use heartwood::math::vec::{vec2, vec3};
@@ -107,6 +108,16 @@ fn the_nearest_point_of_a_ring_is_on_it_also_from_its_axis() {
         let want = f64::hypot(h, 10.0) - 3.0;
         assert!((ring.dist(p) - want).abs() < 1e-13, "{} for {want}", ring.dist(p));
         assert!(ring.dist(ring.closest(p)).abs() < 1e-13, "{z:?} {h}");
+    }
+}
+
+#[test]
+fn a_line_almost_along_a_cylinder_meets_it() {
+    let s = Surface::Cylinder { f: Frame::WORLD, r: 1.0 };
+    for e in [1e-7, 1e-8, 1e-9] {
+        // It starts 1e4 steps before it leaves the cylinder.
+        let t = line_quadric(vec3(1.0 - 1e4 * e, 0.0, 0.0), vec3(e, 0.0, 1.0), &s);
+        assert!(t.iter().any(|t| (t - 1e4).abs() < 1e-15 / e), "{t:?} at {e}");
     }
 }
 
