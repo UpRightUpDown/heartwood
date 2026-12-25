@@ -8,7 +8,7 @@
 use super::bend::{Bend, Bends, Map, Shape};
 use super::cut::{Corner, Cutter, Loop, area2, cut, unroll, winding};
 use super::face::{Part, Shared, Work, around, arr, arr32, heights, level, steady, vec};
-use super::over::{Look, ODD, Spot, Stop, tilted};
+use super::over::{Effort, Look, ODD, Spot, Stop, tilted};
 use super::refine::{Net, Skin, TWIST, largest};
 use super::rows::{Levels, Limits, NONE, Plan, Pt, Rows};
 use super::triangulate::{Sweep, Tangled, orient2d};
@@ -590,6 +590,10 @@ impl<'a> Sheet<'a, '_> {
         // Loops that run around the surface at about the same height serve as
         // rows themselves.
         let levels = Levels::new(bends, lim, cy);
+        if !lim.straight {
+            // There is a point at least on every row.
+            self.part.room(levels.rows())?;
+        }
         let mut used: [Option<usize>; 2] = [None; 2];
         if cx {
             for (i, l) in loops.iter().enumerate() {
@@ -662,11 +666,13 @@ impl<'a> Sheet<'a, '_> {
         }
 
         let swapped = self.map.turn.then(|| self.srf.swapped());
+        let effort = Effort::new(0);
         let plan = Plan {
             look: Look {
                 srf: self.srf,
                 map: self.map,
                 bends,
+                effort: &effort,
             },
             along: swapped.as_ref().unwrap_or(self.srf),
             lim: *lim,
@@ -674,6 +680,7 @@ impl<'a> Sheet<'a, '_> {
             round,
             poles: poles.map(|p| p.is_some()),
             base,
+            most: self.part.left(),
         };
         let spots = |l: &Option<Loop>| -> Vec<Spot> {
             let l = l.as_ref().map_or(&[][..], |l| &l[..]);
@@ -681,7 +688,8 @@ impl<'a> Sheet<'a, '_> {
         };
         let edge_spots = [spots(&edge[0]), spots(&edge[1])];
         let pair = |k: usize| edge[k].as_ref().map(|l| (l, &edge_spots[k][..]));
-        let mut rows = Rows::new(&plan, &ys, pair(0), pair(1), &others, inside);
+        let make = |ys: &[f64]| Rows::new(&plan, ys, pair(0), pair(1), &others, inside);
+        let mut rows = make(&ys).ok_or_else(|| self.part.refuse())?;
         // The row next to a pole has to be closer when the triangles between
         // them do not follow the surface.
         let mut tips = [0.0; 2];
@@ -704,7 +712,7 @@ impl<'a> Sheet<'a, '_> {
             if !more {
                 break;
             }
-            rows = Rows::new(&plan, &ys, pair(0), pair(1), &others, inside);
+            rows = make(&ys).ok_or_else(|| self.part.refuse())?;
         }
 
         // The number of each point in the output.
@@ -908,11 +916,13 @@ impl<'a> Sheet<'a, '_> {
         sweep.triangulate(&mut tris)?;
         let places = corners.iter().map(|c| self.place(c, bends)).collect();
         let room = self.room();
+        let effort = Effort::new(tris.len());
         let mut skin = FreeSkin {
             look: Look {
                 srf: self.srf,
                 map: self.map,
                 bends,
+                effort: &effort,
             },
             sheet: self,
             corners,
@@ -1066,6 +1076,9 @@ impl Cutter for Seam<'_, '_, '_> {
     fn make(&mut self, q: Vec2) -> Corner {
         self.sheet.make(q)
     }
+    fn room(&mut self, n: usize) -> Result<(), Tangled> {
+        self.sheet.part.room(n)
+    }
 
     /// The points along a cut stay as they are when the triangles beside it are
     /// improved, so it needs some room below the limit. A triangle with two equal
@@ -1075,6 +1088,7 @@ impl Cutter for Seam<'_, '_, '_> {
             srf: self.sheet.srf,
             map: self.sheet.map,
             bends: self.bends,
+            effort: &Effort::new(0),
         };
         let [a, b] = [a, b].map(|c| Stop {
             spot: self.sheet.spot(c),
@@ -1172,6 +1186,13 @@ impl Skin for FreeSkin<'_, '_, '_> {
     }
 
     fn inside(&self, c: [u32; 3], g: [f64; 3]) -> f64 {
+        // Two corners at the same pole leave only an edge of the triangle, and
+        // the gap over that is known. As a triangle it would get points in its
+        // middle, far from any that the surface needs.
+        let at = |k: usize| &self.places[c[k % 3] as usize];
+        if (0..3).any(|k| at(k).pole.is_some() && at(k + 1).pole.is_some() && at(k).spot.p == at(k + 1).spot.p) {
+            return 0.0;
+        }
         let q = |k: usize| self.corners[c[k] as usize].q;
         let s = [0, 1, 2].map(|k| self.stop(c[k], (q((k + 1) % 3) + q((k + 2) % 3)) * 0.5));
         let room = self.room(&c);
@@ -1218,6 +1239,11 @@ impl Skin for FreeSkin<'_, '_, '_> {
         let q = |k: usize| self.corners[t[k] as usize].q;
         let s = [0, 1, 2].map(|k| self.stop(t[k], (q((k + 1) % 3) + q((k + 2) % 3)) * 0.5));
         self.look.centre([&s[0], &s[1], &s[2]])
+    }
+
+    fn room(&mut self) -> bool {
+        self.sheet.part.spent = self.look.effort.spent();
+        !self.sheet.part.spent && self.sheet.part.room(1).is_ok()
     }
 
     fn made(&mut self, q: Vec2) {

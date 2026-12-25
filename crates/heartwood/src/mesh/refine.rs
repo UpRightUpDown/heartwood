@@ -38,6 +38,8 @@ pub trait Skin {
     fn middle(&self, _: [u32; 3], q: [Vec2; 3]) -> Vec2 {
         (q[0] + q[1] + q[2]) * (1.0 / 3.0)
     }
+    /// Whether there may be one more point.
+    fn room(&mut self) -> bool;
     /// Takes note of a new corner.
     fn made(&mut self, q: Vec2);
     /// How lengths are measured between four corners, whose mean `y` is given:
@@ -55,6 +57,9 @@ pub struct Net<'a> {
     /// Triangles that need no more points, unless something about them changes.
     fine: Vec<bool>,
     todo: Vec<u32>,
+    /// How many edges may still be turned. The measure varies, so this stands in for
+    /// the usual proof that turning them ends.
+    turns: usize,
 }
 
 /// What is known about an edge of a triangle.
@@ -104,6 +109,7 @@ impl<'a> Net<'a> {
             q,
             fine: vec![false; tris.len()],
             tris,
+            turns: 30 * sides.len() + 100,
             sides,
             todo: Vec::new(),
         }
@@ -149,12 +155,9 @@ impl<'a> Net<'a> {
     }
 
     fn flip(&mut self, skin: &impl Skin) {
-        // The measure varies, so a limit stands in for the usual proof that
-        // this ends.
-        let mut left = 30 * self.sides.len() + 100;
         while let Some(h) = self.todo.pop() {
             let o = self.twin(h);
-            if o == NONE || left == 0 {
+            if o == NONE || self.turns == 0 {
                 continue;
             }
             let (a, b, c, d) = (
@@ -172,7 +175,7 @@ impl<'a> Net<'a> {
             if !in_circle(rel(a), rel(b), rel(c)) || !self.left(a, d, c) || !self.left(d, b, c) {
                 continue;
             }
-            left -= 1;
+            self.turns -= 1;
             self.turn(h);
             let (t, u) = (h / 3, o / 3);
             self.todo.extend([3 * t, 3 * t + 2, 3 * u, 3 * u + 1]);
@@ -359,7 +362,8 @@ impl<'a> Net<'a> {
     /// corners of a triangle lie on one line and leave no room for a point
     /// although the surface is far from it.
     pub fn refine(&mut self, limit: f64, skin: &mut impl Skin) -> Option<f64> {
-        let mut budget = 40 * self.tris.len() + 4000;
+        // Faces that end well need up to a fifth of these points.
+        let mut budget = 4 * self.tris.len() + 4000;
         // Never smaller than the gap of a triangle that stays. It may come from
         // one that is replaced later, and is within the limit then too.
         let mut high = 0.0f64;
@@ -418,10 +422,11 @@ impl<'a> Net<'a> {
                     continue;
                 };
                 if split {
-                    if budget == 0 {
+                    if budget == 0 || !skin.room() {
                         return None;
                     }
                     budget -= 1;
+                    self.turns += 100;
                     clean = false;
                     skin.made(self.q[self.q.len() - 1]);
                     self.flip(skin);

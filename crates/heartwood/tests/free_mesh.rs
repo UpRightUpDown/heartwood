@@ -7,6 +7,7 @@ use heartwood::geom::nurbs::NurbsSurface;
 use heartwood::mass::volume;
 use heartwood::math::{Point, Vec2, Vec3, vec::vec2, vec::vec3};
 use heartwood::mesh::{Mesh, MeshOptions, mesh, mesh_serial};
+use heartwood::sweep::extrude_surface;
 use heartwood::topo::{Body, Face};
 
 #[path = "parts/leaf.rs"]
@@ -313,6 +314,17 @@ fn parts_look_the_same_as_nurbs() {
 }
 
 #[test]
+fn a_cone_with_a_notch_takes_no_more_points_than_the_exact_one() {
+    let cone = parts::parts().into_iter().find(|x| x.0 == "notched cone").unwrap().1;
+    let free = to_nurbs(&cone).unwrap();
+    for chord in [0.01, 0.003, 0.001, 0.0001] {
+        let [a, b] = [&cone, &free].map(|b| mesh(b, &opt(chord)));
+        let [m, n] = [&a, &b].map(|m| m.positions.len());
+        assert!(b.bad_faces.is_empty() && n <= m + 2, "{n} points for {m} at {chord}");
+    }
+}
+
+#[test]
 fn a_bumpy_slab_takes_few_triangles() {
     let b = parts::slab(1);
     for (chord, most) in [(0.1, 1300), (0.01, 9700)] {
@@ -430,6 +442,25 @@ fn uneven_parameters_cost_no_triangles() {
 fn random_pieces_of_random_surfaces() {
     let done = (0..160).filter(|&seed| random(seed, 150) > 0).count();
     println!("{done} faces");
+}
+
+/// A gable roof whose ridge stands three times in a row in the net, which is the
+/// usual way to draw a corner without a multiple knot. The surface has a slope of
+/// zero along the ridge, and turns there by 0.93 radians at once.
+fn pinched_roof() -> NurbsSurface {
+    let row = [(0.0, 0.0), (3.0, 1.5), (6.0, 3.0), (10.0, 5.0), (10.0, 5.0), (10.0, 5.0), (14.0, 3.0), (17.0, 1.5), (20.0, 0.0)];
+    let points = [0.0, 20.0].iter().flat_map(|&y| row.map(|(x, z)| vec3(x, y, z))).collect();
+    let knots = vec![0.0, 0.0, 0.0, 0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 6.0, 6.0, 6.0];
+    NurbsSurface::new(3, 1, knots, vec![0.0, 0.0, 20.0, 20.0], points, None).unwrap()
+}
+
+#[test]
+fn a_ridge_from_equal_control_points_ends() {
+    // A surface like this may be refused one day, which is as good.
+    let Ok(b) = extrude_surface(&pinched_roof(), Vec3::Z * -10.0) else { return };
+    let m = mesh(&b, &MeshOptions::default());
+    assert!(m.is_closed() && m.triangles.len() < 100, "{} triangles", m.triangles.len());
+    assert!((m.volume() - 4000.0).abs() < 1.0, "{}", m.volume());
 }
 
 /// A wider search, for work on the mesher. The variables `FROM` and `TO` give

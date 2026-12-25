@@ -46,6 +46,14 @@ pub struct Steps {
     cuts: Vec<f64>,
 }
 
+/// Two directions this close count as one: more than the turn of a smooth curve
+/// over a billionth of a piece, and less than anybody can see.
+const SAME: f64 = 1e-6;
+
+/// Steps get no shorter than this part of the chord height for the sake of the turn
+/// alone. Nobody sees a bend that small at this height.
+const SMALL: f64 = 0.01;
+
 /// How far a straight step may be from the curve.
 #[derive(Clone, Copy)]
 pub struct Reach {
@@ -65,7 +73,9 @@ impl Reach {
             dd
         };
         let bend = bend.norm();
-        let by_turn = bend / (speed2.sqrt() * self.angle).max(1e-300);
+        // Where the curve stops for a moment it can turn at once, and no number of
+        // steps makes that smooth.
+        let by_turn = (bend / (speed2.sqrt() * self.angle).max(1e-300)).min(speed2.sqrt() / (SMALL * self.chord));
         // A little less than allowed, since the curvature changes on the way.
         let by_chord = (bend / (8.0 * 0.99 * self.chord)).sqrt();
         if by_turn.is_finite() {
@@ -102,8 +112,8 @@ impl Reach {
 
 impl Steps {
     /// Calls `out` with the points of a curve strictly between two parameters,
-    /// in order. With `ring` the first point is included and there are at
-    /// least three in all.
+    /// in order, until it returns false. With `ring` the first point is included
+    /// and there are at least three in all.
     ///
     /// `over` tells how far a straight step is from the surfaces beside the
     /// curve. A step follows the curve as far as its tangents can tell, and
@@ -115,7 +125,7 @@ impl Steps {
         reach: Reach,
         ring: bool,
         over: impl Fn(Point, Point) -> f64,
-        mut out: impl FnMut(Point),
+        mut out: impl FnMut(Point) -> bool,
     ) {
         self.measure(curve, t0, t1, &reach);
         let stop = |t: f64| {
@@ -127,8 +137,8 @@ impl Steps {
             }
         };
         let mut last = stop(t0);
-        if ring {
-            out(last.p);
+        if ring && !out(last.p) {
+            return;
         }
         // From corner to corner.
         self.corners.push(self.parts.len());
@@ -139,7 +149,7 @@ impl Steps {
             let end = parts.last().map_or(t1, |p| p.t[1]);
             let total: f64 = parts.iter().map(Part::steps).sum();
             let least = if ring { 3usize.div_ceil(runs) } else { 1 };
-            let n = ((total - 1e-9).ceil().min(1e6) as usize).max(least);
+            let n = ((total - 1e-9).ceil() as usize).max(least);
             let (mut i, mut done) = (0, 0.0);
             for k in 1..=n {
                 let t = if k == n {
@@ -155,14 +165,19 @@ impl Steps {
                 let mut now = stop(t);
                 if k == n && r + 1 < runs {
                     // The tangent just before the corner.
-                    now.d = stop(before(end, last.t)).d;
+                    now.d = stop(beside(end, last.t)).d;
                 }
-                fill(&stop, &reach, &over, &last, &now, 0, &mut out);
                 let done = k == n && r + 1 == runs;
-                if !done {
-                    out(now.p);
+                if !(fill(&stop, &reach, &over, &last, &now, 0, &mut out) && (done || out(now.p))) {
+                    return;
                 }
-                last = if k == n && !done { stop(t) } else { now };
+                last = if k == n && !done {
+                    // And just after it, where the curve may stand still at it.
+                    let (at, after) = (stop(t), stop(beside(t, self.parts[to].t[1])));
+                    if at.d.dist(after.d) > SAME { Stop { d: after.d, ..at } } else { at }
+                } else {
+                    now
+                };
             }
         }
     }
@@ -213,14 +228,18 @@ impl Steps {
                 for w in self.cuts.windows(2) {
                     let at = |k: usize| w[0] + (w[1] - w[0]) * k as f64 / per as f64;
                     let mut last = look(w[0]);
-                    if let (Some(a), Some(b)) = (end, last.0)
-                        && a.dist(b) > 1e-6
+                    // Three equal control points make a corner as well. The curve
+                    // stands still there, and has a direction only next to it.
+                    let turns = |a: Vec3, b: Option<Vec3>| b.is_none_or(|b| a.dist(b) > SAME);
+                    if let Some(a) = end
+                        && turns(a, last.0)
+                        && turns(a, look(beside(w[0], w[1])).0)
                     {
                         self.corners.push(parts.len());
                     }
                     for k in 0..per {
                         let to = if k + 1 == per {
-                            before(w[1], w[0])
+                            beside(w[1], w[0])
                         } else {
                             at(k + 1)
                         };
@@ -267,12 +286,12 @@ fn add(parts: &mut Vec<Part>, f: &impl Fn(f64) -> f64, t: [f64; 2], d: [f64; 2],
     }
 }
 
-/// A parameter just before `t`, on the side of `from`.
-fn before(t: f64, from: f64) -> f64 {
+/// A parameter next to `t`, on the side of `from`.
+fn beside(t: f64, from: f64) -> f64 {
     t - (t - from) * 1e-9
 }
 
-/// Halves a step until it follows the curve.
+/// Halves a step until it follows the curve. Returns what `out` did last.
 fn fill(
     stop: &impl Fn(f64) -> Stop,
     reach: &Reach,
@@ -280,24 +299,24 @@ fn fill(
     a: &Stop,
     b: &Stop,
     depth: u32,
-    out: &mut impl FnMut(Point),
-) {
+    out: &mut impl FnMut(Point) -> bool,
+) -> bool {
     if depth >= 12 || (depth > 0 && a.p == b.p) {
-        return;
+        return true;
     }
     let holds = reach.holds(a, b);
     let gap = if holds { over(a.p, b.p) } else { f64::INFINITY };
     if gap <= reach.chord {
-        return;
+        return true;
     }
     let m = stop(0.5 * (a.t + b.t));
     // A curve may itself be off the surface, as far as the tolerance of its body
     // allows, and shorter steps do not change that.
     let off = |s: &Stop| over(s.p, s.p);
     if holds && gap - off(a).max(off(b)).max(off(&m)) <= reach.chord {
-        return;
+        return true;
     }
-    fill(stop, reach, over, a, &m, depth + 1, out);
-    out(m.p);
-    fill(stop, reach, over, &m, b, depth + 1, out);
+    fill(stop, reach, over, a, &m, depth + 1, out)
+        && out(m.p)
+        && fill(stop, reach, over, &m, b, depth + 1, out)
 }

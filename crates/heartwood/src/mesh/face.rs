@@ -43,6 +43,11 @@ pub struct Part {
     /// Bound of the distance between the triangles and their surfaces, without
     /// the bad faces.
     pub high: f64,
+    /// The most points that there may be here, and whether a face needs more.
+    pub most: usize,
+    pub full: bool,
+    /// Whether the last face took all the work that it may.
+    pub spent: bool,
 }
 
 /// How much there is of everything in a [`Part`].
@@ -69,6 +74,18 @@ impl Part {
         self.tris.truncate(mark.n[2]);
         self.tri_normals.truncate(mark.n[3]);
         self.high = mark.high;
+    }
+    /// Asks for room for `n` more points before they are made. When there is none the
+    /// whole mesh is given up, so every later question gets the same answer.
+    pub fn room(&mut self, n: usize) -> Result<(), Tangled> {
+        if self.full || n > self.left() { Err(self.refuse()) } else { Ok(()) }
+    }
+    pub fn left(&self) -> usize {
+        self.most.saturating_sub(self.points.len())
+    }
+    pub fn refuse(&mut self) -> Tangled {
+        self.full = true;
+        Tangled
     }
 }
 
@@ -154,8 +171,9 @@ pub fn mesh_face(sh: &Shared, id: FaceId, face: &Face, part: &mut Part, w: &mut 
                 let mut done = Err(Tangled);
                 for closer in [1.0, 0.4, 0.16] {
                     part.truncate(mark);
+                    part.spent = false;
                     done = mesh_free(sh, face, s, shape, closer, part, w);
-                    if done.as_ref().is_ok_and(|d| d.upright) {
+                    if done.as_ref().is_ok_and(|d| d.upright) || part.full || part.spent {
                         break;
                     }
                 }
@@ -618,10 +636,11 @@ impl Sheet<'_, '_> {
     }
 
     /// A row of new points around the surface.
-    fn row(&mut self, x0: f64, y: f64, n: usize) -> Vec<Corner> {
-        (0..n)
+    fn row(&mut self, x0: f64, y: f64, n: usize) -> Result<Vec<Corner>, Tangled> {
+        self.part.room(n)?;
+        Ok((0..n)
             .map(|i| self.make(vec2(x0 + TAU * i as f64 / n as f64, y)))
-            .collect()
+            .collect())
     }
 
     /// Largest steps in `x` at height `y`, and in `y`, for points inside a
@@ -706,7 +725,7 @@ impl Sheet<'_, '_> {
         for i in 1..n {
             let y = y0 + (y1 - y0) * i as f64 / n as f64;
             let count = (TAU / self.steps(y).0 - 1e-9).ceil().max(3.0) as usize;
-            let row = self.row(x0, y, count);
+            let row = self.row(x0, y, count)?;
             let next = Span::even(y, count);
             match (&last, span) {
                 (Some(l), Some(s)) => self.join(l, &row, [s, next], i == 1)?,
@@ -815,6 +834,9 @@ impl Cutter for Sheet<'_, '_> {
     fn make(&mut self, q: Vec2) -> Corner {
         Sheet::make(self, q)
     }
+    fn room(&mut self, n: usize) -> Result<(), Tangled> {
+        self.part.room(n)
+    }
 }
 
 /// Returns whether all triangles face the right way.
@@ -901,7 +923,7 @@ fn ring(sheet: &mut Sheet) -> Result<(), Tangled> {
         (TAU / dy).ceil().max(3.0) as usize,
     );
     let y = |j: usize| TAU * j as f64 / m as f64;
-    let rows: Vec<_> = (0..m).map(|j| sheet.row(0.0, y(j), n)).collect();
+    let rows = (0..m).map(|j| sheet.row(0.0, y(j), n)).collect::<Result<Vec<_>, _>>()?;
     for j in 0..m {
         let [a, b] = [j, j + 1].map(|j| Span::even(y(j), n));
         sheet.join(&rows[j], &rows[(j + 1) % m], [a, b], false)?;
@@ -1168,6 +1190,9 @@ impl Skin for FaceSkin<'_, '_> {
         let t = t.map(|i| self.sheet.pos(self.corners[i as usize].id));
         height::inside(&self.sheet.s, t, self.sheet.limit.max(largest(g)))
     }
+    fn room(&mut self) -> bool {
+        self.sheet.part.room(1).is_ok()
+    }
     fn made(&mut self, q: Vec2) {
         let c = self.sheet.make(vec2(q.x * self.step.x, q.y * self.step.y));
         self.corners.push(c);
@@ -1226,7 +1251,7 @@ fn close_ends(sheet: &mut Sheet, loops: &mut Vec<Loop>) -> Result<(), Tangled> {
             }
             _ => sheet.steps(y).0,
         };
-        let mut row = sheet.row(0.0, y, (TAU / step).ceil().max(3.0) as usize);
+        let mut row = sheet.row(0.0, y, (TAU / step).ceil().max(3.0) as usize)?;
         if above {
             sheet.rows(Some(&row), None)?;
             row.reverse();
@@ -1262,8 +1287,12 @@ fn grid(
         hi = vec2(hi.x.max(p.x), hi.y.max(p.y));
     }
     let size = hi - lo;
-    if !(size.x * size.y < 1e8 && size.x > 0.0 && size.y > 0.0) {
+    if !(size.x > 0.0 && size.y > 0.0) {
         return Err(Tangled);
+    }
+    // Every cell takes memory, also those beside the face.
+    if size.x * size.y >= 1e8 {
+        return Err(sheet.part.refuse());
     }
     let (nx, ny) = (size.x.ceil() as usize, size.y.ceil() as usize);
     let cell = vec2(size.x / nx as f64, size.y / ny as f64);

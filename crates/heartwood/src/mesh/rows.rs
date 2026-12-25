@@ -199,6 +199,11 @@ impl Levels {
         }
     }
 
+    /// The number of rows over the whole range.
+    pub fn rows(&self) -> usize {
+        self.sum[self.sum.len() - 1].ceil() as usize
+    }
+
     /// The distance of rows at the height `y`.
     pub fn gap(&self, b: &Bends, closed: bool, y: f64) -> f64 {
         1.0 / self.graded(b, closed).density(y).max(1e-300)
@@ -317,6 +322,8 @@ pub struct Plan<'a> {
     pub poles: [bool; 2],
     /// The lowest `y` on a surface that closes in `y`.
     pub base: f64,
+    /// The most points that there may be.
+    pub most: usize,
 }
 
 #[derive(Default)]
@@ -358,6 +365,7 @@ impl Rows {
     /// Lays out the rows between the loops `low` and `high`, which run once
     /// around the surface and are used as rows themselves, at the given levels.
     /// `inside` says whether a level that meets no boundary is inside the face.
+    /// Returns nothing when that would be too many points.
     pub fn new(
         plan: &Plan,
         levels: &[f64],
@@ -365,7 +373,7 @@ impl Rows {
         high: Option<(&Loop, &[Spot])>,
         loops: &[Loop],
         inside: impl Fn(f64) -> bool,
-    ) -> Rows {
+    ) -> Option<Rows> {
         let mut s = Rows::default();
         let nx = plan.look.bends.xs.len();
         let blank = |y: f64| Row {
@@ -406,7 +414,8 @@ impl Rows {
             } else {
                 let y = s.rows[r].lo;
                 let cross = of(&crossings, r, |c| c.row);
-                let full = s.places(plan, r, cross, || inside(y), &mut xs);
+                let full = s.places(plan, r, cross, || inside(y), &mut xs)?;
+                plan.look.effort.earn(2 * xs.len());
                 merge(plan, &[of(&marks, r, |m| m.row)], &mut cuts);
                 if !cuts.is_empty() {
                     xs.retain(|x| {
@@ -477,7 +486,7 @@ impl Rows {
             }
         }
         debug_assert_eq!(s.d.len(), n * nx);
-        s
+        Some(s)
     }
 
     /// Works out the heights over the steps of a row.
@@ -699,7 +708,7 @@ impl Rows {
     }
 
     /// The points of a row inside the face, in rising order. Returns whether
-    /// they go all the way round.
+    /// they go all the way round, or nothing when there is no room for them.
     fn places(
         &self,
         plan: &Plan,
@@ -707,20 +716,24 @@ impl Rows {
         cross: &[Cross],
         inside: impl Fn() -> bool,
         xs: &mut Vec<f64>,
-    ) -> bool {
+    ) -> Option<bool> {
         xs.clear();
+        let room = plan.most.saturating_sub(self.pts.len());
         let g = self.graded(plan, r);
         let total = g.total();
         if cross.is_empty() {
             if !plan.closed[0] || !inside() {
-                return false;
+                return Some(false);
             }
             let n = ((total - 1e-9).ceil() as usize).max(3);
+            if n > room {
+                return None;
+            }
             // Every other row is moved by half a step, which gives triangles
             // with more even sides.
             let from = if r % 2 == 1 { 0.5 } else { 0.0 };
             xs.extend((0..n).map(|k| g.place(total * (k as f64 + from) / n as f64)));
-            return true;
+            return Some(true);
         }
         let end = plan.look.bends.xs[0] + TAU;
         for (i, c) in cross.iter().enumerate() {
@@ -737,6 +750,9 @@ impl Rows {
             }
             let (a, b) = (g.upto(c.x), g.upto(to.x + turn));
             let n = (b - a - 1e-9).ceil().max(1.0) as usize;
+            if n > room.saturating_sub(xs.len()) {
+                return None;
+            }
             for k in 1..n {
                 let x = g.place(a + (b - a) * k as f64 / n as f64);
                 xs.push(if plan.closed[0] && x >= end {
@@ -749,7 +765,7 @@ impl Rows {
                 xs.sort_unstable_by(f64::total_cmp);
             }
         }
-        false
+        Some(false)
     }
 
     /// A row from the points of a loop. `back` when the loop runs towards

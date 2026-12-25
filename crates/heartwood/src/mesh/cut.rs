@@ -81,6 +81,8 @@ struct Path {
 pub trait Cutter {
     /// A new point.
     fn make(&mut self, q: Vec2) -> Corner;
+    /// Asks for room for more points.
+    fn room(&mut self, n: usize) -> Result<(), Tangled>;
     /// Whether a step between two corners is too far from the surface.
     fn long(&self, _: &Corner, _: &Corner) -> bool {
         false
@@ -148,6 +150,7 @@ pub fn cut(
     if hits.is_empty() && wraps && ring_inside(loops, axis, line) {
         // The whole line lies in the face and becomes a loop on either side.
         let n = (TAU / step).ceil().max(3.0) as usize;
+        skin.room(n)?;
         let even: Loop = (0..n)
             .map(|i| skin.make(at(line, TAU * i as f64 / n as f64)))
             .collect();
@@ -186,6 +189,7 @@ pub fn cut(
             gap += TAU;
         }
         let n = (gap / step).ceil().max(2.0) as usize;
+        skin.room(n)?;
         let first = gap / n as f64;
         let lo = attach(loops, &hits[k], first, &off, &db)?;
         let hi = attach(loops, &hits[j], -first, &off, &db)?;

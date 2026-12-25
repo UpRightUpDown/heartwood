@@ -24,6 +24,7 @@ use crate::topo::{Body, EdgeGeom, EdgeId, Face, FaceId};
 use bend::{Shape, shape};
 use face::{Part, Shared, Work, mesh_face};
 use std::f64::consts::FRAC_PI_2;
+use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 use steps::{Reach, Steps};
 
 /// How closely a mesh follows the body.
@@ -87,9 +88,27 @@ struct Samples {
     circle: Option<(Vec3, Vec3, f64)>,
 }
 
+/// The most points that a mesh may have, unless the caller sets a limit of their own.
+/// A program with 32-bit addresses has no room for more than a tenth of it.
+pub const MOST_POINTS: usize = if cfg!(target_pointer_width = "32") { 5_000_000 } else { 50_000_000 };
+
+/// There is no mesh, because it would have more points than allowed.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct TooManyPoints;
+
+impl std::fmt::Display for TooManyPoints {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        write!(f, "the mesh would have more points than allowed")
+    }
+}
+impl std::error::Error for TooManyPoints {}
+
 thread_local! {
     static WORK: std::cell::Cell<Work> = std::cell::Cell::default();
 }
+
+/// Memory is taken at once for at most this many triangles, and later as they come.
+const MOST_RESERVED: usize = 1 << 22;
 
 /// Work below this many points is not worth handing to other threads.
 #[cfg(feature = "parallel")]
@@ -100,16 +119,27 @@ const SPLIT: usize = 6000;
 /// A face can fail when its polygons cross, which happens where two edges run
 /// closer together than the chord tolerance. The edges of such faces are then
 /// sampled more finely, a few times over, before the face is reported.
+///
+/// A mesh that would have more than [`MOST_POINTS`] is not made. All faces are bad
+/// then, there are no triangles, and the deviation is infinite. [`mesh_within`] gives
+/// an error instead.
 pub fn mesh(body: &Body, opt: &MeshOptions) -> Mesh {
+    mesh_within(body, opt, MOST_POINTS).unwrap_or_else(|_| Mesh::missing(body))
+}
+
+/// Same as [`mesh`], with an error when the mesh would have more than about `most`
+/// points. Every step of the work counts its points before it makes them. So this ends
+/// for every body, also where a surface bends without limit.
+pub fn mesh_within(body: &Body, opt: &MeshOptions, most: usize) -> Result<Mesh, TooManyPoints> {
     let mut out = Mesh::default();
-    run(body, opt, cfg!(feature = "parallel"), &mut out);
-    out
+    run(body, opt, cfg!(feature = "parallel"), most, &mut out)?;
+    Ok(out)
 }
 
 /// Same as [`mesh`], on the calling thread only.
 pub fn mesh_serial(body: &Body, opt: &MeshOptions) -> Mesh {
     let mut out = Mesh::default();
-    run(body, opt, false, &mut out);
+    mesh_into(body, opt, &mut out);
     out
 }
 
@@ -117,16 +147,24 @@ pub fn mesh_serial(body: &Body, opt: &MeshOptions) -> Mesh {
 /// memory takes a good part of the time for a large mesh, so this pays when a
 /// body is meshed again after every change.
 pub fn mesh_into(body: &Body, opt: &MeshOptions, out: &mut Mesh) {
-    run(body, opt, false, out);
+    if run(body, opt, false, MOST_POINTS, out).is_err() {
+        *out = Mesh::missing(body);
+    }
 }
 
-fn run(body: &Body, opt: &MeshOptions, parallel: bool, out: &mut Mesh) {
+fn run(
+    body: &Body,
+    opt: &MeshOptions,
+    parallel: bool,
+    most: usize,
+    out: &mut Mesh,
+) -> Result<(), TooManyPoints> {
     assert!(
         opt.chord > 0.0 && opt.angle > 0.0,
         "mesh tolerances must be positive"
     );
     let mut finer: Vec<Finer> = Vec::new();
-    let mut wide = attempt(body, opt, &finer, parallel, out);
+    let mut wide = attempt(body, opt, &finer, parallel, most, out)?;
     for _ in 0..4 {
         if out.bad_faces.is_empty() && wide.is_empty() {
             break;
@@ -146,12 +184,14 @@ fn run(body: &Body, opt: &MeshOptions, parallel: bool, out: &mut Mesh) {
             }
         }
         let mut next = Mesh::default();
-        let more = attempt(body, opt, &finer, parallel, &mut next);
+        // Edges that are too fine for the limit say nothing about the mesh at hand.
+        let Ok(more) = attempt(body, opt, &finer, parallel, most, &mut next) else { break };
         if next.bad_faces.len() > out.bad_faces.len() {
             break;
         }
         (*out, wide) = (next, more);
     }
+    Ok(())
 }
 
 /// How much closer than usual the points of an edge have to be.
@@ -172,12 +212,25 @@ impl Default for Finer {
 /// Returns the faces that are further from their surfaces than allowed because
 /// of the edges around them, and how far that is in parts of the chord height.
 #[cfg_attr(not(feature = "parallel"), allow(unused_labels))]
-fn attempt(body: &Body, opt: &MeshOptions, finer: &[Finer], parallel: bool, out: &mut Mesh) -> Vec<(FaceId, f64)> {
+fn attempt(
+    body: &Body,
+    opt: &MeshOptions,
+    finer: &[Finer],
+    parallel: bool,
+    most: usize,
+    out: &mut Mesh,
+) -> Result<Vec<(FaceId, f64)>, TooManyPoints> {
     let angle = opt.angle.min(FRAC_PI_2);
     let mut pos = std::mem::take(&mut out.positions);
     let faces: Vec<FaceId> = body.faces().map(|(id, _)| id).collect();
     let shapes = shapes(body, &faces, parallel);
-    let edges = sample_edges(body, &shapes, opt.chord, angle, finer, parallel, &mut pos);
+    let most = most.min(u32::MAX as usize / 2);
+    let edges = sample_edges(body, &shapes, opt.chord, angle, finer, parallel, most, &mut pos)
+        .ok_or(TooManyPoints)?;
+    // Points of the mesh so far, without those that a face has made and dropped again.
+    // Threads add to it in any order, but in the end it is the same sum. So whether it
+    // is above the limit does not depend on them, nor whether one face is on its own.
+    let made = AtomicUsize::new(pos.len());
     // Every point of an edge is on the rim of two faces.
     let total = 2 * (pos.len() + faces.len());
     let sh = Shared {
@@ -189,13 +242,21 @@ fn attempt(body: &Body, opt: &MeshOptions, finer: &[Finer], parallel: bool, out:
         angle,
     };
     let work = |faces: &[FaceId], weight: usize, mut part: Part| {
+        // Only a guess, so a very large one is not worth its memory.
+        let weight = weight.min(2 * most).min(MOST_RESERVED);
         part.normals.reserve(weight / 2);
         part.tris.reserve(weight);
         part.tri_normals.reserve(weight);
         part.faces.reserve(weight);
         let mut w = WORK.take();
         for &f in faces {
+            if made.load(Relaxed) > most {
+                break;
+            }
+            let before = part.points.len();
+            part.most = before + most;
             mesh_face(&sh, f, body.face(f), &mut part, &mut w);
+            made.fetch_add(if part.full { most + 1 } else { part.points.len() - before }, Relaxed);
         }
         WORK.set(w);
         part
@@ -236,8 +297,7 @@ fn attempt(body: &Body, opt: &MeshOptions, finer: &[Finer], parallel: bool, out:
             tri_normals: std::mem::take(&mut out.triangle_normals),
             faces: std::mem::take(&mut out.face_of_triangle),
             bad: std::mem::take(&mut out.bad_faces),
-            wide: Vec::new(),
-            high: 0.0,
+            ..Part::default()
         };
         part.normals.clear();
         part.tris.clear();
@@ -246,6 +306,9 @@ fn attempt(body: &Body, opt: &MeshOptions, finer: &[Finer], parallel: bool, out:
         part.bad.clear();
         vec![work(&faces, total, part)]
     };
+    if made.load(Relaxed) > most {
+        return Err(TooManyPoints);
+    }
     let high = parts.iter().fold(0.0, |a: f64, p| a.max(p.high));
     let wide = parts.iter().flat_map(|p| p.wide.iter().copied()).collect();
     if parts.len() == 1 {
@@ -261,7 +324,7 @@ fn attempt(body: &Body, opt: &MeshOptions, finer: &[Finer], parallel: bool, out:
     }
     out.positions = pos;
     out.deviation = high;
-    wide
+    Ok(wide)
 }
 
 /// Puts the parts one after the other and renumbers what they made.
@@ -342,6 +405,11 @@ fn doubly_curved(face: &Face, shape: Option<&Shape>) -> bool {
     }
 }
 
+/// The most points that are guessed for one face, so that the sum over all faces is a
+/// number. The guess has no limit when the chord height is far too small.
+#[cfg(feature = "parallel")]
+const MOST_GUESS: f64 = 1e8;
+
 /// Roughly how many points the inside of a face needs.
 #[cfg(feature = "parallel")]
 fn inner_points(face: &Face, shape: Option<&Shape>, chord: f64, angle: f64, rim: usize) -> usize {
@@ -351,17 +419,14 @@ fn inner_points(face: &Face, shape: Option<&Shape>, chord: f64, angle: f64, rim:
         // be as bumpy as any. A point takes several times as long as on other
         // surfaces, which counts too.
         Surface::Nurbs(s) if shape == Some(&Shape::Curved) => {
-            return (bend::bulk(s) / chord) as usize;
+            return (bend::bulk(s) / chord).min(MOST_GUESS) as usize;
         }
         Surface::Sphere { r, .. } => 13.0 / crate::math::sq(arc(*r)),
         Surface::Torus { major, minor, .. } => 40.0 / (arc(major + minor) * arc(*minor)),
         _ => return 0,
     };
-    if rim == 0 {
-        full as usize
-    } else {
-        (full as usize).min(rim * rim / 8)
-    }
+    let full = full.min(MOST_GUESS) as usize;
+    if rim == 0 { full } else { full.min(rim * rim / 8) }
 }
 
 /// Points inside all faces, or enough of them to make splitting worthwhile.
@@ -392,7 +457,11 @@ pub fn edge_line(g: &EdgeGeom, opt: &MeshOptions) -> Vec<Point> {
     if !ring {
         out.push(g.start());
     }
-    Steps::default().walk(&g.curve, [g.t0, g.t1], reach, ring, |_, _| 0.0, |p| out.push(p));
+    let add = |p| {
+        out.push(p);
+        out.len() < MOST_POINTS
+    };
+    Steps::default().walk(&g.curve, [g.t0, g.t1], reach, ring, |_, _| 0.0, add);
     out.push(g.end());
     out
 }
@@ -430,8 +499,9 @@ impl Turns {
 
 /// Fills `pos` with the points of all edges that bound a face. Vertices come
 /// first, then the inner points of each edge in turn. The result is indexed by
-/// edge number.
+/// edge number. Nothing when there are more than `most` points.
 #[cfg_attr(not(feature = "parallel"), allow(unused_labels))]
+#[allow(clippy::too_many_arguments)]
 fn sample_edges(
     body: &Body,
     shapes: &[Shape],
@@ -439,8 +509,9 @@ fn sample_edges(
     angle: f64,
     finer: &[Finer],
     parallel: bool,
+    most: usize,
     pos: &mut Vec<[f64; 3]>,
-) -> Vec<Samples> {
+) -> Option<Vec<Samples>> {
     pos.clear();
     let none = Samples {
         v: [u32::MAX; 2],
@@ -471,7 +542,8 @@ fn sample_edges(
             }
         }
     }
-    // Appends the points of some edges and the number of points of each.
+    // Appends the points of some edges and the number of points of each. Returns
+    // whether there was room for them.
     let sample = |ids: &[EdgeId], pos: &mut Vec<[f64; 3]>, count: &mut Vec<u32>| {
         let mut turns = Turns::default();
         let mut steps = Steps::default();
@@ -525,7 +597,10 @@ fn sample_edges(
                         angle,
                         least,
                     };
-                    let add = |p: Vec3| pos.push([p.x, p.y, p.z]);
+                    let add = |p: Vec3| {
+                        pos.push([p.x, p.y, p.z]);
+                        pos.len() <= most
+                    };
                     // On faces that bend both ways the edges have half the
                     // chord height, and need not be looked at again.
                     let sides = e.uses.iter().filter_map(|u| body.get_face(u.face));
@@ -540,7 +615,11 @@ fn sample_edges(
                 }
             }
             count.push((pos.len() - from) as u32);
+            if pos.len() > most {
+                return false;
+            }
         }
+        true
     };
     let mut at = pos.len() as u32;
     let mut count = Vec::with_capacity(ids.len());
@@ -556,7 +635,11 @@ fn sample_edges(
                     (pos, count)
                 })
                 .collect();
-            pos.reserve(parts.iter().map(|p| p.0.len()).sum());
+            let all: usize = parts.iter().map(|p| p.0.len()).sum();
+            if pos.len() + all > most {
+                return None;
+            }
+            pos.reserve(all);
             for (p, c) in parts {
                 pos.extend_from_slice(&p);
                 count.extend_from_slice(&c);
@@ -564,7 +647,9 @@ fn sample_edges(
             break 'done;
         }
         let _ = parallel;
-        sample(&ids, pos, &mut count);
+        if !sample(&ids, pos, &mut count) {
+            return None;
+        }
     }
     for (id, n) in ids.iter().zip(count) {
         let e = &mut edges[id.0 as usize];
@@ -575,10 +660,16 @@ fn sample_edges(
         }
         at += n;
     }
-    edges
+    Some(edges)
 }
 
 impl Mesh {
+    /// What stands for a mesh that was not made.
+    fn missing(body: &Body) -> Mesh {
+        let bad_faces = body.faces().map(|f| f.0).collect();
+        Mesh { bad_faces, deviation: f64::INFINITY, ..Mesh::default() }
+    }
+
     pub fn corners(&self, t: usize) -> [Vec3; 3] {
         self.triangles[t].map(|i| {
             let p = self.positions[i as usize];

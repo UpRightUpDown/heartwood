@@ -47,6 +47,7 @@ use crate::geom::nurbs::NurbsSurface;
 use crate::math::vec::vec2;
 use crate::math::{Point, Vec2, Vec3};
 use std::borrow::Cow;
+use std::cell::Cell;
 
 /// The surface may be higher between the places that were looked at than at any
 /// of them. Only used where there is no bound.
@@ -58,6 +59,14 @@ const BETWEEN: f64 = 1.05;
 /// more point costs less.
 const DEEPEST: u32 = 3;
 const DEEPER: u32 = 8;
+
+/// How much work goes into the triangles of a face, counted in the pieces they
+/// are taken apart into: some for the start, and more for each triangle. Ordinary
+/// faces need up to a fifth of it, and two fifths at a chord height of a millionth
+/// of their size. Without this a net in which some weights are a million times
+/// larger than others takes minutes.
+const START: i64 = 400_000;
+const EACH: i64 = 50;
 
 /// How far the place that stands for the foot of a corner may be beside it, in
 /// parts of the limit. It only counts by its square where the height is near the
@@ -91,6 +100,29 @@ pub struct Stop {
     pub spot: Spot,
     pub q: Vec2,
     pub cell: [u16; 2],
+}
+
+/// The work that is left for a face. It depends on nothing but the face, so the mesh
+/// is the same on every computer.
+#[derive(Debug)]
+pub struct Effort(Cell<i64>);
+
+impl Effort {
+    pub fn new(triangles: usize) -> Effort {
+        Effort(Cell::new(START + EACH * triangles as i64))
+    }
+    pub fn earn(&self, triangles: usize) {
+        self.0.set(self.0.get() + EACH * triangles as i64);
+    }
+    /// Whether triangles may still be taken apart more than once. Without that more
+    /// of them count as too far from the surface, and get more points instead.
+    fn deep(&self) -> bool {
+        self.0.get() > 0
+    }
+    /// Whether that did not help either.
+    pub fn spent(&self) -> bool {
+        self.0.get() < -START
+    }
 }
 
 /// Heights of the surface over the chord between two places, as far as the
@@ -217,6 +249,7 @@ pub struct Look<'a> {
     pub srf: &'a NurbsSurface,
     pub map: Map,
     pub bends: &'a Bends,
+    pub effort: &'a Effort,
 }
 
 impl Look<'_> {
@@ -315,6 +348,7 @@ impl Look<'_> {
         let mids = [0, 1, 2].map(|k| self.halfway(c[k], c[(k + 1) % 3], limit));
         let [x, y, z] = &mids;
         let mut most = 0f64;
+        self.effort.0.set(self.effort.0.get() - 4);
         for t in [[x, y, z], [c[0], x, z], [x, c[1], y], [z, y, c[2]]] {
             let guess = self.guess(t.map(|t| &t.at), Some(t.map(|t| t.off)), limit);
             let one = if guess.high + guess.doubt <= limit {
@@ -323,8 +357,9 @@ impl Look<'_> {
                 guess.high
             } else if depth >= 2 && guess.doubt == f64::INFINITY && self.jumps(t) {
                 BETWEEN * guess.high
-            } else if depth < DEEPEST
-                || depth < DEEPER && (guess.high < 0.9 * limit || guess.high + 0.125 * guess.doubt < limit)
+            } else if self.effort.deep()
+                && (depth < DEEPEST
+                    || depth < DEEPER && (guess.high < 0.9 * limit || guess.high + 0.125 * guess.doubt < limit))
             {
                 self.apart(t, limit, depth + 1)
             } else {

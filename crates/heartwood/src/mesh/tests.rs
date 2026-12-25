@@ -794,6 +794,55 @@ fn a_face_that_crosses_itself_is_reported_and_the_mesh_stays_closed() {
     assert!((m.volume() - (16.0 - PI)).abs() < 0.1);
 }
 
+/// Bodies with every kind of face, exact and in free form.
+fn all_kinds() -> Vec<(&'static str, Body)> {
+    let f = tilted();
+    let exact = [
+        ("sphere", sphere(&f, 1.5)),
+        ("torus", torus(&f, 3.0, 1.0)),
+        ("cylinder", cylinder(&f, 1.2, 2.5)),
+        ("cone", cone(&f, 1.5, 0.0, 2.0)),
+        ("frustum", cone(&f, 1.5, 0.7, 2.0)),
+        ("plate", plate(2, 1.0).0),
+    ];
+    let free = |(n, b): &(&'static str, Body)| (*n, crate::convert::to_nurbs(b).unwrap());
+    let free: Vec<_> = exact.iter().map(free).collect();
+    exact.into_iter().chain(free).collect()
+}
+
+#[test]
+fn a_mesh_with_too_many_points_is_an_error() {
+    for (name, b) in all_kinds() {
+        let m = mesh(&b, &opt(0.001));
+        let n = m.positions.len();
+        assert_eq!(mesh_within(&b, &opt(0.001), n / 2), Err(TooManyPoints), "{name}");
+        assert!(mesh_within(&b, &opt(0.001), 2 * n) == Ok(m), "{name}: the limit changes the mesh");
+    }
+}
+
+#[test]
+fn a_chord_that_is_far_too_small_is_reported() {
+    for (name, b) in all_kinds() {
+        for chord in [1e-9, 1e-14, 1e-300] {
+            // Steps around a circle are at least 1e-4. Where that is too much for
+            // the chord height the face is reported.
+            let got = mesh_within(&b, &opt(chord), 20_000);
+            let ok = got.as_ref().is_ok_and(|m| m.bad_faces.is_empty());
+            assert!(!ok, "{name} at {chord:e}: {} points", got.unwrap().positions.len());
+        }
+    }
+}
+
+#[test]
+fn a_mesh_that_is_missing_does_not_look_right() {
+    let b = torus(&tilted(), 3.0, 1.0);
+    let mut m = mesh(&b, &opt(0.1));
+    assert!(run(&b, &opt(1e-9), false, 1000, &mut m).is_err());
+    let m = Mesh::missing(&b);
+    assert_eq!(m.bad_faces.len(), 1);
+    assert_eq!((m.triangles.len(), m.deviation), (0, f64::INFINITY));
+}
+
 #[test]
 fn edges_and_vertices_without_faces_are_left_out() {
     let mut b = sphere(&Frame::WORLD, 1.0);
