@@ -460,6 +460,21 @@ fn a_rim_through_the_poles_of_a_spline() {
     has_volume(&export(&as_splines(&b, 1.0), &PLAIN, &mut Rng::new(1)), want, 1e-9);
 }
 
+/// What a ball and a can have in common, 100 times larger than most parts here, with the
+/// ball and the side of the can as splines. In small sizes the audit agrees. This is a
+/// fault of the kernel, and the sewing of files asks the audit when it is in doubt.
+#[test]
+#[ignore = "the audit finds a winding of 2 inside of a sound solid"]
+fn the_audit_passes_a_large_ball_as_a_spline() {
+    let can = Frame::from_z(vec3(-30.0, 20.0, -40.0), vec3(-0.7, 0.3, 0.6));
+    let (ball, can) = (p::sphere(&Frame::WORLD, 520.0), p::cylinder(&can, 360.0, 620.0));
+    let b = boolean(&ball, &can, Op::Intersect).unwrap();
+    audit_body(&b).unwrap();
+    let c = as_splines(&b, 0.0);
+    assert!((mass(&c).volume / mass(&b).volume - 1.0).abs() < 1e-9);
+    audit_body(&c).unwrap();
+}
+
 /// A ring of radii 10 and 3, of which a plane at x = d takes away all that is below it.
 /// Slices at each height are parts of an annulus, and these have a formula.
 fn cut_ring(d: f64) -> f64 {

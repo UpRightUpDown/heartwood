@@ -11,7 +11,7 @@
 | Random solids of up to four primitives with exact surfaces, sizes 0.1 to 1000 times 1 to 12 mm, up to 1e5 mm away, all mixtures of senses, text and binary | 2,000 | 1,992 right, 5 refused, 2 with edges up to 0.01 mm off, 1 unsound before it was written |
 | The same with offsets, sweeps, spun curves, blends, B-splines and trimmed curves in the place of simple shapes | 1,000 | 39 wrong in volume, 17 of them without a word; 164 refused |
 | The same with edges that have curves in their two surfaces only | 1,000 | 13 wrong in volume, 4 of them without a word; 89 refused |
-| The last two again, with a trial copy of the reader in which findings 1, 6, 7 and 8 are repaired | 4,000 | none wrong in volume, 13 refused, 15 with edges off that are said, and 20 that only the audit doubts (see the faults of the kernel) |
+| The last two again, with a trial copy of the reader in which findings 1, 6, 7 and 8 are repaired | 4,000 | none wrong in volume, 13 refused, 15 with edges off that are said, and 20 that only the audit doubts, which is its own fault (see the faults of the kernel) |
 | Two branches of a curve that almost meet: equal cylinders, a ring at its saddle, a ball that a can touches | 432 | finding 5 |
 | Public files without copies, from 16 repositories | 1,232 | below |
 | Damaged files, over HHH hours, with overflow checks and with the address sanitizer | GGG | no panic, no overflow, no fault of memory, one hang |
@@ -155,7 +155,7 @@ Equal cylinders and touching balls gave no wrong branch. Curves on a very large 
 ### Faults of the kernel
 
 - **A rim through the pole of a B-spline ball** (`a_rim_through_the_poles_of_a_spline`). A ball of radius 5 less one of radius 3 at (4, 0, 0), both as splines: the poles of the smaller one lie on the rim. Its face has the area 0, the volume is 471.2 mm3 instead of 452.4, and `check` passes. The body can be built without any file, and `examples/review_audit.rs` does it. The reader of STEP files moves vertices into poles (`vertices_in_poles`, `solid.rs:1628`), but a rim without vertices has none. A pole on an edge should split it, and `check` should refuse an edge that runs through one.
-- **`audit_body` refuses sound solids with B-spline balls and rings**, about 5 in 1,000 of the random ones. Volume, area and centre agree with the exact solid to 1e-9, and the winding number at some point is -1 or 0.03. This matters because the sewing asks the audit when it is in doubt. `STYLE=odd ONE=4000792 review_round` shows one. It is not reduced further.
+- **`audit_body` refuses sound solids with large B-spline balls** (`the_audit_passes_a_large_ball_as_a_spline`). A ball of radius 520 and a can of radius 360 have a common part whose ball is a spline. Volume, area and centre agree with the exact solid, and the audit finds a winding of 2 at a point inside. Of 588 such solids with sizes of hundreds of millimetres 156 fail, and of 588 with sizes of millimetres none. The number is always off by a whole turn, so `solid_angle` (`audit.rs:161`) counts a crossing of its string with the spline that is none, or misses one. The tolerance `TOL` that it gives to `curve_surface` does not grow with the body, which may be the reason. This matters here because the sewing asks the audit when it is in doubt, and because `heartwood check` tells a user that a sound file is broken.
 
 ## What the public functions promise
 
