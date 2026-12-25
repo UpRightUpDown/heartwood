@@ -155,6 +155,50 @@ fn drawing_errors_name_the_segment() {
     assert_eq!(err(&mut d).to_string(), "wire 0 crosses itself: segment 0 runs into segment 2");
 }
 
+/// Numbers that are finite, with products that are not.
+#[test]
+fn numbers_near_the_largest_one_are_refused() {
+    for far in [1e101, 1e160, 1e300, f64::MAX] {
+        let draws: [&dyn Fn(&mut Draw); 8] = [
+            &|d| _ = d.polygon(&[(far, far), (-1e6, far), (6.5, -5.5), (1.0, 0.2)]),
+            &|d| _ = d.circle((0.0, 0.0), far),
+            &|d| _ = d.circle((far, 0.0), 1.0),
+            &|d| _ = d.ellipse((0.0, 0.0), (far, 1.0), 0.3),
+            &|d| _ = d.closed_spline(&[(0.0, 0.0), (far, 0.0), (0.0, far)]),
+            &|d| _ = d.move_to((0.0, 0.0)).arc_through((far, 1.0), (2.0, 0.0)).close(),
+            &|d| _ = d.move_to((0.0, 0.0)).spline_to(&[(far, 1.0), (2.0, 0.0)]).close(),
+            &|d| _ = d.move_to((0.0, 0.0)).bezier_to(&[(0.0, far), (far, far), (1.0, 0.0)]).close(),
+        ];
+        for (i, draw) in draws.iter().enumerate() {
+            let mut d = Profile::on(W);
+            draw(&mut d);
+            let p = d.build();
+            assert!(p.is_err(), "drawing {i} with {far:e} has the area {}", p.unwrap().area());
+        }
+    }
+    // What is merely out of reach is a profile, and refused by the sweeps.
+    let mut d = Profile::on(W);
+    d.polygon(&[(1e90, 1e90), (-1e6, 1e90), (6.5, -5.5), (1.0, 0.2)]);
+    let p = d.build().unwrap();
+    assert!(p.area().is_finite() && p.area() > 0.0);
+    assert_eq!(extrude(&p, Vec3::Z).unwrap_err(), SweepError::TooFar);
+}
+
+/// The hole and the outline share one point, so the solid has a line where four faces meet.
+#[test]
+#[ignore = "a profile cannot say yet that two of its wires share a point, so it refuses this"]
+fn a_hole_may_touch_the_outline_in_one_point() {
+    let mut d = Profile::on(W);
+    d.rectangle((0.0, 0.0), (8.0, 8.0)).circle((2.0, 4.0), 2.0);
+    let b = extrude(&d.build().unwrap(), Vec3::Z * 3.0).unwrap();
+    let block = block_between(Vec3::ZERO, vec3(8.0, 8.0, 3.0));
+    let rod = cylinder(&W.at(vec3(2.0, 4.0, 0.0)), 2.0, 3.0);
+    let same = boolean(&block, &rod, Op::Subtract).unwrap();
+    assert!(whole(&b) && whole(&same));
+    assert!((mass::volume(&b) - 3.0 * (64.0 - 4.0 * PI)).abs() < 1e-9);
+    assert_eq!(b.edge_count(), same.edge_count());
+}
+
 #[test]
 fn drawings_are_brought_into_standard_form() {
     // Both ways around, collinear points and split circles give one result.

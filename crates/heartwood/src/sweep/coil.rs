@@ -46,8 +46,10 @@ pub struct Helix {
 }
 
 impl Helix {
-    /// More turns than this are refused.
-    pub const MOST_TURNS: f64 = 10_000.0;
+    /// More turns than this are refused. A rod of three metres with a thread of one
+    /// millimetre has as many. It takes about two seconds and 900 MB to make, and both
+    /// grow with the number of turns.
+    pub const MOST_TURNS: f64 = 3000.0;
 
     /// A helix with one radius, right-handed like the thread of a common screw.
     pub fn new(frame: Frame, radius: f64, pitch: f64, turns: f64) -> Helix {

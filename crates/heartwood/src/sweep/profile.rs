@@ -40,7 +40,8 @@ pub enum ProfileError {
     NoStart(SegmentId),
     /// The wire was not closed.
     Open(u32),
-    /// A coordinate or radius is infinite or not a number.
+    /// A coordinate or radius is infinite, not a number, or so large that an area
+    /// made of it would be infinite.
     NotFinite(SegmentId),
     /// The segment is shorter than [`TOL`].
     ZeroLength(SegmentId),
@@ -73,7 +74,9 @@ impl fmt::Display for ProfileError {
             ProfileError::Empty => write!(f, "the profile is empty"),
             ProfileError::NoStart(s) => write!(f, "{s} has no starting point"),
             ProfileError::Open(w) => write!(f, "wire {w} is not closed"),
-            ProfileError::NotFinite(s) => write!(f, "{s} has a coordinate that is not finite"),
+            ProfileError::NotFinite(s) => {
+                write!(f, "{s} has a coordinate that is not finite or far too large")
+            }
             ProfileError::ZeroLength(s) => write!(f, "{s} has no length"),
             ProfileError::BadArc(s) => write!(f, "no arc fits {s}"),
             ProfileError::NoTangent(s) => write!(f, "{s} has nothing to be tangent to"),
@@ -362,12 +365,18 @@ impl Segment {
     }
 
     pub(super) fn check(&self) -> Result<(), ProfileError> {
-        let ok = |p: Vec2| p.x.is_finite() && p.y.is_finite();
+        // The largest number has 308 digits. Below this limit the product of three
+        // coordinates is still finite, so that areas, moments and distances are too.
+        const MOST: f64 = 1e100;
+        let fine = |x: f64| x.abs() < MOST;
+        let ok = |p: Vec2| fine(p.x) && fine(p.y);
         let round = match self.shape {
             Shape::Line => true,
-            Shape::Arc { c, r, .. } => ok(c) && r.is_finite(),
-            Shape::Ellipse { c, u, a, b, .. } => ok(c) && ok(u) && a.is_finite() && b.is_finite(),
-            Shape::Spline(_) => true,
+            Shape::Arc { c, r, .. } => ok(c) && fine(r),
+            Shape::Ellipse { c, u, a, b, .. } => ok(c) && ok(u) && fine(a) && fine(b),
+            Shape::Spline(ref c) => {
+                c.control_points().iter().all(|h| fine(h[0] / h[3]) && fine(h[1] / h[3]))
+            }
         };
         if !(ok(self.a) && ok(self.b) && round) {
             return Err(ProfileError::NotFinite(self.id));

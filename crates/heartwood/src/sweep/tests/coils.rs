@@ -139,6 +139,7 @@ fn coils_that_cannot_be_made() {
     }
     assert_eq!(h.tapered(f64::NAN).curve(1e-6).unwrap_err(), BadHelix);
     assert_eq!(err(&p, &Helix { turns: 0.0, ..h }), BadHelix);
+    assert_eq!(err(&p, &Helix { turns: Helix::MOST_TURNS + 1.0, ..h }), BadHelix);
     assert_eq!(coil_with(&p, &h, -1.0).unwrap_err(), SweepError::Path(BadTolerance));
     // Turns that touch, that overlap, and that come around to where they began.
     assert_eq!(err(&p, &Helix { pitch: 1.0, ..h }), Contact(0, 0));
