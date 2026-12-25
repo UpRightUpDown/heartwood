@@ -50,14 +50,7 @@ fn orient2d_exact(a: Vec2, b: Vec2, c: Vec2) -> f64 {
     if (a.x == b.x && b.x == c.x) || (a.y == b.y && b.y == c.y) {
         return 0.0;
     }
-    let terms = [
-        (a.x, b.y),
-        (-a.x, c.y),
-        (-c.x, b.y),
-        (-a.y, b.x),
-        (a.y, c.x),
-        (c.y, b.x),
-    ];
+    let terms = [(a.x, b.y), (-a.x, c.y), (-c.x, b.y), (-a.y, b.x), (a.y, c.x), (c.y, b.x)];
     // Parts do not overlap and grow in size, so the last one has the sign.
     let mut e = [0.0f64; 12];
     let mut n = 0;
@@ -87,11 +80,7 @@ fn orient2d_exact(a: Vec2, b: Vec2, c: Vec2) -> f64 {
 /// Order along the sweep. Points in the same place are ordered by number.
 #[inline]
 fn less((p, i): (Vec2, u32), (q, j): (Vec2, u32)) -> bool {
-    if p.x != q.x {
-        p.x < q.x
-    } else {
-        p.y < q.y || (p.y == q.y && i < j)
-    }
+    if p.x != q.x { p.x < q.x } else { p.y < q.y || (p.y == q.y && i < j) }
 }
 
 /// Why a region could not be triangulated.
@@ -225,22 +214,14 @@ impl Sweep {
                 i += 1;
             }
             let up = self.chains.len() as u32;
-            self.chains.push(Chain {
-                end: i as u32,
-                cur: a as u32,
-                dir: 1,
-            });
+            self.chains.push(Chain { end: i as u32, cur: a as u32, dir: 1 });
             self.push_event(a, up.wrapping_sub(1), up, true);
             let b = i;
             // The last point repeats the first, which is the smallest.
             while i < last && (i + 1 == last || less(self.v[i + 1], self.v[i])) {
                 i += 1;
             }
-            self.chains.push(Chain {
-                end: b as u32,
-                cur: i as u32,
-                dir: -1,
-            });
+            self.chains.push(Chain { end: b as u32, cur: i as u32, dir: -1 });
             self.push_event(b, up, up + 1, false);
         }
         let n = self.chains.len() as u32;
@@ -250,13 +231,7 @@ impl Sweep {
     }
 
     fn push_event(&mut self, at: usize, into: u32, out: u32, left: bool) {
-        self.events.push(Event {
-            v: self.v[at],
-            at: at as u32,
-            into,
-            out,
-            left,
-        });
+        self.events.push(Event { v: self.v[at], at: at as u32, into, out, left });
     }
 
     #[inline]
@@ -281,10 +256,7 @@ impl Sweep {
         if cur == c.end {
             return 0.0;
         }
-        let (a, b) = (
-            self.v[cur as usize].0,
-            self.v[cur.wrapping_add_signed(c.dir) as usize].0,
-        );
+        let (a, b) = (self.v[cur as usize].0, self.v[cur.wrapping_add_signed(c.dir) as usize].0);
         let s = orient2d(a, b, ev.v.0);
         if s != 0.0 || !ev.left {
             return s;
@@ -366,11 +338,7 @@ impl Sweep {
 
     fn run(&mut self, side: &mut Side, from: u32, to: u32) {
         let r = self.runs.len() as u32;
-        self.runs.push(Run {
-            from,
-            to,
-            next: NONE,
-        });
+        self.runs.push(Run { from, to, next: NONE });
         if side.head == NONE {
             side.head = r;
         } else {
@@ -394,15 +362,8 @@ impl Sweep {
     }
 
     fn new_piece(&mut self, lo: u32, up: u32) -> u32 {
-        let s = |from| Side {
-            head: NONE,
-            tail: NONE,
-            from,
-        };
-        self.pieces.push(Piece {
-            lo: s(lo),
-            up: s(up),
-        });
+        let s = |from| Side { head: NONE, tail: NONE, from };
+        self.pieces.push(Piece { lo: s(lo), up: s(up) });
         self.pieces.len() as u32 - 1
     }
 
@@ -445,13 +406,10 @@ impl Sweep {
         order.clear();
         order.extend(events.iter().enumerate().map(|(i, e)| (e.v.0, i as u32)));
         order.sort_unstable_by(|a, b| {
-            a.0.x
-                .total_cmp(&b.0.x)
-                .then(a.0.y.total_cmp(&b.0.y))
-                .then_with(|| {
-                    let (a, b) = (&events[a.1 as usize], &events[b.1 as usize]);
-                    (a.v.1, a.left, a.at).cmp(&(b.v.1, b.left, b.at))
-                })
+            a.0.x.total_cmp(&b.0.x).then(a.0.y.total_cmp(&b.0.y)).then_with(|| {
+                let (a, b) = (&events[a.1 as usize], &events[b.1 as usize]);
+                (a.v.1, a.left, a.at).cmp(&(b.v.1, b.left, b.at))
+            })
         });
         let from = out.len();
         let mut res = Ok(());
@@ -485,11 +443,7 @@ impl Sweep {
         while a < b {
             let m = (a + b) / 2;
             let lo = self.intervals[self.status[m] as usize].lo;
-            if lo != ev.into && self.side(lo, ev) > 0.0 {
-                a = m + 1
-            } else {
-                b = m
-            }
+            if lo != ev.into && self.side(lo, ev) > 0.0 { a = m + 1 } else { b = m }
         }
         let k = a;
         let fresh = |lo, up, piece| Interval {
@@ -509,11 +463,8 @@ impl Sweep {
             };
             // The chains arrive and leave in work order.
             let into_at = self.chains[ev.into as usize].cur;
-            let turn = orient2d(
-                self.v[into_at as usize - 1].0,
-                ev.v.0,
-                self.v[ev.at as usize + 1].0,
-            );
+            let turn =
+                orient2d(self.v[into_at as usize - 1].0, ev.v.0, self.v[ev.at as usize + 1].0);
             if (turn > 0.0 && inside) || (turn < 0.0 && !inside) {
                 return Err(Tangled);
             }
@@ -540,11 +491,7 @@ impl Sweep {
             let iv = self.status[k - 1];
             let v = self.intervals[iv as usize];
             if v.joined != NONE {
-                let next = if self.before(v.next_lo, v.next_up) {
-                    v.next_lo
-                } else {
-                    v.next_up
-                };
+                let next = if self.before(v.next_lo, v.next_up) { v.next_lo } else { v.next_up };
                 if self.before(next, ev.at) {
                     self.settle(iv, out);
                 }
@@ -556,10 +503,7 @@ impl Sweep {
                 below = v.piece;
                 above = v.above;
             } else {
-                let (l, u) = (
-                    self.chains[v.lo as usize].cur,
-                    self.chains[v.up as usize].cur,
-                );
+                let (l, u) = (self.chains[v.lo as usize].cur, self.chains[v.up as usize].cur);
                 if self.before(u, l) {
                     self.end_run(v.piece, true, l);
                     above = v.piece;
@@ -618,11 +562,7 @@ impl Sweep {
         self.side(vy.lo, ev);
         self.side(vx.up, ev);
         let next = |c: &Chain| {
-            if c.cur == c.end {
-                Err(Tangled)
-            } else {
-                Ok(c.cur.wrapping_add_signed(c.dir))
-            }
+            if c.cur == c.end { Err(Tangled) } else { Ok(c.cur.wrapping_add_signed(c.dir)) }
         };
         self.intervals[y as usize] = Interval {
             lo: vy.lo,
@@ -664,11 +604,7 @@ impl Sweep {
         let stack = &mut self.stack;
         let mut folded = false;
         let mut emit = |a: (Vec2, u32), b: (Vec2, u32), c: (Vec2, u32), low: bool| {
-            out.push(if low {
-                [a.1, b.1, c.1]
-            } else {
-                [b.1, a.1, c.1]
-            });
+            out.push(if low { [a.1, b.1, c.1] } else { [b.1, a.1, c.1] });
         };
         stack.clear();
         stack.push(lo[0]);
@@ -787,17 +723,10 @@ mod tests {
             for j in 0..64 {
                 let a = vec2(0.5 + i as f64 * e, 0.5 + j as f64 * e);
                 let o = orient2d(a, b, c);
-                assert_eq!(
-                    o.partial_cmp(&0.0),
-                    (j as f64).partial_cmp(&(i as f64)),
-                    "{i} {j}"
-                );
+                assert_eq!(o.partial_cmp(&0.0), (j as f64).partial_cmp(&(i as f64)), "{i} {j}");
             }
         }
-        assert_eq!(
-            orient2d(vec2(0.1, 0.1), vec2(0.2, 0.2), vec2(0.7, 0.7)),
-            0.0
-        );
+        assert_eq!(orient2d(vec2(0.1, 0.1), vec2(0.2, 0.2), vec2(0.7, 0.7)), 0.0);
     }
 
     #[test]
@@ -860,7 +789,8 @@ mod tests {
 
     /// Whether any two edges of the loops cross, by trying all pairs.
     fn crosses(loops: &[Vec<Vec2>]) -> bool {
-        let edges = |l: &Vec<Vec2>| (0..l.len()).map(|i| (l[i], l[(i + 1) % l.len()])).collect::<Vec<_>>();
+        let edges =
+            |l: &Vec<Vec2>| (0..l.len()).map(|i| (l[i], l[(i + 1) % l.len()])).collect::<Vec<_>>();
         let e: Vec<_> = loops.iter().flat_map(edges).collect();
         let apart = |a, b, c, d| orient2d(a, b, c) * orient2d(a, b, d) < 0.0;
         e.iter().enumerate().any(|(i, &(a, b))| {
@@ -875,7 +805,14 @@ mod tests {
     fn a_hole_that_crosses_itself_is_reported() {
         let block = [(0.0, 0.0), (6.0, 0.0), (6.0, 4.0), (0.0, 4.0)];
         let hole = [
-            (1.0, 2.0), (2.0, 2.5), (3.0, 1.8), (4.0, 2.5), (5.0, 2.0), (4.0, 1.5), (3.0, 2.2), (2.0, 1.5),
+            (1.0, 2.0),
+            (2.0, 2.5),
+            (3.0, 1.8),
+            (4.0, 2.5),
+            (5.0, 2.0),
+            (4.0, 1.5),
+            (3.0, 2.2),
+            (2.0, 1.5),
         ];
         let of = |l: &[(f64, f64)]| l.iter().map(|p| vec2(p.0, p.1)).collect::<Vec<_>>();
         assert!(run(&[of(&block), of(&hole)]).is_err());
@@ -941,30 +878,20 @@ mod tests {
         };
         let holes = &loops[1..];
         holes.iter().any(|h| area(h) >= 0.0)
-            || (0..holes.len()).any(|i| (0..holes.len()).any(|j| i != j && holds(&holes[i], holes[j][0])))
+            || (0..holes.len())
+                .any(|i| (0..holes.len()).any(|j| i != j && holds(&holes[i], holes[j][0])))
     }
 
     #[test]
     fn crossing_loops_are_reported() {
         let sq = |x: f64, y: f64, s: f64| {
-            vec![
-                vec2(x, y),
-                vec2(x + s, y),
-                vec2(x + s, y + s),
-                vec2(x, y + s),
-            ]
+            vec![vec2(x, y), vec2(x + s, y), vec2(x + s, y + s), vec2(x, y + s)]
         };
         let mut hole = sq(3.0, 1.0, 2.0);
         hole.reverse();
         assert!(run(&[sq(0.0, 0.0, 4.0), hole]).is_err());
         assert!(
-            run(&[vec![
-                vec2(0.0, 0.0),
-                vec2(1.0, 1.0),
-                vec2(1.0, 0.0),
-                vec2(0.0, 1.0)
-            ]])
-            .is_err()
+            run(&[vec![vec2(0.0, 0.0), vec2(1.0, 1.0), vec2(1.0, 0.0), vec2(0.0, 1.0)]]).is_err()
         );
         let bad = vec2(f64::NAN, 0.0);
         let _ = run(&[vec![vec2(0.0, 0.0), bad, vec2(1.0, 1.0)]]);

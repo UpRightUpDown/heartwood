@@ -6,7 +6,7 @@ mod net;
 mod pierce;
 pub mod surfaces;
 
-use crate::geom::{Curve, Surface};
+use crate::geom::{Curve, Surface, surface::torus_reach};
 use crate::math::poly::{Zeros, zeros};
 
 pub use surfaces::{SectionPiece, SurfacePair, intersect_surfaces};
@@ -34,7 +34,7 @@ fn beside(c: &Curve, s: &Surface, tol: f64) -> Option<(f64, f64)> {
     let Curve::Line { o, d } = c else { return None };
     let (f, r) = match s {
         Surface::Sphere { f, r } => (f, *r),
-        Surface::Torus { f, major, minor } => (f, major + minor),
+        Surface::Torus { f, major, minor } => (f, torus_reach(*major, *minor)),
         _ => return None,
     };
     let k = d.norm();
@@ -58,5 +58,21 @@ mod tests {
         let z = curve_surface(&line, 0.0, 3.0, &ring, 1e-7);
         let at: Vec<f64> = z.points().iter().map(|z| z.t).collect();
         assert!(at.len() == 2 && at[0].abs() < 1e-7 && (at[1] - 2.0).abs() < 1e-7, "{at:?}");
+    }
+
+    /// The inner part of a tube that is wider than its ring is longest along the axis.
+    #[test]
+    fn a_line_through_both_ends_of_a_barrel_meets_it() {
+        let barrel = Surface::Torus { f: Frame::WORLD, major: -3.0, minor: 5.0 };
+        for x in [0.1_f64, 0.5, 1.0, 1.9] {
+            let end = (25.0 - (x + 3.0) * (x + 3.0)).sqrt();
+            let line = Curve::Line { o: vec3(x, 0.0, -9.0), d: vec3(0.0, 0.0, 1.0) };
+            let found = curve_surface(&line, 0.0, 20.0, &barrel, 1e-9);
+            let at: Vec<f64> = found.points().iter().map(|z| z.t - 9.0).collect();
+            assert!(
+                at.len() == 2 && (at[0] + end).abs() < 1e-7 && (at[1] - end).abs() < 1e-7,
+                "{x} {at:?}"
+            );
+        }
     }
 }

@@ -102,7 +102,7 @@ def bridges(top):
     env = os.path.join(top, "python")
     python = os.path.join(env, "Scripts" if EXE else "bin", "python" + EXE)
     if not os.path.exists(python): venv.create(env, with_pip=True)
-    subprocess.run([python, "-m", "pip", "install", "-q", "--only-binary", ":all:", "libigl==2.6.3", "numpy", "psutil"], check=True)
+    subprocess.run([python, "-m", "pip", "install", "-q", "--only-binary", ":all:", "libigl==2.6.3", "planegcs==0.9.6", "numpy", "psutil"], check=True)
     for url, digest, folder, drop, part in ARCHIVES: unpack(url, digest, os.path.join(sources, folder), drop, part)
     for url, commit, folder, parts in REPOSITORIES:
         fetch(GITHUB + url, commit, os.path.join(sources, folder))
@@ -124,8 +124,8 @@ def bridges(top):
                          "-DCMAKE_POSITION_INDEPENDENT_CODE=ON", "-DCMAKE_PROJECT_solvespace_INCLUDE=" + slashes(os.path.join(HERE, "bridges", "solvespace.cmake"))), apart
     ready = os.path.join(top, "bridges")
     os.makedirs(ready, exist_ok=True)
-    for target in ("corefine", "nef", "geogram_bridge", "cherchi", "sisl_bridge", "gotools_bridge", "solvespace_bridge"):
-        can, where = {"solvespace_bridge": solvespace, "cherchi": clang}.get(target, ours)
+    for target in ("corefine", "nef", "geogram_bridge", "cherchi", "sisl_bridge", "gotools_bridge", "solvespace_bridge", "solvespace_sketch"):
+        can, where = {"solvespace_bridge": solvespace, "solvespace_sketch": solvespace, "cherchi": clang}.get(target, ours)
         if can: attempt(target, "cmake", "--build", where, "--config", "Release", "--target", target, "-j", os.environ.get("BUILD_JOBS", "3"))
     for place in (out, clang[1], apart, os.path.join(sources, "cgal", "auxiliary", "gmp", "bin")):
         for folder, _, files in os.walk(place):

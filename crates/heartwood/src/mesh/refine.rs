@@ -74,10 +74,7 @@ struct Side {
 
 impl Side {
     fn new(twin: u32) -> Side {
-        Side {
-            twin,
-            gap: f64::NAN,
-        }
+        Side { twin, gap: f64::NAN }
     }
 }
 
@@ -160,12 +157,7 @@ impl<'a> Net<'a> {
             if o == NONE || self.turns == 0 {
                 continue;
             }
-            let (a, b, c, d) = (
-                self.at(h),
-                self.at(next(h)),
-                self.at(prev(h)),
-                self.at(prev(o)),
-            );
+            let (a, b, c, d) = (self.at(h), self.at(next(h)), self.at(prev(h)), self.at(prev(o)));
             let y = 0.25 * (self.p(a).y + self.p(b).y + self.p(c).y + self.p(d).y);
             let m = skin.measure([a, b, c, d], y);
             let rel = |v: u32| {
@@ -233,12 +225,7 @@ impl<'a> Net<'a> {
     /// corners.
     fn turn(&mut self, h: u32) {
         let o = self.twin(h);
-        let (a, b, c, d) = (
-            self.at(h),
-            self.at(next(h)),
-            self.at(prev(h)),
-            self.at(prev(o)),
-        );
+        let (a, b, c, d) = (self.at(h), self.at(next(h)), self.at(prev(h)), self.at(prev(o)));
         let (bc, ca, ad, db) = (
             self.sides[next(h) as usize],
             self.sides[prev(h) as usize],
@@ -277,12 +264,7 @@ impl<'a> Net<'a> {
 
     fn split_edge_at(&mut self, h: u32, at: Vec2) -> bool {
         let o = self.twin(h);
-        let (a, b, c, d) = (
-            self.at(h),
-            self.at(next(h)),
-            self.at(prev(h)),
-            self.at(prev(o)),
-        );
+        let (a, b, c, d) = (self.at(h), self.at(next(h)), self.at(prev(h)), self.at(prev(o)));
         let m = self.q.len() as u32;
         self.q.push(at);
         if !(self.left(a, m, c) && self.left(m, b, c) && self.left(b, m, d) && self.left(m, a, d)) {
@@ -391,11 +373,7 @@ impl<'a> Net<'a> {
                     }
                 }
                 // How far the surface is away, also when a split is refused.
-                let far = if worst.1 == NONE {
-                    skin.inside(self.tris[t], g)
-                } else {
-                    worst.0
-                };
+                let far = if worst.1 == NONE { skin.inside(self.tris[t], g) } else { worst.0 };
                 let split = if worst.1 != NONE {
                     match self.aside(worst.1, skin) {
                         Some((t, at)) => self.split_tri(t, at),
@@ -470,10 +448,6 @@ pub fn peak(g: [f64; 3]) -> f64 {
 /// Whether the origin lies clearly inside the circle through `a b c`, which
 /// turn to the left.
 fn in_circle(a: Vec2, b: Vec2, c: Vec2) -> bool {
-    let (x, y, z) = (
-        a.dot(a) * b.cross(c),
-        b.dot(b) * c.cross(a),
-        c.dot(c) * a.cross(b),
-    );
+    let (x, y, z) = (a.dot(a) * b.cross(c), b.dot(b) * c.cross(a), c.dot(c) * a.cross(b));
     x + y + z > 1e-9 * (x.abs() + y.abs() + z.abs())
 }

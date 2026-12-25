@@ -6,8 +6,8 @@ mod common;
 use common::*;
 use heartwood::Body;
 use heartwood::geom::{Curve, Surface};
-use heartwood::math::{Aabb, Frame};
 use heartwood::math::vec::vec3;
+use heartwood::math::{Aabb, Frame};
 use heartwood::primitives::*;
 use heartwood_step::{ErrorKind, Import, WriteOptions, read, write};
 
@@ -60,14 +60,8 @@ fn solids_have_the_faces_and_the_size_that_opencascade_measures() {
         let faces: usize = import.bodies.iter().map(|b| b.face_count()).sum();
         assert_eq!(faces, w[2].parse::<usize>().unwrap(), "{line}");
         let n: Vec<f64> = w[4..].iter().map(|x| x.parse().unwrap()).collect();
-        let bb = import
-            .bodies
-            .iter()
-            .fold(Aabb::EMPTY, |a, b| a.union(tight_box(b)));
-        let off = bb
-            .min
-            .dist(vec3(n[0], n[1], n[2]))
-            .max(bb.max.dist(vec3(n[3], n[4], n[5])));
+        let bb = import.bodies.iter().fold(Aabb::EMPTY, |a, b| a.union(tight_box(b)));
+        let off = bb.min.dist(vec3(n[0], n[1], n[2])).max(bb.max.dist(vec3(n[3], n[4], n[5])));
         assert!(off < 2e-5 * bb.diagonal(), "{line}: {bb:?}");
     }
 }
@@ -81,14 +75,8 @@ fn seams_and_poles_are_gone() {
     for file in ["primitives", "primitives_pcurves"] {
         let got: Vec<_> = load(file).bodies.iter().map(|b| counts(b)).collect();
         // Cylinder, frustum, cone up, cone down, sphere, torus.
-        let want = [
-            [3, 2, 0, 2],
-            [3, 2, 0, 2],
-            [2, 1, 0, 1],
-            [2, 1, 0, 1],
-            [1, 0, 0, 0],
-            [1, 0, 0, 0],
-        ];
+        let want =
+            [[3, 2, 0, 2], [3, 2, 0, 2], [2, 1, 0, 1], [2, 1, 0, 1], [1, 0, 0, 0], [1, 0, 0, 0]];
         assert_eq!(got, want, "{file}");
     }
     // Six flats, twelve quarter tubes, eight corners and a round hole.
@@ -102,10 +90,7 @@ fn seams_and_poles_are_gone() {
 fn approximated_edges_become_exact_intersections() {
     let import = load("crossed_cylinders");
     let b = &import.bodies[0];
-    let sections = b
-        .edges()
-        .filter(|e| matches!(e.1.geom.curve, Curve::Section(_)))
-        .count();
+    let sections = b.edges().filter(|e| matches!(e.1.geom.curve, Curve::Section(_))).count();
     assert!(sections >= 2);
     for (_, e) in b.edges() {
         for u in &e.uses {
@@ -130,11 +115,7 @@ fn an_imported_file_can_be_written_and_read_again() {
         let first = load(name);
         let bodies: Vec<&Body> = first.bodies.iter().map(|b| &**b).collect();
         let mut file = Vec::new();
-        assert!(
-            write(&bodies, &WriteOptions::default(), &mut file)
-                .unwrap()
-                .is_empty()
-        );
+        assert!(write(&bodies, &WriteOptions::default(), &mut file).unwrap().is_empty());
         let second = read(&file).unwrap();
         assert!(second.warnings.is_empty(), "{name}: {:?}", second.warnings);
         for (a, b) in first.bodies.iter().zip(&second.bodies) {
@@ -148,11 +129,7 @@ fn an_assembly_places_every_copy() {
     let import = load("assembly");
     assert_eq!(import.bodies.len(), 3);
     let boxes: Vec<Aabb> = import.bodies.iter().map(|b| tight_box(b)).collect();
-    let at = |lo, hi| {
-        boxes
-            .iter()
-            .any(|b| b.min.dist(lo) < 1e-3 && b.max.dist(hi) < 1e-3)
-    };
+    let at = |lo, hi| boxes.iter().any(|b| b.min.dist(lo) < 1e-3 && b.max.dist(hi) < 1e-3);
     assert!(at(vec3(0.0, 0.0, 0.0), vec3(30.0, 20.0, 10.0)));
     assert!(at(vec3(-1.0, 0.0, 10.0), vec3(7.0, 8.0, 21.0)));
 }
@@ -184,25 +161,14 @@ fn units_of_length_and_angle() {
             "(CONVERSION_BASED_UNIT('DEGREE',#9001)NAMED_UNIT(#9003)PLANE_ANGLE_UNIT())")
         .replace("ENDSEC;\nEND-ISO", "#9001=PLANE_ANGLE_MEASURE_WITH_UNIT(PLANE_ANGLE_MEASURE(0.017453292519943295),#9002);\n#9002=(NAMED_UNIT(*)PLANE_ANGLE_UNIT()SI_UNIT($,.RADIAN.));\nENDSEC;\nEND-ISO");
     // The half angle is the only number written with all its digits.
-    let digits = t
-        .split("CONICAL_SURFACE(")
-        .nth(1)
-        .unwrap()
-        .split(')')
-        .next()
-        .unwrap();
+    let digits = t.split("CONICAL_SURFACE(").nth(1).unwrap().split(')').next().unwrap();
     let digits = digits.rsplit(',').next().unwrap();
     assert!((digits.parse::<f64>().unwrap() - half).abs() < 1e-12);
     let degrees = degrees.replace(digits, &format!("{:?}", half.to_degrees()));
     same(&b, &one(&degrees), 1e-7).unwrap();
 
     let grown = |s: f64| b.transformed(&heartwood::math::Transform::scale(vec3(0.0, 0.0, 0.0), s));
-    same(
-        &grown(1000.0),
-        &one(&t.replace(".MILLI.,.METRE.", "$,.METRE.")),
-        1e-6,
-    )
-    .unwrap();
+    same(&grown(1000.0), &one(&t.replace(".MILLI.,.METRE.", "$,.METRE.")), 1e-6).unwrap();
     let inch = t.replace(MM, "(CONVERSION_BASED_UNIT('INCH',#9001)LENGTH_UNIT()NAMED_UNIT(*))").replace(
         "ENDSEC;\nEND-ISO",
         &format!("#9001=LENGTH_MEASURE_WITH_UNIT(LENGTH_MEASURE(25.4),#9002);\n#9002={MM};\nENDSEC;\nEND-ISO"),
@@ -230,14 +196,7 @@ fn swept_surfaces_become_analytic() {
             if a[2] == "2." { "9001" } else { "0" }
         )
     });
-    let frame = t
-        .split("CIRCLE('',")
-        .nth(1)
-        .unwrap()
-        .split(',')
-        .next()
-        .unwrap()
-        .to_string();
+    let frame = t.split("CIRCLE('',").nth(1).unwrap().split(',').next().unwrap().to_string();
     let z = t
         .split(&format!("{frame}=AXIS2_PLACEMENT_3D('',"))
         .nth(1)
@@ -246,22 +205,15 @@ fn swept_surfaces_become_analytic() {
         .nth(1)
         .unwrap()
         .to_string();
-    let t = more(
-        t,
-        &format!("#9001=CIRCLE('',{frame},2.);\n#9002=VECTOR('',{z},1.);"),
-    );
+    let t = more(t, &format!("#9001=CIRCLE('',{frame},2.);\n#9002=VECTOR('',{z},1.);"));
     let got = one(&t);
     same(&b, &got, 1e-7).unwrap();
-    assert!(
-        got.faces()
-            .any(|f| matches!(f.1.surface, Surface::Cylinder { .. }))
-    );
+    assert!(got.faces().any(|f| matches!(f.1.surface, Surface::Cylinder { .. })));
 
     // A torus from a circle that turns about an axis.
     let b = torus(&heartwood::math::Frame::WORLD, 4.0, 1.0);
-    let t = swap(&text(&b), "TOROIDAL_SURFACE(", |_| {
-        "SURFACE_OF_REVOLUTION('',#9001,#9005)".into()
-    });
+    let t =
+        swap(&text(&b), "TOROIDAL_SURFACE(", |_| "SURFACE_OF_REVOLUTION('',#9001,#9005)".into());
     let t = more(
         t,
         "#9001=CIRCLE('',#9002,1.);\n#9002=AXIS2_PLACEMENT_3D('',#9003,#9004,#9006);\n#9003=CARTESIAN_POINT('',(4.,0.,0.));\n#9004=DIRECTION('',(0.,-1.,0.));\n#9005=AXIS1_PLACEMENT('',#9007,#9008);\n#9006=DIRECTION('',(1.,0.,0.));\n#9007=CARTESIAN_POINT('',(0.,0.,7.));\n#9008=DIRECTION('',(0.,0.,1.));",
@@ -274,13 +226,7 @@ fn a_faceted_solid_made_of_poly_loops() {
     let p = [(0, 0, 0), (2, 0, 0), (0, 3, 0), (0, 0, 4)];
     let mut t = String::from("ISO-10303-21;\nHEADER;\nENDSEC;\nDATA;\n");
     for (i, p) in p.iter().enumerate() {
-        t += &format!(
-            "#{}=CARTESIAN_POINT('',({}.,{}.,{}.));\n",
-            i + 1,
-            p.0,
-            p.1,
-            p.2
-        );
+        t += &format!("#{}=CARTESIAN_POINT('',({}.,{}.,{}.));\n", i + 1, p.0, p.1, p.2);
     }
     t += "#5=DIRECTION('',(0.,0.,1.));\n#6=DIRECTION('',(0.,1.,0.));\n#7=DIRECTION('',(1.,0.,0.));\n#8=DIRECTION('',(6.,4.,3.));\n";
     // Corners anticlockwise from outside, axis, a point, and the sense.
@@ -341,38 +287,20 @@ fn problems_become_warnings_that_name_the_place() {
     let cut = at + t[at..].find(',').unwrap() + 1;
     let import = read(format!("{}{}", &t[..at], &t[cut..]).as_bytes()).unwrap();
     assert!(import.bodies.is_empty());
-    assert!(
-        import.warnings[0].message.contains("do not close"),
-        "{:?}",
-        import.warnings
-    );
+    assert!(import.warnings[0].message.contains("do not close"), "{:?}", import.warnings);
     // A reference to nothing.
     let import = read(
-        swap(&t, "CYLINDRICAL_SURFACE(", |_| {
-            "CYLINDRICAL_SURFACE('',#77777,2.)".into()
-        })
-        .as_bytes(),
+        swap(&t, "CYLINDRICAL_SURFACE(", |_| "CYLINDRICAL_SURFACE('',#77777,2.)".into()).as_bytes(),
     )
     .unwrap();
-    assert!(
-        import.warnings[0].message.contains("#77777 does not exist"),
-        "{:?}",
-        import.warnings
-    );
+    assert!(import.warnings[0].message.contains("#77777 does not exist"), "{:?}", import.warnings);
     assert!(import.warnings[0].line > 1);
     // A surface of another kind.
     let import = read(
-        swap(&t, "CYLINDRICAL_SURFACE(", |a| {
-            format!("OFFSET_BLOB({})", a.join(","))
-        })
-        .as_bytes(),
+        swap(&t, "CYLINDRICAL_SURFACE(", |a| format!("OFFSET_BLOB({})", a.join(","))).as_bytes(),
     )
     .unwrap();
-    assert!(
-        import.warnings[0].message.contains("OFFSET_BLOB"),
-        "{:?}",
-        import.warnings
-    );
+    assert!(import.warnings[0].message.contains("OFFSET_BLOB"), "{:?}", import.warnings);
     // Broken syntax is an error.
     let e = read(t.replacen("ADVANCED_FACE", "=", 1).as_bytes()).unwrap_err();
     assert_eq!(e.kind(), ErrorKind::Syntax);
@@ -381,13 +309,7 @@ fn problems_become_warnings_that_name_the_place() {
 
 /// Lines of a file as pairs of instance number and text.
 fn instances(t: &str) -> Vec<(usize, String)> {
-    let data = t
-        .split("DATA;\n")
-        .nth(1)
-        .unwrap()
-        .split("ENDSEC;")
-        .next()
-        .unwrap();
+    let data = t.split("DATA;\n").nth(1).unwrap().split("ENDSEC;").next().unwrap();
     data.lines()
         .map(|l| {
             let (id, rest) = l[1..].split_once('=').unwrap();
@@ -404,12 +326,7 @@ fn an_edge_with_four_faces_becomes_two_edges() {
     b.append(&block_between(vec3(1.0, 1.0, 0.0), vec3(2.0, 2.0, 1.0)));
     let t = text(&b);
     let all = instances(&t);
-    let find = |text: &str| {
-        all.iter()
-            .filter(|x| x.1 == text)
-            .map(|x| x.0)
-            .collect::<Vec<_>>()
-    };
+    let find = |text: &str| all.iter().filter(|x| x.1 == text).map(|x| x.0).collect::<Vec<_>>();
     let mut t = t.clone();
     let mut same_as = |two: &[usize]| {
         let [keep, gone] = two else { panic!("{two:?}") };
@@ -421,10 +338,8 @@ fn an_edge_with_four_faces_becomes_two_edges() {
     let mut ends = Vec::new();
     for z in ["0.", "1."] {
         let p = find(&format!("CARTESIAN_POINT('',(1.,1.,{z}));"));
-        let v: Vec<usize> = p
-            .iter()
-            .flat_map(|p| find(&format!("VERTEX_POINT('',#{p});")))
-            .collect();
+        let v: Vec<usize> =
+            p.iter().flat_map(|p| find(&format!("VERTEX_POINT('',#{p});"))).collect();
         ends.push(same_as(&v));
     }
     let edge = |lo: usize, hi: usize| {
@@ -434,22 +349,13 @@ fn an_edge_with_four_faces_becomes_two_edges() {
     same_as(&[edge(ends[0].0, ends[1].0), edge(ends[0].1, ends[1].1)]);
     // Both blocks in one shell.
     let (one_shell, two) = {
-        let s: Vec<_> = all
-            .iter()
-            .filter(|x| x.1.starts_with("CLOSED_SHELL"))
-            .collect();
+        let s: Vec<_> = all.iter().filter(|x| x.1.starts_with("CLOSED_SHELL")).collect();
         (s[0].1.clone(), s[1].1.clone())
     };
-    let more = two
-        .trim_start_matches("CLOSED_SHELL('',(")
-        .trim_end_matches("));");
+    let more = two.trim_start_matches("CLOSED_SHELL('',(").trim_end_matches("));");
     let joined = one_shell.replace("));", &format!(",{more}));"));
     let t = t.replacen(&one_shell, &joined, 1);
-    let solid = all
-        .iter()
-        .filter(|x| x.1.starts_with("MANIFOLD_SOLID_BREP"))
-        .nth(1)
-        .unwrap();
+    let solid = all.iter().filter(|x| x.1.starts_with("MANIFOLD_SOLID_BREP")).nth(1).unwrap();
     let t = t
         .replacen(&format!("#{}={}\n", solid.0, solid.1), "", 1)
         .replace(&format!(",#{})", solid.0), ")");
@@ -515,7 +421,8 @@ fn normals_and_rings_against_the_loops_never_give_a_wrong_solid() {
         };
         // The other side of a loop on a closed surface is a face as well.
         let open = |f: &heartwood::topo::Face| !f.surface.is_closed();
-        let flat = |l: &str| ["=PLANE(", "=CYLINDRICAL", "=CONICAL"].iter().any(|k| on(l).contains(k));
+        let flat =
+            |l: &str| ["=PLANE(", "=CYLINDRICAL", "=CONICAL"].iter().any(|k| on(l).contains(k));
         let whole = b.faces().all(|f| open(f.1));
         let faces: Vec<usize> = (0..lines.len())
             .filter(|&i| lines[i].contains("=ADVANCED_FACE(") && (whole || flat(lines[i])))
@@ -547,7 +454,11 @@ fn normals_and_rings_against_the_loops_never_give_a_wrong_solid() {
                 }
             } else {
                 let left = import.warnings.iter().any(|w| w.message.contains("was left out"));
-                assert!(all && left, "{name}: {rounds} {wrong:?} gives {got}, {:?}", import.warnings);
+                assert!(
+                    all && left,
+                    "{name}: {rounds} {wrong:?} gives {got}, {:?}",
+                    import.warnings
+                );
             }
         };
         for k in 0..6 {
@@ -733,7 +644,28 @@ fn faces_that_run_against_others_never_give_a_wrong_solid() {
         }
     }
     println!("{right} right, {left_out} left out");
-    assert!(right > 5 * left_out && left_out > 0);
+    assert!(right > 7 * left_out && left_out > 0);
+}
+
+/// OpenCASCADE writes this for a circle that turns about an axis on one of its sides. A
+/// face on a ring says nothing about itself, but its two flat ends do.
+#[test]
+fn a_bend_that_runs_against_both_its_ends_is_turned() {
+    let with_turned = |b: &Body, surface: &str| {
+        let t = text(b);
+        let l = t.lines().find(|l| l.contains(surface)).unwrap();
+        let on = format!("),{},", l.split_once('=').unwrap().0);
+        let mut faces = t.lines().filter(|l| l.contains("=ADVANCED_FACE("));
+        let face = faces.position(|l| l.contains(&on)).unwrap();
+        read(with_turned_faces(&t, |k| k == face).as_bytes()).unwrap()
+    };
+    let b = elbow(1.3);
+    let import = with_turned(&b, "=TOROIDAL_SURFACE(");
+    let [w] = &import.warnings[..] else { panic!("{:?}", import.warnings) };
+    assert!(w.to_string().contains("the loops of 1 of its faces ran against"), "{w}");
+    same(&b, &import.bodies[0], 1e-7).unwrap();
+    // With one face against one it could be either.
+    assert!(with_turned(&cut_ball(1), "=SPHERICAL_SURFACE(").bodies.is_empty());
 }
 
 #[test]

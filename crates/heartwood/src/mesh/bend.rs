@@ -27,28 +27,16 @@ pub struct Map {
 impl Map {
     #[inline]
     pub fn uv(&self, q: Vec2) -> Vec2 {
-        if self.turn {
-            vec2(-self.flip * q.y, q.x)
-        } else {
-            vec2(self.flip * q.x, q.y)
-        }
+        if self.turn { vec2(-self.flip * q.y, q.x) } else { vec2(self.flip * q.x, q.y) }
     }
     /// The derivatives by `x` and `y` for the ones by `u` and `v`.
     #[inline]
     pub fn slopes(&self, du: Vec3, dv: Vec3) -> (Vec3, Vec3) {
-        if self.turn {
-            (dv, du * -self.flip)
-        } else {
-            (du * self.flip, dv)
-        }
+        if self.turn { (dv, du * -self.flip) } else { (du * self.flip, dv) }
     }
     #[inline]
     pub fn q(&self, uv: Vec2) -> Vec2 {
-        if self.turn {
-            vec2(uv.y, -self.flip * uv.x)
-        } else {
-            vec2(self.flip * uv.x, uv.y)
-        }
+        if self.turn { vec2(uv.y, -self.flip * uv.x) } else { vec2(self.flip * uv.x, uv.y) }
     }
 }
 
@@ -118,11 +106,7 @@ impl Grid {
             srf.d2_grid(&us, ys, &mut jets);
             [1, xs.len()]
         };
-        Grid {
-            jets,
-            step,
-            turn: map.turn,
-        }
+        Grid { jets, step, turn: map.turn }
     }
     fn jet(&self, i: usize, j: usize) -> &SurfaceD2 {
         &self.jets[i * self.step[0] + j * self.step[1]]
@@ -181,13 +165,7 @@ impl Bends {
     /// Measures the surface over a range of parameters. Closed directions are
     /// covered all round. `floor` is a curvature that is added everywhere, so
     /// that lengths have a meaning where the surface is flat.
-    pub fn new(
-        s: &Free,
-        map: Map,
-        x: [f64; 2],
-        y: [f64; 2],
-        floor: f64,
-    ) -> Bends {
+    pub fn new(s: &Free, map: Map, x: [f64; 2], y: [f64; 2], floor: f64) -> Bends {
         let srf = s.surface();
         let (bu, bv) = srf.breaks();
         let (pu, pv) = srf.degrees();
@@ -196,11 +174,8 @@ impl Bends {
         let sign = if map.turn { -map.flip } else { map.flip };
         let u = |r: [f64; 2]| places(bu, pu + more, cu, sign, r);
         let v = |r: [f64; 2]| places(bv, pv + more, cv, 1.0, r);
-        let (mut xs, mut ys, closed) = if map.turn {
-            (v(x), u(y), [cv, cu])
-        } else {
-            (u(x), v(y), [cu, cv])
-        };
+        let (mut xs, mut ys, closed) =
+            if map.turn { (v(x), u(y), [cv, cu]) } else { (u(x), v(y), [cu, cv]) };
         // Where the second derivatives jump they are measured on both sides, a
         // tiny bit apart.
         let look = |q: Vec2| {
@@ -209,11 +184,7 @@ impl Bends {
         };
         let jet = |q: Vec2| srf.d2(map.uv(q).x, map.uv(q).y);
         let (rough_u, rough_v) = (joints(srf.knots().0, bu, pu), joints(srf.knots().1, bv, pv));
-        let (rough_x, rough_y) = if map.turn {
-            (rough_v, rough_u)
-        } else {
-            (rough_u, rough_v)
-        };
+        let (rough_x, rough_y) = if map.turn { (rough_v, rough_u) } else { (rough_u, rough_v) };
         let sign_x = if map.turn { 1.0 } else { sign };
         let sign_y = if map.turn { sign } else { 1.0 };
         let old = xs.clone();
@@ -257,12 +228,7 @@ impl Bends {
             let d = grid.jet(i, j);
             let n = d.du.cross(d.dv);
             let (dx, dy) = grid.speeds(i, j);
-            (!pole(i, j) && n.norm2() > 0.0).then(|| Site {
-                p: d.p,
-                n: n.unit(),
-                dx,
-                dy,
-            })
+            (!pole(i, j) && n.norm2() > 0.0).then(|| Site { p: d.p, n: n.unit(), dx, dy })
         };
         let sites: Vec<Option<Site>> = (0..at.len()).map(site).collect();
         let poles: Vec<(bool, f64)> = s
@@ -281,13 +247,7 @@ impl Bends {
             jet: &|i, j| grid.jet(i, j),
             poles: &poles,
         });
-        let mut out = Bends {
-            sure,
-            xs,
-            ys,
-            at,
-            closed,
-        };
+        let mut out = Bends { sure, xs, ys, at, closed };
         out.calm(&sites);
         out
     }
@@ -312,9 +272,7 @@ impl Bends {
                     Some((here.n.dist(s.n) / h, here.p.dist(s.p) / h))
                 };
                 let a = (i > 0).then(|| one(k - step, v[i] - v[i - 1])).flatten();
-                let b = (i + 1 < v.len())
-                    .then(|| one(k + step, v[i + 1] - v[i]))
-                    .flatten();
+                let b = (i + 1 < v.len()).then(|| one(k + step, v[i + 1] - v[i])).flatten();
                 match (a, b) {
                     (Some(a), Some(b)) => Some((a.0.max(b.0), a.1.max(b.1))),
                     (a, b) => a.or(b),
@@ -415,11 +373,10 @@ impl Bends {
 
     /// The closest place that the table covers.
     pub fn hold(&self, q: Vec2) -> Vec2 {
-        let one = |v: &[f64], closed: bool, x: f64| if closed { x } else { x.clamp(v[0], v[v.len() - 1]) };
-        vec2(
-            one(&self.xs, self.closed[0], q.x),
-            one(&self.ys, self.closed[1], q.y),
-        )
+        let one = |v: &[f64], closed: bool, x: f64| {
+            if closed { x } else { x.clamp(v[0], v[v.len() - 1]) }
+        };
+        vec2(one(&self.xs, self.closed[0], q.x), one(&self.ys, self.closed[1], q.y))
     }
 
     /// The cell of the table of bounds that holds a place.
@@ -463,11 +420,8 @@ fn places(breaks: &[f64], per: usize, closed: bool, sign: f64, r: [f64; 2]) -> V
 /// Joints of patches at which the second derivative may jump.
 fn joints(knots: &[f64], breaks: &[f64], degree: usize) -> Vec<f64> {
     let times = |b: f64| knots.iter().filter(|&&k| k == b).count();
-    let mut out: Vec<f64> = breaks[1..breaks.len() - 1]
-        .iter()
-        .copied()
-        .filter(|&b| times(b) + 2 > degree)
-        .collect();
+    let mut out: Vec<f64> =
+        breaks[1..breaks.len() - 1].iter().copied().filter(|&b| times(b) + 2 > degree).collect();
     // The seam of a closed direction looks like an end.
     out.push(breaks[0]);
     out
@@ -490,11 +444,7 @@ fn split(
         if seam && !closed || !seam && (x <= v[0] + tiny || x >= v[v.len() - 1] - tiny) {
             continue;
         }
-        let (a, b) = if seam {
-            (v[0] + tiny, v[v.len() - 1] - tiny)
-        } else {
-            (x - tiny, x + tiny)
-        };
+        let (a, b) = if seam { (v[0] + tiny, v[v.len() - 1] - tiny) } else { (x - tiny, x + tiny) };
         let differ = [0.21, 0.52, 0.83].iter().any(|&k| {
             let (a, b) = (jet(a, k), jet(b, k));
             // The places are a tiny bit apart, and so are the values.

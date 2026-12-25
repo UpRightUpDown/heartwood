@@ -118,11 +118,7 @@ impl Graded<'_> {
     /// Where a number of steps ends, the opposite of `upto`.
     fn place(&self, s: f64) -> f64 {
         let total = self.total();
-        let k = if self.closed {
-            (s / total).floor()
-        } else {
-            0.0
-        };
+        let k = if self.closed { (s / total).floor() } else { 0.0 };
         let s = s - k * total;
         let i = self.sum.partition_point(|&a| a <= s);
         let i = i.clamp(1, self.sum.len() - 1) - 1;
@@ -182,21 +178,14 @@ impl Levels {
             }
             (cost[j], d[j]) = (best.0, best.1);
         }
-        let points = (1..ny)
-            .map(|j| 0.5 * (cost[j] + cost[j - 1]) * (b.ys[j] - b.ys[j - 1]))
-            .sum();
+        let points = (1..ny).map(|j| 0.5 * (cost[j] + cost[j - 1]) * (b.ys[j] - b.ys[j - 1])).sum();
         let mut sum = vec![0.0; ny];
         settle(&b.ys, &mut d, &mut sum, closed);
         Levels { d, sum, points }
     }
 
     fn graded<'a>(&'a self, b: &'a Bends, closed: bool) -> Graded<'a> {
-        Graded {
-            at: &b.ys,
-            d: &self.d,
-            sum: &self.sum,
-            closed,
-        }
+        Graded { at: &b.ys, d: &self.d, sum: &self.sum, closed }
     }
 
     /// The number of rows over the whole range.
@@ -222,9 +211,7 @@ impl Levels {
     pub fn round(&self, b: &Bends) -> Vec<f64> {
         let g = self.graded(b, true);
         let n = ((g.total() - 1e-9).ceil() as usize).max(3);
-        (0..n)
-            .map(|k| g.place(g.total() * k as f64 / n as f64))
-            .collect()
+        (0..n).map(|k| g.place(g.total() * k as f64 / n as f64)).collect()
     }
 }
 
@@ -250,11 +237,7 @@ impl Pt {
     /// The point as the end of an edge, seen from where it has the parameters
     /// `q`.
     pub fn stop(&self, q: Vec2) -> Stop {
-        Stop {
-            spot: self.spot,
-            q,
-            cell: self.cell,
-        }
+        Stop { spot: self.spot, q, cell: self.cell }
     }
 }
 
@@ -376,21 +359,10 @@ impl Rows {
     ) -> Option<Rows> {
         let mut s = Rows::default();
         let nx = plan.look.bends.xs.len();
-        let blank = |y: f64| Row {
-            lo: y,
-            hi: y,
-            from: 0,
-            to: 0,
-            full: false,
-            beyond: 0,
-        };
+        let blank = |y: f64| Row { lo: y, hi: y, from: 0, to: 0, full: false, beyond: 0 };
         let ring = |l: &Loop, beyond: u8| {
             let (lo, hi) = super::face::heights(l);
-            Row {
-                hi,
-                beyond,
-                ..blank(lo)
-            }
+            Row { hi, beyond, ..blank(lo) }
         };
         s.rows.extend(low.map(|l| ring(l.0, BELOW)));
         s.rows.extend(levels.iter().map(|&y| blank(y)));
@@ -451,11 +423,8 @@ impl Rows {
             if low.from == low.to || high.from == high.to {
                 continue;
             }
-            let near = [
-                of(&bars, r, |m| m.row),
-                of(&marks, r, |m| m.row),
-                of(&marks, t, |m| m.row),
-            ];
+            let near =
+                [of(&bars, r, |m| m.row), of(&marks, r, |m| m.row), of(&marks, t, |m| m.row)];
             merge(plan, &near, &mut cuts);
             if cuts.is_empty() && low.full && high.full {
                 s.ring(plan, low, high, &mut a, &mut b);
@@ -579,12 +548,7 @@ impl Rows {
                 b.row(y, |b| self.d.push(plan.lim.along(&b, gap)));
             }
             let at = r * nx..(r + 1) * nx;
-            settle(
-                &b.xs,
-                &mut self.d[at.clone()],
-                &mut self.sum[at],
-                plan.closed[0],
-            );
+            settle(&b.xs, &mut self.d[at.clone()], &mut self.sum[at], plan.closed[0]);
         }
     }
 
@@ -605,9 +569,8 @@ impl Rows {
                 None => 0.0,
             })
             .collect();
-        let mut margin: Vec<f64> = (0..n)
-            .map(|r| 0.4 * gaps[r].max(gaps[(r + n - 1) % n]))
-            .collect();
+        let mut margin: Vec<f64> =
+            (0..n).map(|r| 0.4 * gaps[r].max(gaps[(r + n - 1) % n])).collect();
         // The row next to a pole lies beyond the boundary and has to go all the
         // way round, however close the two are.
         for (r, low) in [(0, true), (n - 1, false)] {
@@ -622,33 +585,17 @@ impl Rows {
         let most = margin.iter().fold(0.0, |a: f64, &b| a.max(b));
         let x0 = plan.look.bends.xs[0];
         let home = |x: f64| {
-            if plan.closed[0] {
-                x0 + around(x - x0)
-            } else {
-                x
-            }
+            if plan.closed[0] { x0 + around(x - x0) } else { x }
         };
         for l in loops {
             for i in 0..l.len() {
                 let (p, q) = (l[i].q, l[(i + 1) % l.len()].q);
                 let way = |k: usize, d: f64| {
-                    if plan.closed[k] {
-                        angle_diff(d, 0.0)
-                    } else {
-                        d
-                    }
+                    if plan.closed[k] { angle_diff(d, 0.0) } else { d }
                 };
                 let d = vec2(way(0, q.x - p.x), way(1, q.y - p.y));
-                let y = if plan.closed[1] {
-                    plan.base + around(p.y - plan.base)
-                } else {
-                    p.y
-                };
-                let turns: &[f64] = if plan.closed[1] {
-                    &[-TAU, 0.0, TAU]
-                } else {
-                    &[0.0]
-                };
+                let y = if plan.closed[1] { plan.base + around(p.y - plan.base) } else { p.y };
+                let turns: &[f64] = if plan.closed[1] { &[-TAU, 0.0, TAU] } else { &[0.0] };
                 for turn in turns {
                     let p = vec2(p.x, y + turn);
                     let (lo, hi) = (p.y.min(p.y + d.y), p.y.max(p.y + d.y));
@@ -670,11 +617,7 @@ impl Rows {
                         let note = |list: &mut Vec<Mark>, (a, b): (f64, f64), m: f64| {
                             let m = m.min(1.0);
                             let lo = home(a - m);
-                            list.push(Mark {
-                                row: r as u32,
-                                lo,
-                                hi: lo + (b - a) + 2.0 * m,
-                            });
+                            list.push(Mark { row: r as u32, lo, hi: lo + (b - a) + 2.0 * m });
                         };
                         let row = self.rows[r];
                         if !row.is_edge() && lo <= ys[r] + margin[r] && hi >= ys[r] - margin[r] {
@@ -755,11 +698,7 @@ impl Rows {
             }
             for k in 1..n {
                 let x = g.place(a + (b - a) * k as f64 / n as f64);
-                xs.push(if plan.closed[0] && x >= end {
-                    x - TAU
-                } else {
-                    x
-                });
+                xs.push(if plan.closed[0] && x >= end { x - TAU } else { x });
             }
             if turn > 0.0 {
                 xs.sort_unstable_by(f64::total_cmp);
@@ -775,9 +714,8 @@ impl Rows {
         let n = l.len();
         let at = |k: usize| if back { n - 1 - k } else { k };
         let home = |c: &Corner| x0 + around(c.q.x - x0);
-        let first = (0..n)
-            .min_by(|&a, &b| home(&l[at(a)]).total_cmp(&home(&l[at(b)])))
-            .unwrap_or(0);
+        let first =
+            (0..n).min_by(|&a, &b| home(&l[at(a)]).total_cmp(&home(&l[at(b)]))).unwrap_or(0);
         for k in 0..n {
             let i = at((first + k) % n);
             let cell = plan.look.bends.cell_of(l[i].q);
@@ -830,11 +768,7 @@ impl Rows {
         let k = self.pts[high.from..high.to].partition_point(|p| p.q.x < x0) + high.from;
         let prev = |i: usize| if i == high.from { high.to } else { i } - 1;
         let k = if k == high.to { high.from } else { k };
-        let k = if off(prev(k)).abs() < off(k).abs() {
-            prev(k)
-        } else {
-            k
-        };
+        let k = if off(prev(k)).abs() < off(k).abs() { prev(k) } else { k };
         b.clear();
         let shift = x0 + off(k) - x(k);
         b.extend((k..high.to).map(|i| (i as u32, x(i) + shift)));
@@ -866,11 +800,7 @@ impl Rows {
         } else {
             0.0
         };
-        let up = if plan.round && b[0].0 < a[0].0 {
-            TAU
-        } else {
-            up
-        };
+        let up = if plan.round && b[0].0 < a[0].0 { TAU } else { up };
         let low = |i: usize| pt(a[i].0).stop(vec2(a[i].1, pt(a[i].0).q.y));
         let high = |k: usize| pt(b[k].0).stop(vec2(b[k].1, pt(b[k].0).q.y + up));
         let across = |i: usize, k: usize| {
@@ -956,40 +886,22 @@ impl Rows {
                     inner = inside();
                     inner <= limit
                 };
-            self.tris.push(Tri {
-                v,
-                up: up_row,
-                keep,
-                flat,
-                high: inner,
-            });
+            self.tris.push(Tri { v, up: up_row, keep, flat, high: inner });
             side = next;
             if up_row { k += 1 } else { i += 1 }
         }
-        self.sections.push(Section {
-            from,
-            to: self.tris.len(),
-            ring,
-        });
+        self.sections.push(Section { from, to: self.tris.len(), ring });
     }
 
     /// The rows whose points are those of a boundary loop.
     pub fn edges(&self) -> Vec<EdgeRow> {
         let rows = self.rows.iter().filter(|r| r.is_edge());
-        rows.map(|r| EdgeRow {
-            points: r.from..r.to,
-            high: r.beyond == ABOVE,
-        })
-        .collect()
+        rows.map(|r| EdgeRow { points: r.from..r.to, high: r.beyond == ABOVE }).collect()
     }
 
     /// The points of the first or the last row, if they go all the way round.
     pub fn end(&self, high: bool) -> Option<std::ops::Range<usize>> {
-        let r = if high {
-            self.rows.last()
-        } else {
-            self.rows.first()
-        }?;
+        let r = if high { self.rows.last() } else { self.rows.first() }?;
         r.full.then_some(r.from..r.to)
     }
 
@@ -1034,10 +946,7 @@ impl Rows {
     fn pinched(&mut self, plan: &Plan) -> bool {
         let way = |a: Vec2, b: Vec2| {
             let one = |closed: bool, d: f64| if closed { angle_diff(d, 0.0) } else { d };
-            vec2(
-                one(plan.closed[0], b.x - a.x),
-                one(plan.closed[1], b.y - a.y),
-            )
+            vec2(one(plan.closed[0], b.x - a.x), one(plan.closed[1], b.y - a.y))
         };
         let mut found = false;
         for i in 0..self.pts.len() {
@@ -1083,11 +992,7 @@ impl Rows {
             }
         }
         for t in self.tris.iter().filter(|t| t.keep) {
-            let (v, side) = if t.up {
-                (t.v[2], BELOW)
-            } else {
-                (t.v[0], ABOVE)
-            };
+            let (v, side) = if t.up { (t.v[2], BELOW) } else { (t.v[0], ABOVE) };
             self.pts[v as usize].sides |= side;
         }
     }
@@ -1102,11 +1007,7 @@ impl Rows {
             let n = tris.len();
             // Edges across the strip, each before the triangle `k`.
             for k in 0..n + !s.ring as usize {
-                let last = if k > 0 {
-                    tris[k - 1].keep
-                } else {
-                    s.ring && tris[n - 1].keep
-                };
+                let last = if k > 0 { tris[k - 1].keep } else { s.ring && tris[n - 1].keep };
                 let here = k < n && tris[k].keep;
                 if last == here {
                     continue;
@@ -1115,11 +1016,7 @@ impl Rows {
                     (tris[k].v[0], tris[k].v[2])
                 } else {
                     let t = &tris[n - 1];
-                    if t.up {
-                        (t.v[0], t.v[1])
-                    } else {
-                        (t.v[1], t.v[2])
-                    }
+                    if t.up { (t.v[0], t.v[1]) } else { (t.v[1], t.v[2]) }
                 };
                 let (from, to) = if here { (low, high) } else { (high, low) };
                 again |= link(pts, from, to);

@@ -85,6 +85,22 @@ impl Kernel for Monstertruck {
                 let s: Shell = builder::revolve(&w, o, Z, Closed, 4);
                 (at, Solid::try_new(vec![s])?)
             }
+            Shape::Loft { at, outline, scales, heights, smooth: false } => {
+                let section = |(f, z): (&f64, &f64)| {
+                    let p = |p: &[f64; 2]| Point3::new(f * p[0], f * p[1], *z);
+                    polygon(&outline.iter().map(p).collect::<Vec<_>>())
+                };
+                let sections: Vec<Wire> = scales.iter().zip(heights).map(section).collect();
+                let mut faces = Vec::new();
+                for w in sections.windows(2) {
+                    let ring: Shell = builder::try_wire_homotopy(&w[0], &w[1])?;
+                    faces.extend(ring);
+                }
+                let (first, last) = (&sections[0], &sections[sections.len() - 1]);
+                faces.push(builder::try_attach_plane([first.inverse()])?);
+                faces.push(builder::try_attach_plane([last.clone()])?);
+                (at, Solid::try_new(vec![faces.into()])?)
+            }
             _ => return Err(Error::Unsupported),
         };
         let mut s: Solid = builder::transformed(&s, matrix(at));

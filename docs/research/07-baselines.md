@@ -32,10 +32,25 @@ No answer was wrong and no case fails. Two results do not pass Heartwood's own c
 
 - **A file with coordinates rounded to 5 decimals, C27.** The bracket is read, but its own check says that edge 8 is 4.8e-6 off a face. The file with 6 decimals passes.
 - **Stacks of boxes are settled.** Up to commit 7e14cb7, one call that unites all boxes failed for 13 of 478 stacks of up to 20 boxes on a side, C26/grid7x4x4 and C26/grid10 among them. With commit 3e52f69 all 480 come out right, on Linux.
-- **Some cases became slower.** The merge a267685, "repairs in the booleans and the face charts", costs time on the same machine and in the same hour: C22/torus takes 1.67 times as long as before, C8/torus*cylinder 1.61, C21/plate32 1.28, C4/N32/multi 1.23, C14/step/1e-7 1.21, C10/cyl+cyl-tangent 1.14, C22/plate32 1.13 and C26/grid6 1.11. The merge 026976b adds a tenth for the two cases with a torus. Without this loss Heartwood would be level with Manifold on C14/step/1e-7.
+- **Some cases became slower.** The merge a267685, "repairs in the booleans and the face charts", costs time on the same machine and in the same hour: C22/torus takes 1.67 times as long as before, C8/torus*cylinder 1.61, C21/plate32 1.28, C4/N32/multi 1.23, C14/step/1e-7 1.21, C10/cyl+cyl-tangent 1.14, C22/plate32 1.13 and C26/grid6 1.11. The merge 026976b adds a tenth for the two cases with a torus. Without this loss Heartwood would be level with Manifold on C14/step/1e-7. [What made them slower](#what-made-some-cases-slower) names the functions.
 - Fillets, chamfers and shells are being built on other branches, so 10 cases wait for them.
 
 The suite [brep-conformance](../../bench/conformance/README.md) has 5,217 cases that others wrote, and finds more. Its README sorts every failure of Heartwood by cause.
+
+## What made some cases slower
+
+Every commit between 7e14cb7 and 3e52f69 that builds was timed on one Linux machine, in turns, and the instructions of each function were counted with callgrind. Commits 298dd05 to 6fe8b79 do not build on their own, so what they changed is seen first in c934540.
+
+- **The two cases with a torus: `Chart::links_at` in `topo/chart.rs`, from commit 26341a6.** This one commit makes C22/torus 1.64 times and C8/torus*cylinder 1.59 times as slow, and nothing else. All of the instructions it adds are in this function (16.86 of 16.89 million for 30 splits of a ring). It runs when several loops of a face on a torus turn at the same `u`, which always happens in a symmetric cut because the loops are mirror images. It then lays two more columns beside that place, at a distance of at most 1e-7. So close to its turning point, a section curve is almost parallel to the column, and the search for the crossing needs many steps: 45 to 103 microseconds for one call, and there are two calls in a cut that takes 260 to 430. The distance is the reason, not the columns. In a trial copy with a distance of 1e-3 instead of 1e-7, C22/torus went from 0.258 to 0.185 ms and C8/torus*cylinder from 0.429 to 0.307. Whether 1e-3 is still close enough to be right has to be shown by the owner of the file, because the strands of a flat turn are further apart there.
+- **The tenth in merge 026976b: the closure `above` in `torus_links`, from commit 6ced2af.** It adds columns for each turn to tell the sides of a sharp one, and costs the same two cases about 8%.
+- **The plates and stacks: `Arrangement::piece_along` and `piece_on_both` in `boolean/arrange.rs`, from commits 298dd05 and e9d01e7.** The pieces of edges are kept in lists by their two end nodes. A closed ring has no node, so all rings of a body share one list, and each new ring is compared with all earlier ones. The time therefore grows with the square of the number of holes. The cases had at most 1,024 holes and show only the beginning of it. One call that cuts N holes takes:
+
+| Holes | 7e14cb7 | 3e52f69 |
+|---:|---:|---:|
+| 1,024 | 26 ms | 27 ms |
+| 4,096 | 143 ms | 253 ms |
+| 9,216 | 328 ms | 1,199 ms |
+| 16,384 | 601 ms | 6,037 ms |
 
 ## What the others get wrong
 

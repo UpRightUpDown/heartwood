@@ -95,7 +95,10 @@ pub fn zeros(g: impl Fn(f64) -> f64, t0: f64, t1: f64, turning: &Params, tol: f6
             } else if after == 0 && j + 1 == n {
                 t1
             } else {
-                (i..=j).min_by(|&a, &b| vals[a].0.abs().total_cmp(&vals[b].0.abs())).map(|k| ts[k]).unwrap()
+                (i..=j)
+                    .min_by(|&a, &b| vals[a].0.abs().total_cmp(&vals[b].0.abs()))
+                    .map(|k| ts[k])
+                    .unwrap()
             };
             out.push(Zero { t, before, after });
             i = j + 1;
@@ -117,14 +120,7 @@ pub fn find_root(g: impl Fn(f64) -> f64, a: f64, fa: f64, b: f64, fb: f64) -> f6
 }
 
 /// Like [`find_root`], but `tol` away from the root is close enough.
-pub fn find_root_to(
-    g: impl Fn(f64) -> f64,
-    a: f64,
-    fa: f64,
-    b: f64,
-    fb: f64,
-    tol: f64,
-) -> f64 {
+pub fn find_root_to(g: impl Fn(f64) -> f64, a: f64, fa: f64, b: f64, fb: f64, tol: f64) -> f64 {
     let (mut a, mut fa, mut b, mut fb) = (a, fa, b, fb);
     let mut side = 0i8;
     // The sign at `b`, kept apart because halving a tiny value can end in zero.
@@ -344,33 +340,33 @@ pub fn bernstein_roots(c: &[f64], emit: &mut impl FnMut(f64)) {
     match c.len() {
         0 | 1 => return,
         2 => {
-            if c[0] * c[1] < 0.0 {
+            if opposite(c[0], c[1]) {
                 emit(c[0] / (c[0] - c[1]));
             }
             return;
         }
         _ => {}
     }
-    let mut buf = [0.0; MAX_DEGREE + 1];
-    buf[..c.len()].copy_from_slice(c);
-    isolate(&buf, c.len(), 0.0, 1.0, 0, emit);
+    isolate(c.into(), 0.0, 1.0, 0, emit);
 }
 
-fn isolate(
-    c: &[f64; MAX_DEGREE + 1],
-    m: usize,
-    a: f64,
-    b: f64,
-    depth: u32,
-    emit: &mut impl FnMut(f64),
-) {
+type Coefficients = SmallVec<[f64; MAX_DEGREE + 1]>;
+
+/// Whether one number is above zero and the other one below. The product of two
+/// small numbers can be zero.
+fn opposite(a: f64, b: f64) -> bool {
+    (a < 0.0 && b > 0.0) || (a > 0.0 && b < 0.0)
+}
+
+fn isolate(c: Coefficients, a: f64, b: f64, depth: u32, emit: &mut impl FnMut(f64)) {
+    let m = c.len();
     // Descartes: the number of sign changes bounds the number of roots, and one
     // sign change means exactly one root.
     let mut changes = 0;
     let mut last = 0.0f64;
-    for &v in &c[..m] {
+    for &v in &c {
         if v != 0.0 {
-            if last * v < 0.0 {
+            if opposite(last, v) {
                 changes += 1;
             }
             last = v;
@@ -380,7 +376,7 @@ fn isolate(
         return;
     }
     if changes == 1 && c[0] != 0.0 && c[m - 1] != 0.0 {
-        let x = find_root(|x| de_casteljau(&c[..m], x), 0.0, c[0], 1.0, c[m - 1]);
+        let x = find_root(|x| de_casteljau(&c, x), 0.0, c[0], 1.0, c[m - 1]);
         emit(a + x * (b - a));
         return;
     }
@@ -390,8 +386,7 @@ fn isolate(
     }
     // Split off centre, so that symmetric problems do not put a root on the cut.
     const S: f64 = 0.4871;
-    let mut left = [0.0; MAX_DEGREE + 1];
-    let mut w = *c;
+    let (mut left, mut w) = (c.clone(), c);
     for k in 0..m {
         left[k] = w[0];
         for i in 0..m - 1 - k {
@@ -404,8 +399,8 @@ fn isolate(
         // Both halves are open at the cut, so neither of them reports this root.
         emit(mid);
     }
-    isolate(&left, m, a, mid, depth + 1, emit);
-    isolate(&w, m, mid, b, depth + 1, emit);
+    isolate(left, a, mid, depth + 1, emit);
+    isolate(w, mid, b, depth + 1, emit);
 }
 
 #[inline]
@@ -468,9 +463,8 @@ pub fn turning_points_of(g: &impl Fn(f64) -> f64, t0: f64, t1: f64, err: f64, ou
             }
             num / den
         };
-        let ok = [0.0903, 0.4371, 0.8237]
-            .iter()
-            .all(|&x| (model(x) - g(a + (b - a) * x)).abs() <= err);
+        let ok =
+            [0.0903, 0.4371, 0.8237].iter().all(|&x| (model(x) - g(a + (b - a) * x)).abs() <= err);
         if !ok && depth < 12 {
             let m = 0.5 * (a + b);
             go(g, a, m, err, depth + 1, out);

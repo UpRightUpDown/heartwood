@@ -1,9 +1,10 @@
 //! Solids in terms of NURBS alone, for systems that know nothing else.
 
+use crate::TOL;
 use crate::geom::nurbs::{NurbsCurve, NurbsError, NurbsSurface};
 use crate::geom::{Curve, FreeError, Surface};
-use crate::math::{Aabb, Vec3, atan2};
-use crate::topo::{Body, EdgeGeom, EdgeId, Face, FaceId, Fin, VertId};
+use crate::math::{Aabb, Point, Vec3, atan2};
+use crate::topo::{Body, Edge, EdgeGeom, EdgeId, Face, FaceId, Fin, VertId, work_surface};
 use std::f64::consts::{FRAC_PI_2, TAU};
 use std::fmt;
 use std::sync::Arc;
@@ -20,7 +21,9 @@ pub enum ConvertError {
 impl fmt::Display for ConvertError {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
         match self {
-            ConvertError::Torus(id) => write!(f, "face {} is on a torus that crosses its axis", id.0),
+            ConvertError::Torus(id) => {
+                write!(f, "face {} is on a torus that crosses its axis", id.0)
+            }
             ConvertError::Nurbs(id, e) => write!(f, "face {}: {e}", id.0),
             ConvertError::Free(id, e) => write!(f, "face {}: {e}", id.0),
         }
@@ -59,7 +62,19 @@ pub fn to_nurbs_where(b: &Body, pick: impl Fn(FaceId) -> bool) -> Result<Body, C
             l.iter().map(|x| Fin { edge: emap[x.edge.0 as usize], fwd: x.fwd }).collect::<Vec<_>>()
         });
         let (s, same) = if pick(id) {
-            surface(&f.surface, &b.face_bbox(id), id)?
+            // An edge that passes over a pole has no direction there. On a ball the poles
+            // can be anywhere.
+            let edges = f.fins().map(|x| b.edge(x.edge));
+            let over = |e: &Edge| match &f.surface {
+                Surface::Sphere { f, r } => [*r, -r].map(|r| f.o + f.z * r).iter().any(|&p| {
+                    let apart = |q: Point| e.is_ring() || q.dist(p) > TOL;
+                    e.geom.nearest(p).1 < TOL && apart(e.geom.start()) && apart(e.geom.end())
+                }),
+                _ => false,
+            };
+            let turned = edges.clone().any(over);
+            let turned = turned.then(|| work_surface(&f.surface, edges.map(|e| &*e.geom)));
+            surface(turned.as_ref().unwrap_or(&f.surface), &b.face_bbox(id), id)?
         } else {
             (f.surface.clone(), true)
         };
@@ -87,10 +102,11 @@ fn curve(g: &EdgeGeom) -> Option<NurbsCurve> {
 fn surface(s: &Surface, near: &Aabb, id: FaceId) -> Result<(Surface, bool), ConvertError> {
     let f = s.frame();
     let range = |d: Vec3| {
-        let (lo, hi) = near.corners().iter().map(|&p| (p - f.o).dot(d)).fold(
-            (f64::INFINITY, f64::NEG_INFINITY),
-            |r, x| (r.0.min(x), r.1.max(x)),
-        );
+        let (lo, hi) = near
+            .corners()
+            .iter()
+            .map(|&p| (p - f.o).dot(d))
+            .fold((f64::INFINITY, f64::NEG_INFINITY), |r, x| (r.0.min(x), r.1.max(x)));
         let pad = 0.05 * near.diagonal();
         (lo - pad, hi + pad)
     };
@@ -118,4 +134,25 @@ fn surface(s: &Surface, near: &Aabb, id: FaceId) -> Result<(Surface, bool), Conv
     let frame = new.frame();
     let same = s.normal(frame.o).dot(frame.z) > 0.0;
     Ok((new, same))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::boolean::intersect;
+    use crate::mass::volume;
+    use crate::math::{Frame, vec::vec3};
+    use crate::primitives::{cylinder, sphere};
+
+    /// The rod goes through both poles of the ball, and through none of the second one.
+    #[test]
+    fn edges_may_pass_over_the_poles_of_a_ball() {
+        let w = Frame::WORLD;
+        for x in [0.7, 0.75] {
+            let rod = cylinder(&w.at(vec3(x, 0.0, -9.0)), 0.7, 18.0);
+            let b = intersect(&sphere(&w, 2.0), &rod).unwrap();
+            let (got, want) = (volume(&to_nurbs(&b).unwrap()), volume(&b));
+            assert!((got - want).abs() < 1e-9 * want, "{got} instead of {want}");
+        }
+    }
 }

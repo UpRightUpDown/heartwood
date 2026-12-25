@@ -13,6 +13,7 @@ pub use real::*;
 use kernel_bench as bench;
 use model::{Primitive, Side};
 use profile::{Profile, Seg};
+use std::f64::consts::TAU;
 
 /// Takes the place of `brep_protocol::serve`.
 pub fn serve<K: Kernel>(kernel: &mut K) -> std::io::Result<()> {
@@ -44,6 +45,13 @@ fn frame(f: &bench::Frame) -> model::Frame {
 fn unit(v: bench::Vec3) -> bench::Vec3 {
     let l = v.iter().map(|x| x * x).sum::<f64>().sqrt();
     v.map(|x| x / l)
+}
+
+/// A polygon, scaled about the origin.
+fn polygon(outline: &[[f64; 2]], scale: f64) -> Profile {
+    let corner = |i: usize| outline[i % outline.len()].map(|x| scale * x);
+    let side = |i: usize| Seg::Line { a: corner(i), b: corner(i + 1) };
+    Profile { loops: vec![(0..outline.len()).map(side).collect()] }
 }
 
 fn refused(e: Refusal) -> bench::Error {
@@ -85,9 +93,7 @@ impl<K: Kernel> bench::Kernel for Glue<'_, K> {
                 ("torus", Primitive::Torus { frame: frame(at), major: *major, minor: *minor })
             }
             S::Prism { at, outline, h } => {
-                let side =
-                    |i: usize| Seg::Line { a: outline[i], b: outline[(i + 1) % outline.len()] };
-                let profile = Profile { loops: vec![(0..outline.len()).map(side).collect()] };
+                let profile = polygon(outline, 1.0);
                 ("extrude", Primitive::Extrude { frame: frame(at), profile, height: *h })
             }
             S::Field { at, heights } => {
@@ -105,6 +111,30 @@ impl<K: Kernel> bench::Kernel for Glue<'_, K> {
                 )
             }
             S::Slab { .. } => return Err(bench::Error::Unsupported),
+            S::Loft { at, outline, scales, heights, smooth } => {
+                let sections: Vec<Profile> = scales.iter().map(|f| polygon(outline, *f)).collect();
+                if *smooth {
+                    return call!(self.loft_through(&frame(at), &sections, heights));
+                }
+                // The suite has the straight way for two sections, the first one at the bottom.
+                let ([1.0, scale], [0.0, height]) = (&scales[..], &heights[..]) else {
+                    return Err(bench::Error::Unsupported);
+                };
+                let [profile, top] = [&sections[0], &sections[1]].map(Clone::clone);
+                let loft = Primitive::Loft {
+                    frame: frame(at),
+                    profile,
+                    scale: *scale,
+                    height: *height,
+                    top,
+                };
+                ("loft", loft)
+            }
+            S::Screw { at, outline, rise, turns } => {
+                let (rise, angle) = (rise / TAU, turns * TAU);
+                let profile = polygon(outline, 1.0);
+                ("screw", Primitive::Screw { frame: frame(at), profile, rise, angle })
+            }
         };
         if self.offers(name).is_ok() {
             return self.kernel.make(&p).map_err(refused);
@@ -138,6 +168,33 @@ impl<K: Kernel> bench::Kernel for Glue<'_, K> {
     }
     fn shell(&mut self, a: &K::Solid, open: &[bench::Vec3], t: f64) -> bench::Res<K::Solid> {
         call!(self.shell(a, open, t))
+    }
+    fn offset(&mut self, a: &K::Solid, d: f64) -> bench::Res<K::Solid> {
+        call!(self.offset(a, d))
+    }
+    fn offset_faces(
+        &mut self,
+        a: &K::Solid,
+        faces: &[bench::Vec3],
+        d: f64,
+    ) -> bench::Res<K::Solid> {
+        call!(self.offset_faces(a, faces, d))
+    }
+    fn draft(
+        &mut self,
+        a: &K::Solid,
+        faces: &[bench::Vec3],
+        o: bench::Vec3,
+        pull: bench::Vec3,
+        angle: f64,
+    ) -> bench::Res<K::Solid> {
+        call!(self.draft(a, faces, o, pull, angle))
+    }
+    fn drawing(&mut self, a: &K::Solid, way: bench::Vec3, chord: f64) -> bench::Res<[f64; 2]> {
+        let drawn = call!(self.project(a, unit(way), chord))?;
+        let far = |p: &[[f64; 2]]| (p[1][0] - p[0][0]).hypot(p[1][1] - p[0][1]);
+        let long = |all: &[Vec<[f64; 2]>]| all.iter().flat_map(|l| l.windows(2)).map(far).sum();
+        Ok(bench::aside(|| [long(&drawn.visible), long(&drawn.hidden)]))
     }
     fn place(&mut self, a: &K::Solid, to: &bench::Frame) -> bench::Res<K::Solid> {
         let row = |i: usize| [to.x[i], to.y[i], to.z[i], to.o[i]];

@@ -276,7 +276,8 @@ impl<'a, S: Shape, const N: usize, const M: usize> Tracer<'a, S, N, M> {
 
     /// Signs of the two partial derivatives over a cell, 0 when not settled.
     fn slopes(&self, c: &Cell<N, M>) -> (i8, i8) {
-        let (cu, cv) = (self.trig[0][Self::level(c.size[0])].0, self.trig[1][Self::level(c.size[1])].0);
+        let (cu, cv) =
+            (self.trig[0][Self::level(c.size[0])].0, self.trig[1][Self::level(c.size[1])].0);
         let n = &c.net;
         let mut d = [[0.0; M]; N];
         for i in 0..N {
@@ -353,10 +354,8 @@ impl<'a, S: Shape, const N: usize, const M: usize> Tracer<'a, S, N, M> {
             if inside {
                 continue;
             }
-            let mid = [
-                c.x[0] as f64 + 0.5 * c.size[0] as f64,
-                c.x[1] as f64 + 0.5 * c.size[1] as f64,
-            ];
+            let mid =
+                [c.x[0] as f64 + 0.5 * c.size[0] as f64, c.x[1] as f64 + 0.5 * c.size[1] as f64];
             let h = vec2(
                 0.5 * au.step * c.size[0] as f64 / BASE as f64,
                 0.5 * av.step * c.size[1] as f64 / BASE as f64,
@@ -404,7 +403,12 @@ impl<'a, S: Shape, const N: usize, const M: usize> Tracer<'a, S, N, M> {
         }
         for k in 0..self.zones.len() {
             for id in self.border(&self.zones[k].clone())? {
-                self.knots[id as usize].links.push(Link { to: ZONE | k as u32, axis: 0, range: (0, 0), cell: u32::MAX });
+                self.knots[id as usize].links.push(Link {
+                    to: ZONE | k as u32,
+                    axis: 0,
+                    range: (0, 0),
+                    cell: u32::MAX,
+                });
             }
         }
         Ok(())
@@ -482,10 +486,8 @@ impl<'a, S: Shape, const N: usize, const M: usize> Tracer<'a, S, N, M> {
                 if !(-0.5..=1.5).contains(&s) || !(-0.5..=1.5).contains(&t) {
                     return None;
                 }
-                let at = [
-                    self.place(0, c.x[0], c.size[0], s)?,
-                    self.place(1, c.x[1], c.size[1], t)?,
-                ];
+                let at =
+                    [self.place(0, c.x[0], c.size[0], s)?, self.place(1, c.x[1], c.size[1], t)?];
                 let near = self.shape.gap(self.point(at)).abs() <= self.tol;
                 return near.then_some((at, det < 0.0));
             }
@@ -506,7 +508,13 @@ impl<'a, S: Shape, const N: usize, const M: usize> Tracer<'a, S, N, M> {
         let y = x as f64 + q * size as f64;
         let end = a.end() as f64;
         if a.periodic {
-            Some(if y < 0.0 { y + end } else if y >= end { y - end } else { y })
+            Some(if y < 0.0 {
+                y + end
+            } else if y >= end {
+                y - end
+            } else {
+                y
+            })
         } else {
             (0.0..=end).contains(&y).then_some(y)
         }
@@ -546,9 +554,8 @@ impl<'a, S: Shape, const N: usize, const M: usize> Tracer<'a, S, N, M> {
                 (z.x[d], z.size[d]) = (x as u32, 2 * h);
             }
             for o in &mut self.zones {
-                let clear = (0..2).any(|d| {
-                    far(d, at[d], o.at[d]) >= 0.75 * (z.size[d] + o.size[d]) as f64
-                });
+                let clear =
+                    (0..2).any(|d| far(d, at[d], o.at[d]) >= 0.75 * (z.size[d] + o.size[d]) as f64);
                 fits &= clear;
             }
             if fits {
@@ -746,14 +753,19 @@ impl<'a, S: Shape, const N: usize, const M: usize> Tracer<'a, S, N, M> {
         let ends = |k: &Knot| k.links.len() == 1 || k.links.iter().any(|l| l.to & ZONE != 0);
         for pass in 0..2 {
             for i in 0..n {
-                if done[i] || self.knots[i].links.is_empty() || (pass == 0 && !ends(&self.knots[i])) {
+                if done[i] || self.knots[i].links.is_empty() || (pass == 0 && !ends(&self.knots[i]))
+                {
                     continue;
                 }
                 let mut pts = vec![];
                 let mut at = i as u32;
                 let first = &self.knots[i].links;
                 // Set out away from the end.
-                let mut via = if pass == 0 && first.len() == 2 && first[1].to & ZONE != 0 { 0 } else { first.len() - 1 };
+                let mut via = if pass == 0 && first.len() == 2 && first[1].to & ZONE != 0 {
+                    0
+                } else {
+                    first.len() - 1
+                };
                 if pass == 0 && first.len() == 2 {
                     pts.push(self.zones[(first[1 - via].to & !ZONE) as usize].p);
                 }
@@ -838,7 +850,13 @@ impl<'a, S: Shape, const N: usize, const M: usize> Tracer<'a, S, N, M> {
     fn solve_at(&self, l: &Link, x: f64) -> [f64; 2] {
         let k = l.axis as usize;
         let end = self.axes[k].end() as f64;
-        let x = if x < 0.0 { x + end } else if x >= end { x - end } else { x };
+        let x = if x < 0.0 {
+            x + end
+        } else if x >= end {
+            x - end
+        } else {
+            x
+        };
         let seg = l.range.0 >> BITS;
         let start = (seg << BITS) as f64;
         let o = &self.axes[1 - k];
@@ -897,7 +915,8 @@ impl<'a, S: Shape, const N: usize, const M: usize> Tracer<'a, S, N, M> {
             // Drop point `i` when the step past it is still a small turn.
             let (p, q) = (pts[last], pts[i + 1]);
             let e = q - p;
-            let turn = |d: Option<Vec3>| d.map_or(0.0, |d| d.cross(e).norm() / e.norm().max(1e-300));
+            let turn =
+                |d: Option<Vec3>| d.map_or(0.0, |d| d.cross(e).norm() / e.norm().max(1e-300));
             let small = match (dir[last], dir[i + 1]) {
                 (Some(a), Some(b)) => a.cross(b).norm() < 0.26 && a.dot(b).abs() > 0.9,
                 _ => pts[i].dist(p) < 1e-7 || pts[i].dist(q) < 1e-7,

@@ -206,8 +206,10 @@ class Names(unittest.TestCase):
             file = hw.load(data)
         [body], [off] = file.bodies, file.tolerances
         self.assertTrue(1e-6 < off < 3e-5)
-        # The edges say so themselves, and are judged by that.
-        body.check()
+        # The usual tolerance is finer than that, and its own is enough.
+        with self.assertRaisesRegex(hw.InvalidBodyError, "off its faces"):
+            body.check()
+        body.check(off)
         self.assertRegex(file.warnings[0], words)
 
 

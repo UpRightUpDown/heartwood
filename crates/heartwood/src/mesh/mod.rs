@@ -33,8 +33,8 @@ use steps::{Reach, Steps};
 pub struct MeshOptions {
     /// Largest distance between a triangle and the true surface. This is a
     /// promise and not an estimate: every triangle is held against a bound that
-    /// is never too small, see [`Mesh::deviation`]. Where an edge has a gap, one
-    /// and a half times that comes on top.
+    /// is never too small, see [`Mesh::deviation`]. Where an edge has a gap, up to
+    /// three times that comes on top.
     pub chord: f64,
     /// Largest turn from one point of an edge to the next, in radians. Quarter
     /// turns are always split off.
@@ -43,10 +43,7 @@ pub struct MeshOptions {
 
 impl Default for MeshOptions {
     fn default() -> Self {
-        MeshOptions {
-            chord: 0.01,
-            angle: 0.5,
-        }
+        MeshOptions { chord: 0.01, angle: 0.5 }
     }
 }
 
@@ -94,7 +91,8 @@ struct Samples {
 
 /// The most points that a mesh may have, unless the caller sets a limit of their own.
 /// A program with 32-bit addresses has no room for more than a tenth of it.
-pub const MOST_POINTS: usize = if cfg!(target_pointer_width = "32") { 5_000_000 } else { 50_000_000 };
+pub const MOST_POINTS: usize =
+    if cfg!(target_pointer_width = "32") { 5_000_000 } else { 50_000_000 };
 
 /// There is no mesh, because it would have more points than allowed.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -163,10 +161,7 @@ fn run(
     most: usize,
     out: &mut Mesh,
 ) -> Result<(), TooManyPoints> {
-    assert!(
-        opt.chord > 0.0 && opt.angle > 0.0,
-        "mesh tolerances must be positive"
-    );
+    assert!(opt.chord > 0.0 && opt.angle > 0.0, "mesh tolerances must be positive");
     let mut finer: Vec<Finer> = Vec::new();
     let mut wide = attempt(body, opt, &finer, parallel, most, out)?;
     for _ in 0..4 {
@@ -237,14 +232,7 @@ fn attempt(
     let made = AtomicUsize::new(pos.len());
     // Every point of an edge is on the rim of two faces.
     let total = 2 * (pos.len() + faces.len());
-    let sh = Shared {
-        body,
-        edges: &edges,
-        pos: &pos,
-        shapes: &shapes,
-        chord: opt.chord,
-        angle,
-    };
+    let sh = Shared { body, edges: &edges, pos: &pos, shapes: &shapes, chord: opt.chord, angle };
     let work = |faces: &[FaceId], weight: usize, mut part: Part| {
         // Only a guess, so a very large one is not worth its memory.
         let weight = weight.min(2 * most).min(MOST_RESERVED);
@@ -271,10 +259,7 @@ fn attempt(
             use rayon::prelude::*;
             let weight = |f: &FaceId| {
                 let face = body.face(*f);
-                let rim: usize = face
-                    .fins()
-                    .map(|x| edges[x.edge.0 as usize].n as usize + 1)
-                    .sum();
+                let rim: usize = face.fins().map(|x| edges[x.edge.0 as usize].n as usize + 1).sum();
                 let shape = shapes.get(f.0 as usize);
                 rim + 2 * face.loops.len() + inner_points(face, shape, opt.chord, angle, rim)
             };
@@ -288,10 +273,7 @@ fn attempt(
                     (from, sum) = (i + 1, 0);
                 }
             }
-            break 'parts runs
-                .into_par_iter()
-                .map(|(f, w)| work(f, w, Part::default()))
-                .collect();
+            break 'parts runs.into_par_iter().map(|(f, w)| work(f, w, Part::default())).collect();
         }
         let _ = parallel;
         let mut part = Part {
@@ -344,11 +326,8 @@ fn join(out: &mut Mesh, pos: &mut Vec<[f64; 3]>, parts: &[Part]) {
     out.triangle_normals = vec![[0; 3]; tris];
     out.face_of_triangle = vec![FaceId(0); tris];
     let mut jobs = Vec::with_capacity(parts.len());
-    let (mut a, mut b, mut c) = (
-        &mut out.triangles[..],
-        &mut out.triangle_normals[..],
-        &mut out.face_of_triangle[..],
-    );
+    let (mut a, mut b, mut c) =
+        (&mut out.triangles[..], &mut out.triangle_normals[..], &mut out.face_of_triangle[..]);
     for p in parts {
         let (dp, dn) = (pos.len() as u32 - edge_points, out.normals.len() as u32);
         pos.extend_from_slice(&p.points);
@@ -482,10 +461,7 @@ type Turn = (usize, f64, f64, Vec<(f64, f64)>);
 
 impl Turns {
     fn get(&mut self, n: usize, t0: f64, t1: f64) -> &[(f64, f64)] {
-        let i = self
-            .known
-            .iter()
-            .position(|k| (k.0, k.1, k.2) == (n, t0, t1));
+        let i = self.known.iter().position(|k| (k.0, k.1, k.2) == (n, t0, t1));
         let i = i.unwrap_or_else(|| {
             if self.known.len() == 16 {
                 self.known.clear();
@@ -517,12 +493,7 @@ fn sample_edges(
     pos: &mut Vec<[f64; 3]>,
 ) -> Option<Vec<Samples>> {
     pos.clear();
-    let none = Samples {
-        v: [u32::MAX; 2],
-        first: 0,
-        n: 0,
-        circle: None,
-    };
+    let none = Samples { v: [u32::MAX; 2], first: 0, n: 0, circle: None };
     let mut edges = vec![none; body.edges.capacity()];
     let mut vert = vec![u32::MAX; body.verts.capacity()];
     let mut ids: Vec<EdgeId> = Vec::with_capacity(body.edge_count());
@@ -572,11 +543,7 @@ fn sample_edges(
             let angle = angle * fine.sqrt();
             // A face may twist along an edge that is straight, and a loop of two
             // edges needs more than two points to have a left and a right side.
-            let least = if level > 0 && round {
-                powi(3.0, level) / (g.t1 - g.t0)
-            } else {
-                0.0
-            };
+            let least = if level > 0 && round { powi(3.0, level) / (g.t1 - g.t0) } else { 0.0 };
             // A ring keeps its first point, other edges end in vertices.
             let ring = e.is_ring() as usize;
             let from = pos.len();
@@ -596,11 +563,7 @@ fn sample_edges(
                     }));
                 }
                 curve => {
-                    let reach = Reach {
-                        chord,
-                        angle,
-                        least,
-                    };
+                    let reach = Reach { chord, angle, least };
                     let add = |p: Vec3| {
                         pos.push([p.x, p.y, p.z]);
                         pos.len() <= most
@@ -610,7 +573,9 @@ fn sample_edges(
                     let sides = e.uses.iter().filter_map(|u| body.get_face(u.face));
                     let over = |p: Point, q: Point| {
                         let once = |f: &Face| match &f.surface {
-                            s @ (Surface::Cylinder { .. } | Surface::Cone { .. }) => height::edge(s, p, q),
+                            s @ (Surface::Cylinder { .. } | Surface::Cone { .. }) => {
+                                height::edge(s, p, q)
+                            }
                             _ => 0.0,
                         };
                         sides.clone().map(once).fold(0.0, f64::max)
@@ -693,11 +658,7 @@ impl Mesh {
                 if a == b {
                     return false;
                 }
-                if a < b {
-                    there.push(key(a, b))
-                } else {
-                    back.push(key(b, a))
-                }
+                if a < b { there.push(key(a, b)) } else { back.push(key(b, a)) }
             }
         }
         there.sort_unstable();

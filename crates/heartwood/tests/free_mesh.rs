@@ -16,10 +16,7 @@ mod parts;
 use leaf::{Kind, inside, leaf, piece, sound, surface};
 
 fn opt(chord: f64) -> MeshOptions {
-    MeshOptions {
-        chord,
-        ..Default::default()
-    }
+    MeshOptions { chord, ..Default::default() }
 }
 
 /// The foot of a point on a face: how far away it is, and the outward normal
@@ -62,7 +59,10 @@ fn verified(b: &Body, chord: f64, samples: usize) -> Result<Mesh, String> {
         return Err("threads change the result".into());
     }
     if m.deviation > chord * (1.0 + 1e-9) {
-        return Err(format!("says itself that it is {} of the chord height off", m.deviation / chord));
+        return Err(format!(
+            "says itself that it is {} of the chord height off",
+            m.deviation / chord
+        ));
     }
     let mut rng = Rng::new(1);
     let few = samples as f64 / m.triangles.len() as f64;
@@ -96,10 +96,14 @@ fn verified(b: &Body, chord: f64, samples: usize) -> Result<Mesh, String> {
                 return Err(format!("{d} off at {p:?}, not {}, corners {c:?}", m.deviation));
             }
             let k = (3.0 * rng.unit()) as usize;
-            let pole = f.surface.free().is_some_and(|s| s.poles().iter().any(|p| p.p.dist(c[k]) < 1e-6));
+            let pole =
+                f.surface.free().is_some_and(|s| s.poles().iter().any(|p| p.p.dist(c[k]) < 1e-6));
             let (off, want) = foot(f, c[k], 1e-9, &mut last.1);
             if !pole && (off > 1e-6 || n[k].dist(want) > 1e-5) {
-                return Err(format!("normal {:?} instead of {want:?} at {:?}, {off} away", n[k], c[k]));
+                return Err(format!(
+                    "normal {:?} instead of {want:?} at {:?}, {off} away",
+                    n[k], c[k]
+                ));
             }
         }
     }
@@ -138,7 +142,9 @@ fn farthest(b: &Body, m: &Mesh) -> f64 {
         let mut step = 0.5 / N as f64;
         while step > 1e-5 {
             let from = best;
-            for (a, b) in [(1.0, 0.0), (-1.0, 0.0), (0.0, 1.0), (0.0, -1.0), (1.0, -1.0), (-1.0, 1.0)] {
+            for (a, b) in
+                [(1.0, 0.0), (-1.0, 0.0), (0.0, 1.0), (0.0, -1.0), (1.0, -1.0), (-1.0, 1.0)]
+            {
                 let (x, y) = (from.1 + a * step, from.2 + b * step);
                 if x < 0.0 || y < 0.0 || x + y > 1.0 {
                     continue;
@@ -180,8 +186,9 @@ fn random(seed: u64, samples: usize) -> usize {
     let Some((kind, s, b, chord)) = random_piece(seed) else {
         return 0;
     };
-    let m = verified(&b, chord, samples)
-        .unwrap_or_else(|e| panic!("seed {seed}: {kind:?} of degrees {:?}, chord {chord}: {e}", s.degrees()));
+    let m = verified(&b, chord, samples).unwrap_or_else(|e| {
+        panic!("seed {seed}: {kind:?} of degrees {:?}, chord {chord}: {e}", s.degrees())
+    });
     let (v, w, most) = (m.volume(), volume(&b), 1.01 * m.deviation * m.area());
     assert!((v - w).abs() <= most + 1e-9, "seed {seed}: volume {v}, not {w} give or take {most}");
     m.triangles.len()
@@ -218,13 +225,18 @@ fn moved(b: &Body, s: &NurbsSurface, most: f64) -> Body {
     });
     let weights = s.control_points().iter().map(|h| h[3]).collect();
     let ((p, q), (ku, kv)) = (s.degrees(), s.knots());
-    let s = NurbsSurface::new(p, q, ku.to_vec(), kv.to_vec(), points.collect(), Some(weights)).unwrap();
+    let s =
+        NurbsSurface::new(p, q, ku.to_vec(), kv.to_vec(), points.collect(), Some(weights)).unwrap();
     let s = Surface::nurbs(&s).unwrap();
     let mut b = b.clone();
     let faces: Vec<_> = b.faces().map(|(id, _)| id).collect();
     for id in faces {
         let f = b.remove_face(id).unwrap();
-        b.add_face(Face::new(s.clone(), f.sense, f.loops.iter().map(|l| l.to_vec()).collect::<Vec<_>>()));
+        b.add_face(Face::new(
+            s.clone(),
+            f.sense,
+            f.loops.iter().map(|l| l.to_vec()).collect::<Vec<_>>(),
+        ));
     }
     b
 }
@@ -299,7 +311,8 @@ fn parts_look_the_same_as_nurbs() {
     for (name, exact) in parts::parts() {
         let free = to_nurbs(&exact).unwrap();
         for chord in [0.03, 0.004] {
-            let m = verified(&free, chord, 1500).unwrap_or_else(|e| panic!("{name}, chord {chord}: {e}"));
+            let m = verified(&free, chord, 1500)
+                .unwrap_or_else(|e| panic!("{name}, chord {chord}: {e}"));
             let k = mesh(&exact, &opt(chord));
             let (n, most) = (m.triangles.len(), k.triangles.len() * 3 / 2);
             assert!(n <= most, "{name}, chord {chord}: {n} triangles, not {most} at most");
@@ -395,10 +408,8 @@ fn faces_of_all_shapes() {
                 .map(|seed| (surface(&mut Rng::new(seed), *kind, 0.5, uneven), seed))
                 .find(|(s, _)| sound(s))
                 .unwrap();
-            let loops: Vec<Vec<Vec2>> = loops
-                .iter()
-                .map(|l| l.iter().map(|&q| inside(&s, q)).collect())
-                .collect();
+            let loops: Vec<Vec<Vec2>> =
+                loops.iter().map(|l| l.iter().map(|&q| inside(&s, q)).collect()).collect();
             let b = leaf(&s, &loops);
             for chord in [0.05, 0.01] {
                 verified(&b, chord, 300).unwrap_or_else(|e| panic!("{name}, chord {chord}: {e}"));
@@ -410,7 +421,8 @@ fn faces_of_all_shapes() {
 /// A bumpy patch whose parameters run `k` times as fast at one end as at the
 /// other. The shape is the same for every `k`.
 fn hurried(k: f64) -> NurbsSurface {
-    let z = [[0.0, 2.0, -1.0, 1.0], [1.0, 3.0, 0.0, -2.0], [2.0, -1.0, 2.0, 0.0], [0.0, 1.0, 3.0, 1.0]];
+    let z =
+        [[0.0, 2.0, -1.0, 1.0], [1.0, 3.0, 0.0, -2.0], [2.0, -1.0, 2.0, 0.0], [0.0, 1.0, 3.0, 1.0]];
     let mut points = Vec::new();
     let mut weights = Vec::new();
     for (j, row) in z.iter().enumerate() {
@@ -430,7 +442,8 @@ fn uneven_parameters_cost_no_triangles() {
             let s = hurried(k);
             assert!(s.eval(0.0, 1.0).dist(vec3(0.0, 9.0, 0.0)) < 1e-12);
             let b = leaf(&s, &[rectangle([0.0, 1.0], [0.0, 1.0])]);
-            let m = verified(&b, chord, 2000).unwrap_or_else(|e| panic!("speed {k}, chord {chord}: {e}"));
+            let m = verified(&b, chord, 2000)
+                .unwrap_or_else(|e| panic!("speed {k}, chord {chord}: {e}"));
             m.triangles.len()
         };
         let (even, uneven) = (count(1.0), count(100.0));
@@ -448,7 +461,17 @@ fn random_pieces_of_random_surfaces() {
 /// usual way to draw a corner without a multiple knot. The surface has a slope of
 /// zero along the ridge, and turns there by 0.93 radians at once.
 fn pinched_roof() -> NurbsSurface {
-    let row = [(0.0, 0.0), (3.0, 1.5), (6.0, 3.0), (10.0, 5.0), (10.0, 5.0), (10.0, 5.0), (14.0, 3.0), (17.0, 1.5), (20.0, 0.0)];
+    let row = [
+        (0.0, 0.0),
+        (3.0, 1.5),
+        (6.0, 3.0),
+        (10.0, 5.0),
+        (10.0, 5.0),
+        (10.0, 5.0),
+        (14.0, 3.0),
+        (17.0, 1.5),
+        (20.0, 0.0),
+    ];
     let points = [0.0, 20.0].iter().flat_map(|&y| row.map(|(x, z)| vec3(x, y, z))).collect();
     let knots = vec![0.0, 0.0, 0.0, 0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 6.0, 6.0, 6.0];
     NurbsSurface::new(3, 1, knots, vec![0.0, 0.0, 20.0, 20.0], points, None).unwrap()

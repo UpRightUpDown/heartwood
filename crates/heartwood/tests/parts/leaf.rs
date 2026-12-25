@@ -118,10 +118,13 @@ pub fn leaf(s: &NurbsSurface, polygons: &[Vec<Vec2>]) -> Body {
             stops.extend(ts.iter().map(|&t| a.lerp(b, t)));
         }
         let n = stops.len();
-        let at: Vec<Point> = stops.iter().map(|&q| {
-            let q = home(s, q);
-            s.eval(q.x, q.y)
-        }).collect();
+        let at: Vec<Point> = stops
+            .iter()
+            .map(|&q| {
+                let q = home(s, q);
+                s.eval(q.x, q.y)
+            })
+            .collect();
         let mut verts: Vec<VertId> = Vec::new();
         let same = |i: usize| {
             let j = (i + 1) % n;
@@ -245,11 +248,7 @@ pub fn surface(rng: &mut Rng, kind: Kind, rough: f64, uneven: f64) -> NurbsSurfa
                 let step = 10.0 / (mu.min(mv)) as f64;
                 let z = 3.0 * (rough * (col[i] + row[j])) + 2.0 * rough * r();
                 let x = 10.0 * i as f64 / (mu - 1) as f64;
-                vec3(
-                    x + 0.5 * rough * step * r(),
-                    10.0 * y + 0.5 * rough * step * r(),
-                    z * step,
-                )
+                vec3(x + 0.5 * rough * step * r(), 10.0 * y + 0.5 * rough * step * r(), z * step)
             } else {
                 let (s, c) = (TAU * x).sin_cos();
                 let around = 1.0 + 0.5 * rough * r();
@@ -271,8 +270,8 @@ pub fn surface(rng: &mut Rng, kind: Kind, rough: f64, uneven: f64) -> NurbsSurfa
                 vec3(wide * big * c, big * s, z)
             };
         }
-        let pole = matches!(kind, Kind::Ball | Kind::Cap) && j == 0
-            || kind == Kind::Ball && j + 1 == mv;
+        let pole =
+            matches!(kind, Kind::Ball | Kind::Cap) && j == 0 || kind == Kind::Ball && j + 1 == mv;
         if pole {
             let z = if j == 0 { -4.0 } else { 4.0 };
             for i in 0..mu {
@@ -381,7 +380,13 @@ pub fn piece(rng: &mut Rng, kind: Kind, s: &NurbsSurface) -> Vec<Vec<Vec2>> {
         // A piece that ends in the pole.
         let (a, w) = (rng.unit(), 0.1 + 0.6 * rng.unit());
         let end = 0.3 + 0.5 * rng.unit();
-        let l = [vec2(a, 0.0), vec2(a + w, 0.0), vec2(a + w, end), vec2(a + 0.5 * w, end), vec2(a, end)];
+        let l = [
+            vec2(a, 0.0),
+            vec2(a + w, 0.0),
+            vec2(a + w, end),
+            vec2(a + 0.5 * w, end),
+            vec2(a, end),
+        ];
         out.push(l.map(|q| inside(s, q)).to_vec());
     } else {
         if !(poles[0] || whole && kind == Kind::Ring) || (!whole && k < 0.7) {

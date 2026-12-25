@@ -275,13 +275,7 @@ fn within(x: f64, lo: f64, hi: f64) -> bool {
 }
 
 impl<'a> Tracer<'a> {
-    pub fn new(
-        a: Side<'a>,
-        b: Against<'a>,
-        region: Aabb,
-        tol: f64,
-        noise: f64,
-    ) -> Self {
+    pub fn new(a: Side<'a>, b: Against<'a>, region: Aabb, tol: f64, noise: f64) -> Self {
         Tracer {
             a,
             b,
@@ -710,9 +704,11 @@ impl<'a> Tracer<'a> {
             }),
             Against::Patches(b) => {
                 let r = c.a.p - c.b.p + self.shift;
-                let one = Facing::new(&c.a, &c.b, r, self.tol).map(|f| look((f.h, f.g, f.bend), part));
+                let one =
+                    Facing::new(&c.a, &c.b, r, self.tol).map(|f| look((f.h, f.g, f.bend), part));
                 let part = inside(b, &c.b);
-                let two = Facing::new(&c.b, &c.a, -r, self.tol).map(|f| look((f.h, f.g, f.bend), part));
+                let two =
+                    Facing::new(&c.b, &c.a, -r, self.tol).map(|f| look((f.h, f.g, f.bend), part));
                 let (one, two) = (one.unwrap_or((true, true)), two.unwrap_or((true, true)));
                 let two = if c.a.n.dot(c.b.n) > 0.0 { (two.1, two.0) } else { two };
                 (one.0 && two.0, one.1 && two.1)
@@ -1417,12 +1413,7 @@ fn side_by_side(a: &Cell, b: &Cell, r: Vec3, margin: f64, noise: f64) -> Verdict
 
 /// The least and the largest value of `h + g x + x C x / 2` in a box, and where
 /// they are.
-fn range_in(
-    h: f64,
-    g: [f64; 2],
-    c: [f64; 3],
-    [u, v]: [(f64, f64); 2],
-) -> [(f64, [f64; 2]); 2] {
+fn range_in(h: f64, g: [f64; 2], c: [f64; 3], [u, v]: [(f64, f64); 2]) -> [(f64, [f64; 2]); 2] {
     let at = |x: f64, y: f64| {
         h + g[0] * x + g[1] * y + 0.5 * (c[0] * x * x + c[2] * y * y) + c[1] * x * y
     };

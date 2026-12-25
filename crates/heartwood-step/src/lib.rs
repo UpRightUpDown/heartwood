@@ -26,7 +26,8 @@
 //! at an angle, the reader works out the exact curve. Where they touch, it
 //! keeps the curve of the file, and [`Import::tolerances`] says how far off it
 //! is. A solid with an edge that is further off than a hundredth of a
-//! millimetre is left out, with a warning that says why.
+//! millimetre is left out, with a warning that says why. In a part of more than
+//! half a metre, the limit is a fifty thousandth of its size.
 //!
 //! Not supported are offsets of free-form surfaces, and splines with control
 //! points more than 100 km away from the origin.
@@ -65,7 +66,7 @@ mod verify;
 mod write;
 
 pub use assembly::{Import, ReadOptions, read, read_assembly, read_with};
-pub use solid::given;
 pub use error::{ErrorKind, StepError, Warning};
+pub use solid::given;
 pub use tree::{Assembly, Child, MAX_FACES, Part, Place, Solid};
 pub use write::{Schema, Unit, WriteOptions, write, write_assembly};

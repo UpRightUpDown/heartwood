@@ -4,8 +4,10 @@
 use super::Mover;
 use super::free::Free;
 use super::nurbs::NurbsSurface;
-use crate::math::{Aabb, Frame, Point, Transform, Vec2, Vec3, asin, atan2, sin_cos, sq, wrap_angle};
 use crate::math::vec::vec2;
+use crate::math::{
+    Aabb, Frame, Point, Transform, Vec2, Vec3, asin, atan2, sin_cos, sq, wrap_angle,
+};
 use std::f64::consts::TAU;
 use std::sync::Arc;
 
@@ -46,6 +48,12 @@ pub struct SurfaceD2 {
 #[inline]
 fn on_axis(d: Vec3) -> f64 {
     1e-16 * d.abs().max_elem()
+}
+
+/// How far a torus reaches from its centre. The inner part of a tube that is wider than
+/// its ring is longest along the axis.
+pub(crate) fn torus_reach(major: f64, minor: f64) -> f64 {
+    if major < 0.0 { ((minor - major) * (minor + major)).sqrt() } else { major + minor }
 }
 
 impl Surface {
@@ -307,7 +315,9 @@ impl Surface {
     /// Whether the surface has an inside, so that a face can cover all of it.
     pub fn is_closed(&self) -> bool {
         match self {
-            Surface::Sphere { .. } | Surface::Torus { .. } => true,
+            Surface::Sphere { .. } => true,
+            // A tube that is wider than its ring ends in two points on the axis.
+            Surface::Torus { major, minor, .. } => major >= minor,
             Surface::Nurbs(s) => {
                 let (a, b) = s.ends();
                 s.surface().closed_u() && (s.surface().closed_v() || (a.is_some() && b.is_some()))
@@ -443,13 +453,9 @@ impl Surface {
                 let da = (sin * c2 - cos * s2).abs();
                 ((r1 - r2).abs() + axis_off(f, g) + da * reach / (cos * c2) <= tol).then_some(true)
             }
-            (
-                Surface::Torus { f, major, minor },
-                Surface::Torus { f: g, major: m2, minor: n2 },
-            ) => {
-                let s = f.z.cross(g.z).norm() * (major + minor);
-                ((major - m2).abs() + (minor - n2).abs() + f.o.dist(g.o) + s <= tol)
-                    .then_some(true)
+            (Surface::Torus { f, major, minor }, Surface::Torus { f: g, major: m2, minor: n2 }) => {
+                let s = f.z.cross(g.z).norm() * torus_reach(*major, *minor);
+                ((major - m2).abs() + (minor - n2).abs() + f.o.dist(g.o) + s <= tol).then_some(true)
             }
             (Surface::Nurbs(a), Surface::Nurbs(b)) if a == b => Some(true),
             (Surface::Nurbs(s), o) | (o, Surface::Nurbs(s)) => s.lies_on(o, region, tol, None),

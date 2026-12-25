@@ -199,8 +199,13 @@ fn tilted_boxes_in_all_ways() {
     let a = boxed([-1.0; 3], [2.0; 3]);
     for i in 0..40 {
         let k = i as f64;
-        let t = Transform::translate(vec3(0.3 * (k * 1.7).sin(), 0.4 * (k * 2.3).cos(), 0.2 * k.sin()))
-            .after(&Transform::rotate(Point::ZERO, vec3(k.sin(), 1.0, (2.0 * k).cos()), k * 0.37));
+        let t =
+            Transform::translate(vec3(0.3 * (k * 1.7).sin(), 0.4 * (k * 2.3).cos(), 0.2 * k.sin()))
+                .after(&Transform::rotate(
+                    Point::ZERO,
+                    vec3(k.sin(), 1.0, (2.0 * k).cos()),
+                    k * 0.37,
+                ));
         let b = a.transformed(&t);
         let v = |op| {
             let r = boolean(&a, &b, op).unwrap_or_else(|e| panic!("case {i} {op:?}: {e}"));
@@ -294,7 +299,9 @@ fn far_from_the_origin() {
                     let off = (heartwood::mass::volume(&c) - v).abs();
                     assert!(off < 1e-12 * far * v.max(1.0) + 1e-9, "{far} {op:?}: {off}");
                 }
-                Err(e) => assert!(!ok && e == heartwood::boolean::BooleanError::TooFar, "{far} {e}"),
+                Err(e) => {
+                    assert!(!ok && e == heartwood::boolean::BooleanError::TooFar, "{far} {e}")
+                }
             }
         }
     }

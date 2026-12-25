@@ -91,7 +91,8 @@ impl Curve {
             Curve::Section(s) => {
                 let (lo, hi) = s.domain();
                 let h = (hi - lo) * 1e-5;
-                let (a, b) = if s.closed { (t - h, t + h) } else { ((t - h).max(lo), (t + h).min(hi)) };
+                let (a, b) =
+                    if s.closed { (t - h, t + h) } else { ((t - h).max(lo), (t + h).min(hi)) };
                 (s.d1(b).1 - s.d1(a).1) / (b - a)
             }
         }
@@ -138,7 +139,10 @@ impl Curve {
             Curve::Parabola { f, focal } => {
                 let q = p - f.o;
                 let (x, y) = (q.dot(f.x), q.dot(f.y));
-                self.newton_project(p, if x > 0.0 { (4.0 * focal * x).sqrt().copysign(y) } else { y })
+                self.newton_project(
+                    p,
+                    if x > 0.0 { (4.0 * focal * x).sqrt().copysign(y) } else { y },
+                )
             }
             Curve::Hyperbola { f, b, .. } => {
                 let q = p - f.o;
@@ -155,7 +159,11 @@ impl Curve {
                     }
                 }
                 let t = self.newton_project(p, best.1);
-                if s.closed { poly_wrap(t, lo, s.domain().1) } else { t.clamp(s.domain().0, s.domain().1) }
+                if s.closed {
+                    poly_wrap(t, lo, s.domain().1)
+                } else {
+                    t.clamp(s.domain().0, s.domain().1)
+                }
             }
             Curve::Nurbs(s) => {
                 let (a, b) = s.domain();
@@ -204,15 +212,13 @@ impl Curve {
             Curve::Ellipse { f, a, b } => Curve::Ellipse { f: fr(f), a: a * s, b: b * s },
             Curve::Parabola { f, focal } => Curve::Parabola { f: fr(f), focal: focal * s },
             Curve::Hyperbola { f, a, b } => Curve::Hyperbola { f: fr(f), a: a * s, b: b * s },
-            Curve::Section(c) => {
-                Curve::Section(m.sections.find(c).unwrap_or_else(|| {
-                    let new = c.moved(m);
-                    m.sections.keep(c, new)
-                }))
-            },
-            Curve::Nurbs(c) => {
-                Curve::Nurbs(m.curves.find(c).unwrap_or_else(|| m.curves.keep(c, c.transformed(tr))))
-            },
+            Curve::Section(c) => Curve::Section(m.sections.find(c).unwrap_or_else(|| {
+                let new = c.moved(m);
+                m.sections.keep(c, new)
+            })),
+            Curve::Nurbs(c) => Curve::Nurbs(
+                m.curves.find(c).unwrap_or_else(|| m.curves.keep(c, c.transformed(tr))),
+            ),
         }
     }
 
@@ -331,7 +337,8 @@ impl Curve {
             Curve::Circle { .. } | Curve::Ellipse { .. } => {
                 if deg == 1 {
                     // a cos t + b sin t + c has closed form turning points.
-                    let (p0, p1, p2) = (self.eval(0.0), self.eval(TAU * 0.25), self.eval(TAU * 0.5));
+                    let (p0, p1, p2) =
+                        (self.eval(0.0), self.eval(TAU * 0.25), self.eval(TAU * 0.5));
                     let (g0, g1, g2) = (g(p0), g(p1), g(p2));
                     let c = 0.5 * (g0 + g2);
                     let (a, b) = (0.5 * (g0 - g2), g1 - c);
@@ -524,7 +531,11 @@ mod tests {
     #[test]
     fn a_circle_against_a_torus_finds_all_eight_crossings() {
         let torus = Surface::Torus { f: Frame::WORLD, major: 5.0, minor: 1.0 };
-        let c = Curve::Circle { f: Frame::from_zx(vec3(0.0, 0.0, 0.4), vec3(0.05, 0.02, 1.0), Vec3::X).at(vec3(3.2, 0.0, 0.0)), r: 4.5 };
+        let c = Curve::Circle {
+            f: Frame::from_zx(vec3(0.0, 0.0, 0.4), vec3(0.05, 0.02, 1.0), Vec3::X)
+                .at(vec3(3.2, 0.0, 0.0)),
+            r: 4.5,
+        };
         let (t0, t1) = (0.3, 0.3 + TAU);
         let turn = c.turning_params(|p| torus.implicit(p), 4, t0, t1, 1e-13);
         let g = |t: f64| torus.dist(c.eval(t));

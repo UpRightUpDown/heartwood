@@ -5,10 +5,10 @@
 
 use heartwood::audit::Rng;
 use heartwood::boolean::{Op, boolean, union_all};
+use heartwood::geom::Surface;
 use heartwood::mass::mass;
 use heartwood::math::{Frame, Transform, Vec3, vec::vec3};
 use heartwood::primitives::*;
-use heartwood::geom::Surface;
 use heartwood::topo::{Body, EdgeId, Face, Fin, Loop, VertId};
 use std::sync::Arc;
 
@@ -67,7 +67,11 @@ pub fn honest(b: &Body) -> Body {
     for (_, f) in b.faces() {
         let edge = |e: EdgeId| edges.iter().find(|x| x.0 == e).unwrap().1;
         let fins = |l: &Loop| l.iter().map(|x| Fin { edge: edge(x.edge), fwd: x.fwd }).collect();
-        out.add_face(Face::new(f.surface.clone(), f.sense, f.loops.iter().map(fins).collect::<Vec<Vec<Fin>>>()));
+        out.add_face(Face::new(
+            f.surface.clone(),
+            f.sense,
+            f.loops.iter().map(fins).collect::<Vec<Vec<Fin>>>(),
+        ));
     }
     out
 }
