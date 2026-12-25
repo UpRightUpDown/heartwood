@@ -657,3 +657,41 @@ fn nearly_equal_rings_need_few_nodes() {
         }
     }
 }
+
+/// The wall of a cone and a rod along it, turned by a hair and not quite touching it,
+/// come within the tolerance of each other twice. The curve between was cut close to
+/// the contact, at a point of the other branch, and jumped there. All its points were on
+/// both surfaces, so that nothing but the volumes told, which were up to 0.01 off.
+#[test]
+fn a_rod_along_the_wall_of_a_cone() {
+    let a = cone(&Frame::WORLD, 2.0, 5.0, 4.0);
+    let (wall, out) = (vec3(0.6, 0.0, 0.8), vec3(0.8, 0.0, -0.6));
+    for r in [1.0, 2.0, 3.0] {
+        for lift in [1e-8, -1e-8] {
+            for turn in [3e-3, 2e-3, 1e-3] {
+                let z = (wall + Vec3::Y * turn).unit();
+                let touch = vec3(2.0, 0.0, 0.0) + wall * 2.0;
+                let b = cylinder(&along(touch - out * (r - lift) - z * 1.5, z), r, 3.0);
+                all(&a, &b);
+            }
+        }
+    }
+}
+
+/// Newton's method halved its steps where the distance to one of two surfaces grew. Where
+/// they are nearly the same that is so on the way to the curve, and it stopped halfway.
+#[test]
+fn rods_that_are_nearly_the_same() {
+    let mut r = Rng::new(5);
+    let rod = |f: Frame| Surface::Cylinder { f, r: 0.5 };
+    for tilt in [1e-5, 3e-6, 1e-6] {
+        for shift in [0.0, 1e-6, 3e-6] {
+            for turned in 0..4 {
+                let t = if turned > 0 { Turn::new(&mut r) } else { Turn(Transform::rotate(Vec3::ZERO, Vec3::Z, 0.0), 0.0) };
+                let b = along(vec3(0.6 * shift, 0.8 * shift, 0.0), vec3(tilt, 0.0, 1.0).unit());
+                let (n, off, _) = curves(&rod(t.put(Frame::WORLD)), &rod(t.put(b)), &cube(Vec3::ZERO, 8.0));
+                assert!(n >= 2 && off < 1e-12, "tilt {tilt:e}, shift {shift:e}: {n} curves, {off:e} off");
+            }
+        }
+    }
+}

@@ -9,7 +9,7 @@
 use super::proof::follows;
 use crate::geom::Surface;
 use crate::geom::curve::trig_turning_params;
-use crate::geom::section::{rounding, touch_zone};
+use crate::geom::section::{noise, touch_zone};
 use crate::math::poly::{Params, Zero, find_root, zeros};
 use crate::math::{Aabb, Point, Vec3, acos, sin_cos, sq, wrap_angle};
 use smallvec::{SmallVec, smallvec};
@@ -549,9 +549,8 @@ pub fn sample(
     // Closer together than this, two points only show how far rounding moves them.
     let most = (1e-2 * region.diagonal()).max(1e-7);
     let same = |x: &Place, y: &Place| {
-        let least = |x: &Place| 64.0 * rounding(x.p) / x.sine.max(1e-9);
         let d = x.p.dist(y.p);
-        d <= most && (d <= 1e-7 || d <= least(x).max(least(y)))
+        d <= most && (d <= 1e-7 || d <= noise(x.p, x.sine).max(noise(y.p, y.sine)))
     };
     let mut next: Vec<Stop> = Vec::with_capacity(64);
     for _ in 0..40 {

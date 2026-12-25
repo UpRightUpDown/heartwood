@@ -11,6 +11,7 @@ pub mod surfaces;
 use crate::geom::{Curve, Surface};
 use crate::math::poly::{Params, Zeros, zeros};
 
+pub(crate) use branches::Place;
 pub(crate) use proof::follows;
 pub use surfaces::{SectionPiece, SurfacePair, intersect_surfaces};
 

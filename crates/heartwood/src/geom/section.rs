@@ -10,8 +10,8 @@ use super::{Mover, Surface};
 use crate::math::poly::{find_root, find_root_to};
 use super::free::between;
 use crate::intersect::free::FreeLine;
-use crate::intersect::follows;
-use crate::math::{Aabb, Point, Transform, Vec2, Vec3, sin_cos, vec::vec2};
+use crate::intersect::{Place, follows};
+use crate::math::{Aabb, Point, Transform, Vec2, Vec3, sin_cos, sq, vec::vec2};
 use smallvec::SmallVec;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -56,7 +56,85 @@ impl SectionCurve {
         fixed: &[Option<Vec3>],
         touch: [bool; 2],
     ) -> SectionCurve {
-        SectionCurve::build(a, b, points, closed, fixed, touch, |_| None)
+        let mut c = SectionCurve::build(a, b, points, closed, fixed, touch, |_| None);
+        c.settle();
+        c
+    }
+
+    /// Leaves out nodes that rounding put in the wrong order. Along two surfaces that
+    /// stand at a small angle it moves them by its size over the sine.
+    fn put_in_order(&mut self) {
+        let (mut i, before) = (0, self.nodes.len());
+        while i + 1 < self.nodes.len() && self.nodes.len() > 4 {
+            if !self.turns_back(i) || self.nodes[i].p.dist(self.nodes[i + 1].p) > self.unsure(i) {
+                i += 1;
+                continue;
+            }
+            // The ends stay.
+            let k = if i + 2 == self.nodes.len() { i } else { i + 1 };
+            self.nodes.remove(k);
+            if !self.own.is_empty() {
+                self.own.remove(k);
+                self.own[k - 1] = true;
+            }
+            i = k - 1;
+        }
+        if self.nodes.len() < before {
+            for i in 1..self.nodes.len() {
+                self.nodes[i].t = self.nodes[i - 1].t + self.nodes[i].p.dist(self.nodes[i - 1].p);
+            }
+        }
+    }
+
+    /// Makes sure that Newton's method stays on one branch between the nodes. A piece
+    /// for which this is not proved is halved a few times. Two proofs in a row are one
+    /// for both pieces, so a node on another branch does no harm. Where none is found
+    /// the cubic is the curve: next to a contact, or closer together than rounding can
+    /// tell, the curve could jump to another branch and back.
+    fn settle(&mut self) {
+        if self.own.is_empty() {
+            self.put_in_order();
+        }
+        let (a, b) = (self.a.clone(), self.b.clone());
+        let place = |n: &Node| {
+            let ((da, na), (db, nb)) = (a.near(n.p), b.near(n.p));
+            let bend = a.max_curvature(n.p) + b.max_curvature(n.p);
+            // The proof is for ends on the curve, and has room for a little less.
+            let sine = na.cross(nb).norm();
+            let off = da.abs().max(db.abs());
+            let fixed = off > 100.0 * rounding(n.p) && off * bend > 0.05 * sq(sine);
+            Place { p: n.p, d: n.d, sine, bend, fixed }
+        };
+        let mut last = place(&self.nodes[0]);
+        // The end of the piece that is being halved, and how far that goes.
+        let (mut until, mut least) = (0.0, 0.0);
+        let (mut i, mut halved) = (0, false);
+        while i + 1 < self.nodes.len() {
+            let next = place(&self.nodes[i + 1]);
+            let (s, t) = (self.nodes[i].t, self.nodes[i + 1].t);
+            if s >= until {
+                (until, least) = (t, ((t - s) / 100.0).max(1e-6));
+            }
+            let own = self.own.get(i).is_some_and(|own| *own);
+            let fixed = last.fixed || next.fixed;
+            if !own && (fixed || self.turns_back(i) || last.hides(&next, (&a, &b))) {
+                if !fixed && t - s > least.max(noise(last.p, last.sine)).max(noise(next.p, next.sine)) {
+                    self.add_node(0.5 * (s + t));
+                    if !self.own.is_empty() {
+                        self.own.insert(i, false);
+                    }
+                    halved = true;
+                    continue;
+                }
+                self.own.resize(self.nodes.len() - 1, false);
+                self.own[i] = true;
+            }
+            last = next;
+            i += 1;
+        }
+        if halved {
+            self.put_in_order();
+        }
     }
 
     /// The same for a branch that was traced on free-form surfaces.
@@ -185,36 +263,47 @@ impl SectionCurve {
         if !touch {
             return self.end_within(last, false, first);
         }
-        let mut reach = self.clear(last, first, gap, na.cross(nb).norm());
-        // One cubic does not go far on a curve that bends.
+        let clear = self.clear(last, first, gap, na.cross(nb).norm());
+        // One cubic does not go far on a curve that bends, so shorter ones come
+        // next. Longer ones help where the branch is not yet clear of others.
+        let shorter = std::iter::successors(Some(clear), |r| (*r > first).then(|| (r / 1.5).max(first)));
+        let most = 0.25 * self.domain().1;
+        let longer = std::iter::successors(Some(1.5 * clear), |r| Some(1.5 * r)).take_while(|r| *r < most);
         let nodes = self.nodes.clone();
-        loop {
+        let mut best = (f64::INFINITY, Vec::new());
+        for reach in shorter.chain(longer) {
+            self.nodes.clone_from(&nodes);
             self.leave_zone(last, reach);
+            let piece = |c: &Self| if last { c.nodes.len() - 2 } else { 0 };
             let end = |c: &Self| if last { c.nodes.len() - 1 } else { 0 };
             let way = self.nodes[end(self)].d;
-            let done = self.end_within(last, true, reach);
-            if self.fits(last, 2.0 * gap + 1e-8) {
-                return done;
-            }
+            self.end_within(last, true, reach);
             if reach <= first {
                 // So close to another contact the way that was measured can be that of
                 // another branch. Then the way to the next node is better.
-                let (k, off) = (end(self), self.strays(if last { self.nodes.len() - 2 } else { 0 }));
+                let (k, off) = (end(self), self.strays(piece(self)));
                 let measured = std::mem::replace(&mut self.nodes[k].d, way);
-                if self.strays(if last { k - 1 } else { 0 }) >= off {
+                if self.strays(piece(self)) >= off {
                     self.nodes[k].d = measured;
                 }
-                return done;
             }
-            self.nodes = nodes.clone();
-            reach = (reach / 1.5).max(first);
+            if self.fits(last, 2.0 * gap + 1e-8) {
+                return true;
+            }
+            let off = self.strays(piece(self));
+            if off < best.0 {
+                best = (off, self.nodes.clone());
+            }
         }
+        self.nodes = best.1;
+        true
     }
 
-    /// How far the cubic between two nodes goes off the surfaces.
+    /// How far the cubic between two nodes goes off the surfaces. Beside an apex it can
+    /// do so close to an end.
     fn strays(&self, i: usize) -> f64 {
         let (a, b) = (self.nodes[i].t, self.nodes[i + 1].t);
-        [0.3, 0.5, 0.7].iter().fold(0.0, |m, k| self.gap(self.guess(a + k * (b - a)).0).max(m))
+        [0.03, 0.1, 0.3, 0.5, 0.7, 0.9, 0.97].iter().fold(0.0, |m, k| self.gap(self.guess(a + k * (b - a)).0).max(m))
     }
 
     /// How far off the surfaces the curve is at its nodes, and where a cubic stands
@@ -223,7 +312,27 @@ impl SectionCurve {
     pub(crate) fn astray(&self) -> f64 {
         let off = self.nodes.iter().fold(0.0, |m, n| self.gap(n.p).max(m));
         let own = (0..self.own.len()).filter(|&i| self.own[i]);
-        own.fold(off, |m, i| self.strays(i).max(m))
+        let astray = |i: usize| {
+            // A cubic that turns back goes up to 4/27 of its length out of its way.
+            let way = 0.15 * (self.nodes[i + 1].t - self.nodes[i].t);
+            let lost = self.turns_back(i) && way > self.unsure(i);
+            self.strays(i).max(if lost { way } else { 0.0 })
+        };
+        own.fold(off, |m, i| astray(i).max(m))
+    }
+
+    /// How far rounding can move either end of a piece along the curve.
+    fn unsure(&self, i: usize) -> f64 {
+        let end = |n: &Node| noise(n.p, self.a.normal(n.p).cross(self.b.normal(n.p)).norm());
+        end(&self.nodes[i]).max(end(&self.nodes[i + 1]))
+    }
+
+    /// Whether the curve leaves a node or gets to the next one the wrong way. Then
+    /// they are closer together than they are known, or on both sides of a hairpin.
+    fn turns_back(&self, i: usize) -> bool {
+        let (x, y) = (&self.nodes[i], &self.nodes[i + 1]);
+        let e = y.p - x.p;
+        x.d.dot(e).min(y.d.dot(e)) <= 0.0
     }
 
     /// Whether the cubic at an end stays that close to both surfaces, and the next
@@ -689,6 +798,12 @@ pub(crate) fn rounding(p: Point) -> f64 {
     4e-16 * (25.0 + p.abs().max_elem())
 }
 
+/// How far apart points of a curve have to be for their order to be certain, where the
+/// surfaces stand at an angle with this sine. Rounding moves them by its size over that.
+pub(crate) fn noise(p: Point, sine: f64) -> f64 {
+    64.0 * rounding(p) / sine.max(1e-9)
+}
+
 /// How far around a point where two surfaces touch within `tol` a curve that
 /// they have in common is to be told from the curvatures there. Closer than this
 /// they are so near to each other that rounding, or what is left of the gap,
@@ -753,12 +868,16 @@ pub fn slide(
         if err < noise {
             break;
         }
-        // A full step can be too long where the surfaces almost touch.
+        // A full step can be too long where the surfaces almost touch. Where the
+        // distances do not say clearly that it helped, what tells is whether the same
+        // equations ask for a shorter step from there. The distances can grow in a
+        // good step along two surfaces that are nearly the same.
         let way = step(p, da, na, db, nb);
         let better = [1.0, 0.5, 0.25, 0.125, 0.0625].into_iter().find_map(|k| {
             let q = p - way * k;
-            let ((da, na), (db, nb)) = (a.near(q), b.near(q));
-            (da.abs().max(db.abs()) < err).then_some((q, da, na, db, nb))
+            let ((dx, nx), (dy, ny)) = (a.near(q), b.near(q));
+            let good = dx.abs().max(dy.abs()) < 0.25 * err || step(q, dx, na, dy, nb).norm2() < way.norm2();
+            good.then_some((q, dx, nx, dy, ny))
         });
         let Some(next) = better else { break };
         (p, da, na, db, nb) = next;
