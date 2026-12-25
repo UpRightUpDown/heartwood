@@ -298,6 +298,7 @@ pub extern "C" fn hw_split(
         let ready = below.clear();
         above.clear()?;
         ready?;
+        below.apart(above)?;
         let body = body.get("the body")?;
         let (o, n) = axis(plane, "the plane")?;
         let parts = relate::split(&body, o, n)?;

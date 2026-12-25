@@ -8,14 +8,14 @@ import heartwood as hw
 RING, TUBE, NECK, UP = 21, 6, 5.5, 34
 
 
-def part():
+def part() -> hw.Body:
     ring = hw.torus(RING, TUBE, at=hw.Frame.XZ.at((0, 0, UP)))
     neck = hw.cylinder(NECK, UP - RING, at=(0, 0, 0))
     collar = hw.cone(15, 11, 5)
     return ring.union(neck, collar, hw.cylinder(6, 20.5, at=(0, 0, -20.5)))
 
 
-def above(y):
+def above(y: float) -> float:
     """The section of the neck at y between the collar and the ring."""
     half, out = exact.root(NECK**2 - y * y), RING + sqrt(TUBE**2 - y * y)
     return 2 * half * (UP - 5) - exact.strip(out, 2 * half) if half else 0.0

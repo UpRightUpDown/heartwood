@@ -205,7 +205,6 @@ fn versions_that_threads_add_at_once_are_all_there() {
 }
 
 #[test]
-#[ignore = "hw_split makes two objects when both go to one place, and the first can never be freed"]
 fn two_results_in_one_place_are_refused() {
     let _one = alone();
     let b = block(1.0, 1.0, 1.0);
@@ -216,8 +215,11 @@ fn two_results_in_one_place_are_refused() {
     // SAFETY: a place that lives until the call is over.
     let place = unsafe { OutHandle::new(&mut out) };
     // SAFETY: the plane lives as long.
-    hw_split(b, unsafe { In::new(&plane) }, place, place);
-    free(out);
+    assert_eq!(hw_split(b, unsafe { In::new(&plane) }, place, place), HW_ERROR_ARGUMENT);
+    assert!(last_error().contains("the same place"), "{}", last_error());
+    assert_eq!(out.number(), 0);
+    free(b);
+    let before = before - 1;
     assert_eq!(hw_live_objects(), before);
 }
 

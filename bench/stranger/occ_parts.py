@@ -5,7 +5,7 @@ file of that part, everything else is written again.
 """
 
 import sys
-from math import pi, sin, sqrt
+from math import cos, pi, sin, sqrt
 from pathlib import Path
 
 import cadquery as cq
@@ -86,6 +86,11 @@ def prism(points, height, z=0):
     return Workplane("XY", (0, 0, z)).polyline(points).close().extrude(height).val()
 
 
+def hexagon(flats):
+    """The corners of a hexagon with this width across flats."""
+    return [(flats / sqrt(3) * cos(i * pi / 3), flats / sqrt(3) * sin(i * pi / 3)) for i in range(6)]
+
+
 def cone(a, b, h, at=(0, 0, 0)):
     return Solid.makeCone(a, b, h, Vector(*at), Vector(*Z))
 
@@ -135,13 +140,13 @@ def pipe_lateral():
 
 
 def hexagon_bolt():
-    head = prism(bolt_data.CORNERS, 6.9, 60.6)
+    head = prism(hexagon(18), 6.9, 60.6)
     head = head.intersect(cone(8.5 + 6.9 * 3**0.5, 8.5, 6.9, (0, 0, 60.6)))
     return solids(fuse(head, turn(bolt_data.SHANK)))
 
 
 def hexagon_bolt_threaded():
-    head = prism(screw_data.CORNERS, 6.4, 40)
+    head = prism(hexagon(16), 6.4, 40)
     head = head.intersect(cone(7.6 + 6.4 * 3**0.5, 7.6, 6.4, (0, 0, 40)))
     return solids(fuse(head, turn(screw_data.SHANK)))
 
@@ -153,11 +158,11 @@ def _nut(corners, hole, height, circle):
 
 
 def hexagon_nut():
-    return solids(_nut(nut_data.CORNERS, nut_data.HOLE, 10.8, 8.5))
+    return solids(_nut(hexagon(18), nut_data.HOLE, 10.8, 8.5))
 
 
 def hexagon_nut_threaded():
-    return solids(_nut(threaded_nut_data.CORNERS, threaded_nut_data.HOLE, 8.4, 7.6))
+    return solids(_nut(hexagon(16), threaded_nut_data.HOLE, 8.4, 7.6))
 
 
 def washer():
@@ -444,7 +449,7 @@ def honeycomb_plate():
 
 
 def hose_barb():
-    head = prism(barb_data.CORNERS, 7, 13)
+    head = prism(hexagon(17), 7, 13)
     return solids(cut(fuse(head, turn(barb_data.BARB), turn(barb_data.STUB)), cyl(3.5, 7, (0, 0, 13))))
 
 

@@ -86,9 +86,10 @@ class Header(unittest.TestCase):
                 base, names = split(line)
                 for field in names:
                     field, *sizes = re.findall(r"\w+", field)
-                    # Pointers in structures lead to memory of the library.
-                    is_text = "char" in base
-                    type_ = ctypes.c_void_p if "*" in base and not is_text else kind(base)
+                    # Pointers in structures lead to memory of the library, except in those
+                    # that a caller fills.
+                    given = "char" in base or name.endswith("Filter")
+                    type_ = ctypes.c_void_p if "*" in base and not given else kind(base)
                     for size in reversed(sizes):
                         type_ = type_ * int(size)
                     fields.append((field, type_))
@@ -103,7 +104,7 @@ class Header(unittest.TestCase):
         self.assertEqual([int(constants[k]) for k in errors], list(range(1, len(errors) + 1)))
         self.assertEqual(len(errors), len(_library.ERRORS))
 
-    def test_the_package_is_valid_in_python_3_10(self):
+    def test_the_package_is_valid_in_python_3_9(self):
         for file in (ROOT / "python").rglob("*.py"):
             with self.subTest(file.name):
-                ast.parse(file.read_text("utf8"), feature_version=(3, 10))
+                ast.parse(file.read_text("utf8"), feature_version=(3, 9))

@@ -1,7 +1,7 @@
 //! Structures and constants, the same as in the header. A test compares them.
 #![allow(missing_docs)]
 
-use crate::args::{List, Text};
+use crate::args::{In, List, Text};
 use heartwood::math::{Aabb, Frame, Vec3};
 
 pub type HwStatus = i32;
@@ -45,6 +45,9 @@ constants! { i32:
     HW_DRAW_RECTANGLE = 9,
     HW_DRAW_ROUNDED_RECTANGLE = 10,
     HW_DRAW_SLOT = 11,
+    HW_DRAW_ARC_RADIUS = 12,
+    HW_DRAW_ROUND = 13,
+    HW_DRAW_REGULAR_POLYGON = 14,
     HW_COUNTERCLOCKWISE = 0,
     HW_CLOCKWISE = 1,
     HW_PATH_LINE_TO = 0,
@@ -91,6 +94,9 @@ constants! { i32:
     HW_CENTIMETRES = 1,
     HW_METRES = 2,
     HW_INCHES = 3,
+    HW_ANY = -1,
+    HW_CONCAVE = 0,
+    HW_CONVEX = 1,
 }
 pub const HW_NONE: u32 = u32::MAX;
 
@@ -158,6 +164,35 @@ structs! {
     }
     HwVertex { id: u32, point: HwVec3, tolerance: f64 }
     HwMeshOptions { chord: f64, angle: f64 }
+    HwHole {
+        diameter: f64,
+        depth: f64,
+        counterbore_diameter: f64,
+        counterbore_depth: f64,
+        countersink_diameter: f64,
+        countersink_angle: f64,
+    }
+    HwFaceFilter {
+        kind: i32,
+        outward: i32,
+        normal: HwVec3,
+        axis: HwVec3,
+        radius: f64,
+        touching: In<HwVec3>,
+        tag: In<u64>,
+    }
+    HwEdgeFilter {
+        kind: i32,
+        bend: i32,
+        parallel: HwVec3,
+        axis: HwVec3,
+        radius: f64,
+        touching: In<HwVec3>,
+        faces: List<u32>,
+        face_count: usize,
+        both: i32,
+    }
+    HwImageOptions { width: u32, height: u32, from: HwVec3, up: HwVec3 }
     HwMeshView {
         positions: *const f64,
         position_count: usize,

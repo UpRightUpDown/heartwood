@@ -5,21 +5,17 @@ from math import tan
 import exact
 import heartwood as hw
 
-AT = [(2.54 * i, 2.54 * j) for i in range(8) for j in range(2)]
 
-
-def part():
+def part() -> hw.Body:
     corners = [(-1.27, -0.77)]
     for i in range(8):
         x = 2.54 * i
         corners += [(x - 0.77, -1.27), (x + 0.77, -1.27), (x + 1.27, -0.77)]
     corners += [(x, 2.54 - y) for x, y in reversed(corners)]
-    base = hw.extrude(hw.Profile().polygon(corners), 2.54)
     tip = hw.extrude(hw.Profile().rectangle((-0.32, -0.32), (0.32, 0.32)), 0.5, draft=0.4)
-    pin = hw.block(0.64, 0.64, 11, at=(-0.32, -0.32, -3)).union(
-        tip.translate(0, 0, 8), tip.mirror((0, 0, 1)).translate(0, 0, -3)
-    )
-    return base.union([pin.translate(x, y, 0) for x, y in AT])
+    pin = hw.block(0.64, 0.64, 11, at=(-0.32, -0.32, -3))
+    pin += [tip.translate(0, 0, 8), tip.mirror((0, 0, 1)).translate(0, 0, -3)]
+    return hw.extrude(hw.Profile().polygon(corners), 2.54) + pin.grid_pattern((8, 2), (2.54, 2.54))
 
 
 WIDE, NARROW = 0.64, 0.64 - 2 * 0.5 * tan(0.4)

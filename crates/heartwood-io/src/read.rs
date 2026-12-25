@@ -22,6 +22,8 @@ pub enum ReadError {
     Step(StepError),
     Parasolid(heartwood_xt::XtError),
     Native(SaveError),
+    /// The file is of another kind, which this says.
+    Foreign(&'static str),
     /// The file has fewer versions than the one that was asked for, counted from 0.
     NoVersion {
         asked: usize,
@@ -36,6 +38,13 @@ impl fmt::Display for ReadError {
             ReadError::Step(e) => e.fmt(f),
             ReadError::Parasolid(e) => e.fmt(f),
             ReadError::Native(e) => e.fmt(f),
+            ReadError::Foreign(kind) => {
+                write!(
+                    f,
+                    "this is {kind}; only STEP files, Parasolid files (.x_t, .x_b) and files of \
+                     Heartwood (.hw) can be read"
+                )
+            }
             ReadError::NoVersion { have: 0, .. } => write!(f, "the file holds no version"),
             ReadError::NoVersion { asked, have } => {
                 write!(f, "there is no version {asked}, only {have}, counted from 0")
@@ -73,6 +82,45 @@ pub fn is_native(data: &[u8]) -> bool {
     data.starts_with(&MAGIC[..5])
 }
 
+/// What a file is that nobody here can read, from its first bytes.
+fn foreign(data: &[u8]) -> Option<&'static str> {
+    let text = |n: usize| String::from_utf8_lossy(&data[..n.min(data.len())]).into_owned();
+    let start = text(400);
+    if start.contains("ISO-10303-21") {
+        return None;
+    }
+    let words = start.trim_start();
+    let triangles = data.get(80..84).map(|n| u32::from_le_bytes(n.try_into().unwrap()) as usize);
+    // The first line of an IGES file ends in its section and number.
+    let iges = data.get(72..80).is_some_and(|x| x[0] == b'S' && x[1..].ends_with(b"1"));
+    let begins = |marks: &[&[u8]]| marks.iter().any(|m| data.starts_with(m));
+    Some(if data.iter().all(|b| b.is_ascii_whitespace()) {
+        "an empty file"
+    } else if triangles.is_some_and(|n| data.len() == n.saturating_mul(50).saturating_add(84))
+        || words.starts_with("solid") && start.contains("facet")
+    {
+        "an STL file, which holds triangles and no solids"
+    } else if begins(&[b"ply"]) {
+        "a PLY file, which holds triangles and no solids"
+    } else if begins(&[b"glTF"]) {
+        "a GLB file, which holds triangles and no solids"
+    } else if text(4000).lines().filter(|l| l.starts_with("v ")).count() > 2 {
+        "an OBJ file, which holds triangles and no solids"
+    } else if iges {
+        "an IGES file"
+    } else if begins(&[b"PK\x03\x04"]) {
+        "a ZIP archive, such as a 3MF, FCStd or stpZ file"
+    } else if begins(&[b"\x1f\x8b"]) {
+        "a file that is compressed with gzip"
+    } else if begins(&[b"\xd0\xcf\x11\xe0"]) {
+        "a document of a CAD program such as SolidWorks or Inventor"
+    } else if begins(&[b"AC10"]) {
+        "a DWG file"
+    } else {
+        return None;
+    })
+}
+
 /// Reads a STEP file, a Parasolid file (`.x_t` or `.x_b`), or the last version in a file
 /// of Heartwood. The first bytes tell which it is.
 ///
@@ -90,7 +138,8 @@ pub fn read(data: &[u8], check: bool) -> Result<Contents, ReadError> {
         let well = x.is_well();
         return Ok(Contents::new(x.assembly, warnings, well));
     }
-    let (assembly, found) = read_assembly(data, &ReadOptions { check }).map_err(ReadError::Step)?;
+    let (assembly, found) = read_assembly(data, &ReadOptions { check })
+        .map_err(|e| foreign(data).map_or(ReadError::Step(e), ReadError::Foreign))?;
     let well = found.iter().all(|w| w.kind == ErrorKind::Accuracy);
     Ok(Contents::new(assembly, found.iter().map(|w| w.to_string()).collect(), well))
 }
@@ -291,4 +340,46 @@ fn lock(file: &File) -> io::Result<()> {
         }
     }
     Err(io::Error::other("another program is writing to this file"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{Format, write_meshes};
+    use heartwood::math::{Frame, vec::vec3};
+    use heartwood::mesh::mesh;
+    use heartwood::primitives::block;
+
+    #[test]
+    fn files_of_another_kind_are_named() {
+        let cube = mesh(&block(&Frame::WORLD, vec3(1.0, 1.0, 1.0)), &Default::default());
+        let said = |data: &[u8]| read(data, true).unwrap_err().to_string();
+        for (format, name) in [
+            (Format::Stl, "an STL file"),
+            (Format::StlText, "an STL file"),
+            (Format::Obj, "an OBJ file"),
+            (Format::Ply, "a PLY file"),
+            (Format::Glb, "a GLB file"),
+        ] {
+            let mut data = Vec::new();
+            write_meshes(format, std::slice::from_ref(&cube), &mut data).unwrap();
+            let text = said(&data);
+            assert!(text.starts_with(&format!("this is {name}, which holds triangles")), "{text}");
+            assert!(text.contains("only STEP files, Parasolid files"), "{text}");
+        }
+        let iges = format!("{:72}S      1\n", "");
+        for (data, name) in [
+            (&b""[..], "an empty file"),
+            (b" \r\n", "an empty file"),
+            (iges.as_bytes(), "an IGES file"),
+            (b"PK\x03\x04rest", "a ZIP archive"),
+            (b"\x1f\x8b\x08", "gzip"),
+        ] {
+            assert!(said(data).contains(name), "{}", said(data));
+        }
+        // What nobody knows, and a STEP file with a mistake, keep the words of the reader.
+        for data in [&b"hello"[..], b"ISO-10303-21;\nDATA;#1=BLOCK("] {
+            assert!(said(data).starts_with("line "), "{}", said(data));
+        }
+    }
 }
