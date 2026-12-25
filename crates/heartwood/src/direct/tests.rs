@@ -2,7 +2,7 @@
 
 use super::*;
 use crate::audit::audit_body;
-use crate::boolean::{subtract, subtract_all, union};
+use crate::boolean::{intersect, subtract, subtract_all, union};
 use crate::geom::Curve;
 use crate::math::vec::{vec2, vec3};
 use crate::primitives::*;
@@ -1034,4 +1034,65 @@ fn a_bore_does_not_close_when_its_rims_join() {
             }
         }
     });
+}
+
+/// A flat wall between two round ones. While all walls of the block move in, it
+/// gets shorter, is gone for a while, and would be there again at the end. A
+/// face that is gone does not come back, so the way in one go and the way in
+/// steps lead to one body.
+#[test]
+fn a_wall_that_is_gone_does_not_come_back() {
+    // The round walls: radius, and the height of the axis over the flat one.
+    let ((r, y), (q, z), far) = ((66.528, 53.305), (89.035, 74.247), 57.878);
+    let root = |x: f64| x.sqrt();
+    // What the round walls take away from the flat one after a move by `d`.
+    let taken =
+        |d: f64| root(r * r - y * y - 2.0 * d * (r - y)) + root(q * q - z * z + 2.0 * d * (q + z));
+    let long = taken(far) + 0.02;
+    assert!(taken(54.87) > long && taken(50.0) < long);
+    let left = -root(r * r - y * y);
+    let right = long - taken(0.0) + root(q * q - z * z);
+    let wall = |x: [f64; 2], y: f64| boxed([x[0], y, 0.0], [x[1] - x[0], 300.0 - y, 10.0]);
+    let solid = union(&wall([-300.0, left], y - r), &wall([left - 100.0, right], 0.0)).unwrap();
+    let solid = union(&solid, &rod(left, y, 0.0, r, 10.0)).unwrap();
+    let b = subtract(&solid, &rod(right, z, -1.0, q, 12.0)).unwrap();
+    everywhere(&b, |b, k, t| {
+        let up = t.dir(Vec3::Z);
+        let inwards = |b: &Body, d: f64| {
+            let side = |f: &Face| f.surface.is_plane() == (f.surface.frame().z.dot(up).abs() < 0.5);
+            let list: Vec<_> = b.faces().filter(|f| side(f.1)).map(|f| (f.0, -d * k)).collect();
+            offset_faces(b, &list).unwrap()
+        };
+        assert_eq!(inwards(b, 50.0).face_count(), 9);
+        let once = inwards(b, far);
+        for stop in [20.0, 50.0, 52.0, 54.87, 57.85] {
+            let twice = inwards(&inwards(b, stop), far - stop);
+            expect(&once, counts(&twice), crate::mass::volume(&twice));
+        }
+        assert_eq!(once.face_count(), 8);
+    });
+}
+
+/// A disc between two flat sides, cut off by a round wall. It grows until its
+/// rim just comes through the far side of that wall, on a short piece.
+#[test]
+fn a_rim_does_not_come_through_a_wall_by_a_hair() {
+    // Half the width of the round wall at both rims, and the axis of the disc.
+    let (half, y) = (8.0, 1.0);
+    for i in 0..12 {
+        let x = -1.0 - 0.25 * i as f64;
+        let part = |r: f64| {
+            let pipe = Frame::from_z(vec3(x, 0.0, 2.0), Vec3::X);
+            let round = cylinder(&pipe, (half * half + 4.0f64).sqrt(), 30.0);
+            intersect(&rod(0.0, y, 0.0, r, 4.0), &round).unwrap()
+        };
+        let b = part(half + y - 0.5);
+        let side = face_at(&b, vec3(half + y - 0.5, y, 2.0));
+        let c = offset_faces(&b, &[(side, 0.499)]).unwrap();
+        expect(&c, counts(&b), crate::mass::volume(&part(half + y - 0.001)));
+        for d in [0.501, 0.503, 0.506] {
+            let c = offset_faces(&b, &[(side, d)]).map(|_| ());
+            assert!(matches!(c, Err(DirectError::Collision(..))), "{x} {d}: {c:?}");
+        }
+    }
 }

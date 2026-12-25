@@ -12,7 +12,7 @@ use crate::math::{Point, Vec3};
 use crate::topo::{Body, EdgeGeom, EdgeId, Face, FaceId, Fin, VertId};
 use smallvec::SmallVec;
 use std::borrow::Cow;
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::hash::{BuildHasherDefault, Hasher};
 use std::sync::Arc;
@@ -142,8 +142,13 @@ pub(super) struct Knot {
     pub id: VertId,
     pub live: bool,
     pub moved: bool,
-    /// Where the search for its place starts.
+    /// Where it was at `born`, and where the search for its place starts.
     pub from: Point,
+    pub born: f64,
+    /// Places it was followed to after `born`, in order.
+    pub trail: RefCell<Vec<(f64, Point)>>,
+    /// The first place that is known where it is gone.
+    pub lost: Cell<f64>,
     /// A half edge that leaves it.
     pub leave: u32,
     /// Sign of the triple product of the three outward normals, going round
@@ -260,7 +265,7 @@ impl<'a> Web<'a> {
             let knot = &mut self.verts[v as usize];
             let v = if knot.moved {
                 let from = knot.from;
-                self.add_vert(from, first)
+                self.add_vert(from, first, 0.0)
             } else {
                 knot.moved = true;
                 knot.p = None;
@@ -349,6 +354,9 @@ impl<'a> Web<'a> {
             live: true,
             moved: false,
             from,
+            born: 0.0,
+            trail: RefCell::default(),
+            lost: Cell::new(f64::INFINITY),
             leave: NONE,
             turn: UNSEEN,
             p: Some(from),
@@ -436,6 +444,14 @@ impl<'a> Web<'a> {
     pub fn star(&self, v: u32) -> Star {
         self.star_from(self.verts[v as usize].leave)
     }
+    /// Around a corner of three edges, the other two that leave it. They come
+    /// after `h` in counter-clockwise order, and the face between them is the
+    /// one that ends the edge of `h`.
+    pub fn others(&self, v: u32, h: u32) -> Option<[u32; 2]> {
+        let star = self.star(v);
+        let i = star.iter().position(|&x| x == h).filter(|_| star.len() == 3)?;
+        Some([star[(i + 1) % 3], star[(i + 2) % 3]])
+    }
     pub fn star_from(&self, first: u32) -> Star {
         let mut out = Star::new();
         if first == NONE {
@@ -470,12 +486,23 @@ impl<'a> Web<'a> {
         if self.faces[f as usize].sense { n } else { -n }
     }
 
-    pub fn add_vert(&mut self, from: Point, leave: u32) -> u32 {
+    /// Forgets how far a corner was followed.
+    pub fn follow_again(&mut self, v: u32) {
+        if v != NONE {
+            self.verts[v as usize].trail.get_mut().clear();
+            self.verts[v as usize].lost.set(f64::INFINITY);
+        }
+    }
+
+    pub fn add_vert(&mut self, from: Point, leave: u32, born: f64) -> u32 {
         self.verts.push(Knot {
             id: VertId::NONE,
             live: true,
             moved: true,
             from,
+            born,
+            trail: RefCell::default(),
+            lost: Cell::new(f64::INFINITY),
             leave,
             turn: UNSEEN,
             p: None,

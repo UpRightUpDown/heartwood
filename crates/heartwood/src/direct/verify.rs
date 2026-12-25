@@ -212,6 +212,15 @@ fn loop_box(b: &Body, l: &Loop) -> Aabb {
 
 /// Checks the touched faces of `b`. `old` is the body before the edit. Pairs
 /// for which `known` is true are fine for another reason.
+///
+/// Only the end of the edit is looked at. When all faces move to their inner
+/// side, that says enough about the way as well: a point that a face passes goes
+/// from inside to outside, so how often the surface winds around it can only
+/// fall. A surface that crossed itself on the way would leave points it winds
+/// around less than no times, and it could not bound a solid at the end. The
+/// same holds when all faces move outwards. An edit that moves some faces out
+/// and some in can pass through states that are no solids. There the result is
+/// right for the faces where they are now, whatever they went through.
 pub(super) fn verify(
     old: Option<&Body>,
     b: &Body,
@@ -502,6 +511,9 @@ pub(super) fn band(
 
 /// Whether the edges of a face that moved meet other edges of it away from
 /// common corners.
+///
+/// This goes when the check of whole bodies in `topo` has the same test. It is
+/// being added there on another branch, and can be used here once both are merged.
 fn crosses_itself(b: &Body, f: &Face, t: &Touched) -> bool {
     let mut list: SmallVec<[(&EdgeGeom, EdgeId, bool); 8]> = SmallVec::new();
     for (i, l) in f.loops.iter().enumerate() {

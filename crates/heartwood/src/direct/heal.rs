@@ -76,6 +76,7 @@ impl Web<'_> {
         link.fail = None;
         link.known = Default::default();
         w.stale.push(e);
+        link.v.into_iter().for_each(|v| self.follow_again(v));
         for h in [2 * e, 2 * e + 1] {
             let f = self.left(h);
             w.faces.push(f);
@@ -315,8 +316,9 @@ impl Web<'_> {
         within(&a, &b) && within(&b, &a)
     }
 
-    /// Gives every group of loose half edges a corner of its own.
-    fn regroup(&mut self, w: &mut Wound) -> Vec<u32> {
+    /// Gives every group of loose half edges a corner of its own. Their places are
+    /// those at `lo`.
+    fn regroup(&mut self, w: &mut Wound, lo: f64) -> Vec<u32> {
         let mut loose = std::mem::take(&mut w.loose);
         loose.retain(|x| self.is_live(x.0));
         loose.sort_by_key(|x| x.0);
@@ -330,7 +332,7 @@ impl Web<'_> {
             let star = self.star_from(h);
             let at: SmallVec<[Point; 8]> = star.iter().filter_map(|&k| place(k)).collect();
             let p = at.iter().fold(Vec3::ZERO, |a, &p| a + p) / at.len() as f64;
-            let v = self.add_vert(p, h);
+            let v = self.add_vert(p, h, lo);
             for &k in &star {
                 done[k as usize] = true;
                 self.set_end(k ^ 1, v);
@@ -349,7 +351,7 @@ impl Web<'_> {
             if w.loose.is_empty() {
                 return Ok(());
             }
-            let verts = self.regroup(w);
+            let verts = self.regroup(w, lo);
             self.part_sheets(w, lo, s)?;
             for v in verts {
                 if self.verts[v as usize].live {
@@ -574,6 +576,8 @@ impl Web<'_> {
         }
         if let Some(p) = self.vertex_at(v, s) {
             self.verts[v as usize].from = p;
+            self.verts[v as usize].born = s;
+            self.follow_again(v);
             self.verts[v as usize].turn = self.turn_near(v, p, s);
             return Ok(());
         }
@@ -792,6 +796,11 @@ impl Web<'_> {
     /// or concave like the one that vanished, and lies between the other two
     /// faces. When those are the ends of two steps that slide past each other,
     /// they do not meet, and the old edge comes back turned over.
+    ///
+    /// That there are two answers at most, and that going all outwards or all
+    /// inwards settles which, is shown by Aurenhammer and Walzl, "Straight
+    /// skeletons and mitered offsets of nonconvex polytopes" (2016). When some
+    /// faces go out and others in, both answers are valid and this is a choice.
     fn next_edge(&self, w: &Wound, faces: &[u32], normal: impl Fn(usize) -> Vec3) -> Next {
         let [a, b, c, d] = *faces else { return Next::Unclear };
         let grows = |f: u32, by: f64| match self.faces[f as usize].change {
@@ -846,7 +855,7 @@ impl Web<'_> {
         for (t, p) in &split.tris {
             let [i, k, j] = *t;
             let g = [side(j, i), side(i, k), side(k, j)];
-            let v = self.add_vert(*p, g[0]);
+            let v = self.add_vert(*p, g[0], s);
             self.wire(&g);
             for h in g {
                 self.set_end(h ^ 1, v);
@@ -875,7 +884,8 @@ enum Next {
 }
 
 /// Whether convex and concave edges take turns around a corner of four faces.
-/// Only then both ways to divide the corner go with the faces around it.
+/// Only then both ways to divide the corner go with the faces around it, which
+/// is the smallest unclear case in the paper named at `next_edge`.
 pub(super) fn is_saddle([a, b, c, d]: [i8; 4]) -> bool {
     a == c && b == d && a == -b && a.abs() == 1
 }

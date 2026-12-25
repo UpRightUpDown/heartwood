@@ -17,6 +17,13 @@
 //! cut away, does not come back. A pocket whose floor is pushed out past the top
 //! becomes a boss.
 //!
+//! Offsets and shells keep their edges sharp: every face moves by the distance,
+//! and its neighbours meet it again. That is not the set of all points at a
+//! distance, which has a round along every inner edge when it goes inwards. Both
+//! agree along outer edges. Behind an inner edge the sharp offset lies deeper, so
+//! a wall is never thinner than asked but can be thicker there, and a body falls
+//! apart earlier.
+//!
 //! The cost depends on the size of the edit and not on the size of the body.
 //! Faces, edges and vertices that did not change keep their handles.
 
@@ -24,6 +31,7 @@ mod change;
 mod commit;
 mod events;
 mod heal;
+mod moments;
 mod shell;
 mod solve;
 #[cfg(test)]
@@ -144,7 +152,15 @@ pub fn offset_faces(body: &Body, list: &[(FaceId, f64)]) -> Result<Body> {
 }
 
 /// Moves all faces of a body outwards by `d`, or inwards for a negative `d`.
-/// Edges stay sharp.
+///
+/// This is not the set of points at a distance: edges stay sharp, and so the
+/// body can fall apart earlier than that set would. Moving out and in again
+/// gives the same body only when no edge vanished on the way.
+///
+/// An offset can work although a smaller one is refused. The mouth of a pocket
+/// can close before the rest of it is gone, which leaves a void inside the body
+/// for a while. Such an offset is refused, and a larger one that fills the void
+/// as well is not.
 pub fn offset_body(body: &Body, d: f64) -> Result<Body> {
     let list: Vec<_> = body.faces().map(|(f, _)| (f, d)).collect();
     offset_faces(body, &list)
@@ -256,7 +272,7 @@ pub fn delete_faces(body: &Body, faces: &[FaceId]) -> Result<Body> {
     for part in w.islands(&set) {
         w = w.healed(&part, 1.0, 1.0)?.0;
     }
-    if let Some(&(e, flaw)) = w.solve().first() {
+    if let Some(&(e, flaw)) = w.solve(1.0).first() {
         return Err(w.refusal(e, flaw));
     }
     finish(body, &mut w)

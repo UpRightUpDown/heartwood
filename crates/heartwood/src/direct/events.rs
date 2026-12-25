@@ -1,17 +1,21 @@
 //! Follows an edit from the old surfaces to the new ones, past every point
 //! where an edge or a face disappears.
 //!
-//! Most edits have no such point, and then the end is all that is looked at.
-//! Otherwise the edges that cannot be placed at the end are followed back to
-//! where they stop being sound. The first such place is dealt with, with
-//! everything that happens there at once, and the rest is placed again.
+//! Most edits have no such point, and then the end is all that is looked at,
+//! together with the edges that can be gone for a while before it. Otherwise the
+//! edges that cannot be placed are followed back to where they stop being sound.
+//! The first such place is dealt with, with everything that happens there at
+//! once, and the rest is placed again.
 
 use super::heal::Wound;
-use super::solve::{FIT, Flaw, NEAR, SHORT};
+use super::solve::{FIT, Flaw, NEAR, SHORT, SLANT};
 use super::verify::{band, one_region};
-use super::web::{NONE, Web};
+use super::web::{NONE, Patch, Web};
 use super::{DirectError, Result};
 use crate::geom::{Curve, Surface};
+use crate::intersect::curve_surface;
+use crate::math::Point;
+use crate::math::poly::Zeros;
 use crate::topo::EdgeGeom;
 use smallvec::SmallVec;
 use std::sync::Arc;
@@ -39,7 +43,7 @@ impl Web<'_> {
         }
         let mut now = 0.0;
         for _ in 0..ROUNDS + self.faces.len() {
-            let bad = self.solve();
+            let bad = self.solve(now);
             let mut folded = self.folded();
             folded.retain(|x| bad.iter().all(|b| b.0 != x.1 / 2 && b.0 != x.2 / 2));
             if bad.is_empty() && folded.is_empty() {
@@ -47,7 +51,12 @@ impl Web<'_> {
             }
             // Edges that vanish together stop being sound at slightly different
             // places, because they are given up a little before the end.
-            let reach = self.faces.iter().map(|f| f.change.reach(1.0)).fold(0.0, f64::max);
+            let near = |f: &Patch| match f.old.fins().next() {
+                Some(x) => self.body.edge(x.edge).geom.mid(),
+                None => f.old.surface.frame().o,
+            };
+            let reach = self.faces.iter().map(|f| f.change.reach(near(f), 1.0));
+            let reach = reach.fold(0.0, f64::max);
             let slack = (4.0 * SHORT / reach.max(1e-3)).max(1e-9);
             let mut times: Vec<(f64, f64)> =
                 bad.iter().map(|b| self.edges[b.0 as usize].fail.unwrap_or((now, 1.0))).collect();
@@ -176,11 +185,19 @@ impl Web<'_> {
     fn stays_on_side(&self) -> Result<()> {
         // Whether an edge has parts on the inner and on the outer side.
         let sides = |g: &EdgeGeom, f: &Surface, sense: bool| {
-            let at = |i: u32| f.dist(g.curve.eval(g.t0 + (g.t1 - g.t0) * i as f64 / 32.0));
-            (0..=32).map(at).filter(|d| d.abs() > SHORT).fold([false; 2], |mut s, d| {
-                s[((d > 0.0) == sense) as usize] = true;
-                s
-            })
+            let Zeros::At(zeros) = curve_surface(&g.curve, g.t0, g.t1, f, SHORT) else {
+                return [false; 2];
+            };
+            // Without a zero the start is as good as any other place.
+            let start = f.dist(g.start());
+            let start = if start.abs() > SHORT { start.signum() as i8 } else { 0 };
+            let mut out = [false; 2];
+            for side in zeros.iter().flat_map(|z| [z.before, z.after]).chain([start]) {
+                if side != 0 {
+                    out[((side > 0) == sense) as usize] = true;
+                }
+            }
+            out
         };
         for (e, link) in self.edges.iter().enumerate() {
             let Some(g) = link.geom.as_ref().filter(|_| link.live && link.v[0] != NONE) else {
@@ -191,11 +208,7 @@ impl Web<'_> {
             }
             let old = self.body.edge(link.id);
             for (v, h) in link.v.into_iter().zip([2 * e as u32 + 1, 2 * e as u32]) {
-                let star = self.star(v);
-                let Some(i) = star.iter().position(|&x| x == h).filter(|_| star.len() == 3) else {
-                    continue;
-                };
-                let [k, m] = [star[(i + 1) % 3], star[(i + 2) % 3]];
+                let Some([k, m]) = self.others(v, h) else { continue };
                 let f = self.root(self.left(k));
                 let p = &self.faces[f as usize];
                 let Some(surf) = self.surf(f, 1.0) else { continue };
@@ -296,9 +309,19 @@ impl Web<'_> {
         }
         // Edges that have no length left.
         let mut zero: Vec<u32> = Vec::new();
-        for &(e, _) in bad {
+        for &(e, flaw) in bad {
             let link = &self.edges[e as usize];
-            let Some(g) = &link.seen else { continue };
+            let Some(g) = &link.seen else {
+                // At `lo` it is about to become too short, and by rounding it can
+                // be so already.
+                if flaw == Flaw::Short
+                    && let [Some(p), Some(q)] = link.v.map(|v| self.end_at(v, lo))
+                    && p.dist(q) < NEAR
+                {
+                    zero.push(e);
+                }
+                continue;
+            };
             let len = g.length_hint();
             let short = |len| len < NEAR || len < self.blur(e, g, lo);
             if len < 0.1 * link.base.length_hint() && short(len) {
@@ -374,7 +397,9 @@ impl Web<'_> {
 
     /// How far the ends of an edge can be off along the edge. Where a surface
     /// touches the line of two others, a small distance from it is a long way
-    /// along that line, and longer the flatter the surface is.
+    /// along that line, and longer the flatter the surface is. The corners on
+    /// both sides of that place are lost once the surface meets the line at a
+    /// smaller sine than [`SLANT`], which is half their distance times the bend.
     fn blur(&self, e: u32, g: &EdgeGeom, s: f64) -> f64 {
         let mut most: f64 = 0.0;
         for (h, t) in [(2 * e + 1, g.t0), (2 * e, g.t1)] {
@@ -392,10 +417,15 @@ impl Web<'_> {
             let bend = [&a, &b, &c].map(|x| x.normal_curvature(p, d).abs());
             let bend = bend.into_iter().fold(0.0, f64::max);
             if turn.abs() < 1e-3 && bend > 0.0 {
-                most = most.max((8.0 * FIT / bend).sqrt());
+                most = most.max((8.0 * FIT / bend).sqrt()).max(4.0 * SLANT / bend);
             }
         }
         most
+    }
+
+    /// Where an end of an edge is at `s`, `None` for the ends of a ring as well.
+    fn end_at(&self, v: u32, s: f64) -> Option<Point> {
+        if v == NONE { None } else { self.vertex_at(v, s) }
     }
 
     /// The number of faces, edges and corners.
@@ -468,6 +498,8 @@ impl Web<'_> {
                     self.verts[v as usize].p = None;
                     if let Some(p) = self.vertex_at(v, lo) {
                         self.verts[v as usize].from = p;
+                        self.verts[v as usize].born = lo;
+                        self.follow_again(v);
                     }
                 }
             }

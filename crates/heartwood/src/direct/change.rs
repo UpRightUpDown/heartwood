@@ -67,22 +67,49 @@ impl Motion {
         Some(Motion { t: *t, axis, angle })
     }
 
+    /// The motion up to `s`: a screw about the axis of the whole one.
     pub fn at(&self, s: f64) -> Transform {
         if s == 1.0 {
             return self.t;
         }
-        let r = if self.angle == 0.0 {
-            Transform::IDENTITY
-        } else {
-            Transform::rotate(Vec3::ZERO, self.axis, self.angle * s)
-        };
-        Transform { t: self.t.t * s, ..r }
+        let t = self.t.t;
+        if self.angle == 0.0 {
+            return Transform { t: t * s, ..Transform::IDENTITY };
+        }
+        let rotate = |angle: f64| Transform::rotate(Vec3::ZERO, self.axis, angle);
+        // Along the axis it climbs evenly. Square to it the origin runs on an arc,
+        // and the chord up to `s` follows from the whole chord. This way the axis
+        // need not be known, which for a small angle can be very far away.
+        let up = self.axis * self.axis.dot(t);
+        let half = 0.5 * self.angle;
+        let chord = rotate(half * (s - 1.0)).dir(t - up) * (sin_cos(half * s).0 / sin_cos(half).0);
+        Transform { t: up * s + chord, ..rotate(self.angle * s) }
     }
 }
 
 impl Change {
     pub fn is_still(&self) -> bool {
         matches!(self, Change::Still)
+    }
+
+    /// The angle by which the surface turns or opens on the way. Zero when it only
+    /// shifts, and more than is needed when the angle is not known.
+    pub fn turns(&self) -> f64 {
+        match self {
+            Change::Still | Change::Offset(_) => 0.0,
+            Change::Move(m) => m.angle,
+            Change::Taper { from, to, .. } => (to - from).abs(),
+            Change::Become { .. } => 1.0,
+        }
+    }
+
+    /// Whether a surface has no way to the new one and changes at once at the end.
+    pub fn jumps(&self, old: &Surface) -> bool {
+        let Change::Become { to, .. } = self else { return false };
+        match (old, to) {
+            (Surface::Cone { f, .. }, Surface::Cone { f: g, .. }) => f.z.dot(g.z) <= 0.0,
+            _ => std::mem::discriminant(old) != std::mem::discriminant(to),
+        }
     }
 
     /// Two faces that change alike keep everything between them as it is.
@@ -104,12 +131,13 @@ impl Change {
         }
     }
 
-    /// Roughly how far points of the face can move.
-    pub fn reach(&self, size: f64) -> f64 {
+    /// Roughly how far points of the face can move, if it is `size` large and
+    /// lies around `p`.
+    pub fn reach(&self, p: Point, size: f64) -> f64 {
         match self {
             Change::Still => 0.0,
             Change::Offset(d) => d.abs(),
-            Change::Move(m) => m.t.t.norm() + m.angle * size,
+            Change::Move(m) => m.t.point(p).dist(p) + m.angle * size,
             Change::Taper { from, to, .. } => (to - from).abs() * size,
             Change::Become { .. } => size,
         }
@@ -199,4 +227,32 @@ fn between(a: &Surface, b: &Surface, c: Point, s: f64) -> Option<Surface> {
         }
         _ => a.clone(),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::math::vec::vec3;
+
+    /// A motion turns about its own axis all the way, wherever that is, and
+    /// climbs along it evenly.
+    #[test]
+    fn a_motion_keeps_to_its_axis() {
+        let z = vec3(0.3, -0.7, 0.55).unit();
+        for o in [Vec3::ZERO, vec3(310.0, -45.0, 80.0)] {
+            for angle in [0.0, 1e-9, 1e-4, 0.17, 2.0, 3.14] {
+                let turn = Transform::rotate(o, z, angle);
+                let m = Motion::new(&Transform::translate(z * 3.0).after(&turn)).unwrap();
+                for s in [0.0, 0.1, 0.5, 0.93, 1.0] {
+                    let at = m.at(s);
+                    let up = z * (3.0 * s);
+                    let miss = at.point(o).dist(o + up);
+                    assert!(miss < 1e-9, "angle {angle}, {s}: the axis is {miss} away");
+                    let p = o + vec3(4.0, 1.0, -2.0);
+                    let want = Transform::rotate(o, z, angle * s).point(p) + up;
+                    assert!(at.point(p).dist(want) < 1e-9, "angle {angle}, {s}");
+                }
+            }
+        }
+    }
 }

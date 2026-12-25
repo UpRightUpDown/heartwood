@@ -6,7 +6,7 @@
 //! pair gives one distance condition and one condition on the normals instead:
 //! they have to be equal, which holds along the line of contact only.
 
-use super::web::{Length, NONE, UNSEEN, Web, reversed};
+use super::web::{Knot, Length, NONE, UNSEEN, Web, reversed};
 use crate::TOL;
 use crate::geom::{Curve, Surface};
 use crate::intersect::{SurfacePair, intersect_surfaces};
@@ -25,11 +25,23 @@ pub(super) const SHORT: f64 = 10.0 * TOL;
 pub(super) const NEAR: f64 = 1000.0 * TOL;
 /// Faces that meet at a smaller sine than this pass smoothly into each other.
 const SMOOTH: f64 = 1e-4;
+/// A surface that meets the line of two others at a smaller sine than this does
+/// not say where on the line a corner is.
+pub(super) const SLANT: f64 = 0.1 * SMOOTH;
 /// Mark of an edge along which a face folds back onto its neighbour.
 pub(super) const CUSP: i8 = 2;
 /// How much the length of an arc may change from one look to the next, as a part
 /// of a whole turn, to count as the same arc a little later.
 const STEP: f64 = 0.4;
+
+/// When the second step of Newton's method is no longer than this part of the
+/// first, the point it finds is taken for the one that the start moved to. This
+/// is the usual test for following a solution. From a half on the method can end
+/// up anywhere.
+const NEARBY: f64 = 0.25;
+
+/// A corner that is not reached in this many steps is taken for gone.
+const WALK: usize = 200;
 
 /// Why an edge cannot be where it should.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -58,7 +70,7 @@ fn step(rows: &mut SmallVec<[Row; 8]>) -> Vec3 {
             break;
         };
         let l = best.n.norm();
-        if l < 0.1 * SMOOTH {
+        if l < SLANT {
             break;
         }
         let (q, a) = (best.n / l, best.c / l);
@@ -191,17 +203,21 @@ pub(super) fn three_planes(f: [&Frame; 3], o: Point) -> Option<Point> {
 /// The common point of surfaces that is reached from `p`. `touch[i]` is set
 /// when surface `i` touches the one before it along a curve in this direction.
 pub(super) fn common_point(around: &[&Surface], touch: &[Option<Vec3>], p: Point) -> Option<Point> {
-    common_point_within(around, touch, p, FIT)
+    common_point_within(around, touch, p, FIT, f64::INFINITY)
 }
 
+/// The common point, `room` from the surfaces at most. `None` as well when the
+/// second step of the search is longer than `most` times the first.
 fn common_point_within(
     around: &[&Surface],
     touch: &[Option<Vec3>],
     mut p: Point,
     room: f64,
+    most: f64,
 ) -> Option<Point> {
     let n = around.len();
-    for _ in 0..60 {
+    let mut first = 0.0;
+    for i in 0..60 {
         let mut rows: SmallVec<[Row; 8]> = SmallVec::new();
         for i in 0..n {
             // Of surfaces that touch only one says where the point is.
@@ -217,6 +233,11 @@ fn common_point_within(
         p += x;
         if !p.is_finite() {
             return None;
+        }
+        match i {
+            0 => first = x.norm(),
+            1 if x.norm() > FIT && x.norm() > most * first => return None,
+            _ => {}
         }
         if x.norm() < 1e-14 * (1.0 + p.norm()) {
             break;
@@ -302,7 +323,7 @@ impl Web<'_> {
         {
             three_planes([a, b, c], k.from)?
         } else {
-            self.newton(v, &star, &around)?
+            self.newton(v, &star, &around, s)?
         };
         if k.turn != 0 && k.turn != UNSEEN && around.len() == 3 {
             let n = [0, 1, 2].map(|i| self.normal(self.left(star[i]), &around[i], p));
@@ -314,7 +335,7 @@ impl Web<'_> {
         p.is_finite().then_some(p)
     }
 
-    fn newton(&self, v: u32, star: &[u32], around: &Around) -> Option<Point> {
+    fn newton(&self, v: u32, star: &[u32], around: &Around, s: f64) -> Option<Point> {
         let k = &self.verts[v as usize];
         let n = star.len();
         // A corner at the tip of a cone goes where the tip goes.
@@ -344,7 +365,69 @@ impl Web<'_> {
                 .map(|&h| self.faces[self.left(h) as usize].old.surface.dist(k.from).abs());
             room = old.fold(room, |a, d| a.max(4.0 * d)).min(10.0 * TOL);
         }
-        common_point_within(&surfs, &touch, k.from, room)
+        // A corner that an event has just made was never there before, so there is
+        // no way to follow it on.
+        if n != 3 || k.turn == UNSEEN || touch.iter().any(|t| t.is_some()) {
+            return common_point_within(&surfs, &touch, k.from, room, f64::INFINITY);
+        }
+        if s >= k.lost.get() {
+            return None;
+        }
+        common_point_within(&surfs, &touch, k.from, room, NEARBY)
+            .or_else(|| self.follow(k, star, s, room))
+            .or_else(|| {
+                // Before it was made it is not gone, it is not there yet.
+                if s > k.born {
+                    k.lost.set(s);
+                }
+                None
+            })
+    }
+
+    /// Follows a corner that goes far, in steps that are short enough to stay
+    /// with it. Newton's method finds a common point of the surfaces from
+    /// anywhere, but that can be another one, even when the corner is no longer
+    /// there.
+    ///
+    /// Two corners that run together slow down for the walk, because their
+    /// distance is the square root of what is left of the way. The search for that
+    /// place asks for many places near it, so the way is kept.
+    fn follow(&self, k: &Knot, star: &[u32], s: f64, room: f64) -> Option<Point> {
+        let at = |s: f64, p: Point| {
+            let mut around = Around::new();
+            for &h in star {
+                around.push(self.surf(self.left(h), s)?);
+            }
+            let surfs: SmallVec<[&Surface; 6]> = around.iter().map(|s| &**s).collect();
+            common_point_within(&surfs, &[None; 3], p, room, NEARBY)
+        };
+        let mut trail = k.trail.borrow_mut();
+        let back = s < k.born;
+        let mut i = if back { 0 } else { trail.partition_point(|x| x.0 <= s) };
+        let (mut done, mut p) = if i == 0 { (k.born, k.from) } else { trail[i - 1] };
+        let mut step = s - done;
+        for _ in 0..WALK {
+            let last = (s - done).abs() <= step.abs();
+            // A step that is lost in the rounding of `done` leads nowhere, except
+            // from a place that is only that far away.
+            if step.abs() < 1e-14 && !last {
+                break;
+            }
+            let next = if last { s } else { done + step };
+            let Some(q) = at(next, p) else {
+                step *= 0.5;
+                continue;
+            };
+            (done, p, step) = (next, q, 2.0 * step);
+            if !back {
+                trail.insert(i, (done, p));
+                i += 1;
+            }
+            if last {
+                break;
+            }
+        }
+        (done == s).then_some(p)
     }
 
     /// Direction in which a half edge left its vertex, from its old geometry.
@@ -436,7 +519,7 @@ impl Web<'_> {
         let link = &self.edges[e as usize];
         let mut known = link.known.get();
         let here = Length::of(g, s);
-        let Some(from) = known.good.or_else(|| self.length_at(e, link.born)) else {
+        let Some(from) = known.good.or_else(|| self.length_at(e, self.since(e))) else {
             return Ok(());
         };
         let (a, b) = (from.scaled(turn), here.scaled(turn));
@@ -469,6 +552,13 @@ impl Web<'_> {
         let m = 0.5 * (a.0 + b.0);
         let Some(z) = self.length_at(e, m).map(|x| x.scaled(turn)) else { return false };
         self.is_steady(e, a, z, turn, depth + 1) && self.is_steady(e, z, b, turn, depth + 1)
+    }
+
+    /// Since when an edge has had the corners that it has now.
+    pub fn since(&self, e: u32) -> f64 {
+        let link = &self.edges[e as usize];
+        let ends = link.v.iter().filter(|&&v| v != NONE);
+        ends.fold(link.born, |s, &v| s.max(self.verts[v as usize].born))
     }
 
     /// The length of an edge at `s`, as the surfaces and corners give it.
@@ -727,8 +817,9 @@ impl Web<'_> {
     }
 
     /// Solves the vertices and edges at the end of the edit that are not known
-    /// yet. Returns the edges that cannot be placed.
-    pub fn solve(&mut self) -> Vec<(u32, Flaw)> {
+    /// yet. Returns the edges that cannot be placed, there or somewhere on the
+    /// way from `from`.
+    pub fn solve(&mut self, from: f64) -> Vec<(u32, Flaw)> {
         for v in 0..self.verts.len() as u32 {
             let k = &self.verts[v as usize];
             if k.live && k.moved && k.p.is_none() {
@@ -747,8 +838,14 @@ impl Web<'_> {
                 continue;
             }
             match self.edge_at(e, 1.0, ends) {
-                Ok(g) => self.edges[e as usize].geom = Some(Arc::new(g)),
                 Err(f) => bad.push((e, f)),
+                Ok(g) => match self.gone_between(e, from) {
+                    None => self.edges[e as usize].geom = Some(Arc::new(g)),
+                    Some((s, f)) => {
+                        self.edges[e as usize].fail = Some((from, s));
+                        bad.push((e, f));
+                    }
+                },
             }
         }
         bad

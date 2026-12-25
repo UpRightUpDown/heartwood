@@ -23,6 +23,11 @@ use std::sync::Arc;
 ///
 /// A positive thickness goes inwards from the faces of the body. A negative one
 /// goes outwards, and the body itself becomes the hollow.
+///
+/// Both skins keep their edges sharp. The wall is never thinner than
+/// `thickness`, and it is thicker behind an inner edge of the body: there the
+/// two moved faces meet at `thickness / sin(a / 2)` from the edge, where `a` is
+/// the angle of the empty space at it.
 pub fn shell(body: &Body, thickness: f64, open: &[FaceId]) -> Result<Body> {
     shell_with(body, thickness, &[], open)
 }
