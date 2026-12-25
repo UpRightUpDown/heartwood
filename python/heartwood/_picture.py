@@ -1,22 +1,29 @@
 """Bodies as visible and hidden lines in a plane."""
 
-from ctypes import byref, c_void_p
+from __future__ import annotations
+
+from ctypes import byref
 from pathlib import Path
-from typing import NamedTuple
+from typing import TYPE_CHECKING, Any, NamedTuple
 
 from ._body import Edge, Face, bodies_of
 from ._library import (
     ArgumentError,
+    Handle,
     HwPictureLine,
     HwVec2,
     HwViewOptions,
     Object,
+    contents,
     handles,
     library,
     listed,
-    text_of,
 )
 from ._values import struct
+
+if TYPE_CHECKING:
+    from ._body import Bodies, Body
+    from ._values import Point
 
 #: Where the viewer looks, and what is upwards.
 VIEWS = {
@@ -68,18 +75,19 @@ class Picture(Object):
 
     __slots__ = ("_lines", "bodies")
 
-    def __init__(self, bodies, options):
-        out, array = c_void_p(), handles(bodies)
+    def __init__(self, bodies: list[Body], options: HwViewOptions) -> None:
+        out, array = Handle(), handles(bodies)
         library.hw_draw(array[0], None, array[1], byref(options), byref(out))
-        super().__init__(out.value)
-        self.bodies, self._lines = bodies, None
+        super().__init__(out)
+        self.bodies = bodies
+        self._lines: list[PictureLine] | None = None
 
-    def __repr__(self):
+    def __repr__(self) -> str:
         hidden = sum(not line.visible for line in self.lines)
         return f"<Picture with {len(self.lines)} lines, {hidden} of them hidden>"
 
     @property
-    def lines(self):
+    def lines(self) -> list[PictureLine]:
         """Every `PictureLine`."""
         if self._lines is None:
             self._lines = [
@@ -87,8 +95,10 @@ class Picture(Object):
             ]
         return self._lines
 
-    def _line(self, x):
-        pair = lambda p: (p.x, p.y)
+    def _line(self, x: Any) -> PictureLine:
+        def pair(p: Any) -> tuple[float, float]:
+            return p.x, p.y
+
         return PictureLine(
             bool(x.visible),
             KINDS[x.kind],
@@ -104,26 +114,33 @@ class Picture(Object):
             x.turn,
         )
 
-    def points(self, index):
+    def points(self, index: int) -> list[tuple[float, float]]:
         """A chain of points along the line with this number, ends included."""
         found = listed(library.hw_picture_points, HwVec2, self, index)
         return [(p.x, p.y) for p in found]
 
-    def to_bytes(self, format="svg"):
+    def to_bytes(self, format: str = "svg") -> bytes:
         """The picture as an SVG or a DXF file."""
         if format not in FORMATS:
             raise ArgumentError(f"a picture can be svg or dxf, not {format!r}")
-        out = c_void_p()
+        out = Handle()
         library.hw_picture_bytes(self, FORMATS[format], byref(out))
-        return text_of(out.value)
+        return contents(out)
 
-    def save(self, path):
+    def save(self, path: str | Path) -> None:
         """Writes a file whose name ends in .svg or .dxf."""
         path = Path(path)
         path.write_bytes(self.to_bytes(path.suffix[1:].lower()))
 
 
-def draw(*bodies, view="iso", up=None, hidden=True, smooth=True, tolerance=0.01):
+def draw(
+    *bodies: Bodies,
+    view: str | Point = "iso",
+    up: Point | None = None,
+    hidden: bool = True,
+    smooth: bool = True,
+    tolerance: float = 0.01,
+) -> Picture:
     """Bodies as visible and hidden lines, as a `Picture`.
 
     `view` is "front", "back", "left", "right", "top", "bottom" or "iso", or the direction
@@ -134,11 +151,11 @@ def draw(*bodies, view="iso", up=None, hidden=True, smooth=True, tolerance=0.01)
     if isinstance(view, str):
         if view not in VIEWS:
             raise ArgumentError(f"there is no view {view!r}, only {', '.join(VIEWS)}")
-        view, above = VIEWS[view]
+        way, above = VIEWS[view]
     else:
-        above = (0, 0, 1)
+        way, above = view, (0, 0, 1)
     options = HwViewOptions(
-        struct(view, "view"),
+        struct(way, "view"),
         struct(above if up is None else up, "up"),
         tolerance,
         not hidden,

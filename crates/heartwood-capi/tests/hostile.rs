@@ -46,8 +46,8 @@ struct Hostility {
 }
 
 /// No call may take longer than this many seconds. A build that watches every access to
-/// memory needs more of them.
-const PATIENCE: u64 = 20;
+/// memory needs more of them, and Miri is about a thousand times slower than the processor.
+const PATIENCE: u64 = if cfg!(miri) { 3600 } else { 20 };
 
 const WRONG: [f64; 16] = [
     f64::NAN,

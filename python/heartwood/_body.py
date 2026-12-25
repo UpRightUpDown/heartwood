@@ -77,6 +77,7 @@ from ._values import (
 )
 
 if TYPE_CHECKING:
+    from ._picture import Picture
     from typing import Literal
 
     from ._relate import Distance, Report, Section
@@ -753,7 +754,7 @@ class Body(Object):
 
         return split(self, at, more)
 
-    def draw(self, view="iso", **options):
+    def draw(self, view: str | Point = "iso", **options: Any) -> Picture:
         """The body as visible and hidden lines, as a `Picture`. The options are those of
         `heartwood.draw`."""
         from ._picture import draw

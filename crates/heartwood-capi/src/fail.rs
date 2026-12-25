@@ -125,8 +125,11 @@ pub fn call(work: impl FnOnce() -> Answer) -> HwStatus {
         Err(panic) => {
             let place = PLACE.take();
             remember(&internal(&*panic, &place));
-            // Dropping the message could panic in turn, in theory.
-            std::mem::forget(panic);
+            // Dropping the message could panic in turn, in theory. What comes out of that
+            // is the only thing that is not freed.
+            if let Err(again) = catch_unwind(AssertUnwindSafe(|| drop(panic))) {
+                std::mem::forget(again);
+            }
             HW_ERROR_INTERNAL
         }
     }
@@ -181,5 +184,24 @@ mod tests {
         assert_eq!(last(), "a b");
         // Another thread has its own.
         assert_eq!(std::thread::spawn(last).join().unwrap(), "");
+    }
+
+    #[test]
+    fn the_message_of_a_panic_is_freed() {
+        struct Message {
+            _held: std::sync::Arc<()>,
+            again: bool,
+        }
+        impl Drop for Message {
+            fn drop(&mut self) {
+                assert!(!self.again, "dropping the message panics in turn");
+            }
+        }
+        for again in [false, true] {
+            let held = std::sync::Arc::new(());
+            let message = Message { _held: held.clone(), again };
+            assert_eq!(call(|| std::panic::panic_any(message)), HW_ERROR_INTERNAL);
+            assert_eq!(std::sync::Arc::strong_count(&held), 1);
+        }
     }
 }
