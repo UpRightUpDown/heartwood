@@ -3,9 +3,10 @@
 mod memory;
 
 use heartwood::Body;
+use heartwood::convert::to_nurbs;
 use heartwood::math::vec::{vec2, vec3};
 use heartwood::math::{Frame, Vec3};
-use heartwood::primitives::{block_between, prism};
+use heartwood::primitives::{block_between, cylinder, prism};
 use heartwood_step::{Assembly, Import, Warning, read, read_assembly, write};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
@@ -292,4 +293,19 @@ fn solids_that_share_a_shell_are_not_read_without_end() {
     let n = 20_001 - a.solids.len();
     assert!(last.starts_with(&format!("{n} solids were left out")), "{last}");
     assert!(warnings.len() < 4, "{:?}", &warnings[..4]);
+}
+
+#[test]
+fn a_free_form_rod_as_thin_as_the_tolerance_takes_no_time() {
+    let alone = alone();
+    // The place of a point on its wall is little more than rounding, so an edge seems to
+    // jump from one side of the rod to the other at every step.
+    let f = Frame::from_zx(Vec3::ZERO, Vec3::Y, Vec3::X);
+    let rod = to_nurbs(&cylinder(&f, 1.000001e-7, 7.5)).unwrap();
+    let t = text(&rod);
+    let clock = Instant::now();
+    let import = quick(&alone, &t, 10);
+    assert!(import.bodies.len() + import.warnings.len() > 0);
+    // Without a limit it was a quarter of a minute.
+    assert!(clock.elapsed() < Duration::from_secs(3), "{:?}", clock.elapsed());
 }
