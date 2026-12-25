@@ -6,7 +6,7 @@ use super::split::{Chain, Frags, Halves, round_start, trace};
 use super::{BooleanError, Op};
 use crate::bvh::Index;
 use crate::geom::Curve;
-use crate::math::Vec3;
+use crate::math::{Aabb, Vec3};
 use crate::par::{join, map, map_into};
 use crate::topo::{Body, Edge, EdgeGeom, EdgeId, Face, FaceId, Fin, Loop, LoopChart, VertId};
 use smallvec::{SmallVec, smallvec};
@@ -850,7 +850,7 @@ impl Sew<'_> {
             let flip = self.keep[o.like as usize] == Some(true);
             let loops = old.into_iter().chain(chains);
             let face = Face::with_loops(like.surface.clone(), like.sense != flip, loops);
-            Arc::new(face.with_tag(src(o.rep).tag))
+            Arc::new(face.with_tag(src(o.rep).tag).with_bbox(self.grown_box(o)))
         });
 
         // Take the changed faces off their edges.
@@ -931,6 +931,22 @@ impl Sew<'_> {
         }
         left.into_iter().for_each(|v| self.body.remove_loose_vertex(v));
         Ok(())
+    }
+
+    /// The box of a flat face that kept all of its loops and got some more, such as a
+    /// plate with a new hole. All others are worked out when somebody asks.
+    fn grown_box(&self, o: &Out) -> Option<Aabb> {
+        let f = &self.fr.frags[o.rep as usize];
+        let body = self.ar.bodies[f.side as usize];
+        let old = body.face(f.id);
+        let kept = o.parts.len() == 1 && o.old.len() == old.loops.len();
+        // In the first body the loops keep their very edges.
+        if !kept || !self.based || f.side != 0 || !old.surface.is_plane() {
+            return None;
+        }
+        let new = o.chains.iter().flat_map(|(c, _)| c);
+        let new = new.map(|h| self.ar.pieces[h.0 as usize].geom.bbox);
+        Some(new.fold(body.face_bbox(f.id), Aabb::union))
     }
 
     /// Fin of a piece in a face of the result.

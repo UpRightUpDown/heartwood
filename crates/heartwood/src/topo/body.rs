@@ -196,6 +196,11 @@ impl Face {
         self.tag = tag;
         self
     }
+    /// A face whose box is known.
+    pub(crate) fn with_bbox(mut self, bbox: Option<Aabb>) -> Face {
+        self.bbox = bbox.map_or_else(OnceLock::new, OnceLock::from);
+        self
+    }
     /// Outward unit normal at a point of the face.
     #[inline]
     pub fn normal(&self, p: Point) -> Vec3 {
