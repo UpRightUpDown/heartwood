@@ -158,6 +158,45 @@ fn a_ring_is_cut_by_a_plane_that_is_almost_square_to_its_axis() {
 }
 
 #[test]
+fn a_fat_ring_is_cut_along_both_circles() {
+    // The inner circle is so much smaller that the tilt shows less there.
+    let above = 2.6456243957699116915;
+    let ring = torus(&Frame::WORLD, 1.0, 0.9);
+    for e in [1e-9, 1e-8, 5e-8, 1e-7, 2e-7, 4e-7, 1e-6, 1e-5] {
+        let tool = cylinder(&Frame::from_z(vec3(0.0, 0.0, 0.5), vec3(0.0, e, 1.0)), 4.0, 4.0);
+        let both = boolean(&ring, &tool, Op::Intersect).unwrap();
+        assert!((volume(&both) - above).abs() < 1e-7, "tilted by {e}: {}", volume(&both) - above);
+    }
+}
+
+#[test]
+fn a_shallow_cut_through_a_ring_is_kept() {
+    let ring = torus(&Frame::WORLD, 10.0, 3.0);
+    for e in [0.0, 1e-9, 5e-9, 1e-8] {
+        let f = Frame::from_z(vec3(0.0, 0.0, 3.0 - 3e-6), vec3(0.0, e, 1.0));
+        let both = boolean(&ring, &cylinder(&f, 40.0, 4.0), Op::Intersect).unwrap();
+        assert!(
+            (volume(&both) / 1.06629174521421e-6 - 1.0).abs() < 1e-3,
+            "tilted by {e}: {}",
+            volume(&both)
+        );
+    }
+}
+
+#[test]
+fn a_plane_may_touch_a_ring_where_its_own_cut_pinches() {
+    // The cut is a crescent whose ends meet in the one point that the plane touches.
+    let ring = torus(&Frame::WORLD, 10.0, 3.0);
+    for (d, e, want) in [(1e-4, 1e-5, 0.000246334781517213), (1e-3, 1e-4, 0.00778941016866523)] {
+        let tool = cylinder(&Frame::from_z(vec3(0.0, 0.0, 3.0 - d), vec3(0.0, e, 1.0)), 40.0, 4.0);
+        let both = boolean(&ring, &tool, Op::Intersect).unwrap();
+        assert!((volume(&both) / want - 1.0).abs() < 1e-4, "{} for {want}", volume(&both));
+        let rest = volume(&ring) - want;
+        assert!((volume(&cut(&ring, &tool)) - rest).abs() < 1e-7);
+    }
+}
+
+#[test]
 fn a_ring_is_cut_by_a_ball_that_is_almost_on_its_axis() {
     // By integrals over the height.
     let common = 701.56762296114781659;
