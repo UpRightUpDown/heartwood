@@ -26,10 +26,12 @@ cargo +nightly fuzz build capi                  # with AddressSanitizer
 fuzz/run.sh script 600 4                        # ten minutes with four processes
 ```
 
+`fuzz/seeds` has 360 small inputs from the first long run, 180 kB in all. `run.sh` starts
+from them and from `fuzz/corpus`, where it also puts what it finds interesting.
+
 `run.sh` goes on after a fault. It keeps the smallest input for every cause in
-`fuzz/findings/TARGET/CAUSE/input`, with a text and a few
-other inputs beside it. Inputs that took too long or
-too much memory are in `fuzz/artifacts/TARGET`. At the end it fails if there is a cause
+`fuzz/findings/TARGET/CAUSE/input`, with a text and
+a few other inputs beside it. Inputs that took too long or too much memory are in `fuzz/artifacts/TARGET`. At the end it fails if there is a cause
 that [known.txt](known.txt) does not have.
 
 ## Look at a finding
