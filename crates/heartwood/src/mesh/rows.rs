@@ -485,7 +485,10 @@ impl Rows {
         let row = self.rows[r];
         for i in row.from..row.to {
             let j = if i + 1 < row.to { i + 1 } else { row.from };
-            self.pts[i].arch = arch(&self.pts[i].spot, &self.pts[j].spot);
+            let (a, b) = (&self.pts[i], &self.pts[j]);
+            // The last step goes on over the seam.
+            let turn = if j > i { 0.0 } else { TAU };
+            self.pts[i].arch = arch(&a.spot, &b.spot, vec2(b.q.x + turn - a.q.x, b.q.y - a.q.y));
         }
     }
 
@@ -854,7 +857,10 @@ impl Rows {
         };
         let low = |i: usize| pt(a[i].0).stop(vec2(a[i].1, pt(a[i].0).q.y));
         let high = |k: usize| pt(b[k].0).stop(vec2(b[k].1, pt(b[k].0).q.y + up));
-        let across = |i: usize, k: usize| arch(&pt(a[i].0).spot, &pt(b[k].0).spot);
+        let across = |i: usize, k: usize| {
+            let (s, t) = (pt(a[i].0), pt(b[k].0));
+            arch(&s.spot, &t.spot, vec2(b[k].1 - a[i].1, t.q.y + up - s.q.y))
+        };
         let mut side = across(0, 0);
         // The price of joining two points: the height over the edge, and a
         // little for running at a slant.
@@ -910,7 +916,7 @@ impl Rows {
                 } else {
                     [low(i), low(i + 1), high(k)]
                 };
-                plan.look.inside([&c[0], &c[1], &c[2]], limit)
+                plan.look.between_edges([&c[0], &c[1], &c[2]], [&side, &along, &next], limit)
             };
             let mut inner = f64::INFINITY;
             let keep = edges <= limit

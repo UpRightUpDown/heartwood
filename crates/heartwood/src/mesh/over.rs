@@ -34,7 +34,7 @@
 //! places there.
 
 use super::bend::{Bends, Map};
-use super::refine::largest;
+use super::refine::{largest, peak};
 use super::sure::{Crossed, Sure};
 use crate::geom::nurbs::NurbsSurface;
 use crate::math::vec::vec2;
@@ -93,6 +93,12 @@ pub struct Arch {
     pub mid: f64,
     /// The largest size.
     pub most: f64,
+    /// The part of the slopes at the ends that the middle does not show.
+    odd: f64,
+    /// The square of the largest slope of `F` along the surface.
+    slip: f64,
+    /// The square of the distance between the normals.
+    turn: f64,
 }
 
 /// A corner of a triangle that need not be on the surface itself.
@@ -177,9 +183,9 @@ impl Spot {
     }
 }
 
-/// The heights over the edge between two places.
+/// The heights over the edge between two places, whose parameters differ by `d`.
 #[inline]
-pub fn arch(a: &Spot, b: &Spot) -> Arch {
+pub fn arch(a: &Spot, b: &Spot, d: Vec2) -> Arch {
     let e = b.p - a.p;
     let (s, t) = (e.dot(a.n), e.dot(b.n));
     let (mid, odd) = (0.125 * (t - s), 0.5 * (t + s).abs());
@@ -187,24 +193,13 @@ pub fn arch(a: &Spot, b: &Spot) -> Arch {
     // one side and makes it a little higher.
     let m = mid.abs();
     let most = m + (odd * odd).min(6.2 * m * odd) / (64.0 * m).max(1e-300);
-    Arch { mid, most }
-}
-
-/// Sums over the corners of a triangle of the powers of the ways from its
-/// middle: `|x|^3`, `x^2 |y|` and so on, then the same with two factors.
-struct Moments([f64; 4], [f64; 3]);
-
-impl Moments {
-    #[inline]
-    fn new(w: [Vec2; 3]) -> Moments {
-        let (mut a, mut b) = ([0.0; 4], [0.0; 3]);
-        for w in w {
-            let (x, y) = (w.x.abs(), w.y.abs());
-            let (xx, xy, yy) = (x * x, x * y, y * y);
-            a = [a[0] + xx * x, a[1] + xx * y, a[2] + x * yy, a[3] + yy * y];
-            b = [b[0] + xx, b[1] + xy, b[2] + yy];
-        }
-        Moments(a, b)
+    let (f, g) = (a.dx * d.x + a.dy * d.y - e, b.dx * d.x + b.dy * d.y - e);
+    Arch {
+        mid,
+        most,
+        odd,
+        slip: (f.norm2() - s * s).max(g.norm2() - t * t).max(0.0),
+        turn: (b.n - a.n).norm2(),
     }
 }
 
@@ -231,10 +226,11 @@ impl Look<'_> {
     /// middle where the normals at the ends tell little about it, which is not
     /// enough to be sure.
     pub fn over(&self, a: &Stop, b: &Stop) -> Arch {
-        let mut arch = arch(&a.spot, &b.spot);
+        let mut arch = arch(&a.spot, &b.spot, b.q - a.q);
         let x = (b.q.x - a.q.x).abs();
         let y = (b.q.y - a.q.y).abs();
-        let doubt = match self.bends.sure.over([(a.cell, a.q), (b.cell, b.q), (b.cell, b.q)]) {
+        let ends = range([a.q, b.q, b.q]).into();
+        let doubt = match self.bends.sure.over([(a.cell, a.q), (b.cell, b.q), (b.cell, b.q)], ends) {
             Some((s, _)) => (quartic(&s.four, x, y) + 4.0 * a.spot.n.dist(b.spot.n) * cubic(&s.three, x, y)) / 384.0,
             None => f64::INFINITY,
         };
@@ -244,6 +240,40 @@ impl Look<'_> {
             arch.most = arch.most.max(off.dot(mid.spot.n).abs());
         }
         arch
+    }
+
+    /// The same as `inside`, with what is known about the edges in any order.
+    #[inline]
+    pub fn between_edges(&self, c: [&Stop; 3], edges: [&Arch; 3], limit: f64) -> f64 {
+        match self.quick(c, edges) {
+            Some(high) if high <= limit => high,
+            _ => self.inside(c, limit),
+        }
+    }
+
+    /// A bound that takes few steps, and is good when the parameters run evenly.
+    /// Nothing for a triangle in more than one cell.
+    #[inline]
+    fn quick(&self, c: [&Stop; 3], edges: [&Arch; 3]) -> Option<f64> {
+        let (lo, hi) = range(c.map(|c| c.q));
+        let b = self.bends.sure.one(c.map(|c| c.cell), [lo, hi])?;
+        let (x, y) = (hi.x - lo.x, hi.y - lo.y);
+        let most = |of: fn(&Arch) -> f64| of(edges[0]).max(of(edges[1])).max(of(edges[2]));
+        let (odd, turn) = (most(|e| e.odd), most(|e| e.turn).sqrt());
+        let steep = 4.0 * most(|e| e.mid.abs()) + odd;
+        // The value in the middle is the sum over the corners of an integral of
+        // the third derivative along the way there, with a weight that comes to
+        // 1/36. The third powers of these ways come to at most 10/27 of that of
+        // the longest step, and the squares, which go with 1/18, to 2/3.
+        let (three, four) = (cubic(&b.three, x, y), quartic(&b.four, x, y));
+        let inner = three / 97.2;
+        let known = ODD * odd + inner + turn * square(&b.two, x, y) / 27.0 + CUBIC[0] * (four + 4.0 * turn * three);
+        // The cubic with slopes of at most 1 at the corners is at most 0.451. The
+        // surface has turned a little from the corners to where it is looked at.
+        let flat = 0.451 * most(|e| e.slip).sqrt() + 0.5 * steep * turn + inner + CUBIC[0] * four;
+        let top = peak(edges.map(|e| e.mid)).max(most(|e| e.mid.abs()));
+        let up = (top + known + 0.67 * turn * flat) / (1.0 - turn * turn / 3.0);
+        (turn < 1.0).then(|| (up * up + flat * flat).sqrt())
     }
 
     /// Bound of the distance from the surface over the triangle between three
@@ -358,7 +388,8 @@ impl Look<'_> {
     /// Whether first derivatives jump inside a triangle.
     fn jumps(&self, c: [&Node; 3]) -> bool {
         let (lo, hi) = range(c.map(|c| c.at.q));
-        !self.bends.wraps(hi.x - lo.x, hi.y - lo.y) && self.bends.sure.over(c.map(|c| (c.at.cell, c.at.q))).is_none()
+        let cells = c.map(|c| (c.at.cell, c.at.q));
+        !self.bends.wraps(hi.x - lo.x, hi.y - lo.y) && self.bends.sure.over(cells, [lo, hi]).is_none()
     }
 
     /// The largest height over a triangle, and how far off it may be. `off` are
@@ -369,128 +400,209 @@ impl Look<'_> {
         // No place of a triangle is further from all three corners than its
         // longest side over the root of three. That is little for a triangle at a
         // pole, which may still reach far round the surface.
-        let near = corners.long / 3f64.sqrt() + corners.high.map(f64::abs).into_iter().fold(0.0, f64::max) + corners.flat;
+        let near = corners.long / 3f64.sqrt() + largest(corners.high) + corners.flat;
         if near <= limit {
             return Guess {
                 high: corners.top,
                 doubt: near - corners.top,
             };
         }
-        let q = c.map(|c| c.q);
-        let (lo, hi) = range(q);
-        let (x, y) = (hi.x - lo.x, hi.y - lo.y);
-        let sure = &self.bends.sure;
-        // Half a turn is far more than a triangle can have.
-        let known = !self.bends.wraps(x, y);
-        let first = if known && c[0].cell == c[1].cell && c[1].cell == c[2].cell {
-            let s = sure.get(c[0].cell);
-            if s.pole.is_some() {
-                corners.small(q, (x, y), &s.within(q), None)
-            } else {
-                corners.small(q, (x, y), s, None)
-            }
-        } else if known && let Some((s, crossed)) = sure.over(c.map(|c| (c.cell, c.q))) {
-            corners.small(q, (x, y), &s, Some(&crossed))
-        } else {
-            return Guess {
-                high: corners.top,
-                doubt: f64::INFINITY,
-            };
+        let guess = |doubt: f64| Guess {
+            high: corners.top,
+            doubt,
         };
-        // Another look never finds that it is lower than that.
-        if first.high + first.doubt <= limit || first.high > limit {
-            return first;
+        if corners.top > limit {
+            return guess(0.0);
         }
-        self.middle(c, off, &corners).unwrap_or(first)
+        self.closer(c, off, &corners, limit).unwrap_or(guess(f64::INFINITY))
     }
 
-    /// The same with one more look at the surface, in the middle of the triangle.
-    /// Nothing where the parameters do not span the surface.
-    fn middle(&self, c: [&Stop; 3], off: Option<[Vec3; 3]>, corners: &Corners) -> Option<Guess> {
+    /// The same from the cubic that the corners tell and the bounds of the rest.
+    /// Looks at the surface in the middle of the triangle when that decides.
+    /// Nothing where nothing is known.
+    #[inline]
+    fn closer(&self, c: [&Stop; 3], off: Option<[Vec3; 3]>, corners: &Corners, limit: f64) -> Option<Guess> {
         let third = 1.0 / 3.0;
         let s = c.map(|c| &c.spot);
         let mean = |v: [Vec3; 3]| (v[0] + v[1] + v[2]) * third;
         let way = Dual::new(mean(s.map(|s| s.dx)), mean(s.map(|s| s.dy)))?;
         // The bend of `q(l)` over each edge. It is that times the weights of both
         // corners.
-        let mut bend = corners.edges.map(|e| way.of(e.even) * -1.0);
         let q = c.map(|c| c.q);
-        let (mut lo, mut hi) = range(q);
-        let wide = hi - lo;
-        let most = |bend: &[Vec2; 3]| {
-            let one = |v: [f64; 3]| v[0].abs().max(v[1].abs()).max(v[2].abs());
-            vec2(one(bend.map(|b| b.x)), one(bend.map(|b| b.y)))
-        };
-        // The bend must not lead over the end of the surface.
-        let mut far = most(&bend);
-        let end = self.bends.hold(lo - far * third) - (lo - far * third) + (hi + far * third)
-            - self.bends.hold(hi + far * third);
-        if end.x > 0.0 {
-            bend = bend.map(|b| vec2(0.0, b.y));
-        }
-        if end.y > 0.0 {
-            bend = bend.map(|b| vec2(b.x, 0.0));
-        }
+        let mut path = Path::new(q, corners.edges.map(|e| way.of(e.even) * -1.0));
+        // It must not lead over the end of the surface.
+        let [lo, hi] = path.ends;
+        let end = self.bends.hold(lo) - lo + hi - self.bends.hold(hi);
         if end.x > 0.0 || end.y > 0.0 {
-            far = most(&bend);
+            let keep = vec2((end.x <= 0.0) as u32 as f64, (end.y <= 0.0) as u32 as f64);
+            path = Path::new(q, path.bend.map(|b| vec2(b.x * keep.x, b.y * keep.y)));
         }
-        (lo, hi) = (lo - far * third, hi + far * third);
-        let size = hi - lo;
-        if self.bends.wraps(size.x, size.y) {
+        let [lo, hi] = path.ends;
+        if self.bends.wraps(hi.x - lo.x, hi.y - lo.y) {
             return None;
         }
-        let ends = [lo, hi].map(|q| (self.bends.cell_of(q), q));
-        let (b, crossed) = if ends[0].0 == ends[1].0 {
-            (self.bends.sure.get(ends[0].0).within([lo, hi, hi]), Crossed::default())
-        } else {
-            self.bends.sure.over([ends[0], ends[1], ends[1]])?
+        let sure = &self.bends.sure;
+        let (b, crossed) = match sure.one(c.map(|c| c.cell), path.ends) {
+            Some(b) => (b, Crossed::default()),
+            None => sure.over(c.map(|c| (c.cell, c.q)), path.ends)?,
         };
 
-        let at = (q[0] + q[1] + q[2]) * third + (bend[0] + bend[1] + bend[2]) * (1.0 / 9.0);
-        let uv = self.map.uv(at);
-        let f = self.srf.eval(uv.x, uv.y) - (s[0].p + ((s[1].p - s[0].p) + (s[2].p - s[0].p)) * third);
+        // The higher derivatives often decide that nothing can be said yet. What
+        // they come to for the edges is less than for the box around them, but
+        // takes longer to work out.
+        let mut steps = Steps::new(&b, &path);
+        let (mut rest, mut more) = steps.rest(c, &crossed, corners.turn);
+        if corners.top + rest > 0.9 * limit {
+            steps.shrink(&path);
+            (rest, more) = steps.rest(c, &crossed, corners.turn);
+        }
+        if corners.top + rest > limit || more > limit {
+            return Some(Guess {
+                high: corners.top,
+                doubt: f64::INFINITY,
+            });
+        }
+
         let n = mean(s.map(|s| s.n));
         let n2 = n.norm2();
+        let per = 1.0 / n2;
         // The square of the part along the surface.
         let flat = |v: Vec3| {
             let up = v.dot(n);
-            (v.norm2() - up * up / n2).max(0.0)
+            (v.norm2() - up * up * per).max(0.0)
         };
         let (mut even, mut odd) = (0f64, 0f64);
         let mut sum = Vec3::ZERO;
-        for (k, e) in corners.edges.iter().enumerate() {
-            let (s, t, b) = (s[k], s[if k == 2 { 0 } else { k + 1 }], bend[k]);
+        for (k, (e, b)) in corners.edges.iter().zip(path.bend).enumerate() {
+            let (s, t) = (s[k], s[if k == 2 { 0 } else { k + 1 }]);
             let one = e.even + (s.dx + t.dx) * (0.5 * b.x) + (s.dy + t.dy) * (0.5 * b.y);
             let two = e.odd + (s.dx - t.dx) * (0.5 * b.x) + (s.dy - t.dy) * (0.5 * b.y);
             sum += one;
             even = even.max(flat(one));
             odd = odd.max(flat(two));
         }
-        let (mut start, mut corner) = (Vec3::ZERO, 0.0);
+        let (mut middle, mut corner) = (sum * (1.0 / 9.0), 0.0);
         if let Some(off) = off {
-            start = mean(off);
+            middle += mean(off);
             corner = off.map(flat).into_iter().fold(0.0, f64::max).sqrt();
         }
-        // What is in the middle that the corners do not tell.
-        let extra = f - start - sum * (1.0 / 9.0);
+        let along = corner + even.sqrt() * third + ODD * odd.sqrt() + more;
+        // How much higher or lower `G` is in the middle than the quadratic part.
         let [h, m] = [&corners.high, &corners.mids].map(|v| v[0] + v[1] + v[2]);
-        let bubble = f.dot(n) - h * third - m * (4.0 / 9.0);
-
-        // The largest first and second derivative of `q(l)` for a step from one
-        // corner to another.
-        let run = wide + far * 2.0;
-        let turn = far * 2.5;
-        let steps = Steps::new(&b, run, turn);
-        let (rest, more) = steps.rest(c, &crossed, corners.turn);
-        let flat = corner + even.sqrt() * third + ODD * odd.sqrt() + flat(extra).sqrt() + more;
-        // The middle is lower than the edges tell, or higher.
-        let side = |x: f64| x * bubble <= 0.0;
-        let top = if corners.high.into_iter().chain(corners.mids).all(side) {
-            corners.top.max(bubble.abs())
-        } else {
-            corners.top + bubble.abs()
+        let bubble = middle.dot(n) - h * third - m * (4.0 / 9.0);
+        // The least that the mean normal and the one at any place, which is a mix
+        // of those at the corners, have in common.
+        let up = s[0].n.dot(n).min(s[1].n.dot(n)).min(s[2].n.dot(n)) * per.sqrt();
+        let over = 1.0 / up;
+        let total = |bubble: f64, doubt: f64, extra: f64| {
+            let size = bubble.abs() + doubt;
+            // The middle is lower than the edges tell, or higher.
+            let side = |x: f64| x * bubble <= 0.0;
+            let top = if bubble.abs() >= doubt && corners.high.into_iter().chain(corners.mids).all(side) {
+                corners.top.max(size)
+            } else {
+                corners.top + size
+            };
+            let flat = along + extra;
+            let top = (top + ODD * corners.odd + rest + 0.67 * corners.turn * flat) * over;
+            let all = if up > 0.0 { (top * top + flat * flat).sqrt() } else { f64::INFINITY };
+            Guess {
+                high: corners.top,
+                doubt: all - corners.top,
+            }
         };
-        Some(corners.total(top, ODD * corners.odd + rest, flat))
+        // The value in the middle that the corners do not tell is the sum over
+        // them of an integral of the third derivative along the way there from
+        // the middle, with a weight that comes to 1/36.
+        let doubt = if crossed.kinks > 0.0 { f64::INFINITY } else { path.inner(&b) / 36.0 };
+        let first = total(bubble, doubt, doubt);
+        if first.high + first.doubt <= limit {
+            return Some(first);
+        }
+        // Looking there leaves none of that. The triangle has to be taken apart
+        // when this is not enough.
+        let best = total(bubble, 0.0, 0.0);
+        if best.high + best.doubt > limit {
+            return Some(first);
+        }
+        let at = (q[0] + q[1] + q[2]) * third + (path.bend[0] + path.bend[1] + path.bend[2]) * (1.0 / 9.0);
+        let uv = self.map.uv(at);
+        let f = self.srf.eval(uv.x, uv.y) - (s[0].p + ((s[1].p - s[0].p) + (s[2].p - s[0].p)) * third);
+        let extra = f - middle;
+        Some(total(bubble + extra.dot(n), 0.0, flat(extra).sqrt()))
+    }
+}
+
+/// The parameters `q(l)` over a triangle: a mix of those of the corners, and a
+/// bend over each edge.
+struct Path {
+    bend: [Vec2; 3],
+    /// The longest step between two corners in each direction.
+    wide: Vec2,
+    /// The largest size of a bend.
+    far: Vec2,
+    /// The least and the greatest parameters.
+    ends: [Vec2; 2],
+    /// The largest first derivative along each edge, for a step from one corner
+    /// to the other.
+    runs: [Vec2; 3],
+    /// The largest first and second derivative for any step between two places
+    /// of the triangle.
+    run: Vec2,
+    turn: Vec2,
+}
+
+impl Path {
+    #[inline]
+    fn new(q: [Vec2; 3], bend: [Vec2; 3]) -> Path {
+        let size = |v: Vec2| vec2(v.x.abs(), v.y.abs());
+        let more = |a: Vec2, b: Vec2| vec2(a.x.max(b.x), a.y.max(b.y));
+        let less = |a: Vec2, b: Vec2| vec2(a.x.min(b.x), a.y.min(b.y));
+        let (mut lo, mut hi) = range(q);
+        let wide = hi - lo;
+        let mut far = vec2(0.0, 0.0);
+        let mut runs = [far; 3];
+        for k in 0..3 {
+            let (j, i) = if k == 2 { (0, 1) } else { (k + 1, (k + 2) % 3) };
+            // As a Bezier triangle this has the parameters of the corners and
+            // these ones as control points, and never leaves their range.
+            let mid = (q[k] + q[j] + bend[k]) * 0.5;
+            (lo, hi) = (less(lo, mid), more(hi, mid));
+            // The derivative along an edge has three control points too.
+            let d = q[j] - q[k];
+            far = more(far, size(bend[k]));
+            runs[k] = more(size(d) + size(bend[k]), size(d + bend[j] - bend[i]));
+        }
+        // Along an edge the second derivative is twice the bend. For a step to a
+        // place on an edge that has a bend of the other sign it can be a quarter
+        // more.
+        let turn = |b: [f64; 3], far: f64| {
+            let same = b.iter().all(|&b| b >= 0.0) || b.iter().all(|&b| b <= 0.0);
+            if same { 2.0 * far } else { 2.5 * far }
+        };
+        Path {
+            bend,
+            wide,
+            far,
+            ends: [lo, hi],
+            run: more(runs[0], more(runs[1], runs[2])),
+            runs,
+            turn: vec2(turn(bend.map(|b| b.x), far.x), turn(bend.map(|b| b.y), far.y)),
+        }
+    }
+
+    /// Bound of the sum over the corners of the third derivative of the surface
+    /// for the step there from the middle.
+    ///
+    /// On these ways the parameters have a first derivative of at most the step
+    /// and two thirds of the bends, and a second one of at most 10/9 of them. The
+    /// steps come to at most 4/3 of the longest one between two corners, and
+    /// their third powers to 10/27 of the third power of that.
+    #[inline]
+    fn inner(&self, b: &Sure) -> f64 {
+        let cube = self.wide * 0.7182 + self.far * 0.9616;
+        let sum = self.wide * (4.0 / 3.0) + self.far * 2.0;
+        cubic(&b.three, cube.x, cube.y) + 3.0 * mixed(&b.two, sum, self.far * (10.0 / 9.0))
     }
 }
 
@@ -508,6 +620,12 @@ fn cubic(b: &[f64; 4], x: f64, y: f64) -> f64 {
 fn quartic(b: &[f64; 5], x: f64, y: f64) -> f64 {
     let yy = y * y;
     ((b[0] * x + 4.0 * b[1] * y) * x + 6.0 * b[2] * yy) * x * x + (4.0 * b[3] * x + b[4] * y) * yy * y
+}
+
+/// Bound of the second derivative over one step of each kind.
+#[inline]
+fn mixed(b: &[f64; 3], u: Vec2, v: Vec2) -> f64 {
+    b[0] * u.x * v.x + b[1] * (u.x * v.y + u.y * v.x) + b[2] * u.y * v.y
 }
 
 /// The vectors that turn a way along the surface into steps of the parameters.
@@ -561,9 +679,6 @@ struct Corners {
     long: f64,
     /// The largest distance between two normals.
     turn: f64,
-    /// The largest slope of `F` along the surface, and along its normal.
-    slip: f64,
-    steep: f64,
     /// The largest part of the ways to the surface that is not along the normal.
     flat: f64,
 }
@@ -579,8 +694,6 @@ impl Corners {
             top: 0.0,
             long: 0.0,
             turn: 0.0,
-            slip: 0.0,
-            steep: 0.0,
             flat: 0.0,
         };
         if let Some(off) = &off {
@@ -597,8 +710,6 @@ impl Corners {
             let (s, t) = (e.dot(p.n), e.dot(r.n));
             out.long = out.long.max(e.norm2());
             let (f, g) = (p.dx * d.x + p.dy * d.y - e, r.dx * d.x + r.dy * d.y - e);
-            out.slip = out.slip.max(f.norm2() - s * s).max(g.norm2() - t * t);
-            out.steep = out.steep.max(s.abs()).max(t.abs());
             let bend = r.n - p.n;
             out.turn = out.turn.max(bend.norm2());
             out.edges[k] = Edge {
@@ -615,65 +726,12 @@ impl Corners {
             out.mids[k] = 0.125 * (s - t);
             out.odd = out.odd.max(0.5 * (s + t).abs());
         }
-        out.slip = out.slip.max(0.0).sqrt();
         out.turn = out.turn.sqrt();
         out.long = out.long.sqrt();
         out.top = dome(out.high, out.mids);
         out
     }
 
-    /// The height with the parameters `q`, whose largest steps are `x` and `y`,
-    /// and what the bounds `b` say about the rest.
-    #[inline]
-    fn small(&self, q: [Vec2; 3], (x, y): (f64, f64), b: &Sure, crossed: Option<&Crossed>) -> Guess {
-        let mid = (q[0] + q[1] + q[2]) * (1.0 / 3.0);
-        let Moments(w3, w2) = Moments::new(q.map(|q| q - mid));
-        // The value in the middle is the sum over the corners of an integral of
-        // the third derivative along the way there from the middle, with a weight
-        // that comes to 1/36.
-        let third = (b.three[0] * w3[0] + 3.0 * (b.three[1] * w3[1] + b.three[2] * w3[2]) + b.three[3] * w3[3]) / 36.0;
-        let second = (b.two[0] * w2[0] + 2.0 * b.two[1] * w2[1] + b.two[2] * w2[2]) / 18.0;
-        let (three, four) = (cubic(&b.three, x, y), quartic(&b.four, x, y));
-        let rest = CUBIC[0] * (four + 4.0 * self.turn * three);
-        // A line across which more than the third derivative jumps is left to a
-        // closer look.
-        let leap = match crossed {
-            None => 0.0,
-            Some(j) if j.kinks == 0.0 => {
-                2.0 * (j.third[0] * b.three[0] * x * x * x + j.third[1] * b.three[3] * y * y * y)
-            }
-            Some(_) => f64::INFINITY,
-        };
-        let known = ODD * self.odd + third + self.turn * second + rest + CUBIC[1] * leap;
-        // The cubic with slopes of at most 1 at the corners is at most 0.451. The
-        // surface has turned a little from the corners to where it is looked at.
-        let flat = (1.0 + 2.0 * ODD) * self.flat
-            + 0.451 * self.slip
-            + (0.5 * self.steep + 0.7 * largest(self.high)) * self.turn
-            + third
-            + CUBIC[0] * four
-            + CUBIC[1] * leap;
-        self.total(self.top, known, flat)
-    }
-
-    /// The length of `F` when `G` is at most `known` more than `top`, and the part
-    /// of `F` along the surface at most `flat`.
-    #[inline]
-    fn total(&self, top: f64, known: f64, flat: f64) -> Guess {
-        let turn2 = self.turn * self.turn;
-        let all = if turn2 < 1.0 {
-            // The mean normal is a little shorter than 1, and is not the same
-            // everywhere in the triangle.
-            let up = (top + known + 0.67 * self.turn * flat) / (1.0 - turn2 / 3.0);
-            (up * up + flat * flat).sqrt()
-        } else {
-            f64::INFINITY
-        };
-        Guess {
-            high: top,
-            doubt: all - top,
-        }
-    }
 }
 
 /// Bounds of the derivatives of `F` for steps in a triangle, where the parameters
@@ -685,25 +743,48 @@ struct Steps<'a> {
     two: f64,
     three: f64,
     four: f64,
+    /// The parts of the last two that come from the second derivative of the
+    /// parameters.
+    bent: [f64; 2],
 }
 
 impl Steps<'_> {
-    fn new(b: &Sure, run: Vec2, turn: Vec2) -> Steps<'_> {
+    fn new<'a>(b: &'a Sure, path: &Path) -> Steps<'a> {
+        let (run, turn) = (path.run, path.turn);
         let (x, y, u, v) = (run.x, run.y, turn.x, turn.y);
         let (two, three) = (&b.two, &b.three);
-        let mixed = two[0] * x * u + two[1] * (x * v + y * u) + two[2] * y * v;
         let twice = three[0] * x * x * u
             + three[1] * (2.0 * x * y * u + x * x * v)
             + three[2] * (2.0 * x * y * v + y * y * u)
             + three[3] * y * y * v;
+        let bent = [3.0 * mixed(two, run, turn), 6.0 * twice + 3.0 * square(two, u, v)];
         Steps {
             b,
             run,
             turn,
             two: square(two, x, y),
-            three: cubic(three, x, y) + 3.0 * mixed,
-            four: quartic(&b.four, x, y) + 6.0 * twice + 3.0 * square(two, u, v),
+            three: cubic(three, x, y) + bent[0],
+            four: quartic(&b.four, x, y) + bent[1],
+            bent,
         }
+    }
+
+    /// Makes the bounds smaller. No step in a triangle is longer in both
+    /// directions than all those that lie between two edges are, and the way from
+    /// one edge to another is taken in two halves here.
+    fn shrink(&mut self, path: &Path) {
+        let (mut three, mut four) = (0f64, 0f64);
+        for (k, j) in [(0, 1), (1, 2), (2, 0)] {
+            let (a, b) = (path.runs[k], path.runs[j]);
+            let mid = (a + b) * 0.5;
+            for end in [a, b] {
+                let (x, y) = (end.x.max(mid.x), end.y.max(mid.y));
+                three = three.max(cubic(&self.b.three, x, y));
+                four = four.max(quartic(&self.b.four, x, y));
+            }
+        }
+        self.three = self.three.min(three + self.bent[0]);
+        self.four = self.four.min(four + self.bent[1]);
     }
 
     /// How far `G`, and the part of `F` along the surface, may be from the cubics

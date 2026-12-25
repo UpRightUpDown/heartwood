@@ -40,10 +40,6 @@ pub struct Sure {
     pub three: [f64; 4],
     /// By `xxxx` and so on.
     pub four: [f64; 5],
-    /// The second derivatives again, in the cells around it too.
-    pub near: [f64; 3],
-    /// Least size of these cells.
-    pub room: [f64; 2],
     pub pole: Option<Pole>,
 }
 
@@ -82,8 +78,6 @@ impl Sure {
         two: [f64::INFINITY; 3],
         three: [f64::INFINITY; 4],
         four: [f64::INFINITY; 5],
-        near: [f64::INFINITY; 3],
-        room: [0.0; 2],
         pole: None,
     };
 
@@ -98,9 +92,6 @@ impl Sure {
             b.two[2 * k] = b.two[2 * k].min(two);
             b.three[3 * k] = b.three[3 * k].min(three);
             b.four[4 * k] = b.four[4 * k].min(four);
-            // The way back to the foot may lead twice as far from the pole.
-            b.near[2 * k] = b.near[2 * k].min(2.0 * two);
-            b.room[1 - k] = b.room[1 - k].min(far);
         }
         b
     }
@@ -111,8 +102,6 @@ impl Sure {
             two: std::array::from_fn(|k| self.two[k].max(o.two[k])),
             three: std::array::from_fn(|k| self.three[k].max(o.three[k])),
             four: std::array::from_fn(|k| self.four[k].max(o.four[k])),
-            near: std::array::from_fn(|k| self.near[k].max(o.near[k])),
-            room: std::array::from_fn(|k| self.room[k].min(o.room[k])),
             pole: Pole::both(&self.pole, &o.pole),
         }
     }
@@ -126,8 +115,6 @@ impl Sure {
             two: back(self.two),
             three: back(self.three),
             four: back(self.four),
-            near: back(self.near),
-            room: back(self.room),
             pole: self.pole.map(|p| Pole {
                 level: !p.level,
                 at: if p.level { p.at } else { -p.at },
@@ -182,8 +169,8 @@ pub struct Table {
     at: Vec<Sure>,
     /// The number of the cell in the table for each step between lines.
     rank: [Vec<u16>; 2],
-    /// The middle of each cell.
-    mid: [Vec<f64>; 2],
+    /// The low and the high end of each cell.
+    ends: [Vec<[f64; 2]>; 2],
     /// What happens at the low end of each cell.
     lines: [Vec<Line>; 2],
     closed: [bool; 2],
@@ -251,7 +238,7 @@ impl Table {
         let mut at = Vec::with_capacity(n[0] * n[1]);
         let mut patch = Vec::with_capacity(n[0] * n[1]);
         for (b, y) in fy.iter().zip(&sy) {
-            work.row(y);
+            work.of = None;
             for (a, x) in fx.iter().zip(&sx) {
                 let pole = s.poles.iter().find(|p| {
                     let (v, i) = if p.0 { (s.lines[1], *b) } else { (s.lines[0], *a) };
@@ -261,41 +248,26 @@ impl Table {
                 patch.push([x.patch, y.patch]);
             }
         }
-        let size = |k: usize, i: usize| {
-            let i = [&fx, &fy][k][i];
-            s.lines[k][i + 1] - s.lines[k][i]
-        };
-        // The cells around each one.
-        let near = |k: usize, i: usize| {
-            let last = n[k] - 1;
-            let before = if i > 0 { Some(i - 1) } else { s.closed[k].then_some(last) };
-            let after = if i < last { Some(i + 1) } else { s.closed[k].then_some(0) };
-            [before, Some(i), after].into_iter().flatten()
-        };
-        let mut near_poles = Vec::with_capacity(at.len());
-        for j in 0..n[1] {
-            for i in 0..n[0] {
-                let (mut most, mut room) = ([0f64; 3], [f64::INFINITY; 2]);
-                for b in near(1, j) {
-                    for a in near(0, i) {
-                        let two = at[b * n[0] + a].two;
-                        most = std::array::from_fn(|k| most[k].max(two[k]));
-                        room = [room[0].min(size(0, a)), room[1].min(size(1, b))];
-                    }
-                }
-                let mut pole = at[j * n[0] + i].pole;
-                if let Some(p) = pole {
-                    let along = |k: usize| if p.level { at[j * n[0] + k].pole } else { at[k * n[0] + i].pole };
-                    let there = if p.level { near(0, i) } else { near(1, j) };
-                    pole = there.map(along).fold(pole, |a, b| Pole::both(&a, &b));
-                }
-                near_poles.push(pole);
-                let here = &mut at[j * n[0] + i];
-                (here.near, here.room) = (most, room);
+        // At a pole the growth has to hold in the cells beside each one too.
+        if !s.poles.is_empty() {
+            let near = |k: usize, i: usize| {
+                let last = n[k] - 1;
+                let before = if i > 0 { Some(i - 1) } else { s.closed[k].then_some(last) };
+                let after = if i < last { Some(i + 1) } else { s.closed[k].then_some(0) };
+                [before, Some(i), after].into_iter().flatten()
+            };
+            let poles: Vec<Option<Pole>> = (0..at.len())
+                .map(|c| {
+                    let (i, j, pole) = (c % n[0], c / n[0], at[c].pole);
+                    let level = pole?.level;
+                    let along = |k: usize| if level { at[j * n[0] + k].pole } else { at[k * n[0] + i].pole };
+                    let there = if level { near(0, i) } else { near(1, j) };
+                    there.map(along).fold(pole, |a, b| Pole::both(&a, &b))
+                })
+                .collect();
+            for (here, pole) in at.iter_mut().zip(poles) {
+                here.pole = pole;
             }
-        }
-        for (here, pole) in at.iter_mut().zip(near_poles) {
-            here.pole = pole;
         }
         let joints = Joints::new(s.srf);
         let line = |k: usize, i: usize| {
@@ -322,15 +294,18 @@ impl Table {
             }
         };
         let lines = [0, 1].map(|k| (0..n[k]).map(|i| line(k, i)).collect());
-        let mid = [&fx, &fy];
-        let mid = [0, 1].map(|k| {
-            let v = s.lines[k];
-            mid[k].iter().map(|&i| 0.5 * (v[i] + v[i + 1])).collect()
+        // What lies between two cells is less than the rounding of parameters, and
+        // counts to the first one.
+        let from = [&fx, &fy];
+        let ends = [0, 1].map(|k| {
+            let (v, from) = (s.lines[k], from[k]);
+            let end = |i: usize| if i < from.len() { v[from[i]] } else { v[v.len() - 1] };
+            (0..from.len()).map(|i| [if i > 0 { end(i) } else { v[0] }, end(i + 1)]).collect()
         });
         Table {
             at,
             rank: [rx, ry],
-            mid,
+            ends,
             lines,
             closed: s.closed,
         }
@@ -342,28 +317,49 @@ impl Table {
         [self.rank[0][i], self.rank[1][j]]
     }
 
+    /// The bounds in the range between two places, when that lies in one cell,
+    /// which is where the corners `c` of a triangle in this range are.
     #[inline]
-    pub fn get(&self, [i, j]: [u16; 2]) -> &Sure {
-        &self.at[j as usize * self.mid[0].len() + i as usize]
+    pub fn one(&self, c: [[u16; 2]; 3], [lo, hi]: [Vec2; 2]) -> Option<Sure> {
+        if c[0] != c[1] || c[1] != c[2] {
+            return None;
+        }
+        let [i, j] = c[0].map(usize::from);
+        let ([a, b], [d, e]) = (self.ends[0][i], self.ends[1][j]);
+        (a <= lo.x && hi.x <= b && d <= lo.y && hi.y <= e)
+            .then(|| self.at[j * self.ends[0].len() + i].within([lo, hi, hi]))
     }
 
-    /// Bounds for the triangle between three places, which are given with their
-    /// cells, and the lines that it crosses. Nothing when the first derivatives
-    /// jump on the way.
-    pub fn over(&self, c: [([u16; 2], Vec2); 3]) -> Option<(Sure, Crossed)> {
-        // The range of cells in each direction. On a closed surface it may run
-        // over the end.
-        let n = [self.mid[0].len(), self.mid[1].len()];
+    /// Bounds for the range between two places that holds a triangle, whose
+    /// corners are given with their cells, and the lines that cross it. Nothing
+    /// when the first derivatives jump on the way.
+    pub fn over(&self, c: [([u16; 2], Vec2); 3], [low, high]: [Vec2; 2]) -> Option<(Sure, Crossed)> {
+        // The cells in each direction. On a closed surface they may run over the
+        // end.
+        let n = [self.ends[0].len(), self.ends[1].len()];
         let range = [0, 1].map(|k| {
+            let of = |q: Vec2| if k == 0 { q.x } else { q.y };
             let at = c.map(|(cell, q)| {
-                let i = cell[k] as usize;
-                if !self.closed[k] {
-                    return i as i64;
-                }
-                let x = if k == 0 { q.x } else { q.y };
-                i as i64 + n[k] as i64 * ((x - self.mid[k][i]) / TAU).round() as i64
+                let [a, b] = self.ends[k][cell[k] as usize];
+                let off = of(q) - 0.5 * (a + b);
+                let turns = if self.closed[k] && off.abs() > 3.0 { (off / TAU).round() as i64 } else { 0 };
+                cell[k] as i64 + n[k] as i64 * turns
             });
-            let (lo, hi) = (at[0].min(at[1]).min(at[2]), at[0].max(at[1]).max(at[2]));
+            let (mut lo, mut hi) = (at[0].min(at[1]).min(at[2]), at[0].max(at[1]).max(at[2]));
+            // An end of a cell with a number that may be over the end.
+            let end = |i: i64, side: usize| match self.ends[k].get(i as usize) {
+                Some(ends) => ends[side],
+                None => {
+                    let turn = i.div_euclid(n[k] as i64);
+                    self.ends[k][i.rem_euclid(n[k] as i64) as usize][side] + turn as f64 * TAU
+                }
+            };
+            while (self.closed[k] || lo > 0) && of(low) < end(lo, 0) {
+                lo -= 1;
+            }
+            while (self.closed[k] || hi + 1 < n[k] as i64) && of(high) > end(hi, 1) {
+                hi += 1;
+            }
             (lo.rem_euclid(n[k] as i64) as usize, (hi - lo) as usize)
         });
         let cells = |k: usize| {
@@ -387,7 +383,7 @@ impl Table {
                     Line::Third => crossed.third[k] += 1.0,
                     Line::Kinks(v) => {
                         let far = match sure.pole {
-                            Some(p) if p.level == (k == 0) => p.far(c.map(|c| c.1)),
+                            Some(p) if p.level == (k == 0) => p.far([low, high, high]),
                             _ => f64::INFINITY,
                         };
                         let mut most = [0f64; 2];
@@ -403,13 +399,13 @@ impl Table {
                 }
             }
         }
-        Some((sure.within(c.map(|c| c.1)), crossed))
+        Some((sure.within([low, high, high]), crossed))
     }
 
     /// The same table for rows that run the other way: the new `x` is the old
     /// `y`, the new `y` is minus the old `x`.
     pub fn turned(&self) -> Table {
-        let [nx, ny] = [self.mid[0].len(), self.mid[1].len()];
+        let [nx, ny] = [self.ends[0].len(), self.ends[1].len()];
         let mut at = Vec::with_capacity(self.at.len());
         for i in (0..nx).rev() {
             at.extend((0..ny).map(|j| self.at[j * nx + i].turned()));
@@ -428,7 +424,7 @@ impl Table {
                 self.rank[1].clone(),
                 self.rank[0].iter().rev().map(|r| last - r).collect(),
             ],
-            mid: [self.mid[1].clone(), self.mid[0].iter().rev().map(|x| -x).collect()],
+            ends: [self.ends[1].clone(), self.ends[0].iter().rev().map(|[a, b]| [-b, -a]).collect()],
             lines: [from_y.collect(), from_x.collect()],
             closed: [self.closed[1], self.closed[0]],
         }
@@ -498,7 +494,8 @@ struct Work<'a> {
     /// The first parameter of the table is the second one of the surface.
     turn: bool,
     degrees: [usize; 2],
-    /// Control points in powers of `y`, for the patch with this number in `x`.
+    /// Control points in powers of `y`, for the patch with this number in `x`
+    /// and the row of cells that is being worked on.
     row: Vec<Hom>,
     of: Option<usize>,
     /// The same in powers of `x` too.
@@ -517,6 +514,17 @@ const FALL: [[f64; 5]; LAST + 1] = {
             out[n][k] = if n >= k { out[n][k - 1] * (n - k + 1) as f64 } else { 0.0 };
             k += 1;
         }
+        n += 1;
+    }
+    out
+};
+
+/// One over the powers of `SHRINK`.
+const GROW: [f64; LAST + 1] = {
+    let mut out = [1.0; LAST + 1];
+    let mut n = 1;
+    while n <= LAST {
+        out[n] = out[n - 1] / SHRINK;
         n += 1;
     }
     out
@@ -561,11 +569,6 @@ impl<'a> Work<'a> {
         }
     }
 
-    /// Goes on to another row of cells.
-    fn row(&mut self, _: &Step) {
-        self.of = None;
-    }
-
     /// The bounds in the cell of two steps. `pole` tells the side of it that is
     /// one point: whether `y` is constant there, and where.
     fn cell(&mut self, x: &Step, y: &Step, pole: Option<(bool, f64)>, depth: u32) -> Sure {
@@ -595,18 +598,15 @@ impl<'a> Work<'a> {
                 None => Some([0.0; 3]),
             };
             if let Some(grow) = grow
-                && let Some(s) = Series::new(&mut self.both, self.degrees)
+                && let Some(most) = bounds(&mut self.both, self.degrees)
             {
                 let power = |h: f64| [1.0, h, h * h, h * h * h, h * h * h * h];
                 let (a, b) = (power(1.0 / half[0]), power(1.0 / half[1]));
-                let of = |i: usize, j: usize| s.most(i, j) * a[i] * b[j];
-                let two = [of(2, 0), of(1, 1), of(0, 2)];
+                let of = |i: usize, j: usize| most[i][j] * a[i] * b[j];
                 return Sure {
-                    two,
+                    two: [of(2, 0), of(1, 1), of(0, 2)],
                     three: [of(3, 0), of(2, 1), of(1, 2), of(0, 3)],
                     four: [of(4, 0), of(3, 1), of(2, 2), of(1, 3), of(0, 4)],
-                    near: two,
-                    room: [0.0; 2],
                     pole: pole.map(|(level, at)| Pole { level, at, grow }),
                 };
             }
@@ -656,11 +656,11 @@ impl Work<'_> {
                 last = std::array::from_fn(|c| last[c] * end + h[c] - point[c] * h[3]);
             }
         }
-        let s = Series::new(&mut self.rest, self.degrees)?;
+        let most = bounds(&mut self.rest, self.degrees)?;
         let h = 1.0 / half[!level as usize];
         // The distance counts in halves of the cell too.
         let far = 1.0 / half[level as usize];
-        let most = |k: usize| if level { s.most(k, 0) } else { s.most(0, k) };
+        let most = |k: usize| if level { most[k][0] } else { most[0][k] };
         Some([most(2) * h * h * far, most(3) * h * h * h * far, most(4) * h * h * h * h * far])
     }
 }
@@ -669,119 +669,274 @@ fn mix<'a>(all: impl Iterator<Item = (f64, &'a Hom)>) -> Hom {
     all.fold([0.0; 4], |sum, (k, h)| std::array::from_fn(|c| sum[c] + k * h[c]))
 }
 
-/// The quotient of two polynomials as a power series in a cell from -1 to 1 in
-/// both directions.
-struct Series {
-    /// Sizes of the terms up to the order `TERMS`.
-    size: [[f64; TERMS + 1]; TERMS + 1],
-    /// The part of a derivative of the second, third or fourth order that comes
-    /// from higher terms, but for how it is taken.
-    high: [f64; 3],
+/// Largest sizes, in a cell from -1 to 1 in both directions, of the derivatives
+/// that are taken `i` times by `x` and `j` times by `y`, as `[i][j]`, up to the
+/// fourth. `both` are the polynomials by powers, with the weight last. Nothing
+/// when the weight may come close to zero, as far as this can tell.
+fn bounds(both: &mut [Hom], [p, q]: [usize; 2]) -> Option<[[f64; 5]; 5]> {
+    // The derivatives do not depend on where the surface is. With its middle at
+    // zero the terms are smallest.
+    let scale = 1.0 / both[0][3];
+    let mid = both[0].map(|x| x * scale);
+    for h in both.iter_mut() {
+        let w = h[3] * scale;
+        *h = [h[0] * scale - mid[0] * w, h[1] * scale - mid[1] * w, h[2] * scale - mid[2] * w, w];
+    }
+    let w = |k: usize, l: usize| both[k * (q + 1) + l][3];
+    // The weights of a surface that was made by sweeping or turning a curve are
+    // products of one number for each direction. What is less than this next to
+    // the weight in the middle comes from rounding.
+    if (1..=p).all(|k| (1..=q).all(|l| (w(k, l) - w(k, 0) * w(0, l)).abs() < 1e-13)) {
+        apart(both, [p, q])
+    } else {
+        together(both, [p, q])
+    }
 }
 
-impl Series {
-    /// `both` are the polynomials by powers, with the weight last. Nothing when
-    /// the weight may come close to zero, as far as this can tell.
-    fn new(both: &mut [Hom], [p, q]: [usize; 2]) -> Option<Series> {
-        let at = |k: usize, l: usize| k * (q + 1) + l;
-        // The derivatives do not depend on where the surface is. With its middle
-        // at zero the terms are smallest.
-        let scale = 1.0 / both[0][3];
-        let mid = both[0].map(|x| x * scale);
-        for h in both.iter_mut() {
-            let w = h[3] * scale;
-            *h = [h[0] * scale - mid[0] * w, h[1] * scale - mid[1] * w, h[2] * scale - mid[2] * w, w];
-        }
-        // Sums of the sizes of all terms of one order, for the weight and for
-        // the polynomial, where that is not worked out term by term.
-        let (mut weight, mut sums) = ([0.0; LAST + 1], [0.0; LAST + 1]);
-        for k in 0..=p {
-            for l in 0..=q {
-                let h = &both[at(k, l)];
-                weight[k + l] += h[3].abs();
-                if k + l > TERMS {
-                    sums[k + l] += (h[0] * h[0] + h[1] * h[1] + h[2] * h[2]).sqrt();
-                }
-            }
-        }
-        // An order is the sum of the ones before it, each times one of these.
-        // With the powers of `SHRINK` taken out the factors must not come to more
-        // than 1. Far less than that makes the bounds better.
+/// A weight that depends on one direction only, and is 1 in the middle.
+struct Weight {
+    /// By power, without the 1.
+    w: [f64; MAX_DEGREE + 1],
+    degree: usize,
+    /// The quotient is worked out or bounded term by term up to this power.
+    last: usize,
+}
+
+/// Sizes of the terms of a series in one direction, by power.
+type Sizes = [f64; FAR + 1];
+
+impl Weight {
+    fn new(degree: usize, of: impl Fn(usize) -> f64) -> Option<Weight> {
+        let mut w = [0.0; MAX_DEGREE + 1];
         let mut over = 0.0;
-        for w in weight[1..=p + q].iter().rev() {
-            over = (over + w) / SHRINK;
+        for k in (1..=degree).rev() {
+            w[k] = of(k);
+            over = (over + w[k].abs()) / SHRINK;
         }
-        if !(over <= OVER) {
-            return None;
-        }
-        let rational = over > 0.0;
-        let mut terms = [[[0f64; 3]; TERMS + 1]; TERMS + 1];
-        let mut size = [[0f64; TERMS + 1]; TERMS + 1];
-        for order in 1..=TERMS {
-            for k in 0..=order {
-                let l = order - k;
-                let mut t = if k <= p && l <= q {
-                    let h = &both[at(k, l)];
-                    [h[0], h[1], h[2]]
-                } else {
-                    [0.0; 3]
-                };
-                if rational {
-                    for a in 0..=k.min(p) {
-                        for b in 0..=l.min(q) {
-                            if (a, b) != (0, 0) {
-                                let (w, s) = (both[at(a, b)][3], &terms[k - a][l - b]);
-                                t = [t[0] - w * s[0], t[1] - w * s[1], t[2] - w * s[2]];
-                            }
-                        }
-                    }
-                }
-                terms[k][l] = t;
-                size[k][l] = (t[0] * t[0] + t[1] * t[1] + t[2] * t[2]).sqrt();
-                sums[order] += size[k][l];
-            }
-        }
-        let (mut most, mut last) = (0.0, p + q);
-        if rational {
-            last = last.max(FAR);
-            for order in TERMS + 1..=last {
-                sums[order] += (1..=(p + q).min(order)).map(|j| weight[j] * sums[order - j]).sum::<f64>();
-            }
-            // If these are at most `most` times the powers of `SHRINK`, all later
-            // ones are too.
-            let mut power = 1.0;
-            for (order, s) in sums[..=last].iter().enumerate() {
-                if order + p + q > last {
-                    most = f64::max(most, s / power);
-                }
-                power *= SHRINK;
-            }
-        }
-        let high = [2, 3, 4].map(|k| {
-            let sum: f64 = (TERMS + 1..=last).map(|n| sums[n] * FALL[n][k]).sum();
-            sum + most * BEYOND[k]
-        });
-        Some(Series { size, high })
+        // Without a weight the quotient is the polynomial itself.
+        let last = if over > 0.0 { FAR } else { degree };
+        (over <= OVER).then_some(Weight { w, degree, last })
     }
 
-    /// The largest size in the cell of the derivative that is taken `i` and `j`
-    /// times.
-    fn most(&self, i: usize, j: usize) -> f64 {
-        // Of all ways to take as many derivatives the ones that are asked for
-        // are only some, and all of them together are what `high` counts.
-        const WAYS: [[f64; 5]; 3] = [
-            [1.0, 2.0, 1.0, 0.0, 0.0],
-            [1.0, 3.0, 3.0, 1.0, 0.0],
-            [1.0, 4.0, 6.0, 4.0, 1.0],
-        ];
-        let mut sum = self.high[i + j - 2] / WAYS[i + j - 2][i];
-        for k in i..=TERMS - j {
-            for l in j..=TERMS - k {
-                sum += self.size[k][l] * FALL[k][i] * FALL[l][j];
+    /// The sums over all terms of what is left of them after 0 to 4 derivatives.
+    /// `s` holds the sizes of the terms of the quotient up to the power `known`
+    /// and those of the polynomial after that.
+    fn sums(&self, s: &mut Sizes, known: usize, from: usize) -> [f64; 5] {
+        let mut out = [0.0; 5];
+        let mut most = 0.0;
+        if self.last == FAR {
+            for n in known + 1..=FAR {
+                s[n] += (1..=self.degree.min(n)).map(|k| self.w[k].abs() * s[n - k]).sum::<f64>();
+            }
+            // When the last ones are at most `most` times the powers of `SHRINK`,
+            // all later ones are too.
+            for n in FAR + 1 - self.degree..=FAR {
+                most = f64::max(most, s[n] * GROW[n]);
             }
         }
-        sum
+        for n in from..=self.last {
+            for k in 0..5 {
+                out[k] += s[n] * FALL[n][k];
+            }
+        }
+        for k in 0..5 {
+            out[k] += most * BEYOND[k];
+        }
+        out
     }
+}
+
+/// The bounds when the weight is a product of one for each direction. Then the
+/// polynomial can be divided by one after the other, and high powers in one
+/// direction say nothing about the derivatives in the other.
+fn apart(both: &[Hom], [p, q]: [usize; 2]) -> Option<[[f64; 5]; 5]> {
+    let at = |k: usize, l: usize| {
+        let h = &both[k * (q + 1) + l];
+        [h[0], h[1], h[2]]
+    };
+    let size = |t: [f64; 3]| (t[0] * t[0] + t[1] * t[1] + t[2] * t[2]).sqrt();
+    let less = |t: [f64; 3], w: f64, o: [f64; 3]| [t[0] - w * o[0], t[1] - w * o[1], t[2] - w * o[2]];
+    let x = Weight::new(p, |k| both[k * (q + 1)][3])?;
+    let y = Weight::new(q, |l| both[l][3])?;
+
+    // The terms after the division by the weight in `x`, for each power of `y`.
+    // Those of high powers are only bounded, all of them together.
+    let mut terms = [[[0.0; 3]; MAX_DEGREE + 1]; TERMS + 1];
+    let mut high = [[0.0; 5]; MAX_DEGREE + 1];
+    let first = TERMS.min(x.last);
+    for l in 0..=q {
+        for k in 0..=first {
+            let mut t = if k <= p { at(k, l) } else { [0.0; 3] };
+            if x.last == FAR {
+                for a in 1..=k.min(p) {
+                    t = less(t, x.w[a], terms[k - a][l]);
+                }
+            }
+            terms[k][l] = t;
+        }
+        if x.last > TERMS {
+            let mut s = [0.0; FAR + 1];
+            for k in 0..=p.max(TERMS) {
+                s[k] = size(if k <= TERMS { terms[k][l] } else { at(k, l) });
+            }
+            high[l] = x.sums(&mut s, TERMS, TERMS + 1);
+        }
+    }
+    // Then by the one in `y`.
+    let mut out = [[0.0; 5]; 5];
+    for (k, row) in terms[..=first].iter().enumerate() {
+        let mut s = [0.0; FAR + 1];
+        let mut done = [[0.0; 3]; TERMS + 1];
+        for l in 0..=TERMS.min(y.last) {
+            let mut t = if l <= q { row[l] } else { [0.0; 3] };
+            if y.last == FAR {
+                for b in 1..=l.min(q) {
+                    t = less(t, y.w[b], done[l - b]);
+                }
+            }
+            done[l] = t;
+            s[l] = size(t);
+        }
+        for l in TERMS + 1..=q {
+            s[l] = size(row[l]);
+        }
+        let sums = y.sums(&mut s, TERMS, 0);
+        for i in 0..=k.min(4) {
+            for j in 0..5 {
+                out[i][j] += FALL[k][i] * sums[j];
+            }
+        }
+    }
+    if x.last > TERMS {
+        for i in 0..5 {
+            let mut s = [0.0; FAR + 1];
+            for l in 0..=q {
+                s[l] = high[l][i];
+            }
+            let sums = y.sums(&mut s, 0, 0);
+            for j in 0..5 {
+                out[i][j] += sums[j];
+            }
+        }
+    }
+    Some(out)
+}
+
+/// The bounds for any other weight. Where the terms are not worked out, those of
+/// one order in both directions are bounded together.
+fn together(both: &[Hom], [p, q]: [usize; 2]) -> Option<[[f64; 5]; 5]> {
+    let at = |k: usize, l: usize| &both[k * (q + 1) + l];
+    let mut weight = [0.0; LAST + 1];
+    for k in 0..=p {
+        for l in 0..=q {
+            weight[k + l] += at(k, l)[3].abs();
+        }
+    }
+    let over = weight[1..=p + q].iter().rev().fold(0.0, |over, w| (over + w) / SHRINK);
+    if !(over <= OVER) {
+        return None;
+    }
+    let mut terms = [[[0f64; 3]; TERMS + 1]; TERMS + 1];
+    let mut size = [[0f64; TERMS + 1]; TERMS + 1];
+    for order in 1..=TERMS {
+        for k in 0..=order {
+            let l = order - k;
+            let mut t = [0.0; 3];
+            if k <= p && l <= q {
+                let h = at(k, l);
+                t = [h[0], h[1], h[2]];
+            }
+            for a in 0..=k.min(p) {
+                for b in 0..=l.min(q) {
+                    if (a, b) != (0, 0) {
+                        let (w, s) = (at(a, b)[3], &terms[k - a][l - b]);
+                        t = [t[0] - w * s[0], t[1] - w * s[1], t[2] - w * s[2]];
+                    }
+                }
+            }
+            terms[k][l] = t;
+            size[k][l] = (t[0] * t[0] + t[1] * t[1] + t[2] * t[2]).sqrt();
+        }
+    }
+    // What the higher terms come to in a derivative that is taken so many times
+    // in one direction, of so many times in all. Only the terms that have at
+    // least that power in this direction count.
+    let last = FAR.max(p + q);
+    let high = |axis: usize| {
+        let power = |k: usize, l: usize| if axis == 0 { k } else { l };
+        // The weights by order, and by the power in this direction up to 4.
+        let mut w = [[0.0; 5]; LAST + 1];
+        let mut sums = [[0.0; 5]; LAST + 1];
+        for k in 0..=p {
+            for l in 0..=q {
+                let h = at(k, l);
+                w[k + l][power(k, l).min(4)] += h[3].abs();
+                if k + l > TERMS {
+                    let one = (h[0] * h[0] + h[1] * h[1] + h[2] * h[2]).sqrt();
+                    sums[k + l][..=power(k, l).min(4)].iter_mut().for_each(|s| *s += one);
+                }
+            }
+        }
+        for order in 1..=TERMS {
+            for k in 0..=order {
+                let one = size[k][order - k];
+                sums[order][..=power(k, order - k).min(4)].iter_mut().for_each(|s| *s += one);
+            }
+        }
+        // The factors with the powers of `SHRINK` taken out.
+        let mut factor = [0.0; 5];
+        for m in 1..=p + q {
+            for a in 0..5 {
+                factor[a] += w[m][a] * GROW[m];
+            }
+        }
+        for n in TERMS + 1..=last {
+            for m in 1..=(p + q).min(n) {
+                let from = sums[n - m];
+                for a in 0..=m.min(4) {
+                    for i in 0..a {
+                        sums[n][i] += w[m][a] * from[0];
+                    }
+                    for i in a..5 {
+                        sums[n][i] += w[m][a] * from[i - a];
+                    }
+                }
+            }
+        }
+        // As in `Weight::sums`. A term with a power can also come from one with a
+        // lower power.
+        let mut most = [0f64; 5];
+        for i in 0..5 {
+            for n in last + 1 - (p + q)..=last {
+                most[i] = most[i].max(sums[n][i] * GROW[n]);
+            }
+            let lower: f64 = (1..=i).map(|a| factor[a] * most[i - a]).sum();
+            let same = factor[0] + if i == 0 { factor[1..].iter().sum() } else { factor[i + 1..].iter().sum::<f64>() };
+            most[i] = most[i].max(lower / (1.0 - same));
+        }
+        let mut out = [[0.0; 5]; 5];
+        for i in 0..5 {
+            for k in i.max(1)..5 {
+                let sum: f64 = (TERMS + 1..=last).map(|n| sums[n][i] * FALL[n][k]).sum();
+                out[i][k] = sum + most[i] * BEYOND[k];
+            }
+        }
+        out
+    };
+    let high = [high(0), high(1)];
+    let mut out = [[0.0; 5]; 5];
+    for i in 0..5 {
+        for j in 0..5 - i {
+            let mut sum = high[0][i][i + j].min(high[1][j][i + j]);
+            for k in i..=TERMS - j {
+                for l in j..=TERMS - k {
+                    sum += size[k][l] * FALL[k][i] * FALL[l][j];
+                }
+            }
+            out[i][j] = sum;
+        }
+    }
+    Some(out)
 }
 
 /// How the patches of a surface meet.
