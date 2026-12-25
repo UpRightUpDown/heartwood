@@ -502,6 +502,7 @@ static void meshes(void) {
     NEAR(m.area, 20 * PI, 0.01);
     OK(hw_mesh_view(pair[0], &v));
     CHECK(v.bad_face_count == 0 && v.triangle_count > 100);
+    CHECK(v.deviation > 0.0 && v.deviation <= fine.chord * (1.0 + 1e-9));
     for (i = 0; i < 3 * v.triangle_count; i++) {
         CHECK(v.triangles[i] < v.position_count && v.triangle_normals[i] < v.normal_count);
     }
