@@ -851,6 +851,61 @@ static void reports(void) {
     OK(hw_free(b));
 }
 
+static void pictures(void) {
+    HwViewOptions top = {{0, 0, -1}, {0, 1, 0}, 0.01, 0, 0};
+    HwTransform places[2] = {{{{1, 0, 0, 0}, {0, 1, 0, 0}, {0, 0, 1, 0}}},
+                             {{{1, 0, 0, 9}, {0, 1, 0, 0}, {0, 0, 1, 0}}}};
+    const HwBody *pair[2];
+    HwBody *rod;
+    HwPicture *picture;
+    HwPictureLine lines[8];
+    HwVec2 points[400];
+    HwBytes *bytes;
+    const uint8_t *data;
+    size_t count, size, i;
+    int visible = 0;
+
+    OK(hw_cylinder(NULL, 2, 5, &rod));
+    /* From a slant a rod has two circles and two outlines, and half of the lower circle
+     * is hidden. */
+    pair[0] = pair[1] = rod;
+    OK(hw_draw(pair, NULL, 1, NULL, &picture));
+    OK(hw_picture_lines(picture, lines, 8, &count));
+    CHECK(count == 5);
+    for (i = 0; i < count; i++) {
+        visible += lines[i].visible;
+        CHECK((lines[i].kind == HW_OUTLINE) == (lines[i].on == HW_FACE));
+        CHECK(lines[i].shape == (lines[i].kind == HW_OUTLINE ? HW_LINE : HW_ELLIPSE));
+    }
+    CHECK(visible == 4);
+    OK(hw_free(picture));
+
+    /* Two copies from above are two circles. */
+    OK(hw_draw(pair, places, 2, &top, &picture));
+    OK(hw_picture_lines(picture, lines, 8, &count));
+    CHECK(count == 2 && lines[0].shape == HW_CIRCLE && lines[1].body == 1);
+    NEAR(lines[1].center.x, 9, 1e-12);
+    NEAR(lines[1].radius, 2, 1e-12);
+    NEAR(fabs(lines[1].turn), 2 * PI, 1e-12);
+    OK(hw_picture_points(picture, 1, points, 400, &count));
+    CHECK(count > 20);
+    NEAR(points[count / 3].x, 9 + 2 * cos(lines[1].angle + lines[1].turn * (double)(count / 3) / (double)(count - 1)), 1e-12);
+    FAILS(hw_picture_points(picture, 2, points, 400, &count), HW_ERROR_NOT_FOUND);
+    OK(hw_picture_bytes(picture, HW_PICTURE_SVG, &bytes));
+    OK(hw_bytes_view(bytes, &data, &size));
+    CHECK(size > 100 && memcmp(data, "<svg ", 5) == 0);
+    OK(hw_free(bytes));
+    FAILS(hw_picture_bytes(picture, 2, &bytes), HW_ERROR_ARGUMENT);
+    OK(hw_free(picture));
+
+    top.direction.z = 0;
+    SAYS(hw_draw(pair, NULL, 1, &top, &picture), HW_ERROR_ARGUMENT, "no direction");
+    top.direction.z = 1;
+    top.tolerance = 0;
+    FAILS(hw_draw(pair, NULL, 1, &top, &picture), HW_ERROR_ARGUMENT);
+    OK(hw_free(rod));
+}
+
 int main(void) {
     CHECK(hw_abi_version() == HW_ABI_VERSION);
     CHECK(strlen(hw_version()) >= 5);
@@ -864,6 +919,7 @@ int main(void) {
     files();
     versions();
     relations();
+    pictures();
     reports();
     CHECK(hw_live_objects() == 0);
     printf("%d failures\n", failures);

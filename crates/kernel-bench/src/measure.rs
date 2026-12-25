@@ -162,8 +162,32 @@ pub fn time<K: Kernel>(k: &mut K, c: &Case) -> Value {
     }
 }
 
-/// The growth of the process at its peak during the first run, and what each
-/// further result adds that is kept.
+/// Seconds in which [`growth`] should be done.
+fn patience() -> f64 {
+    (4.0 * setting("BENCH_SECONDS", 1.5)).max(2.0)
+}
+
+/// Bytes that each call adds to what the program holds, and the number of calls.
+/// Kernels that keep all solids in one array take memory in large steps, so a few
+/// calls would say little: there are 100, or as many as fit into the time, but 10 as
+/// long as that does not take five times as long.
+fn growth(mut add: impl FnMut() -> Res<()>) -> Res<(usize, usize)> {
+    let (from, start, mut n) = (memory::held(), Instant::now(), 0);
+    loop {
+        add()?;
+        n += 1;
+        let spent = start.elapsed().as_secs_f64() / patience();
+        if n >= 100 || (n >= 10 && spent > 1.0) || spent > 5.0 {
+            return Ok((memory::held().saturating_sub(from) / n, n));
+        }
+    }
+}
+
+/// Three numbers for one case. The first is the growth of the process at its peak
+/// during the first run. The second is what each further result adds while the
+/// solids that it came from are still there, which is little for a kernel whose
+/// results share faces with them. The third is what a result takes on its own,
+/// once those solids are gone.
 pub fn memory<K: Kernel>(k: &mut K, c: &Case) -> Value {
     let row = guard(|| {
         // What a kernel sets up once does not belong to the case.
@@ -174,20 +198,31 @@ pub fn memory<K: Kernel>(k: &mut K, c: &Case) -> Value {
             let s = k.cut(&a, &b)?;
             k.volume(&s)
         });
+        let begin = Instant::now();
         let on = c.prepare(k)?;
-        let start = Instant::now();
         let (peak, first) = memory::peak(|| c.perform(k, &on));
         let mut all = vec![first?];
-        // Small results need many of them, since the system counts in pages.
-        let once = start.elapsed().as_secs_f64();
-        let more = ((1.0 / once) as usize).clamp(1, 100);
-        all.reserve(more);
-        let from = memory::held();
-        for _ in 0..more {
+        let once = begin.elapsed();
+        let (kept, held) = growth(|| {
             all.push(c.perform(k, &on)?);
-        }
-        let kept = memory::held().saturating_sub(from) / more;
-        Ok(json!({"case": c.name, "peak_bytes": peak, "kept_bytes": kept, "held": more}))
+            Ok(())
+        })?;
+        drop((all, on));
+        // Where one run takes longer than the time for all of them, this is left out.
+        let mut all = vec![];
+        let alone = if once.as_secs_f64() > patience() {
+            None
+        } else {
+            let (each, _) = growth(|| {
+                let on = c.prepare(k)?;
+                all.push(c.perform(k, &on)?);
+                Ok(())
+            })?;
+            Some(each)
+        };
+        Ok(json!({
+            "case": c.name, "peak_bytes": peak, "kept_bytes": kept, "held": held, "alone_bytes": alone
+        }))
     });
     c.tidy();
     row.unwrap_or_else(|e| failure(&c.name, e))

@@ -159,7 +159,7 @@ impl Kernel for Heartwood {
     fn read_step(&mut self, text: &[u8]) -> Res<Placed> {
         let mut found = heartwood_step::read_with(text, &ReadOptions::default())?;
         match (found.bodies.pop(), found.bodies.len()) {
-            (Some(b), 0) => Ok(b.into()),
+            (Some(b), 0) => Ok(b),
             (_, n) => Err(Error::Refused(format!(
                 "not one solid but {n} more; {:?}",
                 found.warnings.first()

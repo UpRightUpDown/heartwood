@@ -1,22 +1,26 @@
-//! Reading a file of either format, and files that hold many versions.
+//! Reading a file of any format, and files that hold many versions.
 
 use crate::{far_solids, load, save};
 use heartwood::Body;
 use heartwood::save::{MAGIC, SaveError, Saved, Writer, read as read_native};
 use heartwood::topo::check;
 use heartwood_step::{
-    Assembly, ErrorKind, Part, Placed, ReadOptions, Solid, StepError, read_assembly,
+    Assembly, ErrorKind, Part, Place, ReadOptions, Solid, StepError, read_assembly,
 };
 use std::fmt;
-use std::fs::{OpenOptions, TryLockError};
+use std::fs::{File, OpenOptions, TryLockError};
 use std::io::{self, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::thread;
+use std::time::Duration;
 
 /// Why nothing could be read.
 #[derive(Debug)]
 pub enum ReadError {
     Io(io::Error),
     Step(StepError),
+    Parasolid(heartwood_xt::XtError),
     Native(SaveError),
     /// The file has fewer versions than the one that was asked for, counted from 0.
     NoVersion {
@@ -30,6 +34,7 @@ impl fmt::Display for ReadError {
         match self {
             ReadError::Io(e) => e.fmt(f),
             ReadError::Step(e) => e.fmt(f),
+            ReadError::Parasolid(e) => e.fmt(f),
             ReadError::Native(e) => e.fmt(f),
             ReadError::NoVersion { have: 0, .. } => write!(f, "the file holds no version"),
             ReadError::NoVersion { asked, have } => {
@@ -55,7 +60,7 @@ impl From<SaveError> for ReadError {
 #[derive(Debug)]
 pub struct Contents {
     pub assembly: Assembly,
-    pub placed: Vec<Placed>,
+    pub placed: Vec<Place>,
     pub warnings: Vec<String>,
     /// Whether the file is all there and nothing about it was a guess. A solid that is
     /// less exact than usual is a warning, but it is well.
@@ -68,18 +73,24 @@ pub fn is_native(data: &[u8]) -> bool {
     data.starts_with(&MAGIC[..5])
 }
 
-/// Reads a STEP file, or the last version in a file of Heartwood. The first bytes tell
-/// which it is.
+/// Reads a STEP file, a Parasolid file (`.x_t` or `.x_b`), or the last version in a file
+/// of Heartwood. The first bytes tell which it is.
 ///
 /// With `check` the kernel's checker looks at every solid, and what it finds becomes a
-/// warning.
+/// warning. Solids of a Parasolid file are checked in any case, and those that do not
+/// pass are left out.
 pub fn read(data: &[u8], check: bool) -> Result<Contents, ReadError> {
     if is_native(data) {
         let saved = read_native(data)?;
         return version(&saved, saved.versions().wrapping_sub(1), data.len(), check);
     }
-    let (assembly, found) =
-        read_assembly(data, &ReadOptions { check }).map_err(ReadError::Step)?;
+    if heartwood_xt::is_xt(data) {
+        let x = heartwood_xt::read(data).map_err(ReadError::Parasolid)?;
+        let warnings = x.warnings.iter().map(|w| w.to_string()).collect();
+        let well = x.is_well();
+        return Ok(Contents::new(x.assembly, warnings, well));
+    }
+    let (assembly, found) = read_assembly(data, &ReadOptions { check }).map_err(ReadError::Step)?;
     let well = found.iter().all(|w| w.kind == ErrorKind::Accuracy);
     Ok(Contents::new(assembly, found.iter().map(|w| w.to_string()).collect(), well))
 }
@@ -112,10 +123,10 @@ fn contents(bodies: Vec<(String, Body)>, check: bool) -> Contents {
             well &= tolerance > 0.0;
             warnings.push(format!("body {i}: {fault}"));
         }
-        solids.push(Solid { body, name, tolerance });
+        solids.push(Solid { body: Arc::new(body), name, tolerance });
     }
     let assembly = if solids.iter().any(|s| !s.name.is_empty()) {
-        Assembly::of("Assembly", solids.iter().map(|s| (&s.name[..], &s.body)))
+        Assembly::of("Assembly", solids.iter().map(|s| (&s.name[..], &*s.body)))
     } else {
         // Without names they are solids of one part.
         let part = Part { solids: (0..solids.len()).collect(), ..Default::default() };
@@ -125,16 +136,23 @@ fn contents(bodies: Vec<(String, Body)>, check: bool) -> Contents {
 }
 
 /// The tolerance that a body needs in the checker if it is more than usual, and what to
-/// say about it. A body that came from a STEP file may be less exact.
+/// say about it. A body that came from a STEP file may be less exact. Its edges say how
+/// far they are off, but those in a file of the first version do not.
 fn exactness(b: &Body) -> (f64, Option<String>) {
-    let Err(e) = check(b, 1e-6) else { return (0.0, None) };
-    for tolerance in [1e-5, 1e-4, 1e-3, 1e-2] {
-        if check(b, tolerance).is_ok() {
-            let text = format!("this body is less exact, so check it with the tolerance {tolerance}");
-            return (tolerance, Some(text));
+    let less = |tolerance: f64| {
+        let text =
+            format!("this body is less exact, so check it with the tolerance {tolerance:.1e}");
+        (tolerance, Some(text))
+    };
+    match check(b, 1e-6) {
+        Ok(()) if b.gap() <= 1e-6 => (0.0, None),
+        // The factor makes up for the rounding of the number.
+        Ok(()) => less(1.05 * b.gap()),
+        Err(e) => {
+            let mut wider = [1e-5, 1e-4, 1e-3, 1e-2].into_iter();
+            wider.find(|&t| check(b, t).is_ok()).map_or((0.0, Some(e.to_string())), less)
         }
     }
-    (0.0, Some(e.to_string()))
 }
 
 impl Contents {
@@ -238,7 +256,8 @@ impl Versions {
     }
 
     fn write(&mut self, bytes: &[u8]) -> io::Result<()> {
-        let changed = || io::Error::other("the file has changed since it was opened; open it again");
+        let changed =
+            || io::Error::other("the file has changed since it was opened; open it again");
         if self.len == 0 {
             if self.path.exists() {
                 return Err(changed());
@@ -246,10 +265,7 @@ impl Versions {
             return save(&self.path, |out| out.write_all(bytes));
         }
         let mut file = OpenOptions::new().write(true).open(&self.path)?;
-        file.try_lock().map_err(|e| match e {
-            TryLockError::Error(e) => e,
-            TryLockError::WouldBlock => io::Error::other("another program is writing to this file"),
-        })?;
+        lock(&file)?;
         if file.metadata()?.len() != self.len {
             return Err(changed());
         }
@@ -261,4 +277,18 @@ impl Versions {
         }
         done
     }
+}
+
+/// Keeps other programs from writing to a file, and waits up to a second for one that
+/// does. A program that starts another one shares its open files with it for a moment,
+/// so a lock can outlive the file that it was made with.
+fn lock(file: &File) -> io::Result<()> {
+    for _ in 0..100 {
+        match file.try_lock() {
+            Ok(()) => return Ok(()),
+            Err(TryLockError::Error(e)) => return Err(e),
+            Err(TryLockError::WouldBlock) => thread::sleep(Duration::from_millis(10)),
+        }
+    }
+    Err(io::Error::other("another program is writing to this file"))
 }

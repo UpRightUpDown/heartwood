@@ -57,8 +57,8 @@ class Bridge(Kernel):
         if os.name == "nt": os.add_dll_directory(folder)
         lib = self.lib = ctypes.CDLL(os.path.join(folder, file))
         lib.message.restype = ctypes.c_char_p
-        for f in (lib.solid, lib.combine, lib.read): f.restype = ctypes.c_void_p
-        for f in (lib.read, lib.drop_solid, lib.drop_triangles): f.argtypes = [ctypes.c_void_p]
+        for f in (lib.solid, lib.combine, lib.corners_of): f.restype = ctypes.c_void_p
+        for f in (lib.corners_of, lib.drop_solid, lib.drop_triangles): f.argtypes = [ctypes.c_void_p]
         lib.points.argtypes = lib.corners.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
         lib.solid.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_void_p, ctypes.c_int]
         kernel = self
@@ -83,7 +83,7 @@ class Bridge(Kernel):
     def union_all(self, all_): return self.boolean("union", all_)
     def cut_all(self, a, tools): return self.boolean("cut", [a, *tools])
     def arrays(self, a):
-        t = self.lib.read(a.at)
+        t = self.lib.corners_of(a.at)
         if not t: raise RuntimeError(self.lib.message().decode(errors="replace"))
         P, T = np.empty((self.lib.points(t, None), 3)), np.empty((self.lib.corners(t, None), 3), np.uint32)
         self.lib.points(t, P.ctypes.data); self.lib.corners(t, T.ctypes.data); self.lib.drop_triangles(t)

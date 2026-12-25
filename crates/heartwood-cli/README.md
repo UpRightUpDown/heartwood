@@ -42,6 +42,8 @@ plate.step: solid "Plate"
     area      3921.46018 mm2
     outlines  1 outline, 1 hole
     curves    4 lines, 1 circle
+$ heartwood plate.step drawing.svg
+drawing.svg: 17 lines, 6 of them hidden
 ```
 
 To install the program, run `cargo install --path crates/heartwood-cli`.
@@ -57,6 +59,7 @@ To install the program, run `cargo install --path crates/heartwood-cli`.
 | `distance FILE FILE` | Shows the least distance between the solids of two files, and where it is. |
 | `clash FILE...` | Lists all solids that touch or overlap, in one file or in several. `--clearance 0.5` lists those that are closer than that as well. |
 | `section FILE` | Cuts the solids with a plane. `--at` and `--normal` say where it is. `-o cut.svg` draws the cut. |
+| `draw FILE DRAWING` | Draws the solids with visible and hidden lines, into an SVG or a DXF file. `--view` takes a side such as `top`, or the direction to look along. `heartwood part.step drawing.svg` means the same. |
 | `boolean OPERATION FILE FILE... -o OUTPUT` | Does `union`, `subtract` or `intersect`. What is left of a solid keeps its name. |
 
 Lengths are millimetres, whatever the unit of a STEP file is, and angles are degrees.
@@ -66,6 +69,8 @@ Lengths are millimetres, whatever the unit of a STEP file is, and angles are deg
 place. In some files the edges lie a little beside their faces. The program then checks a
 solid with the tolerance that its edges need, and prints that tolerance. With
 `--tolerance` you choose it yourself.
+
+Files of Parasolid (`.x_t`, `.x_b`) can be read everywhere, but not written.
 
 `heartwood help COMMAND` lists the options of a command. The ending of a file names its
 format, and `--format` overrides that. A `-` stands for standard input or output:

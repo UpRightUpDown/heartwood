@@ -143,7 +143,10 @@ impl SectionCurve {
         }
         // The height of one surface over the other is a quadratic form in the
         // tangent plane, and the curve leaves along one of its zero directions.
-        let e = self.nodes[i].d.reject(na).unit();
+        // Of two that are close together the right one is told by the next node. On an arc
+        // the way between two places halves the angle between the directions there.
+        let (c, there) = (self.nodes[i].d, self.nodes[j].d);
+        let e = (c * (2.0 * c.dot(there)) - there).reject(na).unit();
         let f = na.cross(e);
         let side = if na.dot(nb) < 0.0 { -1.0 } else { 1.0 };
         let gap = |t: Vec3| self.a.normal_curvature(p, t) - side * self.b.normal_curvature(p, t);
@@ -165,6 +168,9 @@ impl SectionCurve {
             let out = e * cos + f * sin;
             self.nodes[i].d = out;
         }
+        // Where they miss each other by a little, the curve turns off before `p`.
+        let miss = self.a.dist(p).abs() + self.b.dist(p).abs();
+        reach = reach.max(8.0 * (2.0 * miss / bend).sqrt());
         let len = (self.nodes[j].t - self.nodes[i].t).abs();
         if len > 2.0 * reach {
             let t = if last { self.nodes[i].t - reach } else { reach };

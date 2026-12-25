@@ -4,6 +4,7 @@ use crate::types::*;
 use heartwood::boolean::BooleanError;
 use heartwood::relate::RelateError;
 use heartwood::sweep::{ProfileError, SweepError};
+use heartwood::view::DrawError;
 use heartwood_io::{MeshError, ReadError};
 use heartwood_step::StepError;
 use std::any::Any;
@@ -51,6 +52,7 @@ from! {
     StepError => HW_ERROR_STEP,
     std::io::Error => HW_ERROR_FILE,
     RelateError => HW_ERROR_RELATE,
+    DrawError => HW_ERROR_VIEW,
 }
 
 impl From<ReadError> for Fail {
@@ -58,7 +60,7 @@ impl From<ReadError> for Fail {
         let status = match e {
             ReadError::Io(_) => HW_ERROR_FILE,
             ReadError::Step(_) => HW_ERROR_STEP,
-            ReadError::Native(_) => HW_ERROR_DAMAGED,
+            ReadError::Parasolid(_) | ReadError::Native(_) => HW_ERROR_DAMAGED,
             ReadError::NoVersion { .. } => HW_ERROR_NOT_FOUND,
         };
         Fail::new(status, e)

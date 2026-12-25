@@ -374,6 +374,13 @@ class Body(Object):
 
         return split(self, at)
 
+    def draw(self, view="iso", **options):
+        """The body as visible and hidden lines, as a `Picture`. The options are those of
+        `heartwood.draw`."""
+        from ._picture import draw
+
+        return draw(self, view=view, **options)
+
     # Checks
 
     def check(self, tolerance=1e-6):

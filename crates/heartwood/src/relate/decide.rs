@@ -185,7 +185,7 @@ fn shells_in(b: &Body, bb: &Aabb) -> Vec<FaceId> {
     };
     let mut faces: Vec<FaceId> = Vec::new();
     b.index.overlapping(b, bb, |f| {
-        if bb.contains_box(&b.face_bbox(f)) || (b.has_loose_box(f) && !sticks_out(f)) {
+        if bb.contains_box(&b.face_bbox(f)) || (b.has_roomy_box(f) && !sticks_out(f)) {
             faces.push(f);
         }
     });

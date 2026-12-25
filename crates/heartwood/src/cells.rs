@@ -23,7 +23,7 @@ use crate::geom::{Curve, Surface};
 use crate::intersect::{curve_surface, surfaces::line_quadric};
 use crate::math::{Aabb, Point, Vec3, vec::vec3};
 use crate::query::{GRAZE, Side, by_ray};
-use crate::topo::{Body, Face, FaceId, Spot};
+use crate::topo::{Body, EdgeId, Face, FaceId, Spot};
 use smallvec::SmallVec;
 use std::sync::{Arc, OnceLock};
 
@@ -48,6 +48,9 @@ pub(crate) struct Cells {
 struct Cell {
     /// In the order of their handles.
     faces: Faces,
+    /// The loose edges that enter the cell. Between two of its points no other one
+    /// can be in the way.
+    loose: Box<[EdgeId]>,
     kind: Kind,
 }
 
@@ -140,7 +143,7 @@ impl Cells {
             size: cell,
             k: vec3(k(0), k(1), k(2)),
             n,
-            room: 2e-4 * cell.max_elem(),
+            room: (2e-4 * cell.max_elem()).max(3.0 * body.loose),
             slots: std::iter::repeat_with(Slot::new).take(count).collect(),
         }
     }
@@ -171,7 +174,7 @@ impl Cells {
     /// find out.
     #[inline]
     pub fn side(&self, body: &Body, p: Point, tol: f64) -> Option<Side> {
-        if tol > self.room {
+        if tol + 2.0 * body.loose > self.room {
             return None;
         }
         let i = self.index(p);
@@ -216,7 +219,7 @@ impl Cells {
         tol: f64,
         mut emit: impl FnMut(usize, Option<Side>),
     ) {
-        if tol > self.room {
+        if tol + 2.0 * body.loose > self.room {
             return points.for_each(|(i, _)| emit(i, None));
         }
         let mut ends = vec![0u32; self.slots.len() + 1];
@@ -340,7 +343,7 @@ impl Cell {
             }
             for k in 0..n {
                 signs[k] |= ((d[k] < 0.0) as u32) << i;
-                close[k] |= d[k].abs() <= tol;
+                close[k] |= d[k].abs() <= tol + 2.0 * body.loose;
             }
         }
         for k in 0..n {
@@ -349,8 +352,10 @@ impl Cell {
                 .enumerate()
                 .find(|(j, t)| !close[k] && t.signs == signs[k] && clear[k] >> j & 1 == 1);
             let side = match known {
-                Some((_, t)) => Some(if t.inside { Side::In } else { Side::Out }),
-                None => self.side(body, tests, row[k].p, tol),
+                Some((_, t)) if !self.slips(body, row[k].p, t) => {
+                    Some(if t.inside { Side::In } else { Side::Out })
+                }
+                _ => self.side(body, tests, row[k].p, tol),
             };
             emit(row[k].i as usize, side);
         }
@@ -374,7 +379,18 @@ impl Cell {
             .filter(|(id, f)| enters(*id, &f.surface))
             .map(|(id, f)| (id, f.clone()))
             .collect();
-        let mut cell = Cell { faces, kind: Kind::Hard };
+        let mut loose: Vec<EdgeId> = Vec::new();
+        for (_, f) in faces.iter().filter(|(_, f)| body.loose > 0.0 && body.places(f).gap > 0.0) {
+            loose.extend(f.fins().map(|x| x.edge).filter(|&e| {
+                let e = body.edge(e);
+                let ends = e.v.iter().filter(|v| v.is_some()).map(|&v| body.vertex(v));
+                let reach = ends.map(|v| v.slack()).fold(e.geom.gap, f64::max);
+                reach > 0.0 && e.geom.bbox.grow(1.2 * reach).overlaps(&bb)
+            }));
+        }
+        loose.sort_unstable();
+        loose.dedup();
+        let mut cell = Cell { faces, loose: loose.into(), kind: Kind::Hard };
         if cell.faces.len() > MANY && depth < DEPTH {
             cell.kind = Kind::Split(Box::new(Split { mid, half, kids: Default::default() }));
         } else if cell.faces.len() <= MOST {
@@ -461,7 +477,7 @@ impl Cell {
         let mut signs = 0;
         for (i, (id, f)) in self.faces.iter().enumerate() {
             let (d, n) = f.surface.near(p);
-            if d.abs() <= tol && on_face(body, *id, f, p, tol) {
+            if on_face(body, *id, f, p, d, tol) {
                 return Some(Side::On(*id));
             }
             signs |= ((d < 0.0) as u32) << i;
@@ -471,12 +487,24 @@ impl Cell {
         let mut closest = (u32::MAX, 0);
         for (i, t) in tests.iter().enumerate() {
             let differ = (t.signs ^ signs).count_ones();
-            if differ == 0 && (0..self.faces.len()).all(|i| self.clear(i, p, near[i], t.p)) {
+            if differ == 0
+                && (0..self.faces.len()).all(|i| self.clear(i, p, near[i], t.p))
+                && !self.slips(body, p, t)
+            {
                 return answer(t.inside);
             }
             closest = closest.min((differ, i));
         }
         answer(self.count(body, p, signs, &near, &tests[closest.1])?)
+    }
+
+    /// Whether the way to a test point can lead through a slit between two faces.
+    #[inline]
+    fn slips(&self, body: &Body, p: Point, t: &Test) -> bool {
+        !self.loose.is_empty() && {
+            let (way, len) = (t.p - p, t.p.dist(p));
+            self.loose.iter().any(|&e| body.slips_by(e, p, way / len.max(1e-300), len))
+        }
     }
 
     /// True when the way from `p` to `q` surely misses surface `i`, for two
@@ -498,6 +526,9 @@ impl Cell {
     /// Whether `p` is inside, from the faces between it and a test point. `None`
     /// when the way runs through an edge or along a face.
     fn count(&self, body: &Body, p: Point, signs: u32, near: &Near, t: &Test) -> Option<bool> {
+        if self.slips(body, p, t) {
+            return None;
+        }
         let way = t.p - p;
         let len = way.norm();
         let mut wraps = t.inside as i32;
@@ -554,9 +585,11 @@ impl Cell {
     }
 }
 
-/// Whether a point within `tol` of the surface of a face is within `tol` of the
-/// face.
-pub(crate) fn on_face(body: &Body, id: FaceId, f: &Face, p: Point, tol: f64) -> bool {
-    body.face_bbox(id).grow(tol).contains(p)
-        && body.locate(id, f.surface.closest(p), tol) != Spot::Out
+/// Whether a point is within `tol` of a face, or as close to a loose edge of it
+/// as the curve may be off. `d` is its distance from the surface.
+#[inline]
+pub(crate) fn on_face(body: &Body, id: FaceId, f: &Face, p: Point, d: f64, tol: f64) -> bool {
+    let near = || body.face_bbox(id).grow(tol).contains(p);
+    d.abs() <= tol && near() && body.locate(id, f.surface.closest(p), tol) != Spot::Out
+        || body.loose > 0.0 && d.abs() <= tol + 2.0 * body.loose && near() && body.at_loose_edge(f, p, tol)
 }

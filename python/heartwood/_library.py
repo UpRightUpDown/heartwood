@@ -204,6 +204,35 @@ class HwMeshMeasure(ctypes.Structure):
     _fields_ = [("volume", c_double), ("area", c_double), ("closed", c_int32)]
 
 
+class HwViewOptions(ctypes.Structure):
+    _fields_ = [
+        ("direction", HwVec3),
+        ("up", HwVec3),
+        ("tolerance", c_double),
+        ("no_hidden", c_int32),
+        ("no_smooth", c_int32),
+    ]
+
+
+class HwPictureLine(ctypes.Structure):
+    _fields_ = [
+        ("shape", c_int32),
+        ("kind", c_int32),
+        ("visible", c_int32),
+        ("body", c_uint32),
+        ("on", c_int32),
+        ("id", c_uint32),
+        ("start", HwVec2),
+        ("end", HwVec2),
+        ("center", HwVec2),
+        ("radius", c_double),
+        ("minor_radius", c_double),
+        ("tilt", c_double),
+        ("angle", c_double),
+        ("turn", c_double),
+    ]
+
+
 class HwStepOptions(ctypes.Structure):
     _fields_ = [
         ("name", c_char_p),
@@ -321,6 +350,10 @@ FUNCTIONS = {
     "hw_section_line": [OBJECT, c_size_t, OPTIONS, VEC3, c_size_t, SIZE],
     "hw_section_profile": [OBJECT, OBJECTS],
     "hw_split": [OBJECT, AXIS, OBJECTS, OBJECTS],
+    "hw_draw": [OBJECTS, POINTER(HwTransform), c_size_t, POINTER(HwViewOptions), OBJECTS],
+    "hw_picture_lines": [OBJECT, POINTER(HwPictureLine), c_size_t, SIZE],
+    "hw_picture_points": [OBJECT, c_size_t, VEC2, c_size_t, SIZE],
+    "hw_picture_bytes": [OBJECT, c_int32, OBJECTS],
     "hw_mesh_bytes": [OBJECTS, c_size_t, c_int32, OBJECTS],
     "hw_mesh_save": [OBJECTS, c_size_t, c_int32, c_char_p],
     "hw_step_bytes": [OBJECTS, c_size_t, STEP_OPTIONS, OBJECTS, OBJECTS],
@@ -404,11 +437,15 @@ class InternalError(HeartwoodError):
 
 
 class DamagedError(HeartwoodError):
-    """A file of Heartwood is damaged, or a newer version wrote it."""
+    """A file of Heartwood or Parasolid is damaged, or its version is not known."""
 
 
 class RelateError(HeartwoodError):
     """A distance, a clash, a section or a split could not be worked out."""
+
+
+class ViewError(HeartwoodError):
+    """A picture with visible and hidden lines was refused."""
 
 
 # By number, from 1.
@@ -427,6 +464,7 @@ ERRORS = [
     InternalError,
     DamagedError,
     RelateError,
+    ViewError,
 ]
 
 

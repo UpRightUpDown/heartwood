@@ -1,7 +1,9 @@
 //! Solids, the parts they belong to, and where the parts are placed.
 
-use heartwood::Body;
 use heartwood::math::Transform;
+use heartwood::{Body, Placed};
+use std::collections::HashMap;
+use std::sync::Arc;
 
 /// Placed solids beyond this number are left out. A short file can ask for
 /// billions of copies.
@@ -15,10 +17,11 @@ pub const MAX_DEPTH: usize = 64;
 /// A solid in the coordinates of its part. Lengths are millimetres.
 #[derive(Clone, Debug)]
 pub struct Solid {
-    pub body: Body,
+    /// All copies of the solid share it.
+    pub body: Arc<Body>,
     pub name: String,
-    /// The largest distance between an edge and one of its faces. It is zero up
-    /// to rounding unless a file is not exact where two free-form faces touch.
+    /// The largest distance between an edge and one of its faces. It is about as
+    /// large as the last digit in the file.
     pub tolerance: f64,
 }
 
@@ -52,9 +55,9 @@ pub struct Assembly {
     pub roots: Vec<usize>,
 }
 
-/// A solid in one of its places.
+/// Where a solid is placed.
 #[derive(Clone, Copy, Debug)]
-pub struct Placed {
+pub struct Place {
     /// Index into [`Assembly::solids`].
     pub solid: usize,
     /// Index into [`Assembly::parts`].
@@ -69,7 +72,7 @@ impl Assembly {
         let mut out = Assembly::default();
         for (i, (name, body)) in bodies.into_iter().enumerate() {
             out.solids.push(Solid {
-                body: body.clone(),
+                body: Arc::new(body.clone()),
                 name: name.into(),
                 tolerance: 0.0,
             });
@@ -82,6 +85,62 @@ impl Assembly {
         out.roots = (0..out.parts.len()).collect();
         if out.roots.len() > 1 {
             out.gather(name);
+        }
+        out
+    }
+
+    /// The same for copies. What several of them share under one name becomes one part
+    /// that is placed several times. A copy without a name takes that of the whole.
+    pub fn of_copies<'a>(
+        name: &str,
+        copies: impl IntoIterator<Item = (&'a str, &'a Placed)>,
+    ) -> Assembly {
+        let copies: Vec<(&str, &Placed)> = copies.into_iter().collect();
+        let shared = |p: &Placed| Arc::as_ptr(p.original()) as usize;
+        let mut times: HashMap<usize, usize> = HashMap::new();
+        for (_, p) in &copies {
+            *times.entry(shared(p)).or_default() += 1;
+        }
+        let mut out = Assembly::default();
+        // The solid of each shared body, and the part of each name that it has.
+        let mut solids: HashMap<usize, usize> = HashMap::new();
+        let mut parts: HashMap<(usize, &str), usize> = HashMap::new();
+        let mut children = Vec::with_capacity(copies.len());
+        for (own, p) in copies {
+            let key = shared(p);
+            let several = times[&key] > 1;
+            // A body that is there once stays where it is, inside of its part.
+            let (body, motion) = if several {
+                (p.original().clone(), *p.at())
+            } else {
+                (Arc::new(p.body().clone()), Transform::IDENTITY)
+            };
+            let solid = *solids.entry(key).or_insert_with(|| {
+                out.solids.push(Solid {
+                    body,
+                    name: own.into(),
+                    tolerance: 0.0,
+                });
+                out.solids.len() - 1
+            });
+            let part = *parts.entry((key, own)).or_insert_with(|| {
+                out.parts.push(Part {
+                    name: if own.is_empty() { name } else { own }.into(),
+                    solids: vec![solid],
+                    children: Vec::new(),
+                });
+                out.parts.len() - 1
+            });
+            children.push(Child {
+                part,
+                name: out.parts[part].name.clone(),
+                motion,
+            });
+        }
+        out.roots = (0..out.parts.len()).collect();
+        if children.len() > 1 {
+            out.gather(name);
+            out.parts[out.roots[0]].children = children;
         }
         out
     }
@@ -121,7 +180,7 @@ impl Assembly {
     }
 
     /// Every solid in every place, but no more than about 260,000 of them.
-    pub fn placed(&self) -> Vec<Placed> {
+    pub fn placed(&self) -> Vec<Place> {
         let n = self.counts();
         let some = |part: usize| n.get(part).is_some_and(|&n| n > 0);
         let mut out = Vec::new();
@@ -137,7 +196,7 @@ impl Assembly {
                 if out.len() == MAX_PLACED {
                     return out;
                 }
-                out.push(Placed {
+                out.push(Place {
                     solid,
                     part,
                     motion,
@@ -150,18 +209,13 @@ impl Assembly {
         out
     }
 
-    /// The body of a solid in its place.
-    pub fn body(&self, p: &Placed) -> Body {
-        let body = &self.solids[p.solid].body;
-        if p.motion == Transform::IDENTITY {
-            body.clone()
-        } else {
-            body.transformed(&p.motion)
-        }
+    /// A solid in its place, as a copy that shares the solid.
+    pub fn body(&self, p: &Place) -> Placed {
+        Placed::new(self.solids[p.solid].body.clone(), p.motion)
     }
 
     /// The name of a solid, or else that of its part.
-    pub fn name(&self, p: &Placed) -> &str {
+    pub fn name(&self, p: &Place) -> &str {
         let own = &self.solids[p.solid].name;
         if own.is_empty() {
             &self.parts[p.part].name
@@ -171,7 +225,7 @@ impl Assembly {
     }
 
     /// [`Solid::tolerance`] in the size that the solid has in its place.
-    pub fn tolerance(&self, p: &Placed) -> f64 {
+    pub fn tolerance(&self, p: &Place) -> f64 {
         self.solids[p.solid].tolerance * p.motion.scale
     }
 }

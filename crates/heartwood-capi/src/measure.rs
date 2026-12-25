@@ -6,13 +6,13 @@ use crate::object::HwBody;
 use crate::types::*;
 use heartwood::math::Vec3;
 use heartwood::query::{self, Entity, RayHit, Side};
-use heartwood::{audit, mass, topo};
+use heartwood::{audit, topo};
 
 #[unsafe(no_mangle)]
 pub extern "C" fn hw_mass(body: Handle<HwBody>, out: Out<HwMass>) -> HwStatus {
     call(|| {
         out.ready("the place for the result")?;
-        let m = mass::mass(&*body.get("the body")?);
+        let m = body.get("the body")?.mass();
         let m = HwMass {
             volume: m.volume,
             area: m.area,

@@ -4,7 +4,7 @@ use heartwood::boolean::subtract;
 use heartwood::math::vec::vec3;
 use heartwood::math::{Frame, Transform};
 use heartwood::primitives::{block, cylinder, sphere, torus};
-use heartwood::{Body, mass};
+use heartwood::Body;
 use heartwood_step::{Assembly, Child, Part, WriteOptions, read_assembly, write_assembly};
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -104,7 +104,7 @@ impl Place {
 
     fn volumes(&self, file: &str) -> Vec<f64> {
         let data = std::fs::read(self.0.join(file)).unwrap();
-        heartwood_step::read(&data).unwrap().bodies.iter().map(mass::volume).collect()
+        heartwood_step::read(&data).unwrap().bodies.iter().map(|b| b.mass().volume).collect()
     }
 
     fn exists(&self, file: &str) -> bool {
@@ -221,6 +221,14 @@ fn a_solid_that_is_less_exact_is_checked_with_its_own_tolerance() {
     assert!(r.code == 0 && r.text.contains("valid     yes within "), "{}", r.text);
     // A user who asks for more gets the answer to that.
     assert_eq!(p.run("check --quick --tolerance 1e-6 loose.step").code, 1);
+    // The solid is no less exact in a file of Heartwood, and that says so as well.
+    p.run("convert loose.step loose.hw");
+    let r = p.run("check --quick loose.hw");
+    assert_eq!(r.code, 0, "{}{}", r.text, r.err);
+    let own = r.text.split_once(" valid within ").unwrap().1.split_once(" mm").unwrap().0;
+    let own: f64 = own.parse().unwrap();
+    assert!(own >= off && own < 1.1 * off, "{off:e} and {own:e}");
+    assert_eq!(p.run("check --quick --tolerance 1e-6 loose.hw").code, 1);
 }
 
 #[test]
@@ -317,7 +325,8 @@ fn convert_keeps_an_assembly() {
     let mut a = p.read("plate.step");
     for i in 0..12 {
         let at = Frame::WORLD.at(vec3(5.0 + 6.0 * i as f64, 5.0, 0.0));
-        a.solids[0].body = subtract(&a.solids[0].body, &cylinder(&at, 2.0, 6.0)).unwrap();
+        let drilled = subtract(&a.solids[0].body, &cylinder(&at, 2.0, 6.0)).unwrap();
+        a.solids[0].body = drilled.into();
     }
     for part in 0..18 {
         let child = Child { part, name: String::new(), motion: Transform::IDENTITY };
@@ -329,6 +338,8 @@ fn convert_keeps_an_assembly() {
     let r = p.run("info many.step");
     assert!(r.code == 0 && r.text.contains("places    262144"), "{}{}", r.text, r.err);
     let r = p.run("convert many.step many.stl");
+    assert!(r.code == 2 && r.err.contains("million points"), "{}", r.err);
+    let r = p.run("convert many.step many.hw");
     assert!(r.code == 2 && r.err.contains("have 4980736 faces together"), "{}", r.err);
 }
 
@@ -440,6 +451,38 @@ fn a_section_has_an_area_and_a_drawing() {
         let r = p.run(line);
         assert!(r.code == 2 && r.err.contains(words), "{line}: {}", r.err);
     }
+}
+
+#[test]
+fn a_drawing_has_visible_and_hidden_lines() {
+    let p = Place::new("drawing");
+    // From above the plate is a rectangle and a circle, and what lies below them is not
+    // drawn a second time.
+    let r = p.run("draw plate.step top.svg --view top");
+    assert_eq!((r.code, &r.err[..]), (0, "top.svg: 5 lines, 0 of them hidden\n"));
+    let picture = std::fs::read_to_string(p.0.join("top.svg")).unwrap();
+    assert!(picture.starts_with("<svg ") && picture.ends_with("</svg>\n"), "{picture}");
+    // Two file names are enough, and an assembly is drawn in its place.
+    let r = p.run("kit.step kit.dxf");
+    assert_eq!(r.code, 0, "{}", r.err);
+    let drawing = std::fs::read_to_string(p.0.join("kit.dxf")).unwrap();
+    assert!(drawing.contains("HIDDEN-SHARP") && drawing.trim_end().ends_with("EOF"));
+    let front = p.run("draw pin.step -o front.svg --view 0,1,0 --up 0,0,1");
+    assert_eq!(&front.err[..], "front.svg: 4 lines, 0 of them hidden\n");
+    let slanted = |more: &str| p.run(&format!("draw pin.step pin.svg {more}")).err;
+    assert_eq!(slanted(""), "pin.svg: 5 lines, 1 of them hidden\n");
+    assert_eq!(slanted("--visible --sharp"), "pin.svg: 4 lines, 0 of them hidden\n");
+    for (line, words) in [
+        ("draw plate.step", "an input file and a drawing"),
+        ("draw plate.step a.png", ".svg or .dxf"),
+        ("draw plate.step a.svg --view above", "must be like"),
+        ("draw plate.step a.svg --view 0,0,0", "direction"),
+        ("missing.step a.svg", "missing.step: "),
+    ] {
+        let r = p.run(line);
+        assert!(r.code == 2 && r.err.contains(words), "{line}: {}", r.err);
+    }
+    assert!(!p.exists("a.svg"));
 }
 
 #[test]
@@ -572,7 +615,7 @@ fn help_names_every_option() {
     let r = p.run("help");
     assert_eq!((r.code, &r.err[..]), (0, ""));
     for command in
-        ["info", "check", "convert", "versions", "distance", "clash", "section", "boolean"]
+        ["info", "check", "convert", "versions", "distance", "clash", "section", "draw", "boolean"]
     {
         assert!(r.text.contains(&format!("heartwood {command} ")));
         let help = p.run(&format!("help {command}")).text;

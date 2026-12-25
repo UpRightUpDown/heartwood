@@ -63,6 +63,8 @@ pub mod args;
 pub mod body;
 mod fail;
 pub mod file;
+#[cfg(all(target_os = "wasi", feature = "parallel"))]
+mod heap;
 pub mod measure;
 pub mod mesh;
 pub mod object;
@@ -71,6 +73,7 @@ pub mod report;
 pub mod sweep;
 pub mod topology;
 pub mod types;
+pub mod view;
 #[cfg(target_family = "wasm")]
 pub mod web;
 

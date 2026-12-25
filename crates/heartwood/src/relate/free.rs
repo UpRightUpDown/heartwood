@@ -335,10 +335,11 @@ impl<'a> Part<'a> {
                 let mut parts: SmallVec<[(f64, f64); 16]> = smallvec![(m, t1), (t0, m)];
                 while let Some((a, b)) = parts.pop() {
                     let piece = Piece::new(g, a, b);
-                    if piece.bb.gap2(&c.bbox) <= limit.get() {
-                        if let Some(m) = near(&piece, a, b) {
-                            parts.extend([(m, b), (a, m)]);
-                        }
+                    if piece.bb.gap2(&c.bbox) > limit.get() {
+                        continue;
+                    }
+                    if let Some(m) = near(&piece, a, b) {
+                        parts.extend([(m, b), (a, m)]);
                     }
                 }
             }

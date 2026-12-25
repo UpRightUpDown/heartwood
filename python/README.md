@@ -60,6 +60,22 @@ part = flange.subtract(bolts).union(ribs)
 part.check()
 ```
 
+A moved body is a copy that shares everything but its place with the old one. So an
+assembly may have many equal parts:
+
+```python
+import heartwood as hw
+
+bolt = hw.cylinder(9, 6).union(hw.cylinder(5, 45)).named("Bolt")
+rack = [bolt.translate(25 * (i % 40), 25 * (i // 40), 0) for i in range(1000)]
+steel = sum(b.mass.of_density(7850).mass for b in rack)
+hw.save("rack.step", rack, name="Rack")
+```
+
+Moving the bolt a thousand times takes a few milliseconds and less than a megabyte, because
+faces are moved only when an operation needs them. The file has the bolt once, with a
+thousand places, and takes half a megabyte.
+
 When the kernel refuses something, you get an exception with its reason, such as
 `BooleanError` or `ProfileError`. All of them are a `HeartwoodError`.
 
@@ -222,9 +238,27 @@ assert abs(below.volume - above.volume) < 1e-9
 
 It prints `187.43 mm2`.
 
+## Pictures
+
+`draw` shows bodies as visible and hidden lines, as on a technical drawing.
+
+```python
+import heartwood as hw
+
+part = hw.block(20, 10, 5) - hw.cylinder(2, 5, at=(10, 5, 0))
+picture = part.draw("top")
+assert [line.shape for line in picture.lines].count("circle") == 1
+part.draw("iso").save("part.svg")
+part.draw((1, 2, -1), hidden=False).save("part.dxf")
+```
+
+Each line knows whether it is `visible`, its `kind`, its exact numbers, and the edge or face
+that it is `on`. `hw.draw(a, b, c)` draws several bodies, which hide each other.
+
 ## Files
 
-`load` reads STEP files and files of Heartwood. `save` writes both, and STL, OBJ, PLY and
+`load` reads STEP files, Parasolid files (`.x_t`, `.x_b`) and files of Heartwood. `save`
+writes the first and the last of these, and STL, OBJ, PLY and
 GLB, by the ending of the name.
 
 ```python
@@ -249,7 +283,9 @@ hw.save("again.step", kit)
   `HeartwoodWarning` too.
 - `save` takes an `Import` as it is. The file then has the same assembly with the same
   names, and a part that is placed many times is in it once.
-- `tolerances` say how exact the file is where two free-form faces touch.
+- `tolerances` say how far the edges of each body may be from its faces. That is about the
+  last digit of the numbers in the file. Each edge remembers its own distance, so `check`
+  and all operations allow for it.
 
 ### Heartwood's own files
 

@@ -1,6 +1,8 @@
 //! Heartwood's own file format.
 
 mod common;
+#[path = "common/loose.rs"]
+mod loose;
 
 use common::{any_move, parts};
 use heartwood::audit::Rng;
@@ -11,6 +13,7 @@ use heartwood::mass::mass;
 use heartwood::math::{Frame, Vec3, vec::vec3};
 use heartwood::primitives::*;
 use heartwood::save::{SaveError, Writer, read};
+use heartwood::sweep::{Profile, revolve};
 use heartwood::topo::{Body, EdgeGeom, Face, Fin, VertId, check::check};
 use std::f64::consts::TAU;
 use std::sync::Arc;
@@ -60,6 +63,78 @@ fn a_body_comes_back_to_the_last_bit() {
             (a, b) => assert_eq!(a.err(), b.err(), "{name}"),
         }
     }
+}
+
+/// Bodies with edges off their faces: as they come from a file, cut, and grown by a
+/// pad whose foot is a little below the face that it stands on.
+fn loose_bodies() -> Vec<(&'static str, Body)> {
+    let mut rng = Rng::new(5);
+    let block = loose::honest(&loose::shifted(&loose::rounded_block(), 5e-5, &mut rng));
+    let cut = subtract(&block, &loose::tool(1, &mut rng)).unwrap();
+    let moved = cut.transformed(&any_move(&mut rng));
+    let mut plate = Body::new();
+    plate.append(&block_between(vec3(0.0, 0.0, 0.0), vec3(40.0, 30.0, 10.0)));
+    let top = plate.faces().find(|f| f.1.normal(vec3(20.0, 15.0, 10.0)).z > 0.9).unwrap().0;
+    let old = plate.remove_face(top).unwrap();
+    let up = heartwood::math::Transform::translate(vec3(0.0, 0.0, 5e-5));
+    let loops = old.loops.iter().map(|l| l.to_vec());
+    plate.add_face(heartwood::topo::Face::new(old.surface.transformed(&up).0, old.sense, loops));
+    let plate = loose::honest(&plate);
+    // The layouts of all faces are there before the edges get wider.
+    check(&plate, 1e-7).unwrap();
+    let pad = union(&plate, &block_between(vec3(5.0, 0.0, 10.0), vec3(35.0, 20.0, 15.0))).unwrap();
+    assert!(pad.gap() > 4e-5, "{:e}", pad.gap());
+    // This one has more faces than the plate, so its sides stay in the result as they
+    // were, and only the edges at its foot get wider.
+    let foot = block_between(vec3(5.0, 0.0, 10.0), vec3(35.0, 25.0, 15.0));
+    let foot = [12.0, 20.0, 28.0].iter().fold(foot, |b, &x| {
+        subtract(&b, &cylinder(&Frame::WORLD.at(vec3(x, 15.0, 9.0)), 2.0, 9.0)).unwrap()
+    });
+    check(&foot, 1e-7).unwrap();
+    let foot = union(&plate, &foot).unwrap();
+    assert!(foot.gap() > 4e-5, "{:e}", foot.gap());
+    vec![("block", block), ("cut block", cut), ("moved block", moved), ("pad", pad), ("foot", foot)]
+}
+
+#[test]
+fn a_loose_body_comes_back_with_its_gaps() {
+    for (name, a) in loose_bodies() {
+        let bytes = file(&a);
+        let b = load(&bytes);
+        assert!(file(&b) == bytes, "{name} is another file the second time");
+        check(&b, 1e-7).unwrap_or_else(|e| panic!("{name}: {e}"));
+        let gaps = |b: &Body| b.edges().map(|(id, e)| (id, e.geom.gap.to_bits())).collect::<Vec<_>>();
+        let radii = |b: &Body| b.vertices().map(|(id, v)| (id, v.tol.to_bits())).collect::<Vec<_>>();
+        assert!(a.edges().any(|(_, e)| e.geom.gap > 1e-6), "{name} is exact");
+        assert_eq!((gaps(&a), radii(&a), a.gap()), (gaps(&b), radii(&b), b.gap()), "{name}");
+        // So does a block beside the pad, as close to its side as the edges there say.
+        let beside = block_between(vec3(1.0, 8.0, 10.0), vec3(5.0 - 4e-5, 20.0, 14.0));
+        match (union(&a, &beside), union(&b, &beside)) {
+            (Ok(a), Ok(b)) => assert!(file(&a) == file(&b), "{name}, beside"),
+            (a, b) => assert_eq!(a.err(), b.err(), "{name}, beside"),
+        }
+        // Cuts along its loose edges give the same bits, too.
+        for (i, e) in a.edges().map(|x| x.1.geom.clone()).enumerate() {
+            let tool = sphere(&Frame::WORLD.at(e.mid()), 0.7);
+            match (subtract(&a, &tool), subtract(&b, &tool)) {
+                (Ok(a), Ok(b)) => assert!(file(&a) == file(&b), "{name}, edge {i}"),
+                (a, b) => assert_eq!(a.err(), b.err(), "{name}, edge {i}"),
+            }
+        }
+    }
+}
+
+/// What is exact is written as before, so files from before edges had gaps are read
+/// right. A program from then refuses the new ones by their version.
+#[test]
+fn a_file_of_the_first_version_is_read() {
+    let plate = plate(2);
+    let mut bytes = file(&plate);
+    assert_eq!(bytes[8..10], [2, 0]);
+    bytes[8] = 1;
+    let old = load(&bytes);
+    assert_eq!(old.gap(), 0.0);
+    assert!(file(&old) == file(&plate));
 }
 
 #[test]
@@ -313,4 +388,29 @@ fn the_reader_refuses_numbers_that_make_no_sense() {
     let line = Curve::Line { o: Vec3::ZERO, d: Vec3::X };
     b.add_edge(Arc::new(EdgeGeom::new(line, 0.0, 1.0)), v);
     assert!(!refused(&b) && check(&load(&file(&b)), 1e-7).is_err());
+}
+
+/// The side of a barrel is a ring whose tube has its centre beyond the axis, so
+/// its major radius is negative. In a flare it is positive but less than the
+/// minor one.
+#[test]
+fn barrels_and_flares_come_back() {
+    for (c, major) in [(-0.5, -0.5), (0.5, 0.5)] {
+        let r = 2.0 - c;
+        let end = c + (r * r - 1.0f64).sqrt();
+        let mut d = Profile::on(Frame::from_zx(Vec3::ZERO, -Vec3::Y, Vec3::X));
+        d.move_to((0.0, -1.0)).line_to((end, -1.0)).arc_through((2.0, 0.0), (end, 1.0));
+        d.line_to((0.0, 1.0)).close();
+        let a = revolve(&d.build().unwrap(), Vec3::ZERO, Vec3::Z, TAU).unwrap();
+        let ring = a.faces().find_map(|(_, f)| match f.surface {
+            Surface::Torus { major, .. } => Some(major),
+            _ => None,
+        });
+        assert!((ring.unwrap() - major).abs() < 1e-12, "{ring:?}");
+        let bytes = file(&a);
+        let b = load(&bytes);
+        check(&b, 1e-7).unwrap();
+        assert_eq!(mass(&a).volume.to_bits(), mass(&b).volume.to_bits());
+        assert_eq!(file(&b), bytes);
+    }
 }

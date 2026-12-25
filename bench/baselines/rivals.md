@@ -19,7 +19,7 @@ Every open source kernel for exact solids that we found on 24 December 2026, the
 | [vcad](https://github.com/muni-works/vcad) 0.10.0 | Rust | MIT for the crates, Apache-2.0 for the project | 24 Dec 2026 | Booleans, which may fall back to triangles, and blends of all edges at once | `runners/vcad` |
 | [truck](https://github.com/ricosjp/truck) at 32d7780 | Rust | Apache-2.0 | 24 Dec 2026 | Booleans of two solids with a tolerance, STEP | `runners/truck` |
 | [monstertruck](https://github.com/virtualritz/monstertruck) 0.4.3 | Rust | Apache-2.0 | 23 Nov 2026 | The same, grown out of truck | `runners/monstertruck` |
-| [keel](https://github.com/redwoodrhetorica/keel) 0.1 | Rust | GPL-3.0 or later | 30 Jun 2026 | Booleans, some fillets, STEP. Its cones always end in a point | `runners/keel` |
+| [keel](https://github.com/redwoodrhetorica/keel) 0.1 | Rust | GPL-3.0 or later | 30 Jun 2026 | Booleans, some fillets, STEP. Its cones end in a point, so the runner turns a cut cone from its outline | `runners/keel` |
 | [SolveSpace](https://github.com/solvespace/solvespace) at 1afc496 | C++ | GPL-3.0 or later | 23 Dec 2026 | Booleans of two extruded or turned solids | `bridges/solvespace.cpp` |
 | [Manifold](https://github.com/elalish/manifold) 4.0.0 | C++ | Apache-2.0 | 24 Dec 2026 | Booleans of meshes | Its wheel, `manifold_bench.py` |
 | [CGAL](https://github.com/CGAL/cgal) 6.2.1, Nef polyhedra | C++ | GPL-3.0 or later | 23 Dec 2026 | Exact booleans of polyhedra | `bridges/cgal.cpp` |
