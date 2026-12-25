@@ -396,6 +396,30 @@ fn groups_agree_with_pairs_and_any_number_of_threads() {
     }
 }
 
+/// Copies all around, all as far away. Rounding makes some a little closer.
+#[test]
+fn the_first_of_several_that_are_equally_close_is_nearest() {
+    let ball = sphere(&Frame::WORLD, 1.0);
+    let mut r = Rng::new(82);
+    for n in [2, 5, 12] {
+        let turn = |k: usize| Transform::rotate(Vec3::ZERO, Vec3::Z, k as f64 * 2.0 * PI / n as f64);
+        for k in 0..4 {
+            let m = if k == 0 { Transform::IDENTITY } else { any_move(&mut r) };
+            let around = |far: f64| (0..n).map(move |k| turn(k).point(vec3(far, 0.0, 0.0)));
+            for far in [5.0, 2.0, 1.0] {
+                let moved = |c: Vec3| ball.transformed(&m.after(&Transform::translate(c)));
+                let bodies: Vec<Body> = around(far).map(moved).collect();
+                let group = Group::new(&bodies[..]).unwrap();
+                let (i, d) = group.nearest(&moved(Vec3::ZERO)).unwrap().unwrap();
+                assert_eq!(i, 0, "{n} {far}");
+                assert!((d.dist - (far - 2.0).max(0.0)).abs() < 1e-9);
+                let p = group.nearest_to_point(m.point(Vec3::ZERO)).unwrap().unwrap();
+                assert_eq!(p.body, 0, "{n} {far}");
+            }
+        }
+    }
+}
+
 #[test]
 fn bad_input_is_refused_in_words() {
     let cube = block(&Frame::WORLD, vec3(1.0, 1.0, 1.0));
