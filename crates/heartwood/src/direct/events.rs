@@ -46,10 +46,12 @@ struct Outline {
 ///
 /// The faces that were around it meet in new corners then, and these lie on one
 /// side of its surface. When surfaces only shift, it stays that way. When they
-/// turn, the corners can come through to the other side again before the end,
-/// where the face ought to cut them off.
+/// turn, corners can come through to the other side before the end, where the face
+/// ought to cut them off. That need not be where it went: the plane of a face of a
+/// convex part can leave it at one corner and come back at another.
 pub(super) struct Shrunk {
     face: u32,
+    /// The faces around it, and all that hang on them by edges of the same kind.
     around: Sides,
     /// The sign of the distance of the new corners.
     side: f64,
@@ -59,6 +61,9 @@ pub(super) struct Shrunk {
 
 /// Faces with more sides than this are not searched for corners.
 const MANY: usize = 64;
+/// So many faces around one that shrank to nothing are watched at most. On a
+/// larger part it could be missed that the face has a place again far away.
+const PATCH: usize = 64;
 
 /// Something that is not sound at the end of the edit.
 #[derive(Clone, Copy)]
@@ -439,10 +444,13 @@ impl Web<'_> {
         let most = 8 + 4 * bad.len();
         let few = |f: u32| self.few_sides(f, most).map(|hs| (f, hs));
         let sides: Vec<(u32, Sides)> = self.roots(&faces).into_iter().filter_map(few).collect();
-        let mut before: Vec<(u32, Sides)> = Vec::new();
+        let mut before: Vec<(u32, Sides, i8)> = Vec::new();
         for (f, hs) in sides.iter().take(if self.turns { sides.len() } else { 0 }) {
             hs.iter().for_each(|h| self.load_half(h ^ 1));
-            before.push((*f, hs.iter().map(|h| self.left(h ^ 1)).collect()));
+            let sign = hs.first().map_or(0, |h| self.edges[(h / 2) as usize].sign);
+            let same = hs.iter().all(|h| self.edges[(h / 2) as usize].sign == sign);
+            let around = hs.iter().map(|h| self.left(h ^ 1)).collect();
+            before.push((*f, around, if same { sign } else { 0 }));
         }
         let corners = self.verts.len() as u32;
         let mut look: Vec<u32> = bad.iter().map(|b| b.0).collect();
@@ -566,10 +574,14 @@ impl Web<'_> {
         }
         // Corners that nobody took apart are where they were.
         self.settle_at(&mut w, s)?;
-        for (f, around) in before {
+        if !self.shrunk.is_empty() {
+            self.pass_on(&before, corners, s);
+        }
+        for (f, around, sign) in before {
             let p = &self.faces[f as usize];
             if !p.live && p.into == f {
-                self.shrunk.extend(self.shrunk(f, around, corners, s));
+                let x = self.shrunk(f, around, sign, corners, s);
+                self.shrunk.extend(x);
             }
         }
         Ok(())
@@ -600,14 +612,73 @@ impl Web<'_> {
         out
     }
 
-    /// Corners from number `new` on were made when the face went.
-    fn shrunk(&self, f: u32, around: Sides, new: u32, s: f64) -> Option<Shrunk> {
-        let all = self.corners_from(f, &around, s);
+    /// Corners from number `new` on were made when the face went. All of its edges
+    /// were of the kind `sign`, or that is 0.
+    fn shrunk(&mut self, f: u32, around: Sides, sign: i8, new: u32, s: f64) -> Option<Shrunk> {
         let far = |a: &f64, b: &f64| a.abs().total_cmp(&b.abs());
-        let side = all.iter().filter(|x| x.0 >= new).map(|x| x.1).max_by(far)?;
+        let near = self.corners_from(f, &around, s);
+        let side = near.iter().filter(|x| x.0 >= new).map(|x| x.1).max_by(far)?;
         let side = if side.abs() > FIT { side.signum() } else { return None };
+        let around = self.patch(&around, sign);
+        let all = self.corners_from(f, &around, s);
         let other = all.iter().filter(|x| x.1 * side < 0.0).map(|x| x.0).collect();
         Some(Shrunk { face: f, around, side, other })
+    }
+
+    /// Some faces and those that can be reached from them across edges of the kind
+    /// `sign`, with all of their corners in the web.
+    fn patch(&mut self, around: &[u32], sign: i8) -> Sides {
+        let mut out: Sides = self.roots(around).into_iter().collect();
+        let mut seen: IdSet = out.iter().copied().collect();
+        let mut i = 0;
+        while i < out.len() && sign.abs() == 1 {
+            let f = out[i];
+            i += 1;
+            if self.faces[f as usize].old.loops.iter().map(|l| l.len()).sum::<usize>() > MANY {
+                continue;
+            }
+            self.open_face(f);
+            for h in self.sides_of(f) {
+                let g = self.left(h ^ 1);
+                let link = &self.edges[(h / 2) as usize];
+                if link.live && link.sign == sign && out.len() < PATCH && seen.insert(g) {
+                    out.push(g);
+                }
+            }
+        }
+        out
+    }
+
+    /// Keeps what is known about faces that shrank to nothing right through an
+    /// event at `s`. It dealt with the faces in `before`, which had these others
+    /// around them, and made the corners from number `new` on.
+    fn pass_on(&mut self, before: &[(u32, Sides, i8)], new: u32, s: f64) {
+        let fresh = new..self.verts.len() as u32;
+        let ends = fresh.filter(|&v| self.verts[v as usize].live).flat_map(|v| self.star(v));
+        let touched: IdSet = ends.map(|h| self.left(h)).collect();
+        let mut all = std::mem::take(&mut self.shrunk);
+        for x in &mut all {
+            // What was around a neighbour that is gone is close to it now.
+            for (f, around, _) in before {
+                if !self.faces[*f as usize].live && x.around.iter().any(|&g| self.root(g) == *f) {
+                    x.around.extend(around.iter().copied().filter(|&g| g != x.face));
+                }
+            }
+            x.around.sort_unstable();
+            x.around.dedup();
+            if !x.around.iter().any(|&g| touched.contains(&self.root(g))) {
+                continue;
+            }
+            // A corner on the other side comes from one that was there before, or
+            // the face has a place again.
+            let was = x.other.iter().any(|&v| !self.verts[v as usize].live);
+            if was {
+                let late = self.corners_from(x.face, &x.around, s);
+                let late = late.iter().filter(|c| c.0 >= new && c.1 * x.side < 0.0);
+                x.other.extend(late.map(|c| c.0));
+            }
+        }
+        self.shrunk = all;
     }
 
     /// Makes sure that no face that is gone has a place again at the end. It does
