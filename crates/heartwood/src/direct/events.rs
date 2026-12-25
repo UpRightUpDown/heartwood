@@ -10,7 +10,7 @@
 use super::area::{Loop, share};
 use super::heal::Wound;
 use super::solve::{FIT, Flaw, NEAR, SHORT, SLANT};
-use super::verify::{band, one_region};
+use super::verify::{band, is_outside, one_region};
 use super::web::{IdSet, NONE, Patch, Sides, Web};
 use super::{DirectError, Result};
 use crate::geom::{Curve, Surface};
@@ -31,9 +31,6 @@ const AHEAD: f64 = 0.01;
 
 /// A place between two others that are closer than this is known well.
 const NARROW: f64 = 1e-12;
-
-/// A loop of one edge, and whether the face is to the left of it.
-type Ring = Vec<(Arc<EdgeGeom>, bool)>;
 
 /// The outline of a face, all loops together.
 struct Outline {
@@ -447,67 +444,42 @@ impl Web<'_> {
         !one_region(&surf, sense, &[vec![(g, h & 1 == 1)], vec![(q, k & 1 == 1)]])
     }
 
-    /// A face beside the edges in `bad` whose rings are the wrong way round just before `lo`.
+    /// A face that loses a ring at `lo` in a place where the face is not.
     ///
     /// [`Web::folded`] compares two rings at the end. When one of them has no place there, it
     /// can still have passed another one before it went. A floor that goes up through the
-    /// rim of a round pocket does that when it goes on past the end of the wall.
-    fn folded_before(&mut self, bad: &[(u32, Flaw)], folded: &[u32], lo: f64) -> Option<u32> {
-        /// A face with more rings than this is not looked at, which keeps an edit of a wall
-        /// with many holes fast.
-        const MOST: usize = 8;
-        let beside: Vec<u32> =
-            bad.iter().flat_map(|b| [self.left(2 * b.0), self.left(2 * b.0 + 1)]).collect();
-        self.roots(&beside).into_iter().find(|&f| {
-            // The rings of a tube that gets infinitely thin come together with it.
-            if folded.contains(&f) || self.shrinks_away(f, lo) {
-                return false;
+    /// rim of a round pocket does that when it goes on past the end of the wall. The ring is
+    /// nearly a point here. When the wall closes over it, as the bottom of a dish does, the
+    /// point is on the part of the surface that the other loops bound. After it has passed
+    /// one of them it is not, and without it the wall would be the far part of its ball.
+    fn lost_outside(&mut self, bad: &[(u32, Flaw)], folded: &[u32], lo: f64) -> Option<u32> {
+        let is_ring = |e: &u32| self.edges[*e as usize].v[0] == NONE;
+        let rings: Vec<u32> = bad.iter().map(|b| b.0).filter(is_ring).collect();
+        let sides = rings.iter().flat_map(|&e| [(e, 2 * e), (e, 2 * e + 1)]);
+        for (e, f) in sides.map(|(e, h)| (e, self.left(h))).collect::<Vec<_>>() {
+            // A part of a flat face or of a rod can go like this, and nothing closes there.
+            // The ring around a ball that shrinks to nothing goes with it.
+            let has_end = match self.surf(f, lo).as_deref() {
+                None | Some(Surface::Plane(_) | Surface::Cylinder { .. }) => false,
+                Some(_) => !self.shrinks_away(f, lo),
+            };
+            if !has_end || folded.contains(&f) {
+                continue;
             }
-            let old = self.faces[f as usize].old;
-            if (2..=MOST).contains(&old.loops.len()) && old.loops.iter().all(|l| l.len() == 1) {
-                self.load_loops(f);
+            self.load_loops(f);
+            let rest = self.sides_of(f).into_iter().filter(|h| !rings.contains(&(h / 2)));
+            let rest: Sides = rest.collect();
+            if rest.is_empty() || self.has_more(f) {
+                continue;
             }
-            let Some(hs) = self.few_sides(f, MOST) else { return false };
-            if hs.len() < 2 || self.has_more(f) || hs.iter().any(|&h| self.next(h) != h) {
-                return false;
+            if let (Some(surf), Some(g)) = (self.surf(f, lo), self.geom_at(e, lo))
+                && let Some(loops) = self.loops_at(&rest, lo)
+                && is_outside(&surf, self.faces[f as usize].sense, &loops, g.start())
+            {
+                return Some(f);
             }
-            let Some((s, rings)) = self.clear_rings(&hs, lo) else { return false };
-            let Some(surf) = self.surf(f, s) else { return false };
-            match hs[..] {
-                // Rings that come together leave a band without width, and that can close.
-                [_, _] if super::heal::close_by(&rings[0][0].0, &rings[1][0].0) => false,
-                [h, k] if self.is_folded(f, h, k, s) => true,
-                [_, _] if !matches!(&*surf, Surface::Torus { .. }) => false,
-                _ => !one_region(&surf, self.faces[f as usize].sense, &rings),
-            }
-        })
-    }
-
-    /// The rings around a face at the last moment before `lo` when none of them is tiny, with
-    /// that moment. Of a ring that is about to become a point, nobody can tell on which side
-    /// of another ring it is.
-    fn clear_rings(&self, hs: &[u32], lo: f64) -> Option<(f64, Vec<Ring>)> {
-        /// A ring shorter than this part of the longest one is tiny. Lengths go like the root
-        /// of what is left of the way, so this is about a ten thousandth of the way back.
-        const TINY: f64 = 0.01;
-        let born = hs.iter().map(|h| self.since(h / 2)).fold(0.0, f64::max);
-        let mut back = 0.0;
-        loop {
-            let s = (lo - back).max(born);
-            let ring = |h: &u32| Some(vec![(self.geom_at(h / 2, s)?, h & 1 == 1)]);
-            if let Some(rings) = hs.iter().map(ring).collect::<Option<Vec<_>>>() {
-                let sizes = rings.iter().map(|r| r[0].0.length_hint());
-                let (least, most) =
-                    sizes.fold((f64::MAX, 0.0), |(a, b), x| (f64::min(a, x), f64::max(b, x)));
-                if least > TINY * most {
-                    return Some((s, rings));
-                }
-            }
-            if s == born {
-                return None;
-            }
-            back = f64::max(4.0 * back, 1e-9 * (lo - born));
         }
+        None
     }
 
     /// Deals with everything that disappears between `lo` and `s`.
@@ -516,7 +488,7 @@ impl Web<'_> {
         if let Some(&(e, flaw)) = bad.iter().find(|x| x.1 == Flaw::Split) {
             return Err(self.refusal(e, flaw));
         }
-        if let Some(f) = self.folded_before(bad, folded, lo) {
+        if let Some(f) = self.lost_outside(bad, folded, lo) {
             return Err(DirectError::Torn(self.faces[f as usize].id));
         }
         let gone = self.gone;
@@ -960,7 +932,11 @@ impl Web<'_> {
 
     /// The part of its ball or ring that a face covers at `s`, as in [`share`].
     fn share_at(&self, f: u32, hs: &[u32], s: f64) -> Option<f64> {
-        let surf = self.surf(f, s)?;
+        share(&*self.surf(f, s)?, self.faces[f as usize].sense, &self.loops_at(hs, s)?)
+    }
+
+    /// The loops that some half edges make, as they are at `s`.
+    fn loops_at(&self, hs: &[u32], s: f64) -> Option<Vec<Loop>> {
         let mut left: Sides = hs.iter().copied().collect();
         let mut loops: Vec<Loop> = Vec::new();
         while let Some(&first) = left.first() {
@@ -977,7 +953,7 @@ impl Web<'_> {
             }
             loops.push(l);
         }
-        share(&surf, self.faces[f as usize].sense, &loops)
+        Some(loops)
     }
 
     fn outline(&self, f: u32, hs: &[u32], s: f64) -> Option<Outline> {

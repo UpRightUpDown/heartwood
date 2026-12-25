@@ -6,6 +6,7 @@
 //! they share and nowhere else, and no separate shell changed sides. Only the
 //! changed faces are looked at, against everything near them.
 
+use super::area;
 use super::solve::crossing;
 use crate::TOL;
 use crate::bvh::{Bvh, Ray};
@@ -440,12 +441,22 @@ fn loops_fit(b: &Body, t: &Touched) -> bool {
     )
 }
 
-/// Whether loops bound one region of a surface that does not reach out to
-/// infinity. They must not cross each other.
-pub(super) fn one_region(s: &Surface, sense: bool, loops: &[Vec<(Arc<EdgeGeom>, bool)>]) -> bool {
+/// Whether a point of a surface is surely not on the part of it that loops bound.
+pub(super) fn is_outside(s: &Surface, sense: bool, loops: &[area::Loop], p: Point) -> bool {
+    !lay_out(s, sense, loops).may_contain(p)
+}
+
+fn lay_out(s: &Surface, sense: bool, loops: &[area::Loop]) -> Chart {
     let s = work_surface(s, loops.iter().flatten().map(|x| &*x.0));
     let charts = loops.iter().map(|l| Arc::new(LoopChart::new(&s, sense, l.iter().cloned())));
-    let chart = Chart::from_loops(s.clone(), sense, charts.collect());
+    let charts = charts.collect();
+    Chart::from_loops(s, sense, charts)
+}
+
+/// Whether loops bound one region of a surface that does not reach out to
+/// infinity. They must not cross each other.
+pub(super) fn one_region(s: &Surface, sense: bool, loops: &[area::Loop]) -> bool {
+    let chart = lay_out(s, sense, loops);
     in_one_region(
         &chart,
         sense,

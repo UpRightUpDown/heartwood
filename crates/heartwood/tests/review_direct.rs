@@ -710,6 +710,64 @@ fn a_floor_goes_past_the_end_of_a_ring() {
     }
 }
 
+/// The same with a wall that has holes in it, or a rim of several edges.
+#[test]
+fn a_floor_goes_past_the_end_of_a_cut_wall() {
+    let plate = block_between(vec3(-15.0, -15.0, -20.0), vec3(15.0, 15.0, 0.0));
+    let room = block_between(vec3(-20.0, -20.0, -6.0), vec3(20.0, 20.0, 20.0));
+    let pocket = intersect(&ball(0.0, 0.0, -3.0, 5.0), &room).unwrap();
+    let plain = subtract(&plate, &pocket).unwrap();
+    let with_holes = |n: usize, r: f64| {
+        (0..n).fold(plain.clone(), |b, i| {
+            let (y, x) = (2.0 * PI * i as f64 / n as f64).sin_cos();
+            let hole = cylinder(&Frame::from_z(vec3(0.0, 0.0, -3.0), vec3(x, y, 0.0)), r, 30.0);
+            subtract(&b, &hole).unwrap()
+        })
+    };
+    // The rim goes over the ridge of a roof here.
+    let side = |up: f64| {
+        let f = Frame::from_z(Vec3::ZERO, vec3(0.0, up, 1.0));
+        block(&f.at(f.to_world(vec3(-30.0, -30.0, 0.0))), vec3(60.0, 60.0, 30.0))
+    };
+    let roof = [0.1, -0.1].iter().fold(plate.clone(), |b, &up| subtract(&b, &side(up)).unwrap());
+    let slot = block_between(vec3(-20.0, -0.5, -0.5), vec3(20.0, 0.5, 5.0));
+    let parts = [
+        with_holes(1, 0.01),
+        with_holes(1, 0.8),
+        with_holes(9, 0.4),
+        subtract(&roof, &pocket).unwrap(),
+        subtract(&plain, &slot).unwrap(),
+    ];
+    for b in &parts {
+        let f = face_at(b, 0.0, 0.0, -6.0);
+        for by in [8.1, 9.0] {
+            assert!(offset_faces(b, &[(f, by)]).is_err());
+        }
+    }
+}
+
+/// Two balls make one pocket. When the floor goes up, it falls apart into two, and the one in
+/// the lower ball closes before the floor is at the rim.
+#[test]
+fn a_floor_loses_the_lower_part_of_a_pocket() {
+    let plate = block_between(vec3(-15.0, -15.0, -20.0), vec3(15.0, 15.0, 0.0));
+    let mould = union(&ball(0.0, 0.0, -3.0, 5.0), &ball(5.0, 0.0, -4.0, 3.0)).unwrap();
+    let over = Transform::rotate(Vec3::ZERO, Vec3::X, PI);
+    let part = |z: f64, boss: bool| {
+        let room = block_between(vec3(-20.0, -20.0, z), vec3(20.0, 20.0, 20.0));
+        let tool = intersect(&mould, &room).unwrap();
+        if boss { union(&plate, &tool.transformed(&over)) } else { subtract(&plate, &tool) }
+            .unwrap()
+    };
+    for (boss, up) in [(false, 1.0), (true, -1.0)] {
+        let b = part(-6.0, boss);
+        let f = face_at(&b, 0.0, 0.0, -6.0 * up);
+        for by in [4.5, 5.2, 5.9] {
+            right(offset_faces(&b, &[(f, up * by)]), volume(&part(by - 6.0, boss)));
+        }
+    }
+}
+
 /// A boss reaches over the edge of a part that gets narrower to the top. Its underside goes,
 /// and the two walls meet instead. An inward and an outward edge become one there.
 #[test]
