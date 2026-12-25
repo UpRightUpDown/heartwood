@@ -67,7 +67,7 @@ Table.md lists every wrong answer with its distance from the right one. These ar
 
 ## Linux
 
-All rivals but SolidCraft were also built and run on clean machines of GitHub with Ubuntu, where Heartwood gets the same cases right. Those machines are no good for exact times, but Heartwood ran on each of them as well, so its factor to a rival says something. Everything is two to three times faster there than on the busy PC, and small operations gain most.
+All rivals were also built and run on clean machines of GitHub with Ubuntu, where Heartwood gets the same cases right. Those machines are no good for exact times, but Heartwood ran on each of them as well, so its factor to a rival says something. Everything is two to three times faster there than on the busy PC, and small operations gain most.
 
 - Manifold is ahead of Heartwood on eight of the twelve cases of C14, on most of them by less than a quarter. For C14/step/1e-7 Heartwood needs 2.6 times as long.
 - CGAL's corefinement is ahead or level on the four cases of C14/gap, by a quarter at most. The method of Cherchi is close behind Heartwood there.

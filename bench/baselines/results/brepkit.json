@@ -90,8 +90,6 @@
 {"case": "C19/plate10-plate10/again", "cpu_ms": [22.306194967932907, 22.677253083374445], "n": 5, "off": 0.0, "tolerance": 1e-08, "volume": 2.0, "wall_ms": [21.9392, 22.3054], "other_cores": 0.0, "mode": "1", "quick": true},
 {"case": "C19/random", "cpu_ms": [2.6218845584607795, 2.644826048347311], "n": 49, "off": null, "tolerance": 1e-09, "volume": 1622.2730424166234, "wall_ms": [2.5696, 2.5959999999999996], "other_cores": 0.3, "mode": "1", "quick": true},
 {"case": "C20/assembly1000", "unsupported": true, "other_cores": 7.2, "mode": "1", "quick": true},
-{"case": "C21/plate32", "cpu_ms": [8263.71658727183, 8263.71658727183], "n": 1, "off": 0.0006329319732683025, "tolerance": 1e-09, "volume": 73493.56911112368, "wall_ms": [10062.7124, 10062.7124], "other_cores": 0.9, "mode": "1", "quick": true},
-{"case": "C21/plate32-across", "error": "no answer within 30 s", "mode": "1", "quick": true},
 {"case": "C22/block-hole", "cpu_ms": [3.685383622828784, 4.429504119106699], "n": 36, "off": 8.881784197001252e-16, "tolerance": 1e-09, "volume": 113716.8146928203, "wall_ms": [3.6028000000000002, 4.53095], "other_cores": 1.1, "mode": "1", "quick": true},
 {"case": "C22/torus", "cpu_ms": [11.223864615384615, 15.841442580645161], "n": 14, "off": 2.4424906541753444e-15, "tolerance": 1e-09, "volume": 1776.5287921960887, "wall_ms": [10.9571, 15.958949999999998], "other_cores": 3.4, "mode": "1", "quick": true},
 {"case": "C22/plate32", "cpu_ms": [480.07458501240694, 480.07458501240694], "n": 1, "off": 4.085620730620576e-14, "tolerance": 1e-09, "volume": 367235.41052256734, "wall_ms": [473.4302, 473.4302], "other_cores": 2.6, "mode": "1", "quick": true},
@@ -125,10 +123,12 @@
 {"case": "C27/cut/wavy-6", "cpu_ms": [91.22759427725703, 92.52936635421806], "issue": null, "n": 5, "off": 3.0999154354560687e-09, "tolerance": 1e-05, "volume": 30003.629931925763, "wall_ms": [178.6886, 181.14], "other_cores": 1.4, "mode": "1", "quick": true},
 {"case": "C28/crossing", "count": 1, "count_right": 2, "cpu_ms": [14.074778095707943, 14.356189837197828], "n": 5, "off": 0.10342053604827672, "tolerance": 0.01, "volume": 44.973339997761926, "wall_ms": [27.8478, 28.7972], "other_cores": 1.5, "mode": "1", "quick": true},
 {"case": "C28/roof", "count": 2, "count_right": 3, "cpu_ms": [8.216854859398126, 9.089916132215096], "n": 5, "off": 0.29944864615928346, "tolerance": 0.01, "volume": 19.749136013344778, "wall_ms": [8.0707, 10.7013], "other_cores": 5.5, "mode": "1", "quick": true},
-{"case": "C21/block-hole", "cpu_ms": [0.09946115498519251, 0.11775873642645608], "n": 14, "off": 8.871446245595216e-05, "tolerance": 1e-09, "volume": 5714.70615057652, "wall_ms": [0.1095, 0.1293], "other_cores": 11.8, "mode": "1", "quick": true},
-{"case": "C21/torus", "cpu_ms": [1.3183458538993091, 1.5009127838104641], "n": 35, "off": null, "tolerance": 1e-09, "volume": 206.80789821285842, "wall_ms": [1.2981, 1.4786000000000001], "other_cores": 11.9, "mode": "1", "quick": true},
-{"case": "C21/menger2", "cpu_ms": [0.1381007403751234, 0.29133020730503456], "n": 5, "off": null, "tolerance": 1e-09, "volume": 596.2584905055858, "wall_ms": [0.15430000000000002, 0.301], "other_cores": 10.7, "mode": "1", "quick": true},
-{"case": "C21/slab", "cpu_ms": [9.289855873642646, 9.549190868706813], "n": 5, "off": null, "tolerance": 1e-09, "volume": 830.2629366868722, "wall_ms": [9.6745, 84.56869999999999], "other_cores": 11.0, "mode": "1", "quick": true}
+{"case": "C21/block-hole", "cpu_ms": [0.04743914313534567, 0.09421372930866603], "n": 100, "off": 8.871446245661829e-05, "tolerance": 1e-09, "volume": 5714.706150576524, "wall_ms": [0.059, 0.10495000000000002], "other_cores": 6.8, "mode": "1", "quick": true},
+{"case": "C21/torus", "cpu_ms": [0.8478724440116846, 0.9477604673807207], "n": 74, "off": 0.000524726748743265, "tolerance": 1e-09, "volume": 206.80789821285802, "wall_ms": [0.8368, 0.9364], "other_cores": 5.6, "mode": "1", "quick": true},
+{"case": "C21/plate32", "cpu_ms": [8456.13982960078, 8456.13982960078], "n": 1, "off": 0.0006329319732683025, "tolerance": 1e-09, "volume": 73493.56911112368, "wall_ms": [24590.5539, 24590.5539], "other_cores": 6.0, "mode": "1", "quick": true},
+{"case": "C21/plate32-across", "cpu_ms": [76.3514605647517, 76.58395326192796], "n": 5, "off": 15.073790109978688, "tolerance": 1e-09, "volume": 19236.17737327912, "wall_ms": [142.4239, 194.82360000000003], "other_cores": 2.4, "mode": "1", "quick": true},
+{"case": "C21/menger2", "cpu_ms": [0.0995813047711782, 0.10234177215189874], "n": 5, "off": 3.3306690738754696e-16, "tolerance": 1e-09, "volume": 596.2584905055858, "wall_ms": [0.1143, 0.1198], "other_cores": 4.9, "mode": "1", "quick": true},
+{"case": "C21/slab", "cpu_ms": [5.4039727361246355, 5.685233690360273], "n": 5, "off": 2.513062934195176e-06, "tolerance": 1e-09, "volume": 830.2629366868695, "wall_ms": [5.3101, 5.581799999999999], "other_cores": 5.5, "mode": "1", "quick": true}
 ],
 "memory": [
 {"case": "C4/N32/seq", "error": "no answer within 30 s", "mode": "1", "quick": true},

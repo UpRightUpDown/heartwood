@@ -2,7 +2,7 @@
 
 **Some of these numbers come from quick runs on a busy machine. They only show where to look.**
 
-Windows 11, 12 threads. During 2681 of 3540 timings other programs kept more than one core busy.
+Windows 11, 12 threads. During 2692 of 3548 timings other programs kept more than one core busy.
 
 ## The goal, case by case
 
@@ -11,16 +11,16 @@ The second line of each measure leaves out the kernels that work on triangles.
 
 | Measure | Others | Cases | At least 1.5 times ahead | Ahead by less | Behind |
 |---|---|---:|---:|---:|---:|
-| Processor time on one thread, least of the runs | all | 111 | 86 | 14 | 11 |
-| Processor time on one thread, least of the runs | with exact surfaces | 110 | 103 | 1 | 6 |
-| Time on the wall with as many threads as the kernel likes, least of the runs | all | 112 | 91 | 12 | 9 |
-| Time on the wall with as many threads as the kernel likes, least of the runs | with exact surfaces | 110 | 105 | 1 | 4 |
-| Memory by which the process grows at its peak, on one thread | all | 100 | 87 | 2 | 11 |
-| Memory by which the process grows at its peak, on one thread | with exact surfaces | 100 | 91 | 4 | 5 |
-| Memory that a result adds while the solids that it came from are still there | all | 79 | 14 | 9 | 56 |
-| Memory that a result adds while the solids that it came from are still there | with exact surfaces | 79 | 15 | 12 | 52 |
-| Memory of a result once the solids that it came from are gone | all | 69 | 12 | 18 | 39 |
-| Memory of a result once the solids that it came from are gone | with exact surfaces | 69 | 14 | 26 | 29 |
+| Processor time on one thread, least of the runs | all | 113 | 88 | 14 | 11 |
+| Processor time on one thread, least of the runs | with exact surfaces | 112 | 105 | 1 | 6 |
+| Time on the wall with as many threads as the kernel likes, least of the runs | all | 114 | 93 | 12 | 9 |
+| Time on the wall with as many threads as the kernel likes, least of the runs | with exact surfaces | 112 | 107 | 1 | 4 |
+| Memory by which the process grows at its peak, on one thread | all | 106 | 92 | 1 | 13 |
+| Memory by which the process grows at its peak, on one thread | with exact surfaces | 106 | 95 | 4 | 7 |
+| Memory that a result adds while the solids that it came from are still there | all | 83 | 15 | 10 | 58 |
+| Memory that a result adds while the solids that it came from are still there | with exact surfaces | 83 | 16 | 14 | 53 |
+| Memory of a result once the solids that it came from are gone | all | 82 | 19 | 5 | 58 |
+| Memory of a result once the solids that it came from are gone | with exact surfaces | 82 | 21 | 5 | 56 |
 
 ## Where Heartwood needs more than two thirds of another kernel
 
@@ -28,7 +28,7 @@ The second line of each measure leaves out the kernels that work on triangles.
 
 | Case | Heartwood in ms | The others, with ms in brackets |
 |---|---:|---|
-| C21/menger2 | 0.81 | brepkit 4.12.12 0.17× (0.14) |
+| C21/menger2 | 0.81 | brepkit 4.12.12 0.12× (0.100) |
 | C27/read/wavy-6 | 4.09 | brepkit 4.12.12 0.48× (1.95) |
 | C14/step/1e-7 | 0.26 | Manifold 4.0.0 0.49× (0.13), SolveSpace (1afc496) 1.39× (0.37) |
 | C27/read/wavy-5 | 3.92 | brepkit 4.12.12 0.59× (2.31) |
@@ -58,7 +58,7 @@ The second line of each measure leaves out the kernels that work on triangles.
 
 | Case | Heartwood in ms | The others, with ms in brackets |
 |---|---:|---|
-| C21/menger2 | 0.57 | brepkit 4.12.12 0.27× (0.15) |
+| C21/menger2 | 0.57 | brepkit 4.12.12 0.20× (0.11) |
 | C9/L3/seq | 343 | Manifold 4.0.0 0.41× (140) |
 | C14/step/1e-7 | 0.18 | Manifold 4.0.0 0.76× (0.14) |
 | C25/field-field | 5.81 | next.BREP 0.40.0 0.84× (4.88) |
@@ -85,86 +85,90 @@ The second line of each measure leaves out the kernels that work on triangles.
 | Case | Heartwood in MB | The others, with MB in brackets |
 |---|---:|---|
 | C16/rays/ring | 11.5 | brepkit 4.12.12 0.00× (0.000), OpenCASCADE 8.0.1 0.02× (0.27) |
+| C24/place | 0.42 | OpenCASCADE 8.0.1 0.00× (0.000) |
 | C16/rays/plate10 | 19.1 | brepkit 4.12.12 0.01× (0.20) |
 | C16/points/ring | 3.85 | brepkit 4.12.12 0.02× (0.074), OpenCASCADE 8.0.1 0.04× (0.14) |
-| C21/menger2 | 0.34 | brepkit 4.12.12 0.04× (0.012) |
+| C21/menger2 | 0.34 | brepkit 4.12.12 0.05× (0.016) |
 | C16/points/plate10 | 3.76 | brepkit 4.12.12 0.07× (0.27) |
 | C26/grid3 | 1.03 | geogram 1.10.2 0.12× (0.13), Cherchi et al. (7bd6c26) 0.22× (0.23), Manifold 4.0.0 0.33× (0.34), CGAL 6.2.1 Nef polyhedra 0.83× (0.86) |
-| C26/wall6 | 1.30 | Manifold 4.0.0 0.35× (0.46), CGAL 6.2.1 Nef polyhedra 0.72× (0.93) |
-| C9/L2/seq | 2.36 | Manifold 4.0.0 0.37× (0.87), geogram 1.10.2 0.60× (1.41), anvil-brep 0.2.0 1.10× (2.58) |
+| C20/assembly1000 | 1.84 | OpenCASCADE 8.0.1 0.19× (0.35) |
+| C26/wall6 | 1.30 | Manifold 4.0.0 0.35× (0.46), CGAL 6.2.1 Nef polyhedra 0.72× (0.93), brepkit 4.12.12 1.45× (1.88) |
+| C9/L2/seq | 2.36 | Manifold 4.0.0 0.37× (0.87), geogram 1.10.2 0.60× (1.41), anvil-brep 0.2.0 1.10× (2.60) |
 | C22/menger2 | 1.12 | Manifold 4.0.0 0.50× (0.56), OpenCASCADE 8.0.1 1.16× (1.30) |
 | C9/L2/multi | 2.77 | Manifold 4.0.0 0.57× (1.58), geogram 1.10.2 0.87× (2.41) |
 | C26/grid6 | 2.72 | Manifold 4.0.0 0.60× (1.63) |
-| C27/read/wavy-6 | 0.60 | brepkit 4.12.12 1.10× (0.66) |
-| C15/ball | 1.13 | anvil-brep 0.2.0 1.16× (1.31) |
+| C15/ball | 1.13 | anvil-brep 0.2.0 1.08× (1.22) |
 
 ### Memory that a result adds while the solids that it came from are still there
 
 | Case | Heartwood in kB | The others, with kB in brackets |
 |---|---:|---|
 | C15/plate32 | 3,884 | OpenCASCADE 8.0.1 0.00× (0.000), brepkit 4.12.12 1.00× (3,883) |
-| C15/ring | 292 | OpenCASCADE 8.0.1 0.00× (0.008), arris 0.15.0 0.79× (231), springrep 2.6.1 1.08× (315), anvil-brep 0.2.0 1.09× (318), cad-kernel 0.42.1 1.12× (328), next.BREP 0.40.0 1.17× (342) |
+| C20/assembly1000 | 13.7 | OpenCASCADE 8.0.1 0.00× (0.000) |
+| C15/ring | 292 | OpenCASCADE 8.0.1 0.00× (0.008), arris 0.15.0 0.79× (231), springrep 2.6.1 1.08× (315), anvil-brep 0.2.0 1.09× (318), cad-kernel 0.42.1 1.13× (329), next.BREP 0.40.0 1.17× (342) |
 | C15/slab | 221 | OpenCASCADE 8.0.1 0.00× (0.008) |
 | C15/ball | 202 | OpenCASCADE 8.0.1 0.00× (0.008), anvil-brep 0.2.0 0.75× (152), next.BREP 0.40.0 1.00× (202), arris 0.15.0 1.03× (208) |
-| C10/cyl+cyl-tangent | 4.86 | arris 0.15.0 0.03× (0.15), OpenCASCADE 8.0.1 0.76× (3.67), anvil-brep 0.2.0 0.81× (3.94), cad-kernel 0.42.1 1.40× (6.82) |
-| C14/gap/1e-5 | 6.24 | arris 0.15.0 0.03× (0.22), OpenCASCADE 8.0.1 0.03× (0.22), Cherchi et al. (7bd6c26) 0.12× (0.73), libigl 2.6.3 0.17× (1.03), CGAL 6.2.1 corefinement 0.49× (3.07), Manifold 4.0.0 1.03× (6.45), truck (32d7780) 1.28× (7.98) |
-| C14/gap/1e-3 | 6.23 | OpenCASCADE 8.0.1 0.03× (0.22), Cherchi et al. (7bd6c26) 0.12× (0.73), libigl 2.6.3 0.17× (1.03), arris 0.15.0 0.37× (2.30), CGAL 6.2.1 corefinement 0.49× (3.06), Manifold 4.0.0 1.04× (6.45), truck (32d7780) 1.28× (7.98), anvil-brep 0.2.0 1.42× (8.86) |
-| C2 | 17.6 | Cherchi et al. (7bd6c26) 0.05× (0.97), libigl 2.6.3 0.08× (1.42), CGAL 6.2.1 corefinement 0.23× (4.12), arris 0.15.0 0.40× (7.03), Manifold 4.0.0 0.51× (8.90), anvil-brep 0.2.0 0.53× (9.34), OpenCASCADE 8.0.1 0.63× (11.0), geogram 1.10.2 0.70× (12.4), truck (32d7780) 0.73× (12.9), brepkit 4.12.12 0.74× (13.1), cad-kernel 0.42.1 0.96× (17.0), vcad-kernel 0.10.0 1.05× (18.4), monstertruck 0.4.3 1.47× (25.9) |
-| C9/L1/multi | 45.9 | Cherchi et al. (7bd6c26) 0.09× (4.18), Manifold 4.0.0 0.46× (21.1), cad-kernel 0.42.1 0.76× (34.9), arris 0.15.0 0.86× (39.3), brepkit 4.12.12 1.03× (47.4), OpenCASCADE 8.0.1 1.19× (54.8), geogram 1.10.2 1.20× (55.0) |
-| C9/L2/multi | 674 | Cherchi et al. (7bd6c26) 0.10× (64.5), Manifold 4.0.0 0.41× (274), cad-kernel 0.42.1 0.71× (482), arris 0.15.0 0.93× (624), OpenCASCADE 8.0.1 1.25× (843), geogram 1.10.2 1.28× (863), brepkit 4.12.12 1.35× (907) |
-| C14/overlap/1e-5 | 10.4 | Cherchi et al. (7bd6c26) 0.10× (1.06), libigl 2.6.3 0.15× (1.55), CGAL 6.2.1 corefinement 0.40× (4.12), arris 0.15.0 0.61× (6.41), Manifold 4.0.0 0.69× (7.20), OpenCASCADE 8.0.1 0.76× (7.91), anvil-brep 0.2.0 0.85× (8.89), truck (32d7780) 1.20× (12.5), brepkit 4.12.12 1.29× (13.5), geogram 1.10.2 1.36× (14.2), cad-kernel 0.42.1 1.45× (15.1) |
-| C14/overlap/1e-3 | 10.4 | Cherchi et al. (7bd6c26) 0.10× (1.06), libigl 2.6.3 0.15× (1.55), CGAL 6.2.1 corefinement 0.40× (4.12), arris 0.15.0 0.61× (6.41), Manifold 4.0.0 0.69× (7.20), OpenCASCADE 8.0.1 0.76× (7.91), anvil-brep 0.2.0 0.85× (8.89), brepkit 4.12.12 1.17× (12.2), truck (32d7780) 1.29× (13.4), geogram 1.10.2 1.36× (14.2), cad-kernel 0.42.1 1.45× (15.1) |
-| C14/gap/1e-9 | 6.75 | Cherchi et al. (7bd6c26) 0.11× (0.73), libigl 2.6.3 0.15× (1.03), OpenCASCADE 8.0.1 0.19× (1.29), CGAL 6.2.1 corefinement 0.45× (3.06), arris 0.15.0 0.79× (5.32), Manifold 4.0.0 1.07× (7.20), truck (32d7780) 1.18× (7.98), anvil-brep 0.2.0 1.32× (8.89), geogram 1.10.2 1.42× (9.59) |
-| C14/gap/1e-7 | 6.75 | Cherchi et al. (7bd6c26) 0.11× (0.73), libigl 2.6.3 0.15× (1.03), OpenCASCADE 8.0.1 0.19× (1.29), CGAL 6.2.1 corefinement 0.45× (3.06), Manifold 4.0.0 1.07× (7.20), brepkit 4.12.12 1.18× (7.93), truck (32d7780) 1.18× (7.98), anvil-brep 0.2.0 1.32× (8.89), geogram 1.10.2 1.42× (9.59) |
-| C8/sphere+sphere | 5.21 | brepkit 4.12.12 0.15× (0.77), anvil-brep 0.2.0 0.46× (2.42), cad-kernel 0.42.1 1.16× (6.02), remus 2026.2.2 1.22× (6.38) |
-| C14/step/1e-5 | 9.16 | Cherchi et al. (7bd6c26) 0.15× (1.35), libigl 2.6.3 0.22× (2.00), CGAL 6.2.1 corefinement 0.58× (5.33), Manifold 4.0.0 0.60× (5.50), arris 0.15.0 1.25× (11.5), vcad-kernel 0.10.0 1.26× (11.6), OpenCASCADE 8.0.1 1.48× (13.5) |
-| C3 | 8.60 | libigl 2.6.3 0.15× (1.27), CGAL 6.2.1 corefinement 0.45× (3.87), OpenCASCADE 8.0.1 0.48× (4.15), arris 0.15.0 0.61× (5.26), Manifold 4.0.0 0.84× (7.20), anvil-brep 0.2.0 1.03× (8.90), geogram 1.10.2 1.41× (12.2) |
-| C14/overlap/1e-7 | 6.75 | Cherchi et al. (7bd6c26) 0.16× (1.06), OpenCASCADE 8.0.1 0.19× (1.29), libigl 2.6.3 0.23× (1.55), CGAL 6.2.1 corefinement 0.61× (4.12), arris 0.15.0 0.87× (5.87), Manifold 4.0.0 1.07× (7.20), brepkit 4.12.12 1.31× (8.81), anvil-brep 0.2.0 1.32× (8.89) |
-| C14/overlap/1e-9 | 6.75 | Cherchi et al. (7bd6c26) 0.16× (1.06), OpenCASCADE 8.0.1 0.19× (1.29), libigl 2.6.3 0.23× (1.55), CGAL 6.2.1 corefinement 0.61× (4.12), arris 0.15.0 0.87× (5.87), Manifold 4.0.0 1.07× (7.20), anvil-brep 0.2.0 1.32× (8.89) |
-| C14/step/1e-3 | 9.15 | Cherchi et al. (7bd6c26) 0.16× (1.45), libigl 2.6.3 0.23× (2.15), Manifold 4.0.0 0.60× (5.50), CGAL 6.2.1 corefinement 0.63× (5.72), anvil-brep 0.2.0 1.02× (9.30), brepkit 4.12.12 1.10× (10.1), arris 0.15.0 1.25× (11.5), OpenCASCADE 8.0.1 1.48× (13.5) |
-| C9/L1/seq | 45.9 | libigl 2.6.3 0.17× (7.84), Manifold 4.0.0 0.46× (21.1), anvil-brep 0.2.0 0.61× (28.0), geogram 1.10.2 0.75× (34.2), cad-kernel 0.42.1 1.00× (45.8), arris 0.15.0 1.03× (47.3), OpenCASCADE 8.0.1 1.21× (55.8), brepkit 4.12.12 1.23× (56.4) |
-| C8/torus-box | 6.76 | brepkit 4.12.12 0.18× (1.18), arris 0.15.0 0.22× (1.50), anvil-brep 0.2.0 0.36× (2.43), OpenCASCADE 8.0.1 0.38× (2.58), cad-kernel 0.42.1 0.44× (2.94) |
-| C10/tangent-boss | 8.63 | arris 0.15.0 0.18× (1.54), OpenCASCADE 8.0.1 0.49× (4.27), brepkit 4.12.12 0.77× (6.63), anvil-brep 0.2.0 0.83× (7.15), cad-kernel 0.42.1 1.33× (11.5) |
-| C14/step/1e-9 | 6.63 | Cherchi et al. (7bd6c26) 0.18× (1.21), libigl 2.6.3 0.27× (1.79), Manifold 4.0.0 0.57× (3.81), CGAL 6.2.1 corefinement 0.63× (4.21), arris 0.15.0 0.97× (6.42), anvil-brep 0.2.0 1.34× (8.86), brepkit 4.12.12 1.41× (9.38) |
-| C8/sphere-box | 8.23 | arris 0.15.0 0.18× (1.50), anvil-brep 0.2.0 0.39× (3.25), cad-kernel 0.42.1 0.75× (6.21), brepkit 4.12.12 0.76× (6.22), OpenCASCADE 8.0.1 0.77× (6.30) |
+| C14/gap/1e-5 | 6.24 | OpenCASCADE 8.0.1 0.03× (0.22), Cherchi et al. (7bd6c26) 0.12× (0.73), libigl 2.6.3 0.17× (1.03), arris 0.15.0 0.38× (2.40), CGAL 6.2.1 corefinement 0.49× (3.07), Manifold 4.0.0 1.03× (6.45), truck (32d7780) 1.29× (8.07) |
+| C14/gap/1e-3 | 6.23 | OpenCASCADE 8.0.1 0.03× (0.22), Cherchi et al. (7bd6c26) 0.12× (0.73), libigl 2.6.3 0.17× (1.03), arris 0.15.0 0.38× (2.40), CGAL 6.2.1 corefinement 0.49× (3.06), Manifold 4.0.0 1.04× (6.45), truck (32d7780) 1.30× (8.07), anvil-brep 0.2.0 1.44× (8.96) |
+| C10/cyl+cyl-tangent | 4.86 | arris 0.15.0 0.05× (0.25), OpenCASCADE 8.0.1 0.76× (3.67), anvil-brep 0.2.0 0.83× (4.03), cad-kernel 0.42.1 1.42× (6.92) |
+| C2 | 17.6 | Cherchi et al. (7bd6c26) 0.05× (0.97), libigl 2.6.3 0.08× (1.42), CGAL 6.2.1 corefinement 0.23× (4.12), arris 0.15.0 0.42× (7.40), Manifold 4.0.0 0.51× (8.90), anvil-brep 0.2.0 0.54× (9.44), OpenCASCADE 8.0.1 0.63× (11.0), geogram 1.10.2 0.70× (12.4), truck (32d7780) 0.74× (13.0), brepkit 4.12.12 0.75× (13.2), cad-kernel 0.42.1 0.97× (17.0), vcad-kernel 0.10.0 1.05× (18.4), monstertruck 0.4.3 1.47× (25.9) |
+| C9/L1/multi | 45.9 | Cherchi et al. (7bd6c26) 0.09× (4.18), Manifold 4.0.0 0.46× (21.1), cad-kernel 0.42.1 0.78× (35.9), arris 0.15.0 0.85× (39.0), brepkit 4.12.12 1.11× (50.8), OpenCASCADE 8.0.1 1.19× (54.8), geogram 1.10.2 1.20× (55.0) |
+| C9/L2/multi | 674 | Cherchi et al. (7bd6c26) 0.10× (64.5), Manifold 4.0.0 0.41× (274), cad-kernel 0.42.1 0.72× (482), arris 0.15.0 0.94× (632), brepkit 4.12.12 1.14× (770), OpenCASCADE 8.0.1 1.25× (843), geogram 1.10.2 1.28× (863) |
+| C14/overlap/1e-5 | 10.4 | Cherchi et al. (7bd6c26) 0.10× (1.06), libigl 2.6.3 0.15× (1.55), CGAL 6.2.1 corefinement 0.40× (4.12), arris 0.15.0 0.62× (6.50), Manifold 4.0.0 0.69× (7.20), OpenCASCADE 8.0.1 0.76× (7.91), anvil-brep 0.2.0 0.86× (8.98), brepkit 4.12.12 1.18× (12.3), truck (32d7780) 1.21× (12.6), geogram 1.10.2 1.36× (14.2), cad-kernel 0.42.1 1.45× (15.2) |
+| C14/overlap/1e-3 | 10.4 | Cherchi et al. (7bd6c26) 0.10× (1.06), libigl 2.6.3 0.15× (1.55), CGAL 6.2.1 corefinement 0.40× (4.12), arris 0.15.0 0.62× (6.50), Manifold 4.0.0 0.69× (7.20), OpenCASCADE 8.0.1 0.76× (7.91), anvil-brep 0.2.0 0.86× (8.98), brepkit 4.12.12 1.18× (12.3), truck (32d7780) 1.29× (13.5), geogram 1.10.2 1.36× (14.2), cad-kernel 0.42.1 1.45× (15.2) |
+| C14/gap/1e-9 | 6.75 | Cherchi et al. (7bd6c26) 0.11× (0.73), libigl 2.6.3 0.15× (1.03), OpenCASCADE 8.0.1 0.19× (1.29), CGAL 6.2.1 corefinement 0.45× (3.06), arris 0.15.0 0.88× (5.96), Manifold 4.0.0 1.07× (7.20), truck (32d7780) 1.20× (8.07), anvil-brep 0.2.0 1.33× (8.98), geogram 1.10.2 1.42× (9.59) |
+| C14/gap/1e-7 | 6.75 | Cherchi et al. (7bd6c26) 0.11× (0.73), libigl 2.6.3 0.15× (1.03), OpenCASCADE 8.0.1 0.19× (1.29), CGAL 6.2.1 corefinement 0.45× (3.06), Manifold 4.0.0 1.07× (7.20), truck (32d7780) 1.20× (8.07), anvil-brep 0.2.0 1.33× (8.98), geogram 1.10.2 1.42× (9.59) |
+| C14/step/1e-5 | 9.16 | Cherchi et al. (7bd6c26) 0.15× (1.35), libigl 2.6.3 0.22× (2.00), CGAL 6.2.1 corefinement 0.58× (5.33), Manifold 4.0.0 0.60× (5.50), vcad-kernel 0.10.0 1.26× (11.6), arris 0.15.0 1.26× (11.6), OpenCASCADE 8.0.1 1.48× (13.5) |
+| C3 | 8.60 | libigl 2.6.3 0.15× (1.27), CGAL 6.2.1 corefinement 0.45× (3.87), OpenCASCADE 8.0.1 0.48× (4.15), arris 0.15.0 0.62× (5.29), Manifold 4.0.0 0.84× (7.20), anvil-brep 0.2.0 1.05× (8.99), geogram 1.10.2 1.41× (12.2) |
+| C14/overlap/1e-7 | 6.75 | Cherchi et al. (7bd6c26) 0.16× (1.06), OpenCASCADE 8.0.1 0.19× (1.29), libigl 2.6.3 0.23× (1.55), CGAL 6.2.1 corefinement 0.61× (4.12), arris 0.15.0 0.88× (5.96), Manifold 4.0.0 1.07× (7.20), anvil-brep 0.2.0 1.33× (8.98) |
+| C14/overlap/1e-9 | 6.75 | Cherchi et al. (7bd6c26) 0.16× (1.06), OpenCASCADE 8.0.1 0.19× (1.29), libigl 2.6.3 0.23× (1.55), CGAL 6.2.1 corefinement 0.61× (4.12), arris 0.15.0 0.89× (5.97), Manifold 4.0.0 1.07× (7.20), anvil-brep 0.2.0 1.33× (8.98) |
+| C14/step/1e-3 | 9.15 | Cherchi et al. (7bd6c26) 0.16× (1.45), libigl 2.6.3 0.23× (2.15), Manifold 4.0.0 0.60× (5.50), CGAL 6.2.1 corefinement 0.63× (5.72), anvil-brep 0.2.0 1.03× (9.39), arris 0.15.0 1.26× (11.6), brepkit 4.12.12 1.37× (12.5), OpenCASCADE 8.0.1 1.48× (13.5) |
+| C9/L1/seq | 45.9 | libigl 2.6.3 0.17× (7.84), Manifold 4.0.0 0.46× (21.1), anvil-brep 0.2.0 0.61× (28.0), geogram 1.10.2 0.75× (34.2), cad-kernel 0.42.1 1.01× (46.5), arris 0.15.0 1.02× (46.9), OpenCASCADE 8.0.1 1.21× (55.8) |
+| C14/step/1e-9 | 6.63 | Cherchi et al. (7bd6c26) 0.18× (1.21), libigl 2.6.3 0.27× (1.79), Manifold 4.0.0 0.57× (3.81), CGAL 6.2.1 corefinement 0.63× (4.21), anvil-brep 0.2.0 1.35× (8.96) |
 | C26/grid3 | 13.7 | Cherchi et al. (7bd6c26) 0.19× (2.58) |
-| C14/step/1e-7 | 6.64 | Cherchi et al. (7bd6c26) 0.20× (1.35), libigl 2.6.3 0.30× (2.00), Manifold 4.0.0 0.57× (3.81), CGAL 6.2.1 corefinement 0.80× (5.33), anvil-brep 0.2.0 1.33× (8.86), brepkit 4.12.12 1.48× (9.86) |
-| C9/L2/seq | 682 | libigl 2.6.3 0.27× (184), geogram 1.10.2 0.35× (241), Manifold 4.0.0 0.39× (268), anvil-brep 0.2.0 0.41× (280), cad-kernel 0.42.1 0.76× (522), OpenCASCADE 8.0.1 1.27× (864), arris 0.15.0 1.42× (969) |
-| C1 | 4.67 | arris 0.15.0 0.29× (1.36), OpenCASCADE 8.0.1 0.85× (3.99), anvil-brep 0.2.0 1.04× (4.86), brepkit 4.12.12 1.40× (6.57) |
-| C8/torus*cylinder | 35.4 | brepkit 4.12.12 0.30× (10.8), arris 0.15.0 0.63× (22.3), OpenCASCADE 8.0.1 1.04× (36.7) |
-| C6/common | 10.5 | brepkit 4.12.12 0.31× (3.29), anvil-brep 0.2.0 0.43× (4.53), cad-kernel 0.42.1 0.78× (8.16), arris 0.15.0 0.99× (10.4), remus 2026.2.2 1.29× (13.6), springrep 2.6.1 1.39× (14.7) |
-| C22/block-hole | 22.8 | arris 0.15.0 0.35× (7.99), OpenCASCADE 8.0.1 0.65× (14.9), brepkit 4.12.12 0.90× (20.5) |
-| C17/import | 3,675 | brepkit 4.12.12 0.36× (1,331) |
-| C27/cut/bracket-6 | 4.82 | arris 0.15.0 0.36× (1.75), OpenCASCADE 8.0.1 0.91× (4.38) |
-| C27/cut/bracket-5 | 4.82 | arris 0.15.0 0.36× (1.75), OpenCASCADE 8.0.1 0.91× (4.38) |
-| C10/cyl-cyl-inner-tangent | 7.47 | OpenCASCADE 8.0.1 0.41× (3.03), cad-kernel 0.42.1 0.51× (3.78) |
-| C6/fuse | 11.0 | anvil-brep 0.2.0 0.44× (4.82), brepkit 4.12.12 0.60× (6.57), cad-kernel 0.42.1 0.80× (8.81), arris 0.15.0 0.96× (10.6) |
-| C27/read/bracket-6 | 23.2 | cad-kernel 0.42.1 0.44× (10.2), brepkit 4.12.12 0.54× (12.5), arris 0.15.0 0.93× (21.6), OpenCASCADE 8.0.1 0.99× (23.1) |
-| C27/read/bracket-5 | 20.4 | cad-kernel 0.42.1 0.50× (10.2), brepkit 4.12.12 0.59× (12.1), arris 0.15.0 1.01× (20.7), OpenCASCADE 8.0.1 1.13× (23.1) |
-| C27/read/wavy-5 | 105 | brepkit 4.12.12 0.54× (57.1), OpenCASCADE 8.0.1 0.75× (78.5), cad-kernel 0.42.1 0.76× (80.4), springrep 2.6.1 1.33× (139) |
-| C10/coincident-wall | 3.64 | arris 0.15.0 0.54× (1.98), OpenCASCADE 8.0.1 1.26× (4.59) |
-| C27/read/wavy-6 | 105 | brepkit 4.12.12 0.56× (59.0), OpenCASCADE 8.0.1 0.75× (78.5), cad-kernel 0.42.1 0.76× (80.4), springrep 2.6.1 1.32× (139) |
-| C22/menger2 | 489 | OpenCASCADE 8.0.1 0.56× (276), Manifold 4.0.0 0.75× (369), arris 0.15.0 0.96× (467) |
-| C4/N4/seq | 33.2 | anvil-brep 0.2.0 0.58× (19.2), cad-kernel 0.42.1 1.02× (33.9), OpenCASCADE 8.0.1 1.35× (44.8) |
-| C4/N4/multi | 33.2 | brepkit 4.12.12 0.64× (21.3), cad-kernel 0.42.1 1.05× (35.0), arris 0.15.0 1.10× (36.5), OpenCASCADE 8.0.1 1.35× (44.8) |
-| C26/wall6 | 36.3 | brepkit 4.12.12 0.73× (26.4) |
-| C7 | 23.1 | brepkit 4.12.12 0.74× (17.0), arris 0.15.0 0.74× (17.2), remus 2026.2.2 0.92× (21.2), OpenCASCADE 8.0.1 1.21× (28.0) |
-| C22/plate32-across | 544 | brepkit 4.12.12 0.74× (405) |
-| C10/tangent-hole | 10.1 | brepkit 4.12.12 0.81× (8.14), OpenCASCADE 8.0.1 0.89× (8.99), cad-kernel 0.42.1 1.28× (12.9) |
-| C4/N10/multi | 197 | brepkit 4.12.12 0.87× (172), OpenCASCADE 8.0.1 1.39× (273) |
+| C14/step/1e-7 | 6.64 | Cherchi et al. (7bd6c26) 0.20× (1.35), libigl 2.6.3 0.30× (2.00), Manifold 4.0.0 0.57× (3.81), CGAL 6.2.1 corefinement 0.80× (5.33), anvil-brep 0.2.0 1.35× (8.96) |
+| C10/tangent-boss | 8.63 | arris 0.15.0 0.21× (1.83), OpenCASCADE 8.0.1 0.49× (4.27), brepkit 4.12.12 0.78× (6.72), anvil-brep 0.2.0 0.84× (7.24), cad-kernel 0.42.1 1.34× (11.6) |
+| C9/L2/seq | 682 | libigl 2.6.3 0.27× (184), geogram 1.10.2 0.35× (241), Manifold 4.0.0 0.39× (268), anvil-brep 0.2.0 0.41× (280), cad-kernel 0.42.1 0.77× (522), OpenCASCADE 8.0.1 1.27× (864), arris 0.15.0 1.38× (940) |
+| C6/common | 10.5 | brepkit 4.12.12 0.32× (3.34), anvil-brep 0.2.0 0.44× (4.62), cad-kernel 0.42.1 0.71× (7.44), arris 0.15.0 0.92× (9.71), remus 2026.2.2 1.29× (13.6), springrep 2.6.1 1.43× (15.1) |
+| C8/torus-box | 6.76 | brepkit 4.12.12 0.32× (2.18), anvil-brep 0.2.0 0.37× (2.52), OpenCASCADE 8.0.1 0.38× (2.58), cad-kernel 0.42.1 0.45× (3.06), arris 0.15.0 0.52× (3.54) |
+| C8/torus*cylinder | 35.4 | brepkit 4.12.12 0.36× (12.7), arris 0.15.0 0.62× (22.1), OpenCASCADE 8.0.1 1.04× (36.7) |
+| C17/import | 3,675 | brepkit 4.12.12 0.36× (1,331), OpenCASCADE 8.0.1 0.78× (2,868) |
+| C27/cut/bracket-6 | 4.82 | arris 0.15.0 0.39× (1.87), OpenCASCADE 8.0.1 0.91× (4.38) |
+| C27/cut/bracket-5 | 4.82 | arris 0.15.0 0.40× (1.91), OpenCASCADE 8.0.1 0.91× (4.38) |
+| C8/sphere-box | 8.23 | anvil-brep 0.2.0 0.41× (3.34), arris 0.15.0 0.44× (3.66), brepkit 4.12.12 0.54× (4.41), cad-kernel 0.42.1 0.76× (6.28), OpenCASCADE 8.0.1 0.77× (6.30) |
+| C10/cyl-cyl-inner-tangent | 7.47 | OpenCASCADE 8.0.1 0.41× (3.03), cad-kernel 0.42.1 0.55× (4.11) |
+| C6/fuse | 11.0 | anvil-brep 0.2.0 0.44× (4.91), brepkit 4.12.12 0.61× (6.69), cad-kernel 0.42.1 0.82× (9.02), arris 0.15.0 0.92× (10.1) |
+| C27/read/bracket-6 | 23.2 | cad-kernel 0.42.1 0.47× (10.9), brepkit 4.12.12 0.56× (13.1), arris 0.15.0 0.92× (21.4), OpenCASCADE 8.0.1 0.99× (23.1) |
+| C8/sphere+sphere | 5.21 | anvil-brep 0.2.0 0.48× (2.51), brepkit 4.12.12 0.63× (3.30), cad-kernel 0.42.1 1.12× (5.85), remus 2026.2.2 1.22× (6.38) |
+| C1 | 4.67 | arris 0.15.0 0.52× (2.45), OpenCASCADE 8.0.1 0.85× (3.99), anvil-brep 0.2.0 1.06× (4.96), brepkit 4.12.12 1.42× (6.66) |
+| C27/read/bracket-5 | 20.4 | cad-kernel 0.42.1 0.53× (10.9), brepkit 4.12.12 0.64× (13.1), arris 0.15.0 1.06× (21.6), OpenCASCADE 8.0.1 1.13× (23.1) |
+| C22/block-hole | 22.8 | arris 0.15.0 0.54× (12.4), OpenCASCADE 8.0.1 0.65× (14.9), brepkit 4.12.12 1.11× (25.2) |
+| C22/menger2 | 489 | OpenCASCADE 8.0.1 0.56× (276), Manifold 4.0.0 0.75× (369), arris 0.15.0 0.97× (475), brepkit 4.12.12 0.97× (475) |
+| C27/read/wavy-6 | 105 | brepkit 4.12.12 0.57× (60.1), OpenCASCADE 8.0.1 0.75× (78.5), cad-kernel 0.42.1 0.78× (81.8), springrep 2.6.1 1.32× (139) |
+| C27/read/wavy-5 | 105 | brepkit 4.12.12 0.57× (60.1), OpenCASCADE 8.0.1 0.75× (78.5), cad-kernel 0.42.1 0.79× (82.6), springrep 2.6.1 1.33× (140) |
+| C4/N4/seq | 33.2 | anvil-brep 0.2.0 0.58× (19.2), cad-kernel 0.42.1 1.09× (36.2), OpenCASCADE 8.0.1 1.35× (44.8) |
+| C7 | 23.1 | arris 0.15.0 0.72× (16.6), brepkit 4.12.12 0.75× (17.3), remus 2026.2.2 0.92× (21.2), OpenCASCADE 8.0.1 1.21× (28.0) |
+| C22/plate32-across | 544 | brepkit 4.12.12 0.74× (405), OpenCASCADE 8.0.1 0.90× (490) |
+| C24/place | 131 | OpenCASCADE 8.0.1 0.83× (108) |
+| C4/N10/multi | 197 | brepkit 4.12.12 0.87× (172), cad-kernel 0.42.1 0.94× (186), OpenCASCADE 8.0.1 1.39× (273) |
+| C10/tangent-hole | 10.1 | OpenCASCADE 8.0.1 0.89× (8.99), brepkit 4.12.12 1.02× (10.2), cad-kernel 0.42.1 1.23× (12.4) |
 | C4/N32/multi | 1,991 | brepkit 4.12.12 0.94× (1,868), OpenCASCADE 8.0.1 1.40× (2,787) |
+| C22/plate32 | 2,743 | OpenCASCADE 8.0.1 0.96× (2,633) |
 | C22/slab | 46.5 | OpenCASCADE 8.0.1 0.97× (44.8) |
 | C13/slab+slab | 49.8 | OpenCASCADE 8.0.1 0.97× (48.2) |
+| C10/coincident-wall | 3.64 | arris 0.15.0 0.97× (3.54), OpenCASCADE 8.0.1 1.26× (4.59) |
+| C4/N4/multi | 33.2 | brepkit 4.12.12 0.98× (32.5), arris 0.15.0 1.00× (33.1), cad-kernel 0.42.1 1.06× (35.4), OpenCASCADE 8.0.1 1.35× (44.8) |
 | C4/N10/seq | 197 | cad-kernel 0.42.1 0.98× (192), OpenCASCADE 8.0.1 1.39× (273) |
 | C23/H50/change | 137 | OpenCASCADE 8.0.1 0.98× (134) |
-| C23/H50/build | 147 | OpenCASCADE 8.0.1 0.99× (145), cad-kernel 0.42.1 1.44× (212) |
+| C23/H50/build | 147 | OpenCASCADE 8.0.1 0.99× (145), cad-kernel 0.42.1 1.45× (212) |
+| C8/cone-cylinder | 12.2 | arris 0.15.0 1.00× (12.3), brepkit 4.12.12 1.19× (14.6) |
 | C23/H100/change | 281 | OpenCASCADE 8.0.1 1.01× (283), cad-kernel 0.42.1 1.28× (360) |
 | C23/H100/build | 291 | OpenCASCADE 8.0.1 1.01× (294), cad-kernel 0.42.1 1.24× (360) |
 | C25/field+field | 53.9 | OpenCASCADE 8.0.1 1.02× (55.0) |
 | C22/torus | 36.3 | OpenCASCADE 8.0.1 1.04× (37.6) |
 | C27/cut/wavy-6 | 12.2 | OpenCASCADE 8.0.1 1.11× (13.6) |
 | C27/cut/wavy-5 | 12.2 | OpenCASCADE 8.0.1 1.11× (13.6) |
-| C8/cone-cylinder | 12.2 | brepkit 4.12.12 1.21× (14.8) |
+| C23/H200/build | 581 | OpenCASCADE 8.0.1 1.14× (661) |
 | C25/field-field | 38.4 | OpenCASCADE 8.0.1 1.45× (55.8) |
 | C13/slab-slab | 32.1 | OpenCASCADE 8.0.1 1.48× (47.5) |
 
@@ -172,63 +176,69 @@ The second line of each measure leaves out the kernels that work on triangles.
 
 | Case | Heartwood in kB | The others, with kB in brackets |
 |---|---:|---|
-| C14/gap/1e-3 | 20.8 | Cherchi et al. (7bd6c26) 0.03× (0.73), libigl 2.6.3 0.05× (0.96), CGAL 6.2.1 corefinement 0.15× (3.06), Manifold 4.0.0 0.31× (6.39), geogram 1.10.2 0.46× (9.59), vcad-kernel 0.10.0 0.50× (10.4), monstertruck 0.4.3 0.78× (16.3), OpenCASCADE 8.0.1 1.14× (23.6) |
-| C14/gap/1e-5 | 20.8 | Cherchi et al. (7bd6c26) 0.03× (0.73), libigl 2.6.3 0.05× (0.96), CGAL 6.2.1 corefinement 0.15× (3.06), Manifold 4.0.0 0.31× (6.39), geogram 1.10.2 0.46× (9.59), vcad-kernel 0.10.0 0.50× (10.4), monstertruck 0.4.3 0.78× (16.3), OpenCASCADE 8.0.1 1.14× (23.6) |
-| C14/gap/1e-9 | 20.2 | Cherchi et al. (7bd6c26) 0.04× (0.73), libigl 2.6.3 0.05× (0.96), CGAL 6.2.1 corefinement 0.15× (3.06), Manifold 4.0.0 0.35× (7.14), geogram 1.10.2 0.48× (9.59), monstertruck 0.4.3 0.81× (16.3), vcad-kernel 0.10.0 0.90× (18.3), OpenCASCADE 8.0.1 1.18× (23.9) |
-| C14/gap/1e-7 | 20.2 | Cherchi et al. (7bd6c26) 0.04× (0.73), libigl 2.6.3 0.05× (0.96), CGAL 6.2.1 corefinement 0.15× (3.06), Manifold 4.0.0 0.35× (7.14), geogram 1.10.2 0.48× (9.59), monstertruck 0.4.3 0.81× (16.3), vcad-kernel 0.10.0 0.91× (18.3), OpenCASCADE 8.0.1 1.18× (23.9) |
-| C2 | 24.0 | Cherchi et al. (7bd6c26) 0.04× (0.97), libigl 2.6.3 0.06× (1.32), CGAL 6.2.1 corefinement 0.17× (4.12), Manifold 4.0.0 0.37× (8.84), geogram 1.10.2 0.51× (12.4), vcad-kernel 0.10.0 0.77× (18.4), monstertruck 0.4.3 1.08× (25.9), OpenCASCADE 8.0.1 1.19× (28.6) |
-| C14/overlap/1e-7 | 20.2 | Cherchi et al. (7bd6c26) 0.05× (1.06), libigl 2.6.3 0.06× (1.22), CGAL 6.2.1 corefinement 0.20× (4.12), Manifold 4.0.0 0.35× (7.14), geogram 1.10.2 0.70× (14.2), vcad-kernel 0.10.0 0.90× (18.3), monstertruck 0.4.3 1.02× (20.6), OpenCASCADE 8.0.1 1.18× (23.9) |
-| C14/overlap/1e-9 | 20.2 | Cherchi et al. (7bd6c26) 0.05× (1.06), libigl 2.6.3 0.06× (1.12), CGAL 6.2.1 corefinement 0.20× (4.12), Manifold 4.0.0 0.35× (7.14), geogram 1.10.2 0.70× (14.2), vcad-kernel 0.10.0 0.91× (18.3), monstertruck 0.4.3 1.02× (20.6), OpenCASCADE 8.0.1 1.18× (23.9) |
-| C14/overlap/1e-5 | 20.2 | Cherchi et al. (7bd6c26) 0.05× (1.06), libigl 2.6.3 0.06× (1.22), CGAL 6.2.1 corefinement 0.20× (4.12), Manifold 4.0.0 0.35× (7.14), geogram 1.10.2 0.70× (14.2), vcad-kernel 0.10.0 0.91× (18.4), monstertruck 0.4.3 1.03× (20.7), OpenCASCADE 8.0.1 1.16× (23.5) |
-| C14/overlap/1e-3 | 20.2 | Cherchi et al. (7bd6c26) 0.05× (1.06), libigl 2.6.3 0.07× (1.34), CGAL 6.2.1 corefinement 0.20× (4.12), Manifold 4.0.0 0.35× (7.14), geogram 1.10.2 0.70× (14.2), vcad-kernel 0.10.0 0.91× (18.4), monstertruck 0.4.3 1.03× (20.7), OpenCASCADE 8.0.1 1.16× (23.5) |
-| C3 | 15.4 | libigl 2.6.3 0.08× (1.19), CGAL 6.2.1 corefinement 0.25× (3.87), Manifold 4.0.0 0.46× (7.14), geogram 1.10.2 0.79× (12.2), vcad-kernel 0.10.0 1.09× (16.8) |
-| C9/L1/multi | 51.9 | Cherchi et al. (7bd6c26) 0.08× (4.18), Manifold 4.0.0 0.41× (21.1), geogram 1.10.2 1.06× (55.0), OpenCASCADE 8.0.1 1.29× (67.2) |
-| C9/L2/multi | 680 | Cherchi et al. (7bd6c26) 0.09× (64.5), Manifold 4.0.0 0.40× (274), geogram 1.10.2 1.27× (863), OpenCASCADE 8.0.1 1.30× (882) |
-| C14/step/1e-5 | 13.7 | Cherchi et al. (7bd6c26) 0.10× (1.35), libigl 2.6.3 0.13× (1.75), CGAL 6.2.1 corefinement 0.39× (5.33), Manifold 4.0.0 0.40× (5.44), vcad-kernel 0.10.0 0.84× (11.6), geogram 1.10.2 1.43× (19.6) |
-| C14/step/1e-3 | 13.7 | Cherchi et al. (7bd6c26) 0.11× (1.45), libigl 2.6.3 0.14× (1.85), Manifold 4.0.0 0.40× (5.44), CGAL 6.2.1 corefinement 0.42× (5.72), vcad-kernel 0.10.0 1.23× (16.8), geogram 1.10.2 1.44× (19.7) |
-| C14/step/1e-9 | 10.1 | Cherchi et al. (7bd6c26) 0.12× (1.21), libigl 2.6.3 0.16× (1.57), Manifold 4.0.0 0.37× (3.75), CGAL 6.2.1 corefinement 0.42× (4.21), vcad-kernel 0.10.0 1.02× (10.2) |
-| C14/step/1e-7 | 10.1 | Cherchi et al. (7bd6c26) 0.13× (1.35), libigl 2.6.3 0.17× (1.75), Manifold 4.0.0 0.37× (3.75), CGAL 6.2.1 corefinement 0.53× (5.33), vcad-kernel 0.10.0 1.02× (10.2) |
-| C9/L1/seq | 51.9 | libigl 2.6.3 0.15× (7.84), Manifold 4.0.0 0.41× (21.1), geogram 1.10.2 0.66× (34.2), OpenCASCADE 8.0.1 1.31× (68.2) |
+| C14/gap/1e-3 | 20.8 | Cherchi et al. (7bd6c26) 0.03× (0.73), libigl 2.6.3 0.05× (0.96), CGAL 6.2.1 corefinement 0.15× (3.06), Manifold 4.0.0 0.31× (6.39), truck (32d7780) 0.39× (8.08), anvil-brep 0.2.0 0.43× (8.96), geogram 1.10.2 0.46× (9.59), vcad-kernel 0.10.0 0.50× (10.4), brepkit 4.12.12 0.72× (15.0), cad-kernel 0.42.1 0.72× (15.0), monstertruck 0.4.3 0.78× (16.3), OpenCASCADE 8.0.1 1.14× (23.6) |
+| C14/gap/1e-5 | 20.8 | Cherchi et al. (7bd6c26) 0.03× (0.73), libigl 2.6.3 0.05× (0.96), CGAL 6.2.1 corefinement 0.15× (3.06), Manifold 4.0.0 0.31× (6.39), truck (32d7780) 0.39× (8.08), geogram 1.10.2 0.46× (9.59), vcad-kernel 0.10.0 0.50× (10.4), brepkit 4.12.12 0.72× (15.0), cad-kernel 0.42.1 0.72× (15.1), monstertruck 0.4.3 0.78× (16.3), OpenCASCADE 8.0.1 1.14× (23.6) |
+| C14/gap/1e-9 | 20.2 | Cherchi et al. (7bd6c26) 0.04× (0.73), libigl 2.6.3 0.05× (0.96), CGAL 6.2.1 corefinement 0.15× (3.06), Manifold 4.0.0 0.35× (7.14), truck (32d7780) 0.40× (8.08), anvil-brep 0.2.0 0.45× (8.98), geogram 1.10.2 0.48× (9.59), brepkit 4.12.12 0.74× (15.0), cad-kernel 0.42.1 0.75× (15.2), monstertruck 0.4.3 0.81× (16.3), vcad-kernel 0.10.0 0.90× (18.3), OpenCASCADE 8.0.1 1.18× (23.9) |
+| C14/gap/1e-7 | 20.2 | Cherchi et al. (7bd6c26) 0.04× (0.73), libigl 2.6.3 0.05× (0.96), CGAL 6.2.1 corefinement 0.15× (3.06), Manifold 4.0.0 0.35× (7.14), truck (32d7780) 0.40× (8.08), anvil-brep 0.2.0 0.45× (8.98), geogram 1.10.2 0.48× (9.59), brepkit 4.12.12 0.74× (15.0), cad-kernel 0.42.1 0.75× (15.2), monstertruck 0.4.3 0.81× (16.3), vcad-kernel 0.10.0 0.91× (18.3), OpenCASCADE 8.0.1 1.18× (23.9) |
+| C2 | 24.0 | Cherchi et al. (7bd6c26) 0.04× (0.97), libigl 2.6.3 0.06× (1.32), CGAL 6.2.1 corefinement 0.17× (4.12), Manifold 4.0.0 0.37× (8.84), anvil-brep 0.2.0 0.39× (9.44), geogram 1.10.2 0.51× (12.4), truck (32d7780) 0.54× (13.0), cad-kernel 0.42.1 0.71× (17.2), vcad-kernel 0.10.0 0.77× (18.4), monstertruck 0.4.3 1.08× (25.9), brepkit 4.12.12 1.18× (28.3), OpenCASCADE 8.0.1 1.19× (28.6) |
+| C14/overlap/1e-7 | 20.2 | Cherchi et al. (7bd6c26) 0.05× (1.06), libigl 2.6.3 0.06× (1.22), CGAL 6.2.1 corefinement 0.20× (4.12), Manifold 4.0.0 0.35× (7.14), anvil-brep 0.2.0 0.45× (8.98), geogram 1.10.2 0.70× (14.2), brepkit 4.12.12 0.74× (15.0), cad-kernel 0.42.1 0.75× (15.2), vcad-kernel 0.10.0 0.90× (18.3), monstertruck 0.4.3 1.02× (20.6), OpenCASCADE 8.0.1 1.18× (23.9) |
+| C14/overlap/1e-9 | 20.2 | Cherchi et al. (7bd6c26) 0.05× (1.06), libigl 2.6.3 0.06× (1.12), CGAL 6.2.1 corefinement 0.20× (4.12), Manifold 4.0.0 0.35× (7.14), anvil-brep 0.2.0 0.45× (8.98), geogram 1.10.2 0.70× (14.2), brepkit 4.12.12 0.74× (15.0), cad-kernel 0.42.1 0.76× (15.2), vcad-kernel 0.10.0 0.91× (18.3), monstertruck 0.4.3 1.02× (20.6), OpenCASCADE 8.0.1 1.18× (23.9) |
+| C14/overlap/1e-5 | 20.2 | Cherchi et al. (7bd6c26) 0.05× (1.06), libigl 2.6.3 0.06× (1.22), CGAL 6.2.1 corefinement 0.20× (4.12), Manifold 4.0.0 0.35× (7.14), anvil-brep 0.2.0 0.45× (8.98), truck (32d7780) 0.63× (12.6), geogram 1.10.2 0.70× (14.2), brepkit 4.12.12 0.74× (15.0), cad-kernel 0.42.1 0.76× (15.4), vcad-kernel 0.10.0 0.91× (18.4), monstertruck 0.4.3 1.03× (20.7), OpenCASCADE 8.0.1 1.16× (23.5) |
+| C14/overlap/1e-3 | 20.2 | Cherchi et al. (7bd6c26) 0.05× (1.06), libigl 2.6.3 0.07× (1.34), CGAL 6.2.1 corefinement 0.20× (4.12), Manifold 4.0.0 0.35× (7.14), anvil-brep 0.2.0 0.45× (8.98), truck (32d7780) 0.67× (13.5), geogram 1.10.2 0.70× (14.2), brepkit 4.12.12 0.74× (15.0), cad-kernel 0.42.1 0.76× (15.4), vcad-kernel 0.10.0 0.91× (18.4), monstertruck 0.4.3 1.03× (20.7), OpenCASCADE 8.0.1 1.16× (23.5) |
+| C3 | 15.4 | libigl 2.6.3 0.08× (1.19), CGAL 6.2.1 corefinement 0.25× (3.87), Manifold 4.0.0 0.46× (7.14), anvil-brep 0.2.0 0.58× (8.99), geogram 1.10.2 0.79× (12.2), brepkit 4.12.12 0.98× (15.1), cad-kernel 0.42.1 1.01× (15.5), vcad-kernel 0.10.0 1.09× (16.8) |
+| C9/L1/multi | 51.9 | Cherchi et al. (7bd6c26) 0.08× (4.18), Manifold 4.0.0 0.41× (21.1), cad-kernel 0.42.1 0.68× (35.3), geogram 1.10.2 1.06× (55.0), brepkit 4.12.12 1.13× (58.8), OpenCASCADE 8.0.1 1.29× (67.2) |
+| C9/L2/multi | 680 | Cherchi et al. (7bd6c26) 0.09× (64.5), Manifold 4.0.0 0.40× (274), cad-kernel 0.42.1 0.71× (482), geogram 1.10.2 1.27× (863), OpenCASCADE 8.0.1 1.30× (882), brepkit 4.12.12 1.49× (1,017) |
+| C14/step/1e-5 | 13.7 | Cherchi et al. (7bd6c26) 0.10× (1.35), libigl 2.6.3 0.13× (1.75), CGAL 6.2.1 corefinement 0.39× (5.33), Manifold 4.0.0 0.40× (5.44), vcad-kernel 0.10.0 0.84× (11.6), cad-kernel 0.42.1 1.26× (17.2), geogram 1.10.2 1.43× (19.6) |
+| C14/step/1e-3 | 13.7 | Cherchi et al. (7bd6c26) 0.11× (1.45), libigl 2.6.3 0.14× (1.85), Manifold 4.0.0 0.40× (5.44), CGAL 6.2.1 corefinement 0.42× (5.72), anvil-brep 0.2.0 0.68× (9.39), vcad-kernel 0.10.0 1.23× (16.8), cad-kernel 0.42.1 1.24× (17.0), geogram 1.10.2 1.44× (19.7) |
+| C14/step/1e-9 | 10.1 | Cherchi et al. (7bd6c26) 0.12× (1.21), libigl 2.6.3 0.16× (1.57), Manifold 4.0.0 0.37× (3.75), CGAL 6.2.1 corefinement 0.42× (4.21), anvil-brep 0.2.0 0.89× (8.96), vcad-kernel 0.10.0 1.02× (10.2) |
+| C14/step/1e-7 | 10.1 | Cherchi et al. (7bd6c26) 0.13× (1.35), libigl 2.6.3 0.17× (1.75), Manifold 4.0.0 0.37× (3.75), CGAL 6.2.1 corefinement 0.53× (5.33), anvil-brep 0.2.0 0.89× (8.96), vcad-kernel 0.10.0 1.02× (10.2) |
+| C9/L1/seq | 51.9 | libigl 2.6.3 0.15× (7.84), Manifold 4.0.0 0.41× (21.1), anvil-brep 0.2.0 0.54× (28.0), geogram 1.10.2 0.66× (34.2), cad-kernel 0.42.1 0.89× (46.1), brepkit 4.12.12 1.30× (67.7), OpenCASCADE 8.0.1 1.31× (68.2) |
 | C26/grid3 | 13.8 | Cherchi et al. (7bd6c26) 0.19× (2.58) |
+| C6/fuse | 15.7 | anvil-brep 0.2.0 0.31× (4.91), cad-kernel 0.42.1 0.55× (8.68), brepkit 4.12.12 0.73× (11.4), arris 0.15.0 1.12× (17.5), OpenCASCADE 8.0.1 1.44× (22.5) |
 | C13/slab+slab | 232 | OpenCASCADE 8.0.1 0.34× (79.6) |
-| C22/menger2 | 948 | Manifold 4.0.0 0.39× (368), OpenCASCADE 8.0.1 1.10× (1,047) |
-| C9/L2/seq | 688 | Manifold 4.0.0 0.39× (268), OpenCASCADE 8.0.1 1.31× (902) |
+| C10/same-hole-again | 13.6 | anvil-brep 0.2.0 0.36× (4.96), cad-kernel 0.42.1 0.66× (9.01), OpenCASCADE 8.0.1 1.15× (15.6) |
+| C8/torus-box | 6.86 | anvil-brep 0.2.0 0.37× (2.52), cad-kernel 0.42.1 0.48× (3.30), OpenCASCADE 8.0.1 0.59× (4.08) |
+| C22/menger2 | 948 | Manifold 4.0.0 0.39× (368), OpenCASCADE 8.0.1 1.10× (1,047), brepkit 4.12.12 1.23× (1,167) |
+| C9/L2/seq | 688 | Manifold 4.0.0 0.39× (268), anvil-brep 0.2.0 0.41× (280), cad-kernel 0.42.1 0.76× (522), OpenCASCADE 8.0.1 1.31× (902) |
+| C8/sphere-box | 8.31 | anvil-brep 0.2.0 0.40× (3.34), cad-kernel 0.42.1 0.76× (6.29), OpenCASCADE 8.0.1 1.00× (8.31), brepkit 4.12.12 1.12× (9.33) |
+| C10/cyl+cyl-tangent | 9.78 | anvil-brep 0.2.0 0.41× (4.03), cad-kernel 0.42.1 0.73× (7.18), OpenCASCADE 8.0.1 0.94× (9.22), remus 2026.2.2 1.10× (10.8), arris 0.15.0 1.13× (11.0), brepkit 4.12.12 1.28× (12.5) |
+| C25/field-box | 114 | next.BREP 0.40.0 0.42× (47.7), OpenCASCADE 8.0.1 0.80× (91.5) |
+| C8/torus*cylinder | 35.4 | brepkit 4.12.12 0.43× (15.1), arris 0.15.0 0.84× (29.7), OpenCASCADE 8.0.1 1.05× (37.3) |
+| C1 | 11.5 | anvil-brep 0.2.0 0.43× (4.96), cad-kernel 0.42.1 0.77× (8.87), OpenCASCADE 8.0.1 1.29× (14.9) |
 | C13/slab-slab | 156 | OpenCASCADE 8.0.1 0.43× (67.4) |
+| C27/read/bracket-6 | 23.2 | brepkit 4.12.12 0.43× (9.99), cad-kernel 0.42.1 0.45× (10.5), arris 0.15.0 0.94× (21.8), OpenCASCADE 8.0.1 0.99× (23.1) |
+| C6/common | 10.5 | anvil-brep 0.2.0 0.44× (4.62), cad-kernel 0.42.1 0.67× (7.08), brepkit 4.12.12 0.89× (9.39), remus 2026.2.2 1.38× (14.6), springrep 2.6.1 1.43× (15.1) |
+| C10/cyl-cyl-inner-tangent | 9.65 | cad-kernel 0.42.1 0.45× (4.36), OpenCASCADE 8.0.1 0.66× (6.42) |
 | C22/slab | 126 | OpenCASCADE 8.0.1 0.47× (58.7) |
+| C8/sphere+sphere | 5.32 | anvil-brep 0.2.0 0.47× (2.51), brepkit 4.12.12 1.09× (5.78), cad-kernel 0.42.1 1.11× (5.88) |
+| C4/N4/seq | 40.0 | anvil-brep 0.2.0 0.48× (19.2), cad-kernel 0.42.1 0.85× (34.1), OpenCASCADE 8.0.1 1.50× (59.9) |
 | C13/slab*slab | 114 | OpenCASCADE 8.0.1 0.48× (55.1) |
-| C25/field-field | 221 | OpenCASCADE 8.0.1 0.49× (108) |
+| C27/read/bracket-5 | 20.4 | brepkit 4.12.12 0.49× (9.99), cad-kernel 0.42.1 0.51× (10.5), OpenCASCADE 8.0.1 1.13× (23.1), arris 0.15.0 1.15× (23.5) |
+| C25/field-field | 221 | OpenCASCADE 8.0.1 0.49× (108), next.BREP 0.40.0 0.65× (145) |
+| C10/tangent-boss | 13.7 | anvil-brep 0.2.0 0.53× (7.24), cad-kernel 0.42.1 0.85× (11.6), OpenCASCADE 8.0.1 1.23× (16.8), brepkit 4.12.12 1.36× (18.7), libigl 2.6.3 1.39× (19.1) |
 | C13/slab-box | 95.7 | OpenCASCADE 8.0.1 0.53× (50.8) |
-| C25/field+field | 245 | OpenCASCADE 8.0.1 0.58× (144) |
-| C8/torus-box | 6.86 | OpenCASCADE 8.0.1 0.59× (4.08) |
-| C10/cyl-cyl-inner-tangent | 9.65 | OpenCASCADE 8.0.1 0.66× (6.42) |
-| C27/cut/wavy-6 | 134 | OpenCASCADE 8.0.1 0.68× (91.6) |
-| C27/cut/wavy-5 | 134 | OpenCASCADE 8.0.1 0.68× (91.6) |
-| C27/read/wavy-6 | 105 | OpenCASCADE 8.0.1 0.75× (78.5) |
-| C27/read/wavy-5 | 105 | OpenCASCADE 8.0.1 0.75× (78.5) |
-| C25/field-box | 114 | OpenCASCADE 8.0.1 0.80× (91.5) |
-| C7 | 27.8 | remus 2026.2.2 0.85× (23.7), OpenCASCADE 8.0.1 1.20× (33.4) |
-| C22/block-hole | 28.3 | OpenCASCADE 8.0.1 0.89× (25.2) |
-| C10/cyl+cyl-tangent | 9.78 | OpenCASCADE 8.0.1 0.94× (9.22), remus 2026.2.2 1.10× (10.8) |
-| C27/read/bracket-6 | 23.2 | OpenCASCADE 8.0.1 0.99× (23.1) |
-| C15/ball | 202 | next.BREP 0.40.0 1.00× (202) |
-| C8/sphere-box | 8.31 | OpenCASCADE 8.0.1 1.00× (8.31) |
-| C27/cut/bracket-6 | 26.4 | OpenCASCADE 8.0.1 1.05× (27.7) |
+| C27/read/wavy-5 | 105 | brepkit 4.12.12 0.57× (60.3), OpenCASCADE 8.0.1 0.75× (78.5), cad-kernel 0.42.1 0.77× (80.7), springrep 2.6.1 1.33× (140) |
+| C27/read/wavy-6 | 105 | brepkit 4.12.12 0.57× (60.3), OpenCASCADE 8.0.1 0.75× (78.5), cad-kernel 0.42.1 0.77× (80.8), springrep 2.6.1 1.32× (139) |
+| C25/field+field | 245 | OpenCASCADE 8.0.1 0.58× (144), next.BREP 0.40.0 0.60× (147) |
+| C10/coincident-wall | 12.0 | anvil-brep 0.2.0 0.61× (7.31), cad-kernel 0.42.1 1.18× (14.2) |
+| C27/cut/bracket-6 | 26.4 | cad-kernel 0.42.1 0.62× (16.4), brepkit 4.12.12 0.66× (17.5), OpenCASCADE 8.0.1 1.05× (27.7), arris 0.15.0 1.11× (29.4) |
+| C27/cut/bracket-5 | 25.1 | cad-kernel 0.42.1 0.65× (16.4), brepkit 4.12.12 0.70× (17.5), OpenCASCADE 8.0.1 1.11× (27.7), arris 0.15.0 1.23× (30.8) |
+| C7 | 27.8 | brepkit 4.12.12 0.68× (18.9), arris 0.15.0 0.85× (23.6), remus 2026.2.2 0.85× (23.7), OpenCASCADE 8.0.1 1.20× (33.4) |
+| C27/cut/wavy-6 | 134 | OpenCASCADE 8.0.1 0.68× (91.6), cad-kernel 0.42.1 0.83× (112) |
+| C27/cut/wavy-5 | 134 | OpenCASCADE 8.0.1 0.68× (91.6), cad-kernel 0.42.1 0.83× (112) |
+| C15/ball | 202 | anvil-brep 0.2.0 0.75× (152), next.BREP 0.40.0 1.00× (202), arris 0.15.0 1.13× (229) |
+| C24/place | 171 | OpenCASCADE 8.0.1 0.87× (149) |
+| C15/ring | 292 | arris 0.15.0 0.87× (254), springrep 2.6.1 1.08× (315), anvil-brep 0.2.0 1.09× (318), OpenCASCADE 8.0.1 1.10× (321), cad-kernel 0.42.1 1.12× (328), next.BREP 0.40.0 1.17× (343) |
+| C4/N4/multi | 40.1 | cad-kernel 0.42.1 0.88× (35.4), OpenCASCADE 8.0.1 1.49× (59.9) |
+| C22/block-hole | 28.3 | OpenCASCADE 8.0.1 0.89× (25.2), brepkit 4.12.12 1.06× (30.0), arris 0.15.0 1.20× (34.1) |
+| C10/tangent-hole | 13.3 | cad-kernel 0.42.1 0.94× (12.5), brepkit 4.12.12 1.25× (16.6), OpenCASCADE 8.0.1 1.40× (18.6) |
+| C4/N10/seq | 203 | cad-kernel 0.42.1 0.95× (192) |
+| C23/H100/build | 372 | cad-kernel 0.42.1 0.97× (360), OpenCASCADE 8.0.1 1.47× (548) |
 | C22/torus | 36.4 | OpenCASCADE 8.0.1 1.05× (38.3) |
-| C8/torus*cylinder | 35.4 | OpenCASCADE 8.0.1 1.05× (37.3) |
-| C15/ring | 292 | OpenCASCADE 8.0.1 1.10× (321), next.BREP 0.40.0 1.17× (343) |
-| C27/cut/bracket-5 | 25.1 | OpenCASCADE 8.0.1 1.11× (27.7) |
-| C27/read/bracket-5 | 20.4 | OpenCASCADE 8.0.1 1.13× (23.1) |
-| C10/same-hole-again | 13.6 | OpenCASCADE 8.0.1 1.15× (15.6) |
-| C10/tangent-boss | 13.7 | OpenCASCADE 8.0.1 1.23× (16.8), libigl 2.6.3 1.39× (19.1) |
-| C1 | 11.5 | OpenCASCADE 8.0.1 1.29× (14.9) |
+| C23/H50/build | 191 | cad-kernel 0.42.1 1.11× (212), OpenCASCADE 8.0.1 1.45× (276) |
+| C23/H50/change | 191 | cad-kernel 0.42.1 1.11× (212), OpenCASCADE 8.0.1 1.45× (276) |
+| C8/cone-cylinder | 14.4 | arris 0.15.0 1.35× (19.5), brepkit 4.12.12 1.42× (20.5) |
 | C26/wall6 | 52.8 | Manifold 4.0.0 1.38× (73.1) |
-| C6/common | 10.5 | remus 2026.2.2 1.38× (14.6) |
-| C10/tangent-hole | 13.3 | OpenCASCADE 8.0.1 1.40× (18.6) |
-| C6/fuse | 15.7 | OpenCASCADE 8.0.1 1.44× (22.5) |
-| C23/H50/change | 191 | OpenCASCADE 8.0.1 1.45× (276) |
-| C23/H50/build | 191 | OpenCASCADE 8.0.1 1.45× (276) |
-| C4/N4/multi | 40.1 | OpenCASCADE 8.0.1 1.49× (59.9) |
-| C4/N4/seq | 40.0 | OpenCASCADE 8.0.1 1.50× (59.9) |
 
 ## Each kernel in one line
 
@@ -236,20 +246,20 @@ The median of its factors against Heartwood, over the cases that both get right,
 
 | Kernel | Processor time | Time on the wall | Memory at the peak | Memory a result adds | Memory of a result alone |
 |---|---:|---:|---:|---:|---:|
-| OpenCASCADE 8.0.1 | 44× (105) | 39× (105) | 18× (77) | 1.0× (70) | 1.2× (65) |
+| OpenCASCADE 8.0.1 | 44× (110) | 39× (111) | 17× (90) | 1.0× (82) | 1.2× (71) |
 | Manifold 4.0.0 | 19× (67) | 21× (72) | 29× (30) | 10× (47) | 8.0× (43) |
-| springrep 2.6.1 | 25× (80) | 90× (80) | 14× (54) | 4.5× (61) |  |
-| next.BREP 0.40.0 | 16× (63) | 23× (63) | 32× (41) | 4.4× (42) | 2.5× (42) |
+| springrep 2.6.1 | 25× (80) | 90× (80) | 13× (52) | 4.5× (61) | 3.4× (58) |
+| next.BREP 0.40.0 | 16× (63) | 23× (63) | 25× (60) | 4.5× (61) | 2.8× (59) |
 | SolidCraft 0.69.1 (solidcore) | 123× (50) | 177× (50) | 31× (50) | 22× (50) | 12× (40) |
-| arris 0.15.0 | 120× (52) | 286× (52) | 161× (39) | 0.9× (42) |  |
-| cad-kernel 0.42.1 | 14× (54) | 18× (54) | 6.6× (24) | 1.5× (53) |  |
-| anvil-brep 0.2.0 | 21× (30) | 77× (30) | 12× (9) | 1.0× (30) |  |
-| SMLib (smlib-rs) | 23× (40) | 107× (40) | 12× (32) | 8.6× (40) |  |
+| arris 0.15.0 | 120× (52) | 286× (52) | 160× (40) | 0.9× (43) | 2.1× (51) |
+| cad-kernel 0.42.1 | 14× (54) | 18× (54) | 7.8× (23) | 1.5× (54) | 0.8× (51) |
+| anvil-brep 0.2.0 | 21× (30) | 77× (30) | 9.0× (10) | 1.0× (30) | 0.4× (30) |
+| SMLib (smlib-rs) | 23× (40) | 107× (40) | 12× (32) | 8.6× (40) | 5.4× (37) |
 | remus 2026.2.2 | 20× (40) | 27× (40) | 13× (30) | 3.9× (40) | 3.8× (40) |
-| keel 0.1 (f8b68bb) | 50× (21) | 123× (21) |  |  |  |
-| brepkit 4.12.12 | 29× (82) | 73× (82) | 7.2× (50) | 1.5× (69) |  |
+| keel 0.1 (f8b68bb) | 50× (21) | 123× (21) | 61× (2) | 5.0× (4) | 2.9× (3) |
+| brepkit 4.12.12 | 29× (82) | 73× (82) | 7.3× (57) | 1.8× (70) | 1.5× (64) |
 | vcad-kernel 0.10.0 | 9.7× (25) | 9.7× (25) | 55× (11) | 2.7× (25) | 1.1× (25) |
-| truck (32d7780) | 12× (7) | 21× (7) |  | 1.2× (7) |  |
+| truck (32d7780) | 12× (7) | 21× (7) |  | 1.2× (7) | 0.4× (7) |
 | monstertruck 0.4.3 | 4.5× (12) | 4.9× (12) | 110× (3) | 2.6× (12) | 1.0× (12) |
 | CGAL 6.2.1 corefinement | 56× (28) | 176× (28) | 129× (14) | 2.6× (28) | 0.5× (27) |
 | CGAL 6.2.1 Nef polyhedra | 50× (35) | 198× (35) | 16× (32) | 26× (35) | 12× (31) |
@@ -267,7 +277,7 @@ Any way of running it counts. `invalid` are right volumes that the kernel's own 
 | Kernel | Licence | Right | Wrong | Failed | Too slow | No function | Invalid |
 |---|---|---:|---:|---:|---:|---:|---:|
 | Heartwood | MIT OR Apache-2.0 | 114 | 0 | 2 | 0 | 10 | 2 |
-| OpenCASCADE 8.0.1 | LGPL-2.1 with exception | 116 | 1 | 0 | 4 | 0 | 1 |
+| OpenCASCADE 8.0.1 | LGPL-2.1 with exception | 122 | 1 | 0 | 2 | 0 | 1 |
 | Manifold 4.0.0 | Apache-2.0 | 74 | 0 | 0 | 5 | 47 | 0 |
 | springrep 2.6.1 | MIT OR Apache-2.0 | 91 | 0 | 0 | 18 | 15 | 0 |
 | next.BREP 0.40.0 | Autodrop3d's own, which asks for all changes back | 71 | 1 | 0 | 0 | 26 | 0 |
@@ -278,7 +288,7 @@ Any way of running it counts. `invalid` are right volumes that the kernel's own 
 | SMLib (smlib-rs) | Apache-2.0 | 47 | 5 | 0 | 3 | 43 | 3 |
 | remus 2026.2.2 | Apache-2.0 | 46 | 2 | 11 | 0 | 39 | 1 |
 | keel 0.1 (f8b68bb) | GPL-3.0-or-later | 21 | 1 | 15 | 5 | 44 | 0 |
-| brepkit 4.12.12 | AGPL-3.0 | 92 | 25 | 1 | 7 | 1 | 6 |
+| brepkit 4.12.12 | AGPL-3.0 | 92 | 26 | 1 | 6 | 1 | 6 |
 | vcad-kernel 0.10.0 | MIT | 27 | 7 | 0 | 13 | 51 | 5 |
 | truck (32d7780) | Apache-2.0 | 7 | 0 | 31 | 1 | 59 | 0 |
 | monstertruck 0.4.3 | Apache-2.0 | 12 | 0 | 23 | 4 | 59 | 3 |
@@ -299,7 +309,7 @@ The wrong answers, with how far the volume is off:
 - SMLib (smlib-rs): C9/L2/multi (5e-01), C15/ball (1e+00), C15/ring (1e+00), C15/rounded-block (1e+00), C15/bracket (1e+00)
 - remus 2026.2.2: C11/bracket-fillet2 (3e-04), C16/mass/bracket (3e-04)
 - keel 0.1 (f8b68bb): C8/torus*cylinder (8e-01)
-- brepkit 4.12.12: C10/cyl-cyl-inner-tangent (2e-03), C13/slab-slab (1e-04), C13/slab+slab (6e-05), C13/slab*slab (5e-02), C19/rods (5e-01), C19/rods/again (5e-01), C19/rings (3e+00), C19/rings/again (3e+00), C19/cone-ring (1e-01), C19/cone-ring/again (1e-01), C19/slab-ball (4e-01), C19/slab-ball/again (4e-01), C19/slab-ring (6e-01), C19/slab-ring/again (6e-01), C19/slab-slab (8e-01), C19/slab-slab/again (8e-01), C19/plate10-pin (8e-02), C19/plate10-pin/again (8e-02), C19/random (1e-01), C21/plate32 (6e-04), C25/field-field (2e-05), C28/crossing (1e-01), C28/roof (3e-01), C21/block-hole (9e-05), C21/torus (5e-04)
+- brepkit 4.12.12: C10/cyl-cyl-inner-tangent (2e-03), C13/slab-slab (1e-04), C13/slab+slab (6e-05), C13/slab*slab (5e-02), C19/rods (5e-01), C19/rods/again (5e-01), C19/rings (3e+00), C19/rings/again (3e+00), C19/cone-ring (1e-01), C19/cone-ring/again (1e-01), C19/slab-ball (4e-01), C19/slab-ball/again (4e-01), C19/slab-ring (6e-01), C19/slab-ring/again (6e-01), C19/slab-slab (8e-01), C19/slab-slab/again (8e-01), C19/plate10-pin (8e-02), C19/plate10-pin/again (8e-02), C19/random (1e-01), C25/field-field (2e-05), C28/crossing (1e-01), C28/roof (3e-01), C21/block-hole (9e-05), C21/torus (5e-04), C21/plate32 (6e-04), C21/plate32-across (2e+01)
 - vcad-kernel 0.10.0: C6/fuse (1e-02), C8/sphere-box (2e-02), C8/torus-box (1e+00), C8/torus*cylinder (1e-02), C10/tangent-hole (8e-02), C10/tangent-boss (5e-02), C10/cyl-cyl-inner-tangent (2e-01)
 - Cherchi et al. (7bd6c26): C10/tangent-boss (5e-02), C3 (1e-01), C8/sphere+sphere (6e-01)
 
@@ -368,7 +378,9 @@ Time on the wall in ms, best way of running each kernel.
 | C20/assembly1000 | Heartwood | 5.56 | 3.22 | 2.14 | 1.70 |
 | C20/assembly1000 | OpenCASCADE 8.0.1 | 748 | 1,256 | 2,633 | 899 |
 | C21/plate32 | Heartwood | 8.04 | 6.81 | 5.35 | 5.88 |
+| C21/plate32 | OpenCASCADE 8.0.1 | 992 | 1,127 | 197 | 181 |
 | C21/plate32-across | Heartwood | 2.93 | 2.67 | 2.29 | 2.92 |
+| C21/plate32-across | OpenCASCADE 8.0.1 | 415 | 293 | 146 | 109 |
 | C22/plate32 | Heartwood | 18.8 | 11.0 | 11.5 | 12.2 |
 | C22/plate32 | OpenCASCADE 8.0.1 | 832 |  | 2,079 | 948 |
 | C22/plate32 | Manifold 4.0.0 |  | 6,134 | 5,694 | 3,577 |
@@ -382,10 +394,10 @@ Time on the wall in ms, best way of running each kernel.
 | C23/H200/change | OpenCASCADE 8.0.1 | 6,237 |  | 15,501 | 6,529 |
 | C23/H200/change | Manifold 4.0.0 | 27,348 | 6,756 | 12,165 | 3,613 |
 | C24/place | Heartwood | 0.064 | 0.058 | 0.064 | 0.064 |
-| C24/place | OpenCASCADE 8.0.1 | 1.44 | 2.14 | 2.15 | 1.18 |
+| C24/place | OpenCASCADE 8.0.1 |  | 0.99 | 0.93 | 0.96 |
 | C24/place | Manifold 4.0.0 | 5.17 | 2.81 | 4.85 | 3.20 |
 | C24/mass | Heartwood | 0.046 | 0.034 | 0.041 | 0.040 |
-| C24/mass | OpenCASCADE 8.0.1 | 2,326 | 5,314 | 4,668 | 2.40 |
+| C24/mass | OpenCASCADE 8.0.1 | 3.50 | 2.49 | 2.18 | 2.12 |
 | C24/mass | Manifold 4.0.0 | 2,024 | 674 | 734 | 730 |
 | C26/grid10 | OpenCASCADE 8.0.1 | 5,302 | 20,779 | 10,876 | 5,264 |
 | C26/grid10 | Manifold 4.0.0 | 950 | 144 | 111 | 53.8 |
@@ -486,12 +498,12 @@ The first column is Heartwood in ms. The others are factors, with ms in brackets
 | C19/plate10-plate10/again | 1.80 | 626× (1,130) | over 30 s | over 20 s | - | - | over 20 s | - | - | - | - | over 20 s | 12× (22.3) | - | - | - | - | over 10 s | - | - | - | - | - | - |
 | C19/random | 4.42 | wrong | over 30 s | 1,715× (7,577) |  |  |  |  |  |  |  |  | wrong |  |  |  |  |  |  |  |  |  |  |  |
 | C20/assembly1000 | 5.65 | 134× (756) | - | over 25 s |  |  |  |  |  |  |  |  | - |  |  |  |  |  |  |  |  |  |  |  |
-| C21/block-hole | 0.058 | not checked | - | 15× (0.88) | 36× (2.09) | - | 1,173× (68.0) | - | - | - | - | - | wrong | - | - | - | - | - | - | - | - | - | - | - |
-| C21/torus | 0.093 | not checked | - | 344× (32.0) | 63× (5.83) | - | 3,029× (282) | - | - | - | - | - | wrong | - | - | - | - | over 10 s | - | - | - | - | - | - |
-| C21/plate32 | 8.17 | over 60 s | - | over 25 s |  |  |  |  |  |  |  |  | wrong |  |  |  |  |  |  |  |  |  |  |  |
-| C21/plate32-across | 2.98 | over 60 s | - | over 25 s |  |  |  |  |  |  |  |  | over 30 s |  |  |  |  |  |  |  |  |  |  |  |
-| C21/menger2 | 0.81 | not checked | - | 79× (63.9) | 114× (92.7) | - | 107× (87.5) | - | - | - | - | failed | **0.2×** (0.14) | - | - | - | - | - | - | - | - | - | - | - |
-| C21/slab | 0.82 | not checked | - | - | - | - | - | - | - | - | - | - | 11× (9.29) | - | - | - | - | - | - | - | - | - | - | - |
+| C21/block-hole | 0.058 | 34× (1.97) | - | 15× (0.88) | 36× (2.09) | - | 1,173× (68.0) | - | - | - | - | - | wrong | - | - | - | - | - | - | - | - | - | - | - |
+| C21/torus | 0.093 | 336× (31.3) | - | 344× (32.0) | 63× (5.83) | - | 3,029× (282) | - | - | - | - | - | wrong | - | - | - | - | over 10 s | - | - | - | - | - | - |
+| C21/plate32 | 8.17 | 40× (327) | - | over 25 s |  |  |  |  |  |  |  |  | wrong |  |  |  |  |  |  |  |  |  |  |  |
+| C21/plate32-across | 2.98 | 49× (146) | - | over 25 s |  |  |  |  |  |  |  |  | wrong |  |  |  |  |  |  |  |  |  |  |  |
+| C21/menger2 | 0.81 | 36× (29.0) | - | 79× (63.9) | 114× (92.7) | - | 107× (87.5) | - | - | - | - | failed | **0.1×** (0.100) | - | - | - | - | - | - | - | - | - | - | - |
+| C21/slab | 0.82 | 99× (81.6) | - | - | - | - | - | - | - | - | - | - | 6.6× (5.40) | - | - | - | - | - | - | - | - | - | - | - |
 | C22/block-hole | 0.13 | 27× (3.34) | 31× (3.90), off by 2e-05 | 13× (1.69) | 32× (4.04) | 344× (43.3) | 784× (98.8) | - | - | - | - | - | 29× (3.69) | - | - | - | - | - | - | - | - | - | - | - |
 | C22/torus | 0.25 | 128× (31.8) | 429× (107), off by 8e-04 | 209× (51.9) | 37× (9.19) | 1,139× (283) | 1,515× (376) | - | - | - | - | - | 45× (11.2) | - | - | - | - | - | - | - | - | - | - | - |
 | C22/plate32 | 18.6 | 45× (840) | over 30 s | over 25 s |  |  |  |  |  |  |  |  | 26× (480) |  |  |  |  |  |  |  |  |  |  |  |
@@ -504,8 +516,8 @@ The first column is Heartwood in ms. The others are factors, with ms in brackets
 | C23/H100/change | 6.93 | 231× (1,602) | 562× (3,897), off by 1e-05 | 103× (713) | 147× (1,018) | over 20 s | over 20 s | 112× (775) | over 20 s | over 20 s | 110× (759) | - | 135× (934) | over 20 s | failed | failed | over 30 s | over 10 s | over 20 s | over 20 s | over 20 s | - | - | over 20 s |
 | C23/H200/build | 15.2 | 380× (5,782) | over 30 s | over 25 s |  | over 20 s |  |  |  |  |  |  | 219× (3,339) |  |  |  |  |  |  |  |  |  |  |  |
 | C23/H200/change | 14.9 | 389× (5,803) | 686× (10,222), off by 3e-05 | over 25 s |  | over 20 s |  |  |  |  |  |  | 226× (3,369) |  |  |  |  |  |  |  |  |  |  |  |
-| C24/place | 0.056 | 25× (1.42) | 92× (5.19), off by 2e-04 | 2,112× (119) |  |  |  |  |  |  |  |  | 1,010× (56.8) |  |  |  |  |  |  |  |  |  |  |  |
-| C24/mass | 0.036 | 59,120× (2,138) | 26,713× (966), off by 2e-04 | 92,829× (3,357) |  |  |  |  |  |  |  |  | 41,870× (1,514) |  |  |  |  |  |  |  |  |  |  |  |
+| C24/place | 0.056 | over 60 s | 92× (5.19), off by 2e-04 | 2,112× (119) |  |  |  |  |  |  |  |  | 1,010× (56.8) |  |  |  |  |  |  |  |  |  |  |  |
+| C24/mass | 0.036 | 97× (3.51) | 26,713× (966), off by 2e-04 | 92,829× (3,357) |  |  |  |  |  |  |  |  | 41,870× (1,514) |  |  |  |  |  |  |  |  |  |  |  |
 | C25/field-box | 0.98 | 71× (69.5) | - | 97× (94.9) | 1.7× (1.67) | - | - | - | - | - | - | - | 24× (23.8) | - | - | - | - | - | - | - | - | - | - | - |
 | C25/field-field | 6.61 | 21× (139) | - | 38× (249) | **0.8×** (5.00) | - | - | - | - | - | - | - | wrong | - | - | - | - | - | - | - | - | - | - | - |
 | C25/field+field | 6.62 | 21× (142) | - | 26× (174) | **0.8×** (5.04) | - | - | - | - | - | - | - | 13× (85.0) | - | - | - | - | - | - | - | - | - | - | - |
@@ -619,12 +631,12 @@ The first column is Heartwood in ms. The others are factors, with ms in brackets
 | C19/plate10-plate10/again | 1.14 | 989× (1,130) | over 30 s | over 20 s | - | - | over 20 s | - | - | - | - | over 20 s | 19× (21.9) | - | - | - | - | over 10 s | - | - | - | - | - | - |
 | C19/random | 2.84 | wrong | over 30 s | 7,560× (21,468) |  |  |  |  |  |  |  |  | wrong |  |  |  |  |  |  |  |  |  |  |  |
 | C20/assembly1000 | 1.70 | 441× (748) | - | over 25 s |  |  |  |  |  |  |  |  | - |  |  |  |  |  |  |  |  |  |  |  |
-| C21/block-hole | 0.056 | not checked | - | 16× (0.88) | 36× (2.04) | - | 2,815× (158) | - | - | - | - | - | wrong | - | - | - | - | - | - | - | - | - | - | - |
-| C21/torus | 0.078 | not checked | - | 1,676× (131) | 73× (5.67) | - | 9,720× (758) | - | - | - | - | - | wrong | - | - | - | - | over 10 s | - | - | - | - | - | - |
-| C21/plate32 | 5.35 | over 60 s | - | over 25 s |  |  |  |  |  |  |  |  | wrong |  |  |  |  |  |  |  |  |  |  |  |
-| C21/plate32-across | 2.29 | over 60 s | - | over 25 s |  |  |  |  |  |  |  |  | over 30 s |  |  |  |  |  |  |  |  |  |  |  |
-| C21/menger2 | 0.57 | not checked | - | 367× (210) | 170× (97.0) | - | 336× (192) | - | - | - | - | failed | **0.3×** (0.15) | - | - | - | - | - | - | - | - | - | - | - |
-| C21/slab | 0.54 | not checked | - | - | - | - | - | - | - | - | - | - | 18× (9.67) | - | - | - | - | - | - | - | - | - | - | - |
+| C21/block-hole | 0.056 | 21× (1.20) | - | 16× (0.88) | 36× (2.04) | - | 2,815× (158) | - | - | - | - | - | wrong | - | - | - | - | - | - | - | - | - | - | - |
+| C21/torus | 0.078 | 388× (30.3) | - | 1,676× (131) | 73× (5.67) | - | 9,720× (758) | - | - | - | - | - | wrong | - | - | - | - | over 10 s | - | - | - | - | - | - |
+| C21/plate32 | 5.35 | 34× (181) | - | over 25 s |  |  |  |  |  |  |  |  | wrong |  |  |  |  |  |  |  |  |  |  |  |
+| C21/plate32-across | 2.29 | 48× (109) | - | over 25 s |  |  |  |  |  |  |  |  | wrong |  |  |  |  |  |  |  |  |  |  |  |
+| C21/menger2 | 0.57 | 36× (20.8) | - | 367× (210) | 170× (97.0) | - | 336× (192) | - | - | - | - | failed | **0.2×** (0.11) | - | - | - | - | - | - | - | - | - | - | - |
+| C21/slab | 0.54 | 82× (44.1) | - | - | - | - | - | - | - | - | - | - | 9.9× (5.31) | - | - | - | - | - | - | - | - | - | - | - |
 | C22/block-hole | 0.12 | 30× (3.65) | 24× (2.94), off by 2e-05 | 63× (7.72) | 32× (3.94) | 365× (44.9) | 1,799× (221) | - | - | - | - | - | 29× (3.60) | - | - | - | - | - | - | - | - | - | - | - |
 | C22/torus | 0.20 | 162× (31.7) | 171× (33.5), off by 8e-04 | 866× (169) | 46× (8.93) | 1,820× (356) | 4,615× (902) | - | - | - | - | - | 56× (11.0) | - | - | - | - | - | - | - | - | - | - | - |
 | C22/plate32 | 11.0 | 76× (832) | 325× (3,577), off by 2e-04 | over 25 s |  |  |  |  |  |  |  |  | 43× (473) |  |  |  |  |  |  |  |  |  |  |  |
@@ -637,8 +649,8 @@ The first column is Heartwood in ms. The others are factors, with ms in brackets
 | C23/H100/change | 3.66 | 449× (1,640) | 252× (923), off by 1e-05 | 806× (2,946) | 544× (1,988) | over 20 s | over 20 s | 523× (1,913) | over 20 s | over 20 s | 407× (1,489) | - | 249× (910) | over 20 s | failed | failed | over 30 s | over 10 s | over 20 s | over 20 s | over 20 s | - | - | over 20 s |
 | C23/H200/build | 9.04 | 961× (8,693) | 323× (2,925), off by 3e-05 | over 25 s |  | over 20 s |  |  |  |  |  |  | 360× (3,254) |  |  |  |  |  |  |  |  |  |  |  |
 | C23/H200/change | 13.0 | 480× (6,237) | 278× (3,613), off by 3e-05 | over 25 s |  | over 20 s |  |  |  |  |  |  | 253× (3,284) |  |  |  |  |  |  |  |  |  |  |  |
-| C24/place | 0.058 | 21× (1.18) | 49× (2.81), off by 2e-04 | 2,511× (144) |  |  |  |  |  |  |  |  | 968× (55.6) |  |  |  |  |  |  |  |  |  |  |  |
-| C24/mass | 0.034 | 70× (2.40) | 19,696× (674), off by 2e-04 | 128,413× (4,392) |  |  |  |  |  |  |  |  | 43,124× (1,475) |  |  |  |  |  |  |  |  |  |  |  |
+| C24/place | 0.058 | 16× (0.93) | 49× (2.81), off by 2e-04 | 2,511× (144) |  |  |  |  |  |  |  |  | 968× (55.6) |  |  |  |  |  |  |  |  |  |  |  |
+| C24/mass | 0.034 | 62× (2.12) | 19,696× (674), off by 2e-04 | 128,413× (4,392) |  |  |  |  |  |  |  |  | 43,124× (1,475) |  |  |  |  |  |  |  |  |  |  |  |
 | C25/field-box | 0.91 | 39× (35.9) | - | 318× (290) | 1.8× (1.64) | - | - | - | - | - | - | - | 26× (23.3) | - | - | - | - | - | - | - | - | - | - | - |
 | C25/field-field | 5.81 | 15× (88.1) | - | 182× (1,054) | **0.8×** (4.88) | - | - | - | - | - | - | - | wrong | - | - | - | - | - | - | - | - | - | - | - |
 | C25/field+field | 4.34 | 20× (88.9) | - | 101× (439) | **1.1×** (4.91) | - | - | - | - | - | - | - | 19× (82.9) | - | - | - | - | - | - | - | - | - | - | - |
@@ -665,63 +677,63 @@ The first column is Heartwood in MB. The others are factors, with MB in brackets
 
 | Case | Heartwood | OpenCASCADE 8.0.1 | Manifold 4.0.0 | springrep 2.6.1 | next.BREP 0.40.0 | SolidCraft 0.69.1 (solidcore) | arris 0.15.0 | cad-kernel 0.42.1 | anvil-brep 0.2.0 | SMLib (smlib-rs) | remus 2026.2.2 | keel 0.1 (f8b68bb) | brepkit 4.12.12 | vcad-kernel 0.10.0 | truck (32d7780) | monstertruck 0.4.3 | CGAL 6.2.1 corefinement | CGAL 6.2.1 Nef polyhedra | geogram 1.10.2 | Cherchi et al. (7bd6c26) | libigl 2.6.3 | SISL 4.7 (3eab298) | GoTools 5.0 (084589a) | SolveSpace (1afc496) |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| C1 | 0.025 | 19× (0.48) | 0.25 | 0.025 | 0.049 | 36× (0.89) | 208× (5.11) | 0.078 | 12× (0.30) | 0.098 | 0.020 |  | 0.18 | 47× (1.16) | over 20 s | 110× (2.70) | 69× (1.70) | 96× (2.35) | 54× (1.31) | 4,842× (119) | 197× (4.83) | - | - | 0.20 |
-| C2 | 0.029 | 28× (0.82) | 0.012 | 0.025 | 23× (0.65) | 42× (1.20) | 0.11 | 0.14 | 0.012 | 0.23 | 11× (0.32) |  | 0.16 | 0.029 | 0.070 | 0.12 | 0.012 | 0.22 | 0.029 | 4,108× (118) | 0.000 | - | - | 0.16 |
-| C3 | 0.029 | 17× (0.49) | 0.000 | 0.12 | 21× (0.60) | 29× (0.83) | 0.11 | 0.025 | 0.000 | 17× (0.49) | 0.24 |  | 0.004 | 0.025 | failed | failed | 0.020 | 0.25 | 0.020 | wrong | 0.070 | - | - | 0.086 |
-| C4/N4/seq | 0.10 | 7.9× (0.81) | 55× (5.66) | 15× (1.49) | 14× (1.45) | 38× (3.92) | over 20 s | 12× (1.22) | 10× (1.03) | 7.9× (0.81) | 11× (1.09) |  | 13× (1.31) | 89× (9.12) | over 20 s | over 45 s | 370× (37.9) | over 30 s | over 45 s | over 45 s | over 45 s | - | - | 39× (4.02) |
-| C4/N4/multi | 0.16 | 17× (2.61) | 43× (6.62) | 5.7× (0.88) | 16× (2.54) | 13× (1.99) | 217× (33.8) | 10× (1.57) | - | 24× (3.74) | 9.3× (1.45) |  | 8.4× (1.31) | - | - | - | - | 384× (59.8) | 148× (23.1) | over 20 s | - | - | - | - |
-| C4/N10/seq | 0.41 | 6.9× (2.83) | 75× (30.6) | 19× (7.62) | 57× (23.3) | over 45 s | over 20 s | 13× (5.32) | over 20 s | 9.5× (3.88) | 56× (23.1) |  | 33× (13.4) | over 45 s | failed | failed | over 45 s | over 45 s | over 45 s | over 45 s | over 45 s | - | - | over 45 s |
-| C4/N10/multi | 1.20 | 12× (14.8) | 32× (38.5) | 4.2× (5.05) | 17× (20.5) | 7.4× (8.93) | over 20 s | over 20 s | - | 19× (22.9) | 4.8× (5.75) |  | 3.8× (4.53) | - | - | - | - | over 45 s | - | - | - | - | - | - |
+| C1 | 0.025 | 19× (0.48) | 0.25 | 0.14 | 0.049 | 36× (0.89) | 209× (5.13) | 22× (0.54) | 0.14 | 0.086 | 0.020 | 42× (1.03) | 0.23 | 47× (1.16) | failed | 110× (2.70) | 69× (1.70) | 96× (2.35) | 54× (1.31) | 4,842× (119) | 197× (4.83) | - | - | 0.20 |
+| C2 | 0.029 | 28× (0.82) | 0.012 | 9.7× (0.28) | 23× (0.65) | 42× (1.20) | 0.13 | 0.000 | 0.000 | 12× (0.35) | 11× (0.32) | 0.14 | 0.20 | 0.029 | 0.000 | 0.12 | 0.012 | 0.22 | 0.029 | 4,108× (118) | 0.000 | - | - | 0.16 |
+| C3 | 0.029 | 17× (0.49) | 0.000 | 0.16 | 21× (0.60) | 29× (0.83) | 0.074 | 0.025 | 0.000 | 13× (0.39) | 0.24 | 0.14 | 0.16 | 0.025 | failed | failed | 0.020 | 0.25 | 0.020 | wrong | 0.070 | - | - | 0.086 |
+| C4/N4/seq | 0.10 | 7.9× (0.81) | 55× (5.66) | 15× (1.53) | 14× (1.45) | 38× (3.92) | over 20 s | 18× (1.83) | 6.5× (0.67) | 7.8× (0.80) | 11× (1.09) | 81× (8.26) | 15× (1.52) | 89× (9.12) | failed | over 45 s | 370× (37.9) | over 30 s | over 45 s | over 45 s | over 45 s | - | - | 39× (4.02) |
+| C4/N4/multi | 0.16 | 17× (2.61) | 43× (6.62) | 4.9× (0.77) | 16× (2.54) | 13× (1.99) | 218× (33.9) | 13× (2.00) | - | 24× (3.81) | 9.3× (1.45) |  | 8.0× (1.25) | - | - | - | - | 384× (59.8) | 148× (23.1) | over 20 s | - | - | - | - |
+| C4/N10/seq | 0.41 | 6.9× (2.83) | 75× (30.6) | 19× (7.63) | 57× (23.3) | over 45 s | over 45 s | 13× (5.50) | over 20 s | 9.9× (4.05) | 56× (23.1) |  | 34× (13.9) | over 45 s | failed | failed | over 45 s | over 45 s | over 45 s | over 45 s | over 45 s | - | - | over 45 s |
+| C4/N10/multi | 1.20 | 12× (14.8) | 32× (38.5) | 3.9× (4.69) | 17× (20.5) | 7.4× (8.93) | over 20 s | 34× (40.8) | - | 19× (23.1) | 4.8× (5.75) |  | 3.8× (4.56) | - | - | - | - | over 45 s | - | - | - | - | - | - |
 | C4/N32/seq | 4.08 |  |  |  |  |  |  |  |  |  |  |  | over 30 s |  |  |  |  |  |  |  |  |  |  |  |
 | C4/N32/multi | 12.3 | 12× (149) |  |  |  |  |  |  |  |  |  |  | 3.0× (36.6) |  |  |  |  |  |  |  |  |  |  |  |
 | C5 | 0.14 | 124× (17.8) |  |  |  |  |  |  |  |  |  |  | 157× (22.5) |  |  |  |  |  |  |  |  |  |  |  |
-| C6/common | 0.025 | 32× (0.78) | 45× (1.11) | 0.061 | 268× (6.59) | 41× (1.02) | 400× (9.84) | 11× (0.27) | 0.078 | 16× (0.40) | 32× (0.78) |  | 47× (1.16) | 11× (0.27) | failed | failed | 123× (3.02) | 179× (4.41) | 71× (1.74) | 4,888× (120) | 410× (10.1) | - | - | 0.23 |
-| C6/fuse | 0.025 | 29× (0.72) | 65× (1.59) | 0.082 | 296× (7.28) | 32× (0.78) | 380× (9.33) | 0.20 | 0.082 | 17× (0.43) | 40× (0.98) |  | 48× (1.17) | wrong | failed | failed | 134× (3.30) | 284× (6.99) | 87× (2.14) | 4,888× (120) | 406× (9.98) | - | - | 0.17 |
-| C7 | 0.045 | 20× (0.91) | 27× (1.21) | 27× (1.20) | 368× (16.6) | 55× (2.47) | 174× (7.84) | 0.14 | 27× (1.23) | 14× (0.65) | 11× (0.49) |  | 0.004 | 56× (2.51) | failed | 95× (4.28) | 56× (2.54) | 136× (6.12) | 38× (1.72) | 2,658× (120) | 184× (8.31) | - | - | 0.090 |
-| C8/sphere-box | 0.025 | 31× (0.77) | 98× (2.40) | 0.10 | 101× (2.49) | 45× (1.10) | 40× (0.97) | 0.057 | 0.020 | 0.21 | 24× (0.59) |  | 0.12 | wrong | failed | failed | 269× (6.61) | 2,961× (72.8) | 246× (6.06) | 5,412× (133) | 1,215× (29.9) | - | - | 12× (0.29) |
-| C8/sphere+sphere | 0.012 | 39× (0.48) | 360× (4.42) | 0.029 | 0.061 | 91× (1.11) | 338× (4.16) | 0.057 | 0.12 | over 20 s | 77× (0.95) |  | 51× (0.63) | 44× (0.54) | failed | failed | 913× (11.2) | over 30 s | 924× (11.4) | wrong | 4,964× (61.0) | - | - | 56× (0.69) |
-| C8/cone-cylinder | 0.045 | 34× (1.53) | 13× (0.57) | 25× (1.14) | 149× (6.72) | 50× (2.27) | over 20 s | 0.19 | 23× (1.03) | 13× (0.57) | 19× (0.87) |  | 8.6× (0.39) | 55× (2.47) | failed | 269× (12.1) | 51× (2.30) | 105× (4.74) | 36× (1.63) | 2,665× (120) | 193× (8.71) | - | - | 6.0× (0.27) |
-| C8/torus-box | 0.025 | 18× (0.43) | 281× (6.91) | 0.094 | 370× (9.09) | 104× (2.55) | 78× (1.92) | 0.000 | 0.21 | over 20 s | 0.18 |  | 0.13 | wrong | failed | failed | 444× (10.9) | 5,202× (128) | 529× (13.0) | 6,072× (149) | 2,459× (60.4) | - | - | 31× (0.76) |
-| C8/torus*cylinder | 0.090 | 8.7× (0.78) | 18× (1.65) | 13× (1.21) | 120× (10.8) | 55× (4.92) | 53× (4.74) | 0.12 | 18× (1.59) | 9.0× (0.81) | 8.0× (0.72) |  | 4.0× (0.36) | wrong | failed | failed | 70× (6.32) | 289× (26.0) | 145× (13.1) | 1,667× (150) | 709× (63.9) | - | - | 8.5× (0.77) |
-| C9/L1/seq | 0.15 | 9.6× (1.41) | 0.078 | 6.5× (0.95) | 19× (2.79) | 25× (3.75) | 2.2× (0.32) | 5.2× (0.77) | 0.090 | 5.7× (0.84) | 9.7× (1.43) |  | 5.0× (0.74) | 7.9× (1.16) | failed | failed | over 45 s | 4.6× (0.68) | 0.17 | failed | 7.4× (1.09) | - | - | 5.4× (0.79) |
-| C9/L1/multi | 0.16 | 11× (1.81) | 0.061 | 6.1× (0.97) | 19× (2.97) | 17× (2.77) | 1.8× (0.28) | 4.5× (0.72) | - | 5.8× (0.93) | 10× (1.66) |  | 4.1× (0.66) | - | - | - | - | 4.5× (0.71) | 0.14 | 738× (118) | - | - | - | - |
-| C9/L2/seq | 2.36 | 2.7× (6.47) | **0.4×** (0.87) | 5.1× (12.0) | 8.8× (20.8) | 15× (35.5) | 1.9× (4.56) | 2.8× (6.57) | **1.1×** (2.58) | 4.0× (9.52) | 8.1× (19.0) |  | 4.4× (10.5) | 7.3× (17.2) | failed | failed | over 45 s | 4.1× (9.63) | **0.6×** (1.41) | failed | 6.6× (15.7) | - | - | 4.4× (10.3) |
-| C9/L2/multi | 2.77 | 11× (30.8) | **0.6×** (1.58) | 4.3× (11.8) | 7.4× (20.6) | 8.1× (22.6) | 1.6× (4.44) | 22× (61.0) | - | wrong | 5.0× (13.9) |  | 2.6× (7.14) | - | - | - | - | 3.6× (9.87) | **0.9×** (2.41) | 43× (120) | - | - | - | - |
+| C6/common | 0.025 | 32× (0.78) | 45× (1.11) | 0.090 | 268× (6.59) | 41× (1.02) | 408× (10.0) | 0.23 | 12× (0.28) | 17× (0.43) | 32× (0.78) |  | 49× (1.20) | 11× (0.27) | failed | failed | 123× (3.02) | 179× (4.41) | 71× (1.74) | 4,888× (120) | 410× (10.1) | - | - | 0.23 |
+| C6/fuse | 0.025 | 29× (0.72) | 65× (1.59) | 0.070 | 296× (7.28) | 32× (0.78) | 399× (9.80) | 0.029 | 12× (0.30) | 16× (0.39) | 40× (0.98) |  | 49× (1.20) | wrong | failed | failed | 134× (3.30) | 284× (6.99) | 87× (2.14) | 4,888× (120) | 406× (9.98) | - | - | 0.17 |
+| C7 | 0.045 | 20× (0.91) | 27× (1.21) | 21× (0.93) | 368× (16.6) | 55× (2.47) | 149× (6.71) | 0.098 | 27× (1.22) | 14× (0.65) | 11× (0.49) |  | 11× (0.48) | 56× (2.51) | failed | 95× (4.28) | 56× (2.54) | 136× (6.12) | 38× (1.72) | 2,658× (120) | 184× (8.31) | - | - | 0.090 |
+| C8/sphere-box | 0.025 | 31× (0.77) | 98× (2.40) | 0.078 | 101× (2.49) | 45× (1.10) | 43× (1.06) | 0.090 | 0.045 | 0.082 | 24× (0.59) |  | 13× (0.31) | wrong | failed | failed | 269× (6.61) | 2,961× (72.8) | 246× (6.06) | 5,412× (133) | 1,215× (29.9) | - | - | 12× (0.29) |
+| C8/sphere+sphere | 0.012 | 39× (0.48) | 360× (4.42) | 0.049 | 0.061 | 91× (1.11) | 296× (3.63) | 0.070 | 0.025 | over 20 s | 77× (0.95) |  | 60× (0.74) | 44× (0.54) | failed | failed | 913× (11.2) | over 30 s | 924× (11.4) | wrong | 4,964× (61.0) | - | - | 56× (0.69) |
+| C8/cone-cylinder | 0.045 | 34× (1.53) | 13× (0.57) | 25× (1.14) | 149× (6.72) | 50× (2.27) | 178× (8.01) | 0.22 | 19× (0.87) | 13× (0.61) | 19× (0.87) |  | 8.8× (0.40) | 55× (2.47) | failed | 269× (12.1) | 51× (2.30) | 105× (4.74) | 36× (1.63) | 2,665× (120) | 193× (8.71) | - | - | 6.0× (0.27) |
+| C8/torus-box | 0.025 | 18× (0.43) | 281× (6.91) | 0.074 | 370× (9.09) | 104× (2.55) | 75× (1.84) | 0.061 | 0.23 | over 20 s | 0.18 |  | 11× (0.27) | wrong | failed | failed | 444× (10.9) | 5,202× (128) | 529× (13.0) | 6,072× (149) | 2,459× (60.4) | - | - | 31× (0.76) |
+| C8/torus*cylinder | 0.090 | 8.7× (0.78) | 18× (1.65) | 10× (0.91) | 120× (10.8) | 55× (4.92) | 46× (4.18) | 0.21 | 14× (1.29) | 9.3× (0.84) | 8.0× (0.72) |  | 4.6× (0.41) | wrong | failed | failed | 70× (6.32) | 289× (26.0) | 145× (13.1) | 1,667× (150) | 709× (63.9) | - | - | 8.5× (0.77) |
+| C9/L1/seq | 0.15 | 9.6× (1.41) | 0.078 | 5.3× (0.78) | 19× (2.79) | 25× (3.75) | 2.2× (0.33) | 5.8× (0.85) | 2.1× (0.32) | 5.9× (0.87) | 9.7× (1.43) |  | 7.1× (1.04) | 7.9× (1.16) | failed | failed | over 45 s | 4.6× (0.68) | 0.17 | failed | 7.4× (1.09) | - | - | 5.4× (0.79) |
+| C9/L1/multi | 0.16 | 11× (1.81) | 0.061 | 6.0× (0.96) | 19× (2.97) | 17× (2.77) | 2.2× (0.36) | 4.1× (0.66) | - | 5.7× (0.91) | 10× (1.66) |  | 5.3× (0.84) | - | - | - | - | 4.5× (0.71) | 0.14 | 738× (118) | - | - | - | - |
+| C9/L2/seq | 2.36 | 2.7× (6.47) | **0.4×** (0.87) | 4.9× (11.6) | 8.8× (20.8) | 15× (35.5) | 2.1× (5.02) | 2.8× (6.65) | **1.1×** (2.60) | 4.0× (9.40) | 8.1× (19.0) |  | 4.8× (11.3) | 7.3× (17.2) | failed | failed | over 45 s | 4.1× (9.63) | **0.6×** (1.41) | failed | 6.6× (15.7) | - | - | 4.4× (10.3) |
+| C9/L2/multi | 2.77 | 11× (30.8) | **0.6×** (1.58) | 4.3× (11.8) | 7.4× (20.6) | 8.1× (22.6) | 1.5× (4.29) | 22× (61.4) | - | wrong | 5.0× (13.9) |  | 2.8× (7.71) | - | - | - | - | 3.6× (9.87) | **0.9×** (2.41) | 43× (120) | - | - | - | - |
 | C9/L3/seq | 17.8 |  |  |  |  |  |  |  |  |  |  |  | over 30 s |  |  |  |  |  |  |  |  |  |  |  |
 | C9/L3/multi | 35.6 |  |  |  |  |  |  |  |  |  |  |  | over 30 s |  |  |  |  |  |  |  |  |  |  |  |
-| C10/tangent-hole | 0.025 | 31× (0.77) | 12× (0.28) | 0.17 | 48× (1.19) | 25× (0.61) | failed | 0.15 | - | 0.13 | failed |  | 0.004 | wrong | failed | failed | failed | 95× (2.34) | 48× (1.18) | 4,840× (119) | 198× (4.88) | - | - | 0.11 |
-| C10/tangent-boss | 0.041 | 10× (0.43) | 0.20 | 0.22 | 13× (0.52) | 24× (0.98) | 65× (2.65) | 0.20 | 0.012 | 0.15 | 6.9× (0.28) |  | 0.16 | wrong | failed | failed | 25× (1.01) | 35× (1.44) | 24× (0.97) | wrong | 72× (2.95) | - | - | 0.11 |
-| C10/cyl+cyl-tangent | 0.025 | 19× (0.47) | 14× (0.36) | 0.041 | 25× (0.61) | 30× (0.75) | 384× (9.42) | 0.17 | 14× (0.34) | 0.057 | 0.025 |  | 0.15 | 67× (1.64) | failed | failed | 16× (0.38) | 89× (2.18) | 43× (1.06) | 58× (1.43) | 119× (2.93) | - | - | 0.23 |
-| C10/cyl-cyl-inner-tangent | 0.025 | 15× (0.37) | 20× (0.50) | 0.074 | 84× (2.07) | 35× (0.86) | failed | 0.000 | - | 0.098 | failed |  | wrong | wrong | failed | failed | failed | 140× (3.43) | 99× (2.43) | 4,875× (120) | 373× (9.18) | - | - | failed |
-| C10/coincident-wall | 0.000 | 503,808× (0.50) | 876,544× (0.88) | 303,104× (0.30) | 720,896× (0.72) | 692,224× (0.69) | 4,993,024× (4.99) | 0.19 | 0.029 | 266,240× (0.27) | 270,336× (0.27) |  | 17,993,728× (18.0) | 1,466,368× (1.47) | failed | failed | 3,477,504× (3.48) | 3,223,552× (3.22) | 1,507,328× (1.51) | 120,627,200× (121) | 11,554,816× (11.6) | - | - | 413,696× (0.41) |
-| C10/same-hole-again | 0.000 | 430,080× (0.43) | 0.17 | 0.17 | 626,688× (0.63) | 913,408× (0.91) | 4,907,008× (4.91) | 0.22 | 0.19 | 0.22 | 286,720× (0.29) |  | 23,928,832× (23.9) | 1,298,432× (1.30) | failed | failed | 3,207,168× (3.21) | 2,355,200× (2.36) | 1,171,456× (1.17) | over 20 s | 13,213,696× (13.2) | - | - | failed |
-| C11/fillet-box12 | no function | 0.15 | - | 0.71 | 1.51 | 4.71 | 0.13 | 0.045 | wrong | 1.34 | 0.54 |  | 0.26 | 1.69 | - | - | - | - | - | - | - | - | - | - |
-| C11/bracket-fillet1 | no function | 0.070 | - | 0.14 | 0.49 | 2.25 | 0.69 | 0.69 | 0.049 | 0.43 | 0.12 |  | 0.23 | - | - | - | - | - | - | - | - | - | - | - |
-| C11/bracket-fillet2 | no function | 0.27 | - | 0.27 | 2.35 | 3.04 | 2.12 | failed | failed | 1.10 | wrong |  | 0.13 | - | - | - | - | - | - | - | - | - | - | - |
-| C11/chamfer-box12 | no function | 0.057 | - | 1.56 | wrong | 3.69 | 0.12 | - | 1.77 | 1.69 | 0.20 |  | failed | 0.008 | - | - | - | - | - | - | - | - | - | - |
-| C12 | no function | 0.45 | - | 0.045 | 1.81 | 1.56 | 0.066 | 1.93 | 0.025 | 0.59 | 0.086 |  | 0.000 | - | - | - | - | - | - | - | - | - | - | - |
-| C13/slab-box | 0.21 | 14× (3.08) | - | - | - | - | over 20 s | - | - | - | - |  | 4.6× (0.98) | - | - | - | - | - | - | - | - | - | - | - |
+| C10/tangent-hole | 0.025 | 31× (0.77) | 12× (0.28) | 0.17 | 48× (1.19) | 25× (0.61) | failed | 0.082 | - | 0.13 | failed |  | 15× (0.37) | wrong | failed | failed | failed | 95× (2.34) | 48× (1.18) | 4,840× (119) | 198× (4.88) | - | - | 0.11 |
+| C10/tangent-boss | 0.041 | 10× (0.43) | 0.20 | 0.16 | 13× (0.52) | 24× (0.98) | 65× (2.65) | 0.061 | 0.057 | 0.14 | 6.9× (0.28) |  | 6.6× (0.27) | wrong | failed | failed | 25× (1.01) | 35× (1.44) | 24× (0.97) | wrong | 72× (2.95) | - | - | 0.11 |
+| C10/cyl+cyl-tangent | 0.025 | 19× (0.47) | 14× (0.36) | 0.070 | 25× (0.61) | 30× (0.75) | 379× (9.31) | 0.20 | 0.045 | 0.070 | 0.025 |  | 0.025 | 67× (1.64) | failed | failed | 16× (0.38) | 89× (2.18) | 43× (1.06) | 58× (1.43) | 119× (2.93) | - | - | 0.23 |
+| C10/cyl-cyl-inner-tangent | 0.025 | 15× (0.37) | 20× (0.50) | 0.066 | 84× (2.07) | 35× (0.86) | failed | 0.25 | - | 0.094 | failed |  | wrong | wrong | failed | failed | failed | 140× (3.43) | 99× (2.43) | 4,875× (120) | 373× (9.18) | - | - | failed |
+| C10/coincident-wall | 0.000 | 503,808× (0.50) | 876,544× (0.88) | 0.14 | 720,896× (0.72) | 692,224× (0.69) | 4,870,144× (4.87) | 0.070 | 0.082 | 0.14 | 270,336× (0.27) |  | 16,384,000× (16.4) | 1,466,368× (1.47) | failed | failed | 3,477,504× (3.48) | 3,223,552× (3.22) | 1,507,328× (1.51) | 120,627,200× (121) | 11,554,816× (11.6) | - | - | 413,696× (0.41) |
+| C10/same-hole-again | 0.000 | 430,080× (0.43) | 0.17 | 0.18 | 626,688× (0.63) | 913,408× (0.91) | 3,182,592× (3.18) | 0.061 | 0.20 | 253,952× (0.25) | 286,720× (0.29) |  | 22,433,792× (22.4) | 1,298,432× (1.30) | failed | failed | 3,207,168× (3.21) | 2,355,200× (2.36) | 1,171,456× (1.17) | over 20 s | 13,213,696× (13.2) | - | - | failed |
+| C11/fillet-box12 | no function | 0.15 | - | 0.67 | 1.51 | 4.71 | 0.12 | 0.020 | wrong | 1.40 | 0.54 |  | 0.26 | 1.69 | - | - | - | - | - | - | - | - | - | - |
+| C11/bracket-fillet1 | no function | 0.070 | - | 0.14 | 0.49 | 2.25 | 0.65 | 0.45 | 0.066 | 0.45 | 0.12 |  | 0.20 | - | - | - | - | - | - | - | - | - | - | - |
+| C11/bracket-fillet2 | no function | 0.27 | - | 0.27 | 2.35 | 3.04 | 2.47 | failed | failed | 1.14 | wrong |  | 0.37 | - | - | - | - | - | - | - | - | - | - | - |
+| C11/chamfer-box12 | no function | 0.057 | - | 1.46 | wrong | 3.69 | 0.12 | - | 1.60 | 1.74 | 0.20 |  | failed | 0.008 | - | - | - | - | - | - | - | - | - | - |
+| C12 | no function | 0.45 | - | 0.14 | 1.81 | 1.56 | 0.082 | 1.47 | 0.14 | 0.62 | 0.086 |  | 0.012 | - | - | - | - | - | - | - | - | - | - | - |
+| C13/slab-box | 0.21 | 14× (3.08) | - | - | - | - | - | - | - | - | - |  | 5.1× (1.08) | - | - | - | - | - | - | - | - | - | - | - |
 | C13/slab-slab | 0.41 | 24× (9.76) | - | - | - | - | - | - | - | - | - |  | wrong | - | - | - | - | - | - | - | - | - | - | - |
 | C13/slab+slab | 0.41 | 24× (9.72) | - | - | - | - | - | - | - | - | - |  | wrong | - | - | - | - | - | - | - | - | - | - | - |
 | C13/slab*slab | 0.43 | 22× (9.71) | - | - | - | - | - | - | - | - | - |  | wrong | - | - | - | - | - | - | - | - | - | - | - |
-| C14/gap/1e-9 | 0.025 | 27× (0.66) | 0.000 | 12× (0.30) | 17× (0.43) | 28× (0.69) | 0.11 | 0.13 | 0.000 | 10× (0.26) | 0.20 |  | 0.082 | 0.033 | 0.000 | 0.000 | 0.012 | 11× (0.26) | 0.033 | 0.045 | 0.041 | - | - | 0.086 |
-| C14/overlap/1e-9 | 0.025 | 23× (0.56) | 0.012 | 13× (0.33) | 16× (0.39) | 24× (0.60) | 0.10 | 0.094 | 0.000 | 12× (0.29) | 0.16 |  | 0.000 | 0.020 | failed | 0.074 | 0.025 | 12× (0.30) | 0.057 | 4,792× (118) | 0.082 | - | - | 0.086 |
-| C14/step/1e-9 | 0.025 | 26× (0.65) | 0.000 | 0.22 | 34× (0.85) | 50× (1.24) | 0.10 | 0.16 | 0.074 | 16× (0.39) | 19× (0.47) |  | 0.25 | 0.045 | failed | over 45 s | 0.037 | 14× (0.35) | 0.078 | 4,794× (118) | 0.21 | - | - | 0.22 |
-| C14/gap/1e-7 | 0.025 | 23× (0.57) | 0.000 | 14× (0.34) | 18× (0.43) | 28× (0.68) | failed | 0.11 | 0.025 | 11× (0.28) | 0.16 |  | 0.14 | 0.033 | 0.000 | 0.045 | 0.012 | 10× (0.25) | 0.033 | 0.045 | 0.020 | - | - | 0.086 |
-| C14/overlap/1e-7 | 0.025 | 19× (0.47) | 0.000 | 14× (0.34) | 17× (0.43) | 22× (0.53) | 0.086 | 0.098 | 0.000 | 12× (0.29) | 14× (0.35) |  | 0.094 | 0.025 | failed | 0.074 | 0.029 | 13× (0.32) | 0.074 | 4,792× (118) | 0.13 | - | - | 0.14 |
-| C14/step/1e-7 | 0.033 | 16× (0.54) | 0.012 | 13× (0.43) | 55× (1.81) | 41× (1.34) | failed | 0.17 | 0.000 | 11× (0.37) | failed |  | 0.004 | 0.045 | failed | over 45 s | 0.049 | 12× (0.39) | 0.13 | 3,594× (118) | 0.23 | - | - | 0.22 |
-| C14/gap/1e-5 | 0.025 | 0.20 | 0.000 | 12× (0.29) | 16× (0.39) | 28× (0.68) | 0.094 | 0.070 | failed | 13× (0.31) | 0.20 |  | 0.10 | 0.000 | 0.000 | 0.000 | 0.012 | 10× (0.26) | 0.033 | 0.057 | 0.045 | - | - | 0.078 |
-| C14/overlap/1e-5 | 0.025 | 31× (0.77) | 0.000 | 11× (0.26) | 17× (0.43) | 26× (0.64) | 0.10 | 0.14 | 0.025 | 10× (0.26) | 12× (0.28) |  | 0.10 | 0.045 | 0.10 | 0.074 | 0.033 | 13× (0.32) | 0.070 | 4,793× (118) | 0.12 | - | - | 0.15 |
-| C14/step/1e-5 | 0.025 | 25× (0.62) | 0.012 | 14× (0.34) | 62× (1.52) | 56× (1.37) | 0.12 | 0.16 | failed | 16× (0.39) | 26× (0.63) |  | 18× (0.43) | 0.049 | failed | over 45 s | 0.045 | 13× (0.33) | 0.098 | 4,792× (118) | 0.14 | - | - | failed |
-| C14/gap/1e-3 | 0.025 | 0.18 | 0.000 | 12× (0.29) | 0.000 | 28× (0.70) | 0.14 | 0.053 | 0.000 | 13× (0.31) | 0.22 |  | 0.086 | 0.000 | 0.000 | 0.037 | 0.012 | 0.21 | 0.041 | 0.045 | 0.045 | - | - | 0.078 |
-| C14/overlap/1e-3 | 0.025 | 31× (0.77) | 0.000 | 12× (0.28) | 32× (0.78) | 33× (0.80) | 0.11 | 0.14 | 0.070 | 13× (0.32) | 10× (0.26) |  | 0.11 | 0.045 | 0.000 | 0.053 | 0.025 | 12× (0.29) | 0.078 | 4,791× (118) | 0.13 | - | - | 0.16 |
-| C14/step/1e-3 | 0.025 | 28× (0.70) | 0.029 | 14× (0.34) | 44× (1.08) | 47× (1.16) | 0.14 | 0.14 | 0.000 | 16× (0.39) | 0.21 |  | 0.22 | 0.033 | failed | failed | 0.066 | 17× (0.42) | 0.066 | 4,794× (118) | 10× (0.26) | - | - | 0.21 |
+| C14/gap/1e-9 | 0.025 | 27× (0.66) | 0.000 | 12× (0.29) | 17× (0.43) | 28× (0.69) | 0.098 | 0.074 | 0.070 | 11× (0.27) | 0.20 |  | 0.004 | 0.033 | 0.025 | 0.000 | 0.012 | 11× (0.26) | 0.033 | 0.045 | 0.041 | - | - | 0.086 |
+| C14/overlap/1e-9 | 0.025 | 23× (0.56) | 0.012 | 12× (0.31) | 16× (0.39) | 24× (0.60) | 0.11 | 0.070 | 0.070 | 12× (0.28) | 0.16 |  | 0.049 | 0.020 | failed | 0.074 | 0.025 | 12× (0.30) | 0.057 | 4,792× (118) | 0.082 | - | - | 0.086 |
+| C14/step/1e-9 | 0.025 | 26× (0.65) | 0.000 | 12× (0.30) | 34× (0.85) | 50× (1.24) | 0.13 | 0.22 | 0.008 | 15× (0.36) | 19× (0.47) |  | 0.19 | 0.045 | failed | over 45 s | 0.037 | 14× (0.35) | 0.078 | 4,794× (118) | 0.21 | - | - | 0.22 |
+| C14/gap/1e-7 | 0.025 | 23× (0.57) | 0.000 | 14× (0.34) | 18× (0.43) | 28× (0.68) | failed | 0.078 | 0.008 | 0.18 | 0.16 |  | 0.14 | 0.033 | 0.033 | 0.045 | 0.012 | 10× (0.25) | 0.033 | 0.045 | 0.020 | - | - | 0.086 |
+| C14/overlap/1e-7 | 0.025 | 19× (0.47) | 0.000 | 11× (0.27) | 17× (0.43) | 22× (0.53) | 0.082 | 0.090 | 0.000 | 12× (0.28) | 14× (0.35) |  | 0.004 | 0.025 | failed | 0.074 | 0.029 | 13× (0.32) | 0.074 | 4,792× (118) | 0.13 | - | - | 0.14 |
+| C14/step/1e-7 | 0.033 | 16× (0.54) | 0.012 | 9.1× (0.30) | 55× (1.81) | 41× (1.34) | failed | 0.14 | 0.070 | 11× (0.36) | failed |  | 0.16 | 0.045 | failed | over 45 s | 0.049 | 12× (0.39) | 0.13 | 3,594× (118) | 0.23 | - | - | 0.22 |
+| C14/gap/1e-5 | 0.025 | 0.20 | 0.000 | 12× (0.31) | 16× (0.39) | 28× (0.68) | 0.15 | 0.066 | failed | 12× (0.30) | 0.20 |  | 0.004 | 0.000 | 0.033 | 0.000 | 0.012 | 10× (0.26) | 0.033 | 0.057 | 0.045 | - | - | 0.078 |
+| C14/overlap/1e-5 | 0.025 | 31× (0.77) | 0.000 | 0.18 | 17× (0.43) | 26× (0.64) | 0.13 | 0.14 | 0.000 | 11× (0.26) | 12× (0.28) |  | 0.004 | 0.045 | 0.11 | 0.074 | 0.033 | 13× (0.32) | 0.070 | 4,793× (118) | 0.12 | - | - | 0.15 |
+| C14/step/1e-5 | 0.025 | 25× (0.62) | 0.012 | 15× (0.38) | 62× (1.52) | 56× (1.37) | 0.17 | 0.14 | failed | 15× (0.36) | 26× (0.63) |  | 20× (0.49) | 0.049 | failed | over 45 s | 0.045 | 13× (0.33) | 0.098 | 4,792× (118) | 0.14 | - | - | failed |
+| C14/gap/1e-3 | 0.025 | 0.18 | 0.000 | 14× (0.33) | 0.000 | 28× (0.70) | 0.16 | 0.090 | 0.000 | 12× (0.30) | 0.22 |  | 0.17 | 0.000 | 0.000 | 0.037 | 0.012 | 0.21 | 0.041 | 0.045 | 0.045 | - | - | 0.078 |
+| C14/overlap/1e-3 | 0.025 | 31× (0.77) | 0.000 | 0.17 | 32× (0.78) | 33× (0.80) | 0.13 | 0.066 | 0.070 | 12× (0.30) | 10× (0.26) |  | 0.14 | 0.045 | 0.078 | 0.053 | 0.025 | 12× (0.29) | 0.078 | 4,791× (118) | 0.13 | - | - | 0.16 |
+| C14/step/1e-3 | 0.025 | 28× (0.70) | 0.029 | 16× (0.39) | 44× (1.08) | 47× (1.16) | 0.15 | 16× (0.41) | 0.008 | 16× (0.38) | 0.21 |  | 0.17 | 0.033 | failed | failed | 0.066 | 17× (0.42) | 0.066 | 4,794× (118) | 10× (0.26) | - | - | 0.21 |
 | C15/plate32 | 15.9 | 85× (1,357) |  |  |  |  |  |  |  |  |  |  | 3.1× (49.8) |  |  |  |  |  |  |  |  |  |  |  |
-| C15/ball | 1.13 | 12× (14.1) | - | 5.1× (5.74) | 4.2× (4.80) | 7.0× (7.91) | 2.9× (3.27) | 2.5× (2.87) | **1.2×** (1.31) | wrong | 6.1× (6.86) |  | 7.7× (8.73) | - | failed | failed | - | - | - | - | - | - | - | - |
-| C15/ring | 1.16 | 14× (16.7) | - | 4.9× (5.67) | 18× (20.9) | 7.9× (9.12) | 1.6× (1.84) | 3.1× (3.53) | 2.5× (2.83) | wrong | 5.9× (6.80) |  | 5.5× (6.32) | - | failed | failed | - | - | - | - | - | - | - | - |
-| C15/slab | 1.48 | 12× (18.5) | - | - | - | - | - | - | - | - | - |  | 7.1× (10.5) | - | - | - | - | - | - | - | - | - | - | - |
-| C15/rounded-block | no function | 7.63 | - | 1.01 | 2.42 | 7.45 | 0.78 | 1.50 | 2.68 | wrong | 1.79 |  | 2.38 | - | - | - | - | - | - | - | - | - | - | - |
-| C15/bracket | no function | 8.53 | - | 0.93 | 2.05 | 4.34 | 0.21 | failed | failed | wrong | 1.93 |  | 1.63 | - | - | - | - | - | - | - | - | - | - | - |
+| C15/ball | 1.13 | 12× (14.1) | - | 4.9× (5.57) | 4.2× (4.80) | 7.0× (7.91) | 2.9× (3.32) | 2.3× (2.63) | **1.1×** (1.22) | wrong | 6.1× (6.86) |  | 7.8× (8.85) | - | failed | failed | - | - | - | - | - | - | - | - |
+| C15/ring | 1.16 | 14× (16.7) | - | 4.7× (5.45) | 18× (20.9) | 7.9× (9.12) | 1.6× (1.79) | 2.7× (3.10) | 2.3× (2.71) | wrong | 5.9× (6.80) |  | 5.4× (6.27) | - | failed | failed | - | - | - | - | - | - | - | - |
+| C15/slab | 1.48 | 12× (18.5) | - | - | - | - | - | - | - | - | - |  | 6.5× (9.58) | - | - | - | - | - | - | - | - | - | - | - |
+| C15/rounded-block | no function | 7.63 | - | 1.04 | 2.42 | 7.45 | 0.77 | 1.16 | 2.85 | wrong | 1.79 |  | 1.34 | - | - | - | - | - | - | - | - | - | - | - |
+| C15/bracket | no function | 8.53 | - | 0.95 | 2.05 | 4.34 | 0.44 | failed | failed | wrong | 1.93 |  | 1.38 | - | - | - | - | - | - | - | - | - | - | - |
 | C16/mass/plate32 | 0.004 | 0.000 |  |  |  |  |  |  |  |  |  |  | 206× (0.84) |  |  |  |  |  |  |  |  |  |  |  |
 | C16/mass/bracket | no function | 0.000 | - | 0.037 | 0.000 | 0.20 | 0.000 | failed | failed | 0.000 | wrong |  | 0.000 | - | - | - | - | - | - | - | - | - | - | - |
 | C16/points/plate10 | 3.76 | over 55 s |  |  |  |  |  |  |  |  |  |  | **0.1×** (0.27) |  |  |  |  |  |  |  |  |  |  |  |
@@ -729,68 +741,68 @@ The first column is Heartwood in MB. The others are factors, with MB in brackets
 | C16/points/ring | 3.85 | **0.0×** (0.14) |  |  |  |  |  |  |  |  |  |  | **0.0×** (0.074) |  |  |  |  |  |  |  |  |  |  |  |
 | C16/rays/ring | 11.5 | **0.0×** (0.27) |  |  |  |  |  |  |  |  |  |  | **0.0×** (0.000) |  |  |  |  |  |  |  |  |  |  |  |
 | C16/points/bracket | no function | 0.14 |  |  |  |  |  |  |  |  |  |  | 0.070 |  |  |  |  |  |  |  |  |  |  |  |
-| C16/rays/bracket | no function |  |  |  |  |  |  |  |  |  |  |  | 0.057 |  |  |  |  |  |  |  |  |  |  |  |
-| C17/export | 5.74 |  |  |  |  |  |  |  |  |  |  |  | over 30 s |  |  |  |  |  |  |  |  |  |  |  |
-| C17/import | 6.42 |  |  |  |  |  |  |  |  |  |  |  | 2.1× (13.7) |  |  |  |  |  |  |  |  |  |  |  |
-| C19/boxes | 0.000 | 0.020 | 0.000 | 0.000 | - | - | 1,511,424× (1.51) | - | - | - | - |  | 0.000 | - | - | - | - | - | - | - | - | - | - | - |
-| C19/boxes/again | 0.000 | 0.037 | 0.000 | 0.041 | - | - | 1,482,752× (1.48) | - | - | - | - |  | 0.000 | - | - | - | - | - | - | - | - | - | - | - |
-| C19/rods | 0.000 | 0.020 | 0.000 | 458,752× (0.46) | - | - | 6,242,304× (6.24) | - | - | - | - |  | wrong | - | - | - | - | - | - | - | - | - | - | - |
-| C19/rods/again | 0.000 | 0.016 | 0.000 | 0.15 | - | - | 5,844,992× (5.84) | - | - | - | - |  | wrong | - | - | - | - | - | - | - | - | - | - | - |
-| C19/rings | 0.025 | 0.000 | over 40 s | 409× (10.1) | - | - | 19× (0.47) | - | - | - | - |  | wrong | - | - | - | - | - | - | - | - | - | - | - |
-| C19/rings/again | 0.000 | 0.000 | over 40 s | 290,816× (0.29) | - | - | 266,240× (0.27) | - | - | - | - |  | wrong | - | - | - | - | - | - | - | - | - | - | - |
-| C19/cone-ring | 0.025 | 0.000 | 0.21 | 307× (7.55) | - | - | 156× (3.82) | - | - | - | - |  | wrong | - | - | - | - | - | - | - | - | - | - | - |
-| C19/cone-ring/again | 0.000 | 0.000 | 0.21 | 3,592,192× (3.59) | - | - | 3,653,632× (3.65) | - | - | - | - |  | wrong | - | - | - | - | - | - | - | - | - | - | - |
-| C19/slab-ball | 0.17 | 6.4× (1.08) | - | - | - | - | - | - | - | - | - |  | wrong | - | - | - | - | - | - | - | - | - | - | - |
-| C19/slab-ball/again | 0.000 | 1,028,096× (1.03) | - | - | - | - | - | - | - | - | - |  | wrong | - | - | - | - | - | - | - | - | - | - | - |
+| C16/rays/bracket | no function | 0.14 |  |  |  |  |  |  |  |  |  |  | 0.057 |  |  |  |  |  |  |  |  |  |  |  |
+| C17/export | 5.74 | 6.0× (34.3) |  |  |  |  |  |  |  |  |  |  | over 30 s |  |  |  |  |  |  |  |  |  |  |  |
+| C17/import | 6.42 | 4.6× (29.8) |  |  |  |  |  |  |  |  |  |  | 2.1× (13.7) |  |  |  |  |  |  |  |  |  |  |  |
+| C19/boxes | 0.000 | 0.074 | 0.000 | 0.037 | - | - | 1,536,000× (1.54) | - | - | - | - |  | 0.000 | - | - | - | - | - | - | - | - | - | - | - |
+| C19/boxes/again | 0.000 | 0.037 | 0.000 | 0.037 | - | - | 1,437,696× (1.44) | - | - | - | - |  | 0.000 | - | - | - | - | - | - | - | - | - | - | - |
+| C19/rods | 0.000 | 0.020 | 0.000 | 360,448× (0.36) | - | - | 6,033,408× (6.03) | - | - | - | - |  | wrong | - | - | - | - | - | - | - | - | - | - | - |
+| C19/rods/again | 0.000 | 0.057 | 0.000 | 0.14 | - | - | 5,505,024× (5.51) | - | - | - | - |  | wrong | - | - | - | - | - | - | - | - | - | - | - |
+| C19/rings | 0.025 | 0.000 | over 40 s | 405× (9.97) | - | - | 19× (0.48) | - | - | - | - |  | wrong | - | - | - | - | - | - | - | - | - | - | - |
+| C19/rings/again | 0.000 | 0.000 | over 40 s | 0.23 | - | - | 405,504× (0.41) | - | - | - | - |  | wrong | - | - | - | - | - | - | - | - | - | - | - |
+| C19/cone-ring | 0.025 | 0.000 | 0.21 | 307× (7.54) | - | - | 155× (3.81) | - | - | - | - |  | wrong | - | - | - | - | - | - | - | - | - | - | - |
+| C19/cone-ring/again | 0.000 | 0.000 | 0.21 | 3,690,496× (3.69) | - | - | 3,416,064× (3.42) | - | - | - | - |  | wrong | - | - | - | - | - | - | - | - | - | - | - |
+| C19/slab-ball | 0.17 | 6.7× (1.12) | - | - | - | - | - | - | - | - | - |  | wrong | - | - | - | - | - | - | - | - | - | - | - |
+| C19/slab-ball/again | 0.000 | 1,003,520× (1.00) | - | - | - | - | - | - | - | - | - |  | wrong | - | - | - | - | - | - | - | - | - | - | - |
 | C19/slab-ring | 0.17 | 5.0× (0.85) | - | - | - | - | - | - | - | - | - |  | wrong | - | - | - | - | - | - | - | - | - | - | - |
 | C19/slab-ring/again | 0.000 | 696,320× (0.70) | - | - | - | - | - | - | - | - | - |  | wrong | - | - | - | - | - | - | - | - | - | - | - |
-| C19/slab-slab | 0.35 | 4.0× (1.40) | - | - | - | - | - | - | - | - | - |  | wrong | - | - | - | - | - | - | - | - | - | - | - |
-| C19/slab-slab/again | 0.000 | 1,404,928× (1.40) | - | - | - | - | - | - | - | - | - |  | wrong | - | - | - | - | - | - | - | - | - | - | - |
-| C19/plate10-pin | 0.000 | 0.14 | 2,576,384× (2.58) | 10,547,200× (10.5) | - | - | over 20 s | - | - | - | - |  | wrong | - | - | - | - | over 45 s | - | - | - | - | - | - |
-| C19/plate10-pin/again | 0.000 | 0.086 | 2,592,768× (2.59) | 495,616× (0.50) | - | - | over 20 s | - | - | - | - |  | wrong | - | - | - | - | over 45 s | - | - | - | - | - | - |
-| C19/plate10-plate10 | 0.074 |  |  |  |  |  |  |  |  |  |  |  | 7.3× (0.54) |  |  |  |  |  |  |  |  |  |  |  |
-| C19/plate10-plate10/again | 0.000 | 0.16 | over 40 s | over 20 s | - | - | over 20 s | - | - | - | - |  | 0.17 | - | - | - | - | over 45 s | - | - | - | - | - | - |
-| C19/random | 0.53 |  |  |  |  |  |  |  |  |  |  |  | wrong |  |  |  |  |  |  |  |  |  |  |  |
-| C20/assembly1000 | 1.84 |  |  |  |  |  |  |  |  |  |  |  | - |  |  |  |  |  |  |  |  |  |  |  |
-| C21/block-hole | 0.025 | not checked | - | 0.20 | 80× (1.97) | - | 349× (8.59) | - | - | - | - |  | wrong | - | - | - | - | - | - | - | - | - | - | - |
-| C21/torus | 0.057 | not checked | - | 24× (1.35) | 366× (21.0) | - | 161× (9.21) | - | - | - | - |  | wrong | - | - | - | - | - | - | - | - | - | - | - |
-| C21/plate32 | 3.17 |  |  |  |  |  |  |  |  |  |  |  | over 30 s |  |  |  |  |  |  |  |  |  |  |  |
-| C21/plate32-across | 0.49 |  |  |  |  |  |  |  |  |  |  |  | over 30 s |  |  |  |  |  |  |  |  |  |  |  |
-| C21/menger2 | 0.34 | not checked | - | 16× (5.52) | 27× (9.01) | - | 6.8× (2.30) | - | - | - | - |  | **0.0×** (0.012) | - | - | - | - | - | - | - | - | - | - | - |
-| C21/slab | 0.14 | not checked | - | - | - | - | - | - | - | - | - |  | 0.004 | - | - | - | - | - | - | - | - | - | - | - |
-| C22/block-hole | 0.025 | 34× (0.84) | 16× (0.39) | 0.22 | 116× (2.84) | 59× (1.46) | 200× (4.92) | - | - | - | - |  | 25× (0.62) | - | - | - | - | - | - | - | - | - | - | - |
-| C22/torus | 0.19 | 4.8× (0.92) | 52× (10.0) | 10× (1.93) | 105× (20.3) | 48× (9.23) | 36× (6.97) | - | - | - | - |  | 2.7× (0.52) | - | - | - | - | - | - | - | - | - | - | - |
-| C22/plate32 | 6.97 |  |  |  |  |  |  |  |  |  |  |  | 4.5× (31.3) |  |  |  |  |  |  |  |  |  |  |  |
-| C22/plate32-across | 1.56 |  |  |  |  |  |  |  |  |  |  |  | 15× (24.0) |  |  |  |  |  |  |  |  |  |  |  |
-| C22/menger2 | 1.12 | **1.2×** (1.30) | **0.5×** (0.56) | 6.2× (6.99) |  | 32× (35.6) | 2.0× (2.24) | - | - | - | - |  | 5.1× (5.77) | - | - | - | - | - | - | - | - | - | - | - |
-| C22/slab | 0.16 | 17× (2.73) | - | - |  | - | - | - | - | - | - |  | 8.0× (1.31) | - | - | - | - | - | - | - | - | - | - | - |
-| C23/H50/build | 0.50 | 4.4× (2.17) | 24× (11.9) | 11× (5.38) |  | over 45 s | over 20 s | 7.3× (3.63) | over 20 s | 5.8× (2.85) | 23× (11.4) |  | 11× (5.69) | over 45 s | failed | failed | - | over 45 s | over 45 s | failed | over 45 s | - | - | 4.6× (2.28) |
-| C23/H50/change | 0.41 | 5.3× (2.16) | 30× (12.2) | 12× (4.80) |  | over 45 s | over 20 s | 8.0× (3.26) | over 20 s | 6.4× (2.63) | 26× (10.6) |  | 14× (5.58) | over 45 s | failed | failed | - | over 45 s | failed | failed | over 45 s | - | - | 25× (10.3) |
-| C23/H100/build | 0.81 | 4.1× (3.31) | 27× (22.0) | 11× (8.84) |  | over 45 s | over 20 s | 6.9× (5.58) | over 20 s | 7.1× (5.76) | 39× (31.7) |  | 20× (16.5) | over 45 s | failed | failed | - | over 45 s | over 45 s | failed | over 45 s | - | - | over 20 s |
-| C23/H100/change | 0.71 | 4.4× (3.14) | 33× (23.6) | 12× (8.81) |  | over 45 s | over 20 s | 7.7× (5.46) | over 20 s | over 20 s | 44× (31.3) |  | 24× (16.8) | over 45 s | failed | failed | - | over 45 s | failed | failed | over 45 s | - | - | over 20 s |
-| C23/H200/build | 1.47 |  |  |  |  | over 45 s |  |  |  |  |  |  | over 30 s |  |  |  |  |  |  |  |  |  |  |  |
-| C23/H200/change | 1.56 |  |  |  |  | over 45 s |  |  |  |  |  |  | over 30 s |  |  |  |  |  |  |  |  |  |  |  |
-| C24/place | 0.42 |  |  |  |  |  |  |  |  |  |  |  | 74× (30.9) |  |  |  |  |  |  |  |  |  |  |  |
-| C24/mass | 0.000 |  |  |  |  |  |  |  |  |  |  |  | 0.012 |  |  |  |  |  |  |  |  |  |  |  |
-| C25/field-box | 0.22 | 13× (2.91) | - | 21× (4.46) |  | - | - | - | - | - | - |  | 4.2× (0.92) | - | - | - | - | - | - | - | - | - | - | - |
-| C25/field-field | 0.25 | 49× (12.3) | - | 37× (9.29) |  | - | - | - | - | - | - |  | wrong | - | - | - | - | - | - | - | - | - | - | - |
-| C25/field+field | 0.25 | 49× (12.3) | - | 32× (7.91) |  | - | - | - | - | - | - |  | 34× (8.54) | - | - | - | - | - | - | - | - | - | - | - |
-| C26/grid3 | 1.03 | 6.9× (7.12) | **0.3×** (0.34) | 1.8× (1.86) |  | 6.9× (7.14) | 4.8× (4.95) | 2.7× (2.78) | - | 1.9× (2.00) | - |  | 3.1× (3.24) | - | - | - | - | **0.8×** (0.86) | **0.1×** (0.13) | **0.2×** (0.23) | - | - | - | - |
-| C26/grid7x4x4 | failed | 41.1 | 0.93 | 5.84 |  | 20.4 | over 20 s | 22.6 | - | 5.94 | - |  | 14.1 | - | - | - | - | over 10 s | - | - | - | - | - | - |
-| C26/grid6 | 2.72 | 32× (86.3) | **0.6×** (1.63) | 3.5× (9.40) |  | 15× (39.9) | over 20 s | 18× (48.9) | - | 4.0× (11.0) | - |  | over 30 s | - | - | - | - | over 10 s | - | - | - | - | - | - |
-| C26/grid10 | failed |  |  |  |  |  |  |  |  |  |  |  | over 30 s |  |  |  |  |  |  |  |  |  |  |  |
-| C26/wall6 | 1.30 | 7.0× (9.13) | **0.4×** (0.46) | 2.4× (3.14) |  | 6.0× (7.84) | 2.3× (3.04) | 2.1× (2.77) | - | 1.7× (2.20) | - |  | 2.5× (3.23) | - | - | - | - | **0.7×** (0.93) | - | - | - | - | - | - |
+| C19/slab-slab | 0.35 | 4.2× (1.47) | - | - | - | - | - | - | - | - | - |  | wrong | - | - | - | - | - | - | - | - | - | - | - |
+| C19/slab-slab/again | 0.000 | 1,331,200× (1.33) | - | - | - | - | - | - | - | - | - |  | wrong | - | - | - | - | - | - | - | - | - | - | - |
+| C19/plate10-pin | 0.000 | 0.14 | 2,576,384× (2.58) | 9,646,080× (9.65) | - | - | over 20 s | - | - | - | - |  | wrong | - | - | - | - | over 45 s | - | - | - | - | - | - |
+| C19/plate10-pin/again | 0.000 | 0.14 | 2,592,768× (2.59) | 712,704× (0.71) | - | - | over 20 s | - | - | - | - |  | wrong | - | - | - | - | over 45 s | - | - | - | - | - | - |
+| C19/plate10-plate10 | 0.074 | 0.008 |  |  |  |  |  |  |  |  |  |  | 7.3× (0.54) |  |  |  |  |  |  |  |  |  |  |  |
+| C19/plate10-plate10/again | 0.000 | 0.16 | over 40 s | over 20 s | - | - | over 45 s | - | - | - | - |  | 0.037 | - | - | - | - | over 45 s | - | - | - | - | - | - |
+| C19/random | 0.53 | wrong |  |  |  |  |  |  |  |  |  |  | wrong |  |  |  |  |  |  |  |  |  |  |  |
+| C20/assembly1000 | 1.84 | **0.2×** (0.35) |  |  |  |  |  |  |  |  |  |  | - |  |  |  |  |  |  |  |  |  |  |  |
+| C21/block-hole | 0.025 | 19× (0.48) | - | 0.17 | 80× (1.97) | - | 362× (8.89) | - | - | - | - |  | wrong | - | failed | - | - | - | - | - | - | - | - | - |
+| C21/torus | 0.057 | 17× (0.97) | - | 22× (1.25) | 366× (21.0) | - | 164× (9.41) | - | - | - | - |  | wrong | - | - | - | - | - | - | - | - | - | - | - |
+| C21/plate32 | 3.17 | 4.5× (14.2) |  |  |  |  |  |  |  |  |  |  | over 30 s |  |  |  |  |  |  |  |  |  |  |  |
+| C21/plate32-across | 0.49 | 31× (15.2) |  |  |  |  |  |  |  |  |  |  | wrong |  |  |  |  |  |  |  |  |  |  |  |
+| C21/menger2 | 0.34 | 2.0× (0.68) | - | 19× (6.37) | 27× (9.01) | - | 8.4× (2.87) | - | - | - | - |  | **0.0×** (0.016) | - | - | - | - | - | - | - | - | - | - | - |
+| C21/slab | 0.14 | 19× (2.59) | - | - | - | - | - | - | - | - | - |  | 4.9× (0.66) | - | - | - | - | - | - | - | - | - | - | - |
+| C22/block-hole | 0.025 | 31× (0.76) | 16× (0.39) | 0.23 | 116× (2.84) | 59× (1.46) | 203× (4.98) | - | - | - | - |  | 22× (0.54) | - | failed | - | - | - | - | - | - | - | - | - |
+| C22/torus | 0.19 | 5.1× (0.97) | 52× (10.0) | 9.3× (1.79) | 105× (20.3) | 48× (9.23) | 40× (7.64) | - | - | - | - |  | 4.6× (0.88) | - | - | - | - | - | - | - | - | - | - | - |
+| C22/plate32 | 6.97 | 5.5× (38.2) |  |  |  |  |  |  |  |  |  |  | 4.5× (31.3) |  |  |  |  |  |  |  |  |  |  |  |
+| C22/plate32-across | 1.56 | 14× (21.9) |  |  |  |  |  |  |  |  |  |  | 15× (24.0) |  |  |  |  |  |  |  |  |  |  |  |
+| C22/menger2 | 1.12 | **1.2×** (1.30) | **0.5×** (0.56) | 6.3× (7.05) | 9.5× (10.7) | 32× (35.6) | 1.6× (1.85) | - | - | - | - |  | 5.0× (5.58) | - | - | - | - | - | - | - | - | - | - | - |
+| C22/slab | 0.16 | 17× (2.79) | - | - | - | - | - | - | - | - | - |  | 4.0× (0.66) | - | - | - | - | - | - | - | - | - | - | - |
+| C23/H50/build | 0.50 | 4.4× (2.17) | 24× (11.9) | 9.9× (4.92) | 21× (10.2) | over 45 s | over 20 s | 8.1× (4.04) | over 20 s | 5.6× (2.79) | 23× (11.4) |  | 12× (5.70) | over 45 s | failed | failed | - | over 45 s | over 45 s | failed | over 45 s | - | - | 4.6× (2.28) |
+| C23/H50/change | 0.41 | 5.3× (2.16) | 30× (12.2) | 12× (4.94) | 24× (9.92) | over 45 s | over 20 s | 9.0× (3.68) | over 20 s | 6.2× (2.54) | 26× (10.6) |  | 14× (5.87) | over 45 s | failed | failed | - | over 45 s | failed | failed | over 45 s | - | - | 25× (10.3) |
+| C23/H100/build | 0.81 | 3.8× (3.12) | 27× (22.0) | 11× (9.18) | 23× (18.7) | over 45 s | over 45 s | 7.1× (5.72) | over 20 s | 7.9× (6.41) | 39× (31.7) |  | 21× (17.1) | over 45 s | failed | failed | - | over 45 s | over 45 s | failed | over 45 s | - | - | over 20 s |
+| C23/H100/change | 0.71 | 4.8× (3.40) | 33× (23.6) | 13× (8.87) | 24× (17.0) | over 45 s | over 45 s | 7.8× (5.53) | over 20 s | over 20 s | 44× (31.3) |  | 24× (16.7) | over 45 s | failed | failed | - | over 45 s | failed | failed | over 45 s | - | - | over 20 s |
+| C23/H200/build | 1.47 | 4.7× (6.90) |  |  |  | over 45 s |  |  |  |  |  |  | over 30 s |  |  |  |  |  |  |  |  |  |  |  |
+| C23/H200/change | 1.56 | over 55 s |  |  |  | over 45 s |  |  |  |  |  |  | over 30 s |  |  |  |  |  |  |  |  |  |  |  |
+| C24/place | 0.42 | **0.0×** (0.000) |  |  |  |  |  |  |  |  |  |  | 74× (30.9) |  |  |  |  |  |  |  |  |  |  |  |
+| C24/mass | 0.000 | 0.000 |  |  |  |  |  |  |  |  |  |  | 0.012 |  |  |  |  |  |  |  |  |  |  |  |
+| C25/field-box | 0.22 | 13× (2.91) | - | 21× (4.50) | 14× (3.10) | - | - | - | - | - | - |  | 4.3× (0.93) | - | - | - | - | - | - | - | - | - | - | - |
+| C25/field-field | 0.25 | 49× (12.3) | - | 37× (9.30) | 30× (7.41) | - | - | - | - | - | - |  | wrong | - | - | - | - | - | - | - | - | - | - | - |
+| C25/field+field | 0.25 | 49× (12.3) | - | 32× (7.92) | 43× (10.8) | - | - | - | - | - | - |  | 36× (8.88) | - | - | - | - | - | - | - | - | - | - | - |
+| C26/grid3 | 1.03 | 6.9× (7.12) | **0.3×** (0.34) | 1.7× (1.78) | 5.0× (5.14) | 6.9× (7.14) | 5.0× (5.14) | 4.8× (4.89) | - | 1.8× (1.84) | - |  | 3.3× (3.38) | - | - | - | - | **0.8×** (0.86) | **0.1×** (0.13) | **0.2×** (0.23) | - | - | - | - |
+| C26/grid7x4x4 | failed | 41.1 | 0.93 | 5.89 | 21.9 | 20.4 | over 45 s | 21.6 | - | 5.98 | - |  | 15.5 | - | - | - | - | over 10 s | - | - | - | - | - | - |
+| C26/grid6 | 2.72 | 32× (86.3) | **0.6×** (1.63) | 3.5× (9.46) | 15× (39.8) | 15× (39.9) | over 45 s | 19× (52.7) | - | 4.2× (11.5) | - |  | 11× (29.1) | - | - | - | - | over 10 s | - | - | - | - | - | - |
+| C26/grid10 | failed | 615 |  |  |  |  |  |  |  |  |  |  | over 30 s |  |  |  |  |  |  |  |  |  |  |  |
+| C26/wall6 | 1.30 | 7.0× (9.13) | **0.4×** (0.46) | 2.4× (3.16) | 7.9× (10.3) | 6.0× (7.84) | 2.3× (3.00) | 3.3× (4.29) | - | 1.7× (2.22) | - |  | **1.4×** (1.88) | - | - | - | - | **0.7×** (0.93) | - | - | - | - | - | - |
 | C26/wall20 | 4.78 |  |  |  |  |  |  |  |  |  |  |  | over 30 s |  |  |  |  |  |  |  |  |  |  |  |
-| C27/read/bracket-5 | 0.11 | 7.3× (0.84) | - | 15× (1.75) |  | 55× (6.30) | 2.6× (0.30) | 6.3× (0.72) | - | - | failed |  | 0.20 | over 20 s | - | - | - | - | - | - | - | - | - | - |
-| C27/cut/bracket-5 | 0.000 | 475,136× (0.48) | - | 970,752× (0.97) |  | 3,129,344× (3.13) | 6,836,224× (6.84) | 0.25 | - | - | failed |  | 0.16 | over 45 s | - | - | - | - | - | - | - | - | - | - |
-| C27/read/bracket-6 | 0.033 | 23× (0.77) | - | 50× (1.65) |  | over 45 s | 9.8× (0.32) | 18× (0.58) | - | - | failed |  | 0.23 | over 20 s | - | - | - | - | - | - | - | - | - | - |
-| C27/cut/bracket-6 | 0.000 | 475,136× (0.48) | - | 1,212,416× (1.21) |  | over 45 s | 7,118,848× (7.12) | 270,336× (0.27) | - | - | failed |  | 0.15 | over 45 s | - | - | - | - | - | - | - | - | - | - |
-| C27/read/wavy-5 | 0.57 | 3.9× (2.20) | - | 7.2× (4.04) |  | 12× (6.98) | over 20 s | 4.9× (2.76) | - | - | failed |  | 1.6× (0.89) | over 20 s | - | - | - | - | - | - | - | - | - | - |
-| C27/cut/wavy-5 | 0.16 | 18× (2.90) | - | 16× (2.54) |  | 32× (5.07) | over 20 s | 2.2× (0.35) | - | - | failed |  | 18× (2.80) | over 45 s | - | - | - | - | - | - | - | - | - | - |
-| C27/read/wavy-6 | 0.60 | 3.5× (2.10) | - | 6.7× (4.00) |  | 11× (6.34) | over 20 s | 4.4× (2.62) | - | - | failed |  | **1.1×** (0.66) | over 20 s | - | - | - | - | - | - | - | - | - | - |
-| C27/cut/wavy-6 | 0.13 | 20× (2.66) | - | 22× (2.90) |  | 26× (3.41) | over 20 s | 2.5× (0.33) | - | - | failed |  | 19× (2.45) | over 45 s | - | - | - | - | - | - | - | - | - | - |
-| C28/crossing | 0.30 | 5.5× (1.65) | - | - |  | - | - | - | - | - | - |  | wrong | - | - | - | - | - | - | - | - | - | - | - |
-| C28/roof | 0.29 | 4.7× (1.38) | - | - |  | - | - | - | - | - | - |  | wrong | - | - | - | - | - | - | - | - | - | - | - |
+| C27/read/bracket-5 | 0.11 | 7.3× (0.84) | - | 14× (1.63) | 16× (1.86) | 55× (6.30) | 2.7× (0.31) | 4.1× (0.48) | - | - | failed |  | 0.20 | over 20 s | - | - | - | - | - | - | - | - | - | - |
+| C27/cut/bracket-5 | 0.000 | 475,136× (0.48) | - | 1,167,360× (1.17) | 3,244,032× (3.24) | 3,129,344× (3.13) | 7,188,480× (7.19) | 0.18 | - | - | failed |  | 0.11 | over 45 s | - | - | - | - | - | - | - | - | - | - |
+| C27/read/bracket-6 | 0.033 | 23× (0.77) | - | 52× (1.72) | 57× (1.86) | over 45 s | 9.8× (0.32) | 15× (0.50) | - | - | failed |  | 0.000 | over 20 s | - | - | - | - | - | - | - | - | - | - |
+| C27/cut/bracket-6 | 0.000 | 475,136× (0.48) | - | 1,138,688× (1.14) | 2,367,488× (2.37) | over 45 s | 7,135,232× (7.14) | 0.19 | - | - | failed |  | 0.16 | over 45 s | - | - | - | - | - | - | - | - | - | - |
+| C27/read/wavy-5 | 0.57 | 3.9× (2.20) | - | 7.0× (3.95) | 8.1× (4.56) | 12× (6.98) | over 20 s | 4.4× (2.47) | - | - | failed |  | 1.8× (1.01) | over 20 s | - | - | - | - | - | - | - | - | - | - |
+| C27/cut/wavy-5 | 0.16 | 18× (2.90) | - | 19× (2.97) | 199× (31.7) | 32× (5.07) | over 20 s | 0.19 | - | - | failed |  | 19× (2.98) | over 45 s | - | - | - | - | - | - | - | - | - | - |
+| C27/read/wavy-6 | 0.60 | 3.5× (2.10) | - | 6.1× (3.67) | 9.8× (5.87) | 11× (6.34) | over 20 s | 4.2× (2.49) | - | - | failed |  | 1.5× (0.91) | over 20 s | - | - | - | - | - | - | - | - | - | - |
+| C27/cut/wavy-6 | 0.13 | 20× (2.66) | - | 21× (2.74) | 315× (41.3) | 26× (3.41) | over 20 s | 0.16 | - | - | failed |  | 22× (2.84) | over 45 s | - | - | - | - | - | - | - | - | - | - |
+| C28/crossing | 0.30 | 5.5× (1.65) | - | - | - | - | - | - | - | - | - |  | wrong | - | - | - | - | - | - | - | - | - | - | - |
+| C28/roof | 0.29 | 4.7× (1.38) | - | - | - | - | - | - | - | - | - |  | wrong | - | - | - | - | - | - | - | - | - | - | - |
 
 ## Memory that a result adds while the solids that it came from are still there
 
@@ -798,132 +810,132 @@ The first column is Heartwood in kB. The others are factors, with kB in brackets
 
 | Case | Heartwood | OpenCASCADE 8.0.1 | Manifold 4.0.0 | springrep 2.6.1 | next.BREP 0.40.0 | SolidCraft 0.69.1 (solidcore) | arris 0.15.0 | cad-kernel 0.42.1 | anvil-brep 0.2.0 | SMLib (smlib-rs) | remus 2026.2.2 | keel 0.1 (f8b68bb) | brepkit 4.12.12 | vcad-kernel 0.10.0 | truck (32d7780) | monstertruck 0.4.3 | CGAL 6.2.1 corefinement | CGAL 6.2.1 Nef polyhedra | geogram 1.10.2 | Cherchi et al. (7bd6c26) | libigl 2.6.3 | SISL 4.7 (3eab298) | GoTools 5.0 (084589a) | SolveSpace (1afc496) |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| C1 | 4.67 | **0.9×** (3.99) | 24× (113) | 4.6× (21.7) | 6.4× (30.1) | 30× (140) | **0.3×** (1.36) | 1.9× (8.65) | **1.0×** (4.86) | 14× (63.2) | 2.8× (12.9) |  | **1.4×** (6.57) | 21× (97.9) | over 20 s | 12× (53.9) | 18× (83.2) | 415× (1,938) | 82× (383) | 5.4× (25.3) | 8.1× (37.8) | - | - | 29× (134) |
-| C2 | 17.6 | **0.6×** (11.0) | **0.5×** (8.90) | 2.5× (43.7) | 2.4× (42.3) | 15× (267) | **0.4×** (7.03) | **1.0×** (17.0) | **0.5×** (9.34) | 5.9× (103) | 1.6× (28.2) |  | **0.7×** (13.1) | **1.0×** (18.4) | **0.7×** (12.9) | **1.5×** (25.9) | **0.2×** (4.12) | 8.3× (146) | **0.7×** (12.4) | **0.1×** (0.97) | **0.1×** (1.42) | - | - | 7.7× (136) |
-| C3 | 8.60 | **0.5×** (4.15) | **0.8×** (7.20) | 3.6× (31.2) | 4.5× (38.3) | 21× (181) | **0.6×** (5.26) | 1.8× (15.5) | **1.0×** (8.90) | 14× (118) | 3.2× (27.3) |  | 1.5× (13.0) | 1.9× (16.8) | failed | failed | **0.4×** (3.87) | 14× (121) | **1.4×** (12.2) | wrong | **0.1×** (1.27) | - | - | 15× (133) |
-| C4/N4/seq | 33.2 | **1.3×** (44.8) | 53× (1,752) | 11× (365) | 4.1× (135) | 23× (766) | over 20 s | **1.0×** (33.9) | **0.6×** (19.2) | 8.5× (283) | 15× (515) |  | 7.7× (256) | 23× (764) | over 20 s | over 45 s | 65× (2,162) | over 30 s | over 45 s | over 45 s | over 45 s | - | - | 39× (1,293) |
-| C4/N4/multi | 33.2 | **1.3×** (44.8) | 53× (1,755) | 4.5× (151) | 4.3× (144) | 23× (758) | **1.1×** (36.5) | **1.1×** (35.0) | - | 9.5× (315) | 3.6× (120) |  | **0.6×** (21.3) | - | - | - | - | 878× (29,158) | 183× (6,089) | over 20 s | - | - | - | - |
-| C4/N10/seq | 197 | **1.4×** (273) | 56× (10,948) | 13× (2,575) | 3.7× (726) | over 45 s | over 20 s | **1.0×** (192) | over 20 s | 7.7× (1,516) | 82× (16,105) |  | 44× (8,678) | over 45 s | failed | failed | over 45 s | over 45 s | over 45 s | over 45 s | over 45 s | - | - | over 45 s |
-| C4/N10/multi | 197 | **1.4×** (273) | 55× (10,948) | 4.8× (946) | 4.3× (841) | 20× (3,950) | over 20 s | over 20 s | - | 8.7× (1,725) | 3.0× (593) |  | **0.9×** (172) | - | - | - | - | over 45 s | - | - | - | - | - | - |
+| C1 | 4.67 | **0.9×** (3.99) | 24× (113) | 4.7× (22.0) | 6.4× (30.1) | 30× (140) | **0.5×** (2.45) | 1.9× (8.89) | **1.1×** (4.96) | 14× (63.3) | 2.8× (12.9) | 7.2× (33.9) | **1.4×** (6.66) | 21× (97.9) | failed | 12× (53.9) | 18× (83.2) | 415× (1,938) | 82× (383) | 5.4× (25.3) | 8.1× (37.8) | - | - | 29× (134) |
+| C2 | 17.6 | **0.6×** (11.0) | **0.5×** (8.90) | 2.5× (44.0) | 2.4× (42.3) | 15× (267) | **0.4×** (7.40) | **1.0×** (17.0) | **0.5×** (9.44) | 5.9× (103) | 1.6× (28.2) | 3.2× (56.5) | **0.7×** (13.2) | **1.0×** (18.4) | **0.7×** (13.0) | **1.5×** (25.9) | **0.2×** (4.12) | 8.3× (146) | **0.7×** (12.4) | **0.1×** (0.97) | **0.1×** (1.42) | - | - | 7.7× (136) |
+| C3 | 8.60 | **0.5×** (4.15) | **0.8×** (7.20) | 3.7× (31.7) | 4.5× (38.3) | 21× (181) | **0.6×** (5.29) | 1.9× (15.9) | **1.0×** (8.99) | 14× (118) | 3.2× (27.3) | 5.7× (49.3) | 1.6× (13.9) | 1.9× (16.8) | failed | failed | **0.4×** (3.87) | 14× (121) | **1.4×** (12.2) | wrong | **0.1×** (1.27) | - | - | 15× (133) |
+| C4/N4/seq | 33.2 | **1.3×** (44.8) | 53× (1,752) | 11× (364) | 4.1× (135) | 23× (766) | over 20 s | **1.1×** (36.2) | **0.6×** (19.2) | 8.5× (283) | 15× (515) | 4.3× (143) | 7.7× (256) | 23× (764) | failed | over 45 s | 65× (2,162) | over 30 s | over 45 s | over 45 s | over 45 s | - | - | 39× (1,293) |
+| C4/N4/multi | 33.2 | **1.3×** (44.8) | 53× (1,755) | 4.6× (151) | 4.3× (144) | 23× (758) | **1.0×** (33.1) | **1.1×** (35.4) | - | 9.5× (315) | 3.6× (120) |  | **1.0×** (32.5) | - | - | - | - | 878× (29,158) | 183× (6,089) | over 20 s | - | - | - | - |
+| C4/N10/seq | 197 | **1.4×** (273) | 56× (10,948) | 13× (2,582) | 3.7× (726) | over 45 s | over 45 s | **1.0×** (192) | over 20 s | 7.7× (1,516) | 82× (16,105) |  | 44× (8,669) | over 45 s | failed | failed | over 45 s | over 45 s | over 45 s | over 45 s | over 45 s | - | - | over 45 s |
+| C4/N10/multi | 197 | **1.4×** (273) | 55× (10,948) | 4.8× (946) | 4.3× (841) | 20× (3,950) | over 20 s | **0.9×** (186) | - | 8.7× (1,725) | 3.0× (593) |  | **0.9×** (172) | - | - | - | - | over 45 s | - | - | - | - | - | - |
 | C4/N32/seq | 1,994 |  |  |  |  |  |  |  |  |  |  |  | over 30 s |  |  |  |  |  |  |  |  |  |  |  |
 | C4/N32/multi | 1,991 | **1.4×** (2,787) |  |  |  |  |  |  |  |  |  |  | **0.9×** (1,868) |  |  |  |  |  |  |  |  |  |  |  |
 | C5 | 57.7 | 5.2× (299) |  |  |  |  |  |  |  |  |  |  | 6.8× (394) |  |  |  |  |  |  |  |  |  |  |  |
-| C6/common | 10.5 | 1.6× (16.4) | 10× (108) | **1.4×** (14.7) | 13× (135) | 22× (232) | **1.0×** (10.4) | **0.8×** (8.16) | **0.4×** (4.53) | 14× (152) | **1.3×** (13.6) |  | **0.3×** (3.29) | 11× (116) | failed | failed | 16× (171) | 312× (3,286) | 72× (758) | 4.3× (45.6) | 6.5× (68.3) | - | - | 12× (127) |
-| C6/fuse | 11.0 | 1.5× (17.1) | 29× (325) | 3.1× (34.2) | 13× (148) | 24× (262) | **1.0×** (10.6) | **0.8×** (8.81) | **0.4×** (4.82) | 20× (219) | 2.3× (25.7) |  | **0.6×** (6.57) | wrong | failed | failed | 23× (256) | 439× (4,847) | 69× (758) | 6.4× (70.4) | 9.6× (105) | - | - | 13× (141) |
-| C7 | 23.1 | **1.2×** (28.0) | 16× (370) | 15× (352) | 8.9× (205) | 12× (268) | **0.7×** (17.2) | 2.1× (48.1) | 8.7× (201) | 10× (237) | **0.9×** (21.2) |  | **0.7×** (17.0) | 39× (903) | failed | 3.0× (70.2) | 8.3× (191) | 190× (4,391) | 25× (586) | 2.6× (59.6) | 3.9× (89.3) | - | - | 6.1× (141) |
-| C8/sphere-box | 8.23 | **0.8×** (6.30) | 187× (1,541) | 2.2× (18.4) | 2.4× (20.1) | 39× (324) | **0.2×** (1.50) | **0.8×** (6.21) | **0.4×** (3.25) | 5.2× (43.0) | 3.5× (28.5) |  | **0.8×** (6.22) | wrong | failed | failed | 157× (1,290) | 5,871× (48,348) | 340× (2,802) | 42× (346) | 63× (519) | - | - | 20× (163) |
-| C8/sphere+sphere | 5.21 | 2.0× (10.2) | 548× (2,859) | 2.8× (14.3) | 1.9× (10.1) | 38× (199) | 1.6× (8.40) | **1.2×** (6.02) | **0.5×** (2.42) | over 20 s | **1.2×** (6.38) |  | **0.1×** (0.77) | 2.8× (14.5) | failed | failed | 415× (2,162) | over 30 s | 976× (5,089) | wrong | 197× (1,026) | - | - | 28× (146) |
-| C8/cone-cylinder | 12.2 | 2.6× (32.1) | 19× (235) | 19× (235) | 14× (169) | 19× (238) | over 20 s | 4.6× (56.1) | 8.4× (102) | 16× (199) | 5.6× (69.0) |  | **1.2×** (14.8) | 72× (878) | failed | 6.4× (78.8) | 10× (128) | 310× (3,795) | 44× (540) | 3.4× (41.3) | 5.1× (61.9) | - | - | 13× (155) |
-| C8/torus-box | 6.76 | **0.4×** (2.58) | 779× (5,265) | 1.7× (11.2) | 2.0× (13.4) | 24× (165) | **0.2×** (1.50) | **0.4×** (2.94) | **0.4×** (2.43) | over 20 s | 2.0× (13.4) |  | **0.2×** (1.18) | wrong | failed | failed | 312× (2,107) | 12,496× (84,437) | 756× (5,108) | 89× (602) | 134× (903) | - | - | 35× (233) |
-| C8/torus*cylinder | 35.4 | **1.0×** (36.7) | 9.4× (332) | 7.1× (250) | 6.3× (224) | 17× (612) | **0.6×** (22.3) | 1.8× (64.3) | 4.7× (167) | 6.0× (214) | 2.3× (80.3) |  | **0.3×** (10.8) | wrong | failed | failed | 5.3× (186) | 179× (6,347) | 173× (6,133) | 1.6× (56.0) | 2.4× (83.8) | - | - | 6.1× (216) |
-| C9/L1/seq | 45.9 | **1.2×** (55.8) | **0.5×** (21.1) | 4.5× (208) | 2.0× (93.1) | 15× (695) | **1.0×** (47.3) | **1.0×** (45.8) | **0.6×** (28.0) | 6.0× (275) | 2.8× (127) |  | **1.2×** (56.4) | 3.1× (143) | failed | failed | over 45 s | 7.5× (344) | **0.7×** (34.2) | failed | **0.2×** (7.84) | - | - | 8.4× (386) |
-| C9/L1/multi | 45.9 | **1.2×** (54.8) | **0.5×** (21.1) | 4.5× (208) | 2.0× (92.9) | 15× (680) | **0.9×** (39.3) | **0.8×** (34.9) | - | 5.2× (241) | 4.6× (212) |  | **1.0×** (47.4) | - | - | - | - | 7.4× (339) | **1.2×** (55.0) | **0.1×** (4.18) | - | - | - | - |
-| C9/L2/seq | 682 | **1.3×** (864) | **0.4×** (268) | 4.6× (3,116) | 2.1× (1,435) | 15× (10,117) | **1.4×** (969) | **0.8×** (522) | **0.4×** (280) | 5.2× (3,580) | 23× (15,398) |  | 7.5× (5,128) | 7.1× (4,866) | failed | failed | over 45 s | 6.8× (4,613) | **0.4×** (241) | failed | **0.3×** (184) | - | - | 6.8× (4,628) |
-| C9/L2/multi | 674 | **1.3×** (843) | **0.4×** (274) | 4.0× (2,684) | 2.1× (1,405) | 15× (10,012) | **0.9×** (624) | **0.7×** (482) | - | wrong | 4.8× (3,252) |  | **1.3×** (907) | - | - | - | - | 6.8× (4,577) | **1.3×** (863) | **0.1×** (64.5) | - | - | - | - |
+| C6/common | 10.5 | 1.6× (16.4) | 10× (108) | **1.4×** (15.1) | 13× (135) | 22× (232) | **0.9×** (9.71) | **0.7×** (7.44) | **0.4×** (4.62) | 14× (152) | **1.3×** (13.6) |  | **0.3×** (3.34) | 11× (116) | failed | failed | 16× (171) | 312× (3,286) | 72× (758) | 4.3× (45.6) | 6.5× (68.3) | - | - | 12× (127) |
+| C6/fuse | 11.0 | 1.5× (17.1) | 29× (325) | 3.1× (34.6) | 13× (148) | 24× (262) | **0.9×** (10.1) | **0.8×** (9.02) | **0.4×** (4.91) | 20× (219) | 2.3× (25.7) |  | **0.6×** (6.69) | wrong | failed | failed | 23× (256) | 439× (4,847) | 69× (758) | 6.4× (70.4) | 9.6× (105) | - | - | 13× (141) |
+| C7 | 23.1 | **1.2×** (28.0) | 16× (370) | 15× (353) | 8.9× (205) | 12× (268) | **0.7×** (16.6) | 2.1× (48.7) | 8.7× (202) | 10× (237) | **0.9×** (21.2) |  | **0.7×** (17.3) | 39× (903) | failed | 3.0× (70.2) | 8.3× (191) | 190× (4,391) | 25× (586) | 2.6× (59.6) | 3.9× (89.3) | - | - | 6.1× (141) |
+| C8/sphere-box | 8.23 | **0.8×** (6.30) | 187× (1,541) | 2.3× (18.8) | 2.4× (20.1) | 39× (324) | **0.4×** (3.66) | **0.8×** (6.28) | **0.4×** (3.34) | 5.2× (43.1) | 3.5× (28.5) |  | **0.5×** (4.41) | wrong | failed | failed | 157× (1,290) | 5,871× (48,348) | 340× (2,802) | 42× (346) | 63× (519) | - | - | 20× (163) |
+| C8/sphere+sphere | 5.21 | 2.0× (10.2) | 548× (2,859) | 2.8× (14.8) | 1.9× (10.1) | 38× (199) | 1.6× (8.16) | **1.1×** (5.85) | **0.5×** (2.51) | over 20 s | **1.2×** (6.38) |  | **0.6×** (3.30) | 2.8× (14.5) | failed | failed | 415× (2,162) | over 30 s | 976× (5,089) | wrong | 197× (1,026) | - | - | 28× (146) |
+| C8/cone-cylinder | 12.2 | 2.6× (32.1) | 19× (235) | 19× (236) | 14× (169) | 19× (238) | **1.0×** (12.3) | 4.6× (56.8) | 8.4× (102) | 16× (199) | 5.6× (69.0) |  | **1.2×** (14.6) | 72× (878) | failed | 6.4× (78.8) | 10× (128) | 310× (3,795) | 44× (540) | 3.4× (41.3) | 5.1× (61.9) | - | - | 13× (155) |
+| C8/torus-box | 6.76 | **0.4×** (2.58) | 779× (5,265) | 1.7× (11.6) | 2.0× (13.4) | 24× (165) | **0.5×** (3.54) | **0.5×** (3.06) | **0.4×** (2.52) | over 20 s | 2.0× (13.4) |  | **0.3×** (2.18) | wrong | failed | failed | 312× (2,107) | 12,496× (84,437) | 756× (5,108) | 89× (602) | 134× (903) | - | - | 35× (233) |
+| C8/torus*cylinder | 35.4 | **1.0×** (36.7) | 9.4× (332) | 7.1× (250) | 6.3× (224) | 17× (612) | **0.6×** (22.1) | 1.8× (65.0) | 4.7× (167) | 6.0× (214) | 2.3× (80.3) |  | **0.4×** (12.7) | wrong | failed | failed | 5.3× (186) | 179× (6,347) | 173× (6,133) | 1.6× (56.0) | 2.4× (83.8) | - | - | 6.1× (216) |
+| C9/L1/seq | 45.9 | **1.2×** (55.8) | **0.5×** (21.1) | 4.5× (209) | 2.0× (93.1) | 15× (695) | **1.0×** (46.9) | **1.0×** (46.5) | **0.6×** (28.0) | 6.0× (275) | 2.8× (127) |  | 1.6× (73.2) | 3.1× (143) | failed | failed | over 45 s | 7.5× (344) | **0.7×** (34.2) | failed | **0.2×** (7.84) | - | - | 8.4× (386) |
+| C9/L1/multi | 45.9 | **1.2×** (54.8) | **0.5×** (21.1) | 4.5× (209) | 2.0× (92.9) | 15× (680) | **0.9×** (39.0) | **0.8×** (35.9) | - | 5.3× (241) | 4.6× (212) |  | **1.1×** (50.8) | - | - | - | - | 7.4× (339) | **1.2×** (55.0) | **0.1×** (4.18) | - | - | - | - |
+| C9/L2/seq | 682 | **1.3×** (864) | **0.4×** (268) | 4.6× (3,116) | 2.1× (1,435) | 15× (10,117) | **1.4×** (940) | **0.8×** (522) | **0.4×** (280) | 5.2× (3,580) | 23× (15,398) |  | 8.6× (5,902) | 7.1× (4,866) | failed | failed | over 45 s | 6.8× (4,613) | **0.4×** (241) | failed | **0.3×** (184) | - | - | 6.8× (4,628) |
+| C9/L2/multi | 674 | **1.3×** (843) | **0.4×** (274) | 4.0× (2,685) | 2.1× (1,405) | 15× (10,012) | **0.9×** (632) | **0.7×** (482) | - | wrong | 4.8× (3,252) |  | **1.1×** (770) | - | - | - | - | 6.8× (4,577) | **1.3×** (863) | **0.1×** (64.5) | - | - | - | - |
 | C9/L3/seq | 11,836 |  |  |  |  |  |  |  |  |  |  |  | over 30 s |  |  |  |  |  |  |  |  |  |  |  |
 | C9/L3/multi | 11,617 |  |  |  |  |  |  |  |  |  |  |  | over 30 s |  |  |  |  |  |  |  |  |  |  |  |
-| C10/tangent-hole | 10.1 | **0.9×** (8.99) | 11× (113) | 7.5× (75.0) | 4.4× (43.8) | 19× (195) | failed | **1.3×** (12.9) | - | 8.6× (86.9) | failed |  | **0.8×** (8.14) | wrong | failed | failed | failed | 192× (1,933) | 38× (382) | 2.5× (25.2) | 3.7× (37.7) | - | - | 14× (139) |
-| C10/tangent-boss | 8.63 | **0.5×** (4.27) | 13× (112) | 3.1× (26.5) | 3.3× (28.6) | 20× (172) | **0.2×** (1.54) | **1.3×** (11.5) | **0.8×** (7.15) | 10× (87.9) | 2.8× (24.3) |  | **0.8×** (6.63) | wrong | failed | failed | 4.5× (38.5) | 132× (1,142) | 15× (129) | wrong | 2.2× (19.1) | - | - | 16× (135) |
-| C10/cyl+cyl-tangent | 4.86 | **0.8×** (3.67) | 45× (217) | 8.0× (39.1) | 4.0× (19.6) | 59× (288) | **0.0×** (0.15) | **1.4×** (6.82) | **0.8×** (3.94) | 12× (57.3) | 1.7× (8.09) |  | 2.1× (10.0) | 34× (163) | failed | failed | 17× (83.2) | 375× (1,824) | 33× (162) | 5.1× (24.8) | 7.6× (37.1) | - | - | 29× (141) |
-| C10/cyl-cyl-inner-tangent | 7.47 | **0.4×** (3.03) | 29× (216) | 5.3× (39.5) | 3.4× (25.6) | 16× (118) | failed | **0.5×** (3.78) | - | 4.7× (35.3) | failed |  | wrong | wrong | failed | failed | failed | 345× (2,578) | 79× (592) | 6.6× (49.1) | 9.8× (73.5) | - | - | failed |
-| C10/coincident-wall | 3.64 | **1.3×** (4.59) | 31× (114) | 7.8× (28.2) | 7.5× (27.4) | 50× (182) | **0.5×** (1.98) | 4.1× (15.0) | 2.0× (7.22) | 17× (61.1) | 4.3× (15.8) |  | 2.9× (10.7) | 44× (158) | failed | failed | 47× (171) | 403× (1,465) | 156× (568) | 321× (1,168) | 21× (76.2) | - | - | 57× (207) |
-| C10/same-hole-again | 0.54 | 0.18 | 210× (113) | 26× (14.0) | 44× (23.6) | 296× (160) | 0.18 | 19× (9.97) | 9.0× (4.86) | 118× (63.7) | 26× (13.8) |  | 14× (7.52) | 144× (77.5) | failed | failed | 231× (124) | 2,571× (1,386) | 709× (382) | over 20 s | 104× (56.0) | - | - | failed |
-| C11/fillet-box12 | no function | 55.2 | - | 108 | 94.5 | 544 | 40.4 | 30.5 | wrong | 489 | 40.3 |  | 72.1 | 15.2 | - | - | - | - | - | - | - | - | - | - |
-| C11/bracket-fillet1 | no function | 15.3 | - | 66.8 | 60.8 | 659 | 9.55 | 32.0 | 18.3 | 202 | 42.9 |  | 44.6 | - | - | - | - | - | - | - | - | - | - | - |
-| C11/bracket-fillet2 | no function | 35.0 | - | 121 | 59.9 | 574 | 21.3 | failed | failed | 329 | wrong |  | 69.7 | - | - | - | - | - | - | - | - | - | - | - |
-| C11/chamfer-box12 | no function | 44.1 | - | 177 | wrong | 260 | 38.7 | - | 17.4 | 351 | 46.3 |  | failed | 15.5 | - | - | - | - | - | - | - | - | - | - |
-| C12 | no function | 15.8 | - | 31.2 | 44.0 | 132 | 2.53 | 58.2 | 8.89 | 137 | 22.9 |  | 7.80 | - | - | - | - | - | - | - | - | - | - | - |
-| C13/slab-box | 14.4 | 2.1× (30.2) | - | - | - | - | over 20 s | - | - | - | - |  | 32× (467) | - | - | - | - | - | - | - | - | - | - | - |
+| C10/tangent-hole | 10.1 | **0.9×** (8.99) | 11× (113) | 7.5× (75.4) | 4.4× (43.8) | 19× (195) | failed | **1.2×** (12.4) | - | 8.6× (86.9) | failed |  | **1.0×** (10.2) | wrong | failed | failed | failed | 192× (1,933) | 38× (382) | 2.5× (25.2) | 3.7× (37.7) | - | - | 14× (139) |
+| C10/tangent-boss | 8.63 | **0.5×** (4.27) | 13× (112) | 3.1× (26.9) | 3.3× (28.6) | 20× (172) | **0.2×** (1.83) | **1.3×** (11.6) | **0.8×** (7.24) | 10× (88.0) | 2.8× (24.3) |  | **0.8×** (6.72) | wrong | failed | failed | 4.5× (38.5) | 132× (1,142) | 15× (129) | wrong | 2.2× (19.1) | - | - | 16× (135) |
+| C10/cyl+cyl-tangent | 4.86 | **0.8×** (3.67) | 45× (217) | 8.1× (39.5) | 4.0× (19.6) | 59× (288) | **0.1×** (0.25) | **1.4×** (6.92) | **0.8×** (4.03) | 12× (57.4) | 1.7× (8.09) |  | 1.6× (7.80) | 34× (163) | failed | failed | 17× (83.2) | 375× (1,824) | 33× (162) | 5.1× (24.8) | 7.6× (37.1) | - | - | 29× (141) |
+| C10/cyl-cyl-inner-tangent | 7.47 | **0.4×** (3.03) | 29× (216) | 5.3× (39.9) | 3.4× (25.6) | 16× (118) | failed | **0.6×** (4.11) | - | 4.7× (35.3) | failed |  | wrong | wrong | failed | failed | failed | 345× (2,578) | 79× (592) | 6.6× (49.1) | 9.8× (73.5) | - | - | failed |
+| C10/coincident-wall | 3.64 | **1.3×** (4.59) | 31× (114) | 7.9× (28.7) | 7.5× (27.4) | 50× (182) | **1.0×** (3.54) | 3.9× (14.1) | 2.0× (7.31) | 17× (61.2) | 4.3× (15.8) |  | 2.1× (7.54) | 44× (158) | failed | failed | 47× (171) | 403× (1,465) | 156× (568) | 321× (1,168) | 21× (76.2) | - | - | 57× (207) |
+| C10/same-hole-again | 0.54 | 0.18 | 210× (113) | 27× (14.4) | 44× (23.6) | 296× (160) | 0.29 | 16× (8.76) | 9.2× (4.96) | 118× (63.8) | 26× (13.8) |  | 12× (6.50) | 144× (77.5) | failed | failed | 231× (124) | 2,571× (1,386) | 709× (382) | over 20 s | 104× (56.0) | - | - | failed |
+| C11/fillet-box12 | no function | 55.2 | - | 109 | 94.5 | 544 | 41.0 | 30.5 | wrong | 489 | 40.3 |  | 56.1 | 15.2 | - | - | - | - | - | - | - | - | - | - |
+| C11/bracket-fillet1 | no function | 15.3 | - | 67.2 | 60.8 | 659 | 10.2 | 32.7 | 18.4 | 202 | 42.9 |  | 40.8 | - | - | - | - | - | - | - | - | - | - | - |
+| C11/bracket-fillet2 | no function | 35.0 | - | 121 | 59.9 | 574 | 27.0 | failed | failed | 329 | wrong |  | 69.1 | - | - | - | - | - | - | - | - | - | - | - |
+| C11/chamfer-box12 | no function | 44.1 | - | 178 | wrong | 260 | 38.6 | - | 17.6 | 351 | 46.3 |  | failed | 15.5 | - | - | - | - | - | - | - | - | - | - |
+| C12 | no function | 15.8 | - | 31.6 | 44.0 | 132 | 9.61 | 58.9 | 8.98 | 137 | 22.9 |  | 8.17 | - | - | - | - | - | - | - | - | - | - | - |
+| C13/slab-box | 14.4 | 2.1× (30.2) | - | - | - | - | - | - | - | - | - |  | 32× (468) | - | - | - | - | - | - | - | - | - | - | - |
 | C13/slab-slab | 32.1 | **1.5×** (47.5) | - | - | - | - | - | - | - | - | - |  | wrong | - | - | - | - | - | - | - | - | - | - | - |
 | C13/slab+slab | 49.8 | **1.0×** (48.2) | - | - | - | - | - | - | - | - | - |  | wrong | - | - | - | - | - | - | - | - | - | - | - |
 | C13/slab*slab | 29.9 | 1.6× (46.9) | - | - | - | - | - | - | - | - | - |  | wrong | - | - | - | - | - | - | - | - | - | - | - |
-| C14/gap/1e-9 | 6.75 | **0.2×** (1.29) | **1.1×** (7.20) | 4.4× (29.8) | 6.0× (40.5) | 29× (194) | **0.8×** (5.32) | 2.2× (15.1) | **1.3×** (8.89) | 13× (86.2) | 4.0× (27.2) |  | 1.9× (12.8) | 2.7× (18.3) | **1.2×** (7.98) | 2.4× (16.3) | **0.5×** (3.06) | 19× (125) | **1.4×** (9.59) | **0.1×** (0.73) | **0.2×** (1.03) | - | - | 20× (138) |
-| C14/overlap/1e-9 | 6.75 | **0.2×** (1.29) | **1.1×** (7.20) | 4.4× (29.7) | 5.8× (39.4) | 29× (194) | **0.9×** (5.87) | 2.2× (15.1) | **1.3×** (8.89) | 13× (86.2) | 4.0× (27.2) |  | 1.9× (12.5) | 2.7× (18.3) | failed | 3.1× (20.6) | **0.6×** (4.12) | 25× (166) | 2.1× (14.2) | **0.2×** (1.06) | **0.2×** (1.55) | - | - | 20× (138) |
-| C14/step/1e-9 | 6.63 | 1.8× (11.9) | **0.6×** (3.81) | 2.7× (17.6) | 4.9× (32.6) | 28× (185) | **1.0×** (6.42) | 2.5× (16.4) | **1.3×** (8.86) | 6.5× (43.5) | 4.1× (27.4) |  | **1.4×** (9.38) | 1.5× (10.2) | failed | over 45 s | **0.6×** (4.21) | 30× (200) | 2.7× (17.6) | **0.2×** (1.21) | **0.3×** (1.79) | - | - | 23× (155) |
-| C14/gap/1e-7 | 6.75 | **0.2×** (1.29) | **1.1×** (7.20) | 8.0× (54.1) | 5.8× (39.4) | 29× (194) | failed | 2.4× (15.9) | **1.3×** (8.89) | 13× (86.2) | 4.0× (27.2) |  | **1.2×** (7.93) | 2.7× (18.3) | **1.2×** (7.98) | 2.4× (16.3) | **0.5×** (3.06) | 18× (123) | **1.4×** (9.59) | **0.1×** (0.73) | **0.2×** (1.03) | - | - | 21× (141) |
-| C14/overlap/1e-7 | 6.75 | **0.2×** (1.29) | **1.1×** (7.20) | 8.0× (54.2) | 5.8× (39.4) | 29× (194) | **0.9×** (5.87) | 2.3× (15.4) | **1.3×** (8.89) | 13× (86.2) | 4.0× (27.2) |  | **1.3×** (8.81) | 2.7× (18.3) | failed | 3.1× (20.6) | **0.6×** (4.12) | 26× (176) | 2.1× (14.2) | **0.2×** (1.06) | **0.2×** (1.55) | - | - | 20× (138) |
-| C14/step/1e-7 | 6.64 | 1.8× (11.9) | **0.6×** (3.81) | 3.5× (23.5) | 5.0× (33.4) | 29× (190) | failed | 2.6× (17.2) | **1.3×** (8.86) | 8.0× (53.4) | failed |  | **1.5×** (9.86) | 1.5× (10.2) | failed | over 45 s | **0.8×** (5.33) | 32× (215) | 2.9× (19.6) | **0.2×** (1.35) | **0.3×** (2.00) | - | - | 23× (155) |
-| C14/gap/1e-5 | 6.24 | **0.0×** (0.22) | **1.0×** (6.45) | 4.1× (25.4) | 6.2× (38.6) | 33× (206) | **0.0×** (0.22) | 2.4× (15.1) | failed | 19× (121) | 4.4× (27.2) |  | 2.2× (13.5) | 1.7× (10.4) | **1.3×** (7.98) | 2.6× (16.3) | **0.5×** (3.07) | 20× (125) | 1.5× (9.59) | **0.1×** (0.73) | **0.2×** (1.03) | - | - | 19× (121) |
-| C14/overlap/1e-5 | 10.4 | **0.8×** (7.91) | **0.7×** (7.20) | 3.7× (38.9) | 5.9× (61.2) | 19× (194) | **0.6×** (6.41) | **1.4×** (15.1) | **0.9×** (8.89) | 8.3× (86.2) | 2.6× (27.2) |  | **1.3×** (13.5) | 1.8× (18.4) | **1.2×** (12.5) | 2.0× (20.7) | **0.4×** (4.12) | 17× (175) | **1.4×** (14.2) | **0.1×** (1.06) | **0.1×** (1.55) | - | - | 13× (138) |
-| C14/step/1e-5 | 9.16 | **1.5×** (13.5) | **0.6×** (5.50) | 3.4× (31.5) | 4.3× (39.8) | 21× (190) | **1.3×** (11.5) | 1.8× (16.9) | failed | 5.7× (52.1) | 18× (168) |  | 7.2× (65.6) | **1.3×** (11.6) | failed | over 45 s | **0.6×** (5.33) | 24× (216) | 2.1× (19.6) | **0.1×** (1.35) | **0.2×** (2.00) | - | - | failed |
-| C14/gap/1e-3 | 6.23 | **0.0×** (0.22) | **1.0×** (6.45) | 4.1× (25.4) | 6.2× (38.6) | 33× (208) | **0.4×** (2.30) | 2.6× (16.0) | **1.4×** (8.86) | 19× (121) | 4.4× (27.2) |  | 2.1× (13.2) | 1.7× (10.4) | **1.3×** (7.98) | 2.6× (16.3) | **0.5×** (3.06) | 20× (124) | 1.5× (9.59) | **0.1×** (0.73) | **0.2×** (1.03) | - | - | 19× (118) |
-| C14/overlap/1e-3 | 10.4 | **0.8×** (7.91) | **0.7×** (7.20) | 3.7× (39.0) | 5.9× (61.2) | 18× (192) | **0.6×** (6.41) | **1.5×** (15.1) | **0.9×** (8.89) | 8.2× (85.6) | 2.6× (27.2) |  | **1.2×** (12.2) | 1.8× (18.4) | **1.3×** (13.4) | 2.0× (20.7) | **0.4×** (4.12) | 17× (176) | **1.4×** (14.2) | **0.1×** (1.06) | **0.1×** (1.55) | - | - | 13× (138) |
-| C14/step/1e-3 | 9.15 | **1.5×** (13.5) | **0.6×** (5.50) | 3.4× (31.5) | 4.4× (40.2) | 28× (255) | **1.3×** (11.5) | 1.9× (17.0) | **1.0×** (9.30) | 6.7× (61.1) | 3.0× (27.5) |  | **1.1×** (10.1) | 1.8× (16.8) | failed | failed | **0.6×** (5.72) | 24× (223) | 2.2× (19.7) | **0.2×** (1.45) | **0.2×** (2.15) | - | - | 16× (150) |
+| C14/gap/1e-9 | 6.75 | **0.2×** (1.29) | **1.1×** (7.20) | 4.5× (30.1) | 6.0× (40.5) | 29× (194) | **0.9×** (5.96) | 2.2× (15.2) | **1.3×** (8.98) | 13× (86.3) | 4.0× (27.2) |  | 1.8× (12.3) | 2.7× (18.3) | **1.2×** (8.07) | 2.4× (16.3) | **0.5×** (3.06) | 19× (125) | **1.4×** (9.59) | **0.1×** (0.73) | **0.2×** (1.03) | - | - | 20× (138) |
+| C14/overlap/1e-9 | 6.75 | **0.2×** (1.29) | **1.1×** (7.20) | 4.5× (30.2) | 5.8× (39.4) | 29× (194) | **0.9×** (5.97) | 2.2× (15.1) | **1.3×** (8.98) | 13× (86.3) | 4.0× (27.2) |  | 1.8× (12.3) | 2.7× (18.3) | failed | 3.1× (20.6) | **0.6×** (4.12) | 25× (166) | 2.1× (14.2) | **0.2×** (1.06) | **0.2×** (1.55) | - | - | 20× (138) |
+| C14/step/1e-9 | 6.63 | 1.8× (11.9) | **0.6×** (3.81) | 2.7× (17.9) | 4.9× (32.6) | 28× (185) | 1.9× (12.5) | 2.4× (16.2) | **1.3×** (8.96) | 6.6× (43.5) | 4.1× (27.4) |  | 1.9× (12.5) | 1.5× (10.2) | failed | over 45 s | **0.6×** (4.21) | 30× (200) | 2.7× (17.6) | **0.2×** (1.21) | **0.3×** (1.79) | - | - | 23× (155) |
+| C14/gap/1e-7 | 6.75 | **0.2×** (1.29) | **1.1×** (7.20) | 8.1× (54.5) | 5.8× (39.4) | 29× (194) | failed | 2.2× (15.1) | **1.3×** (8.98) | 13× (86.3) | 4.0× (27.2) |  | 1.8× (12.3) | 2.7× (18.3) | **1.2×** (8.07) | 2.4× (16.3) | **0.5×** (3.06) | 18× (123) | **1.4×** (9.59) | **0.1×** (0.73) | **0.2×** (1.03) | - | - | 21× (141) |
+| C14/overlap/1e-7 | 6.75 | **0.2×** (1.29) | **1.1×** (7.20) | 8.1× (54.5) | 5.8× (39.4) | 29× (194) | **0.9×** (5.96) | 2.2× (15.2) | **1.3×** (8.98) | 13× (86.3) | 4.0× (27.2) |  | 1.8× (12.3) | 2.7× (18.3) | failed | 3.1× (20.6) | **0.6×** (4.12) | 26× (176) | 2.1× (14.2) | **0.2×** (1.06) | **0.2×** (1.55) | - | - | 20× (138) |
+| C14/step/1e-7 | 6.64 | 1.8× (11.9) | **0.6×** (3.81) | 3.6× (23.9) | 5.0× (33.4) | 29× (190) | failed | 2.4× (16.1) | **1.3×** (8.96) | 8.1× (53.5) | failed |  | 1.9× (12.5) | 1.5× (10.2) | failed | over 45 s | **0.8×** (5.33) | 32× (215) | 2.9× (19.6) | **0.2×** (1.35) | **0.3×** (2.00) | - | - | 23× (155) |
+| C14/gap/1e-5 | 6.24 | **0.0×** (0.22) | **1.0×** (6.45) | 4.1× (25.8) | 6.2× (38.6) | 33× (206) | **0.4×** (2.40) | 2.4× (15.0) | failed | 19× (121) | 4.4× (27.2) |  | 2.0× (12.3) | 1.7× (10.4) | **1.3×** (8.07) | 2.6× (16.3) | **0.5×** (3.07) | 20× (125) | 1.5× (9.59) | **0.1×** (0.73) | **0.2×** (1.03) | - | - | 19× (121) |
+| C14/overlap/1e-5 | 10.4 | **0.8×** (7.91) | **0.7×** (7.20) | 3.8× (39.3) | 5.9× (61.2) | 19× (194) | **0.6×** (6.50) | **1.5×** (15.2) | **0.9×** (8.98) | 8.3× (86.3) | 2.6× (27.2) |  | **1.2×** (12.3) | 1.8× (18.4) | **1.2×** (12.6) | 2.0× (20.7) | **0.4×** (4.12) | 17× (175) | **1.4×** (14.2) | **0.1×** (1.06) | **0.1×** (1.55) | - | - | 13× (138) |
+| C14/step/1e-5 | 9.16 | **1.5×** (13.5) | **0.6×** (5.50) | 3.5× (31.9) | 4.3× (39.8) | 21× (190) | **1.3×** (11.6) | 1.9× (17.1) | failed | 5.7× (52.2) | 18× (168) |  | 5.9× (54.2) | **1.3×** (11.6) | failed | over 45 s | **0.6×** (5.33) | 24× (216) | 2.1× (19.6) | **0.1×** (1.35) | **0.2×** (2.00) | - | - | failed |
+| C14/gap/1e-3 | 6.23 | **0.0×** (0.22) | **1.0×** (6.45) | 4.1× (25.8) | 6.2× (38.6) | 33× (208) | **0.4×** (2.40) | 2.4× (15.0) | **1.4×** (8.96) | 19× (121) | 4.4× (27.2) |  | 2.0× (12.3) | 1.7× (10.4) | **1.3×** (8.07) | 2.6× (16.3) | **0.5×** (3.06) | 20× (124) | 1.5× (9.59) | **0.1×** (0.73) | **0.2×** (1.03) | - | - | 19× (118) |
+| C14/overlap/1e-3 | 10.4 | **0.8×** (7.91) | **0.7×** (7.20) | 3.8× (39.3) | 5.9× (61.2) | 18× (192) | **0.6×** (6.50) | **1.5×** (15.2) | **0.9×** (8.98) | 8.2× (85.7) | 2.6× (27.2) |  | **1.2×** (12.3) | 1.8× (18.4) | **1.3×** (13.5) | 2.0× (20.7) | **0.4×** (4.12) | 17× (176) | **1.4×** (14.2) | **0.1×** (1.06) | **0.1×** (1.55) | - | - | 13× (138) |
+| C14/step/1e-3 | 9.15 | **1.5×** (13.5) | **0.6×** (5.50) | 3.5× (31.9) | 4.4× (40.2) | 28× (255) | **1.3×** (11.6) | 1.9× (17.3) | **1.0×** (9.39) | 6.7× (61.2) | 3.0× (27.5) |  | **1.4×** (12.5) | 1.8× (16.8) | failed | failed | **0.6×** (5.72) | 24× (223) | 2.2× (19.7) | **0.2×** (1.45) | **0.2×** (2.15) | - | - | 16× (150) |
 | C15/plate32 | 3,884 | **0.0×** (0.000) |  |  |  |  |  |  |  |  |  |  | **1.0×** (3,883) |  |  |  |  |  |  |  |  |  |  |  |
-| C15/ball | 202 | **0.0×** (0.008) | - | 1.6× (320) | **1.0×** (202) | 2.8× (562) | **1.0×** (208) | 1.6× (320) | **0.7×** (152) | wrong | 3.9× (783) |  | 4.1× (822) | - | failed | failed | - | - | - | - | - | - | - | - |
-| C15/ring | 292 | **0.0×** (0.008) | - | **1.1×** (315) | **1.2×** (342) | 2.2× (652) | **0.8×** (231) | **1.1×** (328) | **1.1×** (318) | wrong | 2.7× (792) |  | 3.0× (889) | - | failed | failed | - | - | - | - | - | - | - | - |
+| C15/ball | 202 | **0.0×** (0.008) | - | 1.6× (321) | **1.0×** (202) | 2.8× (562) | **1.0×** (208) | 1.6× (321) | **0.7×** (152) | wrong | 3.9× (783) |  | 4.1× (822) | - | failed | failed | - | - | - | - | - | - | - | - |
+| C15/ring | 292 | **0.0×** (0.008) | - | **1.1×** (315) | **1.2×** (342) | 2.2× (652) | **0.8×** (231) | **1.1×** (329) | **1.1×** (318) | wrong | 2.7× (792) |  | 3.0× (890) | - | failed | failed | - | - | - | - | - | - | - | - |
 | C15/slab | 221 | **0.0×** (0.008) | - | - | - | - | - | - | - | - | - |  | 4.3× (957) | - | - | - | - | - | - | - | - | - | - | - |
-| C15/rounded-block | no function | 0.008 | - | 84.0 | 90.8 | 1,132 | 81.0 | 98.3 | 592 | wrong | 212 |  | 209 | - | - | - | - | - | - | - | - | - | - | - |
-| C15/bracket | no function | 0.008 | - | 44.2 | 74.9 | 413 | 39.6 | failed | failed | wrong | 186 |  | 117 | - | - | - | - | - | - | - | - | - | - | - |
+| C15/rounded-block | no function | 0.008 | - | 84.5 | 90.8 | 1,132 | 81.1 | 99.6 | 592 | wrong | 212 |  | 209 | - | - | - | - | - | - | - | - | - | - | - |
+| C15/bracket | no function | 0.008 | - | 44.7 | 74.9 | 413 | 39.7 | failed | failed | wrong | 186 |  | 117 | - | - | - | - | - | - | - | - | - | - | - |
 | C16/mass/plate32 | 0.20 | 0.000 |  |  |  |  |  |  |  |  |  |  | 0.000 |  |  |  |  |  |  |  |  |  |  |  |
-| C16/mass/bracket | no function | 0.008 | - | 0.000 | 0.63 | 2.17 | 0.000 | failed | failed | 0.000 | wrong |  | 0.000 | - | - | - | - | - | - | - | - | - | - | - |
+| C16/mass/bracket | no function | 0.008 | - | 0.42 | 0.63 | 2.17 | 0.10 | failed | failed | 0.11 | wrong |  | 0.091 | - | - | - | - | - | - | - | - | - | - | - |
 | C16/points/plate10 | 0.23 | over 55 s |  |  |  |  |  |  |  |  |  |  | 0.000 |  |  |  |  |  |  |  |  |  |  |  |
 | C16/rays/plate10 | 0.20 | over 55 s |  |  |  |  |  |  |  |  |  |  | 0.000 |  |  |  |  |  |  |  |  |  |  |  |
 | C16/points/ring | 0.20 | 0.000 |  |  |  |  |  |  |  |  |  |  | 0.000 |  |  |  |  |  |  |  |  |  |  |  |
 | C16/rays/ring | 0.24 | 0.000 |  |  |  |  |  |  |  |  |  |  | 0.000 |  |  |  |  |  |  |  |  |  |  |  |
 | C16/points/bracket | no function | 37.0 |  |  |  |  |  |  |  |  |  |  | 0.000 |  |  |  |  |  |  |  |  |  |  |  |
-| C16/rays/bracket | no function |  |  |  |  |  |  |  |  |  |  |  | 0.000 |  |  |  |  |  |  |  |  |  |  |  |
-| C17/export | 0.30 |  |  |  |  |  |  |  |  |  |  |  | over 30 s |  |  |  |  |  |  |  |  |  |  |  |
-| C17/import | 3,675 |  |  |  |  |  |  |  |  |  |  |  | **0.4×** (1,331) |  |  |  |  |  |  |  |  |  |  |  |
-| C19/boxes | 0.20 | 0.008 | 0.008 | 0.000 | - | - | 0.000 | - | - | - | - |  | 0.000 | - | - | - | - | - | - | - | - | - | - | - |
-| C19/boxes/again | 0.20 | 0.008 | 0.008 | 0.000 | - | - | 0.000 | - | - | - | - |  | 0.000 | - | - | - | - | - | - | - | - | - | - | - |
-| C19/rods | 0.20 | 0.008 | 0.000 | 0.000 | - | - | 0.000 | - | - | - | - |  | wrong | - | - | - | - | - | - | - | - | - | - | - |
-| C19/rods/again | 0.20 | 0.008 | 0.000 | 0.000 | - | - | 0.000 | - | - | - | - |  | wrong | - | - | - | - | - | - | - | - | - | - | - |
-| C19/rings | 0.20 | 0.008 | over 40 s | 0.000 | - | - | 0.000 | - | - | - | - |  | wrong | - | - | - | - | - | - | - | - | - | - | - |
-| C19/rings/again | 0.20 | 0.000 | over 40 s | 0.000 | - | - | 0.000 | - | - | - | - |  | wrong | - | - | - | - | - | - | - | - | - | - | - |
-| C19/cone-ring | 0.20 | 0.008 | 0.000 | 0.000 | - | - | 0.000 | - | - | - | - |  | wrong | - | - | - | - | - | - | - | - | - | - | - |
-| C19/cone-ring/again | 0.20 | 0.008 | 0.000 | 0.000 | - | - | 0.000 | - | - | - | - |  | wrong | - | - | - | - | - | - | - | - | - | - | - |
+| C16/rays/bracket | no function | 0.000 |  |  |  |  |  |  |  |  |  |  | 0.000 |  |  |  |  |  |  |  |  |  |  |  |
+| C17/export | 0.30 | 0.000 |  |  |  |  |  |  |  |  |  |  | over 30 s |  |  |  |  |  |  |  |  |  |  |  |
+| C17/import | 3,675 | **0.8×** (2,868) |  |  |  |  |  |  |  |  |  |  | **0.4×** (1,331) |  |  |  |  |  |  |  |  |  |  |  |
+| C19/boxes | 0.20 | 0.008 | 0.008 | 0.42 | - | - | 0.091 | - | - | - | - |  | 0.091 | - | - | - | - | - | - | - | - | - | - | - |
+| C19/boxes/again | 0.20 | 0.008 | 0.008 | 0.42 | - | - | 0.091 | - | - | - | - |  | 0.091 | - | - | - | - | - | - | - | - | - | - | - |
+| C19/rods | 0.20 | 0.008 | 0.000 | 0.42 | - | - | 0.097 | - | - | - | - |  | wrong | - | - | - | - | - | - | - | - | - | - | - |
+| C19/rods/again | 0.20 | 0.008 | 0.000 | 0.42 | - | - | 0.089 | - | - | - | - |  | wrong | - | - | - | - | - | - | - | - | - | - | - |
+| C19/rings | 0.20 | 0.008 | over 40 s | 0.42 | - | - | 0.11 | - | - | - | - |  | wrong | - | - | - | - | - | - | - | - | - | - | - |
+| C19/rings/again | 0.20 | 0.008 | over 40 s | 0.42 | - | - | 0.13 | - | - | - | - |  | wrong | - | - | - | - | - | - | - | - | - | - | - |
+| C19/cone-ring | 0.20 | 0.008 | 0.000 | 0.38 | - | - | 0.11 | - | - | - | - |  | wrong | - | - | - | - | - | - | - | - | - | - | - |
+| C19/cone-ring/again | 0.20 | 0.008 | 0.000 | 0.35 | - | - | 0.11 | - | - | - | - |  | wrong | - | - | - | - | - | - | - | - | - | - | - |
 | C19/slab-ball | 0.21 | 0.008 | - | - | - | - | - | - | - | - | - |  | wrong | - | - | - | - | - | - | - | - | - | - | - |
-| C19/slab-ball/again | 0.20 | 0.000 | - | - | - | - | - | - | - | - | - |  | wrong | - | - | - | - | - | - | - | - | - | - | - |
+| C19/slab-ball/again | 0.20 | 0.008 | - | - | - | - | - | - | - | - | - |  | wrong | - | - | - | - | - | - | - | - | - | - | - |
 | C19/slab-ring | 0.21 | 0.008 | - | - | - | - | - | - | - | - | - |  | wrong | - | - | - | - | - | - | - | - | - | - | - |
 | C19/slab-ring/again | 0.21 | 0.008 | - | - | - | - | - | - | - | - | - |  | wrong | - | - | - | - | - | - | - | - | - | - | - |
 | C19/slab-slab | 0.21 | 0.000 | - | - | - | - | - | - | - | - | - |  | wrong | - | - | - | - | - | - | - | - | - | - | - |
 | C19/slab-slab/again | 0.20 | 0.000 | - | - | - | - | - | - | - | - | - |  | wrong | - | - | - | - | - | - | - | - | - | - | - |
-| C19/plate10-pin | 0.34 | 0.008 | 0.000 | 0.000 | - | - | over 20 s | - | - | - | - |  | wrong | - | - | - | - | over 45 s | - | - | - | - | - | - |
-| C19/plate10-pin/again | 0.34 | 0.008 | 0.000 | 0.000 | - | - | over 20 s | - | - | - | - |  | wrong | - | - | - | - | over 45 s | - | - | - | - | - | - |
-| C19/plate10-plate10 | 0.35 |  |  |  |  |  |  |  |  |  |  |  | 0.000 |  |  |  |  |  |  |  |  |  |  |  |
-| C19/plate10-plate10/again | 0.35 | 0.000 | over 40 s | over 20 s | - | - | over 20 s | - | - | - | - |  | 0.000 | - | - | - | - | over 45 s | - | - | - | - | - | - |
-| C19/random | 0.44 |  |  |  |  |  |  |  |  |  |  |  | wrong |  |  |  |  |  |  |  |  |  |  |  |
-| C20/assembly1000 | 13.7 |  |  |  |  |  |  |  |  |  |  |  | - |  |  |  |  |  |  |  |  |  |  |  |
-| C21/block-hole | 0.20 | not checked | - | 0.11 | 0.63 | - | 5.2× (1.06) | - | - | - | - |  | wrong | - | - | - | - | - | - | - | - | - | - | - |
-| C21/torus | 0.20 | not checked | - | 0.000 | 0.63 | - | 266× (54.1) | - | - | - | - |  | wrong | - | - | - | - | - | - | - | - | - | - | - |
-| C21/plate32 | 0.20 |  |  |  |  |  |  |  |  |  |  |  | over 30 s |  |  |  |  |  |  |  |  |  |  |  |
-| C21/plate32-across | 0.20 |  |  |  |  |  |  |  |  |  |  |  | over 30 s |  |  |  |  |  |  |  |  |  |  |  |
-| C21/menger2 | 0.52 | not checked | - | 32× (16.4) | 42× (21.5) | - | 98× (50.6) | - | - | - | - |  | 55× (28.3) | - | - | - | - | - | - | - | - | - | - | - |
-| C21/slab | 0.20 | not checked | - | - | - | - | - | - | - | - | - |  | 632× (128) | - | - | - | - | - | - | - | - | - | - | - |
-| C22/block-hole | 22.8 | **0.7×** (14.9) | 10.0× (227) | 2.8× (63.5) | 3.3× (74.7) | 7.1× (161) | **0.4×** (7.99) | - | - | - | - |  | **0.9×** (20.5) | - | - | - | - | - | - | - | - | - | - | - |
-| C22/torus | 36.3 | **1.0×** (37.6) | 201× (7,273) | 17× (628) | 9.8× (357) | 10.0× (362) | 3.3× (119) | - | - | - | - |  | 2.2× (79.1) | - | - | - | - | - | - | - | - | - | - | - |
-| C22/plate32 | 2,743 |  |  |  |  |  |  |  |  |  |  |  | 1.8× (4,982) |  |  |  |  |  |  |  |  |  |  |  |
-| C22/plate32-across | 544 |  |  |  |  |  |  |  |  |  |  |  | **0.7×** (405) |  |  |  |  |  |  |  |  |  |  |  |
-| C22/menger2 | 489 | **0.6×** (276) | **0.8×** (369) | 5.1× (2,513) |  | 15× (7,539) | **1.0×** (467) | - | - | - | - |  | 2.5× (1,209) | - | - | - | - | - | - | - | - | - | - | - |
-| C22/slab | 46.5 | **1.0×** (44.8) | - | - |  | - | - | - | - | - | - |  | 6.0× (280) | - | - | - | - | - | - | - | - | - | - | - |
-| C23/H50/build | 147 | **1.0×** (145) | 29× (4,179) | 7.7× (1,125) |  | over 45 s | over 20 s | **1.4×** (212) | over 20 s | 7.4× (1,086) | 55× (8,031) |  | 20× (2,910) | over 45 s | failed | failed | - | over 45 s | over 45 s | failed | over 45 s | - | - | 26× (3,822) |
-| C23/H50/change | 137 | **1.0×** (134) | 31× (4,179) | 7.9× (1,081) |  | over 45 s | over 20 s | 1.5× (212) | over 20 s | 7.9× (1,086) | 60× (8,236) |  | 21× (2,907) | over 45 s | failed | failed | - | over 45 s | failed | failed | over 45 s | - | - | 28× (3,856) |
-| C23/H100/build | 291 | **1.0×** (294) | 28× (8,256) | 8.0× (2,326) |  | over 45 s | over 20 s | **1.2×** (360) | over 20 s | 7.5× (2,189) | 86× (24,891) |  | 40× (11,574) | over 45 s | failed | failed | - | over 45 s | over 45 s | failed | over 45 s | - | - | over 20 s |
-| C23/H100/change | 281 | **1.0×** (283) | 29× (8,249) | 8.1× (2,282) |  | over 45 s | over 20 s | **1.3×** (360) | over 20 s | over 20 s | 89× (25,156) |  | 41× (11,570) | over 45 s | failed | failed | - | over 45 s | failed | failed | over 45 s | - | - | over 20 s |
-| C23/H200/build | 581 |  |  |  |  | over 45 s |  |  |  |  |  |  | over 30 s |  |  |  |  |  |  |  |  |  |  |  |
-| C23/H200/change | 572 |  |  |  |  | over 45 s |  |  |  |  |  |  | over 30 s |  |  |  |  |  |  |  |  |  |  |  |
-| C24/place | 131 |  |  |  |  |  |  |  |  |  |  |  | 146× (19,225) |  |  |  |  |  |  |  |  |  |  |  |
-| C24/mass | 0.20 |  |  |  |  |  |  |  |  |  |  |  | 0.000 |  |  |  |  |  |  |  |  |  |  |  |
-| C25/field-box | 15.4 | 2.6× (40.7) | - | 14× (218) |  | - | - | - | - | - | - |  | 26× (401) | - | - | - | - | - | - | - | - | - | - | - |
-| C25/field-field | 38.4 | **1.5×** (55.8) | - | 12× (450) |  | - | - | - | - | - | - |  | wrong | - | - | - | - | - | - | - | - | - | - | - |
-| C25/field+field | 53.9 | **1.0×** (55.0) | - | 8.5× (455) |  | - | - | - | - | - | - |  | 83× (4,481) | - | - | - | - | - | - | - | - | - | - | - |
-| C26/grid3 | 13.7 | 5.7× (77.7) | 1.8× (24.5) | 2.2× (30.5) |  | 117× (1,603) | 21× (291) | 3.6× (49.5) | - | 5.4× (74.5) | - |  | 10× (141) | - | - | - | - | 5.7× (77.5) | 3.1× (42.1) | **0.2×** (2.58) | - | - | - | - |
-| C26/grid7x4x4 | failed | 208 | 75.7 | 33.2 |  | 6,203 | over 20 s | 168 | - | 74.5 | - |  | 12.2 | - | - | - | - | over 10 s | - | - | - | - | - | - |
-| C26/grid6 | 11.1 | 28× (312) | 11× (122) | 3.5× (39.3) |  | 1,108× (12,340) | over 20 s | 22× (247) | - | 6.7× (74.5) | - |  | over 30 s | - | - | - | - | over 10 s | - | - | - | - | - | - |
-| C26/grid10 | failed |  |  |  |  |  |  |  |  |  |  |  | over 30 s |  |  |  |  |  |  |  |  |  |  |  |
-| C26/wall6 | 36.3 | 4.9× (177) | 2.0× (73.2) | 3.6× (129) |  | 53× (1,909) | 6.8× (248) | 3.1× (111) | - | 15× (561) | - |  | **0.7×** (26.4) | - | - | - | - | 7.2× (261) | - | - | - | - | - | - |
+| C19/plate10-pin | 0.34 | 0.000 | 0.000 | 0.49 | - | - | over 20 s | - | - | - | - |  | wrong | - | - | - | - | over 45 s | - | - | - | - | - | - |
+| C19/plate10-pin/again | 0.34 | 0.008 | 0.000 | 0.42 | - | - | over 20 s | - | - | - | - |  | wrong | - | - | - | - | over 45 s | - | - | - | - | - | - |
+| C19/plate10-plate10 | 0.35 | 0.000 |  |  |  |  |  |  |  |  |  |  | 0.000 |  |  |  |  |  |  |  |  |  |  |  |
+| C19/plate10-plate10/again | 0.35 | 0.000 | over 40 s | over 20 s | - | - | over 45 s | - | - | - | - |  | 0.082 | - | - | - | - | over 45 s | - | - | - | - | - | - |
+| C19/random | 0.44 | wrong |  |  |  |  |  |  |  |  |  |  | wrong |  |  |  |  |  |  |  |  |  |  |  |
+| C20/assembly1000 | 13.7 | **0.0×** (0.000) |  |  |  |  |  |  |  |  |  |  | - |  |  |  |  |  |  |  |  |  |  |  |
+| C21/block-hole | 0.20 | 13× (2.62) | - | 0.59 | 0.63 | - | 5.4× (1.10) | - | - | - | - |  | wrong | - | failed | - | - | - | - | - | - | - | - | - |
+| C21/torus | 0.20 | 427× (86.7) | - | 0.36 | 0.63 | - | 266× (53.9) | - | - | - | - |  | wrong | - | - | - | - | - | - | - | - | - | - | - |
+| C21/plate32 | 0.20 | 2,714× (551) |  |  |  |  |  |  |  |  |  |  | over 30 s |  |  |  |  |  |  |  |  |  |  |  |
+| C21/plate32-across | 0.20 | 224× (45.4) |  |  |  |  |  |  |  |  |  |  | wrong |  |  |  |  |  |  |  |  |  |  |  |
+| C21/menger2 | 0.52 | 84× (43.3) | - | 28× (14.2) | 42× (21.5) | - | 102× (52.7) | - | - | - | - |  | 52× (26.8) | - | - | - | - | - | - | - | - | - | - | - |
+| C21/slab | 0.20 | 480× (97.4) | - | - | - | - | - | - | - | - | - |  | 676× (137) | - | - | - | - | - | - | - | - | - | - | - |
+| C22/block-hole | 22.8 | **0.7×** (14.9) | 10.0× (227) | 2.8× (63.9) | 3.3× (74.7) | 7.1× (161) | **0.5×** (12.4) | - | - | - | - |  | **1.1×** (25.2) | - | failed | - | - | - | - | - | - | - | - | - |
+| C22/torus | 36.3 | **1.0×** (37.6) | 201× (7,273) | 17× (628) | 9.8× (357) | 10.0× (362) | 3.4× (124) | - | - | - | - |  | 2.2× (79.2) | - | - | - | - | - | - | - | - | - | - | - |
+| C22/plate32 | 2,743 | **1.0×** (2,633) |  |  |  |  |  |  |  |  |  |  | 1.8× (4,982) |  |  |  |  |  |  |  |  |  |  |  |
+| C22/plate32-across | 544 | **0.9×** (490) |  |  |  |  |  |  |  |  |  |  | **0.7×** (405) |  |  |  |  |  |  |  |  |  |  |  |
+| C22/menger2 | 489 | **0.6×** (276) | **0.8×** (369) | 5.1× (2,506) | 3.3× (1,615) | 15× (7,539) | **1.0×** (475) | - | - | - | - |  | **1.0×** (475) | - | - | - | - | - | - | - | - | - | - | - |
+| C22/slab | 46.5 | **1.0×** (44.8) | - | - | - | - | - | - | - | - | - |  | 5.8× (268) | - | - | - | - | - | - | - | - | - | - | - |
+| C23/H50/build | 147 | **1.0×** (145) | 29× (4,179) | 7.7× (1,124) | 4.5× (666) | over 45 s | over 20 s | **1.4×** (212) | over 20 s | 7.4× (1,086) | 55× (8,031) |  | 26× (3,747) | over 45 s | failed | failed | - | over 45 s | over 45 s | failed | over 45 s | - | - | 26× (3,822) |
+| C23/H50/change | 137 | **1.0×** (134) | 31× (4,179) | 7.9× (1,082) | 4.8× (663) | over 45 s | over 20 s | 1.5× (212) | over 20 s | 7.9× (1,086) | 60× (8,236) |  | 27× (3,743) | over 45 s | failed | failed | - | over 45 s | failed | failed | over 45 s | - | - | 28× (3,856) |
+| C23/H100/build | 291 | **1.0×** (294) | 28× (8,256) | 8.0× (2,326) | 3.5× (1,021) | over 45 s | over 45 s | **1.2×** (360) | over 20 s | 7.5× (2,189) | 86× (24,891) |  | 48× (13,875) | over 45 s | failed | failed | - | over 45 s | over 45 s | failed | over 45 s | - | - | over 20 s |
+| C23/H100/change | 281 | **1.0×** (283) | 29× (8,249) | 8.1× (2,283) | 3.6× (1,017) | over 45 s | over 45 s | **1.3×** (360) | over 20 s | over 20 s | 89× (25,156) |  | 53× (14,921) | over 45 s | failed | failed | - | over 45 s | failed | failed | over 45 s | - | - | over 20 s |
+| C23/H200/build | 581 | **1.1×** (661) |  |  |  | over 45 s |  |  |  |  |  |  | over 30 s |  |  |  |  |  |  |  |  |  |  |  |
+| C23/H200/change | 572 | over 55 s |  |  |  | over 45 s |  |  |  |  |  |  | over 30 s |  |  |  |  |  |  |  |  |  |  |  |
+| C24/place | 131 | **0.8×** (108) |  |  |  |  |  |  |  |  |  |  | 146× (19,225) |  |  |  |  |  |  |  |  |  |  |  |
+| C24/mass | 0.20 | 0.008 |  |  |  |  |  |  |  |  |  |  | 0.000 |  |  |  |  |  |  |  |  |  |  |  |
+| C25/field-box | 15.4 | 2.6× (40.7) | - | 14× (219) | 3.1× (47.7) | - | - | - | - | - | - |  | 26× (401) | - | - | - | - | - | - | - | - | - | - | - |
+| C25/field-field | 38.4 | **1.5×** (55.8) | - | 12× (451) | 3.8× (145) | - | - | - | - | - | - |  | wrong | - | - | - | - | - | - | - | - | - | - | - |
+| C25/field+field | 53.9 | **1.0×** (55.0) | - | 8.5× (456) | 2.7× (147) | - | - | - | - | - | - |  | 62× (3,313) | - | - | - | - | - | - | - | - | - | - | - |
+| C26/grid3 | 13.7 | 5.7× (77.7) | 1.8× (24.5) | 2.2× (30.2) | 3.1× (43.0) | 117× (1,603) | 21× (293) | 3.8× (51.9) | - | 5.5× (74.6) | - |  | 3.5× (47.3) | - | - | - | - | 5.7× (77.5) | 3.1× (42.1) | **0.2×** (2.58) | - | - | - | - |
+| C26/grid7x4x4 | failed | 208 | 75.7 | 31.7 | 79.5 | 6,203 | over 45 s | 169 | - | 74.6 | - |  | 195 | - | - | - | - | over 10 s | - | - | - | - | - | - |
+| C26/grid6 | 11.1 | 28× (312) | 11× (122) | 3.5× (39.1) | 9.5× (105) | 1,108× (12,340) | over 45 s | 22× (248) | - | 6.7× (74.6) | - |  | 7.5× (83.4) | - | - | - | - | over 10 s | - | - | - | - | - | - |
+| C26/grid10 | failed | 942 |  |  |  |  |  |  |  |  |  |  | over 30 s |  |  |  |  |  |  |  |  |  |  |  |
+| C26/wall6 | 36.3 | 4.9× (177) | 2.0× (73.2) | 3.6× (129) | 3.9× (140) | 53× (1,909) | 6.9× (252) | 3.1× (113) | - | 15× (561) | - |  | 3.5× (126) | - | - | - | - | 7.2× (261) | - | - | - | - | - | - |
 | C26/wall20 | 108 |  |  |  |  |  |  |  |  |  |  |  | over 30 s |  |  |  |  |  |  |  |  |  |  |  |
-| C27/read/bracket-5 | 20.4 | **1.1×** (23.1) | - | 3.3× (67.5) |  | 8.1× (165) | **1.0×** (20.7) | **0.5×** (10.2) | - | - | failed |  | **0.6×** (12.1) | over 20 s | - | - | - | - | - | - | - | - | - | - |
-| C27/cut/bracket-5 | 4.82 | **0.9×** (4.38) | - | 21× (101) |  | 45× (216) | **0.4×** (1.75) | 3.3× (16.1) | - | - | failed |  | 2.7× (13.0) | over 45 s | - | - | - | - | - | - | - | - | - | - |
-| C27/read/bracket-6 | 23.2 | **1.0×** (23.1) | - | 2.9× (67.5) |  | over 45 s | **0.9×** (21.6) | **0.4×** (10.2) | - | - | failed |  | **0.5×** (12.5) | over 20 s | - | - | - | - | - | - | - | - | - | - |
-| C27/cut/bracket-6 | 4.82 | **0.9×** (4.38) | - | 21× (101) |  | over 45 s | **0.4×** (1.75) | 3.3× (16.1) | - | - | failed |  | 2.2× (10.5) | over 45 s | - | - | - | - | - | - | - | - | - | - |
-| C27/read/wavy-5 | 105 | **0.7×** (78.5) | - | **1.3×** (139) |  | 3.3× (350) | over 20 s | **0.8×** (80.4) | - | - | failed |  | **0.5×** (57.1) | over 20 s | - | - | - | - | - | - | - | - | - | - |
-| C27/cut/wavy-5 | 12.2 | **1.1×** (13.6) | - | 15× (188) |  | 71× (862) | over 20 s | 3.2× (39.0) | - | - | failed |  | 108× (1,314) | over 45 s | - | - | - | - | - | - | - | - | - | - |
-| C27/read/wavy-6 | 105 | **0.7×** (78.5) | - | **1.3×** (139) |  | 3.4× (354) | over 20 s | **0.8×** (80.4) | - | - | failed |  | **0.6×** (59.0) | over 20 s | - | - | - | - | - | - | - | - | - | - |
-| C27/cut/wavy-6 | 12.2 | **1.1×** (13.6) | - | 15× (187) |  | 70× (853) | over 20 s | 3.2× (39.0) | - | - | failed |  | 108× (1,314) | over 45 s | - | - | - | - | - | - | - | - | - | - |
-| C28/crossing | 1.87 | 3.9× (7.33) | - | - |  | - | - | - | - | - | - |  | wrong | - | - | - | - | - | - | - | - | - | - | - |
-| C28/roof | 1.81 | 6.1× (11.0) | - | - |  | - | - | - | - | - | - |  | wrong | - | - | - | - | - | - | - | - | - | - | - |
+| C27/read/bracket-5 | 20.4 | **1.1×** (23.1) | - | 3.3× (68.2) | 10× (211) | 8.1× (165) | **1.1×** (21.6) | **0.5×** (10.9) | - | - | failed |  | **0.6×** (13.1) | over 20 s | - | - | - | - | - | - | - | - | - | - |
+| C27/cut/bracket-5 | 4.82 | **0.9×** (4.38) | - | 21× (101) | 47× (228) | 45× (216) | **0.4×** (1.91) | 3.5× (16.7) | - | - | failed |  | 2.6× (12.5) | over 45 s | - | - | - | - | - | - | - | - | - | - |
+| C27/read/bracket-6 | 23.2 | **1.0×** (23.1) | - | 2.9× (67.9) | 8.2× (190) | over 45 s | **0.9×** (21.4) | **0.5×** (10.9) | - | - | failed |  | **0.6×** (13.1) | over 20 s | - | - | - | - | - | - | - | - | - | - |
+| C27/cut/bracket-6 | 4.82 | **0.9×** (4.38) | - | 21× (101) | 43× (207) | over 45 s | **0.4×** (1.87) | 3.5× (16.7) | - | - | failed |  | 2.6× (12.5) | over 45 s | - | - | - | - | - | - | - | - | - | - |
+| C27/read/wavy-5 | 105 | **0.7×** (78.5) | - | **1.3×** (140) | 7.2× (754) | 3.3× (350) | over 20 s | **0.8×** (82.6) | - | - | failed |  | **0.6×** (60.1) | over 20 s | - | - | - | - | - | - | - | - | - | - |
+| C27/cut/wavy-5 | 12.2 | **1.1×** (13.6) | - | 16× (189) | 50× (605) | 71× (862) | over 20 s | 3.4× (41.3) | - | - | failed |  | 109× (1,323) | over 45 s | - | - | - | - | - | - | - | - | - | - |
+| C27/read/wavy-6 | 105 | **0.7×** (78.5) | - | **1.3×** (139) | 9.6× (1,011) | 3.4× (354) | over 20 s | **0.8×** (81.8) | - | - | failed |  | **0.6×** (60.1) | over 20 s | - | - | - | - | - | - | - | - | - | - |
+| C27/cut/wavy-6 | 12.2 | **1.1×** (13.6) | - | 15× (187) | 71× (861) | 70× (853) | over 20 s | 3.3× (39.9) | - | - | failed |  | 109× (1,322) | over 45 s | - | - | - | - | - | - | - | - | - | - |
+| C28/crossing | 1.87 | 3.9× (7.33) | - | - | - | - | - | - | - | - | - |  | wrong | - | - | - | - | - | - | - | - | - | - | - |
+| C28/roof | 1.81 | 6.1× (11.0) | - | - | - | - | - | - | - | - | - |  | wrong | - | - | - | - | - | - | - | - | - | - | - |
 
 ## Memory of a result once the solids that it came from are gone
 
@@ -931,65 +943,65 @@ The first column is Heartwood in kB. The others are factors, with kB in brackets
 
 | Case | Heartwood | OpenCASCADE 8.0.1 | Manifold 4.0.0 | springrep 2.6.1 | next.BREP 0.40.0 | SolidCraft 0.69.1 (solidcore) | arris 0.15.0 | cad-kernel 0.42.1 | anvil-brep 0.2.0 | SMLib (smlib-rs) | remus 2026.2.2 | keel 0.1 (f8b68bb) | brepkit 4.12.12 | vcad-kernel 0.10.0 | truck (32d7780) | monstertruck 0.4.3 | CGAL 6.2.1 corefinement | CGAL 6.2.1 Nef polyhedra | geogram 1.10.2 | Cherchi et al. (7bd6c26) | libigl 2.6.3 | SISL 4.7 (3eab298) | GoTools 5.0 (084589a) | SolveSpace (1afc496) |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| C1 | 11.5 | **1.3×** (14.9) | 9.8× (113) |  | 2.6× (30.1) | 12× (138) |  |  |  |  | 2.9× (33.8) |  |  | 8.5× (97.8) | over 20 s | 4.7× (53.9) | 7.2× (83.2) | 187× (2,159) | 33× (383) | 2.2× (25.3) | 3.3× (37.8) | - | - | 12× (134) |
-| C2 | 24.0 | **1.2×** (28.6) | **0.4×** (8.84) |  | 1.8× (42.3) | 11× (266) |  |  |  |  | 3.0× (71.5) |  |  | **0.8×** (18.4) |  | **1.1×** (25.9) | **0.2×** (4.12) | 7.3× (174) | **0.5×** (12.4) | **0.0×** (0.97) | **0.1×** (1.32) | - | - | 5.7× (136) |
-| C3 | 15.4 | 1.6× (25.1) | **0.5×** (7.14) |  | 2.5× (38.3) | 12× (180) |  |  |  |  | 2.4× (36.4) |  |  | **1.1×** (16.8) | failed | failed | **0.3×** (3.87) | 9.5× (147) | **0.8×** (12.2) | wrong | **0.1×** (1.19) | - | - | 8.6× (133) |
-| C4/N4/seq | 40.0 | **1.5×** (59.9) | 44× (1,752) |  | 3.4× (136) |  |  |  |  |  | 14× (543) |  |  | 19× (764) | over 20 s | over 45 s |  |  | over 45 s | over 45 s | over 45 s | - | - | 32× (1,293) |
-| C4/N4/multi | 40.1 | **1.5×** (59.9) | 44× (1,755) |  | 3.6× (144) | 19× (761) |  |  | - |  | 4.0× (159) |  |  | - | - | - | - |  |  |  | - | - | - | - |
-| C4/N10/seq | 203 |  | 54× (10,948) |  | 3.6× (726) | over 45 s | over 20 s |  | over 20 s |  | 102× (20,684) |  |  | over 45 s | failed | failed | over 45 s | over 45 s | over 45 s | over 45 s | over 45 s | - | - | over 45 s |
-| C4/N10/multi | 204 | 1.5× (312) | 54× (10,948) |  | 4.0× (817) |  | over 20 s | over 20 s | - |  | 4.9× (991) |  |  | - | - | - | - | over 45 s | - | - | - | - | - | - |
+| C1 | 11.5 | **1.3×** (14.9) | 9.8× (113) | 2.7× (31.0) | 2.6× (30.1) | 12× (138) | 2.2× (25.4) | **0.8×** (8.87) | **0.4×** (4.96) | 5.5× (63.3) | 2.9× (33.8) | 2.9× (33.9) | 1.6× (18.5) | 8.5× (97.8) | failed | 4.7× (53.9) | 7.2× (83.2) | 187× (2,159) | 33× (383) | 2.2× (25.3) | 3.3× (37.8) | - | - | 12× (134) |
+| C2 | 24.0 | **1.2×** (28.6) | **0.4×** (8.84) | 2.4× (57.5) | 1.8× (42.3) | 11× (266) | 1.7× (40.8) | **0.7×** (17.2) | **0.4×** (9.44) | 4.3× (103) | 3.0× (71.5) | 2.4× (56.5) | **1.2×** (28.3) | **0.8×** (18.4) | **0.5×** (13.0) | **1.1×** (25.9) | **0.2×** (4.12) | 7.3× (174) | **0.5×** (12.4) | **0.0×** (0.97) | **0.1×** (1.32) | - | - | 5.7× (136) |
+| C3 | 15.4 | 1.6× (25.1) | **0.5×** (7.14) | 2.9× (45.0) | 2.5× (38.3) | 12× (180) | 2.5× (38.6) | **1.0×** (15.5) | **0.6×** (8.99) | 7.7× (118) | 2.4× (36.4) | 3.2× (49.3) | **1.0×** (15.1) | **1.1×** (16.8) | failed | failed | **0.3×** (3.87) | 9.5× (147) | **0.8×** (12.2) | wrong | **0.1×** (1.19) | - | - | 8.6× (133) |
+| C4/N4/seq | 40.0 | **1.5×** (59.9) | 44× (1,752) | 9.3× (374) | 3.4× (136) |  | over 20 s | **0.9×** (34.1) | **0.5×** (19.2) | 7.1× (283) | 14× (543) |  | 7.3× (293) | 19× (764) | failed | over 45 s |  |  | over 45 s | over 45 s | over 45 s | - | - | 32× (1,293) |
+| C4/N4/multi | 40.1 | **1.5×** (59.9) | 44× (1,755) | 4.0× (160) | 3.6× (144) | 19× (761) | 3.4× (137) | **0.9×** (35.4) | - | 7.9× (315) | 4.0× (159) |  | 1.6× (62.5) | - | - | - | - |  |  |  | - | - | - | - |
+| C4/N10/seq | 203 |  | 54× (10,948) |  | 3.6× (726) | over 45 s | over 45 s | **0.9×** (192) |  |  | 102× (20,684) |  |  | over 45 s | failed | failed | over 45 s | over 45 s | over 45 s | over 45 s | over 45 s | - | - | over 45 s |
+| C4/N10/multi | 204 | 1.5× (312) | 54× (10,948) | 4.7× (955) | 4.0× (817) |  |  |  | - |  | 4.9× (991) |  | 1.9× (394) | - | - | - | - | over 45 s | - | - | - | - | - | - |
 | C4/N32/seq | 2,001 |  |  |  |  |  |  |  |  |  |  |  | over 30 s |  |  |  |  |  |  |  |  |  |  |  |
 | C4/N32/multi | 1,997 |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |
 | C5 | 1,999 |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |
-| C6/common | 10.5 | 1.6× (17.0) | 10× (108) |  | 13× (134) | 22× (231) |  |  |  |  | **1.4×** (14.6) |  |  | 11× (116) | failed | failed | 16× (171) | 342× (3,591) | 72× (758) |  | 6.5× (68.3) | - | - | 12× (127) |
-| C6/fuse | 15.7 | **1.4×** (22.5) | 21× (325) |  | 9.4× (148) | 17× (260) |  |  |  |  | 2.0× (32.0) |  |  | wrong | failed | failed | 16× (256) | 394× (6,179) | 48× (758) |  |  | - | - | 9.0× (141) |
-| C7 | 27.8 | **1.2×** (33.4) | 13× (370) |  | 7.4× (205) | 9.8× (272) |  |  |  |  | **0.9×** (23.7) |  |  | 33× (903) |  | 2.5× (70.2) | 6.9× (191) | 202× (5,622) | 21× (586) | 2.1× (59.6) | 3.2× (88.0) | - | - | 5.1× (141) |
-| C8/sphere-box | 8.31 | **1.0×** (8.31) | 186× (1,541) |  | 2.4× (20.1) | 42× (350) |  |  |  |  | 8.4× (70.0) |  |  | wrong | failed | failed | 155× (1,290) |  | 337× (2,802) | 42× (346) |  | - | - | 20× (163) |
-| C8/sphere+sphere | 5.32 | 2.5× (13.5) | 538× (2,859) |  | 1.9× (10.1) | 34× (178) |  |  |  |  | 9.7× (51.7) |  |  | 2.7× (14.5) | failed | failed | 407× (2,162) |  |  | wrong |  | - | - | 28× (146) |
-| C8/cone-cylinder | 14.4 | 2.4× (35.1) | 16× (235) |  | 12× (169) | 16× (235) | over 20 s |  |  |  | 5.8× (83.6) |  |  | 61× (878) |  | 5.5× (78.8) | 8.8× (128) | 331× (4,778) | 37× (540) | 2.9× (41.3) | 4.1× (59.7) | - | - | 11× (155) |
-| C8/torus-box | 6.86 | **0.6×** (4.08) | 767× (5,265) |  | 2.0× (13.4) | 16× (113) |  |  |  |  | 3.9× (26.6) |  |  | wrong | failed | failed | 307× (2,107) |  |  | 88× (602) |  | - | - | 34× (233) |
-| C8/torus*cylinder | 35.4 | **1.1×** (37.3) | 9.4× (332) |  | 6.3× (224) | 20× (705) |  |  |  |  | 2.3× (80.9) |  |  | wrong | failed | failed | 5.3× (186) |  |  | 1.6× (56.0) |  | - | - | 6.1× (216) |
-| C9/L1/seq | 51.9 | **1.3×** (68.2) | **0.4×** (21.1) |  | 1.8× (93.0) | 13× (694) |  |  |  |  | 5.5× (286) |  |  | 2.8× (143) | failed | failed | over 45 s | 7.3× (377) | **0.7×** (34.2) | failed | **0.2×** (7.84) | - | - | 7.4× (386) |
-| C9/L1/multi | 51.9 | **1.3×** (67.2) | **0.4×** (21.1) |  | 1.8× (93.1) | 13× (679) |  |  | - |  | 4.3× (224) |  |  | - | - | - | - | 7.3× (379) | **1.1×** (55.0) | **0.1×** (4.18) | - | - | - | - |
-| C9/L2/seq | 688 | **1.3×** (902) | **0.4×** (268) |  | 2.1× (1,418) |  |  |  |  |  | 24× (16,477) |  |  | 7.1× (4,866) | failed | failed | over 45 s | 7.0× (4,788) |  | failed |  | - | - | 6.7× (4,628) |
-| C9/L2/multi | 680 | **1.3×** (882) | **0.4×** (274) |  | 2.1× (1,418) |  |  |  | - |  | 4.8× (3,250) |  |  | - | - | - | - | 7.1× (4,805) | **1.3×** (863) | **0.1×** (64.5) | - | - | - | - |
+| C6/common | 10.5 | 1.6× (17.0) | 10× (108) | **1.4×** (15.1) | 13× (134) | 22× (231) | 1.8× (19.1) | **0.7×** (7.08) | **0.4×** (4.62) | 14× (152) | **1.4×** (14.6) |  | **0.9×** (9.39) | 11× (116) | failed | failed | 16× (171) | 342× (3,591) | 72× (758) |  | 6.5× (68.3) | - | - | 12× (127) |
+| C6/fuse | 15.7 | **1.4×** (22.5) | 21× (325) | 2.8× (44.2) | 9.4× (148) | 17× (260) | **1.1×** (17.5) | **0.6×** (8.68) | **0.3×** (4.91) | 14× (219) | 2.0× (32.0) |  | **0.7×** (11.4) | wrong | failed | failed | 16× (256) | 394× (6,179) | 48× (758) |  |  | - | - | 9.0× (141) |
+| C7 | 27.8 | **1.2×** (33.4) | 13× (370) | 13× (373) | 7.4× (205) | 9.8× (272) | **0.8×** (23.6) | 1.7× (48.4) | 7.3× (202) | 8.5× (237) | **0.9×** (23.7) |  | **0.7×** (18.9) | 33× (903) | failed | 2.5× (70.2) | 6.9× (191) | 202× (5,622) | 21× (586) | 2.1× (59.6) | 3.2× (88.0) | - | - | 5.1× (141) |
+| C8/sphere-box | 8.31 | **1.0×** (8.31) | 186× (1,541) | 2.3× (18.8) | 2.4× (20.1) | 42× (350) | 2.9× (24.2) | **0.8×** (6.29) | **0.4×** (3.34) | 5.2× (43.1) | 8.4× (70.0) |  | **1.1×** (9.33) | wrong | failed | failed | 155× (1,290) |  | 337× (2,802) | 42× (346) |  | - | - | 20× (163) |
+| C8/sphere+sphere | 5.32 | 2.5× (13.5) | 538× (2,859) | 2.8× (14.8) | 1.9× (10.1) | 34× (178) | 1.8× (9.47) | **1.1×** (5.88) | **0.5×** (2.51) | over 20 s | 9.7× (51.7) |  | **1.1×** (5.78) | 2.7× (14.5) | failed | failed | 407× (2,162) |  |  | wrong |  | - | - | 28× (146) |
+| C8/cone-cylinder | 14.4 | 2.4× (35.1) | 16× (235) | 26× (379) | 12× (169) | 16× (235) | **1.4×** (19.5) | 3.9× (56.5) | 7.1× (102) | 14× (199) | 5.8× (83.6) |  | **1.4×** (20.5) | 61× (878) | failed | 5.5× (78.8) | 8.8× (128) | 331× (4,778) | 37× (540) | 2.9× (41.3) | 4.1× (59.7) | - | - | 11× (155) |
+| C8/torus-box | 6.86 | **0.6×** (4.08) | 767× (5,265) | 1.7× (11.6) | 2.0× (13.4) | 16× (113) | 3.5× (24.1) | **0.5×** (3.30) | **0.4×** (2.52) | over 20 s | 3.9× (26.6) |  | 1.5× (10.6) | wrong | failed | failed | 307× (2,107) |  |  | 88× (602) |  | - | - | 34× (233) |
+| C8/torus*cylinder | 35.4 | **1.1×** (37.3) | 9.4× (332) | 11× (389) | 6.3× (224) | 20× (705) | **0.8×** (29.7) | 1.8× (64.6) | 4.7× (167) | 6.0× (214) | 2.3× (80.9) |  | **0.4×** (15.1) | wrong | failed | failed | 5.3× (186) |  |  | 1.6× (56.0) |  | - | - | 6.1× (216) |
+| C9/L1/seq | 51.9 | **1.3×** (68.2) | **0.4×** (21.1) | 4.0× (208) | 1.8× (93.0) | 13× (694) | 2.2× (114) | **0.9×** (46.1) | **0.5×** (28.0) | 5.3× (275) | 5.5× (286) |  | **1.3×** (67.7) | 2.8× (143) | failed | failed | over 45 s | 7.3× (377) | **0.7×** (34.2) | failed | **0.2×** (7.84) | - | - | 7.4× (386) |
+| C9/L1/multi | 51.9 | **1.3×** (67.2) | **0.4×** (21.1) | 4.0× (208) | 1.8× (93.1) | 13× (679) | 2.1× (108) | **0.7×** (35.3) | - | 4.6× (241) | 4.3× (224) |  | **1.1×** (58.8) | - | - | - | - | 7.3× (379) | **1.1×** (55.0) | **0.1×** (4.18) | - | - | - | - |
+| C9/L2/seq | 688 | **1.3×** (902) | **0.4×** (268) | 4.5× (3,113) | 2.1× (1,418) |  | 2.1× (1,421) | **0.8×** (522) | **0.4×** (280) | 5.2× (3,580) | 24× (16,477) |  | 8.4× (5,808) | 7.1× (4,866) | failed | failed | over 45 s | 7.0× (4,788) |  | failed |  | - | - | 6.7× (4,628) |
+| C9/L2/multi | 680 | **1.3×** (882) | **0.4×** (274) | 3.9× (2,684) | 2.1× (1,418) |  | 1.6× (1,075) | **0.7×** (482) | - | wrong | 4.8× (3,250) |  | **1.5×** (1,017) | - | - | - | - | 7.1× (4,805) | **1.3×** (863) | **0.1×** (64.5) | - | - | - | - |
 | C9/L3/seq | 11,842 |  |  |  |  |  |  |  |  |  |  |  | over 30 s |  |  |  |  |  |  |  |  |  |  |  |
 | C9/L3/multi | 11,623 |  |  |  |  |  |  |  |  |  |  |  | over 30 s |  |  |  |  |  |  |  |  |  |  |  |
-| C10/tangent-hole | 13.3 | **1.4×** (18.6) | 8.5× (113) |  | 3.3× (43.8) | 15× (194) | failed |  | - |  | failed |  |  | wrong | failed | failed | failed | 161× (2,148) | 29× (382) | 1.9× (25.2) | 2.8× (37.7) | - | - | 10× (139) |
-| C10/tangent-boss | 13.7 | **1.2×** (16.8) | 8.2× (112) |  | 2.1× (28.6) | 12× (170) |  |  |  |  | 2.3× (31.4) |  |  | wrong | failed | failed | 2.8× (38.5) | 116× (1,592) | 9.4× (129) | wrong | **1.4×** (19.1) | - | - | 9.8× (135) |
-| C10/cyl+cyl-tangent | 9.78 | **0.9×** (9.22) | 22× (217) |  | 2.0× (19.6) | 29× (287) |  |  |  |  | **1.1×** (10.8) |  |  | 17× (163) | failed | failed | 8.5× (83.2) | 305× (2,985) |  | 2.5× (24.8) | 3.8× (37.1) | - | - | 14× (141) |
-| C10/cyl-cyl-inner-tangent | 9.65 | **0.7×** (6.42) | 22× (216) |  | 2.8× (27.5) | 12× (118) | failed |  | - |  | failed |  |  | wrong | failed | failed | failed | 348× (3,359) | 61× (592) |  | 7.6× (73.6) | - | - | failed |
-| C10/coincident-wall | 12.0 | 1.6× (19.3) | 9.4× (113) |  | 2.3× (27.3) | 15× (181) |  |  |  |  | 4.1× (49.7) |  |  | 13× (158) | failed | failed | 14× (171) | 182× (2,191) | 47× (568) |  | 6.3× (76.2) | - | - | 17× (207) |
-| C10/same-hole-again | 13.6 | **1.1×** (15.6) | 8.3× (113) |  | 1.7× (23.6) | 12× (159) |  |  |  |  | 3.5× (47.0) |  |  | 5.7× (77.4) | failed | failed | 9.1× (124) | 129× (1,761) | 28× (382) |  |  | - | - | failed |
-| C11/fillet-box12 | no function | 55.9 | - |  | 94.5 | 543 |  |  |  |  | 60.3 |  |  | 15.2 | - | - | - | - | - | - | - | - | - | - |
-| C11/bracket-fillet1 | no function | 21.5 | - |  | 60.8 | 647 |  |  |  |  | 64.7 |  |  | - | - | - | - | - | - | - | - | - | - | - |
-| C11/bracket-fillet2 | no function | 42.9 | - |  | 59.8 | 572 |  | failed | failed |  | wrong |  |  | - | - | - | - | - | - | - | - | - | - | - |
-| C11/chamfer-box12 | no function | 44.8 | - |  | wrong | 259 |  | - |  |  | 51.0 |  | failed | 15.6 | - | - | - | - | - | - | - | - | - | - |
-| C12 | no function | 26.8 | - |  | 44.0 | 133 |  |  |  |  | 30.3 |  |  | - | - | - | - | - | - | - | - | - | - | - |
-| C13/slab-box | 95.7 | **0.5×** (50.8) | - | - | - | - | over 20 s | - | - | - | - |  |  | - | - | - | - | - | - | - | - | - | - | - |
-| C13/slab-slab | 156 | **0.4×** (67.4) | - | - | - | - | - | - | - | - | - |  |  | - | - | - | - | - | - | - | - | - | - | - |
-| C13/slab+slab | 232 | **0.3×** (79.6) | - | - | - | - | - | - | - | - | - |  |  | - | - | - | - | - | - | - | - | - | - | - |
-| C13/slab*slab | 114 | **0.5×** (55.1) | - | - | - | - | - | - | - | - | - |  |  | - | - | - | - | - | - | - | - | - | - | - |
-| C14/gap/1e-9 | 20.2 | **1.2×** (23.9) | **0.4×** (7.14) |  | 2.0× (40.5) | 9.6× (193) |  |  |  |  | 1.8× (36.3) |  |  | **0.9×** (18.3) |  | **0.8×** (16.3) | **0.2×** (3.06) | 9.4× (190) | **0.5×** (9.59) | **0.0×** (0.73) | **0.0×** (0.96) | - | - | 6.8× (138) |
-| C14/overlap/1e-9 | 20.2 | **1.2×** (23.9) | **0.4×** (7.14) |  | 2.0× (39.4) | 9.6× (193) |  |  |  |  | 1.8× (36.3) |  |  | **0.9×** (18.3) | failed | **1.0×** (20.6) | **0.2×** (4.12) | 11× (225) | **0.7×** (14.2) | **0.1×** (1.06) | **0.1×** (1.12) | - | - | 6.8× (138) |
-| C14/step/1e-9 | 10.1 | 2.8× (28.5) | **0.4×** (3.75) |  | 3.2× (32.7) | 18× (184) |  |  |  |  | 3.6× (36.5) |  |  | **1.0×** (10.2) | failed | over 45 s | **0.4×** (4.21) | 26× (264) | 1.8× (17.6) | **0.1×** (1.21) | **0.2×** (1.57) | - | - | 15× (155) |
-| C14/gap/1e-7 | 20.2 | **1.2×** (23.9) | **0.4×** (7.14) |  | 2.0× (39.4) | 9.6× (193) | failed |  |  |  | 1.8× (36.3) |  |  | **0.9×** (18.3) |  | **0.8×** (16.3) | **0.2×** (3.06) | 9.4× (189) | **0.5×** (9.59) | **0.0×** (0.73) | **0.0×** (0.96) | - | - | 7.0× (141) |
-| C14/overlap/1e-7 | 20.2 | **1.2×** (23.9) | **0.4×** (7.14) |  | 2.0× (39.4) | 9.6× (193) |  |  |  |  | 1.8× (36.3) |  |  | **0.9×** (18.3) | failed | **1.0×** (20.6) | **0.2×** (4.12) | 12× (236) | **0.7×** (14.2) | **0.1×** (1.06) | **0.1×** (1.22) | - | - | 6.8× (138) |
-| C14/step/1e-7 | 10.1 | 2.8× (28.5) | **0.4×** (3.75) |  | 3.3× (33.4) | 19× (189) | failed |  |  |  | failed |  |  | **1.0×** (10.2) | failed | over 45 s | **0.5×** (5.33) | 28× (281) | 1.9× (19.6) | **0.1×** (1.35) | **0.2×** (1.75) | - | - | 15× (155) |
-| C14/gap/1e-5 | 20.8 | **1.1×** (23.6) | **0.3×** (6.39) |  | 1.9× (38.6) | 9.8× (205) |  |  | failed |  | 1.7× (36.3) |  |  | **0.5×** (10.4) |  | **0.8×** (16.3) | **0.1×** (3.06) | 9.2× (192) | **0.5×** (9.59) | **0.0×** (0.73) | **0.0×** (0.96) | - | - | 5.8× (121) |
-| C14/overlap/1e-5 | 20.2 | **1.2×** (23.5) | **0.4×** (7.14) |  | 3.0× (61.3) | 9.6× (193) |  |  |  |  | 1.8× (36.3) |  |  | **0.9×** (18.4) |  | **1.0×** (20.7) | **0.2×** (4.12) | 12× (236) | **0.7×** (14.2) | **0.1×** (1.06) | **0.1×** (1.22) | - | - | 6.8× (138) |
-| C14/step/1e-5 | 13.7 | 2.1× (29.3) | **0.4×** (5.44) |  | 2.9× (39.8) | 14× (189) |  |  | failed |  | 13× (183) |  |  | **0.8×** (11.6) | failed | over 45 s | **0.4×** (5.33) | 21× (282) | **1.4×** (19.6) | **0.1×** (1.35) | **0.1×** (1.75) | - | - | failed |
-| C14/gap/1e-3 | 20.8 | **1.1×** (23.6) | **0.3×** (6.39) |  | 1.9× (38.6) | 10.0× (207) |  |  |  |  | 1.7× (36.3) |  |  | **0.5×** (10.4) |  | **0.8×** (16.3) | **0.1×** (3.06) | 9.1× (190) | **0.5×** (9.59) | **0.0×** (0.73) | **0.0×** (0.96) | - | - | 5.7× (118) |
-| C14/overlap/1e-3 | 20.2 | **1.2×** (23.5) | **0.4×** (7.14) |  | 3.0× (61.3) | 9.5× (191) |  |  |  |  | 1.8× (36.3) |  |  | **0.9×** (18.4) |  | **1.0×** (20.7) | **0.2×** (4.12) | 12× (237) | **0.7×** (14.2) | **0.1×** (1.06) | **0.1×** (1.34) | - | - | 6.8× (138) |
-| C14/step/1e-3 | 13.7 | 2.1× (29.3) | **0.4×** (5.44) |  | 2.9× (40.2) | 19× (254) |  |  |  |  | 5.3× (72.2) |  |  | **1.2×** (16.8) | failed | failed | **0.4×** (5.72) | 21× (291) | **1.4×** (19.7) | **0.1×** (1.45) | **0.1×** (1.85) | - | - | 11× (150) |
+| C10/tangent-hole | 13.3 | **1.4×** (18.6) | 8.5× (113) | 6.2× (83.0) | 3.3× (43.8) | 15× (194) | failed | **0.9×** (12.5) | - | 6.5× (87.0) | failed |  | **1.3×** (16.6) | wrong | failed | failed | failed | 161× (2,148) | 29× (382) | 1.9× (25.2) | 2.8× (37.7) | - | - | 10× (139) |
+| C10/tangent-boss | 13.7 | **1.2×** (16.8) | 8.2× (112) | 2.8× (38.3) | 2.1× (28.6) | 12× (170) | 1.7× (23.9) | **0.8×** (11.6) | **0.5×** (7.24) | 6.4× (88.0) | 2.3× (31.4) |  | **1.4×** (18.7) | wrong | failed | failed | 2.8× (38.5) | 116× (1,592) | 9.4× (129) | wrong | **1.4×** (19.1) | - | - | 9.8× (135) |
+| C10/cyl+cyl-tangent | 9.78 | **0.9×** (9.22) | 22× (217) | 5.3× (52.3) | 2.0× (19.6) | 29× (287) | **1.1×** (11.0) | **0.7×** (7.18) | **0.4×** (4.03) | 5.9× (57.4) | **1.1×** (10.8) |  | **1.3×** (12.5) | 17× (163) | failed | failed | 8.5× (83.2) | 305× (2,985) |  | 2.5× (24.8) | 3.8× (37.1) | - | - | 14× (141) |
+| C10/cyl-cyl-inner-tangent | 9.65 | **0.7×** (6.42) | 22× (216) | 4.4× (42.4) | 2.8× (27.5) | 12× (118) | failed | **0.5×** (4.36) | - | 3.7× (35.4) | failed |  | wrong | wrong | failed | failed | failed | 348× (3,359) | 61× (592) |  | 7.6× (73.6) | - | - | failed |
+| C10/coincident-wall | 12.0 | 1.6× (19.3) | 9.4× (113) | 3.4× (41.4) | 2.3× (27.3) | 15× (181) | 2.7× (32.4) | **1.2×** (14.2) | **0.6×** (7.31) | 5.1× (61.2) | 4.1× (49.7) |  | 2.3× (28.0) | 13× (158) | failed | failed | 14× (171) | 182× (2,191) | 47× (568) |  | 6.3× (76.2) | - | - | 17× (207) |
+| C10/same-hole-again | 13.6 | **1.1×** (15.6) | 8.3× (113) | 3.5× (47.9) | 1.7× (23.6) | 12× (159) | 2.4× (32.2) | **0.7×** (9.01) | **0.4×** (4.96) | 4.7× (63.8) | 3.5× (47.0) |  | 1.5× (20.8) | 5.7× (77.4) | failed | failed | 9.1× (124) | 129× (1,761) | 28× (382) |  |  | - | - | failed |
+| C11/fillet-box12 | no function | 55.9 | - | 109 | 94.5 | 543 | 56.2 | 30.5 | wrong | 489 | 60.3 |  | 63.8 | 15.2 | - | - | - | - | - | - | - | - | - | - |
+| C11/bracket-fillet1 | no function | 21.5 | - | 71.2 | 60.8 | 647 | 24.8 | 32.3 | 18.4 | 202 | 64.7 |  | 67.9 | - | - | - | - | - | - | - | - | - | - | - |
+| C11/bracket-fillet2 | no function | 42.9 | - | 130 | 59.8 | 572 | 48.1 | failed | failed | 329 | wrong |  | 122 | - | - | - | - | - | - | - | - | - | - | - |
+| C11/chamfer-box12 | no function | 44.8 | - | 178 | wrong | 259 | 53.4 | - | 17.5 | 351 | 51.0 |  | failed | 15.6 | - | - | - | - | - | - | - | - | - | - |
+| C12 | no function | 26.8 | - | 36.7 | 44.0 | 133 | 27.7 | 58.5 | 8.98 | 137 | 30.3 |  | 15.0 | - | - | - | - | - | - | - | - | - | - | - |
+| C13/slab-box | 95.7 | **0.5×** (50.8) | - | - | - | - | - | - | - | - | - |  | 5.1× (491) | - | - | - | - | - | - | - | - | - | - | - |
+| C13/slab-slab | 156 | **0.4×** (67.4) | - | - | - | - | - | - | - | - | - |  | wrong | - | - | - | - | - | - | - | - | - | - | - |
+| C13/slab+slab | 232 | **0.3×** (79.6) | - | - | - | - | - | - | - | - | - |  | wrong | - | - | - | - | - | - | - | - | - | - | - |
+| C13/slab*slab | 114 | **0.5×** (55.1) | - | - | - | - | - | - | - | - | - |  | wrong | - | - | - | - | - | - | - | - | - | - | - |
+| C14/gap/1e-9 | 20.2 | **1.2×** (23.9) | **0.4×** (7.14) | 2.7× (54.1) | 2.0× (40.5) | 9.6× (193) | 2.0× (39.5) | **0.8×** (15.2) | **0.4×** (8.98) | 4.3× (86.3) | 1.8× (36.3) |  | **0.7×** (15.0) | **0.9×** (18.3) | **0.4×** (8.08) | **0.8×** (16.3) | **0.2×** (3.06) | 9.4× (190) | **0.5×** (9.59) | **0.0×** (0.73) | **0.0×** (0.96) | - | - | 6.8× (138) |
+| C14/overlap/1e-9 | 20.2 | **1.2×** (23.9) | **0.4×** (7.14) | 2.7× (54.1) | 2.0× (39.4) | 9.6× (193) | 2.0× (39.5) | **0.8×** (15.2) | **0.4×** (8.98) | 4.3× (86.3) | 1.8× (36.3) |  | **0.7×** (15.0) | **0.9×** (18.3) | failed | **1.0×** (20.6) | **0.2×** (4.12) | 11× (225) | **0.7×** (14.2) | **0.1×** (1.06) | **0.1×** (1.12) | - | - | 6.8× (138) |
+| C14/step/1e-9 | 10.1 | 2.8× (28.5) | **0.4×** (3.75) | 2.2× (22.6) | 3.2× (32.7) | 18× (184) | 4.7× (47.3) | 1.6× (16.3) | **0.9×** (8.96) | 4.3× (43.5) | 3.6× (36.5) |  | 1.5× (15.1) | **1.0×** (10.2) | failed | over 45 s | **0.4×** (4.21) | 26× (264) | 1.8× (17.6) | **0.1×** (1.21) | **0.2×** (1.57) | - | - | 15× (155) |
+| C14/gap/1e-7 | 20.2 | **1.2×** (23.9) | **0.4×** (7.14) | 3.4× (68.7) | 2.0× (39.4) | 9.6× (193) | failed | **0.8×** (15.2) | **0.4×** (8.98) | 4.3× (86.3) | 1.8× (36.3) |  | **0.7×** (15.0) | **0.9×** (18.3) | **0.4×** (8.08) | **0.8×** (16.3) | **0.2×** (3.06) | 9.4× (189) | **0.5×** (9.59) | **0.0×** (0.73) | **0.0×** (0.96) | - | - | 7.0× (141) |
+| C14/overlap/1e-7 | 20.2 | **1.2×** (23.9) | **0.4×** (7.14) | 3.4× (68.7) | 2.0× (39.4) | 9.6× (193) | 2.0× (39.5) | **0.8×** (15.2) | **0.4×** (8.98) | 4.3× (86.3) | 1.8× (36.3) |  | **0.7×** (15.0) | **0.9×** (18.3) | failed | **1.0×** (20.6) | **0.2×** (4.12) | 12× (236) | **0.7×** (14.2) | **0.1×** (1.06) | **0.1×** (1.22) | - | - | 6.8× (138) |
+| C14/step/1e-7 | 10.1 | 2.8× (28.5) | **0.4×** (3.75) | 2.6× (26.2) | 3.3× (33.4) | 19× (189) | failed | 1.6× (16.3) | **0.9×** (8.96) | 5.3× (53.5) | failed |  | 1.5× (15.1) | **1.0×** (10.2) | failed | over 45 s | **0.5×** (5.33) | 28× (281) | 1.9× (19.6) | **0.1×** (1.35) | **0.2×** (1.75) | - | - | 15× (155) |
+| C14/gap/1e-5 | 20.8 | **1.1×** (23.6) | **0.3×** (6.39) | 2.8× (58.0) | 1.9× (38.6) | 9.8× (205) | 1.8× (36.9) | **0.7×** (15.1) | failed | 5.8× (121) | 1.7× (36.3) |  | **0.7×** (15.0) | **0.5×** (10.4) | **0.4×** (8.08) | **0.8×** (16.3) | **0.1×** (3.06) | 9.2× (192) | **0.5×** (9.59) | **0.0×** (0.73) | **0.0×** (0.96) | - | - | 5.8× (121) |
+| C14/overlap/1e-5 | 20.2 | **1.2×** (23.5) | **0.4×** (7.14) | 2.7× (53.5) | 3.0× (61.3) | 9.6× (193) | 2.0× (39.7) | **0.8×** (15.4) | **0.4×** (8.98) | 4.3× (86.3) | 1.8× (36.3) |  | **0.7×** (15.0) | **0.9×** (18.4) | **0.6×** (12.6) | **1.0×** (20.7) | **0.2×** (4.12) | 12× (236) | **0.7×** (14.2) | **0.1×** (1.06) | **0.1×** (1.22) | - | - | 6.8× (138) |
+| C14/step/1e-5 | 13.7 | 2.1× (29.3) | **0.4×** (5.44) | 2.8× (38.7) | 2.9× (39.8) | 14× (189) | 3.5× (47.9) | **1.3×** (17.2) | failed | 3.8× (52.2) | 13× (183) |  | 5.2× (71.9) | **0.8×** (11.6) | failed | over 45 s | **0.4×** (5.33) | 21× (282) | **1.4×** (19.6) | **0.1×** (1.35) | **0.1×** (1.75) | - | - | failed |
+| C14/gap/1e-3 | 20.8 | **1.1×** (23.6) | **0.3×** (6.39) | 2.8× (58.0) | 1.9× (38.6) | 10.0× (207) | 1.8× (36.9) | **0.7×** (15.0) | **0.4×** (8.96) | 5.8× (121) | 1.7× (36.3) |  | **0.7×** (15.0) | **0.5×** (10.4) | **0.4×** (8.08) | **0.8×** (16.3) | **0.1×** (3.06) | 9.1× (190) | **0.5×** (9.59) | **0.0×** (0.73) | **0.0×** (0.96) | - | - | 5.7× (118) |
+| C14/overlap/1e-3 | 20.2 | **1.2×** (23.5) | **0.4×** (7.14) | 2.7× (53.5) | 3.0× (61.3) | 9.5× (191) | 2.0× (39.7) | **0.8×** (15.4) | **0.4×** (8.98) | 4.2× (85.7) | 1.8× (36.3) |  | **0.7×** (15.0) | **0.9×** (18.4) | **0.7×** (13.5) | **1.0×** (20.7) | **0.2×** (4.12) | 12× (237) | **0.7×** (14.2) | **0.1×** (1.06) | **0.1×** (1.34) | - | - | 6.8× (138) |
+| C14/step/1e-3 | 13.7 | 2.1× (29.3) | **0.4×** (5.44) | 2.8× (38.7) | 2.9× (40.2) | 19× (254) | 3.5× (47.9) | **1.2×** (17.0) | **0.7×** (9.39) | 4.5× (61.2) | 5.3× (72.2) |  | 2.1× (29.0) | **1.2×** (16.8) | failed | failed | **0.4×** (5.72) | 21× (291) | **1.4×** (19.7) | **0.1×** (1.45) | **0.1×** (1.85) | - | - | 11× (150) |
 | C15/plate32 | 3,884 |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |
-| C15/ball | 202 | 1.5× (306) | - |  | **1.0×** (202) |  |  |  |  |  | 4.2× (849) |  |  | - | failed | failed | - | - | - | - | - | - | - | - |
-| C15/ring | 292 | **1.1×** (321) | - |  | **1.2×** (343) | 1.8× (518) |  |  |  |  | 2.8× (820) |  |  | - | failed | failed | - | - | - | - | - | - | - | - |
-| C15/slab | 221 | 1.8× (405) | - | - | - | - | - | - | - | - | - |  |  | - | - | - | - | - | - | - | - | - | - | - |
-| C15/rounded-block | no function | 219 | - |  | 90.8 |  |  |  |  |  | 260 |  |  | - | - | - | - | - | - | - | - | - | - | - |
-| C15/bracket | no function | 152 | - |  | 74.9 | 412 |  | failed | failed |  | 283 |  |  | - | - | - | - | - | - | - | - | - | - | - |
+| C15/ball | 202 | 1.5× (306) | - | 1.6× (321) | **1.0×** (202) |  | **1.1×** (229) | 1.6× (320) | **0.7×** (152) | wrong | 4.2× (849) |  | 4.1× (836) | - | failed | failed | - | - | - | - | - | - | - | - |
+| C15/ring | 292 | **1.1×** (321) | - | **1.1×** (315) | **1.2×** (343) | 1.8× (518) | **0.9×** (254) | **1.1×** (328) | **1.1×** (318) | wrong | 2.8× (820) |  | 3.1× (898) | - | failed | failed | - | - | - | - | - | - | - | - |
+| C15/slab | 221 | 1.8× (405) | - | - | - | - | - | - | - | - | - |  | 4.7× (1,040) | - | - | - | - | - | - | - | - | - | - | - |
+| C15/rounded-block | no function | 219 | - | 84.6 | 90.8 |  | 137 | 98.5 | 592 | wrong | 260 |  | 270 | - | - | - | - | - | - | - | - | - | - | - |
+| C15/bracket | no function | 152 | - | 44.7 | 74.9 | 412 | 89.4 | failed | failed | wrong | 283 |  | 250 | - | - | - | - | - | - | - | - | - | - | - |
 | C16/mass/plate32 | 0.30 |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |
-| C16/mass/bracket | no function | 0.000 | - |  | 0.63 | 2.10 |  | failed | failed |  | wrong |  |  | - | - | - | - | - | - | - | - | - | - | - |
+| C16/mass/bracket | no function | 0.000 | - | 0.42 | 0.63 | 2.10 | 44.1 | failed | failed | 54.3 | wrong |  | 115 | - | - | - | - | - | - | - | - | - | - | - |
 | C16/points/plate10 | 0.20 | over 55 s |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |
 | C16/rays/plate10 | 0.30 | over 55 s |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |
 | C16/points/ring | 0.20 |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |
@@ -998,63 +1010,63 @@ The first column is Heartwood in kB. The others are factors, with kB in brackets
 | C16/rays/bracket | no function |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |
 | C17/export | 0.26 |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |
 | C17/import | 3,675 |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |
-| C19/boxes | 0.20 | 0.008 | 0.008 |  | - | - |  | - | - | - | - |  |  | - | - | - | - | - | - | - | - | - | - | - |
-| C19/boxes/again | 0.20 | 0.008 | 0.008 |  | - | - |  | - | - | - | - |  |  | - | - | - | - | - | - | - | - | - | - | - |
-| C19/rods | 0.20 | 0.008 | 0.000 |  | - | - |  | - | - | - | - |  |  | - | - | - | - | - | - | - | - | - | - | - |
-| C19/rods/again | 0.20 | 0.008 | 0.000 |  | - | - |  | - | - | - | - |  |  | - | - | - | - | - | - | - | - | - | - | - |
-| C19/rings | 0.20 | 0.008 | over 40 s |  | - | - |  | - | - | - | - |  |  | - | - | - | - | - | - | - | - | - | - | - |
-| C19/rings/again | 0.20 | 0.000 | over 40 s |  | - | - |  | - | - | - | - |  |  | - | - | - | - | - | - | - | - | - | - | - |
-| C19/cone-ring | 0.20 | 0.008 |  |  | - | - |  | - | - | - | - |  |  | - | - | - | - | - | - | - | - | - | - | - |
-| C19/cone-ring/again | 0.21 | 0.000 |  |  | - | - |  | - | - | - | - |  |  | - | - | - | - | - | - | - | - | - | - | - |
-| C19/slab-ball | 0.20 | 0.008 | - | - | - | - | - | - | - | - | - |  |  | - | - | - | - | - | - | - | - | - | - | - |
-| C19/slab-ball/again | 0.20 | 0.000 | - | - | - | - | - | - | - | - | - |  |  | - | - | - | - | - | - | - | - | - | - | - |
-| C19/slab-ring | 0.20 | 0.008 | - | - | - | - | - | - | - | - | - |  |  | - | - | - | - | - | - | - | - | - | - | - |
-| C19/slab-ring/again | 0.20 | 0.008 | - | - | - | - | - | - | - | - | - |  |  | - | - | - | - | - | - | - | - | - | - | - |
-| C19/slab-slab | 0.20 | 0.000 | - | - | - | - | - | - | - | - | - |  |  | - | - | - | - | - | - | - | - | - | - | - |
-| C19/slab-slab/again | 0.24 | 0.000 | - | - | - | - | - | - | - | - | - |  |  | - | - | - | - | - | - | - | - | - | - | - |
-| C19/plate10-pin | 0.30 | 0.000 |  |  | - | - | over 20 s | - | - | - | - |  |  | - | - | - | - | over 45 s | - | - | - | - | - | - |
-| C19/plate10-pin/again | 0.30 | 0.000 |  |  | - | - | over 20 s | - | - | - | - |  |  | - | - | - | - | over 45 s | - | - | - | - | - | - |
-| C19/plate10-plate10 | 0.21 |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |
-| C19/plate10-plate10/again | 0.20 |  | over 40 s |  | - | - | over 20 s | - | - | - | - |  |  | - | - | - | - | over 45 s | - | - | - | - | - | - |
-| C19/random | 0.20 |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |
-| C20/assembly1000 | 0.16 |  |  |  |  |  |  |  |  |  |  |  | - |  |  |  |  |  |  |  |  |  |  |  |
-| C21/block-hole | 0.20 | not checked | - |  | 0.63 | - |  | - | - | - | - |  |  | - | - | - | - | - | - | - | - | - | - | - |
-| C21/torus | 0.20 | not checked | - |  | 0.63 | - |  | - | - | - | - |  |  | - | - | - | - | - | - | - | - | - | - | - |
+| C19/boxes | 0.20 | 0.008 | 0.008 | 0.42 | - | - | 170× (34.7) | - | - | - | - |  | 61× (12.5) | - | - | - | - | - | - | - | - | - | - | - |
+| C19/boxes/again | 0.20 | 0.008 | 0.008 | 0.42 | - | - | 170× (34.7) | - | - | - | - |  | 61× (12.5) | - | - | - | - | - | - | - | - | - | - | - |
+| C19/rods | 0.20 | 0.008 | 0.000 | 0.58 | - | - | 43× (8.82) | - | - | - | - |  | wrong | - | - | - | - | - | - | - | - | - | - | - |
+| C19/rods/again | 0.20 | 0.008 | 0.000 | 0.37 | - | - | 20× (4.07) | - | - | - | - |  | wrong | - | - | - | - | - | - | - | - | - | - | - |
+| C19/rings | 0.20 | 0.008 | over 40 s | 0.52 | - | - | 15× (3.15) | - | - | - | - |  | wrong | - | - | - | - | - | - | - | - | - | - | - |
+| C19/rings/again | 0.20 | 0.008 | over 40 s | 0.52 | - | - | 12× (2.50) | - | - | - | - |  | wrong | - | - | - | - | - | - | - | - | - | - | - |
+| C19/cone-ring | 0.20 | 0.008 |  | 0.52 | - | - | 11× (2.21) | - | - | - | - |  | wrong | - | - | - | - | - | - | - | - | - | - | - |
+| C19/cone-ring/again | 0.21 | 0.008 |  | 0.52 | - | - | 10× (2.21) | - | - | - | - |  | wrong | - | - | - | - | - | - | - | - | - | - | - |
+| C19/slab-ball | 0.20 | 0.008 | - | - | - | - | - | - | - | - | - |  | wrong | - | - | - | - | - | - | - | - | - | - | - |
+| C19/slab-ball/again | 0.20 | 0.008 | - | - | - | - | - | - | - | - | - |  | wrong | - | - | - | - | - | - | - | - | - | - | - |
+| C19/slab-ring | 0.20 | 0.008 | - | - | - | - | - | - | - | - | - |  | wrong | - | - | - | - | - | - | - | - | - | - | - |
+| C19/slab-ring/again | 0.20 | 0.000 | - | - | - | - | - | - | - | - | - |  | wrong | - | - | - | - | - | - | - | - | - | - | - |
+| C19/slab-slab | 0.20 | 0.000 | - | - | - | - | - | - | - | - | - |  | wrong | - | - | - | - | - | - | - | - | - | - | - |
+| C19/slab-slab/again | 0.24 | 0.000 | - | - | - | - | - | - | - | - | - |  | wrong | - | - | - | - | - | - | - | - | - | - | - |
+| C19/plate10-pin | 0.30 | 0.000 |  | 0.52 | - | - |  | - | - | - | - |  | wrong | - | - | - | - | over 45 s | - | - | - | - | - | - |
+| C19/plate10-pin/again | 0.30 | 0.000 |  | 0.52 | - | - |  | - | - | - | - |  | wrong | - | - | - | - | over 45 s | - | - | - | - | - | - |
+| C19/plate10-plate10 | 0.21 | 0.000 |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |
+| C19/plate10-plate10/again | 0.20 |  | over 40 s |  | - | - | over 45 s | - | - | - | - |  | 3,299× (673) | - | - | - | - | over 45 s | - | - | - | - | - | - |
+| C19/random | 0.20 | wrong |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |
+| C20/assembly1000 | 0.16 | 0.000 |  |  |  |  |  |  |  |  |  |  | - |  |  |  |  |  |  |  |  |  |  |  |
+| C21/block-hole | 0.20 | 13× (2.62) | - | 0.42 | 0.63 | - | 116× (23.6) | - | - | - | - |  | wrong | - | failed | - | - | - | - | - | - | - | - | - |
+| C21/torus | 0.20 | 425× (86.7) | - | 0.62 | 0.63 | - | 269× (54.9) | - | - | - | - |  | wrong | - | - | - | - | - | - | - | - | - | - | - |
 | C21/plate32 | 0.26 |  |  |  |  |  |  |  |  |  |  |  | over 30 s |  |  |  |  |  |  |  |  |  |  |  |
 | C21/plate32-across | 0.24 |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |
-| C21/menger2 | 0.21 | not checked | - |  | 214× (44.6) | - |  | - | - | - | - |  |  | - | - | - | - | - | - | - | - | - | - | - |
-| C21/slab | 0.20 | not checked | - | - | - | - | - | - | - | - | - |  |  | - | - | - | - | - | - | - | - | - | - | - |
-| C22/block-hole | 28.3 | **0.9×** (25.2) | 8.0× (227) |  | 2.6× (74.7) | 5.7× (161) |  | - | - | - | - |  |  | - | - | - | - | - | - | - | - | - | - | - |
-| C22/torus | 36.4 | **1.1×** (38.3) | 200× (7,273) |  | 9.8× (357) | 13× (457) |  | - | - | - | - |  |  | - | - | - | - | - | - | - | - | - | - | - |
+| C21/menger2 | 0.21 | 208× (43.3) | - |  | 214× (44.6) | - | 5,646× (1,174) | - | - | - | - |  | 6,023× (1,253) | - | - | - | - | - | - | - | - | - | - | - |
+| C21/slab | 0.20 | 477× (97.4) | - | - | - | - | - | - | - | - | - |  | 772× (157) | - | - | - | - | - | - | - | - | - | - | - |
+| C22/block-hole | 28.3 | **0.9×** (25.2) | 8.0× (227) | 2.5× (71.3) | 2.6× (74.7) | 5.7× (161) | **1.2×** (34.1) | - | - | - | - |  | **1.1×** (30.0) | - | failed | - | - | - | - | - | - | - | - | - |
+| C22/torus | 36.4 | **1.1×** (38.3) | 200× (7,273) | 17× (628) | 9.8× (357) | 13× (457) | 3.4× (125) | - | - | - | - |  | 2.2× (80.0) | - | - | - | - | - | - | - | - | - | - | - |
 | C22/plate32 | 5,391 |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |
 | C22/plate32-across | 2,747 |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |
-| C22/menger2 | 948 | **1.1×** (1,047) | **0.4×** (368) |  |  |  |  | - | - | - | - |  |  | - | - | - | - | - | - | - | - | - | - | - |
-| C22/slab | 126 | **0.5×** (58.7) | - | - |  | - | - | - | - | - | - |  |  | - | - | - | - | - | - | - | - | - | - | - |
-| C23/H50/build | 191 | **1.4×** (276) |  |  |  | over 45 s | over 20 s |  |  |  | 49× (9,263) |  |  | over 45 s | failed | failed | - | over 45 s | over 45 s | failed | over 45 s | - | - |  |
-| C23/H50/change | 191 | **1.4×** (276) |  |  |  | over 45 s | over 20 s |  |  |  | 34× (6,564) |  |  | over 45 s | failed | failed | - | over 45 s | failed | failed | over 45 s | - | - |  |
-| C23/H100/build | 372 |  |  |  |  | over 45 s | over 20 s |  | over 20 s |  | 68× (25,258) |  |  | over 45 s | failed | failed | - | over 45 s | over 45 s | failed | over 45 s | - | - |  |
-| C23/H100/change | 372 |  |  |  |  | over 45 s | over 20 s |  | over 20 s |  | 69× (25,500) |  |  | over 45 s | failed | failed | - | over 45 s | failed | failed | over 45 s | - | - |  |
+| C22/menger2 | 948 | **1.1×** (1,047) | **0.4×** (368) | 4.2× (4,026) | 1.7× (1,636) |  | 1.6× (1,536) | - | - | - | - |  | **1.2×** (1,167) | - | - | - | - | - | - | - | - | - | - | - |
+| C22/slab | 126 | **0.5×** (58.7) | - | - | - | - | - | - | - | - | - |  | 2.4× (302) | - | - | - | - | - | - | - | - | - | - | - |
+| C23/H50/build | 191 | **1.4×** (276) |  | 6.3× (1,194) | 3.5× (669) | over 45 s |  | **1.1×** (212) | over 20 s | 5.7× (1,086) | 49× (9,263) |  | 21× (4,020) | over 45 s | failed | failed | - | over 45 s | over 45 s | failed | over 45 s | - | - |  |
+| C23/H50/change | 191 | **1.4×** (276) |  | 6.3× (1,194) | 3.5× (669) | over 45 s |  | **1.1×** (212) |  | 5.7× (1,086) | 34× (6,564) |  | 21× (4,020) | over 45 s | failed | failed | - | over 45 s | failed | failed | over 45 s | - | - |  |
+| C23/H100/build | 372 | **1.5×** (548) |  | 6.6× (2,453) |  | over 45 s | over 45 s | **1.0×** (360) |  |  | 68× (25,258) |  | 36× (13,512) | over 45 s | failed | failed | - | over 45 s | over 45 s | failed | over 45 s | - | - |  |
+| C23/H100/change | 372 |  |  | 6.6× (2,453) | 2.7× (1,015) | over 45 s | over 45 s |  |  |  | 69× (25,500) |  | 47× (17,651) | over 45 s | failed | failed | - | over 45 s | failed | failed | over 45 s | - | - |  |
 | C23/H200/build | 737 |  |  |  |  | over 45 s |  |  |  |  |  |  | over 30 s |  |  |  |  |  |  |  |  |  |  |  |
-| C23/H200/change | 737 |  |  |  |  | over 45 s |  |  |  |  |  |  | over 30 s |  |  |  |  |  |  |  |  |  |  |  |
-| C24/place | 171 |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |
-| C24/mass | 0.20 |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |
-| C25/field-box | 114 | **0.8×** (91.5) | - |  |  | - | - | - | - | - | - |  |  | - | - | - | - | - | - | - | - | - | - | - |
-| C25/field-field | 221 | **0.5×** (108) | - |  |  | - | - | - | - | - | - |  |  | - | - | - | - | - | - | - | - | - | - | - |
-| C25/field+field | 245 | **0.6×** (144) | - |  |  | - | - | - | - | - | - |  |  | - | - | - | - | - | - | - | - | - | - | - |
-| C26/grid3 | 13.8 | 7.8× (108) | 1.8× (24.4) |  |  | 117× (1,608) |  |  | - |  | - |  |  | - | - | - | - | 7.4× (102) | 3.1× (42.1) | **0.2×** (2.58) | - | - | - | - |
-| C26/grid7x4x4 | failed | 291 | 75.5 |  |  | 6,225 | over 20 s |  | - |  | - |  |  | - | - | - | - | over 10 s | - | - | - | - | - | - |
-| C26/grid6 | 11.1 | 40× (440) | 11× (122) |  |  |  | over 20 s |  | - |  | - |  | over 30 s | - | - | - | - |  | - | - | - | - | - | - |
+| C23/H200/change | 737 | over 55 s |  |  |  | over 45 s |  |  |  |  |  |  | over 30 s |  |  |  |  |  |  |  |  |  |  |  |
+| C24/place | 171 | **0.9×** (149) |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |
+| C24/mass | 0.20 | 0.000 |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |
+| C25/field-box | 114 | **0.8×** (91.5) | - | 33× (3,752) | **0.4×** (47.7) | - | - | - | - | - | - |  | 4.9× (561) | - | - | - | - | - | - | - | - | - | - | - |
+| C25/field-field | 221 | **0.5×** (108) | - | 33× (7,246) | **0.7×** (145) | - | - | - | - | - | - |  | wrong | - | - | - | - | - | - | - | - | - | - | - |
+| C25/field+field | 245 | **0.6×** (144) | - | 30× (7,268) | **0.6×** (147) | - | - | - | - | - | - |  | 15× (3,660) | - | - | - | - | - | - | - | - | - | - | - |
+| C26/grid3 | 13.8 | 7.8× (108) | 1.8× (24.4) | 2.1× (28.7) | 3.1× (43.2) | 117× (1,608) |  | 3.6× (49.8) | - | 5.4× (74.6) | - |  | 14× (193) | - | - | - | - | 7.4× (102) | 3.1× (42.1) | **0.2×** (2.58) | - | - | - | - |
+| C26/grid7x4x4 | failed | 291 | 75.5 |  | 79.5 | 6,225 | over 45 s |  | - | 74.7 | - |  |  | - | - | - | - | over 10 s | - | - | - | - | - | - |
+| C26/grid6 | 11.1 | 40× (440) | 11× (122) |  |  |  | over 45 s |  | - | 6.7× (74.7) | - |  |  | - | - | - | - |  | - | - | - | - | - | - |
 | C26/grid10 | failed |  |  |  |  |  |  |  |  |  |  |  | over 30 s |  |  |  |  |  |  |  |  |  |  |  |
-| C26/wall6 | 52.8 | 5.0× (266) | **1.4×** (73.1) |  |  | 36× (1,916) |  |  | - |  | - |  |  | - | - | - | - | 6.6× (346) | - | - | - | - | - | - |
+| C26/wall6 | 52.8 | 5.0× (266) | **1.4×** (73.1) | 2.9× (154) | 2.7× (140) | 36× (1,916) | 16× (862) | 2.1× (111) | - | 11× (561) | - |  | 4.3× (229) | - | - | - | - | 6.6× (346) | - | - | - | - | - | - |
 | C26/wall20 | 160 |  |  |  |  |  |  |  |  |  |  |  | over 30 s |  |  |  |  |  |  |  |  |  |  |  |
-| C27/read/bracket-5 | 20.4 | **1.1×** (23.1) | - |  |  |  |  |  | - | - | failed |  |  | over 20 s | - | - | - | - | - | - | - | - | - | - |
-| C27/cut/bracket-5 | 25.1 | **1.1×** (27.7) | - |  |  |  |  |  | - | - | failed |  |  | over 45 s | - | - | - | - | - | - | - | - | - | - |
-| C27/read/bracket-6 | 23.2 | **1.0×** (23.1) | - |  |  | over 45 s |  |  | - | - | failed |  |  | over 20 s | - | - | - | - | - | - | - | - | - | - |
-| C27/cut/bracket-6 | 26.4 | **1.0×** (27.7) | - |  |  | over 45 s |  |  | - | - | failed |  |  | over 45 s | - | - | - | - | - | - | - | - | - | - |
-| C27/read/wavy-5 | 105 | **0.7×** (78.5) | - |  |  | 3.5× (367) |  |  | - | - | failed |  |  | over 20 s | - | - | - | - | - | - | - | - | - | - |
-| C27/cut/wavy-5 | 134 | **0.7×** (91.6) | - |  |  | 7.6× (1,017) |  |  | - | - | failed |  |  | over 45 s | - | - | - | - | - | - | - | - | - | - |
-| C27/read/wavy-6 | 105 | **0.7×** (78.5) | - |  |  | 3.4× (353) |  |  | - | - | failed |  |  | over 20 s | - | - | - | - | - | - | - | - | - | - |
-| C27/cut/wavy-6 | 134 | **0.7×** (91.6) | - |  |  |  |  |  | - | - | failed |  |  | over 45 s | - | - | - | - | - | - | - | - | - | - |
-| C28/crossing | 1.86 | 3.9× (7.30) | - | - |  | - | - | - | - | - | - |  |  | - | - | - | - | - | - | - | - | - | - | - |
-| C28/roof | 1.81 | 6.0× (10.9) | - | - |  | - | - | - | - | - | - |  |  | - | - | - | - | - | - | - | - | - | - | - |
+| C27/read/bracket-5 | 20.4 | **1.1×** (23.1) | - | 3.3× (68.1) | 10× (211) |  | **1.1×** (23.5) | **0.5×** (10.5) | - | - | failed |  | **0.5×** (9.99) | over 20 s | - | - | - | - | - | - | - | - | - | - |
+| C27/cut/bracket-5 | 25.1 | **1.1×** (27.7) | - | 25× (619) | 9.1× (228) |  | **1.2×** (30.8) | **0.7×** (16.4) | - | - | failed |  | **0.7×** (17.5) | over 45 s | - | - | - | - | - | - | - | - | - | - |
+| C27/read/bracket-6 | 23.2 | **1.0×** (23.1) | - | 2.9× (68.0) | 8.2× (190) | over 45 s | **0.9×** (21.8) | **0.5×** (10.5) | - | - | failed |  | **0.4×** (9.99) | over 20 s | - | - | - | - | - | - | - | - | - | - |
+| C27/cut/bracket-6 | 26.4 | **1.0×** (27.7) | - | 23× (619) | 7.8× (207) | over 45 s | **1.1×** (29.4) | **0.6×** (16.4) | - | - | failed |  | **0.7×** (17.5) | over 45 s | - | - | - | - | - | - | - | - | - | - |
+| C27/read/wavy-5 | 105 | **0.7×** (78.5) | - | **1.3×** (140) | 7.2× (755) | 3.5× (367) |  | **0.8×** (80.7) | - | - | failed |  | **0.6×** (60.3) | over 20 s | - | - | - | - | - | - | - | - | - | - |
+| C27/cut/wavy-5 | 134 | **0.7×** (91.6) | - | 15× (2,012) | 4.5× (606) | 7.6× (1,017) |  | **0.8×** (112) | - | - | failed |  | 10× (1,383) | over 45 s | - | - | - | - | - | - | - | - | - | - |
+| C27/read/wavy-6 | 105 | **0.7×** (78.5) | - | **1.3×** (139) | 9.6× (1,011) | 3.4× (353) |  | **0.8×** (80.8) | - | - | failed |  | **0.6×** (60.3) | over 20 s | - | - | - | - | - | - | - | - | - | - |
+| C27/cut/wavy-6 | 134 | **0.7×** (91.6) | - | 15× (2,008) | 6.4× (861) |  |  | **0.8×** (112) | - | - | failed |  | 10× (1,384) | over 45 s | - | - | - | - | - | - | - | - | - | - |
+| C28/crossing | 1.86 | 3.9× (7.30) | - | - | - | - | - | - | - | - | - |  | wrong | - | - | - | - | - | - | - | - | - | - | - |
+| C28/roof | 1.81 | 6.0× (10.9) | - | - | - | - | - | - | - | - | - |  | wrong | - | - | - | - | - | - | - | - | - | - | - |
 
