@@ -601,3 +601,17 @@ fn a_closed_surface_starts_at_a_joint_if_it_can() {
     assert!(joints.next().is_none());
     right("rod", &b, 1, 0);
 }
+
+/// A free-form ball that lacks an eighth, turned about an axis by some angles and moved by
+/// ten metres.
+#[test]
+#[ignore = "one of seven poses of a free-form ball ten metres away gets no seam"]
+fn a_free_form_ball_far_away_gets_its_seam() {
+    let notch = block_between(Vec3::ZERO, vec3(9.0, 9.0, 9.0));
+    let b = to_nurbs(&subtract(&sphere(&Place::WORLD, 5.0), &notch).unwrap()).unwrap();
+    for i in 0..40 {
+        let turn = Transform::rotate(Vec3::ZERO, vec3(1.0, 2.0, 0.5), 0.1 * i as f64);
+        let b = b.transformed(&Transform::translate(Vec3::X * 1e4).after(&turn));
+        right(&format!("{i}"), &b, 1, 0);
+    }
+}
