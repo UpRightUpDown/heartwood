@@ -436,6 +436,59 @@ fn what_hangs_on_a_ring_does_not_disappear() {
     }
 }
 
+/// The ring lets go of the ball inside of it at one place, and the two circles between them
+/// become one. Then it leaves the base. There is a lot left of the ring all the time.
+#[test]
+fn a_ring_that_lets_go_twice_does_not_disappear() {
+    let plate = block_between(vec3(-25.0, -25.0, -20.0), vec3(25.0, 25.0, 0.0));
+    let round = rod(0.0, 0.0, -20.0, 8.0, 40.0);
+    let big = ball(0.0, 0.0, 0.0, 10.0);
+    let wide = ring([0.0; 3], Vec3::Z, 12.0, 5.0);
+    let leaning = ring([20.0, 0.0, 0.0], vec3(-0.27659, 0.35471, 0.89312).unit(), 2.25, 1.8);
+    let axis = vec3(-0.53994, -0.79524, 0.27577).unit();
+    for (base, at, axis, [major, minor], hung, by) in [
+        (&plate, vec3(0.0, 0.0, 4.0), Vec3::Y, [3.0, 2.0], ball(0.0, 0.0, 4.0, 2.0), 2.0),
+        (&plate, vec3(0.0, 0.0, 4.0), Vec3::Y, [3.5, 2.5], ball(0.0, 0.0, 4.0, 3.0), 2.5),
+        (&round, vec3(12.0, 0.0, 0.0), Vec3::Y, [3.0, 1.5], ball(12.0, 0.0, 0.0, 2.0), 1.0),
+        (&big, vec3(13.0, 0.0, 0.0), Vec3::Z, [3.0, 1.5], ball(13.0, 0.0, 0.0, 2.5), 1.5),
+        (&wide, vec3(20.0, 0.0, 0.0), axis, [3.5, 1.75], leaning, 2.0),
+    ] {
+        let by = at.unit() * by;
+        for op in [union, subtract] {
+            let part = |at: Vec3| {
+                let tool = torus(&Frame::from_z(at, axis), major, minor);
+                op(&op(base, &tool).unwrap(), &hung).unwrap()
+            };
+            let b = part(at);
+            let moves = |s: &Surface| matches!(s, Surface::Torus { major: r, .. } if *r == major);
+            let faces: Vec<FaceId> =
+                b.faces().filter(|f| moves(&f.1.surface)).map(|f| f.0).collect();
+            let moved = move_faces(&b, &faces, &Transform::translate(by));
+            right_or_refused(moved, volume(&part(at + by)));
+        }
+    }
+}
+
+/// Half of the ball or the ring is in the plate until nothing is left of either half.
+#[test]
+fn half_a_ball_and_half_a_ring_shrink_away() {
+    let plate = block_between(vec3(-20.0, -20.0, -20.0), vec3(20.0, 20.0, 0.0));
+    for (tool, radius) in
+        [(ball(0.0, 0.0, 0.0, 2.0), 2.0), (ring([0.0; 3], Vec3::Z, 3.0, 1.0), 1.0)]
+    {
+        for op in [union, subtract] {
+            let b = op(&plate, &tool).unwrap();
+            let round = |f: &Face| !f.surface.is_plane();
+            for by in [1.0, 1.2, 2.0] {
+                let off = |f: &Face| if f.sense { -by * radius } else { by * radius };
+                let faces: Vec<_> =
+                    b.faces().filter(|f| round(f.1)).map(|f| (f.0, off(f.1))).collect();
+                right(offset_faces(&b, &faces), 32000.0);
+            }
+        }
+    }
+}
+
 /// A low step has a long strip of a ball or a ring around it. The strip is small, though
 /// it goes around most of the ball.
 #[test]

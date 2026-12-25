@@ -30,6 +30,7 @@
 //! The cost depends on the size of the edit and not on the size of the body.
 //! Faces, edges and vertices that did not change keep their handles.
 
+mod area;
 mod change;
 mod commit;
 mod events;

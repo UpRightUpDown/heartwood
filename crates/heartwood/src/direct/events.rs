@@ -7,13 +7,14 @@
 //! The first such place is dealt with, with everything that happens there at
 //! once, and the rest is placed again.
 
+use super::area::{Loop, share};
 use super::heal::Wound;
 use super::solve::{FIT, Flaw, NEAR, SHORT, SLANT};
 use super::verify::{band, one_region};
 use super::web::{IdSet, NONE, Patch, Sides, Web};
 use super::{DirectError, Result};
 use crate::geom::{Curve, Surface};
-use crate::intersect::{SurfacePair, curve_surface};
+use crate::intersect::curve_surface;
 use crate::math::poly::Zeros;
 use crate::math::{Aabb, Point};
 use crate::topo::EdgeGeom;
@@ -429,33 +430,6 @@ impl Web<'_> {
         !one_region(&surf, sense, &[vec![(g, h & 1 == 1)], vec![(q, k & 1 == 1)]])
     }
 
-    /// Whether two edges of a face are on the same ring at `s`, and its surface has another
-    /// one in common with the surface beyond the first edge.
-    fn share_ring(&mut self, f: u32, h: u32, k: u32, s: f64) -> bool {
-        self.load_half(h ^ 1);
-        let [Some(g), Some(q)] = [h, k].map(|h| self.geom_at(h / 2, s)) else { return false };
-        if !super::heal::close_by(&g, &q) {
-            return false;
-        }
-        // A band between two surfaces that come together ends in the same way, and is gone.
-        let born = self.since(h / 2).max(self.since(k / 2));
-        let other = self.geom_at(k / 2, born).map(|q| q.mid());
-        let beyond = self.left(h ^ 1);
-        if !other.zip(self.surf(beyond, born)).is_some_and(|(p, b)| b.dist(p).abs() < NEAR) {
-            return false;
-        }
-        let [Some(a), Some(b)] = [f, beyond].map(|f| self.surf(f, s)) else { return false };
-        // The other ring can be much larger than the one that both are on.
-        let bases = [h, k].map(|h| self.edges[(h / 2) as usize].base.bbox);
-        let size = bases.iter().map(|x| x.diagonal()).fold(g.bbox.diagonal(), f64::max);
-        let region = g.bbox.grow(2.0 * size + 1e-3);
-        matches!(
-            super::solve::crossing(&a, &b, &region),
-            Some(SurfacePair::Meets { curves, .. })
-                if curves.iter().filter(|c| c.closed).count() > 1
-        )
-    }
-
     /// Deals with everything that disappears between `lo` and `s`.
     fn event(&mut self, bad: &[(u32, Flaw)], folded: &[u32], lo: f64, s: f64) -> Result<()> {
         // No way to heal a wound makes two edges of one.
@@ -476,17 +450,6 @@ impl Web<'_> {
         let most = 8 + 4 * bad.len();
         let few = |f: u32| self.few_sides(f, most).map(|hs| (f, hs));
         let sides: Vec<(u32, Sides)> = self.roots(&faces).into_iter().filter_map(few).collect();
-        // Both edges of a band are on one ring, though the surfaces still have two in common.
-        // Then one of them was lost on the way, and the band is not gone.
-        for (f, hs) in &sides {
-            if let [h, k] = hs[..]
-                && self.next(h) == h
-                && self.next(k) == k
-                && self.share_ring(*f, h, k, lo)
-            {
-                return Err(DirectError::Torn(self.faces[*f as usize].id));
-            }
-        }
         let mut before: Vec<(u32, Sides, i8)> = Vec::new();
         for (f, hs) in sides.iter().take(if self.turns { sides.len() } else { 0 }) {
             hs.iter().for_each(|h| self.load_half(h ^ 1));
@@ -554,7 +517,8 @@ impl Web<'_> {
             let ends_at_point = long.is_empty() && !hs.is_empty();
             if ends_at_point && Self::closes(&self.faces[*f as usize].old.surface) {
                 let torn = DirectError::Torn(self.faces[*f as usize].id);
-                if !self.is_small(*f, hs, lo).ok_or(torn)? {
+                let small = || self.runs_out(*f, hs, lo).or_else(|| self.is_small(*f, hs, lo));
+                if !self.shrinks_away(*f, s) && !small().ok_or(torn)? {
                     self.faces[*f as usize].whole = true;
                     closed.push((*f, hs.iter().map(|&h| self.left(h ^ 1)).collect()));
                 }
@@ -574,15 +538,15 @@ impl Web<'_> {
                 return Err(DirectError::Torn(self.faces[*f as usize].id));
             }
         }
-        // Balls and rings that are still most of their surface. When one of their edges is
-        // gone before the others, the rest can look like a strip without any width.
-        let large: Vec<u32> = sides
+        // Balls and rings that still have an area. When their edges come together at one place,
+        // or one of them is gone before the others, the rest can look like a strip without
+        // any width.
+        let whole: Vec<u32> = sides
             .iter()
             .filter(|(f, hs)| {
                 Self::closes(&self.faces[*f as usize].old.surface)
-                    && !hs.is_empty()
-                    && !self.has_more(*f)
-                    && self.is_small(*f, hs, lo) == Some(false)
+                    && !self.shrinks_away(*f, s)
+                    && (self.has_more(*f) || self.runs_out(*f, hs, lo) == Some(false))
             })
             .map(|x| x.0)
             .collect();
@@ -614,7 +578,7 @@ impl Web<'_> {
             }
         }
         self.tidy(&mut w, lo, s, &[])?;
-        for f in large {
+        for f in whole {
             let p = &self.faces[f as usize];
             if !p.live && p.into == f {
                 return Err(DirectError::Torn(p.id));
@@ -867,15 +831,74 @@ impl Web<'_> {
         }
     }
 
+    /// Whether nothing is left of the whole ball, or of the tube of a ring, at `s`. A face is
+    /// given up when its edges are shorter than [`NEAR`], and the radius is smaller still.
+    fn shrinks_away(&self, f: u32, s: f64) -> bool {
+        match self.surf(f, s).as_deref() {
+            None => true,
+            Some(Surface::Sphere { r, .. } | Surface::Torus { minor: r, .. }) => *r < NEAR,
+            _ => false,
+        }
+    }
+
+    /// Whether the area of a face on a ball or a ring goes to nothing at `lo`. `None` when
+    /// nobody can tell.
+    ///
+    /// The boundary has the same area to its left when the face is nearly the whole surface,
+    /// up to that surface. A little earlier the rest of it is large enough to see its sign.
+    fn runs_out(&self, f: u32, hs: &[u32], lo: f64) -> Option<bool> {
+        /// More than this is no rest. Areas go like the root of what is left of the way, and
+        /// the first look is a billionth of the way back.
+        const MUCH: f64 = 0.01;
+        /// Less than this can be the error of the area.
+        const LITTLE: f64 = 1e-4;
+        let born = hs.iter().map(|h| self.since(h / 2)).fold(0.0, f64::max);
+        let mut back = 1e-9 * (lo - born);
+        loop {
+            let s = (lo - back).max(born);
+            if let Some(part) = self.share_at(f, hs, s) {
+                if part.abs() > MUCH {
+                    return (part < 0.0 || back < 1e-6 * (lo - born)).then_some(false);
+                }
+                if part.abs() > LITTLE {
+                    return Some(part > 0.0);
+                }
+            }
+            if s == born {
+                return None;
+            }
+            back *= 4.0;
+        }
+    }
+
+    /// The part of its ball or ring that a face covers at `s`, as in [`share`].
+    fn share_at(&self, f: u32, hs: &[u32], s: f64) -> Option<f64> {
+        let surf = self.surf(f, s)?;
+        let mut left: Sides = hs.iter().copied().collect();
+        let mut loops: Vec<Loop> = Vec::new();
+        while let Some(&first) = left.first() {
+            let mut l = Loop::new();
+            let mut h = first;
+            loop {
+                let i = left.iter().position(|&x| x == h)?;
+                left.remove(i);
+                l.push((self.geom_at(h / 2, s)?, h & 1 == 1));
+                h = self.next(h);
+                if h == first {
+                    break;
+                }
+            }
+            loops.push(l);
+        }
+        share(&surf, self.faces[f as usize].sense, &loops)
+    }
+
     fn outline(&self, f: u32, hs: &[u32], s: f64) -> Option<Outline> {
         let surf = self.surf(f, s)?;
         let mut around = crate::math::Vec3::ZERO;
         let mut len = 0.0;
         let mut region = Aabb::EMPTY;
         let mut first = None;
-        // The way out of the face, on average. At one place of a long strip around a ball it
-        // can point away from the middle of the strip.
-        let mut out = crate::math::Vec3::ZERO;
         for &h in hs {
             let g = self.geom_at(h / 2, s)?;
             let o = *first.get_or_insert(g.start());
@@ -885,13 +908,11 @@ impl Web<'_> {
                 let c = (p - o).cross(q - o);
                 around += if h & 1 == 1 { c } else { -c };
                 len += p.dist(q);
-                out += self.normal(f, &surf, q) * p.dist(q);
                 region.add(q);
                 p = q;
             }
         }
-        first?;
-        let side = out.try_unit().map_or(0.0, |n| around.dot(n));
+        let side = around.dot(self.normal(f, &surf, first?));
         Some(Outline { side, around: around.norm(), len, size: region.diagonal() })
     }
 
