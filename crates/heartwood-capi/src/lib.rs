@@ -71,6 +71,7 @@ pub mod report;
 pub mod sweep;
 pub mod topology;
 pub mod types;
+pub mod view;
 #[cfg(target_family = "wasm")]
 pub mod web;
 

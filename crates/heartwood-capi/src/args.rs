@@ -33,7 +33,7 @@ macro_rules! plain {
     )+};
 }
 plain!(u8, u32, usize, f64, Text, HwVec2, HwVec3, HwFrame, HwAxis, HwTransform, HwDraw, HwStep);
-plain!(HwMeshOptions, HwStepOptions);
+plain!(HwMeshOptions, HwStepOptions, HwViewOptions);
 // SAFETY: a raw pointer.
 unsafe impl<T: Object> Plain for Handle<T> {}
 

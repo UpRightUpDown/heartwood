@@ -12,7 +12,7 @@ use heartwood_capi::args::*;
 use heartwood_capi::object::*;
 use heartwood_capi::types::*;
 use heartwood_capi::{
-    body::*, file::*, measure::*, mesh::*, relate::*, report::*, sweep::*, topology::*,
+    body::*, file::*, measure::*, mesh::*, relate::*, report::*, sweep::*, topology::*, view::*,
 };
 use heartwood_capi::{hw_free, hw_last_error, hw_live_objects};
 use std::collections::BTreeMap;
@@ -161,6 +161,13 @@ value! {
         // Fine meshes that are not quite refused would take most of the time.
         let mut one = || if h.wrong() { [0.0, -1.0, f64::NAN, 1e-300, 1e-9, 1e300][h.below(6)] } else { 0.3 };
         HwMeshOptions { chord: one(), angle: one() }
+    };
+    HwViewOptions: |h| HwViewOptions {
+        direction: Value::value(h),
+        up: Value::value(h),
+        tolerance: h.number(),
+        no_hidden: h.below(2) as i32,
+        no_smooth: h.below(2) as i32,
     };
     HwStepOptions: |h| HwStepOptions {
         name: Argument::make(h),
@@ -336,6 +343,7 @@ fn functions() -> Vec<Entry> {
             hw_profile_place hw_extrude hw_pipe hw_vertex hw_face hw_face_area hw_edge
             hw_mesh hw_bytes_view hw_import_read hw_import_counts hw_import_warning
             hw_import_tolerance hw_edge_length hw_distance hw_clash hw_group hw_section
+            hw_picture_bytes
             hw_versions_get;
         (_ _ _ _):
             hw_cylinder hw_torus hw_union_all hw_rotate hw_scale hw_profile
@@ -345,11 +353,11 @@ fn functions() -> Vec<Entry> {
             hw_import_body hw_import_bytes hw_import_save hw_find_face hw_find_edge
             hw_closer_than hw_group_nearest hw_group_closest hw_section_curves hw_split
             hw_report_changed hw_report_then hw_native_bytes hw_native_save
-            hw_versions_append;
+            hw_versions_append hw_picture_lines;
         (_ _ _ _ _):
             hw_block hw_cone hw_prism hw_translate hw_locate hw_face_edges hw_edge_point
             hw_tag_faces hw_step_bytes hw_step_save hw_boolean hw_subtract_all
-            hw_group_clashes hw_report_runs;
+            hw_group_clashes hw_report_runs hw_draw hw_picture_points;
         (_ _ _ _ _ _):
             hw_audit_boolean hw_edge_line hw_section_line hw_report_before;
         (_ _ _ _ _ _ _):
@@ -402,6 +410,9 @@ fn stock(h: &mut Hostility) {
     let file = Handle::from_number(h.live[HwVersions::NAME][0]);
     assert_eq!(hw_versions_append(file, one, 1, no_names), HW_OK);
     add::<HwGroup>(h, |o| hw_group(one, 1, o));
+    // SAFETY: null pointers.
+    let (stay, iso) = unsafe { (List::new(std::ptr::null()), In::new(std::ptr::null())) };
+    add::<HwPicture>(h, |o| hw_draw(one, stay, 1, iso, o));
     // SAFETY: a null pointer.
     add::<HwMesh>(h, |o| hw_mesh(body, unsafe { In::new(std::ptr::null()) }, o));
     // SAFETY: one body and null pointers.
@@ -492,7 +503,7 @@ fn run(seed: u64, calls: usize) -> BTreeMap<String, (u64, usize)> {
             slowest = (time, *name, i);
         }
         *statuses.entry(name).or_default().entry(status).or_default() += 1;
-        assert!((HW_OK..=HW_ERROR_RELATE).contains(&status), "{name} gave {status}");
+        assert!((HW_OK..=HW_ERROR_VIEW).contains(&status), "{name} gave {status}");
         if status != HW_OK {
             assert!(!last_error().is_empty());
         }

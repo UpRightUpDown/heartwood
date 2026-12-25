@@ -27,6 +27,7 @@ constants! { HwStatus:
     HW_ERROR_INTERNAL = 12,
     HW_ERROR_DAMAGED = 13,
     HW_ERROR_RELATE = 14,
+    HW_ERROR_VIEW = 15,
 }
 constants! { i32:
     HW_UNION = 0,
@@ -74,6 +75,11 @@ constants! { i32:
     HW_HYPERBOLA = 4,
     HW_INTERSECTION = 5,
     HW_NURBS_CURVE = 6,
+    HW_SHARP = 0,
+    HW_OUTLINE = 1,
+    HW_SMOOTH = 2,
+    HW_PICTURE_SVG = 0,
+    HW_PICTURE_DXF = 1,
     HW_FORMAT_STL = 0,
     HW_FORMAT_STL_TEXT = 1,
     HW_FORMAT_OBJ = 2,
@@ -173,6 +179,29 @@ structs! {
         index_count: usize,
     }
     HwMeshMeasure { volume: f64, area: f64, closed: i32 }
+    HwViewOptions {
+        direction: HwVec3,
+        up: HwVec3,
+        tolerance: f64,
+        no_hidden: i32,
+        no_smooth: i32,
+    }
+    HwPictureLine {
+        shape: i32,
+        kind: i32,
+        visible: i32,
+        body: u32,
+        on: i32,
+        id: u32,
+        start: HwVec2,
+        end: HwVec2,
+        center: HwVec2,
+        radius: f64,
+        minor_radius: f64,
+        tilt: f64,
+        angle: f64,
+        turn: f64,
+    }
     HwStepOptions {
         name: Text,
         time: Text,

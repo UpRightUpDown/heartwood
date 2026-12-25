@@ -48,6 +48,7 @@ objects! {
     HwGroup => crate::relate::GroupObject, "a group";
     HwSection => crate::relate::SectionObject, "a section";
     HwReport => Report, "a report";
+    HwPicture => crate::view::PictureObject, "a picture";
 }
 
 /// The numbers are spread out already.
