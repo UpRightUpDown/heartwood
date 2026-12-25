@@ -1,5 +1,8 @@
 //! Masses, lengths and meshes against closed forms, and the numbers beneath them.
 
+#[path = "common/lists.rs"]
+mod lists;
+
 use heartwood::boolean::{intersect, subtract};
 use heartwood::geom::Curve;
 use heartwood::mass::{edge_length, face_mass, mass};
@@ -12,6 +15,10 @@ use heartwood::topo::{Body, EdgeGeom, FaceId};
 use std::f64::consts::{PI, TAU};
 
 const W: Frame = Frame::WORLD;
+
+fn tilted() -> Frame {
+    Frame::from_zx(vec3(3.0, -2.0, 5.0), vec3(0.3, -0.5, 0.8), vec3(1.0, 0.2, 0.0))
+}
 
 fn close(got: f64, want: f64, off: f64, what: &str) {
     assert!((got - want).abs() <= off, "{what}: {got}, not {want}");
@@ -80,6 +87,51 @@ fn slanted_cuts_and_tips() {
     let m = mass(&intersect(&cone(&W, 1.0, 0.0, 2.0), &tool).unwrap());
     close(m.volume, PI / 6.0, 1e-14, "cone");
     assert!(m.centroid.dist(vec3(1.0 / PI, 1.0 / PI, 0.5)) < 1e-13, "{:?}", m.centroid);
+}
+
+/// The rings of a rod can run around its axis either way, and can be cut into arcs. The
+/// rod stays the same.
+#[test]
+fn rods_with_other_rings() {
+    let rod = lists::Lists::of(&cylinder(&tilted(), 1.5, 2.0));
+    let right = |l: &lists::Lists, what: &str| {
+        let b = l.body();
+        assert_eq!(heartwood::topo::check(&b, 1e-7), Ok(()), "{what}");
+        let (m, want) = (mass(&b), mass(&rod.body()));
+        close(m.volume, 4.5 * PI, 1e-13, what);
+        close(m.area, 10.5 * PI, 1e-13, what);
+        assert!(m.centroid.dist(want.centroid) < 1e-13, "{what}");
+        for i in 0..9 {
+            close(m.inertia[i / 3][i % 3], want.inertia[i / 3][i % 3], 1e-11, what);
+        }
+    };
+    for turned in [0, 1] {
+        // The circle seen from its other side, and run through backwards by both faces.
+        let l = rod.clone().but(|l| {
+            l.curve(turned, |g| {
+                let Curve::Circle { f, r } = g.curve else { panic!() };
+                (Curve::circle(f.flipped(), r), g.t0, g.t1)
+            });
+            let fins = l.faces.iter_mut().flat_map(|f| f.2.iter_mut().flatten());
+            fins.filter(|x| x.0 == turned).for_each(|x| x.1 = !x.1);
+        });
+        right(&l, "a ring the other way round");
+    }
+    // Each ring as two arcs, one of a third and one of two thirds.
+    let mut l = rod.clone();
+    for ring in 0..2 {
+        let g = l.edges[ring].0.clone();
+        let cut = TAU / 3.0;
+        let first = l.verts.len();
+        l.verts.extend([(g.start(), 0.0), (g.curve.eval(cut), 0.0)]);
+        l.edges[ring] = (EdgeGeom::new(g.curve.clone(), 0.0, cut), vec![first, first + 1]);
+        l.edges.push((EdgeGeom::new(g.curve, cut, TAU), vec![first + 1, first]));
+        let other = l.edges.len() - 1;
+        for x in l.faces.iter_mut().flat_map(|f| &mut f.2).filter(|x| x[0].0 == ring) {
+            x.push((other, x[0].1));
+        }
+    }
+    right(&l, "rings in two arcs");
 }
 
 /// A face that two bodies share counts from another point in each of them.

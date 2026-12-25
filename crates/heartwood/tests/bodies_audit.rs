@@ -140,6 +140,26 @@ fn a_cube_with_one_side_turned_over() {
     }
 }
 
+/// Close to a round wall the half line of the formula runs past the rim at that small
+/// distance. The answer keeps its digits all the same.
+#[test]
+fn the_winding_close_to_round_walls() {
+    let rod = cylinder(&W, 1.0, 2.0);
+    let cone = heartwood::primitives::cone(&W, 1.0, 0.4, 2.0);
+    for away in [1e-2, 1e-3, 3e-4, 1.1e-4, 1e-5, 1e-7] {
+        for i in 0..40 {
+            let (s, c) = heartwood::math::sin_cos(0.37 * i as f64);
+            let z = 0.02 + 0.049 * i as f64;
+            for (b, r) in [(&rod, 1.0), (&cone, 1.0 - 0.3 * z)] {
+                for (way, want) in [(1.0 - away, 1.0), (1.0 + away, 0.0)] {
+                    let w = winding(b, vec3(c * r * way, s * r * way, z));
+                    assert!((w - want).abs() < 1e-9, "{away} {i}: {w}");
+                }
+            }
+        }
+    }
+}
+
 #[test]
 fn results_with_one_mistake_are_refused() {
     let union = |x, y| x || y;
