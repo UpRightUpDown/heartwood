@@ -725,9 +725,9 @@ fn edges_end_in_the_very_pole_of_their_face() {
 /// A box of 1 x 2 x 3. The file says of one side that its normal points the other way,
 /// which its loop contradicts.
 #[test]
-#[ignore = "five of the six sides come back inside out without a warning: Solid::backward in \
-            solid.rs:805 asks one face for all of a shell, and `check` has no word about a face \
-            with a negative area. Only the audit sees it"]
+#[ignore = "for five of the six sides the box comes back with that side inside out and without \
+            a warning: Solid::backward in solid.rs:805 asks one face for all of a shell, and \
+            `check` has no word about a face with a negative area. Only the audit sees it"]
 fn a_side_with_the_wrong_normal_never_comes_back_inside_out() {
     let t = text(&block(&Frame::WORLD, vec3(1.0, 2.0, 3.0)));
     for l in lines(&t, "ADVANCED_FACE") {
