@@ -405,6 +405,19 @@ fn rays_from_one_lump_into_the_next() {
     assert_marks(&join(&two, &one), o, d, &[(0.5, true), (0.5, false), (1.5, false)]);
 }
 
+/// The second lump turns an edge to the first one, 3.5e-7 away. That is less than the
+/// ray can tell apart, so it goes from one into the other, however it is asked. It starts
+/// close by, where the tree over the faces knows such a gap from none.
+#[test]
+fn a_ray_over_a_gap_that_is_too_narrow() {
+    let size = Vec3::splat(0.01);
+    let mut b = block(&W, size);
+    let askew = Frame::from_zx(vec3(0.01 + 3.5e-7, 0.005, 0.0), Vec3::Z, vec3(1.0, -1.0, 0.0));
+    b.append(&block(&askew, size));
+    let far = 0.001 + 3.5e-7 + 0.01 * 2f64.sqrt();
+    assert_marks(&b, vec3(0.009, 0.005, 0.003), Vec3::X, &[(far, false)]);
+}
+
 /// The ray goes from edge to edge of a cube. Half way it passes a hollow ball at 5e-8,
 /// so the middle does not tell whether the way there is inside.
 #[test]

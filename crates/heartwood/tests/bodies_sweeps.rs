@@ -371,6 +371,27 @@ fn a_hole_that_outgrows_its_outside() {
     assert!(matches!(got, Err(SweepError::Collapses(_))));
 }
 
+/// A wedge of 60 degrees whose tip is cut off by an arc of radius 1 about the origin. The
+/// tip of the lines would be 1.2 from there. When the walls move in, the lines get to the
+/// arc after 0.2 and the arc is gone. After 0.73 both would meet again, on the far side.
+#[test]
+fn an_arc_that_goes_and_comes_back() {
+    // On the lines through (1.2, 0) with the slope 1/2 : sqrt(3)/2, where the circle is.
+    let (s, c) = sin_cos(PI / 6.0);
+    let k = 1.2 * c - (1.0 - 1.44 * s * s).sqrt();
+    let (x, y) = (1.2 - k * c, k * s);
+    let p = drawn(W, |d| {
+        d.move_to((1.2 - 20.0 * c, -20.0 * s)).line_to((x, -y));
+        d.arc_to((0.0, 0.0), (x, y), Turn::Left).line_to((1.2 - 20.0 * c, 20.0 * s)).close();
+    })
+    .unwrap();
+    assert!(extrude_drafted(&p, 1.0, heartwood::math::atan2(0.1, 1.0)).is_ok());
+    for lean in [0.5, 0.75, 0.8, 0.9] {
+        let got = extrude_drafted(&p, 1.0, heartwood::math::atan2(lean, 1.0));
+        assert!(matches!(got, Err(SweepError::Collapses(_))), "{lean}");
+    }
+}
+
 /// Three quarters of a disc of radius 2, which has a corner at its centre.
 fn three_quarters(d: &mut Draw) {
     d.move_to((0.0, 0.0)).line_to((2.0, 0.0)).arc_to((0.0, 0.0), (0.0, -2.0), Turn::Left).close();
