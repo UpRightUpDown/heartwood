@@ -31,6 +31,7 @@ use std::f64::consts::TAU;
 use std::ops::Range;
 use std::sync::Arc;
 
+mod facets;
 pub mod given;
 
 /// Edges and vertices of a file may be this far (in millimetres) from where
@@ -262,9 +263,15 @@ pub struct Made {
 /// Reads the faces of all shells into a solid.
 type Load<'l> = &'l dyn Fn(&mut Solid) -> Result<()>;
 
-/// Reads a solid or a shell based surface model.
+/// Whether something with this name is a solid that consists of triangles.
+pub fn has_facets(name: &[u8]) -> bool {
+    matches!(name, b"TESSELLATED_SOLID" | b"TESSELLATED_SHELL")
+}
+
+/// Reads a solid, a shell based surface model or a closed set of triangles.
 pub fn read(geo: &Geometry, slots: &mut Slots, e: Entity) -> Result<Made> {
-    attempts(geo, slots, e, &|s| s.shells(e))
+    let facets = has_facets(geo.file.record(e)?.0);
+    attempts(geo, slots, e, &|s| if facets { s.facets(e) } else { s.shells(e) })
 }
 
 fn attempts(geo: &Geometry, slots: &mut Slots, e: Entity, load: Load) -> Result<Made> {
@@ -1409,7 +1416,9 @@ impl Solid<'_, '_, '_> {
     fn settle_face(&mut self, mut f: RawFace) -> Result<()> {
         self.expand(&mut f.loops);
         let seam = self.remove_seams(&mut f.loops);
-        let at = self.geo.get(f.id)?;
+        let Some(at) = self.geo.file.get(f.id) else {
+            return Err(self.at(f.id, "this face does not exist"));
+        };
         let patch = match f.surface {
             SurfaceIn::Exact { surface, same } => {
                 let face = FaceIn {

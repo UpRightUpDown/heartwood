@@ -108,6 +108,11 @@ impl<'f, 'a> Geometry<'f, 'a> {
             return Err(self.wrong(e, "CARTESIAN_POINT"));
         }
         c.skip()?;
+        self.coordinates(e, &mut c)
+    }
+
+    /// A list of up to three coordinates in the parameters of `e`.
+    pub fn coordinates(&self, e: Entity, c: &mut Cursor) -> Result<Point> {
         c.open()?;
         let mut p = [0.0; 3];
         for x in &mut p {
