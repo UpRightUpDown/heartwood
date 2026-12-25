@@ -436,6 +436,32 @@ fn a_rim_through_the_poles_of_a_spline() {
     has_volume(&export(&as_splines(&b, 1.0), &PLAIN, &mut Rng::new(1)), want, 1e-9);
 }
 
+/// A ring of radii 10 and 3, of which a plane at x = d takes away all that is below it.
+/// Slices at each height are parts of an annulus, and these have a formula.
+fn cut_ring(d: f64) -> f64 {
+    let part = |r: f64| if r > d { r * r * (d / r).acos() - d * (r * r - d * d).sqrt() } else { 0.0 };
+    let n = 200_000;
+    let slice = |i: usize| {
+        let c = (PI * ((i as f64 + 0.5) / n as f64 - 0.5)).cos();
+        (part(10.0 + 3.0 * c) - part(10.0 - 3.0 * c)) * 3.0 * c
+    };
+    (0..n).map(slice).sum::<f64>() * PI / n as f64
+}
+
+/// The plane passes the saddle of the ring at 3e-5 mm, where two branches of the curve
+/// almost meet. The 45 points in the file lie on the right one, to the last digit.
+#[test]
+#[ignore = "between the points the curve strays: 440.739 mm3 instead of 441.112, no warning, and the audit fails"]
+fn a_plane_close_to_the_saddle_of_a_ring() {
+    let d = 7.0 + 3e-5;
+    let ring = p::torus(&Frame::WORLD, 10.0, 3.0);
+    let half = p::block(&Frame::WORLD.at(vec3(d, -30.0, -30.0)), vec3(60.0, 60.0, 60.0));
+    let b = boolean(&ring, &half, Op::Intersect).unwrap();
+    assert!((mass(&b).volume / cut_ring(d) - 1.0).abs() < 1e-6);
+    let x = read(&export(&b, &PLAIN, &mut Rng::new(1)).text()).unwrap();
+    assert!((volume(&x) / cut_ring(d) - 1.0).abs() < 1e-6, "{} {:?}", volume(&x), x.warnings);
+}
+
 // Refusals of ordinary files.
 
 /// Writes a file with one user field of a whole number behind every node.
