@@ -540,3 +540,120 @@ fn ends_of_long_curves_are_on_both_surfaces() {
     let (n, off, _) = curves(&a, &b, &region);
     assert!(n > 0 && off < 1e-7, "{n} curves, {off:e} off");
 }
+
+/// A rod as thin as a hair through the tube of a ring cuts out two tiny loops. Too
+/// thin to tell, it is refused, and it never goes missing.
+#[test]
+fn hairs_through_a_ring() {
+    let ring = Surface::Torus { f: Frame::WORLD, major: 10.0, minor: 3.0 };
+    let region = Aabb { min: vec3(-13.0, -13.0, -20.0), max: vec3(13.0, 13.0, 20.0) };
+    for (x, z) in [(10.0, Vec3::Z), (9.0, vec3(0.3, 0.2, 1.0).unit())] {
+        for k in 0..=14 {
+            let r = powf(10.0, -0.5 * k as f64);
+            let rod = Surface::Cylinder { f: along(vec3(x, 0.0, 0.0), z), r };
+            match intersect_surfaces(&ring, &rod, &region, 1e-7) {
+                SurfacePair::Meets { .. } => {
+                    let (n, off, _) = curves(&ring, &rod, &region);
+                    assert!(n == 2 && off < 1e-7, "{r:e}: {n} curves, {off:e} off");
+                }
+                _ => assert!(r < 5e-6, "{r:e} is thick enough"),
+            }
+        }
+    }
+}
+
+/// Two cones of the same angle side by side meet in one hyperbola, however far they are
+/// apart. Every line on one of them meets the other only once, and the second time at
+/// infinity.
+#[test]
+fn cones_of_one_angle_side_by_side() {
+    let taper = |o: Vec3| Surface::cone(at(o.x, o.y, o.z), 1.0, 0.6435);
+    for i in 0..24 {
+        for k in 0..=11 {
+            let d = dir(90.0, 15.0 * i as f64 + 0.3) * powf(10.0, -0.5 * k as f64);
+            let (a, b) = (taper(Vec3::ZERO), taper(d + vec3(0.0, 0.0, 0.7 * d.x)));
+            // The turning point of the hyperbola is close to the two apexes.
+            let (n, off, _) = curves(&a, &b, &cube(Vec3::ZERO, 3.0));
+            assert!(n == 1 && off < 1e-7, "{d:?}: {n} curves, {off:e} off");
+        }
+    }
+}
+
+/// Two cones that have parallel lines, beside each other. On the way to them both roots
+/// go to infinity together, and rounding made dozens of curves of that place.
+#[test]
+fn cones_with_parallel_lines() {
+    let mut r = Rng::new(3);
+    let (sin, cos) = sin_cos(0.6435 - 0.4);
+    for _ in 0..16 {
+        let t = Turn::new(&mut r);
+        for k in 0..=7 {
+            let h = powf(10.0, -2.0 - 0.5 * k as f64);
+            let a = Surface::cone(t.put(Frame::WORLD), 0.0, 0.6435);
+            let b = Surface::cone(t.put(along(vec3(0.0, h, 0.0), vec3(sin, 0.0, cos))), 0.0, 0.4);
+            let (n, off, _) = curves(&a, &b, &cube(Vec3::ZERO, 3.0));
+            assert!(n == 1 && off < 1e-7, "{h:e} beside: {n} curves, {off:e} off");
+        }
+    }
+}
+
+/// A slender cone that shares the apex and one line with a wider one, moved by a hair.
+/// The boolean dropped the curve in which they cross when the edges knew nothing of it,
+/// and the tip that sticks out stayed on.
+#[test]
+fn cones_with_almost_one_apex() {
+    let (outer, inner) = (0.6435011087932844, 0.4);
+    let ((so, co), (si, ci)) = (sin_cos(outer), sin_cos(inner));
+    let (sin, cos) = sin_cos(outer - inner);
+    let z = vec3(sin, 0.0, cos);
+    let wide = cone(&Frame::WORLD, 0.0, 4.0 * so / co, 4.0);
+    // How deep a point near the apex `o` is inside of a cone.
+    let depth = |p: Vec3, o: Vec3, z: Vec3, (s, c): (f64, f64)| {
+        let q = p - o;
+        q.dot(z) * s - q.reject(z).norm() * c
+    };
+    let mut r = Rng::new(7);
+    for k in 0..=6 {
+        for way in [Vec3::X, -Vec3::X, Vec3::Y, vec3(0.48, 0.6, 0.64), vec3(-0.48, 0.6, -0.64)] {
+            let h = powf(10.0, -5.5 + 0.25 * k as f64);
+            let o = way * h;
+            let slim = cone(&along(o, z), 0.0, 2.0 * si / ci, 2.0);
+            let t = Transform::rotate(vec3(3.0, 4.0, -5.0), vec3(0.3, -0.7, 0.5), 1.1);
+            let [Ok(c), Ok(turned)] =
+                [intersect(&wide, &slim), intersect(&wide.transformed(&t), &slim.transformed(&t))]
+            else {
+                continue;
+            };
+            for _ in 0..500 {
+                let p = vec3(r.unit() - 0.3, r.unit() - 0.5, r.unit() - 0.2) * (8.0 * h);
+                let d = [depth(p, Vec3::ZERO, Vec3::Z, (so, co)), depth(p, o, z, (si, ci))];
+                if d[0].abs().min(d[1].abs()) > 2e-6 {
+                    let want = if d[0].min(d[1]) > 0.0 { Side::In } else { Side::Out };
+                    assert_eq!(contains(&c, p, 0.0), want, "moved by {o:?}, at {p:?}, {d:?} deep");
+                    let q = t.point(p);
+                    assert_eq!(contains(&turned, q, 0.0), want, "turned, moved by {o:?}, at {p:?}, {d:?} deep");
+                }
+            }
+        }
+    }
+}
+
+/// Two rings that are nearly the same stand at a tiny angle where they cross. The
+/// curves were cut into tens of thousands of pieces there.
+#[test]
+fn nearly_equal_rings_need_few_nodes() {
+    let ring = |f: Frame, minor: f64| Surface::Torus { f, major: 2.0, minor };
+    let a = ring(Frame::WORLD, 0.7);
+    for k in 2..=12 {
+        let h = powf(10.0, -0.5 * k as f64);
+        for b in [ring(at(h, 0.0, 0.0), 0.7), ring(along(Vec3::ZERO, vec3(h, 0.0, 1.0).unit()), 0.7)] {
+            let SurfacePair::Meets { curves, .. } = intersect_surfaces(&a, &b, &cube(Vec3::ZERO, 3.0), 1e-7)
+            else {
+                continue;
+            };
+            let nodes = curves.iter().map(|c| if let Curve::Section(s) = &c.curve { s.nodes.len() } else { 0 });
+            let n: usize = nodes.sum();
+            assert!(n < 4000, "{n} nodes for rings {h:e} apart");
+        }
+    }
+}

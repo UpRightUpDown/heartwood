@@ -9,6 +9,7 @@
 //! of both solids is so in the result as well.
 
 use heartwood::TOL;
+use heartwood::audit::Rng;
 use heartwood::boolean::{Op, attempt};
 use heartwood::geom::{Curve, Surface};
 use heartwood::intersect::{SurfacePair, intersect_surfaces};
@@ -70,7 +71,7 @@ impl Solid {
             Slab(_, s) => (0.5 * s.x - q.x.abs()).min(0.5 * s.y - q.y.abs()).min(-q.z).min(q.z + s.z),
         }
     }
-    fn moved(&self, t: &Transform, grow: f64) -> Solid {
+    pub fn moved(&self, t: &Transform, grow: f64) -> Solid {
         let g = self.frame();
         let f = Frame { o: t.point(g.o), x: t.dir(g.x), y: t.dir(g.y), z: t.dir(g.z) };
         match *self {
@@ -338,37 +339,61 @@ pub fn judge_solids(a: &Solid, b: &Solid, spots: &[Point]) -> (Vec<String>, Vec<
     (bad, refused)
 }
 
+/// Some random position.
+pub fn position(seed: u64) -> Transform {
+    let mut r = Rng::new(seed);
+    let mut v = || vec3(r.unit() - 0.5, r.unit() - 0.5, r.unit() - 0.5);
+    let (o, axis) = (v() * 20.0, v());
+    Transform::rotate(o, axis, r.unit() * TAU)
+}
+
 /// Every change by 1e-9 to 1, in half decades and both ways, of the cases and ways
 /// that have these parts in their names. Prints a row for each: `.` for right, `#` for
-/// wrong, `-` for refused and `P` for a panic. Returns how many are wrong.
-pub fn table(solids: bool, case: &str, way: &str, part: (usize, usize)) -> usize {
+/// wrong, `-` for refused and `P` for a panic. With `every`, only one of so many changes
+/// is tried, another one in every row. A `turn` other than 0 puts every row in some random
+/// position, because a lot of rounding is exactly zero while the axes are along the
+/// coordinates. Returns how many are wrong and how many refused.
+pub fn table(
+    solids: bool,
+    case: &str,
+    way: &str,
+    part: (usize, usize),
+    every: usize,
+    turn: u64,
+) -> (usize, usize) {
     use std::sync::Mutex;
     use std::sync::atomic::{AtomicUsize, Ordering};
     let all = cases();
     let rows = (0..all.len()).flat_map(|i| (0..WAYS.len()).map(move |w| (i, w)));
     let rows: Vec<(usize, usize)> =
         rows.filter(|&(i, w)| all[i].name.contains(case) && WAYS[w].contains(way)).skip(part.0).step_by(part.1).collect();
-    let judge = |c: &Case, b: &Solid| -> Result<Vec<String>, String> {
+    let judge = |c: &Case, b: &Solid, t: &Transform| -> Result<Vec<String>, String> {
+        let (a, b) = (c.a.moved(t, 0.0), b.moved(t, 0.0));
+        let spots: Vec<Point> = c.spots.iter().map(|p| t.point(*p)).collect();
         if !solids {
-            return judge_curves(&c.a.surface(), &b.surface(), &c.spots);
+            return judge_curves(&a.surface(), &b.surface(), &spots);
         }
-        let (bad, refused) = judge_solids(&c.a, b, &c.spots);
+        let (bad, refused) = judge_solids(&a, &b, &spots);
         if bad.is_empty() && !refused.is_empty() { Err(refused.join(" ")) } else { Ok(bad) }
     };
-    let (next, wrong) = (AtomicUsize::new(0), AtomicUsize::new(0));
+    let (next, wrong, refused) = (AtomicUsize::new(0), AtomicUsize::new(0), AtomicUsize::new(0));
     let out = Mutex::new(());
     std::thread::scope(|s| {
         for _ in 0..std::thread::available_parallelism().map_or(1, |n| n.get()) {
             s.spawn(|| {
                 while let Some(&(i, w)) = rows.get(next.fetch_add(1, Ordering::Relaxed)) {
                     let c = &all[i];
+                    let t = if turn == 0 { Transform::IDENTITY } else { position(1000 * turn + (8 * i + w) as u64) };
                     let (mut row, mut notes) = (String::new(), String::new());
-                    for k in (0..19).chain(100..119) {
+                    for (n, k) in (0..19).chain(100..119).enumerate() {
+                        if (n + 5 * i + w) % every != 0 {
+                            continue;
+                        }
                         let h = if k < 100 { 1.0 } else { -1.0 } * powf(10.0, 0.5 * (k % 100) as f64 - 9.0);
                         // A ring that crosses its own axis is a surface and no solid.
                         let whole = |b: &Solid| !solids || !matches!(b, Ring(_, a, r) if r >= a);
                         let Some(b) = change(c, w, h).filter(whole) else { row.push(' '); continue };
-                        let got = std::panic::catch_unwind(|| judge(c, &b));
+                        let got = std::panic::catch_unwind(|| judge(c, &b, &t));
                         let (mark, note) = match got {
                             Ok(Ok(bad)) if bad.is_empty() => ('.', String::new()),
                             Ok(Ok(bad)) => ('#', bad.join("; ")),
@@ -376,9 +401,11 @@ pub fn table(solids: bool, case: &str, way: &str, part: (usize, usize)) -> usize
                             Err(_) => ('P', "panic".into()),
                         };
                         row.push(mark);
-                        if mark == '#' || mark == 'P' {
-                            wrong.fetch_add(1, Ordering::Relaxed);
-                        }
+                        match mark {
+                            '.' => 0,
+                            '-' => refused.fetch_add(1, Ordering::Relaxed),
+                            _ => wrong.fetch_add(1, Ordering::Relaxed),
+                        };
                         if mark != '.' {
                             notes += &format!("\n    {mark} {h:.1e}: {note}");
                         }
@@ -389,18 +416,29 @@ pub fn table(solids: bool, case: &str, way: &str, part: (usize, usize)) -> usize
             });
         }
     });
-    wrong.into_inner()
+    (wrong.into_inner(), refused.into_inner())
+}
+
+/// A few changes in every row, for the curves and for the solids. The refusals that are
+/// known are bends of one thickness, tilted by a hair.
+#[test]
+fn some_changes() {
+    for (solids, every, turn) in [(false, 23, 0), (false, 11, 1), (true, 71, 0), (true, 47, 1)] {
+        let (wrong, refused) = table(solids, "", "", (0, 1), every, turn);
+        assert!(wrong == 0 && refused <= 4, "solids {solids}, turn {turn}: {wrong} wrong, {refused} refused");
+    }
 }
 
 /// All of the changes take minutes. HEARTWOOD_PAIRS picks some of them: `solids` or
-/// `curves`, a part of the name of the pair, a part of the name of the change, and which
-/// part of how many, with commas between.
+/// `curves`, a part of the name of the pair, a part of the name of the change, which part
+/// of how many, and the number of a turn, with commas between.
 #[test]
 #[ignore = "takes minutes"]
 fn all_changes() {
     let which = std::env::var("HEARTWOOD_PAIRS").unwrap_or_default();
-    let w: Vec<&str> = which.split(',').chain([""; 5]).collect();
+    let w: Vec<&str> = which.split(',').chain([""; 6]).collect();
     let number = |s: &str, or: usize| s.parse().unwrap_or(or);
-    let wrong = table(w[0] != "curves", w[1], w[2], (number(w[3], 0), number(w[4], 1)));
-    assert_eq!(wrong, 0, "wrong results");
+    let part = (number(w[3], 0), number(w[4], 1));
+    let (wrong, refused) = table(w[0] != "curves", w[1], w[2], part, 1, number(w[5], 0) as u64);
+    assert_eq!(wrong, 0, "wrong results, and {refused} refused");
 }

@@ -10,6 +10,7 @@ use crate::math::poly::{Params, bernstein, nodes, quadratic, zeros};
 use crate::math::vec::{Vec2, vec2, vec3};
 use crate::math::{Aabb, Frame, Point, Vec3, asin, atan2, sin_cos, sq, wrap_angle};
 use smallvec::{SmallVec, smallvec};
+use std::cell::Cell;
 use std::f64::consts::{FRAC_1_SQRT_2, FRAC_PI_2, FRAC_PI_4, PI, TAU};
 use std::sync::Arc;
 
@@ -590,6 +591,9 @@ pub(super) struct Quadric {
     c: f64,
 }
 
+/// A few units of the last place of one.
+const FEW: f64 = 32.0 * f64::EPSILON;
+
 impl Quadric {
     /// The equation of a surface for places around `near`, up to about `size`
     /// away.
@@ -622,15 +626,20 @@ impl Quadric {
             self.m * q.norm2() - (self.s * dz + 2.0 * self.l) * dz - self.c,
         )
     }
-    /// Whether `a` of [`Quadric::along`] is nothing but rounding for this direction.
-    /// Its two parts are squares of lengths that are known to a few units of the last
-    /// place of one. A fixed limit would not do, because `a` counts by the square of
-    /// the way along the line, and that can be millions.
-    fn never_bends(&self, w: Vec3) -> bool {
-        let up = w.dot(self.z);
-        let x = (w - self.z * up).norm();
-        let noise = 32.0 * f64::EPSILON * (self.m * x + (self.s * up).abs());
-        (self.m * x * x - self.s * up * up).abs() <= noise
+    /// How much of `a`, `b` and `c` of [`Quadric::along`] can be rounding. The parts of
+    /// `a` are squares of lengths that are known to a few units of the last place of
+    /// one. A fixed limit would not do, because `a` counts by the square of the way
+    /// along the line, and that can be millions.
+    fn noise(&self, p: Point, w: Vec3) -> (f64, f64, f64) {
+        let d = p - self.o;
+        let (dz, wz) = (d.dot(self.z), w.dot(self.z));
+        let (q, x) = ((d - self.z * dz).norm(), (w - self.z * wz).norm());
+        let up = (self.s * dz).abs() + self.l.abs();
+        (
+            FEW * (self.m * x + (self.s * wz).abs()),
+            FEW * (self.m * q + up),
+            FEW * (self.m * q * q + 2.0 * up * dz.abs() + self.c),
+        )
     }
     pub fn at(&self, p: Point) -> f64 {
         self.along(p, Vec3::ZERO).2
@@ -680,6 +689,8 @@ pub(super) struct Rulings<'a> {
     lo: f64,
     hi: f64,
     limit: f64,
+    /// A root near the region was left out, because rounding decides where it is.
+    pub lost: Cell<bool>,
 }
 
 impl<'a> Rulings<'a> {
@@ -694,9 +705,13 @@ impl<'a> Rulings<'a> {
         let half = 0.5 * (s.x * z.x.abs() + s.y * z.y.abs() + s.z * z.z.abs());
         let half = 1.05 * half + 1e-3 * region.diagonal();
         let limit = 1e3 * (region.diagonal() + mid.abs() + 1.0);
-        let mut out = Rulings { a, b, o, r, q, flat: false, lo: mid - half, hi: mid + half, limit };
+        let (lo, hi) = (mid - half, mid + half);
+        let mut out = Rulings { a, b, o, r, q, flat: false, lo, hi, limit, lost: Cell::new(false) };
         // The first coefficient is a trigonometric polynomial of degree two.
-        out.flat = (0..5).all(|i| out.q.never_bends(out.ruling(TAU * i as f64 / 5.0).1));
+        out.flat = (0..5).all(|i| {
+            let (p, w) = out.ruling(TAU * i as f64 / 5.0);
+            out.q.along(p, w).0.abs() <= out.q.noise(p, w).0
+        });
         Some(out)
     }
     fn ruling(&self, u: f64) -> (Point, Vec3) {
@@ -715,6 +730,21 @@ impl<'a> Rulings<'a> {
     fn on_ruling(&self, (p, w): (Point, Vec3)) -> (f64, f64, f64) {
         let (a, b, c) = self.q.along(p, w);
         (if self.flat { 0.0 } else { a }, b, c)
+    }
+    /// Whether rounding decides where the root `v` is.
+    ///
+    /// Two cones can have rulings that are parallel. On the way there both roots go to
+    /// infinity together, until the first two coefficients are nothing but rounding,
+    /// and their quotient can be anything. When the third one is rounding as well, the
+    /// two have the ruling in common, and every place on it is right.
+    fn blind(&self, (p, w): (Point, Vec3), (a, b, c): (f64, f64, f64), v: f64) -> bool {
+        // Nearly always the first coefficient is far above its rounding.
+        if a.abs() > 100.0 * FEW || self.flat {
+            return false;
+        }
+        let (na, nb, nc) = self.q.noise(p, w);
+        let v = v.abs();
+        na * v > 0.1 * (b.abs() + a.abs() * v) && c.abs() > nc + (2.0 * nb + na * v) * v
     }
     fn valid(&self, p: Point, v: f64) -> bool {
         let eps = 1e-9;
@@ -737,11 +767,14 @@ impl Sweep for Rulings<'_> {
         let (a, b, c) = self.on_ruling((p, w));
         let d = b * b - a * c;
         let v = -b / a;
-        if v.abs() <= self.limit {
+        // Where the roots merge too far away to matter, only the sign counts. One that
+        // is rounding may not end a stretch.
+        if self.blind((p, w), (a, b, c), v) {
+            1.0
+        } else if v.abs() <= self.limit {
             self.b.dist(p + w * v).abs().copysign(d)
         } else {
-            // The roots merge too far away to matter.
-            if d >= 0.0 { 1.0 } else { -1.0 }
+            1f64.copysign(d)
         }
     }
     fn poly(&self, u: f64) -> f64 {
@@ -764,7 +797,16 @@ impl Sweep for Rulings<'_> {
             if (b > 0.0) == (s > 0) { c / q } else { q / a }
         };
         let x = p + w * v;
-        self.valid(x, v).then_some(x)
+        if !self.valid(x, v) {
+            return None;
+        }
+        if self.blind((p, w), (a, b, c), v) {
+            if s != 0 && d > 0.0 && self.near(x) {
+                self.lost.set(true);
+            }
+            return None;
+        }
+        Some(x)
     }
     fn poles(&self) -> Params {
         let cone = matches!(self.a, Surface::Cone { .. });
@@ -815,6 +857,7 @@ fn ruled(a: &Surface, b: &Surface, out: &mut Out) {
     let sweep = Rulings::new(a, b, &out.region).expect("the other surface is a quadric");
     let br = branches::trace(&sweep, &out.region, out.tol);
     out.traced(a, b, br);
+    out.lost |= sweep.lost.get();
 }
 
 // ---------------------------------------------------------------------------

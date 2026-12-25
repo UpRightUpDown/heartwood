@@ -511,10 +511,14 @@ pub fn sample(
     if closed {
         pts[START] = Stop { t: b, ..pts[0] };
     }
-    // Samples far from the region say nothing about the way between them. The
-    // equation tells where the curve comes near.
+    // Samples far from the region say nothing about the way between them, nor does one
+    // that is very far. The equation tells where the curve comes near.
+    let wide = sq(4.0 * region.diagonal());
     let far = |w: &[Stop]| match (w[0].p(), w[1].p()) {
-        (Some(p), Some(q)) => region.dist2(p).min(region.dist2(q)) > p.dist2(q),
+        (Some(p), Some(q)) => {
+            let (d, e) = (region.dist2(p), region.dist2(q));
+            d.min(e) > p.dist2(q) || d.max(e) > wide
+        }
         _ => true,
     };
     if pts.windows(2).any(far) {
