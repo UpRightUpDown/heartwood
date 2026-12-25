@@ -5,6 +5,7 @@
 
 #![forbid(unsafe_code)]
 
+pub mod effect;
 mod read;
 mod save;
 
