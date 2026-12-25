@@ -1,4 +1,4 @@
-//! Reading a file of either format, and files that hold many versions.
+//! Reading a file of any format, and files that hold many versions.
 
 use crate::{far_solids, load, save};
 use heartwood::Body;
@@ -18,6 +18,7 @@ use std::sync::Arc;
 pub enum ReadError {
     Io(io::Error),
     Step(StepError),
+    Parasolid(heartwood_xt::XtError),
     Native(SaveError),
     /// The file has fewer versions than the one that was asked for, counted from 0.
     NoVersion {
@@ -31,6 +32,7 @@ impl fmt::Display for ReadError {
         match self {
             ReadError::Io(e) => e.fmt(f),
             ReadError::Step(e) => e.fmt(f),
+            ReadError::Parasolid(e) => e.fmt(f),
             ReadError::Native(e) => e.fmt(f),
             ReadError::NoVersion { have: 0, .. } => write!(f, "the file holds no version"),
             ReadError::NoVersion { asked, have } => {
@@ -69,15 +71,22 @@ pub fn is_native(data: &[u8]) -> bool {
     data.starts_with(&MAGIC[..5])
 }
 
-/// Reads a STEP file, or the last version in a file of Heartwood. The first bytes tell
-/// which it is.
+/// Reads a STEP file, a Parasolid file (`.x_t` or `.x_b`), or the last version in a file
+/// of Heartwood. The first bytes tell which it is.
 ///
 /// With `check` the kernel's checker looks at every solid, and what it finds becomes a
-/// warning.
+/// warning. Solids of a Parasolid file are checked in any case, and those that do not
+/// pass are left out.
 pub fn read(data: &[u8], check: bool) -> Result<Contents, ReadError> {
     if is_native(data) {
         let saved = read_native(data)?;
         return version(&saved, saved.versions().wrapping_sub(1), data.len(), check);
+    }
+    if heartwood_xt::is_xt(data) {
+        let x = heartwood_xt::read(data).map_err(ReadError::Parasolid)?;
+        let warnings = x.warnings.iter().map(|w| w.to_string()).collect();
+        let well = x.is_well();
+        return Ok(Contents::new(x.assembly, warnings, well));
     }
     let (assembly, found) = read_assembly(data, &ReadOptions { check }).map_err(ReadError::Step)?;
     let well = found.iter().all(|w| w.kind == ErrorKind::Accuracy);

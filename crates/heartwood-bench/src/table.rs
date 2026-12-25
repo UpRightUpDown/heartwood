@@ -107,9 +107,6 @@ mod tests {
     use kernel_bench::case::{guard, off};
     use kernel_bench::{Error, Out, Res};
 
-    /// Cases that the kernel still gets wrong. Take a name out when it is right.
-    const KNOWN: [&str; 1] = ["C26/grid7x4x4"];
-
     /// What is wrong with the answer to a case.
     fn fault(c: &Case) -> Option<String> {
         let k = &mut Heartwood;
@@ -142,7 +139,6 @@ mod tests {
             .filter(|c| !c.large)
             .filter_map(|c| Some((&c.name, fault(c)?)))
             .collect();
-        let names: Vec<_> = wrong.iter().map(|w| w.0.as_str()).collect();
-        assert_eq!(names, KNOWN, "{wrong:#?}");
+        assert!(wrong.is_empty(), "{wrong:#?}");
     }
 }

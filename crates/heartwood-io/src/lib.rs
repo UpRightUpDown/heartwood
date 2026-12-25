@@ -27,7 +27,8 @@ use std::io::{self, Write};
 use std::path::Path;
 use std::sync::Arc;
 
-/// The file formats that Heartwood writes. It reads the first two.
+/// The file formats that Heartwood writes. It reads the first two, and Parasolid files
+/// too, which it does not write.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Format {
     /// Its own, which keeps every bit of a body.

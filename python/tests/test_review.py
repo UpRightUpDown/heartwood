@@ -82,7 +82,6 @@ class Copies(unittest.TestCase):
 
 
 class Files(unittest.TestCase):
-    @unittest.expectedFailure
     def test_a_face_that_is_inside_out_is_noticed(self):
         """The file has one face whose normal contradicts its loops. The body passes
         `check` and comes without a warning, but a ray that enters it leaves it."""

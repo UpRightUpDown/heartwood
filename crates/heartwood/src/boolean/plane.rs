@@ -10,7 +10,7 @@ use super::arrange::{Arrangement, NONE, Piece, arrange, pair_key};
 use super::label::{Around, State, keeps, states};
 use super::sew::sew;
 use super::split::{Frags, Halves, split, trace};
-use super::{BooleanError, Op, retry};
+use super::{BooleanError, Input, Op, retry, sound};
 use crate::math::{Frame, vec::vec3};
 use crate::par::join;
 use crate::primitives::block;
@@ -44,7 +44,7 @@ fn below(b: &Body, f: &Frame) -> Body {
 /// label the parts, which also compares what different curves say about one part.
 pub(crate) fn outlines(b: &Body, f: &Frame, careful: bool) -> Result<Vec<Vec<Side>>, BooleanError> {
     let half = below(b, f);
-    retry(|tol| {
+    let attempt = |tol| {
         let ar = arrange(b, &half, tol)?;
         if let Some(loops) = quick(&ar).filter(|_| !careful) {
             return Ok(loops);
@@ -52,7 +52,9 @@ pub(crate) fn outlines(b: &Body, f: &Frame, careful: bool) -> Result<Vec<Vec<Sid
         let mut fr = split(&ar)?;
         let states = states(&ar, &mut fr)?;
         cap(&ar, &fr, &keeps(&fr, &states, Op::Intersect))
-    })
+    };
+    // An outline is no solid that could be checked.
+    retry(attempt, |_| true)
 }
 
 /// The outline from the faces around each piece in the plane. `None` when they leave
@@ -147,14 +149,14 @@ fn cap(
             walls[p] = far_wall(ar, piece).ok_or(BooleanError::Open)?;
         }
     }
-    chains(ar, top, &halves, &walls).ok_or(BooleanError::Trace(TOP))
+    chains(ar, top, &halves, &walls).ok_or(BooleanError::Trace(Input::Second, TOP))
 }
 
 /// The parts of a solid below and above the x-y plane of a frame. The solid is cut
 /// once, and both parts are made from that.
 pub(crate) fn halves(b: &Body, f: &Frame) -> Result<(Body, Body), BooleanError> {
     let half = below(b, f);
-    retry(|tol| {
+    let attempt = |tol| {
         let ar = arrange(b, &half, tol)?;
         let mut fr = split(&ar)?;
         let states = states(&ar, &mut fr)?;
@@ -165,5 +167,6 @@ pub(crate) fn halves(b: &Body, f: &Frame) -> Result<(Body, Body), BooleanError> 
         let (low, high) =
             join(ns, || sew(ar, fr, low, Op::Intersect), || sew(ar2, fr2, high, Op::Subtract));
         Ok((low?, high?))
-    })
+    };
+    retry(attempt, |(low, high)| sound(low) && sound(high) || !sound(b))
 }

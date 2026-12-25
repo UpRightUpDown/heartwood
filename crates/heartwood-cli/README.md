@@ -67,6 +67,8 @@ place. In some files the edges lie a little beside their faces. The program then
 solid with the tolerance that its edges need, and prints that tolerance. With
 `--tolerance` you choose it yourself.
 
+Files of Parasolid (`.x_t`, `.x_b`) can be read everywhere, but not written.
+
 `heartwood help COMMAND` lists the options of a command. The ending of a file names its
 format, and `--format` overrides that. A `-` stands for standard input or output:
 

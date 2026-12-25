@@ -882,7 +882,13 @@ impl Reader<'_> {
                 Surface::Cone { f, r, sin, cos }
             }
             3 => Surface::Sphere { f, r: self.size()? },
-            4 => Surface::Torus { f, major: self.size()?, minor: self.size()? },
+            4 => {
+                // The major radius is negative for the side of a barrel. The
+                // tube has to reach past the axis then, or no point is left.
+                let (major, minor) = (self.num()?, self.size()?);
+                (major > -minor).then_some(())?;
+                Surface::Torus { f, major, minor }
+            }
             _ => return None,
         })
     }

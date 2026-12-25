@@ -1,0 +1,18 @@
+# WebAssembly has no way to ask for SIMD at run time. Every browser since March 2023
+# has it, and the kernel uses it to search its trees of boxes.
+[target.'cfg(target_family = "wasm")']
+rustflags = ["-C", "target-feature=+simd128"]
+
+# The module with threads, see js/src/threads.js. JavaScript makes its memory and has to
+# name the same limits: 16 MiB at the start, as each thread needs a stack, and at most 4 GiB.
+[target.wasm32-wasip1-threads]
+rustflags = [
+    "-C", "link-arg=--initial-memory=16777216",
+    "-C", "link-arg=--max-memory=4294967296",
+    # Prepares the first thread to make others. A program does that before `main`, and a
+    # library has to be told.
+    "-C", "link-arg=--undefined=__wasi_init_tp",
+    "-C", "link-arg=--export=__wasi_init_tp",
+    # Without this the linker wraps every function, so that each call runs them again.
+    "-C", "link-arg=--export=__wasm_call_ctors",
+]

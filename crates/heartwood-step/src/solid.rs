@@ -31,6 +31,8 @@ use std::f64::consts::TAU;
 use std::ops::Range;
 use std::sync::Arc;
 
+pub mod given;
+
 /// Edges and vertices of a file may be this far (in millimetres) from where
 /// they should be. Beyond that they do not belong together.
 pub const MAX_GAP: f64 = 1e-2;
@@ -227,6 +229,8 @@ pub struct Solid<'g, 'f, 'a> {
     gap: f64,
     /// How far an edge may be from its faces.
     pub most: f64,
+    /// For each of `faces` the instance it comes from.
+    from: Vec<u64>,
 }
 
 /// Which loops to turn round.
@@ -247,12 +251,21 @@ pub struct Made {
     pub off: f64,
     /// The largest distance of a vertex from the end of one of its edges.
     pub gap: f64,
+    /// For each face of the body the instance it comes from.
+    pub from: Vec<u64>,
 }
+
+/// Reads the faces of all shells into a solid.
+type Load<'l> = &'l dyn Fn(&mut Solid) -> Result<()>;
 
 /// Reads a solid or a shell based surface model.
 pub fn read(geo: &Geometry, slots: &mut Slots, e: Entity) -> Result<Made> {
+    attempts(geo, slots, e, &|s| s.shells(e))
+}
+
+fn attempts(geo: &Geometry, slots: &mut Slots, e: Entity, load: Load) -> Result<Made> {
     let mut turn = Turn::default();
-    let (first, mut doubt) = attempt(geo, slots, e, turn);
+    let (first, mut doubt) = attempt(geo, slots, e, load, turn);
     while first.is_err() {
         if doubt.odd && !turn.odd {
             turn.odd = true;
@@ -262,7 +275,7 @@ pub fn read(geo: &Geometry, slots: &mut Slots, e: Entity) -> Result<Made> {
             break;
         }
         let made;
-        (made, doubt) = attempt(geo, slots, e, turn);
+        (made, doubt) = attempt(geo, slots, e, load, turn);
         if made.is_ok() {
             return made;
         }
@@ -271,7 +284,13 @@ pub fn read(geo: &Geometry, slots: &mut Slots, e: Entity) -> Result<Made> {
 }
 
 /// Reads a solid. The second result says which loops it may help to turn round.
-fn attempt(geo: &Geometry, slots: &mut Slots, e: Entity, turn: Turn) -> (Result<Made>, Turn) {
+fn attempt(
+    geo: &Geometry,
+    slots: &mut Slots,
+    e: Entity,
+    load: Load,
+    turn: Turn,
+) -> (Result<Made>, Turn) {
     slots.solid += 1;
     let mut s = Solid {
         geo,
@@ -292,14 +311,16 @@ fn attempt(geo: &Geometry, slots: &mut Slots, e: Entity, turn: Turn) -> (Result<
         off: 0.0,
         gap: 0.0,
         most: MAX_GAP,
+        from: Vec::new(),
     };
-    let body = s.shells(e).and_then(|()| s.finish(e));
+    let body = load(&mut s).and_then(|()| s.finish(e));
     let doubt = s.doubt;
     let made = body.map(|body| Made {
         body,
         notes: s.notes,
         off: s.off,
         gap: s.gap,
+        from: s.from,
     });
     (made, doubt)
 }
@@ -563,6 +584,19 @@ impl Solid<'_, '_, '_> {
         let b = self.vertex(c.reference()?, b"VERTEX_POINT")?;
         let CurveIn { curve, same } = self.geo.curve(c.reference()?)?;
         let along = c.boolean()? == same;
+        self.edge_between(e, a, b, curve, along)
+    }
+
+    /// The edge from vertex `a` to vertex `b`, and whether it runs along its
+    /// curve. `along` says so too, but for open curves the vertices know better.
+    fn edge_between(
+        &mut self,
+        e: Entity,
+        a: u32,
+        b: u32,
+        curve: Curve,
+        along: bool,
+    ) -> Result<(EdgeIn, bool)> {
         let (p, q) = (self.vertices[a as usize].p, self.vertices[b as usize].p);
         let gone = EdgeIn {
             id: e.id,
@@ -1131,6 +1165,7 @@ impl Solid<'_, '_, '_> {
         for f in std::mem::take(&mut self.raw) {
             let id = f.id;
             self.settle_face(f).map_err(|x| x.entity(id))?;
+            self.from.resize(self.faces.len(), id);
         }
         let mut faces = std::mem::take(&mut self.faces);
         faces.iter_mut().for_each(|f| self.expand(&mut f.loops));
