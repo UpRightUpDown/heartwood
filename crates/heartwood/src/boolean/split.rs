@@ -148,7 +148,7 @@ fn split_face(ar: &Arrangement, f: usize) -> Result<SmallVec<[Frag; 1]>, Boolean
         whole: false,
         loops,
         charts,
-        old: (0..face.loops.len() as u32).filter(|i| af.cut.binary_search(i).is_err()).collect(),
+        old: untouched(af).collect(),
     };
     if halves.is_empty() {
         // Nothing left of the cuts.
@@ -214,20 +214,23 @@ fn split_face(ar: &Arrangement, f: usize) -> Result<SmallVec<[Frag; 1]>, Boolean
         slot[rest as usize] = names.len() as u32;
         names.push(rest);
     }
+    // Most loops of a large face belong here.
+    let rest_slot = slot[rest as usize];
     let mut boxes: SmallVec<[(Aabb, u32); 4]> = names.iter().map(|&g| (Aabb::EMPTY, g)).collect();
     for (g, c) in groups.iter().zip(&charts) {
         let b = &mut boxes[slot[*g as usize] as usize].0;
         *b = b.union(c.bbox);
     }
     boxes.retain(|b| b.1 != rest);
+    boxes.iter_mut().for_each(|b| b.0 = b.0.grow(ar.slack));
     let holes = (olds > 16 && boxes.len() > 8).then(|| Bvh::new(boxes.to_vec()));
     let near_hole = |bb: &Aabb| match &holes {
         Some(t) => {
             let any = Cell::new(false);
-            t.visit(|b| !any.get() && b.grow(ar.slack).overlaps(bb), |_| any.set(true));
+            t.visit(|b| !any.get() && b.overlaps(bb), |_| any.set(true));
             any.get()
         }
-        None => boxes.iter().any(|b| b.0.grow(ar.slack).overlaps(bb)),
+        None => boxes.iter().any(|b| b.0.overlaps(bb)),
     };
     let mut frags: SmallVec<[Frag; 1]> =
         names.iter().map(|_| Frag { side: af.side, id: af.id, ..Default::default() }).collect();
@@ -241,10 +244,10 @@ fn split_face(ar: &Arrangement, f: usize) -> Result<SmallVec<[Frag; 1]>, Boolean
         k += 1;
     }
     let plane = chart.surface().is_plane();
-    for i in 0..face.loops.len() as u32 {
-        if af.cut.binary_search(&i).is_ok() {
-            continue;
-        }
+    if rest_slot != NONE {
+        frags[rest_slot as usize].old.reserve(olds);
+    }
+    for i in untouched(af) {
         let g = if torus {
             k += 1;
             groups[k - 1]
@@ -260,6 +263,12 @@ fn split_face(ar: &Arrangement, f: usize) -> Result<SmallVec<[Frag; 1]>, Boolean
     frags.retain(|f| !f.loops.is_empty() || !f.old.is_empty());
     frags.iter().try_for_each(sound)?;
     Ok(frags)
+}
+
+/// Loops of a face that are neither cut nor touched, upwards.
+fn untouched(af: &AFace) -> impl Iterator<Item = u32> {
+    let mut cut = af.cut.iter().copied().peekable();
+    (0..af.face.loops.len() as u32).filter(move |i| cut.next_if_eq(i).is_none())
 }
 
 /// Removes inner pieces that end inside the face without cutting it.
