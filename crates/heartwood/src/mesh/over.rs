@@ -39,6 +39,7 @@ use super::sure::{Crossed, Sure};
 use crate::geom::nurbs::NurbsSurface;
 use crate::math::vec::vec2;
 use crate::math::{Point, Vec2, Vec3};
+use std::borrow::Cow;
 
 /// The surface may be higher between the places that were looked at than at any
 /// of them. Only used where there is no bound.
@@ -229,9 +230,12 @@ impl Look<'_> {
         let mut arch = arch(&a.spot, &b.spot, b.q - a.q);
         let x = (b.q.x - a.q.x).abs();
         let y = (b.q.y - a.q.y).abs();
-        let ends = range([a.q, b.q, b.q]).into();
+        let ends: [Vec2; 2] = range([a.q, b.q, b.q]).into();
         let doubt = match self.bends.sure.over([(a.cell, a.q), (b.cell, b.q), (b.cell, b.q)], ends) {
-            Some((s, _)) => (quartic(&s.four, x, y) + 4.0 * a.spot.n.dist(b.spot.n) * cubic(&s.three, x, y)) / 384.0,
+            Some((s, _)) => {
+                let s = s.near(ends).unwrap_or(*s);
+                (quartic(&s.four, x, y) + 4.0 * a.spot.n.dist(b.spot.n) * cubic(&s.three, x, y)) / 384.0
+            }
             None => f64::INFINITY,
         };
         if doubt > 0.05 * arch.most {
@@ -257,6 +261,8 @@ impl Look<'_> {
     fn quick(&self, c: [&Stop; 3], edges: [&Arch; 3]) -> Option<f64> {
         let (lo, hi) = range(c.map(|c| c.q));
         let b = self.bends.sure.one(c.map(|c| c.cell), [lo, hi])?;
+        let near = b.near([lo, hi]);
+        let b = near.as_ref().unwrap_or(b);
         let (x, y) = (hi.x - lo.x, hi.y - lo.y);
         let most = |of: fn(&Arch) -> f64| of(edges[0]).max(of(edges[1])).max(of(edges[2]));
         let (odd, turn) = (most(|e| e.odd), most(|e| e.turn).sqrt());
@@ -429,7 +435,7 @@ impl Look<'_> {
         // The bend of `q(l)` over each edge. It is that times the weights of both
         // corners.
         let q = c.map(|c| c.q);
-        let mut path = Path::new(q, corners.edges.map(|e| way.of(e.even) * -1.0));
+        let mut path = Path::new(q, corners.edges.each_ref().map(|e| way.of(e.even) * -1.0));
         // It must not lead over the end of the surface.
         let [lo, hi] = path.ends;
         let end = self.bends.hold(lo) - lo + hi - self.bends.hold(hi);
@@ -443,14 +449,16 @@ impl Look<'_> {
         }
         let sure = &self.bends.sure;
         let (b, crossed) = match sure.one(c.map(|c| c.cell), path.ends) {
-            Some(b) => (b, Crossed::default()),
+            Some(b) => (Cow::Borrowed(b), Crossed::default()),
             None => sure.over(c.map(|c| (c.cell, c.q)), path.ends)?,
         };
+        let near = b.near(path.ends);
+        let b = near.as_ref().unwrap_or(&b);
 
         // The higher derivatives often decide that nothing can be said yet. What
         // they come to for the edges is less than for the box around them, but
         // takes longer to work out.
-        let mut steps = Steps::new(&b, &path);
+        let mut steps = Steps::new(b, &path);
         let (mut rest, mut more) = steps.rest(c, &crossed, corners.turn);
         if corners.top + rest > 0.9 * limit {
             steps.shrink(&path);
@@ -514,7 +522,7 @@ impl Look<'_> {
         // The value in the middle that the corners do not tell is the sum over
         // them of an integral of the third derivative along the way there from
         // the middle, with a weight that comes to 1/36.
-        let doubt = if crossed.kinks > 0.0 { f64::INFINITY } else { path.inner(&b) / 36.0 };
+        let doubt = if crossed.kinks > 0.0 { f64::INFINITY } else { path.inner(b) / 36.0 };
         let first = total(bubble, doubt, doubt);
         if first.high + first.doubt <= limit {
             return Some(first);
@@ -656,7 +664,6 @@ impl Dual {
 
 /// The slopes of `F` along an edge, less that of the straight line between its
 /// values at the ends.
-#[derive(Clone, Copy, Default)]
 struct Edge {
     /// Half of the one at the start less the one at the end.
     even: Vec3,
@@ -686,52 +693,52 @@ struct Corners {
 impl Corners {
     #[inline]
     fn new(c: [&Stop; 3], off: Option<[Vec3; 3]>) -> Corners {
-        let mut out = Corners {
-            edges: [Edge::default(); 3],
-            high: [0.0; 3],
-            mids: [0.0; 3],
-            odd: 0.0,
-            top: 0.0,
-            long: 0.0,
-            turn: 0.0,
-            flat: 0.0,
-        };
+        let (mut high, mut side) = ([0.0; 3], 0f64);
         if let Some(off) = &off {
-            out.high = [0, 1, 2].map(|k| off[k].dot(c[k].spot.n));
             for k in 0..3 {
-                out.flat = out.flat.max((off[k] - c[k].spot.n * out.high[k]).norm());
+                high[k] = off[k].dot(c[k].spot.n);
+                side = side.max((off[k] - c[k].spot.n * high[k]).norm2());
             }
         }
-        for k in 0..3 {
+        let mut mids = [0.0; 3];
+        let (mut long, mut turn, mut most) = (0f64, 0f64, 0f64);
+        let mut edge = |k: usize| {
             let j = if k == 2 { 0 } else { k + 1 };
             let (p, r) = (&c[k].spot, &c[j].spot);
             let d = c[j].q - c[k].q;
             let e = r.p - p.p;
             let (s, t) = (e.dot(p.n), e.dot(r.n));
-            out.long = out.long.max(e.norm2());
+            long = long.max(e.norm2());
             let (f, g) = (p.dx * d.x + p.dy * d.y - e, r.dx * d.x + r.dy * d.y - e);
             let bend = r.n - p.n;
-            out.turn = out.turn.max(bend.norm2());
-            out.edges[k] = Edge {
-                even: (f - g) * 0.5,
-                odd: (f + g) * 0.5,
-            };
+            turn = turn.max(bend.norm2());
+            let mut odd = (f + g) * 0.5;
             let (mut s, mut t) = (-s, -t);
             if let Some(off) = &off {
-                out.edges[k].odd -= off[j] - off[k];
-                let rise = out.high[j] - out.high[k];
+                odd -= off[j] - off[k];
+                let rise = high[j] - high[k];
                 s += off[k].dot(bend) - rise;
                 t += off[j].dot(bend) - rise;
             }
-            out.mids[k] = 0.125 * (s - t);
-            out.odd = out.odd.max(0.5 * (s + t).abs());
+            mids[k] = 0.125 * (s - t);
+            most = most.max(0.5 * (s + t).abs());
+            Edge {
+                even: (f - g) * 0.5,
+                odd,
+            }
+        };
+        let edges = [edge(0), edge(1), edge(2)];
+        Corners {
+            edges,
+            high,
+            mids,
+            odd: most,
+            top: dome(high, mids),
+            long: long.sqrt(),
+            turn: turn.sqrt(),
+            flat: side.sqrt(),
         }
-        out.turn = out.turn.sqrt();
-        out.long = out.long.sqrt();
-        out.top = dome(out.high, out.mids);
-        out
     }
-
 }
 
 /// Bounds of the derivatives of `F` for steps in a triangle, where the parameters

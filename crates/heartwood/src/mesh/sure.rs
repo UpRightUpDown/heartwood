@@ -13,6 +13,7 @@ use super::bend::Map;
 use crate::geom::nurbs::{Hom, MAX_DEGREE, NurbsSurface, SurfaceD2};
 use crate::math::vec::vec2;
 use crate::math::{Vec2, Vec3};
+use std::borrow::Cow;
 use std::f64::consts::TAU;
 
 /// Order up to which the terms of a series are worked out.
@@ -81,19 +82,19 @@ impl Sure {
         pole: None,
     };
 
-    /// The bounds in a triangle inside the cell, which are smaller near a pole.
+    /// The bounds between two places of the cell when it is at a pole, where they
+    /// are smaller. Nothing when it is not.
     #[inline]
-    pub fn within(&self, q: [Vec2; 3]) -> Sure {
+    pub fn near(&self, [lo, hi]: [Vec2; 2]) -> Option<Sure> {
+        let p = self.pole?;
+        let far = p.far([lo, hi, hi]);
+        let k = 1 - p.level as usize;
+        let [two, three, four] = p.grow.map(|g| g * far);
         let mut b = *self;
-        if let Some(p) = b.pole {
-            let far = p.far(q);
-            let k = 1 - p.level as usize;
-            let [two, three, four] = p.grow.map(|g| g * far);
-            b.two[2 * k] = b.two[2 * k].min(two);
-            b.three[3 * k] = b.three[3 * k].min(three);
-            b.four[4 * k] = b.four[4 * k].min(four);
-        }
-        b
+        b.two[2 * k] = b.two[2 * k].min(two);
+        b.three[3 * k] = b.three[3 * k].min(three);
+        b.four[4 * k] = b.four[4 * k].min(four);
+        Some(b)
     }
 
     /// Bounds that hold in both cells.
@@ -320,20 +321,20 @@ impl Table {
     /// The bounds in the range between two places, when that lies in one cell,
     /// which is where the corners `c` of a triangle in this range are.
     #[inline]
-    pub fn one(&self, c: [[u16; 2]; 3], [lo, hi]: [Vec2; 2]) -> Option<Sure> {
+    pub fn one(&self, c: [[u16; 2]; 3], [lo, hi]: [Vec2; 2]) -> Option<&Sure> {
         if c[0] != c[1] || c[1] != c[2] {
             return None;
         }
         let [i, j] = c[0].map(usize::from);
         let ([a, b], [d, e]) = (self.ends[0][i], self.ends[1][j]);
         (a <= lo.x && hi.x <= b && d <= lo.y && hi.y <= e)
-            .then(|| self.at[j * self.ends[0].len() + i].within([lo, hi, hi]))
+            .then(|| &self.at[j * self.ends[0].len() + i])
     }
 
     /// Bounds for the range between two places that holds a triangle, whose
     /// corners are given with their cells, and the lines that cross it. Nothing
     /// when the first derivatives jump on the way.
-    pub fn over(&self, c: [([u16; 2], Vec2); 3], [low, high]: [Vec2; 2]) -> Option<(Sure, Crossed)> {
+    pub fn over(&self, c: [([u16; 2], Vec2); 3], [low, high]: [Vec2; 2]) -> Option<(Cow<'_, Sure>, Crossed)> {
         // The cells in each direction. On a closed surface they may run over the
         // end.
         let n = [self.ends[0].len(), self.ends[1].len()];
@@ -366,14 +367,14 @@ impl Table {
             let (from, more) = range[k];
             (0..=more.min(n[k] - 1)).map(move |i| (from + i) % n[k])
         };
-        let mut sure: Option<Sure> = None;
+        let mut sure = Cow::Borrowed(&self.at[range[1].0 * n[0] + range[0].0]);
         for j in cells(1) {
             for i in cells(0) {
-                let one = &self.at[j * n[0] + i];
-                sure = Some(sure.map_or(*one, |s| s.both(one)));
+                if (i, j) != (range[0].0, range[1].0) {
+                    sure = Cow::Owned(sure.both(&self.at[j * n[0] + i]));
+                }
             }
         }
-        let sure = sure?;
         let mut crossed = Crossed::default();
         for k in 0..2 {
             let (from, more) = range[k];
@@ -399,7 +400,7 @@ impl Table {
                 }
             }
         }
-        Some((sure.within([low, high, high]), crossed))
+        Some((sure, crossed))
     }
 
     /// The same table for rows that run the other way: the new `x` is the old
