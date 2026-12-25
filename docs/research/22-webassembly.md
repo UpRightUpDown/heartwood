@@ -45,13 +45,7 @@ One result is marked as wrong: opencascade.js gives the volume of C7 with an err
 
 This was to be expected but had to be tested. WebAssembly fixes the result of every operation on numbers except for the bits of a NaN ([specification, 4.3](https://webassembly.github.io/spec/core/exec/numerics.html)), and the kernel uses its own sine and cosine.
 
-The checks on GitHub do not run this test yet. This job for `.github/workflows/ci.yml` would do it, and the other package tests with it:
-
-```yaml
-      # In the job `web`, after `node examples/web/test.mjs`:
-      - run: rustup target add wasm32-wasip1 --toolchain "$RUSTUP_TOOLCHAIN"
-      - run: node bench/web/digest.mjs
-```
+The checks on GitHub run it with `node bench/web/digest.mjs`.
 
 Node 22.24 crashed in this test with a segmentation fault when the program opened a file after its memory had grown. A module cannot do that to its host, so the fault is in Node. With `--no-turbo-fast-api-calls` it is gone, and `wasi.mjs` sets that.
 
@@ -107,7 +101,7 @@ The last factor comes from one round of short runs, and differences of 3% are wi
 - **Fused multiply-add at all.** Plain WebAssembly has none.
 - **memory64**: pointers of 8 bytes make every structure larger and turn off the trick with which engines leave out the checks of bounds. The gain would be models beyond 4 GiB. The plate with 1,024 holes takes 14 MB.
 - **Tail calls** help interpreters. The kernel has no such loops.
-- **Exceptions**: unwinding after a panic needs a standard library that is built for it, and that takes nightly Rust. After a panic the module is lost, and the package says so in an error of the kind "internal".
+- **Exceptions**: unwinding after a panic needs a standard library that is built for it, and that takes nightly Rust. After a panic the module is lost, and the package says so in an error of the kind "internal", also when it was in a thread.
 - **Bulk memory** is on since Rust 1.87, and copies use it.
 - **Panics and formatting** are small. All data of the module, with every message, is 97 kB of 4 MB. Leaving the messages out takes nightly Rust.
 - **Profiles for the optimiser** (PGO) were not tried. The runtime that records them does not exist for WebAssembly, and names in a native profile do not match those of another target.
@@ -169,6 +163,27 @@ Found with the example page, at random places of the hole:
 - Of 18,000 such grazing cuts, 372 were refused. A shift of 0.001 mm does not help.
 
 No solid was wrong. A stack of 1,000 cubes is refused as well, which [the cases](../../bench/baselines/cases.md) know as C26.
+
+## Tests in a browser
+
+`npm run test:browser` in the folder `js` runs the tests of the package in Chrome or Chromium: solids, methods, workers, limits and threads, 58 tests in 20 seconds with the module of the package. The files are those that Node runs. `test/browser/run.mjs` is a small server that puts a few modules in the place of those that only Node has, and the page sends back what each test said. It also opens the page of `examples/web`, moves a slider and waits for the new volume. Nothing has to be installed, because the machines of GitHub have Chrome.
+
+This found a fault that Node hides: a worker of a page loses the messages that come before it listens, see [the repairs](js-repairs.md#found-on-the-way).
+
+This is what the checks on GitHub need in `.github/workflows/ci.yml`. The module with threads is built nowhere there today, so its tests are left out:
+
+```yaml
+      # In the job `web`. Add wasm32-wasip1-threads to the targets of `rustup`.
+      - name: Build the package with threads, and test both in Node and in Chrome
+        run: node build.mjs && node build.mjs --threads && npm test && npm run test:browser
+        working-directory: js
+```
+
+## Limits
+
+- **Memory.** A module makes its own memory, and a page cannot limit it. So `crates/heartwood-capi/src/limit.rs` counts what the kernel asks for and refuses what is beyond the limit. The kernel stops then, as it does at 4 GB, and the error says why. Cuts with one tool and with 100 and a stack of 27 cubes take 0.997 to 1.011 of the time they took without the count. The module with threads gets its memory from JavaScript, where the limit is one number.
+- **Time.** Nobody can interrupt a module. `connect` ends the worker of a call that takes too long and starts another one for the next call.
+- **A thread that stops.** The kernel sleeps with an instruction, `memory.atomic.wait32`, until its threads wake it, and slept for ever when one of them had trapped. Rust has no way to sleep otherwise. `awaken` in `js/optimise.mjs` therefore writes the module as text, puts a call of JavaScript in the place of each of the nine instructions, and turns it back into a module. That function sleeps for a tenth of a second at most and then looks whether all threads are there.
 
 ## Sources
 
