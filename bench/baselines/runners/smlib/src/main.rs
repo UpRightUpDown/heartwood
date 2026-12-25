@@ -63,6 +63,22 @@ impl Kernel for Smlib {
                     )?,
                 )
             }
+            Shape::Loft { at, outline, scales, heights, smooth } => {
+                let mut sides = Vec::new();
+                for (f, z) in scales.iter().zip(heights) {
+                    let p = |i: usize| {
+                        let p = outline[i % outline.len()];
+                        [f * p[0], f * p[1], *z]
+                    };
+                    for i in 0..outline.len() {
+                        sides.push(smlib::create_line_segment(p(i), p(i + 1))?);
+                    }
+                }
+                let counts = vec![outline.len() as u32; heights.len()];
+                // The degree across the sections. Of degree 1 it is straight between them.
+                let degree = if *smooth { 3.min(heights.len() as u32 - 1) } else { 1 };
+                (at, smlib::skin(&counts, &sides, degree, true)?)
+            }
             _ => return Err(Error::Unsupported),
         };
         to_frame(b, at)
@@ -114,6 +130,16 @@ impl Kernel for Smlib {
             open.iter().map(|p| near(p).handle()).collect()
         });
         Ok(a.shell(-t, true, true, true, &faces)?)
+    }
+    fn offset(&mut self, a: &Brep, d: f64) -> Res<Brep> {
+        Ok(a.offset(d, false, true)?)
+    }
+    fn offset_faces(&mut self, a: &Brep, faces: &[Vec3], d: f64) -> Res<Brep> {
+        // It moves all faces of a solid or none.
+        if aside(|| a.faces().len()) != faces.len() {
+            return Err(Error::Unsupported);
+        }
+        Ok(a.offset(d, true, true)?)
     }
     fn place(&mut self, a: &Brep, to: &Frame) -> Res<Brep> {
         to_frame(a.copy()?, to)

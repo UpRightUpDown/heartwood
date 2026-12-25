@@ -3,7 +3,7 @@
 use heartwood::geom::{Curve, Surface};
 use heartwood::math::Vec3;
 use heartwood::relate::{Clash, Distance, Section};
-use heartwood::{Body, Placed, mass};
+use heartwood::{Placed, mass};
 use heartwood_io::effect;
 use std::fmt::Write;
 

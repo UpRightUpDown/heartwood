@@ -37,11 +37,13 @@ def cores(n):
     each = max(ALL // (psutil.cpu_count(logical=False) or ALL), 1)
     return list(range(ALL))[::-each][:n] if n else list(range(ALL))
 
-def start(k, mode, args, quick):
-    """Starts a program that keeps to its threads, by its settings and by the cores it may use."""
+def label(mode): return f"{mode[0] or 'all'} {mode[1]}".strip()
+
+def start(k, mode, args, seconds=None):
+    """Starts a program that keeps to its threads, by its settings and by the cores it may use. `seconds` is how long it repeats a case."""
     n, options = mode[0] or ALL, mode[1]
     env = dict(os.environ, RAYON_NUM_THREADS=str(n), OMP_NUM_THREADS=str(n), IGL_NUM_THREADS=str(n), BENCH_THREADS=str(n), BENCH_OPTIONS=options, BENCH_DIR=HERE, **k["settings"])
-    if quick: env["BENCH_SECONDS"] = "0.2"
+    if seconds: env["BENCH_SECONDS"] = str(seconds)
     me = psutil.Process()
     before = me.cpu_affinity() if hasattr(me, "cpu_affinity") else None
     try:
@@ -72,7 +74,9 @@ class Lines:
         except queue.Empty:
             self.p.kill(); self.p.wait()
             return f"no answer within {limit:.0f} s"
-        if row is not None: return row
+        return self.ended() if row is None else row
+    def ended(self):
+        """How the program came to its end."""
         code = self.p.wait() & 0xffffffff
         self.errors.join(1)
         return f"the program ended with code {code:#x}" + (f": {self.last}" if self.last else "")
@@ -96,30 +100,31 @@ class Load:
 
 
 def wanted(cases, only, kind):
-    """The cases of a mode: all of them, or those that are large, touch or are a chain."""
+    """The cases of a mode: all of them, or those that are large, touch, are a chain or a drawing."""
     asked = lambda c: not only or any(c["name"] == o or c["name"].startswith(o + "/") for o in only)
     fits = dict(large=lambda c: c.get("large"), touching=lambda c: c.get("touching"),
-                chain=lambda c: any(s[0] == "chain" for s in c["timed"])).get(kind, lambda c: True)
+                chain=lambda c: any(s[0] == "chain" for s in c["timed"]),
+                drawing=lambda c: c["timed"][-1][0] == "drawing").get(kind, lambda c: True)
     return [c["name"] for c in cases if asked(c) and fits(c)]
 
 def times(k, mode, names, a):
     left = list(names)
     while left:
-        p = start(k, mode, ["time", *left], a.quick); lines = Lines(p)
+        p = start(k, mode, ["time", *left], 0.2 if a.quick else None); lines = Lines(p)
         while left:
             row = lines.next(a.limit)
             if isinstance(row, str):
                 yield dict(case=left.pop(0), error=row)
                 break
-            if "start" in row: load = Load(p); continue
-            if row["case"] != left[0]: continue
+            if "start" in row: load = Load(p)
+            if row.get("case") != left[0]: continue
             left.pop(0)
             yield dict(row, other_cores=load.cores())
         p.kill(); p.wait()
 
 def memory(k, mode, names, a):
     for name in names:
-        p = start(k, mode, ["memory", name], a.quick)
+        p = start(k, mode, ["memory", name], 0.2 if a.quick else None)
         # A case makes many results here, and may take up to 25 s with --quick when each of them is fast enough.
         row = Lines(p).next(a.limit + 25)
         p.kill(); p.wait()
@@ -130,7 +135,7 @@ def pairs(k, mode, a):
     P = json.load(open(os.path.join(HERE, "pairs.json")))[:a.pairs]
     rows = []
     while len(rows) < len(P):
-        p = start(k, mode, ["fuzz", str(len(rows)), str(len(P))], a.quick); lines = Lines(p)
+        p = start(k, mode, ["fuzz", str(len(rows)), str(len(P))], 0.2 if a.quick else None); lines = Lines(p)
         while len(rows) < len(P):
             row = lines.next(a.limit)
             rows.append(dict(id=len(rows), error=row) if isinstance(row, str) else row)
@@ -138,6 +143,14 @@ def pairs(k, mode, a):
         p.kill(); p.wait()
     return fuzz.judge_all(P, rows, k)
 
+
+def keep(name, out):
+    """Writes the results of a kernel, one row in a line."""
+    path, row = os.path.join(RESULTS, name + ".json"), lambda r: json.dumps(r, ensure_ascii=False)
+    parts = [f"{row(key)}: " + ("[\n" + ",\n".join(map(row, v)) + "\n]" if isinstance(v, list) else row(v)) for key, v in out.items()]
+    # The old file stays whole until the new one is.
+    with open(path + ".new", "w", encoding="utf-8", newline="\n") as f: f.write("{\n" + ",\n".join(parts) + "\n}\n")
+    os.replace(path + ".new", path)
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -173,34 +186,27 @@ def main():
         for part in ("time", "memory"): old[part] = [r for r in old.get(part, []) if r["case"] in known]
         out = dict(kernel=name, title=k["title"], machine=f"{platform.system()} {platform.release()}, {ALL} threads",
                    time=old["time"], memory=old["memory"], fuzz=old.get("fuzz"))
-        def save():
-            row = lambda r: json.dumps(r, ensure_ascii=False)
-            parts = [f"{row(key)}: " + ("[\n" + ",\n".join(map(row, v)) + "\n]" if isinstance(v, list) else row(v)) for key, v in out.items()]
-            # The old file stays whole until the new one is.
-            with open(path + ".new", "w", encoding="utf-8", newline="\n") as f: f.write("{\n" + ",\n".join(parts) + "\n}\n")
-            os.replace(path + ".new", path)
         for mode in k["modes"]:
             if threads and mode[0] not in threads: continue
-            label = f"{mode[0] or 'all'} {mode[1]}".strip()
             names = wanted(cases, split(a.cases), mode[2] if len(mode) > 2 else None)
             for part, f in (("time", times), ("memory", memory)):
                 # Memory is compared on one thread.
                 if part not in split(a.parts) or (part == "memory" and mode[0] != 1): continue
                 for r in f(k, mode, names, a):
-                    r["mode"], r["quick"] = label, a.quick
-                    out[part] = [o for o in out[part] if (o["case"], o["mode"]) != (r["case"], label)] + [r]
-                    show(name, label, r); save()
+                    r["mode"], r["quick"] = label(mode), a.quick
+                    out[part] = [o for o in out[part] if (o["case"], o["mode"]) != (r["case"], r["mode"])] + [r]
+                    show(name, r); keep(name, out)
         if "fuzz" in split(a.parts) and not split(a.cases):
             out["fuzz"] = pairs(k, k["modes"][0], a)
-            print(name, "random pairs:", fuzz.sentence(out["fuzz"]), flush=True); save()
+            print(name, "random pairs:", fuzz.sentence(out["fuzz"]), flush=True); keep(name, out)
 
-def show(name, label, r):
+def show(name, r):
     if r.get("unsupported"): text = "no such function"
     elif r.get("error"): text = "FAILED " + r["error"][:120]
     elif "peak_bytes" in r: text = f"peak {r['peak_bytes'] / 1e6:9.2f} MB  kept {r['kept_bytes'] / 1e6:9.3f} MB"
     else:
         off = f"off {r['off']:.0e}" if r.get("off") is not None else ""
         text = f"wall {r['wall_ms'][0]:11.3f} ms  cpu {r['cpu_ms'][0]:11.3f} ms  {off} {(r.get('issue') or '')[:60]}"
-    print(f"{name:11} {label:34} {r['case']:24} {text}", flush=True)
+    print(f"{name:11} {r['mode']:34} {r['case']:24} {text}", flush=True)
 
 if __name__ == "__main__": main()

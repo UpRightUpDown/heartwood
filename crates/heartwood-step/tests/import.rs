@@ -733,7 +733,28 @@ fn faces_that_run_against_others_never_give_a_wrong_solid() {
         }
     }
     println!("{right} right, {left_out} left out");
-    assert!(right > 5 * left_out && left_out > 0);
+    assert!(right > 7 * left_out && left_out > 0);
+}
+
+/// OpenCASCADE writes this for a circle that turns about an axis on one of its sides. A
+/// face on a ring says nothing about itself, but its two flat ends do.
+#[test]
+fn a_bend_that_runs_against_both_its_ends_is_turned() {
+    let with_turned = |b: &Body, surface: &str| {
+        let t = text(b);
+        let l = t.lines().find(|l| l.contains(surface)).unwrap();
+        let on = format!("),{},", l.split_once('=').unwrap().0);
+        let mut faces = t.lines().filter(|l| l.contains("=ADVANCED_FACE("));
+        let face = faces.position(|l| l.contains(&on)).unwrap();
+        read(with_turned_faces(&t, |k| k == face).as_bytes()).unwrap()
+    };
+    let b = elbow(1.3);
+    let import = with_turned(&b, "=TOROIDAL_SURFACE(");
+    let [w] = &import.warnings[..] else { panic!("{:?}", import.warnings) };
+    assert!(w.to_string().contains("the loops of 1 of its faces ran against"), "{w}");
+    same(&b, &import.bodies[0], 1e-7).unwrap();
+    // With one face against one it could be either.
+    assert!(with_turned(&cut_ball(1), "=SPHERICAL_SURFACE(").bodies.is_empty());
 }
 
 #[test]

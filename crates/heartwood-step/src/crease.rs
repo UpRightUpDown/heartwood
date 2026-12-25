@@ -9,6 +9,7 @@
 use crate::nurbs::{ends_meet, line_or_circle, plane_of};
 use crate::solid::{EdgeIn, MAX_GAP, NONE, Shape, Solid, Use};
 use crate::trail::{Outline, Run, Sheet, Track, get, set};
+use heartwood::TOL;
 use heartwood::geom::nurbs::{NurbsCurve, NurbsError, NurbsSurface};
 use heartwood::geom::{Curve, FreeError, Surface};
 use heartwood::math::{Vec2, atan2};
@@ -227,7 +228,7 @@ impl Solid<'_, '_, '_> {
             .map(|l| lines.sheet.lap(l.iter().map(|u| self.run(*u)), sense))
             .collect();
         for (u, t) in loops.iter().flatten().zip(laps.iter().flatten()) {
-            if t.off.is_nan() || t.off > MAX_GAP {
+            if t.off.is_nan() || t.off > self.most {
                 return Err(Trouble::Off(u.edge, t.off));
             }
         }
@@ -351,14 +352,34 @@ impl Solid<'_, '_, '_> {
                 }
                 let mut was: Option<(usize, f64)> = None;
                 let half = 0.5 * sheet.long(d, sheet.period[d]);
-                for i in 0..=last {
+                let crosses =
+                    |x: f64, y: f64| (x > 0.0) != (y > 0.0) && (half == 0.0 || (x - y).abs() < half);
+                // A closed edge may start on the line. Whether it crosses there is seen
+                // from the places next to the start, on both sides of it.
+                let starts = from == NONE && off(0).abs().max(off(last).abs()) < TOL;
+                let range = if starts { 1..last } else { 0..last + 1 };
+                let mut sides = range.clone().map(off).filter(|&y| y != 0.0);
+                if starts
+                    && let Some(y) = sides.next()
+                    && sides.next_back().is_some_and(|x| crosses(x, y))
+                {
+                    let (s, mut uv) = t.at[0];
+                    let Shape::Exact(c) = &self.edges[u.edge as usize].shape else {
+                        continue;
+                    };
+                    let v = self.add_vertex(c.eval(s));
+                    let x = get(uv, d);
+                    set(&mut uv, d, x - sheet.step(d, x, lines.at[k]));
+                    on.insert(v, (k, get(uv, 1 - d)));
+                    cuts.push((0, s, uv, v));
+                }
+                for i in range {
                     let y = off(i);
                     if y == 0.0 {
                         continue;
                     }
                     if let Some((j, x)) = was
-                        && (x > 0.0) != (y > 0.0)
-                        && (half == 0.0 || (x - y).abs() < half)
+                        && crosses(x, y)
                     {
                         let Shape::Exact(c) = &self.edges[u.edge as usize].shape else {
                             continue;
