@@ -586,7 +586,6 @@ fn seam_to_hole(ball: &Body, centre: Vec3) -> f64 {
 /// OpenCASCADE calls 103 of 2124 balls with a notch of a cylinder invalid, because the
 /// hole touches the seam. `Plan::stops` promises `None` only for a line along an edge.
 #[test]
-#[ignore = "the seam of a ball touches the hole beside it, and other systems reject the face"]
 fn a_seam_keeps_away_from_holes() {
     for (r, x, y) in [(5.0, 14.0, 0.0), (20.0, 23.0, 0.0), (90.0, 94.0, 0.0), (50.0, 59.0, 0.0)] {
         let rod = cylinder(&Frame::WORLD.at(vec3(x, y, -30.0)), r, 60.0);

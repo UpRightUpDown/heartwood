@@ -747,7 +747,7 @@ impl<W: Write> Out<W> {
         items: &mut Vec<Id>,
         messages: &mut Vec<String>,
     ) -> io::Result<()> {
-        let plan = Plan::new(b);
+        let plan = Plan::new(b, self.tolerance);
         self.known.clear();
         for f in &plan.failed {
             messages.push(format!("body {number}: found no seam for face {}", f.0));

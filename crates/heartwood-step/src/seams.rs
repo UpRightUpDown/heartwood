@@ -13,16 +13,23 @@ use crate::trail::{Outline, Sheet, Track, get, set};
 use heartwood::Body;
 use heartwood::geom::nurbs::NurbsSurface;
 use heartwood::geom::{Curve, Free, Surface};
-use heartwood::intersect::curve_surface;
-use heartwood::math::poly::{Zeros, find_root};
+use heartwood::math::poly::{Params, Zeros, find_root, zeros};
 use heartwood::math::{Frame, Point, Vec2, Vec3, angle_diff, atan2, sin_cos, unwrap_near};
-use heartwood::topo::{EdgeGeom, EdgeId, Face, FaceId, chart::work_surface};
+use heartwood::topo::{Edge, EdgeGeom, EdgeId, Face, FaceId, chart::work_surface};
 use std::collections::HashMap;
 use std::f64::consts::{PI, TAU};
 use std::sync::Arc;
 
 /// Points closer than this count as one vertex.
 const SAME: f64 = 1e-6;
+
+/// What is closer to a line than this lies on it.
+const ON: f64 = 1e-7;
+
+/// How far a seam stays away from a boundary that it does not cross, if it can. Other
+/// systems compare the two with a tolerance of 1e-7, and an edge without a formula is off
+/// by the tolerance of the file.
+const CLEAR: f64 = 1e-5;
 
 /// A vertex of the exported body: an old one or an extra one.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -77,6 +84,8 @@ pub struct Plan {
     pub faces: Vec<Option<FaceCut>>,
     /// Faces for which no seam was found.
     pub failed: Vec<FaceId>,
+    /// How far seams stay away from boundaries that they do not cross.
+    clear: f64,
     /// Parts of free-form surfaces, by the address of the whole and the bits of
     /// the ranges. Many faces can lie on one of them.
     patches: HashMap<(*const Free, [u64; 4]), Arc<NurbsSurface>>,
@@ -114,7 +123,8 @@ enum Line {
 }
 
 impl Plan {
-    pub fn new(b: &Body) -> Plan {
+    /// `tolerance` is how far edges in the file may be from those of the body.
+    pub fn new(b: &Body, tolerance: f64) -> Plan {
         let edges = b
             .edges()
             .map(|(id, _)| id.0 as usize + 1)
@@ -130,12 +140,18 @@ impl Plan {
             extra: Vec::with_capacity(edges),
             faces: vec![None; faces],
             failed: Vec::new(),
+            clear: 0.0,
             patches: HashMap::new(),
         };
         for (id, f) in b.faces() {
-            match plan.face(b, id, f) {
-                Ok(cut) => plan.faces[id.0 as usize] = cut,
-                Err(()) => plan.failed.push(id),
+            // Where there is no room for a seam like that, any seam is better than none.
+            let found = [CLEAR.max(2.0 * tolerance), 0.0].into_iter().find_map(|clear| {
+                plan.clear = clear;
+                plan.face(b, id, f).ok()
+            });
+            match found {
+                Some(cut) => plan.faces[id.0 as usize] = cut,
+                None => plan.failed.push(id),
             }
         }
         for (id, e) in b.edges() {
@@ -897,48 +913,81 @@ impl Plan {
     }
 
     /// Every place where a line meets the boundary of a face. `None` when the
-    /// line runs along an edge.
+    /// line runs along an edge, or touches one without crossing it.
     fn stops(&self, b: &Body, f: &Face, s: &Surface, line: Line) -> Option<Vec<Stop>> {
         let frame = s.frame();
         let mut out: Vec<Stop> = Vec::new();
+        let (sn, cs) = match line {
+            Line::Meridian(a) | Line::Parallel(a) => sin_cos(a),
+        };
+        let major = if let Surface::Torus { major, .. } = s { *major } else { 0.0 };
+        // How far a point is to the side of the line with the way there, and whether it is
+        // on the half of the surface that has the line.
+        let off = |p: Point| match line {
+            Line::Meridian(_) => {
+                let side = frame.y * cs - frame.x * sn;
+                ((p - frame.o).dot(side), side)
+            }
+            Line::Parallel(_) => {
+                let l = p - frame.o;
+                let out = l.reject(frame.z);
+                let side = frame.z * cs - out.try_unit().unwrap_or(Vec3::ZERO) * sn;
+                (l.dot(frame.z) * cs - (out.norm() - major) * sn, side)
+            }
+        };
+        let half = |p: Point| {
+            let l = p - frame.o;
+            match line {
+                Line::Meridian(_) => l.dot(frame.x * cs + frame.y * sn) > 0.0,
+                Line::Parallel(_) => {
+                    l.dot(frame.z) * sn + (l.reject(frame.z).norm() - major) * cs > 0.0
+                }
+            }
+        };
         for (group, l) in f.loops.iter().enumerate() {
             for x in l.iter() {
                 let e = b.edge(x.edge);
                 let g = &e.geom;
-                let mut hits: Vec<f64> = Vec::new();
-                match line {
-                    Line::Meridian(u) => {
-                        let (sn, cs) = sin_cos(u);
-                        let (e, side) = (frame.x * cs + frame.y * sn, frame.y * cs - frame.x * sn);
-                        // Skip edges whose box lies on one side of the cut.
-                        let (c, h) = (g.bbox.center(), g.bbox.size() * 0.5);
-                        let reach = h.x * side.x.abs() + h.y * side.y.abs() + h.z * side.z.abs();
-                        if (c - frame.o).dot(side).abs() > reach + SAME {
-                            continue;
-                        }
-                        let half = |p: Point| (p - frame.o).dot(e) > 0.0;
-                        if let Curve::Section(c) = &g.curve {
-                            section_hits(g, c.nodes.len(), frame.o, side, &mut hits);
-                        } else {
-                            let plane = Surface::Plane(Frame::from_zx(frame.o, side, frame.z));
-                            let z = curve_surface(&g.curve, g.t0, g.t1, &plane, 1e-7);
-                            if matches!(z, Zeros::Everywhere) {
-                                if half(g.mid()) {
-                                    return None;
-                                }
-                                continue;
-                            }
-                            hits.extend(z.points().iter().map(|z| z.t));
-                        }
-                        hits.retain(|&t| half(g.curve.eval(t)));
-                    }
-                    Line::Parallel(v) => {
-                        let off = |t: f64| angle_diff(latitude(s, g.curve.eval(t)), v);
-                        parallel_hits(g, off, &mut hits)?;
-                    }
+                // Skip edges whose box lies on one side of the plane of a meridian.
+                let (c, h) = (g.bbox.center(), g.bbox.size() * 0.5);
+                let flat = matches!(line, Line::Meridian(_));
+                let (d, side) = off(c);
+                let reach = h.x * side.x.abs() + h.y * side.y.abs() + h.z * side.z.abs();
+                if flat && d.abs() > reach + SAME.max(self.clear) {
+                    continue;
                 }
-                for t in hits {
+                let turning = if flat && !matches!(g.curve, Curve::Section(_)) {
+                    g.curve.turning_params(|p| off(p).0, 1, g.t0, g.t1, 1e-6 * ON)
+                } else {
+                    turning(e, off)
+                };
+                // What comes close without crossing: a turning point, or a vertex.
+                let ends = [g.t0, g.t1].into_iter().filter(|_| !e.is_ring());
+                let near = |t: f64, least: f64| {
                     let p = g.curve.eval(t);
+                    let d = off(p).0.abs();
+                    d >= least && d < self.clear.max(ON) && half(p)
+                };
+                let all = zeros(|t| off(g.curve.eval(t)).0, g.t0, g.t1, &turning, ON);
+                if matches!(all, Zeros::Everywhere) {
+                    if half(g.mid()) {
+                        return None;
+                    }
+                    continue;
+                }
+                if turning.iter().any(|&t| near(t, 0.0)) || ends.into_iter().any(|t| near(t, ON)) {
+                    return None;
+                }
+                for z in all.points() {
+                    // The end of a ring is its start.
+                    if e.is_ring() && z.after == 0 {
+                        continue;
+                    }
+                    let t = z.t;
+                    let p = g.curve.eval(t);
+                    if !half(p) {
+                        continue;
+                    }
                     let at = self.place(b, x.edge, t, p);
                     if out.iter().any(|o| o.at == at && at != Place::Pole) {
                         continue;
@@ -1141,65 +1190,34 @@ fn path(
     None
 }
 
-/// Where an intersection curve meets the plane through `o` with normal `n`. The
-/// search goes from node to node, where the curve bends only a little, and
-/// looks for a turning point wherever the curve might dip across and back.
-fn section_hits(g: &EdgeGeom, nodes: usize, o: Point, n: Vec3, out: &mut Vec<f64>) {
-    let m = (2 * nodes).max(8);
-    let at = |t: f64| {
+/// Where an edge stops going to one side of a line and turns back, looked for from place to
+/// place in steps in which the edge bends only a little. `off` is the distance from the line
+/// with its direction.
+fn turning(e: &Edge, off: impl Fn(Point) -> (f64, Vec3)) -> Params {
+    let g = &e.geom;
+    let m = if let Curve::Section(c) = &g.curve { (2 * c.nodes.len()).max(8) } else { 48 };
+    let rise = |t: f64| {
         let (p, d) = g.curve.d1(t);
-        ((p - o).dot(n), d.dot(n))
+        d.dot(off(p).1)
     };
-    let f = |t: f64| at(t).0;
-    let mut root = |a: f64, fa: f64, b: f64, fb: f64| {
-        if fa == 0.0 {
-            out.push(a);
-        } else if fb != 0.0 && (fa > 0.0) != (fb > 0.0) {
-            out.push(find_root(f, a, fa, b, fb));
-        }
-    };
-    let mut a = (g.t0, at(g.t0));
+    let mut out = Params::new();
+    let mut a = (g.t0, rise(g.t0));
+    let first = a.1;
     for i in 1..=m {
         let t = g.t0 + (g.t1 - g.t0) * i as f64 / m as f64;
-        let b = (t, at(t));
-        let ((fa, da), (fb, db)) = (a.1, b.1);
-        // Falling towards the plane at `a` and moving away from it at `b`.
-        if fa * fb > 0.0 && fa * da < 0.0 && fb * db > 0.0 {
-            let t = find_root(|t| at(t).1, a.0, da, b.0, db);
-            let ft = f(t);
-            root(a.0, fa, t, ft);
-            root(t, ft, b.0, fb);
-        } else {
-            root(a.0, fa, b.0, fb);
+        let b = (t, rise(t));
+        if a.1 == 0.0 {
+            out.push(a.0);
+        } else if a.1 * b.1 < 0.0 {
+            out.push(find_root(rise, a.0, a.1, b.0, b.1));
         }
         a = b;
     }
-    if a.1.0 == 0.0 {
-        out.push(a.0);
+    // A ring can turn where it starts.
+    if e.is_ring() && first * a.1 <= 0.0 {
+        out.push(g.t0);
     }
-}
-
-/// Zeros of an angle along an edge, by sampling. `None` when the edge lies on
-/// the line.
-fn parallel_hits(g: &EdgeGeom, off: impl Fn(f64) -> f64, out: &mut Vec<f64>) -> Option<()> {
-    let n = 48;
-    let at = |i: usize| g.t0 + (g.t1 - g.t0) * i as f64 / n as f64;
-    let vals: Vec<f64> = (0..=n).map(|i| off(at(i))).collect();
-    if vals.iter().all(|v| v.abs() < 1e-9) {
-        return None;
-    }
-    for i in 0..n {
-        let (a, b) = (vals[i], vals[i + 1]);
-        if a.abs() < 1e-12 {
-            out.push(at(i));
-        } else if b.abs() >= 1e-12 && (a > 0.0) != (b > 0.0) && (a - b).abs() < PI {
-            out.push(find_root(&off, at(i), a, at(i + 1), b));
-        }
-    }
-    if vals[n].abs() < 1e-12 {
-        out.push(at(n));
-    }
-    Some(())
+    out
 }
 
 /// Position along a line through the axis: length along a cylinder or cone,
