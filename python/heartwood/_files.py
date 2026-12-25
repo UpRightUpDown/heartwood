@@ -281,7 +281,7 @@ def _triangles(objects: Any, format: str, options: dict[str, Any]) -> _Job:
 
 
 def _job(objects: Any, format: str, options: dict[str, Any]) -> _Job:
-    if format == "heartwood":
+    if format in ("heartwood", "hw"):
         out = _native(objects, options)
     elif format == "step":
         out = _step(objects, options)
@@ -307,7 +307,7 @@ def save(path: _PathLike, objects: Any, *, format: str | None = None, **options:
 
     `objects` is a body, a mesh, a list of them, or an `Import`. `format` is
     "heartwood", "step", "stl", "stl-text", "obj", "ply" or "glb", and follows from the
-    ending of the path when it is not given: .hw stands for "heartwood". Several meshes
+    ending of the path when it is not given: .hw stands for "heartwood", or "hw". Several meshes
     stay apart in GLB, and are joined in the other formats.
 
     Heartwood's own format brings back every bit of a body, with the numbers and tags of

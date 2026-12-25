@@ -137,6 +137,7 @@ class Copies(unittest.TestCase):
             self.assertEqual([f.tag for f in again.faces], [7] * len(one.faces))
             self.assertEqual(again.bounds, one.bounds)
         self.assertTrue(pickle.loads(pickle.dumps(hw.empty())).is_empty)
+        self.assertEqual(body.to_bytes("hw"), body.to_bytes("heartwood"))
         # What belongs together stays together.
         face, whole = pickle.loads(pickle.dumps((body.faces[2], body)))
         self.assertIs(face.body, whole)
