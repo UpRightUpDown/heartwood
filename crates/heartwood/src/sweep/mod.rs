@@ -15,6 +15,7 @@
 
 mod carrier;
 mod contact;
+mod corner;
 mod draw;
 mod extrude;
 mod patch;
@@ -31,6 +32,7 @@ use crate::math::Vec2;
 use crate::math::vec::vec2;
 use std::fmt;
 
+pub use corner::{Corner, corner, corner_radius};
 pub use draw::{Draw, Turn};
 pub use extrude::{extrude, extrude_between, extrude_drafted, extrude_symmetric};
 pub use patch::extrude_surface;
@@ -64,6 +66,9 @@ pub enum SweepError {
     /// The vector or height of an extrusion does not leave the profile's plane,
     /// or not everywhere on the same side of a surface.
     Flat,
+    /// The motion may leave a surface everywhere on one side, but it runs so
+    /// close along it somewhere that this could not be proved.
+    NotProved,
     /// The draft angle is not between -90 and 90 degrees.
     BadDraft,
     /// With this draft the segment shrinks to nothing or runs into another one
@@ -101,6 +106,11 @@ impl fmt::Display for SweepError {
         match self {
             SweepError::Unsupported(why, s) => write!(f, "{s} is not supported: {why}"),
             SweepError::Flat => write!(f, "the extrusion does not leave the plane of the profile"),
+            SweepError::NotProved => write!(
+                f,
+                "could not prove that the extrusion leaves the surface everywhere on one side, \
+                 try a direction closer to its normals"
+            ),
             SweepError::BadDraft => write!(f, "the draft angle is not between -90 and 90 degrees"),
             SweepError::Collapses(s) => write!(f, "the draft uses up {s} below the full height"),
             SweepError::BadAngle => write!(f, "the angle is not between zero and a full turn"),

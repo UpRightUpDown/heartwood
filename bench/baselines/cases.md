@@ -267,7 +267,7 @@ A field is what lies between a flat floor and the free-form surface of C13 with 
 All boxes are united in one operation. They touch and never overlap, so a kernel that is told this may glue them.
 
 - **C26/grid*n***: n³ cubes of 10 that share whole faces, for n = 3, 6 and 10. The volume is 1000n³. They come with x fastest and z slowest.
-- **C26/grid7x4x4**: the same with 7, 4 and 4 cubes along x, y and z. It is the smallest stack that Heartwood could not join on 24 December 2026.
+- **C26/grid7x4x4**: the same with 7, 4 and 4 cubes along x, y and z. It is the smallest stack that Heartwood could not join before 24 December 2026.
 - **C26/wall*n***: a wall of n rows of n bricks of 20 x 10 x 8, for n = 6 and 20. Every second row stands 10 further along x, so faces share only a part. The volume is 1600n².
 
 ## C27 STEP files with rounded numbers

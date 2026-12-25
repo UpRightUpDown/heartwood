@@ -10,7 +10,8 @@ from heartwood import _library
 
 ROOT = Path(__file__).resolve().parents[2]
 HEADER = ROOT / "crates" / "heartwood-capi" / "include" / "heartwood.h"
-OBJECTS = {"HwBody", "HwProfile", "HwPath", "HwMesh", "HwImport", "HwBytes", "void"}
+# The header names these structures and never describes them.
+OBJECTS = {"void", *re.findall(r"typedef struct (\w+) \1;", HEADER.read_text("utf-8"))}
 NUMBERS = {
     "double": ctypes.c_double,
     "float": ctypes.c_float,
@@ -37,6 +38,15 @@ def kind(text):
     return base
 
 
+def _spelled(type_):
+    """How `_library.py` writes a type."""
+    names = [n for n, t in vars(_library).items() if t is type_ and not n.startswith("_")]
+    if names:
+        # The names of that file, such as OBJECT, say more than c_void_p.
+        return min(names, key=lambda n: (n.startswith("c_"), n))
+    return f"POINTER({type_._type_.__name__})"
+
+
 def split(text):
     """Type and names of `double x, y` or `uint32_t faces[2]`."""
     first, *more = text.split(",")
@@ -59,7 +69,9 @@ class Header(unittest.TestCase):
         for name, (result, arguments) in found.items():
             with self.subTest(name):
                 if result == "HwStatus":
-                    self.assertEqual(_library.FUNCTIONS[name], arguments)
+                    line = ", ".join(map(_spelled, arguments))
+                    line = f'FUNCTIONS in _library.py needs the line "{name}": [{line}],'
+                    self.assertEqual(_library.FUNCTIONS.get(name), arguments, line)
                 else:
                     self.assertEqual(arguments, [])
                     self.assertEqual(_library.ANSWERS[name], kind(result))
@@ -74,9 +86,10 @@ class Header(unittest.TestCase):
                 base, names = split(line)
                 for field in names:
                     field, *sizes = re.findall(r"\w+", field)
-                    # Pointers in structures lead to memory of the library.
-                    is_text = "char" in base
-                    type_ = ctypes.c_void_p if "*" in base and not is_text else kind(base)
+                    # Pointers in structures lead to memory of the library, except in those
+                    # that a caller fills.
+                    given = "char" in base or name.endswith("Filter")
+                    type_ = ctypes.c_void_p if "*" in base and not given else kind(base)
                     for size in reversed(sizes):
                         type_ = type_ * int(size)
                     fields.append((field, type_))
@@ -91,7 +104,7 @@ class Header(unittest.TestCase):
         self.assertEqual([int(constants[k]) for k in errors], list(range(1, len(errors) + 1)))
         self.assertEqual(len(errors), len(_library.ERRORS))
 
-    def test_the_package_is_valid_in_python_3_10(self):
+    def test_the_package_is_valid_in_python_3_9(self):
         for file in (ROOT / "python").rglob("*.py"):
             with self.subTest(file.name):
-                ast.parse(file.read_text("utf8"), feature_version=(3, 10))
+                ast.parse(file.read_text("utf8"), feature_version=(3, 9))

@@ -1,15 +1,18 @@
 //! Bodies, booleans and transforms.
 
 use crate::args::*;
-use crate::fail::{Answer, bad, call};
-use crate::object::HwBody;
+use crate::fail::{Answer, Fail, bad, call};
+use crate::object::{HwBody, HwBytes, HwReport};
 use crate::types::*;
-use heartwood::Body;
+use heartwood::TOL;
 use heartwood::boolean::{self, Op};
 use heartwood::math::vec::vec3;
-use heartwood::math::{Transform, Vec3};
+use heartwood::math::{Aabb, Transform, Vec3};
 use heartwood::primitives;
 use heartwood::sweep::{Profile, extrude_between};
+use heartwood::{Body, Placed};
+use heartwood_io::{Number, effect};
+use std::f64::consts::TAU;
 
 #[unsafe(no_mangle)]
 pub extern "C" fn hw_empty(out: OutHandle<HwBody>) -> HwStatus {
@@ -126,10 +129,17 @@ pub fn operation(op: i32) -> Answer<Op> {
     }
 }
 
-fn combine(a: Handle<HwBody>, b: Handle<HwBody>, op: i32, out: OutHandle<HwBody>) -> HwStatus {
-    make(out, || {
+fn combine(
+    a: Handle<HwBody>,
+    b: Handle<HwBody>,
+    op: i32,
+    out: OutHandle<HwBody>,
+    report: OutHandle<HwReport>,
+) -> HwStatus {
+    make_unreported(out, report, || {
         let (a, b) = (a.get("the first body")?, b.get("the second body")?);
-        Ok(boolean::boolean(&a, &b, operation(op)?)?)
+        let made = boolean::boolean(&a, &b, operation(op)?);
+        made.map_err(|e| tell(e, &a, std::slice::from_ref(&*b)))
     })
 }
 
@@ -139,8 +149,9 @@ pub extern "C" fn hw_boolean(
     b: Handle<HwBody>,
     op: i32,
     out: OutHandle<HwBody>,
+    report: OutHandle<HwReport>,
 ) -> HwStatus {
-    combine(a, b, op, out)
+    combine(a, b, op, out, report)
 }
 
 #[unsafe(no_mangle)]
@@ -149,7 +160,7 @@ pub extern "C" fn hw_union(
     b: Handle<HwBody>,
     out: OutHandle<HwBody>,
 ) -> HwStatus {
-    combine(a, b, HW_UNION, out)
+    combine(a, b, HW_UNION, out, OutHandle::NULL)
 }
 
 #[unsafe(no_mangle)]
@@ -158,7 +169,7 @@ pub extern "C" fn hw_subtract(
     b: Handle<HwBody>,
     out: OutHandle<HwBody>,
 ) -> HwStatus {
-    combine(a, b, HW_SUBTRACT, out)
+    combine(a, b, HW_SUBTRACT, out, OutHandle::NULL)
 }
 
 #[unsafe(no_mangle)]
@@ -167,7 +178,7 @@ pub extern "C" fn hw_intersect(
     b: Handle<HwBody>,
     out: OutHandle<HwBody>,
 ) -> HwStatus {
-    combine(a, b, HW_INTERSECT, out)
+    combine(a, b, HW_INTERSECT, out, OutHandle::NULL)
 }
 
 #[unsafe(no_mangle)]
@@ -176,31 +187,98 @@ pub extern "C" fn hw_subtract_all(
     tools: List<Handle<HwBody>>,
     count: usize,
     out: OutHandle<HwBody>,
+    report: OutHandle<HwReport>,
 ) -> HwStatus {
-    make(out, || {
+    make_unreported(out, report, || {
         let body = body.get("the body")?;
         // SAFETY: the header asks for `count` tools.
         let tools = unsafe { tools.slice(count, "the array of tools")? };
-        Ok(boolean::subtract_all(&body, &bodies(tools, "tool")?)?)
+        let tools = bodies(tools, "tool")?;
+        boolean::subtract_all(&body, &tools).map_err(|e| tell(e, &body, &tools))
     })
 }
 
-/// Copies of several bodies, which share their memory.
-pub fn bodies(list: &[Handle<HwBody>], what: &str) -> Answer<Vec<Body>> {
+#[unsafe(no_mangle)]
+pub extern "C" fn hw_union_all(
+    list: List<Handle<HwBody>>,
+    count: usize,
+    out: OutHandle<HwBody>,
+    report: OutHandle<HwReport>,
+) -> HwStatus {
+    make_unreported(out, report, || {
+        // SAFETY: the header asks for `count` bodies.
+        let list = unsafe { list.slice(count, "the array of bodies")? };
+        Ok(boolean::union_all(&bodies(list, "body")?)?)
+    })
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn hw_boolean_all(
+    body: Handle<HwBody>,
+    others: List<Handle<HwBody>>,
+    count: usize,
+    op: i32,
+    out: OutHandle<HwBody>,
+    report: OutHandle<HwReport>,
+    notes: OutHandle<HwBytes>,
+) -> HwStatus {
+    make_noted(out, report, notes, || {
+        let (body, op) = (body.get("the body")?, operation(op)?);
+        // SAFETY: the header asks for `count` bodies.
+        let others = unsafe { others.slice(count, "the array of bodies")? };
+        let others = bodies(others, "body")?;
+        let result = effect::combine(&body, &others, op).map_err(|e| tell(e, &body, &others))?;
+        let note = if notes.is_null() {
+            None
+        } else {
+            effect::remark(&body, &others, op, &result, "tool")
+        };
+        Ok((result, note))
+    })
+}
+
+/// Says where the bodies are that the kernel could not combine.
+pub fn tell(e: boolean::BooleanError, body: &Body, others: &[Body]) -> Fail {
+    let near = others.iter().map(|b| b.bbox().intersection(body.bbox())).find(|b| !b.is_empty());
+    let mut fail = Fail::from(e);
+    if let Some(b) = near {
+        let (from, to) = (effect::at(b.min), effect::at(b.max));
+        fail.text += &format!(". The bodies meet between {from} and {to}");
+    }
+    fail
+}
+
+/// Several bodies, each as a copy that shares what it is a copy of.
+pub fn copies(list: &[Handle<HwBody>], what: &str) -> Answer<Vec<Placed>> {
     let get = |(i, b): (usize, &Handle<HwBody>)| Ok((*b.get(&format!("{what} {i}"))?).clone());
     list.iter().enumerate().map(get).collect()
 }
 
-/// Moves a body, unless that takes it out of reach.
+/// The same with their faces where they stand, for the operations that need those.
+pub fn bodies(list: &[Handle<HwBody>], what: &str) -> Answer<Vec<Body>> {
+    let get = |(i, b): (usize, &Handle<HwBody>)| Ok(b.get(&format!("{what} {i}"))?.body().clone());
+    list.iter().enumerate().map(get).collect()
+}
+
+/// Whether a copy is sure to lie within reach and to have a size. Its faces need not be
+/// moved to find out.
+fn is_near(copy: &Placed) -> bool {
+    let around = copy.around();
+    // Two points of the body are at least as far apart as its box is long.
+    let least = copy.original().bbox().size().max_elem() * copy.at().scale;
+    around.max_abs().max(around.diagonal()) <= REACH && least > 10.0 * TOL
+}
+
+/// Moves a body, unless that takes it out of reach. The result is a copy that shares the
+/// body.
 fn moved(
     body: Handle<HwBody>,
     out: OutHandle<HwBody>,
     motion: impl FnOnce() -> Answer<Transform>,
 ) -> HwStatus {
     make(out, || {
-        let body = body.get("the body")?;
-        let new = body.transformed(&motion()?);
-        let b = new.bbox();
+        let new = body.get("the body")?.moved(&motion()?);
+        let b = if new.original().is_empty() || is_near(&new) { Aabb::EMPTY } else { new.bbox() };
         if !b.is_empty() {
             for p in [b.min, b.max] {
                 point(p.into(), "a coordinate of the moved body")?;
@@ -231,8 +309,20 @@ pub extern "C" fn hw_rotate(
 ) -> HwStatus {
     moved(body, out, || {
         let (origin, direction) = axis(about, "the axis")?;
-        Ok(Transform::rotate(origin, direction, finite(angle, "the angle")?))
+        Ok(Transform::rotate(origin, direction, turn(angle)?))
     })
+}
+
+/// An angle of no more than a full turn. A larger one is nearly always in degrees.
+pub fn turn(angle: f64) -> Answer<f64> {
+    if finite(angle, "the angle")?.abs() > TAU + 1e-9 {
+        return bad(format_args!(
+            "the angle is {} radians, but a full turn is 6.28. Angles are in radians, not in \
+             degrees",
+            Number(angle)
+        ));
+    }
+    Ok(angle)
 }
 
 #[unsafe(no_mangle)]
@@ -281,22 +371,35 @@ pub extern "C" fn hw_transform(
     moved(body, out, || similarity(transform.get("the transform")?.m))
 }
 
+/// How far the axes of a matrix may be from square and from equal length, next to
+/// that length. Seven digits are enough to stay below it.
+const SKEW: f64 = 1e-6;
+
 /// Takes a matrix apart that turns, mirrors, scales evenly and shifts.
-fn similarity(m: [[f64; 4]; 3]) -> Answer<Transform> {
+pub(crate) fn similarity(m: [[f64; 4]; 3]) -> Answer<Transform> {
     let col = |j: usize| HwVec3 { x: m[0][j], y: m[1][j], z: m[2][j] };
     let t = point(col(3), "the shift of the transform")?;
     let mut c = [Vec3::ZERO; 3];
     for (j, c) in c.iter_mut().enumerate() {
         *c = point(col(j), "the transform")?;
     }
-    let scale = size(c[0].norm(), "the factor of the transform")?;
-    let near = |x: f64, want: f64| (x - want).abs() <= 1e-9 * scale * scale;
+    let mut scale = size(c[0].norm(), "the factor of the transform")?;
+    let mut off = 0.0f64;
     for i in 0..3 {
         for j in 0..=i {
-            if !near(c[i].dot(c[j]), if i == j { scale * scale } else { 0.0 }) {
-                return bad("the transform shears, or scales some directions more than others");
-            }
+            let want = if i == j { scale * scale } else { 0.0 };
+            off = off.max((c[i].dot(c[j]) - want).abs() / (scale * scale));
         }
+    }
+    if off > SKEW {
+        return bad(format_args!(
+            "the transform shears, or scales some directions more than others: its axes are off \
+             by {off:.0e} of their length, and at most {SKEW:e} is allowed"
+        ));
+    }
+    // A turn that was written with a few digits is meant to keep the size.
+    if (scale - 1.0).abs() <= 10.0 * off {
+        scale = 1.0;
     }
     // Remove what rounding left, so that the axes are square to the last digit.
     let x = c[0].unit();

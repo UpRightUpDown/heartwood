@@ -2,8 +2,10 @@
 
 use crate::types::*;
 use heartwood::boolean::BooleanError;
+use heartwood::relate::RelateError;
 use heartwood::sweep::{ProfileError, SweepError};
-use heartwood_io::MeshError;
+use heartwood::view::DrawError;
+use heartwood_io::{MeshError, ReadError};
 use heartwood_step::StepError;
 use std::any::Any;
 use std::cell::{Cell, RefCell};
@@ -49,6 +51,20 @@ from! {
     SweepError => HW_ERROR_SWEEP,
     StepError => HW_ERROR_STEP,
     std::io::Error => HW_ERROR_FILE,
+    RelateError => HW_ERROR_RELATE,
+    DrawError => HW_ERROR_VIEW,
+}
+
+impl From<ReadError> for Fail {
+    fn from(e: ReadError) -> Fail {
+        let status = match e {
+            ReadError::Io(_) => HW_ERROR_FILE,
+            ReadError::Step(_) | ReadError::Foreign(_) => HW_ERROR_STEP,
+            ReadError::Parasolid(_) | ReadError::Native(_) => HW_ERROR_DAMAGED,
+            ReadError::NoVersion { .. } => HW_ERROR_NOT_FOUND,
+        };
+        Fail::new(status, e)
+    }
 }
 
 impl From<MeshError> for Fail {
@@ -88,7 +104,13 @@ pub extern "C" fn hw_last_error() -> *const c_char {
 /// panic.
 pub fn call(work: impl FnOnce() -> Answer) -> HwStatus {
     static HOOK: Once = Once::new();
-    HOOK.call_once(listen);
+    HOOK.call_once(|| {
+        listen();
+        #[cfg(all(unix, feature = "parallel"))]
+        crate::fork::listen();
+    });
+    #[cfg(all(unix, feature = "parallel"))]
+    crate::fork::settle();
     INSIDE.set(true);
     // Work sees bodies only through shared references, and what they cache is
     // written in one go, so a panic leaves nothing half done.
@@ -103,8 +125,11 @@ pub fn call(work: impl FnOnce() -> Answer) -> HwStatus {
         Err(panic) => {
             let place = PLACE.take();
             remember(&internal(&*panic, &place));
-            // Dropping the message could panic in turn, in theory.
-            std::mem::forget(panic);
+            // Dropping the message could panic in turn, in theory. What comes out of that
+            // is the only thing that is not freed.
+            if let Err(again) = catch_unwind(AssertUnwindSafe(|| drop(panic))) {
+                std::mem::forget(again);
+            }
             HW_ERROR_INTERNAL
         }
     }
@@ -159,5 +184,24 @@ mod tests {
         assert_eq!(last(), "a b");
         // Another thread has its own.
         assert_eq!(std::thread::spawn(last).join().unwrap(), "");
+    }
+
+    #[test]
+    fn the_message_of_a_panic_is_freed() {
+        struct Message {
+            _held: std::sync::Arc<()>,
+            again: bool,
+        }
+        impl Drop for Message {
+            fn drop(&mut self) {
+                assert!(!self.again, "dropping the message panics in turn");
+            }
+        }
+        for again in [false, true] {
+            let held = std::sync::Arc::new(());
+            let message = Message { _held: held.clone(), again };
+            assert_eq!(call(|| std::panic::panic_any(message)), HW_ERROR_INTERNAL);
+            assert_eq!(std::sync::Arc::strong_count(&held), 1);
+        }
     }
 }

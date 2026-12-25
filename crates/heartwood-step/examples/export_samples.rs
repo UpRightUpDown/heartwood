@@ -45,7 +45,7 @@ fn main() -> std::io::Result<()> {
         let w: Vec<&str> = line.split(' ').collect();
         let text = std::fs::read(format!("{data}/{}.step", w[0]))?;
         let import = heartwood_step::read(&text).expect("a readable file");
-        let bodies: Vec<_> = import.bodies.iter().collect();
+        let bodies: Vec<&Body> = import.bodies.iter().map(|b| &**b).collect();
         let file = std::fs::File::create(format!("{dir}/imported {} = {}.step", w[0], w[3]))?;
         for m in heartwood_step::write(&bodies, &opts, file)? {
             println!("{}: {m}", w[0]);
@@ -63,7 +63,7 @@ fn main() -> std::io::Result<()> {
         let text = std::fs::read(format!("{data}/{}.step", w[0]))?;
         let mut import = heartwood_step::read(&text).expect("a readable file");
         let b = import.bodies.swap_remove(w[1].parse().expect("a number"));
-        free.push((format!("{} {}", w[0], w[2]), b));
+        free.push((format!("{} {}", w[0], w[2]), b.body().clone()));
     }
     for (name, body) in free {
         // The same solid with analytic faces has a volume that is known better.

@@ -6,11 +6,13 @@
 //! be neither null nor misaligned.
 
 use crate::fail::{Answer, Fail, bad};
-use crate::object::Object;
+use crate::object::{HwBody, HwBytes, HwReport, Object};
 use crate::types::*;
 use heartwood::TOL;
 use heartwood::math::vec::vec3;
 use heartwood::math::{Frame, Vec3};
+use heartwood::report::Made;
+use heartwood_io::Number;
 use std::ffi::{CStr, c_char};
 use std::ptr;
 use std::sync::Arc;
@@ -30,10 +32,28 @@ macro_rules! plain {
         unsafe impl Plain for $t {}
     )+};
 }
-plain!(u8, u32, usize, f64, HwVec2, HwVec3, HwFrame, HwAxis, HwTransform, HwDraw, HwStep);
-plain!(HwMeshOptions, HwStepOptions);
+plain!(
+    u8,
+    u32,
+    u64,
+    usize,
+    f64,
+    Text,
+    HwVec2,
+    HwVec3,
+    HwFrame,
+    HwAxis,
+    HwTransform,
+    HwDraw,
+    HwStep
+);
+plain!(HwMeshOptions, HwStepOptions, HwHole, HwFaceFilter, HwEdgeFilter, HwViewOptions, HwImageOptions);
 // SAFETY: a raw pointer.
 unsafe impl<T: Object> Plain for Handle<T> {}
+// SAFETY: a raw pointer.
+unsafe impl<T: Copy> Plain for In<T> {}
+// SAFETY: a raw pointer.
+unsafe impl<T: Copy> Plain for List<T> {}
 
 fn aligned<T>(p: *const T, what: &str) -> Answer {
     if p.is_null() {
@@ -285,6 +305,9 @@ impl<T> Clone for OutHandle<T> {
 impl<T> Copy for OutHandle<T> {}
 
 impl<T: Object> OutHandle<T> {
+    /// For a result that nobody asked for.
+    pub const NULL: OutHandle<T> = OutHandle(Out(ptr::null_mut()));
+
     /// # Safety
     ///
     /// `p` is null, or can be written to for as long as the value is used.
@@ -299,8 +322,20 @@ impl<T: Object> OutHandle<T> {
     pub fn clear(self) -> Answer {
         self.0.set(Handle::NULL, "the place for the result")
     }
-    pub fn put(self, value: T::Real) -> Answer {
-        self.put_shared(Arc::new(value))
+    /// Fails when two results would go to one place. The first would be lost there, and
+    /// nobody could release it. A null place is no place.
+    pub fn apart<U: Object>(self, other: OutHandle<U>) -> Answer {
+        if !self.is_null() && self.0.0.addr() == other.0.0.addr() {
+            return bad("two results have the same place, and the first one would be lost");
+        }
+        Ok(())
+    }
+    /// The same for a result that may be left out.
+    pub fn clear_if_any(self) -> Answer {
+        if self.is_null() { Ok(()) } else { self.clear() }
+    }
+    pub fn put(self, value: impl Into<T::Real>) -> Answer {
+        self.put_shared(Arc::new(value.into()))
     }
     pub fn put_shared(self, value: Arc<T::Real>) -> Answer {
         self.0.ready("the place for the result")?;
@@ -309,13 +344,77 @@ impl<T: Object> OutHandle<T> {
 }
 
 /// The pattern of most functions: `work` makes one object from the arguments.
-pub fn make<T: Object>(
+pub fn make<T: Object, V: Into<T::Real>>(
     out: OutHandle<T>,
-    work: impl FnOnce() -> Answer<T::Real>,
+    work: impl FnOnce() -> Answer<V>,
 ) -> crate::types::HwStatus {
     crate::fail::call(|| {
         out.clear()?;
         out.put(work()?)
+    })
+}
+
+/// The same for an operation that says what it did to faces, edges and vertices. A
+/// caller who does not want to know passes no place for the report.
+pub fn make_reported(
+    out: OutHandle<HwBody>,
+    report: OutHandle<HwReport>,
+    work: impl FnOnce() -> Answer<Made>,
+) -> crate::types::HwStatus {
+    crate::fail::call(|| {
+        let ready = out.clear();
+        report.clear_if_any()?;
+        ready?;
+        out.apart(report)?;
+        let made = work()?;
+        if !report.is_null() {
+            report.put(made.report)?;
+        }
+        out.put(made.body)
+    })
+}
+
+/// For an operation whose kernel function returns a bare body so far. When it returns
+/// a [`Made`], call [`make_reported`] instead.
+pub fn make_unreported(
+    out: OutHandle<HwBody>,
+    report: OutHandle<HwReport>,
+    work: impl FnOnce() -> Answer<heartwood::Body>,
+) -> crate::types::HwStatus {
+    make_reported(out, report, || {
+        if !report.is_null() {
+            return bad("this operation gives no report yet; pass NULL for it");
+        }
+        let body = work()?;
+        Ok(Made { report: heartwood::report::Report::same(&body), body })
+    })
+}
+
+/// For an operation that has something to say about its result besides the result. The
+/// kernel gives no report for these operations so far.
+pub fn make_noted(
+    out: OutHandle<HwBody>,
+    report: OutHandle<HwReport>,
+    notes: OutHandle<HwBytes>,
+    work: impl FnOnce() -> Answer<(heartwood::Body, Option<String>)>,
+) -> crate::types::HwStatus {
+    crate::fail::call(|| {
+        let ready = out.clear();
+        let others = report.clear_if_any();
+        notes.clear_if_any()?;
+        others?;
+        ready?;
+        out.apart(report)?;
+        out.apart(notes)?;
+        report.apart(notes)?;
+        if !report.is_null() {
+            return bad("this operation gives no report yet; pass NULL for it");
+        }
+        let (body, note) = work()?;
+        if let (Some(note), false) = (note, notes.is_null()) {
+            notes.put(crate::file::BytesObject::new(note.into_bytes()))?;
+        }
+        out.put(body)
     })
 }
 
@@ -327,7 +426,8 @@ pub fn number(x: f64, what: &str) -> Answer<f64> {
         return bad(format_args!("{what} is not a finite number"));
     }
     if x.abs() > REACH {
-        return bad(format_args!("{what} is {x}, beyond the largest size of {REACH}"));
+        let x = Number(x);
+        return bad(format_args!("{what} is {x}, beyond the largest size of {REACH:e}"));
     }
     Ok(x)
 }
@@ -335,7 +435,8 @@ pub fn number(x: f64, what: &str) -> Answer<f64> {
 /// A length that must be there.
 pub fn size(x: f64, what: &str) -> Answer<f64> {
     if number(x, what)? <= TOL {
-        return bad(format_args!("{what} is {x}, but must be larger than {TOL}"));
+        let (x, least) = (Number(x), Number(TOL));
+        return bad(format_args!("{what} is {x}, but must be larger than {least}"));
     }
     Ok(x)
 }
@@ -347,7 +448,10 @@ pub fn finite(x: f64, what: &str) -> Answer<f64> {
 
 /// A tolerance, which may be zero.
 pub fn tolerance(x: f64, what: &str) -> Answer<f64> {
-    if x >= 0.0 { number(x, what) } else { bad(format_args!("{what} is {x}, but must not be")) }
+    if x >= 0.0 {
+        return number(x, what);
+    }
+    bad(format_args!("{what} is {}, but must be zero or more", Number(x)))
 }
 
 pub fn point(p: HwVec3, what: &str) -> Answer<Vec3> {
@@ -364,13 +468,21 @@ pub fn direction(d: HwVec3, what: &str) -> Answer<Vec3> {
     let unit = vec3(d.x / most, d.y / most, d.z / most).try_unit();
     match unit {
         Some(d) if most.is_finite() => Ok(d),
-        _ => bad(format_args!("{what} has no direction")),
+        _ => bad(format_args!(
+            "{what} has no direction, because it is ({}, {}, {})",
+            Number(d.x),
+            Number(d.y),
+            Number(d.z)
+        )),
     }
 }
 
 /// The frame, or the world frame for a null pointer.
 pub fn frame(f: In<HwFrame>) -> Answer<Frame> {
-    let Some(f) = f.maybe("the frame")? else { return Ok(Frame::WORLD) };
+    f.maybe("the frame")?.map_or(Ok(Frame::WORLD), |f| as_frame(&f))
+}
+
+pub fn as_frame(f: &HwFrame) -> Answer<Frame> {
     let origin = point(f.origin, "the origin of the frame")?;
     let z = direction(f.z, "the z axis of the frame")?;
     let x = direction(f.x, "the x axis of the frame")?;

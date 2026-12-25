@@ -110,6 +110,21 @@ jobs:
           for f in *.txt; do tr -d '\r' < "$f" | cmp - ubuntu-latest.txt || diff "$f" ubuntu-latest.txt | head -20; done
           test "$(for f in *.txt; do tr -d '\r' < "$f" | sha256sum; done | sort -u | wc -l)" = 1
 
+  rust:
+    name: Rust 1.95, the oldest supported
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      RUSTUP_TOOLCHAIN: "1.95"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: This is the release that Cargo.toml promises
+        run: grep -Fx "rust-version = \"$RUSTUP_TOOLCHAIN\"" Cargo.toml
+      - run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
+      - run: cargo check --locked --workspace --all-targets
+
   python:
     name: Python 3.10, the oldest supported
     runs-on: ubuntu-latest
@@ -138,9 +153,13 @@ jobs:
           persist-credentials: false
       - run: >-
           rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
-          --target wasm32-unknown-unknown
-      - run: >-
-          cargo build --locked --profile web --target wasm32-unknown-unknown
-          --no-default-features -p heartwood-capi
+          --target wasm32-unknown-unknown,wasm32-wasip1
       # Node is a part of the image.
+      - run: npm ci --ignore-scripts --no-audit --no-fund
+        working-directory: js
+      - name: Build the package and test it
+        run: node build.mjs && npm test
+        working-directory: js
       - run: node examples/web/test.mjs
+      - name: The same bits as in the native program
+        run: node bench/web/digest.mjs

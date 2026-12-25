@@ -2,6 +2,8 @@
 
 This note covers how Heartwood should store topology, share versions, search space, run in parallel and do arithmetic. Where a number decides the design, it was measured on the laptop described below.
 
+[Note 15](15-theory-structures.md) has the theory: what a small change costs at least, what old versions cost, and when threads leave a result unchanged. [Note 14](14-theory-meshes.md) has that of meshes.
+
 ## How the numbers were taken
 
 - Machine: Intel Core Ultra 7 155U (2 P-cores, 8 E-cores, 2 LP-E cores, 14 threads), 32 GB RAM, Windows 11, Balanced power plan. It has AVX2 and FMA.
@@ -58,7 +60,7 @@ The test holds 100,000 records of 32 bytes. "Edit" means clone the vector, chang
 | Chunks of 128, two-level | 0.94 | 1.30 | 6.2 |
 | `imbl::Vector` | 10.23 | 82.96 | 10.9 |
 
-- With a flat spine, the edit cost is mostly the reference count updates on every chunk. That grows with the body. Two levels remove it.
+- With a flat spine, the edit cost is mostly the reference count updates on every chunk. That grows with the body, and over a long history with the square of the number of edits (proposition 6 of [note 15](15-theory-structures.md)). Two levels divide the number of these updates by about 32. A tree of bounded width removes the growth. The kernel's store had one level on 24 December 2026.
 - Two-level chunks of 64 make an edit 150 times cheaper than copying the `Vec`, for 0.35 ns more per random read.
 - Reading a chunk as a slice costs 0.61 ns per record, close to the flat `Vec`. Loops over whole columns should take slices.
 - `imbl`, a [relaxed radix balanced vector](https://infoscience.epfl.ch/record/169879), pays for concatenation and insertion in the middle. Arenas need neither. Its 83 ns random read rules it out.
@@ -84,6 +86,7 @@ The boxes are `f32`, one primitive per leaf. "Spheres" is two spherical bodies w
 - The gain comes from SIMD, not from the wide tree. The same 4-wide tree with scalar code is no faster than the binary tree. With SSE it is 2.3 to 3 times faster on 10k boxes.
 - `f32` boxes beat `f64` boxes by 12 to 78% where samples were clean, use half the memory, and need only SSE2. They must be rounded outward from `f64`. Embree also keeps single-precision bounds, and [Double-Down](https://double-down.readthedocs.io/en/latest/methodology/implementation.html) widens them to make double-precision queries safe.
 - For the 100k spheres, one SAH build costs 169 times as much as the search. Heartwood must never rebuild a tree it could update.
+- These are typical inputs. For a tree built by a greedy rule there are inputs on which a search visits every node and finds nothing, so no bound holds for all inputs ([note 15](15-theory-structures.md)).
 
 A 4-wide tree stored in the two-level vector was cloned and refitted along the paths of 10 random leaves. With 16-node chunks this took 5.8 µs at 10k faces and 22 µs at 100k (90 node writes). A new body version therefore gets its own tree for about 1/2,600 of the cost of a build.
 
@@ -99,7 +102,7 @@ Refitting lets quality decay. Parry met this problem: it [replaced its 4-wide `Q
 
 A dynamic connectivity structure is not worth building. A full sweep costs half a millisecond. A [2025 comparison](https://arxiv.org/abs/2501.02278) of the published structures found that "the current solutions are not ready to be deployed in systems as is".
 
-A local rule covers small edits. When an edit cuts a shell along a ring, start one search on each side and advance them in turn. If they meet, the shell is whole. If one runs out, it is the smaller new shell, and the cost was proportional to it.
+A local rule covers small edits. When an edit cuts a shell along a ring, start one search on each side and advance them in turn. If they meet, the shell is whole. If one runs out, it is a new shell, and the cost was proportional to it. With more than two pieces, start one search from every changed face. Proposition 4 of [note 15](15-theory-structures.md) proves that this finds every new shell.
 
 For mass properties, adding and subtracting face contributions from a running total drifts, and the result depends on edit history. Instead, cache one sum per 64-face chunk, recompute the changed chunks, and add the chunk sums in a fixed order. At 100k faces that is about 1,560 sums, or 4 µs by arithmetic, and the answer depends only on the body.
 
@@ -208,7 +211,7 @@ Three other sources of drift need rules:
 
 A cache should be keyed by geometry id and body version, and live beside the body, not inside surface objects. Immutable geometry then never needs invalidation. Cache Bezier pieces, their boxes, mass moments and face meshes.
 
-For interactive display, mesh each edge once and share the points between its faces, so the mesh has no cracks. Then mesh faces independently and in parallel. After an edit, only faces whose id changed need a new mesh.
+For interactive display, mesh each edge once and share the points between its faces, so the mesh has no cracks. It can still cross itself where a wall is thinner than the error of the mesh, and only a test between faces finds that ([note 14](14-theory-meshes.md)). Then mesh faces independently and in parallel. After an edit, only faces whose id changed need a new mesh.
 
 ## What Heartwood should take from this
 

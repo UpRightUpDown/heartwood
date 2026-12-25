@@ -6,10 +6,10 @@
 //! and where a cut ends on an old edge, that edge gets a vertex that its other
 //! face sees as well.
 
-use crate::nurbs::{corners, creases, ends_meet, line_or_circle, plane_of};
+use crate::nurbs::{ends_meet, line_or_circle, plane_of};
 use crate::solid::{EdgeIn, MAX_GAP, NONE, Shape, Solid, Use};
 use crate::trail::{Outline, Run, Sheet, Track, get, set};
-use heartwood::geom::nurbs::{NurbsCurve, NurbsSurface};
+use heartwood::geom::nurbs::{NurbsCurve, NurbsError, NurbsSurface};
 use heartwood::geom::{Curve, FreeError, Surface};
 use heartwood::math::{Vec2, atan2};
 use std::collections::HashMap;
@@ -73,17 +73,69 @@ impl Lines<'_> {
             (k, _) => k - 1,
         }
     }
-    fn range(&self, part: usize) -> (f64, f64) {
-        let (n, r) = (self.at.len(), self.sheet.domain[self.d]);
-        if part == n {
-            (r.0, self.at[0])
-        } else if part + 1 < n {
-            (self.at[part], self.at[part + 1])
-        } else if self.closed() {
-            (self.at[part], self.at[0] + self.sheet.period[self.d])
-        } else {
-            (self.at[part], r.1)
+    /// The parts of the surface. It is cut in halves again and again, so that
+    /// the work does not grow with the square of the number of lines.
+    fn slices(&self) -> Result<Vec<NurbsSurface>, NurbsError> {
+        fn go(
+            s: &NurbsSurface,
+            d: usize,
+            r: (f64, f64),
+            at: &[f64],
+            out: &mut Vec<NurbsSurface>,
+        ) -> Result<(), NurbsError> {
+            let (u, v) = s.domain();
+            let s = if d == 0 {
+                s.trimmed(r, v)?
+            } else {
+                s.trimmed(u, r)?
+            };
+            if at.is_empty() {
+                out.push(s);
+                return Ok(());
+            }
+            let m = at.len() / 2;
+            go(&s, d, (r.0, at[m]), &at[..m], out)?;
+            go(&s, d, (at[m], r.1), &at[m + 1..], out)
         }
+        let (r, first) = (self.sheet.domain[self.d], self.at[0]);
+        let mut out = Vec::with_capacity(self.at.len() + 1);
+        if self.closed() {
+            let r = (first, first + self.sheet.period[self.d]);
+            go(self.sheet.s, self.d, r, &self.at[1..], &mut out)?;
+        } else {
+            go(self.sheet.s, self.d, r, &self.at, &mut out)?;
+            out.rotate_left(1);
+        }
+        Ok(out)
+    }
+    /// The lines within reach of a stretch from `lo` to `hi`, in rising order.
+    /// That is all of them only where the stretch goes all the way round.
+    fn near(&self, lo: f64, hi: f64) -> impl Iterator<Item = usize> {
+        let margin = 2.0 * MAX_GAP / self.sheet.long(self.d, 1.0);
+        let (lo, hi) = (lo - margin, hi + margin);
+        let within = |by: f64| {
+            let first = self.at.partition_point(|&x| x + by < lo);
+            first..self.at.partition_point(|&x| x + by <= hi).max(first)
+        };
+        let period = self.sheet.period[self.d];
+        let (first, second) = if !self.closed() {
+            (within(0.0), 0..0)
+        } else if hi - lo < period {
+            // In the turn that starts at the first line and in the next one.
+            let turn = ((lo - self.at[0]) / period).floor() * period;
+            (within(turn + period), within(turn))
+        } else {
+            (0..self.at.len(), 0..0)
+        };
+        first.chain(second)
+    }
+    /// Distance from the closest line.
+    fn clear(&self, p: Vec2) -> f64 {
+        let (n, k) = (self.at.len(), self.part_of(get(p, self.d)));
+        let next = [k % n, (k + 1) % n];
+        next.map(|k| self.off(k, p).abs())
+            .into_iter()
+            .fold(f64::INFINITY, f64::min)
     }
     /// Distance from a line, about as long as on the surface.
     fn off(&self, line: usize, p: Vec2) -> f64 {
@@ -181,26 +233,19 @@ impl Solid<'_, '_, '_> {
         }
         let outline = Outline::new(&lines.sheet, &laps, sense);
         let (mut pieces, stops) = self.split_at_lines(&lines, &loops, laps);
-        self.add_cuts(&lines, &outline, stops, &mut pieces, id);
+        let mut sheets = lines.slices().map_err(|_| Trouble::Boundary)?;
+        self.add_cuts(&lines, &sheets, &outline, stops, &mut pieces, id);
         // Sort the pieces by the part of the surface that they bound.
         let mut parts: Vec<Vec<Piece>> = (0..=lines.at.len()).map(|_| Vec::new()).collect();
         for p in pieces {
             parts[lines.home(&p)].push(p);
         }
         let mut out = Vec::new();
-        for (k, pieces) in parts.into_iter().enumerate() {
-            if pieces.is_empty() {
-                continue;
+        for (pieces, sheet) in parts.into_iter().zip(sheets.drain(..)) {
+            if !pieces.is_empty() {
+                let loops = chain(&lines, pieces).ok_or(Trouble::Boundary)?;
+                out.push((sheet, loops));
             }
-            let loops = chain(&lines, pieces).ok_or(Trouble::Boundary)?;
-            let r = lines.range(k);
-            let (u, v) = s.domain();
-            let part = if along_v {
-                s.trimmed(u, r)
-            } else {
-                s.trimmed(r, v)
-            };
-            out.push((part.map_err(|_| Trouble::Boundary)?, loops));
         }
         Ok(out)
     }
@@ -264,7 +309,8 @@ impl Solid<'_, '_, '_> {
             if t.tips[end].is_some_and(|i| sheet.tips[i].d != d) {
                 return None;
             }
-            let near = (0..n).find(|&k| lines.off(k, at).abs() < tol);
+            let x = get(at, d);
+            let near = lines.near(x, x).find(|&k| lines.off(k, at).abs() < tol);
             near.map(|k| (k, get(at, 1 - d)))
         };
         let mut on: HashMap<u32, (usize, f64)> = HashMap::new();
@@ -285,7 +331,11 @@ impl Solid<'_, '_, '_> {
             let mut along = None;
             // Position among the places of the track, parameter and vertex.
             let mut cuts: Vec<(usize, f64, Vec2, u32)> = Vec::new();
-            for k in 0..n {
+            let ways = t.at.iter().map(|x| get(x.1, d));
+            let (lo, hi) = ways.fold((f64::INFINITY, f64::NEG_INFINITY), |r, x| {
+                (r.0.min(x), r.1.max(x))
+            });
+            for k in lines.near(lo, hi) {
                 let fixed = [from, to].map(|v| v != NONE && on.get(&v).is_some_and(|x| x.0 == k));
                 let last = t.at.len() - 1;
                 let off = |i: usize| {
@@ -408,6 +458,7 @@ impl Solid<'_, '_, '_> {
     fn add_cuts(
         &mut self,
         lines: &Lines,
+        sheets: &[NurbsSurface],
         outline: &Outline,
         stops: Vec<Vec<(f64, u32)>>,
         pieces: &mut Vec<Piece>,
@@ -432,12 +483,25 @@ impl Solid<'_, '_, '_> {
         }
         /// Stands for a vertex that is made when it is needed.
         const TIP: u32 = NONE - 64;
-        for (k, mut stops) in stops.into_iter().enumerate() {
+        // The middle and half the length of what runs along each line.
+        let stretch = |p: &Piece| {
+            let y = |i: usize| get(p.at[i], 1 - d);
+            let last = p.at.len() - 1;
+            (0.5 * (y(0) + y(last)), 0.5 * (y(0) - y(last)).abs())
+        };
+        let mut taken: Vec<Vec<(f64, f64)>> = vec![Vec::new(); stops.len()];
+        for p in pieces.iter() {
+            if let Some(k) = p.along {
+                taken[k].push(stretch(p));
+            }
+        }
+        for (k, (mut stops, mut taken)) in stops.into_iter().zip(taken).enumerate() {
             let x = lines.at[k];
+            // The part behind a line starts with it.
             let line = if d == 0 {
-                sheet.s.iso_u(x)
+                sheets[k].iso_u(x)
             } else {
-                sheet.s.iso_v(x)
+                sheets[k].iso_v(x)
             };
             for s in &mut stops {
                 if period > 0.0 {
@@ -474,16 +538,10 @@ impl Solid<'_, '_, '_> {
                 let (a, b) = (stops[i], stops[(i + 1) % n]);
                 let end = if i + 1 < n { b.0 } else { b.0 + period };
                 let mid = 0.5 * (a.0 + end);
-                let taken = pieces.iter().any(|p| {
-                    p.along == Some(k) && {
-                        let y = |i: usize| get(p.at[i], 1 - d);
-                        let last = p.at.len() - 1;
-                        let c = 0.5 * (y(0) + y(last));
-                        let half = 0.5 * (y(0) - y(last)).abs();
-                        sheet.step(1 - d, mid, c).abs() < half
-                    }
-                });
-                if taken || end - a.0 < 1e-9 * (y1 - y0) || !outline.contains(sheet, place(mid)) {
+                let known = taken
+                    .iter()
+                    .any(|&(c, half)| sheet.step(1 - d, mid, c).abs() < half);
+                if known || end - a.0 < 1e-9 * (y1 - y0) || !outline.contains(sheet, place(mid)) {
                     continue;
                 }
                 let mut vertex = |s: &mut Self, v: u32, y: f64| {
@@ -508,7 +566,9 @@ impl Solid<'_, '_, '_> {
                 }
                 let v = if i == (i + 1) % n { [v[0]; 2] } else { v };
                 if let Ok(c) = line.trimmed(a.0, end) {
+                    let old = pieces.len();
                     self.add_cut(lines, k, c, v, pieces, id);
+                    taken.extend(pieces[old..].iter().map(stretch));
                 }
             }
         }
@@ -527,7 +587,7 @@ impl Solid<'_, '_, '_> {
         let (y0, y1) = c.domain();
         // Creases in the other direction are corners of the curve.
         let mut stops: Vec<(f64, u32)> = Vec::new();
-        for y in corners(&c) {
+        for y in c.corners() {
             stops.push((y, self.add_vertex(c.eval(y))));
         }
         if v[0] != NONE {
@@ -554,6 +614,7 @@ impl Solid<'_, '_, '_> {
                 t0,
                 t1,
                 v: [w[0].1, w[1].1],
+                off: None,
             });
             let up: Vec<Vec2> = (0..=4)
                 .map(|i| {
@@ -602,12 +663,8 @@ impl Lines<'_> {
         // The place furthest from all lines leaves no doubt. Between two places
         // on lines the middle is one too.
         let mids = p.at.windows(2).map(|w| w[0].lerp(w[1], 0.5));
-        let clear = |p: &Vec2| {
-            let near = (0..self.at.len()).map(|k| self.off(k, *p).abs());
-            near.fold(f64::INFINITY, f64::min)
-        };
         let all = p.at.iter().copied().chain(mids);
-        let best = all.max_by(|a, b| clear(a).total_cmp(&clear(b)));
+        let best = all.max_by(|a, b| self.clear(*a).total_cmp(&self.clear(*b)));
         self.part_of(get(best.unwrap_or(p.at[0]), self.d))
     }
 
@@ -677,7 +734,7 @@ fn chain(lines: &Lines, pieces: Vec<Piece>) -> Option<Loops> {
 /// Where to cut a direction so that every part is smooth, and no part goes all
 /// the way round.
 fn lines(s: &NurbsSurface, along_v: bool) -> Vec<f64> {
-    let mut out = creases(s, along_v);
+    let mut out: Vec<f64> = s.creases(along_v).collect();
     let (r, closed) = if along_v {
         (s.domain().1, s.closed_v())
     } else {
@@ -706,6 +763,23 @@ fn lines(s: &NurbsSurface, along_v: bool) -> Vec<f64> {
         out.sort_by(f64::total_cmp);
     }
     out
+}
+
+/// The parts of a curve between places in rising order. Like a surface it is cut
+/// in halves again and again.
+pub fn slices(c: &NurbsCurve, at: &[f64], out: &mut Vec<(Curve, f64, f64)>) {
+    let (a, b) = (at[0], at[at.len() - 1]);
+    let part = c.trimmed(a, b);
+    if at.len() > 2 {
+        let c = part.as_ref().unwrap_or(c);
+        slices(c, &at[..=at.len() / 2], out);
+        slices(c, &at[at.len() / 2..], out);
+        return;
+    }
+    out.push(match part {
+        Ok(c) => simplest(c),
+        Err(_) => (Curve::Nurbs(Arc::new(c.clone())), a, b),
+    });
 }
 
 /// A part of a curve as the simplest curve that traces it.

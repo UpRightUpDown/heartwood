@@ -1,7 +1,7 @@
 //! Structures and constants, the same as in the header. A test compares them.
 #![allow(missing_docs)]
 
-use crate::args::Text;
+use crate::args::{In, List, Text};
 use heartwood::math::{Aabb, Frame, Vec3};
 
 pub type HwStatus = i32;
@@ -25,6 +25,9 @@ constants! { HwStatus:
     HW_ERROR_TOO_LARGE = 10,
     HW_ERROR_ROOM = 11,
     HW_ERROR_INTERNAL = 12,
+    HW_ERROR_DAMAGED = 13,
+    HW_ERROR_RELATE = 14,
+    HW_ERROR_VIEW = 15,
 }
 constants! { i32:
     HW_UNION = 0,
@@ -42,6 +45,9 @@ constants! { i32:
     HW_DRAW_RECTANGLE = 9,
     HW_DRAW_ROUNDED_RECTANGLE = 10,
     HW_DRAW_SLOT = 11,
+    HW_DRAW_ARC_RADIUS = 12,
+    HW_DRAW_ROUND = 13,
+    HW_DRAW_REGULAR_POLYGON = 14,
     HW_COUNTERCLOCKWISE = 0,
     HW_CLOCKWISE = 1,
     HW_PATH_LINE_TO = 0,
@@ -55,6 +61,10 @@ constants! { i32:
     HW_FACE = 1,
     HW_EDGE = 2,
     HW_VERTEX = 3,
+    HW_APART = 0,
+    HW_TOUCH = 1,
+    HW_OVERLAP = 2,
+    HW_UNCLEAR = 3,
     HW_PLANE = 0,
     HW_CYLINDER = 1,
     HW_CONE = 2,
@@ -68,6 +78,11 @@ constants! { i32:
     HW_HYPERBOLA = 4,
     HW_INTERSECTION = 5,
     HW_NURBS_CURVE = 6,
+    HW_SHARP = 0,
+    HW_OUTLINE = 1,
+    HW_SMOOTH = 2,
+    HW_PICTURE_SVG = 0,
+    HW_PICTURE_DXF = 1,
     HW_FORMAT_STL = 0,
     HW_FORMAT_STL_TEXT = 1,
     HW_FORMAT_OBJ = 2,
@@ -75,6 +90,13 @@ constants! { i32:
     HW_FORMAT_GLB = 4,
     HW_AP214 = 0,
     HW_AP242 = 1,
+    HW_MILLIMETRES = 0,
+    HW_CENTIMETRES = 1,
+    HW_METRES = 2,
+    HW_INCHES = 3,
+    HW_ANY = -1,
+    HW_CONCAVE = 0,
+    HW_CONVEX = 1,
 }
 pub const HW_NONE: u32 = u32::MAX;
 
@@ -115,6 +137,18 @@ structs! {
     HwPlace { side: i32, face: u32 }
     HwClosest { point: HwVec3, distance: f64, kind: i32, id: u32 }
     HwHit { t: f64, point: HwVec3, face: u32, enters: i32 }
+    HwDistance { distance: f64, clash: i32, points: [HwVec3; 2], kinds: [i32; 2], ids: [u32; 2] }
+    HwPair { a: usize, b: usize, distance: HwDistance }
+    HwSectionCurve {
+        curve: HwCurve,
+        start: HwVec3,
+        end: HwVec3,
+        face: u32,
+        outline: u32,
+        hole: i32,
+    }
+    HwRun { input: u32, before: u32, after: u32, count: u32 }
+    HwOrigin { input: u32, id: u32 }
     HwCounts { faces: u32, edges: u32, vertices: u32 }
     HwSurface { kind: i32, frame: HwFrame, radius: f64, minor_radius: f64, half_angle: f64 }
     HwFace { surface: HwSurface, outward: i32, loops: u32, tag: u64, bounds: HwBox }
@@ -130,6 +164,35 @@ structs! {
     }
     HwVertex { id: u32, point: HwVec3, tolerance: f64 }
     HwMeshOptions { chord: f64, angle: f64 }
+    HwHole {
+        diameter: f64,
+        depth: f64,
+        counterbore_diameter: f64,
+        counterbore_depth: f64,
+        countersink_diameter: f64,
+        countersink_angle: f64,
+    }
+    HwFaceFilter {
+        kind: i32,
+        outward: i32,
+        normal: HwVec3,
+        axis: HwVec3,
+        radius: f64,
+        touching: In<HwVec3>,
+        tag: In<u64>,
+    }
+    HwEdgeFilter {
+        kind: i32,
+        bend: i32,
+        parallel: HwVec3,
+        axis: HwVec3,
+        radius: f64,
+        touching: In<HwVec3>,
+        faces: List<u32>,
+        face_count: usize,
+        both: i32,
+    }
+    HwImageOptions { width: u32, height: u32, from: HwVec3, up: HwVec3 }
     HwMeshView {
         positions: *const f64,
         position_count: usize,
@@ -141,6 +204,7 @@ structs! {
         triangle_count: usize,
         bad_faces: *const u32,
         bad_face_count: usize,
+        deviation: f64,
     }
     HwDrawing {
         positions: *const f32,
@@ -151,7 +215,37 @@ structs! {
         index_count: usize,
     }
     HwMeshMeasure { volume: f64, area: f64, closed: i32 }
-    HwStepOptions { name: Text, time: Text, tolerance: f64, schema: i32 }
+    HwViewOptions {
+        direction: HwVec3,
+        up: HwVec3,
+        tolerance: f64,
+        no_hidden: i32,
+        no_smooth: i32,
+    }
+    HwPictureLine {
+        shape: i32,
+        kind: i32,
+        visible: i32,
+        body: u32,
+        on: i32,
+        id: u32,
+        start: HwVec2,
+        end: HwVec2,
+        center: HwVec2,
+        radius: f64,
+        minor_radius: f64,
+        tilt: f64,
+        angle: f64,
+        turn: f64,
+    }
+    HwStepOptions {
+        name: Text,
+        time: Text,
+        tolerance: f64,
+        schema: i32,
+        unit: i32,
+        names: List<Text>,
+    }
 }
 
 impl From<Vec3> for HwVec3 {

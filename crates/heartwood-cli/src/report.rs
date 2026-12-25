@@ -1,45 +1,158 @@
 //! What `info` tells about a body, as text and as JSON.
 
-use heartwood::geom::Surface;
+use heartwood::geom::{Curve, Surface};
 use heartwood::math::Vec3;
-use heartwood::{Body, mass, topo};
+use heartwood::relate::{Clash, Distance, Section};
+use heartwood::{Placed, mass};
+use heartwood_io::effect;
 use std::fmt::Write;
 
-pub struct Report {
-    name: String,
-    /// With the names for many and for one.
-    counts: [(&'static str, &'static str, usize); 4],
-    /// Number of faces of each kind.
-    surfaces: Vec<(&'static str, usize)>,
-    bounds: Option<[Vec3; 2]>,
-    mass: mass::Mass,
-    fault: Option<String>,
+/// How much there is of something.
+#[derive(Clone, Copy, Default)]
+pub struct Amount {
+    pub volume: f64,
+    pub area: f64,
 }
 
-pub fn kind(s: &Surface) -> &'static str {
-    match s {
-        Surface::Plane(_) => "plane",
-        Surface::Cylinder { .. } => "cylinder",
-        Surface::Cone { .. } => "cone",
-        Surface::Sphere { .. } => "sphere",
-        Surface::Torus { .. } => "torus",
-        Surface::Nurbs(_) => "nurbs",
+impl Amount {
+    /// Adds the same shape, `k` times as large.
+    pub fn add(&mut self, other: Amount, k: f64) {
+        self.volume += other.volume * k * k * k;
+        self.area += other.area * k * k;
+    }
+
+    /// Lines, with the mass for a density in kilograms per cubic metre.
+    pub fn text(&self, density: Option<f64>, out: &mut String) {
+        line(out, "volume", format!("{} mm3", short(self.volume)));
+        line(out, "area", format!("{} mm2", short(self.area)));
+        if let Some(mass) = self.mass(density) {
+            line(out, "mass", format!("{} kg", short(mass)));
+        }
+    }
+
+    pub fn json(&self, density: Option<f64>) -> String {
+        format!(
+            "\"volume\":{},\"area\":{},\"mass\":{}",
+            number(self.volume),
+            number(self.area),
+            self.mass(density).map_or("null".into(), number),
+        )
+    }
+
+    fn mass(&self, density: Option<f64>) -> Option<f64> {
+        density.map(|d| self.volume * d * 1e-9)
     }
 }
 
-impl Report {
-    pub fn new(name: &str, body: &Body, tolerance: f64) -> Report {
-        let mut surfaces: Vec<(&str, usize)> = Vec::new();
-        for (_, f) in body.faces() {
-            let kind = kind(&f.surface);
-            match surfaces.iter_mut().find(|s| s.0 == kind) {
-                Some(s) => s.1 += 1,
-                None => surfaces.push((kind, 1)),
-            }
+pub struct Report {
+    name: String,
+    /// How often the solid is placed.
+    places: usize,
+    pub amount: Amount,
+    density: Option<f64>,
+    /// With the names for many and for one.
+    counts: [(&'static str, &'static str, usize); 4],
+    /// Number of faces of each kind.
+    surfaces: Vec<(Kind, usize)>,
+    bounds: Option<[Vec3; 2]>,
+    mass: mass::Mass,
+    tolerance: f64,
+    fault: Option<String>,
+}
+
+/// A kind of surface in JSON, and in words for one and for many.
+type Kind = [&'static str; 3];
+
+fn kind(s: &Surface) -> Kind {
+    match s {
+        Surface::Plane(_) => ["plane", "plane", "planes"],
+        Surface::Cylinder { .. } => ["cylinder", "cylinder", "cylinders"],
+        Surface::Cone { .. } => ["cone", "cone", "cones"],
+        Surface::Sphere { .. } => ["sphere", "sphere", "spheres"],
+        Surface::Torus { .. } => ["torus", "torus", "tori"],
+        Surface::Nurbs(_) => ["nurbs", "free-form surface", "free-form surfaces"],
+    }
+}
+
+/// Adds one to the number of things of a kind.
+fn tally(list: &mut Vec<(Kind, usize)>, kind: Kind) {
+    match list.iter_mut().find(|s| s.0 == kind) {
+        Some(s) => s.1 += 1,
+        None => list.push((kind, 1)),
+    }
+}
+
+fn some(one: &str, many: &str, n: usize) -> String {
+    format!("{n} {}", if n == 1 { one } else { many })
+}
+
+/// Such as "6 planes, 1 cylinder".
+fn tallied(list: &[(Kind, usize)]) -> String {
+    list.iter().map(|&([_, one, many], n)| some(one, many, n)).collect::<Vec<_>>().join(", ")
+}
+
+/// What a plane cuts out of a solid.
+pub fn section(s: &Section, out: &mut String) {
+    let mut curves = Vec::new();
+    for (l, c) in s.outlines.iter().flat_map(|l| l.curves.iter().map(move |c| (l, c))) {
+        let kind = match c.geom.curve {
+            Curve::Line { .. } => ["", "line", "lines"],
+            Curve::Circle { .. } if l.curves.len() == 1 => ["", "circle", "circles"],
+            Curve::Circle { .. } => ["", "arc", "arcs"],
+            Curve::Ellipse { .. } => ["", "ellipse", "ellipses"],
+            Curve::Parabola { .. } => ["", "parabola", "parabolas"],
+            Curve::Hyperbola { .. } => ["", "hyperbola", "hyperbolas"],
+            Curve::Section(_) | Curve::Nurbs(_) => ["", "free-form curve", "free-form curves"],
+        };
+        tally(&mut curves, kind);
+    }
+    let holes = s.outlines.iter().filter(|l| l.hole).count();
+    line(out, "area", format!("{} mm2", short(s.area())));
+    let outer = some("outline", "outlines", s.outlines.len() - holes);
+    line(out, "outlines", format!("{outer}, {}", some("hole", "holes", holes)));
+    line(out, "curves", tallied(&curves));
+}
+
+/// How two solids lie to each other.
+pub fn relation(d: &Distance) -> String {
+    match d.clash {
+        Clash::Overlap => "overlap".into(),
+        Clash::Touch => format!("touch at {}", short3(d.p[0])),
+        Clash::Apart => {
+            let [a, b] = d.p.map(short3);
+            format!("{} mm apart, from {a} to {b}", short(d.dist))
         }
-        let b = body.bbox();
+    }
+}
+
+fn line(out: &mut String, name: &str, value: String) {
+    writeln!(out, "    {name:<10}{value}").unwrap();
+}
+
+/// Says how exact a solid is, if that is less than usual.
+pub fn within(tolerance: f64) -> String {
+    if tolerance > CHECK { format!(" within {} mm", short(tolerance)) } else { String::new() }
+}
+
+/// The tolerance for the checker unless a file or a user asks for another.
+pub const CHECK: f64 = 1e-6;
+
+impl Report {
+    pub fn new(
+        name: &str,
+        body: &Placed,
+        places: usize,
+        tolerance: f64,
+        density: Option<f64>,
+    ) -> Report {
+        let mut surfaces: Vec<(Kind, usize)> = Vec::new();
+        body.faces().for_each(|(_, f)| tally(&mut surfaces, kind(&f.surface)));
+        let (b, mass) = (body.bbox(), body.mass());
         Report {
             name: name.to_owned(),
+            places,
+            amount: Amount { volume: mass.volume, area: mass.area },
+            density,
             counts: [
                 ("faces", "face", body.face_count()),
                 ("edges", "edge", body.edge_count()),
@@ -48,58 +161,68 @@ impl Report {
             ],
             surfaces,
             bounds: (!body.is_empty()).then_some([b.min, b.max]),
-            mass: mass::mass(body),
-            fault: topo::check(body, tolerance).err().map(|e| e.to_string()),
+            mass,
+            tolerance,
+            fault: effect::fault_in(body, tolerance),
         }
     }
 
+    pub fn is_valid(&self) -> bool {
+        self.fault.is_none()
+    }
+
     pub fn text(&self, out: &mut String) {
-        let mut line = |name: &str, value: String| {
-            writeln!(out, "    {name:<10}{value}").unwrap();
-        };
-        let counts =
-            self.counts.map(|(many, one, n)| format!("{n} {}", if n == 1 { one } else { many }));
-        line("counts", counts.join(", "));
-        let surfaces: Vec<_> = self.surfaces.iter().map(|s| count(s.1, s.0)).collect();
-        line("surfaces", surfaces.join(", "));
-        if let Some([min, max]) = self.bounds {
-            line("box", format!("{} to {}", short3(min), short3(max)));
-            line("size", format!("{} mm", short3(max - min)));
+        if self.places > 1 {
+            line(out, "places", format!("{}, and this is the first", self.places));
         }
+        let counts = self.counts.map(|(many, one, n)| some(one, many, n));
+        line(out, "counts", counts.join(", "));
+        line(out, "surfaces", tallied(&self.surfaces));
+        if let Some([min, max]) = self.bounds {
+            line(out, "box", format!("{} to {}", short3(min), short3(max)));
+            line(out, "size", format!("{} mm", short3(max - min)));
+        }
+        self.amount.text(self.density, out);
         let m = &self.mass;
-        line("volume", format!("{} mm3", short(m.volume)));
-        line("area", format!("{} mm2", short(m.area)));
         if m.volume != 0.0 {
-            line("centroid", short3(m.centroid));
+            line(out, "centroid", short3(m.centroid));
             // Rounding leaves tiny numbers beside the diagonal.
             let noise = 1e-12 * m.inertia.iter().flatten().fold(0.0, |a: f64, x| a.max(x.abs()));
             for (i, row) in m.inertia.iter().enumerate() {
                 let row = row.map(|x| if x.abs() < noise { 0.0 } else { x });
                 let name = if i == 0 { "inertia" } else { "" };
                 let unit = if i == 0 { " mm5, about the centroid" } else { "" };
-                line(name, format!("{}{unit}", row.map(short).join(" ")));
+                line(out, name, format!("{}{unit}", row.map(short).join(" ")));
             }
         }
-        line("valid", self.fault.as_ref().map_or("yes".into(), |f| format!("no: {f}")));
+        let valid = match &self.fault {
+            None => format!("yes{}", within(self.tolerance)),
+            Some(f) => format!("no: {f}"),
+        };
+        line(out, "valid", valid);
     }
 
     pub fn json(&self) -> String {
         let counts = self.counts.map(|(name, _, n)| format!("\"{name}\":{n}")).join(",");
-        let surfaces: Vec<_> = self.surfaces.iter().map(|(n, k)| format!("\"{n}\":{k}")).collect();
+        let surfaces = self.surfaces.iter().map(|(kind, n)| format!("\"{}\":{n}", kind[0]));
+        let surfaces: Vec<_> = surfaces.collect();
         let bounds = self.bounds.map_or("null".into(), |[min, max]| {
             format!("{{\"min\":{},\"max\":{}}}", vector(min), vector(max))
         });
         let m = &self.mass;
         let inertia = m.inertia.map(|row| format!("[{}]", row.map(number).join(","))).join(",");
         format!(
-            "{{\"name\":{},{counts},\"surfaces\":{{{}}},\"box\":{bounds},\"volume\":{},\
-             \"area\":{},\"centroid\":{},\"inertia\":[{inertia}],\"valid\":{},\"fault\":{}}}",
+            "{{\"name\":{},\"places\":{},{counts},\"surfaces\":{{{}}},\"box\":{bounds},{},\
+             \"centroid\":{},\"inertia\":[{inertia}],\"valid\":{},\"tolerance\":{},\
+             \"fault\":{}}}",
             quoted(&self.name),
+            self.places,
             surfaces.join(","),
-            number(m.volume),
-            number(m.area),
-            vector(m.centroid),
+            self.amount.json(self.density),
+            // A solid without a volume has no centre.
+            if m.volume == 0.0 { "null".into() } else { vector(m.centroid) },
             self.fault.is_none(),
+            number(self.tolerance),
             self.fault.as_ref().map_or("null".into(), |f| quoted(f)),
         )
     }
@@ -123,8 +246,9 @@ pub fn short(x: f64) -> String {
     if text.contains('.') { text.trim_end_matches('0').trim_end_matches('.').into() } else { text }
 }
 
+/// A place. Lengths far below the tolerance of the kernel are rounding.
 fn short3(v: Vec3) -> String {
-    [v.x, v.y, v.z].map(short).join(" ")
+    [v.x, v.y, v.z].map(|x| short(if x.abs() < 1e-10 { 0.0 } else { x })).join(" ")
 }
 
 /// A number for JSON, which has no infinity.

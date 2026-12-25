@@ -248,6 +248,10 @@ impl Cases {
 
 /// The file that `save` writes and `load` reads.
 fn scratch() -> PathBuf {
+    // WebAssembly knows no folder for such files. `bench/web/wasi.mjs` gives it this one.
+    if cfg!(target_family = "wasm") {
+        return "/scratch/kernel-bench.step".into();
+    }
     std::env::temp_dir().join(format!("kernel-bench-{}.step", std::process::id()))
 }
 

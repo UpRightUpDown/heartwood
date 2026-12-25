@@ -53,3 +53,5 @@ strip = true
 lto = "fat"
 codegen-units = 1
 panic = "abort"
+# Level 3 makes the module 7% larger and nothing faster.
+opt-level = 2

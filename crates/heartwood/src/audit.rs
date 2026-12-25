@@ -14,7 +14,7 @@
 use crate::TOL;
 use crate::geom::{Curve, Surface};
 use crate::intersect::curve_surface;
-use crate::mass::{Integrand, face_mass, integrate_edge};
+use crate::mass::{Integrand, face_mass, integrate_edge, links, rim};
 use crate::math::{Aabb, Point, Vec2, Vec3, angle_diff, atan2, vec::vec2, vec::vec3};
 use crate::par::map;
 use crate::topo::{Body, EdgeGeom, Face, FaceId};
@@ -101,8 +101,19 @@ pub fn winding(body: &Body, p: Point) -> f64 {
 
 /// Whether a winding is the whole number `n`, up to its error. Not a number is
 /// not.
-fn whole(w: f64, n: f64) -> bool {
-    (w - n).abs() <= 1e-3
+fn whole(w: f64, n: f64, leak: f64) -> bool {
+    (w - n).abs() <= 1e-3 + leak
+}
+
+/// How much of the winding around `p` can get lost through the slits along the
+/// loose edges of a body.
+fn leak(b: &Body, p: Point) -> f64 {
+    if b.loose == 0.0 {
+        return 0.0;
+    }
+    // A strip as wide as twice the gap, seen from its distance.
+    let loose = b.edges().map(|(_, e)| &e.geom).filter(|g| g.gap > 0.0);
+    loose.map(|g| g.gap / (PI * g.nearest(p).1)).sum()
 }
 
 /// Winding is off by less than this when it is only compared with integers.
@@ -149,6 +160,15 @@ fn fan(g: &EdgeGeom, fwd: bool, p: Point, a: Vec3, tol: f64) -> f64 {
     out[0]
 }
 
+/// The fans of all edges of a face, and of the links over its loose corners.
+fn fans(b: &Body, f: &Face, p: Point, a: Vec3, tol: f64) -> f64 {
+    let mut sum = 0.0;
+    for l in &f.loops {
+        rim(b, l, &links(b, l)).for_each(|(g, fwd)| sum += fan(g, fwd, p, a, tol));
+    }
+    sum
+}
+
 /// Solid angle of a face seen from `p`, positive when `p` sees its inner side.
 fn solid_angle(b: &Body, f: &Face, p: Point, tol: f64) -> f64 {
     let s = &f.surface;
@@ -162,10 +182,7 @@ fn solid_angle(b: &Body, f: &Face, p: Point, tol: f64) -> f64 {
         // Straight away from the surface. The string may still go through it
         // farther on, where it bends back.
         let string = n * if d < 0.0 { -1.0 } else { 1.0 };
-        let mut sum = 0.0;
-        for fin in f.fins() {
-            sum += fan(&b.edge(fin.edge).geom, fin.fwd, p, -string, tol);
-        }
+        let mut sum = fans(b, f, p, -string, tol);
         let far = 2.0 * b.bbox().union(Aabb::from_points([p])).diagonal();
         let line = Curve::Line { o: p, d: string };
         for z in curve_surface(&line, 0.0, far, s, TOL).points() {
@@ -189,7 +206,9 @@ fn solid_angle(b: &Body, f: &Face, p: Point, tol: f64) -> f64 {
         }
         // Out through the wall from just inside it. A string along the wall would
         // pass so close to the edges there that the quadrature misses them.
-        Surface::Cylinder { r, .. } if d > -1e-4 * r => (n, Some(p - n * d)),
+        // At its ends it could also run into the slit beside a loose edge.
+        Surface::Cylinder { r, .. } if d > -1e-4 * r - 3.0 * b.loose => (n, Some(p - n * d)),
+        Surface::Cone { .. } if b.loose > 0.0 && d > -3.0 * b.loose => (n, Some(p - n * d)),
         // Along the axis from inside a cylinder, towards the closer end so that
         // it passes few edges. A cone is open towards positive z only.
         Surface::Cylinder { .. } => {
@@ -231,10 +250,7 @@ fn solid_angle(b: &Body, f: &Face, p: Point, tol: f64) -> f64 {
             (d, Some(x))
         }
     };
-    let mut sum = 0.0;
-    for fin in f.fins() {
-        sum += fan(&b.edge(fin.edge).geom, fin.fwd, p, -string, tol);
-    }
+    let mut sum = fans(b, f, p, -string, tol);
     if exit.is_some_and(|x| covers(b, f, x)) {
         sum += 4.0 * PI * sense;
     }
@@ -515,14 +531,15 @@ pub fn audit_boolean(
         }
         let wind = |x: &Body| winding_to(x, x.faces().map(|f| f.1), p, COARSE);
         let (wa, wb) = (wind(a), wind(b));
-        for w in [wa, wb] {
-            if !whole(w, w.round()) {
+        let (la, lb) = (leak(a, p), leak(b, p));
+        for (w, leak) in [(wa, la), (wb, lb)] {
+            if !whole(w, w.round(), leak) {
                 return Err(AuditFailure::Winding { p, winding: w });
             }
         }
         let want = op(wa > 0.5, wb > 0.5) as u8 as f64;
         let wr = wind(result);
-        if !whole(wr, want) {
+        if !whole(wr, want, leak(result, p)) {
             return Err(AuditFailure::Wrong { p, a: wa, b: wb, result: wr, want });
         }
         Ok(())
@@ -540,7 +557,7 @@ pub fn audit_boolean(
     first_failure(a.face_count() + b.face_count() + result.face_count(), &points, test)
 }
 
-/// Checks that a body is closed, that it winds 0 or 1 times around every point
+/// Checks that a body is closed, as far as its edges say that they fit, that it winds 0 or 1 times around every point
 /// tried, and that no face or shell is inside out.
 pub fn audit_body(body: &Body) -> Result<(), AuditFailure> {
     if body.is_empty() {
@@ -560,7 +577,10 @@ pub fn audit_body(body: &Body) -> Result<(), AuditFailure> {
         area += m.area;
         parts[id.0 as usize] = m.volume;
     }
-    if open.norm() > 1e-9 * area + 1e-6 * size {
+    // The faces beside a loose edge leave a slit.
+    let slit = |g: &EdgeGeom| if g.gap > 0.0 { 2.0 * g.gap * g.length_hint() } else { 0.0 };
+    let slits: f64 = body.edges().map(|(_, e)| slit(&e.geom)).sum();
+    if open.norm() > 1e-9 * area + 1e-6 * size + slits {
         return Err(AuditFailure::Open(open));
     }
     let mut r = Rng::new(0x5EED);
@@ -575,7 +595,8 @@ pub fn audit_body(body: &Body) -> Result<(), AuditFailure> {
     first_failure(ids.len(), &points, |p, room| {
         if is_clear(body, p, room) {
             let w = winding_to(body, body.faces().map(|f| f.1), p, COARSE);
-            if !whole(w, 0.0) && !whole(w, 1.0) {
+            let leak = leak(body, p);
+            if !whole(w, 0.0, leak) && !whole(w, 1.0, leak) {
                 return Err(AuditFailure::Winding { p, winding: w });
             }
         }
@@ -584,24 +605,34 @@ pub fn audit_body(body: &Body) -> Result<(), AuditFailure> {
     let shells = body.shells();
     for (i, shell) in shells.iter().enumerate() {
         // A shell inside the others is a void and encloses negative volume.
-        let p = on_shell(body, shell);
+        // Where it touches another shell, that one winds a fraction of a turn.
         let others = shells.iter().enumerate().filter(|s| s.0 != i).flat_map(|s| s.1);
-        let w = winding_to(body, others.map(|&f| body.face(f)), p, COARSE);
+        let others = others.map(|&f| body.face(f));
+        // Slits hide less than a corner where another shell touches this one.
+        let w = on_shell(body, shell)
+            .map(|p| (winding_to(body, others.clone(), p, COARSE), leak(body, p).min(0.1)))
+            .find(|&(w, leak)| whole(w, 0.0, leak) || whole(w, 1.0, leak));
+        let w = w.map(|x| x.0);
         let v: f64 = shell.iter().map(|f| parts[f.0 as usize]).sum();
-        if (w > 0.5) == (v > 0.0) {
+        if w.is_none_or(|w| (w > 0.5) == (v > 0.0)) {
             return Err(AuditFailure::InsideOutShell(shell[0], v));
         }
     }
     Ok(())
 }
 
-/// Some point of a shell.
-fn on_shell(b: &Body, shell: &[FaceId]) -> Point {
-    let edge = shell.iter().find_map(|&f| b.face(f).fins().next());
-    match edge {
-        Some(fin) => b.edge(fin.edge).geom.mid(),
-        None => b.face(shell[0]).surface.eval(vec2(0.3711, 0.2513)),
-    }
+/// Points of a shell, all of them a little inside a face.
+fn on_shell<'a>(b: &'a Body, shell: &'a [FaceId]) -> impl Iterator<Item = Point> + 'a {
+    let whole = shell.iter().map(|&f| b.face(f)).filter(|f| f.loops.is_empty());
+    let whole = whole.map(|f| f.surface.eval(vec2(0.3711, 0.2513)));
+    whole.chain(shell.iter().map(|&f| b.face(f)).flat_map(move |f| {
+        f.fins().map(move |fin| {
+            let g = &b.edge(fin.edge).geom;
+            let (q, d) = g.curve.d1(g.mid_param());
+            let into = f.normal(q).cross(if fin.fwd { d } else { -d }).unit();
+            f.surface.closest(q + into * (1e-3 * g.length_hint()))
+        })
+    }))
 }
 
 #[cfg(test)]
@@ -672,7 +703,7 @@ mod tests {
         // A result that is not the one asked for.
         let wrong = audit_boolean(&near, &near, &near, |_, _| false, 10, 1).unwrap_err();
         assert!(wrong.to_string().starts_with("the result winds 1"), "{wrong}");
-        assert!(!whole(f64::NAN, 0.0));
+        assert!(!whole(f64::NAN, 0.0, 0.0));
     }
 
     #[test]

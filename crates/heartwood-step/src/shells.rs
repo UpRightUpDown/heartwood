@@ -1,7 +1,8 @@
 //! Which shells bound a solid from outside and which are hollows inside it.
 
 use crate::ray::{self, Hit};
-use heartwood::Body;
+use heartwood::query::{Side, contains};
+use heartwood::{Body, TOL};
 use heartwood::geom::Curve;
 use heartwood::intersect::curve_surface;
 use heartwood::math::{Aabb, Point, Vec3};
@@ -154,8 +155,14 @@ impl<'a> Shell<'a> {
     fn last(&self, o: Point, d: Vec3) -> Option<bool> {
         let mut all = self.passes(o, d, (0.0, 4.0 * self.size))?;
         all.sort_by(|a, b| b.hit.t.total_cmp(&a.hit.t));
-        for x in &all {
+        for (i, x) in all.iter().enumerate() {
             if self.within(x)? {
+                // Two faces that touch here come in any order.
+                let next = all[i + 1..].iter();
+                let mut next = next.take_while(|y| x.hit.t - y.hit.t < 1e-6 * self.size);
+                if next.any(|y| self.within(y) != Some(false)) {
+                    return None;
+                }
                 let rise = x.hit.n.dot(d);
                 return (rise.abs() > 0.01).then_some((rise > 0.0) == self.b.face(x.f).sense);
             }
@@ -188,6 +195,16 @@ fn directions(n: Vec3) -> impl Iterator<Item = Vec3> {
 /// a solid gives `false`.
 pub fn faces_outward(b: &Body, faces: &[FaceId]) -> Option<bool> {
     Shell::new(b, faces).outward()
+}
+
+/// Whether there is material right behind a shell, seen from where its normals point.
+/// That is so for a hollow in a solid, and not for one that lies beside it. `None` when
+/// it is not clear.
+pub fn has_material(b: &Body, faces: &[FaceId]) -> Option<bool> {
+    let shell = Shell::new(b, faces);
+    let (p, n) = shell.probe()?;
+    let p = p - n * (1e-6 * shell.size).max(10.0 * TOL);
+    Some(contains(b, p, 0.0) != Side::Out)
 }
 
 /// Sorts the shells of a body into lumps with their voids.

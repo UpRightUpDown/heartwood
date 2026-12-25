@@ -55,6 +55,19 @@ pub struct Closest {
 /// A ray that crosses a surface at a smaller sine than this is tangent to it.
 pub(crate) const GRAZE: f64 = 1e-6;
 
+/// How many gaps beyond the rim of a face a line can meet its surface when it
+/// slips through between that face and the next one. `k` is the cosine between
+/// the line and the normal of the surface.
+#[inline]
+fn beyond(k: f64) -> f64 {
+    2.5 / k.abs().max(1e-3)
+}
+
+/// How far a ray may pass by the box of a face that it still has to do with.
+fn pad(body: &Body, tol: f64) -> f64 {
+    tol + 3.0 * body.loose
+}
+
 /// A hit on one face.
 #[derive(Clone, Copy, Debug)]
 struct Raw {
@@ -67,11 +80,23 @@ struct Raw {
     clean: bool,
 }
 
-/// Finds where a ray meets one face, at `from` or later.
+/// Finds where a ray meets one face, at `from` or later. When `slits` count, hits
+/// that belong to a slit beside the face are not clean either.
 #[inline]
-fn meet(body: &Body, id: FaceId, ray: &Ray, from: f64, mut emit: impl FnMut(Raw)) {
+fn meet(
+    body: &Body,
+    id: FaceId,
+    ray: &Ray,
+    from: f64,
+    slits: bool,
+    mut emit: impl FnMut(Raw),
+) {
     let face = body.face(id);
-    let bb = body.face_bbox(id);
+    let mut bb = body.face_bbox(id);
+    let gap = if slits && body.loose > 0.0 { body.places(face).gap } else { 0.0 };
+    if gap > 0.0 {
+        bb = bb.grow(beyond(0.0) * gap);
+    }
     let near = bb.grow(TOL);
     let sense = if face.sense { 1.0 } else { -1.0 };
     // `k` is the cosine between the ray and the natural normal of the surface.
@@ -80,7 +105,8 @@ fn meet(body: &Body, id: FaceId, ray: &Ray, from: f64, mut emit: impl FnMut(Raw)
         if t < from || !near.contains(p) {
             return;
         }
-        let clean = match body.locate(id, p, TOL) {
+        let wide = if gap > 0.0 { beyond(k) } else { 1.0 };
+        let clean = match body.locate_wide(id, p, TOL, wide) {
             Spot::Out => return,
             Spot::In => !touch && k.abs() > GRAZE,
             Spot::On => false,
@@ -157,9 +183,9 @@ fn meet(body: &Body, id: FaceId, ray: &Ray, from: f64, mut emit: impl FnMut(Raw)
 /// hit at `t = 0`. Places where the ray only touches the body are left out.
 pub fn ray(body: &Body, o: Point, d: Vec3) -> Vec<RayHit> {
     let Some(unit) = d.try_unit() else { return Vec::new() };
-    let r = Ray::new(o, unit, TOL);
+    let r = Ray::new(o, unit, pad(body, TOL));
     let mut raw: SmallVec<[Raw; 16]> = SmallVec::new();
-    body.index.along(body, &r, |id| meet(body, id, &r, -TOL, |h| raw.push(h)));
+    body.index.along(body, &r, |id| meet(body, id, &r, -TOL, true, |h| raw.push(h)));
     let mut hits = Vec::with_capacity(raw.len());
     settle(body, &r, d.norm(), &mut raw, |h| hits.push(h));
     hits
@@ -208,13 +234,13 @@ pub fn rays_many(body: &Body, rays: &[(Point, Vec3)]) -> RayHits {
         let lines: Vec<Ray> = rays
             .iter()
             .zip(&units)
-            .map(|(r, u)| Ray::new(r.0, u.unwrap_or(Vec3::Z), TOL))
+            .map(|(r, u)| Ray::new(r.0, u.unwrap_or(Vec3::Z), pad(body, TOL)))
             .collect();
         // The hits come face by face, and are then sorted by ray.
         let mut found: Vec<(u32, Raw)> = Vec::with_capacity(2 * rays.len());
         body.index.along_many(body, &lines, &which, |id, some| {
             for &i in some {
-                meet(body, id, &lines[i as usize], -TOL, |h| found.push((i, h)));
+                meet(body, id, &lines[i as usize], -TOL, true, |h| found.push((i, h)));
             }
         });
         let mut ends = vec![0u32; rays.len() + 1];
@@ -270,11 +296,23 @@ fn settle(body: &Body, r: &Ray, len: f64, raw: &mut [Raw], mut emit: impl FnMut(
         return raw.iter().for_each(|h| out(h, h.k < 0.0));
     }
     let inside = |t: f64| contains(body, r.o + r.d * t, TOL) == Side::In;
+    // Where the ray comes by a loose edge, it can meet the faces beside it one
+    // after the other. In between it does not get away from them.
+    let at_edge = |a: &Raw, b: &Raw| {
+        if body.loose == 0.0 || a.clean && b.clean {
+            return false;
+        }
+        let (p, f, g) = (r.o + r.d * (0.5 * (a.t + b.t)), body.face(a.face), body.face(b.face));
+        let gap = body.places(f).gap.max(body.places(g).gap);
+        [f, g].iter().all(|f| f.surface.dist(p).abs() <= TOL + 2.0 * gap)
+    };
     let mut i = 0;
     while i < raw.len() {
         // Hits closer together than the tolerance are one event.
         let mut j = i + 1;
-        while j < raw.len() && raw[j].t - raw[j - 1].t <= 4.0 * TOL {
+        while j < raw.len()
+            && (raw[j].t - raw[j - 1].t <= 4.0 * TOL || at_edge(&raw[j - 1], &raw[j]))
+        {
             j += 1;
         }
         let event = &raw[i..j];
@@ -309,25 +347,30 @@ fn settle(body: &Body, r: &Ray, len: f64, raw: &mut [Raw], mut emit: impl FnMut(
 /// The first hit of [`ray`], without looking for the others.
 pub fn first_hit(body: &Body, o: Point, d: Vec3) -> Option<RayHit> {
     let len = d.norm();
-    let r = Ray::new(o, d.try_unit()?, TOL);
+    let r = Ray::new(o, d.try_unit()?, pad(body, TOL));
     let limit = Cell::new(f64::INFINITY);
     let mut best: Option<Raw> = None;
     // First hit that needs a closer look.
     let mut doubt = f64::INFINITY;
-    let event = 20.0 * TOL;
+    // How far ahead a hit can be that makes one event with this one. The ray must
+    // not get deeper than two gaps on the way.
+    let event = |h: &Raw| match body.loose {
+        0.0 => 20.0 * TOL,
+        gap => 20.0 * TOL + 10.0 * gap / h.k.abs().max(1e-6),
+    };
     body.index.first_along(body, &r, &limit, |id| {
-        meet(body, id, &r, -TOL, |h| {
+        meet(body, id, &r, -TOL, true, |h| {
             if !h.clean {
                 doubt = doubt.min(h.t);
             }
             if best.is_none_or(|b| (h.t, h.face) < (b.t, b.face)) {
-                limit.set(h.t + event);
+                limit.set(h.t + event(&h));
                 best = Some(h);
             }
         })
     });
     let h = best?;
-    if doubt > h.t + event {
+    if doubt > h.t + event(&h) {
         return Some(RayHit { t: h.t.max(0.0) / len, face: h.face, p: h.p, enters: h.k < 0.0 });
     }
     ray(body, o, d).first().copied()
@@ -403,19 +446,20 @@ pub(crate) fn by_ray(body: &Body, p: Point, tol: f64) -> Side {
     }
     let mut on = FaceId::NONE;
     for attempt in 0..24 {
-        let r = Ray::new(p, direction(&bb, p, attempt), tol);
+        let r = Ray::new(p, direction(&bb, p, attempt), pad(body, tol));
         // Times the boundary wraps around the point.
         let mut wraps = 0;
         let mut clean = true;
         body.index.along(body, &r, |id| {
             if attempt == 0 && id < on {
                 let f = body.face(id);
-                if f.surface.dist(p).abs() <= tol && on_face(body, id, f, p, tol) {
+                if on_face(body, id, f, p, f.surface.dist(p), tol) {
                     on = id;
                 }
             }
+            clean &= body.loose == 0.0 || !body.slips(body.face(id), p, r.d, f64::INFINITY);
             if clean && on.is_none() {
-                meet(body, id, &r, 0.0, |h| {
+                meet(body, id, &r, 0.0, false, |h| {
                     clean &= h.clean;
                     wraps += if h.k > 0.0 { 1 } else { -1 };
                 });
@@ -551,7 +595,7 @@ pub(crate) fn closest_within(body: &Body, p: Point, most: f64) -> Option<Closest
             q = apex;
         }
         let places = body.places(face);
-        match body.locate(id, q, TOL) {
+        match body.locate_wide(id, q, TOL, 0.0) {
             Spot::In => return take(Closest { p: q, on: Entity::Face(id), dist: q.dist(p) }),
             Spot::On => {
                 let near = Cell::new(4.0 * TOL * TOL);
@@ -598,7 +642,7 @@ pub(crate) fn on_edge(body: &Body, e: EdgeId, q: Point) -> Entity {
 
 /// The point of an edge closest to `p`. It names a vertex when that is an end of
 /// the edge.
-pub(crate) fn nearest_on(body: &Body, id: EdgeId, p: Point) -> Closest {
+pub fn nearest_on(body: &Body, id: EdgeId, p: Point) -> Closest {
     let e = body.edge(id);
     let g = &e.geom;
     let inner = |q: Point| Closest { p: q, on: Entity::Edge(id), dist: q.dist(p) };

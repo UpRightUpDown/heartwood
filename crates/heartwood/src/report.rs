@@ -236,7 +236,7 @@ pub struct Made {
 impl Report {
     /// Runs of faces, edges and vertices, and the faces of the result that are not
     /// quite what they were.
-    pub(crate) fn new(
+    pub fn new(
         inputs: &[&Body],
         result: &Body,
         runs: [Vec<Run>; 3],
@@ -257,11 +257,13 @@ impl Report {
         }
     }
     /// Everything went on under the same handle, as when a body is only moved.
-    pub(crate) fn same(b: &Body) -> Report {
+    pub fn same(b: &Body) -> Report {
         let runs = Used::of(b).0.map(|len| vec![Run { input: 0, old: 0, new: 0, len }]);
         Report::new(&[b], b, runs, Vec::new(), crate::TOL)
     }
+}
 
+impl Report {
     /// Faces of the result that come from a face of an input but have another border
     /// or another surface now, in order. New faces are not among them.
     pub fn changed(&self) -> &[FaceId] {
