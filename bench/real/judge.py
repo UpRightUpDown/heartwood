@@ -202,14 +202,16 @@ def facts(record):
                     x = has[-1]["volume"]; n.append(x)
                     # Triangles inside a round face fall short, by the chord times the area at most. They can
                     # tell when that is little beside the gap, or when finer ones changed the volume by less.
-                    settled = has[-1]["chord"] * us.a < gap / 3 or len(has) > 1 and abs(x - has[-2]["volume"]) < gap
+                    settled = has[-1]["chord"] * us.a < gap / 3 or len(has) > 1 and abs(x - has[-2]["volume"]) < gap / 3
                     if not settled: votes.append(None); continue
                     votes.append("ours" if abs(x - us.v) < gap / 3 else "theirs" if abs(x - w) < gap / 3 else None)
-                told = set(votes) - {None}
-                if told == {"ours"}: add("ours", i, "mass", "right"); add("theirs", i, "mass", "wrong", "the volume", numbers=n)
-                elif told == {"theirs"}: add("ours", i, "mass", "wrong", "the volume", numbers=n); add("theirs", i, "mass", "right")
+                # A volume is wrong when the triangles of the same kernel speak against it. Triangles that
+                # agree with their own kernel say little, because both may read the file differently.
+                if votes[0] == "theirs" and votes[1] != "ours": add("ours", i, "mass", "wrong", "the volume", numbers=n); add("theirs", i, "mass", "right")
+                elif votes[1] == "ours" and votes[0] != "theirs": add("ours", i, "mass", "right"); add("theirs", i, "mass", "wrong", "the volume", numbers=n)
                 else:
-                    why = "the triangles of each kernel agree with their own" if told else "the triangles do not tell" if len(n) > 2 else "there are no triangles of this solid"
+                    own = (votes[0] == "ours") + (votes[1] == "theirs")
+                    why = "the triangles of each kernel agree with their own" if own == 2 else "only the triangles of one kernel tell, and they agree with their own" if own else "the triangles do not tell" if len(n) > 2 else "there are no triangles of this solid"
                     why = "the volumes differ, and " + why
                     add("ours", i, "mass", "unclear", why, numbers=n); add("theirs", i, "mass", "unclear", "", numbers=n)
 
