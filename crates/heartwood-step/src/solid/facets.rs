@@ -9,6 +9,7 @@ use crate::part21::{Cursor, Entity, Result};
 use heartwood::TOL;
 use heartwood::geom::Surface;
 use heartwood::math::{Aabb, Frame, Point, Vec3};
+use std::collections::hash_map::Entry;
 use std::collections::{HashMap, HashSet};
 
 /// The points of triangles often had single precision once, so that they are up to this
@@ -176,10 +177,10 @@ impl Solid<'_, '_, '_> {
         };
         c.skip()?;
         let list = c.reference()?;
-        if !lists.contains_key(&list) {
-            lists.insert(list, self.coordinates(list, places)?);
-        }
-        let points = &lists[&list];
+        let points = match lists.entry(list) {
+            Entry::Occupied(x) => x.into_mut(),
+            Entry::Vacant(x) => x.insert(self.coordinates(list, places)?),
+        };
         // The number of points, the normals and the surface that the triangles stand for.
         for _ in 0..3 {
             c.skip()?;

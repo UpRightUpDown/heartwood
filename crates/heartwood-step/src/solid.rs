@@ -206,8 +206,6 @@ struct Table {
     call: u32,
     vertices: Vec<(u32, VertId)>,
     edges: Vec<(u32, EdgeId)>,
-    /// The geometry of each edge, and how far it is from the faces of the call.
-    geoms: Vec<(u32, Option<EdgeGeom>, f64)>,
 }
 
 pub struct Solid<'g, 'f, 'a> {
@@ -1252,6 +1250,7 @@ impl Solid<'_, '_, '_> {
         let mut faces = std::mem::take(&mut self.faces);
         faces.iter_mut().for_each(|f| self.cone(f));
         self.faces = faces;
+        self.measure_gaps();
         let mut body = self.body(&self.faces);
         // An open list of faces or a shell that is inside out would mislead
         // everything that comes later.
@@ -1833,6 +1832,7 @@ impl Solid<'_, '_, '_> {
                     return Err(self.too_far(i as u32, off));
                 }
                 self.off = self.off.max(off);
+                self.edges[i].off = Some(off);
                 self.ends_meet(i as u32, off, loose)?;
                 continue;
             }
@@ -1865,6 +1865,24 @@ impl Solid<'_, '_, '_> {
             self.ends_meet(i as u32, new.off, loose)?;
         }
         Ok(())
+    }
+
+    /// Measures how far each edge is from its faces along its whole length. What is known so
+    /// far comes from a few places. That tells whether there is a gap, but it can be a
+    /// little wider between them.
+    fn measure_gaps(&mut self) {
+        let exact = |off: Option<f64>| off.is_some_and(|off| off <= 0.1 * TOL);
+        for f in &self.faces {
+            for u in f.loops.iter().flatten() {
+                let known = self.edges[u.edge as usize].off;
+                if !exact(known)
+                    && let Some(g) = self.geom(u.edge)
+                {
+                    let off = g.off(&f.surface).max(known.unwrap_or(0.0));
+                    self.edges[u.edge as usize].off = Some(off);
+                }
+            }
+        }
     }
 
     /// Notes how far the vertices of an edge are from its ends. `off` is its distance
@@ -2005,31 +2023,7 @@ impl Solid<'_, '_, '_> {
         let call = table.call;
         table.vertices.resize(self.vertices.len(), (0, VertId::NONE));
         table.edges.resize(self.edges.len(), (0, EdgeId::NONE));
-        table.geoms.resize(self.edges.len(), (0, None, 0.0));
-        let Table {
-            vertices,
-            edges,
-            geoms,
-            ..
-        } = &mut *table;
-        for f in faces {
-            for u in f.loops.iter().flatten() {
-                let slot = &mut geoms[u.edge as usize];
-                if slot.0 != call {
-                    *slot = (call, self.geom(u.edge), 0.0);
-                }
-                if let Some(g) = &slot.1 {
-                    // What is known comes from a few places. That tells whether there is
-                    // a gap, but it can be a little wider between them.
-                    let known = self.edges[u.edge as usize].off;
-                    let off = match known {
-                        Some(off) if off <= 0.1 * TOL => off,
-                        _ => g.off(&f.surface).max(known.unwrap_or(0.0)),
-                    };
-                    slot.2 = slot.2.max(off);
-                }
-            }
-        }
+        let Table { vertices, edges, .. } = &mut *table;
         for f in faces {
             let mut loops = Vec::with_capacity(f.loops.len());
             for l in &f.loops {
@@ -2037,12 +2031,12 @@ impl Solid<'_, '_, '_> {
                 for u in l {
                     let slot = &mut edges[u.edge as usize];
                     if slot.0 != call {
-                        let (_, geom, off) = &mut geoms[u.edge as usize];
-                        let Some(g) = geom.take() else {
+                        let Some(g) = self.geom(u.edge) else {
                             continue;
                         };
                         // Less than a tenth of the tolerance is as good as nothing.
-                        let gap = if *off > 0.1 * TOL { 1.01 * *off } else { 0.0 };
+                        let off = self.edges[u.edge as usize].off.unwrap_or(0.0);
+                        let gap = if off > 0.1 * TOL { 1.01 * off } else { 0.0 };
                         let v = self.edges[u.edge as usize].v.map(|v| {
                             if v == NONE {
                                 return VertId::NONE;

@@ -96,6 +96,13 @@ pub fn pole_at(
 pub fn distance(c: &Curve, t0: f64, t1: f64, faces: [&Surface; 2], enough: f64) -> f64 {
     let mut ts = Vec::new();
     params(c, t0, t1, &mut ts);
+    // A free-form surface that stands for a round one is often exact in regular places,
+    // such as the quarters of a circle, and nowhere else. So look beside them.
+    if !matches!(c, Curve::Nurbs(_)) {
+        for i in 1..ts.len() - 1 {
+            ts[i] += 0.2 * (ts[i + 1] - ts[i]);
+        }
+    }
     let mut follow = faces.map(|s| Follow { s, uv: None });
     let mut off = 0.0f64;
     for t in ts {
@@ -446,6 +453,7 @@ fn near(c: &Curve, p: Point, t: f64, range: (f64, f64), most: f64) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use heartwood::geom::nurbs::NurbsSurface;
     use heartwood::math::{Transform, vec::vec3};
 
     /// Pairs of surfaces that touch along a line or circle: a curve through a place on it
@@ -544,7 +552,7 @@ mod tests {
         let rod = |z: Vec3, r: f64| Surface::Cylinder { f: Frame::from_z(Vec3::ZERO, z), r };
         for left in [0.5, 0.2, 0.14, 0.1, 0.08, 0.07, 0.06, 0.05] {
             let ts: Vec<f64> = (0..=12).map(|i| i as f64 / 12.0).collect();
-            let at = |t: f64| 0.5 + (1.5707963 - left - 0.5) * t;
+            let at = |t: f64| 0.5 + (TAU / 4.0 - left - 0.5) * t;
             let points: Vec<Point> =
                 ts.iter().map(|&t| vec3(at(t).cos(), at(t).sin(), at(t).cos())).collect();
             let ends = [points[0], points[12]].map(Some);
@@ -559,6 +567,22 @@ mod tests {
                 let old = vec3(-p.y, p.x, -p.y).unit();
                 assert!(way.dot(old) > 0.8, "{left}: {way:?} at {p:?}");
             }
+        }
+    }
+
+    /// A free-form wall goes through some points of a rod, and leaves it between them.
+    #[test]
+    fn a_circle_is_seen_to_leave_a_wall_that_meets_it_in_regular_places() {
+        for n in [1, 2, 4, 8, 16] {
+            let ts: Vec<f64> = (0..=n).map(|i| TAU / 4.0 * i as f64 / n as f64).collect();
+            let at: Vec<Point> = ts.iter().map(|t| vec3(t.cos(), t.sin(), 0.0)).collect();
+            let c = NurbsCurve::interpolate_at(&ts, &at, 3, (Some(Vec3::Y), Some(-Vec3::X))).unwrap();
+            let wall = Surface::nurbs(&NurbsSurface::extrude(&c, Vec3::Z, 0.0, 1.0).unwrap()).unwrap();
+            let ring = Curve::circle(Frame::WORLD, 1.0);
+            let far = |t: f64| (c.eval(t).norm() - 1.0).abs();
+            let most = (0..=1000).map(|i| far(TAU / 4.0 * i as f64 / 1000.0)).fold(0.0, f64::max);
+            let off = distance(&ring, 0.0, TAU / 4.0, [&wall, &wall], 1.0);
+            assert!(off > 0.3 * most, "{n}: {off:e} of {most:e}");
         }
     }
 
