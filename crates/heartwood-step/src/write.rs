@@ -476,9 +476,17 @@ impl<W: Write> Out<W> {
     }
     /// A curve or surface that is given by a placement and lengths.
     fn placed(&mut self, name: &str, f: &Frame, lengths: &[f64]) -> Id {
-        self.placed_with(name, f, lengths, None)
+        self.placed_with(name, f, lengths, None, "")
     }
-    fn placed_with(&mut self, name: &str, f: &Frame, lengths: &[f64], angle: Option<f64>) -> Id {
+    /// The same with an angle or a flag at the end.
+    fn placed_with(
+        &mut self,
+        name: &str,
+        f: &Frame,
+        lengths: &[f64],
+        angle: Option<f64>,
+        flag: &str,
+    ) -> Id {
         let f = self.placement(f);
         let id = self.start(name);
         self.id(f);
@@ -487,6 +495,7 @@ impl<W: Write> Out<W> {
             self.buf.push(b',');
             self.real(x);
         }
+        self.raw(flag);
         self.end();
         id
     }
@@ -497,11 +506,22 @@ impl<W: Write> Out<W> {
             Surface::Cylinder { f, r } => self.placed("CYLINDRICAL_SURFACE('',", f, &[*r]),
             Surface::Cone { f, r, sin, cos } => {
                 let half = heartwood::math::atan2(*sin, *cos);
-                self.placed_with("CONICAL_SURFACE('',", f, &[*r], Some(half))
+                self.placed_with("CONICAL_SURFACE('',", f, &[*r], Some(half), "")
             }
             Surface::Sphere { f, r } => self.placed("SPHERICAL_SURFACE('',", f, &[*r]),
-            Surface::Torus { f, major, minor } => {
+            Surface::Torus { f, major, minor } if major >= minor => {
                 self.placed("TOROIDAL_SURFACE('',", f, &[*major, *minor])
+            }
+            // A tube that is wider than its ring makes two surfaces, one in the other. On
+            // the inner one the angle starts on the far side of the axis.
+            Surface::Torus { f, major, minor } => {
+                let (f, flag) = if inner(s) {
+                    (Frame::from_zx(f.o, f.z, -f.x), ",.F.")
+                } else {
+                    (*f, ",.T.")
+                };
+                let name = "DEGENERATE_TOROIDAL_SURFACE('',";
+                self.placed_with(name, &f, &[major.abs(), *minor], None, flag)
             }
             Surface::Nurbs(s) => self.patch(s.surface()),
         }
@@ -925,7 +945,8 @@ impl<W: Write> Out<W> {
         self.ids(&bounds);
         self.raw(",");
         self.id(surface);
-        self.raw(if f.sense != turn { ",.T." } else { ",.F." });
+        let same = (f.sense != turn) != inner(&f.surface);
+        self.raw(if same { ",.T." } else { ",.F." });
         self.end();
         id
     }
@@ -1083,6 +1104,12 @@ fn rounding(net: &[Hom]) -> f64 {
 
 fn place(h: &Hom) -> Point {
     Vec3::new(h[0], h[1], h[2]) / h[3]
+}
+
+/// Whether a surface is the inner one of the two that a tube wider than its ring makes. In
+/// a file its normal points towards the axis.
+fn inner(s: &Surface) -> bool {
+    matches!(s, Surface::Torus { major, .. } if *major < 0.0)
 }
 
 /// Parameters and vertices along an edge, cuts included. For a ring the last

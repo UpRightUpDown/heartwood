@@ -7,6 +7,7 @@
 //! unwrapped copy of the boundary is needed on periodic surfaces.
 
 use super::body::EdgeGeom;
+use crate::TOL;
 use crate::bvh::{Bvh, Ray};
 use crate::geom::{Curve, Free, Surface};
 use crate::math::poly::{find_root, find_root_near};
@@ -900,13 +901,18 @@ impl Chart {
                 _ => return self.side_on(a, b, false).unwrap_or(false),
             }
         }
+        self.side_at(a, b)
+    }
+
+    fn side_at(&self, a: f64, b: f64) -> bool {
         if let Some(ans) = self.side_on(a, b, false) {
             return ans;
         }
         if self.top().is_some() {
             return self.top_inside();
         }
-        c.b_periodic() && self.side_on(b, a, true).unwrap_or_else(|| self.side_by_gap(a))
+        let row = || self.side_on(b, a, true).unwrap_or_else(|| self.side_of_row(b));
+        self.coords(false).b_periodic() && row()
     }
 
     /// Decides from the first boundary above `b` in column `a`.
@@ -957,27 +963,12 @@ impl Chart {
         })
     }
 
-    /// For a torus column that meets no boundary: walk to larger `u` until the
-    /// first boundary point and see on which side of it the face lies.
-    fn side_by_gap(&self, a: f64) -> bool {
-        let mut best: Option<(f64, f64)> = None;
-        for l in &self.loops {
-            let n = l.segs.len();
-            for i in 0..n {
-                let (s, r) = (&l.segs[i], &l.segs[(i + n - 1) % n]);
-                let d = s.a0 - a;
-                let d = d - (d / TAU).floor() * TAU;
-                if best.is_none_or(|b| d < b.0) {
-                    // Direction of travel here: up when the loop climbs.
-                    let climb = |s: &Seg| {
-                        let db = angle_diff(s.b1, s.b0);
-                        db / (db.abs() + s.da.abs()).max(1e-300)
-                    };
-                    best = Some((d, climb(s) + climb(r)));
-                }
-            }
-        }
-        best.is_some_and(|(_, climb)| (climb > 0.0) == self.sense)
+    /// For a point of a torus whose column and row meet no boundary. All of the row is on
+    /// the same side then, and another column shows on which.
+    fn side_of_row(&self, b: f64) -> bool {
+        let all = self.loops.iter().flat_map(|l| &l.segs);
+        let widest = all.max_by(|x, y| x.da.abs().total_cmp(&y.da.abs()));
+        widest.and_then(|s| self.side_on(s.a0 + 0.4871 * s.da, b, false)).unwrap_or(false)
     }
 
     /// Where the boundary turns at a pole at the height `b`: start and way.
@@ -1106,6 +1097,17 @@ impl Chart {
     pub fn bounded(&self) -> bool {
         if self.loops.is_empty() {
             return self.surface.is_closed();
+        }
+        // A tube that is wider than its ring meets itself on the axis, and its other half
+        // is no part of the surface. A boundary through such a point has no one angle there.
+        if let Surface::Torus { f, major, minor } = &self.surface
+            && major <= minor
+        {
+            let up = f.z * (minor * minor - major * major).sqrt();
+            let meets = |p| self.loops.iter().any(|l| l.touching(p, TOL).is_some());
+            if major < minor && self.side_at(0.4871, PI) || meets(f.o + up) || meets(f.o - up) {
+                return false;
+            }
         }
         let n = self.loops.len();
         if n >= 8 && self.index.fins >= 24 && !self.closed_columns() {
@@ -1346,5 +1348,80 @@ impl LoopChart {
     /// Whether this layout can be reused on a chart of `surface`.
     pub fn fits(&self, surface: &Surface) -> bool {
         self.frame == *surface.frame()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::math::Frame;
+    use crate::topo::{Body, Face, FaceId, Fin};
+    use std::sync::Arc;
+
+    /// A patch of a torus between two angles around the axis and two around the tube,
+    /// with a corner that is out of its place along the tube by `off`.
+    fn patch(major: f64, minor: f64, sense: bool, off: f64) -> Body {
+        let s = Surface::Torus { f: Frame::WORLD, major, minor };
+        let ((a, b), (c, d)) = ((PI, 3.7), (-0.3, 0.3));
+        let mut out = Body::new();
+        let at = [(a, d - off), (a, d), (a, c), (b, c), (b, d - off)].map(|(u, v)| vec2(u, v));
+        let v = at.map(|x| out.add_vertex(s.eval(x)));
+        let ring = |v: f64| {
+            let (y, x) = crate::math::sin_cos(v);
+            Curve::circle(Frame::WORLD.at(Frame::WORLD.z * (minor * y)), major + minor * x)
+        };
+        let tube = |u: f64| {
+            let (y, x) = crate::math::sin_cos(u);
+            let out = Frame::WORLD.x * x + Frame::WORLD.y * y;
+            let f = Frame::from_zx(out * major, out.cross(Frame::WORLD.z), out);
+            Curve::circle(f, minor)
+        };
+        let mut fins = Vec::new();
+        let mut add = |c: Curve, t0: f64, t1: f64, i: usize, j: usize, fwd: bool| {
+            let edge = out.add_edge(Arc::new(EdgeGeom::new(c, t0, t1)), [v[i], v[j]]);
+            fins.push(Fin { edge, fwd });
+        };
+        let (p, q) = (s.eval(at[0]), s.eval(at[1]));
+        add(Curve::line(p, q), 0.0, p.dist(q), 0, 1, true);
+        add(tube(a), c, d, 2, 1, false);
+        add(ring(c), a, b, 2, 3, true);
+        add(tube(b), c, d - off, 3, 4, true);
+        add(ring(d - off), a, b, 0, 4, false);
+        if !sense {
+            fins.reverse();
+            fins.iter_mut().for_each(|f| f.fwd = !f.fwd);
+        }
+        out.add_face(Face::new(s, sense, vec![fins]));
+        out
+    }
+
+    #[test]
+    fn a_corner_out_of_place_does_not_change_the_side() {
+        for (major, minor) in [(5.0, 2.0), (3.0, 5.0), (-3.0, 5.0)] {
+            for (sense, off) in [(true, 1e-8), (false, 1e-8), (true, 1e-5), (false, 1e-5)] {
+                let b = patch(major, minor, sense, off);
+                let chart = b.chart(FaceId(0));
+                let at = |u: f64, v: f64| chart.contains(chart.surface().eval(vec2(u, v)));
+                assert!(at(3.4, 0.0) && at(3.6, 0.2));
+                for v in [-0.8, -0.1, 0.2, 0.7] {
+                    assert!(!at(0.4871, v) && !at(3.0, v) && !at(4.0, v), "{major} {sense} {off} {v}");
+                }
+                assert!(chart.bounded());
+            }
+        }
+    }
+
+    #[test]
+    fn a_face_of_a_tube_that_meets_itself_stays_on_its_half() {
+        for (major, minor) in [(3.0, 5.0), (-3.0, 5.0)] {
+            let mut b = patch(major, minor, true, 1e-8);
+            let f = b.remove_face(FaceId(0)).unwrap();
+            // With the other normal the face would be all the rest of the surface.
+            let loops: Vec<Vec<Fin>> = f.loops.iter().map(|l| l.to_vec()).collect();
+            let id = b.add_face(Face::new(f.surface.clone(), false, loops));
+            assert!(!b.chart(id).bounded());
+            let whole = b.add_face(Face::new(f.surface.clone(), true, Vec::new()));
+            assert!(!b.chart(whole).bounded());
+        }
     }
 }

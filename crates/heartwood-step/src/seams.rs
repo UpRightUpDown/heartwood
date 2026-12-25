@@ -459,7 +459,9 @@ impl Plan {
                             let uv = if across { (a, m) } else { (m, a) };
                             s.eval(heartwood::math::Vec2::new(uv.0, uv.1))
                         };
-                        path(&stops, true, i, j, |x, y| b.chart(id).contains(mid(x, y)))
+                        // A tube that is wider than its ring ends on the axis.
+                        let round = !across || major >= minor;
+                        path(&stops, round, i, j, |x, y| b.chart(id).contains(mid(x, y)))
                     })
                     .ok_or(())?;
                 let mut seam = None;

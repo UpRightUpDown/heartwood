@@ -12,6 +12,7 @@ use crate::geometry::{CurveIn, Geometry, SurfaceIn, cone_side};
 use crate::nurbs::{ROUNDING, plane_of, tidy};
 use crate::part21::{Entity, Result};
 use crate::shells::faces_outward;
+use crate::sweep::Sweep;
 use crate::trail::params;
 use crate::verify::verify;
 use heartwood::{Body, TOL};
@@ -19,7 +20,7 @@ use heartwood::audit::audit_body;
 use heartwood::geom::nurbs::{NurbsCurve, NurbsError, NurbsSurface};
 use heartwood::geom::{Curve, Surface};
 use heartwood::mass::{face_mass, volume};
-use heartwood::math::{Aabb, Point, Vec3, atan2};
+use heartwood::math::{Aabb, Frame, Point, Vec3, acos, atan2};
 use heartwood::primitives::block_between;
 use heartwood::query::{Side, contains};
 use heartwood::relate::{Clash, Group, RelateError, clash};
@@ -104,6 +105,16 @@ fn simple(f: &RawFace) -> bool {
         return false;
     };
     matches!(surface, Plane(_) | Cylinder { .. } | Cone { .. }) && !f.loops.is_empty()
+}
+
+/// The torus of a tube that is wider than its ring, as a free-form surface. It ends in
+/// two points on the axis, which the kernel knows only on free-form surfaces.
+fn tips(s: &Surface) -> Option<Sweep> {
+    let Surface::Torus { f, major, minor } = s else { return None };
+    let end = (major < minor).then(|| acos(-major / minor))?;
+    let tube = Frame::from_zx(f.o + f.x * *major, -f.y, f.x);
+    let profile = Curve::Nurbs(Arc::new(NurbsCurve::arc(&tube, *minor, -end, end).ok()?));
+    Some(Sweep::About { profile, axis: *f })
 }
 
 /// The normal of a face that points out of the solid.
@@ -1159,12 +1170,10 @@ impl Solid<'_, '_, '_> {
         Ok(body)
     }
 
-    /// Whether the loops of a finished face can bound it, as it is or with the other
-    /// normal.
-    fn bounded(&self, face: usize, turned: bool) -> bool {
-        let mut f = self.faces[face].clone();
-        f.sense ^= turned;
-        self.body(&[f]).chart(FaceId(0)).bounded()
+    /// Whether the loops of a face can bound it, as it is or with the other normal.
+    fn bounded(&self, face: &FaceIn, turned: bool) -> bool {
+        let sense = face.sense != turned;
+        self.body(&[FaceIn { sense, ..face.clone() }]).chart(FaceId(0)).bounded()
     }
 
     /// Finds faces whose loops contradict their normals, and turns the one that is wrong
@@ -1196,7 +1205,7 @@ impl Solid<'_, '_, '_> {
             while let Some(f) = todo.pop() {
                 let near: Vec<usize> = self.near(f, &uses).collect();
                 for g in near {
-                    if sure[g] || bad[g] && !self.bounded(g, true) {
+                    if sure[g] || bad[g] && !self.bounded(&self.faces[g], true) {
                         continue;
                     }
                     if bad[g] {
@@ -1224,9 +1233,9 @@ impl Solid<'_, '_, '_> {
                         continue;
                     }
                     tries -= 1;
-                    let unclear = !bad[g] && self.bounded(f, true);
+                    let unclear = !bad[g] && self.bounded(&self.faces[f], true);
                     self.turn_ring([f, g], u.edge);
-                    if !unclear && self.bounded(f, false) && self.bounded(g, false) {
+                    if !unclear && [f, g].iter().all(|&f| self.bounded(&self.faces[f], false)) {
                         (bad[f], bad[g]) = (false, false);
                         rings += 1;
                         todo.push(f);
@@ -1315,14 +1324,22 @@ impl Solid<'_, '_, '_> {
         let at = self.geo.get(f.id)?;
         let patch = match f.surface {
             SurfaceIn::Exact { surface, same } => {
-                self.faces.push(FaceIn {
+                let face = FaceIn {
                     id: f.id,
                     surface,
                     sense: f.keep == same,
                     loops: f.loops,
                     hollow: f.hollow,
+                };
+                let tips = tips(&face.surface).filter(|_| {
+                    !self.bounded(&face, false) && !self.bounded(&face, true)
                 });
-                return Ok(());
+                let Some(s) = tips else {
+                    self.faces.push(face);
+                    return Ok(());
+                };
+                (f.keep, f.loops) = (face.sense, face.loops);
+                Arc::new(s.patch(&[]).map_err(|m| self.error(at, ErrorKind::Value, m.to_string()))?)
             }
             SurfaceIn::Patch(s) => match self.smooth.get(&(Arc::as_ptr(&s), seam)) {
                 Some(surface) => {

@@ -298,7 +298,9 @@ impl Surface {
     /// Whether the surface has an inside, so that a face can cover all of it.
     pub fn is_closed(&self) -> bool {
         match self {
-            Surface::Sphere { .. } | Surface::Torus { .. } => true,
+            Surface::Sphere { .. } => true,
+            // A tube that is wider than its ring ends in two points on the axis.
+            Surface::Torus { major, minor, .. } => major >= minor,
             Surface::Nurbs(s) => {
                 let (a, b) = s.ends();
                 s.surface().closed_u() && (s.surface().closed_v() || (a.is_some() && b.is_some()))

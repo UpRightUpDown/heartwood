@@ -89,6 +89,12 @@ fn right_or_said(t: &str, want: f64) {
     }
 }
 
+/// Whether the file is read as solids of this volume in all.
+fn right_volume(t: &str, want: f64) -> bool {
+    let got: f64 = get(t).bodies.iter().map(|b| volume(b)).sum();
+    (got - want).abs() < 1e-6 * want
+}
+
 fn cube(x: f64, y: f64, z: f64) -> Body {
     block(&Frame::WORLD, vec3(x, y, z))
 }
@@ -389,6 +395,127 @@ fn a_face_without_an_end_is_no_solid() {
     let new = set(&new, shell, &format!("CLOSED_SHELL('',(#{face}))"));
     let bounds = [&*format!("VERTEX_LOOP('',#{corner})"), "FACE_BOUND('',#9001,.T.)"];
     assert!(get(&more(&new, &bounds)).bodies.is_empty());
+}
+
+// ------------------------------------------------- tubes that are wider than their ring
+
+/// The standard wants two radii above zero, and a flag for the outer or the inner of the
+/// two surfaces that such a tube makes. On the inner one the numbers start on the far side
+/// of the axis, and the normal points towards the axis.
+#[test]
+fn a_tube_wider_than_its_ring_is_written_as_the_standard_says() {
+    for (major, flag, sense, side) in [(3.0, ".T.", ".T.", 1.0), (-3.0, ".F.", ".F.", -1.0)] {
+        let b = bulge(major, 5.0);
+        let t = text(&b);
+        assert!(numbers(&t, "TOROIDAL_SURFACE").is_empty());
+        let round = numbers(&t, "DEGENERATE_TOROIDAL_SURFACE")[0];
+        let (name, rest) = line(&t, round).split_once(",#").unwrap();
+        let (place, sizes) = rest.split_once(',').unwrap();
+        assert_eq!((name, sizes), ("DEGENERATE_TOROIDAL_SURFACE(''", &*format!("3.,5.,{flag})")));
+        let on = |id: &usize| line(&t, *id).contains(&format!("),#{round},"));
+        let face = numbers(&t, "ADVANCED_FACE").into_iter().find(on).unwrap();
+        assert!(line(&t, face).ends_with(&format!("#{round},{sense})")));
+        // The seam of the surface is the one of the face.
+        let point = |id: &str| {
+            let list = line(&t, id.parse().unwrap()).split_once(",(").unwrap().1;
+            let mut x = list.trim_end_matches("))").split(',').map(|x| x.parse().unwrap());
+            vec3(x.next().unwrap(), x.next().unwrap(), x.next().unwrap())
+        };
+        let axes: Vec<&str> = line(&t, place.parse().unwrap()).split(['#', ',', ')']).collect();
+        let start = point(axes.iter().rfind(|x| x.parse::<usize>().is_ok()).unwrap()) * side;
+        let ends = numbers(&t, "VERTEX_POINT");
+        assert_eq!(ends.len(), 2);
+        for v in ends {
+            let p = point(line(&t, v).split(['#', ')']).nth(1).unwrap());
+            let out = vec3(p.x, p.y, 0.0);
+            assert!((out.dot(start) - out.norm()).abs() < 1e-9, "{p:?} {start:?}");
+        }
+        right_or_said(&t, bulge_volume(major, 5.0));
+        assert_eq!(get(&t).warnings.len(), 0);
+        // SolidWorks writes the inner one with a negative radius and the normal of the outer.
+        if major < 0.0 {
+            let t = set(&t, round, &format!("TOROIDAL_SURFACE('',#{place},-3.,5.)"));
+            let new = line(&t, face).replace(",.F.)", ",.T.)");
+            let t = set(&t, face, &new);
+            assert!(right_volume(&t, bulge_volume(major, 5.0)));
+            assert_eq!(get(&t).warnings.len(), 0);
+        }
+    }
+}
+
+/// A dome up to the point where the tube meets the axis, over a plane at the height `h`.
+/// `form` is a flag, or `None` for a negative radius.
+fn dome(major: f64, minor: f64, h: f64, form: Option<bool>) -> (String, f64) {
+    let ring = if form == Some(true) { major } else { -major };
+    let end = ring + (minor * minor - h * h).sqrt();
+    let tip = (minor * minor - major * major).sqrt();
+    let (surface, sense) = match form {
+        Some(true) => (format!("DEGENERATE_TOROIDAL_SURFACE('',#4,{major:?},{minor:?},.T.)"), "T"),
+        Some(false) => (format!("DEGENERATE_TOROIDAL_SURFACE('',#4,{major:?},{minor:?},.F.)"), "F"),
+        None => (format!("TOROIDAL_SURFACE('',#4,{:?},{minor:?})", -major), "T"),
+    };
+    let lines = [
+        "CARTESIAN_POINT('',(0.,0.,0.))".into(),
+        "DIRECTION('',(0.,0.,1.))".into(),
+        "DIRECTION('',(1.,0.,0.))".into(),
+        "AXIS2_PLACEMENT_3D('',#1,#2,#3)".into(),
+        surface,
+        format!("CARTESIAN_POINT('',(0.,0.,{h:?}))"),
+        "AXIS2_PLACEMENT_3D('',#6,#2,#3)".into(),
+        "PLANE('',#7)".into(),
+        format!("CIRCLE('',#7,{end:?})"),
+        format!("CARTESIAN_POINT('',({end:?},0.,{h:?}))"),
+        "VERTEX_POINT('',#10)".into(),
+        "EDGE_CURVE('',#11,#11,#9,.T.)".into(),
+        format!("CARTESIAN_POINT('',(0.,0.,{tip:?}))"),
+        "VERTEX_POINT('',#13)".into(),
+        "VERTEX_LOOP('',#14)".into(),
+        "ORIENTED_EDGE('',*,*,#12,.T.)".into(),
+        "EDGE_LOOP('',(#16))".into(),
+        "FACE_OUTER_BOUND('',#17,.T.)".into(),
+        "FACE_BOUND('',#15,.T.)".into(),
+        format!("ADVANCED_FACE('',(#18,#19),#5,.{sense}.)"),
+        "ORIENTED_EDGE('',*,*,#12,.F.)".into(),
+        "EDGE_LOOP('',(#21))".into(),
+        "FACE_OUTER_BOUND('',#22,.T.)".into(),
+        "ADVANCED_FACE('',(#23),#8,.F.)".into(),
+        "CLOSED_SHELL('',(#20,#24))".into(),
+        "MANIFOLD_SOLID_BREP('',#25)".into(),
+        "(LENGTH_UNIT()NAMED_UNIT(*)SI_UNIT(.MILLI.,.METRE.))".into(),
+        "(GEOMETRIC_REPRESENTATION_CONTEXT(3)GLOBAL_UNIT_ASSIGNED_CONTEXT((#27))\
+         REPRESENTATION_CONTEXT('',''))"
+            .into(),
+        "ADVANCED_BREP_SHAPE_REPRESENTATION('',(#26),#28)".into(),
+    ];
+    let mut t = String::from("ISO-10303-21;\nHEADER;\nENDSEC;\nDATA;\n");
+    for (i, l) in lines.iter().enumerate() {
+        let l: &String = l;
+        t += &format!("#{}={l};\n", i + 1);
+    }
+    t += "ENDSEC;\nEND-ISO-10303-21;\n";
+    // The integral of the area of the slices over the angle in the tube.
+    let sum = |a: f64| {
+        let (s, c) = heartwood::math::sin_cos(a);
+        ring * ring * s + ring * minor * (a + s * c) + minor * minor * (s - s * s * s / 3.0)
+    };
+    let from = heartwood::math::atan2(h, (minor * minor - h * h).sqrt());
+    let to = heartwood::math::atan2(tip, -ring);
+    (t, PI * minor * (sum(to) - sum(from)))
+}
+
+/// The kernel knows such a point only on free-form surfaces.
+#[test]
+fn a_tube_up_to_the_point_on_its_axis_is_read() {
+    for (major, minor, h) in [(0.05, 1.0, 0.2), (3.0, 5.0, 1.0), (4.9, 5.0, 0.3), (0.01, 0.5, 0.0)] {
+        for form in [Some(true), Some(false), None] {
+            let (t, want) = dome(major, minor, h, form);
+            let import = get(&t);
+            let [b] = &import.bodies[..] else { panic!("{:?}", import.warnings) };
+            let got = volume(b);
+            assert!((got - want).abs() < 1e-9 * want, "{major} {minor} {form:?}: {got} {want}");
+            assert!(import.warnings.is_empty(), "{:?}", import.warnings);
+        }
+    }
 }
 
 // ------------------------------------------------------------------ the writer
