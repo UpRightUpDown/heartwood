@@ -116,11 +116,51 @@ fn fan(g: &EdgeGeom, fwd: bool, p: Point, a: Vec3, tol: f64) -> f64 {
         return if fwd { w } else { -w };
     }
     let (mut out, mut err) = ([0.0], 0.0);
-    // Narrow peaks sit where the edge comes closest to the point.
-    let peak = Some(g.nearest(p).0);
+    // Narrow peaks sit where the edge comes closest to the point, and where it
+    // passes the string.
+    let mut peaks = around_string(g, p, a);
+    peaks.push(g.nearest(p).0);
     let mut f = Potential { c: &g.curve, p, a };
-    integrate_edge(&mut f, g, fwd, peak, &[1.0], tol, &mut out, &mut err);
+    integrate_edge(&mut f, g, fwd, &peaks, &[1.0], tol, &mut out, &mut err);
     out[0]
+}
+
+/// Where to cut an edge that passes close to the string from `p` along `-a`: at
+/// the closest place, and around it in steps that grow from the size of the gap.
+/// Without the steps a very narrow peak falls between the points of the
+/// integration. An edge can pass the string far from `p`, and more than once.
+fn around_string(g: &EdgeGeom, p: Point, a: Vec3) -> Vec<f64> {
+    let step = (g.t1 - g.t0) / SAMPLES as f64;
+    let at = |k: usize| g.t0 + step * k as f64;
+    let gap = |q: Point| {
+        let r = q - p;
+        (r - a * r.dot(a).min(0.0)).norm2()
+    };
+    let points: Vec<Point> = (0..=SAMPLES).map(|k| g.curve.eval(at(k))).collect();
+    let gaps: Vec<f64> = points.iter().map(|&q| gap(q)).collect();
+    let mut found = Vec::new();
+    for k in 0..=SAMPLES {
+        let (i, j) = (k.saturating_sub(1), (k + 1).min(SAMPLES));
+        let is_low = gaps[k] <= gaps[i] && gaps[k] <= gaps[j];
+        // A peak that is wider than the step between samples is no trouble.
+        let wide = points[i].dist2(points[j]);
+        if !is_low || gaps[k] > wide {
+            continue;
+        }
+        let (mut lo, mut hi) = (at(i), at(j));
+        for _ in 0..60 {
+            let (m, n) = (lo + (hi - lo) / 3.0, hi - (hi - lo) / 3.0);
+            if gap(g.curve.eval(m)) <= gap(g.curve.eval(n)) { hi = n } else { lo = m }
+        }
+        let t = 0.5 * (lo + hi);
+        found.push(t);
+        let (mut h, least) = (step, step * (gap(g.curve.eval(t)) / wide).sqrt());
+        while h > least.max(1e-12 * step) {
+            found.extend([t - h, t + h]);
+            h *= 0.125;
+        }
+    }
+    found
 }
 
 /// Solid angle of a face seen from `p`, positive when `p` sees its inner side.
@@ -345,7 +385,7 @@ pub fn closure(body: &Body) -> Vec3 {
             let g = &body.edge(fin.edge).geom;
             let (mut v, mut err) = ([0.0; 3], 0.0);
             let mut c = Sweep { c: &g.curve, s: &f.surface, o };
-            integrate_edge(&mut c, g, fin.fwd, None, &[1.0; 3], f64::INFINITY, &mut v, &mut err);
+            integrate_edge(&mut c, g, fin.fwd, &[], &[1.0; 3], f64::INFINITY, &mut v, &mut err);
             sum += vec3(v[0], v[1], v[2]);
         }
     }
@@ -675,6 +715,27 @@ mod tests {
         }
     }
 
+    /// Where the string passes close to an edge, the solid angle once came out
+    /// half way between both sides.
+    #[test]
+    fn the_string_can_pass_close_to_an_edge() {
+        let mut r = Rng::new(9);
+        let f = Frame::from_zx(vec3(1.0, 2.0, 3.0), vec3(0.3, 0.2, 1.0), Vec3::X);
+        let ring = Curve::Ellipse { f, a: 5.0, b: 4.0 };
+        let any = |r: &mut Rng| vec3(r.unit() - 0.5, r.unit() - 0.5, r.unit() - 0.5);
+        for _ in 0..500 {
+            let start = TAU * r.unit();
+            let g = EdgeGeom::new(ring.clone(), start, start + TAU);
+            // Not close to the plane of the ring, where the angle jumps.
+            let p = f.o + f.x * (9.0 * r.unit() - 4.5) + f.y * 3.0 * r.unit() + f.z;
+            let miss = libm::pow(10.0, -1.0 - 5.0 * r.unit());
+            let q = ring.eval(TAU * r.unit()) + any(&mut r).unit() * miss;
+            let w = |a: Vec3| fan(&g, true, p, a, COARSE) / (4.0 * PI);
+            let turns = w((p - q).unit()) - w(f.z);
+            assert!((turns - turns.round()).abs() < 1e-5, "{turns} at {p:?}, miss {miss:e}");
+        }
+    }
+
     #[test]
     fn an_open_body_gives_a_fraction_that_shows_the_hole() {
         // From the middle of a cube, one missing side is a sixth of the view.
@@ -816,9 +877,8 @@ mod tests {
             let string = m.dir((to - p).unit());
             let c = Potential { c: &g.curve, p: m.point(p), a: -string };
             let mut f = Counted(c, 0);
-            let peak = Some(0.9);
             let (mut out, mut err) = ([0.0], 0.0);
-            integrate_edge(&mut f, &g, true, peak, &[1.0], COARSE, &mut out, &mut err);
+            integrate_edge(&mut f, &g, true, &[0.9], &[1.0], COARSE, &mut out, &mut err);
             assert!(f.1 < 5000, "{off}: {} steps", f.1);
             assert!(err < 1e-4, "{off}: error {err}");
         }

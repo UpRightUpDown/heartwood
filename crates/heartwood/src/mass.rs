@@ -337,13 +337,13 @@ pub(crate) fn integrate<const N: usize>(
     *err += e;
 }
 
-/// Integrates over a whole edge in the direction of the fin. `peak` is a
-/// parameter where the integrand may have a narrow peak.
+/// Integrates over a whole edge in the direction of the fin. `peaks` are
+/// parameters where the integrand may have a narrow peak.
 pub(crate) fn integrate_edge<const N: usize>(
     f: &mut impl Integrand<N>,
     g: &EdgeGeom,
     fwd: bool,
-    peak: Option<f64>,
+    peaks: &[f64],
     scale: &[f64; N],
     tol: f64,
     out: &mut [f64; N],
@@ -379,10 +379,7 @@ pub(crate) fn integrate_edge<const N: usize>(
             Rule::long()
         }
     };
-    if let Some(t) = peak
-        && t > g.t0
-        && t < g.t1
-    {
+    for &t in peaks.iter().filter(|&&t| t > g.t0 && t < g.t1) {
         let i = cuts.partition_point(|&c| c < t);
         cuts.insert(i, t);
     }
@@ -550,7 +547,7 @@ fn plane_face(b: &Body, f: &Face, fr: &Frame, about: Point, size: f64, err: &mut
                 let sc = scales(size, 0.0);
                 let sc = [sc[0], sc[1], sc[1], sc[2], sc[2], sc[2], 0.0, 0.0, 0.0, 0.0, 0.0, 0.0];
                 let mut fc = FlatCurve { c, f: fr, o: about };
-                integrate_edge(&mut fc, g, fin.fwd, None, &sc, TARGET, &mut out, err);
+                integrate_edge(&mut fc, g, fin.fwd, &[], &sc, TARGET, &mut out, err);
                 for i in 0..6 {
                     s[i] += out[i];
                 }
@@ -991,7 +988,7 @@ fn along<P: Profile>(
         t
     } else {
         let before = s[11];
-        integrate_edge(&mut a, g, fwd, None, &scales(size, 0.0), TARGET, s, err);
+        integrate_edge(&mut a, g, fwd, &[], &scales(size, 0.0), TARGET, s, err);
         if turned.is_none() {
             return;
         }
@@ -1155,7 +1152,7 @@ fn torus_face(b: &Body, f: &Face, about: Point, size: f64, err: &mut f64) -> Sum
                 continue;
             }
             a.torus = Some(Wrap { ring: &ring, at, torn: false });
-            integrate_edge(&mut a, g, fin.fwd, None, &scale, TARGET, &mut s, err);
+            integrate_edge(&mut a, g, fin.fwd, &[], &scale, TARGET, &mut s, err);
             at = a.torus.unwrap().at;
         }
         let start = start.unwrap_or(at);

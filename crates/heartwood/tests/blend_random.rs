@@ -535,8 +535,9 @@ const ONCE_WRONG: [u64; 43] = [
 ];
 
 /// Seeds of good blends that a check once refused by mistake: a slot at the end
-/// of the edge, and rims of grooves with both ends on one face.
-const ONCE_REFUSED: [u64; 5] = [10, 1131, 2603, 3106, 3363];
+/// of the edge, rims of grooves with both ends on one face, and a point just
+/// under a round, which the audit took for a gap.
+const ONCE_REFUSED: [u64; 6] = [10, 1131, 2603, 3106, 3363, 5079674];
 
 #[test]
 fn good_blends_are_not_refused() {
