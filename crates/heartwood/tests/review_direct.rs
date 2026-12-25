@@ -768,6 +768,22 @@ fn a_floor_loses_the_lower_part_of_a_pocket() {
     }
 }
 
+/// A shelf in a round pocket gets thicker. The wall under it falls apart from the wall over
+/// it, and closes later. The two pieces never passed each other.
+#[test]
+fn a_shelf_fills_the_lower_part_of_a_pocket() {
+    let pocket = |low: f64| {
+        let plate = block_between(vec3(-9.0, -9.0, -9.0), vec3(9.0, 9.0, 3.0));
+        let shelf = block_between(vec3(-3.0, -20.0, low), vec3(20.0, 20.0, 0.0));
+        subtract(&plate, &subtract(&ball(0.0, 0.0, 0.0, 5.0), &shelf).unwrap()).unwrap()
+    };
+    let b = pocket(-1.0);
+    let f = face_at(&b, 0.0, 0.0, -1.0);
+    for by in [1.0, 2.5, 4.5, 6.0] {
+        right(offset_faces(&b, &[(f, by)]), volume(&pocket(-1.0 - by)));
+    }
+}
+
 /// A boss reaches over the edge of a part that gets narrower to the top. Its underside goes,
 /// and the two walls meet instead. An inward and an outward edge become one there.
 #[test]

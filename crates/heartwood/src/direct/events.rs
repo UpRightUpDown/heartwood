@@ -472,14 +472,22 @@ impl Web<'_> {
             if rest.is_empty() || self.has_more(f) {
                 continue;
             }
-            if let (Some(surf), Some(g)) = (self.surf(f, lo), self.geom_at(e, lo))
-                && let Some(loops) = self.loops_at(&rest, lo)
-                && is_outside(&surf, self.faces[f as usize].sense, &loops, g.start())
-            {
+            // A wall can also fall apart, and then a ring that closes a piece of it lies outside
+            // of the others from the start. It has not passed them.
+            let born = rest.iter().map(|h| self.since(h / 2)).fold(self.since(e), f64::max);
+            if self.is_beside(f, e, &rest, lo) && !self.is_beside(f, e, &rest, born) {
                 return Some(f);
             }
         }
         None
+    }
+
+    /// Whether a ring lies surely outside of what some other loops bound on a face at `s`.
+    fn is_beside(&self, f: u32, e: u32, rest: &[u32], s: f64) -> bool {
+        let (Some(surf), Some(g)) = (self.surf(f, s), self.geom_at(e, s)) else { return false };
+        let loops = self.loops_at(rest, s);
+        // The ring may touch another loop where it starts, as pieces do that just came apart.
+        loops.is_some_and(|l| is_outside(&surf, self.faces[f as usize].sense, &l, g.mid()))
     }
 
     /// Deals with everything that disappears between `lo` and `s`.
