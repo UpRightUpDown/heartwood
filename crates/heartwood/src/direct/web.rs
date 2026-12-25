@@ -832,39 +832,9 @@ impl<'a> Web<'a> {
         out
     }
 
-    /// Boxes of the shells of the old body of which nothing is left.
+    /// Boxes of the faces of the old body that are gone.
     pub fn lost(&self) -> Vec<Aabb> {
-        let gone = |f: u32| !self.faces[self.root(f) as usize].live;
-        let mut seen = vec![false; self.faces.len()];
-        let mut out = Vec::new();
-        for first in 0..self.faces.len() as u32 {
-            if seen[first as usize] || !gone(first) {
-                continue;
-            }
-            seen[first as usize] = true;
-            let mut open = vec![first];
-            let mut bb = Aabb::EMPTY;
-            let mut whole = true;
-            while let Some(f) = open.pop() {
-                let p = &self.faces[f as usize];
-                bb = bb.union(self.body.face_bbox(p.id));
-                for x in p.old.fins() {
-                    let g = self.body.edge(x.edge).mate(x.fwd).face;
-                    match self.find_face(g).filter(|&g| gone(g)) {
-                        Some(g) if !seen[g as usize] => {
-                            seen[g as usize] = true;
-                            open.push(g);
-                        }
-                        Some(_) => {}
-                        None => whole = false,
-                    }
-                }
-            }
-            if whole {
-                out.push(bb);
-            }
-        }
-        out
+        self.faces.iter().filter(|p| !p.live).map(|p| self.body.face_bbox(p.id)).collect()
     }
 
     /// True for a surface that needs no boundary to be a closed face.

@@ -336,7 +336,7 @@ pub fn with_smooth_neighbours(body: &Body, faces: &[FaceId]) -> Vec<FaceId> {
 /// A point of a face.
 fn some_point(body: &Body, f: FaceId) -> Point {
     let face = body.face(f);
-    body.chart(f).interior_point().unwrap_or_else(|| match face.fins().next() {
+    verify::point_inside(body, f).unwrap_or_else(|| match face.fins().next() {
         Some(x) => body.edge(x.edge).geom.mid(),
         None => face.surface.closest(face.surface.frame().o),
     })

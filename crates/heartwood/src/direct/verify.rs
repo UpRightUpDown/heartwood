@@ -58,15 +58,8 @@ impl Touched {
     }
 
     /// Box of everything between the old place of the face and the new one.
-    fn swept(&self, old: Option<&Body>, b: &Body) -> Aabb {
-        let mut out = self.region;
-        if self.whole {
-            out = out.union(b.face_bbox(self.id));
-            if let Some(old) = old.filter(|old| old.get_face(self.id).is_some()) {
-                out = out.union(old.face_bbox(self.id));
-            }
-        }
-        out
+    fn swept(&self, old: &Body, b: &Body) -> Aabb {
+        self.region.union(b.face_bbox(self.id)).union(old.face_bbox(self.id))
     }
 
     fn has_moved(&self, e: EdgeId) -> bool {
@@ -139,6 +132,36 @@ impl<'a> Look<'a> {
                 (fins, tree)
             })
         })
+    }
+
+    /// A point of the face that is clear of its edges. The one that the chart has
+    /// can lie on an edge that runs exactly along one of its coordinates, as all
+    /// four edges of most rectangles do.
+    fn inside(&self, b: &Body) -> Option<Point> {
+        let s = &self.face.surface;
+        let far = || b.chart(self.id).interior_point();
+        if self.face.loops.is_empty() {
+            return far();
+        }
+        let clear = |p: &Point| self.holds(b, *p);
+        // Close enough to the middle of an edge there is nothing but the face.
+        let beside = || {
+            self.face.fins().take(MANY).find_map(|x| {
+                let g = &b.edge(x.edge).geom;
+                let (p, d) = g.curve.d1(g.mid_param());
+                let left = self.face.normal(p).cross(if x.fwd { d } else { -d }).try_unit()?;
+                let len = g.length_hint();
+                [0.3, 0.1, 0.03, 0.01, 1e-3, 1e-4]
+                    .map(|k| s.closest(p + left * (k * len)))
+                    .into_iter()
+                    .find(clear)
+            })
+        };
+        // A flat face needs no chart for this.
+        match s.is_plane() {
+            true => beside().or_else(|| far().filter(clear)),
+            false => far().filter(clear).or_else(beside),
+        }
     }
 
     /// Whether a point of the surface is inside the face, clear of its edges.
@@ -248,8 +271,13 @@ fn loop_box(b: &Body, l: &Loop) -> Aabb {
     }
 }
 
+/// A point of a face that is clear of its edges.
+pub(super) fn point_inside(b: &Body, f: FaceId) -> Option<Point> {
+    Look::new(b, f, None).inside(b)
+}
+
 /// Checks the touched faces of `b`. `old` is the body before the edit, and `lost`
-/// has the boxes of its shells that are gone. Pairs for which `known` is true are
+/// has the boxes of its faces that are gone. Pairs for which `known` is true are
 /// fine for another reason.
 ///
 /// Only the end of the edit is looked at. When all faces move to their inner
@@ -276,27 +304,16 @@ pub(super) fn verify(
         }
     }
     let mut pairs: Vec<(FaceId, FaceId)> = Vec::with_capacity(order.len() * 4);
-    let mut close: Vec<FaceId> = Vec::new();
     for t in &order {
         let mut near = |region: Aabb| {
             b.index.overlapping(b, &region.grow(TOL), |g| {
                 if g != t.id {
                     pairs.push((t.id.min(g), t.id.max(g)));
-                    close.push(g);
                 }
             })
         };
         if t.whole {
-            // A shell that the face went past does not touch it now.
-            let now = b.face_bbox(t.id).grow(TOL);
-            b.index.overlapping(b, &t.swept(old, b).grow(TOL), |g| {
-                if g != t.id {
-                    if b.face_bbox(g).overlaps(&now) {
-                        pairs.push((t.id.min(g), t.id.max(g)));
-                    }
-                    close.push(g);
-                }
-            });
+            near(b.face_bbox(t.id));
         } else if t.remade || t.moved.len() > 8 {
             near(t.region);
         } else {
@@ -330,9 +347,7 @@ pub(super) fn verify(
         }
     }
     if let Some(old) = old {
-        close.sort_unstable();
-        close.dedup();
-        shells_stay(old, b, &order, &close, lost)?;
+        shells_stay(old, b, &order, lost)?;
     }
     Ok(())
 }
@@ -936,7 +951,7 @@ fn overlap(b: &Body, f: &Look, g: &Look) -> bool {
     }
     // With all of its edges on those of the other, it is either the same face
     // or beside it.
-    !out && b.chart(f.id).interior_point().is_none_or(|p| g.holds(b, p))
+    !out && f.inside(b).is_none_or(|p| g.holds(b, p))
 }
 
 /// Whether a flat face lies on one side of a plane, and not within it.
@@ -995,38 +1010,41 @@ fn heights(x: &Aabb, p: &Frame) -> (f64, f64) {
 /// - those with touched faces. One of them can be inside out although some of its
 ///   faces were left alone. When a ball with a pocket loses its own face, the walls
 ///   of the pocket grow until they close behind it.
-/// - those without touched faces that lie within the edit, because a shell that
-///   does not move can only be passed as a whole.
-/// - those that lay within a shell that is gone.
-fn shells_stay(
-    old: &Body,
-    b: &Body,
-    touched: &[&Touched],
-    close: &[FaceId],
-    lost: &[Aabb],
-) -> Result<(), Fault> {
+/// - those without touched faces that the skin went past. The parts of the skin
+///   that are new or gone close up around everything they went past, so it lies in
+///   the box around those of them that hang together.
+fn shells_stay(old: &Body, b: &Body, touched: &[&Touched], lost: &[Aabb]) -> Result<(), Fault> {
     let is_touched = |f: FaceId| touched.binary_search_by_key(&f, |t| t.id).is_ok();
     let mut shells = parts(b, touched);
     let mut known: HashSet<FaceId> = shells.iter().flatten().copied().collect();
-    let mut look = |starts: &[FaceId], region: Aabb| {
-        let region = region.grow(TOL);
+    let mut skin = lost.to_vec();
+    for t in touched {
+        if t.whole {
+            skin.push(t.swept(old, b));
+        } else if t.remade {
+            skin.push(t.region);
+        } else {
+            skin.extend(t.moved.iter().map(|m| m.1));
+        }
+    }
+    for region in groups(&skin) {
+        let inside = |f: FaceId| !is_touched(f) && region.contains_box(&b.face_bbox(f));
+        let mut near = Vec::new();
+        b.index.overlapping(b, &region, |f| {
+            if inside(f) {
+                near.push(f);
+            }
+        });
         let mut seen = HashSet::new();
-        for &f in starts {
-            if is_touched(f) || seen.contains(&f) || known.contains(&f) {
+        for f in near {
+            if seen.contains(&f) || known.contains(&f) {
                 continue;
             }
-            let inside = |f: FaceId| !is_touched(f) && region.contains_box(&b.face_bbox(f));
             if let Some(faces) = shell_within(b, f, inside, &mut seen) {
                 known.extend(&faces);
                 shells.push(faces);
             }
         }
-    };
-    look(close, touched.iter().fold(Aabb::EMPTY, |bb, t| bb.union(t.swept(Some(old), b))));
-    for bb in lost {
-        let mut near = Vec::new();
-        b.index.overlapping(b, &bb.grow(TOL), |f| near.push(f));
-        look(&near, *bb);
     }
     match shells.iter().find(|x| !is_right(b, x)) {
         None => Ok(()),
@@ -1034,6 +1052,34 @@ fn shells_stay(
         Some(_) if b.shells().iter().all(|x| !is_right(b, x)) => Err(Fault::Nothing),
         Some(x) => Err(Fault::Shell(x[0])),
     }
+}
+
+/// The boxes around those boxes that hang together.
+fn groups(boxes: &[Aabb]) -> Vec<Aabb> {
+    let boxes: Vec<Aabb> = boxes.iter().map(|x| x.grow(TOL)).collect();
+    let tree = Bvh::new(boxes.iter().copied().zip(0..).collect());
+    let mut seen = vec![false; boxes.len()];
+    let mut out = Vec::new();
+    for i in 0..boxes.len() {
+        if std::mem::replace(&mut seen[i], true) {
+            continue;
+        }
+        let mut open = vec![i];
+        let mut all = Aabb::EMPTY;
+        while let Some(i) = open.pop() {
+            all = all.union(boxes[i]);
+            tree.visit(
+                |x| x.overlaps(&boxes[i]),
+                |j| {
+                    if !std::mem::replace(&mut seen[j as usize], true) {
+                        open.push(j as usize);
+                    }
+                },
+            );
+        }
+        out.push(all);
+    }
+    out
 }
 
 /// Makes sure of the same for all shells of a new body that has several.
@@ -1085,7 +1131,7 @@ fn is_right(b: &Body, shell: &[FaceId]) -> bool {
     // A point inside of a face with few edges is found sooner.
     let mut faces: SmallVec<[FaceId; 16]> = shell.iter().take(16).copied().collect();
     faces.sort_by_key(|&f| b.face(f).loops.iter().map(|l| l.len()).sum::<usize>());
-    let points = faces.iter().take(6).filter_map(|&f| Some((f, b.chart(f).interior_point()?)));
+    let points = faces.iter().take(6).filter_map(|&f| Some((f, point_inside(b, f)?)));
     let sum = points.flat_map(|x| (0..8).map(move |i| (x, i))).find_map(|((own, p), i)| {
         // Directions spread evenly over the sphere, away from the axes.
         let z = 1.0 - 2.0 * (0.1931 + i as f64 * 0.754_877_666_246_69).fract();
