@@ -1,0 +1,669 @@
+//! What the review of the reader for Parasolid files found, each reduced to a small
+//! file, and laws that hold. docs/research/review-xt.md has the causes and the places.
+//!
+//! `cargo test --release -p heartwood-xt --test review_xt -- --ignored` runs the faults.
+
+mod common;
+mod review_writer;
+
+use common::Val::*;
+use common::*;
+use heartwood::audit::{Rng, audit_body};
+use heartwood::boolean::{Op, boolean};
+use heartwood::mass::mass;
+use heartwood::geom::nurbs::NurbsSurface;
+use heartwood::math::vec::vec3;
+use heartwood::math::{Frame, Transform};
+use heartwood::primitives as p;
+use heartwood_xt::file::File;
+use heartwood_xt::{Import, read};
+use review_writer::*;
+use std::f64::consts::{PI, TAU};
+use std::time::Instant;
+
+const X: V3 = [1.0, 0.0, 0.0];
+const Y: V3 = [0.0, 1.0, 0.0];
+const Z: V3 = [0.0, 0.0, 1.0];
+const DOWN: V3 = [0.0, 0.0, -1.0];
+
+fn volume(x: &Import) -> f64 {
+    assert_eq!(x.assembly.solids.len(), 1, "{:?}", x.warnings);
+    mass(&x.assembly.solids[0].body).volume
+}
+
+fn has_volume(d: &Doc, want: f64, close: f64) -> Import {
+    let x = read(&d.text()).unwrap();
+    let v = volume(&x);
+    assert!((v / want - 1.0).abs() < close, "{v} instead of {want}, {:?}", x.warnings);
+    audit_body(&x.assembly.solids[0].body).unwrap();
+    x
+}
+
+/// An arc from one corner to another, counter-clockwise about `n`. With `back` it is a
+/// trimmed curve whose basis runs the other way round and has a negative sense. Real
+/// files have thousands of these.
+fn arc(m: &mut Model, o: V3, n: V3, r: f64, ends: [usize; 2], back: bool) -> usize {
+    let first = m.points[ends[0]];
+    let x = unit(add(first, by(o, -1.0)));
+    let curve = if back {
+        let c = m.circle(o, by(n, -1.0), x, r);
+        m.doc.node(c).values[6] = C(b'-');
+        let at = ends.map(|i| V(m.pose.at(m.points[i])));
+        let [a, b] = at;
+        m.shape(133, vec![P(c), a, b, F(TAU), F(0.0)])
+    } else {
+        m.circle(o, n, x, r)
+    };
+    m.edges.push(Edge { curve, ends: Some(ends) });
+    m.edges.len() - 1
+}
+
+/// A cube of 4 mm without the eighth of a ball around its corner at the origin.
+fn scooped(back: bool) -> Doc {
+    let mut m = Model::new(Pose::HOME);
+    let r = 2.0;
+    m.points = vec![
+        [r, 0.0, 0.0],
+        [0.0, r, 0.0],
+        [0.0, 0.0, r],
+        [4.0, 0.0, 0.0],
+        [0.0, 4.0, 0.0],
+        [0.0, 0.0, 4.0],
+        [4.0, 4.0, 0.0],
+        [4.0, 0.0, 4.0],
+        [0.0, 4.0, 4.0],
+        [4.0; 3],
+    ];
+    let xy = arc(&mut m, [0.0; 3], Z, r, [0, 1], back);
+    let yz = arc(&mut m, [0.0; 3], X, r, [1, 2], back);
+    let zx = arc(&mut m, [0.0; 3], Y, r, [2, 0], back);
+    let mut l = |a, b| m.straight(a, b);
+    let (ax, ay, az) = (l(0, 3), l(1, 4), l(2, 5));
+    let (xa, xb) = (l(3, 6), l(3, 7));
+    let (ya, yb) = (l(4, 6), l(4, 8));
+    let (za, zb) = (l(5, 7), l(5, 8));
+    let (tx, ty, tz) = (l(7, 9), l(8, 9), l(6, 9));
+    let s = [m.plane([0.0; 3], DOWN, X), m.plane([0.0; 3], [-1.0, 0.0, 0.0], Y)];
+    // z = 0 seen from below, x = 0 and y = 0 seen from outside.
+    m.face(s[0], true, vec![vec![(xy, true), (ay, true), (ya, true), (xa, false), (ax, false)]]);
+    m.face(s[1], true, vec![vec![(yz, true), (az, true), (zb, true), (yb, false), (ay, false)]]);
+    let front = m.plane([0.0; 3], [0.0, -1.0, 0.0], X);
+    m.face(front, true, vec![vec![(zx, true), (ax, true), (xb, true), (za, false), (az, false)]]);
+    let far = [m.plane([4.0; 3], X, Y), m.plane([4.0; 3], Y, X), m.plane([4.0; 3], Z, X)];
+    m.face(far[0], true, vec![vec![(xa, true), (tz, true), (tx, false), (xb, false)]]);
+    m.face(far[1], true, vec![vec![(yb, true), (ty, true), (tz, false), (ya, false)]]);
+    m.face(far[2], true, vec![vec![(za, true), (tx, true), (ty, false), (zb, false)]]);
+    let rest = vec![V([0.0; 3]), F(r * 1e-3), V(Z), V(X)];
+    let ball = m.shape(53, rest);
+    m.face(ball, false, vec![vec![(xy, false), (zx, false), (yz, false)]]);
+    m.finish()
+}
+
+fn scooped_volume() -> f64 {
+    64.0 - 4.0 / 3.0 * PI
+}
+
+/// An upright block of 4 by 4 by 6 with one of its upright edges rounded.
+struct Rounded {
+    model: Model,
+    /// The arcs below and above.
+    arcs: [usize; 2],
+}
+
+fn rounded(r: f64, back: bool) -> Rounded {
+    let mut m = Model::new(Pose::HOME);
+    let c = 4.0 - r;
+    for z in [0.0, 6.0] {
+        m.points.extend([[0.0, 0.0, z], [4.0, 0.0, z], [4.0, c, z], [c, 4.0, z], [0.0, 4.0, z]]);
+    }
+    let mut row = |z: usize| -> (Vec<usize>, usize) {
+        let mut all = Vec::new();
+        let mut round = 0;
+        for i in 0..5 {
+            let (a, b) = (5 * z + i, 5 * z + (i + 1) % 5);
+            all.push(if i == 2 {
+                round = arc(&mut m, [c, c, 6.0 * z as f64], Z, r, [a, b], back);
+                round
+            } else {
+                m.straight(a, b)
+            });
+        }
+        (all, round)
+    };
+    let ((low, a), (high, b)) = (row(0), row(1));
+    let up: Vec<usize> = (0..5).map(|i| m.straight(i, i + 5)).collect();
+    let sides = [
+        m.plane([0.0; 3], [0.0, -1.0, 0.0], X),
+        m.plane([4.0, 0.0, 0.0], X, Y),
+        m.cylinder([c, c, 0.0], Z, X, r),
+        m.plane([0.0, 4.0, 0.0], Y, X),
+        m.plane([0.0; 3], [-1.0, 0.0, 0.0], Y),
+    ];
+    for i in 0..5 {
+        let l = vec![(low[i], true), (up[(i + 1) % 5], true), (high[i], false), (up[i], false)];
+        m.face(sides[i], true, vec![l]);
+    }
+    let (bottom, top) = (m.plane([0.0; 3], Z, X), m.plane([0.0, 0.0, 6.0], Z, X));
+    m.face(top, true, vec![high.iter().map(|&e| (e, true)).collect()]);
+    m.face(bottom, false, vec![low.iter().rev().map(|&e| (e, false)).collect()]);
+    Rounded { model: m, arcs: [a, b] }
+}
+
+fn rounded_volume(r: f64) -> f64 {
+    6.0 * (16.0 - r * r * (1.0 - PI / 4.0))
+}
+
+// What works.
+
+/// Booleans of simple solids, with every mixture of senses, come back as they were.
+#[test]
+fn random_solids_come_back() {
+    let mut r = Rng::new(20);
+    for i in 0..60 {
+        let shape = |r: &mut Rng| {
+            let f = anywhere(r, 5.0);
+            match (r.unit() * 4.0) as usize {
+                0 => p::block(&f, vec3(4.0, 5.0, 6.0)),
+                1 => p::cylinder(&f, 1.0 + 2.0 * r.unit(), 8.0),
+                2 => p::cone(&f, 1.0, 1.5 + 2.0 * r.unit(), 6.0),
+                _ => p::sphere(&f, 1.0 + 3.0 * r.unit()),
+            }
+        };
+        let (a, b) = (shape(&mut r), shape(&mut r));
+        let op = [Op::Subtract, Op::Union, Op::Intersect][i % 3];
+        let Ok(b) = boolean(&a, &b, op) else { continue };
+        if b.is_empty() {
+            continue;
+        }
+        let to = Transform::to_frame(&anywhere(&mut r, [0.0, 1e4][i % 2]));
+        let b = b.transformed(&to);
+        let doc = export(&b, &MIXED, &mut r);
+        let x = read(&if i % 4 < 2 { doc.text() } else { doc.binary() }).unwrap();
+        assert!(x.is_well(), "{i} {:?}", x.warnings);
+        let (m, n) = (mass(&b), mass(&x.assembly.solids[0].body));
+        assert!((m.volume / n.volume - 1.0).abs() < 1e-8, "{i}: {} {}", m.volume, n.volume);
+        assert!(m.centroid.dist(n.centroid) < 1e-7, "{i}");
+        assert_eq!(b.face_count(), x.assembly.solids[0].body.face_count(), "{i}");
+    }
+}
+
+/// A hollow with a solid in it that has a hollow of its own.
+#[test]
+fn shells_inside_each_other() {
+    let mut m = Model::new(Pose::HOME);
+    m.block([3.0; 3], [7.0; 3], false);
+    m.shells.push((1, Vec::new()));
+    m.block([1.0; 3], [9.0; 3], true);
+    m.shells.push((0, Vec::new()));
+    m.block([4.0; 3], [5.0; 3], true);
+    m.shells.push((1, Vec::new()));
+    m.block([0.0; 3], [10.0; 3], false);
+    let x = has_volume(&m.finish(), 1000.0 - 512.0 + 64.0 - 1.0, 1e-12);
+    assert!(x.warnings.is_empty(), "{:?}", x.warnings);
+}
+
+#[test]
+fn the_simple_forms_are_right() {
+    has_volume(&scooped(false), scooped_volume(), 1e-12);
+    has_volume(&rounded(1.0, false).model.finish(), rounded_volume(1.0), 1e-12);
+}
+
+/// Mirrored, turned and made larger.
+#[test]
+fn a_motion_that_mirrors_and_scales() {
+    let mut m = Model::new(Pose::HOME);
+    m.block([0.0; 3], [1.0, 2.0, 3.0], false);
+    let body = m.body();
+    let mut d = m.doc;
+    let (top, one) = (d.later(), d.later());
+    let mut v = vec![D(0), P(0), P(0), P(0)];
+    // x becomes -y, y becomes x, z becomes z, so that it is a mirror image: the
+    // determinant is 1 for this turn, and the sign of the last row makes it -1.
+    v.extend([0.0, 1.0, 0.0, -1.0, 0.0, 0.0, 0.0, 0.0, -1.0].map(F));
+    v.extend([V([0.01, 0.0, 0.0]), F(2.0), D(7), NoV]);
+    let motion = d.add(100, v);
+    let v = vec![D(0), P(0), U(1), P(body), P(motion), P(top), P(0), P(0), P(0), P(0)];
+    d.fill(one, 11, v);
+    assembly(&mut d, top, one);
+    for data in [d.text(), d.binary()] {
+        let x = read(&data).unwrap();
+        assert!(x.warnings.is_empty(), "{:?}", x.warnings);
+        let place = x.assembly.body(&x.assembly.placed()[0]);
+        let m = mass(place.body());
+        // (y + 10, -x, -z) times 2.
+        assert!(m.centroid.dist(vec3(22.0, -1.0, -3.0)) < 1e-12, "{:?}", m.centroid);
+        assert!((m.volume - 48.0).abs() < 1e-10);
+        audit_body(place.body()).unwrap();
+    }
+}
+
+fn assembly(d: &mut Doc, top: u32, first: u32) {
+    let mut v = vec![D(1)];
+    v.extend((0..8).map(|_| P(0)).take(7));
+    v.extend([F(1e3), F(1e-8), P(0), P(0), P(0), U(1), P(0), U(1), P(first)]);
+    // The key stands in front of the two sizes.
+    d.fill(top, 10, v);
+}
+
+// Wrong solids.
+
+/// What two balls of radius 5 have in common, with centres 6 mm apart. The circle between
+/// them is a trimmed curve on a circle with a negative sense.
+#[test]
+#[ignore = "a trimmed curve ignores the sense of its basis: the union of the balls comes out, 938.3 mm3 instead of 108.9, without a warning"]
+fn what_two_balls_share_is_not_their_union() {
+    let mut m = Model::new(Pose::HOME);
+    let balls = [-3.0, 3.0].map(|x| m.shape(53, vec![V([x * 1e-3, 0.0, 0.0]), F(5e-3), V(Z), V(X)]));
+    let c = m.circle([0.0; 3], [-1.0, 0.0, 0.0], Y, 4.0);
+    m.doc.node(c).values[6] = C(b'-');
+    let start = V([0.0, 4e-3, 0.0]);
+    let ring = m.shape(133, vec![P(c), start.clone(), start, F(TAU), F(0.0)]);
+    let e = m.ring(ring);
+    m.face(balls[0], true, vec![vec![(e, true)]]);
+    m.face(balls[1], true, vec![vec![(e, false)]]);
+    has_volume(&m.finish(), 2.0 * PI * 4.0 * 13.0 / 3.0, 1e-12);
+}
+
+#[test]
+#[ignore = "the same sense, on a cube without a corner: refused, because loops and normal contradict each other"]
+fn a_cube_without_a_corner_with_trimmed_arcs() {
+    let x = has_volume(&scooped(true), scooped_volume(), 1e-12);
+    assert!(x.warnings.is_empty(), "{:?}", x.warnings);
+}
+
+#[test]
+#[ignore = "the same sense, on a block with a rounded edge: 75.9 mm3 instead of 94.7, with a warning that a normal has been turned"]
+fn a_rounded_edge_with_trimmed_arcs() {
+    let x = has_volume(&rounded(1.0, true).model.finish(), rounded_volume(1.0), 1e-12);
+    assert!(x.warnings.is_empty(), "{:?}", x.warnings);
+}
+
+/// The curve of a fin runs along that fin, not along the edge. If the first fin has no
+/// curve, that of the second one is taken, which runs against the edge.
+#[test]
+#[ignore = "the curve of the second fin is taken to run along the edge"]
+fn the_curve_of_a_second_fin_runs_along_that_fin() {
+    let made = rounded(1.0, false);
+    let mut m = made.model;
+    let below = m.edges[made.arcs[0]].clone();
+    m.body();
+    let mut d = m.doc;
+    // The arc below: the fin with a negative sense gets a circle that runs along it.
+    let edge = d.nodes.iter().find(|n| n.kind == 16 && matches!(n.values[6], P(c) if c == below.curve));
+    let edge = edge.unwrap().index;
+    let of = |n: &common::Node| n.kind == 17 && matches!(n.values[6], P(e) if e == edge);
+    let back = d.nodes.iter().find(|n| of(n) && matches!(n.values[9], C(b'-'))).unwrap().index;
+    let c = d.node(below.curve);
+    c.values[8] = V(DOWN);
+    d.node(edge).values[6] = P(0);
+    d.node(edge).values[2] = F(1e-7);
+    d.node(back).values[7] = P(below.curve);
+    has_volume(&d, rounded_volume(1.0), 1e-9);
+}
+
+/// A vertex may have a tolerance larger than the small shapes around it. The file of a
+/// real capacitor has 20 rounded edges whose ends lie in such vertices. OpenCASCADE finds
+/// 1.0579 mm3 in its STEP twin, and the reader gives 1.0243.
+#[test]
+#[ignore = "a face with an area of zero comes out, and nothing says so"]
+fn an_arc_inside_a_wide_vertex_is_not_lost_silently() {
+    let r = 0.012;
+    let made = rounded(r, false);
+    let mut m = made.model;
+    // Each arc becomes one vertex halfway along it.
+    for (k, e) in made.arcs.into_iter().enumerate() {
+        let (a, b) = (5 * k + 2, 5 * k + 3);
+        let q = 4.0 - r + r * 0.5f64.sqrt();
+        m.points[a] = [q, q, 6.0 * k as f64];
+        for x in &mut m.edges {
+            if let Some(ends) = &mut x.ends {
+                ends.iter_mut().filter(|v| **v == b).for_each(|v| *v = a);
+            }
+        }
+        for f in m.shells.iter_mut().flat_map(|s| &mut s.1) {
+            f.loops.iter_mut().for_each(|l| l.retain(|u| u.0 != e));
+        }
+    }
+    // The straight edges and planes stay where they were.
+    m.body();
+    let mut d = m.doc;
+    for n in &mut d.nodes {
+        if n.kind == 18 {
+            n.values[6] = F(1e-5);
+        }
+        if n.kind == 16 {
+            n.values[2] = F(1e-5);
+        }
+    }
+    let x = read(&d.text()).unwrap();
+    for s in &x.assembly.solids {
+        for (id, _) in s.body.faces() {
+            assert!(heartwood::mass::face_mass(&s.body, id).area > 0.0, "a face without area");
+        }
+        assert!(s.tolerance > 1e-3 && !x.warnings.is_empty(), "nothing says that corners are off");
+    }
+}
+
+#[test]
+#[ignore = "corners 0.009 mm off are taken without a word, and the tolerance is given as 0"]
+fn a_corner_that_is_off_is_said() {
+    let mut m = Model::new(Pose::HOME);
+    m.block([0.0; 3], [2.0, 3.0, 5.0], false);
+    let mut d = m.finish();
+    let i = d.nodes.iter().position(|n| n.kind == 29).unwrap();
+    d.nodes[i].values[5] = V([9e-6, 0.0, 0.0]);
+    let x = read(&d.text()).unwrap();
+    assert!(x.assembly.solids.is_empty() || x.assembly.solids[0].tolerance > 5e-3, "{:?}", x.warnings);
+}
+
+#[test]
+#[ignore = "two discs back to back pass as a solid with a volume of zero"]
+fn a_solid_has_a_volume() {
+    let mut m = Model::new(Pose::HOME);
+    let s = m.plane([0.0; 3], Z, X);
+    let c = m.circle([0.0; 3], Z, X, 2.0);
+    let e = m.ring(c);
+    m.face(s, true, vec![vec![(e, true)]]);
+    m.face(s, false, vec![vec![(e, false)]]);
+    let x = read(&m.finish().text()).unwrap();
+    assert!(x.assembly.solids.is_empty(), "{:?}", mass(&x.assembly.solids[0].body));
+}
+
+// Refusals of ordinary files.
+
+/// Writes a file with one user field of a whole number behind every node.
+fn with_user_fields(d: &Doc) -> Vec<u8> {
+    let about = ": TRANSMIT FILE created by modeller version 1300000";
+    let mut out = format!("T{} {about}17 SCH_1300000_130061 ", about.len());
+    for n in &d.nodes {
+        out += &format!("{} ", n.kind);
+        if let Some(c) = n.count {
+            out += &format!("{c} ");
+        }
+        out += &format!("{} ", n.index);
+        for v in &n.values {
+            out += &match v {
+                P(i) => format!("{i} "),
+                D(i) | N(i) | U(i) => format!("{i} "),
+                C(c) => (*c as char).to_string(),
+                L(x) => if *x { "T" } else { "F" }.into(),
+                F(x) => format!("{x:e} "),
+                V(v) => format!("{:e} {:e} {:e} ", v[0], v[1], v[2]),
+                NoF | NoV => "?".into(),
+            };
+        }
+        out += "0 ";
+    }
+    (out + "1 0 ").into_bytes()
+}
+
+/// All 24 real files with user fields have one behind every node, also behind charts,
+/// limits and the values of attributes. Before commit 8c2837a they were read.
+#[test]
+#[ignore = "user fields behind charts, limits and values are not expected, so the file is refused"]
+fn user_fields_stand_behind_every_node() {
+    let mut r = Rng::new(1);
+    let f = Frame::WORLD;
+    let side = Frame::from_z(vec3(-9.0, 0.0, 4.0), vec3(1.0, 0.0, 0.0));
+    let b = boolean(&p::cylinder(&f, 3.0, 8.0), &p::cylinder(&side, 1.0, 18.0), Op::Subtract).unwrap();
+    let d = export(&b, &PLAIN, &mut r);
+    assert!(d.nodes.iter().any(|n| n.kind == 40));
+    let x = read(&with_user_fields(&d)).unwrap();
+    assert!((volume(&x) / mass(&b).volume - 1.0).abs() < 1e-9);
+}
+
+/// Altium writes version 12006 and 12103. There a `LIST` is as in 9008, and the fields
+/// of an `ATTRIB_DEF` got their names between these two.
+#[test]
+#[ignore = "of 1,232 real files 246 are refused because the reader has no layout for 11004 to 12103"]
+fn the_lists_of_version_12() {
+    let head = "T51 : TRANSMIT FILE created by modeller version 120000017 SCH_1200000_";
+    let list = "70 2 0 0 0 0 4 1 20 0 0 0 1 T";
+    let defs = [
+        ("11004", "80 1 3 0 0 8001 0 0 0 0 3 5 0 0 FFFFTFTFFFFFFF2 "),
+        ("12006", "80 1 3 0 0 8001 0 0 0 0 3 5 0 0 FFFFTFTFFFFFFF2 "),
+        ("12103", "80 1 3 0 0 8001 0 0 0 0 3 5 0 0 0 FFFFTFTFFFFFFF2 "),
+    ];
+    for (version, def) in defs {
+        let text = format!("{head}{version}0 {list}{def}1 0 ");
+        let f = File::parse(text.as_bytes()).unwrap_or_else(|e| panic!("{version}: {e}"));
+        assert_eq!(f.nodes().count(), 2);
+    }
+}
+
+/// A can that a slanted plane cuts, with its side as another kind of surface. The rim is
+/// an intersection curve whose points lie 0.35 rad apart, as in real files.
+fn slanted(r: f64, side: impl Fn(&mut Model) -> (u32, bool)) -> Doc {
+    let (h, k) = (2.0 * r, 0.5);
+    let mut m = Model::new(Pose::HOME);
+    let (side, same) = side(&mut m);
+    let n = unit([-k, 0.0, 1.0]);
+    let (low, top) = (m.plane([0.0; 3], Z, X), m.plane([0.0, 0.0, h], n, Y));
+    let points: Vec<V3> = (0..=18)
+        .map(|i| {
+            let (s, c) = (TAU * (i % 18) as f64 / 18.0).sin_cos();
+            [r * c, r * s, h + k * r * c]
+        })
+        .collect();
+    let rim = m.ring_between(top, side, &points);
+    let foot = m.circle([0.0; 3], Z, X, r);
+    let (rim, foot) = (m.ring(rim), m.ring(foot));
+    m.face(side, same, vec![vec![(foot, true)], vec![(rim, false)]]);
+    m.face(low, false, vec![vec![(foot, false)]]);
+    m.face(top, true, vec![vec![(rim, true)]]);
+    m.finish()
+}
+
+#[test]
+fn a_slanted_cut_through_a_cylinder() {
+    let d = slanted(1000.0, |m| (m.cylinder([0.0; 3], Z, X, 1000.0), true));
+    let x = has_volume(&d, 2.0 * PI * 1e9, 1e-9);
+    assert!(x.warnings.is_empty(), "{:?}", x.warnings);
+}
+
+#[test]
+#[ignore = "intersection curves on swept, spun and offset surfaces are not refined between their points"]
+fn a_slanted_cut_through_a_spun_line() {
+    // Turning a line that runs up gives a normal towards the axis.
+    let d = slanted(1000.0, |m| {
+        let l = m.line([1000.0, 0.0, 0.0], [1000.0, 0.0, 1.0]);
+        (m.shape(68, vec![P(l), V([0.0; 3]), V(Z), NoV, NoV, NoF, NoF, V(X), F(1.0)]), false)
+    });
+    let x = has_volume(&d, 2.0 * PI * 1e9, 1e-9);
+    assert!(x.warnings.is_empty(), "{:?}", x.warnings);
+}
+
+#[test]
+#[ignore = "the same for a circle that is swept upwards"]
+fn a_slanted_cut_through_a_swept_circle() {
+    let d = slanted(1000.0, |m| {
+        let c = m.circle([0.0; 3], Z, X, 1000.0);
+        (m.shape(67, vec![P(c), V(Z), F(1.0)]), true)
+    });
+    let x = has_volume(&d, 2.0 * PI * 1e9, 1e-9);
+    assert!(x.warnings.is_empty(), "{:?}", x.warnings);
+}
+
+/// A circle that touches the axis about which it turns. A real file has it as an
+/// `ELLIPSE` with equal radii.
+#[test]
+#[ignore = "a ring without a hole is refused when it is a spun circle: the loops of its faces run the wrong way round"]
+fn a_spun_circle_that_touches_the_axis() {
+    let r = 4.25;
+    let mut m = Model::new(Pose::HOME);
+    let c = m.circle([r, 0.0, 0.0], [0.0, -1.0, 0.0], X, r);
+    let s = m.shape(68, vec![P(c), V([0.0; 3]), V(Z), NoV, NoV, NoF, NoF, V(X), F(1.0)]);
+    // The circle runs up on the outer side, and up times the motion points inwards.
+    m.face(s, false, vec![]);
+    has_volume(&m.finish(), 2.0 * PI * PI * r * r * r, 1e-9);
+}
+
+/// The ball that rounds the edge between a cylinder and a slanted plane moves on an
+/// ellipse. Real files have 21 of these.
+#[test]
+#[ignore = "a blend whose path is an ELLIPSE is refused"]
+fn a_rolling_ball_on_an_ellipse() {
+    let (big, h, k, r) = (10.0, 20.0, 0.5, 1.0);
+    let mut m = Model::new(Pose::HOME);
+    let n = unit([-k, 0.0, 1.0]);
+    let side = m.cylinder([0.0; 3], Z, X, big);
+    let (low, top) = (m.plane([0.0; 3], Z, X), m.plane([0.0, 0.0, h], n, Y));
+    // The centres lie on a cylinder of radius 9 and on the plane moved down by 1.
+    let small = big - r;
+    let centre = [0.0, 0.0, h - r / n[2]];
+    let slope = |q: f64| (unit([-q, 0.0, 1.0]), unit([1.0, 0.0, q]), (1.0 + q * q).sqrt());
+    let (up, along, long) = slope(k);
+    let path = m.ellipse(centre, up, along, small * long, small);
+    let on_top = m.ellipse(add(centre, by(n, r)), up, along, small * long, small);
+    // On the side the height is that of the centre, so the slope is a little less.
+    let (up, along, long) = slope(k * small / big);
+    let on_side = m.ellipse(centre, up, along, big * long, big);
+    let mut v = vec![C(b'R'), P(side), P(top), P(path)];
+    v.extend([F(-r * 1e-3), F(-r * 1e-3), F(1.0), F(1.0), P(0), P(0), P(0), P(0)]);
+    let blend = m.shape(56, v);
+    let foot = m.circle([0.0; 3], Z, X, big);
+    let [foot, on_top, on_side] = [foot, on_top, on_side].map(|c| m.ring(c));
+    m.face(side, true, vec![vec![(foot, true)], vec![(on_side, false)]]);
+    m.face(low, false, vec![vec![(foot, false)]]);
+    m.face(blend, true, vec![vec![(on_side, true)], vec![(on_top, false)]]);
+    m.face(top, true, vec![vec![(on_top, true)]]);
+    let v = volume(&read(&m.finish().text()).unwrap());
+    // The ball takes less than its corner of a square around the rim.
+    let whole = PI * big * big * h;
+    assert!(v < whole && v > whole - r * r * round_ellipse(big * 1.12, big), "{v}");
+}
+
+/// A wall whose front is a wave with 40 crests, and whose rims are curves in that
+/// surface: straight lines in its parameters. The reader puts at most 65 points on such
+/// a line. Threads of real screws fail like this.
+#[test]
+#[ignore = "a curve in a surface gets 64 points for each of its own pieces, however wavy the surface is"]
+fn a_curve_in_a_wavy_surface() {
+    let (len, h, w) = (40.0, 3.0, 5.0);
+    let mut m = Model::new(Pose::HOME);
+    // Control points up and down in turn. The wave is the same above and below y = 0.
+    let n = 163;
+    let y = |i: usize| match i {
+        0 | 1 | 161 | 162 => 0.0,
+        i => [0.0, 0.3, 0.0, -0.3][(i - 1) % 4],
+    };
+    let place = |i: usize| [len * i as f64 / 162.0, y(i)];
+    let net: Vec<Val> = (0..n)
+        .flat_map(|i| [0.0, h].map(|z| [place(i)[0], place(i)[1], z]))
+        .flat_map(|q| q.map(|x| F(x * 1e-3)))
+        .collect();
+    let net = m.doc.list(45, net.len(), net);
+    let inner = n - 3;
+    let mut mult = vec![N(1); inner + 1];
+    (mult[0], mult[inner]) = (N(4), N(4));
+    let um = m.doc.list(127, mult.len(), mult);
+    let us = m.doc.list(128, inner + 1, (0..=inner).map(|i| F(i as f64)).collect());
+    let vm = m.doc.list(127, 2, vec![N(2), N(2)]);
+    let vs = m.doc.list(128, 2, vec![F(0.0), F(1.0)]);
+    let v = vec![
+        L(false), L(false), N(3), N(1), D(n as i64), D(2), U(1), U(1), D(inner as i64 + 1), D(2),
+        L(false), L(false), L(false), U(1), N(3), P(net), P(um), P(vm), P(us), P(vs),
+    ];
+    let s = m.doc.add(126, v);
+    let front = m.shape(124, vec![P(s), P(0)]);
+    let on = |m: &mut Model, v: f64| {
+        let net = [0.0, v, inner as f64, v].map(F).to_vec();
+        let net = m.doc.list(45, 4, net);
+        let mult = m.doc.list(127, 2, vec![N(2), N(2)]);
+        let set = m.doc.list(128, 2, vec![F(0.0), F(1.0)]);
+        let v = vec![
+            N(1), D(2), N(2), D(2), U(1), L(false), L(false), L(false), U(1), P(net), P(mult), P(set),
+        ];
+        let c = m.doc.add(136, v);
+        let c = m.shape(134, vec![P(c), P(0)]);
+        m.shape(137, vec![P(front), P(c), P(0), NoF])
+    };
+    let (low, high) = (on(&mut m, 0.0), on(&mut m, 1.0));
+    for z in [0.0, h] {
+        m.points.extend([[0.0, 0.0, z], [len, 0.0, z], [len, w, z], [0.0, w, z]]);
+    }
+    let mut row = |a: usize, c: u32| {
+        m.edges.push(Edge { curve: c, ends: Some([a, a + 1]) });
+        let e = m.edges.len() - 1;
+        [e, m.straight(a + 1, a + 2), m.straight(a + 2, a + 3), m.straight(a + 3, a)]
+    };
+    let (l, u) = (row(0, low), row(4, high));
+    let up = [0, 1, 2, 3].map(|i| m.straight(i, i + 4));
+    let sides = [
+        front,
+        m.plane([len, 0.0, 0.0], X, Y),
+        m.plane([0.0, w, 0.0], Y, X),
+        m.plane([0.0; 3], [-1.0, 0.0, 0.0], Y),
+    ];
+    for i in 0..4 {
+        // Along the wave times up points to the front, which is outside.
+        let j = (i + 1) % 4;
+        let l = vec![(l[i], true), (up[j], true), (u[i], false), (up[i], false)];
+        m.face(sides[i], true, vec![l]);
+    }
+    let (bottom, top) = (m.plane([0.0; 3], Z, X), m.plane([0.0, 0.0, h], Z, X));
+    m.face(top, true, vec![u.iter().map(|&e| (e, true)).collect()]);
+    m.face(bottom, false, vec![l.iter().rev().map(|&e| (e, false)).collect()]);
+    let v = volume(&read(&m.finish().text()).unwrap());
+    assert!((v / (len * h * w) - 1.0).abs() < 1e-3, "{v}");
+}
+
+/// An edge of a file has a tolerance of its own. The reader never looks at it.
+#[test]
+#[ignore = "an edge 3e-4 mm off is refused, although the file gives it a tolerance of 1e-3 mm"]
+fn the_tolerance_of_an_edge_counts() {
+    let mut m = Model::new(Pose::HOME);
+    m.block([0.0; 3], [2.0, 3.0, 5.0], false);
+    let line = m.edges[0].curve;
+    m.body();
+    let mut d = m.doc;
+    let V(at) = d.node(line).values[7] else { panic!() };
+    d.node(line).values[7] = V(add(at, [0.0, 2.1e-7, 2.1e-7]));
+    let e = d.nodes.iter_mut().find(|n| n.kind == 16 && matches!(n.values[6], P(c) if c == line));
+    e.unwrap().values[2] = F(1e-6);
+    let x = read(&d.text()).unwrap();
+    assert!((volume(&x) / 30.0 - 1.0).abs() < 1e-3);
+    assert!(x.assembly.solids[0].tolerance >= 2.9e-4);
+}
+
+// Silence and damage.
+
+#[test]
+#[ignore = "half of the copies are missing, and no warning says so"]
+fn copies_beyond_the_limit_are_not_dropped_silently() {
+    let mut m = Model::new(Pose::HOME);
+    m.block([0.0; 3], [1.0; 3], false);
+    let mut inner = m.body();
+    let mut d = m.doc;
+    for _ in 0..19 {
+        let (top, one, two) = (d.later(), d.later(), d.later());
+        for (i, next) in [(one, two), (two, 0)] {
+            let v = vec![D(0), P(0), U(1), P(inner), P(0), P(top), P(next), P(0), P(0), P(0)];
+            d.fill(i, 11, v);
+        }
+        assembly(&mut d, top, one);
+        inner = top;
+    }
+    let x = read(&d.text()).unwrap();
+    assert_eq!(x.assembly.count(), 1 << 19);
+    assert!(x.assembly.placed().len() as u64 == x.assembly.count() || !x.warnings.is_empty());
+}
+
+/// A ball as a B-spline, and an offset of an offset of it. Each offset is a spline of its
+/// own, and the second one has poles that are not exact, so nothing can follow it. The
+/// search ends only when it has very many patches, and each body tries again.
+#[test]
+#[ignore = "a file of 3 kB takes seconds and hundreds of megabytes, and as much time again for each further body"]
+fn an_offset_that_cannot_be_followed_ends_soon() {
+    let mut m = Model::new(Pose::HOME);
+    let ball = NurbsSurface::sphere_patch(&Frame::WORLD, 2.0, (0.0, TAU), (-PI / 2.0, PI / 2.0));
+    let ball = b_surface(&mut m, &ball.unwrap());
+    let s = m.shape(60, vec![C(b'V'), L(true), P(ball), F(-1.8e-4), F(1.0)]);
+    let s = m.shape(60, vec![C(b'V'), L(true), P(s), F(4.2e-4), F(1.0)]);
+    m.face(s, true, vec![]);
+    let d = m.finish();
+    let clock = Instant::now();
+    let x = read(&d.binary()).unwrap();
+    println!("{:?}", x.warnings);
+    assert!(clock.elapsed().as_secs_f64() < 0.5, "{:?} for {} bytes", clock.elapsed(), d.binary().len());
+}

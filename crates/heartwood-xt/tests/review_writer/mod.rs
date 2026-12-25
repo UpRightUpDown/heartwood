@@ -201,7 +201,7 @@ pub fn export(b: &Body, st: &Style, r: &mut Rng) -> Doc {
 
 pub fn model(b: &Body, st: &Style, r: &mut Rng) -> Model {
     let mut x = Model::new(Pose::HOME);
-    let mut flip = |r: &mut Rng| st.senses && r.unit() < 0.5;
+    let flip = |r: &mut Rng| st.senses && r.unit() < 0.5;
     let mut points = BTreeMap::new();
     for (id, v) in b.vertices() {
         points.insert(id.0, x.points.len());
