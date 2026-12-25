@@ -12,7 +12,7 @@ use crate::sweep::profile::{
 use crate::sweep::spline;
 
 /// A closed way along halves that visits no node twice.
-type Ring = Vec<Half>;
+pub(super) type Ring = Vec<Half>;
 
 /// The profile of all chosen faces together. Pieces between two chosen faces are
 /// left out. Every group of faces that hang together by such pieces is one lump of
@@ -115,7 +115,7 @@ pub(super) fn outline(
 
 /// Takes a loop apart where it visits a node again. The parts lie within each other
 /// or side by side, so a node that comes up again always closes the last one.
-fn untie(map: &Map, way: Vec<Half>, emit: &mut dyn FnMut(Ring)) {
+pub(super) fn untie(map: &Map, way: Vec<Half>, emit: &mut dyn FnMut(Ring)) {
     let mut nodes: Vec<(u32, u32)> =
         way.iter().enumerate().map(|(i, &h)| (map.origin(h), i as u32)).collect();
     nodes.sort_unstable();

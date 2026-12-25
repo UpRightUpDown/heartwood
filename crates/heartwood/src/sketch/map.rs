@@ -1,20 +1,24 @@
 //! The map that pieces of curves draw in the plane: which piece follows which
 //! around a node, the loops around each face, and which face lies in which.
 //!
-//! Places are used for two questions only, and each is asked once: in which order
-//! pieces leave a node, and what lies to the left of a group of pieces. All else is
-//! counting, and the counts are checked. For every connected group with V nodes, E
-//! pieces and L loops, V - E + L = 2 has to hold, with one loop on the outside. A
-//! map with a wrong order around some node has a hole through it and fails that.
+//! Places are used for two questions only: in which order pieces leave a node, and
+//! what lies around a group of pieces. All else is counting, and the counts are
+//! checked. For every connected group with V nodes, E pieces and L loops, V - E + L = 2
+//! has to hold, with one loop on the outside. A map with a wrong order around some node
+//! mostly has a hole through it and fails that. The exception is a loop that passes a
+//! node twice: the part between can be turned to the other side of the rest, and the
+//! drawing stays flat. So the parts of such a loop are compared with winding numbers.
+//! What lies around a group is found twice, with lines in two directions.
 
 use super::SketchError;
 use super::arrange::{Edge, Pieces, rect};
 use super::curve::{backing, beside, closest, heading, part};
 use super::nodes::{find, unite};
+use super::outline::untie;
 use super::tree::{Rect, Tree};
+use super::wind::winding;
 use crate::TOL;
 use crate::math::{Vec2, sin_cos};
-use crate::sweep::contact::cross;
 use crate::sweep::profile::{Segment, Shape, dist};
 use crate::sweep::spline;
 use std::sync::OnceLock;
@@ -54,6 +58,15 @@ pub(super) struct Map {
     tree: OnceLock<Tree>,
 }
 
+/// How pieces that leave in nearly one direction are ordered.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Order {
+    /// They leave one node.
+    Node,
+    /// They leave nodes that are some tolerances apart, so only places count.
+    Places,
+}
+
 /// Where a point of the plane is.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(super) enum Spot {
@@ -73,7 +86,7 @@ fn bulge(s: &Segment) -> f64 {
 
 /// Grows with the angle of a direction, from 0 to 4 for a whole turn. The slope is
 /// between a half and one, up to a factor.
-fn turn(d: Vec2) -> f64 {
+pub(super) fn turn(d: Vec2) -> f64 {
     let k = d.y / (d.x.abs() + d.y.abs());
     if d.x < 0.0 {
         2.0 - k
@@ -160,18 +173,7 @@ impl Map {
                 let d = if h & 1 == 0 { heading(s) } else { backing(s) };
                 fan.push((turn(d), h));
             }
-            fan.sort_unstable_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
-            let n = fan.len();
-            let close = |i: usize| {
-                let gap = fan[(i + 1) % n].0 - fan[i].0;
-                (if i + 1 == n { gap + 4.0 } else { gap }) < CLOSE
-            };
-            if (0..n).any(close) {
-                // Start after a wide gap, so that no close group is cut in two.
-                let start = (0..n).find(|&i| !close(i)).map_or(0, |i| i + 1);
-                fan.rotate_left(start % n);
-                self.sort_close(v, &mut fan)?;
-            }
+            self.sort_fan(&mut fan, CLOSE, Order::Node)?;
             for (k, f) in fan.iter().enumerate() {
                 self.out[from + k] = f.1;
             }
@@ -179,17 +181,51 @@ impl Map {
         for (k, &h) in self.out.iter().enumerate() {
             self.place[h as usize] = k as u32;
         }
+        self.sort_short();
         Ok(())
     }
 
-    fn sort_close(&self, v: usize, fan: &mut [(f64, Half)]) -> Result<(), SketchError> {
+    /// The halves that leave a node, counter-clockwise.
+    pub fn around_node(&self, v: u32) -> &[Half] {
+        &self.out[self.first[v as usize] as usize..self.first[v as usize + 1] as usize]
+    }
+
+    /// Changes the order of the halves around a node.
+    pub fn put_around(&mut self, v: u32, order: &[Half]) {
+        let from = self.first[v as usize] as usize;
+        for (k, &h) in order.iter().enumerate() {
+            self.out[from + k] = h;
+            self.place[h as usize] = (from + k) as u32;
+        }
+    }
+
+    /// Sorts halves, each with its direction, counter-clockwise. Those that differ by
+    /// less than `limit` are ordered by where they are.
+    pub fn sort_fan(
+        &self,
+        fan: &mut [(f64, Half)],
+        limit: f64,
+        order: Order,
+    ) -> Result<(), SketchError> {
+        fan.sort_unstable_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+        let n = fan.len();
+        let close = |i: usize| {
+            let gap = fan[(i + 1) % n].0 - fan[i].0;
+            (if i + 1 == n { gap + 4.0 } else { gap }) < limit
+        };
+        if !(0..n).any(close) {
+            return Ok(());
+        }
+        // Start after a wide gap, so that no close group is cut in two.
+        let start = (0..n).find(|&i| !close(i)).map_or(0, |i| i + 1);
+        fan.rotate_left(start % n);
         let mut failed = None;
-        for g in fan.chunk_by_mut(|a, b| (b.0 - a.0).rem_euclid(4.0) < CLOSE) {
+        for g in fan.chunk_by_mut(|a, b| (b.0 - a.0).rem_euclid(4.0) < limit) {
             // Few pieces leave a node in one direction, so the plain way will do.
             for i in 1..g.len() {
                 let mut k = i;
                 while k > 0 {
-                    match self.left_of(g[k - 1].1, g[k].1) {
+                    match self.left_of(g[k - 1].1, g[k].1, order) {
                         Some(true) => break,
                         Some(false) => {}
                         None => {
@@ -206,6 +242,7 @@ impl Map {
             None => Ok(()),
             Some((a, b)) => {
                 let curve = |h: Half| self.edges[h as usize / 2].from[0].curve;
+                let v = self.origin(a) as usize;
                 Err(SketchError::Undecided(curve(a), curve(b), self.at[v]))
             }
         }
@@ -214,9 +251,9 @@ impl Map {
     /// Whether the half `b` leaves the node to the left of `a`.
     ///
     /// Both start out in nearly the same direction.
-    fn left_of(&self, a: Half, b: Half) -> Option<bool> {
+    fn left_of(&self, a: Half, b: Half, order: Order) -> Option<bool> {
         let (s, t) = (&self.edges[a as usize / 2].seg, &self.edges[b as usize / 2].seg);
-        if s.is_line() && t.is_line() {
+        if order == Order::Node && s.is_line() && t.is_line() {
             let way = |s: &Segment, h: Half| if h & 1 == 0 { s.b - s.a } else { s.a - s.b };
             let (d, e) = (way(s, a), way(t, b));
             let gap = d.cross(e) / d.norm().max(e.norm());
@@ -284,10 +321,7 @@ impl Map {
             let mut k = h;
             loop {
                 of[k as usize] = self.loops.len() as u32;
-                let s = &self.edges[k as usize / 2].seg;
-                let part =
-                    0.5 * (s.a - o).cross(s.b - o) + if s.is_line() { 0.0 } else { bulge(s) };
-                area += if k & 1 == 0 { part } else { -part };
+                area += self.swept(k, o);
                 k = self.next[k as usize];
                 if k == h {
                     break;
@@ -381,6 +415,7 @@ impl Map {
         for (h, &l) in of.iter().enumerate() {
             self.face[h] = if l == NONE { NONE } else { face_of[l as usize] };
         }
+        self.check_parts()?;
         if let [g] = groups[..] {
             face_of[outer[g as usize] as usize] = 0;
         } else {
@@ -423,23 +458,114 @@ impl Map {
         let mut order: Vec<(f64, u32)> = groups.iter().map(|&g| (left[g as usize].0, g)).collect();
         order.sort_unstable_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
         for (_, g) in order {
-            let s = &self.edges[left[g as usize].1 as usize].seg;
-            let p = s.farthest(Vec2::new(-1.0, 0.0));
+            let first = &self.edges[left[g as usize].1 as usize];
+            let p = first.seg.farthest(Vec2::new(-1.0, 0.0));
+            let failed = SketchError::Tangled(first.from[0].curve, p);
             let own = |e: usize| up[self.edges[e].ends[0] as usize] == g;
-            let face = match self.to_the_left(p, own) {
-                None => 0,
-                Some(h) => face_of[of[h as usize] as usize],
-            };
-            if face == NONE {
-                let e = &self.edges[left[g as usize].1 as usize];
-                return Err(SketchError::Tangled(e.from[0].curve, p));
+            // More room than the size of a piece is of no use.
+            let b = rect(&first.seg);
+            let cap = (b.hi.x - b.lo.x).max(b.hi.y - b.lo.y).max(1e3 * TOL);
+            let room = self.room(p, cap, own);
+            let found = self.around(p, room, &|h| of[h as usize], &own).ok_or(failed)?;
+            // Just left of the point nothing above is of this group, since the group
+            // reaches no farther. So both pieces belong to groups that have a face.
+            let [face, again] = found.map(|h| h.map_or(0, |h| face_of[of[h as usize] as usize]));
+            if face == NONE || face != again {
+                return Err(failed);
             }
             face_of[outer[g as usize] as usize] = face;
         }
         Ok(())
     }
 
-    fn tree(&self) -> &Tree {
+    /// Checks loops that pass a node more than once.
+    ///
+    /// Taken apart at such nodes, the loop around a face is one ring around the outside
+    /// and rings of holes that touch it or each other. The loop around the outside of a
+    /// group is a row of rings that lie side by side. Whether they do is asked with
+    /// winding numbers, which use no order around any node.
+    fn check_parts(&self) -> Result<(), SketchError> {
+        let mut seen = vec![NONE; self.at.len()];
+        for (l, &(start, area)) in self.loops.iter().enumerate() {
+            let mut twice = false;
+            let mut h = start;
+            loop {
+                let v = &mut seen[self.origin(h) as usize];
+                twice |= *v == l as u32;
+                *v = l as u32;
+                h = self.next[h as usize];
+                if h == start {
+                    break;
+                }
+            }
+            if !twice {
+                continue;
+            }
+            let mut way = vec![start];
+            while self.next[way[way.len() - 1] as usize] != start {
+                way.push(self.next[way[way.len() - 1] as usize]);
+            }
+            let mut rings: Vec<Vec<Half>> = Vec::new();
+            untie(self, way, &mut |ring| rings.push(ring));
+            let areas: Vec<f64> = rings.iter().map(|r| self.area(r)).collect();
+            let broken = || {
+                let v = self.origin(start) as usize;
+                Err(SketchError::Tangled(self.edges[start as usize / 2].from[0].curve, self.at[v]))
+            };
+            if areas.iter().filter(|&&a| a > 0.0).count() != (area > 0.0) as usize {
+                return broken();
+            }
+            let boxes: Vec<Rect> = rings
+                .iter()
+                .map(|r| {
+                    r.iter()
+                        .fold(Rect::EMPTY, |b, &h| b.with(&rect(&self.edges[h as usize / 2].seg)))
+                })
+                .collect();
+            let tree = Tree::new(&boxes);
+            for (i, ring) in rings.iter().enumerate() {
+                // The middle of the longest piece is as far from the others as any.
+                let long = |h: Half| self.edges[h as usize / 2].seg.length();
+                let h = ring.iter().copied().max_by(|&a, &b| long(a).total_cmp(&long(b)));
+                let h = h.expect("no ring is empty");
+                let p = self.edges[h as usize / 2].seg.point_at(0.5);
+                let at = Rect { lo: p, hi: p };
+                let mut within = 0;
+                let mut fine = true;
+                tree.visit(
+                    |r| r.overlaps(&at),
+                    |j| {
+                        if j != i {
+                            match winding(self, &rings[j], p) {
+                                Some(0) => {}
+                                Some(1) if areas[j] > 0.0 => within += 1,
+                                _ => fine = false,
+                            }
+                        }
+                    },
+                );
+                if !fine || within != (area > 0.0 && areas[i] <= 0.0) as i32 {
+                    return broken();
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// The area to the left of a closed way.
+    pub fn area(&self, way: &[Half]) -> f64 {
+        let o = self.at[self.origin(way[0]) as usize];
+        way.iter().map(|&h| self.swept(h, o)).sum()
+    }
+
+    /// The area that a line from `o` to a point on the half sweeps over.
+    fn swept(&self, h: Half, o: Vec2) -> f64 {
+        let s = &self.edges[h as usize / 2].seg;
+        let part = 0.5 * (s.a - o).cross(s.b - o) + if s.is_line() { 0.0 } else { bulge(s) };
+        if h & 1 == 0 { part } else { -part }
+    }
+
+    pub(super) fn tree(&self) -> &Tree {
         self.tree.get_or_init(|| {
             let rects: Vec<Rect> =
                 self.edges.iter().map(|e| rect(&e.seg).grow(0.5 * TOL)).collect();
@@ -447,103 +573,9 @@ impl Map {
         })
     }
 
-    /// The first piece to the left of a point, as the half that has the point on
-    /// its left. A piece starts just above its lower end, so a line through a node
-    /// is as good as any other.
-    fn to_the_left(&self, p: Vec2, skip: impl Fn(usize) -> bool) -> Option<Half> {
-        let mut hits: Vec<(f64, Half)> = Vec::new();
-        let limit = std::cell::Cell::new(f64::INFINITY);
-        self.tree().visit(
-            |r| (r.lo.y <= p.y) & (r.hi.y >= p.y) & (r.lo.x <= p.x) & (p.x - r.hi.x <= limit.get()),
-            |e| {
-                if self.loose[e] || skip(e) {
-                    return;
-                }
-                let s = &self.edges[e].seg;
-                let old = hits.len();
-                if s.is_line() {
-                    // The same as below, for the usual case.
-                    let (a, b) = (s.a.y > p.y, s.b.y > p.y);
-                    if a != b {
-                        let k = (p.y - s.a.y) / (s.b.y - s.a.y);
-                        let x = s.a.x + (s.b.x - s.a.x) * k;
-                        if x < p.x {
-                            hits.push((p.x - x, (2 * e) as Half + b as Half));
-                        }
-                    }
-                } else {
-                    cross(s, p, true, |d, up| hits.push((d, (2 * e) as Half + up as Half)));
-                }
-                // The line may only graze a curve, and then the two hits next to
-                // each other say nothing.
-                let mut k = old;
-                while k < hits.len() {
-                    let (d, h) = hits[k];
-                    match (k + 1..hits.len())
-                        .find(|&i| (hits[i].0 - d).abs() <= TOL && hits[i].1 != h)
-                    {
-                        Some(i) => {
-                            hits.swap_remove(i);
-                            hits.swap_remove(k);
-                        }
-                        None => k += 1,
-                    }
-                }
-                // With one crossing the ends say which way it goes. Where a curve ends
-                // with a level tangent at the height of the point, its shape does not.
-                let (a, b) = (s.a.y > p.y, s.b.y > p.y);
-                if hits.len() == old + 1 && a != b {
-                    hits[old].1 = (2 * e) as Half + b as Half;
-                }
-                for h in &hits[old..] {
-                    limit.set(limit.get().min(h.0 + 4.0 * TOL));
-                }
-            },
-        );
-        let near = hits.iter().map(|h| h.0).fold(f64::INFINITY, f64::min);
-        hits.retain(|h| h.0 <= near + 4.0 * TOL);
-        if hits.len() < 2 {
-            return hits.first().map(|h| h.1);
-        }
-        // All of them come out of one node, and the last one on the side of the
-        // point counts: the one with the smallest angle from the x axis, whether they
-        // leave the node upwards or downwards.
-        let x = Vec2::new(p.x - near, p.y);
-        let at = |h: Half| dist(self.at[self.origin(h) as usize], x) <= 8.0 * TOL;
-        // A half with the point on its left runs downwards here.
-        let up = hits.iter().all(|y| at(y.1 ^ 1));
-        if up || hits.iter().all(|y| at(y.1)) {
-            let from = |h: Half| if up { h ^ 1 } else { h };
-            let angle = |h: Half| {
-                let s = &self.edges[h as usize / 2].seg;
-                let t = turn(if h & 1 == 0 { heading(s) } else { backing(s) });
-                // Level ones may point a little to the other side.
-                match up {
-                    true if t > 3.0 => t - 4.0,
-                    true => t,
-                    false if t < 1.0 => -t,
-                    false => 4.0 - t,
-                }
-            };
-            return hits.iter().map(|y| y.1).reduce(|a, b| {
-                let (f, g) = (from(a), from(b));
-                let gap = angle(g) - angle(f);
-                // Nearly in one direction, their order around the node decides.
-                let (before, after) = if up { (f, g) } else { (g, f) };
-                let first = if gap.abs() < CLOSE && self.clockwise(after) == before {
-                    true
-                } else if gap.abs() < CLOSE && self.clockwise(before) == after {
-                    false
-                } else {
-                    gap > 0.0
-                };
-                if first { a } else { b }
-            });
-        }
-        hits.iter().min_by(|a, b| a.0.total_cmp(&b.0)).map(|h| h.1)
-    }
-
-    /// The face that a point lies in, or the piece that it lies on.
+    /// The face that a point lies in, or the piece that it lies on. Where the numbers do
+    /// not tell the face, which takes several pieces within some tolerances, it is the
+    /// closest piece.
     pub fn locate(&self, p: Vec2) -> Spot {
         let mut on: Option<u32> = None;
         let near = Rect { lo: p, hi: p }.grow(TOL);
@@ -559,7 +591,21 @@ impl Map {
         if let Some(e) = on {
             return Spot::Edge(e);
         }
-        Spot::Face(self.to_the_left(p, |_| false).map_or(0, |h| self.face[h as usize]))
+        let all = |_: usize| false;
+        let whole = self.tree().whole();
+        let cap = 0.01 * (whole.hi.x - whole.lo.x + whole.hi.y - whole.lo.y) + 1e3 * TOL;
+        let room = self.room(p, cap, all);
+        let face = |h: Option<Half>| h.map_or(0, |h| self.face[h as usize]);
+        if let Some([a, b]) = self.around(p, room, &|h| self.face[h as usize], &all)
+            && face(a) == face(b)
+        {
+            return Spot::Face(face(a));
+        }
+        let off = |e: usize| dist(closest(&self.edges[e].seg, p).1, p);
+        let near = (0..self.edges.len())
+            .filter(|&e| !self.loose[e])
+            .min_by(|&a, &b| off(a).total_cmp(&off(b)));
+        near.map_or(Spot::Face(0), |e| Spot::Edge(e as u32))
     }
 
     /// Counts in every face how often each curve goes around it, and says which

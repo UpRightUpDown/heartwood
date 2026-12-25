@@ -45,10 +45,13 @@ mod nodes;
 mod offset;
 mod outline;
 mod parallel;
+mod place;
 mod regions;
+mod short;
 #[cfg(test)]
 mod tests;
 mod tree;
+mod wind;
 
 use crate::geom::nurbs::{NurbsCurve, NurbsError};
 use crate::math::vec::vec2;

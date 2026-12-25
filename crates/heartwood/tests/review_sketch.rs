@@ -33,7 +33,6 @@ fn close(got: &[f64], want: &[f64], tolerance: f64) {
 }
 
 #[test]
-#[ignore = "a ring that touches the side of a block loses its hole, without an error"]
 fn a_ring_beside_a_block_keeps_its_hole() {
     let mut s = Sketch::on(W);
     rectangle(&mut s, (-5.0, 0.0), (0.0, 10.0));
@@ -44,7 +43,6 @@ fn a_ring_beside_a_block_keeps_its_hole() {
 }
 
 #[test]
-#[ignore = "the middle of a circle that touches a line on its left is said to be outside"]
 fn the_middle_of_a_circle_beside_a_block_is_inside() {
     let mut s = Sketch::on(W);
     rectangle(&mut s, (-5.0, 0.0), (0.0, 10.0));
@@ -54,7 +52,6 @@ fn the_middle_of_a_circle_beside_a_block_is_inside() {
 }
 
 #[test]
-#[ignore = "a point beside a triangle, level with a thin corner of it, is said to be inside"]
 fn a_point_level_with_a_thin_corner_is_outside() {
     let mut s = Sketch::on(W);
     let c = [(13.2, -7.18), (13.115, -7.3), (13.16, -7.255)];
@@ -65,7 +62,6 @@ fn a_point_level_with_a_thin_corner_is_outside() {
 }
 
 #[test]
-#[ignore = "an offset loses one of its two parts, 78 percent of the area, without an error"]
 fn an_offset_that_splits_keeps_both_parts() {
     let c = [(0.0, 0.0), (6.0, 0.0), (6.0, 1.0), (12.0, 1.0), (15.0, 9.0), (8.0, 4.0), (4.0, 4.0)];
     let area = |x: f64, y: f64| {
@@ -140,7 +136,6 @@ fn a_line_that_touches_an_ellipse_stays_straight() {
 }
 
 #[test]
-#[ignore = "two circles that differ by 1e-7 mm give a profile with a negative area"]
 fn a_hole_is_not_put_between_two_circles_that_are_nearly_one() {
     // Circles whose centres are 1.3e-7 apart. The hole lies in both. A place just left
     // of it is in the sliver between them, if the two are ordered by where they are.
@@ -163,7 +158,6 @@ fn a_profile_that_grows_does_not_vanish() {
 }
 
 #[test]
-#[ignore = "pieces of 1e-7 are sorted wrongly around their node, and two corners go missing"]
 fn two_offsets_give_the_same_as_one() {
     // An L whose upper arm is 20 wide and closes when it shrinks by 10.
     let (sn, cs) = (0.644217687237691, 0.7648421872844885);
@@ -250,7 +244,6 @@ impl Dice {
 }
 
 #[test]
-#[ignore = "of 20,000 drawings of rectangles, circles and rings on a grid, 70 have wrong areas"]
 fn rectangles_and_rings_on_a_grid_cover_what_they_should() {
     // Every region lies in some of the shapes. Its area counted as often adds up to the
     // areas of the shapes.

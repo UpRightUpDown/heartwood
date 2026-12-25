@@ -101,6 +101,11 @@ impl Tree {
         Tree { boxes, levels, items }
     }
 
+    /// The box around everything.
+    pub fn whole(&self) -> Rect {
+        self.boxes.last().copied().unwrap_or(Rect::EMPTY)
+    }
+
     #[inline]
     fn children(&self, level: usize, k: usize) -> std::ops::Range<usize> {
         let count = self.levels[level] - self.levels[level - 1];
