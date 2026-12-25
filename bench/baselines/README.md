@@ -25,6 +25,28 @@ For a first look, `python run_all.py --quick --small --threads 1 --limit 20` lea
 
 A part of it runs with, for example, `python run_all.py --kernels heartwood,occt --cases C4,C9 --parts time`. It replaces only the rows that it measured.
 
+## The final run
+
+`run_all.py` measures every case once. That is enough to find faults, and not enough to say that Heartwood is 1.5 times ahead, because two runs of the same program differ by some per cent. `final.py` repeats the comparisons until each of them is certain:
+
+```sh
+python final.py run --rivals ../../../rivals
+python final.py report --table
+python table.py --out results/table.md
+```
+
+The first line takes a night or two and needs nobody. It can be stopped at any time, also by a power cut, and the same line goes on from there. `--hours 10` stops in time, and every stop leaves a report in `results/final/`. A new version of Heartwood keeps the first look at the other kernels, which is the longest part. `python test_final.py` plays the whole run with invented kernels whose true ratios are known.
+
+What it does:
+
+- **A quiet computer.** The clock is used only when other programs have kept less than half a core busy for 30 seconds. The program watches them during each measurement too, and drops a round that was disturbed. Memory does not depend on this, so it is measured while the program waits. It also waits while a laptop runs on its battery, and keeps the computer awake.
+- **First a look at everything.** Every way of running every kernel runs each case once. From then on only the ways count that come within 1.3 times of the best one of their kernel. This look only chooses. It is not part of the ratio.
+- **Then rounds.** In a round, Heartwood and its rivals run the case one after another in random order, each in a new process. The ratio is taken within the round, so a slow hour changes both sides. The rounds of a case are spread over the whole run.
+- **An interval that assumes nothing.** The ratios are sorted, and as many are left out at both ends as chance allows. The median of the true distribution then lies between the rest, whatever this distribution looks like. The program looks after 8, 12, 18, 27 and 40 rounds. At each look the chance is at most 0.5% that the true ratio is below the interval, and 0.5% that it is above. So a verdict on one rival is wrong with a chance of at most 2.5%, although there are five looks.
+- **Three verdicts.** The goal is *reached* when the whole interval is at 1.5 or above for every rival. It is *missed* when the whole interval is below 1.5 for one of them. Otherwise it is *open*, and the case gets more rounds until its interval is 3% wide or 40 rounds are done. A decided case gets rounds until the interval of its best rival is 10% wide.
+- **Less work where it is clear.** A kernel that needs ten times as long in the first look is not asked again, unless it is the best rival. Three rounds are enough where all of them say more than 4.5 times or less than half. The report then shows the range of these rounds. Memory hardly varies, so three rounds within 2% are enough, and 2% are added on both sides.
+- **A limit on time.** A rival gets 30 times as long as Heartwood, and at least 30 seconds. If it has made its solids by then and works on the case for more than ten times Heartwood's time, that is its result. Otherwise it gets 10 minutes.
+
 ## What makes it fair
 
 - **One list of cases.** `make_cases.py` writes `cases.json`, and all runners read it. A size or a name cannot differ between kernels.
@@ -61,6 +83,7 @@ A part of it runs with, for example, `python run_all.py --kernels heartwood,occt
 | `rivals.py` | Fetches and builds the rivals, each at a fixed commit |
 | `run_all.py` | Runs the kernels and keeps `results/KERNEL.json` |
 | `table.py` | Compares the results with Heartwood |
+| `final.py`, `test_final.py` | The final run, which repeats until each verdict is certain, and its test |
 | `fuzz.py` | Judges the random pairs |
 | `common.py` | The random numbers, the pairs and the reference integrals |
 | `pybench.py` | Measures a kernel that has a Python interface |
@@ -102,3 +125,6 @@ Each entry has the choice, what else was weighed, and the reason.
 14. **Two numbers for the memory of a result.** Some kernels, such as arris, let a result share faces with the solids that it came from. A result then adds little while those solids are there, and that is a real gain for a program that keeps its history. But it holds on to them, so a part that stands alone costs more than that number says. Either number alone would favour one design, so both are measured and both have to reach the goal.
 15. **The compiler that suits a kernel.** All C and C++ kernels are built with the compiler of the system, and the booleans of Cherchi et al. on Linux with clang. GCC moves arithmetic across their changes of the rounding mode, with their own options too, and most cases crash. A table with these crashes would show a fault of the compiler and not of the kernel.
 16. **A result that the kernel turns down itself is `rejected`, and not `wrong`.** This holds for the random pairs. Some kernels return a solid with a list of places that they could not work out, or fall back to a mesh and say so. A program can see this and act on it. Nobody notices a wrong solid that passes the kernel's own check, so it is counted apart. The first version put both under `wrong`, which made careful kernels look careless.
+17. **The final run compares within rounds and sorts the ratios.** A t-test on the times would need fewer rounds, but it assumes that errors are spread like a bell. Times are not: they have a long tail on one side. The bootstrap assumes less and is wrong too often with 8 values. Sorting needs no assumption but that the rounds are alike.
+18. **The least of the runs in a process, and the median of the rounds.** Within a process, everything that disturbs makes a run longer, so the least is best. Between processes the layout of the memory changes, and that can go either way, so there the median is right.
+19. **The program judges the computer by what others do.** The other way was to look at how much the times spread. But a load that stays the same for hours does not show in the spread, and it slows down programs with many threads more than others.

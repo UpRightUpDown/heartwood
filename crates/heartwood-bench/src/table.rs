@@ -51,7 +51,7 @@ fn line(c: &Case) -> Option<bool> {
 
 #[cfg(not(feature = "profile"))]
 fn line(c: &Case) -> Option<bool> {
-    let row = kernel_bench::measure::time(&mut Heartwood, c);
+    let row = kernel_bench::measure::time(&mut Heartwood, c, || ());
     if row["unsupported"] == true {
         return None;
     }

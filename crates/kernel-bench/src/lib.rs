@@ -56,7 +56,10 @@ pub fn run<K: Kernel>(k: &mut K, args: &[String]) {
                 cases.list.iter().filter(|c| words.len() == 1 || words[1..].iter().any(|w| c.is(w)))
             {
                 println!("{}", json!({"start": c.name}));
-                println!("{}", measure::time(k, c));
+                // Who waits in vain can tell from this line whether the solids or the
+                // case took so long.
+                let ready = || println!("{}", json!({"prepared": c.name}));
+                println!("{}", measure::time(k, c, ready));
             }
         }
         ["memory", name] => {

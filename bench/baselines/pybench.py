@@ -230,6 +230,8 @@ def repeat(c):
     budget, facts, times = float(os.environ.get("BENCH_SECONDS", 1.5)), None, Times()
     while True:
         on = c.prepare()
+        # Who waits in vain can tell from this line whether the solids or the case took so long.
+        if facts is None: print(json.dumps(dict(prepared=c.name)), flush=True)
         out = times.add(lambda: c.go(c.timed, on))
         last = times.wall[-1]
         if facts is None:

@@ -60,8 +60,9 @@ fn setting(name: &str, or: f64) -> f64 {
 }
 
 /// Runs a case again and again on new solids. The first run is dropped, unless
-/// it takes more than 20 s. Then it stays the only one.
-fn repeat<K: Kernel>(k: &mut K, c: &Case) -> Res<(Times, Value)> {
+/// it takes more than 20 s. Then it stays the only one. Calls `ready` once the
+/// first solids are made.
+fn repeat<K: Kernel>(k: &mut K, c: &Case, ready: impl Fn()) -> Res<(Times, Value)> {
     let budget = setting("BENCH_SECONDS", 1.5);
     let mut facts = None;
     let mut times = Times::default();
@@ -69,6 +70,9 @@ fn repeat<K: Kernel>(k: &mut K, c: &Case) -> Res<(Times, Value)> {
     let mut start = Instant::now();
     loop {
         let on = c.prepare(k)?;
+        if facts.is_none() {
+            ready();
+        }
         let (between, out) = times.add(|| c.perform(k, &on))?;
         let last = times.wall[times.wall.len() - 1];
         if facts.is_none() {
@@ -147,8 +151,10 @@ fn failure(name: &str, e: Error) -> Value {
     }
 }
 
-pub fn time<K: Kernel>(k: &mut K, c: &Case) -> Value {
-    let row = guard(|| repeat(k, c));
+/// The time of a case, and whether its answer is right. Calls `ready` when the
+/// solids are made and the case itself begins.
+pub fn time<K: Kernel>(k: &mut K, c: &Case, ready: impl Fn()) -> Value {
+    let row = guard(|| repeat(k, c, ready));
     c.tidy();
     match row {
         Err(e) => failure(&c.name, e),

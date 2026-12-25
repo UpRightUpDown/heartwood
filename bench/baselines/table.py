@@ -65,15 +65,16 @@ def load():
     data = {n: json.load(open(os.path.join(RESULTS, n + ".json"), encoding="utf-8"))
             for n in table if os.path.exists(os.path.join(RESULTS, n + ".json"))}
     if OURS not in data: sys.exit("no results of Heartwood yet: run run_all.py")
-    # A case may have got its right answer after it was measured.
     cases = {c["name"]: c for c in json.load(open(os.path.join(HERE, "cases.json")))["cases"]}
     for d in data.values():
-        for r in d["time"]:
-            c = cases.get(r["case"], {})
-            right = [v for v in (c.get("volume"), *c.get("also", ())) if v is not None]
-            if r.get("volume") is not None and right: r["off"] = min(abs(r["volume"] / v - 1) for v in right)
-            if r.get("count") is not None: r["count_right"] = c.get("inside", c.get("hits", c.get("close", c.get("curves"))))
+        for r in d["time"]: judge(r, cases.get(r["case"], {}))
     return table, data, list(cases)
+
+def judge(r, c):
+    """Compares a row with its case again, which may have got its right answer after it was measured."""
+    right = [v for v in (c.get("volume"), *c.get("also", ())) if v is not None]
+    if r.get("volume") is not None and right: r["off"] = min(abs(r["volume"] / v - 1) for v in right)
+    if r.get("count") is not None: r["count_right"] = c.get("inside", c.get("hits", c.get("close", c.get("curves"))))
 
 def measure(data, table, name):
     """What every kernel needs for every case."""
