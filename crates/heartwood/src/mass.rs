@@ -758,6 +758,21 @@ impl Integrand<12> for FlatCurve<'_> {
     }
 }
 
+/// Whether the moments of a flat face have to be integrated along this boundary. The
+/// closed forms for conics start at the centre or at the vertex. Where that is far away
+/// next to the body, the moments are differences of much larger numbers, which grow with
+/// the third power of the way there.
+fn along_it(c: &Curve, about: Point, size: f64) -> bool {
+    let far = |f: &Frame, a: f64| f.o.dist(about).max(a) > 8.0 * size;
+    match c {
+        Curve::Line { .. } => false,
+        Curve::Circle { f, r } => far(f, *r),
+        Curve::Ellipse { f, a, b } | Curve::Hyperbola { f, a, b } => far(f, a.max(*b)),
+        Curve::Parabola { f, .. } => far(f, 0.0),
+        Curve::Section(_) | Curve::Nurbs(_) => true,
+    }
+}
+
 fn plane_face(b: &Body, f: &Face, fr: &Frame, about: Point, size: f64, err: &mut f64) -> Sum {
     let h = (fr.o - about).dot(fr.z);
     let flat = |v: Vec3| vec2(v.dot(fr.x), v.dot(fr.y));
@@ -792,6 +807,16 @@ fn plane_face(b: &Body, f: &Face, fr: &Frame, about: Point, size: f64, err: &mut
             }
         };
         match &g.curve {
+            c if along_it(c, about, size) => {
+                let mut out = [0.0; 12];
+                let sc = scales(size, 0.0);
+                let sc = [sc[0], sc[1], sc[1], sc[2], sc[2], sc[2], 0.0, 0.0, 0.0, 0.0, 0.0, 0.0];
+                let mut fc = FlatCurve { c, f: fr, o: about };
+                integrate_edge(&mut fc, g, fin.fwd, None, &sc, (TARGET, size), &mut out, err);
+                for i in 0..6 {
+                    s[i] += out[i];
+                }
+            }
             Curve::Line { o, d } => {
                 let (o, d) = (flat(*o - about), flat(*d));
                 triangle(&mut s, o + d * g.t0, o + d * g.t1, sign);
@@ -829,16 +854,7 @@ fn plane_face(b: &Body, f: &Face, fr: &Frame, about: Point, size: f64, err: &mut
                 sector(&mut s, m, y, x, [p(3), p(4), p(5), p(5), p(6), p(7)], sign);
                 fan(&mut s, m);
             }
-            c @ (Curve::Section(_) | Curve::Nurbs(_)) => {
-                let mut out = [0.0; 12];
-                let sc = scales(size, 0.0);
-                let sc = [sc[0], sc[1], sc[1], sc[2], sc[2], sc[2], 0.0, 0.0, 0.0, 0.0, 0.0, 0.0];
-                let mut fc = FlatCurve { c, f: fr, o: about };
-                integrate_edge(&mut fc, g, fin.fwd, None, &sc, (TARGET, size), &mut out, err);
-                for i in 0..6 {
-                    s[i] += out[i];
-                }
-            }
+            Curve::Section(_) | Curve::Nurbs(_) => unreachable!(),
         }
     }
     let [a, x, y, xx, xy, yy] = s;
@@ -1346,9 +1362,13 @@ fn ruled_face(b: &Body, f: &Face, about: Point, size: f64, err: &mut f64) -> Sum
     let mut rings = [0.0; 4];
     for fin in f.fins() {
         let g = &*b.edge(fin.edge).geom;
-        // The straight lines on these surfaces run along the axis.
+        // A straight line stays at one angle about the axis. A chord across the wall can
+        // be an edge too, if it is so short that it lies within the tolerance.
         if let Curve::Line { .. } = g.curve {
-            continue;
+            let [p, q] = [g.start(), g.end()].map(|p| (p - fr.o).reject(fr.z));
+            if p.cross(q).norm() <= 1e-12 * size * p.norm().max(q.norm()) {
+                continue;
+            }
         }
         if let Curve::Circle { f: h, r } = &g.curve
             && full_turn(g)

@@ -1286,7 +1286,7 @@ fn touching_circle(t: &Surface, b: &Surface, out: &Out) -> Option<f64> {
             // Towards the common point, seen from the centre of `b`. For parallel axes it
             // is on the line between the centres.
             let ways = [f.z.cross(g.z).cross(g.z), f.o - g.o];
-            ways.into_iter().filter_map(|e| Some(e.try_unit()?.reject(g.z).unit())).find_map(|e| {
+            ways.into_iter().filter_map(|e| e.try_unit()?.reject(g.z).try_unit()).find_map(|e| {
                 [e, -e].into_iter().find_map(|e| through(g.o + e * *other, g.z.cross(e)))
             })
         }

@@ -139,12 +139,13 @@ fn an_arc_that_touches_the_axis_is_refused() {
     let mut d = Profile::on(plane);
     d.move_to((1.0, 1.0)).arc_through((0.0, 0.0), (1.0, -1.0)).close();
     let half = d.build().unwrap();
-    for angle in [1.0, PI, TAU] {
-        for p in [&round, &half] {
-            let e = revolve(p, Vec3::ZERO, Vec3::Z, angle).err();
-            assert!(matches!(e, Some(SweepError::TouchesAxis(_))), "{e:?}");
-        }
+    for (p, angle) in [(&round, 1.0), (&round, PI), (&half, 1.0), (&half, PI), (&half, TAU)] {
+        let e = revolve(p, Vec3::ZERO, Vec3::Z, angle).err();
+        assert!(matches!(e, Some(SweepError::TouchesAxis(_))), "{e:?}");
     }
+    // A whole turn of the circle has one face without edges, which needs no such point.
+    let ring = revolve(&round, Vec3::ZERO, Vec3::Z, TAU).unwrap();
+    assert!((volume(&ring) - 2.0 * PI * PI).abs() < 1e-12);
     // An arc that ends on the axis is the usual way to make a ball.
     let mut d = Profile::on(plane);
     d.move_to((0.0, -1.0)).arc_through((1.0, 0.0), (0.0, 1.0)).close();
@@ -337,6 +338,75 @@ fn small_bodies_on_a_huge_ring() {
     for z in [Vec3::Z, Vec3::X, Vec3::Y, vec3(0.3, 0.5, 0.7).unit()] {
         let (n, d, _) = curves(&ring, &Surface::Torus { f: along(o, z), major: 1.8, minor: 0.57 }, &cube(o, 2.5));
         assert!(n > 0 && d < 1e-7, "{z:?}: {n} curves, {d} off");
+    }
+}
+
+/// A wall that is parallel to a ruling cuts a cone in a parabola. On a cone that is
+/// nearly a cylinder its vertex is kilometres away, and the moments of the flat face were
+/// differences of numbers of that size.
+#[test]
+fn a_parabola_whose_vertex_is_far_away() {
+    for k in [1e-3, 1e-5, 1e-6, 1e-7] {
+        let body = cone(&Frame::WORLD, 3.0, 3.0 + 5.0 * k, 5.0);
+        let up = vec3(k, 0.0, 1.0);
+        let wall = block(&Frame::from_zx(vec3(2.0, -5.0, 0.0) - up, up, Vec3::X), vec3(5.0, 10.0, 7.0));
+        // The part of the circle beyond the wall, over the height.
+        let piece = |z: f64| {
+            let (r, d) = (3.0 + k * z, 2.0 + k * z);
+            r * r * (d / r).acos() - d * (r * r - d * d).sqrt()
+        };
+        let want = 5.0 / 6.0 * (piece(0.0) + 4.0 * piece(2.5) + piece(5.0));
+        common(&body, &wall, want, 1e-9);
+        let c = intersect(&body, &wall).unwrap();
+        // Mirrored in y, and as good as the same from below as from above.
+        let m = mass(&c);
+        assert!(m.centroid.y.abs() < 1e-9, "{k}: {:?}", m.centroid);
+        assert!((m.centroid.z - 2.5).abs() < 5.0 * k + 1e-9, "{k}: {:?}", m.centroid);
+    }
+}
+
+/// The cap of the thinner rod touches the wall of the thicker one, so closely that
+/// rounding tells where the edges end there. A straight edge of a hundredth of a
+/// millimetre across the wall was taken for one along the axis, which has no share in
+/// the volume.
+#[test]
+fn a_short_straight_edge_across_a_cylinder() {
+    let thick = cylinder(&Frame::from_zx(vec3(1.0, 1.0, 3.0), Vec3::Y, Vec3::Z), 2.0, 2.0);
+    let thin = cylinder(&at(0.0, 1.0, 1.0), 1.0, 4.0);
+    let bar = block(&at(0.0, 1.0, 2.0), vec3(1.0, 1.0, 3.0));
+    // Over the thin rod: the height of the wall of the thick one, from x = 0 to 1.
+    let want = {
+        let f = |x: f64| (1.0 - x * x).sqrt() * (1.0 + (4.0 - (x - 1.0) * (x - 1.0)).sqrt());
+        // With x = sin u the root at 1 is gone, and the midpoint rule converges fast.
+        let n = 20000;
+        let h = FRAC_PI_2 / n as f64;
+        (0..n).map(|i| (i as f64 + 0.5) * h).map(|u| f(u.sin()) * u.cos() * h).sum::<f64>()
+    };
+    for i in 0..60 {
+        let z = vec3(0.3, -0.5, 0.8).unit();
+        let turn = Transform::rotate(Vec3::ZERO, z, 0.1 * i as f64);
+        let turn = turn.after(&Transform::translate(vec3(0.3, 0.1 * i as f64, -0.7)));
+        let [a, b, c] = [&thick, &thin, &bar].map(|b| b.transformed(&turn));
+        let c = intersect(&c, &intersect(&a, &b).unwrap()).unwrap();
+        check(&c, 1e-6).unwrap();
+        assert!((volume(&c) - want).abs() < 1e-8, "{i}: {:e}", volume(&c) - want);
+    }
+}
+
+/// Two links of a chain. The centre of each ring lies on the centre circle of the other
+/// or in its hole, and where the first is the case the direction from one to the other
+/// vanishes. That once passed for a joint of two bends, and no curve was found.
+#[test]
+fn a_ring_through_the_centre_of_another() {
+    for other in [2.0, 3.0] {
+        let a = torus(&Frame::from_zx(vec3(1.0, 3.0, 0.0), Vec3::Y, Vec3::Z), 2.0, 1.0);
+        let b = torus(&Frame::from_zx(vec3(1.0, 3.0 - other, 0.0), Vec3::X, Vec3::Y), other, 1.0);
+        for turn in [Transform::IDENTITY, Transform::rotate(Vec3::ZERO, vec3(0.3, -0.5, 0.8).unit(), 0.9)] {
+            let (a, b) = (a.transformed(&turn), b.transformed(&turn));
+            let (v, w) = (all(&a, &b), all(&b, &a));
+            assert!((v[0] - w[0]).abs() < 1e-6 && (v[1] - w[1]).abs() < 1e-6, "{v:?} {w:?}");
+            assert!(v[1] > 1.0, "{v:?}");
+        }
     }
 }
 
