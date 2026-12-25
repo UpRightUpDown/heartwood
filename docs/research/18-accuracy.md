@@ -96,7 +96,7 @@ The table shows the kernel at commit 7e14cb7 together with the repairs of this b
 | `Ray::enter`, `Tree`, `Bvh` | bounds: every box that is met | 0 of 192,413 wrong | 0 of 199,977 wrong | yes, 1.0 times the tight one | exact |
 | **Masses and meshes** | | | | | |
 | `mass`: volume | the volume within `Mass::error` | relative 2.0e-8 | relative 3.7e-9 | yes near the origin, no far away (fault 22). Median 30 to 60 times the real error | 1e-9 of the volume |
-| `mesh`: distance from the surface | at most `chord` | 1.2 times `chord` | 1.3 times `chord` | up to 1.3 times `chord` on rings and balls (fault 23). Usually 0.95. Every mesh was closed | a promise to the user |
+| `mesh`: distance from the surface | at most `chord` | 1.2 times `chord` | PARTS times `chord` | yes, since the repair (fault 23), but for the rounding of the coordinates. Usually 0.96. Every mesh was closed | a promise to the user |
 
 Helpers that only serve one of these functions are measured through it. The section on what was not measured names the rest.
 
@@ -264,9 +264,12 @@ The matrix that turns values at 17 nodes into coefficients is off by 2.2e-11, si
 - **Cause.** The claim covers the integration but not the rounding of the coordinates.
 - **Proposed repair, in `mass`.** Points that move by at most δ change the volume by at most δ times the area. Add `4 · 2.2e-16 · M · area` with M the largest coordinate of the box.
 
-### 23. Meshes are a little farther off than asked. Open
+### 23. Meshes are a little farther off than asked. Repaired in 5ff5821 and 51b2ae5
 
-`MeshOptions::chord` is "the largest distance between a triangle and the true surface". On cut rings and balls it was exceeded by up to 29%, in 1 of 97 random bodies and more under the search. The reason was not followed up. Either the steps on surfaces that are curved in both directions shrink by the factor 0.88, which is the root of 1/1.3, or the comment says "about".
+- **Damage.** `MeshOptions::chord` is "the largest distance between a triangle and the true surface". On cut rings and balls it was exceeded by up to 29%, in 1 of 97 random bodies and more under the search.
+- **Cause.** Two causes. The checks looked at a few places of a triangle, and the largest distance could be between them. And a hole in a ring or a ball is joined to the outline by a cut, whose steps were the only ones that nobody compared with the chord height.
+- **Repair.** Every triangle on a curved face now has a bound from the second derivatives of its surface, and is divided until the bound is below the chord height. The cuts to the holes follow the same rule. Of 6,000 random pairs of solids 13 were over the chord height before the second commit, by up to 2.57 times, and none after it. `Mesh::deviation` gives the largest bound that was reached.
+- **Left over.** The edges of a body are only as close to its surfaces as the coordinates allow. The search found a part of 0.01 mm at 8.6 km from the origin that is 1.16 times the chord height of 1.2e-7 mm off. One step of a coordinate is 1.9e-9 mm there. The deviation of that mesh says 1.15.
 
 ### 24. Splines with extreme weights. Open, harmless
 
