@@ -105,6 +105,34 @@ fn rounded_bodies() {
     good(bad);
 }
 
+/// A judge that finds nothing proves something only if it finds mistakes. So lines of good
+/// drawings are turned from visible to hidden or left out, one at a time.
+#[test]
+fn the_judge_notices_spoilt_drawings() {
+    let (mut flipped, mut missing, mut all) = (0, 0, 0);
+    for (name, b) in parts() {
+        let b = [Placed::from(b)];
+        let v = View::along(vec3(0.3, 0.8, -0.6));
+        let good = draw(&b, &v, &Options::default()).unwrap();
+        for i in (0..good.lines.len()).step_by(3) {
+            let notices = |change: &dyn Fn(&mut Drawing)| {
+                let mut d = good.clone();
+                change(&mut d);
+                let faults = Judge::new(&b, &d).faults(&mut Rng::new(i as u64), 80);
+                faults.iter().any(|f| !f.starts_with("KERNEL"))
+            };
+            all += 1;
+            flipped += notices(&|d| d.lines[i].visible ^= true) as usize;
+            missing += notices(&|d| drop(d.lines.remove(i))) as usize;
+        }
+        assert!(!good.lines.is_empty(), "{name}");
+    }
+    println!("of {all} lines, {flipped} noticed when flipped and {missing} when left out");
+    // Each line is asked about, so none can be flipped unnoticed. A line that is left out is
+    // only found by a pair of rays that happens to pass it, which takes many for a short one.
+    assert!(flipped == all && 4 * missing >= all);
+}
+
 fn plate(n: usize) -> Body {
     let mut b = block(&Frame::WORLD, vec3(2.0 * n as f64, 2.0 * n as f64, 1.0));
     for k in 0..n * n {

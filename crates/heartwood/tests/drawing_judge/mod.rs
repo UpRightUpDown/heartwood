@@ -186,8 +186,18 @@ impl<'a> Judge<'a> {
     }
 
     /// Whether something lies in front of the height `h` beside a line. What belongs to the
-    /// line itself comes closer to it as the ray does.
-    fn covered(&self, p: Vec2, side: Vec2, h: f64, near: f64) -> Option<bool> {
+    /// line itself comes closer to it as the ray does. Another sheet can touch the line in a
+    /// point, and close to that nothing can be said.
+    fn covered(&self, l: &Line, p: Vec2, side: Vec2, h: f64, near: f64) -> Option<bool> {
+        let own = |body: usize, face: u32| {
+            body == l.body
+                && match l.from {
+                    From::Edge(e) => {
+                        self.bodies[body].edge(e).uses.iter().any(|u| u.face.0 == face)
+                    }
+                    From::Face(f) => f.0 == face,
+                }
+        };
         // Heights of the places where the rays go into matter, above the line.
         let above = |d: f64| -> Hits {
             let mut h1 = self.hits(p + side * d);
@@ -205,7 +215,7 @@ impl<'a> Judge<'a> {
             if (0.7..1.4).contains(&k) {
                 return Some(true);
             }
-            clear &= k > 0.0 && k < 0.5;
+            clear &= k > 0.0 && k < 0.5 && own(c.0, c.1);
         }
         clear.then_some(false)
     }
@@ -253,7 +263,7 @@ impl<'a> Judge<'a> {
                 if self.closest(q, 3.0 * near, |l| !std::ptr::eq(l, me)) < 3.0 * near {
                     continue;
                 }
-                let two = [side, side * -1.0].map(|s| self.covered(q, s, h, near));
+                let two = [side, side * -1.0].map(|s| self.covered(k.line, q, s, h, near));
                 let want = match two {
                     [Some(false), _] | [_, Some(false)] => true,
                     [Some(true), Some(true)] => false,
