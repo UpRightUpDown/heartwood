@@ -43,7 +43,9 @@ fn chord(a: Vec2, b: Vec2, p: Vec2) -> i32 {
     }
 }
 
-fn turn(s: &Segment, p: Vec2) -> Option<i32> {
+/// What a segment adds to that number, together with its chord. That is nothing if the
+/// point is above or below its box, or to the left of it.
+pub(super) fn turn(s: &Segment, p: Vec2) -> Option<i32> {
     // The closed way along an arc and back over its chord goes around the points within the
     // circle on the side of the arc.
     let round = |inside: bool, sweep: f64| {

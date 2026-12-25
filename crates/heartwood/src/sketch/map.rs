@@ -14,9 +14,9 @@ use super::SketchError;
 use super::arrange::{Edge, Pieces, rect};
 use super::curve::{backing, beside, closest, heading, part};
 use super::nodes::{find, unite};
-use super::outline::untie;
+use super::outline::{Ring, untie};
 use super::tree::{Rect, Tree};
-use super::wind::winding;
+use super::wind::turn as turn_of;
 use crate::TOL;
 use crate::math::{Vec2, sin_cos};
 use crate::sweep::profile::{Segment, Shape, dist};
@@ -464,6 +464,9 @@ impl Map {
     /// winding numbers, which use no order around any node.
     fn check_parts(&self) -> Result<(), SketchError> {
         let mut seen = vec![NONE; self.at.len()];
+        // The ring that each half is in, counted over all loops that are taken apart.
+        let mut ring_of: Vec<u32> = Vec::new();
+        let mut rings: Vec<Ring> = Vec::new();
         for (l, &(start, area)) in self.loops.iter().enumerate() {
             let mut twice = false;
             let mut h = start;
@@ -479,49 +482,66 @@ impl Map {
             if !twice {
                 continue;
             }
-            let way = self.way(start);
-            let mut rings: Vec<Vec<Half>> = Vec::new();
-            untie(self, way, &mut |ring| rings.push(ring));
-            let areas: Vec<f64> = rings.iter().map(|r| self.area(r)).collect();
+            if ring_of.is_empty() {
+                ring_of = vec![NONE; 2 * self.edges.len()];
+            }
             let broken = || {
                 let v = self.origin(start) as usize;
                 Err(SketchError::Tangled(self.edges[start as usize / 2].from[0].curve, self.at[v]))
             };
+            rings.clear();
+            untie(self, self.way(start), &mut |ring| rings.push(ring));
+            let areas: Vec<f64> = rings.iter().map(|r| self.area(r)).collect();
             if areas.iter().filter(|&&a| a > 0.0).count() != (area > 0.0) as usize {
                 return broken();
             }
-            let boxes: Vec<Rect> = rings
-                .iter()
-                .map(|r| {
-                    r.iter()
-                        .fold(Rect::EMPTY, |b, &h| b.with(&rect(&self.edges[h as usize / 2].seg)))
-                })
-                .collect();
-            let tree = Tree::new(&boxes);
+            for (i, ring) in rings.iter().enumerate() {
+                ring.iter().for_each(|&h| ring_of[h as usize] = i as u32);
+            }
+            // How often each ring goes around a point, and the rings with a count.
+            let mut turns = vec![0i32; rings.len()];
+            let mut some: Vec<u32> = Vec::new();
             for (i, ring) in rings.iter().enumerate() {
                 // The middle of the longest piece is as far from the others as any.
                 let long = |h: Half| self.edges[h as usize / 2].seg.length();
                 let h = ring.iter().copied().max_by(|&a, &b| long(a).total_cmp(&long(b)));
                 let h = h.expect("no ring is empty");
                 let p = self.edges[h as usize / 2].seg.point_at(0.5);
-                let at = Rect { lo: p, hi: p };
-                let mut within = 0;
                 let mut fine = true;
-                tree.visit(
-                    |r| r.overlaps(&at),
-                    |j| {
-                        if j != i {
-                            match winding(self, &rings[j], p) {
-                                Some(0) => {}
-                                Some(1) if areas[j] > 0.0 => within += 1,
-                                _ => fine = false,
+                // Pieces that are not level with the point, or to its right, add nothing.
+                self.tree().visit(
+                    |r| (r.lo.y <= p.y) & (r.hi.y >= p.y) & (r.lo.x <= p.x),
+                    |e| {
+                        let of = [ring_of[2 * e], ring_of[2 * e + 1]];
+                        if of.iter().all(|&j| j == NONE || j == i as u32) {
+                            return;
+                        }
+                        let Some(turn) = turn_of(&self.edges[e].seg, p) else {
+                            fine = false;
+                            return;
+                        };
+                        for (j, by) in [(of[0], turn), (of[1], -turn)] {
+                            if j != NONE && j != i as u32 && turn != 0 {
+                                turns[j as usize] += by;
+                                some.push(j);
                             }
                         }
                     },
                 );
+                let mut within = 0;
+                for j in some.drain(..) {
+                    match std::mem::take(&mut turns[j as usize]) {
+                        0 => {}
+                        1 if areas[j as usize] > 0.0 => within += 1,
+                        _ => fine = false,
+                    }
+                }
                 if !fine || within != (area > 0.0 && areas[i] <= 0.0) as i32 {
                     return broken();
                 }
+            }
+            for ring in &rings {
+                ring.iter().for_each(|&h| ring_of[h as usize] = NONE);
             }
         }
         Ok(())

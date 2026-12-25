@@ -167,6 +167,52 @@ impl Tree {
         out
     }
 
+    /// Visits the items in boxes whose distance is not above the limit, mostly the closest
+    /// first. The limit may fall during the walk.
+    pub fn visit_near(
+        &self,
+        far: impl Fn(&Rect) -> f64,
+        limit: &std::cell::Cell<f64>,
+        mut f: impl FnMut(usize),
+    ) {
+        if self.items.is_empty() {
+            return;
+        }
+        let top = self.levels.len() - 2;
+        let first = far(self.rect(top, 0));
+        // At most three neighbours wait on each level.
+        let mut todo = [(0.0f64, 0u32, 0u32); 64];
+        todo[0] = (first, top as u32, 0);
+        let mut n = 1;
+        while n > 0 {
+            n -= 1;
+            let (d, level, k) = (todo[n].0, todo[n].1 as usize, todo[n].2 as usize);
+            // A distance of infinity is for boxes that are never wanted.
+            if d > limit.get() || d == f64::INFINITY {
+                continue;
+            }
+            if level == 0 {
+                f(self.items[k] as usize);
+                continue;
+            }
+            let from = n;
+            for c in self.children(level, k) {
+                let d = far(self.rect(level - 1, c));
+                if d > limit.get() || d == f64::INFINITY {
+                    continue;
+                }
+                // The closest one is on top.
+                let mut at = n;
+                while at > from && todo[at - 1].0 < d {
+                    todo[at] = todo[at - 1];
+                    at -= 1;
+                }
+                todo[at] = (d, level as u32 - 1, c as u32);
+                n += 1;
+            }
+        }
+    }
+
     /// Visits the items in boxes that pass the test.
     pub fn visit(&self, mut hit: impl FnMut(&Rect) -> bool, mut f: impl FnMut(usize)) {
         let top = self.levels.len() - 2;

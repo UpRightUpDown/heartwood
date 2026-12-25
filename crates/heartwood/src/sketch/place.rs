@@ -54,12 +54,13 @@ impl Map {
     /// The distance from `p` to the nearest piece, or `cap` if that is less.
     pub(super) fn room(&self, p: Vec2, cap: f64, skip: impl Fn(usize) -> bool) -> f64 {
         let best = std::cell::Cell::new(cap);
-        self.tree().visit(
+        self.tree().visit_near(
             |r| {
                 let x = (r.lo.x - p.x).max(p.x - r.hi.x).max(0.0);
                 let y = (r.lo.y - p.y).max(p.y - r.hi.y).max(0.0);
-                x.max(y) < best.get()
+                x.max(y)
             },
+            &best,
             |e| {
                 if !(self.loose[e] || skip(e)) {
                     best.set(best.get().min(dist(closest(&self.edges[e].seg, p).1, p)));
@@ -134,11 +135,13 @@ impl Map {
         let limit = std::cell::Cell::new(f64::INFINITY);
         // The closest place where a piece ends next to the line.
         let mut doubt = f64::INFINITY;
-        self.tree().visit(
+        self.tree().visit_near(
             |r| {
                 let (x0, x1, y0, y1) = span(r);
-                (y0 <= q.y) & (y1 >= q.y) & (x0 <= q.x) & (q.x - x1 <= limit.get())
+                let on = (y0 <= q.y) & (y1 >= q.y) & (x0 <= q.x);
+                if on { q.x - x1 } else { f64::INFINITY }
             },
+            &limit,
             |e| {
                 if self.loose[e] || skip(e) {
                     return;
