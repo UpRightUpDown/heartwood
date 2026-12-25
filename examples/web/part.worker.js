@@ -39,14 +39,13 @@ const functions = {
     if (base?.count !== count) {
       base?.body.free();
       const body = plate(kernel, count);
-      base = { count, body: kernel.keep(body), faces: new Set(body.faces) };
+      base = { count, body: kernel.keep(body) };
     }
     const tool = drill(kernel, hole);
     const [next, cutting] = timed(() => base.body.subtract(tool));
     const [mesh, meshing] = timed(() => next.mesh(FINE));
     const lines = next.lines(FINE);
-    // Faces that the cut did not touch kept their numbers, so only new ones can be walls.
-    const walls = [...next.faces].filter((id) => !base.faces.has(id) && next.face(id).tag === WALL);
+    const walls = next.findFaces({ tag: WALL });
     part?.free();
     part = kernel.keep(next);
     const { faces, edges } = part.counts;
@@ -61,8 +60,11 @@ const functions = {
     return { id, kind, radius, minorRadius, area: part.faceArea(id) };
   },
 
-  file: (kernel, kind) =>
-    kind === "step" ? part.toSTEP({ name: "Strainer" }) : part.toMeshFile(kind, { chord: 0.01 }),
+  file(kernel, kind, sizes) {
+    // A new worker takes the place of one that was stopped, and has no part yet.
+    if (!part) functions.cut(kernel, sizes);
+    return kind === "step" ? part.toSTEP({ name: "Strainer" }) : part.toMeshFile(kind, { chord: 0.01 });
+  },
 };
 
 serve(start(), functions);

@@ -40,3 +40,12 @@ test("calls of a closed worker are rejected", async () => {
   await assert.rejects(waiting, /closed/);
   await assert.rejects(other.slow(2), /closed/);
 });
+
+test("an error that nobody caught ends a worker of Node, and not one of a page", async () => {
+  const other = connect(new Worker(new URL("part.worker.mjs", import.meta.url)));
+  await other.uncaught();
+  await new Promise((resolve) => setTimeout(resolve, 200));
+  if (globalThis.process) await assert.rejects(other.live(), /in a timer/);
+  else assert.equal(await other.live(), 0);
+  other.close();
+});

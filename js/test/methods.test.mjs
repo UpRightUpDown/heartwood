@@ -2,7 +2,6 @@
 
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { inflateSync } from "node:zlib";
 import { start } from "./module.mjs";
 
 const kernel = await start();
@@ -164,7 +163,7 @@ test("points share a circle", () => {
 });
 
 /** The size and the pixels of an image in the format PNG with eight bits and four colours. */
-function pixels(png) {
+async function pixels(png) {
   const view = new DataView(png.buffer, png.byteOffset);
   assert.equal(view.getUint32(0), 0x89504e47);
   const [width, height] = [view.getUint32(16), view.getUint32(20)];
@@ -173,15 +172,16 @@ function pixels(png) {
     const name = String.fromCharCode(...png.subarray(at + 4, at + 8));
     if (name === "IDAT") parts.push(png.subarray(at + 8, at + 8 + view.getUint32(at)));
   }
-  return { width, height, bytes: inflateSync(Buffer.concat(parts)) };
+  const stream = new Blob(parts).stream().pipeThrough(new DecompressionStream("deflate"));
+  return { width, height, bytes: new Uint8Array(await new Response(stream).arrayBuffer()) };
 }
 
-test("images are PNG files of the size that was asked for", () => {
+test("images are PNG files of the size that was asked for", async () => {
   const wheel = [kernel.torus(20, 3), kernel.cylinder(4, 10, [0, 0, -5])];
-  const { width, height, bytes } = pixels(kernel.image(wheel, { width: 32, height: 24 }));
+  const { width, height, bytes } = await pixels(kernel.image(wheel, { width: 32, height: 24 }));
   assert.deepEqual([width, height], [32, 24]);
   assert.ok(bytes.some((b) => b > 0));
-  assert.equal(pixels(wheel[0].image()).width, 640);
+  assert.equal((await pixels(wheel[0].image())).width, 640);
   const seen = (options) => wheel[1].image({ width: 40, height: 40, ...options });
   assert.notDeepEqual(seen({ eye: [0, 0, 1] }), seen({ eye: [1, 0, 0] }));
   assert.notDeepEqual(seen({ eye: [1, 0, 0] }), seen({ eye: [1, 0, 0], up: [0, 1, 0] }));

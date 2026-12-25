@@ -21,6 +21,10 @@ const functions = {
   broken() {
     throw new RangeError("not this");
   },
+  /** An error in a timer, which nobody can catch. */
+  uncaught: () => void setTimeout(() => {
+    throw new Error("in a timer");
+  }),
   slow(kernel, number) {
     const end = Date.now() + 30;
     while (Date.now() < end);

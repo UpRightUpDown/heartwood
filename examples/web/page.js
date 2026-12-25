@@ -63,8 +63,10 @@ function save(name, bytes, type) {
 }
 
 async function main() {
+  // A cut takes some milliseconds. One that takes this long will not come back.
   const remote = connect(
-    new Worker(new URL("part.worker.js", import.meta.url), { type: "module" }),
+    () => new Worker(new URL("part.worker.js", import.meta.url), { type: "module" }),
+    { timeLimit: 10_000 },
   );
   await remote.ready();
 
@@ -138,10 +140,10 @@ async function main() {
   form.addEventListener("input", cut);
   form.addEventListener("submit", (event) => event.preventDefault());
   $("step").addEventListener("click", async () =>
-    save("strainer.step", await remote.file("step"), "model/step"),
+    save("strainer.step", await remote.file("step", { ...values(), ...hole }), "model/step"),
   );
   $("stl").addEventListener("click", async () =>
-    save("strainer.stl", await remote.file("stl"), "model/stl"),
+    save("strainer.stl", await remote.file("stl", { ...values(), ...hole }), "model/stl"),
   );
   new ResizeObserver(() => history.draw()).observe($("history"));
 

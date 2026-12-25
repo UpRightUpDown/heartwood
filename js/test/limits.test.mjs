@@ -150,9 +150,12 @@ test("a lost kernel ends its worker, and the next call goes to a new one", async
   // An ordinary mistake ends nothing.
   await assert.rejects(remote.volume(-1), { kind: "argument" });
   assert.equal(await remote.volume(2), 8);
-  await assert.rejects(remote.end(), /ended with 3/);
-  assert.equal(await remote.volume(1), 1);
-  assert.equal(started(), 3);
+  // A worker of a page cannot end like this.
+  if (globalThis.process) {
+    await assert.rejects(remote.end(), /ended with 3/);
+    assert.equal(await remote.volume(1), 1);
+    assert.equal(started(), 3);
+  }
   remote.close();
 });
 

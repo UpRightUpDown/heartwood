@@ -35,6 +35,7 @@
     "build": "node build.mjs",
     "build:threads": "node build.mjs --threads",
     "test": "node --expose-gc --test test/*.test.mjs",
+    "test:browser": "node test/browser/run.mjs",
     "prepack": "node build.mjs --check"
   },
   "devDependencies": {
