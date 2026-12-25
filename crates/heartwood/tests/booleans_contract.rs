@@ -89,6 +89,69 @@ fn the_part_with_the_holes_keeps_the_number() {
     }
 }
 
+/// What is cut out and put back leaves no trace: edges that were rings are rings again,
+/// and edges that nothing divides any more have the numbers they had.
+#[test]
+fn a_part_made_whole_again_has_its_old_edges() {
+    let edges = |b: &Body| {
+        let mut list: Vec<_> = b.edges().map(|(id, e)| (id, e.is_ring())).collect();
+        list.sort();
+        list
+    };
+    let slab = boxed(-3.0, -0.3, 1.0, 6.0, 0.7, 1.0);
+    let end = boxed(-3.0, 0.4, -1.0, 6.0, 3.0, 6.0);
+    let ring = Frame::from_zx(vec3(0.0, 0.0, 1.5), Vec3::X, Vec3::Y);
+    for (what, b) in [
+        ("a rod", rod(0.0, 0.0, 0.0, 2.0, 3.0)),
+        ("a frustum", cone(&Frame::WORLD, 2.0, 1.0, 3.0)),
+        (
+            "a pipe",
+            subtract(&rod(0.0, 0.0, 0.0, 2.0, 3.0), &rod(0.0, 0.0, -1.0, 1.0, 5.0)).unwrap(),
+        ),
+        ("a block", boxed(-2.0, -2.0, 0.0, 4.0, 4.0, 3.0)),
+        (
+            "a half ring",
+            subtract(&torus(&ring, 2.0, 0.5), &boxed(-1.0, -4.0, -4.0, 2.0, 4.0, 9.0)).unwrap(),
+        ),
+    ] {
+        for tool in [&slab, &end] {
+            for t in [Transform::IDENTITY, turned()] {
+                let (b, tool) = (b.transformed(&t), tool.transformed(&t));
+                let rest = subtract(&b, &tool).unwrap();
+                let piece = intersect(&b, &tool).unwrap();
+                let whole = union(&rest, &piece).unwrap();
+                is(&whole, volume(&b));
+                let counts = |b: &Body| (b.face_count(), b.edge_count(), b.vertex_count());
+                assert_eq!(counts(&whole), counts(&b), "{what}");
+                let rings = |b: &Body| b.edges().filter(|e| e.1.is_ring()).count();
+                assert_eq!(rings(&whole), rings(&b), "{what}");
+                // The result is built on the solid with more faces, and that one keeps the
+                // numbers of its edges when the other lies inside it.
+                if b.face_count() >= piece.face_count() {
+                    assert_eq!(edges(&union(&b, &piece).unwrap()), edges(&b), "{what}");
+                }
+            }
+        }
+    }
+}
+
+/// Many holes in a plate that falls into many strips: every hole stays in its strip.
+#[test]
+fn a_plate_with_many_holes_cut_into_strips() {
+    let holes: Vec<Body> = (0..40)
+        .map(|i| rod(1.0 + 2.0 * (i % 10) as f64, 1.0 + (i / 10) as f64, -1.0, 0.25, 3.0))
+        .collect();
+    let plate = subtract_all(&boxed(0.0, 0.0, 0.0, 20.0, 5.0, 1.0), &holes).unwrap();
+    let mut comb = Body::new();
+    (0..9).for_each(|i| comb.append(&boxed(1.9 + 2.0 * i as f64, -1.0, -1.0, 0.2, 7.0, 3.0)));
+    for t in [Transform::IDENTITY, turned()] {
+        let strips = subtract(&plate.transformed(&t), &comb.transformed(&t)).unwrap();
+        is(&strips, 100.0 - 9.0 - 40.0 * PI / 16.0);
+        assert_eq!(strips.shells().len(), 10);
+        assert_eq!(strips.faces().filter(|f| f.1.loops.len() == 5).count(), 20);
+    }
+}
+
 /// A face that has grown is found where it did not reach before.
 #[test]
 fn a_face_that_grew_is_cut_where_it_is_new() {
@@ -123,6 +186,19 @@ fn a_list_of_tools_takes_out_what_the_tools_hold() {
         let all = union_all(&tools).unwrap();
         is(&all, 8.0 + 8.0 - 1.0 + 4.0 + 1.0 + 5.0);
         assert_eq!(all.shells().len(), 3);
+    }
+}
+
+/// Two tools that overlap by next to nothing still do.
+#[test]
+fn tools_that_overlap_by_a_hair() {
+    let block = boxed(0.0, 0.0, 0.0, 10.0, 10.0, 10.0);
+    for over in [5e-4, 1e-5, 1e-6] {
+        let tools =
+            [boxed(1.0, 1.0, 5.0, 2.0, 2.0, 9.0), boxed(3.0 - over, 2.0, 5.0, 2.0, 2.0, 9.0)];
+        let cut = subtract_all(&block, &tools).unwrap();
+        is(&cut, 1000.0 - 40.0 + 5.0 * over);
+        assert_eq!(cut.shells().len(), 1);
     }
 }
 
@@ -190,7 +266,8 @@ fn points_in_line_with_edges_are_told_apart() {
         }
         for q in marks {
             for d in ways {
-                for s in [0.4, 1.1, 1.9, 2.7, 5.0] {
+                // The way out that is shortest is tried first, so some are close.
+                for s in [0.01, 0.1, 0.4, 1.1, 1.9, 2.7, 5.0] {
                     let p = q - d.unit() * s;
                     let deep = inside(k, p);
                     if deep.abs() < 1e-3 {
@@ -273,6 +350,37 @@ fn planes_near_the_border_of_a_solid() {
     cut(&post, vec3(0.0, 0.0, 99.0), -Vec3::Z, 1.0, 1.0, 1);
     cut(&post, vec3(0.5, 0.0, 0.0), Vec3::X, 100.0, 50.0, 1);
     cut(&post, vec3(0.0, 0.0, 50.0), vec3(1.0, 0.0, 1.0), 2f64.sqrt(), 49.5, 1);
+}
+
+/// The plane goes through the middle of the top at an angle so small that the two stay
+/// within a few tolerances of each other. The faces around the line where they cross do
+/// not say then what is inside, and the whole parts have to.
+#[test]
+fn a_plane_that_leans_against_a_face() {
+    for lean in [3e-6, 1e-6, 5e-7] {
+        for size in [1.0, 2.0] {
+            let b = boxed(0.0, 0.0, 0.0, size, size, size);
+            let n = vec3(-lean, 0.0, 1.0);
+            let o = vec3(0.5 * size, 0.0, size);
+            // The wedge above the plane is thinner than a hair, and still there.
+            let thin = 0.125 * lean * size.powi(3);
+            for (n, below) in [(n, size.powi(3) - thin), (-n, thin)] {
+                for t in [Transform::IDENTITY, turned()] {
+                    let (b, o, n) = (b.transformed(&t), t.point(o), t.dir(n));
+                    let s = section(&b, o, n).unwrap();
+                    assert!((s.area() - 0.5 * size * size).abs() < 1e-3, "{lean:e}: {}", s.area());
+                    assert_eq!(s.outlines.len(), 1);
+                    // On the turned block the plane is only known to within rounding.
+                    let p = split(&b, o, n).unwrap();
+                    assert!(
+                        (volume(&p.below) - below).abs() < 1e-9,
+                        "{lean:e}: {}",
+                        volume(&p.below)
+                    );
+                }
+            }
+        }
+    }
 }
 
 /// Pieces of one solid that only touch along a line in the plane.
