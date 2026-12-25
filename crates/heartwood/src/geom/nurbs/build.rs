@@ -282,6 +282,7 @@ impl NurbsSurface {
     /// with the same parameter. The domain in `u` is that of `a`.
     pub fn ruled(a: &NurbsCurve, b: &NurbsCurve) -> Result<Self, NurbsError> {
         let mut lines = [a.lines(), b.lines()];
+        lines.iter_mut().for_each(plain);
         unify(&mut lines)?;
         let [a, b] = lines;
         let pts = [a.pts, b.pts].concat();
@@ -302,6 +303,7 @@ impl NurbsSurface {
             });
         }
         let mut lines: Vec<Lines> = sections.iter().map(|c| c.lines()).collect();
+        lines.iter_mut().for_each(plain);
         unify(&mut lines)?;
         let nu = lines[0].n;
         // Space the sections by the mean distance that the control points
@@ -322,6 +324,15 @@ impl NurbsSurface {
         let (degree, knots) = super::fit::interpolate_rows(&vs, degree_v, &mut pts, nu)?;
         let first = lines.swap_remove(0);
         Self::from_homogeneous(first.degree, degree, first.knots, knots, pts)
+    }
+}
+
+/// Takes the common factor out of the weights. It changes no point of the curve,
+/// but between two curves it would shift the points towards the heavier one.
+fn plain(l: &mut Lines) {
+    let k = 1.0 / l.pts[0][3];
+    if k != 1.0 {
+        l.pts.iter_mut().for_each(|h| *h = [h[0] * k, h[1] * k, h[2] * k, h[3] * k]);
     }
 }
 
