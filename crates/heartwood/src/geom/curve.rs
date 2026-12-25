@@ -413,10 +413,8 @@ impl Curve {
             Curve::Nurbs(s) if deg == 1 => s.turns(&Form::Linear(&g), t0, t1, noise, &mut out),
             Curve::Nurbs(s) if deg == 2 => s.turns(&Form::Square(&g), t0, t1, noise, &mut out),
             Curve::Section(_) | Curve::Nurbs(_) => {
-                // A model that is off by a small part of the tolerance shows the
-                // turns that matter. It is fitted between the places where the
-                // curve is less smooth.
-                let noise = noise.max(1e-17) * 1e4;
+                // The model is fitted between the places where the curve is less smooth.
+                let noise = fitted(noise);
                 let f = |t: f64| g(self.eval(t));
                 let mut cuts = SmallVec::new();
                 self.smooth_cuts(t0, t1, &mut cuts);
@@ -461,6 +459,13 @@ impl Curve {
             let mid = 0.5 * (a + b);
             if region.diagonal() > LONG * reach && a < mid && mid < b {
                 todo.extend([(mid, b), (a, mid)]);
+            } else if (a, b) != (t0, t1)
+                && matches!(self, Curve::Circle { .. } | Curve::Ellipse { .. })
+            {
+                // The search for them on a circle takes values from all around it, and
+                // the far ones are as large as before. This one stays on the arc.
+                let g = |t: f64| s.implicit(self.eval(t));
+                poly::turning_points_of(&g, a, b, fitted(noise), &mut out);
             } else {
                 self.turns_on_ring((f, *major, *minor), a, b, noise, &mut out);
             }
@@ -489,6 +494,12 @@ impl Curve {
         let ring = Form::Ring { a: &a, b: &b, scale: 0.5 / (four * minor) };
         c.turns(&ring, t0, t1, noise, out);
     }
+}
+
+/// How far a model that is fitted to a function may be off. A model that is off by a
+/// small part of the tolerance shows the turns that matter.
+fn fitted(noise: f64) -> f64 {
+    noise.max(1e-17) * 1e4
 }
 
 /// Turning points on `[t0, t1]` of a polynomial of degree `deg` in `cosh t` and

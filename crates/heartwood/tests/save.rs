@@ -34,11 +34,21 @@ fn an_arch_that_stands_still_in_the_middle_comes_back() {
         let part = |j: i32| -sign(j) * choose(3, j) * choose(3, i - j);
         ((i - 3).max(0)..=i.min(3)).map(part).sum::<f64>() / choose(6, i)
     };
-    let points = [-5.0, 5.0].into_iter().flat_map(|y| {
-        (0..=6).map(move |i| vec3(5.0 * third(i), y, 5.0 + 0.078125 * (1.0 - sign(i))))
-    });
-    let line = |n: usize, l: f64| [vec![0.0; n + 1], vec![l; n + 1]].concat();
-    let arch = NurbsSurface::new(6, 1, line(6, 1.0), line(1, 1.0), points.collect(), None).unwrap();
+    // De Casteljau's method cuts it in two pieces at 0.3. The still line is then at no half,
+    // quarter or smaller part of a piece.
+    let mut row: Vec<Vec3> =
+        (0..=6).map(|i| vec3(5.0 * third(i), 0.0, 5.0 + 0.078125 * (1.0 - sign(i)))).collect();
+    let (mut low, mut high) = (vec![row[0]], vec![row[6]]);
+    while row.len() > 1 {
+        row = row.windows(2).map(|w| w[0] * 0.7 + w[1] * 0.3).collect();
+        low.push(row[0]);
+        high.push(row[row.len() - 1]);
+    }
+    low.extend(high.iter().rev().skip(1));
+    let points = [-5.0, 5.0].iter().flat_map(|&y| low.iter().map(move |p| vec3(p.x, y, p.z)));
+    let knots = [vec![0.0; 7], vec![0.3; 6], vec![1.0; 7]].concat();
+    let line = vec![0.0, 0.0, 1.0, 1.0];
+    let arch = NurbsSurface::new(6, 1, knots, line, points.collect(), None).unwrap();
     let block = block_between(Vec3::splat(-5.0), Vec3::splat(5.0));
     let top = block.faces().find(|f| f.1.surface.dist(vec3(1.0, 2.0, 5.0)).abs() < 1e-9).unwrap().0;
     let b = replace_surfaces(&block, &[(top, Surface::nurbs(&arch).unwrap())]).unwrap();

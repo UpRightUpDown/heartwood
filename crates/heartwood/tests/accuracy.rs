@@ -350,6 +350,35 @@ fn a_long_line_meets_a_small_ring() {
     assert_eq!(z.len(), 4, "{z:?}");
 }
 
+/// A conic that runs through the middle of the tube of a small ring goes in and out.
+#[test]
+fn a_long_conic_meets_a_small_ring() {
+    for size in [1e4, 1e5, 3e5] {
+        let f = Frame::from_z(vec3(1.0, 2.0, 3.0), vec3(0.2, 0.5, 0.9));
+        for c in [
+            Curve::Circle { f, r: size },
+            Curve::Ellipse { f, a: size, b: 0.4 * size },
+            Curve::Parabola { f, focal: 0.1 * size },
+            Curve::Hyperbola { f, a: 0.5 * size, b: 0.3 * size },
+        ] {
+            for i in 0..25 {
+                // The parameter of a parabola is a length.
+                let far = if matches!(c, Curve::Parabola { .. }) { size } else { 1.0 };
+                let t = far * (0.03 + 0.07 * f64::from(i));
+                let (p, d) = c.d1(t);
+                // The curve crosses the tube square to its circle.
+                let mut ring = Frame::from_z(p, d);
+                ring.o = p - ring.x * 0.8;
+                let s = Surface::Torus { f: ring, major: 0.8, minor: 0.3 };
+                let Zeros::At(z) = curve_surface(&c, 0.0, 2.0 * far, &s, 1e-7) else { panic!() };
+                let w = 0.3 / d.norm();
+                let near = |x: f64| z.iter().filter(|z| (z.t - x).abs() < 0.1 * w).count();
+                assert_eq!((near(t - w), near(t + w)), (1, 1), "{c:?} at {t}: {z:?}");
+            }
+        }
+    }
+}
+
 #[test]
 fn a_long_spline_meets_a_thin_ring() {
     // Far from the ring its polynomial grows with the fourth power of the distance. The
