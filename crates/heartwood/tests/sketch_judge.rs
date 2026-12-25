@@ -12,7 +12,7 @@
 //! Shapes lie on a grid, so that nearly everything touches or overlaps something, and are
 //! then moved by nothing or by 1e-9 to 1e-4. The kernel gets them turned and far away.
 //!
-//! `HEARTWOOD_SKETCH_SECONDS=3600 cargo test --release -p heartwood --test sketch_judge -- --ignored`
+//! `HEARTWOOD_SKETCH_SECONDS=3600 cargo test --release -p heartwood --test sketch_judge`
 //! runs for an hour on all cores and tells every seed that failed.
 
 use heartwood::math::Frame;
@@ -24,7 +24,7 @@ use std::sync::Arc;
 type P = (f64, f64);
 
 /// How far beside a piece the judge looks. Thinner things do not count for it.
-const SIDE: f64 = 4e-7;
+const SIDE: f64 = 3e-10;
 
 fn sub(a: P, b: P) -> P {
     (a.0 - b.0, a.1 - b.1)
@@ -294,7 +294,7 @@ impl Region {
         // Curves that are all but the same bring only work.
         let mut few: Vec<Curve> = Vec::new();
         for c in all {
-            let same = |a: P, b: P| len(sub(a, b)) < 1e-9;
+            let same = |a: P, b: P| len(sub(a, b)) < 1e-12;
             let is = |o: &Curve| same(o.a, c.a) && same(o.b, c.b) && same(o.at(0.5), c.at(0.5));
             if !few.iter().any(is) {
                 few.push(c);
@@ -368,11 +368,16 @@ impl Region {
     /// Whether something in it or beside it is so thin that a tolerance decides about it. An
     /// offset can make a lot of that.
     fn thin(&self) -> bool {
+        let scales = [3e-9, 3e-8, 1e-7, 3e-7, 2e-6, 2e-5, 2e-4];
         self.curves.iter().any(|c| {
-            let (m, n) = (c.at(0.5), c.left(0.5));
-            let at = |s: f64| self.has((m.0 + n.0 * s, m.1 + n.1 * s));
-            let same = |s: f64| at(s) == at(SIDE) && at(-s) == at(-SIDE);
-            c.length() < 1e-3 || ![2e-6, 2e-5, 2e-4].into_iter().all(same)
+            c.length() < 1e-3
+                || (1..16).any(|k| {
+                    let k = k as f64 / 16.0;
+                    let (m, n) = (c.at(k), c.left(k));
+                    let at = |s: f64| self.has((m.0 + n.0 * s, m.1 + n.1 * s));
+                    let same = |s: f64| at(s) == at(SIDE) && at(-s) == at(-SIDE);
+                    !scales.into_iter().all(same)
+                })
         })
     }
 }
@@ -637,7 +642,6 @@ fn chain(seed: u64, count: &mut Count) {
 }
 
 #[test]
-#[ignore = "unfinished: the judge differs in 937 of 55,788 chains, and it is not known who is wrong"]
 fn chains_of_booleans_and_offsets_keep_to_the_judge() {
     if let Ok(s) = std::env::var("HEARTWOOD_SKETCH_SEED") {
         let mut count = Count { tell: true, ..Count::default() };

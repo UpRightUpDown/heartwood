@@ -58,15 +58,6 @@ pub(super) struct Map {
     tree: OnceLock<Tree>,
 }
 
-/// How pieces that leave in nearly one direction are ordered.
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum Order {
-    /// They leave one node.
-    Node,
-    /// They leave nodes that are some tolerances apart, so only places count.
-    Places,
-}
-
 /// Where a point of the plane is.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(super) enum Spot {
@@ -86,7 +77,7 @@ fn bulge(s: &Segment) -> f64 {
 
 /// Grows with the angle of a direction, from 0 to 4 for a whole turn. The slope is
 /// between a half and one, up to a factor.
-pub(super) fn turn(d: Vec2) -> f64 {
+fn turn(d: Vec2) -> f64 {
     let k = d.y / (d.x.abs() + d.y.abs());
     if d.x < 0.0 {
         2.0 - k
@@ -173,7 +164,7 @@ impl Map {
                 let d = if h & 1 == 0 { heading(s) } else { backing(s) };
                 fan.push((turn(d), h));
             }
-            self.sort_fan(&mut fan, CLOSE, Order::Node)?;
+            self.sort_fan(&mut fan, CLOSE)?;
             for (k, f) in fan.iter().enumerate() {
                 self.out[from + k] = f.1;
             }
@@ -181,32 +172,12 @@ impl Map {
         for (k, &h) in self.out.iter().enumerate() {
             self.place[h as usize] = k as u32;
         }
-        self.sort_short();
         Ok(())
-    }
-
-    /// The halves that leave a node, counter-clockwise.
-    pub fn around_node(&self, v: u32) -> &[Half] {
-        &self.out[self.first[v as usize] as usize..self.first[v as usize + 1] as usize]
-    }
-
-    /// Changes the order of the halves around a node.
-    pub fn put_around(&mut self, v: u32, order: &[Half]) {
-        let from = self.first[v as usize] as usize;
-        for (k, &h) in order.iter().enumerate() {
-            self.out[from + k] = h;
-            self.place[h as usize] = (from + k) as u32;
-        }
     }
 
     /// Sorts halves, each with its direction, counter-clockwise. Those that differ by
     /// less than `limit` are ordered by where they are.
-    pub fn sort_fan(
-        &self,
-        fan: &mut [(f64, Half)],
-        limit: f64,
-        order: Order,
-    ) -> Result<(), SketchError> {
+    fn sort_fan(&self, fan: &mut [(f64, Half)], limit: f64) -> Result<(), SketchError> {
         fan.sort_unstable_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
         let n = fan.len();
         let close = |i: usize| {
@@ -225,7 +196,7 @@ impl Map {
             for i in 1..g.len() {
                 let mut k = i;
                 while k > 0 {
-                    match self.left_of(g[k - 1].1, g[k].1, order) {
+                    match self.left_of(g[k - 1].1, g[k].1) {
                         Some(true) => break,
                         Some(false) => {}
                         None => {
@@ -251,9 +222,9 @@ impl Map {
     /// Whether the half `b` leaves the node to the left of `a`.
     ///
     /// Both start out in nearly the same direction.
-    fn left_of(&self, a: Half, b: Half, order: Order) -> Option<bool> {
+    fn left_of(&self, a: Half, b: Half) -> Option<bool> {
         let (s, t) = (&self.edges[a as usize / 2].seg, &self.edges[b as usize / 2].seg);
-        if order == Order::Node && s.is_line() && t.is_line() {
+        if s.is_line() && t.is_line() {
             let way = |s: &Segment, h: Half| if h & 1 == 0 { s.b - s.a } else { s.a - s.b };
             let (d, e) = (way(s, a), way(t, b));
             let gap = d.cross(e) / d.norm().max(e.norm());
