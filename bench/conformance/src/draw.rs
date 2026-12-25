@@ -2,6 +2,7 @@
 
 use crate::array;
 use brep_protocol::{Display, DisplayEdge, DisplayFace};
+use heartwood::math::atan2;
 use heartwood::mesh::{MeshOptions, edge_line, mesh};
 use heartwood::topo::{Body, Edge, FaceId};
 use std::collections::HashMap;
@@ -49,7 +50,7 @@ fn turn(b: &Body, e: &Edge, line: &[heartwood::math::Point]) -> Option<[f64; 2]>
         // The first face lies to the left of its way along the edge.
         let way = if one.fwd { to - from } else { from - to };
         let across = n.cross(m);
-        let angle = across.norm().atan2(n.dot(m)).copysign(across.dot(way));
+        let angle = atan2(across.norm(), n.dot(m)).copysign(across.dot(way));
         range = [range[0].min(angle), range[1].max(angle)];
     }
     Some(range)

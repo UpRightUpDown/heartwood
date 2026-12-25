@@ -24,7 +24,7 @@ use brep_protocol::model::{self, Primitive, Side};
 use brep_protocol::{Display, Kernel, Mesh, Refusal};
 use heartwood::boolean::{self, BooleanError};
 use heartwood::mass::mass;
-use heartwood::math::{Point, Transform, Vec3, vec::vec3};
+use heartwood::math::{Point, Transform, Vec3, powi, vec::vec3};
 use heartwood::mesh::{MeshOptions, mesh};
 use heartwood::query::{self, Entity};
 use heartwood::relate::{self, RelateError};
@@ -114,10 +114,10 @@ fn closeness(tolerance: f64) -> MeshOptions {
 fn similarity(m: &[[f64; 4]; 3]) -> Result<Transform, Refusal> {
     let col = |k: usize| vec3(m[0][k], m[1][k], m[2][k]);
     let c = [col(0), col(1), col(2)];
-    let scale = c[0].cross(c[1]).dot(c[2]).abs().cbrt();
+    let scale = ((c[0].dot(c[0]) + c[1].dot(c[1]) + c[2].dot(c[2])) / 3.0).sqrt();
     let off = (0..3).flat_map(|i| (0..3).map(move |j| (i, j))).map(|(i, j)| {
         let want = if i == j { scale * scale } else { 0.0 };
-        (c[i].dot(c[j]) - want).powi(2)
+        powi(c[i].dot(c[j]) - want, 2)
     });
     // The bound is the one that the suite's definition of `transform` gives.
     if !(scale > 0.0 && off.sum::<f64>().sqrt() <= 1e-8 * scale * scale) {
