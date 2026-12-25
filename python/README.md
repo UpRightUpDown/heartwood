@@ -222,6 +222,23 @@ assert abs(below.volume - above.volume) < 1e-9
 
 It prints `187.43 mm2`.
 
+## Pictures
+
+`draw` shows bodies as visible and hidden lines, as on a technical drawing.
+
+```python
+import heartwood as hw
+
+part = hw.block(20, 10, 5) - hw.cylinder(2, 5, at=(10, 5, 0))
+picture = part.draw("top")
+assert [line.shape for line in picture.lines].count("circle") == 1
+part.draw("iso").save("part.svg")
+part.draw((1, 2, -1), hidden=False).save("part.dxf")
+```
+
+Each line knows whether it is `visible`, its `kind`, its exact numbers, and the edge or face
+that it is `on`. `hw.draw(a, b, c)` draws several bodies, which hide each other.
+
 ## Files
 
 `load` reads STEP files and files of Heartwood. `save` writes both, and STL, OBJ, PLY and

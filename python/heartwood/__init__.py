@@ -41,9 +41,11 @@ from ._library import (
     StepError,
     SweepError,
     TooLargeError,
+    ViewError,
     library as _library_functions,
 )
 from ._mesh import Drawing, Mesh
+from ._picture import Picture, PictureLine, draw
 from ._relate import Distance, Group, Links, Outline, Pair, Report, Section, SectionCurve
 from ._sweep import Path, Profile, extrude, extrude_between, pipe, revolve
 from ._values import Box, Closest, Curve, Frame, Hit, Mass, Place, Surface, Vec3
@@ -79,6 +81,8 @@ __all__ = [
     "Outline",
     "Pair",
     "Path",
+    "Picture",
+    "PictureLine",
     "Place",
     "Profile",
     "ProfileError",
@@ -93,10 +97,12 @@ __all__ = [
     "Vec3",
     "Versions",
     "Vertex",
+    "ViewError",
     "audit_boolean",
     "block",
     "cone",
     "cylinder",
+    "draw",
     "empty",
     "extrude",
     "extrude_between",
