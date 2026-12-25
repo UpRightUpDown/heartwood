@@ -17,6 +17,7 @@ mod rows;
 mod steps;
 mod sure;
 pub mod triangulate;
+mod vertices;
 
 use crate::geom::{Curve, Surface};
 use crate::math::{Point, Vec3, powi, sin_cos};
@@ -66,10 +67,12 @@ pub struct Mesh {
     /// but may overlap.
     pub bad_faces: Vec<FaceId>,
     /// Bound of the distance between the triangles and the true surfaces. It is
-    /// at most the chord height that was asked for, except next to an edge that
-    /// is itself off its surface by more than rounding. Edges are where their
-    /// curves are, and in an imported body these can be further off than the
-    /// chord height. Bad faces do not count.
+    /// at most the chord height that was asked for, with two exceptions. Edges are
+    /// where their curves are, and in an imported body these can be further off
+    /// their surfaces than the chord height. And in a free-form face whose
+    /// parameters run very unevenly along an edge, or stand still there, a few times
+    /// more points on that edge may not be enough to show that the triangles are
+    /// close. The number tells in both cases. Bad faces do not count.
     ///
     /// There is one place where this is not a bound: triangles across a line at
     /// which a free-form surface has a crease. It goes by a few points of the
