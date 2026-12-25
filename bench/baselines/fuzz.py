@@ -41,12 +41,12 @@ def judge_all(P, rows, k):
                 least_cpu_ms=spread([o["cpu_ms"][0] for o in ran]), least_wall_ms=spread([o["wall_ms"][0] for o in ran]), failures=failures)
 
 def count(failures):
-    """The failed pairs by kind. A pair is rejected if its volumes are right, but the kernel's own check
-    turns a result down or a result has lost its exact faces."""
-    refused, rejected = (sum(f["why"] == [w] for f in failures) for w in ("refused", "invalid"))
+    """The failed pairs by kind. A pair is rejected if the kernel says itself that a result is no good.
+    Wrong are those where it says nothing."""
+    refused, rejected = (sum(w in f["why"] for f in failures) for w in ("refused", "invalid"))
     return dict(wrong=len(failures) - refused - rejected, rejected=rejected, refused=refused)
 
 def sentence(f):
     ms = f["least_cpu_ms"] or dict(median=0, p99=0, slowest=0)
-    return (f"{f['wrong']} wrong, {f['rejected']} rejected by its own check and {f['refused']} refused of {f['pairs']}; median {ms['median']:.3f} ms, "
+    return (f"{f['wrong']} wrong, {f['rejected']} rejected by the kernel itself and {f['refused']} refused of {f['pairs']}; median {ms['median']:.3f} ms, "
             f"slowest 1% from {ms['p99']:.3f} ms, slowest {ms['slowest']:.3f} ms")

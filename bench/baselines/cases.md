@@ -176,13 +176,13 @@ Each of the three operations runs once without counting and then five times, alw
 
 ### Pass rule
 
-A pair is refused if an operation reports an error, crashes, or gives no answer in time. It is wrong if any of these holds:
+A pair is refused if an operation reports an error, crashes, or gives no answer in time. It is rejected if the kernel gives a result and says itself that it is no good: its own validity check turns the result down, it lists places that it could not work out, or it fell back to a mesh and lost the exact faces. Otherwise, the pair is wrong if any of these holds:
 
 - |vol A + vol B - vol(A∪B) - vol(A∩B)| is over 1e-5·(vol A + vol B).
 - |vol A - vol(A∩B) - vol(A-B)| is over 1e-5·(vol A + vol B).
 - vol(A∩B) is off the reference by more than 5e-3 of the smaller solid, or 1e-2 for a mesh kernel.
 
-A kernel that measures its own exact results with a mesh gets 1e-2 in each of these rules. `measures_to` in `kernels.json` says which ones do. A pair is rejected if its volumes are right, but the kernel's own validity check turns a result down, or a result has lost its exact faces because the kernel fell back to a mesh.
+A kernel that measures its own exact results with a mesh gets 1e-2 in each of these rules. `measures_to` in `kernels.json` says which ones do.
 
 The last rule matters because a kernel that misses an intersection altogether passes the two identities: it returns both solids as the union and nothing as the intersection. The reference uses no solid kernel. `gen_pairs.py` lays an 800 x 800 grid of lines over one solid and adds up the exact interval each line spends inside both. For two tori it samples along the lines.
 

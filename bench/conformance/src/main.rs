@@ -274,14 +274,15 @@ impl Kernel for Heartwood {
         if let Some(w) = got.warnings.iter().find(|w| w.kind == ErrorKind::Missing) {
             return Err(Refusal::failed(w.message.clone()));
         }
-        let mut bodies = got.bodies.into_iter();
-        let Some(mut all) = bodies.next() else {
+        let Some(first) = got.bodies.first() else {
             let why =
                 got.warnings.first().map_or("the file has no solid".into(), |w| w.message.clone());
             return Err(Refusal::failed(why));
         };
-        // Several solids of a file make one set.
-        bodies.for_each(|b| all.append(&b));
+        // Several solids of a file make one set. Each may be a body or a copy that shares one.
+        let first: &Body = first;
+        let mut all = first.clone();
+        got.bodies.iter().skip(1).for_each(|b| all.append(b));
         Ok(all)
     }
 

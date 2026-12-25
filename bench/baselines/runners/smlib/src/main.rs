@@ -123,7 +123,9 @@ impl Kernel for Smlib {
         Ok(a.volume(1e-9).or_else(|_| a.volume(1e-6)).or_else(|_| a.volume(1e-4))?)
     }
     fn check(&mut self, a: &Brep) -> Res<Option<String>> {
-        Ok((!a.is_manifold_solid()).then(|| "is_manifold_solid says no".into()))
+        // Nothing is the right answer for the common part of two solids apart.
+        let fine = a.face_count() == 0 || a.is_manifold_solid();
+        Ok((!fine).then(|| "is_manifold_solid says no".into()))
     }
     fn counts(&mut self, a: &Brep) -> Option<[usize; 3]> {
         Some([a.face_count(), a.edge_count(), a.vertex_count()])

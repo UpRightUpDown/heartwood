@@ -176,7 +176,7 @@ def answers(data, table):
 
 def pairs(data, table):
     print("\n## The random pairs of C18\n")
-    print("`Rejected` are pairs with right volumes where the kernel's own check turns a result down, or where a result has lost its exact faces.\n")
+    print("`Rejected` are pairs where the kernel says itself that a result is no good: its own check turns it down, or it has lost its exact faces. `Wrong` are those where the kernel says nothing.\n")
     print("| Kernel | Pairs | Wrong | Rejected | Refused | Median ms | Slowest 1% from | Slowest |\n|---|---:|---:|---:|---:|---:|---:|---:|")
     for n in data:
         f = data[n].get("fuzz")
