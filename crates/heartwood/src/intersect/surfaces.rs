@@ -815,19 +815,19 @@ fn tube(t: &Surface, b: &Surface, out: &mut Out) {
         _ => (amp * wide, amp * narrow),
     };
     let mut tol = out.tol;
-    if wide <= 10.0 * tol {
+    if narrow <= 2.0 * tol && wide <= 1e3 * tol {
         // The axes are nearly the same, so each curve is nearly a circle of latitude.
         // At the full tolerance such a circle would count as a touch and be lost, so
-        // the search is finer, and touches are sorted out here.
-        let (depth, close) = match b {
+        // the search is finer, and real touches are sorted out here.
+        let depth = match b {
             Surface::Sphere { f: g, r } => {
                 let h = (g.o - f.o).dot(f.z);
                 let d = (major * major + h * h).sqrt();
-                ((r + minor - d).min(d - (r - minor).abs()), wide + tol)
+                (r + minor - d).min(d - (r - minor).abs())
             }
-            _ => (minor - (f.o - b.frame().o).dot(b.frame().z).abs(), wide + tol),
+            _ => minor - (f.o - b.frame().o).dot(b.frame().z).abs(),
         };
-        if depth <= close {
+        if depth + wide <= tol {
             return;
         }
         tol = tol.min(0.01 * narrow);
