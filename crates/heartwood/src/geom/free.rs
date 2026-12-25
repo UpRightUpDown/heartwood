@@ -15,11 +15,14 @@
 //! None of this moves the surface or turns its normals.
 
 use super::Surface;
+use super::nurbs::basis::Place;
 use super::nurbs::{BezierPatch, Hom, NurbsSurface, SurfaceD2};
+use crate::TOL;
 use crate::math::{Aabb, Frame, Point, Transform, Vec2, Vec3, powi, vec::vec2};
 use smallvec::{SmallVec, smallvec};
 use std::f64::consts::TAU;
 use std::fmt;
+use std::ops::RangeInclusive;
 use std::sync::OnceLock;
 
 /// Why a surface cannot carry a face.
@@ -32,6 +35,10 @@ pub enum FreeError {
     Seam { along_v: bool },
     /// The surface has no area, or folds over itself at a point.
     Folded,
+    /// The part of the surface that starts at `u` = `at` (or `v` = `at`) is long
+    /// for its short range of parameters. Neighbouring numbers there are places
+    /// too far apart to put a point where it belongs.
+    Uneven { along_v: bool, at: f64 },
 }
 
 impl fmt::Display for FreeError {
@@ -45,6 +52,11 @@ impl fmt::Display for FreeError {
                 write!(f, "the ends of {} meet at an angle", name(along_v))
             }
             FreeError::Folded => write!(f, "the surface has no area or is folded"),
+            FreeError::Uneven { along_v, at } => write!(
+                f,
+                "the part of the surface from {} = {at} on is too long for its range of parameters",
+                name(along_v)
+            ),
         }
     }
 }
@@ -116,7 +128,7 @@ impl Free {
             s.clone()
         };
         let size = s.bbox(s.domain().0, s.domain().1).diagonal();
-        let ends = poles(&s, size);
+        let ends = poles(&s);
         let at_ends = |v: &[Pole], low: bool| {
             let (a, b) = s.domain().1;
             v.iter().any(|p| !p.sideways && p.at == if low { a } else { b })
@@ -136,8 +148,11 @@ impl Free {
             return Err(FreeError::Folded);
         }
         let range = |closed: bool, l: f64| if closed { (0.0, TAU) } else { (0.0, l) };
-        s = s.with_domain(range(s.closed_u(), lu), range(s.closed_v(), lv));
-        let ends = poles(&s, size);
+        s = s
+            .with_domain(range(s.closed_u(), lu), range(s.closed_v(), lv))
+            .map_err(|_| FreeError::Folded)?;
+        check_even(&s)?;
+        let ends = poles(&s);
         let border = s.domain();
         let s = with_margin(s, &ends);
         let ((u0, u1), (v0, v1)) = s.domain();
@@ -333,24 +348,31 @@ impl Free {
     /// reach beyond the domain. It is about half a percent larger than need be
     /// at most.
     pub fn bbox_of(&self, u: (f64, f64), v: (f64, f64)) -> Aabb {
-        type Range = (f64, f64);
+        type Part = (Place, Place);
         const DEEP: u32 = 12;
         let (bu, bv) = self.s.breaks();
-        // The part of each stretch between two breaks that is in the range, as
-        // fractions of the stretch.
-        let inside = |b: &[f64], r: Range| -> SmallVec<[(usize, Range); 8]> {
-            let part = |(i, w): (usize, &[f64])| {
-                let at = |x: f64| ((x - w[0]) / (w[1] - w[0])).clamp(0.0, 1.0);
-                (r.0 < w[1] && r.1 > w[0]).then(|| (i, (at(r.0), at(r.1))))
+        // The part of each stretch between two breaks that is in the range. A range
+        // over the seam goes on at the start.
+        let inside = |b: &[f64], r: (f64, f64), closed: bool| -> SmallVec<[(usize, Part); 8]> {
+            let (lo, hi) = (b[0], b[b.len() - 1]);
+            let turn = if closed { ((r.0 - lo) / (hi - lo)).floor() * (hi - lo) } else { 0.0 };
+            let (from, to) = (r.0 - turn, r.1 - turn);
+            let over = if closed && to > hi { lo..=to - (hi - lo) } else { hi..=lo };
+            let ranges = [from..=to, over];
+            let part = |r: &RangeInclusive<f64>, i: usize| {
+                let (s, e) = (b[i], b[i + 1]);
+                let at = |x: f64| Place::between(x.clamp(s, e), s, e);
+                (*r.start() < e && *r.end() > s).then(|| (i, (at(*r.start()), at(*r.end()))))
             };
-            b.windows(2).enumerate().filter_map(part).collect()
+            // Both together may hold a stretch twice, which does no harm to a box.
+            ranges.iter().flat_map(|r| (0..b.len() - 1).filter_map(move |i| part(r, i))).collect()
         };
         // Corners of a control net are points of the surface. The box of these
         // shows which pieces can make the result larger, and only those are
         // looked at more closely.
         let known = std::cell::Cell::new(Aabb::EMPTY);
         let (nu, nv) = (self.s.degrees().0 + 1, self.s.degrees().1 + 1);
-        let look = |i: usize, j: usize, x: Range, y: Range, depth: u32| {
+        let look = |i: usize, j: usize, x: Part, y: Part, depth: u32| {
             let net: SmallVec<[Point; 16]> = self.s.part(i, j, x, y).iter().map(at).collect();
             let mut b = known.get();
             [0, nu - 1, nu * (nv - 1), nu * nv - 1].iter().for_each(|&k| b.add(net[k]));
@@ -369,8 +391,8 @@ impl Free {
             (i, j, x, y, depth, Aabb::from_points(net), rows >= columns)
         };
         let mut todo: SmallVec<[_; 32]> = SmallVec::new();
-        let across = inside(bv, v);
-        for (i, x) in inside(bu, u) {
+        let across = inside(bv, v, self.s.closed_v());
+        for (i, x) in inside(bu, u, self.s.closed_u()) {
             todo.extend(across.iter().map(|&(j, y)| look(i, j, x, y, 0)));
         }
         if todo.is_empty() {
@@ -383,8 +405,8 @@ impl Free {
                 out = out.union(bbox);
                 continue;
             }
-            let half = |r: Range| {
-                let m = 0.5 * (r.0 + r.1);
+            let half = |r: Part| {
+                let m = r.0.middle(r.1);
                 [(r.0, m), (m, r.1)]
             };
             if along_u {
@@ -417,7 +439,8 @@ impl Free {
         false
     }
 
-    /// Whether all normals are on the side of `d`.
+    /// Whether all normals are proved to be on the side of `d`. False can also mean
+    /// that this was not decided.
     pub fn faces_one_way(&self, d: Vec3) -> bool {
         let mut todo: SmallVec<[&Cell; 32]> = smallvec![self.cells()];
         while let Some(c) = todo.pop() {
@@ -730,10 +753,35 @@ fn check_smooth(s: &NurbsSurface) -> Result<(), FreeError> {
     Ok(())
 }
 
-fn poles(s: &NurbsSurface, size: f64) -> SmallVec<[Pole; 2]> {
+/// Refuses surfaces on which a point cannot be put to its place, because the
+/// parameters there have too few digits for the distance they stand for.
+fn check_even(s: &NurbsSurface) -> Result<(), FreeError> {
+    let (bu, bv) = s.breaks();
+    for (k, b) in s.boxes().iter().enumerate() {
+        let (i, j) = (k % (bu.len() - 1), k / (bu.len() - 1));
+        for (along_v, b01, n, i) in
+            [(false, bu, s.degrees().0, i), (true, bv, s.degrees().1, j)]
+        {
+            // The derivative is at most the degree times the longest step between
+            // control points, over the range. This is for weights that are about
+            // even. A parameter is rounded by half a unit of its last digit.
+            let speed = n as f64 * b.diagonal() / (b01[i + 1] - b01[i]);
+            if speed * 0.5 * f64::EPSILON * b01[b01.len() - 1] > 0.1 * TOL {
+                return Err(FreeError::Uneven { along_v, at: b01[i] });
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Finds the sides that are shorter than `TOL`.
+fn poles(s: &NurbsSurface) -> SmallVec<[Pole; 2]> {
     let (nu, nv) = s.counts();
     let pts = s.control_points();
     let ((u0, u1), (v0, v1)) = s.domain();
+    let b = s.bounds();
+    let far = b.min.abs().max(b.max.abs()).max_elem();
+    let tol = TOL + 8.0 * f64::EPSILON * far;
     let mut out = SmallVec::new();
     // Each side as its first control point, the step to the next, and how many.
     let sides = [
@@ -744,7 +792,7 @@ fn poles(s: &NurbsSurface, size: f64) -> SmallVec<[Pole; 2]> {
     ];
     for (sideways, place, from, step, n) in sides {
         let first = at(&pts[from]);
-        if (1..n).all(|k| at(&pts[from + k * step]).dist(first) <= 1e-10 * size) {
+        if (1..n).all(|k| at(&pts[from + k * step]).dist(first) <= tol) {
             out.push(Pole { p: first, at: place, sideways });
         }
     }
