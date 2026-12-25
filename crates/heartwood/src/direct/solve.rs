@@ -40,6 +40,11 @@ const STEP: f64 = 0.4;
 /// up anywhere.
 const NEARBY: f64 = 0.25;
 
+/// The cosine of the largest angle by which the surfaces at a place on a ring may turn in one
+/// step, 45 degrees. A longer way is cut into shorter steps. A step to the ring across turns
+/// one of the surfaces by more, unless the two rings are about to meet.
+const ALIKE: f64 = std::f64::consts::FRAC_1_SQRT_2;
+
 /// How often a region is made five times as large to get all of a closed curve.
 const WIDER: usize = 6;
 
@@ -266,7 +271,7 @@ fn common_point_within(
 
 impl Trail {
     /// Follows a point that goes far, in steps that are short enough to stay with
-    /// it. `at` finds a place at some `s` from one that is not far away. Newton's
+    /// it. `at` finds a place at some `s` from one at another that is not far away. Newton's
     /// method finds a common point of surfaces from anywhere, but that can be
     /// another one, even when the point is no longer there.
     ///
@@ -277,7 +282,7 @@ impl Trail {
         &self,
         from: (f64, Point),
         s: f64,
-        at: impl Fn(f64, Point) -> Option<Point>,
+        at: impl Fn(f64, (f64, Point)) -> Option<Point>,
     ) -> Option<Point> {
         if s >= self.lost.get() {
             return None;
@@ -300,7 +305,7 @@ impl Trail {
                 break;
             }
             let next = if last { s } else { done + step };
-            let Some(q) = at(next, p) else {
+            let Some(q) = at(next, (done, p)) else {
                 step *= 0.5;
                 continue;
             };
@@ -447,7 +452,7 @@ impl Web<'_> {
         if n != 3 || k.turn == UNSEEN || touch.iter().any(|t| t.is_some()) {
             return common_point_within(&surfs, &touch, k.from, room, f64::INFINITY);
         }
-        k.trail.follow((k.born, k.from), s, |s, p| {
+        k.trail.follow((k.born, k.from), s, |s, (_, p)| {
             let mut around = Around::new();
             for &h in star {
                 around.push(self.surf(self.left(h), s)?);
@@ -462,15 +467,41 @@ impl Web<'_> {
     fn ring_at(&self, e: u32, s: f64) -> Option<Point> {
         let link = &self.edges[e as usize];
         let sides = [2 * e, 2 * e + 1].map(|h| self.left(h));
-        let both = |s: f64, p: Point, most: f64| {
-            on_both_within(&*self.surf(sides[0], s)?, &*self.surf(sides[1], s)?, p, most)
-        };
         // Only the middle of an old edge is exact. A new one gets a place at first.
         let from = match link.fresh {
-            true => both(link.born, link.base.mid(), f64::INFINITY)?,
+            true => {
+                let [a, b] = sides.map(|f| self.surf(f, link.born));
+                on_both(&*a?, &*b?, link.base.mid())?
+            }
             false => link.base.mid(),
         };
-        link.trail.follow((link.born, from), s, |s, p| both(s, p, NEARBY))
+        // Where one of the surfaces moves along the other the ring goes with it, and the
+        // place where it was can be closer to the ring across. So the search starts where
+        // the way to both surfaces is the shortest.
+        let changes = sides.map(|f| &self.faces[f as usize].change);
+        link.trail.follow((link.born, from), s, |s, (was, p)| {
+            let now = [self.surf(sides[0], s)?, self.surf(sides[1], s)?];
+            let ways = changes.map(|c| c.way(was, s));
+            let mut start = p;
+            if ways.iter().any(|w| w.is_some()) {
+                let far = |q: Point| on_both(&now[0], &now[1], q).map_or(f64::MAX, |x| x.dist(q));
+                let mut least = far(p);
+                for q in ways.iter().flatten().map(|w| w.point(p)) {
+                    if far(q) < least {
+                        (start, least) = (q, far(q));
+                    }
+                }
+            }
+            let q = on_both_within(&now[0], &now[1], start, NEARBY)?;
+            // On the ring across one of the surfaces faces another way.
+            (0..2)
+                .all(|i| {
+                    let old = self.surf(sides[i], was).map(|x| x.normal(p));
+                    let old = old.map(|n| ways[i].as_ref().map_or(n, |w| w.dir(n)));
+                    old.is_some_and(|n| n.dot(now[i].normal(q)) > ALIKE)
+                })
+                .then_some(q)
+        })
     }
 
     /// Direction in which a half edge left its vertex, from its old geometry.

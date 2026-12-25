@@ -120,6 +120,14 @@ impl Change {
         }
     }
 
+    /// The motion between two places of the edit, when the surface moves as a whole.
+    pub fn way(&self, from: f64, to: f64) -> Option<Transform> {
+        match self {
+            Change::Move(m) => Some(m.at(to).after(&m.at(from).inverse())),
+            _ => None,
+        }
+    }
+
     /// The surface at `s`, or `None` when it has shrunk to nothing.
     pub fn surface(&self, face: &Face, s: f64) -> Option<Surface> {
         match self {

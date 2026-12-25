@@ -390,6 +390,10 @@ impl Web<'_> {
             }
         }
         last.dedup();
+        // Between two corners that stay the edge is where it was.
+        if last.is_empty() {
+            return None;
+        }
         let faces = || beside.iter().chain(&last).map(|&f| &self.faces[f as usize]);
         let turns = faces().map(|p| p.change.turns()).fold(0.0, f64::max);
         let round = faces().any(|p| !p.old.surface.is_plane());

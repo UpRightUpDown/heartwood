@@ -13,7 +13,7 @@ use super::verify::{band, one_region};
 use super::web::{IdSet, NONE, Patch, Sides, Web};
 use super::{DirectError, Result};
 use crate::geom::{Curve, Surface};
-use crate::intersect::curve_surface;
+use crate::intersect::{SurfacePair, curve_surface};
 use crate::math::poly::Zeros;
 use crate::math::{Aabb, Point};
 use crate::topo::EdgeGeom;
@@ -429,6 +429,33 @@ impl Web<'_> {
         !one_region(&surf, sense, &[vec![(g, h & 1 == 1)], vec![(q, k & 1 == 1)]])
     }
 
+    /// Whether two edges of a face are on the same ring at `s`, and its surface has another
+    /// one in common with the surface beyond the first edge.
+    fn share_ring(&mut self, f: u32, h: u32, k: u32, s: f64) -> bool {
+        self.load_half(h ^ 1);
+        let [Some(g), Some(q)] = [h, k].map(|h| self.geom_at(h / 2, s)) else { return false };
+        if !super::heal::close_by(&g, &q) {
+            return false;
+        }
+        // A band between two surfaces that come together ends in the same way, and is gone.
+        let born = self.since(h / 2).max(self.since(k / 2));
+        let other = self.geom_at(k / 2, born).map(|q| q.mid());
+        let beyond = self.left(h ^ 1);
+        if !other.zip(self.surf(beyond, born)).is_some_and(|(p, b)| b.dist(p).abs() < NEAR) {
+            return false;
+        }
+        let [Some(a), Some(b)] = [f, beyond].map(|f| self.surf(f, s)) else { return false };
+        // The other ring can be much larger than the one that both are on.
+        let bases = [h, k].map(|h| self.edges[(h / 2) as usize].base.bbox);
+        let size = bases.iter().map(|x| x.diagonal()).fold(g.bbox.diagonal(), f64::max);
+        let region = g.bbox.grow(2.0 * size + 1e-3);
+        matches!(
+            super::solve::crossing(&a, &b, &region),
+            Some(SurfacePair::Meets { curves, .. })
+                if curves.iter().filter(|c| c.closed).count() > 1
+        )
+    }
+
     /// Deals with everything that disappears between `lo` and `s`.
     fn event(&mut self, bad: &[(u32, Flaw)], folded: &[u32], lo: f64, s: f64) -> Result<()> {
         // No way to heal a wound makes two edges of one.
@@ -449,6 +476,17 @@ impl Web<'_> {
         let most = 8 + 4 * bad.len();
         let few = |f: u32| self.few_sides(f, most).map(|hs| (f, hs));
         let sides: Vec<(u32, Sides)> = self.roots(&faces).into_iter().filter_map(few).collect();
+        // Both edges of a band are on one ring, though the surfaces still have two in common.
+        // Then one of them was lost on the way, and the band is not gone.
+        for (f, hs) in &sides {
+            if let [h, k] = hs[..]
+                && self.next(h) == h
+                && self.next(k) == k
+                && self.share_ring(*f, h, k, lo)
+            {
+                return Err(DirectError::Torn(self.faces[*f as usize].id));
+            }
+        }
         let mut before: Vec<(u32, Sides, i8)> = Vec::new();
         for (f, hs) in sides.iter().take(if self.turns { sides.len() } else { 0 }) {
             hs.iter().for_each(|h| self.load_half(h ^ 1));
@@ -835,6 +873,9 @@ impl Web<'_> {
         let mut len = 0.0;
         let mut region = Aabb::EMPTY;
         let mut first = None;
+        // The way out of the face, on average. At one place of a long strip around a ball it
+        // can point away from the middle of the strip.
+        let mut out = crate::math::Vec3::ZERO;
         for &h in hs {
             let g = self.geom_at(h / 2, s)?;
             let o = *first.get_or_insert(g.start());
@@ -844,11 +885,13 @@ impl Web<'_> {
                 let c = (p - o).cross(q - o);
                 around += if h & 1 == 1 { c } else { -c };
                 len += p.dist(q);
+                out += self.normal(f, &surf, q) * p.dist(q);
                 region.add(q);
                 p = q;
             }
         }
-        let side = around.dot(self.normal(f, &surf, first?));
+        first?;
+        let side = out.try_unit().map_or(0.0, |n| around.dot(n));
         Some(Outline { side, around: around.norm(), len, size: region.diagonal() })
     }
 

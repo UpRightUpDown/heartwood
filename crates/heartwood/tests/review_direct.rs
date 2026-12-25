@@ -369,6 +369,105 @@ fn a_ring_slides_along_a_plate() {
     }
 }
 
+/// The ring sinks or leans while it slides, and a place on one circle comes closer to the
+/// other circle on the way.
+#[test]
+fn a_ring_that_slides_and_sinks_stays() {
+    let plate = block_between(vec3(-20.0, -20.0, -10.0), vec3(20.0, 20.0, 0.0));
+    let cube = block_between(vec3(-10.0, -10.0, -5.0), vec3(10.0, 10.0, 5.0));
+    let side = vec3(10.0, 0.0, 0.0);
+    let lean = Transform::rotate(side, Vec3::Y, 0.02);
+    let far = Transform::translate(vec3(700.0, -500.0, 510.0)).after(&Transform::rotate(
+        Vec3::ZERO,
+        vec3(1.0, 2.0, 3.0).unit(),
+        0.7,
+    ));
+    for (base, at, axis, [major, minor], by) in [
+        (&plate, vec3(0.0, 0.0, 0.25), Vec3::Z, [2.0, 1.0], vec3(-2.0, -1.75, -0.25)),
+        (&plate, vec3(0.0, 0.0, 0.25), Vec3::Z, [2.5, 0.8], vec3(-1.6, 0.0, -1.0)),
+        (&plate, vec3(0.0, 0.0, -0.25), Vec3::Z, [2.5, 0.8], vec3(-1.6, 0.0, 1.0)),
+        (&cube, side, Vec3::X, [1.5, 0.75], vec3(0.0, 0.5, 2.0)),
+    ] {
+        let turn = if at == side { lean } else { Transform::IDENTITY };
+        let by = Transform::translate(by).after(&turn);
+        for op in [union, subtract] {
+            for place in [Transform::IDENTITY, far] {
+                let tool = torus(&Frame::from_z(at, axis), major, minor);
+                let part = |t: &Transform| op(base, &tool.transformed(t)).unwrap();
+                let (b, want) = (part(&Transform::IDENTITY), volume(&part(&by)));
+                let b = b.transformed(&place);
+                let faces: Vec<FaceId> = ring_faces(&b, 0.0).iter().map(|f| f.0).collect();
+                right(move_faces(&b, &faces, &place.after(&by).after(&place.inverse())), want);
+            }
+        }
+    }
+}
+
+/// The upper face comes down to the lower one. Neither end of the edge between them moves
+/// at first, because each of them lies on the wall of a hole.
+#[test]
+fn a_step_between_two_holes_goes() {
+    let plate = |top: f64| block_between(vec3(-20.0, -20.0, 0.0), vec3(20.0, 20.0, top));
+    let holes = |b: &Body| {
+        let b = subtract(b, &rod(-5.0, 9.0, -5.0, 2.0, 30.0)).unwrap();
+        subtract(&b, &rod(-0.3, 9.4, -5.0, 2.8, 30.0)).unwrap()
+    };
+    for x in [1.0, 2.0] {
+        let low = block_between(vec3(-30.0, -30.0, 8.5), vec3(x, 30.0, 20.0));
+        let b = holes(&subtract(&plate(10.0), &low).unwrap());
+        let top = face_at(&b, 15.0, -15.0, 10.0);
+        right(offset_faces(&b, &[(top, -1.5)]), volume(&holes(&plate(8.5))));
+    }
+}
+
+/// The ring and the small ball leave the large ball together. They still hold on to each
+/// other, so there would be two solids.
+#[test]
+fn what_hangs_on_a_ring_does_not_disappear() {
+    for by in [0.5, 1.0, 1.5] {
+        let part = |x: f64| {
+            let b = union(&ball(0.0, 0.0, 0.0, 10.0), &ring([x, 0.0, 0.0], Vec3::Z, 4.0, 1.5));
+            union(&b.unwrap(), &ball(14.5, 0.0, 0.0, 3.0)).unwrap()
+        };
+        let b = part(14.5);
+        let faces: Vec<FaceId> = ring_faces(&b, 0.0).iter().map(|f| f.0).collect();
+        let moved = move_faces(&b, &faces, &Transform::translate(vec3(by, 0.0, 0.0)));
+        right_or_refused(moved, volume(&part(14.5 + by)));
+    }
+}
+
+/// A low step has a long strip of a ball or a ring around it. The strip is small, though
+/// it goes around most of the ball.
+#[test]
+fn a_low_step_with_a_round_wall_goes() {
+    let plate = block_between(vec3(-20.0, -20.0, -20.0), vec3(20.0, 20.0, 0.0));
+    let ring = ring([0.0; 3], Vec3::Z, 4.0, 2.0);
+    for (tool, is_ring) in [(ball(0.0, 0.0, 0.0, 5.0), false), (ring, true)] {
+        for (cut, h) in [(-4.0, 0.1), (-3.0, 0.1), (-2.0, 0.1), (-2.0, 1.0), (-1.0, 0.1)] {
+            for deep in [false, true] {
+                let (lo, hi) = if deep { (-h, 1.0) } else { (-1.0, h) };
+                let slab = block_between(vec3(cut, -20.0, lo), vec3(20.0, 20.0, hi));
+                let step = intersect(&tool, &slab).unwrap();
+                let b = if deep { subtract(&plate, &step) } else { union(&plate, &step) };
+                let (b, z) = (b.unwrap(), if deep { -h } else { h });
+                let on = |f: &(FaceId, &Face)| {
+                    f.1.surface.is_plane()
+                        && f.1.surface.dist(vec3(0.0, 0.0, z)).abs() < 1e-9
+                        && f.1.surface.dist(vec3(9.0, 7.0, z)).abs() < 1e-9
+                };
+                let faces: Vec<_> = b.faces().filter(on).map(|f| (f.0, -z)).collect();
+                let gone = offset_faces(&b, &faces);
+                // The hole of the ring is whole at these cuts, and that may be refused.
+                if is_ring && cut < -1.0 {
+                    right_or_refused(gone, 32000.0);
+                } else {
+                    right(gone, 32000.0);
+                }
+            }
+        }
+    }
+}
+
 /// The chamfer is far smaller than the way that its face goes.
 #[test]
 fn a_small_chamfer_goes_in_a_long_edit() {
@@ -598,7 +697,12 @@ fn rings_in_parts_change_as_if_built_that_way() {
                 |e: &Edge| [true, false].map(|side| b.face(e.mate(side).face).surface.is_plane());
             b.edges().filter(|e| kinds(e.1).contains(&true)).count()
         };
-        if want.face_count() > a.face_count() || ends(&want) > ends(&a) {
+        // The same goes for a wall that was not a face of the part, even when an end goes.
+        let walls = |b: &Body| b.faces().any(|f| matches!(f.1.surface, Surface::Cylinder { .. }));
+        if want.face_count() > a.face_count()
+            || ends(&want) > ends(&a)
+            || walls(&want) && !walls(&a)
+        {
             check(&b, 1e-6).unwrap();
             audit_body(&b).unwrap();
             continue;
