@@ -2,13 +2,17 @@
 
 use heartwood::audit::{Rng, audit_body, audit_boolean};
 use heartwood::boolean::{Op, boolean, intersect, subtract, union, union_all};
-use heartwood::geom::Surface;
+use heartwood::geom::{Curve, Surface};
 use heartwood::mass::{face_mass, volume};
 use heartwood::math::{Frame, Transform, Vec3, vec::vec2, vec::vec3};
 use heartwood::primitives::*;
+use heartwood::query::{Side, contains};
 use heartwood::sweep::{Profile, extrude, revolve};
-use heartwood::topo::{Body, Face, Fin, check};
+use heartwood::topo::chart::Loc;
+use heartwood::topo::{Body, EdgeGeom, Face, Fin, check};
+use heartwood::TOL;
 use std::f64::consts::{FRAC_PI_2, FRAC_PI_4, PI};
+use std::sync::Arc;
 
 /// Volumes of the union, the common part and the difference. Each result has
 /// to be a sound body that holds the right points, and the volumes have to add
@@ -451,6 +455,47 @@ fn a_cut_far_from_a_block_on_a_ring() {
         // The box holds the whole ring.
         let bb = whole.bbox();
         assert!((bb.union(ring.bbox()).diagonal() - bb.diagonal()).abs() < 1e-9);
+    }
+}
+
+/// All edges run along the axes, so many points have a corner of the ring's face
+/// exactly above them or beside them on the ring.
+#[test]
+fn a_block_along_the_axes_of_a_ring() {
+    let ring = torus(&Frame::from_z(vec3(3.0, 2.0, 4.0), Vec3::X), 2.0, 1.0);
+    let whole = union(&ring, &block_between(vec3(2.0, 1.0, 2.0), vec3(3.0, 4.0, 5.0))).unwrap();
+    // The block lies within the box of the ring.
+    let (all, own) = (whole.bbox(), ring.bbox());
+    assert!((all.union(own).diagonal() - all.diagonal()).abs() < 1e-9, "{all:?} and {own:?}");
+    for i in 0..12 * 28 * 28 {
+        let k = [i % 12, i / 12 % 28, i / 336].map(|k| 0.25 * k as f64 + 0.125);
+        let p = vec3(1.5 + k[0], k[1] - 1.5, k[2] + 0.5);
+        let block = p.x > 2.0 && p.x < 3.0 && p.y > 1.0 && p.y < 4.0 && p.z > 2.0 && p.z < 5.0;
+        let out = (p.y - 2.0).hypot(p.z - 4.0) - 2.0;
+        let want = block || out.hypot(p.x - 3.0) < 1.0;
+        assert_eq!(contains(&whole, p, 0.0) == Side::In, want, "{p:?}");
+    }
+}
+
+/// A face that goes round the whole ring but for a belt as narrow as a few
+/// tolerances holds every point outside of the belt.
+#[test]
+fn a_ring_without_a_narrow_belt() {
+    let ring = Surface::Torus { f: Frame::WORLD, major: 300.0, minor: 100.0 };
+    for half in [1e-2, 1e-4, 1e-5, 1e-6, 2e-7] {
+        let mut b = Body::new();
+        let sides = [(-half, false), (half, true)].map(|(v, fwd)| {
+            let at = Frame::from_z(vec3(0.0, 0.0, 100.0 * f64::sin(v)), Vec3::Z);
+            let circle = Curve::circle(at, 300.0 + 100.0 * f64::cos(v));
+            let g = EdgeGeom::new(circle, 0.0, 2.0 * PI);
+            let x = b.add_vertex(g.start());
+            vec![Fin { edge: b.add_edge(Arc::new(g), [x, x]), fwd }]
+        });
+        let f = b.add_face(Face::new(ring.clone(), true, sides));
+        for v in [0.25, 1.5, -1.5, 3.0] {
+            let p = ring.eval(vec2(0.7, v));
+            assert_eq!(b.chart(f).locate(p, TOL), Loc::In, "half a belt of {half} at {v}");
+        }
     }
 }
 

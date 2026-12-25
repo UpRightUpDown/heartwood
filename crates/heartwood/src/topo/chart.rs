@@ -927,8 +927,7 @@ impl Chart {
 
     /// Whether the face holds a point, on a surface that closes both ways.
     fn side_on_ring(&self, a: f64, b: f64) -> Option<bool> {
-        let hits = self.column(a, false);
-        if let Some(ans) = self.first_above(&hits, b, false) {
+        if let Some(ans) = self.first_above(&self.column(a, false), b, false) {
             return Some(ans);
         }
         if self.top().is_some() {
@@ -936,14 +935,6 @@ impl Chart {
         }
         if let Some(ans) = self.first_above(&self.column(b, true), a, true) {
             return Some(ans);
-        }
-        // A column that grazes a loop misses it a little to one side. If not,
-        // the boundaries are those of a narrow band all round the ring.
-        let up = |h: &Hit| around(h.b - b);
-        if let Some(first) = hits.iter().min_by(|x, y| up(x).total_cmp(&up(y)))
-            && [-1e-3, 1e-3].iter().all(|d| !self.column(a + d, false).is_empty())
-        {
-            return Some(!self.inside_above(first.up, false));
         }
         self.side_by_gap(a, b)
     }
