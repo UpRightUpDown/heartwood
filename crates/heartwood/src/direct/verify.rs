@@ -833,7 +833,9 @@ fn lobes_fit(b: &Body, f: &Face, l: &Loop, n: Vec3) -> bool {
     for x in l.iter().chain([&l[0]]) {
         if let Some(&k) = seen.get(&from(x)) {
             let lobe = way.split_off(k);
-            lobe.iter().for_each(|x| drop(seen.remove(&from(x))));
+            lobe.iter().for_each(|x| {
+                seen.remove(&from(x));
+            });
             lobes.push(lobe.into());
         }
         seen.insert(from(x), way.len());
