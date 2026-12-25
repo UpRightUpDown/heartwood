@@ -28,10 +28,6 @@ struct Solid {
 fn exact(id: SolidId) -> Solid {
     Solid { id, exact: true }
 }
-fn outcome(r: Result<BooleanOutcome, OperationsError>) -> Res<Solid> {
-    let r = r?;
-    Ok(Solid { id: r.solid, exact: r.quality == BooleanQuality::Exact })
-}
 fn matrix(f: &Frame) -> Mat4 {
     let row = |i: usize| [f.x[i], f.y[i], f.z[i], f.o[i]];
     Mat4([row(0), row(1), row(2), [0.0, 0.0, 0.0, 1.0]])
@@ -47,6 +43,21 @@ impl Remus {
         let out = f(&mut t);
         self.model = Model::from_topology(t).with_operation_context(context);
         out
+    }
+    /// Nothing left is an answer, too. The kernel says so with an error when it cuts, and
+    /// with a solid without faces when it intersects.
+    fn outcome(&mut self, r: Result<BooleanOutcome, OperationsError>) -> Res<Solid> {
+        match r {
+            Err(OperationsError::EmptyResult { .. }) => {
+                Ok(exact(self.with(Topology::add_empty_solid)))
+            }
+            r => r
+                .map(|r| Solid { id: r.solid, exact: r.quality == BooleanQuality::Exact })
+                .map_err(Error::from),
+        }
+    }
+    fn is_empty(&self, a: &Solid) -> bool {
+        self.model.topology().is_empty_solid(a.id)
     }
     fn edges(&mut self, a: &Solid, at: &[Vec3]) -> Res<Vec<remus::EdgeId>> {
         aside(|| {
@@ -89,13 +100,16 @@ impl Kernel for Remus {
         Ok(exact(id))
     }
     fn union(&mut self, a: &Solid, b: &Solid) -> Res<Solid> {
-        outcome(self.model.fuse(a.id, b.id))
+        let r = self.model.fuse(a.id, b.id);
+        self.outcome(r)
     }
     fn common(&mut self, a: &Solid, b: &Solid) -> Res<Solid> {
-        outcome(self.model.intersect(a.id, b.id))
+        let r = self.model.intersect(a.id, b.id);
+        self.outcome(r)
     }
     fn cut(&mut self, a: &Solid, b: &Solid) -> Res<Solid> {
-        outcome(self.model.cut(a.id, b.id))
+        let r = self.model.cut(a.id, b.id);
+        self.outcome(r)
     }
     fn cut_all(&mut self, a: &Solid, tools: &[&Solid]) -> Res<Solid> {
         let tools: Vec<SolidId> = tools.iter().map(|t| t.id).collect();
@@ -140,11 +154,15 @@ impl Kernel for Remus {
         Ok(Solid { id, exact: a.exact })
     }
     fn volume(&mut self, a: &Solid) -> Res<f64> {
-        Ok(self.model.mass_properties(a.id)?.mass)
+        // It refuses to measure a solid without faces.
+        if self.is_empty(a) { Ok(0.0) } else { Ok(self.model.mass_properties(a.id)?.mass) }
     }
     fn check(&mut self, a: &Solid) -> Res<Option<String>> {
         if !a.exact {
             return Ok(Some("the boolean fell back to a mesh".into()));
+        }
+        if self.is_empty(a) {
+            return Ok(None);
         }
         let r = self.model.validate(a.id)?;
         Ok((!r.is_valid()).then(|| format!("{:?}", r.issues.first())))
@@ -152,10 +170,7 @@ impl Kernel for Remus {
     fn mesh(&mut self, a: &Solid, chord: f64, angle: f64) -> Res<Mesh> {
         let m = self.model.tessellate_with_tolerance(a.id, chord, angle)?;
         let points = m.positions.iter().map(|p| [p.x(), p.y(), p.z()]).collect();
-        Ok(Mesh {
-            points,
-            triangles: m.indices.chunks_exact(3).map(|t| [t[0], t[1], t[2]]).collect(),
-        })
+        Ok(Mesh { points, triangles: m.indices.as_chunks::<3>().0.to_vec() })
     }
     fn inside(&mut self, a: &Solid, points: &[Vec3]) -> Res<usize> {
         let p: Vec<Point3> = points.iter().map(point).collect();

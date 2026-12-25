@@ -23,6 +23,11 @@
  *   the one for the body, or NULL. The report says which faces, edges and vertices
  *   of the inputs went on as which of the result.
  *
+ * Notes
+ *   Some functions do what they were asked and still have something to say, such as
+ *   that a cut changed nothing. They take a place for a HwBytes, or NULL. It becomes
+ *   NULL when all is well, or a text with one sentence for each line.
+ *
  * Lists
  *   Functions that fill an array take its `capacity` and set *count to the full
  *   number of entries. Pass NULL and a capacity of 0 to ask for the number only.
@@ -31,8 +36,8 @@
  *
  * What is checked
  *   Null pointers, pointers that are not aligned, numbers that are not finite,
- *   sizes that are not positive, unknown constants and unknown face, edge and
- *   vertex numbers all give an error. A mistake inside the library does too
+ *   sizes that are not positive, unknown constants, unknown face, edge and vertex
+ *   numbers, and two results with one place all give an error. A mistake inside the library does too
  *   (HW_ERROR_INTERNAL).
  *
  * What is undefined behaviour
@@ -70,7 +75,7 @@ extern "C" {
 #endif
 
 /* Grows whenever a function or structure changes in a way that breaks callers. */
-#define HW_ABI_VERSION 3
+#define HW_ABI_VERSION 4
 
 #define HW_TOLERANCE 1e-7
 #define HW_REACH 1e7
@@ -87,6 +92,7 @@ typedef struct HwVersions HwVersions;
 typedef struct HwGroup HwGroup;
 typedef struct HwSection HwSection;
 typedef struct HwReport HwReport;
+typedef struct HwPicture HwPicture;
 
 /* ------------------------------------------------------------------ results */
 
@@ -120,6 +126,8 @@ typedef int32_t HwStatus;
 #define HW_ERROR_DAMAGED 13
 /* A distance, a clash, a section or a split could not be worked out. */
 #define HW_ERROR_RELATE 14
+/* A picture with visible and hidden lines was refused. */
+#define HW_ERROR_VIEW 15
 
 /* HW_ABI_VERSION of the library, to compare with that of the header. */
 HW_API uint32_t hw_abi_version(void);
@@ -163,6 +171,9 @@ HW_API HwStatus hw_copy(const HwBody *body, HwBody **out);
 HW_API HwStatus hw_block(const HwFrame *frame, double x, double y, double z, HwBody **out);
 /* A cylinder standing on the origin of the frame along its z axis. */
 HW_API HwStatus hw_cylinder(const HwFrame *frame, double radius, double height, HwBody **out);
+/* What is between two cylinders with one axis, such as a washer or a bush. */
+HW_API HwStatus hw_tube(const HwFrame *frame, double outer_radius, double inner_radius,
+                        double height, HwBody **out);
 /* A cone or frustum along z. One of the radii may be 0. */
 HW_API HwStatus hw_cone(const HwFrame *frame, double bottom_radius, double top_radius,
                         double height, HwBody **out);
@@ -203,6 +214,33 @@ HW_API HwStatus hw_subtract_all(const HwBody *body, const HwBody *const *tools, 
 HW_API HwStatus hw_union_all(const HwBody *const *bodies, size_t count, HwBody **out,
                              HwReport **report);
 
+/* Combines a body with any number of others: joins them, cuts all of them from it, or
+ * keeps what all have in common. `notes` tells when a cut or an intersection changed
+ * nothing or left nothing, and which of the tools cut nothing. There is no report for
+ * booleans yet, so `report` must be NULL. */
+HW_API HwStatus hw_boolean_all(const HwBody *body, const HwBody *const *others, size_t count,
+                               int32_t operation, HwBody **out, HwReport **report,
+                               HwBytes **notes);
+
+/* A round hole as drawings give it. What is 0 is not there. */
+typedef struct HwHole {
+    double diameter;
+    /* From the start to the flat floor, or 0 for a hole through everything below. */
+    double depth;
+    /* Room for a cylindrical head. */
+    double counterbore_diameter;
+    double counterbore_depth;
+    /* Room for a flat head: the diameter at the start, and the whole angle at the tip
+     * of the cone, or 0 for a quarter turn. */
+    double countersink_diameter;
+    double countersink_angle;
+} HwHole;
+/* Cuts the same hole at many places. It starts at the origin of a frame and goes
+ * against its z axis, as if the frame stood on the face that is drilled. `notes` is as
+ * in hw_boolean_all, and `report` must be NULL. */
+HW_API HwStatus hw_hole(const HwBody *body, const HwFrame *places, size_t count,
+                        const HwHole *hole, HwBody **out, HwReport **report, HwBytes **notes);
+
 /* --------------------------------------------------------------- transforms */
 
 /* A moved body is a copy that shares everything but its place with the old one. So a
@@ -211,7 +249,8 @@ HW_API HwStatus hw_union_all(const HwBody *const *bodies, size_t count, HwBody *
  * triangles and a STEP file come from the shared body as well. Other functions, such as
  * booleans, move its faces when the first of them needs that. */
 HW_API HwStatus hw_translate(const HwBody *body, double x, double y, double z, HwBody **out);
-/* Turns by `angle`, right-handed about the axis. */
+/* Turns by `angle`, right-handed about the axis. More than a full turn is refused,
+ * because it is nearly always a number of degrees. */
 HW_API HwStatus hw_rotate(const HwBody *body, const HwAxis *axis, double angle, HwBody **out);
 /* Scales about a centre, or about the world origin when it is NULL. */
 HW_API HwStatus hw_scale(const HwBody *body, const HwVec3 *centre, double factor, HwBody **out);
@@ -223,6 +262,12 @@ HW_API HwStatus hw_place(const HwBody *body, const HwFrame *frame, HwBody **out)
  * shear. Seven digits are enough: its axes may be off by a millionth, and are made
  * square and of one length again. */
 HW_API HwStatus hw_transform(const HwBody *body, const HwTransform *transform, HwBody **out);
+
+/* Points that share a circle around `center`, level with it, such as the bolts of a
+ * flange. The first one lies in the direction `start` from the x axis, and the others
+ * follow against the clock. `out` has `count` entries. */
+HW_API HwStatus hw_round_points(const HwVec3 *center, double radius, double start, size_t count,
+                                HwVec3 *out);
 
 /* ------------------------------------------------------------------- sweeps */
 
@@ -239,6 +284,9 @@ HW_API HwStatus hw_transform(const HwBody *body, const HwTransform *transform, H
 #define HW_DRAW_RECTANGLE 9
 #define HW_DRAW_ROUNDED_RECTANGLE 10
 #define HW_DRAW_SLOT 11
+#define HW_DRAW_ARC_RADIUS 12
+#define HW_DRAW_ROUND 13
+#define HW_DRAW_REGULAR_POLYGON 14
 
 /* Which way around an arc goes, seen against the z axis of the frame. */
 #define HW_COUNTERCLOCKWISE 0
@@ -252,7 +300,7 @@ typedef struct HwDraw {
 
 /* A flat region: closed wires of lines and arcs in the x-y plane of the frame.
  * Wires may be drawn either way around. A wire inside an odd number of others is
- * a hole. Errors name the first segment that is wrong, counted from 0. */
+ * a hole. An error names the first step or segment that is wrong, with its place. */
 HW_API HwStatus hw_profile(const HwFrame *frame, const HwDraw *steps, size_t count,
                            HwProfile **out);
 /* The same drawing on another frame. */
@@ -312,7 +360,8 @@ typedef struct HwMass {
     double error;
 } HwMass;
 HW_API HwStatus hw_mass(const HwBody *body, HwMass *out);
-/* The smallest box around a body. */
+/* A box around a body. It is the smallest one for bodies of planes, cylinders and
+ * cones. A piece of a ring or of a free-form surface can make it larger. */
 HW_API HwStatus hw_bounds(const HwBody *body, HwBox *out);
 
 #define HW_OUTSIDE 0
@@ -558,6 +607,62 @@ HW_API HwStatus hw_edge_length(const HwBody *body, uint32_t edge, double *out);
 HW_API HwStatus hw_find_edge(const HwBody *body, const HwVec3 *point, const HwVec3 *along,
                              uint32_t *edge);
 
+/* --------------------------------------------------------- choosing many of them */
+
+/* Stands for any kind, side or bend in the filters below. */
+#define HW_ANY -1
+
+/* What faces have to be like. All conditions that are set have to hold. Fill the
+ * filter with hw_any_face, and then set what matters. */
+typedef struct HwFaceFilter {
+    /* HW_PLANE and so on, or HW_ANY. */
+    int32_t kind;
+    /* As in HwFace, or HW_ANY. 0 finds the walls of holes. */
+    int32_t outward;
+    /* Flat faces whose outward normal has this direction. Zero stands for all. */
+    HwVec3 normal;
+    /* Cylinders, cones and tori whose axis runs this way, either way around. */
+    HwVec3 axis;
+    /* Cylinders and spheres with this radius, and tori with such a tube, or 0. */
+    double radius;
+    /* Faces that go through this point, to a millionth, or NULL. */
+    const HwVec3 *touching;
+    /* Faces with this number from hw_tag_faces, or NULL. */
+    const uint64_t *tag;
+} HwFaceFilter;
+/* The faces that fit, in the order of their numbers. None is no error. */
+HW_API HwStatus hw_find_faces(const HwBody *body, const HwFaceFilter *filter, uint32_t *ids,
+                              size_t capacity, size_t *count);
+
+/* How two faces meet at an edge. The rim of a box is convex, and the foot of a wall on
+ * a floor is concave. Smooth faces go on without a bend. */
+#define HW_CONCAVE 0
+#define HW_CONVEX 1
+#define HW_SMOOTH 2
+
+/* The same for edges, with hw_any_edge. */
+typedef struct HwEdgeFilter {
+    /* HW_LINE and so on, or HW_ANY. */
+    int32_t kind;
+    /* HW_CONCAVE, HW_CONVEX, HW_SMOOTH or HW_ANY. */
+    int32_t bend;
+    /* Straight edges that run this way, either way around. */
+    HwVec3 parallel;
+    /* Circles and ellipses around an axis that runs this way. */
+    HwVec3 axis;
+    /* Circles with this radius, or 0. */
+    double radius;
+    /* Edges that go through this point, to a millionth, or NULL. */
+    const HwVec3 *touching;
+    /* Edges of any of these faces, or NULL. */
+    const uint32_t *faces;
+    size_t face_count;
+    /* 1 for the edges that have one of these faces on both sides. */
+    int32_t both;
+} HwEdgeFilter;
+HW_API HwStatus hw_find_edges(const HwBody *body, const HwEdgeFilter *filter, uint32_t *ids,
+                              size_t capacity, size_t *count);
+
 /* ------------------------------------------------------------------- reports */
 
 /* What an operation did to its inputs. The functions take HW_FACE, HW_EDGE or
@@ -670,6 +775,20 @@ typedef struct HwMeshMeasure {
 } HwMeshMeasure;
 HW_API HwStatus hw_mesh_measure(const HwMesh *mesh, HwMeshMeasure *out);
 
+/* NULL options and numbers that are 0 stand for an image of 640 by 480 pixels, seen
+ * from the front, the right and above. */
+typedef struct HwImageOptions {
+    /* In pixels, at most 4096. */
+    uint32_t width, height;
+    /* The direction from the bodies to the eye. */
+    HwVec3 from;
+    /* What points up in the image. Zero stands for z, or for y in a view along z. */
+    HwVec3 up;
+} HwImageOptions;
+/* An image of some bodies in the format PNG, with a transparent background. */
+HW_API HwStatus hw_image(const HwBody *const *bodies, size_t count,
+                           const HwImageOptions *options, HwBytes **out);
+
 /* --------------------------------------------------------- sections and splits */
 
 /* What a plane cuts out of a body: closed outlines in the plane. The section lies
@@ -703,9 +822,74 @@ HW_API HwStatus hw_section_line(const HwSection *section, size_t index,
 HW_API HwStatus hw_section_profile(const HwSection *section, HwProfile **out);
 
 /* Cuts a body in two. `below` is the part against the normal of the plane, and
- * `above` the part on its side. Either can be empty or have several lumps. */
+ * `above` the part on its side. Either can be empty or have several lumps. The two
+ * need places of their own. */
 HW_API HwStatus hw_split(const HwBody *body, const HwAxis *plane, HwBody **below,
                          HwBody **above);
+
+/* ----------------------------------------------------------------- pictures */
+
+/* Bodies as lines in a plane, seen from far away, each line visible or hidden as a
+ * whole. The lines are exact. Where several fall onto each other, one of them stands
+ * for all: a visible one before a hidden one, then a sharp edge before an outline and
+ * an outline before a smooth edge, then the one that is closest to the viewer. */
+typedef struct HwViewOptions {
+    /* Where the viewer looks, from the viewer to the bodies. */
+    HwVec3 direction;
+    /* What is upwards in the picture. When it lies along the direction, another
+     * axis takes its place. */
+    HwVec3 up;
+    /* How far points and straight lines in hw_picture_points and in files may be from
+     * a curve. */
+    double tolerance;
+    /* 1 leaves out hidden lines. */
+    int32_t no_hidden;
+    /* 1 leaves out edges where faces go on smoothly. */
+    int32_t no_smooth;
+} HwViewOptions;
+/* `places` has a transform for each body, as for hw_transform, or is NULL when each
+ * body stays where it is. Many places of one body cost no copies of it. Without
+ * options the picture is seen from above, from the front and from the right side at
+ * once, with a tolerance of 0.01 and all lines. Refused when it is not certain what is
+ * visible, and when a body is not closed. Bodies that reach into each other are drawn
+ * without the curve in which they meet. */
+HW_API HwStatus hw_draw(const HwBody *const *bodies, const HwTransform *places, size_t count,
+                        const HwViewOptions *options, HwPicture **out);
+
+/* What a line shows: a bend between two faces, or the place where a curved face turns
+ * away from the viewer. HW_SMOOTH stands for an edge between faces without a bend. */
+#define HW_SHARP 0
+#define HW_OUTLINE 1
+typedef struct HwPictureLine {
+    /* HW_LINE, HW_CIRCLE, HW_ELLIPSE, HW_NURBS_CURVE, or HW_INTERSECTION for any
+     * other curve. hw_picture_points gives points of all of them. */
+    int32_t shape;
+    /* HW_SHARP, HW_OUTLINE or HW_SMOOTH. */
+    int32_t kind;
+    int32_t visible;
+    /* The number of the body in the array, and its edge or, for an outline, its face. */
+    uint32_t body;
+    /* HW_EDGE or HW_FACE. */
+    int32_t on;
+    uint32_t id;
+    /* In the picture x runs to the right and y upwards. A point of space has the
+     * products with these two directions as its place. */
+    HwVec2 start, end;
+    /* For circles and ellipses, and otherwise 0. `tilt` is the angle of the longer
+     * axis. The line begins at `angle`, counted from this axis against the clock, and
+     * turns by `turn`, which is below 0 when it runs with the clock. */
+    HwVec2 center;
+    double radius, minor_radius, tilt, angle, turn;
+} HwPictureLine;
+HW_API HwStatus hw_picture_lines(const HwPicture *picture, HwPictureLine *out, size_t capacity,
+                                 size_t *count);
+/* A chain of points along line `index`, ends included. */
+HW_API HwStatus hw_picture_points(const HwPicture *picture, size_t index, HwVec2 *points,
+                                  size_t capacity, size_t *count);
+#define HW_PICTURE_SVG 0
+#define HW_PICTURE_DXF 1
+/* The picture as a file. */
+HW_API HwStatus hw_picture_bytes(const HwPicture *picture, int32_t format, HwBytes **out);
 
 /* -------------------------------------------------------------------- files */
 
@@ -764,9 +948,9 @@ HW_API HwStatus hw_step_save(const HwBody *const *bodies, size_t count,
 HW_API HwStatus hw_bytes_view(const HwBytes *bytes, const uint8_t **data, size_t *size);
 
 /* Reads all solids of a STEP file or a Parasolid file (.x_t, .x_b), or the bodies of
- * the last version in a file of Heartwood. The first bytes tell which it is. A solid that cannot be read becomes a
- * warning, and the others are still there. The import holds a solid once, however
- * often the parts of the file place it. */
+ * the last version in a file of Heartwood. The first bytes tell which it is. A solid
+ * that cannot be read becomes a warning, and the others are still there. The import
+ * holds a solid once, however often the parts of the file place it. */
 HW_API HwStatus hw_import_read(const uint8_t *data, size_t size, HwImport **out);
 HW_API HwStatus hw_import_load(const char *path, HwImport **out);
 /* `bodies` counts every place of every solid. */
@@ -816,7 +1000,34 @@ HW_API HwStatus hw_versions_get(const HwVersions *versions, size_t index, HwImpo
 HW_API HwStatus hw_versions_append(const HwVersions *versions, const HwBody *const *bodies,
                                    size_t count, const char *const *names);
 
-/* ------------------------------------------------- steps of drawings and paths */
+/* ------------------------------------------- filters, and steps of drawings and paths */
+
+/* A filter that every face passes. */
+static inline HwFaceFilter hw_any_face(void) {
+    HwFaceFilter f;
+    f.kind = HW_ANY;
+    f.outward = HW_ANY;
+    f.normal.x = f.normal.y = f.normal.z = 0;
+    f.axis = f.normal;
+    f.radius = 0;
+    f.touching = NULL;
+    f.tag = NULL;
+    return f;
+}
+/* A filter that every edge passes. */
+static inline HwEdgeFilter hw_any_edge(void) {
+    HwEdgeFilter f;
+    f.kind = HW_ANY;
+    f.bend = HW_ANY;
+    f.parallel.x = f.parallel.y = f.parallel.z = 0;
+    f.axis = f.parallel;
+    f.radius = 0;
+    f.touching = NULL;
+    f.faces = NULL;
+    f.face_count = 0;
+    f.both = 0;
+    return f;
+}
 
 static inline HwDraw hw_draw_step(int32_t kind, int32_t turn, double a, double b, double c,
                                   double d, double e, double f, double g) {
@@ -848,6 +1059,17 @@ static inline HwDraw hw_arc_through(double mx, double my, double x, double y) {
 static inline HwDraw hw_arc_to(double cx, double cy, double x, double y, int32_t turn) {
     return hw_draw_step(HW_DRAW_ARC_TO, turn, cx, cy, x, y, 0, 0, 0);
 }
+/* The arc to (x, y) with a radius. Two arcs go that way around: the short one, which
+ * is no more than a half circle, or with `large` = 1 the other one. */
+static inline HwDraw hw_arc_radius(double x, double y, double radius, int32_t turn,
+                                   int32_t large) {
+    return hw_draw_step(HW_DRAW_ARC_RADIUS, turn, x, y, radius, large ? 1 : 0, 0, 0, 0);
+}
+/* Rounds the corner at the end of the line before it, or at the start of the wire when
+ * it follows hw_move_to. The next step has to be a line as well, or hw_close. */
+static inline HwDraw hw_round(double radius) {
+    return hw_draw_step(HW_DRAW_ROUND, 0, radius, 0, 0, 0, 0, 0, 0);
+}
 /* The arc to (x, y) that goes on in the direction of the segment before it. */
 static inline HwDraw hw_tangent_arc_to(double x, double y) {
     return hw_draw_step(HW_DRAW_TANGENT_ARC_TO, 0, x, y, 0, 0, 0, 0, 0);
@@ -877,7 +1099,17 @@ static inline HwDraw hw_rounded_rectangle(double x0, double y0, double x1, doubl
                                           double radius) {
     return hw_draw_step(HW_DRAW_ROUNDED_RECTANGLE, 0, x0, y0, x1, y1, radius, 0, 0);
 }
-/* The outline of a disc that moves from (x0, y0) to (x1, y1). */
+/* A polygon with equal sides, from 3 to 1000. Its size is the width across flats,
+ * which is the diameter of the circle inside, or the width across corners, which is
+ * that of the circle around it. The other one is 0. The first corner lies in the
+ * direction `tilt` from the x axis. A `radius` larger than 0 rounds the corners. */
+static inline HwDraw hw_regular_polygon(double cx, double cy, int32_t sides, double across_flats,
+                                        double across_corners, double tilt, double radius) {
+    return hw_draw_step(HW_DRAW_REGULAR_POLYGON, 0, cx, cy, sides, across_flats, across_corners,
+                        tilt, radius);
+}
+/* The outline of a disc that moves from (x0, y0) to (x1, y1). Its length over all is
+ * their distance and twice the radius. */
 static inline HwDraw hw_slot(double x0, double y0, double x1, double y1, double radius) {
     return hw_draw_step(HW_DRAW_SLOT, 0, x0, y0, x1, y1, radius, 0, 0);
 }

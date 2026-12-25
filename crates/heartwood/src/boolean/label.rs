@@ -9,7 +9,7 @@
 use super::arrange::{Arrangement, IdMap, NONE, PFin, Piece, find, pair_key};
 use super::inside::point_in_body;
 use super::split::{Frag, Frags};
-use super::{BooleanError, Op};
+use super::{BooleanError, Input, Op};
 use crate::math::{Aabb, Vec3};
 use crate::par::{gather, map};
 use crate::topo::{Chart, EdgeGeom, Face, FaceId, Loc};
@@ -33,6 +33,8 @@ enum Clue {
     Is(u32, State),
     /// The other body does not come between these two.
     Alike(u32, u32),
+    /// The other body cuts this face of the arrangement here, but the cut has been lost.
+    Lost(u32),
 }
 
 /// What happens to each fragment: `None` drops it, `Some(true)` turns it
@@ -102,19 +104,55 @@ pub fn states(ar: &Arrangement, fr: &mut Frags) -> Result<Vec<State>, BooleanErr
         }
         let around = Around::new(ar, piece);
         for s in 0..2 {
-            for &i in &sides[s] {
-                if of[i] == NONE {
+            for (at, &i) in sides[s].iter().enumerate() {
+                let state = around.state(ar, i, &sides[1 - s]);
+                if of[i] != NONE {
+                    clues.extend(state.map(|state| Clue::Is(of[i], state)));
                     continue;
                 }
-                if let Some(state) = around.state(ar, i, &sides[1 - s]) {
-                    clues.push(Clue::Is(of[i], state));
+                // A piece that ends inside the face. It has the same on both of
+                // its sides, or a part of the cut is missing.
+                let face = piece.fins[i].face;
+                let twin = sides[s][at + 1..].iter().find(|&&j| piece.fins[j].face == face);
+                let other = twin.and_then(|&j| around.state(ar, j, &sides[1 - s]));
+                if state.zip(other).is_some_and(|(a, b)| a != b) {
+                    clues.push(Clue::Lost(face));
                 }
             }
         }
     });
+    // An edge that pierces a face is inside on one side of it only.
+    for (e, ed) in ar.edges.iter().enumerate() {
+        if !ed.changed && !ed.edge.is_ring() {
+            continue;
+        }
+        for &(p, dir) in &ed.pieces {
+            let (piece, of) = (&ar.pieces[p as usize], &fr.of_fin[p as usize]);
+            for (k, n) in piece.n.into_iter().enumerate() {
+                if n == NONE || ar.nodes[n as usize].pierce != e as u32 {
+                    continue;
+                }
+                let own = |f: &PFin| ar.faces[f.face as usize].side == ed.side;
+                if !piece.fins.iter().all(own) {
+                    continue;
+                }
+                // The piece comes after its first node in its own direction.
+                let inside = ar.nodes[n as usize].sides[((k == 0) == dir) as usize];
+                let state = if inside { State::In } else { State::Out };
+                // The fragments around such a piece are alike, so one is enough.
+                if let Some(&k) = of.iter().find(|&&k| k != NONE) {
+                    note(k, state, &fr.frags)?;
+                }
+            }
+        }
+    }
     for clue in clues {
         match clue {
             Clue::Is(k, state) => note(k, state, &fr.frags)?,
+            Clue::Lost(face) => {
+                let f = &ar.faces[face as usize];
+                return Err(BooleanError::Labels(Input::of(f.side), f.id));
+            }
             Clue::Alike(j, k) => {
                 let (x, y) = (find(&mut up, j), find(&mut up, k));
                 up[x.max(y) as usize] = x.min(y);
@@ -381,7 +419,8 @@ impl<'a> Around<'a> {
     /// The sine between two faces at the piece below which it may have the wrong
     /// sign. The piece can be off the surfaces by a gap. Then the faces meet the
     /// gap over the sine away from it, and turn by that times the curvature on the
-    /// way.
+    /// way. Planes do not turn, so there the sign always tells the order beyond that
+    /// place. Between the piece and that place the order is the other one.
     fn doubt(&self, ar: &Arrangement, fin: PFin, other: PFin) -> f64 {
         let m = self.piece.geom.curve.eval(self.piece.geom.mid_param());
         let (mut gap, mut bend) = (0.0f64, 0.0f64);
@@ -393,7 +432,7 @@ impl<'a> Around<'a> {
             gap = gap.max(s.dist(m).abs());
             bend = bend.max(s.max_curvature(m));
         }
-        (32.0 * gap * bend).sqrt().max(1e-6)
+        if bend == 0.0 { 1.0 } else { (32.0 * gap * bend).sqrt().max(1e-6) }
     }
 
     /// Whether fin `j` is counter-clockwise from fin `i`, for two faces that
@@ -426,7 +465,7 @@ pub fn ahead(
         t.dot(at(x).cross(at(y))) / s
     };
     let steps = [1e-3, 3e-3, 0.01, 0.03, 0.1, 0.3].iter().map(|k| k * len);
-    let far = steps.take_while(|&s| s < reach).map(gap).find(|g| g.abs() > 5.0 * tol);
+    let far = steps.take_while(|&s| s < reach).map(gap).find(|g| g.abs() > 5.0 * tol + piece.room);
     // In a strip between two places where the faces meet they may be closer than the
     // tolerance all over. Any answer will do there that is the same from both sides.
     let near = || Some(gap(0.5 * reach)).filter(|g| g.abs() > 1e-14 * (1.0 + m.norm()));

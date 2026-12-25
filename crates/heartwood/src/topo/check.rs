@@ -17,6 +17,8 @@ pub enum CheckError {
     EdgeOffFace(EdgeId, FaceId, f64),
     /// A vertex is off the end of its edge, by this much.
     VertexOffEdge(EdgeId, f64),
+    /// A vertex has a smaller radius than the gap of an edge that ends there.
+    VertexInEdge(VertId, EdgeId),
     /// The loops of a face do not bound one region.
     Loops(FaceId),
     /// A face without a boundary on a surface that is not closed.
@@ -37,6 +39,7 @@ impl fmt::Display for CheckError {
             OpenLoop(x, l) => write!(f, "loop {l} of face {} is not closed", x.0),
             EdgeOffFace(e, x, d) => write!(f, "edge {} is {d:.1e} off face {}", e.0, x.0),
             VertexOffEdge(e, d) => write!(f, "a vertex is {d:.1e} off the end of edge {}", e.0),
+            VertexInEdge(v, e) => write!(f, "vertex {} is smaller than the gap of edge {}", v.0, e.0),
             Loops(x) => write!(f, "the loops of face {} do not bound one region", x.0),
             Unbounded(x) => write!(f, "face {} has no boundary, and its surface has no end", x.0),
             StrayUse(e) => write!(f, "edge {} and the faces beside it do not refer to each other", e.0),
@@ -49,9 +52,9 @@ impl fmt::Display for CheckError {
 }
 impl std::error::Error for CheckError {}
 
-/// Checks topology and geometry. Gaps up to `tol` plus the recorded vertex
-/// tolerance are accepted, and vertex tolerances up to 100,000 times `tol`. That
-/// is as much as parts from other programs need.
+/// Checks topology and geometry. Gaps up to `tol` are accepted, on top of what an
+/// edge or a vertex says about its own. For a vertex that can be up to 100,000 times
+/// `tol`, which is as much as parts from other programs need.
 pub fn check(b: &Body, tol: f64) -> Result<(), CheckError> {
     // Every use of an edge has to be found in its face. When every fin is one
     // of the uses, and none comes twice, it is enough to count them.
@@ -63,10 +66,13 @@ pub fn check(b: &Body, tol: f64) -> Result<(), CheckError> {
         uses += 2;
         for (v, p) in [(e.v[0], e.geom.start()), (e.v[1], e.geom.end())] {
             if v.is_some() {
-                let v = b.vertex(v);
-                let d = v.p.dist(p);
-                if d.is_nan() || d > tol + v.tol {
+                let x = b.vertex(v);
+                let d = x.p.dist(p);
+                if d.is_nan() || d > tol + x.tol {
                     return Err(CheckError::VertexOffEdge(id, d));
+                }
+                if x.tol < e.geom.gap {
+                    return Err(CheckError::VertexInEdge(v, id));
                 }
             }
         }
@@ -112,13 +118,22 @@ fn check_face(b: &Body, id: FaceId, f: &Face, tol: f64) -> Result<(), CheckError
         }
         for x in l.iter() {
             let g = &b.edge(x.edge).geom;
+            let most = 4.0 * tol + g.gap;
+            if g.gap > 0.0 {
+                // It says how far it is off, and that has to hold all along.
+                let d = g.off(&f.surface);
+                if d.is_nan() || d > most {
+                    return Err(CheckError::EdgeOffFace(x.edge, id, d));
+                }
+                continue;
+            }
             // Points that follow each other are close to each other on the
             // surface, too.
             let mut at = None;
             let mut dist = |t: f64, p: Point| match &f.surface {
                 Surface::Nurbs(s) => {
                     let known = if let Curve::Section(c) = &g.curve { c.foot_near(s, t) } else { None };
-                    let near = known.or(at).map(|h| s.foot(p, Some(h))).filter(|uv| s.eval(*uv).dist(p) <= 4.0 * tol);
+                    let near = known.or(at).map(|h| s.foot(p, Some(h))).filter(|uv| s.eval(*uv).dist(p) <= most);
                     let uv = near.unwrap_or_else(|| s.foot(p, None));
                     at = Some(uv);
                     s.near_at(p, uv).0
@@ -128,7 +143,7 @@ fn check_face(b: &Body, id: FaceId, f: &Face, tol: f64) -> Result<(), CheckError
             for k in 0..=6 {
                 let t = g.t0 + (g.t1 - g.t0) * k as f64 / 6.0;
                 let d = dist(t, g.curve.eval(t)).abs();
-                if d.is_nan() || d > 4.0 * tol {
+                if d.is_nan() || d > most {
                     return Err(CheckError::EdgeOffFace(x.edge, id, d));
                 }
             }

@@ -6,17 +6,12 @@ import exact
 import heartwood as hw
 
 
-def ring(outer, inner, height):
-    at = (0, 0, -height / 2)
-    return hw.cylinder(outer, height, at) - hw.cylinder(inner, height, at)
-
-
-def part():
-    outer = ring(23.5, 19, 14) - ring(20.75, 18, 9)
-    inner = ring(13.25, 10, 14)
+def part() -> list[hw.Body]:
+    outer = hw.tube(23.5, 19, 14, at=(0, 0, -7)) - hw.tube(20.75, 18, 9, at=(0, 0, -4.5))
+    inner = hw.tube(13.25, 10, 14, at=(0, 0, -7))
     pockets = hw.cylinder(3.85, 9.2, at=(17, 0, -4.6)).round_pattern(11)
     rollers = hw.cylinder(3.75, 9, at=(17, 0, -4.5)).round_pattern(11)
-    return [outer, inner, ring(18, 16, 12).subtract(pockets), *rollers]
+    return [outer, inner, hw.tube(18, 16, 12, at=(0, 0, -6)) - pockets, *rollers]
 
 
 POCKET = exact.integral(

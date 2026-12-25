@@ -13,12 +13,14 @@ crate-type = ["cdylib", "staticlib", "rlib"]
 
 [features]
 default = ["parallel"]
-parallel = ["heartwood/parallel", "heartwood-io/parallel", "heartwood-step/parallel"]
+parallel = ["dep:rayon", "heartwood/parallel", "heartwood-io/parallel", "heartwood-step/parallel"]
 
 [dependencies]
 heartwood = { path = "../heartwood", default-features = false }
 heartwood-io = { path = "../heartwood-io", default-features = false }
 heartwood-step = { path = "../heartwood-step", default-features = false }
+# Only to give the threads of a forked process a pool of their own.
+rayon = { version = "1", optional = true }
 
 [lints]
 workspace = true

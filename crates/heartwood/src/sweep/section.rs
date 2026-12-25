@@ -112,7 +112,7 @@ impl Cut {
 pub(super) fn line(p: Point, q: Point) -> EdgeGeom {
     let l = p.dist(q);
     let bbox = Aabb { min: p.min(q), max: p.max(q) };
-    EdgeGeom { curve: Curve::Line { o: p, d: (q - p) / l }, t0: 0.0, t1: l, bbox }
+    EdgeGeom { curve: Curve::Line { o: p, d: (q - p) / l }, t0: 0.0, t1: l, gap: 0.0, bbox }
 }
 
 /// The arc of a circle from angle 0 to `t1`, with its ends at `p` and `q`.
@@ -140,7 +140,8 @@ pub(super) fn arc(f: Frame, r: f64, t1: f64, p: Point, q: Point) -> EdgeGeom {
     axis(f.x.x, f.y.x, f.o.x, &mut lo.x, &mut hi.x);
     axis(f.x.y, f.y.y, f.o.y, &mut lo.y, &mut hi.y);
     axis(f.x.z, f.y.z, f.o.z, &mut lo.z, &mut hi.z);
-    EdgeGeom { curve: Curve::Circle { f, r }, t0: 0.0, t1, bbox: Aabb { min: lo, max: hi } }
+    let bbox = Aabb { min: lo, max: hi };
+    EdgeGeom { curve: Curve::Circle { f, r }, t0: 0.0, t1, gap: 0.0, bbox }
 }
 
 /// Handles of the edges and corners of a profile on one cut, in the order of

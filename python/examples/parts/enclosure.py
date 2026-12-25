@@ -6,24 +6,19 @@ import exact
 import heartwood as hw
 
 
-def part():
+def part() -> hw.Body:
     box = hw.extrude(hw.Profile().rectangle((0, 0), (120, 80), radius=6), 35)
     box -= hw.extrude(hw.Profile((0, 0, 2.5)).rectangle((2.5, 2.5), (117.5, 77.5), radius=3.5), 40)
-    places = [(x, y) for x in (12, 108) for y in (12, 68)]
-    box = box.union(
-        [hw.cylinder(4, 25, at=(x, y, 2.5)) for x, y in places],
-        [hw.block(1.5, 75, 8, at=(x, 2.5, 2.5)) for x in (40, 80)],
-        hw.block(115, 1.5, 6, at=(2.5, 40, 2.5)),
-    )
-    vent = hw.Profile(hw.Frame.XZ.at((0, 2.5, 0))).slot((25, 16), (25, 28), 1.25)
-    return box.subtract(
-        [hw.cylinder(1.6, 20, at=(x, y, 7.5)) for x, y in places],
-        hw.extrude(vent, 2.5).linear_pattern(15, (5, 0, 0)),
-        hw.cylinder(6, 2.5, at=hw.Frame.YZ.at((117.5, 40, 20))),
-    )
+    bosses = hw.cylinder(4, 25, at=(12, 12, 2.5)).grid_pattern((2, 2), (96, 56))
+    ribs = hw.block(1.5, 75, 8, at=(40, 2.5, 2.5)).linear_pattern(2, (40, 0, 0))
+    box += [*bosses, *ribs, hw.block(115, 1.5, 6, at=(2.5, 40, 2.5))]
+    vent = hw.Profile(hw.Frame.XZ.at(0, 2.5, 0)).slot((25, 16), (25, 28), width=2.5)
+    box -= hw.extrude(vent, 2.5).linear_pattern(15, (5, 0, 0))
+    box = box.hole(hw.grid_points((2, 2), (96, 56), first=(12, 12, 27.5)), 3.2, depth=20)
+    return box.hole(hw.Frame.YZ.at(120, 40, 20), 12, depth=2.5)
 
 
-def rounded(x, y, r):
+def rounded(x: float, y: float, r: float) -> float:
     return x * y - (4 - pi) * r * r
 
 

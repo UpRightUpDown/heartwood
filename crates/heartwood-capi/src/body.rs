@@ -1,8 +1,8 @@
 //! Bodies, booleans and transforms.
 
 use crate::args::*;
-use crate::fail::{Answer, bad, call};
-use crate::object::{HwBody, HwReport};
+use crate::fail::{Answer, Fail, bad, call};
+use crate::object::{HwBody, HwBytes, HwReport};
 use crate::types::*;
 use heartwood::TOL;
 use heartwood::boolean::{self, Op};
@@ -11,6 +11,8 @@ use heartwood::math::{Aabb, Transform, Vec3};
 use heartwood::primitives;
 use heartwood::sweep::{Profile, extrude_between};
 use heartwood::{Body, Placed};
+use heartwood_io::{Number, effect};
+use std::f64::consts::TAU;
 
 #[unsafe(no_mangle)]
 pub extern "C" fn hw_empty(out: OutHandle<HwBody>) -> HwStatus {
@@ -136,7 +138,8 @@ fn combine(
 ) -> HwStatus {
     make_unreported(out, report, || {
         let (a, b) = (a.get("the first body")?, b.get("the second body")?);
-        Ok(boolean::boolean(&a, &b, operation(op)?)?)
+        let made = boolean::boolean(&a, &b, operation(op)?);
+        made.map_err(|e| tell(e, &a, std::slice::from_ref(&*b)))
     })
 }
 
@@ -190,7 +193,8 @@ pub extern "C" fn hw_subtract_all(
         let body = body.get("the body")?;
         // SAFETY: the header asks for `count` tools.
         let tools = unsafe { tools.slice(count, "the array of tools")? };
-        Ok(boolean::subtract_all(&body, &bodies(tools, "tool")?)?)
+        let tools = bodies(tools, "tool")?;
+        boolean::subtract_all(&body, &tools).map_err(|e| tell(e, &body, &tools))
     })
 }
 
@@ -206,6 +210,42 @@ pub extern "C" fn hw_union_all(
         let list = unsafe { list.slice(count, "the array of bodies")? };
         Ok(boolean::union_all(&bodies(list, "body")?)?)
     })
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn hw_boolean_all(
+    body: Handle<HwBody>,
+    others: List<Handle<HwBody>>,
+    count: usize,
+    op: i32,
+    out: OutHandle<HwBody>,
+    report: OutHandle<HwReport>,
+    notes: OutHandle<HwBytes>,
+) -> HwStatus {
+    make_noted(out, report, notes, || {
+        let (body, op) = (body.get("the body")?, operation(op)?);
+        // SAFETY: the header asks for `count` bodies.
+        let others = unsafe { others.slice(count, "the array of bodies")? };
+        let others = bodies(others, "body")?;
+        let result = effect::combine(&body, &others, op).map_err(|e| tell(e, &body, &others))?;
+        let note = if notes.is_null() {
+            None
+        } else {
+            effect::remark(&body, &others, op, &result, "tool")
+        };
+        Ok((result, note))
+    })
+}
+
+/// Says where the bodies are that the kernel could not combine.
+pub fn tell(e: boolean::BooleanError, body: &Body, others: &[Body]) -> Fail {
+    let near = others.iter().map(|b| b.bbox().intersection(body.bbox())).find(|b| !b.is_empty());
+    let mut fail = Fail::from(e);
+    if let Some(b) = near {
+        let (from, to) = (effect::at(b.min), effect::at(b.max));
+        fail.text += &format!(". The bodies meet between {from} and {to}");
+    }
+    fail
 }
 
 /// Several bodies, each as a copy that shares what it is a copy of.
@@ -269,8 +309,20 @@ pub extern "C" fn hw_rotate(
 ) -> HwStatus {
     moved(body, out, || {
         let (origin, direction) = axis(about, "the axis")?;
-        Ok(Transform::rotate(origin, direction, finite(angle, "the angle")?))
+        Ok(Transform::rotate(origin, direction, turn(angle)?))
     })
+}
+
+/// An angle of no more than a full turn. A larger one is nearly always in degrees.
+pub fn turn(angle: f64) -> Answer<f64> {
+    if finite(angle, "the angle")?.abs() > TAU + 1e-9 {
+        return bad(format_args!(
+            "the angle is {} radians, but a full turn is 6.28. Angles are in radians, not in \
+             degrees",
+            Number(angle)
+        ));
+    }
+    Ok(angle)
 }
 
 #[unsafe(no_mangle)]
@@ -324,7 +376,7 @@ pub extern "C" fn hw_transform(
 const SKEW: f64 = 1e-6;
 
 /// Takes a matrix apart that turns, mirrors, scales evenly and shifts.
-fn similarity(m: [[f64; 4]; 3]) -> Answer<Transform> {
+pub(crate) fn similarity(m: [[f64; 4]; 3]) -> Answer<Transform> {
     let col = |j: usize| HwVec3 { x: m[0][j], y: m[1][j], z: m[2][j] };
     let t = point(col(3), "the shift of the transform")?;
     let mut c = [Vec3::ZERO; 3];

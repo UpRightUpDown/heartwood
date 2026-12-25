@@ -6,8 +6,8 @@ import exact
 import heartwood as hw
 
 
-def part():
-    return hw.cylinder(12, 2.5) - hw.cylinder(6.5, 2.5)
+def part() -> hw.Body:
+    return hw.tube(outer_diameter=24, inner_diameter=13, height=2.5)
 
 
 VOLUME = pi * (12**2 - 6.5**2) * 2.5

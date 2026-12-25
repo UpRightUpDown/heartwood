@@ -8,13 +8,13 @@ import heartwood as hw
 RUN, BRANCH = hw.Frame.YZ.at((-80, 0, 0)), hw.Frame(z=(1, 0, 1))
 
 
-def part():
+def part() -> hw.Body:
     outside = hw.cylinder(30.15, 230, at=RUN) + hw.cylinder(30.15, 150, at=BRANCH)
     inside = hw.cylinder(27.25, 230, at=RUN) + hw.cylinder(27.25, 150, at=BRANCH)
     return outside - inside
 
 
-def lateral(radius):
+def lateral(radius: float) -> float:
     return pi * radius**2 * (230 + 150) - 8 / 3 * radius**3 * 2**0.5
 
 

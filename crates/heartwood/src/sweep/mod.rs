@@ -15,6 +15,7 @@
 
 mod carrier;
 mod contact;
+mod corner;
 mod draw;
 mod extrude;
 mod patch;
@@ -31,6 +32,7 @@ use crate::math::Vec2;
 use crate::math::vec::vec2;
 use std::fmt;
 
+pub use corner::{Corner, corner, corner_radius};
 pub use draw::{Draw, Turn};
 pub use extrude::{extrude, extrude_between, extrude_drafted, extrude_symmetric};
 pub use patch::extrude_surface;
