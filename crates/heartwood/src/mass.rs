@@ -963,6 +963,8 @@ struct Straight {
     cos: f64,
     /// Coefficients of t, t²/2, t³/3, t⁴/4.
     poly: [[f64; 4]; 6],
+    /// These powers where the integrals start.
+    from: [f64; 4],
 }
 
 impl Straight {
@@ -980,15 +982,16 @@ impl Straight {
             [r * r * h, r * r * c + 2.0 * r * s * h, 2.0 * r * s * c + s * s * h, s * s * c],
             [r * h * h, 2.0 * r * h * c + s * h * h, r * c * c + 2.0 * s * h * c, s * c * c],
         ];
-        Straight { k, sin: s, cos: c, poly }
+        Straight { k, sin: s, cos: c, poly, from: [0.0; 4] }
     }
 
-    /// t, t²/2, t³/3, t⁴/4 at a point of the line.
+    /// t, t²/2, t³/3, t⁴/4 at a point of the line, less those at the start.
     #[inline]
     fn powers(&self, rho: f64, z: f64) -> [f64; 4] {
         let t = (rho - self.k * self.cos) * self.sin + (z + self.k * self.sin) * self.cos;
         let t2 = t * t;
-        [t, t2 / 2.0, t2 * t / 3.0, t2 * t2 / 4.0]
+        let [a, b, c, d] = self.from;
+        [t - a, t2 / 2.0 - b, t2 * t / 3.0 - c, t2 * t2 / 4.0 - d]
     }
 
     #[inline]
@@ -1255,49 +1258,23 @@ fn add(s: &mut Sum, k: f64, v: &Sum) {
     }
 }
 
-/// Adds one edge of a cylinder, cone or sphere face to the sums, and its angle
-/// integrals to `turned`.
+/// Adds one edge of a cylinder, cone or sphere face to the sums.
 fn along<P: Profile>(
     mut a: Around<P>,
     g: &EdgeGeom,
     fwd: bool,
     size: f64,
     s: &mut Sum,
-    turned: Option<&mut Trig>,
     err: &mut f64,
 ) {
     let way = turns(&g.curve, a.f, size);
-    let t = if way != 0.0 {
+    if way != 0.0 {
         let Curve::Circle { f: h, r } = &g.curve else { unreachable!() };
         let t = turn_arc(&a, g, fwd, way);
         let k = a.p.at(*r, (h.o - a.about).dot(a.f.z));
         add(s, -1.0, &combine(a.cx, a.cy, &t, &k));
-        t
     } else {
-        let before = s[11];
         integrate_edge(&mut a, g, fwd, None, &scales(size, 0.0), (TARGET, size), s, err);
-        if turned.is_none() {
-            return;
-        }
-        // An edge that runs into the apex does so along its tangent.
-        let end = |t: f64, way: f64| {
-            let (p, d) = a.c.d1(t);
-            let q = a.local(p);
-            if q.x * q.x + q.y * q.y > 1e-16 * size * size {
-                return direction(&a, t);
-            }
-            let d = a.f.dir_to_local(d) * way;
-            let rho = (d.x * d.x + d.y * d.y).sqrt();
-            (d.x / rho, d.y / rho)
-        };
-        let (p, q) = (end(g.t0, 1.0), end(g.t1, -1.0));
-        let (p, q) = if fwd { (p, q) } else { (q, p) };
-        arc(p, q, s[11] - before)
-    };
-    if let Some(turned) = turned {
-        for i in 0..10 {
-            turned[i] += t[i];
-        }
     }
 }
 
@@ -1353,15 +1330,19 @@ fn ruled_face(b: &Body, f: &Face, about: Point, size: f64, err: &mut f64) -> Sum
         Surface::Cone { r, sin, cos, .. } => (*r, *sin, *cos),
         _ => unreachable!(),
     };
-    let p = Straight::new(r, c.z, sin, cos);
+    let mut p = Straight::new(r, c.z, sin, cos);
+    // When the boundary goes around the apex or passes through it or close by, the
+    // integrals along v have to start there: the angle around the axis turns too fast to
+    // be followed, but then it counts for nothing. No face does that when the apex is
+    // farther away than the body reaches, and rounding would count for a lot from there.
     let apex = c.z - r * cos / sin;
-    let near = sin != 0.0 && vec3(c.x, c.y, apex).norm() <= size;
+    if sin != 0.0 && vec3(c.x, c.y, apex).norm() <= size {
+        p.from = p.powers(0.0, apex);
+    }
     let mut s = [0.0; 12];
-    let mut turned = [0.0; 10];
     // Full circles about the axis differ in their powers of t only, so these
     // are added up first.
     let mut rings = [0.0; 4];
-    let mut sweep = 0.0;
     for fin in f.fins() {
         let g = &*b.edge(fin.edge).geom;
         // A straight line on these surfaces runs along the axis and adds nothing. A chord
@@ -1382,25 +1363,14 @@ fn ruled_face(b: &Body, f: &Face, about: Point, size: f64, err: &mut f64) -> Sum
                 for i in 0..4 {
                     rings[i] -= way * q[i];
                 }
-                sweep += way;
                 continue;
             }
         }
         let a = Around { c: &g.curve, f: fr, about, cx: c.x, cy: c.y, p: &p, torus: None };
         let span = size.max((c.x * c.x + c.y * c.y).sqrt());
-        along(a, g, fin.fwd, span, &mut s, near.then_some(&mut turned), err);
+        along(a, g, fin.fwd, span, &mut s, err);
     }
     add(&mut s, 1.0, &combine_turn(c.x, c.y, &p.coef(&rings)));
-    for i in 0..10 {
-        turned[i] += sweep * MEAN[i];
-    }
-    // The integral along v starts somewhere on the cone, not at the apex. That
-    // makes a difference when the boundary goes around the apex or through it. No face
-    // does that when the apex is farther away than the body reaches, and the rounding in
-    // the angles would count for a lot there.
-    if near && turned[0].abs() > 1e-9 {
-        add(&mut s, 1.0, &combine(c.x, c.y, &turned, &p.at(0.0, apex)));
-    }
     s
 }
 
@@ -1412,7 +1382,7 @@ fn sphere_face(b: &Body, f: &Face, s: &Surface, about: Point, size: f64, err: &m
     for fin in f.fins() {
         let g = &*b.edge(fin.edge).geom;
         let a = Around { c: &g.curve, f: fr, about, cx: c.x, cy: c.y, p: &p, torus: None };
-        along(a, g, fin.fwd, size.max(c.norm()), &mut out, None, err);
+        along(a, g, fin.fwd, size.max(c.norm()), &mut out, err);
     }
     let sense = if f.sense { 1.0 } else { -1.0 };
     // Without the north pole the area comes out positive, with it negative.
@@ -2027,6 +1997,41 @@ mod tests {
                 let want = PI * (r + wide) * h / cs;
                 let most = if half == 0.0 { 1e-10 } else { 1e-4 };
                 near(face_mass(&b, id).area, want, most * want, "area");
+            }
+        }
+    }
+
+    /// Files with few decimals have lines that end beside the apex of a cone. There the
+    /// angle turns within a millionth of their length.
+    #[test]
+    fn a_line_that_ends_beside_an_apex_adds_no_area() {
+        for f in [Frame::WORLD, tilted(), Frame::WORLD.at(vec3(3e2, -2e2, 5.0))] {
+            for off in [0.0, 1e-9, 1e-8, 1e-7, 3e-7, 1e-6, 3e-6, 1e-5, 1e-4, 1e-3] {
+                for k in 0..40 {
+                    // Directions all around.
+                    let (sn, cs) = crate::math::sin_cos(2.4 * k as f64);
+                    let to = vec3(cs, sn, 0.2 * (k as f64 - 20.0));
+                    let mut b = Body::new();
+                    let (r, h): (f64, f64) = (2.0, 3.0);
+                    let tip = f.to_world(vec3(0.0, 0.0, h) + to * off);
+                    let [t, p, q] = [tip, f.o + f.x * r, f.o + f.y * r].map(|p| b.add_vertex(p));
+                    let (lp, lq) = (b.add_line(t, p), b.add_line(t, q));
+                    let arc = EdgeGeom::new(Curve::circle(f, r), 0.0, 0.5 * PI);
+                    let arc = b.add_edge(Arc::new(arc), [p, q]);
+                    let s = Surface::cone(f, r, -crate::math::atan2(r, h));
+                    let loops = [vec![fin(lp, true), fin(arc, true), fin(lq, false)]];
+                    let id = b.add_face(Face::new(s, true, loops));
+                    let want = 0.25 * PI * r * (r * r + h * h).sqrt();
+                    let m = face_mass(&b, id);
+                    near(m.area, want, 5.0 * off + 1e-12, "area");
+                    // The apex is in every tangent plane, so the volume between the face
+                    // and a point is that of a pyramid over the sum of all normals.
+                    let normals = vec3(0.5 * r * h, 0.5 * r * h, 0.25 * PI * r * r);
+                    let to_apex = f.o + f.z * h - reference_point(&b);
+                    let want = f.dir_to_local(to_apex).dot(normals) / 3.0;
+                    near(m.volume, want, 40.0 * off + 1e-12, "volume");
+                    assert!(m.error <= off + 1e-9, "{off} {k}: the error is {}", m.error);
+                }
             }
         }
     }
