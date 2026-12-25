@@ -388,3 +388,65 @@ fn same_loops(f: &Face, e: &[(EdgeId, EdgeId)]) -> Vec<Vec<Fin>> {
     let new = |u: &Fin| Fin { edge: e.iter().find(|x| x.0 == u.edge).unwrap().1, fwd: u.fwd };
     f.loops.iter().map(|l| l.iter().map(new).collect()).collect()
 }
+
+/// A can that a plane cuts with the slope `k`, and whose upper rim a ball of radius `r` has
+/// rounded. The centre of the ball moves on an ellipse.
+pub fn rolled(big: f64, h: f64, k: f64, r: f64) -> Doc {
+    const X: V3 = [1.0, 0.0, 0.0];
+    const Y: V3 = [0.0, 1.0, 0.0];
+    const Z: V3 = [0.0, 0.0, 1.0];
+    let mut m = Model::new(Pose::HOME);
+    let n = unit([-k, 0.0, 1.0]);
+    let side = m.cylinder([0.0; 3], Z, X, big);
+    let (low, top) = (m.plane([0.0; 3], Z, X), m.plane([0.0, 0.0, h], n, Y));
+    // The centres lie on a cylinder of radius 9 and on the plane moved down by 1.
+    let small = big - r;
+    let centre = [0.0, 0.0, h - r / n[2]];
+    let slope = |q: f64| (unit([-q, 0.0, 1.0]), unit([1.0, 0.0, q]), (1.0 + q * q).sqrt());
+    let (up, along, long) = slope(k);
+    let path = m.ellipse(centre, up, along, small * long, small);
+    let on_top = m.ellipse(add(centre, by(n, r)), up, along, small * long, small);
+    // On the side the height is that of the centre, so the slope is a little less.
+    let (up, along, long) = slope(k * small / big);
+    let on_side = m.ellipse(centre, up, along, big * long, big);
+    let mut v = vec![C(b'R'), P(side), P(top), P(path)];
+    v.extend([F(-r * 1e-3), F(-r * 1e-3), F(1.0), F(1.0), P(0), P(0), P(0), P(0)]);
+    let blend = m.shape(56, v);
+    let foot = m.circle([0.0; 3], Z, X, big);
+    let [foot, on_top, on_side] = [foot, on_top, on_side].map(|c| m.ring(c));
+    m.face(side, true, vec![vec![(foot, true)], vec![(on_side, false)]]);
+    m.face(low, false, vec![vec![(foot, false)]]);
+    m.face(blend, true, vec![vec![(on_side, true)], vec![(on_top, false)]]);
+    m.face(top, true, vec![vec![(on_top, true)]]);
+    m.finish()
+}
+
+/// A file of parts in each other, each with two places for the one below it.
+pub fn nested(levels: usize) -> Doc {
+    let mut m = Model::new(Pose::HOME);
+    m.block([0.0; 3], [1.0; 3], false);
+    let mut inner = m.body();
+    let mut d = m.doc;
+    for k in 0..levels {
+        let (top, one, two) = (d.later(), d.later(), d.later());
+        let mut v = vec![D(0), P(0), P(0), P(0)];
+        v.extend([0.0, 1.0, 0.0, -1.0, 0.0, 0.0, 0.0, 0.0, 1.0].map(F));
+        v.extend([V([0.01 * (k + 1) as f64, 0.0, 0.0]), F(1.0), D(3), NoV]);
+        let motion = d.add(100, v);
+        for (i, next, motion) in [(one, two, 0), (two, 0, motion)] {
+            let v = vec![D(0), P(0), U(1), P(inner), P(motion), P(top), P(next), P(0), P(0), P(0)];
+            d.fill(i, 11, v);
+        }
+        assembly(&mut d, top, one);
+        inner = top;
+    }
+    d
+}
+
+/// Fills in an assembly whose first instance is `first`.
+pub fn assembly(d: &mut Doc, top: u32, first: u32) {
+    let mut v = vec![D(1)];
+    v.extend((0..7).map(|_| P(0)));
+    v.extend([F(1e3), F(1e-8), P(0), P(0), P(0), U(1), P(0), U(1), P(first)]);
+    d.fill(top, 10, v);
+}

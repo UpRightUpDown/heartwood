@@ -257,14 +257,6 @@ fn a_motion_that_mirrors_and_scales() {
     }
 }
 
-fn assembly(d: &mut Doc, top: u32, first: u32) {
-    let mut v = vec![D(1)];
-    v.extend((0..8).map(|_| P(0)).take(7));
-    v.extend([F(1e3), F(1e-8), P(0), P(0), P(0), U(1), P(0), U(1), P(first)]);
-    // The key stands in front of the two sizes.
-    d.fill(top, 10, v);
-}
-
 // Wrong solids.
 
 /// What two balls of radius 5 have in common, with centres 6 mm apart. The circle between
@@ -588,31 +580,8 @@ fn a_spun_circle_that_touches_the_axis() {
 #[test]
 #[ignore = "a blend whose path is an ELLIPSE is refused"]
 fn a_rolling_ball_on_an_ellipse() {
-    let (big, h, k, r) = (10.0, 20.0, 0.5, 1.0);
-    let mut m = Model::new(Pose::HOME);
-    let n = unit([-k, 0.0, 1.0]);
-    let side = m.cylinder([0.0; 3], Z, X, big);
-    let (low, top) = (m.plane([0.0; 3], Z, X), m.plane([0.0, 0.0, h], n, Y));
-    // The centres lie on a cylinder of radius 9 and on the plane moved down by 1.
-    let small = big - r;
-    let centre = [0.0, 0.0, h - r / n[2]];
-    let slope = |q: f64| (unit([-q, 0.0, 1.0]), unit([1.0, 0.0, q]), (1.0 + q * q).sqrt());
-    let (up, along, long) = slope(k);
-    let path = m.ellipse(centre, up, along, small * long, small);
-    let on_top = m.ellipse(add(centre, by(n, r)), up, along, small * long, small);
-    // On the side the height is that of the centre, so the slope is a little less.
-    let (up, along, long) = slope(k * small / big);
-    let on_side = m.ellipse(centre, up, along, big * long, big);
-    let mut v = vec![C(b'R'), P(side), P(top), P(path)];
-    v.extend([F(-r * 1e-3), F(-r * 1e-3), F(1.0), F(1.0), P(0), P(0), P(0), P(0)]);
-    let blend = m.shape(56, v);
-    let foot = m.circle([0.0; 3], Z, X, big);
-    let [foot, on_top, on_side] = [foot, on_top, on_side].map(|c| m.ring(c));
-    m.face(side, true, vec![vec![(foot, true)], vec![(on_side, false)]]);
-    m.face(low, false, vec![vec![(foot, false)]]);
-    m.face(blend, true, vec![vec![(on_side, true)], vec![(on_top, false)]]);
-    m.face(top, true, vec![vec![(on_top, true)]]);
-    let v = volume(&read(&m.finish().text()).unwrap());
+    let (big, h, r) = (10.0, 20.0, 1.0);
+    let v = volume(&read(&rolled(big, h, 0.5, r).text()).unwrap());
     // The ball takes less than its corner of a square around the rim.
     let whole = PI * big * big * h;
     assert!(v < whole && v > whole - r * r * round_ellipse(big * 1.12, big), "{v}");
@@ -716,19 +685,7 @@ fn the_tolerance_of_an_edge_counts() {
 #[test]
 #[ignore = "half of the copies are missing, and no warning says so"]
 fn copies_beyond_the_limit_are_not_dropped_silently() {
-    let mut m = Model::new(Pose::HOME);
-    m.block([0.0; 3], [1.0; 3], false);
-    let mut inner = m.body();
-    let mut d = m.doc;
-    for _ in 0..19 {
-        let (top, one, two) = (d.later(), d.later(), d.later());
-        for (i, next) in [(one, two), (two, 0)] {
-            let v = vec![D(0), P(0), U(1), P(inner), P(0), P(top), P(next), P(0), P(0), P(0)];
-            d.fill(i, 11, v);
-        }
-        assembly(&mut d, top, one);
-        inner = top;
-    }
+    let d = nested(19);
     let x = read(&d.text()).unwrap();
     assert_eq!(x.assembly.count(), 1 << 19);
     assert!(x.assembly.placed().len() as u64 == x.assembly.count() || !x.warnings.is_empty());

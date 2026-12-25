@@ -273,6 +273,7 @@ fn seeds() -> Vec<Doc> {
     for style in [MIXED, ODD, ODD, ODD, TOLERANT, TOLERANT] {
         out.extend(list.iter().map(|b| export(b, &style, &mut r)));
     }
+    out.extend([rolled(10.0, 20.0, 0.5, 1.0), rolled(10.0, 20.0, 0.1, 3.0), nested(3), nested(12)]);
     out
 }
 
@@ -312,7 +313,11 @@ fn main() {
                         for _ in 0..1 + below(&mut r, 3) {
                             mutate(&mut d, &mut r);
                         }
-                        let t = if r.unit() < 0.5 { d.text() } else { d.binary() };
+                        let t = match r.unit() {
+                            x if x < 0.15 && d.nodes.iter().any(|n| n.kind == 13) => old(&d),
+                            x if x < 0.5 => d.text(),
+                            _ => d.binary(),
+                        };
                         if r.unit() < 0.1 { bytes(&t, &mut r) } else { t }
                     };
                     // If the process dies or hangs, this file is the one.
