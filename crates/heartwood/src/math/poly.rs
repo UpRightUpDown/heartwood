@@ -9,7 +9,7 @@
 use smallvec::SmallVec;
 use std::sync::OnceLock;
 
-/// Largest polynomial degree handled here.
+/// Largest degree of a polynomial that is given by its values.
 pub const MAX_DEGREE: usize = 16;
 
 pub type Params = SmallVec<[f64; 12]>;
@@ -301,12 +301,7 @@ pub fn turning_points(vals: &[f64], noise: f64, mut emit: impl FnMut(f64)) {
     if n < 2 {
         return;
     }
-    let inv = &table(n).1;
-    let m = n + 1;
-    let mut c = [0.0; MAX_DEGREE + 1];
-    for i in 0..m {
-        c[i] = (0..m).map(|j| inv[i * m + j] * vals[j]).sum();
-    }
+    let c = coefficients(vals);
     let mut d = [0.0; MAX_DEGREE + 1];
     let mut total = 0.0;
     for i in 0..n {
@@ -325,13 +320,19 @@ pub fn roots_from_values(vals: &[f64], noise: f64, mut emit: impl FnMut(f64)) {
     if vals.iter().all(|v| v.abs() <= noise) {
         return;
     }
+    bernstein_roots(&coefficients(vals)[..vals.len()], &mut emit);
+}
+
+/// Bernstein coefficients of the polynomial with these values at [`nodes`], as
+/// many as there are values.
+pub fn coefficients(vals: &[f64]) -> [f64; MAX_DEGREE + 1] {
     let m = vals.len();
     let inv = &table(m - 1).1;
     let mut c = [0.0; MAX_DEGREE + 1];
     for i in 0..m {
         c[i] = (0..m).map(|j| inv[i * m + j] * vals[j]).sum();
     }
-    bernstein_roots(&c[..m], &mut emit);
+    c
 }
 
 /// Roots in `(0, 1)` of a polynomial in Bernstein form. A root of higher
@@ -440,10 +441,29 @@ pub fn quadratic(a: f64, b: f64, c: f64) -> SmallVec<[f64; 2]> {
 }
 
 /// Turning points of an arbitrary smooth function, from piecewise polynomial
-/// models of degree 8 that are split until they match the function to `err`.
+/// models of degree 8 that are split until they match the function to `err` at
+/// three more places.
+///
+/// Three places prove nothing. A function that is made to match there and waves
+/// between them loses its turning points here. So this is only for functions of
+/// which no better form is known: distances to free-form surfaces, and distances
+/// along curves that are found by Newton's method. Callers split the range where
+/// the function is not smooth. A polynomial has its turning points from its
+/// coefficients instead.
+///
+/// `err` may be smaller than the rounding error of `g`. The search stops at that
+/// error too, which it measures.
 pub fn turning_points_of(g: &impl Fn(f64) -> f64, t0: f64, t1: f64, err: f64, out: &mut Params) {
     const N: usize = 8;
-    fn go(g: &impl Fn(f64) -> f64, a: f64, b: f64, err: f64, depth: u32, out: &mut Params) {
+    // `last` is the error of the piece that this one is a half of.
+    fn go(
+        g: &impl Fn(f64) -> f64,
+        (a, b): (f64, f64),
+        err: f64,
+        last: f64,
+        depth: u32,
+        out: &mut Params,
+    ) {
         let xs = nodes(N);
         let mut v = [0.0; N + 1];
         for i in 0..=N {
@@ -453,8 +473,8 @@ pub fn turning_points_of(g: &impl Fn(f64) -> f64, t0: f64, t1: f64, err: f64, ou
         // would only chase that.
         let size = v.iter().fold(0.0, |m: f64, x| m.max(x.abs()));
         let least = v.iter().fold(f64::INFINITY, |m: f64, x| m.min(x.abs()));
-        let rounding = 64.0 * f64::EPSILON * size;
-        let known = err.max(rounding);
+        let coarse = 64.0 * f64::EPSILON * size;
+        let known = err.max(coarse);
         let model = |x: f64| -> f64 {
             // Barycentric interpolation at Chebyshev points of the second kind.
             let (mut num, mut den) = (0.0, 0.0);
@@ -469,24 +489,43 @@ pub fn turning_points_of(g: &impl Fn(f64) -> f64, t0: f64, t1: f64, err: f64, ou
             }
             num / den
         };
-        let ok = [0.0903, 0.4371, 0.8237]
+        let off = [0.0903, 0.4371, 0.8237]
             .iter()
-            .all(|&x| (model(x) - g(a + (b - a) * x)).abs() <= known);
+            .fold(0.0, |w: f64, &x| w.max((model(x) - g(a + (b - a) * x)).abs()));
+        // Half the length makes the error of a good fit hundreds of times
+        // smaller. One that stays comes from waves or from rounding. A fit turns
+        // rounding of one unit into an error of four at most.
+        let ok = off <= known || (off > 0.125 * last && off <= 8.0 * rounding(g, a, b));
         // The rounding of large values can hide a whole crossing where the function
         // comes near zero. The values there are small and known better, so the search
         // goes on until they are apart from the large ones. Each step halves the
         // interval, and 40 of them leave less than 1e-12 of it.
-        let hidden = rounding > err && least < 0.1 * size;
+        let hidden = coarse > err && least < 0.1 * size;
         if (!ok && depth < 12) || (hidden && depth < 40) {
             let m = 0.5 * (a + b);
-            go(g, a, m, err, depth + 1, out);
+            go(g, (a, m), err, off, depth + 1, out);
             out.push(m);
-            go(g, m, b, err, depth + 1, out);
+            go(g, (m, b), err, off, depth + 1, out);
             return;
         }
         turning_points(&v, known, |x| out.push(a + (b - a) * x));
     }
-    go(g, t0, t1, err, 0, out);
+    go(g, (t0, t1), err, f64::INFINITY, 0, out);
+}
+
+/// About the size of the rounding error of `g` between `a` and `b`.
+///
+/// The second difference over steps of 1e-7 of the length is 1e-14 of the second
+/// derivative by the part of the length. Even a wave that goes up and down a
+/// hundred times in the piece has less than 1e-8 of its height there. So what
+/// shows is rounding, of `g` and of its parameter.
+fn rounding(g: &impl Fn(f64) -> f64, a: f64, b: f64) -> f64 {
+    let h = 1e-7 * (b - a);
+    [0.2113, 0.5487, 0.7891]
+        .map(|x| a + (b - a) * x)
+        .map(|t| (g(t - h) - 2.0 * g(t) + g(t + h)).abs())
+        .into_iter()
+        .fold(0.0, f64::max)
 }
 
 #[cfg(test)]
@@ -543,6 +582,39 @@ mod tests {
             let mut found = Vec::new();
             bernstein_roots(&[-0.9742 * sign, 0.5129 * sign, 0.0], &mut |t| found.push(t));
             assert_eq!(found, [0.4871]);
+        }
+    }
+
+    #[test]
+    fn waves_larger_than_the_error_are_found() {
+        // Waves of 500 times the error, too fine for the first few pieces.
+        let (tol, high) = (1e-7, 5e-5);
+        let g = |t: f64| high * libm::sin(150.0 * t + 0.3);
+        let mut turning = Params::new();
+        turning_points_of(&g, 0.0, 1.0, tol, &mut turning);
+        assert_eq!(zeros(g, 0.0, 1.0, &turning, tol).points().len(), 47);
+    }
+
+    #[test]
+    fn rounding_is_not_searched() {
+        // The height of a flat hyperbola with its centre far away, which is rounded
+        // to 1e-10, and one that is nothing but rounding at its start.
+        let far = |t: f64| (1e6 + 1500.0 * libm::cosh(t)) - 1e6 - 2500.0;
+        let flat = |t: f64| (1e3 + 0.1 * t * t * t * t) - 1e3 - 0.01;
+        for err in [1e-13, 0.0] {
+            let calls = std::cell::Cell::new(0);
+            for (g, turn) in [(&far as &dyn Fn(f64) -> f64, 0.0), (&flat, 0.0)] {
+                calls.set(0);
+                let g = |t: f64| {
+                    calls.set(calls.get() + 1);
+                    g(t)
+                };
+                let mut out = Params::new();
+                turning_points_of(&g, -0.5, 1.5, err, &mut out);
+                assert!(calls.get() < 300, "{}", calls.get());
+                assert!(out.iter().any(|t| (t - turn).abs() < 1e-2), "{out:?}");
+                assert_eq!(zeros(g, -0.5, 1.5, &out, 1e-7).points().len(), 1);
+            }
         }
     }
 

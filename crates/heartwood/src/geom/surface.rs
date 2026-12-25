@@ -2,7 +2,7 @@
 //! intersection and boolean code works with.
 
 use super::Mover;
-use super::free::Free;
+use super::free::{Beside, Free};
 use super::nurbs::NurbsSurface;
 use crate::math::vec::vec2;
 use crate::math::{
@@ -462,7 +462,38 @@ impl Surface {
                 ((major - m2).abs() + (minor - n2).abs() + f.o.dist(g.o) + s <= tol).then_some(true)
             }
             (Surface::Nurbs(a), Surface::Nurbs(b)) if a == b => Some(true),
-            (Surface::Nurbs(s), o) | (o, Surface::Nurbs(s)) => s.lies_on(o, region, tol, None),
+            (Surface::Nurbs(_), _) | (_, Surface::Nurbs(_)) => {
+                self.runs_along(other, region, tol, None)
+            }
+            _ => None,
+        }
+    }
+
+    /// The same where at least one of them is free-form. When they are known to
+    /// coincide around the point `seen`, they count as the same if they do so
+    /// wherever they come close.
+    pub(crate) fn runs_along(
+        &self,
+        o: &Surface,
+        region: &Aabb,
+        tol: f64,
+        seen: Option<Point>,
+    ) -> Option<bool> {
+        let agrees = |b: Beside| if let Beside::Runs(agrees) = b { Some(agrees) } else { None };
+        match (self, o) {
+            // Each may have a bump that the points taken on the other one miss,
+            // or lie on so little of the other that no two points fall on it.
+            (Surface::Nurbs(a), Surface::Nurbs(b)) => {
+                let one = a.lies_on(o, region, tol, seen);
+                if one == Beside::Crosses {
+                    return None;
+                }
+                let two = b.lies_on(self, region, tol, seen);
+                agrees(one).or(agrees(two)).filter(|_| two != Beside::Crosses)
+            }
+            (Surface::Nurbs(s), o) | (o, Surface::Nurbs(s)) => {
+                agrees(s.lies_on(o, region, tol, seen))
+            }
             _ => None,
         }
     }

@@ -6,17 +6,21 @@
 //!    bend. One evaluation then says what a whole cell of a patch can do.
 //! 2. `cells` splits pairs of cells until each is proved to be empty or to hold
 //!    only branches that run one way, and joins the points on the sides of the
-//!    cells. `roots` finds those points, without missing any.
-//! 3. `contact` deals with places where the surfaces touch.
+//!    cells. `gap` does the same for cells that are nearly parallel, and `roots`
+//!    finds the points, without missing any.
+//! 3. `contact` deals with places where the surfaces touch within tolerance.
 //! 4. `curves` follows the joined points and spaces the result evenly.
 //!
-//! Nothing is sampled in the hope of hitting a branch, so small loops are found
-//! like any others. All work is counted, and when it goes beyond a limit the
-//! answer is an error and not an incomplete result.
+//! Whether there is a branch is decided by bounds and never by samples, so small
+//! loops are found like any others. A branch counts when one surface gets to
+//! both sides of the other by more than the tolerance. All work is counted, and
+//! when it goes beyond a limit the answer is an error and not an incomplete
+//! result.
 
 mod cells;
 mod contact;
 mod curves;
+mod gap;
 mod other;
 mod roots;
 mod side;
@@ -27,6 +31,7 @@ use crate::geom::Surface;
 use crate::geom::nurbs::NurbsSurface;
 use crate::math::{Aabb, Point, Vec2, Vec3};
 use cells::{Fail, Tracer};
+use contact::STRAIGHT;
 use other::{Against, Smooth};
 use side::Side;
 use smallvec::SmallVec;
@@ -57,6 +62,14 @@ pub struct FreeLine {
     /// parameters has no effect, that one jumps.
     pub uv: [Vec<Vec2>; 2],
     pub closed: bool,
+    /// The ways from one point to the next that lead through a place where the
+    /// surfaces touch, by the number of the point before. The cubic between the
+    /// points is within tolerance of both surfaces there, and it is no use to
+    /// look for something closer.
+    pub held: Vec<u32>,
+    /// The unit direction of the line at the ends of those ways, and zero at the
+    /// other points. Empty when there are no such ways.
+    pub toward: Vec<Vec3>,
 }
 
 /// A point where the surfaces touch and branches meet.
@@ -106,21 +119,25 @@ type Border = ((f64, f64), (f64, f64));
 const BEYOND: f64 = 100.0;
 
 /// Directions of the small shift that takes the model out of any special
-/// position, and its size compared to the first one.
-const SHIFTS: [(Vec3, f64); 6] = [
-    (Vec3::new(0.5377, 0.6121, 0.5798), 1.0),
-    (Vec3::new(-0.3301, 0.4517, 0.8288), 1.7),
-    (Vec3::new(0.7713, -0.5179, 0.3699), 0.6),
-    (Vec3::new(0.2917, 0.8063, -0.5146), 3.1),
-    (Vec3::new(-0.6673, -0.1411, 0.7313), 5.3),
-    (Vec3::new(0.4409, -0.7927, -0.4211), 0.3),
+/// position, its size compared to the first one, and how straight an arm has to
+/// run into a place of contact, by the cosine of the angle.
+///
+/// The surfaces are within tolerance everywhere on the way of an arm, whatever
+/// its angle. So a bend there is no fault, only a shape that is a little less
+/// good, and it is allowed when nothing better was found.
+const SHIFTS: [(Vec3, f64, f64); 6] = [
+    (Vec3::new(0.5377, 0.6121, 0.5798), 1.0, STRAIGHT),
+    (Vec3::new(-0.3301, 0.4517, 0.8288), 1.7, STRAIGHT),
+    (Vec3::new(0.7713, -0.5179, 0.3699), 0.6, 0.9),
+    (Vec3::new(0.2917, 0.8063, -0.5146), 3.1, 0.8),
+    (Vec3::new(-0.6673, -0.1411, 0.7313), 5.3, 0.65),
+    (Vec3::new(0.4409, -0.7927, -0.4211), 0.3, 0.5),
 ];
 
 /// Intersects a NURBS surface with another surface.
 ///
 /// Everything inside `region` is found. Lines may run on a little outside it.
-/// Points and curves where the surfaces only touch are left out. One known limit
-/// is a pole that lies on a curve of contact, where the work may run out.
+/// Points and curves where the surfaces only touch are left out.
 pub fn trace(a: &NurbsSurface, b: Other, region: &Aabb, tol: f64) -> Result<FreeTrace, FreeError> {
     // A free-form surface in the shared surface type is treated as what it is.
     let (b, end) = match b {
@@ -130,17 +147,22 @@ pub fn trace(a: &NurbsSurface, b: Other, region: &Aabb, tol: f64) -> Result<Free
         },
         Other::Nurbs(s) => (b, s.domain()),
     };
-    trace_within(a, b, [a.domain(), end], region, tol)
+    trace_within(a, b, [a.domain(), end], region, tol, true)
 }
 
 /// The same for surfaces that were made to reach beyond their borders. There
 /// they may touch in any way, as only what lies within the borders matters.
+///
+/// With `stop_at_area` it gives up as soon as the surfaces seem to be the same
+/// over an area. That is a guess from samples, and without it the work may run
+/// out where they are.
 pub(super) fn trace_within(
     a: &NurbsSurface,
     b: Other,
     borders: [Border; 2],
     region: &Aabb,
     tol: f64,
+    stop_at_area: bool,
 ) -> Result<FreeTrace, FreeError> {
     let mut near = region.grow(tol).intersection(a.bounds().grow(tol));
     if let Other::Nurbs(b) = b {
@@ -149,6 +171,11 @@ pub(super) fn trace_within(
     if near.is_empty() {
         return Ok(FreeTrace::default());
     }
+    // Very uneven weights within a patch spoil all bounds on it.
+    let even = [Some(a), if let Other::Nurbs(b) = b { Some(b) } else { None }]
+        .map(|s| s.and_then(NurbsSurface::evened));
+    let a = even[0].as_ref().unwrap_or(a);
+    let b = even[1].as_ref().map_or(b, Other::Nurbs);
     let origin = near.center();
     let smooth = match b {
         Other::Analytic(s) => {
@@ -182,11 +209,13 @@ pub(super) fn trace_within(
     if list.is_empty() || (smooth.is_none() && others.is_empty()) {
         return Ok(FreeTrace::default());
     }
-    if let Some(s) = &smooth {
-        far = far.max(s.size());
-    }
-    // Rounding in the evaluation of a patch, with room to spare.
-    let noise = 2e-15 * far;
+    // Rounding in the evaluation of a point on both surfaces.
+    let noise = rounding(a, far)
+        + match (&smooth, b) {
+            (Some(s), _) => 8.0 * f64::EPSILON * far.max(s.size()),
+            (_, Other::Nurbs(b)) => rounding(b, far),
+            _ => 0.0,
+        };
     let step = (1e3 * noise).min((0.01 * tol).max(8.0 * noise));
     let tiny = 1e-15 * origin.abs().max_elem() + 4.0 * noise;
     let margin = 30.0 * step;
@@ -219,20 +248,34 @@ pub(super) fn trace_within(
     }
     let local = Aabb { min: near.min - origin, max: near.max - origin };
     let mut t = Tracer::new(side, other, local, tol, noise);
-    for (way, size) in SHIFTS {
+    t.stop_at_area = stop_at_area;
+    for (way, size, straight) in SHIFTS {
+        t.straight = straight;
         let got =
             t.run(&pairs, way * (step * size)).and_then(|()| t.curves(100.0 * step + 1e-9 * far));
         match got {
             Ok(out) => return Ok(FreeTrace { beside: t.beside(), ..out }),
             Err(Fail::Area(p)) => return Err(FreeError::Overlap(p + origin)),
             Err(Fail::Hard) => return Err(FreeError::Unresolved),
-            Err(Fail::Again) => {
-                t.zone_size *= 0.6;
-                t.thorough = true;
-            }
+            Err(Fail::Again) => t.thorough = true,
         }
     }
     Err(FreeError::Unresolved)
+}
+
+/// Bound on the rounding error of a point on a surface whose control points are
+/// no farther than `far` from the origin along any axis.
+///
+/// Every step up to a Bernstein polynomial of degree `p` rounds a product, a sum
+/// and a factor `1 - x`, and each control point adds one more in the sum over
+/// them. All terms are positive, so the point is off by at most
+/// `4 (p + q) + 4` roundings of a number of the size `far`. The division by the
+/// weight doubles that. Three coordinates make up the length.
+fn rounding(s: &NurbsSurface, far: f64) -> f64 {
+    let (p, q) = s.degrees();
+    let count = (4 * (p + q) + 4) as f64;
+    let count = if s.is_rational() { 2.0 * count + 2.0 } else { count };
+    3f64.sqrt() * count * 0.5 * f64::EPSILON * far
 }
 
 /// Pairs of boxes from both lists that are within `gap` of each other.

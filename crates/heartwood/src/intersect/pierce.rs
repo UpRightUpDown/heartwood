@@ -2,8 +2,10 @@
 //!
 //! The tree of the surface and boxes around pieces of the curve show where the
 //! two can come close. Nearly everywhere the cones of the normals and tangents
-//! prove that a piece meets a cell at an angle, so once at most, and Newton's
-//! method finds that place.
+//! show that a piece meets a cell at an angle, so once at most, and Newton's
+//! method finds that place. For lines, conics and NURBS curves the cones are
+//! bounds. For section curves they rest on the tangents at the nodes, which are
+//! set close enough together that the curve turns evenly between them.
 //!
 //! What is left are pieces that run along the surface. They are grouped by
 //! sheets, so that a curve next to two walls of one surface is followed for each
@@ -22,7 +24,7 @@ struct Near<'a> {
     t0: f64,
     t1: f64,
     cell: &'a Cell,
-    /// Whether the distance is known to rise or to fall all along the piece.
+    /// See [`Piece::steady`].
     steady: bool,
     group: u32,
 }
@@ -40,26 +42,57 @@ struct Piece {
 
 impl Piece {
     fn new(c: &Curve, t0: f64, t1: f64) -> Piece {
+        let none = (Vec3::X, std::f64::consts::PI);
         let dir = |t: f64| c.d1(t).1.try_unit();
-        let m = 0.5 * (t0 + t1);
-        let (axis, spread) = match (dir(t0), dir(m), dir(t1)) {
-            _ if matches!(c, Curve::Line { .. }) => (dir(m).unwrap_or(Vec3::X), 0.0),
-            (Some(a), Some(b), Some(d)) => {
-                // Pieces are smooth. The factor covers uneven turning.
-                (b, 1.5 * a.angle(b).max(d.angle(b)) + 1e-9)
-            }
-            _ => (Vec3::X, std::f64::consts::PI),
+        let (axis, spread) = match c {
+            Curve::Line { d, .. } => (*d, 0.0),
+            Curve::Nurbs(n) => n.tangent_cone(t0, t1).unwrap_or(none),
+            // The tangent of a conic turns one way in a plane, and that of a
+            // section curve little between two nodes. The factor covers uneven
+            // turning.
+            _ => match (dir(t0), dir(0.5 * (t0 + t1)), dir(t1)) {
+                (Some(a), Some(b), Some(d)) => (b, 1.5 * a.angle(b).max(d.angle(b)) + 1e-9),
+                _ => none,
+            },
         };
         let ends = [c.eval(t0), c.eval(t1)];
         Piece { t0, t1, bbox: c.bbox(t0, t1), axis, spread, ends }
     }
 
+    /// Whether the distance from the cell can only rise or only fall along the piece.
+    fn steady(&self, cell: &Cell) -> bool {
+        self.steep(cell) > cell.spread + self.spread + 1e-6
+    }
+
+    /// The same for the piece and the cell with as much again around them, which is as
+    /// far as [`crossing`] goes. Over three times the length the normals and tangents
+    /// spread about three times as far.
+    fn steady_beyond(&self, cell: &Cell) -> bool {
+        self.steep(cell) > 3.0 * (cell.spread + self.spread) + 1e-6
+    }
+
+    /// The angle between the piece and the tangent plane in the middle of the cones.
+    fn steep(&self, cell: &Cell) -> f64 {
+        asin(self.axis.dot(cell.axis).abs().min(1.0))
+    }
+
     /// Whether the piece lies above or below everything in a cell, seen along
     /// the middle of the cell's normals.
     fn clear_of(&self, cell: &Cell, tol: f64) -> bool {
-        let [x, y] = self.ends.map(|p| p.dot(cell.axis));
+        self.outside(cell.axis, cell.slab, tol)
+    }
+
+    /// Whether the piece passes beside a cell, seen along the curve and the surface.
+    fn beside(&self, cell: &Cell, free: &Free, tol: f64) -> bool {
+        let side = self.axis.cross(cell.axis).try_unit();
+        side.is_some_and(|d| self.outside(d, free.extent(cell, d), tol))
+    }
+
+    /// Whether the piece is more than `tol` away from a range along a direction.
+    fn outside(&self, along: Vec3, range: (f64, f64), tol: f64) -> bool {
+        let [x, y] = self.ends.map(|p| p.dot(along));
         let pad = tol + self.ends[0].dist(self.ends[1]) * self.spread;
-        self.spread < 1.0 && (x.min(y) - pad > cell.slab.1 || x.max(y) + pad < cell.slab.0)
+        self.spread < 1.0 && (x.min(y) - pad > range.1 || x.max(y) + pad < range.0)
     }
 }
 
@@ -69,29 +102,26 @@ pub(super) fn curve_free(c: &Curve, t0: f64, t1: f64, free: &Free, tol: f64) -> 
     // Every place with the parameters on the surface, to tell when two pieces
     // found the same one.
     let mut found: SmallVec<[(Zero, Vec2); 8]> = SmallVec::new();
-    for n in near.iter_mut().filter(|n| n.steady) {
-        match crossing(c, n, (t0, t1), n.cell, free, tol) {
-            Meet::At(t, uv, slope) => {
-                // At an end of the range it counts when the end is on the
-                // surface within tolerance.
-                let side = if slope > 0.0 { 1 } else { -1 };
-                let pad = tol / slope.abs();
-                let z = if t <= t0 + pad {
-                    Zero { t: t0, before: 0, after: side }
-                } else if t >= t1 - pad {
-                    Zero { t: t1, before: -side, after: 0 }
-                } else {
-                    Zero { t, before: -side, after: side }
-                };
-                if t >= t0 - pad && t <= t1 + pad {
-                    found.push((z, uv));
-                }
+    near.retain(|n| {
+        let Some(hits) = meet(c, n, (t0, t1), free, tol) else { return true };
+        for (t, uv, slope) in hits {
+            // At an end of the range it counts when the end is on the surface within
+            // tolerance.
+            let side = if slope > 0.0 { 1 } else { -1 };
+            let pad = tol / slope.abs();
+            let z = if t <= t0 + pad {
+                Zero { t: t0, before: 0, after: side }
+            } else if t >= t1 - pad {
+                Zero { t: t1, before: -side, after: 0 }
+            } else {
+                Zero { t, before: -side, after: side }
+            };
+            if t >= t0 - pad && t <= t1 + pad {
+                found.push((z, uv));
             }
-            Meet::Not => {}
-            Meet::Unclear => n.steady = false,
         }
-    }
-    near.retain(|n| !n.steady);
+        false
+    });
     group(&mut near, free);
     let groups = near.iter().map(|n| n.group + 1).max().unwrap_or(0);
     for g in 0..groups {
@@ -124,20 +154,121 @@ pub(super) fn curve_free(c: &Curve, t0: f64, t1: f64, free: &Free, tol: f64) -> 
     Zeros::At(out)
 }
 
-/// What Newton's method says about a piece and a cell that it meets at an angle.
+/// A place where a curve crosses the surface: the parameter, the place on the surface,
+/// and how fast the curve rises over the surface there.
+type Hit = (f64, Vec2, f64);
+
+/// What Newton's method says.
 enum Meet {
-    /// The parameter, the place on the surface, and how fast the curve rises
-    /// over the surface there.
-    At(f64, Vec2, f64),
+    At(Hit),
     Not,
     Unclear,
 }
 
-/// Solves `surface(u, v) = curve(t)`, starting in the middle of both.
-fn crossing(c: &Curve, n: &Near, range: (f64, f64), cell: &Cell, free: &Free, tol: f64) -> Meet {
+/// Where a piece meets its cell, or nothing when that is not decided.
+///
+/// In a steady pair Newton's method finds the place in a few steps, and there is no
+/// other one. When it finds nothing, or a place outside, that alone proves nothing.
+/// Next to a pole the parameters run away from it, and a curve that passes below a tip
+/// leaves through one cell at the pole and comes in through another, so the place
+/// outside can be the other of the two. A pair at a pole is cut towards the pole then,
+/// until the curve is clear of the part at the tip. The parts beside it have no pole
+/// and are looked at one by one. They are halved until there is one place at most, or
+/// none because the curve is clear of the box or passes above, below or beside all of
+/// the part.
+///
+/// What is left at the size of the tolerance is not decided here. Such a piece touches
+/// the surface, or an end of the curve is next to it.
+///
+/// A place just outside of a cell away from a pole is taken at its word. Such a cell
+/// is flat, and the sheet goes on beside it without a turn. A part of a cell at a pole
+/// need not be flat, so there the curve has to be steeper than the normals beside the
+/// part can spread.
+fn meet(
+    c: &Curve,
+    n: &Near,
+    range: (f64, f64),
+    free: &Free,
+    tol: f64,
+) -> Option<SmallVec<[Hit; 2]>> {
+    let mut out = SmallVec::new();
+    let pole = free.at_pole(n.cell);
+    let all = (n.t0, n.t1);
+    if n.steady {
+        match crossing(c, (all, n.cell), (all, n.cell), range, free, tol) {
+            Meet::At(hit) => {
+                out.push(hit);
+                return Some(out);
+            }
+            Meet::Not if !pole => return Some(out),
+            _ => {}
+        }
+    } else if !pole {
+        return None;
+    }
+    // Measured on rays that pass four tips within 1e-6 to 0.5, a pair takes 14 halvings
+    // on average, and one in 300,000 takes more than this.
+    let mut left = 2000;
+    let mut todo = vec![(Piece::new(c, n.t0, n.t1), n.cell.clone())];
+    while let Some((p, cell)) = todo.pop() {
+        let steady = n.steady || p.steady(&cell);
+        // A steady pair either has its place in here or next door. A hundredth of the
+        // tolerance is more than rounding does to a box. The ends of the curve may lie
+        // off the surface, and a pair that is not steady may touch it.
+        let inner = p.t0 != range.0 && p.t1 != range.1;
+        let room = if steady && inner { 1e-2 * tol } else { tol };
+        if !p.bbox.grow(room).overlaps(&cell.bbox) || p.clear_of(&cell, room) {
+            continue;
+        }
+        let part = ((p.t0, p.t1), &cell);
+        if steady && !free.at_pole(&cell) {
+            // In a steady pair any place in all of it is the only one.
+            let within = if n.steady { (all, n.cell) } else { part };
+            match crossing(c, part, within, range, free, tol) {
+                Meet::At(hit) => {
+                    out.push(hit);
+                    if n.steady {
+                        return Some(out);
+                    }
+                    continue;
+                }
+                Meet::Not if p.steady_beyond(&cell) => continue,
+                _ => {}
+            }
+        }
+        // The boxes around a line and a thin cell that lie askew are much too large.
+        if p.beside(&cell, free, room) {
+            continue;
+        }
+        let (long, wide) = (p.bbox.diagonal(), cell.bbox.diagonal());
+        if left == 0 || long.max(wide) <= room {
+            return None;
+        }
+        left -= 1;
+        if long > wide {
+            let m = 0.5 * (p.t0 + p.t1);
+            todo.extend([(p.t0, m), (m, p.t1)].map(|(a, b)| (Piece::new(c, a, b), cell.clone())));
+        } else {
+            todo.extend(free.finer(&cell, !p.steady_beyond(&cell))?.map(|x| (p, x)));
+        }
+    }
+    Some(out)
+}
+
+/// Solves `surface(u, v) = curve(t)`, starting in the middle of a part of the curve and
+/// of a cell. A place `within` another part and cell counts, which hold the first ones.
+/// `Not` says that there is a place outside of these, and nothing about the inside.
+fn crossing(
+    c: &Curve,
+    ((t0, t1), cell): ((f64, f64), &Cell),
+    ((w0, w1), whole): ((f64, f64), &Cell),
+    range: (f64, f64),
+    free: &Free,
+    tol: f64,
+) -> Meet {
     let s = free.surface();
-    let (hu, hv, ht) = (cell.u.1 - cell.u.0, cell.v.1 - cell.v.0, n.t1 - n.t0);
-    let mut t = 0.5 * (n.t0 + n.t1);
+    let (hu, hv, ht) = (cell.u.1 - cell.u.0, cell.v.1 - cell.v.0, t1 - t0);
+    let mut t = 0.5 * (t0 + t1);
     let mut at = vec2(0.5 * (cell.u.0 + cell.u.1), 0.5 * (cell.v.0 + cell.v.1));
     let holds = |r: (f64, f64), x: f64, pad: f64| x >= r.0 - pad && x <= r.1 + pad;
     let mut held = 0;
@@ -162,24 +293,32 @@ fn crossing(c: &Curve, n: &Near, range: (f64, f64), cell: &Cell, free: &Free, to
             to.x.clamp(cell.u.0 - 0.5 * hu, cell.u.1 + 0.5 * hu),
             to.y.clamp(cell.v.0 - 0.5 * hv, cell.v.1 + 0.5 * hv),
         );
-        // A place outside the cell twice in a row is not going to come back.
+        // Most places outside the cell do not come back. That is no proof, only a
+        // reason to try something else.
         held = if next == to { 0 } else { held + 1 };
         if held > 2 {
-            return Meet::Not;
+            return Meet::Unclear;
         }
-        let small = su.abs() <= 1e-9 * hu && sv.abs() <= 1e-9 * hv && st.abs() <= 1e-9 * ht;
-        t = (t + st).clamp(n.t0 - 0.5 * ht, n.t1 + 0.5 * ht);
+        // Beside a pole a parameter is only as good as rounding leaves it, so a step that
+        // is short in space counts as well.
+        let short = 1e-4 * tol;
+        let small = |step: f64, all: f64, slope: Vec3| {
+            step.abs() <= 1e-9 * all || step.abs() * slope.norm() <= short
+        };
+        let small = small(su, hu, du) && small(sv, hv, dv) && small(st, ht, d);
+        t = (t + st).clamp(t0 - 0.5 * ht, t1 + 0.5 * ht);
         at = next;
         if small {
             let slope = det / l2.sqrt();
             // An end of the curve may lie a little off the surface.
-            let end = n.t0 == range.0 && t < n.t0 || n.t1 == range.1 && t > n.t1;
+            let end = w0 == range.0 && t < w0 || w1 == range.1 && t > w1;
             let slack = if end { tol / slope.abs() } else { 0.0 };
-            let reach = slack * d.norm();
-            let inside = holds(cell.u, at.x, 1e-7 * hu + 2.0 * reach / du.norm())
-                && holds(cell.v, at.y, 1e-7 * hv + 2.0 * reach / dv.norm())
-                && holds((n.t0, n.t1), t, 1e-7 * ht + slack);
-            return if inside { Meet::At(t, s.confine(at), slope) } else { Meet::Not };
+            // On a border rounding must not put the place outside of both cells.
+            let reach = slack * d.norm() + short;
+            let inside = holds(whole.u, at.x, 1e-7 * hu + 2.0 * reach / du.norm())
+                && holds(whole.v, at.y, 1e-7 * hv + 2.0 * reach / dv.norm())
+                && holds((w0, w1), t, 1e-7 * ht + reach / d.norm());
+            return if inside { Meet::At((t, s.confine(at), slope)) } else { Meet::Not };
         }
     }
     Meet::Unclear
@@ -307,8 +446,7 @@ fn close_pieces<'a>(c: &Curve, t0: f64, t1: f64, free: &'a Free, tol: f64) -> Ve
         } else if let Some(two) = halves {
             todo.extend(two.iter().map(|c| (p, c)));
         } else {
-            let steep = asin(p.axis.dot(cell.axis).abs().min(1.0));
-            let steady = steep > cell.spread + p.spread + 1e-6;
+            let steady = p.steady(cell);
             let group = near.len() as u32;
             near.push(Near { t0: p.t0, t1: p.t1, cell, steady, group });
         }

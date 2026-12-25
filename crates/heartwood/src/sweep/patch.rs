@@ -15,6 +15,10 @@ use std::sync::Arc;
 /// square enough to `by` that the motion leaves it everywhere on one side. Where
 /// it does not, the error is [`SweepError::Flat`], and where that cannot be
 /// decided it is [`SweepError::NotProved`].
+///
+/// The surface must also not overlap itself when seen along `by`, because the
+/// solid would then pass through itself. Neither this function nor `check` looks
+/// for that, but `audit` does.
 pub fn extrude_surface(s: &NurbsSurface, by: Vec3) -> Result<Body, SweepError> {
     let (dir, height) = (by.try_unit().ok_or(SweepError::Flat)?, by.norm());
     if !(height > TOL && height.is_finite()) {

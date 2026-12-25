@@ -301,6 +301,7 @@ impl NurbsCurve {
         let (mut c, mut d1, mut d2) = self.d2(t);
         let mut dist = c.dist2(p);
         let noise = self.noise(p);
+        let is_small = |t: f64, step: f64| step.abs() <= 1e-9 * self.axis.wide(t);
         for _ in 0..steps {
             let r = c - p;
             let slope = r.dot(d1);
@@ -324,14 +325,14 @@ impl NurbsCurve {
                     moved = true;
                     break;
                 }
-                if step.abs() <= 1e-9 * self.axis.length() {
+                if is_small(t, step) {
                     break;
                 }
                 step *= 0.25;
             }
             // Newton doubles the number of correct digits, so after a step
             // this small the next one would be below rounding error.
-            if !moved || (step.abs() <= 1e-9 * self.axis.length() && h == bend) {
+            if !moved || (h == bend && is_small(t, step)) {
                 break;
             }
         }
@@ -365,20 +366,29 @@ impl NurbsCurve {
     }
 
     fn part_box(&self, t0: f64, t1: f64) -> Aabb {
+        let mut out = Aabb::EMPTY;
+        self.nets_in(t0, t1, |k, net| {
+            out = out.union(net.map_or(self.boxes[k], hull_box));
+        });
+        out
+    }
+
+    /// Calls `f` for every piece between `t0` and `t1` with its number and,
+    /// where only a part of it is in the range, the control points of that part.
+    /// The range must lie in the domain.
+    fn nets_in(&self, t0: f64, t1: f64, mut f: impl FnMut(usize, Option<&[Hom]>)) {
         let m = self.axis.degree + 1;
         let (first, _, _) = self.axis.place(t0, false);
-        let mut out = Aabb::EMPTY;
         for k in first..self.axis.spans() {
             let Some((x0, x1)) = self.axis.overlap(k, t0, t1) else {
                 break;
             };
             if (x0, x1) == (START, END) {
-                out = out.union(self.boxes[k]);
+                f(k, None);
                 continue;
             }
-            out = out.union(hull_box(&self.clipped(k, x0, x1)[..m]));
+            f(k, Some(&self.clipped(k, x0, x1)[..m]));
         }
-        out
     }
 
     /// The control points of a part of one Bezier piece, whose range is from 0 to 1.

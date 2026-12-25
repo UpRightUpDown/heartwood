@@ -209,6 +209,85 @@ fn closed(t: &FreeTrace) -> usize {
     t.lines.iter().filter(|l| l.closed).count()
 }
 
+/// Sums and products of numbers with twice the usual digits.
+mod twice {
+    pub type Two = [f64; 2];
+    fn split(a: f64) -> Two {
+        let c = 134217729.0 * a;
+        let hi = c - (c - a);
+        [hi, a - hi]
+    }
+    fn add(a: f64, b: f64) -> Two {
+        let s = a + b;
+        let c = s - a;
+        [s, (a - (s - c)) + (b - c)]
+    }
+    pub fn sum(a: Two, b: Two) -> Two {
+        let s = add(a[0], b[0]);
+        add(s[0], s[1] + a[1] + b[1])
+    }
+    pub fn times(a: Two, b: Two) -> Two {
+        let p = a[0] * b[0];
+        let ([x, y], [z, w]) = (split(a[0]), split(b[0]));
+        let e = ((x * z - p) + x * w + y * z) + y * w;
+        add(p, e + a[0] * b[1] + a[1] * b[0])
+    }
+}
+
+/// The bound on rounding errors holds up to the highest degree.
+#[test]
+fn points_are_no_farther_off_than_the_bound_on_rounding() {
+    use twice::{Two, sum, times};
+    let mut r = Rng::new(31);
+    let mut worst = 0.0f64;
+    for p in 1..=crate::geom::nurbs::MAX_DEGREE {
+        for rational in [false, true] {
+            let q = 1 + (7 * p) % crate::geom::nurbs::MAX_DEGREE;
+            let net: Vec<[f64; 4]> = (0..(p + 1) * (q + 1))
+                .map(|_| {
+                    let w = if rational { r.range(0.1, 10.0) } else { 1.0 };
+                    let [x, y, z] = [0, 1, 2].map(|_| r.range(-10.0, 10.0));
+                    [x * w, y * w, z * w, w]
+                })
+                .collect();
+            let knots = |n: usize| [vec![0.0; n + 1], vec![1.0; n + 1]].concat();
+            let s = NurbsSurface::from_homogeneous(p, q, knots(p), knots(q), net.clone()).unwrap();
+            let mut side = super::Side::new(&s, Vec3::ZERO, (s.domain(), 0.0), 0.0, 0.0);
+            side.patch(0, 0);
+            let bound = super::rounding(&s, 10.0);
+            for _ in 0..100 {
+                let (u, v) = (r.next(), r.next());
+                let got = side.d1(0, u, v).0;
+                // De Casteljau, with exact differences for `1 - x`.
+                let mix = |c: &mut Vec<[Two; 4]>, x: f64| {
+                    let rest = sum([1.0, 0.0], [-x, 0.0]);
+                    while c.len() > 1 {
+                        for i in 0..c.len() - 1 {
+                            let (a, b) = (c[i], c[i + 1]);
+                            c[i] = std::array::from_fn(|k| {
+                                sum(times(a[k], rest), times(b[k], [x, 0.0]))
+                            });
+                        }
+                        c.pop();
+                    }
+                    c[0]
+                };
+                let row = |j: usize| {
+                    let own = net[j * (p + 1)..][..p + 1].iter();
+                    mix(&mut own.map(|h| h.map(|x| [x, 0.0])).collect(), u)
+                };
+                let h = mix(&mut (0..=q).map(row).collect(), v);
+                let off = [0, 1, 2].map(|k: usize| {
+                    sum(h[k], times(h[3], [-[got.x, got.y, got.z][k], 0.0]))[0] / h[3][0]
+                });
+                worst = worst.max(vec3(off[0], off[1], off[2]).norm() / bound);
+            }
+        }
+    }
+    println!("at most {worst} of the bound");
+    assert!(worst < 1.0, "{worst} times the bound");
+}
+
 #[test]
 fn a_plane_cuts_a_wavy_sheet() {
     for seed in 0..40 {
@@ -356,10 +435,17 @@ fn flat_ripples_have_the_same_branches_as_high_ones() {
                 // With a tolerance as flat as the ripples nothing changes.
                 let t = trace(&a, o, &everything(), TOL * k).unwrap();
                 assert_eq!(count(&t), want, "seed {seed}, {k}");
-                // With the usual one, places within it may count as crossings.
+                // With the usual one, places within it may count as crossings,
+                // and a loop that is less deep does not count. Both cannot be
+                // when the branches are the same on both sides of it.
                 let t = run(&a, o);
                 sound(&a, o, &t, 1.0);
-                assert!(count(&t) == want || !t.crossings.is_empty(), "seed {seed}, {k}");
+                let same = [-1.1 * TOL, 1.1 * TOL].into_iter().all(|z| {
+                    let moved = a.transformed(&Transform::translate(Vec3::Z * z));
+                    count(&run(&moved, o)) == want
+                });
+                let good = count(&t) == want || !same || !t.crossings.is_empty();
+                assert!(good, "seed {seed}, {k}: {:?} {want:?}", count(&t));
             }
         }
     }

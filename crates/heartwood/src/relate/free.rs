@@ -417,7 +417,7 @@ impl<'a> Part<'a> {
                 if !self.holds(&c) || !self.faces(&c, o, d, limit.get()) || beside(&c) {
                     continue;
                 }
-                match large(&c).then(|| self.s.cut(&c)).flatten() {
+                match large(&c).then(|| self.s.cut_across(&c)).flatten() {
                     Some(two) => todo.extend(two),
                     None => out = out.and(self.near_cell(&c, o, d, limit, emit)),
                 }

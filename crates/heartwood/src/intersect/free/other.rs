@@ -193,6 +193,47 @@ impl Smooth {
         }
     }
 
+    /// The degree of [`Smooth::polynomial`].
+    pub fn degree(&self) -> usize {
+        match &self.s {
+            Surface::Plane(_) => 1,
+            Surface::Torus { .. } => 4,
+            _ => 2,
+        }
+    }
+
+    /// A polynomial that is zero on the surface, and maybe elsewhere, and a bound
+    /// on its slope at `p`. Close to the surface it is about the distance.
+    pub fn polynomial(&self, p: Point) -> (f64, f64) {
+        match &self.s {
+            Surface::Plane(_) => (self.s.near(p).0, 1.0),
+            Surface::Cylinder { r, .. } | Surface::Sphere { r, .. } => {
+                let e = self.equation(p, 0.0);
+                (e.value / r, e.slope.norm() / r)
+            }
+            Surface::Cone { .. } => {
+                // Next to the tip there is no size to compare with.
+                let e = self.equation(p, 0.0);
+                (e.value, e.slope.norm())
+            }
+            Surface::Torus { f, major, minor } => {
+                // The usual equation of degree four is the product of the one of
+                // the circle on this side of the axis with that on the other
+                // side.
+                let d = p - f.o;
+                let z = d.dot(f.z);
+                let rho = (d - f.z * z).norm();
+                let (x, y) = (rho - major, rho + major);
+                let m = (x * x + z * z).sqrt();
+                let (own, far) = ((m - minor) * (m + minor), y * y + z * z - minor * minor);
+                let one = 1.0 / (2.0 * minor * 4.0 * major * (major + minor));
+                let slope = 2.0 * m * far.abs() + 2.0 * own.abs() * (y * y + z * z).sqrt();
+                (own * far * one, slope * one)
+            }
+            Surface::Nurbs(_) => unreachable!(),
+        }
+    }
+
     /// Length of the part of a step on which the second derivative of the
     /// equation depends.
     #[inline]

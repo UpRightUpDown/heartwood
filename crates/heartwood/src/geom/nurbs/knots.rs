@@ -660,6 +660,14 @@ impl Axis {
         }
         (k, at, inv)
     }
+    /// The length of the piece that holds `t`. How fast a point on the shape moves
+    /// changes within a piece, so this is the measure for a small step. The whole
+    /// domain is none, because next to very uneven knots a billionth of it can be
+    /// longer than a piece.
+    pub fn wide(&self, t: f64) -> f64 {
+        1.0 / self.locate::<false>(t).2
+    }
+
     /// The part of piece `k` inside `[a, b]`.
     pub fn overlap(&self, k: usize, a: f64, b: f64) -> Option<(Place, Place)> {
         let (s, e) = (self.breaks[k], self.breaks[k + 1]);

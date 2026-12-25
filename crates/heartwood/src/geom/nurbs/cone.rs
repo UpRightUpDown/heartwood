@@ -2,10 +2,10 @@
 
 use super::basis::{self, BINOMIAL};
 use super::curve::reach;
-use super::{BezierPatch, NurbsCurve, NurbsSurface, hull_box, project};
-use crate::math::{Vec3, asin};
+use super::{BezierPatch, Hom, NurbsCurve, NurbsSurface, hull_box, project};
+use crate::math::{Aabb, Vec2, Vec3, asin};
 use smallvec::SmallVec;
-use std::f64::consts::{FRAC_PI_2, PI};
+use std::f64::consts::{FRAC_PI_2, FRAC_PI_4, PI};
 
 /// All unit normals of a patch lie within `half_angle` of `axis`. A half angle
 /// of pi means nothing is known.
@@ -139,23 +139,241 @@ impl NurbsSurface {
         let net = self.part(i, j, x, y);
         BezierPatch { points: &net, bbox: hull_box(&net), ..self.patch(i, j) }.faces(d)
     }
+
+    /// Looks for folds. Gives a place where the surface has a normal, `middle` if
+    /// that is one, or `None` if the surface has no area. An error is a place at
+    /// which the surface turns back.
+    ///
+    /// A piece whose normals are proved to be in a cone of less than 90 degrees
+    /// does not fold, and other pieces are halved. The surface can still turn back
+    /// at the side of such a piece, when the points stand still there. So those
+    /// are compared with what lies beside them.
+    ///
+    /// Next to a pole the normals do not turn less when a piece gets shorter, only
+    /// when it gets narrower. So a piece at a pole is halved in both directions in
+    /// turn. If its length decided, a thin tip would look like a fold.
+    ///
+    /// In a piece within `tol` all around, two normals farther apart than 90
+    /// degrees show a fold. Far from the origin rounding hides the normals of so
+    /// small a piece, and a larger one is asked. A place without a normal is no
+    /// fold, as at the corner of a disc made of one patch. Along a whole line of
+    /// such places the search would not end. It stops after `MOST` pieces, and what
+    /// is left then is not known to be sound.
+    pub(crate) fn find_fold(&self, middle: Vec2, tol: f64) -> Result<Option<Vec2>, Vec2> {
+        const MOST: usize = 4096;
+        let (p, q) = self.degrees();
+        // This is some forty times what rounding can do to a derivative. The normals on
+        // both sides of a fold still show then, when it runs near the side of a piece.
+        let tol = tol.max(4e3 * f64::EPSILON * reach(&self.bounds()));
+        let across = self.breaks().0.len() - 1;
+        let mut found: Option<(f64, Vec2)> = None;
+        let mut halved = 0;
+        for (n, whole) in self.patches().enumerate() {
+            let (i, j) = (n % across, n / across);
+            let at = |x: f64, y: f64| Vec2::new(mix(whole.u, x), mix(whole.v, y));
+            let mut todo: SmallVec<[[(f64, f64); 2]; 16]> = SmallVec::new();
+            let mut see = |x: (f64, f64), y: (f64, f64), patch: &BezierPatch| {
+                let cone = patch.normal_cone();
+                if cone.half_angle == PI {
+                    return Ok(false);
+                }
+                let (a, b) = (at(x.0, y.0), at(x.1, y.1));
+                if stands_still(patch.points, p) {
+                    if cone.half_angle > FRAC_PI_4 {
+                        return Ok(false);
+                    }
+                    if let Some(place) = self.turns_beside(cone.axis, a, b, &whole) {
+                        return Err(place);
+                    }
+                }
+                let holds =
+                    middle.x >= a.x && middle.x <= b.x && middle.y >= a.y && middle.y <= b.y;
+                let place = if holds { middle } else { a.lerp(b, 0.5) };
+                let off = (place - middle).norm();
+                if found.is_none_or(|f| off < f.0) {
+                    found = Some((off, place));
+                }
+                Ok(true)
+            };
+            if !see((0.0, 1.0), (0.0, 1.0), &whole)? {
+                todo.push([(0.0, 1.0); 2]);
+            }
+            while let Some([x, y]) = todo.pop() {
+                // Only pieces without a cone are in the list.
+                let net = self.part(i, j, x, y);
+                if hull_box(&net).diagonal() <= tol {
+                    if turns_back(&net, (p, q)) {
+                        return Err(at(0.5 * (x.0 + x.1), 0.5 * (y.0 + y.1)));
+                    }
+                    continue;
+                }
+                if halved == MOST {
+                    return Ok(found.map(|f| f.1));
+                }
+                halved += 1;
+                let step = |a: usize, b: usize| project(&net[a]).dist(project(&net[b]));
+                let m = p + 1;
+                let long_u: f64 =
+                    (0..net.len()).filter(|k| k % m > 0).map(|k| step(k, k - 1)).sum();
+                let long_v: f64 = (m..net.len()).map(|k| step(k, k - m)).sum();
+                let half = |r: (f64, f64)| [(r.0, 0.5 * (r.0 + r.1)), (0.5 * (r.0 + r.1), r.1)];
+                let along_u = if has_pole(&net, p) {
+                    x.1 - x.0 >= y.1 - y.0
+                } else {
+                    long_u / (q + 1) as f64 >= long_v / m as f64
+                };
+                let parts = if along_u { half(x).map(|x| [x, y]) } else { half(y).map(|y| [x, y]) };
+                for [x, y] in parts {
+                    let net = self.part(i, j, x, y);
+                    if !see(x, y, &BezierPatch { points: &net, bbox: hull_box(&net), ..whole })? {
+                        todo.push([x, y]);
+                    }
+                }
+            }
+        }
+        Ok(found.map(|f| f.1))
+    }
+
+    /// A place just beside the piece from `a` to `b` of a patch, at which the
+    /// normal points away from `axis`. The normals of the piece are within 45
+    /// degrees of it, so without a fold those right beside it are on its side.
+    fn turns_beside(&self, axis: Vec3, a: Vec2, b: Vec2, whole: &BezierPatch) -> Option<Vec2> {
+        let ((u0, u1), (v0, v1)) = self.domain();
+        let size = b - a;
+        let (wide, high) = (whole.u.1 - whole.u.0, whole.v.1 - whole.v.0);
+        let noise = blur(whole.degree, &whole.bbox);
+        for (side, k) in (0..4).flat_map(|side| [0.5, 0.1, 0.9].map(|k| (side, k))) {
+            // Next to a place where the points stand still the normal is lost in
+            // rounding, so go on until there is one.
+            for step in [1e-6, 1e-5, 1e-4, 1e-3, 1e-2] {
+                let to = match side {
+                    0 => Vec2::new(a.x - step * size.x, a.y + k * size.y),
+                    1 => Vec2::new(b.x + step * size.x, a.y + k * size.y),
+                    2 => Vec2::new(a.x + k * size.x, a.y - step * size.y),
+                    _ => Vec2::new(a.x + k * size.x, b.y + step * size.y),
+                };
+                if !(to.x > u0 && to.x < u1 && to.y > v0 && to.y < v1) {
+                    break;
+                }
+                let (_, du, dv) = self.d1(to.x, to.y);
+                if let Some(n) = clear_normal(du * wide, dv * high, noise) {
+                    if n.dot(axis) < 0.0 {
+                        return Some(to);
+                    }
+                    break;
+                }
+            }
+        }
+        None
+    }
 }
 
-/// Vectors whose positive combinations give the direction of every derivative by
-/// `u` or by `v`, for any positive weights. `at` holds the control points and `w`
-/// their weights times their binomial numbers.
+/// Whether a side of a net with `p + 1` columns is one point.
+fn has_pole(net: &[Hom], p: usize) -> bool {
+    let bbox = hull_box(net);
+    let tiny = 1e-14 * (bbox.diagonal() + reach(&bbox));
+    let (m, n) = (p + 1, net.len());
+    let point = |side: &mut dyn Iterator<Item = usize>| {
+        let mut at = side.map(|k| project(&net[k]));
+        let first = at.next();
+        at.all(|x| first.is_some_and(|f| f.dist(x) <= tiny))
+    };
+    point(&mut (0..m))
+        || point(&mut (n - m..n))
+        || point(&mut (0..n).step_by(m))
+        || point(&mut (p..n).step_by(m))
+}
+
+/// Whether the points stand still at some place on a row or a column of a net with
+/// `p + 1` columns, and move elsewhere on it. At a pole all of a row is one point.
+fn stands_still(net: &[Hom], p: usize) -> bool {
+    let at: SmallVec<[Vec3; 16]> = net.iter().map(project).collect();
+    let bbox = hull_box(net);
+    // Shorter steps do not count in the cone either.
+    let tiny = 1e-14 * (bbox.diagonal() + reach(&bbox));
+    let m = p + 1;
+    let some = |line: &mut dyn Iterator<Item = (usize, usize)>| {
+        let (mut still, mut moves) = (false, false);
+        for (i, k) in line {
+            let short = at[i].dist(at[k]) <= tiny;
+            (still, moves) = (still | short, moves | !short);
+        }
+        still && moves
+    };
+    (0..net.len() / m).any(|j| some(&mut (j * m + 1..(j + 1) * m).map(|k| (k - 1, k))))
+        || (0..m).any(|i| some(&mut (i + m..net.len()).step_by(m).map(|k| (k - m, k))))
+}
+
+/// How far off a derivative can be from rounding. Halving a piece again and again
+/// leaves an error of a few digits in its control points, and a derivative is the
+/// degree times a step between them.
+fn blur((p, q): (usize, usize), bbox: &Aabb) -> f64 {
+    16.0 * (p + q) as f64 * f64::EPSILON * reach(bbox)
+}
+
+/// The cross product of two derivatives that are off by up to `noise`, if that
+/// leaves its direction right to within 45 degrees or so.
+fn clear_normal(du: Vec3, dv: Vec3, noise: f64) -> Option<Vec3> {
+    let n = du.cross(dv);
+    (n.norm() > 1.5 * noise * (du.norm() + dv.norm() + noise)).then_some(n)
+}
+
+fn mix(r: (f64, f64), x: f64) -> f64 {
+    r.0 + (r.1 - r.0) * x
+}
+
+/// Whether two normals of a small piece are more than 90 degrees apart.
+fn turns_back(net: &[Hom], (p, q): (usize, usize)) -> bool {
+    let noise = blur((p, q), &hull_box(net));
+    let mut normals: SmallVec<[Vec3; 9]> = SmallVec::new();
+    for k in 0..9 {
+        let (x, y) = ((k % 3) as f64 * 0.5, (k / 3) as f64 * 0.5);
+        let [h, hu, hv] = basis::surface::<2, 3>(p, q, net, x, y);
+        let own = project(&h);
+        let slope = |d: &Hom| (Vec3::new(d[0], d[1], d[2]) - own * d[3]) / h[3];
+        let (du, dv) = (slope(&hu), slope(&hv));
+        normals.extend(clear_normal(du, dv, noise));
+    }
+    normals.iter().any(|a| normals.iter().any(|b| a.dot(*b) < 0.0))
+}
+
+/// Adds vectors whose positive combinations give the direction of every
+/// derivative by `u` or by `v`, for any positive weights. `at` and `w` are those
+/// of [`numerator`].
+///
+/// The coefficients of the numerator are means of steps between control points.
+/// Steps alone would do as well, but they do not get more parallel when a patch
+/// is halved, and the means do.
+fn slopes(degree: (usize, usize), at: &[Vec3], w: &[f64], along_v: bool, out: &mut Spread) {
+    let sums = numerator(degree, at, w, along_v);
+    sums.iter().for_each(|s| out.add(Vec3::new(s[0], s[1], s[2]) * (1.0 / s[3])));
+}
+
+/// The numerator of the derivative of a rational patch by `u` or by `v`. `at`
+/// holds the control points and `w` their weights times their binomial numbers.
 ///
 /// With `X` the sum of `w_i B_i p_i` and `w` that of `w_i B_i`, the derivative of
-/// `X / w` has the direction of `X' w - X w'`. In that polynomial the pair of
-/// control points `i < k` has the factor `(k - i) w_i w_k (p_k - p_i)`, which
-/// falls to the Bernstein polynomial `i + k - 1`. So its coefficients are means
-/// of steps between control points. Steps alone would do as well, but they do
-/// not get more parallel when a patch is halved, and the means do.
-fn slopes((p, q): (usize, usize), at: &[Vec3], w: &[f64], along_v: bool, out: &mut Spread) {
+/// `X / w` is `(X' w - X w') / w^2`. In that numerator the pair of control points
+/// `i < k` has the factor `(k - i) w_i w_k (p_k - p_i)`, which falls to the
+/// Bernstein polynomial `i + k - 1`. So no control point is multiplied with a
+/// weight and taken off again, which would lose digits.
+///
+/// The degree is `2 n - 2` in the direction of the derivative, where that of the
+/// patch is `n`, and twice that of the patch in the other one. `u` runs fastest.
+/// The coefficients come times their binomial numbers, and in the fourth place is
+/// the sum of the factors.
+#[inline(always)]
+pub(crate) fn numerator(
+    (p, q): (usize, usize),
+    at: &[Vec3],
+    w: &[f64],
+    along_v: bool,
+) -> SmallVec<[[f64; 4]; 35]> {
     // `n` is the degree in the direction of the derivative, `m` the other one.
     let (n, m, step, other) = if along_v { (q, p, p + 1, 1) } else { (p, q, 1, p + 1) };
+    // One coefficient to the next in both directions.
     let width = 2 * n - 1;
-    // The factors are summed in the fourth place.
+    let (step_n, step_m) = if along_v { (2 * m + 1, 1) } else { (1, width) };
     let at: SmallVec<[[f64; 4]; 16]> = at.iter().map(|p| [p.x, p.y, p.z, 0.0]).collect();
     let mut sums: SmallVec<[[f64; 4]; 35]> = SmallVec::from_elem([0.0; 4], width * (2 * m + 1));
     let (at, all) = (&at[..], &mut sums[..]);
@@ -171,7 +389,7 @@ fn slopes((p, q): (usize, usize), at: &[Vec3], w: &[f64], along_v: bool, out: &m
                         for l in 0..=m {
                             let to = k * step + l * other;
                             let (b, f) = (at[to], wa * w[to]);
-                            let sum = &mut all[(j + l) * width + i + k - 1];
+                            let sum = &mut all[(j + l) * step_m + (i + k - 1) * step_n];
                             for c in 0..4 {
                                 sum[c] += (b[c] - a[c]) * f;
                             }
@@ -181,7 +399,7 @@ fn slopes((p, q): (usize, usize), at: &[Vec3], w: &[f64], along_v: bool, out: &m
             }
         },
     );
-    sums.iter().for_each(|s| out.add(Vec3::new(s[0], s[1], s[2]) * (1.0 / s[3])));
+    sums
 }
 
 /// A set of directions with a cone around them.

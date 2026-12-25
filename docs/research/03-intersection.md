@@ -143,7 +143,7 @@ The [QI algorithm](https://hal.archives-ouvertes.fr/inria-00071229) of Dupont, L
 
 None of the fast methods is a proof. The winding number method samples a grid, and a cell holding a maximum and a saddle has winding number zero. Its 100% score is an observation about 1000 cases.
 
-### The exclusion test that carries the proof
+### An exclusion test with cones of normals
 
 Bound the normals of each patch by a cone with axis `a_i` and half-angle `θ_i`. Let `ω` be the angle between the axes. If
 
@@ -161,9 +161,9 @@ The proof is short. The condition gives planes through the origin with normals P
 
 for every pair of normals. The sign never changes, so the curve cannot close. I found no counterexample in 20,000 random cone pairs. This is Hohmeyer's separability test in cone form. Hohmeyer solves two small linear programs on the control normals instead, which is tighter, so use that when the cone test only just fails.
 
-Heartwood's solver uses a sharper test, which compares one derivative of one patch with the normal of the other (theorem 1 of [note 10](10-theory-intersection.md)). It proves that a cell has no loop, and it needs no cones of normals.
+The kernel does not rest on this test. It rules out loops, but not two branches, and it says nothing about where a branch lies. The kernel bounds the derivative of one patch along one parameter instead, and the tangent planes of the other patch. If that derivative is never parallel to a tangent plane, two points of such a parameter curve cannot both lie on the other patch, because the chord between them would be parallel to one. So each parameter curve meets the other patch at most once, and the intersection is a graph over the second parameter. This is theorem 1 of [note 10](10-theory-intersection.md). The short proof with its conditions stands beside `judge_patches` in `crates/heartwood/src/intersect/free/cells.rs`.
 
-Three things follow. All branches in the pair start and end on a patch boundary, so curve/surface intersection finds them all. If there are exactly two boundary points, they are joined and need no tracing to prove it. And `d` is a safe marching direction for the whole pair.
+Three things follow from either test. All branches in the pair start and end on a patch boundary, so curve/surface intersection finds them all. If there are exactly two boundary points, they are joined and need no tracing to prove it. And there is a safe marching direction for the whole pair: `d` for the cones, and the second parameter for the test of the kernel.
 
 ### Small loops
 

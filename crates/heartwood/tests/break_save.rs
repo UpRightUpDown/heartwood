@@ -488,9 +488,10 @@ fn every_number_comes_back() {
     let rod = cylinder(&Frame::WORLD.at(vec3(1.0, 0.0, -3.0)), 1.0, 6.0);
     let half = block(&Frame::WORLD.at(vec3(-5.0, 0.0, -5.0)), vec3(10.0, 5.0, 10.0));
     let b = intersect(&intersect(&ball, &half).unwrap(), &rod).unwrap();
-    assert!(
-        shown(&b).contains("touch: [true, false]") || shown(&b).contains("touch: [false, true]")
-    );
+    // The piece of the curve next to that place is listed.
+    let shown_curves = shown(&b);
+    let lists = |text| shown_curves.matches(text).count();
+    assert!(lists("held: [") > lists("held: []"));
     list.push(("touching".into(), b));
     for (name, b) in &list {
         let c = read(&Writer::new().add(b, name)).and_then(|s| s.body(0));

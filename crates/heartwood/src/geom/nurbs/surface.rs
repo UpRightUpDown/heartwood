@@ -565,6 +565,9 @@ impl NurbsSurface {
         let mut dist = s.p.dist2(p);
         let noise = self.noise(p);
         let mut turned = false;
+        let is_small = |u: f64, v: f64, du: f64, dv: f64| {
+            du.abs() <= 1e-9 * self.u.wide(u) && dv.abs() <= 1e-9 * self.v.wide(v)
+        };
         for _ in 0..steps {
             let r = s.p - p;
             let (gu, gv) = (r.dot(s.du), r.dot(s.dv));
@@ -623,7 +626,12 @@ impl NurbsSurface {
             if !(du.is_finite() && dv.is_finite()) {
                 break;
             }
-            let shrink = (du.abs() / tu).max(dv.abs() / tv).max(1.0);
+            // Next to a pole a step round it can be very long. A quarter of the way
+            // round is always closer when the step points the right way, and the
+            // whole way round would be no step at all.
+            let most = |closed: bool, t: f64| if closed { 0.25 * t } else { t };
+            let (most_u, most_v) = (most(self.u.closed, tu), most(self.v.closed, tv));
+            let shrink = (du.abs() / most_u).max(dv.abs() / most_v).max(1.0);
             (du, dv) = (du / shrink, dv / shrink);
             let mut moved = false;
             for _ in 0..12 {
@@ -638,15 +646,14 @@ impl NurbsSurface {
                     moved = true;
                     break;
                 }
-                if du.abs() <= 1e-9 * tu && dv.abs() <= 1e-9 * tv {
+                if is_small(u, v, du, dv) {
                     break;
                 }
                 (du, dv) = (du * 0.25, dv * 0.25);
             }
             // Newton doubles the number of correct digits, so after a step
             // this small the next one would be below rounding error.
-            let small = du.abs() <= 1e-9 * tu && dv.abs() <= 1e-9 * tv;
-            if !moved || (small && exact) {
+            if !moved || (exact && is_small(u, v, du, dv)) {
                 break;
             }
         }
@@ -808,6 +815,67 @@ impl NurbsSurface {
             .iter()
             .all(fine)
             .then(|| Self::build(rows, columns.degree, columns.knots, self.rational))
+    }
+
+    /// The same surface with more knots, such that the weights of a patch are
+    /// within a factor of three along each row and each column. `None` when they
+    /// are already.
+    ///
+    /// Bounds on a rational patch come from its control points, and they are too
+    /// large by powers of that factor. No arc below 140 degrees has a larger one.
+    pub(crate) fn evened(&self) -> Option<Self> {
+        const FACTOR: f64 = 3.0;
+        // This is enough for weights that differ by a factor of 10^9.
+        const LEAST: f64 = 1.0 / 1024.0;
+        let within = |w: &mut dyn Iterator<Item = f64>| {
+            let (lo, hi) = w.fold((f64::INFINITY, 0.0f64), |(a, b), w| (a.min(w), b.max(w)));
+            hi <= FACTOR * lo
+        };
+        let (p, q) = self.degrees();
+        let size = (p + 1) * (q + 1);
+        let even = |net: &[Hom]| within(&mut net.iter().map(|h| h[3]));
+        if !self.rational || self.beziers.chunks_exact(size).all(even) {
+            return None;
+        }
+        let even = |net: &[Hom], along_v: bool| {
+            if along_v {
+                (0..=p).all(|i| within(&mut net[i..].iter().step_by(p + 1).map(|h| h[3])))
+            } else {
+                net.chunks_exact(p + 1).all(|row| within(&mut row.iter().map(|h| h[3])))
+            }
+        };
+        let new =
+            [(&self.u, &self.v, false), (&self.v, &self.u, true)].map(|(own, other, along_v)| {
+                let mut out = Vec::new();
+                for i in 0..own.spans() {
+                    let mut stack = vec![(0.0, 1.0)];
+                    while let Some((a, b)) = stack.pop() {
+                        let whole = (0.0, 1.0);
+                        let fine = (0..other.spans()).all(|j| match along_v {
+                            true => even(&self.part(j, i, whole, (a, b)), true),
+                            false => even(&self.part(i, j, (a, b), whole), false),
+                        });
+                        if !fine && b - a > LEAST {
+                            let m = 0.5 * (a + b);
+                            out.push(own.breaks[i] * (1.0 - m) + own.breaks[i + 1] * m);
+                            stack.extend([(a, m), (m, b)]);
+                        }
+                    }
+                }
+                out
+            });
+        if new.iter().all(Vec::is_empty) {
+            return None;
+        }
+        let mut rows = self.rows();
+        new[0].iter().for_each(|&t| _ = rows.insert(t));
+        let mut columns = self.columns();
+        columns.pts = transposed(&rows.pts, rows.n);
+        new[1].iter().for_each(|&t| _ = columns.insert(t));
+        rows.pts = transposed(&columns.pts, columns.n);
+        let mut out = Self::build(rows, columns.degree, columns.knots, true);
+        (out.u.closed, out.v.closed) = (self.u.closed, self.v.closed);
+        Some(out)
     }
 
     /// The same shape over another domain.
