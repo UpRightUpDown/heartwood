@@ -43,8 +43,10 @@
 //! 3. Declare the function in `include/heartwood.h`.
 //! 4. Run `cargo test -p heartwood-capi`. It fails and prints the line that is
 //!    missing in `tests/hostile.rs` and the one in `python/heartwood/_library.py`.
-//! 5. Add the method to `python/heartwood/_body.py`, where `_ids` turns edges or
-//!    their numbers into an array and its length:
+//!    `js/test/header.test.mjs` wants to know whether the package for JavaScript has it.
+//! 5. Add the method to `python/heartwood/_body.py`, where `_ids` turns edges,
+//!    their numbers, or the edges of faces into an array and its length. Its help needs an
+//!    example, which is run as a test:
 //!
 //!    ```python
 //!    def round(self, edges, radius, *, report=False):
@@ -65,6 +67,8 @@ pub mod choose;
 mod explain;
 mod fail;
 pub mod file;
+#[cfg(all(unix, feature = "parallel"))]
+mod fork;
 #[cfg(all(target_os = "wasi", feature = "parallel"))]
 mod heap;
 pub mod hole;

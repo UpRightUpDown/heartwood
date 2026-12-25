@@ -3,7 +3,10 @@ nothing in them, angles in degrees, and objects that go to other places and thre
 
 import copy
 import math
+import os
 import pickle
+import subprocess
+import sys
 import tempfile
 import threading
 import unittest
@@ -138,6 +141,38 @@ class Copies(unittest.TestCase):
         face, whole = pickle.loads(pickle.dumps((body.faces[2], body)))
         self.assertIs(face.body, whole)
         self.assertEqual(pickle.loads(pickle.dumps(body.vertices[1])).point, body.vertices[1].point)
+
+    @unittest.skipUnless(hasattr(os, "fork"), "this system has no fork")
+    def test_a_forked_process_goes_on(self):
+        """The threads of the kernel are not there in the new process."""
+        row = hw.cylinder(2, 5, at=(5, 5, 0)).linear_pattern(30, (6, 0, 0))
+        part = hw.block(200, 20, 5) - row
+        want = len(part.mesh(chord=0.001)), part.volume
+        code = f"""
+import os, signal, threading, heartwood as hw
+row = hw.cylinder(2, 5, at=(5, 5, 0)).linear_pattern(30, (6, 0, 0))
+part = hw.block(200, 20, 5) - row
+want = len(part.mesh(chord=0.001)), part.volume
+def work():
+    again = hw.block(200, 20, 5) - row
+    if (len(again.mesh(chord=0.001)), again.volume) == want == {want}:
+        right.append(1)
+right = []
+child = os.fork()
+if child == 0:
+    signal.alarm(30)  # ends a process that waits forever
+    work()
+    other = threading.Thread(target=work)
+    other.start()
+    other.join()
+    os._exit(0 if len(right) == 2 else 1)
+work()
+assert os.waitpid(child, 0)[1] == 0 and right == [1]
+"""
+        # Python itself warns about threads and fork from 3.12 on.
+        command = [sys.executable, "-W", "ignore", "-c", code]
+        env = {**os.environ, "PYTHONPATH": os.pathsep.join(sys.path)}
+        subprocess.run(command, env=env, check=True, timeout=60)
 
     def test_drawings_can_be_pickled_and_copied(self):
         profile = hw.Profile(hw.Frame.XZ).circle((3, 0), 1)

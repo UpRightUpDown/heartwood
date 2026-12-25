@@ -102,7 +102,13 @@ pub extern "C" fn hw_last_error() -> *const c_char {
 /// panic.
 pub fn call(work: impl FnOnce() -> Answer) -> HwStatus {
     static HOOK: Once = Once::new();
-    HOOK.call_once(listen);
+    HOOK.call_once(|| {
+        listen();
+        #[cfg(all(unix, feature = "parallel"))]
+        crate::fork::listen();
+    });
+    #[cfg(all(unix, feature = "parallel"))]
+    crate::fork::settle();
     INSIDE.set(true);
     // Work sees bodies only through shared references, and what they cache is
     // written in one go, so a panic leaves nothing half done.
