@@ -14,6 +14,7 @@ use heartwood::mass::volume;
 use heartwood::math::{Frame as Place, Transform, Vec3, vec::vec3};
 use heartwood::primitives::*;
 use heartwood_step::{WriteOptions, read, write};
+use std::f64::consts::PI;
 
 fn text(name: &str, b: &Body) -> String {
     let mut out = Vec::new();
@@ -25,13 +26,17 @@ fn text(name: &str, b: &Body) -> String {
 /// The file has as many vertices, edges and faces as a solid with these shells and
 /// handles, and the same body comes back.
 fn right(name: &str, b: &Body, shells: i64, handles: i64) {
+    right_with(name, b, shells, handles, volume(b));
+}
+/// The same for a body whose volume is known.
+fn right_with(name: &str, b: &Body, shells: i64, handles: i64, want: f64) {
     let t = text(name, b);
     assert_eq!(euler(&t), 2 * (shells - handles), "{name}");
     let off = off_faces(&t);
     assert!(off < 1e-9, "{name}: an edge is {off:e} beside its face");
     let import = read(t.as_bytes()).unwrap();
     assert!(import.warnings.is_empty(), "{name}: {:?}", import.warnings);
-    let (got, want) = (import.bodies.iter().map(volume).sum::<f64>(), volume(b));
+    let got = import.bodies.iter().map(volume).sum::<f64>();
     assert!((got - want).abs() < 1e-7 * want, "{name}: {got} instead of {want}");
 }
 
@@ -184,6 +189,75 @@ fn a_ball_may_have_an_edge_at_its_pole() {
             let b = subtract_all(&sphere(&f, 5.0), &tools).unwrap();
             right(&format!("{by} {second}"), &b, 1, 0);
         }
+    }
+}
+
+/// A ball with eight round holes of radius 0.5, whose bottoms are 4 from the middle, and
+/// its volume. The rims pass a pole of each axis that the kernel itself would try for a
+/// ball, at this angle.
+fn dimpled(by: f64) -> (Body, f64) {
+    let axes = [
+        [0.0, 0.0, 1.0],
+        [1.0, 0.0, 0.0],
+        [0.0, 1.0, 0.0],
+        [1.0, 0.7, 0.4],
+        [0.5, -1.0, 0.6],
+        [-0.3, 0.5, 1.0],
+        [1.0, 0.2, -0.9],
+        [0.9, -0.8, -0.35],
+    ];
+    let a = 0.1f64.asin() + by;
+    let tools = axes.map(|z| {
+        let z = vec3(z[0], z[1], z[2]).unit();
+        let side = z.cross(vec3(0.3, 0.5, -0.8)).unit();
+        let d = z * a.cos() + side * a.sin();
+        cylinder(&Place::from_z(d * 4.0, d), 0.5, 3.0)
+    });
+    let b = subtract_all(&sphere(&Place::WORLD, 5.0), &tools).unwrap();
+    // Each hole is a cylinder and the cap of the ball over it.
+    let h = 5.0 - 24.75f64.sqrt();
+    let hole = PI * (0.25 * (1.0 - h) + h * h * (5.0 - h / 3.0));
+    (b, PI * 500.0 / 3.0 - 8.0 * hole)
+}
+
+/// What is left for a seam are the axes of the holes.
+#[test]
+fn a_ball_may_have_edges_at_all_poles_but_those_of_its_edges() {
+    for by in [0.0, 1e-7, 1e-4, 4e-4] {
+        let (b, want) = dimpled(by);
+        right_with(&format!("{by}"), &b, 1, 0, want);
+    }
+}
+
+/// A seam that ended at a pole 0.002 beside the rim of a hole would leave a sliver there.
+#[test]
+fn a_seam_of_a_ball_does_not_end_next_to_an_edge() {
+    let a = 0.1f64.asin() + 4e-4;
+    let d = vec3(a.sin(), 0.0, a.cos());
+    let tool = cylinder(&Place::from_z(d * 4.0, d), 0.5, 3.0);
+    let t = text("", &subtract(&sphere(&Place::WORLD, 5.0), &tool).unwrap());
+    let line = |id: &str| t.lines().find_map(|l| l.strip_prefix(&format!("{id}="))).unwrap();
+    let mut on = 0;
+    for v in t.lines().filter_map(|l| l.split_once("=VERTEX_POINT('',")) {
+        let p = line(v.1.trim_end_matches(");"));
+        let p = p.trim_start_matches("CARTESIAN_POINT('',(").trim_end_matches("));");
+        let p: Vec<f64> = p.split(',').map(|x| x.parse().unwrap()).collect();
+        let p = vec3(p[0], p[1], p[2]);
+        let (up, out) = (p.dot(d), p.cross(d).norm());
+        let off = (out - 0.5).hypot(up - 24.75f64.sqrt());
+        assert!(!(1e-9..0.005).contains(&off), "{p:?} is {off} beside the rim");
+        on += (off < 1e-9) as usize;
+    }
+    assert_eq!(on, 1);
+}
+
+#[test]
+#[ignore = "the volume of a ball with an edge at a pole of all eight axes is wrong"]
+fn a_ball_with_edges_at_all_poles_keeps_its_volume() {
+    for by in [0.0, 1e-9, 1e-7, 1e-4] {
+        let (b, want) = dimpled(by);
+        let got = volume(&b);
+        assert!((got - want).abs() < 1e-6, "{by}: {got} instead of {want}");
     }
 }
 
@@ -368,5 +442,82 @@ fn free_faces_may_have_edges_near_their_poles() {
             let b = if side > 0.0 { subtract(&ball, &cut) } else { intersect(&ball, &cut) };
             right(&format!("cut {by} {side}"), &b.unwrap(), 1, 0);
         }
+    }
+}
+
+/// A post with a round front from (0, 0) to (2, 0), which is two faces, one over the
+/// other. Both are on one spline surface, which goes only from `low` to `high`.
+fn post(low: f64, high: f64) -> String {
+    let mut h = Hand::default();
+    let mut frame = Frame::default();
+    let bow = |z: f64| [[0.0, 0.0, z], [1.0, -1.0, z], [2.0, 0.0, z]];
+    let back = |z: f64| [[2.0, 2.0, z], [0.0, 2.0, z]];
+    let ring = |z: f64| vec![bow(z)[0], bow(z)[2], back(z)[0], back(z)[1]];
+    for z in [0.0, 1.0, 2.0] {
+        let ends = ",(3,3),(0.,1.),.UNSPECIFIED.";
+        let c = h.spline("B_SPLINE_CURVE_WITH_KNOTS", 2, &bow(z), ends);
+        let v = [0, 2].map(|i| frame.vertex(&mut h, bow(z)[i]));
+        frame.join(v, h.edge(v[0], v[1], c));
+    }
+    let rows: Vec<_> = (0..3)
+        .map(|i| format!("({})", [low, high].map(|z| format!("#{}", h.point(bow(z)[i]))).join(",")))
+        .collect();
+    let s = h.add(&format!(
+        "B_SPLINE_SURFACE_WITH_KNOTS('',2,1,({}),.UNSPECIFIED.,.F.,.F.,.F.,(3,3),(2,2),(0.,1.),(0.,1.),.UNSPECIFIED.)",
+        rows.join(",")
+    ));
+    let mut faces = Vec::new();
+    for z in [0.0, 1.0] {
+        let (p, q) = (bow(z), bow(z + 1.0));
+        let uses = frame.around(&mut h, &[p[0], p[2], q[2], q[0]]);
+        let b = h.bound(&uses);
+        faces.push(h.face(&[b], s, true));
+    }
+    let (a, m, b) = (ring(0.0), ring(1.0), ring(2.0));
+    for f in [
+        a.iter().rev().copied().collect(),
+        b.clone(),
+        vec![a[1], a[2], b[2], b[1], m[1]],
+        vec![a[2], a[3], b[3], b[2]],
+        vec![a[3], a[0], m[0], b[0], b[3]],
+    ] {
+        faces.push(frame.flat(&mut h, &f, false));
+    }
+    let solid = h.solid(&faces);
+    h.text(&[solid])
+}
+
+/// The heights over which each spline surface of a file goes.
+fn heights(t: &str) -> Vec<[f64; 2]> {
+    let line = |id: &str| t.lines().find_map(|l| l.strip_prefix(&format!("{id}="))).unwrap();
+    let z =
+        |id: &str| line(id).trim_end_matches("));").rsplit(',').next().unwrap().parse().unwrap();
+    t.lines()
+        .filter_map(|l| l.split_once("=B_SPLINE_SURFACE_WITH_KNOTS('',2,1,(("))
+        .map(|(_, l)| {
+            let all = l.split("))").next().unwrap().split([',', '(', ')']);
+            all.filter(|x| !x.is_empty())
+                .map(z)
+                .fold([9.0, -9.0], |r: [f64; 2], z: f64| [r[0].min(z), r[1].max(z)])
+        })
+        .collect()
+}
+
+/// A surface in a file may end up to a thousandth before the edges of its face. What is
+/// written reaches them.
+#[test]
+fn a_surface_that_ends_before_its_face_is_written_longer() {
+    let gap = 4e-4;
+    for (low, high) in [(0.0, 2.0), (gap, 2.0), (0.0, 2.0 - gap), (gap, 2.0 - gap)] {
+        let b = with_volume(&post(low, high), 28.0 / 3.0);
+        let t = text("post", &b);
+        let all = heights(&t);
+        assert!(!all.is_empty());
+        // Each face has a surface for all of its height.
+        for z in [[0.0, 1.0], [1.0, 2.0]] {
+            let whole = |s: &&[f64; 2]| s[0] < z[0] + 1e-9 && s[1] > z[1] - 1e-9;
+            assert!(all.iter().any(|s| whole(&s)), "{low} {high}: {all:?}");
+        }
+        with_volume(&t, 28.0 / 3.0);
     }
 }
