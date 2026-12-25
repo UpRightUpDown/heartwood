@@ -22,6 +22,13 @@ use smallvec::SmallVec;
 /// Which end of which curve a contact is.
 pub(super) const NO_END: u8 = 2;
 
+/// The contact is an end of both. It cuts nothing, and says only how far the curves
+/// stay together. It is left out when that is not farther than [`FAR`].
+pub(super) const BOTH: u8 = 3;
+
+/// Stretches up to this length end next to their contact.
+pub(super) const FAR: f64 = 100.0 * TOL;
+
 /// A contact of the curves `i` and `j`.
 #[derive(Clone, Copy, Debug)]
 pub(super) struct Hit {
@@ -36,7 +43,8 @@ pub(super) struct Hit {
     /// How far `at` may be from either curve.
     pub off: f64,
     /// The end of `i` that lies on `j`: 0 for the start, 1 for the end.
-    /// [`NO_END`] when the contact is between the ends of both.
+    /// [`NO_END`] when the contact is between the ends of both, and [`BOTH`] when it is
+    /// an end of both.
     pub end: u8,
 }
 
@@ -64,13 +72,33 @@ pub(super) fn meet(
         (Shape::Line | Shape::Arc { .. }, Shape::Arc { .. }) => round(p, q, i, j, out),
         (Shape::Arc { .. }, Shape::Line) => round(q, p, j, i, out),
         _ => {
+            let from = out.len();
             let touches = ends(p, q, i, j, out);
-            if !one_ellipse(&p.shape, &q.shape) {
+            if one_ellipse(&p.shape, &q.shape) {
+                reach(out, from, &touches, (i, j), p.length().min(q.length()));
+            } else {
                 free::meet(segs, pool, i, j, &touches, out)?;
             }
         }
     }
     Ok(())
+}
+
+/// Tells the contacts at ends from the place `from` on how far their stretch goes.
+///
+/// The end of one curve lies on the other one, and both go on together from there. A
+/// third curve may cut one of them before they part. What lies beyond the cut can still
+/// come together with the first curve anew, and so it is looked at again.
+fn reach(out: &mut Vec<Hit>, from: usize, touches: &Touches, (i, j): (u32, u32), wide: f64) {
+    for h in &mut out[from..] {
+        h.wide = wide;
+    }
+    if wide > FAR {
+        let whole = |k: f64| k == 0.0 || k == 1.0;
+        for t in touches.iter().filter(|t| whole(t.u) && whole(t.v)) {
+            out.push(Hit { i, j, u: t.u, v: t.v, at: t.at, wide, off: 0.0, end: BOTH });
+        }
+    }
 }
 
 fn lines(p: &Segment, q: &Segment, i: u32, j: u32, out: &mut Vec<Hit>) {
@@ -85,12 +113,17 @@ fn lines(p: &Segment, q: &Segment, i: u32, j: u32, out: &mut Vec<Hit>) {
     if clear[0] && clear[1] && h0 * h1 > 0.0 || clear[2] && clear[3] && k0 * k1 > 0.0 {
         return;
     }
-    if clear != [true; 4] && !ends(p, q, i, j, out).is_empty() {
-        return;
+    let wide = TOL * (norm2(d) * norm2(e)).sqrt() / d.cross(e).abs().max(1e-300);
+    if clear != [true; 4] {
+        let from = out.len();
+        let touches = ends(p, q, i, j, out);
+        if !touches.is_empty() {
+            reach(out, from, &touches, (i, j), wide.min(d.norm()).min(e.norm()));
+            return;
+        }
     }
     if h0 * h1 < 0.0 && k0 * k1 < 0.0 {
         let (u, v) = (k0 / (k0 - k1), h0 / (h0 - h1));
-        let wide = TOL * (norm2(d) * norm2(e)).sqrt() / d.cross(e).abs();
         out.push(Hit { i, j, u, v, at: p.a + d * u, wide, off: 0.0, end: NO_END });
     }
 }
@@ -144,6 +177,9 @@ fn round(p: &Segment, q: &Segment, i: u32, j: u32, out: &mut Vec<Hit>) {
     let &Shape::Arc { c: c2, r: r2, .. } = &q.shape else { unreachable!("an arc") };
     // Up to two places, each with the side it is on and its half width.
     let mut found: SmallVec<[(Vec2, f64, f64); 2]> = SmallVec::new();
+    // For one stretch around two crossings, those. The middle between them may lie
+    // before the start of a segment, and one of the crossings after it.
+    let mut apart: SmallVec<[(Vec2, f64, f64); 2]> = SmallVec::new();
     // Whether a point of `p` lies in the stretch of one of the places.
     let zone: Zone;
     match p.shape {
@@ -162,6 +198,10 @@ fn round(p: &Segment, q: &Segment, i: u32, j: u32, out: &mut Vec<Hit>) {
             if lo == 0.0 {
                 let near = if h > 0.0 { c2 + (foot - c2) * (r2 / h) } else { foot };
                 found.push((foot.lerp(near, 0.5), hi, 0.5 * (h - r2).abs()));
+                if h < r2 {
+                    let s = half(r2);
+                    apart.extend([(foot - u * s, hi, 0.0), (foot + u * s, hi, 0.0)]);
+                }
             } else {
                 let s = half(r2);
                 let wide = 0.5 * (hi - lo);
@@ -176,7 +216,9 @@ fn round(p: &Segment, q: &Segment, i: u32, j: u32, out: &mut Vec<Hit>) {
             }
             if d + (r1 - r2).abs() <= TOL {
                 // One circle. Only ends count.
-                ends(p, q, i, j, out);
+                let from = out.len();
+                let touches = ends(p, q, i, j, out);
+                reach(out, from, &touches, (i, j), p.length().min(q.length()));
                 return;
             }
             let e = (c2 - c1) / d;
@@ -188,7 +230,9 @@ fn round(p: &Segment, q: &Segment, i: u32, j: u32, out: &mut Vec<Hit>) {
             let (near, far) = (hi >= r1, lo <= -r1);
             zone = Zone { o: c1, along: e, lo, hi, touch: near || far, far: true };
             if near && far {
-                ends(p, q, i, j, out);
+                let from = out.len();
+                let touches = ends(p, q, i, j, out);
+                reach(out, from, &touches, (i, j), p.length().min(q.length()));
                 return;
             }
             if near || far {
@@ -198,6 +242,11 @@ fn round(p: &Segment, q: &Segment, i: u32, j: u32, out: &mut Vec<Hit>) {
                 let y = if (x - c2).dot(e) > 0.0 { c2 + e * r2 } else { c2 - e * r2 };
                 let wide = half(if near { lo } else { hi });
                 found.push((x.lerp(y, 0.5), wide, 0.5 * dist(x, y)));
+                let k = along(r2);
+                if k.abs() < r1 {
+                    let (x, w) = (c1 + e * k, perp(e) * half(k));
+                    apart.extend([(x - w, wide, 0.0), (x + w, wide, 0.0)]);
+                }
             } else {
                 let k = along(r2);
                 let (x, w) = (c1 + e * k, perp(e) * half(k));
@@ -208,17 +257,25 @@ fn round(p: &Segment, q: &Segment, i: u32, j: u32, out: &mut Vec<Hit>) {
         }
         _ => unreachable!("a line or an arc"),
     }
+    let from = out.len();
     let touches = ends(p, q, i, j, out);
-    for &(at, wide, off) in &found {
-        if touches.iter().any(|t| zone.holds(t.at, at)) {
-            continue;
-        }
+    if !touches.is_empty() {
+        let wide = found.iter().map(|f| f.1).fold(0.0, f64::max);
+        reach(out, from, &touches, (i, j), wide.min(p.length()).min(q.length()));
+    }
+    let on_both = |at: Vec2| {
         let on_p = match p.shape {
             Shape::Line => (at - p.a).dot(p.b - p.a) >= 0.0 && (at - p.b).dot(p.a - p.b) >= 0.0,
             Shape::Arc { c, .. } => p.spans(at - c),
             _ => false,
         };
-        if on_p && q.spans(at - c2) {
+        on_p && q.spans(at - c2)
+    };
+    // Where the middle of one stretch is not on both segments, the parts on its two
+    // sides are not connected, and each has a crossing or none.
+    let halved = zone.touch && !on_both(found[0].0);
+    for &(at, wide, off) in if halved { &apart } else { &found } {
+        if on_both(at) && !touches.iter().any(|t| zone.holds(t.at, at, zone.touch && !halved)) {
             out.push(Hit { i, j, u: share(p, at), v: share(q, at), at, wide, off, end: NO_END });
         }
     }
@@ -238,16 +295,19 @@ struct Zone {
 }
 
 impl Zone {
-    /// Whether an end at `e` is in the stretch around the place `x`.
-    fn holds(&self, e: Vec2, x: Vec2) -> bool {
+    /// Whether an end at `e` is in the stretch around the place `x`. With `one` the
+    /// stretches on both sides are the same.
+    fn holds(&self, e: Vec2, x: Vec2, one: bool) -> bool {
         let (d, f) = (e - self.o, x - self.o);
-        let k = d.dot(self.along);
-        let (k, same) = if self.far {
-            (k, self.along.cross(d) * self.along.cross(f) >= 0.0)
-        } else {
-            (k.abs(), k * f.dot(self.along) >= 0.0)
-        };
         let pad = 2.0 * TOL;
-        k >= self.lo - pad && k <= self.hi + pad && (same || self.touch)
+        let k = d.dot(self.along);
+        // How far the end is on the side of `x`. Next to the middle it is on both.
+        let (k, side) = if self.far {
+            (k, self.along.cross(d) * self.along.cross(f).signum())
+        } else {
+            (k.abs(), k * f.dot(self.along).signum())
+        };
+        let same = side >= if self.touch { -pad } else { 0.0 };
+        k >= self.lo - pad && k <= self.hi + pad && (same || one)
     }
 }

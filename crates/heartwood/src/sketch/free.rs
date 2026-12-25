@@ -19,7 +19,7 @@
 //! Stretches that go on from one pair of pieces to the next are joined at the end.
 
 use super::curve::noise;
-use super::meet::{Hit, NO_END, Touch};
+use super::meet::{BOTH, FAR, Hit, NO_END, Touch};
 use super::{Fault, SketchError};
 use crate::TOL;
 use crate::math::poly::find_root;
@@ -326,6 +326,18 @@ pub(super) fn meet(
     for x in joined(found) {
         let inside = |r: [f64; 2], t: f64| t >= r[0] - 1e-12 && t <= r[1] + 1e-12;
         if known.iter().any(|k| inside(x.t, k.t) && inside(x.s, k.s)) {
+            // The contact at that end has its stretch from here.
+            let ends = x.t.map(|t| p.point_at(sp.to_share(t.clamp(0.0, 1.0))));
+            let wide = dist(ends[0], ends[1]);
+            if wide > FAR {
+                for (k, touch) in known.iter().zip(touches) {
+                    if !(inside(x.t, k.t) && inside(x.s, k.s)) {
+                        continue;
+                    }
+                    let (u, v, at) = (touch.u, touch.v, touch.at);
+                    out.push(Hit { i, j, u, v, at, wide, off: 0.0, end: BOTH });
+                }
+            }
             continue;
         }
         let (u, v) = (sp.to_share(x.best[0]), sq.to_share(x.best[1]));

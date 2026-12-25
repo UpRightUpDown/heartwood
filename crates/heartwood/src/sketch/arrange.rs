@@ -14,7 +14,7 @@
 use super::SketchError;
 use super::curve::{backing, closest, heading, noise, part};
 use super::free::{self, Pool};
-use super::meet::{self, Hit, NO_END};
+use super::meet::{self, BOTH, FAR, Hit, NO_END};
 use super::nodes;
 use super::tree::{Rect, Tree};
 use crate::TOL;
@@ -112,7 +112,14 @@ fn round(
     root: impl Fn(usize) -> (u32, f64, f64),
 ) -> Result<(Pieces, Vec<bool>), SketchError> {
     let curve = |i: u32| from[i as usize][0].curve;
-    let hits = contacts(segs, doubt)?;
+    let mut hits = contacts(segs, doubt)?;
+    // How far curves stay together from contacts at their ends.
+    let mut reach: Vec<(u32, f64, f64)> = Vec::new();
+    for h in hits.iter().filter(|h| h.end != NO_END && h.wide > FAR) {
+        reach.extend([(h.i, h.u, h.wide), (h.j, h.v, h.wide)]);
+    }
+    reach.sort_unstable_by(|a, b| a.0.cmp(&b.0).then(a.1.total_cmp(&b.1)));
+    hits.retain(|h| h.end != BOTH);
     // The ends come first, two for each segment, and then the contacts.
     let mut points: Vec<Vec2> = Vec::with_capacity(2 * segs.len() + hits.len());
     points.extend(segs.iter().flat_map(|s| [s.a, s.b]));
@@ -184,12 +191,22 @@ fn round(
         let mut last = Stop { u: 0.0, node: n0, wide: 0.0, off: off(a, s.a) };
         let end = Stop { u: 1.0, node: n1, wide: 0.0, off: off(b, s.b) };
         let long = if own.is_empty() { 0.0 } else { s.length() };
+        let from_ends = {
+            let k = reach.partition_point(|r| r.0 < i as u32);
+            let n = reach[k..].partition_point(|r| r.0 == i as u32);
+            &reach[k..k + n]
+        };
         for &stop in own.iter().chain([&end]) {
             let (a, b) = (nodes.at[last.node as usize], nodes.at[stop.node as usize]);
             let ends = [last.node, stop.node];
             let near = 2.0 * (last.wide + stop.wide) + 100.0 * TOL;
             let close = last.wide + stop.wide > 0.0 && (stop.u - last.u) * long <= near;
-            let unsure = close || last.off || stop.off;
+            // A contact beyond another cut whose stretch goes on into this piece.
+            let into = from_ends.iter().any(|&(_, u, wide)| {
+                u < last.u && (last.u - u) * long <= 2.0 * wide
+                    || u > stop.u && (u - stop.u) * long <= 2.0 * wide
+            });
+            let unsure = close || into || last.off || stop.off;
             // A line does not come back, and an arc only after a whole turn.
             let back = match s.shape {
                 Shape::Line => false,
