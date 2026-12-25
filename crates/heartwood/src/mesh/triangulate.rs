@@ -436,7 +436,7 @@ impl Sweep {
     /// holds a part of the region and must be thrown away.
     ///
     /// Nothing crosses when at every place of the sweep the chains there are in
-    /// order. For the two sides of a gap [`Self::apart`] says so. Between the
+    /// order. For the two sides of a gap `apart` says so. Between the
     /// two sides of a piece the triangles do: if all of them turn to the left,
     /// the way through them from the lower side to the upper one only rises.
     pub fn triangulate(&mut self, out: &mut Vec<[u32; 3]>) -> Result<(), Tangled> {

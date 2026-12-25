@@ -103,7 +103,7 @@ class Picture(Object):
             bool(x.visible),
             KINDS[x.kind],
             SHAPES[x.shape],
-            {1: Face, 2: Edge}[x.on](self.bodies[x.body], x.id),
+            (Face if x.on == 1 else Edge)(self.bodies[x.body], x.id),
             pair(x.start),
             pair(x.end),
             pair(x.center),
@@ -115,12 +115,20 @@ class Picture(Object):
         )
 
     def points(self, index: int) -> list[tuple[float, float]]:
-        """A chain of points along the line with this number, ends included."""
+        """A chain of points along the line with this number, ends included.
+
+        >>> hw.block(20, 10, 5).draw("top", hidden=False).points(0)
+        [(0.0, 0.0), (0.0, 10.0)]
+        """
         found = listed(library.hw_picture_points, HwVec2, self, index)
         return [(p.x, p.y) for p in found]
 
     def to_bytes(self, format: str = "svg") -> bytes:
-        """The picture as an SVG or a DXF file."""
+        """The picture as an SVG or a DXF file.
+
+        >>> hw.sphere(5).draw().to_bytes("svg")[:4]
+        b'<svg'
+        """
         if format not in FORMATS:
             raise ArgumentError(f"a picture can be svg or dxf, not {format!r}")
         out = Handle()
@@ -128,7 +136,10 @@ class Picture(Object):
         return contents(out)
 
     def save(self, path: str | Path) -> None:
-        """Writes a file whose name ends in .svg or .dxf."""
+        """Writes a file whose name ends in .svg or .dxf.
+
+        >>> hw.sphere(5).draw().save("ball.dxf")
+        """
         path = Path(path)
         path.write_bytes(self.to_bytes(path.suffix[1:].lower()))
 
@@ -147,7 +158,13 @@ def draw(
     in which the viewer looks, and `up` is what is upwards. `hidden=False` leaves hidden
     lines out, and `smooth=False` the edges where faces go on smoothly. Points and files
     are within `tolerance` of curves that are neither lines nor arcs.
+
+    >>> plate = hw.block(20, 10, 5) - hw.cylinder(2, 5, at=(10, 5, 0))
+    >>> hw.draw(plate, view="top", hidden=False)
+    <Picture with 5 lines, 0 of them hidden>
     """
+    way: Point
+    above: Point
     if isinstance(view, str):
         if view not in VIEWS:
             raise ArgumentError(f"there is no view {view!r}, only {', '.join(VIEWS)}")
