@@ -714,7 +714,7 @@ impl Tracer<'_> {
     /// unless the surfaces are farther apart than the tolerance somewhere between
     /// them and the place. Up to there everything belongs to the place. Adds their
     /// arcs to `idle`.
-    fn trim_loops(&mut self, cells: &[usize], arms: &mut SmallVec<[u32; 4]>, idle: &mut Vec<bool>) {
+    fn trim_loops(&mut self, cells: &[usize], arms: &mut SmallVec<[u32; 4]>, idle: &mut [bool]) {
         let ends: SmallVec<[Point; 4]> = arms.iter().map(|&k| self.knots[k as usize].p).collect();
         let whole = cells.iter().fold(Aabb::from_points(ends.iter().copied()), |b, &i| {
             let c = &self.near[i].a;

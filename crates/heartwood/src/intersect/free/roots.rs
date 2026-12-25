@@ -689,7 +689,7 @@ mod tests {
         };
         for waves in 1..=13 {
             // A Chebyshev polynomial on the range from 0 to 1.
-            let sign = |i: usize| if (waves - i) % 2 == 0 { 1.0 } else { -1.0 };
+            let sign = |i: usize| if (waves - i).is_multiple_of(2) { 1.0 } else { -1.0 };
             let swing: Vec<f64> = (0..=waves)
                 .map(|i| 1e-9 * sign(i) * choose(2 * waves, 2 * i) / choose(waves, i))
                 .collect();

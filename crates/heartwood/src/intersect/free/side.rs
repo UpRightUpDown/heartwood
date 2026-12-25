@@ -196,7 +196,7 @@ impl Cell {
     #[inline(always)]
     pub fn off_along(&self, d: Vec3) -> f64 {
         let up = self.n.dot(d).abs();
-        let flat = across(d.norm2(), up * up);
+        let flat = across(self.n, d);
         let rough = up * self.off_n + flat * self.off;
         match &self.bent {
             Some([uu, uv, vv]) => {
@@ -210,7 +210,7 @@ impl Cell {
     #[inline(always)]
     fn part(&self, [along, off]: [f64; 2], d: Vec3) -> f64 {
         let c = self.grain.dot(d);
-        along * c.abs() + off * self::across(d.norm2(), c * c)
+        along * c.abs() + off * across(self.grain, d)
     }
     /// The cubic error of the point along `d`.
     pub fn rest_along(&self, d: Vec3) -> f64 {
@@ -293,12 +293,16 @@ pub struct Side<'a> {
     pub patches: Vec<Patch>,
 }
 
-/// The part of a vector across a direction, from the square of its length and that
-/// of its part along it. For a small angle the difference is all rounding, so this
-/// is a little more than the truth and never less, as a bound has to be.
+/// The length of the part of `d` across `n`, a unit vector or zero. This is a little
+/// more than the truth and never less, as a bound has to be.
+///
+/// It is the length of a difference and not the root of a difference of squares. That
+/// root would be all rounding below an angle of 1e-8, and where two sheets run beside
+/// each other the bounds along their normals count on far less.
 #[inline(always)]
-fn across(len2: f64, along2: f64) -> f64 {
-    (len2 - along2 + 1e-15 * len2).max(0.0).sqrt()
+fn across(n: Vec3, d: Vec3) -> f64 {
+    let size = d.x.abs() + d.y.abs() + d.z.abs();
+    (d - n * n.dot(d)).norm() + 8.0 * f64::EPSILON * size
 }
 
 #[inline(always)]
@@ -876,7 +880,7 @@ impl<'a> Side<'a> {
         let all = k.fade(k.bend.all, |b| &b.all, mid, half);
         let up = k.fade(k.bend.up, |b| &b.up, mid, half);
         let c = n.dot(k.up).abs().min(1.0);
-        let s = across(1.0, c * c);
+        let s = across(n, k.up);
         (all, std::array::from_fn(|i| (c * up[i] + s * all[i]).min(all[i])))
     }
 
@@ -938,7 +942,7 @@ impl<'a> Side<'a> {
         // One comes from the whole patch. A vector with a part `x` along the
         // middle normal and at most `y` in all has at most this along `n`.
         let c = n.dot(k.up).abs().min(1.0);
-        let s = across(1.0, c * c);
+        let s = across(n, k.up);
         let along = |up: f64, all: f64| (c * up + s * all).min(all);
         let mut all = k.fade(k.bend.all, |b| &b.all, mid, half);
         let up = k.fade(k.bend.up, |b| &b.up, mid, half);
@@ -962,7 +966,7 @@ impl<'a> Side<'a> {
             [0, 1].map(|p: usize| (0..4).map(|i| w[i] * scale[i] * size[i][p]).sum::<f64>())
         };
         let lift = n.dot(grain).abs();
-        let slant = across(1.0, lift * lift);
+        let slant = across(n, grain);
         for i in 0..3 {
             let [x, y] = [0, 1].map(|p: usize| size[i][p] * h0 + size[i + 1][p] * h1);
             all[i] = all[i].min(bent[i].norm() + (x * x + y * y).sqrt());

@@ -404,13 +404,14 @@ impl Tracer<'_> {
         let c = &self.leaves[leaf as usize];
         let axis = c.axis;
         let count = if matches!(self.b, Against::Smooth(_)) { 2 } else { 4 };
-        // Room for rounding error only.
-        let inside = |x: &[f64; 4]| {
-            (0..count).all(|k| x[k] >= c.part[k].0 - 1e-9 && x[k] <= c.part[k].1 + 1e-9)
+        // The room is for rounding error only. Beside the tip of a narrow tongue that
+        // can move the point much farther than usual, and across the side of the pair.
+        let inside = |x: &[f64; 4], room: &[f64; 4]| {
+            (0..count).all(|k| x[k] >= c.part[k].0 - room[k] && x[k] <= c.part[k].1 + room[k])
                 && rises.is_none_or(|r| self.rises(c, x) == r)
         };
         if let Some(s) = self.newton(leaf, x, axis, self.shift)
-            && inside(&s.x)
+            && inside(&s.x, &[1e-9; 4])
         {
             return Ok(s);
         }
@@ -432,16 +433,20 @@ impl Tracer<'_> {
             }
         }?;
         let place = |r: &roots::Root| {
-            let mut y = [0.0; 4];
+            let (mut y, mut room) = ([0.0; 4], [1e-9; 4]);
             let own = axis - k;
             (y[axis], y[own + 1 - k]) = (x[axis], r.t);
             (y[2 - own], y[3 - own]) = (r.x[0], r.x[1]);
-            y
+            for (at, slack) in [(own + 1 - k, 0), (2 - own, 1), (3 - own, 2)] {
+                room[at] += r.slack[slack];
+            }
+            (y, room)
         };
-        let mut good = found.iter().filter(|r| !r.vague).map(place).filter(inside);
-        let (Some(y), None) = (good.next(), good.next()) else { return Err(Fail::Again) };
+        let all = found.iter().filter(|r| !r.vague).map(place);
+        let mut good = all.filter(|(y, room)| inside(y, room));
+        let (Some((y, room)), None) = (good.next(), good.next()) else { return Err(Fail::Again) };
         let s = self.newton(leaf, y, axis, shift).ok_or(Fail::Again)?;
-        if inside(&s.x) { Ok(s) } else { Err(Fail::Again) }
+        if inside(&s.x, &room) { Ok(s) } else { Err(Fail::Again) }
     }
 
     /// The point of a branch on the unmoved surfaces that belongs to one on the
