@@ -128,6 +128,10 @@ fn keep(folder: &std::path::Path, data: &[u8], cause: &str, text: &str) {
     let folder = folder.join(name);
     let input = folder.join("input");
     let old = fs::metadata(&input).map_or(u64::MAX, |m| m.len());
+    // Two reasons can look the same, so a few other inputs stay for a second look.
+    if old < u64::MAX && fs::read_dir(&folder).is_ok_and(|d| d.count() < 14) {
+        let _ = fs::write(folder.join(format!("other-{}", data.len())), data);
+    }
     if (data.len() as u64) < old {
         // Several runs may share the folder, so the file gets its name when it is
         // complete.

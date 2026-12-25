@@ -27,7 +27,8 @@ fuzz/run.sh script 600 4                        # ten minutes with four processe
 ```
 
 `run.sh` goes on after a fault. It keeps the smallest input for every cause in
-`fuzz/findings/TARGET/CAUSE/input`, with a text beside it. Inputs that took too long or
+`fuzz/findings/TARGET/CAUSE/input`, with a text and a few
+other inputs beside it. Inputs that took too long or
 too much memory are in `fuzz/artifacts/TARGET`. At the end it fails if there is a cause
 that [known.txt](known.txt) does not have.
 
