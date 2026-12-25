@@ -368,7 +368,13 @@ fn on_free(c: Coords, curve: &Curve, (t0, t1): (f64, f64), s: &Seg, a0: f64) -> 
     } else {
         find_root(f, t0, f0, t1, f1)
     };
-    if t == t0 { first } else if t == t1 { last } else { at(t).1 }
+    if t == t0 {
+        first
+    } else if t == t1 {
+        last
+    } else {
+        at(t).1
+    }
 }
 
 /// Where a column meets a piece of a circle, in the two common cases that need
@@ -400,13 +406,7 @@ fn on_circle(c: Coords, curve: &Curve, s: &Seg, a0: f64) -> Option<f64> {
 
 /// Cuts the fins of a loop into pieces that are monotone in `a`. Returns the
 /// larger one of `gap` and the largest gap at a corner.
-fn build(
-    c: Coords,
-    sense: bool,
-    fins: &[(Arc<EdgeGeom>, bool)],
-    gap: f64,
-    segs: &mut Segs,
-) -> f64 {
+fn build(c: Coords, sense: bool, fins: &[(Arc<EdgeGeom>, bool)], gap: f64, segs: &mut Segs) -> f64 {
     let gap = Cell::new(gap);
     segs.reserve_exact(fins.len());
     // Where all columns meet: at the low end, at the high end.
@@ -473,7 +473,9 @@ fn build(
                 if more > 1 {
                     let old = std::mem::take(&mut cuts);
                     for w in old.windows(2) {
-                        cuts.extend((0..more).map(|k| w[0] + (w[1] - w[0]) * k as f64 / more as f64));
+                        cuts.extend(
+                            (0..more).map(|k| w[0] + (w[1] - w[0]) * k as f64 / more as f64),
+                        );
                     }
                     cuts.push(g.t1);
                 }
@@ -557,7 +559,9 @@ fn build(
         for &t in &ts[1..] {
             let mut next = (t, at(t));
             // Rounding along a line of constant `a`.
-            if c.s.free().is_some() && c.a_way(next.1.0, prev.1.0).abs() < 1e-10 * next.1.0.abs().max(1.0) {
+            if c.s.free().is_some()
+                && c.a_way(next.1.0, prev.1.0).abs() < 1e-10 * next.1.0.abs().max(1.0)
+            {
                 next.1.0 = prev.1.0;
             }
             if t != prev.0 {
@@ -657,7 +661,9 @@ fn ends(c: Coords) -> [Option<(f64, Point)>; 2] {
         Surface::Cone { r, sin, .. } => [c.s.apex().map(|p| (-r / sin, p)), None],
         Surface::Nurbs(s) => {
             let point = |at: Option<f64>| {
-                at.and_then(|x| s.poles().iter().find(|p| !p.sideways && p.at == x).map(|p| (x, p.p)))
+                at.and_then(|x| {
+                    s.poles().iter().find(|p| !p.sideways && p.at == x).map(|p| (x, p.p))
+                })
             };
             let (a, b) = s.ends();
             [point(a), point(b)]
@@ -1209,7 +1215,8 @@ impl Chart {
     /// They may be a little too wide.
     pub(crate) fn ranges(&self, s: &Free) -> ((f64, f64), (f64, f64)) {
         let (whole_u, whole_v) = s.surface().domain();
-        let (mut u, mut v) = ((f64::INFINITY, f64::NEG_INFINITY), (f64::INFINITY, f64::NEG_INFINITY));
+        let (mut u, mut v) =
+            ((f64::INFINITY, f64::NEG_INFINITY), (f64::INFINITY, f64::NEG_INFINITY));
         let add = |r: &mut (f64, f64), x: f64| *r = (r.0.min(x), r.1.max(x));
         let c = self.coords(false);
         for l in &self.loops {
@@ -1332,7 +1339,10 @@ impl Chart {
         {
             let up = f.z * (minor * minor - major * major).sqrt();
             let meets = |p| self.loops.iter().any(|l| l.touching(p, TOL, 1.0).is_some());
-            if major < minor && self.side_on_ring(0.4871, PI) == Some(true) || meets(f.o + up) || meets(f.o - up) {
+            if major < minor && self.side_on_ring(0.4871, PI) == Some(true)
+                || meets(f.o + up)
+                || meets(f.o - up)
+            {
                 return false;
             }
         }
@@ -1347,13 +1357,20 @@ impl Chart {
             // On a closed column there is no first boundary and no last one.
             let around = self.coords(swap).b_periodic();
             let full = i == 0 || around || n < 16 || self.closed_columns();
-            let hits = if full { self.sorted_column(a, swap) } else { self.column_below(a, i as u32) };
+            let hits =
+                if full { self.sorted_column(a, swap) } else { self.column_below(a, i as u32) };
             let above = |h: &Hit| self.inside_above(h.up, swap);
             let turns = |w: &[Hit]| above(&w[0]) != above(&w[1]);
-            let (Some(first), Some(last)) = (hits.first(), hits.last()) else { return Some([None; 2]) };
+            let (Some(first), Some(last)) = (hits.first(), hits.last()) else {
+                return Some([None; 2]);
+            };
             if !full {
                 let k = hits.iter().position(|h| h.lp == i as u32).unwrap_or(0);
-                let good = if k > 0 { turns(&hits[k - 1..=k]) } else { above(first) || self.bottom().is_some() };
+                let good = if k > 0 {
+                    turns(&hits[k - 1..=k])
+                } else {
+                    above(first) || self.bottom().is_some()
+                };
                 return good.then_some([None; 2]);
             }
             let good = hits.windows(2).all(turns);
@@ -1368,7 +1385,8 @@ impl Chart {
             good.then_some(ends)
         };
         // A boundary through a pole leaves it to one side in some columns only.
-        let mut poles = self.loops.iter().all(|l| l.segs.iter().all(|s| s.fin != TURN)).then_some([None; 2]);
+        let mut poles =
+            self.loops.iter().all(|l| l.segs.iter().all(|s| s.fin != TURN)).then_some([None; 2]);
         // Loops of nothing but columns have no width, so there is no face between them. A
         // loop around a patch that closes in its poles is one of those if it runs the wrong
         // way, because it does not go along the poles then.
@@ -1382,7 +1400,9 @@ impl Chart {
                 // A column that grazes a boundary may meet it in the wrong order, so three
                 // of them have to agree that something is wrong.
                 let mut tries = [0.4871, 0.3113, 0.7239].into_iter();
-                let Some(ends) = tries.find_map(|k| column(i, swap, s.a0 + k * s.da)) else { return false };
+                let Some(ends) = tries.find_map(|k| column(i, swap, s.a0 + k * s.da)) else {
+                    return false;
+                };
                 for (known, new) in poles.iter_mut().flatten().zip(ends) {
                     if new.is_some() && *known.get_or_insert(new) != new {
                         return false;
@@ -1802,7 +1822,10 @@ mod tests {
                 let at = |u: f64, v: f64| chart.contains(chart.surface().eval(vec2(u, v)));
                 assert!(at(3.4, 0.0) && at(3.6, 0.2));
                 for v in [-0.8, -0.1, 0.2, 0.7] {
-                    assert!(!at(0.4871, v) && !at(3.0, v) && !at(4.0, v), "{major} {sense} {off} {v}");
+                    assert!(
+                        !at(0.4871, v) && !at(3.0, v) && !at(4.0, v),
+                        "{major} {sense} {off} {v}"
+                    );
                 }
                 assert!(chart.bounded());
             }

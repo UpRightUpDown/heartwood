@@ -1,8 +1,8 @@
 //! Solids in terms of NURBS alone, for systems that know nothing else.
 
+use crate::TOL;
 use crate::geom::nurbs::{NurbsCurve, NurbsError, NurbsSurface};
 use crate::geom::{Curve, FreeError, Surface};
-use crate::TOL;
 use crate::math::{Aabb, Point, Vec3, atan2};
 use crate::topo::{Body, Edge, EdgeGeom, EdgeId, Face, FaceId, Fin, VertId, work_surface};
 use std::f64::consts::{FRAC_PI_2, TAU};

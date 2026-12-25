@@ -81,7 +81,8 @@ impl<I> Links<I> {
         // Runs that can be joined lead from old to new handles by the same distance.
         runs.sort_unstable_by_key(|r| (r.input, r.new.wrapping_sub(r.old), r.old));
         runs.dedup_by(|b, a| {
-            let along = a.input == b.input && a.new.wrapping_sub(a.old) == b.new.wrapping_sub(b.old);
+            let along =
+                a.input == b.input && a.new.wrapping_sub(a.old) == b.new.wrapping_sub(b.old);
             let joined = along && b.old <= a.old + a.len;
             if joined {
                 a.len = a.len.max(b.old + b.len - a.old);
@@ -353,10 +354,14 @@ impl Report {
             }
             if parents.is_empty() {
                 for (i, b) in inputs.iter().enumerate() {
-                    let on = |g: &(FaceId, _)| b.locate(g.0, p, crate::TOL) == crate::topo::Spot::In;
-                    let old = b.faces().find(|g| g.1.surface.dist(p).abs() < 1e-9 && on(&(g.0, ())));
+                    let on =
+                        |g: &(FaceId, _)| b.locate(g.0, p, crate::TOL) == crate::topo::Spot::In;
+                    let old =
+                        b.faces().find(|g| g.1.surface.dist(p).abs() < 1e-9 && on(&(g.0, ())));
                     if let Some((g, _)) = old {
-                        return Err(format!("{f:?} is said to be new, but lies on {g:?} of input {i}"));
+                        return Err(format!(
+                            "{f:?} is said to be new, but lies on {g:?} of input {i}"
+                        ));
                     }
                 }
                 if changed {
@@ -366,7 +371,8 @@ impl Report {
                 let whole = parents.len() == 1 && {
                     let (i, old) = parents[0];
                     let border = inputs[i].face(old).loops.iter();
-                    border.len() == x.loops.len() && border.zip(&x.loops).all(|(l, k)| self.follows(i, l, k))
+                    border.len() == x.loops.len()
+                        && border.zip(&x.loops).all(|(l, k)| self.follows(i, l, k))
                 };
                 if !whole {
                     return Err(format!("{f:?} has another border than before"));
@@ -404,7 +410,10 @@ fn live<I: Handle>(
             let (old, new) = (I::from_number(r.old + k), I::from_number(r.new + k));
             let there = [has(inputs[r.input as usize], old), has(result, new)];
             if there[0] != there[1] {
-                return Err(format!("{old:?} of input {} is linked to {new:?}: {there:?}", r.input));
+                return Err(format!(
+                    "{old:?} of input {} is linked to {new:?}: {there:?}",
+                    r.input
+                ));
             }
         }
     }
@@ -484,7 +493,9 @@ mod tests {
                 if i == 0 {
                     want.insert((2, old, new));
                 } else {
-                    want.extend(pairs(&a.faces).iter().filter(|p| p.2 == old).map(|p| (p.0, p.1, new)));
+                    want.extend(
+                        pairs(&a.faces).iter().filter(|p| p.2 == old).map(|p| (p.0, p.1, new)),
+                    );
                 }
             }
             assert_eq!(pairs(&ab.faces), want);

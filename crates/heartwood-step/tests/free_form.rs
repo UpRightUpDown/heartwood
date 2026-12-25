@@ -9,8 +9,8 @@ use heartwood::audit::audit_body;
 use heartwood::geom::nurbs::NurbsSurface;
 use heartwood::geom::{Curve, Surface};
 use heartwood::mass::mass;
-use heartwood::math::{Transform, Vec3};
 use heartwood::math::vec::vec3;
+use heartwood::math::{Transform, Vec3};
 use heartwood::primitives::block_between;
 use heartwood::sweep::extrude_surface;
 use heartwood::topo::{Face, Fin, check};
@@ -18,10 +18,7 @@ use heartwood_step::{ErrorKind, Import, WriteOptions, read, write};
 
 fn save(name: &str, b: &Body) -> Vec<u8> {
     let mut out = Vec::new();
-    let opts = WriteOptions {
-        time: Some("2026-01-01T00:00:00".into()),
-        ..Default::default()
-    };
+    let opts = WriteOptions { time: Some("2026-01-01T00:00:00".into()), ..Default::default() };
     let messages = write(&[b], &opts, &mut out).unwrap();
     assert!(messages.is_empty(), "{name}: {messages:?}");
     out
@@ -67,12 +64,7 @@ fn there_and_back(name: &str, a: &Body) -> Body {
     let b = back(name, a);
     let (m, n) = (mass(a), mass(&b));
     let off = |x: f64, y: f64| (x - y).abs() / x.abs();
-    assert!(
-        off(m.volume, n.volume) < 1e-9,
-        "{name}: {} {}",
-        m.volume,
-        n.volume
-    );
+    assert!(off(m.volume, n.volume) < 1e-9, "{name}: {} {}", m.volume, n.volume);
     assert!(off(m.area, n.area) < 1e-9, "{name}: {} {}", m.area, n.area);
     assert!(m.centroid.dist(n.centroid) < 1e-7, "{name}");
     audit_body(&b).unwrap_or_else(|e| panic!("{name}: {e:?}"));
@@ -156,11 +148,7 @@ fn free_form_files_of_opencascade_have_the_right_faces_and_volumes() {
         let b = &import.bodies[k];
         assert_eq!(b.face_count(), w[3].parse::<usize>().unwrap(), "{line}");
         // The files hold edges that are as exact as OpenCASCADE makes them.
-        assert!(
-            import.tolerances[k] < 1e-6,
-            "{line}: {}",
-            import.tolerances[k]
-        );
+        assert!(import.tolerances[k] < 1e-6, "{line}: {}", import.tolerances[k]);
         check(b, 1e-6).unwrap_or_else(|e| panic!("{line}: {e}"));
         audit_body(b).unwrap_or_else(|e| panic!("{line}: {e:?}"));
         let (v, want) = (mass(b).volume, w[4].parse::<f64>().unwrap());
@@ -234,24 +222,16 @@ fn surfaces_without_knots_in_the_file() {
     let one = [0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0];
     let a = extrude_surface(&small_patch(3, &one, false), down).unwrap();
     let file = save("one patch", &a);
-    let bezier = edit(&file, "B_SPLINE_SURFACE_WITH_KNOTS", |x| {
-        from_knots(x, "BEZIER_SURFACE")
-    });
+    let bezier = edit(&file, "B_SPLINE_SURFACE_WITH_KNOTS", |x| from_knots(x, "BEZIER_SURFACE"));
     same_volume("Bezier", &a, &bezier);
-    let bezier = edit(&bezier, "B_SPLINE_CURVE_WITH_KNOTS", |x| {
-        from_knots(x, "BEZIER_CURVE")
-    });
+    let bezier = edit(&bezier, "B_SPLINE_CURVE_WITH_KNOTS", |x| from_knots(x, "BEZIER_CURVE"));
     same_volume("Bezier with its edges", &a, &bezier);
     let three = [0.0, 0.0, 0.0, 0.0, 1.0, 2.0, 3.0, 3.0, 3.0, 3.0];
     let a = extrude_surface(&small_patch(3, &three, false), down).unwrap();
-    let file = edit(
-        &save("three patches", &a),
-        "B_SPLINE_SURFACE_WITH_KNOTS",
-        |x| from_knots(x, "QUASI_UNIFORM_SURFACE"),
-    );
-    let file = edit(&file, "B_SPLINE_CURVE_WITH_KNOTS", |x| {
-        from_knots(x, "QUASI_UNIFORM_CURVE")
+    let file = edit(&save("three patches", &a), "B_SPLINE_SURFACE_WITH_KNOTS", |x| {
+        from_knots(x, "QUASI_UNIFORM_SURFACE")
     });
+    let file = edit(&file, "B_SPLINE_CURVE_WITH_KNOTS", |x| from_knots(x, "QUASI_UNIFORM_CURVE"));
     same_volume("quasi-uniform", &a, &file);
 }
 
@@ -272,11 +252,7 @@ fn uniform_surfaces_start_inside_their_control_points() {
             let (i, j) = (k % 6, k / 6);
             let at = |i: usize| 10.0 * (i as f64 - 1.0) / 3.0;
             let (x, y) = (at(i), at(j));
-            points += &format!(
-                "#{}=CARTESIAN_POINT('',({x:?},{y:?},{:?}));\n",
-                id(i, j),
-                h + z
-            );
+            points += &format!("#{}=CARTESIAN_POINT('',({x:?},{y:?},{:?}));\n", id(i, j), h + z);
         }
         let row = |i: usize| {
             let ids: Vec<String> = (0..6).map(|j| format!("#{}", id(i, j))).collect();
@@ -333,10 +309,7 @@ fn with_curve_off(file: &[u8], number: usize, by: f64) -> Vec<u8> {
             return format!("B_SPLINE_CURVE_WITH_KNOTS({x})");
         }
         let id = x.split(',').nth(3).unwrap();
-        let line = text
-            .lines()
-            .find(|l| l.starts_with(&format!("{id}=")))
-            .unwrap();
+        let line = text.lines().find(|l| l.starts_with(&format!("{id}="))).unwrap();
         let (head, z) = line.rsplit_once(',').unwrap();
         let z: f64 = z.trim_end_matches("));").parse().unwrap();
         let head = head.split_once('=').unwrap().1;
@@ -384,7 +357,8 @@ fn a_solid_that_is_less_exact_than_the_check_says_so() {
             check(&import.bodies[0], 1e-9).unwrap();
             let m = &import.warnings[0].message;
             let (start, end) = ("an edge of this solid is up to ", " mm away from its faces");
-            let told: f64 = m.strip_prefix(start).unwrap().split_once(end).unwrap().0.parse().unwrap();
+            let told: f64 =
+                m.strip_prefix(start).unwrap().split_once(end).unwrap().0.parse().unwrap();
             assert!((off..1.2 * off).contains(&told), "{m}");
         }
     }
@@ -475,7 +449,8 @@ fn a_face_is_bounded_by_its_loops_on_one_side_only() {
         for (id, f) in b.faces() {
             assert!(b.chart(id).bounded(), "{name}: face {} is right", id.0);
             let mut turned = b.clone();
-            let loops: Vec<Vec<Fin>> = f.loops.iter().map(|l| l.iter().copied().collect()).collect();
+            let loops: Vec<Vec<Fin>> =
+                f.loops.iter().map(|l| l.iter().copied().collect()).collect();
             let new = turned.add_face(Face::new(f.surface.clone(), !f.sense, loops));
             let got = turned.chart(new).bounded();
             assert_eq!(got, f.surface.is_closed(), "{name}: face {} turned", id.0);

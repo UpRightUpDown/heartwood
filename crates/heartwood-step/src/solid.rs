@@ -15,7 +15,6 @@ use crate::shells::faces_outward;
 use crate::sweep::Sweep;
 use crate::trail::params;
 use crate::verify::verify;
-use heartwood::{Body, TOL};
 use heartwood::audit::audit_body;
 use heartwood::geom::nurbs::{NurbsCurve, NurbsError, NurbsSurface};
 use heartwood::geom::{Curve, Surface};
@@ -25,6 +24,7 @@ use heartwood::primitives::block_between;
 use heartwood::query::{Side, contains};
 use heartwood::relate::{Clash, Group, RelateError, clash};
 use heartwood::topo::{EdgeGeom, EdgeId, Face, FaceId, Fin, VertId};
+use heartwood::{Body, TOL};
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::f64::consts::TAU;
@@ -62,10 +62,7 @@ pub struct Slots {
 
 impl Slots {
     pub fn new(count: usize) -> Slots {
-        Slots {
-            list: vec![(0, 0); count],
-            solid: 0,
-        }
+        Slots { list: vec![(0, 0); count], solid: 0 }
     }
     fn get(&self, i: usize, what: What) -> Option<u32> {
         let (mark, n) = self.list[i];
@@ -328,13 +325,7 @@ fn attempt(
     };
     let body = load(&mut s).and_then(|()| s.finish(e));
     let doubt = s.doubt;
-    let made = body.map(|body| Made {
-        body,
-        notes: s.notes,
-        off: s.off,
-        gap: s.gap,
-        from: s.from,
-    });
+    let made = body.map(|body| Made { body, notes: s.notes, off: s.off, gap: s.gap, from: s.from });
     (made, doubt)
 }
 
@@ -347,10 +338,7 @@ impl Solid<'_, '_, '_> {
     fn shells(&mut self, e: Entity) -> Result<()> {
         let (name, mut c) = self.geo.file.record(e)?;
         c.skip()?;
-        let closed = matches!(
-            name,
-            b"MANIFOLD_SOLID_BREP" | b"FACETED_BREP" | b"BREP_WITH_VOIDS"
-        );
+        let closed = matches!(name, b"MANIFOLD_SOLID_BREP" | b"FACETED_BREP" | b"BREP_WITH_VOIDS");
         let mut seen = HashSet::new();
         if closed {
             self.shell(c.reference()?, false, &mut seen)?;
@@ -439,13 +427,7 @@ impl Solid<'_, '_, '_> {
         c.close()?;
         let surface = self.geo.surface(c.reference()?)?;
         let keep = c.boolean()? != turned;
-        self.raw.push(RawFace {
-            id,
-            surface,
-            keep,
-            loops,
-            hollow: false,
-        });
+        self.raw.push(RawFace { id, surface, keep, loops, hollow: false });
         Ok(())
     }
 
@@ -516,12 +498,7 @@ impl Solid<'_, '_, '_> {
             self.geo.point(id)?
         };
         let n = self.vertices.len() as u32;
-        self.vertices.push(VertexIn {
-            p,
-            gap: 0.0,
-            seam: false,
-            pole: false,
-        });
+        self.vertices.push(VertexIn { p, gap: 0.0, seam: false, pole: false });
         self.slots.set(i.unwrap_or(0), What::Vertex, n);
         Ok(n)
     }
@@ -529,15 +506,9 @@ impl Solid<'_, '_, '_> {
     fn straight_edge(&mut self, l: Entity, a: u32, b: u32) -> Result<Use> {
         let key = (a.min(b), a.max(b));
         if let Some(&edge) = self.straight.get(&key) {
-            return Ok(Use {
-                edge,
-                fwd: a == key.0,
-            });
+            return Ok(Use { edge, fwd: a == key.0 });
         }
-        let (p, q) = (
-            self.vertices[key.0 as usize].p,
-            self.vertices[key.1 as usize].p,
-        );
+        let (p, q) = (self.vertices[key.0 as usize].p, self.vertices[key.1 as usize].p);
         if p.dist(q) < 1e-9 {
             return Err(self.error(l, ErrorKind::Value, "two corners lie in the same place"));
         }
@@ -552,10 +523,7 @@ impl Solid<'_, '_, '_> {
             off: None,
         });
         self.straight.insert(key, edge);
-        Ok(Use {
-            edge,
-            fwd: a == key.0,
-        })
+        Ok(Use { edge, fwd: a == key.0 })
     }
 
     /// The edge under an `ORIENTED_EDGE`, and whether it is used along its
@@ -613,14 +581,7 @@ impl Solid<'_, '_, '_> {
         along: bool,
     ) -> Result<(EdgeIn, bool)> {
         let (p, q) = (self.vertices[a as usize].p, self.vertices[b as usize].p);
-        let gone = EdgeIn {
-            id: e.id,
-            shape: Shape::Gone,
-            t0: 0.0,
-            t1: 0.0,
-            v: [a, b],
-            off: None,
-        };
+        let gone = EdgeIn { id: e.id, shape: Shape::Gone, t0: 0.0, t1: 0.0, v: [a, b], off: None };
         let (curve, t0, t1, same) = if let Curve::Nurbs(c) = &curve {
             let (p, q) = if along { (p, q) } else { (q, p) };
             let (lo, hi) = c.domain();
@@ -644,7 +605,8 @@ impl Solid<'_, '_, '_> {
             if a == b {
                 // Without the edge its loop would be lost, and with it a hole or
                 // the end of a face.
-                let m = "this edge starts and ends in the same vertex, but its curve does not close";
+                let m =
+                    "this edge starts and ends in the same vertex, but its curve does not close";
                 return Err(self.error(e, ErrorKind::Value, m));
             }
             let (t0, t1) = (t.min(u), t.max(u));
@@ -671,17 +633,7 @@ impl Solid<'_, '_, '_> {
             let v = &mut self.vertices[v as usize];
             v.gap = v.gap.max(v.p.dist(p));
         }
-        Ok((
-            EdgeIn {
-                id: e.id,
-                shape: Shape::Exact(curve),
-                t0,
-                t1,
-                v,
-                off: None,
-            },
-            same,
-        ))
+        Ok((EdgeIn { id: e.id, shape: Shape::Exact(curve), t0, t1, v, off: None }, same))
     }
 
     /// The part of a B-spline between two vertices.
@@ -722,12 +674,7 @@ impl Solid<'_, '_, '_> {
     }
 
     pub fn add_vertex(&mut self, p: Point) -> u32 {
-        self.vertices.push(VertexIn {
-            p,
-            gap: 0.0,
-            seam: false,
-            pole: false,
-        });
+        self.vertices.push(VertexIn { p, gap: 0.0, seam: false, pole: false });
         self.vertices.len() as u32 - 1
     }
 
@@ -1429,10 +1376,8 @@ impl Solid<'_, '_, '_> {
             return;
         }
         cuts.sort_by(|a, b| a.0.total_cmp(&b.0));
-        let cuts: Vec<(f64, u32)> = cuts
-            .into_iter()
-            .map(|(t, p)| (t, self.add_vertex(p)))
-            .collect();
+        let cuts: Vec<(f64, u32)> =
+            cuts.into_iter().map(|(t, p)| (t, self.add_vertex(p))).collect();
         self.split_edge(edge, &cuts);
     }
 
@@ -1459,9 +1404,8 @@ impl Solid<'_, '_, '_> {
                     loops: f.loops,
                     hollow: f.hollow,
                 };
-                let tips = tips(&face.surface).filter(|_| {
-                    !self.bounded(&face, false) && !self.bounded(&face, true)
-                });
+                let tips = tips(&face.surface)
+                    .filter(|_| !self.bounded(&face, false) && !self.bounded(&face, true));
                 let Some(s) = tips else {
                     self.faces.push(face);
                     return Ok(());
@@ -1521,14 +1465,13 @@ impl Solid<'_, '_, '_> {
                 }
             })?
         };
-        self.faces
-            .extend(faces.into_iter().map(|(surface, loops)| FaceIn {
-                id: f.id,
-                surface,
-                sense: f.keep,
-                loops,
-                hollow: f.hollow,
-            }));
+        self.faces.extend(faces.into_iter().map(|(surface, loops)| FaceIn {
+            id: f.id,
+            surface,
+            sense: f.keep,
+            loops,
+            hollow: f.hollow,
+        }));
         Ok(())
     }
 
@@ -1560,13 +1503,7 @@ impl Solid<'_, '_, '_> {
 
     /// For each loop the number of the region of the surface that it bounds.
     pub fn regions(&self, s: &Surface, sense: bool, loops: &[Vec<Use>]) -> Option<Vec<u32>> {
-        let f = FaceIn {
-            id: 0,
-            surface: s.clone(),
-            sense,
-            loops: loops.to_vec(),
-            hollow: false,
-        };
+        let f = FaceIn { id: 0, surface: s.clone(), sense, loops: loops.to_vec(), hollow: false };
         let b = self.body(&[f]);
         Some(b.chart(FaceId(0)).regions()?.to_vec())
     }
@@ -1646,9 +1583,7 @@ impl Solid<'_, '_, '_> {
         if let Some(i) = uses.iter().position(|u| u[0] != u[1]) {
             self.doubt.odd = true;
             let m = "the faces at this edge do not agree about which side is outside";
-            return Err(self
-                .error(e, ErrorKind::Topology, m)
-                .entity(self.edges[i].id));
+            return Err(self.error(e, ErrorKind::Topology, m).entity(self.edges[i].id));
         }
         for i in 0..uses.len() {
             if uses[i][0] > 1 {
@@ -1747,11 +1682,7 @@ impl Solid<'_, '_, '_> {
                 let Shape::Exact(c) = &e.shape else { continue };
                 lone[i] = true;
                 if let Some(period) = c.period() {
-                    let start = if matches!(c, Curve::Nurbs(_)) {
-                        c.domain().0
-                    } else {
-                        0.0
-                    };
+                    let start = if matches!(c, Curve::Nurbs(_)) { c.domain().0 } else { 0.0 };
                     (e.t0, e.t1) = (start, start + period);
                     e.v = [NONE; 2];
                 }
@@ -1840,9 +1771,7 @@ impl Solid<'_, '_, '_> {
             // it stands for is smooth there.
             let open = lone.get(i) == Some(&true) && v[0] != NONE && tips == [None; 2];
             let ring = open.then(|| settle(c, e.t0, e.t1, sides, [None; 2], most));
-            let ring = ring
-                .and_then(|x| x.ok())
-                .filter(|x| x.curve.period().is_some());
+            let ring = ring.and_then(|x| x.ok()).filter(|x| x.curve.period().is_some());
             let got = if let Some(x) = ring {
                 v = [NONE; 2];
                 Ok(x)
@@ -1853,10 +1782,7 @@ impl Solid<'_, '_, '_> {
             if v[0] != NONE
                 && let Some(x) = pinned(&new.curve, new.t0, new.t1, tips)
             {
-                new = Settled {
-                    off: x.off.max(new.off),
-                    ..x
-                };
+                new = Settled { off: x.off.max(new.off), ..x };
             }
             self.off = self.off.max(new.off);
             let e = &mut self.edges[i];
@@ -2002,13 +1928,7 @@ impl Solid<'_, '_, '_> {
                 let reach = |x: f64, y: f64| r * (x * x + y * y).sqrt();
                 let h = Vec3::new(reach(f.x.x, f.y.x), reach(f.x.y, f.y.y), reach(f.x.z, f.y.z));
                 let bbox = Aabb::from_points([f.o - h, f.o + h]);
-                EdgeGeom {
-                    curve: curve.clone(),
-                    t0: e.t0,
-                    t1: e.t1,
-                    gap: 0.0,
-                    bbox,
-                }
+                EdgeGeom { curve: curve.clone(), t0: e.t0, t1: e.t1, gap: 0.0, bbox }
             }
             _ => EdgeGeom::new(curve.clone(), e.t0, e.t1),
         })
@@ -2051,10 +1971,7 @@ impl Solid<'_, '_, '_> {
                         });
                         *slot = (call, b.add_edge(Arc::new(g.with_gap(gap)), v));
                     }
-                    fins.push(Fin {
-                        edge: slot.1,
-                        fwd: u.fwd,
-                    });
+                    fins.push(Fin { edge: slot.1, fwd: u.fwd });
                 }
                 loops.push(fins);
             }

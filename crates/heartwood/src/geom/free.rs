@@ -855,9 +855,7 @@ fn check_even(s: &NurbsSurface) -> Result<(), FreeError> {
     let (bu, bv) = s.breaks();
     for (k, b) in s.boxes().iter().enumerate() {
         let (i, j) = (k % (bu.len() - 1), k / (bu.len() - 1));
-        for (along_v, b01, n, i) in
-            [(false, bu, s.degrees().0, i), (true, bv, s.degrees().1, j)]
-        {
+        for (along_v, b01, n, i) in [(false, bu, s.degrees().0, i), (true, bv, s.degrees().1, j)] {
             // The derivative is at most the degree times the longest step between
             // control points, over the range. This is for weights that are about
             // even. A parameter is rounded by half a unit of its last digit.

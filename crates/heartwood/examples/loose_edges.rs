@@ -30,12 +30,16 @@ struct Tally {
 fn main() {
     let args: Vec<f64> = std::env::args().skip(1).map(|x| x.parse().unwrap()).collect();
     let cuts = args.first().map_or(2000, |&n| n as usize);
-    let gaps = args.get(1..).filter(|g| !g.is_empty()).unwrap_or(&[0.0, 5e-8, 5e-7, 5e-6, 5e-5, 5e-4]);
+    let gaps =
+        args.get(1..).filter(|g| !g.is_empty()).unwrap_or(&[0.0, 5e-8, 5e-7, 5e-6, 5e-5, 5e-4]);
     let var = |n: &str| std::env::var(n).ok().and_then(|s| s.parse::<u64>().ok());
     let (seed, show, only) = (var("SEED").unwrap_or(1), var("SHOW").is_some(), var("ONLY"));
     let (secret, flush) = (var("SECRET").is_some(), var("FLUSH").is_some());
     let exact = rounded_block();
-    println!("{:>8} {:>6} {:>6} {:>8} {:>8} {:>6} {:>10}", "gap", "cuts", "wrong", "refused", "invalid", "faces", "worst");
+    println!(
+        "{:>8} {:>6} {:>6} {:>8} {:>8} {:>6} {:>10}",
+        "gap", "cuts", "wrong", "refused", "invalid", "faces", "worst"
+    );
     for &off in gaps {
         let start = Instant::now();
         let list: Vec<usize> = match only {
@@ -96,7 +100,12 @@ fn main() {
         });
         println!(
             "{off:>8.0e} {:>6} {:>6} {:>8} {:>8} {:>6} {:>10.3e}   {:.1} s",
-            sum.cuts, sum.wrong, sum.refused, sum.invalid, sum.faces, sum.worst,
+            sum.cuts,
+            sum.wrong,
+            sum.refused,
+            sum.invalid,
+            sum.faces,
+            sum.worst,
             start.elapsed().as_secs_f64()
         );
     }

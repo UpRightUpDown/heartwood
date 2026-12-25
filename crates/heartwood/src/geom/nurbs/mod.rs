@@ -83,10 +83,7 @@ impl fmt::Display for NurbsError {
             Self::Knots => write!(f, "knots must be finite and must not decrease"),
             Self::EmptyDomain => write!(f, "the parameter range has no length"),
             Self::Discontinuous { knot } => {
-                write!(
-                    f,
-                    "the knot {knot} is repeated so often that the shape can jump there"
-                )
+                write!(f, "the knot {knot} is repeated so often that the shape can jump there")
             }
             Self::Weight => write!(f, "weights must be positive and of sensible size"),
             Self::Geometry => write!(f, "a coordinate, radius or angle is out of range"),
@@ -110,25 +107,16 @@ fn homogeneous(points: &[Point], weights: Option<&[f64]>) -> Result<(Vec<Hom>, b
     let plain = || (points.iter().map(|p| [p.x, p.y, p.z, 1.0]).collect(), false);
     let Some(w) = weights else { return Ok(plain()) };
     if w.len() != points.len() {
-        return Err(NurbsError::WeightCount {
-            needed: points.len(),
-            got: w.len(),
-        });
+        return Err(NurbsError::WeightCount { needed: points.len(), got: w.len() });
     }
-    if !w
-        .iter()
-        .all(|&w| (MIN_WEIGHT..=1.0 / MIN_WEIGHT).contains(&w))
-    {
+    if !w.iter().all(|&w| (MIN_WEIGHT..=1.0 / MIN_WEIGHT).contains(&w)) {
         return Err(NurbsError::Weight);
     }
     if w.iter().all(|&x| x == w[0]) {
         return Ok(plain());
     }
-    let pts: Vec<Hom> = points
-        .iter()
-        .zip(w)
-        .map(|(p, &w)| [p.x * w, p.y * w, p.z * w, w])
-        .collect();
+    let pts: Vec<Hom> =
+        points.iter().zip(w).map(|(p, &w)| [p.x * w, p.y * w, p.z * w, w]).collect();
     if pts.iter().flatten().any(|v| !v.is_finite()) {
         return Err(NurbsError::Geometry);
     }
@@ -162,7 +150,8 @@ fn settle_weights(pts: &mut [Hom]) -> Result<bool, NurbsError> {
 /// adds up to. Points closer than the tolerance count as the same.
 fn alike(a: &[Hom], b: &[Hom], size: f64) -> bool {
     let near = |(a, b): (&Hom, &Hom)| {
-        (a[3] - b[3]).abs() <= 1e-9 * a[3] && project(a).dist(project(b)) <= crate::TOL + 1e-9 * size
+        (a[3] - b[3]).abs() <= 1e-9 * a[3]
+            && project(a).dist(project(b)) <= crate::TOL + 1e-9 * size
     };
     a.len() == b.len() && a.iter().zip(b).all(near)
 }
@@ -192,8 +181,5 @@ fn hull_box(pts: &[Hom]) -> Aabb {
             max[l] = if x > max[l] { x } else { max[l] };
         }
     }
-    Aabb {
-        min: Vec3::new(min[0], min[1], min[2]),
-        max: Vec3::new(max[0], max[1], max[2]),
-    }
+    Aabb { min: Vec3::new(min[0], min[1], min[2]), max: Vec3::new(max[0], max[1], max[2]) }
 }

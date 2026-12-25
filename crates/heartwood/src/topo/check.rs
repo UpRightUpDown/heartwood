@@ -37,15 +37,23 @@ impl fmt::Display for CheckError {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
         use CheckError::*;
         match self {
-            EdgeUses(e, n) => write!(f, "edge {} is used {n} times instead of once in each direction", e.0),
+            EdgeUses(e, n) => {
+                write!(f, "edge {} is used {n} times instead of once in each direction", e.0)
+            }
             OpenLoop(x, l) => write!(f, "loop {l} of face {} is not closed", x.0),
             EdgeOffFace(e, x, d) => write!(f, "edge {} is {d:.1e} off face {}", e.0, x.0),
             VertexOffEdge(e, d) => write!(f, "a vertex is {d:.1e} off the end of edge {}", e.0),
-            VertexInEdge(v, e) => write!(f, "vertex {} is smaller than the gap of edge {}", v.0, e.0),
+            VertexInEdge(v, e) => {
+                write!(f, "vertex {} is smaller than the gap of edge {}", v.0, e.0)
+            }
             Loops(x) => write!(f, "the loops of face {} do not bound one region", x.0),
             Unbounded(x) => write!(f, "face {} has no boundary, and its surface has no end", x.0),
-            OpenEdge(e, d) => write!(f, "edge {} has no vertices, but its ends are {d:.1e} apart", e.0),
-            StrayUse(e) => write!(f, "edge {} and the faces beside it do not refer to each other", e.0),
+            OpenEdge(e, d) => {
+                write!(f, "edge {} has no vertices, but its ends are {d:.1e} apart", e.0)
+            }
+            StrayUse(e) => {
+                write!(f, "edge {} and the faces beside it do not refer to each other", e.0)
+            }
             LooseVertex(v) => write!(f, "no edge ends at vertex {}", v.0),
             WideVertex(v, r) => {
                 write!(f, "the edges at vertex {} only meet to within {r:.1e}", v.0)
@@ -89,7 +97,8 @@ pub fn check(b: &Body, tol: f64) -> Result<(), CheckError> {
     let mut seen = HashSet::new();
     for (id, f) in b.faces() {
         for x in f.fins() {
-            let owner = b.get_edge(x.edge).map(|e| e.uses.iter().any(|u| u.face == id && u.fwd == x.fwd));
+            let owner =
+                b.get_edge(x.edge).map(|e| e.uses.iter().any(|u| u.face == id && u.fwd == x.fwd));
             if owner != Some(true) || !seen.insert((x.edge, x.fwd)) {
                 return Err(CheckError::StrayUse(x.edge));
             }
@@ -104,7 +113,8 @@ pub fn check(b: &Body, tol: f64) -> Result<(), CheckError> {
     for v in b.edges().flat_map(|(_, e)| e.v) {
         *ends.entry(v).or_default() += 1;
     }
-    if let Some((v, _)) = b.vertices().find(|(id, v)| v.ends == 0 || ends.get(id) != Some(&v.ends)) {
+    if let Some((v, _)) = b.vertices().find(|(id, v)| v.ends == 0 || ends.get(id) != Some(&v.ends))
+    {
         return Err(CheckError::LooseVertex(v));
     }
     if let Some((id, v)) = b.vertices().find(|(_, v)| !(v.tol <= 1.001e5 * tol)) {
@@ -141,8 +151,12 @@ fn check_face(b: &Body, id: FaceId, f: &Face, tol: f64) -> Result<(), CheckError
             let mut at = None;
             let mut dist = |t: f64, p: Point| match &f.surface {
                 Surface::Nurbs(s) => {
-                    let known = if let Curve::Section(c) = &g.curve { c.foot_near(s, t) } else { None };
-                    let near = known.or(at).map(|h| s.foot(p, Some(h))).filter(|uv| s.eval(*uv).dist(p) <= most);
+                    let known =
+                        if let Curve::Section(c) = &g.curve { c.foot_near(s, t) } else { None };
+                    let near = known
+                        .or(at)
+                        .map(|h| s.foot(p, Some(h)))
+                        .filter(|uv| s.eval(*uv).dist(p) <= most);
                     let uv = near.unwrap_or_else(|| s.foot(p, None));
                     at = Some(uv);
                     s.near_at(p, uv).0

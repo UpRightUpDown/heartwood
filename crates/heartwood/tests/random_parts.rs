@@ -64,8 +64,7 @@ fn points_are_found_on_cut_tori_in_any_position() {
     for _ in 0..40 {
         let t = any_move(&mut rng);
         let (c, k) = (part.transformed(&t), block.transformed(&t));
-        let (id, face) =
-            c.faces().find(|x| matches!(x.1.surface, Surface::Torus { .. })).unwrap();
+        let (id, face) = c.faces().find(|x| matches!(x.1.surface, Surface::Torus { .. })).unwrap();
         let bb = c.bbox();
         let s = bb.size();
         for _ in 0..500 {

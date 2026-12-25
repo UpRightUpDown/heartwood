@@ -103,8 +103,10 @@ fn a_loose_body_comes_back_with_its_gaps() {
         let b = load(&bytes);
         assert!(file(&b) == bytes, "{name} is another file the second time");
         check(&b, 1e-7).unwrap_or_else(|e| panic!("{name}: {e}"));
-        let gaps = |b: &Body| b.edges().map(|(id, e)| (id, e.geom.gap.to_bits())).collect::<Vec<_>>();
-        let radii = |b: &Body| b.vertices().map(|(id, v)| (id, v.tol.to_bits())).collect::<Vec<_>>();
+        let gaps =
+            |b: &Body| b.edges().map(|(id, e)| (id, e.geom.gap.to_bits())).collect::<Vec<_>>();
+        let radii =
+            |b: &Body| b.vertices().map(|(id, v)| (id, v.tol.to_bits())).collect::<Vec<_>>();
         assert!(a.edges().any(|(_, e)| e.geom.gap > 1e-6), "{name} is exact");
         assert_eq!((gaps(&a), radii(&a), a.gap()), (gaps(&b), radii(&b), b.gap()), "{name}");
         // So does a block beside the pad, as close to its side as the edges there say.

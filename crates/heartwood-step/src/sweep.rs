@@ -23,9 +23,7 @@ pub enum Sweep {
 type Range = (f64, f64);
 
 fn range(list: impl Iterator<Item = f64>) -> Range {
-    list.fold((f64::INFINITY, f64::NEG_INFINITY), |r, x| {
-        (r.0.min(x), r.1.max(x))
-    })
+    list.fold((f64::INFINITY, f64::NEG_INFINITY), |r, x| (r.0.min(x), r.1.max(x)))
 }
 
 impl Sweep {

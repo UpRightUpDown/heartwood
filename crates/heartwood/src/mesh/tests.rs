@@ -44,33 +44,19 @@ fn verified(b: &Body, chord: f64) -> (Mesh, usize) {
             let n = m.normals[m.triangle_normals[i][k] as usize].map(|x| x as f64);
             let n = vec3(n[0], n[1], n[2]);
             if f.surface.apex().is_none_or(|a| a.dist(c[k]) > 1e-6) {
-                assert!(
-                    (n - f.normal(c[k])).norm() < 1e-6,
-                    "normal of {:?}",
-                    f.surface
-                );
+                assert!((n - f.normal(c[k])).norm() < 1e-6, "normal of {:?}", f.surface);
             }
         }
         let mean = (c[0] + c[1] + c[2]) / 3.0;
         let d = search(c, 0.9 * m.deviation, |p| f.surface.dist(p).abs());
         assert!(d <= m.deviation * (1.0 + 1e-9) + 1e-12, "{d} off {:?}", f.surface);
         let n = (c[1] - c[0]).cross(c[2] - c[0]);
-        let long = (0..3)
-            .map(|k| c[k].dist(c[(k + 1) % 3]))
-            .fold(0.0, f64::max);
+        let long = (0..3).map(|k| c[k].dist(c[(k + 1) % 3])).fold(0.0, f64::max);
         if n.norm() > 1e-9 * long * long {
-            assert!(
-                n.dot(f.normal(mean)) > 0.0,
-                "flipped triangle on {:?}: {c:?}",
-                f.surface
-            );
+            assert!(n.dot(f.normal(mean)) > 0.0, "flipped triangle on {:?}: {c:?}", f.surface);
         }
     }
-    let open = edges
-        .values()
-        .map(|n| n.unsigned_abs() as usize)
-        .sum::<usize>()
-        / 2;
+    let open = edges.values().map(|n| n.unsigned_abs() as usize).sum::<usize>() / 2;
     // The open boundary passes through each of its points once.
     let mut ends: Vec<u32> = edges.iter().filter(|e| *e.1 > 0).map(|e| e.0.0).collect();
     ends.dedup();
@@ -88,11 +74,7 @@ fn solid(b: &Body, volume: f64, chord: f64) {
         assert_eq!(open, 0, "not closed");
         let err = (m.volume() - volume).abs() / volume;
         let bound = 3.0 * h * m.area() / volume;
-        assert!(
-            err <= bound + 1e-9,
-            "volume {} instead of {volume} at {h}",
-            m.volume()
-        );
+        assert!(err <= bound + 1e-9, "volume {} instead of {volume} at {h}", m.volume());
         // Four times the chord height is twice the step.
         assert!(err <= last * 0.45 + 1e-9, "{err} after {last}");
         last = err;
@@ -120,22 +102,14 @@ fn plate(n: usize, r: f64) -> (Body, f64) {
         (0..4)
             .map(|i| {
                 let (a, c) = (q[i], q[(i + 1) % 4]);
-                if a < c {
-                    fin(e[&(a, c)], true)
-                } else {
-                    fin(e[&(c, a)], false)
-                }
+                if a < c { fin(e[&(a, c)], true) } else { fin(e[&(c, a)], false) }
             })
             .collect()
     };
     let mut bottom = vec![quad([0, 2, 3, 1])];
     let mut top = vec![quad([4, 5, 7, 6])];
     for i in 0..n * n {
-        let c = vec3(
-            5.0 + 10.0 * (i % n) as f64,
-            5.0 + 10.0 * (i / n) as f64,
-            0.0,
-        );
+        let c = vec3(5.0 + 10.0 * (i % n) as f64, 5.0 + 10.0 * (i / n) as f64, 0.0);
         let f = Frame::WORLD.at(c);
         let mut ring = |z: f64| {
             let g = EdgeGeom::new(Curve::circle(f.at(c + Vec3::Z * z), r), 0.0, TAU);
@@ -151,11 +125,7 @@ fn plate(n: usize, r: f64) -> (Body, f64) {
         ));
     }
     let up = Frame::WORLD.at(vec3(0.0, 0.0, 5.0));
-    b.add_face(Face::new(
-        Surface::Plane(Frame::WORLD.flipped()),
-        true,
-        bottom,
-    ));
+    b.add_face(Face::new(Surface::Plane(Frame::WORLD.flipped()), true, bottom));
     b.add_face(Face::new(Surface::Plane(up), true, top));
     for (q, nrm) in [
         ([0, 1, 5, 4], -Vec3::Y),
@@ -172,14 +142,7 @@ fn plate(n: usize, r: f64) -> (Body, f64) {
 #[test]
 fn primitives_are_closed_and_converge() {
     let f = tilted();
-    let l = [
-        (0.0, 0.0),
-        (4.0, 0.0),
-        (4.0, 1.0),
-        (1.0, 1.0),
-        (1.0, 3.0),
-        (0.0, 3.0),
-    ];
+    let l = [(0.0, 0.0), (4.0, 0.0), (4.0, 1.0), (1.0, 1.0), (1.0, 3.0), (0.0, 3.0)];
     let bodies = [
         (block(&f, vec3(1.0, 2.0, 3.0)), 6.0),
         (cylinder(&f, 2.0, 5.0), 20.0 * PI),
@@ -223,10 +186,7 @@ fn ring(b: &mut Body, c: Curve) -> EdgeId {
 
 /// The closed curves in which two surfaces meet.
 fn meet(a: &Surface, b: &Surface) -> Vec<Curve> {
-    let region = Aabb {
-        min: Vec3::splat(-30.0),
-        max: Vec3::splat(30.0),
-    };
+    let region = Aabb { min: Vec3::splat(-30.0), max: Vec3::splat(30.0) };
     match intersect_surfaces(a, b, &region, 1e-7) {
         SurfacePair::Meets { curves, .. } => {
             assert!(curves.iter().all(|c| c.closed));
@@ -246,24 +206,13 @@ fn a_cylinder_and_a_cone_cut_by_oblique_planes() {
         let mut b = Body::new();
         let lo = ring(&mut b, Curve::circle(f, r));
         let g = Frame::from_zx(o, up, up.cross(Vec3::X));
-        let hi = ring(
-            &mut b,
-            Curve::Ellipse {
-                f: g,
-                a: r * k,
-                b: r,
-            },
-        );
+        let hi = ring(&mut b, Curve::Ellipse { f: g, a: r * k, b: r });
         b.add_face(Face::new(
             Surface::Cylinder { f, r },
             true,
             [vec![fin(lo, true)], vec![fin(hi, false)]],
         ));
-        b.add_face(Face::new(
-            Surface::Plane(f.flipped()),
-            true,
-            [vec![fin(lo, false)]],
-        ));
+        b.add_face(Face::new(Surface::Plane(f.flipped()), true, [vec![fin(lo, false)]]));
         b.add_face(Face::new(Surface::Plane(g), true, [vec![fin(hi, true)]]));
         solid(&b, PI * r * r * 5.0, 0.02);
     }
@@ -276,9 +225,7 @@ fn a_cylinder_and_a_cone_cut_by_oblique_planes() {
     let e = ring(&mut b, curve.clone());
     b.add_face(Face::new(s.clone(), true, [vec![fin(e, !along)]]));
     b.add_face(Face::new(Surface::Plane(g), true, [vec![fin(e, along)]]));
-    let Curve::Ellipse { a, b: c, .. } = curve else {
-        panic!("{curve:?}")
-    };
+    let Curve::Ellipse { a, b: c, .. } = curve else { panic!("{curve:?}") };
     let height = (g.o - s.apex().unwrap()).dot(g.z);
     solid(&b, PI * a * c * height / 3.0, 0.02);
 }
@@ -294,12 +241,7 @@ fn a_sphere_octant_and_a_torus_elbow() {
         let arcs: Vec<_> = (0..3)
             .map(|i| {
                 let j = (i + 1) % 3;
-                let c = Frame {
-                    o: f.o,
-                    x: ax[i],
-                    y: ax[j],
-                    z: ax[i].cross(ax[j]),
-                };
+                let c = Frame { o: f.o, x: ax[i], y: ax[j], z: ax[i].cross(ax[j]) };
                 add(&mut b, Curve::circle(c, r), 0.0, FRAC_PI_2, [v[i], v[j]])
             })
             .collect();
@@ -312,11 +254,7 @@ fn a_sphere_octant_and_a_torus_elbow() {
         for i in 0..3 {
             let j = (i + 1) % 3;
             let s = Surface::plane(f.o, -ax[i].cross(ax[j]));
-            let l = vec![
-                fin(spokes[j], true),
-                fin(arcs[i], false),
-                fin(spokes[i], false),
-            ];
+            let l = vec![fin(spokes[j], true), fin(arcs[i], false), fin(spokes[i], false)];
             b.add_face(Face::new(s, true, [l]));
         }
         solid(&b, PI * r * r * r / 6.0, 0.03);
@@ -327,31 +265,14 @@ fn a_sphere_octant_and_a_torus_elbow() {
         let mut tube = |u: f64| {
             let (s, c) = sin_cos(u);
             let e = f.x * c + f.y * s;
-            let g = Frame {
-                o: f.o + e * 5.0,
-                x: e,
-                y: f.z,
-                z: e.cross(f.z),
-            };
+            let g = Frame { o: f.o + e * 5.0, x: e, y: f.z, z: e.cross(f.z) };
             (ring(&mut b, Curve::circle(g, 1.0)), g)
         };
         let ((e0, g0), (e1, g1)) = (tube(0.3), tube(0.3 + span));
-        let t = Surface::Torus {
-            f,
-            major: 5.0,
-            minor: 1.0,
-        };
-        b.add_face(Face::new(
-            t,
-            sense,
-            [vec![fin(e0, false)], vec![fin(e1, true)]],
-        ));
+        let t = Surface::Torus { f, major: 5.0, minor: 1.0 };
+        b.add_face(Face::new(t, sense, [vec![fin(e0, false)], vec![fin(e1, true)]]));
         b.add_face(Face::new(Surface::Plane(g0), true, [vec![fin(e0, true)]]));
-        b.add_face(Face::new(
-            Surface::Plane(g1.flipped()),
-            true,
-            [vec![fin(e1, false)]],
-        ));
+        b.add_face(Face::new(Surface::Plane(g1.flipped()), true, [vec![fin(e1, false)]]));
         solid(&b, PI * 5.0 * span, 0.03);
     }
 }
@@ -360,16 +281,11 @@ fn a_sphere_octant_and_a_torus_elbow() {
 fn crossed_cylinders_with_exact_intersection_curves() {
     let (r, q, h) = (2.0, 1.0, 4.0);
     let side = Surface::Cylinder { f: Frame::WORLD, r };
-    let drill = Surface::Cylinder {
-        f: Frame::from_z(Vec3::ZERO, Vec3::X),
-        r: q,
-    };
+    let drill = Surface::Cylinder { f: Frame::from_z(Vec3::ZERO, Vec3::X), r: q };
     let mut b = Body::new();
     let level = |z: f64| Frame::WORLD.at(vec3(0.0, 0.0, z));
-    let (lo, hi) = (
-        ring(&mut b, Curve::circle(level(-h), r)),
-        ring(&mut b, Curve::circle(level(h), r)),
-    );
+    let (lo, hi) =
+        (ring(&mut b, Curve::circle(level(-h), r)), ring(&mut b, Curve::circle(level(h), r)));
     let mut outer = vec![vec![fin(lo, true)], vec![fin(hi, false)]];
     let mut inner = Vec::new();
     for c in meet(&side, &drill) {
@@ -384,16 +300,8 @@ fn crossed_cylinders_with_exact_intersection_curves() {
     assert_eq!(inner.len(), 2);
     b.add_face(Face::new(side, true, outer));
     b.add_face(Face::new(drill, false, inner));
-    b.add_face(Face::new(
-        Surface::Plane(level(-h).flipped()),
-        true,
-        [vec![fin(lo, false)]],
-    ));
-    b.add_face(Face::new(
-        Surface::Plane(level(h)),
-        true,
-        [vec![fin(hi, true)]],
-    ));
+    b.add_face(Face::new(Surface::Plane(level(-h).flipped()), true, [vec![fin(lo, false)]]));
+    b.add_face(Face::new(Surface::Plane(level(h)), true, [vec![fin(hi, true)]]));
     // Common volume of the two cylinders, with y = q sin a.
     let n = 4000;
     let common: f64 = (0..n)
@@ -409,11 +317,7 @@ fn crossed_cylinders_with_exact_intersection_curves() {
 fn a_torus_cut_in_two_by_a_plane() {
     // Planes that cut off a cap, cut a slot through the hole, or slice level.
     let f = tilted();
-    let t = Surface::Torus {
-        f,
-        major: 4.0,
-        minor: 1.0,
-    };
+    let t = Surface::Torus { f, major: 4.0, minor: 1.0 };
     for (o, n) in [
         (f.x * 4.4, f.x),
         (f.x * 4.4, f.x + f.z * 0.3),
@@ -465,18 +369,10 @@ fn cone_wedges_with_the_apex_on_the_boundary() {
         b.add_face(Face::new(
             s,
             true,
-            [vec![
-                fin(arc, true),
-                fin(rule[1], true),
-                fin(rule[0], false),
-            ]],
+            [vec![fin(arc, true), fin(rule[1], true), fin(rule[0], false)]],
         ));
         let base = vec![fin(foot[1], true), fin(arc, false), fin(foot[0], false)];
-        b.add_face(Face::new(
-            Surface::Plane(Frame::WORLD.flipped()),
-            true,
-            [base],
-        ));
+        b.add_face(Face::new(Surface::Plane(Frame::WORLD.flipped()), true, [base]));
         for (i, up) in [(0, false), (1, true)] {
             let n = Vec3::Z.cross(dir[i]) * if up { 1.0 } else { -1.0 };
             let mut l = vec![fin(foot[i], true), fin(rule[i], true), fin(axis, false)];
@@ -503,21 +399,12 @@ fn patch(b: &mut Body, s: &Surface, u: [f64; 2], v: [f64; 2]) -> Vec<Fin> {
     let mut along = |u: f64, ends: [VertId; 2]| {
         let (sn, cs) = sin_cos(u);
         let e = f.x * cs + f.y * sn;
-        let g = Frame {
-            o: f.o,
-            x: e,
-            y: f.z,
-            z: e.cross(f.z),
-        };
+        let g = Frame { o: f.o, x: e, y: f.z, z: e.cross(f.z) };
         match s {
             Surface::Sphere { r, .. } => add(b, Curve::circle(g, *r), v[0], v[1], ends),
-            Surface::Torus { major, minor, .. } => add(
-                b,
-                Curve::circle(g.at(f.o + e * *major), *minor),
-                v[0],
-                v[1],
-                ends,
-            ),
+            Surface::Torus { major, minor, .. } => {
+                add(b, Curve::circle(g.at(f.o + e * *major), *minor), v[0], v[1], ends)
+            }
             _ => b.add_line(ends[0], ends[1]),
         }
     };
@@ -585,11 +472,7 @@ fn windows(mut seed: u64, cases: usize, surfaces_to_check: std::ops::Range<usize
         Surface::Cylinder { f, r: 2.0 },
         Surface::cone(f, 2.0, 0.4),
         Surface::Sphere { f, r: 2.0 },
-        Surface::Torus {
-            f,
-            major: 4.0,
-            minor: 1.2,
-        },
+        Surface::Torus { f, major: 4.0, minor: 1.2 },
     ];
     for (k, s) in surfaces.iter().enumerate() {
         for case in 0..cases {
@@ -600,10 +483,7 @@ fn windows(mut seed: u64, cases: usize, surfaces_to_check: std::ops::Range<usize
             let high = if torus { 5.0 } else { 1.1 };
             let u0 = noise() * TAU;
             let u = [u0, u0 + if whole { TAU } else { 0.3 + 5.4 * noise() }];
-            let v = [
-                -high * (0.2 + 0.8 * noise()) * 0.5,
-                high * (0.2 + 0.8 * noise()) * 0.5,
-            ];
+            let v = [-high * (0.2 + 0.8 * noise()) * 0.5, high * (0.2 + 0.8 * noise()) * 0.5];
             let mut loops = Vec::new();
             let mut area = patch_area(s, u, v);
             if whole {
@@ -623,10 +503,7 @@ fn windows(mut seed: u64, cases: usize, surfaces_to_check: std::ops::Range<usize
                 let mut span = |r: [f64; 2], i: usize, n: usize| {
                     let w = (r[1] - r[0]) / n as f64;
                     let a = r[0] + w * i as f64;
-                    [
-                        a + w * (0.05 + 0.4 * noise()),
-                        a + w * (0.55 + 0.4 * noise()),
-                    ]
+                    [a + w * (0.05 + 0.4 * noise()), a + w * (0.55 + 0.4 * noise())]
                 };
                 let (wu, wv) = (span(u, i % n, n), span(v, i / n, m));
                 area -= patch_area(s, wu, wv);
@@ -695,10 +572,7 @@ fn a_ball_with_flats_and_a_drilled_cone() {
     }
     // A cone with its apex and a hole across the axis below it.
     let s = Surface::cone(Frame::WORLD, 3.0, -0.5);
-    let drill = Surface::Cylinder {
-        f: Frame::from_z(vec3(0.0, 0.0, 1.5), Vec3::X),
-        r: 0.7,
-    };
+    let drill = Surface::Cylinder { f: Frame::from_z(vec3(0.0, 0.0, 1.5), Vec3::X), r: 0.7 };
     let mut b = Body::new();
     let base = ring(&mut b, Curve::circle(Frame::WORLD, 3.0));
     let (mut outer, mut inner) = (vec![vec![fin(base, true)]], Vec::new());
@@ -712,11 +586,7 @@ fn a_ball_with_flats_and_a_drilled_cone() {
     assert_eq!(inner.len(), 2);
     b.add_face(Face::new(s, true, outer));
     b.add_face(Face::new(drill, false, inner));
-    b.add_face(Face::new(
-        Surface::Plane(Frame::WORLD.flipped()),
-        true,
-        [vec![fin(base, false)]],
-    ));
+    b.add_face(Face::new(Surface::Plane(Frame::WORLD.flipped()), true, [vec![fin(base, false)]]));
     let fine = mesh(&b, &opt(0.0002)).volume();
     solid(&b, fine, 0.03);
 }
@@ -727,10 +597,7 @@ fn a_wall_thinner_than_the_chord_is_sampled_more_finely() {
     let mut b = Body::new();
     let turned = Frame::from_zx(Vec3::ZERO, Vec3::Z, vec3(1.0, 0.13, 0.0));
     let mut pair = |r: f64, f: Frame| {
-        (
-            ring(&mut b, Curve::circle(f, r)),
-            ring(&mut b, Curve::circle(f.at(Vec3::Z * h), r)),
-        )
+        (ring(&mut b, Curve::circle(f, r)), ring(&mut b, Curve::circle(f.at(Vec3::Z * h), r)))
     };
     let ((a0, a1), (b0, b1)) = (pair(r, Frame::WORLD), pair(q, turned));
     let f = Frame::WORLD;
@@ -769,12 +636,7 @@ fn a_face_that_crosses_itself_is_reported_and_the_mesh_stays_closed() {
         ring(&mut b, Curve::circle(c, 1.0)),
         ring(&mut b, Curve::circle(c.at(vec3(4.0, 2.0, 1.0)), 1.0)),
     );
-    let find = |b: &Body, z: f64| {
-        b.faces()
-            .find(|(_, f)| f.normal(Vec3::ZERO).z == z)
-            .unwrap()
-            .0
-    };
+    let find = |b: &Body, z: f64| b.faces().find(|(_, f)| f.normal(Vec3::ZERO).z == z).unwrap().0;
     for (z, e, fwd) in [(-1.0, lo, true), (1.0, hi, false)] {
         let id = find(&b, z);
         let f = b.remove_face(id).unwrap();
@@ -783,11 +645,7 @@ fn a_face_that_crosses_itself_is_reported_and_the_mesh_stays_closed() {
         b.add_face(Face::new(f.surface.clone(), true, loops));
     }
     let wall = Surface::Cylinder { f: c, r: 1.0 };
-    b.add_face(Face::new(
-        wall,
-        false,
-        [vec![fin(lo, false)], vec![fin(hi, true)]],
-    ));
+    b.add_face(Face::new(wall, false, [vec![fin(lo, false)], vec![fin(hi, true)]]));
     let m = mesh(&b, &opt(0.01));
     assert_eq!(m.bad_faces.len(), 2);
     assert!(m.is_closed());
@@ -798,16 +656,29 @@ fn a_face_that_crosses_itself_is_reported_and_the_mesh_stays_closed() {
 /// step there comes from the boundary and can be longer than the others.
 #[test]
 fn cuts_to_a_hole_are_as_close_to_the_surface_as_all_edges() {
-    let ring = torus(&Frame::from_zx(vec3(-0.2, 1.0, -0.04), vec3(-0.625, 0.166, -0.339), Vec3::Y), 1.658, 0.816);
-    let rod = cylinder(&Frame::from_zx(vec3(-0.483, 1.106, 0.873), vec3(1.65, 0.778, 0.664), -Vec3::X), 1.653, 1.0);
+    let ring = torus(
+        &Frame::from_zx(vec3(-0.2, 1.0, -0.04), vec3(-0.625, 0.166, -0.339), Vec3::Y),
+        1.658,
+        0.816,
+    );
+    let rod = cylinder(
+        &Frame::from_zx(vec3(-0.483, 1.106, 0.873), vec3(1.65, 0.778, 0.664), -Vec3::X),
+        1.653,
+        1.0,
+    );
     let ball = sphere(&Frame::WORLD, 1.0);
-    let hole = cylinder(&Frame::from_zx(vec3(0.3, 0.2, -2.0), vec3(0.1, 0.2, 1.0), Vec3::X), 0.3, 4.0);
+    let hole =
+        cylinder(&Frame::from_zx(vec3(0.3, 0.2, -2.0), vec3(0.1, 0.2, 1.0), Vec3::X), 0.3, 4.0);
     for (a, b) in [(&ring, &rod), (&ball, &hole)] {
         let b = crate::boolean::subtract(a, b).unwrap();
         for k in 0..60 {
             let chord = 0.02 * crate::math::powi(0.87, k);
             let m = mesh(&b, &opt(chord));
-            assert!(m.bad_faces.is_empty() && m.deviation <= chord * (1.0 + 1e-9), "{} for {chord}", m.deviation / chord);
+            assert!(
+                m.bad_faces.is_empty() && m.deviation <= chord * (1.0 + 1e-9),
+                "{} for {chord}",
+                m.deviation / chord
+            );
         }
     }
 }

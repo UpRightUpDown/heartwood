@@ -95,31 +95,20 @@ impl NurbsSurface {
             }
             let needed = 2 * degree + 2;
             if knots.len() < needed {
-                return Err(NurbsError::KnotCount {
-                    needed,
-                    got: knots.len(),
-                });
+                return Err(NurbsError::KnotCount { needed, got: knots.len() });
             }
             Ok(knots.len() - degree - 1)
         };
         let (nu, nv) = (count(&knots_u, degree_u)?, count(&knots_v, degree_v)?);
         if nu.checked_mul(nv) != Some(pts.len()) {
             let needed = nu.saturating_mul(nv);
-            return Err(NurbsError::PointCount {
-                needed,
-                got: pts.len(),
-            });
+            return Err(NurbsError::PointCount { needed, got: pts.len() });
         }
         let along_u = Lines::new(degree_u, knots_u, nu, pts)?;
         let turned = transposed(&along_u.pts, along_u.n);
         let along_v = Lines::new(degree_v, knots_v, nv, turned)?;
         let pts = transposed(&along_v.pts, along_v.n);
-        Ok(Self::build(
-            Lines { pts, ..along_u },
-            along_v.degree,
-            along_v.knots,
-            rational,
-        ))
+        Ok(Self::build(Lines { pts, ..along_u }, along_v.degree, along_v.knots, rational))
     }
 
     /// `rows` holds the whole net, one row per `v` index.
@@ -133,12 +122,8 @@ impl NurbsSurface {
         let (breaks_u, split_u) = rows.beziers();
         let nv = rows.pts.len() / rows.n;
         let mu = breaks_u.len() - 1;
-        let columns = Lines {
-            degree: q,
-            knots: knots_v,
-            n: nv,
-            pts: transposed(&split_u, mu * (p + 1)),
-        };
+        let columns =
+            Lines { degree: q, knots: knots_v, n: nv, pts: transposed(&split_u, mu * (p + 1)) };
         let (breaks_v, split) = columns.beziers();
         let mv = breaks_v.len() - 1;
         let mut beziers = Vec::with_capacity(split.len());
@@ -152,10 +137,7 @@ impl NurbsSurface {
             }
         }
         if !rational {
-            rows.pts
-                .iter_mut()
-                .chain(&mut beziers)
-                .for_each(|p| p[3] = 1.0);
+            rows.pts.iter_mut().chain(&mut beziers).for_each(|p| p[3] = 1.0);
         }
         let u = Axis::new(p, rows.knots, breaks_u);
         let v = Axis::new(q, columns.knots, breaks_v);
@@ -166,15 +148,7 @@ impl NurbsSurface {
         let size = (u.degree + 1) * (v.degree + 1);
         let boxes: Vec<Aabb> = beziers.chunks_exact(size).map(hull_box).collect();
         let bounds = boxes.iter().fold(Aabb::EMPTY, |a, b| a.union(*b));
-        let mut s = NurbsSurface {
-            u,
-            v,
-            points,
-            beziers,
-            boxes,
-            bounds,
-            rational,
-        };
+        let mut s = NurbsSurface { u, v, points, beziers, boxes, bounds, rational };
         s.u.closed = s.ends_meet(false);
         s.v.closed = s.ends_meet(true);
         s
@@ -222,10 +196,7 @@ impl NurbsSurface {
     }
     /// Number of control points in `u` and `v`.
     pub fn counts(&self) -> (usize, usize) {
-        (
-            self.u.knots.len() - self.u.degree - 1,
-            self.v.knots.len() - self.v.degree - 1,
-        )
+        (self.u.knots.len() - self.u.degree - 1, self.v.knots.len() - self.v.degree - 1)
     }
     /// The control points as `(w x, w y, w z, w)`, `u` index fastest.
     pub fn control_points(&self) -> &[Hom] {
@@ -290,11 +261,7 @@ impl NurbsSurface {
         }
         let iw = 1.0 / h[3];
         let p = xyz(h) * iw;
-        (
-            p,
-            (xyz(hu) - p * hu[3]) * (iw * su),
-            (xyz(hv) - p * hv[3]) * (iw * sv),
-        )
+        (p, (xyz(hu) - p * hu[3]) * (iw * su), (xyz(hv) - p * hv[3]) * (iw * sv))
     }
 
     /// The point and all first and second derivatives.
@@ -317,14 +284,7 @@ impl NurbsSurface {
             duv = (duv - du * wv - dv * wu - p * (huv[3] * suv)) * iw;
             dvv = (dvv - dv * (2.0 * wv) - p * (hvv[3] * svv)) * iw;
         }
-        SurfaceD2 {
-            p,
-            du,
-            dv,
-            duu,
-            duv,
-            dvv,
-        }
+        SurfaceD2 { p, du, dv, duu, duv, dvv }
     }
 
     /// The points at every pair of the parameters `us` and `vs`, much faster
@@ -334,20 +294,12 @@ impl NurbsSurface {
     /// # Panics
     /// When `out` is not `us.len() * vs.len()` long.
     pub fn eval_grid(&self, us: &[f64], vs: &[f64], out: &mut [Point]) {
-        assert_eq!(
-            out.len(),
-            us.len() * vs.len(),
-            "one output per pair of parameters"
-        );
+        assert_eq!(out.len(), us.len() * vs.len(), "one output per pair of parameters");
         basis::wide(
             #[inline(always)]
             || {
                 self.grid::<1>(us, vs, |k, h, _, _| {
-                    out[k] = if self.rational {
-                        project(&h[0])
-                    } else {
-                        xyz(&h[0])
-                    };
+                    out[k] = if self.rational { project(&h[0]) } else { xyz(&h[0]) };
                 })
             },
         );
@@ -359,11 +311,7 @@ impl NurbsSurface {
     /// # Panics
     /// When `out` is not `us.len() * vs.len()` long.
     pub fn d1_grid(&self, us: &[f64], vs: &[f64], out: &mut [(Point, Vec3, Vec3)]) {
-        assert_eq!(
-            out.len(),
-            us.len() * vs.len(),
-            "one output per pair of parameters"
-        );
+        assert_eq!(out.len(), us.len() * vs.len(), "one output per pair of parameters");
         basis::wide(
             #[inline(always)]
             || {
@@ -380,11 +328,7 @@ impl NurbsSurface {
     /// # Panics
     /// When `out` is not `us.len() * vs.len()` long.
     pub fn d2_grid(&self, us: &[f64], vs: &[f64], out: &mut [SurfaceD2]) {
-        assert_eq!(
-            out.len(),
-            us.len() * vs.len(),
-            "one output per pair of parameters"
-        );
+        assert_eq!(out.len(), us.len() * vs.len(), "one output per pair of parameters");
         basis::wide(
             #[inline(always)]
             || {
@@ -717,18 +661,10 @@ impl NurbsSurface {
     /// From a pole, the best of a few points a little way into the surface, if
     /// one of them is closer to `p`.
     fn way_down(&self, p: Point, u: f64, v: f64, pole_u: bool) -> Option<(f64, f64)> {
-        let (here, round) = if pole_u {
-            (&self.v, &self.u)
-        } else {
-            (&self.u, &self.v)
-        };
+        let (here, round) = if pole_u { (&self.v, &self.u) } else { (&self.u, &self.v) };
         let t = if pole_u { v } else { u };
         let (a, b) = here.domain();
-        let inset = if t > 0.5 * (a + b) {
-            t - 1e-3 * (b - a)
-        } else {
-            t + 1e-3 * (b - a)
-        };
+        let inset = if t > 0.5 * (a + b) { t - 1e-3 * (b - a) } else { t + 1e-3 * (b - a) };
         let start = self.eval(u, v).dist2(p);
         let (r0, r1) = round.domain();
         (0..16)
@@ -813,13 +749,7 @@ impl NurbsSurface {
     pub fn transformed(&self, t: &Transform) -> Self {
         let map = |pts: &[Hom]| pts.iter().map(|h| apply(t, h)).collect::<Vec<_>>();
         let (points, beziers) = (map(&self.points), map(&self.beziers));
-        Self::assemble(
-            self.u.clone(),
-            self.v.clone(),
-            points,
-            beziers,
-            self.rational,
-        )
+        Self::assemble(self.u.clone(), self.v.clone(), points, beziers, self.rational)
     }
 
     /// The same shape with `u` running backwards over the same domain. This
@@ -840,20 +770,12 @@ impl NurbsSurface {
 
     /// The same shape with `u` and `v` exchanged. This turns the normals round.
     pub fn swapped(&self) -> Self {
-        Self::build(
-            self.columns(),
-            self.u.degree,
-            self.u.knots.clone(),
-            self.rational,
-        )
+        Self::build(self.columns(), self.u.degree, self.u.knots.clone(), self.rational)
     }
 
     /// Rebuilds the surface after an operation along `v`.
     fn with_columns(&self, columns: Lines) -> Self {
-        let rows = Lines {
-            pts: transposed(&columns.pts, columns.n),
-            ..self.rows()
-        };
+        let rows = Lines { pts: transposed(&columns.pts, columns.n), ..self.rows() };
         Self::build(rows, columns.degree, columns.knots, self.rational)
     }
 
@@ -868,12 +790,7 @@ impl NurbsSurface {
         columns.n = nv;
         columns.trim(v.0, v.1, self.v.closed)?;
         rows.pts = transposed(&columns.pts, columns.n);
-        Ok(Self::build(
-            rows,
-            columns.degree,
-            columns.knots,
-            self.rational,
-        ))
+        Ok(Self::build(rows, columns.degree, columns.knots, self.rational))
     }
 
     /// A larger surface: the domain grows by the given lengths before its start
@@ -978,11 +895,6 @@ fn iso(lines: &Lines, other: &Axis, t: f64, rational: bool) -> NurbsCurve {
     // Weights that are all the same leave a polynomial curve, such as the
     // straight lines of a cylinder.
     let rational = rational && settle_weights(&mut pts).unwrap_or(true);
-    let row = Lines {
-        degree: other.degree,
-        knots: other.knots.clone(),
-        n: pts.len(),
-        pts,
-    };
+    let row = Lines { degree: other.degree, knots: other.knots.clone(), n: pts.len(), pts };
     NurbsCurve::build(row, rational)
 }
