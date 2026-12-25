@@ -391,7 +391,7 @@ fn every_product_has_an_id_of_its_own() {
 }
 
 /// An ellipse of four arcs, each of which runs through its curve at a speed that doubles.
-/// It closes, and its last weight is 256 times the first one.
+/// It closes, and its last weight is 256 times the first one. One face goes all the way round.
 #[test]
 fn weights_of_a_closed_surface_may_differ_at_its_ends() {
     let c = |h: &mut by_hand::Hand, z: f64| {
@@ -415,8 +415,7 @@ fn weights_of_a_closed_surface_may_differ_at_its_ends() {
             ids.join(","), ids[0], w.join(",")
         ))
     };
-    let (p, q) = ([3.0, 0.0], [-3.0, 0.0]);
     let want = 12.0 * std::f64::consts::PI;
-    let b = by_hand::with_volume(&by_hand::prism(2.0, &[(p, &c, None), (q, &c, None)]), want);
+    let b = by_hand::with_volume(&by_hand::prism(2.0, &[([3.0, 0.0], &c, None)]), want);
     by_hand::with_volume(&text(&[&b], &WriteOptions::default()), want);
 }
