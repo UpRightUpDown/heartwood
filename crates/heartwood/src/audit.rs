@@ -83,9 +83,15 @@ impl fmt::Display for AuditFailure {
             Winding { p, winding } => {
                 write!(f, "a body winds {winding} times around {}, which should be 0 or 1", at(p))
             }
-            Open(v) => write!(f, "the boundary has a gap: its normals add up to {} and not to zero", at(v)),
+            Open(v) => {
+                write!(f, "the boundary has a gap: its normals add up to {} and not to zero", at(v))
+            }
             InsideOutFace(x, area) => {
-                write!(f, "face {} covers the outside of its loops: its area comes out as {area}", x.0)
+                write!(
+                    f,
+                    "face {} covers the outside of its loops: its area comes out as {area}",
+                    x.0
+                )
             }
             InsideOutShell(x, volume) => write!(
                 f,
@@ -470,7 +476,16 @@ pub fn closure(body: &Body) -> Vec3 {
             let g = &body.edge(fin.edge).geom;
             let (mut v, mut err) = ([0.0; 3], 0.0);
             let mut c = Sweep { c: &g.curve, s: &f.surface, o };
-            integrate_edge(&mut c, g, fin.fwd, None, &[1.0; 3], (f64::INFINITY, f64::INFINITY), &mut v, &mut err);
+            integrate_edge(
+                &mut c,
+                g,
+                fin.fwd,
+                None,
+                &[1.0; 3],
+                (f64::INFINITY, f64::INFINITY),
+                &mut v,
+                &mut err,
+            );
             sum += vec3(v[0], v[1], v[2]);
         }
     }
@@ -1047,7 +1062,16 @@ mod tests {
             let c = Potential { c: &g.curve, p: m.point(p), a: -string };
             let mut f = Counted(c, 0);
             let (mut out, mut err) = ([0.0], 0.0);
-            integrate_edge(&mut f, &g, true, [0.9], &[1.0], (COARSE, f64::INFINITY), &mut out, &mut err);
+            integrate_edge(
+                &mut f,
+                &g,
+                true,
+                [0.9],
+                &[1.0],
+                (COARSE, f64::INFINITY),
+                &mut out,
+                &mut err,
+            );
             assert!(f.1 < 5000, "{off}: {} steps", f.1);
             assert!(err < 1e-4, "{off}: error {err}");
         }

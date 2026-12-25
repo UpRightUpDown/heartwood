@@ -43,12 +43,7 @@ impl<'a> Shell<'a> {
         };
         let boxes: Vec<Aabb> = faces.iter().map(around).collect();
         let size = around_all(&boxes).diagonal();
-        Shell {
-            b,
-            faces,
-            boxes,
-            size,
-        }
+        Shell { b, faces, boxes, size }
     }
 
     fn bbox(&self) -> Aabb {
@@ -69,20 +64,12 @@ impl<'a> Shell<'a> {
             let s = &self.b.face(f).surface;
             if let Some(s) = s.free() {
                 let hits = ray::crossings(s.surface(), o, d, (near, far))?;
-                out.extend(hits.into_iter().map(|hit| Pass {
-                    f,
-                    hit,
-                    grazes: false,
-                }));
+                out.extend(hits.into_iter().map(|hit| Pass { f, hit, grazes: false }));
                 continue;
             }
             for z in curve_surface(&line, near, far, s, 1e-9 * self.size).points() {
                 let p = line.eval(z.t);
-                let hit = Hit {
-                    p,
-                    n: s.normal(p),
-                    t: z.t,
-                };
+                let hit = Hit { p, n: s.normal(p), t: z.t };
                 let grazes = !z.crosses();
                 out.push(Pass { f, hit, grazes });
             }
@@ -177,16 +164,9 @@ fn around_all(boxes: &[Aabb]) -> Aabb {
 fn directions(n: Vec3) -> impl Iterator<Item = Vec3> {
     let x = n.any_perp();
     let y = n.cross(x);
-    let tilt = [
-        (0.0, 0.0),
-        (0.13, 0.05),
-        (-0.21, 0.11),
-        (0.08, -0.31),
-        (0.43, 0.37),
-        (-0.51, -0.2),
-    ];
-    tilt.into_iter()
-        .map(move |(a, c)| (n + x * a + y * c).unit())
+    let tilt =
+        [(0.0, 0.0), (0.13, 0.05), (-0.21, 0.11), (0.08, -0.31), (0.43, 0.37), (-0.51, -0.2)];
+    tilt.into_iter().map(move |(a, c)| (n + x * a + y * c).unit())
 }
 
 /// Whether the normals of a shell point to the unbounded side. A hollow inside
@@ -228,23 +208,14 @@ fn holding(boxes: &[(Aabb, usize)], around: &[Aabb], p: Point, out: &mut Vec<usi
 pub fn lumps(b: &Body) -> Vec<Lump> {
     let shells = b.shells();
     if shells.len() < 2 {
-        return shells
-            .into_iter()
-            .map(|outer| Lump {
-                outer,
-                voids: Vec::new(),
-            })
-            .collect();
+        return shells.into_iter().map(|outer| Lump { outer, voids: Vec::new() }).collect();
     }
     let (mut out, mut voids) = (Vec::new(), Vec::new());
     for s in shells {
         if faces_outward(b, &s) == Some(false) {
             voids.push(s);
         } else {
-            out.push(Lump {
-                outer: s,
-                voids: Vec::new(),
-            });
+            out.push(Lump { outer: s, voids: Vec::new() });
         }
     }
     // The shell around each hollow, `None` if there is none.
@@ -265,10 +236,7 @@ pub fn lumps(b: &Body) -> Vec<Lump> {
     for (v, home) in voids.into_iter().zip(homes) {
         match home {
             Some(i) => out[i].voids.push(v),
-            None => out.push(Lump {
-                outer: v,
-                voids: Vec::new(),
-            }),
+            None => out.push(Lump { outer: v, voids: Vec::new() }),
         }
     }
     out
@@ -277,8 +245,8 @@ pub fn lumps(b: &Body) -> Vec<Lump> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use heartwood::math::{Frame, Transform};
     use heartwood::math::vec::vec3;
+    use heartwood::math::{Frame, Transform};
     use heartwood::primitives::*;
     use heartwood::topo::{Face, Fin};
 
@@ -296,15 +264,7 @@ mod tests {
             let loops: Vec<Vec<Fin>> = f
                 .loops
                 .iter()
-                .map(|l| {
-                    l.iter()
-                        .rev()
-                        .map(|x| Fin {
-                            edge: x.edge,
-                            fwd: !x.fwd,
-                        })
-                        .collect()
-                })
+                .map(|l| l.iter().rev().map(|x| Fin { edge: x.edge, fwd: !x.fwd }).collect())
                 .collect();
             out.add_face(Face::new(f.surface.clone(), !f.sense, loops));
         }
@@ -341,19 +301,12 @@ mod tests {
         let mut b = block_between(vec3(-10.0, -10.0, -10.0), vec3(10.0, 10.0, 10.0));
         b.append(&sphere(&f.at(vec3(30.0, 0.0, 0.0)), 5.0));
         b.append(&inside_out(&torus(&f, 6.0, 1.0)));
-        b.append(&inside_out(&block(
-            &f.at(vec3(29.0, 0.0, 0.0)),
-            vec3(1.0, 1.0, 1.0),
-        )));
+        b.append(&inside_out(&block(&f.at(vec3(29.0, 0.0, 0.0)), vec3(1.0, 1.0, 1.0))));
         b.append(&cylinder(&f, 1.0, 2.0));
         let l = lumps(&b);
         let voids: Vec<usize> = l.iter().map(|l| l.voids.len()).collect();
         assert_eq!(voids, [1, 1, 0]);
-        for b in [
-            cone(&f, 2.0, 0.0, 3.0),
-            cone(&f, 2.0, 1.0, 3.0),
-            torus(&f, 5.0, 2.0),
-        ] {
+        for b in [cone(&f, 2.0, 0.0, 3.0), cone(&f, 2.0, 1.0, 3.0), torus(&f, 5.0, 2.0)] {
             let faces: Vec<_> = b.faces().map(|f| f.0).collect();
             assert_eq!(faces_outward(&b, &faces), Some(true));
             assert_eq!(faces_outward(&inside_out(&b), &faces), Some(false));

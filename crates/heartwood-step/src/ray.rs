@@ -39,12 +39,7 @@ pub fn crossings(s: &NurbsSurface, o: Point, d: Vec3, (near, far): (f64, f64)) -
     let mut todo = Vec::new();
     for k in s.patches() {
         if k.bbox.grow(near).clip_line(o, d, near, far).is_some() {
-            todo.push(Part {
-                net: k.points.to_vec(),
-                u: k.u,
-                v: k.v,
-                depth: 0,
-            });
+            todo.push(Part { net: k.points.to_vec(), u: k.u, v: k.v, depth: 0 });
         }
     }
     let mut out = Vec::new();
@@ -129,11 +124,7 @@ fn halves(k: &Part, p: usize, q: usize) -> [Part; 2] {
     let long_u = get(0, 0).dist(get(p, 0)).max(get(0, q).dist(get(p, q)));
     let long_v = get(0, 0).dist(get(0, q)).max(get(p, 0).dist(get(p, q)));
     let across_u = p > 0 && (long_u >= long_v || q == 0);
-    let (lines, step, n) = if across_u {
-        (q + 1, 1, p)
-    } else {
-        (p + 1, p + 1, q)
-    };
+    let (lines, step, n) = if across_u { (q + 1, 1, p) } else { (p + 1, p + 1, q) };
     let first = |l: usize| if across_u { l * (p + 1) } else { l };
     let (mut low, mut high) = (k.net.clone(), k.net.clone());
     for l in 0..lines {
@@ -198,11 +189,6 @@ mod tests {
         );
         // Along the top it only touches.
         assert!(crossings(&s, vec3(-1.0, 0.5, 2.0), Vec3::X, (1e-6, 10.0)).is_none());
-        assert_eq!(
-            crossings(&s, vec3(-1.0, 0.5, 2.1), Vec3::X, (1e-6, 10.0))
-                .unwrap()
-                .len(),
-            0
-        );
+        assert_eq!(crossings(&s, vec3(-1.0, 0.5, 2.1), Vec3::X, (1e-6, 10.0)).unwrap().len(), 0);
     }
 }

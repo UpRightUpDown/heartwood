@@ -67,15 +67,12 @@ impl Reach {
     /// Steps per unit of the parameter where the curve has these derivatives.
     fn density(&self, d: Vec3, dd: Vec3) -> f64 {
         let speed2 = d.norm2();
-        let bend = if speed2 > 0.0 {
-            dd - d * (dd.dot(d) / speed2)
-        } else {
-            dd
-        };
+        let bend = if speed2 > 0.0 { dd - d * (dd.dot(d) / speed2) } else { dd };
         let bend = bend.norm();
         // Where the curve stops for a moment it can turn at once, and no number of
         // steps makes that smooth.
-        let by_turn = (bend / (speed2.sqrt() * self.angle).max(1e-300)).min(speed2.sqrt() / (SMALL * self.chord));
+        let by_turn = (bend / (speed2.sqrt() * self.angle).max(1e-300))
+            .min(speed2.sqrt() / (SMALL * self.chord));
         // A little less than allowed, since the curvature changes on the way.
         let by_chord = (bend / (8.0 * 0.99 * self.chord)).sqrt();
         if by_turn.is_finite() {
@@ -130,11 +127,7 @@ impl Steps {
         self.measure(curve, t0, t1, &reach);
         let stop = |t: f64| {
             let (p, d) = curve.d1(t);
-            Stop {
-                t,
-                p,
-                d: d.try_unit().unwrap_or(Vec3::ZERO),
-            }
+            Stop { t, p, d: d.try_unit().unwrap_or(Vec3::ZERO) }
         };
         let mut last = stop(t0);
         if ring && !out(last.p) {
@@ -238,11 +231,7 @@ impl Steps {
                         self.corners.push(parts.len());
                     }
                     for k in 0..per {
-                        let to = if k + 1 == per {
-                            beside(w[1], w[0])
-                        } else {
-                            at(k + 1)
-                        };
+                        let to = if k + 1 == per { beside(w[1], w[0]) } else { at(k + 1) };
                         let next = look(to);
                         add(parts, &f, [at(k), at(k + 1)], [last.1, next.1], 0);
                         last = next;
@@ -272,14 +261,8 @@ fn add(parts: &mut Vec<Part>, f: &impl Fn(f64) -> f64, t: [f64; 2], d: [f64; 2],
     let (m, w) = (0.5 * (t[0] + t[1]), t[1] - t[0]);
     let (now, even) = (f(m), 0.5 * (d[0] + d[1]));
     if depth >= 8 || (now - even).abs() * w <= 0.004 * (now * w).max(0.5) {
-        parts.push(Part {
-            t: [t[0], m],
-            d: [d[0], now],
-        });
-        parts.push(Part {
-            t: [m, t[1]],
-            d: [now, d[1]],
-        });
+        parts.push(Part { t: [t[0], m], d: [d[0], now] });
+        parts.push(Part { t: [m, t[1]], d: [now, d[1]] });
     } else {
         add(parts, f, [t[0], m], [d[0], now], depth + 1);
         add(parts, f, [m, t[1]], [now, d[1]], depth + 1);

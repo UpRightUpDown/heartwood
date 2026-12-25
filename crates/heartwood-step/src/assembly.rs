@@ -70,10 +70,7 @@ pub fn read_with(text: &[u8], opts: &ReadOptions) -> std::result::Result<Import,
 const MAX_LETTERS: usize = 1 << 28;
 
 fn spread(assembly: &Assembly, warnings: Vec<Warning>, most: usize) -> Import {
-    let mut out = Import {
-        warnings,
-        ..Default::default()
-    };
+    let mut out = Import { warnings, ..Default::default() };
     let mut letters = 0;
     for p in assembly.placed() {
         // The copies share their solid, but each has its name.
@@ -162,12 +159,7 @@ struct Units {
     named: bool,
 }
 
-const MILLIMETRES: Units = Units {
-    length: 1.0,
-    angle: 1.0,
-    accuracy: 0.0,
-    named: false,
-};
+const MILLIMETRES: Units = Units { length: 1.0, angle: 1.0, accuracy: 0.0, named: false };
 
 /// Added to what is wrong with a placement.
 const LEFT: &str = "the parts under it are left where they were drawn";
@@ -254,14 +246,8 @@ fn is_solid(name: &[u8]) -> bool {
 
 /// Whether this is a `PRODUCT_DEFINITION` of some kind, such as one with documents.
 fn is_definition(name: &[u8]) -> bool {
-    let other = [
-        &b"_SHAPE"[..],
-        b"_CONTEXT",
-        b"_FORMATION",
-        b"_RELATIONSHIP",
-        b"_USAGE",
-        b"_SOURCE",
-    ];
+    let other =
+        [&b"_SHAPE"[..], b"_CONTEXT", b"_FORMATION", b"_RELATIONSHIP", b"_USAGE", b"_SOURCE"];
     name.starts_with(b"PRODUCT_DEFINITION") && !other.iter().any(|x| name.ends_with(x))
 }
 
@@ -541,7 +527,8 @@ impl<'f, 'a> Reader<'f, 'a> {
         lost.retain(|e| made.contains(&e.id));
         if let Some(&e) = lost.first() {
             let m = match lost.len() {
-                1 => "a solid belongs to a feature and to no part; it is left where it was drawn".into(),
+                1 => "a solid belongs to a feature and to no part; it is left where it was drawn"
+                    .into(),
                 n => format!(
                     "{n} solids belong to features and to no part; they are left where they were drawn"
                 ),
@@ -564,10 +551,7 @@ impl<'f, 'a> Reader<'f, 'a> {
         }
         for e in solids {
             if let Some(solid) = self.solid(e, units) {
-                self.out.parts.push(Part {
-                    solids: vec![solid],
-                    ..Default::default()
-                });
+                self.out.parts.push(Part { solids: vec![solid], ..Default::default() });
             }
         }
         let mut inner = vec![false; self.out.parts.len()];
@@ -765,10 +749,7 @@ impl<'f, 'a> Reader<'f, 'a> {
         let one = self.representation(c.reference()?, by_id)?;
         let two = self.representation(c.reference()?, by_id)?;
         let (Some(one), Some(two)) = (one, two) else { return Ok(None) };
-        let motion = match self
-            .file
-            .part(e, b"REPRESENTATION_RELATIONSHIP_WITH_TRANSFORMATION")?
-        {
+        let motion = match self.file.part(e, b"REPRESENTATION_RELATIONSHIP_WITH_TRANSFORMATION")? {
             Some(mut t) => Some(self.get(t.reference()?)?),
             None => None,
         };
@@ -789,19 +770,9 @@ impl<'f, 'a> Reader<'f, 'a> {
         // representation to the second.
         if let Some(motion) = self.geometry(shapes[two].units).operator(t.id)? {
             return Ok(if turned {
-                Link {
-                    parent: one,
-                    child: two,
-                    motion: motion.inverse(),
-                    name: String::new(),
-                }
+                Link { parent: one, child: two, motion: motion.inverse(), name: String::new() }
             } else {
-                Link {
-                    parent: two,
-                    child: one,
-                    motion,
-                    name: String::new(),
-                }
+                Link { parent: two, child: one, motion, name: String::new() }
             });
         }
         if name != b"ITEM_DEFINED_TRANSFORMATION" {
@@ -818,29 +789,15 @@ impl<'f, 'a> Reader<'f, 'a> {
         let a = self.geometry(shapes[one].units).placement(a)?;
         let b = self.geometry(shapes[two].units).placement(b)?;
         Ok(if turned {
-            Link {
-                parent: one,
-                child: two,
-                motion: between(&b, &a),
-                name: String::new(),
-            }
+            Link { parent: one, child: two, motion: between(&b, &a), name: String::new() }
         } else {
-            Link {
-                parent: two,
-                child: one,
-                motion: between(&a, &b),
-                name: String::new(),
-            }
+            Link { parent: two, child: one, motion: between(&a, &b), name: String::new() }
         })
     }
 
     /// The product definition and the representation that a
     /// `SHAPE_DEFINITION_REPRESENTATION` ties together.
-    fn definition(
-        &self,
-        e: Entity,
-        by_id: &HashMap<u64, usize>,
-    ) -> Result<Option<(u64, usize)>> {
+    fn definition(&self, e: Entity, by_id: &HashMap<u64, usize>) -> Result<Option<(u64, usize)>> {
         let (_, mut c) = self.file.record(e)?;
         let id = self.property(c.reference()?)?;
         let shape = self.representation(c.reference()?, by_id)?;
@@ -1007,12 +964,7 @@ impl<'f, 'a> Reader<'f, 'a> {
             Some(t) => t.after(&Transform::to_frame(&a).inverse()),
             None => between(&a, &to.placement(target)?),
         };
-        Ok(Some(Link {
-            parent,
-            child: of,
-            motion,
-            name: own,
-        }))
+        Ok(Some(Link { parent, child: of, motion, name: own }))
     }
 
     /// The name of the product behind a product definition. `None` for something
@@ -1060,9 +1012,8 @@ impl<'f, 'a> Reader<'f, 'a> {
                             return role != Role::Feature;
                         };
                         own.push((id, units.length));
-                        let other = |&l: &f64| {
-                            role == Role::Unknown && units.named && l != units.length
-                        };
+                        let other =
+                            |&l: &f64| role == Role::Unknown && units.named && l != units.length;
                         let new = role == Role::Part || taken.get(&id).is_none_or(other);
                         if new && role == Role::Feature {
                             lost.push(e);
@@ -1101,9 +1052,8 @@ impl<'f, 'a> Reader<'f, 'a> {
         let mut own = HashSet::new();
         let kind = |id| self.file.get(id).and_then(|e| Some(self.file.record(e).ok()?.0));
         let mut kinds = group.iter().flat_map(|&k| &shapes[k].items).filter_map(|&id| kind(id));
-        let exact = kinds.any(|k| {
-            is_solid(k) && !solid::has_facets(k) && k != b"SHELL_BASED_SURFACE_MODEL"
-        });
+        let exact = kinds
+            .any(|k| is_solid(k) && !solid::has_facets(k) && k != b"SHELL_BASED_SURFACE_MODEL");
         for s in group.iter().map(|&k| &shapes[k]) {
             for &id in &s.items {
                 let Some(e) = self.file.get(id) else {
@@ -1155,11 +1105,7 @@ impl<'f, 'a> Reader<'f, 'a> {
             match state[l.child] {
                 State::Done(Some((part, under))) if under < MAX_DEPTH => {
                     levels = levels.max(under + 1);
-                    children.push(Child {
-                        part,
-                        name: l.name,
-                        motion: l.motion,
-                    });
+                    children.push(Child { part, name: l.name, motion: l.motion });
                 }
                 State::Done(Some((part, _))) => self.deep.push(part),
                 State::Done(None) => {}
@@ -1172,21 +1118,14 @@ impl<'f, 'a> Reader<'f, 'a> {
         if solids.is_empty() && children.is_empty() {
             return None;
         }
-        self.out.parts.push(Part {
-            name,
-            solids,
-            children,
-        });
+        self.out.parts.push(Part { name, solids, children });
         Some((self.out.parts.len() - 1, levels))
     }
 
     /// The number of a solid in [`Assembly::solids`]. Reads it when nobody has
     /// asked for it before.
     fn solid(&mut self, e: Entity, units: Units) -> Option<usize> {
-        let key = (
-            e.id,
-            units.length.to_bits() ^ units.angle.to_bits().rotate_left(1),
-        );
+        let key = (e.id, units.length.to_bits() ^ units.angle.to_bits().rotate_left(1));
         if let Some(known) = self.solids.get(&key) {
             return *known;
         }
@@ -1244,11 +1183,7 @@ impl<'f, 'a> Reader<'f, 'a> {
             );
             self.warn(self.file.error(e, ErrorKind::Accuracy, m));
         }
-        let name = self
-            .file
-            .record(e)
-            .and_then(|(_, mut c)| c.string())
-            .unwrap_or(b"");
+        let name = self.file.record(e).and_then(|(_, mut c)| c.string()).unwrap_or(b"");
         Some(Solid {
             body: Arc::new(made.body),
             name: decode_string(name),
@@ -1280,10 +1215,7 @@ mod tests {
                 name: String::new(),
                 motion: Transform::translate(heartwood::math::Vec3::X * x),
             };
-            a.parts.push(Part {
-                children: vec![child(1.0), child(2.0)],
-                ..Default::default()
-            });
+            a.parts.push(Part { children: vec![child(1.0), child(2.0)], ..Default::default() });
         }
         a.roots = vec![5];
         assert_eq!(a.count(), 32);

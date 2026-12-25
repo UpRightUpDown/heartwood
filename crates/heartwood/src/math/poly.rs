@@ -95,7 +95,10 @@ pub fn zeros(g: impl Fn(f64) -> f64, t0: f64, t1: f64, turning: &Params, tol: f6
             } else if after == 0 && j + 1 == n {
                 t1
             } else {
-                (i..=j).min_by(|&a, &b| vals[a].0.abs().total_cmp(&vals[b].0.abs())).map(|k| ts[k]).unwrap()
+                (i..=j)
+                    .min_by(|&a, &b| vals[a].0.abs().total_cmp(&vals[b].0.abs()))
+                    .map(|k| ts[k])
+                    .unwrap()
             };
             out.push(Zero { t, before, after });
             i = j + 1;
@@ -117,14 +120,7 @@ pub fn find_root(g: impl Fn(f64) -> f64, a: f64, fa: f64, b: f64, fb: f64) -> f6
 }
 
 /// Like [`find_root`], but `tol` away from the root is close enough.
-pub fn find_root_to(
-    g: impl Fn(f64) -> f64,
-    a: f64,
-    fa: f64,
-    b: f64,
-    fb: f64,
-    tol: f64,
-) -> f64 {
+pub fn find_root_to(g: impl Fn(f64) -> f64, a: f64, fa: f64, b: f64, fb: f64, tol: f64) -> f64 {
     let (mut a, mut fa, mut b, mut fb) = (a, fa, b, fb);
     let mut side = 0i8;
     // The sign at `b`, kept apart because halving a tiny value can end in zero.
@@ -471,9 +467,8 @@ pub fn turning_points_of(g: &impl Fn(f64) -> f64, t0: f64, t1: f64, err: f64, ou
             }
             num / den
         };
-        let ok = [0.0903, 0.4371, 0.8237]
-            .iter()
-            .all(|&x| (model(x) - g(a + (b - a) * x)).abs() <= err);
+        let ok =
+            [0.0903, 0.4371, 0.8237].iter().all(|&x| (model(x) - g(a + (b - a) * x)).abs() <= err);
         if !ok && depth < 12 {
             let m = 0.5 * (a + b);
             go(g, a, m, err, depth + 1, out);

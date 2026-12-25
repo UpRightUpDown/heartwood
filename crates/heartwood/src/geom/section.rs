@@ -6,10 +6,10 @@
 //! a smooth, deterministic parametrisation of the true intersection, so there
 //! is no approximation error for later operations to build on.
 
-use super::{Mover, Surface};
-use crate::math::poly::{find_root, find_root_to};
 use super::free::between;
+use super::{Mover, Surface};
 use crate::intersect::free::FreeLine;
+use crate::math::poly::{find_root, find_root_to};
 use crate::math::{Aabb, Point, Transform, Vec2, Vec3, sin_cos, vec::vec2};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -291,14 +291,21 @@ impl SectionCurve {
         let (a, b) = (&self.nodes[i], &self.nodes[i + 1]);
         let k = (t - a.t) / (b.t - a.t).max(1e-300);
         let (f, g) = (self.feet[i], self.feet[i + 1]);
-        let go = |s: &Surface, j: usize| s.free().map_or(f[j], |s| between(s.surface(), f[j], g[j], k));
+        let go =
+            |s: &Surface, j: usize| s.free().map_or(f[j], |s| between(s.surface(), f[j], g[j], k));
         Some([go(&self.a, 0), go(&self.b, 1)])
     }
 
     /// Which of the two surfaces is this one.
     fn side_of(&self, s: &super::Free) -> Option<usize> {
         let mine = |o: &Surface| o.free().is_some_and(|o| std::ptr::eq(o, s) || o == s);
-        if mine(&self.a) { Some(0) } else if mine(&self.b) { Some(1) } else { None }
+        if mine(&self.a) {
+            Some(0)
+        } else if mine(&self.b) {
+            Some(1)
+        } else {
+            None
+        }
     }
 
     /// About where the curve is on a free-form surface that it was made from.
@@ -339,7 +346,8 @@ impl SectionCurve {
         let (n, len) = (self.nodes.len() - 1, self.domain().1);
         let turn = if self.closed { (t0 / len).floor() } else { 0.0 };
         // Nodes, counted on over the end of a closed curve.
-        let node = |k: usize| (self.nodes[k % n].t + (turn + (k / n) as f64) * len, self.nodes[k % n].p);
+        let node =
+            |k: usize| (self.nodes[k % n].t + (turn + (k / n) as f64) * len, self.nodes[k % n].p);
         let below = |t: f64| {
             let round = if self.closed { (t / len).floor() } else { 0.0 };
             self.locate(t - round * len) + (round - turn) as usize * n
@@ -352,7 +360,8 @@ impl SectionCurve {
         }
         let from = node(lo).0;
         let cubic = |t: f64| f(self.guess_in(lo % n, t - from).0);
-        let (a, b) = (from.max(t0), (from + self.nodes[lo % n + 1].t - self.nodes[lo % n].t).min(t1));
+        let (a, b) =
+            (from.max(t0), (from + self.nodes[lo % n + 1].t - self.nodes[lo % n].t).min(t1));
         let (fa, fb) = (cubic(a), cubic(b));
         if !(b > a) || (fa > 0.0) == (fb > 0.0) {
             return None;
@@ -394,7 +403,11 @@ impl SectionCurve {
         for k in [i, i + 1] {
             if self.nodes[k].t == t {
                 let inner = !(self.touch[0] && k == 0 || self.touch[1] && k + 1 == n);
-                return (self.nodes[k].p, self.nodes[k].d, self.feet.get(k).copied().filter(|_| inner));
+                return (
+                    self.nodes[k].p,
+                    self.nodes[k].d,
+                    self.feet.get(k).copied().filter(|_| inner),
+                );
             }
         }
         let (h, dh, ddh) = self.guess(t);

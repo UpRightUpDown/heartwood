@@ -153,7 +153,10 @@ impl fmt::Display for BlendError {
                 write!(f, "the blend along edge {e} needs a free-form surface")
             }
             BlendError::Loose(_) => {
-                write!(f, "the edges of this body do not lie on its faces exactly, so edge {e} cannot be blended")
+                write!(
+                    f,
+                    "the edges of this body do not lie on its faces exactly, so edge {e} cannot be blended"
+                )
             }
             BlendError::Continues { next, .. } => {
                 write!(

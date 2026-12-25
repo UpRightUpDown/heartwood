@@ -419,9 +419,5 @@ fn bowls_with_loops_the_wrong_way_round_are_put_right() {
     assert_eq!(import.bodies.len(), 1, "{:?}", import.warnings);
     let got = mass(&import.bodies[0]).volume;
     assert!((got - PI).abs() < 1e-8, "{got}");
-    assert!(
-        import.warnings[0].message.contains("have been turned"),
-        "{:?}",
-        import.warnings
-    );
+    assert!(import.warnings[0].message.contains("have been turned"), "{:?}", import.warnings);
 }
