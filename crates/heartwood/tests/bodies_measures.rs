@@ -1,0 +1,303 @@
+//! Masses, lengths and meshes against closed forms, and the numbers beneath them.
+
+use heartwood::boolean::{intersect, subtract};
+use heartwood::geom::Curve;
+use heartwood::mass::{edge_length, face_mass, mass};
+use heartwood::math::poly::{Params, Zeros, bernstein_roots, find_root, zeros};
+use heartwood::math::{Aabb, Frame, Transform, Vec3, angle_diff, sin_cos, vec::vec3, wrap_angle};
+use heartwood::mesh::{Mesh, MeshError, MeshOptions, mesh, mesh_into, mesh_serial};
+use heartwood::primitives::{block, cone, cylinder, sphere, torus};
+use heartwood::sweep::{Profile, Turn, revolve};
+use heartwood::topo::{Body, EdgeGeom, FaceId};
+use std::f64::consts::{PI, TAU};
+
+const W: Frame = Frame::WORLD;
+
+fn close(got: f64, want: f64, off: f64, what: &str) {
+    assert!((got - want).abs() <= off, "{what}: {got}, not {want}");
+}
+
+/// A cap of a ball whose circle is nearly square to the axis of the ball, or not at all.
+#[test]
+fn caps_at_small_and_large_angles_to_the_axis() {
+    for lean in [0.0, 1e-9, 1e-6, 1e-4, 0.3, PI / 2.0] {
+        for h in [0.25, 1.0, 1.75] {
+            let (s, c) = sin_cos(lean);
+            let n = vec3(s, 0.0, c);
+            // What lies above the plane, which is 1 - h from the centre.
+            let f = Frame::from_z(n * (1.0 - h), n);
+            let tool = block(&f.at(f.o - f.x * 2.0 - f.y * 2.0), Vec3::splat(4.0));
+            let m = mass(&intersect(&sphere(&W, 1.0), &tool).unwrap());
+            let what = format!("lean {lean} height {h}");
+            close(m.volume, PI * h * h * (3.0 - h) / 3.0, 1e-13, &what);
+            close(m.area, TAU * h + PI * h * (2.0 - h), 1e-12, &what);
+            let up = 0.75 * (2.0 - h) * (2.0 - h) / (3.0 - h);
+            assert!(m.centroid.dist(n * up) < 1e-12, "{what}: {:?}", m.centroid);
+        }
+    }
+}
+
+/// A lens of radius 1 that is only 5e-6 high, from a ball of radius 1e5, and other round
+/// faces whose axis is far away.
+#[test]
+fn faces_of_very_large_radius() {
+    for r in [10.0f64, 1e3, 1e5] {
+        let h = 1.0 / (r + (r * r - 1.0).sqrt());
+        let mut p = Profile::on(W);
+        p.move_to((0.0, 0.0)).line_to((1.0, 0.0)).line_to((1.0, 1.0));
+        p.arc_to((0.0, 1.0 + h - r), (0.0, 1.0 + h), Turn::Left);
+        let dome = revolve(&p.close().build().unwrap(), Vec3::ZERO, Vec3::Y, TAU).unwrap();
+        let want = PI + PI * h * (3.0 + h * h) / 6.0;
+        close(mass(&dome).volume, want, 1e-13, "dome");
+        // A bar of 1 by 1 by 1 whose top is part of a rod about an axis along x.
+        let rod = cylinder(&Frame::from_z(vec3(-1.0, 0.5, 1.0 - r), Vec3::X), r, 4.0);
+        let bar = intersect(&block(&W, vec3(1.0, 1.0, 2.0)), &rod).unwrap();
+        // At the way u from the middle the top is lower by r - sqrt(r^2 - u^2), which is
+        // u^2 / 2r + u^4 / 8r^3 + u^6 / 16r^5 + 5 u^8 / 128r^7 and so on.
+        let k = 1.0 / (r * r);
+        let low = (1.0 / 24.0 + k * (1.0 / 640.0 + k * (1.0 / 7168.0 + k * 5.0 / 294_912.0))) / r;
+        // The points of the rod are rounded like its radius.
+        close(mass(&bar).volume, 1.0 - low, 1e-13 + f64::EPSILON * r, "bar");
+    }
+}
+
+#[test]
+fn slanted_cuts_and_tips() {
+    // A rod cut by a plane has the volume up to the middle of the cut.
+    for lean in [0.1, 0.5, 1.0] {
+        let (s, c) = sin_cos(lean);
+        let f = Frame::from_z(vec3(0.0, 0.0, 3.0), vec3(s, 0.0, c));
+        let tool = block(&f.at(f.o - f.x * 20.0 - f.y * 20.0), Vec3::splat(40.0));
+        let b = subtract(&cylinder(&W, 1.0, 6.0), &tool).unwrap();
+        let m = mass(&b);
+        close(m.volume, 3.0 * PI, 1e-13, "rod");
+        // The centroid moves against the lean by r^2 tan / 4h.
+        close(m.centroid.x, -s / c / 12.0, 1e-13, "rod");
+        close(m.area, PI + 6.0 * PI + PI / c, 1e-12, "rod");
+    }
+    // A quarter of a cone, with an edge that runs into the tip.
+    let tool = block(&W.at(vec3(0.0, 0.0, -1.0)), Vec3::splat(4.0));
+    let m = mass(&intersect(&cone(&W, 1.0, 0.0, 2.0), &tool).unwrap());
+    close(m.volume, PI / 6.0, 1e-14, "cone");
+    assert!(m.centroid.dist(vec3(1.0 / PI, 1.0 / PI, 0.5)) < 1e-13, "{:?}", m.centroid);
+}
+
+/// A face that two bodies share counts from another point in each of them.
+#[test]
+fn faces_that_bodies_share() {
+    let ring = subtract(&torus(&W, 3.0, 1.0), &block(&W, Vec3::splat(5.0))).unwrap();
+    let whole = 6.0 * PI * PI;
+    // An eighth of the ring is in the block: a quarter turn of half the tube.
+    let left = whole * 7.0 / 8.0;
+    for i in 0..3 {
+        close(mass(&ring).volume, left, 1e-11, "ring");
+        let mut two = ring.clone();
+        for id in 0..two.face_count() {
+            face_mass(&two, two.faces().nth(id).unwrap().0);
+        }
+        let far = 10.0 * (i + 1) as f64;
+        two.append(&sphere(&W.at(vec3(far, far, -far)), 1.0));
+        close(mass(&two).volume, left + 4.0 / 3.0 * PI, 1e-10, "ring and ball");
+        let sum: f64 = two.faces().map(|f| face_mass(&two, f.0).area).sum();
+        close(mass(&two).area, sum, 1e-11, "sum of faces");
+    }
+}
+
+#[test]
+fn lengths_do_not_depend_on_where_an_edge_starts() {
+    let f = Frame::from_z(vec3(1.0, 2.0, 3.0), vec3(1.0, 1.0, 1.0));
+    let long = |c: Curve, t0: f64, t1: f64| edge_length(&EdgeGeom::new(c, t0, t1));
+    close(long(Curve::circle(f, 2.0), 1.0, 2.5), 3.0, 1e-15, "arc");
+    close(long(Curve::line(f.o, f.o + f.x), 4.0, 7.0), 3.0, 1e-14, "line");
+    close(long(Curve::Ellipse { f, a: 2.0, b: 2.0 }, 1.0, 2.5), 3.0, 1e-13, "ellipse");
+    // y^2 = 4 f x between the ends of the focal chord.
+    let want = 2.0 * 0.5 * (2f64.sqrt() + heartwood::math::asinh(1.0));
+    close(long(Curve::Parabola { f, focal: 0.5 }, -1.0, 1.0), want, 1e-13, "parabola");
+}
+
+// ---------------------------------------------------------------- meshes
+
+fn part() -> Body {
+    let mut b = block(&W, vec3(10.0, 10.0, 2.0));
+    for i in 0..9 {
+        let at = vec3(2.0 + 3.0 * (i % 3) as f64, 2.0 + 3.0 * (i / 3) as f64, 2.0);
+        b = subtract(&b, &sphere(&W.at(at), 1.0)).unwrap();
+    }
+    b
+}
+
+/// Asserts that a mesh is closed, looks outwards and lies on its body.
+fn assert_mesh(b: &Body, m: &Mesh, chord: f64) {
+    assert!(m.is_closed() && m.bad_faces.is_empty());
+    let want = mass(b);
+    close(m.volume(), want.volume, chord * want.area, "volume of the mesh");
+    for (t, id) in m.face_of_triangle.iter().enumerate() {
+        let [p, q, r] = m.corners(t);
+        let (f, n) = (b.face(*id), (q - p).cross(r - p));
+        let mid = (p + q + r) / 3.0;
+        assert!(f.surface.dist(mid).abs() <= 1.01 * chord, "{mid:?}");
+        assert!([p, q, r].iter().all(|p| f.surface.dist(*p).abs() < 1e-9));
+        for (k, p) in m.triangle_normals[t].iter().zip([p, q, r]) {
+            let k = m.normals[*k as usize];
+            let k = vec3(k[0] as f64, k[1] as f64, k[2] as f64);
+            assert!(k.dist(f.normal(p)) < 1e-3, "{k:?} {:?}", f.normal(p));
+        }
+        assert!(n.norm() < 1e-9 || n.unit().dot(f.normal(mid)) > 0.5);
+    }
+}
+
+#[test]
+fn meshes_on_one_and_on_many_threads() {
+    let b = part();
+    // Coarse enough for one piece of work, and fine enough for many.
+    for chord in [0.05, 2e-4] {
+        let opt = MeshOptions { chord, angle: 0.5 };
+        let (all, one) = (mesh(&b, &opt).unwrap(), mesh_serial(&b, &opt).unwrap());
+        assert_mesh(&b, &all, chord);
+        assert_eq!(
+            (all.positions.len(), all.triangles.len()),
+            (one.positions.len(), one.triangles.len())
+        );
+        assert_eq!(all.volume(), one.volume());
+        let mut again = mesh_serial(&torus(&W, 3.0, 1.0), &opt).unwrap();
+        mesh_into(&b, &opt, &mut again).unwrap();
+        assert_eq!((again.positions, again.triangles), (one.positions, one.triangles));
+    }
+    // An angle beyond a right one, and a chord as large as the body.
+    for b in [sphere(&W, 1.0), torus(&W, 3.0, 1.0), cylinder(&W, 1.0, 2.0)] {
+        let m = mesh(&b, &MeshOptions { chord: 100.0, angle: 100.0 }).unwrap();
+        assert!(m.is_closed() && m.volume() > 0.2 * mass(&b).volume, "{}", m.volume());
+    }
+}
+
+#[test]
+fn meshes_that_are_refused() {
+    let b = part();
+    for (chord, angle) in [
+        (0.0, 0.5),
+        (-1.0, 0.5),
+        (0.1, 0.0),
+        (f64::NAN, 0.5),
+        (0.1, f64::NAN),
+        (f64::INFINITY, 0.5),
+        (0.1, f64::INFINITY),
+    ] {
+        assert_eq!(mesh(&b, &MeshOptions { chord, angle }), Err(MeshError::Options));
+    }
+    let fine = |chord, angle| mesh(&b, &MeshOptions { chord, angle });
+    assert!(matches!(fine(1e-10, 0.5), Err(MeshError::TooFine { .. })));
+    assert!(matches!(fine(0.1, 1e-5), Err(MeshError::TooFine { .. })));
+    assert!(matches!(fine(3e-9, 0.5), Err(MeshError::TooLarge(_))));
+    let mut open = b.clone();
+    open.remove_face(FaceId(0));
+    let opt = MeshOptions { chord: 0.1, angle: 0.5 };
+    let mut old = mesh(&b, &opt).unwrap();
+    let before = old.clone();
+    assert_eq!(mesh(&open, &opt), Err(MeshError::NotSolid));
+    assert_eq!(mesh_serial(&open, &opt), Err(MeshError::NotSolid));
+    assert_eq!(mesh_into(&open, &opt, &mut old), Err(MeshError::NotSolid));
+    assert_eq!(old, before);
+}
+
+// --------------------------------------------------------------- numbers
+
+#[test]
+fn zeros_of_polynomials() {
+    let roots = |c: &[f64]| {
+        let mut out = Vec::new();
+        bernstein_roots(c, &mut |x| out.push(x));
+        out.sort_by(f64::total_cmp);
+        out
+    };
+    // (x - a)(x - b) has the coefficients ab, ab - (a + b)/2, (1 - a)(1 - b). The second
+    // pair has a root exactly where the search cuts.
+    for (a, b) in [(0.25, 0.75), (0.4871, 0.9), (0.1, 0.4871), (0.499, 0.501)] {
+        let got = roots(&[a * b, a * b - 0.5 * (a + b), (1.0 - a) * (1.0 - b)]);
+        assert!(got.len() >= 2, "{a} {b}: {got:?}");
+        for x in &got {
+            assert!((x - a).abs().min((x - b).abs()) < 1e-12, "{a} {b}: {got:?}");
+        }
+        assert!((got[0] - a).abs() < 1e-12 && (got[got.len() - 1] - b).abs() < 1e-12);
+    }
+    assert_eq!(roots(&[1.0, 0.5, 2.0]), []);
+    assert_eq!(roots(&[1.0, -1.0]), [0.5]);
+    assert_eq!(find_root(|x| x * x - 2.0, 0.0, -2.0, 2.0, 2.0), 2f64.sqrt());
+
+    // A curve that crosses, touches from below, and crosses back.
+    let g = |x: f64| (x - 1.0) * (x - 2.0) * (x - 2.0) * (3.0 - x);
+    let slope = |x: f64| (g(x + 1e-6) - g(x - 1e-6)) / 2e-6;
+    let at = |a: f64, b: f64| find_root(slope, a, slope(a), b, slope(b));
+    let turning: Params = [at(1.1, 1.5), 2.0, at(2.5, 2.9), 7.0, -7.0].into_iter().collect();
+    let Zeros::At(z) = zeros(g, 0.0, 4.0, &turning, 1e-9) else { panic!() };
+    let got: Vec<_> = z.iter().map(|z| (z.before, z.after, z.crosses())).collect();
+    assert_eq!(got, [(-1, 1, true), (1, 1, false), (1, -1, true)]);
+    assert!(z.iter().zip([1.0, 2.0, 3.0]).all(|(z, x)| (z.t - x).abs() < 1e-8));
+    // It starts on zero, and ends there.
+    let line = Params::new();
+    let ends = |a: f64, b: f64| zeros(|x| x - 1.0, a, b, &line, 1e-9).points().to_vec();
+    assert_eq!(
+        ends(1.0, 2.0).iter().map(|z| (z.t, z.before, z.after)).collect::<Vec<_>>(),
+        [(1.0, 0, 1)]
+    );
+    assert_eq!(
+        ends(0.0, 1.0).iter().map(|z| (z.t, z.before, z.after)).collect::<Vec<_>>(),
+        [(1.0, -1, 0)]
+    );
+    assert_eq!(zeros(|_| 1e-10, 0.0, 1.0, &line, 1e-9), Zeros::Everywhere);
+    // Flat within the tolerance for a while, and one crossing for all that.
+    let flat = |x: f64| {
+        if x < 1.0 {
+            x - 1.0
+        } else if x > 2.0 {
+            x - 2.0
+        } else {
+            0.0
+        }
+    };
+    let turning: Params = [1.0, 1.3, 1.6, 2.0].into_iter().collect();
+    let z = zeros(flat, 0.0, 3.0, &turning, 1e-9);
+    assert!(z.points().len() == 1 && z.points()[0].crosses());
+}
+
+#[test]
+fn angles_vectors_boxes_and_motions() {
+    for lo in [0.0, -PI, 1.0, 100.0] {
+        for a in [0.0, -1e-17, 1e-17, 7.0, -7.0, lo, lo - 1e-16, lo + TAU, 1e6] {
+            let r = wrap_angle(a, lo);
+            assert!(r >= lo && r < lo + TAU, "{a} from {lo}: {r}");
+            assert!(angle_diff(r, a).abs() < 1e-9);
+        }
+    }
+    close(angle_diff(0.1, 0.3), -0.2, 1e-15, "difference");
+    close(angle_diff(0.1, TAU - 0.1), 0.2, 1e-14, "difference over zero");
+    let v = vec3(1.0, 2.0, -2.0);
+    close(v.angle(v + vec3(2.0, -1.0, 0.0) * 1e-9), 5f64.sqrt() / 3.0 * 1e-9, 1e-17, "small angle");
+    assert!((v * 1e-301).try_unit().is_none() && (v * 1e160).try_unit().is_none());
+    // What is left next to the axis is square to it.
+    let n = v.unit();
+    let q = (n + vec3(2.0, -1.0, 0.0) * 1e-14).reject(n);
+    assert!(q.norm() > 1e-15 && (q.unit().dot(n)).abs() < 1e-9, "{q:?}");
+    let f = Frame::from_z(Vec3::ZERO, v);
+    let (rho, e) = f.radial(f.y * -1e-12 + f.z * 5.0);
+    assert!((rho - 1e-12).abs() < 1e-15 && e.dist(-f.y) < 1e-3);
+
+    let b = Aabb { min: vec3(-9.0, 1.0, 1.0), max: vec3(2.0, 3.0, 4.0) };
+    assert_eq!((b.max_abs(), Aabb::EMPTY.diagonal()), (9.0, 0.0));
+    let grown = |d: Vec3| Aabb { min: b.min, max: b.max + d };
+    assert!(
+        b.contains_box(&b) && !b.contains_box(&grown(Vec3::Y)) && grown(Vec3::Y).contains_box(&b)
+    );
+    let back = b.clip_line(vec3(5.0, 2.0, 2.0), -Vec3::X, 0.0, 100.0);
+    assert_eq!(back, Some((3.0, 14.0)));
+    assert_eq!(b.clip_line(vec3(5.0, 2.0, 2.0), Vec3::X, 0.0, 100.0), None);
+
+    let turn = Transform::rotate(vec3(1.0, 0.0, 2.0), v, 0.8);
+    let t = Transform::scale(vec3(0.0, 5.0, 0.0), 3.0).after(&turn);
+    let t = Transform::mirror(vec3(0.0, 1.0, 0.0), v).after(&t);
+    assert!(t.is_mirror() && (t.scale - 3.0).abs() < 1e-15);
+    for p in [Vec3::ZERO, vec3(3.0, -4.0, 5.0)] {
+        assert!(t.inverse().point(t.point(p)).dist(p) < 1e-13);
+        let twice = t.after(&t);
+        assert!(twice.point(p).dist(t.point(t.point(p))) < 1e-12);
+    }
+}
