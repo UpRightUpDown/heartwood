@@ -9,7 +9,9 @@ use heartwood::sweep::extrude_surface;
 /// A bicubic patch with five spans each way and heights that look random.
 pub fn grid(seed: u64, shift: Vec3) -> NurbsSurface {
     let mut rng = Rng(seed + 1);
-    let knots = [0.0, 0.0, 0.0, 0.0, 8.0, 16.0, 24.0, 32.0, 40.0, 40.0, 40.0, 40.0];
+    let knots = [
+        0.0, 0.0, 0.0, 0.0, 8.0, 16.0, 24.0, 32.0, 40.0, 40.0, 40.0, 40.0,
+    ];
     let at = [0.0, 8.0 / 3.0, 8.0, 16.0, 24.0, 32.0, 112.0 / 3.0, 40.0];
     let points = (0..64)
         .map(|k| vec3(at[k % 8], at[k / 8], 10.0 + 6.0 * (rng.unit() - 0.5)) + shift)
@@ -38,13 +40,28 @@ pub fn parts() -> Vec<(&'static str, Body)> {
         ("cylinder", cylinder(&f, 1.2, 2.5)),
         ("cone", cone(&f, 1.5, 0.0, 2.0)),
         ("frustum", cone(&f, 1.5, 0.7, 2.0)),
-        ("drilled block", cut(&block, &cylinder(&at(2.0, 1.5, -1.0), 0.6, 4.0))),
-        ("block with a dent", cut(&block, &sphere(&at(1.0, 1.0, 2.0), 0.7))),
+        (
+            "drilled block",
+            cut(&block, &cylinder(&at(2.0, 1.5, -1.0), 0.6, 4.0)),
+        ),
+        (
+            "block with a dent",
+            cut(&block, &sphere(&at(1.0, 1.0, 2.0), 0.7)),
+        ),
         ("notched sphere", cut(&ball, &block)),
-        ("drilled sphere", cut(&ball, &cylinder(&at(0.2, 0.1, -3.0), 0.5, 6.0))),
+        (
+            "drilled sphere",
+            cut(&ball, &cylinder(&at(0.2, 0.1, -3.0), 0.5, 6.0)),
+        ),
         ("cut torus", cut(&ring, &block)),
-        ("drilled torus", cut(&ring, &cylinder(&at(3.0, 0.0, -3.0), 0.5, 6.0))),
-        ("crossing rods", unite(&cylinder(&at(0.0, 0.0, -2.0), 1.0, 4.0), &rod).unwrap()),
+        (
+            "drilled torus",
+            cut(&ring, &cylinder(&at(3.0, 0.0, -3.0), 0.5, 6.0)),
+        ),
+        (
+            "crossing rods",
+            unite(&cylinder(&at(0.0, 0.0, -2.0), 1.0, 4.0), &rod).unwrap(),
+        ),
         ("notched cone", cut(&cone(&f, 1.5, 0.0, 2.0), &block)),
     ]
 }
@@ -52,7 +69,8 @@ pub fn parts() -> Vec<(&'static str, Body)> {
 /// The same solids with nothing but NURBS surfaces.
 pub fn nurbs_parts() -> Vec<(&'static str, Body)> {
     let list = parts().into_iter();
-    list.map(|(name, b)| (name, to_nurbs(&b).unwrap())).collect()
+    list.map(|(name, b)| (name, to_nurbs(&b).unwrap()))
+        .collect()
 }
 
 /// A slab whose top and bottom are quilts of `n` by `n` patches with four spans
@@ -77,7 +95,10 @@ pub fn quilt(n: usize) -> Body {
     let place = |k: usize| k as f64 * 10.0;
     let m = n + 1;
     let mut layers = Vec::new();
-    for s in [whole.clone(), whole.transformed(&Transform::translate(down))] {
+    for s in [
+        whole.clone(),
+        whole.transformed(&Transform::translate(down)),
+    ] {
         let corner = |k: usize| s.eval(place(k % m), place(k / m));
         let v: Vec<_> = (0..m * m).map(|k| b.add_vertex(corner(k))).collect();
         let edge = |c: NurbsCurve, i: usize| {
@@ -119,9 +140,15 @@ pub fn quilt(n: usize) -> Body {
     }
     // The sides, each in one piece.
     let corners = [0, n, m * m - 1, n * m];
-    let [(_, v, up), (_, w, low)] = &layers[..] else { unreachable!() };
+    let [(_, v, up), (_, w, low)] = &layers[..] else {
+        unreachable!()
+    };
     let posts = corners.map(|k| {
-        let g = EdgeGeom::new(Curve::line(b.vertex(w[k]).p, b.vertex(v[k]).p), 0.0, 5.0 * n as f64);
+        let g = EdgeGeom::new(
+            Curve::line(b.vertex(w[k]).p, b.vertex(v[k]).p),
+            0.0,
+            5.0 * n as f64,
+        );
         b.add_edge(Arc::new(g), [w[k], v[k]])
     });
     let sides = [

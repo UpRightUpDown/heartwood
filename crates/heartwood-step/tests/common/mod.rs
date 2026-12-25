@@ -19,7 +19,10 @@ pub fn fin(edge: EdgeId, fwd: bool) -> Fin {
 }
 
 pub fn ring(b: &mut Body, f: Frame, r: f64) -> EdgeId {
-    b.add_edge(Arc::new(EdgeGeom::new(Curve::circle(f, r), 0.0, TAU)), [VertId::NONE; 2])
+    b.add_edge(
+        Arc::new(EdgeGeom::new(Curve::circle(f, r), 0.0, TAU)),
+        [VertId::NONE; 2],
+    )
 }
 
 /// A square plate with `n` times `n` round holes.
@@ -44,7 +47,12 @@ pub fn plate(n: usize) -> Body {
         b.add_face(Face::new(
             Surface::Plane(Frame::from_zx(c(i, 0.0), x.cross(Vec3::Z), x)),
             true,
-            [vec![fin(el[i], true), fin(ev[j], true), fin(eh[i], false), fin(ev[i], false)]],
+            [vec![
+                fin(el[i], true),
+                fin(ev[j], true),
+                fin(eh[i], false),
+                fin(ev[i], false),
+            ]],
         ));
     }
     for i in 0..n * n {
@@ -59,8 +67,16 @@ pub fn plate(n: usize) -> Body {
         bottom.push(vec![fin(a, true)]);
         top.push(vec![fin(z, false)]);
     }
-    b.add_face(Face::new(Surface::Plane(Frame::WORLD.flipped()), true, bottom));
-    b.add_face(Face::new(Surface::Plane(Frame::WORLD.at(vec3(0.0, 0.0, h))), true, top));
+    b.add_face(Face::new(
+        Surface::Plane(Frame::WORLD.flipped()),
+        true,
+        bottom,
+    ));
+    b.add_face(Face::new(
+        Surface::Plane(Frame::WORLD.at(vec3(0.0, 0.0, h))),
+        true,
+        top,
+    ));
     b
 }
 
@@ -69,7 +85,10 @@ pub fn inside_out(b: &Body) -> Body {
     let mut out = Body::new();
     let v: Vec<_> = b.vertices().map(|(_, v)| out.add_vertex(v.p)).collect();
     for (_, e) in b.edges() {
-        out.add_edge(e.geom.clone(), e.v.map(|x| if x.is_none() { x } else { v[x.0 as usize] }));
+        out.add_edge(
+            e.geom.clone(),
+            e.v.map(|x| if x.is_none() { x } else { v[x.0 as usize] }),
+        );
     }
     for (_, f) in b.faces() {
         let turn =
@@ -88,14 +107,22 @@ pub fn slanted_cylinder() -> Body {
     let lo = ring(&mut b, f, r);
     let (s, c) = sin_cos(tilt);
     let g = Frame::from_zx(vec3(0.0, 0.0, h), vec3(-s, 0.0, c), vec3(c, 0.0, s));
-    let e = Curve::Ellipse { f: g, a: r / c, b: r };
+    let e = Curve::Ellipse {
+        f: g,
+        a: r / c,
+        b: r,
+    };
     let hi = b.add_edge(Arc::new(EdgeGeom::new(e, 0.0, TAU)), [VertId::NONE; 2]);
     b.add_face(Face::new(
         Surface::Cylinder { f, r },
         true,
         [vec![fin(lo, true)], vec![fin(hi, false)]],
     ));
-    b.add_face(Face::new(Surface::Plane(f.flipped()), true, [vec![fin(lo, false)]]));
+    b.add_face(Face::new(
+        Surface::Plane(f.flipped()),
+        true,
+        [vec![fin(lo, false)]],
+    ));
     b.add_face(Face::new(Surface::Plane(g), true, [vec![fin(hi, true)]]));
     b
 }
@@ -109,7 +136,10 @@ pub fn half_cylinder() -> Body {
     let p = |y: f64, z: f64| vec3(0.0, y * r, z);
     let v = [p(-1.0, 0.0), p(1.0, 0.0), p(-1.0, h), p(1.0, h)].map(|p| b.add_vertex(p));
     let arc = |b: &mut Body, z: f64, a, c| {
-        b.add_edge(Arc::new(EdgeGeom::new(Curve::circle(at(z), r), -quarter, quarter)), [a, c])
+        b.add_edge(
+            Arc::new(EdgeGeom::new(Curve::circle(at(z), r), -quarter, quarter)),
+            [a, c],
+        )
     };
     let (a0, a1) = (arc(&mut b, 0.0, v[0], v[1]), arc(&mut b, h, v[2], v[3]));
     let (l0, l1) = (b.add_line(v[0], v[1]), b.add_line(v[2], v[3]));
@@ -117,19 +147,33 @@ pub fn half_cylinder() -> Body {
     b.add_face(Face::new(
         Surface::Cylinder { f: at(0.0), r },
         true,
-        [vec![fin(a0, true), fin(u1, true), fin(a1, false), fin(u0, false)]],
+        [vec![
+            fin(a0, true),
+            fin(u1, true),
+            fin(a1, false),
+            fin(u0, false),
+        ]],
     ));
     b.add_face(Face::new(
         Surface::Plane(Frame::from_z(Vec3::ZERO, -Vec3::X)),
         true,
-        [vec![fin(l0, false), fin(u0, true), fin(l1, true), fin(u1, false)]],
+        [vec![
+            fin(l0, false),
+            fin(u0, true),
+            fin(l1, true),
+            fin(u1, false),
+        ]],
     ));
     b.add_face(Face::new(
         Surface::Plane(at(0.0).flipped()),
         true,
         [vec![fin(l0, true), fin(a0, false)]],
     ));
-    b.add_face(Face::new(Surface::Plane(at(h)), true, [vec![fin(a1, true), fin(l1, false)]]));
+    b.add_face(Face::new(
+        Surface::Plane(at(h)),
+        true,
+        [vec![fin(a1, true), fin(l1, false)]],
+    ));
     b
 }
 
@@ -138,7 +182,10 @@ pub fn half_cylinder() -> Body {
 pub fn crossed_bars(offset: f64) -> Body {
     let (r, big, len) = (1.0, 2.0, 5.0);
     let mut b = Body::new();
-    let thick = Surface::Cylinder { f: Frame::WORLD, r: big };
+    let thick = Surface::Cylinder {
+        f: Frame::WORLD,
+        r: big,
+    };
     let axis = Frame::from_zx(vec3(0.0, offset, 0.0), Vec3::X, Vec3::Y);
     let thin = Surface::Cylinder { f: axis, r };
     let mut faces = Vec::new();
@@ -158,11 +205,20 @@ pub fn crossed_bars(offset: f64) -> Body {
             Arc::new(EdgeGeom::new(Curve::Section(Arc::new(c)), 0.0, end)),
             [VertId::NONE; 2],
         );
-        let f = Frame { o: vec3(side * len, offset, 0.0), x: Vec3::Y, y: Vec3::Z, z: Vec3::X };
+        let f = Frame {
+            o: vec3(side * len, offset, 0.0),
+            x: Vec3::Y,
+            y: Vec3::Z,
+            z: Vec3::X,
+        };
         let tip = ring(&mut b, f, r);
         // Both run from y to z, which is anticlockwise seen from +x.
         let plus = side > 0.0;
-        faces.push(Face::new(thin.clone(), true, [vec![fin(e, plus)], vec![fin(tip, !plus)]]));
+        faces.push(Face::new(
+            thin.clone(),
+            true,
+            [vec![fin(e, plus)], vec![fin(tip, !plus)]],
+        ));
         let cap = if plus { f } else { f.flipped() };
         faces.push(Face::new(Surface::Plane(cap), true, [vec![fin(tip, plus)]]));
         holes.push(vec![fin(e, !plus)]);
@@ -172,8 +228,16 @@ pub fn crossed_bars(offset: f64) -> Body {
     let mut loops = vec![vec![fin(lo, true)], vec![fin(hi, false)]];
     loops.append(&mut holes);
     faces.push(Face::new(thick, true, loops));
-    faces.push(Face::new(Surface::Plane(f(-4.0).flipped()), true, [vec![fin(lo, false)]]));
-    faces.push(Face::new(Surface::Plane(f(4.0)), true, [vec![fin(hi, true)]]));
+    faces.push(Face::new(
+        Surface::Plane(f(-4.0).flipped()),
+        true,
+        [vec![fin(lo, false)]],
+    ));
+    faces.push(Face::new(
+        Surface::Plane(f(4.0)),
+        true,
+        [vec![fin(hi, true)]],
+    ));
     for f in faces {
         b.add_face(f);
     }
@@ -183,8 +247,12 @@ pub fn crossed_bars(offset: f64) -> Body {
 /// A ball with `n` flat cuts, one along each of some directions.
 pub fn cut_ball(n: usize) -> Body {
     let r = 5.0;
-    let dirs =
-        [vec3(0.0, 0.0, 1.0), vec3(1.0, 0.2, 0.0), vec3(-0.3, -1.0, -0.2), vec3(-0.5, 0.6, -0.7)];
+    let dirs = [
+        vec3(0.0, 0.0, 1.0),
+        vec3(1.0, 0.2, 0.0),
+        vec3(-0.3, -1.0, -0.2),
+        vec3(-0.5, 0.6, -0.7),
+    ];
     let mut b = Body::new();
     let mut loops = Vec::new();
     for d in &dirs[..n] {
@@ -193,7 +261,11 @@ pub fn cut_ball(n: usize) -> Body {
         b.add_face(Face::new(Surface::Plane(f), true, [vec![fin(e, true)]]));
         loops.push(vec![fin(e, false)]);
     }
-    b.add_face(Face::new(Surface::Sphere { f: Frame::WORLD, r }, true, loops));
+    b.add_face(Face::new(
+        Surface::Sphere { f: Frame::WORLD, r },
+        true,
+        loops,
+    ));
     b
 }
 
@@ -204,15 +276,32 @@ pub fn elbow(angle: f64) -> Body {
     let end = |u: f64| {
         let (s, c) = sin_cos(u);
         let e = vec3(c, s, 0.0);
-        Frame { o: e * major, x: e, y: Vec3::Z, z: e.cross(Vec3::Z) }
+        Frame {
+            o: e * major,
+            x: e,
+            y: Vec3::Z,
+            z: e.cross(Vec3::Z),
+        }
     };
     let (f0, f1) = (end(0.0), end(angle));
     let (a, z) = (ring(&mut b, f0, minor), ring(&mut b, f1, minor));
     // `e x z` points backwards along the bend.
-    let t = Surface::Torus { f: Frame::WORLD, major, minor };
-    b.add_face(Face::new(t, true, [vec![fin(a, false)], vec![fin(z, true)]]));
+    let t = Surface::Torus {
+        f: Frame::WORLD,
+        major,
+        minor,
+    };
+    b.add_face(Face::new(
+        t,
+        true,
+        [vec![fin(a, false)], vec![fin(z, true)]],
+    ));
     b.add_face(Face::new(Surface::Plane(f0), true, [vec![fin(a, true)]]));
-    b.add_face(Face::new(Surface::Plane(f1.flipped()), true, [vec![fin(z, false)]]));
+    b.add_face(Face::new(
+        Surface::Plane(f1.flipped()),
+        true,
+        [vec![fin(z, false)]],
+    ));
     b
 }
 
@@ -221,11 +310,30 @@ pub fn rounded_disc() -> Body {
     let (major, minor) = (6.0, 1.5);
     let mut b = Body::new();
     let at = |z: f64| Frame::WORLD.at(vec3(0.0, 0.0, z));
-    let (lo, hi) = (ring(&mut b, at(-minor), major), ring(&mut b, at(minor), major));
-    let t = Surface::Torus { f: Frame::WORLD, major, minor };
-    b.add_face(Face::new(t, true, [vec![fin(lo, true)], vec![fin(hi, false)]]));
-    b.add_face(Face::new(Surface::Plane(at(-minor).flipped()), true, [vec![fin(lo, false)]]));
-    b.add_face(Face::new(Surface::Plane(at(minor)), true, [vec![fin(hi, true)]]));
+    let (lo, hi) = (
+        ring(&mut b, at(-minor), major),
+        ring(&mut b, at(minor), major),
+    );
+    let t = Surface::Torus {
+        f: Frame::WORLD,
+        major,
+        minor,
+    };
+    b.add_face(Face::new(
+        t,
+        true,
+        [vec![fin(lo, true)], vec![fin(hi, false)]],
+    ));
+    b.add_face(Face::new(
+        Surface::Plane(at(-minor).flipped()),
+        true,
+        [vec![fin(lo, false)]],
+    ));
+    b.add_face(Face::new(
+        Surface::Plane(at(minor)),
+        true,
+        [vec![fin(hi, true)]],
+    ));
     b
 }
 
@@ -234,7 +342,11 @@ pub fn rounded_disc() -> Body {
 pub fn torus_with_peg() -> Body {
     let (major, minor, r) = (5.0, 1.5, 0.6);
     let mut b = Body::new();
-    let ring_face = Surface::Torus { f: Frame::WORLD, major, minor };
+    let ring_face = Surface::Torus {
+        f: Frame::WORLD,
+        major,
+        minor,
+    };
     let f = Frame::WORLD.at(vec3(major, 0.0, 0.0));
     let peg = Surface::Cylinder { f, r };
     let n = 24;
@@ -253,7 +365,11 @@ pub fn torus_with_peg() -> Body {
     let top = f.at(vec3(major, 0.0, 3.0));
     let tip = ring(&mut b, top, r);
     b.add_face(Face::new(ring_face, true, [vec![fin(foot, false)]]));
-    b.add_face(Face::new(peg, true, [vec![fin(foot, true)], vec![fin(tip, false)]]));
+    b.add_face(Face::new(
+        peg,
+        true,
+        [vec![fin(foot, true)], vec![fin(tip, false)]],
+    ));
     b.add_face(Face::new(Surface::Plane(top), true, [vec![fin(tip, true)]]));
     b
 }
@@ -279,7 +395,11 @@ pub fn all() -> Vec<(&'static str, Body, Option<f64>)> {
     vec![
         ("block", block(&f, vec3(1.0, 2.0, 3.0)), Some(6.0)),
         ("cylinder", cylinder(&f, 2.0, 5.0), Some(20.0 * PI)),
-        ("frustum", cone(&f, 3.0, 1.0, 4.0), Some(PI * 4.0 * 13.0 / 3.0)),
+        (
+            "frustum",
+            cone(&f, 3.0, 1.0, 4.0),
+            Some(PI * 4.0 * 13.0 / 3.0),
+        ),
         ("cone up", cone(&f, 3.0, 0.0, 4.0), Some(12.0 * PI)),
         ("cone down", cone(&f, 0.0, 2.0, 4.0), Some(PI * 16.0 / 3.0)),
         ("sphere", sphere(&f, 2.0), Some(PI * 32.0 / 3.0)),
@@ -304,7 +424,11 @@ pub fn all() -> Vec<(&'static str, Body, Option<f64>)> {
             rounded_disc(),
             Some(PI * 36.0 * 3.0 + PI * 2.25 * PI * 6.0 + 4.0 / 3.0 * PI * 3.375),
         ),
-        ("plate", plate(4), Some((1600.0 - 16.0 * PI * 3.17 * 3.17) * 7.3)),
+        (
+            "plate",
+            plate(4),
+            Some((1600.0 - 16.0 * PI * 3.17 * 3.17) * 7.3),
+        ),
     ]
 }
 
@@ -355,7 +479,13 @@ pub fn same(a: &Body, b: &Body, tol: f64) -> Result<(), String> {
     let count = |b: &Body| {
         let loops: usize = b.faces().map(|f| f.1.loops.len()).sum();
         let rings = b.edges().filter(|e| e.1.is_ring()).count();
-        (b.face_count(), b.edge_count(), b.vertex_count(), loops, rings)
+        (
+            b.face_count(),
+            b.edge_count(),
+            b.vertex_count(),
+            loops,
+            rings,
+        )
     };
     if count(a) != count(b) {
         return Err(format!(
@@ -368,8 +498,14 @@ pub fn same(a: &Body, b: &Body, tol: f64) -> Result<(), String> {
         let bb = a.face_bbox(id);
         // The box of an intersection curve is padded, by an amount that depends
         // on where its nodes are.
-        let section = f.fins().any(|x| matches!(a.edge(x.edge).geom.curve, Curve::Section(_)));
-        let slack = if section { 0.1 * bb.diagonal() } else { 10.0 * tol };
+        let section = f
+            .fins()
+            .any(|x| matches!(a.edge(x.edge).geom.curve, Curve::Section(_)));
+        let slack = if section {
+            0.1 * bb.diagonal()
+        } else {
+            10.0 * tol
+        };
         let found = b.faces().any(|(j, g)| {
             let c = b.face_bbox(j);
             let same = f.surface.coincides(&g.surface, &bb, tol);
