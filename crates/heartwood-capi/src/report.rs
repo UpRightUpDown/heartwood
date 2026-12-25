@@ -28,9 +28,6 @@ fn runs<I>(links: &Links<I>) -> Vec<HwRun> {
     links.runs().iter().map(run).collect()
 }
 fn after<I: Id>(links: &Links<I>, input: usize, id: u32) -> Vec<u32> {
-    if u32::try_from(input).is_err() {
-        return Vec::new();
-    }
     links.after(input, I::from_number(id)).map(I::number).collect()
 }
 fn before<I: Id>(links: &Links<I>, id: u32) -> Vec<HwOrigin> {

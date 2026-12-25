@@ -125,10 +125,13 @@ impl<I: Handle> Links<I> {
     /// is gone.
     pub fn after(&self, input: usize, old: I) -> impl Iterator<Item = I> + use<I> {
         let mut out: SmallVec<[I; 4]> = SmallVec::new();
-        let at = (input as u64) << 32 | old.number() as u64;
-        self.index()[0].find(&self.runs, of_old, at, at + 1, &mut |r| {
-            out.push(I::from_number(r.new + (old.number() - r.old)));
-        });
+        // No operation has more inputs than a run can count.
+        if let Ok(input) = u32::try_from(input) {
+            let at = (input as u64) << 32 | old.number() as u64;
+            self.index()[0].find(&self.runs, of_old, at, at + 1, &mut |r| {
+                out.push(I::from_number(r.new + (old.number() - r.old)));
+            });
+        }
         out.sort_unstable();
         out.into_iter()
     }
@@ -492,6 +495,14 @@ mod tests {
             assert_eq!(left.faces, right.faces);
             assert_eq!(left.inputs, right.inputs);
         }
+    }
+
+    #[test]
+    #[cfg(target_pointer_width = "64")]
+    fn an_input_beyond_all_numbers_has_no_links() {
+        let l: Links<FaceId> = Links::new(vec![Run { input: 0, old: 0, new: 0, len: 6 }]);
+        assert_eq!(l.after(0, FaceId(3)).count(), 1);
+        assert_eq!(l.after(1 << 32, FaceId(3)).count(), 0);
     }
 
     #[test]
