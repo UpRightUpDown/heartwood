@@ -643,6 +643,73 @@ fn a_leaning_floor_goes_out_through_the_top() {
     }
 }
 
+/// The wall of a pocket gets narrower to the top. Its floor goes out through the rim, and on
+/// past the place where the wall ends in a point. The rim may not become the only outline of
+/// the wall then, with the rest of the ball or the cone in the block.
+#[test]
+fn a_floor_goes_past_the_end_of_a_wall() {
+    let plate = block_between(vec3(-15.0, -15.0, -20.0), vec3(15.0, 15.0, 0.0));
+    let round = ball(0.0, 0.0, -3.0, 5.0);
+    let pointed = cone(&Frame::WORLD.at(vec3(0.0, 0.0, -8.0)), 5.0, 0.0, 10.0);
+    // The ball and the cone end 2 above the top.
+    for mould in [&round, &pointed] {
+        for boss in [false, true] {
+            let up = if boss { -1.0 } else { 1.0 };
+            let over = Transform::rotate(Vec3::ZERO, Vec3::X, PI);
+            let mould = if boss { mould.transformed(&over) } else { mould.clone() };
+            let op = if boss { union } else { subtract };
+            for lean in [0.0, 0.001, 0.02] {
+                let floor = Frame::from_z(vec3(0.0, 0.0, -6.0 * up), vec3(lean, 0.0, up));
+                let side = floor.at(floor.to_world(vec3(-50.0, -50.0, 0.0)));
+                let room = block(&side, vec3(100.0, 100.0, 50.0));
+                let b = op(&plate, &intersect(&mould, &room).unwrap()).unwrap();
+                let on = |x: &(FaceId, &Face)| {
+                    let s = &x.1.surface;
+                    s.is_plane()
+                        && s.dist(floor.o).abs() < 1e-9
+                        && s.normal(floor.o).cross(floor.z).norm() < 1e-9
+                };
+                let f = b.faces().find(on).unwrap().0;
+                // Past the rim the pocket is a boss, as high as the wall goes on.
+                for by in [6.1, 7.0, 7.9] {
+                    let end = floor.at(floor.to_world(vec3(-50.0, -50.0, by - 50.0)));
+                    let rest = intersect(&mould, &block(&end, vec3(100.0, 100.0, 50.0))).unwrap();
+                    let far = if boss { -30.0 } else { 0.0 };
+                    let out = block_between(vec3(-20.0, -20.0, far), vec3(20.0, 20.0, far + 30.0));
+                    let more = volume(&intersect(&rest, &out).unwrap());
+                    right_or_refused(offset_faces(&b, &[(f, up * by)]), 18000.0 + up * more);
+                }
+                for by in [8.1, 8.5, 9.0, 12.0] {
+                    assert!(offset_faces(&b, &[(f, up * by)]).is_err());
+                }
+            }
+        }
+    }
+}
+
+/// The same with a wall from a ring that leans. The wall has two or three outlines.
+#[test]
+fn a_floor_goes_past_the_end_of_a_ring() {
+    let plate = block_between(vec3(-15.0, -15.0, -20.0), vec3(15.0, 15.0, 0.0));
+    let wide = ring([0.0, 0.0, -0.046], vec3(0.06, -0.3, 0.952), 1.99, 0.56);
+    let thick = ring([0.0, 0.0, -0.333], vec3(-0.249, 0.034, 0.968), 0.8726, 0.6025);
+    for (mould, deep, by) in [(&wide, 0.448, 1.633), (&thick, 1.072, 2.556)] {
+        let over = Transform::rotate(Vec3::ZERO, Vec3::X, PI);
+        let room = |z: f64| block_between(vec3(-15.0, -15.0, z), vec3(15.0, 15.0, z + 20.0));
+        let pocket = subtract(&plate, &intersect(mould, &room(-deep)).unwrap()).unwrap();
+        let low = intersect(&mould.transformed(&over), &room(deep - 20.0)).unwrap();
+        for (b, up) in [(pocket, 1.0), (union(&plate, &low).unwrap(), -1.0)] {
+            let on = |x: &(FaceId, &Face)| {
+                x.1.surface.is_plane()
+                    && x.1.surface.dist(vec3(0.0, 0.0, -deep * up)).abs() < 1e-9
+                    && x.1.surface.dist(vec3(1.0, 1.0, -deep * up)).abs() < 1e-9
+            };
+            let f = b.faces().find(on).unwrap().0;
+            assert!(offset_faces(&b, &[(f, up * by)]).is_err());
+        }
+    }
+}
+
 /// A boss reaches over the edge of a part that gets narrower to the top. Its underside goes,
 /// and the two walls meet instead. An inward and an outward edge become one there.
 #[test]

@@ -32,6 +32,9 @@ const AHEAD: f64 = 0.01;
 /// A place between two others that are closer than this is known well.
 const NARROW: f64 = 1e-12;
 
+/// A loop of one edge, and whether the face is to the left of it.
+type Ring = Vec<(Arc<EdgeGeom>, bool)>;
+
 /// The outline of a face, all loops together.
 struct Outline {
     /// Twice the area that it goes around, as far as that points outwards.
@@ -444,11 +447,77 @@ impl Web<'_> {
         !one_region(&surf, sense, &[vec![(g, h & 1 == 1)], vec![(q, k & 1 == 1)]])
     }
 
+    /// A face beside the edges in `bad` whose rings are the wrong way round just before `lo`.
+    ///
+    /// [`Web::folded`] compares two rings at the end. When one of them has no place there, it
+    /// can still have passed another one before it went. A floor that goes up through the
+    /// rim of a round pocket does that when it goes on past the end of the wall.
+    fn folded_before(&mut self, bad: &[(u32, Flaw)], folded: &[u32], lo: f64) -> Option<u32> {
+        /// A face with more rings than this is not looked at, which keeps an edit of a wall
+        /// with many holes fast.
+        const MOST: usize = 8;
+        let beside: Vec<u32> =
+            bad.iter().flat_map(|b| [self.left(2 * b.0), self.left(2 * b.0 + 1)]).collect();
+        self.roots(&beside).into_iter().find(|&f| {
+            // The rings of a tube that gets infinitely thin come together with it.
+            if folded.contains(&f) || self.shrinks_away(f, lo) {
+                return false;
+            }
+            let old = self.faces[f as usize].old;
+            if (2..=MOST).contains(&old.loops.len()) && old.loops.iter().all(|l| l.len() == 1) {
+                self.load_loops(f);
+            }
+            let Some(hs) = self.few_sides(f, MOST) else { return false };
+            if hs.len() < 2 || self.has_more(f) || hs.iter().any(|&h| self.next(h) != h) {
+                return false;
+            }
+            let Some((s, rings)) = self.clear_rings(&hs, lo) else { return false };
+            let Some(surf) = self.surf(f, s) else { return false };
+            match hs[..] {
+                // Rings that come together leave a band without width, and that can close.
+                [_, _] if super::heal::close_by(&rings[0][0].0, &rings[1][0].0) => false,
+                [h, k] if self.is_folded(f, h, k, s) => true,
+                [_, _] if !matches!(&*surf, Surface::Torus { .. }) => false,
+                _ => !one_region(&surf, self.faces[f as usize].sense, &rings),
+            }
+        })
+    }
+
+    /// The rings around a face at the last moment before `lo` when none of them is tiny, with
+    /// that moment. Of a ring that is about to become a point, nobody can tell on which side
+    /// of another ring it is.
+    fn clear_rings(&self, hs: &[u32], lo: f64) -> Option<(f64, Vec<Ring>)> {
+        /// A ring shorter than this part of the longest one is tiny. Lengths go like the root
+        /// of what is left of the way, so this is about a ten thousandth of the way back.
+        const TINY: f64 = 0.01;
+        let born = hs.iter().map(|h| self.since(h / 2)).fold(0.0, f64::max);
+        let mut back = 0.0;
+        loop {
+            let s = (lo - back).max(born);
+            let ring = |h: &u32| Some(vec![(self.geom_at(h / 2, s)?, h & 1 == 1)]);
+            if let Some(rings) = hs.iter().map(ring).collect::<Option<Vec<_>>>() {
+                let sizes = rings.iter().map(|r| r[0].0.length_hint());
+                let (least, most) =
+                    sizes.fold((f64::MAX, 0.0), |(a, b), x| (f64::min(a, x), f64::max(b, x)));
+                if least > TINY * most {
+                    return Some((s, rings));
+                }
+            }
+            if s == born {
+                return None;
+            }
+            back = f64::max(4.0 * back, 1e-9 * (lo - born));
+        }
+    }
+
     /// Deals with everything that disappears between `lo` and `s`.
     fn event(&mut self, bad: &[(u32, Flaw)], folded: &[u32], lo: f64, s: f64) -> Result<()> {
         // No way to heal a wound makes two edges of one.
         if let Some(&(e, flaw)) = bad.iter().find(|x| x.1 == Flaw::Split) {
             return Err(self.refusal(e, flaw));
+        }
+        if let Some(f) = self.folded_before(bad, folded, lo) {
+            return Err(DirectError::Torn(self.faces[f as usize].id));
         }
         let gone = self.gone;
         // What was seen before an earlier event is out of date.
