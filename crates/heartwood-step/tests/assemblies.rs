@@ -9,6 +9,7 @@ use heartwood::math::vec::{vec2, vec3};
 use heartwood::math::{Frame, Transform, Vec3};
 use heartwood::primitives::*;
 use std::collections::HashSet;
+use std::f64::consts::PI;
 use std::sync::Arc;
 use heartwood_step::{
     Assembly, Child, ErrorKind, Import, Part, ReadOptions, Solid, Unit, WriteOptions, read, read_assembly,
@@ -129,6 +130,30 @@ fn a_solid_that_several_representations_list_belongs_to_the_part() {
         ..b
     };
     assert_eq!(get(&write_tree(&two, Unit::Millimetre)).bodies.len(), 2);
+}
+
+/// Files with dimensions have many surfaces and lists of numbers that belong to a feature.
+/// They take nothing away from the parts, so nobody has to hear of them.
+#[test]
+fn what_a_feature_has_besides_solids_is_no_lost_part() {
+    let t = text(&block_between(Vec3::ZERO, vec3(1.0, 2.0, 3.0)));
+    let shape = number(&t, "ADVANCED_BREP_SHAPE_REPRESENTATION");
+    let whole = t.lines().find(|l| l.starts_with(&format!("#{shape}="))).unwrap();
+    let context = whole.trim_end_matches(");").rsplit(',').next().unwrap();
+    let (part, face) = (number(&t, "PRODUCT_DEFINITION_SHAPE"), number(&t, "ADVANCED_FACE"));
+    let lines = format!(
+        "#9001=SHAPE_ASPECT('','',#{part},.T.);\n#9002=PROPERTY_DEFINITION('','',#9001);\n\
+         #9003=SHAPE_DEFINITION_REPRESENTATION(#9002,#9004);\n\
+         #9004=SHAPE_REPRESENTATION('',(#9005),{context});\n\
+         #9005=SHELL_BASED_SURFACE_MODEL('',(#9006));\n#9006=OPEN_SHELL('',(#{face}));\n\
+         #9007=SHAPE_DEFINITION_REPRESENTATION(#9002,#9008);\n\
+         #9008=SHAPE_REPRESENTATION_WITH_PARAMETERS('',(),{context});\n"
+    );
+    let import = get(&more(&t, &lines));
+    assert_eq!(import.bodies.len(), 1);
+    let words: Vec<&str> = import.warnings.iter().map(|w| &w.message[..]).collect();
+    let open = "solid #9005 was left out: the faces do not close: 4 edges belong to one face only";
+    assert_eq!(words, [open]);
 }
 
 /// A product can have a representation that places another one of the same product.
@@ -263,7 +288,7 @@ fn a_file_without_units_says_that_millimetres_are_assumed() {
     let words: Vec<&str> = alone.warnings.iter().map(|w| &w.message[..]).collect();
     assert_eq!(words, [&format!("#{shape} does not exist")[..], none]);
 
-    // One solid is in a representation in inches, and the other in none.
+    // One solid is in a representation in centimetres, and the other in none.
     let two = [&b, &sphere(&Frame::WORLD, 1.0)];
     let mut out = Vec::new();
     write(&two, &WriteOptions::default(), &mut out).unwrap();
@@ -273,12 +298,30 @@ fn a_file_without_units_says_that_millimetres_are_assumed() {
     let last = line.split("),#").next().unwrap().rsplit(',').next().unwrap();
     let metres = t.replace(line, &line.replace(&format!(",{last})"), ")"));
     let metres = metres.replace("SI_UNIT(.MILLI.,.METRE.)", "SI_UNIT(.CENTI.,.METRE.)");
-    let import = get(&metres);
+    let own = line.trim_end_matches(");").rsplit(',').next().unwrap();
+    let context = metres.lines().find(|l| l.starts_with(&format!("{own}="))).unwrap();
+    let context = context.split_once('=').unwrap().1;
+    let and = |unit: &str| {
+        let second = "(LENGTH_UNIT()NAMED_UNIT(*)SI_UNIT(.DECI.,.METRE.))";
+        let other = format!(
+            "#9001={second};\n#9002={}\n#9003=SHAPE_REPRESENTATION('',(),#9002);\n",
+            context.replacen("GLOBAL_UNIT_ASSIGNED_CONTEXT((#", unit, 1)
+        );
+        get(&more(&metres, &other))
+    };
+    // As long as all shapes of the file have the same units, nothing is assumed.
+    let same = "GLOBAL_UNIT_ASSIGNED_CONTEXT((#";
+    for import in [get(&metres), and(same)] {
+        assert_eq!(import.bodies.len(), 2);
+        assert!(import.warnings.is_empty(), "{:?}", import.warnings);
+        assert!((volume(&import.bodies[0]) - 6000.0).abs() < 1e-6);
+        assert!((volume(&import.bodies[1]) - 4000.0 * PI / 3.0).abs() < 1e-6);
+    }
+    let import = and("GLOBAL_UNIT_ASSIGNED_CONTEXT((#9001),(#");
     assert_eq!(import.bodies.len(), 2);
     assert_eq!(import.warnings.len(), 1, "{:?}", import.warnings);
     let m = &import.warnings[0].message;
     assert!(m.contains("1 solid is in no representation"), "{m}");
-    assert!((volume(&import.bodies[0]) - 6000.0).abs() < 1e-6);
 }
 
 fn write_tree(a: &Assembly, unit: Unit) -> String {

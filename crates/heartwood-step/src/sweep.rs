@@ -37,6 +37,31 @@ impl Sweep {
             Sweep::About { profile, axis } => about(profile, axis, points),
         }
     }
+
+    /// Whether the closed profile of a whole ring has nothing inside it when it is turned
+    /// into one plane with the axis. A tilted ellipse around the axis runs there and back on
+    /// one line.
+    pub fn runs_back(&self, whole: &NurbsSurface) -> bool {
+        let Sweep::About { axis, .. } = self else { return false };
+        if !whole.closed_v() {
+            return false;
+        }
+        let ((u, _), (lo, hi)) = whole.domain();
+        let n = 24 * whole.patches().count();
+        let place = |i: usize| {
+            let p = whole.eval(u, lo + (hi - lo) * i as f64 / n as f64) - axis.o;
+            Vec3::new(p.reject(axis.z).norm(), p.dot(axis.z), 0.0)
+        };
+        let (mut area, mut length) = (0.0, 0.0);
+        let mut last = place(0);
+        for i in 1..=n {
+            let next = place(i);
+            area += 0.5 * last.cross(next).z;
+            length += last.dist(next);
+            last = next;
+        }
+        area.abs() < 1e-6 * length * length
+    }
 }
 
 fn along(profile: &Curve, d: Vec3, points: &[Point]) -> Result<NurbsSurface, NurbsError> {
