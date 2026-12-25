@@ -584,7 +584,7 @@ fn round_vase(turned: bool, across: bool, first: usize, pose: Option<Transform>)
         (0..9).map(|i| (r * at(i).0, r * at(i).1)).collect::<Vec<(f64, f64)>>()
     };
     let levels = [(square(2.0, 1.0), 0.0), (square(1.0, 1.0), 1.0), (square(1.0, 3.0), 3.0)];
-    let weight = |i: usize| if i % 2 == 0 { 1.0 } else { s };
+    let weight = |i: usize| if i.is_multiple_of(2) { 1.0 } else { s };
     let mut order: Vec<usize> = (0..9).collect();
     if turned {
         order.reverse();
