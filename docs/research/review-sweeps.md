@@ -4,6 +4,8 @@ December 2026. This is a review of the branch `sweeps-preview` at commit 6af19b7
 
 **In short.** For ordinary sizes the sweeps gave right bodies. About 7,300 random sweeps and lofts were made and judged with `check`, the audit and mostly a volume from a closed form, and none was wrong apart from the cases below. The wrong bodies are at the border. Seven checks are missing or look in the wrong place, and each lets a body through that has no thickness or runs into itself. One of these needs only a forgotten `close()`. Four faults of the kernel outside of the sweeps are now easy to reach, because sweeps make surfaces with poles, long walls and small free-form bodies.
 
+**Repaired since.** Findings 1 to 8, the spring of 120 turns, and the first two refusals of the table below are repaired, and their tests run. A corner between a line and an arc, or between two arcs, is made if both lie in one plane. A helix now promises 3,000 turns, which take 865 MB. Two faults of the kernel are open, with four ignored tests: rays and points next to a pole, and the time for the volume of a small body far from the origin. The rest of this text describes the commit that was reviewed.
+
 Three things known before are left out, as asked: drafted profiles with curves, the bound in `shrunk`, and the tolerance of free-form paths.
 
 ## Wrong bodies without an error
