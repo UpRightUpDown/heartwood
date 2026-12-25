@@ -86,6 +86,77 @@ fn an_edge_beside_its_faces_is_refused_wherever_it_leaves_them() {
     }
 }
 
+/// A capsule of 5 x 60. The rims are splines that run up to 0.04 mm beside the circles in
+/// which the ends touch the side. These touch there, so nothing crosses, but the circles
+/// are the only place where they do.
+#[test]
+fn an_edge_along_which_two_faces_touch_is_worked_out() {
+    let arc = |z: f64, from: [f64; 3]| {
+        move |h: &mut Hand| {
+            let f = h.frame([0.0, 0.0, z], [0.0, -1.0, 0.0], from);
+            h.add(&format!("CIRCLE('',#{f},5.)"))
+        }
+    };
+    let (low, rim, edge) = ([0.0, 0.0, -5.0], [5.0, 0.0, 0.0], [5.0, 0.0, 50.0]);
+    let side = |h: &mut Hand| h.line(rim, edge);
+    let (from, to) = (arc(0.0, DOWN), arc(50.0, X));
+    let pieces: [Turned; 3] = [(low, &from, true), (rim, &side, true), (edge, &to, true)];
+    for by in [0.0, 1e-3, 4e-2] {
+        // Four cubic pieces, whose inner points are too far out by 4/3 of this.
+        let t = turned_with(&pieces, &|h, r, z| {
+            let (out, c) = (r + by / 0.75, r * 0.5522847498);
+            let mut points = vec![[r, 0.0, z]];
+            for (x, y) in [(1.0, 0.0), (0.0, 1.0), (-1.0, 0.0), (0.0, -1.0)] {
+                let at = |a: f64, b: f64| [x * a - y * b, y * a + x * b, z];
+                points.extend([at(out, c), at(c, out), at(0.0, r)]);
+            }
+            let rest = ",(4,3,3,3,4),(0.,1.,2.,3.,4.),.UNSPECIFIED.";
+            h.spline("B_SPLINE_CURVE_WITH_KNOTS", 3, &points, rest)
+        });
+        with_volume(&t, PI * 25.0 * 50.0 + 4.0 / 3.0 * PI * 125.0);
+    }
+}
+
+/// A block whose curved side has edges up to 0.02 mm beside it. That is more than a part of
+/// 23 cm may have, unless the file says itself that it is no more exact.
+#[test]
+fn a_file_may_say_that_it_is_less_exact() {
+    let block = |by: f64, size: f64| {
+        let curve = |by: f64| {
+            move |h: &mut Hand, z: f64| {
+                let points = [[0.0, 0.0, z], [size, by - 0.4 * size, z], [2.0 * size, 0.0, z]];
+                h.spline("B_SPLINE_CURVE_WITH_KNOTS", 2, &points, ",(3,3),(0.,1.),.UNSPECIFIED.")
+            }
+        };
+        let c = [[0.0, 0.0], [2.0 * size, 0.0], [2.0 * size, size], [0.0, size]];
+        let wall = |h: &mut Hand| up(h, &curve(0.0));
+        let l = [1, 2, 3].map(|i| straight(c[i], c[(i + 1) % 4]));
+        prism(
+            size,
+            &[
+                (c[0], &curve(by), Some(&wall)),
+                (c[1], &l[0], None),
+                (c[2], &l[1], None),
+                (c[3], &l[2], None),
+            ],
+        )
+    };
+    let stating = |t: &str, x: f64| {
+        let unit = lines(t, "(LENGTH_UNIT")[0].split('=').next().unwrap();
+        let new = format!("#9999=UNCERTAINTY_MEASURE_WITH_UNIT(LENGTH_MEASURE({x:?}),{unit},'','');\n");
+        let c = "GLOBAL_UNIT_ASSIGNED_CONTEXT";
+        more(&t.replace(c, &format!("GLOBAL_UNCERTAINTY_ASSIGNED_CONTEXT((#9999)){c}")), &new)
+    };
+    let why = "away from the surface of its face";
+    let (t, want) = (block(0.04, 100.0), 1e6 * (2.0 + 0.8 / 3.0));
+    refused(&t, why);
+    refused(&stating(&t, 0.01), why);
+    with_volume(&stating(&t, 0.03), want);
+    // Nothing that a file says makes this small part so inexact.
+    let t = block(0.04, 10.0);
+    refused(&stating(&t, 0.03), why);
+}
+
 /// Edges of ten or five pieces of the third degree that wave about their side. They cross
 /// it at the ends and in the middle of each piece, and are up to 0.048 mm away between
 /// these places.

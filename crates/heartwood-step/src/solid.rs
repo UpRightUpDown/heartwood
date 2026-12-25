@@ -40,6 +40,8 @@ pub const MAX_GAP: f64 = 1e-2;
 /// systems work with a tolerance of a hundredth of a millimetre for a part of a metre,
 /// and some write their files with single precision.
 const FAR_EDGE: f64 = 2e-5;
+/// The same if the file says itself that it is no more exact than that.
+const FAR_STATED: f64 = 2e-4;
 /// The same for vertices and the ends of their edges. These move no face, so more is
 /// allowed: up to 5e-4 is found in files of sound parts.
 const FAR_VERTEX: f64 = 1e-3;
@@ -1199,7 +1201,8 @@ impl Solid<'_, '_, '_> {
 
     fn finish(&mut self, e: Entity) -> Result<Body> {
         let size = Aabb::from_points(self.vertices.iter().map(|v| v.p)).diagonal();
-        self.most = MAX_GAP.max(FAR_EDGE * size);
+        let stated = self.geo.accuracy.min(FAR_STATED * size);
+        self.most = MAX_GAP.max(FAR_EDGE * size).max(stated);
         let loose = MAX_GAP.max(FAR_VERTEX * size);
         self.drop_second_turns();
         self.join_vertices();
@@ -1755,6 +1758,8 @@ impl Solid<'_, '_, '_> {
     /// lie on both of its faces, and measures how far off the others are. No vertex may
     /// be further than `loose` from the end of an edge.
     fn settle_edges(&mut self, lone: &Lone, loose: f64) -> Result<()> {
+        // An edge that is worked out anew moves no face, as little as a vertex does.
+        let most = [self.most, loose.min(10.0 * self.most).max(self.most)];
         let free = |s: &Surface| s.free().is_some();
         let mut faces = vec![[NONE; 2]; self.edges.len()];
         for (i, f) in self.faces.iter().enumerate() {
@@ -1789,7 +1794,7 @@ impl Solid<'_, '_, '_> {
             // The ends of a spline may meet at an angle although the curve that
             // it stands for is smooth there.
             let open = lone.get(i) == Some(&true) && v[0] != NONE && tips == [None; 2];
-            let ring = open.then(|| settle(c, e.t0, e.t1, sides, [None; 2], self.most));
+            let ring = open.then(|| settle(c, e.t0, e.t1, sides, [None; 2], most));
             let ring = ring
                 .and_then(|x| x.ok())
                 .filter(|x| x.curve.period().is_some());
@@ -1797,7 +1802,7 @@ impl Solid<'_, '_, '_> {
                 v = [NONE; 2];
                 Ok(x)
             } else {
-                settle(c, e.t0, e.t1, sides, v.map(end), self.most)
+                settle(c, e.t0, e.t1, sides, v.map(end), most)
             };
             let mut new = got.map_err(|d| self.too_far(i as u32, d))?;
             if v[0] != NONE

@@ -2,8 +2,9 @@
 //!
 //! The curves in a file come with an error, and so do B-splines that stand for
 //! the intersection of two surfaces. Where the two faces of an edge cross, the
-//! curve in which they do is worked out anew. Where they only touch, or the
-//! curve is good as it is, it stays, and what is left of the error is measured.
+//! curve in which they do is worked out anew, and so is the line or circle along
+//! which two exact surfaces touch. Elsewhere, and if the curve is good as it is, it
+//! stays, and what is left of the error is measured.
 
 use crate::nurbs::ROUNDING;
 use crate::trail::params;
@@ -11,7 +12,7 @@ use heartwood::TOL;
 use heartwood::geom::nurbs::NurbsCurve;
 use heartwood::geom::section::slide;
 use heartwood::geom::{Curve, SectionCurve, Surface};
-use heartwood::math::{Point, Vec2, Vec3};
+use heartwood::math::{Frame, Point, Vec2, Vec3};
 use std::f64::consts::TAU;
 use std::sync::Arc;
 
@@ -113,14 +114,15 @@ pub fn distance(c: &Curve, t0: f64, t1: f64, faces: [&Surface; 2], enough: f64) 
 
 /// Makes the curve of an edge fit its two faces. `ends` are its vertices, and
 /// none for a closed edge that has none. Fails with the distance when the curve
-/// is further than `most` from the faces.
+/// is further than the first number of `most` from the faces, or than the second one if
+/// it can be worked out anew.
 pub fn settle(
     c: &Curve,
     t0: f64,
     t1: f64,
     faces: [&Surface; 2],
     ends: [Option<Point>; 2],
-    most: f64,
+    [most, wide]: [f64; 2],
 ) -> Result<Settled, f64> {
     let [a, b] = faces;
     let keep = |off: f64| Settled {
@@ -139,14 +141,115 @@ pub fn settle(
         }
     };
     let off = distance(c, t0, t1, faces, f64::INFINITY);
-    if off.is_nan() || off > most {
+    // A free-form surface has an error of its own, which moves the place where it meets
+    // another one.
+    let free = a.free().is_some() || b.free().is_some();
+    let wide = if free { most } else { wide };
+    if off.is_nan() || off > wide {
         return Err(off);
     }
-    let free = a.free().is_some() || b.free().is_some();
     if free && off <= EXACT {
         return Ok(keep(off));
     }
-    Ok(section(c, t0, t1, a, b, ends, off, most).map_or_else(|| keep(off), exact))
+    let new = section(c, t0, t1, a, b, ends, off, wide).map(exact);
+    let new = new.or_else(|| contact(c, t0, t1, faces, ends, off, wide));
+    match new {
+        None if off > most => Err(off),
+        new => Ok(new.unwrap_or_else(|| keep(off))),
+    }
+}
+
+/// The line or circle along which two exact surfaces touch, if it is close to a curve
+/// that is `off` from them, and no further than `most`.
+///
+/// Two planes or balls do not touch along a curve, and on every other surface it is a line
+/// of constant parameter. Next to it the distance from the other surface hardly changes,
+/// but its slope does, so the place where that is zero is sharp.
+fn contact(
+    c: &Curve,
+    t0: f64,
+    t1: f64,
+    faces: [&Surface; 2],
+    ends: [Option<Point>; 2],
+    off: f64,
+    most: f64,
+) -> Option<Settled> {
+    if faces.iter().any(|s| s.free().is_some()) {
+        return None;
+    }
+    let middle = 0.5 * (t0 + t1);
+    let (at, dir) = (c.eval(middle), c.tangent(middle));
+    let most = most.min(WORSE * off.max(TOL));
+    let on = |a: &Surface, b: &Surface| {
+        if matches!(a, Surface::Plane(_) | Surface::Sphere { .. }) {
+            return None;
+        }
+        let uv = a.invert(at);
+        let (_, du, dv) = a.d1(uv);
+        // It goes round the axis, or else along it.
+        let round = dir.dot(du).abs() * dv.norm() > dir.dot(dv).abs() * du.norm();
+        let to = |x: f64| uv + if round { Vec2::new(0.0, x) } else { Vec2::new(x, 0.0) };
+        let slope = |x: f64| {
+            let (p, du, dv) = a.d1(to(x));
+            b.near(p).1.dot(if round { dv } else { du })
+        };
+        let across = if round { dv } else { du }.norm();
+        let (mut x, mut y) = (0.0, 1e-3 / (a.max_curvature(at) * across));
+        let mut before = slope(x);
+        for _ in 0..20 {
+            let now = slope(y);
+            if now == before || (y - x).abs() * across < 1e-15 * (1.0 + at.norm()) {
+                break;
+            }
+            let next = y - now * (y - x) / (now - before);
+            (x, before, y) = (y, now, next);
+        }
+        let (p, _, dv) = a.d1(to(y));
+        let f = a.frame();
+        let mut curve = match a {
+            _ if round => {
+                let o = f.o + f.z * (p - f.o).dot(f.z);
+                Curve::circle(Frame::from_zx(o, f.z, f.x), p.dist(o))
+            }
+            Surface::Torus { major, minor, .. } => {
+                let x = (a.eval(Vec2::new(to(y).x, 0.0)) - f.o).unit();
+                Curve::circle(Frame::from_zx(f.o + x * *major, x.cross(f.z), x), *minor)
+            }
+            _ => Curve::Line { o: p, d: dv.unit() },
+        };
+        if curve.tangent(curve.project(at, 0.0)).dot(dir) < 0.0 {
+            curve = match curve {
+                Curve::Circle { f, r } => Curve::Circle { f: f.flipped(), r },
+                Curve::Line { o, d } => Curve::Line { o, d: -d },
+                other => other,
+            };
+        }
+        let (t0, t1) = match (ends, curve.period()) {
+            ([Some(p), Some(q)], period) => {
+                let from = curve.project(p, 0.0);
+                let to = curve.project(q, from);
+                (from, if p == q { from + period? } else { to })
+            }
+            (_, period) => (0.0, period?),
+        };
+        let middle = curve.project(at, t0);
+        if !(t0 < middle && middle < t1) {
+            return None;
+        }
+        Some((curve, t0, t1))
+    };
+    let (curve, s0, s1) = on(faces[0], faces[1]).or_else(|| on(faces[1], faces[0]))?;
+    let mut places = Vec::new();
+    params(c, t0, t1, &mut places);
+    let near = |&t: &f64| {
+        let p = c.eval(t);
+        curve.eval(curve.project(p, s0)).dist(p) <= most
+    };
+    if !places.iter().all(near) {
+        return None;
+    }
+    let left = distance(&curve, s0, s1, faces, f64::INFINITY);
+    (left < 0.1 * off).then_some(Settled { curve, t0: s0, t1: s1, off: left })
 }
 
 /// A curve that ends exactly in the given points. A face that closes in a pole
@@ -334,4 +437,113 @@ fn near(c: &Curve, p: Point, t: f64, range: (f64, f64), most: f64) -> f64 {
         }
     }
     c.eval(c.project(p, range.0)).dist(p)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use heartwood::math::{Transform, vec::vec3};
+
+    /// Pairs of surfaces that touch along a line or circle: a curve through a place on it
+    /// and its range.
+    fn touching() -> Vec<(&'static str, Surface, Surface, Curve, f64, f64)> {
+        let w = Frame::WORLD;
+        let cylinder = |f: Frame, r: f64| Surface::Cylinder { f, r };
+        let ball = |o: Vec3, r: f64| Surface::Sphere { f: w.at(o), r };
+        let torus = |f: Frame, major: f64, minor: f64| Surface::Torus { f, major, minor };
+        let ring = |o: Vec3, r: f64| Curve::circle(w.at(o), r);
+        // A tube of radius 1 around the ring of radius 4, cut at (4, 0, 0).
+        let tube = Curve::circle(Frame::from_zx(vec3(4.0, 0.0, 0.0), -Vec3::Y, Vec3::X), 1.0);
+        let up = |x: f64| Curve::line(vec3(x, 0.0, 0.0), vec3(x, 0.0, 6.0));
+        // A cone that gets narrower upwards by 3 on 4, and a ball that lies in it.
+        let cone = Surface::cone(w, 5.0, -0.75f64.atan());
+        let side = Curve::line(vec3(5.0, 0.0, 0.0), vec3(0.5, 0.0, 6.0));
+        let slant = Surface::plane(vec3(5.0, 0.0, 0.0), vec3(0.8, 0.0, 0.6));
+        let along = Frame::from_z(vec3(4.0, 0.0, 0.0), Vec3::Y);
+        let flat = Surface::plane(vec3(0.0, 0.0, 1.0), Vec3::Z);
+        let wall = Surface::plane(vec3(2.0, 0.0, 0.0), Vec3::X);
+        vec![
+            ("rod and wall", cylinder(w, 2.0), wall, up(2.0), 0.0, 6.0),
+            ("rods", cylinder(w, 2.0), cylinder(w.at(vec3(5.0, 0.0, 0.0)), 3.0), up(2.0), 1.0, 5.0),
+            ("cone and wall", cone.clone(), slant, side, 1.0, 5.0),
+            ("rod and ball", cylinder(w, 2.0), ball(Vec3::ZERO, 2.0), ring(Vec3::ZERO, 2.0), 0.5, 3.0),
+            ("rod in a ring", cylinder(w, 3.0), torus(w, 4.0, 1.0), ring(Vec3::ZERO, 3.0), 5.0, 7.0),
+            ("rod on a ring", cylinder(along, 1.0), torus(w, 4.0, 1.0), tube.clone(), 0.2, 6.0),
+            ("ball in a ring", ball(Vec3::X * 4.0, 1.0), torus(w, 4.0, 1.0), tube.clone(), 1.0, 2.0),
+            ("ball in a cone", cone, ball(Vec3::ZERO, 4.0), ring(vec3(0.0, 0.0, 2.4), 3.2), 0.0, 4.0),
+            ("ring and floor", torus(w, 4.0, 1.0), flat, ring(vec3(0.0, 0.0, 1.0), 4.0), 0.0, 3.0),
+            (
+                "two rings",
+                torus(w, 4.0, 1.0),
+                torus(w.at(vec3(10.0, 0.0, 0.0)), 6.0, 1.0),
+                tube,
+                2.0,
+                5.0,
+            ),
+            (
+                "ring around a ring",
+                torus(w, 4.0, 1.0),
+                torus(w, 6.0, 1.0),
+                ring(Vec3::ZERO, 5.0),
+                1.0,
+                1.5,
+            ),
+        ]
+    }
+
+    /// A spline that wanders about a curve by up to the length of `by`, and starts and ends
+    /// on it.
+    fn rough(c: &Curve, t0: f64, t1: f64, by: Vec3) -> Curve {
+        let points: Vec<Point> = (0..=12)
+            .map(|i| {
+                let k = i as f64 / 12.0;
+                let p = c.eval(t0 + (t1 - t0) * k);
+                p + by * ((12.5 * k).sin() * k * (1.0 - k) * 4.0)
+            })
+            .collect();
+        let ts: Vec<f64> = (0..=12).map(|i| i as f64 / 12.0).collect();
+        let s = NurbsCurve::interpolate_at(&ts, &points, 3, (None, None));
+        Curve::Nurbs(Arc::new(s.unwrap()))
+    }
+
+    #[test]
+    fn faces_that_touch_get_the_line_or_circle_between_them() {
+        let turn = Transform::rotate(vec3(1.0, 2.0, 3.0), vec3(3.0, 1.0, -2.0), 0.7);
+        let far = Transform::translate(vec3(300.0, -200.0, 500.0)).after(&turn);
+        for (name, a, b, c, t0, t1) in touching() {
+            for (t, by) in [(Transform::IDENTITY, 0.05), (turn, 5e-3), (far, 1e-4)] {
+                let way = t.dir(vec3(1.0, -2.0, 2.0)) * (by / 3.0);
+                let (a, b, c) = (a.transformed(&t).0, b.transformed(&t).0, c.transformed(&t));
+                assert!(distance(&c, t0, t1, [&a, &b], 1.0) < 1e-12, "{name}");
+                for (faces, [t0, t1]) in [([&a, &b], [t0, t1]), ([&b, &a], [t1, t0])] {
+                    let old = rough(&c, t0, t1, way);
+                    let (s0, s1) = old.domain();
+                    let ends = [t0, t1].map(|t| Some(c.eval(t)));
+                    let new = settle(&old, s0, s1, faces, ends, [1e-2, 0.1]).unwrap();
+                    assert!(!matches!(new.curve, Curve::Nurbs(_)), "{name}: {by}");
+                    assert!(new.off < 1e-12, "{name}: {:e}", new.off);
+                    let half = new.curve.eval(0.5 * (new.t0 + new.t1));
+                    for (t, p) in [(t0, new.curve.eval(new.t0)), (t1, new.curve.eval(new.t1))] {
+                        assert!(p.dist(c.eval(t)) < 1e-12, "{name}");
+                    }
+                    assert!(half.dist(c.eval(0.5 * (t0 + t1))) < 1e-12, "{name}");
+                }
+            }
+        }
+    }
+
+    /// The line where two rods would touch is not where the edge is, or they do not touch.
+    #[test]
+    fn faces_that_do_not_touch_here_get_no_line() {
+        let w = Frame::WORLD;
+        let rod = |x: f64, r: f64| Surface::Cylinder { f: w.at(vec3(x, 0.0, 0.0)), r };
+        let line = |y: f64| Curve::line(vec3(2.0, y, 0.0), vec3(2.0, y, 6.0));
+        for (other, y) in [(rod(5.001, 3.0), 0.0), (rod(5.0, 3.0), 0.15)] {
+            let old = rough(&line(y), 0.0, 6.0, vec3(1e-3, 1e-3, 0.0));
+            let ends = [0.0, 6.0].map(|t| Some(line(y).eval(t)));
+            let new = settle(&old, 0.0, 1.0, [&rod(0.0, 2.0), &other], ends, [1e-2, 0.1]).unwrap();
+            assert!(new.off > 1e-4);
+            assert!(matches!(new.curve, Curve::Nurbs(_)), "{:?}", new.curve);
+        }
+    }
 }

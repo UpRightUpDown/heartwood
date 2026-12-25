@@ -153,6 +153,8 @@ pub fn read_assembly(
 struct Units {
     length: f64,
     angle: f64,
+    /// How exact the shapes are in millimetres, or zero if the file does not say.
+    accuracy: f64,
     /// The file names a unit of length.
     named: bool,
 }
@@ -160,6 +162,7 @@ struct Units {
 const MILLIMETRES: Units = Units {
     length: 1.0,
     angle: 1.0,
+    accuracy: 0.0,
     named: false,
 };
 
@@ -633,7 +636,29 @@ impl<'f, 'a> Reader<'f, 'a> {
             out.named = true;
         }
         out.angle = angle.unwrap_or(out.angle);
+        // Without this a file is read as if it were exact, so a mistake here does no harm.
+        out.accuracy = self.accuracy(e).unwrap_or(0.0);
         Ok(out)
+    }
+
+    /// The largest distance, in millimetres, up to which a context calls things the same.
+    fn accuracy(&self, e: Entity) -> Result<f64> {
+        let mut most = 0.0f64;
+        let Some(mut c) = self.file.part(e, b"GLOBAL_UNCERTAINTY_ASSIGNED_CONTEXT")? else {
+            return Ok(most);
+        };
+        c.open()?;
+        while c.more() {
+            let m = self.get(c.reference()?)?;
+            let part = self.file.part(m, b"MEASURE_WITH_UNIT")?;
+            let mut c = part.map_or_else(|| self.file.record(m).map(|x| x.1), Ok)?;
+            let x = c.real()?;
+            let u = self.get(c.reference()?)?;
+            if self.file.part(u, b"LENGTH_UNIT")?.is_some() {
+                most = most.max(1000.0 * x * self.unit(u, 0)?);
+            }
+        }
+        Ok(most)
     }
 
     /// Metres or radians in one unit.
@@ -693,7 +718,9 @@ impl<'f, 'a> Reader<'f, 'a> {
     }
 
     fn geometry(&self, units: Units) -> Geometry<'f, 'a> {
-        Geometry::new(self.file, units.length, units.angle, self.budget)
+        let mut new = Geometry::new(self.file, units.length, units.angle, self.budget);
+        new.accuracy = units.accuracy;
+        new
     }
 
     /// The two representations of a relationship, and the instance that holds

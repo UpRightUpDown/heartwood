@@ -28,6 +28,9 @@ pub struct Geometry<'f, 'a> {
     pub length: f64,
     /// Radians in one unit of angle.
     pub angle: f64,
+    /// How far apart, in millimetres, things may be that the file means to be together.
+    /// Zero if it does not say.
+    pub accuracy: f64,
     /// Bytes of the file that may still be read, for all solids together.
     budget: &'f Cell<usize>,
     recent: Directions,
@@ -62,6 +65,7 @@ impl<'f, 'a> Geometry<'f, 'a> {
             file,
             length,
             angle,
+            accuracy: 0.0,
             budget,
             recent,
             patches: RefCell::default(),
