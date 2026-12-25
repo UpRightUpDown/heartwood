@@ -155,6 +155,28 @@ fn faces_that_bodies_share() {
     }
 }
 
+/// The size of a body says how finely its faces are integrated. A face that was kept for
+/// a small body has to be worked out again for a large one with the same middle, or the
+/// last digits would tell what was asked before.
+#[test]
+fn masses_do_not_tell_what_was_asked_before() {
+    let along = |z: Vec3, r: f64| cylinder(&Frame::from_z(z * -2.0, z), r, 4.0);
+    let cross = heartwood::boolean::union(&along(Vec3::X, 0.7), &along(Vec3::Z, 1.0)).unwrap();
+    for far in [4.0, 40.0, 4e3, 4e5] {
+        let mut kept = cross.clone();
+        mass(&kept);
+        let mut new = lists::Lists::of(&cross.transformed(&Transform::IDENTITY)).body();
+        for b in [&mut kept, &mut new] {
+            b.append(&sphere(&W.at(Vec3::X * far), 1.0));
+            b.append(&sphere(&W.at(Vec3::X * -far), 1.0));
+        }
+        let one: Vec<_> = kept.faces().map(|f| face_mass(&kept, f.0)).collect();
+        let two: Vec<_> = new.faces().map(|f| face_mass(&new, f.0)).collect();
+        assert_eq!(one, two, "{far}");
+        assert_eq!(mass(&kept), mass(&new), "{far}");
+    }
+}
+
 #[test]
 fn lengths_do_not_depend_on_where_an_edge_starts() {
     let f = Frame::from_z(vec3(1.0, 2.0, 3.0), vec3(1.0, 1.0, 1.0));
@@ -212,13 +234,37 @@ fn meshes_on_one_and_on_many_threads() {
         );
         assert_eq!(all.volume(), one.volume());
         let mut again = mesh_serial(&torus(&W, 3.0, 1.0), &opt).unwrap();
+        again.bad_faces.push(FaceId(0));
         mesh_into(&b, &opt, &mut again).unwrap();
+        assert!(again.bad_faces.is_empty());
         assert_eq!((again.positions, again.triangles), (one.positions, one.triangles));
     }
     // An angle beyond a right one, and a chord as large as the body.
     for b in [sphere(&W, 1.0), torus(&W, 3.0, 1.0), cylinder(&W, 1.0, 2.0)] {
         let m = mesh(&b, &MeshOptions { chord: 100.0, angle: 100.0 }).unwrap();
         assert!(m.is_closed() && m.volume() > 0.2 * mass(&b).volume, "{}", m.volume());
+    }
+}
+
+/// A face with a hole that crosses its outer boundary has no triangles that fit. It is
+/// named, also when many threads have shared the work.
+#[test]
+fn faces_that_cross_themselves_are_named() {
+    let mut l = lists::Lists::of(&block(&W, Vec3::splat(2.0)));
+    // A rod through the corner of the block, with both rings in the faces of the block.
+    let rod = lists::Lists::of(&cylinder(&W, 0.5, 2.0)).turned();
+    l = l.with(rod);
+    let (low, high) = (l.faces[7].2[0].clone(), l.faces[8].2[0].clone());
+    l.faces.truncate(7);
+    for (face, ring) in [(0, low), (1, high)] {
+        l.faces[face].2.push(ring);
+    }
+    let bad = l.with(lists::Lists::of(&part())).body();
+    for chord in [0.05, 1e-4] {
+        let opt = MeshOptions { chord, angle: 0.5 };
+        for m in [mesh(&bad, &opt).unwrap(), mesh_serial(&bad, &opt).unwrap()] {
+            assert_eq!(m.bad_faces, [FaceId(0), FaceId(1)]);
+        }
     }
 }
 
@@ -284,6 +330,8 @@ fn zeros_of_polynomials() {
     let got: Vec<_> = z.iter().map(|z| (z.before, z.after, z.crosses())).collect();
     assert_eq!(got, [(-1, 1, true), (1, 1, false), (1, -1, true)]);
     assert!(z.iter().zip([1.0, 2.0, 3.0]).all(|(z, x)| (z.t - x).abs() < 1e-8));
+    // What lies beyond the range does not count, even with a turning point there.
+    assert_eq!(zeros(|x| x - 5.0, 0.0, 4.0, &turning, 1e-9).points(), []);
     // It starts on zero, and ends there.
     let line = Params::new();
     let ends = |a: f64, b: f64| zeros(|x| x - 1.0, a, b, &line, 1e-9).points().to_vec();

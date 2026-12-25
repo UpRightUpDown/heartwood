@@ -286,3 +286,101 @@ fn sections_and_splits() {
         assert!((s.area() - 2.0 * PI).abs() < 1e-11);
     }
 }
+
+/// A square frame, 4 wide with an opening of 2, that starts at the height z and is 1 high.
+fn frame(z: f64) -> Body {
+    let plate = block(&W.at(vec3(-2.0, -2.0, z)), vec3(4.0, 4.0, 1.0));
+    let hole = block(&W.at(vec3(-1.0, -1.0, z - 1.0)), vec3(2.0, 2.0, 3.0));
+    heartwood::boolean::subtract(&plate, &hole).unwrap()
+}
+
+/// Solids that overlap although the middle of their common box is empty, none has a
+/// corner in the other one, or all of their faces run along each other.
+#[test]
+fn overlaps_that_the_middle_does_not_show() {
+    use Clash::*;
+    let one = frame(0.0);
+    let bar = |x: f64| block(&W.at(vec3(x, -0.25, -3.0)), vec3(0.5, 0.5, 6.0));
+    let fork = both(bar(-1.75), &bar(1.25));
+    let pins = both(
+        cylinder(&W.at(vec3(-1.5, 0.0, -3.0)), 0.3, 6.0),
+        &cylinder(&W.at(vec3(1.5, 0.0, -3.0)), 0.3, 6.0),
+    );
+    let balls =
+        both(sphere(&W.at(vec3(-1.5, 0.0, 1.2)), 0.4), &sphere(&W.at(vec3(1.5, 0.0, 1.2)), 0.4));
+    for (name, a, b, dist, want) in [
+        ("a frame and itself", &one, &one, 0.0, Overlap),
+        ("frames that overlap by 1e-4", &one, &frame(1.0 - 1e-4), 0.0, Overlap),
+        ("frames that touch", &one, &frame(1.0), 0.0, Touch),
+        ("frames with a gap", &one, &frame(1.0 + 1e-4), 1e-4, Apart),
+        ("a fork through a frame", &one, &fork, 0.0, Overlap),
+        ("pins through a frame", &one, &pins, 0.0, Overlap),
+        ("balls in the top of a frame", &one, &balls, 0.0, Overlap),
+        ("a bar in the opening", &one, &bar(-0.25), 0.75, Apart),
+    ] {
+        assert_apart(name, a, b, dist, want);
+    }
+}
+
+/// A ball at every angle around half a disc, whose arc can start at any angle.
+#[test]
+fn distances_from_arcs_at_every_angle() {
+    use heartwood::sweep::{Profile, Turn, extrude};
+    for k in 0..12 {
+        let (s, c) = heartwood::math::sin_cos(0.5 * k as f64);
+        let f = Frame { o: Vec3::ZERO, x: vec3(c, s, 0.0), y: vec3(-s, c, 0.0), z: Vec3::Z };
+        let mut d = Profile::on(f);
+        d.move_to((2.0, 0.0)).arc_to((0.0, 0.0), (-2.0, 0.0), Turn::Left).close();
+        let half = extrude(&d.build().unwrap(), Vec3::Z).unwrap();
+        for i in 0..24 {
+            let (s, c) = heartwood::math::sin_cos(0.26 * i as f64 + 0.1);
+            let (x, y) = (6.0 * c, 6.0 * s);
+            // Above the disc by 3, so that its rim or its straight side is closest.
+            let ball = sphere(&W.at(f.to_world(vec3(x, y, 4.0))), 0.5);
+            let flat = if y > 0.0 { 4.0 } else { (x.abs() - 2.0).max(0.0).hypot(y) };
+            let want = flat.hypot(3.0) - 0.5;
+            for d in [distance(&half, &ball).unwrap(), distance(&ball, &half).unwrap()] {
+                assert!((d.dist - want).abs() < 1e-9, "{k} {i}: {} {want}", d.dist);
+            }
+        }
+    }
+}
+
+/// Of eight balls that are equally far from a point the first one is named, whatever
+/// their order is.
+#[test]
+fn the_first_of_many_that_are_equally_close() {
+    let ball = |i: usize| {
+        let at = |k: usize| if i >> k & 1 == 1 { 3.0 } else { -3.0 };
+        sphere(&W.at(vec3(at(0), at(1), at(2))), 1.0)
+    };
+    for first in 0..8 {
+        for step in [1, 3, 5, 7] {
+            let all: Vec<Body> = (0..8).map(|i| ball((first + i * step) % 8)).collect();
+            let g = Group::new(all).unwrap();
+            assert_eq!(g.nearest_to_point(Vec3::ZERO).unwrap().unwrap().body, 0);
+        }
+    }
+}
+
+/// Every outer boundary comes before its holes, and arcs of the solid's own edges run the
+/// right way, whatever side they are seen from.
+#[test]
+fn outlines_come_in_order_and_run_the_right_way() {
+    let plate = block(&W, vec3(8.0, 4.0, 2.0));
+    let b = [2.0, 6.0].iter().fold(plate, |b, x| {
+        let hole = cylinder(&W.at(vec3(*x, 2.0, -1.0)), 1.0, 4.0);
+        heartwood::boolean::subtract(&b, &hole).unwrap()
+    });
+    let s = section(&b, Vec3::splat(1.0), Vec3::Z).unwrap();
+    let curves: Vec<_> = s.outlines.iter().map(|o| (o.hole, o.curves.len())).collect();
+    assert_eq!(curves, [(false, 4), (true, 1), (true, 1)]);
+    let half = split(&cylinder(&W, 2.0, 1.0), Vec3::ZERO, Vec3::X).unwrap();
+    for b in [&half.below, &half.above] {
+        for (z, n) in [(0.0, -1.0), (1.0, 1.0), (0.5, -1.0)] {
+            let s = section(b, Vec3::Z * z, Vec3::Z * n).unwrap();
+            assert!((s.area() - 2.0 * PI).abs() < 1e-11, "{z} {n}");
+            assert!((s.profile().unwrap().area() - 2.0 * PI).abs() < 1e-11, "{z} {n}");
+        }
+    }
+}
