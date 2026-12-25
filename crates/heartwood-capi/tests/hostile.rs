@@ -42,7 +42,8 @@ struct Hostility {
     show: bool,
 }
 
-/// No call may take longer than this many seconds.
+/// No call may take longer than this many seconds. A build that watches every access to
+/// memory needs more of them.
 const PATIENCE: u64 = 20;
 
 const WRONG: [f64; 16] = [
@@ -514,10 +515,11 @@ fn face_count(body: usize) -> usize {
 /// Ends the program when a call does not come back.
 fn watch(seed: u64) -> Sender<(usize, &'static str)> {
     let (sender, receiver) = channel();
+    let patience = std::env::var("HEARTWOOD_PATIENCE").map_or(PATIENCE, |n| n.parse().unwrap());
     std::thread::spawn(move || {
         let mut last = (0, "the start");
         loop {
-            match receiver.recv_timeout(Duration::from_secs(PATIENCE)) {
+            match receiver.recv_timeout(Duration::from_secs(patience)) {
                 Ok(call) => last = call,
                 Err(RecvTimeoutError::Disconnected) => return,
                 Err(RecvTimeoutError::Timeout) => {
