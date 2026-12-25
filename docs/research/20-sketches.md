@@ -55,9 +55,13 @@ Stretches that continue from one pair to the next are joined. Nothing is sampled
 
 ## Rounds
 
-Pieces are put on their nodes and move by up to a tolerance. That can make a new contact. And near a contact at a small angle a third curve can pass by the node without being cut there. So the pieces go through another round, with the nodes as ends, until nothing is new. In a later round only pairs count in which one piece is *in doubt*: it moved by more than rounding, or it is so short next to the stretch of a contact at its end that a third curve could be involved. Other pairs were settled before.
+Pieces are put on their nodes and move by up to a tolerance. That can make a new contact. And near a contact at a small angle a third curve can pass by the node without being cut there. So the pieces go through another round, with the nodes as ends, until nothing is new. In a later round only pairs count in which one piece is *in doubt*: it moved by more than rounding, or it is so short next to the stretch of a contact at its end that a third curve could be involved, or the stretch of a contact beyond another cut goes on into it. Other pairs were settled before.
 
-*Why this ends* is not proved. Rule 9 removes the only loop that was found: three points slightly more than TOL apart, each within TOL of the line through the other two. There every line was sent around the third point, again and again. After twelve rounds the sketch is refused (`Unsettled`).
+The last case is easy to miss. An arc starts on a line, and that start is their contact. A third curve cuts the line a little farther on, where the two are still together. What is left of the line beyond the cut has no contact with the arc yet, although they may cross there. So every contact at an end says how far its stretch goes. If few pieces are in doubt, only those and what comes close to them go through the next round.
+
+*Why this ends* is proved for straight lines only, in the [review](review-sketch.md). Rule 9 removes the only loop that was found: three points slightly more than TOL apart, each within TOL of the line through the other two. There every line was sent around the third point, again and again. Many ends in a row near one line need a round each. After the third round, pieces in doubt may be no farther than 16 TOL from the curve that they came from, and after 64 rounds the sketch is refused in any case (`Unsettled`).
+
+In one round a piece moves by no more than 6 TOL: a group of points that is one node is no wider than 4 TOL, and a contact is within TOL of both curves. More is not rounding but a fault, and an error (`Moved`).
 
 ## The map
 
@@ -65,7 +69,17 @@ Around each node the pieces are sorted by the direction in which they leave. Whe
 
 Following "the next piece clockwise" gives the loops. For each connected group, **V − E + L = 2** must hold for V nodes, E pieces and L loops, with one loop of negative area on the outside. A wrong order around a node makes a surface with a hole through it, and the sum is then smaller. This is tested **before** loose pieces are taken away. Our first version tested it afterwards, and a wrong order could make a good piece look loose. The faulty piece vanished and took the evidence with it.
 
-A group lies in the face that is found to the left of its leftmost point.
+The formula has one gap. Where a loop passes a node twice, the part between can be turned to the other side of the rest, and the drawing stays flat. So such a loop is taken apart into rings. Around a face there has to be one ring of positive area with all others within it, and around a group all rings lie side by side. Winding numbers of the middle of one piece of each ring about all other rings decide that. They use no order around any node.
+
+**What lies around a group** is seen from its leftmost point.
+
+*The point may move.* Let r be the distance from the point to the nearest piece of another group. The open disc with this radius meets no such piece. It is connected, so all of it lies in one face of the map without the group, and every point in it has the same answer. The point moves by up to 0.9 r, by a share that has no simple ratio to anything drawn, and so the line to the left does not run through a node.
+
+*Close pieces.* Two pieces that are more than TOL apart where the line meets them have no contact there, and their places are in the right order up to rounding, which is smaller. Closer ones belong to one group, and the map knows their order: the face behind one is the face before the next. The first one is that whose near side lies behind no other. If there is none, as in a strip that leads out of a face and back into it, this line gives no answer, and another height is tried.
+
+*Two answers.* A second line goes up from a place just left of the point. It meets nothing of the group itself, which reaches no farther to the left, and all that it meets belongs to groups that reach farther to the left and have a face already. If the answers differ, the sketch is refused. If a line has none, winding numbers about the point decide: of all loops around faces that go around it, the smallest is the closest. That looks at every loop and is rarely needed.
+
+`Regions::at` asks in the same way.
 
 ## Offsets
 
@@ -93,6 +107,10 @@ In the exceptional case P fits into a disc of radius d. If P also held such a di
 
 Where the old curve bends with radius d the new one stands still. There a fit has directions made of nothing but its error. As much as a line can stand for within the tolerance is left out, and lines lead to the point where it stops. Faces narrower than 1e-4 mm on average that this may leave are compared with the distance itself.
 
+**What a path must be.** A path is closed, and cutting it, moving it and putting pieces together leaves it closed: it comes to every node as often as it leaves it. That is checked for offsets and booleans. Without the check a gap makes all of the path a loose end, and a whole profile vanishes without a word. A lump whose holes are larger than its outer boundary is refused as well.
+
+**Nothing left.** A region that lies between two parallel lines no farther apart than 2d holds no disc of radius d. That is asked for the axes, for ellipses along theirs, and for wires of up to 16 segments square to each chord, before anything is moved.
+
 ## Booleans of profiles
 
 Put both boundaries into one sketch and count for each face how often each profile goes around it. Union, difference and intersection choose faces by the two numbers. Every piece is crossed when the faces are counted, so most are reached in several ways, and all have to agree.
@@ -110,71 +128,47 @@ Put both boundaries into one sketch and count for each face how often each profi
 
 ## Speed
 
-One thread, on a virtual machine with four cores, the least of several runs, in milliseconds. OpenCASCADE 8.0.1: `BOPAlgo_Tools` for regions, `BRepOffsetAPI_MakeOffset` for offsets. Clipper2 through pyclipr 0.1.8 with an arc tolerance of 1e-6 mm. `bench/sketch/run.py` repeats this. Regions include all profiles.
+One thread, on a virtual machine with four cores, the least of several runs, in milliseconds. OpenCASCADE 8.0.1: `BOPAlgo_Tools` for regions, `BRepOffsetAPI_MakeOffset` for offsets. Clipper2 through pyclipr 0.1.8 with an arc tolerance of 1e-6 mm, on whole numbers of 1e-6 mm. Cavalier Contours 0.9.0, with its own tolerances of 1e-5 and 1e-4. `bench/sketch/run.py` and `bench/sketch/cavalier` repeat this.
 
-| Case | Heartwood | OpenCASCADE | Clipper2 |
-|---|---|---|---|
-| 70 × 70 lines, 4,761 regions | 3.7 | 304 | |
-| One ring of 10,000 lines | 4.0 | 5,435 | |
-| 2,500 rectangles | 6.4 | 657 | |
-| 10,000 random lines, 12,400 crossings | 36 | 2,489 | |
-| 1,000 random circles, 2,837 regions | 4.6 | 655 | |
-| 625 slots with holes | 2.1 | 223 | |
-| 200 random cubics | 19 | 352 (26 regions missing) | |
-| Ring of 1,000 lines, 1 out, round | 1.1 | 91 | 4.5 |
-| Ring of 10,000 lines, 1 out, round | 22 | 2,703 | 38 |
-| Ring of 10,000 lines, 5 in, round | 30 | 2,572 | 637 |
-| Plate with 400 holes, 0.5 out | 0.29 | crashes | |
-| Plate with 400 holes, 0.5 in | 0.28 | 2,243 | |
-| Gear with 120 teeth, 0.3 out | 0.54 | 28 | |
-| 40 splines, 1 out | 16 | 50 (area off by 0.27) | |
+25 December 2026, with the code of 8bb8945 on the same machine beside it. Runs of the same case differ by up to a half. For regions, the time without the profiles.
 
-For sharp corners on small moves Clipper2 is faster than Heartwood, for example 0.6 ms against 1 to 2 ms for the ring of 1,000 lines. It works on whole numbers and knows only lines.
+| Case | Heartwood | 8bb8945 | Clipper2 | Cavalier Contours |
+|---|---|---|---|---|
+| 70 × 70 lines, 4,761 regions | 2.6 | 2.5 | | |
+| One ring of 10,000 lines | 3.7 | 3.8 | | |
+| 2,500 rectangles | 12 to 19 | 7 to 11 | | |
+| 10,000 random lines, 12,400 crossings | 41 to 69 | 43 | | |
+| 1,000 random circles, 2,837 regions | 4.5 | 3.9 | | |
+| 625 slots with holes | 4.8 | 2.1 | | |
+| 200 random cubics | 24 | 22 | | |
+| Ring of 1,000 lines, 1 out, round | 1.6 | 1.4 | 4.6 | 1.3 |
+| the same, sharp | 1.1 | 2.2 | 0.65 | |
+| Ring of 1,000 lines, 5 in, round | 1.9 | 1.6 | 25 | 0.87 |
+| the same, sharp | 1.5 | 1.7 | 1.9 | |
+| Ring of 10,000 lines, 1 out, round | 25 | 28 | 71 | 14 |
+| the same, sharp | 19 | 35 | 46 | |
+| Ring of 10,000 lines, 1 in, round | 32 | 49 | 88 | 14 |
+| the same, sharp | 26 | 53 | 52 | |
+| Ring of 10,000 lines, 5 in, round | 35 | 50 | 992 | 8.3 |
+| the same, sharp | 29 | 55 | 392 | |
+| Plate with 400 holes, 0.5 out | 0.90 | 0.57 | | 1.5 |
+| Gear with 120 teeth, 0.3 out | 1.2 | 0.69 | | 0.24 |
+| 40 splines, 1 out | 25 | 19 | | |
+| Two rings of 1,000 lines, union | 0.77 | | 0.52 | 0.30 |
+| Two rings of 10,000 lines, union | 9.5 | | 4.7 | 2.6 |
+| Two gears with 120 teeth, union | 0.91 | | | 0.78 |
+
+The most memory in use, in kilobytes: ring of 10,000 lines, 1 out, 17,100 against 1,900 for Cavalier Contours. Two such rings, 11,500 against 1,100. Plate, 360 against 550. Gear, 900 against 90.
+
+Earlier times on another machine, for OpenCASCADE: 70 × 70 lines 304, ring of 10,000 lines 5,435, 2,500 rectangles 657, 1,000 circles 655, 625 slots 223, 200 cubics 352 with 26 regions missing. Offsets of the ring of 10,000 lines 2,703, of the plate 2,243 inwards and a crash outwards, of the gear 28, and of 40 splines 50 with an area that is off by 0.27.
 
 ## Not done
 
-- A proof that the rounds end.
+- A proof that the rounds end for arcs and splines.
 - Two different curves, such as a spline that follows an arc, that run side by side at about the tolerance for more than some decimetres are refused.
 - A gap between the end of a curve and its own middle is not reported.
 - Closing a gap moves ends. It does not extend a line or arc along itself.
 - A shared node may be up to 2 TOL away from a curve that it was put on.
-
-## State of the repairs
-
-This is the report on the branch `claude/sketch-repairs`, 25 December 2026. It repairs what [the review](review-sketch.md) found. The work stopped early, so points 2 to 5 of the task are open. The table of the review was not measured again, and the sections above still describe the code before the repairs.
-
-**What works.** The 27 tests of the module pass, and 13 of the 17 tests of the review. The four others are still marked `ignore`.
-
-| Finding | Now |
-|---|---|
-| 1, what lies in what | Repaired in `place.rs`. The point moves within the disc that no piece reaches, so its face stays the same and the line meets no node. Pieces closer than 1.5 TOL are ordered by the map. A second line upwards has to agree, or the sketch is refused. |
-| 2, a bent line beside an ellipse | Repaired in `free.rs`. The stretch around a crossing is cut back to where the distance reaches the tolerance. That distance only grows, since the two pieces have no direction in common. |
-| 3, an ellipse vanishes | Repaired in `arrange.rs`: the middles of both pieces have to agree. |
-| 4, an arc of radius 1e-7 | Repaired in `offset.rs`: a line takes its place. |
-| 5, joined arcs move | Repaired in `outline.rs`. Arcs stay two if the joined one leaves the old circle by more than a tenth of TOL. The largest distance has a formula. |
-| 6, a hole between two circles | Repaired with finding 1. |
-| 7, a wrong order | The cause was another one, see below. |
-
-**Finding 7** was a missing contact and not a wrong order. The start of an arc lay on a line, which counts as their contact. A third curve cut the line within that stretch, and the part beyond the cut crossed the arc again. Nobody looked, because contacts at ends did not say how far their stretch goes. Now they do. In `meet.rs`, two crossings that count as one were also lost when the middle between them lay before the start of a segment.
-
-**New guards** refuse with an error: a piece that moves by more than 6 TOL in a round (`SketchError::Moved`), a path of an offset or a boolean that is not closed (`closed.rs`), a lump whose holes are larger than its outer boundary, and a loop that passes a node twice and whose parts do not lie as the map says (`wind.rs`, with winding numbers). `short.rs` orders the pieces around nodes that are joined by pieces of up to 8 TOL. No test needs it alone.
-
-**Unfinished.**
-
-- `tests/sketch_judge.rs` compares chains of booleans and offsets with a judge that shares no code with the kernel. In its last run of 30 seconds it differed in 937 of 55,788 chains, with 116,383 booleans and 40,590 offsets, and 32 chains were refused. Most of the differences listed are of some thousandths of the area. Seed 66 differs by 21. Three earlier versions of the judge had faults of their own that looked like this, and these cases were not looked at. **So it is not known whether the kernel or the judge is wrong**, and the test is marked `ignore`. The run of an hour was not made.
-- The refusals: thin ellipses, tight splines, the limit of twelve rounds. The time for many curves through one point.
-- The interface: tags of both profiles after a boolean, the right numbers in errors of an offset, shapes of pieces in C and Python, `HwGap`.
-- The comparison with Clipper2 and others, and all times after the repairs. The second line, the guards and the further rounds cost something, and it was not measured.
-- The new guards have no tests that need them alone. Clippy, the whole workspace and the tests of C and Python were not run.
-
-**Known faults.**
-
-- The 32 refusals are all `Tangled`. The first is seed 3590, at step 2. Their cause is not known.
-- `Profile::build` joins arcs with `join_up` in `sweep/profile.rs`, which has no guard against finding 5. That is outside of this module and was left as it is.
-
-**Decisions.** `Regions::at` cannot return an error. Where the two lines do not agree it names the closest piece. For the face around a group the sketch is refused instead, since nothing later would see a mistake there.
-
-**Next step.** Run `HEARTWOOD_SKETCH_SEED=66 cargo test --release -p heartwood --test sketch_judge -- --ignored --nocapture`, which prints both shapes, and find out who is wrong. Then seeds 8 and 78, which stand for the small differences, and 3590 for the refusals.
 
 ## Sources
 
@@ -188,3 +182,88 @@ None of the papers could be opened from the machine that this was written on. Wh
 - D. Halperin, E. Packer, ["Iterated snap rounding"](https://www.cgl.cs.tau.ac.il/projects/iterated-snap-rounding/), Computational Geometry 23, 2002
 - L. Guibas, L. Ramshaw, J. Stolfi, ["A kinetic framework for computational geometry"](https://ic.unicamp.br/~stolfi/EXPORT/bibliography/split-bib/1983/gui-ram-sto-83-kin.bib), FOCS 1983
 - X. Chen, S. McMains, ["Polygon offsetting by computing winding numbers"](https://mcmains.me.berkeley.edu/pubs/DAC05OffsetPolygon.pdf), DETC2005-85513, 2005. It uses winding numbers for polygons with holes.
+- Cavalier Contours, ["2D polyline library for offsetting, combining, and more"](https://github.com/jbuckmccready/cavalier_contours), used for comparison only
+
+## The review, and where its numbers are now
+
+25 December 2026. The [review](review-sketch.md) looked at the state of 8bb8945. This is its table once more, with what the branch `claude/sketch-repairs` gives. Its 17 tests pass, none of them is left out any more.
+
+| | Finding | Then | Now |
+|---|---|---|---|
+| 1 | What lies in what | 70 of 20,000 drawings on a grid wrong | 0 of the same 20,000 |
+| | Offset of a polygon that splits, far away | 78 percent of the area missing | none missing |
+| | A click into the middle of a circle that touches a line on its left | 537 of 585 wrong | 0 of 2,000 |
+| 2 | Lines within 5e-7 of the tangent of an ellipse | 33 of 15,000 bent, by up to 1 mm | 0 of 15,000, the most is 5e-8 mm |
+| 3 | An ellipse beside a corner | area 6.0 for 43.7 | 43.7 |
+| 4 | An arc whose radius becomes 1e-7 | nothing left | the right area |
+| 5 | Arcs that are joined next to a corner | a third moved by more than 1e-6, up to 2e-3 mm | 0 of 20,000, the most is 1e-8 mm |
+| 6 | A hole between two circles that are nearly one | area -15,904,312 | between 0 and 0.01 |
+| 7 | An L that shrinks twice | 0.4 percent missing | the same as once, within 1e-3 |
+| 8 | Thin ellipses | refused for large distances | 0 of 3,000 refused |
+| | Tight splines | 1 in 13,000 offsets of regions refused | 0 of 19,880 offsets of random cubics refused |
+| 9 | Ends in a row near a line | 11 accepted | 24 accepted. The next one would move the line by more than 16 TOL. |
+| 10 | 400, 800 and 1,600 lines through a point | 94 ms, 0.9 s, 8.9 s | 8.6 ms, 44 ms, 0.22 s |
+| | 100, 200 and 400 circles through a point | 73 ms, 0.84 s, 9.2 s | 6.5 ms, 30 ms, 0.16 s |
+| 11 | Shapes, names, numbers in errors | do not reach the program | in Rust, C and Python, see below |
+
+### What the repairs found
+
+**Finding 7 was a lost contact, not a wrong order.** The section on rounds has the case: an arc starts on a line, and a third curve cuts the line within the stretch in which both are together. The review proposed to order short pieces by what goes on from their other ends. That was built and taken out again, because it sorted triangles with sides of about 8 TOL wrongly, and nothing needed it. A second way to lose a contact was next to it: two crossings of a line and an arc that count as one were dropped when the middle between them lay just before the start of a segment.
+
+**Thin ellipses were refused for lost digits.** The bound on an offset took directions from differences of control points that had been cut to a tiny piece. The distance multiplies the error of a direction. Now the derivative is cut.
+
+**What a touch is made of.** Where an ellipse or a spline only touches something, the place on the second curve came from the share of a chord. Both places are now the closest to each other.
+
+### The random tests
+
+`tests/sketch_judge.rs` makes chains of two to five booleans and offsets, of blocks, circles, rings, slots, L shapes, triangles and notched blocks on a grid. Half of all numbers are moved by 1e-9 to 1e-4. The drawings are at the origin, turned, and up to 200 km away. The judge shares no code with the kernel. It says of every point whether it is inside, from how the shape was made, and finds the area by cutting the plane into slabs between all heights at which something happens. The expected area of a union so does not come from another boolean of the kernel, as it would with inclusion and exclusion. The first versions of the judge had faults of their own. Every difference that was found after findings 1 to 7 were repaired turned out to be one of the judge. In the last run that is seed 22776345: the kernel says 57.67 for a slot of 44.63, a block of 10.5 beside it and a piece of about 2.5 on top, and the judge says 32.17. Why the judge loses a part there was not found.
+
+An offset is left out when the shape before it has something thinner than 2e-4 mm, or a cusp. By rules 1 and 4 a crack of 1e-8 mm may be closed or not, and an offset by 1 mm turns that into a lot of area.
+
+`tests/sketch_free.rs` puts lines and circles next to the tangents of ellipses, up to 6 m large, and compares every piece with all curves that it is said to come from. It also combines and moves profiles with ellipses and Bézier curves and asks points.
+
+| Run | Done | Refused | Wrong |
+|---|---|---|---|
+| Judge, 20 minutes, an earlier state | 1,215,100 chains, 2,702,271 booleans, 727,014 offsets | 10 | 0, after 13 that were the judge's own |
+| Judge, an hour | 3,097,760 chains, 6,890,955 booleans, 1,855,660 offsets | 13 | 1 |
+| Free-form, the same hour | 682,681 sketches with an ellipse and what touches it | 16 | 0 |
+| Free-form, the same hour | 297,285 pairs with free-form sides, each with three booleans and an offset | 117 | 0 |
+
+The last three rows are one run of an hour with the final code, on three cores, with a pause of two minutes and a half. Nearly all refusals are `Tangled`. **Offsets of profiles with free-form sides are refused far more often than others,** in 117 of 297,285 cases, or one in 2,500. Those that were printed shrink by 0.25 to 1. Their cause was not looked for, and that is the next thing to do. The two that were looked at are offsets at the very moment at which a passage closes. The others were not. Short versions of both tests run with the others.
+
+### Faults put in on purpose
+
+The review put 23 faults into the module, and nine of them were not noticed. These were tried again, and four guards that are new. Seen now: accepting faces with different answers, a wrong bound for offset splines, a segment named after the last curve, and leaving out the new check for loops that pass a node twice. Leaving out Euler's formula is seen as well, by a drawing of six places and nine lines that only the formula refuses. A crowded group of points and joined arcs without a guard have a test each that asks for just that, but the faults were not put in again. **Not seen: `settle` is never called.** No input is known that needs it. The comparison of two splines without shift and weights, and the later `SideBySide`, were not tried again for lack of time.
+
+### Beside other libraries
+
+- **Clipper2** is slower than Heartwood for round corners, by a factor of about 3 to 28 for the rings of 1,000 and 10,000 lines. For sharp corners it is ahead on the ring of 1,000 lines, except for 5 in, and behind on the one of 10,000. For booleans of polygons it is one and a half to two times as fast, and more in quieter runs.
+- **Cavalier Contours** moves and combines closed lines and arcs, as Heartwood does. It is ahead on speed, by up to 5 times, and uses a seventh to a tenth of the memory. Its results agree with ours to 5e-10 of the area for these cases. It has no ellipses and splines, no sharp corners, no regions of loose curves, and no errors: it cannot say that a result is not to be relied on. For 100,000 pairs of blocks, circles and slots on a grid, the areas of the union and the intersection have to add up to those of both. They did for both libraries. With half of the numbers moved by 1e-9 to 1e-4, the sum was off by more than 0.01 for 18 pairs with Cavalier Contours, and for none with Heartwood.
+- **OpenCASCADE** was not run again. The table has its times from the first version of this note, on another machine.
+
+**The goal was missed.** It was two thirds of the time and memory of the best other library, for the same exactness. It is met against Clipper2 for round corners, in time. The memory of Clipper2 was not measured. Against Cavalier Contours the time is from about the same to 5 times as long for rings and gears, and it is shorter only for the plate with holes, by a third. What is left, for the ring of 10,000 lines: finding pairs takes a fifth of the time, cutting an eighth, and the rest is spread evenly. Every segment is copied into a piece with its ends and sources, also the many that are not cut. Keeping those as they are would be the first thing to try.
+
+**What the guards cost.** Asking twice what lies around a group takes one to two microseconds for each group. For 400 holes or 625 slots, which are little else, the time is 1.4 to 2.3 times that of 8bb8945, and for gears it is 1.7 times. For the ring of 10,000 lines the time fell to between two thirds and nine tenths all the same.
+
+### The interface
+
+- `SketchError` of an offset names the segment of the profile, counted over all wires, and that before the corner for a corner. For a boolean the segments of the second profile are counted on from the first.
+- After `combine`, wires in the names of the second profile are counted on from the largest in the first. `sketch::names` gives that number.
+- `sketch::CORNER` marks what an offset adds at a corner.
+- C has `hw_profile_segments` and `hw_regions_segments` with kind, numbers, name and place in the profile, and `hw_profile_nurbs` and `hw_regions_nurbs` for free-form ones. `HwGap` says which end of the other curve is near.
+- Python has `profile.segments`, `regions.segments`, `regions.piece_at` and `gap.other_end`.
+- New errors: `SketchError::Moved` and `Fault::TooTight`.
+
+### Decisions
+
+- **Two lines and not one.** The options were one line at a well-chosen height, as in the review's copy, or winding numbers for each group. One line has no check, and windings look at every loop. The second line costs little and cannot be wrong for the same reason.
+- **`Regions::at` gives a place and no error,** also where the numbers do not tell the face. It names the closest piece then, since the point is within some tolerances of it.
+- **Names shift by wires.** A field in `SegmentId` for the profile would have changed a type that all sweeps use.
+- **Lost paths are errors.** A path that is not closed could be closed by guessing a line. It is refused.
+
+### Still missing
+
+- Faces of an extruded body have no link to the segment that made them. That is in the sweeps and not here.
+- The offset of open curves, of some sides only, and trimming to a piece. A gap between an end of a curve and its own middle.
+- Several curves that cannot be used are still reported one at a time.
+- `Profile::build` joins arcs with `join_up` (`sweep/profile.rs`), which has no guard against finding 5. It is outside of this module and was left as it is.
