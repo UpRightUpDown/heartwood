@@ -180,10 +180,6 @@
 {"alone_bytes": 456989, "case": "C22/torus", "held": 10, "kept_bytes": 361896, "peak_bytes": 9228288, "mode": "1", "quick": true},
 {"alone_bytes": null, "case": "C22/menger2", "held": 4, "kept_bytes": 7538584, "peak_bytes": 35557376, "mode": "1", "quick": true},
 {"case": "C22/slab", "unsupported": true, "mode": "1", "quick": true},
-{"case": "C23/H50/build", "error": "the program ended with code 0xc00000fd: thread 'main' (6068) has overflowed its stack", "mode": "1", "quick": true},
-{"case": "C23/H50/change", "error": "the program ended with code 0xc00000fd: thread 'main' (18772) has overflowed its stack", "mode": "1", "quick": true},
-{"case": "C23/H100/build", "error": "the program ended with code 0xc00000fd: thread 'main' (10164) has overflowed its stack", "mode": "1", "quick": true},
-{"case": "C23/H100/change", "error": "the program ended with code 0xc00000fd: thread 'main' (8500) has overflowed its stack", "mode": "1", "quick": true},
 {"case": "C25/field-box", "unsupported": true, "mode": "1", "quick": true},
 {"case": "C25/field-field", "unsupported": true, "mode": "1", "quick": true},
 {"case": "C25/field+field", "unsupported": true, "mode": "1", "quick": true},
@@ -202,7 +198,13 @@
 {"case": "C28/crossing", "unsupported": true, "mode": "1", "quick": true},
 {"case": "C28/roof", "unsupported": true, "mode": "1", "quick": true},
 {"case": "C4/N10/seq", "error": "no answer within 45 s", "mode": "1", "quick": true},
-{"alone_bytes": null, "case": "C4/N10/multi", "held": 7, "kept_bytes": 3949503, "peak_bytes": 8929280, "mode": "1", "quick": true}
+{"alone_bytes": null, "case": "C4/N10/multi", "held": 7, "kept_bytes": 3949503, "peak_bytes": 8929280, "mode": "1", "quick": true},
+{"case": "C23/H50/build", "error": "no answer within 45 s", "mode": "1", "quick": true},
+{"case": "C23/H50/change", "error": "no answer within 45 s", "mode": "1", "quick": true},
+{"case": "C23/H100/build", "error": "no answer within 45 s", "mode": "1", "quick": true},
+{"case": "C23/H100/change", "error": "no answer within 45 s", "mode": "1", "quick": true},
+{"case": "C23/H200/build", "error": "no answer within 45 s", "mode": "1", "quick": true},
+{"case": "C23/H200/change", "error": "no answer within 45 s", "mode": "1", "quick": true}
 ],
 "fuzz": {"pairs": 100, "refused": 1, "wrong": 0, "least_cpu_ms": {"median": 26.742749259624876, "p99": 223.3745093780849, "slowest": 496.3142850444225}, "least_wall_ms": {"median": 29.9635, "p99": 686.4432, "slowest": 1492.8257999999998}, "failures": [{"id": 42, "lattice": false, "kinds": ["torus", "torus"], "why": ["refused"], "said": "no answer within 20 s", "volumes": null}]}
 }

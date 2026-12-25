@@ -59,7 +59,7 @@ if(MSVC)
     target_compile_definitions(cherchi PRIVATE _HAS_STD_BYTE=0 NOMINMAX WIN32_LEAN_AND_MEAN)
     target_compile_options(cherchi PRIVATE /fp:strict /Oi /arch:AVX2 /D_CRT_SECURE_NO_WARNINGS /EHsc /bigobj)
 else()
-    target_compile_options(cherchi PRIVATE -frounding-math -mavx2)
+    target_compile_options(cherchi PRIVATE -frounding-math -mavx2 -O2)
 endif()
 
 # GoTools brings the same version of SISL that sisl.c uses.

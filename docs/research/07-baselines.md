@@ -10,12 +10,13 @@ The goal is to need at most two thirds of the time and memory of every other ope
 
 - **Time against exact kernels.** Heartwood reaches the goal on 106 of 110 cases. The best other exact kernel usually needs more than ten times as long.
 - **Time against kernels that work on triangles.** Manifold and CGAL's corefinement come close on solids with only flat faces and few of them. There the triangles are exact too, so it is the same job.
-- **Memory while the operation runs.** Heartwood reaches the goal on 78 of 86 cases against exact kernels.
-- **Memory of the result.** This is the largest gap. Heartwood reaches the goal on only 20 of 74 cases.
+- **Memory while the operation runs.** Heartwood reaches the goal on about nine of ten cases against exact kernels.
+- **Memory of the result.** This is the largest gap. Against exact kernels Heartwood reaches the goal on about one case in five while the operands are still there, and on about one in three for a result alone.
 
 ## Where others are ahead
 
-- **The memory that a result adds** while its operands are still there. arris, anvil-brep, brepkit and cad-kernel share faces, curves and surfaces with the operands, so a cut stores little more than what is new. After C1, arris adds 1.4 kB and Heartwood 4.7 kB. For two cylinders that touch, arris adds 0.15 kB and Heartwood 4.9 kB. Heartwood shares its tables in chunks and copies a whole chunk where a single face changes, and this costs most on small results. For a result that has to stand alone, Heartwood needs less than every exact kernel measured so far.
+- **The memory that a result adds** while its operands are still there. arris, anvil-brep, brepkit and cad-kernel share faces, curves and surfaces with the operands, so a cut stores little more than what is new. After C1, arris adds 1.4 kB and Heartwood 4.7 kB. For two cylinders that touch, arris adds 0.15 kB and Heartwood 4.9 kB. Heartwood shares its tables in chunks and copies a whole chunk where a single face changes, and this costs most on small results.
+- **The memory of a result alone.** OpenCASCADE and Heartwood need about the same. OpenCASCADE needs half as much for the free-form slabs of C13, and up to 1.5 times as much for plates and boxes. The mesh kernels need far less for solids with flat faces: CGAL 3 kB for the two boxes of C14/gap, and Heartwood 21 kB. libigl and the method of Cherchi hand back plain lists of triangles, 1 kB in this case.
 - **Rays and points in C16.** Heartwood builds a search tree first, which takes 4 to 19 MB. brepkit takes less than 0.3 MB, but it needs far more time.
 - **The section of the sponge, C21/menger2.** brepkit needs 0.14 ms and Heartwood 0.81 ms. The sponge has 414 faces, all of them flat. Why brepkit is so fast here has not been looked into.
 - **Reading the free-form files of C27.** brepkit needs 2 ms and Heartwood 4 ms.
@@ -47,7 +48,8 @@ Table.md lists every wrong answer with its distance from the right one. These ar
 - **springrep** gets no case wrong, and refuses one random pair of 500. It is the most careful of the new kernels, and slow on large bodies.
 - **brepkit** has almost every function, but 25 cases are wrong. Its distances between curved solids are far off, for example 5.92 instead of 3.83 for two rods, and 81 of the 500 random pairs are wrong.
 - **SMLib** in its open source form returns 15795 instead of 10800 for C9/L2/multi, and its meshes enclose no volume.
-- **Cherchi's method** is exact for triangles, but fails when faces or points of the two solids coincide, as in C3.
+- **Cherchi's method** is exact for triangles, but fails on some solids whose faces or points coincide. In C3 its volume is 13% off.
+- **SolidCraft** gets no case wrong, and needs about a hundred times the time of Heartwood.
 
 ## Notes on the other kernels
 
@@ -60,6 +62,16 @@ Table.md lists every wrong answer with its distance from the right one. These ar
 - **Nearly flush faces.** At offsets of 1e-9 and 1e-7, OpenCASCADE joins the two boxes of C14. At 1e-5 and 1e-3 it keeps the gap.
 - **Volumes of free-form solids.** OpenCASCADE integrates to the accuracy that it is asked for. The time in C16 is that of its default. To judge a result, the runner asks for 1e-10.
 - **Edges without a length.** The rounded block has 48 real edges. OpenCASCADE reports 56, because each of the 8 spherical corners has an edge of zero length.
+
+## Linux
+
+We built all rivals on clean machines of GitHub with Ubuntu too, where Heartwood gets the same cases right. Those machines are no good for exact times, but Heartwood and a rival ran on the same one, so their factor says something. Everything is two to three times faster there than on the busy PC, and small operations gain most.
+
+- Manifold is ahead of Heartwood on eight of the twelve cases of C14, on most of them by less than a quarter. For C14/step/1e-7 Heartwood needs 2.7 times as long.
+- CGAL's corefinement needs 0.019 ms for the two boxes of C14/gap, on another machine than the one where Heartwood needed 0.024 to 0.029 ms.
+- remus needs 0.018 ms for C1, and Heartwood 0.020 ms. It has a path of its own for one round hole through flat faces. The four holes of C4/N4/multi, which do not take this path, need 21 ms.
+
+So the final run should happen on both systems.
 
 ## The random pairs
 

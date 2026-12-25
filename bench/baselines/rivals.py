@@ -112,17 +112,22 @@ def bridges(top):
         """One kernel that cannot be built must not keep the others from it."""
         try: subprocess.run(cmd, check=True); return True
         except (subprocess.CalledProcessError, OSError) as e: print(f"{what}: NOT built: {e}", flush=True); return False
-    prepared = attempt("the bridges", "cmake", "-S", os.path.join(HERE, "bridges"), "-B", out, "-DSOURCES=" + slashes(sources), "-DCMAKE_BUILD_TYPE=Release")
+    def prepare(what, folder, *settings):
+        return attempt(what, "cmake", "-S", os.path.join(HERE, "bridges"), "-B", folder, "-DSOURCES=" + slashes(sources), "-DCMAKE_BUILD_TYPE=Release", *settings), folder
+    ours = prepare("the bridges", out)
+    # The booleans of Cherchi et al. change the way the processor rounds. GCC moves arithmetic across that
+    # change, also with the options of the authors, and then they crash on most cases. Clang does not.
+    clang = ours if EXE else prepare("cherchi", os.path.join(top, "cherchi-build"), "-DCMAKE_C_COMPILER=clang", "-DCMAKE_CXX_COMPILER=clang++")
     # SolveSpace wants to be the top project, so it gets our bridge as an addition.
     apart = os.path.join(top, "solvespace-build")
     solvespace = attempt("solvespace", "cmake", "-S", os.path.join(sources, "solvespace"), "-B", apart, "-DCMAKE_BUILD_TYPE=Release", "-DENABLE_GUI=OFF", "-DENABLE_CLI=ON", "-DENABLE_TESTS=OFF",
-                         "-DCMAKE_POSITION_INDEPENDENT_CODE=ON", "-DCMAKE_PROJECT_solvespace_INCLUDE=" + slashes(os.path.join(HERE, "bridges", "solvespace.cmake")))
+                         "-DCMAKE_POSITION_INDEPENDENT_CODE=ON", "-DCMAKE_PROJECT_solvespace_INCLUDE=" + slashes(os.path.join(HERE, "bridges", "solvespace.cmake"))), apart
     ready = os.path.join(top, "bridges")
     os.makedirs(ready, exist_ok=True)
     for target in ("corefine", "nef", "geogram_bridge", "cherchi", "sisl_bridge", "gotools_bridge", "solvespace_bridge"):
-        can, where = (solvespace, apart) if target == "solvespace_bridge" else (prepared, out)
+        can, where = {"solvespace_bridge": solvespace, "cherchi": clang}.get(target, ours)
         if can: attempt(target, "cmake", "--build", where, "--config", "Release", "--target", target, "-j", os.environ.get("BUILD_JOBS", "3"))
-    for place in (out, apart, os.path.join(sources, "cgal", "auxiliary", "gmp", "bin")):
+    for place in (out, clang[1], apart, os.path.join(sources, "cgal", "auxiliary", "gmp", "bin")):
         for folder, _, files in os.walk(place):
             for f in files:
                 if f.endswith((".dll", ".so")) and "debug" not in folder.lower(): shutil.copy(os.path.join(folder, f), ready)
