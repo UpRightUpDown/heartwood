@@ -116,10 +116,7 @@ impl NurbsCurve {
         for k in 0..=2 * n as usize {
             let t = at(k as f64);
             let w = if k % 2 == 1 { cosh(half) } else { 1.0 };
-            pts.push(hom(
-                frame.o * w + frame.x * (a * cosh(t)) + frame.y * (b * sinh(t)),
-                w,
-            ));
+            pts.push(hom(frame.o * w + frame.x * (a * cosh(t)) + frame.y * (b * sinh(t)), w));
             if k % 2 == 0 && k > 0 {
                 knots.extend([t; 2]);
             }
@@ -133,11 +130,7 @@ impl NurbsCurve {
     pub fn make_compatible(curves: &[NurbsCurve]) -> Result<Vec<NurbsCurve>, NurbsError> {
         let mut lines: Vec<Lines> = curves.iter().map(|c| c.lines()).collect();
         unify(&mut lines)?;
-        Ok(lines
-            .into_iter()
-            .zip(curves)
-            .map(|(l, c)| Self::build(l, c.is_rational()))
-            .collect())
+        Ok(lines.into_iter().zip(curves).map(|(l, c)| Self::build(l, c.is_rational())).collect())
     }
 }
 
@@ -269,13 +262,7 @@ impl NurbsSurface {
                 })
             })
             .collect();
-        Self::from_homogeneous(
-            curve.degree(),
-            1,
-            curve.knots().to_vec(),
-            vec![v0, v0, v1, v1],
-            pts,
-        )
+        Self::from_homogeneous(curve.degree(), 1, curve.knots().to_vec(), vec![v0, v0, v1, v1], pts)
     }
 
     /// Whether two surfaces are proved to be within `tol` of each other, border and
@@ -306,8 +293,10 @@ impl NurbsSurface {
         if unify(&mut rows).is_err() {
             return false;
         }
-        let turned = |r: &Lines, own: Lines| {
-            Lines { n: r.pts.len() / r.n, pts: transposed(&r.pts, r.n), ..own }
+        let turned = |r: &Lines, own: Lines| Lines {
+            n: r.pts.len() / r.n,
+            pts: transposed(&r.pts, r.n),
+            ..own
         };
         let mut columns = [turned(&rows[0], self.columns()), turned(&rows[1], o.columns())];
         if unify(&mut columns).is_err() {
@@ -345,10 +334,7 @@ impl NurbsSurface {
     /// weights would need a negative weight in between.
     pub fn loft(sections: &[NurbsCurve], degree_v: usize) -> Result<Self, NurbsError> {
         if sections.len() < 2 {
-            return Err(NurbsError::PointCount {
-                needed: 2,
-                got: sections.len(),
-            });
+            return Err(NurbsError::PointCount { needed: 2, got: sections.len() });
         }
         let mut lines: Vec<Lines> = sections.iter().map(|c| c.lines()).collect();
         lines.iter_mut().for_each(plain);
@@ -386,10 +372,5 @@ fn plain(l: &mut Lines) {
 
 /// The plane that holds the axis and the x direction, for profiles.
 fn upright(frame: &Frame, o: Point) -> Frame {
-    Frame {
-        o,
-        x: frame.x,
-        y: frame.z,
-        z: -frame.y,
-    }
+    Frame { o, x: frame.x, y: frame.z, z: -frame.y }
 }

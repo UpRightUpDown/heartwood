@@ -85,33 +85,21 @@ impl Textbook {
 fn main() {
     let n = 20;
     let wave = |x: f64, y: f64| Vec3::new(x, y, sin_cos(3.0 * x).0 * sin_cos(2.0 * y).1);
-    let grid: Vec<Point> = (0..n * n)
-        .map(|k| wave((k % n) as f64 / 5.0, (k / n) as f64 / 5.0))
-        .collect();
+    let grid: Vec<Point> =
+        (0..n * n).map(|k| wave((k % n) as f64 / 5.0, (k / n) as f64 / 5.0)).collect();
     let s = NurbsSurface::interpolate_grid(&grid, n, 3, 3).unwrap();
     let weights = (0..n * n).map(|k| 1.0 + 0.1 * (k % 7) as f64).collect();
     let (ku, kv) = (s.knots().0.to_vec(), s.knots().1.to_vec());
-    let pts = s
-        .control_points()
-        .iter()
-        .map(|h| Vec3::new(h[0], h[1], h[2]))
-        .collect();
+    let pts = s.control_points().iter().map(|h| Vec3::new(h[0], h[1], h[2])).collect();
     let r = NurbsSurface::new(3, 3, ku.clone(), kv, pts, Some(weights)).unwrap();
-    let textbook = Textbook {
-        knots: ku,
-        net: s.control_points().to_vec(),
-        n,
-    };
+    let textbook = Textbook { knots: ku, net: s.control_points().to_vec(), n };
 
     let ((_, u1), (_, v1)) = s.domain();
     const M: usize = 5000;
     let at: Vec<(f64, f64)> = (0..M)
         .map(|k| {
             let k = k as f64;
-            (
-                u1 * (k * 0.618_033_988_7).fract(),
-                v1 * (k * 0.754_877_666_2).fract(),
-            )
+            (u1 * (k * 0.618_033_988_7).fract(), v1 * (k * 0.754_877_666_2).fract())
         })
         .collect();
     println!("bicubic surface, {n} x {n} points, parameters in random order");
@@ -144,12 +132,7 @@ fn main() {
         });
         let near: Vec<(Point, Vec2)> = at[..2000]
             .iter()
-            .map(|&(u, v)| {
-                (
-                    s.eval(u, v) + s.normal(u, v) * 0.1,
-                    Vec2::new(u + 0.01, v - 0.01),
-                )
-            })
+            .map(|&(u, v)| (s.eval(u, v) + s.normal(u, v) * 0.1, Vec2::new(u + 0.01, v - 0.01)))
             .collect();
         time(&format!("  {name} project_local"), near.len(), || {
             all(&near, |&(p, h)| s.project_local(p, h));
@@ -169,25 +152,19 @@ fn main() {
 
     for degree in [2, 5, 9] {
         let s = NurbsSurface::interpolate_grid(&grid, n, degree, degree).unwrap();
-        time(&format!("  degree {degree} x {degree} d1"), M, || {
-            all(&at, |&(u, v)| s.d1(u, v))
-        });
+        time(&format!("  degree {degree} x {degree} d1"), M, || all(&at, |&(u, v)| s.d1(u, v)));
     }
 
     println!("cubic curve, 50 points");
-    let row: Vec<Point> = (0..50)
-        .map(|i| wave(i as f64 / 10.0, i as f64 / 20.0))
-        .collect();
+    let row: Vec<Point> = (0..50).map(|i| wave(i as f64 / 10.0, i as f64 / 20.0)).collect();
     let c = NurbsCurve::interpolate(&row, 3, Spacing::Chord, (None, None)).unwrap();
     let t1 = c.domain().1;
     let ts: Vec<f64> = at.iter().map(|x| x.0 / u1 * t1).collect();
     time("  eval", M, || all(&ts, |&t| c.eval(t)));
     time("  d1", M, || all(&ts, |&t| c.d1(t)));
     time("  d2", M, || all(&ts, |&t| c.d2(t)));
-    let near: Vec<(Point, f64)> = ts[..2000]
-        .iter()
-        .map(|&t| (c.eval(t) + Vec3::new(0.1, 0.05, 0.1), t + 0.01))
-        .collect();
+    let near: Vec<(Point, f64)> =
+        ts[..2000].iter().map(|&t| (c.eval(t) + Vec3::new(0.1, 0.05, 0.1), t + 0.01)).collect();
     time("  project from a hint", near.len(), || {
         all(&near, |&(p, t)| c.project(p, Some(t), c.domain()));
     });
@@ -195,9 +172,7 @@ fn main() {
         all(&near, |&(p, _)| c.project(p, None, c.domain()));
     });
 
-    let dense: Vec<Point> = (0..2000)
-        .map(|i| wave(i as f64 / 400.0, i as f64 / 800.0))
-        .collect();
+    let dense: Vec<Point> = (0..2000).map(|i| wave(i as f64 / 400.0, i as f64 / 800.0)).collect();
     time("  interpolate 50 points", 1, || {
         black_box(NurbsCurve::interpolate(&row, 3, Spacing::Chord, (None, None)).unwrap());
     });

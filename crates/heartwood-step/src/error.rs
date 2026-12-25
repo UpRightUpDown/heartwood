@@ -35,13 +35,7 @@ pub struct StepError(Box<Inner>);
 impl StepError {
     #[cold]
     pub(crate) fn new(kind: ErrorKind, at: usize, message: impl Into<String>) -> StepError {
-        StepError(Box::new(Inner {
-            kind,
-            at,
-            line: 0,
-            entity: None,
-            message: message.into(),
-        }))
+        StepError(Box::new(Inner { kind, at, line: 0, entity: None, message: message.into() }))
     }
     /// Names the instance the error belongs to, unless one is named already.
     pub(crate) fn entity(mut self, id: u64) -> StepError {
@@ -129,11 +123,6 @@ impl fmt::Display for Warning {
 
 impl From<StepError> for Warning {
     fn from(e: StepError) -> Warning {
-        Warning {
-            kind: e.0.kind,
-            line: e.0.line,
-            instance: e.0.entity,
-            message: e.0.message,
-        }
+        Warning { kind: e.0.kind, line: e.0.line, instance: e.0.entity, message: e.0.message }
     }
 }

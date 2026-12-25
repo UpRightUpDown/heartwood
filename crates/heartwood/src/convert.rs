@@ -1,8 +1,8 @@
 //! Solids in terms of NURBS alone, for systems that know nothing else.
 
+use crate::TOL;
 use crate::geom::nurbs::{NurbsCurve, NurbsError, NurbsSurface};
 use crate::geom::{Curve, FreeError, Surface};
-use crate::TOL;
 use crate::math::{Aabb, Point, Vec3, atan2};
 use crate::topo::{Body, Edge, EdgeGeom, EdgeId, Face, FaceId, Fin, VertId, work_surface};
 use std::f64::consts::{FRAC_PI_2, TAU};
@@ -21,7 +21,9 @@ pub enum ConvertError {
 impl fmt::Display for ConvertError {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
         match self {
-            ConvertError::Torus(id) => write!(f, "face {} is on a torus that crosses its axis", id.0),
+            ConvertError::Torus(id) => {
+                write!(f, "face {} is on a torus that crosses its axis", id.0)
+            }
             ConvertError::Nurbs(id, e) => write!(f, "face {}: {e}", id.0),
             ConvertError::Free(id, e) => write!(f, "face {}: {e}", id.0),
         }
@@ -100,10 +102,11 @@ fn curve(g: &EdgeGeom) -> Option<NurbsCurve> {
 fn surface(s: &Surface, near: &Aabb, id: FaceId) -> Result<(Surface, bool), ConvertError> {
     let f = s.frame();
     let range = |d: Vec3| {
-        let (lo, hi) = near.corners().iter().map(|&p| (p - f.o).dot(d)).fold(
-            (f64::INFINITY, f64::NEG_INFINITY),
-            |r, x| (r.0.min(x), r.1.max(x)),
-        );
+        let (lo, hi) = near
+            .corners()
+            .iter()
+            .map(|&p| (p - f.o).dot(d))
+            .fold((f64::INFINITY, f64::NEG_INFINITY), |r, x| (r.0.min(x), r.1.max(x)));
         let pad = 0.05 * near.diagonal();
         (lo - pad, hi + pad)
     };

@@ -62,12 +62,7 @@ fn with_long_edges(edge: Curve) -> String {
     let l = [1, 2, 3].map(|i| straight(c[i], c[(i + 1) % 4]));
     prism(
         1.0,
-        &[
-            (c[0], edge, Some(&wall)),
-            (c[1], &l[0], None),
-            (c[2], &l[1], None),
-            (c[3], &l[2], None),
-        ],
+        &[(c[0], edge, Some(&wall)), (c[1], &l[0], None), (c[2], &l[1], None), (c[3], &l[2], None)],
     )
 }
 
@@ -143,7 +138,8 @@ fn a_file_may_say_that_it_is_less_exact() {
     };
     let stating = |t: &str, x: f64| {
         let unit = lines(t, "(LENGTH_UNIT")[0].split('=').next().unwrap();
-        let new = format!("#9999=UNCERTAINTY_MEASURE_WITH_UNIT(LENGTH_MEASURE({x:?}),{unit},'','');\n");
+        let new =
+            format!("#9999=UNCERTAINTY_MEASURE_WITH_UNIT(LENGTH_MEASURE({x:?}),{unit},'','');\n");
         let c = "GLOBAL_UNIT_ASSIGNED_CONTEXT";
         more(&t.replace(c, &format!("GLOBAL_UNCERTAINTY_ASSIGNED_CONTEXT((#9999)){c}")), &new)
     };

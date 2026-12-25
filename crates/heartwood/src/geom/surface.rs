@@ -4,8 +4,10 @@
 use super::Mover;
 use super::free::Free;
 use super::nurbs::NurbsSurface;
-use crate::math::{Aabb, Frame, Point, Transform, Vec2, Vec3, asin, atan2, sin_cos, sq, wrap_angle};
 use crate::math::vec::vec2;
+use crate::math::{
+    Aabb, Frame, Point, Transform, Vec2, Vec3, asin, atan2, sin_cos, sq, wrap_angle,
+};
 use std::f64::consts::TAU;
 use std::sync::Arc;
 
@@ -451,13 +453,9 @@ impl Surface {
                 let da = (sin * c2 - cos * s2).abs();
                 ((r1 - r2).abs() + axis_off(f, g) + da * reach / (cos * c2) <= tol).then_some(true)
             }
-            (
-                Surface::Torus { f, major, minor },
-                Surface::Torus { f: g, major: m2, minor: n2 },
-            ) => {
+            (Surface::Torus { f, major, minor }, Surface::Torus { f: g, major: m2, minor: n2 }) => {
                 let s = f.z.cross(g.z).norm() * torus_reach(*major, *minor);
-                ((major - m2).abs() + (minor - n2).abs() + f.o.dist(g.o) + s <= tol)
-                    .then_some(true)
+                ((major - m2).abs() + (minor - n2).abs() + f.o.dist(g.o) + s <= tol).then_some(true)
             }
             (Surface::Nurbs(a), Surface::Nurbs(b)) if a == b => Some(true),
             (Surface::Nurbs(s), o) | (o, Surface::Nurbs(s)) => s.lies_on(o, region, tol, None),

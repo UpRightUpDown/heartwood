@@ -62,7 +62,8 @@ fn a_vertex_holds_the_ends_of_its_edges() {
     let part = with_gaps(&plate, |_| 1e-3, |_| 1e-5);
     assert!(nested(&part) && part.gap() == 1e-3);
     check(&part, 1e-7).unwrap();
-    let tool = cylinder(&Frame::from_z(vec3(0.0, 0.0, -1.0), vec3(0.1, 0.0, 1.0).unit()), 4.0, 20.0);
+    let tool =
+        cylinder(&Frame::from_z(vec3(0.0, 0.0, -1.0), vec3(0.1, 0.0, 1.0).unit()), 4.0, 20.0);
     for op in [Op::Subtract, Op::Union, Op::Intersect] {
         let got = boolean(&part, &tool, op).unwrap();
         assert!(nested(&got), "{op:?}");
@@ -105,7 +106,8 @@ fn a_gap_does_not_grow_into_a_neighbour() {
     // below the face. The rim of its foot has to reach the face.
     let pad = |slit: f64| {
         let low = block_between(vec3(5.0, 5.0, 10.0), vec3(35.0, 40.0, 15.0));
-        subtract(&low, &block_between(vec3(20.0, 10.0, 9.0), vec3(20.0 + slit, 20.0, 12.0))).unwrap()
+        subtract(&low, &block_between(vec3(20.0, 10.0, 9.0), vec3(20.0 + slit, 20.0, 12.0)))
+            .unwrap()
     };
     let got = union(&part, &pad(0.5)).unwrap();
     assert!(got.gap() < 1.1 * off, "{:e}", got.gap());
@@ -130,7 +132,8 @@ fn two_edges_meet_within_the_sum_of_their_gaps() {
         // More than the larger one, less than both together.
         let apart = 0.9 * (g + h);
         let part = with_gaps(&a, |_| g, |v| v.tol);
-        let tool = with_gaps(&b.transformed(&Transform::translate(Vec3::X * apart)), |_| h, |v| v.tol);
+        let tool =
+            with_gaps(&b.transformed(&Transform::translate(Vec3::X * apart)), |_| h, |v| v.tol);
         let got = union(&part, &tool).unwrap();
         assert_eq!(got.shells().len(), 1, "gaps {g:e} and {h:e}");
         let exact = union(&a, &b.transformed(&Transform::translate(Vec3::X * apart))).unwrap();
@@ -170,7 +173,8 @@ fn a_gap_only_matters_where_it_is() {
     let hole = cylinder(&Frame::from_z(vec3(35.0, 15.0, -1.0), Vec3::Z), 5e-4, 12.0);
     let step = block_between(vec3(30.0, 20.0, 10.0 - 1e-4), vec3(41.0, 31.0, 11.0));
     let pad = block_between(vec3(20.0, 2.0, 10.0), vec3(25.0, 6.0, 10.0 + 1e-4));
-    let slots = [35.0, 36.0 + 1e-4].map(|x| block_between(vec3(x, 2.0, 5.0), vec3(x + 1.0, 8.0, 11.0)));
+    let slots =
+        [35.0, 36.0 + 1e-4].map(|x| block_between(vec3(x, 2.0, 5.0), vec3(x + 1.0, 8.0, 11.0)));
     let build = |b: &Body| {
         let b = subtract(&subtract(b, &hole).unwrap(), &step).unwrap();
         slots.iter().fold(union(&b, &pad).unwrap(), |b, s| subtract(&b, s).unwrap())
@@ -247,7 +251,12 @@ fn faces_become_one_only_within_the_gaps() {
         assert!(got.gap() <= 1e-4 * 1.0001, "{:e}", got.gap());
         for (_, e) in got.edges() {
             let line = matches!(e.geom.curve, Curve::Line { .. });
-            assert!(line && e.uses.iter().all(|u| matches!(got.face(u.face).surface, Surface::Plane(_))));
+            assert!(
+                line && e
+                    .uses
+                    .iter()
+                    .all(|u| matches!(got.face(u.face).surface, Surface::Plane(_)))
+            );
         }
     }
 }

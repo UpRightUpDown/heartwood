@@ -113,8 +113,14 @@ fn small_features_survive_beside_a_large_gap() {
     let off = 1e-2;
     // Only the face at the low end of x moves.
     let mut part = plate.clone();
-    let side = plate.faces().find(|(_, f)| f.surface.dist(Vec3::ZERO).abs() < 1e-9
-        && f.surface.dist(vec3(0.0, 30.0, 10.0)).abs() < 1e-9).unwrap().0;
+    let side = plate
+        .faces()
+        .find(|(_, f)| {
+            f.surface.dist(Vec3::ZERO).abs() < 1e-9
+                && f.surface.dist(vec3(0.0, 30.0, 10.0)).abs() < 1e-9
+        })
+        .unwrap()
+        .0;
     let f = part.remove_face(side).unwrap();
     let s = f.surface.transformed(&Transform::translate(vec3(off, 0.0, 0.0))).0;
     let loops: Vec<Vec<_>> = f.loops.iter().map(|l| l.iter().copied().collect()).collect();
@@ -205,10 +211,12 @@ fn flush_tools_do_not_depend_on_a_turn() {
             let mut r = |a: f64, b: f64| a + (b - a) * rng.unit();
             // Some reach over the rim, others stay inside.
             let (x, y) = (r(-5.0, 30.0), r(-5.0, 20.0));
-            let tool = block_between(vec3(x, y, 20.0), vec3(x + r(2.0, 15.0), y + r(2.0, 15.0), 25.0));
+            let tool =
+                block_between(vec3(x, y, 20.0), vec3(x + r(2.0, 15.0), y + r(2.0, 15.0), 25.0));
             for op in OPS {
                 let count = |t: &Transform| {
-                    boolean(&part.transformed(t), &tool.transformed(t), op).map(|b| (b.face_count(), b.shells().len()))
+                    boolean(&part.transformed(t), &tool.transformed(t), op)
+                        .map(|b| (b.face_count(), b.shells().len()))
                 };
                 let want = count(&Transform::IDENTITY);
                 for k in 1..5 {

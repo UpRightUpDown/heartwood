@@ -69,7 +69,10 @@ mod tests {
             let line = Curve::Line { o: vec3(x, 0.0, -9.0), d: vec3(0.0, 0.0, 1.0) };
             let found = curve_surface(&line, 0.0, 20.0, &barrel, 1e-9);
             let at: Vec<f64> = found.points().iter().map(|z| z.t - 9.0).collect();
-            assert!(at.len() == 2 && (at[0] + end).abs() < 1e-7 && (at[1] - end).abs() < 1e-7, "{x} {at:?}");
+            assert!(
+                at.len() == 2 && (at[0] + end).abs() < 1e-7 && (at[1] - end).abs() < 1e-7,
+                "{x} {at:?}"
+            );
         }
     }
 }

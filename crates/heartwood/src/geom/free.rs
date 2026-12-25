@@ -122,11 +122,8 @@ impl PartialEq for Free {
 impl Free {
     pub fn new(s: &NurbsSurface) -> Result<Free, FreeError> {
         check_smooth(s)?;
-        let mut s = if s.closed_v() && !s.closed_u() {
-            s.swapped().reversed_v()
-        } else {
-            s.clone()
-        };
+        let mut s =
+            if s.closed_v() && !s.closed_u() { s.swapped().reversed_v() } else { s.clone() };
         let size = s.bbox(s.domain().0, s.domain().1).diagonal();
         let ends = poles(&s);
         let at_ends = |v: &[Pole], low: bool| {
@@ -223,7 +220,9 @@ impl Free {
             }
         }
         let uv = self.s.project(p, None);
-        self.settle(p, uv).or_else(|| self.beside_pole(p)).unwrap_or_else(|| self.in_pole(p, uv, uv))
+        self.settle(p, uv)
+            .or_else(|| self.beside_pole(p))
+            .unwrap_or_else(|| self.in_pole(p, uv, uv))
     }
     /// A point in a pole gets the very height of the pole, and the column of
     /// `hint`, since all columns meet there.
@@ -236,7 +235,8 @@ impl Free {
     /// about as close as the right place, and there `u` can be anything.
     fn beside_pole(&self, p: Point) -> Option<Vec2> {
         let far = |x: &&Pole| x.p.dist2(p);
-        let pole = self.poles.iter().filter(|x| !x.sideways).min_by(|a, b| far(a).total_cmp(&far(b)))?;
+        let pole =
+            self.poles.iter().filter(|x| !x.sideways).min_by(|a, b| far(a).total_cmp(&far(b)))?;
         let ((u0, u1), (v0, v1)) = self.s.domain();
         let r = pole.p.dist(p);
         let at = |k: i32| {
@@ -378,7 +378,8 @@ impl Free {
             [0, nu - 1, nu * (nv - 1), nu * nv - 1].iter().for_each(|&k| b.add(net[k]));
             known.set(b);
             // How far the rows and the columns are from straight.
-            let bent = |step: usize, k: usize| (net[k] + net[k + 2 * step] - net[k + step] * 2.0).norm2();
+            let bent =
+                |step: usize, k: usize| (net[k] + net[k + 2 * step] - net[k + step] * 2.0).norm2();
             let (mut rows, mut columns) = (0.0f64, 0.0f64);
             for k in 0..nu * nv {
                 if k % nu + 2 < nu {
@@ -510,7 +511,8 @@ impl Free {
             // surface may take up only a small part of the piece.
             let few = (0..9).map(|i| (0.07 + 0.43 * (i % 3) as f64, 0.05 + 0.45 * (i / 3) as f64));
             let more = if o.free().is_some() { 81 } else { 0 };
-            let more = (0..more).map(|i| (0.02 + 0.12 * (i % 9) as f64, 0.02 + 0.12 * (i / 9) as f64));
+            let more =
+                (0..more).map(|i| (0.02 + 0.12 * (i % 9) as f64, 0.02 + 0.12 * (i / 9) as f64));
             for uv in few.chain(more).map(|(x, y)| at(x, y)) {
                 let p = self.eval(uv);
                 if !region.contains(p) {
@@ -555,7 +557,8 @@ impl Free {
         if !(d.abs() <= tol) {
             return Beside::Away;
         }
-        let step = |d: Vec3, (a, b): (f64, f64)| (0.3 * size / d.norm().max(1e-300)).min(0.5 * (b - a));
+        let step =
+            |d: Vec3, (a, b): (f64, f64)| (0.3 * size / d.norm().max(1e-300)).min(0.5 * (b - a));
         let (hu, hv) = (step(du, part.0), step(dv, part.1));
         let mut seen = false;
         for (x, y) in [(-1.0, -0.9), (0.9, 1.0), (-0.9, 1.0), (1.0, -0.9), (0.45, 0.1)] {
@@ -648,7 +651,16 @@ impl Free {
         let (axis, spread) = join((a.axis, a.spread), (b.axis, b.spread));
         let slab = [a, b].map(|c| c.slab_along(axis));
         let slab = (slab[0].0.min(slab[1].0), slab[0].1.max(slab[1].1));
-        Cell { bbox, axis, spread, u, v, slab, part: Part::Block, halves: Some(Box::new(two)).into() }
+        Cell {
+            bbox,
+            axis,
+            spread,
+            u,
+            v,
+            slab,
+            part: Part::Block,
+            halves: Some(Box::new(two)).into(),
+        }
     }
 
     fn split(&self, c: &Cell) -> Option<[Cell; 2]> {
@@ -697,7 +709,16 @@ impl Free {
         let high = net.iter().map(|h| self::at(h).dot(cone.axis));
         let slab = high.fold((f64::INFINITY, f64::NEG_INFINITY), |s, h| (s.0.min(h), s.1.max(h)));
         let part = Part::Patch(i, j, x, y, depth);
-        Cell { bbox, axis: cone.axis, spread: cone.half_angle, u, v, slab, part, halves: OnceLock::new() }
+        Cell {
+            bbox,
+            axis: cone.axis,
+            spread: cone.half_angle,
+            u,
+            v,
+            slab,
+            part,
+            halves: OnceLock::new(),
+        }
     }
 }
 
@@ -759,9 +780,7 @@ fn check_even(s: &NurbsSurface) -> Result<(), FreeError> {
     let (bu, bv) = s.breaks();
     for (k, b) in s.boxes().iter().enumerate() {
         let (i, j) = (k % (bu.len() - 1), k / (bu.len() - 1));
-        for (along_v, b01, n, i) in
-            [(false, bu, s.degrees().0, i), (true, bv, s.degrees().1, j)]
-        {
+        for (along_v, b01, n, i) in [(false, bu, s.degrees().0, i), (true, bv, s.degrees().1, j)] {
             // The derivative is at most the degree times the longest step between
             // control points, over the range. This is for weights that are about
             // even. A parameter is rounded by half a unit of its last digit.
@@ -865,11 +884,8 @@ fn goes_on(t: &NurbsSurface, side: usize, by: f64) -> bool {
         // the plane across its axis.
         let mut todo: SmallVec<[(f64, f64, u32); 8]> = smallvec![(0.0, 1.0, 0)];
         while let Some((a, b, depth)) = todo.pop() {
-            let cone = if along_v {
-                t.cone_of(l, k, (a, b), part)
-            } else {
-                t.cone_of(k, l, part, (a, b))
-            };
+            let cone =
+                if along_v { t.cone_of(l, k, (a, b), part) } else { t.cone_of(k, l, part, (a, b)) };
             if cone.half_angle < 0.5 * std::f64::consts::PI {
                 continue;
             }

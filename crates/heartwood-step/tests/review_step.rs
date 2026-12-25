@@ -535,7 +535,8 @@ fn dome(major: f64, minor: f64, h: f64, form: Option<bool>) -> (String, f64) {
 /// The kernel knows such a point only on free-form surfaces.
 #[test]
 fn a_tube_up_to_the_point_on_its_axis_is_read() {
-    for (major, minor, h) in [(0.05, 1.0, 0.2), (3.0, 5.0, 1.0), (4.9, 5.0, 0.3), (0.01, 0.5, 0.0)] {
+    for (major, minor, h) in [(0.05, 1.0, 0.2), (3.0, 5.0, 1.0), (4.9, 5.0, 0.3), (0.01, 0.5, 0.0)]
+    {
         for form in [Some(true), Some(false), None] {
             let (t, want) = dome(major, minor, h, form);
             let import = get(&t);

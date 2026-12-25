@@ -27,9 +27,7 @@ pub fn stl(m: &Mesh, w: &mut impl Write) -> Result<()> {
     for t in 0..m.triangles.len() {
         let mut rec = [0u8; 50];
         let corners = m.triangles[t].map(|i| m.positions[i as usize].map(|x| x as f32));
-        let values = flat_normal(m, t)
-            .into_iter()
-            .chain(corners.into_iter().flatten());
+        let values = flat_normal(m, t).into_iter().chain(corners.into_iter().flatten());
         for (to, x) in rec.as_chunks_mut::<4>().0.iter_mut().zip(values) {
             *to = x.to_le_bytes();
         }
@@ -70,11 +68,7 @@ pub fn obj(m: &Mesh, w: &mut impl Write) -> Result<()> {
         }
         let p = m.triangles[t].map(|i| i as u64 + 1);
         let n = m.triangle_normals[t].map(|i| i as u64 + 1);
-        writeln!(
-            w,
-            "f {}//{} {}//{} {}//{}",
-            p[0], n[0], p[1], n[1], p[2], n[2]
-        )?;
+        writeln!(w, "f {}//{} {}//{} {}//{}", p[0], n[0], p[1], n[1], p[2], n[2])?;
     }
     Ok(())
 }
@@ -216,10 +210,7 @@ mod tests {
         assert_eq!(s.matches("vertex ").count(), 3 * nt);
         let s = String::from_utf8(file(|w| obj(&m, w))).unwrap();
         let lines = |p: &str| s.lines().filter(|l| l.starts_with(p)).count();
-        assert_eq!(
-            (lines("v "), lines("vn "), lines("f ")),
-            (np, m.normals.len(), nt)
-        );
+        assert_eq!((lines("v "), lines("vn "), lines("f ")), (np, m.normals.len(), nt));
         assert_eq!(lines("g "), 2);
         // Positions survive the trip through text unchanged.
         let back: Vec<f64> = s
@@ -236,16 +227,11 @@ mod tests {
     #[test]
     fn a_glb_has_consistent_lengths_and_one_primitive_for_each_body() {
         let o = MeshOptions::default();
-        let bodies = [
-            block(&Frame::WORLD, vec3(1.0, 2.0, 3.0)),
-            cone(&Frame::WORLD, 1.0, 0.5, 2.0),
-        ];
+        let bodies =
+            [block(&Frame::WORLD, vec3(1.0, 2.0, 3.0)), cone(&Frame::WORLD, 1.0, 0.5, 2.0)];
         let m = bodies.map(|b| mesh(&b, &o));
         let b = file(|w| glb(&m, w));
-        assert_eq!(
-            (&b[..4], u32_at(&b, 4), u32_at(&b, 8)),
-            (&b"glTF"[..], 2, b.len())
-        );
+        assert_eq!((&b[..4], u32_at(&b, 4), u32_at(&b, 8)), (&b"glTF"[..], 2, b.len()));
         let json = u32_at(&b, 12);
         assert_eq!((json % 4, &b[16..20]), (0, &b"JSON"[..]));
         let text = std::str::from_utf8(&b[20..20 + json]).unwrap();

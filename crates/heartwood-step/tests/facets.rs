@@ -60,10 +60,9 @@ fn apart(h: &mut Hand, m: &Mesh, number: impl Fn(f64) -> String) -> Vec<usize> {
         points.reverse();
         let l = list(h, &points, &number);
         let pick = rows(&[(1..=n).rev().collect()]);
-        faces.push(h.add(&format!(
-            "TRIANGULATED_FACE('',#{l},{n},((0.,0.,1.)),$,{pick},({}))",
-            rows(&t)
-        )));
+        faces.push(
+            h.add(&format!("TRIANGULATED_FACE('',#{l},{n},((0.,0.,1.)),$,{pick},({}))", rows(&t))),
+        );
     }
     faces
 }
@@ -235,9 +234,8 @@ fn strips_and_fans_are_read() {
     let l = list(&mut h, &points, exact);
     // The sides are one strip, with a point named twice to turn a corner. The bottom is a
     // fan, and the top two strips that hold one triangle each.
-    let sides = h.add(&format!(
-        "COMPLEX_TRIANGULATED_FACE('',#{l},8,(),$,(),((5,1,6,2,7,3,8,4,5,1)),())"
-    ));
+    let sides =
+        h.add(&format!("COMPLEX_TRIANGULATED_FACE('',#{l},8,(),$,(),((5,1,6,2,7,3,8,4,5,1)),())"));
     let caps = h.add(&format!(
         "COMPLEX_TRIANGULATED_FACE('',#{l},8,(),$,(4,3,2,1,5,6,7,8),((5,6,7),(5,5,5,7,8)),((1,2,3,4)))"
     ));

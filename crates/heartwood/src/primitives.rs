@@ -173,7 +173,18 @@ mod tests {
             cone(&f, 0.0, 2.0, 4.0),
             sphere(&f, 2.0),
             torus(&f, 4.0, 1.0),
-            prism(&f, &[vec2(0.0, 0.0), vec2(4.0, 0.0), vec2(4.0, 1.0), vec2(1.0, 1.0), vec2(1.0, 3.0), vec2(0.0, 3.0)], 2.0),
+            prism(
+                &f,
+                &[
+                    vec2(0.0, 0.0),
+                    vec2(4.0, 0.0),
+                    vec2(4.0, 1.0),
+                    vec2(1.0, 1.0),
+                    vec2(1.0, 3.0),
+                    vec2(0.0, 3.0),
+                ],
+                2.0,
+            ),
         ]
     }
 
@@ -210,13 +221,22 @@ mod tests {
         let w = Frame::WORLD;
         let e = ring(&mut b, Vec3::ZERO, &w, 5.0);
         let h = ring(&mut b, vec3(2.0, 0.0, 0.0), &w, 1.0);
-        let c = [vec3(-3.0, -1.0, 0.0), vec3(-1.0, -1.0, 0.0), vec3(-1.0, 1.0, 0.0), vec3(-3.0, 1.0, 0.0)];
+        let c = [
+            vec3(-3.0, -1.0, 0.0),
+            vec3(-1.0, -1.0, 0.0),
+            vec3(-1.0, 1.0, 0.0),
+            vec3(-3.0, 1.0, 0.0),
+        ];
         let v: Vec<_> = c.iter().map(|p| b.add_vertex(*p)).collect();
         let sq: Vec<_> = (0..4).map(|i| b.add_line(v[i], v[(i + 1) % 4])).collect();
         let id = b.add_face(Face::new(
             Surface::Plane(w),
             true,
-            [vec![fin(e, true)], vec![fin(h, false)], (0..4).rev().map(|i| fin(sq[i], false)).collect()],
+            [
+                vec![fin(e, true)],
+                vec![fin(h, false)],
+                (0..4).rev().map(|i| fin(sq[i], false)).collect(),
+            ],
         ));
         let ch = b.chart(id);
         for i in 0..40 {
@@ -249,7 +269,8 @@ mod tests {
             [VertId::NONE; 2],
         );
         let cap = b.add_face(Face::new(Surface::Sphere { f, r: 2.0 }, true, [vec![fin(e, true)]]));
-        let rest = b.add_face(Face::new(Surface::Sphere { f, r: 2.0 }, true, [vec![fin(e, false)]]));
+        let rest =
+            b.add_face(Face::new(Surface::Sphere { f, r: 2.0 }, true, [vec![fin(e, false)]]));
         // Torus sleeve between two tube circles at u = 0 and u = 2.
         let t = Surface::Torus { f, major: 5.0, minor: 1.0 };
         let tube = |b: &mut Body, u: f64| {
@@ -259,7 +280,8 @@ mod tests {
             b.add_edge(Arc::new(EdgeGeom::new(Curve::circle(fr, 1.0), 0.0, TAU)), [VertId::NONE; 2])
         };
         let (t0, t1) = (tube(&mut b, 0.0), tube(&mut b, 2.0));
-        let sleeve = b.add_face(Face::new(t.clone(), true, [vec![fin(t0, false)], vec![fin(t1, true)]]));
+        let sleeve =
+            b.add_face(Face::new(t.clone(), true, [vec![fin(t0, false)], vec![fin(t1, true)]]));
         assert_eq!(b.chart(sleeve).regions().unwrap()[..], [0, 0]);
         for i in 1..200 {
             let (u, v) = (i as f64 * 0.7131, (i as f64 * 0.377).sin() * 1.5);

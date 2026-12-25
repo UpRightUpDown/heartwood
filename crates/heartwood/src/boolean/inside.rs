@@ -30,7 +30,11 @@ pub fn point_in_body(body: &Body, p: Point, tol: f64) -> Option<bool> {
         .into_iter()
         .map(|d| {
             let d = d.unit();
-            (exit(&bb, p, d) * if d.x.abs().max(d.y.abs()).max(d.z.abs()) > 0.9 { 1.0 } else { 9.0 }, d)
+            (
+                exit(&bb, p, d)
+                    * if d.x.abs().max(d.y.abs()).max(d.z.abs()) > 0.9 { 1.0 } else { 9.0 },
+                d,
+            )
         })
         .collect();
     order.sort_by(|a, b| a.0.total_cmp(&b.0));
