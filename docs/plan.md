@@ -53,7 +53,7 @@ The code has to agree with the theory it rests on. Eight areas of theory are rea
 | Meshes | built |
 | C, Python, WebAssembly, command line | built, new functions to be added when they are merged |
 | Own file format | built |
-| Fillets and chamfers | in progress |
+| Fillets with one radius along an edge, and chamfers | built for flat faces, cylinders, cones, spheres and tori. What cannot be built exactly is refused |
 | Shells, offsets, draft, direct edits | in progress |
 | Splines in profiles, lofts, curved sweeps, helices | in progress |
 | Distance and clash between solids, sections and splits by a plane | built |

@@ -200,6 +200,17 @@ class Body : public Owner<HwBody> {
         tell(said, notes);
         return out;
     }
+    /* The edges that go on smoothly from these are rounded or cut off with them. */
+    Body fillet(const std::vector<uint32_t> &edges, double radius) const {
+        Body out;
+        check(hw_fillet(get(), edges.data(), edges.size(), radius, out.put(), nullptr));
+        return out;
+    }
+    Body chamfer(const std::vector<uint32_t> &edges, double distance) const {
+        Body out;
+        check(hw_chamfer(get(), edges.data(), edges.size(), distance, out.put(), nullptr));
+        return out;
+    }
 
     Body translate(double x, double y, double z) const {
         Body out;

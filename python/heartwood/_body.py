@@ -422,6 +422,38 @@ class Body(Object):
             warn(contents(notes).decode())
         return Body(out, self._name)
 
+    def fillet(self, edges: Any, radius: float) -> Body:
+        """Rounds edges with a radius.
+
+        `edges` holds edges, their numbers, or faces, which stand for the edges around them.
+        Edges that go on smoothly from these are rounded too, because a round cannot stop
+        there. An edge that sticks out loses material, and an inner one gets some. A
+        `BlendError` names the edge where the round does not fit or cannot be exact.
+
+        >>> block = hw.block(20, 10, 5)
+        >>> part = block.fillet(block.find_edges(parallel=(0, 0, 1)), 2)
+        >>> round(part.volume, 3)
+        982.832
+        """
+        return self._blended(library.hw_fillet, edges, radius)
+
+    def chamfer(self, edges: Any, distance: float) -> Body:
+        """Cuts edges off, at the same distance from the edge on both faces.
+
+        It takes the same `edges` as `fillet`.
+
+        >>> pin = hw.cylinder(5, 20)
+        >>> part = pin.chamfer(pin.find_face(facing=(0, 0, 1)), 1)
+        >>> round(pin.volume - part.volume, 3)
+        14.661
+        """
+        return self._blended(library.hw_chamfer, edges, distance)
+
+    def _blended(self, function: Callable[..., None], edges: Any, size: float) -> Body:
+        out = Handle()
+        function(self, *self._ids(edges, Edge), size, byref(out), None)
+        return Body(out, self._name)
+
     # Transforms
 
     @overload

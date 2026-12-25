@@ -115,7 +115,7 @@ Write a class with some of the functions of `Kernel`, in `pybench.py` for Python
 
 ## Add a function to Heartwood
 
-When Heartwood learns to round an edge, `fn fillet` in [crates/heartwood-bench/src/kernel.rs](../../crates/heartwood-bench/src/kernel.rs) is all that the cases C11, C15 and C16 wait for. The same goes for `chamfer` and `shell`.
+When Heartwood learns to hollow a body, `fn shell` in [crates/heartwood-bench/src/kernel.rs](../../crates/heartwood-bench/src/kernel.rs) is all that the case C12 waits for. `fn fillet` beside it is an example.
 
 ## While working on Heartwood
 

@@ -36,6 +36,7 @@ What a body can do
     + - &           join, cut, and keep what is common, also with a list of bodies
     union           joins many bodies at once
     Body.hole       drills holes, with a counterbore or a countersink
+    Body.fillet     rounds edges; also chamfer, which cuts them off
     Body.translate  moves; also rotate, scale, mirror, place and transform
     Body.at_points  copies; also linear_pattern, grid_pattern and round_pattern
     Body.volume     measures; also area, mass, centroid and bounds
@@ -67,7 +68,8 @@ What the functions above give
 
 Exceptions, which all are a HeartwoodError
     ArgumentError KindError NotFoundError BooleanError ProfileError SweepError RelateError
-    InvalidBodyError StepError FileError DamagedError TooLargeError ViewError InternalError
+    InvalidBodyError StepError FileError DamagedError TooLargeError ViewError BlendError
+    InternalError
     HeartwoodWarning is for what was done and is probably not what was meant.
 """
 
@@ -103,6 +105,7 @@ from ._files import (
 )
 from ._library import (
     ArgumentError as ArgumentError,
+    BlendError as BlendError,
     BooleanError as BooleanError,
     DamagedError as DamagedError,
     FileError as FileError,

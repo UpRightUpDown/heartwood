@@ -62,6 +62,7 @@
 #![deny(clippy::undocumented_unsafe_blocks)]
 
 pub mod args;
+pub mod blend;
 pub mod body;
 pub mod choose;
 mod explain;
