@@ -416,7 +416,7 @@ fn stock(h: &mut Hostility) {
         count: 3,
         ..ring(0.0)
     };
-    let rings = [ring(0.0), ring(1.0), ring(3.0), wave];
+    let rings = [wave, ring(0.0), ring(1.0), ring(3.0)];
     // SAFETY: four curves.
     let list = unsafe { List::new(rings.as_ptr()) };
     add::<HwRegions>(h, |o| hw_sketch_regions(world, list, 4, 0.01, 0.0, o));
