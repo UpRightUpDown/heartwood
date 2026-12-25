@@ -3,7 +3,7 @@
 #[path = "common/lists.rs"]
 mod lists;
 
-use heartwood::audit::{AuditFailure, audit_body, audit_boolean};
+use heartwood::audit::{AuditFailure, audit_body, audit_boolean, winding};
 use heartwood::geom::Surface;
 use heartwood::math::{Frame, Vec3, vec::vec2, vec::vec3};
 use heartwood::primitives::{block, cylinder, sphere};
@@ -86,6 +86,9 @@ fn single_bodies_are_refused_for_the_right_reason() {
     open.faces.pop();
     let mut turn = Lists::of(&outer);
     turn.faces[0].1 = false;
+    let mut wide = Lists::of(&cylinder(&W, 1.0, 2.0));
+    wide.faces[0].0 = Surface::Cylinder { f: W, r: 1.5 };
+    let wide = wide.body();
     macro_rules! refused {
         ($($body:expr => $why:pat,)+) => {$({
             let got = audit_body(&$body);
@@ -105,12 +108,36 @@ fn single_bodies_are_refused_for_the_right_reason() {
         // The surface of a ring with a lid on top of the tube. It is no boundary of
         // anything, and its volume shows that.
         walled_ring(&W, 3.0, 1.0, &[(0.0, true), (1.0, true), (3.0, false), (4.0, false)]).body() => Volume { .. },
+        // The wall is so wide that the volume does not fit into the box of the edges.
+        wide => Volume { .. },
+        // The same ring with one wall the other way round has no volume at all.
+        walled_ring(&W, 3.0, 1.0, &[(0.0, false)]).body() => InsideOutShell(..),
         sphere(&W.at(Vec3::X * 1.1e7), 1.0) => TooFar,
     }
     // A lump in a void in a block.
     let nested = both(both(outer.clone(), &turned(&cube(Vec3::splat(1.0), 2.0))), &at(1.5));
     assert_eq!(audit_body(&nested), Ok(0));
     assert_eq!(audit_body(&sphere(&W.at(Vec3::X * 9e6), 1.0)), Ok(0));
+}
+
+/// How often a cube winds around a point when one side of it is turned over. Seen from
+/// the height h over its middle, a square of side 2 covers 4 asin(1 / (1 + h^2)).
+#[test]
+fn a_cube_with_one_side_turned_over() {
+    let mut l = Lists::of(&cube(Vec3::splat(-1.0), 2.0));
+    let one = Lists { faces: vec![l.faces[1].clone()], ..Lists::default() }.turned();
+    l.faces[1] = one.faces[0].clone();
+    let b = l.body();
+    let covers = |h: f64| heartwood::math::asin(1.0 / (1.0 + h * h)) / std::f64::consts::PI;
+    assert!((winding(&b, Vec3::ZERO) - 2.0 / 3.0).abs() < 1e-13);
+    for h in [0.1, 1.0, 5.0] {
+        // From outside the top looks away, so it counts below zero where it is right.
+        let got = winding(&b, Vec3::Z * (1.0 + h));
+        assert!((got - 2.0 * covers(h)).abs() < 1e-13, "{h}: {got} {}", covers(h));
+        let got = winding(&b, Vec3::Z * (1.0 - h));
+        let want = if h < 2.0 { 1.0 - 2.0 * covers(h) } else { -2.0 * covers(h) };
+        assert!((got - want).abs() < 1e-13, "{h}: {got} {want}");
+    }
 }
 
 #[test]

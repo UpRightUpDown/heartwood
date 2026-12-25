@@ -37,6 +37,18 @@ fn moving_and_joining_keep_tags_and_tolerances() {
     assert_eq!(two.shells().iter().map(|s| s.len()).collect::<Vec<_>>(), [1, 6]);
 }
 
+/// Every edge leads from each of its faces to the other one.
+#[test]
+fn the_face_beyond_an_edge() {
+    let b = block(&W, Vec3::splat(1.0));
+    for (id, f) in b.faces() {
+        for x in f.fins() {
+            let mate = b.edge(x.edge).mate(x.fwd);
+            assert!(mate.face != id && mate.fwd != x.fwd);
+        }
+    }
+}
+
 #[test]
 fn edges_and_vertices_go_when_nobody_uses_them() {
     let mut b = block(&W, Vec3::splat(1.0));

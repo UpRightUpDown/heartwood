@@ -162,6 +162,15 @@ fn numbers_and_ranges_of_curves() {
         })) => BadRange(_),
         "edges of 5e-8": Lists::of(&block(&W, Vec3::splat(5e-8))) => _,
     }
+    // Two rods that cross meet in two closed curves without a formula. One of them is run
+    // through twice.
+    let side = Frame::from_z(vec3(-3.0, 0.0, 1.0), Vec3::X);
+    let cross = heartwood::boolean::union(&cylinder(&W, 1.0, 2.0), &cylinder(&side, 0.5, 6.0));
+    let cross = Lists::of(&cross.unwrap());
+    let curve = cross.edges.iter().position(|e| matches!(e.0.curve, Curve::Section(_))).unwrap();
+    assert_eq!(asked(&cross), Ok(()));
+    let twice = cross.but(|l| l.curve(curve, |g| (g.curve, g.t0, 2.0 * g.t1 - g.t0)));
+    assert!(matches!(asked(&twice), Err(BadRange(_))), "{:?}", asked(&twice));
     // Two boxes that do not hold the whole edge.
     for (low, high) in [(0.0, 0.5), (0.5, 1.0)] {
         let l = cube().but(|l| {
@@ -286,6 +295,12 @@ fn loops_that_bound_no_region() {
         "a cylinder without rings": whole(Surface::Cylinder { f: W, r: 1.0 }) => Unbounded(_),
         "a cone without rings": whole(Surface::cone(W, 1.0, 0.5)) => Unbounded(_),
         "a plane without a loop": whole(Surface::Plane(W)) => Unbounded(_),
+        // A disc with a wall that goes up without an end.
+        "a rod without a lid": rod().but(|l| {
+            l.faces.pop();
+            l.edges.pop();
+            l.faces[0].2.pop();
+        }) => Unbounded(_),
         "both rings to the left": wound(true, true) => Unbounded(_),
         "both rings to the right": wound(false, false) => Unbounded(_),
         "a wall outside its rings": wound(false, true) => _,
