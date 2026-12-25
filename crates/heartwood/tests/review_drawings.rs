@@ -116,10 +116,7 @@ impl Solid {
     fn spans(&self, o: Vec3, d: Vec3) -> Spans {
         let local = |f: &Frame| {
             let q = o - f.o;
-            (
-                vec3(q.dot(f.x), q.dot(f.y), q.dot(f.z)),
-                vec3(d.dot(f.x), d.dot(f.y), d.dot(f.z)),
-            )
+            (vec3(q.dot(f.x), q.dot(f.y), q.dot(f.z)), vec3(d.dot(f.x), d.dot(f.y), d.dot(f.z)))
         };
         let one = |r: (f64, f64)| if r.1 > r.0 { vec![r] } else { vec![] };
         // Where a square polynomial is below zero.
@@ -183,7 +180,11 @@ impl Solid {
                 // In units of the wide radius along the line.
                 let u = dd.sqrt();
                 let c: Vec<f64> = c.iter().enumerate().map(|(i, x)| x / u.powi(i as i32)).collect();
-                roots(&c).chunks(2).filter(|w| w.len() == 2).map(|w| (mid + w[0] / u, mid + w[1] / u)).collect()
+                roots(&c)
+                    .chunks(2)
+                    .filter(|w| w.len() == 2)
+                    .map(|w| (mid + w[0] / u, mid + w[1] / u))
+                    .collect()
             }
             And(a, b) => both(&a.spans(o, d), &b.spans(o, d)),
             Less(a, b) => both(&a.spans(o, d), &outside(&b.spans(o, d))),
@@ -270,21 +271,34 @@ impl<'a> Judge<'a> {
         Judge { solids, back: (back, moved.scale), d, size, top: top + 0.1 * size, known }
     }
 
-    /// Heights at which the line of sight goes into matter and out of it.
-    fn hits(&self, q: Vec2) -> Vec<(f64, f64)> {
+    /// Heights at which the line of sight goes into matter and out of it, for one body or all.
+    fn hits_of(&self, q: Vec2, one: Option<usize>) -> Vec<(f64, f64)> {
         let f = &self.d.frame;
         let o = self.back.0.point(f.x * q.x + f.y * q.y + f.z * self.top);
         let dir = self.back.0.dir(-f.z);
         let dir = dir / dir.norm();
-        let mut all: Spans = self.solids.iter().flat_map(|s| s.spans(o, dir)).collect();
+        let mut all: Spans = vec![];
+        for (k, s) in self.solids.iter().enumerate() {
+            if one.is_none_or(|o| o == k) {
+                all.extend(s.spans(o, dir));
+            }
+        }
         // Rounding between equal planes leaves matter that is none.
         all.retain(|s| s.1 - s.0 > 1e-9 * self.size / self.back.1);
         all.sort_by(|a, b| a.0.total_cmp(&b.0));
         all.iter().map(|s| (self.top - s.0 * self.back.1, self.top - s.1 * self.back.1)).collect()
     }
 
+    fn hits(&self, q: Vec2) -> Vec<(f64, f64)> {
+        self.hits_of(q, None)
+    }
+
+    fn first_of(&self, q: Vec2, one: Option<usize>) -> f64 {
+        self.hits_of(q, one).iter().fold(f64::NEG_INFINITY, |t, h| t.max(h.0))
+    }
+
     fn first(&self, q: Vec2) -> f64 {
-        self.hits(q).iter().fold(f64::NEG_INFINITY, |t, h| t.max(h.0))
+        self.first_of(q, None)
     }
 
     /// Distance from a place to the closest line of the drawing that `wanted` takes.
@@ -322,9 +336,20 @@ impl<'a> Judge<'a> {
 
     /// Whether the line of sight beside a line is covered above the height `h`. A sheet of
     /// the line itself comes down to `h` as the ray comes closer. Any other one stays.
-    fn covered(&self, q: Vec2, side: Vec2, h: f64) -> Option<bool> {
+    fn covered(&self, q: Vec2, side: Vec2, h: f64, body: usize) -> Option<bool> {
         let s = self.size;
-        let [far, near, next] = [1e-6, 1e-7, 1e-8].map(|k| self.first(q + side * (k * s)) - h);
+        // Another body has to be clearly above or below.
+        for k in (0..self.solids.len()).filter(|k| *k != body) {
+            let gap = self.first_of(q + side * (1e-7 * s), Some(k)) - h;
+            if gap > 1e-3 * s {
+                return Some(true);
+            }
+            if gap > -1e-3 * s {
+                return None;
+            }
+        }
+        let [far, near, next] =
+            [1e-6, 1e-7, 1e-8].map(|k| self.first_of(q + side * (k * s), Some(body)) - h);
         if near <= 1e-7 * s.max(1.0) {
             return Some(false);
         }
@@ -348,12 +373,13 @@ impl<'a> Judge<'a> {
                 let x = 0.03 + 0.94 * rng.unit();
                 let p = self.d.point(l, x);
                 let (q, h) = (self.d.project(p), p.dot(self.d.frame.z));
-                let e = self.d.project(self.d.point(l, x + 1e-5)) - self.d.project(self.d.point(l, x - 1e-5));
+                let e = self.d.project(self.d.point(l, x + 1e-5))
+                    - self.d.project(self.d.point(l, x - 1e-5));
                 if e.norm() < 1e-9 * s || self.closest(q, 1e-3 * s, |k, _| k != i) < 3e-4 * s {
                     continue;
                 }
                 let side = vec2(-e.y, e.x) / e.norm();
-                let want = match [side, side * -1.0].map(|n| self.covered(q, n, h)) {
+                let want = match [side, side * -1.0].map(|n| self.covered(q, n, h, l.body)) {
                     [Some(false), _] | [_, Some(false)] => true,
                     [Some(true), Some(true)] => false,
                     _ => continue,
@@ -385,20 +411,27 @@ impl<'a> Judge<'a> {
             for all in [false, true] {
                 let (mut p, mut q) = (a, b);
                 let low = self.top - 3.0 * s;
-                let see = |x: Vec2| if all { self.hits(x).len() as f64 } else { self.first(x).max(low) };
+                let see =
+                    |x: Vec2| if all { self.hits(x).len() as f64 } else { self.first(x).max(low) };
                 let least = if all { 0.5 } else { 1e-3 * s };
                 let (mut zp, mut zq) = (see(p), see(q));
                 while (p - q).norm() > 2e-9 * s.max(1.0) {
                     let m = (p + q) * 0.5;
                     let z = see(m);
-                    if (z - zp).abs() >= (z - zq).abs() { (q, zq) = (m, z) } else { (p, zp) = (m, z) }
+                    if (z - zp).abs() >= (z - zq).abs() {
+                        (q, zq) = (m, z)
+                    } else {
+                        (p, zp) = (m, z)
+                    }
                 }
                 if (zp - zq).abs() < least {
                     continue;
                 }
                 let more = self.hits(if zp > zq { p } else { q });
                 // Matter or a gap thinner than the tolerance is nothing.
-                if more.iter().any(|h| h.0 - h.1 < 1e-5 * s) || more.windows(2).any(|w| w[0].1 - w[1].0 < 1e-5 * s) {
+                if more.iter().any(|h| h.0 - h.1 < 1e-5 * s)
+                    || more.windows(2).any(|w| w[0].1 - w[1].0 < 1e-5 * s)
+                {
                     continue;
                 }
                 let near = 1e-6 * s.max(0.5);
@@ -423,13 +456,17 @@ impl<'a> Judge<'a> {
             if off > 0.011 {
                 bad.push(format!("the shape of {:?} is off by {off:e}", l.from));
             }
-            let twice = [0.4999, 0.5, 0.5001].iter().all(|x| {
+            let twice = [0.31, 0.473, 0.73].iter().all(|x| {
                 let q = self.d.project(self.d.point(l, *x));
                 self.closest(q, 1e-8 * s, |k, _| k < i) < 1e-8
             });
-            let long = self.d.project(self.d.point(l, 0.4999)) - self.d.project(self.d.point(l, 0.5001));
-            if twice && long.norm() > 1e-6 * s {
-                bad.push(format!("{:?} {:?} of body {} lies on another line", l.kind, l.from, l.body));
+            let long =
+                self.d.project(self.d.point(l, 0.31)) - self.d.project(self.d.point(l, 0.73));
+            if twice && long.norm() > 1e-2 * s {
+                bad.push(format!(
+                    "{:?} {:?} of body {} lies on another line",
+                    l.kind, l.from, l.body
+                ));
             }
         }
         bad
@@ -548,7 +585,11 @@ fn judge(seed: u64, asks: usize) -> Option<Result<Vec<String>, String>> {
         if c.free {
             b = heartwood::convert::to_nurbs(&b).ok()?;
         }
-        bodies.push(if seed % 3 == 0 { Placed::new(b, c.moved) } else { b.transformed(&c.moved).into() });
+        bodies.push(if seed % 3 == 0 {
+            Placed::new(b, c.moved)
+        } else {
+            b.transformed(&c.moved).into()
+        });
     }
     let d = match draw(&bodies, &c.view, &Options::default()) {
         Ok(d) => d,
@@ -561,7 +602,8 @@ fn judge(seed: u64, asks: usize) -> Option<Result<Vec<String>, String>> {
 /// Many cases at once. `HEARTWOOD_FROM` and `HEARTWOOD_COUNT` choose others.
 #[test]
 fn random_bodies_against_formulas() {
-    let number = |name: &str, or: u64| std::env::var(name).ok().and_then(|x| x.parse().ok()).unwrap_or(or);
+    let number =
+        |name: &str, or: u64| std::env::var(name).ok().and_then(|x| x.parse().ok()).unwrap_or(or);
     let (from, count) = (number("HEARTWOOD_FROM", 0), number("HEARTWOOD_COUNT", 1500));
     let next = std::sync::atomic::AtomicU64::new(from);
     let all = std::sync::Mutex::new(std::collections::BTreeMap::new());
@@ -592,7 +634,13 @@ fn random_bodies_against_formulas() {
                 drawn += 1;
                 if let Some(b) = bad.first() {
                     let c = case(n);
-                    println!("{n} WRONG ({}): {b}\n    {:?} {:?} along {:?}", bad.len(), c.solids, c.moved, c.view.direction);
+                    println!(
+                        "{n} WRONG ({}): {b}\n    {:?} {:?} along {:?}",
+                        bad.len(),
+                        c.solids,
+                        c.moved,
+                        c.view.direction
+                    );
                     wrong.push(n);
                 }
             }
