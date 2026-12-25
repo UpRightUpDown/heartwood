@@ -12,4 +12,4 @@ You have about two hours. Hand over at 06:30 UTC at the latest, with whatever is
 6. Finding 5: add points near a saddle until a bound keeps the curve on one side, or refuse.
 7. Findings 8, 9 and 12 as far as the time allows.
 
-Take the ignore mark off each test that passes. Turn the styles `ODD` and `TOLERANT` of the writer into random tests with a fixed seed. Compare the volumes of public files before and after if they can be reached, each in a new empty folder, and put none of them into the repository. A review that found 5 of 10 waits at the end, so correct `docs/research/20-parasolid-files.md` or whichever note describes the reader: what it claims has to hold.
+Take the ignore mark off each test that passes. Turn the styles `ODD` and `TOLERANT` of the writer into random tests with a fixed seed. Compare the volumes of public files before and after if they can be reached, each in a new empty folder, and put none of them into the repository. A review that found 5 of 10 waits at the end, so correct `docs/research/21-parasolid-files.md`: what it claims has to hold.
