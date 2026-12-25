@@ -502,3 +502,16 @@ fn a_point_level_with_a_smooth_edge() {
     let w = winding(&b, vec3(5.001, 1.0, -0.001));
     assert!((w - 1.0).abs() < 1e-6, "{w}");
 }
+
+/// The same with an inner wall at 0.01 from the axis. The point is 1e-5 inside the round
+/// top and 5e-5 behind the start.
+#[test]
+#[ignore = "the winding is 2 next to the inside of a tube that nearly reaches its axis"]
+fn a_point_next_to_a_tube_with_a_narrow_hole() {
+    let p = drawn(W, |d| _ = d.slot((0.51, 0.0), (0.51, 1.0), 0.5)).unwrap();
+    let b = revolve(&p, Vec3::ZERO, Vec3::Y, 1.2).unwrap();
+    let point = vec3(0.01001, 1.0001, -5e-5);
+    assert_eq!(contains(&b, point, 1e-9), Side::In);
+    let w = winding(&b, point);
+    assert!((w - 1.0).abs() < 1e-6, "{w}");
+}
