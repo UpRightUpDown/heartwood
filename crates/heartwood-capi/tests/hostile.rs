@@ -12,7 +12,8 @@ use heartwood_capi::args::*;
 use heartwood_capi::object::*;
 use heartwood_capi::types::*;
 use heartwood_capi::{
-    body::*, file::*, measure::*, mesh::*, relate::*, report::*, sweep::*, topology::*,
+    body::*, choose::*, file::*, hole::*, measure::*, mesh::*, picture::*, relate::*, report::*,
+    sweep::*, topology::*,
 };
 use heartwood_capi::{hw_free, hw_last_error, hw_live_objects};
 use std::collections::BTreeMap;
@@ -150,7 +151,7 @@ value! {
         HwTransform { m }
     };
     HwDraw: |h| {
-        let kind = h.below(14) as i32 - 1;
+        let kind = h.below(17) as i32 - 1;
         HwDraw { kind, turn: h.below(3) as i32, v: std::array::from_fn(|_| h.number()) }
     };
     HwStep: |h| {
@@ -173,6 +174,62 @@ value! {
             0 => unsafe { List::new(std::ptr::null()) },
             _ => Argument::make(h),
         },
+    };
+    u64: |h| h.below(3) as u64;
+    HwHole: |h| {
+        let mut one = |often: usize| if h.below(often) == 0 { h.number() } else { 0.0 };
+        let (depth, head) = (one(2), [one(4), one(4), one(4), one(4)]);
+        HwHole {
+            diameter: h.number(),
+            depth,
+            counterbore_diameter: head[0],
+            counterbore_depth: head[1],
+            countersink_diameter: head[2],
+            countersink_angle: head[3],
+        }
+    };
+    HwFaceFilter: |h| {
+        let none = HwVec3 { x: 0.0, y: 0.0, z: 0.0 };
+        let one = |h: &mut Hostility| if h.below(3) == 0 { Value::value(h) } else { none };
+        let (normal, axis) = (one(h), one(h));
+        // SAFETY: null, misaligned, or memory that lives until the call is over.
+        let (touching, tag) = unsafe {
+            (
+                In::new(if h.below(3) == 0 { h.filled() } else { std::ptr::null() }),
+                In::new(if h.below(3) == 0 { h.filled() } else { std::ptr::null() }),
+            )
+        };
+        let (kind, outward) = (h.below(8) as i32 - 1, h.below(4) as i32 - 1);
+        HwFaceFilter { kind, outward, normal, axis, radius: 0.0, touching, tag }
+    };
+    HwEdgeFilter: |h| {
+        let none = HwVec3 { x: 0.0, y: 0.0, z: 0.0 };
+        let one = |h: &mut Hostility| if h.below(3) == 0 { Value::value(h) } else { none };
+        let (parallel, axis) = (one(h), one(h));
+        // SAFETY: as above.
+        let (touching, faces) = unsafe {
+            (
+                In::new(if h.below(3) == 0 { h.filled() } else { std::ptr::null() }),
+                List::new(if h.below(3) == 0 { h.filled() } else { std::ptr::null() }),
+            )
+        };
+        HwEdgeFilter {
+            kind: h.below(9) as i32 - 1,
+            bend: h.below(5) as i32 - 1,
+            parallel,
+            axis,
+            radius: if h.below(3) == 0 { h.number() } else { 0.0 },
+            touching,
+            faces,
+            face_count: h.below(4),
+            both: h.below(2) as i32,
+        }
+    };
+    HwPictureOptions: |h| HwPictureOptions {
+        width: if h.wrong() { h.rng.next_u64() as u32 } else { h.below(60) as u32 },
+        height: h.below(60) as u32,
+        from: Value::value(h),
+        up: Value::value(h),
     };
     Text: |h| Argument::make(h);
 }
@@ -278,7 +335,10 @@ impl<T: Object> Argument for Handle<T> {
 }
 impl<T: Object> Argument for OutHandle<T> {
     fn make(h: &mut Hostility) -> Self {
-        let to = h.place::<usize>();
+        // Reports and notes may be left out, and many functions need that so far.
+        let optional = [HwReport::NAME, HwBytes::NAME].contains(&T::NAME);
+        let to =
+            if optional && h.below(2) == 0 { std::ptr::null_mut() } else { h.place::<usize>() };
         if to.is_null() || !to.is_aligned() {
             h.bad_slot = true;
         } else {
@@ -345,15 +405,15 @@ fn functions() -> Vec<Entry> {
             hw_import_body hw_import_bytes hw_import_save hw_find_face hw_find_edge
             hw_closer_than hw_group_nearest hw_group_closest hw_section_curves hw_split
             hw_report_changed hw_report_then hw_native_bytes hw_native_save
-            hw_versions_append;
+            hw_versions_append hw_picture;
         (_ _ _ _ _):
             hw_block hw_cone hw_prism hw_translate hw_locate hw_face_edges hw_edge_point
             hw_tag_faces hw_step_bytes hw_step_save hw_boolean hw_subtract_all
-            hw_group_clashes hw_report_runs;
+            hw_group_clashes hw_report_runs hw_tube hw_find_faces hw_find_edges;
         (_ _ _ _ _ _):
             hw_audit_boolean hw_edge_line hw_section_line hw_report_before;
         (_ _ _ _ _ _ _):
-            hw_ray_hits hw_report_after;
+            hw_ray_hits hw_report_after hw_boolean_all hw_hole;
     }
 }
 

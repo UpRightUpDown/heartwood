@@ -124,14 +124,38 @@ pub extern "C" fn hw_shells(
     })
 }
 
+pub fn surface_kind(s: &Surface) -> i32 {
+    match s {
+        Surface::Plane(_) => HW_PLANE,
+        Surface::Cylinder { .. } => HW_CYLINDER,
+        Surface::Cone { .. } => HW_CONE,
+        Surface::Sphere { .. } => HW_SPHERE,
+        Surface::Torus { .. } => HW_TORUS,
+        Surface::Nurbs(_) => HW_NURBS_SURFACE,
+    }
+}
+
+pub fn curve_kind(c: &Curve) -> i32 {
+    match c {
+        Curve::Line { .. } => HW_LINE,
+        Curve::Circle { .. } => HW_CIRCLE,
+        Curve::Ellipse { .. } => HW_ELLIPSE,
+        Curve::Parabola { .. } => HW_PARABOLA,
+        Curve::Hyperbola { .. } => HW_HYPERBOLA,
+        Curve::Section(_) => HW_INTERSECTION,
+        Curve::Nurbs(_) => HW_NURBS_CURVE,
+    }
+}
+
 fn surface(s: &Surface) -> HwSurface {
-    let (kind, radius, minor_radius, half_angle) = match s {
-        Surface::Plane(_) => (HW_PLANE, 0.0, 0.0, 0.0),
-        Surface::Cylinder { r, .. } => (HW_CYLINDER, *r, 0.0, 0.0),
-        Surface::Cone { r, sin, cos, .. } => (HW_CONE, *r, 0.0, heartwood::math::atan2(*sin, *cos)),
-        Surface::Sphere { r, .. } => (HW_SPHERE, *r, 0.0, 0.0),
-        Surface::Torus { major, minor, .. } => (HW_TORUS, *major, *minor, 0.0),
-        Surface::Nurbs(_) => (HW_NURBS_SURFACE, 0.0, 0.0, 0.0),
+    let kind = surface_kind(s);
+    let (radius, minor_radius, half_angle) = match s {
+        Surface::Plane(_) => (0.0, 0.0, 0.0),
+        Surface::Cylinder { r, .. } => (*r, 0.0, 0.0),
+        Surface::Cone { r, sin, cos, .. } => (*r, 0.0, heartwood::math::atan2(*sin, *cos)),
+        Surface::Sphere { r, .. } => (*r, 0.0, 0.0),
+        Surface::Torus { major, minor, .. } => (*major, *minor, 0.0),
+        Surface::Nurbs(_) => (0.0, 0.0, 0.0),
     };
     HwSurface { kind, frame: s.frame().into(), radius, minor_radius, half_angle }
 }

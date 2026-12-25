@@ -311,7 +311,7 @@ static void sweeps(void) {
     OK(hw_free(p));
     d[0] = hw_rounded_rectangle(1, 1, 11, 6, 3);
     SAYS(hw_profile(NULL, d, 1, &p), HW_ERROR_PROFILE,
-         "the radius is 3, but half of the shorter side is 2.5");
+         "is 3, but may be at most half of the shorter side, which is 2.5");
 
     /* Errors name the place. */
     d[0] = hw_move_to(0, 0);
@@ -851,6 +851,307 @@ static void reports(void) {
     OK(hw_free(b));
 }
 
+static HwFrame at(double x, double y, double z) {
+    HwFrame f;
+    f.origin = vec(x, y, z);
+    f.z = vec(0, 0, 1);
+    f.x = vec(1, 0, 0);
+    return f;
+}
+
+static double area(const HwDraw *steps, size_t count) {
+    HwProfile *p;
+    double x = -1;
+    OK(hw_profile(NULL, steps, count, &p));
+    if (p) {
+        OK(hw_profile_area(p, &x));
+        OK(hw_free(p));
+    }
+    return x;
+}
+
+/* Many bodies at once, and what is said when a tool does nothing. */
+static void combinations(void) {
+    HwBody *plate, *list[3], *b;
+    HwBytes *notes;
+    const HwBody *tools[3];
+    const uint8_t *text;
+    HwFrame f;
+    size_t i, size;
+    OK(hw_block(NULL, 40, 20, 5, &plate));
+    for (i = 0; i < 3; i++) {
+        f = at(10.0 + 25.0 * (double)i, 10, 0);
+        OK(hw_cylinder(&f, 2, 5, &list[i]));
+        tools[i] = list[i];
+    }
+    OK(hw_boolean_all(plate, tools, 2, HW_SUBTRACT, &b, NULL, &notes));
+    CHECK(notes == NULL);
+    NEAR(volume(b), 4000 - 40 * PI, 1e-9);
+    OK(hw_free(b));
+    OK(hw_boolean_all(plate, tools, 3, HW_SUBTRACT, &b, NULL, &notes));
+    OK(hw_bytes_view(notes, &text, &size));
+    CHECK(strstr((const char *)text, "tool 2 of 3, counted from 0, cut nothing") != NULL);
+    CHECK(strlen((const char *)text) == size);
+    OK(hw_free(notes));
+    OK(hw_free(b));
+    /* Nobody has to listen. */
+    OK(hw_boolean_all(plate, tools, 3, HW_UNION, &b, NULL, NULL));
+    NEAR(volume(b), 4000 + 20 * PI, 1e-9);
+    OK(hw_free(b));
+    OK(hw_boolean_all(plate, tools, 2, HW_INTERSECT, &b, NULL, &notes));
+    CHECK(notes != NULL);
+    OK(hw_free(notes));
+    OK(hw_free(b));
+    OK(hw_boolean_all(plate, NULL, 0, HW_SUBTRACT, &b, NULL, &notes));
+    CHECK(notes == NULL);
+    OK(hw_free(b));
+    SAYS(hw_boolean_all(plate, tools, 1, 3, &b, NULL, NULL), HW_ERROR_ARGUMENT, "operation 3");
+    SAYS(hw_boolean_all(plate, tools, 1, HW_UNION, &b, NULL, (HwBytes **)&b), HW_ERROR_ARGUMENT,
+         "the same place");
+    for (i = 0; i < 3; i++) {
+        OK(hw_free(list[i]));
+    }
+    OK(hw_free(plate));
+}
+
+static void holes(void) {
+    HwBody *plate, *b;
+    HwBytes *notes;
+    HwHole h = {4, 0, 0, 0, 0, 0};
+    HwFrame places[2];
+    places[0] = at(5, 5, 6);
+    places[1] = at(15, 5, 6);
+    OK(hw_block(NULL, 20, 10, 6, &plate));
+    OK(hw_hole(plate, places, 2, &h, &b, NULL, &notes));
+    CHECK(notes == NULL);
+    NEAR(volume(b), 1200 - 2 * PI * 4 * 6, 1e-9);
+    OK(hw_free(b));
+    h.depth = 5;
+    h.counterbore_diameter = 7;
+    h.counterbore_depth = 2;
+    OK(hw_hole(plate, places, 1, &h, &b, NULL, NULL));
+    NEAR(volume(b), 1200 - PI * (12.25 * 2 + 4 * 3), 1e-9);
+    OK(hw_free(b));
+    h.countersink_diameter = 7;
+    SAYS(hw_hole(plate, places, 1, &h, &b, NULL, NULL), HW_ERROR_ARGUMENT, "not both");
+    h.counterbore_diameter = h.counterbore_depth = 0;
+    OK(hw_hole(plate, places, 1, &h, &b, NULL, NULL));
+    NEAR(volume(b), 1200 - PI * (0.5 * (12.25 + 7 + 4) + 4 * 3.5), 1e-9);
+    OK(hw_free(b));
+    h.countersink_angle = 90;
+    SAYS(hw_hole(plate, places, 1, &h, &b, NULL, NULL), HW_ERROR_ARGUMENT, "is 90 radians");
+    h.countersink_diameter = 0;
+    SAYS(hw_hole(plate, places, 1, &h, &b, NULL, NULL), HW_ERROR_ARGUMENT,
+         "the diameter of the countersink is 0");
+    /* The second hole starts at the bottom and goes down from there. */
+    h.countersink_angle = 0;
+    places[1] = at(15, 5, 0);
+    OK(hw_hole(plate, places, 2, &h, &b, NULL, &notes));
+    CHECK(notes != NULL);
+    OK(hw_free(notes));
+    OK(hw_free(b));
+    OK(hw_free(plate));
+
+    OK(hw_tube(NULL, 5, 4, 10, &b));
+    NEAR(volume(b), 90 * PI, 1e-9);
+    OK(hw_free(b));
+    SAYS(hw_tube(NULL, 4, 5, 10, &b), HW_ERROR_ARGUMENT, "larger than the inner radius of 5");
+}
+
+/* Round corners, arcs by radius, and regular polygons. */
+static void shapes(void) {
+    HwDraw d[12];
+    HwProfile *p;
+    const double quarter = 1 - PI / 4;
+    d[0] = hw_move_to(0, 0);
+    d[1] = hw_line_to(10, 0);
+    d[2] = hw_round(2);
+    d[3] = hw_line_to(10, 5);
+    d[4] = hw_line_to(0, 5);
+    d[5] = hw_round(1);
+    d[6] = hw_close();
+    NEAR(area(d, 7), 50 - 5 * quarter, 1e-12);
+    /* The start of a wire is a corner too, whether the last line leads there or not. */
+    d[0] = hw_move_to(0, 0);
+    d[1] = hw_round(2);
+    d[2] = hw_line_to(10, 0);
+    d[3] = hw_line_to(10, 5);
+    d[4] = hw_line_to(0, 5);
+    d[5] = hw_close();
+    NEAR(area(d, 6), 50 - 4 * quarter, 1e-12);
+    d[5] = hw_line_to(0, 0);
+    d[6] = hw_close();
+    NEAR(area(d, 7), 50 - 4 * quarter, 1e-12);
+    /* Corners that use up a whole side. */
+    d[0] = hw_move_to(0, 0);
+    d[1] = hw_round(2.5);
+    d[2] = hw_line_to(10, 0);
+    d[3] = hw_line_to(10, 5);
+    d[4] = hw_line_to(0, 5);
+    d[5] = hw_round(2.5);
+    d[6] = hw_close();
+    NEAR(area(d, 7), 50 - 12.5 * quarter, 1e-12);
+    d[5] = hw_round(2.6);
+    SAYS(hw_profile(NULL, d, 7, &p), HW_ERROR_PROFILE, "the corner at (0, 0) has no room");
+    /* A corner beside an arc. */
+    d[0] = hw_move_to(0, 0);
+    d[1] = hw_line_to(10, 0);
+    d[2] = hw_round(1);
+    d[3] = hw_arc_through(12, 2, 10, 4);
+    d[4] = hw_close();
+    SAYS(hw_profile(NULL, d, 5, &p), HW_ERROR_PROFILE, "only a corner between two lines can");
+    d[1] = hw_arc_through(5, -1, 10, 0);
+    SAYS(hw_profile(NULL, d, 5, &p), HW_ERROR_PROFILE, "right after the line that leads to it");
+    d[1] = hw_line_to(10, 0);
+    d[3] = hw_line_to(20, 0);
+    SAYS(hw_profile(NULL, d, 5, &p), HW_ERROR_PROFILE, "run straight on");
+
+    d[0] = hw_move_to(0, 0);
+    d[1] = hw_arc_radius(6, 0, 3, HW_CLOCKWISE, 0);
+    d[2] = hw_close();
+    NEAR(area(d, 3), 4.5 * PI, 1e-12);
+    d[1] = hw_arc_radius(6, 0, 2, HW_CLOCKWISE, 0);
+    SAYS(hw_profile(NULL, d, 3, &p), HW_ERROR_PROFILE, "the radius must be at least 3");
+
+    d[0] = hw_regular_polygon(1, 2, 6, 18, 0, 0, 0);
+    NEAR(area(d, 1), sqrt(3) / 2 * 324, 1e-10);
+    d[0] = hw_regular_polygon(1, 2, 6, 0, 10, 0.2, 0);
+    NEAR(area(d, 1), sqrt(3) * 1.5 * 25, 1e-10);
+    d[0] = hw_regular_polygon(1, 2, 4, 10, 0, 0, 2);
+    NEAR(area(d, 1), 100 - 16 * quarter, 1e-10);
+    d[0] = hw_regular_polygon(1, 2, 2, 10, 0, 0, 0);
+    SAYS(hw_profile(NULL, d, 1, &p), HW_ERROR_ARGUMENT, "has 2 sides");
+    d[0] = hw_regular_polygon(1, 2, 6, 10, 10, 0, 0);
+    SAYS(hw_profile(NULL, d, 1, &p), HW_ERROR_ARGUMENT, "and not both");
+    d[0] = hw_regular_polygon(1, 2, 6, 10, 0, 0, 5);
+    SAYS(hw_profile(NULL, d, 1, &p), HW_ERROR_PROFILE, "must be less than 5");
+}
+
+static size_t found_faces(const HwBody *b, HwFaceFilter f) {
+    size_t n = 99;
+    OK(hw_find_faces(b, &f, NULL, 0, &n));
+    return n;
+}
+static size_t found_edges(const HwBody *b, HwEdgeFilter f) {
+    size_t n = 99;
+    OK(hw_find_edges(b, &f, NULL, 0, &n));
+    return n;
+}
+
+/* A block with a boss and a hole: 20 x 10 x 5, a boss of radius 3 and height 4, and a
+ * hole of radius 1 through both. */
+static void choices(void) {
+    HwBody *block, *boss, *drill, *joined, *b, *tagged;
+    HwFaceFilter f;
+    HwEdgeFilter e;
+    HwVec3 p;
+    HwFrame place = at(10, 5, 0);
+    uint64_t tag = 7;
+    uint32_t top, ids[9];
+    size_t n;
+    OK(hw_block(NULL, 20, 10, 5, &block));
+    OK(hw_cylinder(&place, 3, 9, &boss));
+    OK(hw_cylinder(&place, 1, 9, &drill));
+    OK(hw_union(block, boss, &joined));
+    OK(hw_subtract(joined, drill, &b));
+    CHECK(found_faces(b, hw_any_face()) == 9 && found_edges(b, hw_any_edge()) == 16);
+
+    f = hw_any_face();
+    f.kind = HW_CYLINDER;
+    CHECK(found_faces(b, f) == 2);
+    f.outward = 0;
+    CHECK(found_faces(b, f) == 1);
+    f = hw_any_face();
+    f.radius = 3;
+    CHECK(found_faces(b, f) == 1);
+    f = hw_any_face();
+    f.normal = vec(0, 0, 9);
+    CHECK(found_faces(b, f) == 2);
+    f.normal = vec(0, 0.1, 9);
+    CHECK(found_faces(b, f) == 0);
+    p = vec(1, 1, 5);
+    f.normal = vec(0, 0, 9);
+    f.touching = &p;
+    CHECK(found_faces(b, f) == 1);
+    OK(hw_find_faces(b, &f, &top, 1, &n));
+    f = hw_any_face();
+    f.axis = vec(0, 0, -1);
+    CHECK(found_faces(b, f) == 2);
+    OK(hw_tag_faces(b, &top, 1, tag, &tagged));
+    f = hw_any_face();
+    f.tag = &tag;
+    CHECK(found_faces(tagged, f) == 1 && found_faces(b, f) == 0);
+
+    e = hw_any_edge();
+    e.parallel = vec(0, 0, -2);
+    CHECK(found_edges(b, e) == 4);
+    e = hw_any_edge();
+    e.kind = HW_CIRCLE;
+    CHECK(found_edges(b, e) == 4);
+    e.radius = 3;
+    CHECK(found_edges(b, e) == 2);
+    e.bend = HW_CONCAVE;
+    CHECK(found_edges(b, e) == 1);
+    e.bend = HW_CONVEX;
+    CHECK(found_edges(b, e) == 1);
+    e = hw_any_edge();
+    e.axis = vec(0, 0, 1);
+    CHECK(found_edges(b, e) == 4);
+    /* All edges around the top, and those of its corners. */
+    e = hw_any_edge();
+    e.faces = &top;
+    e.face_count = 1;
+    CHECK(found_edges(b, e) == 5);
+    e.kind = HW_LINE;
+    CHECK(found_edges(b, e) == 4);
+    e.kind = HW_ANY;
+    e.both = 1;
+    CHECK(found_edges(b, e) == 0);
+    f = hw_any_face();
+    OK(hw_find_faces(b, &f, ids, 9, &n));
+    e.faces = ids;
+    e.face_count = n;
+    CHECK(found_edges(b, e) == 16);
+    e = hw_any_edge();
+    p = vec(20, 10, 2.5);
+    e.touching = &p;
+    CHECK(found_edges(b, e) == 1);
+
+    ids[0] = 99;
+    e.faces = ids;
+    e.face_count = 1;
+    SAYS(hw_find_edges(b, &e, NULL, 0, &n), HW_ERROR_NOT_FOUND, "no face 99");
+    f.kind = 9;
+    SAYS(hw_find_faces(b, &f, NULL, 0, &n), HW_ERROR_ARGUMENT, "no kind of surface 9");
+    OK(hw_free(block));
+    OK(hw_free(boss));
+    OK(hw_free(drill));
+    OK(hw_free(joined));
+    OK(hw_free(b));
+    OK(hw_free(tagged));
+}
+
+static void pictures(void) {
+    HwBody *b;
+    const HwBody *one;
+    HwBytes *png;
+    const uint8_t *data;
+    size_t size;
+    HwPictureOptions o = {90, 60, {0, 0, 1}, {0, 0, 0}};
+    OK(hw_block(NULL, 20, 10, 5, &b));
+    one = b;
+    OK(hw_picture(&one, 1, NULL, &png));
+    OK(hw_bytes_view(png, &data, &size));
+    CHECK(size > 1000 && memcmp(data, "\x89PNG", 4) == 0 && data[18] == 640 / 256);
+    OK(hw_free(png));
+    /* From above, y is up. */
+    OK(hw_picture(&one, 1, &o, &png));
+    OK(hw_free(png));
+    o.width = 5000;
+    SAYS(hw_picture(&one, 1, &o, &png), HW_ERROR_ARGUMENT, "5000 pixels, but may be at most 4096");
+    OK(hw_free(b));
+}
+
 int main(void) {
     CHECK(hw_abi_version() == HW_ABI_VERSION);
     CHECK(strlen(hw_version()) >= 5);
@@ -865,6 +1166,11 @@ int main(void) {
     versions();
     relations();
     reports();
+    combinations();
+    holes();
+    shapes();
+    choices();
+    pictures();
     CHECK(hw_live_objects() == 0);
     printf("%d failures\n", failures);
     return failures != 0;
