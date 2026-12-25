@@ -782,6 +782,23 @@ fn planes_in_special_places_cut_what_is_right_below() {
 }
 
 #[test]
+fn planes_as_far_away_as_numbers_go() {
+    let b = block_between(Vec3::ZERO, vec3(1.0, 2.0, 3.0));
+    for far in [1e3, 1e300, 1.7e308] {
+        for n in [vec3(1.0, -1.0, 0.0), vec3(1.0, 1.0, 1.0), Vec3::Z] {
+            for side in [1.0, -1.0] {
+                // The solid is against the normal of a plane that is far along it.
+                let p = split(&b, n * (side * far), n).unwrap();
+                let volumes = if side > 0.0 { [6.0, 0.0] } else { [0.0, 6.0] };
+                assert_eq!([volume(&p.below), volume(&p.above)], volumes, "{far:e} {n:?} {side}");
+                let area = section(&b, n * (side * far), n).unwrap().area();
+                assert!(area == 0.0 && area.is_sign_positive(), "{far:e} {n:?} {side}");
+            }
+        }
+    }
+}
+
+#[test]
 fn sections_refuse_bad_planes_and_bodies() {
     let cube = block(&Frame::WORLD, vec3(2.0, 2.0, 2.0));
     let err = |b: &Body, o: Vec3, n: Vec3| {

@@ -72,7 +72,11 @@ fn plane(b: &Body, o: Point, n: Vec3) -> Result<Frame, RelateError> {
     let z = (n / n.abs().max_elem()).try_unit().ok_or(RelateError::NoNormal)?;
     // A point of the plane close to the body, for accuracy.
     let c = b.bbox().center();
-    Ok(Frame::from_z(c - z * (c - o).dot(z), z))
+    // The sum of the three products can be beyond the largest number, and infinity times
+    // a nought is no number. Any plane this far away has the body on the same side.
+    const FARTHEST: f64 = 0.5 * f64::MAX;
+    let away = (c - o).dot(z).clamp(-FARTHEST, FARTHEST);
+    Ok(Frame::from_z(c - z * away, z))
 }
 
 /// How far a box reaches below and above the plane of a frame.
@@ -165,7 +169,8 @@ impl Section {
 
     /// The area, which is worked out when it is first asked for.
     pub fn area(&self) -> f64 {
-        self.sheet.faces().map(|f| face_mass(&self.sheet, f.0).area).sum()
+        // The sum of nothing is -0.
+        self.sheet.faces().map(|f| face_mass(&self.sheet, f.0).area).sum::<f64>() + 0.0
     }
 }
 
