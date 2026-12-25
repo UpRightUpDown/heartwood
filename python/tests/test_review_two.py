@@ -6,9 +6,11 @@ import math
 import os
 import random
 import re
+import struct
 import tempfile
 import unittest
 import warnings
+import zlib
 from pathlib import Path
 
 import heartwood as hw
@@ -67,6 +69,24 @@ class Words(unittest.TestCase):
         self.assertEqual(hw.block(1, 1, 1).translate(first).bounds.min, (5, 0, 0))
         self.assertEqual(hw.block(1, 1, 1, at=first).bounds.min, (5, 0, 0))
 
+    @unittest.expectedFailure
+    def test_a_check_with_a_tolerance_means_it(self):
+        """The help says that gaps up to the tolerance are accepted. A gap that an edge or a
+        vertex knows about is accepted as well, up to 0.1 mm. The command line calls the same
+        body faulty."""
+        text = hw.block(5, 5, 5).to_bytes("step").decode()
+        lines = text.splitlines()
+
+        def after(start):
+            return next(i for i, line in enumerate(lines) if line.startswith(start))
+
+        plane = next(line for line in lines if "=PLANE(" in line)
+        place = lines[after(plane.split(",")[1].rstrip(");") + "=")]
+        point = after(place.split(",")[1] + "=")
+        lines[point] = lines[point].replace("(0.,0.,0.)", "(0.,0.,0.02)")
+        file, _ = said(lambda: hw.from_bytes("\n".join(lines)))
+        self.assertTrue(len(file) == 0 or not file[0].is_valid)
+
 
 class Files(unittest.TestCase):
     @unittest.expectedFailure
@@ -87,6 +107,62 @@ class Files(unittest.TestCase):
             os.link(path, other)
             hw.block(1, 1, 1).draw().save(path)
             self.assertEqual(other.read_text(), "old")
+
+
+def pixels(png):
+    """Whether each pixel of an image is covered, as rows. The file has one block of data, and
+    every row is the difference from the one above."""
+    width, height = struct.unpack(">II", png[16:24])
+    start = png.index(b"IDAT")
+    size = struct.unpack(">I", png[start - 4 : start])[0]
+    data = zlib.decompress(png[start + 4 : start + 4 + size])
+    above, out = bytes(4 * width), []
+    for y in range(height):
+        row = data[y * (4 * width + 1) + 1 : (y + 1) * (4 * width + 1)]
+        above = bytes((a + b) & 255 for a, b in zip(above, row))
+        out.append([above[4 * x + 3] > 127 for x in range(width)])
+    return out
+
+
+class Untested(unittest.TestCase):
+    """Promises that no test noticed when the code was broken on purpose."""
+
+    def test_touching_stops_at_the_border(self):
+        part = hw.block(20, 10, 5) - hw.block(6, 6, 5, at=(7, 2, 0))
+        top = part.find_face(facing=(0, 0, 1))
+        self.assertIn(top, part.find_faces(touching=(1, 1, 5)))
+        # In the plane of the top, but in the opening.
+        self.assertEqual(part.find_faces(touching=(10, 5, 5)), [])
+
+    def test_a_radius_is_compared_to_a_millionth(self):
+        for radius in (0.01, 3.0, 4000.0):
+            pin = hw.cylinder(radius, 5)
+            self.assertEqual(len(pin.find_faces(radius=radius * (1 + 1e-8))), 1)
+            off = 1e-5 * max(radius, 1)
+            self.assertEqual(pin.find_faces(radius=radius + off), [])
+            self.assertEqual(pin.find_edges(radius=radius + off), [])
+
+    def test_the_numbers_of_an_arc_lead_from_its_start_to_its_end(self):
+        shape = hw.Profile().rectangle((0, 0), (30, 20), radius=4)
+        arcs = 0
+        for view in ("top", "bottom", "iso", (1, 2, -3)):
+            for line in hw.extrude(shape, 5).draw(view).lines:
+                if line.shape not in ("circle", "ellipse"):
+                    continue
+                arcs += 1
+                for angle, want in ((line.angle, line.start), (line.angle + line.turn, line.end)):
+                    x, y = line.radius * math.cos(angle), line.minor_radius * math.sin(angle)
+                    c, s = math.cos(line.tilt), math.sin(line.tilt)
+                    self.assertAlmostEqual(line.center[0] + c * x - s * y, want[0], 6)
+                    self.assertAlmostEqual(line.center[1] + s * x + c * y, want[1], 6)
+        self.assertGreater(arcs, 8)
+
+    def test_an_image_keeps_the_proportions(self):
+        for size in ((200, 100), (100, 200)):
+            rows = pixels(hw.block(30, 20, 5).image(*size, eye=(0, 0, 1)))
+            wide = max(map(sum, rows))
+            high = sum(map(any, rows))
+            self.assertAlmostEqual(wide / high, 1.5, 1)
 
 
 class Cells:
