@@ -323,7 +323,7 @@ test("a file with one wrong number gives no solid with a negative volume", { tod
   ];
   const wrong = files.flatMap((file) => {
     const { parts, warnings } = kernel.read(file);
-    const said = warnings.some((w) => !w.includes("check it with that tolerance"));
+    const said = warnings.some((w) => !/less exact/.test(w));
     return said ? [] : parts.map(({ body }) => body.volume).filter((v) => v < 0);
   });
   assert.deepEqual(wrong, []);

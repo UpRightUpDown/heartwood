@@ -37,6 +37,20 @@ December 2026. This answers the [review of the package](review-js.md), finding b
 
 ## Faults that belong to others
 
-1. **The STEP reader accepts solids that are inside out.** `crates/heartwood-step/tests/data/rational.step` with x of `#75` changed from 5 to -1e7 gives a volume of -1,996,082 and no warning, and `turned.step` with `(0.,-1.,0.)` of `#151` changed to `(0.,-1.,1.)` gives -0.0000124. `loose.step` is refused by now. `exactness` in `heartwood-io/src/read.rs` and the check of the reader look at the topology, and only `audit` at the sign.
+1. **The STEP reader accepts solids that are inside out.** `crates/heartwood-step/tests/data/rational.step` with x of `#75` changed from 5 to -1e7 gives a volume of -1,996,082 and no warning, and `turned.step` with `(0.,-1.,0.)` of `#151` changed to `(0.,-1.,1.)` gives -0.0000124. `loose.step` with z of `#673` changed from -9.994582209033675 to 1e7 gives -23,433,534, and the only warning is about edges that are 1.7e-5 mm off, as in the file before the change. `exactness` in `heartwood-io/src/read.rs` and the check of the reader look at the topology, and only `audit` at the sign.
 2. **The mesh of the first of these does not end** within 8 seconds at a chord of 0.1, also with the new mesher. `free_points` in `heartwood-io/src/lib.rs` guesses the number of points from four samples in each patch.
 3. **A STEP file loses the name of a copy, and holds its solid twice.** Write `sphere(1)` as "a" and the same moved by (9, 0, 0) as "b", and read the file: both are called "a". `Assembly::of_copies` in `heartwood-step/src/tree.rs`, line 118, names the shared solid after the first copy, and the reader prefers the name of a solid to that of its part. The file has a `MANIFOLD_SOLID_BREP` for each of the two parts, so the reader cannot know that they are one.
+
+## What was tested
+
+- `npm test`: 92 tests in 24 seconds in Node 22.24, with the modules of the package. Two are marked `todo`, for faults 1 and 2 above, and one needs 4 GB of memory. It passed when it was run by itself with `HEARTWOOD_LARGE=1`.
+- `npm run test:browser`: 58 tests in Chrome, among them the page of `examples/web`. Firefox and Safari were not tried.
+- `node examples/web/test.mjs`: 159 cuts on the plate of the example, 1 of 160 refused, and the examples of the readme.
+- The package was broken in 24 places on purpose. The tests in Node notice 23 of them. Of these, a number that is taken for the address of a text was missed at first and has a test now. Two others, the ignored limits on memory and on time, end in a loop without end, so `npm test` now stops a file after 120 seconds. The last one, a worker that is asked only once whether it is ready, shows in a browser only, and the test there notices it.
+
+## What is missing
+
+- Heavy Parasolid files, colours of parts and a `chord` that follows the size of the body, from finding 10 and the section on three pages. The first two need the readers.
+- JavaScript has no `linearPattern` and the like, which Python has without the C interface, and no `Report`.
+- The machine of the benchmark was not quiet, and two runs of Heartwood differ by up to a factor of two. The two runners in Rust read a STEP file of their own in C17, and six cases of JSCAD were not measured for want of time.
+- The checks on GitHub do not build the module with threads and do not start a browser yet. [Note 22](22-webassembly.md#tests-in-a-browser) has the lines for that.
