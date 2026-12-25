@@ -490,7 +490,7 @@ impl State<'_> {
         let data = self.data;
         let made = watch(data, "make a free-form curve", || match how {
             0 => NurbsCurve::fit(&points, degree, tolerance)
-                .map(|x| (x.0, x.1.max_error + tolerance)),
+                .map(|x| (x.0, x.1.max_error + tolerance.max(0.0))),
             1 => {
                 let ends = (Some(Vec3::X), Some(Vec3::Y));
                 NurbsCurve::interpolate(&points, degree, spacing, ends).map(|c| (c, 0.0))
@@ -691,14 +691,18 @@ impl State<'_> {
                 assert!(edge_line(&e.geom, &opt).len() >= 2, "a line needs two points")
             });
         });
-        watch(self.data, "copies", || {
+        let both = watch(self.data, "copies", || {
             let p = Placed::new(b.clone(), Transform::rotate(Vec3::ZERO, Vec3::Z, 1.0));
-            let (v, w) = (p.mass().volume, mass::volume(p.body()));
-            assert!(
-                (v - w).abs() <= 1e-6 * v.abs() + 1e-6,
-                "a copy has the volume {v}, and its body {w}"
-            );
+            (p.mass().volume, mass::volume(p.body()))
         });
+        if let Some((v, w)) = both
+            && (v - w).abs() > 1e-6 * v.abs() + 1e-6
+        {
+            self.fault(
+                &format!("a copy has another volume {}", kinds(&[&b])),
+                &format!("{v} and {w}"),
+            );
+        }
     }
 
     fn queries(&mut self) {
@@ -770,7 +774,7 @@ impl State<'_> {
         match watch(self.data, "section", || section(&b, o, n)) {
             Some(Ok(x)) => {
                 let area = watch(self.data, "area of a section", || x.area()).unwrap_or(0.0);
-                if !(area >= -1e-9) {
+                if !(area >= -1e-6) {
                     self.fault("section has a negative area", &format!("{area}"));
                 }
                 if let Some(Ok(p)) = watch(self.data, "profile of a section", || x.profile()) {

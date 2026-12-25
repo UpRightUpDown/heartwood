@@ -4,7 +4,7 @@
 //! `cargo test -p heartwood --test found_by_fuzzing -- --ignored` runs them.
 
 use heartwood::audit::{audit_body, winding};
-use heartwood::boolean::{intersect, union};
+use heartwood::boolean::{intersect, subtract, union};
 use heartwood::convert::to_nurbs;
 use heartwood::mass::{mass, volume};
 use heartwood::math::vec::{vec2, vec3};
@@ -258,4 +258,33 @@ fn clash_and_distance_agree_about_a_thin_plate() {
     let plate = block(&f, vec3(1.0, 1e-5, 1.0));
     let other = block(&Frame::WORLD.at(vec3(-1.0, 1.05e-7, 0.0)), vec3(1.0, 1.0, 1.0));
     assert_eq!(clash(&plate, &other).unwrap(), distance(&plate, &other).unwrap().clash);
+}
+
+/// A slab of a ring. The face of the ring in it has three borders, and becomes three faces
+/// that cover each other: the volume comes out as 80.2, and the whole ring has 39.5. With
+/// 1.4999 instead of 1.5 it is 7.93, as it should be.
+#[test]
+#[ignore = "Chart::torus_links, topo/chart.rs:1154: loops of one region whose turning points share a place"]
+fn a_slab_of_a_ring_is_smaller_than_the_ring() {
+    let ring = torus(&Frame::WORLD, 2.0, 1.0);
+    let slab = block(&Frame::WORLD.at(vec3(-9.0, 0.5, -9.0)), vec3(18.0, 1.0, 18.0));
+    let (part, rest) = (intersect(&ring, &slab).unwrap(), subtract(&ring, &slab).unwrap());
+    assert_eq!(part.face_count(), 4);
+    assert!((volume(&part) + volume(&rest) - volume(&ring)).abs() < 1e-6, "{}", volume(&part));
+}
+
+/// A cone hangs from a block. Its axis leans by 1e-7 from two sides of the block, so one
+/// side cuts its wall in a hyperbola that passes very close to the tip.
+#[test]
+#[ignore = "ruled_face, mass.rs:1348: a cone face with a corner beside the tip has the right area and a wrong volume"]
+fn a_cone_that_leans_a_little_has_the_right_volume() {
+    let down = Frame { o: Vec3::ZERO, x: Vec3::X, y: -Vec3::Z, z: Vec3::Y };
+    let block = block(&down, vec3(32.5, 32.5, 32.5));
+    let r = 1.2318861389160156;
+    let with = |lean: f64| {
+        let f = Frame::from_zx(vec3(0.0, 0.0, -r), vec3(-lean, 0.0, -1.0), Vec3::X);
+        volume(&union(&cone(&f, r, 0.0, r), &block).unwrap())
+    };
+    let (straight, leaning) = (with(0.0), with(1e-7));
+    assert!((straight - leaning).abs() < 0.01, "{straight} became {leaning}");
 }
