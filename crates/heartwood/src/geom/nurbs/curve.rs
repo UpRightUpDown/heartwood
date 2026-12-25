@@ -1,4 +1,5 @@
-use super::knots::{Axis, Lines};
+use super::basis::Place;
+use super::knots::{Axis, END, Lines, START};
 use super::project::{Foot, Search, rounding};
 use super::{Hom, NurbsError, basis, homogeneous, hull_box, project, settle_weights, xyz};
 use crate::math::{Aabb, Point, Transform, Vec3};
@@ -6,7 +7,8 @@ use crate::math::{Aabb, Point, Transform, Vec3};
 /// A curve made of polynomial or rational pieces.
 ///
 /// The knots are always clamped: the curve starts at its first control point
-/// and ends at its last one.
+/// and ends at its last one. It is closed when the ends are at most
+/// [`TOL`](crate::TOL) apart and have the same direction.
 #[derive(Clone, Debug)]
 pub struct NurbsCurve {
     pub(super) axis: Axis,
@@ -46,10 +48,7 @@ impl NurbsCurve {
         weights: Option<Vec<f64>>,
     ) -> Result<Self, NurbsError> {
         let (pts, rational) = homogeneous(&points, weights.as_deref())?;
-        Ok(Self::build(
-            Lines::new(degree, knots, pts.len(), pts)?,
-            rational,
-        ))
+        Ok(Self::build(Lines::new(degree, knots, pts.len(), pts)?, rational))
     }
 
     /// Makes a curve from control points `(w x, w y, w z, w)`.
@@ -59,40 +58,23 @@ impl NurbsCurve {
         mut points: Vec<Hom>,
     ) -> Result<Self, NurbsError> {
         let rational = settle_weights(&mut points)?;
-        Ok(Self::build(
-            Lines::new(degree, knots, points.len(), points)?,
-            rational,
-        ))
+        Ok(Self::build(Lines::new(degree, knots, points.len(), points)?, rational))
     }
 
     /// `lines` must be one checked row with positive weights.
     pub(super) fn build(mut lines: Lines, rational: bool) -> Self {
         let (breaks, mut beziers) = lines.beziers();
         if !rational {
-            lines
-                .pts
-                .iter_mut()
-                .chain(&mut beziers)
-                .for_each(|p| p[3] = 1.0);
+            lines.pts.iter_mut().chain(&mut beziers).for_each(|p| p[3] = 1.0);
         }
         let axis = Axis::new(lines.degree, lines.knots, breaks);
         Self::assemble(axis, lines.pts, beziers, rational)
     }
 
     fn assemble(axis: Axis, points: Vec<Hom>, beziers: Vec<Hom>, rational: bool) -> Self {
-        let boxes: Vec<Aabb> = beziers
-            .chunks_exact(axis.degree + 1)
-            .map(hull_box)
-            .collect();
+        let boxes: Vec<Aabb> = beziers.chunks_exact(axis.degree + 1).map(hull_box).collect();
         let bounds = boxes.iter().fold(Aabb::EMPTY, |a, b| a.union(*b));
-        let mut curve = NurbsCurve {
-            axis,
-            points,
-            beziers,
-            boxes,
-            bounds,
-            rational,
-        };
+        let mut curve = NurbsCurve { axis, points, beziers, boxes, bounds, rational };
         curve.axis.closed = curve.ends_meet();
         curve
     }
@@ -105,17 +87,6 @@ impl NurbsCurve {
     /// as before.
     pub(crate) fn with_beziers(self, beziers: Vec<Hom>) -> Self {
         Self::assemble(self.axis, self.points, beziers, self.rational)
-    }
-
-    fn ends_meet(&self) -> bool {
-        let (a, b) = self.domain();
-        let ((p, dp), (q, dq)) = (self.d1(a), self.d1(b));
-        let size = self.bounds.diagonal();
-        p.dist(q) <= 1e-9 * size + 8.0 * f64::EPSILON * reach(&self.bounds)
-            && match (dp.try_unit(), dq.try_unit()) {
-                (Some(x), Some(y)) => x.dist(y) <= 1e-6,
-                _ => false,
-            }
     }
 
     pub(super) fn lines(&self) -> Lines {
@@ -264,16 +235,8 @@ impl NurbsCurve {
             return self.descend(p, t, (r0, r1), 40).u;
         }
         // Pieces in the range, each with the periods to add to its parameters.
-        let first = if period > 0.0 {
-            ((r0 - a) / period).floor()
-        } else {
-            0.0
-        };
-        let turns = if period > 0.0 && r1 > b + first * period {
-            2
-        } else {
-            1
-        };
+        let first = if period > 0.0 { ((r0 - a) / period).floor() } else { 0.0 };
+        let turns = if period > 0.0 && r1 > b + first * period { 2 } else { 1 };
         let pieces = || {
             (0..turns).flat_map(move |turn| {
                 let shift = (first + turn as f64) * period;
@@ -287,8 +250,9 @@ impl NurbsCurve {
         let param = |k: usize, shift: f64, x: f64| {
             (self.axis.breaks[k] * (1.0 - x) + self.axis.breaks[k + 1] * x + shift).clamp(r0, r1)
         };
+        let middle = |x0: Place, x1: Place| 0.5 * (x0.from_start + x1.from_start);
         let start = pieces()
-            .map(|(k, s, (x0, x1))| (self.boxes[k].dist2(p), param(k, s, 0.5 * (x0 + x1))))
+            .map(|(k, s, (x0, x1))| (self.boxes[k].dist2(p), param(k, s, middle(x0, x1))))
             .min_by(|x, y| x.0.total_cmp(&y.0))
             .map_or(r0, |x| x.1);
         let refine = |t: f64, _: f64| self.descend(p, t, (r0, r1), 40);
@@ -310,7 +274,8 @@ impl NurbsCurve {
             let net = &mut net[..=degree];
             net.copy_from_slice(&self.beziers[k * (degree + 1)..(k + 1) * (degree + 1)]);
             basis::clip(net, 0, 1, degree, x0, x1);
-            search.visit((param(k, shift, x0), param(k, shift, x1)), (0.0, 0.0), net);
+            let at = |x: Place| param(k, shift, x.from_start);
+            search.visit((at(x0), at(x1)), (0.0, 0.0), net);
         }
         search.best.u
     }
@@ -327,11 +292,8 @@ impl NurbsCurve {
         let period = self.axis.period();
         let whole = period > 0.0 && b - a >= period * (1.0 - 1e-12);
         let confine = |t: f64| {
-            let t = if whole && (t < a || t > b) {
-                t - ((t - a) / period).floor() * period
-            } else {
-                t
-            };
+            let t =
+                if whole && (t < a || t > b) { t - ((t - a) / period).floor() * period } else { t };
             t.clamp(a, b)
         };
         let mut t = confine(if t.is_finite() { t } else { a });
@@ -372,11 +334,7 @@ impl NurbsCurve {
                 break;
             }
         }
-        Foot {
-            u: t,
-            v: 0.0,
-            d2: dist,
-        }
+        Foot { u: t, v: 0.0, d2: dist }
     }
 
     /// A box around the part of the curve between `t0` and `t1`, from the
@@ -402,7 +360,7 @@ impl NurbsCurve {
             let Some((x0, x1)) = self.axis.overlap(k, t0, t1) else {
                 break;
             };
-            if (x0, x1) == (0.0, 1.0) {
+            if (x0, x1) == (START, END) {
                 out = out.union(self.boxes[k]);
                 continue;
             }

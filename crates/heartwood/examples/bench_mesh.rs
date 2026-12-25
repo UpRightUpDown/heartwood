@@ -30,32 +30,13 @@ fn plate(n: usize, r: f64, pitch: f64, h: f64) -> Body {
             b.add_edge(Arc::new(g), [VertId::NONE; 2])
         };
         let (lo, hi) = (ring(0.0), ring(h));
-        bottom.push(vec![Fin {
-            edge: lo,
-            fwd: true,
-        }]);
-        top.push(vec![Fin {
-            edge: hi,
-            fwd: false,
-        }]);
-        let wall = [
-            vec![Fin {
-                edge: lo,
-                fwd: false,
-            }],
-            vec![Fin {
-                edge: hi,
-                fwd: true,
-            }],
-        ];
+        bottom.push(vec![Fin { edge: lo, fwd: true }]);
+        top.push(vec![Fin { edge: hi, fwd: false }]);
+        let wall = [vec![Fin { edge: lo, fwd: false }], vec![Fin { edge: hi, fwd: true }]];
         b.add_face(Face::new(Surface::Cylinder { f, r }, false, wall));
     }
     for (z, holes) in [(-1.0, bottom), (1.0, top)] {
-        let id = b
-            .faces()
-            .find(|(_, f)| f.normal(Vec3::ZERO).z == z)
-            .unwrap()
-            .0;
+        let id = b.faces().find(|(_, f)| f.normal(Vec3::ZERO).z == z).unwrap().0;
         let f = b.remove_face(id).unwrap();
         let loops = f.loops.iter().map(|l| l.to_vec()).chain(holes);
         b.add_face(Face::new(f.surface.clone(), true, loops));
@@ -77,10 +58,7 @@ fn time(mut f: impl FnMut()) -> (f64, f64) {
 
 fn main() {
     let f = Frame::WORLD;
-    let opt = |chord| MeshOptions {
-        chord,
-        ..Default::default()
-    };
+    let opt = |chord| MeshOptions { chord, ..Default::default() };
     let cases = [
         ("block", block(&f, vec3(10.0, 20.0, 30.0)), 0.01),
         ("cylinder r5", cylinder(&f, 5.0, 20.0), 0.01),

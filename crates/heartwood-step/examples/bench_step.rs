@@ -25,11 +25,7 @@ fn time<T>(name: &str, mut f: impl FnMut() -> T) {
         drop(got);
     }
     all.sort_by(f64::total_cmp);
-    println!(
-        "{name:40} best {:7.3} ms   median {:7.3} ms",
-        all[0],
-        all[all.len() / 2]
-    );
+    println!("{name:40} best {:7.3} ms   median {:7.3} ms", all[0], all[all.len() / 2]);
 }
 
 /// The bodies that are written to one file, and a name for them.
@@ -73,10 +69,7 @@ fn main() {
         count(|b| b.faces().filter(|f| f.1.surface.free().is_some()).count()),
         count(|b| b.edge_count())
     );
-    println!(
-        "file: {:.2} MB, {instances} instances",
-        file.len() as f64 / 1e6
-    );
+    println!("file: {:.2} MB, {instances} instances", file.len() as f64 / 1e6);
     let mut out = Vec::with_capacity(file.len());
     time("write", || {
         out.clear();
@@ -104,9 +97,7 @@ fn main() {
         let moved = import.bodies.iter().map(|b| b.transformed(&still));
         let moved: Vec<Body> = moved.collect();
         let clock = Instant::now();
-        moved
-            .iter()
-            .for_each(|b| heartwood::topo::check(b, 1e-6).unwrap());
+        moved.iter().for_each(|b| heartwood::topo::check(b, 1e-6).unwrap());
         checked.push(clock.elapsed().as_secs_f64() * 1e3);
     }
     println!(

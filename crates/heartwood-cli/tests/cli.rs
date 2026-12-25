@@ -242,12 +242,12 @@ fn check_has_exit_codes() {
     assert!(r.err.starts_with("broken.step: line "));
     assert_eq!(p.run("check plate.step missing.step").code, 2);
 
-    // A face that lies beside its edges.
+    // A face that lies beside its edges. The solid says how far, and passes with that only.
     let text = std::fs::read_to_string(p.0.join("plate.step")).unwrap();
-    let moved = text.replacen("80.,", "80.01,", 1);
+    let moved = text.replacen("80.,", "80.005,", 1);
     assert_ne!(text, moved);
     std::fs::write(p.0.join("moved.step"), moved).unwrap();
-    let r = p.run("check moved.step");
+    let r = p.run("check --tolerance 1e-3 moved.step");
     assert_eq!(r.code, 1, "{}{}", r.text, r.err);
 
     // Far bodies are not audited, because that would not end.

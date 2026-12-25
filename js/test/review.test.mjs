@@ -1,7 +1,6 @@
 // What the review of the package found. `docs/research/review-js.md` explains each one.
 //
-// Two faults are still there, marked with `todo`. They are in the reader for STEP files and in
-// the mesher, and `limits.test.mjs` tests what a page can do about them. One test needs 4 GB
+// `limits.test.mjs` tests what a page can do about long work and full memory. One test needs 4 GB
 // of memory, so it runs only with `HEARTWOOD_LARGE=1`.
 
 import assert from "node:assert/strict";
@@ -313,8 +312,7 @@ function changed(name, id, from, to) {
   return text.slice(0, place) + to + text.slice(place + from.length);
 }
 
-const inverted = "read accepts a solid that is inside out: only audit looks at the sign of the volume";
-test("a file with one wrong number gives no solid with a negative volume", { todo: inverted }, async () => {
+test("a file with one wrong number gives no solid with a negative volume", async () => {
   const kernel = await start();
   const files = [
     changed("rational.step", 75, "5.", "-1.E7"),
@@ -329,8 +327,7 @@ test("a file with one wrong number gives no solid with a negative volume", { tod
   assert.deepEqual(wrong, []);
 });
 
-const endless = "mesh/rows.rs adds millions of points in a face that `points` in heartwood-io took for small";
-test("the mesh of a body from a file ends or is refused", { todo: endless }, async () => {
+test("the mesh of a body from a file ends or is refused", async () => {
   const file = changed("rational.step", 75, "5.", "-1.E7");
   const got = await apart(
     `const k = await start();

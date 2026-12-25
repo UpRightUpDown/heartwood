@@ -180,7 +180,7 @@ No solid was wrong. A stack of 1,000 cubes is refused as well, which [the cases]
 
 ## Tests in a browser
 
-`npm run test:browser` in the folder `js` runs the tests of the package in Chrome or Chromium: solids, methods, workers, limits and threads, 58 tests in 20 seconds with the module of the package. The files are those that Node runs. `test/browser/run.mjs` is a small server that puts a few modules in the place of those that only Node has, and the page sends back what each test said. It also opens the page of `examples/web`, moves a slider and waits for the new volume. Nothing has to be installed, because the machines of GitHub have Chrome.
+`npm run test:browser` in the folder `js` runs the tests of the package in Chrome or Chromium: solids, methods, workers, limits and threads, 59 tests in 20 seconds with the module of the package. The files are those that Node runs. `test/browser/run.mjs` is a small server that puts a few modules in the place of those that only Node has, and the page sends back what each test said. It also opens the page of `examples/web`, moves a slider and waits for the new volume. Nothing has to be installed, because the machines of GitHub have Chrome.
 
 This found a fault that Node hides: a worker of a page loses the messages that come before it listens, see [the repairs](js-repairs.md#found-on-the-way).
 

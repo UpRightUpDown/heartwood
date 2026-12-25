@@ -519,7 +519,9 @@ impl Cell {
                 d < 0.0 || (q - p).dot(n) + d > 0.0
             }
             // The distance changes no faster than the way is long.
-            s @ (Surface::Torus { .. } | Surface::Nurbs(_)) => d.abs() + s.dist(q).abs() > p.dist(q),
+            s @ (Surface::Torus { .. } | Surface::Nurbs(_)) => {
+                d.abs() + s.dist(q).abs() > p.dist(q)
+            }
         }
     }
 
@@ -591,5 +593,8 @@ impl Cell {
 pub(crate) fn on_face(body: &Body, id: FaceId, f: &Face, p: Point, d: f64, tol: f64) -> bool {
     let near = || body.face_bbox(id).grow(tol).contains(p);
     d.abs() <= tol && near() && body.locate(id, f.surface.closest(p), tol) != Spot::Out
-        || body.loose > 0.0 && d.abs() <= tol + 2.0 * body.loose && near() && body.at_loose_edge(f, p, tol)
+        || body.loose > 0.0
+            && d.abs() <= tol + 2.0 * body.loose
+            && near()
+            && body.at_loose_edge(f, p, tol)
 }

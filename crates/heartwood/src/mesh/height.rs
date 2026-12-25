@@ -123,9 +123,7 @@ pub fn inside(s: &Surface, t: [Point; 3], enough: f64) -> f64 {
             // The tangent of 1 / S lies below it, and `S` is at most twice the
             // mean of the corners. That leaves a cubic above -g.
             let l = (c[0].rho + c[1].rho + c[2].rho) / 3.0;
-            let at = |k: usize, x: usize| {
-                e[k] - 2.0 * major * w[k] / l * (2.0 - c[x].rho / l)
-            };
+            let at = |k: usize, x: usize| e[k] - 2.0 * major * w[k] / l * (2.0 - c[x].rho / l);
             let cubic = Cubic([
                 [0.0, at(0, 0) / 3.0, at(0, 1) / 3.0, 0.0],
                 [at(2, 0) / 3.0, (at(0, 2) + at(1, 0) + at(2, 1)) / 6.0, at(1, 1) / 3.0, 0.0],
@@ -239,11 +237,7 @@ impl Off {
     #[inline]
     fn twist(&self, o: &Off) -> f64 {
         let (all, along) = (self.rho * o.rho, self.a.dot(o.a));
-        if along > 0.0 {
-            self.a.cross(o.a).norm2() / (all + along)
-        } else {
-            all - along
-        }
+        if along > 0.0 { self.a.cross(o.a).norm2() / (all + along) } else { all - along }
     }
 }
 
@@ -336,8 +330,8 @@ pub fn search(t: [Point; 3], from: f64, off: impl Fn(Point) -> f64) -> f64 {
 mod tests {
     use super::*;
     use crate::audit::Rng;
-    use crate::math::vec::{vec2, vec3};
     use crate::math::Frame;
+    use crate::math::vec::{vec2, vec3};
 
     fn surfaces() -> [Surface; 6] {
         let f = Frame::from_zx(vec3(1.0, 2.0, 3.0), vec3(0.3, 0.2, 1.0), Vec3::X);
@@ -378,12 +372,18 @@ mod tests {
                     assert!(real <= e * (1.0 + 1e-9) + 1e-14, "{s:?} {t:?}: {e} but {real}");
                     all = all.max(e);
                     // There is a formula for all of them but the torus.
-                    assert!(k > 3 || e <= real * (1.0 + 1e-9) + 1e-14, "{s:?} {t:?}: {e} for {real}");
+                    assert!(
+                        k > 3 || e <= real * (1.0 + 1e-9) + 1e-14,
+                        "{s:?} {t:?}: {e} for {real}"
+                    );
                 }
                 let real = real(s, t);
                 all = all.max(inside(s, t, 1.005 * real));
                 assert!(real <= all * (1.0 + 1e-9) + 1e-14, "{s:?} {t:?}: {all} but {real}");
-                assert!(k > 3 || all <= real * (1.0 + 1e-6) + 1e-12, "{s:?} {t:?}: {all} for {real}");
+                assert!(
+                    k > 3 || all <= real * (1.0 + 1e-6) + 1e-12,
+                    "{s:?} {t:?}: {all} for {real}"
+                );
             }
         }
     }
@@ -392,9 +392,7 @@ mod tests {
     #[test]
     fn bounds_on_a_torus_are_close_for_the_triangles_of_a_mesh() {
         for s in &surfaces()[4..] {
-            let Surface::Torus { major, minor, .. } = s else {
-                panic!()
-            };
+            let Surface::Torus { major, minor, .. } = s else { panic!() };
             for (chord, most) in [(0.01, 1.06), (0.001, 1.005), (0.0001, 1.002)] {
                 let mut rng = Rng::new(3);
                 let mut ratios = Vec::new();
@@ -463,7 +461,10 @@ mod tests {
                     }
                     let t = [vec2(0.0, v[0]), vec2(step, v[0]), vec2(u, v[1])];
                     let real = real(s, t.map(|q| s.eval(q)));
-                    assert!(real <= bound * (1.0 + 1e-9) + 1e-14, "{s:?} {round}: {bound} but {real}");
+                    assert!(
+                        real <= bound * (1.0 + 1e-9) + 1e-14,
+                        "{s:?} {round}: {bound} but {real}"
+                    );
                     near = near.max(real / bound);
                 }
                 assert!(k > 0 || near == 0.0 || near > 1.0 - 1e-6, "{s:?} {round}: {near}");
@@ -497,7 +498,8 @@ mod tests {
                 let bound = window(s, rho, (a - b).norm(), du);
                 for _ in 0..10 {
                     // Corners at the ends of the window are the worst ones.
-                    let mut end = |k: f64| if rng.unit() < 0.8 { (2.0 * rng.unit()).floor() } else { k };
+                    let mut end =
+                        |k: f64| if rng.unit() < 0.8 { (2.0 * rng.unit()).floor() } else { k };
                     let t = [0.2, 0.5, 0.8].map(|k| s.eval(vec2(du * end(k), v + dv * end(k))));
                     let real = real(s, t);
                     assert!(real <= bound * (1.0 + 1e-9) + 1e-14, "{s:?}: {bound} but {real}");

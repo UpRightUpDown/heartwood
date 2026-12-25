@@ -89,6 +89,12 @@ fn right_or_said(t: &str, want: f64) {
     }
 }
 
+/// Whether the file is read as solids of this volume in all.
+fn right_volume(t: &str, want: f64) -> bool {
+    let got: f64 = get(t).bodies.iter().map(|b| volume(b)).sum();
+    (got - want).abs() < 1e-6 * want
+}
+
 fn cube(x: f64, y: f64, z: f64) -> Body {
     block(&Frame::WORLD, vec3(x, y, z))
 }
@@ -167,7 +173,6 @@ fn a_part_without_a_place_is_named() {
 }
 
 #[test]
-#[ignore = "copies of one body lose their names, because the name of the shared solid wins"]
 fn copies_of_one_body_keep_their_names() {
     let one = Placed::from(cube(1.0, 1.0, 1.0));
     let two = one.moved(&Transform::translate(vec3(5.0, 0.0, 0.0)));
@@ -206,7 +211,6 @@ fn a_ring_against_its_circle_is_noticed() {
 }
 
 #[test]
-#[ignore = "a hollow or a face that is listed twice counts twice, without a warning"]
 fn what_is_listed_twice_counts_once() {
     let hollow = boolean(&cube(4.0, 4.0, 4.0), &ball(vec3(2.0, 2.0, 2.0), 1.0), Op::Subtract);
     let t = text(&hollow.unwrap());
@@ -224,7 +228,6 @@ fn what_is_listed_twice_counts_once() {
 
 /// Only one point behind the shell of the hollow is looked at.
 #[test]
-#[ignore = "a hollow that sticks out of its solid is accepted, without a warning"]
 fn a_hollow_that_sticks_out_is_noticed() {
     let hollow = boolean(&cube(4.0, 4.0, 4.0), &ball(vec3(2.0, 2.0, 2.0), 1.0), Op::Subtract);
     let t = text(&hollow.unwrap());
@@ -243,7 +246,6 @@ fn a_hollow_that_sticks_out_is_noticed() {
 
 /// The inner shell adds its volume instead of taking it away: 1113 and not 887.
 #[test]
-#[ignore = "shells of a surface model that lie in each other give a body that counts space twice"]
 fn nested_shells_of_a_surface_model_are_noticed() {
     let hollow = boolean(&cube(10.0, 10.0, 10.0), &ball(vec3(5.0, 5.0, 5.0), 3.0), Op::Subtract);
     let t = text(&hollow.unwrap());
@@ -251,6 +253,64 @@ fn nested_shells_of_a_surface_model_are_noticed() {
     let shells = numbers(&t, "CLOSED_SHELL");
     let model = format!("SHELL_BASED_SURFACE_MODEL('',(#{},#{}))", shells[0], shells[1]);
     right_or_said(&set(&t, solid, &model), 1000.0 - 36.0 * PI);
+}
+
+/// A cube, a ball in it, a smaller ball in that one, and a second cube that crosses the
+/// first one, listed in all kinds of ways.
+#[test]
+fn shells_are_what_their_place_in_each_other_makes_them() {
+    let (o, n) = (vec3(5.0, 5.0, 5.0), vec3(0.3, -0.5, 0.7));
+    let mut all = cube(10.0, 10.0, 10.0);
+    for b in [ball(o, 3.0), ball(o, 1.0), cube(6.0, 6.0, 11.0)] {
+        all.append(&b);
+    }
+    let turned = Transform::rotate(vec3(1.0, 2.0, 3.0), n, 1.1);
+    let far = Transform::translate(vec3(4e4, -7e4, 5e4)).after(&turned);
+    let want = 1000.0 - 36.0 * PI + 4.0 / 3.0 * PI;
+    // Each shell points away from what is inside it, and `-` turns it over.
+    let cases = [
+        ("SHELL_BASED_SURFACE_MODEL('',(a,-b,c))", "", 1),
+        ("SHELL_BASED_SURFACE_MODEL('',(c,-b,a))", "", 1),
+        ("SHELL_BASED_SURFACE_MODEL('',(-a,b,-c))", "has been turned over", 1),
+        ("SHELL_BASED_SURFACE_MODEL('',(a,b,c))", "do not say that it is a hollow", 0),
+        ("SHELL_BASED_SURFACE_MODEL('',(a,-b,-c))", "do not say that it is a hollow", 0),
+        ("SHELL_BASED_SURFACE_MODEL('',(a,d))", "cross each other", 0),
+        ("BREP_WITH_VOIDS('',a,(-b,-c))", "a hollow of this solid lies inside another one", 0),
+        ("BREP_WITH_VOIDS('',c,(-a))", "a hollow and the shell around it", 1),
+        ("BREP_WITH_VOIDS('',c,(-a,-b))", "lies inside another one", 0),
+        ("BREP_WITH_VOIDS('',a,(-d))", "cross each other", 0),
+    ];
+    for t in [Transform::IDENTITY, turned, far] {
+        let mut t = text(&all.transformed(&t));
+        let (solids, shells) = (numbers(&t, "MANIFOLD_SOLID_BREP"), numbers(&t, "CLOSED_SHELL"));
+        let rest: String = solids[1..].iter().map(|s| format!(",#{s}")).collect();
+        let turns: Vec<String> =
+            shells.iter().map(|s| format!("ORIENTED_CLOSED_SHELL('',*,#{s},.F.)")).collect();
+        for s in &solids[1..] {
+            t = set(&t, *s, "CARTESIAN_POINT('',(0.,0.,0.))");
+        }
+        let t = more(&t.replace(&rest, ""), &turns.iter().map(|x| &x[..]).collect::<Vec<_>>());
+        for (case, says, count) in cases {
+            let (name, list) = case.split_once("'',").unwrap();
+            let mut list = list.to_owned();
+            for (i, x) in ["a", "b", "c", "d"].into_iter().enumerate() {
+                list = list.replace(&format!("-{x}"), &format!("#{}", 9001 + i));
+                list = list.replace(x, &format!("#{}", shells[i]));
+            }
+            let import = get(&set(&t, solids[0], &format!("{name}'',{list}")));
+            assert_eq!(import.bodies.len(), count, "{case}: {:?}", import.warnings);
+            let text: Vec<String> = import.warnings.iter().map(|w| w.to_string()).collect();
+            let text = text.join("\n");
+            assert!(text.contains(says) && text.is_empty() == says.is_empty(), "{case}: {text}");
+            for b in &import.bodies {
+                let want = if case.contains("c,(-a)") { 1000.0 - 4.0 / 3.0 * PI } else { want };
+                let got = volume(b);
+                assert!((got - want).abs() < 1e-9 * want, "{case}: {got} and not {want}");
+                check(b, 1e-6).unwrap();
+                audit_body(b).unwrap();
+            }
+        }
+    }
 }
 
 /// `judge` leaves the volume out as soon as one face is free-form. The public file
@@ -280,7 +340,6 @@ fn a_free_form_solid_with_a_negative_volume_is_noticed() {
 /// millimetre is left out. Here the edges are 3 mm from their face, and the command
 /// line converts the file without a word.
 #[test]
-#[ignore = "a solid whose edges are 3 mm away from their face is handed out, against the documentation"]
 fn edges_far_from_a_plane_are_refused() {
     let t = text(&cube(5.0, 5.0, 5.0));
     let plane = line(&t, numbers(&t, "PLANE")[0]);
@@ -293,10 +352,27 @@ fn edges_far_from_a_plane_are_refused() {
     assert!(import.bodies.is_empty(), "{:?}", import.warnings);
 }
 
+/// How far an edge may be off its face follows the size of the part. The curve of a
+/// wing of 1.2 m is 0.013 mm off in a public file.
+#[test]
+fn a_large_part_may_be_less_exact() {
+    for (size, count) in [(5.0, 0), (300.0, 0), (800.0, 1)] {
+        let t = text(&cube(size, size, size));
+        let plane = line(&t, numbers(&t, "PLANE")[0]);
+        let place: usize = plane.split('#').nth(1).unwrap().trim_end_matches(')').parse().unwrap();
+        let axes = line(&t, place).split_once(",#").unwrap().1.split_once(',').unwrap().1;
+        let t = set(&t, place, &format!("AXIS2_PLACEMENT_3D('',#9001,{axes}"));
+        // One of the faces with x, y or z = 0, whichever comes first.
+        let import = get(&more(&t, &["CARTESIAN_POINT('',(0.013,0.013,0.013))"]));
+        assert_eq!(import.bodies.len(), count, "{size}: {:?}", import.warnings);
+        assert_eq!(import.warnings.len(), 1);
+        assert!(import.tolerances.iter().all(|t| (t - 0.013).abs() < 2e-4));
+    }
+}
+
 /// A vertex of a cube is 0.005 mm beside its three edges. The body gets it with a
 /// tolerance, and nobody hears of it.
 #[test]
-#[ignore = "the tolerance of an import says 0 when a vertex is 0.005 mm off its edges"]
 fn a_vertex_beside_its_edges_counts_for_the_tolerance() {
     let t = text(&cube(5.0, 5.0, 5.0));
     let corner = numbers(&t, "VERTEX_POINT")[0];
@@ -307,8 +383,36 @@ fn a_vertex_beside_its_edges_counts_for_the_tolerance() {
     assert!(import.tolerances[0] >= 0.004 || !import.warnings.is_empty());
 }
 
+/// OpenCASCADE writes such files when it has joined neighbouring faces into one.
 #[test]
-#[ignore = "a cylinder without ends is handed out as a body, which has no box and no volume"]
+fn two_vertices_for_one_corner_become_one() {
+    for (off, volume_off) in [(0.0, 1e-9), (2e-3, 0.1), (0.5, 0.0)] {
+        let t = text(&cube(10.0, 10.0, 10.0));
+        // The first edge gets a vertex of its own at its start.
+        let edge = numbers(&t, "EDGE_CURVE")[0];
+        let vertex = line(&t, edge).split_once("'',").unwrap().1.split_once(',').unwrap().0;
+        let point = line(&t, vertex[1..].parse().unwrap()).split_once(",#").unwrap().1;
+        let at = line(&t, point.trim_end_matches(')').parse().unwrap()).to_string();
+        let (x, rest) = at.split_once(",(").unwrap().1.split_once(',').unwrap();
+        let moved = format!("CARTESIAN_POINT('',({:?},{rest}", x.parse::<f64>().unwrap() + off);
+        let new = line(&t, edge).replacen(vertex, "#9002", 1);
+        let t = more(&set(&t, edge, &new), &[&moved, "VERTEX_POINT('',#9001)"]);
+        let import = get(&t);
+        if off > 0.1 {
+            assert!(import.bodies.is_empty());
+            let said = import.warnings[0].to_string();
+            assert!(said.contains("do not follow each other"), "{said}");
+            continue;
+        }
+        let [b] = &import.bodies[..] else { panic!("{:?}", import.warnings) };
+        assert_eq!((b.vertex_count(), b.edge_count(), import.warnings.len()), (8, 12, 0));
+        assert!((volume(b) - 1000.0).abs() <= volume_off, "{}", volume(b));
+        check(b, 1.1 * off + 1e-9).unwrap();
+        assert!((import.tolerances[0] - off).abs() < 1e-9, "{:?}", import.tolerances);
+    }
+}
+
+#[test]
 fn a_face_without_an_end_is_no_solid() {
     let t = text(&cylinder(&Frame::WORLD, 5.0, 10.0));
     let round = numbers(&t, "CYLINDRICAL_SURFACE")[0];
@@ -320,6 +424,128 @@ fn a_face_without_an_end_is_no_solid() {
     let new = set(&new, shell, &format!("CLOSED_SHELL('',(#{face}))"));
     let bounds = [&*format!("VERTEX_LOOP('',#{corner})"), "FACE_BOUND('',#9001,.T.)"];
     assert!(get(&more(&new, &bounds)).bodies.is_empty());
+}
+
+// ------------------------------------------------- tubes that are wider than their ring
+
+/// The standard wants two radii above zero, and a flag for the outer or the inner of the
+/// two surfaces that such a tube makes. On the inner one the numbers start on the far side
+/// of the axis, and the normal points towards the axis.
+#[test]
+fn a_tube_wider_than_its_ring_is_written_as_the_standard_says() {
+    for (major, flag, sense, side) in [(3.0, ".T.", ".T.", 1.0), (-3.0, ".F.", ".F.", -1.0)] {
+        let b = bulge(major, 5.0);
+        let t = text(&b);
+        assert!(numbers(&t, "TOROIDAL_SURFACE").is_empty());
+        let round = numbers(&t, "DEGENERATE_TOROIDAL_SURFACE")[0];
+        let (name, rest) = line(&t, round).split_once(",#").unwrap();
+        let (place, sizes) = rest.split_once(',').unwrap();
+        assert_eq!((name, sizes), ("DEGENERATE_TOROIDAL_SURFACE(''", &*format!("3.,5.,{flag})")));
+        let on = |id: &usize| line(&t, *id).contains(&format!("),#{round},"));
+        let face = numbers(&t, "ADVANCED_FACE").into_iter().find(on).unwrap();
+        assert!(line(&t, face).ends_with(&format!("#{round},{sense})")));
+        // The seam of the surface is the one of the face.
+        let point = |id: &str| {
+            let list = line(&t, id.parse().unwrap()).split_once(",(").unwrap().1;
+            let mut x = list.trim_end_matches("))").split(',').map(|x| x.parse().unwrap());
+            vec3(x.next().unwrap(), x.next().unwrap(), x.next().unwrap())
+        };
+        let axes: Vec<&str> = line(&t, place.parse().unwrap()).split(['#', ',', ')']).collect();
+        let start = point(axes.iter().rfind(|x| x.parse::<usize>().is_ok()).unwrap()) * side;
+        let ends = numbers(&t, "VERTEX_POINT");
+        assert_eq!(ends.len(), 2);
+        for v in ends {
+            let p = point(line(&t, v).split(['#', ')']).nth(1).unwrap());
+            let out = vec3(p.x, p.y, 0.0);
+            assert!((out.dot(start) - out.norm()).abs() < 1e-9, "{p:?} {start:?}");
+        }
+        right_or_said(&t, bulge_volume(major, 5.0));
+        assert_eq!(get(&t).warnings.len(), 0);
+        // SolidWorks writes the inner one with a negative radius and the normal of the outer.
+        if major < 0.0 {
+            let t = set(&t, round, &format!("TOROIDAL_SURFACE('',#{place},-3.,5.)"));
+            let new = line(&t, face).replace(",.F.)", ",.T.)");
+            let t = set(&t, face, &new);
+            assert!(right_volume(&t, bulge_volume(major, 5.0)));
+            assert_eq!(get(&t).warnings.len(), 0);
+        }
+    }
+}
+
+/// A dome up to the point where the tube meets the axis, over a plane at the height `h`.
+/// `form` is a flag, or `None` for a negative radius.
+fn dome(major: f64, minor: f64, h: f64, form: Option<bool>) -> (String, f64) {
+    let ring = if form == Some(true) { major } else { -major };
+    let end = ring + (minor * minor - h * h).sqrt();
+    let tip = (minor * minor - major * major).sqrt();
+    let (surface, sense) = match form {
+        Some(true) => (format!("DEGENERATE_TOROIDAL_SURFACE('',#4,{major:?},{minor:?},.T.)"), "T"),
+        Some(false) => (format!("DEGENERATE_TOROIDAL_SURFACE('',#4,{major:?},{minor:?},.F.)"), "F"),
+        None => (format!("TOROIDAL_SURFACE('',#4,{:?},{minor:?})", -major), "T"),
+    };
+    let lines = [
+        "CARTESIAN_POINT('',(0.,0.,0.))".into(),
+        "DIRECTION('',(0.,0.,1.))".into(),
+        "DIRECTION('',(1.,0.,0.))".into(),
+        "AXIS2_PLACEMENT_3D('',#1,#2,#3)".into(),
+        surface,
+        format!("CARTESIAN_POINT('',(0.,0.,{h:?}))"),
+        "AXIS2_PLACEMENT_3D('',#6,#2,#3)".into(),
+        "PLANE('',#7)".into(),
+        format!("CIRCLE('',#7,{end:?})"),
+        format!("CARTESIAN_POINT('',({end:?},0.,{h:?}))"),
+        "VERTEX_POINT('',#10)".into(),
+        "EDGE_CURVE('',#11,#11,#9,.T.)".into(),
+        format!("CARTESIAN_POINT('',(0.,0.,{tip:?}))"),
+        "VERTEX_POINT('',#13)".into(),
+        "VERTEX_LOOP('',#14)".into(),
+        "ORIENTED_EDGE('',*,*,#12,.T.)".into(),
+        "EDGE_LOOP('',(#16))".into(),
+        "FACE_OUTER_BOUND('',#17,.T.)".into(),
+        "FACE_BOUND('',#15,.T.)".into(),
+        format!("ADVANCED_FACE('',(#18,#19),#5,.{sense}.)"),
+        "ORIENTED_EDGE('',*,*,#12,.F.)".into(),
+        "EDGE_LOOP('',(#21))".into(),
+        "FACE_OUTER_BOUND('',#22,.T.)".into(),
+        "ADVANCED_FACE('',(#23),#8,.F.)".into(),
+        "CLOSED_SHELL('',(#20,#24))".into(),
+        "MANIFOLD_SOLID_BREP('',#25)".into(),
+        "(LENGTH_UNIT()NAMED_UNIT(*)SI_UNIT(.MILLI.,.METRE.))".into(),
+        "(GEOMETRIC_REPRESENTATION_CONTEXT(3)GLOBAL_UNIT_ASSIGNED_CONTEXT((#27))\
+         REPRESENTATION_CONTEXT('',''))"
+            .into(),
+        "ADVANCED_BREP_SHAPE_REPRESENTATION('',(#26),#28)".into(),
+    ];
+    let mut t = String::from("ISO-10303-21;\nHEADER;\nENDSEC;\nDATA;\n");
+    for (i, l) in lines.iter().enumerate() {
+        let l: &String = l;
+        t += &format!("#{}={l};\n", i + 1);
+    }
+    t += "ENDSEC;\nEND-ISO-10303-21;\n";
+    // The integral of the area of the slices over the angle in the tube.
+    let sum = |a: f64| {
+        let (s, c) = heartwood::math::sin_cos(a);
+        ring * ring * s + ring * minor * (a + s * c) + minor * minor * (s - s * s * s / 3.0)
+    };
+    let from = heartwood::math::atan2(h, (minor * minor - h * h).sqrt());
+    let to = heartwood::math::atan2(tip, -ring);
+    (t, PI * minor * (sum(to) - sum(from)))
+}
+
+/// The kernel knows such a point only on free-form surfaces.
+#[test]
+fn a_tube_up_to_the_point_on_its_axis_is_read() {
+    for (major, minor, h) in [(0.05, 1.0, 0.2), (3.0, 5.0, 1.0), (4.9, 5.0, 0.3), (0.01, 0.5, 0.0)]
+    {
+        for form in [Some(true), Some(false), None] {
+            let (t, want) = dome(major, minor, h, form);
+            let import = get(&t);
+            let [b] = &import.bodies[..] else { panic!("{:?}", import.warnings) };
+            let got = volume(b);
+            assert!((got - want).abs() < 1e-9 * want, "{major} {minor} {form:?}: {got} {want}");
+            assert!(import.warnings.is_empty(), "{:?}", import.warnings);
+        }
+    }
 }
 
 // ------------------------------------------------------------------ the writer
@@ -361,7 +587,6 @@ fn seam_to_hole(ball: &Body, centre: Vec3) -> f64 {
 /// OpenCASCADE calls 103 of 2124 balls with a notch of a cylinder invalid, because the
 /// hole touches the seam. `Plan::stops` promises `None` only for a line along an edge.
 #[test]
-#[ignore = "the seam of a ball touches the hole beside it, and other systems reject the face"]
 fn a_seam_keeps_away_from_holes() {
     for (r, x, y) in [(5.0, 14.0, 0.0), (20.0, 23.0, 0.0), (90.0, 94.0, 0.0), (50.0, 59.0, 0.0)] {
         let rod = cylinder(&Frame::WORLD.at(vec3(x, y, -30.0)), r, 60.0);

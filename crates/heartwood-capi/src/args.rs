@@ -47,7 +47,15 @@ plain!(
     HwDraw,
     HwStep
 );
-plain!(HwMeshOptions, HwStepOptions, HwHole, HwFaceFilter, HwEdgeFilter, HwViewOptions, HwImageOptions);
+plain!(
+    HwMeshOptions,
+    HwStepOptions,
+    HwHole,
+    HwFaceFilter,
+    HwEdgeFilter,
+    HwViewOptions,
+    HwImageOptions
+);
 // SAFETY: a raw pointer.
 unsafe impl<T: Object> Plain for Handle<T> {}
 // SAFETY: a raw pointer.

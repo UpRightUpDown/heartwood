@@ -207,11 +207,8 @@ fn random_pair(r: &mut Rng) -> [(Body, Planes); 2] {
     let angle = [0.0, 0.0, 1e-12, 1e-10, 1e-9, 1e-8, 1e-7, 1e-6, 1e-5, 1e-4, 1e-3, 1e-2];
     let off = [0.0, 0.0, 1e-10, 1e-9, 1e-8, 5e-8, 9e-8, 2e-7, 5e-7, 1e-6, 1e-5, 1e-4];
     let (angle, off) = (pick(r, &angle), pick(r, &off));
-    let at = vec3(
-        pick(r, &[0.0, 2.0, 4.0, 10.0]),
-        pick(r, &[0.0, 2.0, 4.0]),
-        pick(r, &[0.0, 4.0, 8.0]),
-    );
+    let at =
+        vec3(pick(r, &[0.0, 2.0, 4.0, 10.0]), pick(r, &[0.0, 2.0, 4.0]), pick(r, &[0.0, 4.0, 8.0]));
     let lean = Transform::rotate(at, way(r), angle);
     let move_by = Transform::translate(way(r) * off).after(&lean);
     let whole = match pick(r, &[0, 0, 1]) {
@@ -237,7 +234,11 @@ fn judge([(a, p), (b, q)]: &[(Body, Planes); 2]) -> Result<(), Option<String>> {
         };
         let bad = points.iter().find(|&&x| {
             let want = op.keeps(holds(p, x), holds(q, x));
-            if c.is_empty() { want } else { point_in_body(&c, x, TOL).is_some_and(|got| got != want) }
+            if c.is_empty() {
+                want
+            } else {
+                point_in_body(&c, x, TOL).is_some_and(|got| got != want)
+            }
         });
         if let Some(x) = bad {
             return Err(Some(format!("{op:?} is wrong at {x:?}")));

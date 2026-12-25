@@ -61,7 +61,9 @@ impl Arrangement<'_> {
     #[cold]
     pub fn find_loose(&mut self, pairs: &[(u32, u32)], met: &[SurfacePair]) {
         // Edges of flush faces get the width in which those count as one.
-        for (&(x, y), _) in pairs.iter().zip(met).filter(|m| matches!(m.1, SurfacePair::Coincident(_))) {
+        for (&(x, y), _) in
+            pairs.iter().zip(met).filter(|m| matches!(m.1, SurfacePair::Coincident(_)))
+        {
             let region = self.overlap(x, y);
             let gap = self.shared_gap(x, y);
             for f in [x, y] {
@@ -118,7 +120,9 @@ impl Arrangement<'_> {
         let r = self.ball(side, ed.edge.v[k]);
         let end = if k == 0 { g.t0 } else { g.t1 };
         s.dist(self.bodies[side].vertex(ed.edge.v[k]).p).abs() <= r
-            && [0.25, 0.5, 0.75].iter().all(|w| s.dist(g.curve.eval(end + w * (t - end))).abs() <= r)
+            && [0.25, 0.5, 0.75]
+                .iter()
+                .all(|w| s.dist(g.curve.eval(end + w * (t - end))).abs() <= r)
     }
 
     /// Edges of face `g` near `p`: their index, and how far they are from `p`.
@@ -225,7 +229,9 @@ impl Arrangement<'_> {
                 }
                 // The same point, whichever edge comes first.
                 let q = (a.curve.eval(x) + b.curve.eval(u)) * 0.5;
-                match ends(s, ed.edge.v).find(|&(_, v, r)| b.nearest(v).1 <= r + WIDE * his && v.dist(q) <= 2.0 * far) {
+                match ends(s, ed.edge.v)
+                    .find(|&(_, v, r)| b.nearest(v).1 <= r + WIDE * his && v.dist(q) <= 2.0 * far)
+                {
                     Some((v, q, r)) => {
                         ev.p = q;
                         ev.joins[s] = v;

@@ -39,12 +39,7 @@ pub fn crossings(s: &NurbsSurface, o: Point, d: Vec3, (near, far): (f64, f64)) -
     let mut todo = Vec::new();
     for k in s.patches() {
         if k.bbox.grow(near).clip_line(o, d, near, far).is_some() {
-            todo.push(Part {
-                net: k.points.to_vec(),
-                u: k.u,
-                v: k.v,
-                depth: 0,
-            });
+            todo.push(Part { net: k.points.to_vec(), u: k.u, v: k.v, depth: 0 });
         }
     }
     let mut out = Vec::new();
@@ -74,21 +69,17 @@ pub fn crossings(s: &NurbsSurface, o: Point, d: Vec3, (near, far): (f64, f64)) -
         }
         .normal_cone();
         let lean = acos(cone.axis.dot(d).abs());
-        if lean + cone.half_angle < FRAC_PI_2 - 0.05 {
-            match solve(s, &k, o, x, y) {
-                Meets::Misses => continue,
-                Meets::At(u, v) => {
-                    let p = s.eval(u, v);
-                    let t = (p - o).dot(d);
-                    let known = |x: &Hit| (x.t - t).abs() < 1e-9 * far;
-                    if t > near && t < far && !out.iter().any(known) {
-                        let n = s.normal(u, v);
-                        out.push(Hit { p, n, t });
-                    }
-                    continue;
-                }
-                Meets::Unknown => {}
+        if lean + cone.half_angle < FRAC_PI_2 - 0.05
+            && let Some((u, v)) = solve(s, &k, o, x, y)
+        {
+            let p = s.eval(u, v);
+            let t = (p - o).dot(d);
+            let known = |x: &Hit| (x.t - t).abs() < 1e-9 * far;
+            if t > near && t < far && !out.iter().any(known) {
+                let n = s.normal(u, v);
+                out.push(Hit { p, n, t });
             }
+            continue;
         }
         if k.depth > 24 || todo.len() > 400 {
             return None;
@@ -98,17 +89,9 @@ pub fn crossings(s: &NurbsSurface, o: Point, d: Vec3, (near, far): (f64, f64)) -
     Some(out)
 }
 
-/// What a line does at a part whose normals all lean its way.
-enum Meets {
-    Misses,
-    /// With the parameters of the place.
-    At(f64, f64),
-    /// The search did not get to an end.
-    Unknown,
-}
-
-/// The only place where the line through `o` across `x` and `y` can cross.
-fn solve(s: &NurbsSurface, k: &Part, o: Point, x: Vec3, y: Vec3) -> Meets {
+/// The only place where the line through `o` across `x` and `y` can cross a part whose
+/// normals all lean its way. `None` when the search does not get to an end.
+fn solve(s: &NurbsSurface, k: &Part, o: Point, x: Vec3, y: Vec3) -> Option<(f64, f64)> {
     let (w, h) = (k.u.1 - k.u.0, k.v.1 - k.v.0);
     let (mut a, mut b) = (0.5, 0.5);
     for _ in 0..12 {
@@ -120,24 +103,19 @@ fn solve(s: &NurbsSurface, k: &Part, o: Point, x: Vec3, y: Vec3) -> Meets {
         let det = m * t - n * r;
         let (da, db) = ((fx * t - n * fy) / det, (m * fy - fx * r) / det);
         if !(da.is_finite() && db.is_finite()) {
-            return Meets::Unknown;
+            return None;
         }
         (a, b) = (a - da, b - db);
         // Somewhat outside the part the surface may still go on.
         if !(-0.2..=1.2).contains(&a) || !(-0.2..=1.2).contains(&b) {
-            return Meets::Unknown;
+            return None;
         }
         if da.abs() + db.abs() < 1e-10 {
-            // On the border between two parts it belongs to both.
-            let within = |x: f64| (-1e-8..=1.0 + 1e-8).contains(&x);
-            return if within(a) && within(b) {
-                Meets::At(k.u.0 + a * w, k.v.0 + b * h)
-            } else {
-                Meets::Misses
-            };
+            // Beyond the part it is a place of the next one, which finds it as well.
+            return Some((k.u.0 + a * w, k.v.0 + b * h));
         }
     }
-    Meets::Unknown
+    None
 }
 
 /// The two halves of a part, across its longer side.
@@ -146,11 +124,7 @@ fn halves(k: &Part, p: usize, q: usize) -> [Part; 2] {
     let long_u = get(0, 0).dist(get(p, 0)).max(get(0, q).dist(get(p, q)));
     let long_v = get(0, 0).dist(get(0, q)).max(get(p, 0).dist(get(p, q)));
     let across_u = p > 0 && (long_u >= long_v || q == 0);
-    let (lines, step, n) = if across_u {
-        (q + 1, 1, p)
-    } else {
-        (p + 1, p + 1, q)
-    };
+    let (lines, step, n) = if across_u { (q + 1, 1, p) } else { (p + 1, p + 1, q) };
     let first = |l: usize| if across_u { l * (p + 1) } else { l };
     let (mut low, mut high) = (k.net.clone(), k.net.clone());
     for l in 0..lines {
@@ -215,11 +189,6 @@ mod tests {
         );
         // Along the top it only touches.
         assert!(crossings(&s, vec3(-1.0, 0.5, 2.0), Vec3::X, (1e-6, 10.0)).is_none());
-        assert_eq!(
-            crossings(&s, vec3(-1.0, 0.5, 2.1), Vec3::X, (1e-6, 10.0))
-                .unwrap()
-                .len(),
-            0
-        );
+        assert_eq!(crossings(&s, vec3(-1.0, 0.5, 2.1), Vec3::X, (1e-6, 10.0)).unwrap().len(), 0);
     }
 }

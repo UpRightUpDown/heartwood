@@ -1,8 +1,7 @@
 //! Which shells bound a solid from outside and which are hollows inside it.
 
 use crate::ray::{self, Hit};
-use heartwood::query::{Side, contains};
-use heartwood::{Body, TOL};
+use heartwood::Body;
 use heartwood::geom::Curve;
 use heartwood::intersect::curve_surface;
 use heartwood::math::{Aabb, Point, Vec3};
@@ -44,12 +43,7 @@ impl<'a> Shell<'a> {
         };
         let boxes: Vec<Aabb> = faces.iter().map(around).collect();
         let size = around_all(&boxes).diagonal();
-        Shell {
-            b,
-            faces,
-            boxes,
-            size,
-        }
+        Shell { b, faces, boxes, size }
     }
 
     fn bbox(&self) -> Aabb {
@@ -70,20 +64,12 @@ impl<'a> Shell<'a> {
             let s = &self.b.face(f).surface;
             if let Some(s) = s.free() {
                 let hits = ray::crossings(s.surface(), o, d, (near, far))?;
-                out.extend(hits.into_iter().map(|hit| Pass {
-                    f,
-                    hit,
-                    grazes: false,
-                }));
+                out.extend(hits.into_iter().map(|hit| Pass { f, hit, grazes: false }));
                 continue;
             }
             for z in curve_surface(&line, near, far, s, 1e-9 * self.size).points() {
                 let p = line.eval(z.t);
-                let hit = Hit {
-                    p,
-                    n: s.normal(p),
-                    t: z.t,
-                };
+                let hit = Hit { p, n: s.normal(p), t: z.t };
                 let grazes = !z.crosses();
                 out.push(Pass { f, hit, grazes });
             }
@@ -163,8 +149,7 @@ impl<'a> Shell<'a> {
                 if next.any(|y| self.within(y) != Some(false)) {
                     return None;
                 }
-                let rise = x.hit.n.dot(d);
-                return (rise.abs() > 0.01).then_some((rise > 0.0) == self.b.face(x.f).sense);
+                return Some((x.hit.n.dot(d) > 0.0) == self.b.face(x.f).sense);
             }
         }
         None
@@ -179,16 +164,9 @@ fn around_all(boxes: &[Aabb]) -> Aabb {
 fn directions(n: Vec3) -> impl Iterator<Item = Vec3> {
     let x = n.any_perp();
     let y = n.cross(x);
-    let tilt = [
-        (0.0, 0.0),
-        (0.13, 0.05),
-        (-0.21, 0.11),
-        (0.08, -0.31),
-        (0.43, 0.37),
-        (-0.51, -0.2),
-    ];
-    tilt.into_iter()
-        .map(move |(a, c)| (n + x * a + y * c).unit())
+    let tilt =
+        [(0.0, 0.0), (0.13, 0.05), (-0.21, 0.11), (0.08, -0.31), (0.43, 0.37), (-0.51, -0.2)];
+    tilt.into_iter().map(move |(a, c)| (n + x * a + y * c).unit())
 }
 
 /// Whether the normals of a shell point to the unbounded side. A hollow inside
@@ -197,64 +175,68 @@ pub fn faces_outward(b: &Body, faces: &[FaceId]) -> Option<bool> {
     Shell::new(b, faces).outward()
 }
 
-/// Whether there is material right behind a shell, seen from where its normals point.
-/// That is so for a hollow in a solid, and not for one that lies beside it. `None` when
-/// it is not clear.
-pub fn has_material(b: &Body, faces: &[FaceId]) -> Option<bool> {
-    let shell = Shell::new(b, faces);
-    let (p, n) = shell.probe()?;
-    let p = p - n * (1e-6 * shell.size).max(10.0 * TOL);
-    Some(contains(b, p, 0.0) != Side::Out)
+/// Sorts boxes into halves of halves, with the box around each part at the place of its
+/// middle. So the few boxes that hold a point are found without a look at all others.
+fn halve(boxes: &mut [(Aabb, usize)], around: &mut [Aabb]) {
+    if boxes.is_empty() {
+        return;
+    }
+    let mid = boxes.len() / 2;
+    around[mid] = boxes.iter().fold(Aabb::EMPTY, |a, x| a.union(x.0));
+    let size = around[mid].size();
+    let axis = (0..3).max_by(|&i, &j| size[i].total_cmp(&size[j])).unwrap_or(0);
+    let key = |x: &(Aabb, usize)| x.0.center()[axis];
+    boxes.select_nth_unstable_by(mid, |a, b| key(a).total_cmp(&key(b)));
+    halve(&mut boxes[..mid], &mut around[..mid]);
+    halve(&mut boxes[mid + 1..], &mut around[mid + 1..]);
+}
+
+/// The numbers of the boxes that hold a point.
+fn holding(boxes: &[(Aabb, usize)], around: &[Aabb], p: Point, out: &mut Vec<usize>) {
+    let mid = boxes.len() / 2;
+    if boxes.is_empty() || !around[mid].contains(p) {
+        return;
+    }
+    if boxes[mid].0.contains(p) {
+        out.push(boxes[mid].1);
+    }
+    holding(&boxes[..mid], &around[..mid], p, out);
+    holding(&boxes[mid + 1..], &around[mid + 1..], p, out);
 }
 
 /// Sorts the shells of a body into lumps with their voids.
 pub fn lumps(b: &Body) -> Vec<Lump> {
     let shells = b.shells();
     if shells.len() < 2 {
-        return shells
-            .into_iter()
-            .map(|outer| Lump {
-                outer,
-                voids: Vec::new(),
-            })
-            .collect();
+        return shells.into_iter().map(|outer| Lump { outer, voids: Vec::new() }).collect();
     }
     let (mut out, mut voids) = (Vec::new(), Vec::new());
     for s in shells {
         if faces_outward(b, &s) == Some(false) {
             voids.push(s);
         } else {
-            out.push(Lump {
-                outer: s,
-                voids: Vec::new(),
-            });
+            out.push(Lump { outer: s, voids: Vec::new() });
         }
     }
     // The shell around each hollow, `None` if there is none.
     let outer: Vec<Shell> = out.iter().map(|l| Shell::new(b, &l.outer)).collect();
+    let boxes = outer.iter().map(|o| o.bbox().grow(1e-7));
+    let mut boxes: Vec<(Aabb, usize)> = boxes.zip(0..).collect();
+    let mut around = vec![Aabb::EMPTY; boxes.len()];
+    halve(&mut boxes, &mut around);
     let find = |v: &Vec<FaceId>| {
-        let shell = Shell::new(b, v);
-        let center = shell.bbox().center();
+        let (p, n) = Shell::new(b, v).probe()?;
+        let mut near = Vec::new();
+        holding(&boxes, &around, p, &mut near);
         // The smallest shell around the hollow is the one it belongs to.
-        let mut best: Option<(f64, usize)> = None;
-        for (i, o) in outer.iter().enumerate() {
-            if best.is_some_and(|x| x.0 <= o.size) || !o.bbox().grow(1e-7).contains(center) {
-                continue;
-            }
-            if shell.probe().and_then(|(p, n)| o.odd(p, n)) == Some(true) {
-                best = Some((o.size, i));
-            }
-        }
-        best.map(|x| x.1)
+        near.sort_by(|&i, &j| outer[i].size.total_cmp(&outer[j].size).then(i.cmp(&j)));
+        near.into_iter().find(|&i| outer[i].odd(p, n) == Some(true))
     };
     let homes: Vec<Option<usize>> = voids.iter().map(find).collect();
     for (v, home) in voids.into_iter().zip(homes) {
         match home {
             Some(i) => out[i].voids.push(v),
-            None => out.push(Lump {
-                outer: v,
-                voids: Vec::new(),
-            }),
+            None => out.push(Lump { outer: v, voids: Vec::new() }),
         }
     }
     out
@@ -263,8 +245,8 @@ pub fn lumps(b: &Body) -> Vec<Lump> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use heartwood::math::Frame;
     use heartwood::math::vec::vec3;
+    use heartwood::math::{Frame, Transform};
     use heartwood::primitives::*;
     use heartwood::topo::{Face, Fin};
 
@@ -282,19 +264,35 @@ mod tests {
             let loops: Vec<Vec<Fin>> = f
                 .loops
                 .iter()
-                .map(|l| {
-                    l.iter()
-                        .rev()
-                        .map(|x| Fin {
-                            edge: x.edge,
-                            fwd: !x.fwd,
-                        })
-                        .collect()
-                })
+                .map(|l| l.iter().rev().map(|x| Fin { edge: x.edge, fwd: !x.fwd }).collect())
                 .collect();
             out.add_face(Face::new(f.surface.clone(), !f.sense, loops));
         }
         out
+    }
+
+    #[test]
+    fn each_of_many_hollows_finds_its_lump() {
+        let (ball, hollow) = (sphere(&Frame::WORLD, 1.0), inside_out(&sphere(&Frame::WORLD, 0.5)));
+        let mut b = Body::new();
+        let place = |i: i32| {
+            let (x, y, z) = (i % 7, i / 7 % 5, i / 35);
+            Transform::translate(vec3(2.5 * x as f64, 1.5 * y as f64, 3.0 * z as f64))
+        };
+        // Neighbours along y overlap, so the box of one holds points of the next.
+        for i in 0..210 {
+            b.append(&ball.transformed(&place(i)));
+        }
+        for i in 0..210 {
+            b.append(&hollow.transformed(&place((i * 37) % 210)));
+        }
+        let middle = |f: &FaceId| b.face(*f).surface.frame().o;
+        let l = lumps(&b);
+        assert_eq!(l.len(), 210);
+        for l in &l {
+            assert_eq!(l.voids.len(), 1);
+            assert_eq!(middle(&l.voids[0][0]), middle(&l.outer[0]));
+        }
     }
 
     #[test]
@@ -303,19 +301,12 @@ mod tests {
         let mut b = block_between(vec3(-10.0, -10.0, -10.0), vec3(10.0, 10.0, 10.0));
         b.append(&sphere(&f.at(vec3(30.0, 0.0, 0.0)), 5.0));
         b.append(&inside_out(&torus(&f, 6.0, 1.0)));
-        b.append(&inside_out(&block(
-            &f.at(vec3(29.0, 0.0, 0.0)),
-            vec3(1.0, 1.0, 1.0),
-        )));
+        b.append(&inside_out(&block(&f.at(vec3(29.0, 0.0, 0.0)), vec3(1.0, 1.0, 1.0))));
         b.append(&cylinder(&f, 1.0, 2.0));
         let l = lumps(&b);
         let voids: Vec<usize> = l.iter().map(|l| l.voids.len()).collect();
         assert_eq!(voids, [1, 1, 0]);
-        for b in [
-            cone(&f, 2.0, 0.0, 3.0),
-            cone(&f, 2.0, 1.0, 3.0),
-            torus(&f, 5.0, 2.0),
-        ] {
+        for b in [cone(&f, 2.0, 0.0, 3.0), cone(&f, 2.0, 1.0, 3.0), torus(&f, 5.0, 2.0)] {
             let faces: Vec<_> = b.faces().map(|f| f.0).collect();
             assert_eq!(faces_outward(&b, &faces), Some(true));
             assert_eq!(faces_outward(&inside_out(&b), &faces), Some(false));

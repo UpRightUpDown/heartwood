@@ -31,7 +31,8 @@ fn load(part: &str, decimals: i32) -> Import {
     let name = format!("loose_{part}_{decimals}.step");
     let import = read(text(&name).as_bytes()).unwrap();
     // OpenCASCADE writes the rings at the foot of a boss the wrong way round.
-    let fine = |w: &Warning| w.kind == ErrorKind::Accuracy || w.message.ends_with("have been turned");
+    let fine =
+        |w: &Warning| w.kind == ErrorKind::Accuracy || w.message.ends_with("have been turned");
     assert!(import.warnings.iter().all(fine), "{name}: {:?}", import.warnings);
     assert_eq!(import.bodies.len(), 1, "{name}");
     import
@@ -82,7 +83,8 @@ fn cuts_through_rounded_parts_are_right() {
         };
         for (_, decimals, import) in parts.iter().filter(|p| p.0 == w[0]) {
             let part = &import.bodies[0];
-            let got = boolean(part, &tool, op).unwrap_or_else(|e| panic!("{decimals}, {line}: {e}"));
+            let got =
+                boolean(part, &tool, op).unwrap_or_else(|e| panic!("{decimals}, {line}: {e}"));
             check(&got, 1e-7).unwrap_or_else(|e| panic!("{decimals}, {line}: {e}"));
             let before = if op == Op::Intersect { 0.0 } else { mass(part).volume };
             let off = mass(&got).volume - before - v[9];
@@ -111,7 +113,11 @@ fn an_edge_that_is_too_far_off_is_reported() {
     assert!((slightly.bodies[0].gap() - 2e-3).abs() < 1e-4);
     let badly = worse(",3.03)");
     assert_eq!(kinds(&badly), [ErrorKind::Topology], "{:?}", badly.warnings);
-    assert!(badly.warnings[0].to_string().contains("away from its face"), "{}", badly.warnings[0]);
+    assert!(
+        badly.warnings[0].to_string().contains("away from the surface of its face"),
+        "{}",
+        badly.warnings[0]
+    );
 }
 
 /// The gaps belong to the lengths of the file, whatever their unit is.

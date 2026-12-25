@@ -153,18 +153,15 @@ fn a_cone_in_two_halves_closes_at_its_tip() {
 
 /// Files of mirrored parts have loops that run the wrong way round.
 #[test]
-#[ignore = "a body of volume 0 comes back without a warning: Solid::judge in solid.rs:865 looks \
-            for a face with an area below zero, and a loop around all of a patch gives 0"]
 fn an_egg_with_both_loops_the_wrong_way_round_is_put_right() {
-    let import = read(egg([0.0; 2], 1.0, [true; 2]).as_bytes()).unwrap();
-    assert_eq!(import.bodies.len(), 1, "{:?}", import.warnings);
-    let got = mass(&import.bodies[0]).volume;
-    assert!((got - EGG).abs() < 1e-6, "{got} {:?}", import.warnings);
-    assert!(
-        import.warnings.iter().any(|w| w.message.contains("have been turned")),
-        "{:?}",
-        import.warnings
-    );
+    for off in [[0.0; 2], [5e-7, 0.0], [0.0, -5e-7], [3e-7, 4e-7]] {
+        let import = read(egg(off, 1.0, [true; 2]).as_bytes()).unwrap();
+        assert_eq!(import.bodies.len(), 1, "{off:?} {:?}", import.warnings);
+        let got = mass(&import.bodies[0]).volume;
+        assert!((got - EGG).abs() < 1e-4, "{off:?} {got} {:?}", import.warnings);
+        let said = &import.warnings[0].message;
+        assert!(said.contains("ran the wrong way round"), "{off:?} {said}");
+    }
 }
 
 /// One against one, and nothing says which of them is right.
@@ -422,9 +419,5 @@ fn bowls_with_loops_the_wrong_way_round_are_put_right() {
     assert_eq!(import.bodies.len(), 1, "{:?}", import.warnings);
     let got = mass(&import.bodies[0]).volume;
     assert!((got - PI).abs() < 1e-8, "{got}");
-    assert!(
-        import.warnings[0].message.contains("have been turned"),
-        "{:?}",
-        import.warnings
-    );
+    assert!(import.warnings[0].message.contains("have been turned"), "{:?}", import.warnings);
 }

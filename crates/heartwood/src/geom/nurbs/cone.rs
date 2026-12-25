@@ -34,9 +34,6 @@ impl BezierPatch<'_> {
         let cross = a.cross(b);
         let sin = cross.norm();
         let longest = (sa * sa + sb * sb + 2.0 * sa * sb * a.dot(b).abs()).sqrt();
-        // The axes are unit vectors only up to rounding, which counts for more
-        // when they are close together.
-        let longest = longest + 4.0 * f64::EPSILON;
         if longest >= sin * (1.0 - 1e-12) {
             return UNKNOWN;
         }
@@ -68,8 +65,11 @@ impl BezierPatch<'_> {
         let far = reach(&self.bbox);
         let tiny = 1e-14 * (self.bbox.diagonal() + far);
         // Rounding in the difference of two control points, whose coordinates
-        // are off by a few units of the last digit.
-        let noise = 8.0 * f64::EPSILON * far;
+        // are off by a few units of the last digit. No step is longer than 3.5
+        // times `far`, so this also widens each cone by 4 units at least. That
+        // covers the rounding of unit vectors, which counts for more where the
+        // axes of the two cones are close together.
+        let noise = 16.0 * f64::EPSILON * far;
         let w = |i: usize, j: usize| self.points[i + j * (p + 1)][3];
         // When the weights are a product of one factor per row and one per
         // column, steps within a row or column are enough.

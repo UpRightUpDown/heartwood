@@ -60,10 +60,8 @@ pub struct Pole {
 impl Pole {
     fn both(a: &Option<Pole>, b: &Option<Pole>) -> Option<Pole> {
         let (a, b) = ((*a)?, (*b)?);
-        (a.level == b.level && a.at == b.at).then(|| Pole {
-            grow: std::array::from_fn(|k| a.grow[k].max(b.grow[k])),
-            ..a
-        })
+        (a.level == b.level && a.at == b.at)
+            .then(|| Pole { grow: std::array::from_fn(|k| a.grow[k].max(b.grow[k])), ..a })
     }
 
     /// The greatest distance from it in a triangle.
@@ -219,7 +217,8 @@ impl Table {
         // covered, and the powers for that.
         let steps = |k: usize, from: &[usize]| -> Vec<Step> {
             let u = (k == 0) != turn;
-            let (v, p) = if u { (breaks.0, s.srf.degrees().0) } else { (breaks.1, s.srf.degrees().1) };
+            let (v, p) =
+                if u { (breaks.0, s.srf.degrees().0) } else { (breaks.1, s.srf.degrees().1) };
             let at = |i: usize| {
                 let uv = s.map.uv(vec2(s.lines[k][i], s.lines[k][i]));
                 if u { uv.x } else { uv.y }
@@ -261,7 +260,9 @@ impl Table {
                 .map(|c| {
                     let (i, j, pole) = (c % n[0], c / n[0], at[c].pole);
                     let level = pole?.level;
-                    let along = |k: usize| if level { at[j * n[0] + k].pole } else { at[k * n[0] + i].pole };
+                    let along = |k: usize| {
+                        if level { at[j * n[0] + k].pole } else { at[k * n[0] + i].pole }
+                    };
                     let there = if level { near(0, i) } else { near(1, j) };
                     there.map(along).fold(pole, |a, b| Pole::both(&a, &b))
                 })
@@ -276,7 +277,8 @@ impl Table {
                 return Line::Smooth;
             }
             // A cell on each side, the first one along the line.
-            let place = |i: usize, o: usize| if k == 0 { patch[o * n[0] + i] } else { patch[i * n[0] + o] };
+            let place =
+                |i: usize, o: usize| if k == 0 { patch[o * n[0] + i] } else { patch[i * n[0] + o] };
             let before = place(if i > 0 { i } else { n[k] } - 1, 0)[k];
             let (here, axis) = (place(i, 0)[k], k ^ turn as usize);
             if i > 0 && here == before {
@@ -286,10 +288,21 @@ impl Table {
                 Joint::Smooth => Line::Smooth,
                 Joint::Third => Line::Third,
                 Joint::Kinks(v) => {
-                    let jump = |o: usize| v[place(i, o)[1 - k]].then(|| {
-                        let cell = |i: usize| if k == 0 { &at[o * n[0] + i] } else { &at[i * n[0] + o] };
-                        self::jump(s, [&fx, &fy], k, i, o, [cell(if i > 0 { i } else { n[k] } - 1), cell(i)])
-                    });
+                    let jump = |o: usize| {
+                        v[place(i, o)[1 - k]].then(|| {
+                            let cell = |i: usize| {
+                                if k == 0 { &at[o * n[0] + i] } else { &at[i * n[0] + o] }
+                            };
+                            self::jump(
+                                s,
+                                [&fx, &fy],
+                                k,
+                                i,
+                                o,
+                                [cell(if i > 0 { i } else { n[k] } - 1), cell(i)],
+                            )
+                        })
+                    };
                     Line::Kinks((0..n[1 - k]).map(jump).collect())
                 }
             }
@@ -303,13 +316,7 @@ impl Table {
             let end = |i: usize| if i < from.len() { v[from[i]] } else { v[v.len() - 1] };
             (0..from.len()).map(|i| [if i > 0 { end(i) } else { v[0] }, end(i + 1)]).collect()
         });
-        Table {
-            at,
-            rank: [rx, ry],
-            ends,
-            lines,
-            closed: s.closed,
-        }
+        Table { at, rank: [rx, ry], ends, lines, closed: s.closed }
     }
 
     /// The cell of the table for a step between two lines in each direction.
@@ -334,7 +341,11 @@ impl Table {
     /// Bounds for the range between two places that holds a triangle, whose
     /// corners are given with their cells, and the lines that cross it. Nothing
     /// when the first derivatives jump on the way.
-    pub fn over(&self, c: [([u16; 2], Vec2); 3], [low, high]: [Vec2; 2]) -> Option<(Cow<'_, Sure>, Crossed)> {
+    pub fn over(
+        &self,
+        c: [([u16; 2], Vec2); 3],
+        [low, high]: [Vec2; 2],
+    ) -> Option<(Cow<'_, Sure>, Crossed)> {
         // The cells in each direction. On a closed surface they may run over the
         // end.
         let n = [self.ends[0].len(), self.ends[1].len()];
@@ -343,7 +354,8 @@ impl Table {
             let at = c.map(|(cell, q)| {
                 let [a, b] = self.ends[k][cell[k] as usize];
                 let off = of(q) - 0.5 * (a + b);
-                let turns = if self.closed[k] && off.abs() > 3.0 { (off / TAU).round() as i64 } else { 0 };
+                let turns =
+                    if self.closed[k] && off.abs() > 3.0 { (off / TAU).round() as i64 } else { 0 };
                 cell[k] as i64 + n[k] as i64 * turns
             });
             let (mut lo, mut hi) = (at[0].min(at[1]).min(at[2]), at[0].max(at[1]).max(at[2]));
@@ -421,11 +433,11 @@ impl Table {
         });
         Table {
             at,
-            rank: [
-                self.rank[1].clone(),
-                self.rank[0].iter().rev().map(|r| last - r).collect(),
+            rank: [self.rank[1].clone(), self.rank[0].iter().rev().map(|r| last - r).collect()],
+            ends: [
+                self.ends[1].clone(),
+                self.ends[0].iter().rev().map(|[a, b]| [-b, -a]).collect(),
             ],
-            ends: [self.ends[1].clone(), self.ends[0].iter().rev().map(|[a, b]| [-b, -a]).collect()],
             lines: [from_y.collect(), from_x.collect()],
             closed: [self.closed[1], self.closed[0]],
         }
@@ -469,12 +481,7 @@ impl Step {
                 }
             }
         }
-        Step {
-            patch,
-            part,
-            size,
-            powers: b,
-        }
+        Step { patch, part, size, powers: b }
     }
 
     fn half(&self) -> f64 {
@@ -581,7 +588,8 @@ impl<'a> Work<'a> {
             self.row.clear();
             for i in 0..=p {
                 for l in 0..=q {
-                    self.row.push(mix((0..=q).map(|j| (y.powers[j * (q + 1) + l], &net[i * step[0] + j * step[1]]))));
+                    self.row.push(mix((0..=q)
+                        .map(|j| (y.powers[j * (q + 1) + l], &net[i * step[0] + j * step[1]]))));
                 }
             }
             self.of = Some(x.patch);
@@ -589,7 +597,9 @@ impl<'a> Work<'a> {
         self.both.clear();
         for k in 0..=p {
             for l in 0..=q {
-                self.both.push(mix((0..=p).map(|i| (x.powers[i * (p + 1) + k], &self.row[i * (q + 1) + l]))));
+                self.both.push(mix(
+                    (0..=p).map(|i| (x.powers[i * (p + 1) + k], &self.row[i * (q + 1) + l]))
+                ));
             }
         }
         let half = [x.half(), y.half()];
@@ -640,7 +650,8 @@ impl Work<'_> {
         let [p, q] = self.degrees;
         let (n, other) = if level { (q, p) } else { (p, q) };
         let step = if level { y } else { x };
-        let at = |along: usize, k: usize| if level { along * (q + 1) + k } else { k * (q + 1) + along };
+        let at =
+            |along: usize, k: usize| if level { along * (q + 1) + k } else { k * (q + 1) + along };
         // The side is at -1 or at 1, as seen from the middle.
         let end = if step.part[0] <= 1.0 - step.part[1] { -1.0 } else { 1.0 };
         let here = |c: usize| (0..=n).rev().fold(0.0, |sum, k| sum * end + self.both[at(0, k)][c]);
@@ -756,7 +767,8 @@ fn apart(both: &[Hom], [p, q]: [usize; 2]) -> Option<[[f64; 5]; 5]> {
         [h[0], h[1], h[2]]
     };
     let size = |t: [f64; 3]| (t[0] * t[0] + t[1] * t[1] + t[2] * t[2]).sqrt();
-    let less = |t: [f64; 3], w: f64, o: [f64; 3]| [t[0] - w * o[0], t[1] - w * o[1], t[2] - w * o[2]];
+    let less =
+        |t: [f64; 3], w: f64, o: [f64; 3]| [t[0] - w * o[0], t[1] - w * o[1], t[2] - w * o[2]];
     let x = Weight::new(p, |k| both[k * (q + 1)][3])?;
     let y = Weight::new(q, |l| both[l][3])?;
 
@@ -912,7 +924,12 @@ fn together(both: &[Hom], [p, q]: [usize; 2]) -> Option<[[f64; 5]; 5]> {
                 most[i] = most[i].max(sums[n][i] * GROW[n]);
             }
             let lower: f64 = (1..=i).map(|a| factor[a] * most[i - a]).sum();
-            let same = factor[0] + if i == 0 { factor[1..].iter().sum() } else { factor[i + 1..].iter().sum::<f64>() };
+            let same = factor[0]
+                + if i == 0 {
+                    factor[1..].iter().sum()
+                } else {
+                    factor[i + 1..].iter().sum::<f64>()
+                };
             most[i] = most[i].max(lower / (1.0 - same));
         }
         let mut out = [[0.0; 5]; 5];
@@ -970,7 +987,8 @@ impl Joints {
             };
             let joint = |i: usize| {
                 // The derivatives up to this one do not jump.
-                let smooth = [p, q][k] as i64 - knots.iter().filter(|&&x| x == breaks[i]).count() as i64;
+                let smooth =
+                    [p, q][k] as i64 - knots.iter().filter(|&&x| x == breaks[i]).count() as i64;
                 match (i, smooth) {
                     (0, _) if closed => kinks(0),
                     (0, _) | (_, 3..) => Joint::Smooth,
@@ -1027,7 +1045,14 @@ fn smooth(srf: &NurbsSurface, k: usize, i: [usize; 2], j: usize) -> bool {
 ///
 /// The jump is known at both ends of the side. In between it is as far from the
 /// straight line as its own second derivative along the side allows.
-fn jump(s: &Source, from: [&Vec<usize>; 2], k: usize, i: usize, o: usize, cells: [&Sure; 2]) -> Jump {
+fn jump(
+    s: &Source,
+    from: [&Vec<usize>; 2],
+    k: usize,
+    i: usize,
+    o: usize,
+    cells: [&Sure; 2],
+) -> Jump {
     let before = from[k][if i > 0 { i } else { from[k].len() } - 1] + 1;
     let here = from[k][i];
     let jet = |side: usize, end: usize| {

@@ -78,21 +78,12 @@ impl Default for WriteOptions {
 /// Returns a message for each face that needs a seam but did not get one. Such
 /// a face is written without a seam, which other systems may reject.
 pub fn write(bodies: &[&Body], opts: &WriteOptions, out: impl Write) -> io::Result<Vec<String>> {
-    let solid = |b: &&Body| Solid {
-        body: Arc::new((*b).clone()),
-        name: String::new(),
-        tolerance: 0.0,
-    };
-    let part = Part {
-        name: opts.name.clone(),
-        solids: (0..bodies.len()).collect(),
-        children: Vec::new(),
-    };
-    let one = Assembly {
-        solids: bodies.iter().map(solid).collect(),
-        parts: vec![part],
-        roots: vec![0],
-    };
+    let solid =
+        |b: &&Body| Solid { body: Arc::new((*b).clone()), name: String::new(), tolerance: 0.0 };
+    let part =
+        Part { name: opts.name.clone(), solids: (0..bodies.len()).collect(), children: Vec::new() };
+    let one =
+        Assembly { solids: bodies.iter().map(solid).collect(), parts: vec![part], roots: vec![0] };
     write_assembly(&one, opts, out)
 }
 
@@ -173,10 +164,7 @@ fn split(t: &Transform) -> (Frame, Transform) {
     let mirror = t.is_mirror();
     let [x, y, z] = t.cols;
     let x = if mirror { -x } else { x };
-    let mut size = Transform {
-        scale: t.scale,
-        ..Transform::IDENTITY
-    };
+    let mut size = Transform { scale: t.scale, ..Transform::IDENTITY };
     if mirror {
         size.cols[0] = -Vec3::X;
     }
@@ -241,11 +229,7 @@ impl Products {
                 });
                 let children = children.collect();
                 number.insert((part, key(size)), list.len());
-                list.push(Product {
-                    part,
-                    size: *size,
-                    children,
-                });
+                list.push(Product { part, size: *size, children });
             }
         }
         Ok(Products { list })
@@ -376,11 +360,7 @@ impl<W: Write> Out<W> {
 
     /// Hands the text on once there is a good amount of it.
     fn flush_full(&mut self) -> io::Result<()> {
-        if self.buf.len() < CHUNK {
-            Ok(())
-        } else {
-            self.flush()
-        }
+        if self.buf.len() < CHUNK { Ok(()) } else { self.flush() }
     }
 
     /// Starts an instance. [`Out::end`] closes it.
@@ -476,9 +456,17 @@ impl<W: Write> Out<W> {
     }
     /// A curve or surface that is given by a placement and lengths.
     fn placed(&mut self, name: &str, f: &Frame, lengths: &[f64]) -> Id {
-        self.placed_with(name, f, lengths, None)
+        self.placed_with(name, f, lengths, None, "")
     }
-    fn placed_with(&mut self, name: &str, f: &Frame, lengths: &[f64], angle: Option<f64>) -> Id {
+    /// The same with an angle or a flag at the end.
+    fn placed_with(
+        &mut self,
+        name: &str,
+        f: &Frame,
+        lengths: &[f64],
+        angle: Option<f64>,
+        flag: &str,
+    ) -> Id {
         let f = self.placement(f);
         let id = self.start(name);
         self.id(f);
@@ -487,6 +475,7 @@ impl<W: Write> Out<W> {
             self.buf.push(b',');
             self.real(x);
         }
+        self.raw(flag);
         self.end();
         id
     }
@@ -497,11 +486,19 @@ impl<W: Write> Out<W> {
             Surface::Cylinder { f, r } => self.placed("CYLINDRICAL_SURFACE('',", f, &[*r]),
             Surface::Cone { f, r, sin, cos } => {
                 let half = heartwood::math::atan2(*sin, *cos);
-                self.placed_with("CONICAL_SURFACE('',", f, &[*r], Some(half))
+                self.placed_with("CONICAL_SURFACE('',", f, &[*r], Some(half), "")
             }
             Surface::Sphere { f, r } => self.placed("SPHERICAL_SURFACE('',", f, &[*r]),
-            Surface::Torus { f, major, minor } => {
+            Surface::Torus { f, major, minor } if major >= minor => {
                 self.placed("TOROIDAL_SURFACE('',", f, &[*major, *minor])
+            }
+            // A tube that is wider than its ring makes two surfaces, one in the other. On
+            // the inner one the angle starts on the far side of the axis.
+            Surface::Torus { f, major, minor } => {
+                let (f, flag) =
+                    if inner(s) { (Frame::from_zx(f.o, f.z, -f.x), ",.F.") } else { (*f, ",.T.") };
+                let name = "DEGENERATE_TOROIDAL_SURFACE('',";
+                self.placed_with(name, &f, &[major.abs(), *minor], None, flag)
             }
             Surface::Nurbs(s) => self.patch(s.surface()),
         }
@@ -548,17 +545,9 @@ impl<W: Write> Out<W> {
         let tiny = rounding(c.control_points());
         for (i, h) in c.control_points().iter().enumerate() {
             let p = place(h);
-            points.push(if i > 0 && p.dist2(first) <= tiny {
-                points[0]
-            } else {
-                self.point(p)
-            });
+            points.push(if i > 0 && p.dist2(first) <= tiny { points[0] } else { self.point(p) });
         }
-        let closed = if points[0] == points[points.len() - 1] {
-            ".T."
-        } else {
-            ".F."
-        };
+        let closed = if points[0] == points[points.len() - 1] { ".T." } else { ".F." };
         let rational = c.is_rational();
         let id = self.start(if rational {
             "(BOUNDED_CURVE()B_SPLINE_CURVE("
@@ -571,11 +560,7 @@ impl<W: Write> Out<W> {
         self.raw(",.UNSPECIFIED.,");
         self.raw(closed);
         self.raw(",.F.");
-        self.raw(if rational {
-            ")B_SPLINE_CURVE_WITH_KNOTS("
-        } else {
-            ","
-        });
+        self.raw(if rational { ")B_SPLINE_CURVE_WITH_KNOTS(" } else { "," });
         self.knots(&[c.knots()]);
         if rational {
             self.raw(")CURVE()GEOMETRIC_REPRESENTATION_ITEM()RATIONAL_B_SPLINE_CURVE(");
@@ -642,11 +627,7 @@ impl<W: Write> Out<W> {
         self.raw(",");
         self.raw(flag(closed_v));
         self.raw(",.F.");
-        self.raw(if rational {
-            ")B_SPLINE_SURFACE_WITH_KNOTS("
-        } else {
-            ","
-        });
+        self.raw(if rational { ")B_SPLINE_SURFACE_WITH_KNOTS(" } else { "," });
         self.knots(&[s.knots().0, s.knots().1]);
         if rational {
             self.raw(")GEOMETRIC_REPRESENTATION_ITEM()RATIONAL_B_SPLINE_SURFACE(");
@@ -727,17 +708,13 @@ impl<W: Write> Out<W> {
         items: &mut Vec<Id>,
         messages: &mut Vec<String>,
     ) -> io::Result<()> {
-        let plan = Plan::new(b);
+        let plan = Plan::new(b, self.tolerance);
         self.known.clear();
         for f in &plan.failed {
             messages.push(format!("body {number}: found no seam for face {}", f.0));
         }
         // Vertices: the point and the instance that stands for it.
-        let count = b
-            .vertices()
-            .map(|(id, _)| id.0 as usize + 1)
-            .max()
-            .unwrap_or(0);
+        let count = b.vertices().map(|(id, _)| id.0 as usize + 1).max().unwrap_or(0);
         let mut old = vec![(Vec3::ZERO, 0, 0); count];
         for (id, v) in b.vertices() {
             old[id.0 as usize] = self.vertex(v.p);
@@ -861,18 +838,10 @@ impl<W: Write> Out<W> {
                 let (i, j) = range[x.edge.0 as usize];
                 let own = pieces[i as usize..j as usize].iter();
                 if x.fwd {
-                    uses.extend(own.map(|p| Use {
-                        edge: p.id,
-                        fwd: true,
-                        from: p.from,
-                    }));
+                    uses.extend(own.map(|p| Use { edge: p.id, fwd: true, from: p.from }));
                 } else {
                     let back = own.rev();
-                    uses.extend(back.map(|p| Use {
-                        edge: p.id,
-                        fwd: false,
-                        from: p.to,
-                    }));
+                    uses.extend(back.map(|p| Use { edge: p.id, fwd: false, from: p.to }));
                 }
             }
             loops.push(uses);
@@ -884,13 +853,16 @@ impl<W: Write> Out<W> {
                 let curve = self.curve(&c.curve, c.t0, c.t1, (p.0, p.1));
                 seams.push((self.edge(p.2, q.2, curve), c));
             }
-            open_up(&mut loops, &seams, f.sense);
+            if cut.round > 0 {
+                open_torus(&mut loops, &seams, cut.round, f.sense);
+            } else {
+                open_up(&mut loops, &seams);
+            }
         } else if loops.len() > 1 {
             // The loop around all others comes first.
             let size = |l: &heartwood::topo::Loop| {
                 let bb = l.iter().map(|x| b.edge(x.edge).geom.bbox);
-                bb.fold(heartwood::math::Aabb::EMPTY, |a, c| a.union(c))
-                    .diagonal()
+                bb.fold(heartwood::math::Aabb::EMPTY, |a, c| a.union(c)).diagonal()
             };
             let sizes: Vec<f64> = f.loops.iter().map(size).collect();
             let outer = (0..sizes.len()).max_by(|&i, &j| sizes[i].total_cmp(&sizes[j]));
@@ -910,11 +882,7 @@ impl<W: Write> Out<W> {
             let l = self.start("EDGE_LOOP('',");
             self.ids(&uses);
             self.end();
-            let id = self.start(if i == 0 {
-                "FACE_OUTER_BOUND('',"
-            } else {
-                "FACE_BOUND('',"
-            });
+            let id = self.start(if i == 0 { "FACE_OUTER_BOUND(''," } else { "FACE_BOUND(''," });
             self.id(l);
             // Turning a face over turns its loops over as well.
             self.raw(if turn { ",.F." } else { ",.T." });
@@ -925,7 +893,8 @@ impl<W: Write> Out<W> {
         self.ids(&bounds);
         self.raw(",");
         self.id(surface);
-        self.raw(if f.sense != turn { ",.T." } else { ",.F." });
+        let same = (f.sense != turn) != inner(&f.surface);
+        self.raw(if same { ",.T." } else { ",.F." });
         self.end();
         id
     }
@@ -957,18 +926,17 @@ impl<W: Write> Out<W> {
     /// The units, and what the products of a file have in common.
     fn shared(&mut self, opts: &WriteOptions) -> Shared {
         let (about, status, year) = match opts.schema {
-            Schema::Ap214 => (
-                "core data for automotive mechanical design processes",
-                "automotive_design",
-                2000,
-            ),
+            Schema::Ap214 => {
+                ("core data for automotive mechanical design processes", "automotive_design", 2000)
+            }
             Schema::Ap242 => (
                 "managed model based 3d engineering",
                 "ap242_managed_model_based_3d_engineering",
                 2014,
             ),
         };
-        let metric = |prefix: &str| format!("(LENGTH_UNIT()NAMED_UNIT(*)SI_UNIT({prefix},.METRE.))");
+        let metric =
+            |prefix: &str| format!("(LENGTH_UNIT()NAMED_UNIT(*)SI_UNIT({prefix},.METRE.))");
         let length = match opts.unit {
             Unit::Millimetre => self.text(&metric(".MILLI.")),
             Unit::Centimetre => self.text(&metric(".CENTI.")),
@@ -987,9 +955,7 @@ impl<W: Write> Out<W> {
         let solid = self.text("(NAMED_UNIT(*)SI_UNIT($,.STERADIAN.)SOLID_ANGLE_UNIT())");
         let accuracy = self.start("UNCERTAINTY_MEASURE_WITH_UNIT(LENGTH_MEASURE(");
         self.real(self.accuracy / self.unit);
-        self.raw(&format!(
-            "),#{length},'distance_accuracy_value','confusion accuracy'"
-        ));
+        self.raw(&format!("),#{length},'distance_accuracy_value','confusion accuracy'"));
         self.end();
         let units = self.text(&format!(
             "(GEOMETRIC_REPRESENTATION_CONTEXT(3)GLOBAL_UNCERTAINTY_ASSIGNED_CONTEXT((#{accuracy}))GLOBAL_UNIT_ASSIGNED_CONTEXT((#{length},#{angle},#{solid}))REPRESENTATION_CONTEXT('Context #1','3D Context with UNIT and UNCERTAINTY'))"
@@ -999,14 +965,9 @@ impl<W: Write> Out<W> {
             "APPLICATION_PROTOCOL_DEFINITION('international standard','{status}',{year},#{context})"
         ));
         let product = self.text(&format!("PRODUCT_CONTEXT('',#{context},'mechanical')"));
-        let definition = self.text(&format!(
-            "PRODUCT_DEFINITION_CONTEXT('part definition',#{context},'design')"
-        ));
-        Shared {
-            units,
-            product,
-            definition,
-        }
+        let definition = self
+            .text(&format!("PRODUCT_DEFINITION_CONTEXT('part definition',#{context},'design')"));
+        Shared { units, product, definition }
     }
 
     /// A product with its solids in `items` and the products in it.
@@ -1030,14 +991,10 @@ impl<W: Write> Out<W> {
         self.raw(",");
         self.string(&part.name);
         self.raw(&format!(",'',(#{}));\n", shared.product));
-        self.text(&format!(
-            "PRODUCT_RELATED_PRODUCT_CATEGORY('part',$,(#{product}))"
-        ));
+        self.text(&format!("PRODUCT_RELATED_PRODUCT_CATEGORY('part',$,(#{product}))"));
         let formation = self.text(&format!("PRODUCT_DEFINITION_FORMATION('','',#{product})"));
-        let definition = self.text(&format!(
-            "PRODUCT_DEFINITION('design','',#{formation},#{})",
-            shared.definition
-        ));
+        let definition = self
+            .text(&format!("PRODUCT_DEFINITION('design','',#{formation},#{})", shared.definition));
         let shape = self.text(&format!("PRODUCT_DEFINITION_SHAPE('','',#{definition})"));
         let first = items.len();
         for (_, to) in &p.children {
@@ -1063,11 +1020,7 @@ impl<W: Write> Out<W> {
                 "(REPRESENTATION_RELATIONSHIP('','',#{its},#{own})REPRESENTATION_RELATIONSHIP_WITH_TRANSFORMATION(#{})SHAPE_REPRESENTATION_RELATIONSHIP())",
                 n + 2
             ));
-            self.text(&format!(
-                "CONTEXT_DEPENDENT_SHAPE_REPRESENTATION(#{},#{})",
-                n + 3,
-                n + 1
-            ));
+            self.text(&format!("CONTEXT_DEPENDENT_SHAPE_REPRESENTATION(#{},#{})", n + 3, n + 1));
         }
         (definition, own)
     }
@@ -1083,6 +1036,12 @@ fn rounding(net: &[Hom]) -> f64 {
 
 fn place(h: &Hom) -> Point {
     Vec3::new(h[0], h[1], h[2]) / h[3]
+}
+
+/// Whether a surface is the inner one of the two that a tube wider than its ring makes. In
+/// a file its normal points towards the axis.
+fn inner(s: &Surface) -> bool {
+    matches!(s, Surface::Torus { major, .. } if *major < 0.0)
 }
 
 /// Parameters and vertices along an edge, cuts included. For a ring the last
@@ -1105,37 +1064,7 @@ fn edge_stops(e: &Edge, splits: impl Iterator<Item = (f64, u32)>, out: &mut Vec<
 
 /// Joins loops along their seams. The seam runs forwards behind the first loop
 /// and backwards behind the second.
-fn open_up(loops: &mut Vec<Vec<Use>>, seams: &[(Id, &Cut)], sense: bool) {
-    let both = |(edge, c): &(Id, &Cut)| {
-        let fwd = Use {
-            edge: *edge,
-            fwd: true,
-            from: c.a,
-        };
-        (
-            fwd,
-            Use {
-                edge: *edge,
-                fwd: false,
-                from: c.b,
-            },
-        )
-    };
-    if let [first, second] = seams
-        && first.1.a == first.1.b
-    {
-        // The whole torus: round the axis, round the tube, and both back.
-        let ((u, u2), (v, v2)) = (both(first), both(second));
-        loops.insert(
-            0,
-            if sense {
-                vec![u, v, u2, v2]
-            } else {
-                vec![v, u, v2, u2]
-            },
-        );
-        return;
-    }
+fn open_up(loops: &mut Vec<Vec<Use>>, seams: &[(Id, &Cut)]) {
     let mut merged: Vec<Use> = Vec::new();
     for s in seams {
         // Takes the loop that starts at a corner, turned so that it does.
@@ -1160,10 +1089,7 @@ fn open_up(loops: &mut Vec<Vec<Use>>, seams: &[(Id, &Cut)], sense: bool) {
             one.rotate_left(k);
             (a, b) = (take(s.1.a), one);
         } else {
-            debug_assert!(
-                one.is_empty(),
-                "the seams of a face do not follow each other"
-            );
+            debug_assert!(one.is_empty(), "the seams of a face do not follow each other");
             (a, b) = (take(s.1.a), take(s.1.b));
         }
         let (fwd, back) = both(s);
@@ -1173,6 +1099,67 @@ fn open_up(loops: &mut Vec<Vec<Use>>, seams: &[(Id, &Cut)], sense: bool) {
         merged.push(back);
     }
     loops.insert(0, merged);
+}
+
+/// A seam as its face uses it, once in each direction.
+fn both((edge, c): &(Id, &Cut)) -> (Use, Use) {
+    let one = |fwd: bool, from: Corner| Use { edge: *edge, fwd, from };
+    (one(true, c.a), one(false, c.b))
+}
+
+/// Joins loops along the seams of a whole torus, of which the first `round` go round the
+/// axis and the others round the tube. They cut the face open so that all of them, and all
+/// holes that they meet, are in one loop.
+fn open_torus(loops: &mut Vec<Vec<Use>>, seams: &[(Id, &Cut)], round: usize, sense: bool) {
+    // Each seam in both directions with the corner where it ends. The numbers of the
+    // directions go anticlockwise: round the axis, round the tube, and back.
+    let mut ways: Vec<(Use, Corner, usize)> = Vec::new();
+    for (i, s) in seams.iter().enumerate() {
+        let (there, back) = both(s);
+        let along = (i >= round) as usize;
+        ways.extend([(there, s.1.b, along), (back, s.1.a, along + 2)]);
+    }
+    let mut own = std::mem::take(loops);
+    let mut met = vec![false; own.len()];
+    let start = if sense { 0 } else { 2 * round };
+    let mut all = Vec::new();
+    let mut way = start;
+    loop {
+        let (u, end, along) = ways[way];
+        all.push(u);
+        let hole = own
+            .iter()
+            .enumerate()
+            .find_map(|(i, l)| l.iter().position(|u| u.from == end).map(|k| (i, k)));
+        let leaves = |c: Corner, d: Option<usize>| {
+            ways.iter().position(|w| w.0.from == c && d.is_none_or(|d| w.2 == d))
+        };
+        let next = if let Some((i, k)) = hole {
+            // Along the hole up to the next seam.
+            met[i] = true;
+            let l = &own[i];
+            let mut j = k;
+            loop {
+                all.push(l[j]);
+                j = (j + 1) % l.len();
+                if let Some(w) = leaves(l[j].from, None) {
+                    break Some(w);
+                }
+            }
+        } else {
+            // Where the two lines cross, the face goes on round the first corner on its side.
+            let turn = if sense { 1 } else { 3 };
+            (0..4).find_map(|i| leaves(end, Some((along + turn + i * (4 - turn)) % 4)))
+        };
+        match next {
+            Some(w) if w != start && all.len() <= 1_000_000 => way = w,
+            _ => break,
+        }
+    }
+    let mut met = met.into_iter();
+    own.retain(|_| met.next() != Some(true));
+    loops.push(all);
+    loops.append(&mut own);
 }
 
 /// The current time in UTC, as the file header wants it.
@@ -1190,10 +1177,5 @@ fn now() -> String {
     let d = doy - (153 * mp + 2) / 5 + 1;
     let m = if mp < 10 { mp + 3 } else { mp - 9 };
     let y = yoe + era * 400 + (m <= 2) as i64;
-    format!(
-        "{y:04}-{m:02}-{d:02}T{:02}:{:02}:{:02}",
-        s / 3600,
-        s / 60 % 60,
-        s % 60
-    )
+    format!("{y:04}-{m:02}-{d:02}T{:02}:{:02}:{:02}", s / 3600, s / 60 % 60, s % 60)
 }

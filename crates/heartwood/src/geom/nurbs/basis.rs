@@ -3,7 +3,7 @@
 //! Each kernel is written once with the degree as an argument, and called with
 //! constant degrees for the common cases so that the compiler unrolls it.
 
-use super::knots::mix;
+use super::knots::{blend, mix};
 use super::{Hom, MAX_DEGREE};
 
 const CAP: usize = MAX_DEGREE + 1;
@@ -42,7 +42,7 @@ fn add(acc: &mut Hom, c: &Hom, b: f64) {
 /// add up to one. Next to the end the distance from it is small. Taken as one
 /// minus the other it has lost most of its digits, and with uneven weights that
 /// shows in the point. So where it matters both are measured.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Place {
     pub from_start: f64,
     pub from_end: f64,
@@ -56,6 +56,20 @@ impl From<f64> for Place {
 }
 
 impl Place {
+    /// The place of `t` between two numbers, or outside of them. The smaller
+    /// distance is measured, and the other one is what is left.
+    #[inline(always)]
+    pub fn between(t: f64, a: f64, b: f64) -> Place {
+        let (x, y) = (t - a, b - t);
+        if x <= y { (x / (b - a)).into() } else { Place::before_end(y / (b - a)) }
+    }
+    /// The place half way to another one.
+    pub fn middle(self, o: Place) -> Place {
+        Place {
+            from_start: 0.5 * (self.from_start + o.from_start),
+            from_end: 0.5 * (self.from_end + o.from_end),
+        }
+    }
     /// The place whose distance from the end is known.
     #[inline(always)]
     pub fn before_end(from_end: f64) -> Place {
@@ -345,19 +359,28 @@ pub(super) fn split(
 
 /// Control points of the part of a Bezier line between `x0` and `x1`, written
 /// back in place.
-pub(super) fn clip(net: &mut [Hom], at: usize, stride: usize, degree: usize, x0: f64, x1: f64) {
-    if x1 < 1.0 {
+pub(super) fn clip(net: &mut [Hom], at: usize, stride: usize, degree: usize, x0: Place, x1: Place) {
+    if x1.from_end > 0.0 {
         for k in 1..=degree {
             for i in (k..=degree).rev() {
-                net[at + i * stride] = mix(&net[at + (i - 1) * stride], &net[at + i * stride], x1);
+                net[at + i * stride] =
+                    blend(&net[at + (i - 1) * stride], &net[at + i * stride], x1);
             }
         }
     }
-    if x0 > 0.0 {
-        let x = x0 / x1.min(1.0);
+    if x0.from_start > 0.0 {
+        // Where the first place is on the way to the second one. Its distance from
+        // there is the difference of whichever two distances are shorter.
+        let apart = if x0.from_end < x0.from_start {
+            x0.from_end - x1.from_end
+        } else {
+            x1.from_start - x0.from_start
+        };
+        let all = x1.from_start.min(1.0);
+        let x = Place { from_start: x0.from_start / all, from_end: apart / all };
         for k in 1..=degree {
             for i in 0..=degree - k {
-                net[at + i * stride] = mix(&net[at + i * stride], &net[at + (i + 1) * stride], x);
+                net[at + i * stride] = blend(&net[at + i * stride], &net[at + (i + 1) * stride], x);
             }
         }
     }
@@ -372,12 +395,7 @@ mod tests {
         let net: Vec<Hom> = (0..64)
             .map(|k| {
                 let k = k as f64;
-                [
-                    k * 0.37 - 9.0,
-                    1.0 / (k + 3.0),
-                    (k * 7.3) % 5.1,
-                    1.0 + (k * 0.77) % 0.9,
-                ]
+                [k * 0.37 - 9.0, 1.0 / (k + 3.0), (k * 7.3) % 5.1, 1.0 + (k * 0.77) % 0.9]
             })
             .collect();
         for k in 0..400 {
@@ -386,10 +404,7 @@ mod tests {
             assert_eq!(surface::<3, 6>(3, 3, &net[..16], x, y), plain);
             let plain = surface_body::<CAP, 3, 6>(7, 7, &net, x, y);
             assert_eq!(surface::<3, 6>(7, 7, &net, x, y), plain);
-            assert_eq!(
-                curve::<3>(5, &net[..6], x),
-                curve_body::<6, 3>(5, &net[..6], x)
-            );
+            assert_eq!(curve::<3>(5, &net[..6], x), curve_body::<6, 3>(5, &net[..6], x));
         }
     }
 }
