@@ -21,6 +21,7 @@ mod kernel;
 pub mod measure;
 pub mod memory;
 pub mod random;
+pub mod sketch;
 
 pub use case::{Case, Cases, Out};
 pub use kernel::{Error, Frame, KNOTS, Kernel, Mesh, Res, Shape, Sheet, Vec3, station};

@@ -1,5 +1,7 @@
 //! What a kernel can be asked to do.
 
+use crate::sketch::{Sketch, Solved};
+
 pub type Vec3 = [f64; 3];
 
 /// A place with its axes. All three are unit vectors.
@@ -233,6 +235,10 @@ pub trait Kernel {
     /// visible and the hidden ones are in the picture. Measuring them is not part of
     /// the work. Curves may be given as points that stay within `chord`.
     fn drawing(&mut self, a: &Self::Solid, way: Vec3, chord: f64) -> Res<[f64; 2]> {
+        Err(Error::Unsupported)
+    }
+    /// Moves the points and circles of a drawing in the plane until all rules hold.
+    fn sketch(&mut self, s: &Sketch) -> Res<Solved> {
         Err(Error::Unsupported)
     }
     fn write_step(&mut self, a: &Self::Solid) -> Res<Vec<u8>> {

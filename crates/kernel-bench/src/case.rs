@@ -1,7 +1,9 @@
 //! The list of cases and how a kernel carries one out.
 
 use crate::kernel::{Error, Frame, Kernel, Mesh, Res, Shape, Sheet, Vec3};
+use crate::measure::aside;
 use crate::random::questions;
+use crate::sketch::Sketch;
 use serde_json::Value;
 use std::collections::HashMap;
 use std::ops::Range;
@@ -33,6 +35,7 @@ enum Step {
     /// Like a chain, but every result stays.
     Versions(usize, Vec<(Op, usize)>),
     Drawing(usize, Vec3, f64),
+    Sketch(Sketch),
     PlaceAll(usize, Vec<Frame>),
     Volume(usize),
     VolumeAll(Range<usize>),
@@ -87,6 +90,8 @@ pub enum Out<S> {
     Curves(Vec<Vec<Vec3>>),
     /// The lengths of the visible and of the hidden lines.
     Lines([f64; 2]),
+    /// The area of a sketch, and the rule that it breaks.
+    Area(f64, Option<String>),
 }
 
 fn num(v: &Value) -> f64 {
@@ -191,6 +196,7 @@ fn step(v: &Value, folder: &Path) -> Step {
             Step::Draft(index(&v[1]), list(&v[2], vec3), [vec3(&v[3]), vec3(&v[4])], num(&v[5]))
         }
         "build" => Step::Build(shape(&v[1])),
+        "sketch" => Step::Sketch(Sketch::read(&v[1])),
         "drawing" => Step::Drawing(index(&v[1]), vec3(&v[2]), num(&v[3])),
         "union_all" => Step::UnionAll(range(&v[1])),
         "cut_all" => Step::CutAll(index(&v[1]), range(&v[2])),
@@ -298,6 +304,10 @@ fn go<K: Kernel>(k: &mut K, s: &Step, on: &Shelf<K::Solid>) -> Res<Out<K::Solid>
         }
         Step::Drawing(a, way, chord) => {
             return k.drawing(on.at(*a), *way, *chord).map(Out::Lines);
+        }
+        Step::Sketch(s) => {
+            let solved = k.sketch(s)?;
+            return Ok(aside(|| Out::Area(s.area(&solved), s.broken(&solved))));
         }
         Step::Load(file) => {
             let text = std::fs::read(file.as_ref().unwrap_or(&scratch()))?;

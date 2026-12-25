@@ -5,8 +5,10 @@
 //! comes back as triangles, which is reported as an issue.
 
 use kernel_bench::{Error, Frame, Kernel, Mesh, Res, Shape, Vec3};
+use vcad_kernel::vcad_kernel_sketch::{SketchProfile, SketchSegment};
+use vcad_kernel::vcad_kernel_sweep::LoftOptions;
 use vcad_kernel::{Solid, SolidFidelity};
-use vcad_kernel_math::Transform;
+use vcad_kernel_math::{Point2, Point3, Transform, Vec3 as Way};
 
 struct Vcad;
 
@@ -19,6 +21,17 @@ fn transform(f: &Frame) -> Transform {
         (c.x, c.y, c.z) = (axis[0], axis[1], axis[2]);
     }
     t
+}
+/// A polygon in x and y, scaled about the origin, at a height.
+fn polygon(outline: &[[f64; 2]], scale: f64, height: f64) -> Res<SketchProfile> {
+    let p = |i: usize| {
+        let p = outline[i % outline.len()];
+        Point2::new(scale * p[0], scale * p[1])
+    };
+    let sides =
+        (0..outline.len()).map(|i| SketchSegment::Line { start: p(i), end: p(i + 1) }).collect();
+    let (x, y) = (Way::new(1.0, 0.0, 0.0), Way::new(0.0, 1.0, 0.0));
+    Ok(SketchProfile::new(Point3::new(0.0, 0.0, height), x, y, sides)?)
 }
 fn volume(s: &Solid) -> f64 {
     let m = s.to_mesh(256);
@@ -38,6 +51,14 @@ impl Kernel for Vcad {
             Shape::Cone { at, r0, r1, h } => (at, Solid::cone(*r0, *r1, *h, SIDES)),
             Shape::Sphere { at, r } => (at, Solid::sphere(*r, SIDES)),
             Shape::Torus { at, major, minor } => (at, Solid::torus(*major, *minor, SIDES)),
+            Shape::Prism { at, outline, h } => {
+                (at, Solid::extrude(polygon(outline, 1.0, 0.0)?, Way::new(0.0, 0.0, *h))?)
+            }
+            Shape::Loft { at, outline, scales, heights, smooth: false } => {
+                let sections = (scales.iter().zip(heights)).map(|(f, z)| polygon(outline, *f, *z));
+                let sections = sections.collect::<Res<Vec<_>>>()?;
+                (at, Solid::loft(&sections, LoftOptions::default())?)
+            }
             _ => return Err(Error::Unsupported),
         };
         Ok(s.apply_transform(&transform(at)))

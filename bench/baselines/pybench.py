@@ -34,6 +34,8 @@ class Kernel:
     def draft(self, a, faces, o, pull, angle): raise Unsupported   # tilts faces, so that the solid narrows along pull
     def drawing(self, a, way, chord): raise Unsupported  # something for lines
     def lines(self, out): return out                     # the length of the visible and of the hidden lines, never timed
+    def sketch(self, s): raise Unsupported               # moves points and circles until all rules hold
+    def solved(self, out): return out                    # the points and the radii of a sketch, never timed
     def placement(self, to): return to                   # a frame in the kernel's own form
     def place(self, a, to): raise Unsupported
     def volume(self, a): raise Unsupported
@@ -135,6 +137,33 @@ class Curves:
     """Curves are one result, not a list of solids."""
     def __init__(self, lines): self.lines = lines
 
+def outline_area(s, p):
+    """The area inside the outline of a sketch."""
+    total = 0
+    for a, b, *arc in s["outline"]:
+        (ax, ay), (bx, by) = p[a], p[b]
+        total += (ax * by - ay * bx) / 2
+        if arc:
+            (mx, my), turn = p[arc[0]], arc[1]
+            way = lambda x, y: math.atan2(y - my, x - mx)
+            swept = turn * (way(bx, by) - way(ax, ay)) % (2 * math.pi)
+            total += turn * ((ax - mx) ** 2 + (ay - my) ** 2) / 2 * (swept - math.sin(swept))
+    return total
+
+def broken_rule(s, p, radii):
+    """Which rule of a sketch is missed by the most, if by more than a millionth of a millimetre."""
+    d = lambda a, b: (p[b][0] - p[a][0], p[b][1] - p[a][1])
+    miss = dict(
+        at=lambda a, x, y: math.dist(p[a], (x, y)),
+        horizontal=lambda a, b: d(a, b)[1], vertical=lambda a, b: d(a, b)[0],
+        distance=lambda a, b, l: math.dist(p[a], p[b]) - l,
+        radius=lambda c, r: radii[c] - r, equal=lambda c, e: radii[c] - radii[e],
+        on=lambda a, c: math.dist(p[a], p[s["circles"][c][0]]) - radii[c],
+        # How far the end of the second line is beside the right angle.
+        square=lambda a, b, e, f: sum(x * y for x, y in zip(d(a, b), d(e, f))) / math.dist(p[a], p[b]))
+    worst, k = max((abs(miss[r[0]](*r[1:])), k) for k, r in enumerate(s["rules"]))
+    return None if worst <= 1e-6 else f"rule {k}, {s['rules'][k][0]}, is missed by {worst:.1e}"
+
 def judge(r, c):
     """How far a result is off. For a drawing the worse of both lengths counts. Where nothing is hidden, what is there
     is compared with the visible lines."""
@@ -173,6 +202,7 @@ class Case:
         if op == "offset_faces": return k.offset_faces(at(s[1]), s[2], s[3])
         if op == "draft": return k.draft(at(s[1]), *s[2:])
         if op == "drawing": return k.drawing(at(s[1]), s[2], s[3])
+        if op == "sketch": return Curves(k.sketch(s[1]))
         if op == "union_all": return k.union_all(on[slice(*s[1])])
         if op == "cut_all": return k.cut_all(at(s[1]), on[slice(*s[2])])
         if op in ("fillet", "chamfer", "shell"): return getattr(k, op)(at(s[1]), s[2], s[3])
@@ -222,6 +252,10 @@ class Case:
         if op == "drawing":
             visible, hidden = k.lines(out)
             return judge(dict(volume=visible, hidden=hidden), c)
+        if op == "sketch":
+            points, radii = k.solved(out.lines)
+            area, broken = outline_area(self.timed[-1][1], points), broken_rule(self.timed[-1][1], points, radii)
+            return dict(volume(area), issue=broken)
         if op in ("move_all", "split", "versions"): return volume(sum(map(k.exact_volume, out)))
         n = k.counts(out)
         return dict(volume(k.exact_volume(out)), issue=k.check(out), **({"counts": n} if n else {}))

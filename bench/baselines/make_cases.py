@@ -463,6 +463,71 @@ def modelling():
     inside = lambda r: r ** 3 / 3 - 8.5 * r ** 2 / 2
     case("C36/thread", [rod((0, 0, 0), 10, 40), groove], [("cut", 0, 1)], 4000 * PI - 10 * 2 * PI * (inside(10) - inside(8.5)))
 
+def sketches():
+    """Outlines that rules hold together, as in the window for sketches of a program for CAD. Each starts from numbers
+    that are a little off, or from the answer for another size."""
+    def sketch(name, points, circles, rules, outline, area, start=None, large=False):
+        rng = SplitMix64(len(name) + 37)
+        off = lambda v, d: v + d * (2 * rng.f64() - 1)
+        first = start or dict(points=[[off(x, 1.), off(y, 1.)] for x, y in points], circles=[[c, off(r, .2 * r)] for c, r in circles])
+        case(name, [], [("sketch", dict(first, rules=rules, outline=outline))], area, tol=1e-8, large=large)
+
+    def plate(w):
+        """A plate with round corners, a slot and two holes."""
+        h, r = 60., 8.
+        points = [[r, 0.], [w - r, 0.], [w, r], [w, h - r], [w - r, h], [r, h], [0., h - r], [0., r],
+                  [r, r], [w - r, r], [w - r, h - r], [r, h - r],                       # the middles of the corners
+                  [30., 24.], [70., 24.], [70., 36.], [30., 36.], [30., 30.], [70., 30.], [15., 30.], [85., 30.]]
+        circles = [[8, r], [9, r], [10, r], [11, r], [16, 6.], [17, 6.], [18, 4.], [19, 4.]]
+        rules = [["at", 0, r, 0.]]
+        for k, (a, b) in enumerate([(0, 1), (2, 3), (4, 5), (6, 7)]):
+            rules += [["vertical" if k % 2 else "horizontal", a, b],
+                      ["on", a, k], ["on", b, (k + 1) % 4], ["square", a, b, a, 8 + k], ["square", a, b, b, 8 + (k + 1) % 4]]
+        rules += [["radius", 0, r], ["equal", 0, 1], ["equal", 0, 2], ["equal", 0, 3], ["distance", 7, 2, w], ["distance", 0, 5, h]]
+        rules += [["at", 16, 30., 30.], ["distance", 16, 17, 40.], ["horizontal", 12, 13], ["radius", 4, 6.], ["equal", 4, 5]]
+        for a, b, m, n in ((12, 13, 16, 17), (14, 15, 17, 16)):
+            rules += [["on", a, m - 12], ["on", b, n - 12], ["square", a, b, a, m], ["square", a, b, b, n]]
+        for hole, beside in ((18, 16), (19, 17)): rules += [["horizontal", hole, beside], ["distance", hole, beside, 15.]]
+        rules += [["radius", 6, 4.], ["equal", 6, 7]]
+        # Arcs name their middle and their way around, against the clock or with it.
+        outline = [[0, 1], [1, 2, 9, 1], [2, 3], [3, 4, 10, 1], [4, 5], [5, 6, 11, 1], [6, 7], [7, 0, 8, 1],
+                   [15, 14], [14, 13, 17, -1], [13, 12], [12, 15, 16, -1]]
+        area = w * h - (4 - PI) * r * r - 40 * 12 - PI * 36
+        return points, circles, rules, outline, area
+    sketch("C37/plate", *plate(100.))
+    narrow, wide = plate(100.), plate(130.)
+    sketch("C37/plate/wider", *wide, start=dict(points=narrow[0], circles=narrow[1]))
+
+    def stairs(n):
+        rise, tread = ([4. + (3 * k) % d for k in range(n)] for d in (5, 7))
+        points, x, y, area = [[0., 0.], [sum(tread), 0.]], sum(tread), 0., 0.
+        rules = [["at", 0, 0., 0.], ["horizontal", 0, 1]]
+        for k in range(n):
+            area += x * rise[k]
+            y += rise[k]; points.append([x, y])
+            x -= tread[k]; points.append([x, y])
+            a = 2 * k + 1
+            rules += [["vertical", a, a + 1], ["distance", a, a + 1, rise[k]], ["horizontal", a + 1, a + 2], ["distance", a + 1, a + 2, tread[k]]]
+        rules.append(["vertical", len(points) - 1, 0])
+        ring = [[k, (k + 1) % len(points)] for k in range(len(points))]
+        return points, [], rules, ring, area
+    sketch("C37/stairs20", *stairs(20))
+    sketch("C37/stairs300", *stairs(300), large=True)
+
+    def truss(n):
+        """Rods between two rows of joints. Only their lengths are given."""
+        points = [[6. * k + (7 * k % 5) / 5, 10. * (k % 2) + (3 * k % 7) / 7] for k in range(n + 2)]
+        points = [[x - points[0][0], y - points[0][1]] for x, y in points]
+        far = lambda a, b: math.dist(points[a], points[b])
+        rules = [["at", 0, 0., 0.], ["at", 1, *points[1]]]
+        rules += [["distance", k, k + d, far(k, k + d)] for k in range(n + 1) for d in (1, 2) if 1 < k + d < n + 2]
+        ring = [*range(0, n + 2, 2), *reversed(range(1, n + 2, 2))]
+        cross = lambda a, b: points[a][0] * points[b][1] - points[a][1] * points[b][0]
+        edges = list(zip(ring, ring[1:] + ring[:1]))
+        return points, [], rules, [list(e) for e in edges], sum(cross(a, b) for a, b in edges) / 2
+    sketch("C37/truss20", *truss(20))
+    sketch("C37/truss100", *truss(100))
+
 def assembly():
     places = [dict(at=[60. * (k % 10), 60. * (k // 10 % 10), 20. * (k // 100)], **axes(k)) for k in range(1000)]
     make, drill, v = ["plate4", "holes4"], ("cut_all", 0, [1, 17]), 1000 * plate_volume(4)
@@ -509,7 +574,7 @@ def field_over_disc(h, x, y, r):
 
 if __name__ == "__main__":
     simple(); tangent(); shapes = blends(); free_form(); surfaces(); flush(); use(*shapes); relations(); history(); assembly(); stacks()
-    small_cuts(); versions(); random_cuts(); drawings(); modelling()
+    small_cuts(); versions(); random_cuts(); drawings(); modelling(); sketches()
     CASES.sort(key=lambda c: int(c["name"].split("/")[0][1:]))
     row = lambda x: json.dumps(x, separators=(",", ":"))
     groups = ",\n".join(f"{row(k)}:{row(v)}" for k, v in GROUPS.items())

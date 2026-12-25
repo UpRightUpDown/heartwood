@@ -9,8 +9,7 @@ use brepkit_math::mat::Mat4;
 use brepkit_math::nurbs::curve::NurbsCurve;
 use brepkit_math::nurbs::intersection::intersect_nurbs_nurbs;
 use brepkit_math::nurbs::surface::NurbsSurface;
-use brepkit_math::vec::Point3;
-use brepkit_operations::OperationsError;
+use brepkit_math::vec::{Point2, Point3};
 use brepkit_operations::blend_ops::{chamfer_v2, fillet_v2};
 use brepkit_operations::boolean::{
     BooleanOp, BooleanOptions, boolean, compound_cut, mesh_fallback_count,
@@ -18,9 +17,13 @@ use brepkit_operations::boolean::{
 use brepkit_operations::compound_ops::fuse_all;
 use brepkit_operations::copy::copy_and_transform_solid;
 use brepkit_operations::distance::{point_to_edge, point_to_face, solid_to_solid_distance};
+use brepkit_operations::draft::draft;
 use brepkit_operations::extrude::extrude;
+use brepkit_operations::loft::{loft, loft_smooth};
 use brepkit_operations::measure::{face_area, solid_volume};
+use brepkit_operations::offset_v2::{offset_solid_arc_v2, offset_solid_v2};
 use brepkit_operations::primitives as prim;
+use brepkit_operations::projection::project_edges;
 use brepkit_operations::section::section;
 use brepkit_operations::shell_op::shell;
 use brepkit_operations::split::split;
@@ -32,7 +35,7 @@ use brepkit_topology::builder::make_planar_face;
 use brepkit_topology::compound::Compound;
 use brepkit_topology::edge::{Edge, EdgeCurve, EdgeId};
 use brepkit_topology::explorer::{solid_edges, solid_faces};
-use brepkit_topology::face::{Face, FaceSurface};
+use brepkit_topology::face::{Face, FaceId, FaceSurface};
 use brepkit_topology::solid::SolidId;
 use brepkit_topology::vertex::Vertex;
 use brepkit_topology::wire::{OrientedEdge, Wire};
@@ -97,6 +100,12 @@ fn direction(p: &Vec3) -> brepkit_math::vec::Vec3 {
     brepkit_math::vec::Vec3::new(p[0], p[1], p[2])
 }
 
+/// How long some lines of a picture are.
+fn length(lines: &[Vec<Point2>]) -> f64 {
+    let far = |p: &[Point2]| (p[1].x() - p[0].x()).hypot(p[1].y() - p[0].y());
+    lines.iter().flat_map(|l| l.windows(2)).map(far).sum()
+}
+
 /// The free-form surface with its four borders, moved down along z by `depth`.
 fn slab(t: &mut Topology, heights: &[Vec<f64>], depth: f64) -> Res<SolidId> {
     let surface = sheet(
@@ -145,6 +154,20 @@ impl Brepkit {
             Ok(at.iter().map(near).collect())
         })
     }
+    fn faces(&self, a: SolidId, at: &[Vec3]) -> Res<Vec<FaceId>> {
+        aside(|| {
+            let all = solid_faces(&self.t, a)?;
+            let far =
+                |f, p: &Vec3| point_to_face(&self.t, point(p), f).map_or(f64::MAX, |d| d.distance);
+            let near = |p| {
+                all.iter()
+                    .copied()
+                    .min_by(|a, b| far(*a, p).total_cmp(&far(*b, p)))
+                    .expect("a solid has faces")
+            };
+            Ok(at.iter().map(near).collect())
+        })
+    }
 }
 
 impl Kernel for Brepkit {
@@ -163,6 +186,17 @@ impl Kernel for Brepkit {
                 let face = make_planar_face(t, &p, 1e-7)?;
                 (at, extrude(t, face, brepkit_math::vec::Vec3::new(0.0, 0.0, 1.0), *h)?)
             }
+            Shape::Loft { at, outline, scales, heights, smooth } => {
+                let mut sections = Vec::new();
+                for (f, z) in scales.iter().zip(heights) {
+                    let p: Vec<Point3> =
+                        outline.iter().map(|p| Point3::new(f * p[0], f * p[1], *z)).collect();
+                    sections.push(make_planar_face(t, &p, 1e-7)?);
+                }
+                (at, if *smooth { loft_smooth(t, &sections)? } else { loft(t, &sections)? })
+            }
+            // It keeps the profile square to the helix, which gives another solid.
+            Shape::Screw { .. } => return Err(Error::Unsupported),
             Shape::Slab { at, heights, depth } => {
                 self.splines = true;
                 (at, slab(t, heights, *depth)?)
@@ -215,19 +249,45 @@ impl Kernel for Brepkit {
         }
     }
     fn shell(&mut self, a: &SolidId, open: &[Vec3], thick: f64) -> Res<SolidId> {
-        let faces = aside(|| -> Result<Vec<_>, OperationsError> {
-            let all = solid_faces(&self.t, *a)?;
-            let far =
-                |f, p: &Vec3| point_to_face(&self.t, point(p), f).map_or(f64::MAX, |d| d.distance);
-            let near = |p| {
-                all.iter()
-                    .copied()
-                    .min_by(|a, b| far(*a, p).total_cmp(&far(*b, p)))
-                    .expect("a solid has faces")
-            };
-            Ok(open.iter().map(near).collect())
-        })?;
+        let faces = self.faces(*a, open)?;
         Ok(shell(&mut self.t, *a, thick, &faces)?)
+    }
+    fn offset(&mut self, a: &SolidId, d: f64) -> Res<SolidId> {
+        Ok(offset_solid_arc_v2(&mut self.t, *a, d)?)
+    }
+    fn offset_faces(&mut self, a: &SolidId, faces: &[Vec3], d: f64) -> Res<SolidId> {
+        // It moves all faces of a solid or none.
+        if aside(|| solid_faces(&self.t, *a))?.len() != faces.len() {
+            return Err(Error::Unsupported);
+        }
+        Ok(offset_solid_v2(&mut self.t, *a, d)?)
+    }
+    fn draft(&mut self, a: &SolidId, at: &[Vec3], o: Vec3, pull: Vec3, angle: f64) -> Res<SolidId> {
+        let faces = self.faces(*a, at)?;
+        Ok(draft(&mut self.t, *a, &faces, direction(&pull), point(&o), angle)?)
+    }
+    fn drawing(&mut self, a: &SolidId, way: Vec3, chord: f64) -> Res<[f64; 2]> {
+        // It draws the edges alone, so a round face must not have an outline in this picture.
+        let way = direction(&way);
+        let outlined = aside(|| -> Res<bool> {
+            for f in solid_faces(&self.t, *a)? {
+                let along = match self.t.face(f)?.surface() {
+                    FaceSurface::Plane { .. } => true,
+                    FaceSurface::Cylinder(c) => c.axis().cross(way).length() < 1e-9 * way.length(),
+                    _ => false,
+                };
+                if !along {
+                    return Ok(true);
+                }
+            }
+            Ok(false)
+        })?;
+        if outlined {
+            return Err(Error::Unsupported);
+        }
+        let x = if way.x().abs() < 0.5 * way.length() { [1.0, 0.0, 0.0] } else { [0.0, 1.0, 0.0] };
+        let drawn = project_edges(&self.t, *a, point(&[0.0; 3]), way, direction(&x), true, chord)?;
+        Ok(aside(|| [length(&drawn.visible), length(&drawn.hidden)]))
     }
     fn place(&mut self, a: &SolidId, to: &Frame) -> Res<SolidId> {
         Ok(copy_and_transform_solid(&mut self.t, *a, &matrix(to))?)

@@ -47,6 +47,20 @@ What it does:
 - **Less work where it is clear.** A kernel that needs ten times as long in the first look is not asked again, unless it is the best rival. Three rounds are enough where all of them say more than 4.5 times or less than half. The report then shows the range of these rounds. Memory hardly varies, so three rounds within 2% are enough, and 2% are added on both sides.
 - **A limit on time.** A rival gets 30 times as long as Heartwood, and at least 30 seconds. If it has made its solids by then and works on the case for more than ten times Heartwood's time, that is its result. Otherwise it gets 10 minutes.
 
+## Unfinished
+
+The work stopped on 24 December 2026. Before the full run, someone has to look at these points.
+
+- **Merge.** Heartwood's drawings need `heartwood::view::draw`, which comes with the branch `kernel`. After that merge, `crates/heartwood-bench/src/kernel.rs` needs its `drawing`. The same file needs `shell`, `fillet`, `chamfer`, `offset`, `offset_faces`, `draft`, `Shape::Loft`, `Shape::Screw` and `sketch` as soon as the kernel has them. Until then these cases are marked as missing for Heartwood.
+- **Drawings that disagree.** next-brep is a factor of 2 off on `C29/plate32` and `C29/plate32/above`, and springrep on the second one, while OpenCASCADE agrees with both exact answers. Nobody has checked yet whether these kernels are wrong or whether they may count lines that lie behind each other in another way. If they may, `hidden` needs another right length.
+- **Too much memory.** arris and cad-kernel took down a machine with 16 GB, most likely on `C4/N128/multi`, their first case. `final.py` stops a program that takes the memory of the computer, but that was never tried with these two.
+- **remus.** Its runner has new functions and did not compile, because `remus-math` came from two places. The entry in `kernels.json` is repaired, and nobody has built it since.
+- **SolveSpace** needs 11 to 16 ms for the sketch `C37/plate` and 0.4 ms for `C37/truss20`, which has nearly as many unknowns. Our bridge may be at fault.
+- **Solvers without a runner:** ezpz, and the ones in remus, brepkit and vcad. The step `sketch` of `kernel-bench` is ready for them.
+- **Not compared with any kernel yet:** `C32/drills` and `C32/boxes` on Heartwood and OpenCASCADE, `C31` on Heartwood, and everything in the new cases on solidcraft.
+- **Words.** `cases.md` and `rivals.md` do not describe the cases C29 to C37, the new steps and planegcs yet.
+- **The page `docs/benchmark.md`** with its pictures is not begun.
+
 ## What makes it fair
 
 - **One list of cases.** `make_cases.py` writes `cases.json`, and all runners read it. A size or a name cannot differ between kernels.
@@ -87,6 +101,8 @@ What it does:
 | `fuzz.py` | Judges the random pairs |
 | `common.py` | The random numbers, the pairs and the reference integrals |
 | `pybench.py` | Measures a kernel that has a Python interface |
+| `exact.py` | Exact answers for the drawings and the random cuts |
+| `planegcs_bench.py`, `bridges/sketch.cpp` | FreeCAD's and SolveSpace's solvers for sketches, which join the case C37 |
 | `occt.py`, `manifold_bench.py`, `mesh_kernels.py` | OpenCASCADE, Manifold, and the other mesh kernels |
 | `splines.py`, `solvespace.py` | SISL and GoTools, which have no solids and only join the spline case C28, and SolveSpace |
 | `bridges/` | The bridges from Python to the kernels in C and C++ |

@@ -130,6 +130,11 @@ fn describe<K: Kernel>(k: &mut K, c: &Case, out: &Out<K::Solid>) -> Res<Value> {
             row
         }
         Out::Volume(v) => volume(Some(*v)),
+        Out::Area(v, broken) => {
+            let mut row = volume(Some(*v));
+            row["issue"] = json!(broken);
+            row
+        }
         Out::Lines(l) => json!({"volume": l[0], "hidden": l[1], "off": off_lines(c, *l)}),
         Out::Count(n) => json!({"count": n, "count_right": c.count}),
         Out::Bytes(n) => json!({"bytes": n}),
