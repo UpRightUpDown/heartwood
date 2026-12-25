@@ -436,6 +436,9 @@ pub fn quadratic(a: f64, b: f64, c: f64) -> SmallVec<[f64; 2]> {
 
 /// Turning points of an arbitrary smooth function, from piecewise polynomial
 /// models of degree 8 that are split until they match the function to `err`.
+///
+/// A model is accepted when it is right at three more places. This is a heuristic and no
+/// proof, so use it only where the turning points have no polynomial that gives them all.
 pub fn turning_points_of(g: &impl Fn(f64) -> f64, t0: f64, t1: f64, err: f64, out: &mut Params) {
     const N: usize = 8;
     fn go(g: &impl Fn(f64) -> f64, a: f64, b: f64, err: f64, depth: u32, out: &mut Params) {

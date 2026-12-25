@@ -560,6 +560,30 @@ impl<'a> Tracer<'a> {
         Some(a.off_along(near.n) + 0.5 * near.bend * across * across + self.noise)
     }
 
+    /// Whether two cells of patches miss each other, or every curve of constant parameter
+    /// of one of them crosses the other cell at most once.
+    ///
+    /// The second is decided like this. Let `w` be the middle derivative of the cell of `x`
+    /// in one direction. The true one differs from it by at most `turn`, and by at most
+    /// `turn_n` along the middle normal `n_x`. The normals of the cell of `y`, scaled to 1
+    /// along its middle normal `n_y`, differ from that one by at most `tilt`. Suppose that
+    /// a curve met the cell of `y` twice. The difference of the two points, divided by that
+    /// of their parameters, is the mean of the derivative on the way, so it is `w + d` with
+    /// a `d` within these bounds. Both points lie on `y`, so it is also a combination of
+    /// the means of the two derivatives of `y` on the straight way between their
+    /// parameters. It is therefore square to `N = n_y + e`, their cross product, with an
+    /// `e` of at most `tilt`:
+    ///
+    ///   `0 = w.n_y + d.n_y + w.e + d.e`
+    ///
+    /// With `c = |n_x.n_y|` and `s = sqrt(1 - c^2)` the second term is at most
+    /// `turn_n c + turn s`, the third at most `lean` and the last at most `turn tilt`. When
+    /// `|w.n_y|` is larger than their sum there are no two such points. If the two move
+    /// together, the same bound says that the curve crosses there and does not touch.
+    ///
+    /// In such a pair of cells the intersection is a graph over the other parameter. No
+    /// loop fits in, every arc ends on a side of a cell, and the ends in the order of that
+    /// parameter belong together in pairs.
     fn judge_patches(&self, a: &Cell, b: &Cell, margin: f64) -> Verdict {
         let r = a.p - b.p + self.shift;
         let off = a.off + b.off + margin;

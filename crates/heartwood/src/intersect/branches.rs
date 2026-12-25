@@ -24,6 +24,13 @@ pub trait Sweep {
     fn reach(&self, u: f64) -> f64;
     /// Value whose turning points include those of `reach`: a trigonometric
     /// polynomial in `u` of the given degree.
+    ///
+    /// Where a cone takes part they include them only nearly, because `poly` is then
+    /// `reach` times a factor that changes with `u`. This does no harm. Where `reach` is
+    /// of the size of the tolerance, its value at the turning point of `poly` differs from
+    /// that at its own by about the square of that size. The factor is zero only where a
+    /// root runs off to infinity, which `poles` tells, and at an apex on the other
+    /// surface, which has a [sweep of its own](super::apex).
     fn poly(&self, u: f64) -> f64;
     fn degree(&self) -> usize;
     /// The root on side `s` (0 is where both merge), if it exists.

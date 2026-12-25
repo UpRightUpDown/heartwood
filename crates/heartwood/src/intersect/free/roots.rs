@@ -428,7 +428,10 @@ impl Series {
         }
         c[0] *= 0.5;
         // The terms get smaller by about the same factor each time, so what is
-        // missing is smaller still than the last ones.
+        // missing is smaller still than the last ones. This is a judgement from samples
+        // and no proof. The bounds on second derivatives could give one, but where a
+        // curve runs along a surface they hold only in tiny boxes, which is why there is
+        // a series.
         c[TERMS - 3..].iter().all(|x| x.abs() <= noise).then_some(Series(c))
     }
 
