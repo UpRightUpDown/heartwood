@@ -14,7 +14,7 @@ use crate::intersect::{SurfacePair, curve_surface};
 use crate::math::poly::Zeros;
 use crate::math::{Aabb, Frame, Point, Vec2, Vec3, angle_diff, atan2, sin_cos};
 use crate::topo::{
-    Body, Chart, EdgeGeom, EdgeId, Face, FaceId, Fin, Loc, Loop, LoopChart, work_surface,
+    Body, Chart, EdgeGeom, EdgeId, Face, FaceId, Fin, Loc, Loop, LoopChart, VertId, work_surface,
 };
 use smallvec::{SmallVec, smallvec};
 use std::cell::{Cell, OnceCell};
@@ -510,6 +510,32 @@ fn bound_on_ring(s: &Surface, loops: &[Fins]) -> bool {
     sum == [0; 2]
 }
 
+/// Whether a face on a ring still has all of its loops that go around the ring or around
+/// its tube. No such loop can shrink to a point, so where one is gone it met another one
+/// on the way, and the edit does not know what came of the two. Circles around the axis
+/// are fine: the band between two of them can get narrower until it is gone.
+pub(super) fn keeps_turns(old: &Body, b: &Body, id: FaceId) -> bool {
+    let count = |b: &Body| -> Option<usize> {
+        let Some(face) = b.get_face(id) else { return Some(0) };
+        let Surface::Torus { f, .. } = &face.surface else { return Some(0) };
+        let level = |g: &EdgeGeom| match &g.curve {
+            Curve::Circle { f: c, .. } => {
+                c.z.cross(f.z).norm() < 1e-9 && (c.o - f.o).reject(f.z).norm() < TOL
+            }
+            _ => false,
+        };
+        let mut n = 0;
+        for l in face.loops.iter() {
+            let fins: Fins = l.iter().map(|x| (&*b.edge(x.edge).geom, x.fwd)).collect();
+            if !fins.iter().all(|x| level(x.0)) && turns_on_ring(&face.surface, &fins)? != [0; 2] {
+                n += 1;
+            }
+        }
+        Some(n)
+    };
+    matches!((count(old), count(b)), (Some(x), Some(y)) if y >= x)
+}
+
 /// How often a loop goes around the axis of a torus and around its tube. `None` when the
 /// steps between points on the loop stay too large to tell which way they go.
 fn turns_on_ring(s: &Surface, l: &Fins) -> Option<[i32; 2]> {
@@ -772,6 +798,54 @@ fn around(b: &Body, l: &Loop, n: Vec3, p: Point) -> Option<f64> {
     Some(sum)
 }
 
+/// Whether a point is on the inner side of a flat loop, or on the loop. `outline` says
+/// whether the loop goes around the face or around a hole in it.
+fn within(b: &Body, f: &Face, l: &Loop, outline: bool, n: Vec3, p: Point) -> bool {
+    match around(b, l, n, p) {
+        Some(w) => w.abs() > 3.0,
+        None => {
+            let fins = l.iter().map(|x| (b.edge(x.edge).geom.clone(), x.fwd));
+            let c = Arc::new(LoopChart::new(&f.surface, f.sense, fins));
+            let sense = f.sense == outline;
+            Chart::from_loops(f.surface.clone(), sense, [c].into_iter().collect()).contains(p)
+        }
+    }
+}
+
+/// Some places on a loop. A loop beyond another one can touch it, but not in all of them.
+fn some_places(b: &Body, l: &Loop) -> [Point; 3] {
+    let g = &b.edge(l[0].edge).geom;
+    [0.21, 0.5, 0.83].map(|k| g.curve.eval(g.t0 + (g.t1 - g.t0) * k))
+}
+
+/// Whether the parts of an outline fit together that share no more than a corner. A hole
+/// that touches the outline in a corner of both is part of the same loop. It has to lie
+/// within a part that runs the other way.
+fn lobes_fit(b: &Body, f: &Face, l: &Loop, n: Vec3) -> bool {
+    let from = |x: &Fin| b.edge(x.edge).v[!x.fwd as usize];
+    let mut seen: HashMap<VertId, usize> = HashMap::with_capacity(l.len());
+    if l.len() < 3 || l.iter().all(|x| seen.insert(from(x), 0).is_none()) {
+        return true;
+    }
+    seen.clear();
+    let mut lobes: Vec<Loop> = Vec::new();
+    let mut way: Vec<Fin> = Vec::new();
+    for x in l.iter().chain([&l[0]]) {
+        if let Some(&k) = seen.get(&from(x)) {
+            let lobe = way.split_off(k);
+            lobe.iter().for_each(|x| drop(seen.remove(&from(x))));
+            lobes.push(lobe.into());
+        }
+        seen.insert(from(x), way.len());
+        way.push(*x);
+    }
+    let (outer, holes): (Vec<&Loop>, Vec<&Loop>) = lobes.iter().partition(|l| area(b, l, n) > 0.0);
+    holes.iter().all(|h| {
+        let places = some_places(b, h);
+        outer.iter().any(|l| places.iter().all(|&p| within(b, f, l, true, n, p)))
+    })
+}
+
 /// Whether the loops of a flat face, which do not cross, bound one region: one
 /// of them goes around it and the others are holes in it, side by side.
 ///
@@ -781,7 +855,7 @@ fn flat_fit(b: &Body, f: &Face, t: &Touched) -> bool {
     let n = f.surface.frame().z * if f.sense { 1.0 } else { -1.0 };
     let loops = &f.loops;
     if loops.len() == 1 {
-        return area(b, &loops[0], n) > 0.0;
+        return area(b, &loops[0], n) > 0.0 && lobes_fit(b, f, &loops[0], n);
     }
     let boxes: SmallVec<[Aabb; 4]> = loops.iter().map(|l| loop_box(b, l)).collect();
     // The outer loop has the largest box.
@@ -789,26 +863,17 @@ fn flat_fit(b: &Body, f: &Face, t: &Touched) -> bool {
     let out = (0..loops.len()).max_by(|&i, &j| size(i).total_cmp(&size(j))).unwrap();
     let near: SmallVec<[usize; 8]> =
         (0..loops.len()).filter(|&i| i != out && (t.is_new(i) || t.is_near(&boxes[i]))).collect();
-    if t.is_new(out) && area(b, &loops[out], n) <= 0.0
+    if t.is_new(out) && (area(b, &loops[out], n) <= 0.0 || !lobes_fit(b, f, &loops[out], n))
         || near.iter().any(|&i| t.is_new(i) && area(b, &loops[i], n) >= 0.0)
     {
         return false;
     }
     let inside = |i: usize, p: Point| {
-        boxes[i].grow(TOL).contains(p)
-            && match around(b, &loops[i], n, p) {
-                Some(w) => w.abs() > 3.0,
-                None => {
-                    let fins = loops[i].iter().map(|x| (b.edge(x.edge).geom.clone(), x.fwd));
-                    let c = Arc::new(LoopChart::new(&f.surface, f.sense, fins));
-                    let sense = f.sense == (i == out);
-                    Chart::from_loops(f.surface.clone(), sense, [c].into_iter().collect())
-                        .contains(p)
-                }
-            }
+        boxes[i].grow(TOL).contains(p) && within(b, f, &loops[i], i == out, n, p)
     };
     let some = |i: usize| b.edge(loops[i][0].edge).geom.mid();
-    if near.iter().any(|&i| (t.is_new(i) || t.is_new(out)) && !inside(out, some(i))) {
+    let whole = |i: usize| some_places(b, &loops[i]).into_iter().all(|p| inside(out, p));
+    if near.iter().any(|&i| (t.is_new(i) || t.is_new(out)) && !whole(i)) {
         return false;
     }
     let apart = |i: usize, j: usize| i == j || !(t.is_new(i) || t.is_new(j)) || !inside(j, some(i));

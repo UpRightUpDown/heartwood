@@ -313,7 +313,7 @@ pub fn delete_faces(body: &Body, faces: &[FaceId]) -> Result<Body> {
     if let Some(&(e, flaw, _)) = w.solve(1.0).first() {
         return Err(w.refusal(e, flaw));
     }
-    finish(body, &mut w)
+    finish(body, &mut w, faces)
 }
 
 /// The faces, and all that can be reached from them across edges where faces
@@ -377,7 +377,7 @@ fn apply(body: &Body, changes: Vec<(FaceId, Change)>, turned: &[FaceId]) -> Resu
     }
     w.survey();
     w.settle()?;
-    finish(body, &mut w)
+    finish(body, &mut w, &[])
 }
 
 /// Also false for a box with an end that is not a number.
@@ -385,7 +385,8 @@ fn within_reach(b: &Aabb) -> bool {
     b.min.is_finite() && b.max.is_finite() && b.max_abs() <= crate::REACH
 }
 
-fn finish(body: &Body, w: &mut Web) -> Result<Body> {
+/// Makes the new body and checks it. The faces in `asked` were meant to go.
+fn finish(body: &Body, w: &mut Web, asked: &[FaceId]) -> Result<Body> {
     let lost = w.lost();
     let (out, touched) = w.commit();
     if out.is_empty() {
@@ -393,6 +394,12 @@ fn finish(body: &Body, w: &mut Web) -> Result<Body> {
     }
     if let Some(t) = touched.iter().find(|t| !within_reach(&out.face_bbox(t.id))) {
         return Err(DirectError::TooFar(t.id));
+    }
+    let rings = w.faces.iter().filter(|p| matches!(p.old.surface, Surface::Torus { .. }));
+    for id in rings.map(|p| p.id).filter(|id| !asked.contains(id)) {
+        if !verify::keeps_turns(body, &out, id) {
+            return Err(DirectError::Torn(id));
+        }
     }
     verify(Some(body), &out, &touched, &lost, |_, _| false)?;
     Ok(out)

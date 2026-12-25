@@ -133,6 +133,73 @@ fn the_top_of_a_rounded_rod_with_a_flat_goes() {
     }
 }
 
+// A side that moves right past a hole or a boss, and stops where it touches it. The one
+// point where they touch is in the face, and all others are not.
+
+#[test]
+fn a_side_stops_at_the_far_side_of_a_hole() {
+    // The side starts clear of the hole, and ends on the line of its wall.
+    let hole = |z: Vec3| cylinder(&Frame::from_z(vec3(-9.0, 0.0, 0.0) - z * 20.0, z), 0.5, 40.0);
+    for z in [Vec3::Y, Vec3::Z] {
+        let b = subtract(&boxed([-10.0; 3], [20.0; 3]), &hole(z)).unwrap();
+        let side = face_at(&b, -10.0, 7.0, 3.0);
+        for (d, want) in [(-1.5, 18.5 * 400.0), (-2.0, 18.0 * 400.0)] {
+            right_or_refused(offset_faces(&b, &[(side, d)]), want);
+        }
+        let b = union(&boxed([-10.0; 3], [20.0; 3]), &hole(z)).unwrap();
+        let side = face_at(&b, -10.0, 7.0, 3.0);
+        for d in [-1.5, -2.0] {
+            // Whatever is left of the boss is beside the block, so there is no answer.
+            assert!(offset_faces(&b, &[(side, d)]).is_err(), "{d}");
+        }
+    }
+}
+
+#[test]
+fn the_end_of_a_rod_stops_at_the_far_side_of_a_hole() {
+    let hole = cylinder(&Frame::from_z(vec3(-20.0, 0.0, 7.0), Vec3::X), 0.5, 40.0);
+    let b = subtract(&rod(0.0, 0.0, -8.0, 10.0, 16.0), &hole).unwrap();
+    let end = face_at(&b, 0.0, 0.0, 8.0);
+    for (d, h) in [(-1.5, 14.5), (-2.0, 14.0)] {
+        right_or_refused(offset_faces(&b, &[(end, d)]), PI * 100.0 * h);
+    }
+}
+
+#[test]
+fn a_side_stops_at_the_far_side_of_a_ring() {
+    let block = |x: f64| block_between(vec3(x, -10.0, -10.0), vec3(10.0, 10.0, 10.0));
+    let groove = ring([-9.5, -8.0, -6.0], Vec3::X, 2.0, 0.5);
+    let b = subtract(&block(-10.0), &groove).unwrap();
+    let side = face_at(&b, -10.0, 7.0, 3.0);
+    right_or_refused(offset_faces(&b, &[(side, -1.0)]), 7600.0);
+    for (y, z, major) in [(8.0, 4.0, 2.0), (-9.5, -1.0, 1.5)] {
+        let b = union(&block(-10.0), &ring([-9.5, y, z], Vec3::X, major, 0.5)).unwrap();
+        let side = face_at(&b, -10.0, 3.0, -7.0);
+        assert!(offset_faces(&b, &[(side, -1.0)]).is_err());
+    }
+}
+
+/// The two loops of a handle meet and become one while the rod moves. Neither of them can
+/// shrink away, since each goes once around the tube.
+#[test]
+fn a_handle_does_not_disappear() {
+    let part = |r: f64, how: usize, at: [f64; 3], axis: Vec3, major: f64, minor: f64| {
+        let (a, b) = (rod(0.0, 0.0, -8.0, r, 16.0), ring(at, axis, major, minor));
+        [union, subtract, intersect][how](&a, &b).unwrap()
+    };
+    for (how, d, at, axis, major, minor) in [
+        (0, -0.5, [6.0, -9.0, -1.0], Vec3::X, 4.5, 2.5),
+        (0, -0.5, [-3.0, -9.0, 2.5], Vec3::Y, 3.5, 1.0),
+        (1, 1.0, [4.5, 6.0, 4.5], Vec3::Z, 3.0, 0.5),
+        (2, 1.0, [-9.5, 2.5, 5.5], Vec3::X, 2.0, 1.0),
+        (2, -1.0, [0.0, -10.0, -5.0], Vec3::Y, 2.0, 1.0),
+    ] {
+        let b = part(10.0, how, at, axis, major, minor);
+        let want = volume(&part(10.0 + d, how, at, axis, major, minor));
+        right_or_refused(offset_faces(&b, &[(wall(&b), d)]), want);
+    }
+}
+
 /// A block, rod or ball with a ring added, cut away or kept. One face of it moves, and
 /// the result is compared with the same part built from the moved shape.
 #[test]
