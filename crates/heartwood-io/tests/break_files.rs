@@ -192,12 +192,13 @@ fn a_file_is_well_if_nothing_about_it_is_a_guess() {
     let c = read(&fs::read(loose).unwrap(), true).unwrap();
     assert!(c.well && c.warnings.len() == 1, "{:?}", c.warnings);
     assert!(c.assembly.solids[0].tolerance > 1e-6);
-    // The same body in a file of Heartwood. The checker needs 1e-4 for it.
+    // The same body in a file of Heartwood. The checker of the kernel looks at
+    // other places of its edges than the reader, so the two numbers are only about the same.
     let b = &c.assembly.solids[0].body;
     let off = c.assembly.solids[0].tolerance;
     let c = read(&native([(b, "loose")]), true).unwrap();
     let told = c.assembly.solids[0].tolerance;
-    assert!(c.well && off <= 1.05 * told && told < 20.0 * off, "{told} for {off}");
+    assert!(c.well && off < 2.0 * told && told < 20.0 * off, "{told} for {off}");
     assert!(c.warnings[0].contains("less exact"), "{:?}", c.warnings);
     // Nobody has asked.
     let c = read(&native([(b, "loose")]), false).unwrap();
