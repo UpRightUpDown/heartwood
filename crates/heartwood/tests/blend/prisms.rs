@@ -465,6 +465,17 @@ fn random_case(r: &mut Rng) -> Option<Case> {
     for j in 0..n {
         use_of = use_of.max((end(j) + end((j + 1) % n)) / len(j));
         use_of = use_of.max(c.top[j].map_or(0.0, |s| s.depth()) / (0.55 * c.h));
+        // A flat in an inner corner stands out beyond the side before it. When only
+        // one of the two rims has a strip, that strip runs on over the flat, and it
+        // gets deeper the farther out it goes.
+        let rims = (c.top[c.before(j)], c.top[j]);
+        if let (Some(Flat(a, b)), true) = (c.side[j], c.turn(j) < 0.0)
+            && let (Some(s), None, out) | (None, Some(s), out) =
+                (rims.0, rims.1, if rims.0.is_some() { b } else { a })
+        {
+            let out = out * sin_cos(c.turn(j).abs()).0;
+            use_of = use_of.max(s.depth() * (1.0 + out / s.inset(0.0)) / c.h);
+        }
         for k in 0..n {
             if k != j && k != c.before(j) {
                 let (a, d) = (c.p[k], c.way(k));

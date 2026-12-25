@@ -1,5 +1,5 @@
-//! Bugs in other modules that the random blends ran into. Each test fails for
-//! now. Remove `ignore` once the module is fixed.
+//! Bugs in other modules that the random blends ran into. They are repaired, and
+//! each test keeps one of them from coming back.
 
 use heartwood::audit::{audit_body, winding};
 use heartwood::boolean::{subtract, union};
@@ -17,7 +17,6 @@ fn curves(a: &Surface, b: &Surface) -> usize {
 }
 
 #[test]
-#[ignore = "boolean: `no such edge` in sew"]
 fn a_blind_hole_that_touches_an_inner_corner() {
     let u = [(0, 0), (19, 0), (19, 16), (13, 16), (13, 12), (6, 12), (6, 16), (0, 16)];
     let b = prism(&Frame::WORLD, &u.map(|(x, y)| vec2(x as f64, y as f64)), 19.0);
@@ -27,7 +26,6 @@ fn a_blind_hole_that_touches_an_inner_corner() {
 }
 
 #[test]
-#[ignore = "intersect: gives up, and returns no curves in a release build"]
 fn a_torus_and_the_cylinder_that_continues_its_tube() {
     // They touch along a whole circle, and also cross in two other curves. With
     // a radius of 3.00001 those two are found.
@@ -37,7 +35,6 @@ fn a_torus_and_the_cylinder_that_continues_its_tube() {
 }
 
 #[test]
-#[ignore = "intersect: gives up, and returns no curves in a release build"]
 fn a_torus_that_crosses_its_axis_and_a_cylinder() {
     // The same happens for other places of the cylinder, such as (-2, 0.5), and
     // not for (-1, 1).
@@ -47,7 +44,6 @@ fn a_torus_that_crosses_its_axis_and_a_cylinder() {
 }
 
 #[test]
-#[ignore = "boolean: returns a body that cuts through itself"]
 fn a_hole_across_another_one_that_touch_on_the_side() {
     // The holes cross, and at (4, 5, 7) their walls also touch from inside. The
     // result has none of the edges between them. `audit_body` passes it, since
@@ -62,7 +58,6 @@ fn a_hole_across_another_one_that_touch_on_the_side() {
 }
 
 #[test]
-#[ignore = "boolean: leaves a face without an area"]
 fn a_cut_along_the_line_where_a_tunnel_touches_a_boss() {
     // The tunnel touches the top of the plate and the top of the boss. The side
     // of the last block runs through both lines.
@@ -75,7 +70,6 @@ fn a_cut_along_the_line_where_a_tunnel_touches_a_boss() {
 }
 
 #[test]
-#[ignore = "boolean: an edge ends at a vertex that is not in the body"]
 fn a_block_beside_the_line_where_a_block_touches_a_boss() {
     // The far block touches the side of the boss along a line, and the top one
     // begins above the end of that line.
@@ -87,7 +81,6 @@ fn a_block_beside_the_line_where_a_block_touches_a_boss() {
 }
 
 #[test]
-#[ignore = "intersect: a curve with 61,368 nodes"]
 fn a_fat_torus_and_a_cylinder_near_its_axis() {
     // Every later step on such a curve takes seconds. The curve runs on the part
     // of the tube beyond the axis, which does not belong to the surface, and the
@@ -108,7 +101,6 @@ fn a_fat_torus_and_a_cylinder_near_its_axis() {
 }
 
 #[test]
-#[ignore = "topo::chart: a point outside of a face counts as inside"]
 fn a_point_in_line_with_a_straight_edge() {
     // A round pocket that cuts the side `x = 0`. Its floor ends there in a
     // straight edge, and the arc ends 1e-16 off that line. A point further along

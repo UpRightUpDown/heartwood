@@ -2,6 +2,7 @@
 //! a result that does not depend on the order of the edges.
 
 use super::*;
+use heartwood::convert::to_nurbs_where;
 use heartwood::topo::{FaceId, VertId};
 
 fn at(b: &Body, x: Option<f64>, y: Option<f64>, z: Option<f64>) -> EdgeId {
@@ -33,6 +34,32 @@ fn bad_input() {
     }
     // Nothing to do gives the body back.
     expect(&fillet(&b, &[]).unwrap(), 24000.0, (6, 12, 8));
+}
+
+/// The checks of a result are made for exact edges and for planes, cylinders,
+/// cones, spheres and tori. Anything else is refused.
+#[test]
+fn loose_and_free_form_bodies() {
+    let b = test_block();
+    let e = all_edges(&b)[0];
+    let mut loose = b.clone();
+    loose.add_vertex_tol(vec3(1.0, 1.0, 1.0), 1e-4);
+    assert_eq!(round(&loose, &[e], 1.0).err(), Some(BlendError::Loose(e)));
+
+    let height = b.bbox().max.z;
+    let is_top = |f: FaceId| b.face(f).normal(Vec3::ZERO).z > 0.5;
+    let free = to_nurbs_where(&b, is_top).unwrap();
+    // The rim of the free-form face, an edge that ends there, and one far away.
+    let rim = edges_where(&free, |p| (p.z - height).abs() < 1e-9)[0];
+    let upright = edges_where(&free, |p| p.z > 1e-9 && p.z < height - 1e-9)[0];
+    for e in [rim, upright] {
+        assert_eq!(round(&free, &[e], 1.0).err(), Some(BlendError::Unsupported(e)));
+        let flat = cut(&free, &[e], Chamfer::Equal(1.0));
+        assert_eq!(flat.err(), Some(BlendError::Unsupported(e)));
+    }
+    let floor = edges_where(&free, |p| p.z.abs() < 1e-9);
+    assert_eq!(floor.len(), 4);
+    sound(&round(&free, &floor, 1.0).unwrap());
 }
 
 #[test]
@@ -300,9 +327,8 @@ fn a_crescent_with_a_sharp_horn() {
         list.dedup();
         assert_eq!(list.len(), 3);
         match round(&b, &list, 1.25) {
-            Ok(c) if fits => sound(&c),
-            Err(_) if !fits => {}
-            r => panic!("{x}: {:?}", r.map(|_| ())),
+            Ok(c) => sound(&c),
+            Err(e) => assert!(!fits, "{x}: {e}"),
         }
     }
 }

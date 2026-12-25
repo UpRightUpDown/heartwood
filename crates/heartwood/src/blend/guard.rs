@@ -27,7 +27,7 @@ use crate::topo::{
     Body, Chart, Edge, EdgeGeom, EdgeId, FaceId, Loc, LoopChart, VertId, work_surface,
 };
 use smallvec::{SmallVec, smallvec};
-use std::cell::OnceCell;
+use std::cell::{OnceCell, RefCell};
 use std::sync::Arc;
 
 /// Faces that share a vertex may touch in a point close to it. Where they are
@@ -80,6 +80,9 @@ struct Sheet {
     /// The loops that change, as they were and as they are. `None` when no loop
     /// stays.
     outlines: OnceCell<Option<[Option<Chart>; 2]>>,
+    /// The edges that were compared with these outlines, and whether they fell
+    /// out. Every strip on a plate can be close to the edges around it.
+    fallen: RefCell<IdMap<bool>>,
     /// The edges after the pass, with a tree of their boxes.
     edges: OnceCell<(Rim, Bvh)>,
     is_bounded: OnceCell<bool>,
@@ -101,10 +104,19 @@ impl<'a> Sheets<'a> {
         Some((&self.list[i], &self.job.drafts[i]))
     }
 
-    /// Whether a point lay inside the old outline of a face and lies outside of
-    /// the new one.
-    fn falls_out(&self, f: FaceId, p: Point) -> bool {
+    /// Whether an edge that stays lay inside the old outline of a face and lies
+    /// outside of the new one.
+    fn falls_out(&self, f: FaceId, e: EdgeId) -> bool {
         let Some((sheet, d)) = self.of(f) else { return false };
+        if let Some(known) = sheet.fallen.borrow().get(&e.0) {
+            return *known;
+        }
+        let falls = self.is_outside(f, sheet, d, self.job.geom(e).mid());
+        sheet.fallen.borrow_mut().insert(e.0, falls);
+        falls
+    }
+
+    fn is_outside(&self, f: FaceId, sheet: &Sheet, d: &Draft, p: Point) -> bool {
         let outlines = sheet.outlines.get_or_init(|| {
             let is_kept = |l: &&Part| matches!(l, Part::Kept(_));
             let kept: IdMap<()> =
@@ -124,7 +136,19 @@ impl<'a> Sheets<'a> {
             ])
         });
         let Some([Some(old), Some(new)]) = outlines else { return false };
-        is_within(old, p) && !is_within(new, p)
+        if matches!(new.locate(p, TOL), Loc::On { .. }) {
+            return false;
+        }
+        // The loops that stay are missing here, and one of them can be the loop
+        // around all others. So the places are not looked up in the outlines but
+        // compared with each other.
+        let falls = |p: Point| Some(new.ways_out(p)? < old.ways_out(p)?);
+        let votes: Option<SmallVec<[bool; 3]>> =
+            three_places(new.surface(), p).into_iter().map(falls).collect();
+        match votes {
+            Some(v) => v.iter().filter(|x| **x).count() >= 2,
+            None => is_within(old, p) && !is_within(new, p),
+        }
     }
 
     /// The edges of a face after the pass that are close to a box.
@@ -270,18 +294,23 @@ impl Zone<'_> {
     }
 }
 
-/// Whether a point lies on a face or its boundary. A chart counts boundaries
-/// along one line through the point, and can miscount when a straight edge lies
-/// in that line. So two more points close by have a say.
+/// A chart counts boundaries along one line through a point, and can miscount
+/// when a straight edge lies in that line. So two more points close by have a say.
+fn three_places(s: &Surface, p: Point) -> [Point; 3] {
+    let n = s.normal(p);
+    let u = n.any_perp();
+    let d = (u + n.cross(u) * 0.6180339887).unit() * (0.4 * TOL);
+    [p, p + d, p - d]
+}
+
+/// Whether a point lies on a face or its boundary.
 fn is_within(chart: &Chart, p: Point) -> bool {
     let first = chart.locate(p, TOL);
     if matches!(first, Loc::On { .. }) {
         return true;
     }
-    let n = chart.surface().normal(p);
-    let u = n.any_perp();
-    let d = (u + n.cross(u) * 0.6180339887).unit() * (0.4 * TOL);
-    let more = [p + d, p - d].map(|q| chart.locate(q, 0.0) != Loc::Out);
+    let [_, q, r] = three_places(chart.surface(), p);
+    let more = [q, r].map(|q| chart.locate(q, 0.0) != Loc::Out);
     [first != Loc::Out, more[0], more[1]].iter().filter(|x| **x).count() >= 2
 }
 
@@ -509,7 +538,9 @@ fn strip_zone<'a>(
     let (rim, tips) = rim(job, draft);
     // From the edge's own ends, so that the corners are covered as well.
     let (mut e0, mut e1) = (t0.min(s.geom.t0), t1.max(s.geom.t1));
-    if !s.is_ring() {
+    // Not `is_ring`: the strip of a bend has no vertices either, and its ends can
+    // reach far beyond those of its edge.
+    if ends[0].is_some() {
         for (_, g) in &rim {
             // An end of several straight pieces reaches farthest at a corner.
             let n = if matches!(g.curve, Curve::Line { .. }) { 1 } else { 4 };
@@ -622,7 +653,7 @@ fn edges_clash(sheets: &Sheets, z: &Zone, f: FaceId, found: &[FaceId]) -> bool {
         // A hole that was close to the old outline of the face has to be inside of
         // the new one. An outline can also be a hole itself, with everything around
         // it, so the place is compared with the one before.
-        edge_clashes(job.body, z, &e.geom, &skip) || sheets.falls_out(f, e.geom.mid())
+        edge_clashes(job.body, z, &e.geom, &skip) || sheets.falls_out(f, id)
     })
 }
 

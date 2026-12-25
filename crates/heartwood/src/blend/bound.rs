@@ -8,7 +8,7 @@
 use super::rolling::{Carrier, Rolling, Station, Stop};
 use crate::geom::Surface;
 use crate::geom::nurbs::{BezierPatch, NurbsSurface};
-use crate::math::{Frame, Vec2, Vec3};
+use crate::math::{Frame, Vec2, Vec3, hypot};
 use smallvec::SmallVec;
 use std::ops::{Add, Mul, Sub};
 
@@ -305,7 +305,7 @@ impl Rolling<'_> {
                 }
             };
             worst = worst.max(fit.rim);
-            off = off.max(fit.aside.hypot(fit.along + fit.aside * fit.aside / r));
+            off = off.max(hypot(fit.aside, fit.along + fit.aside * fit.aside / r));
         }
         // The centre belongs where the two faces, moved by the radius, meet. The
         // flatter the angle there, the farther away that can be.

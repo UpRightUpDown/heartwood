@@ -19,7 +19,7 @@ use crate::mass::{Integrand, face_mass, integrate_edge, links, rim};
 use crate::math::{Aabb, Point, Vec2, Vec3, angle_diff, atan2, vec::vec2, vec::vec3};
 use crate::par::map;
 use crate::topo::{Body, EdgeGeom, EdgeId, Face, FaceId};
-use std::f64::consts::PI;
+use std::f64::consts::{PI, TAU};
 use std::fmt;
 
 /// Splitmix64, a small random number generator with a fixed sequence.
@@ -406,64 +406,71 @@ fn covers(b: &Body, f: &Face, x: Point) -> bool {
         let to = flat(q);
         (vec3(-d.y * turn, d.x * turn, 0.0).unit(), vec3(-to.x, -to.y, 0.0))
     };
-    // Every edge with a sample about as close as the closest one can hold the
-    // nearest point, above all the two edges at a corner. An edge comes nearer
-    // than its samples by less than its longest step from one to the next.
-    let mut close: Vec<(f64, usize, f64, f64)> = Vec::new();
-    let mut reach = f64::INFINITY;
-    let mut last: Option<(usize, Point)> = None;
-    for (i, t, q) in samples(b, f) {
-        let d = gap(q);
-        let step = match last {
-            Some((j, p)) if j == i => {
-                if unrolls {
-                    (flat(p) - flat(q)).norm()
-                } else {
-                    p.dist(q)
-                }
-            }
-            _ => 0.0,
+    // Every edge that comes about as close as the closest sample can hold the
+    // nearest point, above all the two edges at a corner. One edge can come
+    // close in several places, or with both of its ends. It comes nearer than its
+    // samples by less than the step from one to the next.
+    let near: Vec<(usize, f64, f64, Point)> =
+        samples(b, f).map(|(i, t, q)| (i, t, gap(q), q)).collect();
+    let least = near.iter().map(|s| s.2).fold(f64::INFINITY, f64::min);
+    let is_low = |k: usize| {
+        let (i, _, d, q) = near[k];
+        let beside = |k: usize| near.get(k).filter(|o| o.0 == i);
+        let (prev, next) = (k.checked_sub(1).and_then(beside), beside(k + 1));
+        let step = |o: &(usize, f64, f64, Point)| {
+            if unrolls { (flat(o.3) - flat(q)).norm() } else { o.3.dist(q) }
         };
-        last = Some((i, q));
-        reach = reach.min(d);
-        match close.last_mut() {
-            Some(c) if c.1 == i => {
-                c.3 = c.3.max(step);
-                if d < c.0 {
-                    (c.0, c.2) = (d, t);
-                }
-            }
-            _ => close.push((d, i, t, step)),
-        }
-    }
-    let (_, i, t) = close
-        .into_iter()
-        .filter(|c| c.0 - c.3 <= reach)
-        .map(|(_, i, t, _)| {
+        prev.is_none_or(|o| d < o.2)
+            && next.is_none_or(|o| d <= o.2)
+            && d - prev.map_or(0.0, step).max(next.map_or(0.0, step)) <= least
+    };
+    let (_, i, t) = (0..near.len())
+        .filter(|&k| is_low(k))
+        .map(|k| {
+            let (i, t, ..) = near[k];
             let t = nearest(i, t);
             (gap(b.edge(fins[i].edge).geom.curve.eval(t)), i, t)
         })
         .min_by(|p, q| p.0.total_cmp(&q.0))
-        .unwrap();
-    let (into, to) = side(i, t);
-    let g = &b.edge(fins[i].edge).geom;
-    let end = 1e-6 * (g.t1 - g.t0);
+        .expect("the closest sample is one of them");
     let e = b.edge(fins[i].edge);
+    let g = &e.geom;
+    let (into, to) = side(i, t);
+    let end = 1e-6 * (g.t1 - g.t0);
     if e.is_ring() || (t - g.t0 > end && g.t1 - t > end) {
         return into.dot(to) > 0.0;
     }
-    // At a corner, the sum of both edges' directions gives the right side.
+    // At a corner the first edge that comes counterclockwise from the point
+    // decides. Edges can leave in the same direction, and more than two meet
+    // where the face touches itself, so their order is taken a little way along
+    // them.
     let v = e.v[(t - g.t0 > end) as usize];
-    let mut sum = Vec3::ZERO;
+    let mut ends: Vec<(usize, f64, f64)> = Vec::new();
     for (j, fin) in fins.iter().enumerate() {
         let e = b.edge(fin.edge);
-        for (k, t) in [(0, e.geom.t0), (1, e.geom.t1)] {
+        for (k, t, way) in [(0, e.geom.t0, 1.0), (1, e.geom.t1, -1.0)] {
             if e.v[k] == v {
-                sum += side(j, t).0;
+                ends.push((j, t, way));
             }
         }
     }
-    sum.dot(to) > 0.0
+    let geom = |j: usize| &b.edge(fins[j].edge).geom;
+    let step = ends.iter().map(|e| 0.01 * geom(e.0).length_hint()).fold(f64::INFINITY, f64::min);
+    let axis = if unrolls { vec3(0.0, 0.0, 1.0) } else { s.normal(b.vertex(v).p) };
+    let ahead = to.reject(axis).unit();
+    let left = axis.cross(ahead);
+    let next = ends.into_iter().map(|(j, t, way)| {
+        let g = geom(j);
+        let t = t + way * (step / g.curve.d1(t).1.norm()).min(0.01 * (g.t1 - g.t0));
+        let (into, from) = side(j, t);
+        let mut d = to - from;
+        if unrolls {
+            let wrap = |x: f64, p: Option<f64>| p.map_or(x, |_| angle_diff(x, 0.0));
+            d = vec3(wrap(d.x, periods.0), wrap(d.y, periods.1), 0.0);
+        }
+        (atan2(d.dot(left), d.dot(ahead)).rem_euclid(TAU), d.cross(into).dot(axis) < 0.0)
+    });
+    next.min_by(|p, q| p.0.total_cmp(&q.0)).is_some_and(|n| n.1)
 }
 
 /// Integral of the outward normal over the boundary, which is zero for a
@@ -1036,7 +1043,8 @@ mod tests {
         b.remove_face(side);
         b.remove_edge(rim);
         let side = b.add_face(new);
-        assert_eq!(audit_body(&b), Err(AuditFailure::EndlessFace(side)));
+        assert_eq!(outline_fault(&b, side), Some(AuditFailure::EndlessFace(side)));
+        assert!(audit_body(&b).is_err());
     }
 
     /// Counts how often an integrand is asked.
@@ -1060,13 +1068,14 @@ mod tests {
             let to = vec3(c, s, 0.0) * (2.0 + off);
             let string = m.dir((to - p).unit());
             let c = Potential { c: &g.curve, p: m.point(p), a: -string };
+            let peaks = around_string(&g, c.p, c.a);
             let mut f = Counted(c, 0);
             let (mut out, mut err) = ([0.0], 0.0);
             integrate_edge(
                 &mut f,
                 &g,
                 true,
-                [0.9],
+                peaks,
                 &[1.0],
                 (COARSE, f64::INFINITY),
                 &mut out,
