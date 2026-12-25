@@ -461,9 +461,11 @@ fn covers(b: &Body, f: &Face, x: Point) -> bool {
     let left = axis.cross(ahead);
     let next = ends.into_iter().map(|(j, t, way)| {
         let g = geom(j);
+        // From its own end, because the ends of loose edges lie apart.
+        let start = side(j, t).1;
         let t = t + way * (step / g.curve.d1(t).1.norm()).min(0.01 * (g.t1 - g.t0));
         let (into, from) = side(j, t);
-        let mut d = to - from;
+        let mut d = start - from;
         if unrolls {
             let wrap = |x: f64, p: Option<f64>| p.map_or(x, |_| angle_diff(x, 0.0));
             d = vec3(wrap(d.x, periods.0), wrap(d.y, periods.1), 0.0);

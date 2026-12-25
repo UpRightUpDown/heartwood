@@ -312,11 +312,13 @@ fn one_by_one(b: &Body, pick: &[EdgeId], r: f64) -> Option<Body> {
         let e = *bent(&x, 1).iter().find(|&&e| has(&x, e, mid))?;
         let chain = smooth_chain(&x, &[e]);
         // The chain can go on over edges that are not on the list. Such an edge
-        // may have grown or lost an end since, so one point does not do.
+        // may have grown or lost an end since, so one point does not do. The old
+        // and the new edge can have no more than a short piece at an end in common.
         let is_other = |&k: &EdgeId| {
             let g = &x.edge(k).geom;
             let on = |e: EdgeId| {
-                (1..20).any(|i| has(b, e, g.curve.eval(g.t0 + (g.t1 - g.t0) * i as f64 / 20.0)))
+                let mut places = (1..20).map(|i| i as f64 / 20.0).chain([1e-3, 0.999]);
+                places.any(|s| has(b, e, g.curve.eval(g.t0 + (g.t1 - g.t0) * s)))
             };
             b.edges().any(|(e, _)| !pick.contains(&e) && bend(b, e) != 0 && on(e))
         };
@@ -333,7 +335,7 @@ fn one_by_one(b: &Body, pick: &[EdgeId], r: f64) -> Option<Body> {
 #[test]
 fn one_radius_gives_one_body_in_any_order() {
     let (mut same, mut bad) = (0, Vec::new());
-    for seed in seeds(400, &[329361, 334355, 337515]) {
+    for seed in seeds(400, &[329361, 334355, 337515, 817794]) {
         let mut d = Dice(Rng::new(seed));
         let b = part(&mut d);
         let r = d.within(0.1, 2.0);
