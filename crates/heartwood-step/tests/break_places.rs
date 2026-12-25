@@ -360,7 +360,7 @@ fn a_mirror_image_is_a_product_of_its_own() {
 /// Seconds since 1970 of a time such as 2026-01-31T12:00:00, by adding up years.
 fn seconds(t: &str) -> u64 {
     let n: Vec<u64> = t.split(['-', 'T', ':']).map(|x| x.parse().unwrap()).collect();
-    let leap = |y: u64| y % 4 == 0 && y % 100 != 0 || y % 400 == 0;
+    let leap = |y: u64| y.is_multiple_of(4) && !y.is_multiple_of(100) || y.is_multiple_of(400);
     let long = [31, if leap(n[0]) { 29 } else { 28 }, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
     assert!((1..=12).contains(&n[1]) && (1..=long[n[1] as usize - 1]).contains(&n[2]), "{t}");
     assert!(n[3] < 24 && n[4] < 60 && n[5] < 60, "{t}");

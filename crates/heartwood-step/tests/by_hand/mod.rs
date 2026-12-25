@@ -436,7 +436,7 @@ pub fn off_faces(text: &str) -> f64 {
                 _ => ((r - s[0]).hypot(h) - s[1]).abs(),
             }
         };
-        for u in bounds.iter().flat_map(|b| ids(b)).flat_map(|l| ids(l)) {
+        for u in bounds.iter().flat_map(|b| ids(b)).flat_map(&ids) {
             let e = ids(ids(u)[0]);
             let [a, b] = [e[0], e[1]].map(|v| place(ids(v)[0]));
             for k in 0..=8 {

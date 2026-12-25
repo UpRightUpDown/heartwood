@@ -48,7 +48,7 @@ fn drop(
 ) -> String {
     let mut h = Hand::placed(pose);
     let mut profile =
-        vec![[0.0, 3.0], [-5.0, 0.0], [-4.0, 0.0], [0.0, 0.0], [4.0, 0.0], [5.0, 0.0], [0.0, 3.0]];
+        [[0.0, 3.0], [-5.0, 0.0], [-4.0, 0.0], [0.0, 0.0], [4.0, 0.0], [5.0, 0.0], [0.0, 3.0]];
     let knots = "(3,2,2,3),(0.,1.,5.,6.),.UNSPECIFIED.";
     let mut rims = Vec::new();
     for z in [0.0, height] {

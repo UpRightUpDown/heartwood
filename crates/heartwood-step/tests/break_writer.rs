@@ -29,7 +29,7 @@ fn instances(t: &str) -> HashMap<&str, &str> {
 }
 
 /// The parts of a text between brackets and commas that start like this.
-fn parts<'a>(l: &'a str, start: char) -> Vec<&'a str> {
+fn parts(l: &str, start: char) -> Vec<&str> {
     l.split(['(', ')', ',']).filter(|x| x.starts_with(start)).collect()
 }
 
