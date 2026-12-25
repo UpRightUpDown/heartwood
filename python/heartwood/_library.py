@@ -615,6 +615,7 @@ def _load() -> Any:
         setattr(functions, name, _raising(function, functions.hw_last_error))
     # For releasing objects, where an exception would have nowhere to go.
     functions.free = library.hw_free
+    functions.path = path
     return functions
 
 
