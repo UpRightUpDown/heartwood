@@ -139,6 +139,43 @@ For sharp corners on small moves Clipper2 is faster than Heartwood, for example 
 - Closing a gap moves ends. It does not extend a line or arc along itself.
 - A shared node may be up to 2 TOL away from a curve that it was put on.
 
+## State of the repairs
+
+This is the report on the branch `claude/sketch-repairs`, 25 December 2026. It repairs what [the review](review-sketch.md) found. The work stopped early, so points 2 to 5 of the task are open. The table of the review was not measured again, and the sections above still describe the code before the repairs.
+
+**What works.** The 27 tests of the module pass, and 13 of the 17 tests of the review. The four others are still marked `ignore`.
+
+| Finding | Now |
+|---|---|
+| 1, what lies in what | Repaired in `place.rs`. The point moves within the disc that no piece reaches, so its face stays the same and the line meets no node. Pieces closer than 1.5 TOL are ordered by the map. A second line upwards has to agree, or the sketch is refused. |
+| 2, a bent line beside an ellipse | Repaired in `free.rs`. The stretch around a crossing is cut back to where the distance reaches the tolerance. That distance only grows, since the two pieces have no direction in common. |
+| 3, an ellipse vanishes | Repaired in `arrange.rs`: the middles of both pieces have to agree. |
+| 4, an arc of radius 1e-7 | Repaired in `offset.rs`: a line takes its place. |
+| 5, joined arcs move | Repaired in `outline.rs`. Arcs stay two if the joined one leaves the old circle by more than a tenth of TOL. The largest distance has a formula. |
+| 6, a hole between two circles | Repaired with finding 1. |
+| 7, a wrong order | The cause was another one, see below. |
+
+**Finding 7** was a missing contact and not a wrong order. The start of an arc lay on a line, which counts as their contact. A third curve cut the line within that stretch, and the part beyond the cut crossed the arc again. Nobody looked, because contacts at ends did not say how far their stretch goes. Now they do. In `meet.rs`, two crossings that count as one were also lost when the middle between them lay before the start of a segment.
+
+**New guards** refuse with an error: a piece that moves by more than 6 TOL in a round (`SketchError::Moved`), a path of an offset or a boolean that is not closed (`closed.rs`), a lump whose holes are larger than its outer boundary, and a loop that passes a node twice and whose parts do not lie as the map says (`wind.rs`, with winding numbers). `short.rs` orders the pieces around nodes that are joined by pieces of up to 8 TOL. No test needs it alone.
+
+**Unfinished.**
+
+- `tests/sketch_judge.rs` compares chains of booleans and offsets with a judge that shares no code with the kernel. In its last run of 30 seconds it differed in 937 of 55,788 chains, with 116,383 booleans and 40,590 offsets, and 32 chains were refused. Most of the differences listed are of some thousandths of the area. Seed 66 differs by 21. Three earlier versions of the judge had faults of their own that looked like this, and these cases were not looked at. **So it is not known whether the kernel or the judge is wrong**, and the test is marked `ignore`. The run of an hour was not made.
+- The refusals: thin ellipses, tight splines, the limit of twelve rounds. The time for many curves through one point.
+- The interface: tags of both profiles after a boolean, the right numbers in errors of an offset, shapes of pieces in C and Python, `HwGap`.
+- The comparison with Clipper2 and others, and all times after the repairs. The second line, the guards and the further rounds cost something, and it was not measured.
+- The new guards have no tests that need them alone. Clippy, the whole workspace and the tests of C and Python were not run.
+
+**Known faults.**
+
+- The 32 refusals are all `Tangled`. The first is seed 3590, at step 2. Their cause is not known.
+- `Profile::build` joins arcs with `join_up` in `sweep/profile.rs`, which has no guard against finding 5. That is outside of this module and was left as it is.
+
+**Decisions.** `Regions::at` cannot return an error. Where the two lines do not agree it names the closest piece. For the face around a group the sketch is refused instead, since nothing later would see a mistake there.
+
+**Next step.** Run `HEARTWOOD_SKETCH_SEED=66 cargo test --release -p heartwood --test sketch_judge -- --ignored --nocapture`, which prints both shapes, and find out who is wrong. Then seeds 8 and 78, which stand for the small differences, and 3590 for the refusals.
+
 ## Sources
 
 None of the papers could be opened from the machine that this was written on. What is said about them comes from their abstracts, from search results and from general knowledge, and should be checked against the text before it is relied on. No statement about the code rests on them.
