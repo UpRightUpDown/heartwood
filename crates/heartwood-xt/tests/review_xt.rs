@@ -12,7 +12,7 @@ use heartwood::audit::{Rng, audit_body};
 use heartwood::boolean::{Op, boolean};
 use heartwood::geom::nurbs::{NurbsCurve, NurbsSurface};
 use heartwood::mass::mass;
-use heartwood::math::vec::vec3;
+use heartwood::math::vec::{Vec3, vec3};
 use heartwood::math::{Frame, Transform};
 use heartwood::primitives as p;
 use heartwood_xt::file::File;
@@ -582,6 +582,69 @@ fn a_plane_close_to_the_saddle_of_a_ring() {
     assert!((mass(&b).volume / cut_ring(d) - 1.0).abs() < 1e-6);
     let x = read(&export(&b, &PLAIN, &mut Rng::new(1)).text()).unwrap();
     assert!((volume(&x) / cut_ring(d) - 1.0).abs() < 1e-6, "{} {:?}", volume(&x), x.warnings);
+}
+
+/// Half of a can, cut along its axis, whose round side is a closed spline with its seam in
+/// the middle of the face. The two arcs are curves in that surface and run over the seam,
+/// from three quarters of a turn to five quarters. Real files have the same. `end` is where
+/// they end, and the seam lies where that puts it.
+fn half_a_can(end: f64) -> Doc {
+    let (r, h) = (3.0, 4.0);
+    let mut m = Model::new(Pose::HOME);
+    let turn = Transform::rotate(Vec3::ZERO, Vec3::Z, 2.5 * PI - end);
+    let (o, x) = (Vec3::ZERO, turn.dir(Vec3::X));
+    let seam = Frame::from_zx(o, Vec3::Z, x);
+    let side = NurbsSurface::cylinder_patch(&seam, r, (0.0, TAU), (0.0, h)).unwrap();
+    let side = b_surface(&mut m, &side);
+    for z in [0.0, h] {
+        m.points.extend([[0.0, -r, z], [0.0, r, z]]);
+    }
+    let on = |m: &mut Model, v: f64, ends: [usize; 2]| {
+        let (from, to) = (end - PI, end);
+        let net = m.doc.list(45, 4, [from, v, to, v].map(F).to_vec());
+        let mult = m.doc.list(127, 2, vec![N(2), N(2)]);
+        let set = m.doc.list(128, 2, vec![F(from), F(to)]);
+        let (no, one) = (L(false), U(1));
+        let v = vec![
+            N(1),
+            D(2),
+            N(2),
+            D(2),
+            one.clone(),
+            no.clone(),
+            no.clone(),
+            no,
+            one,
+            P(net),
+            P(mult),
+            P(set),
+        ];
+        let c = m.doc.add(136, v);
+        let c = m.shape(134, vec![P(c), P(0)]);
+        let c = m.shape(137, vec![P(side), P(c), P(0), NoF]);
+        let [a, b] = ends.map(|i| V(m.pose.at(m.points[i])));
+        let c = m.shape(133, vec![P(c), a, b, F(from), F(to)]);
+        m.edges.push(Edge { curve: c, ends: Some(ends) });
+        m.edges.len() - 1
+    };
+    let (low, high) = (on(&mut m, 0.0, [0, 1]), on(&mut m, h, [2, 3]));
+    let (across, over) = (m.straight(1, 0), m.straight(3, 2));
+    let (left, right) = (m.straight(0, 2), m.straight(1, 3));
+    let (bottom, top) = (m.plane([0.0; 3], Z, X), m.plane([0.0, 0.0, h], Z, X));
+    let wall = m.plane([0.0; 3], [-1.0, 0.0, 0.0], Y);
+    m.face(side, true, vec![vec![(low, true), (right, true), (high, false), (left, false)]]);
+    m.face(wall, true, vec![vec![(across, true), (left, true), (over, false), (right, false)]]);
+    m.face(top, true, vec![vec![(high, true), (over, true)]]);
+    m.face(bottom, false, vec![vec![(across, false), (low, false)]]);
+    m.finish()
+}
+
+#[test]
+#[ignore = "a curve that runs over the seam of a closed spline stops there, because its parameter is cut off"]
+fn a_curve_in_a_surface_runs_over_the_seam() {
+    // Without the seam between its ends it is right.
+    has_volume(&half_a_can(1.5 * PI), 18.0 * PI, 1e-6);
+    has_volume(&half_a_can(2.5 * PI), 18.0 * PI, 1e-6);
 }
 
 // Refusals of ordinary files.
