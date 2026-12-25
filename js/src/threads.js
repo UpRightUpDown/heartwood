@@ -9,29 +9,40 @@
 // made it is idle, and the kernel is not while it waits for its threads. So all workers
 // start before the kernel does, and then each sleeps until there is a thread to run.
 
+import { number, options, refuse } from "./args.js";
 import { Kernel } from "./heartwood.js";
 import { compile } from "./index.js";
-import { FREE, imports, SLOT } from "./wasi.js";
+import { imports, share } from "./wasi.js";
 
 /** As in `.cargo/config.toml`, in pages of 64 KiB. */
+const PAGE = 65536;
 const MEMORY = { initial: 256, maximum: 65536, shared: true };
 
-/** Starts a kernel with this many threads besides the one that calls it. */
+/**
+ * Starts a kernel with this many threads besides the one that calls it. With `{ memory }` it
+ * may use that many bytes, and otherwise 4 GB.
+ */
 export async function loadThreads(
   threads = globalThis.navigator?.hardwareConcurrency ?? 4,
   source = new URL("../dist/heartwood-threads.wasm", import.meta.url),
+  given,
 ) {
+  const { memory: limit = PAGE * MEMORY.maximum } = options(given, "the options of a kernel", "memory");
+  const maximum = Math.min(MEMORY.maximum, Math.floor(number(limit, "the limit on memory") / PAGE));
+  if (!(maximum >= MEMORY.initial)) refuse("a kernel with threads needs 16 MB of memory at least");
   if (!Number.isInteger(threads) || threads < 1) throw new RangeError("at least one thread");
   if (globalThis.crossOriginIsolated === false)
     throw new Error("threads need a page that is cross-origin isolated");
-  const module = await compile(source);
-  const memory = new WebAssembly.Memory(MEMORY);
-  const slots = new Int32Array(new SharedArrayBuffer(4 * (1 + SLOT * threads)));
-  slots.fill(FREE);
+  const module = await compile(await source);
+  const memory = new WebAssembly.Memory({ ...MEMORY, maximum });
+  const shared = share(threads);
   const environment = { RAYON_NUM_THREADS: String(threads) };
   // The first instance over a memory fills it and gets the variables of the first thread.
   // So this one has to come before those of the workers.
-  const { exports } = await WebAssembly.instantiate(module, imports(memory, slots, environment));
+  const { exports } = await WebAssembly.instantiate(
+    module,
+    imports(memory, shared, environment, { kernel: true }),
+  );
   // What happens before `main` in a program: the C library notes who the first thread is,
   // and sets itself up.
   exports.__wasi_init_tp();
@@ -49,7 +60,7 @@ export async function loadThreads(
           worker[on]("message", resolve);
           worker[on]("error", (e) => reject(e instanceof Error ? e : new Error(e.message)));
         });
-        worker.postMessage({ module, memory, slots, index });
+        worker.postMessage({ module, memory, shared, index });
         // Node would wait for the workers before it ends.
         return ready.then(() => worker.unref?.());
       }),

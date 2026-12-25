@@ -1,9 +1,13 @@
+import { choice, refuse, show } from "./args.js";
+
 // How values lie in the memory of the module. `test/header.mjs` compares the
 // structures with `heartwood.h`.
 
 const plain = (bytes, get, set, Array) => ({
   size: bytes,
   align: bytes,
+  /** What stands for a value that is left out. */
+  none: 0,
   Array,
   read: (view, at) => view[get](at, true),
   write: (memory, at, value) => memory.view[set](at, value, true),
@@ -33,7 +37,10 @@ export const id = {
 /** A pointer. A string, an array or an object of the kernel gets a place of its own. */
 export const pointer = {
   ...u32,
+  none: null,
   write(memory, at, value) {
+    // A number would become an address, wherever it leads.
+    if (["number", "bigint", "boolean"].includes(typeof value)) refuse(`a text or a list is needed, not ${show(value)}`);
     const target = memory.place(value);
     memory.view.setUint32(at, target, true);
   },
@@ -41,14 +48,21 @@ export const pointer = {
 /** One of some names, which C knows by their places in the list. */
 export const oneOf = (...names) => ({
   ...i32,
+  none: undefined,
   names,
+
   read: (view, at) => names[view.getInt32(at, true)],
-  write(memory, at, value) {
-    const number = names.indexOf(value);
-    if (number < 0) throw new RangeError(`"${value}" is not one of ${names.join(", ")}`);
-    memory.view.setInt32(at, number, true);
+  write(memory, at, value, name) {
+    memory.view.setInt32(at, choice(value, names, name ?? "a constant"), true);
   },
 });
+/** The same in a filter, where nothing stands for any of them. */
+export const anyOf = (...names) => {
+  const one = oneOf(...names);
+  const write = (memory, at, value, name) =>
+    value === undefined ? memory.view.setInt32(at, -1, true) : one.write(memory, at, value, name);
+  return { ...one, write };
+};
 
 export const array = (type, count) => ({
   size: type.size * count,
@@ -59,7 +73,7 @@ export const array = (type, count) => ({
     return values;
   },
   write(memory, at, values) {
-    for (let i = 0; i < count; i++) type.write(memory, at + i * type.size, values[i] ?? 0);
+    for (let i = 0; i < count; i++) type.write(memory, at + i * type.size, values?.[i] ?? type.none);
   },
 });
 
@@ -86,14 +100,17 @@ export function struct(fields) {
       return value;
     },
     write(memory, at, value) {
-      for (const [name, type, by] of all) type.write(memory, at + by, value[name] ?? 0);
+      for (const [name, type, by] of all) type.write(memory, at + by, value?.[name] ?? type.none, `\`${name}\``);
     },
   };
 }
 
+const vec2 = array(f64, 2);
 const vec3 = array(f64, 3);
 const box = struct({ min: vec3, max: vec3 });
 const frame = struct({ origin: vec3, z: vec3, x: vec3 });
+const curveKinds = ["line", "circle", "ellipse", "parabola", "hyperbola", "intersection", "nurbs"];
+const surfaceKinds = ["plane", "cylinder", "cone", "sphere", "torus", "nurbs"];
 const place = oneOf("nothing", "face", "edge", "vertex");
 export const clashNames = oneOf("apart", "touch", "overlap", "unclear");
 const distance = struct({
@@ -104,7 +121,7 @@ const distance = struct({
   ids: array(id, 2),
 });
 const curve = struct({
-  kind: oneOf("line", "circle", "ellipse", "parabola", "hyperbola", "intersection", "nurbs"),
+  kind: oneOf(...curveKinds),
   frame,
   radius: f64,
   minorRadius: f64,
@@ -113,9 +130,19 @@ const curve = struct({
 
 /** The structures of the header by their names in C, without the `Hw`. */
 export const types = {
+  Vec2: vec2,
   Vec3: vec3,
   Box: box,
   Frame: frame,
+  Transform: struct({ m: array(array(f64, 4), 3) }),
+  Hole: struct({
+    diameter: f64,
+    depth: f64,
+    counterboreDiameter: f64,
+    counterboreDepth: f64,
+    countersinkDiameter: f64,
+    countersinkAngle: f64,
+  }),
   Draw: struct({ kind: i32, turn: i32, v: array(f64, 7) }),
   Step: struct({ kind: i32, unused: i32, v: array(f64, 6) }),
   Mass: struct({
@@ -134,7 +161,7 @@ export const types = {
   Vertex: struct({ id: u32, point: vec3, tolerance: f64 }),
   Face: struct({
     surface: struct({
-      kind: oneOf("plane", "cylinder", "cone", "sphere", "torus", "nurbs"),
+      kind: oneOf(...surfaceKinds),
       frame,
       radius: f64,
       minorRadius: f64,
@@ -171,5 +198,43 @@ export const types = {
     schema: oneOf("AP214", "AP242"),
     unit: oneOf("mm", "cm", "m", "in"),
     names: pointer,
+  }),
+  FaceFilter: struct({
+    kind: anyOf(...surfaceKinds),
+    outward: i32,
+    normal: vec3,
+    axis: vec3,
+    radius: f64,
+    touching: pointer,
+    tag: pointer,
+  }),
+  EdgeFilter: struct({
+    kind: anyOf(...curveKinds),
+    bend: anyOf("concave", "convex", "smooth"),
+    parallel: vec3,
+    axis: vec3,
+    radius: f64,
+    touching: pointer,
+    faces: pointer,
+    faceCount: u32,
+    both: i32,
+  }),
+  ImageOptions: struct({ width: u32, height: u32, from: vec3, up: vec3 }),
+  ViewOptions: struct({ direction: vec3, up: vec3, tolerance: f64, noHidden: i32, noSmooth: i32 }),
+  PictureLine: struct({
+    shape: oneOf(...curveKinds),
+    kind: oneOf("sharp", "outline", "smooth"),
+    visible: flag,
+    body: u32,
+    on: place,
+    id: u32,
+    start: vec2,
+    end: vec2,
+    center: vec2,
+    radius: f64,
+    minorRadius: f64,
+    tilt: f64,
+    angle: f64,
+    turn: f64,
   }),
 };

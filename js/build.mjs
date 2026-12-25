@@ -3,13 +3,13 @@
 //   node build.mjs             dist/heartwood.wasm, about three minutes
 //   node build.mjs --threads   dist/heartwood-threads.wasm, for `src/threads.js`
 //   node build.mjs --quick     without wasm-opt, for work on the kernel
-//   node build.mjs --check     only looks whether there is a module, before `npm pack`
+//   node build.mjs --check     only looks whether both modules are there, before `npm pack`
 
 import { execFileSync } from "node:child_process";
 import { copyFileSync, existsSync, mkdirSync, readFileSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { fileURLToPath } from "node:url";
-import { optimise } from "./optimise.mjs";
+import { awaken, optimise } from "./optimise.mjs";
 
 const here = (path) => fileURLToPath(new URL(path, import.meta.url));
 const has = (option) => process.argv.includes(option);
@@ -18,7 +18,8 @@ const has = (option) => process.argv.includes(option);
 for (const name of ["LICENSE-APACHE", "LICENSE-MIT"]) copyFileSync(here(`../${name}`), here(name));
 
 if (has("--check")) {
-  if (!existsSync(here("dist/heartwood.wasm"))) throw new Error("run `npm run build` first");
+  for (const [name, script] of [["heartwood", "build"], ["heartwood-threads", "build:threads"]])
+    if (!existsSync(here(`dist/${name}.wasm`))) throw new Error(`run \`npm run ${script}\` first`);
   process.exit();
 }
 
@@ -35,9 +36,14 @@ const build = [
 ];
 execFileSync("cargo", build, { cwd: here(".."), stdio: "inherit" });
 
-const built = here(`../target/${target}/web/heartwood_capi.wasm`);
+let built = here(`../target/${target}/web/heartwood_capi.wasm`);
 const out = here(`dist/${name}.wasm`);
 mkdirSync(here("dist"), { recursive: true });
+if (has("--threads")) {
+  const awake = built.replace(/\.wasm$/, "-awake.wasm");
+  await awaken(built, awake);
+  built = awake;
+}
 if (has("--quick")) copyFileSync(built, out);
 else await optimise(built, out, features);
 const bytes = readFileSync(out);
