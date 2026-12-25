@@ -48,6 +48,12 @@ fn on_axis(d: Vec3) -> f64 {
     1e-16 * d.abs().max_elem()
 }
 
+/// How far a torus reaches from its centre. The inner part of a tube that is wider than
+/// its ring is longest along the axis.
+pub(crate) fn torus_reach(major: f64, minor: f64) -> f64 {
+    if major < 0.0 { ((minor - major) * (minor + major)).sqrt() } else { major + minor }
+}
+
 impl Surface {
     pub fn plane(o: Point, n: Vec3) -> Surface {
         Surface::Plane(Frame::from_z(o, n))
@@ -449,7 +455,7 @@ impl Surface {
                 Surface::Torus { f, major, minor },
                 Surface::Torus { f: g, major: m2, minor: n2 },
             ) => {
-                let s = f.z.cross(g.z).norm() * (major + minor);
+                let s = f.z.cross(g.z).norm() * torus_reach(*major, *minor);
                 ((major - m2).abs() + (minor - n2).abs() + f.o.dist(g.o) + s <= tol)
                     .then_some(true)
             }
