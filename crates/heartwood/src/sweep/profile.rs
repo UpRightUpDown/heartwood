@@ -612,7 +612,7 @@ pub(crate) fn join_up(wire: &[Segment], out: &mut Vec<Segment>) {
 }
 
 /// Two segments that follow each other as one, if they are on one curve.
-fn joined(p: &Segment, q: &Segment) -> Option<Segment> {
+pub(crate) fn joined(p: &Segment, q: &Segment) -> Option<Segment> {
     match (&p.shape, &q.shape) {
         (Shape::Line, Shape::Line) => {
             let d = q.b - p.a;
