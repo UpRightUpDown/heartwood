@@ -369,7 +369,7 @@ fn seconds(t: &str) -> u64 {
     ((days * 24 + n[3]) * 60 + n[4]) * 60 + n[5]
 }
 
-/// The clock cannot be set, so this sees a fault only on the days on which it matters.
+/// This sees a fault only on the days on which it matters. The next test has other days.
 #[test]
 fn the_time_in_a_file_is_now() {
     let now =
@@ -381,6 +381,52 @@ fn the_time_in_a_file_is_now() {
     let t = String::from_utf8(out).unwrap();
     let time = t.split("FILE_NAME('Part','").nth(1).unwrap().split('\'').next().unwrap();
     assert!((from..=now()).contains(&seconds(time)), "{time}");
+}
+
+/// The same with a clock that stands at days around the ends of months, years and
+/// centuries. A small library takes the place of the clock, and the test runs itself once
+/// more for each day.
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+#[test]
+fn the_time_in_a_file_is_right_on_every_day() {
+    use std::process::Command;
+    const NAME: &str = "the_time_in_a_file_is_right_on_every_day";
+    if std::env::var_os("BREAK_PLACES_CLOCK").is_some() {
+        let mut out = Vec::new();
+        write(&[], &WriteOptions::default(), &mut out).unwrap();
+        println!("{}", String::from_utf8(out).unwrap());
+        return;
+    }
+    let dir = std::path::Path::new(env!("CARGO_TARGET_TMPDIR"));
+    let (code, clock) = (dir.join("clock.c"), dir.join("clock.so"));
+    let text = "#define _GNU_SOURCE\n#include <stdlib.h>\n#include <sys/syscall.h>\n\
+        #include <time.h>\n#include <unistd.h>\n\
+        int clock_gettime(clockid_t id, struct timespec *t) {\n\
+        if (id != CLOCK_REALTIME) return syscall(SYS_clock_gettime, id, t);\n\
+        t->tv_sec = atoll(getenv(\"BREAK_PLACES_CLOCK\"));\n\
+        t->tv_nsec = 0;\n return 0;\n}\n";
+    std::fs::write(&code, text).unwrap();
+    let cc = Command::new("cc").args(["-shared", "-fPIC", "-o"]).arg(&clock).arg(&code).status();
+    assert!(cc.unwrap().success());
+    for time in [
+        "2000-02-29T01:02:03",
+        "2001-01-01T00:00:00",
+        "2023-12-31T23:00:59",
+        "2024-01-31T10:59:00",
+        "2024-02-29T23:59:59",
+        "2027-05-31T00:01:00",
+        "2100-02-28T12:34:56",
+        "2100-03-01T00:00:00",
+    ] {
+        let done = Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", NAME, "--nocapture"])
+            .env("LD_PRELOAD", &clock)
+            .env("BREAK_PLACES_CLOCK", seconds(time).to_string())
+            .output()
+            .unwrap();
+        let said = String::from_utf8_lossy(&done.stdout).into_owned();
+        assert!(said.contains(&format!("FILE_NAME('Part','{time}'")), "{time}: {said}");
+    }
 }
 
 /// A chain of parts, each of which holds the one before it, moved by 1.
