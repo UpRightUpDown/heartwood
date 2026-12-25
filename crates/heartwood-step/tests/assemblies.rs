@@ -97,6 +97,72 @@ fn a_part_placed_with_a_scale_has_its_place_and_size() {
     near(at(long), 48.0, vec3(101.0, 2.0, 3.0));
 }
 
+/// Features of a part and representations that belong to nothing repeat what the part has.
+#[test]
+fn a_solid_that_several_representations_list_belongs_to_the_part() {
+    let t = text(&block_between(Vec3::ZERO, vec3(1.0, 2.0, 3.0)));
+    let shape = number(&t, "ADVANCED_BREP_SHAPE_REPRESENTATION");
+    let whole = t.lines().find(|l| l.starts_with(&format!("#{shape}="))).unwrap();
+    let (solid, face) = (number(&t, "MANIFOLD_SOLID_BREP"), number(&t, "ADVANCED_FACE"));
+    let context = whole.trim_end_matches(");").rsplit(',').next().unwrap();
+    let part = number(&t, "PRODUCT_DEFINITION_SHAPE");
+    let list = |more: &str| format!("#9000=SHAPE_REPRESENTATION('',(#{solid}{more}),{context});\n");
+    let feature = format!(
+        "#9001=SHAPE_ASPECT('','',#{part},.T.);\n#9002=PROPERTY_DEFINITION('','',#9001);\n\
+         #9003=SHAPE_DEFINITION_REPRESENTATION(#9002,#9000);\n"
+    );
+    for lines in [list(""), list(&format!(",#{face}")) + &feature] {
+        let import = get(&more(&t, &lines));
+        assert_eq!(import.bodies.len(), 1, "{lines}");
+        assert!(import.warnings.is_empty(), "{:?}", import.warnings);
+        // The first list that has it counts when no part does.
+        let alone = more(&t.replace(&format!("#{solid})"), ")").replace(",)", ")"), &lines);
+        let import = get(&alone);
+        assert_eq!(import.bodies.len(), 1, "{lines}");
+        assert_eq!(import.warnings.len(), lines.contains("ASPECT") as usize, "{alone}");
+    }
+    // Two products may have the same solid.
+    let b = Assembly::of("", [("A", &sphere(&Frame::WORLD, 1.0))]);
+    let two = Assembly {
+        parts: vec![b.parts[0].clone(), Part { name: "B".into(), ..b.parts[0].clone() }],
+        roots: vec![0, 1],
+        ..b
+    };
+    assert_eq!(get(&write_tree(&two, Unit::Millimetre)).bodies.len(), 2);
+}
+
+/// A product can have a representation that places another one of the same product.
+#[test]
+fn representations_of_one_product_stay_apart_where_one_places_the_other() {
+    let turned = "CARTESIAN_TRANSFORMATION_OPERATOR_3D('',#9006,#9007,#9009,1.,#9005)";
+    let t = mapped(turned);
+    let part = number(&t, "PRODUCT_DEFINITION_SHAPE");
+    let import = get(&more(&t, &format!("#9020=SHAPE_DEFINITION_REPRESENTATION(#{part},#9004);\n")));
+    assert_eq!((import.bodies.len(), import.warnings.len()), (1, 0));
+    assert!(mass(&import.bodies[0]).centroid.dist(vec3(101.5, 0.5, 1.0)) < 1e-9);
+}
+
+#[test]
+fn a_copy_that_has_no_place_is_named_and_the_others_stay() {
+    let b = block_between(Vec3::ZERO, vec3(1.0, 2.0, 3.0));
+    let mut kit = Assembly::of("Kit", [("A", &b), ("B", &sphere(&Frame::WORLD, 1.0))]);
+    for i in 1..4 {
+        let to = Transform::translate(vec3(10.0 * i as f64, 0.0, 0.0));
+        kit.parts[2].children.push(child(0, "", to));
+    }
+    let t = write_tree(&kit, Unit::Millimetre);
+    let last = t.rfind("=CONTEXT_DEPENDENT_SHAPE_REPRESENTATION(").unwrap();
+    let start = t[..last].rfind('\n').unwrap() + 1;
+    // The relationship with the motion is the line before.
+    let start = t[..start - 1].rfind('\n').unwrap() + 1;
+    let end = last + t[last..].find('\n').unwrap() + 1;
+    let import = get(&format!("{}{}", &t[..start], &t[end..]));
+    assert_eq!(import.bodies.len(), 4);
+    assert_eq!(import.warnings.len(), 1, "{:?}", import.warnings);
+    let m = "the file does not say where the assembly has this part; this copy of the part is left out";
+    assert_eq!(import.warnings[0].message, m);
+}
+
 #[test]
 fn a_placement_that_cannot_be_read_says_what_became_of_the_part() {
     for target in [

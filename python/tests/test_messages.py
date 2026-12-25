@@ -175,7 +175,7 @@ class Messages(unittest.TestCase):
             hw.block(1, 2, 3).save(stl)
             hw.save(step, [hw.block(1, 2, 3), hw.sphere(1)])
             self.says(hw.StepError, "this is an STL file, which holds triangles and no solids; only "
-                      "STEP files and files of Heartwood (.hw) can be read", lambda: hw.load(stl))
+                      "STEP files, Parasolid files (.x_t, .x_b) and files of Heartwood (.hw)", lambda: hw.load(stl))
             self.assertRaisesRegex(AttributeError, "use `load.*body.volume`", lambda: hw.load(step).volume)
             self.assertRaisesRegex(AttributeError, "an Import has no 'colour'$", lambda: hw.load(step).colour)
             self.assertRaisesRegex(IndexError, "the file has 2 bodies, and there is no number 7",

@@ -1,12 +1,14 @@
-// Draws a body with WebGL, and turns the pointer into rays.
+// Draws a body with WebGL, turns the view, and tells the page where the hole is dragged.
 
 const FACES = {
   vertex: `#version 300 es
     in vec3 position;
     in vec3 normal;
     in uint face;
+    in float wall;
     uniform mat4 camera;
-    uniform highp uint selected, hovered;
+    uniform highp uint selected;
+    uniform float held;
     out vec3 n;
     flat out vec3 paint;
     void main() {
@@ -14,7 +16,8 @@ const FACES = {
       n = normal;
       vec3 steel = vec3(0.66, 0.71, 0.73);
       vec3 marked = vec3(0.13, 0.27, 0.70);
-      paint = face == selected ? marked : face == hovered ? mix(steel, marked, 0.25) : steel;
+      vec3 chosen = vec3(0.86, 0.55, 0.16);
+      paint = face == selected ? chosen : mix(steel, marked, wall * (0.75 + 0.25 * held));
     }`,
   fragment: `#version 300 es
     precision highp float;
@@ -64,19 +67,19 @@ export class View {
   #lines;
   #part = null;
   #waiting = false;
-  #yaw = -1.05;
-  #pitch = 0.62;
+  #yaw = -1.25;
+  #pitch = 0.85;
   #zoom = 1;
   #centre = [0, 0, 0];
   #radius = 1;
   #selected = NONE;
-  #hovered = NONE;
+  #held = false;
 
   /**
-   * `pick(origin, direction)` gives the number of the face that a ray meets, or
-   * null. `choose(face)` hears of a click.
+   * `handle()` gives the circle that can be dragged, as a centre and a radius across z.
+   * `move(point)` hears where its centre should be, and `choose(ray)` of a click elsewhere.
    */
-  constructor(canvas, pick, choose) {
+  constructor(canvas, page) {
     this.#canvas = canvas;
     const gl = canvas.getContext("webgl2", { antialias: true, alpha: true });
     if (!gl) throw new Error("this browser has no WebGL 2");
@@ -88,11 +91,16 @@ export class View {
     gl.enable(gl.POLYGON_OFFSET_FILL);
     gl.polygonOffset(1, 1);
     new ResizeObserver(() => this.#redraw()).observe(canvas);
-    this.#listen(pick, choose);
+    this.#listen(page);
   }
 
-  /** Shows a body: its `drawing`, its `lines`, and the ball that it fits in. */
-  show(drawing, lines, centre, radius) {
+  /** Sets the ball that fills the picture. */
+  look(centre, radius) {
+    [this.#centre, this.#radius] = [centre, radius];
+  }
+
+  /** Shows a body: its `mesh`, its `lines`, and the numbers of the faces to paint. */
+  show(mesh, lines, walls) {
     const gl = this.#gl;
     this.#part?.forget();
     const buffers = [];
@@ -115,10 +123,14 @@ export class View {
     };
     const faces = gl.createVertexArray();
     gl.bindVertexArray(faces);
-    place("position", drawing.positions);
-    place("normal", drawing.normals);
-    place("face", drawing.faces);
-    buffer(gl.ELEMENT_ARRAY_BUFFER, drawing.indices);
+    place("position", mesh.positions);
+    place("normal", mesh.normals);
+    place("face", mesh.faces);
+    const painted = new Set(walls);
+    const wall = Uint8Array.from(mesh.faces, (face) => Number(painted.has(face)));
+    buffer(gl.ARRAY_BUFFER, wall);
+    gl.vertexAttribPointer(attribute(this.#faces, "wall"), 1, gl.UNSIGNED_BYTE, false, 0, 0);
+    buffer(gl.ELEMENT_ARRAY_BUFFER, mesh.indices);
     const edges = gl.createVertexArray();
     gl.bindVertexArray(edges);
     buffer(gl.ARRAY_BUFFER, lines);
@@ -131,15 +143,13 @@ export class View {
       draw: (what) => {
         gl.bindVertexArray(what === "faces" ? faces : edges);
         if (what === "lines") gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, lines.length / 6);
-        else gl.drawElements(gl.TRIANGLES, drawing.indices.length, gl.UNSIGNED_INT, 0);
+        else gl.drawElements(gl.TRIANGLES, mesh.indices.length, gl.UNSIGNED_INT, 0);
       },
       forget: () => {
         buffers.forEach((b) => gl.deleteBuffer(b));
         [faces, edges].forEach((v) => gl.deleteVertexArray(v));
       },
     };
-    [this.#centre, this.#radius] = [centre, radius];
-    this.#hovered = NONE;
     this.#redraw();
   }
 
@@ -222,7 +232,7 @@ export class View {
     gl.uniform3fv(gl.getUniformLocation(this.#faces, "key"), lamp(-0.7, 0.9));
     gl.uniform3fv(gl.getUniformLocation(this.#faces, "fill"), lamp(1.4, -0.5));
     gl.uniform1ui(gl.getUniformLocation(this.#faces, "selected"), this.#selected);
-    gl.uniform1ui(gl.getUniformLocation(this.#faces, "hovered"), this.#hovered);
+    gl.uniform1f(gl.getUniformLocation(this.#faces, "held"), Number(this.#held));
     gl.enable(gl.CULL_FACE);
     this.#part.draw("faces");
     gl.disable(gl.CULL_FACE);
@@ -257,43 +267,66 @@ export class View {
     this.#redraw();
   }
 
-  #listen(pick, choose) {
+  /** Where the ray under the pointer meets the plane of the handle, from its centre. */
+  #reach(event, { handle }) {
+    const { centre, radius } = handle();
+    const [origin, into] = this.#ray(event);
+    // From the side the plane is a line, and then nothing can be dragged in it.
+    if (Math.abs(into[2]) < 0.05) return null;
+    const point = along(origin, (centre[2] - origin[2]) / into[2], into);
+    const from = [point[0] - centre[0], point[1] - centre[1]];
+    return { point, from, inside: Math.hypot(...from) <= radius };
+  }
+
+  #listen(page) {
     const canvas = this.#canvas;
     /** Where each finger or button was last. */
     const down = new Map();
     let moved = 0;
+    /** From the centre of the hole to the pointer that drags it, or null. */
+    let grip = null;
     const apart = () => {
       const [a, b] = [...down.values()];
       return Math.hypot(a.x - b.x, a.y - b.y);
     };
-    const hover = (face) => {
-      if ((face ?? NONE) === this.#hovered) return;
-      this.#hovered = face ?? NONE;
+    const hold = (held) => {
+      canvas.style.cursor = held ? "move" : "";
+      if (held === this.#held) return;
+      this.#held = held;
       this.#redraw();
     };
     canvas.addEventListener("pointerdown", (e) => {
-      if (!down.size) moved = 0;
+      if (!down.size) {
+        moved = 0;
+        const reach = this.#reach(e, page);
+        grip = reach?.inside ? reach.from : null;
+      } else {
+        // Two fingers zoom.
+        grip = null;
+      }
+      hold(Boolean(grip));
       down.set(e.pointerId, { x: e.clientX, y: e.clientY });
       canvas.setPointerCapture(e.pointerId);
     });
     canvas.addEventListener("pointermove", (e) => {
       const last = down.get(e.pointerId);
-      if (!last) return hover(pick(...this.#ray(e)));
+      if (!last) return hold(Boolean(this.#reach(e, page)?.inside));
       const before = down.size === 2 ? apart() : 0;
       const [dx, dy] = [e.clientX - last.x, e.clientY - last.y];
       down.set(e.pointerId, { x: e.clientX, y: e.clientY });
       moved += Math.abs(dx) + Math.abs(dy);
       if (before) this.#scale(apart() / before);
-      else if (moved > 4) {
-        hover(null);
-        this.#turn(dx * 0.008, dy * 0.008);
-      }
+      else if (moved <= 4) return;
+      else if (grip) {
+        const reach = this.#reach(e, page);
+        if (reach) page.move([reach.point[0] - grip[0], reach.point[1] - grip[1]]);
+      } else this.#turn(dx * 0.008, dy * 0.008);
     });
     canvas.addEventListener("pointerup", (e) => {
-      if (down.delete(e.pointerId) && !down.size && moved <= 4) choose(pick(...this.#ray(e)));
+      if (down.delete(e.pointerId) && !down.size && moved <= 4) page.choose(this.#ray(e));
     });
     canvas.addEventListener("pointercancel", (e) => down.delete(e.pointerId));
-    canvas.addEventListener("pointerleave", () => hover(null));
+    canvas.addEventListener("pointerleave", () => down.size || hold(false));
     canvas.addEventListener(
       "wheel",
       (e) => {
@@ -302,20 +335,24 @@ export class View {
       },
       { passive: false },
     );
+    const shift = (dx, dy) => {
+      const [x, y] = page.handle().centre;
+      page.move([x + dx, y + dy]);
+    };
     const keys = {
-      ArrowLeft: () => this.#turn(-0.12, 0),
-      ArrowRight: () => this.#turn(0.12, 0),
-      ArrowUp: () => this.#turn(0, -0.12),
-      ArrowDown: () => this.#turn(0, 0.12),
+      ArrowLeft: (hole) => (hole ? shift(-1, 0) : this.#turn(-0.12, 0)),
+      ArrowRight: (hole) => (hole ? shift(1, 0) : this.#turn(0.12, 0)),
+      ArrowUp: (hole) => (hole ? shift(0, 1) : this.#turn(0, -0.12)),
+      ArrowDown: (hole) => (hole ? shift(0, -1) : this.#turn(0, 0.12)),
       "+": () => this.#scale(1.15),
       "=": () => this.#scale(1.15),
       "-": () => this.#scale(1 / 1.15),
-      Escape: () => choose(null),
+      Escape: () => page.choose(null),
     };
     canvas.addEventListener("keydown", (e) => {
       if (!keys[e.key] || e.ctrlKey || e.metaKey || e.altKey) return;
       e.preventDefault();
-      keys[e.key]();
+      keys[e.key](e.shiftKey);
     });
   }
 }

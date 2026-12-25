@@ -43,6 +43,7 @@ pub struct CurveIn {
 }
 
 /// A surface of the file.
+#[derive(Clone)]
 pub enum SurfaceIn {
     /// `same` is false when the kernel's natural normal points against that of
     /// the file.
@@ -555,7 +556,7 @@ impl<'f, 'a> Geometry<'f, 'a> {
 }
 
 /// `profile(u) + v d`
-fn extrusion(profile: &Curve, d: Vec3) -> Option<SurfaceIn> {
+pub fn extrusion(profile: &Curve, d: Vec3) -> Option<SurfaceIn> {
     match profile {
         Curve::Line { o, d: along } => {
             let n = along.cross(d);
@@ -573,7 +574,7 @@ fn extrusion(profile: &Curve, d: Vec3) -> Option<SurfaceIn> {
 }
 
 /// The surface that `profile` sweeps when it turns about the z axis of `axis`.
-fn revolution(profile: &Curve, axis: &Frame) -> Option<SurfaceIn> {
+pub fn revolution(profile: &Curve, axis: &Frame) -> Option<SurfaceIn> {
     let (o, z) = (axis.o, axis.z);
     let foot = |p: Point| o + z * (p - o).dot(z);
     let (surface, t) = match profile {

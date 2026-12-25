@@ -1,7 +1,7 @@
-// The page: sizes go in, a body comes out.
+// The page: the visitor moves the hole, a worker cuts it, and the page draws the result.
 
-import { flange } from "./flange.js";
-import { HeartwoodError, load } from "./heartwood.js";
+import { connect } from "../../js/src/worker.js";
+import { PLATE } from "./part.js";
 import { View } from "./view.js";
 
 const $ = (id) => document.getElementById(id);
@@ -9,9 +9,12 @@ const form = $("sizes");
 const inputs = [...form.elements].filter((e) => e.name);
 
 /** `123456.7` as "123 457 mm³", with thin spaces. */
-function size(value, unit, digits = 0) {
-  const text = value.toLocaleString("en", { maximumFractionDigits: digits });
-  return `${text.replaceAll(",", "\u2009")}\u00a0${unit}`;
+function size(value, unit = "", digits = 0) {
+  const text = value.toLocaleString("en", {
+    minimumFractionDigits: digits,
+    maximumFractionDigits: digits,
+  });
+  return text.replaceAll(",", "\u2009") + (unit && `\u00a0${unit}`);
 }
 
 function problem(...texts) {
@@ -25,21 +28,31 @@ function problem(...texts) {
   $("problem").hidden = !texts.length;
 }
 
-/** A command that breaks between its words only. */
-function code(text) {
-  const c = document.createElement("code");
-  for (const word of text.split(" ")) {
-    const span = document.createElement("span");
-    span.textContent = word;
-    c.append(span, " ");
+/** The last cuts as bars, the newest on the right. */
+class History {
+  #canvas = $("history");
+  #times = [];
+  add(time) {
+    this.#times.push(time);
+    if (this.#times.length > 72) this.#times.shift();
+    this.draw();
   }
-  return c;
+  draw() {
+    const canvas = this.#canvas;
+    const [w, h] = [canvas.clientWidth, canvas.clientHeight].map((v) => v * devicePixelRatio);
+    [canvas.width, canvas.height] = [Math.round(w), Math.round(h)];
+    const pen = canvas.getContext("2d");
+    pen.fillStyle = getComputedStyle(canvas).color;
+    const most = Math.max(...this.#times, 1);
+    const step = w / 72;
+    this.#times.forEach((time, i) => {
+      const x = w - (this.#times.length - i) * step;
+      const high = Math.max(devicePixelRatio, (time / most) * h);
+      pen.fillRect(x, h - high, step * 0.7, high);
+    });
+    $("most").textContent = size(Math.max(0, ...this.#times), "ms", 1);
+  }
 }
-
-const BUILD = code(
-  "cargo build --profile web --target wasm32-unknown-unknown " +
-    "--no-default-features -p heartwood-capi",
-);
 
 function save(name, bytes, type) {
   const link = document.createElement("a");
@@ -50,26 +63,41 @@ function save(name, bytes, type) {
 }
 
 async function main() {
-  const kernel = await load(
-    "../../target/wasm32-unknown-unknown/web/heartwood_capi.wasm",
-    "heartwood_capi.wasm",
+  const remote = connect(
+    new Worker(new URL("part.worker.js", import.meta.url), { type: "module" }),
   );
-  let body = null;
-  const view = new View(
-    document.querySelector("canvas"),
-    (origin, direction) => body?.firstHit(origin, direction) ?? null,
-    choose,
-  );
+  await remote.ready();
 
-  function choose(face) {
-    view.select(face);
-    $("no-face").hidden = face !== null;
-    $("face-numbers").hidden = face === null;
-    if (face === null) return;
-    const { kind, radius, area } = body.face(face);
+  const hole = { x: -28, y: 6 };
+  const history = new History();
+  const values = () => Object.fromEntries(inputs.map((i) => [i.name, i.valueAsNumber]));
+  const handle = () => {
+    const { radius } = values();
+    return { centre: [hole.x, hole.y, PLATE.floor], radius };
+  };
+
+  const view = new View(document.querySelector("main canvas"), {
+    handle,
+    move([x, y]) {
+      const [w, d] = [PLATE.width / 2 + 5, PLATE.depth / 2 + 5];
+      hole.x = Math.max(-w, Math.min(w, x));
+      hole.y = Math.max(-d, Math.min(d, y));
+      cut();
+    },
+    choose,
+  });
+
+  async function choose(ray) {
+    const face = ray && (await remote.pick(...ray));
+    view.select(face?.id ?? null);
+    $("no-face").hidden = Boolean(face);
+    $("face-numbers").hidden = !face;
+    if (!face) return;
+    const { kind, radius, minorRadius, area } = face;
     const rows = [["Kind", kind[0].toUpperCase() + kind.slice(1)]];
     if (radius) rows.push(["Radius", size(radius, "mm", 2)]);
-    rows.push(["Area", size(area, "mm²")]);
+    if (minorRadius) rows.push(["Tube", size(minorRadius, "mm", 2)]);
+    rows.push(["Area", size(area, "mm²", 1)]);
     $("face-numbers").replaceChildren(
       ...rows.flatMap(([name, value]) => {
         const [dt, dd] = ["dt", "dd"].map((tag) => document.createElement(tag));
@@ -80,47 +108,46 @@ async function main() {
     );
   }
 
-  function rebuild() {
-    const sizes = Object.fromEntries(inputs.map((i) => [i.name, i.valueAsNumber]));
+  async function cut() {
     for (const i of inputs) {
-      const unit = i.dataset.unit ?? "mm";
-      i.previousElementSibling.textContent = unit ? `${i.value}\u00a0${unit}` : i.value;
+      const unit = i.dataset.unit ?? "\u00a0mm";
+      i.previousElementSibling.textContent = `${i.value}${unit}`;
     }
-    const start = performance.now();
-    const next = flange(kernel, sizes);
-    const time = performance.now() - start;
-    body?.free();
-    body = next;
-    choose(null);
-    view.show(body.drawing(0.05), body.lines(0.05), [0, 0, 11], 53);
-    const { volume, area } = body.mass;
-    $("volume").textContent = size(volume, "mm³");
-    $("area").textContent = size(area, "mm²");
-    $("count").textContent = body.faces.length;
-    $("time").textContent = size(time, "ms", 1);
-  }
-
-  const guarded = (work) => () => {
+    let result;
     try {
-      work();
+      // While one cut runs, only the newest place of the hole waits.
+      result = await remote.latest.cut({ ...values(), ...hole });
     } catch (error) {
-      if (!(error instanceof HeartwoodError)) throw error;
-      problem(`The kernel refused: ${error.message}`);
+      if (error.name !== "HeartwoodError") throw error;
+      // The last part stays on the screen.
+      $("refused").textContent = `Refused here: ${error.message}.`;
       return;
     }
-    problem();
-  };
-  form.addEventListener("input", guarded(rebuild));
+    if (!result) return;
+    $("refused").textContent = "";
+    choose(null);
+    view.show(result.mesh, result.lines, result.walls);
+    history.add(result.cutting);
+    $("cut").textContent = size(result.cutting, "ms", 1);
+    $("mesh").textContent = size(result.meshing, "ms", 1);
+    $("triangles").textContent = size(result.mesh.indices.length / 3);
+    $("count").textContent = size(result.faces);
+    $("volume").textContent = size(result.volume, "mm³", 1);
+  }
+
+  form.addEventListener("input", cut);
   form.addEventListener("submit", (event) => event.preventDefault());
-  $("step").addEventListener(
-    "click",
-    guarded(() => save("flange.step", body.toSTEP("Flange"), "model/step")),
+  $("step").addEventListener("click", async () =>
+    save("strainer.step", await remote.file("step"), "model/step"),
   );
-  $("stl").addEventListener(
-    "click",
-    guarded(() => save("flange.stl", body.toSTL(0.01), "model/stl")),
+  $("stl").addEventListener("click", async () =>
+    save("strainer.stl", await remote.file("stl"), "model/stl"),
   );
-  guarded(rebuild)();
+  new ResizeObserver(() => history.draw()).observe($("history"));
+
+  view.look([0, 0, PLATE.height / 2], Math.hypot(PLATE.width, PLATE.depth) / 2);
+  await cut();
+  problem();
   [...inputs, $("step"), $("stl")].forEach((e) => (e.disabled = false));
   $("hint").hidden = false;
 }
@@ -128,7 +155,9 @@ async function main() {
 main().catch((error) => {
   console.error(error);
   if (error.message.startsWith("there is no WebAssembly module")) {
-    problem("The kernel is not built yet. Run this in the project, then reload the page:", BUILD);
+    const command = document.createElement("code");
+    command.textContent = "node js/build.mjs --quick";
+    problem("The kernel is not built yet. Run this in the project, then reload the page:", command);
   } else {
     problem(`The page cannot start: ${error.message}`);
   }

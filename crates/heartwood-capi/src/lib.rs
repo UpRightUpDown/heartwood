@@ -65,6 +65,8 @@ pub mod choose;
 mod explain;
 mod fail;
 pub mod file;
+#[cfg(all(target_os = "wasi", feature = "parallel"))]
+mod heap;
 pub mod hole;
 pub mod measure;
 pub mod mesh;

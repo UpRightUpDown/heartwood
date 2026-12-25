@@ -121,7 +121,7 @@ typedef int32_t HwStatus;
 #define HW_ERROR_ROOM 11
 /* A mistake inside the library. Please report it with the text. */
 #define HW_ERROR_INTERNAL 12
-/* A file of Heartwood is damaged, or a newer version wrote it. */
+/* A file of Heartwood or Parasolid is damaged, or its version is not known. */
 #define HW_ERROR_DAMAGED 13
 /* A distance, a clash, a section or a split could not be worked out. */
 #define HW_ERROR_RELATE 14
@@ -880,10 +880,10 @@ HW_API HwStatus hw_step_save(const HwBody *const *bodies, size_t count,
  * a string. */
 HW_API HwStatus hw_bytes_view(const HwBytes *bytes, const uint8_t **data, size_t *size);
 
-/* Reads all solids of a STEP file, or the bodies of the last version in a file of
- * Heartwood. The first bytes tell which it is. A solid that cannot be read becomes a
- * warning, and the others are still there. The import holds a solid once, however
- * often the parts of the file place it. */
+/* Reads all solids of a STEP file or a Parasolid file (.x_t, .x_b), or the bodies of
+ * the last version in a file of Heartwood. The first bytes tell which it is. A solid
+ * that cannot be read becomes a warning, and the others are still there. The import
+ * holds a solid once, however often the parts of the file place it. */
 HW_API HwStatus hw_import_read(const uint8_t *data, size_t size, HwImport **out);
 HW_API HwStatus hw_import_load(const char *path, HwImport **out);
 /* `bodies` counts every place of every solid. */

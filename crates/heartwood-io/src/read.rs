@@ -1,4 +1,4 @@
-//! Reading a file of either format, and files that hold many versions.
+//! Reading a file of any format, and files that hold many versions.
 
 use crate::{far_solids, load, save};
 use heartwood::Body;
@@ -18,6 +18,7 @@ use std::sync::Arc;
 pub enum ReadError {
     Io(io::Error),
     Step(StepError),
+    Parasolid(heartwood_xt::XtError),
     Native(SaveError),
     /// The file is of another kind, which this says.
     Foreign(&'static str),
@@ -33,11 +34,13 @@ impl fmt::Display for ReadError {
         match self {
             ReadError::Io(e) => e.fmt(f),
             ReadError::Step(e) => e.fmt(f),
+            ReadError::Parasolid(e) => e.fmt(f),
             ReadError::Native(e) => e.fmt(f),
             ReadError::Foreign(kind) => {
                 write!(
                     f,
-                    "this is {kind}; only STEP files and files of Heartwood (.hw) can be read"
+                    "this is {kind}; only STEP files, Parasolid files (.x_t, .x_b) and files of \
+                     Heartwood (.hw) can be read"
                 )
             }
             ReadError::NoVersion { have: 0, .. } => write!(f, "the file holds no version"),
@@ -77,7 +80,7 @@ pub fn is_native(data: &[u8]) -> bool {
     data.starts_with(&MAGIC[..5])
 }
 
-/// What a file is that is no STEP file, from its first bytes.
+/// What a file is that nobody here can read, from its first bytes.
 fn foreign(data: &[u8]) -> Option<&'static str> {
     let text = |n: usize| String::from_utf8_lossy(&data[..n.min(data.len())]).into_owned();
     let start = text(400);
@@ -103,8 +106,6 @@ fn foreign(data: &[u8]) -> Option<&'static str> {
         "an OBJ file, which holds triangles and no solids"
     } else if iges {
         "an IGES file"
-    } else if start.contains("PARASOLID") || start.contains("**ABCDEFGHIJKLMNOPQRSTUVWXYZ") {
-        "a Parasolid file"
     } else if begins(&[b"PK\x03\x04"]) {
         "a ZIP archive, such as a 3MF, FCStd or stpZ file"
     } else if begins(&[b"\x1f\x8b"]) {
@@ -118,15 +119,22 @@ fn foreign(data: &[u8]) -> Option<&'static str> {
     })
 }
 
-/// Reads a STEP file, or the last version in a file of Heartwood. The first bytes tell
-/// which it is.
+/// Reads a STEP file, a Parasolid file (`.x_t` or `.x_b`), or the last version in a file
+/// of Heartwood. The first bytes tell which it is.
 ///
 /// With `check` the kernel's checker looks at every solid, and what it finds becomes a
-/// warning.
+/// warning. Solids of a Parasolid file are checked in any case, and those that do not
+/// pass are left out.
 pub fn read(data: &[u8], check: bool) -> Result<Contents, ReadError> {
     if is_native(data) {
         let saved = read_native(data)?;
         return version(&saved, saved.versions().wrapping_sub(1), data.len(), check);
+    }
+    if heartwood_xt::is_xt(data) {
+        let x = heartwood_xt::read(data).map_err(ReadError::Parasolid)?;
+        let warnings = x.warnings.iter().map(|w| w.to_string()).collect();
+        let well = x.is_well();
+        return Ok(Contents::new(x.assembly, warnings, well));
     }
     let (assembly, found) = read_assembly(data, &ReadOptions { check })
         .map_err(|e| foreign(data).map_or(ReadError::Step(e), ReadError::Foreign))?;
@@ -334,7 +342,7 @@ mod tests {
             write_meshes(format, std::slice::from_ref(&cube), &mut data).unwrap();
             let text = said(&data);
             assert!(text.starts_with(&format!("this is {name}, which holds triangles")), "{text}");
-            assert!(text.contains("only STEP files and files of Heartwood"), "{text}");
+            assert!(text.contains("only STEP files, Parasolid files"), "{text}");
         }
         let iges = format!("{:72}S      1\n", "");
         for (data, name) in [

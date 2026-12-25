@@ -118,7 +118,6 @@ fn lowest_x(import: &Import, want: f64) -> f64 {
 /// Creo and CATIA list a solid a second time in the representation of a `SHAPE_ASPECT`,
 /// such as the face that a dimension belongs to. 18 of 332 public files do it.
 #[test]
-#[ignore = "a solid that a feature of its part lists as well is there twice, without a warning"]
 fn a_solid_listed_for_a_feature_of_its_part_is_there_once() {
     let t = text(&cube(1.0, 2.0, 3.0));
     let solid = numbers(&t, "MANIFOLD_SOLID_BREP")[0];
@@ -138,7 +137,6 @@ fn a_solid_listed_for_a_feature_of_its_part_is_there_once() {
 }
 
 #[test]
-#[ignore = "a solid in the second representation of a part stays at the origin, without a warning"]
 fn all_representations_of_a_part_go_where_the_part_goes() {
     let t = moved_pair();
     assert_eq!(lowest_x(&get(&t), 6.0), 100.0);
@@ -158,7 +156,6 @@ fn all_representations_of_a_part_go_where_the_part_goes() {
 }
 
 #[test]
-#[ignore = "a part that the assembly uses but never places stays at the origin, without a warning"]
 fn a_part_without_a_place_is_named() {
     let t = moved_pair();
     let use_ = numbers(&t, "CONTEXT_DEPENDENT_SHAPE_REPRESENTATION")[0];
@@ -184,7 +181,6 @@ fn copies_of_one_body_keep_their_names() {
 
 /// In the public file `TO-253AA.stp` 18 of 87 faces are like this.
 #[test]
-#[ignore = "a face with its normal against its loops comes back inside out, without a warning"]
 fn a_normal_that_contradicts_the_loops_is_noticed() {
     let t = text(&cube(10.0, 20.0, 30.0));
     for id in numbers(&t, "ADVANCED_FACE") {
@@ -193,7 +189,6 @@ fn a_normal_that_contradicts_the_loops_is_noticed() {
 }
 
 #[test]
-#[ignore = "a ring that runs against its circle gives a wrong solid, without a warning"]
 fn a_ring_against_its_circle_is_noticed() {
     let at = |z: f64| Frame::WORLD.at(vec3(0.0, 0.0, z));
     let snowman =
@@ -261,7 +256,6 @@ fn nested_shells_of_a_surface_model_are_noticed() {
 /// `judge` leaves the volume out as soon as one face is free-form. The public file
 /// `pipe.STEP` comes back with a volume of -2.4e6 mm3 instead of 8705 mm3.
 #[test]
-#[ignore = "a solid with a free-form face may have a negative volume, without a warning"]
 fn a_free_form_solid_with_a_negative_volume_is_noticed() {
     let mut wrong = Vec::new();
     for (name, b) in nurbs_parts() {

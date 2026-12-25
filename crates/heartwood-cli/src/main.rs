@@ -258,8 +258,8 @@ fn overview() -> String {
         writeln!(out, "  heartwood {} {}", c.name, c.form).unwrap();
     }
     out + "\nRun `heartwood help COMMAND` for the options of a command.\n\n\
-           Input files are STEP files or files of Heartwood. - stands for standard input or\n\
-           output.\n\n\
+           Input files are STEP files, Parasolid files (.x_t, .x_b) or files of Heartwood.\n\
+           - stands for standard input or output.\n\n\
            The program ends with 0 when all is well, 1 when it found a fault or could read\n\
            only part of a file, 2 when it could not do its work, and 3 when the kernel made\n\
            a mistake.\n"

@@ -166,6 +166,7 @@ const MILLIMETRES: Units = Units {
 const LEFT: &str = "the parts under it are left where they were drawn";
 /// The same when the part has other places.
 const LOST: &str = "this copy of the part is left out";
+const ITSELF: &str = "a part lies in itself";
 
 /// A `SHAPE_REPRESENTATION` of any kind.
 struct Shape {
@@ -184,6 +185,19 @@ struct Link {
 /// The two representations of a placement, and the name that the product
 /// structure gives it.
 type Pair = (usize, usize, String);
+
+/// What a group of representations stands for. Several of them can list one solid, and
+/// the first in this order has it.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Role {
+    /// A product, or something that is placed or has something placed in it.
+    Part,
+    /// The file does not say.
+    Unknown,
+    /// A feature of a part, such as the face that a dimension belongs to. Its
+    /// representation repeats solids of the part.
+    Feature,
+}
 
 /// How far the walk through the parts has come with one of them.
 #[derive(Clone, Copy, PartialEq)]
@@ -253,6 +267,40 @@ fn find(up: &mut [usize], mut i: usize) -> usize {
     i
 }
 
+/// Joins all representations of a product, except those that another one of them places,
+/// and gives the group of each product. `tried` holds the placements.
+fn join_products(
+    up: &mut [usize],
+    products: &[(u64, usize, String)],
+    tried: &[(usize, usize)],
+) -> HashMap<u64, usize> {
+    let mut owner: HashMap<usize, u64> = HashMap::new();
+    for &(id, i, _) in products {
+        owner.entry(find(up, i)).or_insert(id);
+    }
+    let mut inner: HashSet<usize> = HashSet::new();
+    for &(child, parent) in tried {
+        let (child, parent) = (find(up, child), find(up, parent));
+        if child != parent && owner.get(&child).is_some_and(|x| owner.get(&parent) == Some(x)) {
+            inner.insert(child);
+        }
+    }
+    let mut out: HashMap<u64, usize> = HashMap::new();
+    for &(id, i, _) in products {
+        let i = find(up, i);
+        if owner[&i] != id || inner.contains(&i) {
+            continue;
+        }
+        let first = *out.entry(id).or_insert(i);
+        let first = find(up, first);
+        up[first.max(i)] = first.min(i);
+    }
+    for &(id, i, _) in products {
+        out.entry(id).or_insert(i);
+    }
+    out
+}
+
 impl<'f, 'a> Reader<'f, 'a> {
     fn warn(&mut self, mut e: StepError) {
         if self.problems.len() < MAX_WARNINGS {
@@ -306,9 +354,12 @@ impl<'f, 'a> Reader<'f, 'a> {
             }
         }
         self.bare = solids.is_empty();
+        // Assembly and part of each copy in the product structure.
+        let mut wanted = Vec::new();
         for e in copies {
-            if let Err(x) = self.copy(e) {
-                self.warn(x.entity(e.id));
+            match self.copy(e) {
+                Ok((a, p)) => wanted.push((e, a, p)),
+                Err(x) => self.warn(x.entity(e.id)),
             }
         }
         // Representations joined without a motion describe the same part.
@@ -326,27 +377,56 @@ impl<'f, 'a> Reader<'f, 'a> {
                 Err(x) => self.warn(x.entity(e.id)),
             }
         }
-        // The representation of each product definition, the names, and the pair
-        // of assembly and part behind each placement.
-        let mut by_product: HashMap<u64, usize> = HashMap::new();
-        let mut names: HashMap<usize, String> = HashMap::new();
+        // The representations of each product definition with its name, and those of
+        // features.
+        let (mut products, mut features) = (Vec::new(), Vec::new());
         for e in definitions {
-            let name = match self.definition(e, &by_id) {
-                Ok(Some((id, i))) => {
-                    by_product.entry(id).or_insert(i);
-                    self.product_name(id).map(|name| (i, name))
-                }
+            let (id, i) = match self.definition(e, &by_id) {
+                Ok(Some(x)) => x,
                 Ok(None) => continue,
-                Err(x) => Err(x),
-            };
-            match name {
-                Ok((i, Some(name))) => {
-                    names.entry(find(&mut up, i)).or_insert(name);
+                Err(x) => {
+                    self.warn(x.entity(e.id));
+                    continue;
                 }
-                Ok(_) => {}
-                Err(x) => self.warn(x.entity(e.id)),
+            };
+            match self.product_name(id) {
+                Ok(Some(name)) => products.push((id, i, name)),
+                Ok(None) => features.push(i),
+                Err(x) => {
+                    self.warn(x.entity(e.id));
+                    products.push((id, i, String::new()));
+                }
             }
         }
+        // What went wrong, and with which part.
+        let mut failed: Vec<(StepError, Option<usize>)> = Vec::new();
+        // The two representations of each placement, whether it can be read or not.
+        let mut tried: Vec<(usize, usize)> = placed.iter().map(|x| (x.1, x.2)).collect();
+        for (i, s) in shapes.iter().enumerate() {
+            for &id in &s.items {
+                let mut child = None;
+                match self.mapped(id, i, &by_id, &shapes, &mut child) {
+                    Ok(Some(l)) => links.push(l),
+                    Ok(None) => {}
+                    Err(x) => failed.push((x.entity(id), child)),
+                }
+                tried.extend(child.map(|c| (c, i)));
+            }
+        }
+        let by_product = join_products(&mut up, &products, &tried);
+        let mut names: HashMap<usize, String> = HashMap::new();
+        let mut roles = vec![Role::Unknown; shapes.len()];
+        for i in features {
+            roles[find(&mut up, i)] = Role::Feature;
+        }
+        for (_, i, name) in products {
+            let i = find(&mut up, i);
+            roles[i] = Role::Part;
+            if !name.is_empty() {
+                names.entry(i).or_insert(name);
+            }
+        }
+        // The pair of assembly and part behind each placement.
         let mut pairs: HashMap<u64, Pair> = HashMap::new();
         for e in uses {
             let (relation, assembly, part, name) = match self.usage(e) {
@@ -366,8 +446,6 @@ impl<'f, 'a> Reader<'f, 'a> {
                 members.extend(s.items.iter().map(|&id| (i, id)));
             }
         }
-        // What went wrong, and with which part.
-        let mut failed: Vec<(StepError, Option<usize>)> = Vec::new();
         for (e, one, two, t) in placed {
             // The first representation is the part and the second the assembly,
             // unless the product structure says otherwise.
@@ -384,16 +462,6 @@ impl<'f, 'a> Reader<'f, 'a> {
                 }
             }
         }
-        for (i, s) in shapes.iter().enumerate() {
-            for &id in &s.items {
-                let mut child = None;
-                match self.mapped(id, i, &by_id, &shapes, &mut child) {
-                    Ok(Some(l)) => links.push(l),
-                    Ok(None) => {}
-                    Err(x) => failed.push((x.entity(id), child)),
-                }
-            }
-        }
         let n = shapes.len();
         let mut groups: Vec<Vec<usize>> = vec![Vec::new(); n];
         let mut children: Vec<Vec<Link>> = Vec::new();
@@ -404,11 +472,23 @@ impl<'f, 'a> Reader<'f, 'a> {
         }
         for mut l in links {
             (l.parent, l.child) = (find(&mut up, l.parent), find(&mut up, l.child));
+            // A feature repeats what the part has, so it places nothing.
+            if roles[l.parent] == Role::Feature {
+                continue;
+            }
             if l.parent != l.child {
                 is_child[l.child] = true;
+                for i in [l.parent, l.child] {
+                    if roles[i] == Role::Unknown {
+                        roles[i] = Role::Part;
+                    }
+                }
                 children[l.parent].push(l);
+            } else if l.motion != Transform::IDENTITY {
+                self.warn(StepError::new(ErrorKind::Unsupported, 0, format!("{ITSELF}; {LOST}")));
             }
         }
+        self.claim(&roles, &groups, &mut shapes);
         for (x, child) in failed {
             let elsewhere = child.is_some_and(|c| is_child[find(&mut up, c)]);
             self.warn(x.and(if elsewhere { LOST } else { LEFT }));
@@ -440,6 +520,10 @@ impl<'f, 'a> Reader<'f, 'a> {
                 state[i] = State::Done(self.part(name, solids, links, &state));
             }
         }
+        self.unplaced(&wanted, &by_product, &tried, |i| {
+            let i = find(&mut up, i);
+            (i, matches!(state[i], State::Done(Some(_))).then_some(is_child[i]))
+        });
         // Solids in no representation at all.
         let units = shapes.first().map_or(MILLIMETRES, |s| s.units);
         solids.retain(|e| !seen.contains(&e.id));
@@ -712,13 +796,14 @@ impl<'f, 'a> Reader<'f, 'a> {
         Ok(shape.map(|i| (id, i)))
     }
 
-    /// Whether the file has the assembly and the part of a copy.
-    fn copy(&self, e: Entity) -> Result<()> {
+    /// The assembly and the part of a copy, which have to be in the file.
+    fn copy(&self, e: Entity) -> Result<(u64, u64)> {
         let (_, mut c) = self.file.record(e)?;
         for _ in 0..3 {
             c.skip()?;
         }
-        for id in [c.reference()?, c.reference()?] {
+        let ids = [c.reference()?, c.reference()?];
+        for id in ids {
             let Some(part) = self.file.get(id) else {
                 let m = format!("an assembly has the part #{id}, which is not in the file");
                 return Err(self.file.error(e, ErrorKind::Missing, m));
@@ -727,7 +812,51 @@ impl<'f, 'a> Reader<'f, 'a> {
                 return Err(self.file.wrong(part, "PRODUCT_DEFINITION"));
             }
         }
-        Ok(())
+        Ok((ids[0], ids[1]))
+    }
+
+    /// Names the parts that assemblies have more often than the file places them.
+    /// `at` gives the group of a representation, and if there is something in it, whether
+    /// it has a place.
+    fn unplaced(
+        &mut self,
+        wanted: &[(Entity, u64, u64)],
+        by_product: &HashMap<u64, usize>,
+        tried: &[(usize, usize)],
+        mut at: impl FnMut(usize) -> (usize, Option<bool>),
+    ) {
+        let mut places: HashMap<(usize, usize), usize> = HashMap::new();
+        for &(a, b) in tried {
+            let (a, b) = (at(a).0, at(b).0);
+            *places.entry((a.min(b), a.max(b))).or_default() += 1;
+        }
+        let mut said = HashSet::new();
+        for &(e, assembly, part) in wanted {
+            let Some(&part) = by_product.get(&part) else {
+                continue;
+            };
+            // An assembly without a representation cannot place anything.
+            let assembly = by_product.get(&assembly).map_or(usize::MAX, |&i| at(i).0);
+            let (part, Some(elsewhere)) = at(part) else {
+                continue;
+            };
+            let left = places.entry((assembly.min(part), assembly.max(part))).or_default();
+            if assembly == part {
+                continue;
+            }
+            if *left > 0 {
+                *left -= 1;
+                continue;
+            }
+            if !said.insert((assembly, part)) {
+                continue;
+            }
+            let m = format!(
+                "the file does not say where the assembly has this part; {}",
+                if elsewhere { LOST } else { LEFT }
+            );
+            self.warn(self.file.error(e, ErrorKind::Missing, m));
+        }
     }
 
     /// The property behind a shape, and what it is a property of.
@@ -859,6 +988,45 @@ impl<'f, 'a> Reader<'f, 'a> {
         Ok(Some(if long.is_empty() { short } else { long }))
     }
 
+    /// Takes solids that several representations list out of all but one of them. Two
+    /// products may share a solid, but a feature or something that belongs to nothing
+    /// only repeats it.
+    fn claim(&mut self, roles: &[Role], groups: &[Vec<usize>], shapes: &mut [Shape]) {
+        let mut taken: HashSet<u64> = HashSet::new();
+        let mut lost: Option<(usize, Entity)> = None;
+        for role in [Role::Part, Role::Unknown, Role::Feature] {
+            for group in (0..groups.len()).filter(|&i| roles[i] == role).map(|i| &groups[i]) {
+                let mut own = Vec::new();
+                for &i in group {
+                    shapes[i].items.retain(|&id| {
+                        let e = self.file.get(id);
+                        let e = e.filter(|&e| self.file.record(e).is_ok_and(|r| is_solid(r.0)));
+                        // Faces and edges of a feature are those of the part.
+                        let Some(e) = e else {
+                            return role != Role::Feature;
+                        };
+                        own.push(id);
+                        let new = role == Role::Part || !taken.contains(&id);
+                        if new && role == Role::Feature {
+                            lost = Some(lost.map_or((1, e), |(n, first)| (n + 1, first)));
+                        }
+                        new
+                    });
+                }
+                taken.extend(own);
+            }
+        }
+        if let Some((n, e)) = lost {
+            let m = match n {
+                1 => "a solid belongs to a feature and to no part; it is left where it was drawn".into(),
+                n => format!(
+                    "{n} solids belong to features and to no part; they are left where they were drawn"
+                ),
+            };
+            self.warn(self.file.error(e, ErrorKind::Missing, m));
+        }
+    }
+
     /// Reads the solids in some representations of one part.
     fn solids_of(
         &mut self,
@@ -920,7 +1088,7 @@ impl<'f, 'a> Reader<'f, 'a> {
                 State::Done(Some((part, _))) => self.deep.push(part),
                 State::Done(None) => {}
                 _ => {
-                    let m = format!("a part lies in itself; {LOST}");
+                    let m = format!("{ITSELF}; {LOST}");
                     self.warn(StepError::new(ErrorKind::Unsupported, 0, m));
                 }
             }

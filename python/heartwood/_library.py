@@ -491,7 +491,7 @@ class InternalError(HeartwoodError):
 
 
 class DamagedError(HeartwoodError):
-    """A file of Heartwood is damaged, or a newer version wrote it."""
+    """A file of Heartwood or Parasolid is damaged, or its version is not known."""
 
 
 class RelateError(HeartwoodError):

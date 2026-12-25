@@ -153,8 +153,8 @@ def _imported(handle: Handle) -> Import:
 
 
 def load(path: _PathLike) -> Import:
-    """Reads all solids of a STEP file, or the last version in a file of Heartwood.
-    The first bytes tell which it is, whatever the name.
+    """Reads all solids of a STEP file or a Parasolid file (.x_t, .x_b), or the last
+    version in a file of Heartwood. The first bytes tell which it is, whatever the name.
 
     The result is a sequence of bodies, and `body` is the only one of a file with one. A
     solid that cannot be read is left out with a `HeartwoodWarning`, and the others are
