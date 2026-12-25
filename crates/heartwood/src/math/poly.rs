@@ -452,7 +452,9 @@ pub fn turning_points_of(g: &impl Fn(f64) -> f64, t0: f64, t1: f64, err: f64, ou
         // The function is not known better than its rounding, and splitting on
         // would only chase that.
         let size = v.iter().fold(0.0, |m: f64, x| m.max(x.abs()));
-        let err = err.max(64.0 * f64::EPSILON * size);
+        let least = v.iter().fold(f64::INFINITY, |m: f64, x| m.min(x.abs()));
+        let rounding = 64.0 * f64::EPSILON * size;
+        let known = err.max(rounding);
         let model = |x: f64| -> f64 {
             // Barycentric interpolation at Chebyshev points of the second kind.
             let (mut num, mut den) = (0.0, 0.0);
@@ -467,16 +469,22 @@ pub fn turning_points_of(g: &impl Fn(f64) -> f64, t0: f64, t1: f64, err: f64, ou
             }
             num / den
         };
-        let ok =
-            [0.0903, 0.4371, 0.8237].iter().all(|&x| (model(x) - g(a + (b - a) * x)).abs() <= err);
-        if !ok && depth < 12 {
+        let ok = [0.0903, 0.4371, 0.8237]
+            .iter()
+            .all(|&x| (model(x) - g(a + (b - a) * x)).abs() <= known);
+        // The rounding of large values can hide a whole crossing where the function
+        // comes near zero. The values there are small and known better, so the search
+        // goes on until they are apart from the large ones. Each step halves the
+        // interval, and 40 of them leave less than 1e-12 of it.
+        let hidden = rounding > err && least < 0.1 * size;
+        if (!ok && depth < 12) || (hidden && depth < 40) {
             let m = 0.5 * (a + b);
             go(g, a, m, err, depth + 1, out);
             out.push(m);
             go(g, m, b, err, depth + 1, out);
             return;
         }
-        turning_points(&v, err, |x| out.push(a + (b - a) * x));
+        turning_points(&v, known, |x| out.push(a + (b - a) * x));
     }
     go(g, t0, t1, err, 0, out);
 }

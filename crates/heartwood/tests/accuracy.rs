@@ -6,6 +6,7 @@
 #![allow(clippy::excessive_precision)]
 
 use heartwood::boolean::{Op, boolean};
+use heartwood::geom::nurbs::NurbsCurve;
 use heartwood::geom::{Curve, Surface};
 use heartwood::intersect::surfaces::line_quadric;
 use heartwood::intersect::{SurfacePair, curve_surface, intersect_surfaces};
@@ -15,6 +16,7 @@ use heartwood::math::{Aabb, Frame, Point, Transform, Vec3, sin_cos};
 use heartwood::primitives::{cone, cylinder, sphere, torus};
 use heartwood::query::{Side, closest_point, contains};
 use heartwood::{Body, mass, topo};
+use std::sync::Arc;
 
 fn volume(b: &Body) -> f64 {
     mass::volume(b)
@@ -346,6 +348,35 @@ fn a_long_line_meets_a_small_ring() {
     let c = Curve::Line { o: vec3(0.0, 0.0, 0.0), d };
     let Zeros::At(z) = curve_surface(&c, -437.0, 391.0, &s, 1e-7) else { panic!() };
     assert_eq!(z.len(), 4, "{z:?}");
+}
+
+#[test]
+fn a_long_spline_meets_a_thin_ring() {
+    // Far from the ring its polynomial grows with the fourth power of the distance. The
+    // rounding of those values is larger than the depth of the whole tube.
+    for (long, major, minor) in [(1e4, 0.2, 0.05), (1e5, 3.0, 0.5), (1e5, 1.0, 0.1)] {
+        let row = [(0.0, 0.0, 0.0), (0.3, 0.2, 0.1), (0.7, -0.1, 0.2), (1.0, 0.1, 0.0)];
+        let row = row.map(|(x, y, z)| vec3(x, y, z) * long).to_vec();
+        let knots = vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0];
+        let c = Curve::Nurbs(Arc::new(NurbsCurve::new(3, knots, row, None).unwrap()));
+        for i in 0..40 {
+            let t = 0.02 + 0.96 * i as f64 / 39.0;
+            let (sin, cos) = sin_cos(i as f64);
+            let mut f = Frame::from_z(Vec3::ZERO, vec3(cos, sin, 0.3 * sin));
+            f.o = c.eval(t) - f.x * major;
+            let s = Surface::Torus { f, major, minor };
+            let Zeros::At(found) = curve_surface(&c, 0.0, 1.0, &s, 1e-7) else { panic!() };
+            // Where the curve is near the ring, small steps show each change of side.
+            let (w, n) = (4.0 * major / long, 4000);
+            let at = |k: i32| t + w * k as f64 / n as f64;
+            for k in -n..n {
+                if (s.dist(c.eval(at(k))) > 0.0) != (s.dist(c.eval(at(k + 1))) > 0.0) {
+                    let hit = found.iter().any(|z| at(k - 1) < z.t && z.t < at(k + 2));
+                    assert!(hit, "{} is missing for a ring at {t} of {long}", at(k));
+                }
+            }
+        }
+    }
 }
 
 #[test]

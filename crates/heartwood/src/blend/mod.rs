@@ -40,6 +40,8 @@ mod collapse;
 mod corner;
 mod guard;
 mod overrun;
+// Nothing outside of the tests uses it yet, so it is no part of the interface.
+#[doc(hidden)]
 pub mod rolling;
 mod splice;
 mod star;
@@ -147,7 +149,13 @@ impl fmt::Display for BlendError {
         match self {
             BlendError::NoSuchEdge(_) => write!(f, "the body has no edge {e}"),
             BlendError::Repeated(_) => write!(f, "edge {e} is listed twice"),
-            BlendError::BadSize(_) => write!(f, "the size for edge {e} must be positive"),
+            BlendError::BadSize(_) => {
+                write!(
+                    f,
+                    "the size for edge {e} must be positive, and the blend wider than {:e}",
+                    10.0 * crate::TOL
+                )
+            }
             BlendError::Smooth(_) => write!(f, "the faces beside edge {e} already join smoothly"),
             BlendError::Unsupported(_) => {
                 write!(f, "the blend along edge {e} needs a free-form surface")

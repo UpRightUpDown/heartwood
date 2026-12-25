@@ -68,6 +68,27 @@ class Edits(unittest.TestCase):
         with self.assertRaises(hw.DirectError):
             self.cube.delete_faces(self.top)
 
+    def test_blends(self):
+        # A face stands for the four edges around it.
+        around = [e for e in self.cube.edges if e.point().z > 9.999]
+        self.assertEqual(len(around), 4)
+        for blend in (self.cube.fillet, self.cube.chamfer):
+            self.volume(blend(self.top, 1), blend(around, 1).volume)
+        # Four prisms with a triangle as their base meet in mitres.
+        self.volume(self.cube.chamfer(self.top, 1), 1000 - 4 * 5 + 4 / 3)
+
+    def test_blends_that_cannot_be_made(self):
+        edge = self.cube.edges[0]
+        for blend in (self.cube.fillet, self.cube.chamfer):
+            with self.subTest(blend.__name__):
+                with self.assertRaisesRegex(hw.BlendError, f"edge {edge.id} "):
+                    blend(edge, 50)
+                for size in (0, -1, math.nan):
+                    with self.assertRaises(hw.ArgumentError):
+                        blend(edge, size)
+                with self.assertRaisesRegex(hw.HeartwoodError, "no edge"):
+                    blend(999, 1)
+
 
 if __name__ == "__main__":
     unittest.main()
