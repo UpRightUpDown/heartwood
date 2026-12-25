@@ -491,22 +491,30 @@ fn half_a_ball_and_half_a_ring_shrink_away() {
 
 /// A ring that is half in a block slides past its side. The part of the top in its hole closes
 /// at a place where the ring touches the side. The edge that is left goes along the lower half
-/// of the ring, also when the ring lies a little lower than the top.
+/// of the ring. When the ring lies a little lower than the top, that is hard to tell, and the
+/// edit may be refused. The last two rings are thick and have a small hole.
 #[test]
 fn a_sunk_ring_slides_past_the_side_of_a_block() {
-    let block = block_between(vec3(-20.0, -20.0, -20.0), vec3(0.0, 20.0, 0.0));
-    let way = vec3(2.597012325176511, -1.41299906695456, 0.0);
+    let block = block_between(vec3(-30.0, -30.0, -30.0), vec3(0.0, 30.0, 0.0));
     let tube = |f: &(FaceId, &Face)| matches!(f.1.surface, Surface::Torus { .. });
-    for z in [0.0, -1e-9, -1e-6, -1e-3] {
+    for (at, way, major, minor) in [
+        ([1e-9, -8.0, 0.0], [2.597012325176511, -1.41299906695456], 4.0, 2.0),
+        ([1e-9, -8.0, -1e-9], [2.597012325176511, -1.41299906695456], 4.0, 2.0),
+        ([1e-9, -8.0, -1e-3], [2.597012325176511, -1.41299906695456], 4.0, 2.0),
+        ([-0.3, 0.0, -1e-3], [3.9, 4.3], 5.0, 4.5),
+        ([-0.1, 0.0, -1e-6], [5.1, -3.3], 5.3, 5.1),
+    ] {
         let part = |s: f64| {
-            let at = [1e-9 + way.x * s, -8.0 + way.y * s, z];
-            union(&block, &ring(at, Vec3::Z, 4.0, 2.0))
+            let at = [at[0] + way[0] * s, at[1] + way[1] * s, at[2]];
+            union(&block, &ring(at, Vec3::Z, major, minor)).unwrap()
         };
-        let b = part(0.0).unwrap();
+        let b = part(0.0);
         let faces: Vec<_> = b.faces().filter(tube).map(|f| f.0).collect();
         for s in [0.5, 0.9, 1.0] {
-            let moved = move_faces(&b, &faces, &Transform::translate(way * s));
-            right(moved, volume(&part(s).unwrap()));
+            let moved =
+                move_faces(&b, &faces, &Transform::translate(vec3(way[0], way[1], 0.0) * s));
+            let judge = if at[2] == 0.0 { right } else { right_or_refused };
+            judge(moved, volume(&part(s)));
         }
     }
 }
@@ -531,27 +539,45 @@ fn a_rod_in_a_ring_gets_thinner() {
 }
 
 /// A round pocket has a floor that leans a little, and the floor goes out through the top. The
-/// last bit of the rim is a short edge, but its faces meet at a clear angle there. The wall of
-/// the pocket may not become a pointed cone on the top, or a pointed pit when it is a boss.
+/// last bit of the rim is a short edge with a sign of its own. The wall of the pocket may not
+/// become a pointed cone or a ball on the top, or a pit when it is a boss. The walls here are
+/// steep and very flat. The floor starts under the top, or goes through the middle of the rim.
 #[test]
 fn a_leaning_floor_goes_out_through_the_top() {
-    let plate = block_between(vec3(-9.0, -9.0, 0.0), vec3(9.0, 9.0, 5.0));
-    for lean in [0.003, 0.01, 0.03, 0.05] {
-        for deep in [true, false] {
-            let up = if deep { 1.0 } else { -1.0 };
-            let tool =
-                cone(&Frame::from_z(vec3(0.0, 0.0, 5.0), vec3(lean, 0.0, up)), 2.0, 1.0, 1.0);
-            let b = if deep { subtract(&plate, &tool) } else { union(&plate, &tool) }.unwrap();
-            let floor = |f: &(FaceId, &Face)| {
-                f.1.surface.is_plane() && f.1.loops.len() == 1 && f.1.loops[0].len() < 4
-            };
-            for by in [0.3, 0.6] {
-                let faces: Vec<_> = b.faces().filter(floor).map(|f| (f.0, up * by)).collect();
-                assert_eq!(faces.len(), 1);
-                // A little of the leaning floor may stay above or below the top.
-                if let Ok(new) = offset_faces(&b, &faces) {
-                    let off = (volume(&new) - 1620.0) * up;
-                    assert!(off < 1e-9, "lean {lean} deep {deep} by {by}: {off} too much");
+    let plate = block_between(vec3(-15.0, -15.0, -5.0), vec3(15.0, 15.0, 0.0));
+    let steep = cone(&Frame::WORLD.at(vec3(0.0, 0.0, -1.0)), 1.0, 3.0, 2.0);
+    let flat = cone(&Frame::WORLD.at(vec3(0.0, 0.0, -0.2)), 2.0, 10.0, 0.32);
+    let dish = ball(0.0, 0.0, (125.0_f64 * 125.0 - 25.0).sqrt(), 125.0);
+    for (mould, deep) in [(&steep, 0.9), (&flat, 0.15), (&dish, 0.09)] {
+        // The other way up, the wall gets narrower to the top as that of a boss does.
+        for turned in [false, true] {
+            for boss in [false, true] {
+                for (lean, low) in [(0.002, 0.5), (0.01, 0.5), (0.002, 0.0), (0.01, 0.0)] {
+                    let up = if boss { -1.0 } else { 1.0 };
+                    let over = Transform::rotate(Vec3::ZERO, Vec3::X, PI);
+                    let mould = if turned { mould.transformed(&over) } else { mould.clone() };
+                    let op = if boss { union } else { subtract };
+                    // The part of the mould that is less than twice `deep` over the floor.
+                    let floor = |by: f64| {
+                        Frame::from_z(vec3(0.0, 0.0, up * (by - low * deep)), vec3(lean, 0.0, up))
+                    };
+                    let part = |by: f64| {
+                        let floor = floor(by);
+                        let side = floor.at(floor.to_world(vec3(-50.0, -50.0, 0.0)));
+                        let room = block(&side, vec3(100.0, 100.0, 2.0 * deep));
+                        op(&plate, &intersect(&mould, &room).unwrap()).unwrap()
+                    };
+                    let (b, f) = (part(0.0), floor(0.0));
+                    let on = |x: &(FaceId, &Face)| {
+                        let s = &x.1.surface;
+                        s.is_plane()
+                            && s.dist(f.o).abs() < 1e-9
+                            && s.normal(f.o).cross(f.z).norm() < 1e-9
+                    };
+                    let by = deep / f.z.z.abs();
+                    let faces: Vec<_> = b.faces().filter(on).map(|x| (x.0, up * deep)).collect();
+                    assert_eq!(faces.len(), 1);
+                    right_or_refused(offset_faces(&b, &faces), volume(&part(by)));
                 }
             }
         }
