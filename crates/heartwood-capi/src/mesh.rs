@@ -129,6 +129,7 @@ pub extern "C" fn hw_mesh_view(mesh: Handle<HwMesh>, out: Out<HwMeshView>) -> Hw
             triangle_count: m.triangles.len(),
             bad_faces: bad.as_ptr(),
             bad_face_count: bad.len(),
+            deviation: m.deviation,
         };
         out.set(view, "the place for the view")
     })

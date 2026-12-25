@@ -141,6 +141,7 @@ structs! {
         triangle_count: usize,
         bad_faces: *const u32,
         bad_face_count: usize,
+        deviation: f64,
     }
     HwDrawing {
         positions: *const f32,

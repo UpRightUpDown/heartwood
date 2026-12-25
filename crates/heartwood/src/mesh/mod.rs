@@ -69,6 +69,10 @@ pub struct Mesh {
     /// is itself off its surface by more than rounding. Edges are where their
     /// curves are, and in an imported body these can be further off than the
     /// chord height. Bad faces do not count.
+    ///
+    /// There is one place where this is not a bound: triangles across a line at
+    /// which a free-form surface has a crease. It goes by a few points of the
+    /// surface there, and an allowance for what lies between them.
     pub deviation: f64,
 }
 

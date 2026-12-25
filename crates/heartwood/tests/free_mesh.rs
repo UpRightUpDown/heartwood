@@ -2,7 +2,9 @@
 
 use heartwood::audit::Rng;
 use heartwood::convert::to_nurbs;
+use heartwood::geom::Surface;
 use heartwood::geom::nurbs::NurbsSurface;
+use heartwood::mass::volume;
 use heartwood::math::{Point, Vec2, Vec3, vec::vec2, vec::vec3};
 use heartwood::mesh::{Mesh, MeshOptions, mesh, mesh_serial};
 use heartwood::topo::{Body, Face};
@@ -58,9 +60,13 @@ fn verified(b: &Body, chord: f64, samples: usize) -> Result<Mesh, String> {
     if m != mesh(b, &opt(chord)) {
         return Err("threads change the result".into());
     }
+    if m.deviation > chord * (1.0 + 1e-9) {
+        return Err(format!("says itself that it is {} of the chord height off", m.deviation / chord));
+    }
     let mut rng = Rng::new(1);
     let few = samples as f64 / m.triangles.len() as f64;
-    let most = chord * 1.001 + 1e-9;
+    // Distances are not found more exactly than this.
+    let most = m.deviation * (1.0 + 1e-7) + 1e-10;
     let mut last = (m.face_of_triangle[0], None);
     for i in 0..m.triangles.len() {
         let id = m.face_of_triangle[i];
@@ -86,7 +92,7 @@ fn verified(b: &Body, chord: f64, samples: usize) -> Result<Mesh, String> {
             let p = c[0] + (c[1] - c[0]) * x + (c[2] - c[0]) * y;
             let d = foot(f, p, most, &mut last.1).0;
             if d > most {
-                return Err(format!("{} of the chord height at {p:?}, corners {c:?}", d / chord));
+                return Err(format!("{d} off at {p:?}, not {}, corners {c:?}", m.deviation));
             }
             let k = (3.0 * rng.unit()) as usize;
             let pole = f.surface.free().is_some_and(|s| s.poles().iter().any(|p| p.p.dist(c[k]) < 1e-6));
@@ -99,28 +105,191 @@ fn verified(b: &Body, chord: f64, samples: usize) -> Result<Mesh, String> {
     Ok(m)
 }
 
+/// The largest distance between a mesh and the surfaces of its faces, found by a
+/// search on every triangle: a coarse grid, and from the best place there on with
+/// steps that get shorter.
+fn farthest(b: &Body, m: &Mesh) -> f64 {
+    let mut most = 0f64;
+    let mut last = (m.face_of_triangle[0], None);
+    for i in 0..m.triangles.len() {
+        let id = m.face_of_triangle[i];
+        if last.0 != id {
+            last = (id, None);
+        }
+        let c = m.corners(i);
+        let mut off = |x: f64, y: f64| {
+            let p = c[0] + (c[1] - c[0]) * x + (c[2] - c[0]) * y;
+            foot(b.face(id), p, m.deviation, &mut last.1).0
+        };
+        const N: usize = 6;
+        let mut best = (0.0, 0.0, 0.0);
+        for (i, j) in (0..=N).flat_map(|i| (0..=N - i).map(move |j| (i, j))) {
+            let (x, y) = (i as f64 / N as f64, j as f64 / N as f64);
+            let d = off(x, y);
+            if d > best.0 {
+                best = (d, x, y);
+            }
+        }
+        // The rest cannot be this much higher than the grid.
+        if best.0 < 0.8 * m.deviation.max(most) {
+            continue;
+        }
+        let mut step = 0.5 / N as f64;
+        while step > 1e-5 {
+            let from = best;
+            for (a, b) in [(1.0, 0.0), (-1.0, 0.0), (0.0, 1.0), (0.0, -1.0), (1.0, -1.0), (-1.0, 1.0)] {
+                let (x, y) = (from.1 + a * step, from.2 + b * step);
+                if x < 0.0 || y < 0.0 || x + y > 1.0 {
+                    continue;
+                }
+                let d = off(x, y);
+                if d > best.0 {
+                    best = (d, x, y);
+                }
+            }
+            if best == from {
+                step *= 0.5;
+            }
+        }
+        most = most.max(best.0);
+    }
+    most
+}
+
 const KINDS: [Kind; 5] = [Kind::Sheet, Kind::Tube, Kind::Cap, Kind::Ball, Kind::Ring];
 
-/// Random pieces of random surfaces. Returns the number of triangles.
-fn random(seed: u64, samples: usize) -> usize {
+/// A random piece of a random surface, and the chord height for it. Nothing when
+/// the surface has folds.
+fn random_piece(seed: u64) -> Option<(Kind, NurbsSurface, Body, f64)> {
     let mut rng = Rng::new(seed);
     let kind = KINDS[(seed % 5) as usize];
     let rough = 1.2 * rng.unit();
     let uneven = if rng.unit() < 0.3 { 100.0 } else { 3.0 };
     let s = surface(&mut rng, kind, rough, uneven);
     if !sound(&s) {
-        return 0;
+        return None;
     }
-    let loops = piece(&mut rng, kind, &s);
-    let b = leaf(&s, &loops);
+    let b = leaf(&s, &piece(&mut rng, kind, &s));
     let chord = 0.1 * 0.01f64.powf(rng.unit());
-    match verified(&b, chord, samples) {
-        Ok(m) => m.triangles.len(),
-        Err(e) => panic!(
-            "seed {seed}: {kind:?} of degrees {:?}, {} loops, chord {chord}: {e}",
-            s.degrees(),
-            loops.len()
-        ),
+    Some((kind, s, b, chord))
+}
+
+/// Checks the mesh of a random piece. Returns the number of triangles.
+fn random(seed: u64, samples: usize) -> usize {
+    let Some((kind, s, b, chord)) = random_piece(seed) else {
+        return 0;
+    };
+    let m = verified(&b, chord, samples)
+        .unwrap_or_else(|e| panic!("seed {seed}: {kind:?} of degrees {:?}, chord {chord}: {e}", s.degrees()));
+    let (v, w, most) = (m.volume(), volume(&b), 1.01 * m.deviation * m.area());
+    assert!((v - w).abs() <= most + 1e-9, "seed {seed}: volume {v}, not {w} give or take {most}");
+    m.triangles.len()
+}
+
+/// Checks that the mesh is within the chord height everywhere, and that it does
+/// not say it is closer to the surface than it is.
+fn held(b: &Body, chord: f64, name: &str) {
+    let m = verified(b, chord, 200).unwrap_or_else(|e| panic!("{name}, chord {chord}: {e}"));
+    let most = farthest(b, &m);
+    let says = m.deviation;
+    assert!(most <= says * (1.0 + 1e-7) + 1e-10, "{name}, chord {chord}: {most} off, not {says}");
+}
+
+#[test]
+fn no_triangle_is_further_off_than_the_chord() {
+    // These had triangles that were too high while the mesher looked at a few
+    // places only. The first two were up to 1.028 chord heights off, and the
+    // others came up while a bound took the place of that.
+    for seed in [2889, 3334, 94, 158, 464, 519, 534, 629, 729] {
+        let (kind, _, b, chord) = random_piece(seed).unwrap();
+        held(&b, chord, &format!("seed {seed}, {kind:?}"));
+    }
+}
+
+/// The same body on a surface whose control points are moved by up to `most`. The
+/// edges stay where they are, as in files that other programs write.
+fn moved(b: &Body, s: &NurbsSurface, most: f64) -> Body {
+    let mut rng = Rng::new(7);
+    let off = |rng: &mut Rng| most * (2.0 * rng.unit() - 1.0) / 3f64.sqrt();
+    let points = s.control_points().iter().map(|h| {
+        let p = vec3(h[0], h[1], h[2]) / h[3];
+        p + vec3(off(&mut rng), off(&mut rng), off(&mut rng))
+    });
+    let weights = s.control_points().iter().map(|h| h[3]).collect();
+    let ((p, q), (ku, kv)) = (s.degrees(), s.knots());
+    let s = NurbsSurface::new(p, q, ku.to_vec(), kv.to_vec(), points.collect(), Some(weights)).unwrap();
+    let s = Surface::nurbs(&s).unwrap();
+    let mut b = b.clone();
+    let faces: Vec<_> = b.faces().map(|(id, _)| id).collect();
+    for id in faces {
+        let f = b.remove_face(id).unwrap();
+        b.add_face(Face::new(s.clone(), f.sense, f.loops.iter().map(|l| l.to_vec()).collect::<Vec<_>>()));
+    }
+    b
+}
+
+#[test]
+fn edges_beside_their_surface() {
+    let mut tried = 0;
+    // A closed surface would come open.
+    for seed in (0..100).step_by(5) {
+        let Some((kind, s, b, _)) = random_piece(seed) else { continue };
+        tried += 1;
+        for (off, chord) in [(1e-5, 0.01), (0.003, 0.03), (0.003, 0.001)] {
+            let c = moved(&b, &s, off);
+            let (m, k) = (mesh_serial(&c, &opt(chord)), mesh_serial(&b, &opt(chord)));
+            let name = format!("seed {seed}, {kind:?}, {off} off, chord {chord}");
+            assert_eq!(m.bad_faces, vec![], "{name}");
+            assert!(m.is_closed(), "{name}");
+            let (says, most) = (m.deviation, farthest(&c, &m));
+            assert!(most <= says * (1.0 + 1e-7) + 1e-10, "{name}: {most} off, not {says}");
+            assert!(says <= chord * (1.0 + 1e-9) + 4.0 * off, "{name}: {says} off");
+            if off <= 0.001 * chord {
+                assert!(says <= chord * (1.0 + 1e-9), "{name}: {says} off");
+            }
+            // More points do not bring the edges closer.
+            let (n, most) = (m.triangles.len(), 2 * k.triangles.len() + 50);
+            assert!(n <= most, "{name}: {n} triangles, not {most} at most");
+        }
+    }
+    assert!(tried > 10);
+}
+
+/// A patch of degree 7 that bends like a bowl at the ends, in the middle and in
+/// the quarters of its parameters, and in quite another way in between.
+fn wiggly(bowl: f64, wiggle: f64) -> NurbsSurface {
+    // The second derivative x (x - 1/4) (x - 1/2) (x - 3/4) (x - 1), by powers.
+    let mut bend = vec![1.0];
+    for zero in [0.0, 0.25, 0.5, 0.75, 1.0] {
+        bend.push(0.0);
+        for k in (0..bend.len()).rev() {
+            bend[k] = if k > 0 { bend[k - 1] } else { 0.0 } - zero * bend[k];
+        }
+    }
+    let mut h = [0.0; 8];
+    for (k, x) in bend.iter().enumerate() {
+        h[k + 2] = wiggle * x / ((k + 1) * (k + 2)) as f64;
+    }
+    h[1] -= h.iter().sum::<f64>();
+    for (h, x) in h.iter_mut().zip([bowl, -4.0 * bowl, 4.0 * bowl]) {
+        *h += x;
+    }
+    // From powers to Bezier heights.
+    let choose = |n: usize, k: usize| (0..k).fold(1.0, |c, i| c * (n - i) as f64 / (i + 1) as f64);
+    let z = |i: usize| (0..=i).map(|k| choose(i, k) / choose(7, k) * h[k]).sum::<f64>();
+    let at = |i: usize| 10.0 * i as f64 / 7.0;
+    let points = (0..64).map(|k| vec3(at(k % 8), at(k / 8), z(k % 8) + z(k / 8))).collect();
+    let knots = [vec![0.0; 8], vec![1.0; 8]].concat();
+    NurbsSurface::new(7, 7, knots.clone(), knots, points, None).unwrap()
+}
+
+#[test]
+fn a_wiggle_between_the_places_that_are_looked_at() {
+    for (bowl, wiggle) in [(0.4, 0.0), (0.4, 1500.0), (0.4, 4000.0), (0.8, 4000.0)] {
+        let b = leaf(&wiggly(bowl, wiggle), &[rectangle([0.0, 1.0], [0.0, 1.0])]);
+        for chord in [0.05, 0.02, 0.01, 0.003] {
+            held(&b, chord, &format!("bowl {bowl}, wiggle {wiggle}"));
+        }
     }
 }
 

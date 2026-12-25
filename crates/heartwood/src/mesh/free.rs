@@ -57,7 +57,8 @@ struct Sheet<'a, 'b> {
 pub struct Done {
     /// Whether all triangles face the right way.
     pub upright: bool,
-    /// Bound of the distance from the surface, as if the edges were on it.
+    /// Bound of the distance from the surface, without what comes from edges that
+    /// are not on it.
     pub high: f64,
 }
 
@@ -130,7 +131,7 @@ pub fn mesh_free(
     let left = sheet.fill(&bends, &rows, loops)?;
     let upright = left.is_empty() || sheet.rest(&bends, &lim, left, &mut w.sweep)?;
     let high = sheet.high;
-    sheet.part.high = sheet.part.high.max(high + sheet.aside());
+    sheet.part.high = sheet.part.high.max(high + sheet.aside() + sheet.room());
     Ok(Done { upright, high })
 }
 
@@ -161,12 +162,23 @@ impl<'a> Sheet<'a, '_> {
         (1.0 + 2.0 * ODD) * self.off
     }
 
+    /// Whether the edges are nearly on the surface, so that the mesh can make up
+    /// for what is missing.
+    fn good(&self) -> bool {
+        self.aside() <= 0.01 * self.sh.chord
+    }
+
+    /// How much more is allowed for a triangle with a point of the boundary, when
+    /// that is far off the surface. A side that leads there is tilted against the
+    /// normals, which looks like height, and more points do not change that.
+    fn room(&self) -> f64 {
+        if self.good() { 0.0 } else { 2.0 * self.off }
+    }
+
     fn limits(&self, shape: Shape) -> Limits {
         let straight = shape == Shape::Straight;
         let chord = self.sh.chord;
-        // Room for edges that are nearly on the surface. No mesh is within the
-        // chord height beside those that are far from it.
-        let aside = Some(self.aside()).filter(|a| *a <= 0.01 * chord).unwrap_or(0.0);
+        let aside = if self.good() { self.aside() } else { 0.0 };
         Limits {
             // Points are off by rounding in any case.
             height: chord - aside + 1e-15 * self.size2.sqrt(),
@@ -895,6 +907,7 @@ impl<'a> Sheet<'a, '_> {
         let mut tris = Vec::new();
         sweep.triangulate(&mut tris)?;
         let places = corners.iter().map(|c| self.place(c, bends)).collect();
+        let room = self.room();
         let mut skin = FreeSkin {
             look: Look {
                 srf: self.srf,
@@ -905,6 +918,7 @@ impl<'a> Sheet<'a, '_> {
             corners,
             places,
             limit: lim.height,
+            room,
             straight: lim.straight,
         };
         let mut net = Net::new(&mut q, &mut tris);
@@ -1088,10 +1102,18 @@ struct FreeSkin<'a, 'b, 'c> {
     corners: Vec<Corner>,
     places: Vec<Place>,
     limit: f64,
+    /// See [`Sheet::room`]. What is told about heights leaves it out.
+    room: f64,
     straight: bool,
 }
 
 impl FreeSkin<'_, '_, '_> {
+    /// How much more is allowed for these corners.
+    fn room(&self, c: &[u32]) -> f64 {
+        let rim = |i: &u32| (self.corners[*i as usize].id as usize) < self.sheet.sh.pos.len();
+        if self.room > 0.0 && c.iter().any(rim) { self.room } else { 0.0 }
+    }
+
     /// The parameters of a corner as seen from others. A pole lies in the
     /// direction of whatever it is joined to.
     fn seen(&self, a: u32, from: Vec2) -> Vec2 {
@@ -1130,31 +1152,31 @@ impl Skin for FreeSkin<'_, '_, '_> {
         let q = |i: u32| self.corners[i as usize].q;
         let (s, t) = (self.stop(a, q(b)), self.stop(b, q(a)));
         let g = self.look.over(&s, &t);
+        let room = self.room(&[a, b]);
+        let limit = self.limit + room;
         // The height in the middle says more about the triangles beside it, but
         // it is only right as long as the edge is within the limit.
-        if g.most > self.limit {
+        let high = if g.most > limit {
             // The surface may be closer than along its normal. A triangle with two
             // equal corners is as far from it as the edge.
-            if g.most < 1.1 * self.limit {
-                let bound = self.look.inside([&s, &t, &t], self.limit);
-                if bound <= self.limit {
-                    return bound.copysign(g.mid);
-                }
-            }
+            let bound = if g.most < 1.1 * limit { self.look.inside([&s, &t, &t], limit) } else { f64::INFINITY };
             // Over an edge of the boundary this is what the triangles beside it
             // have to keep to, and they are a little higher.
-            (1.02 * g.most).copysign(g.mid)
+            if bound <= limit { bound } else { 1.02 * g.most }
         } else if self.straight {
-            g.most.copysign(g.mid)
+            g.most
         } else {
-            g.mid
-        }
+            g.mid.abs()
+        };
+        (high - room).max(0.0).copysign(g.mid)
     }
 
     fn inside(&self, c: [u32; 3], g: [f64; 3]) -> f64 {
         let q = |k: usize| self.corners[c[k] as usize].q;
         let s = [0, 1, 2].map(|k| self.stop(c[k], (q((k + 1) % 3) + q((k + 2) % 3)) * 0.5));
-        self.look.inside([&s[0], &s[1], &s[2]], self.limit.max(largest(g)))
+        let room = self.room(&c);
+        let high = self.look.inside([&s[0], &s[1], &s[2]], self.limit.max(largest(g)) + room);
+        (high - room).max(0.0)
     }
 
     fn tilted(&self, t: [u32; 3]) -> bool {

@@ -470,7 +470,8 @@ HW_API HwStatus hw_tag_faces(const HwBody *body, const uint32_t *faces, size_t c
 
 /* NULL options stand for a chord of 0.01 and an angle of 0.5. */
 typedef struct HwMeshOptions {
-    /* Largest distance between a triangle and the true surface. */
+    /* Largest distance between a triangle and the true surface. The mesh says how
+     * far off it is at most, see HwMeshView. */
     double chord;
     /* Largest turn from one point of an edge to the next, at least 0.0001. */
     double angle;
@@ -504,6 +505,10 @@ typedef struct HwMeshView {
     /* Faces that could not be meshed properly. Their triangles may overlap. */
     const uint32_t *bad_faces;
     size_t bad_face_count;
+    /* No triangle is further from the true surface than this, bad faces aside. It
+     * is at most the chord that was asked for, except next to an edge that is
+     * itself off its surface, as imported ones can be. */
+    double deviation;
 } HwMeshView;
 HW_API HwStatus hw_mesh_view(const HwMesh *mesh, HwMeshView *out);
 

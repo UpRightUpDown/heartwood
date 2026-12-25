@@ -21,6 +21,8 @@ class Meshes(unittest.TestCase):
         self.assertAlmostEqual(self.mesh.volume, self.body.volume, delta=0.2)
         self.assertAlmostEqual(self.mesh.area, self.body.area, delta=0.1)
         self.assertEqual(self.mesh.bad_faces, [])
+        self.assertGreater(self.mesh.deviation, 0.0005)
+        self.assertLessEqual(self.mesh.deviation, 0.001 * (1 + 1e-9))
         self.assertLess(len(self.body.mesh(chord=0.1)), len(self.mesh))
 
     def test_buffers(self):

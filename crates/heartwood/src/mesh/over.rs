@@ -19,19 +19,26 @@
 //! depends on fourth derivatives only, which [`super::sure`] bounds.
 //!
 //! The rest of `F` is along the surface. It comes from parameters that run
-//! unevenly. In a small triangle `q(l)` can be a straight mix of the parameters
-//! of the corners and the value in the middle can be bounded by third
-//! derivatives. Where that does not decide, `q(l)` is given a bend that makes
-//! up for the uneven run, and the surface is evaluated once, in the middle.
+//! unevenly. In a small triangle in one cell of the table `q(l)` is a straight
+//! mix of the parameters of the corners, which takes the fewest steps. Where
+//! that does not decide, `q(l)` is given a bend over each edge that makes up for
+//! the uneven run, as far as the corners tell it. The value in the middle is
+//! bounded by third derivatives, and where that is not enough the surface is
+//! evaluated there.
 //!
 //! Where that does not decide either the triangle is taken apart into four, with
-//! new corners in the middle of its edges, about which the same is asked.
+//! new corners in the middle of its edges, about which the same is asked. What
+//! the bounds leave open gets about 16 times smaller each time.
+//!
+//! A triangle at a pole may reach far round the surface however small it is. No
+//! place of it is further from all corners than its longest side over the root
+//! of three, and that settles it in the end.
 //!
 //! # Exceptions
 //!
 //! Where a triangle crosses a line at which the first derivatives of the surface
-//! jump there is no bound of this kind. The surface is evaluated at several
-//! places there.
+//! jump there is no bound of this kind. The triangle is taken apart twice there,
+//! and the surface is evaluated at the new corners.
 
 use super::bend::{Bends, Map};
 use super::refine::{largest, peak};
