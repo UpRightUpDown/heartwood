@@ -1111,8 +1111,18 @@ impl Solid<'_, '_, '_> {
                 return Err(self.error(e, ErrorKind::Topology, m));
             }
         }
-        // For free-form faces the volume takes longer than reading them.
-        if !body.faces().any(|f| free(f.1)) && volume(body) < 0.0 {
+        // For free-form faces the volume takes longer than reading them. It has to be known
+        // where one reaches out much further than all edges, as with one wrong number in
+        // the file: such a face may go through the others.
+        let edges = body.edges().fold(Aabb::EMPTY, |all, e| all.union(e.1.geom.bbox));
+        let around = edges.grow(edges.diagonal());
+        let inside = |x: Aabb| around.contains(x.min) && around.contains(x.max);
+        let far = |(id, f): (FaceId, &Face)| {
+            let net = f.surface.free().map(|s| s.surface().bbox(s.border().0, s.border().1));
+            net.is_some_and(|x| !inside(x)) && !inside(body.face_bbox(id))
+        };
+        let known = body.faces().any(|f| free(f.1)) && (edges.is_empty() || !body.faces().any(far));
+        if !known && volume(body) <= 0.0 {
             let m = "its faces bound a negative volume";
             return Err(self.error(e, ErrorKind::Topology, m));
         }
@@ -1453,14 +1463,18 @@ impl Solid<'_, '_, '_> {
             },
             SurfaceIn::Swept(s) => {
                 let points = self.points(&f.loops);
-                let s = s.patch(&points).map_err(|m| match m {
+                let made = s.patch(&points).map_err(|m| match m {
                     NurbsError::EmptyDomain => {
                         let m = "nothing says where this swept surface ends";
                         self.error(at, ErrorKind::Value, m)
                     }
                     m => self.error(at, ErrorKind::Value, m.to_string()),
-                });
-                Arc::new(s?)
+                })?;
+                if points.is_empty() && s.runs_back(&made) {
+                    let m = "the profile of this surface runs back on itself";
+                    return Err(self.error(at, ErrorKind::Value, m));
+                }
+                Arc::new(made)
             }
         };
         let faces = if let Some(p) = plane_of(&patch) {

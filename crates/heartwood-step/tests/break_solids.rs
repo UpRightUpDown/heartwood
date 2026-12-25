@@ -857,3 +857,30 @@ fn a_solid_that_does_not_pass_the_check_is_left_out() {
     );
     assert_eq!((without.bodies.len(), without.warnings.len()), (1, 0));
 }
+
+/// One number of a file is wrong, so that a free-form face reaches ten kilometres through
+/// the solid and out on the other side, or a round profile runs there and back again.
+/// Either gives a solid whose volume is not positive.
+#[test]
+fn a_wrong_number_gives_no_solid_with_a_negative_volume() {
+    let folder = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data");
+    for (name, id, old, new, count, why) in [
+        ("rational", 75, "(5.,", "(-1.E7,", 1, "its faces bound a negative volume"),
+        ("loose", 673, "-9.994582209033675)", "1.E7)", 0, "its faces bound a negative volume"),
+        ("turned", 151, "-1.,0.)", "-1.,1.)", 2, "the profile of this surface runs back on itself"),
+    ] {
+        let t = std::fs::read_to_string(format!("{folder}/{name}.step")).unwrap();
+        let own = |l: &&str| {
+            let rest = l.strip_prefix(&format!("#{id}"));
+            rest.is_some_and(|l| l.trim_start().starts_with('='))
+        };
+        let line = t.lines().find(own).unwrap();
+        assert_eq!(line.matches(old).count(), 1, "{line}");
+        let import = go(&t.replacen(line, &line.replace(old, new), 1));
+        assert_eq!(import.bodies.len(), count, "{name}");
+        assert!(import.bodies.iter().all(|b| volume(b.body()) > 0.0), "{name}");
+        let words: Vec<_> = import.warnings.iter().map(|w| &w.message[..]).collect();
+        assert!(words.iter().any(|w| w.contains(why)), "{name}: {words:?}");
+        assert_eq!(go(&t).bodies.len(), count + 1);
+    }
+}
