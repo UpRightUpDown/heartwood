@@ -180,15 +180,18 @@ mod tests {
 
     #[test]
     fn the_message_of_a_panic_is_freed() {
-        struct Message(std::sync::Arc<()>, bool);
+        struct Message {
+            _held: std::sync::Arc<()>,
+            again: bool,
+        }
         impl Drop for Message {
             fn drop(&mut self) {
-                assert!(!self.1, "dropping the message panics in turn");
+                assert!(!self.again, "dropping the message panics in turn");
             }
         }
         for again in [false, true] {
             let held = std::sync::Arc::new(());
-            let message = Message(held.clone(), again);
+            let message = Message { _held: held.clone(), again };
             assert_eq!(call(|| std::panic::panic_any(message)), HW_ERROR_INTERNAL);
             assert_eq!(std::sync::Arc::strong_count(&held), 1);
         }
