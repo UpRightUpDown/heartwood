@@ -182,14 +182,20 @@ fn closest(s: &Segment, p: Vec2) -> Vec2 {
             let n = d.norm();
             if n > 1e-300 && s.spans(d) { c + d * (r / n) } else { end() }
         }
-        Shape::Ellipse { .. } => {
+        Shape::Ellipse { c: middle, a, b, .. } => {
+            let size = sq(dist(p, middle) + a.max(b));
             let (c, t0, t1) = Cut::square(Frame::WORLD).curve(s);
-            let t = c.project(vec3(p.x, p.y, 0.0), t0);
-            if t > t1 {
-                return end();
+            let from = vec3(p.x, p.y, 0.0);
+            let t = c.project(from, t0);
+            if t <= t1 {
+                return spline::flat(c.eval(t));
             }
-            let x = c.eval(t);
-            vec2(x.x, x.y)
+            // The closest point of the whole ellipse is not on the arc. Inside of an
+            // ellipse there may be a second place where the distance is smallest
+            // nearby, and that one can be closer than both ends.
+            let turning = c.turning_params(|x| x.dist2(from) / size, 2, t0, t1, 1e-15);
+            let inner = turning.iter().map(|&t| spline::flat(c.eval(t)));
+            inner.fold(end(), |x, y| if norm2(p - y) < norm2(p - x) { y } else { x })
         }
     }
 }
@@ -451,5 +457,52 @@ fn cross(s: &Segment, p: Vec2, exact: bool, mut emit: impl FnMut(f64, bool)) {
                 both(x.map(|x| x.0), x.map(|x| x.1), sweep > 0.0);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::draw::Turn;
+    use super::super::profile::Profile;
+    use super::*;
+    use crate::audit::Rng;
+    use crate::math::vec::Vec2;
+
+    fn arc(from: f64, to: f64, (a, b): (f64, f64)) -> Segment {
+        let at = |t: f64| {
+            let (s, c) = crate::math::sin_cos(t);
+            vec2(a * c, b * s)
+        };
+        let mut d = Profile::on(Frame::WORLD);
+        d.move_to(at(from)).ellipse_arc_to((0.0, 0.0), (a, b), 0.0, at(to), Turn::Left);
+        d.segments()[0].clone()
+    }
+
+    #[test]
+    fn the_closest_point_of_an_arc_of_an_ellipse() {
+        // Just above the middle of the lower half.
+        let lower = arc(std::f64::consts::PI, std::f64::consts::TAU, (5.0, 1.0));
+        assert!(dist(closest(&lower, vec2(0.0, 0.01)), vec2(0.0, -1.0)) < 1e-12);
+        let mut rng = Rng::new(81);
+        let mut second = 0;
+        for i in 0..400 {
+            let mut r = |a: f64, b: f64| a + (b - a) * rng.unit();
+            let radii = (r(1.0, 5.0), r(0.3, 3.0));
+            let from = r(0.0, 6.0);
+            let s = arc(from, from + r(0.3, 5.5), radii);
+            let p: Vec2 = vec2(r(-6.0, 6.0), r(-4.0, 4.0)) * r(0.0, 1.0);
+            let q = closest(&s, p);
+            let on = sq(q.x / radii.0) + sq(q.y / radii.1) - 1.0;
+            assert!(on.abs() < 1e-12, "{i}: {on:e}");
+            let samples = (0..=2000).map(|k| dist(p, s.point_at(f64::from(k) / 2000.0)));
+            let least = samples.fold(f64::INFINITY, f64::min);
+            let got = dist(p, q);
+            // The samples are at most 0.02 apart.
+            assert!(got <= least + 1e-12 && got.hypot(0.01) > least, "{i}: {got} for {least}");
+            let (c, t0, t1) = Cut::square(Frame::WORLD).curve(&s);
+            let ends = dist(p, s.a).min(dist(p, s.b));
+            second += usize::from(c.project(vec3(p.x, p.y, 0.0), t0) > t1 && got < ends - 1e-9);
+        }
+        assert!(second > 5, "{second}");
     }
 }
