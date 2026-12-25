@@ -414,6 +414,27 @@ fn a_hollow_that_sticks_out() {
     assert!(x.assembly.solids.is_empty(), "{:?}", audit_body(&x.assembly.solids[0].body));
 }
 
+/// The chart of a rim lists its points twice, so the curve goes round twice.
+#[test]
+#[ignore = "a rim that goes round twice is taken: 228.2 mm3 instead of 234.5, without a warning, and check and audit pass"]
+fn a_chart_that_goes_round_twice() {
+    let f = Frame::from_z(vec3(0.3, 0.2, 0.1), vec3(0.1, 0.2, 1.0));
+    let side = Frame::from_z(vec3(-8.0, 0.0, 3.0), vec3(1.0, 0.1, 0.3));
+    let b = boolean(&p::cylinder(&f, 3.0, 9.0), &p::cylinder(&side, 1.0, 20.0), Op::Subtract).unwrap();
+    let mut d = export(&b, &PLAIN, &mut Rng::new(1));
+    let chart = d.nodes.iter_mut().find(|n| n.kind == 40).unwrap();
+    // The points come behind seven numbers, and the last one is the first.
+    let again = chart.values[8..].to_vec();
+    chart.values.extend(again);
+    chart.count = Some(chart.values.len() - 7);
+    let x = read(&d.text()).unwrap();
+    if let Some(s) = x.assembly.solids.first() {
+        let (v, want) = (mass(&s.body).volume, mass(&b).volume);
+        let audit = audit_body(&s.body);
+        assert!((v / want - 1.0).abs() < 1e-9, "{v} instead of {want}, {:?} {audit:?}", x.warnings);
+    }
+}
+
 /// A ball of radius 5 without a smaller one of radius 3 whose centre lies 4 mm to the side,
 /// both as splines. The poles of the smaller ball, 3 mm above and below its centre, lie on
 /// the rim between the two. This is a fault of the kernel, and STEP files have it too.
