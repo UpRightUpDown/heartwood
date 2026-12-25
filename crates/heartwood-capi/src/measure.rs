@@ -4,9 +4,9 @@ use crate::args::*;
 use crate::fail::{Answer, Fail, bad, call};
 use crate::object::HwBody;
 use crate::types::*;
+use heartwood::audit;
 use heartwood::math::Vec3;
 use heartwood::query::{self, Entity, RayHit, Side};
-use heartwood::audit;
 
 #[unsafe(no_mangle)]
 pub extern "C" fn hw_mass(body: Handle<HwBody>, out: Out<HwMass>) -> HwStatus {

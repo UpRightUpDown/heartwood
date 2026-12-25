@@ -8,8 +8,8 @@ use common::{any_move, parts};
 use heartwood::audit::Rng;
 use heartwood::boolean::{subtract, union};
 use heartwood::convert::to_nurbs;
-use heartwood::mass::mass;
 use heartwood::geom::Surface;
+use heartwood::mass::mass;
 use heartwood::math::{Frame, vec::Vec3, vec::vec3};
 use heartwood::primitives::*;
 use heartwood::save::{SaveError, Writer, read};
@@ -102,8 +102,10 @@ fn a_loose_body_comes_back_with_its_gaps() {
         let b = load(&bytes);
         assert!(file(&b) == bytes, "{name} is another file the second time");
         check(&b, 1e-7).unwrap_or_else(|e| panic!("{name}: {e}"));
-        let gaps = |b: &Body| b.edges().map(|(id, e)| (id, e.geom.gap.to_bits())).collect::<Vec<_>>();
-        let radii = |b: &Body| b.vertices().map(|(id, v)| (id, v.tol.to_bits())).collect::<Vec<_>>();
+        let gaps =
+            |b: &Body| b.edges().map(|(id, e)| (id, e.geom.gap.to_bits())).collect::<Vec<_>>();
+        let radii =
+            |b: &Body| b.vertices().map(|(id, v)| (id, v.tol.to_bits())).collect::<Vec<_>>();
         assert!(a.edges().any(|(_, e)| e.geom.gap > 1e-6), "{name} is exact");
         assert_eq!((gaps(&a), radii(&a), a.gap()), (gaps(&b), radii(&b), b.gap()), "{name}");
         // So does a block beside the pad, as close to its side as the edges there say.
@@ -291,7 +293,9 @@ fn a_file_made_to_do_harm_gives_an_error() {
         let len = (bytes.len() - 26) as u64;
         bytes[10..18].copy_from_slice(&len.to_le_bytes());
         seal(&mut bytes);
-        let Ok(b) = read(&bytes).and_then(|s| if s.is_empty() { Ok(Body::new()) } else { s.body(0) }) else {
+        let Ok(b) =
+            read(&bytes).and_then(|s| if s.is_empty() { Ok(Body::new()) } else { s.body(0) })
+        else {
             refused += 1;
             continue;
         };

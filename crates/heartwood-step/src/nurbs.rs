@@ -56,11 +56,7 @@ impl Knots {
             Knots::Uniform => Some((0..n).map(|i| i as f64 - degree as f64).collect()),
             Knots::QuasiUniform => {
                 let last = (count - degree) as f64;
-                Some(
-                    (0..n)
-                        .map(|i| (i as f64 - degree as f64).clamp(0.0, last))
-                        .collect(),
-                )
+                Some((0..n).map(|i| (i as f64 - degree as f64).clamp(0.0, last)).collect())
             }
             Knots::Bezier => {
                 let spans = (count - 1) / degree;
@@ -121,11 +117,7 @@ fn weights(c: &mut Cursor, out: &mut Vec<f64>) -> Result<()> {
 fn degree(c: &mut Cursor) -> Result<usize> {
     let d = c.integer()?;
     if d < 1 || d as usize > MAX_DEGREE {
-        let kind = if d < 1 {
-            ErrorKind::Value
-        } else {
-            ErrorKind::Unsupported
-        };
+        let kind = if d < 1 { ErrorKind::Value } else { ErrorKind::Unsupported };
         let m = format!("degree {d} is not between 1 and {MAX_DEGREE}");
         return Err(c.error_kind(kind, m));
     }
@@ -177,11 +169,7 @@ impl BsplineCurve {
         }
         let limit = points.len() + deg + 1;
         let has = |n: &[u8]| -> Result<bool> {
-            Ok(if complex {
-                file.part(e, n)?.is_some()
-            } else {
-                name == n
-            })
+            Ok(if complex { file.part(e, n)?.is_some() } else { name == n })
         };
         let knots = if has(b"B_SPLINE_CURVE_WITH_KNOTS")? {
             if complex && let Some(part) = file.part(e, b"B_SPLINE_CURVE_WITH_KNOTS")? {
@@ -202,9 +190,7 @@ impl BsplineCurve {
             let mut list = Vec::new();
             weights(&mut part, &mut list)?;
             if list.len() != points.len() {
-                return Err(bad(
-                    "the curve does not have one weight for each control point",
-                ));
+                return Err(bad("the curve does not have one weight for each control point"));
             }
             w = Some(list);
         }
@@ -214,12 +200,7 @@ impl BsplineCurve {
         if knots[deg] >= knots[points.len()] {
             return Err(bad("the knots leave no room for the curve"));
         }
-        Ok(Some(BsplineCurve {
-            degree: deg,
-            points,
-            weights: w,
-            knots,
-        }))
+        Ok(Some(BsplineCurve { degree: deg, points, weights: w, knots }))
     }
 
     pub fn to_nurbs(&self) -> std::result::Result<NurbsCurve, NurbsError> {
@@ -307,11 +288,7 @@ impl BsplineSurface {
             c.skip()?;
         }
         let has = |n: &[u8]| -> Result<bool> {
-            Ok(if complex {
-                file.part(e, n)?.is_some()
-            } else {
-                name == n
-            })
+            Ok(if complex { file.part(e, n)?.is_some() } else { name == n })
         };
         let (ku, kv) = if has(b"B_SPLINE_SURFACE_WITH_KNOTS")? {
             if complex && let Some(part) = file.part(e, b"B_SPLINE_SURFACE_WITH_KNOTS")? {
@@ -346,9 +323,7 @@ impl BsplineSurface {
                 weights(&mut part, &mut list)?;
             }
             if list.len() != points.len() {
-                return Err(bad(
-                    "the surface does not have one weight for each control point",
-                ));
+                return Err(bad("the surface does not have one weight for each control point"));
             }
             w = Some(list);
         }
@@ -488,10 +463,7 @@ fn runs_round(piece: &[Hom], r: f64, tol: f64) -> bool {
     let (a, b) = (&piece[0], &piece[p]);
     let (la, lb) = (dot(a, a).sqrt(), dot(b, b).sqrt());
     let middle = [a[0] / la + b[0] / lb, a[1] / la + b[1] / lb, 0.0, 0.0];
-    if !piece
-        .iter()
-        .all(|h| h[2].abs() <= tol * h[3] && dot(h, &middle) > 0.0)
-    {
+    if !piece.iter().all(|h| h[2].abs() <= tol * h[3] && dot(h, &middle) > 0.0) {
         return false;
     }
     // The pairs of coefficients that make up one of a product, with their shares.
@@ -551,10 +523,7 @@ pub fn plane_of(s: &NurbsSurface) -> Option<Surface> {
     let tol = 1e-9 * size.max(1e-3);
     let [a, b, c] = [nu - 1, nu * (nv - 1), nu * nv - 1].map(|i| place(&pts[i]) - o);
     let far = |n: Vec3| (a.dot(n).abs()).max(b.dot(n).abs()).max(c.dot(n).abs());
-    if let Some(n) = a
-        .cross(b)
-        .try_unit()
-        .filter(|_| a.cross(b).norm() > 0.01 * size * size)
+    if let Some(n) = a.cross(b).try_unit().filter(|_| a.cross(b).norm() > 0.01 * size * size)
         && far(n) > 1e-6 * size
     {
         return None;
@@ -571,9 +540,7 @@ pub fn plane_of(s: &NurbsSurface) -> Option<Surface> {
         return None;
     }
     let f = Frame::from_z(o, n);
-    pts.iter()
-        .all(|p| (place(p) - o).dot(f.z).abs() <= tol)
-        .then_some(Surface::Plane(f))
+    pts.iter().all(|p| (place(p) - o).dot(f.z).abs() <= tol).then_some(Surface::Plane(f))
 }
 
 /// Control points as lines across one direction: line `k` holds the points
@@ -675,11 +642,7 @@ pub fn tidy(s: NurbsSurface, seam: f64) -> NurbsSurface {
     let mut moved = false;
     for along_v in [false, true] {
         let knots = if along_v { s.knots().1 } else { s.knots().0 };
-        let degree = if along_v {
-            s.degrees().1
-        } else {
-            s.degrees().0
-        };
+        let degree = if along_v { s.degrees().1 } else { s.degrees().0 };
         let mut net = Net {
             points: &mut points,
             step: if along_v { nu } else { 1 },
@@ -702,13 +665,7 @@ pub fn tidy_curve(c: NurbsCurve) -> NurbsCurve {
     let mut points = c.control_points().to_vec();
     let (a, b) = c.domain();
     let size = c.bbox(a, b).diagonal();
-    let mut net = Net {
-        step: 1,
-        other: 1,
-        count: 1,
-        lines: points.len(),
-        points: &mut points,
-    };
+    let mut net = Net { step: 1, other: 1, count: 1, lines: points.len(), points: &mut points };
     if !net.tidy(c.knots(), c.degree(), size, ROUNDING) {
         return c;
     }
@@ -720,11 +677,7 @@ pub fn tidy_curve(c: NurbsCurve) -> NurbsCurve {
 pub fn ends_meet(s: &NurbsSurface, along_v: bool) -> bool {
     let (nu, nv) = s.counts();
     let pts = s.control_points();
-    let (n, step, last) = if along_v {
-        (nu, 1, nu * (nv - 1))
-    } else {
-        (nv, nu, nu - 1)
-    };
+    let (n, step, last) = if along_v { (nu, 1, nu * (nv - 1)) } else { (nv, nu, nu - 1) };
     let tol = 1e-9 * s.bbox(s.domain().0, s.domain().1).diagonal();
     let at = |i: usize| place(&pts[i]);
     (0..n).all(|k| at(k * step).dist(at(k * step + last)) <= tol)
@@ -743,39 +696,16 @@ mod tests {
     #[test]
     fn a_rational_circle_is_recognised_with_its_direction() {
         let h = std::f64::consts::FRAC_1_SQRT_2;
-        let sq = [
-            (1, 0),
-            (1, 1),
-            (0, 1),
-            (-1, 1),
-            (-1, 0),
-            (-1, -1),
-            (0, -1),
-            (1, -1),
-            (1, 0),
-        ];
-        let points: Vec<_> = sq
-            .iter()
-            .map(|&(x, y)| vec3(3.0 * x as f64 + 1.0, 3.0 * y as f64, 2.0))
-            .collect();
+        let sq = [(1, 0), (1, 1), (0, 1), (-1, 1), (-1, 0), (-1, -1), (0, -1), (1, -1), (1, 0)];
+        let points: Vec<_> =
+            sq.iter().map(|&(x, y)| vec3(3.0 * x as f64 + 1.0, 3.0 * y as f64, 2.0)).collect();
         let weights = (0..9).map(|i| if i % 2 == 0 { 1.0 } else { h }).collect();
-        let knots = [0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 4]
-            .map(|k| k as f64)
-            .to_vec();
-        let mut c = BsplineCurve {
-            degree: 2,
-            points,
-            weights: Some(weights),
-            knots,
-        };
-        let Some(Curve::Circle { f, r }) = found(&c) else {
-            panic!()
-        };
+        let knots = [0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 4].map(|k| k as f64).to_vec();
+        let mut c = BsplineCurve { degree: 2, points, weights: Some(weights), knots };
+        let Some(Curve::Circle { f, r }) = found(&c) else { panic!() };
         assert!((r - 3.0).abs() < 1e-12 && f.o.dist(vec3(1.0, 0.0, 2.0)) < 1e-12 && f.z.z > 0.0);
         c.points.reverse();
-        let Some(Curve::Circle { f, .. }) = found(&c) else {
-            panic!()
-        };
+        let Some(Curve::Circle { f, .. }) = found(&c) else { panic!() };
         assert!(f.z.z < 0.0);
         c.points[3].x += 1e-3;
         assert!(found(&c).is_none());
@@ -863,12 +793,7 @@ mod tests {
             let one = |i: usize| f64::from(i == 0);
             let points = (0..7).map(|k| {
                 let y = bernstein(&|i| 2.0 * s.get(i).unwrap_or(&0.0), k);
-                [
-                    bernstein(&|i| one(i) - w[i], k),
-                    y,
-                    0.0,
-                    bernstein(&|i| one(i) + w[i], k),
-                ]
+                [bernstein(&|i| one(i) - w[i], k), y, 0.0, bernstein(&|i| one(i) + w[i], k)]
             });
             let knots = [[0.0; 7], [1.0; 7]].concat();
             NurbsCurve::from_homogeneous(6, knots, points.collect()).unwrap()
@@ -876,10 +801,7 @@ mod tests {
         assert!(line_or_circle(&curve(1e-4)).is_none());
         // It stands still in the middle, and it slows down there.
         for e in [0.0, -1e-4] {
-            assert!(
-                matches!(line_or_circle(&curve(e)), Some(Curve::Circle { .. })),
-                "{e}"
-            );
+            assert!(matches!(line_or_circle(&curve(e)), Some(Curve::Circle { .. })), "{e}");
         }
     }
 
@@ -891,12 +813,7 @@ mod tests {
         let points: Vec<_> = (0..5)
             .map(|i| vec3((knots[i + 1] + knots[i + 2] + knots[i + 3]) / 3.0, 0.0, 0.0))
             .collect();
-        let c = BsplineCurve {
-            degree: 3,
-            points,
-            weights: None,
-            knots,
-        };
+        let c = BsplineCurve { degree: 3, points, weights: None, knots };
         let n = c.to_nurbs().unwrap();
         for i in 0..=20 {
             let t = i as f64 / 20.0;

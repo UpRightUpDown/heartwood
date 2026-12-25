@@ -377,10 +377,8 @@ impl<'a> Arrangement<'a> {
         let [a, b] = self.bodies;
         let tol = self.slack;
         let abox = a.bbox();
-        let theirs: Vec<(FaceId, &Face)> = b
-            .faces()
-            .filter(|x| boxes_meet(&abox, &b.face_bbox(x.0), tol))
-            .collect();
+        let theirs: Vec<(FaceId, &Face)> =
+            b.faces().filter(|x| boxes_meet(&abox, &b.face_bbox(x.0), tol)).collect();
         let mut raw: Vec<(FaceId, FaceId)> = gather(&theirs, 500, |&(gid, g), raw| {
             let gb = b.face_bbox(gid);
             a.index.overlapping(a, &gb.grow(tol), |fid| {
@@ -1093,7 +1091,14 @@ impl<'a> Arrangement<'a> {
         vert[side] = v;
         let k = self.nodes.len() as u32;
         let tol = self.tol.max(vx.tol);
-        self.nodes.push(Node { p: vx.p, tol, vert, shared: false, pierce: NONE, sides: [false; 2] });
+        self.nodes.push(Node {
+            p: vx.p,
+            tol,
+            vert,
+            shared: false,
+            pierce: NONE,
+            sides: [false; 2],
+        });
         self.vert_node[side].insert(v.0, k);
         k
     }
@@ -1104,7 +1109,8 @@ impl<'a> Arrangement<'a> {
             for &g in &ed.on {
                 for &(p, _) in &ed.pieces {
                     let piece = &self.pieces[p as usize];
-                    let tol = self.tol + piece.room + WIDE * self.flush.get(&g).copied().unwrap_or(0.0);
+                    let tol =
+                        self.tol + piece.room + WIDE * self.flush.get(&g).copied().unwrap_or(0.0);
                     if piece.fins.iter().all(|f| f.face != g)
                         && self.faces[g as usize].chart.locate_wide(piece.geom.mid(), tol, WIDE)
                             == Loc::In
@@ -1122,7 +1128,8 @@ impl<'a> Arrangement<'a> {
         let numbers: Vec<u32> = (0..self.pieces.len() as u32).collect();
         let own = gather(&numbers, 300, |&p, out| {
             let piece = &self.pieces[p as usize];
-            let has = |s: usize| piece.fins.iter().any(|f| self.faces[f.face as usize].side == s as u8);
+            let has =
+                |s: usize| piece.fins.iter().any(|f| self.faces[f.face as usize].side == s as u8);
             for s in (0..2).filter(|&s| piece.src[s].is_some() && has(1 - s)) {
                 self.around(s, piece.geom.mid(), |f| {
                     let lies = |k: f64| {
@@ -1359,14 +1366,15 @@ impl<'a> Arrangement<'a> {
             if k == l && n > 1 && c.curve.eval(a).dist(c.curve.eval(0.5 * (a + b))) < 4.0 * short {
                 continue;
             }
-            if self.loose && k == l && self.one_touch(s, o, &self.nodes[k as usize], |w| c.curve.eval(a + w * (b - a))) {
+            if self.loose
+                && k == l
+                && self.one_touch(s, o, &self.nodes[k as usize], |w| c.curve.eval(a + w * (b - a)))
+            {
                 continue;
             }
             let m = c.curve.eval(a + 0.4831 * (b - a));
             let Some(at) = inside(shift(m, (a, k), (b, l)), m) else { continue };
-            let along = |f: u32, p: u32| {
-                self.pieces[p as usize].fins.iter().any(|x| x.face == f)
-            };
+            let along = |f: u32, p: u32| self.pieces[p as usize].fins.iter().any(|x| x.face == f);
             let mut near = self.between.get(&pair_key(k.min(l), k.max(l))).into_iter().flatten();
             if at != [true; 2] && near.all(|&p| along(x, p) && along(y, p)) {
                 continue;

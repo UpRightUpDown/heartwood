@@ -118,7 +118,8 @@ fn stretches(sw: &impl Sweep, region: &Aabb, tol: f64) -> Branches {
     if zs == crate::math::poly::Zeros::Everywhere {
         return out;
     }
-    let zs: Vec<_> = zs.points().iter().filter(|z| z.t > start && z.t < start + TAU).copied().collect();
+    let zs: Vec<_> =
+        zs.points().iter().filter(|z| z.t > start && z.t < start + TAU).copied().collect();
     // Touches from the empty side are contacts without crossing; drop them.
     let marks: Vec<_> = zs.iter().filter(|z| z.before > 0 || z.after > 0).copied().collect();
 
@@ -161,7 +162,13 @@ fn stretches(sw: &impl Sweep, region: &Aabb, tol: f64) -> Branches {
             let (m, h) = (0.5 * (ua + ub), 0.5 * (ub - ua));
             let f = |th: f64| {
                 let (sn, cs) = sin_cos(th);
-                let s = if th <= 0.0 || th == PI || th >= TAU { 0 } else if sn > 0.0 { 1 } else { -1 };
+                let s = if th <= 0.0 || th == PI || th >= TAU {
+                    0
+                } else if sn > 0.0 {
+                    1
+                } else {
+                    -1
+                };
                 sw.root(m - h * cs, s)
             };
             sample(&f, 0.0, TAU, true, region, &mut out);
@@ -229,7 +236,13 @@ fn half_loops(
             // x in [-1, 1]; 0 is the end where the roots join.
             let k = 1.0 - x * x;
             let u = if cross_a { ua + h * k } else { ub - h * k };
-            let s = if x == 0.0 || x.abs() == 1.0 { 0 } else if x > 0.0 { 1 } else { -1 };
+            let s = if x == 0.0 || x.abs() == 1.0 {
+                0
+            } else if x > 0.0 {
+                1
+            } else {
+                -1
+            };
             sw.root(u, s)
         };
         sample(&f, -1.0, 1.0, false, region, out);
@@ -293,7 +306,11 @@ pub fn sample(
     for i in 0..=START {
         let t = a + (b - a) * i as f64 / START as f64;
         // Unequal steps avoid sampling symmetric curves at matching places.
-        let t = if i == 0 || i == START { t } else { t + (b - a) * 0.01 * ((i * 7 % 5) as f64 - 2.0) / 5.0 };
+        let t = if i == 0 || i == START {
+            t
+        } else {
+            t + (b - a) * 0.01 * ((i * 7 % 5) as f64 - 2.0) / 5.0
+        };
         let t = if i == START { b } else { t };
         pts.push((t, f(t).filter(|p| p.is_finite())));
     }
@@ -338,7 +355,8 @@ pub fn sample(
                         } else {
                             Some(q)
                         };
-                        l > 1e-7 && (bend(before, p, q) || bend(after.map(|_| p), q, after.unwrap_or(q)))
+                        l > 1e-7
+                            && (bend(before, p, q) || bend(after.map(|_| p), q, after.unwrap_or(q)))
                     }
                 }
             };

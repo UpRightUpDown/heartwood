@@ -10,7 +10,9 @@ use heartwood::mass::mass;
 use heartwood::math::{Frame, Point, Vec3, vec::vec3};
 use heartwood::mesh::{MeshOptions, mesh};
 use heartwood::primitives::{block, block_between};
-use heartwood::query::{RayHit, Side, closest_point, contains, contains_many, first_hit, ray, rays_many};
+use heartwood::query::{
+    RayHit, Side, closest_point, contains, contains_many, first_hit, ray, rays_many,
+};
 use heartwood::topo::{Body, CheckError, Face, check};
 use loose::*;
 use std::collections::HashMap;
@@ -151,7 +153,11 @@ fn meshes_are_closed_at_loose_edges() {
         let mut rng = Rng::new(10);
         let part = honest(&shifted(&exact, off, &mut rng));
         for i in 0..60 {
-            let tool = if i % 2 == 0 { tool(i / 2 % 4, &mut rng) } else { flush_tool(i / 2 % 3, &mut rng) };
+            let tool = if i % 2 == 0 {
+                tool(i / 2 % 4, &mut rng)
+            } else {
+                flush_tool(i / 2 % 3, &mut rng)
+            };
             let op = [Op::Subtract, Op::Union, Op::Intersect][i / 8 % 3];
             let Ok(body) = boolean(&part, &tool, op) else { continue };
             for chord in [0.1, 0.01, 1e-3] {
@@ -168,7 +174,8 @@ fn meshes_are_closed_at_loose_edges() {
                         *sides.entry((t[k], t[(k + 1) % 3])).or_insert(0) += 1;
                     }
                 }
-                let closed = sides.iter().all(|(&(a, b), &n)| n == 1 && sides.contains_key(&(b, a)));
+                let closed =
+                    sides.iter().all(|(&(a, b), &n)| n == 1 && sides.contains_key(&(b, a)));
                 assert!(closed, "gap {off:e}, {op:?} {i}, chord {chord}: a side is open");
                 let at = |k: u32| {
                     let [x, y, z] = m.positions[k as usize];
@@ -180,12 +187,16 @@ fn meshes_are_closed_at_loose_edges() {
                 let room = 1.5 * (chord + 2.0 * off) * whole.area;
                 assert!(
                     (volume - whole.volume).abs() < room,
-                    "gap {off:e}, {op:?} {i}, chord {chord}: {volume} for {}", whole.volume
+                    "gap {off:e}, {op:?} {i}, chord {chord}: {volume} for {}",
+                    whole.volume
                 );
                 for (t, &f) in m.triangles.iter().zip(&m.face_of_triangle) {
                     let mid = (at(t[0]) + at(t[1]) + at(t[2])) * (1.0 / 3.0);
                     let d = body.face(f).surface.dist(mid).abs();
-                    assert!(d < 1.05 * chord + 1.8 * body.gap(), "gap {off:e}, {op:?} {i}, chord {chord}: {d}");
+                    assert!(
+                        d < 1.05 * chord + 1.8 * body.gap(),
+                        "gap {off:e}, {op:?} {i}, chord {chord}: {d}"
+                    );
                 }
             }
         }
@@ -223,7 +234,8 @@ fn a_large_face_knows_its_loose_corners() {
         for _ in 0..4000 {
             let c = ends[(rng.unit() * ends.len() as f64) as usize];
             // The offsets of the corners are of any size up to the gap.
-            let aside = off * 0.1f64.powf(4.0 * rng.unit()) * if rng.unit() < 0.5 { 1.0 } else { -1.0 };
+            let aside =
+                off * 0.1f64.powf(4.0 * rng.unit()) * if rng.unit() < 0.5 { 1.0 } else { -1.0 };
             let along = frame.x * aside + frame.y * (60.0 * (rng.unit() - 0.5));
             let p = part.face(f).surface.closest(c + along);
             if twin.face(g).fins().all(|x| twin.edge(x.edge).geom.nearest(p).1 > 10.0 * off) {

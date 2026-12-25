@@ -109,11 +109,7 @@ impl Bend {
             (self.uu, self.vv, self.uv)
         };
         let along = |g: f64, a: f64| {
-            if a > 0.0 {
-                (g * g / (2.0 * a)).min(g.abs())
-            } else {
-                g.abs() - 0.5 * a
-            }
+            if a > 0.0 { (g * g / (2.0 * a)).min(g.abs()) } else { g.abs() - 0.5 * a }
         };
         cross + along(gu, a) + along(gv, b)
     }
@@ -151,14 +147,9 @@ impl<'a> Search<'a> {
     pub fn visit(&mut self, u: (f64, f64), v: (f64, f64), net: &[Hom]) {
         let (p, size) = (self.target, net.len());
         self.nets.clear();
-        self.nets.extend(net.iter().map(|h| {
-            [
-                h[0] - p.x * h[3],
-                h[1] - p.y * h[3],
-                h[2] - p.z * h[3],
-                h[3],
-            ]
-        }));
+        self.nets.extend(
+            net.iter().map(|h| [h[0] - p.x * h[3], h[1] - p.y * h[3], h[2] - p.z * h[3], h[3]]),
+        );
         self.stack.push(Piece { u, v });
         let mut count = 0u32;
         while let Some(piece) = self.stack.pop() {
@@ -439,11 +430,7 @@ impl<'a> Search<'a> {
         let (f, gu, gv) = self.value(at, (x, y));
         // At an edge of the piece a slope that rises inwards does no harm.
         let inward = |g: f64, x: f64| {
-            if (x == 0.0 && g > 0.0) || (x == 1.0 && g < 0.0) {
-                0.0
-            } else {
-                g
-            }
+            if (x == 0.0 && g > 0.0) || (x == 1.0 && g < 0.0) { 0.0 } else { g }
         };
         f - bend.drop(inward(gu, x), inward(gv, y)) >= -floor
     }

@@ -16,9 +16,8 @@ fn slab(ends: [&[(f64, f64)]; 2], y: (f64, f64)) -> Body {
     let n = ends[0].len() - 1;
     let mut knots = vec![0.0; n + 1];
     knots.extend(vec![1.0; n + 1]);
-    let row = |p: &[(f64, f64)], y: f64| -> Vec<Point> {
-        p.iter().map(|q| vec3(q.0, y, q.1)).collect()
-    };
+    let row =
+        |p: &[(f64, f64)], y: f64| -> Vec<Point> { p.iter().map(|q| vec3(q.0, y, q.1)).collect() };
     let points = [row(ends[0], y.0), row(ends[1], y.1)].concat();
     let line = vec![0.0, 0.0, 1.0, 1.0];
     let s = NurbsSurface::new(n, 1, knots, line, points, None).unwrap();

@@ -1,5 +1,5 @@
-use super::vec::{Vec3, vec3};
 use super::sin_cos;
+use super::vec::{Vec3, vec3};
 
 /// A right-handed orthonormal coordinate frame.
 #[derive(Clone, Copy, Debug, PartialEq)]

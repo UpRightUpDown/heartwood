@@ -15,7 +15,8 @@ use std::io::Read;
 
 fn main() {
     let path = std::env::args().nth(1).expect("a file");
-    let import = heartwood_step::read(&std::fs::read(&path).expect("the file")).expect("a STEP file");
+    let import =
+        heartwood_step::read(&std::fs::read(&path).expect("the file")).expect("a STEP file");
     import.warnings.iter().for_each(|w| eprintln!("{path}: {w}"));
     let part = &import.bodies[0];
     if std::env::var("SHOW").is_ok() {

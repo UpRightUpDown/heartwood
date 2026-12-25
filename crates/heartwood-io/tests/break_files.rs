@@ -1,11 +1,11 @@
 //! Formats, limits and files. Each test is here because a fault went unnoticed without
 //! it. The report is docs/research/break-step.md.
 
-use heartwood::{Body, Placed};
 use heartwood::math::{Frame, Transform, Vec3, vec::vec3};
 use heartwood::mesh::{Mesh, MeshOptions};
 use heartwood::primitives::*;
 use heartwood::topo::FaceId;
+use heartwood::{Body, Placed};
 use heartwood_io::*;
 use heartwood_step::{Assembly, Child, Part};
 use std::fs;

@@ -96,7 +96,9 @@ impl fmt::Display for Unsupported {
             Unsupported::EllipseTurned => "an ellipse cannot be turned about an axis yet",
             Unsupported::EllipseDrafted => "an ellipse cannot be drafted yet",
             Unsupported::ClosedSurface => "the surface closes on itself or has a pole",
-            Unsupported::SpindleTorus => "it meets the axis at an angle, where its surface would have a point or a dimple",
+            Unsupported::SpindleTorus => {
+                "it meets the axis at an angle, where its surface would have a point or a dimple"
+            }
         })
     }
 }

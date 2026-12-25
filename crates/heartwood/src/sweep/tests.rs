@@ -718,7 +718,8 @@ fn arcs_that_end_on_the_axis_are_refused() {
         let mut d = Profile::on(W);
         d.move_to((0.0, -2.0)).arc_to((c, 0.0), (0.0, 2.0), Turn::Left).close();
         let p = d.build().unwrap();
-        let why = SweepError::Unsupported(Unsupported::SpindleTorus, SegmentId { wire: 0, segment: 0 });
+        let why =
+            SweepError::Unsupported(Unsupported::SpindleTorus, SegmentId { wire: 0, segment: 0 });
         assert_eq!(revolve(&p, Vec3::ZERO, Vec3::Y, TAU).err(), Some(why));
     }
 }

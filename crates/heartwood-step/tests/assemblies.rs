@@ -3,18 +3,18 @@
 mod common;
 
 use common::*;
-use heartwood::{Body, Placed};
 use heartwood::mass::{mass, volume};
 use heartwood::math::vec::{vec2, vec3};
 use heartwood::math::{Frame, Transform, Vec3};
 use heartwood::primitives::*;
+use heartwood::{Body, Placed};
+use heartwood_step::{
+    Assembly, Child, ErrorKind, Import, Part, ReadOptions, Solid, Unit, WriteOptions, read,
+    read_assembly, write, write_assembly,
+};
 use std::collections::HashSet;
 use std::f64::consts::PI;
 use std::sync::Arc;
-use heartwood_step::{
-    Assembly, Child, ErrorKind, Import, Part, ReadOptions, Solid, Unit, WriteOptions, read, read_assembly,
-    write, write_assembly,
-};
 
 fn text(b: &Body) -> String {
     let mut out = Vec::new();
@@ -162,7 +162,8 @@ fn representations_of_one_product_stay_apart_where_one_places_the_other() {
     let turned = "CARTESIAN_TRANSFORMATION_OPERATOR_3D('',#9006,#9007,#9009,1.,#9005)";
     let t = mapped(turned);
     let part = number(&t, "PRODUCT_DEFINITION_SHAPE");
-    let import = get(&more(&t, &format!("#9020=SHAPE_DEFINITION_REPRESENTATION(#{part},#9004);\n")));
+    let import =
+        get(&more(&t, &format!("#9020=SHAPE_DEFINITION_REPRESENTATION(#{part},#9004);\n")));
     assert_eq!((import.bodies.len(), import.warnings.len()), (1, 0));
     assert!(mass(&import.bodies[0]).centroid.dist(vec3(101.5, 0.5, 1.0)) < 1e-9);
 }
@@ -184,7 +185,8 @@ fn a_copy_that_has_no_place_is_named_and_the_others_stay() {
     let import = get(&format!("{}{}", &t[..start], &t[end..]));
     assert_eq!(import.bodies.len(), 4);
     assert_eq!(import.warnings.len(), 1, "{:?}", import.warnings);
-    let m = "the file does not say where the assembly has this part; this copy of the part is left out";
+    let m =
+        "the file does not say where the assembly has this part; this copy of the part is left out";
     assert_eq!(import.warnings[0].message, m);
 }
 
@@ -505,7 +507,10 @@ fn an_assembly_that_makes_no_sense_is_not_written() {
     let mut parts = vec![part(vec![0], vec![])];
     for i in 0..40 {
         let size = |s: f64| child(i, "", Transform::scale(Vec3::ZERO, s));
-        parts.push(part(vec![], vec![size(1.0 + 0.01 / (i + 1) as f64), size(0.99 - 1e-4 * i as f64)]));
+        parts.push(part(
+            vec![],
+            vec![size(1.0 + 0.01 / (i + 1) as f64), size(0.99 - 1e-4 * i as f64)],
+        ));
     }
     let a = Assembly { solids: ball(), roots: vec![parts.len() - 1], parts };
     let e = write_assembly(&a, &WriteOptions::default(), std::io::sink()).unwrap_err();

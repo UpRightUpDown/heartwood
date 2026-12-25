@@ -317,7 +317,11 @@ impl Case {
             let n = self.a.len();
             let without = (0..n + self.b.len()).map(|i| {
                 let mut c = self.clone();
-                if i < n { c.a.remove(i) } else { c.b.remove(i - n) };
+                if i < n {
+                    c.a.remove(i)
+                } else {
+                    c.b.remove(i - n)
+                };
                 c
             });
             let still = (self.place != 0).then(|| Case { place: 0, ..self.clone() });

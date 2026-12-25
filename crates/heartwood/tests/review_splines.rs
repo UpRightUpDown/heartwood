@@ -3,8 +3,8 @@
 
 use heartwood::TOL;
 use heartwood::boolean::{Op, boolean};
-use heartwood::geom::{Free, FreeError};
 use heartwood::geom::nurbs::{Hom, NurbsCurve, NurbsError, NurbsSurface, Spacing};
+use heartwood::geom::{Free, FreeError};
 use heartwood::mass::mass;
 use heartwood::math::vec::{vec2, vec3};
 use heartwood::math::{Frame, Point, Transform, Vec3, poly, powf, powi, sin_cos};
@@ -430,9 +430,8 @@ fn a_cone_of_normals_allows_for_rounding_far_from_the_origin() {
         };
         let at = [(0.0, 0.0), (1.0, 0.0), (0.0, 1.0), (1.0, 1.0)];
         let step = 2f64.powi(-10);
-        let points = at.iter().zip(weights).map(|(&(x, y), w)| {
-            [x * step * w, y * step * w, 1e6 * w, w]
-        });
+        let points =
+            at.iter().zip(weights).map(|(&(x, y), w)| [x * step * w, y * step * w, 1e6 * w, w]);
         let ends = || knots(1, &[], 1.0);
         let s = NurbsSurface::from_homogeneous(1, 1, ends(), ends(), points.collect()).unwrap();
         let cone = s.patch(0, 0).normal_cone();

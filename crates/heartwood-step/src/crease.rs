@@ -85,11 +85,7 @@ impl Lines<'_> {
             out: &mut Vec<NurbsSurface>,
         ) -> Result<(), NurbsError> {
             let (u, v) = s.domain();
-            let s = if d == 0 {
-                s.trimmed(r, v)?
-            } else {
-                s.trimmed(u, r)?
-            };
+            let s = if d == 0 { s.trimmed(r, v)? } else { s.trimmed(u, r)? };
             if at.is_empty() {
                 out.push(s);
                 return Ok(());
@@ -134,9 +130,7 @@ impl Lines<'_> {
     fn clear(&self, p: Vec2) -> f64 {
         let (n, k) = (self.at.len(), self.part_of(get(p, self.d)));
         let next = [k % n, (k + 1) % n];
-        next.map(|k| self.off(k, p).abs())
-            .into_iter()
-            .fold(f64::INFINITY, f64::min)
+        next.map(|k| self.off(k, p).abs()).into_iter().fold(f64::INFINITY, f64::min)
     }
     /// Distance from a line, about as long as on the surface.
     fn off(&self, line: usize, p: Vec2) -> f64 {
@@ -216,17 +210,11 @@ impl Solid<'_, '_, '_> {
         id: u64,
     ) -> Result<Vec<(NurbsSurface, Loops)>, Trouble> {
         let meets = [ends_meet(s, false), ends_meet(s, true)];
-        let lines = Lines {
-            sheet: Sheet::new(s, meets),
-            d: along_v as usize,
-            at: lines,
-            left: sense,
-        };
+        let lines =
+            Lines { sheet: Sheet::new(s, meets), d: along_v as usize, at: lines, left: sense };
         self.split_at_tips(&lines.sheet, &mut loops);
-        let laps: Vec<Vec<Track>> = loops
-            .iter()
-            .map(|l| lines.sheet.lap(l.iter().map(|u| self.run(*u)), sense))
-            .collect();
+        let laps: Vec<Vec<Track>> =
+            loops.iter().map(|l| lines.sheet.lap(l.iter().map(|u| self.run(*u)), sense)).collect();
         for (u, t) in loops.iter().flatten().zip(laps.iter().flatten()) {
             if t.off.is_nan() || t.off > self.most {
                 return Err(Trouble::Off(u.edge, t.off));
@@ -254,10 +242,8 @@ impl Solid<'_, '_, '_> {
     fn run(&self, u: Use) -> Run<'_> {
         let e = &self.edges[u.edge as usize];
         // Edges without a curve never get into a loop.
-        const NOWHERE: Curve = Curve::Line {
-            o: heartwood::math::Vec3::ZERO,
-            d: heartwood::math::Vec3::X,
-        };
+        const NOWHERE: Curve =
+            Curve::Line { o: heartwood::math::Vec3::ZERO, d: heartwood::math::Vec3::X };
         static LINE: Curve = NOWHERE;
         match &e.shape {
             Shape::Exact(c) => (c, e.t0, e.t1, u.fwd),
@@ -333,9 +319,8 @@ impl Solid<'_, '_, '_> {
             // Position among the places of the track, parameter and vertex.
             let mut cuts: Vec<(usize, f64, Vec2, u32)> = Vec::new();
             let ways = t.at.iter().map(|x| get(x.1, d));
-            let (lo, hi) = ways.fold((f64::INFINITY, f64::NEG_INFINITY), |r, x| {
-                (r.0.min(x), r.1.max(x))
-            });
+            let (lo, hi) =
+                ways.fold((f64::INFINITY, f64::NEG_INFINITY), |r, x| (r.0.min(x), r.1.max(x)));
             for k in lines.near(lo, hi) {
                 let fixed = [from, to].map(|v| v != NONE && on.get(&v).is_some_and(|x| x.0 == k));
                 let last = t.at.len() - 1;
@@ -352,8 +337,9 @@ impl Solid<'_, '_, '_> {
                 }
                 let mut was: Option<(usize, f64)> = None;
                 let half = 0.5 * sheet.long(d, sheet.period[d]);
-                let crosses =
-                    |x: f64, y: f64| (x > 0.0) != (y > 0.0) && (half == 0.0 || (x - y).abs() < half);
+                let crosses = |x: f64, y: f64| {
+                    (x > 0.0) != (y > 0.0) && (half == 0.0 || (x - y).abs() < half)
+                };
                 // A closed edge may start on the line. Whether it crosses there is seen
                 // from the places next to the start, on both sides of it.
                 let starts = from == NONE && off(0).abs().max(off(last).abs()) < TOL;
@@ -460,10 +446,7 @@ impl Solid<'_, '_, '_> {
                     from,
                     to,
                     at,
-                    tips: [
-                        t.tips[0].filter(|_| i == 0),
-                        t.tips[1].filter(|_| i + 1 == m),
-                    ],
+                    tips: [t.tips[0].filter(|_| i == 0), t.tips[1].filter(|_| i + 1 == m)],
                     along: None,
                 });
             }
@@ -488,11 +471,7 @@ impl Solid<'_, '_, '_> {
         let (sheet, d) = (&lines.sheet, lines.d);
         let (y0, y1) = sheet.domain[1 - d];
         let period = sheet.period[1 - d];
-        let smooth = if d == 0 {
-            sheet.s.closed_v()
-        } else {
-            sheet.s.closed_u()
-        };
+        let smooth = if d == 0 { sheet.s.closed_v() } else { sheet.s.closed_u() };
         // The vertex of each tip at the end of the lines, once there is one.
         let mut tips: Vec<u32> = vec![NONE; sheet.tips.len()];
         for p in pieces.iter() {
@@ -519,11 +498,7 @@ impl Solid<'_, '_, '_> {
         for (k, (mut stops, mut taken)) in stops.into_iter().zip(taken).enumerate() {
             let x = lines.at[k];
             // The part behind a line starts with it.
-            let line = if d == 0 {
-                sheets[k].iso_u(x)
-            } else {
-                sheets[k].iso_v(x)
-            };
+            let line = if d == 0 { sheets[k].iso_u(x) } else { sheets[k].iso_v(x) };
             for s in &mut stops {
                 if period > 0.0 {
                     s.0 = y0 + (s.0 - y0).rem_euclid(period);
@@ -559,9 +534,7 @@ impl Solid<'_, '_, '_> {
                 let (a, b) = (stops[i], stops[(i + 1) % n]);
                 let end = if i + 1 < n { b.0 } else { b.0 + period };
                 let mid = 0.5 * (a.0 + end);
-                let known = taken
-                    .iter()
-                    .any(|&(c, half)| sheet.step(1 - d, mid, c).abs() < half);
+                let known = taken.iter().any(|&(c, half)| sheet.step(1 - d, mid, c).abs() < half);
                 if known || end - a.0 < 1e-9 * (y1 - y0) || !outline.contains(sheet, place(mid)) {
                     continue;
                 }
@@ -659,8 +632,7 @@ impl Solid<'_, '_, '_> {
                     tips: [from, to].map(|v| {
                         let p = self.vertices.get(v as usize)?.p;
                         let tips = &lines.sheet.tips;
-                        tips.iter()
-                            .position(|t| t.d != lines.d && t.p.dist(p) < 1e-6)
+                        tips.iter().position(|t| t.d != lines.d && t.p.dist(p) < 1e-6)
                     }),
                     along: Some(k),
                 });
@@ -675,11 +647,7 @@ impl Lines<'_> {
         if let Some(k) = p.along {
             let y = |i: usize| get(p.at[i], 1 - self.d);
             let up = y(p.at.len() - 1) > y(0);
-            return if up == self.before_runs_up() {
-                self.before(k)
-            } else {
-                k
-            };
+            return if up == self.before_runs_up() { self.before(k) } else { k };
         }
         // The place furthest from all lines leaves no doubt. Between two places
         // on lines the middle is one too.
@@ -704,18 +672,10 @@ impl Lines<'_> {
             if let (Some(i), Some(_)) = (p.tips[1], q.tips[0]) {
                 let tip = &sheet.tips[i];
                 let r = 1 - tip.d;
-                let up = if (tip.d == 1) != tip.high {
-                    sign
-                } else {
-                    -sign
-                };
+                let up = if (tip.d == 1) != tip.high { sign } else { -sign };
                 let way = (get(q.at[0], r) - get(end, r)) * up;
                 let t = sheet.period[r];
-                return if t > 0.0 {
-                    way.rem_euclid(t)
-                } else {
-                    way.abs()
-                };
+                return if t > 0.0 { way.rem_euclid(t) } else { way.abs() };
             }
             let out = long(q.at[0], q.at[1]);
             let turn = sign * (atan2(back.y, back.x) - atan2(out.y, out.x));
@@ -756,11 +716,8 @@ fn chain(lines: &Lines, pieces: Vec<Piece>) -> Option<Loops> {
 /// the way round.
 fn lines(s: &NurbsSurface, along_v: bool) -> Vec<f64> {
     let mut out: Vec<f64> = s.creases(along_v).collect();
-    let (r, closed) = if along_v {
-        (s.domain().1, s.closed_v())
-    } else {
-        (s.domain().0, s.closed_u())
-    };
+    let (r, closed) =
+        if along_v { (s.domain().1, s.closed_v()) } else { (s.domain().0, s.closed_u()) };
     if !closed && !ends_meet(s, along_v) {
         return out;
     }
@@ -776,11 +733,7 @@ fn lines(s: &NurbsSurface, along_v: bool) -> Vec<f64> {
             .iter()
             .copied()
             .min_by(|a, b| (a - far).abs().total_cmp(&(b - far).abs()));
-        out.push(
-            joint
-                .filter(|x| (x - far).abs() < 0.2 * period)
-                .unwrap_or(far),
-        );
+        out.push(joint.filter(|x| (x - far).abs() < 0.2 * period).unwrap_or(far));
         out.sort_by(f64::total_cmp);
     }
     out
@@ -812,11 +765,7 @@ pub fn simplest(c: NurbsCurve) -> (Curve, f64, f64) {
         Some(Curve::Circle { f, r }) => {
             let full = ends.0.dist(ends.1) < 1e-9 * r;
             let circle = Curve::Circle { f, r };
-            let t = if full {
-                TAU
-            } else {
-                circle.project(ends.1, 0.0)
-            };
+            let t = if full { TAU } else { circle.project(ends.1, 0.0) };
             (circle, 0.0, t)
         }
         _ => (Curve::Nurbs(Arc::new(c)), a, b),
