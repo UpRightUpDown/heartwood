@@ -199,9 +199,7 @@ impl RayHits {
 /// [`ray`] for many pairs of origin and direction. The answers are the same. The
 /// rays share the way down the box tree, and large batches use all threads.
 pub fn rays_many(body: &Body, rays: &[(Point, Vec3)]) -> RayHits {
-    let mut blocks = in_blocks(rays, 1 << 9, |rays| {
-        let mut out = RayHits::default();
-        out.ends.reserve(rays.len());
+    let block = |rays: &[(Point, Vec3)], out: &mut RayHits| {
         let units: Vec<Option<Vec3>> = rays.iter().map(|r| r.1.try_unit()).collect();
         let good = |i: &u32| units[*i as usize].is_some();
         let which: Vec<u32> = (0..rays.len() as u32).filter(good).collect();
@@ -240,13 +238,21 @@ pub fn rays_many(body: &Body, rays: &[(Point, Vec3)]) -> RayHits {
             out.ends.push(out.hits.len());
             from = to;
         }
-        out
-    });
-    if blocks.len() == 1 {
-        return blocks.pop().unwrap();
-    }
+    };
+    const SIZE: usize = 1 << 9;
     let mut out = RayHits::default();
     out.ends.reserve(rays.len());
+    if !shared(rays.len(), SIZE) {
+        // Straight into one list, so that no hit is there twice.
+        rays.chunks(SIZE).for_each(|rays| block(rays, &mut out));
+        return out;
+    }
+    let blocks = in_blocks(rays, SIZE, |rays| {
+        let mut out = RayHits::default();
+        out.ends.reserve(rays.len());
+        block(rays, &mut out);
+        out
+    });
     out.hits.reserve(blocks.iter().map(|b| b.hits.len()).sum());
     for b in blocks {
         let before = out.hits.len();
@@ -366,12 +372,22 @@ pub fn contains_many(body: &Body, points: &[Point], tol: f64) -> Vec<Side> {
     out
 }
 
+/// Whether a batch is large enough for blocks of this size on several threads, and
+/// there are several.
+fn shared(len: usize, size: usize) -> bool {
+    #[cfg(feature = "parallel")]
+    let threads = rayon::current_num_threads();
+    #[cfg(not(feature = "parallel"))]
+    let threads = 1;
+    threads > 1 && len >= 2 * size
+}
+
 /// Cuts a batch into blocks of fixed size, and works on them on all threads when
 /// there are several. The results come in the order of the blocks. As no answer
 /// depends on another one, the number of threads makes no difference.
 fn in_blocks<Q: Sync, R: Send>(all: &[Q], size: usize, work: impl Fn(&[Q]) -> R + Sync) -> Vec<R> {
     #[cfg(feature = "parallel")]
-    if all.len() >= 2 * size {
+    if shared(all.len(), size) {
         use rayon::prelude::*;
         return all.par_chunks(size).map(&work).collect();
     }
@@ -386,7 +402,7 @@ fn fill<Q: Sync, A: Send>(
     work: impl Fn(&[Q], &mut [A]) + Sync,
 ) {
     #[cfg(feature = "parallel")]
-    if all.len() >= 2 * size {
+    if shared(all.len(), size) {
         use rayon::prelude::*;
         let blocks = all.par_chunks(size).zip(out.par_chunks_mut(size));
         return blocks.for_each(|(q, a)| work(q, a));
