@@ -184,3 +184,38 @@ fn mirrored_bodies_are_solids() {
     let cones = wall.faces().filter(|f| matches!(f.1.surface, Surface::Cone { .. }));
     assert_eq!(cones.map(|f| f.1.sense).collect::<Vec<_>>(), [false]);
 }
+
+/// Two cubes that touch at a corner have a vertex each there. When another solid gets to
+/// this place the edges of both go to one vertex, and the other one has to go.
+#[test]
+fn two_vertices_at_one_place_become_one() {
+    use heartwood::boolean::{intersect, subtract, union};
+    let mut a = block(&W, Vec3::splat(2.0));
+    a.append(&block(&W.at(Vec3::splat(2.0)), Vec3::splat(2.0)));
+    for x in [vec3(2.0, 1.0, 1.0), vec3(1.0, 2.0, 2.0), vec3(2.0, 2.0, 1.0), vec3(0.0, 2.0, 1.0)] {
+        for y in [vec3(4.0, 3.0, 2.0), vec3(2.0, 4.0, 2.0), vec3(3.0, 0.0, 3.0)] {
+            let size = (y - x).abs();
+            if size.x.min(size.y).min(size.z) == 0.0 {
+                continue;
+            }
+            let b = heartwood::primitives::block_between(x, y);
+            let shared = |o: f64| {
+                let past =
+                    |i: usize| (x[i].max(y[i]).min(o + 2.0) - x[i].min(y[i]).max(o)).max(0.0);
+                past(0) * past(1) * past(2)
+            };
+            let (common, whole) = (shared(0.0) + shared(2.0), size.x * size.y * size.z);
+            for (got, want) in [
+                (union(&a, &b), 16.0 + whole - common),
+                (subtract(&a, &b), 16.0 - common),
+                (subtract(&b, &a), whole - common),
+                (intersect(&a, &b), common),
+            ] {
+                let got = got.unwrap();
+                assert_eq!(check(&got, 1e-9), Ok(()), "{x:?} {y:?}");
+                let volume = if got.is_empty() { 0.0 } else { mass(&got).volume };
+                assert!((volume - want).abs() < 1e-12, "{x:?} {y:?}: {volume} {want}");
+            }
+        }
+    }
+}
