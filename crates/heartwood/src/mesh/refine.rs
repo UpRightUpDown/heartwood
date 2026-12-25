@@ -16,7 +16,8 @@ pub trait Skin {
     /// the side.
     fn gap(&self, a: u32, b: u32) -> f64;
     /// Bound of the distance from the surface inside a triangle, given the ones
-    /// over its edges. May be anything smaller where an edge is the highest.
+    /// over its edges. May be anything smaller where an edge is the highest, and
+    /// anything larger than the limit and those where it is more than that.
     fn inside(&self, t: [u32; 3], gaps: [f64; 3]) -> f64;
     /// Whether a triangle looks in quite another direction than the surface.
     fn tilted(&self, _: [u32; 3]) -> bool {

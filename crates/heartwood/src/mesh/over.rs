@@ -59,7 +59,7 @@ const ASIDE: f64 = 0.05;
 
 /// Largest value on a triangle of the sum over the edges of
 /// `|l_i l_j (l_i - l_j)|`.
-const ODD: f64 = 0.1176;
+pub const ODD: f64 = 0.1176;
 
 /// What a function on a triangle may differ by from the cubic with the same
 /// values and slopes at the corners and the same value in the middle: by a

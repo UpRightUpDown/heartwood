@@ -2,7 +2,7 @@
 
 use super::Samples;
 use super::bend::Shape;
-use super::cut::{Corner, Loop, area2, cut, unroll, winding};
+use super::cut::{Corner, Cutter, Loop, area2, cut, unroll, winding};
 use super::free::mesh_free;
 use super::height;
 use super::refine::{Net, Skin, largest};
@@ -37,6 +37,9 @@ pub struct Part {
     pub tri_normals: Vec<[u32; 3]>,
     pub faces: Vec<FaceId>,
     pub bad: Vec<FaceId>,
+    /// Faces beside an edge whose steps are too long for them, and the bound
+    /// there in parts of the chord height.
+    pub wide: Vec<(FaceId, f64)>,
     /// Bound of the distance between the triangles and their surfaces, without
     /// the bad faces.
     pub high: f64,
@@ -152,11 +155,16 @@ pub fn mesh_face(sh: &Shared, id: FaceId, face: &Face, part: &mut Part, w: &mut 
                 for closer in [1.0, 0.4, 0.16] {
                     part.truncate(mark);
                     done = mesh_free(sh, face, s, shape, closer, part, w);
-                    if done == Ok(true) {
+                    if done.as_ref().is_ok_and(|d| d.upright) {
                         break;
                     }
                 }
-                done.map(|ok| upright = ok)
+                done.map(|d| {
+                    upright = d.upright;
+                    if d.high > sh.chord * (1.0 + 1e-9) {
+                        part.wide.push((id, d.high / sh.chord));
+                    }
+                })
             }
         },
         s => match walls(sh, face, s, part) {
@@ -803,6 +811,12 @@ fn sphere_axis(sh: &Shared, face: &Face, f: &Frame, r: f64, w: &Work) -> Frame {
     Frame::from_zx(f.o, *best.1, f.x)
 }
 
+impl Cutter for Sheet<'_, '_> {
+    fn make(&mut self, q: Vec2) -> Corner {
+        Sheet::make(self, q)
+    }
+}
+
 /// Returns whether all triangles face the right way.
 fn curved(
     sh: &Shared,
@@ -1044,9 +1058,9 @@ fn general(mut sheet: Sheet, mut loops: Vec<Loop>, sweep: &mut Sweep) -> Result<
         )
     };
     if !simple {
-        loops = cut(&loops, 0, torus, dy, &mut |q| sheet.make(q))?;
+        loops = cut(&loops, 0, torus, dy, &mut sheet)?;
         if torus {
-            loops = cut(&loops, 1, false, dx, &mut |q| sheet.make(q))?;
+            loops = cut(&loops, 1, false, dx, &mut sheet)?;
         }
     }
     let scale = |q: Vec2| vec2(q.x / dx, q.y / dy);

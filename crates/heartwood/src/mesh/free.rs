@@ -6,9 +6,9 @@
 //! the boundary is triangulated in the plane of the parameters and improved.
 
 use super::bend::{Bend, Bends, Map, Shape};
-use super::cut::{Corner, Loop, area2, cut, unroll, winding};
+use super::cut::{Corner, Cutter, Loop, area2, cut, unroll, winding};
 use super::face::{Part, Shared, Work, around, arr, arr32, heights, level, steady, vec};
-use super::over::{Look, Spot, Stop, tilted};
+use super::over::{Look, ODD, Spot, Stop, tilted};
 use super::refine::{Net, Skin, TWIST, largest};
 use super::rows::{Levels, Limits, NONE, Plan, Pt, Rows};
 use super::triangulate::{Sweep, Tangled, orient2d};
@@ -46,10 +46,23 @@ struct Sheet<'a, 'b> {
     size2: f64,
     /// Places all over the surface with their parameters, made when needed.
     grid: Vec<(Point, Vec2)>,
+    /// The largest distance of a point of the boundary from the surface.
+    off: f64,
+    /// Bound of the distance between the triangles and the surface, as if the
+    /// points of the boundary were on it.
+    high: f64,
 }
 
-/// Triangulates a face. Returns whether all triangles face the right way. The
-/// rows of points inside follow the surface to `closer` times the chord height.
+/// What came out of meshing a face.
+pub struct Done {
+    /// Whether all triangles face the right way.
+    pub upright: bool,
+    /// Bound of the distance from the surface, as if the edges were on it.
+    pub high: f64,
+}
+
+/// Triangulates a face. The rows of points inside follow the surface to `closer`
+/// times the chord height.
 pub fn mesh_free(
     sh: &Shared,
     face: &Face,
@@ -58,7 +71,7 @@ pub fn mesh_free(
     closer: f64,
     part: &mut Part,
     w: &mut Work,
-) -> Result<bool, Tangled> {
+) -> Result<Done, Tangled> {
     w.collect(sh, face);
     let srf = s.surface();
     if w.drop_flat() > 0 && w.ids.is_empty() {
@@ -67,7 +80,7 @@ pub fn mesh_free(
         let ends = s.ends();
         let round = srf.closed_u() && srf.closed_v();
         let endless = round || ends.0.is_some() && ends.1.is_some();
-        return if endless { Err(Tangled) } else { Ok(true) };
+        return if endless { Err(Tangled) } else { Ok(Done { upright: true, high: 0.0 }) };
     }
     let base = part.normals.len();
     let mut sheet = Sheet {
@@ -84,6 +97,8 @@ pub fn mesh_free(
         base,
         size2: size2(srf),
         grid: Vec::new(),
+        off: 0.0,
+        high: 0.0,
     };
     let mut feet = Vec::with_capacity(w.ids.len());
     for l in w.loops() {
@@ -113,10 +128,10 @@ pub fn mesh_free(
         ..lim
     };
     let left = sheet.fill(&bends, &rows, loops)?;
-    if left.is_empty() {
-        return Ok(true);
-    }
-    sheet.rest(&bends, &lim, left, &mut w.sweep)
+    let upright = left.is_empty() || sheet.rest(&bends, &lim, left, &mut w.sweep)?;
+    let high = sheet.high;
+    sheet.part.high = sheet.part.high.max(high + sheet.aside());
+    Ok(Done { upright, high })
 }
 
 fn size2(srf: &NurbsSurface) -> f64 {
@@ -137,12 +152,24 @@ fn spread(breaks: &[f64], degree: usize) -> Vec<f64> {
 }
 
 impl<'a> Sheet<'a, '_> {
+    /// How much further from the surface a triangle may be because the points of
+    /// the boundary are not on it. In terms of [`super::over`] `F` is not zero at
+    /// the corners then. The straight part that this adds is no larger than it is
+    /// there, and the slopes along the edges change by the differences, which
+    /// come to at most twice that.
+    fn aside(&self) -> f64 {
+        (1.0 + 2.0 * ODD) * self.off
+    }
+
     fn limits(&self, shape: Shape) -> Limits {
         let straight = shape == Shape::Straight;
         let chord = self.sh.chord;
+        // Room for edges that are nearly on the surface. No mesh is within the
+        // chord height beside those that are far from it.
+        let aside = Some(self.aside()).filter(|a| *a <= 0.01 * chord).unwrap_or(0.0);
         Limits {
             // Points are off by rounding in any case.
-            height: chord + 1e-15 * self.size2.sqrt(),
+            height: chord - aside + 1e-15 * self.size2.sqrt(),
             reach2: 8.0 * chord * 0.96,
             angle: self.sh.angle,
             straight,
@@ -209,10 +236,14 @@ impl<'a> Sheet<'a, '_> {
     fn feet(&mut self, ids: &[u32], out: &mut Vec<Foot>) {
         let from = out.len();
         let n = ids.len();
+        let mut off = self.off;
         out.extend(ids.iter().map(|&i| {
             let p = self.pos(i);
             let poles = self.s.poles();
             let pole = poles.iter().position(|x| x.p.dist2(p) < 1e-14);
+            if let Some(k) = pole {
+                off = off.max(poles[k].p.dist(p));
+            }
             Foot {
                 uv: vec2(0.0, 0.0),
                 normal: Vec3::ZERO,
@@ -220,6 +251,7 @@ impl<'a> Sheet<'a, '_> {
                 pole: pole.map(|x| x as u32),
             }
         }));
+        self.off = off;
         let out = &mut out[from..];
         let Some(first) = out.iter().position(|f| f.pole.is_none()) else {
             return;
@@ -245,8 +277,9 @@ impl<'a> Sheet<'a, '_> {
             let (uv, normal) = found.unwrap_or_else(|| self.find(p));
             out[i].uv = uv;
             out[i].normal = normal * self.map.flip;
-            let (_, du, dv) = self.srf.d1(uv.x, uv.y);
+            let (q, du, dv) = self.srf.d1(uv.x, uv.y);
             out[i].slopes = [du, dv];
+            self.off = self.off.max(p.dist(q));
             last = Some(match last {
                 Some((q, old, ..)) => (p, uv, self.way(uv, old), p.dist(q)),
                 None => (p, uv, vec2(0.0, 0.0), 0.0),
@@ -694,7 +727,7 @@ impl<'a> Sheet<'a, '_> {
                 self.emit([&c[0], &c[1], &c[2]]);
             }
         }
-        self.part.high = self.part.high.max(high);
+        self.high = self.high.max(high);
         let mut left = others;
         for l in outline {
             left.push(
@@ -832,12 +865,12 @@ impl<'a> Sheet<'a, '_> {
             (0.5 * lim.reach2 / most.max(1e-300)).sqrt()
         };
         if cx {
-            loops = cut(&loops, 0, cy, step(0), &mut |q| self.make(q))?;
+            loops = cut(&loops, 0, cy, step(0), &mut Seam { sheet: self, bends, lim })?;
         } else if cy {
             loops.iter_mut().for_each(|l| unroll(l, false, true));
         }
         if cy {
-            loops = cut(&loops, 1, false, step(1), &mut |q| self.make(q))?;
+            loops = cut(&loops, 1, false, step(1), &mut Seam { sheet: self, bends, lim })?;
         }
         Ok(loops)
     }
@@ -880,7 +913,7 @@ impl<'a> Sheet<'a, '_> {
         let FreeSkin {
             corners, places, ..
         } = skin;
-        self.part.high = self.part.high.max(high);
+        self.high = self.high.max(high);
         // Edges along which the surface twists too far need more points.
         let mut upright = loops.iter().all(|l| {
             let ends = (0..l.len()).map(|i| [&l[i], &l[(i + 1) % l.len()]]);
@@ -1008,6 +1041,37 @@ fn surrounds(l: &[Corner], p: Vec2) -> bool {
     inside
 }
 
+/// A face while it is cut open.
+struct Seam<'a, 'b, 'c> {
+    sheet: &'c mut Sheet<'a, 'b>,
+    bends: &'c Bends,
+    lim: &'c Limits,
+}
+
+impl Cutter for Seam<'_, '_, '_> {
+    fn make(&mut self, q: Vec2) -> Corner {
+        self.sheet.make(q)
+    }
+
+    /// The points along a cut stay as they are when the triangles beside it are
+    /// improved, so it needs some room below the limit. A triangle with two equal
+    /// corners is as far from the surface as its long side.
+    fn long(&self, a: &Corner, b: &Corner) -> bool {
+        let look = Look {
+            srf: self.sheet.srf,
+            map: self.sheet.map,
+            bends: self.bends,
+        };
+        let [a, b] = [a, b].map(|c| Stop {
+            spot: self.sheet.spot(c),
+            q: c.q,
+            cell: self.bends.cell_of(c.q),
+        });
+        let most = 0.75 * self.lim.height;
+        look.inside([&a, &b, &b], most) > most
+    }
+}
+
 /// What is known about a corner.
 struct Place {
     spot: Spot,
@@ -1068,7 +1132,19 @@ impl Skin for FreeSkin<'_, '_, '_> {
         let g = self.look.over(&s, &t);
         // The height in the middle says more about the triangles beside it, but
         // it is only right as long as the edge is within the limit.
-        if g.most > self.limit || self.straight {
+        if g.most > self.limit {
+            // The surface may be closer than along its normal. A triangle with two
+            // equal corners is as far from it as the edge.
+            if g.most < 1.1 * self.limit {
+                let bound = self.look.inside([&s, &t, &t], self.limit);
+                if bound <= self.limit {
+                    return bound.copysign(g.mid);
+                }
+            }
+            // Over an edge of the boundary this is what the triangles beside it
+            // have to keep to, and they are a little higher.
+            (1.02 * g.most).copysign(g.mid)
+        } else if self.straight {
             g.most.copysign(g.mid)
         } else {
             g.mid
@@ -1076,12 +1152,9 @@ impl Skin for FreeSkin<'_, '_, '_> {
     }
 
     fn inside(&self, c: [u32; 3], g: [f64; 3]) -> f64 {
-        if largest(g) > self.limit {
-            return largest(g);
-        }
         let q = |k: usize| self.corners[c[k] as usize].q;
         let s = [0, 1, 2].map(|k| self.stop(c[k], (q((k + 1) % 3) + q((k + 2) % 3)) * 0.5));
-        self.look.inside([&s[0], &s[1], &s[2]], self.limit)
+        self.look.inside([&s[0], &s[1], &s[2]], self.limit.max(largest(g)))
     }
 
     fn tilted(&self, t: [u32; 3]) -> bool {

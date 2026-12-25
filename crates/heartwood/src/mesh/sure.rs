@@ -1030,13 +1030,22 @@ fn smooth(srf: &NurbsSurface, k: usize, i: [usize; 2], j: usize) -> bool {
 fn jump(s: &Source, from: [&Vec<usize>; 2], k: usize, i: usize, o: usize, cells: [&Sure; 2]) -> Jump {
     let before = from[k][if i > 0 { i } else { from[k].len() } - 1] + 1;
     let here = from[k][i];
-    let jet = |line: usize, end: usize| {
-        let end = from[1 - k][o] + end;
-        let d = if k == 0 { (s.jet)(line, end) } else { (s.jet)(end, line) };
+    let jet = |side: usize, end: usize| {
+        let (line, end) = ([before, here][side], from[1 - k][o] + end);
+        let d = if before != here {
+            *if k == 0 { (s.jet)(line, end) } else { (s.jet)(end, line) }
+        } else {
+            // The line is not there twice when both sides looked the same at the
+            // places that were tried.
+            let (v, w) = (s.lines[k], s.lines[1 - k][end]);
+            let x = v[line] + (side as f64 - 0.5) * 1e-9 * (v[v.len() - 1] - v[0]);
+            let uv = s.map.uv(if k == 0 { vec2(x, w) } else { vec2(w, x) });
+            s.srf.d2(uv.x, uv.y)
+        };
         if (k == 0) != s.map.turn { (d.du, d.duu) } else { (d.dv, d.dvv) }
     };
     let ends = [0, 1].map(|e| {
-        let ((_, low), (first, high)) = (jet(before, e), jet(here, e));
+        let ((_, low), (first, high)) = (jet(0, e), jet(1, e));
         (first, high - low)
     });
     // Where parts of the same curve meet the second derivatives often differ by

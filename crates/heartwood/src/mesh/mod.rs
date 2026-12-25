@@ -121,29 +121,54 @@ fn run(body: &Body, opt: &MeshOptions, parallel: bool, out: &mut Mesh) {
         opt.chord > 0.0 && opt.angle > 0.0,
         "mesh tolerances must be positive"
     );
-    let mut finer: Vec<u8> = Vec::new();
-    attempt(body, opt, &finer, parallel, out);
+    let mut finer: Vec<Finer> = Vec::new();
+    let mut wide = attempt(body, opt, &finer, parallel, out);
     for _ in 0..4 {
-        if out.bad_faces.is_empty() {
+        if out.bad_faces.is_empty() && wide.is_empty() {
             break;
         }
-        finer.resize(body.edges.capacity(), 0);
+        finer.resize(body.edges.capacity(), Finer::default());
         for f in &out.bad_faces {
             for fin in body.face(*f).fins() {
-                finer[fin.edge.0 as usize] += 1;
+                finer[fin.edge.0 as usize].level += 1;
+            }
+        }
+        // Points along an edge are placed by how it bends at a few places. That
+        // is no bound, and what is a little too far needs steps that are a little
+        // shorter. An edge with few of them only changes by a whole step.
+        for (f, high) in &wide {
+            for fin in body.face(*f).fins() {
+                finer[fin.edge.0 as usize].part *= 0.8 / high;
             }
         }
         let mut next = Mesh::default();
-        attempt(body, opt, &finer, parallel, &mut next);
+        let more = attempt(body, opt, &finer, parallel, &mut next);
         if next.bad_faces.len() > out.bad_faces.len() {
             break;
         }
-        *out = next;
+        (*out, wide) = (next, more);
     }
 }
 
+/// How much closer than usual the points of an edge have to be.
+#[derive(Clone, Copy)]
+struct Finer {
+    /// Each level makes steps about a third as long.
+    level: u8,
+    /// Part of the chord height that is used.
+    part: f64,
+}
+
+impl Default for Finer {
+    fn default() -> Finer {
+        Finer { level: 0, part: 1.0 }
+    }
+}
+
+/// Returns the faces that are further from their surfaces than allowed because
+/// of the edges around them, and how far that is in parts of the chord height.
 #[cfg_attr(not(feature = "parallel"), allow(unused_labels))]
-fn attempt(body: &Body, opt: &MeshOptions, finer: &[u8], parallel: bool, out: &mut Mesh) {
+fn attempt(body: &Body, opt: &MeshOptions, finer: &[Finer], parallel: bool, out: &mut Mesh) -> Vec<(FaceId, f64)> {
     let angle = opt.angle.min(FRAC_PI_2);
     let mut pos = std::mem::take(&mut out.positions);
     let faces: Vec<FaceId> = body.faces().map(|(id, _)| id).collect();
@@ -207,6 +232,7 @@ fn attempt(body: &Body, opt: &MeshOptions, finer: &[u8], parallel: bool, out: &m
             tri_normals: std::mem::take(&mut out.triangle_normals),
             faces: std::mem::take(&mut out.face_of_triangle),
             bad: std::mem::take(&mut out.bad_faces),
+            wide: Vec::new(),
             high: 0.0,
         };
         part.normals.clear();
@@ -217,6 +243,7 @@ fn attempt(body: &Body, opt: &MeshOptions, finer: &[u8], parallel: bool, out: &m
         vec![work(&faces, total, part)]
     };
     let high = parts.iter().fold(0.0, |a: f64, p| a.max(p.high));
+    let wide = parts.iter().flat_map(|p| p.wide.iter().copied()).collect();
     if parts.len() == 1 {
         let p = parts.into_iter().next().unwrap();
         pos.extend_from_slice(&p.points);
@@ -230,6 +257,7 @@ fn attempt(body: &Body, opt: &MeshOptions, finer: &[u8], parallel: bool, out: &m
     }
     out.positions = pos;
     out.deviation = high;
+    wide
 }
 
 /// Puts the parts one after the other and renumbers what they made.
@@ -405,7 +433,7 @@ fn sample_edges(
     shapes: &[Shape],
     chord: f64,
     angle: f64,
-    finer: &[u8],
+    finer: &[Finer],
     parallel: bool,
     pos: &mut Vec<[f64; 3]>,
 ) -> Vec<Samples> {
@@ -457,8 +485,9 @@ fn sample_edges(
                 body.get_face(u.face)
                     .is_some_and(|f| doubly_curved(f, shapes.get(u.face.0 as usize)))
             });
-            let level = finer.get(id.0 as usize).map_or(0, |&k| k as u32);
-            let fine = powi(0.125, level);
+            let Finer { level, part } = finer.get(id.0 as usize).copied().unwrap_or_default();
+            let level = level as u32;
+            let fine = powi(0.125, level) * part;
             let chord = if round { 0.5 * chord } else { chord } * fine;
             let angle = angle * fine.sqrt();
             // A face may twist along an edge that is straight, and a loop of two
