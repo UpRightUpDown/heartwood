@@ -390,7 +390,7 @@ fn a_short_arc_of_a_long_circle_meets_a_small_ring() {
             for i in 0..200 {
                 let axis = vec3(r.unit() - 0.5, r.unit() - 0.5, r.unit() - 0.5);
                 let mut ring = Frame::from_z(vec3(0.0, 8.0 * r.unit() - 4.0, 0.0), axis);
-                ring.o = ring.o + ring.x;
+                ring.o += ring.x;
                 let s = Surface::Torus { f: ring, major: 1.0, minor: 0.3 };
                 let end = 10.0 / big;
                 let found = curve_surface(&c, -end, end, &s, 1e-7);
