@@ -96,7 +96,7 @@ The table shows the kernel at commit 7e14cb7 together with the repairs of this b
 | `Ray::enter`, `Tree`, `Bvh` | bounds: every box that is met | 0 of 192,413 wrong | 0 of 199,977 wrong | yes, 1.0 times the tight one | exact |
 | **Masses and meshes** | | | | | |
 | `mass`: volume | the volume within `Mass::error` | relative 2.0e-8 | relative 3.7e-9 | yes near the origin, no far away (fault 22). Median 30 to 60 times the real error | 1e-9 of the volume |
-| `mesh`: distance from the surface | at most `chord` | 1.2 times `chord` | PARTS times `chord` | yes, since the repair (fault 23), but for the rounding of the coordinates. Usually 0.96. Every mesh was closed | a promise to the user |
+| `mesh`: distance from the surface | at most `chord` | 1.2 times `chord` | 1.000 times `chord`, 0 of 46,807 broken | yes, since the repair (fault 23), but for the rounding of the coordinates. Usually 0.96. Every mesh was closed | a promise to the user |
 
 Helpers that only serve one of these functions are measured through it. The section on what was not measured names the rest.
 
