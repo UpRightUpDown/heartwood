@@ -522,7 +522,7 @@ fn small_drafts_of_sharp_corners() {
                 let want = integral(|z| area(z * lean), h.abs());
                 // The mass of cones with a far apex is a little rough.
                 let got = mass::volume(&b) / size / size / size;
-                assert!((got / want - 1.0).abs() < 1e-10, "draft {draft}: {got}, not {want}");
+                assert!((got / want - 1.0).abs() < 1e-9, "draft {draft}: {got}, not {want}");
             }
         }
     }

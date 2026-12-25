@@ -1188,7 +1188,9 @@ mod tests {
                 let t = c.t0 + (c.t1 - c.t0) * i as f64 / 200.0;
                 let p = c.curve.eval(t);
                 let e = a.dist(p).abs().max(b.dist(p).abs());
-                assert!(e < 1e-9, "{a:?} {b:?} at {t}: {e} {p:?}");
+                // Curves on slim cones go far beyond the box, where rounding is larger.
+                let fine = 1e-9f64.max(1e-12 * p.norm());
+                assert!(e < fine, "{a:?} {b:?} at {t}: {e} {p:?}");
             }
         }
         (curves.len(), singular.len())
