@@ -53,7 +53,9 @@ pub(super) const PIPE_TOLERANCE: f64 = EXACT;
 /// without turning about it.
 ///
 /// Lines sweep like extrusions and arcs like turns. Where two lines meet at an
-/// angle, both are cut on the plane halfway between them. Along a free-form curve
+/// angle, both are cut on the plane halfway between them. An arc can have such a corner
+/// with a line or an arc in its own plane. There the walls over one point of the profile
+/// go on straight until they meet, or end where they cross. Along a free-form curve
 /// the walls are free-form surfaces with a [`tolerance`](PipeOptions::tolerance) of
 /// a hundredth of [`TOL`]. A closed path gives a ring without ends.
 ///

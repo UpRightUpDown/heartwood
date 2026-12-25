@@ -45,6 +45,9 @@ fn a_file_can_describe_its_schema() {
     // A node of a type that no table has, in front of all others.
     let i = d.list(999, 3, vec![P(body), F(1.0), NoF, F(3.0)]);
     d.nodes.rotate_right(1);
+    // One without a list, whose description is shorter by a truth value.
+    d.add(998, vec![P(body)]);
+    d.nodes.rotate_right(1);
     for data in [d.text(), d.binary()] {
         close(volume(&data), 30.0);
         let f = File::parse(&data).unwrap();
@@ -58,10 +61,19 @@ fn a_file_can_describe_its_schema() {
 
 #[test]
 fn nodes_can_have_user_fields() {
-    let mut d = block(Pose::HOME).finish();
+    let mut m = block(Pose::HOME);
+    // Texts and definitions of attributes have none.
+    let name = text(&mut m.doc, "block");
+    m.attributes = attribute(&mut m.doc, "SDL/TYSA_NAME", name, 0);
+    let mut d = m.finish();
     d.user = 2;
     close(volume(&d.text()), 30.0);
     close(volume(&d.binary()), 30.0);
+    // Whether a type of a later version has them is not known.
+    d.carried = true;
+    d.list(999, 1, vec![P(2), F(1.0)]);
+    d.nodes.rotate_right(1);
+    assert_eq!(complaint(&d.text()).kind, ErrorKind::Unsupported);
 }
 
 #[test]
@@ -152,6 +164,14 @@ fn an_assembly_with_names_and_colours() {
     assert_eq!(at.len(), 2);
     assert!(at[0].dist(vec3(1.0, 1.5, 2.5)) < 1e-12);
     assert!(at[1].dist(vec3(10.0 - 1.5, 1.0, 2.5)) < 1e-12);
+    // The scale of a motion is the last step, after the shift.
+    let mut twice = d.clone();
+    twice.node(turn).values[14] = F(2.0);
+    twice.node(turn).values[15] = D(7);
+    let x2 = read(&twice.text()).unwrap();
+    let big = mass(&x2.assembly.body(&x2.assembly.placed()[1]));
+    assert!(big.centroid.dist(vec3(20.0 - 3.0, 2.0, 5.0)) < 1e-12, "{:?}", big.centroid);
+    close(big.volume, 240.0);
     assert_eq!(x.colours[0].body, Some([1.0, 0.25, 0.0]));
     let blue: Vec<_> = x.colours[0].faces.iter().flatten().collect();
     assert_eq!(blue, [&[0.0, 0.0, 1.0]]);
@@ -306,7 +326,7 @@ fn random_damage() {
             }
             if let Ok(x) = read(&bad) {
                 for s in &x.assembly.solids {
-                    heartwood::topo::check(&s.body, s.tolerance.max(1e-6)).unwrap();
+                    heartwood::topo::check(&s.body, 1e-6).unwrap();
                 }
             }
         }

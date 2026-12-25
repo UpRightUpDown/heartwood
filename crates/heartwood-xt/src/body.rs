@@ -392,7 +392,7 @@ fn expect(n: Node, kind: u16) -> Result<()> {
 }
 
 /// Whether a face, a curve or a surface runs the way that its shape does.
-fn sense(n: Node) -> Result<bool> {
+pub fn sense(n: Node) -> Result<bool> {
     match n.letter("sense") {
         b'+' => Ok(true),
         b'-' => Ok(false),

@@ -23,7 +23,7 @@
 //! A sweep or a loft that would run into itself is refused. The module `onward` shows
 //! that a section moves away from where it was, which settles most of a sweep at
 //! once. The module `apart` proves for single walls that they stay clear of each
-//! other, and what it cannot prove counts as a contact.
+//! other. What it cannot prove is refused too, with an error that says so.
 //!
 //! The results are as plain as those of booleans: no seams, one face for
 //! neighbours on one surface, and an edge wherever two different surfaces meet,
@@ -36,6 +36,7 @@ mod carrier;
 mod clash;
 mod coil;
 mod contact;
+mod corner;
 mod draw;
 mod elbow;
 mod extrude;
@@ -67,6 +68,7 @@ use crate::math::vec::vec2;
 use std::fmt;
 
 pub use coil::{Helix, coil, coil_with};
+pub use corner::{Corner, corner, corner_radius};
 pub use draw::{Draw, Turn};
 pub use extrude::{extrude, extrude_between, extrude_drafted, extrude_symmetric};
 pub use loft::{Loft, LoftError};

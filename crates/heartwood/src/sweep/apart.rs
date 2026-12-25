@@ -819,6 +819,30 @@ mod tests {
         assert!(settled.iter().all(|&n| n > 500), "{settled:?}");
     }
 
+    /// Two bent columns side by side, with a weight in the middle of the second one. A
+    /// small weight pulls it straight, and over the first one if there is no room.
+    #[test]
+    fn weights_that_pull_one_column_over_another_are_seen() {
+        let bent = |room: f64, weight: f64| {
+            let mut net: Vec<Hom> = Vec::new();
+            for (x, y) in [(0.0, 0.0), (0.3, 1.0), (0.0, 2.0)] {
+                let w = if y == 1.0 { weight } else { 1.0 };
+                net.push([x, y, 0.0, 1.0]);
+                net.push([(x + room) * w, y * w, 0.0, w]);
+            }
+            Patch { tag: Tag { column: 0, layer: 0 }, degree: [1, 2], net }
+        };
+        let straight = |p: &Patch| ahead(&[&cell(p)]);
+        let over = |p: &Patch| at(p, 1.0, 0.5).x < at(p, 0.0, 0.5).x;
+        for (room, weight) in [(0.05, 1.0), (1.0, 0.9), (1.0, 1.1)] {
+            assert!(straight(&bent(room, weight)), "{room} {weight}");
+        }
+        for (room, weight) in [(0.05, 0.1), (0.05, 0.3), (0.01, 0.8)] {
+            let p = bent(room, weight);
+            assert!(over(&p) && !straight(&p), "{room} {weight}");
+        }
+    }
+
     #[test]
     fn a_cell_beyond_an_end_is_clear_of_it() {
         let mut rng = Rng::new(32);

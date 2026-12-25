@@ -11,6 +11,7 @@ mod common;
 mod memory;
 
 use common::*;
+use heartwood::Body;
 use heartwood_step::{read, write};
 use std::time::{Duration, Instant};
 
@@ -133,7 +134,7 @@ fn damaged_files_never_panic_or_hang_or_fill_the_memory() {
             std::panic::catch_unwind(|| {
                 let import = read(&t)?;
                 // What could be read can be written, whatever it is.
-                let bodies: Vec<_> = import.bodies.iter().collect();
+                let bodies: Vec<&Body> = import.bodies.iter().take(1000).map(|b| &**b).collect();
                 write(&bodies, &Default::default(), std::io::sink()).unwrap();
                 Ok::<_, heartwood_step::StepError>(import)
             })

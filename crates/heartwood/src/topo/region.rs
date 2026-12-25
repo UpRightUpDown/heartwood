@@ -43,6 +43,8 @@ pub(crate) enum Spot {
 #[derive(Debug)]
 pub(crate) struct Places {
     region: Region,
+    /// The largest gap of an edge, or radius of a vertex that counts as loose.
+    pub gap: f64,
     fins: u32,
     /// Searches for edges without a tree.
     asked: AtomicU32,
@@ -53,6 +55,7 @@ impl Places {
     pub fn new(body: &Body, face: &Face) -> Places {
         Places {
             region: Region::new(body, face),
+            gap: if body.loose > 0.0 { largest_gap(body, face) } else { 0.0 },
             fins: face.loops.iter().map(|l| l.len()).sum::<usize>() as u32,
             asked: AtomicU32::new(0),
             edges: OnceLock::new(),
@@ -90,6 +93,12 @@ impl Places {
             }
         }
     }
+}
+
+fn largest_gap(body: &Body, face: &Face) -> f64 {
+    let edges = face.fins().map(|x| body.edge(x.edge));
+    let radius = |v: VertId| if v.is_some() { body.vertex(v).slack() } else { 0.0 };
+    edges.map(|e| e.geom.gap.max(radius(e.v[0])).max(radius(e.v[1]))).fold(0.0, f64::max)
 }
 
 fn edge_tree(body: &Body, face: &Face) -> Tree {

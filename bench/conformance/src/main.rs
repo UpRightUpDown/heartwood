@@ -24,7 +24,7 @@ use brep_protocol::model::{self, Primitive, Side};
 use brep_protocol::{Display, Kernel, Mesh, Refusal};
 use heartwood::boolean::{self, BooleanError};
 use heartwood::mass::mass;
-use heartwood::math::{Point, Transform, Vec3, vec::vec3};
+use heartwood::math::{Point, Transform, Vec3, powi, vec::vec3};
 use heartwood::mesh::{MeshOptions, mesh};
 use heartwood::query::{self, Entity};
 use heartwood::relate::{self, RelateError};
@@ -114,10 +114,10 @@ fn closeness(tolerance: f64) -> MeshOptions {
 fn similarity(m: &[[f64; 4]; 3]) -> Result<Transform, Refusal> {
     let col = |k: usize| vec3(m[0][k], m[1][k], m[2][k]);
     let c = [col(0), col(1), col(2)];
-    let scale = c[0].cross(c[1]).dot(c[2]).abs().cbrt();
+    let scale = ((c[0].dot(c[0]) + c[1].dot(c[1]) + c[2].dot(c[2])) / 3.0).sqrt();
     let off = (0..3).flat_map(|i| (0..3).map(move |j| (i, j))).map(|(i, j)| {
         let want = if i == j { scale * scale } else { 0.0 };
-        (c[i].dot(c[j]) - want).powi(2)
+        powi(c[i].dot(c[j]) - want, 2)
     });
     // The bound is the one that the suite's definition of `transform` gives.
     if !(scale > 0.0 && off.sum::<f64>().sqrt() <= 1e-8 * scale * scale) {
@@ -274,14 +274,15 @@ impl Kernel for Heartwood {
         if let Some(w) = got.warnings.iter().find(|w| w.kind == ErrorKind::Missing) {
             return Err(Refusal::failed(w.message.clone()));
         }
-        let mut bodies = got.bodies.into_iter();
-        let Some(mut all) = bodies.next() else {
+        let Some(first) = got.bodies.first() else {
             let why =
                 got.warnings.first().map_or("the file has no solid".into(), |w| w.message.clone());
             return Err(Refusal::failed(why));
         };
-        // Several solids of a file make one set.
-        bodies.for_each(|b| all.append(&b));
+        // Several solids of a file make one set. Each may be a body or a copy that shares one.
+        let first: &Body = first;
+        let mut all = first.clone();
+        got.bodies.iter().skip(1).for_each(|b| all.append(b));
         Ok(all)
     }
 

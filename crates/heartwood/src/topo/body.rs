@@ -185,13 +185,63 @@ pub struct EdgeGeom {
     pub curve: Curve,
     pub t0: f64,
     pub t1: f64,
+    /// How far the curve may be from the surfaces of the faces beside it. Zero
+    /// for an edge that is exact, as all edges are that the kernel makes.
+    pub gap: f64,
+    /// Holds everything within `gap` of the curve.
     pub bbox: Aabb,
 }
 
 impl EdgeGeom {
     pub fn new(curve: Curve, t0: f64, t1: f64) -> EdgeGeom {
         let bbox = curve.bbox(t0, t1);
-        EdgeGeom { curve, t0, t1, bbox }
+        EdgeGeom { curve, t0, t1, gap: 0.0, bbox }
+    }
+    /// The same edge, where the faces beside it may be up to `gap` away.
+    pub fn with_gap(mut self, gap: f64) -> EdgeGeom {
+        if gap != self.gap {
+            self.gap = gap;
+            self.bbox = self.curve.bbox(self.t0, self.t1).grow(gap);
+        }
+        self
+    }
+    /// How far the curve is from a surface, along its whole length.
+    pub fn off(&self, s: &Surface) -> f64 {
+        if let (Curve::Line { .. }, Surface::Plane(_)) = (&self.curve, s) {
+            return s.dist(self.start()).abs().max(s.dist(self.end()).abs());
+        }
+        const N: usize = 16;
+        let mut feet = None;
+        let mut at = |k: f64| {
+            let p = self.curve.eval(self.t0 + (self.t1 - self.t0) * k / N as f64);
+            let d = s.near_from(p, &mut feet).0.abs();
+            // On a free-form surface the last place can lead astray.
+            if s.free().is_none() || d <= 1e-9 {
+                return d;
+            }
+            let mut other = None;
+            let e = s.near_from(p, &mut other).0.abs();
+            if e < d {
+                feet = other;
+            }
+            d.min(e)
+        };
+        // Not a number is never less than anything.
+        let more = |a: (f64, f64), b: (f64, f64)| if b.1 <= a.1 { a } else { b };
+        let best = (0..=N).map(|k| (k as f64, at(k as f64))).fold((0.0, 0.0), more);
+        if best.1 <= 1e-9 {
+            return best.1;
+        }
+        // The largest distance is next to the largest of the samples.
+        let (mut lo, mut hi) = ((best.0 - 1.0).max(0.0), (best.0 + 1.0).min(N as f64));
+        let mut most = best.1;
+        for _ in 0..24 {
+            let (m, n) = (lo + (hi - lo) * 0.382, lo + (hi - lo) * 0.618);
+            let (x, y) = (at(m), at(n));
+            most = most.max(x).max(y);
+            if x < y { lo = m } else { hi = n }
+        }
+        most
     }
     pub fn start(&self) -> Point {
         self.curve.eval(self.t0)
@@ -279,6 +329,36 @@ pub struct Edge {
     pub uses: SmallVec<[EdgeUse; 2]>,
 }
 
+/// Whether a line comes closer to a loose edge than its gap, or nearly so.
+fn passes(g: &EdgeGeom, o: Point, d: Vec3, len: f64) -> bool {
+    if g.gap == 0.0 {
+        return false;
+    }
+    let Some((mut t, end)) = g.bbox.grow(0.2 * g.gap).clip_line(o, d, 0.0, len) else {
+        return false;
+    };
+    // The distance changes no faster than the way along the line, so that much of
+    // it can be left out. A line that runs beside the edge for long is in doubt.
+    for _ in 0..50 {
+        let room = g.nearest(o + d * t).1 - 1.1 * g.gap;
+        if room <= 0.1 * g.gap {
+            return true;
+        }
+        t += room;
+        if t > end {
+            return false;
+        }
+    }
+    true
+}
+
+impl Vertex {
+    /// The radius if the vertex is loose, and 0 otherwise.
+    pub(crate) fn slack(&self) -> f64 {
+        if self.tol > crate::TOL { self.tol } else { 0.0 }
+    }
+}
+
 impl Edge {
     pub fn is_ring(&self) -> bool {
         self.v[0].is_none()
@@ -292,7 +372,8 @@ impl Edge {
 #[derive(Clone, Copy, Debug)]
 pub struct Vertex {
     pub p: Point,
-    /// Radius of the ball in which the curves of the vertex meet.
+    /// Radius of the ball in which the curves of the vertex meet. A vertex where
+    /// they are off by less than [`TOL`](crate::TOL) counts as exact.
     pub tol: f64,
     /// How many ends of edges are here. Parts of a body that only touch can
     /// share a vertex, so the faces beside one edge do not show all of them.
@@ -342,6 +423,10 @@ pub struct Body {
     pub(crate) edges: Store<Edge>,
     pub(crate) verts: Store<Vertex>,
     pub(crate) index: crate::bvh::Index,
+    /// No edge has a larger gap and no vertex a larger radius, as far as they
+    /// count as loose. It stays when such an edge goes, so [`Body::gap`] can be
+    /// smaller. Zero for a body that has been exact all along.
+    pub(crate) loose: f64,
 }
 
 impl Body {
@@ -395,9 +480,49 @@ impl Body {
         self.add_vertex_tol(p, 0.0)
     }
     pub fn add_vertex_tol(&mut self, p: Point, tol: f64) -> VertId {
+        if tol > crate::TOL {
+            self.loosen(tol);
+        }
         VertId(self.verts.push(Vertex { p, tol, ends: 0 }))
     }
+    fn loosen(&mut self, gap: f64) {
+        self.loose = self.loose.max(gap);
+    }
+    /// The largest gap of an edge or radius of a vertex: how far a curve of this
+    /// body may be from its faces, or from the point where it ends. It is about
+    /// zero for a body that was made here, and about the precision of the file
+    /// for one that was read.
+    pub fn gap(&self) -> f64 {
+        let edges = self.edges().map(|(_, e)| e.geom.gap);
+        self.vertices().map(|(_, v)| v.tol).chain(edges).fold(0.0, f64::max)
+    }
+    /// The ball of a vertex holds the ends of the tubes of its edges.
+    #[cold]
+    fn nest(&mut self, v: [VertId; 2], gap: f64) {
+        for v in v.into_iter().filter(|v| v.is_some()) {
+            if self.vertex(v).tol < gap {
+                self.widen_vertex(v, gap);
+            }
+        }
+    }
+    /// Lets a vertex reach as far as `tol`.
+    pub(crate) fn widen_vertex(&mut self, v: VertId, tol: f64) {
+        self.loosen(if tol > crate::TOL { tol } else { 0.0 });
+        self.verts.get_mut(v.0).expect("no such vertex").tol = tol;
+    }
+    /// Gives an edge the same curve with a larger gap.
+    pub(crate) fn widen_edge(&mut self, e: EdgeId, geom: Arc<EdgeGeom>) {
+        self.loosen(geom.gap);
+        self.nest(self.edge(e).v, geom.gap);
+        self.edges.get_mut(e.0).expect("no such edge").geom = geom;
+    }
+    /// Adds an edge between two vertices. Where it has a gap, they get at least
+    /// that radius.
     pub fn add_edge(&mut self, geom: Arc<EdgeGeom>, v: [VertId; 2]) -> EdgeId {
+        if geom.gap > 0.0 {
+            self.loosen(geom.gap);
+            self.nest(v, geom.gap);
+        }
         self.count_ends(v, 1);
         EdgeId(self.edges.push(Edge { geom, v, uses: SmallVec::new() }))
     }
@@ -447,6 +572,24 @@ impl Body {
     /// Exchanges a face without touching the uses of its edges.
     pub(crate) fn swap_face(&mut self, f: FaceId, face: Arc<Face>) {
         *self.faces.get_mut(f.0).expect("no such face") = face;
+    }
+    /// Lets the faces at these edges forget what they worked out from them, after the
+    /// edges were widened.
+    pub(crate) fn forget_layout(&mut self, edges: &[EdgeId]) {
+        let uses = edges.iter().flat_map(|&e| &self.edge(e).uses);
+        let mut faces: Vec<FaceId> = uses.map(|u| u.face).collect();
+        faces.sort_unstable();
+        faces.dedup();
+        for f in faces {
+            let old = self.face(f);
+            let loops = old.loops.iter().map(|l| {
+                let changed = l.iter().any(|x| edges.contains(&x.edge));
+                if changed { Loop::from(&l[..]) } else { l.clone() }
+            });
+            let new = Face::with_loops(old.surface.clone(), old.sense, loops).with_tag(old.tag);
+            self.swap_face(f, Arc::new(new));
+            self.index.note_grown(f);
+        }
     }
     /// Returns whether there is such an edge.
     #[must_use]
@@ -521,7 +664,9 @@ impl Body {
                 return b.union(s.bbox_of(u, v));
             }
             face.surface.extreme_points(|p| {
-                if !b.contains(p) && self.chart(f).contains(p) {
+                // A box that is too large costs a little time, and one that is too
+                // small hides a contact.
+                if !b.contains(p) && self.chart(f).may_contain(p) {
                     b.add(p);
                 }
             });
@@ -566,13 +711,67 @@ impl Body {
     /// chart of the face, and quicker for the common kinds of face.
     #[inline]
     pub(crate) fn locate(&self, f: FaceId, p: Point, tol: f64) -> Spot {
-        self.places(self.face(f)).locate(p, tol).unwrap_or_else(|| {
-            match self.chart(f).locate(p, tol) {
-                Loc::In => Spot::In,
-                Loc::Out => Spot::Out,
-                Loc::On { .. } => Spot::On,
-            }
+        self.locate_wide(f, p, tol, 1.0)
+    }
+
+    /// The same with another width for edges that have a gap, and for loose
+    /// vertices: `tol` and `wide` times the gap.
+    #[inline]
+    pub(crate) fn locate_wide(&self, f: FaceId, p: Point, tol: f64, wide: f64) -> Spot {
+        let face = self.face(f);
+        let places = self.places(face);
+        match places.locate(p, tol + wide * places.gap) {
+            // Only some of the edges may be that wide.
+            Some(s) if s != Spot::On || places.gap == 0.0 => return s,
+            _ => {}
+        }
+        match self.chart_of(face).locate_wide(p, tol, wide) {
+            Loc::On { .. } => Spot::On,
+            _ if places.gap > 0.0 && self.at_vertex(face, p, tol, wide) => Spot::On,
+            Loc::In => Spot::In,
+            Loc::Out => Spot::Out,
+        }
+    }
+
+    /// Whether a point is within `tol` and `wide` times its radius of a loose
+    /// vertex of a face.
+    fn at_vertex(&self, face: &Face, p: Point, tol: f64, wide: f64) -> bool {
+        let ends = face.fins().flat_map(|fin| self.edge(fin.edge).v);
+        ends.filter(|v| v.is_some()).map(|v| self.vertex(v)).any(|v| {
+            let r = v.slack();
+            r > 0.0 && v.p.dist(p) <= tol + wide * r
         })
+    }
+
+    /// Whether a line from `o` along the unit vector `d` passes a loose edge or
+    /// vertex of a face as closely as the curve may be off. It can then slip
+    /// through between this face and the next one, so what it crosses says nothing
+    /// about its two ends. Any other line crosses a face there or stays clear.
+    pub(crate) fn slips(&self, face: &Face, o: Point, d: Vec3, len: f64) -> bool {
+        self.places(face).gap > 0.0 && face.fins().any(|fin| self.slips_by(fin.edge, o, d, len))
+    }
+
+    /// The same for one edge and its two vertices.
+    pub(crate) fn slips_by(&self, e: EdgeId, o: Point, d: Vec3, len: f64) -> bool {
+        let e = self.edge(e);
+        let by_vertex = |v: VertId| {
+            let v = self.vertex(v);
+            let t = (v.p - o).dot(d).clamp(0.0, len);
+            v.slack() > 0.0 && v.p.dist(o + d * t) <= 1.2 * v.tol
+        };
+        e.v.into_iter().filter(|v| v.is_some()).any(by_vertex) || passes(&e.geom, o, d, len)
+    }
+
+    /// Whether a point is as close to a loose edge or vertex of a face as the
+    /// curve may be off.
+    pub(crate) fn at_loose_edge(&self, face: &Face, p: Point, tol: f64) -> bool {
+        let gap = self.places(face).gap;
+        let (limit, mut at) = (std::cell::Cell::new((tol + gap) * (tol + gap)), false);
+        self.places(face).edges_near(self, face, p, &limit, |e| {
+            let g = &self.edge(e).geom;
+            at |= g.gap > 0.0 && g.nearest(p).1 <= tol + g.gap;
+        });
+        at || self.at_vertex(face, p, tol, 1.0)
     }
 
     /// Outward direction inside the face, square to a fin, at a point of it:
@@ -613,7 +812,8 @@ impl Body {
         let verts = self.verts.map(|v| Vertex { p: t.point(v.p), tol: v.tol * t.scale, ..*v });
         let edges = self.edges.map(|e| {
             let k = e.geom.curve.param_scale(t.scale);
-            let g = EdgeGeom::new(e.geom.curve.moved(&mut m), e.geom.t0 * k, e.geom.t1 * k);
+            let g = EdgeGeom::new(e.geom.curve.moved(&mut m), e.geom.t0 * k, e.geom.t1 * k)
+                .with_gap(e.geom.gap * t.scale);
             let uses = e.uses.iter().map(|u| EdgeUse { fwd: u.fwd != mirror, ..*u }).collect();
             Edge { geom: Arc::new(g), v: e.v, uses }
         });
@@ -629,7 +829,10 @@ impl Body {
             });
             Arc::new(Face::with_loops(s, f.sense != flip, loops).with_tag(f.tag))
         });
-        Body { faces, edges, verts, index: Default::default() }
+        // What was within the tolerance may be more than that now.
+        let wide = |v: &Vertex| if t.scale > 1.0 && v.tol > crate::TOL { v.tol } else { 0.0 };
+        let loose = verts.iter().map(|(_, v)| wide(v)).fold(self.loose * t.scale, f64::max);
+        Body { faces, edges, verts, index: Default::default(), loose }
     }
 
     /// The faces of `other` added as further lumps, without looking at how the

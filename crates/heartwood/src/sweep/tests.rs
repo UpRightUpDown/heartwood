@@ -178,7 +178,7 @@ fn numbers_near_the_largest_one_are_refused() {
     }
     // What is merely out of reach is a profile, and refused by the sweeps.
     let mut d = Profile::on(W);
-    d.polygon(&[(1e90, 1e90), (-1e6, 1e90), (6.5, -5.5), (1.0, 0.2)]);
+    d.polygon(&[(0.0, 0.0), (1e90, 0.0), (0.0, 1e90)]);
     let p = d.build().unwrap();
     assert!(p.area().is_finite() && p.area() > 0.0);
     assert_eq!(extrude(&p, Vec3::Z).unwrap_err(), SweepError::TooFar);

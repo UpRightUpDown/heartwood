@@ -1,8 +1,9 @@
 //! keel as one of the measured kernels.
 //!
-//! Its cone always ends in a point, so the cases with a cut cone are left out. A
-//! boolean can come back with a list of places that it could not work out. Such
-//! a result is reported as an issue.
+//! Its function for a cone always ends in a point. For a cut cone its documentation
+//! names the solid of revolution, so the runner turns the outline. A boolean can come
+//! back with a list of places that it could not work out. Such a result is reported as
+//! an issue.
 
 use keel_geom::surface::Frame3;
 use keel_math::vec::Vec3 as V;
@@ -54,6 +55,9 @@ impl Kernel for Keel {
                 b.prism(&p, f.z * *h)
             }
             Shape::Cylinder { at, r, h } => b.cylinder(frame(at), *r, *h),
+            Shape::Cone { at, r0, r1, h } => {
+                b.revolve(frame(at), &[(0.0, 0.0), (*r0, 0.0), (*r1, *h), (0.0, *h)])
+            }
             Shape::Sphere { at, r } => b.sphere(frame(at), *r),
             Shape::Torus { at, major, minor } => b.torus(frame(at), *major, *minor),
             _ => return Err(Error::Unsupported),
@@ -76,6 +80,10 @@ impl Kernel for Keel {
         Ok(Solid { body: r.body, fault: r.faults.first().map(|f| format!("{f:?}")) })
     }
     fn volume(&mut self, a: &Solid) -> Res<f64> {
+        // It refuses to measure a body without faces, which is what is left of two solids apart.
+        if a.body.face_keys().is_empty() {
+            return Ok(0.0);
+        }
         Ok(a.body.mass_properties().map_err(refused)?.volume)
     }
     fn check(&mut self, a: &Solid) -> Res<Option<String>> {

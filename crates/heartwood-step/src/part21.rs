@@ -256,6 +256,15 @@ impl<'a> File<'a> {
         Ok((name, c))
     }
 
+    /// What to say about an instance that is of another type than its place asks for.
+    pub fn wrong(&self, e: Entity, want: &str) -> StepError {
+        let found = match self.record(e) {
+            Ok((name, _)) if !name.is_empty() => String::from_utf8_lossy(name).into_owned(),
+            _ => "a complex instance".into(),
+        };
+        self.error(e, ErrorKind::Type, format!("expected {want} but found {found}"))
+    }
+
     /// The parameters that an instance has as a `name`. For a complex instance
     /// this is the part with that name.
     pub fn part(&self, e: Entity, name: &[u8]) -> Result<Option<Cursor<'a>>> {

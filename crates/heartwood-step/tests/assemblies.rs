@@ -3,11 +3,13 @@
 mod common;
 
 use common::*;
-use heartwood::Body;
+use heartwood::{Body, Placed};
 use heartwood::mass::{mass, volume};
 use heartwood::math::vec::{vec2, vec3};
 use heartwood::math::{Frame, Transform, Vec3};
 use heartwood::primitives::*;
+use std::collections::HashSet;
+use std::sync::Arc;
 use heartwood_step::{
     Assembly, Child, ErrorKind, Import, Part, ReadOptions, Solid, Unit, WriteOptions, read, read_assembly,
     write, write_assembly,
@@ -95,6 +97,72 @@ fn a_part_placed_with_a_scale_has_its_place_and_size() {
     near(at(long), 48.0, vec3(101.0, 2.0, 3.0));
 }
 
+/// Features of a part and representations that belong to nothing repeat what the part has.
+#[test]
+fn a_solid_that_several_representations_list_belongs_to_the_part() {
+    let t = text(&block_between(Vec3::ZERO, vec3(1.0, 2.0, 3.0)));
+    let shape = number(&t, "ADVANCED_BREP_SHAPE_REPRESENTATION");
+    let whole = t.lines().find(|l| l.starts_with(&format!("#{shape}="))).unwrap();
+    let (solid, face) = (number(&t, "MANIFOLD_SOLID_BREP"), number(&t, "ADVANCED_FACE"));
+    let context = whole.trim_end_matches(");").rsplit(',').next().unwrap();
+    let part = number(&t, "PRODUCT_DEFINITION_SHAPE");
+    let list = |more: &str| format!("#9000=SHAPE_REPRESENTATION('',(#{solid}{more}),{context});\n");
+    let feature = format!(
+        "#9001=SHAPE_ASPECT('','',#{part},.T.);\n#9002=PROPERTY_DEFINITION('','',#9001);\n\
+         #9003=SHAPE_DEFINITION_REPRESENTATION(#9002,#9000);\n"
+    );
+    for lines in [list(""), list(&format!(",#{face}")) + &feature] {
+        let import = get(&more(&t, &lines));
+        assert_eq!(import.bodies.len(), 1, "{lines}");
+        assert!(import.warnings.is_empty(), "{:?}", import.warnings);
+        // The first list that has it counts when no part does.
+        let alone = more(&t.replace(&format!("#{solid})"), ")").replace(",)", ")"), &lines);
+        let import = get(&alone);
+        assert_eq!(import.bodies.len(), 1, "{lines}");
+        assert_eq!(import.warnings.len(), lines.contains("ASPECT") as usize, "{alone}");
+    }
+    // Two products may have the same solid.
+    let b = Assembly::of("", [("A", &sphere(&Frame::WORLD, 1.0))]);
+    let two = Assembly {
+        parts: vec![b.parts[0].clone(), Part { name: "B".into(), ..b.parts[0].clone() }],
+        roots: vec![0, 1],
+        ..b
+    };
+    assert_eq!(get(&write_tree(&two, Unit::Millimetre)).bodies.len(), 2);
+}
+
+/// A product can have a representation that places another one of the same product.
+#[test]
+fn representations_of_one_product_stay_apart_where_one_places_the_other() {
+    let turned = "CARTESIAN_TRANSFORMATION_OPERATOR_3D('',#9006,#9007,#9009,1.,#9005)";
+    let t = mapped(turned);
+    let part = number(&t, "PRODUCT_DEFINITION_SHAPE");
+    let import = get(&more(&t, &format!("#9020=SHAPE_DEFINITION_REPRESENTATION(#{part},#9004);\n")));
+    assert_eq!((import.bodies.len(), import.warnings.len()), (1, 0));
+    assert!(mass(&import.bodies[0]).centroid.dist(vec3(101.5, 0.5, 1.0)) < 1e-9);
+}
+
+#[test]
+fn a_copy_that_has_no_place_is_named_and_the_others_stay() {
+    let b = block_between(Vec3::ZERO, vec3(1.0, 2.0, 3.0));
+    let mut kit = Assembly::of("Kit", [("A", &b), ("B", &sphere(&Frame::WORLD, 1.0))]);
+    for i in 1..4 {
+        let to = Transform::translate(vec3(10.0 * i as f64, 0.0, 0.0));
+        kit.parts[2].children.push(child(0, "", to));
+    }
+    let t = write_tree(&kit, Unit::Millimetre);
+    let last = t.rfind("=CONTEXT_DEPENDENT_SHAPE_REPRESENTATION(").unwrap();
+    let start = t[..last].rfind('\n').unwrap() + 1;
+    // The relationship with the motion is the line before.
+    let start = t[..start - 1].rfind('\n').unwrap() + 1;
+    let end = last + t[last..].find('\n').unwrap() + 1;
+    let import = get(&format!("{}{}", &t[..start], &t[end..]));
+    assert_eq!(import.bodies.len(), 4);
+    assert_eq!(import.warnings.len(), 1, "{:?}", import.warnings);
+    let m = "the file does not say where the assembly has this part; this copy of the part is left out";
+    assert_eq!(import.warnings[0].message, m);
+}
+
 #[test]
 fn a_placement_that_cannot_be_read_says_what_became_of_the_part() {
     for target in [
@@ -108,6 +176,52 @@ fn a_placement_that_cannot_be_read_says_what_became_of_the_part() {
         assert!(m.ends_with("the parts under it are left where they were drawn"), "{m}");
         assert!((volume(&import.bodies[0]) - 6.0).abs() < 1e-9);
     }
+}
+
+/// Copies of one body are written and read as that: the solid is there once, and all
+/// places share it. A mirror image or another size has a solid of its own.
+#[test]
+fn copies_share_their_solid_in_the_file_and_after_it() {
+    let mut rng = Rng(3);
+    let plate = Placed::from(plate(3));
+    let pin = Placed::from(cylinder(&Frame::WORLD, 2.0, 9.0));
+    let mirror = Transform::mirror(vec3(1.0, 2.0, 3.0), vec3(1.0, 0.3, 0.2));
+    let mut copies = vec![("Plate", plate.clone()), ("Pin", pin.moved(&rng.turn()))];
+    for i in 0..60 {
+        let mut t = rng.turn();
+        if i % 3 == 1 {
+            t = t.after(&mirror);
+        }
+        if i % 5 == 2 {
+            t = t.after(&Transform::scale(Vec3::ZERO, 1.7));
+        }
+        copies.push(("Plate", plate.moved(&t)));
+    }
+    let list = || copies.iter().map(|(name, p)| (*name, p));
+    let a = Assembly::of_copies("Rack", list());
+    assert_eq!((a.solids.len(), a.parts.len(), a.count()), (2, 3, 62));
+    let t = write_tree(&a, Unit::Inch);
+    // The plate as it is, mirrored, larger, and both.
+    assert_eq!(t.matches("=MANIFOLD_SOLID_BREP(").count(), 5);
+    let import = get(&t);
+    assert!(import.warnings.is_empty(), "{:?}", import.warnings);
+    assert_eq!(import.bodies.len(), copies.len());
+    for (got, (name, want)) in import.bodies.iter().zip(&copies) {
+        let (m, n) = (got.mass(), want.mass());
+        assert!((m.volume - n.volume).abs() < 1e-9 * n.volume, "{name}");
+        assert!(m.centroid.dist(n.centroid) < 1e-7, "{name}: {:?} {:?}", m.centroid, n.centroid);
+        assert!(got.bbox().min.dist(want.bbox().min) < 1e-6, "{name}");
+    }
+    assert_eq!(import.names.iter().filter(|n| *n == "Plate").count(), 61);
+    let solids: HashSet<_> = import.bodies.iter().map(|b| Arc::as_ptr(b.original())).collect();
+    assert_eq!(solids.len(), 5);
+
+    // Bodies that nobody shares stay parts where they are, as before.
+    let alone = [("A", plate.moved(&mirror)), ("B", pin.clone())];
+    let a = Assembly::of_copies("Two", alone.iter().map(|(n, p)| (*n, p)));
+    assert!(a.placed().iter().all(|p| p.motion == Transform::IDENTITY));
+    let one = Assembly::of_copies("One", [("", &pin.moved(&mirror))]);
+    assert_eq!((one.parts.len(), &one.parts[0].name[..]), (1, "One"));
 }
 
 #[test]
@@ -146,8 +260,8 @@ fn a_file_without_units_says_that_millimetres_are_assumed() {
     let shape = number(&t, "ADVANCED_BREP_SHAPE_REPRESENTATION");
     let line = t.lines().find(|l| l.starts_with(&format!("#{shape}="))).unwrap();
     let alone = get(&t.replace(line, ""));
-    assert_eq!(alone.warnings.len(), 1, "{:?}", alone.warnings);
-    assert_eq!(alone.warnings[0].message, none);
+    let words: Vec<&str> = alone.warnings.iter().map(|w| &w.message[..]).collect();
+    assert_eq!(words, [&format!("#{shape} does not exist")[..], none]);
 
     // One solid is in a representation in inches, and the other in none.
     let two = [&b, &sphere(&Frame::WORLD, 1.0)];
@@ -186,7 +300,7 @@ fn read_tree(t: &str) -> Assembly {
 }
 
 fn solid(name: &str, body: Body) -> Solid {
-    Solid { body, name: name.into(), tolerance: 0.0 }
+    Solid { body: body.into(), name: name.into(), tolerance: 0.0 }
 }
 
 fn child(part: usize, name: &str, motion: Transform) -> Child {

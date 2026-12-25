@@ -55,7 +55,11 @@ A [sweep](../crates/heartwood/src/sweep/mod.rs) moves a flat profile and writes 
 
 - An extrusion, a turn, and a pipe along lines and arcs have exact walls. A plane, cylinder, cone, sphere or torus is used wherever the wall is one, and a rational free-form surface everywhere else.
 - Along a spline or a helix no surface of that kind is exact. There the [motion](../crates/heartwood/src/sweep/motion.rs) of the profile is replaced by polynomials of degree seven. What each of them leaves over is a polynomial too, and its control values bound the error for every point of its part of the wall. Pieces are split until that bound is below 1e-9 mm. The bound is for each piece, seen from the section where it starts.
-- A sweep that runs into itself is refused. While every point of the profile moves away from the plane that an earlier section lies in, no later section can meet that one. That settles most of a sweep [in one step](../crates/heartwood/src/sweep/onward.rs). The rest is settled [wall by wall](../crates/heartwood/src/sweep/apart.rs), and what cannot be proved clear counts as a contact.
+- A sweep that runs into itself is refused. While every point of the profile moves away from the plane that an earlier section lies in, no later section can meet that one. That settles most of a sweep [in one step](../crates/heartwood/src/sweep/onward.rs). The rest is settled [wall by wall](../crates/heartwood/src/sweep/apart.rs), and what cannot be proved clear is refused too, with an error that says so.
+
+## Drawings
+
+A drawing shows a body as lines in a plane, each cut into visible and hidden parts. The module [`view`](../crates/heartwood/src/view/mod.rs) finds where curved faces turn away from the viewer, with formulas for simple surfaces and a proven search on free-form ones. Then it counts the faces in front of each line once, and carries this number along the line from crossing to crossing. A second count at the far end has to agree, otherwise the drawing is refused. [Note 19](research/19-drawings.md) has the reasons.
 
 ## Speed
 
@@ -67,6 +71,8 @@ A [sweep](../crates/heartwood/src/sweep/mod.rs) moves a flat profile and writes 
 ## One tolerance
 
 Two points closer than 1e-7 mm are the same point. Bodies have to lie within 10 km of the origin, because farther out the numbers of a computer are too coarse for that tolerance.
+
+The edges of a file with few decimals lie farther off their faces than that. Each edge states how far, and everything within three times this gap touches the edge. Edges that the kernel makes are exact and have no gap. The [plan](plan.md#edges-that-are-off-their-faces) has the reasons and the rules.
 
 ## The same result everywhere
 

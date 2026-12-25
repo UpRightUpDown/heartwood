@@ -152,6 +152,9 @@ fn stretches(sw: &impl Sweep, region: &Aabb, tol: f64) -> Branches {
             .filter(|&p| p > ua + 1e-12 && p < ub - 1e-12)
             .collect();
         if cross_a || cross_b || !poles.is_empty() {
+            let blur = [(cross_a, ua, 1.0), (cross_b, ub, -1.0)]
+                .map(|(x, u, way)| if x { blur(sw, u, way, 0.1 * (ub - ua), tol) } else { 0.0 });
+            let sw = &Bridged { sw, ends: [ua, ub], blur };
             half_loops(sw, ua, ub, cross_a, cross_b, &poles, region, &mut out);
         } else {
             // One loop: out along one root and back along the other. The
@@ -174,10 +177,50 @@ fn stretches(sw: &impl Sweep, region: &Aabb, tol: f64) -> Branches {
     out
 }
 
+/// How far around the crossing at `u` the branches are not to be trusted. Within
+/// the tolerance they may just miss each other there. Then they turn away from
+/// the crossing next to it, or there is a gap between them.
+fn blur(sw: &impl Sweep, u: f64, way: f64, most: f64, tol: f64) -> f64 {
+    let miss = sw.reach(u).abs();
+    if miss < 1e-3 * tol {
+        return 0.0;
+    }
+    let mut w = 1e-6;
+    while w < most && sw.reach(u + way * w) < 100.0 * miss {
+        w *= 1.5;
+    }
+    w.min(most)
+}
+
+/// A sweep without the points in what is blurred at its two ends. There is
+/// nothing between the crossing and the point where the branch is clear of it.
+struct Bridged<'a, S: Sweep> {
+    sw: &'a S,
+    ends: [f64; 2],
+    blur: [f64; 2],
+}
+
+impl<S: Sweep> Bridged<'_, S> {
+    fn root(&self, u: f64, s: i8) -> Option<Point> {
+        for (k, way) in [(0, 1.0), (1, -1.0)] {
+            if self.blur[k] == 0.0 {
+                continue;
+            }
+            let x = (u - self.ends[k]) * way;
+            if x < 0.5 * self.blur[k] {
+                return self.sw.root(self.ends[k], 0);
+            } else if x < self.blur[k] {
+                return self.sw.root(self.ends[k] + way * self.blur[k], s);
+            }
+        }
+        self.sw.root(u, s)
+    }
+}
+
 /// A stretch between two marks when at least one end is a crossing of
 /// branches, or a root runs off to infinity in between.
 fn half_loops(
-    sw: &impl Sweep,
+    sw: &Bridged<impl Sweep>,
     ua: f64,
     ub: f64,
     cross_a: bool,
@@ -346,7 +389,11 @@ pub fn sample(
         })
         .collect();
     if closed && keep.iter().all(|&k| k) {
-        out.curves.push(Traced { points: dedup(pts.iter().map(|p| p.1.unwrap())), closed: true });
+        let points = dedup(pts.iter().map(|p| p.1.unwrap()));
+        // A loop around a single point is no curve.
+        if points.len() > 2 {
+            out.curves.push(Traced { points, closed: true });
+        }
         return;
     }
     let m = keep.len();

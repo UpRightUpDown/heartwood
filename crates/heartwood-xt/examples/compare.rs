@@ -64,7 +64,7 @@ struct Seen {
 fn seen(a: &Assembly) -> Vec<Seen> {
     let whole = a.solids.iter().map(|s| (mass(&s.body), faces(&s.body)));
     let whole: Vec<_> = whole.collect();
-    let place = |p: heartwood_step::Placed| {
+    let place = |p: heartwood_step::Place| {
         let (m, faces) = whole[p.solid];
         let k = p.motion.scale;
         let centre = p.motion.point(m.centroid);

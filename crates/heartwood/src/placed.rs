@@ -9,11 +9,16 @@ use crate::mass::{Mass, mass};
 use crate::math::{Aabb, Transform, Vec3, vec::vec3};
 use crate::mesh::{Mesh, MeshOptions, mesh};
 use crate::topo::Body;
+use std::ops::Deref;
 use std::sync::{Arc, OnceLock};
 
 /// A body in a place of its own, which shares everything else with other copies.
 ///
 /// Faces, edges and vertices have the same handles in all copies.
+///
+/// A copy can be used wherever a `&Body` is wanted. It then becomes the body where it
+/// stands, as [`Placed::body`] says. What this type has itself, such as the mass, the
+/// triangles and the box, does not need that.
 #[derive(Clone, Debug)]
 pub struct Placed {
     of: Arc<Body>,
@@ -26,6 +31,13 @@ impl<B: Into<Arc<Body>>> From<B> for Placed {
     /// The body where it is.
     fn from(body: B) -> Placed {
         Placed::new(body, Transform::IDENTITY)
+    }
+}
+
+impl Deref for Placed {
+    type Target = Body;
+    fn deref(&self) -> &Body {
+        self.body()
     }
 }
 
@@ -72,6 +84,18 @@ impl Placed {
         }
         let opt = MeshOptions { chord: opt.chord / self.at.scale, ..*opt };
         mesh(&self.of, &opt).transformed(&self.at)
+    }
+
+    /// The box of the body where it stands. A copy whose axes still point along those of
+    /// the world has the box of the shared body, moved. A turned one needs its own faces.
+    pub fn bbox(&self) -> Aabb {
+        let b = self.of.bbox();
+        // What a quarter turn leaves of a cosine is below rounding.
+        let along = |v: &Vec3| [v.x, v.y, v.z].iter().filter(|x| x.abs() > 1e-15).count() == 1;
+        if !self.at.cols.iter().all(along) {
+            return self.body().bbox();
+        }
+        if b.is_empty() { b } else { Aabb::from_points([b.min, b.max].map(|p| self.at.point(p))) }
     }
 
     /// A box around the copy, which takes no body of its own. It can be larger than the
@@ -221,6 +245,30 @@ mod tests {
             assert!(copy.around().contains_box(&copy.body().bbox()));
         }
         assert!(Placed::from(Body::new()).moved(&moves()[0]).around().is_empty());
+    }
+
+    #[test]
+    fn a_copy_that_is_not_turned_needs_no_body_for_its_box() {
+        let first = Placed::from(part());
+        let x = vec3(1.0, 0.0, 0.0);
+        let quarter = Transform::rotate(vec3(1.0, 2.0, 3.0), x, std::f64::consts::FRAC_PI_2);
+        for t in [
+            Transform::translate(vec3(7.0, 0.1, -3.3)),
+            Transform::scale(x, 2.5),
+            Transform::mirror(x, x),
+            quarter,
+            Transform::mirror(x, x).after(&Transform::scale(x, 0.3)).after(&quarter),
+        ] {
+            let copy = first.moved(&t);
+            let got = copy.bbox();
+            assert!(copy.own.get().is_none(), "{t:?}");
+            let want = copy.body().bbox();
+            assert!(got.min.dist(want.min).max(got.max.dist(want.max)) < 1e-14, "{t:?}");
+        }
+        let turned = first.moved(&Transform::rotate(x, vec3(1.0, 1.0, 0.0), 0.7));
+        assert_eq!(turned.bbox(), turned.body().bbox());
+        // Where a body is wanted, a copy will do.
+        assert_eq!((turned.face_count(), mass(&turned).volume > 0.0), (first.face_count(), true));
     }
 
     #[test]

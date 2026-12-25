@@ -40,7 +40,7 @@ fn before<I: Id>(links: &Links<I>, id: u32) -> Vec<HwOrigin> {
 
 #[unsafe(no_mangle)]
 pub extern "C" fn hw_report_same(body: Handle<HwBody>, out: OutHandle<HwReport>) -> HwStatus {
-    make(out, || Ok(Report::same(&*body.get("the body")?)))
+    make(out, || Ok(Report::same(body.get("the body")?.original())))
 }
 
 #[unsafe(no_mangle)]

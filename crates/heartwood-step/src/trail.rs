@@ -162,7 +162,9 @@ impl<'a> Sheet<'a> {
         let mut at: Vec<(f64, Vec2)> = Vec::with_capacity(ts.len() + 8);
         let inner = tips[0].is_some() as usize..ts.len() - tips[1].is_some() as usize;
         for &t in &ts[inner] {
-            // Steps that go far are taken in smaller ones.
+            // Steps that go far are taken in smaller ones. Where the places jump at random,
+            // smaller steps do not help, and without a limit there would be no end to them.
+            let least = at.last().map_or(0.0, |x| (t - x.0).abs() / 1024.0);
             let mut todo = vec![t];
             while let Some(&t) = todo.last() {
                 let (uv, d) = self.foot(c.eval(t), hint);
@@ -172,7 +174,8 @@ impl<'a> Sheet<'a> {
                         (get(uv, d) - get(was, d)).abs() > 0.12 * (r.1 - r.0)
                     };
                     let mid = 0.5 * (last + t);
-                    if (wide(0) || wide(1)) && todo.len() < 8 && mid != last && mid != t {
+                    let far = (t - last).abs() > least && mid != last && mid != t;
+                    if far && (wide(0) || wide(1)) && todo.len() < 8 {
                         todo.push(mid);
                         continue;
                     }

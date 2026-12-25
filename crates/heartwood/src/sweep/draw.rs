@@ -45,15 +45,15 @@ pub enum Turn {
 #[derive(Clone, Debug)]
 pub struct Draw {
     frame: Frame,
-    segs: Vec<Segment>,
+    pub(super) segs: Vec<Segment>,
     /// First segment of each wire.
     starts: Vec<u32>,
     /// Segments of the last wire as they were drawn. A free-form curve with
     /// corners is one of them.
     drawn: u32,
     /// First and current point of the wire that is being drawn.
-    pen: Option<(Vec2, Vec2)>,
-    error: Option<ProfileError>,
+    pub(super) pen: Option<(Vec2, Vec2)>,
+    pub(super) error: Option<ProfileError>,
 }
 
 impl Draw {
@@ -72,17 +72,12 @@ impl Draw {
         Profile::from_wires(self.frame, &self.segs, &self.starts)
     }
 
-    #[cfg(test)]
-    pub(super) fn segments(&self) -> &[Segment] {
-        &self.segs
-    }
-
     /// The number of the segment that is drawn next.
-    fn id(&self) -> SegmentId {
+    pub(super) fn id(&self) -> SegmentId {
         SegmentId { wire: (self.starts.len() as u32).saturating_sub(1), segment: self.drawn }
     }
 
-    fn fail(&mut self, e: ProfileError) -> &mut Self {
+    pub(super) fn fail(&mut self, e: ProfileError) -> &mut Self {
         self.error.get_or_insert(e);
         self
     }

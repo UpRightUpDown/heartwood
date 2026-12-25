@@ -26,6 +26,13 @@ pub struct Shared<'a> {
     pub angle: f64,
 }
 
+impl Shared<'_> {
+    /// How far the rim of a face may be from its surface.
+    pub fn gap(&self, face: &Face) -> f64 {
+        if self.body.loose > 0.0 { self.body.places(face).gap } else { 0.0 }
+    }
+}
+
 /// Triangles of a run of faces. Points of edges have their final numbers,
 /// points inside faces follow from `Shared::pos.len()` on.
 #[derive(Default)]
@@ -322,6 +329,9 @@ struct Sheet<'a, 'b> {
     s: Surface,
     flip: f64,
     turn: bool,
+    /// How far the points on its rim may be from the surface. No triangle next to
+    /// them can do better.
+    gap: f64,
 }
 
 impl Sheet<'_, '_> {
@@ -625,6 +635,7 @@ fn curved(
         s,
         flip,
         turn: false,
+        gap: sh.gap(face),
     };
     if w.ids.is_empty() {
         match sheet.s {
@@ -853,7 +864,8 @@ fn general(mut sheet: Sheet, mut loops: Vec<Loop>, sweep: &mut Sweep) -> Result<
     // Gaps are estimated from a few points, which can miss a little of the
     // largest one. Curves on a cylinder or cone, where the estimate is exact,
     // already use up the whole chord height.
-    let limit = sheet.sh.chord * if doubly { 0.98 } else { 1.0 + 1e-6 } + 1e-12;
+    let limit =
+        sheet.sh.chord * if doubly { 0.98 } else { 1.0 + 1e-6 } + 1e-12 + 1.5 * sheet.gap;
     let mut skin = FaceSkin {
         sheet,
         corners,

@@ -263,6 +263,29 @@ mod tests {
         assert!(settled > 500 && long > 100, "{settled} {long}");
     }
 
+    /// A way that is straight, with sections that tilt from one side of it to the other.
+    /// At the end they lean back by as much as the way leans ahead.
+    #[test]
+    fn tilt_and_slant_count_together() {
+        for tilt in [0.02, 0.3, 0.7, 1.2] {
+            let settled = |slant: f64| {
+                let (s, c) = sin_cos(slant);
+                let way =
+                    |f: &dyn Fn(f64) -> Vec3| Way((0..4).map(|i| f(i as f64 / 3.0)).collect());
+                let one = Stretch {
+                    o: way(&|t| vec3(s, 0.0, c) * t),
+                    a: way(&|t| vec3(1.0, 0.0, libm::tan(tilt) * (2.0 * t - 1.0))),
+                    b: way(&|_| Vec3::Y),
+                    w: SmallVec::from_elem(1.0, 4),
+                    long: 1.0,
+                };
+                runs(&[Leg::new(&one, &rectangle(1e-4, 1e-4))], false).is_some()
+            };
+            let most = FRAC_PI_2 - asin(STEEPEST) - tilt;
+            assert!(settled(most - 0.01) && !settled(most + 0.01), "{tilt}");
+        }
+    }
+
     #[test]
     fn turns_that_overlap_stay_open() {
         let s = Stand { o: vec3(3.0, 0.0, 0.0), a: Vec3::Z, b: Vec3::X };

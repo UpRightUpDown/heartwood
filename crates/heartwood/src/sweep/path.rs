@@ -34,10 +34,11 @@ pub enum PathError {
     NoRoom(u32),
     /// The path does not start in the plane of the profile and square to it.
     NotSquare,
-    /// The piece starts at this angle in radians to the one before it, and one of them
-    /// is not a line. Only lines can meet at an angle, and only where the profile does
-    /// not turn or grow on the way. An angle that comes from rounding a drawing is
-    /// taken out if that moves the path by less than [`TOL`].
+    /// The piece starts at this angle in radians to the one before it, and there can be
+    /// no corner. Two lines can have one, and so can an arc with a line or an arc in its
+    /// own plane, but only where the profile does not turn or grow on the way. An angle
+    /// that comes from rounding a drawing is taken out if that moves the path by less
+    /// than [`TOL`].
     Kink(u32, f64),
     /// The piece turns straight back at its start.
     TurnsBack(u32),
@@ -98,7 +99,11 @@ impl fmt::Display for PathError {
                 } else {
                     write!(f, "{degrees:.2} degrees")?;
                 }
-                write!(f, ", and only lines can")
+                write!(
+                    f,
+                    ", but only lines and arcs in one plane can have a corner, and only while the \
+                     profile keeps its size and does not turn"
+                )
             }
             PathError::TurnsBack(i) => write!(f, "the path turns back at the start of piece {i}"),
             PathError::TooTight(i) => write!(f, "piece {i} bends too tightly for the profile"),

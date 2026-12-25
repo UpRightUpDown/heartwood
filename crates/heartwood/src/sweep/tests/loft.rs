@@ -403,10 +403,13 @@ fn a_smooth_loft_needs_even_weights() {
         made += 1;
         for (_, f) in b.faces() {
             let Some(free) = f.surface.free() else { continue };
-            let pieces = free.surface().patches();
-            let least =
-                pieces.flat_map(|p| p.points.to_vec()).fold(f64::INFINITY, |m, h| m.min(h[3]));
-            assert!(least > 0.09 * w, "{least} between weights of {w}");
+            let weights: Vec<f64> =
+                free.surface().patches().flat_map(|p| p.points.to_vec()).map(|h| h[3]).collect();
+            let least = weights.iter().fold(f64::INFINITY, |m, &x| m.min(x));
+            let most = weights.iter().fold(0.0, |m: f64, &x| m.max(x));
+            // Seen from the largest one, a weight of the sections is a third or `w`.
+            let given = w.min(1.0 / 3.0);
+            assert!(least > 0.07 * given * most, "{least} to {most} with {w}");
         }
     }
     assert!(made > 20 && made < 160, "{made}");

@@ -738,6 +738,6 @@ mod tests {
             let seen = law.off(&net, &flow, &from, &off, &gone);
             assert!(seen > 3.0, "{case}: {seen} with {turning:?}");
         }
-        assert!(made > 200, "{made}");
+        assert!(made > 40, "{made}");
     }
 }

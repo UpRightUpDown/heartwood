@@ -4,7 +4,7 @@ use crate::geom::Curve;
 use crate::intersect::curve_surface;
 use crate::math::poly::Zeros;
 use crate::math::{Aabb, Point, Vec3, vec::vec3};
-use crate::topo::{Body, FaceId, Loc};
+use crate::topo::{Body, FaceId, Spot};
 
 /// Whether a point is inside a solid. Returns `None` for a point on the
 /// boundary, or so close to it that no ray gives a clear answer.
@@ -46,21 +46,24 @@ fn cast(body: &Body, bb: &Aabb, p: Point, d: Vec3, tol: f64) -> Option<bool> {
     let len = exit(&bb.grow(1.0 + 0.01 * bb.diagonal()), p, d);
     let ray = Curve::Line { o: p, d };
     let mut faces: Vec<FaceId> = Vec::new();
-    body.index.along_ray(body, p, d, tol, |f| faces.push(f));
+    body.index.along_ray(body, p, d, tol + 3.0 * body.loose, |f| faces.push(f));
     faces.sort_unstable();
     faces.dedup();
     let mut sum = 0i32;
     for f in faces {
         let face = body.face(f);
+        if body.slips(face, p, d, len) {
+            return None;
+        }
         let Zeros::At(zs) = curve_surface(&ray, 0.0, len, &face.surface, tol) else {
             return None;
         };
         for z in zs {
             let q = p + d * z.t;
-            match body.chart(f).locate(q, 4.0 * tol) {
-                Loc::Out => continue,
-                Loc::On { .. } => return None,
-                Loc::In => {}
+            match body.locate(f, q, 4.0 * tol) {
+                Spot::Out => continue,
+                Spot::On => return None,
+                Spot::In => {}
             }
             let c = d.dot(face.normal(q));
             if !z.crosses() || z.before == 0 || z.after == 0 || c.abs() < 1e-4 {

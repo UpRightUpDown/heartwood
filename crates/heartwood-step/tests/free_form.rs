@@ -13,7 +13,7 @@ use heartwood::math::{Transform, Vec3};
 use heartwood::math::vec::vec3;
 use heartwood::primitives::block_between;
 use heartwood::sweep::extrude_surface;
-use heartwood::topo::check;
+use heartwood::topo::{Face, Fin, check};
 use heartwood_step::{ErrorKind, Import, WriteOptions, read, write};
 
 fn save(name: &str, b: &Body) -> Vec<u8> {
@@ -59,7 +59,7 @@ fn back(name: &str, a: &Body) -> Body {
     assert_eq!(count(a), count(&b), "{name}");
     // The reader leaves out what the checker of the kernel would measure again.
     check(&b, 1e-6).unwrap_or_else(|e| panic!("{name}: {e}"));
-    b
+    b.body().clone()
 }
 
 /// The same, and compares the solids too.
@@ -379,8 +379,9 @@ fn a_solid_that_is_less_exact_than_the_check_says_so() {
             }
             seen += 1;
             assert!(off < 3e-5);
-            check(&import.bodies[0], 1e-6).unwrap_err();
-            check(&import.bodies[0], off).unwrap();
+            // The edge says so itself, and is judged by that.
+            assert_eq!(import.bodies[0].gap(), off);
+            check(&import.bodies[0], 1e-9).unwrap();
             let m = &import.warnings[0].message;
             let (start, end) = ("an edge of this solid is up to ", " mm away from its faces");
             let told: f64 = m.strip_prefix(start).unwrap().split_once(end).unwrap().0.parse().unwrap();
@@ -460,5 +461,24 @@ fn faces_on_one_surface_share_it_in_the_file_and_in_the_body() {
         assert_eq!(shared(&import.bodies[0]), (faces, surfaces));
         let (v, w) = (mass(b).volume, mass(&import.bodies[0]).volume);
         assert!((v - w).abs() < 1e-6 * v, "{v} {w}");
+    }
+}
+
+/// A normal that contradicts the loops leaves the face without an end somewhere. On a
+/// closed surface the other side of the loops is a face as well.
+#[test]
+fn a_face_is_bounded_by_its_loops_on_one_side_only() {
+    let mut bodies: Vec<(&str, Body)> = common::all().into_iter().map(|(n, b, _)| (n, b)).collect();
+    bodies.extend(parts());
+    bodies.extend(nurbs_parts());
+    for (name, b) in bodies {
+        for (id, f) in b.faces() {
+            assert!(b.chart(id).bounded(), "{name}: face {} is right", id.0);
+            let mut turned = b.clone();
+            let loops: Vec<Vec<Fin>> = f.loops.iter().map(|l| l.iter().copied().collect()).collect();
+            let new = turned.add_face(Face::new(f.surface.clone(), !f.sense, loops));
+            let got = turned.chart(new).bounded();
+            assert_eq!(got, f.surface.is_closed(), "{name}: face {} turned", id.0);
+        }
     }
 }

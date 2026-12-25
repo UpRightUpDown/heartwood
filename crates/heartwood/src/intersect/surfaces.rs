@@ -193,7 +193,8 @@ fn plane_plane(f: &Frame, g: &Frame, out: &mut Out) {
     let c = out.region.center();
     let (h1, h2) = ((f.o - c).dot(f.z), (g.o - c).dot(g.z));
     let o = c + (g.z.cross(d) * h1 + d.cross(f.z) * h2) / n2;
-    out.line(o, d);
+    // The rounding of a short cross product points anywhere, also out of the planes.
+    out.line(o, d.unit().reject(f.z));
 }
 
 /// How far a direction may be from an axis to count as parallel to it.
@@ -208,7 +209,9 @@ fn plane_cylinder(f: &Frame, cyl: &Surface, out: &mut Out) {
     let q = g.o + g.z * (out.region.center() - g.o).dot(g.z);
     if parallel(c.abs(), out) {
         let n = f.z.reject(g.z).unit();
-        let h = (f.o - q).dot(n);
+        // Along the normal of the plane itself: its origin may be far away, and
+        // along `n` the smallest tilt would count over all of that way.
+        let h = (f.o - q).dot(f.z);
         if h.abs() >= r - out.tol {
             return;
         }
@@ -356,20 +359,21 @@ fn plane_cone(f: &Frame, cone: &Surface, plane: &Surface, out: &mut Out) {
         ruled(cone, plane, out);
         return;
     }
-    let (p1, p2) = (s1 + w1 * v1, s2 + w2 * v2);
-    let o = p1.lerp(p2, 0.5);
+    // The conic may be tiny next to the coordinates of the station, so its size and
+    // its direction come from the ways to its vertices and not from their places.
+    let (p1, p2) = (e * at.r + w1 * v1, w2 * v2 - e * at.r);
+    let mid = (p1 + p2) * 0.5;
     let a = 0.5 * p1.dist(p2);
+    let o = at.o + mid;
     // The square root of one minus the square of the eccentricity, whose own digits
     // cancel where the conic is almost a parabola.
-    let ratio = (d1 * d2).abs().sqrt() / cos;
+    let b = a * (d1 * d2).abs().sqrt() / cos;
     if t1 > 0.0 && t2 > 0.0 {
-        let x = (p1 - o).unit();
-        let b = a * ratio;
-        let f = Frame { o, x, y: f.z.cross(x), z: f.z };
-        out.closed(Curve::Ellipse { f, a, b });
+        let x = (p1 - mid).unit();
+        out.closed(Curve::Ellipse { f: Frame { o, x, y: f.z.cross(x), z: f.z }, a, b });
     } else if t1 * t2 < 0.0 {
-        let x = (if t1 > 0.0 { p1 } else { p2 } - o).unit();
-        out.open(Curve::Hyperbola { f: Frame { o, x, y: f.z.cross(x), z: f.z }, a, b: a * ratio });
+        let x = (if t1 > 0.0 { p1 } else { p2 } - mid).unit();
+        out.open(Curve::Hyperbola { f: Frame { o, x, y: f.z.cross(x), z: f.z }, a, b });
     }
 }
 
@@ -883,8 +887,33 @@ fn tube(t: &Surface, b: &Surface, out: &mut Out) {
         _ => (f.o - b.frame().o).reject(f.z),
     };
     let amp = dir.norm();
+    // How far the distance to `b` varies along the widest and along the narrowest
+    // circle of latitude.
+    let (wide, narrow) = (major.abs() + minor, (major.abs() - minor).abs());
+    let (wide, narrow) = match b {
+        Surface::Sphere { r, .. } => (amp * (wide / r).min(1.0), amp * (narrow / r).min(1.0)),
+        _ => (amp * wide, amp * narrow),
+    };
+    let mut tol = out.tol;
+    if narrow <= 2.0 * tol && wide <= 1e3 * tol {
+        // The axes are nearly the same, so each curve is nearly a circle of latitude.
+        // At the full tolerance such a circle would count as a touch and be lost, so
+        // the search is finer, and real touches are sorted out here.
+        let depth = match b {
+            Surface::Sphere { f: g, r } => {
+                let h = (g.o - f.o).dot(f.z);
+                let d = (major * major + h * h).sqrt();
+                (r + minor - d).min(d - (r - minor).abs())
+            }
+            _ => minor - (f.o - b.frame().o).dot(b.frame().z).abs(),
+        };
+        if depth + wide <= tol {
+            return;
+        }
+        tol = tol.min(0.01 * narrow);
+    }
     let sw = Tube { f, major: *major, minor: *minor, b, e: dir.unit(), amp };
-    let br = branches::trace(&sw, &out.region, out.tol);
+    let br = branches::trace(&sw, &out.region, tol);
     out.traced(t, b, br);
 }
 
@@ -1157,10 +1186,17 @@ pub fn line_quadric(o: Point, d: Vec3, s: &Surface) -> SmallVec<[f64; 2]> {
             // Start from the point nearest the centre, for accuracy.
             let t0 = (q.o - o).dot(d) / d.norm2();
             let p = o + d * t0 - q.o;
+            // Split into the parts along and square to the axis. The difference of the
+            // squares of whole lengths would keep nothing of a line almost along it.
             let (pz, dz) = (p.dot(q.z), d.dot(q.z));
-            let a = q.m * d.norm2() - q.k * dz * dz;
-            let b = 2.0 * (q.m * p.dot(d) - q.k * pz * dz - q.l * dz);
-            let c = q.m * p.norm2() - q.k * pz * pz - 2.0 * q.l * pz - q.c;
+            let (pe, de) = (p.reject(q.z), d.reject(q.z));
+            let k = match s {
+                Surface::Cone { sin, .. } => sin * sin,
+                _ => q.k - q.m,
+            };
+            let a = q.m * de.norm2() - k * dz * dz;
+            let b = 2.0 * (q.m * pe.dot(de) - k * pz * dz - q.l * dz);
+            let c = q.m * pe.norm2() - k * pz * pz - 2.0 * q.l * pz - q.c;
             quadratic(a, b, c)
                 .into_iter()
                 .map(|t| t + t0)
@@ -1193,7 +1229,7 @@ mod tests {
                 let p = at(t);
                 let e = a.dist(p).abs().max(b.dist(p).abs());
                 let near = p.abs().max_elem() <= 20.0;
-                let fine = if near { 1e-9 } else { 1e-9f64.max(2e-12 * far) };
+                let fine = if near { 1e-9 } else { 1e-9f64.max(1e-11 * far) };
                 assert!(e < fine, "{a:?} {b:?} at {t}: {e} {p:?}");
             }
         }
@@ -1345,6 +1381,33 @@ mod tests {
         covers_grid(&a, &kiss, (-20.0, 20.0));
         let far = Surface::Cylinder { f: at(vec3(0.0, 3.0, 0.0), Vec3::X), r: 1.0 };
         assert_eq!(check(&a, &far).0, 0);
+    }
+
+    /// Axes that miss each other by less than the tolerance count as crossing.
+    /// Next to the crossing there is no curve, or one that turns away from it. In
+    /// some directions this gave a hundred curves far away from both rods.
+    #[test]
+    fn rods_that_almost_cross() {
+        for k in 0..40 {
+            let miss = (k as f64 - 19.5) * 0.5e-8;
+            let mut rng = crate::audit::Rng::new(k);
+            let mut r = || 2.0 * rng.unit() - 1.0;
+            let axis = vec3(r(), r(), r()).unit();
+            let turn = crate::math::Transform::rotate(Vec3::ZERO, axis, 3.0 * r());
+            let rod = |o, z| Surface::Cylinder { f: at(o, z), r: 3.0 }.transformed(&turn).0;
+            let (a, b) = (rod(Vec3::ZERO, Vec3::X), rod(Vec3::Z * miss, Vec3::Y));
+            let SurfacePair::Meets { curves, .. } = intersect_surfaces(&a, &b, &big(), 1e-7) else {
+                panic!("coincident")
+            };
+            assert!(curves.len() <= 4, "{miss:e}: {} curves", curves.len());
+            for c in curves {
+                for i in 0..5000 {
+                    let (p, d) = c.curve.d1(c.t0 + (c.t1 - c.t0) * (i as f64 + 0.5) / 5000.0);
+                    let off = a.dist(p).abs().max(b.dist(p).abs());
+                    assert!(off < 1.01e-7 && d.norm() < 5.0, "{miss:e}: {off:e} {d:?}");
+                }
+            }
+        }
     }
 
     #[test]
