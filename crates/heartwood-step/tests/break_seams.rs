@@ -542,3 +542,62 @@ fn a_face_that_overlaps_itself_all_the_way_round_is_refused() {
     let messages = format!("{messages:?}");
     assert!(messages.contains("found no seam"), "{messages}");
 }
+
+/// A rod with a diamond that stands out on the left of a place on its wall, and a hollow
+/// one on the right of it. Both have a corner there. Holes leave no other upright line
+/// free, and a line through this corner would come to a vertex that the boundary passes
+/// twice. Which of the two holes it joins would then depend on their order.
+#[test]
+fn a_seam_does_not_go_through_a_corner_that_two_holes_share() {
+    for flip in [1.0, -1.0] {
+        let d = |y: f64, z: f64| vec3(0.0, y, z).unit();
+        // A block from the corner to the side `s`, turned by 45 degrees about x.
+        let diamond = |s: f64| {
+            let f = Place::from_zx(vec3(3.0, 0.0, 3.0), d(s, -s), d(s, s));
+            block(&f, vec3(1.0, 2.0, 1.0))
+        };
+        let (out, hollow) = (diamond(flip), diamond(-flip));
+        let b = union(&cylinder(&Place::WORLD, 4.0, 6.0), &out).unwrap();
+        let b = subtract(&b, &hollow).unwrap();
+        let n = 7;
+        let fence: Vec<_> = (0..2 * n)
+            .map(|k| (0.65 + (k as f64) * 0.38, if k % 2 == 0 { 1.5 } else { 4.5 }, 0.95))
+            .collect();
+        let b = holes(&b, &fence);
+        right(&format!("{flip}"), &b, 1, 0);
+        let t = text("rod", &b);
+        let id = |l: &str| l.split('=').next().unwrap().to_owned();
+        let point = |l: &str| {
+            let p = l.split_once("=CARTESIAN_POINT('',(")?.1.trim_end_matches("));");
+            let p: Vec<f64> = p.split(',').map(|x| x.parse().unwrap()).collect();
+            Some(vec3(p[0], p[1], p[2]).dist(vec3(4.0, 0.0, 3.0)))
+        };
+        let near = t.lines().filter(|l| point(l).is_some_and(|d| d < 1e-6)).map(id);
+        let ends: Vec<String> = near.map(|p| format!("=VERTEX_POINT('',{p});")).collect();
+        let vertex = t.lines().find(|l| ends.iter().any(|e| l.ends_with(e))).map(id).unwrap();
+        // Two edges on the wall for each diamond, and one from the corner outwards and one
+        // inwards.
+        let uses = |l: &&str| {
+            l.split_once("=EDGE_CURVE('',")
+                .is_some_and(|e| e.1.split(',').take(2).any(|v| v == vertex))
+        };
+        assert_eq!(t.lines().filter(uses).count(), 6);
+    }
+}
+
+/// What is left of the wall of a free-form rod after a flat cut has a gap from 230 to 350
+/// degrees. The surface could start in its middle, but it already has a joint at 270.
+#[test]
+fn a_closed_surface_starts_at_a_joint_if_it_can() {
+    let b = to_nurbs(&cylinder(&Place::WORLD, 4.0, 2.0)).unwrap();
+    let side = radial(f64::to_radians(290.0));
+    let f = Place::from_z(side * 2.0, side);
+    let b = subtract(&b, &cylinder(&f, 9.0, 9.0)).unwrap();
+    let t = text("rod", &b);
+    let mut joints =
+        t.lines().filter_map(|l| l.split_once("B_SPLINE_SURFACE_WITH_KNOTS((")?.1.split_once(')'));
+    // Four quarters of a circle, and nothing between their joints.
+    assert_eq!(joints.next().map(|j| j.0), Some("3,2,2,2,3"));
+    assert!(joints.next().is_none());
+    right("rod", &b, 1, 0);
+}
