@@ -12,8 +12,17 @@
 //! 2. `F` curves upwards and its slope at the point found is zero. This settles
 //!    the piece that holds the answer.
 //!
-//! A piece that passes neither test is cut in two. Curves are pieces of degree zero
+//! Before either of them, a plane that keeps all control points at a distance
+//! settles most pieces in much less time.
+//!
+//! A piece that passes no test is cut in two. Curves are pieces of degree zero
 //! in `v`.
+//!
+//! Rounding in a squared distance grows with the square of the size of the
+//! piece. Next to the shape the distance is small and that error can be more
+//! than all of its square. The tests therefore count it against the piece. A
+//! smaller piece has a smaller error, so cutting it goes on until the digits
+//! are good enough.
 
 use super::Hom;
 use super::basis::{self, BINOMIAL};
@@ -42,9 +51,8 @@ pub(super) struct Search<'a> {
     period: (f64, f64),
     pub best: Foot,
     /// What the proofs let pass: how far a squared distance may be below that of
-    /// `best`, and how far `F` may be below zero.
+    /// `best`.
     pub short: f64,
-    pub floor: f64,
     /// The same as `short` for the piece that was looked at last.
     open: f64,
     /// Walks downhill from a parameter to a nearby minimum.
@@ -64,10 +72,6 @@ struct Piece {
     v: (f64, f64),
 }
 
-/// Rounding error in a coefficient of the squared distance, as a part of its
-/// terms.
-pub(super) const RELATIVE: f64 = 64.0 * f64::EPSILON;
-
 /// Bounds on the second derivatives of `F` over a piece, in positions from 0
 /// to 1: the smallest `Fuu` and `Fvv` and the largest `|Fuv|`.
 struct Bend {
@@ -76,6 +80,17 @@ struct Bend {
     uv: f64,
     /// Which direction bends `F` more.
     split_v: bool,
+}
+
+/// What is known of `F` on a piece.
+struct Shape {
+    bend: Bend,
+    /// The least square of the weight.
+    least: f64,
+    /// Where the distance seems to be smallest, from 0 to 1 each way.
+    near: (f64, f64),
+    /// `F` is nowhere negative.
+    clear: bool,
 }
 
 impl Bend {
@@ -122,7 +137,6 @@ impl<'a> Search<'a> {
             period,
             best,
             short: 0.0,
-            floor: 0.0,
             open: 0.0,
             refine,
             stack: Vec::with_capacity(16),
@@ -173,62 +187,121 @@ impl<'a> Search<'a> {
     /// improving `best` where that is easy. Returns the direction to split in,
     /// and where the closest point seems to be, when it cannot.
     fn settle(&mut self, piece: Piece, at: usize, slack: f64) -> Option<(bool, (f64, f64))> {
-        let (m, n) = (2 * self.degree.0 + 1, 2 * self.degree.1 + 1);
-        self.square(at);
-        let rel = RELATIVE * slack;
-        let abs = 4.0 * self.noise * slack;
-        let mut next = None;
-        for attempt in 0..3 {
-            let best = self.best.d2;
-            let (mut floor, mut done) = (f64::INFINITY, true);
-            let (mut low, mut low_at) = (f64::INFINITY, 0);
-            for (i, &[nn, ww, size]) in self.squares.iter().enumerate() {
-                let f = nn - best * ww;
-                let margin = rel * (size + best * ww) + abs * (size * ww).sqrt();
-                self.f[i] = f;
-                floor = floor.min(margin);
-                done &= f >= -margin;
-                if nn < low * ww {
-                    (low, low_at) = (nn / ww, i);
+        // How much closer a point may be without being looked for. The second part
+        // is the rounding in the coefficients, which grows with the distance and
+        // not with the size of the piece. Without it no piece at an even distance
+        // would ever be settled, however small it is.
+        let (noise, part) = (self.noise, 2.0 * self.rounding_part());
+        let miss = |d: f64| (8.0 * noise + part * d) * slack;
+        // The same in the squared distance.
+        let loss = |best: Foot| {
+            let d = best.d2.sqrt();
+            let miss = miss(d);
+            if d <= miss { best.d2 } else { miss * (2.0 * d - miss) }
+        };
+        let reach = |best: Foot| best.d2.sqrt() - miss(best.d2.sqrt());
+        if self.beyond(at, reach(self.best)) {
+            self.short = self.short.max(loss(self.best));
+            return None;
+        }
+        let lerp = |r: (f64, f64), x: f64| r.0 * (1.0 - x) + r.1 * x;
+        let refine = self.refine;
+        let down = |(x, y): (f64, f64)| refine(lerp(piece.u, x), lerp(piece.v, y));
+        // The coefficients of `F` take long to find, so first try to come closer
+        // from the control point that is nearest.
+        let start = self.nearest(at);
+        if self.value(at, start).0 < 0.0 {
+            let foot = down(start);
+            if foot.d2 < self.best.d2 {
+                self.best = foot;
+                if reach(foot) <= 0.0 || self.beyond(at, reach(foot)) {
+                    self.short = self.short.max(loss(foot));
+                    return None;
                 }
             }
-            // The squared distance is a mean of the ratios, so none is below the
-            // smallest one.
-            self.open = best - low;
-            if done {
-                self.short = self.short.max(self.open);
+        }
+        self.square(at);
+        let mut next = None;
+        for attempt in 0..3 {
+            let loss = loss(self.best);
+            if reach(self.best) <= 0.0 {
+                self.short = self.short.max(loss);
                 return None;
             }
-            let bend = self.bend(m, n);
-            if self.covered(&piece, at, self.best, &bend, floor) {
-                self.floor = self.floor.max(floor);
+            let Shape { bend, least, near, clear } = self.shape(loss);
+            let floor = loss * least;
+            if clear || self.covered(&piece, at, self.best, &bend, floor) {
+                self.short = self.short.max(loss);
                 return None;
             }
-            let near = (
-                (low_at % m) as f64 / (m - 1) as f64,
-                if n > 1 {
-                    (low_at / m) as f64 / (n - 1) as f64
-                } else {
-                    0.0
-                },
-            );
             next = Some((bend.split_v, near));
             let convex = bend.drop(0.0, 0.0) <= floor;
             if attempt == 2 || !(convex || self.value(at, near).0 < 0.0) {
                 break;
             }
-            let lerp = |r: (f64, f64), x: f64| r.0 * (1.0 - x) + r.1 * x;
-            let foot = (self.refine)(lerp(piece.u, near.0), lerp(piece.v, near.1));
+            let foot = down(near);
             if foot.d2 < self.best.d2 {
                 self.best = foot;
             } else if convex && self.covered(&piece, at, foot, &bend, floor) {
-                self.floor = self.floor.max(floor);
+                self.short = self.short.max(loss);
                 return None;
             } else {
                 break;
             }
         }
         next
+    }
+
+    /// The position of the control point that is nearest to the target.
+    fn nearest(&self, at: usize) -> (f64, f64) {
+        let (mut low, mut low_at) = (f64::INFINITY, 0);
+        for (i, h) in self.nets[at..].iter().enumerate() {
+            let d2 = h[0] * h[0] + h[1] * h[1] + h[2] * h[2];
+            if d2 < low * h[3] * h[3] {
+                (low, low_at) = (d2 / (h[3] * h[3]), i);
+            }
+        }
+        position(low_at, self.degree.0 + 1, self.degree.1 + 1)
+    }
+
+    /// True when a plane at the distance `reach` from the target has all control
+    /// points of the piece on its far side.
+    ///
+    /// The normal of the plane comes from Gilbert's method, which walks to the
+    /// point of the hull that is closest to the target.
+    fn beyond(&self, at: usize, reach: f64) -> bool {
+        let net = &self.nets[at..];
+        let point = |h: &Hom| [h[0] / h[3], h[1] / h[3], h[2] / h[3]];
+        let dot = |a: &[f64; 3], b: &[f64; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+        let (first, last) = (point(&net[0]), point(&net[net.len() - 1]));
+        let mut x = [0, 1, 2].map(|k| 0.5 * (first[k] + last[k]));
+        for _ in 0..6 {
+            let size = dot(&x, &x).sqrt();
+            if !(size > reach) {
+                return false;
+            }
+            let to = x.map(|c| c / size);
+            let (mut low, mut low_at) = (f64::INFINITY, 0);
+            for (i, h) in net.iter().enumerate() {
+                let d = h[0] * to[0] + h[1] * to[1] + h[2] * to[2];
+                if d < low * h[3] {
+                    (low, low_at) = (d / h[3], i);
+                }
+            }
+            if low >= reach + 2.0 * self.noise {
+                return true;
+            }
+            // The point nearest to the target on the way to that control point.
+            let s = point(&net[low_at]);
+            let way = [0, 1, 2].map(|k| s[k] - x[k]);
+            let k = -dot(&x, &way) / dot(&way, &way);
+            if !(k > 0.0) {
+                return false;
+            }
+            let k = k.min(1.0);
+            x = [0, 1, 2].map(|c| x[c] + way[c] * k);
+        }
+        false
     }
 
     /// Bernstein coefficients of the squared distance.
@@ -284,7 +357,37 @@ impl<'a> Search<'a> {
         }
     }
 
-    fn bend(&self, m: usize, n: usize) -> Bend {
+    /// Rounding in a coefficient of the squared distance, as a part of its terms.
+    fn rounding_part(&self) -> f64 {
+        4.0 * (4 + self.degree.0 + self.degree.1) as f64 * f64::EPSILON
+    }
+
+    /// The shape of `F` from its Bernstein coefficients.
+    fn shape(&mut self, loss: f64) -> Shape {
+        let (m, n) = (2 * self.degree.0 + 1, 2 * self.degree.1 + 1);
+        let best = self.best.d2;
+        let rel = self.rounding_part();
+        let (mut error, mut least, mut clear) = (0.0f64, f64::INFINITY, true);
+        let (mut low, mut low_at) = (f64::INFINITY, 0);
+        for (i, &[nn, ww, size]) in self.squares.iter().enumerate() {
+            let f = nn - best * ww;
+            let e = rel * (size + best * ww) + 2.0 * self.noise * (size * ww).sqrt();
+            self.f[i] = f;
+            error = error.max(e);
+            least = least.min(ww);
+            clear &= f - e >= -loss * ww;
+            if nn < low * ww {
+                (low, low_at) = (nn / ww, i);
+            }
+        }
+        // The squared distance is a mean of the ratios, so none is below the
+        // smallest one.
+        self.open = best - low;
+        Shape { bend: self.bend(m, n, error), least, near: position(low_at, m, n), clear }
+    }
+
+    /// `error` is the rounding error in `F`.
+    fn bend(&self, m: usize, n: usize, error: f64) -> Bend {
         let f = &self.f;
         let (du, dv) = ((m - 1) as f64, (n - 1) as f64);
         let (mut uu, mut vv, mut uv) = (f64::INFINITY, f64::INFINITY, 0.0f64);
@@ -309,9 +412,9 @@ impl<'a> Search<'a> {
         }
         let flat = n == 1;
         Bend {
-            uu: uu * du * (du - 1.0),
-            vv: if flat { 0.0 } else { vv * dv * (dv - 1.0) },
-            uv: uv * du * dv,
+            uu: (uu - 4.0 * error) * du * (du - 1.0),
+            vv: if flat { 0.0 } else { (vv - 4.0 * error) * dv * (dv - 1.0) },
+            uv: if flat { 0.0 } else { (uv + 4.0 * error) * du * dv },
             split_v: !flat && most_v * dv * (dv - 1.0) > most_u * du * (du - 1.0),
         }
     }
@@ -403,4 +506,10 @@ fn place(t: f64, (a, b): (f64, f64), period: f64) -> f64 {
     let nearer = |x: f64, y: f64| if gap(y) < gap(x) { y } else { x };
     let t = nearer(nearer(t, t - period), t + period);
     ((t - a) / (b - a)).clamp(0.0, 1.0)
+}
+
+/// The position from 0 to 1 each way of a coefficient in a net of `m` by `n`.
+fn position(k: usize, m: usize, n: usize) -> (f64, f64) {
+    let part = |i: usize, n: usize| if n > 1 { i as f64 / (n - 1) as f64 } else { 0.0 };
+    (part(k % m, m), part(k / m, n))
 }
