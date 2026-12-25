@@ -67,7 +67,8 @@ What the functions above give
 
 Exceptions, which all are a HeartwoodError
     ArgumentError KindError NotFoundError BooleanError ProfileError SweepError RelateError
-    InvalidBodyError StepError FileError DamagedError TooLargeError ViewError InternalError
+    InvalidBodyError StepError FileError DamagedError TooLargeError ViewError DirectError
+    InternalError
     HeartwoodWarning is for what was done and is probably not what was meant.
 """
 
@@ -105,6 +106,7 @@ from ._library import (
     ArgumentError as ArgumentError,
     BooleanError as BooleanError,
     DamagedError as DamagedError,
+    DirectError as DirectError,
     FileError as FileError,
     HeartwoodError as HeartwoodError,
     HeartwoodWarning as HeartwoodWarning,

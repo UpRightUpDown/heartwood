@@ -64,6 +64,7 @@
 pub mod args;
 pub mod body;
 pub mod choose;
+pub mod direct;
 mod explain;
 mod fail;
 pub mod file;

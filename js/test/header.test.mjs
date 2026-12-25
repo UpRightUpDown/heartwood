@@ -74,7 +74,8 @@ test("every function of the header has a place in the package", () => {
     // New in the C interface, and not in this package yet.
     "hw_tube", "hw_boolean_all", "hw_hole", "hw_round_points", "hw_find_faces",
     "hw_find_edges", "hw_image", "hw_draw", "hw_picture_lines", "hw_picture_points",
-    "hw_picture_bytes",
+    "hw_picture_bytes", "hw_offset_body", "hw_offset_faces", "hw_shell", "hw_draft",
+    "hw_move_faces", "hw_delete_faces",
   ]);
   const all = [...header.matchAll(/HW_API [^;]*?\b(hw_\w+)\(/g)].map(([, name]) => name);
   assert.ok(all.length > 80);

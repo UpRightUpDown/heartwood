@@ -422,6 +422,70 @@ class Body(Object):
             warn(contents(notes).decode())
         return Body(out, self._name)
 
+    # Edits of faces
+
+    def offset(self, distance: float, faces: Any = None) -> Body:
+        """Moves faces outwards by a distance, or inwards when it is negative, and lets the
+        ones around them follow. Without `faces`, all of them move. Edges stay sharp.
+
+        >>> cube = hw.block(10, 10, 10)
+        >>> round(cube.offset(1).volume, 6)
+        1728.0
+        >>> round(cube.offset(-2, cube.find_faces(normal=(0, 0, 1))).volume, 6)
+        800.0
+        """
+        if faces is None:
+            return self._made(library.hw_offset_body, distance)
+        return self._made(library.hw_offset_faces, *self._ids(faces, Face), distance)
+
+    def shell(self, thickness: float, open: Any = ()) -> Body:
+        """Hollows the body out and leaves a wall along its faces. The faces in `open` get no
+        wall. Without any, the hollow is closed. The wall lies inside of the faces, or outside
+        of them when the thickness is negative.
+
+        >>> cube = hw.block(10, 10, 10)
+        >>> cup = cube.shell(1, open=cube.find_face(facing=(0, 0, 1)))
+        >>> round(cup.volume, 6)
+        424.0
+        """
+        return self._made(library.hw_shell, *self._ids(open, Face), thickness)
+
+    def draft(self, faces: Any, angle: float, pull: Point = Z, about: Point = ORIGIN) -> Body:
+        """Tilts faces by an angle, so that the part comes out of its mould in the direction
+        `pull`. With a positive angle it gets narrower that way. The faces stay where they are
+        in the plane through `about` square to `pull`.
+
+        >>> cube = hw.block(10, 10, 10)
+        >>> walls = [f for f in cube.faces if abs(f.normal.z) < 0.5]
+        >>> round(cube.draft(walls, math.atan(0.1)).volume, 6)
+        813.333333
+        """
+        plane = byref(axis(about, pull, "pull"))
+        return self._made(library.hw_draft, *self._ids(faces, Face), plane, angle)
+
+    def move_faces(self, faces: Any, by: Point) -> Body:
+        """Moves some faces by a vector and lets the ones around them follow.
+
+        >>> plate = hw.block(20, 10, 5) - hw.cylinder(2, 5, at=(5, 5, 0))
+        >>> moved = plate.move_faces(plate.find_faces("cylinder"), (8, 0, 0))
+        >>> moved.locate((13, 5, 2)).side
+        'outside'
+        """
+        m = HwTransform()
+        for i, x in enumerate(numbers(by, 3, "by")):
+            m.m[i][i], m.m[i][3] = 1.0, x
+        return self._made(library.hw_move_faces, *self._ids(faces, Face), byref(m))
+
+    def delete_faces(self, faces: Any) -> Body:
+        """Takes faces away and lets the ones around them grow until they close the gap. This
+        removes a hole, a pocket, a boss or a chamfer when all of its faces are named.
+
+        >>> plate = hw.block(20, 10, 5) - hw.cylinder(2, 5, at=(5, 5, 0))
+        >>> round(plate.delete_faces(plate.find_faces("cylinder")).volume, 6)
+        1000.0
+        """
+        return self._made(library.hw_delete_faces, *self._ids(faces, Face))
+
     # Transforms
 
     @overload

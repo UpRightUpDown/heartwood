@@ -119,6 +119,31 @@ Moving the bolt a thousand times takes a few milliseconds and less than a megaby
 faces are moved only when an operation needs them. The file has the bolt once, with a
 thousand places, and takes half a megabyte.
 
+## Shells, offsets and drafts
+
+```python
+import heartwood as hw
+
+box = hw.block(40, 30, 20)
+tray = box.shell(2, open=box.find_face(facing=(0, 0, 1)))
+print(f"{tray.volume:.1f} mm3")
+
+walls = [f for f in box.faces if abs(f.normal.z) < 0.5]
+form = box.draft(walls, 0.05).offset(1)
+```
+
+It prints `7152.0 mm3`.
+
+- `shell` hollows a body out and leaves a wall. The faces in `open` get none.
+- `offset` moves all faces or some of them outwards, or inwards with a negative distance.
+- `draft` tilts walls, so that a part comes out of its mould.
+- `move_faces` and `delete_faces` change a body that has no history, such as one from a STEP
+  file. The faces around follow.
+
+Edges stay sharp, and faces keep their numbers. The kernel refuses an edit with a
+`DirectError` when no result is clearly right. That happens most often where rounds pass
+smoothly into other faces, and where a wall would run into another part of the body.
+
 When the kernel refuses something, you get an exception with its reason, such as
 `BooleanError` or `ProfileError`. All of them are a `HeartwoodError`.
 

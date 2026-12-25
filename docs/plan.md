@@ -54,7 +54,7 @@ The code has to agree with the theory it rests on. Eight areas of theory are rea
 | C, Python, WebAssembly, command line | built, new functions to be added when they are merged |
 | Own file format | built |
 | Fillets and chamfers | in progress |
-| Shells, offsets, draft, direct edits | in progress |
+| Shells, offsets, draft, direct edits | built, not in the command line and JavaScript yet |
 | Splines in profiles, lofts, curved sweeps, helices | in progress |
 | Distance and clash between solids, sections and splits by a plane | built |
 | Distance from an edge to its face in imported parts | in progress |
