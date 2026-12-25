@@ -219,8 +219,7 @@ impl Look {
         if (last.1 > 0.0) != end {
             at.push(e.t1);
         }
-        let out = Flips { start, at };
-        out
+        Flips { start, at }
     }
 
     /// Places between which the height only rises or only falls along an edge.

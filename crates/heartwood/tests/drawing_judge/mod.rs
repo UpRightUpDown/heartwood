@@ -64,8 +64,8 @@ impl<'a> Judge<'a> {
                     k.lo = vec2(k.lo.x.min(p.x), k.lo.y.min(p.y));
                     k.hi = vec2(k.hi.x.max(p.x), k.hi.y.max(p.y));
                 }
-                k.lo = k.lo - vec2(step, step);
-                k.hi = k.hi + vec2(step, step);
+                k.lo -= vec2(step, step);
+                k.hi += vec2(step, step);
                 k
             })
             .collect();

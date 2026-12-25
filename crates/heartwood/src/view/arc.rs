@@ -21,6 +21,7 @@ const LEVEL: f64 = 100.0 * TOL;
 /// How a piece looks in the picture. Points of the picture have the height above it as
 /// `z`.
 #[derive(Clone, Debug)]
+#[allow(clippy::large_enum_variant)] // They lie in one list, and a box each would cost more.
 pub(super) enum Form {
     /// `o + t d`
     Line { o: Vec3, d: Vec3 },
@@ -440,9 +441,6 @@ pub(super) struct Event {
     pub arc: u32,
     pub t: f64,
     pub what: Meet,
-    /// The other piece.
-    #[allow(dead_code)]
-    pub by: u32,
 }
 
 /// A stretch where two pieces fall onto each other.
@@ -854,12 +852,7 @@ fn straight(arcs: &[Arc], i: u32, j: u32, hides: bool, out: &mut Found) {
         {
             touched = true;
             if by.hides() {
-                out.events.push(Event {
-                    arc: id,
-                    t,
-                    what: Meet::Stop,
-                    by: if id == i { j } else { i },
-                });
+                out.events.push(Event { arc: id, t, what: Meet::Stop });
             }
         }
     };
@@ -890,9 +883,7 @@ impl Far for Vec2 {
 fn cross(arcs: &[Arc], i: u32, j: u32, t: f64, s: f64, from_left: bool, out: &mut Found) {
     let (a, b) = (&arcs[i as usize], &arcs[j as usize]);
     let gap = b.at(s).z - a.at(t).z;
-    let mut add = |arc: u32, t: f64, what: Meet| {
-        out.events.push(Event { arc, t, what, by: if arc == i { j } else { i } })
-    };
+    let mut add = |arc: u32, t: f64, what: Meet| out.events.push(Event { arc, t, what });
     if gap.abs() <= LEVEL {
         if b.hides() {
             add(i, t, Meet::Stop);
@@ -957,7 +948,7 @@ fn general(arcs: &[Arc], i: u32, j: u32, hides: bool, out: &mut Found) {
             stops.push((t, p));
             cuts.push(t);
             if b.hides() {
-                out.events.push(Event { arc: i, t, what: Meet::Stop, by: j });
+                out.events.push(Event { arc: i, t, what: Meet::Stop });
             }
         }
     }
@@ -974,7 +965,7 @@ fn general(arcs: &[Arc], i: u32, j: u32, hides: bool, out: &mut Found) {
         {
             stops.push((*t, p));
             if a.hides() {
-                out.events.push(Event { arc: j, t: s, what: Meet::Stop, by: i });
+                out.events.push(Event { arc: j, t: s, what: Meet::Stop });
             }
         }
     }
@@ -1040,10 +1031,10 @@ fn general(arcs: &[Arc], i: u32, j: u32, hides: bool, out: &mut Found) {
         if stops.iter().any(|(_, q)| p.dist2(*q).sqrt() * sine <= 2.0 * TOL) {
             // It belongs to the end that is close by.
             if b.hides() {
-                out.events.push(Event { arc: i, t, what: Meet::Stop, by: j });
+                out.events.push(Event { arc: i, t, what: Meet::Stop });
             }
             if a.hides() {
-                out.events.push(Event { arc: j, t: s.clamp(b.t0, b.t1), what: Meet::Stop, by: i });
+                out.events.push(Event { arc: j, t: s.clamp(b.t0, b.t1), what: Meet::Stop });
             }
         } else if s >= b.t0 && s <= b.t1 {
             cross(arcs, i, j, t, s, g0 > 0.0, out);
@@ -1059,7 +1050,7 @@ fn turns(a: &Arc, b: &Arc, (t0, t1): (f64, f64), g: &impl Fn(f64) -> f64, out: &
     if let Form::Round { c, u, v, .. } = &a.form {
         // Distances of a circle from a line are a cos t + b sin t + c. Its square distance
         // from the centre of a circle in a parallel plane is, too.
-        let mut value: Box<dyn Fn(f64) -> f64> = Box::new(|t| g(t));
+        let mut value: Box<dyn Fn(f64) -> f64> = Box::new(g);
         let mut degree = 1;
         if let Form::Round { c: m, inv, .. } = &b.form {
             let (inv, m, form) = (*inv, flat(*m), &a.form);

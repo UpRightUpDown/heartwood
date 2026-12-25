@@ -60,7 +60,7 @@ fn pierce(
     let tol = TOL / other.eye.scale;
     let mut push = |t: f64| {
         if t > arc.t0 && t < arc.t1 {
-            out.push(Event { arc: a, t, what: Meet::Stop, by: a });
+            out.push(Event { arc: a, t, what: Meet::Stop });
         }
     };
     match &source.path {

@@ -292,6 +292,8 @@ pub fn draw(bodies: &[Placed], view: &View, opt: &Options) -> Result<Drawing, Dr
         all.extend(s?);
     }
     let origin = vec2(around.center().dot(frame.x), around.center().dot(frame.y));
+    // Below this, more points say nothing more about the picture, and there would be a lot.
+    let opt = &Options { tolerance: opt.tolerance.max(1e-7 * size), ..*opt };
     let lines = par::map(&ids, 2_000, |i| finish(&scene, opt, *i, &laps, &all, origin));
     out.lines = lines.into_iter().flatten().collect();
     Ok(out)
