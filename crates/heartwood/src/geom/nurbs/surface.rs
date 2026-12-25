@@ -191,7 +191,7 @@ impl NurbsSurface {
     }
 
     /// The whole net as rows along `u`.
-    fn rows(&self) -> Lines {
+    pub(super) fn rows(&self) -> Lines {
         Lines {
             degree: self.u.degree,
             knots: self.u.knots.clone(),
@@ -201,7 +201,7 @@ impl NurbsSurface {
     }
 
     /// The whole net as rows along `v`.
-    fn columns(&self) -> Lines {
+    pub(super) fn columns(&self) -> Lines {
         let (nu, nv) = self.counts();
         Lines {
             degree: self.v.degree,

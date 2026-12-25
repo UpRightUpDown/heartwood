@@ -1,6 +1,6 @@
 //! Curves and surfaces that are exact copies of simpler shapes.
 
-use super::knots::{Lines, unify};
+use super::knots::{Lines, transposed, unify};
 use super::{Hom, NurbsCurve, NurbsError, NurbsSurface, project};
 use crate::math::{Frame, HALF_PI, Point, Vec3, cosh, sin_cos, sinh};
 use std::f64::consts::TAU;
@@ -276,6 +276,54 @@ impl NurbsSurface {
             vec![v0, v0, v1, v1],
             pts,
         )
+    }
+
+    /// Whether two surfaces are proved to be within `tol` of each other, border and
+    /// all, when the parameters of one run evenly along those of the other, in
+    /// either direction or exchanged. False can also mean that the shapes are the
+    /// same and the parameters are not.
+    pub fn proved_same(&self, o: &Self, tol: f64) -> bool {
+        let corners = |s: &Self| {
+            let (nu, nv) = s.counts();
+            [0, nu - 1, nu * (nv - 1), nu * nv - 1].map(|k| project(&s.control_points()[k]))
+        };
+        let own = corners(self);
+        let same = |s: &Self| {
+            own.iter().zip(corners(s)).all(|(a, b)| a.dist(b) <= tol) && self.nets_agree(s, tol)
+        };
+        let turned = |s: &Self| {
+            same(s) || same(&s.reversed_u()) || {
+                let s = s.reversed_v();
+                same(&s) || same(&s.reversed_u())
+            }
+        };
+        turned(o) || turned(&o.swapped())
+    }
+
+    /// Brings both to the same degrees and knots and compares the control points.
+    fn nets_agree(&self, o: &Self, tol: f64) -> bool {
+        let mut rows = [self.rows(), o.rows()];
+        if unify(&mut rows).is_err() {
+            return false;
+        }
+        let turned = |r: &Lines, own: Lines| {
+            Lines { n: r.pts.len() / r.n, pts: transposed(&r.pts, r.n), ..own }
+        };
+        let mut columns = [turned(&rows[0], self.columns()), turned(&rows[1], o.columns())];
+        if unify(&mut columns).is_err() {
+            return false;
+        }
+        // Points with the same factors are as far apart as their control points at
+        // most. Weights that differ by a factor of 1 + x, apart from a common
+        // factor, change the factors by 2 x in all.
+        let [a, b] = &columns;
+        let (first, size) = (b.pts[0][3] / a.pts[0][3], self.bounds().diagonal());
+        let (mut apart, mut uneven) = (0.0f64, 0.0f64);
+        for (a, b) in a.pts.iter().zip(&b.pts) {
+            apart = apart.max(project(a).dist(project(b)));
+            uneven = uneven.max((b[3] / a[3] / first - 1.0).abs());
+        }
+        uneven < 0.5 && apart + 4.0 * uneven * size <= tol
     }
 
     /// Straight lines between points of `a` (at `v` = 0) and `b` (at `v` = 1)

@@ -572,22 +572,13 @@ impl Free {
             && (self.s.closed_v() || (uv.y >= v0 && uv.y <= v1))
     }
 
-    /// Whether two surfaces that lie on each other also end at the same places,
-    /// so that either can stand for the other.
+    /// Whether either surface can stand for the other: they are proved to lie
+    /// within twice `tol` of each other everywhere up to their borders. Borders
+    /// that are the same line drawn in another way count as different.
     pub fn ends_with(&self, o: &Free, tol: f64) -> bool {
-        let holds = |a: &Free, b: &Free| {
-            let ((u0, u1), (v0, v1)) = b.border;
-            (0..9).all(|i| {
-                let (x, y) = (0.5 * (i % 3) as f64, 0.5 * (i / 3) as f64);
-                let p = b.eval(vec2(u0 + (u1 - u0) * x, v0 + (v1 - v0) * y));
-                let at = a.foot(p, None);
-                let ((u0, u1), (v0, v1)) = a.border;
-                let u = if a.s.closed_u() { at.x } else { at.x.clamp(u0, u1) };
-                let v = if a.s.closed_v() { at.y } else { at.y.clamp(v0, v1) };
-                a.eval(vec2(u, v)).dist(p) <= 2.0 * tol
-            })
-        };
-        self == o || (holds(self, o) && holds(o, self))
+        let own = |f: &Free| f.s.trimmed(f.border.0, f.border.1).ok();
+        self == o
+            || matches!((own(self), own(o)), (Some(a), Some(b)) if a.proved_same(&b, 2.0 * tol))
     }
 
     pub fn transformed(&self, t: &Transform) -> Free {
