@@ -1107,10 +1107,17 @@ pub fn line_quadric(o: Point, d: Vec3, s: &Surface) -> SmallVec<[f64; 2]> {
             // Start from the point nearest the centre, for accuracy.
             let t0 = (q.o - o).dot(d) / d.norm2();
             let p = o + d * t0 - q.o;
+            // Split into the parts along and square to the axis. The difference of the
+            // squares of whole lengths would keep nothing of a line almost along it.
             let (pz, dz) = (p.dot(q.z), d.dot(q.z));
-            let a = q.m * d.norm2() - q.k * dz * dz;
-            let b = 2.0 * (q.m * p.dot(d) - q.k * pz * dz);
-            let c = q.m * p.norm2() - q.k * pz * pz - q.c;
+            let (pe, de) = (p.reject(q.z), d.reject(q.z));
+            let k = match s {
+                Surface::Cone { sin, .. } => sin * sin,
+                _ => q.k - q.m,
+            };
+            let a = q.m * de.norm2() - k * dz * dz;
+            let b = 2.0 * (q.m * pe.dot(de) - k * pz * dz);
+            let c = q.m * pe.norm2() - k * pz * pz - q.c;
             quadratic(a, b, c)
                 .into_iter()
                 .map(|t| t + t0)
