@@ -13,7 +13,7 @@ use heartwood::boolean::{Op, intersect, subtract, subtract_all, union_all};
 use heartwood::geom::Surface;
 use heartwood::math::{Aabb, Vec3};
 use heartwood::relate::{Clash, clash};
-use heartwood::topo::{CheckError, EdgeId, Face, FaceId};
+use heartwood::topo::{CheckError, EdgeId, Face, FaceId, check};
 use std::collections::HashSet;
 
 pub use heartwood::boolean::BooleanError;
@@ -207,6 +207,23 @@ pub fn short(x: f64) -> String {
     }
     let text = format!("{x:.*}", if size < 1.0 { 6 } else { 4 });
     text.trim_end_matches('0').trim_end_matches('.').to_owned()
+}
+
+/// What is wrong with a body, or `None`. An edge may say itself how far it is off its
+/// faces, and [`check`](heartwood::topo::check) goes by that. Whoever asks with a tolerance
+/// wants to know about it when it is more.
+pub fn fault_in(b: &Body, tolerance: f64) -> Option<String> {
+    if let Err(e) = check(b, tolerance) {
+        return Some(fault(b, &e, tolerance));
+    }
+    let (id, e) = b.edges().find(|(_, e)| e.geom.gap > 4.0 * tolerance)?;
+    Some(format!(
+        "edge {} is {:.1e} off its faces, and {:.1e} is allowed, near {}",
+        id.0,
+        e.geom.gap,
+        4.0 * tolerance,
+        at(e.geom.mid())
+    ))
 }
 
 /// What [`check`](heartwood::topo::check) found, with the place in coordinates. The number

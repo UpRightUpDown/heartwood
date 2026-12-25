@@ -18,7 +18,7 @@ use heartwood::geom::curve::arc_step;
 use heartwood::geom::{Curve, Free, Surface};
 use heartwood::math::Aabb;
 use heartwood::math::vec::vec2;
-use heartwood::mesh::{Mesh, MeshOptions, export};
+use heartwood::mesh::{Mesh, MeshOptions, export, mesh_within};
 use heartwood::topo::{Body, EdgeGeom, FaceId};
 use heartwood_step::{Assembly, Place};
 use std::borrow::Borrow;
@@ -115,7 +115,14 @@ pub fn far_solids(a: &Assembly, placed: &[Place]) -> Vec<String> {
 
 /// The largest number of points that [`mesh`] agrees to make. Tolerances that
 /// are too small by a few zeros would otherwise use up all memory.
-pub const MOST_POINTS: f64 = if cfg!(target_pointer_width = "32") { 5e6 } else { 5e7 };
+pub const MOST_POINTS: f64 = heartwood::mesh::MOST_POINTS as f64;
+
+/// The limit while a mesh is made that should have about `guess` points. The guess
+/// is too small for a surface that wiggles between the places it looks at, but not by
+/// this much. More points than that come from a surface that no mesh can follow.
+fn most_points(guess: f64) -> usize {
+    (1e6 + 20.0 * guess).min(MOST_POINTS) as usize
+}
 
 /// Why a body was not meshed.
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -125,7 +132,8 @@ pub enum MeshError {
     /// The kernel cannot split curves this finely. For this body the chord and
     /// the angle have to be at least this large.
     TooFine { chord: f64, angle: f64 },
-    /// The mesh would have about this many points, more than [`MOST_POINTS`].
+    /// The mesh would have about this many points or more, which is above
+    /// [`MOST_POINTS`] or far above what the shape should need.
     TooLarge(f64),
 }
 
@@ -142,7 +150,7 @@ impl fmt::Display for MeshError {
             ),
             MeshError::TooLarge(n) => write!(
                 f,
-                "the mesh would have about {:.0} million points; use a larger chord or angle",
+                "the mesh would have about {:.0} million points or more; use a larger chord or angle",
                 n / 1e6
             ),
         }
@@ -153,20 +161,20 @@ impl std::error::Error for MeshError {}
 /// Triangulates a body, unless the options are wrong or ask for a mesh that is
 /// too large.
 pub fn mesh(body: &Body, opt: &MeshOptions) -> Result<Mesh, MeshError> {
-    check(body, opt)?;
-    Ok(heartwood::mesh::mesh(body, opt))
+    let most = most_points(size(body, opt)?);
+    mesh_within(body, opt, most).map_err(|_| MeshError::TooLarge(most as f64))
 }
 
 /// The same for a copy. It has the triangles of the body that it shares.
 pub fn mesh_copy(copy: &Placed, opt: &MeshOptions) -> Result<Mesh, MeshError> {
-    check_copy(copy, opt)?;
-    Ok(copy.mesh(opt))
+    let most = most_points(copy_size(copy, opt)?);
+    copy.mesh_within(opt, most).map_err(|_| MeshError::TooLarge(most as f64))
 }
 
-fn check_copy(copy: &Placed, opt: &MeshOptions) -> Result<(), MeshError> {
+fn copy_size(copy: &Placed, opt: &MeshOptions) -> Result<f64, MeshError> {
     let k = copy.at().scale;
     let own = MeshOptions { chord: opt.chord / k, ..*opt };
-    check(copy.original(), &own).map_err(|e| match e {
+    size(copy.original(), &own).map_err(|e| match e {
         MeshError::TooFine { chord, angle } => MeshError::TooFine { chord: chord * k, angle },
         e => e,
     })
@@ -181,29 +189,37 @@ pub fn mesh_all(copies: &[Placed], opt: &MeshOptions) -> Result<Vec<Mesh>, MeshE
     for c in copies {
         total += match sizes.entry(key(c)) {
             Entry::Occupied(e) => *e.get(),
-            Entry::Vacant(e) => {
-                check_copy(c, opt)?;
-                let own = MeshOptions { chord: opt.chord / c.at().scale, ..*opt };
-                *e.insert(points(c.original(), &own))
-            }
+            Entry::Vacant(e) => *e.insert(copy_size(c, opt)?),
         };
     }
     if total > MOST_POINTS {
         return Err(MeshError::TooLarge(total));
     }
     let mut made: HashMap<(usize, u64), Mesh> = HashMap::new();
+    let mut left = MOST_POINTS as usize;
     let one = |c: &Placed| {
-        let shared = made.entry(key(c)).or_insert_with(|| {
-            let own = MeshOptions { chord: opt.chord / c.at().scale, ..*opt };
-            heartwood::mesh::mesh(c.original(), &own)
-        });
-        shared.transformed(c.at())
+        let most = most_points(sizes[&key(c)]);
+        let shared = match made.entry(key(c)) {
+            Entry::Occupied(e) => e.into_mut(),
+            Entry::Vacant(e) => {
+                let own = MeshOptions { chord: opt.chord / c.at().scale, ..*opt };
+                let m = mesh_within(c.original(), &own, most);
+                e.insert(m.map_err(|_| MeshError::TooLarge(most as f64))?)
+            }
+        };
+        left = left.checked_sub(shared.positions.len()).ok_or(MeshError::TooLarge(MOST_POINTS))?;
+        Ok(shared.transformed(c.at()))
     };
-    Ok(copies.iter().map(one).collect())
+    copies.iter().map(one).collect()
 }
 
 /// Whether [`mesh`] would accept these options.
 pub fn check(body: &Body, opt: &MeshOptions) -> Result<(), MeshError> {
+    size(body, opt).map(|_| ())
+}
+
+/// About how many points a mesh will have, if [`mesh`] accepts the options.
+fn size(body: &Body, opt: &MeshOptions) -> Result<f64, MeshError> {
     let edges = body.edges().map(|(_, e)| edge_radius(&e.geom));
     let faces = body.faces().map(|(_, f)| match &f.surface {
         Surface::Cylinder { r, .. } | Surface::Sphere { r, .. } => *r,
@@ -222,7 +238,7 @@ pub fn check(body: &Body, opt: &MeshOptions) -> Result<(), MeshError> {
 
 /// Whether an edge can be drawn with these options.
 pub fn check_edge(g: &EdgeGeom, opt: &MeshOptions) -> Result<(), MeshError> {
-    allow(opt, edge_radius(g), || edge_points(g, opt))
+    allow(opt, edge_radius(g), || edge_points(g, opt)).map(|_| ())
 }
 
 /// The radius of a circle, and 0 for other curves, which the kernel splits as
@@ -235,7 +251,7 @@ fn edge_radius(g: &EdgeGeom) -> f64 {
 /// asks for more, it keeps adding points that cannot help, for minutes.
 const LEAST_ANGLE: f64 = 1e-4;
 
-fn allow(opt: &MeshOptions, radius: f64, points: impl FnOnce() -> f64) -> Result<(), MeshError> {
+fn allow(opt: &MeshOptions, radius: f64, points: impl FnOnce() -> f64) -> Result<f64, MeshError> {
     if !(opt.chord > 0.0 && opt.chord.is_finite() && opt.angle > 0.0 && opt.angle.is_finite()) {
         return Err(MeshError::Options);
     }
@@ -247,7 +263,7 @@ fn allow(opt: &MeshOptions, radius: f64, points: impl FnOnce() -> f64) -> Result
     }
     let n = points();
     // Not a number is too large as well.
-    if n <= MOST_POINTS { Ok(()) } else { Err(MeshError::TooLarge(n)) }
+    if n <= MOST_POINTS { Ok(n) } else { Err(MeshError::TooLarge(n)) }
 }
 
 /// About how many points a mesh will have, usually a little too many.
@@ -342,6 +358,7 @@ pub fn join<M: Borrow<Mesh>>(meshes: &[M]) -> Mesh {
         out.triangle_normals.extend(m.triangle_normals.iter().map(|t| t.map(|i| i + n)));
         out.face_of_triangle.extend(m.face_of_triangle.iter().map(|x| FaceId(x.0 + f)));
         out.bad_faces.extend(m.bad_faces.iter().map(|x| FaceId(x.0 + f)));
+        out.deviation = out.deviation.max(m.deviation);
         next_face += m.face_of_triangle.iter().map(|x| x.0 + 1).max().unwrap_or(0);
     }
     out

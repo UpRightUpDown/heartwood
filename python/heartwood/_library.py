@@ -200,6 +200,7 @@ class HwMeshView(Structure):
         ("triangle_count", c_size_t),
         ("bad_faces", c_void_p),
         ("bad_face_count", c_size_t),
+        ("deviation", c_double),
     ]
 
 
