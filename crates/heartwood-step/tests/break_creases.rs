@@ -650,7 +650,8 @@ fn a_crease_all_the_way_round_is_divided_by_later_cuts() {
 }
 
 #[test]
-#[ignore = "a cut through the place where a closed crease starts is missed, and the solid is refused"]
+#[ignore = "the solid is refused: split_at_lines in crease.rs:297 looks for a change of side \
+            between the samples of an edge, but not from the last one of a closed edge to its first"]
 fn a_crease_all_the_way_round_may_be_divided_where_it_starts() {
     with_volume(&round_vase(false, false, 4, None), VASE);
     with_volume(&round_vase(false, true, 4, None), VASE);

@@ -252,7 +252,8 @@ fn a_seam_of_a_ball_does_not_end_next_to_an_edge() {
 }
 
 #[test]
-#[ignore = "the volume of a ball with an edge at a pole of all eight axes is wrong"]
+#[ignore = "the volume is 255.6 and not 517.4: work_surface in chart.rs:1249 of the kernel has \
+            eight axes to choose from, and takes the best one even if an edge runs through its pole"]
 fn a_ball_with_edges_at_all_poles_keeps_its_volume() {
     for by in [0.0, 1e-9, 1e-7, 1e-4] {
         let (b, want) = dimpled(by);
@@ -605,7 +606,8 @@ fn a_closed_surface_starts_at_a_joint_if_it_can() {
 /// A free-form ball that lacks an eighth, turned about an axis by some angles and moved by
 /// ten metres.
 #[test]
-#[ignore = "one of seven poses of a free-form ball ten metres away gets no seam"]
+#[ignore = "one of seven poses gets no seam: Outline::new in trail.rs:311 keeps steps longer \
+            than 1e-12 where two edges meet, and so far away such a step is rounding"]
 fn a_free_form_ball_far_away_gets_its_seam() {
     let notch = block_between(Vec3::ZERO, vec3(9.0, 9.0, 9.0));
     let b = to_nurbs(&subtract(&sphere(&Place::WORLD, 5.0), &notch).unwrap()).unwrap();

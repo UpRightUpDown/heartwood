@@ -419,3 +419,31 @@ fn weights_of_a_closed_surface_may_differ_at_its_ends() {
     let b = by_hand::with_volume(&by_hand::prism(2.0, &[([3.0, 0.0], &c, None)]), want);
     by_hand::with_volume(&text(&[&b], &WriteOptions::default()), want);
 }
+
+/// The spline of an edge starts and ends at its vertices, also where a seam cuts a closed
+/// edge into two.
+#[test]
+fn splines_are_no_longer_than_their_edges() {
+    let mut seen = 0;
+    for (name, b) in common::free::nurbs_parts() {
+        let t = text(&[&b], &WriteOptions::default());
+        let all = instances(&t);
+        for l in t.lines().filter_map(|l| l.split_once("=EDGE_CURVE('',")) {
+            let args: Vec<&str> = l.1.split(',').collect();
+            let curve = all[args[2]];
+            let Some((_, points)) = curve.split_once(",(#").filter(|_| curve.contains("SPLINE"))
+            else {
+                continue;
+            };
+            let points: Vec<&str> = points.split(')').next().unwrap().split(',').collect();
+            let ends = [format!("#{}", points[0]), points[points.len() - 1].to_owned()];
+            for (v, p) in args.iter().zip(&ends) {
+                let at = all[v].trim_start_matches("VERTEX_POINT('',").trim_end_matches(')');
+                let (p, q) = (point(&all, at), point(&all, p));
+                assert!(p.dist(q) < 1e-9, "{name}: {} ends at {p:?} and {q:?}", l.0);
+            }
+            seen += 1;
+        }
+    }
+    assert!(seen > 20, "{seen}");
+}
