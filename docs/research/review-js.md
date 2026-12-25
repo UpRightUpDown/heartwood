@@ -21,7 +21,7 @@ kernel.cylinder("5", 10).bounds.max; // [1179680, 1179680, 10]
 kernel.block("40", 30, 10).volume;   // 353904000 instead of 12000
 ```
 
-`#place` in `heartwood.js`, line 200, copies a string to the desk and passes its address, whatever the function wants. The module takes the address as an f64. The same happens to `sphere([3])`, `translate(["5", 0, 0])`, `rotate(axis, "0.5")`, `extrude(p, { height: "5" })`, `closerThan(b, "5")`, which says true for bodies that are 90 mm apart, and `check("1e-6")`, which then passes every body.
+`#place` in `heartwood.js`, line 200, copies a string to the desk and passes its address, whatever the function wants. The module takes the address as an f64. The same happens to `sphere([3])`, `translate(["5", 0, 0])`, `rotate(axis, "0.5")`, `extrude(p, { height: "5" })`, `closerThan(b, "5")`, which says true for bodies that are 90 mm apart, and `check("1e-6")`, which then passes nearly every body.
 
 This is no rare mistake. `input.value` of a slider is a string. The configurator below, written in plain JavaScript with esbuild, showed a volume of 0.0 at every place of the slider, and no error. TypeScript finds it, and `at`, `mesh` options and drawings convert strings by accident, because they go through a `Float64Array`.
 
@@ -43,7 +43,7 @@ Files of `crates/heartwood-step/tests/data` with one number changed:
 
 There are two causes.
 
-- `read` checks with `topo::check`, which does not look at the sign of the volume. `audit` does, and refuses all three with a negative volume. **Repair:** the volume of each shell costs 5 to 40 ms here. A solid whose volume is not positive should become a warning and be left out, as the reader of Parasolid files does with other faults.
+- `read` checks with `topo::check`, which does not look at the sign of the volume. `audit` does, and refuses all three with a negative volume. **Repair:** the volume cost up to 64 ms in four of these files and 2.7 s in `turned.step` #151. A solid whose volume is not positive should become a warning and be left out, as the reader of Parasolid files does with other faults.
 - `heartwood_io::check` should refuse a mesh that is too large, but `free_points` in `heartwood-io/src/lib.rs` guesses the number of points of a free-form face from four samples in each patch, and counts a sample that is not finite as 0. That is a decision from samples. The mesher then has no limit of its own. The native stack stands in `Rows::outline` and `give_up`, `crates/heartwood/src/mesh/rows.rs` lines 1006 to 1066, which walks over all triangles again for each round. **Repair:** give the mesher the number of points that it may make, and return `TooLarge` when it is reached.
 
 A search with 6,876 damaged STEP files (one to four changes each) found 5 traps, all in the mesher or a boolean, 3 inputs that took longer than 12 s, and 20 that took longer than 1.5 s. The review of the interfaces found no hang because it did not mesh.
@@ -66,7 +66,7 @@ All bodies are lost after that. `toSTEP({ time: Date.now() })` ends the kernel t
 
 "a trap in a thread is an error" (runs with `HEARTWOOD_LARGE=1`)
 
-With `loadThreads(4)` and an almost full memory, `union` never comes back. The thread that needs memory traps, its worker ends, and the kernel waits for it with `Atomics.wait`. Every panic in work that rayon has given to a thread does the same, since the module is built with `panic = "abort"`. In the module without threads the same mistake is an error of the kind "internal". A page cannot tell the hang from long work.
+With `loadThreads(4)` and an almost full memory, `union` never comes back. The thread that needs memory traps, its worker ends, and the kernel sleeps inside of the module until that thread is done. A panic in work that rayon has given to a thread should end the same way, since the module is built with `panic = "abort"`. That was not tried, for want of an input that panics there. In the module without threads the same mistake is an error of the kind "internal". A page cannot tell the hang from long work.
 
 **Repair:** `thread.js` catches what `wasi_thread_start` throws, writes it to a shared slot and wakes the kernel. The kernel sleeps inside of the module, so the import that the C library waits with has to look at the slot. If that is not possible, the readme has to say it, and `serve` could offer a limit of time.
 
@@ -137,11 +137,11 @@ A file of 13 kB with nested `MAPPED_ITEM`s makes 262,144 bodies. `read` alone ta
 | Arguments longer than the desk, and errors after half of them were placed | Given back, also when a later argument is refused |
 | Overlapping calls | None found. No code of the page runs while arguments are placed |
 | More than 2^32 bytes of results | The kernel refuses the count before the size could wrap |
-| Endless recursion of the page through a call | A RangeError before the module is entered. The kernel goes on |
+| Endless recursion of the page through a call | A RangeError, and the kernel goes on, in both forms that were tried |
 | 1,000,000 blocks, 1,000,000 errors, 300,000 cuts, 60,000 meshes, 5,000 files, each freed | 1.4 MB before and after |
 | The same with threads, 300,000 blocks and 200,000 cuts | 16.8 MB before and after |
 
-`heap.rs` was run natively with four threads that pass blocks to each other, 1.2 million steps with sizes up to 9,000 bytes and alignments up to 64. Every block kept its bytes and its alignment, and `alloc_zeroed` gave zeros. Miri objects under the model of Stacked Borrows: a block goes on the shelf with the pointer that the caller gave back, which may only cover the size that was asked for, and is handed out again for a larger size of the same class. That model is experimental, and no compiler acts on it today. A run under Tree Borrows did not finish.
+`heap.rs` was run natively with four threads that pass blocks to each other, 1.2 million steps with sizes up to 9,000 bytes and alignments up to 64. Every block kept its bytes and its alignment, and `alloc_zeroed` gave zeros. Miri objects under the model of Stacked Borrows: a block goes on the shelf with the pointer that the caller gave back, which may only cover the size that was asked for, and is handed out again for a larger size of the same class. That model is experimental, and the stress test shows no effect of it. A run under Tree Borrows did not finish.
 
 A thread can keep 64 kB for each of 64 sizes, which is 4 MB, and no test measures it.
 
@@ -177,7 +177,7 @@ Run again on the same kind of machine (4 cores of a Xeon at 2.1 GHz, Node 22.24)
 
 | Kernel | Cases done | Mean, Heartwood = 1 | Closest cases |
 |---|---:|---:|---|
-| brepkit 4.12.12 | 27 | 38 | read plate from STEP 1.6 to 3.6, write it 4.7 |
+| brepkit 4.12.12 | 27 | 38 | read plate from STEP 1.6 to 3.8, write it 4.7 |
 | springrep 2.6.1 | 28 | 23 | 27 cubes 4.9 |
 | libcascade 3.1.0 | 21 | 52 | two blocks 9.2 |
 | OCCT 8, occt-wasm | 22 | 55 | two blocks 10 |
@@ -185,7 +185,7 @@ Run again on the same kind of machine (4 cores of a Xeon at 2.1 GHz, Node 22.24)
 | Golf 0.3.6 | 21 | 92 | write plate 4.5 |
 | solidcore, formcad 0.40 | 20 | 149 | two blocks 25 |
 
-The limit was 20 s for the last five and 60 s for the first two, so the harder cases are missing for some, and the means are not those of note 22. For Heartwood the slower of two runs counts. Everything that the table of note 22 says about exact kernels held up in order of size. One run of brepkit reading the plate came out at 1.6. In five more rounds, one kernel after the other, the medians were 2.1 to 3.6 times those of Heartwood, so that case holds with little room. In the first call brepkit was 1.5 to 2.3 times slower there, so **the claim for the first call is not safe**, and Margo's first cut of two balls was as fast as Heartwood's.
+The limit was 20 s for the last five and 60 s for the first two, so the harder cases are missing for some, and the means are not those of note 22. For Heartwood the slower of two runs counts. The gaps are of the same order as in note 22. One run of brepkit reading the plate came out at 1.6. In five more rounds, one kernel after the other, the medians were 2.1 to 3.8 times those of Heartwood, so that case holds with little room. In the first call brepkit was 1.5 to 2.3 times slower there, so **the claim for the first call is not safe**, and Margo's first cut of two balls was as fast as Heartwood's.
 
 ### Where Heartwood is slower
 
@@ -200,7 +200,7 @@ These cases are in `bench/baselines`, but not in `bench/web`. Medians in millise
 
 The volumes after reading agree with the exact one to 1.5e-9 (Heartwood), 1.1e-8 (brepkit) and 1e-7 (Golf), and the areas of the section to the last digits. `results/brepkit.json` of the native benchmark says the same: 2.5 ms against 8.2 ms for `wavy-6`, and 0.15 ms against 0.86 ms for the section.
 
-Below the promised factor of 2, but not slower: writing the bracket (brepkit 1.8), making a block (brepkit 1.9), and the distance of two blocks (brepkit 1.3). In distances of round bodies brepkit is faster and wrong, by up to a factor of 4, so that does not count.
+Below the promised factor of 2, but not slower: writing the bracket (brepkit 1.8), making a block (brepkit 1.9), and the distance of two blocks (brepkit 1.3). In distances of round bodies brepkit is faster and wrong, by more than a factor of 4 for two rings, so that does not count.
 
 The work is not quite the same. Heartwood checks each solid that it reads, which is 19% of the time, and settles each edge on its two surfaces, 35%. When it writes, it fits a spline to each curve between two surfaces again, 37%, where the others write the curve that they have read. That is worth its time, but a user sees the time. **What would help:** keep the spline that came from the file with the edge and write it back when the edge has not changed, and start the search for the closest point on a patch (`nurbs/project.rs`, `Search::visit`, 38% of reading) from the point before it.
 
@@ -223,7 +223,7 @@ JSCAD is faster, by 4 times for 27 cubes. Manifold is not, in the project's own 
 | Manifold | 2.1 | 16 | 32 | 101 | 124 |
 | JSCAD | 0.34 | 1.3 | 3.2 | 9.5 | 15 |
 
-`node --cpu-prof` on a module with names, 27 cubes: 98% of the time is in the 26 booleans of `union_all`. Of the whole, `arrange` has 64%, and 28% of the whole is `Arrangement::edge_events` in it, which puts every edge on the common plane against the edges and faces of the other body. `sew` has 19%, of which 7% merge faces that lie on one plane, `split` 7%, `label` 5%, and memory about 8%. No step stands out in one union of two blocks, 0.16 ms: that is the price of the general way for a case where a comparison of rectangles would do.
+`node --cpu-prof` on a module with names, 27 cubes: 98% of the time is in the 26 booleans of `union_all`. Of the whole, `arrange` has 64%, and 28% of the whole is `Arrangement::edge_events` in it, which puts the edges of each body against the faces of the other that they may touch, and so every edge on the common plane against the faces there. `sew` has 19%, of which 7% merge faces that lie on one plane, `split` 7%, `label` 5%, and memory about 6%, which is spread over the others. No step stands out in one union of two blocks, 0.16 ms: that is the price of the general way for a case where a comparison of rectangles would do.
 
 The times above do not grow evenly, and that shows the first repair. 27 cubes take almost as long as 64. `union_all` in `boolean/mod.rs`, line 254, cuts the list at its middle. With 27 cubes that is 13 and 14, so the cut goes through a row, and all later steps work on ragged bodies whose faces meet along many edges. **Cutting between two rows instead**, tried from JavaScript with the same unions in another order, gives the same solids:
 
