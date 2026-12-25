@@ -9,7 +9,6 @@ use heartwood::topo::FaceId;
 use heartwood_io::*;
 use heartwood_step::{Assembly, Child, Part};
 use std::fs;
-use std::io;
 use std::path::PathBuf;
 
 /// An empty folder.
@@ -275,7 +274,8 @@ fn nothing_of_a_damaged_end_stays() {
     assert!(v.get(1, true).unwrap().well);
 }
 
-fn put(path: &std::path::Path, text: &str) -> io::Result<()> {
+#[cfg(unix)]
+fn put(path: &std::path::Path, text: &str) -> std::io::Result<()> {
     save(path, |out| out.write_all(text.as_bytes()))
 }
 
@@ -312,7 +312,7 @@ fn a_pipe_stays_a_pipe() {
     put(&pipe, "through").unwrap();
     assert!(fs::metadata(&pipe).unwrap().file_type().is_fifo());
     let mut got = [0; 7];
-    io::Read::read_exact(&mut both, &mut got).unwrap();
+    std::io::Read::read_exact(&mut both, &mut got).unwrap();
     assert_eq!(&got, b"through");
 }
 

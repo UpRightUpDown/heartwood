@@ -55,7 +55,8 @@ use std::sync::Arc;
 /// The first bytes of a file. The line ends and the byte 26 show when a program
 /// has treated the file as text.
 pub const MAGIC: [u8; 8] = *b"HWOOD\r\n\x1a";
-const VERSION: u16 = 1;
+/// Version 1 had no edges and bodies with a gap. It is read as it is.
+const VERSION: u16 = 2;
 
 /// Why a file, or a body in it, cannot be read.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -96,6 +97,10 @@ mod kind {
     pub const EDGES: u8 = 8;
     pub const VERTICES: u8 = 9;
     pub const BODY: u8 = 10;
+    /// A `GEOM` that starts with the gap of the edge.
+    pub const WIDE_GEOM: u8 = 11;
+    /// A `BODY` that starts with how loose it is.
+    pub const WIDE_BODY: u8 = 12;
 }
 
 /// How far numbers that belong together may be from each other, such as the sine and
@@ -222,6 +227,14 @@ impl Writer {
         self.out.push(kind);
         self.last = Last::default();
     }
+    /// A record for something exact, or one that starts with its gap.
+    fn maybe_wide(&mut self, gap: f64, exact: u8, wide: u8) {
+        if gap == 0.0 {
+            return self.record(exact);
+        }
+        self.record(wide);
+        self.num(gap);
+    }
 
     /// Writes the records that a surface needs and returns the number of one.
     fn free_of(&mut self, s: &Surface) -> u64 {
@@ -280,7 +293,7 @@ impl Writer {
                 Curve::Section(c) => w.section(c),
                 _ => 0,
             };
-            w.record(kind::GEOM);
+            w.maybe_wide(g.gap, kind::GEOM, kind::WIDE_GEOM);
             w.nums([g.t0, g.t1]);
             match &g.curve {
                 Curve::Line { o, d } => {
@@ -455,7 +468,7 @@ impl Writer {
             },
         );
         let faces = self.table(kind::FACES, &b.faces, |w, f| w.face(f), |w, _, i| w.refer(kind::FACE, i, false));
-        self.record(kind::BODY);
+        self.maybe_wide(b.loose, kind::BODY, kind::WIDE_BODY);
         self.whole(name.len() as u64);
         self.out.extend(name.as_bytes());
         self.places(b.verts.capacity(), &verts);
@@ -503,6 +516,7 @@ struct Tables {
 #[derive(Debug)]
 struct Entry {
     name: String,
+    loose: f64,
     verts: Places,
     edges: Places,
     faces: Places,
@@ -580,6 +594,7 @@ impl Saved {
             edges: table(&s.edges, &t.edge_chunks),
             verts: table(&s.verts, &t.vert_chunks),
             index: Default::default(),
+            loose: s.loose,
         };
         complete(&mut b).ok_or(SaveError::Body(i))?;
         Ok(b)
@@ -633,6 +648,10 @@ fn complete(b: &mut Body) -> Option<()> {
     if free {
         return None;
     }
+    // Files of version 1 do not say it, and a wrong number would hide the gaps.
+    let gaps = b.edges().map(|(_, e)| e.geom.gap);
+    let radii = b.vertices().map(|(_, v)| v.tol).filter(|&r| r > crate::TOL);
+    b.loose = gaps.chain(radii).fold(b.loose, f64::max);
     let mut ends = vec![0u32; b.verts.capacity()];
     let mut uses = 0;
     for (_, e) in b.edges() {
@@ -776,7 +795,12 @@ impl Reader<'_> {
     fn records(&mut self) -> Option<()> {
         while !self.left.is_empty() {
             self.last = Last::default();
-            match self.byte()? {
+            let kind = self.byte()?;
+            let gap = match kind {
+                kind::WIDE_GEOM | kind::WIDE_BODY => self.size()?,
+                _ => 0.0,
+            };
+            match kind {
                 kind::FREE => {
                     let s = Arc::new(self.free()?);
                     self.t.frees.push(s);
@@ -789,8 +813,8 @@ impl Reader<'_> {
                     let c = Arc::new(self.section()?);
                     self.t.sections.push(c);
                 }
-                kind::GEOM => {
-                    let g = Arc::new(self.geom()?);
+                kind::GEOM | kind::WIDE_GEOM => {
+                    let g = Arc::new(self.geom()?.with_gap(gap));
                     self.t.geoms.push(g);
                 }
                 kind::LOOP => {
@@ -818,13 +842,13 @@ impl Reader<'_> {
                     let c = self.chunk(|r| Some(Vertex { p: r.vec()?, tol: r.num()?, ends: r.index()? }))?;
                     self.t.vert_chunks.push(c);
                 }
-                kind::BODY => {
+                kind::BODY | kind::WIDE_BODY => {
                     let n = self.count()?;
                     let name = String::from_utf8(self.bytes(n)?.to_vec()).ok()?;
                     let verts = self.places(self.t.vert_chunks.len())?;
                     let edges = self.places(self.t.edge_chunks.len())?;
                     let faces = self.places(self.t.face_chunks.len())?;
-                    self.t.bodies.push(Entry { name, verts, edges, faces });
+                    self.t.bodies.push(Entry { name, loose: gap, verts, edges, faces });
                 }
                 _ => return None,
             }

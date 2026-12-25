@@ -1295,6 +1295,33 @@ mod tests {
         assert_eq!(check(&a, &far).0, 0);
     }
 
+    /// Axes that miss each other by less than the tolerance count as crossing.
+    /// Next to the crossing there is no curve, or one that turns away from it. In
+    /// some directions this gave a hundred curves far away from both rods.
+    #[test]
+    fn rods_that_almost_cross() {
+        for k in 0..40 {
+            let miss = (k as f64 - 19.5) * 0.5e-8;
+            let mut rng = crate::audit::Rng::new(k);
+            let mut r = || 2.0 * rng.unit() - 1.0;
+            let axis = vec3(r(), r(), r()).unit();
+            let turn = crate::math::Transform::rotate(Vec3::ZERO, axis, 3.0 * r());
+            let rod = |o, z| Surface::Cylinder { f: at(o, z), r: 3.0 }.transformed(&turn).0;
+            let (a, b) = (rod(Vec3::ZERO, Vec3::X), rod(Vec3::Z * miss, Vec3::Y));
+            let SurfacePair::Meets { curves, .. } = intersect_surfaces(&a, &b, &big(), 1e-7) else {
+                panic!("coincident")
+            };
+            assert!(curves.len() <= 4, "{miss:e}: {} curves", curves.len());
+            for c in curves {
+                for i in 0..5000 {
+                    let (p, d) = c.curve.d1(c.t0 + (c.t1 - c.t0) * (i as f64 + 0.5) / 5000.0);
+                    let off = a.dist(p).abs().max(b.dist(p).abs());
+                    assert!(off < 1.01e-7 && d.norm() < 5.0, "{miss:e}: {off:e} {d:?}");
+                }
+            }
+        }
+    }
+
     #[test]
     fn cones_against_cylinders_spheres_and_cones() {
         let cone = Surface::cone(at(vec3(0.0, 0.0, -5.0), Vec3::Z), 1.0, 0.5);

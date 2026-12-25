@@ -2,7 +2,6 @@
 
 use crate::attributes::{colour, name};
 use crate::body;
-use crate::curve::RESOLUTION;
 use crate::error::{ErrorKind, Place, Result, Warning, XtError};
 use crate::file::{File, Node};
 use crate::surface::Geometry;
@@ -249,23 +248,18 @@ impl<'f> Reader<'f> {
         for e in made.notes {
             self.warn(e);
         }
-        let mut off = made.off;
+        let off = made.off;
         if self.opts.check
-            && let Err(m) = verify(&made.body, off)
+            && let Err(m) = verify(&made.body)
         {
-            // Parasolid takes things that are this close for one, so a file can be
-            // no more exact than that.
-            off = off.max(2.0 * RESOLUTION);
-            if verify(&made.body, off).is_err() {
-                let m = format!("the body {} was left out: {m}", n.index());
-                self.warn(n.error(ErrorKind::Topology, m));
-                return None;
-            }
+            let m = format!("the body {} was left out: {m}", n.index());
+            self.warn(n.error(ErrorKind::Topology, m));
+            return None;
         }
         if off > CHECK_TOL {
             // The factor makes up for the rounding of the number.
             let m = format!(
-                "an edge of this solid is up to {:.1e} mm away from its faces, so check it with that tolerance",
+                "an edge of this solid is up to {:.1e} mm away from its faces, because the file is less exact than usual",
                 1.05 * off
             );
             self.warn(n.error(ErrorKind::Accuracy, m));

@@ -283,7 +283,9 @@ hw.save("again.step", kit)
   `HeartwoodWarning` too.
 - `save` takes an `Import` as it is. The file then has the same assembly with the same
   names, and a part that is placed many times is in it once.
-- `tolerances` say how exact the file is where two free-form faces touch.
+- `tolerances` say how far the edges of each body may be from its faces. That is about the
+  last digit of the numbers in the file. Each edge remembers its own distance, so `check`
+  and all operations allow for it.
 
 ### Heartwood's own files
 

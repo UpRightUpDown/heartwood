@@ -16,6 +16,7 @@ use heartwood::mesh::MeshOptions;
 use heartwood::relate::{self, Clash, Distance, Group};
 use heartwood::{Body, Placed, audit, save, topo};
 use heartwood_io::{Contents, Format};
+use heartwood_step::given::MAX_GAP;
 use heartwood_step::{Assembly, MAX_FACES, Place, Schema, Unit, WriteOptions};
 use report::{Amount, CHECK, Report, count, quoted, relation, section, short, within};
 use std::collections::HashMap;
@@ -391,9 +392,10 @@ impl Input {
         }
     }
 
-    /// The tolerance that a solid is checked with, unless the user says another.
+    /// The tolerance that a solid is checked with, unless the user says another. What is
+    /// off by more than the limit is no rounding, but a fault of the file.
     fn tolerance(&self, p: &Place) -> f64 {
-        self.assembly.tolerance(p).max(CHECK)
+        self.assembly.tolerance(p).clamp(CHECK, MAX_GAP)
     }
 }
 
@@ -601,7 +603,7 @@ fn check(args: &Arguments) -> Outcome {
         for (i, (p, _)) in solids.iter().enumerate() {
             let body = &input.assembly.body(p);
             let tolerance = tolerance.unwrap_or(input.tolerance(p));
-            let mut fault = topo::check(body, tolerance).err().map(|e| e.to_string());
+            let mut fault = report::fault(body, tolerance);
             // Broken topology would only confuse the audit, and it takes forever where
             // rounding is worse than its tolerance.
             let audited = !args.has("--quick") && heartwood_io::reach_warning(body).is_none();

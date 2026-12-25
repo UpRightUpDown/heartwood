@@ -221,6 +221,14 @@ fn a_solid_that_is_less_exact_is_checked_with_its_own_tolerance() {
     assert!(r.code == 0 && r.text.contains("valid     yes within "), "{}", r.text);
     // A user who asks for more gets the answer to that.
     assert_eq!(p.run("check --quick --tolerance 1e-6 loose.step").code, 1);
+    // The solid is no less exact in a file of Heartwood, and that says so as well.
+    p.run("convert loose.step loose.hw");
+    let r = p.run("check --quick loose.hw");
+    assert_eq!(r.code, 0, "{}{}", r.text, r.err);
+    let own = r.text.split_once(" valid within ").unwrap().1.split_once(" mm").unwrap().0;
+    let own: f64 = own.parse().unwrap();
+    assert!(own >= off && own < 1.1 * off, "{off:e} and {own:e}");
+    assert_eq!(p.run("check --quick --tolerance 1e-6 loose.hw").code, 1);
 }
 
 #[test]

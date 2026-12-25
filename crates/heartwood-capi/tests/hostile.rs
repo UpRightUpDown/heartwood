@@ -7,6 +7,9 @@
 //! bodies that the call gets. A panic is a mistake wherever it happens, also when
 //! the caller only gets an error for it, so the test fails and names each call.
 
+// `Fn` has an unstable method `call`, too. The one here is meant.
+#![allow(unstable_name_collisions)]
+
 use heartwood::audit::Rng;
 use heartwood_capi::args::*;
 use heartwood_capi::object::*;

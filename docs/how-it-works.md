@@ -64,6 +64,8 @@ A drawing shows a body as lines in a plane, each cut into visible and hidden par
 
 Two points closer than 1e-7 mm are the same point. Bodies have to lie within 10 km of the origin, because farther out the numbers of a computer are too coarse for that tolerance.
 
+The edges of a file with few decimals lie farther off their faces than that. Each edge states how far, and everything within three times this gap touches the edge. Edges that the kernel makes are exact and have no gap. The [plan](plan.md#edges-that-are-off-their-faces) has the reasons and the rules.
+
 ## The same result everywhere
 
 The same input gives the same bits on every machine and with any number of threads. The kernel uses its own functions for sine, cosine and the like, because those of the system differ in the last digit. An [automated check](../clippy.toml) keeps the others out.

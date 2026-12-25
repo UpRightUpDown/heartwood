@@ -134,17 +134,23 @@ fn contents(bodies: Vec<(String, Body)>, check: bool) -> Contents {
 }
 
 /// The tolerance that a body needs in the checker if it is more than usual, and what to
-/// say about it. A body that came from a STEP file may be less exact.
+/// say about it. A body that came from a STEP file may be less exact. Its edges say how
+/// far they are off, but those in a file of the first version do not.
 fn exactness(b: &Body) -> (f64, Option<String>) {
-    let Err(e) = check(b, 1e-6) else { return (0.0, None) };
-    for tolerance in [1e-5, 1e-4, 1e-3, 1e-2] {
-        if check(b, tolerance).is_ok() {
-            let text =
-                format!("this body is less exact, so check it with the tolerance {tolerance}");
-            return (tolerance, Some(text));
+    let less = |tolerance: f64| {
+        let text =
+            format!("this body is less exact, so check it with the tolerance {tolerance:.1e}");
+        (tolerance, Some(text))
+    };
+    match check(b, 1e-6) {
+        Ok(()) if b.gap() <= 1e-6 => (0.0, None),
+        // The factor makes up for the rounding of the number.
+        Ok(()) => less(1.05 * b.gap()),
+        Err(e) => {
+            let mut wider = [1e-5, 1e-4, 1e-3, 1e-2].into_iter();
+            wider.find(|&t| check(b, t).is_ok()).map_or((0.0, Some(e.to_string())), less)
         }
     }
-    (0.0, Some(e.to_string()))
 }
 
 impl Contents {
