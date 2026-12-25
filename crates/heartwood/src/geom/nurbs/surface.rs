@@ -597,6 +597,9 @@ impl NurbsSurface {
         let mut dist = s.p.dist2(p);
         let noise = self.noise(p);
         let mut turned = false;
+        let is_small = |u: f64, v: f64, du: f64, dv: f64| {
+            du.abs() <= 1e-9 * self.u.wide(u) && dv.abs() <= 1e-9 * self.v.wide(v)
+        };
         for _ in 0..steps {
             let r = s.p - p;
             let (gu, gv) = (r.dot(s.du), r.dot(s.dv));
@@ -655,7 +658,12 @@ impl NurbsSurface {
             if !(du.is_finite() && dv.is_finite()) {
                 break;
             }
-            let shrink = (du.abs() / tu).max(dv.abs() / tv).max(1.0);
+            // Next to a pole a step round it can be very long. A quarter of the way
+            // round is always closer when the step points the right way, and the
+            // whole way round would be no step at all.
+            let most = |closed: bool, t: f64| if closed { 0.25 * t } else { t };
+            let (most_u, most_v) = (most(self.u.closed, tu), most(self.v.closed, tv));
+            let shrink = (du.abs() / most_u).max(dv.abs() / most_v).max(1.0);
             (du, dv) = (du / shrink, dv / shrink);
             let mut moved = false;
             for _ in 0..12 {
@@ -670,15 +678,14 @@ impl NurbsSurface {
                     moved = true;
                     break;
                 }
-                if du.abs() <= 1e-9 * tu && dv.abs() <= 1e-9 * tv {
+                if is_small(u, v, du, dv) {
                     break;
                 }
                 (du, dv) = (du * 0.25, dv * 0.25);
             }
             // Newton doubles the number of correct digits, so after a step
             // this small the next one would be below rounding error.
-            let small = du.abs() <= 1e-9 * tu && dv.abs() <= 1e-9 * tv;
-            if !moved || (small && exact) {
+            if !moved || (exact && is_small(u, v, du, dv)) {
                 break;
             }
         }

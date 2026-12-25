@@ -1106,6 +1106,75 @@ fn tight_bends_are_smooth_and_creases_are_found() {
     assert!(crease(&back));
 }
 
+/// The sheet from 0 to 1 in both directions with the profile
+/// `(b (u - a)^2 + c u, d (u - a)^3 + e u)` over the straight `v`.
+fn swept_cubic([a, b, c, d, e]: [f64; 5]) -> NurbsSurface {
+    // The control points of a polynomial are its values for three parameters of
+    // their own, of which the last few are one.
+    let at = |k: usize| {
+        let t = [0, 1, 2].map(|i| if i + k >= 3 { 1.0 } else { 0.0 });
+        let [x, y, z] = t.map(|t| t - a);
+        let u = k as f64 / 3.0;
+        (b * (x * y + y * z + z * x) / 3.0 + c * u, d * x * y * z + e * u)
+    };
+    let row = |v: f64| (0..4).map(move |k| Vec3::new(at(k).0, v, at(k).1));
+    let ends = [[0.0; 4], [1.0; 4]].concat();
+    let points = row(0.0).chain(row(1.0)).collect();
+    NurbsSurface::new(3, 1, ends, vec![0.0, 0.0, 1.0, 1.0], points, None).unwrap()
+}
+
+#[test]
+fn folds_are_found_wherever_they_are() {
+    let turn = Transform::rotate(Vec3::ZERO, Vec3::new(1.0, 2.0, 3.0).unit(), 0.7);
+    let folded = |s: &NurbsSurface| {
+        let all = [1e-2, 1.0, 300.0].map(|size| {
+            let far = Transform::translate(Vec3::new(2e3, -1e4, 3e2) * size);
+            let s = s.transformed(&Transform::scale(Vec3::ZERO, size)).transformed(&turn);
+            [s.clone(), s.swapped(), s.transformed(&far)].map(|s| Free::new(&s).err())
+        });
+        let first = all[0][0];
+        assert!(all.iter().flatten().all(|e| *e == first), "{all:?}");
+        assert!(first.is_none() || first == Some(FreeError::Folded), "{first:?}");
+        first.is_some()
+    };
+    // A quarter is exactly on the side of a piece that is halved twice.
+    for a in [0.31, 0.25, 0.77] {
+        // A cusp, and a sheet that lies back on itself.
+        assert!(folded(&swept_cubic([a, 1.0, 0.0, 1.0, 0.0])), "cusp at {a}");
+        assert!(folded(&swept_cubic([a, 1.0, 0.0, 0.0, 0.0])), "double at {a}");
+        // A tight bend instead of the cusp.
+        assert!(!folded(&swept_cubic([a, 1.0, 0.0, 1.0, 0.01])), "bend at {a}");
+        // The points stand still for a moment and go on the same way.
+        assert!(!folded(&swept_cubic([a, 0.0, 0.0, 1.0, 0.0])), "stop at {a}");
+    }
+    // All on one line.
+    let line = (0..4).map(|k| Vec3::new(k as f64, 2.0 * k as f64, 0.0)).collect();
+    let ends = vec![0.0, 0.0, 1.0, 1.0];
+    let line = NurbsSurface::new(1, 1, ends.clone(), ends, line, None).unwrap();
+    assert!(folded(&line));
+}
+
+#[test]
+fn a_disc_made_of_one_patch_is_no_fold() {
+    // In its corners the two edges run the same way.
+    let r = 0.5f64.sqrt();
+    let points = [(-r, -r), (0.0, -2.0 * r), (r, -r), (-2.0 * r, 0.0), (0.0, 0.0), (2.0 * r, 0.0)];
+    let points = points.into_iter().chain([(-r, r), (0.0, 2.0 * r), (r, r)]);
+    let points = points.map(|(x, y)| Vec3::new(x, y, 0.0)).collect();
+    let weights = vec![1.0, r, 1.0, r, 1.0, r, 1.0, r, 1.0];
+    let ends = [[0.0; 3], [1.0; 3]].concat();
+    let disc = NurbsSurface::new(2, 2, ends.clone(), ends, points, Some(weights)).unwrap();
+    let rim = disc.eval(0.3, 0.0);
+    assert!((rim.norm() - 1.0).abs() < 1e-15);
+    for size in [1e-2, 1.0, 300.0] {
+        let far = Transform::translate(Vec3::new(2e3, -1e4, 3e2) * size);
+        let disc = disc.transformed(&Transform::scale(Vec3::ZERO, size));
+        for s in [disc.transformed(&far), disc] {
+            assert!(Free::new(&s).is_ok(), "size {size}");
+        }
+    }
+}
+
 #[test]
 fn a_surface_does_not_fold_beyond_its_border() {
     // In three rows of control points the first step from the border is short.
@@ -1172,6 +1241,34 @@ fn knots_that_differ_by_rounding_can_hide_a_jump() {
 }
 
 #[test]
+fn the_way_down_leads_round_a_pole() {
+    let f = Frame::from_z(Vec3::ZERO, Vec3::new(1.0, 2.0, 3.0).unit());
+    let half = 0.5 * PI;
+    let ball = NurbsSurface::sphere_patch(&f, 2.0, (0.0, TAU), (-half, half)).unwrap();
+    for s in [ball.clone(), ball.swapped()] {
+        let ((u0, u1), (v0, v1)) = s.domain();
+        let mut rng = Rng(7);
+        let mut seen = 0;
+        while seen < 3000 {
+            let from = Vec2::new(rng.range(u0, u1), rng.range(v0, v1));
+            let start = s.eval(from.x, from.y);
+            let way = Vec3::new(rng.range(-1.0, 1.0), rng.range(-1.0, 1.0), rng.range(-1.0, 1.0));
+            // The start is next to a pole and within 60 degrees of the answer.
+            if start.dot(f.z).abs() < 1.8 || way.unit().dot(start.unit()) < 0.5 {
+                continue;
+            }
+            seen += 1;
+            for r in [1.0, 2.1, 4.0] {
+                let p = way.unit() * r;
+                let at = s.project(p, Some(from));
+                let far = s.eval(at.x, at.y).dist(p);
+                assert!((far - (r - 2.0).abs()).abs() < 1e-7, "{far} from {p:?}, from {from:?}");
+            }
+        }
+    }
+}
+
+#[test]
 fn the_closest_point_is_as_close_as_promised() {
     // Seen from the centre, a sphere with ripples of equal depth, one of which
     // is a little deeper.
@@ -1201,6 +1298,50 @@ fn the_closest_point_is_as_close_as_promised() {
             let best = seeds[..60].iter().map(best).fold(f64::INFINITY, f64::min);
             assert!(found - best <= gap, "{:e} too far, promised {gap:e}", found - best);
             assert!(gap < 1e-13, "{gap:e}");
+        }
+    }
+}
+
+#[test]
+fn the_closest_point_is_found_next_to_very_uneven_knots() {
+    // The shortest pieces of the line have about 1e-7 of the length of the longest
+    // ones, and those of the sheet 1e-5. A sheet with shorter ones in both directions
+    // stands so steep that its parameters cannot tell its points apart.
+    let mut rng = Rng(77);
+    let knots = |rng: &mut Rng, most: f64| {
+        let mut out = vec![0.0; 4];
+        for _ in 0..5 {
+            out.push(out[out.len() - 1] + crate::math::powf(10.0, -most * rng.next()));
+        }
+        out.extend([out[out.len() - 1]; 3]);
+        out
+    };
+    for case in 0..30 {
+        let (u, v, w) = (knots(&mut rng, 5.0), knots(&mut rng, 5.0), knots(&mut rng, 7.0));
+        let at = |t: &[f64], i: usize| 20.0 * (t[i + 1] + t[i + 2] + t[i + 3]) / (3.0 * t[11]);
+        let height = |rng: &mut Rng| rng.range(-4.0, 4.0);
+        let points: Vec<Point> = (0..64)
+            .map(|k| Vec3::new(at(&u, k % 8), at(&v, k / 8), height(&mut rng)))
+            .collect();
+        let sheet = NurbsSurface::new(3, 3, u.clone(), v.clone(), points, None).unwrap();
+        let points = (0..8).map(|k| Vec3::new(at(&w, k), 0.0, height(&mut rng))).collect();
+        let line = NurbsCurve::new(3, w.clone(), points, None).unwrap();
+        for k in 0..25 {
+            let place = |t: &[f64], i: usize, x: f64| t[3 + i] * (1.0 - x) + t[4 + i] * x;
+            let (s, t) = (place(&u, k % 5, rng.next()), place(&v, k / 5, rng.next()));
+            let p = sheet.eval(s, t);
+            let (uv, gap) = sheet.closest(p);
+            let off = sheet.eval(uv.x, uv.y).dist(p);
+            // A parameter can be off by one rounding, which counts where the sheet
+            // is steep.
+            let (_, du, dv) = sheet.d1(uv.x, uv.y);
+            let most = 1e-12 + 1e-15 * (du.norm() * u[11] + dv.norm() * v[11]);
+            assert!(off < most && gap < most, "case {case}: {off:e} from the sheet, {gap:e}");
+            let p = line.eval(place(&w, k % 5, rng.next()));
+            let near = line.project(p, None, line.domain());
+            let off = line.eval(near).dist(p);
+            let most = 1e-12 + 1e-15 * line.d1(near).1.norm() * w[11];
+            assert!(off < most, "case {case}: {off:e} from the line");
         }
     }
 }

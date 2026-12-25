@@ -339,6 +339,7 @@ impl NurbsCurve {
         let (mut c, mut d1, mut d2) = self.d2(t);
         let mut dist = c.dist2(p);
         let noise = self.noise(p);
+        let is_small = |t: f64, step: f64| step.abs() <= 1e-9 * self.axis.wide(t);
         for _ in 0..steps {
             let r = c - p;
             let slope = r.dot(d1);
@@ -362,14 +363,14 @@ impl NurbsCurve {
                     moved = true;
                     break;
                 }
-                if step.abs() <= 1e-9 * self.axis.length() {
+                if is_small(t, step) {
                     break;
                 }
                 step *= 0.25;
             }
             // Newton doubles the number of correct digits, so after a step
             // this small the next one would be below rounding error.
-            if !moved || (step.abs() <= 1e-9 * self.axis.length() && h == bend) {
+            if !moved || (h == bend && is_small(t, step)) {
                 break;
             }
         }

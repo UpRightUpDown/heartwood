@@ -9,8 +9,9 @@
 //! 1. All Bernstein coefficients of `F` are at least zero. This settles pieces
 //!    that are clearly farther away, and also pieces at a constant distance,
 //!    such as a sphere seen from its centre.
-//! 2. `F` curves upwards and its slope at the point found is zero. This settles
-//!    the piece that holds the answer.
+//! 2. From its value, slope and second derivatives at one place, `F` cannot fall
+//!    below zero. This settles the piece that holds the answer, where `F` curves
+//!    upwards, and pieces with an edge from which `F` rises.
 //!
 //! Before either of them, a plane that keeps all control points at a distance
 //! settles most pieces in much less time.
@@ -97,8 +98,17 @@ struct Shape {
 }
 
 impl Bend {
-    /// How far `F` can fall below its value at a point with slope `(gu, gv)`.
-    fn drop(&self, gu: f64, gv: f64) -> f64 {
+    /// How far `F` can fall below its value at a position with these slopes.
+    fn drop(&self, u: Slope, v: Slope) -> f64 {
+        // From an edge with a steep rise into the piece, `F` is nowhere lower than
+        // on that edge.
+        let steep = |s: Slope, a: f64| s.edge && s.g >= self.uv - 0.5 * a.min(0.0);
+        if steep(u, self.uu) {
+            return v.drop(self.vv);
+        }
+        if steep(v, self.vv) {
+            return u.drop(self.uu);
+        }
         // When Fuv^2 <= k^2 Fuu Fvv with k below one, F bends at least as much
         // as without Fuv but with the other two scaled by 1 - k.
         let k = if self.uu > 0.0 && self.vv > 0.0 {
@@ -106,19 +116,42 @@ impl Bend {
         } else {
             f64::INFINITY
         };
-        let (a, b, cross) = if k < 0.999 {
-            ((1.0 - k) * self.uu, (1.0 - k) * self.vv, 0.0)
+        if k < 0.999 {
+            u.drop((1.0 - k) * self.uu) + v.drop((1.0 - k) * self.vv)
         } else {
-            (self.uu, self.vv, self.uv)
-        };
-        let along = |g: f64, a: f64| {
-            if a > 0.0 {
-                (g * g / (2.0 * a)).min(g.abs())
-            } else {
-                g.abs() - 0.5 * a
-            }
-        };
-        cross + along(gu, a) + along(gv, b)
+            self.uv + u.drop(self.uu) + v.drop(self.vv)
+        }
+    }
+}
+
+/// The slope of `F` in one direction. At an edge of the piece with a rise into the
+/// piece, `g` is that rise.
+#[derive(Clone, Copy)]
+struct Slope {
+    g: f64,
+    edge: bool,
+}
+
+impl Slope {
+    fn new(g: f64, x: f64) -> Slope {
+        let into = if x == 0.0 { g } else { -g };
+        if (x == 0.0 || x == 1.0) && into >= 0.0 {
+            Slope { g: into, edge: true }
+        } else {
+            Slope { g: g.abs(), edge: false }
+        }
+    }
+
+    /// How far `F` can fall in this direction when its second derivative is at
+    /// least `a`.
+    fn drop(self, a: f64) -> f64 {
+        if self.edge {
+            (-0.5 * a - self.g).max(0.0)
+        } else if a > 0.0 {
+            (self.g * self.g / (2.0 * a)).min(self.g)
+        } else {
+            self.g - 0.5 * a
+        }
     }
 }
 
@@ -191,10 +224,13 @@ impl<'a> Search<'a> {
     /// and where the closest point seems to be, when it cannot.
     fn settle(&mut self, piece: Piece, at: usize, slack: f64) -> Option<(bool, (f64, f64))> {
         let miss = 8.0 * self.noise * slack;
-        // The same in the squared distance.
+        // The same in the squared distance. The error of the coefficients grows
+        // with the degree, and to ask for less than that error on both of them would divide
+        // pieces until the parameters have no more digits.
+        let doubt = 2.5 * self.relative();
         let loss = |best: Foot| {
             let d = best.d2.sqrt();
-            if d <= miss { best.d2 } else { miss * (2.0 * d - miss) }
+            if d <= miss { best.d2 } else { miss * (2.0 * d - miss) + doubt * best.d2 }
         };
         if self.beyond(at, self.best.d2.sqrt() - miss) {
             self.short = self.short.max(loss(self.best));
@@ -227,19 +263,21 @@ impl<'a> Search<'a> {
             }
             let Shape { bend, least, near, clear } = self.shape(loss);
             let floor = loss * least;
-            if clear || self.covered(&piece, at, self.best, &bend, floor) {
+            let covered = |from: (f64, f64)| self.covered(at, from, &bend, floor);
+            if clear || covered(self.within(&piece, self.best)) || covered(near) {
                 self.short = self.short.max(loss);
                 return None;
             }
             next = Some((bend.split_v, near));
-            let convex = bend.drop(0.0, 0.0) <= floor;
+            let level = Slope { g: 0.0, edge: false };
+            let convex = bend.drop(level, level) <= floor;
             if attempt == 2 || !(convex || self.value(at, near).0 < 0.0) {
                 break;
             }
             let foot = down(near);
             if foot.d2 < self.best.d2 {
                 self.best = foot;
-            } else if convex && self.covered(&piece, at, foot, &bend, floor) {
+            } else if convex && self.covered(at, self.within(&piece, foot), &bend, floor) {
                 self.short = self.short.max(loss);
                 return None;
             } else {
@@ -354,11 +392,16 @@ impl<'a> Search<'a> {
         }
     }
 
+    /// Rounding error in a coefficient of `N` or `W`, as a part of its terms.
+    fn relative(&self) -> f64 {
+        4.0 * (4 + self.degree.0 + self.degree.1) as f64 * f64::EPSILON
+    }
+
     /// The shape of `F` from its Bernstein coefficients.
     fn shape(&mut self, loss: f64) -> Shape {
         let (m, n) = (2 * self.degree.0 + 1, 2 * self.degree.1 + 1);
         let best = self.best.d2;
-        let rel = 4.0 * (4 + self.degree.0 + self.degree.1) as f64 * f64::EPSILON;
+        let rel = self.relative();
         let (mut error, mut least, mut clear) = (0.0f64, f64::INFINITY, true);
         let (mut low, mut low_at) = (f64::INFINITY, 0);
         for (i, &[nn, ww, size]) in self.squares.iter().enumerate() {
@@ -420,24 +463,16 @@ impl<'a> Search<'a> {
         (dot(&h, &h), 2.0 * dot(&h, &hu), 2.0 * dot(&h, &hv))
     }
 
+    /// The position in the piece that is nearest to `foot`.
+    fn within(&self, piece: &Piece, foot: Foot) -> (f64, f64) {
+        (place(foot.u, piece.u, self.period.0), place(foot.v, piece.v, self.period.1))
+    }
+
     /// True when the bend of `F` proves that it stays above `-floor` on the
-    /// whole piece, given its value and slope at the position nearest to `foot`.
-    fn covered(&self, piece: &Piece, at: usize, foot: Foot, bend: &Bend, floor: f64) -> bool {
-        if bend.drop(0.0, 0.0) > floor {
-            return false;
-        }
-        let x = place(foot.u, piece.u, self.period.0);
-        let y = place(foot.v, piece.v, self.period.1);
+    /// whole piece, given its value and slope at one position.
+    fn covered(&self, at: usize, (x, y): (f64, f64), bend: &Bend, floor: f64) -> bool {
         let (f, gu, gv) = self.value(at, (x, y));
-        // At an edge of the piece a slope that rises inwards does no harm.
-        let inward = |g: f64, x: f64| {
-            if (x == 0.0 && g > 0.0) || (x == 1.0 && g < 0.0) {
-                0.0
-            } else {
-                g
-            }
-        };
-        f - bend.drop(inward(gu, x), inward(gv, y)) >= -floor
+        f - bend.drop(Slope::new(gu, x), Slope::new(gv, y)) >= -floor
     }
 
     /// Replaces the last piece by two parts, the more promising one last.
