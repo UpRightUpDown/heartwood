@@ -42,6 +42,16 @@ plate.step: solid "Plate"
     area      3921.46018 mm2
     outlines  1 outline, 1 hole
     curves    4 lines, 1 circle
+$ heartwood plate.step drawing.svg
+drawing.svg: 17 lines, 6 of them hidden
+```
+
+Two holes for screws with a cylindrical head, from the top of the plate:
+
+```console
+$ heartwood hole plate.step --at "40,10;40,40" --diameter 5.5 --counterbore 10,5.4 -o drilled.step
+drilled.step: 1 solid, 13 faces
+$ heartwood image drilled.step -o drilled.png
 ```
 
 To install the program, run `cargo install --path crates/heartwood-cli`.
@@ -53,10 +63,13 @@ To install the program, run `cargo install --path crates/heartwood-cli`.
 | `info FILE...` | Shows the size, volume, area, centroid, inertia and validity of every solid, and the sum of all. `--density 7850` adds the mass in kilograms for a material with that many kilograms per cubic metre. With `--json` it prints a list with an entry for each file. |
 | `check FILE...` | Checks every solid, and then audits it by solid angles. `--quick` leaves the audit out. |
 | `convert INPUT OUTPUT` | Writes a file of Heartwood, a STEP, STL, OBJ, PLY or GLB file. `convert INPUT -o OUTPUT` means the same. |
+| `hole FILE -o OUTPUT` | Drills a round hole at one place or many. `--at 10,20` starts at the top of the solids, and `--at 10,20,5` at that point. Put a semicolon between several places. The hole goes through everything below, or to a `--depth`. `--counterbore 10,5.4` makes room for a cylindrical head, and `--countersink 10,90` for a flat one. `--normal` says what the drilled face looks to. |
+| `image FILE -o IMAGE` | Draws the solids as a PNG image. `--from` is the direction to the eye. |
 | `versions FILE...` | Lists the versions in files of Heartwood. |
 | `distance FILE FILE` | Shows the least distance between the solids of two files, and where it is. |
 | `clash FILE...` | Lists all solids that touch or overlap, in one file or in several. `--clearance 0.5` lists those that are closer than that as well. |
 | `section FILE` | Cuts the solids with a plane. `--at` and `--normal` say where it is. `-o cut.svg` draws the cut. |
+| `draw FILE DRAWING` | Draws the solids with visible and hidden lines, into an SVG or a DXF file. `--view` takes a side such as `top`, or the direction to look along. `heartwood part.step drawing.svg` means the same. |
 | `boolean OPERATION FILE FILE... -o OUTPUT` | Does `union`, `subtract` or `intersect`. What is left of a solid keeps its name. |
 
 Lengths are millimetres, whatever the unit of a STEP file is, and angles are degrees.
@@ -66,6 +79,13 @@ Lengths are millimetres, whatever the unit of a STEP file is, and angles are deg
 place. In some files the edges lie a little beside their faces. The program then checks a
 solid with the tolerance that its edges need, and prints that tolerance. With
 `--tolerance` you choose it yourself.
+
+Files of Parasolid (`.x_t`, `.x_b`) can be read everywhere, but not written.
+
+`convert`, `boolean` and `hole` check every solid before they write it. When one has a
+fault, or when nothing is left, they say so, write nothing and end with 1. `--force`
+writes the file anyway. A cut that changed nothing is no fault, and gets a line that says
+which tool missed.
 
 `heartwood help COMMAND` lists the options of a command. The ending of a file names its
 format, and `--format` overrides that. A `-` stands for standard input or output:
@@ -87,7 +107,7 @@ complete. When something goes wrong, the old file is as it was.
 | Code | Meaning |
 |---|---|
 | 0 | All is well. |
-| 1 | A solid has a fault, two solids clash, part of a file could not be read, or something had to be guessed, such as the unit of a file that names none. `convert` and `boolean` still write the rest. |
+| 1 | A solid has a fault, nothing is left, two solids clash, part of a file could not be read, or something had to be guessed, such as the unit of a file that names none. What could be read is still written, but a solid with a fault only with `--force`. |
 | 2 | The command could not do its work: a wrong option, a file that cannot be read or written, or an operation that the kernel refused. |
 | 3 | The kernel made a mistake. |
 

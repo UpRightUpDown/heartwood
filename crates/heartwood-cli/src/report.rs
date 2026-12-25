@@ -3,7 +3,8 @@
 use heartwood::geom::{Curve, Surface};
 use heartwood::math::Vec3;
 use heartwood::relate::{Clash, Distance, Section};
-use heartwood::{Body, mass, topo};
+use heartwood::{Body, Placed, mass};
+use heartwood_io::effect;
 use std::fmt::Write;
 
 /// How much there is of something.
@@ -139,14 +140,14 @@ pub const CHECK: f64 = 1e-6;
 impl Report {
     pub fn new(
         name: &str,
-        body: &Body,
+        body: &Placed,
         places: usize,
         tolerance: f64,
         density: Option<f64>,
     ) -> Report {
         let mut surfaces: Vec<(Kind, usize)> = Vec::new();
         body.faces().for_each(|(_, f)| tally(&mut surfaces, kind(&f.surface)));
-        let (b, mass) = (body.bbox(), mass::mass(body));
+        let (b, mass) = (body.bbox(), body.mass());
         Report {
             name: name.to_owned(),
             places,
@@ -162,8 +163,12 @@ impl Report {
             bounds: (!body.is_empty()).then_some([b.min, b.max]),
             mass,
             tolerance,
-            fault: topo::check(body, tolerance).err().map(|e| e.to_string()),
+            fault: effect::fault_in(body, tolerance),
         }
+    }
+
+    pub fn is_valid(&self) -> bool {
+        self.fault.is_none()
     }
 
     pub fn text(&self, out: &mut String) {
@@ -214,7 +219,8 @@ impl Report {
             self.places,
             surfaces.join(","),
             self.amount.json(self.density),
-            vector(m.centroid),
+            // A solid without a volume has no centre.
+            if m.volume == 0.0 { "null".into() } else { vector(m.centroid) },
             self.fault.is_none(),
             number(self.tolerance),
             self.fault.as_ref().map_or("null".into(), |f| quoted(f)),

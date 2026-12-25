@@ -2,11 +2,13 @@
 
 mod memory;
 
-use heartwood::Body;
+use heartwood::boolean::subtract;
+use heartwood::convert::to_nurbs;
 use heartwood::math::vec::{vec2, vec3};
-use heartwood::math::{Frame, Vec3};
-use heartwood::primitives::{block_between, prism};
-use heartwood_step::{Assembly, Import, Warning, read, read_assembly, write};
+use heartwood::math::{Frame, Transform, Vec3};
+use heartwood::primitives::{block_between, cylinder, prism, torus};
+use heartwood::{Body, Placed};
+use heartwood_step::{Assembly, Import, Warning, read, read_assembly, write, write_assembly};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -239,6 +241,36 @@ fn many_places_of_a_solid_take_no_memory_until_somebody_asks() {
     assert_eq!((a.solids.len(), a.count(), a.placed().len()), (1, 1 << 18, 1 << 18));
 }
 
+/// A thousand copies of a plate with 100 holes: neither the file nor the bodies that are
+/// read from it are much larger than one plate and a thousand places.
+#[test]
+fn a_thousand_copies_take_little_more_than_one() {
+    let alone = alone();
+    let mut plate = block_between(Vec3::ZERO, vec3(100.0, 100.0, 5.0));
+    for i in 0..100 {
+        let at = vec3(5.0 + 10.0 * (i % 10) as f64, 5.0 + 10.0 * (i / 10) as f64, 0.0);
+        plate = subtract(&plate, &cylinder(&Frame::WORLD.at(at), 2.0, 5.0)).unwrap();
+    }
+    let one = Placed::from(plate);
+    let turn = |i: usize| Transform::rotate(Vec3::ZERO, vec3(1.0, 2.0, 3.0), 0.01 * i as f64);
+    let copies: Vec<Placed> = (0..1000).map(|i| one.moved(&turn(i))).collect();
+    // The place and two pointers.
+    assert!(size_of::<Placed>() <= 128);
+    let mut file = Vec::new();
+    let a = Assembly::of_copies("Rack", copies.iter().map(|p| ("Plate", p)));
+    write_assembly(&a, &Default::default(), &mut file).unwrap();
+    let mut single = Vec::new();
+    write(&[&one], &Default::default(), &mut single).unwrap();
+    assert!(file.len() < single.len() + 1_300_000, "{} and {}", file.len(), single.len());
+    let import = quick(&alone, std::str::from_utf8(&file).unwrap(), 12);
+    let volume = one.mass().volume;
+    for b in &import.bodies {
+        assert!((b.mass().volume - volume).abs() < 1e-9 * volume);
+        assert!(std::sync::Arc::ptr_eq(b.original(), import.bodies[0].original()));
+    }
+    assert_eq!(import.bodies.len(), 1000);
+}
+
 #[test]
 fn places_beyond_all_reason_are_left_out() {
     let alone = alone();
@@ -292,4 +324,34 @@ fn solids_that_share_a_shell_are_not_read_without_end() {
     let n = 20_001 - a.solids.len();
     assert!(last.starts_with(&format!("{n} solids were left out")), "{last}");
     assert!(warnings.len() < 4, "{:?}", &warnings[..4]);
+}
+
+#[test]
+fn a_free_form_rod_as_thin_as_the_tolerance_takes_no_time() {
+    let alone = alone();
+    // The place of a point on its wall is little more than rounding, so an edge seems to
+    // jump from one side of the rod to the other at every step.
+    let f = Frame::from_zx(Vec3::ZERO, Vec3::Y, Vec3::X);
+    let rod = to_nurbs(&cylinder(&f, 1.000001e-7, 7.5)).unwrap();
+    let t = text(&rod);
+    let clock = Instant::now();
+    let import = quick(&alone, &t, 10);
+    assert!(import.bodies.len() + import.warnings.len() > 0);
+    // Without a limit it was a quarter of a minute.
+    assert!(clock.elapsed() < Duration::from_secs(3), "{:?}", clock.elapsed());
+}
+
+#[test]
+fn a_face_that_has_the_same_seams_twice_is_left_out() {
+    // The boundary of a whole ring is its two seams, once in each direction.
+    let t = text(&torus(&Frame::WORLD, 3.0, 1.0));
+    assert_eq!(read(t.as_bytes()).unwrap().bodies.len(), 1);
+    let face = t.lines().find(|l| l.contains("ADVANCED_FACE")).unwrap();
+    let bound =
+        face.split_once('(').unwrap().1.split_once('(').unwrap().1.split_once(')').unwrap().0;
+    let twice = face.replacen(bound, &format!("{bound},{bound}"), 1);
+    let import = read(t.replace(face, &twice).as_bytes()).unwrap();
+    assert!(import.bodies.is_empty());
+    let text = import.warnings[0].to_string();
+    assert!(text.contains("uses its seams more than twice"), "{text}");
 }

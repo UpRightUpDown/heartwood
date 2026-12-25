@@ -40,6 +40,14 @@ pub struct SurfaceD2 {
     pub dvv: Vec3,
 }
 
+/// How close to the axis a point at `d` from the origin of a frame has no direction
+/// away from it that would be more than rounding. Any direction square to the axis is
+/// then as good, and one made of rounding need not be square to it.
+#[inline]
+fn on_axis(d: Vec3) -> f64 {
+    1e-16 * d.abs().max_elem()
+}
+
 impl Surface {
     pub fn plane(o: Point, n: Vec3) -> Surface {
         Surface::Plane(Frame::from_z(o, n))
@@ -185,9 +193,10 @@ impl Surface {
         match self {
             Surface::Plane(f) => ((p - f.o).dot(f.z), f.z),
             Surface::Cylinder { f, r } => {
-                let q = (p - f.o).reject(f.z);
+                let d = p - f.o;
+                let q = d.reject(f.z);
                 let rho = q.norm();
-                let e = if rho > 1e-300 { q / rho } else { f.x };
+                let e = if rho > on_axis(d) { q / rho } else { f.x };
                 (rho - r, e)
             }
             Surface::Cone { f, r, sin, cos } => {
@@ -195,7 +204,7 @@ impl Surface {
                 let z = d.dot(f.z);
                 let q = d.reject(f.z);
                 let rho = q.norm();
-                let e = if rho > 1e-300 { q / rho } else { f.x };
+                let e = if rho > on_axis(d) { q / rho } else { f.x };
                 ((rho - r) * cos - z * sin, e * *cos - f.z * *sin)
             }
             Surface::Sphere { f, r } => {
@@ -207,7 +216,7 @@ impl Surface {
                 let d = p - f.o;
                 let q = d.reject(f.z);
                 let rho = q.norm();
-                let e = if rho > 1e-300 { q / rho } else { f.x };
+                let e = if rho > on_axis(d) { q / rho } else { f.x };
                 let w = d - e * *major;
                 let n = w.norm();
                 (n - minor, if n > 1e-300 { w / n } else { e })
@@ -409,9 +418,13 @@ impl Surface {
                 if d.abs() < 0.9 {
                     return None;
                 }
+                // How far a point of the first plane is from the second one changes
+                // along one direction only, in which the region can be narrow.
                 let q = c - f.z * (c - f.o).dot(f.z);
                 let off = (q - g.o).dot(g.z).abs();
-                (off + f.z.cross(g.z).norm() * reach <= tol).then_some(d > 0.0)
+                let (way, half) = (g.z - f.z * d, region.size() * 0.5);
+                let more = (0..3).map(|i| way[i].abs() * half[i]).sum::<f64>();
+                (off + more <= tol).then_some(d > 0.0)
             }
             (Surface::Cylinder { f, r }, Surface::Cylinder { f: g, r: q }) => {
                 ((r - q).abs() + axis_off(f, g) <= tol).then_some(true)

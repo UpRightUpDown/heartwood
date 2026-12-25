@@ -196,8 +196,7 @@ impl Cell {
     #[inline(always)]
     pub fn off_along(&self, d: Vec3) -> f64 {
         let up = self.n.dot(d).abs();
-        let len = d.norm();
-        let flat = (len * len - up * up).max(0.0).sqrt();
+        let flat = across(d.norm2(), up * up);
         let rough = up * self.off_n + flat * self.off;
         match &self.bent {
             Some([uu, uv, vv]) => {
@@ -209,9 +208,9 @@ impl Cell {
     }
     /// A bound with a part along `grain` and one across, along the vector `d`.
     #[inline(always)]
-    fn part(&self, [along, across]: [f64; 2], d: Vec3) -> f64 {
+    fn part(&self, [along, off]: [f64; 2], d: Vec3) -> f64 {
         let c = self.grain.dot(d);
-        along * c.abs() + across * (d.norm2() - c * c).max(0.0).sqrt()
+        along * c.abs() + off * self::across(d.norm2(), c * c)
     }
     /// The cubic error of the point along `d`.
     pub fn rest_along(&self, d: Vec3) -> f64 {
@@ -292,6 +291,14 @@ pub struct Side<'a> {
     /// Where each patch is in `patches`.
     index: Vec<u32>,
     pub patches: Vec<Patch>,
+}
+
+/// The part of a vector across a direction, from the square of its length and that
+/// of its part along it. For a small angle the difference is all rounding, so this
+/// is a little more than the truth and never less, as a bound has to be.
+#[inline(always)]
+fn across(len2: f64, along2: f64) -> f64 {
+    (len2 - along2 + 1e-15 * len2).max(0.0).sqrt()
 }
 
 #[inline(always)]
@@ -869,7 +876,7 @@ impl<'a> Side<'a> {
         let all = k.fade(k.bend.all, |b| &b.all, mid, half);
         let up = k.fade(k.bend.up, |b| &b.up, mid, half);
         let c = n.dot(k.up).abs().min(1.0);
-        let s = (1.0 - c * c).sqrt();
+        let s = across(1.0, c * c);
         (all, std::array::from_fn(|i| (c * up[i] + s * all[i]).min(all[i])))
     }
 
@@ -931,7 +938,7 @@ impl<'a> Side<'a> {
         // One comes from the whole patch. A vector with a part `x` along the
         // middle normal and at most `y` in all has at most this along `n`.
         let c = n.dot(k.up).abs().min(1.0);
-        let s = (1.0 - c * c).sqrt();
+        let s = across(1.0, c * c);
         let along = |up: f64, all: f64| (c * up + s * all).min(all);
         let mut all = k.fade(k.bend.all, |b| &b.all, mid, half);
         let up = k.fade(k.bend.up, |b| &b.up, mid, half);
@@ -955,7 +962,7 @@ impl<'a> Side<'a> {
             [0, 1].map(|p: usize| (0..4).map(|i| w[i] * scale[i] * size[i][p]).sum::<f64>())
         };
         let lift = n.dot(grain).abs();
-        let slant = (1.0 - lift * lift).max(0.0).sqrt();
+        let slant = across(1.0, lift * lift);
         for i in 0..3 {
             let [x, y] = [0, 1].map(|p: usize| size[i][p] * h0 + size[i + 1][p] * h1);
             all[i] = all[i].min(bent[i].norm() + (x * x + y * y).sqrt());

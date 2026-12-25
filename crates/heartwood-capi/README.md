@@ -33,9 +33,18 @@ quarter of a cylinder away.
 [`examples/plate.c`](examples/plate.c) draws a profile, extrudes it, and saves the
 body as STEP and STL.
 
-The header has a part for each of these: primitives, booleans, transforms, drawings and
-sweeps, mass and questions about points and rays, distances and clashes, topology, meshes,
-sections, STEP files, and Heartwood's own files with many versions of a model.
+The header has a part for each of these: primitives, booleans, holes, transforms, drawings
+and sweeps, mass and questions about points and rays, distances and clashes, topology,
+choosing faces and edges, meshes, pictures, sections, STEP files, and Heartwood's own files
+with many versions of a model.
+
+## C++
+
+[`include/heartwood.hpp`](include/heartwood.hpp) has types that own their objects, for C++11
+and later. They release what they hold at the end of their scope, and turn a status into an
+exception with its sentence. Everything in `heartwood.h` still works beside them, because
+each type gives its object with `get()`. [`tests/owning.cpp`](tests/owning.cpp) shows
+how they are used.
 
 ## Build the library
 
@@ -67,7 +76,8 @@ and `synchronization.lib` as well on Windows, and `-lpthread -ldl` on Linux.
 
 Run `cargo build --profile web --target wasm32-unknown-unknown --no-default-features
 -p heartwood-capi`. The module imports nothing, so a page can load it without any
-tools. [`examples/web`](../../examples/web) shows how.
+tools. [`js`](../../js) has a package for JavaScript on top of it, and
+[`examples/web`](../../examples/web) a page.
 
 ## What the library checks
 
@@ -76,5 +86,30 @@ that was freed before gives an error and does nothing else. A panic inside the
 library becomes `HW_ERROR_INTERNAL`. The start of the header lists the mistakes that
 no library can detect, such as an array that is shorter than its count.
 
-`tests/hostile.rs` calls every function with random and wrong arguments. The start
-of `src/lib.rs` says how to add a function.
+`tests/hostile.rs` calls every function with random and wrong arguments, and
+`tests/threads.rs` uses the same objects from many threads at the same moment. The start of
+`src/lib.rs` says how to add a function.
+
+In a process made with `fork`, the kernel does its work in one thread, because the other
+threads of the old process are not there. The results are the same.
+
+Three tools look for mistakes that a test alone does not show. The first two need a nightly
+Rust, and the last needs `valgrind`:
+
+```sh
+target=x86_64-unknown-linux-gnu
+RUSTFLAGS=-Zsanitizer=address cargo +nightly test --profile quick -p heartwood-capi \
+    --target $target --test hostile --test copies --test native --test threads
+RUSTFLAGS=-Zsanitizer=thread HEARTWOOD_FUZZ=8000 HEARTWOOD_PATIENCE=200 \
+    cargo +nightly test -Zbuild-std --profile quick -p heartwood-capi \
+    --target $target --test hostile --test copies --test native --test threads
+
+cargo test --profile quick -p heartwood-capi --test c_programs
+cargo build --profile quick -p heartwood-capi
+cd target/tmp/c_programs
+LD_LIBRARY_PATH=../../quick valgrind --leak-check=full ./api_shared
+LD_LIBRARY_PATH=../../quick valgrind --leak-check=full ./owning_shared
+```
+
+`valgrind` calls the table of objects and the threads of the pool "possibly lost". Both stay
+until the program ends.

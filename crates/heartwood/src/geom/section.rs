@@ -164,7 +164,10 @@ impl SectionCurve {
         }
         // The height of one surface over the other is a quadratic form in the
         // tangent plane, and the curve leaves along one of its zero directions.
-        let e = self.nodes[i].d.reject(na).unit();
+        // Of two that are close together the right one is told by the next node. On an arc
+        // the way between two places halves the angle between the directions there.
+        let (c, there) = (self.nodes[i].d, self.nodes[j].d);
+        let e = (c * (2.0 * c.dot(there)) - there).reject(na).unit();
         let f = na.cross(e);
         let side = if na.dot(nb) < 0.0 { -1.0 } else { 1.0 };
         let gap = |t: Vec3| self.a.normal_curvature(p, t) - side * self.b.normal_curvature(p, t);
@@ -186,6 +189,10 @@ impl SectionCurve {
             let out = e * cos + f * sin;
             self.nodes[i].d = out;
         }
+        // Where they miss each other by a little, the curve turns off before `p`.
+        let miss = self.a.dist(p).abs() + self.b.dist(p).abs();
+        let least = 8.0 * (2.0 * miss / bend).sqrt();
+        reach = reach.max(least);
         // The cubic next to this end stands as it is, so the next node has to be
         // close enough for that. A cubic is off most near the middle, and 256
         // times less on a quarter of the way.
@@ -199,11 +206,11 @@ impl SectionCurve {
             };
             far(0.25).max(far(0.5)).max(far(0.75))
         };
-        let good = 1e-3 * crate::TOL;
-        if len <= 2.0 * reach && off(&next) <= good {
+        let good = 1e-3 * crate::TOL + miss;
+        if len <= 2.0 * reach && (off(&next) <= good || len <= 2.0 * least) {
             return true;
         }
-        reach = reach.min(0.25 * len);
+        reach = reach.min(0.25 * len).max(least);
         let mut found = None;
         for _ in 0..12 {
             let t = if last { end.t - reach } else { end.t + reach };
@@ -212,12 +219,12 @@ impl SectionCurve {
             let (q, na, nb) = slide(&self.a, &self.b, h, dh, len, &mut feet);
             let x = na.cross(nb).unit();
             let node = Node { t, p: q, d: if x.dot(dh) < 0.0 { -x } else { x } };
-            let done = off(&node) <= good;
+            let done = off(&node) <= good || reach <= least;
             found = Some((node, feet));
             if done {
                 break;
             }
-            reach *= 0.25;
+            reach = (0.25 * reach).max(least);
         }
         if let Some((node, feet)) = found {
             let at = if last { n - 1 } else { 1 };

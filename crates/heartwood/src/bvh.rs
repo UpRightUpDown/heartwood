@@ -656,6 +656,8 @@ impl Clone for Index {
     }
 }
 
+type Recent<'a> = Option<&'a (u32, Arc<Tree>)>;
+
 /// Faces that may be missing from the trees before they are built again.
 const LOOSE: usize = 48;
 
@@ -696,8 +698,9 @@ impl Index {
         }
     }
 
-    fn loose(&self, body: &Body, mut f: impl FnMut(FaceId)) {
-        let from = self.recent.get().map_or(self.covered, |r| r.0);
+    /// Calls `f` for the faces that are not in the trees of a search.
+    fn loose(&self, body: &Body, recent: Recent, mut f: impl FnMut(FaceId)) {
+        let from = recent.map_or(self.covered, |r| r.0);
         for i in from..body.faces.capacity() as u32 {
             if body.faces.get(i).is_some() {
                 f(FaceId(i));
@@ -710,21 +713,23 @@ impl Index {
         }
     }
 
-    /// Makes the tree over the newer faces when it is likely to pay.
-    fn gather(&self, body: &Body) {
-        if self.recent.get().is_some() {
-            return;
+    /// The tree over the newer faces, which is made when it is likely to pay. A
+    /// search asks once: another thread can finish the tree at any time, and faces
+    /// must not fall between the trees and the rest.
+    fn gather(&self, body: &Body) -> Recent<'_> {
+        if let Some(r) = self.recent.get() {
+            return Some(r);
         }
         let end = body.faces.capacity() as u32;
         let loose = (end - self.covered) as usize;
         if loose < 8 || (loose <= LOOSE && self.asked.fetch_add(1, Ordering::Relaxed) < 8) {
-            return;
+            return None;
         }
-        self.recent.get_or_init(|| {
+        Some(self.recent.get_or_init(|| {
             let faces: Vec<u32> = (self.covered..end).filter(|&i| body.faces.get(i).is_some()).collect();
             let items = map(&faces, 200, |&i| (body.face_bbox(FaceId(i)), i));
             (end, Arc::new(Tree::new(&items)))
-        });
+        }))
     }
 
     /// Whether the entry for face `i` in one of the trees is up to date.
@@ -733,14 +738,14 @@ impl Index {
         body.faces.get(i).is_some() && (self.grown.is_empty() || !self.grown.contains(&FaceId(i)))
     }
 
-    fn trees(&self) -> impl Iterator<Item = &Tree> {
-        std::iter::once(&*self.tree).chain(self.recent.get().map(|r| &*r.1))
+    fn trees<'a>(&'a self, recent: Recent<'a>) -> impl Iterator<Item = &'a Tree> {
+        std::iter::once(&*self.tree).chain(recent.map(|r| &*r.1))
     }
 
     /// Calls `f` once for every face whose box overlaps `b`.
     pub fn overlapping(&self, body: &Body, b: &Aabb, mut f: impl FnMut(FaceId)) {
-        self.gather(body);
-        for t in self.trees() {
+        let recent = self.gather(body);
+        for t in self.trees(recent) {
             let over = Overlap::new(t, b);
             t.visit(
                 |q| over.test(q),
@@ -751,7 +756,7 @@ impl Index {
                 },
             );
         }
-        self.loose(body, |id| {
+        self.loose(body, recent, |id| {
             if body.face_bbox(id).overlaps(b) {
                 f(id)
             }
@@ -761,8 +766,8 @@ impl Index {
     /// Calls `f` once for every face that the ray may meet: those whose padded
     /// box it meets, and perhaps a few more.
     pub(crate) fn along(&self, body: &Body, r: &Ray, mut f: impl FnMut(FaceId)) {
-        self.gather(body);
-        for t in self.trees() {
+        let recent = self.gather(body);
+        for t in self.trees(recent) {
             let near = NearRay::new(t, r);
             t.visit(
                 |q| near.test(q),
@@ -773,7 +778,7 @@ impl Index {
                 },
             );
         }
-        self.loose(body, |id| {
+        self.loose(body, recent, |id| {
             if r.enter(&body.face_bbox(id)) < f64::INFINITY {
                 f(id)
             }
@@ -789,8 +794,8 @@ impl Index {
         which: &[u32],
         mut f: impl FnMut(FaceId, &[u32]),
     ) {
-        self.gather(body);
-        for t in self.trees() {
+        let recent = self.gather(body);
+        for t in self.trees(recent) {
             let near: Vec<NearRay> = rays.iter().map(|r| NearRay::new(t, r)).collect();
             t.visit_many(&near, which, |i, some| {
                 if self.current(body, i) {
@@ -799,7 +804,7 @@ impl Index {
             });
         }
         let mut some = Vec::new();
-        self.loose(body, |id| {
+        self.loose(body, recent, |id| {
             let bb = body.face_bbox(id);
             let meets = |i: &u32| rays[*i as usize].enter(&bb) < f64::INFINITY;
             some.clear();
@@ -820,8 +825,8 @@ impl Index {
         limit: &Cell<f64>,
         mut f: impl FnMut(FaceId),
     ) {
-        self.gather(body);
-        for t in self.trees() {
+        let recent = self.gather(body);
+        for t in self.trees(recent) {
             let near = NearRay::new(t, r);
             t.visit_nearest(
                 |q| near.keys(q),
@@ -833,7 +838,7 @@ impl Index {
                 },
             );
         }
-        self.loose(body, |id| {
+        self.loose(body, recent, |id| {
             let k = r.enter(&body.face_bbox(id));
             if k < f64::INFINITY && k <= limit.get() {
                 f(id)
@@ -845,15 +850,15 @@ impl Index {
     /// square root of `limit`, the closest first as far as the trees allow. `f`
     /// may lower the limit.
     pub(crate) fn near(&self, body: &Body, p: Vec3, limit: &Cell<f64>, mut f: impl FnMut(FaceId)) {
-        self.gather(body);
-        for t in self.trees() {
+        let recent = self.gather(body);
+        for t in self.trees(recent) {
             t.near(p, limit, |i| {
                 if self.current(body, i) {
                     f(FaceId(i))
                 }
             });
         }
-        self.loose(body, |id| {
+        self.loose(body, recent, |id| {
             if body.face_bbox(id).dist2(p) <= limit.get() {
                 f(id)
             }
@@ -868,15 +873,15 @@ impl Index {
         limit: &Cell<f64>,
         mut f: impl FnMut(FaceId),
     ) {
-        self.gather(body);
-        for t in self.trees() {
+        let recent = self.gather(body);
+        for t in self.trees(recent) {
             t.near_box(b, limit, |i| {
                 if self.current(body, i) {
                     f(FaceId(i))
                 }
             });
         }
-        self.loose(body, |id| {
+        self.loose(body, recent, |id| {
             if body.face_bbox(id).gap2(b) <= limit.get() {
                 f(id)
             }

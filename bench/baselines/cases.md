@@ -21,7 +21,13 @@ Where the count depends on where the seam falls, the table says "varies".
 5. Freeing the inputs and the result does not count. Neither does what only the runner needs, such as finding an edge by a point.
 6. Record how many cores other programs kept busy during the repeats.
 
-Memory is measured in a new process for each case, which first runs one small boolean. Two numbers count. The peak is how much the process grows at the most while the operation runs for the first time. The other number is what each further result adds that is kept, over 1 to 100 results. The first is what the system says about the process. The gaps in its heap are filled before, so that nothing hides in them. The second is what the heap says that the program holds. A kernel needs no part in either.
+Memory is measured in a new process for each case, which first runs one small boolean. Three numbers count:
+
+- The peak is how much the process grows at the most while the operation runs for the first time. The system says so. The gaps in the heap are filled before, so that nothing hides in them.
+- The second number is what each further result adds to the heap while the solids that it came from are still there. A kernel whose results share faces with them needs little here.
+- The third is what a result takes once those solids are gone. Each result gets operands of its own, which are dropped right after the operation. It is left out where making the operands and the result takes more than 6 s.
+
+The last two are averages over 100 results, or as many as fit into 6 s but at least 10, and fewer only where 10 would take more than 30 s. A kernel needs no part in any of the three.
 
 ## Booleans
 
@@ -170,12 +176,13 @@ Each of the three operations runs once without counting and then five times, alw
 
 ### Pass rule
 
-A pair is refused if an operation reports an error, crashes, or gives no answer in time. It is wrong if any of these holds:
+A pair is refused if an operation reports an error, crashes, or gives no answer in time. It is rejected if the kernel gives a result and says itself that it is no good: its own validity check turns the result down, it lists places that it could not work out, or it fell back to a mesh and lost the exact faces. Otherwise, the pair is wrong if any of these holds:
 
-- The kernel's own validity check rejects a result.
 - |vol A + vol B - vol(A∪B) - vol(A∩B)| is over 1e-5·(vol A + vol B).
 - |vol A - vol(A∩B) - vol(A-B)| is over 1e-5·(vol A + vol B).
 - vol(A∩B) is off the reference by more than 5e-3 of the smaller solid, or 1e-2 for a mesh kernel.
+
+A kernel that measures its own exact results with a mesh gets 1e-2 in each of these rules. `measures_to` in `kernels.json` says which ones do.
 
 The last rule matters because a kernel that misses an intersection altogether passes the two identities: it returns both solids as the union and nothing as the intersection. The reference uses no solid kernel. `gen_pairs.py` lays an 800 x 800 grid of lines over one solid and adds up the exact interval each line spends inside both. For two tori it samples along the lines.
 
@@ -198,7 +205,7 @@ The least distance between two solids. A turn is written as a point on its axis,
 
 There is no formula for the five with a ring or a slab. OpenCASCADE and Heartwood agree on the numbers here. A distance is measured between two points that exist, so of two different answers the larger one is wrong.
 
-Each case also has a form that ends in `/again`: the same question about the same solids for the second time. A kernel may remember what it found out about them, and here that is allowed to help. C19/random is one time for all 250 pairs, and its number is the sum of the distances.
+Each case also has a form that ends in `/again`: the same question about the same solids for the second time. A kernel may remember what it found out about them, and here that is allowed to help. C19/random is one time for all 250 pairs, and its number is the sum of the distances. No formula gives that sum. Heartwood and springrep, which share no code, agree on 15 digits of it, so theirs is taken as the right one.
 
 ## C20 Assembly
 
@@ -225,7 +232,7 @@ C21 finds the curves in which a plane cuts a solid. C22 cuts the solid in two al
 | menger2 | C9/L2 | (13.5,13.5,13.5) | (1,1,1) |
 | slab | C13 slab 1 | (20,20,0) | (1,0.3,0.1) |
 
-The area of the cut is (6000 - 100π)√1.01 for block-hole and 102400 - 9216π for plate32.
+The area of the cut is (6000 - 100π)√1.01 for block-hole and 102400 - 9216π for plate32. The other four come from `common.py`, which adds up the triangles and hexagons in which the plane cuts each cube of the sponge, uses the closed form of a strip of a circle for the holes of the plate, and integrates over rings for the torus and over y for the slab. OpenCASCADE returns the curves and no face. Its runner makes faces of them after the clock has stopped, to check their area.
 
 ## C23 A history of features
 
@@ -260,7 +267,7 @@ A field is what lies between a flat floor and the free-form surface of C13 with 
 All boxes are united in one operation. They touch and never overlap, so a kernel that is told this may glue them.
 
 - **C26/grid*n***: n³ cubes of 10 that share whole faces, for n = 3, 6 and 10. The volume is 1000n³. They come with x fastest and z slowest.
-- **C26/grid7x4x4**: the same with 7, 4 and 4 cubes along x, y and z. It is the smallest stack that Heartwood could not join on 24 December 2026.
+- **C26/grid7x4x4**: the same with 7, 4 and 4 cubes along x, y and z. It is the smallest stack that Heartwood could not join before 24 December 2026.
 - **C26/wall*n***: a wall of n rows of n bricks of 20 x 10 x 8, for n = 6 and 20. Every second row stands 10 further along x, so faces share only a part. The volume is 1600n².
 
 ## C27 STEP files with rounded numbers

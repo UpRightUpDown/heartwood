@@ -43,6 +43,7 @@ pub struct CurveIn {
 }
 
 /// A surface of the file.
+#[derive(Clone)]
 pub enum SurfaceIn {
     /// `same` is false when the kernel's natural normal points against that of
     /// the file.
@@ -81,15 +82,7 @@ impl<'f, 'a> Geometry<'f, 'a> {
         Ok(e)
     }
     fn wrong(&self, e: Entity, want: &str) -> crate::StepError {
-        let name = match self.file.record(e) {
-            Ok((n, _)) if !n.is_empty() => String::from_utf8_lossy(n).into_owned(),
-            _ => "a complex instance".into(),
-        };
-        self.file.error(
-            e,
-            ErrorKind::Type,
-            format!("expected {want} but found {name}"),
-        )
+        self.file.wrong(e, want)
     }
     fn size(&self, e: Entity, v: f64) -> Result<f64> {
         let v = v * self.length;
@@ -563,7 +556,7 @@ impl<'f, 'a> Geometry<'f, 'a> {
 }
 
 /// `profile(u) + v d`
-fn extrusion(profile: &Curve, d: Vec3) -> Option<SurfaceIn> {
+pub fn extrusion(profile: &Curve, d: Vec3) -> Option<SurfaceIn> {
     match profile {
         Curve::Line { o, d: along } => {
             let n = along.cross(d);
@@ -581,7 +574,7 @@ fn extrusion(profile: &Curve, d: Vec3) -> Option<SurfaceIn> {
 }
 
 /// The surface that `profile` sweeps when it turns about the z axis of `axis`.
-fn revolution(profile: &Curve, axis: &Frame) -> Option<SurfaceIn> {
+pub fn revolution(profile: &Curve, axis: &Frame) -> Option<SurfaceIn> {
     let (o, z) = (axis.o, axis.z);
     let foot = |p: Point| o + z * (p - o).dot(z);
     let (surface, t) = match profile {

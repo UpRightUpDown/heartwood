@@ -102,6 +102,7 @@ dependencies = [
  "heartwood",
  "heartwood-io",
  "heartwood-step",
+ "rayon",
 ]
 
 [[package]]
@@ -119,6 +120,7 @@ version = "0.1.0"
 dependencies = [
  "heartwood",
  "heartwood-step",
+ "heartwood-xt",
 ]
 
 [[package]]
@@ -126,6 +128,14 @@ name = "heartwood-step"
 version = "0.1.0"
 dependencies = [
  "heartwood",
+]
+
+[[package]]
+name = "heartwood-xt"
+version = "0.1.0"
+dependencies = [
+ "heartwood",
+ "heartwood-step",
 ]
 
 [[package]]
