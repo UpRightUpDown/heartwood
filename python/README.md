@@ -1,19 +1,16 @@
 # Heartwood for Python
 
-Solid modelling with exact boundaries, from Python 3.10 on. The package uses only
+Solid modelling with exact boundaries, from Python 3.9 on. The package uses only
 the standard library and the shared library of Heartwood.
 
 ```python
 import heartwood as hw
 
 outline = hw.Profile().rectangle((-40, -25), (40, 25), radius=8)
-for x in (-30, 30):
-    for y in (-15, 15):
-        outline.circle((x, y), 3)
 plate = hw.extrude(outline, 6)
+part = plate.hole([(-30, -15), (30, -15), (30, 15), (-30, 15)], diameter=6)
 
-pin = hw.cylinder(8, 20)
-part = plate + pin - hw.sphere(5, at=(0, 0, 20))
+part = part + hw.cylinder(diameter=16, height=20) - hw.sphere(5, at=(0, 0, 20))
 print(f"{part.volume:.1f} mm3")
 
 part.save("part.step")
@@ -24,41 +21,87 @@ It prints `25544.9 mm3`.
 
 ## Get started
 
-1. Build the shared library: `cargo build --release -p heartwood-capi`.
-2. Add this directory to `PYTHONPATH`, or run `pip install -e python`.
+Run `pip install ./python` in the project. It builds the shared library, which
+needs Rust and takes some minutes.
 
-The package looks for the library in the variable `HEARTWOOD_LIBRARY`, next to its
-own files, and then in `target/release` and `target/debug` of the project.
+To work on the package itself, build the library with `cargo build --release -p
+heartwood-capi` and run `pip install -e ./python`, or add this directory to `PYTHONPATH`.
+The package looks for the library in the variable `HEARTWOOD_LIBRARY`, next to its own
+files, and then in `target/release` and `target/debug` of the project.
+
+`python python/build_wheel/heartwood_wheel.py dist` writes a wheel into the directory
+`dist`. One wheel works for every Python from 3.9 on, on one system and processor.
+
+`help(hw)` lists everything with one line each, and `help(hw.Body.hole)` tells about one
+function, with an example. The package has types for `mypy` and `pyright`.
 
 ## Units
 
 Lengths are millimetres and angles are radians: write `math.radians(30)` for 30
-degrees. On the command line, angles are degrees.
+degrees. On the command line, angles are degrees. An angle of more than a full turn is
+refused, because it is nearly always one in degrees.
+
+What is round takes a radius or a diameter: `cylinder(4, 10)`, `cylinder(radius=4,
+height=10)` and `cylinder(diameter=8, height=10)` are the same.
 
 ## Bodies
 
-`block`, `cylinder`, `cone`, `sphere`, `torus` and `prism` take a place `at`, which
-is a point or a `Frame`. `Frame.XY`, `Frame.XZ` and `Frame.YZ` are the planes at the
+`block`, `cylinder`, `tube`, `cone`, `sphere`, `torus` and `prism` take a place `at`,
+which is a point or a `Frame`. Any three numbers are a point. `Frame.XY`, `Frame.XZ` and `Frame.YZ` are the planes at the
 origin, and `Frame.XZ.at((0, 5, 0))` is the same plane at another point. A cylinder, a
 cone or an extrusion goes along the third axis of its frame: that is z for `Frame.XY`,
-x for `Frame.YZ`, and against y for `Frame.XZ`.
+x for `Frame.YZ`, and against y for `Frame.XZ`. So a profile on `Frame.XZ` that is
+extruded by 5 reaches from y = 0 to y = -5.
 
 A `Body` never changes. `a + b`, `a - b` and `a & b` give new bodies, as do
 `translate`, `rotate`, `scale`, `mirror`, `place` and `transform`. Python releases
 the memory of a body when nothing uses it any more.
 
-`subtract` and `union` take many bodies at once, one by one or in a list, which is
-much faster than one after the other. The patterns make such lists:
+`+`, `-` and `&` also take a list of bodies, which is much faster than one after the
+other. `union` joins a list without a first body. The patterns make such lists:
 
 ```python
 import heartwood as hw
 
-flange = hw.cylinder(40, 8) - hw.cylinder(12, 8)
+flange = hw.tube(outer_diameter=80, inner_diameter=24, height=8)
 bolts = hw.cylinder(3.3, 8, at=(30, 0, 0)).round_pattern(6)
 ribs = hw.block(2, 60, 5, at=(-21, -30, 8)).linear_pattern(4, (13.3, 0, 0))
-part = flange.subtract(bolts).union(ribs)
+part = flange - bolts + ribs
 part.check()
 ```
+
+A cutting tool may end exactly where the body ends, as the bolts do here. It need not
+stick out. Bodies that touch in a face become one when they are joined.
+
+Some results are allowed and still hardly what you meant: a cut that removes nothing, or
+one that leaves nothing. They come with a `HeartwoodWarning`, which names the tools that
+did nothing. `warnings.simplefilter("error", hw.HeartwoodWarning)` turns it into an
+exception.
+
+## Holes and copies
+
+```python
+import heartwood as hw
+
+plate = hw.block(80, 50, 12)
+corners = hw.grid_points((2, 2), (60, 30), first=(10, 10))
+part = plate.hole(corners, 5.5, counterbore=(10, 5.4))
+part = part.hole((40, 25), diameter=6, countersink=12)
+part = part.hole(hw.Frame.YZ.at(80, 25, 6), diameter=4, depth=15)
+
+feet = hw.cylinder(diameter=8, height=3).at_points([(8, 25, -3), (72, 25, -3)])
+part += feet
+print(f"{part.volume:.1f} mm3")
+```
+
+It prints `45337.0 mm3`.
+
+- `hole` drills at one place or at a list of places. A place with two numbers starts at
+  the top of the body. A `Frame` says where the hole starts and what it looks out of: the
+  hole goes against its z axis. Without a `depth` it goes through.
+- `grid_points` and `round_points` give places.
+- `at_points`, `linear_pattern`, `grid_pattern` and `round_pattern` give a list with copies
+  of a body.
 
 A moved body is a copy that shares everything but its place with the old one. So an
 assembly may have many equal parts:
@@ -79,17 +122,27 @@ thousand places, and takes half a megabyte.
 When the kernel refuses something, you get an exception with its reason, such as
 `BooleanError` or `ProfileError`. All of them are a `HeartwoodError`.
 
+Bodies and drawings can be pickled, so `multiprocessing` can send them to other processes.
+Several threads can use the same body at once.
+
+In a Jupyter notebook, a body at the end of a cell shows its picture. `body.picture()` gives
+the same picture as the bytes of a PNG file.
+
 ## Draw and sweep
 
 A `Profile` is a flat drawing on a frame. `move_to` starts a wire, `line_to` and the
-arcs go on from there, and `close` ends it. A wire inside another one is a hole. These
-add a whole wire:
+arcs go on from there, and `close` ends it. Every wire needs its `close`, also when it is
+back at its start. A wire inside another one is a hole. These add a whole wire:
 
 - `circle(center, radius)`
 - `ellipse(center, (radius_x, radius_y))`, which has an area but cannot be swept yet
 - `rectangle(corner, opposite, radius=0)`, where the radius rounds the corners
-- `slot(start, end, radius)`, where the ends are the centres of the two round ends
-- `polygon(points)`
+- `slot(start, end, radius)`, where the ends are the centres of the two round ends. The
+  slot is longer than their distance by one width.
+- `polygon(points, radius=0)`, where a point with a third number has a radius of its own
+- `regular_polygon(center, sides, across_flats=...)`, or `across_corners=...`
+
+Points are pairs or loose numbers: `line_to((60, 0))` and `line_to(60, 0)` are the same.
 
 ```python
 import math
@@ -131,7 +184,9 @@ print(f"{part.volume:.0f} {knob.volume:.0f} {half.volume:.0f} {tube.volume:.0f} 
 
 It prints `10858 3944 1972 2867 mm3`.
 
-`arc_to` goes around a centre, against the clock unless you say otherwise.
+`arc_to` goes around a centre, against the clock unless you say otherwise. With `radius`
+in place of the centre it is the shorter of the two arcs that fit, and `large=True` takes
+the other one. `line_to(x, y, radius=2)` rounds the corner between this line and the next.
 `Path.through(points, radius)` makes a path from its corners, each rounded by the
 same radius.
 
@@ -154,10 +209,11 @@ assert hole.surface.radius == 2
 assert top.edges.count(rim) == 1
 assert (side.area, corner.length) == (50, 5)
 
-# Or go through the list: all holes, and all edges that run along z.
-holes = [f for f in part.faces if f.kind == "cylinder" and not f.is_outward]
-upright = [e for e in part.edges if e.kind == "line" and abs(e.tangent().z) > 0.999]
-assert (len(holes), len(upright)) == (1, 4)
+# All holes, all edges that run along z, and all edges around the top.
+holes = part.find_faces("cylinder", outward=False)
+upright = part.find_edges(parallel=(0, 0, 1))
+around = part.find_edges(of=top)
+assert (len(holes), len(upright), len(around)) == (1, 4, 5)
 ```
 
 - `find_face(near)` is the face closest to a point.
@@ -165,6 +221,9 @@ assert (len(holes), len(upright)) == (1, 4)
   degrees away from that direction.
 - With `facing` alone it is the face that reaches farthest that way.
 - `find_edge(near, along)` does the same for edges, with their direction.
+- `find_faces` and `find_edges` give all that fit each condition: the kind, a radius or
+  diameter, a direction, a point they go through, the tag of a face, and whether an edge is
+  "convex", "concave" or "smooth". `part.find_edges(bend="concave")` are the inner corners.
 
 When you cut something from a body, the faces that the cut does not touch keep their
 numbers, and `body.face(id)` finds them again. An intersection numbers all faces
@@ -254,7 +313,7 @@ hw.save("kit.step", [plate, *pins], name="Kit", unit="in")
 kit = hw.load("kit.step")
 assert kit.names == ["Plate", "Pin", "Pin", "Pin"]
 assert abs(kit.bodies[0].volume - 6000) < 1e-6
-for body, tolerance in zip(kit.bodies, kit.tolerances):
+for body, tolerance in zip(kit, kit.tolerances):
     body.check(max(1e-6, tolerance))
 
 hw.save("again.step", kit)
@@ -262,7 +321,8 @@ hw.save("again.step", kit)
 
 - A body with a name becomes a part of its own in the file. `names=[...]` gives names
   to bodies that have none.
-- `load` gives an `Import`. Its `warnings` say what was left out, and appear as a
+- `load` gives an `Import`, which is a list of bodies. `load("part.step").body` is the only
+  one, and an error when there are more. The `warnings` say what was left out, and appear as a
   `HeartwoodWarning` too.
 - `save` takes an `Import` as it is. The file then has the same assembly with the same
   names, and a part that is placed many times is in it once.
@@ -280,12 +340,11 @@ import heartwood as hw
 model = hw.Versions("bracket.hw")
 model.append(hw.block(60, 20, 5).named("Bracket"))
 for x in (10, 30, 50):
-    [bracket] = model[-1].bodies
-    model.append(bracket - hw.cylinder(3, 5, at=(x, 10, 0)))
+    model.append(model[-1].body.hole((x, 10), diameter=6))
 
 assert len(model) == 4
-assert len(model[1].bodies[0].faces) == 7
-[bracket] = hw.load("bracket.hw").bodies  # the last version
+assert len(model[1].body.faces) == 7
+bracket = hw.load("bracket.hw").body  # the last version
 assert len(bracket.faces) == 9
 ```
 
@@ -309,4 +368,6 @@ assert len(mesh.triangles) == len(mesh.triangle_faces) == len(mesh)
 ## Test the package
 
 To run the tests, use `python -m unittest discover -s python/tests -t python`.
-`cargo test -p heartwood-capi --test python` builds the library and runs them too.
+`cargo test -p heartwood-capi --test python` builds the library and runs them too. The
+examples in the help are tests. Two more tests check the types of the package and of the
+parts in [`examples/parts`](examples/parts), when `mypy` and `pyright` are installed.
