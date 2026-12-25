@@ -574,16 +574,19 @@ impl Web<'_> {
         }
         // Corners that nobody took apart are where they were.
         self.settle_at(&mut w, s)?;
+        let mut more = Vec::new();
+        for (f, around, sign) in &before {
+            let p = &self.faces[*f as usize];
+            if !p.live && p.into == *f {
+                more.push(self.shrunk(*f, around, *sign, corners, s)?);
+            }
+        }
+        // Nothing can fail from here on, so an event that is tried again with a
+        // shorter step leaves nothing behind.
         if !self.shrunk.is_empty() {
             self.pass_on(&before, corners, s);
         }
-        for (f, around, sign) in before {
-            let p = &self.faces[f as usize];
-            if !p.live && p.into == f {
-                let x = self.shrunk(f, around, sign, corners, s);
-                self.shrunk.extend(x);
-            }
-        }
+        self.shrunk.extend(more);
         Ok(())
     }
 
@@ -612,17 +615,35 @@ impl Web<'_> {
         out
     }
 
-    /// Corners from number `new` on were made when the face went. All of its edges
-    /// were of the kind `sign`, or that is 0.
-    fn shrunk(&mut self, f: u32, around: Sides, sign: i8, new: u32, s: f64) -> Option<Shrunk> {
-        let far = |a: &f64, b: &f64| a.abs().total_cmp(&b.abs());
-        let near = self.corners_from(f, &around, s);
-        let side = near.iter().filter(|x| x.0 >= new).map(|x| x.1).max_by(far)?;
-        let side = if side.abs() > FIT { side.signum() } else { return None };
-        let around = self.patch(&around, sign);
+    /// What to watch after a face shrank to nothing at `s`. Corners from number
+    /// `new` on were made when it went. All of its edges were of the kind `sign`,
+    /// or that is 0.
+    fn shrunk(&mut self, f: u32, around: &[u32], sign: i8, new: u32, s: f64) -> Result<Shrunk> {
+        let p = &self.faces[f as usize];
+        let id = p.id;
+        let side = if sign.abs() == 1 {
+            // Behind convex edges the others meet inside of its surface.
+            if (sign > 0) == p.sense { -1.0 } else { 1.0 }
+        } else {
+            self.side_of(f, around, new, s).ok_or(DirectError::Returns(id))?
+        };
+        let around = self.patch(around, sign);
         let all = self.corners_from(f, &around, s);
-        let other = all.iter().filter(|x| x.1 * side < 0.0).map(|x| x.0).collect();
-        Some(Shrunk { face: f, around, side, other })
+        let other = all.iter().filter(|x| x.0 < new && x.1 * side < 0.0).map(|x| x.0).collect();
+        Ok(Shrunk { face: f, around, side, other })
+    }
+
+    /// The side of the surface of a face on which the corners from number `new` on
+    /// lie. A face is given up a little before it is gone, so right at `s` they can
+    /// still be on the wrong side by about [`SHORT`]. Further on they are clear of
+    /// it, unless they stay on it.
+    fn side_of(&self, f: u32, around: &[u32], new: u32, s: f64) -> Option<f64> {
+        let far = |a: &f64, b: &f64| a.abs().total_cmp(&b.abs());
+        [0.0, 0.001, 0.01, 0.1, 1.0].iter().find_map(|&x| {
+            let near = self.corners_from(f, around, s + x * (1.0 - s));
+            let most = near.iter().filter(|x| x.0 >= new).map(|x| x.1).max_by(far)?;
+            (most.abs() > 10.0 * SHORT).then(|| most.signum())
+        })
     }
 
     /// Some faces and those that can be reached from them across edges of the kind

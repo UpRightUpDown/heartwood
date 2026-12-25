@@ -483,7 +483,10 @@ impl Web<'_> {
     /// Whether a face has only `g` on the other side of all its edges.
     fn is_alone(&self, f: u32, g: u32) -> bool {
         let few = self.few_sides(f, MANY_SIDES).filter(|_| !self.has_more(f));
-        few.is_some_and(|hs| hs.iter().all(|&h| self.left(h ^ 1) == g))
+        few.is_some_and(|hs| {
+            // The other side of an edge that nothing touched is not in the web.
+            hs.iter().all(|&h| self.half[(h ^ 1) as usize].face != NONE && self.left(h ^ 1) == g)
+        })
     }
 
     /// Takes faces away, when the ones around them close the gap. The web stays as

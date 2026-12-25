@@ -78,8 +78,10 @@ pub enum DirectError {
     Torn(FaceId),
     /// The neighbours of this face do not close the gap it leaves.
     Unhealed(FaceId),
-    /// This face shrinks to nothing on the way, but the new surfaces have a place
-    /// for it again at the end. Several smaller turns can work.
+    /// This face shrinks to nothing on the way while surfaces turn, and the new
+    /// surfaces have a place for it again at the end, or it is not clear that they
+    /// have none. The latter happens when a whole boss or pocket goes. A smaller
+    /// turn can work, or deleting the face first.
     Returns(FaceId),
     /// There is more than one way to close the gap this face leaves.
     Ambiguous(FaceId),
@@ -122,7 +124,11 @@ impl std::fmt::Display for DirectError {
                 write!(f, "the faces around face {} do not close the gap it leaves", a.0)
             }
             DirectError::Returns(a) => {
-                write!(f, "face {} would shrink to nothing and come back", a.0)
+                write!(
+                    f,
+                    "face {} would shrink to nothing on the way, and it can be needed at the end",
+                    a.0
+                )
             }
             DirectError::Ambiguous(a) => {
                 write!(f, "there is more than one way to close the gap of face {}", a.0)
