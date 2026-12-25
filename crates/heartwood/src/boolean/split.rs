@@ -1,6 +1,6 @@
 //! Cuts faces into fragments along the pieces that run through them.
 
-use super::BooleanError;
+use super::{BooleanError, Input};
 use super::arrange::{AFace, Arrangement, IdMap, NONE, Node, Piece};
 use crate::bvh::Bvh;
 use crate::geom::Surface;
@@ -30,6 +30,13 @@ pub struct Frag {
     pub charts: LoopCharts,
     /// Loops of the face that nothing touches.
     pub old: Vec<u32>,
+}
+
+impl Frag {
+    /// A refusal that names the face of this fragment.
+    pub fn fails(&self, why: impl Fn(Input, FaceId) -> BooleanError) -> BooleanError {
+        why(Input::of(self.side), self.id)
+    }
 }
 
 #[derive(Clone)]
@@ -155,7 +162,7 @@ fn split_face(ar: &Arrangement, f: usize) -> Result<SmallVec<[Frag; 1]>, Boolean
         return Ok(smallvec![Frag { side: af.side, id: af.id, whole: true, ..Default::default() }]);
     }
     let chains = trace(&ar.nodes, &ar.pieces, &face.surface, face.sense, &halves, ar.tol)
-        .ok_or(BooleanError::Trace(af.id))?;
+        .ok_or(BooleanError::Trace(Input::of(af.side), af.id))?;
 
     let mut surface = af.chart.surface().clone();
     if matches!(surface, Surface::Sphere { .. }) {
@@ -199,7 +206,7 @@ fn split_face(ar: &Arrangement, f: usize) -> Result<SmallVec<[Frag; 1]>, Boolean
     let sound = |fr: &Frag| {
         let old = fr.old.iter().map(|&i| &*af.chart.loops[i as usize]);
         match winds(chart.surface(), fr.charts.iter().map(|c| &**c).chain(old)) {
-            true => Err(BooleanError::Regions(af.id)),
+            true => Err(fr.fails(BooleanError::Regions)),
             false => Ok(()),
         }
     };

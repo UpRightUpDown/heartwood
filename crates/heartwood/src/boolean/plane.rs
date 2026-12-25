@@ -10,7 +10,7 @@ use super::arrange::{Arrangement, NONE, Piece, arrange, pair_key};
 use super::label::{Around, State, keeps, states};
 use super::sew::sew;
 use super::split::{Frags, Halves, split, trace};
-use super::{BooleanError, Op, retry, sound};
+use super::{BooleanError, Input, Op, retry, sound};
 use crate::math::{Frame, vec::vec3};
 use crate::par::join;
 use crate::primitives::block;
@@ -149,7 +149,7 @@ fn cap(
             walls[p] = far_wall(ar, piece).ok_or(BooleanError::Open)?;
         }
     }
-    chains(ar, top, &halves, &walls).ok_or(BooleanError::Trace(TOP))
+    chains(ar, top, &halves, &walls).ok_or(BooleanError::Trace(Input::Second, TOP))
 }
 
 /// The parts of a solid below and above the x-y plane of a frame. The solid is cut

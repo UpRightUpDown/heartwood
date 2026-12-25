@@ -309,7 +309,7 @@ impl Sew<'_> {
             let sense = face.sense != self.keep[r as usize].unwrap();
             let chains =
                 trace(&self.ar.nodes, &self.ar.pieces, &face.surface, sense, &halves, self.ar.tol)
-                    .ok_or(BooleanError::Trace(f.id))?;
+                    .ok_or_else(|| f.fails(BooleanError::Trace))?;
             out.chains = chains.into_iter().map(|c| (c, None)).collect();
             out.parts = list.iter().copied().collect();
             outs.push(out);
@@ -604,6 +604,11 @@ impl Sew<'_> {
     /// alone, so it comes out the same whatever the order of the operands and
     /// of the steps before. A point where a solid touches itself has a single
     /// vertex, for the same reason.
+    ///
+    /// There is one exception. An edge of a body that is cut away, at which no face
+    /// changes, keeps its pairs, and these now go around the empty space. To find such
+    /// edges, every edge would have to be visited. Both ways bound the same solid, and
+    /// only the number of shells around holes can differ.
     fn wedges(&self, p: usize) -> SmallVec<[(usize, usize); 2]> {
         let piece = &self.ar.pieces[p];
         let (m, d) = piece.geom.curve.d1(piece.geom.mid_param());
@@ -653,9 +658,9 @@ impl Sew<'_> {
         for _ in 0..n {
             for j in 1..n {
                 let (x, y) = (order[j - 1], order[j]);
-                let gap = crate::math::angle_diff(list[y].0, list[x].0);
-                if gap.abs() < SAME && ahead(piece, at(x), at(y), reach(x, y), self.ar.tol) == Some(false)
-                {
+                let close = crate::math::angle_diff(list[y].0, list[x].0).abs() < SAME;
+                let turned = || ahead(piece, at(x), at(y), reach(x, y), self.ar.tol) == Some(false);
+                if close && turned() {
                     order.swap(j - 1, j);
                 }
             }

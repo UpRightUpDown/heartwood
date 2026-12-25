@@ -53,7 +53,7 @@ pub fn states(ar: &Arrangement, fr: &mut Frags) -> Result<Vec<State>, BooleanErr
     let mut note = |k: u32, s: State, frags: &[Frag]| {
         let f = &mut found[k as usize];
         match *f {
-            Some(old) if old != s => Err(BooleanError::Labels(frags[k as usize].id)),
+            Some(old) if old != s => Err(frags[k as usize].fails(BooleanError::Labels)),
             _ => {
                 *f = Some(s);
                 Ok(())
@@ -157,7 +157,7 @@ pub fn states(ar: &Arrangement, fr: &mut Frags) -> Result<Vec<State>, BooleanErr
         if let Some(s) = found[k] {
             let r = find(&mut up, k as u32) as usize;
             match group[r] {
-                Some(old) if old != s => return Err(BooleanError::Labels(fr.frags[k].id)),
+                Some(old) if old != s => return Err(fr.frags[k].fails(BooleanError::Labels)),
                 _ => group[r] = Some(s),
             }
         }

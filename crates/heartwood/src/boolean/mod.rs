@@ -9,8 +9,11 @@
 //! 1. Every contact is measured once. An edge that crosses a face gives one
 //!    node, and everything that passes through the node refers to it by number.
 //!    Later steps never measure the same contact again, so they cannot disagree.
-//! 2. Coincidence is decided for whole surfaces before anything is cut. After
-//!    that, "this edge lies in that face" is a fact, not a measurement.
+//! 2. Coincidence is decided for each pair of faces before anything is cut, over
+//!    the region where both of them are. After that, "this edge lies in that face"
+//!    is a fact, not a measurement. Whether one surface can serve both faces as a
+//!    whole is another question. If not, they count as coincident for the labels,
+//!    and an edge stays between them in the result.
 //! 3. The labels are overdetermined. Each shared edge says what both of its
 //!    neighbours must be. Contradictions reveal numerical mistakes, and the
 //!    operation then repeats with another tolerance or returns an error. It
@@ -55,17 +58,42 @@ impl Op {
     }
 }
 
+/// Which of the two bodies of an operation is meant. Where many bodies are united or
+/// cut away, these are the two of the step that failed. Where a body is cut by a
+/// plane, the plane is the second one.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Input {
+    First,
+    Second,
+}
+
+impl Input {
+    fn of(side: u8) -> Input {
+        if side == 0 { Input::First } else { Input::Second }
+    }
+
+    fn other(self) -> Input {
+        if self == Input::First { Input::Second } else { Input::First }
+    }
+}
+
+impl fmt::Display for Input {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        f.write_str(if *self == Input::First { "the first body" } else { "the second body" })
+    }
+}
+
 /// Why a boolean was refused. The inputs are unchanged.
 #[derive(Clone, Debug, PartialEq)]
 pub enum BooleanError {
     /// The curves in which two surfaces meet could not be found.
     Surfaces,
     /// The loops of a cut face do not close.
-    Trace(FaceId),
+    Trace(Input, FaceId),
     /// The loops of a cut face do not bound regions.
-    Regions(FaceId),
+    Regions(Input, FaceId),
     /// Two edges disagree about whether a fragment is inside the other body.
-    Labels(FaceId),
+    Labels(Input, FaceId),
     /// No ray gave a clear answer for a part away from the cut.
     Undecided,
     /// The kept fragments do not close up along an edge.
@@ -77,14 +105,14 @@ pub enum BooleanError {
 impl fmt::Display for BooleanError {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
         match self {
-            BooleanError::Trace(id) => {
-                write!(f, "the cut boundary of face {} does not close", id.0)
+            BooleanError::Trace(of, id) => {
+                write!(f, "the cut boundary of face {} of {of} does not close", id.0)
             }
-            BooleanError::Regions(id) => {
-                write!(f, "the cut boundary of face {} bounds no region", id.0)
+            BooleanError::Regions(of, id) => {
+                write!(f, "the cut boundary of face {} of {of} bounds no region", id.0)
             }
-            BooleanError::Labels(id) => {
-                write!(f, "contradictory evidence about face {} of the first or second body", id.0)
+            BooleanError::Labels(of, id) => {
+                write!(f, "contradictory evidence about face {} of {of}", id.0)
             }
             BooleanError::Surfaces => write!(f, "could not work out where two surfaces meet"),
             BooleanError::Undecided => write!(f, "could not tell inside from outside for a part"),
@@ -96,6 +124,18 @@ impl fmt::Display for BooleanError {
     }
 }
 impl std::error::Error for BooleanError {}
+
+impl BooleanError {
+    /// The same refusal for the two bodies in the other order.
+    fn swapped(self) -> BooleanError {
+        match self {
+            BooleanError::Trace(of, id) => BooleanError::Trace(of.other(), id),
+            BooleanError::Regions(of, id) => BooleanError::Regions(of.other(), id),
+            BooleanError::Labels(of, id) => BooleanError::Labels(of.other(), id),
+            e => e,
+        }
+    }
+}
 
 /// Combines two solids.
 ///
@@ -157,7 +197,13 @@ pub fn attempt(a: &Body, b: &Body, op: Op, tol: f64) -> Result<Body, BooleanErro
     }
     // Build the result on the larger body, so that it shares the most.
     let swap = op != Op::Subtract && b.face_count() > a.face_count();
-    let (a, b) = if swap { (b, a) } else { (a, b) };
+    if swap {
+        return combine(b, a, op, tol).map_err(BooleanError::swapped);
+    }
+    combine(a, b, op, tol)
+}
+
+fn combine(a: &Body, b: &Body, op: Op, tol: f64) -> Result<Body, BooleanError> {
     let arr = arrange::arrange(a, b, tol)?;
     let mut frags = split::split(&arr)?;
     let states = label::states(&arr, &mut frags)?;
