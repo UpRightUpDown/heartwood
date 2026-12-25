@@ -160,6 +160,10 @@ jobs:
       - name: Build the package and test it
         run: node build.mjs && npm test
         working-directory: js
-      - run: node examples/web/test.mjs
+      - name: Test the package with the module that cargo builds
+        run: >-
+          HEARTWOOD_WASM="$GITHUB_WORKSPACE/target/wasm32-unknown-unknown/web/heartwood_capi.wasm"
+          npm test
+        working-directory: js
       - name: The same bits as in the native program
         run: node bench/web/digest.mjs

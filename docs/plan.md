@@ -36,7 +36,6 @@ Things a person can try:
 
 - Install the Python package, cut a hole in a box, fillet an edge, print the volume, and write a STEP file that another CAD program opens.
 - Convert a STEP file to STL with the command line.
-- Open the example page in a browser and drag a hole through a part.
 
 The code has to agree with the theory it rests on. Eight areas of theory are read from the original papers, and each statement is compared with the code. The table under "Theory and code" shows the result. Every mismatch gets an input that shows it, a repair and a test.
 

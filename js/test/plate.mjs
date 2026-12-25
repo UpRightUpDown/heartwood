@@ -1,9 +1,9 @@
-// The part on the page: a strainer plate with a raised rim, four posts, and many holes
-// with countersinks. A large hole is then cut through it wherever the visitor drags it.
+// A part for the tests: a strainer plate with a raised rim, four posts, and many holes
+// with countersinks. A large hole is then cut through it in many places.
 
 /** Outer size of the plate, in millimetres. */
-export const PLATE = { width: 160, depth: 100, height: 16, floor: 7 };
-/** The number on the walls of the large hole, by which the page finds and paints them. */
+const PLATE = { width: 160, depth: 100, height: 16, floor: 7 };
+/** The number on the walls of the large hole, by which the test finds them. */
 export const WALL = 1;
 
 const { width, depth, height, floor } = PLATE;
@@ -11,7 +11,7 @@ const { width, depth, height, floor } = PLATE;
 const POSTS = [-1, 1].flatMap((x) => [-1, 1].map((y) => [x * 66, y * 36]));
 
 /** Columns, rows and the distance between holes for about `count` of them. */
-export function grid(count) {
+function grid(count) {
   const [w, d] = [width - 40, depth - 30];
   const rows = Math.max(2, Math.round(Math.sqrt((count * d) / w)));
   const pitch = d / rows;
