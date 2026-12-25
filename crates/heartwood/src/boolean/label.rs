@@ -237,16 +237,21 @@ fn reaches_out(ar: &Arrangement, f: &Frag, o: &Aabb) -> bool {
         return false;
     }
     // Boxes of curves are not tight, so make sure with real points.
-    let out = |g: &EdgeGeom| {
+    let out = |g: &EdgeGeom, o: &Aabb| {
         [0.0, 0.31, 0.64].iter().any(|k| !o.contains(g.curve.eval(g.t0 + k * (g.t1 - g.t0))))
     };
     let body = ar.bodies[f.side as usize];
     let face = body.face(f.id);
-    let old = |i: usize| face.loops[i].iter().any(|x| out(&body.edge(x.edge).geom));
+    let old = |i: usize| face.loops[i].iter().any(|x| out(&body.edge(x.edge).geom, o));
     if f.whole {
         return (0..face.loops.len()).any(old);
     }
-    f.loops.iter().flatten().any(|h| out(&ar.pieces[h.0 as usize].geom))
+    // A piece can end a little beside its nodes.
+    let near = |p: &Piece| {
+        p.n.iter().filter(|&&n| n != NONE).map(|&n| ar.nodes[n as usize].tol).fold(0.0, f64::max)
+    };
+    let new = |p: &Piece| out(&p.geom, &o.grow(near(p)));
+    f.loops.iter().flatten().any(|h| new(&ar.pieces[h.0 as usize]))
         || f.old.iter().any(|&i| old(i as usize))
 }
 
@@ -357,8 +362,10 @@ impl<'a> Around<'a> {
     /// Whether fin `j` is counter-clockwise from fin `i`, for two faces that
     /// leave the piece in the same direction.
     fn ahead(&self, ar: &Arrangement, i: usize, j: usize) -> Option<bool> {
-        let at = |k: usize| (ar.faces[self.piece.fins[k].face as usize].face, self.dirs[k].1);
-        ahead(self.piece, at(i), at(j), ar.tol)
+        let [f, g] = [i, j].map(|k| self.piece.fins[k].face);
+        let at = |f: u32, k: usize| (ar.faces[f as usize].face, self.dirs[k].1);
+        let reach = ar.meet_again(self.piece, self.dirs[i].1, f, g);
+        ahead(self.piece, at(f, i), at(g, j), reach, ar.tol)
     }
 }
 
@@ -367,13 +374,24 @@ pub const SAME: f64 = 1e-3;
 
 /// Whether `y` is counter-clockwise from `x`, for two faces that leave a piece
 /// in the same direction, each given with that direction. The faces curve
-/// apart further out.
-pub fn ahead(piece: &Piece, x: (&Face, Vec3), y: (&Face, Vec3), tol: f64) -> Option<bool> {
+/// apart further out, but not farther than `reach`, where they cross.
+pub fn ahead(
+    piece: &Piece,
+    x: (&Face, Vec3),
+    y: (&Face, Vec3),
+    reach: f64,
+    tol: f64,
+) -> Option<bool> {
     let (m, d) = piece.geom.curve.d1(piece.geom.mid_param());
     let (t, len) = (d.unit(), piece.geom.length_hint());
-    [1e-3, 3e-3, 0.01, 0.03, 0.1, 0.3].iter().find_map(|k| {
-        let at = |x: (&Face, Vec3)| x.0.surface.closest(m + x.1 * (k * len)) - m;
-        let gap = t.dot(at(x).cross(at(y))) / (k * len);
-        (gap.abs() > 5.0 * tol).then_some(gap > 0.0)
-    })
+    let gap = |s: f64| {
+        let at = |x: (&Face, Vec3)| x.0.surface.closest(m + x.1 * s) - m;
+        t.dot(at(x).cross(at(y))) / s
+    };
+    let steps = [1e-3, 3e-3, 0.01, 0.03, 0.1, 0.3].iter().map(|k| k * len);
+    let far = steps.take_while(|&s| s < reach).map(gap).find(|g| g.abs() > 5.0 * tol);
+    // In a strip between two places where the faces meet they may be closer than the
+    // tolerance all over. Any answer will do there that is the same from both sides.
+    let near = || Some(gap(0.5 * reach)).filter(|g| g.abs() > 1e-14 * (1.0 + m.norm()));
+    far.or_else(|| if reach.is_finite() { near() } else { None }).map(|g| g > 0.0)
 }

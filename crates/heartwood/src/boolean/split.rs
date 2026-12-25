@@ -326,16 +326,16 @@ fn leaving(piece: &Piece, end: u8) -> Vec3 {
     }
 }
 
-/// Lateral order of two rays that leave in nearly the same direction.
-fn turns_left(a: (&Piece, u8), b: (&Piece, u8), n: Vec3, tol: f64) -> Option<bool> {
+/// Lateral order of two rays that leave the node at `o` in nearly the same
+/// direction. A piece can start a little beside its node.
+fn turns_left(a: (&Piece, u8), b: (&Piece, u8), o: Point, n: Vec3, tol: f64) -> Option<bool> {
     let la = a.0.geom.length_hint();
     let lb = b.0.geom.length_hint();
     let l = la.min(lb);
     let at = |x: (&Piece, u8), k: f64| {
         let g = &x.0.geom;
         let dt = (g.t1 - g.t0) * k;
-        let (t, u) = if x.1 == 0 { (g.t0, g.t0 + dt) } else { (g.t1, g.t1 - dt) };
-        g.curve.eval(u) - g.curve.eval(t)
+        g.curve.eval(if x.1 == 0 { g.t0 + dt } else { g.t1 - dt }) - o
     };
     for k in [0.02, 0.1, 0.3, 0.6] {
         let (p, q) = (at(a, k * l / la), at(b, k * l / lb));
@@ -417,7 +417,7 @@ pub fn trace(
             r.angle = crate::math::atan2(r.dir.dot(e2), r.dir.dot(e1));
         }
         rays.sort_by(|a, b| a.angle.total_cmp(&b.angle));
-        settle_ties(&mut rays, pieces, n, tol);
+        settle_ties(&mut rays, pieces, nodes[node as usize].p, n, tol);
         let m = rays.len();
         for k in 0..m {
             if rays[k].into != NONE {
@@ -466,7 +466,7 @@ pub fn round_start(angles: &[f64]) -> usize {
 }
 
 /// Orders neighbours whose directions agree by where they go later.
-fn settle_ties(rays: &mut [Ray], pieces: &[Piece], n: Vec3, tol: f64) {
+fn settle_ties(rays: &mut [Ray], pieces: &[Piece], o: Point, n: Vec3, tol: f64) {
     let m = rays.len();
     let angles: SmallVec<[f64; 8]> = rays.iter().map(|r| r.angle).collect();
     rays.rotate_left(round_start(&angles));
@@ -477,7 +477,7 @@ fn settle_ties(rays: &mut [Ray], pieces: &[Piece], n: Vec3, tol: f64) {
             if gap.abs() < 1e-3 {
                 let a = (&pieces[rays[i].piece as usize], rays[i].end);
                 let b = (&pieces[rays[j].piece as usize], rays[j].end);
-                let swap = match turns_left(a, b, n, tol) {
+                let swap = match turns_left(a, b, o, n, tol) {
                     Some(left) => !left,
                     // Both run together to the end, as the sides of a slit. Going
                     // round the node, the face starts at an edge that leaves and

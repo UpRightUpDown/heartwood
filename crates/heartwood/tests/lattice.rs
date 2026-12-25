@@ -371,7 +371,7 @@ impl Step {
             Base::Disc(u, v, r) => {
                 let d = x - *u as f64;
                 let h = ((r * r) as f64 - d * d).sqrt();
-                (h > 0.0).then(|| [*v as f64 - h, *v as f64 + h])
+                (h > 0.0).then_some([*v as f64 - h, *v as f64 + h])
             }
             Base::Polygon(p) => {
                 let mut y = Vec::new();

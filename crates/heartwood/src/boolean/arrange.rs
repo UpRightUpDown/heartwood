@@ -6,11 +6,12 @@ use crate::geom::{Curve, Surface};
 use crate::intersect::{SectionPiece, SurfacePair, curve_surface, intersect_surfaces};
 use crate::math::poly::{self, Params, Zeros, zeros};
 use crate::math::vec::vec3;
-use crate::math::{Aabb, Point};
+use crate::math::{Aabb, Point, Vec3};
 use crate::par::{gather, map};
 use crate::topo::{Body, Chart, Edge, EdgeGeom, EdgeId, Face, FaceId, Loc, Loop, VertId};
 use smallvec::{SmallVec, smallvec};
 use std::collections::HashMap;
+use std::f64::consts::SQRT_2;
 use std::hash::{BuildHasherDefault, Hasher};
 use std::sync::{Arc, Mutex, OnceLock};
 
@@ -758,11 +759,38 @@ impl<'a> Arrangement<'a> {
         }
     }
 
-    /// The piece between two nodes that follows a curve, if there is one.
-    fn piece_along(&self, n: [u32; 2], g: &EdgeGeom) -> Option<u32> {
+    /// How far it is from the middle of a piece in the direction `into` to another
+    /// piece that lies on both faces.
+    pub fn meet_again(&self, piece: &Piece, into: Vec3, f: u32, g: u32) -> f64 {
+        let m = piece.geom.mid();
+        let cuts = |f: u32| self.faces[f as usize].cuts.iter().map(|&p| &self.pieces[p as usize]);
+        let on = |p: &Piece, f: u32| p.fins.iter().any(|x| x.face == f);
+        let both = cuts(f).chain(cuts(g)).filter(|p| on(p, f) && on(p, g));
+        both.filter(|p| !Arc::ptr_eq(&p.geom, &piece.geom))
+            .map(|p| p.geom.curve.eval(p.geom.nearest(m).0) - m)
+            .filter(|d| d.dot(into) > 0.0)
+            .map(Vec3::norm)
+            .fold(f64::INFINITY, f64::min)
+    }
+
+    /// The piece between two nodes that follows a curve to within `near`, if there
+    /// is one.
+    fn piece_along(&self, n: [u32; 2], g: &EdgeGeom, near: f64) -> Option<u32> {
         let list = self.between.get(&pair_key(n[0].min(n[1]), n[0].max(n[1])))?;
-        let same = |p: &u32| same_piece(&self.pieces[*p as usize].geom, g, 4.0 * self.tol);
-        list.iter().copied().find(same)
+        list.iter().copied().find(|&p| same_piece(&self.pieces[p as usize].geom, g, near))
+    }
+
+    /// The piece between two nodes that runs where two faces meet along `g`, if there
+    /// is one.
+    fn piece_on_both(&self, n: [u32; 2], g: &EdgeGeom, x: u32, y: u32) -> Option<u32> {
+        let [s, o] = [x, y].map(|f| &self.faces[f as usize].face.surface);
+        let near = 4.0 * self.tol / steep(s, o, g.mid(), self.tol);
+        let list = self.between.get(&pair_key(n[0].min(n[1]), n[0].max(n[1])))?;
+        list.iter().copied().find(|&p| {
+            let q = &self.pieces[p as usize].geom;
+            let on = |s: &Surface| between(q).iter().all(|&p| s.dist(p).abs() <= self.tol);
+            same_piece(q, g, near) && (same_piece(q, g, 4.0 * self.tol) || (on(s) && on(o)))
+        })
     }
 
     fn add_piece(&mut self, piece: Piece) -> u32 {
@@ -792,7 +820,7 @@ impl<'a> Arrangement<'a> {
                 continue;
             }
             changed |= !whole;
-            let (p, dir) = match self.piece_along([n0, n1], &g) {
+            let (p, dir) = match self.piece_along([n0, n1], &g, 4.0 * self.tol) {
                 Some(p) => {
                     let q = &self.pieces[p as usize];
                     let dir = if n0 != n1 {
@@ -1027,14 +1055,25 @@ impl<'a> Arrangement<'a> {
             .collect();
         let made = map(&jobs, 600, |&(x, y, c)| self.cut_section(x, y, c, &on));
         for (&(x, y, _), pieces) in jobs.iter().zip(made) {
-            for (g, n) in pieces? {
+            for (g, n, cut) in pieces? {
+                // The curve may end a little beside its nodes.
+                for (k, q) in n.into_iter().zip([g.start(), g.end()]).filter(|x| x.0 != NONE) {
+                    let node = &mut self.nodes[k as usize];
+                    node.tol = node.tol.max(node.p.dist(q));
+                }
                 // Where a body touches itself, one of its edges can already run
                 // along here.
-                let p = match self.piece_along(n, &g) {
+                let p = match self.piece_on_both(n, &g, x, y) {
                     Some(p) => p,
-                    None => self.add_piece(Piece::new(Arc::new(g), n)),
+                    None if cut == [true; 2] => self.add_piece(Piece::new(Arc::new(g), n)),
+                    None => continue,
                 };
-                [x, y].into_iter().for_each(|f| self.pieces[p as usize].cut(f));
+                let p = &mut self.pieces[p as usize];
+                for (f, cut) in [x, y].into_iter().zip(cut) {
+                    if cut && p.fins.iter().all(|x| x.face != f) {
+                        p.cut(f);
+                    }
+                }
             }
         }
         Ok(())
@@ -1049,6 +1088,7 @@ impl<'a> Arrangement<'a> {
     ) -> Result<Cuts, BooleanError> {
         let (f, g) = (&self.faces[x as usize], &self.faces[y as usize]);
         let mut ts: SmallVec<[(f64, u32); 8]> = SmallVec::new();
+        let mut far: SmallVec<[(f64, f64, u32, f64); 2]> = SmallVec::new();
         let whole = EdgeGeomRef { curve: &c.curve, t0: c.t0, t1: c.t1 };
         let (l, r) = (&on[x as usize], &on[y as usize]);
         // A loop of a curve that crosses itself starts and ends at one node.
@@ -1067,29 +1107,47 @@ impl<'a> Arrangement<'a> {
                         ts.extend([(c.t0, l[i]), (c.t1, l[i])]);
                     } else if d <= near {
                         ts.push((t, l[i]));
+                    } else {
+                        let [s, o] = [f, g].map(|f| &f.face.surface);
+                        let near = node.tol + 2.0 * self.tol / steep(s, o, c.curve.eval(t), self.tol);
+                        if d <= near {
+                            far.push((d, t, l[i], near));
+                        }
                     }
                     i += 1;
                     j += 1;
                 }
             }
         }
+        // Faces that meet at a small angle can both hold a corner that is far from
+        // their curve. It ends the curve if no other node there does.
+        far.sort_unstable_by(|a, b| a.0.total_cmp(&b.0).then(a.2.cmp(&b.2)));
+        for (_, t, k, near) in far {
+            let p = c.curve.eval(t);
+            if ts.iter().all(|x| c.curve.eval(x.0).dist(p) > near) {
+                ts.push((t, k));
+            }
+        }
         ts.sort_unstable_by(|a, b| a.0.total_cmp(&b.0));
+        // Whether the curve is inside each face, or `None` if it is outside of one. It
+        // can also run along the boundary.
         let inside = |t: f64| {
             let m = c.curve.eval(t);
-            f.bbox.grow(self.slack).contains(m)
-                && g.bbox.grow(self.slack).contains(m)
-                && f.chart.locate(m, self.tol) == Loc::In
-                && g.chart.locate(m, self.tol) == Loc::In
+            if ![f, g].iter().all(|f| f.bbox.grow(self.slack).contains(m)) {
+                return None;
+            }
+            let at = [f, g].map(|f| f.chart.locate(m, self.tol));
+            (!at.contains(&Loc::Out)).then(|| at.map(|l| l == Loc::In))
         };
         let mut out = SmallVec::new();
         let n = ts.len();
         if n == 0 || (n == 1 && !c.closed) {
-            if inside(c.t0 + 0.4831 * (c.t1 - c.t0)) {
+            if inside(c.t0 + 0.4831 * (c.t1 - c.t0)) == Some([true; 2]) {
                 // A curve cannot leave both faces without crossing an edge.
                 if !c.closed {
                     return Err(BooleanError::Surfaces);
                 }
-                out.push((EdgeGeom::new(c.curve.clone(), c.t0, c.t1), [NONE; 2]));
+                out.push((EdgeGeom::new(c.curve.clone(), c.t0, c.t1), [NONE; 2], [true; 2]));
             }
             return Ok(out);
         }
@@ -1104,16 +1162,50 @@ impl<'a> Arrangement<'a> {
             {
                 continue;
             }
-            if inside(a + 0.4831 * (b - a)) {
-                out.push((EdgeGeom::new(c.curve.clone(), a, b), [k, l]));
+            let Some(at) = inside(a + 0.4831 * (b - a)) else { continue };
+            let along = |f: u32, p: u32| {
+                self.pieces[p as usize].fins.iter().any(|x| x.face == f)
+            };
+            let mut near = self.between.get(&pair_key(k.min(l), k.max(l))).into_iter().flatten();
+            if at != [true; 2] && near.all(|&p| along(x, p) && along(y, p)) {
+                continue;
             }
+            let curve = EdgeGeom::new(c.curve.clone(), a, b);
+            let mut cut = at;
+            if at != [true; 2] {
+                // The curve runs along an edge that is close to the other face for a
+                // part of its length, and nothing before has told its piece about
+                // that face. The piece can also be close to an edge of that face, with
+                // which it does not run together.
+                let Some(p) = self.piece_on_both([k, l], &curve, x, y) else { continue };
+                let m = self.pieces[p as usize].geom.mid();
+                for (i, (f, h)) in [(x, f), (y, g)].into_iter().enumerate() {
+                    cut[i] = !along(f, p) && (at[i] || h.chart.contains(m));
+                }
+            }
+            out.push((curve, [k, l], cut));
         }
         Ok(out)
     }
 }
 
-/// Parts of a curve with the nodes at their ends.
-type Cuts = SmallVec<[(EdgeGeom, [u32; 2]); 2]>;
+/// The sine of the angle at which two surfaces cross, as far as it can be used
+/// to tell how far a point near both of them is from their curve.
+///
+/// A point at the distances `a` and `b` from two planes is at most
+/// `(a + b) / sine` from their line. With a curvature of `k` that holds, but for
+/// a factor of three, while `k * sqrt(a * a + b * b) <= sine * sine / 6`. For
+/// `a` and `b` of one tolerance that gives the least sine below. At smaller
+/// angles the surfaces almost touch, and there may be no curve near the point.
+/// Flat faces have a limit too, or a corner could be anywhere.
+fn steep(s: &Surface, o: &Surface, p: Point, tol: f64) -> f64 {
+    let sine = s.normal(p).cross(o.normal(p)).norm();
+    let bend = s.max_curvature(p).max(o.max_curvature(p));
+    sine.max((6.0 * SQRT_2 * bend * tol).sqrt()).clamp(1e-3, 1.0)
+}
+
+/// Parts of a curve with the nodes at their ends, and which of the two faces they cut.
+type Cuts = SmallVec<[(EdgeGeom, [u32; 2], [bool; 2]); 2]>;
 
 struct EdgeGeomRef<'a> {
     curve: &'a Curve,
@@ -1148,10 +1240,12 @@ fn same_piece(a: &EdgeGeom, b: &EdgeGeom, tol: f64) -> bool {
     if !a.bbox.grow(tol).overlaps(&b.bbox) {
         return false;
     }
-    [0.4831, 0.2017, 0.7613].iter().all(|k| {
-        let p = b.curve.eval(b.t0 + k * (b.t1 - b.t0));
-        a.nearest(p).1 <= tol
-    })
+    between(b).iter().all(|&p| a.nearest(p).1 <= tol)
+}
+
+/// Points between the ends of a piece.
+fn between(g: &EdgeGeom) -> [Point; 3] {
+    [0.4831, 0.2017, 0.7613].map(|k| g.curve.eval(g.t0 + k * (g.t1 - g.t0)))
 }
 
 /// Parameters where a curve crosses an edge that lies in the same surface.

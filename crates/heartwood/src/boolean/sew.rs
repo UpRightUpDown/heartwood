@@ -642,12 +642,20 @@ impl Sew<'_> {
         // Faces that leave the edge in the same direction are in the order in
         // which they curve apart.
         let at = |i: usize| (list[i].3, list[i].4);
+        let reach = |i: usize, j: usize| {
+            let fin = |i: usize| piece.fins.get(self.uses[p][list[i].2].fin as usize);
+            match (fin(i), fin(j)) {
+                (Some(f), Some(g)) => self.ar.meet_again(piece, list[i].4, f.face, g.face),
+                _ => f64::INFINITY,
+            }
+        };
         let mut order: SmallVec<[usize; 4]> = (0..n).collect();
         for _ in 0..n {
             for j in 1..n {
                 let (x, y) = (order[j - 1], order[j]);
                 let gap = crate::math::angle_diff(list[y].0, list[x].0);
-                if gap.abs() < SAME && ahead(piece, at(x), at(y), self.ar.tol) == Some(false) {
+                if gap.abs() < SAME && ahead(piece, at(x), at(y), reach(x, y), self.ar.tol) == Some(false)
+                {
                     order.swap(j - 1, j);
                 }
             }
