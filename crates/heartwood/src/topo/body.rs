@@ -684,12 +684,12 @@ impl Body {
             emap[id.0 as usize] = self.add_edge(e.geom.clone(), v);
         }
         for (_, f) in other.faces() {
+            // The edges have new numbers and the same curves, so a layout stays right.
             let loops = f.loops.iter().map(|l| {
-                l.iter()
-                    .map(|x| Fin { edge: emap[x.edge.0 as usize], fwd: x.fwd })
-                    .collect::<Vec<_>>()
+                let fin = |x: &Fin| Fin { edge: emap[x.edge.0 as usize], fwd: x.fwd };
+                Loop::with_chart(l.iter().map(fin), l.known_chart().cloned())
             });
-            self.add_face(Face::new(f.surface.clone(), f.sense, loops).with_tag(f.tag));
+            self.add_face(Face::with_loops(f.surface.clone(), f.sense, loops).with_tag(f.tag));
         }
     }
 
