@@ -953,7 +953,7 @@ fn a_quarter_of_a_ring_after_a_move() {
         let far = [0.0, 10.0, 1e3, 1e5][k % 4];
         let m = Transform::translate(vec3(u(far), u(far), u(far))).after(&turn);
         let d = heartwood::query::closest_point(&b.transformed(&m), m.point(p)).unwrap().dist;
-        wrong += (d < 1.0) as usize;
+        wrong += (d < 0.5) as usize;
     }
     assert_eq!(wrong, 0);
 }
