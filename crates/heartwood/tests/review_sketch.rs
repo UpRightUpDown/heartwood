@@ -72,7 +72,6 @@ fn an_offset_that_splits_keeps_both_parts() {
 }
 
 #[test]
-#[ignore = "an arc of radius 1e-7 is left out, the path stays open, and nothing is left of a profile"]
 fn an_arc_that_nearly_vanishes_does_not_take_the_profile_with_it() {
     // A half circle of radius 1 on a block that is 3 wide. All points of the block more
     // than 1 from its boundary are left, whether the arc is a little larger or not.
@@ -96,7 +95,6 @@ fn off_circle(p: &Profile, radius: f64) -> f64 {
 }
 
 #[test]
-#[ignore = "two arcs of one circle are joined with a centre that is 0.0002 mm away"]
 fn a_circle_stays_in_place_when_a_corner_pokes_into_it() {
     // The corner of a triangle reaches 1.3e-7 into a circle with a radius of 500.
     let mut s = Sketch::on(W);
@@ -112,7 +110,6 @@ fn a_circle_stays_in_place_when_a_corner_pokes_into_it() {
 }
 
 #[test]
-#[ignore = "an ellipse vanishes, because a piece of 2e-7 mm of it counts as all of it"]
 fn an_ellipse_beside_the_corner_of_a_rectangle_stays() {
     let a = Profile::on(W).ellipse((0.0, 0.0), (3.0, 4.0), 0.0).build().unwrap();
     let c = [(3.0, 2e-7), (9.0, 2e-7), (9.0, 1.0), (3.0, 1.0)];
@@ -122,7 +119,6 @@ fn an_ellipse_beside_the_corner_of_a_rectangle_stays() {
 }
 
 #[test]
-#[ignore = "a line that touches an ellipse comes back bent by a millimetre"]
 fn a_line_that_touches_an_ellipse_stays_straight() {
     let mut s = Sketch::on(W);
     s.ellipse((0.0, 0.0), (5.0, 2.0), 0.0);
@@ -148,7 +144,6 @@ fn a_hole_is_not_put_between_two_circles_that_are_nearly_one() {
 }
 
 #[test]
-#[ignore = "a profile that grows vanishes when an arc in it gets a radius of 1e-7"]
 fn a_profile_that_grows_does_not_vanish() {
     let mut d = Profile::on(W);
     d.move_to((0.0, 0.0)).line_to((-3.0, 0.0)).line_to((-3.0, -2.0));

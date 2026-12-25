@@ -2,6 +2,7 @@
 
 use super::SketchError;
 use super::arrange::{Source, arrange};
+use super::closed::closed;
 use super::map::{Half, Map};
 use super::outline::outline;
 use crate::TOL;
@@ -32,6 +33,7 @@ pub fn combine(a: &Profile, b: &Profile, how: Combine) -> Result<Option<Profile>
     roots.extend(moved(b, a)?);
     let from = |i: usize| Source { curve: i as u32, forward: true };
     let map = Map::new(arrange(&roots, from)?)?;
+    closed(&map, |i| (i as usize >= first) as u32)?;
     // How often each profile goes around the place of the walk.
     let mut count = [0i32; 2];
     let cross = |w: &mut [i32; 2], h: Half| {

@@ -26,6 +26,11 @@ use std::sync::Mutex;
 /// Rounds that may be needed. Two are enough for nearly everything.
 const ROUNDS: usize = 12;
 
+/// How far a piece may move to its nodes in one round. A group of points that is one
+/// node is no wider than four tolerances, and a contact is within one of its curves.
+/// More than that is no rounding of the input but a fault, and it would bend a curve.
+const MOST: f64 = 6.0 * TOL;
+
 /// A curve that a piece came from, and whether the piece runs the same way.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Source {
@@ -198,6 +203,9 @@ fn round(
         };
         for &stop in own.iter().chain([&end]) {
             let (a, b) = (nodes.at[last.node as usize], nodes.at[stop.node as usize]);
+            if stop.off && !(dist(s.point_at(stop.u), b) <= MOST) {
+                return Err(SketchError::Moved(from[i][0].curve, b));
+            }
             let ends = [last.node, stop.node];
             let near = 2.0 * (last.wide + stop.wide) + 100.0 * TOL;
             let close = last.wide + stop.wide > 0.0 && (stop.u - last.u) * long <= near;
@@ -295,7 +303,8 @@ fn contacts(segs: &[Segment], doubt: &[bool]) -> Result<Vec<Hit>, SketchError> {
 /// Makes one of all pieces between the same nodes that lie on each other.
 ///
 /// Two such pieces have no contact between their ends, or there would be another
-/// node. So they are apart all along or together all along, and one place decides.
+/// node. So they are apart somewhere or together all along. A piece may be so short that
+/// all of it is next to an end of the other one, so the middles of both have to agree.
 fn merge(edges: &mut Vec<Edge>) {
     let mut keys: Vec<(u64, u32)> = edges
         .iter()
@@ -354,8 +363,10 @@ fn together(p: &Edge, q: &Edge) -> bool {
     if p.seg.is_line() && q.seg.is_line() {
         return true;
     }
-    let m = p.seg.point_at(0.5);
-    dist(closest(&q.seg, m).1, m) <= TOL
+    [(p, q), (q, p)].iter().all(|(p, q)| {
+        let m = p.seg.point_at(0.5);
+        dist(closest(&q.seg, m).1, m) <= TOL
+    })
 }
 
 /// Whether two pieces that lie on each other run the same way.

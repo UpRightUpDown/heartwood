@@ -17,6 +17,7 @@
 //! the path where it crosses itself, and the winding numbers choose the faces.
 
 use super::arrange::{Source, arrange};
+use super::closed::closed;
 use super::curve::{beside, closest};
 use super::map::{Half, Map, NONE};
 use super::outline::outline;
@@ -129,6 +130,7 @@ pub fn offset_with(
     }
     let from = |i: usize| Source { curve: i as u32, forward: true };
     let map = Map::new(arrange(&roots, from)?)?;
+    closed(&map, |i| path[i as usize])?;
     let mut walk = Walk {
         turns: vec![0; paths.len()],
         outer: vec![false; lumps as usize],
@@ -256,6 +258,7 @@ fn vanishes(
 ) -> Result<bool, SketchError> {
     let from = |i: usize| Source { curve: i as u32, forward: true };
     let map = Map::new(arrange(path, from)?)?;
+    closed(&map, |_| 0)?;
     let cross = |w: &mut i32, h: Half| {
         for s in &map.edges[h as usize / 2].from {
             *w -= if s.forward == (h & 1 == 0) { 1 } else { -1 };
@@ -287,7 +290,8 @@ fn draw(
     out: &mut Vec<Segment>,
 ) -> Result<(), SketchError> {
     let n = wire.len();
-    // Each segment moved sideways. One that shrinks to a point is left out.
+    // Each segment moved sideways. Of an arc that shrinks to nearly a point a line is
+    // left between its ends, since the path has to be closed.
     let mut sides: Vec<Vec<Segment>> = Vec::with_capacity(n);
     for (i, s) in wire.iter().enumerate() {
         sides.push(match s.shape {
@@ -301,10 +305,11 @@ fn draw(
                 // puts the arc on the other side of its centre.
                 let k = (r + d * sweep.signum()) / r;
                 let r = (k * r).abs();
+                let at = |p: Vec2| c + (p - c) * k;
                 if r <= TOL {
-                    Vec::new()
+                    let (a, b) = (at(s.a), at(s.b));
+                    if a == b { Vec::new() } else { vec![Segment::line(a, b, s.id)] }
                 } else {
-                    let at = |p: Vec2| c + (p - c) * k;
                     let shape = Shape::Arc { c, r, sweep };
                     vec![Segment { a: at(s.a), b: at(s.b), shape, id: s.id }]
                 }

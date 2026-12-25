@@ -36,6 +36,7 @@
 
 mod arrange;
 mod boolean;
+mod closed;
 mod curve;
 mod free;
 mod gaps;
@@ -122,6 +123,9 @@ pub enum SketchError {
     /// Which of two curves lies to the left of the other where both leave a point
     /// is not decided by the numbers.
     Undecided(u32, u32, Vec2),
+    /// A curve would have to be bent by several times the tolerance to pass through
+    /// this contact with another one.
+    Moved(u32, Vec2),
     /// The pieces around this place do not fit together.
     Tangled(u32, Vec2),
     /// Moving pieces onto common points led to new contacts again and again.
@@ -152,6 +156,11 @@ impl fmt::Display for SketchError {
             SketchError::Undecided(a, b, p) => write!(
                 f,
                 "curves {a} and {b} leave ({}, {}) so close together that their order is not clear",
+                p.x, p.y
+            ),
+            SketchError::Moved(c, p) => write!(
+                f,
+                "curve {c} would have to move by more than the tolerance to pass ({}, {})",
                 p.x, p.y
             ),
             SketchError::Tangled(c, p) => write!(

@@ -18,7 +18,7 @@
 //! So nothing is sampled, and no small loop between two crossings is missed.
 //! Stretches that go on from one pair of pieces to the next are joined at the end.
 
-use super::curve::noise;
+use super::curve::{closest, noise};
 use super::meet::{BOTH, FAR, Hit, NO_END, Touch};
 use super::{Fault, SketchError};
 use crate::TOL;
@@ -350,14 +350,25 @@ pub(super) fn meet(
                 let q = |k: usize| q.point_at(sq.to_share(x.s[k].clamp(0.0, 1.0)));
                 dist(ends[0], q(0)) <= dist(ends[0], q(1))
             };
-            for k in 0..2 {
+            // The ends of the stretch are known for each curve on its own, and they can
+            // differ along the curves. So the place on the second one is the closest to
+            // that on the first. Where that is farther away than two that are together
+            // can be, there is no such stretch, and one contact has to do.
+            let nodes = [0, 1].map(|k| {
                 let u = sp.to_share(x.t[k].clamp(0.0, 1.0));
-                let v = sq.to_share(x.s[if same { k } else { 1 - k }].clamp(0.0, 1.0));
-                let (a, b) = (p.point_at(u), q.point_at(v));
+                let a = p.point_at(u);
+                let guess = sq.to_share(x.s[if same { k } else { 1 - k }].clamp(0.0, 1.0));
+                let (v, b) = [(guess, q.point_at(guess)), closest(q, a)]
+                    .into_iter()
+                    .min_by(|x, y| dist(x.1, a).total_cmp(&dist(y.1, a)))
+                    .expect("two places");
                 let off = 0.5 * dist(a, b);
-                out.push(Hit { i, j, u, v, at: a.lerp(b, 0.5), wide: TOL, off, end: NO_END });
+                Hit { i, j, u, v, at: a.lerp(b, 0.5), wide: TOL, off, end: NO_END }
+            });
+            if nodes.iter().all(|h| h.off <= TOL) {
+                out.extend(nodes);
+                continue;
             }
-            continue;
         }
         out.push(Hit { i, j, u, v, at: x.at, wide, off: 0.5 * x.gap, end: NO_END });
     }
@@ -486,25 +497,23 @@ fn look(x: Bit, y: Bit, known: &[Known], todo: &mut Vec<(Bit, Bit)>, found: &mut
             // Around that end they are together, perhaps up to the next piece.
             let sine = sin_cos(lo_turned.min(PI - lo_turned - (hi - lo))).0;
             let r = 2.0 * TOL / sine;
-            let part = |x: &Bit, t: f64| {
-                let r = r / x.size().max(TOL) * (x.t1 - x.t0);
-                [(t - r).max(x.t0), (t + r).min(x.t1)]
+            let part = |x: &Bit, y: &Bit, t: f64| {
+                let l = x.t1 - x.t0;
+                stretch(x, y, (t - x.t0) / l, r / x.size().max(TOL)).map(|k| x.at(k))
             };
             let at = p[0];
-            let (t, s) = (part(&x, k.t), part(&y, k.s));
+            let (t, s) = (part(&x, &y, k.t), part(&y, &x, k.s));
             found.push(Stretch { t, s, best: [k.t, k.s], at, gap: 0.0, sure: true });
             return;
         }
         if let Some((a, b, at)) = crossing(&x, &y) {
             let ([_, d, _], [_, e, _]) = (jet(&x.net, a), jet(&y.net, b));
             let sine = d.cross(e).abs() / (d.norm() * e.norm());
-            let (l, m) = (x.t1 - x.t0, y.t1 - y.t0);
-            let (r, w) = (TOL / (sine * d.norm()) * l, TOL / (sine * e.norm()) * m);
-            let (t, s) = (x.at(a), y.at(b));
+            let (r, w) = (TOL / (sine * d.norm()), TOL / (sine * e.norm()));
             found.push(Stretch {
-                t: [(t - r).max(x.t0), (t + r).min(x.t1)],
-                s: [(s - w).max(y.t0), (s + w).min(y.t1)],
-                best: [t, s],
+                t: stretch(&x, &y, a, r).map(|k| x.at(k)),
+                s: stretch(&y, &x, b, w).map(|k| y.at(k)),
+                best: [x.at(a), y.at(b)],
                 at,
                 gap: 0.0,
                 sure: true,
@@ -556,6 +565,53 @@ fn look(x: Bit, y: Bit, known: &[Known], todo: &mut Vec<(Bit, Bit)>, found: &mut
     } else {
         y.split().into_iter().for_each(|y| todo.push((x.clone(), y)));
     }
+}
+
+/// The part of `x` around the fraction `a` that is within the tolerance of `y`, if it
+/// reaches about `r` to both sides. The two have no direction in common.
+///
+/// The guess is right for straight lines. Next to a place where the curves are nearly
+/// parallel it is far too long. But the distance grows all the way from `a`: it would
+/// only stop growing where both go in one direction. So halving finds where it ends.
+fn stretch(x: &Bit, y: &Bit, a: f64, r: f64) -> [f64; 2] {
+    let ends = [(a - r).max(0.0), (a + r).min(1.0)];
+    if r <= 1e-3 {
+        return ends;
+    }
+    let far = |k: f64| !near(&y.net, jet(&x.net, k)[0], 1.01 * TOL);
+    ends.map(|end| {
+        if !far(end) {
+            return end;
+        }
+        let (mut lo, mut hi) = (a, end);
+        for _ in 0..40 {
+            let m = 0.5 * (lo + hi);
+            if far(m) { hi = m } else { lo = m }
+        }
+        hi
+    })
+}
+
+/// Whether a piece comes closer to `p` than `r`, up to a thousandth of `r`.
+fn near(net: &Net, p: Vec2, r: f64) -> bool {
+    let mut todo: SmallVec<[Net; 8]> = smallvec![net.clone()];
+    while let Some(net) = todo.pop() {
+        let ends = [place(&net[0]), place(&net[net.len() - 1])];
+        if ends.iter().any(|&e| dist(e, p) <= r) {
+            return true;
+        }
+        let (mut lo, mut hi) = (ends[0], ends[0]);
+        for q in net.iter().map(place) {
+            lo = vec2(lo.x.min(q.x), lo.y.min(q.y));
+            hi = vec2(hi.x.max(q.x), hi.y.max(q.y));
+        }
+        let x = (lo.x - p.x).max(p.x - hi.x).max(0.0);
+        let y = (lo.y - p.y).max(p.y - hi.y).max(0.0);
+        if vec2(x, y).norm() <= r && dist(lo, hi) > 1e-3 * r {
+            todo.extend(halves(&net));
+        }
+    }
+    false
 }
 
 enum Along {

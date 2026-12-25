@@ -7,7 +7,7 @@ use super::nodes::{find, unite};
 use crate::TOL;
 use crate::math::{Frame, Vec2};
 use crate::sweep::profile::{
-    Profile, Segment, SegmentId, Shape, Wire, dist, join_up, open_corner, signed_area,
+    Profile, Segment, SegmentId, Shape, Wire, dist, joined, open_corner, signed_area,
 };
 use crate::sweep::spline;
 
@@ -90,8 +90,17 @@ pub(super) fn outline(
     wires.sort_by_key(|w| (w.0, w.1));
     let mut out = Vec::with_capacity(wires.len());
     let mut segs: Vec<Segment> = Vec::new();
+    // Holes that are larger than what is around them come of a wrong order somewhere.
+    for lump in wires.chunk_by(|a, b| a.0 == b.0) {
+        let area: f64 = lump.iter().map(|w| signed_area(&w.2)).sum();
+        let around: f64 = lump.iter().flat_map(|w| &w.2).map(|s| s.length()).sum();
+        if !(area >= -TOL * around) {
+            let s = &lump[0].2[0];
+            return Err(SketchError::Tangled(s.id.wire, s.a));
+        }
+    }
     let mut last = NONE;
-    for (lump, hole, mut own) in wires {
+    for (lump, hole, own) in wires {
         // Exactly one outer boundary for each lump, and it comes first.
         if hole == (lump != last) {
             let s = &own[0];
@@ -99,18 +108,59 @@ pub(super) fn outline(
         }
         last = lump;
         let first = segs.len();
-        join_up(&own, &mut segs);
-        // Joining two arcs moves their centre along the chord of both, and by a lot
-        // if that is very short. Such arcs stay two.
-        let size: f64 = own.iter().map(|s| s.length()).sum();
-        if (signed_area(&segs[first..]) - signed_area(&own)).abs() > 0.1 * TOL * size {
-            segs.truncate(first);
-            segs.append(&mut own);
-        }
+        join(&own, &mut segs);
         open_corner(&mut segs, first);
         out.push(Wire { first: first as u32, len: (segs.len() - first) as u32, hole });
     }
     Ok(Some(Profile { frame, segs, wires: out }))
+}
+
+/// Copies a closed wire, with neighbours on one line, circle or ellipse made into one.
+///
+/// Joining two arcs moves their centre along the chord of both, and by a lot if that is
+/// very short. Arcs that would leave their circle stay two.
+fn join(wire: &[Segment], out: &mut Vec<Segment>) {
+    let first = out.len();
+    // Of what each of the segments was made, the first part. All others lie on the same
+    // circle to rounding, or they would not have been joined.
+    let mut parts: Vec<&Segment> = Vec::with_capacity(wire.len());
+    for s in wire {
+        if let Some(last) = out[first..].last_mut()
+            && let Some(both) = joined(last, s)
+            && on_circle(&both, parts[parts.len() - 1])
+        {
+            *last = both;
+        } else {
+            out.push(s.clone());
+            parts.push(s);
+        }
+    }
+    // Around the start of the wire.
+    while out.len() - first > 1 {
+        let last = out.len() - 1;
+        let Some(s) = joined(&out[last], &out[first]) else { break };
+        if !(on_circle(&s, parts[last - first]) && on_circle(&s, parts[0])) {
+            break;
+        }
+        out[first] = s;
+        out.pop();
+    }
+}
+
+/// Whether an arc keeps to the circle of another one within a tenth of the tolerance.
+///
+/// The distance of the arc from the other centre is largest or smallest at its ends or on
+/// the line of the two centres, and it rises and falls between these.
+fn on_circle(new: &Segment, old: &Segment) -> bool {
+    let (&Shape::Arc { c, r, .. }, &Shape::Arc { c: o, r: s, .. }) = (&new.shape, &old.shape)
+    else {
+        return true;
+    };
+    let off = |p: Vec2| (dist(p, o) - s).abs() <= 0.1 * TOL;
+    let d = c - o;
+    let l = d.norm();
+    let far = |e: Vec2| !new.spans(e) || off(c + e * r);
+    off(new.a) && off(new.b) && (l == 0.0 || far(d / l) && far(-d / l))
 }
 
 /// Takes a loop apart where it visits a node again. The parts lie within each other
