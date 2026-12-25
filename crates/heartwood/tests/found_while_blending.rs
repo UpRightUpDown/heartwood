@@ -12,10 +12,8 @@ use heartwood::topo::{Loc, check};
 
 fn curves(a: &Surface, b: &Surface) -> usize {
     let region = Aabb::from_points([vec3(-9.0, -9.0, -9.0), vec3(9.0, 9.0, 9.0)]);
-    match intersect_surfaces(a, b, &region, 1e-7) {
-        SurfacePair::Meets { curves, .. } => curves.len(),
-        SurfacePair::Coincident(_) => 0,
-    }
+    let pair = intersect_surfaces(a, b, &region, 1e-7);
+    if let SurfacePair::Meets { curves, .. } = pair { curves.len() } else { 0 }
 }
 
 #[test]

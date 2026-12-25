@@ -225,3 +225,27 @@ fn two_walls_of_a_notch_that_are_both_too_narrow() {
         sound(&round(&b, &both, 0.4).unwrap());
     }
 }
+
+/// The strip that covers a narrow wall goes before one that ends at the wall.
+#[test]
+fn a_narrow_wall_goes_first() {
+    let p = [(0.0, 0.0), (16.0, 0.0), (16.0, 7.0), (7.0, 7.0), (7.0, 7.0 + H), (0.0, 7.0 + H)];
+    let b = prism(&Frame::WORLD, &p.map(|(x, y)| vec2(x, y)), 6.0);
+    let near = |x: f64, y: f64| (x - y).abs() < 1e-9;
+    let upright = edges_where(&b, |p| near(p.x, 7.0) && near(p.y, 7.0 + H));
+    let top = edges_where(&b, |p| near(p.y, 7.0) && near(p.z, 6.0));
+    let all = [upright[0], top[0]];
+    type Cut = fn(&Body, &[EdgeId]) -> Result<Body, BlendError>;
+    let kinds: [Cut; 2] = [|b, e| round(b, e, R), |b, e| cut(b, e, Chamfer::Equal(R))];
+    for blend in kinds {
+        let once = blend(&b, &all).unwrap();
+        sound(&once);
+        let after = blend(&blend(&b, &upright).unwrap(), &top).unwrap();
+        let (v, w) = (mass(&once).volume, mass(&after).volume);
+        assert!((v - w).abs() < 1e-11 * v, "{v} at once, {w} one after the other");
+        // The other way round the wall is no longer the same all along.
+        let first = blend(&b, &top).unwrap();
+        let e = blend(&first, &upright).unwrap_err();
+        assert!(matches!(e, BlendError::TooLarge { edge, .. } if edge == upright[0]), "{e:?}");
+    }
+}

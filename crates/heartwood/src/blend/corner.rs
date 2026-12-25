@@ -12,7 +12,7 @@ use super::star::{Spoke, Star, continues, is_convex, leaves};
 use super::strip::{FLAT, Strip, offset};
 use super::{BlendError, Few};
 use crate::TOL;
-use crate::geom::{Curve, Surface};
+use crate::geom::{Curve, SectionCurve, Surface};
 use crate::intersect::{SurfacePair, curve_surface, intersect_surfaces};
 use crate::math::{Aabb, Frame, Point, Vec3, unwrap_near};
 use crate::topo::{Edge, EdgeGeom, EdgeId, Face, FaceId, Fin, VertId};
@@ -88,6 +88,11 @@ impl Job<'_> {
         let round = strip(ks[0]).radius().is_some();
         let steps = ks.iter().any(|&i| strip(i).has_step());
         let later = |first: usize| {
+            // A strip that covers a narrow wall goes before the others. They would
+            // give the wall more edges, and then it can no longer be left out.
+            let covers = |&i: &usize| strip(i).has_step();
+            let other = ks.iter().copied().find(covers).filter(|_| !covers(&first));
+            let first = other.unwrap_or(first);
             let rest = ks.iter().filter(|&&i| i != first).map(|&i| edge(i)).collect();
             Ok(Plan::Later { first: edge(first), rest })
         };
@@ -509,7 +514,22 @@ impl Job<'_> {
                 || along.abs() * s.speed() > s.reach()
                     && is_convex(self.body, Spoke { edge: e, end: 0 }) == s.convex
         };
-        if star.gone_edges.iter().any(goes_on) || self.pokes_out(&s, &star) {
+        // A place shortly before the end of the strip.
+        let (t0, t1) = (s.geom.t0, s.geom.t1);
+        let ends = hits.iter().map(|h| s.station(h.p, mid));
+        let inner = if sp.end == 0 {
+            ends.fold(t0, f64::max) + 0.01 * (t1 - t0)
+        } else {
+            ends.fold(t1, f64::min) - 0.01 * (t1 - t0)
+        };
+        let gone = &star.gone_edges;
+        if gone.iter().any(goes_on)
+            || gone
+                .iter()
+                .any(|&e| !self.is_swallowed(&s, e) || self.is_beyond(&s, &star, inner, e))
+            || gone.iter().any(|&e| self.is_foot(&s, e))
+            || self.pokes_out(&s, &star)
+        {
             return Err(narrow);
         }
         let m = hits.len();
@@ -535,6 +555,49 @@ impl Job<'_> {
         self.end_strip(sp, [(hits[0].t, verts[0]), (hits[m - 1].t, verts[m - 1])], chain);
         self.gone.extend(&star);
         Ok(())
+    }
+
+    /// Whether an edge is the foot of a wall beside the strip, closer than the
+    /// contact on that wall, over a long way. The ball comes to rest on such an
+    /// edge, so a strip that goes on below it has the wrong shape. A wall with four
+    /// edges is left out before, but others stay.
+    ///
+    /// A short foot belongs to something that stands over the end of the strip,
+    /// which runs on into it. And the lower edge of a boss that hangs over the wall
+    /// is no foot: the wall is below it, and there the ball touches it.
+    fn is_foot(&self, s: &Strip, e: EdgeId) -> bool {
+        let edge = self.body.edge(e);
+        let g = &edge.geom;
+        let p = g.start();
+        let t = s.geom.curve.project(p, s.geom.t0);
+        let out = p - s.geom.curve.eval(t);
+        let long = (s.station(g.end(), t) - t).abs();
+        let ends_wall = |i: usize| {
+            let f = s.sides[i].face;
+            let mut uses = edge.uses.iter().filter(|u| u.face == f);
+            uses.any(|u| into(self.body.face(f), edge, u.fwd, g.t0).dot(out) < 0.0)
+        };
+        long > (s.reach() / s.speed()).min(0.5 * (s.geom.t1 - s.geom.t0))
+            && (0..2).any(|i| s.passes(i, g).is_some() && ends_wall(i))
+            && is_convex(self.body, Spoke { edge: e, end: 0 }) != s.convex
+    }
+
+    /// Whether an edge that was drawn into the vertex reaches out past all faces
+    /// on which the strip ends. A boss beside the end of the edge can be narrower
+    /// than the strip, and stands on such a face. The mouth of a slot is past the
+    /// far wall of the slot, but not past the face around it. `inner` is a place
+    /// shortly before the end. Farther away a strip around a groove can meet the
+    /// same faces with its other end.
+    fn is_beyond(&self, s: &Strip, star: &Star, inner: f64, e: EdgeId) -> bool {
+        let g = &self.body.edge(e).geom;
+        let slack = 10.0 * TOL / s.speed();
+        let caps = &star.faces[1..star.len() - 1];
+        places(&g.curve, g.t0, g.t1).any(|p| {
+            let (c, t) = (s.along(p), s.station(p, inner));
+            let (a, b) = if t < inner { (t + slack, inner) } else { (inner, t - slack) };
+            let stops = |f: &FaceId| !pierce(&c, a, b, &self.body.face(*f).surface).is_empty();
+            a < b && caps.iter().all(stops)
+        })
     }
 
     /// Whether something that was drawn into the vertex reaches out through the
@@ -920,6 +983,15 @@ pub fn cutter(face: &Face, c: &Curve) -> Surface {
 /// surfaces touch can have a few thousand, most of them at that end.
 const MOST_NODES: usize = 20_000;
 
+/// Whether a curve lies on its surfaces. The equation of a torus that crosses its
+/// own axis also holds on a second sheet inside, and that of a cone on its mirror
+/// image. A curve there evaluates to points on the real surface, but its
+/// derivative does not fit them.
+fn is_real(c: &SectionCurve) -> bool {
+    let far = |s: &Surface, p: Point| s.dist(p).abs() > 10.0 * TOL;
+    !c.nodes.iter().any(|n| far(&c.a, n.p) || far(&c.b, n.p))
+}
+
 /// The part from `p` to `q` of the curve in which two surfaces meet. `near` is
 /// a point close to the wanted part, and `ok` tells good points from bad.
 pub fn between(
@@ -956,7 +1028,9 @@ fn choose(
     for c in curves {
         // Some tori that cross their own axis give curves with 60,000 nodes and
         // more, and every later step on those takes seconds.
-        if matches!(&c.curve, Curve::Section(s) if s.nodes.len() > MOST_NODES) {
+        if let Curve::Section(s) = &c.curve
+            && (s.nodes.len() > MOST_NODES || !is_real(s))
+        {
             continue;
         }
         // A curve can start and end at one point, where the surfaces touch.

@@ -149,7 +149,7 @@ impl Job<'_> {
         if vx != vy && vx != [vy[1], vy[0]] {
             return None;
         }
-        let (x, y) = (self.geom(x.edge), self.geom(y.edge));
+        let (x, y) = (self.shape(x.edge), self.shape(y.edge));
         [0.17, 0.5, 0.71].into_iter().try_fold(0.0, |gap: f64, k| {
             let p = x.curve.eval(x.t0 + (x.t1 - x.t0) * k);
             let t = y.curve.project(p, y.t0);

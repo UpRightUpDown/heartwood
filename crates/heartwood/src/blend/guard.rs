@@ -143,7 +143,7 @@ impl Zone<'_> {
             Kind::Ball { convex, .. } => *convex,
         };
         let loops: SmallVec<[&Part; 2]> = self.draft.loops.iter().collect();
-        lay_out(self.job, self.surface(), sense, &loops)
+        lay_out(self.surface(), sense, &loops, |e| self.job.shape(e))
     }
 
     /// Whether a point close to the new face lies on it, or could if the face
@@ -202,21 +202,27 @@ fn is_within(chart: &Chart, p: Point) -> bool {
     [first != Loc::Out, more[0], more[1]].iter().filter(|x| **x).count() >= 2
 }
 
-/// The layout of a part of the boundary of a face.
-fn lay_out(job: &Job, surface: &Surface, sense: bool, loops: &[&Part]) -> Chart {
-    let edges = loops.iter().flat_map(|l| l.fins()).map(|x| &**job.geom(x.edge));
-    let surface = work_surface(surface, edges);
-    let lay = |l: &&Part| {
-        let fins = l.fins().iter().map(|x| (job.geom(x.edge).clone(), x.fwd));
-        Arc::new(LoopChart::new(&surface, sense, fins))
-    };
-    let loops = loops.iter().map(lay).collect();
+/// The layout of a part of the boundary of a face, with the edges `shape` gives.
+fn lay_out(
+    surface: &Surface,
+    sense: bool,
+    loops: &[&Part],
+    shape: impl Fn(EdgeId) -> Arc<EdgeGeom>,
+) -> Chart {
+    let of = |l: &&Part| l.fins().iter().map(|x| (shape(x.edge), x.fwd)).collect::<Vec<_>>();
+    let loops: Vec<_> = loops.iter().map(of).collect();
+    let surface = work_surface(surface, loops.iter().flatten().map(|x| &*x.0));
+    let lay = |l| Arc::new(LoopChart::new(&surface, sense, l));
+    let loops = loops.into_iter().map(|l| lay(l.into_iter())).collect();
     Chart::from_loops(surface, sense, loops)
 }
 
 pub fn check(job: &Job) -> Result<(), BlendError> {
     let body = job.body;
     let zones = zones(job);
+    if let Some((edge, face)) = overshoot(job, &zones) {
+        return Err(BlendError::Blocked { edge: job.near(edge), face });
+    }
     let is_old = |e: EdgeId| job.made(e).is_none();
     let star_at: IdMap<u32> =
         job.stars.iter().enumerate().map(|(i, s)| (s.vert.0, i as u32)).collect();
@@ -324,12 +330,12 @@ fn rim(job: &Job, d: &Draft) -> (Rim, SmallVec<[(VertId, Point); 6]>) {
     let mut tips: SmallVec<[(VertId, Point); 6]> = SmallVec::new();
     let mut rim = Rim::new();
     for x in d.loops.iter().flat_map(|l| l.fins()) {
-        let g = job.geom(x.edge);
+        let g = job.shape(x.edge);
         let v = job.ends_of(x.edge)[!x.fwd as usize];
         if v.is_some() {
             tips.push((v, if x.fwd { g.start() } else { g.end() }));
         }
-        rim.push((x.edge, g.clone()));
+        rim.push((x.edge, g));
     }
     (rim, tips)
 }
@@ -405,9 +411,11 @@ fn strip_zone<'a>(
     // From the edge's own ends, so that the corners are covered as well.
     let (mut e0, mut e1) = (t0.min(s.geom.t0), t1.max(s.geom.t1));
     if !s.is_ring() {
-        for (_, g) in rim.iter().filter(|x| !matches!(x.1.curve, Curve::Line { .. })) {
-            for k in 1..4 {
-                let p = g.curve.eval(g.t0 + (g.t1 - g.t0) * 0.25 * k as f64);
+        for (_, g) in &rim {
+            // An end of several straight pieces reaches farthest at a corner.
+            let n = if matches!(g.curve, Curve::Line { .. }) { 1 } else { 4 };
+            for k in 0..=n {
+                let p = g.curve.eval(g.t0 + (g.t1 - g.t0) * k as f64 / n as f64);
                 let t = s.station(p, 0.5 * (t0 + t1));
                 (e0, e1) = (e0.min(t), e1.max(t));
             }
@@ -518,11 +526,13 @@ fn edges_clash(job: &Job, z: &Zone, f: FaceId, found: &[FaceId]) -> bool {
                 .map(|l| Part::Kept(l.clone()))
                 .collect();
             let new = d.loops.iter().filter(|l| matches!(l, Part::New(_)));
-            let lay = |n, l: &mut dyn Iterator<Item = &Part>| {
-                let l: SmallVec<[&Part; 2]> = l.collect();
-                (n > 0).then(|| lay_out(job, &face.surface, face.sense, &l))
-            };
-            (lay(old.len(), &mut old.iter()), lay(new.clone().count(), &mut new.clone()))
+            let old: SmallVec<[&Part; 2]> = old.iter().collect();
+            let new: SmallVec<[&Part; 2]> = new.collect();
+            let (s, sense) = (&face.surface, face.sense);
+            (
+                (!old.is_empty()).then(|| lay_out(s, sense, &old, |e| job.geom(e).clone())),
+                (!new.is_empty()).then(|| lay_out(s, sense, &new, |e| job.shape(e))),
+            )
         });
         let is_in = |c: &Option<Chart>| c.as_ref().is_some_and(|c| is_within(c, p));
         new.is_some() && is_in(old) && !is_in(new)
@@ -589,23 +599,27 @@ fn meets_again(body: &Body, z: &Zone, f: FaceId) -> bool {
 /// faces can lead back over the strip.
 fn is_tangled(job: &Job, z: &Zone, across: &[(EdgeId, FaceId)]) -> bool {
     let Kind::Strip { s, .. } = &z.kind else { return false };
-    if z.rim.len() <= 5 {
+    let n = z.rim.len();
+    if n < 4 {
         return false;
     }
+    // With four edges each end is a single curve. The corners see to where that
+    // meets the sides, so only the two ends are left to compare.
+    let is_next = |i: usize, j: usize| n == 4 && (i + j) % 2 == 1;
     // A surface that cuts the strip along each piece.
     let cuts = |(e, g): &(EdgeId, Arc<EdgeGeom>)| -> Option<Surface> {
         if let Some(x) = s.sides.iter().find(|x| x.curve.as_ref() == Some(&g.curve)) {
-            return Some(cutter(job.body.face(x.face), &g.curve));
+            // The side of a bend can lie on another strip.
+            return job.body.get_face(x.face).map(|f| cutter(f, &g.curve));
         }
         let k = across.partition_point(|a| a.0 < *e);
         across.get(k).filter(|a| a.0 == *e).map(|a| job.body.face(a.1).surface.clone())
     };
     let cuts: SmallVec<[Option<Surface>; 8]> = z.rim.iter().map(cuts).collect();
-    let n = z.rim.len();
     (0..n).any(|i| {
         let a = &z.rim[i].1;
         let ends = [a.start(), a.end()];
-        (0..n).filter(|&j| j != i).any(|j| {
+        (0..n).filter(|&j| j != i && !is_next(i, j)).any(|j| {
             let b = &z.rim[j].1;
             if !a.bbox.grow(TOL).overlaps(&b.bbox) {
                 return false;
@@ -623,6 +637,58 @@ fn is_tangled(job: &Job, z: &Zone, across: &[(EdgeId, FaceId)]) -> bool {
     })
 }
 
+/// An edge that runs on past its old end, and a face beside it where it passes
+/// another edge. The corner only looks at the loop that the edge is in, on one
+/// of its faces, and the zones at what is close to a strip.
+fn overshoot(job: &Job, zones: &[Zone]) -> Option<(EdgeId, FaceId)> {
+    let mut trims: SmallVec<[_; 16]> = job.trims.iter().collect();
+    trims.sort_unstable_by_key(|t| t.0);
+    for (&e, t) in trims {
+        let old = job.body.edge(EdgeId(e));
+        let g = &old.geom;
+        let far = TOL / g.curve.d1(g.t0).1.norm();
+        let added = [
+            t[0].filter(|x| x.0 < g.t0 - far).map(|x| (x.0, x.0, g.t0)),
+            t[1].filter(|x| x.0 > g.t1 + far).map(|x| (x.0, g.t1, x.0)),
+        ];
+        for (end, t0, t1) in added.into_iter().flatten() {
+            let piece = EdgeGeom::new(g.curve.clone(), t0, t1);
+            let end = g.curve.eval(end);
+            let passes = |f: FaceId, x: EdgeId| {
+                // The other edge can run on as well.
+                let h = job.shape(x);
+                if x.0 == e || !piece.bbox.grow(TOL).overlaps(&h.bbox) {
+                    return false;
+                }
+                let face = job.body.face(f);
+                let cut = match &h.curve {
+                    c @ (Curve::Line { .. } | Curve::Circle { .. }) => cutter(face, c),
+                    _ => match zones.iter().find(|z| z.rim.iter().any(|r| r.0 == x)) {
+                        Some(z) => z.surface().clone(),
+                        None => {
+                            let mut uses = job.body.get_edge(x).into_iter().flat_map(|x| &x.uses);
+                            let Some(u) = uses.find(|u| u.face != f) else { return false };
+                            job.body.face(u.face).surface.clone()
+                        }
+                    },
+                };
+                touches(&piece, &cut).into_iter().any(|t| {
+                    let p = g.curve.eval(t);
+                    p.dist(end) > 10.0 * TOL && h.nearest(p).1 <= TOL
+                })
+            };
+            let hit = old.uses.iter().find(|u| {
+                let fins = job.changed(u.face).into_iter().flat_map(|d| &d.loops);
+                fins.flat_map(|l| l.fins()).any(|x| passes(u.face, x.edge))
+            });
+            if let Some(u) = hit {
+                return Some((EdgeId(e), u.face));
+            }
+        }
+    }
+    None
+}
+
 /// A round face at the end of a strip that no longer ends on all sides. A strip
 /// can touch a tunnel on its far side. Then the part of the end curve that is
 /// missing leads around the tunnel the wrong way.
@@ -631,7 +697,8 @@ fn endless_face(job: &Job, z: &Zone, across: &[(EdgeId, FaceId)]) -> Option<Face
         let k = across.partition_point(|a| a.0 < *e);
         let f = across.get(k).filter(|a| a.0 == *e)?.1;
         let fins = job.changed(f)?.loops.iter().flat_map(|l| l.fins());
-        let fins = fins.map(|x| (&**job.geom(x.edge), x.fwd));
+        let fins: SmallVec<[_; 16]> = fins.map(|x| (job.shape(x.edge), x.fwd)).collect();
+        let fins = fins.iter().map(|x| (&*x.0, x.1));
         (!is_bounded(&job.body.face(f).surface, fins, 16)).then_some(f)
     })
 }
@@ -684,15 +751,17 @@ pub fn crosses(a: &Surface, b: &Surface, region: &Aabb, on: impl Fn(Point) -> bo
     {
         *r += 1e-4 * x;
     }
-    match intersect_surfaces(&wide, b, region, TOL) {
-        // Pieces of one surface that overlap have an edge inside each other.
-        SurfacePair::Coincident(_) => false,
-        // A curve that leaves one of the faces does so through an edge, which
-        // would have been found. So only a curve that stays inside counts.
-        SurfacePair::Meets { curves, .. } => curves
+    let pair = intersect_surfaces(&wide, b, region, TOL);
+    // A curve that leaves one of the faces does so through an edge, which would
+    // have been found. So only a curve that stays inside counts.
+    if let SurfacePair::Meets { curves, .. } = &pair {
+        return curves
             .iter()
-            .any(|c| (0..=6).all(|k| on(c.curve.eval(c.t0 + (c.t1 - c.t0) * k as f64 / 6.0)))),
+            .any(|c| (0..=6).all(|k| on(c.curve.eval(c.t0 + (c.t1 - c.t0) * k as f64 / 6.0))));
     }
+    // Pieces of one surface that overlap have an edge inside each other. Any
+    // other answer leaves it open whether they cross.
+    !matches!(pair, SurfacePair::Coincident(_))
 }
 
 /// A quick test that a surface stays away from the zone inside a region.

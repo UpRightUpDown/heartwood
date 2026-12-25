@@ -459,7 +459,15 @@ impl Strip {
                 // underside, but it enters the floor beside a low step. For an
                 // inner edge it is the other way round.
                 let way = wall.at - top.at;
-                let v = cut.crossing(top.at, unit(way), corner, self.convex == opposite)?;
+                let enters = self.convex == opposite;
+                // A strip that just covers the wall ends close to the far edge.
+                // Where the face beyond curls away from the line there, as in a
+                // groove, the line would only meet the far side of its circle.
+                let side = if enters { -1.0 } else { 1.0 };
+                if opposite && cut.normal(corner).dot(way) * side <= 0.0 {
+                    return None;
+                }
+                let v = cut.crossing(top.at, unit(way), corner, enters)?;
                 Some(v).filter(|v| (*v - top.at).norm() < way.norm())?
             }
         };
@@ -514,6 +522,18 @@ impl Strip {
             Path::Circle { f, .. } => {
                 let w = q - f.o;
                 wrap_angle(atan2(w.dot(f.y), w.dot(f.x)), near - 0.5 * TAU)
+            }
+        }
+    }
+
+    /// The curve through a point that runs along with the edge. Its parameter is
+    /// the station.
+    pub fn along(&self, q: Point) -> Curve {
+        match &self.path {
+            Path::Line { o, d, .. } => Curve::Line { o: q - *d * (q - *o).dot(*d), d: *d },
+            Path::Circle { f, .. } => {
+                let v = self.path.flat(q);
+                Curve::Circle { f: f.at(f.o + f.z * v.y), r: v.x }
             }
         }
     }

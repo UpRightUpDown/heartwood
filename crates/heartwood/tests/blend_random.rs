@@ -527,12 +527,23 @@ fn watch_panics() {
 }
 
 /// Seeds that once gave a wrong body. A plain run does them as well.
-const ONCE_WRONG: [u64; 37] = [
+const ONCE_WRONG: [u64; 43] = [
     1810, 7378, 8887, 11750, 12470, 14932, 24531, 25180, 35290, 36467, 1210075, 1400528, 1402188,
     1403091, 1403447, 1404855, 1419272, 1435077, 1435885, 1441786, 1469878, 1471878, 1471909,
     1492374, 1493241, 1502866, 1599032, 1648830, 1684553, 1687838, 1840540, 1861220, 1884882,
-    1885876, 1914850, 1950894, 2119569,
+    1885876, 1914850, 1950894, 2119569, 59188, 1010583, 1039061, 1064345, 1088872, 3059993,
 ];
+
+/// Seeds of good blends that a check once refused by mistake: a slot at the end
+/// of the edge, and rims of grooves with both ends on one face.
+const ONCE_REFUSED: [u64; 5] = [10, 1131, 2603, 3106, 3363];
+
+#[test]
+fn good_blends_are_not_refused() {
+    for seed in ONCE_REFUSED {
+        assert!(matches!(run(seed), Ran::Good), "seed {seed}");
+    }
+}
 
 #[test]
 fn random_blends_are_sound_or_refused() {

@@ -481,12 +481,24 @@ impl<'a> Job<'a> {
         BlendError::TooLarge { edge, limit: None }
     }
 
-    /// A blended edge that meets the given one, to name it in an error.
-    fn near(&self, e: EdgeId) -> EdgeId {
+    /// A blended edge that meets the given one, to name it in an error. An edge
+    /// farther in can end on a strip as well, after what was between them is
+    /// drawn into the corner.
+    pub fn near(&self, e: EdgeId) -> EdgeId {
         let hit = self.stars.iter().find(|s| s.spokes.iter().any(|x| x.edge == e));
         let on =
             |s: &Star| s.spokes.iter().find(|x| self.strip_of.contains_key(&x.edge.0)).copied();
-        hit.and_then(on).map_or(e, |s| s.edge)
+        if let Some(s) = hit.and_then(on) {
+            return s.edge;
+        }
+        let new: SmallVec<[VertId; 2]> =
+            self.trims.get(&e.0).into_iter().flatten().flatten().map(|x| x.1).collect();
+        let meets = |end: &End| {
+            let mut chain = end.chain.iter().flat_map(|x| self.ends_of(x.edge));
+            end.at.iter().any(|x| new.contains(&x.1)) || chain.any(|v| new.contains(&v))
+        };
+        let i = self.ends.iter().position(|x| x.iter().any(meets)).unwrap_or(0);
+        self.strips[i].edge
     }
 
     /// Works out the loops of all faces that change and of the new ones.
@@ -667,6 +679,11 @@ impl<'a> Job<'a> {
         let g = &self.body.edge(e).geom;
         let end = |k: usize, old: f64| t[k].map_or(old, |x| x.0);
         Some(EdgeGeom::new(g.curve.clone(), end(0, g.t0), end(1, g.t1)))
+    }
+
+    /// An edge as it is after the pass.
+    pub fn shape(&self, e: EdgeId) -> Arc<EdgeGeom> {
+        self.trimmed(e).map_or_else(|| self.geom(e).clone(), Arc::new)
     }
 
     /// The new fins of a loop, or `None` when nothing in it changes. `left`

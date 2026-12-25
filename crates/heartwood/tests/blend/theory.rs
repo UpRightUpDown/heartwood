@@ -17,6 +17,7 @@ use heartwood::audit::Rng;
 use heartwood::mass::volume;
 use heartwood::math::sin_cos;
 use heartwood::query::{Side, closest_point, contains};
+use heartwood::topo::Loc;
 use std::f64::consts::TAU;
 
 struct Dice(Rng);
@@ -30,10 +31,13 @@ impl Dice {
     }
 }
 
-fn seeds(cases: u64) -> std::ops::Range<u64> {
-    let env = |n: &str, d: u64| std::env::var(n).ok().and_then(|s| s.parse().ok()).unwrap_or(d);
-    let from = env("THEORY_FROM", 0);
-    from..from + env("THEORY_CASES", cases)
+/// The seeds to try. A plain run also does the ones that once went wrong.
+fn seeds(cases: u64, once_wrong: &[u64]) -> Vec<u64> {
+    let env = |n: &str| std::env::var(n).ok().and_then(|s| s.parse().ok());
+    let from = env("THEORY_FROM");
+    let old = if from.is_some() { &[] } else { once_wrong };
+    let from: u64 = from.unwrap_or(0);
+    old.iter().copied().chain(from..from + env("THEORY_CASES").unwrap_or(cases)).collect()
 }
 
 /// 1 for an outer edge, -1 for an inner one and 0 for a smooth one.
@@ -193,18 +197,56 @@ fn a_setback_does_not_go_once_around_a_hole() {
     }
 }
 
+/// A boss stands on the rim of a plate and hangs over its side. A chamfer larger
+/// than the plate can end at the wall of the boss, which then goes on down to it.
+/// One that is larger still passes below the boss, and its end would come back
+/// around the boss and cross itself.
+#[test]
+fn a_chamfer_beside_a_boss_that_hangs_over() {
+    let plate = block(&Frame::WORLD, vec3(24.0, 20.0, 7.0));
+    let boss = cylinder(&Frame::WORLD.at(vec3(10.0, 17.0, 6.0)), 5.0, 8.0);
+    let b = union(&plate, &boss).unwrap();
+    let e = edges_where(&b, |p| (p.x - 24.0).abs() < 1e-9 && (p.z - 7.0).abs() < 1e-9);
+    assert_eq!(e.len(), 1);
+    // Slices beside the edge, without what is below the boss.
+    let slices = |s: f64| {
+        let n = 200_000;
+        let slice = |i: usize| {
+            let d = s * (i as f64 + 0.5) / n as f64;
+            let half = (25.0 - (14.0 - d) * (14.0 - d)).max(0.0).sqrt();
+            (s - d).min(7.0) * (20.0 - half - half.min(3.0))
+        };
+        (0..n).map(slice).sum::<f64>() * s / n as f64
+    };
+    let mut most = 0.0;
+    for k in 1..=40 {
+        let s = 0.5 * k as f64;
+        match cut(&b, &e, Chamfer::Equal(s)) {
+            Ok(c) => {
+                sound(&c);
+                let (got, want) = (volume(&b) - volume(&c), slices(s));
+                assert!((got - want).abs() < 1e-4 * want, "{s} takes {got}, not {want}");
+                most = s;
+            }
+            // The boss starts 9 from the edge.
+            Err(e) => assert!(s >= 9.0, "{s}: {e}"),
+        }
+    }
+    assert!(most <= 11.0, "{most}");
+}
+
 #[test]
 fn random_tips_of_bars_with_a_hole() {
     for flat in [true, false] {
         let (mut good, mut bad) = (0, Vec::new());
-        for seed in seeds(150) {
+        for seed in seeds(150, &[]) {
             let mut d = Dice(Rng::new(seed));
             let (w, r) = (d.within(2.0, 6.0), d.within(1.0, 4.0));
             let x = d.within(20.0 - r, 20.0 + 0.7 * r);
             let y = d.within(1.0, w + 0.9 * r);
             let s = d.within(1.0, 9.0);
-            // The hole must leave the edge.
-            if (x - 20.0).hypot(y) <= r + 1e-3 {
+            // The hole must leave the edge, and no neck thinner than the slices.
+            if (x - 20.0).hypot(y) <= r + 1e-3 || (y - r).abs().min((w - y - r).abs()) < 1e-3 {
                 continue;
             }
             let Some(Ok(got)) = tip(w, (x, y, r), s, flat) else { continue };
@@ -225,7 +267,8 @@ fn random_tips_of_bars_with_a_hole() {
 #[test]
 fn sizes_that_work_go_from_zero_to_a_limit() {
     let (mut made, mut bad) = (0, Vec::new());
-    for seed in seeds(120) {
+    let old = [10102, 109153, 115064, 117761, 123263, 128271, 132178, 140506];
+    for seed in seeds(120, &old) {
         let mut d = Dice(Rng::new(seed));
         let b = part(&mut d);
         let pool: Vec<_> = b.edges().map(|e| e.0).filter(|&e| bend(&b, e) != 0).collect();
@@ -258,11 +301,39 @@ fn sizes_that_work_go_from_zero_to_a_limit() {
     assert!(bad.is_empty(), "wrong: {bad:?}");
 }
 
-/// Edges of one radius in random order, against all of them at once.
+/// Blends edges of one radius one after the other. `None` when one of them is
+/// refused, or would take an edge with it that is not on the list.
+fn one_by_one(b: &Body, pick: &[EdgeId], r: f64) -> Option<Body> {
+    // What is left of an edge is found again by the middle of the old one.
+    let has = |x: &Body, e: EdgeId, p: Point| x.edge(e).geom.nearest(p).1 < 1e-7;
+    let mut x = b.clone();
+    for &e in pick {
+        let mid = b.edge(e).geom.mid();
+        let e = *bent(&x, 1).iter().find(|&&e| has(&x, e, mid))?;
+        let chain = smooth_chain(&x, &[e]);
+        // The chain can go on over edges that are not on the list. Such an edge
+        // may have grown or lost an end since, so one point does not do.
+        let is_other = |&k: &EdgeId| {
+            let g = &x.edge(k).geom;
+            let on = |e: EdgeId| {
+                (1..20).any(|i| has(b, e, g.curve.eval(g.t0 + (g.t1 - g.t0) * i as f64 / 20.0)))
+            };
+            b.edges().any(|(e, _)| !pick.contains(&e) && bend(b, e) != 0 && on(e))
+        };
+        if chain.iter().any(is_other) {
+            return None;
+        }
+        x = round(&x, &chain, r).ok()?;
+    }
+    Some(x)
+}
+
+/// Edges of one radius in random order and the other way round, against all of
+/// them at once.
 #[test]
 fn one_radius_gives_one_body_in_any_order() {
     let (mut same, mut bad) = (0, Vec::new());
-    'seeds: for seed in seeds(400) {
+    for seed in seeds(400, &[329361, 334355, 337515]) {
         let mut d = Dice(Rng::new(seed));
         let b = part(&mut d);
         let r = d.within(0.1, 2.0);
@@ -274,29 +345,16 @@ fn one_radius_gives_one_body_in_any_order() {
         for i in (1..pick.len()).rev() {
             pick.swap(i, d.below(i + 1));
         }
-        // What is left of an edge is found again by the middle of the old one.
-        let has = |x: &Body, e: EdgeId, p: Point| x.edge(e).geom.nearest(p).1 < 1e-7;
-        let mut x = b.clone();
-        for &e in &pick {
-            let mid = b.edge(e).geom.mid();
-            let Some(&e) = bent(&x, 1).iter().find(|&&e| has(&x, e, mid)) else { continue 'seeds };
-            let chain = smooth_chain(&x, &[e]);
-            // The chain can go on over edges that are not on the list.
-            let is_other = |&k: &EdgeId| {
-                let p = x.edge(k).geom.mid();
-                b.edges().any(|(e, _)| !pick.contains(&e) && bend(&b, e) != 0 && has(&b, e, p))
-            };
-            if chain.iter().any(is_other) {
-                continue 'seeds;
+        for _ in 0..2 {
+            if let Some(x) = one_by_one(&b, &pick, r) {
+                same += 1;
+                let (v, w) = (volume(&once), volume(&x));
+                if (v - w).abs() > 1e-9 * v {
+                    println!("seed {seed} r {r} edges {pick:?}: {v} at once, {w} one by one");
+                    bad.push(seed);
+                }
             }
-            let Ok(next) = round(&x, &chain, r) else { continue 'seeds };
-            x = next;
-        }
-        same += 1;
-        let (v, w) = (volume(&once), volume(&x));
-        if (v - w).abs() > 1e-9 * v {
-            println!("seed {seed} r {r} edges {pick:?}: {v} at once, {w} one by one");
-            bad.push(seed);
+            pick.reverse();
         }
     }
     println!("{same} compared");
@@ -313,16 +371,42 @@ fn depth(b: &Body, p: Point) -> f64 {
     }
 }
 
+/// Whether something stands on the wall beside the end of an edge at `t`, so that
+/// the ball has no two faces to touch from there to the end. Farther along the
+/// edge it has to touch both, or the wall is narrow all along.
+fn is_covered(b: &Body, e: EdgeId, r: f64, t: f64, end: f64) -> bool {
+    let edge = b.edge(e);
+    let touches = |t: f64| {
+        let (p, d) = edge.geom.curve.d1(t);
+        let way = |i: usize| {
+            let u = edge.uses[i];
+            let f = b.face(u.face);
+            f.normal(p).cross(if u.fwd { d } else { -d }).unit()
+        };
+        let c = way(0).dot(way(1));
+        let back = r * ((1.0 + c) / (1.0 - c)).sqrt();
+        (0..2).all(|i| {
+            let f = edge.uses[i].face;
+            let q = b.face(f).surface.closest(p + way(i) * back);
+            b.chart(f).locate(q, 1e-7) != Loc::Out
+        })
+    };
+    let at = |a: f64, z: f64, k: usize| a + (z - a) * k as f64 / 8.0;
+    let (t0, t1) = (edge.geom.t0, edge.geom.t1);
+    (0..8).all(|k| !touches(at(t, end, k))) && (1..8).any(|k| touches(at(t0, t1, k)))
+}
+
 /// Every ball that fits still fits, and nothing changes on the wrong side.
 ///
-/// Two places are left out, because the ball does something else there. Past the
-/// end of a chosen edge it has no two faces to touch. At a corner with an edge
-/// that stays, two strips are drawn on until they cut each other, where the ball
-/// would turn around the edge.
+/// Three places are left out, because the ball does something else there. Past
+/// the end of a chosen edge it has no two faces to touch, and neither has it
+/// where a boss stands over the end. At a corner with an edge that stays, two
+/// strips are drawn on until they cut each other, where the ball would turn
+/// around the edge.
 #[test]
 fn balls_that_fit_still_fit() {
     let (mut balls, mut bad) = (0, Vec::new());
-    for seed in seeds(150) {
+    for seed in seeds(150, &[135971, 406928]) {
         let mut d = Dice(Rng::new(seed));
         let b = part(&mut d);
         let side = if d.below(3) == 0 { -1 } else { 1 };
@@ -343,7 +427,8 @@ fn balls_that_fit_still_fit() {
             |v| b.edges().any(|(e, x)| x.v.contains(&v) && bend(&b, e) != 0 && !pick.contains(&e));
         let open: Vec<_> = ends.iter().filter(|&&v| stays(v)).map(|&v| b.vertex(v).p).collect();
         for _ in 0..40 {
-            let g = &b.edge(pick[d.below(pick.len())]).geom;
+            let e = pick[d.below(pick.len())];
+            let g = &b.edge(e).geom;
             let q = 1.8 * r;
             let off = vec3(d.within(-q, q), d.within(-q, q), d.within(-q, q));
             let p = g.curve.eval(d.within(g.t0, g.t1)) + off;
@@ -351,7 +436,14 @@ fn balls_that_fit_still_fit() {
             let wrong_side = new > old + 1e-6;
             let cut_deep = old >= r && new < r - 1e-6 && !open.iter().any(|v| v.dist(p) < 3.0 * r);
             balls += (old >= r) as usize;
-            if wrong_side || cut_deep {
+            let t = g.nearest(p).0;
+            let covered = || {
+                (0..2).any(|k| {
+                    let v = b.edge(e).v[k];
+                    v.is_some() && stays(v) && is_covered(&b, e, r, t, [g.t0, g.t1][k])
+                })
+            };
+            if wrong_side || cut_deep && !covered() {
                 println!("seed {seed} r {r} edges {pick:?} side {side}: {p:?} {old} to {new}");
                 bad.push(seed);
             }
